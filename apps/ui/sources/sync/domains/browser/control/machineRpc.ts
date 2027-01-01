@@ -2,7 +2,7 @@ import { BrowserPagePictureResultV1Schema, type BrowserPagePictureRequestV1, typ
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import { isRpcMethodNotFoundResult, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isMachineRpcTimeoutError, isRpcMethodNotFoundError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
-import { BrowserBridgeStatusResultV1Schema, BrowserBridgeStatusWatchRequestV1Schema,
+import { BrowserBridgeStatusResultV1AnswerSchema, BrowserBridgeStatusWatchRequestV1Schema,
     type BrowserBridgeStatusResultV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -99,7 +99,7 @@ export async function watchBrowserBridgeStatusViaMachineRpc(input: Readonly<{
         const payload = BrowserBridgeStatusWatchRequestV1Schema.parse({ machineId, browserSessionId, known });
         const raw = await browserRpc<unknown, typeof payload>({ machineId, serverId, signal, payload,
             method: RPC_METHODS.DAEMON_BROWSER_BRIDGE_STATUS_WATCH, operationTimeoutMs: null });
-        const parsed = BrowserBridgeStatusResultV1Schema.safeParse(raw);
+        const parsed = BrowserBridgeStatusResultV1AnswerSchema.safeParse(raw);
         return parsed.success ? { kind: 'status', status: parsed.data } : { kind: 'failure', failure: readMachineDaemonRpcFailureEnvelope(raw) };
     } catch (error) {
         return { kind: 'failure', failure: readMachineDaemonRpcFailureEnvelope(error) };

@@ -1,27 +1,40 @@
 import { isTeamAuthenticationFailureCode, presentTeamAuthenticationFailure, presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
+import type { WorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { describeRecordedReadingCode } from '@/components/experiments/experimentReadingProblem';
 import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import {
+    WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1,
+    WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1,
+} from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { formatBrowserDisplayUrl } from '@/sync/domains/browser/shell/address';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AutomationReplyHandoffBlockedCodeV1Schema } from '@happier-dev/protocol/automations/event';
-import {
+import { WORKFLOW_STEP_STOPPED_BY_PERSON,
     readWorkflowOperationProblemCopyV1,
-    WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1,
+    SESSION_TRIGGER_PROJECT_MISMATCH,
     WORKFLOW_CODE_TIMEOUT_PHASE_V1,
+    WORKFLOW_RUN_MACHINE_ENDED_V1,
     WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1,
     WORKFLOW_OPERATION_PROBLEM_COPY_V1,
+    WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1,
+    WORKFLOW_TEST_EVENT_VALUE_MISSING,
     WORKFLOW_TESTS_FAILED,
     isWorkflowNotSetUpCodeV1,
     readWorkflowProjectFilesCopyProblemCopyV1,
     type WorkflowOperationErrorCodeV1,
     type WorkflowProgressEnvelopeV1,
+    type WorkflowTargetUnavailableDetailsV1,
     type WorkflowTargetUnavailableReasonV1,
     type WorkflowReasonDetailsV1,
     type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { PROFILE_UPGRADE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { listWorkflowActionInputIssueFieldsV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -39,13 +52,19 @@ import { t } from '@/text';
 import { formatWorkflowFieldLabel } from './workflowValuePresentation';
 import { describeSavedContentAuthorshipRefusal, readMachineAvailabilityReason, resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
-import { WorkflowValidationIssueV1Schema, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
+import { isWorkflowConversationAgentIssueV1, WorkflowValidationIssueV1Schema, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { formatExactTurnAutomationError, readWorkflowAuthorizationProblemCopy } from '@/components/automations/automationErrorFormatting';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
-import { presentMissingPresetSecret } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
-import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
+import { presentMissingPresetSecret, presentSavedCheckoutRefusal } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
+import { readAcpDefinitionDisplayIdV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { presentPoolWithoutAccount, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure, isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -53,10 +72,12 @@ import { readWorkflowStepRefusedNameV1 } from '@happier-dev/protocol/workflows/w
 import { isSessionAttentionResponseActionId } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { leveledSettingTitle } from '@/components/settings/levels/leveledSettingStartWords';
+import { describeLeveledSettingPlace, isOwnLeveledSettingSource } from '@/components/settings/levels/leveledSettingWords';
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
 import {
-    describeActionExecutionPrerequisite, isHomeUnreachableFailureCode, isMachineUnreachableFailureCode,
+    describeActionExecutionPrerequisite, describeConnectedAccountPoolRefusal, describeQuestionAnswerRefusal, isHomeUnreachableFailureCode, isMachineUnreachableFailureCode,
     presentActionExecutionFailure, resolveActionExecutionFailureMessage,
 } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
@@ -82,11 +103,15 @@ import {
 
 export type WorkflowProblemRepair = 'retry' | 'refresh' | 'settings' | 'agent_setup' | 'none';
 
+type WorkflowProblemCode = WorkflowOperationErrorCodeV1 | typeof WORKFLOW_TEST_EVENT_VALUE_MISSING | typeof WORKFLOW_RUN_MACHINE_ENDED_V1
+    | typeof SESSION_TRIGGER_PROJECT_MISMATCH
+    | keyof typeof WORKFLOW_REMOTE_SESSION_START_REFUSAL_COPY;
+
 export type WorkflowProblemPresentation = Readonly<{
     /** Only an owner-reported missing definition uses the missing-link recovery. */
     missingDefinition?: true;
-    /** The closed Workflow Protocol code, or `null` for other failures. */
-    code: WorkflowOperationErrorCodeV1 | typeof DEMO_UNAVAILABLE | null;
+    /** The known Workflow Protocol code, or `null` for other failures. */
+    code: WorkflowProblemCode | typeof DEMO_UNAVAILABLE | null;
     technicalDetails?: readonly TechnicalDetailsLine[];
     title: string;
     /** Localized copy, or the preflight refusal naming the exact Workflow step. */
@@ -187,6 +212,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     custody_pending: { repair: 'refresh', accessibilitySemantics: 'status' },
     requester_custody_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     requester_account_material_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    computer_owner_encryption_disabled: { repair: 'none', accessibilitySemantics: 'alert' },
     installation_key_unbound: { repair: 'none', accessibilitySemantics: 'alert' },
     installation_key_mismatch: { repair: 'none', accessibilitySemantics: 'alert' },
     recipient_key_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
@@ -239,6 +265,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     bot_paused: { repair: 'none', accessibilitySemantics: 'alert' },
     pull_request_link_required: { repair: 'none', accessibilitySemantics: 'alert' },
     present_user_required: { repair: 'none', accessibilitySemantics: 'alert' },
+    workflow_seed_cut_invalid: { repair: 'none', accessibilitySemantics: 'alert' },
     feature_disabled: { repair: 'none', accessibilitySemantics: 'status' },
 } as const satisfies Readonly<Record<WorkflowOperationErrorCodeV1, Omit<WorkflowProblemShape, 'messageKey'>>>;
 
@@ -333,7 +360,7 @@ function repairLabelFor(repair: WorkflowProblemRepair): string | null {
 }
 
 function present(
-    code: WorkflowOperationErrorCodeV1 | null,
+    code: WorkflowProblemCode | null,
     shape: WorkflowProblemShape,
 ): WorkflowProblemPresentation {
     return {
@@ -376,10 +403,11 @@ export function resolveWaitingOccurrenceProblem(error: unknown): string | null {
     switch (error.errorCode) {
         case 'target_unavailable': {
             const { details } = error;
-            if (details && typeof details === 'object' && 'reason' in details && details.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) {
-                return t('workflows.waiting.refused.project');
-            }
-            return t('workflows.waiting.refused.machine');
+            const reason = details && typeof details === 'object' && 'reason' in details ? details.reason : undefined;
+            if (reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) return t('workflows.waiting.refused.project');
+            // The Home may not start this date in the cloud; anything else about the preset has its own words already.
+            if (reason === 'permission_denied') return t('workflows.waiting.refused.cloud');
+            return (typeof reason === 'string' ? describeManagedAcquisitionRefusal(reason, details) : null) ?? t('workflows.waiting.refused.machine');
         }
         case 'machine_reach_denied': return t('workflows.waiting.refused.machine');
         case 'requester_custody_unavailable': return t('workflows.waiting.refused.signIn');
@@ -401,7 +429,11 @@ export function resolveSkipUndoProblem(error: unknown, current: WorkflowRunSumma
         // Nothing took it, yet its schedule no longer names a computer that could.
         case 'ineligible_state': return current === null || current === 'cancelled'
             ? t('workflows.waiting.undoRefused.setUpAgain') : t('workflows.waiting.undoRefused.taken');
+        // A stopped one-time Run has no computer left to choose, so keep its date skipped and say why.
+        case 'target_unavailable': return current === null || current === 'cancelled'
+            ? t('workflows.run.machineEnded', { machine: undefined }) : resolveWaitingOccurrenceProblem(error);
         case 'automation_rearm_required': return t('workflows.waiting.undoRefused.setUpAgain');
+        case 'automation_later_occurrence_taken': return t('workflows.waiting.undoRefused.laterTaken');
         default: return resolveWaitingOccurrenceProblem(error);
     }
 }
@@ -529,6 +561,8 @@ function resolveWorkflowProblemCopy(
         repair: 'none', repairLabel: null, accessibilitySemantics: 'status',
     };
     const code = error instanceof WorkflowActionError && isWorkflowOperationErrorCode(error.code) ? error.code : null;
+    const accountPool = describeConnectedAccountPoolRefusal(error instanceof WorkflowActionError ? error.actionFailure : error);
+    if (accountPool) return { ...present(code, { ...GENERIC_SHAPE, repair: 'none' }), message: accountPool };
     const scheduleCopy = scope === 'schedule' && error instanceof WorkflowActionError ? SCHEDULE_EDIT_COPY[error.rawCode ?? ''] : undefined;
     if (scheduleCopy) return present(code, { ...GENERIC_SHAPE, messageKey: scheduleCopy, repair: 'none' });
     if (
@@ -542,6 +576,23 @@ function resolveWorkflowProblemCopy(
     if (error instanceof WorkflowActionError && error.code === WORKFLOW_TRIGGER_PROJECT_REQUIRED) return present(null, {
         ...GENERIC_SHAPE, messageKey: 'projects.noneOpenDescription', repair: 'none',
     });
+    if (error instanceof WorkflowActionError) {
+        const brokerCode = code === 'storage_unavailable' ? error.failureCause?.errorCode : code ?? error.rawCode;
+        if (brokerCode === 'gitlab_webhook_signing_unavailable') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'projects.deployments.overviewStatus.pushAccount.askOnly', repair: 'none',
+        });
+        const details = error.rawDetails;
+        if (brokerCode === 'broker_signer_unavailable') return present(null, {
+            ...GENERIC_SHAPE, messageKey: details && typeof details === 'object' && 'databaseLogin' in details
+                ? 'workflows.bi.hostedBrokerSignerOrLoginUnavailable' : 'workflows.bi.hostedBrokerSignerUnavailable', repair: 'none',
+        });
+        if (brokerCode === 'broker_permission_unconfirmed') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'standingPermissions.pausedProblem', repair: 'none',
+        });
+        if (brokerCode === 'broker_enrollment_invalid' || brokerCode === 'broker_scope_mismatch') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedBrokerPackageInvalid', repair: 'none',
+        });
+    }
     if (code === null && error instanceof WorkflowActionError) {
         const details = error.rawDetails;
         if (error.rawCode === 'profile_launch_unavailable'
@@ -567,13 +618,6 @@ function resolveWorkflowProblemCopy(
         });
         if (error.rawCode === 'mcp_sign_in_required') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.problem.mcpWebhookSignInRequired', repair: 'none',
-        });
-        if (error.rawCode === 'broker_signer_unavailable') return present(null, {
-            ...GENERIC_SHAPE, messageKey: details && typeof details === 'object' && 'databaseLogin' in details
-                ? 'workflows.bi.hostedBrokerSignerOrLoginUnavailable' : 'workflows.bi.hostedBrokerSignerUnavailable', repair: 'none',
-        });
-        if (error.rawCode === 'broker_enrollment_invalid' || error.rawCode === 'broker_scope_mismatch') return present(null, {
-            ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedBrokerPackageInvalid', repair: 'none',
         });
         if (error.rawCode === 'hosted_data_view_schedule_start_past') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedScheduleStartPast', repair: 'none',
@@ -639,6 +683,11 @@ function resolveWorkflowProblemCopy(
         }
     }
     if (failure?.errorCode === 'invalid_input') {
+        const conversationAgent = failure.details?.issues?.find(isWorkflowConversationAgentIssueV1);
+        if (conversationAgent) {
+            return { ...present(code, { ...workflowProblemShape('invalid_input'), repair: 'none' }),
+                message: t('workflows.issue.conversationAgentDiffers', { step: failure.details?.blockTitle ?? failure.details?.blockId ?? '' }) };
+        }
         for (const issue of failure.details?.issues ?? []) {
             if (issue.code !== 'invalid_input' && issue.code !== 'missing_reference') continue;
             const name = typeof issue.path === 'string' ? /^\/inputs\/([^/]+)$/.exec(issue.path)?.[1] : undefined;
@@ -661,6 +710,12 @@ function resolveWorkflowProblemCopy(
     if (scope !== 'run' && code === 'workflow_outcome_unresolved') {
         return present(code, { ...workflowProblemShape(code), messageKey: 'workflows.problem.unanswered' });
     }
+    // Without a named agent the list itself could not be read, which has its own sentence.
+    const ownAgentId = workflowError?.rawCode === 'ACP_CATALOG_UNAVAILABLE'
+        ? (workflowError.rawDetails as { definitionId?: unknown } | undefined)?.definitionId : undefined;
+    if (typeof ownAgentId === 'string') {
+        return { ...present(code, { ...GENERIC_SHAPE, repair: 'none' }), message: t('workflows.recovery.ownAgentUnavailable', { agent: readAcpDefinitionDisplayIdV1(ownAgentId) }) };
+    }
     if (failure?.errorCode === 'workflow_conversation_unavailable' && failure.details) {
         return { ...present(code, workflowProblemShape('workflow_conversation_unavailable')),
             message: formatWorkflowReasonDetails(failure.details) };
@@ -680,6 +735,10 @@ function resolveWorkflowProblemCopy(
         return present(code, { ...workflowProblemShape('recipient_key_unavailable'), messageKey: 'workflows.problem.encryptedWorkflowPlainAccount' });
     }
     if (failure?.errorCode === 'content_unavailable' && failure.details !== undefined) {
+        if (failure.details.reason === WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1) {
+            return present(code, { ...workflowProblemShape('content_unavailable'), repair: 'none',
+                messageKey: readWorkflowOperationProblemCopyV1(failure.errorCode, failure.details).key });
+        }
         if (failure.details.reason === 'not_found') {
             return { ...present(code, { ...workflowProblemShape('content_unavailable'),
                 messageKey: WORKFLOW_CONTENT_REASON_KEYS.not_found }), missingDefinition: true };
@@ -709,6 +768,10 @@ function resolveWorkflowProblemCopy(
     if (error instanceof WorkflowActionError && error.rawCode === 'access_denied'
         && error.failureCause?.phase === 'machine.access') {
         return present(code, { ...workflowProblemShape('access_denied'), messageKey: 'session.machineNoLongerAvailable' });
+    }
+    if (error instanceof WorkflowActionError && error.failureCause?.errorCode === PAIRING_CONTENT_RELINK_REQUIRED) {
+        const reason = resolveRequesterAccountMaterialCauseCopy(PAIRING_CONTENT_RELINK_REQUIRED, error.failureCause);
+        if (reason) return { ...present(code, { ...GENERIC_SHAPE, repair: 'none' }), message: reason };
     }
     if ((code === 'access_denied' || code === 'admission_unavailable') && error instanceof WorkflowActionError) {
         const reason = resolveRequesterAccountMaterialCauseCopy(code, error.failureCause);
@@ -745,8 +808,11 @@ export function describeWorkflowOperationProblem(code: WorkflowOperationErrorCod
 
 export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
     reason: WorkflowTargetUnavailableReasonV1;
+    errorCode?: string;
     platformReason?: 'os' | 'arch';
     agentId?: string;
+    settingSource?: WorkflowTargetUnavailableDetailsV1['settingSource'];
+    settingId?: WorkflowTargetUnavailableDetailsV1['settingId'];
     roleId?: string;
 }> & RoleEngineUnavailableDisplayV1): WorkflowProblemPresentation {
     const reason = diagnostic?.reason;
@@ -755,6 +821,12 @@ export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
         ...(reason === undefined ? {} : WORKFLOW_TARGET_REASON_SHAPES[reason]),
         ...(reason === 'platform_unsupported' && diagnostic?.platformReason === 'arch'
             ? { messageKey: 'machineAgents.unsupportedArch' } : {}) });
+    if (reason === 'selection_unavailable' && diagnostic?.settingSource) {
+        const message = isOwnLeveledSettingSource(diagnostic.settingSource) ? t('workflows.problem.preExecution.ownSettingUnreadable')
+            : t('workflows.problem.preExecution.settingUnreadable', { place: describeLeveledSettingPlace(diagnostic.settingSource, {}) });
+        const setting = leveledSettingTitle(diagnostic.settingId);
+        return { ...presentation, message: setting ? `${setting} · ${message}` : message };
+    }
     if (reason === 'agent_not_installed' && diagnostic?.agentId) return { ...presentation, missingAgentId: diagnostic.agentId };
     if (reason !== 'engine_unavailable' || !diagnostic?.roleName) return presentation;
     const roleName = roleDisplayName({ roleId: diagnostic.roleId ?? '', name: diagnostic.roleName });
@@ -780,6 +852,7 @@ const WORKFLOW_WORKSPACE_PROBLEM_KEYS = {
     workspace_conflict: 'workflows.problem.workspaceConflict',
     workspace_target_unavailable: 'workflows.problem.preExecution.sessionWorkspaceRequired',
     committed_revision_unavailable: 'workflows.problem.committedRevisionUnavailable',
+    REMOTE_AUTH_REQUIRED: 'workflows.problem.repositoryAccountUnavailable',
 } as const;
 
 /** Why a folder or commit can't be used, for a refused Start, a failed Run and its failed step. */
@@ -823,6 +896,12 @@ export function resolveWorkflowRunProblemPresentation(
                 : 'workflows.triggers.once.missed',
         repair: 'none', accessibilitySemantics: 'status',
     });
+    if ((run.state === 'cancelled' || run.state === 'outcome_uncertain' || run.state === 'failed') && code === WORKFLOW_RUN_MACHINE_ENDED_V1) {
+        return {
+            ...present(code, { ...GENERIC_RUN_FAILURE, repair: 'none' }),
+            message: t('workflows.run.machineEnded', { machine: machineLabel ?? undefined }),
+        };
+    }
     if (code === null || (run.state !== 'failed' && run.state !== 'interrupted' && run.state !== 'dispatch_failed')) return null;
     if (cause?.errorCode === code) {
         if (code === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && cause.phase === WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1) {
@@ -832,6 +911,8 @@ export function resolveWorkflowRunProblemPresentation(
             return describeWorkflowTargetUnavailableProblem('diagnostic' in cause ? cause.diagnostic : undefined);
         }
     }
+    const questionRefusal = describeQuestionAnswerRefusal(cause?.errorCode);
+    if (questionRefusal !== null) return { ...present(null, GENERIC_RUN_FAILURE), message: questionRefusal };
     return describeWorkflowSavedContentAuthorshipProblem(code, cause)
         ?? describeKnownWorkflowRunFailure(code, undefined, machineLabel) ?? present(null, GENERIC_RUN_FAILURE);
 }
@@ -841,9 +922,18 @@ export function describeWorkflowStepSignInRefusal(code: string, recordedMessage:
     if (code === 'connected_account_own_machine_required') return presentSessionStartupFailureCause(code);
     const name = readWorkflowStepRefusedNameV1(recordedMessage);
     if (name === null) return null;
+    const poolWithoutAccount = presentPoolWithoutAccount(code, name);
+    if (poolWithoutAccount) return poolWithoutAccount;
     if (code === 'hosted_worker_use_not_allowed') return t('workflows.problem.scheduledSignInNotAllowed', { name });
     const cause = code === 'placement_cannot_use_provider' ? describeWorkflowOperationProblem(code).message : presentSessionStartupFailureCause(code);
-    return cause ? `${name}: ${cause}` : null;
+    return cause ? `${name}: ${cause}` : recordedMessage ?? null;
+}
+
+/** The Run's sign-in or access ended: the sentence recorded with the refusal says which, the code only that something was denied. */
+export function describeWorkflowAccessRefusal(code: string, recordedMessage: string | undefined): string | null {
+    if (code !== 'run_access_denied' || recordedMessage === undefined || !/\s/.test(recordedMessage)) return null;
+    const signInEnded = readWorkflowOperationProblemCopyV1(code, { reason: 'credential_not_current' });
+    return recordedMessage === signInEnded.text ? t('workflows.problem.credentialNotCurrent') : recordedMessage;
 }
 
 export function describeWorkflowEnvironmentOwnerChange(code: string | null, message?: string): string | null {
@@ -852,30 +942,58 @@ export function describeWorkflowEnvironmentOwnerChange(code: string | null, mess
 }
 
 export function describeWorkflowResultContractFailure(code: string | undefined): string | null {
+    if (code === 'schema_mismatch') return t('workflows.recovery.stepResultWrongForm');
     return code === 'invalid_result_contract' ? t('workflows.recovery.stepAnswerWrongFormat') : null;
 }
 
 /** Why a Run started from a chosen step can't reuse what came before it, and what helps. */
 const REPLAY_REFUSAL_COPY: Readonly<Partial<Record<string, TranslationKeyNoParams>>> = {
-    workflow_seed_cut_invalid: 'workflows.problem.replayEarlierStepChanged',
     workflow_seed_input_changed: 'workflows.problem.replayValueChanged',
     workflow_seed_custody_unavailable: 'workflows.problem.replayStepNotContinuable',
 };
+
+const WORKFLOW_REMOTE_SESSION_START_REFUSAL_COPY = {
+    [WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1]: {
+        key: 'workflows.problem.encryptedRemoteSessionRequiresOwnLead',
+    },
+    [WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1]: {
+        key: 'workflows.problem.apiTokenRemoteSessionRequiresLead',
+    },
+} as const;
+
+/** A measuring step that gave no number stops with the code of its reading. */
+const UNREADABLE_REPORT_CODES: ReadonlySet<string> = new Set<Extract<WorkflowReadingV1, { kind: 'unavailable' }>['reason']>([
+    'missing_report', 'malformed_report', 'truncated_report', 'report_unreadable', 'revision_unavailable']);
 
 /** Worker replies can carry either a known Run cause or ordinary result text. */
 export function describeKnownWorkflowRunFailure(
     code: string, recordedMessage?: string, machineLabel?: string | null,
 ): WorkflowProblemPresentation | null {
+    if (code === WORKFLOW_TEST_EVENT_VALUE_MISSING) return present(code, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.testEventValueMissing',
+    });
+    if (code === SESSION_TRIGGER_PROJECT_MISMATCH) return present(code, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.placementRequiresSessionMachine',
+    });
+    if (code === PROFILE_UPGRADE_REQUIRED_V1) return describeWorkflowTargetUnavailableProblem({ reason: 'profile_unavailable', errorCode: code });
+    if (code === 'invalid_parameters') return present(null, { ...GENERIC_RUN_FAILURE, messageKey: 'pluginRuntime.invalidParameters' });
     if (code === 'claude_sdk_stream_error' || code === 'claude_error_during_execution') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'errors.agentStoppedWithError',
     });
     const resultContractFailure = describeWorkflowResultContractFailure(code);
     if (resultContractFailure !== null) return { ...present(null, GENERIC_RUN_FAILURE), message: resultContractFailure };
+    if (UNREADABLE_REPORT_CODES.has(code)) return { ...present(null, GENERIC_RUN_FAILURE), message: describeRecordedReadingCode(code) };
     if (code === 'broker_operation_unavailable') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.triggers.custody.refusals.savedKeyUnusable',
     });
+    if (code === 'broker_permission_unconfirmed') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'standingPermissions.pausedProblem',
+    });
     if (code === 'code_step_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.stepTimedOut',
+    });
+    if (code === WORKFLOW_STEP_STOPPED_BY_PERSON) return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.stoppedByPerson',
     });
     if (code === 'self_target') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.selfTarget',
@@ -884,12 +1002,23 @@ export function describeKnownWorkflowRunFailure(
         ...present(null, GENERIC_RUN_FAILURE),
         message: t('workflows.problem.deploymentEnvironmentUnavailable', { machine: machineLabel?.trim() || null }),
     };
+    if (code === 'deployment_invalid') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.deploymentInvalid',
+    });
     const ownerChange = describeWorkflowEnvironmentOwnerChange(code, recordedMessage);
     if (ownerChange) return { ...present(null, GENERIC_RUN_FAILURE), message: ownerChange };
     const otherPersonRefusal = readOtherPersonRefusalForViewV1(recordedMessage);
     if (otherPersonRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: otherPersonRefusal };
-    const signInRefusal = describeWorkflowStepSignInRefusal(code, recordedMessage);
+    const signInRefusal = describeWorkflowStepSignInRefusal(code, recordedMessage) ?? describeWorkflowAccessRefusal(code, recordedMessage);
     if (signInRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: signInRefusal };
+    if (code === WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1 || code === WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1) {
+        const { key } = WORKFLOW_REMOTE_SESSION_START_REFUSAL_COPY[code];
+        return { ...present(code, GENERIC_RUN_FAILURE), message: t(key) };
+    }
+    // A start by itself found no Agent to work with.
+    if (code === 'selectionRequired') return present(null, { ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.preExecution.engineUnavailable' });
+    const checkoutRefusal = presentSavedCheckoutRefusal(code);
+    if (checkoutRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: checkoutRefusal };
     const workspaceProblem = describeWorkflowWorkspaceProblem(code);
     if (workspaceProblem) return workspaceProblem;
     if (code === 'machine_isolation_sandbox_unavailable') return {
@@ -910,6 +1039,12 @@ export function describeKnownWorkflowRunFailure(
     if (replayRefusal) return present(null, { ...GENERIC_RUN_FAILURE, messageKey: replayRefusal });
     if (code === 'database_finding_trigger_changed') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.databaseFindingTriggerChanged',
+    });
+    if (code === 'prompt_doc_not_found') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'artifacts.promptNotFound',
+    });
+    if (code === 'project_script_not_found') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.projectScriptNotFound',
     });
     if (code === 'database_finding_unreadable') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.databaseFindingUnreadable',
@@ -950,6 +1085,9 @@ export function describeKnownWorkflowRunFailure(
     if (code === 'session_reply_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.sessionReplyTimedOut',
     });
+    if (code === SESSION_HOST_LOST_TURN_ISSUE_CODE) return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'session.transcriptTurnEnd.cutOff',
+    });
     if (code === 'socket_connect_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.homeConnectionTimedOut',
     });
@@ -966,6 +1104,17 @@ export function describeKnownWorkflowRunFailure(
         ?? presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message
         ?? describeComputerNotReady(code);
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;
+}
+
+/** Why a step stopped, for a surface that has room for one sentence: its known cause, its own words, or that this step didn't finish. Never its code. */
+export function describeWorkflowStepStop(reason: NonNullable<WorkflowProgressEnvelopeV1['reason']>, stepName: string | null): string | undefined {
+    const text = describeWorkflowStepEnding({ reason })
+        ?? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message;
+    if (text) return text;
+    return resolveActionExecutionFailureMessage({
+        ok: false, errorCode: reason.code, error: reason.message ?? reason.code, failureCause: reason.failureCause,
+    }, reason.message !== reason.code && reason.message
+        || (stepName ? t('workflows.run.failedStepOnlySentence', { step: stepName }) : '')) || undefined;
 }
 
 /**
@@ -992,25 +1141,74 @@ export function formatWorkflowRunMissedCause(run: Pick<WorkflowRunSummaryV1, 'st
 
 /** The same typed refusal is shown for an Action and a persisted invocation failure. */
 export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): string {
+    if ('kind' in details) return t('workflows.triggers.checks.startRefused', {
+        workflow: details.name ?? t('workflows.triggers.checks.aCheckLead'),
+    });
+    if (details.code === 'ACP_CATALOG_UNAVAILABLE') return t('workflows.recovery.ownAgentUnavailable', { agent: readAcpDefinitionDisplayIdV1(details.definitionId) });
     return details.code === 'provider_secret_missing'
         ? presentMissingPresetSecret(details.missingPresetSecret)
         : t(`workflows.problem.conversationChecks.${details.reason}`);
 }
 
+/** The browser's own reason for not opening a page, as a Workflow step records it (`net::ERR_…`), by what a person can tell apart. */
+const PAGE_NOT_OPENED_KEYS = [
+    [/^net::ERR_CONNECTION_REFUSED$/, 'workflows.recovery.pageNotOpened.refused'],
+    [/^net::ERR_NAME_(NOT_RESOLVED|RESOLUTION_FAILED)$/, 'workflows.recovery.pageNotOpened.unknownAddress'],
+    [/^net::ERR_(CONNECTION_(RESET|CLOSED|ABORTED)|EMPTY_RESPONSE)$/, 'workflows.recovery.pageNotOpened.cut'],
+    [/^net::ERR_(CERT|SSL)_/, 'workflows.recovery.pageNotOpened.notSecure'],
+    [/^net::ERR_(CONNECTION_)?TIMED_OUT$|^navigation_timeout$/, 'workflows.recovery.pageNotOpened.timedOut'],
+    [/^navigation_download$/, 'workflows.recovery.pageNotOpened.download'],
+    [/^net::ERR_/, 'workflows.recovery.pageNotOpened.notOpened'],
+] as const;
+
+function describeWorkflowPageNotOpened(cause: ActionFailureCauseV1 | undefined, execution: WorkflowProgressEnvelopeV1['execution']): string | null {
+    const recorded = cause === undefined ? undefined
+        : 'nativeErrorCode' in cause && cause.nativeErrorCode || 'nativeErrorReason' in cause && cause.nativeErrorReason || undefined;
+    const key = recorded === undefined ? undefined : PAGE_NOT_OPENED_KEYS.find(([pattern]) => pattern.test(recorded))?.[1];
+    return key === undefined ? null : t(key, { address: readWorkflowPageAddress(execution) });
+}
+
+/** The page a Browser step was to open, without its query: that part can carry a sign-in. */
+function readWorkflowPageAddress(execution: WorkflowProgressEnvelopeV1['execution']): string | null {
+    if (execution?.kind !== 'action') return null;
+    const { url, target } = execution.input;
+    const address = typeof url === 'string' ? url : isJsonObject(target) && typeof target.url === 'string' ? target.url : null;
+    return address !== null && /^https?:\/\//i.test(address) ? formatBrowserDisplayUrl(address.replace(/[?#].*$/s, '')) : null;
+}
+
 /**
- * What a step's own record says beyond its code: a Code step that ran out of time before it could answer anything, and
- * an answer whose question was closed or replaced before the answer arrived.
+ * What a step's own record says beyond its code: a Code step that ran out of time and may have changed something, a page
+ * the browser couldn't open, a question only a person may answer, an answer whose question was closed or replaced, or a delegation whose Session could not resume.
  */
-export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelopeV1, 'reason' | 'execution'>): string | null {
-    const { reason, execution } = progress;
-    if (reason?.code === 'code_step_timeout') {
-        const cause = reason.failureCause;
-        return cause?.phase === WORKFLOW_CODE_TIMEOUT_PHASE_V1 && 'nativeErrorReason' in cause
-            && cause.nativeErrorReason === WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1
-            ? t('workflows.recovery.codeTimedOutBeforeAnswer') : t('workflows.recovery.stepTimedOut');
+export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelopeV1, 'reason' | 'execution' | 'result'>): string | null {
+    const { reason, execution, result } = progress;
+    if (reason?.code === 'execution_run_target_unavailable' && isWorkflowSessionResumeFailure(result)) {
+        return t('session.inactiveNotResumableNoticeTitle');
     }
+    if (reason?.code === 'code_step_timeout') {
+        // Code that ran out of time may already have changed something, so a retry is never called harmless.
+        return reason.failureCause?.phase === WORKFLOW_CODE_TIMEOUT_PHASE_V1
+            ? t('workflows.invocationState.outcome_uncertain') : t('workflows.recovery.stepTimedOut');
+    }
+    const pageNotOpened = describeWorkflowPageNotOpened(reason?.failureCause, execution);
+    if (pageNotOpened !== null) return pageNotOpened;
+    const questionRefusal = describeQuestionAnswerRefusal(reason?.failureCause?.errorCode);
+    if (questionRefusal !== null) return questionRefusal;
     return reason?.code === 'stale' && execution?.kind === 'action' && isSessionAttentionResponseActionId(execution.actionId)
         ? t('workflows.recovery.answerCameTooLate') : null;
+}
+
+function isWorkflowSessionResumeFailure(result: WorkflowProgressEnvelopeV1['result']): boolean {
+    const isSessionResumeFailure = (details: unknown) =>
+        ExecutionRunStartFailureDetailsV1Schema.safeParse(details).data?.reason === 'session_resume_failed';
+    if (isSessionResumeFailure(result)) return true;
+
+    const outcomes = isJsonObject(result) ? result.perEngineOutcome : undefined;
+    return Array.isArray(outcomes) && outcomes.length > 0 && outcomes.every(value => {
+        const outcome = ReviewReviewerOutcomeV1Schema.safeParse(value).data;
+        return outcome?.outcome === 'launch_failed' && outcome.errorCode === 'execution_run_target_unavailable'
+            && isSessionResumeFailure(outcome.details);
+    });
 }
 
 export function describeWorkflowActionInputFailure(progress: Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'reason' | 'validationIssues'>): string | null {
@@ -1032,15 +1230,42 @@ export function formatWorkflowVisibilityTeamFailure(code: string | null | undefi
         : t('workflows.start.visibility.loadFailed');
 }
 
-/** A Save can name the exact step and operand whose Action is unavailable. */
-export function readWorkflowSaveStepIssues(error: unknown): readonly WorkflowValidationIssue[] {
-    if (!(error instanceof WorkflowActionError) || error.code !== 'target_unavailable') return [];
+/** Definition Save refusals can identify a step Action or an unreadable Team reference. */
+export function readWorkflowSaveIssues(error: unknown): Readonly<{
+    kind: 'steps' | 'fields';
+    issues: readonly WorkflowValidationIssue[];
+}> | null {
+    if (!(error instanceof WorkflowActionError)) return null;
+    const kind = error.code === 'target_unavailable' ? 'steps' : error.code === 'invalid_input' ? 'fields' : null;
+    if (kind === null) return null;
     const { rawDetails } = error;
-    if (!rawDetails || typeof rawDetails !== 'object' || !('issues' in rawDetails) || !Array.isArray(rawDetails.issues)) return [];
-    return rawDetails.issues.flatMap((value: unknown) => {
+    if (!rawDetails || typeof rawDetails !== 'object' || !('issues' in rawDetails) || !Array.isArray(rawDetails.issues)) return null;
+    const issues = rawDetails.issues.flatMap((value: unknown) => {
         const { data: issue } = WorkflowValidationIssueV1Schema.safeParse(value);
-        return issue?.code === 'target_unavailable' && issue.severity === 'error' && issue.blockId && issue.path ? [issue] : [];
+        if (issue?.code !== 'target_unavailable' || issue.severity !== 'error' || !issue.path) return [];
+        return (kind === 'steps' ? Boolean(issue.blockId) : !issue.blockId && issue.path.startsWith('/')) ? [issue] : [];
     });
+    return issues.length > 0 ? { kind, issues } : null;
+}
+
+function formatWorkflowSaveFieldSegment(segment: string): string {
+    switch (segment) {
+        case 'defaults': return t('workflows.editor.defaultsTitle');
+        case 'profileId': return t('artifacts.teamReferences.kinds.preset');
+        case 'roleId': return t('artifacts.teamReferences.kinds.role');
+        default: return formatWorkflowFieldLabel(segment);
+    }
+}
+
+export function formatWorkflowSaveFieldIssues(issues: readonly WorkflowValidationIssue[]): string {
+    return [
+        t('artifacts.teamReferences.title'),
+        ...issues.map(issue => {
+            const field = issue.path.slice(1).split('/').map(segment =>
+                formatWorkflowSaveFieldSegment(segment.replaceAll('~1', '/').replaceAll('~0', '~'))).join(' · ');
+            return t('workflows.page.saveStatus.compareFieldOf', { part: issue.message, field });
+        }),
+    ].join('\n');
 }
 
 /** Convenience for the surfaces that show one sentence rather than a state card. */

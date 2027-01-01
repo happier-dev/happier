@@ -9,13 +9,12 @@ import {
     PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT} from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
 import {
     createFeatureDecision} from '@happier-dev/protocol/features/decision';
-import {
-    createEphemeralPeerRouteProofHandleV2} from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import {
     createDirectRouteGrantSigningInputV2,
     type DirectRouteGrantPayloadV2} from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { getStorage } from '@/sync/domains/state/storageStore';
 
@@ -75,7 +74,7 @@ const relayOpen: PeerTcpTunnelOpenV1 = {
         },
         signature: {
             keyId: 'relay_key_1',
-            alg: 'Ed25519',
+            alg: 'ml-dsa-65',
             valueBase64Url: 'AbCdEf012_-',
         },
     },
@@ -111,15 +110,15 @@ describe('openPeerTcpTunnel', () => {
         const openTunnel = mod.openPeerTcpTunnel;
         if (typeof openTunnel !== 'function') throw new Error('canonical tunnel client missing');
         const handle = createEphemeralPeerRouteProofHandleV2({ randomBytes: (length) => new Uint8Array(length).fill(4) });
-        const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
         const payload: DirectRouteGrantPayloadV2 = {
             v: 2, grantId: 'native-grant', accountId: 'user_1', machineId: 'machine_1', flowKind: 'tcp_tunnel', routeKind: 'iroh_peer',
             scope: { kind: 'tcp_tunnel', tunnelId: 'tun_1', allowedPorts: [3000] },
             iat: 1000, exp: 301000, aud: 'happier-daemon-route-grant', endpointFingerprint: 'b'.repeat(64),
             iroh: { initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, target: { machineId: 'machine_1', endpointId: 'b'.repeat(64) }, operationKind: 'tcp_tunnel' },
-            proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: handle.publicKeyBase64Url,
+            proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: handle.publicKeyBase64Url,
         };
-        const grant = { payload, signature: { keyId: 'test-key', alg: 'Ed25519' as const, valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKey.secretKey)).toString('base64url') } };
+        const grant = { payload, signature: { keyId: 'test-key', alg: 'ml-dsa-65' as const, valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKey.secretKey)).toString('base64url') } };
         const nativeOpen = { ...open, v: 2 as const, routeKind: 'iroh_peer' as const, grant, proof: handle.sign(grant) };
         const stopped: string[] = [];
         const capability = 'c'.repeat(64);

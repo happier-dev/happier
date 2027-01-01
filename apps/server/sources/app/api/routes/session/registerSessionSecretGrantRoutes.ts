@@ -30,7 +30,7 @@ import {
 } from "@/app/session/secretGrants/sessionSecretGrants";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
-import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
+import { isDirectMachineSignIn, isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { type Fastify } from "../../types";
 
@@ -48,7 +48,12 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         }
         const restricted = request.restrictedMachineSessionAdmission;
         const proof = request.headers[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER];
+        const token = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
         const body = request.body;
+        if (restricted?.kind === "selected_grants" && body.operation === "pick"
+            && (typeof proof !== "string" || proof !== token)) {
+            return reply.code(403).send({ ok: false, error: "machine_unavailable" });
+        }
         if (body.operation === "pick" && body.modelChange) {
             if (typeof proof !== "string") {
                 return reply.code(403).send({ ok: false, error: "machine_unavailable" });
@@ -121,17 +126,19 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         const presentUserIssuer = isNonMachinePresentUserSignIn(request)
             && !(changesAttachedSelection && (request.authOtherComputer || request.externalActionExecutionAuthorized));
         const actor = { accountId: request.userId, presentUserIssuer,
+            attachedSavedSecretIssuer: presentUserIssuer && !request.authOtherComputer && isVerifiedPresentPersonRequest(request),
             ...(presentUserIssuer && request.authSignInId ? { requesterSignInIssuerEpoch: request.authTokenEpoch } : {}),
+            ...(request.authAuthority === 'account_automation' && isDirectMachineSignIn(request)
+                ? { agentMachineSignInId: request.authSignInId } : {}),
             ...(request.authSignInId && (request.authMachineId && isVerifiedPresentPersonRequest(request)
                 || request.authOtherComputer?.machineId === request.body.machineId)
                 ? { machineSignInId: request.authSignInId } : {}),
             ...(typeof proof === 'string' ? { restrictedSpawnPublicationProof: proof } : {}),
             ...(request.body.operation === "pick" ? { authentication: readSessionAccessAuthenticationFromRequest(request) } : {}),
-            ...(restricted?.kind === "selected_grants" && request.body.operation === "set" ? { enrolledStepIssuer: true } : {}),
+            ...(restricted?.kind === "selected_grants" && (body.operation === "set" || body.operation === "pick") ? { enrolledStepIssuer: true } : {}),
             ...(restricted?.kind === "selected_grants" ? { installedReaderAccountId: restricted.custodianAccountId } : {}) };
         const access = (tx: Parameters<typeof accessSessionSecretGrantsInTx>[0]) =>
             accessSessionSecretGrantsInTx(tx, actor, request.body);
-        const token = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
         const start = restricted?.kind === "selected_grants" ? restricted.apiTokenStart : undefined;
         if (request.body.operation === "read" && start && typeof token === "string") {
             await inTx(tx => publishApiTokenStartSecretsInTx(tx, { binding: start, token, sessionId: request.params.sessionId }));

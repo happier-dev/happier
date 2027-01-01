@@ -18,6 +18,7 @@ export const pageChanges = createPageChangesTranslations({
     valueBodyReady: "Strona już o kilka pyta. Zmień jedną, bez wydania.",
     notInApp: "Nie w aplikacji. Pokazuje to, co przyniosło ostatnie wydanie, więc stąd jej nie zmienisz.",
     noAddress: "Happier nie zna jeszcze adresu tej strony. Pozna go po pierwszym wydaniu stąd.",
+    noDomain: "Happier nie ma jeszcze adresu tej strony. Dodaje się go w „Domenach”.",
     whichPage: "Która strona ma być lepsza?",
     whichPageEdit: "Którą stronę chcesz zmienić?",
     searchPage: "Szukaj albo wpisz adres",

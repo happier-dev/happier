@@ -191,13 +191,12 @@ describe('core e2e: socket-first runtime route counts', () => {
     });
   }, 240_000);
 
-  it('limits concurrent existing-session attach detail reads during daemon spawn bursts', async () => {
+  it('reuses session-control details when reopening existing sessions in a daemon spawn burst', async () => {
     const testDir = run.testDir(`socket-first-attach-burst-${randomUUID()}`);
     server = await startServerLight({ testDir, dbProvider: 'sqlite' });
     const auth = await createTestAuth(server.baseUrl);
     proxy = await startHttpRequestRecordingProxy({
       targetBaseUrl: server.baseUrl,
-      delayRequestMs: (request) => isSessionDetailRead(request) ? 300 : 0,
     });
 
     daemonHomeDir = resolve(join(testDir, 'daemon-home'));
@@ -237,20 +236,23 @@ describe('core e2e: socket-first runtime route counts', () => {
       HAPPIER_WEBAPP_URL: proxy.baseUrl,
       HAPPIER_CLAUDE_PATH: fakeClaudePath,
       HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLogPath,
-      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-      HAPPIER_DAEMON_REATTACH_CATCHUP_CONCURRENCY: '4',
     };
 
     daemon = await startTestDaemon({
       testDir,
       happyHomeDir: daemonHomeDir,
       env: daemonEnv,
+      requireMachineControlReady: true,
       cleanupDescendantsOnExit: true,
     });
 
     proxy.clear();
     const spawnResults = await Promise.all(sessionIds.map((sessionId) =>
-      daemonControlPostJson({
+      daemonControlPostJson<{
+        success: boolean;
+        errorCode?: string;
+        errorDetail?: { code?: string; failureCause?: { code?: string } };
+      }>({
         port: daemon!.state.httpPort,
         path: '/spawn-session',
         controlToken: daemon!.state.controlToken,
@@ -259,22 +261,23 @@ describe('core e2e: socket-first runtime route counts', () => {
           existingSessionId: sessionId,
           backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
           terminal: { mode: 'plain' },
-          environmentVariables: daemonEnv,
         },
         timeoutMs: 180_000,
       })));
 
     for (const result of spawnResults) {
-      expect(result.status).toBe(200);
+      const { errorCode, errorDetail } = result.data;
+      const failure = [errorCode, errorDetail?.code, errorDetail?.failureCause?.code].filter(Boolean).join(' / ');
+      expect(result.status, failure).toBe(200);
       expect(result.data.success).toBe(true);
     }
 
     const detailReads = proxy.entries().filter(isSessionDetailRead);
-    expect(detailReads).toHaveLength(sessionIds.length);
-    expect(proxy.maxConcurrent(isSessionDetailRead)).toBeLessThanOrEqual(4);
-    expect(new Set(detailReads.map((entry) => entry.headers['x-happier-request-purpose']))).toEqual(
-      new Set(['session-detail:manual-recovery']),
+    const sessionControlReads = detailReads.filter((entry) => requestPurpose(entry) === 'session-detail:session-control');
+    expect(new Set(sessionControlReads.map((entry) => entry.path.split('?')[0]))).toEqual(
+      new Set(sessionIds.map((sessionId) => `/v2/sessions/${sessionId}`)),
     );
+    expect(detailReads.filter((entry) => requestPurpose(entry) === 'session-detail:manual-recovery')).toEqual([]);
 
     const list = await daemonControlPostJson<{ children?: unknown[] }>({
       port: daemon.state.httpPort,

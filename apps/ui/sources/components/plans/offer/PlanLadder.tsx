@@ -144,7 +144,7 @@ export const PlanLadder = React.memo(function PlanLadder(
             size="small"
             display="secondary"
             style={styles.actionFull}
-            title={shown === billed ? t('planInterval.keepYearly')
+            title={shown === billed ? t(billed === 'year' ? 'planInterval.keepYearly' : 'planInterval.keepMonthly')
               : shown === 'year' ? t('planInterval.switchToYearly') : t('planInterval.switchToMonthly')}
             loading={props.busyPlanId === column.id}
             disabled={props.busyPlanId !== null && props.busyPlanId !== column.id}

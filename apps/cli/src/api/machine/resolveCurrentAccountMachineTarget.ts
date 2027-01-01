@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
@@ -8,7 +9,7 @@ import { z } from 'zod/mini';
 import { ExternalActionMachineBootstrapV1Schema, type ExternalActionMachineBootstrapV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { AccessibleMachineAccessV1Schema, type AccessibleMachineAccessV1, type MachineAccessRoleV1, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { AccessibleMachineAccessV1Schema, MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, type AccessibleMachineAccessV1, type MachineAccessRoleV1, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveMachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
 import { DevcontainerChildProjectionV1Schema, type DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { isMachineReachableV1, isMachineReportedOfflineV1, type MachinePresenceV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
@@ -26,6 +27,8 @@ import { PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE } from '@happier-dev/prot
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+
+const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
 
 // The machine bootstrap rows reuse the one Protocol-owned external Action
 // bootstrap projection; this parser adds the legacy/full-account presence and
@@ -95,7 +98,7 @@ export async function isAnotherPersonsMachine({ credentials, machineId, signal, 
   credentials: StoredCredentials; machineId: string; signal?: AbortSignal; sessionStart?: AccessibleMachineAccessV1['sessionStart'];
 }>): Promise<boolean> {
   const [machine] = await listCurrentAccountMachines({ token: credentials.token, credentials, machineIds: [machineId],
-    projection: 'hostFacts', ...(signal ? { signal } : {}) });
+    projection: 'hostFacts', ...(sessionStart ? { includeAccessClass: true } : {}), ...(signal ? { signal } : {}) });
   return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token)
     && (sessionStart === undefined || machine.access.sessionStart === sessionStart);
 }
@@ -111,6 +114,8 @@ export async function listCurrentAccountMachines(params: Readonly<{
   signal?: AbortSignal;
   /** Full publications include offline daemon state. Host facts omit private content. */
   projection?: 'hostFacts' | 'fullPublication';
+  /** The Home says how this Account's Sessions start there (`access.sessionStart`) only when asked. */
+  includeAccessClass?: true;
   machineIds?: readonly string[];
   sharedWithTeamId?: string;
   requestHeaders?: CurrentAccountReadHeaders;
@@ -145,7 +150,8 @@ export async function listCurrentAccountMachines(params: Readonly<{
         ...(compactOffline ? { daemonStateScope: 'active' } : {}),
       } } : {}),
       headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers,
-        ...(params.projection === 'hostFacts' ? { Accept: batch ? MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 : 'application/json;happier-machine-projection=host-facts' } : {}) },
+        ...(params.includeAccessClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {}),
+        ...(params.projection === 'hostFacts' ? { Accept: batch || params.includeAccessClass ? MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 : 'application/json;happier-machine-projection=host-facts' } : {}) },
       timeout: 20_000,
       ...(exactId === undefined ? {} : { validateStatus: acceptsCurrentAccountMachinePublicationStatus }),
       ...(params.signal ? { signal: params.signal } : {}),
@@ -156,7 +162,7 @@ export async function listCurrentAccountMachines(params: Readonly<{
       : await axios.get<unknown>(`${serverHttpBaseUrl}${path}`, config);
     params.signal?.throwIfAborted();
     if (projection && !await projection.isCurrent()) throw new Error('Requester Machine inventory authority retired');
-    const data = batch ? MachineReadBatchResponseV1Schema.parse(response.data).results
+    const data = batch ? machineBatchAnswer.parse(response.data).results
       .flatMap(result => result.status === 'found' ? [result.machine] : []) : response.data;
     return await projectCurrentAccountMachineInventory({ ...params, serverHttpBaseUrl },
       exactId === undefined ? data : readCurrentAccountMachinePublicationRows(response), demandedIds);
@@ -384,6 +390,7 @@ export async function resolveCurrentAccountAdministrationMachine(params: Paramet
 export async function resolveCurrentAccountMachineTarget(params: Readonly<{
   token: string;
   requestedMachineId?: string;
+  allowSoleInactiveMachine?: boolean;
   serverHttpBaseUrl?: string;
   signal?: AbortSignal;
 }>): Promise<CurrentAccountMachineTargetResolution> {
@@ -400,23 +407,23 @@ export async function resolveCurrentAccountMachineTarget(params: Readonly<{
 
   try {
     const inventory = await listCurrentAccountMachines(params);
-    const candidates = inventory
-      // A restricted Runner is a Session-scoped target chosen explicitly, never
-      // an automatic current-daemon selection.
-      .filter((row) => (
-        row.kind === 'persistent'
-        && isMachineReachableV1({ machine: row }) && row.revokedAt === null && row.replacedByMachineId === null
-        && (!row.access || row.access.accessState === 'ready')
-      ))
-      .map((row) => ({ machineId: row.id, machineLabel: row.label }));
+    // A restricted Runner is a Session-scoped target chosen explicitly.
+    const currentMachines = inventory.filter(row => row.kind === 'persistent'
+      && row.revokedAt === null && row.replacedByMachineId === null);
+    const eligible = currentMachines.filter(row => !row.access || row.access.accessState === 'ready');
+    const reachable = eligible.filter(row => isMachineReachableV1({ machine: row }));
+    // Session start can address the only eligible Machine and let Home wait for it.
+    const candidates = (reachable.length === 0 && params.allowSoleInactiveMachine && eligible.length === 1 ? eligible : reachable)
+      .map(row => ({ machineId: row.id, machineLabel: row.label }));
     if (candidates.length === 0) {
-      const currentMachines = inventory.filter(row => row.kind === 'persistent'
-        && row.revokedAt === null && row.replacedByMachineId === null);
+      const selectionHint = params.allowSoleInactiveMachine && eligible.length > 1
+        ? ` Select a Machine with --machine-id (${eligible.map(row => row.id).join(', ')}).`
+        : '';
       if (currentMachines.every(row => !isMachineReachableV1({ machine: row }))) return {
-        kind: 'unavailable', code: 'machine_offline', message: 'No active machine is available.',
+        kind: 'unavailable', code: 'machine_offline', message: `No active machine is available.${selectionHint}`,
         details: { machineIds: currentMachines.map(row => row.id) },
       };
-      return unavailable('no_current_machine', 'No current machine is available.');
+      return unavailable('no_current_machine', `No current machine is available.${selectionHint}`);
     }
     if (candidates.length > 1) return { kind: 'selection_required', candidates };
     return { kind: 'selected', target: candidates[0]! };

@@ -16,6 +16,8 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { AgentStateRequestStore } from './agentStateRequestStore';
 import { createDeferred } from '@/testkit/async/deferred';
+import type { SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { readAgentQuestionAnswerRefusalV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 class QuestionSession {
@@ -25,6 +27,8 @@ class QuestionSession {
     yielded: string[] = [];
     waitingTurnId: string | null = null;
     stoppedQuestionTurnIds: string[] = [];
+    turnMutations: SessionTurnMutationV1[] = [];
+    async enqueueSessionTurnMutation(mutation: SessionTurnMutationV1) { this.turnMutations.push(mutation); }
     requestStore!: AgentStateRequestStore;
     bindAgentStateRequestStore(store: AgentStateRequestStore) { this.requestStore = store; }
     private readonly archiveEvents = new EventEmitter();
@@ -88,8 +92,106 @@ const managerAnswerContext: RpcHandlerContext = { ...origin, callerAuthority: 'a
         caller: { kind: 'session', sessionId: 'manager', starterDepth: 0, turnDepth: 0 } },
 };
 const form = { type: 'decision', questions: [{ id: 'revision', type: 'text', prompt: 'Which revision?' }] };
+const proposal = { sentence: 'Send accepted answers into the support conversation.', actionRef: 'happier.channels/actions/conversation/send-answer-v1' };
+const proposalOrigin: RpcHandlerContext = {
+    ...origin,
+    readAnswerConsentProposal: async draft => ({
+        actionRef: draft.actionRef,
+        sentence: draft.sentence,
+        accountName: 'Support',
+        ownerName: 'Acme',
+        people: 'The support conversation',
+        scope: { kind: 'plugin_target', targetKey: 'conversation-support' },
+    }),
+};
 
 describe('needs-you at the registered question owner', () => {
+    describe('a question about a Task that gives the Project a key', () => {
+        const about = { type: 'decision', mode: 'continue', assumption: 'the pages without prices', task: { taskId: 'job' },
+            projectSecret: { name: 'PRODUCTS_API_KEY', choiceId: 'add' },
+            questions: [{ id: 'key', type: 'singleChoice', prompt: 'I need the key.',
+                choices: [{ id: 'add', label: 'The key' }, { id: 'later', label: 'Not now' }] }] };
+        const raise = async (task: { taskId: string; ownerAccountId?: string }, authenticated: () => Promise<string | null>) => {
+            const session = Object.assign(new QuestionSession(), { getAuthenticatedAccountId: authenticated });
+            new QuestionHandler(session as never);
+            const result = await session.call({ ...about, task }, origin);
+            return { result, requests: Object.values(session.state.requests ?? {}) };
+        };
+
+        it('stores whose Task it is: the Account the Session works for, not the installed one', async () => {
+            // The Session's own manager snapshot carries the installed Account, `account`.
+            const { result, requests } = await raise({ taskId: 'job' }, async () => 'requester');
+            expect(result).toMatchObject({ ok: true });
+            expect(requests).toMatchObject([{ arguments: { task: { taskId: 'job', ownerAccountId: 'requester' }, projectSecret: about.projectSecret } }]);
+            expect(requests[0]!.questionV1).not.toHaveProperty('task');
+            expect(readAgentQuestionAnswerRefusalV1({ kind: 'user_action', questionV1: requests[0]!.questionV1, questionKind: requests[0]!.questionKind }))
+                .toBe('question_kind_unknown');
+        });
+        it('keeps the owner the Agent named', async () => {
+            const { requests } = await raise({ taskId: 'job', ownerAccountId: 'jonas' }, async () => 'requester');
+            expect(requests).toMatchObject([{ arguments: { task: { taskId: 'job', ownerAccountId: 'jonas' } } }]);
+        });
+        it.each([
+            ['is not known', async () => null],
+            ['cannot be read', async () => { throw new Error('offline'); }],
+        ])('asks nothing when the Task’s owner %s', async (_, authenticated) => {
+            const { result, requests } = await raise({ taskId: 'job' }, authenticated);
+            expect(result).toEqual({ ok: false, errorCode: 'question_task_owner_unavailable' });
+            expect(requests).toEqual([]);
+        });
+    });
+
+    it('publishes the agent proposal on its own Session question and refuses an agent answer', async () => {
+        const session = new QuestionSession();
+        new QuestionHandler(session as never);
+        await expect(session.call({ ...form, mode: 'wait', proposal }, proposalOrigin)).resolves.toMatchObject({ ok: true });
+        const id = origin.sessionActionOrigin!.requestId;
+        expect(AgentStateSchema.parse(session.state).requests?.[id]?.questionV1).toMatchObject({ lasting: true, proposal });
+        const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer');
+        expect(await answer?.({ id, approved: true, answers: { revision: ['Allow'] } }, managerAnswerContext)).toMatchObject({ ok: false });
+        expect(session.state.requests?.[id]?.questionV1).toMatchObject({ proposal });
+    });
+
+    it.each(['allowed', 'keep_asking'] as const)('records %s on the same proposed question when reopened', async answerConsentOutcome => {
+        const transcript: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
+        const session = Object.assign(new QuestionSession(), {
+            enqueueAgentMessageCommitted: async (agentId: string, data: ACPMessageData, options: CommittedTranscriptMessageOptions) => {
+                const seq = transcript.length + 1;
+                const row = normalizeRawMessage(`message-${seq}`, options.localId, options.createdAt ?? 0, {
+                    role: 'agent', content: { type: 'acp', agentId, data },
+                }, { seq });
+                if (!row) throw new Error('Question transcript row did not normalize');
+                transcript.push(row);
+                return { persisted: true, delivered: true };
+            },
+        });
+        new QuestionHandler(session as never);
+        await expect(session.call({ type: 'decision', mode: 'wait', proposal }, proposalOrigin)).resolves.toMatchObject({ ok: true });
+        const id = origin.sessionActionOrigin!.requestId;
+        const request = session.state.requests![id]!;
+        const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+        const actor = { kind: 'accountUser' as const, accountId: 'account', relationship: 'owner' as const };
+        const owner = { signal: new AbortController().signal, callerAuthority: 'present_user' as const,
+            authorization: { kind: 'session.permission.respond' as const, sessionId: session.sessionId, actor } };
+        const submitted = { id, turnId: request.turnId, requestCreatedAt: request.createdAt, approved: true, answerConsentOutcome };
+        expect(await answer(submitted, managerAnswerContext)).toMatchObject({ ok: false });
+        expect(await answer(submitted, { ...owner, authorization: { ...owner.authorization,
+            actor: { ...actor, accountId: 'collaborator', relationship: 'sharedApprover' },
+        } })).toMatchObject({ ok: false });
+        expect(await answer({ ...submitted, requestCreatedAt: request.createdAt + 1 }, owner))
+            .toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+        expect(session.state.requests?.[id]).toEqual(request);
+        expect(await answer(submitted, owner)).toBeUndefined();
+
+        const loaded = AgentStateSchema.parse(JSON.parse(JSON.stringify(session.state)));
+        expect(loaded.requests?.[id]).toBeUndefined();
+        expect(loaded.completedRequests?.[id]).toMatchObject({ status: 'approved', answerConsentOutcome });
+        const reopened = reducer(createReducer(), transcript, loaded);
+        expect(reopened.messages.filter(row => row.kind === 'tool-call' && row.tool.permission?.id === id)).toMatchObject([{ tool: {
+            permission: { id, status: 'approved', questionAnswer: { answerConsentOutcome } },
+        } }]);
+    });
+
     it.each(['answered', 'canceled', 'passed back then answered', 'secret answer refused after yield'] as const)('shows a raised question once and settles it in the shared transcript when %s', async outcome => {
         const transcript: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
         const published: ACPMessageData[] = [];
@@ -122,14 +224,22 @@ describe('needs-you at the registered question owner', () => {
         ] } };
         const messages = () => reducer(createReducer(), transcript).messages;
         expect(transcript).toHaveLength(1);
-        expect(listPendingRequests(facts, messages())).toMatchObject([shown]);
+        const recipientRows = messages();
+        const source = recipientRows.find(row => row.kind === 'tool-call' && row.tool.permission?.id === requestId);
+        expect(source).toBeDefined();
+        expect(listPendingRequests(facts, recipientRows)).toMatchObject([{ ...shown, messageId: source!.id }]);
         const ownerState = AgentStateSchema.parse(session.state);
         const ownerView = createReducer();
-        reducer(ownerView, [], ownerState);
-        reducer(ownerView, transcript, ownerState);
-        const ownerRows = [...ownerView.messages.values()];
-        expect(ownerRows.filter(row => row.tool?.permission?.id === requestId)).toHaveLength(1);
-        expect(listPendingRequests({ ...facts, agentState: ownerState, permissionRelationship: 'owner' }, messages())).toMatchObject([shown]);
+        const ownerFacts = { ...facts, agentState: ownerState, permissionRelationship: 'owner' as const };
+        const beforeSource = reducer(ownerView, [], ownerState).messages;
+        const requestsWithoutSource = listPendingRequests(ownerFacts, beforeSource);
+        expect(requestsWithoutSource).toMatchObject([shown]);
+        expect(requestsWithoutSource[0]).not.toHaveProperty('messageId');
+
+        const ownerRows = reducer(ownerView, transcript, ownerState).messages
+            .filter(row => row.kind === 'tool-call' && row.tool.permission?.id === requestId);
+        expect(ownerRows).toHaveLength(1);
+        expect(listPendingRequests(ownerFacts, ownerRows)).toMatchObject([{ ...shown, messageId: ownerRows[0]!.id }]);
         expect(listPendingRequests({ ...facts, active: false }, messages())).toEqual([]);
 
         const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
@@ -148,6 +258,9 @@ describe('needs-you at the registered question owner', () => {
         const secretRefused = outcome === 'secret answer refused after yield';
         if (outcome === 'canceled') {
             await expect(session.call({ requestId, withdraw: 'Already resolved' }, origin)).resolves.toMatchObject({ ok: true });
+            expect(session.turnMutations).toMatchObject([{
+                sessionId: session.sessionId, turnId: request.turnId, action: 'cancel', reason: 'question_withdrawn',
+            }]);
         } else {
             const answers = { revision: [privateAnswer], ...(secretRefused ? { secret: [privateValue] } : {}) };
             const response = await answer({ ...occurrence, approved: true, answers }, owner);

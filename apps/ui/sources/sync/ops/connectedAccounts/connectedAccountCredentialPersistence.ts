@@ -94,8 +94,21 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
         const row = await readCredential(ref);
         return row?.metadata.secretLocation === 'broker' ? row : null;
     };
+    const prepareBrokerCredential = async (input: Readonly<{
+        ref: QualifiedConnectedAccountRef;
+        kept: BrokerConnectedAccountCredentialV1;
+        metadata?: QualifiedConnectedAccountCredentialMetadataV4;
+    }>) => {
+        const authenticationModeId = input.kept.signedEntry.entry.authenticationModeId;
+        const kept = parseBrokerCredential(input.ref, input.kept, authenticationModeId);
+        return {
+            ref: input.ref, authenticationModeId,
+            content: await content.seal('credential', undefined, kept),
+            metadata: { ...input.metadata ?? { kind: 'oauth' as const, scopes: [] }, secretLocation: 'broker' as const },
+        };
+    };
     return {
-        content, readCredential, openBrokerCredential, readBrokerCredentialSnapshot,
+        content, readCredential, openBrokerCredential, readBrokerCredentialSnapshot, prepareBrokerCredential,
         async readBrokerCredential(ref: QualifiedConnectedAccountRef) {
             const row = await readBrokerCredentialSnapshot(ref);
             return row ? openBrokerCredential(row) : null;
@@ -108,15 +121,7 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
             metadata?: QualifiedConnectedAccountCredentialMetadataV4;
             stagedAccountConfigurationContent?: unknown;
         }>) {
-            const authenticationModeId = input.kept.signedEntry.entry.authenticationModeId;
-            const kept = parseBrokerCredential(input.ref, input.kept, authenticationModeId);
-            const mutation = {
-                ref: input.ref, authenticationModeId,
-                content: await content.seal('credential', undefined, kept),
-                metadata: { ...input.metadata ?? { kind: 'oauth' as const, scopes: [] }, secretLocation: 'broker' as const },
-                savedSecretResourceIds: [],
-                directExportContract: null,
-            };
+            const mutation = { ...await prepareBrokerCredential(input), savedSecretResourceIds: [], directExportContract: null };
             const staged = input.stagedAccountConfigurationContent;
             let initialConfiguration;
             if (input.expectedCredentialRevision === null && staged !== undefined) {

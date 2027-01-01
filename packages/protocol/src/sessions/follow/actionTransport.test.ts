@@ -5,6 +5,79 @@ import { normalizeSessionListFilterV1 } from '../listFilter/sessionListFilterV1.
 import { isSessionFollowActionHttpRequestV1, parseSessionFollowActionResponse, resolveSessionFollowActionRequest } from './actionTransport.js';
 import { sealSessionFollowRuleContentV1 } from './sessionFollowRuleContentCodecV1.js';
 import { pageFollowListV1 } from './sessionFollowListV1.js';
+import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { FollowPolicyV1Schema } from './sessionFollowPolicyV1.js';
+import { SetSessionFollowSourceRequestSchema } from './sessionFollowSourcesApi.js';
+
+describe('Follow answers from a newer Home', () => {
+  const receiver = { kind: 'session', sessionId: 'receiver' };
+  const pair = { receiver, source: { kind: 'session', sessionId: 'source' } };
+  const policy = { preset: 'custom', events: { needs_you: { decision: { delivery: 'interrupt' } } } };
+  const row = { sourceSessionId: 'source', destinationSessionId: 'receiver',
+    deliveryState: 'eligible', hasPendingUpdates: true, policy };
+  const addFields = (value: unknown, ruleFilter = false): unknown => {
+    if (Array.isArray(value)) return value.map(child => addFields(child, ruleFilter));
+    if (!value || typeof value !== 'object') return value;
+    return {
+      ...Object.fromEntries(Object.entries(value).map(([key, child]) => [key,
+        ruleFilter && key === 'filter' ? child : addFields(child, ruleFilter)])),
+      futureField: true,
+    };
+  };
+  const rule = { ruleId: 'rule', receiver, version: 1,
+    definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy } };
+  const rulePair = { receiver, source: { kind: 'rule', ruleId: rule.ruleId } };
+  const ruleDefinition = { v: 1, enabled: true, filter: rule.definition.filter };
+
+  it.each([
+    { name: 'set', action: 'follow.set', input: { ...pair, policy }, answer: { changed: true, source: row } },
+    { name: 'list', action: 'follow.list', input: { direction: 'following', receiver },
+      answer: { follows: [], sources: [row], rules: [rule], coverage: 'complete' } },
+    { name: 'remove', action: 'follow.remove', input: pair, answer: { changed: true } },
+    { name: 'get from the Session list', action: 'follow.get', input: pair, answer: { sources: [row] }, expected: { source: row } },
+    { name: 'get the source directly', action: 'follow.get', input: pair, answer: { source: row } },
+    { name: 'get a rule', action: 'follow.get', input: rulePair, answer: { rule } },
+    { name: 'set a rule', action: 'follow.set', input: { ...rulePair, expectedVersion: 0, ruleDefinition, policy }, answer: { rule } },
+    { name: 'remove a rule', action: 'follow.remove', input: { ...rulePair, expectedVersion: 0 }, answer: { changed: true, version: 1 } },
+  ] as const)('reads $name with additive fields', testCase => {
+    const { action, input, answer } = testCase;
+    // A new filter field can express a narrower rule. It is tested separately below.
+    expect(parseSessionFollowActionResponse(action, input, addFields(answer, true)))
+      .toEqual('expected' in testCase ? testCase.expected : answer);
+  });
+
+  it('refuses removal receipts for the wrong relation or an old rule version', () => {
+    const ruleRemove = { ...rulePair, expectedVersion: 1 };
+    expect(() => parseSessionFollowActionResponse('follow.remove', ruleRemove, { changed: true }))
+      .toThrow('session_follow_response_target_mismatch');
+    expect(() => parseSessionFollowActionResponse('follow.remove', ruleRemove, { changed: true, version: 1 }))
+      .toThrow('session_follow_response_target_mismatch');
+    expect(() => parseSessionFollowActionResponse('follow.remove', pair, { changed: true, version: 2 }))
+      .toThrow('session_follow_response_target_mismatch');
+  });
+
+  it('still refuses unknown policy values and an answer for a different receiver', () => {
+    const read = (source: unknown) => parseSessionFollowActionResponse('follow.set', { ...pair, policy },
+      addFields({ changed: true, source }));
+    expect(() => read({ ...row, policy: { preset: 'new_preset' } })).toThrow();
+    expect(() => read({ ...row, policy: { preset: 'custom', events: { finished: { delivery: 'new_delivery' } } } })).toThrow();
+    expect(() => read({ ...row, destinationSessionId: 'different' })).toThrow('session_follow_response_target_mismatch');
+  });
+
+  it('preserves opaque filter conditions on rule reads and refuses a different stored definition on set', () => {
+    const changedRule = { ...rule, definition: { ...rule.definition, filter: { ...rule.definition.filter, futureCondition: true } } };
+    expect(parseSessionFollowActionResponse('follow.get', rulePair, { rule: changedRule })).toEqual({ rule: changedRule });
+    expect(() => parseSessionFollowActionResponse('follow.set', {
+      ...rulePair, ruleDefinition, expectedVersion: 0, policy,
+    }, { rule: changedRule })).toThrow('session_follow_response_target_mismatch');
+  });
+
+  it('keeps requests and stored policies exact', () => {
+    expect(SetSessionFollowSourceRequestSchema.safeParse({ policy, futureField: true }).success).toBe(false);
+    expect(SetSessionFollowSourceRequestSchema.safeParse({ policy: addFields(policy) }).success).toBe(false);
+    expect(createStoredReadSchema(FollowPolicyV1Schema).safeParse(addFields(policy)).success).toBe(false);
+  });
+});
 
 describe('signed Follow HTTP purposes', () => {
   it('selects source kinds through following transport and binds them to the signed purpose', () => {
@@ -89,7 +162,7 @@ describe('signed Follow HTTP purposes', () => {
     const payload = { follows: [], sources: [], rules: [], peopleCount: 0, coverage: 'partial', continuation: 'next-page' };
     expect(parseSessionFollowActionResponse('follow.list', input, payload)).toEqual(payload);
   });
-  it('binds a reverse read and its strict private census to the exact source', () => {
+  it('binds a reverse read to the exact source and drops unknown fields', () => {
     const input = { direction: 'followers' as const, source: { kind: 'session' as const, sessionId: 'source' } };
     const request = resolveSessionFollowActionRequest('follow.list', input);
     expect(request).toEqual({ method: 'GET', path: '/v2/sessions/source/follows/followers' });
@@ -108,8 +181,8 @@ describe('signed Follow HTTP purposes', () => {
     expect(() => parseSessionFollowActionResponse('follow.list', input,
       { ...payload, rules: [{ ruleId: 'private', receiver: { kind: 'account' }, version: 0,
         definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'quiet' } } }] })).toThrow();
-    expect(() => parseSessionFollowActionResponse('follow.list', input,
-      { ...payload, people: [{ accountId: 'private' }] })).toThrow();
+    expect(parseSessionFollowActionResponse('follow.list', input,
+      { ...payload, people: [{ accountId: 'private' }] })).toEqual(payload);
   });
   it('admits the real mode-aware rule writer output without accepting plaintext authoring or extra authority', () => {
     const input = { receiver: { kind: 'account' as const }, source: { kind: 'rule' as const, ruleId: 'project/rule' },

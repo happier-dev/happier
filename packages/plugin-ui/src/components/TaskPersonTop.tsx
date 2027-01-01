@@ -15,6 +15,8 @@ export type TaskPersonTopProps = Readonly<{
   responsible?: string;
   ask?: TodoItemV1['ask'];
   hasAgentClaim: boolean;
+  /** A job/group is accepted by hand before a lead is chosen. */
+  group?: true;
   claim?: TodoClaimAttemptBindingV1;
   /** The claim still on the Task although its Session was lost with its computer. */
   releasedClaim?: TodoClaimAttemptBindingV1;
@@ -27,6 +29,8 @@ export type TaskPersonTopProps = Readonly<{
     idempotencyKey: string;
   }>): Promise<{ kind: 'taken' } | { kind: 'notTaken' | 'notDelivered'; reason: string }>;
   canEdit: boolean;
+  onLeadChanged?(): void | Promise<void>;
+  canChooseSavedLead?: true | undefined;
   /** What answers the question, for the page's pinned foot; `null` while there is none. A stable function. */
   onFoot(foot: ReactNode | null): void;
   /** The step that ends the Task, for the person's own returned result. */

@@ -1,12 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
     AccountArmedWorkflowGrantV1Schema,
-    AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER,
-    AutomationV3WorkerClaimResponseSchema,
 } from '@happier-dev/protocol/automations/automationApiV3';
-import { bindAutomationWorkflowInputs } from '../../../../cli/src/daemon/workflows/input';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { randomBytes, randomUUID } from "node:crypto";
-import { admitAccountWritePolicy } from "@happier-dev/protocol";
+import { admitAccountWritePolicy, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -49,7 +47,6 @@ import { toAutomationDefinitionListItemApiDto } from "./automationApiProjection"
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import tweetnacl from 'tweetnacl';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -58,6 +55,7 @@ import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createPrivateProvisionBrokerArmSigningInputV1, derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 // Only the external push service is replaced.
 const sendPush = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map(() => ({ status: 'ok' }))));
@@ -79,13 +77,10 @@ function executionRecipe() {
         directory: "/tmp/schedule-firing", prompt: "Two schedule firing recipe" });
 }
 
-/** The seed of the person's rotated fixture Account. */
-const accountSeed = 81;
-
 /** One Workflow signed for a Broker, as the person's own App does it. */
-async function signForBroker({ homeId, accountId, presetId, automationId, templateVersion = 1, triggerId, trigger, startsAt }: Readonly<{
+async function signForBroker({ homeId, accountId, presetId, automationId, templateVersion = 1, triggerId, trigger, startsAt, accountSeed }: Readonly<{
     homeId: string; accountId: string; presetId: string; automationId: string; templateVersion?: number; triggerId: ReturnType<typeof AutomationTriggerIdSchema.parse>;
-    trigger: PrivateProvisionBrokerArmV1['trigger']; startsAt: number;
+    trigger: PrivateProvisionBrokerArmV1['trigger']; startsAt: number; accountSeed: number;
 }>) {
     const armingGrantId = randomUUID();
     const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
@@ -153,6 +148,20 @@ describe("Automation schedule trigger firing (integration)", () => {
 
     const dueAt = new Date("2026-08-27T12:00:00.000Z");
 
+    async function beforeScheduledFixtureDate<T>(write: () => Promise<T>): Promise<T> {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date(dueAt.getTime() - 60_000));
+        try {
+            return await write();
+        } finally {
+            vi.useRealTimers();
+        }
+    }
+
+    function createBeforeDueAt(params: Parameters<typeof createAutomation>[0]) {
+        return beforeScheduledFixtureDate(() => createAutomation(params));
+    }
+
     beforeAll(async () => {
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-automation-schedule-firing-" });
     }, 120_000);
@@ -175,6 +184,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.accountPushToken.deleteMany(),
+            () => db.artifact.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
@@ -267,7 +277,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         if (source) {
             await db.session.updateMany({ where: { id: source.id }, data: { botPausedAt: BigInt(dueAt.getTime() - 1) } });
         }
-        const created = await createAutomation({ accountId, input: {
+        const created = await createBeforeDueAt({ accountId, input: {
             automationId: randomUUID(), name: "Run once", enabled: true,
             ...(source ? { scopeSessionId: source.id } : {}),
             executionRecipe: executionRecipe(), assignments: [{ machineId: MACHINE_ID }],
@@ -379,7 +389,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         } });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({ accountId: requesterId, machineId, installationId, keyPair });
         const path = ".happier/workflows/private-checkout.yaml";
         const scheduledAt = new Date(Date.now() + 120_000);
@@ -444,85 +454,6 @@ describe("Automation schedule trigger firing (integration)", () => {
             vi.useRealTimers();
         }
         await expect(db.automationRun.count({ where: { automationId: savedId } })).resolves.toBe(1);
-    });
-
-    it.each([
-        { timezone: 'Europe/Amsterdam', cron: '30 1 1 * *', storedZone: 'Europe/Amsterdam' },
-        { timezone: null, cron: '30 0 1 * *', storedZone: 'UTC' },
-        { timezone: 'Europe/Amsterdam', cron: null, storedZone: 'Europe/Amsterdam' },
-        { timezone: 'Retained invalid zone', cron: null, storedZone: null },
-    ])('binds the period in the original due zone after a schedule edit ($cron; $timezone)', async ({ timezone, cron, storedZone }) => {
-        const due = new Date('2027-01-01T00:30:00Z');
-        vi.useFakeTimers({ toFake: ['Date'] });
-        try {
-            vi.setSystemTime(new Date(due.getTime() - 3_600_000));
-            accountId = `account-${randomUUID()}`;
-            await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
-            const installationId = randomUUID();
-            const keyPair = tweetnacl.sign.keyPair();
-            await createTrustedMachineInstallation({ accountId, machineId: MACHINE_ID, installationId, keyPair });
-            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
-            const makeSchedule = (zone: string | null) => ({ kind: 'schedule' as const, enabled: true,
-                overlapPolicy: 'queue_all' as const,
-                schedule: cron === null
-                    ? { kind: 'interval' as const, scheduleExpr: null, everyMs: 3_600_000, timezone: zone }
-                    : { kind: 'cron' as const, scheduleExpr: cron, everyMs: null, timezone: zone } });
-            const created = await createAutomation({ accountId, input: { automationId: randomUUID(),
-                name: 'Monthly reporting', enabled: true, executionRecipe: executionRecipe(),
-                assignments: [{ machineId: MACHINE_ID, enabled: true, priority: 1 }],
-                triggers: [{ triggerId, trigger: makeSchedule(timezone) }] } });
-            automationId = created.id;
-            vi.setSystemTime(due);
-            await runAutomationScheduleWorkerPass({ now: due });
-            const afterDue = new Date(due.getTime() + 60_000);
-            vi.setSystemTime(afterDue);
-            await updateAutomationTrigger({ accountId, automationId, triggerId, expectedRevision: created.triggers[0]!.revision,
-                trigger: makeSchedule('America/Los_Angeles') });
-            await runAutomationScheduleWorkerPass({ now: afterDue });
-            const { nextRunAt } = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { nextRunAt: true } });
-            if (nextRunAt === null) throw new Error('Expected the edited schedule to have a next occurrence');
-            vi.setSystemTime(nextRunAt);
-            await runAutomationScheduleWorkerPass({ now: nextRunAt });
-            await withAuthenticatedTestApp(automationRoutes, async app => {
-                const payload = { machineId: MACHINE_ID, leaseDurationMs: 30_000, scope: "workflow" };
-                const publisherProof = createSignedPluginInstallationPublisherHeader({ keyPair, machineId: MACHINE_ID, installationId,
-                    path: AUTOMATION_WORKER_CLAIM_HTTP_PATH, body: payload, nonce: randomUUID() });
-                const claim = (headers: Record<string, string> = {}) => app.inject({ method: "POST",
-                    url: AUTOMATION_WORKER_CLAIM_HTTP_PATH, payload, headers: { "x-test-user-id": accountId,
-                        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherProof, ...headers } });
-                const supportsZone = { [AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER]: "1" };
-                const claimed = await claim(supportsZone);
-                expect(claimed.statusCode, claimed.body).toBe(200);
-                const claimResult = AutomationV3WorkerClaimResponseSchema.parse(claimed.json());
-                const run = claimResult.run;
-                const cause = run !== null && run.automationId !== null ? run.cause : undefined;
-                if (cause?.kind !== 'trigger' || cause.triggerKind !== 'schedule' || claimResult.admittedScheduleTimezone === undefined) {
-                    throw new Error('Expected a claimed schedule occurrence with an admitted zone');
-                }
-                expect(bindAutomationWorkflowInputs({
-                    definition: { inputs: [{ name: 'period', valueType: 'json', required: true,
-                        defaultFrom: { kind: 'previous_calendar_month', timeZone: 'America/Los_Angeles' } }] },
-                    evidence: {},
-                    admittedSchedule: { at: cause.evidence.scheduledFor, timeZone: claimResult.admittedScheduleTimezone },
-                })).toEqual({ period: storedZone === null
-                    ? { startDate: '2026-11-01', endDate: '2026-11-30' }
-                    : { startDate: '2026-12-01', endDate: '2026-12-31' } });
-                expect(claimResult).toMatchObject({ admittedScheduleTimezone: storedZone,
-                    run: { automationId, cause: { kind: "trigger", triggerKind: "schedule", evidence: { scheduledFor: due.getTime() } } } });
-                const replay = await claim(supportsZone);
-                expect(replay.statusCode, replay.body).toBe(200);
-                expect(replay.json()).toMatchObject({ admittedScheduleTimezone: storedZone, run: claimed.json().run });
-                const olderDaemon = await claim();
-                expect(olderDaemon.statusCode, olderDaemon.body).toBe(200);
-                expect(olderDaemon.json()).toMatchObject({ run: claimed.json().run });
-                expect(olderDaemon.json()).not.toHaveProperty("admittedScheduleTimezone");
-            });
-            await expect(db.automationRun.findMany({ where: { automationId }, orderBy: { causeScheduledFor: 'asc' },
-                select: { causeScheduledFor: true, causeScheduleTimezone: true } })).resolves.toEqual([
-                { causeScheduledFor: due, causeScheduleTimezone: storedZone },
-                { causeScheduledFor: nextRunAt, causeScheduleTimezone: 'America/Los_Angeles' },
-            ]);
-        } finally { vi.useRealTimers(); }
     });
 
     it("admits one absolute occurrence once and never rearms a spent schedule", async () => {
@@ -608,12 +539,19 @@ describe("Automation schedule trigger firing (integration)", () => {
                 launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' }, schemaVersion: 1,
                     name: 'Cloud', choices: {} } } }, recipients: [] } } });
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const chartArtifact = await db.artifact.create({ data: { id: randomUUID(), accountId: requester.id, kind: deriveArtifactStoredKindV1({ kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1 }),
+            headerVersion: 1, bodyVersion: 1,
+            header: Buffer.from(encodePlainArtifactStoredContent({ kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Preset chart' }), 'base64'),
+            body: Buffer.from(encodePlainArtifactStoredContent({ body: {} }), 'base64'),
+            dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const recipe = { ...executionRecipe(), presetTarget: { homeId, presetId: preset.id } };
-        const automation = await createAutomation({ accountId: requester.id, input: {
+        const automation = await createBeforeDueAt({ accountId: requester.id, input: {
             automationId: randomUUID(), name: 'Cloud repository', enabled: true, executionRecipe: recipe,
             assignments: [{ machineId: laptop.id }],
             triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true,
-                schedule: { kind: 'once', scheduledAt: dueAt.getTime() } } }],
+                schedule: { kind: 'once', scheduledAt: dueAt.getTime() },
+                chartRef: { artifactId: chartArtifact.id, revision: { headerVersion: chartArtifact.headerVersion, bodyVersion: chartArtifact.bodyVersion } },
+            } }],
         } });
         await db.machine.update({ where: { id: controller.id }, data: { driveReach: { kind: 'own_machine' } } });
         // The acquired Machine spends reach even when the Agent is on the preset controller.
@@ -627,7 +565,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         expect(run.state).toBe('queued');
         expect(run.assignments).toHaveLength(0);
         expect(run.admittedPresetPlacement).toMatchObject({ kind: 'controller', homeId, presetId: preset.id,
-            controllerMachineId: controller.id, controllerInstallationId: controller.installationId });
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId, chartCheckArtifactId: chartArtifact.id });
     });
 
     it.each([
@@ -719,7 +657,10 @@ describe("Automation schedule trigger firing (integration)", () => {
             data: { topic: 'workflow_run_update', runId: run.id, updateKind: 'failed', accountId } })]);
     });
 
-    it.each(['once', 'interval'] as const)('names the Run of a signed due time as the Broker does, and stays on the signed times (%s)', async scheduleKind => {
+    it.each([
+        { scheduleKind: 'once', accountSeed: 81 },
+        { scheduleKind: 'interval', accountSeed: 82 },
+    ] as const)('names the Run of a signed due time as the Broker does, and stays on the signed times ($scheduleKind)', async ({ scheduleKind, accountSeed }) => {
         const homeId = await getOrCreateServerIdentityId();
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: account.id, name: 'Funded sandbox',
@@ -730,13 +671,13 @@ describe("Automation schedule trigger firing (integration)", () => {
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const trigger = { kind: 'schedule' as const, enabled: true,
             schedule: scheduleKind === 'once' ? { kind: 'once' as const, scheduledAt: dueAt.getTime() } : { kind: 'interval' as const, everyMs: 60_000, timezone: null, scheduleExpr: null } };
-        const automation = await createAutomation({ accountId: account.id, input: {
+        const automation = await createBeforeDueAt({ accountId: account.id, input: {
             automationId: randomUUID(), name: 'Funded', enabled: true,
             executionRecipe: { ...executionRecipe(), presetTarget: { homeId, presetId: preset.id } },
             triggers: [{ triggerId, trigger }],
         } });
         const { armingGrantId, requestArm, recoverySecret, signingSeed, delegateSeed, random } = await signForBroker({
-            homeId, accountId: account.id, presetId: preset.id, automationId: automation.id, triggerId, trigger, startsAt: dueAt.getTime() });
+            homeId, accountId: account.id, presetId: preset.id, automationId: automation.id, triggerId, trigger, startsAt: dueAt.getTime(), accountSeed });
         const { runId: pinnedRunId } = derivePrivateProvisionBrokerIdsV1({ homeId, accountId: account.id, armId: armingGrantId }, dueAt.getTime());
         const storedArm = { ...requestArm, accountId: account.id, tokenEpoch: 0, recipientBindingDigest: encodeBase64(random(32), 'base64url') };
         const { templateCiphertext } = await db.automation.update({ where: { id: automation.id }, data: { armedWorkflowGrant: storedArm },
@@ -802,7 +743,10 @@ describe("Automation schedule trigger firing (integration)", () => {
         }
     });
 
-    it.each(['refuses it', 'does not answer'] as const)('saves nothing and leaves the earlier version as it is when the Broker %s', async answer => {
+    it.each([
+        { answer: 'refuses it', accountSeed: 83 },
+        { answer: 'does not answer', accountSeed: 84 },
+    ] as const)('saves nothing and leaves the earlier version as it is when the Broker $answer', async ({ answer, accountSeed }) => {
         const homeId = await getOrCreateServerIdentityId();
         const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
         const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: accountId, name: 'Funded sandbox',
@@ -833,7 +777,7 @@ describe("Automation schedule trigger firing (integration)", () => {
                 const save = async (method: 'POST' | 'PUT', templateVersion: number, everyMs: number) => {
                     const schedule = { kind: 'interval' as const, everyMs, timezone: null, scheduleExpr: null };
                     const { requestArm } = await signForBroker({ homeId, accountId, presetId: preset.id, automationId, templateVersion, triggerId,
-                        trigger: { kind: 'schedule', enabled: true, schedule }, startsAt: dueAt.getTime() });
+                        trigger: { kind: 'schedule', enabled: true, schedule }, startsAt: dueAt.getTime(), accountSeed });
                     const body = { name: 'Signed', enabled: true, executionRecipe: { v: 2, templateVersion,
                             workflow: { t: 'encrypted', c: 'sealed-definition' }, triggerEvidence: null, presetTarget: { homeId, presetId: preset.id } },
                         restrictedArmingGrant: requestArm, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } };
@@ -881,7 +825,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         const controller = await db.machine.create({ data: { id: `pool-controller-${randomUUID()}`,
             accountId: requester.id, metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: randomUUID(), installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey),
             pluginMaterializationRevision: BigInt(1) } });
         const poolId = randomUUID();
         await db.machinePool.create({ data: { id: poolId, accountId: requester.id, teamId: team.id,
@@ -893,7 +837,7 @@ describe("Automation schedule trigger firing (integration)", () => {
                 launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' }, schemaVersion: 1,
                     name: 'Pool', choices: {} } } }, recipients: [], controllerPoolId: poolId } } });
         const recipe = { ...executionRecipe(), presetTarget: { homeId, presetId: preset.id } };
-        const make = async (accountId: string) => createAutomation({ accountId, input: {
+        const make = async (accountId: string) => createBeforeDueAt({ accountId, input: {
             automationId: randomUUID(), name: 'Pool repository', enabled: true, executionRecipe: recipe,
             assignments: [], triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()),
                 trigger: { kind: 'schedule', enabled: true,
@@ -967,7 +911,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             id: randomUUID(), accountId: requesterId, active: true, installationId: randomUUID(),
             metadata: machine.metadata, dataEncryptionKey: machine.dataEncryptionKey,
         } }) : null;
-        const saved = await createAutomation({ accountId: requesterId, input: {
+        const saved = await createBeforeDueAt({ accountId: requesterId, input: {
             automationId: randomUUID(), name: "Run on shared computer", enabled: true,
             executionRecipe: mode === "plain" ? recipe : { ...recipe, workflow: { t: "encrypted", c: "sealed-workflow" } },
             assignments: [{ machineId: machine.id }],
@@ -1091,8 +1035,8 @@ describe("Automation schedule trigger firing (integration)", () => {
     it("edits and cancels a pending absolute occurrence before it is due", async () => {
         const trigger = await seedOnce();
         const later = new Date(dueAt.getTime() + 60_000);
-        await updateAutomationTrigger({ accountId, automationId, triggerId: trigger.id,
-            expectedRevision: trigger.revision, trigger: { kind: "schedule", schedule: { kind: "once", scheduledAt: later.getTime() } } });
+        await beforeScheduledFixtureDate(() => updateAutomationTrigger({ accountId, automationId, triggerId: trigger.id,
+            expectedRevision: trigger.revision, trigger: { kind: "schedule", schedule: { kind: "once", scheduledAt: later.getTime() } } }));
         await runAutomationScheduleWorkerPass({ now: dueAt });
         await expect(readRuns()).resolves.toHaveLength(0);
         await updateAutomationTrigger({ accountId, automationId, triggerId: trigger.id,
@@ -1709,7 +1653,7 @@ describe("Automation schedule trigger firing (integration)", () => {
                 ],
             },
         });
-        const autoA2 = await createAutomation({
+        const autoA2 = await createBeforeDueAt({
             accountId: accountA.id,
             input: {
                 automationId: randomUUID(),

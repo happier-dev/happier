@@ -24,8 +24,11 @@ export async function openSessionAuthoringSeed(params: SessionAuthoringSeedInput
         return { kind: 'stale', reason: 'host_retired' };
     }
     const execute = createFrontDoorActionExecute(undefined, { sessionAuthoringPresentation: {
+        instructionsDraft: params.instructionsDraft,
         navigateToNewSession: params.navigateToNewSession, createDraftId: params.createDraftId, isCurrent: params.isCurrent,
-        continuation: params.continuation, botTemplate: params.botTemplate,
+        continuation: params.continuation, botTemplate: params.botTemplate, workSuggestion: params.workSuggestion,
+        recordAssociation: params.recordAssociation, reviewHandover: params.reviewHandover,
+        prefillPromptAsContext: params.prefillPromptAsContext,
     } });
     const input: SessionAuthoringOpenV1 = params.sourceSession
         ? { sourceSession: params.sourceSession, seed: params.seed, replay: params.replay, connectedServices: params.connectedServices }

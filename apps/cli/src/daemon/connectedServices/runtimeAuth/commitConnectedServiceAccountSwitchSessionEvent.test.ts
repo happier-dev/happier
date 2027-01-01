@@ -165,6 +165,20 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
     });
   });
 
+  it('names the chosen account by its ids while it waits, and none for a move nobody chose', async () => {
+    const mutationCustody = createCustody();
+    const chosen = { serviceId: 'happier.agent.codex/openai-codex', groupId: null, toProfileId: 'mine' };
+    for (const event of [
+      { type: 'connected_service_account_switch_deferred', occurrenceId: 'a', policy: 'defer_until_turn_boundary', awaitingBoundary: true, ...chosen },
+      { type: 'connected_service_account_switch_deferral_superseded', occurrenceId: 'a', policy: 'defer_until_turn_boundary', ...chosen },
+      { type: 'connected_service_account_switch_deferred', occurrenceId: 'b', policy: 'defer_until_turn_boundary', awaitingBoundary: true },
+    ]) await commitConnectedServiceAccountSwitchSessionEvent({ mutationCustody, sessionId: 'sess-1', event });
+    const [deferred, superseded, automatic] = mutationCustody.stageTranscriptEvent.mock.calls.map(([input]) => input.data);
+    expect(deferred).toMatchObject(chosen);
+    expect(superseded).toMatchObject(chosen);
+    expect(automatic).not.toHaveProperty('serviceId');
+  });
+
   it('writes only ids, so another reader of the Session learns no account or pool name', async () => {
     const mutationCustody = createCustody();
     await commitConnectedServiceAccountSwitchSessionEvent({

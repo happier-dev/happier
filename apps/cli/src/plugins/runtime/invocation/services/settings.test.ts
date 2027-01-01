@@ -1660,4 +1660,43 @@ describe('canonical Settings record bounds', () => {
             patch: { endpoint: 'https://bounded.example' },
         })).resolves.toMatchObject({ revision: '5' });
     });
+
+    it('defers building per-plugin settings models until bind() and caches per plugin', async () => {
+        const settingsDescriptors = await import('@happier-dev/protocol/plugins/contributions/ui/settingsDescriptors');
+        const buildSpy = vi.spyOn(settingsDescriptors, 'createStablePluginSettingsModels');
+        try {
+            const noopStore = {
+                supports: () => true,
+                read: async () => null,
+                update: async <T>(
+                    _model: unknown,
+                    operation: (current: unknown | null) => Readonly<{ record: unknown; result: T }>,
+                ): Promise<T> => operation(null).result,
+            } as unknown as Parameters<typeof createStablePluginSettingsHost>[0]['recordStore'];
+
+            const host = createStablePluginSettingsHost({
+                declarations: [
+                    { pluginId: 'acme.plugin', contribution: declaration() },
+                    { pluginId: 'other.plugin', contribution: declaration() },
+                ],
+                recordStore: noopStore,
+                broker: createStablePluginEventsBroker(),
+            });
+
+            expect(host.hasPlugin('acme.plugin')).toBe(true);
+            expect(host.hasPlugin('other.plugin')).toBe(true);
+            expect(host.hasPlugin('missing.plugin')).toBe(false);
+            expect(buildSpy).toHaveBeenCalledTimes(0);
+
+            const boundFirst = host.bind(seed(() => true));
+            expect(boundFirst?.forScope({ kind: 'daemon' })).toBeDefined();
+            expect(buildSpy).toHaveBeenCalledTimes(1);
+
+            const boundSecond = host.bind(seed(() => true));
+            expect(boundSecond?.forScope({ kind: 'daemon' })).toBeDefined();
+            expect(buildSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            buildSpy.mockRestore();
+        }
+    });
 });

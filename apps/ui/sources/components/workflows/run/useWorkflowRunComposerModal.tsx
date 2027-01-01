@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import type { CustomModalInjectedProps } from '@/modal';
 import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { t } from '@/text';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
 import { KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot } from '@/keyboard';
@@ -11,6 +12,7 @@ import { KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import type { WorkflowRunComposer as WorkflowRunComposerComponent } from './WorkflowRunComposer';
+import type { ExperimentOfferedVersions, ExperimentStartSeed } from '@/components/experiments/experimentStartDraft';
 import { isUnchangedExperimentStarter } from '@/components/experiments/experimentStarter';
 import { WorkflowAccountLifetimeProvider, useWorkflowAccountLifetime } from '../workflowAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -32,7 +34,12 @@ const LazyWorkflowExperimentStart = retryableLazy(async () => ({
  * Closing (outside press or Escape) cancels only the unsubmitted command. The caller's draft, values and
  * pending Run id are untouched.
  */
-export type WorkflowRunComposerModalProps = React.ComponentProps<typeof WorkflowRunComposerComponent>;
+export type WorkflowRunComposerModalProps = React.ComponentProps<typeof WorkflowRunComposerComponent> & Readonly<{
+    /** Only the start of an experiment compares versions. */
+    offeredVersions?: ExperimentOfferedVersions;
+    experimentSeed?: ExperimentStartSeed;
+    experimentSettings?: Parameters<React.ComponentProps<typeof WorkflowRunComposerComponent>['onRun']>[7];
+}>;
 
 function WorkflowRunComposerModal(
     props: WorkflowRunComposerModalProps & CustomModalInjectedProps & Readonly<{
@@ -40,14 +47,18 @@ function WorkflowRunComposerModal(
         accountLifetime?: ServerAccountScopeLifetime | null;
     }>,
 ): React.ReactElement {
-    // The modal owns dismissal (`onRequestClose`); the composer has no Cancel row.
-    const { keyboardContext, accountLifetime, ...composerProps } = props;
+    // The modal owns dismissal (`onRequestClose`); the anchored composer has no Cancel row.
+    const { keyboardContext, accountLifetime, offeredVersions: _offeredVersions, experimentSeed: _experimentSeed, experimentSettings: _experimentSettings, onClose, setChrome, ...composerProps } = props;
+    const gutter = useFlowSheetGutterPx();
+    // A finished Run used again is a question of its own window (lab agents-at-work, story 4).
+    const reviews = composerProps.reuseReview !== undefined;
+    const reviewWindow = React.useMemo(() => reviews && setChrome ? { onClose, setChrome } : undefined, [onClose, reviews, setChrome]);
     return <WorkflowAccountLifetimeProvider value={accountLifetime}><KeyboardShortcutContextBridge snapshot={keyboardContext}>
         {/* The identity lead and form share the card's edge at every width. */}
-        <View style={styles.inset}>
+        <View style={reviews ? styles.review : styles.inset}>
             <React.Suspense fallback={null}>
-                <LazyWorkflowRunComposer {...composerProps} autoFocusComposer={composerProps.autoFocusComposer ?? true}
-                    contentPaddingHorizontal={composerProps.contentPaddingHorizontal ?? COMPOSER_CONTENT_HORIZONTAL_INSET} />
+                <LazyWorkflowRunComposer {...composerProps} reviewWindow={reviewWindow} autoFocusComposer={composerProps.autoFocusComposer ?? !reviews}
+                    contentPaddingHorizontal={composerProps.contentPaddingHorizontal ?? (reviews ? gutter : COMPOSER_CONTENT_HORIZONTAL_INSET)} />
             </React.Suspense>
         </View>
     </KeyboardShortcutContextBridge></WorkflowAccountLifetimeProvider>;
@@ -102,6 +113,7 @@ export function useWorkflowRunComposerModal(params: Readonly<{
     // A test run tries out the Workflow as it is being written, so it always asks for that Workflow's inputs.
     const definition = params.props?.testRun || params.props?.reuseReview ? undefined : params.props?.definition;
     const experiment = React.useMemo(() => isUnchangedExperimentStarter(definition), [definition]);
+    const question = params.props?.reuseReview !== undefined;
     useWorkflowCardModal({
         open: params.open,
         component: experiment ? WorkflowExperimentStartModal : WorkflowRunComposerModal,
@@ -110,9 +122,9 @@ export function useWorkflowRunComposerModal(params: Readonly<{
         testID: params.testID ?? 'workflow-run-inputs-modal',
         // The card's body is the one scroller: a long preview (identity, steps, inputs, where it runs) keeps
         // Start reachable on a short phone or at large text instead of under the sheet's edge.
-        ...(experiment ? { webPlacement: 'top' as const } : {}),
-        chrome: experiment ? { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' },
-            testID: 'experiment-start-window' } : { ...createAnchoredSheetChrome({
+        ...(experiment || question ? { webPlacement: 'top' as const } : {}),
+        chrome: experiment || question ? { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' },
+            testID: experiment ? 'experiment-start-window' : params.testID ?? 'workflow-run-inputs-modal' } : { ...createAnchoredSheetChrome({
             title: params.props?.workflowName ?? t('workflows.start.workflow'),
             testID: params.testID ?? 'workflow-run-inputs-modal',
             ...(params.anchorRef?.current ? { anchor: { kind: 'view', ref: params.anchorRef } as const }
@@ -127,4 +139,5 @@ export function useWorkflowRunComposerModal(params: Readonly<{
 const styles = StyleSheet.create((theme) => ({
     /** The anchored sheet has no header of its own: the composer's lead keeps its marks clear of the top edge. */
     inset: { paddingTop: theme.space.s12 },
+    review: { paddingBottom: theme.space.s8 },
 }));

@@ -1,4 +1,6 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -12,9 +14,10 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV1Schema, type ExternalActionExecutionAuthorizationV1,
     type ReviewedActionChildHttpProofV1, type ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
-    computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import {
+  encodeExternalActionResolvedTargetV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { buildDiscussionModelSessionCreationProofPayloadV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -69,6 +72,7 @@ import { encodeBase64 } from 'privacy-kit';
 import { sealSessionStoredContent } from '../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { taskRoutes } from '../todos/taskRoutes';
+import { sealFixtureDiscussionParticipantLaunch } from '@/app/discussions/participantLaunch.testkit';
 
 export async function createSignedDiscussionHttpFixture(allowedActionId?: ActionId, allowedSessionIds: readonly string[] = [], candidateDirectories = false, machineCustodianAccountId?: string,
     options?: Readonly<{ allowedActionIds?: readonly ActionId[]; accountScopedToken?: true; pending?: true; dataKeyEnvelopes?: true; sessionReads?: true; artifactReads?: true; templateCatalogs?: true; machineReads?: true;
@@ -85,14 +89,14 @@ export async function createSignedDiscussionHttpFixture(allowedActionId?: Action
     await db.accountIdentity.create({ data: { accountId: account.id, provider: 'email',
         providerUserId: `${account.id}@discussion-auth.test`, profile: {} } });
     await db.accountPasswordCredential.create({ data: { accountId: account.id, credential } });
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: machineCustodianAccountId ?? account.id,
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), metadataVersion: 1,
         daemonState: null, daemonStateVersion: 0,
-        installationId: randomUUID(), installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
+        installationId: randomUUID(), installationPublicKey: new Uint8Array(keyPair.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
     } });
     if (machine.accountId !== account.id) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
         actorAccountId: machine.accountId, machineId: machine.id, principal: { kind: 'account', accountId: account.id }, level: 'admin',
@@ -182,9 +186,9 @@ export async function createSignedDiscussionModelBirthFixture(
     encrypted = false,
 ) {
     const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Independent resource' }] };
-    const targetKeys = fromSession ? f.keyPair : tweetnacl.sign.keyPair();
+    const targetKeys = fromSession ? f.keyPair : installationKeyPairFixture();
     const target = fromSession ? f.machine : await db.machine.create({ data: { ...f.machine, id: randomUUID(),
-        installationId: randomUUID(), installationPublicKey: new Uint8Array(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey) } });
+        installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey) } });
     if (target.accountId !== f.account.id) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
         actorAccountId: target.accountId, machineId: target.id, principal: { kind: 'account', accountId: f.account.id }, level: 'admin',
     }))).toMatchObject({ kind: 'saved' });
@@ -279,9 +283,11 @@ export async function createSignedDiscussionModelBirthFixture(
     expect(created.ok).toBe(true);
     if (!created.ok) throw new Error(created.error);
     const ref = { discussionId: created.value.discussion.id, participantSlotId: 'model-reviewer' };
-    expect(await inviteDiscussionParticipant({ actorAccountId: f.account.id, authentication, discussionId: ref.discussionId,
-        request: { participant: { kind: 'model', participantSlotId: ref.participantSlotId, launch: reviewerLaunch }, answerPolicy: 'when_addressed' } }))
-        .toMatchObject({ ok: true });
+    const reservationLaunch = material ? sealFixtureDiscussionParticipantLaunch({ ...ref, launch: reviewerLaunch, material, writePolicy }) : reviewerLaunch;
+    const reserved = await inviteDiscussionParticipant({ actorAccountId: f.account.id, authentication, discussionId: ref.discussionId,
+        request: { participant: { kind: 'model', participantSlotId: ref.participantSlotId, launch: reservationLaunch }, answerPolicy: 'when_addressed' } });
+    if (!reserved.ok || !reserved.value.modelParticipant) throw new Error('Expected a reserved reviewer');
+    const storedLaunch = reserved.value.modelParticipant.launch;
     // The asker's computer settles the accounts and the place before it sends the start. The slot keeps the launch as asked.
     const publicInput = { ...reviewerLaunch, connectedServices: { v: 2, bindingsByServiceId: {} },
         sessionPlacement: { kind: 'machine', target: launch.executionTarget }, creationKey: ref.participantSlotId, discussionParticipant: ref, initialTriggers: [] };
@@ -313,7 +319,7 @@ export async function createSignedDiscussionModelBirthFixture(
             suite: 'self', purpose: 'session', contentRoot: material.contentRoot,
             dataKey: machineKey.encryptionKey, randomBytes: tweetnacl.randomBytes,
         }), 'base64') : null,
-        originKind: 'discussion', discussionParticipant: ref, discussionParticipantLaunch: reviewerLaunch };
+        originKind: 'discussion', discussionParticipant: ref, discussionParticipantLaunch: storedLaunch };
     const proof = { v: 1 as const, machineAdmission, sourceExecution, proof: signMachineInstallationProof({
         privateKey: targetKeys.secretKey, payload: buildDiscussionModelSessionCreationProofPayloadV1({ machineAdmission, sourceExecution, body }) }) };
     const send = (payload: unknown) => f.app.inject({ method: 'POST', url: '/v1/sessions',

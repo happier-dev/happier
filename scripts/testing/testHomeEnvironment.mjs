@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
+import { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, SESSION_MCP_REGISTRATION_ENV } from '../../apps/cli/src/mcp/runtime/sessionMcpEnvironment.ts';
 import { createTestTempDirectory } from './process/temporaryDirectories.mjs';
 
 // Capture the worker's installed tools before isolating HOME. Only native
@@ -12,8 +13,8 @@ export function resolveTestRustEnvironment() {
   };
 }
 
-// Shared by config-time admission and worker setup. No application imports:
-// configuration and its persistence readers must only see disposable roots.
+// Shared by config-time admission and worker setup. Keep application runtime
+// imports out so configuration and its readers only see disposable roots.
 export function createTestHomeEnvironment() {
   const temporary = createTestTempDirectory('happier-home-');
   const env = resolveTestHomeEnvironment(temporary.root);
@@ -55,6 +56,10 @@ export function resolveTestHomeEnvironment(root) {
     HAPPIER_SELF_HOST_LOG_DIR: join(root, 'self-host-logs'),
     HAPPIER_CLAUDE_CONFIG_DIR: join(root, 'claude'),
     CLAUDE_CONFIG_DIR: '',
+    // Override the calling Agent's Session before the config or worker loads CLI code.
+    [SESSION_MCP_CONTEXT_FILE_ENV]: '',
+    [SESSION_MCP_BEARER_ENV]: '',
+    [SESSION_MCP_REGISTRATION_ENV]: '',
     CODEX_HOME: join(root, 'codex'),
     XDG_CONFIG_HOME: join(root, 'config'),
     // Servers a test starts in-process or as a child are not self-hosted installs.
@@ -67,7 +72,9 @@ export function applyTestHomeEnvironment(env, root) {
   Object.assign(env, resolveTestHomeEnvironment(root));
   // Config-time env guards an early import, but a worker's safe default user
   // Home must not shadow a fixture's explicit Home via an optional override.
-  for (const key of ['HAPPIER_SELF_HOST_INSTALL_ROOT', 'HAPPIER_SELF_HOST_CONFIG_DIR', 'HAPPIER_SELF_HOST_LOG_DIR']) {
+  // A relay a test starts reads an empty Session input as a broken one.
+  for (const key of ['HAPPIER_SELF_HOST_INSTALL_ROOT', 'HAPPIER_SELF_HOST_CONFIG_DIR', 'HAPPIER_SELF_HOST_LOG_DIR',
+    SESSION_MCP_CONTEXT_FILE_ENV, SESSION_MCP_BEARER_ENV, SESSION_MCP_REGISTRATION_ENV]) {
     delete env[key];
   }
 }

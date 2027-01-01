@@ -1,3 +1,5 @@
+import { readClaudeAssistantModelId } from '@happier-dev/plugin-sdk/agents';
+
 import type { ClaudeTokenUsage } from './types.js';
 
 const contextTokenFields = [
@@ -55,16 +57,17 @@ export function createClaudeCompletedContextUsage() {
     }
 
     return {
-        observeStream(rawEvent: unknown): void {
+        observeStream(rawEvent: unknown): string | null {
             const event = asRecord(rawEvent);
             if (event?.type === 'message_start') {
                 const message = asRecord(event.message);
-                const model = message?.model;
+                const modelId = readClaudeAssistantModelId({ type: 'assistant', message });
                 sawStream = true;
                 pending = {
                     usage: readContextTokenUsage(message?.usage),
-                    modelId: typeof model === 'string' && model.trim() ? model.trim() : null,
+                    modelId,
                 };
+                return modelId;
             } else if (event?.type === 'message_delta' && pending) {
                 Object.assign(pending.usage, readContextTokenUsage(event.usage));
             } else if (event?.type === 'message_stop' && pending) {
@@ -72,6 +75,7 @@ export function createClaudeCompletedContextUsage() {
                 if (usedTokens !== null) stream = { usedTokens, modelId: pending.modelId };
                 pending = null;
             }
+            return null;
         },
         observeAssistant(usage: ClaudeTokenUsage, modelId: string | null): void {
             if (sawStream) return;

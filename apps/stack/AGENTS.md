@@ -145,8 +145,9 @@ and unit.
 A seat runs one commit directly from its own checkout, which nobody edits. After a landing, run
 `app-seat.sh refresh --owner=<lane> --target=<target> [--revision=<full-commit>] <label>`.
 It defaults to `refs/p03/generated-current`; an explicit commit must be published. The checkout moves
-in place and only what loads a changed file restarts: the Home, the running test computers, or
-neither. The App follows its files. Data, addresses, sign-ins and Sessions stay. If the new Home
+in place and the Home restarts if it loads a changed file. The App follows its files. Running
+test computers go on; restart yours with `hstack stack daemon app-seat-<label> restart --identity=<identity>`
+when it should run the new code. A second refresh waits for the first and takes the newest commit. Data, addresses, sign-ins and Sessions stay. If the new Home
 doesn't start, refresh says why. A seat whose service is down starts again with its
 data and addresses. A change to the Stack's own scripts loads after `stop --keep-checkout` or such a start.
 On the returned target,
@@ -200,7 +201,7 @@ Keep the default `main` stack stable and do not commandeer a human-owned develop
 
 ## Repo-local development database reconciliation
 
-- Source captures admit only migration folders whose complete bytes match the controller's HEAD. The controller carries the selection in `apps/server/committed-migrations.capture.json` through the existing mirror; workers consume it without querying Git. Untracked and modified folders are excluded with `HSTACK_MIGRATION_UNCOMMITTED_EXCLUDED`, without failing startup. Retained-runtime preflight uses the same capture owner. Commit final migrations before expecting repo-dev to deploy them.
+- Source captures admit only migration folders whose complete bytes match the controller's HEAD. The controller carries the selection in `apps/server/committed-migrations.capture.json` through the existing mirror; workers consume it without querying Git. Untracked and modified folders are excluded with `HSTACK_MIGRATION_UNCOMMITTED_EXCLUDED`, without failing startup. Retained-runtime preflight uses the same capture owner. Commit final migrations before expecting repo-dev to deploy them. A direct Home (main-live) refuses to start or reload while `apps/server/prisma/schema.prisma` has edits that are not landed; a running one stays.
 - The deterministic `repo-<checkout>-<id>` stack resolved from the current checkout is its repo-local development stack. Resolve it from current stack metadata and verify its `repo.dir` matches the current checkout; never guess from a similar stack name or mutate every stack that references the checkout.
 - Its managed database contains retained development data and is not disposable. Never delete, reset, recreate, replace, truncate, clean, or discard it to fix migration drift.
 - If an applied migration was edited anyway, reconciliation under this procedure belongs to the same task, including canonical migration deployment. No separate confirmation or backup/snapshot/clone is required for this one target.

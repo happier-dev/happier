@@ -177,6 +177,7 @@ export type SessionMetadataEnvelopeTupleMutation =
   | Exclude<MetadataTupleMutation, { kind: 'metadata' }>
   | (Omit<Extract<MetadataTupleMutation, { kind: 'metadata' }>, 'update'> & Readonly<{
       update: (metadata: Metadata, context?: SessionMetadataMutationContext) => Metadata | Promise<Metadata>;
+      cancelledScopedWaitAttemptId?: string;
     }>);
 
 type LayoutAwareRawSession = Readonly<{
@@ -818,15 +819,14 @@ export async function refreshOwnSessionOwnerMetadata(params: Readonly<{
   sessionId: string;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
   rawSession: LayoutAwareRawSession & Pick<SessionPresentationContentInput['rawSession'], 'effectiveAccess' | 'share'>;
-  ctx: SessionEncryptionContext;
+  cryptoContext: SessionStoredContentCryptoContext;
   history: ResourceDataKeyHistory;
   signal?: AbortSignal;
 }>): Promise<Pick<V2SessionRecord, 'metadata' | 'ownerMetadata' | 'metadataVersion' | 'agentState' | 'agentStateVersion' | 'displayProjectionV1'> | null> {
-  const { credentials, rawSession, accountEncryptionCurrentness, history } = params;
+  const { credentials, rawSession, accountEncryptionCurrentness, cryptoContext, history } = params;
   if (!hasRetiredSessionOwnerMetadata({ credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode })) return null;
   const predecessorHistory = await history.read();
   if (!predecessorHistory) return null;
-  const cryptoContext: SessionStoredContentCryptoContext = { mode: 'e2ee', ctx: params.ctx };
   const updated = await updateSessionMetadataEnvelopeTupleWithRetry({
     token: credentials.token, sessionId: params.sessionId, predecessorHistory,
     authority: { kind: 'owner', credentials, accountEncryptionCurrentness },
@@ -955,6 +955,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
               pendingPermissionRequestCount: summary.pendingPermissionRequestCount,
               pendingUserActionRequestCount: summary.pendingUserActionRequestCount,
               pendingRequestNewestCreatedAt: summary.pendingRequestNewestCreatedAt,
+              ...(summary.hasNewSessionQuestionAnswer ? { hasNewSessionQuestionAnswer: true } : {}),
               ...(summary.newUserActionRequiredOccurrences.length ? {
                 newUserActionRequiredOccurrences: [...summary.newUserActionRequiredOccurrences],
               } : {}),
@@ -966,7 +967,13 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           ...mutation,
           update: async (previous: Metadata, metadataRevision?: number) => {
             const next = await mutation.update(previous, { acceptedTeamCredentialBinding, metadataRevision });
-            usageLimitWaitV1 = owner ? projectUsageLimitWaitChange(previous, next) : undefined;
+            // The hold and disappearance of the exact card commit together.
+            const cancelledScopedWait = mutation.cancelledScopedWaitAttemptId !== undefined
+              && previous.usageLimitWaitV1?.runtimeAuthRecoveryAttemptId === mutation.cancelledScopedWaitAttemptId
+              && next.usageLimitWaitV1 === undefined;
+            usageLimitWaitV1 = (owner || sessionKeyRuntime) && cancelledScopedWait
+              ? { status: 'armed', dueAtMs: null }
+              : owner ? projectUsageLimitWaitChange(previous, next) : undefined;
             // Recompute on each tuple CAS attempt, from the transition that
             // actually won. Active and inactive model owners share this writer.
             teamCredentialBindings = params.teamCredentialBindings;

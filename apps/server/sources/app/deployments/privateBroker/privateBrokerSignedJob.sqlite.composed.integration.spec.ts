@@ -1,7 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import {
-    BROKER_PERMISSIONS_PATH_V1, computeBrokerPermissionDelegateDigestV1,
+    BROKER_PERMISSIONS_PATH_V1, BrokerPersonJobSealedAnswerV1Schema, computeBrokerPermissionDelegateDigestV1,
     createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 
@@ -10,10 +12,10 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
-import { BrokerConnectedAccountCredentialV1Schema, readBrokerEntryHeaderV1, BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerConnectedAccountCredentialV1Schema, createBrokerPermissionListSealContextV1, createBrokerPermissionListSigningInputV1, createBrokerPressSealContextV1, deriveBrokerApiKeySigningPublicKeyV1, readBrokerEntryHeaderV1, signBrokerApiKeyPressV1, BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerOAuthSealedCompletionAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
-import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -27,21 +29,22 @@ import { z } from 'zod/mini';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { db } from '@/storage/db';
+import { db, initDbSqlite, shutdownDbClient } from '@/storage/db';
+import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { createDesktopSecureStorageBoundary } from '../../../../../ui/sources/dev/testkit/mocks/desktopSecureStorage';
 import { createAccountTokenForTests as createAppTokenFixture } from '../../../../../ui/sources/dev/testkit/fixtures/accountToken';
 import {
-    prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, signInstalledPrivateBrokerProof, verifyInstalledBrokerWithdrawalReceipt,
+    prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, prepareInstalledScopedBrokerPress, signInstalledPrivateBrokerProof, verifyInstalledBrokerWithdrawalReceipt, withInstalledBrokerJobSigningSeed,
     type SelectedBrokerEntry,
 } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 
-import { prepareInstalledBrokerPermission, prepareInstalledBrokerPersonPress, signInstalledBrokerPermissionWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
+import { prepareInstalledBrokerPermission, prepareInstalledBrokerPersonPress, prepareInstalledSealedResultBrokerPress, signInstalledBrokerPermissionWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 
 import type { BrokerEntryRow } from './privateBrokerStore';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
-import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { createBrokerTestDatabase, signBrokerSignerChange } from './privateBroker.testFixture';
 import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
 import { defineBrokerHostedOperation } from './privateBrokerJobs';
 import { readPrivateDeploymentBrokerOrigin } from './submitPrivateBrokerOperation';
@@ -266,6 +269,7 @@ describe('signed Broker jobs', () => {
     });
 
     it.each(['e2ee', 'plain'] as const)('connects, renews, publishes, replays and withdraws with an installed signer (%s)', async encryptionMode => {
+        const homeDb = await createLightSqliteHarness({ tempDirPrefix: 'broker-installed-signer-' });
         const brokerDb = await createBrokerTestDatabase();
         const { Platform } = await import('../../../../../ui/sources/dev/reactNativeStub');
         const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS');
@@ -289,8 +293,8 @@ describe('signed Broker jobs', () => {
             const oldKey = { keyId, publicKey, privateKey };
             const nextRecipient = await createXWingDraft11Recipient(randomBytes(32));
             const rotatedKey = { keyId: 'rotated-oauth-key', publicKey: nextRecipient.publicKey, privateKey: nextRecipient.secretKey };
-            const startBroker = (key = oldKey, previousKeys = [oldKey]) => createPrivateDeploymentBroker({
-                databaseUrl: brokerDb.url, brokerId, proofLifetimeMs: configuredProofLifetimeMs, key, previousKeys,
+            const startBroker = (key = oldKey, previousKeys = [oldKey], databaseUrl = brokerDb.url, restoredAt?: number) => createPrivateDeploymentBroker({
+                databaseUrl, brokerId, proofLifetimeMs: configuredProofLifetimeMs, key, previousKeys, restoredAt,
                 submissionTokens: [{ homeId, token }], oauthCallbackUrl: callbackUrl, oauthAppCallbackUrl: appCallbackUrl,
                 resolveProviderAddresses,
                 fetchProvider: async (target, init) => {
@@ -403,6 +407,30 @@ describe('signed Broker jobs', () => {
                     expect(providerRequests).toHaveLength(2);
                     const postThroughHome = (url: string, payload: object) => homeApi.inject({ method: 'POST', url,
                         headers: { 'x-test-user-id': accountId }, payload });
+                    const signed = await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) => {
+                        const sign = async (message: Uint8Array) => encodeBase64(await signAccountMlDsa65(message, seed, randomBytes), 'base64url');
+                        const issuedAt = Date.now();
+                        const signer = { brokerId, homeId, accountId, issuedAt, signingPublicKey: pending.signedEntry.entry.ownerSigningPublicKey };
+                        const listHeader = { ...signer, v: 1 as const, expiresAt: issuedAt + configuredProofLifetimeMs };
+                        const request = { ...listHeader, answerKey: await sealBrokerEntrySecret(oldKey,
+                            createBrokerPermissionListSealContextV1(listHeader, keyId), randomBytes(32).toString('base64url')) };
+                        return {
+                            change: await signBrokerSignerChange({ ...signer,
+                                nextSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(randomBytes(32)), 'base64url') }, sign),
+                            list: { permissionList: { request, signature: await sign(createBrokerPermissionListSigningInputV1(request)) } },
+                        };
+                    });
+                    if (!signed) throw new Error('Expected the App to sign with its current key');
+                    // Only the switch of the signing key sends a change. The press below still works with the unchanged key.
+                    const change = await postThroughHome(HOME_BROKER_ENTRIES_PATH_V1, signed.change);
+                    expect(change.statusCode).toBe(403);
+                    expect(change.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                    const list = await postThroughHome(HOME_BROKER_ENTRIES_PATH_V1, signed.list);
+                    expect(list.statusCode, list.body).toBe(200);
+                    expect(list.json()).toEqual({ ok: true, sealedAnswer: expect.any(String) });
+                    const foreignList = await homeApi.inject({ method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1,
+                        headers: { 'x-test-user-id': 'another-account' }, payload: signed.list });
+                    expect(foreignList.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
                     const published = await postThroughHome(HOME_BROKER_JOBS_PATH_V1, press!);
                     expect(published.statusCode).toBe(200);
                     expect(published.json()).toMatchObject({ ok: true });
@@ -411,6 +439,14 @@ describe('signed Broker jobs', () => {
                     expect(providerRequests).toHaveLength(4);
                     expect(new URLSearchParams(providerRequests[2]?.body).get('refresh_token')).toBe('fixture-oauth-refresh-token');
                     expect(JSON.parse(providerRequests[3]?.body ?? '')).toEqual({ text: 'Must wait for the starter' });
+                    const homeBeforeWithdrawal = join(homeDb.baseDir, 'home-before-withdrawal.sqlite');
+                    const snapshotSource = new DatabaseSync(homeDb.dbPath);
+                    try {
+                        snapshotSource.prepare('VACUUM INTO ?').run(homeBeforeWithdrawal);
+                    } finally {
+                        snapshotSource.close();
+                    }
+                    const brokerBeforeWithdrawal = await brokerDb.database.dumpDataDir('none', true);
                     const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
                         brokerId, proofLifetimeMs: configuredProofLifetimeMs, entry: pending,
                         wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
@@ -421,6 +457,45 @@ describe('signed Broker jobs', () => {
                     expect(await verifyInstalledBrokerWithdrawalReceipt(authority, withdrawal, withdrawn.json())).toBe(true);
                     const refused = await postThroughHome(HOME_BROKER_JOBS_PATH_V1, press!);
                     expect(refused.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                    expect(providerRequests).toHaveLength(4);
+
+                    const liveBroker = broker;
+                    const liveHomeUrl = process.env.DATABASE_URL;
+                    if (!liveHomeUrl) throw new Error('Expected the Home database URL');
+                    const restoredAt = Date.now();
+                    const restoredDb = await createBrokerTestDatabase(brokerBeforeWithdrawal);
+                    try {
+                        await shutdownDbClient();
+                        process.env.DATABASE_URL = renderPrismaCompatibleSqliteDatabaseUrl({
+                            dbPath: homeBeforeWithdrawal, platform: process.platform,
+                        });
+                        await initDbSqlite();
+                        const homeOnly = await postThroughHome(HOME_BROKER_JOBS_PATH_V1, press!);
+                        expect(homeOnly.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+
+                        broker = await startBroker(rotatedKey, [oldKey], restoredDb.url, restoredAt);
+                        const clock = vi.spyOn(Date, 'now').mockReturnValue(restoredAt + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS + 1);
+                        try {
+                            const both = await postThroughHome(HOME_BROKER_JOBS_PATH_V1, press!);
+                            expect(both.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                            await shutdownDbClient();
+                            process.env.DATABASE_URL = liveHomeUrl;
+                            await initDbSqlite();
+                            const brokerOnly = await postThroughHome(HOME_BROKER_JOBS_PATH_V1, press!);
+                            expect(brokerOnly.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                        } finally {
+                            clock.mockRestore();
+                        }
+                    } finally {
+                        if (broker !== liveBroker) await broker.close();
+                        broker = liveBroker;
+                        await restoredDb.close();
+                        if (process.env.DATABASE_URL !== liveHomeUrl) {
+                            await shutdownDbClient();
+                            process.env.DATABASE_URL = liveHomeUrl;
+                            await initDbSqlite();
+                        }
+                    }
                     expect(providerRequests).toHaveLength(4);
                 } finally {
                     pending.close();
@@ -500,6 +575,141 @@ describe('signed Broker jobs', () => {
             vi.unstubAllGlobals();
             if (platformDescriptor) Object.defineProperty(Platform, 'OS', platformDescriptor);
             await brokerDb.close();
+            await homeDb.close();
+        }
+    });
+
+    it.each([
+        { title: 'renews a saved login after encryption was turned on', signers: ['plain', 'e2ee'] },
+        { title: 'renews a saved login after encryption was turned off', signers: ['e2ee', 'plain'] },
+        { title: 'renews a saved login after encryption was turned on and off again', signers: ['plain', 'e2ee', 'plain'] },
+        { title: 'renews a saved login and a connected sign-in after a new recovery key', signers: ['e2ee', 'nextRecoveryKey'] },
+    ] as const)('$title', async ({ signers }) => {
+        const storage = await createBrokerTestDatabase();
+        const { Platform } = await import('../../../../../ui/sources/dev/reactNativeStub');
+        const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS');
+        // Only the installed App may sign for an Account without encryption.
+        Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+        vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+        vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+        try {
+            const homeId = 'signer-change-home';
+            const accountId = 'signer-change-account';
+            const brokerId = 'signer-change-broker';
+            const token = randomBytes(32).toString('base64url');
+            const keyId = 'signer-change-key';
+            const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+            const wrappingKey = { keyId, publicKey: encodeBase64(publicKey, 'base64url') };
+            const appToken = createAppTokenFixture(accountId, { currentAccount: true });
+            const signer = (encryptionMode: 'plain' | 'e2ee') => ({ homeId, accountId, encryptionMode, isCurrent: () => true,
+                credentials: { token: appToken, ...(encryptionMode === 'e2ee' ? { secret: encodeBase64(randomBytes(32), 'base64url') } : {}) } });
+            const authorities = { plain: signer('plain'), e2ee: signer('e2ee'), nextRecoveryKey: signer('e2ee') };
+            const pluginId = 'test.broker-signer-change';
+            const actionId = formatQualifiedPluginActionId({ pluginId, localId: 'describe' });
+            let renewals = 0;
+            const broker = await createPrivateDeploymentBroker({
+                databaseUrl: storage.url, brokerId, key: { keyId, publicKey, privateKey }, proofLifetimeMs: configuredProofLifetimeMs,
+                submissionTokens: [{ homeId, token }], resolveProviderAddresses,
+                hostedContributions: [{
+                    pluginId,
+                    operations: [defineBrokerHostedOperation({
+                        id: 'describe', actionId, inputSchema: z.strictObject({}), effect: 'read',
+                        authenticationModeIds: { fixture: ['token'] },
+                        async run({ credentials }) { return credentials.map(entry => entry.grant); },
+                    })],
+                    readCredentialLifecycle: () => ({
+                        async materialize({ credentialValues }) {
+                            if (credentialValues.label === 'expired') {
+                                throw new PluginError({ code: 'reconnect_required', message: 'Fixture credential expired' });
+                            }
+                            return credentialValues.label ?? '';
+                        },
+                        async refresh(context) {
+                            renewals += 1;
+                            await context.stagedCredentials.set('label', 'renewed');
+                            return { status: 'connected' };
+                        },
+                    }),
+                }],
+            });
+            try {
+                const send = (url: string, payload: object) => broker.app.inject({
+                    method: 'POST', url, headers: { authorization: `Bearer ${token}` }, payload,
+                });
+                const savedSecret = randomUUID();
+                // The same two App calls that Renew makes for a saved login.
+                const saveLogin = (authority: ReturnType<typeof signer>, revision: number, previous?: SelectedBrokerEntry) =>
+                    prepareInstalledBrokerEntry(authority, {
+                        brokerId, wrappingKey, secret: `fixture-login-${revision}`,
+                        renews: Boolean(previous),
+                        entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'savedSecret', destination: null, settings: {},
+                            ref: { savedSecret, revision } },
+                    });
+                const publicKeyOf = (authority: ReturnType<typeof signer>) => withInstalledBrokerJobSigningSeed(authority, true,
+                    async (_homeId, seed) => encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'));
+
+                let login = await saveLogin(authorities[signers[0]], 1);
+                if (!login) throw new Error('Expected the App to sign the saved login');
+                expect((await send(BROKER_ENTRIES_PATH_V1, login.enrollment)).statusCode).toBe(201);
+                const connected = await prepareInstalledBrokerEntry(authorities[signers[0]], {
+                    brokerId, wrappingKey,
+                    entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'token', destination: null, settings: {},
+                        ref: { service: { pluginId, localId: 'fixture' }, accountId: 'connected-sign-in' } },
+                    secret: { credentialValues: { label: 'expired' }, configurationValues: {} },
+                });
+                if (!connected) throw new Error('Expected the App to sign the connected sign-in');
+                expect((await send(BROKER_ENTRIES_PATH_V1, connected.enrollment)).statusCode).toBe(201);
+
+                for (const [index, name] of signers.slice(1).entries()) {
+                    const former = authorities[signers[index]!];
+                    const next = authorities[name];
+                    const step = `${signers[index]} to ${name}`;
+                    const signingPublicKey = await publicKeyOf(former);
+                    const nextSigningPublicKey = await publicKeyOf(next);
+                    if (!signingPublicKey || !nextSigningPublicKey) throw new Error('Expected both signing keys on this device');
+                    const change = await withInstalledBrokerJobSigningSeed(former, false, (_homeId, seed) => signBrokerSignerChange(
+                        { brokerId, homeId, accountId, signingPublicKey, nextSigningPublicKey, issuedAt: Date.now() },
+                        async message => encodeBase64(await signAccountMlDsa65(message, seed, randomBytes), 'base64url'),
+                    ));
+                    if (!change) throw new Error('Expected the former key to sign the change');
+                    const changed = await send(BROKER_ENTRIES_PATH_V1, change);
+                    expect.soft(changed.statusCode, `${step}: the service accepts the change: ${changed.body}`).toBe(200);
+
+                    const previous = login;
+                    const renewed = await saveLogin(next, index + 2, previous);
+                    expect.soft(renewed, `${step}: Renew seals the login under the next key`).not.toBeNull();
+                    if (!renewed) continue;
+                    expect.soft((await send(BROKER_ENTRIES_PATH_V1, renewed.enrollment)).statusCode, `${step}: the renewed login is saved`).toBe(201);
+                    const ending = await prepareInstalledBrokerWithdrawal(next, {
+                        brokerId, proofLifetimeMs: configuredProofLifetimeMs, wrappingKey, entry: previous, replacementEntryDigest: renewed.entryDigest,
+                    });
+                    expect.soft(ending, `${step}: the next key ends the replaced login`).not.toBeNull();
+                    if (ending) {
+                        const ended = await send(BROKER_WITHDRAW_ENTRY_PATH_V1, ending);
+                        expect.soft(ended.statusCode, `${step}: ${ended.body}`).toBe(200);
+                    }
+                    login = renewed;
+                }
+
+                const describeWith = async (authority: ReturnType<typeof signer>) => {
+                    const job = await prepareInstalledScopedBrokerPress(authority, {
+                        brokerId, proofLifetimeMs: configuredProofLifetimeMs, actionId, input: {}, entryDigest: connected.entryDigest,
+                    });
+                    if (!job) throw new Error('Expected a signed press');
+                    return (await send(BROKER_JOBS_PATH_V1, job)).json();
+                };
+                expect.soft(await describeWith(authorities[signers.at(-1)!]), 'The connected sign-in renews for the last key')
+                    .toMatchObject({ ok: true, result: ['renewed'] });
+                expect.soft(renewals).toBe(1);
+                expect.soft(await describeWith(authorities[signers.at(-2)!]), 'The former key signs nothing any more')
+                    .toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+            } finally {
+                await broker.close();
+            }
+        } finally {
+            vi.unstubAllGlobals();
+            if (platformDescriptor) Object.defineProperty(Platform, 'OS', platformDescriptor);
+            await storage.close();
         }
     });
 
@@ -843,6 +1053,7 @@ describe('signed Broker jobs', () => {
     }, 60_000);
 
     it('runs a declared operation for a second plugin through the same Broker route', async () => {
+        const homeDb = await createLightSqliteHarness({ tempDirPrefix: 'broker-second-plugin-' });
         const storage = await createBrokerTestDatabase();
         const homeId = 'plugin-home';
         const accountId = 'plugin-account';
@@ -988,6 +1199,11 @@ describe('signed Broker jobs', () => {
                 if (!signature) throw new Error('Expected the App to sign the member permission');
                 const enrollment = { permission, signature, sealedDelegate };
                 const enrolled = await send(BROKER_PERMISSIONS_PATH_V1, enrollment);
+                if (computerStart) {
+                    expect(enrolled.statusCode, enrolled.body).toBe(403);
+                    expect(enrolled.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                    continue;
+                }
                 expect(enrolled.statusCode, enrolled.body).toBe(201);
 
                 const input = { text: 'Read through member permission' };
@@ -998,13 +1214,8 @@ describe('signed Broker jobs', () => {
                 if (!prepared) throw new Error('Expected the same member to sign a hosted read press');
                 try {
                     const response = await send(BROKER_JOBS_PATH_V1, prepared.job);
-                    if (computerStart) {
-                        expect(response.statusCode).toBe(403);
-                        expect(response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
-                    } else {
-                        expect(response.statusCode, response.body).toBe(200);
-                        expect(prepared.openResult(response.json().result)).toEqual({ result: { ...input, labels: ['fixture-grant'] } });
-                    }
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(prepared.openResult(response.json().result)).toEqual({ result: { ...input, labels: ['fixture-grant'] } });
                 } finally {
                     prepared.close();
                 }
@@ -1093,6 +1304,31 @@ describe('signed Broker jobs', () => {
             });
             if (!shorterLifetime) throw new Error('Expected App to sign the shorter proof');
             expect.soft((await send(BROKER_JOBS_PATH_V1, shorterLifetime)).statusCode).toBe(200);
+
+            const apiKeySecret = randomBytes(32);
+            try {
+                const tokenId = randomUUID();
+                const apiKeyPermission = await prepareInstalledBrokerPermission(authority, {
+                    brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') }, entries: [entry],
+                    subject: { kind: 'apiKey', accountId, tokenId,
+                        signingPublicKey: await deriveBrokerApiKeySigningPublicKeyV1(apiKeySecret) },
+                });
+                if (!apiKeyPermission) throw new Error('Expected the App to enroll the API key');
+                const enrolled = await send(BROKER_PERMISSIONS_PATH_V1, apiKeyPermission.enrollment);
+                expect(enrolled.statusCode, enrolled.body).toBe(201);
+                const input = { text: 'Approved API key read' };
+                const issuedAt = Date.now();
+                const apiKeyPress = { tokenId, request: {
+                    ...shorterLifetime.press.request, issuedAt, expiresAt: issuedAt + proofLifetimeMs,
+                    operationId: randomUUID(), inputDigest: computeActionInputApprovalDigestV1(readId, input),
+                } };
+                const signature = await signBrokerApiKeyPressV1(apiKeyPress, apiKeySecret, randomBytes);
+                const response = await send(BROKER_JOBS_PATH_V1, { apiKeyPress: { ...apiKeyPress, signature }, input });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toEqual({ ok: true, result: { text: input.text, labels: ['fixture-grant'] } });
+            } finally {
+                apiKeySecret.fill(0);
+            }
 
             const badLifetime = await prepareInstalledBrokerPress(authority, {
                 brokerId, proofLifetimeMs: 60_000, entries: [entry], actionId, input: { text: 'Wrong lifetime' },
@@ -1188,6 +1424,21 @@ describe('signed Broker jobs', () => {
                 expect(queries.mock.calls).toHaveLength(0);
                 vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
                 vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', token);
+                const launch = await prepareInstalledSealedResultBrokerPress(authority, {
+                    brokerId, proofLifetimeMs, entries: [entry], actionId: readId, operationId: randomUUID(),
+                    wrappingKey: { keyId: currentKey.keyId, publicKey: encodeBase64(currentKey.publicKey, 'base64url') },
+                    input: { text: 'Confidential launch' },
+                });
+                if (!launch) throw new Error('Expected the installed App to prepare the sealed launch');
+                try {
+                    const response = await fromHome(launch.job);
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.body).not.toContain('Confidential launch');
+                    const answer = BrokerPersonJobSealedAnswerV1Schema.parse(response.json().result);
+                    expect(launch.openResult(answer)).toEqual({ result: { text: 'Confidential launch', labels: ['fixture-grant'] } });
+                } finally {
+                    launch.close();
+                }
                 for (const operation of [{ id: actionId, statements: 3, providerCalls: 1 }, { id: readId, statements: 1, providerCalls: 0 }]) {
                     for (const count of [2, 20]) {
                         const signed = await prepareInstalledBrokerPress(authority, {
@@ -1338,6 +1589,212 @@ describe('signed Broker jobs', () => {
             await broker.close();
             await restoredStorage?.close();
             await storage.close();
+            await homeDb.close();
+        }
+    });
+
+    async function startSealedPressFixture() {
+        const storage = await createBrokerTestDatabase();
+        const homeId = 'sealed-home';
+        const brokerId = 'sealed-broker';
+        const token = randomBytes(32).toString('base64url');
+        const recipient = await createXWingDraft11Recipient(randomBytes(32));
+        const key = { keyId: 'sealed-key', publicKey: recipient.publicKey, privateKey: recipient.secretKey };
+        const wrappingKey = { keyId: key.keyId, publicKey: encodeBase64(key.publicKey, 'base64url') };
+        const pluginId = 'test.sealed-fixture';
+        const publishId = formatQualifiedPluginActionId({ pluginId, localId: 'publish' });
+        const previousId = formatQualifiedPluginActionId({ pluginId, localId: 'previous' });
+        const inputSchema = z.strictObject({ text: z.string() });
+        const authenticationModeIds = { fixture: ['token'] };
+        // What the store holds while the provider is working: the progress record of the running job.
+        const recordsAtProvider: string[] = [];
+        const readRecords = async () => JSON.stringify((await storage.database.query('SELECT * FROM broker_operation')).rows);
+        const broker = await createPrivateDeploymentBroker({
+            databaseUrl: storage.url, brokerId, key, proofLifetimeMs: configuredProofLifetimeMs,
+            submissionTokens: [{ homeId, token }], resolveProviderAddresses,
+            async fetchProvider() {
+                recordsAtProvider.push(await readRecords());
+                return Response.json({ accepted: true });
+            },
+            hostedContributions: [{
+                pluginId,
+                operations: [defineBrokerHostedOperation({
+                    id: 'publish', actionId: publishId, inputSchema, effect: 'write', authenticationModeIds,
+                    async run({ credentials, http, signal, publishProgress }) {
+                        const answer = { launch: `private-launch-${credentials[0]?.grant}` };
+                        await publishProgress(answer);
+                        await http.request({ url: 'https://plugin-provider.example.test/post', method: 'POST', redirect: 'error' }, { signal });
+                        return answer;
+                    },
+                }), defineBrokerHostedOperation({
+                    id: 'previous', actionId: previousId, inputSchema, effect: 'read', authenticationModeIds,
+                    async run({ input, readRetainedResult }) {
+                        return { previous: await readRetainedResult(input.text) ?? null };
+                    },
+                })],
+                readCredentialLifecycle(service: string, mode: string) {
+                    if (service !== 'fixture' || mode !== 'token') return;
+                    return {
+                        async materialize({ credentialValues }: { credentialValues: Readonly<Record<string, string | null>> }) {
+                            return credentialValues.label ?? '';
+                        },
+                        async refresh() {
+                            throw new PluginError({ code: 'reconnect_required', message: 'This fixture credential does not renew' });
+                        },
+                    };
+                },
+            }],
+        });
+        const send = (url: string, payload: object) => broker.app.inject({
+            method: 'POST', url, headers: { authorization: `Bearer ${token}` }, payload,
+        });
+        const connect = async (accountId: string) => {
+            const authority = { homeId, accountId, isCurrent: () => true, credentials: {
+                token: createAppTokenFixture(accountId, { currentAccount: true }), secret: encodeBase64(randomBytes(32), 'base64url'),
+            } };
+            const entry = await prepareInstalledBrokerEntry(authority, {
+                brokerId, wrappingKey,
+                entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'token', destination: null, settings: {},
+                    ref: { service: { pluginId, localId: 'fixture' }, accountId: `${accountId}-ref` } },
+                secret: { credentialValues: { label: `${accountId}-grant` }, configurationValues: {} },
+            });
+            if (!entry) throw new Error('Expected App enrollment');
+            const enrolled = await send(BROKER_ENTRIES_PATH_V1, entry.enrollment);
+            expect(enrolled.statusCode, enrolled.body).toBe(201);
+            const press = { brokerId, proofLifetimeMs: configuredProofLifetimeMs, entries: [entry] };
+            return {
+                async sealed(operationId: string, text: string) {
+                    const prepared = await prepareInstalledSealedResultBrokerPress(authority, {
+                        ...press, wrappingKey, actionId: publishId, operationId, input: { text },
+                    });
+                    if (!prepared) throw new Error('Expected the App to prepare the sealed press');
+                    return prepared;
+                },
+                async readPrevious(operationId: string) {
+                    const prepared = await prepareInstalledBrokerPress(authority, { ...press, actionId: previousId, input: { text: operationId } });
+                    if (!prepared) throw new Error('Expected the App to sign the read');
+                    return prepared;
+                },
+            };
+        };
+        return { homeId, token, key, broker, send, connect, recordsAtProvider, readRecords,
+            async close() {
+                await broker.close();
+                await storage.close();
+            } };
+    }
+
+    it('refuses a sealed press whose answer key the Home removed or replaced, before any provider call', async () => {
+        const fixture = await startSealedPressFixture();
+        try {
+            const owner = await fixture.connect('sealed-owner');
+            const launch = await owner.sealed(randomUUID(), 'Open the document');
+            try {
+                const { press, input } = launch.job;
+                const homeAnswerKey = randomBytes(32);
+                const tampered = {
+                    removed: { press, input },
+                    replaced: { press, input, sealedInput: await sealBrokerEntrySecret(fixture.key,
+                        createBrokerPressSealContextV1(press.request, fixture.key.keyId), encodeBase64(homeAnswerKey, 'base64url')) },
+                };
+                for (const [change, job] of Object.entries(tampered)) {
+                    const response = await fixture.send(BROKER_JOBS_PATH_V1, job);
+                    expect.soft(response.statusCode, change).toBe(403);
+                    expect.soft(response.json(), change).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+                    expect.soft(response.body, change).not.toContain('private-launch');
+                }
+                expect.soft(fixture.recordsAtProvider).toEqual([]);
+                expect.soft(await fixture.readRecords()).toBe('[]');
+
+                // The same press runs once its own key is back, so only the change was refused.
+                const response = await fixture.send(BROKER_JOBS_PATH_V1, launch.job);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(launch.openResult(response.json().result)).toEqual({ result: { launch: 'private-launch-sealed-owner-grant' } });
+                expect(fixture.recordsAtProvider).toHaveLength(1);
+            } finally {
+                launch.close();
+            }
+        } finally {
+            await fixture.close();
+        }
+    });
+
+    it('keeps a sealed press and its retained answer from another Account', async () => {
+        const homeDb = await createLightSqliteHarness({ tempDirPrefix: 'broker-sealed-press-' });
+        const fixture = await startSealedPressFixture();
+        const homeApi = createAuthenticatedTestApp();
+        const origin = 'https://sealed-broker.example.test';
+        let relays = 0;
+        const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
+            const url = new URL(String(target));
+            expect(url.origin).toBe(origin);
+            relays += 1;
+            const result = await fixture.broker.app.inject({
+                method: 'POST', url: url.pathname, headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body),
+            });
+            return new Response(result.body, { status: result.statusCode });
+        });
+        const prepared: { close(): void }[] = [];
+        try {
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', fixture.token);
+            registerHomeBrokerRoutes(homeApi);
+            const fromHome = (accountId: string, payload: object) => homeApi.inject({
+                method: 'POST', url: HOME_BROKER_JOBS_PATH_V1, headers: { 'x-test-user-id': accountId }, payload,
+            });
+            const owner = await fixture.connect('sealed-owner');
+            const other = await fixture.connect('sealed-other');
+            const operationId = randomUUID();
+            const launch = await owner.sealed(operationId, 'Open the document');
+            prepared.push(launch);
+            const expected = { result: { launch: 'private-launch-sealed-owner-grant' } };
+            const answer = await fromHome('sealed-owner', launch.job);
+            expect(answer.statusCode, answer.body).toBe(200);
+            expect.soft(launch.openResult(answer.json().result)).toEqual(expected);
+            expect(fixture.recordsAtProvider).toHaveLength(1);
+            for (const record of [...fixture.recordsAtProvider, await fixture.readRecords()]) {
+                expect.soft(record).toContain('sealedAnswer');
+                expect.soft(record).not.toContain('private-launch');
+            }
+
+            const beforeReplay = relays;
+            const replayed = await fromHome('sealed-other', launch.job);
+            expect.soft(replayed.statusCode).toBe(403);
+            expect.soft(replayed.json()).toEqual({ ok: false, error: 'broker_signer_unavailable', errorCode: 'broker_signer_unavailable' });
+            expect.soft(relays).toBe(beforeReplay);
+
+            const { request, signature } = launch.job.press;
+            const claimed = await fromHome('sealed-other', { ...launch.job, press: {
+                request: { ...request, requester: { ...request.requester, accountId: 'sealed-other' } }, signature,
+            } });
+            expect.soft(claimed.statusCode).toBe(403);
+            expect.soft(claimed.json()).toEqual({ ok: false, error: 'broker_signer_unavailable', errorCode: 'broker_signer_unavailable' });
+
+            // Its own valid press under the same operation must not be answered with the retained result.
+            const sameOperation = await other.sealed(operationId, 'Open the document');
+            prepared.push(sameOperation);
+            const retained = await fromHome('sealed-other', sameOperation.job);
+            expect.soft(retained.statusCode).toBe(409);
+            expect.soft(retained.json()).toEqual({ ok: false, error: 'broker_operation_unavailable', errorCode: 'broker_operation_unavailable' });
+
+            // An operation may read an earlier result by its id. It finds only the sealed answer.
+            const previous = await fromHome('sealed-other', await other.readPrevious(operationId));
+            expect(previous.statusCode, previous.body).toBe(200);
+            expect.soft(previous.body).not.toContain('private-launch');
+            expect.soft(sameOperation.openResult(previous.json().result.previous)).toBeNull();
+
+            expect.soft(fixture.recordsAtProvider).toHaveLength(1);
+            const again = await fromHome('sealed-owner', launch.job);
+            expect.soft(again.json()).toEqual(answer.json());
+            expect.soft(launch.openResult(again.json().result)).toEqual(expected);
+            expect.soft(fixture.recordsAtProvider).toHaveLength(1);
+        } finally {
+            for (const press of prepared) press.close();
+            relay.mockRestore();
+            vi.unstubAllEnvs();
+            await homeApi.close();
+            await fixture.close();
+            await homeDb.close();
         }
     });
 
@@ -1423,8 +1880,6 @@ describe('signed Broker jobs', () => {
                 const swapped = { signedEntry: otherEntry.signedEntry, entryDigest: enrolled.entryDigest };
                 expect(await pressSelected(swapped)).toBeNull();
                 expect(await withdrawSelected(swapped)).toBeNull();
-                expect(await pressSelected(enrolled, rotatedKey)).toBeNull();
-                expect(await pressSelected(entryByAnotherOwner, recoverySecret)).toBeNull();
 
                 const providerRequests: { url: string; method: string | undefined; authorization: string | null; body: unknown }[] = [];
                 const broker = await createPrivateDeploymentBroker({
@@ -1479,6 +1934,11 @@ describe('signed Broker jobs', () => {
                     const replaced = await fromHome(HOME_BROKER_ENTRIES_PATH_V1, different.enrollment);
                     expect.soft(replaced.statusCode, 'occupied entry ID').toBe(403);
                     await activate(entryByAnotherOwner);
+                    // The App can't tell a former key of this person from a foreign one. The service knows which keys it let take over.
+                    for (const foreign of [await pressSelected(enrolled, rotatedKey), await pressSelected(entryByAnotherOwner)]) {
+                        if (!foreign) throw new Error('Expected a signed press');
+                        expect((await fromHome(HOME_BROKER_JOBS_PATH_V1, foreign)).json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+                    }
 
                     const reference = { v: 1, kind: 'broker', brokerId, entryId: entryHeader.entryId,
                         entryVersion: entryHeader.entryVersion, entryDigest: enrolled.entryDigest };

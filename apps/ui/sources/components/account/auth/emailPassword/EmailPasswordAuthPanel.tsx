@@ -10,6 +10,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { EmailPasswordEntryAction } from '@/auth/capabilities/authMethodCapabilities';
 import { resolveEmailPasswordProvisionDefault, resolveEmailPasswordProvisionModes } from '@/auth/capabilities/authMethodCapabilities';
 import { loginEmailPassword, type EmailPasswordLoginTarget } from '@/auth/password/loginEmailPassword';
+import { reviewSavedAccountKeyBeforeCreation } from '@/components/account/confirmAccountKeyDiscard';
 import {
     provisionEmailPasswordAccount,
 } from '@/auth/password/provisionEmailPasswordAccount';
@@ -75,6 +76,7 @@ export type EmailPasswordAuthOutcome = Readonly<{
     accountId?: string;
     teamId?: string | null;
     recoverySecret?: Uint8Array | null;
+    reviewedCredentials?: AuthCredentials | null;
 }>;
 
 export type EmailPasswordAuthPanelProps = Readonly<{
@@ -355,6 +357,11 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         }
         const { admission } = props;
         if (!admission) return;
+        const review = props.credentialTarget === 'account_directory' ? {} : await reviewSavedAccountKeyBeforeCreation({
+            serverUrl: props.target.canonicalServerUrl,
+            serverId: props.target.serverId ?? props.target.serverIdentityId,
+        }, isCurrent);
+        if (!review) return;
         const created = await withHomeTransport((target) => provisionEmailPasswordAccount({
             target,
             email: validated.email,
@@ -376,7 +383,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             return;
         }
         setDraft((current) => ({ ...current, password: '', confirmPassword: '' }));
-        await props.onAuthenticated(created);
+        await props.onAuthenticated({ ...created, ...review });
     }), [
         accountMode,
         acceptedTerms,

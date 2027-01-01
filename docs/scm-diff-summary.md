@@ -893,6 +893,27 @@ still carry witnessed links and local branch evidence. A pull request on a
 previous branch can be missed after the checkout moves, because checkpoints
 do not retain their historical branch and forge repository selector.
 
+The batched Machine reply can carry two optional facts for the private Work page.
+An admitted turn whose pinned start and final trees differ and whose capture
+observed no Happier checkpoint overlap gives positive file-change evidence.
+A witnessed commit also counts. The funnel counts each Session once and
+omits the stage when evidence is unavailable. The current Git working
+snapshot can show a dirty checkout on a branch by repository, full ref and
+head OID, when retained checkpoints tie the checkout to an admitted Session.
+This status has no Session authorship or historical guarantee.
+
+For each witnessed merge in the selected period, the Work page takes the
+earliest Session creation time from the same allocated links as PR cost.
+The existing grouped Session read supplies that time, even when it predates
+the period. The Machine reuses the admitted PR commit range to identify the
+first own commit by its graph and Git author time (%at). A duration is available
+when the earliest admitted Session began at or before that commit. Missing
+graph or start evidence leaves the merge in the observed denominator only.
+The page receives per-PR days, median days and counted/total when at least
+one merge has a duration.
+The branch row carries the linked PR's native `closed` state when it was
+closed without merging. Missing refs and archived Sessions provide no PR state.
+
 In 0.3 development, the existing `scm.branch.list` read accepts the same
 selector and returns exact checkpoint/commit witnesses for local branch heads.
 The branch identity combines the device-local opaque repository identity,
@@ -1004,7 +1025,11 @@ open; source and owner checks alone do not close that gate.
 
 The initial Session basis is retained/recovered by the existing checkpoint
 lifecycle. Missing, pruned or mismatched receipts produce unavailable evidence
-with a reason, never substitution of HEAD or current pending changes. A shared
+with a reason, never substitution of HEAD or current pending changes. When no
+start was ever saved and recovery finds none, the inventory also carries
+`unavailableCode: 'session_start_not_saved'`: the App explains it in its own
+words, points to the other scopes and offers no Retry. A failed start capture
+keeps only its reason. A shared
 worktree comparison is not exclusive Agent authorship: attribution is separate
 from exact content. Chronological turn fragments remain useful for navigation
 but cannot establish the net Session tree.

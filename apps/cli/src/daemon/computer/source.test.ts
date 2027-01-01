@@ -163,6 +163,73 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
     } finally { if (stream.ok) await stream.session.stop(); await source.close(); }
   });
 
+  it('base64-encodes a published frame once across multiple viewers and skips identical static frames for fps-capped viewers until changed or resumed', async () => {
+    const pngA = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+    const pngB = Buffer.from(pngA);
+    pngB[pngB.length - 1] = (pngB[pngB.length - 1]! ^ 0xff) & 0xff;
+    let currentPng = pngA;
+    let now = 1_000;
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'check_permissions') return { structuredContent: { x11: true, xsend_event: true } };
+      return {
+        content: [{ type: 'image', mimeType: 'image/png', data: currentPng.toString('base64') }],
+        structuredContent: {
+          screenshot_width: 1, screenshot_height: 1, capture_id: `cap-${now}`,
+          pid: target.pid, window_id: target.windowId, window_bounds: { x: 0, y: 0, width: 100, height: 100 },
+        },
+      };
+    });
+    const source = createComputerCaptureSource({ sessionId: 'shared-encode-static', target, executablePath: '/managed/cua-driver' });
+    const framesByViewer: MachineLiveStreamFrameV1[][] = [[], [], []];
+    const startViewer = (index: number, maxFramesPerSecond?: number) => source.adapter.start({
+      streamId: `viewer-${index}`, streamFamily: 'screen', sourceMachineId: 'machine', targetMachineId: 'machine',
+      caps: maxFramesPerSecond ? { maxFramesPerSecond } : {},
+      startRequest: { v: 1, streamId: `viewer-${index}`, streamFamily: 'screen', sourceId: source.sourceId, codecId: 'image.frame.v1',
+        routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+      startedAtMs: now, expiresAtMs: 60_000, nowMs: () => now,
+      offerFrame(frame) { if (frame.payloadKind === 'image_keyframe') framesByViewer[index]!.push(frame); return { ok: true }; },
+      applyControl: () => ({ ok: true }), emitReceipt: () => {},
+    });
+    const v0 = await startViewer(0, 10);
+    const v1 = await startViewer(1, 10);
+    const v2 = await startViewer(2, 10);
+    if (!v0.ok || !v1.ok || !v2.ok) throw new Error('Expected all three viewers to start');
+    try {
+      // Advance clock past 1/10s fps window; keep PNG identical -> static frame suppressed (0 new frames, 0 base64 encodes).
+      now += 200;
+      const beforeStatic = framesByViewer.map((list) => list.length);
+      const toStringSpy = vi.spyOn(Buffer.prototype, 'toString');
+      try {
+        await source.observe();
+        expect(framesByViewer.map((list) => list.length)).toEqual(beforeStatic);
+
+        // Change 1 byte -> all 3 viewers receive the updated frame; base64 encodes once per frame + once per status transition
+        // (1 mock PNG + 1 shared PNG + 2 shared status = 4, instead of 1 + 3 + 6 = 10).
+        now += 200;
+        currentPng = pngB;
+        toStringSpy.mockClear();
+        await source.observe();
+        expect(toStringSpy.mock.calls.filter(([enc]) => enc === 'base64')).toHaveLength(4);
+        expect(framesByViewer.map((list) => list.length)).toEqual(beforeStatic.map((n) => n + 1));
+        expect(framesByViewer[0]!.at(-1)?.payloadBase64).toBe(framesByViewer[1]!.at(-1)?.payloadBase64);
+        expect(framesByViewer[1]!.at(-1)?.payloadBase64).toBe(framesByViewer[2]!.at(-1)?.payloadBase64);
+
+        // Explicit keyframe request clears static dedupe for that viewer so it gets an immediate fresh frame even when unchanged.
+        now += 200;
+        const beforeKeyframe = framesByViewer[0]!.length;
+        v0.session.applySidebandControl?.({ v: 1, streamId: 'viewer-0', sourceId: source.sourceId, eventId: 'kf-1', kind: 'request_keyframe' });
+        await vi.waitFor(() => expect(framesByViewer[0]!.length).toBe(beforeKeyframe + 1));
+      } finally {
+        toStringSpy.mockRestore();
+      }
+    } finally {
+      await v0.session.stop();
+      await v1.session.stop();
+      await v2.session.stop();
+      await source.close();
+    }
+  });
+
   it('grounds viewer clicks without collecting a discarded accessibility tree', async () => {
     native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? observation()
       : { structuredContent: { effect: 'unverifiable' } });
@@ -608,6 +675,122 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
       await takeover;
       expect(pieces).toEqual([first, second]);
     } finally { release.resolve(undefined); await source.close(); }
+  });
+
+  it('retains the input program when a concurrent permission read loses its connection', async () => {
+    const permissionRead = Promise.withResolvers<void>();
+    const permissionEntered = deferred<void>();
+    const clickEntered = deferred<void>();
+    const clickReply = deferred<void>();
+    const closeEntered = deferred<void>();
+    let clicks = 0;
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'check_permissions') {
+        permissionEntered.resolve(undefined);
+        await permissionRead.promise;
+        return { structuredContent: { x11: true, xsend_event: true } };
+      }
+      if (name === 'click') {
+        if (++clicks === 1) {
+          clickEntered.resolve(undefined);
+          await clickReply.promise;
+        }
+        return { structuredContent: { effect: 'unverifiable' } };
+      }
+      return observation();
+    });
+    const source = createComputerCaptureSource({ sessionId: 'concurrent-permissions', target, executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await source.observe();
+      const oldProgram = native.instances[0]!;
+      native.close.mockImplementation(async transport => {
+        if (transport === oldProgram) closeEntered.resolve(undefined);
+        else transport.onclose?.();
+      });
+      const permissions = source.readStatus().catch((error: unknown) => error);
+      await permissionEntered.promise;
+      const click = { kind: 'click', x: 1, y: 1 } as const;
+      const clicking = source.input(capture.captureId, click, 'agent');
+      await clickEntered.promise;
+      permissionRead.reject(new Error('Native connection lost'));
+      expect(await permissions).toMatchObject({ code: 'driver_unavailable' });
+      expect(await source.interrupt()).toMatchObject({ completion: 'unknown' });
+      expect(await clicking).toMatchObject({ status: 'interrupted', completion: 'unknown' });
+      expect(source.handBack()).toBe(true);
+
+      const nextPicture = await source.observe().then(
+        value => ({ capture: value }),
+        (error: unknown) => ({ error }),
+      );
+      const captureId = 'capture' in nextPicture ? nextPicture.capture.captureId : capture.captureId;
+      const nextClick = await source.input(captureId, click, 'agent');
+      expect({ programs: native.instances.length, clicks, nextPicture, nextClick }).toMatchObject({
+        programs: 1, clicks: 1, nextPicture: { error: { code: 'driver_unavailable' } },
+        nextClick: { status: 'failed', code: 'observation_required' },
+      });
+      expect(oldProgram.close).not.toHaveBeenCalled();
+
+      const retired = vi.fn();
+      const closing = source.close().then(retired);
+      await closeEntered.promise;
+      expect(retired).not.toHaveBeenCalled();
+      expect(native.instances).toHaveLength(1);
+      clickReply.resolve(undefined);
+      oldProgram.onclose?.();
+      await closing;
+      expect(retired).toHaveBeenCalledWith({ completion: 'unknown' });
+    } finally {
+      permissionRead.resolve();
+      clickReply.resolve(undefined);
+      for (const program of native.instances) program.onclose?.();
+      await source.close();
+    }
+  });
+
+  it('starts a new program for the pictures after a click whose end is known', async () => {
+    const clickEntered = deferred<void>();
+    const clickReply = deferred<void>();
+    let failPicture = false;
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'click') {
+        clickEntered.resolve(undefined);
+        await clickReply.promise;
+        return { structuredContent: { effect: 'unverifiable' } };
+      }
+      if (failPicture && !args.display_only) return { isError: true, structuredContent: { code: 'driver_unavailable' } };
+      return observation();
+    });
+    const source = createComputerCaptureSource({ sessionId: 'concurrent-picture', target, executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await source.observe();
+      const oldProgram = native.instances[0]!;
+      const click = { kind: 'click', x: 1, y: 1 } as const;
+      const clicking = source.input(capture.captureId, click, 'agent');
+      await clickEntered.promise;
+      failPicture = true;
+      await expect(source.observe()).rejects.toMatchObject({ code: 'driver_unavailable' });
+      await expect(source.observe()).rejects.toMatchObject({ code: 'driver_unavailable' });
+      expect(native.instances).toHaveLength(1);
+      expect(oldProgram.close).not.toHaveBeenCalled();
+      const interrupt = source.interrupt();
+      clickReply.resolve(undefined);
+      expect(await interrupt).toEqual({ active: true, completion: 'known' });
+      expect(await clicking).toMatchObject({ status: 'interrupted', completion: 'known' });
+      expect(source.handBack()).toBe(true);
+
+      native.call.mockImplementation(async ({ name }, program) => name === 'click'
+        ? { structuredContent: { effect: 'unverifiable' } }
+        : program === oldProgram ? { isError: true, structuredContent: { code: 'driver_unavailable' } }
+          : observation());
+      // This read notices the ended program; the next one starts the new one.
+      await expect(source.observe()).rejects.toMatchObject({ code: 'driver_unavailable' });
+      const nextPicture = await source.observe();
+      expect(native.instances).toHaveLength(2);
+      expect(await source.input(nextPicture.captureId, click, 'agent')).toMatchObject({ status: 'dispatched' });
+    } finally {
+      clickReply.resolve(undefined);
+      await source.close();
+    }
   });
 
   it('streams actual agent activity and takeover settlement without using image cadence', async () => {

@@ -1,8 +1,9 @@
 import { useReducer } from 'react';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { PageEditorSessionError, type PreparePageEditorDraft } from '@/sync/domains/browser/pageEdits/sessionBinding';
 import type { PageEditorRecord, PageEditorRecordDraft } from '@/sync/domains/browser/pageEdits/record';
-import type { PageEditorOperationResult, PageEditorPublishInput, PageEditorPublishState, PageEditorWhere } from '@/sync/domains/browser/pageEdits/types';
+import type { PageEditorOperationResult, PageEditorPublishInput, PageEditorPublishResult, PageEditorPublishState, PageEditorWhere } from '@/sync/domains/browser/pageEdits/types';
 import type { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
 
 export type PageEditorRecordBinding = Readonly<{ key: string; pageAddress: string; owner: PageEditorRecord }>;
@@ -32,8 +33,13 @@ const nothingHeld: Held = { where: thisPage, record: null };
 export function readPageEditorDraftState(source: DraftSource): Readonly<{ saved: boolean; changed: boolean }> {
     const { where, record } = heldBySource.get(source) ?? nothingHeld;
     const { versions, canUndo } = source.getSnapshot();
-    return record ? { saved: true, changed: versions !== record.draft.versions || !isSameWhere(where, record.draft.where) }
-        : { saved: false, changed: canUndo || versions.some(version => version.entries.length > 0) };
+    return record ? { saved: true, changed: !isSameVersions(versions, record.draft.versions) || !isSameWhere(where, record.draft.where) }
+        : { saved: false, changed: where !== thisPage || canUndo || versions.some(version => version.entries.length > 0) };
+}
+
+// Undo restores individual versions from history, leaving a new array around them.
+function isSameVersions(a: Snapshot['versions'], b: Snapshot['versions'] | null): boolean {
+    return a === b || (b !== null && a.length === b.length && a.every((version, index) => version === b[index]));
 }
 
 function isSameWhere(a: PageEditorWhere, b: PageEditorWhere): boolean {
@@ -55,14 +61,14 @@ export function usePageEditorRecord(source: DraftSource | undefined, binding: Pa
         audience: current.publication.audience,
         share: current.publication.share ?? null,
         named: current.publication.named ?? noNames,
-        changedSince: current.publication.versions !== source.getSnapshot().versions || !isSameWhere(where, current.publication.where),
+        changedSince: !isSameVersions(source.getSnapshot().versions, current.publication.versions) || !isSameWhere(where, current.publication.where),
     } : 'never' as const;
 
     const setWhere = useEventCallback((next: PageEditorWhere) => {
         if (source) hold(source, { where: next });
     });
-    const save = useEventCallback(async (): Promise<PageEditorOperationResult> => {
-        if (!binding || !source) return unavailable;
+    const saveDraft = async (binding: PageEditorRecordBinding, source: DraftSource) => {
+        const { where, record: current } = heldBySource.get(source) ?? nothingHeld;
         const name = current?.name ?? null;
         const { versions } = source.getSnapshot();
         const result = await binding.owner.save(current?.revision ?? null, { name, where, pageAddress: binding.pageAddress, versions });
@@ -70,7 +76,25 @@ export function usePageEditorRecord(source: DraftSource | undefined, binding: Pa
             hold(source, { record: { revision: result.value.revision, name, draft: { versions, where }, publication: current?.publication ?? null } });
         }
         return result;
-    });
+    };
+    const save = useEventCallback(async (): Promise<PageEditorOperationResult> =>
+        binding && source ? saveDraft(binding, source) : unavailable);
+    const prepareAgentDraft = (environmentId: string, projectSourceId: string): PreparePageEditorDraft => async signal => {
+        if (!source || !binding) throw new PageEditorSessionError('deployment_content_unavailable');
+        if (signal.aborted || !isCurrent(source, binding.owner)) throw new PageEditorSessionError('action_account_scope_changed');
+        const { activeVersionId } = source.getSnapshot();
+        if (readPageEditorDraftState(source).changed) {
+            const result = await saveDraft(binding, source);
+            if ('failure' in result) throw new PageEditorSessionError(result.failure.errorCode, result.failure);
+            if (result.kind === 'approvalNeeded') throw new PageEditorSessionError('approval_required');
+            if (result.kind !== 'ok') throw new PageEditorSessionError('deployment_content_unavailable');
+            if (readPageEditorDraftState(source).changed) throw new PageEditorSessionError('deployment_conflict');
+        }
+        if (signal.aborted || !isCurrent(source, binding.owner)) throw new PageEditorSessionError('action_account_scope_changed');
+        return { environmentId, projectSourceId, key: binding.key,
+            versionId: activeVersionId === 'today' ? null : activeVersionId,
+            revision: heldBySource.get(source)?.record?.revision ?? null };
+    };
     const reopen = useEventCallback(async (): Promise<PageEditorOperationResult> => {
         if (!binding || !source) return unavailable;
         const result = await binding.owner.reopen();
@@ -85,18 +109,24 @@ export function usePageEditorRecord(source: DraftSource | undefined, binding: Pa
             publication: publication && { ...publication, where: draft.where, versions: publication.revision === revision ? draft.versions : null } } });
         return result;
     });
-    const publish = useEventCallback(async (input: PageEditorPublishInput): Promise<PageEditorOperationResult> => {
+    const publish = useEventCallback(async (input: PageEditorPublishInput): Promise<PageEditorPublishResult> => {
         if (!binding || !source) return unavailable;
         const { activeVersionId, versions } = source.getSnapshot();
         if (activeVersionId === 'today') return unavailable;
         const draft: PageEditorRecordDraft = { name: input.name, where, pageAddress: binding.pageAddress, versions };
+        if (input.compareWithToday) {
+            const result = await binding.owner.prepareComparison(current?.revision ?? null, draft, activeVersionId, input);
+            if (result.kind !== 'ok') return result;
+            return { kind: 'ok', comparison: { ...result.value, reopenStarted: () =>
+                isCurrent(source, binding.owner) ? reopen() : Promise.resolve({ kind: 'ok' }) } };
+        }
         const result = await binding.owner.publish(current?.revision ?? null, draft, activeVersionId, input);
         if (result.kind !== 'ok') return result;
         const { revision, publication } = result.value;
         if (isCurrent(source, binding.owner)) {
             hold(source, { record: { revision, name: input.name, draft, publication: publication ? { ...publication, versions, where } : null } });
         }
-        return input.compareWithToday ? { kind: 'ok', key: binding.key, revision } : { kind: 'ok' };
+        return { kind: 'ok' };
     });
     const turnOff = useEventCallback(async (): Promise<PageEditorOperationResult> => {
         if (!binding || !source || !current) return unavailable;
@@ -107,5 +137,5 @@ export function usePageEditorRecord(source: DraftSource | undefined, binding: Pa
         return result;
     });
 
-    return { where, setWhere, publishState, save, reopen, publish, turnOff };
+    return { where, setWhere, publishState, save, reopen, publish, turnOff, prepareAgentDraft };
 }

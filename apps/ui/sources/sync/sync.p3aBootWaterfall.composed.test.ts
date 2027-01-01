@@ -221,7 +221,8 @@ describe('P3a (cursor-only): parallel /v2/cursor prefetch, strict cursor <= snap
         let machinesStartedBeforeCursor = false;
 
         network.setHttpResponder(async (input) => {
-            const path = new URL(String(input)).pathname;
+            const url = new URL(String(input));
+            const path = url.pathname;
             if (['/v1/auth/ping', '/v1/account/encryption/currentness', '/v1/features/authenticated', '/v2/account/settings', '/v1/account/profile', '/v2/cursor', '/v2/changes'].includes(path)) output.push(path);
             if (path === '/v1/auth/ping') return Response.json({ ok: true });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -233,7 +234,7 @@ describe('P3a (cursor-only): parallel /v2/cursor prefetch, strict cursor <= snap
                 cursorResolved = true;
                 return Response.json({ cursor: committed ? 43 : 42, changesFloor: 0 });
             }
-            if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 42 });
+            if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: Number(url.searchParams.get('after') ?? 0) });
             if (path === '/v2/account/settings') {
                 if (!cursorResolved) settingsCompletedBeforeCursor = true;
                 if (settingsCompletedBeforeCursor && profileCompletedBeforeCursor) accountReadsStarted.resolve();

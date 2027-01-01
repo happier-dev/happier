@@ -18,6 +18,7 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { LentProviderAuthorization } from '@/daemon/providers/lentProvider';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { resolveProviderRuntimeCatalogSelectionObservation, type ProviderRuntimeModelProjectionReader } from '../spawn/runtimeCatalog';
 import { readProviderSettingsForCli } from '../settings/read';
@@ -171,6 +172,8 @@ export async function authorizeSessionModelTransitionProviderTargetWithLease(
     signal?: AbortSignal;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     readModelProjection?: ProviderRuntimeModelProjectionReader;
+    /** The person's sign-in isn't here: what they lent is the whole answer, and no Account is read. */
+    lent?: LentProviderAuthorization;
     input: Parameters<SessionModelTransitionProviderTargetAuthorizer>[0];
   }>,
 ): Promise<SessionModelTransitionProviderTargetAuthorization> {
@@ -179,7 +182,8 @@ export async function authorizeSessionModelTransitionProviderTargetWithLease(
     machineId: params.machineId,
   });
   const requester = params.savedSecretOperationContext;
-  const readSnapshot = requester?.readSnapshot ?? getActiveAccountSettingsSnapshot;
+  const { lent } = params;
+  const readSnapshot = lent ? () => lent.accountSettingsSnapshot : requester?.readSnapshot ?? getActiveAccountSettingsSnapshot;
   const accountLifetime = requester ? undefined : getActiveAccountSettingsSnapshotLifetimeToken();
   const result = await createRuntimeProviderSpawnAuthorizationAttempt({
     signal: params.signal,
@@ -190,8 +194,9 @@ export async function authorizeSessionModelTransitionProviderTargetWithLease(
     lease: params.lease,
     getAccountSettingsSnapshot: readSnapshot,
     ...(requester ? { savedSecretOperationContext: requester } : {}),
+    ...(lent ? { sessionGrantedSecrets: lent.grantedProviderSecrets } : {}),
     runtimeStateStore,
-    readModelProjection: params.readModelProjection ?? createAccountScopedProviderModelProjectionReader({
+    readModelProjection: lent ? undefined : params.readModelProjection ?? createAccountScopedProviderModelProjectionReader({
       serverUrl: requester?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
       readCredentials: requester ? async () => requester.credentials : readStoredCredentials,
       readAccountSettingsSnapshot: async () => readSnapshot(),

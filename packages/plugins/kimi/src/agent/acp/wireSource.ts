@@ -9,6 +9,7 @@ import type {
   AgentAcpProviderTurnSourceHost,
   AgentAcpProviderTurnSink as AcpProviderTurnSink,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isKimiDetachedAgentCall } from './childTasks.js';
 import { decodeKimiWireRecord } from './wireEvents.js';
 import { resolveKimiConfiguredHome } from '../connectedAccount.js';
 import { resolveKimiSessionDirectory } from '../sessionDirectory.js';
@@ -214,7 +215,7 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
         let deliveryTail = Promise.resolve();
         const tools = new Map<string, { turnId: string; toolCallId: string }>();
         const turnTools = new Set<string>();
-        const tasks = new Set<string>();
+        const tasks = new Map<string, { toolCallId: string; status: 'running' | 'completed' | 'failed' | 'cancelled' } | null>();
         const pendingTasks = new Map<string, string>();
         const endedToolCalls = new Set<string>();
         const foregroundChildren = new Map<string, string>();
@@ -366,8 +367,15 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                         }
                     } else if (event.kind === 'task') {
                         if (currentTurn && turnTools.has(`${currentTurn}:${event.parentToolCallId}`)) {
-                            pendingTasks.set(event.taskId, `${currentTurn}:${event.parentToolCallId}`);
-                            tasks.add(event.taskId);
+                            const toolCallId = `${currentTurn}:${event.parentToolCallId}`;
+                            pendingTasks.set(event.taskId, toolCallId);
+                            if (!tasks.has(event.taskId)) tasks.set(event.taskId, event.child ? { toolCallId, status: 'running' } : null);
+                        }
+                    } else if (event.kind === 'child-ended') {
+                        const child = tasks.get(event.taskId);
+                        if (child?.status === 'running' && child.toolCallId.endsWith(`:${event.parentToolCallId}`)) {
+                            child.status = event.status;
+                            host.settleRetainedChild?.(child.toolCallId, event.status);
                         }
                     } else if (event.kind === 'turn-end') {
                         if (event.turnId !== currentTurn) return;
@@ -403,6 +411,30 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
             ...('nativeExternalTranscriptSource' in opened ? { nativeExternalTranscriptSource: opened.nativeExternalTranscriptSource } : {}),
             // From 2.9 the peer streams autonomous turn output on ACP as well as recording it.
             foregroundUpdatesEndAtPromptResponse: isKimiAcpReleaseAtLeast(host.agentVersion, '2.9.0'),
+            claimLiveUpdate(update, { foregroundActive, tool }) {
+                if (!foregroundActive || disposed || failure || host.signal.aborted || !isKimiDetachedAgentCall(tool)
+                    || update.sessionUpdate !== 'tool_call_update' || update.status !== 'completed'
+                    || typeof update.toolCallId !== 'string' || !Array.isArray(update.rawOutput)) return false;
+                const first = record(update.rawOutput[0]);
+                const taskId = first?.type === 'text' && typeof first.text === 'string'
+                    ? /^task_id: (agent-[^\r\n]+)\r?\nstatus: running\r?\n/u.exec(first.text)?.[1] : undefined;
+                if (!taskId) return false;
+                const toolCallId = update.toolCallId;
+                const known = tasks.get(taskId);
+                if (known === null || (known && known.toolCallId !== toolCallId)) return false;
+                // The live launch acknowledgement may precede the journal follower's task.started record.
+                const child = known ?? { toolCallId, status: 'running' as const };
+                tasks.set(taskId, child);
+                return host.releaseClaimedUpdates([{
+                    ...update, status: 'in_progress', toolMetadata: { nativeSubagent: { kind: 'launch' } },
+                }]).then(() => {
+                    if (child.status !== 'running') host.settleRetainedChild?.(child.toolCallId, child.status);
+                    return true;
+                });
+            },
+            onForegroundTurnFinished() {
+                return [...tasks.values()].flatMap(child => child?.status === 'running' ? [child.toolCallId] : []);
+            },
             async readRetainedChildUpdates({ launchToolCallId, childId }, emit) {
                 if (!foregroundChildren.has(launchToolCallId)) await follower.drainNow();
                 if (disposed || failure || host.signal.aborted || foregroundChildren.get(launchToolCallId) !== childId) return;

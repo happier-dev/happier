@@ -122,6 +122,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "discord.automation.messageSource.setup.title": "Discord チャンネルを監視",
   "forgeCi.annotations.more": "注釈をさらに読み込む",
   "forgeCi.artifacts.more": "アーティファクトをさらに読み込む",
+  "forgeCi.failure.handoffNote": "エージェントには、この概要、ステップのログ、注釈が渡されます。",
   "forgeCi.jobs.more": "ジョブをさらに読み込む",
   "forgeCi.log.copyLoaded": "読み込んだログをコピー",
   "forgeCi.log.jumpLoadedEnd": "読み込んだログの末尾へ移動",
@@ -138,6 +139,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "forgeCi.state.refusedAs.machineLogin": "Happier はこのマシンの {forge} CLI サインインを使いました: {login}。",
   "forgeCi.state.retry": "再試行",
   "forgeCi.state.tryAgain": "もう一度試す",
+  "forgeCi.status.waiting": "待機中",
+  "forgeCi.status.waitingForYou": "あなたの対応待ち",
   "machineBoat.presentation.compute": "実行中のコンピューティング",
   "machineBoat.presentation.description": "EUでホストされるサンドボックス",
   "machineBoat.presentation.kind": "サンドボックス",
@@ -639,6 +642,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analytics-views.actions.read-series": "データビューのデータ系列を表示",
   "plugins.analytics-views.actions.update": "データビューを更新",
   "plugins.analytics-views.widget.description": "保存したクエリの、選んだ期間の結果。",
+  "plugins.analyticsViews.category.direct": "直接アクセス",
   "plugins.analyticsViews.page.asOf": "{time} 時点",
   "plugins.analyticsViews.page.askAgent": "エージェントに聞く",
   "plugins.analyticsViews.page.askPrompt": "このデータビューの内容を説明してください。",
@@ -647,7 +651,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.choose": "ボードからデータビューを選んでください",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector は別のコンピューターにあります。",
   "plugins.analyticsViews.page.databaseQuery": "データベースクエリ",
-  "plugins.analyticsViews.page.databaseUnavailable": "このデータベースを利用できません。接続とマシンを確認してから、もう一度お試しください。",
   "plugins.analyticsViews.page.deprecatedQuery": "非推奨のクエリ",
   "plugins.analyticsViews.page.draftQuery": "下書きのクエリ",
   "plugins.analyticsViews.page.editChart": "グラフを編集",
@@ -1337,7 +1340,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.prWatch.mode.notifyDescription": "あなたに通知し、エージェントは起こしません。",
   "plugins.channels.prWatch.mode.off": "オフ",
   "plugins.channels.prWatch.mode.offDescription": "PR はリンクされたままで、何も監視しません。",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "セッションもアーカイブ",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "PR がマージされたらセッションをアーカイブ",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "アイドルで、あなたを待つものがないときだけ。アーカイブは元に戻せます。",
   "plugins.channels.prWatch.settings.defaultMode": "既定のモード",
   "plugins.channels.prWatch.settings.defaultModeDescription": "監視中の PR が変わったときにエージェントができること。セッションごとに変更できます。分析・対応・自動修正はアーカイブ済みのセッションを再開できます。",
@@ -2127,6 +2130,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.channelFile": "チャンネルのファイル",
   "plugins.channels.text.channels": "チャンネル",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "正式なプロバイダー接続の一覧を再読み込みするよう促す通知です（内容は含まれません）。",
+  "plugins.channels.text.conversationAnswerText": "返信",
   "plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis": "このコンピューターでメッセージを受け取り、返信を送ります。",
   "plugins.channels.text.createBinding": "会話を紐づける",
   "plugins.channels.text.createChallenge": "コードを作成",
@@ -2177,6 +2181,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.retryThisConversationPollQuestion": "この会話のポーリングを再試行しますか？",
   "plugins.channels.text.saveBindingState": "保存",
   "plugins.channels.text.send": "送信",
+  "plugins.channels.text.sendConversationAnswer": "会話に返信を送信",
   "plugins.channels.text.setConversationBindingEnabledState": "紐づけた会話をオンまたはオフにする",
   "plugins.channels.text.startConversation": "会話を開始",
   "plugins.channels.text.startThisConversationQuestion": "この会話を開始しますか？",
@@ -2307,6 +2312,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.actions.connections.save-for-team": "チーム用に接続を保存",
   "plugins.database.actions.connections.share-read-only": "読み取り専用でチームに接続を共有",
   "plugins.database.actions.connections.unshare": "チームへの接続共有を停止",
+  "plugins.database.actions.queries.connection-placement": "保存済みクエリの接続があるコンピューターを表示",
   "plugins.database.actions.queries.delete": "保存済みクエリを削除",
   "plugins.database.actions.queries.deprecate": "クエリの改訂版を非推奨に設定",
   "plugins.database.actions.queries.list": "保存済みのデータベースクエリ一覧を表示",
@@ -2575,6 +2581,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.parameterType": "{placeholder} の型",
   "plugins.database.console.parameterValue": "{placeholder} の値",
   "plugins.database.console.parametersLead": "パラメーターはステートメントに埋め込まれず、別に送信されます",
+  "plugins.database.console.parametersLine": "{line} 行目",
   "plugins.database.console.partial": "先頭の {count} 行を表示",
   "plugins.database.console.read": "読み取り",
   "plugins.database.console.readModeChooseWrite": "このステートメントはデータベースを変更します。実行するには「書き込み」を選択してください。",
@@ -2632,6 +2639,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_connection_share_grant_unfinished": "接続は保存済みシークレットに関連付けられています。チームのアクセスは未完了です。再度共有して続行してください。",
   "plugins.database.failure.database_connection_share_link_unfinished": "シークレットは保存済みです。接続にはまだ関連付けられていません。再度共有して続行してください。",
   "plugins.database.failure.database_connection_unavailable": "データベースに接続できないため、データベースが稼働していてアクセスできることを確認してから再試行してください。",
+  "plugins.database.failure.database_connection_wrong_installation": "この接続は、このコンピューター上の別の Happier CLI インストールに保存されています。元のインストールを使うか、接続を保存し直してください。",
+  "plugins.database.failure.database_connection_wrong_machine": "この接続は別のコンピューターに保存されています。接続を保存したコンピューターを選んでください。",
   "plugins.database.failure.database_editing_off": "このデータベースの編集はオフになっているため、何も変更されませんでした。",
   "plugins.database.failure.database_not_an_editor": "変更できるのはこのデータベースの編集者だけのため、何も変更されませんでした。",
   "plugins.database.failure.database_outcome_unknown": "Workbench で結果を確認できなかったため、再試行する前にデータベースの変更を確認してください。",
@@ -2981,6 +2990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.deprecate": "リビジョン {revision} を非推奨にする",
   "plugins.database.savedQuery.deprecated": "非推奨",
   "plugins.database.savedQuery.draft": "下書き",
+  "plugins.database.savedQuery.earlierRevisions": "以前のリビジョン",
   "plugins.database.savedQuery.editDefaults": "パラメーターのデフォルト値を編集",
   "plugins.database.savedQuery.editViewChart": "グラフを編集",
   "plugins.database.savedQuery.edited": "編集済み、未保存",
@@ -3400,6 +3410,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.failure.design_preview_source_unavailable": "このプレビューの元のデザインはもう利用できません。",
   "plugins.design.failure.design_renderer_unavailable": "このマシンではデザインをレンダリングできません。",
   "plugins.design.failure.design_repo_file_invalid": "リポジトリ内のこのデザインファイルを読み取れません。",
+  "plugins.design.failure.design_repo_folder_taken": "このフォルダーにはすでにデザインがあります。別の名前を選んでください。",
   "plugins.design.failure.design_source_approval_required": "続けるには、このリクエストを承認してください。",
   "plugins.design.failure.design_source_unavailable": "選択した画像またはフォルダーは、このマシンでは利用できません。",
   "plugins.design.failure.design_template_invalid_values": "これらの行に使えない値があります。",
@@ -3532,6 +3543,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.1Page": "1 ページ",
   "plugins.design.ui.1ParameterEveryFormatUpdates": "パラメーター 1 個 · すべてのフォーマットがその場で更新されます",
   "plugins.design.ui.1Person": "1 人",
+  "plugins.design.ui.1Picture": "写真1枚",
   "plugins.design.ui.1PlacementInThisDesign": "このデザインの配置 1 件が古くなっています",
   "plugins.design.ui.1Reaction": "リアクション 1 件",
   "plugins.design.ui.1Reference": "参考 1 件",
@@ -3560,6 +3572,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.aUrlAnImageOr": "URL、画像、アプリのウィンドウを使えます。設定済みのセッションが編集可能なフレームとして作り直します。",
   "plugins.design.ui.aUrlImageOrApp": "URL、画像、アプリのウィンドウをフレームとして作り直します",
   "plugins.design.ui.aaLarge": "AA（大きい文字）",
+  "plugins.design.ui.aboutTheOneTicked": "{name}、チェックを付けた1枚について",
+  "plugins.design.ui.aboutThePhotos": "{name}、写真について",
+  "plugins.design.ui.aboutTheTicked": "{name}、チェックを付けた{number}枚について",
   "plugins.design.ui.accept": "承諾",
   "plugins.design.ui.acceptTheModelLicenseIn": "背景を削除する前に、「ローカルモデル」でモデルのライセンスに同意してください。",
   "plugins.design.ui.acceptingSavesRevision": "承諾するとバージョン {value} が保存されます",
@@ -3717,6 +3732,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.askTheAgentToAdd": "エージェントに追加を頼むか、デザインシステムをリンクしてください。",
   "plugins.design.ui.askTheAgentToAdjust": "周りのレイアウトの調整をエージェントに頼むか、{name} のロックを解除して変更してください。",
   "plugins.design.ui.askToUpdateIt": "{proposer} に更新を頼む",
+  "plugins.design.ui.asksYou": "{name}さんからの質問",
   "plugins.design.ui.assetRoles": "アセットの役割",
   "plugins.design.ui.assets": "アセット",
   "plugins.design.ui.attachedExpressions": "添付したステッカーと GIF",
@@ -3877,7 +3893,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.commentByOn": "{where} への {someone} のコメント",
   "plugins.design.ui.commentModeChanged": "この項目の暗号化設定が変わりました。開き直して新しいコメントを作成してください。入力したテキストは保持されます。",
   "plugins.design.ui.commentOnDesign": "デザインにコメント",
-  "plugins.design.ui.commentPostingNotConfirmed": "投稿を確認できませんでした。もう一度「送信」を押してください。メッセージが二重に投稿されることはありません。",
+  "plugins.design.ui.commentPostingNotConfirmed": "投稿を確認できませんでした。もう一度「{button}」を押してください。メッセージが二重に投稿されることはありません。",
   "plugins.design.ui.commentShort": "コメント",
   "plugins.design.ui.commentThread": "コメントスレッド",
   "plugins.design.ui.comments": "コメント",
@@ -4068,6 +4084,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.editAltText": "代替テキストを編集",
   "plugins.design.ui.editCss": "CSS を編集",
   "plugins.design.ui.editFilters": "フィルターを編集",
+  "plugins.design.ui.editPhotos": "編集",
   "plugins.design.ui.editRow": "行 {value} を編集",
   "plugins.design.ui.editStrippedPreview": "簡略プレビューを編集",
   "plugins.design.ui.editStrippedPreviewFor": "{file} の簡略プレビューを編集",
@@ -4202,6 +4219,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.gifUnavailable": " · GIF は利用できません",
   "plugins.design.ui.giveAgentsInASense": "{name} のエージェントにセンスを",
   "plugins.design.ui.goesOntoThePage": "あなたのページに反映されます。リリースは不要です。",
+  "plugins.design.ui.goesToAgentInThisSession": "このセッションの {agent} と、共有している全員に送られます。新しいデザインは依頼しません。",
   "plugins.design.ui.goesToThisSessionAnd": "このセッションと、共有している全員に送られます。新しいデザインは依頼しません。",
   "plugins.design.ui.goesWithNextRelease": "次のリリースで公開されます。",
   "plugins.design.ui.googleFontsByName": "名前で Google Fonts を指定",
@@ -4393,6 +4411,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.lines": "線",
   "plugins.design.ui.linkADesignSystemTo": "デザインシステムをリンクすると、そのカラートークンで塗れます。",
   "plugins.design.ui.linkCards": "リンクカード",
+  "plugins.design.ui.linkHasYourQuestion": "リンクを知っている人には質問が見えます。回答はここ、写真に届きます。",
   "plugins.design.ui.linkedDesignWorks": "リンクされたデザイン作品",
   "plugins.design.ui.linkedFromTheImageStays": "{name} からリンクしています。画像は {name2} に置かれたままで、クレジットも一緒に表示されます。",
   "plugins.design.ui.linkedTo": "{title} · {name} {width} にリンク中",
@@ -4464,6 +4483,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.moreRowsNeedAFix": "あと {count} 行に修正が必要です。",
   "plugins.design.ui.moreSpacious": "よりゆったり",
   "plugins.design.ui.moreVariants": "その他のバリアント",
+  "plugins.design.ui.moreWaysToStart": "その他の始め方",
   "plugins.design.ui.moreWorkIsAvailable": "ほかにも作品があります。",
   "plugins.design.ui.moveDown": "下へ移動",
   "plugins.design.ui.moveToAnotherProject": "別のプロジェクトに移動、またはリンクを解除",
@@ -4574,6 +4594,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.onExtract": "抽出時に読み取り",
   "plugins.design.ui.onThisHome": "この Home の",
   "plugins.design.ui.oneFrameShownAtDesktop": "1 つのフレームをデスクトップとスマートフォンの幅で表示",
+  "plugins.design.ui.onePhotoIsGone": "1枚の写真はもうここにありません",
   "plugins.design.ui.oneReferenceNeedsYou": "1 件の参考に対応が必要です",
   "plugins.design.ui.oneResponsiveFrameReadyTo": "すぐに描き始められるレスポンシブなフレーム 1 つ",
   "plugins.design.ui.oneSlide": "スライド 1 枚",
@@ -4662,13 +4683,21 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.pdfIsRenderedOnA": "PDF は、管理された Chromium がある接続済みマシンで作成されます。",
   "plugins.design.ui.pencil": "鉛筆",
   "plugins.design.ui.people": "{count} 人",
+  "plugins.design.ui.peopleHaveYourQuestion": "{name}さんに質問が届いています。回答はここ、写真に届きます。",
+  "plugins.design.ui.personHasThePhotos": "{name}さんは写真を見られます。回答はここ、写真に届きます。",
+  "plugins.design.ui.personHasYourQuestion": "{name}さんに質問が届いています。回答はここ、写真に届きます。",
   "plugins.design.ui.phone": "スマートフォン",
+  "plugins.design.ui.photoTicked": "{title}、チェックあり",
   "plugins.design.ui.photos": "写真",
   "plugins.design.ui.photos2": "写真",
+  "plugins.design.ui.photosAreGone": "{count}枚の写真はもうここにありません",
+  "plugins.design.ui.photosAreShared": "リンクを知っている人は写真を見られます。書かれた内容はここに届きます。",
+  "plugins.design.ui.photosNumberWords": "2,3,4,5,6,7,8,9,10",
   "plugins.design.ui.pickOneDesignSystemTo": "追加するデザインシステムを 1 つ選んでください。",
   "plugins.design.ui.pickOneWindowToRead": "読み取るウィンドウを 1 つ選んでください。",
   "plugins.design.ui.pickPartsFromAtLeast": "ミックスするには、2 つ以上のバリエーションからパーツを選んでください。",
   "plugins.design.ui.pickingAGoogleFamilyAdds": "Google のファミリーを選ぶと、このデザインに追加されます。",
+  "plugins.design.ui.pictures": "写真{count}枚",
   "plugins.design.ui.pinToLeftRail": "左のバーに固定",
   "plugins.design.ui.pinToRightRail": "右のバーに固定",
   "plugins.design.ui.placedComponentsStayLinkedTo": "配置したコンポーネントは、ライブラリにリンクしたままです。",
@@ -4947,6 +4976,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.selectionColors": "選択範囲の色",
   "plugins.design.ui.send": "送信",
   "plugins.design.ui.sendThisThreadToThe": "このスレッドをエージェントに送信",
+  "plugins.design.ui.sendTo": "{name}さんに送る",
   "plugins.design.ui.sendToSocial": "Social に送信",
   "plugins.design.ui.sending": "送信中…",
   "plugins.design.ui.sendingToThisSession": "このセッションに送信中…",
@@ -4988,8 +5018,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.showToGuests": "ゲストに表示",
   "plugins.design.ui.showTokensAs": "トークンの表示形式",
   "plugins.design.ui.showWhen": "表示する条件",
+  "plugins.design.ui.showWholePhoto": "写真全体を表示: {title}",
+  "plugins.design.ui.showsYou": "{name}さんからの写真",
   "plugins.design.ui.sideBySide": "並べて表示",
   "plugins.design.ui.signInToAHome": "Design を使うには Home にサインインしてください。",
+  "plugins.design.ui.signedInAnswer": "{reader}としてサインインしています。回答はこの写真と一緒に残り、{name}さんが共有できます。",
   "plugins.design.ui.single": "単体",
   "plugins.design.ui.singleOrBulk": "単体または一括",
   "plugins.design.ui.size": "サイズ",
@@ -5286,6 +5319,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.thisProjectCouldNotBe": "このプロジェクトに接続できませんでした。Home が利用できるようになったら、もう一度お試しください。",
   "plugins.design.ui.thisProjectIsUnavailable": "このプロジェクトは利用できません。",
   "plugins.design.ui.thisProjectsFiles": "このプロジェクトのファイル",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "このプロジェクトのチームは指定のサインイン方法を必要とします。このデバイスでサインインしてから開き直してください。",
   "plugins.design.ui.thisReferenceCannotBeRead": "この参考はここでは読み取れません。",
   "plugins.design.ui.thisReferenceCouldNotBe": "この参考を読み取れませんでした。",
   "plugins.design.ui.thisRegistryCouldNotBe": "このレジストリに接続できませんでした。",
@@ -5317,6 +5351,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.token": "{name}のトークン",
   "plugins.design.ui.token2": "トークン",
   "plugins.design.ui.tokenName": "トークン名",
+  "plugins.design.ui.tokenNameInUse": "この名前はすでに使われています。",
   "plugins.design.ui.tokenUnused": "まだどのレイヤーでも使われていません。",
   "plugins.design.ui.tokenUsedBy": "{layers}（{frames}）で使用中。変更するとすべて塗り替わります。",
   "plugins.design.ui.tokenValue": "{name} の値",
@@ -5431,8 +5466,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.window": "ウィンドウ",
   "plugins.design.ui.windowSeen": "ウィンドウを確認済み",
   "plugins.design.ui.with": "{design}（{parts}）。",
+  "plugins.design.ui.withYourFillValues": "入力した値で書き出します",
   "plugins.design.ui.work": "デザイン",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "参加しているすべてのプロジェクトとチームのデザインとデザインシステムです。",
   "plugins.design.ui.wrap": "折り返し",
+  "plugins.design.ui.writeAboutThem": "写真について書く",
   "plugins.design.ui.you": "あなた",
   "plugins.design.ui.youCanStillDecideOn": "ここに表示されている変更は引き続き判断できます。",
   "plugins.design.ui.youDoNotHaveEdit": "このデザイン作品の編集権限がありません。",
@@ -5442,6 +5480,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.youRefined": "{title} を調整しました",
   "plugins.design.ui.youStartedKeepImproving": "「改善を続ける」を開始しました",
   "plugins.design.ui.youStoppedKeepImprovingDuring": "ラウンド {value} の途中で「改善を続ける」を停止しました",
+  "plugins.design.ui.yourAnswer": "あなたの回答",
   "plugins.design.ui.yourDesignIsUnchanged": "デザインは変更されていません。",
   "plugins.design.ui.yourDesignPreferencesCouldNot": "Design の設定を保存できませんでした。",
   "plugins.design.ui.yourDesignSystemsCouldNot": "デザインシステムを一覧表示できませんでした。",
@@ -5560,34 +5599,58 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.emptyDocument": "プレビューできる内容がありません",
   "plugins.documentPreviews.epub": "EPUB",
   "plugins.documentPreviews.expand": "{name} を展開",
+  "plugins.documentPreviews.find.close": "検索を閉じる",
+  "plugins.documentPreviews.find.count": "{index} / {total}",
+  "plugins.documentPreviews.find.first": "最初の {total} 件を表示中",
+  "plugins.documentPreviews.find.matchCase": "大文字と小文字を区別",
+  "plugins.documentPreviews.find.matches": "{total} 件一致",
+  "plugins.documentPreviews.find.next": "次の一致",
+  "plugins.documentPreviews.find.noMatches": "一致なし",
+  "plugins.documentPreviews.find.options": "検索オプション",
+  "plugins.documentPreviews.find.previous": "前の一致",
+  "plugins.documentPreviews.find.searching": "これまで",
+  "plugins.documentPreviews.find.unavailable": "検索を利用できません",
+  "plugins.documentPreviews.find.workbook": "ブック内を検索",
   "plugins.documentPreviews.handoff": "ファイルメニューから元のファイルをダウンロードしてください。",
   "plugins.documentPreviews.limit": "プレビューの上限に達しました",
   "plugins.documentPreviews.noChapters": "章がありません",
   "plugins.documentPreviews.office.approvalCell": "セル",
   "plugins.documentPreviews.office.approvalDescription": "画像の説明",
   "plugins.documentPreviews.office.approvalFile": "ファイル",
+  "plugins.documentPreviews.office.approvalHeading": "見出し",
+  "plugins.documentPreviews.office.approvalKeptFile": "Happierに保管されたファイル",
   "plugins.documentPreviews.office.approvalNow": "現在の値",
+  "plugins.documentPreviews.office.approvalParagraph": "段落",
   "plugins.documentPreviews.office.approvalPicture": "新しい画像",
-  "plugins.documentPreviews.office.approvalPlace": "場所",
+  "plugins.documentPreviews.office.approvalPictureNow": "スライド上の画像",
+  "plugins.documentPreviews.office.approvalPictureSent": "この依頼と一緒に送られた画像",
+  "plugins.documentPreviews.office.approvalPlace": "場所の説明",
   "plugins.documentPreviews.office.approvalReplaces": "置き換える文",
+  "plugins.documentPreviews.office.approvalSheet": "シート",
+  "plugins.documentPreviews.office.approvalSlide": "スライド",
   "plugins.documentPreviews.office.approvalText": "新しい文",
   "plugins.documentPreviews.office.approvalValue": "新しい値",
   "plugins.documentPreviews.office.confirmEdit": "この変更をファイルに加えますか？",
   "plugins.documentPreviews.office.edit": "Officeファイルを変更",
+  "plugins.documentPreviews.office.editHelp": "ファイル内の場所、新しい値または文、そして現在の内容を渡します。セルは「was」に保存された値、または「=」と数式を、段落やスライドの文は場所の「text」に入れます。1回の呼び出しで変更できるシートは1つです。操作では段落とスライドを1から数えます。段落、スライドの文、画像では、先に場所を読み、返された「operationPlace」をそのまま操作の場所として渡します。ファイルが変わっている場合は、先に場所を読み直してください。以前の変更を戻す、またはやり直すには、場所とあるべき値を送ります。残す、元に戻す、もう一度適用はファイルを見ている人のための操作です。",
   "plugins.documentPreviews.office.inspect": "Officeファイルを読む",
   "plugins.documentPreviews.officePage.addToMessage": "メッセージに追加",
   "plugins.documentPreviews.officePage.allChanges": "{count}件の変更",
+  "plugins.documentPreviews.officePage.anotherPicture": "別の画像",
   "plugins.documentPreviews.officePage.answerFirst": "先に前の変更を残すか、元に戻してください",
   "plugins.documentPreviews.officePage.applyAgain": "もう一度適用",
   "plugins.documentPreviews.officePage.before": "変更前",
   "plugins.documentPreviews.officePage.cell": "{sheet}、{cell}",
   "plugins.documentPreviews.officePage.cells": "{sheet}、{from}～{to}",
   "plugins.documentPreviews.officePage.change": "変更",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "この編集のあとで、ファイルが変更されました。表示しているのは現在の内容です。",
   "plugins.documentPreviews.officePage.checkAgain": "もう一度確認",
   "plugins.documentPreviews.officePage.clearSelection": "選択を解除",
   "plugins.documentPreviews.officePage.copied": "コピーしました",
   "plugins.documentPreviews.officePage.copy": "コピー",
   "plugins.documentPreviews.officePage.couldNotCheck": "変更がファイルに入っているか確認できませんでした。",
+  "plugins.documentPreviews.officePage.croppedSame": "同じ枠に合わせて切り抜きました。",
+  "plugins.documentPreviews.officePage.effectsGone": "前の画像の効果は、この画像にはありません。",
   "plugins.documentPreviews.officePage.empty": "空",
   "plugins.documentPreviews.officePage.follows": "{name}は{after}になりました。変更前は{before}です。",
   "plugins.documentPreviews.officePage.font": "このコンピューターに{font}がないため、別のフォントで表示しています。",
@@ -5595,6 +5658,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fonts": "このコンピューターに{fonts}がないため、別のフォントで表示しています。",
   "plugins.documentPreviews.officePage.fromBefore": "前の画像のもの",
   "plugins.documentPreviews.officePage.fromDevice": "このデバイスから",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "画像用のウィンドウが開きます",
   "plugins.documentPreviews.officePage.fromFiles": "「ファイル」から",
   "plugins.documentPreviews.officePage.isChanged": "その後、だれかがこのファイルを変更しました。ここからは元に戻せません。",
   "plugins.documentPreviews.officePage.isOriginal": "ファイルは元のままです。変更は入っていません。",
@@ -5603,31 +5667,46 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.keepAll": "すべて残す",
   "plugins.documentPreviews.officePage.kept": "残しました",
   "plugins.documentPreviews.officePage.leaveIt": "このままにする",
+  "plugins.documentPreviews.officePage.mayRemain": "前の画像がこのファイルに残っている可能性があります。",
   "plugins.documentPreviews.officePage.moreRows": "ほか{count}行",
+  "plugins.documentPreviews.officePage.newText": "スライド {number} の新しいテキスト",
   "plugins.documentPreviews.officePage.newWords": "この段落の新しい文章",
+  "plugins.documentPreviews.officePage.newerNotShown": "このファイルの最新バージョンは表示できません。これは一つ前のバージョンです。",
   "plugins.documentPreviews.officePage.next": "次の変更",
+  "plugins.documentPreviews.officePage.noAnswer": "このコンピューターから応答がありませんでした。",
   "plugins.documentPreviews.officePage.noMessage": "先にセッションを開いてから、メッセージに追加してください。",
   "plugins.documentPreviews.officePage.notAdded": "メッセージに追加できませんでした。",
+  "plugins.documentPreviews.officePage.notCopied": "ここではコピーできませんでした。",
+  "plugins.documentPreviews.officePage.notSentYet": "変更をまだ送信できませんでした。",
   "plugins.documentPreviews.officePage.notUndone": "うまくいきませんでした。ファイルはここに見えているとおりです。",
   "plugins.documentPreviews.officePage.ofChanges": "{count}件中{number}件目の変更",
   "plugins.documentPreviews.officePage.ok": "OK",
   "plugins.documentPreviews.officePage.onSlide": "{slide}、「{text}」",
   "plugins.documentPreviews.officePage.ordinals": "1|2|3|4|5|6|7|8|9|10",
+  "plugins.documentPreviews.officePage.otherSlidesAsWere": "ほかのスライドは元のままです。",
   "plugins.documentPreviews.officePage.paragraph": "段落",
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph}が新しくなりました",
   "plugins.documentPreviews.officePage.paragraphNth": "{nth}番目の段落",
   "plugins.documentPreviews.officePage.paragraphNthUnder": "「{heading}」の{nth}番目の段落",
   "plugins.documentPreviews.officePage.paragraphUnder": "「{heading}」の段落",
   "plugins.documentPreviews.officePage.password": "このファイルにはパスワードがかかっています",
+  "plugins.documentPreviews.officePage.pictureBefore": "前の画像",
+  "plugins.documentPreviews.officePage.pictureKind": "PNG、JPEG、GIF の画像を選んでください。",
+  "plugins.documentPreviews.officePage.pictureNotTaken": "この画像は使えませんでした。スライドは元のままです。",
+  "plugins.documentPreviews.officePage.pictureShows": "画像の説明",
+  "plugins.documentPreviews.officePage.pictureWaits": "{reason}選んだ画像はまだここにあります。",
   "plugins.documentPreviews.officePage.previous": "前の変更",
   "plugins.documentPreviews.officePage.quickView": "これは簡易表示です。ここでは場所を選択できません。",
   "plugins.documentPreviews.officePage.quote": "「{text}」",
   "plugins.documentPreviews.officePage.restAsWas": "ほかはすべて元のままです。",
   "plugins.documentPreviews.officePage.selection": "選択した場所",
   "plugins.documentPreviews.officePage.slideNamed": "スライド {number}、{name}",
+  "plugins.documentPreviews.officePage.textIsNew": "テキストが新しくなりました",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}のロゴ",
   "plugins.documentPreviews.officePage.thePicture": "{slide}の画像",
   "plugins.documentPreviews.officePage.undo": "元に戻す",
   "plugins.documentPreviews.officePage.undoAll": "すべて元に戻す",
+  "plugins.documentPreviews.officePage.undone": "元に戻しました",
   "plugins.documentPreviews.officePage.viewerSlow": "ビューアの読み込みに時間がかかりすぎました。これは簡易表示です。",
   "plugins.documentPreviews.officePage.was": "変更前: {value}",
   "plugins.documentPreviews.officePage.wordsNotSaved": "この説明はまだファイルに入っていません。",
@@ -5663,13 +5742,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.kept": "入力した内容は残っています。",
   "plugins.documentPreviews.typing.leaveIt": "このままにする",
   "plugins.documentPreviews.typing.makeIt": "{value} にする",
+  "plugins.documentPreviews.typing.notKept": "最後に入力した内容は、このページを閉じると失われます。",
   "plugins.documentPreviews.typing.notSaved": "変更は保存されませんでした",
   "plugins.documentPreviews.typing.nowOriginal": "ファイルは元のままです。変更は入っていません。",
   "plugins.documentPreviews.typing.nowUnknown": "変更が保存されたか確認できませんでした。",
+  "plugins.documentPreviews.typing.readOnly": "未保存：このコンピューターではここに変更を加えられません",
   "plugins.documentPreviews.typing.save": "保存",
   "plugins.documentPreviews.typing.saveCopy": "コピーを保存",
   "plugins.documentPreviews.typing.savedBy": "{name}さんが保存",
   "plugins.documentPreviews.typing.savedCopy": "{name} として保存しました",
+  "plugins.documentPreviews.typing.savedCopyTop": "プロジェクトの一番上のフォルダーに {name} として保存しました",
   "plugins.documentPreviews.typing.somebodySaved": "ほかの人が保存した内容",
   "plugins.documentPreviews.typing.tapPlace": "変更したいところをタップしてください。",
   "plugins.documentPreviews.typing.totalBecomes": "合計は {value} になります。",
@@ -5691,6 +5773,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.unavailable": "プレビューを利用できません",
   "plugins.documentPreviews.unsupported": "サポートされていない文書",
   "plugins.documentPreviews.word": "Word 文書",
+  "plugins.documentPreviews.word.comments": "コメント",
   "plugins.documentPreviews.word.contents": "ページ番号は Word で開くと更新されます。",
   "plugins.documentPreviews.word.copy": "変更履歴付きのコピー",
   "plugins.documentPreviews.word.copyFailed": "コピーを作成できませんでした。このファイルは元のままです。",
@@ -5705,6 +5788,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.word.letterChanged": "このコピーを作った後に手紙が変更されたため、何も保存されていません。コピーはここに残っています。",
   "plugins.documentPreviews.word.noUndo": "元に戻せません：前のバージョンはもう保存されていません。",
   "plugins.documentPreviews.word.olderMarks": "Word の「すべて承諾」では以前の変更も承諾されます。「すべて元に戻す」では以前に挿入された内容も取り消されます。",
+  "plugins.documentPreviews.word.placeless": "本文中に位置がないコメント",
+  "plugins.documentPreviews.word.resolved": "解決済み",
   "plugins.documentPreviews.workbook": "ブック",
   "plugins.droid.text.factoryApiKey": "Factory APIキー",
   "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount": "自分のElevenLabsアカウントを使う",
@@ -5881,7 +5966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.invalid.description": "通知、または Actions ページの実行からレビューを開き直してください。",
   "plugins.github.deploymentReview.loading": "レビューを開いています…",
   "plugins.github.deploymentReview.notEligible": "この環境を承認することはできません",
-  "plugins.github.deploymentReview.notEligible.description": "GitHub では、指定されたレビュアーだけが応答できます。",
+  "plugins.github.deploymentReview.notEligibleReviewers": "GitHub では、このアカウントは承認できません。レビュー担当者: {reviewers}",
   "plugins.github.deploymentReview.note": "承認できる人は GitHub が決めます。レビュアーの 1 人が承認すると、実行は続行されます。",
   "plugins.github.deploymentReview.page.description": "待機中のデプロイを承認または却下します。",
   "plugins.github.deploymentReview.page.title": "デプロイのレビュー",
@@ -5890,7 +5975,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.resolved": "このデプロイはレビュー待ちではなくなりました",
   "plugins.github.deploymentReview.resolved.description": "すでに誰かが応答したか、実行が先に進みました。",
   "plugins.github.deploymentReview.retry": "再試行",
-  "plugins.github.deploymentReview.reviewers": "承認できる人",
+  "plugins.github.deploymentReview.reviewers": "レビュー担当者",
   "plugins.github.deploymentReview.stale": "新しい試行がこの実行に置き換わりました",
   "plugins.github.deploymentReview.stale.description": "GitHub 上の実行または Actions ページから、現在の試行をレビューしてください。",
   "plugins.github.deploymentReview.subject": "このデプロイ",
@@ -5900,6 +5985,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.unreadable.description": "承認も却下もされていません。",
   "plugins.github.deploymentReview.viewRun": "GitHub で実行を表示",
   "plugins.github.deploymentReview.waitUntil": "待機期限",
+  "plugins.github.deploymentReview.waitingFor": "{environments} へのデプロイを待っています",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} が承認できます",
   "plugins.github.hosting.repository.create.description": "選択したオーナー、名前、公開範囲で GitHub にリポジトリを作成します。",
   "plugins.github.hosting.repository.create.title": "GitHub リポジトリを作成",
@@ -8937,7 +9023,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.selection.selected": "選択した発生",
   "plugins.sentry.ui.selectionIdentity": "これは {selection} です。",
   "plugins.sentry.ui.selectionIdentityRecorded": "これは {selection} です。記録時刻: {when}。",
-  "plugins.sentry.ui.sensitiveRetained.description": "イベントのユーザーフィールドやタグ値など、{count} 件の機微な値がここに表示されています。",
+  "plugins.sentry.ui.sensitiveRetained": "機微な値が含まれている可能性があります",
+  "plugins.sentry.ui.sensitiveRetained.description": "メッセージ、ファイル名、コード、タグ、ユーザー情報は、Sentry から送られたまま表示されます。このイベントを共有する前に確認してください。",
   "plugins.sentry.ui.sentryNow": "Sentry現在",
   "plugins.sentry.ui.shortened": "一部の詳細が短縮されました",
   "plugins.sentry.ui.shortened.description": "全文を読むには Sentry で問題を開いてください。",
@@ -8977,9 +9064,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.tagsUnreadable": "この問題の {count} 個のタグを読み取れませんでした。",
   "plugins.sentry.ui.unknownFile": "不明なファイル",
   "plugins.sentry.ui.valuesRedacted": "Sentry が一部の値を秘匿しました",
-  "plugins.sentry.ui.valuesRedacted.description": "この組織の Sentry ルールにより {count} 個の値がすでに秘匿されています。",
+  "plugins.sentry.ui.valuesRedacted.description": "この組織の Sentry ルールで非表示: {count} 件。",
   "plugins.sentry.ui.valuesWithheld": "一部の値は保留されています",
-  "plugins.sentry.ui.valuesWithheld.description": "Happier は各フレームのローカル変数を含む {count} 件の値を保留しています。",
+  "plugins.sentry.ui.valuesWithheld.description": "Happier で非表示: {count} 件。ローカル変数とデバイスの詳細は表示されません。",
   "plugins.sentry.ui.walkStoppedShort": "Sentry が示した次のページはこのビルドが従わない形式のため、この一覧はここで終わります。",
   "plugins.sentry.ui.write.archive": "アーカイブ",
   "plugins.sentry.ui.write.archived": "Sentry で永続的にアーカイブしました",
@@ -9480,6 +9567,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.lookUpMetrics": "指標を調べる",
   "plugins.seo.ui.low": "低",
   "plugins.seo.ui.manyImpressionsCtrWellUnder": "表示回数は多いのに、CTR がサイト全体の {siteCtr} を大きく下回っています。タイトルとスニペットの改善が効きます。",
+  "plugins.seo.ui.manyImpressionsFewClicks": "表示回数は多いのに、クリックが少ないページです。タイトルとスニペットの改善が効きます。",
   "plugins.seo.ui.marketExample": "例: 米国・英語なら 2840 と en。",
   "plugins.seo.ui.measureAiMentions": "AIでの言及を計測",
   "plugins.seo.ui.measuresOnePageTheSame": "1 つのページを毎回同じ方法で計測します。",
@@ -9633,6 +9721,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.position3": "{value} 位",
   "plugins.seo.ui.positionsAndClicksFromGoogle": "Google の順位とクリック数は、Search Console を接続すると表示されます。",
   "plugins.seo.ui.positionsClicksAndTargetPages": "順位、クリック数、ターゲットページは各サイトのもので、リストのものではありません。",
+  "plugins.seo.ui.post": "投稿",
   "plugins.seo.ui.present": "あり",
   "plugins.seo.ui.previewTheCardOf": "{path} のカードをプレビュー",
   "plugins.seo.ui.priorPeriodNotObserved": "その前の 28 日間には表示されていません",
@@ -9646,6 +9735,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.queue": "キュー",
   "plugins.seo.ui.quoteYourPagesInAi": "AI の回答でページをリンク付きで引用します。",
   "plugins.seo.ui.rankedByTheTimeEach": "短縮できる時間の順です。",
+  "plugins.seo.ui.rate": "率",
   "plugins.seo.ui.readFromThe1PageAlready": "クロール済みの 1 ページから読み取りました。リンクの確認で新しいリクエストは発生しません。",
   "plugins.seo.ui.readFromThePagesAlready": "クロール済みの {count} ページから読み取りました。リンクの確認で新しいリクエストは発生しません。",
   "plugins.seo.ui.readingBotVisits": "ボットの訪問を読み込み中",
@@ -9827,6 +9917,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.visits2": "訪問",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "自分の投稿から始まった訪問とコンバージョンです。",
   "plugins.seo.ui.visitsByPostAppearOnce": "投稿別の訪問は、Social が公開リンクを Analytics と共有すると表示されます。",
+  "plugins.seo.ui.visitsColumn": "訪問数",
   "plugins.seo.ui.visitsFromAiAnswersAnd": "AI の回答やアシスタントからの訪問",
   "plugins.seo.ui.visitsFromPostsAndProfiles": "投稿やプロフィールからの訪問",
   "plugins.seo.ui.volume": "ボリューム",
@@ -9924,6 +10015,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaigns.empty": "キャンペーンはまだありません",
   "plugins.social.campaigns.empty.description": "投稿を書くときにキャンペーンタグを付けてください。同じタグの投稿はここにまとまり、サイトにもたらした成果が表示されます。",
   "plugins.social.cancel.cleanup": "投稿をキャンセルしました。オートメーションのスケジュールを無効にできませんでした。",
+  "plugins.social.cancel.cleanupApproval": "投稿をキャンセルしました。公開されません。空になったスケジュールの停止は承認待ちです。",
   "plugins.social.column.campaign": "キャンペーン",
   "plugins.social.column.post": "投稿",
   "plugins.social.column.reply": "返信",
@@ -10045,12 +10137,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.when.now": "今すぐ投稿",
   "plugins.social.compose.when.schedule": "スケジュール",
   "plugins.social.description": "エージェントが投稿する内容、公開されるタイミング、そして届いた反応を確認できます。",
+  "plugins.social.detail.failed.accessReplaced": "この投稿に承認されたアクセス権が変更または削除されたため、何も送信されていません。「再スケジュール…」を選ぶと、アカウントの現在のアクセス権で送信できます。",
   "plugins.social.detail.failed.reason": "「今すぐ投稿」で再試行するか、「投稿をキャンセル」を選んでください。",
   "plugins.social.detail.partial": "投稿済み",
   "plugins.social.detail.partial.description": "これらは投稿されました。準備ができたら残りを投稿してください。二重に送信されることはありません。",
   "plugins.social.detail.partial.part": "投稿 {index}",
   "plugins.social.detail.performance": "パフォーマンス",
   "plugins.social.detail.post.subtitle": "1 件の投稿です。",
+  "plugins.social.detail.previewOn": "{network} でのプレビュー",
   "plugins.social.detail.replies": "返信",
   "plugins.social.detail.replies.allAnswered": "すべての返信に対応済みです。",
   "plugins.social.detail.replies.none": "まだ返信はありません。",
@@ -10059,6 +10153,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.detail.sender": "{machine} が送信します。電源が切れている場合、投稿はあなたの操作を待ちます。",
   "plugins.social.detail.thread": "スレッド",
   "plugins.social.detail.thread.subtitle": "{count} 件の投稿によるスレッドです。",
+  "plugins.social.detail.when": "{date}、{timeZone}。",
   "plugins.social.drafts": "下書き",
   "plugins.social.drafts.delete": "下書きを削除: {title}",
   "plugins.social.drafts.deleted": "下書きを削除しました。",
@@ -10094,6 +10189,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.filter.state.scheduled": "予約済み",
   "plugins.social.loading": "ソーシャルの投稿を読み込み中",
   "plugins.social.loadingAccounts": "接続済みのアカウントを読み込み中",
+  "plugins.social.media.missing": "{file}（見つかりません）",
   "plugins.social.metric.bookmarks": "ブックマーク",
   "plugins.social.metric.conversions": "コンバージョン",
   "plugins.social.metric.impressions": "インプレッション",
@@ -10135,16 +10231,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.posted.scheduledOne": "1 件の投稿を予約しました。",
   "plugins.social.posted.view": "投稿を見る",
   "plugins.social.posted.viewQueue": "キューを見る",
+  "plugins.social.publish.changedMeanwhile": "この投稿はその間に変更されたため、今回は何も送信されていません。内容を確認してから、もう一度「{action}」を押してください。",
   "plugins.social.publish.unconfirmed": "ネットワークから投稿の確認が取れませんでした。再試行する前にプロフィールを確認してください。",
   "plugins.social.published": "公開済み",
   "plugins.social.published.empty": "公開済みの投稿はまだありません",
   "plugins.social.published.empty.description": "エージェントが送信した投稿は、数値や返信とともにここに表示されます。",
   "plugins.social.published.likes": "いいね {count} 件",
   "plugins.social.published.likesOne": "いいね 1 件",
+  "plugins.social.published.post": "投稿しました",
   "plugins.social.published.replies": "返信 {count} 件",
   "plugins.social.published.repliesNew": "返信 {count} 件、新着 {waiting} 件",
   "plugins.social.published.repliesNewOne": "新着の返信 1 件",
   "plugins.social.published.repliesOne": "返信 1 件",
+  "plugins.social.published.thread": "{count} 件のスレッドを投稿しました",
+  "plugins.social.published.viewOn": "{network} で見る",
   "plugins.social.published.views": "表示 {count} 回",
   "plugins.social.published.viewsOne": "表示 1 回",
   "plugins.social.queue": "キュー",
@@ -10247,6 +10347,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.state.mediaMissing.reason.bare": "{file} は移動または削除されました",
   "plugins.social.state.missed": "未送信",
   "plugins.social.state.missed.reason": "{time} に {machine} がオフラインでした",
+  "plugins.social.state.missed.reason.unnamed": "{time} にコンピューターがオフラインでした",
   "plugins.social.state.notConfirmed": "未確認",
   "plugins.social.state.notConfirmed.claim": "送信が開始されました。ネットワークでこの投稿を確認してください。",
   "plugins.social.state.notConfirmed.reason": "{network} が時間内に応答しませんでした",
@@ -10264,7 +10365,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.calendarDateRangeDescription": "キュー内の投稿は予定日、公開済みの投稿は公開日で表示します。次のカーソルには同じ範囲を指定してください。",
   "plugins.social.text.calendarRange": "カレンダーの範囲",
   "plugins.social.text.cancelAScheduledSocialPost": "予約したソーシャル投稿をキャンセル",
-  "plugins.social.text.cancelTheScheduledPostQuestion": "予約した投稿をキャンセルしますか？",
+  "plugins.social.text.cancelTheScheduledPostConsequence": "この投稿は公開されません。",
+  "plugins.social.text.cancelTheScheduledPostQuestion": "この投稿を予約から外しますか？",
   "plugins.social.text.confirmTheOriginalSendHasStoppedBefore": "検証済みの結果を記録する前に、元の送信が停止したことを確認してください。",
   "plugins.social.text.deleteASocialDraft": "ソーシャルの下書きを削除",
   "plugins.social.text.deleteThisDraftQuestion": "この下書きを削除しますか？",
@@ -10297,6 +10399,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.readWhatNextPostsCanBuildOn": "来週のソーシャル投稿の参考情報を読み取る",
   "plugins.social.text.reconcileAScheduledSocialPost": "予約したソーシャル投稿を照合",
   "plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion": "検証済みの公開結果を記録しますか？",
+  "plugins.social.text.removeScheduledPost": "予約から外す",
   "plugins.social.text.reply": "返信",
   "plugins.social.text.replyToASocialPost": "ソーシャル投稿に返信",
   "plugins.social.text.result": "結果",
@@ -10333,6 +10436,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.actions.exceptions.get-v1": "Happier の例外の詳細を表示",
   "plugins.telemetry.actions.exceptions.list-instances-v1": "Happier の例外を検出",
   "plugins.telemetry.actions.exceptions.scan-v1": "Happier の例外一覧を表示",
+  "plugins.telemetry.actions.funnel.read": "ファネルを表示",
   "plugins.telemetry.actions.funnel.set": "製品利用のファネルを保存",
   "plugins.telemetry.capture.costNotReported": "コストは報告されていません",
   "plugins.telemetry.capture.endpoints": "エンドポイント",
@@ -10598,8 +10702,45 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.approval.configured.single": "1 件の項目",
   "plugins.triage.approval.configured.start": "新しいセッションを開始",
   "plugins.triage.approval.configured.title": "このトリアージアクションを実行しますか？",
+  "plugins.triage.cameBack.answer": "回答",
+  "plugins.triage.cameBack.comment": "Issue へのコメント",
+  "plugins.triage.cameBack.commentLine": "自動では投稿されません。コピーして必要なら直し、そこに投稿してください。",
   "plugins.triage.cameBack.earlierCode": "以前の時点のコード",
   "plugins.triage.cameBack.title": "返ってきた結果",
+  "plugins.triage.closing.afterAll": "やはり閉じる",
+  "plugins.triage.closing.answer": "修正の必要はありません。この回答を送りますか？",
+  "plugins.triage.closing.answerGoes": "あなたの名前で {issue} に投稿されます：",
+  "plugins.triage.closing.answerTo": "修正の必要はありません。{name} さんに送りますか？",
+  "plugins.triage.closing.arrived": "コメントは届いていました",
+  "plugins.triage.closing.canChange": "変更できます",
+  "plugins.triage.closing.closeUnknown": "{issue} が閉じられたかどうかは不明です。「もう一度試す」は先に確認します。",
+  "plugins.triage.closing.closing": "閉じています…",
+  "plugins.triage.closing.commentAndClose": "コメントして {issue} を閉じる",
+  "plugins.triage.closing.commentAndCloseIt": "コメントして閉じる",
+  "plugins.triage.closing.commentAndMove": "コメントして {status} に移動",
+  "plugins.triage.closing.commentRefused": "{source} がコメントを受け付けませんでした",
+  "plugins.triage.closing.commentThere": "コメントは投稿されています。",
+  "plugins.triage.closing.commentUnknown": "コメントは届いているかもしれませんし、届いていないかもしれません。「もう一度試す」は先に確認するので、二重に投稿されることはありません。",
+  "plugins.triage.closing.ifYouComment": "コメントを書くと、あなたの名前で投稿されます。",
+  "plugins.triage.closing.inYourName": "あなたの名前で次の内容が投稿されます：",
+  "plugins.triage.closing.leaveForNow": "今はそのままにする",
+  "plugins.triage.closing.leaveOpen": "開いたままにする",
+  "plugins.triage.closing.left": "{issue} を開いたままにしました",
+  "plugins.triage.closing.look": "確認中…",
+  "plugins.triage.closing.lookAt": "{issue} を見る",
+  "plugins.triage.closing.looking": "{issue} を確認しています",
+  "plugins.triage.closing.lookingClosed": "閉じられていますか？",
+  "plugins.triage.closing.lookingFor": "コメントはありますか？閉じられていますか？",
+  "plugins.triage.closing.maybeOpen": "{issue} はまだ開いている可能性があります",
+  "plugins.triage.closing.maybeThere": "コメントが届いているかどうかは不明です。",
+  "plugins.triage.closing.moving": "移動しています…",
+  "plugins.triage.closing.notKnown": "まだ不明",
+  "plugins.triage.closing.onlyClosing": "残りは閉じることだけでした。今行っています。",
+  "plugins.triage.closing.posted": "投稿済み",
+  "plugins.triage.closing.posting": "投稿中…",
+  "plugins.triage.closing.thisIssue": "この Issue",
+  "plugins.triage.closing.tryAgain": "もう一度試す",
+  "plugins.triage.closing.unanswered": "{source} から応答がないため、まだわかりません",
   "plugins.triage.comparison.choose": "比較を選択",
   "plugins.triage.comparison.empty": "比較できるプルリクエストがありません",
   "plugins.triage.comparison.search": "プルリクエストを検索",
@@ -10904,6 +11045,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.result.commentsMany": "{forge} にコメントを {count} 件投稿しました。",
   "plugins.triage.publication.result.commentsOne": "{forge} にコメントを 1 件投稿しました。",
   "plugins.triage.publication.result.failed": "公開されなかったコメント: {count} 件。",
+  "plugins.triage.publication.result.none": "レビューは公開されていません",
   "plugins.triage.publication.result.partial": "レビューは一部だけ公開されました",
   "plugins.triage.publication.result.published": "レビューを公開しました",
   "plugins.triage.publication.result.summaryPublished": "レビューの概要を公開しました。",
@@ -11031,7 +11173,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceFailure.collectionUpdateRequired": "この接続には更新が必要です。",
   "plugins.triage.sourceFailure.connectedAccounts": "接続済みアカウント",
   "plugins.triage.sourceFailure.effectAttempted": "処理を試行済み",
+  "plugins.triage.sourceFailure.github_not_found": "GitHubでこの項目が見つかりませんでした。",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub では、自分のプルリクエストを承認したり変更をリクエストしたりできません。コメントを投稿するか、別のアカウントにレビューを依頼してください。",
+  "plugins.triage.sourceFailure.github_server_error": "GitHubから読み取れませんでした。",
   "plugins.triage.sourceFailure.phase": "段階",
   "plugins.triage.sourceFailure.posthog/not-found": "ソースでこの項目が見つかりませんでした。",
   "plugins.triage.sourceFailure.reason": "理由",
@@ -11146,23 +11290,35 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceWrite.uncertain.description": "もう一度試す前に、そちらで確認してください。",
   "plugins.triage.stands.accept": "承認",
   "plugins.triage.stands.accepted": "承認済み",
+  "plugins.triage.stands.alertClosed": "アラートはクローズ済み",
+  "plugins.triage.stands.alertOpen": "アラートは未クローズ",
   "plugins.triage.stands.and": "{first}、{second}",
   "plugins.triage.stands.by": "{name}",
   "plugins.triage.stands.byYou": "あなた",
   "plugins.triage.stands.changesRequested": "変更の依頼あり",
+  "plugins.triage.stands.closeAlert": "アラートをクローズ",
   "plugins.triage.stands.closeIssue": "Issue をクローズ",
+  "plugins.triage.stands.closeNamed": "{issue} をクローズ",
   "plugins.triage.stands.deploy": "デプロイ",
   "plugins.triage.stands.deployFailed": "デプロイ失敗",
   "plugins.triage.stands.deployed": "デプロイ済み",
   "plugins.triage.stands.deploying": "デプロイ中",
+  "plugins.triage.stands.doneLeftOpen": "この作業は終わっています。",
+  "plugins.triage.stands.fixedIn": "{url} で修正しました。",
   "plugins.triage.stands.issueClosed": "Issue クローズ済み",
+  "plugins.triage.stands.issueOpen": "Issue は未クローズ",
+  "plugins.triage.stands.issueStillOpen": "この Issue はまだオープンです",
   "plugins.triage.stands.label": "現在の状況",
   "plugins.triage.stands.merge": "マージ",
+  "plugins.triage.stands.mergeLeftOpen": "マージしてもクローズされませんでした。",
   "plugins.triage.stands.merged": "マージ済み",
   "plugins.triage.stands.merging": "マージ待ち",
+  "plugins.triage.stands.moveNamed": "{issue} を「{status}」に移動",
+  "plugins.triage.stands.namedStillOpen": "{issue} はまだオープンです",
   "plugins.triage.stands.notMerged": "マージせずにクローズ",
   "plugins.triage.stands.review": "レビュー",
   "plugins.triage.stands.reviewed": "レビュー済み",
+  "plugins.triage.stands.stillOpen": "まだオープンのままです",
   "plugins.triage.stands.takenBack": "{reference} で取り消し",
   "plugins.triage.stands.waitsFor": "{name}を待っています",
   "plugins.triage.status.abandoned": "破棄済み",
@@ -11263,6 +11419,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.blocker.instruction": "このアクションで作業を開始する前に、プロンプトライブラリの項目を選択してください。",
   "plugins.triage.surface.actions.blocker.label": "このアクションに名前を付けてください。",
   "plugins.triage.surface.actions.cancel": "キャンセル",
+  "plugins.triage.surface.actions.changesDefaults": "変更を頼むときの最初の文です。毎回変更できます。",
   "plugins.triage.surface.actions.close": "完了",
   "plugins.triage.surface.actions.configure": "アクションを設定",
   "plugins.triage.surface.actions.conflict": "アクションが別の場所で変更されたため、ここでは何も変更されていません。もう一度お試しください。",
@@ -11289,11 +11446,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptMissing": "このプロンプトはライブラリにありません",
   "plugins.triage.surface.actions.field.promptNone": "プロンプトなし",
   "plugins.triage.surface.actions.field.promptRequiresSession": "既存のセッションが必要です",
+  "plugins.triage.surface.actions.field.takesTask": "タスクを引き受ける",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "イシューに担当者が表示され、ほかの人は開始しません。オフの場合、セッションはリンクされるだけです。",
   "plugins.triage.surface.actions.field.workspaceMode": "必要なもの",
   "plugins.triage.surface.actions.findSession": "セッションを検索…",
   "plugins.triage.surface.actions.fixDeploy": "このデプロイを修正",
   "plugins.triage.surface.actions.form.create": "新しいアクション",
   "plugins.triage.surface.actions.form.update": "アクションを編集",
+  "plugins.triage.surface.actions.handoverDefaults": "次のエージェントに最初に伝える内容です。毎回変更できます。",
   "plugins.triage.surface.actions.investigateRun": "この実行を調査",
   "plugins.triage.surface.actions.linkOnly": "リンクのみ…",
   "plugins.triage.surface.actions.linkTask": "タスクにリンク…",
@@ -11325,15 +11485,19 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "アクションを更新しました",
   "plugins.triage.surface.actions.severalTasks": "何も開始されていません。これに関するタスクが複数あります。進めたいタスクを開いて、そこから開始してください。",
   "plugins.triage.surface.actions.start": "開始",
+  "plugins.triage.surface.actions.startByItself": "自動で開始…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Issue が自分に割り当てられたとき",
   "plugins.triage.surface.actions.startNeedsTask": "このアクションにはタスクが指定されていないため、コンポーザーを開きます。",
   "plugins.triage.surface.actions.startUnavailable": "Happier は現在アカウントにアクセスできないため、この操作を開始できません。しばらくしてからもう一度お試しください。",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "環境",
   "plugins.triage.surface.actions.subject.deploymentReceipt": "デプロイ",
   "plugins.triage.surface.actions.subject.errorIssue": "エラーグループ",
+  "plugins.triage.surface.actions.subject.everything": "すべて",
   "plugins.triage.surface.actions.subject.issue": "イシュー",
   "plugins.triage.surface.actions.subject.other": "その他すべて",
   "plugins.triage.surface.actions.subject.pullRequest": "プルリクエスト",
   "plugins.triage.surface.actions.subject.workflowRun": "ワークフローの実行",
+  "plugins.triage.surface.actions.takesTaskOnTasks": "イシューとタスクでタスクを引き受ける",
   "plugins.triage.surface.actions.title": "アクション",
   "plugins.triage.surface.actions.unavailable": "Happier は現在アカウントに接続できないため、アクションを変更できません。",
   "plugins.triage.surface.actions.unknown": "そのアクションはもう存在しません。現在のアクションを表示しています。",
@@ -11347,10 +11511,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automate": "自動化",
   "plugins.triage.surface.automateUnavailable": "このプルリクエストの自動化を開けませんでした。",
   "plugins.triage.surface.bulk.action": "アクション",
+  "plugins.triage.surface.bulk.alreadyTaken": "すでに担当者がいます",
   "plugins.triage.surface.bulk.cancel": "停止",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "このアクションには新しい作業コピーが必要です。作成場所を選ぶには「新規セッションに添付」を使用してください。",
+  "plugins.triage.surface.bulk.card.oneSession": "1 つのエージェントが順番に",
+  "plugins.triage.surface.bulk.card.organiseWithAgent": "関連するものをまとめます",
+  "plugins.triage.surface.bulk.card.sessionPerEntry": "{count} 件のチャットを並行して",
+  "plugins.triage.surface.bulk.chosen": "{count} 件を選択中。",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "このアクションは送信前に確認が必要です。開始前にプロンプトと項目を準備するには「新規セッションに添付」を使用してください。",
   "plugins.triage.surface.bulk.dispatch": "何も開始されませんでした。この画面は要求したセッションに到達できませんでした。",
+  "plugins.triage.surface.bulk.folderUnavailable": "セッションフォルダーを作成できませんでした。",
+  "plugins.triage.surface.bulk.giveBackFailed": "このタスクを返却できませんでした。",
   "plugins.triage.surface.bulk.instructionMissing": "このアクションで作業を開始するには指示が必要です。「アクションを設定」でプロンプトライブラリの項目を選択してください。",
   "plugins.triage.surface.bulk.label": "一括アクション",
   "plugins.triage.surface.bulk.newSession": "新規セッションに添付",
@@ -11359,6 +11529,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.noApplicableActions": "設定した操作はいずれも、選択した項目には実行できません。",
   "plugins.triage.surface.bulk.noEntriesAvailable": "選択した項目はいずれも今は開始できないため、何も開始されませんでした。",
   "plugins.triage.surface.bulk.oneSession": "すべてを 1 つのセッションに",
+  "plugins.triage.surface.bulk.organiseWithAgent": "エージェントに整理を任せる",
   "plugins.triage.surface.bulk.pin": "選択項目を固定",
   "plugins.triage.surface.bulk.preparedWorkspaceUnsupported": "このアクションにはソースが用意したレビュー用ワークスペースが必要なため、何も開始されませんでした。",
   "plugins.triage.surface.bulk.profileMissing": "このアクションのプリセットは存在しなくなったため、何も開始されませんでした。「アクションを設定」で別のものを選んでください。",
@@ -11366,6 +11537,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.promptInvalid": "このアクションのプロンプトに内容がないため、何も開始されませんでした。プロンプトを編集してから再試行してください。",
   "plugins.triage.surface.bulk.promptMissing": "このアクションのプロンプトはライブラリに存在しなくなったため、何も開始されませんでした。「アクションを設定」で別のものを選んでください。",
   "plugins.triage.surface.bulk.promptUnavailable": "Happier はこのアクションのプロンプトを読み取れなかったため、何も開始されませんでした。しばらくしてからもう一度お試しください。",
+  "plugins.triage.surface.bulk.question": "だれに任せますか？",
   "plugins.triage.surface.bulk.resolving": "準備中…",
   "plugins.triage.surface.bulk.retry": "再試行",
   "plugins.triage.surface.bulk.reviewStartUnsupported": "正式なコードレビューはここから一括で開始できないため、何も開始されませんでした。",
@@ -11383,8 +11555,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} 件は使用できませんでした",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "各プルリクエストには専用のレビュー作業領域が必要です。",
   "plugins.triage.surface.bulk.starting": "{total} 件中 {started} 件を開始中…",
+  "plugins.triage.surface.bulk.takenBy": "{session} が担当中",
   "plugins.triage.surface.bulk.unpin": "選択項目の固定を解除",
   "plugins.triage.surface.bulk.updatingPins": "固定項目を更新中…",
+  "plugins.triage.surface.checkFix.agent": "エージェント",
+  "plugins.triage.surface.checkFix.another": "別のエージェントで修正…",
+  "plugins.triage.surface.checkFix.archived": "この変更のセッションはアーカイブされています。",
+  "plugins.triage.surface.checkFix.atWork": "{agent} は今の作業が終わりしだい、失敗した箇所を修正します。",
+  "plugins.triage.surface.checkFix.choose": "修正の担当を選んでください。",
+  "plugins.triage.surface.checkFix.chooseBecause": "{cause}修正の担当を選んでください。",
+  "plugins.triage.surface.checkFix.gone": "この変更のセッションに接続できません。",
+  "plugins.triage.surface.checkFix.noAction": "pull request 用の修正アクションが有効になっていません。",
+  "plugins.triage.surface.checkFix.notOpened": "修正の担当を選ぶ画面を開けませんでした。もう一度お試しください。",
+  "plugins.triage.surface.checkFix.notShared": "この変更のコンピューターはあなたと共有されていません。",
+  "plugins.triage.surface.checkFix.notStarted": "{agent} に届きましたが、開始しませんでした。セッションを開いて続けてください。",
+  "plugins.triage.surface.checkFix.notYours": "この変更のセッションには書き込めません。",
+  "plugins.triage.surface.checkFix.refusedAgain": "{cause}前の試行が届いている可能性があるため、ほかには依頼していません。",
+  "plugins.triage.surface.checkFix.sending": "失敗した内容を渡しています…",
+  "plugins.triage.surface.checkFix.sent": "{agent} が失敗した箇所を修正します。その後、チェックが再実行されます。",
+  "plugins.triage.surface.checkFix.unknown": "{agent} に届いたか不明です。再試行しても二重に送信されることはありません。",
+  "plugins.triage.surface.checkFix.unread": "この変更を誰が行ったのか確認できませんでした。",
   "plugins.triage.surface.close": "閉じる",
   "plugins.triage.surface.column.age": "経過",
   "plugins.triage.surface.column.agent": "エージェント",
@@ -11412,6 +11602,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.activity.sessionWorked": "{title} に取り組みました",
   "plugins.triage.surface.detail.agent.action": "対応が必要です",
   "plugins.triage.surface.detail.agent.archived": "アーカイブ済み",
+  "plugins.triage.surface.detail.agent.asksYou": "あなたに質問があります",
   "plugins.triage.surface.detail.agent.failed": "失敗",
   "plugins.triage.surface.detail.agent.findings.one": "指摘 {count} 件",
   "plugins.triage.surface.detail.agent.findings.other": "指摘 {count} 件",
@@ -11421,12 +11612,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.agent.permission": "許可が必要です",
   "plugins.triage.surface.detail.agent.reading": "エージェントの作業を読み込み中",
   "plugins.triage.surface.detail.agent.ready": "完了",
+  "plugins.triage.surface.detail.agent.returned": "確認できます",
   "plugins.triage.surface.detail.agent.seeAll": "すべて表示",
   "plugins.triage.surface.detail.agent.start": "セッションを開始",
   "plugins.triage.surface.detail.agent.tookOn": "Happier であなたが引き受けました。{source} では担当者がいません。",
   "plugins.triage.surface.detail.agent.work": "{agent} の作業",
   "plugins.triage.surface.detail.agent.workUnnamed": "エージェントの作業",
   "plugins.triage.surface.detail.agent.working": "作業中",
+  "plugins.triage.surface.detail.chooseJob": "ジョブを選択",
   "plugins.triage.surface.detail.connection": "接続",
   "plugins.triage.surface.detail.entryAbsent": "このエントリは元の場所に存在しません。",
   "plugins.triage.surface.detail.entryIdentity": "項目の詳細",
@@ -11471,6 +11664,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "リンクできるタスクがありません",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "リンクされたタスクを読み取れませんでした。",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "{task}のリンクを解除できませんでした。もう一度お試しください。",
+  "plugins.triage.surface.detail.machineUnreachable.description": "これを読み取るコンピューターに接続できませんでした。コンピューターが戻ると、このページは自動で読み直します。",
   "plugins.triage.surface.detail.moreActions": "その他のアクション",
   "plugins.triage.surface.detail.mountError.description": "Happier はこの項目のソース独自の表示を開けませんでした。上の概要は、このリストがすでに把握している内容です。",
   "plugins.triage.surface.detail.mountError.title": "このソースの詳細表示は利用できません",
@@ -11524,6 +11718,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.tab.session": "セッション",
   "plugins.triage.surface.detail.tabs": "エントリの詳細",
   "plugins.triage.surface.detail.taskDeleted": "このタスクを開けません。削除されたか、あなたに共有されていない可能性があります。",
+  "plugins.triage.surface.detail.trackerUnavailable": "{source}で開くことはできません",
+  "plugins.triage.surface.detail.trackerUnavailableUnnamed": "元の課題管理ツールで開くことはできません",
   "plugins.triage.surface.detail.type": "種類",
   "plugins.triage.surface.detail.via": "{name} 経由",
   "plugins.triage.surface.drop.linkSession": "セッションをリンク",
@@ -11676,9 +11872,12 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.blocked": "{source} によりブロック中",
   "plugins.triage.surface.merge.row.blocked.detail": "{source} はまだマージできないと報告していますが、理由は示していません",
   "plugins.triage.surface.merge.row.checks": "必須チェック",
-  "plugins.triage.surface.merge.row.checks.allPassed.one": "{count} 件すべて成功",
-  "plugins.triage.surface.merge.row.checks.allPassed.other": "{count} 件すべて成功",
+  "plugins.triage.surface.merge.row.checks.allPassed.one": "{count} 件のチェックがすべて成功",
+  "plugins.triage.surface.merge.row.checks.allPassed.other": "{count} 件のチェックがすべて成功",
+  "plugins.triage.surface.merge.row.checks.failedName": "「{name}」が失敗",
   "plugins.triage.surface.merge.row.checks.failedNames": "{names} が失敗",
+  "plugins.triage.surface.merge.row.checks.othersPassed.one": "残り {count} 件のチェックは成功",
+  "plugins.triage.surface.merge.row.checks.othersPassed.other": "残り {count} 件のチェックは成功",
   "plugins.triage.surface.merge.row.checks.passedOf": "{total} 件中 {passed} 件が成功",
   "plugins.triage.surface.merge.row.checks.running.one": "{count} 件実行中",
   "plugins.triage.surface.merge.row.checks.running.other": "{count} 件実行中",
@@ -11694,15 +11893,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.review.approvedBy": "{names} が承認",
   "plugins.triage.surface.merge.row.review.changes": "変更が依頼されています · 新しいレビューを待っています",
   "plugins.triage.surface.merge.row.review.changesBy": "{names} が変更を依頼 · 新しいレビューを待っています",
+  "plugins.triage.surface.merge.row.review.notNeeded": "承認は不要",
   "plugins.triage.surface.merge.row.review.unknown": "{source} はレビューの判定を報告していません",
   "plugins.triage.surface.merge.row.review.waiting": "承認レビューを待っています",
   "plugins.triage.surface.merge.row.reviewRequired": "レビューが必要",
   "plugins.triage.surface.merge.row.upToDate": "{base} に追従済み",
-  "plugins.triage.surface.merge.row.upToDate.detail": "{source} がブランチは最新だと報告しています",
   "plugins.triage.surface.merge.sourceFallback": "ソース",
   "plugins.triage.surface.merge.sub.behind": "{source} はこれがここでマージを妨げるか示していないため、ブロックとしては表示しません。マージすると {source} の回答が表示されます。",
-  "plugins.triage.surface.merge.sub.blocked.one": "完了するまでマージは拒否されます。",
-  "plugins.triage.surface.merge.sub.blocked.other": "完了するまでマージは拒否されます。",
   "plugins.triage.surface.merge.sub.checking": "プッシュ直後は、{source} がマージできるかを改めて判定します。",
   "plugins.triage.surface.merge.sub.conflicts": "競合が解決されるまで {source} はマージできません。",
   "plugins.triage.surface.merge.sub.draft": "レビュアーには依頼されず、準備完了にするまでマージできません。",
@@ -11754,6 +11951,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.readingList": "PRsと問題のリストを読み取ります",
   "plugins.triage.surface.refresh": "更新",
   "plugins.triage.surface.refreshing": "更新中",
+  "plugins.triage.surface.reviewChooser.checkoutBehind": "チェックアウト先がプルリクエストの最新コミットではありません。",
+  "plugins.triage.surface.reviewChooser.checkoutHasChanges": "作業ツリーにコミットされていない変更があります。",
   "plugins.triage.surface.reviewChooser.empty": "このセッションで利用できるレビューエンジンはありません。",
   "plugins.triage.surface.reviewChooser.engines": "レビューエンジン",
   "plugins.triage.surface.reviewChooser.findingsOnly": "指摘のみ",
@@ -11767,6 +11966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.partial": "選んだレビューエンジンの一部が開始しませんでした。もう一度試すとそれらだけを開始し、すでに実行中のレビューはそのままです。",
   "plugins.triage.surface.reviewChooser.preparing": "プルリクエストのコードとセッションを準備しています。1分ほどかかることがあります。",
   "plugins.triage.surface.reviewChooser.refused": "プルリクエストが変更されたか、レビューを開始できませんでした。リンク済みセッションは引き続き利用できます。",
+  "plugins.triage.surface.reviewChooser.refusedBeforeStart": "{reason} 何も開始されませんでした。",
   "plugins.triage.surface.reviewChooser.required": "開始する前にレビューエンジンを 1 つ以上選択してください。",
   "plugins.triage.surface.reviewChooser.starting": "レビューを開始しています…",
   "plugins.triage.surface.reviewChooser.unknown": "レビュー開始を確認できなかったため、Happier は二重に開始しません。",
@@ -11841,6 +12041,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "このアクションのプロンプトに内容がないため、何も開始されませんでした。プロンプトを編集してから再試行してください。",
   "plugins.triage.surface.session.promptMissing": "このアクションのプロンプトはライブラリに存在しなくなったため、何も開始されませんでした。「アクションを設定」で別のものを選んでください。",
   "plugins.triage.surface.session.promptUnavailable": "Happier はこのアクションのプロンプトを読み取れなかったため、何も開始されませんでした。しばらくしてからもう一度お試しください。",
+  "plugins.triage.surface.session.pullRequestMoved": "このプルリクエストに新しいコミットがあるため、何も開始されていません。もう一度レビューを開始すると、新しいコミットがレビューされます。",
   "plugins.triage.surface.session.refusedArchived": "何も送信されていません。このセッションはアーカイブ済みです。別のセッションを選ぶか、新しく開始してください。",
   "plugins.triage.surface.session.refusedMessage": "何も送信されていません。セッションがメッセージを受け付けませんでした。ボタンを押してもう一度お試しください。",
   "plugins.triage.surface.session.refusedNoAccess": "何も送信されていません。このセッションには書き込めません。代わりに自分のコンピューターで新しいセッションを開始してください。",
@@ -11856,6 +12057,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "リポジトリへのアクセスに使うアカウントを選ぶまで、Happier はこのリポジトリのチェックアウトを見つけられません。アカウントを選んでから、もう一度開始してください。",
   "plugins.triage.surface.session.resumeFailedIn": "{session} に届けられませんでした: 再開できませんでした。実行中になったらもう一度送信してください。",
   "plugins.triage.surface.session.review": "レビュー",
+  "plugins.triage.surface.session.reviewFolderMismatch": "このフォルダーはプルリクエストのリポジトリのコピーではないため、何も開始されていません。別のフォルダーを選んでください。",
   "plugins.triage.surface.session.reviewLinkPending": "プルリクエストのリンクはまだ添付されていません。レビューアクションをもう一度押して添付してください。",
   "plugins.triage.surface.session.reviewStartUnsupported": "正式なコードレビューにはこのプルリクエストから用意されたワークスペースが必要ですが、用意できる設定済みソースがないため、何も開始されませんでした。",
   "plugins.triage.surface.session.selectedSessionName": "選択したセッション",
@@ -11957,6 +12159,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.assignees.readFailed": "ユーザーの一覧を読み取れませんでした",
   "plugins.triage.tasks.assignees.unlisted": "ここではこのソースのユーザー一覧を表示できません",
   "plugins.triage.tasks.assignees.unnamed": "誰か",
+  "plugins.triage.tasks.assignment.cannotOpen": "この人はまだタスクを開けません。",
+  "plugins.triage.tasks.assignment.granted": "{name}はこのタスクを編集できるようになりました。",
+  "plugins.triage.tasks.assignment.grantedNotAssigned": "{name}はこのタスクを編集できるようになりましたが、まだ担当にはなっていません。",
+  "plugins.triage.tasks.assignment.notAssigned": "このタスクは{name}に割り当てられませんでした。",
   "plugins.triage.tasks.audience": "タスクを表示",
   "plugins.triage.tasks.backlog": "未計画",
   "plugins.triage.tasks.body": "メモ",
@@ -11970,15 +12176,19 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "タスク",
   "plugins.triage.tasks.complete": "完了にする",
   "plugins.triage.tasks.completed": "完了",
+  "plugins.triage.tasks.copyJob": "ジョブを課題トラッカーにコピー",
+  "plugins.triage.tasks.copyJob.homeAccess": "このホームは、コピーされた非公開の内容を読み取れます。",
   "plugins.triage.tasks.create": "タスクを作成",
   "plugins.triage.tasks.createAndAsk": "作成して依頼",
   "plugins.triage.tasks.createAndStart": "作成して開始",
   "plugins.triage.tasks.description": "あなたの仕事と、一緒に働くエージェント。",
+  "plugins.triage.tasks.draft.fieldsNotSaved": "既存のタスクでは次の項目が保持されました：{fields}。",
   "plugins.triage.tasks.draft.fromSession": "{session} から",
   "plugins.triage.tasks.draft.leaveOutQuote": "{author}のメッセージを外す",
   "plugins.triage.tasks.draft.leftOut.one": "{count}件のメッセージを外しました",
   "plugins.triage.tasks.draft.leftOut.other": "{count}件のメッセージを外しました",
   "plugins.triage.tasks.draft.linkSession": "このセッションをリンク",
+  "plugins.triage.tasks.draft.notesNotSaved": "既存のタスクのメモはそのままです。この下書きのメモは追加されませんでした。",
   "plugins.triage.tasks.draft.notesPlaceholder": "メモを追加、または / でブロックを挿入…",
   "plugins.triage.tasks.draft.putBack": "元に戻す",
   "plugins.triage.tasks.draft.repository": "セッションのリポジトリ: {repository}",
@@ -11991,7 +12201,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.draftUnavailable": "このタスクの下書きは利用できなくなりました。メッセージまたはアクションからもう一度開いてください。",
   "plugins.triage.tasks.due.overdue": "期限切れ · {date}",
   "plugins.triage.tasks.due.today": "今日",
+  "plugins.triage.tasks.earlier.pullRequest": "プルリクエストを開く",
+  "plugins.triage.tasks.earlier.session": "そのセッションを開く",
+  "plugins.triage.tasks.earlier.title": "以前の結果",
   "plugins.triage.tasks.edit": "タスクを編集",
+  "plugins.triage.tasks.editHowTested": "テスト方法を編集",
   "plugins.triage.tasks.editNotes": "ノートを編集",
   "plugins.triage.tasks.editShort": "編集",
   "plugins.triage.tasks.editText": "タイトルとメモを編集",
@@ -12009,6 +12223,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.fields.discussion": "ディスカッション",
   "plugins.triage.tasks.fields.dueDate": "期日",
   "plugins.triage.tasks.fields.estimate": "見積もり",
+  "plugins.triage.tasks.fields.howTested": "テスト方法",
   "plugins.triage.tasks.fields.labelIds": "ラベル",
   "plugins.triage.tasks.fields.parent": "親タスク",
   "plugins.triage.tasks.fields.priority": "優先度",
@@ -12024,25 +12239,60 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.firstRun.trackers.title": "トラッカーからタスクを取り込む",
   "plugins.triage.tasks.firstRun.trustLive": "トラッカーはライブに読み取られます。",
   "plugins.triage.tasks.fromDiscussion": "{discussion} から",
+  "plugins.triage.tasks.give.base.choose": "ブランチを選ぶ…",
+  "plugins.triage.tasks.give.base.none": "「{name}」には土台にできるブランチがありません。何も送信していません。",
+  "plugins.triage.tasks.give.base.noneUnnamed": "前のタスクには土台にできるブランチがありません。何も送信していません。",
+  "plugins.triage.tasks.give.base.notHere": "このタスクの土台になるブランチがそのコンピューターにありません。何も送信していません。",
+  "plugins.triage.tasks.give.base.useProject": "プロジェクトのブランチから始める",
+  "plugins.triage.tasks.give.given": "{session} に任せました。",
+  "plugins.triage.tasks.give.handedOver": "{session} に引き継ぎました。",
+  "plugins.triage.tasks.give.openUnused": "未使用のセッションを開く",
+  "plugins.triage.tasks.give.refused.changed": "このタスクはその間に変更されました。何も送信していません。確認してからもう一度お試しください。",
+  "plugins.triage.tasks.give.refused.claimed": "ほかの担当が先にこのタスクを引き受けました。何も送信していません。",
+  "plugins.triage.tasks.give.refused.other": "このタスクを任せられませんでした。何も送信していません。",
+  "plugins.triage.tasks.give.refused.paused": "このタスクの新しい作業は一時停止中です。何も送信していません。",
+  "plugins.triage.tasks.give.refused.waiting": "このタスクは別のタスクを待っています。何も送信していません。",
+  "plugins.triage.tasks.give.started": "{session} が作業を始めました。",
+  "plugins.triage.tasks.give.undo": "元に戻す",
+  "plugins.triage.tasks.give.undoFailed": "取り消しを確認できませんでした。もう一度お試しください。",
+  "plugins.triage.tasks.give.undoTooLate": "作業が進んだため、元に戻せません。",
+  "plugins.triage.tasks.give.undone": "取り消しました。タスクは再び空いています。",
+  "plugins.triage.tasks.handover.asked": "依頼内容",
+  "plugins.triage.tasks.handover.branch": "ブランチ: {branch}",
+  "plugins.triage.tasks.handover.cameBack": "返ってきた結果",
+  "plugins.triage.tasks.handover.nothingOpen": "ありません。",
+  "plugins.triage.tasks.handover.nothingYet": "まだありません。",
+  "plugins.triage.tasks.handover.open": "レビューの未解決事項",
+  "plugins.triage.tasks.handover.press": "引き継ぐ…",
+  "plugins.triage.tasks.handover.returned": "結果のみで、報告はありません。",
+  "plugins.triage.tasks.handover.session": "セッション: {session}",
+  "plugins.triage.tasks.handover.version": "返却されたバージョン: {version}",
   "plugins.triage.tasks.hideDone": "非表示",
   "plugins.triage.tasks.hold.allow": "新しい作業を許可",
+  "plugins.triage.tasks.hold.allowNotice": "新しい作業を再開できます：{names}。",
+  "plugins.triage.tasks.hold.allowNoticeFailed": "新しい作業を始められますが、{lead}にはまだ通知されていません。",
+  "plugins.triage.tasks.hold.limitReached": "上限に達しました",
+  "plugins.triage.tasks.hold.notifyLead": "リーダーに通知",
   "plugins.triage.tasks.hold.pause": "新しい作業を一時停止",
   "plugins.triage.tasks.hold.reason": "理由を書く",
   "plugins.triage.tasks.hold.running": "すでに作業中のエージェントは最後まで続けます。",
   "plugins.triage.tasks.hold.shared": "タスクを 1 つだけ渡した相手は、そのタスクを今も開始できます。",
   "plugins.triage.tasks.hold.startDisabled": "新しい作業は一時停止中",
+  "plugins.triage.tasks.hold.theLead": "リーダー",
   "plugins.triage.tasks.hold.title": "新しい作業は一時停止中",
   "plugins.triage.tasks.hold.with": "{title} と一緒に一時停止中",
   "plugins.triage.tasks.hold.working.one": "{count} 件がまだ作業中",
   "plugins.triage.tasks.hold.working.other": "{count} 件がまだ作業中",
   "plugins.triage.tasks.initialStatus.default": "デフォルト",
   "plugins.triage.tasks.invalidField": "保存する前にこの値を確認してください。",
+  "plugins.triage.tasks.investigateWords": "これを調べて、わかったことを教えてください。",
   "plugins.triage.tasks.job.accepted": "「{name}」を承認しました",
   "plugins.triage.tasks.job.add": "追加",
   "plugins.triage.tasks.job.addNeed": "必要なものを追加",
   "plugins.triage.tasks.job.addNext": "次に来るものを追加",
   "plugins.triage.tasks.job.addPhase": "フェーズを追加",
   "plugins.triage.tasks.job.addTask": "タスクを追加",
+  "plugins.triage.tasks.job.addedNotLinked": "「{title}」を追加しましたが、「{name}」はまだそれを待っていません",
   "plugins.triage.tasks.job.answer": "答える",
   "plugins.triage.tasks.job.begins": "{agent} が「{name}」を開始します。",
   "plugins.triage.tasks.job.canStart": "開始できる",
@@ -12066,6 +12316,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.deleteJob": "作業を削除",
   "plugins.triage.tasks.job.deletePhase": "フェーズを削除",
   "plugins.triage.tasks.job.deleted": "「{name}」を削除しました",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "中のタスクはリストに残ります。",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "中の {count} 件のタスクはリストに残ります。",
   "plugins.triage.tasks.job.deletedTasks.one": "そのタスクは作業の直下に移りました。",
   "plugins.triage.tasks.job.deletedTasks.other": "{count}件のタスクは作業の直下に移りました。",
   "plugins.triage.tasks.job.directly": "作業の直下",
@@ -12084,20 +12336,40 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.filterMine": "自分の分",
   "plugins.triage.tasks.job.filterPerson": "{name}の分",
   "plugins.triage.tasks.job.find": "タスクを探す",
+  "plugins.triage.tasks.job.findOrWrite": "タスクを探すか、新しく書く",
   "plugins.triage.tasks.job.flowDraw": "タスクの点から別のタスクへドラッグすると、そのタスクが待つようになります。線を押すと消せます。",
   "plugins.triage.tasks.job.flowHint": "フェーズを押すと、そのタスクと待ち合わせの関係が見られます。",
   "plugins.triage.tasks.job.heldBy.one": "{count}件がこれを待っています",
   "plugins.triage.tasks.job.heldBy.other": "{count}件がこれを待っています",
+  "plugins.triage.tasks.job.insideFailed": "中のタスクを読み込めませんでした",
+  "plugins.triage.tasks.job.insideReading": "中のタスクを読み込み中…",
   "plugins.triage.tasks.job.isDirect": "「{name}」は作業の直下に移りました",
   "plugins.triage.tasks.job.isIn": "「{name}」は{place}に移りました",
+  "plugins.triage.tasks.job.missing.another": "別のコンピューターを使う",
+  "plugins.triage.tasks.job.missing.asleep": "{name}はスリープ中です",
+  "plugins.triage.tasks.job.missing.neededBy": "「{name}」に必要です。",
+  "plugins.triage.tasks.job.missing.needs.one": "{count}件のタスクに必要です。",
+  "plugins.triage.tasks.job.missing.needs.other": "{count}件のタスクに必要です。",
+  "plugins.triage.tasks.job.missing.offline": "{name}はオフラインです",
+  "plugins.triage.tasks.job.missing.one": "足りないものが1つあります",
+  "plugins.triage.tasks.job.missing.other": "足りないものが{count}つあります",
+  "plugins.triage.tasks.job.missing.runsThere": "作業はそこで行われます。",
+  "plugins.triage.tasks.job.missing.untilAwake": "コンピューターが起きるまで何も開始できません。",
+  "plugins.triage.tasks.job.missing.untilBack": "コンピューターが戻るまで何も開始できません。",
+  "plugins.triage.tasks.job.missing.untilSettled": "今はこのコンピューターで何も開始できません。",
+  "plugins.triage.tasks.job.missing.wake": "起こす",
+  "plugins.triage.tasks.job.missing.waking": "起きています",
   "plugins.triage.tasks.job.moreFor": "{name}のその他の操作",
   "plugins.triage.tasks.job.moveAfter": "{name}の後へ移動",
   "plugins.triage.tasks.job.moveBefore": "{name}の前へ移動",
   "plugins.triage.tasks.job.moveTitle": "別のフェーズへ移動",
+  "plugins.triage.tasks.job.moveWhichIssue": "この Issue に関するタスクが複数あります。どれをここに移動しますか？",
+  "plugins.triage.tasks.job.moveWhichPullRequest": "このプルリクエストに関するタスクが複数あります。どれをここに移動しますか？",
   "plugins.triage.tasks.job.needs": "必要なもの",
   "plugins.triage.tasks.job.needsNothing": "ありません。そのまま開始できます。",
   "plugins.triage.tasks.job.needsYou": "あなたの対応待ち",
   "plugins.triage.tasks.job.newName": "新しい名前",
+  "plugins.triage.tasks.job.newNamed": "新しいタスク「{title}」",
   "plugins.triage.tasks.job.noneFound": "当てはまるタスクはありません。",
   "plugins.triage.tasks.job.noneLike": "このようなタスクはありません",
   "plugins.triage.tasks.job.notMoved": "「{name}」は移動されませんでした",
@@ -12108,6 +12380,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.nothingFree": "今すぐ開始できるものはありません。ほかの作業が進行中で、終わるとさらに開始できます。",
   "plugins.triage.tasks.job.nothingHere": "ここにはありません",
   "plugins.triage.tasks.job.onlyPlace": "変わるのは順番だけです。何が何を待つかは変わりません。",
+  "plugins.triage.tasks.job.openChat": "チャットを開く",
   "plugins.triage.tasks.job.orderStays": "何が何を待つかは変わりません。",
   "plugins.triage.tasks.job.outsidePhases": "フェーズなし",
   "plugins.triage.tasks.job.partOf": "{job} の一部",
@@ -12120,12 +12393,52 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.phaseName": "フェーズの名前",
   "plugins.triage.tasks.job.phases": "フェーズ",
   "plugins.triage.tasks.job.placed": "「{name}」を移動しました",
+  "plugins.triage.tasks.job.recheck": "再確認",
   "plugins.triage.tasks.job.removeLine": "この線を外す",
   "plugins.triage.tasks.job.rename": "名前を変更",
+  "plugins.triage.tasks.job.reuse": "もう一度使う…",
+  "plugins.triage.tasks.job.reuseAgain": "もう一度入力するもの",
+  "plugins.triage.tasks.job.reuseAlong": "引き継ぐもの",
+  "plugins.triage.tasks.job.reuseAtStart": "開始時に選択",
+  "plugins.triage.tasks.job.reuseDone": "完了",
+  "plugins.triage.tasks.job.reuseFailure": "ワークフローを保存または開けませんでした。もう一度お試しください。",
+  "plugins.triage.tasks.job.reuseIssue.one": "{source}の Issue",
+  "plugins.triage.tasks.job.reuseIssue.other": "{source}の Issue",
+  "plugins.triage.tasks.job.reuseIssueStays.one": "{names}はこの作業に残ります",
+  "plugins.triage.tasks.job.reuseIssueStays.other": "{names}はこの作業に残ります",
+  "plugins.triage.tasks.job.reuseKeep": "保存する",
+  "plugins.triage.tasks.job.reuseKept": "ワークフローに保存しました。見えるのはあなただけです。",
+  "plugins.triage.tasks.job.reuseLeftOut.one": "このフェーズの外のタスクへの待ち{count}件は引き継がれません",
+  "plugins.triage.tasks.job.reuseLeftOut.other": "このフェーズの外のタスクへの待ち{count}件は引き継がれません",
+  "plugins.triage.tasks.job.reuseLooked": "結果の確認方法",
+  "plugins.triage.tasks.job.reuseNotNow": "今はしない",
+  "plugins.triage.tasks.job.reuseNumber": "{name} {count}件",
+  "plugins.triage.tasks.job.reusePeople": "メンバー",
+  "plugins.triage.tasks.job.reusePeopleSee.one": "共有すると{names}に表示されます",
+  "plugins.triage.tasks.job.reusePeopleSee.other": "共有すると{names}に表示されます",
+  "plugins.triage.tasks.job.reusePrivacy": "タイトルとテストはそのまま引き継がれます。名前、価格、キーが含まれていないか確認してください。",
+  "plugins.triage.tasks.job.reuseProject": "プロジェクトとフォルダー",
+  "plugins.triage.tasks.job.reuseProjectAny": "あなたのどのプロジェクトでも",
+  "plugins.triage.tasks.job.reuseStep": "タスクを保存",
+  "plugins.triage.tasks.job.reuseSub.one": "同じタスクを、別のプロジェクトや別の年にもう一度。",
+  "plugins.triage.tasks.job.reuseSub.other": "同じタスクを、別のプロジェクトや別の年にもう一度。",
+  "plugins.triage.tasks.job.reuseTasks.one": "タスク{count}件（未着手）",
+  "plugins.triage.tasks.job.reuseTasks.other": "タスク{count}件（未着手）",
+  "plugins.triage.tasks.job.reuseTested": "テスト方法",
+  "plugins.triage.tasks.job.reuseTestedEach": "それぞれのテスト方法",
+  "plugins.triage.tasks.job.reuseTitle": "{phase}、次回用",
+  "plugins.triage.tasks.job.reuseWaits.one": "待ち合わせの関係も含みます。{count}件が別のタスクを待ちます",
+  "plugins.triage.tasks.job.reuseWaits.other": "待ち合わせの関係も含みます。{count}件が別のタスクを待ちます",
+  "plugins.triage.tasks.job.reuseWaitsNone": "別のタスクを待つものはありません",
+  "plugins.triage.tasks.job.reuseWaitsNothing": "何も待ちません",
+  "plugins.triage.tasks.job.reuseWho": "担当",
+  "plugins.triage.tasks.job.reuseWhoMany": "担当と件数",
   "plugins.triage.tasks.job.seeAll": "{count}件すべて見る",
   "plugins.triage.tasks.job.showAll": "すべて表示",
   "plugins.triage.tasks.job.standsHere": "{name}、現在の場所",
   "plugins.triage.tasks.job.startPhase": "{name}を開始",
+  "plugins.triage.tasks.job.startSome.one": "{count}件中{ready}件のタスクを開始",
+  "plugins.triage.tasks.job.startSome.other": "{count}件中{ready}件のタスクを開始",
   "plugins.triage.tasks.job.startTasks.one": "{count}件のタスクを開始",
   "plugins.triage.tasks.job.startTasks.other": "{count}件のタスクを開始",
   "plugins.triage.tasks.job.startsNow": "「{name}」を開始できるようになりました。",
@@ -12145,6 +12458,32 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.tasksStay": "タスクは残ります",
   "plugins.triage.tasks.job.then": "次に開始できるもの",
   "plugins.triage.tasks.job.thenNothing": "これを待っているものはありません。",
+  "plugins.triage.tasks.job.tracker.elsewhere": "「{title}」はすでに別の場所へ送信されています",
+  "plugins.triage.tasks.job.tracker.elsewhereDetail": "まだ応答がないため、2つ目の課題は作成されません。",
+  "plugins.triage.tasks.job.tracker.elsewhereParts": "{count}件の作業はすでに別の場所へ送信されています",
+  "plugins.triage.tasks.job.tracker.making": "「{title}」の課題を作成しています",
+  "plugins.triage.tasks.job.tracker.makingParts": "{count}件の課題を作成しています",
+  "plugins.triage.tasks.job.tracker.missing": "「{title}」の課題はまだありません",
+  "plugins.triage.tasks.job.tracker.missingParts": "{count}つの作業に課題がまだありません",
+  "plugins.triage.tasks.job.tracker.noAnswer": "応答なし",
+  "plugins.triage.tasks.job.tracker.noIssue": "課題なし",
+  "plugins.triage.tasks.job.tracker.open": "{place}を開く",
+  "plugins.triage.tasks.job.tracker.others.one": "残りの1件はあります。",
+  "plugins.triage.tasks.job.tracker.others.other": "残りの{count}件はあります。",
+  "plugins.triage.tasks.job.tracker.refused": "{place}に拒否されました。",
+  "plugins.triage.tasks.job.tracker.refused.authentication": "{place}に拒否されました：もう一度サインインしてください。",
+  "plugins.triage.tasks.job.tracker.refused.computer": "コンピューターが接続されていないため、{place}には送信されていません。",
+  "plugins.triage.tasks.job.tracker.refused.permission": "{place}に拒否されました：このアカウントでは課題を作成できません。",
+  "plugins.triage.tasks.job.tracker.refused.rateLimit": "{place}に拒否されました：一度に送る数が多すぎます。",
+  "plugins.triage.tasks.job.tracker.send": "もう一度送信",
+  "plugins.triage.tasks.job.tracker.sentDetail": "まだ応答がないため、2つ目の課題は作成されません。",
+  "plugins.triage.tasks.job.tracker.sentPartsTo": "{count}件の作業はすでに{place}へ送信されています",
+  "plugins.triage.tasks.job.tracker.sentTo": "「{title}」はすでに{place}へ送信されています",
+  "plugins.triage.tasks.job.tracker.unsure": "「{title}」の課題はすでにあるかもしれません",
+  "plugins.triage.tasks.job.tracker.unsureDetail": "{place}から応答がありませんでした。先に{place}を確認し、見つからない場合だけもう一度送信してください。",
+  "plugins.triage.tasks.job.tracker.unsureParts": "{count}つの作業に課題がすでにあるかもしれません",
+  "plugins.triage.tasks.job.tracker.waiting": "あなたの承認を待っています",
+  "plugins.triage.tasks.job.tracker.waitingDetail": "承認するまで{place}に課題は作成されません。",
   "plugins.triage.tasks.job.tryAgain": "再試行",
   "plugins.triage.tasks.job.undo": "元に戻す",
   "plugins.triage.tasks.job.view": "表示方法",
@@ -12156,6 +12495,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.waitsForAnswer": "あなたの返答を待っています",
   "plugins.triage.tasks.job.waitsForMore.one": "「{name}」とほか{count}件の後",
   "plugins.triage.tasks.job.waitsForMore.other": "「{name}」とほか{count}件の後",
+  "plugins.triage.tasks.job.waitsSourceCheck": "ソースの確認待ち",
   "plugins.triage.tasks.job.waitsUnseen": "ここでは見られないものを待っています",
   "plugins.triage.tasks.job.working": "作業中",
   "plugins.triage.tasks.job.works": "{name}が取り組んでいます",
@@ -12179,6 +12519,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.new": "新しいタスク",
   "plugins.triage.tasks.newTaskHint": "新しいタスク",
   "plugins.triage.tasks.noCreateSource": "「取得元」でタスクの作成に対応した取得元を追加してください。",
+  "plugins.triage.tasks.notAskedEncrypted": "このアカウントでは暗号化されたタスクを開けません。",
+  "plugins.triage.tasks.notes.empty": "メモを追加…",
   "plugins.triage.tasks.order.after": "後に移動",
   "plugins.triage.tasks.order.before": "前に移動",
   "plugins.triage.tasks.order.external": "外部タスクは作成元の順序を維持します。",
@@ -12188,8 +12530,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.origin.label": "エラーから作成: {title}",
   "plugins.triage.tasks.origin.openFailed": "元のエラーを開けませんでした。もう一度リンクを開いてください。",
   "plugins.triage.tasks.origin.partial": "タスクは作成されましたが、元のエラーへのリンクを確認できません。別のタスクを作成せずに、リンクを修復してください。",
+  "plugins.triage.tasks.origin.readFailed": "どこから来たものか読み込めませんでした。",
   "plugins.triage.tasks.origin.repair": "元のエラーへのリンクを修復",
-  "plugins.triage.tasks.origin.retry": "元のエラーへのリンクを再試行",
+  "plugins.triage.tasks.origin.retry": "再試行",
+  "plugins.triage.tasks.phaseCameBack.begun": "{name}はすでに始まっています",
+  "plugins.triage.tasks.phaseCameBack.canStart": "{name}を開始できます",
+  "plugins.triage.tasks.phaseCameBack.done.one": "1 件のタスクが完了しました",
+  "plugins.triage.tasks.phaseCameBack.done.other": "全 {count} 件のタスクが完了しました",
+  "plugins.triage.tasks.phaseCameBack.doneOn.one": "1 件のタスクが {date} に完了しました",
+  "plugins.triage.tasks.phaseCameBack.doneOn.other": "全 {count} 件のタスクが完了しました（最後は {date}）",
+  "plugins.triage.tasks.phaseCameBack.edition": "{name} · バージョン {version}",
+  "plugins.triage.tasks.phaseCameBack.settled": "{done} 件完了 · {canceled} 件キャンセル",
+  "plugins.triage.tasks.phaseCameBack.tasks.one": "{count} 件のタスク",
+  "plugins.triage.tasks.phaseCameBack.tasks.other": "{count} 件のタスク",
+  "plugins.triage.tasks.phaseCameBack.tried": "試したこと",
   "plugins.triage.tasks.progress.blocked": "ブロック中",
   "plugins.triage.tasks.progress.blockedBy": "{name} によりブロック",
   "plugins.triage.tasks.progress.blockerUnavailable": "依存タスクを参照できません",
@@ -12197,6 +12551,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.progress.paused": "一時停止中",
   "plugins.triage.tasks.progress.subtask": "サブタスク",
   "plugins.triage.tasks.progress.subtasks": "サブタスク {total} 件",
+  "plugins.triage.tasks.progress.subtasks.one": "サブタスク 1 件",
   "plugins.triage.tasks.properties": "タスクのプロパティ",
   "plugins.triage.tasks.ready.hidden.one": "準備未完了 {count} 件: {reasons}",
   "plugins.triage.tasks.ready.hidden.other": "準備未完了 {count} 件: {reasons}",
@@ -12220,6 +12575,22 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.hostLost": "エージェントの Machine がオフラインになったため、このタスクは再び引き受けられます。すでに行った作業は失われません。",
   "plugins.triage.tasks.released.runEnded": "エージェントの Run が完了前に終了したため、このタスクは再び引き受けられます。すでに行った作業は失われません。",
   "plugins.triage.tasks.released.title": "解放済み",
+  "plugins.triage.tasks.reopen": "もう一度開く",
+  "plugins.triage.tasks.reopen.below": "戻ってきた結果は下に残ります。",
+  "plugins.triage.tasks.reopen.builtOnIt.one": "これをもとにしたタスクが{count}件あります。完了のままで、始まった作業は続きます。",
+  "plugins.triage.tasks.reopen.builtOnIt.other": "これをもとにしたタスクが{count}件あります。完了のままで、始まった作業は続きます。",
+  "plugins.triage.tasks.reopen.for": "{name}にもう一度任せる",
+  "plugins.triage.tasks.reopen.line": "再開：{words}",
+  "plugins.triage.tasks.reopen.missing": "何が足りませんか？",
+  "plugins.triage.tasks.reopen.notOpened": "再開できませんでした。もう一度お試しください。",
+  "plugins.triage.tasks.reopen.notOpenedReason": "再開できませんでした。{reason}",
+  "plugins.triage.tasks.reopen.notSent": "タスクは再開しましたが、メッセージは送信されませんでした。もう一度お試しください。",
+  "plugins.triage.tasks.reopen.notSentReason": "タスクは再開しましたが、メッセージは送信されませんでした。{reason}",
+  "plugins.triage.tasks.reopen.noteMissing": "再開しました。アクティビティにあなたの言葉だけがありません。",
+  "plugins.triage.tasks.reopen.phase": "{phase}も再び開いています。",
+  "plugins.triage.tasks.reopen.plain": "もう一度開く",
+  "plugins.triage.tasks.reopen.tooLate": "エージェントがすでに読んだため、タスクは開いたままです。",
+  "plugins.triage.tasks.reopen.unsure": "再開されたかどうかはっきりしません。もう一度試す前に状態を確認してください。",
   "plugins.triage.tasks.reorder": "タスクを移動",
   "plugins.triage.tasks.reportBack": "{discussion} に結果を報告",
   "plugins.triage.tasks.reportBackToADiscussion": "ディスカッションに結果を報告",
@@ -12227,16 +12598,29 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.returned.accepted": "承認されました。",
   "plugins.triage.tasks.returned.acceptedBy": "{name} が承認しました。",
   "plugins.triage.tasks.returned.acceptedYou": "あなたが承認しました。",
+  "plugins.triage.tasks.returned.askChange": "変更を頼む",
   "plugins.triage.tasks.returned.back": "結果が戻りました。",
   "plugins.triage.tasks.returned.by": "{agent} が結果を返しました。",
   "plugins.triage.tasks.returned.changed": "読んでいる間に変わりました。先にもう一度確認してください。",
+  "plugins.triage.tasks.returned.from": "{agent}から",
   "plugins.triage.tasks.returned.last": "{phase} の最後のタスクです。",
   "plugins.triage.tasks.returned.look": "見る",
+  "plugins.triage.tasks.returned.mergeUnread": "この作業がマージされたか確認できませんでした。",
   "plugins.triage.tasks.returned.merged": "マージ済みで、あとはあなたの承認を待っています。",
+  "plugins.triage.tasks.returned.mergedNoCommit": "マージ済みですが、結果に比較できるコミットがありませんでした。完了する前に変更を確認してください。",
+  "plugins.triage.tasks.returned.mergedOther": "マージ済みですが、結果が戻ったあとにコミットが変更されています。完了する前に変更を確認してください。",
+  "plugins.triage.tasks.returned.mergedUnchecked": "マージ済みですが、この作業が含まれているか確認できませんでした。完了する前に変更を確認してください。",
   "plugins.triage.tasks.returned.newer": "以前のバージョンは承認済みです。これは新しいものです。",
+  "plugins.triage.tasks.returned.notSent": "送信されませんでした。タスクはまだあなたの返答を待っています。もう一度お試しください。",
+  "plugins.triage.tasks.returned.notSentGone": "送信されませんでした。タスクはもうあなたの返答を待っていません。もう一度試すには「{status}」に戻してください。",
+  "plugins.triage.tasks.returned.notSentReason": "送信されませんでした。タスクはまだあなたの返答を待っています。{reason}",
+  "plugins.triage.tasks.returned.noteMissing": "送信しました。アクティビティの記録だけが残っていません。",
   "plugins.triage.tasks.returned.seeChanges": "変更を見る",
+  "plugins.triage.tasks.returned.sendBack": "差し戻す",
+  "plugins.triage.tasks.returned.sendTo": "{agent} に送る",
+  "plugins.triage.tasks.returned.unsure": "届いたかどうか分かりません。もう一度送る前にセッションを確認してください。",
   "plugins.triage.tasks.returned.waitsForMerge": "プルリクエストがマージされると完了します。",
-  "plugins.triage.tasks.review.addedAtSave": "タスクとして保存したときに追加された結果",
+  "plugins.triage.tasks.returned.whatChange": "何を変えますか？",
   "plugins.triage.tasks.review.findings.one": "{count} 件の指摘 · 判断はレビューで行います",
   "plugins.triage.tasks.review.findings.other": "{count} 件の指摘 · 判断はレビューで行います",
   "plugins.triage.tasks.review.origin": "レビューから",
@@ -12251,6 +12635,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.sourcesUnavailable": "タスクの作成元を利用できません",
   "plugins.triage.tasks.started": "進行中",
   "plugins.triage.tasks.statusDropUnavailable": "このステータスは選択が必要か、利用できません。タスクのステータスメニューを使用してください。",
+  "plugins.triage.tasks.steps.added": "{date}：追加されました",
+  "plugins.triage.tasks.steps.agentReturned": "{date}：エージェントが結果を持ち帰りました",
+  "plugins.triage.tasks.steps.agentTook": "{date}：エージェントが引き受けました",
+  "plugins.triage.tasks.steps.asked": "{date}：{name} が {to} に依頼しました",
+  "plugins.triage.tasks.steps.askedYou": "{date}：{name} があなたに依頼しました",
+  "plugins.triage.tasks.steps.done": "{date}：完了",
+  "plugins.triage.tasks.steps.doneBy": "{date}：{name} が完了にしました",
+  "plugins.triage.tasks.steps.earlier": "以前の{count}件",
+  "plugins.triage.tasks.steps.returned": "{date}：{name} が結果を持ち帰りました",
+  "plugins.triage.tasks.steps.took": "{date}：{name} が引き受けました",
+  "plugins.triage.tasks.steps.wasAsked": "{date}：{to} に依頼されました",
+  "plugins.triage.tasks.steps.youAdded": "{date}：あなたが追加しました",
+  "plugins.triage.tasks.steps.youAsked": "{date}：あなたが {to} に依頼しました",
+  "plugins.triage.tasks.steps.youDone": "{date}：あなたが完了にしました",
+  "plugins.triage.tasks.steps.youMadeFrom": "{date}：あなたが{count}件のメッセージから作成しました",
+  "plugins.triage.tasks.steps.youMadeFrom.one": "{date}：あなたがメッセージから作成しました",
+  "plugins.triage.tasks.steps.youSaved": "{date}：あなたが保存しました",
+  "plugins.triage.tasks.steps.youSavedWith": "{date}：あなたが {job} と一緒に保存しました",
+  "plugins.triage.tasks.steps.youTook": "{date}：あなたが引き受けました",
+  "plugins.triage.tasks.steps.youWereAsked": "{date}：あなたに依頼されました",
   "plugins.triage.tasks.taskTitle": "タイトル",
   "plugins.triage.tasks.thisWeek": "今週",
   "plugins.triage.tasks.title": "タスク",
@@ -12289,6 +12693,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.dependencyCycle": "これらのタスクが互いを待ち合い、どれも開始できなくなります。",
   "plugins.triage.tasks.write.emptyField": "空欄",
   "plugins.triage.tasks.write.failed": "作成元で変更を保存できませんでした。",
+  "plugins.triage.tasks.write.failedAt": "{source}で変更を保存できませんでした。",
+  "plugins.triage.tasks.write.failedPermission": "{source}に拒否されました。サインイン中のアカウントには変更する権限がありません。",
+  "plugins.triage.tasks.write.failedSignIn": "{source}に拒否されました。サインインが無効になっています。もう一度サインインしてください。",
+  "plugins.triage.tasks.write.failedWait": "{source}から待つように求められています。少ししてからもう一度お試しください。",
   "plugins.triage.tasks.write.graphChanged": "その間に内容が変わりました。もう一度確認してください。",
   "plugins.triage.tasks.write.jiraRichNotes": "書式を維持するには、Jira でこのノートを編集してください。",
   "plugins.triage.tasks.write.moving": "{status} に変更中…",
@@ -12306,7 +12714,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.unconfirmed": "未確認",
   "plugins.triage.tasks.write.versionConflict": "編集中にこのタスクが変更されました。",
   "plugins.triage.text.aNewTaskIsAddedOnThis": "あなたが所有するこのHomeに、新しいタスクが追加されました。",
+  "plugins.triage.text.aTaskYouOwnHasAResult": "エージェントがあなたのタスクの結果を返します。",
   "plugins.triage.text.aTaskYouOwnIsReadyTo": "あなたが所有するタスクが、ブロッカーの完了後などに開始できる状態になりました。",
+  "plugins.triage.text.aTaskYouOwnIsTaken": "エージェントがあなたのタスクを開始します。",
+  "plugins.triage.text.aTaskYouOwnWasCompleted": "あなたのタスクが完了条件を満たします。",
+  "plugins.triage.text.aTaskYouOwnWasReopened": "レビュー後に変更のため、あなたのタスクが再開されます。",
   "plugins.triage.text.account": "アカウント",
   "plugins.triage.text.addChangeRemoveReorderOrRestoreActions": "アクションを追加、変更、削除、並べ替え、または復元",
   "plugins.triage.text.addSelectedOccurrenceToMessage": "選択した発生をメッセージに追加",
@@ -12393,10 +12805,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.text.targetState": "遷移先の状態",
   "plugins.triage.text.task": "タスク",
   "plugins.triage.text.taskBecomesReady": "タスクが「準備完了」になりました",
+  "plugins.triage.text.taskChangesRequested": "タスクの変更がリクエストされた",
+  "plugins.triage.text.taskCompleted": "タスクが完了した",
   "plugins.triage.text.taskCreated": "タスクが作成されました",
   "plugins.triage.text.taskHomeAndAccount": "タスクのHomeとアカウント",
   "plugins.triage.text.taskLabelsChanged": "タスクのラベルが変更されました",
   "plugins.triage.text.taskOwner": "タスクの所有者",
+  "plugins.triage.text.taskReturned": "タスクの結果が返された",
+  "plugins.triage.text.taskStarted": "タスクを開始",
   "plugins.triage.text.taskVersion": "タスクのバージョン",
   "plugins.triage.text.tasks": "タスク",
   "plugins.triage.text.thisAddsATaskToThisHappier": "このHappierアカウントにタスクを追加します。",
@@ -12575,4 +12991,1245 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "vercel.environment.unavailable": "Vercel プロジェクトの詳細は利用できません",
   "vercel.environment.unknown": "不明",
   "vercel.environment.unlinked": "リンクされた Vercel プロジェクトはありません"
+});
+export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record<string, readonly (readonly [number, number])[]>> =
+    Object.freeze({
+  "happier.agent.antigravity": [
+    [
+      92,
+      92
+    ],
+    [
+      676,
+      682
+    ]
+  ],
+  "happier.agent.claude": [
+    [
+      7,
+      7
+    ],
+    [
+      524,
+      524
+    ],
+    [
+      2219,
+      2236
+    ],
+    [
+      12856,
+      12862
+    ],
+    [
+      12875,
+      12935
+    ],
+    [
+      12977,
+      12980
+    ]
+  ],
+  "happier.agent.codebuddy": [
+    [
+      0,
+      0
+    ],
+    [
+      12849,
+      12849
+    ],
+    [
+      12863,
+      12864
+    ],
+    [
+      12936,
+      12936
+    ]
+  ],
+  "happier.agent.codex": [
+    [
+      8,
+      8
+    ],
+    [
+      526,
+      526
+    ],
+    [
+      2239,
+      2253
+    ],
+    [
+      12951,
+      12952
+    ]
+  ],
+  "happier.agent.copilot": [
+    [
+      9,
+      9
+    ]
+  ],
+  "happier.agent.cursor": [
+    [
+      630,
+      630
+    ],
+    [
+      2254,
+      2273
+    ]
+  ],
+  "happier.agent.devin": [
+    [
+      1,
+      1
+    ],
+    [
+      90,
+      90
+    ],
+    [
+      5560,
+      5571
+    ],
+    [
+      12850,
+      12850
+    ],
+    [
+      12865,
+      12866
+    ],
+    [
+      12937,
+      12937
+    ]
+  ],
+  "happier.agent.droid": [
+    [
+      2,
+      2
+    ],
+    [
+      498,
+      508
+    ],
+    [
+      5789,
+      5789
+    ],
+    [
+      12851,
+      12851
+    ],
+    [
+      12867,
+      12868
+    ]
+  ],
+  "happier.agent.fx": [
+    [
+      3,
+      3
+    ],
+    [
+      540,
+      540
+    ],
+    [
+      12852,
+      12852
+    ],
+    [
+      12869,
+      12870
+    ]
+  ],
+  "happier.agent.gemini": [
+    [
+      10,
+      10
+    ],
+    [
+      5805,
+      5814
+    ]
+  ],
+  "happier.agent.grok": [
+    [
+      4,
+      4
+    ],
+    [
+      7215,
+      7217
+    ],
+    [
+      12853,
+      12853
+    ],
+    [
+      12871,
+      12872
+    ]
+  ],
+  "happier.agent.kimi": [
+    [
+      5,
+      5
+    ],
+    [
+      7332,
+      7334
+    ],
+    [
+      12854,
+      12854
+    ],
+    [
+      12873,
+      12874
+    ]
+  ],
+  "happier.agent.muse": [
+    [
+      6,
+      6
+    ],
+    [
+      591,
+      591
+    ],
+    [
+      8126,
+      8130
+    ],
+    [
+      12855,
+      12855
+    ]
+  ],
+  "happier.agent.ohmypi": [
+    [
+      592,
+      592
+    ],
+    [
+      12938,
+      12942
+    ]
+  ],
+  "happier.agent.pi": [
+    [
+      8151,
+      8151
+    ],
+    [
+      12943,
+      12950
+    ]
+  ],
+  "happier.analytics-views": [
+    [
+      509,
+      512
+    ],
+    [
+      631,
+      675
+    ]
+  ],
+  "happier.app-context": [
+    [
+      513,
+      514
+    ],
+    [
+      683,
+      690
+    ]
+  ],
+  "happier.channel.discord": [
+    [
+      11,
+      16
+    ],
+    [
+      111,
+      117
+    ],
+    [
+      515,
+      516
+    ],
+    [
+      1041,
+      1045
+    ],
+    [
+      1061,
+      1075
+    ]
+  ],
+  "happier.channel.email": [
+    [
+      17,
+      56
+    ],
+    [
+      517,
+      518
+    ],
+    [
+      1046,
+      1050
+    ],
+    [
+      1076,
+      1109
+    ]
+  ],
+  "happier.channel.slack": [
+    [
+      58,
+      62
+    ],
+    [
+      519,
+      520
+    ],
+    [
+      1051,
+      1055
+    ],
+    [
+      1110,
+      1138
+    ]
+  ],
+  "happier.channel.telegram": [
+    [
+      63,
+      89
+    ],
+    [
+      521,
+      522
+    ],
+    [
+      1056,
+      1060
+    ],
+    [
+      1139,
+      1154
+    ]
+  ],
+  "happier.channels": [
+    [
+      523,
+      523
+    ],
+    [
+      1155,
+      2218
+    ]
+  ],
+  "happier.database": [
+    [
+      2274,
+      3107
+    ]
+  ],
+  "happier.deploy.railway": [
+    [
+      527,
+      527
+    ],
+    [
+      3108,
+      3141
+    ],
+    [
+      8345,
+      8375
+    ]
+  ],
+  "happier.deploy.vercel": [
+    [
+      528,
+      528
+    ],
+    [
+      3142,
+      3195
+    ],
+    [
+      12981,
+      12988
+    ]
+  ],
+  "happier.design": [
+    [
+      529,
+      532
+    ],
+    [
+      3196,
+      5506
+    ]
+  ],
+  "happier.devcontainer": [
+    [
+      533,
+      534
+    ],
+    [
+      5507,
+      5559
+    ]
+  ],
+  "happier.dns.route53": [
+    [
+      535,
+      536
+    ],
+    [
+      5572,
+      5583
+    ]
+  ],
+  "happier.document-previews": [
+    [
+      537,
+      538
+    ],
+    [
+      5584,
+      5788
+    ]
+  ],
+  "happier.inspector": [
+    [
+      543,
+      543
+    ],
+    [
+      7218,
+      7272
+    ]
+  ],
+  "happier.jira": [
+    [
+      544,
+      544
+    ],
+    [
+      7273,
+      7331
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.linear": [
+    [
+      545,
+      545
+    ],
+    [
+      7335,
+      7406
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11062,
+      11062
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.machine.agent37": [
+    [
+      546,
+      547
+    ],
+    [
+      7407,
+      7419
+    ],
+    [
+      7680,
+      7691
+    ]
+  ],
+  "happier.machine.boat": [
+    [
+      139,
+      143
+    ],
+    [
+      548,
+      549
+    ],
+    [
+      7692,
+      7725
+    ]
+  ],
+  "happier.machine.coder": [
+    [
+      550,
+      551
+    ],
+    [
+      7420,
+      7420
+    ],
+    [
+      7726,
+      7755
+    ]
+  ],
+  "happier.machine.crabbox": [
+    [
+      144,
+      169
+    ],
+    [
+      552,
+      553
+    ],
+    [
+      7421,
+      7421
+    ],
+    [
+      7756,
+      7778
+    ]
+  ],
+  "happier.machine.cua": [
+    [
+      170,
+      188
+    ],
+    [
+      554,
+      555
+    ],
+    [
+      7422,
+      7447
+    ],
+    [
+      7779,
+      7808
+    ]
+  ],
+  "happier.machine.daytona": [
+    [
+      556,
+      557
+    ],
+    [
+      7448,
+      7462
+    ],
+    [
+      7809,
+      7823
+    ]
+  ],
+  "happier.machine.digitalocean": [
+    [
+      189,
+      195
+    ],
+    [
+      558,
+      559
+    ],
+    [
+      7463,
+      7474
+    ],
+    [
+      7824,
+      7841
+    ]
+  ],
+  "happier.machine.docker-sandboxes": [
+    [
+      196,
+      200
+    ],
+    [
+      560,
+      563
+    ],
+    [
+      7475,
+      7504
+    ],
+    [
+      7842,
+      7887
+    ]
+  ],
+  "happier.machine.e2b": [
+    [
+      564,
+      565
+    ],
+    [
+      7505,
+      7519
+    ],
+    [
+      7888,
+      7900
+    ]
+  ],
+  "happier.machine.fly": [
+    [
+      201,
+      229
+    ],
+    [
+      566,
+      567
+    ],
+    [
+      7520,
+      7533
+    ],
+    [
+      7901,
+      7922
+    ]
+  ],
+  "happier.machine.freestyle": [
+    [
+      568,
+      569
+    ],
+    [
+      7534,
+      7546
+    ],
+    [
+      7923,
+      7936
+    ]
+  ],
+  "happier.machine.hetzner": [
+    [
+      230,
+      239
+    ],
+    [
+      570,
+      571
+    ],
+    [
+      7547,
+      7558
+    ],
+    [
+      7937,
+      7953
+    ]
+  ],
+  "happier.machine.lima": [
+    [
+      240,
+      250
+    ],
+    [
+      572,
+      573
+    ],
+    [
+      7559,
+      7574
+    ],
+    [
+      7954,
+      7984
+    ]
+  ],
+  "happier.machine.lume": [
+    [
+      251,
+      283
+    ],
+    [
+      574,
+      575
+    ],
+    [
+      7575,
+      7586
+    ],
+    [
+      7985,
+      8003
+    ]
+  ],
+  "happier.machine.maritime": [
+    [
+      576,
+      577
+    ],
+    [
+      7587,
+      7608
+    ],
+    [
+      8004,
+      8021
+    ]
+  ],
+  "happier.machine.modal": [
+    [
+      284,
+      294
+    ],
+    [
+      578,
+      579
+    ],
+    [
+      7609,
+      7620
+    ],
+    [
+      8022,
+      8039
+    ]
+  ],
+  "happier.machine.railway": [
+    [
+      580,
+      581
+    ],
+    [
+      7621,
+      7634
+    ],
+    [
+      8040,
+      8055
+    ]
+  ],
+  "happier.machine.services": [
+    [
+      295,
+      437
+    ],
+    [
+      582,
+      583
+    ],
+    [
+      7635,
+      7649
+    ],
+    [
+      8056,
+      8089
+    ]
+  ],
+  "happier.machine.ssh": [
+    [
+      438,
+      439
+    ],
+    [
+      584,
+      585
+    ],
+    [
+      8090,
+      8093
+    ]
+  ],
+  "happier.machine.superserve": [
+    [
+      586,
+      587
+    ],
+    [
+      7650,
+      7662
+    ],
+    [
+      8094,
+      8106
+    ]
+  ],
+  "happier.machine.upstash-box": [
+    [
+      588,
+      589
+    ],
+    [
+      7663,
+      7676
+    ],
+    [
+      8107,
+      8118
+    ]
+  ],
+  "happier.machine.vercel": [
+    [
+      440,
+      487
+    ],
+    [
+      590,
+      590
+    ],
+    [
+      7677,
+      7679
+    ],
+    [
+      8119,
+      8125
+    ]
+  ],
+  "happier.posthog": [
+    [
+      596,
+      596
+    ],
+    [
+      8152,
+      8344
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.provider.cliproxyapi": [
+    [
+      488,
+      497
+    ],
+    [
+      525,
+      525
+    ],
+    [
+      2237,
+      2238
+    ]
+  ],
+  "happier.review.deepsec": [
+    [
+      93,
+      110
+    ]
+  ],
+  "happier.scm.forge.azure-devops": [
+    [
+      597,
+      599
+    ],
+    [
+      691,
+      883
+    ],
+    [
+      8376,
+      8380
+    ],
+    [
+      8410,
+      8449
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.bitbucket": [
+    [
+      600,
+      602
+    ],
+    [
+      884,
+      1040
+    ],
+    [
+      8381,
+      8383
+    ],
+    [
+      8450,
+      8479
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10865,
+      10865
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.github": [
+    [
+      57,
+      57
+    ],
+    [
+      91,
+      91
+    ],
+    [
+      118,
+      138
+    ],
+    [
+      603,
+      607
+    ],
+    [
+      5815,
+      6946
+    ],
+    [
+      8384,
+      8407
+    ],
+    [
+      8480,
+      8818
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10857,
+      10868
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11079
+    ],
+    [
+      11081,
+      11081
+    ],
+    [
+      11084,
+      11091
+    ],
+    [
+      11171,
+      11173
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.gitlab": [
+    [
+      608,
+      609
+    ],
+    [
+      6947,
+      7208
+    ],
+    [
+      8408,
+      8409
+    ],
+    [
+      8819,
+      8861
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11073
+    ],
+    [
+      11075,
+      11078
+    ],
+    [
+      11080,
+      11080
+    ],
+    [
+      11082,
+      11091
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.sentry": [
+    [
+      610,
+      610
+    ],
+    [
+      8862,
+      9070
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.seo": [
+    [
+      9071,
+      9935
+    ]
+  ],
+  "happier.social": [
+    [
+      611,
+      618
+    ],
+    [
+      9936,
+      10424
+    ]
+  ],
+  "happier.telemetry": [
+    [
+      619,
+      626
+    ],
+    [
+      10425,
+      10674
+    ],
+    [
+      10752,
+      10811
+    ]
+  ],
+  "happier.triage": [
+    [
+      627,
+      628
+    ],
+    [
+      10675,
+      10751
+    ],
+    [
+      10812,
+      10856
+    ],
+    [
+      10869,
+      11023
+    ],
+    [
+      11063,
+      11071
+    ],
+    [
+      11092,
+      11170
+    ],
+    [
+      11174,
+      11184
+    ],
+    [
+      11277,
+      11277
+    ],
+    [
+      11286,
+      12841
+    ]
+  ],
+  "happier.voice.elevenlabs": [
+    [
+      539,
+      539
+    ],
+    [
+      5790,
+      5804
+    ],
+    [
+      12953,
+      12969
+    ]
+  ],
+  "happier.voice.google": [
+    [
+      541,
+      542
+    ],
+    [
+      7209,
+      7214
+    ],
+    [
+      12970,
+      12971
+    ]
+  ],
+  "happier.voice.openai": [
+    [
+      593,
+      593
+    ],
+    [
+      8131,
+      8140
+    ],
+    [
+      12972,
+      12973
+    ]
+  ],
+  "happier.voice.openai-compat": [
+    [
+      594,
+      595
+    ],
+    [
+      8141,
+      8150
+    ],
+    [
+      12974,
+      12975
+    ]
+  ],
+  "happier.voice.xai": [
+    [
+      629,
+      629
+    ],
+    [
+      12842,
+      12848
+    ],
+    [
+      12976,
+      12976
+    ]
+  ]
 });

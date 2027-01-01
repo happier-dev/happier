@@ -1852,43 +1852,46 @@ function LegendListTranscriptRendererInner<TItem>(
         if (isWebScrollbarBandPress(event)) beginWebScrollbarDrag();
         props.platformInteractionProps?.onPointerDown?.(event);
     }, [beginWebScrollbarDrag, isWebScrollbarBandPress, props.platformInteractionProps, recordUserInteraction]);
+    // Only newest-first chronological projection depends on `dataLength`; on standard-order frames
+    // (web), keeping this constant preserves all four Legend callback identities across tail appends.
+    const indexProjectionDataLength = projectChronologicalIndex ? dataLength : 0;
     const legendKeyExtractor = React.useCallback(
         (item: TItem, index: number) => props.keyExtractor(
             item,
-            toSourceIndex(index, dataLength, projectChronologicalIndex),
+            toSourceIndex(index, indexProjectionDataLength, projectChronologicalIndex),
         ),
-        [dataLength, projectChronologicalIndex, props.keyExtractor],
+        [indexProjectionDataLength, projectChronologicalIndex, props.keyExtractor],
     );
     const legendGetItemType = React.useMemo<LegendListProps<TItem>['getItemType']>(() => (
         props.getItemType
             ? (item, index) => {
                 const type = props.getItemType?.(
                     item,
-                    toSourceIndex(index, dataLength, projectChronologicalIndex),
+                    toSourceIndex(index, indexProjectionDataLength, projectChronologicalIndex),
                     props.extraData,
                 );
                 return typeof type === 'number' ? String(type) : type;
             }
             : undefined
-    ), [dataLength, projectChronologicalIndex, props.extraData, props.getItemType]);
+    ), [indexProjectionDataLength, projectChronologicalIndex, props.extraData, props.getItemType]);
     const legendGetEstimatedItemSize = React.useMemo<LegendListProps<TItem>['getEstimatedItemSize']>(() => (
         props.getEstimatedItemSize
             ? (item, index) => props.getEstimatedItemSize?.(
                 item,
-                toSourceIndex(index, dataLength, projectChronologicalIndex),
+                toSourceIndex(index, indexProjectionDataLength, projectChronologicalIndex),
                 props.extraData,
             )
             : undefined
-    ), [dataLength, projectChronologicalIndex, props.extraData, props.getEstimatedItemSize]);
+    ), [indexProjectionDataLength, projectChronologicalIndex, props.extraData, props.getEstimatedItemSize]);
     const legendGetItemSizeVersion = React.useMemo<LegendListProps<TItem>['getItemSizeVersion']>(() => (
         props.getItemSizeVersion
             ? (item, index) => props.getItemSizeVersion?.(
                 item,
-                toSourceIndex(index, dataLength, projectChronologicalIndex),
+                toSourceIndex(index, indexProjectionDataLength, projectChronologicalIndex),
                 props.extraData,
             )
             : undefined
-    ), [dataLength, projectChronologicalIndex, props.extraData, props.getItemSizeVersion]);
+    ), [indexProjectionDataLength, projectChronologicalIndex, props.extraData, props.getItemSizeVersion]);
     const propsOnLoadRef = React.useRef(props.onLoad);
     propsOnLoadRef.current = props.onLoad;
     const legendOnLoad = React.useCallback<NonNullable<LegendListProps<TItem>['onLoad']>>((info) => {
@@ -1939,16 +1942,19 @@ function LegendListTranscriptRendererInner<TItem>(
             : false
     ), [heldEndOwnership, heldScrollIntentRef]);
     const retainedAnchorOffsetPx = retainedEntry?.anchor?.itemOffsetPx;
+    const startedAtEnd = React.useRef(initialPlacementAtEnd).current;
     const legendInitialScrollIndex = React.useMemo(() => {
-        // Reveal only changes presentation. Clearing Legend's startup input mid-bootstrap
-        // enables its web contentOffset effect to replay the stale startup offset.
-        if (isWebFrame) return retainedWebMount?.seed;
+        // Clearing Legend's last startup input replays its saved web contentOffset.
+        // An end mount has precedence over the index. Keep a start seed when its
+        // live window switches to an older target so the old offset cannot replay.
+        if (isWebFrame) return retainedWebMount?.seed ?? (startedAtEnd ? 0 : undefined);
         return retainedEntryIndex >= 0 && retainedAnchorOffsetPx !== undefined
             ? { index: retainedEntryIndex, viewOffset: retainedAnchorOffsetPx }
             : undefined;
-    }, [isWebFrame, retainedWebMount?.seed, retainedEntryIndex, retainedAnchorOffsetPx]);
+    }, [isWebFrame, retainedWebMount?.seed, retainedEntryIndex, retainedAnchorOffsetPx, startedAtEnd]);
     const legendListHeaderSlot = toLegendSlot(projectChronologicalIndex ? props.footer : props.header);
     const isSidechain = props.frame.capability.kind === 'sidechain';
+    const shortContentAt = props.frame.rendererOptions.shortContentAt;
     const keyboardDismissMode = props.frame.rendererOptions.interaction.keyboardDismissMode;
     const keyboardShouldPersistTaps = props.frame.rendererOptions.interaction.keyboardShouldPersistTaps;
     const maintainScrollAtEndThreshold = props.frame.rendererOptions.continuousFollow.endThresholdRatio;
@@ -1981,10 +1987,8 @@ function LegendListTranscriptRendererInner<TItem>(
             ...nativeScrollInteractionAndLifecycleProps,
             style: LEGEND_LIST_STYLE,
             contentContainerStyle: legendContentContainerStyle,
-            // Tail alignment hugs rows to the bottom edge, which suits a chat with its composer. A
-            // sidechain is a detail page (a Run's result, a subagent's transcript): short content reads
-            // from the top under its header instead of sinking to the bottom edge under a void.
-            alignItemsAtEnd: !isSidechain,
+            // Tail alignment only pads content shorter than the page; once it fills, both read the same.
+            alignItemsAtEnd: shortContentAt === 'end',
             ...(isWebFrame && isSidechain ? { showsHorizontalScrollIndicator: false } : {}),
             data,
             dataKey: props.dataKey,
@@ -2078,11 +2082,12 @@ function LegendListTranscriptRendererInner<TItem>(
         props.viewabilityConfig,
         renderItem,
         scrollEventThrottle,
+        shortContentAt,
     ]);
     const handleLayoutCommit = React.useCallback(() => {
         invalidateNativePhysicalViewportCapture();
         emitSynthesizedContentSize();
-        onCommitLayoutEffectRef.current?.();
+        onCommitLayoutEffectRef.current?.(lastEmittedContentHeightRef.current, lastViewportHeightRef.current);
     }, [emitSynthesizedContentSize, invalidateNativePhysicalViewportCapture]);
     return (
         <TranscriptRendererContentDemandProvider demand={contentDemand}>

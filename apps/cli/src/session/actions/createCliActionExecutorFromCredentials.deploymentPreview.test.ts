@@ -1,8 +1,7 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import nacl from 'tweetnacl';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
@@ -105,9 +104,9 @@ it.each([
                 homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_home', canonicalServerUrl: 'https://home.test',
                     revision: 1, endpoints: [{ kind: 'https', url: 'https://home.test' }] } },
         } }));
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(35));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(35));
         const machine = { id: 'controller', kind: 'persistent', active: true, activeAt: Date.now(),
-            installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+            installationId: 'installed', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
         writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',

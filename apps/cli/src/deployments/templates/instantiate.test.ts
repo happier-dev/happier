@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
@@ -141,10 +142,12 @@ it.each([false, true, 'metadata-unavailable', 'metadata-transaction-rolled-back'
             }
             return originalRequest(request);
         });
-        const scopeKey = fixture.inHome(() => resolveAccountSettingsScopeKey(credentials));
-        const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
+        const operation = fixture.inHome(() => createInvocationSavedSecretOperationContextV1({
+            credentials, serverHttpBaseUrl: fixture.origin,
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-                scopeKey, settingsSecretsReadKeys: [] }, isCurrent: async () => true });
+                scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] },
+            isCurrent: async () => true,
+        }));
         const templates = createDeploymentTemplateInstantiationForHost({ credentials, serverId: 'home', machineId: 'target',
             readInstallation: async () => identity.installationId, serverHttpBaseUrl: fixture.origin,
             savedSecretOperationContext: operation, assertCurrent: async () => {}, headers: async () => ({}),
@@ -322,10 +325,12 @@ it.each(['template', 'environment', 'admittedTemplate'] as const)('retains gener
             && request.url && new URL(request.url).pathname === '/v1/projects/sources/project' ? { status: 200, data: { ok: true, canManage: true,
                 source: { id: 'project', revision: 1, name: 'Project', owner: { kind: 'account', accountId: 'account-cli-fixture' }, createdByAccountId: 'account-cli-fixture', audience: [] } } }
             : originalRequest(request));
-        const scopeKey = fixture.inHome(() => resolveAccountSettingsScopeKey(credentials));
-        const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
+        const operation = fixture.inHome(() => createInvocationSavedSecretOperationContextV1({
+            credentials, serverHttpBaseUrl: fixture.origin,
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-                scopeKey, settingsSecretsReadKeys: [] }, isCurrent: async () => true });
+                scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] },
+            isCurrent: async () => true,
+        }));
         const templates = createDeploymentTemplateInstantiationForHost({ credentials, serverId: 'home', machineId: 'target',
             readInstallation: async () => identity.installationId,
             serverHttpBaseUrl: fixture.origin, savedSecretOperationContext: operation, assertCurrent: async () => {},
@@ -1042,8 +1047,8 @@ it('applies admitted Project defaults and preserves Team content audience throug
             const path = new URL(request.url!).pathname;
             if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [],
                 bindingPreparation: { runtimeInstallations: [{ machineId: 'target', installationId: identity.installationId,
-                    publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) }], buildInstallation: { machineId: 'target', installationId: identity.installationId,
-                    publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) } } } };
+                    mlDsa65PublicKey: readInstallationMlDsa65PublicKey(identity), xWingPublicKey: await readInstallationXWingPublicKey(identity) }], buildInstallation: { machineId: 'target', installationId: identity.installationId,
+                    mlDsa65PublicKey: readInstallationMlDsa65PublicKey(identity), xWingPublicKey: await readInstallationXWingPublicKey(identity) } } } };
             if (request.method === 'GET' && path.includes('/v1/deployments/environments/')) return { status: 200,
                 data: { ok: true, environment: environment.environment, targetLinks: environment.targetLinks.map(item => item.targetLink) } };
             if (request.method === 'GET') return originalRequest(request);

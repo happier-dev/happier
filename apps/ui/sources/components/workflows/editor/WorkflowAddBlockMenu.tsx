@@ -22,6 +22,8 @@ import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 
+import type { ActionJsonSchemaProjectionError } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import { useWorkflowActionCatalog } from '@/components/workflows/presentation/useWorkflowActionCatalog';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import {
@@ -47,6 +49,9 @@ export type WorkflowAddBlockRequest =
     /** A test joins its suite under the name it was picked by. */
     | Readonly<{ kind: 'workflow'; workflowRef: string; name: string }>;
 
+/** The kinds an Add takes where the document takes only some: `null` adds one, a text says why it can't be added. */
+export type WorkflowAddBlockOffers = Readonly<Partial<Record<Extract<WorkflowBlockKind, 'step' | 'action' | 'code' | 'wait'>, string | null>>>;
+
 /**
  * One contextual Add control per block-list scope (04 §4.3, 07 S9): the step
  * kinds first — Agent step, Run a workflow ›, Action ›, Wait for you — then
@@ -56,6 +61,8 @@ export type WorkflowAddBlockRequest =
 export function WorkflowAddBlockMenu(props: Readonly<{
     onAdd: (request: WorkflowAddBlockRequest) => void;
     onUseExample?: (example: WorkflowStarterExampleSelection) => void;
+    /** Only these kinds are listed; absent lists every kind a Workflow has. */
+    offers?: WorkflowAddBlockOffers | undefined;
     /** Names the scope the new block joins, for the accessible label. */
     scopeLabel: string;
     composerScope?: AuthoringComposerScope;
@@ -106,6 +113,7 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                         composerScope={props.composerScope}
                         anchorRef={anchorRef}
                         onAdd={props.onAdd}
+                        offers={props.offers}
                         onClose={close}
                         {...(props.purpose === undefined ? {} : { purpose: props.purpose })}
                         {...(props.includedRefs === undefined ? {} : { includedRefs: props.includedRefs })}
@@ -145,6 +153,7 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                         composerScope={props.composerScope}
                         anchorRef={anchorRef}
                         onAdd={props.onAdd}
+                        offers={props.offers}
                         onClose={close}
                         {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
                         {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -187,6 +196,7 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                         composerScope={props.composerScope}
                         anchorRef={anchorRef}
                         onAdd={props.onAdd}
+                        offers={props.offers}
                         onClose={close}
                         {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
                         {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -226,6 +236,7 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                     composerScope={props.composerScope}
                     anchorRef={anchorRef}
                     onAdd={props.onAdd}
+                        offers={props.offers}
                     onClose={close}
                     {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
                     {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -235,6 +246,8 @@ export function WorkflowAddBlockMenu(props: Readonly<{
         </View>
     );
 }
+
+const EMPTY_PROJECTION_ERRORS: Readonly<Record<string, ActionJsonSchemaProjectionError['code']>> = Object.freeze({});
 
 /** The root consumes Action presets. Workflow choices are read when their step or root search needs them. */
 /** The palette's rows lead with their name in the heavier weight, their description quiet under it (lab canvas-palette). */
@@ -247,6 +260,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
     anchorRef: React.RefObject<View | null>;
     onAdd: (request: WorkflowAddBlockRequest) => void;
     onClose: () => void;
+    offers?: WorkflowAddBlockOffers | undefined;
     purpose?: 'add' | 'verb' | 'test';
     includedRefs?: ReadonlySet<string>;
     repository?: WorkflowAddTestRepository;
@@ -269,6 +283,11 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
         ...(row.status !== 'available' ? { unavailableReason: repositoryWorkflowStatus(row) ?? t('common.unavailable') }
             : row.purpose === undefined ? {} : { purpose: row.purpose }) })), [files.rows]);
     const catalog = useWorkflowActionCatalog(props.composerScope);
+    const [failedProjections, setFailedProjections] = React.useState<Readonly<{
+        specs: typeof catalog.specs;
+        errors: Readonly<Record<string, ActionJsonSchemaProjectionError['code']>>;
+    }>>({ specs: catalog.specs, errors: EMPTY_PROJECTION_ERRORS });
+    const projectionErrorsById = failedProjections.specs === catalog.specs ? failedProjections.errors : EMPTY_PROJECTION_ERRORS;
     const { onAdd, onClose } = props;
     const rootStep = React.useMemo((): SelectionListStep => {
         const add = (request: WorkflowAddBlockRequest) => () => {
@@ -355,23 +374,40 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 ],
             };
         }
-        const actionOption = (spec: (typeof catalog.specs)[number]): SelectionListOption => ({
-            id: optionId(`action:${spec.id}`),
-            label: spec.title,
-            searchText: spec.id,
-            subtitle: spec.projectionError ? t('workflows.page.blocks.actionUnavailable', { action: spec.title }) : spec.description?.trim() || spec.plugin?.title,
-            // A picker row says what the Action does in a glance; its whole description is on the step it adds.
-            subtitleLines: 2,
-            disabled: spec.projectionError !== undefined,
-            icon: () => <Icon name={spec.plugin ? resolvePluginContributedActionIconName(spec.plugin.icon) : spec.icon ?? 'lightning'}
-                size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
-            // Host Actions sit under the host's own section title, so a row names its source only when it adds
-            // something (a plugin, or where a host Action reaches: "Phone").
-            ...(spec.plugin || spec.sourceLabel ? { rightAccessory: <Text numberOfLines={1} style={{ ...Typography.variant('meta'), color: theme.colors.text.tertiary }}>
-                {spec.plugin?.title ?? spec.sourceLabel}
-            </Text> } : {}),
-            onSelect: spec.projectionError ? undefined : add({ kind: 'action', actionId: spec.id, ...(spec.plugin ? { name: spec.title } : {}) }),
-        });
+        const actionOption = (spec: (typeof catalog.specs)[number]): SelectionListOption => {
+            const projectionError = spec.projectionError ?? projectionErrorsById[spec.id];
+            const selectAction = () => {
+                // Hydrate the chosen Action's form on demand so a malformed schema is refused at selection time
+                // without building forms for the rest of the catalog.
+                const resolved = findWorkflowActionSpec(spec.id, catalog.specs);
+                if (resolved?.projectionError !== undefined) {
+                    const code = resolved.projectionError;
+                    setFailedProjections((current) => ({
+                        specs: catalog.specs,
+                        errors: { ...(current.specs === catalog.specs ? current.errors : EMPTY_PROJECTION_ERRORS), [spec.id]: code },
+                    }));
+                    return false;
+                }
+                add({ kind: 'action', actionId: spec.id, ...(spec.plugin ? { name: spec.title } : {}) })();
+            };
+            return {
+                id: optionId(`action:${spec.id}`),
+                label: spec.title,
+                searchText: spec.id,
+                subtitle: projectionError ? t('workflows.page.blocks.actionUnavailable', { action: spec.title }) : spec.description?.trim() || spec.plugin?.title,
+                // A picker row says what the Action does in a glance; its whole description is on the step it adds.
+                subtitleLines: 2,
+                disabled: projectionError !== undefined,
+                icon: () => <Icon name={spec.plugin ? resolvePluginContributedActionIconName(spec.plugin.icon) : spec.icon ?? 'lightning'}
+                    size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+                // Host Actions sit under the host's own section title, so a row names its source only when it adds
+                // something (a plugin, or where a host Action reaches: "Phone").
+                ...(spec.plugin || spec.sourceLabel ? { rightAccessory: <Text numberOfLines={1} style={{ ...Typography.variant('meta'), color: theme.colors.text.tertiary }}>
+                    {spec.plugin?.title ?? spec.sourceLabel}
+                </Text> } : {}),
+                onSelect: projectionError ? undefined : selectAction,
+            };
+        };
         // Host Actions stand under the same categories as Settings › Actions and the Action picker (one family owner).
         const hostActionOptions = new Map<ActionSettingsFamily, SelectionListOption[]>();
         const pluginActionOptions: SelectionListOption[] = [];
@@ -389,7 +425,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 if (options) options.push(option); else hostActionOptions.set(category, [option]);
             }
             resolverKeyParts.push(
-                `${spec.id}\u0000${spec.title}\u0000${spec.description ?? ""}\u0000${spec.projectionError ?? ""}\u0000${spec.icon ?? ""}\u0000${spec.sourceLabel ?? ""}\u0000${spec.plugin?.title ?? ""}\u0000${spec.plugin?.icon ?? ""}`,
+                `${spec.id}\u0000${spec.title}\u0000${spec.description ?? ""}\u0000${spec.projectionError ?? projectionErrorsById[spec.id] ?? ""}\u0000${spec.icon ?? ""}\u0000${spec.sourceLabel ?? ""}\u0000${spec.plugin?.title ?? ""}\u0000${spec.plugin?.icon ?? ""}`,
             );
         }
         const actionDiscoveryLabel = catalog.phase === 'loading' ? t('common.loading') : undefined;
@@ -434,18 +470,20 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             debounceMs: 0, loadingSkeletonRows: 0,
             resolve: async () => ({ options: allActionOptions.filter(option => !listed.some(id => option.id === optionId(`action:${id}`))) }),
         });
+        const kindIcon = (name: React.ComponentProps<typeof Icon>['name']) => () => <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
         if (props.purpose === 'verb') {
-            const verbIcon = (name: React.ComponentProps<typeof Icon>['name']) => () => <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
             // A verb is the Action's own preset. While the catalog doesn't list that Action here (still reading, or this
             // Machine's Actions unreadable) the verb stays in the menu, unavailable, saying why: verbs never vanish.
             const verbPreset = (actionId: string, verb: 'command' | 'message', icon: React.ComponentProps<typeof Icon>['name']): SelectionListOption => {
-                const spec = specsById.get(actionId);
+                const listed = specsById.get(actionId);
+                const spec = listed === undefined ? undefined : findWorkflowActionSpec(actionId, catalog.specs) ?? listed;
                 const label = t(`workflows.sentence.verbs.${verb}Menu`);
-                if (spec === undefined || spec.projectionError !== undefined) return { id: optionId(`verb-${verb}`), label, icon: verbIcon(icon),
+                const projectionError = spec === undefined ? undefined : spec.projectionError ?? projectionErrorsById[spec.id];
+                if (spec === undefined || projectionError !== undefined) return { id: optionId(`verb-${verb}`), label, icon: kindIcon(icon),
                     disabled: true, subtitle: catalog.phase === 'loading' ? t('common.loading')
                         : t('workflows.page.blocks.actionUnavailable', { action: label }) };
                 const { rightAccessory: _source, ...option } = actionOption(spec);
-                return { ...option, id: optionId(`verb-${verb}`), label, subtitle: t(`workflows.sentence.verbs.${verb}Sub`), icon: verbIcon(icon) };
+                return { ...option, id: optionId(`verb-${verb}`), label, subtitle: t(`workflows.sentence.verbs.${verb}Sub`), icon: kindIcon(icon) };
             };
             return {
                 id: 'verb-root',
@@ -458,16 +496,32 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                         verbPreset('machines.command.run', 'command', 'terminal'),
                         verbPreset('session.message.send', 'message', 'chat-circle'),
                         { id: optionId('verb-session'), label: t('workflows.sentence.verbs.sessionMenu'), subtitle: t('workflows.sentence.verbs.sessionSub'),
-                            icon: verbIcon('sparkle'), onSelect: add({ kind: 'step' }) },
+                            icon: kindIcon('sparkle'), onSelect: add({ kind: 'step' }) },
                     ] },
                     { kind: 'static', id: 'another', options: [
                         { id: optionId('verb-another'), label: t('workflows.sentence.verbs.anotherMenu'), subtitle: t('workflows.sentence.verbs.anotherSub'),
-                            subtitleLines: 2, icon: verbIcon(WORKFLOW_BLOCK_KIND_GLYPH.action), openStep: actionsStep },
+                            subtitleLines: 2, icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.action), openStep: actionsStep },
                     ] },
                     actionSearch(['machines.command.run', 'session.message.send']),
                 ],
             };
         }
+        const { offers } = props;
+        const kindOption = (kind: WorkflowBlockKind | 'check_first', option: SelectionListOption): readonly SelectionListOption[] => {
+            if (offers === undefined) return [option];
+            const reason = kind === 'step' || kind === 'action' || kind === 'code' || kind === 'wait' ? offers[kind] : undefined;
+            if (reason === undefined) return [];
+            if (reason === null) return [option];
+            const { onSelect: _add, openStep: _open, ...named } = option;
+            return [{ ...named, subtitle: reason, disabled: true }];
+        };
+        const codeOption = kindOption('code', { id: optionId('code'), label: t('workflows.page.blocks.codeTitle'), subtitle: t('workflows.page.blocks.codeSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.code), onSelect: add({ kind: 'code' }) });
+        const moreKinds = [
+            ...(offers === undefined ? codeOption : []),
+            ...kindOption('check_first', { id: optionId('check-first'), label: t('workflows.page.blocks.checkFirstTitle'), subtitle: t('workflows.page.blocks.checkFirstSub'), icon: kindIcon('shield-check'), onSelect: add({ kind: 'check_first' }) }),
+            ...(offers === undefined || offers.action === null ? effectPresets : []),
+            ...kindOption('finish', { id: optionId('finish'), label: t('workflows.page.blocks.finishTitle'), subtitle: t('workflows.page.blocks.finishSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.finish), onSelect: add({ kind: 'finish' }) }),
+        ];
         return {
             id: 'add-root',
             title: t('workflows.editor.add'),
@@ -477,41 +531,42 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             footerHints: paletteKeyHints,
             sections: [
                 {
-                    // The palette opens straight on its steps (lab workflow-canvas-v2-1205 canvas-palette): no heading.
+                    // The eight kinds of the design, in its order and words, under no heading (lab workflow-canvas-v2-1205
+                    // canvas-palette). A kind is also found by the name its step carries ("If", "Repeat", "Wait for you").
                     kind: 'static',
                     id: 'kinds',
                     options: namedOptions([
-                        { id: optionId('step'), label: t('workflows.editor.addStep'), subtitle: t('workflows.page.blocks.agentSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.step} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'step' }) },
-                        { id: optionId('code'), label: t('workflows.page.blocks.codeTitle'), subtitle: t('workflows.page.blocks.codeSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.code} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'code' }) },
-                        { id: optionId('finish'), label: t('workflows.page.blocks.finishTitle'), subtitle: t('workflows.page.blocks.finishSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.finish} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'finish' }) },
-                        { id: optionId('check-first'), label: t('workflows.page.blocks.checkFirstTitle'), subtitle: t('workflows.page.blocks.checkFirstSub'), icon: () => <Icon name="shield-check" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'check_first' }) },
-                        { id: optionId('workflow'), label: t('workflows.page.blocks.menuRun'), subtitle: t('workflows.page.blocks.workflowSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.workflow} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, openStep: workflowsStep },
-                        { id: optionId('action'), label: t('workflows.page.blocks.menuAction'), subtitle: t('workflows.page.blocks.noAgentTurn'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.action} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, openStep: actionsStep },
-                        ...effectPresets,
-                        { id: optionId('wait'), label: t('workflows.page.blocks.menuWait'), subtitle: t('workflows.page.blocks.waitSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.wait} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'wait' }) },
+                        ...kindOption('step', { id: optionId('step'), label: t('workflows.editor.addStep'), subtitle: t('workflows.page.blocks.agentSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.step), onSelect: add({ kind: 'step' }) }),
+                        ...kindOption('action', { id: optionId('action'), label: t('workflows.page.blocks.menuAction'), subtitle: t('workflows.page.blocks.menuActionSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.action), openStep: actionsStep }),
+                        ...(offers === undefined ? [] : codeOption),
+                        ...kindOption('workflow', { id: optionId('workflow'), label: t('workflows.page.blocks.menuRun'), subtitle: t('workflows.page.blocks.menuRunSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.workflow), openStep: workflowsStep }),
+                        ...kindOption('if', { id: optionId('if'), label: t('workflows.editor.unnamedIf'), subtitle: t('workflows.page.blocks.ifSub'), exactSearchText: t('workflows.editor.addIf'),
+                            searchText: `${t('workflows.editor.addIf')} ${t('workflows.editor.otherwise')} ${t('workflows.editor.branch')}`, icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.if), onSelect: add({ kind: 'if' }) }),
+                        ...kindOption('loop', { id: optionId('loop'), label: t('workflows.editor.unnamedLoop'), subtitle: t('workflows.page.blocks.loopSub'), exactSearchText: t('workflows.editor.addLoop'),
+                            searchText: t('workflows.editor.addLoop'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.loop), onSelect: add({ kind: 'loop' }) }),
+                        ...kindOption('parallel', { id: optionId('parallel'), label: t('workflows.editor.addParallel'), subtitle: t('workflows.page.blocks.parallelSub'),
+                            searchText: `${t('workflows.editor.unnamedParallel')} ${t('workflows.editor.branch')}`, icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.parallel), onSelect: add({ kind: 'parallel' }) }),
+                        ...kindOption('group', { id: optionId('group'), label: t('workflows.page.blocks.menuGroup'), subtitle: t('workflows.page.blocks.groupSub'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.group), onSelect: add({ kind: 'group' }) }),
+                        ...kindOption('wait', { id: optionId('wait'), label: t('workflows.page.blocks.menuWait'), subtitle: t('workflows.page.blocks.menuWaitSub'), exactSearchText: t('workflows.page.blocks.waitTitle'),
+                            searchText: t('workflows.page.blocks.waitTitle'), icon: kindIcon(WORKFLOW_BLOCK_KIND_GLYPH.wait), onSelect: add({ kind: 'wait' }) }),
                     ]),
                 },
-                {
-                    kind: 'static',
-                    id: 'structure',
-                    title: t('workflows.actionTitles.structure'),
-                    options: namedOptions([
-                        { id: optionId('group'), label: t('workflows.editor.addGroup'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.group} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'group' }) },
-                        { id: optionId('parallel'), label: t('workflows.editor.addParallel'), subtitle: t('workflows.page.blocks.parallelSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.parallel} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'parallel' }) },
-                        { id: optionId('loop'), label: t('workflows.editor.addLoop'), subtitle: t('workflows.page.blocks.loopSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.loop} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'loop' }) },
-                        { id: optionId('if'), label: t('workflows.editor.addIf'), subtitle: t('workflows.page.blocks.ifSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.if} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'if' }) },
-                    ]),
-                },
-                ...(searchingRoot ? [{
+                ...(moreKinds.length === 0 ? [] : [{
+                    kind: 'static' as const,
+                    id: 'more-kinds',
+                    title: t('common.more'),
+                    options: namedOptions(moreKinds),
+                }]),
+                ...(searchingRoot && offers === undefined ? [{
                     // Typing a workflow's name finds it here too, not only behind "Run a workflow ›" (DESIGN-9 N45).
                     kind: 'static' as const, id: 'workflow-search', title: t('workflows.page.blocks.menuRun'),
                     options: [...listBuiltinWorkflowReferenceOptions(), ...libraryOptions].map(workflowOption),
                 }] : []),
-                actionSearch(['webhooks.call', 'machines.command.run']),
+                ...(offers === undefined || offers.action === null ? [actionSearch(['webhooks.call', 'machines.command.run'])] : []),
             ],
         };
     }, [searchingRoot, libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.loadMoreFailed, library.retry, library.status, library.failure,
-        catalog.specs, catalog.phase, catalog.retry, fileOptions, files.failure, files.loading, files.retry, props.repository?.workflow, onAdd, onClose, props.currentWorkflowRef, props.includedRefs, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
+        catalog.specs, catalog.phase, catalog.retry, projectionErrorsById, fileOptions, files.failure, files.loading, files.retry, props.repository?.workflow, onAdd, onClose, props.offers, props.currentWorkflowRef, props.includedRefs, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
 
     return (
         <AgentInputSelectionListPopover

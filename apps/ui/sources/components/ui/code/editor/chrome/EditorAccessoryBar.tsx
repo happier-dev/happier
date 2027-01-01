@@ -3,6 +3,7 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { FloatingChromeClearanceReservedContext, useReportPageBottomBar } from '@/components/ui/layout/useFloatingChromeClearance';
 import { useKeyboardOpen } from '@/hooks/ui/useKeyboardHeight';
 import { HorizontalScrollableRow } from '@/components/ui/scroll/HorizontalScrollableRow';
@@ -24,6 +25,8 @@ export type EditorAccessoryBarProps = Readonly<{
     trailing?: React.ReactNode;
     /** Panel only: a strip that rides the keyboard with the row, above it (parameter help). */
     above?: React.ReactNode;
+    /** Panel only: the editor's quiet status line at the head of its foot. It stays when the keyboard takes the keys away. */
+    status?: React.ReactNode;
     accessibilityLabel?: string;
     testID?: string;
 }>;
@@ -65,7 +68,8 @@ export function EditorAccessoryBar(props: EditorAccessoryBarProps) {
 
 function KeyboardAwareEditorAccessoryPanel(props: EditorAccessoryBarProps) {
     const keyboardOpen = useKeyboardOpen();
-    if (Platform.OS !== 'web' && !keyboardOpen) return null;
+    // With the keys away, the editor's status line keeps the foot and the chrome's room under it.
+    if (Platform.OS !== 'web' && !keyboardOpen) return props.status ? <FloatingChromeClearedFrame>{props.status}</FloatingChromeClearedFrame> : null;
     return <EditorAccessoryPanel {...props} keyboardOpen={keyboardOpen} />;
 }
 
@@ -90,6 +94,7 @@ function EditorAccessoryPanel(props: EditorAccessoryBarProps & Readonly<{ keyboa
     const backgroundColor = paintColor(theme.colors.surface.inset, 'transparent');
     const bar = <View testID={props.testID} accessibilityRole="toolbar" accessibilityLabel={props.accessibilityLabel}
         style={[stylesheet.bar, { backgroundColor }]}>
+        {props.status ?? null}
         {props.above ?? null}
         <View style={stylesheet.pinnedBar}>
             {props.leading ? <View style={[stylesheet.pinned, stylesheet.pinnedLeading]}>{props.leading}</View> : null}

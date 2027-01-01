@@ -113,6 +113,33 @@ describe('GitHub webhook Action', () => {
     expect(execute.mock.calls.filter(([actionId]) => actionId === 'automation.event.sources.list')).toHaveLength(2);
   });
 
+  it.each([true, false])('settles a replay conflict only when the synchronize identifies both commits (%s)', async hasBefore => {
+    const lifecycleRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
+    const repository = { id: 77, full_name: 'acme/widgets' };
+    const head = 'b'.repeat(40);
+    const body = Buffer.from(JSON.stringify({
+      action: 'synchronize', repository, ...(hasBefore ? { before: 'a'.repeat(40), after: head } : {}),
+      pull_request: { id: 455, number: 33, updated_at: '2026-08-10T12:04:05Z',
+        user: { id: 99, login: 'octocat', type: 'User' },
+        head: { sha: head, ref: 'branch', repo: repository }, base: { ref: 'main', repo: repository } },
+    }));
+    const execute = vi.fn(async (actionId: string) => {
+      if (actionId === 'automation.event.sources.list') return { kind: 'page', revision: '7', nextCursor: null,
+        definitions: [{ ...sourceDefinition('automation-1', 'github:repository:77'), eventRef: lifecycleRef }] };
+      if (actionId === 'automation.event.admit') return { results: [
+        { kind: 'blocked', reason: 'occurrenceConflict', checkpointSafe: false },
+      ] };
+      if (actionId === 'automation.event.source.status.report') return {};
+      throw new Error(`unexpected Action ${actionId}`);
+    });
+    const handler = createGithubWebhookActionHandlerV1();
+    await expect(handler({ ...input,
+      request: { ...input.request, headers: [{ name: 'x-github-event', value: 'pull_request' }],
+        rawBodyBytes: body.byteLength, rawBodyBase64: body.toString('base64') },
+      verified: { verifier: 'github_hmac_sha256_v1', eventType: 'pull_request' },
+    }, contextWithActions(execute))).resolves.toMatchObject({ kind: hasBefore ? 'settled' : 'retry' });
+  });
+
   it('admits only the issue label addition and preserves the provider delivery identity on redelivery', async () => {
     const admissions: unknown[] = [];
     const issueOpenedRef = { pluginId: PLUGIN_MANIFEST.id, localId: 'automation/issue-opened-v1' };

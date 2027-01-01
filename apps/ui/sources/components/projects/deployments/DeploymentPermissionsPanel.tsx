@@ -177,8 +177,7 @@ export const DeploymentPermissionsPanel = React.memo(
             mode="info"
           />
         </ItemGroup>
-        <DeploymentPlatformAccess detail={props.detail} scope={accountScope} lifetime={props.lifetime ?? null}
-          withdrawBrokerGrant={editing?.actions.withdrawBrokerGrant ?? null} />
+        <DeploymentPlatformAccess detail={props.detail} scope={accountScope} lifetime={props.lifetime ?? null} />
         <DeploymentTargetLinkSharing detail={props.detail} scope={linkShareScope} lifetime={props.lifetime ?? null} machineName={props.machineName} />
         <EnvironmentApprovals environment={environment} environmentName={props.detail.content?.name ?? environment.id}
           accountScope={accountScope} accountLifetime={props.lifetime ?? undefined} />

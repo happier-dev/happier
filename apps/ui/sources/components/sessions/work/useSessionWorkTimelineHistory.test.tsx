@@ -2,6 +2,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { UpdateBody } from '@happier-dev/protocol/updates';
 import { SESSION_MESSAGE_USER_ATTENTION_IMPACT } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { storage } from '@/sync/domains/state/storage';
+import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
+
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createSessionListQuerySourceHarness, waitForSessionListQueryState } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -92,6 +96,69 @@ it('reads retained history once per material Work change and skips ordinary outp
             reconnect();
         });
         expect(requests).toBe(6);
+    } finally {
+        await home.dispose();
+    }
+});
+
+it('reads a Run return when delivery to an outside Session is acknowledged while the lead Timeline is open', async () => {
+    const home = await createSessionListQuerySourceHarness({ serverIdentityId: 'srv_work_timeline_return' });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the signed-in Timeline Account');
+    const { serverId, accountId } = lifetime.scope;
+    // The green proof returned to Postcard stock handoff, outside Postcard delivery desk's Work.
+    const starter = '22ccd81d-d313-4334-9181-dac2bc45c03e';
+    const recipient = 'ff20f30a-5ea8-4988-9b24-9ef19af49f8c';
+    const runId = '72ba3009-50f1-4a67-9e17-18f4a24af52a';
+    const run = createWorkflowRunSummaryFixture({
+        id: runId, ownerAccountId: accountId, origin: { kind: 'direct', originSessionId: starter },
+        state: 'succeeded', revision: 6, originDeliveryAckRevision: 6, workflowCustodyState: 'settled',
+        finishedAt: '2027-01-01T15:31:00.000Z', resultRecipientSessionId: recipient, resultOutstanding: false,
+    });
+    let requests = 0;
+    let returned = false;
+    home.http.answer(serverId, `/v2/sessions/${starter}/work-timeline`, { select() {
+        requests += 1;
+        return { body: {
+            nextCursor: null,
+            members: [{ sessionId: starter, starterSessionId: null, startedAt: 1, endedAt: null, turns: [], models: [] }],
+            exchanges: [], personInputs: [],
+            workflowReturns: returned ? [{
+                runId, starterSessionId: starter, recipientSessionId: recipient, startedAt: 2, observedAt: 3,
+            }] : [],
+        } };
+    } });
+    const publish = (summary: typeof run) => {
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary, null)], lifetime.scope);
+        publishHomeAccountChange(serverId, [`workflow-run:${summary.id}`], {
+            changeKinds: ['account'], workflowRunsMaterialized: true,
+        });
+    };
+    try {
+        const hook = await renderHook(useSessionWorkTimelineHistory, { initialProps: {
+            sessionId: starter, lifetime, projection: { sessions: [], archivedSessions: [] },
+        } });
+        try {
+            await waitForSessionListQueryState(() => expect(hook.getCurrent().history).toMatchObject({
+                kind: 'ready', pages: [{ workflowReturns: [] }],
+            }));
+            await act(async () => publish({ ...run, originDeliveryAckRevision: 3, resultOutstanding: true }));
+            await act(async () => publish({
+                ...run, id: 'outside-work-run', origin: { kind: 'direct', originSessionId: 'outside-work' },
+            }));
+            expect(requests).toBe(1);
+
+            returned = true;
+            await act(async () => publish(run));
+            await waitForSessionListQueryState(() => expect(hook.getCurrent().history).toMatchObject({
+                kind: 'ready', pages: [{ workflowReturns: [{ runId, starterSessionId: starter, recipientSessionId: recipient }] }],
+            }));
+            expect(requests).toBe(2);
+            await act(async () => publish(run));
+            expect(requests).toBe(2);
+        } finally {
+            await hook.unmount();
+        }
     } finally {
         await home.dispose();
     }

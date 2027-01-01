@@ -9,12 +9,13 @@ const animation = vi.hoisted(() => ({
   loop: vi.fn(),
 }));
 
-vi.mock('react-native', () => {
+vi.mock('react-native', async () => {
   class Value {
     constructor(readonly initial: number) {}
   }
   animation.loop.mockImplementation(() => ({ start: animation.start, stop: animation.stop }));
   return {
+    ...(await import('../testing/nativeReactNative.testSupport.js')).nativeReactNativeTestStandIn,
     Animated: {
       Value,
       View: 'AnimatedView',

@@ -14,9 +14,10 @@ export * from './projection/deploymentDomainFacts.js';
 export type { DeploymentActivityV1, DeploymentChipV1 } from './projection/deploymentSurfaceFacts.js';
 export { projectDeploymentReceiptFactsV1, projectDeploymentReceiptHistoryEntryV1, projectDeploymentReceiptHistoryPageV1, projectDeploymentReceiptUrlFactsV1,
     projectDeploymentReceiptSourceFactsV1, projectOpenedDeploymentHistoryEntryV1, readFailedDeploymentActivationV1, readOpenedDeploymentHistoryReceiptFactsV1,
+    projectDeploymentServerJoinV1, readDeploymentServerJoinV1,
     selectDeploymentReceiptRetainedHistoryV1, selectDeploymentRetainedPreviousV1,
     deploymentRevisionLabelV1 } from './projection/deploymentReceiptFacts.js';
-export type { DeploymentReceiptFactsV1, DeploymentReceiptLogFactV1, DeploymentReceiptStepLogFactV1 } from './projection/deploymentReceiptFacts.js';
+export type { DeploymentServerJoinV1, DeploymentReceiptFactsV1, DeploymentReceiptLogFactV1, DeploymentReceiptStepLogFactV1 } from './projection/deploymentReceiptFacts.js';
 export { projectDeploymentReceiptActivityV1 } from './projection/deploymentSurfaceFacts.js';
 export * from './projection/deploymentEnvironmentNavigation.js';
 export * from './projection/deploymentHealthAggregate.js';

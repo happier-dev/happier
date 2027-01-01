@@ -15,7 +15,7 @@ import type { z } from '../zodRuntimePolicy.js';
 import type { UsageSessionEvidenceRequest, UsageSessionEvidenceResponse, UsageSessionEvidenceResponseSchema } from './usageSessionEvidence.js';
 import type { UsageAccountingSourceSnapshot } from './resolveUsagePageAggregation.js';
 import { readUsageAuthorityRefusalCode } from './resolveUsagePageAggregation.js';
-import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '../compat/operationUpdateRequiredV1.js';
+import { OperationUpdateRequiredV1AnswerSchema, type OperationUpdateRequiredV1 } from '../compat/operationUpdateRequiredV1.js';
 import { USAGE_QUERY_ACTION_ID_V1 } from './usageActionIdsV1.js';
 
 /** Error bodies are optional. Successful responses still use the strict readers. */
@@ -32,7 +32,7 @@ export function readUsageHistoryHttpFailure(status: number, body?: unknown,
     const bodyErrorCode = readSessionReadBatchFailureCodeV1(body);
     const statusCode = usageHistoryHttpStatusCode(status);
     const { code, phase } = options;
-    const requirement = phase ? OperationUpdateRequiredV1Schema.safeParse(body) : undefined;
+    const requirement = phase ? OperationUpdateRequiredV1AnswerSchema.safeParse(body) : undefined;
     const untyped404 = status === 404 && bodyErrorCode === undefined && code === undefined && !requirement?.success;
     const updateRequired: OperationUpdateRequiredV1 | undefined = requirement?.success ? requirement.data
         : phase === 'request' && untyped404 ? { kind: 'update_required', operation: USAGE_QUERY_ACTION_ID_V1,

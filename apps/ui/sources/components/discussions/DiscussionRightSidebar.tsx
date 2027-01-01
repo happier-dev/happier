@@ -29,7 +29,8 @@ import { usePaneActionRailRightPaneHiddenByDetails } from '@/components/appShell
 import type { PaneBuiltinAdapter, PaneRightSidebarAdapter, PaneSurfaceScope } from '@/components/appShell/panes/types';
 import { RightSidebarActionRail } from '@/components/appShell/rightSidebar/RightSidebarActionRail';
 import { RightSidebarPaneHeader } from '@/components/appShell/rightSidebar/RightSidebarPaneHeader';
-import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
+import { createPhoneDetailsBandStore, PhoneDetailsBand, PhoneDetailsTabPage } from '@/components/appShell/panes/details/phoneDetailsBand';
+import { isPluginDetailsDestinationResourceCandidate } from '@/components/appShell/panes/details/workspace/pluginDetailsDestinationResource';
 import { PaneHeaderSlotProvider, PaneHeaderSlotScope } from '@/components/appShell/panes/paneHeaderSlot';
 import { toggleRightSidebarTab, usePublishRightSidebarActions } from '@/components/appShell/rightSidebar/rightSidebarActions';
 import {
@@ -52,6 +53,7 @@ import { PluginSurfaceFocusEligibilityProvider, useLayoutPresentationActive } fr
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import type { DiscussionMobileSurface } from '@/components/workspaceCockpit/discussion/discussionCockpitState';
 import { resolveDiscussionMobileSurfaces } from '@/components/workspaceCockpit/discussion/discussionMobileSurfaces';
+import { registerCoveredDiscussion } from './coveredDiscussion';
 import { buildDiscussionPaneScopeId } from './discussionPaneScope';
 import { useDiscussionTitles } from './useDiscussionTitles';
 import {
@@ -121,18 +123,28 @@ function DiscussionDetailsPane(props: Readonly<{
     const address = React.useMemo(() => props.serverId ? { serverId: props.serverId } : null, [props.serverId]);
     const namedIds = React.useMemo(() => phone && props.discussionId ? [props.discussionId] : [], [phone, props.discussionId]);
     const title = useDiscussionTitles({ address, discussionIds: namedIds }).get(props.discussionId ?? '') ?? '';
-    const back = React.useMemo(() => ({ onBack: pane.closeDetails, includeTopInset: true, backTestID: 'discussion-details-back' }), [pane.closeDetails]);
+    const [band] = React.useState(createPhoneDetailsBandStore);
+    // The page under this cover is the Discussion: a Task's "From …" leads there by taking the cover away.
+    const covers = phone && pane.scopeState?.isOpen === true;
+    const { closeDetails } = pane;
+    React.useEffect(() => covers && props.serverId && props.discussionId
+        ? registerCoveredDiscussion({ serverId: props.serverId, discussionId: props.discussionId, uncover: closeDetails }) : undefined,
+    [closeDetails, covers, props.discussionId, props.serverId]);
     const { theme } = useUnistyles();
     const renderClose = React.useCallback(() => <IconButton variant="plain" size={DETAILS_TAB_STRIP_METRICS.actionSizePx}
         testID="discussion-details-close" accessibilityLabel={t('session.detailsPanel.closeA11y')} onPress={pane.closeDetails}
         icon={<Icon name="x" size={DETAILS_TAB_STRIP_METRICS.actionGlyphPx} color={theme.colors.text.secondary} />} />,
     [pane.closeDetails, theme.colors.text.secondary]);
     return <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-        {phone ? <PaneHeader testID="discussion-details-header" title={title} navigation={back} /> : null}
+        {phone ? <PhoneDetailsBand store={band} testID="discussion-details-header" title={title} onBack={pane.closeDetails} backTestID="discussion-details-back" /> : null}
         <DetailsSplitWorkspace pane={detailsPaneApi} closeLastTab={pane.closeDetails}
             renderHeaderActions={phone || inStartSheet ? null : renderClose}
-            renderTabContent={(tab, presentation) => <DetailsSurfaceHost paneScopeId={props.scopeId} tab={tab} active={presentation.active}
-                scope={DISCUSSION_DETAILS_SCOPE} region="details" renderers={renderers} callbacks={callbacks} />} />
+            renderTabContent={(tab, presentation) => {
+                const content = <DetailsSurfaceHost paneScopeId={props.scopeId} tab={tab} active={presentation.active}
+                    scope={DISCUSSION_DETAILS_SCOPE} region="details" renderers={renderers} callbacks={callbacks} />;
+                return phone && isPluginDetailsDestinationResourceCandidate(tab.resource)
+                    ? <PhoneDetailsTabPage store={band} tabKey={tab.key} active={presentation.active}>{content}</PhoneDetailsTabPage> : content;
+            }} />
     </View>;
 }
 

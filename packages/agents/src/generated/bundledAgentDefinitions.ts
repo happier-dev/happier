@@ -424,6 +424,13 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "loginLaunches": [
         {
           "args": [],
+          "connectedAccountAuthentication": {
+            "modeId": "native-import",
+            "service": {
+              "localId": "claude-subscription",
+              "pluginId": "happier.agent.claude"
+            }
+          },
           "initialInput": "/login\r",
           "kind": "primary"
         }
@@ -539,6 +546,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "off": true
     },
     "resume": {
+      "terminalRecovery": {
+        "agentName": "Claude",
+        "arguments": "--continue"
+      },
       "vendorResume": "supported",
       "vendorResumeContinuityProofField": "claudeTranscriptPath",
       "vendorResumeIdField": "claudeSessionId"
@@ -2055,6 +2066,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionRollback": {
         "conversation": "supported"
       },
+      "stopScope": {
+        "backgroundCommands": "ends"
+      },
       "usageLimitRecovery": {
         "checkNow": "supported",
         "consumeResetCredit": "supported"
@@ -2373,10 +2387,6 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionListing": "unsupported",
       "sessionRollback": {
         "conversation": "unsupported"
-      },
-      "stopScope": {
-        "backgroundCommands": "ends",
-        "smallHelpers": "ends"
       },
       "usageLimitRecovery": {
         "activeOnly": true,
@@ -3302,10 +3312,6 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionRollback": {
         "conversation": "unsupported"
       },
-      "stopScope": {
-        "backgroundCommands": "ends",
-        "smallHelpers": "ends"
-      },
       "usageLimitRecovery": {
         "checkNow": "unsupported"
       }
@@ -3873,6 +3879,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionListing": "supported",
       "sessionRollback": {
         "conversation": "unsupported"
+      },
+      "stopScope": {
+        "backgroundCommands": "ends",
+        "smallHelpers": "ends"
       }
     },
     "sessionStorage": {

@@ -22,4 +22,5 @@ export type AgentInputSelectionOverlayState =
     | (AgentInputBaseSelectionOverlayState & Readonly<{
         id: 'collapsedExtra';
         chipKey: string;
+        openAtOptionId?: string;
     }>);

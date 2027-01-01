@@ -1,25 +1,29 @@
 // @ts-check
-// Proves the desktop auto-updater would accept what latest.json points at: every platform entry's
-// signature must verify, with the updater public key the app is built with, against the artifact
-// the entry names. make-latest-json only checks that a signature is well-formed, and
-// artifact-verify covers the CLI/hstack/server products, not the Tauri updater manifest.
+// Proves the desktop auto-updater would accept what both feeds point at: every platform entry's
+// signature must verify against the artifact the entry names, in latest-v2.json with the updater
+// public key the app is built with, in latest.json with the one 0.2 apps carry. make-latest-json only
+// checks that a signature is well-formed, and artifact-verify covers the CLI/hstack/server products,
+// not the Tauri updater manifest.
 //
 // Verification is minisign's own (`minisign -V`): Tauri updater signatures are minisign signatures,
-// and the prepare job already installs minisign to sign the release envelope. The key is read from
-// the checked-out Tauri configs (the job's trusted control checkout), which carry one updater key.
+// and the prepare job already installs minisign to sign the release envelope. The current key is read
+// from the checked-out Tauri configs (the job's trusted control checkout), which carry one updater key.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
+import { verifyWithMinisign } from '../release/lib/minisign-verify.mjs';
 import { resolveTauriChannelConfigFile } from './channel-config.mjs';
 
+/** The updater public key of released 0.2 apps, which read latest.json. */
+const UPDATER_PUBLIC_KEY_0_2 = 'RWTv8bDzGGLpq1HR3/oQAmnG9AXJGyhiGkm81fnFNtzAyYVPuMfVDVZy';
+
 /**
- * The updater public key (minisign key line) an environment's app embeds.
+ * The updater public key (minisign 2 key line) an environment's app embeds.
  * @param {{ tauriDir: string; environment: 'production' | 'preview' | 'publicdev' | 'alpha' }} params
  */
 export function readUpdaterPublicKey({ tauriDir, environment }) {
@@ -27,12 +31,18 @@ export function readUpdaterPublicKey({ tauriDir, environment }) {
   const encoded = read(resolveTauriChannelConfigFile(environment)) ?? read('tauri.conf.json');
   if (typeof encoded !== 'string' || !encoded.trim()) throw new Error(`no updater pubkey configured for ${environment}`);
   const keyLine = Buffer.from(encoded, 'base64').toString('utf8').split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).at(-1);
-  if (!keyLine || !/^RW[A-Za-z0-9+/=]{50,}$/u.test(keyLine)) throw new Error(`updater pubkey for ${environment} is not a minisign public key`);
+  const key = Buffer.from(keyLine ?? '', 'base64');
+  if (!keyLine || key.length !== 42 || key.toString('latin1', 0, 2) !== 'SL') throw new Error(`updater pubkey for ${environment} is not a minisign 2 public key`);
   return keyLine;
 }
 
-/** @param {string} root @param {string} name */
-function findArtifact(root, name) {
+/**
+ * The one file under `root` that a feed entry's url names.
+ * @param {string} root @param {{ url?: string }} entry
+ */
+export function findUpdaterArtifact(root, entry) {
+  const name = decodeURIComponent(String(entry?.url ?? '').split('/').pop() ?? '');
+  if (!name) throw new Error('an updater feed entry has no artifact url');
   const stack = [root];
   const found = [];
   while (stack.length) {
@@ -48,13 +58,6 @@ function findArtifact(root, name) {
 }
 
 /**
- * @param {{ artifactPath: string; signatureFile: string; publicKey: string }} params
- */
-function verifyWithMinisign({ artifactPath, signatureFile, publicKey }) {
-  execFileSync('minisign', ['-V', '-q', '-P', publicKey, '-m', artifactPath, '-x', signatureFile], { stdio: ['ignore', 'ignore', 'pipe'] });
-}
-
-/**
  * @param {{
  *   latestJsonPath: string;
  *   artifactsDir: string;
@@ -63,22 +66,22 @@ function verifyWithMinisign({ artifactPath, signatureFile, publicKey }) {
  * }} params
  */
 export function verifyUpdaterManifestSignatures({ latestJsonPath, artifactsDir, publicKey, verify = verifyWithMinisign }) {
+  const feed = path.basename(latestJsonPath);
   const manifest = JSON.parse(fs.readFileSync(latestJsonPath, 'utf8'));
   const platforms = Object.entries(manifest?.platforms ?? {});
   if (platforms.length === 0) throw new Error(`${latestJsonPath} lists no platforms`);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-updater-verify-'));
   try {
     return platforms.map(([platform, entry]) => {
-      const name = decodeURIComponent(String(/** @type {{ url?: string }} */ (entry)?.url ?? '').split('/').pop() ?? '');
-      if (!name) throw new Error(`latest.json ${platform} has no artifact url`);
-      const artifactPath = findArtifact(artifactsDir, name);
+      const artifactPath = findUpdaterArtifact(artifactsDir, /** @type {{ url?: string }} */ (entry));
+      const name = path.basename(artifactPath);
       const signatureFile = path.join(scratch, `${platform}.minisig`);
       fs.writeFileSync(signatureFile, Buffer.from(String(/** @type {{ signature?: string }} */ (entry)?.signature ?? ''), 'base64'));
       try {
         verify({ artifactPath, signatureFile, publicKey });
       } catch (error) {
-        const detail = String(/** @type {{ stderr?: unknown }} */ (error)?.stderr ?? (error instanceof Error ? error.message : error)).trim();
-        throw new Error(`latest.json ${platform}: the updater would reject ${name} (signature does not verify with the configured key)${detail ? `: ${detail}` : ''}`);
+        const detail = error instanceof Error ? error.message : error;
+        throw new Error(`${feed} ${platform}: the updater would reject ${name} (signature does not verify with the configured key): ${detail}`);
       }
       return { platform, artifact: name };
     });
@@ -100,12 +103,14 @@ function main() {
   const ring = normalizePublicReleaseChannel(String(values.environment ?? '').trim());
   if (!ring) throw new Error(`--environment must be dev|preview|alpha|production (got: ${values.environment ?? '<empty>'})`);
   const environment = ring === 'stable' ? 'production' : ring;
-  const verified = verifyUpdaterManifestSignatures({
-    latestJsonPath: path.resolve(String(values['latest-json'])),
-    artifactsDir: path.resolve(String(values['artifacts-dir'])),
-    publicKey: readUpdaterPublicKey({ tauriDir: path.resolve(String(values['tauri-dir'])), environment }),
-  });
-  console.log(`[pipeline] latest.json updater signatures verified (${environment}): ${verified.map((entry) => entry.platform).join(', ')}`);
+  const latestJsonPath = path.resolve(String(values['latest-json']));
+  for (const [feedPath, publicKey] of [
+    [latestJsonPath, UPDATER_PUBLIC_KEY_0_2],
+    [path.join(path.dirname(latestJsonPath), 'latest-v2.json'), readUpdaterPublicKey({ tauriDir: path.resolve(String(values['tauri-dir'])), environment })],
+  ]) {
+    const verified = verifyUpdaterManifestSignatures({ latestJsonPath: feedPath, artifactsDir: path.resolve(String(values['artifacts-dir'])), publicKey });
+    console.log(`[pipeline] ${path.basename(feedPath)} updater signatures verified (${environment}): ${verified.map((entry) => entry.platform).join(', ')}`);
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

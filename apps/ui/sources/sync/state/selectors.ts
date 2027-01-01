@@ -6,6 +6,7 @@ import { t } from '@/text';
 import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 
 type SessionMetadataCarrier = Readonly<{
+    ownerAccountId?: string;
     metadata?: unknown;
     lockedDisplayTitle?: unknown;
 }>;
@@ -28,12 +29,13 @@ export function formatSessionFirstMessageTitle(text: string, voice: boolean): st
     return title.charAt(0).toLocaleUpperCase() + title.slice(1).toLocaleLowerCase();
 }
 
-function readFirstUserMessageTitle(messages: ReadonlyArray<Message> | undefined): string | null {
+function readFirstUserMessageTitle(messages: ReadonlyArray<Message> | undefined, ownerAccountId: string | undefined): string | null {
     if (!messages) return null;
     for (const message of messages) {
         if (message.kind !== 'user-text') continue;
-        const text = prepareUserTextMessageBody(message).text;
-        return text === null ? null : formatSessionFirstMessageTitle(text,
+        const text = prepareUserTextMessageBody(message, { ownerAccountId }).text;
+        if (text === null) continue;
+        return formatSessionFirstMessageTitle(text,
             readConversationTurnOriginV1FromMessageMeta(message.meta)?.channel === 'realtime_conversation');
     }
     return null;
@@ -67,7 +69,7 @@ export function readSessionDisplayTitleField(
         // A transient prompt title never replaces an explicit name or revives unreadable metadata.
         // A fallback title is an already projected readable title: keep it as written.
         value: (presentedValue ? readableMessageText(presentedValue) : null) || (metadata && !normalizeTransientTitleText(metadata.name)
-            ? readFirstUserMessageTitle(transient?.messages) ?? (transient?.fallbackTitle?.trim() || null)
+            ? readFirstUserMessageTitle(transient?.messages, session?.ownerAccountId) ?? (transient?.fallbackTitle?.trim() || null)
             : null),
         updatedAt: typeof summary?.updatedAt === 'number' && Number.isFinite(summary.updatedAt)
             ? summary.updatedAt

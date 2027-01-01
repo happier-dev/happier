@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ToolCall } from '@happier-dev/session-core/messages';
-import { DesignProposalCreateResultSchema } from '@happier-dev/plugins-design';
+import { DesignProposalCreateResultSchema } from '@happier-dev/plugins-design/proposal-contracts';
 
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';

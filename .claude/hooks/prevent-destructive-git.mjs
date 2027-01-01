@@ -40,8 +40,9 @@ Matched:
 
 Repo policy: do not discard, revert, or clean unrelated/uncommitted work unless the user explicitly asked for that exact destructive action.
 
-Stale-write policy: observe RED in an OS-temp copy or a separate git worktree add;
-never restore older bytes over shared source. The shared index is not source authority.
+Stale-write policy: never restore older bytes over shared source; test an older commit with
+  apps/stack/bin/hstack-exec --base=<commit> -- <test>
+The shared index is not source authority.
 
 Search policy: controller-wide searches are blocked to protect the shared checkout. Use:
   ./apps/stack/bin/hstack-exec -- rg <pattern> <narrow path>

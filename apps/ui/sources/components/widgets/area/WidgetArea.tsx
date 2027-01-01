@@ -8,7 +8,7 @@ import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { EmptySlot } from '@/components/ui/empty/EmptySlot';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
-import { findWidgetLayoutItemV1, flattenWidgetLayoutWidgetsV1, getWidgetLayoutItemIdV1, normalizeWidgetSizeForSurfaceV1, resolveWidgetSizeChoicesV1, supportsWidgetGroupsV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetLayoutGroupV1, type WidgetLayoutItemV1, type WidgetPlacementV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
+import { findWidgetLayoutItemV1, flattenWidgetLayoutWidgetsV1, getWidgetLayoutItemIdV1, isPublicProfileWidgetSurfaceV1, normalizeWidgetSizeForSurfaceV1, resolveWidgetSizeChoicesV1, supportsWidgetGroupsV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetLayoutGroupV1, type WidgetLayoutItemV1, type WidgetPlacementV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 import { WidgetGroupFrame, type WidgetGroupChildPlacement } from '@/components/widgets/group/WidgetGroupFrame';
 import { WidgetGroupSubjectStateContext, WidgetGroupSubjectStateScope, useWidgetGroupSubjectState } from '@/components/widgets/group/widgetGroupSubjectState';
 import { WidgetGroupMenuButton } from '@/components/widgets/group/WidgetGroupMenuButton';
@@ -861,7 +861,8 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     const size = props.size;
     const widgetPresentation = React.useMemo(() => size ? { size, footprint: getWidgetSizeFootprintV1(surface.owner.kind, size)! } : undefined,
         [size, surface.owner.kind]);
-    const frame = useWidgetAreaFrame(GEOMETRY_PLACEMENT[geometry], placement.frameStyle);
+    // A public profile's published blocks stand open unless framed, so its editor shows the same.
+    const frame = useWidgetAreaFrame(isPublicProfileWidgetSurfaceV1(surface) ? 'companion' : GEOMETRY_PLACEMENT[geometry], placement.frameStyle);
     // A group's child stands inside its group's own card.
     const frameStyle = props.parent ? 'plain' : frame.style;
     const providedContext = React.useMemo(() => widgetProvidedContext(context), [context]);

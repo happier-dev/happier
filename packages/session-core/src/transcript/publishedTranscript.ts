@@ -40,6 +40,6 @@ export function readPublishedSessionTranscript(
     return {
         normalizedMessages,
         messages: reducer(createReducer(), normalizedMessages, null).messages.filter(message => message.kind !== 'user-text'
-            || !isHostWrittenInput(message) || readReturnedAnswer(message) !== null),
+            || !isHostWrittenInput(message, undefined, undefined) || readReturnedAnswer(message) !== null),
     };
 }

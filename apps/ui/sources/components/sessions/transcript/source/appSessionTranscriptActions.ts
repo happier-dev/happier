@@ -6,7 +6,12 @@ import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/se
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readRetainedSessionAnswer } from '@/sync/ops/sessions';
-import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, readSharedMetadataActionConfirmationState,
+import { readOwnGivenQuestion, tellHolderOwnAnswer } from '@/sync/ops/questions/questionHandover';
+import { writeGiverAnswer } from '@/sync/domains/discussions/discussionAskedRequests';
+import { describeGivenAnswer } from '@/components/questions/askSomebody/askedRequest';
+import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { describeRecordedAnswers, matchesPendingRequestOccurrence, normalizeAskUserQuestionInput, pendingRequestOccurrenceFacts, readSharedMetadataActionConfirmationState,
     type PendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import { readSessionPresentationCompletedRequests, readSessionPresentationRequestCompletion } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
 import { buildSessionUserActionAnswerItems } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -81,16 +86,27 @@ export function createAppSessionTranscriptActions(
             if (readRetainedSessionAnswer(result.result)) return 'waiting';
         },
         answerUserAction: async (params) => {
+            const given = params.answers === undefined || params.decision === 'reject' ? null : readOwnGivenQuestion(serverId ?? getActiveServerSnapshot().serverId, {
+                sessionId, requestId: params.id, turnId: params.turnId ?? undefined, requestCreatedAt: params.requestCreatedAt ?? undefined });
             const result = await execute('session.user_action.answer', { sessionId, requestId: params.id,
                 ...(params.turnId ? { turnId: params.turnId } : {}),
                 ...(params.requestCreatedAt === undefined ? {} : { requestCreatedAt: params.requestCreatedAt }),
                 ...(params.handoverLocalId ? { handoverLocalId: params.handoverLocalId } : {}),
                 ...(params.decision === 'reject'
                     ? { decision: 'reject' as const }
+                    : params.answers === undefined ? { disposition: params.disposition }
                     : { answers: buildSessionUserActionAnswerItems(params.answers, params.answerDetails) }),
-            }, params.decision !== 'reject' && params.liveQuestionAnswer ? { ...context, liveQuestionAnswer: true } : context);
+            }, params.answers !== undefined && params.liveQuestionAnswer ? { ...context, liveQuestionAnswer: true } : context);
             requireActionSuccess(result);
             const retained = readRetainedSessionAnswer(result.result);
+            const questions = given && normalizeAskUserQuestionInput(given.input)?.questions;
+            if (given && questions) {
+                const words = describeRecordedAnswers(questions.filter(question => !question.isSecret), params) ?? {};
+                const content = writeGiverAnswer(t('tools.askUserQuestion.answered'), describeGivenAnswer(questions, questions.map(question =>
+                    question.isSecret ? t('tools.askUserQuestion.secretGiven') : words[question.answerKey] ?? '')));
+                fireAndForget(tellHolderOwnAnswer(given, content, retained ? { ...retained, described: words } : undefined),
+                    { tag: 'sessionTranscript.tellHolderOwnAnswer' });
+            }
             if (retained) {
                 options?.onRetainedAnswer?.(retained.pendingAnswerLocalId);
                 return 'waiting';

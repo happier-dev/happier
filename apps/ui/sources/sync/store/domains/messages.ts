@@ -58,7 +58,11 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { persistSessionPermissionData } from './sessionPermissionPersistence';
 import type { SessionPending } from './pending';
 import type { StoreGet, StoreSet } from './_shared';
-import { buildNextSessionListRenderableDelta, finalizeSessionListIndexUpdate } from './sessionListIndexFinalization';
+import {
+    buildNextSessionListRenderableDelta,
+    finalizeSessionListIndexUpdate,
+    type SessionListIndexFinalizationWarmCache,
+} from './sessionListIndexFinalization';
 import { resolveSessionListRenderableChangeImpact } from './sessionListRenderableChange';
 import { hasSessionMessageToolChanges, publishSessionMessageChanges, type SessionMessageChange } from '../sessionMessageChanges';
 import { applyLatestWorkerUpdateChanges, EMPTY_LATEST_WORKER_UPDATES, type LatestWorkerUpdates } from '../latestWorkerUpdates';
@@ -643,9 +647,11 @@ function createEmptySessionMessages(): SessionMessages {
 export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDependencies>({
     set,
     get,
+    sessionListWarmCache,
 }: {
     set: StoreSet<S>;
     get: StoreGet<S>;
+    sessionListWarmCache?: SessionListIndexFinalizationWarmCache<S>;
 }): MessagesDomain {
     return {
         sessionMessages: {},
@@ -1178,7 +1184,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     sessionMessageToolVersion: state.sessionMessageToolVersion + (options?.replaceExisting === true
                         || didRemoveRoot || hasSessionMessageToolChanges(reducedMessageChanges) ? 1 : 0),
                     sessionUserMessageHistory: applySessionUserMessageHistory(state.sessionUserMessageHistory, sessionId,
-                        orderedTranscript, options?.replaceExisting === true ? null : reducedMessageChanges),
+                        orderedTranscript, options?.replaceExisting === true ? null : reducedMessageChanges, updatedSessions[sessionId]?.ownerAccountId),
                     sessionMessagesHistoryStartLoaded: nextHistoryStartLoaded,
                     sessions: updatedSessions,
                     sessionListRowsByServerId: updatedSessionListRowsByServerId,
@@ -1243,7 +1249,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     didAnyImmediateWarmCacheRelevantRenderableChange,
                     false,
                     undefined,
-                    undefined,
+                    sessionListWarmCache,
                     {
                         changedSessionIds: [sessionId],
                         removedSessionIds: [],
@@ -1333,7 +1339,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 return {
                     ...state,
                     sessionUserMessageHistory: applySessionUserMessageHistory(state.sessionUserMessageHistory, sessionId,
-                        { messageIdsOldestFirst, messagesById }, null),
+                        { messageIdsOldestFirst, messagesById }, null, updatedSessions[sessionId]?.ownerAccountId),
                     sessions: updatedSessions,
                     sessionListRenderableDelta: updatedSessions === state.sessions ? state.sessionListRenderableDelta
                         : buildNextSessionListRenderableDelta({
@@ -1378,7 +1384,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
 
             return {
                 ...state,
-                sessionUserMessageHistory: applySessionUserMessageHistory(state.sessionUserMessageHistory, sessionId, existingSession, []),
+                sessionUserMessageHistory: applySessionUserMessageHistory(state.sessionUserMessageHistory, sessionId, existingSession, [], state.sessions[sessionId]?.ownerAccountId),
                 sessionMessageToolVersion: state.sessionMessageToolVersion + 1,
                 sessionMessages: {
                     ...state.sessionMessages,

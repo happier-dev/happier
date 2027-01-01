@@ -1,14 +1,26 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createPricingWork } from '../../testkit/pricingWork.js';
-import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
+import { DesignWorkHistory, designHistoryPage, type DesignHistoryActions, type DesignHistorySelection } from './DesignWorkHistory.js';
+
+function History({ pageId, ...props }: Omit<ComponentProps<typeof DesignWorkHistory>, 'selected' | 'setSelected' | 'placements'> & { pageId: string }) {
+  const [selected, setSelected] = useState<DesignHistorySelection>();
+  const placements = selected && designHistoryPage(selected.preview.work, pageId).placements;
+  return <DesignWorkHistory {...props} placements={placements} selected={selected} setSelected={setSelected} />;
+}
+
+const retained = {
+  preview: { work: createPricingWork() },
+  readCode: vi.fn(),
+  renderExports: { prepare: vi.fn() },
+};
 
 it('names an author only once a version was opened, and keeps the name after another one opens', async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const savedBy = { 3: 'agent', 2: 'person', 1: 'agent' } as const;
-  const read = vi.fn<DesignHistoryActions['read']>(async ({ bodyVersion }) => ({ title: 'Pricing', preview: { work: createPricingWork() },
+  const read = vi.fn<DesignHistoryActions['read']>(async ({ bodyVersion }) => ({ ...retained,
     savedBy: { kind: savedBy[bodyVersion as 1 | 2 | 3], accountId: 'account' } }));
   const actions: DesignHistoryActions = {
     list: async () => ({ current: { headerVersion: 4, bodyVersion: 4 }, versions: [
@@ -22,7 +34,7 @@ it('names an author only once a version was opened, and keeps the name after ano
   document.body.append(container);
   const root = createRoot(container);
   onTestFinished(async () => { await act(async () => root.unmount()); container.remove(); });
-  await act(async () => root.render(<DesignWorkHistory actions={actions} pageId="page" modeId={null} previewHost={null} onRestored={vi.fn()} />));
+  await act(async () => root.render(<History actions={actions} pageId="page" modeId={null} previewHost={null} onRestored={vi.fn()} />));
   const row = (version: number) => container.querySelector<HTMLButtonElement>(`[data-version="${version}"]`)!;
   const authors = () => [3, 2, 1].map(version => row(version).querySelector('.x > span')!.textContent);
   const open = (version: number) => act(async () => row(version).click());
@@ -47,9 +59,9 @@ it('a phone says which version stands over the canvas', async () => {
   document.body.append(container, canvas);
   const root = createRoot(container);
   onTestFinished(async () => { await act(async () => root.unmount()); container.remove(); canvas.remove(); });
-  await act(async () => root.render(<DesignWorkHistory phone pageId="page" modeId={null} previewHost={canvas} onRestored={vi.fn()} actions={{
+  await act(async () => root.render(<History phone pageId="page" modeId={null} previewHost={canvas} onRestored={vi.fn()} actions={{
     list: async () => ({ current: { headerVersion: 2, bodyVersion: 2 }, versions: [{ version: 1, savedAt: 1 }] }),
-    read: async () => ({ title: 'Pricing', preview: { work: createPricingWork() } }), restore: vi.fn(),
+    read: async () => retained, restore: vi.fn(),
   }} />));
   expect(canvas.querySelector('[role="status"]')).toBeNull();
   const row = container.querySelector<HTMLButtonElement>('[data-version="1"]')!;

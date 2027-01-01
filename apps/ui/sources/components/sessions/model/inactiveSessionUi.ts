@@ -1,4 +1,8 @@
 import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
+import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
+
 export type InactiveSessionNoticeKind = 'none' | 'not-resumable' | 'machine-offline';
 
 export type InactiveSessionUiState = Readonly<{
@@ -14,6 +18,8 @@ export function getInactiveSessionUiState(opts: {
     /** Earlier launch writers expose only the first message owned by the launch. */
     localLaunchStarting?: boolean;
     lifecycleStateReason?: HomeSessionLifecycleReason;
+    /** The scoped Machine row is retained with a revocation marker for its owner. */
+    machine?: Pick<Machine, 'revokedAt' | 'replacedByMachineId'> | null;
     /** The access-loss owner's answer (`isSessionMachineAccessRemoved`); the record alone doesn't decide it. */
     machineAccessRemoved?: boolean;
     /** Null means the viewer has no owner facts; it is not an unsupported-context verdict. */
@@ -33,7 +39,8 @@ export function getInactiveSessionUiState(opts: {
         return { shouldShowInput: true, inactiveStatusTextKey: null, noticeKind: 'none' };
     }
 
-    if (opts.lifecycleStateReason === MACHINE_DELETED_SESSION_LIFECYCLE_REASON) {
+    if (opts.lifecycleStateReason === MACHINE_DELETED_SESSION_LIFECYCLE_REASON
+        || (!opts.machineAccessRemoved && isMachineRevoked(opts.machine) && !isMachineReplaced(opts.machine))) {
         return { shouldShowInput: opts.allowInputWhileInactive === true || opts.isResumable === true,
             inactiveStatusTextKey: 'session.machineDeleted', noticeKind: 'none' };
     }

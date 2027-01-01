@@ -37,7 +37,7 @@ describe('cloudflareNamedRelayAccessProvider', () => {
         } } })).toBeNull();
         expect(cloudflareNamedRelayAccessProvider.status({ config: admitted, ctx }))
             .toEqual({ state: 'unknown', details: { reason: 'connector_verification_required' } });
-        for (const extra of [{ token: 'must-not-be-config' }, { machineId: 'other' }, { installationPublicKey: 'caller-key' }]) {
+        for (const extra of [{ token: 'must-not-be-config' }, { machineId: 'other' }, { installationMlDsa65PublicKey: 'caller-key' }]) {
             expect(parseRelayAccessConfig({ ...selected, config: { ...selected.config,
                 controller: { ...selected.config.controller, ...extra } } })).toBeNull();
         }

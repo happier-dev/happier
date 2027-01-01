@@ -12,9 +12,11 @@ export function reviewQaStartSeed(args: Readonly<{
     instructions?: string;
     address?: string;
     includeReview?: boolean;
+    exploreApp?: Readonly<{ machineId: string; cwd: string; workspaceId?: string }>;
 }>): ExecutionRunLauncherDraftSeed {
     const step = createReviewTryItStep();
-    const tryIt = args.address ? { ...step.tryIt, app: { url: args.address } } : step.tryIt;
+    const tryIt = { ...step.tryIt, ...(args.address ? { app: { url: args.address } } : {}),
+        ...(args.exploreApp ? { exploreApp: true as const } : {}) };
     const steps: ReviewDraftStep[] = [{ ...step, tryIt }];
     if (args.includeReview) {
         steps.unshift({ kind: 'review', reviewers: [], instructions: '' });
@@ -25,8 +27,14 @@ export function reviewQaStartSeed(args: Readonly<{
         instructions: args.instructions ?? '',
         extra: {
             ...(args.sessionId === null ? { target: { kind: 'detached' } } : {}),
+            ...(args.exploreApp ? { scope: 'repository', cwd: args.exploreApp.cwd } : {}),
             steps,
         },
     });
-    return { scope: args.scope, sessionId: args.sessionId, actionId: REVIEW_START_ACTION_ID_V1, input };
+    return {
+        scope: args.scope, actionId: REVIEW_START_ACTION_ID_V1, input,
+        ...(args.sessionId === null
+            ? { sessionId: null, ...(args.exploreApp ? { workspace: args.exploreApp } : {}) }
+            : { sessionId: args.sessionId }),
+    };
 }

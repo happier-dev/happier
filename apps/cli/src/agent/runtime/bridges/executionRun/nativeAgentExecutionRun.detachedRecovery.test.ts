@@ -59,7 +59,7 @@ import { codeModeStdioServer } from '@/mcp/runtime/codeModeMcp.testkit';
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createTempDir, removeTempDir, withTempDir } from '@/testkit/fs/tempDir';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
@@ -148,7 +148,7 @@ it('honors an explicit managed MCP exclusion without opening a native transport'
     const excluded = codeModeStdioServer('excluded', ['ordinary']);
     const settings = accountSettingsParse({ mcpServersStrictMode: true });
     const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
-        scopeKey: resolveAccountSettingsScopeKeyForToken('excluded-account'), settingsSecretsReadKeys: [], mcpServerCatalog: { status: 'ready', authority: 'active',
+        scopeKey: resolveAccountSettingsScopeKey({ token: 'excluded-account' }), settingsSecretsReadKeys: [], mcpServerCatalog: { status: 'ready', authority: 'active',
             revision: 1, diagnostics: [], catalog: { v: 1, servers: [excluded], bindings: [{ id: 'excluded-binding',
                 serverId: excluded.id, enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] } } };
     const requests: Parameters<AccountSettingsSnapshotResolver>[0][] = [];
@@ -221,7 +221,7 @@ it.each([false, true])('uses the detached Run requester’s MCP sign-in (on dema
         const prepare = async (accountId: string, hasOpener = true) => {
             const credentials = { token: accountId, encryption: null };
             const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
-                scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [],
+                scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [],
                 mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: {
                     v: 1, servers: [entry], bindings: [{ id: 'vendor-binding', serverId: entry.id, enabled: true,
                         target: { t: 'machine', machineId: 'machine' }, createdAt: 1, updatedAt: 1 }],
@@ -304,7 +304,7 @@ it.each([false, true])('materializes a Project-default MCP service (on demand: %
             actionsSettingsV1: { v: 1, actions: { 'artifact.create': { toolExposureModes: { agent: 'direct' } } } } });
         const requesterCredentials = { token: 'requester-token', encryption: null };
         const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
-            scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token),
+            scopeKey: resolveAccountSettingsScopeKey({ token: requesterCredentials.token }),
             settingsSecretsReadKeys: [], mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
                 catalog: { v: 1, servers: [selected, unselected, ...(onDemand ? [idle] : [])], bindings: [{ id: 'records-binding', serverId: selected.id,
                     enabled: true, target: { t: 'project', projectKey: 'project-one' }, createdAt: 1, updatedAt: 1 },
@@ -462,7 +462,7 @@ it('keeps a different admitted Project’s default MCP service out of the same d
         const settings = accountSettingsParse({ mcpServersStrictMode: true });
         const requesterCredentials = { token: 'requester-token', encryption: null };
         const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
-            scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token), settingsSecretsReadKeys: [],
+            scopeKey: resolveAccountSettingsScopeKey({ token: requesterCredentials.token }), settingsSecretsReadKeys: [],
             mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1,
                 servers: [projectOne, projectTwo],
                 bindings: [
@@ -550,7 +550,7 @@ it('records an indexed skill in the starter\'s Account through the detached Run 
         const requesterCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`, encryption: null };
         const settings = accountSettingsParse({});
         const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
-            scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token), settingsSecretsReadKeys: [],
+            scopeKey: resolveAccountSettingsScopeKey({ token: requesterCredentials.token }), settingsSecretsReadKeys: [],
             mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
                 catalog: { v: 1, servers: [], bindings: [] } },
             promptLibraryCatalog: { status: 'ready', diagnostics: [], rows: [{ revision: 1,
@@ -746,7 +746,7 @@ it.each([
     const projectRef = { serverId: 'home', projectKey: 'skill-project' };
     const organizationKey = { kind: 'project-organization' as const, ...projectRef };
     const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
-        scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token), settingsSecretsReadKeys: [],
+        scopeKey: resolveAccountSettingsScopeKey({ token: requesterCredentials.token }), settingsSecretsReadKeys: [],
         mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, servers: [], bindings: [] } },
         promptLibraryCatalog: { status: 'ready', diagnostics: [], rows: [{ revision: 1,
             record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'library-on', skillId: missingContent === 'plugin' ? removedPluginSkillId : 'library',
@@ -1638,7 +1638,7 @@ it('runs a read-only MCP tool of a detached Run for the owner’s turn and asks 
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
     const records = codeModeStdioServer('records', [{ name: 'read', annotations: { readOnlyHint: true } }, 'unmarked']);
     const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings: accountSettingsParse({}), rawSettings: {},
-        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
         savedSecretCatalogState: 'ready', savedSecretResources: [],
         mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, servers: [records],
             bindings: [{ id: 'binding', serverId: records.id, enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] } } };
@@ -1694,7 +1694,7 @@ it.each([
     });
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
     const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings: accountSettingsParse({}), rawSettings: {},
-        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
         savedSecretCatalogState: 'ready', savedSecretResources: [],
         mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: McpServerCatalogV1Schema.parse({ v: 1,
             servers: [{ id: 'child_ref', name: 'child_ref', transport: 'stdio', stdio: { command: process.execPath, args: ['--version'] },

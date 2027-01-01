@@ -43,6 +43,8 @@ export type BotTemplatePreviewProps = Readonly<{
     setup?: BotTemplateGiveSetup;
     /** Asks this template a question of the person's own; absent when nothing can answer here. */
     tryIt?: BotTemplateTryModel;
+    /** Beside the example's heading: what it is not. */
+    exampleNote?: string;
 }>;
 
 export type BotTemplateGiveSetup = Readonly<{ needs: readonly BotDraftNeed[]; onRepair: (key: string) => void }>;
@@ -121,8 +123,10 @@ export function BotTemplateSuggestedAutomationRows({ workflows, accounts, upkeep
         {workflows.map(workflow => {
             const followsSetting = workflow.kind === 'memoryUpkeep' && !upkeepStartsOff;
             const words = automationWords(workflow);
+            // The time leads, as it does for memory upkeep, and what it does then stands under it.
+            const timed = workflow.kind === 'inline' && words.when !== undefined;
             return <BotTemplateDisclosure key={workflow.key} testID={`bot-template-automation:${workflow.key}`}
-                title={words.title} description={words.when} picture={<AutomationPicture workflow={workflow} accounts={accounts} />} showCaret={followsSetting}
+                title={timed ? words.when! : words.title} description={timed ? words.title : words.when} picture={<AutomationPicture workflow={workflow} accounts={accounts} />} showCaret={followsSetting}
                 rightElement={followsSetting ? undefined
                     : <StatusPill variant="neutral" hideDot label={t('botTemplateRecipient.startsOff')} testID={`bot-template-automation:${workflow.key}:state`} />}>
                 <SectionContentRow showDivider={false}>
@@ -143,7 +147,9 @@ export function BotTemplateSuggestedAutomationRows({ workflows, accounts, upkeep
 }
 
 /** What a suggested Automation is, when it runs, who starts it and what it is told, in the words its own data gives. */
-function automationWords(workflow: SuggestedAutomation): Readonly<{ title: string; when?: string; told?: string;
+export function automationWords(workflow: SuggestedAutomation,
+    /** The schedule it has now, where the person changed the template's. */
+    schedule?: Readonly<{ kind: string; scheduleExpr?: string | null }>): Readonly<{ title: string; when?: string; told?: string;
     starter?: Readonly<{ icon: 'clock' | 'lightning'; text: string }> }> {
     const byTheClock = { icon: 'clock', text: t('botTemplates.byTheClock') } as const;
     if (workflow.kind === 'memoryUpkeep') {
@@ -155,7 +161,8 @@ function automationWords(workflow: SuggestedAutomation): Readonly<{ title: strin
         return { title: workflow.title, told, when: t('botTemplateRecipient.automationNeedsSource', { source: workflow.source.name }),
             starter: { icon: 'lightning', text: t('botTemplates.sourceStarts', { source: workflow.source.name }) } };
     }
-    const cron = workflow.trigger.kind === 'schedule' && workflow.trigger.schedule.kind === 'cron' ? workflow.trigger.schedule.scheduleExpr : null;
+    const set = schedule ?? (workflow.trigger.kind === 'schedule' ? workflow.trigger.schedule : undefined);
+    const cron = set?.kind === 'cron' ? set.scheduleExpr ?? null : null;
     return { title: workflow.title, told, when: cron ? formatCronSentence(cron) ?? undefined : undefined,
         starter: workflow.trigger.kind === 'schedule' ? byTheClock : undefined };
 }
@@ -248,10 +255,10 @@ export function botTemplateNeedLine(need: Need) {
  * as a person decides: its first task, what it needs, then everything it carries, complete, before
  * anything is created (MCP definitions stay visible, never folded).
  */
-export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true, upkeepStartsOff, summaryBeside, setup, tryIt }: BotTemplatePreviewProps) {
+export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true, upkeepStartsOff, summaryBeside, setup, tryIt, exampleNote }: BotTemplatePreviewProps) {
     const instructions = readRoleInlineInstructionsV1(content.startsAs.role.instructions);
     return <>
-        <BotTemplateExample content={content} tryIt={tryIt} />
+        <BotTemplateExample content={content} tryIt={tryIt} note={exampleNote} />
         {/* Both sections keep their place when empty, so every template reads the same way (lab r2 install-preview). */}
         <ItemGroup title={t('botTemplates.tryItWith')}>
             {content.firstTask ? <BotTemplateFirstTask task={content.firstTask} />

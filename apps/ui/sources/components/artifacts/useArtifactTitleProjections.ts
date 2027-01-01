@@ -7,6 +7,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import type { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 type ArtifactTitleState = Pick<ReturnType<typeof storage.getState>, 'artifacts' | 'profileScope'>;
 
@@ -24,6 +25,11 @@ function readOpenedArtifact(state: ArtifactTitleState, scope: ServerAccountScope
 const EMPTY_ARTIFACT_PROJECTIONS: readonly never[] = Object.freeze([]);
 const EMPTY_ARTIFACT_TITLES_SCOPE = Object.freeze({ artifacts: Object.freeze([]) });
 
+const projectTitle = (artifact: Extract<DecryptedArtifact, { isDecrypted: true }>) => artifact.title ?? null;
+type AddressedArtifactAccount = Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
+const readAddressedTitles = (account: AddressedArtifactAccount, ids: readonly string[], signal: AbortSignal) =>
+    account.readArtifactTitles(ids, signal);
+
 /** Exact Doc labels consume the canonical opened header, never an independently retained title. */
 export function useArtifactTitleProjections(
     scope: ServerAccountScope | null,
@@ -32,7 +38,20 @@ export function useArtifactTitleProjections(
     openedArtifactId?: string | null,
     lifetime?: ServerAccountScopeLifetime,
 ): readonly (string | null | undefined)[] {
-    const titles = useOpenedArtifactHeaderProjections(scope, artifactIds, artifact => artifact.title ?? null);
+    return useArtifactHeaderProjections(scope, artifactIds, projectTitle, active, openedArtifactId, lifetime, readAddressedTitles);
+}
+
+/** Projects the same hydrated Artifact header on the active or an addressed Home. */
+export function useArtifactHeaderProjections<T>(
+    scope: ServerAccountScope | null,
+    artifactIds: readonly string[],
+    project: (artifact: Extract<DecryptedArtifact, { isDecrypted: true }>) => T,
+    active = true,
+    openedArtifactId?: string | null,
+    lifetime?: ServerAccountScopeLifetime,
+    readAddressed?: (account: AddressedArtifactAccount, ids: readonly string[], signal: AbortSignal) => Promise<ReadonlyMap<string, T | null>>,
+): readonly (T | null | undefined)[] {
+    const headers = useOpenedArtifactHeaderProjections(scope, artifactIds, project);
     const presentedSignal = useLayoutPresentationSignal();
     const current = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope));
     const artifactIdsKey = artifactIds.join('\u0000');
@@ -42,7 +61,7 @@ export function useArtifactTitleProjections(
     const [addressedRead, setAddressedRead] = React.useState<Readonly<{
         lifetime: ServerAccountScopeLifetime;
         key: string;
-        titles: readonly (string | null | undefined)[];
+        headers: readonly (T | null | undefined)[];
     }> | null>(null);
     const readKey = `${scope?.serverId}\u0000${scope?.accountId}\u0000${artifactIdsKey}`;
     const [absentReadKey, setAbsentReadKey] = React.useState<string | null>(null);
@@ -64,11 +83,15 @@ export function useArtifactTitleProjections(
                     signal.throwIfAborted();
                     const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
                     try {
-                        const opened = await account.readArtifactTitles(ids, signal);
+                        const opened = readAddressed ? await readAddressed(account, ids, signal)
+                            : new Map((await account.readArtifactHeaders(ids, { signal })).map((result, index) => {
+                                const row = result.status === 'fulfilled' ? result.value : null;
+                                return [ids[index]!, row?.isDecrypted ? project(row) : null] as const;
+                            }));
                         if (!signal.aborted) setAddressedRead({
                             lifetime: addressedLifetime,
                             key: readKey,
-                            titles: artifactIdsRef.current.map(id => id === openedArtifactId ? undefined : opened.get(id) ?? null),
+                            headers: artifactIdsRef.current.map(id => id === openedArtifactId ? undefined : opened.get(id) ?? null),
                         });
                     } finally { account.dispose(); }
                 })(), { tag: 'artifacts.hydrateAddressedTitles' });
@@ -93,14 +116,14 @@ export function useArtifactTitleProjections(
             stop = start(presented);
         });
         return () => { unsubscribe(); stop?.(); };
-    }, [active, scope?.serverId, scope?.accountId, current, addressedLifetime, artifactIdsKey, openedArtifactId, presentedSignal]);
+    }, [active, scope?.serverId, scope?.accountId, current, addressedLifetime, artifactIdsKey, openedArtifactId, presentedSignal, project, readAddressed]);
     return React.useMemo(() => {
-        if (addressedRead?.lifetime === addressedLifetime && addressedRead?.key === readKey) return addressedRead.titles;
+        if (addressedRead?.lifetime === addressedLifetime && addressedRead?.key === readKey) return addressedRead.headers;
         // The opened item loads itself, so this read says nothing about it.
         return absentReadKey === readKey
-            ? titles.map((title, index) => artifactIdsRef.current[index] === openedArtifactId ? title : title ?? null)
-            : titles;
-    }, [absentReadKey, addressedLifetime, addressedRead, openedArtifactId, readKey, titles]);
+            ? headers.map((header, index) => artifactIdsRef.current[index] === openedArtifactId ? header : header ?? null)
+            : headers;
+    }, [absentReadKey, addressedLifetime, addressedRead, openedArtifactId, readKey, headers]);
 }
 
 /** Reads a projection of already hydrated headers without starting another fetch. */

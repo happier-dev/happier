@@ -72,6 +72,13 @@ export const askSomebody = createAskSomebodyTranslations({
         notYours: 'Només qui és propietari del xat pot cedir aquesta pregunta',
         notKnown: 'Encara no sabem si aquesta pregunta es pot cedir',
     },
+    needsPerson: {
+        action: 'Només ho pot fer una persona, a Happier.',
+        question: 'Ho ha de respondre una persona, a la sessió on s’ha fet la pregunta.',
+        secret: 'Es demana un secret. Ho ha de respondre una persona, a la sessió on s’ha fet la pregunta.',
+        money: 'És una qüestió de diners. Ho ha de respondre una persona, a la sessió on s’ha fet la pregunta.',
+        customers: 'És un missatge a un client. Ho ha de respondre una persona, a la sessió on s’ha fet la pregunta.',
+    },
     shareEditLine: ({ name, level }) => `${name} pot llegir aquesta sessió, però no respondre-hi. Dona-li primer «${level}».`,
     changed: 'Aquesta pregunta ha canviat mentrestant. Tanca això i torna-ho a mirar.',
     failed: "No s’ha pogut enviar la pregunta.",

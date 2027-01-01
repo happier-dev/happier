@@ -10,7 +10,7 @@ import { useSetting } from '@/sync/store/settingsReadHooks';
 import { buildVoiceBrief } from '@/voice/context/buildVoiceBrief';
 import { voiceHooks } from '@/voice/context/voiceHooks';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
-import { getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId, getVoiceSessionSnapshot, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId, getVoiceSessionSnapshot, interruptVoiceSessionReply, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import type { VoiceSessionSnapshot, VoiceSessionStatus } from '@/voice/session/types';
 
 import { registerVoiceBriefOperations, resumeVoiceBriefHomeRequest, voiceBriefOperationResult, voiceBriefUnavailable, type VoiceBriefOperation, type VoiceBriefOperationOutcome, type VoiceBriefScope } from './voiceBriefActionRuntime';
@@ -59,7 +59,7 @@ export function useVoiceBriefRequest(onClose?: () => void): {
     const [delivery, setDelivery] = React.useState<Delivery>('waiting');
     const [retryRequired, setRetryRequired] = React.useState(false);
     const pending = React.useRef<PendingBrief | null>(null);
-    const sentBrief = React.useRef<{ request: PendingBrief; previous: VoiceSessionSnapshot; ended: boolean } | null>(null);
+    const sentBrief = React.useRef<{ request: PendingBrief; previous: VoiceSessionSnapshot | null; ended: boolean } | null>(null);
     const [canStopReply, setCanStopReply] = React.useState(false);
     const started = React.useRef(false);
     const initialized = React.useRef(false);
@@ -83,9 +83,13 @@ export function useVoiceBriefRequest(onClose?: () => void): {
         // Retire before transport delivery: synchronous provider publication cannot send twice.
         pending.current = null;
         started.current = true;
-        const reply = { request, previous: snapshot, ended: false };
+        const reply: NonNullable<typeof sentBrief.current> = { request, previous: null, ended: false };
         sentBrief.current = reply;
-        const next = voiceHooks.onBriefRequested(snapshot.sessionId, current.current.inboxByScope[request.scope]) ? 'sent' : 'refused';
+        const next = voiceHooks.onBriefRequested(snapshot.sessionId, current.current.inboxByScope[request.scope], () => {
+            if (sentBrief.current !== reply || reply.ended || !request.accountLifetime.isCurrent()) return false;
+            reply.previous = getVoiceSessionSnapshot();
+            return true;
+        }) ? 'sent' : 'refused';
         if (next === 'refused') sentBrief.current = null;
         setCanStopReply(next === 'sent' && !reply.ended);
         setDelivery(next);
@@ -100,15 +104,15 @@ export function useVoiceBriefRequest(onClose?: () => void): {
                 const next = getVoiceSessionSnapshot();
                 const previous = reply.previous;
                 const speaking = next.mode === 'speaking';
-                const newInput = (next.inputHeld && !previous.inputHeld)
+                const newInput = previous && ((next.inputHeld && !previous.inputHeld)
                     || (next.mode !== previous.mode && (next.mode === 'listening' || next.mode === 'transcribing'))
-                    || (!speaking && next.silentSince != null && next.silentSince !== previous.silentSince);
+                    || (!speaking && next.silentSince != null && next.silentSince !== previous.silentSince));
                 if (next.status !== 'connected' || getVoiceSessionAttemptId() !== reply.request.attemptId
-                    || !reply.request.accountLifetime.isCurrent() || newInput || (previous.mode === 'speaking' && !speaking)) {
+                    || !reply.request.accountLifetime.isCurrent() || newInput || (previous?.mode === 'speaking' && !speaking)) {
                     reply.ended = true;
                     setCanStopReply(false);
                 }
-                reply.previous = next;
+                if (previous) reply.previous = next;
             }
             deliverWhenConnected();
         };
@@ -135,10 +139,13 @@ export function useVoiceBriefRequest(onClose?: () => void): {
         if (operation === 'stop') {
             const reply = sentBrief.current;
             if (!reply || reply.ended) return { ok: false, errorCode: 'voice_brief_stop_unavailable' };
-            const stop = owner.voice.canBargeIn ? owner.voice.onBargeIn
-                : owner.voice.canCancelTurn ? owner.voice.onCancelTurn : null;
-            if (!stop) return { ok: false, errorCode: 'voice_brief_stop_unavailable' };
-            const status = observeBriefControlResult(stop(), (accepted) => {
+            if (!reply.previous) {
+                reply.ended = true;
+                setCanStopReply(false);
+                setDelivery('stopped');
+                return voiceBriefOperationResult('stopped');
+            }
+            const status = observeBriefControlResult(interruptVoiceSessionReply(reply.request.attemptId), (accepted) => {
                 if (!accepted || sentBrief.current !== reply || !isActionCurrent() || !owner.accountLifetime.isCurrent()
                     || owner.attemptId !== getVoiceSessionAttemptId()) return;
                 reply.ended = true;
@@ -153,7 +160,7 @@ export function useVoiceBriefRequest(onClose?: () => void): {
             || (!retryAvailable && !(owner.delivery === 'refused' && owner.voice.canStop)))) {
             return { ok: false, errorCode: 'voice_brief_not_retryable' };
         }
-        if (operation === 'request' && pending.current) return voiceBriefOperationResult(deliverWhenConnected() ?? 'waiting');
+        if (pending.current) return voiceBriefOperationResult(deliverWhenConnected() ?? 'waiting');
         const request = { attemptId: getVoiceSessionAttemptId(), scope: operation === 'retry' ? owner.scope : requestedScope,
             accountLifetime: captureActiveServerAccountScopeCurrentness() };
         pending.current = request;
@@ -220,7 +227,7 @@ export function useVoiceBriefRequest(onClose?: () => void): {
     const waitingUnavailable = briefNeedsRecovery(delivery, voice, snapshot.status, retryRequired, started.current);
     return {
         brief, voice, delivery, waitingUnavailable, actionReady,
-        canStopReply: canStopReply && (voice.canCancelTurn || voice.canBargeIn),
+        canStopReply,
         retry: () => dispatch('retry'),
         stopReply: () => dispatch('stop'),
         closeBrief: () => dispatch('close'),

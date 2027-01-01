@@ -240,7 +240,7 @@ describe('socket update handling cursor isolation', () => {
         expect(storage.getState().sessionListRowsByServerId[account.serverId][sessionId].metadata?.path).toBe('/new-work');
     });
 
-    it('targets an absent envelope and clears pending availability when a valid socket envelope arrives', async () => {
+    it('preserves the known Session owner when a new-session event restores its envelope', async () => {
         const { Encryption } = await import('@/sync/encryption/encryption');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { sealEncryptedDataKeyEnvelopeV1} = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
@@ -263,6 +263,7 @@ describe('socket update handling cursor isolation', () => {
             ...buildSession(sessionId),
             encryptionMode: 'e2ee',
             encryptedContentAvailability: 'encrypted_access_pending',
+            ownerAccountId: 'session-owner',
         }]);
         const hydrateSessionById = vi.fn();
         const params = buildBaseParams({
@@ -298,6 +299,7 @@ describe('socket update handling cursor isolation', () => {
         expect(storage.getState().sessions[sessionId]).toMatchObject({
             metadata,
             encryptedContentAvailability: 'ready',
+            ownerAccountId: 'session-owner',
         });
         await expect(encryption.getSessionEncryption(sessionId)!.decryptRaw(ciphertext)).resolves.toEqual(metadata);
         expect(params.invalidateSessions).not.toHaveBeenCalled();

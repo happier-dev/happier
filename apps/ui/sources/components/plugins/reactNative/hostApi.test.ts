@@ -2212,7 +2212,7 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         // permanent capability verdict.
         let daemonReachable = false;
         let targetReadTimedOut = false;
-        const unavailableMessage = 'NLDW6-3-11-20 · f759 is unavailable for this operation.';
+        const unavailableMessage = 'NODE6-3-11-20 · f759 is unavailable for this operation.';
         const host = createPluginSurfaceHostApi({
             surfaceContext: surface,
             handlers: {

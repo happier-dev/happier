@@ -3,6 +3,7 @@ import { Text } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -40,7 +41,7 @@ describe('machine sharing requests', () => {
         { principal: { kind: 'group', teamId, groupId }, resolved: group, name: groupName, id: groupId },
     ];
 
-    function MachineAccessApproval({ actionId, actionArgs, title, serverId }: Readonly<{ actionId: string; actionArgs: Readonly<{ machineId: string }>; title: string; serverId: string }>) {
+    function MachineAccessApproval({ actionId, actionArgs, title, serverId }: Readonly<{ actionId: string; actionArgs: Readonly<{ serverId: string; machineId: string; principal?: unknown; level?: string; accessClass?: string }>; title: string; serverId: string }>) {
         const preview = { actionId, actionArgs, summary: `${title}.` };
         const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' },
             requestedSurface: 'cli', summary: storedShare(title, actionArgs.machineId), actionId, actionArgs, preview, approval: { flow: 'deferred', result: 'required' },
@@ -95,6 +96,78 @@ describe('machine sharing requests', () => {
                 });
                 expect(screen.getTextContent()).not.toContain(sharedMachineId);
                 expect(screen.getTextContent()).not.toContain(id);
+            } finally { await screen.unmount(); }
+        }
+    });
+
+    it('names the computer and the person in the reason of a share that failed, as the row above does', async () => {
+        const home = await harness.addHome({ name: 'Home', serverUrl: 'https://share-failed.test', accountId: 'viewer' });
+        harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [recipients[0]!.resolved] } });
+        storage.getState().applyMachines([createMachineFixture({ id: namedMachineId,
+            metadata: createMachineMetadataFixture({ displayName: 'Build runner' }) })], true, { sourceServerId: home });
+        const actionId = 'machines.access.grant.set';
+        const actionArgs = { serverId: home, machineId: namedMachineId, principal: person, level: 'view' };
+        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'failed', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'cli' },
+            requestedSurface: 'cli', summary: storedShare('Share a machine', namedMachineId), actionId, actionArgs,
+            preview: { actionId, actionArgs, summary: 'Share a machine.' }, approval: { flow: 'deferred', result: 'required' },
+            decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: { executedAtMs: 2, ok: false, error: 'recipient_encryption_incompatible', errorCode: 'recipient_encryption_incompatible' },
+            executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId: home,
+                serverIdentityId: 'srv_home', accountId: 'viewer', actionId, requestId: 'request' } });
+        const header = buildApprovalRequestArtifactHeaderV1(request);
+        const artifact = { id: 'share-failed', title: request.summary, isDecrypted: true as const, header, rawHeader: header, headerVersion: 1,
+            body: JSON.stringify(request), bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2, serverId: home };
+        const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} onPress={() => {}} />);
+        try {
+            await vi.waitFor(() => expect(String(screen.findByTestId('inbox.approval.share-failed')?.props.accessibilityLabel))
+                .toContain(t('machines.sharing.incompatible', { machine: 'Build runner', person: 'Ada Lovelace' })));
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        ['full', 'machines.sharing.accessClass.full'],
+        ['restricted', 'machines.sharing.accessClass.restricted'],
+        [undefined, 'machines.sharing.approval.accountAccessUnsetFact'],
+    ] as const)('names the Account access on the Inbox row that asks to share (%s)', async (accessClass, word) => {
+        const home = await harness.addHome({ name: 'Home', serverUrl: `https://share-class-${accessClass}.test`, accountId: 'viewer' });
+        harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [recipients[0]!.resolved] } });
+        const screen = await renderScreen(<MachineAccessApproval actionId="machines.access.grant.set" title="Share a machine" serverId={home}
+            actionArgs={{ serverId: home, machineId: unnamedMachineId, principal: person, level: 'view', ...(accessClass ? { accessClass } : {}) }} />);
+        try {
+            await vi.waitFor(() => expect(String(screen.findByTestId('inbox.approval.share-approval')?.props.accessibilityLabel))
+                .toContain(joinHappierFacts('Ada Lovelace', t('machines.sharing.use'), t(word))));
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        ['member', 'machines.sharing.memberUsersLead', 'machines.sharing.memberUsersDetail'],
+        ['sharedAgent', 'machines.sharing.trustedOsLead', 'machines.sharing.trustedOsDetail'],
+        ['unknown', 'machines.sharing.recipientTrustLead', 'machineDetailPage.security.admin.isolationUnknown'],
+    ] as const)('words whom to trust from how other people\'s work runs there (%s)', async (runAs, lead, detail) => {
+        const home = await harness.addHome({ name: 'Home', serverUrl: `https://share-trust-${runAs}.test`, accountId: 'viewer' });
+        harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [recipients[0]!.resolved] } });
+        // Another device may never have read that Machine: its card then claims no shared user.
+        if (runAs !== 'unknown') {
+            const base = createMachineFixture({ id: namedMachineId, metadata: createMachineMetadataFixture({ displayName: 'Build runner', platform: 'linux',
+                agentIsolation: { enabled: true, ...(runAs === 'member' ? { memberProvisioning: 'linuxUsersV1' as const } : {}) } }) });
+            storage.getState().applyMachines([{ ...base, daemonState: { ...base.daemonState!,
+                agentIsolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } } }], true, { sourceServerId: home });
+        }
+        const machine = runAs === 'unknown' ? t('machines.sharing.approval.unnamed.machine') : 'Build runner';
+        const target = { serverId: home, machineId: runAs === 'unknown' ? unnamedMachineId : namedMachineId };
+        for (const [actionId, title, actionArgs] of [
+            ['machines.access.grant.set', 'Share a machine', { ...target, principal: person, level: 'view' }],
+            ['machines.access.prepareKeys', 'Prepare secure machine access', target],
+        ] as const) {
+            const screen = await renderScreen(<ApprovalPreviewSummary preview={{ actionId, actionArgs, summary: `${title}.` }}
+                request={{ actionId, actionArgs, status: 'open' }} serverId={home} />);
+            try {
+                await vi.waitFor(() => {
+                    const text = screen.getTextContent();
+                    expect(text.split(t(lead, { machine }))).toHaveLength(2);
+                    expect(text.split(t(detail, { machine }))).toHaveLength(runAs === 'unknown' ? 1 : 2);
+                    expect(text.includes(t('machines.sharing.trustedOsDetail', { machine }))).toBe(runAs === 'sharedAgent');
+                });
             } finally { await screen.unmount(); }
         }
     });

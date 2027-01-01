@@ -1,3 +1,5 @@
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { ApiTokenOperationError } from "@/app/auth/auth";
@@ -11,10 +13,9 @@ import { DiscussionModelSessionCreationProofV1Schema, buildDiscussionModelSessio
 import { DeploymentPrepareInputV1Schema, deriveDeploymentPrepareSessionSpawnInputV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { verifyExternalActionMachineRpcRequestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionDiscussionParticipantV1Schema } from '@happier-dev/protocol/sessions/creation/sessionDiscussionParticipantV1';
-import { DiscussionModelParticipantLaunchV1Schema } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { DiscussionStoredParticipantLaunchV1Schema, isDiscussionCrewParticipantLaunch, isDiscussionSealedParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
@@ -29,7 +30,7 @@ const MACHINE_BIRTH_AUTH_SELECT = {
     id: true,
     accountId: true,
     installationId: true,
-    installationPublicKey: true,
+    installationMlDsa65PublicKey: true,
     revokedAt: true,
     replacedByMachineId: true,
 } as const;
@@ -91,20 +92,15 @@ async function isDeploymentPrepareBirthInTx(tx: Tx, accountId: string,
     } else if (binding.accountEncryptionMode !== 'e2ee'
         || sourceExecution.params !== undefined && typeof sourceExecution.params !== 'string') return false;
     // Root admission already chose this installation. Birth verifies its current
-    // key and custody, without introducing another permission decision.
+    // key and custody, without introducing another permission decision. The same
+    // installation signs the complete source execution as part of this proof.
     const machine = await tx.machine.findUnique({
         where: { id: binding.machineId },
-        select: { accountId: true, installationId: true, installationPublicKey: true },
+        select: { accountId: true, installationId: true, installationMlDsa65PublicKey: true },
     });
-    return !!machine?.installationPublicKey && machine.installationId === binding.installationId
+    return !!machine?.installationMlDsa65PublicKey && machine.installationId === binding.installationId
         && machine.accountId === binding.custodianAccountId
-        && verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild,
-            authorizationToken: execution.authorization.token, requesterAccountContext: execution.authorization.requesterAccountContext,
-            effectActionId: execution.effectActionId, target: execution.target, installationId: execution.installationId,
-            method: sourceExecution.method, requestId: sourceExecution.requestId,
-            ...(sourceExecution.params === undefined ? {} : { params: sourceExecution.params }),
-            publicKey: machine.installationPublicKey, signature: execution.machineSignature })
-        && verifyMachineInstallationProof({ publicKey: machine.installationPublicKey, proof,
+        && verifyMachineInstallationProof({ publicKey: machine.installationMlDsa65PublicKey, proof,
             payload: buildSessionActionChildCreationProofPayloadV1({ sourceExecution, machineAdmission, body }) });
 }
 
@@ -121,7 +117,7 @@ async function isCurrentDiscussionModelBirthInTx(tx: Tx, accountId: string,
     const { binding, modelBirth } = authorization;
     const parsed = DiscussionModelSessionCreationProofV1Schema.safeParse(modelBirth.proof);
     const ref = SessionDiscussionParticipantV1Schema.safeParse(modelBirth.body.discussionParticipant);
-    const launch = DiscussionModelParticipantLaunchV1Schema.safeParse(modelBirth.body.discussionParticipantLaunch);
+    const launch = DiscussionStoredParticipantLaunchV1Schema.safeParse(modelBirth.body.discussionParticipantLaunch);
     if (!parsed.success || !ref.success || !launch.success || binding.actionId !== 'discussion.second_opinion.start'
         || modelBirth.body.originKind !== 'discussion' || binding.accountId !== accountId
         || modelBirth.body.tag !== deriveSessionCreationTagV1({ callerCreationNamespace: JSON.stringify(['discussion-participant', ref.data.discussionId]),
@@ -129,10 +125,15 @@ async function isCurrentDiscussionModelBirthInTx(tx: Tx, accountId: string,
     const { sourceExecution, machineAdmission, proof } = parsed.data;
     const execution = sourceExecution.externalActionExecution;
     if (!sameStrictJsonValue(execution.authorization.binding, binding) || machineAdmission.actorAccountId !== accountId
-        || machineAdmission.machineId !== launch.data.executionTarget.machineId
         || execution.installationId !== binding.installationId || !sourceExecution.originalActionEnvelope
         || !isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: binding.actionId, machineId: binding.machineId,
             envelope: sourceExecution.originalActionEnvelope })) return false;
+    if (isDiscussionSealedParticipantLaunch(launch.data)) {
+        // The signed encrypted child selects the target. Home can compare only its reserved launch tag.
+        if (sourceExecution.originalActionEnvelope.v !== 2 || typeof sourceExecution.params !== 'string') return false;
+    } else if (isDiscussionCrewParticipantLaunch(launch.data) || machineAdmission.machineId !== launch.data.executionTarget.machineId) {
+        return false;
+    }
     const discussion = await tx.discussion.findUnique({ where: { id: ref.data.discussionId },
         select: { ownerAccountId: true, creationLocalId: true, archivedAt: true } });
     if (!discussion || discussion.archivedAt || discussion.ownerAccountId !== accountId) return false;
@@ -141,7 +142,7 @@ async function isCurrentDiscussionModelBirthInTx(tx: Tx, accountId: string,
         const derived = readDiscussionSecondOpinionModelChildV1(sourceExecution.originalActionEnvelope.input,
             machineAdmission.machineId, wrapper.success ? wrapper.data.input : sourceExecution.params);
         if (!derived?.spawn || !sameStrictJsonValue(derived.spawn.discussionParticipant, ref.data)
-            || discussion.creationLocalId !== derived.root.retry.creationLocalId) return false;
+            || discussion.creationLocalId !== derived.root.retry.creationLocalId || !derived.matchesLaunch(launch.data)) return false;
     }
     const sameMachine = binding.machineId === machineAdmission.machineId;
     const [machines, admission, separateSourceAdmission] = await Promise.all([
@@ -163,7 +164,7 @@ async function isCurrentDiscussionModelBirthInTx(tx: Tx, accountId: string,
     const machineById = new Map(machines.map(machine => [machine.id, machine]));
     const source = machineById.get(binding.machineId) ?? null;
     const target = machineById.get(machineAdmission.machineId) ?? null;
-    if (!source?.installationPublicKey || !target?.installationPublicKey
+    if (!source?.installationMlDsa65PublicKey || !target?.installationMlDsa65PublicKey
         || classifyMachineAvailabilityState(source) !== 'available' || classifyMachineAvailabilityState(target) !== 'available'
         || source.installationId !== binding.installationId || target.installationId !== machineAdmission.installationId
         || target.accountId !== machineAdmission.custodianAccountId || source.accountId !== binding.custodianAccountId
@@ -175,17 +176,20 @@ async function isCurrentDiscussionModelBirthInTx(tx: Tx, accountId: string,
             requesterAccountContext: execution.authorization.requesterAccountContext, effectActionId: execution.effectActionId,
             target: execution.target, installationId: execution.installationId, method: sourceExecution.method,
             requestId: sourceExecution.requestId, ...(sourceExecution.params === undefined ? {} : { params: sourceExecution.params }),
-            publicKey: source.installationPublicKey, signature: execution.machineSignature })
-        || !verifyMachineInstallationProof({ publicKey: target.installationPublicKey, proof,
+            publicKey: source.installationMlDsa65PublicKey, signature: execution.machineSignature })
+        || !verifyMachineInstallationProof({ publicKey: target.installationMlDsa65PublicKey, proof,
             payload: buildDiscussionModelSessionCreationProofPayloadV1({ sourceExecution, machineAdmission, body: modelBirth.body }) })) return false;
     if (binding.sessionActionOrigin && (!binding.sessionActionSource
         || !await hasCurrentSessionActionRpcSourceBindingInTx(tx, { accountId, ...binding.sessionActionSource,
             sourceSessionId: binding.sessionActionOrigin.caller.sessionId }))) return false;
     const principal = verifiedPrincipal ?? await verifyCurrentExternalActionPrincipalInTx(tx, binding);
     if (!principal) return false;
-    return (await readDiscussionParticipantBirthAdmissionInTx(tx, { accountId, discussionParticipant: ref.data, launch: launch.data,
+    const admitted = await readDiscussionParticipantBirthAdmissionInTx(tx, { accountId, discussionParticipant: ref.data, launch: launch.data,
         authentication: { env: modelBirth.env, authority: principal.authority,
-            authenticationEvidence: principal.authenticationEvidence } })).ok;
+            authenticationEvidence: principal.authenticationEvidence } });
+    if (!admitted.ok) return false;
+    const retained = admitted.value.launch;
+    return isDiscussionSealedParticipantLaunch(retained) ? !retained.crewInvitation : !isDiscussionCrewParticipantLaunch(retained);
 }
 
 async function isCurrentSessionSpawnBirthInTx(

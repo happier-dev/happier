@@ -1,3 +1,5 @@
+import { SessionStartSettingsV1Schema } from '../sessions/creation/sessionStartProvenanceV1.js';
+import { HostedRunStartedByV1Schema } from '../sessions/relations/startedByV1.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../registries/registryCopyLineageSchemasV1.js';
 import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/storeWorkflowAutomationRecipeV1.js';
@@ -5,6 +7,7 @@ import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 export { WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1 } from '../actions/approvedOperationV1.js';
+import { WorkflowMetricCrossingV1Schema } from './workflowMetricAnomalyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AdmittedPresetSecretBindingsV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
@@ -34,6 +37,7 @@ import { WorkflowLeafExecutionTargetV1Schema as WorkflowRunExecutionTargetV1Sche
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionIdV1Schema, WorkflowRunIdV1Schema, WorkflowRunSeedAddressV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 export { WorkflowArtifactRevisionV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 import { WorkflowInvocationPathV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema } from './workflowProgressV1.js';
+import { WorkflowRunStepSettingsV1Schema } from './workflowRunStepSettingsV1.js';
 import { WorkflowSeriesConditionV1Schema } from './workflowReferenceV1.js';
 import { WorkflowAcceptedTestSelectionV1Schema } from './workflowTestSelectionV1.js';
 import { DiscussionAddressV1Schema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
@@ -259,6 +263,9 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
   actionInput: z.optional(z.record(z.string(), StrictJsonValueSchema)),
 }));
 export type WorkflowMaterializedLeafV1 = z.infer<typeof WorkflowMaterializedLeafV1Schema>;
+/** An interface keeps its name in declarations; written out, this list is most of every snapshot type that holds it. */
+export interface WorkflowMaterializedLeavesV1SchemaType extends z.ZodMiniArray<typeof WorkflowMaterializedLeafV1Schema> {}
+const WorkflowMaterializedLeavesV1Schema: WorkflowMaterializedLeavesV1SchemaType = lazyZodSchema(() => z.array(WorkflowMaterializedLeafV1Schema));
 export const WorkflowFrozenChildrenV1Schema = lazyZodSchema(() => z.record(WorkflowDefinitionRefV1StringSchema, WorkflowDefinitionV1Schema));
 
 
@@ -287,6 +294,7 @@ const WorkflowRunOpenedSeedV1Schema = lazyZodSchema(() => {
       index: WorkflowRunInvocationIndexV1Schema,
       progress: z.strictObject({ invocationPath, attempt, blockKind, frame, container, result, reading,
         wait: z.optional(z.strictObject({ waitEndsAt, dateOnly })),
+        stepSettings: z.optional(WorkflowRunStepSettingsV1Schema),
         /** Captured Goal revision from the completed Agent step's input. */
         judgedGoalRevision: z.optional(z.nullable(SessionWorkStateIdentifierV1Schema)),
         /** The reason code and, for quiet stops, the resolved explanation. */
@@ -303,10 +311,17 @@ export const WorkflowRunExecutionSeedV1Schema = lazyZodSchema(() => z.discrimina
 ]));
 export type WorkflowRunExecutionSeedV1 = z.infer<typeof WorkflowRunExecutionSeedV1Schema>;
 
+export const WorkflowMorningDigestSpanV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('previous_run'), since: z.number().check(z.int(), z.nonnegative()) }),
+  z.strictObject({ kind: z.literal('first'), periodMs: z.number().check(z.int(), z.positive()) }),
+]));
+export type WorkflowMorningDigestSpanV1 = z.infer<typeof WorkflowMorningDigestSpanV1Schema>;
+
 /** On an encrypted Account, the Team the starting device knows this Run is for. Only its members get the Run's key. */
 const workflowRunSealedTeam = () => z.optional(z.string().check(z.minLength(1)));
 
 const workflowMaterializationFields = () => ({
+  startSettingsApplied: z.optional(SessionStartSettingsV1Schema),
   keepPassedTestFilms: z.optional(z.literal(true)),
   testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
   triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
@@ -319,7 +334,7 @@ const workflowMaterializationFields = () => ({
   workCapacityShareV1: z.optional(z.number().check(z.int(), z.nonnegative())),
   roleOverrides: z.optional(WorkflowRoleOverridesV1Schema),
   authoredDefinition: WorkflowDefinitionV1Schema,
-  materializedLeaves: z.array(WorkflowMaterializedLeafV1Schema),
+  materializedLeaves: WorkflowMaterializedLeavesV1Schema,
   frozenChildren: WorkflowFrozenChildrenV1Schema,
   /** Who saved each saved Workflow or repository file inside this one, null when nobody is named. Absent when there is none. */
   frozenChildrenSavedBy: z.optional(z.record(WorkflowDefinitionRefV1StringSchema, z.nullable(WorkflowDefinitionSavedByV1Schema))),
@@ -330,6 +345,7 @@ const workflowMaterializationFields = () => ({
 export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('direct'),
   originSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
+  executionRunStarter: z.optional(HostedRunStartedByV1Schema),
   discussion: z.optional(WorkflowDiscussionOriginV1Schema),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
   /** The Review owner started this round with the accepted Workflow inputs. */
@@ -365,6 +381,10 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type WorkflowAcceptedOriginV1 = z.infer<typeof WorkflowAcceptedOriginV1Schema>;
 
+export function workflowResultFollowsRunV1(accepted: Readonly<{ origin?: WorkflowAcceptedOriginV1 }>): boolean {
+  return accepted.origin?.executionRunStarter !== undefined;
+}
+
 export const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('automation'),
   automationId: asProtocolZod(AutomationIdV1Schema),
@@ -376,6 +396,9 @@ export const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.st
 }));
 
 const WorkflowAcceptedSnapshotAutomationV1Schema = lazyZodSchema(() => z.strictObject({
+  /** The original observation, carried into the accepted Run and reused on resume. */
+  homeViewCheckCrossing: z.optional(WorkflowMetricCrossingV1Schema),
+  morningDigestSpan: z.optional(WorkflowMorningDigestSpanV1Schema),
   checkNow: z.optional(WorkflowSeriesConditionV1Schema),
   subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   ...workflowMaterializationFields(),
@@ -541,6 +564,7 @@ export const WorkflowAcceptedDirectSourceV1Schema = lazyZodSchema(() => z.discri
 ]));
 
 const WorkflowAcceptedSnapshotDirectV1Schema = lazyZodSchema(() => z.strictObject({
+  morningDigestSpan: z.optional(WorkflowMorningDigestSpanV1Schema),
   subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   ...workflowMaterializationFields(),
   definition: WorkflowDefinitionV1Schema,

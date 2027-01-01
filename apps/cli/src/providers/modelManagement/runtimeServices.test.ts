@@ -59,7 +59,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createBrokerProviderRegistry } from '@/providers/broker/providerBroker.testkit';
 import { commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { refreshActiveProviderConnectionsCatalog, refreshDemandedActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
 import * as accountSnapshots from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -617,7 +617,7 @@ afterEach(async () => {
 it('returns a typed projection failure and content-free cause when the credential file boundary throws', async () => {
   const failureCause = { phase: 'provider.credentials_read', errorClass: 'Error', errorCode: null, httpStatus: null } as const;
   setActiveAccountSettingsSnapshot({ ...providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1),
-    scopeKey: resolveAccountSettingsScopeKeyForToken('projection-account'), providerConnectionsCatalog: undefined });
+    scopeKey: resolveAccountSettingsScopeKey({ token: 'projection-account' }), providerConnectionsCatalog: undefined });
   vi.spyOn(persistence, 'readStoredCredentials').mockRejectedValue(Object.assign(new ReferenceError('private-credential-value'), { failureCause }));
   const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
   const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a',
@@ -633,7 +633,7 @@ it('returns a typed projection failure and content-free cause when the credentia
 
 it('settles steady source-any eligibility across three Agents without replaying catalog observation behind history', async () => {
   const credentials = { token: 'eligibility-steady-polling', encryption: null };
-  const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+  const scopeKey = resolveAccountSettingsScopeKey(credentials);
   const { catalog } = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1);
   setActiveAccountSettingsSnapshot({ ...providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1),
     scopeKey, providerConnectionsCatalog: { status: 'ready', revision: 1, catalog,
@@ -752,7 +752,7 @@ it.each(['owner', 'joined'] as const)('cancels %s broker eligibility while the A
   const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [] } });
   const credentials = { token: 'eligibility-cancellation', encryption: null };
   const snapshot = providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1);
-  setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+  setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials),
     providerConnectionsCatalog: undefined });
   const readCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
   const controller = new AbortController();
@@ -811,7 +811,7 @@ async function runtimeStoreWithState(state = createEmptyProviderRuntimeStateFile
 it.each(['projection', 'manualAdd', 'models'] as const)('cancels the registered Provider %s handler while the Account catalog read continues', async operation => {
   const credentials = { token: 'provider-read-cancellation', encryption: null };
   setActiveAccountSettingsSnapshot({ ...providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1),
-    scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), providerConnectionsCatalog: undefined });
+    scopeKey: resolveAccountSettingsScopeKey(credentials), providerConnectionsCatalog: undefined });
   vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
   let enterRow = () => {};
   let releaseRow = () => {};
@@ -881,7 +881,7 @@ function providerSnapshot(
     settingsVersion: 1,
     loadedAtMs: 1,
     settingsSecretsReadKeys: [],
-    scopeKey: resolveAccountSettingsScopeKeyForToken('provider-model-snapshot-account'),
+    scopeKey: resolveAccountSettingsScopeKey({ token: 'provider-model-snapshot-account' }),
   };
 }
 
@@ -1162,6 +1162,7 @@ describe('runtime provider model-management composition', () => {
         savedConnections: { status: 'success', groupCount: 1, catalogRevision: 1 },
         managedSources: { status: 'success' },
       } });
+      expect(listProfiles).toHaveBeenCalledWith(undefined, sourceService);
       const combinedWire = JSON.stringify(combined);
       expect(combinedWire.match(/"modelId":"model-a"/g) ?? []).toHaveLength(1);
       expect(combinedWire.match(/"modelId":"example"/g) ?? []).toHaveLength(1);
@@ -1181,8 +1182,6 @@ describe('runtime provider model-management composition', () => {
           managedSources: { status: 'error', error: { code: 'provider_catalog_unavailable' } },
         },
       });
-      expect(listProfiles.mock.calls.some(([, service]) => service?.localId === sourceService.localId
-        && service.pluginId === sourceService.pluginId)).toBe(false);
       const savedUnavailable = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
         featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
         getAccountSettingsSnapshot: () => ({ ...snapshot, providerConnectionsCatalog: { status: 'unavailable', reason: 'unreachable' } }),
@@ -1469,7 +1468,7 @@ describe('runtime provider model-management composition', () => {
       const catalog = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog;
       vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
       setActiveAccountSettingsSnapshot({ ...fixture.snapshot, rawSettings: {},
-        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        scopeKey: resolveAccountSettingsScopeKey(credentials),
         providerConnectionsCatalog: { status: 'ready', revision: 1, catalog } });
       const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
@@ -2151,7 +2150,7 @@ describe('runtime provider model-management composition', () => {
         content: { v: 1, name: 'Gateway key', kind: 'apiKey', value: 'gateway-secret' } }) };
     const token = 'provider-model-management-account';
     const authorizedAccountSettings = { ...providerSnapshot(settings, [savedSecretResource]),
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token) };
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }) };
     const probeRequestFingerprint = createProviderProbeRequestFingerprintV1({
       method: 'GET',
       endpointUrl: 'https://models.example/v1',
@@ -3407,7 +3406,7 @@ describe('runtime provider model-management composition', () => {
       }],
     });
     const credentials = { token: 'provider-model-row-cas', encryption: null };
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
     let preferences = { memoryUseInNewSessions: false, concurrentWinner: 0 };
     let settingsVersion = 4;
     let catalog = splitProviderSettingsV1(settings).catalog;

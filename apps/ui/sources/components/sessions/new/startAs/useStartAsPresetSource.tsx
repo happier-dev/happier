@@ -1,19 +1,18 @@
 import * as React from 'react';
-import { useUnistyles } from 'react-native-unistyles';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readApprovalInvolvementChoiceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 
+import { PresetMark } from '@/components/profiles/PresetMark';
+import { approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
-import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { type PresentedProfile, useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import { t } from '@/text';
 
-import { StartAsFacts } from './StartAsDetails';
 import {
-  START_AS_ICONS,
   type StartAsFact,
   type StartAsRow,
   type StartAsSource,
@@ -54,7 +53,6 @@ export type StartAsPresetSource = Readonly<{
 export function useStartAsPresetSource(
   params: StartAsPresetSourceParams,
 ): StartAsPresetSource {
-  const { theme } = useUnistyles();
   const model = useProfilesListModel({
     customProfiles: params.profiles,
     favoriteProfileIds: params.favoriteProfileIds,
@@ -67,7 +65,7 @@ export function useStartAsPresetSource(
   const { hasCompleteData = true, status, retry } = params.catalog ?? {};
   return React.useMemo((): StartAsPresetSource => {
     const profileById = new Map<string, AIBackendProfile>();
-    const profiles = [
+    const profiles: PresentedProfile[] = [
       ...groups.builtInProfiles,
       ...groups.favoriteProfiles,
       ...groups.customProfiles,
@@ -82,17 +80,19 @@ export function useStartAsPresetSource(
       const target = getProfileDefaultBackendTarget(profile);
       const targetPermission = target ? profile.defaultPermissionModeByTargetKey?.[buildBackendTargetKeyV2(target)] : undefined;
       const permission = targetPermission ?? profile.defaultPermissionMode;
+      const level = readApprovalInvolvementChoiceV1(profile.settings);
       const sets: StartAsFact[] = [
         {
           id: 'agent',
           label: t('newSession.startAs.agent'),
           value: describeProfileFacts(profile),
         },
+        ...(level ? [{ id: 'permission', label: t('newSession.startAs.permission'), value: approvalInvolvementTitle(level) }] : []),
         ...(permission
           ? [
               {
-                id: 'permission',
-                label: t('newSession.startAs.permission'),
+                id: level ? 'permissionMode' : 'permission',
+                label: level ? t('agentInput.permissionMode.title') : t('newSession.startAs.permission'),
                 value: getPermissionModeLabel(permission),
               },
             ]
@@ -105,25 +105,13 @@ export function useStartAsPresetSource(
         ...(tag ? { tag } : {}),
         summary: [describeProfile(profile), describeNote?.(profile)].filter(Boolean).join(' · '),
         mark: (
-          <Icon
-            name={isDefault ? START_AS_ICONS.defaultPreset : START_AS_ICONS.preset}
-            size={ICON_SIZE.sm}
-            color={theme.colors.text.secondary}
-          />
+          <PresetMark presetId={profile.id} />
         ),
         ...(reason ? { unavailable: { reason } } : {}),
         details: {
           ...(profile.description ? { description: profile.description } : {}),
-          sections: isDefault
-            ? []
-            : [
-                {
-                  id: 'sets',
-                  title: t('newSession.startAs.sets'),
-                  content: <StartAsFacts facts={sets} />,
-                },
-              ],
-          setsFactIds: isDefault ? [] : sets.map((fact) => fact.id),
+          sections: [],
+          ...(isDefault ? {} : { startsWith: sets }),
         },
         // The variables a Preset sets are read on its own page, for Happier's own Presets too.
         ...(onEditPreset && (!profile.isBuiltIn || profile.environmentVariables.length > 0)
@@ -147,6 +135,5 @@ export function useStartAsPresetSource(
     onEditPreset,
     retry,
     status,
-    theme.colors.text.secondary,
   ]);
 }

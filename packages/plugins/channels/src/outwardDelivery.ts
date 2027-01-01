@@ -142,7 +142,8 @@ export type ConversationOutwardDeliveryRouteAuthority =
 /** The closed source identity carried by every Channels outward effect. */
 export type ConversationOutwardSourceV1 =
   | ConversationStartSourceV1
-  | Readonly<{ kind: 'sessionProjection'; sessionId: string; semanticItemId: string }>
+  | Readonly<{ kind: 'sessionAnswer'; sessionId: string; requestId: string }>
+  | Readonly<{ kind: 'sessionProjection'; sessionId: string; semanticItemId: string; author?: 'person' }>
   | Readonly<{ kind: 'discussionProjection'; discussionId: string; semanticItemId: string }>
   | AutomationResultDeliverySourceV1
   | Readonly<{ kind: 'permissionWait'; sessionId: string; turnId: string; requestId: string }>
@@ -310,8 +311,14 @@ export function isConversationOutwardSourceV1(source: unknown): source is Conver
   switch (sourceRecord.kind) {
     case 'conversationStart':
       return ConversationStartSourceV1Schema.safeParse(source).success;
+    case 'sessionAnswer':
+      return hasExactKeys(sourceRecord, ['kind', 'sessionId', 'requestId'])
+        && hasBoundedSourceId(sourceRecord.sessionId)
+        && hasBoundedSourceId(sourceRecord.requestId);
     case 'sessionProjection':
-      return hasExactKeys(sourceRecord, ['kind', 'sessionId', 'semanticItemId'])
+      return (sourceRecord.author === 'person'
+        ? hasExactKeys(sourceRecord, ['kind', 'sessionId', 'semanticItemId', 'author'])
+        : hasExactKeys(sourceRecord, ['kind', 'sessionId', 'semanticItemId']))
         && hasBoundedSourceId(sourceRecord.sessionId)
         && hasBoundedSourceId(sourceRecord.semanticItemId);
     case 'discussionProjection':
@@ -613,6 +620,7 @@ function isJsonRecord(value: unknown): value is JsonRecord {
 function sourceIdentityParts(source: ConversationOutwardSourceV1): readonly string[] {
   switch (source.kind) {
     case 'conversationStart':
+    case 'sessionAnswer':
       return [source.kind, source.sessionId, source.requestId];
     case 'sessionProjection':
       return [source.kind, source.sessionId, source.semanticItemId];
@@ -2616,25 +2624,15 @@ function matchesAutomationTarget(input: Readonly<{
   return true;
 }
 
-function matchesSessionTarget(input: Readonly<{
-  current: JsonValue;
-  sessionId: string;
-}>): boolean {
-  const current = ConversationBindingTargetV1Schema.safeParse(input.current);
-  return current.success
-    && current.data.kind === 'session'
-    && current.data.sessionId === input.sessionId;
-}
-
 /**
- * The one current send-policy owner, shared by ready admission and send claim.
- * Presentation revisions do not authorize or revoke delivery. A retained
- * Session projection keeps only its source-eligibility binding stamp.
+ * The current send-policy owner shared by ready admission and send claim.
+ * An approved answer also retains the exact binding revision its person saw.
  */
 export async function checkConversationOutwardDeliveryRouteCurrentness(input: Readonly<{
   stateCollection: ChannelStateCollection;
   signal: AbortSignal;
   obligation: ConversationOutwardDeliveryObligation;
+  operation?: 'deliver' | 'reconcile';
   admittedConnectionRow?: StoredCollectionRow | null;
   admittedBindingRow?: StoredCollectionRow | null;
 }>): Promise<ConversationOutwardDeliveryRouteCurrentness> {
@@ -2719,6 +2717,15 @@ export async function checkConversationOutwardDeliveryRouteCurrentness(input: Re
     }
   }
   if (bindingRow === null) return { kind: 'suppressed', reason: 'bindingUnavailable' };
+  const { source, routeAuthority } = input.obligation;
+  if (source.kind === 'sessionAnswer' && (
+    bindingRow.keyCopyNotAccountMade === true
+    || connectionRow.keyCopyNotAccountMade === true
+    || (input.operation !== 'reconcile' && (
+      bindingRow.revision !== routeAuthority.bindingRevision
+      || connection.authorityEpoch !== routeAuthority.connectionAuthorityEpoch
+    ))
+  )) return { kind: 'suppressed', reason: 'targetChanged' };
   let binding: ConversationOutwardDeliveryBindingFacts | null;
   try {
     binding = readBindingFacts({ accountLocalBindingPolicy, row: bindingRow, bindingId: input.obligation.bindingId });
@@ -2765,13 +2772,15 @@ export async function checkConversationOutwardDeliveryRouteCurrentness(input: Re
       return { kind: 'suppressed', reason: 'targetChanged' };
     }
   }
-  if ((input.obligation.source.kind === 'sessionProjection'
-    || input.obligation.source.kind === 'permissionWait')
-    && !matchesSessionTarget({
-      current: binding.target,
-      sessionId: input.obligation.source.sessionId,
-    })) {
-    return { kind: 'suppressed', reason: 'targetChanged' };
+  if (source.kind === 'sessionProjection' || source.kind === 'sessionAnswer' || source.kind === 'permissionWait') {
+    const target = ConversationBindingTargetV1Schema.safeParse(binding.target);
+    if (!target.success || target.data.kind !== 'session' || target.data.sessionId !== source.sessionId) {
+      return { kind: 'suppressed', reason: 'targetChanged' };
+    }
+    if (source.kind === 'sessionProjection' && source.author !== 'person'
+      && input.operation !== 'reconcile' && target.data.policy.replyMode === 'ask_first') {
+      return { kind: 'suppressed', reason: 'replyApprovalRequired' };
+    }
   }
   if (input.obligation.source.kind === 'discussionProjection') {
     const target = ConversationBindingTargetV1Schema.safeParse(binding.target);
@@ -2906,7 +2915,8 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
   }
   const target = ConversationBindingTargetV1Schema.safeParse(binding.target);
   if (!target.success) return { kind: 'unavailable', reason: 'stateCorrupt' };
-  if (target.data.kind !== 'session') {
+  // A pull request watch asks its person in the Session, never in the pull request.
+  if (target.data.kind !== 'session' || target.data.pullRequestLink !== undefined) {
     return { kind: 'notEligible' };
   }
   let connectionRow: StoredCollectionRow | null;
@@ -3311,6 +3321,7 @@ export const CONVERSATION_OUTWARD_DELIVERY_SUPPRESSION_REASONS = [
   'audienceChanged',
   'permissionNoLongerPending',
   'noMessageToAnswer',
+  'replyApprovalRequired',
 ] as const;
 
 export type ConversationOutwardDeliverySuppressionReason =

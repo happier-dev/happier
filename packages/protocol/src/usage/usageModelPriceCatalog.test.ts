@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { bundledUsageModelPriceCatalog, BUNDLED_USAGE_MODEL_PRICE_REVISION, canonicalUsageModelPriceId, parseLiteLlmModelPriceCatalog, resolveUsageModelPrice, UsageModelPriceOverridesV1Schema } from './usageModelPriceCatalog.js';
 import { estimateUsageModelCost, repriceUsageAnalyticsResponse } from './usageCost.js';
 import { UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
-import { UsageModelPriceCatalogSchema } from './usageModelPriceSchemas.js';
+import { UsageModelPriceCatalogSchema, createLazyRetainedUsageModelPriceCatalog, isRetainedUsageModelPriceCatalog, retainUsageModelPriceCatalog } from './usageModelPriceSchemas.js';
 import { projectUsageModelPriceDelivery } from './usageModelPriceDelivery.js';
-import { LITELLM_BUNDLED_SNAPSHOT } from './usageModelPriceSnapshot.js';
+import { decodePackedUsageModelPriceModels, LITELLM_BUNDLED_SNAPSHOT, packUsageModelPriceSnapshot } from './usageModelPriceSnapshot.js';
 
 describe('canonical model price catalog', () => {
   it('publishes the vendored revision without loading catalog data in projection consumers', () => {
@@ -160,5 +160,72 @@ describe('canonical model price catalog', () => {
     const result = repriceUsageAnalyticsResponse(raw, bundledUsageModelPriceCatalog,
       { 'claude-sonnet-4-6': { kind: 'rates', inputUsdPerMillion: 30, outputUsdPerMillion: 15, cacheReadUsdPerMillion: 3 } });
     expect(result.insights?.cacheSavingsUsd).toBe(2.7);
+  });
+
+  it('keeps the bundled snapshot lazy until models are read and round-trips the packed table losslessly', () => {
+    const modelsDescriptor = Object.getOwnPropertyDescriptor(LITELLM_BUNDLED_SNAPSHOT, 'models');
+    expect(typeof modelsDescriptor?.get).toBe('function');
+    expect(modelsDescriptor?.enumerable).toBe(true);
+    expect(isRetainedUsageModelPriceCatalog(bundledUsageModelPriceCatalog)).toBe(true);
+
+    let loadCalls = 0;
+    const lazy = createLazyRetainedUsageModelPriceCatalog(1, LITELLM_BUNDLED_SNAPSHOT.provenance, () => {
+      loadCalls += 1;
+      return { 'demo-model': { inputUsdPerMillion: 1, outputUsdPerMillion: 2, provider: 'demo' } };
+    });
+    expect(loadCalls).toBe(0);
+    expect(Object.keys(lazy)).toEqual(['v', 'provenance', 'models']);
+    expect(Object.isFrozen(lazy)).toBe(true);
+    expect(isRetainedUsageModelPriceCatalog(lazy)).toBe(true);
+    expect(retainUsageModelPriceCatalog(lazy)).toBe(lazy);
+    expect(loadCalls).toBe(0);
+
+    const firstModels = lazy.models;
+    expect(loadCalls).toBe(1);
+    expect(lazy.models).toBe(firstModels);
+    expect(loadCalls).toBe(1);
+    expect(Object.isFrozen(firstModels)).toBe(true);
+    expect(Object.isFrozen(firstModels['demo-model'])).toBe(true);
+
+    const sampleCatalog = {
+      v: 1 as const,
+      provenance: LITELLM_BUNDLED_SNAPSHOT.provenance,
+      models: {
+        'model-minimal': { inputUsdPerMillion: 0, outputUsdPerMillion: 1.5 },
+        'model-zero-optionals': {
+          inputUsdPerMillion: 0,
+          outputUsdPerMillion: 0,
+          cacheReadUsdPerMillion: 0,
+          cacheWriteUsdPerMillion: 0,
+          reasoningUsdPerMillion: 0,
+          provider: 'anthropic',
+          sourceUrl: 'https://example.test/pricing',
+        },
+        'model-full': {
+          inputUsdPerMillion: 3,
+          outputUsdPerMillion: 15,
+          cacheReadUsdPerMillion: 0.3,
+          cacheWriteUsdPerMillion: 3.75,
+          reasoningUsdPerMillion: 20,
+          provider: 'anthropic',
+          sourceUrl: 'https://example.test/pricing',
+        },
+      },
+    };
+    const packed = packUsageModelPriceSnapshot(sampleCatalog);
+    expect(decodePackedUsageModelPriceModels(packed)).toEqual(sampleCatalog.models);
+    expect(decodePackedUsageModelPriceModels(packUsageModelPriceSnapshot({ ...sampleCatalog, models: {} }))).toEqual({});
+    expect(() => packUsageModelPriceSnapshot({
+      ...sampleCatalog,
+      models: { '': { inputUsdPerMillion: 1, outputUsdPerMillion: 2 } },
+    })).toThrow(/delimiter or key/i);
+    expect(() => packUsageModelPriceSnapshot({
+      ...sampleCatalog,
+      models: { 'bad|id': { inputUsdPerMillion: 1, outputUsdPerMillion: 2 } },
+    })).toThrow(/delimiter/i);
+    expect(() => packUsageModelPriceSnapshot({
+      ...sampleCatalog,
+      models: { 'bad;id': { inputUsdPerMillion: 1, outputUsdPerMillion: 2 } },
+    })).toThrow(/delimiter/i);
   });
 });

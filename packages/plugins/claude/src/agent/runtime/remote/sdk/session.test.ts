@@ -18,7 +18,8 @@ import { getClaudeProjectPath } from '../../../surfaces/sessions/handoff/path.js
 import { projectSessionProviderInputRuntimeIssue } from '../../../../../../../agent-session-host/src/providerInputOutcome.js';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, PluginError } from '@happier-dev/plugin-sdk';
+import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { projectClaudeJsonlLineRecord } from '../../../transcripts/projection.js';
 import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
@@ -473,8 +474,12 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
   it('confines native SDK tools and all-call permission hooks despite ambient bypass options', async () => {
     const exec = createSdkExecFixture();
     const hooks = createSessionHooksFixture();
-    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
-      { exec: exec.service, sessionHooks: hooks.service });
+    const requestDecision = vi.fn(async () => ({ decision: 'approved' as const }));
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      exec: exec.service, sessionHooks: hooks.service,
+      toolExecution: { before: async request => ({ status: 'continue', input: request.input }) } satisfies AgentSessionHostServices['toolExecution'],
+      sessionPermissions: { requestDecision, getMode: () => 'default' },
+    });
     const params = {
       ctx, directory: '/tmp/claude-project', launchEnv: {}, happierSessionId: 'sdk-confined',
       permissionMode: 'yolo', allowedTools: ['read(//tmp/attachments/**)', 'websearch', 'mcp__wilson__*'],
@@ -495,6 +500,22 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       expect(installedHooks.hooks.PreToolUse[0].matcher).toBe('*');
       const fallback = hooks.service.startServer.mock.calls[0]?.[0].defaultPermissionHookResponse;
       expect(fallback({ hook_event_name: 'PreToolUse', tool_name: 'Read' }).hookSpecificOutput.permissionDecision).toBe('deny');
+
+      const handlePermission = hooks.service.startServer.mock.calls[0]?.[0].onPermissionHook;
+      if (!handlePermission) throw new Error('Expected the confined SDK permission hook');
+      await expect(handlePermission({
+        hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion',
+        tool_use_id: 'toolu_confined_question', agent_id: 'child',
+        tool_input: { questions: [{ question: 'Which color?', header: 'Color', options: [{ label: 'Blue' }] }] },
+      })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+      expect(requestDecision).toHaveBeenCalledOnce();
+      expect(requestDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ requestId: 'toolu_confined_question' }), expect.any(Object),
+      );
+      expect(requestDecision).not.toHaveBeenCalledWith(
+        expect.objectContaining({ toolCallId: expect.anything() }), expect.any(Object),
+      );
+
       const terminal = await operations.prepareTerminalPresentation();
       if (terminal.kind !== 'terminal_launch') throw new Error('Expected native terminal launch');
       expect(terminal.plan.argv[terminal.plan.argv.indexOf('--tools') + 1]).toBe('Read,WebSearch');
@@ -735,9 +756,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
   it.each([
     { end: 'Stop', terminal: { kind: 'turn-complete' } },
     { end: 'StopFailure', providerModel: undefined,
-      terminal: { kind: 'turn-failed', issue: { code: 'provider_endpoint_auth_required' } } },
+      terminal: { kind: 'turn-failed', issue: { code: 'provider_endpoint_auth_required', occurredAt: 1767409260000 } } },
     { end: 'StopFailure', providerModel: { id: 'configured-model', name: 'Configured model' },
-      terminal: { kind: 'turn-failed', issue: { code: 'claude_authentication_failed' } } },
+      terminal: { kind: 'turn-failed', issue: { code: 'claude_authentication_failed', occurredAt: 1767409260000 } } },
     { end: 'an interruption', terminal: { kind: 'turn-cancelled' } },
     { end: 'the terminal closing', terminal: { kind: 'turn-cancelled' } },
   ] as const)('settles a locally typed turn on $end with $terminal.issue.code', async (scenario) => {
@@ -793,7 +814,8 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       if (end === 'an interruption') await interruption(new Date(Date.now() + 1_000).toISOString());
       else if (end === 'the terminal closing') {
         await operations.observeTerminalExecution({ kind: 'provider_stopped', plan, exitCode: 0, signal: null });
-      } else await hook(end, end === 'StopFailure' ? { message: 'API Error: 401 Unauthorized' } : {});
+      } else await hook(end, end === 'StopFailure'
+        ? { message: 'API Error: 401 Unauthorized', timestamp: '2026-01-03T03:01:00.000Z' } : {});
       expect(turns).toHaveLength(2);
       expect(turns[1]).toMatchObject({ ...terminal, turnId: turns[0]?.turnId });
     } finally { await operations.resetOrDisposeRuntime(); }
@@ -1766,6 +1788,38 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         session_id: 'refused-init-native', errors: ['Model unavailable'] });
       await completion;
       expect(observedModels).toEqual([]);
+    } finally { await operations.disposeProviderSession(); }
+  });
+
+  it('publishes the streamed main model window for a result that includes child usage', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, initialModelId: 'sonnet',
+    });
+    const observedModels: unknown[] = [];
+    operations.subscribeEffectiveModel(evidence => observedModels.push(evidence));
+    try {
+      await operations.sendProviderTurnPrompt('continue');
+      const sessionId = 'claude-streamed-model';
+      await exec.emit({ type: 'system', subtype: 'init', model: 'sonnet', session_id: sessionId });
+      await exec.emit({
+        type: 'stream_event', session_id: sessionId, parent_tool_use_id: null,
+        event: { type: 'message_start', message: { id: 'main', model: 'claude-opus-5-6', role: 'assistant', usage: { input_tokens: 0 } } },
+      });
+      await exec.emit({
+        type: 'stream_event', session_id: sessionId, parent_tool_use_id: 'toolu_child',
+        event: { type: 'message_start', message: { id: 'child', model: 'claude-haiku-4-5', role: 'assistant' } },
+      });
+      await exec.emit({
+        type: 'result', subtype: 'success', is_error: false, result: 'Done', session_id: sessionId,
+        modelUsage: {
+          'claude-opus-5-6': { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1_000_000 },
+          'claude-haiku-4-5': { inputTokens: 20, outputTokens: 8, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 200_000 },
+        },
+      });
+      await operations.waitForProviderTurnCompletion();
+      expect(observedModels.at(-1)).toMatchObject({ modelId: 'claude-opus-5-6', contextWindowTokens: 1_000_000 });
     } finally { await operations.disposeProviderSession(); }
   });
 
@@ -7280,7 +7334,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           ANTHROPIC_API_KEY: 'test-key',
           HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: JSON.stringify(['ANTHROPIC_API_KEY']),
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
-            kind: 'profile', serviceId: 'happier.agent.claude/anthropic', profileId: 'guest',
+            kind: 'profile', serviceId: buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE), profileId: 'guest',
             credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
           }]),
         } : {};
@@ -7309,15 +7363,22 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           expect(failed?.diagnostic).toBeDefined();
           return failed?.diagnostic;
         });
-        expect(classifyPrimarySessionRuntimeIssue({ error: diagnostic, cause: 'session_error', provider: 'claude', occurredAt: 1 }))
-          .toMatchObject({ sanitizedPreview: expect.stringMatching(credential === 'connected Anthropic account'
-              ? /refused the API key for your connected Anthropic account/
-              : credential === 'environment' ? /refused your API key.*in your environment/
+        const issue = classifyPrimarySessionRuntimeIssue({ error: diagnostic, cause: 'session_error', provider: 'claude', occurredAt: 1 });
+        if (credential === 'connected Anthropic account') {
+          expect(issue).toMatchObject({
+            source: 'auth_error', code: 'claude_authentication_failed',
+            failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 },
+          });
+        } else {
+          expect(issue).toMatchObject({
+            source: 'agent_session_error',
+            sanitizedPreview: expect.stringMatching(credential === 'environment' ? /refused your API key.*in your environment/
               : credential === 'apiKeyHelper' ? /refused.*apiKeyHelper.*in Claude settings/
                 : credential === 'settings bearer' ? /refused.*ANTHROPIC_AUTH_TOKEN.*in Claude settings/
                 : /refused your API key.*in Claude settings/),
-            failureCause: { phase: credential === 'connected Anthropic account' ? 'authentication' : 'turn',
-              failureReason: 'authentication_required', httpStatus: 401 } });
+            failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 },
+          });
+        }
         expect(events.filter(event => event.kind === 'turn-progress' && event.retry)).toEqual([]);
       } else {
         await vi.waitFor(() => {
@@ -7682,6 +7743,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await exec.emit({
         type: 'assistant',
         uuid: 'assistant-sidechain-auth-error',
+        timestamp: '2026-01-03T03:01:00.000Z',
         error: 'authentication_failed',
         isApiErrorMessage: true,
         isSidechain: true,
@@ -7703,6 +7765,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         event as { kind?: string }
       ).kind === 'turn-failed')).toHaveLength(0);
       await vi.waitFor(() => expect(refreshRuntimeAuth).toHaveBeenCalledTimes(1));
+      expect(refreshRuntimeAuth).toHaveBeenCalledWith(expect.objectContaining({
+        classification: expect.objectContaining({ runtimeIssueFingerprint: expect.stringContaining('1767409260000') }),
+      }), expect.anything());
 
       await exec.emit({
         type: 'result',

@@ -74,7 +74,8 @@ export const MAX_TRIAGE_LIST_SOURCE_BATCH_V1 = 32;
  * The retained source-instances V4 writer admits 7,336 UTF-8 bytes. List
  * projection growth must never narrow this persisted shape (QA82, 2026-10-31).
  */
-export const MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1 = 7_336;
+export { MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1 };
+import { MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/protocol';
 
 /**
  * Provider/source identifier boundary — a declared kind id, provider entry id,

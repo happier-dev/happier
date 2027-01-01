@@ -1,10 +1,7 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod/mini';
+import tweetnacl from 'tweetnacl';
 
-import {
-    deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
-    openBoxBundleWithSecretKey, sealBoxBundle,
-} from '@happier-dev/protocol/crypto/boxBundle';
 import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { intersectComparableQuotaFreshness, mergeComparableQuotaWindows, projectComparableQuotaContribution, type QuotaRefusal } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
@@ -22,9 +19,11 @@ import {
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { hasCurrentSessionScopedMachineAccessInTx } from '@/app/api/socket/sessionScopedBinding';
 import { readQualifiedConnectedAccountUsageRecordsWithSources } from '@/app/api/routes/connect/qualifiedConnectedAccounts/usageRepository';
+import { deriveEd25519SigningSeed } from '@/app/crypto/derivedEd25519SigningKey';
 import { signProviderBrokerQuotaRouteGrantV4 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { classifyMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import { admitProviderBrokerTopology, readProviderBrokerInitiatorEndpointInTx } from '@/app/providers/brokerConsumerAdmission';
+import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from '@/modules/serverKeyring';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
@@ -81,7 +80,7 @@ function projectEntitledQuotaResource<T extends Readonly<{ quotaVisible: boolean
     }
     if (!resource.quotaVisible) return { ok: false, reasonCode: 'quota_hidden' } as const;
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
-    if (!source.success || source.data.kind === 'provider_connection') {
+    if (!source.success || source.data.kind === 'provider_connection' || source.data.kind === 'saved_secret') {
         return { ok: false, reasonCode: 'quota_unavailable' } as const;
     }
     return { ok: true, resource, source: source.data } as const;
@@ -118,14 +117,39 @@ const QuotaAdmissionWitnessSchema = z.strictObject({
     targetXWingPublicKey: z.string().check(z.base64()),
 });
 
-function deriveQuotaAdmissionBoxSeed(signingSecretKey: Uint8Array): Uint8Array {
-    return createHmac('sha256', signingSecretKey.subarray(0, 32)).update('happier-provider-broker-quota-admission-v4').digest();
+const QUOTA_ADMISSION_KEY_PURPOSE = 'happier.provider-broker.quota-admission.v1';
+const readPurposeKeys = createServerAuthPurposeKeyReader(QUOTA_ADMISSION_KEY_PURPOSE);
+
+/** The sealing key first, then the ones retained so a changed server secret still opens what is under way. */
+function readQuotaAdmissionKeys(env: NodeJS.ProcessEnv): readonly Uint8Array[] {
+    const ring = readPurposeKeys(env);
+    const legacySecret = readLegacyServerMasterSecret(env);
+    return [
+        ...(ring ? [ring.active, ...ring.previous] : []),
+        ...(legacySecret ? [deriveEd25519SigningSeed(legacySecret, QUOTA_ADMISSION_KEY_PURPOSE)] : []),
+    ];
+}
+
+function sealQuotaAdmission(plaintext: Uint8Array, key: Uint8Array): Uint8Array {
+    const nonce = randomBytes(tweetnacl.secretbox.nonceLength);
+    return Buffer.concat([nonce, tweetnacl.secretbox(plaintext, nonce, key)]);
+}
+
+function openQuotaAdmission(bundle: Uint8Array, keys: readonly Uint8Array[]): Uint8Array | null {
+    if (bundle.length < tweetnacl.secretbox.nonceLength + tweetnacl.secretbox.overheadLength) return null;
+    const nonce = bundle.subarray(0, tweetnacl.secretbox.nonceLength);
+    const sealed = bundle.subarray(tweetnacl.secretbox.nonceLength);
+    for (const key of keys) {
+        const opened = tweetnacl.secretbox.open(sealed, nonce, key);
+        if (opened) return opened;
+    }
+    return null;
 }
 
 export async function admitTeamCredentialQuotaRead(input: Readonly<{
     authenticatedBrokerAccountId: string;
     authority: SignedProviderBrokerQuotaRouteGrantV4;
-    signingSecretKey: Uint8Array;
+    env: NodeJS.ProcessEnv;
     verifyAuthority(authority: SignedProviderBrokerQuotaRouteGrantV4): boolean;
 }>): Promise<ProviderBrokerQuotaAdmissionResponseV4> {
     if (!input.verifyAuthority(input.authority)) return { ok: false, reasonCode: 'invalid_request' };
@@ -133,10 +157,7 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
     if (input.authenticatedBrokerAccountId !== grant.target.custodianAccountId) {
         return { ok: false, reasonCode: 'resource_forbidden' };
     }
-    const plaintext = openBoxBundleWithSecretKey({
-        bundle: Buffer.from(grant.sealedAdmission, 'base64'),
-        recipientSecretKey: deriveBoxSecretKeyFromSeed(deriveQuotaAdmissionBoxSeed(input.signingSecretKey)),
-    });
+    const plaintext = openQuotaAdmission(Buffer.from(grant.sealedAdmission, 'base64'), readQuotaAdmissionKeys(input.env));
     if (!plaintext) return { ok: false, reasonCode: 'invalid_request' };
     const parsedWitness = QuotaAdmissionWitnessSchema.safeParse(JSON.parse(new TextDecoder().decode(plaintext)));
     if (!parsedWitness.success) return { ok: false, reasonCode: 'invalid_request' };
@@ -219,6 +240,7 @@ type TeamCredentialQuotaBrokerContext = Readonly<{
     nowMs: number;
     grantId: string;
     signingKey?: Readonly<{ keyId: string; secretKey: Uint8Array }>;
+    env: NodeJS.ProcessEnv;
     signal: AbortSignal;
 }>;
 
@@ -381,11 +403,9 @@ export async function openTeamCredentialQuotaBroker(
                 sources: sources.map(({ resource }) => ({ resourceId: resource.id, revision: resource.revision })),
                 targetXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64'),
             } satisfies z.infer<typeof QuotaAdmissionWitnessSchema>;
-            const sealedAdmission = Buffer.from(sealBoxBundle({
-                plaintext: Buffer.from(JSON.stringify(witness)),
-                recipientPublicKey: deriveBoxPublicKeyFromSeed(deriveQuotaAdmissionBoxSeed(signingKey.secretKey)),
-                randomBytes,
-            })).toString('base64');
+            const sealedAdmission = Buffer.from(sealQuotaAdmission(
+                Buffer.from(JSON.stringify(witness)), readQuotaAdmissionKeys(input.env)[0]!,
+            )).toString('base64');
             authority = signProviderBrokerQuotaRouteGrantV4({ signingKey, payload: {
                 v: 4, grantId: input.grantId, aud: PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
                 issuedAt: input.nowMs, expiresAt: input.nowMs + DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel,

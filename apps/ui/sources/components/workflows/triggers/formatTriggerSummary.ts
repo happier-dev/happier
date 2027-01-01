@@ -19,7 +19,8 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployment
 import type { AutomationActionConsentTrigger, AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { AutomationPluginEventTrigger } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
-import type { AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { AutomationScheduleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { AutomationHomeViewCheckDefinitionTrigger, AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
@@ -35,9 +36,9 @@ import { joinList } from '@/utils/text/joinList';
 import { resolveActionTitle } from '@/text/actionTitles';
 
 import { lowerTriggerSentenceStart } from './lowerTriggerSentenceStart';
-import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
+import { readBundledAssignmentEventName, readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import type { ScheduleHoldPresentation } from './scheduleHoldPresentation';
-import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, isExpiredOnceSchedule, parseCalendarSchedule, parseSimpleSchedule, presentSpentOnceSchedule,
+import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, isEndedOnceSchedule, isExpiredOnceSchedule, parseCalendarSchedule, parseSimpleSchedule, presentSpentOnceSchedule,
     MONTHLY_ORDINALS, SIMPLE_SCHEDULE_WEEKDAYS, type MonthlyOrdinal, type OnceScheduleSource } from './triggerSchedule';
 
 function scheduledRunTimeUnits(nextRunAt: number, nowMs: number) {
@@ -125,14 +126,23 @@ export function formatNextScheduledRunAccessibilityLabel(nextRunAt: number | nul
 export type TriggerSummarySource =
     | Pick<AutomationActionTrigger, 'kind' | 'phase' | 'actionIds' | 'mode' | 'onFailure' | 'subject' | 'filter'>
     | AutomationActionConsentTrigger
+    | Pick<AutomationScheduleTrigger, 'kind' | 'schedule'>
+    // A schedule can be chosen in the editor before it has a time or interval.
+    | Readonly<{ kind: 'schedule'; schedule: Readonly<{ kind: 'interval'; scheduleExpr: null; everyMs: null }> }>
     | Readonly<{
-        kind: 'schedule';
-        schedule: Readonly<{ kind: 'once'; scheduledAt: number }>
-            | Readonly<{ kind: 'cron' | 'interval'; scheduleExpr: string | null; everyMs: number | null }>;
+        kind: 'pluginEvent';
+        eventRef: AutomationPluginEventTrigger['eventRef'] | AutomationPluginEventDefinitionTrigger['eventRef']
+            | AutomationHomeViewCheckDefinitionTrigger['eventRef'];
+        displayLabel?: AutomationPluginEventDefinitionTrigger['displayLabel'];
+        sourceConfig?: AutomationPluginEventDefinitionTrigger['sourceConfig'];
+        sourceSelectorId?: AutomationPluginEventTrigger['sourceSelectorId'] | AutomationHomeViewCheckDefinitionTrigger['sourceSelectorId'];
+        sourceContractVersion?: AutomationPluginEventTrigger['sourceContractVersion'] | AutomationHomeViewCheckDefinitionTrigger['sourceContractVersion'];
+        sourceSetupRequired?: 'deploymentControllerChanged';
+        observation?: AutomationPluginEventTrigger['observation'];
+        homeViewCheck?: AutomationPluginEventTrigger['homeViewCheck'] | AutomationHomeViewCheckDefinitionTrigger['homeViewCheck'];
+        observationTransport?: AutomationPluginEventDefinitionTrigger['observationTransport']
+            | AutomationHomeViewCheckDefinitionTrigger['observationTransport'];
     }>
-    | (Pick<AutomationPluginEventTrigger, 'kind' | 'eventRef'> & Readonly<{ displayLabel?: string; sourceConfig?: unknown }>
-        & Partial<Pick<AutomationPluginEventTrigger, 'observation'>>
-        & Partial<Pick<AutomationPluginEventDefinitionTrigger, 'observationTransport'>>)
     | Readonly<{ kind: 'prComment' | 'ciFailed'; pullRequest?: Readonly<{ repository: string; number: number }> }>
     | Readonly<{
         kind: 'sessionLifecycle';
@@ -368,16 +378,21 @@ function readDeclaredEventTitle(
 ): Readonly<{ title: string; sentenceTitle: string }> | null {
     const observation = trigger.observation;
     const transport = trigger.observationTransport;
+    // A check the Home runs has no watching computer.
+    const watcher = transport && 'watcherMaterializationRef' in transport ? transport.watcherMaterializationRef : undefined;
     const machineId = context?.machineId ?? (observation
         ? observation.kind === 'durablePush' ? observation.endpointMaterializationRef?.machineId : observation.watcher?.machineId
-        : transport?.kind === 'durablePush' ? transport.endpointMaterializationRef.machineId : transport?.watcherMaterializationRef.machineId);
+        : transport?.kind === 'durablePush' ? transport.endpointMaterializationRef?.machineId : watcher?.machineId);
     const cached = context?.projection === undefined ? readCachedDaemonMergedProjectionCacheEntry({
         machineId, serverId: context?.serverId, sections: ['automationEligibleEvents'],
     }) : null;
     const projection = context?.projection ?? (cached && cached.kind !== 'unsupported' ? cached.inputs : null);
     const event = projection?.automationEligibleEvents?.find((entry) =>
         arePluginContributionIdentitiesEqual(entry.event.identity, trigger.eventRef));
-    if (!event) return null;
+    if (!event) {
+        const title = readBundledAssignmentEventName(trigger.eventRef);
+        return title === null ? null : { title, sentenceTitle: title };
+    }
     const pluginUiProjection = projection?.pluginUiProjection ?? null;
     const localize = context?.localize ?? createPluginLocalizedTextResolver({
         projection: pluginUiProjection, runtime: readCurrentAppShellPluginUiTranslationRuntime(pluginUiProjection),
@@ -552,6 +567,9 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
     }
 }
 
+/** More would push the page's one line onto a second. */
+const NAMED_STARTS = 2;
+
 function withTriggerState(when: string, enabled: boolean | undefined): string {
     return enabled === false ? [t('workflows.triggers.row.off'), when].join(' · ') : when;
 }
@@ -559,33 +577,41 @@ function withTriggerState(when: string, enabled: boolean | undefined): string {
 /**
  * When a workflow runs, as one clause the "When it runs" card and the page's summary line both read:
  * "When you press Run now" with no trigger, else every trigger's sentence joined ("When a turn ends and
- * Every weekday at 09:00"). Run now always works too, so it is said only when nothing else starts it.
+ * Every weekday at 09:00"). Run now always works too, so it is said only when nothing else starts it. A one-time
+ * start that is over no longer starts it. On the page two starts are named and the rest counted.
  */
-export function formatTriggerSetSentence(triggers: readonly (TriggerSummarySource & Readonly<{ enabled?: boolean }>)[], context?: TriggerSummaryContext): string {
-    if (triggers.length === 0) return t('workflows.triggers.card.manualSentence');
+export function formatTriggerSetSentence(triggers: readonly (TriggerSummarySource & OnceScheduleSource & Readonly<{ enabled?: boolean }>)[], context?: TriggerSummaryContext): string {
+    const coming = triggers.filter(trigger => !isEndedOnceSchedule(trigger));
+    if (coming.length === 0) return t('workflows.triggers.card.manualSentence');
     // Triggers that read the same are said once: the sentence names each way the workflow starts, not each row.
-    const clauses = new Map(triggers.map(trigger => {
+    const clauses = [...new Map(coming.map(trigger => {
         const when = formatTriggerSummary(trigger, context);
         // The clause embedded in an authored name describes the trigger independently of its current state.
         return [context?.form === 'clause' ? when : withTriggerState(when, trigger.enabled), trigger] as const;
-    }));
+    }))];
+    const named = context?.form === 'clause' ? clauses : clauses.slice(0, NAMED_STARTS);
+    const more = clauses.length - named.length;
     // An Event known only by its stored label reads as that label was written.
-    return joinList([...clauses].map(([clause, trigger], index) => index === 0
+    const sentence = joinList(named.map(([clause, trigger], index) => index === 0
         || (trigger.kind === 'pluginEvent' && clause === trigger.displayLabel?.trim()) ? clause : lowerTriggerSentenceStart(clause)));
+    return more === 0 ? sentence : t('workflows.triggers.summary.more', { first: sentence, count: more });
 }
 
 /**
  * A trigger set in one string: "Manual" with none, the one summary, or "{first} · {n} more". The
- * header chip and the settings-pane section use this same string for the same draft (04 §9.1).
+ * header chip and the settings-pane section use this same string for the same draft (04 §9.1). A one-time start that
+ * is over leads only when nothing else is left to start it: the row then says how it ended.
  */
 export function formatTriggerSetSummary(
     triggers: readonly (TriggerSummarySource & OnceScheduleSource & Readonly<{ enabled?: boolean }>)[],
     /** The row says Off in its own state place (a workflow table's State cell, a row's state word), so the sentence doesn't. */
     options?: Readonly<{ offSaidElsewhere?: boolean; form?: TriggerSummaryContext['form'] }>,
 ): string {
-    const first = triggers[0];
+    const coming = triggers.filter(trigger => !isEndedOnceSchedule(trigger));
+    const shown = coming.length === 0 ? triggers : coming;
+    const first = shown[0];
     if (first === undefined) return t('workflows.triggers.summary.manual');
-    const more = triggers.length - 1;
+    const more = shown.length - 1;
     const spent = presentSpentOnceSchedule(first);
     if (spent !== null) return more === 0 ? spent.line : t('workflows.triggers.summary.more', { first: spent.line, count: more });
     // A trigger that won't fire says so first, as its row does ("Off · Every day at 2:00 AM"); a spent

@@ -3,9 +3,11 @@ import fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import {
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  sealWorkflowCheckpointStoredEnvelopeV1,
+  renderWorkerUpdatePromptBlockV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1,
-  sealWorkflowFinalResultStoredEnvelopeV1,
+  sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowResultRecipientStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
   deriveWorkflowSessionInputLocalIdV2,
@@ -18,6 +20,7 @@ import {
   type WorkflowRunRecipientCensusResponseV1,
   type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol';
+import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH } from '@happier-dev/protocol/execution/runs/completionInputV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -81,13 +84,16 @@ describe('origin workflow current-state pull', () => {
   it.each([
     { startedBy: 'agent', reportPolicy: { preset: 'important' }, state: 'succeeded', wakes: true },
     // Follow only controls observation: the Agent that started the Workflow gets its result.
-    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: true },
-    { startedBy: 'agent', reportPolicy: { preset: 'custom', events: {} }, state: 'succeeded', wakes: true },
-    { startedBy: 'trigger', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: false },
-    { startedBy: 'trigger', reportPolicy: { preset: 'important' }, state: 'succeeded', wakes: false },
-    { startedBy: 'agent', reportPolicy: { preset: 'important' }, state: 'cancelled', wakes: true },
-    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'cancelled', wakes: false },
-  ] as const)('reports a Workflow outcome after reopen and remembers acceptance ($state, $startedBy, $reportPolicy.preset)', async ({ startedBy, reportPolicy, state, wakes }) => {
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: true, handedOver: false, childCancelled: false },
+    { startedBy: 'agent', reportPolicy: { preset: 'custom', events: {} }, state: 'succeeded', wakes: true, handedOver: false, childCancelled: false },
+    { startedBy: 'trigger', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: false, handedOver: false, childCancelled: false },
+    { startedBy: 'trigger', reportPolicy: { preset: 'important' }, state: 'succeeded', wakes: false, handedOver: false, childCancelled: false },
+    { startedBy: 'agent', reportPolicy: { preset: 'important' }, state: 'cancelled', wakes: true, handedOver: false, childCancelled: false },
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'cancelled', wakes: false, handedOver: false, childCancelled: false },
+    { startedBy: 'user', reportPolicy: { preset: 'quiet' }, state: 'cancelled', wakes: false, handedOver: true, childCancelled: false },
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'cancelled', wakes: false, handedOver: true, childCancelled: false },
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'cancelled', wakes: true, handedOver: true, childCancelled: true },
+  ] as const)('reports a Workflow outcome after reopen and remembers acceptance ($state, $startedBy, $reportPolicy.preset, handed over $handedOver, child cancelled $childCancelled)', async ({ startedBy, reportPolicy, state, wakes, handedOver, childCancelled }) => {
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
     if (opened.kind !== 'available') throw new Error('expected accepted snapshot');
@@ -97,11 +103,20 @@ describe('origin workflow current-state pull', () => {
     let current: WorkflowRunSummaryV1 = { ...run, state };
     let acknowledged = 0;
     const acknowledgements: number[] = [];
-    const openPort = () => createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
+    const recipientSessionId = handedOver ? 'successor' : 'origin';
+    const recipientEnvelope = handedOver ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'result_recipient', accountId, runId }, recipientSessionId,
+    })) : null;
+    const checkpointEnvelope = childCancelled ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+      checkpoint: { kind: 'happier.workflow-checkpoint.v1', terminalCancellation: 'child_cancelled',
+        rootRecordId: 'root', nextSequence: '1', frontier: { nextBlockOrdinal: 1, paused: false } },
+    })) : null;
+    const openPort = () => createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: recipientSessionId, machineId: 'machine',
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
       storage: { execute: async operation => {
         if (operation.operation === 'run-key.census') return plainCensus;
-        if (operation.operation === 'delivery.pull') return { runs: [{ run: { ...current, originDeliveryAckRevision: acknowledged }, acceptedEnvelope: startedEnvelope }] };
+        if (operation.operation === 'delivery.pull') return { runs: [{ run: { ...current, originDeliveryAckRevision: acknowledged }, acceptedEnvelope: startedEnvelope, checkpointEnvelope, ...(handedOver ? { recipientSessionId, recipientEnvelope } : {}) }] };
         if (operation.operation === 'get') return { run: { ...current, originDeliveryAckRevision: acknowledged }, acceptedEnvelope: startedEnvelope };
         if (operation.operation === 'invocations.list') return { invocations: [], progressEnvelopesByInvocationId: {} };
         if (operation.operation === 'delivery.ack') {
@@ -135,7 +150,7 @@ describe('origin workflow current-state pull', () => {
     expect(acknowledgements).toEqual([run.revision]);
     current = { ...current, state: 'failed', revision: current.revision + 1 };
     const failed = await openPort().take(signal);
-    if (startedBy === 'trigger' && reportPolicy.preset === 'quiet') expect(failed).toBeNull();
+    if (startedBy !== 'agent' && reportPolicy.preset === 'quiet') expect(failed).toBeNull();
     else expect(failed).toMatchObject({ kind: 'worker_update', update: { ownerState: 'failed' } });
     expect(await report!.recheckAdmission(signal)).toBe(false);
   });
@@ -191,7 +206,12 @@ describe('origin workflow current-state pull', () => {
     { starter: accountId, later: 'contributor', state: 'succeeded', requester: accountId },
     { starter: 'contributor', later: accountId, state: 'failed', requester: 'contributor' },
     { starter: null, later: 'contributor', state: 'failed', requester: null },
-  ] as const)('wakes for the Agent’s Workflow ($starter then $later, $state)', async ({ starter, later, state, requester }) => {
+    { starter: accountId, later: 'contributor', state: 'succeeded', requester: accountId, runStarter: 'awaiting-run', follow: { preset: 'quiet' } },
+    { starter: 'contributor', later: accountId, state: 'failed', requester: 'contributor', runStarter: 'awaiting-run', follow: { preset: 'custom', events: {} } },
+    { starter: 'contributor', later: accountId, state: 'succeeded', requester: 'contributor', runStarter: 'awaiting-run', follow: { preset: 'important' } },
+  ] as const)('wakes for the Agent’s Workflow ($starter then $later, $state, starter Run $runStarter)', async row => {
+    const { starter, later, state, requester } = row;
+    const runStarter = 'runStarter' in row ? row.runStarter : undefined;
     const id = '11111111-1111-4111-8111-111111111111';
     const persona = { serverId: 'home', sessionId: 'origin' };
     const project = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
@@ -217,6 +237,9 @@ describe('origin workflow current-state pull', () => {
     const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
     const resolveEncryption = async () => ({ kind: 'available' as const, witness });
     const completed = { ...run, id, state };
+    const acceptedReturns = new Map<string, unknown>();
+    let acknowledgedRevision = 0;
+    let loseFirstAck = true;
     const storage: Parameters<typeof createWorkflowRunActionOwner>[0]['storage'] = {
       execute: async operation => {
         if (operation.operation === 'get' && !accepted) {
@@ -227,7 +250,34 @@ describe('origin workflow current-state pull', () => {
           return { kind: 'created', run: { ...completed, state: 'queued' } };
         }
         if (operation.operation === 'run-key.census') return { ...plainCensus, runId: id };
-        if (operation.operation === 'delivery.pull' && accepted) return { runs: [{ run: completed, acceptedEnvelope: accepted }] };
+        if (operation.operation === 'delivery.pull' && accepted) return { runs: acknowledgedRevision ? [] : [{
+          run: completed, acceptedEnvelope: accepted,
+          ...(runStarter && state === 'succeeded' ? { resultEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId, runId: id },
+            finalResult: { kind: 'happier.workflow-final-result.v1',
+              result: { kind: 'text', value: 'public result'.padEnd(EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH, '.') + 'UNDELIVERED_FULL_RESULT_TAIL' },
+              producerInvocation: { recordId: 'producer' } },
+          })) } : {}),
+        }] };
+        if (operation.operation === 'invocations.get') return { invocation: {
+          index: { ...producerIndex, runId: id },
+          contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId: id, recordId: 'producer',
+              sequence: '1', parentRecordId: 'root', memberOrdinal: '0', attempt: '0' },
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] },
+              attempt: '0', logicalInvocationRecordId: 'producer', result: 'UNDELIVERED_STEP_OUTPUT' },
+          })),
+        } };
+        if (operation.operation === 'delivery.ack') {
+          expect(acceptedReturns.size).toBe(1);
+          if (loseFirstAck) {
+            loseFirstAck = false;
+            throw new Error('lost acknowledgement');
+          }
+          if (typeof operation.revision !== 'number') throw new Error('Expected a numeric delivery acknowledgement revision');
+          acknowledgedRevision = operation.revision;
+          return {};
+        }
         if (operation.operation === 'invocations.list') return { invocations: [], progressEnvelopesByInvocationId: {} };
         throw new Error(`Unexpected Home operation ${operation.operation}`);
       },
@@ -236,7 +286,7 @@ describe('origin workflow current-state pull', () => {
       storage, resolveEncryption, resolveAccountId: async () => accountId,
       definitions: { get: async () => { throw new Error('Expected an inline Workflow'); } },
       prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project } }),
-      resolveRunReportPolicy: async () => ({ preset: 'important' }),
+      resolveRunReportPolicy: async () => ('follow' in row ? row.follow : undefined) ?? { preset: 'important' },
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
       resolveAgentStartContext: async () => ({
         caller, baseline: { ...project, configuration: { agentTarget, permissionMode: 'default' } },
@@ -252,12 +302,41 @@ describe('origin workflow current-state pull', () => {
       } }, executionTarget: { kind: 'detached_run' }, onComplete: { kind: 'originating_session' } },
       context: { surface: 'agent', actionCaller: caller, defaultSessionId: 'origin', callerPermissionMode: 'default',
         externalActionTarget: { kind: 'machine', machineId: 'machine', project },
-        actionRequestAttributionV1: attribution, causalPermissionAuthority },
+        runtimeRunId: runStarter, actionRequestAttributionV1: attribution, causalPermissionAuthority },
     });
     await typeInput(later, 'later');
     const port = createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin',
       machineId: 'machine', resolveEncryption, storage, onError: error => { throw error; } });
     const wake = await port.take(new AbortController().signal);
+    if (runStarter) {
+      expect(wake).toBeNull();
+      const errors: unknown[] = [];
+      const startOrigin = () => createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin',
+        machineId: 'machine', resolveEncryption, storage, onError: error => errors.push(error),
+        deliverRunReturn: async offer => {
+          expect(offer.starter).toMatchObject({ kind: 'execution_run', runId: runStarter, sessionId: 'origin' });
+          expect(offer.actionRequestAttributionV1?.requester).toMatchObject({ accountId: requester });
+          expect(offer.causalPermissionAuthority?.admittedPermissionCeiling).toBe('read-only');
+          if (state === 'succeeded') {
+            const body = renderWorkerUpdatePromptBlockV1(offer.update);
+            expect(offer.update.truncated).toBe(true);
+            expect(body).toContain('public result');
+            expect(body).not.toMatch(/UNDELIVERED_FULL_RESULT_TAIL|UNDELIVERED_STEP_OUTPUT/);
+          }
+          const key = `${offer.update.workerId}:${offer.starter.runId}`;
+          if (!acceptedReturns.has(key)) acceptedReturns.set(key, offer.update);
+          return 'accepted';
+        },
+      });
+      const signal = new AbortController().signal;
+      expect(await startOrigin().take(signal)).toBeNull();
+      expect(errors).toEqual([new Error('lost acknowledgement')]);
+      expect(acknowledgedRevision).toBe(0);
+      expect(await startOrigin().take(signal)).toBeNull();
+      expect(acknowledgedRevision).toBe(completed.revision);
+      expect(acceptedReturns.size).toBe(1);
+      return;
+    }
     if (wake?.kind !== 'worker_update') throw new Error('Expected the Agent’s Workflow to wake its origin');
     const prompt = { text: '', localId: wake.localId, actionRequestAttributionV1: wake.actionRequestAttributionV1,
       hostContextOnly: { ...wake, commitHostEvent: async () => undefined } };
@@ -284,43 +363,47 @@ describe('origin workflow current-state pull', () => {
     }
   }, 30_000);
 
-  it('pulls only after its own Session wakes, never per input pass or for a sibling Session', async () => {
+  it.each(['stored', 'newborn', 'newborn with an early wake'] as const)(
+    'pulls for the %s origin only when its delivery may have changed', async start => {
     let pulls = 0;
     const wake = createSessionFollowWakeSignal(() => 'origin');
     const sibling = createSessionFollowWakeSignal(() => 'sibling');
+    const emptyAtBirthGeneration = start === 'stored' ? undefined : wake.workflowOrigin.readGeneration();
+    const startupPulls = start === 'newborn' ? 0 : 1;
     try {
+      if (start === 'newborn with an early wake') publishSessionFollowWakeInvalidation('origin');
       const port = createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
         resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
         storage: { execute: async operation => {
           if (operation.operation === 'delivery.pull') { pulls++; return { runs: [] }; }
           throw new Error('unexpected operation');
-        } }, onError: error => { throw error; }, deliveryWake: wake.workflowOrigin });
+        } }, onError: error => { throw error; }, deliveryWake: wake.workflowOrigin, emptyAtBirthGeneration });
       const signal = new AbortController().signal;
       const pass = async () => {
         expect(await port.take(signal)).toBeNull();
         expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
       };
-      // Startup reads once; later passes without a wake have nothing new to read.
+      // A new origin starts empty until a wake; a stored origin has to establish a baseline.
       for (let turn = 0; turn < 3; turn++) await pass();
-      expect(pulls).toBe(1);
+      expect(pulls).toBe(startupPulls);
       // A sibling hosted Session's change cannot produce this origin's delivery.
       publishSessionFollowWakeInvalidation('sibling');
       await pass();
-      expect(pulls).toBe(1);
+      expect(pulls).toBe(startupPulls);
       // Three ordinary turns can wake Follow while the origin delivery proof keeps its read quiet.
       for (let turn = 0; turn < 3; turn++) {
         publishSessionFollowWakeInvalidation('origin', false);
         await pass();
       }
-      expect(pulls).toBe(1);
+      expect(pulls).toBe(startupPulls);
       // The origin's own durable Session change (workflow delivery publishes one) reads again, once.
       publishSessionFollowWakeInvalidation('origin');
       await pass();
-      expect(pulls).toBe(2);
+      expect(pulls).toBe(startupPulls + 1);
       // Destination-unknown recovery (gap, reconnect fallback) still reaches every Session.
       publishSessionFollowWakeInvalidation();
       await pass();
-      expect(pulls).toBe(3);
+      expect(pulls).toBe(startupPulls + 2);
     } finally {
       wake.dispose?.();
       sibling.dispose?.();
@@ -447,7 +530,7 @@ describe('origin workflow current-state pull', () => {
     expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
     expect(counts()).toEqual({ 'delivery.ack': 1, 'delivery.pull': 1, 'run-key.census': 1 });
     expect(operations.filter((operation) => operation.operation === 'delivery.ack')).toEqual([
-      { operation: 'delivery.ack', runId, revision: 5 },
+      { operation: 'delivery.ack', runId, recipientSessionId: 'origin', revision: 5 },
     ]);
     operations.length = 0;
     expect(await port.take(signal)).toBeNull();
@@ -472,6 +555,34 @@ describe('origin workflow current-state pull', () => {
     current = { ...current, attentionRequired: false, invocationAttentionRequired: false };
     expect(await input?.recheckAdmission(signal)).toBe(false);
     expect(await port.take(signal)).toBeNull();
+  });
+
+  it.each([
+    // The step's own Session asks. Following that Session decides whether the question wakes the starter.
+    { execution: { kind: 'session' as const, sessionId: 'step-session', localInputId: 'step-input' }, wakes: false },
+    { execution: undefined, wakes: true },
+  ])('leaves a request in a step Session to that Session (wakes: $wakes)', async ({ execution, wakes }) => {
+    const held = { ...run, state: 'running' as const, attentionRequired: true, invocationAttentionRequired: true };
+    const index = { ...producerIndex, lifecycle: 'waiting_for_approval' as const };
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id, sequence: index.sequence,
+        parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] },
+        attempt: '0', logicalInvocationRecordId: index.id, ...(execution ? { execution } : {}) },
+    }));
+    const port = createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      storage: { execute: async operation => {
+        if (operation.operation === 'run-key.census') return plainCensus;
+        if (operation.operation === 'delivery.pull') return { runs: [{ run: held, acceptedEnvelope }] };
+        if (operation.operation === 'invocations.list') return { invocations: [index], progressEnvelopesByInvocationId: { [index.id]: contentEnvelope } };
+        throw new Error(`Unexpected workflow operation: ${operation.operation}`);
+      } }, onError: error => { throw error; } });
+    const signal = new AbortController().signal;
+    const taken = await port.take(signal);
+    if (wakes) expect(taken).toMatchObject({ kind: 'worker_update', update: { wake: 'needs_you' } });
+    else expect(taken).toBeNull();
+    expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toMatchObject([{ update: { wake: 'needs_you' } }]);
   });
 
   it.each([
@@ -581,7 +692,7 @@ describe('origin workflow current-state pull', () => {
     }
   });
 
-  it.each(['available', 'protected-host', 'wrong-account', 'missing', 'wrong-run', 'made-from-public-key'] as const)('opens only the census-bound Run key for an E2EE origin (%s)', async (keyState) => {
+  it.each(['available', 'protected-host', 'successor', 'successor-plain-session', 'successor-missing-envelope', 'successor-wrong-envelope', 'successor-for-wrong-origin', 'wrong-account', 'missing', 'wrong-run', 'made-from-public-key'] as const)('opens only the census-bound Run key for an E2EE origin (%s)', async (keyState) => {
     const contentRoot = randomBytes(32);
     const publicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
@@ -597,19 +708,23 @@ describe('origin workflow current-state pull', () => {
       ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(publicKey), bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) },
     } });
     if (prepared.runCrypto.mode !== 'e2ee') throw new Error('expected E2EE workflow run crypto');
+    const runCrypto = prepared.runCrypto;
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0]!.encryptedDataKey;
     const census: WorkflowRunRecipientCensusResponseV1 = { ...plainCensus,
       runId: keyState === 'wrong-run' ? 'another-run' : runId,
       encryptionMode: 'e2ee', ownerAccountCurrentness: encryption.witness,
       dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: keyState === 'missing' ? null : ownerEnvelope };
-    const accepted = sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...prepared.runCrypto, randomBytes,
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+    const sealAccepted = (id: string, originSessionId: string) => sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...runCrypto, randomBytes,
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: id },
       acceptedSnapshot: { ...frozen, definition, source: { kind: 'inline' },
         inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' },
         workspaceTarget: { project: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } },
-        origin: { kind: 'direct', originSessionId: 'origin' },
+        origin: { kind: 'direct', originSessionId },
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' }, workDepth: 1,
-        resultDelivery: { kind: 'originating_session', originSessionId: 'origin' } } });
+        resultDelivery: { kind: 'originating_session', originSessionId } } });
+    const accepted = sealAccepted(runId, 'origin');
+    const locallyOriginatedId = 'locally-originated';
     const final = sealWorkflowFinalResultStoredEnvelopeV1({ ...prepared.runCrypto, randomBytes,
       binding: { v: 1, purpose: 'final_result', accountId, runId },
       finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Run-key protected result' },
@@ -637,22 +752,48 @@ describe('origin workflow current-state pull', () => {
     }));
     let stepPending = keyState === 'protected-host' || keyState === 'wrong-account';
     let acknowledgedRevision = 0;
+    const successor = keyState.startsWith('successor');
+    const recipientEnvelope = successor && keyState !== 'successor-missing-envelope'
+      ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+        ...prepared.runCrypto, randomBytes,
+        binding: { v: 1, purpose: 'result_recipient', accountId, runId },
+        recipientSessionId: keyState === 'successor-wrong-envelope' ? 'other-successor' : 'successor',
+      }))
+      : undefined;
+    let reportedOriginSessionId = keyState === 'successor-for-wrong-origin' ? 'different-origin' : 'origin';
+    const finishedAt = '2026-09-30T00:01:00.000Z';
+    const plainSession = keyState === 'successor-plain-session';
+    let corruptAccepted = false;
     const ownerOptions = { accountId: keyState === 'wrong-account' ? 'another-account' : accountId,
-      originSessionId: 'origin', machineId: 'machine',
+      originSessionId: successor ? 'successor' : 'origin', machineId: successor ? 'successor-machine' : 'machine',
+      sessionEncryptionMode: plainSession ? 'plain' as const : 'e2ee' as const,
+      ...(keyState === 'protected-host' ? { isCurrent: async () => true } : {}),
       resolveEncryption: async () => encryption,
       // Only the storage network boundary is replaced; recipient-key opening and all codecs are real.
       storage: { execute: async (operation: import('@/daemon/workflows/workflowRunStorageClient').WorkflowRunStorageOperation) => {
         operations.push(operation.operation);
-        if (operation.operation === 'run-key.census') return census;
+        if (operation.operation === 'run-key.census') {
+          return operation.runId === locallyOriginatedId ? { ...census, runId: locallyOriginatedId } : census;
+        }
         if (operation.operation === 'delivery.pull' || operation.operation === 'get') {
           const snapshot = {
             run: stepPending ? { ...run, state: 'running', originDeliveryAckRevision: null }
-              : { ...run, originDeliveryAckRevision: acknowledgedRevision },
-            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(accepted),
+              : { ...run, finishedAt, origin: { kind: 'direct', originSessionId: reportedOriginSessionId }, originDeliveryAckRevision: acknowledgedRevision },
+            acceptedEnvelope: corruptAccepted ? null : serializeWorkflowStoredContentEnvelopeV1(accepted),
             resultEnvelope: stepPending ? null : serializeWorkflowStoredContentEnvelopeV1(final),
             hasOriginInputCandidates: stepPending,
+            ...(successor && operation.operation === 'delivery.pull' ? { recipientSessionId: 'successor', recipientEnvelope } : {}),
           };
-          return operation.operation === 'get' ? snapshot : { runs: [snapshot] };
+          if (operation.operation === 'get') return snapshot;
+          if (!plainSession) return { runs: [snapshot] };
+          return { runs: [snapshot, {
+            run: { ...run, id: locallyOriginatedId, state: 'failed', finishedAt,
+              origin: { kind: 'direct', originSessionId: 'successor' }, originDeliveryAckRevision: 0 },
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealAccepted(locallyOriginatedId, 'successor')),
+          }] };
+        }
+        if (operation.operation === 'invocations.list' && operation.runId === locallyOriginatedId) {
+          return { invocations: [], progressEnvelopesByInvocationId: {} };
         }
         if (operation.operation === 'invocations.list') return { invocations: [stepIndex],
           progressEnvelopesByInvocationId: { [stepIndex.id]: stepEnvelope } };
@@ -661,23 +802,25 @@ describe('origin workflow current-state pull', () => {
         }
         if (operation.operation === 'invocations.get') return { invocation: { index: producerIndex,
           contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(producer) } };
+        if (operation.operation === 'delivery.ack' && operation.runId === runId) {
+          if (typeof operation.revision !== 'number') throw new Error('Expected a numeric delivery acknowledgement revision');
+          acknowledgedRevision = operation.revision;
+          return { acknowledgedRevision };
+        }
         throw new Error('unexpected origin mutation');
        } }, onError: (error: unknown) => { errors.push(error); } };
     const owner = createWorkflowOriginDeliveryReader(ownerOptions);
     const hostAccountReads: string[] = [];
+    const inaccessibleAccountStorage = { execute: async (operation: import('@/daemon/workflows/workflowRunStorageClient').WorkflowRunStorageOperation) => {
+      hostAccountReads.push(operation.operation);
+      throw new Error('protected Session cannot access Account Workflow storage');
+    } };
     const port = createWorkflowOriginContextInputPort({
       ...dispatchBoundary,
       ...ownerOptions,
       ...(keyState === 'protected-host' ? {
         resolveEncryption: async () => ({ kind: 'retry' as const, witness: encryption.witness }),
-        storage: { execute: async operation => {
-          hostAccountReads.push(operation.operation);
-          if (operation.operation === 'delivery.ack' && operation.runId === runId && typeof operation.revision === 'number') {
-            acknowledgedRevision = operation.revision;
-            return { acknowledgedRevision };
-          }
-          throw new Error('protected Session cannot read Account Workflow content');
-        } },
+        storage: inaccessibleAccountStorage,
         admittedOwner: {
           ...owner,
           readPage: async (cursor, signal) => {
@@ -690,6 +833,19 @@ describe('origin workflow current-state pull', () => {
       } : {}),
     });
     const signal = new AbortController().signal;
+    if (plainSession) {
+      for (const invalidSnapshot of [false, true]) {
+        corruptAccepted = invalidSnapshot;
+        errors.length = 0;
+        const page = await owner.readPage(undefined, signal);
+        expect(page.incomplete).toBe(true);
+        expect(page.workers.map(worker => worker.update.transcriptPointer)).toEqual([
+          { kind: 'workflow_run', runId: locallyOriginatedId },
+        ]);
+        expect(errors).toEqual([expect.objectContaining({ message: 'workflow_delivery_binding_mismatch' })]);
+      }
+      return;
+    }
     if (keyState === 'wrong-account') {
       expect(await port.take(signal)).toBeNull();
       expect(errors).toEqual([expect.objectContaining({ message: 'workflow_delivery_binding_mismatch' })]);
@@ -709,23 +865,33 @@ describe('origin workflow current-state pull', () => {
       stepPending = false;
     }
     const input = (await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 }))[0] ?? null;
-    if (keyState === 'available' || keyState === 'protected-host') {
-      expect(input).toMatchObject({ update: { result: 'Run-key protected result' } });
+    if (keyState === 'available' || keyState === 'protected-host' || keyState === 'successor') {
+      expect(input).toMatchObject({ update: { result: 'Run-key protected result',
+        ...(successor ? { meantFor: { kind: 'session', sessionId: 'origin' } } : {}),
+      } });
       expect(hostAccountReads).toEqual([]);
       if (!input) throw new Error('expected current encrypted result');
       expect(await input.recheckAdmission(signal)).toBe(true);
       if (keyState === 'protected-host') {
+        expect(input.finishedAtMs).toBe(Date.parse(finishedAt));
+        reportedOriginSessionId = 'another-session-owned-by-the-same-account';
+        await expect(input.recheckAdmission(signal)).rejects.toThrow('workflow_delivery_binding_mismatch');
+        expect(acknowledgedRevision).toBe(0);
+        reportedOriginSessionId = 'origin';
         input.acknowledgeAccepted();
         expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
         expect(acknowledgedRevision).toBe(run.revision);
-        expect(hostAccountReads).toEqual(['delivery.ack']);
+        expect(hostAccountReads).toEqual([]);
       }
       expect(errors).toEqual([]);
     } else {
       expect(input).toBeNull();
       expect(errors).toHaveLength(1);
+      if (successor) {
+        expect(errors).toEqual([expect.objectContaining({ message: 'workflow_delivery_binding_mismatch' })]);
+      }
       expect(operations).not.toContain('invocations.get');
     }
-    expect(operations).not.toContain('delivery.ack');
+    expect(operations.filter(operation => operation === 'delivery.ack')).toHaveLength(keyState === 'protected-host' ? 1 : 0);
   });
 });

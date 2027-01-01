@@ -13,6 +13,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import type { DeploymentVersionView } from './deploymentVersionViews';
 import { VersionBadge } from './VersionBadge';
 import { VersionPicture } from './VersionPicture';
+import { hasPicturePlace } from './versionPictureBinding';
 import { versionName } from './versionWords';
 
 export type VersionReason = 'off' | 'team' | 'person' | 'group' | 'share' | 'everyone' | 'test' | 'noRule';
@@ -66,7 +67,7 @@ export const FlagWhy = React.memo(function FlagWhy({ version, groups, visitor, o
             {status === 'unavailable' ? <SurfaceStateCard kind="unavailable" size="line" title={t('visitorVersions.unavailable')} action={{ label: t('common.retry'), onPress: onRetry }} /> : null}
             {choice && answer ? (
                 <View testID="visitor-why.answer" accessibilityLiveRegion="polite" style={[styles.answer, status === 'loading' ? styles.old : null]}>
-                    <VersionPicture version={choice} heightPx={choice.picture ? 132 : 76} />
+                    <VersionPicture version={choice} heightPx={hasPicturePlace(choice) ? 132 : 76} />
                     <View style={styles.name}><VersionBadge original={choice.original} index={index} /><Text variant="label" emphasis="semiBold" style={styles.title}>{versionName(choice)}</Text></View>
                     <Text variant="reading" style={styles.title}>{reasonWords(answer, version)}</Text>
                     <Text variant="meta" style={styles.quiet}>{t('visitorVersions.whyRan', { when: formatMoment(answer.ranAtMs, nowMs) })}</Text>

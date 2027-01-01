@@ -147,6 +147,7 @@ export function applyStartupMetadataUpdateToSession(opts: {
   session: { updateMetadata: (updater: (current: Metadata, context?: SessionMetadataMutationContext) => Metadata) => Promise<void> | void };
   next: Metadata;
   nowMs?: number;
+  replacesOwnWork?: boolean;
   permissionModeOverride: PermissionModeOverride;
   sessionModeOverride?: SessionModeOverride;
   modelOverride?: ModelOverride;
@@ -165,6 +166,7 @@ export function applyStartupMetadataUpdateToSession(opts: {
         current: normalizeLegacySessionModeMetadataCompat(currentMetadata),
         next: normalizeLegacySessionModeMetadataCompat(opts.next),
         nowMs,
+        replacesOwnWork: opts.replacesOwnWork,
         permissionModeOverride: opts.permissionModeOverride ?? null,
         sessionModeOverride: opts.sessionModeOverride ?? null,
         modelOverride: opts.modelOverride ?? null,

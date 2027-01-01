@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Image, Platform, StyleSheet, View } from 'react-native';
 import type { PublicProfileDisplayView } from '../../components/publicProfileTypes.js';
 
-import { useHappierUiPlatform, useHappierUiTheme } from '../../environment/context.js';
+import { useHappierUiPlatform, useHappierUiTheme, useOptionalHappierUiPalette } from '../../environment/context.js';
 import { HAPPIER_DEFAULT_SURFACE_COLORS } from '../../environment/defaultSurfaceColors.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { InertDeclarativeLabels } from '../../declarative/inertDeclarativeView.js';
@@ -15,6 +15,7 @@ import { HAPPIER_STATE_SIZE_METRICS } from '../state/InfoState.js';
 import { resolveHappierButtonChrome, useHappierButtonMaterial } from '../interaction/buttonChrome.js';
 import { HAPPIER_PAGE_METRICS, HAPPIER_PUBLIC_PROFILE_HERO_METRICS, HAPPIER_PUBLIC_PROFILE_OWNER_METRICS } from '../layout/pageMetrics.js';
 export { HAPPIER_PUBLIC_PROFILE_HERO_METRICS, resolveHappierPublicProfilePlanetBand } from '../layout/pageMetrics.js';
+import { useHappierPageSheetFrameStyle } from '../layout/PageSection.js';
 import { HAPPIER_WIDGET_FRAME_METRICS, HappierWidgetFrame, resolveHappierWidgetFrameInsetPx } from '../layout/WidgetFrame.js';
 import { PublicProfileUsageBody, type HappierPublicProfileUsageHost } from './PublicProfileUsage.js';
 import type { PublicUsageMetricId } from './PublicProfileUsageOriginal.js';
@@ -55,6 +56,11 @@ export type HappierPublicProfileLabels = Readonly<{
   inert: InertDeclarativeLabels;
   /** The applied picture's credit or "Your picture · Halftone"; shown on the band. */
   heroCredit?: string;
+  /**
+   * What the page calls a block: the name its owner gave, or the host's own words for a block it knows that carries
+   * none. Without it, a block shows only the name it carries.
+   */
+  blockTitle?: (block: Pick<ViewWidget, 'title' | 'presentation'>) => string | undefined;
 }>;
 
 export type HappierPublicProfileHeroGeometry = Readonly<{ bandHeightPx: number; singleColumn: boolean }>;
@@ -555,10 +561,12 @@ function PublicProfileItem(
   }>,
 ) {
   const { item } = props;
+  const cardStyle = useHappierPageSheetFrameStyle(useOptionalHappierUiPalette());
   if (item.kind === 'widget')
     return (
       <PublicProfileBlock
         widget={item}
+        title={blockTitle(props.labels, item)}
         labels={props.labels}
         projection={props.projection}
         usageModels={props.usageModels}
@@ -582,6 +590,7 @@ function PublicProfileItem(
     <HappierWidgetFrame
       frameStyle={item.frameStyle}
       placement="home"
+      cardStyle={cardStyle}
       title={item.title ?? null}
       testID={`${props.testID}-group-${item.id}`}
     >
@@ -595,6 +604,7 @@ function PublicProfileItem(
               <PublicProfileBlock
                 key={child.id}
                 widget={child}
+                title={blockTitle(props.labels, child)}
                 labels={props.labels}
                 projection={props.projection}
                 usageModels={props.usageModels}
@@ -629,13 +639,19 @@ export function HappierPublicProfileWidget(props: Readonly<{
   const { models, records } = props.projection;
   const widget = props.view.layout.items.flatMap(item => item.kind === 'widget' ? [item] : item.children)
     .find(item => item.id === props.widgetId);
-  return widget && models ? <PublicProfileBlock widget={widget} projection={props.projection} labels={props.labels} usageModels={models} usageRecords={records}
+  return widget && models ? <PublicProfileBlock widget={widget} title={widget.title} projection={props.projection} labels={props.labels} usageModels={models} usageRecords={records}
     usage={props.usage} storePublished={props.storePublished} owner={props.owner} testID={props.testID} bare /> : null;
+}
+
+/** A block on the page; a single placed block keeps only the name it carries, as its own frame names it. */
+function blockTitle(labels: HappierPublicProfileLabels, widget: ViewWidget): string | undefined {
+  return labels.blockTitle ? labels.blockTitle(widget) : widget.title;
 }
 
 function PublicProfileBlock(
   props: Readonly<{
     widget: ViewWidget;
+    title: string | undefined;
     labels: HappierPublicProfileLabels;
     projection: PublicProfileProjection;
     usageModels: PublicUsageChartModels;
@@ -650,6 +666,7 @@ function PublicProfileBlock(
   }>,
 ) {
   const theme = useHappierUiTheme();
+  const cardStyle = useHappierPageSheetFrameStyle(useOptionalHappierUiPalette());
   const onlyYou = props.owner?.hiddenBlockIds.has(props.widget.id) ? props.owner.onlyYou : null;
   // A block visitors don't see has its one Share below it; figure eyes belong to blocks they do see.
   const renderFigure = onlyYou ? undefined : props.owner?.renderFigureControl;
@@ -677,7 +694,7 @@ function PublicProfileBlock(
         testID={`${props.testID}-block-${props.widget.id}`}
         style={styles.bareBlock}
       >
-        {props.widget.title ? <HappierText variant="heading" tone="neutral">{props.widget.title}</HappierText> : null}
+        {props.title ? <HappierText variant="heading" tone="neutral">{props.title}</HappierText> : null}
         {marker}
         {shownBody}
       </View>
@@ -686,7 +703,8 @@ function PublicProfileBlock(
     <HappierWidgetFrame
       frameStyle={props.widget.frameStyle}
       placement="home"
-      title={props.widget.title ?? null}
+      cardStyle={cardStyle}
+      title={props.title ?? null}
       accessory={marker}
       testID={`${props.testID}-block-${props.widget.id}`}
     >

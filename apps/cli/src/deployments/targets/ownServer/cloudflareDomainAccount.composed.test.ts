@@ -1,26 +1,35 @@
-import { machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof, signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { machineRowKeysFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { delimiter, join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
 import fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import nacl from 'tweetnacl';
 import * as undici from 'undici';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import { createActionExecutor, type ActionExecutorContext, DeploymentActionInputSchemasV1,
-    DeploymentChildRpcV1Schema, DeploymentDomainChildRpcV1Schema, DeploymentDomainMachineTopologyV1Schema,
-    DeploymentEnvironmentGetResultV1Schema, encodeBase64, verifyMachineInstallationProof, signMachineInstallationProof } from '@happier-dev/protocol';
+import {
+  createActionExecutor,
+  type ActionExecutorContext,
+  DeploymentActionInputSchemasV1,
+  DeploymentChildRpcV1Schema,
+  DeploymentDomainChildRpcV1Schema,
+  DeploymentDomainMachineTopologyV1Schema,
+  DeploymentEnvironmentGetResultV1Schema,
+  encodeBase64,
+} from '@happier-dev/protocol';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyRequestV1Schema,
     bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1,
-    verifyExternalActionMachineRequestV1, decodeDeploymentChildExecutionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  decodeDeploymentChildExecutionV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainAddAdmissionInputV1Schema,
     DeploymentDomainNativeSetupObservationV1Schema, DeploymentDomainPreparedContentInputV1Schema, DeploymentDomainTransitionInputV1Schema,
-    deploymentDomainObservationProofPayloadV1, nativeCaddyDomainRouteIdsV1,
-    nativeCaddyRemovalSigningBytes } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+    deploymentDomainObservationProofPayloadV1, nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { encodePlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -125,8 +134,8 @@ it.each(['connector grant authorization refused', 'create connector grant author
     const actionId = removing ? 'deployments.domains.remove' as const : 'deployments.domains.add' as const;
     const origin = 'https://cloudflare-domain-home.test';
     const controllerSeed = new Uint8Array(32).fill(81), targetSeed = new Uint8Array(32).fill(82);
-    const controller = nacl.sign.keyPair.fromSeed(controllerSeed), targetKeys = nacl.sign.keyPair.fromSeed(targetSeed);
-    const receiverBSeed = new Uint8Array(32).fill(83), receiverB = nacl.sign.keyPair.fromSeed(receiverBSeed);
+    const controller = installationKeyPairFixture(controllerSeed), targetKeys = installationKeyPairFixture(targetSeed);
+    const receiverBSeed = new Uint8Array(32).fill(83), receiverB = installationKeyPairFixture(receiverBSeed);
     const members = scenario === 'two members' || scenario === 'partial grant' || scenario === 'recovery Add no recorded ingress multiple members' ? ['receiver', 'receiver-b'] : ['receiver'];
     const grantedMembers = scenario === 'partial grant' ? ['receiver'] : members;
     const installation = (machineId: string) => `${machineId}-installation`;
@@ -307,8 +316,6 @@ it.each(['connector grant authorization refused', 'create connector grant author
             if (realNativeRemoval) {
                 if (observation.state !== 'removed' || !observation.removal) throw new Error('Expected proved native removal');
                 expect(observation.removal.routeIds).toEqual(nativeCaddyDomainRouteIdsV1(input.domainId, 'privateOrigin').removalIds);
-                expect(nacl.sign.detached.verify(nativeCaddyRemovalSigningBytes(observation.removal.placement,
-                    observation.removal.routeIds), Buffer.from(observation.removal.proof.signature, 'base64url'), targetKeys.publicKey)).toBe(true);
             }
         }
         if (transitionRefused) return { ok: false, error: 'deployment_conflict' };
@@ -331,9 +338,9 @@ it.each(['connector grant authorization refused', 'create connector grant author
         if (scenario === 'Home Domain admission refused') return reply.code(403).send({
             error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
         return { ok: true, grants: [], domainAdmission: { controller: { machineId: 'controller', installationId: 'controller-installation',
-            publicKey: encodeBase64(controller.publicKey, 'base64url'), xWingPublicKey: (await machineSecretGrantTestKeys(controller.secretKey)).wire.xWingPublicKey },
+            mlDsa65PublicKey: encodeBase64(controller.publicKey, 'base64url'), xWingPublicKey: (await machineSecretGrantTestKeys(controller.secretKey)).wire.xWingPublicKey },
             target: { machineId: admittedTarget, installationId: installation(admittedTarget),
-            publicKey: encodeBase64(admittedTarget === 'receiver-b' ? receiverB.publicKey : targetKeys.publicKey, 'base64url'),
+            mlDsa65PublicKey: encodeBase64(admittedTarget === 'receiver-b' ? receiverB.publicKey : targetKeys.publicKey, 'base64url'),
             xWingPublicKey: (await machineSecretGrantTestKeys(admittedTarget === 'receiver-b' ? receiverB.secretKey : targetKeys.secretKey)).wire.xWingPublicKey },
             actionOperationId: 'domain-operation' } };
     });
@@ -514,7 +521,7 @@ it.each(['connector grant authorization refused', 'create connector grant author
     // Undici and platform Request types implement the same Fetch wire boundary.
     vi.mocked(undici.fetch).mockImplementation(fetchBoundary as unknown as typeof undici.fetch);
     const installedIdentity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'controller-installation', createdAt: 1,
-        publicKey: encodeBase64(controller.publicKey, 'base64url'), privateKey: encodeBase64(controller.secretKey, 'base64url') });
+        publicKey: encodeBase64(controller.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(controller.secretKey, 'base64url') });
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     await app.ready();
     const restoreHttp = installAxiosFastifyAdapter({ app, origin });
@@ -571,7 +578,7 @@ it.each(['connector grant authorization refused', 'create connector grant author
             open: id => runWithServerHttpBaseUrl(origin, () => artifacts.read(id,
                 { prepareRecipients: false, includeSharedAudience: false })) });
         installedIdentity.mockReturnValueOnce({ version: 1, installationId: installation('receiver'), createdAt: 1,
-            publicKey: encodeBase64(targetKeys.publicKey, 'base64url'), privateKey: encodeBase64(targetKeys.secretKey, 'base64url') });
+            publicKey: encodeBase64(targetKeys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(targetKeys.secretKey, 'base64url') });
         return await native(job, { surface: 'cli', signal: new AbortController().signal });
     };
     type RpcCall = Parameters<ClientToServerEvents[typeof SOCKET_RPC_EVENTS.CALL]>[0];
@@ -615,9 +622,7 @@ it.each(['connector grant authorization refused', 'create connector grant author
                 acknowledge({ ok: true, result: await runNativeJob(job) });
             } else if (unprepared || settledRemoval) {
                 const routeIds = nativeCaddyDomainRouteIdsV1(input.domainId, job.capture.listener).removalIds;
-                const removal = { kind: 'removed' as const, placement: job.capture.placement, routeIds,
-                    proof: { version: 1 as const, algorithm: 'ed25519' as const, signature: encodeBase64(nacl.sign.detached(
-                        nativeCaddyRemovalSigningBytes(job.capture.placement, routeIds), targetKeys.secretKey), 'base64url') } };
+                const removal = { kind: 'removed' as const, placement: job.capture.placement, routeIds };
                 const observation = { capture: job.capture, state: 'removed' as const, removal };
                 acknowledge({ ok: true, result: { ...observation, proof: signMachineInstallationProof({
                     payload: deploymentDomainObservationProofPayloadV1({ expectedDomainRevision: job.expectedDomainRevision, observation }),

@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, beforeAll, describe, expect, it, beforeEach, vi } from "vitest";
 import type { FastifyRequest } from "fastify";
 import tweetnacl from "tweetnacl";
@@ -7,10 +7,11 @@ import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/pro
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { PAIRING_CONTENT_RELINK_REQUIRED } from "@happier-dev/protocol/crypto/pairingProvisioning";
 import { createConnectedAccountEstablishedRuntimeOwner, type QualifiedConnectedAccountMaterialSnapshot,
     type ConnectedAccountEstablishedRuntimeRegistry, type ConnectedAccountEstablishedReadScope } from "@happier-dev/cli-common/connectedAccounts";
 import { PluginConnectedAccountDescriptorContributionV2Schema } from "@happier-dev/protocol/connect/plugin-connected-account-authentication-v2";
-import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupResponseV4Schema } from "@happier-dev/protocol/connect/qualified-connected-account-projections";
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountListResponseV4Schema } from "@happier-dev/protocol/connect/qualified-connected-account-projections";
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from "@happier-dev/protocol/connect/qualifiedConnectedAccountsV4";
 import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from "@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope";
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from "@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4";
@@ -19,6 +20,7 @@ import {
     TeamCredentialDirectMaterialUpsertResponseV1Schema,
     TeamCredentialDirectMaterialCensusOutputV1Schema,
     TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
+    teamCredentialDirectMaterialPathV1,
     type TeamCredentialSourceBindingV1,
     type TeamCredentialSourceMemberV1,
     type TeamCredentialDirectMaterialPreparationResponseV1,
@@ -58,13 +60,14 @@ import { executeAdmittedHomeDomainAction } from '@/app/api/routes/actions/execut
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { registerTeamCredentialResourceRoutes } from "./registerTeamCredentialResourceRoutes";
 import { upsertTeamCredentialRecipientMaterialInTx } from "./recipientMaterial";
+import { createTeamDirectActionMaterialFixture } from "./directActionMaterial.testkit";
 import * as installationStore from '../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 type DirectMaterialOpen = (input: Readonly<{
-    teamId?: string;
+    teamId?: string | null;
     signal?: AbortSignal;
 }> & TeamCredentialDirectMaterialOpenRequestV1) => Promise<
     | Readonly<{ ok: true; payload: TeamCredentialDirectMaterialPayloadV1 }>
@@ -112,11 +115,11 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const [, plainMember, encryptedMember] = await Promise.all([author, plain, encrypted].map((account, index) =>
             db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: index === 0 ? 'owner' : 'member' } })));
         const token = await auth.createToken(author.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
-        const signingKey = tweetnacl.sign.keyPair();
+        const signingKey = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const machine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: author.id, metadata: 'encrypted-test-metadata', active: true,
-            installationId, installationPublicKey: new Uint8Array(signingKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signingKey.publicKey),
+            installationId, installationMlDsa65PublicKey: new Uint8Array(signingKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signingKey.publicKey),
         } });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         const requests: string[] = [];
@@ -370,7 +373,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             canApprovePermissions: false, effectiveAt: new Date() } });
         const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: "{}", active: true, accessClass: "full", installationId: crypto.randomUUID(),
-            installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey),
         } });
         await db.machineGrant.create({ data: { principalKind: "account", machineId: worker.id, accountId: recipient.id,
             accessLevel: "view", accessClass: "full", createdByAccountId: custodian.id } });
@@ -550,7 +553,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                     readAccountEncryptionMode: async () => unavailable.mode });
                 await expect(unavailableClient.open({ teamId: team.id, resourceId: resource.id,
                     consumer: { kind: "session", sessionId: session.id }, slot: { kind: "connected_service_purpose", purpose },
-                    disclosedMember: account })).resolves.toEqual({ ok: false, reason: "recipient_binding_changed" });
+                    disclosedMember: account })).rejects.toMatchObject({ code: PAIRING_CONTENT_RELINK_REQUIRED });
             }
             const startBeforeRemoval = await signedStart(session.id);
             const sessionOpen = { ...selection.use, consumer: { kind: "session" as const, sessionId: session.id } };
@@ -605,7 +608,9 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             });
             expect(unpublished.status).toBe(200);
             expect(await unpublished.json()).toEqual({ status: "withdrawn" });
-            await expect.soft(client.open({ teamId: team.id, ...sessionOpen })).resolves.toEqual({ ok: false, reason: "source_changed" });
+            await expect.soft(client.open({ teamId: team.id, ...sessionOpen })).resolves.toEqual({
+                ok: false, operationError: { error: reconnect },
+            });
 
             const deleted = await app.inject({
                 method: "POST", url: "/v1/teams/credential-resources/delete", headers,
@@ -750,7 +755,183 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         }
     });
 
-    it("opens the exact published Pool member after active rotation according to its own health", async () => {
+    it.each(["Team", "friend"] as const)("reports sign-out on a %s share with stale and withdrawn Direct material", async audience => {
+        const fixture = await createTeamDirectActionMaterialFixture({
+            homeServerIdentityId: await getOrCreateServerIdentityId(process.env),
+            personalShare: audience === "friend",
+        });
+        const { custodian, recipient, resource, sourceAccount, sourceMemberKey } = fixture;
+        if (audience === "friend") await db.teamMembership.delete({ where: { id: fixture.membership.id } });
+        const session = await db.session.create({ data: {
+            accountId: recipient.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain",
+        } });
+        const slot = { kind: "connected_service_purpose", purpose: fixture.purpose } as const;
+        await db.sessionTeamCredentialBinding.create({ data: {
+            sessionId: session.id, slotKind: "connected_service_purpose:direct",
+            slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1(slot)),
+            resourceId: resource.id, resourceRevision: resource.revision,
+        } });
+        const { createRequesterTeamCredentialDirectMaterialClient } = await importTestModule<{
+            createRequesterTeamCredentialDirectMaterialClient(input: Readonly<{
+                credentials: Readonly<{ token: string; encryption: null }>;
+                serverHttpBaseUrl: string; readAccountEncryptionMode(): Promise<"plain">;
+            }>): DirectMaterialClient;
+        }>("../../../../../cli/src/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient");
+        const app = createAuthenticatedTestApp();
+        app.addHook("onRequest", async request => {
+            const account = request.headers.authorization === "Bearer borrower" ? recipient : custodian;
+            request.headers["x-test-user-id"] = account.id;
+            request.authTokenEpoch = account.tokenEpoch;
+        });
+        registerTeamCredentialResourceRoutes(app);
+        registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        await app.listen({ host: "127.0.0.1", port: 0 });
+        try {
+            const address = app.server.address();
+            if (!address || typeof address === "string") throw new Error("expected TCP test address");
+            const createClient = (token: string) => createRequesterTeamCredentialDirectMaterialClient({
+                credentials: { token, encryption: null }, serverHttpBaseUrl: `http://127.0.0.1:${address.port}`,
+                readAccountEncryptionMode: async () => "plain",
+            });
+            const client = createClient("borrower");
+            const sessionOpen = { teamId: resource.teamId, resourceId: resource.id, slot, disclosedMember: sourceAccount,
+                consumer: { kind: "session" as const, sessionId: session.id } };
+            const path = teamCredentialDirectMaterialPathV1(sessionOpen);
+            const headers = { authorization: "Bearer custodian" };
+            await expect(client.open(sessionOpen)).resolves.toMatchObject({
+                ok: true, payload: { material: { credential: { values: { token: fixture.primary.token } } } },
+            });
+
+            const credentialPath = "/v4/connect/qualified/credential";
+            const authenticationModeId = "api-key";
+            const nextCredential = { v: 1 as const, values: { token: "replacement-fixture-token" } };
+            const updated = await app.inject({ method: "POST", url: credentialPath, headers, payload: {
+                ref: sourceAccount, authenticationModeId, content: { t: "plain", v: nextCredential }, metadata: { scopes: [] },
+                expectedCredentialRevision: fixture.primary.credentialRevision, expectedConfigurationRevision: null,
+            } });
+            expect(updated.statusCode).toBe(200);
+            const { credentialRevision } = QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(updated.json());
+            expect(credentialRevision).not.toBe(fixture.primary.credentialRevision);
+            const movedSource = await client.open(sessionOpen);
+            expect(movedSource).toEqual({ ok: false, reason: "source_changed" });
+
+            const updateHealth = async (needsReauth: boolean) => {
+                const response = await app.inject({ method: "PATCH", url: `${credentialPath}/health`, headers, payload: {
+                    ref: sourceAccount, expectedCredentialRevision: credentialRevision, expectedConfigurationRevision: null,
+                    health: needsReauth
+                        ? { v: 1, status: "needs_reauth", reconnectRequired: true, providerErrorCode: "invalid_grant" }
+                        : { v: 1, status: "connected", reconnectRequired: false },
+                } });
+                expect(response.statusCode).toBe(200);
+            };
+            await updateHealth(true);
+            const reconnect = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+            const { teamId: _teamId, ...openBody } = sessionOpen;
+            const expectReconnect = async () => {
+                const unavailable = await app.inject({ method: "POST", url: path,
+                    headers: { authorization: "Bearer borrower" }, payload: openBody });
+                expect.soft({ status: unavailable.statusCode, body: unavailable.json() }).toEqual({
+                    status: teamCredentialErrorHttpStatusV1(reconnect), body: { error: reconnect },
+                });
+                await expect.soft(client.open(sessionOpen)).resolves.toEqual({ ok: false, operationError: { error: reconnect } });
+            };
+            await expectReconnect();
+            await expect(createClient("custodian").open(sessionOpen)).resolves.toEqual({ ok: false, reason: "access_removed" });
+            await expect(client.open({ ...sessionOpen, disclosedMember: { ...sourceAccount, accountId: "unpublished" } }))
+                .resolves.toEqual({ ok: false, reason: "source_changed" });
+
+            await updateHealth(false);
+            await expect(client.open(sessionOpen)).resolves.toEqual({ ok: false, reason: "source_changed" });
+            const prepared = await app.inject({
+                method: "GET", url: `${path}?view=preparation&sourceMemberKey=${sourceMemberKey}`, headers,
+            });
+            expect(prepared.statusCode).toBe(200);
+            const preparation = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(prepared.json());
+            const { projectTeamCredentialDirectSourceCurrentnesses, resolveTeamCredentialResourceSourceInTx } = await import("./resourceSourceResolver");
+            const resolution = await inTx(tx => resolveTeamCredentialResourceSourceInTx(tx, {
+                custodianAccountId: custodian.id, source: preparation.source,
+            }));
+            const [member] = projectTeamCredentialDirectSourceCurrentnesses(preparation.source, resolution);
+            if (!member?.sourceVersion) throw new Error("Expected a current Connected Account version");
+            const stored = createTeamCredentialDirectMaterialStoredV1({ recipientMode: "plain", payload: {
+                ...fixture.payload, sourceVersion: member.sourceVersion,
+                material: { kind: "qualified_connected_account", authenticationModeId, credential: nextCredential, configuration: null },
+            } });
+            const published = await app.inject({ method: "PUT", url: path, headers, payload: { items: [{
+                recipientAccountId: recipient.id, sourceMemberKey, sourceVersion: member.sourceVersion, recipientMode: "plain",
+                recipientContentPublicKeyFingerprint: null, stored, expectedResourceRevision: preparation.resourceRevision,
+                expectedStoredSourceVersion: fixture.sourceVersion, expectedPublishedSourceVersion: preparation.publishedSourceVersion,
+            }] } });
+            expect(published.statusCode).toBe(200);
+            expect(TeamCredentialDirectMaterialUpsertResponseV1Schema.parse(published.json()).results)
+                .toEqual([expect.objectContaining({ status: "stored" })]);
+            await expect(client.open(sessionOpen)).resolves.toMatchObject({
+                ok: true, payload: { material: { credential: nextCredential } },
+            });
+
+            await updateHealth(true);
+            const { plainShareAdmission } = await importTestModule<{ plainShareAdmission(): unknown }>(
+                "../../../../../cli/src/providers/broker/teamCredentialShareAdmission.testkit");
+            const { createDaemonTeamCredentialDirectMaterialReconciler } = await importTestModule<{
+                createDaemonTeamCredentialDirectMaterialReconciler(input: Readonly<{
+                    token: string; accountId: string; serverUrl: string; shareAdmission: unknown;
+                    homeDomainAction: NonNullable<ActionExecutorDeps["homeDomainAction"]>;
+                    listAccounts(): Promise<ReturnType<typeof QualifiedConnectedAccountListResponseV4Schema.parse>>;
+                    establishedRuntimeOwner: Readonly<{ readMaterialSnapshot(): never }>;
+                    readGroup(): never; resolveProviderSource(): never;
+                }>): Readonly<{ reconcile(reason: "account-changes"): Promise<unknown> }>;
+            }>("../../../../../cli/src/daemon/connectedServices/directMaterial/daemonTeamCredentialDirectMaterialReconciler");
+            const daemon = createDaemonTeamCredentialDirectMaterialReconciler({
+                token: "custodian", accountId: custodian.id, serverUrl: `http://127.0.0.1:${address.port}`,
+                shareAdmission: plainShareAdmission(),
+                homeDomainAction: async ({ input }) => {
+                    const response = await app.inject({ method: "POST", url: "/v1/teams/credential-resources/list",
+                        headers: { ...headers, "content-type": "application/json" }, payload: JSON.stringify(input) });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                },
+                listAccounts: async () => {
+                    const query = new URLSearchParams({ service: JSON.stringify(sourceAccount.service) });
+                    const response = await app.inject({ url: `/v4/connect/qualified/accounts?${query}`, headers });
+                    expect(response.statusCode).toBe(200);
+                    return QualifiedConnectedAccountListResponseV4Schema.parse(response.json());
+                },
+                establishedRuntimeOwner: { readMaterialSnapshot: () => { throw new Error("Signed-out material must not be read"); } },
+                readGroup: () => { throw new Error("The share pins a Connected Account"); },
+                resolveProviderSource: () => { throw new Error("The share pins a Connected Account"); },
+            });
+            await expect(daemon.reconcile("account-changes")).resolves.toMatchObject({
+                failures: [{ sourceMemberKey, reason: "source_unavailable" }],
+            });
+            const cleared = await app.inject({
+                method: "GET", url: `${path}?view=preparation&sourceMemberKey=${sourceMemberKey}`, headers,
+            });
+            expect(cleared.statusCode).toBe(200);
+            const withdrawnPreparation = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(cleared.json());
+            expect(withdrawnPreparation.publishedSourceVersion).toBeNull();
+            expect(withdrawnPreparation.recipients.find(item => item.recipientAccountId === recipient.id))
+                .toMatchObject({ expectedStoredSourceVersion: null });
+            await expectReconnect();
+            await expect(createClient("custodian").open(sessionOpen)).resolves.toEqual({ ok: false, reason: "access_removed" });
+            await expect(client.open({ ...sessionOpen, disclosedMember: { ...sourceAccount, accountId: "unpublished" } }))
+                .resolves.toEqual({ ok: false, reason: "source_changed" });
+
+            await updateHealth(false);
+            await expect(client.open(sessionOpen)).resolves.toEqual({ ok: false, reason: "source_changed" });
+            await updateHealth(true);
+            const withdrawn = await app.inject({
+                method: "POST", url: "/v1/teams/credential-resources/audience/set", headers,
+                payload: { resourceId: resource.id, expectedRevision: resource.revision, allMembersAllowedRoutes: null,
+                    groupGrants: [], memberGrants: [], ...(audience === "friend" ? { accountGrants: [] } : {}) },
+            });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            await expect(client.open(sessionOpen)).resolves.toEqual({ ok: false, reason: "access_removed" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("reports Pool member health only while that exact member is published", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const recipient = await db.account.create({ data: { encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: "Rotated Direct Pool" } });
@@ -862,6 +1043,18 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             await updateHealth(selected, selectedRevision, false);
             await updateHealth(replacement, replacementRevision, true);
             expect.soft(await openSelected()).toMatchObject({ status: 200, body: { status: "ready" } });
+
+            await updateHealth(selected, selectedRevision, true);
+            const published = members.find(({ sourceMember }) => sourceMember.kind === "connected_account"
+                && sourceMember.connectedAccountId === selected.accountId);
+            if (!published?.sourceVersion) throw new Error("Missing selected Pool member version");
+            const withdrawn = await app.inject({
+                method: "DELETE", url: teamCredentialDirectMaterialPathV1({ teamId: team.id, resourceId: resource.id }), headers,
+                payload: { sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(published.sourceMember),
+                    expectedResourceRevision: resource.revision, expectedPublishedSourceVersion: published.sourceVersion },
+            });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect(await openSelected()).toEqual({ status: 200, body: { status: "unavailable", reason: "source_changed" } });
         } finally {
             await app.close();
         }

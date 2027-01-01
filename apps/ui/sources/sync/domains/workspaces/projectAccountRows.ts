@@ -107,6 +107,14 @@ export function readProjectAccountWorkspaceRefs(state: Parameters<typeof readCur
     return rows?.coverage === 'complete' && (rows.status === 'ready' || rows.status === 'loading' || rows.status === 'error')
         ? rows.workspaceRefs : undefined;
 }
+/** Whether a checkout that isn't in the census is missing, still being read, or couldn't be read. */
+export type ProjectAccountCensusLookup = 'reading' | 'read' | 'failed';
+export function readProjectAccountCensusLookup(state: Parameters<typeof readCurrentProjectAccountRows>[0]): ProjectAccountCensusLookup {
+    if (readProjectAccountWorkspaceRefs(state) !== undefined) return 'read';
+    const status = readCurrentProjectAccountRows(state)?.status;
+    return status === 'error' || status === 'locked' || status === 'refused' ? 'failed' : 'reading';
+}
+
 /** Demand only the opened checkout facts; unrelated Project records retain the selected identity. */
 export function useProjectAccountWorkspaceRefs(enabled: boolean): readonly WorkspaceRefV1[] | undefined {
     return useProjectAccountRows(rows => readProjectAccountWorkspaceRefs({ projectAccountRows: rows }), enabled);

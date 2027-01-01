@@ -4,6 +4,7 @@ import {
     readExternalProviderApiCredential,
     registerExternalProviderApiRoutes,
 } from "./registerExternalProviderApiRoutes";
+import { peerMediationGrantSigningEnv } from "@/testkit/env";
 
 describe("public external Provider API ingress", () => {
     it("accepts either supported credential header and requires duplicate credentials to agree", () => {
@@ -87,8 +88,7 @@ describe("public external Provider API ingress", () => {
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES_EXTERNAL_API__ENABLED: '1',
                 HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'route-grant-key',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(new Uint8Array(32).fill(9)).toString('base64url'),
+                ...peerMediationGrantSigningEnv(),
             },
             dispatch,
         });

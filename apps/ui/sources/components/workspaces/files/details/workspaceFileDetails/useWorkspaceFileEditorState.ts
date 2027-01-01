@@ -1,4 +1,7 @@
 import * as React from 'react';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { FileEditorApprovalReview, ScopeActionOutputById } from '@happier-dev/protocol/actions/scopeActionFamily';
+import type { FileEditorReviewSnapshot } from '@/sync/ops/actions/scopeActionFamily';
 import { Platform } from 'react-native';
 import { useWebLifecycleFlush } from '@/hooks/session/useWebLifecycleFlush';
 import { workspaceWriteFile, classifyWorkspaceWriteFileFailure } from '@/sync/domains/workspaces/files/workspaceFileReadWrite';
@@ -19,16 +22,24 @@ import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { useWorkspaceFileEditorComparison, type EditorComparisonResolution, type WorkspaceFileEditorComparisonController } from './useWorkspaceFileEditorComparison';
 import type { SavedWorkspaceFileDetails } from './reconcileWorkspaceFileDetails';
 import type { WorkspaceFileDetailsFileContent } from './refreshWorkspaceFileDetails';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 /** Where Edit starts: the caret line and, from View, the row to keep at the top of the editor. */
 export type WorkspaceFileEditStart = Readonly<{ line: number; top?: Readonly<{ line: number; offset: number }> }>;
 
 export type WorkspaceFileEditorLiveValue = Readonly<{ get(): string; subscribe(listener: () => void): () => void }>;
-export type WorkspaceFileEditorRefusal = Readonly<{ kind: 'unreachable' | 'unsupported' | 'awaitingApproval' | 'failed'; message?: string }>;
+export type WorkspaceFileEditorRefusal = Readonly<{ kind: 'unreachable' | 'unsupported' | 'awaitingApproval' | 'approvalStale' | 'failed'; message?: string }>;
 type Encoding = NonNullable<WorkspaceFileDetailsFileContent['encoding']>;
 type Base = Readonly<{ text: string | null; hash: string | null; encoding?: Encoding }>;
 type SaveReceipt = Readonly<{ hash: string }>;
+type ReviewedFileEditorResult = ScopeActionOutputById['file.editor.save' | 'file.editor.resolve'] | ActionExecuteFailure;
+type SaveFailure = Readonly<{ error: string; errorCode: string; conflict?: boolean }>;
+type ReviewedSave = Readonly<{ text: string; basis: Readonly<{ hash: string; encoding?: Encoding }> }>;
+export type LiveFileEditorReview = FileEditorReviewSnapshot & Readonly<{
+    base: FileEditorReviewSnapshot['base'] & Readonly<{ encoding?: Encoding }>;
+    conflict: WorkspaceFileEditorConflict | null;
+}>;
 type SetAside = Readonly<{ kind: 'draft'; text: string; base: Base }> | Readonly<{ kind: 'disk'; text: string; hash: string; encoding?: Encoding }>;
 type Input = Readonly<{
     scope: WorkspaceScopeBase; accountId: string | null; filePath: string; displayMode: FileDisplayMode;
@@ -70,6 +81,9 @@ export type WorkspaceFileEditorState = Readonly<{
     resolveConflict(choice: 'useMine' | 'useTheirs'): Promise<void>; undoSetAside(): Promise<void>;
     isComparing: boolean; startComparison(): void; backToEditing(): void;
     rebaseMergedDraft(text: string, shown?: Omit<EditorComparisonResolution, 'text'>): Promise<void>;
+    readApprovalDraft(resolution: FileEditorApprovalReview['resolution']): LiveFileEditorReview | null;
+    executeApprovedDraft(snapshot: LiveFileEditorReview, resolution: FileEditorApprovalReview['resolution']): Promise<ReviewedFileEditorResult>;
+    refuseStaleApproval(): void;
     readSnapshot(): Readonly<{ isEditingFile: boolean; savedText: string | null; hash: string | null; encoding?: Encoding; dirty: boolean; conflict: WorkspaceFileEditorConflict | null }>;
 }> & Pick<WorkspaceFileEditorComparisonController, 'comparison' | 'usePlaceMine' | 'usePlaceTheirs' | 'useAllMine' | 'useAllTheirs'>;
 
@@ -186,8 +200,10 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         publishDebounce.flush();
         persist();
     }, [isCurrentOwner, persist, publishDebounce]);
-    // Checkpoint while the outgoing engine's handle still owns the exact buffer.
-    React.useLayoutEffect(() => checkpoint, [checkpoint]);
+    const deviceType = useDeviceType(editorDirty && input.readPersistedDraft !== undefined);
+    // A Session editor can stay mounted while its replacement starts. Checkpoint
+    // in the outgoing layout's commit while its engine still has the exact buffer.
+    React.useLayoutEffect(() => checkpoint, [checkpoint, deviceType]);
     useWebLifecycleFlush(Platform.OS === 'web', checkpoint);
     React.useEffect(() => {
         if (Platform.OS === 'web') return;
@@ -199,14 +215,14 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         return subscription;
     }, [checkpoint]);
     React.useEffect(() => { if (input.active === false) checkpoint(); }, [checkpoint, input.active]);
-    const conflictNow = React.useCallback(() => {
+    const conflictNow = React.useCallback((draftText = text.current) => {
         const disk = latest.current;
         if (supersededDisk.current?.text === disk.fileText && supersededDisk.current.hash === disk.fileHash) return null;
         return deriveWorkspaceFileEditorConflict({ isEditingFile: editing.current, baseHash: baseRef.current.hash,
-            diskHash: disk.fileHash, diskText: disk.fileText, draftText: text.current });
+            diskHash: disk.fileHash, diskText: disk.fileText, draftText });
     }, []);
     const conflict = conflictNow();
-    const saveRef = React.useRef<((automatic: boolean) => Promise<SaveReceipt | false>) | null>(null);
+    const saveRef = React.useRef<((automatic: boolean) => Promise<SaveReceipt | SaveFailure | false>) | null>(null);
     const autoSave = React.useMemo(() => createAdvancedDebounce<void>(() => {
         if (!isCurrentOwner() || !latest.current.filesEditorAutoSave || latest.current.unreachable || refusalRef.current || conflictNow()) return;
         void saveRef.current?.(true);
@@ -422,16 +438,17 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
 
     // Mounted result custody is shared by Save and its guarded inverse. The
     // filesystem Action remains the sole admission and write owner.
-    const writeWithApproval = React.useCallback(async (target: Input, content: Uint8Array, expectedHash: string | null, signal: AbortSignal) => {
+    const writeWithApproval = React.useCallback(async (target: Input, content: Uint8Array, expectedHash: string | null, signal: AbortSignal, confirmed?: true) => {
         return await workspaceWriteFile({ scope: target.scope, accountId: target.accountId, path: target.filePath, content, expectedHash, signal,
-            ...(target.requestApproval ? { onApprovalPending: registration => {
+            ...(confirmed ? { confirmed } : target.requestApproval ? { onApprovalPending: registration => {
                 updateRefusal({ kind: 'awaitingApproval' });
                 target.requestApproval?.(registration);
             } } : {}),
         });
     }, [updateRefusal]);
 
-    const saveEdits = React.useCallback(async (automatic: boolean, shown?: Readonly<{ hash: string; encoding?: Encoding }>): Promise<SaveReceipt | false> => {
+    const saveEdits = React.useCallback(async (automatic: boolean, shown?: Readonly<{ hash: string; encoding?: Encoding }>,
+        reviewed?: ReviewedSave): Promise<SaveReceipt | SaveFailure | false> => {
         if (!isCurrentOwner() || !editing.current || !editorSurfaceEnabled) return false;
         if (saving.current) return false;
         if (automatic && (latest.current.unreachable || refusalRef.current || conflictNow())) return false;
@@ -442,8 +459,8 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         const isCurrentSave = () => saving.current === identity && !identity.signal.aborted && isCurrentOwner() && latest.current.mountedRef.current;
         setIsSavingEdits(true); let receipt: SaveReceipt | false = false;
         try {
-            if (!await flushEditor() || !isCurrentSave()) return false;
-            if (latest.current.unreachable) {
+            if (!reviewed && (!await flushEditor() || !isCurrentSave())) return false;
+            if (!reviewed && latest.current.unreachable) {
                 // Explicit Save waits before Action admission. The checkout's
                 // pushed Machine reachability releases this same invocation;
                 // owner replacement/unmount releases it through the save's abort.
@@ -462,13 +479,14 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
                 // that have not yet reached the debounced document callback.
                 if (!await flushEditor() || !isCurrentSave()) return false;
             }
-            if (latest.current.filesEditorFormatOnSave && !shown) {
+            if (!reviewed && latest.current.filesEditorFormatOnSave && !shown) {
                 await editorHandleRef.current?.formatDocument?.(); if (!isCurrentSave()) return false;
                 if (!await flushEditor() || !isCurrentSave()) return false;
             }
-            const sent = editorHandleRef.current?.getValue() ?? text.current; text.current = sent; publishDebounce.flush();
-            if (!shown && (conflictNow() || sent === baseRef.current.text)) return false;
-            if (!shown && baseRef.current.text === null && baseRef.current.hash !== null && !baseRef.current.encoding) {
+            const sent = reviewed?.text ?? editorHandleRef.current?.getValue() ?? text.current;
+            if (!reviewed) { text.current = sent; publishDebounce.flush(); }
+            if (!reviewed && !shown && (conflictNow() || sent === baseRef.current.text)) return false;
+            if (!reviewed && !shown && baseRef.current.text === null && baseRef.current.hash !== null && !baseRef.current.encoding) {
                 const expectedHash = baseRef.current.hash;
                 const observed = await latest.current.readFileForSave?.();
                 if (!isCurrentSave()) return false;
@@ -484,19 +502,23 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
                 persist();
                 if (sent === observed.content) return false;
             }
-            const encoding = shown ? shown.encoding : baseRef.current.encoding
+            const encoding = reviewed ? reviewed.basis.encoding : shown ? shown.encoding : baseRef.current.encoding
                 ?? (latest.current.fileHash === baseRef.current.hash ? latest.current.encoding : undefined);
             const normalized = encoding ? sent.replace(/\r\n|\r|\n/g, encoding.eol === 'crlf' ? '\r\n' : '\n') : sent;
             const content = new TextEncoder().encode(restoreWorkspaceFileTextBom(normalized, encoding));
-            const expectedHash = shown?.hash ?? baseRef.current.hash;
+            const expectedHash = reviewed?.basis.hash ?? shown?.hash ?? baseRef.current.hash;
             const target = latest.current;
-            const response = await writeWithApproval(target, content, expectedHash, identity.signal);
+            const response = await writeWithApproval(target, content, expectedHash, identity.signal, reviewed ? true : undefined);
             if (!isCurrentSave()) return false;
             if (!response.success) {
                 if (Platform.OS !== 'web') void hapticsError();
-                if (response.kind === 'conflict') { void target.refreshAll().catch(() => undefined); return false; }
+                if (response.kind === 'conflict') {
+                    void target.refreshAll().catch(() => undefined);
+                    return reviewed ? { conflict: true, error: response.error, errorCode: response.errorCode ?? 'client_control_unavailable' } : false;
+                }
                 if (response.kind === 'unsupported') target.setFileWriteSupported(false);
-                updateRefusal({ kind: response.kind === 'approval_required' ? 'awaitingApproval' : response.kind, message: presentWriteFailure(response) }); return false;
+                updateRefusal({ kind: response.kind === 'approval_required' ? 'awaitingApproval' : response.kind, message: presentWriteFailure(response) });
+                return reviewed ? { error: response.error, errorCode: response.errorCode ?? 'client_control_unavailable' } : false;
             }
             supersededDisk.current = { text: latest.current.fileText, hash: latest.current.fileHash };
             const savedEncoding = encoding?.mixedEol ? { ...encoding, mixedEol: false } : encoding;
@@ -525,7 +547,10 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         }
     }, [autoSave, backToEditing, conflictNow, editorSurfaceEnabled, isCurrentOwner, liveValue, persist, flushEditor, publishDebounce, retireUndo, updateBase, updateRefusal, writeWithApproval]);
     saveRef.current = saveEdits;
-    const saveFileEdits = React.useCallback(async () => Boolean(await saveEdits(false)), [saveEdits]);
+    const saveFileEdits = React.useCallback(async () => {
+        const receipt = await saveEdits(false);
+        return Boolean(receipt && 'hash' in receipt);
+    }, [saveEdits]);
     const undoSetAside = React.useCallback(async () => {
         if (!isCurrentOwner() || !latest.current.mountedRef.current || saving.current) return;
         const offered = readPresentationNotices().find(notice => notice.key === noticeKey && notice.undo);
@@ -582,11 +607,15 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
             if (current) setIsSavingEdits(false);
         }
     }, [isCurrentOwner, noticeKey, persist, reseed, retireUndo, updateBase, updateRefusal, writeWithApproval]);
-    const resolveConflict = React.useCallback(async (choice: 'useMine' | 'useTheirs') => {
-        if (!await flushEditor() || !isCurrentOwner() || !latest.current.mountedRef.current) return;
-        const shown = conflictNow(); if (!shown) return;
+    const resolveConflict = React.useCallback(async (choice: 'useMine' | 'useTheirs',
+        reviewed?: Readonly<{ snapshot: LiveFileEditorReview; save: ReviewedSave }>) => {
+        if ((!reviewed && !await flushEditor()) || !isCurrentOwner() || !latest.current.mountedRef.current) return;
+        const shown = reviewed ? reviewed.snapshot.conflict : conflictNow();
+        if (!shown) return;
         backToEditing();
-        const displaced: SetAside = { kind: 'draft', text: editorHandleRef.current?.getValue() ?? text.current, base: baseRef.current };
+        const displaced: SetAside = {
+            kind: 'draft', text: reviewed?.save.text ?? editorHandleRef.current?.getValue() ?? text.current, base: baseRef.current,
+        };
         retireUndo();
         // Reuse the one Undo slot as this resolution's lifetime. Edits, notices
         // and cleanup retire it even while the successful save is refreshing.
@@ -595,10 +624,10 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
             updateBase({ text: shown.theirsText, hash: shown.theirsHash, encoding: latest.current.encoding }); reseed(shown.theirsText); persist();
         } else {
             const encoding = latest.current.encoding;
-            const receipt = await saveEdits(false, { hash: shown.theirsHash, encoding });
-            if (!receipt || !isCurrentOwner() || !latest.current.mountedRef.current || setAside.current !== displaced) {
+            const receipt = await saveEdits(false, { hash: shown.theirsHash, encoding }, reviewed?.save);
+            if (!receipt || !('hash' in receipt) || !isCurrentOwner() || !latest.current.mountedRef.current || setAside.current !== displaced) {
                 if (setAside.current === displaced) setAside.current = null;
-                return;
+                return receipt;
             }
             setAside.current = { kind: 'disk', text: shown.theirsText, hash: receipt.hash, encoding };
         }
@@ -607,6 +636,8 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
             message: choice === 'useTheirs' ? t('files.editing.editsSetAside')
                 : agentName ? t('files.editing.agentVersionReplaced', { agent: agentName }) : t('files.editing.diskVersionReplaced'),
             undo: { label: t('common.undo'), run: () => { void undoSetAside(); } } });
+        const hash = baseRef.current.hash;
+        return hash ? { hash } : undefined;
     }, [backToEditing, conflictNow, isCurrentOwner, noticeKey, persist, flushEditor, reseed, retireUndo, saveEdits, undoSetAside, updateBase]);
     const cancelEditingFile = React.useCallback(() => {
         if (!isCurrentOwner()) return; retireUndo(); autoSave.cancel(); publishDebounce.cancel();
@@ -637,6 +668,38 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
                 theirsHash: disk.fileHash, theirsEncoding: disk.encoding });
         })();
     }, [autoSave, comparisonController.startComparison, isCurrentOwner, flushEditor, retireUndo]);
+    const resolveEditorConflict = React.useCallback(async (choice: 'useMine' | 'useTheirs') => {
+        await resolveConflict(choice);
+    }, [resolveConflict]);
+    const readApprovalDraft = React.useCallback((resolution: FileEditorApprovalReview['resolution']): LiveFileEditorReview | null => {
+        if (!isCurrentOwner() || !latest.current.mountedRef.current || !editing.current || saving.current) return null;
+        const draft = editorHandleRef.current?.getValue() ?? text.current;
+        if (draft === baseRef.current.text) return null;
+        const conflict = conflictNow(draft);
+        if (resolution === undefined ? conflict !== null : resolution !== 'discardDraft' && !conflict) return null;
+        const basis = conflict
+            ? { hash: conflict.theirsHash, text: conflict.theirsText, encoding: latest.current.encoding }
+            : baseRef.current;
+        if (basis.hash === null || basis.text === null) return null;
+        return { path: latest.current.filePath, draft, base: { ...basis, hash: basis.hash, text: basis.text }, conflict };
+    }, [conflictNow, isCurrentOwner]);
+    const executeApprovedDraft = React.useCallback(async (
+        snapshot: LiveFileEditorReview, resolution: FileEditorApprovalReview['resolution'],
+    ): Promise<ReviewedFileEditorResult> => {
+        if (resolution === 'discardDraft') {
+            cancelEditingFile();
+            return { status: 'resolved' };
+        }
+        const save = { text: snapshot.draft, basis: snapshot.base };
+        const result = resolution ? await resolveConflict(resolution, { snapshot, save }) : await saveEdits(false, undefined, save);
+        if (result && 'hash' in result) return { status: resolution ? 'resolved' : 'saved', hash: result.hash };
+        if (result && result.conflict && !resolution) return { status: 'conflict' };
+        return { ok: false, errorCode: result ? result.errorCode : 'client_control_unavailable',
+            error: result ? result.error : 'client_control_unavailable' };
+    }, [cancelEditingFile, resolveConflict, saveEdits]);
+    const refuseStaleApproval = React.useCallback(() => {
+        updateRefusal({ kind: 'approvalStale' });
+    }, [updateRefusal]);
     const readSnapshot = React.useCallback(() => ({ isEditingFile: isCurrentOwner() && editing.current,
         savedText: isCurrentOwner() ? baseRef.current.text : null,
         hash: isCurrentOwner() ? baseRef.current.hash : null, encoding: isCurrentOwner() ? baseRef.current.encoding : undefined,
@@ -648,6 +711,6 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         draftPersistenceFailed: editorDirty && (draftPersistenceFailed || input.panePersistenceFailed === true),
         savedAtMs, initialLine, onEditorReady, startEditingFile, cancelEditingFile, doneEditingFile, flushEditor, prepareEditorTransition,
         lineEndingNormalization: editorDirty && base.encoding?.mixedEol ? base.encoding.eol : null,
-        saveFileEdits, resolveConflict, undoSetAside, isComparing: comparison !== null, comparison, startComparison,
-        usePlaceMine, usePlaceTheirs, useAllMine, useAllTheirs, backToEditing, rebaseMergedDraft, readSnapshot };
+        saveFileEdits, resolveConflict: resolveEditorConflict, undoSetAside, isComparing: comparison !== null, comparison, startComparison,
+        usePlaceMine, usePlaceTheirs, useAllMine, useAllTheirs, backToEditing, rebaseMergedDraft, readSnapshot, readApprovalDraft, executeApprovedDraft, refuseStaleApproval };
 }

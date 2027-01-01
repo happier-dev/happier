@@ -250,9 +250,18 @@ export { HostedConnectedAccountCredential, type HostedConnectedAccountCredential
 export * from './Session.js';
 export { SessionQuestion, type SessionQuestionProps } from './SessionQuestion.js';
 export { SessionCard, useSessionReadTitle, type SessionCardProps, type SessionCardStatus, type SessionReadTitle } from './SessionCard.js';
+export { ReturnedArtifactPreview, type ReturnedArtifactPreviewProps } from './ReturnedArtifactPreview.js';
 export { WorkerUpdateCard, type WorkerUpdateCardProps, type WorkerUpdateCardRunV1 } from './WorkerUpdateCard.js';
 export { AnchoredDiscussionThread, type AnchoredDiscussionThreadProps } from './AnchoredDiscussionThread.js';
+export {
+  CommentWalk,
+  type CommentWalkComment,
+  type CommentWalkLine,
+  type CommentWalkProps,
+  type CommentWalkResult,
+} from './CommentWalk.js';
 export { TaskPersonTop, type TaskPersonTopProps } from './TaskPersonTop.js';
+export { TaskWorkerScreens, type TaskWorkerScreensProps } from './TaskWorkerScreens.js';
 export * from './Spinner.js';
 export * from './State.js';
 export * from './Status.js';
@@ -1509,6 +1518,7 @@ export {
   HAPPIER_GESTURE_TIMING,
   type HappierLiveStreamGestureGeometry,
   type HappierLiveStreamInputControlKind,
+  type HappierLiveStreamInputSupports,
   type HappierLiveStreamInputGesture,
   type HappierLiveStreamInputMode,
   type HappierLiveStreamViewTransform,
@@ -2044,3 +2054,6 @@ export {
   type PieceGroup,
   type PieceGroupInput,
 } from '../presentation/work/pieces/pieceGroup.js';
+export { HappierTaskChoiceList, HappierTaskChoiceRow, type HappierTaskChoiceRowProps } from '../presentation/work/pieces/TaskChoiceList.js';
+
+export { isFinishedTaskFlowState, projectTaskFlow, type TaskFlowNode } from '../presentation/work/projectTaskFlow.js';

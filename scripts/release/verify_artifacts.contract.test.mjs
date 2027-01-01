@@ -12,8 +12,11 @@ import { resolveTarCreateArgs } from '../pipeline/release/lib/archive-tar-option
 import { releaseControlNodeArgs } from '../pipeline/release/lib/release-script-arguments.mjs';
 import {
   createBaseCliRuntimeSmokeFixtureFiles,
+  createMinisignProgramKey,
   createMinisignTestSigner,
   createWindowsBaseCliRuntimeSmokeFixtureFiles,
+  releaseTestKeyNodeArgs,
+  useMinisignProgram,
 } from '../testing/releaseArtifactFixtures.mjs';
 import { terminateProcessTreeByPid } from '../testing/process/processTree.mjs';
 
@@ -24,6 +27,7 @@ const nodeArchivePath = resolve(repoRoot, 'scripts', 'pipeline', 'release', 'nod
 
 // Manual archive fixtures model the producer's 0755/0644 modes even on shared
 // remote builders whose login umask permits group writes.
+useMinisignProgram();
 const fixtureUmask = process.umask(0o022);
 after(() => process.umask(fixtureUmask));
 
@@ -67,11 +71,13 @@ async function createComponentFixture({
   }
   await tar.c({ gzip: true, portable: true, cwd: stageRoot, file: join(artifactsDir, archiveName) }, [archiveStem]);
   const signer = createMinisignTestSigner();
+  const signer02 = createMinisignProgramKey();
   const publicKeyPath = join(workspace, 'public.key');
   await writeFile(publicKeyPath, signer.publicKeyFile);
   const seal = async (path, text) => {
     await writeFile(path, text);
-    await writeFile(`${path}.minisig`, signer.sign(text));
+    signer02.signFile(path);
+    await writeFile(`${path}.minisig2`, signer.sign(text));
   };
   const componentChecksumsPath = join(artifactsDir, `checksums-${product}-v1.2.3.txt`);
   const componentChecksumsText = `${await sha256(join(artifactsDir, archiveName))}  ${archiveName}\n`;
@@ -80,11 +86,11 @@ async function createComponentFixture({
   const checksumsPath = join(artifactsDir, 'checksums-release-v1.2.3.txt');
   const resealPrimary = async () => {
     const names = [archiveName, basename(componentChecksumsPath)];
-    if (signedComponent) names.push(`${basename(componentChecksumsPath)}.minisig`);
+    if (signedComponent) names.push(`${basename(componentChecksumsPath)}.minisig`, `${basename(componentChecksumsPath)}.minisig2`);
     await writeFile(checksumsPath, (await Promise.all(names.map(async (name) => `${await sha256(join(artifactsDir, name))}  ${name}\n`))).join(''));
   };
   await resealPrimary();
-  const run = (args = [], env = process.env, nodeArgs = []) => JSON.parse(execFileSync(process.execPath, [...nodeArgs, verifyArtifactsPath, '--artifacts-dir', artifactsDir, '--checksums', checksumsPath, '--public-key', publicKeyPath, ...args], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe', env }));
+  const run = (args = [], env = process.env, nodeArgs = []) => JSON.parse(execFileSync(process.execPath, [...releaseTestKeyNodeArgs({ publicKeyFile: signer.publicKeyFile, publicKeyFile02: signer02.publicKeyFile }), ...nodeArgs, verifyArtifactsPath, '--artifacts-dir', artifactsDir, '--checksums', checksumsPath, '--public-key', publicKeyPath, ...args], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe', env }));
   return { workspace, artifactsDir, archiveName, stageRoot, archiveStem, componentChecksumsPath, checksumsPath, resealPrimary, seal, run };
 }
 
@@ -113,12 +119,42 @@ for (const product of ['happier', 'happier-memory-runtime', 'happier-voice-runti
 test('verify-artifacts verifies component signatures even when the primary envelope is valid and smoke is skipped', async () => {
   const fixture = await createComponentFixture({ foreign: true });
   try {
-    await writeFile(`${fixture.componentChecksumsPath}.minisig`, 'invalid component signature');
+    await writeFile(`${fixture.componentChecksumsPath}.minisig2`, 'invalid component signature');
     await fixture.resealPrimary();
     await fixture.seal(fixture.checksumsPath, await readFile(fixture.checksumsPath, 'utf8'));
     assert.throws(() => fixture.run(['--require-signature', '--skip-smoke']), /signature verification failed/i);
   } finally { await rm(fixture.workspace, { recursive: true, force: true }); }
 });
+
+for (const [key, kind] of [['another key of the kind 0.2 reads', '0.2'], ['the new kind of key', '0.3']]) {
+  for (const envelope of ['checksumsPath', 'componentChecksumsPath']) {
+    test(`verify-artifacts refuses a .minisig of the ${envelope === 'checksumsPath' ? 'release' : 'component'} made with ${key}`, async () => {
+      const fixture = await createComponentFixture({ foreign: true });
+      try {
+        if (envelope === 'componentChecksumsPath') {
+          createMinisignProgramKey({ kind }).signFile(fixture.componentChecksumsPath);
+          await fixture.resealPrimary();
+        }
+        await fixture.seal(fixture.checksumsPath, await readFile(fixture.checksumsPath, 'utf8'));
+        if (envelope === 'checksumsPath') createMinisignProgramKey({ kind }).signFile(fixture.checksumsPath);
+        for (const args of [['--skip-smoke'], ['--skip-smoke', '--require-signature']]) {
+          assert.throws(() => fixture.run(args), (error) => error.stderr.includes(`0.2 would refuse ${fixture[envelope]}.minisig`));
+        }
+      } finally { await rm(fixture.workspace, { recursive: true, force: true }); }
+    });
+  }
+}
+
+for (const suffix of ['.minisig', '.minisig2']) {
+  test(`verify-artifacts refuses a signed release without its ${suffix}`, async () => {
+    const fixture = await createComponentFixture({ foreign: true });
+    try {
+      await fixture.seal(fixture.checksumsPath, await readFile(fixture.checksumsPath, 'utf8'));
+      await rm(`${fixture.checksumsPath}${suffix}`);
+      assert.throws(() => fixture.run(['--skip-smoke']), /required checksum signature is missing/);
+    } finally { await rm(fixture.workspace, { recursive: true, force: true }); }
+  });
+}
 
 test('verify-artifacts reaches native optional smoke for an unsigned local-build envelope', async () => {
   const marker = join(tmpdir(), `happier-unsigned-component-smoke-${process.pid}-${Date.now()}`);
@@ -694,6 +730,7 @@ test('verify-artifacts detects a signature without relying on a POSIX shell', as
     await writeFile(artifactPath, 'artifact\n', 'utf-8');
     await writeFile(checksumsPath, `${await sha256(artifactPath)}  ${artifactName}\n`, 'utf-8');
     await writeFile(`${checksumsPath}.minisig`, 'signature\n', 'utf-8');
+    await writeFile(`${checksumsPath}.minisig2`, 'signature\n', 'utf-8');
 
     assert.throws(
       () =>
@@ -715,7 +752,7 @@ test('verify-artifacts detects a signature without relying on a POSIX shell', as
             timeout: 5_000,
           },
         ),
-      /signature found but no --public-key/,
+      /signature verification failed/,
     );
   } finally {
     await rm(workspace, { recursive: true, force: true });

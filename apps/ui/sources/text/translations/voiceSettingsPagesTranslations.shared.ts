@@ -262,6 +262,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
       handsFreeTimingUnavailable: string;
       interruptTitle: string;
       interruptDescription: string;
+      interruptUnsupported: string;
       talkToTitle: string;
       talkToSession: string;
       talkToAgent: string;
@@ -620,6 +621,7 @@ export const en: VoiceSettingsPagesCopy = {
       handsFreeTimingUnavailable: 'Turn on Hands-free to change this.',
       interruptTitle: 'Interrupt by speaking',
       interruptDescription: 'Talking over a reply stops it.',
+      interruptUnsupported: 'Talking over a reply needs speech recognition on this device or a local speech model that listens live.',
       talkToTitle: 'Talk to',
       talkToSession: 'The session',
       talkToAgent: 'A Voice agent',

@@ -29,6 +29,8 @@ vi.mock('axios', async (importOriginal) => {
   return { ...actual, default: { ...actual.default, get: boundary.get, request: boundary.request } };
 });
 
+import { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { createCliActionDeps } from './createCliActionDeps';
 import { normalizeWorkflowActionThrownError } from './workflowActionExecutor';
 import { createCliActionExecutor } from './createCliActionExecutor';
@@ -87,7 +89,7 @@ function hostParams(settings = accountSettingsParse({}), workflowAction?: Action
     // This suite begins with an admitted Account row, not a Settings root
     // manufacturing membership at dispatch time.
     setActiveAccountSettingsSnapshot({ settings, source: 'network', rawSettings: {}, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken, encryption: null }),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken }),
       notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
   }
   return {
@@ -355,7 +357,7 @@ describe('CLI Notify me host composition', () => {
   it('refuses unavailable channel discovery and Notify me without substituting registered push', async () => {
     const settings = accountSettingsParse({});
     setActiveAccountSettingsSnapshot({ settings, source: 'network', rawSettings: {}, settingsVersion: 4,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken, encryption: null }),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken }),
       notificationChannelCatalog: { status: 'unavailable', reason: 'invalid-stored-content' } });
     // A failed read is read again; the saved channels are still unreadable.
     vi.spyOn(persistenceBoundary, 'readStoredCredentials').mockResolvedValue({ token: accountToken, encryption: null });
@@ -378,7 +380,7 @@ describe('CLI Notify me host composition', () => {
   it('never borrows daemon notification channels for an unavailable finite requester catalog', async () => {
     const settings = accountSettingsParse({});
     setActiveAccountSettingsSnapshot({ settings, source: 'network', rawSettings: {}, settingsVersion: 4,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'daemon-token', encryption: null }),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'daemon-token' }),
       notificationChannelCatalog: { status: 'ready', revision: 9, diagnostics: [], channels: [
         NotificationChannelRecordV1Schema.parse({ v: 1, id: 'builtin:expo_push', kind: 'expo_push', topics: {} }),
       ] } });
@@ -475,7 +477,7 @@ describe('CLI Notify me host composition', () => {
       const settings = accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1,
         channels: { webhook: { enabled: true, previewBehavior: 'status_only' } } } });
       setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, settingsVersion: 4, loadedAtMs: 1,
-        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken, encryption: null }),
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken }),
         notificationChannelCatalog: { status: 'ready', revision: 8, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({
           v: 1, kind: 'webhook', id: channelId, topics: {}, url: `http://127.0.0.1:${address.port}/notifications`,
           signingSecretRef: `happier:shared-secret:v1:${resourceId}`,
@@ -854,6 +856,39 @@ describe('CLI Notify me host composition', () => {
       expect(result).toMatchObject({ ok: true });
     }
     expect(rows.size).toBe(inboxUnavailable ? 0 : 1);
+  });
+
+  it('restricts an explicit Inbox and phone notice to those destinations', async () => {
+    const rows = keepNoticeArtifacts({ account: accountToken });
+    const sendOutside = vi.fn(async (request: { deliveryId: string; channelId: string }) =>
+      ({ deliveryId: request.deliveryId, channelId: request.channelId, status: 'accepted' as const, evidence: 'provider' as const }));
+    const pluginNotifications = createStablePluginNotificationsOwner({
+      categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.delivery',
+        definition: { id: 'receipt', kind: 'plugin', title: 'Delivery', defaultEnabled: true } }],
+      activateChannel: async () => {},
+      readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true, send: sendOutside }),
+    });
+    const executor = createActionExecutor(createCliActionDeps({
+      ...hostParams(), resolvePluginNotifications: () => pluginNotifications,
+    }));
+    await expect(executor.execute('notifications.notify_me', { message: 'Account default' },
+      { surface: 'agent', actionRequestId: 'notify-account-default' })).resolves.toMatchObject({ ok: true });
+    expect(sendOutside).toHaveBeenCalledTimes(1);
+    expect(rows.size).toBe(1);
+
+    const channelIds = [BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID, BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID];
+    const delivered = await executor.execute('notifications.notify_me', {
+      message: 'Private brief', channels: channelIds,
+    }, { surface: 'agent', actionRequestId: 'notify-explicit-private' });
+    expect(rows.size).toBe(2);
+    expect(boundary.send).toHaveBeenCalledTimes(2);
+    expect(sendOutside).toHaveBeenCalledTimes(1);
+    expect(delivered).toMatchObject({ ok: true, result: {
+      attemptedChannels: 2, deliveredChannels: 2,
+      reached: expect.arrayContaining(channelIds.map(channelId => ({ channelId }))),
+    } });
+    expect(delivered).not.toHaveProperty('result.notReached');
   });
 
   it('keeps the original Inbox artifact when an Action request is replayed', async () => {

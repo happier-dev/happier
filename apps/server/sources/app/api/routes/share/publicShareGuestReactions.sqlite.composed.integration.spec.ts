@@ -7,8 +7,11 @@ import {
     sealPublicShareDataKeyV1,
     sealSessionDataKeyBundleV0,
     StoredContentPublicShareCreateResponseV1Schema,
+    PublicShareReviewCommentResultV1Schema,
     PublicShareReviewMutationResultV1Schema,
 } from '@happier-dev/protocol';
+import { computeDiscussionGuestPassOnContentVersionV1, type DiscussionGuestPassOnSourceV1 } from '@happier-dev/protocol/discussions/equality';
+import { PublicShareReviewOwnerCommentsV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -153,45 +156,137 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
         });
     });
 
-    it.each(['plain', 'e2ee'] as const)('keeps Account reaction identities private through guest pages and mutations (%s)', async mode => {
-        const ownerId = mode === 'plain' ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id
-            : (await createRotatedE2eeAccount({ seed: 230 })).accountId;
-        const memberId = mode === 'plain' ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id
-            : (await createRotatedE2eeAccount({ seed: 231 })).accountId;
+    async function createReviewLink(
+        app: Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0],
+        ownerId: string,
+        mode: 'plain' | 'e2ee',
+    ) {
         const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
         const fragmentSecret = 'a'.repeat(43);
         const discussionKey = mode === 'e2ee' ? randomBytes(32) : null;
         const sealed = async (value: unknown) => discussionKey
             ? { t: 'encrypted' as const, c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, discussionKey)) }
             : { t: 'plain' as const, v: value };
+        let link: Awaited<ReturnType<typeof createPlainReviewLink>>;
+        if (mode === 'plain') link = await createPlainReviewLink(app, ownerId);
+        else {
+            const artifactId = crypto.randomUUID();
+            const lookupId = crypto.randomUUID();
+            const artifactKey = randomBytes(32);
+            const recipient = (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [ownerId]))).get(ownerId)!.recipient;
+            const artifactEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: artifactKey, randomBytes });
+            const discussionEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'discussion', dataKey: discussionKey!, randomBytes });
+            const header = { kind: 'design_preview.v1', title: 'Private reactions' };
+            expect(await createArtifact({ artifactId, actorUserId: ownerId, kind: tryDeriveArtifactStoredKindV1(header),
+                header: await sealSessionDataKeyBundleV0(header, artifactKey), body: await sealSessionDataKeyBundleV0({ body: 'Review' }, artifactKey),
+                dataEncryptionKey: privacyKit.decodeBase64(artifactEnvelope.encryptedDataKey),
+                expectedOwnerContentPublicKeyFingerprint: artifactEnvelope.recipientContentPublicKeyFingerprint })).toMatchObject({ ok: true });
+            const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: { 'x-test-user-id': ownerId }, payload: {
+                subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1',
+                encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: artifactKey, secret: fragmentSecret, randomBytes }),
+                commentMode: 'open', commentVisibility: 'everyone', reviewKeys: {
+                    sealedDiscussionKey: sealPublicShareDataKeyV1({ dataKey: discussionKey!, secret: fragmentSecret, randomBytes }),
+                    dataEncryptionKey: discussionEnvelope.encryptedDataKey,
+                    expectedOwnerContentPublicKeyFingerprint: discussionEnvelope.recipientContentPublicKeyFingerprint,
+                    titleContent: await sealed({ v: 1, title: 'Review' }),
+                },
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            link = { artifactId, lookupId, ...StoredContentPublicShareCreateResponseV1Schema.parse(created.json()) };
+        }
+        return { link, randomBytes, fragmentSecret, discussionKey, sealed };
+    }
+
+    it.each(['plain', 'e2ee'] as const)('admits only a current readable guest comment as a pass-on source (%s)', async mode => {
+        const ownerId = mode === 'plain' ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id
+            : (await createRotatedE2eeAccount()).accountId;
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         await withAuthenticatedTestApp(publicShareRoutes, async app => {
-            let link: Awaited<ReturnType<typeof createPlainReviewLink>>;
-            if (mode === 'plain') link = await createPlainReviewLink(app, ownerId);
-            else {
-                const artifactId = crypto.randomUUID();
-                const lookupId = crypto.randomUUID();
-                const artifactKey = randomBytes(32);
-                const recipient = (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [ownerId]))).get(ownerId)!.recipient;
-                const artifactEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: artifactKey, randomBytes });
-                const discussionEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'discussion', dataKey: discussionKey!, randomBytes });
-                const header = { kind: 'design_preview.v1', title: 'Private reactions' };
-                expect(await createArtifact({ artifactId, actorUserId: ownerId, kind: tryDeriveArtifactStoredKindV1(header),
-                    header: await sealSessionDataKeyBundleV0(header, artifactKey), body: await sealSessionDataKeyBundleV0({ body: 'Review' }, artifactKey),
-                    dataEncryptionKey: privacyKit.decodeBase64(artifactEnvelope.encryptedDataKey),
-                    expectedOwnerContentPublicKeyFingerprint: artifactEnvelope.recipientContentPublicKeyFingerprint })).toMatchObject({ ok: true });
-                const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: { 'x-test-user-id': ownerId }, payload: {
-                    subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1',
-                    encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: artifactKey, secret: fragmentSecret, randomBytes }),
-                    commentMode: 'open', commentVisibility: 'everyone', reviewKeys: {
-                        sealedDiscussionKey: sealPublicShareDataKeyV1({ dataKey: discussionKey!, secret: fragmentSecret, randomBytes }),
-                        dataEncryptionKey: discussionEnvelope.encryptedDataKey,
-                        expectedOwnerContentPublicKeyFingerprint: discussionEnvelope.recipientContentPublicKeyFingerprint,
-                        titleContent: await sealed({ v: 1, title: 'Review' }),
-                    },
-                } });
-                expect(created.statusCode, created.body).toBe(200);
-                link = { artifactId, lookupId, ...StoredContentPublicShareCreateResponseV1Schema.parse(created.json()) };
+            const { link, sealed } = await createReviewLink(app, ownerId, mode);
+            const url = `/v1/public-shares/${link.lookupId}`;
+            const guest = { host: new URL(link.viewerOrigin).host, 'x-public-share-guest-secret': 'G'.repeat(43) };
+            const otherGuest = { ...guest, 'x-public-share-guest-secret': 'H'.repeat(43) };
+            const ownerHeaders = { 'x-test-user-id': ownerId };
+            for (const headers of [guest, otherGuest]) {
+                expect((await app.inject({ method: 'GET', url: `${url}/content`, headers })).statusCode).toBe(200);
             }
+            const comment = (text: string) => sealed({ v: 1, parts: [{ t: 'text', text }], publicReview: { name: 'Lea' } });
+            const postGuest = async (text: string, replyTo?: string) => {
+                const posted = await app.inject({ method: 'POST', url: `${url}/comments`, headers: guest,
+                    payload: { localId: crypto.randomUUID(), content: await comment(text), replyTo } });
+                expect(posted.statusCode, posted.body).toBe(200);
+                return PublicShareReviewCommentResultV1Schema.parse(posted.json()).comment.id;
+            };
+            const threadId = await postGuest('Original comment');
+            const ownerUrl = `/v1/public-shares/${link.publicShare.id}/review-comments`;
+            const reply = await app.inject({ method: 'POST', url: ownerUrl, headers: ownerHeaders,
+                payload: { artifactId: link.artifactId, comment: {
+                    localId: crypto.randomUUID(), replyTo: threadId, content: await comment('Owner question'),
+                } } });
+            expect(reply.statusCode, reply.body).toBe(200);
+            const ownerQuestionId = PublicShareReviewCommentResultV1Schema.parse(reply.json()).comment.id;
+            const messageId = await postGuest('Guest answer', ownerQuestionId);
+            const guestReplyId = await postGuest('Reply to another guest comment', threadId);
+            const selection = await app.inject({ method: 'GET', url: `${ownerUrl}?artifactId=${link.artifactId}`, headers: ownerHeaders });
+            expect(selection.statusCode, selection.body).toBe(200);
+            const { discussionId, comments } = PublicShareReviewOwnerCommentsV1Schema.parse(selection.json());
+            const select = (id: string) => {
+                const item = comments.find(item => item.id === id)!;
+                return { messageId: id, contentVersion: computeDiscussionGuestPassOnContentVersionV1(item.content) };
+            };
+            const source = { discussionId: discussionId!, ...select(messageId) };
+            const answered = select(ownerQuestionId);
+            const readGuestBody = async (headers: typeof guest) => {
+                const response = await app.inject({ method: 'GET', url: `${url}/comments`, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.body;
+            };
+            const before = [await readGuestBody(guest), await readGuestBody(otherGuest)];
+            const { admitGuestReviewPassOnSourceInTx } = await import('@/app/share/publicArtifactReviewSource');
+            const authentication = readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' });
+            const admit = (actorAccountId = ownerId, selected: DiscussionGuestPassOnSourceV1 = source) =>
+                inTx(tx => admitGuestReviewPassOnSourceInTx(tx, { actorAccountId, authentication, source: selected }));
+
+            expect(await admit()).toEqual({ ok: true, value: undefined });
+            expect(await admit(ownerId, { ...source, answered })).toEqual({ ok: true, value: undefined });
+            expect(await admit(outsider.id)).toEqual({ ok: false, error: 'discussion_not_found' });
+            expect(await admit(ownerId, { ...source, ...answered })).toEqual({ ok: false, error: 'discussion_not_found' });
+            expect(await admit(ownerId, { ...source, answered: select(threadId) }))
+                .toEqual({ ok: false, error: 'discussion_invalid_reply_target' });
+            expect(await admit(ownerId, { ...source, ...select(guestReplyId), answered: select(threadId) }))
+                .toEqual({ ok: false, error: 'discussion_invalid_reply_target' });
+            expect([await readGuestBody(guest), await readGuestBody(otherGuest)]).toEqual(before);
+
+            const editQuestion = await inTx(async tx => changePublicReviewDiscussionMessageInTx(tx, {
+                discussionId: source.discussionId, where: { id: ownerQuestionId, authorAccountId: ownerId },
+                change: { kind: 'edit', content: await comment('Edited question') },
+            }));
+            expect(editQuestion).toMatchObject({ ok: true });
+            expect(await admit(ownerId, { ...source, answered })).toEqual({ ok: false, error: 'discussion_guest_comment_changed' });
+
+            const deleteQuestion = await app.inject({ method: 'DELETE', url: `${ownerUrl}/${ownerQuestionId}`,
+                headers: ownerHeaders, payload: { artifactId: link.artifactId } });
+            expect(deleteQuestion.statusCode, deleteQuestion.body).toBe(200);
+            expect(await admit(ownerId, { ...source, answered })).toEqual({ ok: false, error: 'discussion_guest_comment_deleted' });
+
+            const edit = await app.inject({ method: 'PATCH', url: `${url}/comments/${messageId}`, headers: guest,
+                payload: { content: await comment('The guest edited this') } });
+            expect(edit.statusCode, edit.body).toBe(200);
+            expect(await admit()).toEqual({ ok: false, error: 'discussion_guest_comment_changed' });
+
+            const deleted = await app.inject({ method: 'DELETE', url: `${url}/comments/${messageId}`, headers: guest });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            expect(await admit()).toEqual({ ok: false, error: 'discussion_guest_comment_deleted' });
+        });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('keeps Account reaction identities private through guest pages and mutations (%s)', async mode => {
+        const ownerId = mode === 'plain' ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id
+            : (await createRotatedE2eeAccount({ seed: 230 })).accountId;
+        const memberId = mode === 'plain' ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id
+            : (await createRotatedE2eeAccount({ seed: 231 })).accountId;
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const { link, randomBytes, fragmentSecret, discussionKey, sealed } = await createReviewLink(app, ownerId, mode);
             const url = `/v1/public-shares/${link.lookupId}`;
             const guest = { host: new URL(link.viewerOrigin).host, 'x-public-share-guest-secret': 'G'.repeat(43) };
             expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: guest })).statusCode).toBe(200);

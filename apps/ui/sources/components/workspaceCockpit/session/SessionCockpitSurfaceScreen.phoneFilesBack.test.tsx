@@ -32,6 +32,7 @@ function isRouteHref(value: unknown): value is Parameters<typeof resolveHref>[0]
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installSessionFilesViewBoundaries();
+vi.doMock('@/components/ui/code/editor/CodeEditor', () => import('@/components/ui/code/editor/CodeEditor.web'));
 vi.doMock('expo-router', async () => {
     const mock = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
         pathname: () => new URL(React.useSyncExternalStore(listener => {
@@ -95,13 +96,13 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'split-files', 'board-retained-files', 'board-explicit-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'resize-file-draft', 'retained-file-draft', 'board-retained-files', 'board-explicit-files', 'wide-reload-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
     onTestFinished(() => { Object.assign(Platform, { OS: platform }); });
 
-    const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+    const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
     const previousLanguage = getPreferredLanguage();
     await preloadTranslations('de');
     setPreferredLanguageFromSettings('de');
@@ -110,15 +111,18 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     const rootPath = '/tmp/repo';
     const fromChat = entry === 'chat-file' || entry === 'chat-reopen';
     const resize = entry === 'split-files';
+    const retainedFileDraft = entry === 'retained-file-draft';
+    const resizeDraft = entry === 'resize-file-draft' || retainedFileDraft;
+    const reloadFromWide = entry === 'wide-reload-files';
     const fromBoard = entry === 'board-retained-files' || entry === 'board-explicit-files';
     const retainedSurface = entry === 'board-retained-files' ? 'browse' : 'chat';
     const boardHref = '/boards/release';
-    if (resize) {
+    if (resize || resizeDraft || reloadFromWide) {
         const { installReactDomPortalBoundaryForTests } = await import('@/dev/testkit/mocks/reactDom');
         onTestFinished(installReactDomPortalBoundaryForTests().restore);
         setViewportWidth(1440);
     }
-    const fileName = entry === 'retained' ? 'untracked.txt' : fromChat ? 'note-a.txt' : 'README.md';
+    const fileName = entry === 'retained' ? 'untracked.txt' : fromChat || resizeDraft ? 'note-a.txt' : 'README.md';
     const filePath = fromChat ? `notes/${fileName}` : fileName;
     const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
     const fileRowTestId = `repository-tree-row-${toTestIdSafeValue(filePath)}`;
@@ -135,6 +139,7 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         serverUrl: 'https://phone-intents.test',
         serverIdentityId: 'srv_phone_intents',
         rootPath,
+        settings: resizeDraft ? { featureToggles: { 'files.editor': true }, filesEditorWebMonacoEnabled: true, filesEditorAutoSave: false } : undefined,
         rpc: request => {
             if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE || request.method === RPC_METHODS.READ_FILE) {
                 return { success: true, content: Buffer.from('Session note contents').toString('base64') };
@@ -166,7 +171,7 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         await standardCleanup();
         await fixture.dispose();
         resetRouteParams();
-        if (resize) setViewportWidth(390);
+        if (resize || resizeDraft) setViewportWidth(390);
     });
     fixture.setSnapshot(snapshot);
     if (fromChat) {
@@ -192,15 +197,23 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     route.replace.mockClear();
     const browser = await installBrowserRuntimeForTests({ url: 'https://happier.test/sessions' });
     onTestFinished(() => browser.restore());
+    if (resizeDraft) {
+        // The test DOM cannot run the external AMD engine. Use the real fallback editor.
+        window.require = Object.assign((_dependencies: unknown, _loaded: unknown, fail: (error: Error) => void) => {
+            fail(new Error('Monaco assets are unavailable in the test DOM'));
+        }, { config: () => {} });
+    }
 
     const { WorkspaceShell } = await import('@/components/appShell/workspace/WorkspaceShell');
     const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
     registerWorkspaceRouteContext(key => {
         if (key === './(app)/index.tsx' || key === './(app)/sessions.tsx') return { WorkspaceRouteBody: () => null };
         if (key === './(app)/boards/[boardId].tsx') return import('@/app/(app)/boards/[boardId]');
+        if (key === './(app)/session/[id]/files.tsx') return import('@/app/(app)/session/[id]/files');
         throw new Error(`Unexpected workspace route: ${key}`);
     });
     const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+    const { useWorkspacePresentation } = await import('@/components/appShell/workspace/useWorkspaceShellEnabled');
     const { useNavigateToSession } = await import('@/hooks/session/useNavigateToSession');
     const { usePersistSessionLastMobileSurface } = await import('@/sync/store/hooks');
     const { sessionLastMobileSurfaceState } = await import('@/sync/domains/state/navigationUiState');
@@ -249,9 +262,12 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     }
     function ResponsiveWorkspace() {
         const { width } = useTestViewport();
-        return <WorkspaceProvider enabled={width === 1440} phone={width === 390} catalog={catalog}>{navigation => {
+        const presentation = useWorkspacePresentation();
+        const shell = resizeDraft ? presentation === 'shell' : width === 1440;
+        const phone = resizeDraft ? presentation === 'phone' : width === 390;
+        return <WorkspaceProvider enabled={shell} phone={phone} catalog={catalog}>{navigation => {
             workspace = navigation;
-            return <><WorkspaceShell catalog={catalog} />{width === 390 && <PhoneChrome />}{fromBoard && <BoardSearchResult />}</>;
+            return <><WorkspaceShell catalog={catalog} />{phone && <PhoneChrome />}{fromBoard && <BoardSearchResult />}</>;
         }}</WorkspaceProvider>;
     }
     const page = <InboxSummaryProvider><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
@@ -261,7 +277,11 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     const settle = async () => {
         await act(async () => {
             for (const host of screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')) {
-                invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: viewport.width, height: viewport.height } } });
+                // The header measures each of its pieces separately from its available width.
+                const inHeader = (node: typeof host | null): boolean => node !== null
+                    && (node.props.testID === 'file-details-header.root' || inHeader(node.parent));
+                const width = resizeDraft && inHeader(host.parent) ? 100 : viewport.width;
+                invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width, height: viewport.height } } });
             }
         });
         await flushHookEffects({ cycles: 20 });
@@ -286,6 +306,35 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         }
         await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(true));
     };
+
+    if (reloadFromWide) {
+        await act(async () => { setViewportWidth(1440); });
+        await settle();
+        const params = new URLSearchParams({ serverId: fixture.home.id });
+        await act(async () => { workspace.openHref(`/session/s1?${params}`); });
+        await settle();
+        await act(async () => { workspace.openHref(`/session/s1?${params}&details=file&path=README.md&fileOpenAs=preview`); });
+        await settle();
+        expect(workspace.state.tabs[workspace.state.groups[workspace.state.focusedGroupId].activeTabId]?.target).toMatchObject({
+            kind: 'session', params: { details: 'file', path: 'README.md' },
+        });
+        await act(async () => { setViewportWidth(390); });
+        await settle();
+        const filesHref = `/session/s1/files?${params}`;
+        await screen.update(<></>);
+        route.href = filesHref;
+        route.params = { id: 's1', ...Object.fromEntries(params) };
+        window.history.replaceState(window.history.state, '', filesHref);
+        await screen.update(fixture.wrap(page));
+        await settle();
+        await vi.waitFor(() => {
+            expect(window.location.pathname).toBe('/session/s1');
+            expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('browse');
+            expect(isPresented(screen.findAllByTestId('session-cockpit-scene:browse'))).toBe(true);
+            expect(isPresented(screen.findAllByTestId('file-details-header'))).toBe(false);
+        });
+        return;
+    }
 
     await settle();
     const params = new URLSearchParams({ serverId: fixture.home.id });
@@ -314,6 +363,123 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     }
     await act(async () => { workspace.openHref(`/session/s1?${params}`); });
     await settle();
+    if (resizeDraft) {
+        await act(async () => { workspace.openHref(`/session/s1?${params}&details=file&path=${filePath}&fileOpenAs=preview`); });
+        await settle();
+        const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
+        const fileHeaders = () => screen.findAllByType(FilePageHeader).filter(header => isPresented([header]));
+        await vi.waitFor(() => expect(fileHeaders()).toHaveLength(1));
+        const { getActiveUnsavedChangesGuard, runUnsavedChangesGuard } = await import('@/utils/navigation/runGuardedNavigation');
+        const { Modal } = await import('@/modal');
+        const { StatusPill } = await import('@/components/ui/status/StatusPill');
+        const { FileEditorPanel } = await import('@/components/workspaces/files/file/editor/FileEditorPanel');
+        const { MonacoFallbackSurface } = await import('@/components/ui/code/editor/surfaces/MonacoFallbackSurface.web');
+        const edit = () => fileHeaders().find(header => header.props.fileName === fileName)?.props.edit;
+        const editor = () => screen.findAllByType(FileEditorPanel).find(node => isPresented([node]));
+        const typeDraft = async (value: string) => {
+            const field = () => screen.findAllByType(MonacoFallbackSurface).find(node => isPresented([node]));
+            await vi.waitFor(() => expect(field(), JSON.stringify({ editor: !!editor(), action: edit()?.kind, width: viewport.width })).toBeDefined());
+            await act(async () => { field()!.props.onChangeText(value); });
+        };
+        const expectDraft = async (value: string) => {
+            await vi.waitFor(() => {
+                expect(editor()?.props.editorRef.current?.getValue()).toBe(value);
+                const unsaved = screen.findAllByType(StatusPill).filter(pill => pill.props.testID === 'file-editor-status-pill'
+                    && pill.props.label === t('files.editing.statusUnsaved'));
+                expect(isPresented(unsaved), `Unsaved status at ${viewport.width}px`).toBe(true);
+                expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(true);
+            });
+        };
+        await vi.waitFor(() => expect(edit()?.kind).toBe('edit'));
+        await act(async () => { const action = edit(); if (action?.kind === 'edit') action.onPress(); });
+        const wideDraft = 'An unsaved note from the wide editor';
+        await typeDraft('First wide edit');
+        await typeDraft(wideDraft);
+        await expectDraft(wideDraft);
+
+        if (retainedFileDraft) {
+            const expectRetainedWords = async (after: string) => {
+                await vi.waitFor(() => {
+                    expect(editor()?.props.editorRef.current?.getValue(), after).toBe(wideDraft);
+                    expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current, after).toBe(true);
+                });
+            };
+            const { invokeWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+            const { DetailsTabStrip } = await import('@/components/appShell/panes/details/workspace/DetailsTabStrip');
+            const tabId = workspace.state.groups[workspace.state.focusedGroupId].activeTabId;
+            const target = { kind: 'session' as const, sessionId: 's1', serverId: fixture.home.id };
+            const secondFile = 'note-b.txt';
+            const prompt = vi.mocked(Modal.alert);
+            prompt.mockClear();
+            let opened: ReturnType<typeof invokeWorkspaceAction> | undefined;
+            await act(async () => {
+                opened = invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: {
+                    file: { target, path: secondFile }, mode: 'preview',
+                } });
+            });
+            await vi.waitFor(() => expect(
+                prompt.mock.calls.length > 0 || new URL(window.location.href).searchParams.get('path') === secondFile,
+            ).toBe(true));
+            expect(prompt).not.toHaveBeenCalled();
+            expect(await opened).toEqual({ ok: true });
+            await settle();
+            await vi.waitFor(() => {
+                expect(fileHeaders().map(header => header.props.fileName)).toContain(secondFile);
+                const strip = screen.findAllByType(DetailsTabStrip).find(node => isPresented([node]));
+                expect(strip?.props.group.tabKeys).toEqual([`file:${filePath}`, `file:${secondFile}`]);
+                expect(strip?.props.group.tabs.find((tab: { key: string }) => tab.key === `file:${filePath}`)?.isPinned).toBe(true);
+            });
+
+            await act(async () => workspace.back());
+            await settle();
+            await vi.waitFor(() => expect(new URL(window.location.href).searchParams.get('path')).toBe(filePath));
+            await expectRetainedWords('returning to the first file');
+            expect(prompt).not.toHaveBeenCalled();
+
+            await act(async () => workspace.navigationForTab(tabId).push(`/session/s1?serverId=${fixture.home.id}&details=commit&sha=abc1234`));
+            await vi.waitFor(() => expect(
+                prompt.mock.calls.length > 0 || new URL(window.location.href).searchParams.get('details') === 'commit',
+            ).toBe(true));
+            expect(prompt).not.toHaveBeenCalled();
+            await settle();
+            await act(async () => workspace.back());
+            await settle();
+            await vi.waitFor(() => expect(new URL(window.location.href).searchParams.get('path')).toBe(filePath));
+            await expectRetainedWords('returning from a commit');
+
+            await act(async () => workspace.navigationForTab(tabId).push(`/session/s2?${params}`));
+            await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+            expect(workspace.state.tabs[tabId]?.target.params.id).toBe('s1');
+            const keepEditing = () => act(async () => { prompt.mock.calls[0][2]?.find(button => button.style === 'cancel')?.onPress?.(); });
+            await keepEditing();
+            await expectRetainedWords('keeping the draft in its Session');
+            return;
+        }
+
+        await act(async () => { setViewportWidth(390); });
+        await settle();
+        await expectDraft(wideDraft);
+        const phoneDraft = 'A second unsaved edit from the phone layout';
+        await typeDraft('First narrow edit');
+        await typeDraft(phoneDraft);
+        await expectDraft(phoneDraft);
+
+        await act(async () => { setViewportWidth(1440); });
+        await settle();
+        await expectDraft(phoneDraft);
+        const navigate = vi.fn();
+        const guard = getActiveUnsavedChangesGuard()!;
+        const prompt = vi.mocked(Modal.alert);
+        prompt.mockClear();
+        let departure!: ReturnType<typeof runUnsavedChangesGuard>;
+        await act(async () => { departure = runUnsavedChangesGuard(guard, navigate); });
+        await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+        await act(async () => { prompt.mock.calls[0][2]?.find(button => button.style === 'cancel')?.onPress?.(); });
+        expect(await departure).toBe(false);
+        expect(navigate).not.toHaveBeenCalled();
+        await expectDraft(phoneDraft);
+        return;
+    }
     if (resize) {
         const href = (path: string) => `/session/s1/details?${params}&details=file&path=${path}&view=changes`;
         await act(async () => { workspace.openHref(href('note-a.txt'), { mode: 'newTab' }); });
@@ -469,6 +635,34 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         expect(fileUrl.pathname).toBe('/session/s1/details');
         expect(fileUrl.searchParams.get('path')).toBe(filePath);
         await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('file-details-header'))).toBe(true));
+
+        if (entry === 'message-link') {
+            // Files is the page this Session showed last; the link names a message, so the chat opens.
+            for (const jumpSeq of ['7', '8']) {
+                await act(async () => { workspace.openHref(`/session/s1?serverId=${fixture.home.id}&jumpSeq=${jumpSeq}`); });
+                await settle();
+                await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
+                expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(false);
+                if (jumpSeq === '7') await openFiles();
+            }
+            return;
+        }
+
+        if (entry === 'file-chat-file') {
+            // The file's tab stays in the strip while the chat is read; opening the file again shows the file.
+            for (let visit = 0; visit < 2; visit++) {
+                await screen.pressByTestIdAsync('session-cockpit-tab-chat');
+                await settle();
+                await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
+                await openFiles();
+                await screen.pressByTestIdAsync(fileRowTestId);
+                await settle();
+                expect(window.location.pathname).toBe('/session/s1/details');
+                await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('file-details-header'))).toBe(true));
+                expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(false);
+            }
+            return;
+        }
 
         if (entry === 'retained') {
             const fileTabId = workspace.state.groups[workspace.state.focusedGroupId].activeTabId;

@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -49,7 +50,7 @@ describe('CLI readers of a managed Session birth (SQLite + HTTP)', () => {
             const installation = await readOrCreateInstallationIdentity();
             const guest = await db.machine.create({ data: { id: randomUUID(), accountId: owner.accountId, metadata: '{}',
                 installationId: installation.installationId,
-                installationPublicKey: Uint8Array.from(decodeBase64(installation.publicKey, 'base64url')) } });
+                installationMlDsa65PublicKey: Uint8Array.from(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'))) } });
             const controller = { machineId: randomUUID(), installationId: randomUUID() };
             await db.machine.create({ data: { id: controller.machineId, accountId: custodian.accountId, metadata: '{}',
                 installationId: controller.installationId } });

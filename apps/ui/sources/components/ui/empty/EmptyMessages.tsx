@@ -11,7 +11,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { readSessionWorkStateFromMetadata } from '@/sync/domains/session/workState/readSessionWorkState';
 import { resolveEditableGoalItem } from '@/components/sessions/workState/sessionGoalSelectors';
 import { BotConversationOpening } from '@/components/sessions/bots/BotConversationOpening';
-import { isSessionBot } from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import { isSessionBornAsBot } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { SessionGoalNotStarted } from '@/components/sessions/workState/SessionGoalNotStarted';
 
 
@@ -66,7 +66,7 @@ export function EmptyMessages({ session }: EmptyMessagesProps) {
         );
     }
     // A Bot is there before its first message is (lab agents-at-work story 5): its conversation begins as it always will.
-    if (metadata?.createdAsBot === true && isSessionBot(session)) {
+    if (isSessionBornAsBot(session)) {
         return (
             <View testID="session-empty-messages" style={styles.opening}>
                 <BotConversationOpening sessionId={session.id} serverId={session.serverId} />

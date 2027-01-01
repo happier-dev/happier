@@ -16,7 +16,7 @@ const forbidden = (): never => { throw createActionExecuteFailureError({ ok: fal
 
 type DeploymentArchiveRpcAdmission = Readonly<{
     proof: DeploymentChildExecutionProofV1;
-    routing: Extract<DeploymentChildRoutingV1, { kind: 'teardown' | 'build' | 'retention' | 'member' }>;
+    routing: Extract<DeploymentChildRoutingV1, { kind: 'teardown' | 'build' | 'retention' | 'member' | 'review' }>;
     requesterAccountId: NonNullable<RpcHandlerContext['machineAdmission']>['actorAccountId'];
     assertCurrent: () => Promise<void>;
 }>;
@@ -35,7 +35,7 @@ export async function readDeploymentArchiveRpcAdmission(context: Pick<RpcHandler
     const routing = root.deploymentChildRouting;
     const effect = readDeploymentArchiveRpcEffectV1(method);
     if (!authority || !admission || !routing || !effect || !proof.archiveOrigin || !context.verifyMachineAdmissionCurrent
-        || routing.kind === 'dataRole' || routing.kind === 'snapshot' || routing.kind === 'serviceCopies' || routing.kind === 'domainDns' || routing.kind === 'prepare' || routing.kind === 'review'
+        || routing.kind === 'dataRole' || routing.kind === 'snapshot' || routing.kind === 'serviceCopies' || routing.kind === 'domainDns' || routing.kind === 'prepare' || routing.kind === 'review' && !proof.archiveOrigin.candidateFolder
         || routing.kind === 'domain' || routing.kind === 'domainTemporary' || routing.kind === 'domainDiscover' || routing.kind === 'domainReview'
         || routing.kind === 'member' && routing.phase === 'cleanup'
         || packet.method !== `${admission.machineId}:${method}` || packet.externalActionExecution.effectActionId !== effect
@@ -46,7 +46,8 @@ export async function readDeploymentArchiveRpcAdmission(context: Pick<RpcHandler
         context.signal?.throwIfAborted();
     };
     await assertCurrent();
-    return { proof, routing, requesterAccountId: admission.actorAccountId, assertCurrent };
+    return { proof, routing, requesterAccountId: proof.archiveOrigin.candidateFolder
+        ? root.authorization.binding.accountId : admission.actorAccountId, assertCurrent };
 }
 
 /** Value-free parent identity retained on the existing finite operation, never
@@ -94,19 +95,26 @@ export async function admitDeploymentArchiveFilesystemForHost(input: Readonly<{
         const verified = await verifyOwnServerImageArchiveForHost({ deploymentRoot: identity.deploymentRoot, serverId: identity.homeServerIdentityId,
             environmentId: origin.environmentId,
             selectedDeploymentId: origin.deploymentId,
+            ...(origin.candidateFolder ? { candidateFolder: true, expectedSha256: origin.candidateFolder.sha256 } : {}),
             source: { rootPath: source.rootPath, path: source.path }, retainReadFile: input.retainReadFile });
         readFile = verified.readFile;
         if (input.retainReadFile && !readFile) return forbidden();
     } else if (input.actionId === 'daemon.filesystem.copy') {
         const copy = FilesystemPreparedCopyInputSchema.parse(input.value);
+        const folder = admission.proof.archiveOrigin?.candidateFolder;
         const match = /^([a-f0-9]{64})\.tar$/u.exec(basename(copy.destination.path));
         if (!match || copy.source.kind !== 'entry_tree' || copy.source.entryTree.expectation.kind !== 'file'
-            || copy.destination.machineId !== input.machineId || copy.overwrite || copy.recursive) return forbidden();
+            || copy.destination.machineId !== input.machineId || copy.overwrite || copy.recursive
+            || folder && (match[1] !== folder.sha256 || copy.source.entryTree.blobs.length !== 1
+                || copy.source.entryTree.blobs[0]?.manifestHash !== `sha256:${folder.sha256}`
+                || copy.source.machineId !== admission.proof.archiveOrigin?.holderMachineId)) return forbidden();
         const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: input.happierHomeDir,
             serverId: input.serverId, environmentId: routing.input.environmentId });
         const expected = resolveOwnServerImageArchivePathForHost({ deploymentRoot: identity.deploymentRoot,
             environmentInstanceId: identity.environmentInstanceId,
-            deploymentId: routing.deploymentId }, match[1]!);
+            deploymentId: folder ? admission.proof.archiveOrigin!.deploymentId
+                : routing.kind === 'review' ? forbidden() : routing.deploymentId,
+            ...(folder ? { candidateFolder: true } : {}) }, match[1]!);
         if (filesystemPathComparisonKey(expected.rootPath) !== filesystemPathComparisonKey(copy.destination.rootPath)
             || filesystemPathComparisonKey(expected.path) !== filesystemPathComparisonKey(copy.destination.path)) return forbidden();
     } else return forbidden();

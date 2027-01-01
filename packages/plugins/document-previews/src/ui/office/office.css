@@ -9,6 +9,8 @@
 /* What stands over the page is white in light, as the App's own bars and cards are. */
 .office-page[data-theme=light] { --o-float: var(--happier-plugin-color-surface); }
 .office-page p { margin: 0; }
+/* A button's words take the page's typeface, not the browser's own for buttons. */
+.office-page :where(button) { font-family: inherit; }
 .office-parts { flex: none; display: flex; gap: 4px; padding: 6px 14px 8px; border-bottom: 1px solid var(--o-line); overflow-x: auto; scrollbar-width: none; }
 .office-part {
     flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--o-quiet);
@@ -27,9 +29,9 @@
 .office-note { flex: none; padding: 8px 16px; color: var(--o-quiet); }
 
 /* The viewer draws a sheet only on white. In the dark it is turned with everything on it, hues kept, so the file's own colours stay what they are;
-   a sheet with a photo stays light. Everything below is therefore written for white. */
+   a sheet with a photo stays light. Everything below is therefore written for white, its scrollbars too. */
 .office-page[data-theme=dark] .office-viewer:not([data-pictures]) [data-testid="xlsx-grid"],
-.office-page[data-theme=dark] .office-viewer:not([data-pictures]) ~ .office-typing-in-place { filter: invert(.9) hue-rotate(180deg); }
+.office-page[data-theme=dark] .office-viewer:not([data-pictures]) ~ .office-typing-in-place { filter: invert(.9) hue-rotate(180deg); color-scheme: light; }
 .office-viewer { --o-pick: #007aff; }
 .office-viewer :is([data-testid="xlsx-column-headers"], [data-testid="xlsx-row-headers"], [data-testid="xlsx-grid-corner"]) { background: #f6f6f5 !important; color: #73767c !important; filter: grayscale(1); font: 11px/1 var(--happier-plugin-text-body-family, system-ui), system-ui, sans-serif !important; }
 .office-viewer [data-testid="xlsx-grid-corner"] > span { display: none; }
@@ -75,11 +77,16 @@
 .office-xlsx-bar-before[data-cut] { border-top: 0; border-radius: 0; }
 
 .office-selection-place { position: absolute; z-index: 8; left: 10px; right: 10px; bottom: 10px; display: flex; justify-content: center; pointer-events: none; }
-.office-selection-place[data-floating] { justify-content: flex-start; max-width: calc(100% - 20px); }
+.office-selection-place[data-floating] { justify-content: flex-start; }
+/* The room before the bar gives way first, so a selection at the right edge never cuts the bar. */
+.office-selection-place[data-floating]::before { content: ''; flex: 0 1 var(--office-selection-x); }
+.office-selection-place[data-floating] > * { flex: none; max-width: 100%; }
 .office-selection-seat {
     pointer-events: auto; min-width: 0; max-width: 100%;
     filter: drop-shadow(0 0 .5px var(--o-muted)) drop-shadow(0 1px 1px rgb(0 0 0 / .06)) drop-shadow(0 8px 14px rgb(0 0 0 / .14));
 }
+
+.office-selection-seat[data-stacked] { flex: 1; }
 
 .office-card {
     flex: none; box-sizing: border-box; align-self: center; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 40px); margin: 10px 20px 14px;
@@ -115,7 +122,9 @@
 .office-change-rows s { color: var(--o-muted); text-decoration-thickness: 1.5px; }
 .office-change-rows b { font-weight: 600; }
 .office-card-before { flex: 1 0 100%; color: var(--o-quiet); }
-.office-card-problem { flex: 1 0 100%; color: var(--happier-plugin-color-danger); }
+/* Under the words and their answers, never wider than they are. */
+.office-card:has(> .office-card-problem) { flex-wrap: wrap; }
+.office-card-problem { order: 1; flex: 1 0 100%; contain: inline-size; color: var(--happier-plugin-color-danger); }
 .office-card-answers { flex: none; display: flex; gap: 8px; }
 
 /* Said by the page, over whatever stands at its foot. */
@@ -137,12 +146,15 @@
     .office-card .office-card-words { flex: 1 0 100%; box-sizing: border-box; margin: 0 0 4px; padding: 0 4px; }
     .office-card[data-many] .office-card-words { padding: 0; }
     .office-card[data-many] .office-card-place { min-width: 0; }
+    .office-card-problem { order: 0; box-sizing: border-box; padding: 0 4px; }
     .office-card-answers { flex: 1 0 100%; }
     .office-change-list { position: fixed; left: 8px; right: 8px; bottom: 8px; translate: none; width: auto; }
     .office-change-list h2 { display: block; }
     .office-change-rows { max-height: 56vh; }
     .office-change-rows button { min-height: 44px; padding: 8px 12px; font-size: 14px; line-height: 20px; }
     .office-card-answers > * { flex: 1; }
+    /* As tall as a finger, as at the foot of the App's own sheets. */
+    :is(.office-card-answers, .office-typing-row) > button { min-height: 44px !important; }
 }
 @keyframes office-done { 0%, 100% { opacity: 0; } 8%, 88% { opacity: 1; } }
 @keyframes office-rise { from { opacity: 0; translate: 0 90%; } }

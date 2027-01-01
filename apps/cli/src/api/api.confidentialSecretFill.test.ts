@@ -1,3 +1,4 @@
+import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
@@ -7,7 +8,7 @@ import { createBrowserAutomationCdpAdapter } from '@/daemon/browser/automation/a
 import { createBrowserAutomationRoutes } from '@/daemon/browser/automation/routes';
 import { createBrowserAutomationDaemonService } from '@/daemon/browser/automation/service';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ApiClient } from './api';
 import { createComputerRoutes } from '@/daemon/computer/routes';
 import { createMachineLiveStreamCaptureRegistry } from '@/daemon/peer/mediation/stream/captureRegistry';
@@ -27,7 +28,7 @@ describe('ApiClient confidential target preparation', () => {
     const routes = createComputerRoutes({ machineId: 'machine', registry: createMachineLiveStreamCaptureRegistry() });
     api.setComputerRoutesProvider(() => routes);
     try {
-      expect(await api.createBrowserRuntimeActionExecutor()({
+      expect(await api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor)({
         actionId: 'computer.secret.fill', input: {},
         context: { authority: 'present_user', defaultSessionId: 'session' },
       })).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
@@ -59,7 +60,7 @@ describe('ApiClient confidential target preparation', () => {
     api.setBrowserDaemonAutomationRoutesProvider(() => createBrowserAutomationRoutes({ service }));
     setActiveAccountSettingsSnapshot({ source: 'network', loadedAtMs: 1, settingsVersion: 1,
       settingsSecretsReadKeys: [], settings: AccountSettingsSchema.parse({}),
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     const preparation = {
       machineId: () => 'machine',

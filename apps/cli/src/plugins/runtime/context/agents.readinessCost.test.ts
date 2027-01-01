@@ -6,9 +6,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { resolveAgentCliRuntimeSpecForLookupId } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
+import { resolveAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 
 import type { ExecSystemToolServiceV1 } from '../exec/privateContract';
-import { createAgentCliSystemToolService } from '../exec/system/tools/agentCliBinding';
+import { createAgentCliSystemToolService, createRetainedAgentCliSystemToolService } from '../exec/system/tools/agentCliBinding';
 import { createPluginExecSystemToolResolver } from '../exec/system/tools/resolveGrant';
 import { createStablePluginExecService } from '../invocation/services/exec';
 import { createPluginAgentCliReadinessService } from './agents';
@@ -347,6 +348,45 @@ describe('Agent CLI readiness concurrency, env-sort cost, and custody-before-rea
         }
         expect(lines.some((line) => line.startsWith('custody-denied:action-denied:'))).toBe(true);
         expect(lines.filter((line) => line.startsWith('read:action-denied:'))).toEqual([]);
+    });
+
+    it('reports the version of the retained Session CLI instead of the Machine CLI', async () => {
+        const root = await makeTempDir('pdh-agents-session-version-');
+        const machinePath = join(root, 'machine-claude.cjs');
+        const sessionPath = join(root, 'session-claude.cjs');
+        await Promise.all([
+            writeFile(machinePath, "if (process.argv.includes('--version')) console.log('2.1.100');"),
+            writeFile(sessionPath, "if (process.argv.includes('--version')) console.log('2.1.230');"),
+        ]);
+        const processEnv = {
+            HAPPIER_HOME_DIR: root,
+            HAPPIER_JS_RUNTIME_PATH: process.execPath,
+            HAPPIER_CLAUDE_PATH: machinePath,
+            PATH: root,
+        };
+        const launch = resolveAgentCliLaunchSpec('claude', { processEnv: { ...processEnv, HAPPIER_CLAUDE_PATH: sessionPath } });
+        expect(launch?.resolvedPath).toBe(sessionPath);
+        const definition = { toolId: 'claude-cli', displayName: 'Claude Code' };
+        const systemTools = createRetainedAgentCliSystemToolService({
+            agentId: 'claude',
+            binding: { toolId: definition.toolId },
+            definition,
+            launch,
+            delegate: createPluginExecSystemToolResolver({ definitions: [definition], registerGrant() {} }),
+        });
+        const exec = createStablePluginExecService({
+            inheritedEnvironment: processEnv,
+            signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true,
+            agentCli: createPluginAgentCliReadinessService({ processEnv }),
+            systemTools,
+            resolveExecutable: async () => { throw new Error('Expected the retained tool grant'); },
+            resolvePath: async () => root,
+        });
+
+        await expect(exec.agentCli.checkReadiness({
+            candidates: ['claude'], requirement: 'all', includeVersion: true,
+        })).resolves.toEqual({ launchable: [{ agentId: 'claude', version: '2.1.230' }] });
     });
 
     it('preserves fail-fast version-unavailable refusal and pre-aborted cancellation', async () => {

@@ -66,7 +66,7 @@ export const GitPullRequestSection = React.memo(function GitPullRequestSection(p
     }, [props.serverId, props.sessionId]);
 
     const card = resolveGitPullRequestCardModel(props.snapshot);
-    const created = createdHint?.headBranch === props.snapshot.branch.head ? createdHint : null;
+    const created = createdHint?.headBranch === (props.snapshot.pullRequestStatus?.headBranch ?? props.snapshot.branch.head) ? createdHint : null;
 
     if (form.open && form.placement === 'sidebar') {
         return (

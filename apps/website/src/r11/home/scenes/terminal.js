@@ -1,4 +1,4 @@
-// No picture: a terminal from one edge of the screen to the other, and a phone on the desk in front of it. You type happier claude, the
+// No picture: a terminal and a phone beside it, together as wide as the bar at the top of the page. You type happier claude, the
 // phone wakes up in the same session, and what you send from it arrives at the prompt. The words are Claude Code's own (version 2.1.358, as
 // recorded for the command line app's tests: header, prompt, rules, tool lines, the line when it's finished, the mode line).
 import { deviceHTML, screenOf } from '../../engines/phone.js';

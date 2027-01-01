@@ -1,4 +1,4 @@
-import { sortTranscriptMessagesOldestFirst, type Message, type ToolCall } from "@happier-dev/session-core/messages";
+import { isHostWrittenInput, isUnattributedHostInput, sortTranscriptMessagesOldestFirst, type Message, type ToolCall } from "@happier-dev/session-core/messages";
 import { readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
@@ -15,19 +15,21 @@ import type { SessionSubagentActiveExecutionRunState } from '../types';
 import { createVisibleMessagesResolverFromDescriptor } from './visibleMessageDescriptors';
 import { resolveProjectedAgentUiBehaviorEntry } from '@/agents/registry/agentUiBehaviorProjection';
 import { readExecutionRunIdFromToolPayload } from '../../participants/deriveExecutionRunPollingRefreshKey';
-import { isHostAuthoredInputMeta } from '../../input/hostAuthoredInput';
 
 /** Run sidechains and historical parent questions share one person-message projection. */
 export function resolveExecutionRunVisibleMessages(params: Readonly<{
     runId: string;
+    ownerAccountId: string | undefined;
     messages: readonly Message[];
     focusedMessages: readonly Message[];
 }>): readonly Message[] {
-    const { focusedMessages } = params;
+    const { focusedMessages, ownerAccountId } = params;
+    const showInRun = (message: Message) => message.kind !== 'user-text'
+        || (!isHostWrittenInput(message, undefined, ownerAccountId) && !isUnattributedHostInput(message, ownerAccountId));
     const ids = new Set(focusedMessages.flatMap(message => [message.id, message.realID].filter(Boolean)));
     const localIds = new Set(focusedMessages.map(message => message.localId).filter(Boolean));
     const questions = params.messages.filter(message => {
-        if (message.kind !== 'user-text' || isHostAuthoredInputMeta(message.meta) || ids.has(message.id) || (message.realID && ids.has(message.realID))
+        if (message.kind !== 'user-text' || !showInRun(message) || ids.has(message.id) || (message.realID && ids.has(message.realID))
             || (message.localId && localIds.has(message.localId))) return false;
         const recipient = readParticipantRecipientRoutingIdentityV1(message.meta, 'stored');
         return recipient?.kind === 'execution_run' && recipient.runId === params.runId;
@@ -35,7 +37,7 @@ export function resolveExecutionRunVisibleMessages(params: Readonly<{
     // On the Run's own transcript the question is simply the person's message: its "To: <Run>" envelope only
     // repeats the page it is on, so the projection drops it and the row reads as an ordinary person message.
     // Normalize rows already present in the focused projection too: deduplication must not decide presentation.
-    const focused = focusedMessages.filter(message => message.kind !== 'user-text' || !isHostAuthoredInputMeta(message.meta)).map(message => {
+    const focused = focusedMessages.filter(showInRun).map(message => {
         if (message.kind !== 'user-text') return message;
         const recipient = readParticipantRecipientRoutingIdentityV1(message.meta, 'stored');
         return recipient?.kind === 'execution_run' && recipient.runId === params.runId
@@ -80,7 +82,7 @@ export function resolveSessionSubagentVisibleMessages(params: Readonly<{
     activeExecutionRuns?: readonly SessionSubagentActiveExecutionRunState[];
 }>): readonly Message[] {
     const runId = params.tool.name === 'SubAgentRun' ? readExecutionRunIdFromToolPayload(params.tool) : null;
-    if (runId) return resolveExecutionRunVisibleMessages({ ...params, runId, focusedMessages: params.focusedMessages ?? [] });
+    if (runId) return resolveExecutionRunVisibleMessages({ ...params, runId, ownerAccountId: params.session?.ownerAccountId, focusedMessages: params.focusedMessages ?? [] });
     if (!Array.isArray(params.focusedMessages) || params.focusedMessages.length === 0) return [];
 
     const subagents = deriveSessionSubagents({

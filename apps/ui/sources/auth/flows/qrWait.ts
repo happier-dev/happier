@@ -1,7 +1,5 @@
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import type { QRAuthKeyPair, HomeQrEnrollmentTarget } from './qrStart';
-import { decryptBox } from '@/encryption/libsodium';
-import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES } from '@happier-dev/protocol/auth/accountDirectory';
 import { decodeHomeEnrollmentTokenOtherEnvelope, openHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
@@ -53,8 +51,7 @@ export type AuthQrWaitOptions = Readonly<{
     }>;
 }>;
 
-// Bounded payload limits for the authorized account-auth response.
-const TOKEN_ENCRYPTED_MAX_CHARS = 8_192;
+// Bounded payload limit for the authorized account-auth response.
 const RESPONSE_MAX_CHARS = 8_192;
 
 function decodeBoundedBase64(value: unknown, maxChars: number): Uint8Array | null {
@@ -229,11 +226,9 @@ export async function authQRWait(
                     if (!hasExactKeys(record, ['state'])) return terminal('malformed_response');
                     return terminal(record.state);
                 } else if (record.state === 'authorized') {
-                    const protectedToken = keypair.publicKey.length === XWING_DRAFT11_PUBLIC_KEY_BYTES;
-                    if (!hasExactKeys(record, protectedToken
-                        ? ['state', 'homeAccountId', 'tokenEncrypted', 'response']
-                        : ['state', 'tokenEncrypted', 'response'])
-                        || typeof record.tokenEncrypted !== 'string') {
+                    if (!hasExactKeys(record, ['state', 'homeAccountId', 'tokenEncrypted', 'response'])
+                        || typeof record.tokenEncrypted !== 'string'
+                        || typeof record.homeAccountId !== 'string' || !record.homeAccountId.trim()) {
                         return terminal('malformed_response');
                     }
                     transientFailures = 0;
@@ -249,34 +244,25 @@ export async function authQRWait(
                     const { material } = claim;
 
                     const maxPlaintextBytes = ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES;
-                    let openedToken: Uint8Array | null;
-                    if (protectedToken) {
-                        if (typeof record.homeAccountId !== 'string' || !record.homeAccountId.trim()) {
-                            return terminal('malformed_response');
-                        }
-                        const envelope = decodeHomeEnrollmentTokenOtherEnvelope(record.tokenEncrypted, 'base64', maxPlaintextBytes);
-                        if (!envelope) return terminal('malformed_response');
-                        openedToken = await openHomeEnrollmentTokenOther({
-                            purpose: 'qr-token',
-                            admission: {
-                                homeId: context.homeServerIdentityId,
-                                accountId: record.homeAccountId,
-                                admissionId: context.pairId,
-                            },
-                            envelope,
-                            recipient: keypair,
-                            maxPlaintextBytes,
-                        }, input => openContextualXWingBox(input, signal)).catch(error => {
-                            if (error instanceof NativeCryptoWorkerUnavailableError) throw error;
-                            return null;
-                        });
-                        if (signal?.aborted || shouldCancel?.()) return terminal('cancelled');
-                        if (Date.now() >= context.expiresAtMs) return terminal('expired');
-                        if (!isRuntimeActive()) continue;
-                    } else {
-                        const envelope = decodeBoundedBase64(record.tokenEncrypted, TOKEN_ENCRYPTED_MAX_CHARS);
-                        openedToken = envelope ? decryptBox(envelope, keypair.secretKey) : null;
-                    }
+                    const envelope = decodeHomeEnrollmentTokenOtherEnvelope(record.tokenEncrypted, 'base64', maxPlaintextBytes);
+                    if (!envelope) return terminal('malformed_response');
+                    const openedToken = await openHomeEnrollmentTokenOther({
+                        purpose: 'qr-token',
+                        admission: {
+                            homeId: context.homeServerIdentityId,
+                            accountId: record.homeAccountId,
+                            admissionId: context.pairId,
+                        },
+                        envelope,
+                        recipient: keypair,
+                        maxPlaintextBytes,
+                    }, input => openContextualXWingBox(input, signal)).catch(error => {
+                        if (error instanceof NativeCryptoWorkerUnavailableError) throw error;
+                        return null;
+                    });
+                    if (signal?.aborted || shouldCancel?.()) return terminal('cancelled');
+                    if (Date.now() >= context.expiresAtMs) return terminal('expired');
+                    if (!isRuntimeActive()) continue;
                     if (!openedToken || openedToken.length === 0 || openedToken.length > maxPlaintextBytes) {
                         return terminal('malformed_response');
                     }

@@ -30,7 +30,7 @@ import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { createArtifactActionsClient, type ArtifactActionFailure, type ArtifactActionsClient } from './artifactActionsClient';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { readArtifactHistoryAuthorV1, type ArtifactHistoryWriterV1, type ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
+import { readArtifactHistoryAuthorV1, type ArtifactHistoryWriterV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import type { ArtifactBodyV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { MemoryChangeV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { MemoryDocBodyV1StoredSchema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
@@ -45,7 +45,7 @@ import { presentArtifactActionFailure } from './artifactActionFailure';
 import { artifactRevisionFacts } from './artifactRevisionFacts';
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
-type Revision = Readonly<{ bodyVersion: number; body: ArtifactBodyV1 | null; createdAt: number; sizeBytes: number; provenance?: ArtifactRevisionProvenanceV1; bodySavedBy?: ArtifactBodySavedByV1 }>;
+type Revision = Readonly<{ bodyVersion: number; body: ArtifactBodyV1 | null; createdAt: number; sizeBytes: number; provenance?: ArtifactRevisionProvenanceV1 }>;
 type MemoryReceipt = Readonly<{ bodyVersion: number; previousBodyVersion?: number; changes: readonly MemoryChangeV1[] }>;
 
 function retainedMemoryFacts(body: ArtifactBodyV1 | null | undefined): ReadonlyMap<string, string> {
@@ -92,7 +92,7 @@ type HistoryState = Readonly<{
     failure: ArtifactActionFailure | null;
 }>;
 type HistorySelection = Readonly<{ client: ArtifactActionsClient; artifactId: string; bodyVersion: number }>;
-type HistoryArtifact = Pick<DecryptedArtifact, 'id' | 'title' | 'headerVersion' | 'bodyVersion' | 'body' | 'updatedAt' | 'provenance' | 'bodySavedBy' | 'seq' | 'access' | 'header' | 'rawHeader'>;
+type HistoryArtifact = Pick<DecryptedArtifact, 'id' | 'title' | 'headerVersion' | 'bodyVersion' | 'body' | 'updatedAt' | 'provenance' | 'seq' | 'access' | 'header' | 'rawHeader'>;
 type CurrentDoc = Extract<Awaited<ReturnType<ArtifactActionsClient['readDoc']>>, { ok: true }>['value']['artifact'];
 type HistorySubject = Readonly<{
     artifactId: string;
@@ -329,7 +329,6 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const currentProvenance = derivedHistory.currentRevision?.provenance ?? cachedCurrent?.provenance;
     const currentAuthor = readArtifactHistoryAuthorV1(current === undefined ? undefined : writersByVersion.get(current), {
         provenance: currentProvenance,
-        bodySavedBy: derivedHistory.currentRevision?.bodySavedBy ?? cachedCurrent?.bodySavedBy,
     });
     const earlier = derivedHistory.earlier;
     const chosen = earlier.find((revision) => revision.bodyVersion === selected) ?? (sideBySide ? earlier[0] ?? null : null);
@@ -412,6 +411,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
                         : <ArtifactVersionBody artifact={{ id: artifactId, title: artifact?.title ?? null, headerVersion: artifact?.headerVersion ?? 0,
                             header: artifact?.header, rawHeader: artifact?.rawHeader }}
                             bodyVersion={showsNow ? current : chosen.bodyVersion} body={shownBody} readBytes={readBinary} scope={client.scope}
+                            previousPictureMayRemain={(showsNow ? currentProvenance : chosen.provenance)?.previousPictureMayRemain}
                             onReadFailedForGood={showsNow ? undefined : () => setUnreadableBodyVersion(chosen.bodyVersion)} />}
             </ScrollView>
         </View>
@@ -515,7 +515,7 @@ export function showArtifactHistorySheet(params: Readonly<{
     const currentArtifact: HistoryArtifact | undefined = doc ? {
         id: doc.artifactId, title: typeof doc.header.title === 'string' ? doc.header.title : null, header: undefined, rawHeader: doc.header,
         headerVersion: doc.revision.headerVersion, bodyVersion: doc.revision.bodyVersion, body: doc.body,
-        updatedAt: doc.updatedAt, provenance: doc.provenance, bodySavedBy: doc.displaySavedBy, seq: doc.seq, access: doc.access,
+        updatedAt: doc.updatedAt, provenance: doc.provenance, seq: doc.seq, access: doc.access,
     } : params.currentArtifact?.id === params.artifactId ? params.currentArtifact
         : areServerAccountScopesEqual(state.profileScope, client.scope) ? state.artifacts[params.artifactId] : undefined;
     Modal.show({

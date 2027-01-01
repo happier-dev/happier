@@ -118,18 +118,62 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Draft a reply"
   }
  ],
- "morning-digest": [
+ "fix-assigned-issue": [
   {
-   "nodeId": "digest",
-   "kind": "step",
-   "parentNodeId": null,
-   "label": "Prepare the morning digest"
-  },
-  {
-   "nodeId": "notify",
+   "nodeId": "fix",
    "kind": "action",
    "parentNodeId": null,
-   "label": "Tell me about it"
+   "label": "Fix the issue"
+  }
+ ],
+ "morning-digest": [
+  {
+   "nodeId": "lead-reads",
+   "kind": "loop",
+   "parentNodeId": null,
+   "label": "Read the selected leads"
+  },
+  {
+   "nodeId": "awareness",
+   "kind": "action",
+   "parentNodeId": "lead-reads",
+   "label": "Read lead state"
+  },
+  {
+   "nodeId": "recap",
+   "kind": "action",
+   "parentNodeId": "lead-reads",
+   "label": "Read lead changes"
+  },
+  {
+   "nodeId": "helpers",
+   "kind": "action",
+   "parentNodeId": "lead-reads",
+   "label": "Read lead helpers"
+  },
+  {
+   "nodeId": "runs",
+   "kind": "action",
+   "parentNodeId": "lead-reads",
+   "label": "Read lead runs"
+  },
+  {
+   "nodeId": "returned-documents-and-files",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "Read returned documents and files"
+  },
+  {
+   "nodeId": "decisions",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "Read decisions"
+  },
+  {
+   "nodeId": "private-notice",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "Send private notice"
   }
  ],
  "deploy-on-push": [

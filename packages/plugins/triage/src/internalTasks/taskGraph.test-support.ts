@@ -1,14 +1,15 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import type { TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { TaskPlanBatchRequestV1Schema, TaskResourceContentV1Schema, TaskResourceDeleteRequestV1Schema, type TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
-import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { createTodoItemV1, type TodoClaimAttemptBindingV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { parseTriageRouteSubPathV1 } from '../ui/navigation/location.js';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '../actions/tasksProtocol.js';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import type { TodoLinkedEvidenceReaderV1 } from '@happier-dev/protocol/todos/todoLinkedTaskV1';
 import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN } from '../manifest.js';
 
@@ -16,6 +17,8 @@ import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/intern
 import { TriageGetResultV1Schema, TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from './identity.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from './configuration.js';
+
+type SpendingPort = Parameters<typeof executeInternalTaskAction>[0]['spending'];
 
 export const scope = { serverId: 'home', accountId: 'account' };
 const instance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
@@ -27,7 +30,7 @@ export const predecessor = { id: 'old', title: 'Existing task', done: false, cre
 export async function fixture(resources?: TaskResourceClientOptionsV1, rows = new Map<string, { value: unknown; version: number }>([
     ['todo.old', { value: { ...predecessor, labels: ['bug'] }, version: 1 }],
     ['todo.other', { value: { ...predecessor, id: 'other', labels: ['bug', 'docs'] }, version: 1 }],
-  ]), viewer = scope) {
+  ]), viewer = scope, linkedEvidence?: TodoLinkedEvidenceReaderV1, spending?: SpendingPort) {
   const reads: string[] = [];
   const port: AccountJsonKvCollectionPort = {
     read: async key => { reads.push(key); return structuredClone(rows.get(key) ?? { value: null, version: -1 }); },
@@ -41,8 +44,8 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
       return { success: true, results };
     },
   };
-  const execute = (id: string, input: unknown) => executeInternalTaskAction({ actionId: InternalTaskActionIdSchema.parse(id),
-    input, scope: viewer, port, requireCurrent: () => {}, createId: () => 'new', ...(resources === undefined ? {} : { resources }) });
+  const execute = (id: string, input: unknown, claimant?: TodoClaimAttemptBindingV1) => executeInternalTaskAction({
+    actionId: InternalTaskActionIdSchema.parse(id), input, claimant, scope: viewer, port, linkedEvidence, spending, requireCurrent: () => {}, createId: () => 'new', ...(resources === undefined ? {} : { resources }) });
   const executor = createActionExecutor({
     internalTaskAction: async ({ actionId, input }) => execute(actionId, input),
   } as ActionExecutorDeps);
@@ -58,21 +61,23 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
   const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN, services: { actions } });
   const scan = () => kit.invokeAction('internal/tasks/scan-v1', { v: 1, instance, page: { kind: 'initial', limit: 20 } })
     .then(value => TriageScanResultV1Schema.parse(value));
-  const detail = () => kit.invokeAction('internal/tasks/get-v1', { v: 1, instance,
-    localRef: { kindId: 'task', collisionScope: 'personal', entryId: 'old' } }).then(value => TriageGetResultV1Schema.parse(value));
+  const detail = (taskId = 'old') => kit.invokeAction('internal/tasks/get-v1', { v: 1, instance,
+    localRef: { kindId: 'task', collisionScope: 'personal', entryId: taskId } }).then(value => TriageGetResultV1Schema.parse(value));
   return { rows, reads, execute, kit, scan, detail, executor, context, invoke };
 }
 
 export async function graphFixture(options: { childOnly?: boolean; conflictOnDelete?: boolean; encrypted?: boolean;
   /** What a shared reader may do with the Task. */
-  access?: 'edit' | 'view'; taskGrants?: (id: string) => readonly TaskAccessGrantRowV1[] } = {}) {
+  rows?: Map<string, { value: unknown; version: number }>;
+  access?: 'edit' | 'view'; spending?: SpendingPort; linkedEvidence?: TodoLinkedEvidenceReaderV1; taskGrants?: (id: string) => readonly TaskAccessGrantRowV1[] } = {}) {
   const viewer = options.childOnly ? { ...scope, accountId: 'guest' } : scope;
   const ref = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, options.childOnly ? scope.accountId : undefined) });
   const task = (id: string, title: string, parentId?: string) => createTodoItemV1({ id, title,
     ...(parentId === undefined ? {} : { parentId }) }, 1);
-  const rows = new Map<string, { value: unknown; version: number }>([
+  const rows = options.rows ?? new Map<string, { value: unknown; version: number }>([
     ['todo.old', { value: task('old', 'Existing task', 'other'), version: 1 }],
-    ['todo.other', { value: task('other', 'Existing job'), version: 1 }],
+    ['todo.other', { value: options.spending === undefined ? task('other', 'Existing job')
+      : createTodoItemV1({ id: 'other', title: 'Existing job', group: true }, 1), version: 1 }],
     ['todo.destination', { value: task('destination', 'Destination job'), version: 1 }],
   ]);
   // Home only ever holds what the Account sealed; the box itself is the platform's.
@@ -84,7 +89,7 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
     content: options.encrypted ? { t: 'encrypted', c: seal(row.value) } : { t: 'plain', v: row.value },
   });
   const requests: string[] = [];
-  const network = { down: false };
+  const network: { down: boolean; readStatus?: number } = { down: false };
   const rejectCrypto = (): never => { throw new Error('Unexpected encrypted Task'); };
   const f = await fixture({
     accountId: viewer.accountId, requireCurrent() {},
@@ -93,6 +98,24 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
     async request({ method, path, body }) {
       requests.push(`${method} ${path}`);
       if (network.down) throw new TypeError('Network request failed');
+      if (method === 'POST' && path === '/v1/tasks/batch') {
+        const batch = TaskPlanBatchRequestV1Schema.parse(body);
+        const value = (content: ReturnType<typeof TaskResourceContentV1Schema.parse>) => content.t === 'plain' ? content.v : unseal(content.c);
+        const index = TaskResourceContentV1Schema.parse(JSON.parse(Buffer.from(batch.index.value, 'base64').toString()));
+        const mutations = [
+          ...batch.writes.map(row => ({ key: `todo.${row.taskId}`, version: row.expectedVersion, value: value(row.content) })),
+          ...batch.removals.map(row => ({ key: `todo.${row.taskId}`, version: row.expectedVersion, value: null })),
+          { key: 'todo.index', version: batch.index.expectedVersion, value: value(index) },
+        ];
+        const checked = [...mutations, ...(batch.checks ?? []).map(row => ({ key: `todo.${row.taskId}`, version: row.expectedVersion }))];
+        const conflict = checked.find(row => (rows.get(row.key)?.version ?? -1) !== row.version);
+        if (conflict) return { status: 409, body: { error: 'task_version_conflict', key: conflict.key } };
+        const results = mutations.map(({ key, version, value }) => {
+          rows.set(key, { value, version: version + 1 });
+          return { key, version: version + 1 };
+        });
+        return { status: 200, body: { success: true, results } };
+      }
       if (path.startsWith('/v1/tasks?') || path === '/v1/tasks') {
         return { status: 200, body: { tasks: [...rows].filter(([key]) => key !== 'todo.index' && (!options.childOnly || key === 'todo.old'))
           .map(([key, row]) => resource(key.slice(5), row)), selectionApplied: true } };
@@ -101,14 +124,26 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
       const key = `todo.${id}`;
       const current = rows.get(key);
       if (current === undefined || (options.childOnly && id !== 'old')) return { status: 404, body: { error: 'task_not_found' } };
+      if (method === 'GET' && network.readStatus !== undefined) {
+        return { status: network.readStatus, body: { error: 'task_storage_unavailable' } };
+      }
       if (path.endsWith('/grants')) return { status: 200, body: {
         ownerAccountId: scope.accountId, taskId: id, access: 'owner', grants: options.taskGrants?.(id) ?? [],
       } };
       if (method === 'DELETE') {
+        const { expectedVersion, changes } = TaskResourceDeleteRequestV1Schema.parse(body);
+        if (expectedVersion !== current.version || changes.some(change => rows.get(`todo.${change.taskId}`)?.version !== change.expectedVersion)) {
+          return { status: 409, body: { error: 'task_version_conflict' } };
+        }
+        for (const { taskId, expectedVersion, content } of changes) {
+          rows.set(`todo.${taskId}`, { version: expectedVersion + 1,
+            value: content.t === 'encrypted' ? unseal(content.c) : content.v });
+        }
         rows.delete(key);
         return { status: 200, body: { deleted: true } };
       }
       if (method === 'PUT') {
+        if (options.childOnly && options.access === 'view') return { status: 404, body: { error: 'task_not_found' } };
         const written = body as { expectedVersion?: number; content: { t: string; v?: unknown; c?: string } };
         const value = written.content.t === 'encrypted' ? unseal(written.content.c!) : written.content.v;
         if (options.childOnly && TodoItemV1StoredSchema.parse(value).state === 'started') {
@@ -119,7 +154,7 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
       }
       return { status: 200, body: resource(id, current) };
     },
-  }, rows, viewer);
+  }, rows, viewer, options.linkedEvidence, options.spending);
   const previews: unknown[] = [];
   const notices: string[] = [];
   const opened: string[] = [];

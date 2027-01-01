@@ -1,9 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { ProjectWorkspaceForgetOutputV1Schema, ProjectWorkspaceUpdateOutputV1Schema,
     type ProjectWorkspaceUpdateInputV1, type ProjectWorkspaceForgetInputV1 } from '@happier-dev/protocol/projects/projectWorkspaceActionsV1';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectOrganizationUpdateOutputV1Schema, type ProjectOrganizationUpdateInputV1 } from '@happier-dev/protocol/projects/projectOrganizationV1';
 import { ProjectServicesPinOutputV1Schema, type ProjectServicesPinInputV1 } from '@happier-dev/protocol/projects/projectServicesActionsV1';
 
@@ -42,7 +42,7 @@ async function invokeProjectAction<T>(actionId: 'projects.workspace.update' | 'p
             surface: 'ui', serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
         });
         if (!lifetime.isCurrent()) return retired;
-        const deferred = outcome.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result) : null;
+        const deferred = outcome.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result) : null;
         if (deferred?.success) return { ok: true as const, ...deferred.data };
         return outcome.ok ? schema.parse(outcome.result) : outcome;
     } catch {

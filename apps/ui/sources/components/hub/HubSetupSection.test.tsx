@@ -399,7 +399,8 @@ describe('HubSetupSection on Home (tiles)', () => {
         expect(artifact.writes).toEqual([]);
     });
     it.each(['tiles', 'checklist'] as const)('completes phone setup only after successful pairing from %s and keeps completion in the existing synced layout', async (presentation) => {
-        vi.useFakeTimers();
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { generateAuthKeyPair } = await import('@/auth/flows/qrStart');
         const profiles = await import('@/sync/domains/server/serverProfiles');
         const { computeHomeQrBindingProofV2 } = await import('@happier-dev/protocol/crypto/qrProvisioningV2');
         const { parseHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
@@ -455,7 +456,9 @@ describe('HubSetupSection on Home (tiles)', () => {
                 });
                 expect(result.ok, JSON.stringify(result)).toBe(true);
             });
-            const publicKey = new Uint8Array(32).fill(9);
+            const approvals = () => state.request.mock.calls.filter(([path]) => path === '/v1/auth/account/response');
+            expect(approvals()).toEqual([]);
+            const { publicKey } = await generateAuthKeyPair();
             requested = {
                 state: 'requested', pairId: parsed.invite.pairId, expiresAt, requestedPublicKey: encodeBase64(publicKey),
                 // Completion does not infer a device type from the label.
@@ -466,10 +469,9 @@ describe('HubSetupSection on Home (tiles)', () => {
                     requesterPublicKey: publicKey, expiresAtMs: parsed.invite.expiresAtMs,
                 }),
             };
-            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
-            await flushHookEffects({ cycles: 3 });
-            expect(state.request.mock.calls.some(([path]) => path === '/v1/auth/account/response')).toBe(true);
-            expect([...artifact.layout().hidden].sort()).toEqual(['automations', 'setup:addPhone', 'usage-copy']);
+            await waitForHomeGovernance(() => expect(approvals()).toHaveLength(1));
+            await waitForHomeGovernance(() => expect([...artifact.layout().hidden].sort())
+                .toEqual(['automations', 'setup:addPhone', 'usage-copy']));
             expect(artifact.layout().order.slice(0, 2)).toEqual(['setup', 'future-section']);
             expect(artifact.layout().sections).toEqual({ setup: { frameStyle: 'plain' } });
             expect(screen.findByTestId('settings-add-your-phone-shortcut')).toBeNull();

@@ -47,7 +47,7 @@ import {
   createProcessesAnswer,
   processRow,
   PROCESSES_FIXTURE_BYTES,
-} from './testkit/processesAnswerFixture';
+} from '@/dev/testkit/fixtures/processesAnswerFixture';
 
 // Instrument the React boundary while running the real hooks and subscription owners.
 vi.mock('react', { spy: true });
@@ -119,7 +119,7 @@ const { useMachineDaemonReadTarget } = await import('@/sync/domains/machines/use
 /** The Session's Resources over the same admitted Account, Actions and dialogs as the Machine's Processes. */
 function SessionResourcesConsumer(props: Readonly<{ serverId: string }>) {
   const { accountBinding } = useMachineDaemonReadTarget({ serverId: props.serverId, machineId: 'machine' });
-  return <SessionResourcesBody serverId={props.serverId} machineId="machine" sessionId={SPECIMEN_SESSION_ID} machineName="leeroy-mbp"
+  return <SessionResourcesBody serverId={props.serverId} machineId="machine" sessionId={SPECIMEN_SESSION_ID} machineName="studio-mac" presentation="page"
     memoryTotal={64 * GB} cores={32} detail={SESSION_RESOURCES_SPECIMEN_SCENES['tab-partial']!.detail} connection="live" active
     binding={accountBinding} onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />;
 }
@@ -138,7 +138,7 @@ function machine(overrides: Partial<Machine> = {}): Machine {
     storageMode: 'plain',
     isShared: false,
     metadata: {
-      host: 'leeroy-mbp',
+      host: 'studio-mac',
       platform: 'darwin',
       happyCliVersion: '0.3.0',
       happyHomeDir: '/Users/leeroy/.happier',
@@ -279,7 +279,7 @@ async function mount(
       serverId,
       activeServerId: serverId,
       machine: current,
-      machineName: 'leeroy-mbp',
+      machineName: 'studio-mac',
       online: options.online === undefined ? true : options.online,
       isServerSwitching: false,
       isHydratingMachine: false,
@@ -295,7 +295,7 @@ async function mount(
     return <MachineProcessesTab
       serverId={serverId}
       machineId="machine"
-      machineName="leeroy-mbp"
+      machineName="studio-mac"
       online={options.online === undefined ? true : options.online}
       params={params}
       setParams={next => {
@@ -313,13 +313,13 @@ async function mount(
         <>
         {options.barAccessory ? (
           <Pressable testID="test-tab-bar-end">
-            <ProcessesBarAccessory serverId={serverId} machineId="machine" online={options.online === undefined ? true : options.online}
+            <ProcessesBarAccessory serverId={serverId} machineId="machine" machineName="studio-mac" online={options.online === undefined ? true : options.online}
               params={options.params ?? { id: 'processes' }} setParams={setParams} />
           </Pressable>
         ) : null}
         {options.sessionPane ? <SessionResourcesConsumer serverId={serverId} /> : options.page ? (
           <MachinePagePresenceProvider serverId={serverId} machineId="machine">
-            <PageProcessesTab serverId={serverId} machineId="machine" machineName="leeroy-mbp"
+            <PageProcessesTab serverId={serverId} machineId="machine" machineName="studio-mac"
               params={options.params ?? { id: 'processes' }} setParams={setParams} />
           </MachinePagePresenceProvider>
         ) : <MountedProcessesTab />}
@@ -375,13 +375,38 @@ it('displays native ceiling utilization and the unverifiable count without inven
   const phone = await mount({ answer, params: { id: 'processes', page: 'owner', owner: answer.owners[0].rowId }, waitForRows: false });
   expect(phone.screen.findByTestId('machine-processes-ceiling-throttles')).not.toBeNull();
 });
+it('says on a phone under the table, not in its narrow name column, how many processes could not be attributed', async () => {
+  device.type = 'phone';
+  try {
+    const answer = createProcessesAnswer();
+    answer.unverifiableCount = 2;
+    const { screen } = await mount({ answer });
+    const inRow = screen.findByTestId('machine-processes-total-else')
+      ?.findAll((node) => node.props.testID === 'machine-processes-unverifiable');
+    expect(inRow).toHaveLength(0);
+    expect(textOf(screen.findByTestId('machine-processes-unverifiable')))
+      .toBe(t('machineProcesses.states.unverifiable', { count: 2 }));
+  } finally {
+    device.type = null;
+  }
+});
+it('gives a process name two lines on a phone, where one beside the figures and the menu is ten letters', async () => {
+  device.type = 'phone';
+  try {
+    const { screen } = await mount({ answer: createProcessesAnswer() });
+    const names = screen.root.findAll((node) => node.props.numberOfLines === 2).map((node) => textOf(node));
+    expect(names).toContain('Session');
+  } finally {
+    device.type = null;
+  }
+});
 it('keeps the vitals above "Nothing running" while the machine is short on memory, and leaves a calm one quiet', async () => {
   const quiet = createProcessesAnswer();
   const nothing = { ...quiet, leftBehind: [], owners: quiet.owners.filter(owner => owner.owner.kind === 'happier') };
   const calm = await mount({ answer: nothing });
   expect(calm.screen.findByTestId('machine-processes-nothing')).not.toBeNull();
   // The state agrees with the table beneath it, which still lists Happier itself.
-  expect(textOf(calm.screen.findByTestId('machine-processes-nothing'))).toContain('Only Happier is running on leeroy-mbp');
+  expect(textOf(calm.screen.findByTestId('machine-processes-nothing'))).toContain('Only Happier is running on studio-mac');
   expect(calm.screen.findByTestId('machine-processes-tile-memory')).toBeNull();
   const short = await mount({ answer: nothing, machine: { daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
     host: { logicalCores: 18, memoryTotalBytes: 128 * GB, bootedAt: 1 },
@@ -478,7 +503,7 @@ describe('MachineProcessesTab', () => {
       expect(found).toBeDefined(); return found!;
     });
     expect(menu.props.items.find((item: { id: string }) => item.id === 'kill')).toMatchObject({
-      disabled: true, subtitle: t('machineProcesses.menu.unavailable', { machine: 'leeroy-mbp' }) });
+      disabled: true, subtitle: t('machineProcesses.menu.unavailable', { machine: 'studio-mac' }) });
     expect(transport.rpc.mock.calls.some(call => call[0]?.method === RPC_METHODS.MACHINES_PROCESSES_KILL)).toBe(false);
   });
 
@@ -659,7 +684,9 @@ describe('MachineProcessesTab', () => {
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-p:vite')).not.toBeNull()); });
     const row = textOf(screen.findHostByTestId('machine-processes-row-p:vite:cell'));
     expect(row).toContain('Vite');
-    expect(row).toContain('node · Dev server');
+    expect(row).toContain('Dev server');
+    // The command beside it carries the native name, once (lab b2).
+    expect(row.split('node ')).toHaveLength(2);
     // A row with no display name keeps its role in words, and external wire rows still carry no command.
     expect(textOf(screen.findHostByTestId('machine-processes-row-p:tsgo:cell'))).toContain('Type checker');
   });
@@ -670,7 +697,7 @@ describe('MachineProcessesTab', () => {
         { name: 'com.docker.virtualization', appGroup: 'Docker Desktop', pid: 901, ref: 'docker-vm', memoryBytes: 5_000, cpuPercent: 0.4 },
       ] }],
     });
-    const machine = { metadata: { host: 'leeroy-mbp', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/leeroy/.happier',
+    const machine = { metadata: { host: 'studio-mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/leeroy/.happier',
       homeDir: '/Users/leeroy', resourcesPolicyV1: { v: 1, processes: { allProcessesVisible: true } } } as Machine['metadata'] };
     device.type = 'phone';
     try {
@@ -695,7 +722,7 @@ describe('MachineProcessesTab', () => {
         { name: 'com.docker.backend', appGroup: 'Docker Desktop', pid: 900, ref: 'docker-backend', memoryBytes: 640, cpuPercent: 0.1 },
       ] }],
     });
-    const { screen } = await mount({ answer, machine: { metadata: { host: 'leeroy-mbp', platform: 'darwin', happyCliVersion: '0.3.0',
+    const { screen } = await mount({ answer, machine: { metadata: { host: 'studio-mac', platform: 'darwin', happyCliVersion: '0.3.0',
       happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy', resourcesPolicyV1: { v: 1, processes: { allProcessesVisible: true } } } as Machine['metadata'] } });
     await act(async () => { screen.pressByTestId('machine-processes-scope:all'); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-a:Docker Desktop')).not.toBeNull()); });
@@ -739,7 +766,7 @@ describe('MachineProcessesTab', () => {
         { name: 'com.docker.backend', appGroup: 'Docker Desktop', pid: 900, ref: 'docker-backend', memoryBytes: 640, cpuPercent: 0.1 },
       ] }],
     });
-    const { screen } = await mount({ answer, machine: { metadata: { host: 'leeroy-mbp', platform: 'darwin', happyCliVersion: '0.3.0',
+    const { screen } = await mount({ answer, machine: { metadata: { host: 'studio-mac', platform: 'darwin', happyCliVersion: '0.3.0',
       happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy', resourcesPolicyV1: { v: 1, processes: { allProcessesVisible: true } } } as Machine['metadata'] } });
     await act(async () => { screen.pressByTestId('machine-processes-scope:all'); });
     await act(async () => { screen.changeTextByTestId('machine-processes-search', 'backend'); });
@@ -757,7 +784,7 @@ describe('MachineProcessesTab', () => {
     const { screen } = await mount({ online: false, waitForRows: false, params });
     expect(screen.findByTestId('machine-processes-offline-empty')).not.toBeNull();
     // The page header says Offline (or Asleep); the tab says only what that means here, in the page's one notice.
-    expect(screen.getTextContent()).not.toContain(t('machineProcesses.states.offlineTitle', { machine: 'leeroy-mbp' }));
+    expect(screen.getTextContent()).not.toContain(t('machineProcesses.states.offlineTitle', { machine: 'studio-mac' }));
     expect(screen.getTextContent()).toContain(t('machineProcesses.states.offlineReason'));
     expect(screen.findByTestId('machine-processes-table')).toBeNull();
     expect(transport.rpc.mock.calls.some(([rpc]: readonly unknown[]) => typeof rpc === 'object' && rpc !== null && 'method' in rpc
@@ -1279,6 +1306,91 @@ describe('MachineProcessesTab', () => {
         key: 'machine-processes:clean-up', message: 'Cleaned up 1 · 3 skipped',
       }));
     } finally { await screen.unmount(); }
+  });
+
+  it('asks to stop a Session by its name and what it frees, then says it is stopping until the computer answers', async () => {
+    retirePresentationNotice();
+    const { createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    let reply = createDeferred<unknown>();
+    const stops: unknown[] = [];
+    const { screen, serverId } = await mount({ sessionPane: true, askBeforeStop: true, reply: rpc => {
+      if (rpc.method !== RPC_METHODS.MACHINES_PROCESSES_STOP) return undefined;
+      stops.push(rpc.payload);
+      return reply.promise;
+    } });
+    const row = createSessionListRenderableSessionFixture({ id: SPECIMEN_SESSION_ID, metadata: {
+      name: 'Card payment retries', path: '/payments', host: 'host', machineId: 'machine' } });
+    await act(async () => { storage.setState(state => ({
+      sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: { [row.id]: row } } })); });
+    const stopping = () => screen.getTextContent().includes(t('machineProcesses.owners.stopping'));
+    const stopDisabled = () => screen.findHostByTestId('session-resources-stop')?.props.accessibilityState?.disabled === true;
+    const ask = async () => {
+      act(() => { screen.pressByTestId('session-resources-stop'); });
+      // Nothing is stopping while the policy is still being read.
+      expect(stopping()).toBe(false);
+      await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-stop-confirm')).not.toBeNull()); });
+    };
+
+    await ask();
+    expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({
+      chrome: { title: t('machineProcesses.stopGuest.title', { name: 'Card payment retries' }) } });
+    expect(textOf(screen.findByTestId('machine-processes-stop'))).toContain(t('resourceProposal.frees'));
+    // Asked, not yet confirmed; backing out leaves the page as it was.
+    expect(stopping()).toBe(false);
+    await act(async () => { screen.pressByTestId('machine-processes-stop-cancel'); });
+    expect(stops).toHaveLength(0);
+    expect(stopping()).toBe(false);
+    expect(stopDisabled()).toBe(false);
+
+    // A refusal returns to the ordinary page and says why.
+    await ask();
+    await act(async () => { screen.pressByTestId('machine-processes-stop-confirm'); });
+    await act(async () => { await vi.waitFor(() => expect(stops).toHaveLength(1)); });
+    expect(stopping()).toBe(true);
+    expect(stopDisabled()).toBe(true);
+    await act(async () => { reply.reject(new RpcError('Stop denied', RPC_ERROR_CODES.FORBIDDEN)); });
+    await act(async () => { await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ message: t('errors.permissionDenied') })); });
+    expect(stopping()).toBe(false);
+    expect(stopDisabled()).toBe(false);
+
+    // Ended: the answer on screen is older than the Stop, so nothing offers Stop again before a newer one.
+    reply = createDeferred<unknown>();
+    await ask();
+    await act(async () => { screen.pressByTestId('machine-processes-stop-confirm'); });
+    await act(async () => { await vi.waitFor(() => expect(stops).toHaveLength(2)); });
+    const { ref } = (stops[1] as { targets: { ref: string }[] }).targets[0]!;
+    await act(async () => { reply.resolve({ status: 'ended', outcomes: [{ ref, outcome: 'ended', freedBytes: 1 }] }); await flushHookEffects(); });
+    expect(stopping()).toBe(true);
+    expect(stopDisabled()).toBe(true);
+  });
+
+  it('says a Session is stopping once a Stop that needs no question is sent', async () => {
+    retirePresentationNotice();
+    const reply = createDeferred<unknown>();
+    const stops: unknown[] = [];
+    const { screen } = await mount({ sessionPane: true, reply: rpc => {
+      if (rpc.method !== RPC_METHODS.MACHINES_PROCESSES_STOP) return undefined;
+      stops.push(rpc.payload);
+      return reply.promise;
+    } });
+    await screen.pressByTestIdAsync('session-resources-stop');
+    await act(async () => { await vi.waitFor(() => expect(stops).toHaveLength(1)); });
+    expect(screen.getTextContent()).toContain(t('machineProcesses.owners.stopping'));
+    await act(async () => { reply.reject(new RpcError('Stop denied', RPC_ERROR_CODES.FORBIDDEN)); });
+    await act(async () => { await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ message: t('errors.permissionDenied') })); });
+    expect(screen.getTextContent()).not.toContain(t('machineProcesses.owners.stopping'));
+  });
+
+  it('leaves an unknown amount out of the Stop window', async () => {
+    const answer = createProcessesAnswer();
+    answer.owners = answer.owners.map(owner => owner.rowId === 'session:refactor'
+      ? { ...owner, totals: { ...owner.totals, memoryBytes: null } } : owner);
+    const { screen } = await mount({ answer, askBeforeStop: true });
+    await act(async () => { chooseMenuItem(screen, 'o:session:refactor', 'stop'); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-stop')).not.toBeNull()); });
+    const text = textOf(screen.findByTestId('machine-processes-stop'));
+    expect(text).not.toContain(t('resourceProposal.frees'));
+    expect(text).not.toContain('\u2014');
   });
 
   it('lists a Session of the shared process and says how many would end with that process', async () => {
@@ -1815,7 +1927,7 @@ describe('MachineProcessesTab', () => {
       answer,
       machine: {
         metadata: {
-          host: 'leeroy-mbp',
+          host: 'studio-mac',
           platform: 'darwin',
           happyCliVersion: '0.3.0',
           happyHomeDir: '/Users/leeroy/.happier',
@@ -2125,9 +2237,8 @@ describe('MachineProcessesTab port chips', () => {
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('shared-port-open')?.props.accessibilityHint)
       .toBe(t('browserShell.unavailable.previewElsewhere'))); });
     // The external adapter also refuses the admitted preview when it has no access URL.
-    await act(async () => { screen.pressByTestId('shared-port-open'); });
-    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('shared-port-result')?.props.accessibilityValue)
-      .toEqual({ text: 'false' })); });
+    await screen.pressByTestIdAsync('shared-port-open');
+    expect(screen.findByTestId('shared-port-result')?.props.accessibilityValue).toEqual({ text: 'false' });
     expect(openURL).not.toHaveBeenCalled();
     openURL.mockRestore();
   });

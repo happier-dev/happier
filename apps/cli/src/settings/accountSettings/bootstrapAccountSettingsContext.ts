@@ -1,7 +1,9 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
-import { HttpStatusError } from '@/api/client/httpStatusError';
+import { HttpStatusError, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { readAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -75,6 +77,8 @@ import {
   isAccountSettingsEncryptionMaterialUnavailableError,
   requireAccountSettingsEncryptionCredentials,
 } from './accountSettingsEncryptionMaterial';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 export type AccountSettingsBootstrapMode = 'blocking' | 'fast';
 export type AccountSettingsRefreshMode = 'auto' | 'force';
@@ -186,8 +190,8 @@ export class AccountSettingsV2RequestError extends HttpStatusError {
   /** The server's `Retry-After`, honoured as the earliest next refresh. */
   readonly retryAfterMs: number | undefined;
 
-  constructor(status: number, hints: RetryLaterHints = {}) {
-    super(status, `Failed to fetch /v2/account/settings (${status})`);
+  constructor(status: number, hints: RetryLaterHints = {}, readonly code?: string) {
+    super(status, `Failed to fetch /v2/account/settings (${status})`, code ?? null);
     this.status = status;
     this.retryAfterMs = hints.retryAfterMs;
   }
@@ -219,10 +223,11 @@ async function requestAccountSettingsV2(
     }));
   if (response.status < 200 || response.status >= 300) {
     throw new AccountSettingsV2RequestError(response.status,
-      readRetryLaterHints(AxiosHeaders.from(response.headers as Parameters<typeof AxiosHeaders.from>[0])));
+      readRetryLaterHints(AxiosHeaders.from(response.headers as Parameters<typeof AxiosHeaders.from>[0])),
+      readServerRefusalCode(response.data) ?? undefined);
   }
   try {
-    return AccountSettingsV2GetResponseSchema.parse(response.data);
+    return accountSettingsV2Answer.parse(response.data);
   } catch (error) {
     throw new AccountSettingsContentInvalidError(error);
   }
@@ -575,6 +580,7 @@ export function resetInMemoryAccountSettingsContextForTests(): void {
 export async function bootstrapAccountSettingsContext(params: Readonly<{
   credentials: StoredCredentials;
   signal?: AbortSignal;
+  homeConnection?: HomeReadConnection | null;
   resolveAuthorizationHeaders?: (request: Readonly<{
     method: 'GET';
     path: string;
@@ -1020,8 +1026,8 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     const isCurrentInvocationCacheScope = () => !params.signal?.aborted && params.shouldCommit?.() !== false
       && requestOrigin === normalizeServerHttpBaseUrl(configuration.apiServerUrl)
       && deps.resolveCachePath(params.credentials) === cachePath;
-    const { settingsContent, settingsVersion, parsed } = await (params.publication === 'invocation'
-      ? readRequesterSettings() : fetchAndParse(params.signal));
+    const { settingsContent, settingsVersion, parsed } = await readAfterHomeReconnect(params.homeConnection, params.signal,
+      () => params.publication === 'invocation' ? readRequesterSettings() : fetchAndParse(params.signal));
     // Admit against this caller's custody after any shared requester read.
     if (settingsContent?.t === 'plain' && expectedAccountEncryptionMode === undefined) {
       await admitCliReportedAccountMode('plain', params.credentials);

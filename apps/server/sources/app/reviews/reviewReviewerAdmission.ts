@@ -1,4 +1,5 @@
-import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import { normalizeReviewRequiredReviewerAccountIdsV1 } from '@happier-dev/protocol/reviews/reviewCreationAudienceV1';
+import { PrincipalRefV1Schema, type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { Tx } from '@/storage/inTx';
 import { randomUUID } from 'node:crypto';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -16,11 +17,66 @@ export function reviewReviewerPrincipalKey(principal: PrincipalRefV1): string {
         : principal.kind === 'team' ? `team:${principal.teamId}` : `group:${principal.teamId}:${principal.groupId}`;
 }
 
+async function readActiveReviewAccountIdsInTx(tx: Tx, accountIds: readonly string[]): Promise<Set<string>> {
+    const active = new Set<string>();
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.account.findMany({ where: { id: { in: [...ids] }, status: 'active' }, select: { id: true } });
+        for (const row of rows) active.add(row.id);
+    }
+    return active;
+}
+
+/** Names admitted by the policy wire schema must identify exact, active Home Accounts. */
+export async function admitRequiredReviewPolicyAccountIdsInTx(
+    tx: Tx, configured: readonly string[], previous?: readonly string[],
+): Promise<string[] | null> {
+    const ids = normalizeReviewRequiredReviewerAccountIdsV1(configured);
+    const previousIds = new Set(previous ?? []);
+    const newlyAddedIds = ids.filter(accountId => !previousIds.has(accountId));
+    const active = await readActiveReviewAccountIdsInTx(tx, newlyAddedIds);
+    // Match the exact persisted ID even when a provider uses a case-insensitive collation.
+    return newlyAddedIds.every(accountId => active.has(accountId)) ? ids : null;
+}
+
+type ReviewReviewerPrincipal =
+    | Readonly<{ principal: PrincipalRefV1; requiredByPolicy?: never }>
+    | Readonly<{ principal: Extract<PrincipalRefV1, { kind: 'account' }>; requiredByPolicy: true }>;
+
+/** Fail-closed fast path for canonical stored PrincipalRefV1 JSON; non-canonical inputs delegate to Zod. */
+export function parseStoredReviewReviewerPrincipal(value: unknown): ReviewReviewerPrincipal {
+    const isPlainObject = value !== null && typeof value === 'object'
+        && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+    if (isPlainObject && 'kind' in value) {
+        const kind = value.kind;
+        if (kind === 'account') {
+            const accountId = 'accountId' in value ? value.accountId : undefined;
+            if (typeof accountId === 'string' && accountId.length > 0) {
+                if (Object.keys(value).length === 2) return { principal: { kind: 'account', accountId } };
+                if (Object.keys(value).length === 3 && 'requiredByPolicy' in value && value.requiredByPolicy === true) {
+                    return { principal: { kind: 'account', accountId }, requiredByPolicy: true };
+                }
+            }
+        } else if (kind === 'team') {
+            const teamId = 'teamId' in value ? value.teamId : undefined;
+            if (typeof teamId === 'string' && teamId.length > 0 && Object.keys(value).length === 2) {
+                return { principal: { kind: 'team', teamId } };
+            }
+        } else if (kind === 'group') {
+            const teamId = 'teamId' in value ? value.teamId : undefined;
+            const groupId = 'groupId' in value ? value.groupId : undefined;
+            if (typeof teamId === 'string' && teamId.length > 0 && typeof groupId === 'string' && groupId.length > 0 && Object.keys(value).length === 3) {
+                return { principal: { kind: 'group', teamId, groupId } };
+            }
+        }
+    }
+    return { principal: PrincipalRefV1Schema.parse(value) };
+}
+
 export type AdmittedReviewRequestedReviewerRow = Readonly<{
     id: string;
     reviewId: string;
     roundOrdinal: number;
-    principal: PrincipalRefV1;
+    principal: PrincipalRefV1 | (Extract<PrincipalRefV1, { kind: 'account' }> & { requiredByPolicy: true });
     required: boolean;
     eligibleAccounts: readonly Readonly<{ accountId: string }>[];
 }>;
@@ -29,7 +85,7 @@ export type AdmittedReviewRequestedReviewerRow = Readonly<{
 export async function admitReviewRequestedReviewersInTx(tx: Tx, input: Readonly<{
     reviewId: string;
     roundOrdinal: number;
-    reviewers: readonly Readonly<{ principal: PrincipalRefV1; required: boolean }>[];
+    reviewers: readonly (ReviewReviewerPrincipal & Readonly<{ required: boolean }>)[];
 }>): Promise<readonly AdmittedReviewRequestedReviewerRow[]> {
     if (input.reviewers.length === 0) return [];
     const teamIds = [...new Set(input.reviewers.flatMap(({ principal }) => principal.kind === 'team' ? [principal.teamId] : []))];
@@ -59,10 +115,16 @@ export async function admitReviewRequestedReviewersInTx(tx: Tx, input: Readonly<
             groupAccounts.set(row.teamGroupId, accounts);
         }
     }
+    const policyIds = input.reviewers.flatMap(reviewer => reviewer.requiredByPolicy ? [reviewer.principal.accountId] : []);
+    const activePolicyAccounts = await readActiveReviewAccountIdsInTx(tx, policyIds);
+    const admittedReviewers = input.reviewers.filter(reviewer => !reviewer.requiredByPolicy
+        || activePolicyAccounts.has(reviewer.principal.accountId));
     // Assign UUIDs in sort order so createdAt ties preserve the admitted input order.
-    const requestIds = input.reviewers.map(() => randomUUID()).sort();
-    const requests = input.reviewers.map((reviewer, index) => ({ id: requestIds[index]!, reviewId: input.reviewId, roundOrdinal: input.roundOrdinal,
-        principalKey: reviewReviewerPrincipalKey(reviewer.principal), principal: reviewer.principal, required: reviewer.required }));
+    const requestIds = admittedReviewers.map(() => randomUUID()).sort();
+    const requests = admittedReviewers.map((reviewer, index) => ({ id: requestIds[index]!, reviewId: input.reviewId, roundOrdinal: input.roundOrdinal,
+        principalKey: reviewReviewerPrincipalKey(reviewer.principal),
+        principal: reviewer.requiredByPolicy ? { ...reviewer.principal, requiredByPolicy: reviewer.requiredByPolicy } : reviewer.principal,
+        required: reviewer.required }));
     for (const chunk of portableQueryChunks({ values: requests, bindingsPerValue: 7 })) {
         await tx.reviewRequestedReviewer.createMany({ data: [...chunk] });
     }
@@ -70,7 +132,9 @@ export async function admitReviewRequestedReviewersInTx(tx: Tx, input: Readonly<
     const eligibleAccounts: Array<{ requestId: string; accountId: string }> = [];
     for (const request of requests) {
         const principal = request.principal;
-        const accountIds = principal.kind === 'account' ? [principal.accountId]
+        const activeAccount = principal.kind === 'account'
+            && (!('requiredByPolicy' in principal) || activePolicyAccounts.has(principal.accountId));
+        const accountIds = principal.kind === 'account' ? (activeAccount ? [principal.accountId] : [])
             : principal.kind === 'team' ? teamAccounts.get(principal.teamId) ?? [] : groupAccounts.get(principal.groupId) ?? [];
         const accounts = accountIds.map(accountId => {
             eligibleAccounts.push({ requestId: request.id, accountId });

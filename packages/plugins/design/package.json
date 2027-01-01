@@ -3,6 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": [
+    "./src/ui/hosted-web/design-page/entry.ts",
+    "./src/testkit/sandboxedFormSubmission.ts"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -36,6 +40,11 @@
       "types": "./dist/actions/designRenderActions.d.ts",
       "default": "./dist/actions/designRenderActions.js"
     },
+    "./preview-sources": {
+      "happier-source": "./src/actions/designPreviewSources.ts",
+      "types": "./dist/actions/designPreviewSources.d.ts",
+      "default": "./dist/actions/designPreviewSources.js"
+    },
     "./project-prompt": {
       "happier-source": "./src/artifacts/projectDesignPrompt.ts",
       "types": "./dist/artifacts/projectDesignPrompt.d.ts",
@@ -45,6 +54,41 @@
       "happier-source": "./src/artifacts/publishedDesignContentV1.ts",
       "types": "./dist/artifacts/publishedDesignContentV1.d.ts",
       "default": "./dist/artifacts/publishedDesignContentV1.js"
+    },
+    "./studio-paths": {
+      "happier-source": "./src/ui/designStudioPaths.ts",
+      "types": "./dist/ui/designStudioPaths.d.ts",
+      "default": "./dist/ui/designStudioPaths.js"
+    },
+    "./proposal-contracts": {
+      "happier-source": "./src/actions/designProposalContracts.ts",
+      "types": "./dist/actions/designProposalContracts.d.ts",
+      "default": "./dist/actions/designProposalContracts.js"
+    },
+    "./preview-contracts": {
+      "happier-source": "./src/actions/designPreviewContracts.ts",
+      "types": "./dist/actions/designPreviewContracts.d.ts",
+      "default": "./dist/actions/designPreviewContracts.js"
+    },
+    "./visitor-test": {
+      "happier-source": "./src/actions/designVisitorTest.ts",
+      "types": "./dist/actions/designVisitorTest.d.ts",
+      "default": "./dist/actions/designVisitorTest.js"
+    },
+    "./saved-visitor-test": {
+      "happier-source": "./src/actions/designSavedVisitorTest.ts",
+      "types": "./dist/actions/designSavedVisitorTest.d.ts",
+      "default": "./dist/actions/designSavedVisitorTest.js"
+    },
+    "./saved-cover": {
+      "happier-source": "./src/ui/native/compileDesignWorkCover.ts",
+      "types": "./dist/ui/native/compileDesignWorkCover.d.ts",
+      "default": "./dist/ui/native/compileDesignWorkCover.js"
+    },
+    "./handoff-messages": {
+      "happier-source": "./src/ui/designMessages.ts",
+      "types": "./dist/ui/designMessages.d.ts",
+      "default": "./dist/ui/designMessages.js"
     },
     "./manifest": {
       "happier-source": "./src/manifest.ts",

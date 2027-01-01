@@ -582,32 +582,6 @@ export const FEATURE_READER_DEFAULTS = {
         featureId: 'machines.liveStream.serverRouted',
         description: 'Most relayed live streams one machine runs at once.',
     },
-    peerMediationRouteGrantSigningKeyId: {
-        type: 'string',
-        ...AT_STARTUP,
-        featureId: 'machines.peerMediation',
-        description: 'Id of the key that signs peer-mediation route grants. Peer mediation is off without a signing key.',
-    },
-    peerMediationRouteGrantSigningPrivateKey: {
-        type: 'string',
-        ...AT_STARTUP,
-        sensitivity: 'secret',
-        featureId: 'machines.peerMediation',
-        description: 'Private key (base64url) that signs peer-mediation route grants.',
-    },
-    peerMediationRouteGrantSigningPublicKey: {
-        type: 'string',
-        ...AT_STARTUP,
-        featureId: 'machines.peerMediation',
-        description: 'Public key (base64url) matching the grant signing key; derived from the private key when unset.',
-    },
-    peerMediationRouteGrantSigningExpiresAt: {
-        type: 'int',
-        bounds: { min: 1 },
-        ...AT_STARTUP,
-        featureId: 'machines.peerMediation',
-        description: 'When the grant signing key expires, as epoch milliseconds.',
-    },
 
     terminalEmbeddedPtyEnabled: { ...ON, ...HOME },
     terminalTransportByteStreamEnabled: { ...ON, ...HOME },

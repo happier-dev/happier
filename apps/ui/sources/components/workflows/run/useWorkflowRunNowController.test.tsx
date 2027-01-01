@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -724,6 +725,7 @@ describe('useWorkflowRunNowController', () => {
       await hook.getCurrent().runNow({ runId: RUN_ID, source,
         project: { directory: '~', sessionPlacement: { kind: 'pool', homeId: 'srv_workflow_a', poolId, projectFiles: { kind: 'none' } } } });
     });
+    expect(startInput()).toMatchObject({ newSessionPlacement: { kind: 'pool', homeId: 'srv_workflow_a', poolId } });
     expect(resolves).toEqual([expect.objectContaining({ poolId, purpose: 'workflow' })]);
     expect(executeMock).toHaveBeenCalledTimes(1);
     expect(executeMock.mock.calls[0]?.[0].target).toEqual({ kind: 'machine', machineId: 'machine-1',
@@ -1063,10 +1065,10 @@ describe('useWorkflowRunNowController', () => {
         if (!foreign) await reported.promise;
         return { managedId: 'team-computer' };
       } });
-    const installationPublicKey = Buffer.from(machine.installationPublicKey!, 'base64').toString('base64url');
+    const installationMlDsa65PublicKey = machine.installationMlDsa65PublicKey!;
     homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
     homes.answer(homeA, MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, { body: { kind: 'resolved', controller,
-      controllerAccess: { custodian: { accountId: 'account-b' }, installationPublicKey } } });
+      controllerAccess: { custodian: { accountId: 'account-b' }, installationMlDsa65PublicKey } } });
     homes.answer(homeA, '/v1/machines/managed/actions/get', { select: input => 'creationRequestId' in (input as object)
       ? { status: 404, body: { code: 'managed_not_found' } }
       : { body: { machine: ManagedMachineV1Schema.parse({
@@ -1097,7 +1099,7 @@ describe('useWorkflowRunNowController', () => {
     const { openManagedControllerActionCodecV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
     const machineId = 'team-guest';
     const installationId = 'team-guest-installation';
-    const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
+    const installedEd = installationKeyPairFixture(getRandomBytes(32));
     const installation = installationRecipientAnswerFixture(installedEd, installationId);
     const accountId = 'account-a';
     const signingSeed = deriveAccountSigningSeedV2(secret);
@@ -1108,12 +1110,12 @@ describe('useWorkflowRunNowController', () => {
       recoverySecret: secret, randomBytes: getRandomBytes,
       accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
       payload: { v: 1, homeId: setup.homeId, accountId, machineId, installationId,
-        installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
+        installationMlDsa65Pk: installation.installationMlDsa65PublicKey, installationXWingPk: installation.installationXWingPublicKey },
     });
     expect(installationBinding).toBeTruthy();
     const admittedCustodian = foreign ? 'another-account' : accountId;
     const guest = { ...createPlainMachineRowFixture({ id: machineId, accountId: admittedCustodian }), accessClass: 'restricted',
-      installationPublicKey: encodeBase64(installedEd.publicKey), installationId,
+      installationMlDsa65PublicKey: encodeBase64(installedEd.publicKey, 'base64url'), installationId,
       access: { custodian: { accountId: admittedCustodian, displayName: 'Guest custodian' }, role: 'use', resourceMode: 'e2ee',
         accessState: 'ready', sessionStart: 'scoped', effectiveAccessClass: 'restricted' } };
     homes.answer(homeA, 'POST /v1/machines/read-batch', { select: async input => ({
@@ -1233,10 +1235,10 @@ describe('useWorkflowRunNowController', () => {
         ...controller, custodian: { accountId: 'account-b', displayName: 'B' }, managedAcquireDelegation: true,
         requesterInvocation: 'optional', execute: () => null,
         failure: () => ({ errorCode: 'full_access_required', error: 'full_access_required' }) });
-      const installationPublicKey = Buffer.from(machine.installationPublicKey!, 'base64').toString('base64url');
+      const installationMlDsa65PublicKey = machine.installationMlDsa65PublicKey!;
       homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
       homes.answer(homeA, MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, { body: { kind: 'resolved', controller,
-        controllerAccess: { custodian: { accountId: 'account-b' }, installationPublicKey } } });
+        controllerAccess: { custodian: { accountId: 'account-b' }, installationMlDsa65PublicKey } } });
     }
     homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'full_access_required' } });
     expect(await press(poolA, 'starts')).toBeNull();
@@ -1265,9 +1267,9 @@ describe('useWorkflowRunNowController', () => {
         return admitted('created');
       },
     });
-    const installationPublicKey = Buffer.from(workflowStartActions.machine.installationPublicKey!, 'base64').toString('base64url');
+    const installationMlDsa65PublicKey = workflowStartActions.machine.installationMlDsa65PublicKey!;
     homes.answer(homeA, MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, { body: { kind: 'resolved', controller,
-      controllerAccess: { custodian: { accountId: 'account-a' }, installationPublicKey } } });
+      controllerAccess: { custodian: { accountId: 'account-a' }, installationMlDsa65PublicKey } } });
     const directory = '/manager/project/selected';
     const { setWorkflowProjectFilesSource } = await import('@/sync/domains/workflows/workflowProjectTarget');
     const project = WorkflowRunsOnTargetV1Schema.parse(setWorkflowProjectFilesSource({
@@ -1508,7 +1510,8 @@ describe('useWorkflowRunNowController', () => {
     await act(async () => {
       outcome = await hook
         .getCurrent()
-        .runNow({ runId: RUN_ID, source, metadata: { title: 'Frozen title' } });
+        .runNow({ runId: RUN_ID, source, metadata: { title: 'Frozen title' },
+          settings: { coordinationHelperQuietReport: { afterMinutes: 2 } } });
     });
 
     expect(outcome!?.run.id).toBe(RUN_ID);
@@ -1517,6 +1520,7 @@ describe('useWorkflowRunNowController', () => {
     expect(startInput().runId).toBe(RUN_ID);
     expect(executeMock.mock.calls[0]?.[0].input).toMatchObject({
       metadata: { title: 'Frozen title' },
+      settings: { coordinationHelperQuietReport: { afterMinutes: 2 } },
     });
     // The admitted Run reaches the one Account-scoped row map keyed by runId,
     // so the exact route can open it without any list being loaded.

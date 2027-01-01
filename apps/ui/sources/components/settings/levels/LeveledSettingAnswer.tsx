@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierMaterialPlaneTransfer } from '@happier-dev/plugin-ui/presentation';
-import type { LeveledSettingIdV1, LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
@@ -17,8 +16,8 @@ import {
     isOwnLeveledSettingSource, type LeveledSettingNames, type LeveledSettingWords,
 } from './leveledSettingWords';
 
-type Answer<Id extends LeveledSettingIdV1> = Readonly<{
-    shown: LeveledSettingValueV1<Id> | undefined;
+type Answer<Value> = Readonly<{
+    shown: Value | undefined;
     unreadable: boolean;
     /** Whose value counts, in one quiet line; null while nobody chose anything. */
     source: string | null;
@@ -29,19 +28,19 @@ type Answer<Id extends LeveledSettingIdV1> = Readonly<{
     apart: readonly LeveledSettingSheet[];
     sentence: string;
     /** Your own choice, where something else goes before it. */
-    mine: LeveledSettingValueV1<Id> | undefined;
+    mine: Value | undefined;
 }>;
 
 /** Whose value counts and which ones it beats, in words and sheets: read once by the row and by the list before a start. */
-export function readLeveledSettingAnswer<Id extends LeveledSettingIdV1>(input: Readonly<{
-    state: LeveledSettingState<Id>;
-    words: LeveledSettingWords<LeveledSettingValueV1<Id>>;
+export function readLeveledSettingAnswer<Value>(input: Readonly<{
+    state: LeveledSettingState<Value>;
+    words: LeveledSettingWords<Value>;
     names: LeveledSettingNames;
     started?: boolean;
-}>): Answer<Id> {
+}>): Answer<Value> {
     const { state, words } = input;
     const { counts, next } = state;
-    type Candidate = LeveledSettingState<Id>['candidates'][number];
+    type Candidate = LeveledSettingState<Value>['candidates'][number];
     const shown = counts.status === 'available' ? counts.value : undefined;
     const said = (candidate: Candidate) => 'value' in candidate ? words.short(candidate.value) : null;
     const chose = (source: Candidate['source']) => state.candidates.find(candidate => candidate.source === source);
@@ -57,7 +56,7 @@ export function readLeveledSettingAnswer<Id extends LeveledSettingIdV1>(input: R
         && !(candidate.source === 'group' && (counts.groupConflict || candidate !== groups[0]))
         && !(candidate.source === 'member' && ownTwice)
         && !(candidate.source === 'default' && shown !== undefined && said(candidate) === words.short(shown)));
-    const sheet = (source: Candidate['source'], value: LeveledSettingValueV1<Id> | undefined, key: string, called = names): LeveledSettingSheet => ({
+    const sheet = (source: Candidate['source'], value: Value | undefined, key: string, called = names): LeveledSettingSheet => ({
         // Your own choice is the same sheet wherever you made it, unless there are two.
         key: source === 'personal-project' && (!everywhere || ownTwice) ? 'member' : key, source, place: describeLeveledSettingPlace(source, called),
         value: value === undefined ? null : words.short(value), figure: value === undefined ? null : words.figure?.(value) ?? null,
@@ -70,7 +69,8 @@ export function readLeveledSettingAnswer<Id extends LeveledSettingIdV1>(input: R
     const project = beaten.find(candidate => candidate.source === 'project');
     return {
         shown, unreadable: counts.status !== 'available',
-        source: counts.status !== 'available' ? t('leveledSettings.source.unreadable') : describeLeveledSettingSource(counts, names),
+        source: counts.status !== 'available' ? counts.lock
+            ? t('leveledSettings.source.fixedUnreadable', { name: counts.lock.organization }) : t('leveledSettings.source.unreadable') : describeLeveledSettingSource(counts, names),
         backTitle: next.status === 'available' ? describeLeveledSettingReturn(next.source, words.short(next.value), names) : t('leveledSettings.notSet'),
         front: sheet(counts.source, shown, counts.source),
         behind: beaten.map(candidate => lying(candidate)),
@@ -89,11 +89,11 @@ export function readLeveledSettingAnswer<Id extends LeveledSettingIdV1>(input: R
 export const QUIET_ICON_PX = 17;
 
 /** What opens under a setting: the sheets, one sentence and what this person may do about it here. */
-export function LeveledSettingAnswer<Id extends LeveledSettingIdV1>(props: Readonly<{
+export function LeveledSettingAnswer<Value>(props: Readonly<{
     testID: string;
-    state: LeveledSettingState<Id>;
-    answer: Answer<Id>;
-    words: LeveledSettingWords<LeveledSettingValueV1<Id>>;
+    state: LeveledSettingState<Value>;
+    answer: Answer<Value>;
+    words: LeveledSettingWords<Value>;
     names: LeveledSettingNames;
     /** Opens the field's menu; without it the answers already stand on the page. */
     onChooseMine?: () => void;
@@ -103,6 +103,8 @@ export function LeveledSettingAnswer<Id extends LeveledSettingIdV1>(props: Reado
     botMark?: React.ReactNode;
     /** Asking whoever can change a fixed value. */
     ask?: LeveledSettingAsk;
+    /** A start waits for this value: looking for it again is all there is to do. */
+    tryAgain?: Readonly<{ looking: boolean; press: () => void }>;
 }>) {
     const { answer, names, state, testID, words } = props;
     const { counts, own } = state;
@@ -121,9 +123,13 @@ export function LeveledSettingAnswer<Id extends LeveledSettingIdV1>(props: Reado
         <View style={styles.answer}>
             <Text variant={props.compact ? 'body' : 'label'} style={styles.sentence}>{answer.sentence}</Text>
             {/* Buttons keep their white fill on a page with a cover too, as the field and the sheet in front do. */}
-            {back || useMine || chooseMine || openShared || openTeam || openPreset ? <HappierMaterialPlaneTransfer plane={null}><View style={styles.actions}>
-                {back ? <RoundButton testID={`${testID}.back`} size="small" display="secondary" title={answer.backTitle} disabled={state.saving} onPress={state.reset} />
-                    : useMine ? <RoundButton testID={`${testID}.useMine`} size="small" display="secondary" disabled={state.saving}
+            {props.tryAgain ? <HappierMaterialPlaneTransfer plane={null}><View style={styles.actions}>
+                <RoundButton testID={`${testID}.tryAgain`} size="small" display="secondary" disabled={props.tryAgain.looking} onPress={props.tryAgain.press}
+                    title={t(props.tryAgain.looking ? 'leveledSettings.start.looking' : 'leveledSettings.ask.again')} />
+            </View></HappierMaterialPlaneTransfer> : back || useMine || chooseMine || openShared || openTeam || openPreset ? <HappierMaterialPlaneTransfer plane={null}><View style={styles.actions}>
+                {back ? <RoundButton testID={`${testID}.back`} size="small" display="secondary" title={answer.backTitle} titleNumberOfLines={2} style={styles.action}
+                    disabled={state.saving} onPress={state.reset} />
+                    : useMine ? <RoundButton testID={`${testID}.useMine`} size="small" display="secondary" titleNumberOfLines={2} style={styles.action} disabled={state.saving}
                         title={describeLeveledSettingReturn('member', words.short(mine), names)} onPress={() => state.choose(mine)} />
                         : chooseMine ? <RoundButton testID={`${testID}.chooseMine`} size="small" display="secondary" title={t('leveledSettings.chooseMine')} onPress={chooseMine} /> : null}
                 {openShared ? <RoundButton testID={`${testID}.openShared`} size="small" display="ghost" title={t('leveledSettings.changeForEverybody')} onPress={openShared} /> : null}
@@ -142,4 +148,6 @@ const styles = StyleSheet.create((theme) => ({
     sentence: { color: theme.colors.text.primary, maxWidth: 620 },
     // On two lines a finger reaches 8 past each button, so the lines keep that much apart.
     actions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s8, rowGap: theme.space.s16 },
+    // A choice said in words can be longer than a phone is wide.
+    action: { maxWidth: '100%' },
 }));

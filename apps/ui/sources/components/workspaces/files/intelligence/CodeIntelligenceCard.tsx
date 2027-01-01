@@ -93,7 +93,7 @@ export type CodeIntelligenceCardModel = Readonly<{
   /** One quiet line while the server starts or loads the project. */
   progress: LanguageStateNote | null;
   searching: boolean;
-  /** "TypeScript · NLDW3"; absent when no server answered (name search). */
+  /** "TypeScript · NODE3"; absent when no server answered (name search). */
   sourceLabel: string | null;
   /** Phones: references grow out of the card in the same sheet (L3 `ls2-R`). */
   references: CodeReferencesPresentation | null;

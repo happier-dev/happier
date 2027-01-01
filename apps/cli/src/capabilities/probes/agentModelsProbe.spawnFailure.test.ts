@@ -9,7 +9,7 @@ import { probeAgentModelsBestEffort, resetAgentModelsProbeCacheForTests } from '
 import { resolveAcpSdkEntryFromCwd, writeFakeAcpAgentScript } from './agentModelsProbe.testkit';
 import { readNativeExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { CliProbeDependencies } from './agentPreflight';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
@@ -28,7 +28,7 @@ describe('configured Agent model-probe launch failures', () => {
       }] } };
       const credentials = { token: 'no-catalog-requester', encryption: null };
       const snapshot = { source: 'network' as const, settings, rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
-        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), acpCatalog };
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials), acpCatalog };
       const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
         serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => true });
       setActiveAccountSettingsSnapshot(requester ? { ...snapshot, settings: accountSettingsParse({}),

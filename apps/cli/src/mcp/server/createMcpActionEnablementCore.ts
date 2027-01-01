@@ -10,7 +10,7 @@ import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { resolveCliFeatureDecisionEnvironment } from '@/features/featureDecisionInputs';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { isSessionToolsBootstrapAction } from '@/agent/tools/happierTools/actionToolCatalog';
 
 import {
@@ -23,10 +23,9 @@ import {
 /** @deprecated Use the settings-owned ActionSettingsProvider outside MCP. */
 export type McpActionSettingsProvider = ActionSettingsProvider;
 
-/** Bind Session ingress to its admitted policy; standalone callers retain CLI precedence. */
+/** Bind MCP ingress to its Account or admitted Session policy. */
 export function createMcpActionSettingsProvider(params: NonNullable<Parameters<typeof createActionSettingsProvider>[0]> & Readonly<{
   credentials?: StoredCredentials | null;
-  sessionCredentials?: Pick<StoredCredentials, 'token'> | null;
   authorityScope?: 'account' | 'session';
 }> = {}): ActionSettingsProvider {
   const credentials = params.authorityScope === 'session' ? null : params.credentials;
@@ -37,9 +36,7 @@ export function createMcpActionSettingsProvider(params: NonNullable<Parameters<t
     // Legacy host callbacks read ambient focus and cannot prove that scope;
     // explicitly scoped invocation getters retain their admitted authority.
     getAccountSettings: credentials && !params.scopeKey ? undefined : params.getAccountSettings,
-    scopeKey: params.scopeKey ?? (credentials ? resolveAccountSettingsScopeKeyForToken(credentials.token) : null),
-    allowEnvironmentOverride: params.sessionCredentials || params.credentials
-      ? false : params.allowEnvironmentOverride,
+    scopeKey: params.scopeKey !== undefined ? params.scopeKey : credentials ? resolveAccountSettingsScopeKey(credentials) : undefined,
   });
 }
 

@@ -11,6 +11,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { SETTINGS_ROUTES, settingsRoutePathname } from '@/components/settings/catalog/routes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
+import { readProjectFileRouteTarget, readProjectPaneRouteTarget } from '@/components/projects/detail/projectRouteState';
 import { parseSessionPaneUrlState, serializeSessionPaneUrlState, SESSION_PANE_URL_PARAM_KEYS } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { isSessionDetailsWorkspacePath, resolveSessionCockpitRouteFromPathname } from '@/components/workspaceCockpit/session/sessionCockpitState';
 
@@ -152,6 +153,22 @@ type WorkspaceNavigationAdapterInput = Readonly<{
 /** One navigation, run on the workspace or on a copy of it. `false`: it did not happen. */
 export type WorkspaceMove = (navigation: ReturnType<typeof createWorkspaceNavigationAdapter>, getState: () => WorkspaceState) => boolean | void;
 
+/** Opening something else in the same Details strip keeps its pinned tabs, an edited file among them. */
+function keepsDetailsStrip(previous: DestinationRef, next: DestinationRef, scope?: ServerAccountScope | null): boolean {
+    const opensInStrip = (target: DestinationRef): boolean => {
+        if (target.kind === 'session') {
+            const details = target.params.workspacePathname === undefined ? parseSessionPaneUrlState(target.params)?.details : undefined;
+            return details !== undefined && details.kind !== 'terminal';
+        }
+        return target.kind === 'project' && readProjectPaneRouteTarget(target.params)?.kind !== 'terminal'
+            && readProjectFileRouteTarget(target.params) !== null;
+    };
+    if (previous.kind !== next.kind || previous.params.pageId !== next.params.pageId
+        || !opensInStrip(previous) || !opensInStrip(next)) return false;
+    const resource = workspaceRestoredResourceKey(previous, scope);
+    return resource !== null && resource === workspaceRestoredResourceKey(next, scope);
+}
+
 /** Predict a tab's fate using the real navigation rules, with that tab kept if possible. */
 export function workspaceMoveTabOutcome(input: WorkspaceNavigationAdapterInput, tabId: string, move: WorkspaceMove): 'kept' | 'departed' | 'unavailable' {
     const before = input.getState();
@@ -165,7 +182,7 @@ export function workspaceMoveTabOutcome(input: WorkspaceNavigationAdapterInput, 
     const kept = state.tabs[tabId];
     if (!kept) return 'departed';
     const previous = before.tabs[tabId].target;
-    if (sameDestinationRef(kept.target, previous)) return 'kept';
+    if (sameDestinationRef(kept.target, previous) || keepsDetailsStrip(previous, kept.target, input.getScope?.())) return 'kept';
     // The report keeps its composer in this tab when its diagnostic target changes.
     if (previous.kind === 'settings' && kept.target.kind === 'settings') {
         const catalog = input.getCatalog();
@@ -231,6 +248,7 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
             ...(retained.params.serverId ? { serverId: retained.params.serverId } : {}),
         };
         const incomingPane = parseSessionPaneUrlState(target.params);
+        const addressedPage = resolveSessionCockpitRouteFromPathname(target.params.workspacePathname)?.surface;
         if (incomingPane?.details) {
             // An addressed resource replaces its previous anchor/view/comparison,
             // while unaddressed side and bottom panes stay in the retained view.
@@ -238,12 +256,16 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
             Object.assign(params, serializeSessionPaneUrlState({
                 ...parseSessionPaneUrlState(retained.params), ...incomingPane,
             }));
-        } else if (retained.kind === 'sessionDetails' && target.kind === 'session'
-            && target.params.mobileSurface && target.params.mobileSurface !== 'tabs') {
-            // A phone's Details tab that turns to another page of its Session no longer shows that Details page.
+        } else if ((retained.kind === 'sessionDetails' && target.kind === 'session'
+            && target.params.mobileSurface && target.params.mobileSurface !== 'tabs')
+            || (addressedPage && addressedPage !== 'chat' && addressedPage !== 'tabs')) {
+            // A phone's Details tab that turns to another page of its Session no longer shows that Details page, nor
+            // does any tab whose address names one (`/session/<id>/files`).
             for (const key of SESSION_PANE_URL_PARAM_KEYS) delete params[key];
             Object.assign(params, serializeSessionPaneUrlState({ ...parseSessionPaneUrlState(retained.params), details: undefined }));
         }
+        // A message stands in the chat, whichever page of the Session the phone showed last.
+        if ((target.params.jumpSeq || target.params.jumpChildId) && !target.params.mobileSurface) delete params.mobileSurface;
         // A responsive return to the Session root must not keep projecting the
         // phone child route from the previous view's params.
         if (!target.params.workspacePathname) delete params.workspacePathname;
@@ -368,12 +390,15 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
         get history() { return history; },
         get canGoBack() { return input.transport.canTraverse?.(-1) ?? history.index > 0; },
         get canGoForward() { return input.transport.canTraverse?.(1) ?? history.index < history.entries.length - 1; },
-        readBackTargetInTab(tabId: string, target: DestinationRef): DestinationRef | undefined {
+        /** Where Back leads from this destination while this tab shows it, in whichever tab that is. */
+        readBackTarget(tabId: string, target: DestinationRef): DestinationRef | undefined {
             const current = history.entries[history.index];
-            const preceding = history.entries[history.index - 1];
-            if (current?.tabId !== tabId || preceding?.tabId !== tabId || !sameDestinationRef(current.target, target)) return undefined;
+            if (current?.tabId !== tabId || !sameDestinationRef(current.target, target)) return undefined;
             const focused = focusedEntry();
-            return focused.tabId === tabId && sameDestinationRef(focused.target, target) ? preceding.target : undefined;
+            return focused.tabId === tabId && sameDestinationRef(focused.target, target) ? history.entries[history.index - 1]?.target : undefined;
+        },
+        readBackTargetInTab(tabId: string, target: DestinationRef): DestinationRef | undefined {
+            return history.entries[history.index - 1]?.tabId === tabId ? this.readBackTarget(tabId, target) : undefined;
         },
         /** Whether Back shows this address in the same tab. */
         leadsBackTo(tabId: string, href: string): boolean {

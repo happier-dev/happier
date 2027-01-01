@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ACCOUNT_DIRECTORY_ASSERTION_MAX_LIFETIME_MS,
   ACCOUNT_DIRECTORY_ASSERTION_MIN_LIFETIME_MS,
-  ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1,
+  ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2,
   ACCOUNT_DIRECTORY_HOME_LOGIN_ASSERTION_HTTP_PATH_V1,
   ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1,
   ACCOUNT_DIRECTORY_LINKS_HTTP_PATH_V1,
@@ -21,7 +21,7 @@ import {
 } from '@happier-dev/protocol';
 
 const keyBase64 = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
-const keyBase64Url = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+const keyBase64Url = 'A'.repeat(2603);
 const keyId = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 const httpsDescriptor = {
@@ -123,12 +123,12 @@ describe('Account Directory supporting protocol contracts', () => {
       issuedAtMs,
       expiresAtMs: issuedAtMs + ACCOUNT_DIRECTORY_ASSERTION_MIN_LIFETIME_MS,
       keyId,
-      signatureBase64Url: 'A'.repeat(86),
+      signatureBase64Url: 'A'.repeat(4412),
     }).success).toBe(true);
     expect(ACCOUNT_DIRECTORY_ASSERTION_MAX_LIFETIME_MS).toBeGreaterThanOrEqual(
       ACCOUNT_DIRECTORY_ASSERTION_MIN_LIFETIME_MS,
     );
-    expect(ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1).toMatch(/^happier\.account-directory\./u);
+    expect(ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2).toMatch(/^happier\.account-directory\./u);
   });
 
   it('keeps Account Directory routes and capability vocabulary on protocol-owned paths', () => {

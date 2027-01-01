@@ -1,12 +1,13 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, MachineOperationProtocolCapabilitiesV1Schema, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -148,17 +149,17 @@ describe('managed creation continuation authority', () => {
     it.each([false, true].flatMap(controllerPresent => (['account', 'pat'] as const).map(credentialKind => ({ controllerPresent, credentialKind }))))('accepts the reviewed creator/custodian and refuses a guest Machine manager (controller=$controllerPresent credential=$credentialKind)', async ({ controllerPresent, credentialKind }) => {
         const owner = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const capabilities = MachineOperationProtocolCapabilitiesV1Schema.parse({ externalActionExecutionAuthorization: { protocolVersions: [1] } });
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-            active: true, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+            active: true, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: capabilities } });
         const controller = controllerPresent ? await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-            active: true, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+            active: true, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: guest.metadata, dataEncryptionKey: guest.dataEncryptionKey,
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } }) : undefined;
         const requestId = crypto.randomUUID();

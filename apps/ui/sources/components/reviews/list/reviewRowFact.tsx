@@ -2,13 +2,17 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HappierTone } from '@happier-dev/plugin-ui/presentation';
+import type { ReviewRoundEvidenceFactsV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { OpenedReviewListRow } from '@/sync/api/reviews/list';
 import { projectHappierReviewGlance } from '@happier-dev/plugin-ui/components';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
+import { reviewStateLabel } from './reviewStateLabel';
+
 type ReviewRow = OpenedReviewListRow;
+type AddressedRound = Readonly<{ facts: ReviewRoundEvidenceFactsV1; state: ReviewRow['state'] }>;
 
 export type ReviewRowFact = Readonly<{
     label: string;
@@ -24,7 +28,12 @@ export type ReviewRowFact = Readonly<{
  * only when the person is needed. Every list of Reviews (the collection, Home, a Team's shared Reviews) reads its rows
  * through this.
  */
-export function reviewRowFact(item: ReviewRow, waits = false): ReviewRowFact | null {
+export function reviewRowFact(item: ReviewRow, waits = false, round?: AddressedRound): ReviewRowFact | null {
+    if (round?.facts.changesRequested) return { label: t('reviewWalkthrough.detail.verdictChangesRequested'), tone: 'attention' };
+    // The list's participation and finding counts describe its current round only.
+    if (round && round.facts.roundOrdinal !== item.currentRoundOrdinal) {
+        return { label: reviewStateLabel(round.state), tone: 'secondary', saysState: true };
+    }
     if (waits) return { label: t('inbox.needsYou'), tone: 'attention', saysState: true };
     const evidence = item.evidence;
     if (!item.needsYou.needsYou) {

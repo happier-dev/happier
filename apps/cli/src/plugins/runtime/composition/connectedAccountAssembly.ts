@@ -75,13 +75,17 @@ export function projectConnectedAccountPurposeBindingOwner(
     ConnectedAccountPurposeBindingOwner,
     'getBinding' | 'materialize' | 'watch' | 'listAccounts'
 > & Partial<Pick<ConnectedAccountPurposeBindingOwner,
-    'prepareOperationSelection'>> | null {
+    'prepareOperationSelection'>> & Pick<StablePluginConnectedAccountsOwner, 'listConfiguredAccounts' | 'materializeScmHostingAccount' | 'resolveCurrentSessionPurposeBindingSnapshot'> | null {
     return owner
         ? Object.freeze({
             getBinding: owner.getBinding,
             materialize: owner.materialize,
             watch: owner.watch,
             listAccounts: owner.listAccounts,
+            ...(owner.materializeScmHostingAccount ? { materializeScmHostingAccount: owner.materializeScmHostingAccount } : {}),
+            ...(owner.resolveCurrentSessionPurposeBindingSnapshot
+                ? { resolveCurrentSessionPurposeBindingSnapshot: owner.resolveCurrentSessionPurposeBindingSnapshot } : {}),
+            ...(owner.listConfiguredAccounts ? { listConfiguredAccounts: owner.listConfiguredAccounts } : {}),
             ...(owner.prepareOperationSelection ? {
                 prepareOperationSelection: owner.prepareOperationSelection,
             } : {}),

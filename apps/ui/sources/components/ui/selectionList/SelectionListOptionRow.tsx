@@ -43,7 +43,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { activateSelectionListRow } from './SelectionListRowActivation';
 import { SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
 import { SelectionListActivationCommandContext } from './SelectionListCommandHost';
-import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListMenuTitleOneLineContext, SelectionListOptionPresentationContext, SelectionListRosterContext, SelectionListSelectedFillContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
+import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListMenuTitleOneLineContext, SelectionListOptionPresentationContext, SelectionListRosterContext, SelectionListRowRulesContext, SelectionListSelectedFillContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
 import {
   SELECTION_LIST_CARD_ACCESSORY_BOX_PX,
@@ -86,6 +86,12 @@ import { SelectionListScrollIntoViewContext } from './SelectionListScrollIntoVie
 import { selectionListTestId } from './_shared';
 import { sectionReservesLeadingSlot, type SectionRenderPlan } from './SelectionListRenderPlan';
 import type { SelectionListOption, SelectionListStep } from './_types';
+
+/** A person's face stands larger than an option's mark, and the row keeps that room before the name. */
+const PERSON_FACE_BOX_PX = 32;
+const personStyles = StyleSheet.create(() => ({
+  name: { ...Typography.default('medium') },
+}));
 
 const leadingSlotStyles = StyleSheet.create(() => ({
   slot: { width: ICON_SIZE.sm, height: ICON_SIZE.sm },
@@ -643,9 +649,9 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     ) : rightAccessory === undefined ? (
       selectedMark
     ) : (
+      // A control of its own (details, a menu) ends every row at one edge, so the chosen row's check stands before it.
       <View style={selectedMarkStyles.accessoryWithMark}>
-        {rightAccessory}
-        {selectedMark}
+        {rowMark === 'check' && rightAccessoryOutsidePressable ? <>{selectedMark}{rightAccessory}</> : <>{rightAccessory}{selectedMark}</>}
       </View>
     );
   const itemRightElement = isCard ? (
@@ -737,7 +743,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     return (
       <View {...cardWrapperProps}>
         <SelectionListTile selected={isSelected} disabled={props.option.disabled === true} reached={false}
-          checkbox={isCheckbox} icon={icon} title={labelContent ?? optionLabel} fact={displayedSubtitle}
+          checkbox={isCheckbox} icon={icon} title={labelContent ?? optionLabel} fact={displayedSubtitle} factLines={props.option.subtitleLines}
           factControl={rightAccessory} renderPressable={body => <View style={tileStyles.pressable}>{body}</View>} />
         {expandedContent}
       </View>
@@ -759,7 +765,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
           rowRole={rowRole}
           dataSet={rowSurfaceDataSet}
           titleDataSet={labelSurfaceDataSet}
-          titleStyle={[isCard && isSelected ? cardStyles.selectedTitle : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? labelSurface : undefined)]}
+          titleStyle={[isCard && isSelected ? cardStyles.selectedTitle : null, props.option.person ? personStyles.name : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? labelSurface : undefined)]}
           pressableStyle={[isCard && isSelected ? cardStyles.selectedRowFill : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? rowSurface : undefined)]}
           title={labelContent ?? optionLabel}
           titleAccessory={titleAccessory}
@@ -771,6 +777,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
           titleEllipsizeMode={props.option.labelEllipsizeMode}
           subtitleEllipsizeMode={props.option.subtitleEllipsizeMode}
           icon={icon}
+          {...(props.option.person ? { iconBoxSize: PERSON_FACE_BOX_PX } : {})}
           rightElement={itemRightElement}
           accessoryMaxWidth="row"
           accessoryLayout={accessoryLayout}
@@ -836,6 +843,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
       title={labelContent ?? optionLabel}
       highlightQuery={titleHighlightQuery}
       fact={displayedSubtitle}
+      factLines={props.option.subtitleLines}
       factControl={tileOutsideAccessory ? rightAccessory : undefined}
       renderPressable={renderTilePressable}
       checkTestID={selectionListTestId(props.rootTestID, props.stepId, 'option-checkbox', props.option.id)}
@@ -899,7 +907,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
         testID={optionTestId}
         dataSet={rowSurfaceDataSet}
         titleDataSet={labelSurfaceDataSet}
-        titleStyle={[isCard && isSelected ? cardStyles.selectedTitle : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? labelSurface : undefined)]}
+        titleStyle={[isCard && isSelected ? cardStyles.selectedTitle : null, props.option.person ? personStyles.name : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? labelSurface : undefined)]}
         title={labelContent ?? optionLabel}
         titleAccessory={titleAccessory}
         titleQualifier={props.option.titleQualifier}
@@ -910,6 +918,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
         titleEllipsizeMode={props.option.labelEllipsizeMode}
         subtitleEllipsizeMode={props.option.subtitleEllipsizeMode}
         icon={icon}
+        {...(props.option.person ? { iconBoxSize: PERSON_FACE_BOX_PX } : {})}
         rightElement={itemRightElement}
         accessoryMaxWidth="row"
         accessoryLayout={accessoryLayout}
@@ -965,7 +974,8 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   // A row of a checkbox list is a record, parted by the rule at its text edge, though it sits in a grid cell.
   // A single-column row states its place in its section; the row's anatomy (`Item`) decides whether it draws.
   // A menu's rows part by space alone, its active row the one fill (lab workflow-canvas-v2-1205 canvas-palette).
-  const orderedRow = props.followed === undefined || isCard || (isGridCell && !opensWithBoxColumn) || optionPresentation === 'menu' ? row : (
+  const rowRules = React.useContext(SelectionListRowRulesContext);
+  const orderedRow = props.followed === undefined || !rowRules || isCard || (isGridCell && !opensWithBoxColumn) || optionPresentation === 'menu' ? row : (
     <HappierListRowFollowedContext.Provider value={props.followed}>
       <HappierListRowPrecedesSelectedContext.Provider value={props.nextFocused === true || (selectionTakesFill && props.nextSelected === true)}>
         {row}

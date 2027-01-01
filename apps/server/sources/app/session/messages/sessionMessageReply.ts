@@ -1,4 +1,6 @@
 import { projectSessionRuntimeIssueForRecipientV1, projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { isSessionCredentialRefusal } from '@/app/session/turns/decideSessionTurnMutation';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isProjectedSessionStalledV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -48,6 +50,24 @@ const selection = { id: true, replyProgress: true, targetExecutionRunId: true, i
 type Original = { sessionId: string; localId: string; pendingId?: string; messageId?: string; progress: SessionMessageReplyProgressV1 | null; malformed: boolean;
     storedProgress: Prisma.JsonValue; messageSeq?: number; targetExecutionRunId: string | null; sidechainId: string | null; targetMachineId: string | null;
     requesterAccountId: string | null };
+
+export function readAdmittedAccountAgentReturnSource(progress: SessionMessageReplyProgressV1 | null, requesterAccountId: string | null) {
+    return requesterAccountId && progress?.mode === 'return' && !progress.discussion ? progress.sourceSession : undefined;
+}
+
+function readRequesterAgentReturnSource(original: Original, accountId: string, authentication: SessionAccessAuthentication) {
+    const source = readAdmittedAccountAgentReturnSource(original.progress, original.requesterAccountId);
+    return source && original.requesterAccountId === accountId
+        && (!authentication.contentDisclosureSessionId || authentication.contentDisclosureSessionId === source.sourceSessionId)
+        ? source : undefined;
+}
+
+/** The answering host can inspect its own turn and outcome without learning the return address. */
+function projectAgentReturnForAnsweringSession(progress: SessionMessageReplyProgressV1): SessionMessageReplyProgressV1 {
+    return { v: 1, mode: 'wait', disposition: progress.outcome ? 'released' : 'observing',
+        ...(progress.acceptedTurnId ? { acceptedTurnId: progress.acceptedTurnId } : {}),
+        ...(progress.outcome ? { outcome: progress.outcome } : {}) };
+}
 
 function parseProgress(value: unknown): SessionMessageReplyProgressV1 | null {
     const parsed = SessionMessageReplyProgressV1Schema.safeParse(value);
@@ -200,7 +220,8 @@ async function writeOriginal(tx: Tx, original: Original, progress: SessionMessag
                         await eventRouter.emitEphemeral({ userId: original.requesterAccountId, payload,
                             recipientFilter: { type: 'all-interested-in-session', sessionId: original.sessionId } });
                     }
-                    const sourceSessionId = progress.humanOrigin?.sessionId ?? progress.sourceSession?.sourceSessionId;
+                    const agentReturnSource = readAdmittedAccountAgentReturnSource(progress, original.requesterAccountId);
+                    const sourceSessionId = progress.humanOrigin?.sessionId ?? (agentReturnSource ? undefined : progress.sourceSession?.sourceSessionId);
                     if (sourceSessionId && sourceSessionId !== original.sessionId) {
                         const source = await db.session.findUnique({ where: { id: sourceSessionId }, select: { accountId: true } });
                         // User-scoped UI sockets already receive the target
@@ -220,10 +241,10 @@ async function writeOriginal(tx: Tx, original: Original, progress: SessionMessag
                     // recovery need not run on the destination's host. A hint
                     // wakes the existing finite recovery read, without handing
                     // the execution Account source keys or delivery authority.
-                    if (progress.disposition === 'return_pending' && progress.humanOrigin && original.requesterAccountId) {
+                    if (progress.disposition === 'return_pending' && (progress.humanOrigin || agentReturnSource) && original.requesterAccountId) {
                         const requesterAccountId = original.requesterAccountId;
                         const machines = await inReadSnapshot(async tx => {
-                            if (!await isSessionInputReplySourceCurrentInTx(tx, requesterAccountId, progress, undefined,
+                            if (!agentReturnSource && !await isSessionInputReplySourceCurrentInTx(tx, requesterAccountId, progress, undefined,
                                 { requesterAccountId, sessionId: original.sessionId })) return [];
                             const candidates = await tx.machine.findMany({ where: { accountId: requesterAccountId }, select: { id: true } });
                             const admissions = await resolveMachineAdmissionsInTx(tx, {
@@ -277,7 +298,7 @@ export async function publishReplyRecoveryForReopenedPlainSession(sessionId: str
                 account: { encryptionMode: 'e2ee' } }, select: { id: true } });
             if (!source) return [];
             const originalByMachine = new Map<string, ReplyKey>();
-            let humanOriginal: ReplyKey | undefined;
+            let requesterOriginal: ReplyKey | undefined;
             let after: ReplyKey | undefined;
             do {
                 const keys = await listOriginalReplyKeysInTx(tx, { sourceSessionId: sessionId }, after);
@@ -289,8 +310,10 @@ export async function publishReplyRecoveryForReopenedPlainSession(sessionId: str
                 for (const original of originals.values()) {
                     const progress = original.progress;
                     if (progress?.disposition !== 'return_pending' || !progress.outcome || progress.discussion || progress.workflow) continue;
-                    if (progress.humanOrigin?.sessionId === sessionId && original.requesterAccountId === accountId) {
-                        humanOriginal ??= original;
+                    if ((progress.humanOrigin?.sessionId === sessionId
+                        || readAdmittedAccountAgentReturnSource(progress, original.requesterAccountId)?.sourceSessionId === sessionId)
+                        && original.requesterAccountId === accountId) {
+                        requesterOriginal ??= original;
                     } else if (progress.sourceSession?.sourceSessionId === sessionId && original.targetMachineId
                         && ownedReceivers.has(original.sessionId)) {
                         originalByMachine.set(original.targetMachineId, original);
@@ -298,9 +321,9 @@ export async function publishReplyRecoveryForReopenedPlainSession(sessionId: str
                 }
                 after = keys.length > page.length ? page.at(-1) : undefined;
             } while (after);
-            if (humanOriginal) {
+            if (requesterOriginal) {
                 const machines = await tx.machine.findMany({ where: { accountId }, select: { id: true } });
-                for (const machine of machines) if (!originalByMachine.has(machine.id)) originalByMachine.set(machine.id, humanOriginal);
+                for (const machine of machines) if (!originalByMachine.has(machine.id)) originalByMachine.set(machine.id, requesterOriginal);
             }
             if (!originalByMachine.size) return [];
             const admissions = await resolveMachineAdmissionsInTx(tx, { actorAccountId: accountId, machineIds: [...originalByMachine.keys()] });
@@ -352,14 +375,13 @@ export async function listSessionMessageRepliesPendingForMachineInTx(tx: Tx, par
 /** Execution custody never confers access to a person's private return Session. */
 async function canRecoverOriginalReplyInTx(tx: Tx, original: Original, params: Readonly<{ accountId: string; machineId: string }>,
     sessionOwned?: boolean): Promise<boolean> {
-    if (original.progress?.humanOrigin && original.requesterAccountId === params.accountId) {
+    if (original.progress?.humanOrigin || readAdmittedAccountAgentReturnSource(original.progress, original.requesterAccountId)) {
         // Account credentials recover the request; ordinary send admission
         // independently resolves the destination's current execution Machine.
-        return true;
+        return original.requesterAccountId === params.accountId;
     }
     return original.targetMachineId === params.machineId
-        && (sessionOwned ?? await tx.session.findFirst({ where: { id: original.sessionId, accountId: params.accountId }, select: { id: true } }) !== null)
-        && (!original.progress?.humanOrigin || original.requesterAccountId === params.accountId);
+        && (sessionOwned ?? await tx.session.findFirst({ where: { id: original.sessionId, accountId: params.accountId }, select: { id: true } }) !== null);
 }
 
 /** Indexed original-input recovery page; it neither scans transcript content nor creates delivery custody. */
@@ -662,7 +684,7 @@ export async function isDiscussionReplyDestinationCurrentInTx(tx: Tx, params: Re
 async function readDiscussionReplyDestinationAdmissionInTx(tx: Tx, params: Readonly<{
     accountId: string; discussion: DiscussionAddressingV1; authentication?: SessionAccessAuthentication; workflow?: SessionInputWorkflowV2;
 }>, readRetainedCustody: boolean): Promise<Readonly<{
-    disposition: 'return_pending' | 'observing'; producerV1: unknown; verifiedPersonQuestion?: true;
+    disposition: 'return_pending' | 'observing'; producerV1: unknown; verifiedPersonQuestion?: true; postsOnlyApproved?: true;
 }> | null> {
     const { discussion } = params;
     const authentication = params.authentication ?? backgroundDeliveryAuthentication();
@@ -691,6 +713,7 @@ async function readDiscussionReplyDestinationAdmissionInTx(tx: Tx, params: Reado
         source: { kind: 'resource', resourceId: discussion.discussionId, adapter: discussionContextStorageAdapter },
         destination: { kind: 'session', sessionId: discussion.participantSessionId } })).ok) return null;
     return { disposition, producerV1: question.producerV1,
+        ...(participant?.answerPolicy === 'drafts_for_approval' ? { postsOnlyApproved: true as const } : {}),
         ...(question.producerV1 == null && addressing?.success
             && addressing.data.directlyAddressedByPersonSessionIds?.includes(discussion.participantSessionId)
             ? { verifiedPersonQuestion: true as const } : {}) };
@@ -698,11 +721,18 @@ async function readDiscussionReplyDestinationAdmissionInTx(tx: Tx, params: Reado
 
 /** The end of a reply that carries no answer, by its code only. */
 export function sessionMessageReplyEnd(kind: Exclude<SessionMessageReplyOutcomeV1['kind'], 'answer'>): SessionMessageReplyOutcomeV1 {
-    return kind === 'failed' ? { kind } : { kind };
+    return kind === 'failed' ? { kind } : kind === 'cancelled' ? { kind } : { kind };
 }
 
 function isSessionReplyOutcomeWithoutTurn(outcome: SessionMessageReplyOutcomeV1 | undefined): boolean {
     return outcome?.kind === 'failed' || outcome?.kind === 'cancelled' || outcome?.kind === 'terminal_no_result';
+}
+
+/** The Session finished its answer to a Discussion's question, and nothing has published, declined or asked about it yet. */
+export function isDiscussionAnswerUndecided(progress: SessionMessageReplyProgressV1): boolean {
+    return progress.mode === 'return' && progress.discussion !== undefined && progress.workflow === undefined
+        && progress.disposition === 'return_pending' && progress.acceptedTurnId !== undefined
+        && progress.outcome?.kind === 'answer' && 'result' in progress.outcome && progress.returnPublication === undefined;
 }
 
 /** Only protected original custody can classify a Discussion publication as an informational return. */
@@ -980,16 +1010,18 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
         : loadedOriginals;
     const batchSourceSessions: SessionInputSourceSessionV1[] = [];
     for (const original of originals.values()) {
-        if (!original.malformed && original.progress && !original.progress.humanOrigin
-            && !original.progress.discussion && original.progress.sourceSession) {
-            batchSourceSessions.push(original.progress.sourceSession);
+        const progress = original.progress;
+        if (original.malformed || !progress?.sourceSession || progress.humanOrigin || progress.discussion) continue;
+        const admittedSource = readAdmittedAccountAgentReturnSource(progress, original.requesterAccountId);
+        if (!admittedSource || readRequesterAgentReturnSource(original, params.accountId, params.authentication)) {
+            batchSourceSessions.push(progress.sourceSession);
         }
     }
     const preloadedSources = batchSourceSessions.length > 0
         ? await preloadSessionInputSourcesInTx(tx, batchSourceSessions)
         : null;
     // These are shared decisions inside this read snapshot, not retained result caches.
-    const currentness = new Map<string, Promise<Readonly<{ current: boolean; verifiedPersonQuestion?: true }>>>();
+    const currentness = new Map<string, Promise<Readonly<{ current: boolean; verifiedPersonQuestion?: true; postsOnlyApproved?: true }>>>();
     const returnRecipients = new Map<string, Promise<string | null>>();
     const read = async (key: ReplyKey): Promise<SessionMessageReplyReadResultV1> => {
         const original = originals.get(replyKey(key));
@@ -1009,13 +1041,20 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
         const retainedWorkflowCustody = progress.mode === 'wait' && progress.workflow !== undefined
             && progress.outcome !== undefined && progress.discussion?.participantSessionId === key.sessionId
             && key.localId === deriveWorkflowSessionInputLocalIdV2(progress.workflow);
+        const admittedSource = readAdmittedAccountAgentReturnSource(progress, original.requesterAccountId);
+        if (admittedSource && !readRequesterAgentReturnSource(original, params.accountId, params.authentication)) {
+            if (access.get(key.sessionId)?.level !== 'owner') return { v: 1, status: 'unavailable' };
+            return { v: 1, status: 'available', progress: projectAgentReturnForAnsweringSession(visibleProgress),
+                ...(original.targetExecutionRunId ? { recipient: { kind: 'execution_run', runId: original.targetExecutionRunId } as const } : {}),
+                ...(original.sidechainId ? { sidechainId: original.sidechainId } : {}) };
+        }
         const sourceSession = !progress.humanOrigin && !progress.discussion ? progress.sourceSession : undefined;
         if (sourceSession && preloadedSources) {
             const sourceInput = sourceSession.sourceInputId
                 ? preloadedSources.inputsByKey.get(replyKey({ sessionId: sourceSession.sourceSessionId, localId: sourceSession.sourceInputId }))
                 : undefined;
             const sourceTurn = preloadedSources.turnsByKey.get(JSON.stringify([sourceSession.sourceSessionId, sourceSession.sourceTurnId]));
-            if (!evaluateSessionInputSourceCurrent(params.accountId, sourceSession, sourceInput, sourceTurn)) {
+            if (!admittedSource && !evaluateSessionInputSourceCurrent(params.accountId, sourceSession, sourceInput, sourceTurn)) {
                 return { v: 1, status: 'unavailable' };
             }
             const returnExecutionRunId = sourceInput?.acceptedTurnId === sourceSession.sourceTurnId
@@ -1034,7 +1073,8 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
             current = progress.discussion && (retainedWorkflowCustody || !progress.humanOrigin)
                 ? readDiscussionReplyDestinationAdmissionInTx(tx, { accountId: params.accountId,
                     discussion: progress.discussion, workflow: progress.workflow }, retainedWorkflowCustody)
-                    .then(admission => ({ current: admission !== null, verifiedPersonQuestion: admission?.verifiedPersonQuestion }))
+                    .then(admission => ({ current: admission !== null, verifiedPersonQuestion: admission?.verifiedPersonQuestion,
+                        postsOnlyApproved: admission?.postsOnlyApproved }))
                 : isSessionInputReplySourceCurrentInTx(tx, params.accountId, progress, params.authentication,
                     { requesterAccountId: original.requesterAccountId, sessionId: original.sessionId }).then(current => ({ current }));
             currentness.set(sourceKey, current);
@@ -1053,6 +1093,7 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
             && await hasOnlyOriginalTurnInputInTx(tx, original, progress.acceptedTurnId);
         return { v: 1, status: 'available', progress: visibleProgress,
             ...(isUnambiguousPersonAnswer ? { verifiedPersonQuestion: true as const } : {}),
+            ...(admission.postsOnlyApproved && isDiscussionAnswerUndecided(progress) ? { awaitsPersonReview: true as const } : {}),
             ...(original.targetExecutionRunId ? { recipient: { kind: 'execution_run', runId: original.targetExecutionRunId } as const } : {}),
             ...(returnExecutionRunId ? { returnRecipient: { kind: 'execution_run', runId: returnExecutionRunId } as const } : {}),
             ...(original.sidechainId ? { sidechainId: original.sidechainId } : {}) };
@@ -1141,6 +1182,15 @@ export async function mutateSessionMessageReplyForAccountInTx(tx: Tx, params: Re
         const { returnPublication: _publication, ...captured } = current;
         const progress: SessionMessageReplyProgressV1 = { ...captured, disposition: 'released', outcome: { kind: 'declined' } };
         return { v: 1, ok: true, progress: await writeOriginal(tx, original, progress) };
+    }
+    if (readAdmittedAccountAgentReturnSource(original.progress, original.requesterAccountId)) {
+        const source = readRequesterAgentReturnSource(original, params.accountId, params.authentication);
+        if (params.kind !== 'release' || !source || source.sourceSessionId !== params.authentication.contentDisclosureSessionId) {
+            return { v: 1, ok: false, error: 'forbidden' };
+        }
+        const current = original.progress;
+        return { v: 1, ok: true, progress: await writeOriginal(tx, original,
+            current.disposition === 'observing' ? { ...current, disposition: 'return_pending' } : current) };
     }
     if (original.progress.sourceSession || original.progress.discussion) return { v: 1, ok: false, error: 'forbidden' };
     if (!await isSessionInputReplySourceCurrentInTx(tx, params.accountId, original.progress, params.authentication,
@@ -1242,13 +1292,21 @@ export async function mutateSessionMessageReplyInTx(tx: Tx, params: Readonly<{
     }
     const requestKey = { sessionId: mutation.requestSessionId, localId: mutation.requestLocalId };
     const original = await readOriginal(tx, mutation.requestSessionId, mutation.requestLocalId);
-    const visible = (await readSessionMessageRepliesInTx(tx, {
-        accountId: params.accountId,
-        requests: [requestKey],
-        authentication: params.authentication,
-        preloadedOriginals: original ? new Map([[replyKey(requestKey), original]]) : new Map(),
-    }))[0]!.reply;
-    if (visible.status !== 'available' || !original?.progress) return { v: 1, ok: false, error: 'unavailable' };
+    if (!original?.progress) return { v: 1, ok: false, error: 'unavailable' };
+    const agentReturn = readAdmittedAccountAgentReturnSource(original.progress, original.requesterAccountId);
+    if (agentReturn) {
+        if (mutation.sessionId !== mutation.requestSessionId || mutation.operation.kind !== 'fulfill') {
+            return { v: 1, ok: false, error: 'unavailable' };
+        }
+    } else {
+        const visible = (await readSessionMessageRepliesInTx(tx, {
+            accountId: params.accountId,
+            requests: [requestKey],
+            authentication: params.authentication,
+            preloadedOriginals: new Map([[replyKey(requestKey), original]]),
+        }))[0]!.reply;
+        if (visible.status !== 'available') return { v: 1, ok: false, error: 'unavailable' };
+    }
     const current = original.progress;
     const { operation } = mutation;
     const sourceActor = mutation.sessionId === current.sourceSession?.sourceSessionId;
@@ -1283,7 +1341,8 @@ export async function mutateSessionMessageReplyInTx(tx: Tx, params: Readonly<{
             return acknowledgeReturnedInputInTx(tx, original, operation.returnedInputLocalId);
         }
     }
-    return { v: 1, ok: true, progress: await writeOriginal(tx, original, progress) };
+    const written = await writeOriginal(tx, original, progress);
+    return { v: 1, ok: true, progress: agentReturn ? projectAgentReturnForAnsweringSession(written) : written };
 }
 
 /** Resource owners call this only after a successful named publication in the same transaction. */
@@ -1346,46 +1405,67 @@ async function hasOnlyOriginalTurnInputInTx(tx: Tx, original: Original, turnId: 
 /** Runs inside the canonical turn transaction: exact inputs, exact final, no latest-text inference. */
 export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Readonly<{
     sessionId: string; turnId: string; status: string; transcriptAnchorsJson: string | null; lastRuntimeIssueJson: string | null;
-}>, lateAcceptedLocalId?: string): Promise<void> {
+}>, lateAcceptedLocalId?: string, stoppedByPerson?: true): Promise<void> {
     const terminal = ['completed', 'failed', 'cancelled'].includes(turn.status);
     if (!terminal && lateAcceptedLocalId !== undefined) return;
     const anchors = parseStoredSessionTurnTranscriptAnchors(turn.transcriptAnchorsJson);
-    const anchoredInputs = anchors?.userMessageSeqs ?? [];
-    // The accepted Turn and start witness identify an unanchored starter.
-    // A provider-accepted steer can be committed after the final answer and
-    // uses the incumbent Turn's accepted ID without starting a Turn itself.
-    const inputs = terminal || anchoredInputs.length > 0 ? await tx.sessionMessage.findMany({
-        where: { ...sessionTurnUserMessagesWhere(turn.sessionId, turn.turnId, anchoredInputs, terminal),
-            replyDisposition: { not: null }, ...(lateAcceptedLocalId === undefined ? {} : { localId: lateAcceptedLocalId }) },
-        select: { localId: true },
-    }) : [];
-    // An accepted input without a message row keeps its custody on its Pending entry; only one still waited for matters.
-    const retained = terminal ? (await tx.sessionPendingMessage.findMany({
-        where: { sessionId: turn.sessionId, messageRole: 'user', targetExecutionRunId: null, replyDisposition: { in: ['observing', 'return_pending'] },
-            ...(lateAcceptedLocalId === undefined ? { status: 'discarded', discardedReason: 'provider_accepted' } : { localId: lateAcceptedLocalId }) },
-        select: { localId: true, replyProgress: true },
-    })).filter(entry => parseProgress(entry.replyProgress)?.acceptedTurnId === turn.turnId) : [];
-    const final = inputs.length > 0 && terminal && typeof anchors?.finalAssistantMessageSeq === 'number'
+    const sourceTurns = new Map<string, readonly number[]>([[turn.turnId, anchors?.userMessageSeqs ?? []]]);
+    // Only the final turn settles the reply. A waiting continuation carries the link forward.
+    if (terminal) await addWaitingSessionTurnAncestorsInTx(tx, turn.sessionId, anchors?.continuesTurnId, sourceTurns);
+
+    const inputSources = new Map<string, Set<string>>();
+    const rememberInput = (localId: string, turnId: string) => {
+        const sources = inputSources.get(localId);
+        if (sources) sources.add(turnId);
+        else inputSources.set(localId, new Set([turnId]));
+    };
+    for (const [sourceTurnId, anchoredInputs] of sourceTurns) {
+        if (!terminal && anchoredInputs.length === 0) continue;
+        // An unanchored starter uses the accepted Turn and start witness. A steer
+        // can commit after the final answer and uses its incumbent Turn's accepted ID.
+        const inputs = await tx.sessionMessage.findMany({
+            where: { ...sessionTurnUserMessagesWhere(turn.sessionId, sourceTurnId, anchoredInputs, terminal),
+                replyDisposition: { not: null }, ...(lateAcceptedLocalId === undefined ? {} : { localId: lateAcceptedLocalId }) },
+            select: { localId: true },
+        });
+        for (const input of inputs) if (input.localId) rememberInput(input.localId, sourceTurnId);
+    }
+    const final = inputSources.size > 0 && terminal && typeof anchors?.finalAssistantMessageSeq === 'number'
         ? await tx.sessionMessage.findFirst({ where: { sessionId: turn.sessionId, seq: anchors.finalAssistantMessageSeq,
             sidechainId: null, messageRole: { in: ['agent', 'assistant'] } }, select: { id: true } }) : null;
-    const inputKeys: ReplyKey[] = [];
-    const seenInputs = new Set<string>();
-    for (const input of [...inputs, ...retained]) {
-        if (!input.localId) continue;
-        const identity = { sessionId: turn.sessionId, localId: input.localId };
-        const key = replyKey(identity);
-        if (seenInputs.has(key)) continue;
-        seenInputs.add(key);
-        inputKeys.push(identity);
+    // An accepted input without a message row keeps its custody on its Pending entry.
+    if (terminal) {
+        const retained = await tx.sessionPendingMessage.findMany({
+            where: { sessionId: turn.sessionId, messageRole: 'user', targetExecutionRunId: null, replyDisposition: { in: ['observing', 'return_pending'] },
+                ...(lateAcceptedLocalId === undefined ? { status: 'discarded', discardedReason: 'provider_accepted' } : { localId: lateAcceptedLocalId }) },
+            select: { localId: true, replyProgress: true },
+        });
+        for (const entry of retained) {
+            const acceptedTurnId = parseProgress(entry.replyProgress)?.acceptedTurnId;
+            if (acceptedTurnId && sourceTurns.has(acceptedTurnId)) rememberInput(entry.localId, acceptedTurnId);
+        }
     }
+    const inputKeys = [...inputSources.keys()].map(localId => ({ sessionId: turn.sessionId, localId }));
     const originals = inputKeys.length > 0 ? await readOriginals(tx, inputKeys) : new Map<string, Original>();
+    const eligible: { original: Original; progress: SessionMessageReplyProgressV1 }[] = [];
+    for (const original of originals.values()) {
+        const progress = original.progress;
+        if (!progress) continue;
+        const sources = inputSources.get(original.localId);
+        const acceptsHere = sources?.has(turn.turnId) && (!progress.acceptedTurnId || progress.acceptedTurnId === turn.turnId);
+        const followsWaitingTurn = !progress.outcome && progress.acceptedTurnId !== undefined
+            && sources?.has(progress.acceptedTurnId);
+        // An exact partial can arrive after this continuation cancelled.
+        const enrichesCancellation = progress.acceptedTurnId === turn.turnId && turn.status === 'cancelled'
+            && final !== null && progress.outcome?.kind === 'cancelled' && !('result' in progress.outcome)
+            && progress.disposition !== 'returned';
+        if (acceptsHere || followsWaitingTurn || enrichesCancellation) eligible.push({ original, progress });
+    }
     const watchParticipantPolicies = new Map<string, string>();
-    if (terminal && originals.size > 0) {
+    if (terminal && eligible.length > 0) {
         const watchTargets = [...new Map(
-            [...originals.values()].flatMap(original => {
-                const progress = original.progress;
-                if (!progress || (progress.acceptedTurnId && progress.acceptedTurnId !== turn.turnId)
-                    || !progress.discussion || progress.disposition !== 'return_pending') return [];
+            eligible.flatMap(({ progress }) => {
+                if (!progress.discussion || progress.disposition !== 'return_pending') return [];
                 const target = { discussionId: progress.discussion.discussionId, sessionId: progress.discussion.participantSessionId };
                 return [[JSON.stringify([target.discussionId, target.sessionId]), target] as const];
             }),
@@ -1407,10 +1487,8 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
     }
     // Why the turn failed, in the recovery facts custody may keep; the Agent's own words stay in its transcript.
     const issue = turn.status === 'failed' ? parseStoredSessionRuntimeIssue(turn.lastRuntimeIssueJson) : null;
-    for (const identity of inputKeys) {
-        const original = originals.get(replyKey(identity));
-        if (!original?.progress || original.progress.acceptedTurnId && original.progress.acceptedTurnId !== turn.turnId) continue;
-        let progress: SessionMessageReplyProgressV1 = { ...original.progress, acceptedTurnId: turn.turnId };
+    for (const { original, progress: prior } of eligible) {
+        let progress: SessionMessageReplyProgressV1 = { ...prior, acceptedTurnId: turn.turnId };
         // Cancellation can precede durable partial-answer custody. Enrich the
         // same unreturned outcome when its exact anchor arrives; never replay
         // a returned reply or replace an explicit answer/pass.
@@ -1420,7 +1498,10 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
         if (terminal && (!progress.outcome || receivesCancelledPartial)) {
             progress = { ...progress, outcome: turn.status === 'failed'
                 ? { kind: 'failed', ...(issue ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(issue) } : {}) }
-                : turn.status === 'cancelled' ? { kind: 'cancelled', ...(final ? { result: { sessionId: turn.sessionId, messageId: final.id } } : {}) }
+                : turn.status === 'cancelled' ? { kind: 'cancelled',
+                    ...(prior.workflow && (stoppedByPerson || (prior.outcome?.kind === 'cancelled' && prior.outcome.stoppedByPerson))
+                        ? { stoppedByPerson: true as const } : {}),
+                    ...(final ? { result: { sessionId: turn.sessionId, messageId: final.id } } : {}) }
                 : final ? { kind: 'answer', result: { sessionId: turn.sessionId, messageId: final.id } } : { kind: 'terminal_no_result' } };
         }
         if (terminal && progress.discussion) {
@@ -1431,7 +1512,26 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
         }
         await writeOriginal(tx, original, progress);
     }
-    if (terminal && lateAcceptedLocalId === undefined) await releaseSessionInputReplyObserversForSourceInTx(tx, turn.sessionId, turn.turnId);
+    if (terminal && lateAcceptedLocalId === undefined) {
+        for (const sourceTurnId of sourceTurns.keys()) {
+            await releaseSessionInputReplyObserversForSourceInTx(tx, turn.sessionId, sourceTurnId);
+        }
+    }
+}
+
+export async function addWaitingSessionTurnAncestorsInTx(
+    tx: Tx, sessionId: string, previousTurnId: string | undefined, waitingTurns: Map<string, readonly number[]>,
+): Promise<void> {
+    while (previousTurnId !== undefined && !waitingTurns.has(previousTurnId)) {
+        const previous = await tx.sessionTurn.findUnique({
+            where: { sessionId_turnId: { sessionId, turnId: previousTurnId } },
+            select: { status: true, transcriptAnchorsJson: true },
+        });
+        if (previous?.status !== 'waiting') break;
+        const anchors = parseStoredSessionTurnTranscriptAnchors(previous.transcriptAnchorsJson);
+        waitingTurns.set(previousTurnId, anchors?.userMessageSeqs ?? []);
+        previousTurnId = anchors?.continuesTurnId;
+    }
 }
 
 async function releaseSessionInputReplyObserversForSourceInTx(tx: Tx, sessionId: string, turnId: string): Promise<void> {
@@ -1489,8 +1589,14 @@ export async function reopenUnacceptedSessionInputReplyAfterRefusalInTx(
     if (!original?.progress) return;
     const { progress } = original;
     if (progress.acceptedTurnId || progress.outcome?.kind !== 'failed'
-        || progress.disposition === 'inline' || progress.disposition === 'returned'
-        || !isDeepStrictEqual(progress.outcome.runtimeIssueV1, refusal)) return;
+        || progress.disposition === 'inline' || progress.disposition === 'returned') return;
+    const displayedRefusal = progress.outcome.runtimeIssueV1;
+    // Pending can refine a rejected send to reconnect-required while the author
+    // still sees the first refusal. Both refer to the same unaccepted input.
+    const refinedCredentialRefusal = refusal.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        && displayedRefusal?.occurredAt === refusal.occurredAt
+        && isSessionCredentialRefusal(displayedRefusal);
+    if (!refinedCredentialRefusal && !isDeepStrictEqual(displayedRefusal, projectSessionRuntimeIssueMetadataV1(refusal))) return;
     const { outcome: _refusal, ...reopened } = progress;
     await writeOriginal(tx, original, reopened);
 }

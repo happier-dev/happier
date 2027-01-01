@@ -28,7 +28,7 @@ afterEach(() => {
 describe('plugin Review publication claim approval', () => {
     it.each(['approve', 'reject', 'cancel'] as const)('settles the awaiting claim on its exact host invocation (%s)', decision =>
         withConfiguredDaemonTestHome({ prefix: 'review-claim-approval-', env: {
-            HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined,
+            HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
         } }, async () => {
             const app = Fastify();
             const socket = await createRequesterCurrentnessSocketHarness();
@@ -70,7 +70,7 @@ describe('plugin Review publication claim approval', () => {
             const executor = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials,
                 serverId: 'review-claim-profile', serverIdentityId: 'srv_review-claim', serverApiUrl: base,
                 pluginActionExecutionOwner: 'current_process',
-                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => settings, allowEnvironmentOverride: false }),
+                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => settings }),
                 onApprovalRequested: (artifactId, signal, decide) => new Promise<void | Awaited<ReturnType<typeof decide>>>(resolve => {
                     // Returning void hands the Ask to the app and retires this local decision callback.
                     prompt = { artifactId, decide: async choice => {

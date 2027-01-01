@@ -107,8 +107,13 @@ main:has(>[data-public-share-album]){height:auto;min-height:100dvh;overflow:visi
 main:has(>[data-public-share-album]) [data-public-share-head]{flex-direction:column;gap:28px;padding:20px 24px 0;border-bottom:0}
 main:has(>[data-public-share-album]) [data-public-share-brand]{align-self:flex-start;border-right:0}
 main:has(>[data-public-share-album]) [data-public-share-title]{width:100%;max-width:592px;text-align:center}
-main:has(>[data-public-share-album]) [data-public-share-title] h1{margin:0 0 28px;font-size:32px;line-height:38px;letter-spacing:-.025em;white-space:normal;text-wrap:balance}
-main:has(>[data-public-share-album]) [data-public-share-title] p,main:has(>[data-public-share-album]) [data-public-share-encryption],[data-public-share-album]>[data-artifact-viewer]{display:none}
+[data-public-share-from],[data-public-share-question]{display:none}
+main:has(>[data-public-share-album]) [data-public-share-from]{display:flex;align-items:center;justify-content:center;gap:9px;margin:0 0 18px;color:var(--fg);font-size:13px;line-height:18px}
+[data-public-share-from]>:last-child{min-width:0;overflow-wrap:anywhere}
+[data-public-share-from] strong{font-weight:600}
+[data-public-share-from]>[aria-hidden]{flex:none;width:28px;border-radius:50%;background:#7d5c3f;color:#fff;font-size:11px;font-weight:700;line-height:28px}
+main:has(>[data-public-share-album]) [data-public-share-title] :is(h1,[data-public-share-question]){display:block;color:var(--fg);font-weight:600;overflow-wrap:anywhere;margin:0 0 28px;font-size:32px;line-height:38px;letter-spacing:-.025em;white-space:normal;text-wrap:balance}
+main:has(>[data-public-share-album]) [data-public-share-title] p:not([data-public-share-from],[data-public-share-question]),main:has(>[data-public-share-album]) [data-public-share-title]:has([data-public-share-question]) h1,main:has(>[data-public-share-album]) [data-public-share-encryption],[data-public-share-album]>[data-artifact-viewer]{display:none}
 [data-public-share-album]{display:block;flex:none}
 html:has([data-album-open]){overflow:hidden}
 [data-public-share-album]>[data-artifact-viewer][data-album-open]{display:flex;position:fixed;inset:0;z-index:10;background:var(--bg)}
@@ -141,7 +146,7 @@ button[data-album-whole]:hover::before{background:rgba(0,0,0,.6)}
 [data-album-photo][aria-pressed=true] [data-album-tick]{opacity:1;transform:none}
 @media (max-width:639px){
 main:has(>[data-public-share-album]) [data-public-share-head]{padding:16px 16px 0}
-main:has(>[data-public-share-album]) [data-public-share-title] h1{margin-bottom:24px;font-size:27px;line-height:33px}
+main:has(>[data-public-share-album]) [data-public-share-title] :is(h1,[data-public-share-question]){margin-bottom:24px;font-size:27px;line-height:33px}
 [data-public-share-album]>[data-public-share-comments]{padding:0 16px 64px}
 [data-album]{grid-template-columns:repeat(2,1fr);gap:10px}
 [data-public-share-album] [data-comments-meta] button[data-primary]{width:100%}

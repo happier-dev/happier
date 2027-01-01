@@ -1,7 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { createElement, Fragment } from 'react';
-import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import { act, createElement, Fragment } from 'react';
+import {
+    DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1,
+    computeSavedDatabaseQueryContentDigestV1, encodeAnalyticsViewArtifact, openAnalyticsViewArtifact,
+} from '@happier-dev/database-protocol/v1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PLUGIN_MANIFEST as channelsManifest } from '@happier-dev/plugins-channels/manifest';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -12,7 +18,10 @@ import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plug
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import {
+    SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema,
+    type SharedSavedSecretCreateInputV1,
+} from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ConversationNotificationDestinationV1Schema } from '@happier-dev/channels-protocol/v1';
@@ -24,6 +33,7 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema, AutomationTriggerPatchRequestSchema, type AutomationCloudDataViewTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, BROKER_WITHDRAW_ENTRY_PATH_V1,
+    HOME_BROKER_ENTRIES_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1,
@@ -32,29 +42,28 @@ import {
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewBrokerPublishInputV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
-import {
-    PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
-    PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1,
-    PrivateBrokerDataViewEnrollmentPackageV1Schema,
-    SignedPrivateBrokerDataViewArmV1Schema,
-} from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
 import { createBrokerTestDatabase } from '../../../../../server/sources/app/deployments/privateBroker/privateBroker.testFixture';
-import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from '../../../../../server/sources/app/deployments/privateBroker/privateDeploymentBroker';
+import { createPrivateDeploymentBroker } from '../../../../../server/sources/app/deployments/privateBroker/privateDeploymentBroker';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { createWorkflowAutomationHttpBoundary, selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { answerSourceDeclaredAccountPluginForHome } from '@/dev/testkit/harness/portableAccountPlugin';
 import { installBundledPluginUiDeclarationsForTest } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const home = createHomeGovernanceHarness();
 vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', () => import('@/dev/testkit/mocks/bundledPluginUiAssets'));
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true, confirmResult: true }).module);
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('@/components/ui/popover/Popover', async (importOriginal) => (await import('@/dev/testkit/mocks/popover'))
@@ -62,7 +71,29 @@ vi.mock('@/components/ui/popover/Popover', async (importOriginal) => (await impo
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 
-it('retries the committed schedule and preserves report approvals through replacements', async () => {
+it.each([
+    { name: 'preserves report approvals through replacements', companionCheck: null },
+    { name: 'saves and runs the default report on a single-Home Broker', companionCheck: 'readSingle' },
+    { name: 'refuses a shared-Broker Analytics report when saving', companionCheck: 'readShared' },
+    { name: 'saves a separate broker-held login for each report schedule', companionCheck: 'databaseLogin' },
+    { name: 'saves and reopens a Home check experiment, then changes to Tell me', companionCheck: 'experiment' },
+    { name: 'keeps a Home Look step time limit cleared when the sheet reopens', companionCheck: 'deadline' },
+    { name: 'saves a Home check with a Project script and changes only its limit', companionCheck: 'ownScript' },
+    { name: 'saves a Home check with a saved prompt and Agent and changes only its limit', companionCheck: 'ownPrompt' },
+    { name: 'saves a Home check with a saved Automation and changes only its limit', companionCheck: 'ownAutomation' },
+    { name: 'Monitoring Stop removes the Home check and its armed companion Workflow', companionCheck: 'stop' },
+    { name: 'Monitoring Undo restores the companion Workflow for the restored Home check', companionCheck: 'undo' },
+] as const)('$name', async ({ companionCheck }) => {
+    const ownResponse = companionCheck === 'ownScript' || companionCheck === 'ownPrompt' || companionCheck === 'ownAutomation';
+    if (companionCheck === 'experiment' || companionCheck === 'deadline' || ownResponse) {
+        const { createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary, installProviderSettingsRpcBoundary } =
+            await import('@/dev/testkit/harness/providerSettingsHarness');
+        const daemon = createProviderSettingsHarness({ machines: [] });
+        installBundledProviderDeclarationsRpcBoundary(daemon);
+        installProviderSettingsRpcBoundary(daemon);
+    } else {
+        installDisconnectedServerSocketBoundary();
+    }
     const accountId = 'installed-account';
     const homeId = `srv_${'d'.repeat(32)}`;
     const serverUrl = 'https://data-view-authoring.test';
@@ -94,24 +125,43 @@ it('retries the committed schedule and preserves report approvals through replac
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
 
     // The setup Action emits the real create request. The Home boundary retains its reviewed cursor.
-    let startsAt = Date.now() - 86_400_000;
+    let startsAt = Date.now() + schedule.everyMs;
     let askedView: AutomationCloudDataViewTarget | undefined;
     const automations = createWorkflowAutomationHttpBoundary();
+    // Only the exact schedule review includes the Broker delivery review.
+    const listRows = () => [...automations.rows.values()].map(({ hostedDataViewDeliveryReview: _review, ...row }) => row);
     home.answer(serverId, 'POST /v3/automations/query', { select: async (raw, { url, init }) => {
         if (typeof raw === 'object' && raw !== null && 'proposedSchedule' in raw) {
             return { body: { status: 'ready', nextRunAt: startsAt } };
         }
-        const response = await automations.handle(new URL(url), init);
-        if (!response?.ok) throw new Error('Expected the Home to list schedules');
-        return { body: await response.json() };
+        if (typeof raw === 'object' && raw !== null && 'details' in raw && raw.details === true) {
+            return { body: selectWorkflowAutomationDetailsFixture(listRows(), raw) };
+        }
+        if (typeof raw === 'object' && raw !== null && 'triggerEventDeclarations' in raw) {
+            const response = await automations.handle(new URL(url), init);
+            if (!response?.ok) throw new Error('Expected the Home to answer event declarations');
+            return { body: await response.json() };
+        }
+        return { body: selectWorkflowAutomationListFixture(listRows(), raw) };
     } });
-    home.answer(serverId, 'GET /v3/automations', { select: async (_raw, { url, init }) => {
-        const response = await automations.handle(new URL(url), init);
-        if (!response?.ok) throw new Error('Expected the Home to list schedules');
-        return { body: await response.json() };
-    } });
+    home.answer(serverId, 'GET /v3/automations', { select: (_raw, { url }) => ({
+        body: selectWorkflowAutomationListFixture(listRows(), Object.fromEntries(new URL(url).searchParams)),
+    }) });
     home.answer(serverId, 'POST /v3/automations', { select: async (raw, request) => {
         const create = AutomationDefinitionCreateRequestSchema.parse(raw);
+        if (!create.cloudDataView) {
+            const response = await automations.handle(new URL(request.url), request.init);
+            if (!response?.ok) throw new Error('Expected the Home to create the companion trigger');
+            const path = `/v3/automations/${create.automationId}`;
+            for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) {
+                home.answer(serverId, `${method} ${path}`, { select: async (_input, detail) => {
+                    const reply = await automations.handle(new URL(detail.url), detail.init);
+                    if (!reply) throw new Error('Expected the companion trigger storage');
+                    return { status: reply.status, body: await reply.json() };
+                } });
+            }
+            return { body: await response.json() };
+        }
         askedView = create.cloudDataView;
         const reviewedStart = create.triggers[0]?.intervalStartsAt;
         expect(reviewedStart).toBe(startsAt);
@@ -146,27 +196,23 @@ it('retries the committed schedule and preserves report approvals through replac
         response.statusCode = 400;
         return response.end('Unexpected ClickHouse query');
     });
+    let releaseDatabaseProjection: (() => void) | undefined;
     try {
+        const databaseActionBoundary = companionCheck === 'databaseLogin'
+            ? await prepareDatabaseActionBoundary(serverId, homeId) : undefined;
+        releaseDatabaseProjection = databaseActionBoundary?.release;
         connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId,
-            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) }, request: home.request });
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) }, request: home.request,
+            configureSocket: databaseActionBoundary?.configureSocket });
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('Expected the installed Account scope');
-        const { resolvePlainHostedDataViewBrokerPublicKey } = await import('./hostedDataViewBroker');
-        const accountSigningPublicKey = await resolvePlainHostedDataViewBrokerPublicKey({ accountLifetime });
         const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(71));
         const key = { keyId: 'schedule-broker-fixture', publicKey, privateKey };
-        const enrollment = PrivateBrokerDataViewEnrollmentPackageV1Schema.parse({
-            v: 1, binding: { homeId, accountId, brokerId: 'schedule-broker', tenantId: accountId, projectId,
-                resourceId: 'broker:analytics-prod', resourceRevision: 1 },
-            target: { kind: 'analytics_view', environmentId }, proofLifetimeMs: 30_000,
-            accountSigningPublicKey, wrappingKey: { keyId: key.keyId, publicKey: encodeBase64(publicKey, 'base64url') },
-        });
+        const brokerId = 'schedule-broker';
+        const wrappingKey = { keyId: key.keyId, publicKey: encodeBase64(publicKey, 'base64url') };
+        const proofLifetimeMs = 30_000;
         storage = await createBrokerTestDatabase();
-        await registerPrivateBrokerCredential(storage.url, {
-            binding: enrollment.binding, target: enrollment.target, proofLifetimeMs: enrollment.proofLifetimeMs,
-            dataViewSigningPublicKey: enrollment.accountSigningPublicKey,
-        });
         const token = randomUUID();
         await new Promise<void>((ready, reject) => {
             clickhouse.once('error', reject);
@@ -175,8 +221,10 @@ it('retries the committed schedule and preserves report approvals through replac
         const address = clickhouse.address();
         if (!address || typeof address === 'string') throw new Error('Expected the ClickHouse listener');
         const listener = await createPrivateDeploymentBroker({
-            databaseUrl: storage.url, brokerId: enrollment.binding.brokerId, submissionTokens: [{ homeId, token }], key,
-            proofLifetimeMs: enrollment.proofLifetimeMs,
+            databaseUrl: storage.url, brokerId: brokerId, key,
+            submissionTokens: [{ homeId, token }, ...(companionCheck === 'readShared'
+                ? [{ homeId: `srv_${'e'.repeat(32)}`, token: randomUUID() }] : [])],
+            proofLifetimeMs: proofLifetimeMs,
             analyticsEnv: { NODE_ENV: 'test', HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: `http://127.0.0.1:${address.port}` },
             resolveProviderAddresses: async () => ['1.1.1.1'],
             fetchProvider: async (target, init) => {
@@ -191,64 +239,18 @@ it('retries the committed schedule and preserves report approvals through replac
             },
         });
         broker = listener;
-        const brokerResponses: number[] = [];
-        const attemptedArms: Array<{ automationId: string; triggerId: string; triggerRevision: number; startsAt: number }> = [];
-        home.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: async input => {
-            const { request } = SignedPrivateBrokerDataViewArmV1Schema.parse(input);
-            if (request.operation !== 'dataView.arm') throw new Error('Expected the schedule arm');
-            const { automationId, triggerId, triggerRevision, startsAt: signedStart } = request;
-            attemptedArms.push({ automationId, triggerId, triggerRevision, startsAt: signedStart });
-            if (attemptedArms.length === 1) {
-                return { status: 503, body: { ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' } };
-            }
-            const response = await listener.app.inject({
-                method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1,
-                payload: JSON.stringify(input), headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-            });
-            brokerResponses.push(response.statusCode);
-            return { status: response.statusCode, body: response.json() };
-        } });
-
-        const { newHostedDataViewAutomationDraft, readCommittedHostedDataViewSchedule, renewHostedDataViewAutomation, saveHostedDataViewAutomation } =
+        const { newHostedDataViewAutomationDraft, renewHostedDataViewAutomation, saveHostedDataViewAutomation } =
             await import('./hostedDataViewAutomation');
-        const draft = newHostedDataViewAutomationDraft(artifactId);
-        draft.enrollment = enrollment;
-        // The schedule step follows completed consent and source publication.
-        draft.publication = {
-            target: { dataViewId: randomUUID(), revision: 1 },
-            source: { kind: 'analytics_view', definition: { operation: 'trend',
-                input: { serverId: homeId, environmentId, since: 0, until: 60_000, bucketMs: 60_000 }, measure: 'uniqueActors' } },
-        };
+        const target = { dataViewId: randomUUID(), revision: 1 };
+        const source = { kind: 'analytics_view' as const, definition: { operation: 'trend' as const,
+            input: { serverId: homeId, environmentId, since: 0, until: 60_000, bucketMs: 60_000 }, measure: 'uniqueActors' as const } };
         const trigger = { kind: 'schedule', enabled: true, schedule } as const;
-        draft.reviewedSchedule = { schedule, startsAt };
-        await expect(saveHostedDataViewAutomation(draft, trigger, accountLifetime)).rejects.toMatchObject({
-            rawCode: 'hosted_data_view_schedule_start_past',
-        });
-        expect(attemptedArms).toEqual([]);
-        expect(automations.creates).toHaveLength(0);
-        expect(readCommittedHostedDataViewSchedule(draft)).toBeNull();
-
-        const editedSchedule = { ...schedule, everyMs: 2 * schedule.everyMs };
-        startsAt = Date.now() + editedSchedule.everyMs;
-        draft.reviewedSchedule = { schedule: editedSchedule, startsAt };
-        await expect(saveHostedDataViewAutomation(draft, { ...trigger, schedule: editedSchedule }, accountLifetime))
-            .rejects.toMatchObject({ rawCode: 'broker_operation_unavailable' });
-        expect(automations.creates).toHaveLength(1);
-        expect(readCommittedHostedDataViewSchedule(draft)).toEqual({ schedule: editedSchedule, startsAt });
-
-        await expect(saveHostedDataViewAutomation(draft, 'retry_committed', accountLifetime)).resolves.toBe(true);
-        expect(attemptedArms).toHaveLength(2);
-        expect(attemptedArms[0]).toMatchObject({ startsAt });
-        expect(attemptedArms[1]).toEqual(attemptedArms[0]);
-        expect(brokerResponses).toEqual([200]);
-        expect(automations.creates).toHaveLength(1);
-
         startsAt = Date.now() + schedule.everyMs;
         const config = await import('@/sync/runtime/appConfig');
         const installedBroker = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: {
-            v: 1, homeId, homeOrigin: serverUrl, brokerId: enrollment.binding.brokerId, wrappingKey: enrollment.wrappingKey,
+            v: 1, homeId, homeOrigin: serverUrl, brokerId: brokerId, wrappingKey: wrappingKey,
             callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
-            proofLifetimeMs: enrollment.proofLifetimeMs,
+            proofLifetimeMs: proofLifetimeMs,
         } });
         try {
             const delivery = {
@@ -258,12 +260,10 @@ it('retries the committed schedule and preserves report approvals through replac
                 }),
                 credential: { resourceId: 'telegram-secret', resourceRevision: 1 },
             };
-            const report = newHostedDataViewAutomationDraft(artifactId);
-            Object.assign(report, { delivery, enrollment, publication: draft.publication, reviewedSchedule: { schedule, startsAt } });
+            const report = newHostedDataViewAutomationDraft(artifactId, delivery);
             await home.setActionPolicy(serverId, ['workflow.trigger.add', 'artifact.get'], 'ui', 'allowed');
             await expect(saveHostedDataViewAutomation(report, trigger, accountLifetime)).rejects.toMatchObject({ rawCode: 'source_unavailable' });
-            expect(brokerResponses).toEqual([200]);
-            expect(automations.creates).toHaveLength(1);
+            expect(automations.creates).toHaveLength(0);
 
             await home.setActionPolicy(serverId, ['workflow.trigger.add', 'workflow.trigger.update', 'workflow.trigger.list'], 'ui', 'allowed');
             const relay = (url: string, input: unknown) => listener.app.inject({
@@ -271,6 +271,7 @@ it('retries the committed schedule and preserves report approvals through replac
                 headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
             });
             let interruptedPredecessor: BrokerPermissionRefV1 | undefined;
+            let beforeBrokerWithdrawal: ((permission: BrokerPermissionRefV1) => Promise<void>) | undefined;
             let lostSuccessor: BrokerPermissionRefV1 | undefined;
             const lostBrokerAnswers: number[] = [];
             for (const [homePath, brokerPath] of [
@@ -281,6 +282,9 @@ it('retries the committed schedule and preserves report approvals through replac
                     if (brokerPath === BROKER_WITHDRAW_PERMISSION_PATH_V1 && interruptedPredecessor
                         && (input as { request?: BrokerPermissionRefV1 }).request?.permissionId === interruptedPredecessor.permissionId) {
                         return { status: 503, body: { error: 'unavailable' } };
+                    }
+                    if (brokerPath === BROKER_WITHDRAW_PERMISSION_PATH_V1 && beforeBrokerWithdrawal) {
+                        await beforeBrokerWithdrawal(SignedBrokerPermissionWithdrawalV1Schema.parse(input).request);
                     }
                     const response = await relay(brokerPath, input);
                     if (lostSuccessor && (brokerPath === BROKER_PERMISSIONS_PATH_V1
@@ -300,29 +304,183 @@ it('retries the committed schedule and preserves report approvals through replac
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
             const { prepareInstalledBrokerEntry, prepareInstalledBrokerWithdrawal, verifyInstalledBrokerWithdrawalReceipt } = await import('@/sync/ops/actions/actionAccountAutomationArming');
             const { bindUiBrokerAccount } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
-            const { prepareHostedDataViewBrokerDelivery, readHostedDataViewBrokerReview } = await import('./hostedDataViewDeliveryBroker');
+            const { enrollHostedDataViewBrokerDelivery, prepareHostedDataViewBrokerDelivery, readHostedDataViewBrokerReview } = await import('./hostedDataViewDeliveryBroker');
             const signal = new AbortController().signal;
             const operation = { accountLifetime, signal };
+            if (companionCheck === 'databaseLogin') {
+                const { Modal } = await import('@/modal');
+                const { readHostedDataViewBrokerSource } = await import('./hostedDataViewBrokerSource');
+                const savedQuery = { ownerAccountId: accountId, rowId: 'schedule-query', revision: 1 };
+                const connectionRef = { ownerAccountId: accountId, connectionId: 'reporting-db' };
+                const exact = { connectionRef, sql: 'SELECT 13 AS count', parameters: [] };
+                const view = openAnalyticsViewArtifact({
+                    ...encodeAnalyticsViewArtifact({ title: 'Row count', source: { kind: 'database-query', savedQuery },
+                        presentation: { kind: 'table' } }),
+                    artifactId, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+                    revision: { headerVersion: 1, bodyVersion: 1 },
+                });
+                const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+                const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+                const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+                const machine = await answerExternalActionAccountForHome(home, serverId, {
+                    machineId: 'db-workbench', tokenEpoch: 0, actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    execute: value => {
+                        const { action, input } = ActionInvokeInputSchema.parse(value);
+                        if ('localId' in action && action.localId === SAVED_DATABASE_QUERY_READ_ACTION_V1.localId) {
+                            expect(input).toEqual(savedQuery);
+                            return { ...savedQuery, ...exact, contentDigest: computeSavedDatabaseQueryContentDigestV1(exact),
+                                queryId: 'count', label: 'Count rows', status: 'verified', visibility: 'private', access: 'owner' };
+                        }
+                        expect(action).toEqual(DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1);
+                        expect(input).toEqual(connectionRef);
+                        return { label: 'Reporting', engine: 'postgresql', secretId: 'workbench-login', teamIds: [] };
+                    },
+                });
+                await publishMachineInventoryForTest(accountLifetime.scope, [createHydratedPlainMachineFixture({ id: machine.machine.id, accountId,
+                    machine: { activeAt: Date.now(), access: machine.machine.access, installationId: machine.machine.installationId,
+                        installationMlDsa65PublicKey: machine.machine.installationMlDsa65PublicKey },
+                })]);
+                await home.setActionPolicy(serverId, [ACTION_INVOKE_ACTION_ID_V1, 'secrets.shared.create',
+                    formatQualifiedPluginActionId(SAVED_DATABASE_QUERY_READ_ACTION_V1),
+                    formatQualifiedPluginActionId(DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1),
+                ], 'ui', 'allowed');
+                const entryRequestPath = HOME_BROKER_ENTRIES_PATH_V1;
+                home.answer(serverId, `POST ${entryRequestPath}`, { select: async input => {
+                    const response = await relay(BROKER_ENTRIES_PATH_V1, input);
+                    return { status: response.statusCode, body: response.json() };
+                } });
+                const creates: SharedSavedSecretCreateInputV1[] = [];
+                const createPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'];
+                home.answer(serverId, `POST ${createPath}`, { select: input => {
+                    const created = SharedSavedSecretCreateInputV1Schema.parse(input);
+                    creates.push(created);
+                    return { body: { resourceId: created.resourceId, revision: 1 } };
+                } });
+                home.answer(serverId, `GET ${SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1}`, { select: () => ({ body: {
+                    resources: creates.map(({ resourceId, storedContent }) => ({
+                        resourceId, storedContent, encryptionMode: 'plain', recipientEnvelope: null,
+                        entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner',
+                            ownerAccountId: accountId, name: 'Reporting schedule', kind: 'password', revision: 1, materialStatus: 'ready',
+                            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                    })),
+                } }) });
+                const uri = 'postgresql://schedule:never-a-home-value@db.test/reporting';
+                const prompt = vi.mocked(Modal.prompt);
+                prompt.mockResolvedValueOnce(uri).mockResolvedValueOnce(uri);
+                const account = await captureLazyActionAccountContext(serverId, signal, undefined, accountLifetime.scope);
+                try {
+                    const compileSource = (draft: { saved?: { resourceId: string; resourceRevision: number } }) =>
+                        readHostedDataViewBrokerSource(view, 'read', homeId, account, operation, () => ({
+                            surface: 'ui', authority: 'present_user', expectedAccountId: accountId,
+                            externalActionTarget: { kind: 'machine', machineId: 'db-workbench' },
+                        }), draft);
+                    const first = await compileSource({});
+                    expect(creates).toHaveLength(1);
+                    const second = await compileSource({});
+                    expect(creates).toHaveLength(2);
+                    expect(prompt).toHaveBeenCalledTimes(2);
+                    expect(first?.scheduleCredential?.resourceId).toBe(creates[0]!.resourceId);
+                    expect(second?.scheduleCredential?.resourceId).toBe(creates[1]!.resourceId);
+                    expect(creates[0]!.resourceId).not.toBe(creates[1]!.resourceId);
+                    for (const [result, created] of [[first, creates[0]!], [second, creates[1]!]] as const) {
+                        expect(created).toMatchObject({ accountGrants: [], teamGrants: [], groupGrants: [] });
+                        expect(result).toMatchObject({
+                            source: { kind: 'database_query', entryDigest: result?.entries[0]?.entryDigest },
+                            entries: [{ signedEntry: { entry: { ref: { savedSecret: created.resourceId, revision: 1, purpose: 'data_view_query' } } } }],
+                        });
+                    }
+                    expect(JSON.stringify([...creates, ...home.requestsFor(entryRequestPath)])).not.toContain(uri);
+                } finally {
+                    account.dispose();
+                    prompt.mockReset();
+                }
+                return;
+            }
+            if (companionCheck === 'readSingle' || companionCheck === 'readShared') {
+                const artifact = encodeAnalyticsViewArtifact({ title: 'Audience', source: { kind: 'product-analytics',
+                    query: { operation: 'trend', input: { serverId, environmentId, since: 0, until: 60_000, bucketMs: 60_000 } } },
+                    presentation: { kind: 'chart', measure: 'uniqueActors' } });
+                home.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+                    id: artifactId, isDecrypted: true, title: artifact.header.title, header: artifact.header, body: artifact.body,
+                    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                }, accountId));
+                await home.setActionPolicy(serverId, ['artifact.get', DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, 'workflow.trigger.add'], 'ui', 'allowed');
+                home.answer(serverId, `GET /v1/deployments/environments/${environmentId}`, { body: { ok: true, targetLinks: [],
+                    environment: createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: homeId, projectSourceId: projectId,
+                        owner: { kind: 'account', accountId } }),
+                } });
+
+                if (companionCheck === 'readSingle') {
+                    const { readDataViewCheckAdmission } = await import('./hostedDataViewAutomation');
+                    // This Home has no Analytics View action projection for the chosen Machine.
+                    await expect(readDataViewCheckAdmission({
+                        artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+                    }, operation, 'unlisted-machine')).rejects.toMatchObject({
+                        code: 'plugin_surface_action_projection_unavailable',
+                    });
+                }
+
+                const draft = newHostedDataViewAutomationDraft(artifactId);
+                const { ModalProvider } = await import('@/modal');
+                const screen = await renderScreen(createElement(ModalProvider, null, null));
+                try {
+                    const saved = saveHostedDataViewAutomation(draft, trigger, accountLifetime).then(
+                        saved => ({ saved }), (error: unknown) => ({ error }),
+                    );
+                    await vi.waitFor(() => expect(screen.findByTestId('hosted-terms-accept')).not.toBeNull());
+                    await screen.pressByTestIdAsync('hosted-terms-accept');
+                    await screen.pressByTestIdAsync('hosted-terms-continue');
+                    if (companionCheck === 'readShared') {
+                        const result = await saved;
+                        expect(result).toHaveProperty('error.rawCode', 'broker_operation_unavailable');
+                        if (!('error' in result)) throw new Error('Expected the Broker to refuse the schedule');
+                        expect(resolveWorkflowProblemPresentation(result.error, 'schedule')).toMatchObject({
+                            code: 'broker_operation_unavailable', repair: 'none',
+                        });
+                        expect(automations.rows.size).toBe(0);
+                        return;
+                    }
+                    const result = await saved;
+                    expect(result, 'error' in result && result.error instanceof Error ? result.error.stack : undefined).toEqual({ saved: true });
+                } finally {
+                    await screen.unmount();
+                }
+                const { automationId } = deriveWorkflowObservationTriggerIdentityV1(accountId, draft.actionRequestId);
+                const pin = automations.rows.get(automationId)?.observationOnly?.brokerDelivery;
+                if (!pin) throw new Error('Expected the App to save the enrolled report');
+                vi.useFakeTimers({ toFake: ['Date'] });
+                try {
+                    vi.setSystemTime(startsAt);
+                    const reply = await relay(BROKER_JOBS_PATH_V1, {
+                        occurrence: { v: 1, kind: 'schedule', brokerId, homeId, ownerAccountId: accountId,
+                            permission: pin.permission, actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, scheduledFor: startsAt },
+                        input: pin.input,
+                    });
+                    expect(reply.json(), reply.body).toMatchObject({ ok: true, result: { kind: 'read', rowCount: 1,
+                        projection: { sourceKind: 'analytics_view', projection: { buckets: [{ events: 40, uniqueActors: 12 }] } },
+                    } });
+                } finally {
+                    vi.useRealTimers();
+                }
+                return;
+            }
             const initial = newHostedDataViewAutomationDraft(artifactId, delivery);
             const derivedIdentity = deriveWorkflowObservationTriggerIdentityV1(accountId, initial.actionRequestId);
             const identity = { ...derivedIdentity, triggerId: AutomationTriggerIdSchema.parse(derivedIdentity.triggerId) };
             const { automationId } = identity;
-            const target = draft.publication.target;
-            const { source } = draft.publication;
-            if (source.kind !== 'analytics_view') throw new Error('Expected the report source');
             const account = await captureLazyActionAccountContext(serverId, signal, undefined, accountLifetime.scope);
             try {
                 const custody = bindUiBrokerAccount(account, signal);
                 if (custody.kind !== 'bound') throw new Error('Expected the installed Broker pin');
                 const signBot = async (revision: number, secret: string) => prepareInstalledBrokerEntry(await custody.broker.authority(), {
-                    brokerId: enrollment.binding.brokerId, wrappingKey: enrollment.wrappingKey,
+                    brokerId: brokerId, wrappingKey: wrappingKey,
                     entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1,
                         destination: null, settings: {}, ref: { savedSecret: delivery.credential.resourceId, revision,
                             purpose: 'telegram_automation_result' } },
                     secret,
                 });
                 const database = await prepareInstalledBrokerEntry(await custody.broker.authority(), {
-                    brokerId: enrollment.binding.brokerId, wrappingKey: enrollment.wrappingKey,
+                    brokerId: brokerId, wrappingKey: wrappingKey,
                     entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1,
                         destination: null, settings: {}, ref: { savedSecret: randomUUID(), revision: 1, purpose: 'data_view_query' } },
                     secret: 'postgresql://localhost/private-check-fixture',
@@ -429,8 +587,9 @@ it('retries the committed schedule and preserves report approvals through replac
                 const migratedBack = await migrateToPlain();
                 if (migratedBack.action !== 'migrate') throw new Error('Expected the schedule to be migrated');
                 const restored = parseAutomationObservationOnlyDefinitionV1(migratedBack.templates[0]!.templateCiphertext);
-                if (!restored?.brokerDelivery || !restored.brokerDeliveryReview) throw new Error('Expected the restored Broker review');
-                const restoredApproval = { brokerDelivery: restored.brokerDelivery, brokerDeliveryReview: restored.brokerDeliveryReview };
+                if (!restored?.brokerDelivery?.input || !restored.brokerDeliveryReview) throw new Error('Expected the restored Broker review');
+                const restoredApproval = { brokerDelivery: { ...restored.brokerDelivery, input: restored.brokerDelivery.input },
+                    brokerDeliveryReview: restored.brokerDeliveryReview };
                 const restoredReview = await readHostedDataViewBrokerReview(custody.broker,
                     restoredApproval.brokerDelivery, restoredApproval.brokerDeliveryReview, { ...privateIdentity, artifactId, target });
                 expect(restoredReview.delivery).toEqual(revisedDelivery);
@@ -445,8 +604,8 @@ it('retries the committed schedule and preserves report approvals through replac
                 if (!installedSigner) throw new Error('Expected the original device signer');
                 const { brokerDeliveryReview: _review, ...savedObservation } = savedPrivate.observationOnly!;
                 const expectedSanitized = { ...savedObservation, templateVersion: savedPrivate.templateVersion + 1 };
-                const assertReviewDropped = async () => {
-                    const converted = await migrateToEncrypted();
+                const assertReviewDropped = async (authority = plainBrokerReviewAuthority) => {
+                    const converted = await migrateToEncrypted(authority);
                     if (converted.action !== 'migrate') throw new Error('Expected the schedule to be migrated');
                     const sanitized = parseAutomationObservationOnlyDefinitionV1(converted.templates[0]!.templateCiphertext);
                     expect(sanitized).toEqual(expectedSanitized);
@@ -458,6 +617,7 @@ it('retries the committed schedule and preserves report approvals through replac
                 const reason = new Error('Conversion cancelled');
                 cancelled.abort(reason);
                 await expect(migrateToEncrypted({ ...plainBrokerReviewAuthority, signal: cancelled.signal })).rejects.toBe(reason);
+                await assertReviewDropped({ ...plainBrokerReviewAuthority, homeId: '' });
 
                 const withoutReview = await (async () => {
                     await removeDeviceLocalStorageString(signerKey);
@@ -519,8 +679,9 @@ it('retries the committed schedule and preserves report approvals through replac
                     const stored = AutomationDefinitionDetailSchema.shape.observationOnly.parse(observation);
                     if (!stored?.brokerDelivery) throw new Error('Expected a stored Broker delivery');
                     return AutomationDefinitionDetailSchema.parse({ ...saved, observationOnly: stored, hostedDataViewArtifactId: artifactId,
-                        hostedDataViewDeliveryReview: stored.brokerDeliveryReview === undefined ? undefined
-                            : { kind: 'broker_delivery', target, brokerDelivery: stored.brokerDelivery, brokerDeliveryReview: stored.brokerDeliveryReview },
+                        hostedDataViewDeliveryReview: stored.brokerDeliveryReview !== undefined && stored.brokerDelivery.input !== undefined
+                            ? { kind: 'broker_delivery', target, brokerDelivery: stored.brokerDelivery, brokerDeliveryReview: stored.brokerDeliveryReview }
+                            : undefined,
                         triggers: saved.triggers.map(item => ({ ...item, nextRunAt: startsAt })) });
                 }
                 const created = automations.rows.get(automationId)!;
@@ -563,7 +724,7 @@ it('retries the committed schedule and preserves report approvals through replac
                     try {
                         vi.setSystemTime(scheduledFor);
                         return await relay(BROKER_JOBS_PATH_V1, {
-                            occurrence: { v: 1, kind: 'schedule', brokerId: enrollment.binding.brokerId, homeId, ownerAccountId: accountId,
+                            occurrence: { v: 1, kind: 'schedule', brokerId: brokerId, homeId, ownerAccountId: accountId,
                                 permission: delivery.permission, actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, scheduledFor },
                             input: delivery.input,
                         });
@@ -582,7 +743,7 @@ it('retries the committed schedule and preserves report approvals through replac
                 mode = 'normal';
                 const interruptedEnrollment = newHostedDataViewAutomationDraft(artifactId);
                 lostSuccessor = await prepare(interruptedEnrollment, 1, seed);
-                await expect(renew(interruptedEnrollment)).rejects.toMatchObject({ errorCode: 'outcome_unknown' });
+                await expect(renew(interruptedEnrollment)).rejects.toMatchObject({ rawCode: 'outcome_unknown' });
                 expect(automations.rows.get(automationId)?.observationOnly?.brokerDelivery?.permission).toEqual(seed);
                 const stillActive = await runDue(reviews.get(seed.permissionId)!.brokerDelivery, startsAt);
                 expect(stillActive.json(), stillActive.body).toMatchObject({ ok: true });
@@ -703,7 +864,7 @@ it('retries the committed schedule and preserves report approvals through replac
                 const beforeRenewal = automations.rows.get(automationId)!;
                 automations.rows.set(automationId, { ...beforeRenewal, triggers: beforeRenewal.triggers.map(item => ({ ...item, nextRunAt: nextDue })) });
                 const { HostedDataViewRunResult } = await import('@/components/workflows/run/HostedDataViewRunResult');
-                const { ModalProvider } = await import('@/modal');
+                const { Modal, ModalProvider } = await import('@/modal');
                 const screen = await renderScreen(createElement(Fragment, null,
                     createElement(HostedDataViewRunResult, { runId: 'failed-report-run', focused: true, accountLifetime,
                         renewal: { automationId, artifactId, triggerId: identity.triggerId, runCreatedAt: startsAt + schedule.everyMs,
@@ -801,7 +962,20 @@ it('retries the committed schedule and preserves report approvals through replac
                 const withService = config.loadAppConfig();
                 installedBroker.mockReturnValue({});
                 expect(await canHomeCheckDataView(artifactId, operation)).toBe(false);
-                installedBroker.mockReturnValue(withService);
+                const rowsBeforeRefusal = automations.rows.size;
+                const nativeOS = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+                try {
+                    const withoutBroker = newHostedDataViewAutomationDraft(artifactId);
+                    await expect(saveHostedDataViewAutomation(withoutBroker, trigger, accountLifetime))
+                        .rejects.toMatchObject({ rawCode: 'broker_operation_unavailable' });
+                    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+                    await expect(saveHostedDataViewAutomation(withoutBroker, trigger, accountLifetime))
+                        .rejects.toMatchObject({ rawCode: 'broker_signer_unavailable' });
+                    expect(automations.rows.size).toBe(rowsBeforeRefusal);
+                } finally {
+                    Object.defineProperty(Platform, 'OS', nativeOS);
+                    installedBroker.mockReturnValue(withService);
+                }
                 const { CheckForm } = await import('@/components/workflows/checks/ViewCheckSheet');
                 const { readViewChecks } = await import('@/components/workflows/checks/viewCheck');
                 const { readListedHostedDataViewDelivery } = await import('./hostedDataViewDeliveryBroker');
@@ -816,10 +990,19 @@ it('retries the committed schedule and preserves report approvals through replac
                     homeCanLook: true, preview: { previewRange: { from: 0, to: 7 * day }, series: { periods: numbers, missingPeriods: [],
                         provenance: { queryRef: { rowId: 'audience' }, completeness: { complete: true } } } } } satisfies React.ComponentProps<typeof CheckForm>['read'];
                 const onClose = vi.fn();
+                const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
+                const { useHomeCheckLook } = await import('@/components/workflows/checks/homeCheckLook');
+                const experimentMachine = 'audience-computer';
                 function CheckWindow({ record }: Pick<React.ComponentProps<typeof CheckForm>, 'record'>) {
                     const [chrome, setChrome] = useState<Parameters<NonNullable<React.ComponentProps<typeof CheckForm>['setChrome']>>[0] | null>(null);
+                    const experiment = companionCheck === 'experiment';
+                    const readsCompanion = experiment || companionCheck === 'deadline' || ownResponse;
+                    const look = useHomeCheckLook(readsCompanion && record?.looker === 'home'
+                        ? { automationId: record.set.automationId, triggerId: record.triggerId } : null, accountLifetime);
+                    if (look.kind === 'loading') return null;
                     return createElement(Fragment, null, createElement(CheckForm, { artifactId, name: 'Audience', record, lifetime: accountLifetime, onNew: () => {}, onClose, setChrome,
-                        read: windowRead, retry: () => {}, sealed: false, canApprove: true }), chrome && 'title' in chrome ? chrome.title : null, chrome && 'footer' in chrome ? chrome.footer : null);
+                        read: experiment || ownResponse ? { ...windowRead, machineId: experimentMachine } : windowRead, retry: () => {}, sealed: false, canApprove: true,
+                        homeLook: readsCompanion && look.kind === 'ready' ? look.look : undefined }), chrome && 'title' in chrome ? chrome.title : null, chrome && 'footer' in chrome ? chrome.footer : null);
                 }
                 const readSaved = async (id: string) => {
                     const [set] = await listWorkflowTriggerSets({ automationId: id }, { accountLifetime });
@@ -829,7 +1012,11 @@ it('retries the committed schedule and preserves report approvals through replac
                 };
                 const useWindow = async (record: Awaited<ReturnType<typeof readSaved>> | null, act: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>) => {
                     onClose.mockClear();
-                    const window = await renderScreen(createElement(Fragment, null, createElement(CheckWindow, { record }), createElement(ModalProvider, null, null)));
+                    const content = createElement(AppPresentationPlatformProvider, null, createElement(CheckWindow, { record }), createElement(ModalProvider, null, null));
+                    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+                    const window = await renderScreen(companionCheck === 'ownPrompt'
+                        ? createElement(InjectedAuthProvider, { credentials: account.credentials, children: content })
+                        : content);
                     try { await act(window); } finally { await window.unmount(); }
                 };
                 const approve = async (window: Awaited<ReturnType<typeof renderScreen>>) => {
@@ -873,6 +1060,170 @@ it('retries the committed schedule and preserves report approvals through replac
                 };
                 const newCheck = (known: readonly string[]) => [...automations.rows.keys()].find(id => !known.includes(id))!;
                 const permissionOf = (id: string) => automations.rows.get(id)!.observationOnly!.brokerDelivery!.permission;
+                if (ownResponse) {
+                    const { findHomeCheckLookCompanion } = await import('@/components/workflows/checks/homeCheckLook');
+                    const { addWorkflowTrigger } = await import('./workflowTriggerActions');
+                    const { getWorkflowDefinition } = await import('./workflowDefinitionActions');
+                    const { storage } = await import('@/sync/domains/state/storage');
+                    const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+                    const { refreshAcpCatalog } = await import('@/sync/engine/settings/acpCatalogEngine');
+                    const { MachineAgentInventoryItemSchema } = await import('@happier-dev/protocol/capabilities/machineAgentInventory');
+                    const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+                    const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+                    const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+                    const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+                    const { deriveAutomationDefinitionDisplayV1 } = await import('@happier-dev/protocol/automations/automationDefinitionDisplayV1');
+                    const agentTarget = { kind: 'agent' as const, identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity };
+                    await home.setActionPolicy(serverId, ['workflow.definition.create', 'workflow.definition.get', 'workflow.definition.update',
+                        'workflow.definition.list'], 'ui', 'allowed');
+                    const machine = await answerExternalActionAccountForHome(home, serverId, {
+                        actionId: 'action.invoke', machineId: experimentMachine, tokenEpoch: 0,
+                        execute: () => { throw new Error('Editing must never run the saved response'); },
+                    });
+                    home.answer(serverId, 'GET /v1/machines', { body: [machine.projectMachineRow()] });
+                    storage.getState().applyMachines([machine.machineProjection], true);
+                    home.answer(serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'absent' } });
+                    await refreshAcpCatalog(accountLifetime.scope);
+                    machineAgentInventoryStore.publish(serverAccountScopedResourceKey(accountLifetime.scope, 'machine-agents', experimentMachine), {
+                        status: 'ready', lastCheckedAt: 1, items: [MachineAgentInventoryItemSchema.parse({
+                            agentId: 'claude', title: 'Claude', installed: true, version: '1', latestVersion: null,
+                            update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+                            platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+                        })],
+                    });
+
+                    const directory = '/work/audience';
+                    const scriptName = 'audience:report';
+                    const promptId = randomUUID();
+                    const promptTitle = 'Explain the change in audience';
+                    const automationTitle = 'Morning digest';
+                    let savedAutomationId: string | undefined;
+                    if (companionCheck === 'ownScript') {
+                        const { ProjectDefinitionInspectOutputSchema } = await import('@happier-dev/protocol/actions/projectDefinitionActionFamily');
+                        applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ id: 'audience', serverId, machineId: experimentMachine,
+                            rootPath: directory, createdAtMs: 1, lastOpenedAtMs: 1 }] });
+                        await answerExternalActionAccountForHome(home, serverId, {
+                            actionId: 'projects.inspect', machineId: experimentMachine, tokenEpoch: 0, requesterInvocation: 'none',
+                            execute: () => {
+                                const projectManifest = { version: 1, scripts: {
+                                    [scriptName]: { execution: 'portable', source: { kind: 'command', command: './report' } },
+                                } };
+                                return ProjectDefinitionInspectOutputSchema.parse({ revision: 'one', importCandidates: [],
+                                    detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
+                                    definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: { status: 'valid', diagnostics: [], manifest: projectManifest } },
+                                    effectiveDefinition: { effectiveManifest: projectManifest, origins: [] } });
+                            },
+                        });
+                    } else if (companionCheck === 'ownPrompt') {
+                        home.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ id: promptId, title: promptTitle,
+                            sourceServerId: serverId, header: { kind: 'prompt_doc.v2', title: promptTitle }, body: JSON.stringify({ v: 1, markdown: promptTitle }),
+                            isDecrypted: true, ownerAccountId: accountId, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1,
+                            seq: 1, createdAt: 1, updatedAt: 1 }, accountId));
+                    } else {
+                        const result = await addWorkflowTrigger({ target: { kind: 'inline', definition: { version: 1,
+                            defaults: { agentTarget }, inputs: [],
+                            blocks: [{ id: 'digest', kind: 'step', document: { text: 'Write the digest.', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+                        } }, project: { machineId: experimentMachine, directory }, executionTarget: { kind: 'session' },
+                        trigger: { kind: 'schedule', schedule, enabled: true }, display: deriveAutomationDefinitionDisplayV1({ title: automationTitle }) }, { accountLifetime });
+                        savedAutomationId = result.set.automationId;
+                    }
+                    const press = async (window: Awaited<ReturnType<typeof renderScreen>>, id: string) => {
+                        await vi.waitFor(() => expect(window.findByTestId(id), window.getTextContent()).not.toBeNull());
+                        await window.pressByTestIdAsync(id);
+                    };
+                    const ownPicker = 'view-check.own.workflow';
+                    const limitField = 'view-check.limit-field';
+                    const editLimit = (window: Awaited<ReturnType<typeof renderScreen>>, value: string) => act(async () => {
+                        const field = window.findByTestId(limitField);
+                        expect(field).not.toBeNull();
+                        field!.props.onChangeText(value);
+                    });
+                    const submit = async (window: Awaited<ReturnType<typeof renderScreen>>) => {
+                        await vi.waitFor(() => expect(window.findByTestId('view-check.submit')?.props.disabled, window.getTextContent()).toBe(false));
+                        await window.pressByTestIdAsync('view-check.submit');
+                        await approve(window);
+                        await closed(window);
+                    };
+                    const existing = [...automations.rows.keys()];
+                    await useWindow(null, async window => {
+                        await editLimit(window, '50');
+                        await press(window, 'view-check.then:run_own');
+                        await press(window, `${ownPicker}.trigger`);
+                        if (companionCheck === 'ownScript') {
+                            await press(window, `${ownPicker}:script`);
+                            const checkout = 'view-check.own.project-checkout';
+                            await press(window, `${checkout}.trigger`);
+                            const projectId = () => window.findAll(node => typeof node.props.testID === 'string'
+                                && node.props.testID.startsWith(`${checkout}:`) && node.props.testID.endsWith(':audience'))[0]?.props.testID;
+                            await vi.waitFor(() => expect(projectId(), window.getTextContent()).toBeTruthy());
+                            const id = projectId();
+                            if (typeof id !== 'string') throw new Error('Expected the Audience project');
+                            await press(window, id);
+                            await press(window, 'view-check.own.script-script.trigger');
+                            await press(window, `view-check.own.script-script:script:${scriptName}`);
+                        } else {
+                            await press(window, companionCheck === 'ownPrompt' ? `${ownPicker}:prompt:${promptId}` : `${ownPicker}:automation:${savedAutomationId}`);
+                            if (companionCheck === 'ownPrompt') {
+                                const { AgentInputChipPickerPanel } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPanel');
+                                await press(window, 'view-check-look-step-investigate-engine-agentTarget');
+                                const option = await vi.waitFor(() => {
+                                    const options: Parameters<typeof AgentInputChipPickerPanel>[0]['options'] =
+                                        window.root.findAllByType(AgentInputChipPickerPanel).flatMap(panel => panel.props.options);
+                                    const claude = options.find(candidate => candidate.label === 'Claude' && !candidate.disabled);
+                                    if (!claude) throw new Error(`Expected Claude among the Agents: ${JSON.stringify(options.map(candidate => candidate.label))}`);
+                                    return claude;
+                                });
+                                await press(window, `agent-input-chip-picker.option:${option.id}`);
+                            }
+                        }
+                        await submit(window);
+                    });
+
+                    const checkIds = [...automations.rows.values()].filter(row => !existing.includes(row.id) && row.observationOnly).map(row => row.id);
+                    expect(checkIds).toHaveLength(1);
+                    const checkId = checkIds[0]!;
+                    answerCheck(checkId);
+                    const record = await readSaved(checkId);
+                    const check = { automationId: checkId, triggerId: record.triggerId };
+                    const readCompanion = async () => {
+                        const sets = await listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime });
+                        const companion = findHomeCheckLookCompanion(sets, check);
+                        if (companion?.set.target?.kind !== 'workflow') throw new Error('Expected the Home companion Workflow');
+                        expect(sets.flatMap(set => set.triggers).filter(trigger => trigger.kind === 'pluginEvent'
+                            && trigger.homeViewCheck?.automationId === checkId)).toHaveLength(1);
+                        const { definition } = await getWorkflowDefinition({ definitionId: companion.set.target.ref, accountLifetime });
+                        expect(definition.blocks).toHaveLength(1);
+                        const block = definition.blocks[0];
+                        if (block?.kind !== 'action' && block?.kind !== 'step') throw new Error('Expected the chosen Home response');
+                        if (!block.metricReaction || !('homeThreshold' in block.metricReaction)) throw new Error('Expected a Home threshold');
+                        return { destination: companion.set.target.ref, triggerId: companion.triggerId, block, reaction: block.metricReaction };
+                    };
+                    const picked = await readCompanion();
+                    const crossingInputs = { value: 'value', limit: 'limit', period: 'period', view: 'view' };
+                    expect(picked.block).toMatchObject({
+                        metricReaction: { homeThreshold: { threshold: 50 }, ...(savedAutomationId ? {} : { crossingInputs }) },
+                        ...(companionCheck === 'ownScript' ? { kind: 'action', input: {
+                            workspace: { kind: 'literal', value: { serverId, rootPath: directory, machineId: experimentMachine } },
+                            selection: { kind: 'literal', value: { kind: 'named', name: scriptName } },
+                        } } : companionCheck === 'ownPrompt' ? { kind: 'step', promptArtifactId: promptId, execution: { agentTarget, permissionMode: 'read-only' } }
+                            : { kind: 'action', input: { automationId: { kind: 'literal', value: savedAutomationId } } }),
+                    });
+                    expect(record.value.limit).toBe(50);
+                    await useWindow(record, async window => {
+                        await vi.waitFor(() => expect(window.getTextContent()).toContain(companionCheck === 'ownScript' ? scriptName
+                            : companionCheck === 'ownPrompt' ? promptTitle : automationTitle));
+                        if (companionCheck === 'ownPrompt') expect(window.getTextContent()).toContain('Claude');
+                        await editLimit(window, '42');
+                        await submit(window);
+                    });
+                    const updated = await readCompanion();
+                    const reaction = { ...picked.reaction, homeThreshold: { ...picked.reaction.homeThreshold, threshold: 42 } };
+                    expect(updated).toEqual({ destination: picked.destination, triggerId: picked.triggerId,
+                        block: { ...picked.block, metricReaction: reaction }, reaction });
+                    expect((await readSaved(checkId)).value.limit).toBe(42);
+                    return;
+                }
+
                 const before = [...automations.rows.keys()];
                 await useWindow(null, async window => {
                     expect(window.getTextContent()).toMatch(/your\sHome\slooks/);
@@ -889,6 +1240,171 @@ it('retries the committed schedule and preserves report approvals through replac
                 const checkId = newCheck(before);
                 expect(automations.rows.get(checkId)).toMatchObject({ name: 'Audience', enabled: true, assignments: [] });
                 answerCheck(checkId);
+
+                if (companionCheck === 'experiment') {
+                    const { findHomeCheckLookSet, saveHomeCheckLook } = await import('@/components/workflows/checks/homeCheckLook');
+                    const { EMPTY_EXPERIMENT_START_DRAFT } = await import('@/components/experiments/experimentStartDraft');
+                    const { writeExperimentStartInputs } = await import('@/components/experiments/experimentStartInputs');
+                    const { WorkflowResolvedInputsV1Schema } = await import('@happier-dev/protocol/workflows/workflowReferenceV1');
+                    const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+                    const { getWorkflowDefinition } = await import('./workflowDefinitionActions');
+                    const { readSavedExperimentCommandsV1 } = await import('@happier-dev/protocol/workflows/builtins/improveThroughExperiments');
+                    const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+                    const { MachineAgentInventoryItemSchema } = await import('@happier-dev/protocol/capabilities/machineAgentInventory');
+                    const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+                    const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+                    const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+                    const { storage } = await import('@/sync/domains/state/storage');
+                    const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+                    const { refreshAcpCatalog } = await import('@/sync/engine/settings/acpCatalogEngine');
+                    await home.setActionPolicy(serverId, ['workflow.definition.create', 'workflow.definition.get', 'workflow.definition.delete'], 'ui', 'allowed');
+                    const boundary = await answerExternalActionAccountForHome(home, serverId, { actionId: 'action.invoke', machineId: experimentMachine, tokenEpoch: 0,
+                        execute: () => { throw new Error('Editing must never start the experiment'); } });
+                    const machine = boundary.projectMachineRow();
+                    home.answer(serverId, 'GET /v1/machines', { body: [machine] });
+                    storage.getState().applyMachines([boundary.machineProjection], true);
+                    home.answer(serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'absent' } });
+                    await refreshAcpCatalog(accountLifetime.scope);
+                    machineAgentInventoryStore.publish(serverAccountScopedResourceKey(accountLifetime.scope, 'machine-agents', experimentMachine), { status: 'ready', lastCheckedAt: 1,
+                        items: [MachineAgentInventoryItemSchema.parse({ agentId: 'claude', title: 'Claude', installed: true, version: '1', latestVersion: null,
+                            update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'login_terminal' }, platform: { supported: true },
+                            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] })] });
+
+                    const promptLibrary = createPromptLibraryCatalogBoundary();
+                    for (const path of ['/v2/account/settings', '/v1/account/entity-rows/prompt-library', '/v1/account/entity-rows/prompt-library/role-overrides']) {
+                        home.answer(serverId, 'GET ' + path, { select: async (_body, request) => {
+                            const response = await promptLibrary.handle(path, request.init);
+                            return { status: response!.status, body: await response!.json() };
+                        } });
+                    }
+                    const record = await readSaved(checkId);
+                    const check = { automationId: checkId, triggerId: record.triggerId };
+                    const list = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime });
+                    const inputs = WorkflowResolvedInputsV1Schema.parse(writeExperimentStartInputs({ heading: null, now: null, versions: [] }, {
+                        ...EMPTY_EXPERIMENT_START_DRAFT, objective: 'Audience', comparator: 'gte', goodEnough: '50',
+                        unit: 'visitors', measurement: './measure-audience', afterRound: 'ask_me',
+                    }, { measurementFiles: ['checks/audience.json'] }, undefined, 'crossing'));
+                    await saveHomeCheckLook(check, { stored: null, step: null, name: 'Audience', machineId: experimentMachine,
+                        source: { viewRef: windowRead.source.viewRef, granularity: 'day' }, improve: {
+                            project: { machineId: experimentMachine, directory: '/work/audience' }, inputs,
+                            roles: ['builder', 'second_opinion'].map(roleId => ({ roleId,
+                                engine: { agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity }) } })),
+                        } }, accountLifetime);
+                    const companion = findHomeCheckLookSet(await list(), check);
+                    if (companion?.target?.kind !== 'workflow') throw new Error('Expected the Home experiment companion');
+                    const definitionId = companion.target.ref;
+                    const saved = await getWorkflowDefinition({ definitionId, accountLifetime });
+                    expect(readSavedExperimentCommandsV1(saved.definition)).toEqual({ measurement: './measure-audience' });
+                    expect(companion.context?.inputs).toMatchObject({ measurementFiles: ['checks/audience.json'] });
+
+                    await useWindow(await readSaved(checkId), async window => {
+                        await vi.waitFor(() => expect(window.findByTestId('view-check.improve.enough')).not.toBeNull());
+                        expect(window.getTextContent()).toMatch(/50\s+visitors/);
+                        await window.pressByTestIdAsync('view-check.then:tell');
+                        await window.pressByTestIdAsync('view-check.submit');
+                        await vi.waitFor(() => expect(onClose.mock.calls.length > 0 || window.findByTestId('hosted-terms-accept')).toBeTruthy());
+                        if (window.findByTestId('hosted-terms-accept')) await approve(window);
+                        await closed(window);
+                    });
+                    expect(findHomeCheckLookSet(await list(), check)).toBeUndefined();
+                    expect(home.artifacts(serverId).read(definitionId)).toBeNull();
+                    return;
+                }
+
+                if (companionCheck) {
+                    const { findHomeCheckLookSet, saveHomeCheckLook } = await import('@/components/workflows/checks/homeCheckLook');
+                    const { stopMonitoringMetricCheck } = await import('@/components/workflows/checks/monitoringMetricChecks');
+                    const { createCheckLookStep } = await import('@/components/workflows/checks/useCheckEdit');
+                    const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+                    const { getWorkflowDefinition } = await import('./workflowDefinitionActions');
+                    await home.setActionPolicy(serverId, ['workflow.definition.create', 'workflow.definition.get', 'workflow.definition.update', 'workflow.definition.delete'], 'ui', 'allowed');
+                    const record = await readSaved(checkId);
+                    const check = { automationId: checkId, triggerId: record.triggerId };
+                    const { source } = windowRead;
+                    const granularity = 'day';
+                    const machineId = 'analysis-computer';
+                    const machine = await answerExternalActionAccountForHome(home, serverId, { actionId: 'action.invoke', machineId, tokenEpoch: 0,
+                        execute: () => { throw new Error('Managing a companion must not start its Agent'); } });
+                    home.answer(serverId, 'GET /v1/machines', { body: [machine.projectMachineRow()] });
+                    const step = {
+                        ...createCheckLookStep('Audience', true),
+                        ...(companionCheck === 'deadline' ? { timeoutMs: 90_000 } : {}),
+                        execution: { permissionMode: 'read-only', agentTarget: { kind: 'agent', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } },
+                        document: { text: 'Find the cause of the audience drop.', references: [], attachments: [] },
+                    } satisfies ReturnType<typeof createCheckLookStep>;
+                    await saveHomeCheckLook(check, { stored: null, step, name: 'Audience', machineId,
+                        source: { viewRef: source.viewRef, granularity } }, accountLifetime);
+                    const list = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime });
+                    const companion = findHomeCheckLookSet(await list(), check);
+                    if (companion?.target?.kind !== 'workflow') throw new Error('Expected the saved companion Workflow');
+                    expect(companion).toMatchObject({ enabled: true, triggers: [{ kind: 'pluginEvent', enabled: true }] });
+                    const saved = await getWorkflowDefinition({ definitionId: companion.target.ref, accountLifetime });
+                    expect(saved.definition).toMatchObject({ blocks: [{ document: step.document }] });
+
+                    if (companionCheck === 'deadline') {
+                        const timeoutField = 'view-check-look-options-timeout';
+                        const openOptions = async (window: Awaited<ReturnType<typeof renderScreen>>) => {
+                            const button = `view-check-look-step-${step.id}-customize`;
+                            await vi.waitFor(() => expect(window.findByTestId(button), window.getTextContent()).not.toBeNull());
+                            await window.pressByTestIdAsync(button);
+                            await vi.waitFor(() => expect(window.findByTestId(`${timeoutField}-switch`)).not.toBeNull());
+                        };
+                        await useWindow(record, async window => {
+                            await openOptions(window);
+                            expect(window.findByTestId(timeoutField)?.props.value).toBeTruthy();
+                            await act(async () => { window.findByTestId(`${timeoutField}-switch`)!.props.onValueChange(false); });
+                            await act(async () => vi.mocked(Modal.show).mock.lastCall?.[0].onRequestClose?.());
+                            await window.pressByTestIdAsync('view-check.submit');
+                            await closed(window);
+                        });
+                        await useWindow(await readSaved(checkId), async window => {
+                            await openOptions(window);
+                            expect(window.findByTestId(`${timeoutField}-switch`)?.props.value).toBe(false);
+                            expect(window.findByTestId(timeoutField)).toBeNull();
+                        });
+                        return;
+                    }
+
+                    home.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: raw => {
+                        expect(raw).toMatchObject({ operation: 'readings', triggerIds: [check.triggerId] });
+                        return { body: { readingsByTriggerId: { [check.triggerId]: [] } } };
+                    } });
+                    const stopped = await stopMonitoringMetricCheck(check, accountLifetime);
+                    if (stopped.kind !== 'removed') throw new Error('Expected Stop to remove the check without history');
+                    expect(automations.rows.get(checkId)?.triggers ?? []).toHaveLength(0);
+
+                    if (companionCheck === 'stop') {
+                        expect.soft(findHomeCheckLookSet(await list(), check), 'Stop must remove the companion trigger').toBeUndefined();
+                        expect(home.artifacts(serverId).read(saved.definitionId), 'Stop must remove the companion Workflow').toBeNull();
+                        return;
+                    }
+
+                    const remaining = [...automations.rows.keys()];
+                    const approvalWindow = await renderScreen(createElement(ModalProvider, null, null));
+                    try {
+                        const undone = stopped.undo();
+                        await approve(approvalWindow);
+                        await undone;
+                    } finally {
+                        await approvalWindow.unmount();
+                    }
+                    const restored = [...automations.rows.values()].find(item => !remaining.includes(item.id) && item.observationOnly);
+                    if (!restored) throw new Error('Expected Undo to restore the Home check');
+                    answerCheck(restored.id);
+                    const back = await readSaved(restored.id);
+                    expect(back.value).toEqual(record.value);
+                    expect(back.set.triggers[0]).toMatchObject({ chartRef: windowRead.source.viewRef });
+                    const restoredCheck = { automationId: restored.id, triggerId: back.triggerId };
+                    const armed = findHomeCheckLookSet(await list(), restoredCheck);
+                    expect(armed, 'Undo must arm the companion for the restored Home check').toMatchObject({
+                        enabled: true, triggers: [{ enabled: true, homeViewCheck: { ...restoredCheck, viewId: artifactId, viewRevision: 1 } }],
+                    });
+                    if (armed?.target?.kind !== 'workflow') throw new Error('Expected a restored companion Workflow');
+                    const reopened = await getWorkflowDefinition({ definitionId: armed.target.ref, accountLifetime });
+                    expect(reopened.definition).toEqual({ ...saved.definition,
+                        homeViewCheck: { ...restoredCheck, viewRef: source.viewRef, granularity } });
+                    return;
+                }
 
                 const firstCheck = permissionOf(checkId);
                 const started = await readSaved(checkId);
@@ -940,7 +1456,13 @@ it('retries the committed schedule and preserves report approvals through replac
                 expect(permissionOf(checkId)).toEqual(beforeMonitoringPause);
                 expect(await withdrawn(beforeMonitoringPause)).toBe(false);
 
-                await stopMonitoringMetricCheck(monitoringRow, accountLifetime);
+                home.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: raw => {
+                    expect(raw).toMatchObject({ operation: 'readings', triggerIds: [monitoringRow.triggerId] });
+                    return { body: { readingsByTriggerId: { [monitoringRow.triggerId]: [
+                        { runId: 'earlier-look', reading: { at: startsAt, outcome: 'good', value: 31, limits: [30] } },
+                    ] } } };
+                } });
+                await expect(stopMonitoringMetricCheck(monitoringRow, accountLifetime)).resolves.toMatchObject({ kind: 'stopped' });
                 expect(await withdrawn(beforeMonitoringPause)).toBe(true);
                 const approvalWindow = await renderScreen(createElement(ModalProvider, null, null));
                 try {
@@ -963,22 +1485,19 @@ it('retries the committed schedule and preserves report approvals through replac
                 const running = permissionOf(checkId);
                 await useWindow(await readSaved(checkId), async window => {
                     await window.pressByTestIdAsync('view-check.stop');
-                    await vi.waitFor(() => expect(window.findByTestId('view-check.undo'), window.getTextContent()).not.toBeNull());
-                    expect(automations.rows.has(checkId)).toBe(false);
-                    expect(await withdrawn(running)).toBe(true);
-                    await window.pressByTestIdAsync('view-check.undo');
-                    await approve(window);
                     await closed(window);
+                    expect(window.findByTestId('view-check.undo')).toBeNull();
                 });
-                const backId = newCheck(before);
-                answerCheck(backId);
-                expect((await readSaved(backId)).value).toEqual(limited.value);
+                expect(await withdrawn(running)).toBe(true);
+                const kept = await readSaved(checkId);
+                expect(kept.set.triggers).toMatchObject([{ id: monitoringRow.triggerId, enabled: false }]);
+                expect(kept.value).toEqual(limited.value);
                 startsAt = reportStart;
 
                 const saved = automations.rows.get(automationId)!;
                 const editedPermission = saved.observationOnly?.brokerDelivery?.permission;
                 if (!editedPermission) throw new Error('Expected the edited schedule approval');
-                const { disarmHostedDataViewTriggers } = await import('./hostedDataViewBroker');
+                const { disarmHostedDataViewTriggers } = await import('./hostedDataViewDeliveryBroker');
                 await connection.dispose();
                 expect(accountLifetime.isCurrent()).toBe(false);
                 connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId,
@@ -1031,7 +1550,7 @@ it('retries the committed schedule and preserves report approvals through replac
                     const newCustody = bindUiBrokerAccount(encryptedAccount, encryptedOperation.signal);
                     if (newCustody.kind !== 'bound') throw new Error('Expected the installed Broker pin on the second device');
                     const newDatabase = await prepareInstalledBrokerEntry(await newCustody.broker.authority(), {
-                        brokerId: enrollment.binding.brokerId, wrappingKey: enrollment.wrappingKey,
+                        brokerId: brokerId, wrappingKey: wrappingKey,
                         entry: { entryId: randomUUID(), entryVersion: 1, authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1,
                             destination: null, settings: {}, ref: { savedSecret: randomUUID(), revision: 1, purpose: 'data_view_query' } },
                         secret: 'postgresql://localhost/private-check-fixture',
@@ -1044,8 +1563,9 @@ it('retries the committed schedule and preserves report approvals through replac
                         delivery: revisedDelivery, startsAt: nextPrivateStart, schedule: nextPrivateSchedule, name: newName,
                         source: { ...databaseSource, entryDigest: login.entryDigest }, entries: [login],
                     });
-                    // The login connected before the switch still answers to the earlier key.
-                    await expect(approvalWith(database)).rejects.toMatchObject({ rawCode: 'broker_signer_unavailable', rawDetails: { databaseLogin: true } });
+                    // Nothing handed the login connected before the switch to the new key, so the service refuses the approval.
+                    await expect(approvalWith(database).then(approval =>
+                        enrollHostedDataViewBrokerDelivery(newCustody.broker, approval))).rejects.toMatchObject({ rawCode: 'broker_signer_unavailable', rawDetails: { databaseLogin: true } });
                     const newApproval = await approvalWith(newDatabase);
                     const rearmDraft = newHostedDataViewAutomationDraft(artifactId, revisedDelivery);
                     rearmDraft.brokerAttempt = { reviewed: { schedule: nextPrivateSchedule, startsAt: nextPrivateStart }, target, prepared: newApproval };
@@ -1064,6 +1584,56 @@ it('retries the committed schedule and preserves report approvals through replac
                     expect(await withdrawn(revisedApproval.brokerDelivery.permission)).toBe(false);
                     expect(await withdrawn(newApproval.brokerDelivery.permission)).toBe(false);
 
+                    const { createAccountEncryptionFirstKeyFixture } = await import('@/dev/testkit/fixtures/accountEncryptionFirstKey');
+                    const { runAccountEncryptionModeMigration } = await import('@/sync/ops/account/runAccountEncryptionModeMigration');
+                    const { request: { keyProof: _keyProof, ...request } } = await createAccountEncryptionFirstKeyFixture({
+                        accountId, token: encryptedCredentials.token,
+                    });
+                    if (!rearmedRow?.observationOnly) throw new Error('Expected the saved encrypted check');
+                    const templates = [{ automationId: rearmedRow.id, expectedTemplateVersion: rearmedRow.templateVersion,
+                        templateCiphertext: JSON.stringify({ ...rearmedRow.observationOnly, templateVersion: rearmedRow.templateVersion }),
+                        triggerDefinitionEnvelopes: [] }];
+                    const storage = createE2eeAccountScopedStorageFixture(encryptedCredentials);
+                    const converted = await buildAccountEncryptionMigrationAutomations({
+                        accountId, fromMode: 'e2ee', toMode: 'plain', plainBrokerReviewAuthority: await newCustody.broker.authority(),
+                        sourceStorage: storage, targetCredentials: null, inventory: { templates, runs: [] },
+                    });
+                    const off = { accountId, serverId, endpointUrl: serverUrl, token: encryptedCredentials.token, source: { storage, templates } };
+                    const oldGrant = newApproval.brokerDelivery.permission;
+                    const releaseWithdrawal = createDeferred<void>();
+                    let withdrawalStarted = false;
+                    beforeBrokerWithdrawal = permission => {
+                        if (permission.permissionId !== oldGrant.permissionId) return Promise.resolve();
+                        withdrawalStarted = true;
+                        return releaseWithdrawal.promise;
+                    };
+                    let persisted = false;
+                    let activated = false;
+                    const switchMode = runAccountEncryptionModeMigration({
+                        request: { ...request, toMode: 'plain', settingsContent: { t: 'plain', v: {} }, automations: converted },
+                        ...{ brokerWithdrawal: off },
+                        migrate: async () => {
+                            expect(await withdrawn(oldGrant)).toBe(false);
+                            return { success: true, mode: 'plain', accountVersion: 9, settingsVersion: 4 };
+                        },
+                        settleCommitted: async () => { persisted = true; },
+                        activateTargetMode: () => { activated = true; },
+                    });
+                    const committed = expect(switchMode).resolves.toMatchObject({ success: true, mode: 'plain' });
+                    try {
+                        await vi.waitFor(() => {
+                            expect(withdrawalStarted).toBe(true);
+                            expect(persisted).toBe(true);
+                            expect(activated).toBe(true);
+                        });
+                        await committed;
+                        expect(await withdrawn(oldGrant)).toBe(false);
+                    } finally {
+                        beforeBrokerWithdrawal = undefined;
+                        releaseWithdrawal.resolve();
+                    }
+                    await vi.waitFor(async () => expect(await withdrawn(oldGrant)).toBe(true));
+
                     const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
                     await getServerFeaturesSnapshot({ serverId, force: true });
                     const { createUiWorkflowAction } = await import('@/sync/ops/actions/workflowActionDeps');
@@ -1074,10 +1644,14 @@ it('retries the committed schedule and preserves report approvals through replac
                     } as const;
 
                     storeMigratedPrivate(withoutReview);
-                    await expect(execute({ actionId: 'workflow.trigger.update', context, input: {
-                        automationId: privateIdentity.automationId, triggerId: AutomationTriggerIdSchema.parse(privateIdentity.triggerId),
-                        expectedRevision: encryptedWithoutReview.templateVersion, patch: { enabled: false },
-                    } })).resolves.toMatchObject({ brokerPermissionWithdrawal: 'not_withdrawn' });
+                    const switchOff = (expectedRevision: number) => execute({
+                        actionId: WORKFLOW_TRIGGER_UPDATE_ACTION_ID, context, input: {
+                            automationId: privateIdentity.automationId, triggerId: AutomationTriggerIdSchema.parse(privateIdentity.triggerId),
+                            expectedRevision, patch: { enabled: false },
+                        },
+                    });
+                    await expect(switchOff(encryptedWithoutReview.templateVersion))
+                        .resolves.toMatchObject({ brokerPermissionWithdrawal: 'not_withdrawn' });
                     expect(automations.rows.get(privateIdentity.automationId)?.triggers[0]?.enabled).toBe(false);
 
                     const stop = () => execute({ actionId: 'workflow.trigger.remove', context, input: {
@@ -1090,14 +1664,91 @@ it('retries the committed schedule and preserves report approvals through replac
                     await expect(stop()).resolves.toMatchObject({ deleted: true, brokerPermissionWithdrawal: 'not_withdrawn' });
                     expect(automations.rows.has(privateIdentity.automationId)).toBe(false);
                     expect(await withdrawn(revisedApproval.brokerDelivery.permission)).toBe(false);
+
+                    const encrypted = storeMigratedPrivate(migratedPrivate);
+                    await expect(readHostedDataViewScheduleEdit(privateTarget, encryptedOperation)).resolves.toMatchObject({ delivery: revisedDelivery });
+                    if (!encrypted.observationOnly?.brokerDelivery) throw new Error('Expected the prior number check');
+                    const { input: _withdrawnOrder, ...retiredPermission } = encrypted.observationOnly.brokerDelivery;
+                    const retired = {
+                        ...encrypted,
+                        enabled: false,
+                        hostedDataViewDeliveryReview: undefined,
+                        observationOnly: { ...encrypted.observationOnly, brokerDelivery: retiredPermission },
+                        triggers: encrypted.triggers.map(trigger => ({ ...trigger, revision: trigger.revision + 1, nextRunAt: null })),
+                    };
+                    let retiredResponse: typeof retired | undefined = retired;
+                    home.answer(serverId, `GET ${privatePath}`, {
+                        select: () => ({ body: retiredResponse ?? automations.rows.get(privateIdentity.automationId) }),
+                    });
+                    await expect(readHostedDataViewScheduleEdit(privateTarget, encryptedOperation))
+                        .resolves.toMatchObject({ kind: 'rearm_required', enabled: false, delivery: revisedDelivery });
+                    retiredResponse = { ...retired, observationOnly: { ...retired.observationOnly, brokerDeliveryReview: 'unreadable saved review' } };
+                    await expect(readHostedDataViewScheduleEdit(privateTarget, encryptedOperation))
+                        .resolves.toMatchObject({ kind: 'rearm_required', delivery: undefined });
+                    const unreadableRetired = AutomationDefinitionDetailSchema.parse(retiredResponse);
+                    retiredResponse = undefined;
+                    const saveRetired = () => automations.rows.set(privateIdentity.automationId, AutomationDefinitionDetailSchema.parse(retired));
+                    saveRetired();
+                    const installedConfig = config.loadAppConfig();
+                    const browserStorage = installLocalStorageMock();
+                    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+                    installedBroker.mockReturnValue({ ...installedConfig, happierCloudBrokerPin: undefined });
+                    try {
+                        const browserCredential = await TokenStorage.setCredentialsForServerUrlWithRollback(
+                            serverUrl, { serverId: homeId }, encryptedCredentials,
+                        );
+                        if (!browserCredential) throw new Error('Expected the signed-in browser Account');
+                        await expect(stop()).resolves.toMatchObject({ deleted: true, brokerPermissionWithdrawal: 'not_withdrawn' });
+                        expect(automations.rows.has(privateIdentity.automationId)).toBe(false);
+
+                        saveRetired();
+                        await expect(switchOff(retired.templateVersion))
+                            .resolves.toMatchObject({ brokerPermissionWithdrawal: 'not_withdrawn' });
+                        expect(automations.rows.get(privateIdentity.automationId)?.triggers[0]?.enabled).toBe(false);
+                    } finally {
+                        installedBroker.mockReturnValue(installedConfig);
+                        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+                        browserStorage.restore();
+                    }
+
+                    automations.rows.set(privateIdentity.automationId, unreadableRetired);
+                    await expect(stop()).resolves.toMatchObject({ deleted: true, brokerPermissionWithdrawal: 'not_withdrawn' });
+                    expect(automations.rows.has(privateIdentity.automationId)).toBe(false);
+                    expect(await withdrawn(revisedApproval.brokerDelivery.permission)).toBe(false);
+
+                    saveRetired();
+                    await expect(stop()).resolves.toMatchObject({ deleted: true });
+                    expect(automations.rows.has(privateIdentity.automationId)).toBe(false);
+                    expect(await withdrawn(revisedApproval.brokerDelivery.permission)).toBe(true);
+                    automations.rows.set(privateIdentity.automationId, unreadableRetired);
+
+                    await expect(renewHostedDataViewAutomation(privateTarget, newHostedDataViewAutomationDraft(artifactId),
+                        encryptedOperation, true)).rejects.toMatchObject({ rawCode: 'data_view_rearm_required' });
+
+                    // Save the same rule and cadence again after withdrawal, when the Home no longer has a next run.
+                    const freshApproval = await prepareHostedDataViewBrokerDelivery(newCustody.broker, {
+                        ...privateIdentity, artifactId, target, triggerRevision: retired.triggers[0]!.revision + 1,
+                        delivery: revisedDelivery, startsAt: nextPrivateStart, schedule: nextPrivateSchedule, name: newName,
+                        source: { ...databaseSource, entryDigest: newDatabase.entryDigest }, entries: [newDatabase],
+                    });
+                    const freshDraft = newHostedDataViewAutomationDraft(artifactId, revisedDelivery);
+                    freshDraft.brokerAttempt = { reviewed: { schedule: nextPrivateSchedule, startsAt: nextPrivateStart }, target, prepared: freshApproval };
+                    const saveAgain = () => renewHostedDataViewAutomation(privateTarget, freshDraft, encryptedOperation, true,
+                        { expectedRevision: retired.templateVersion, schedule: nextPrivateSchedule, name: newName });
+                    await expect(saveAgain()).resolves.toBe(true);
+                    await expect(saveAgain()).resolves.toBe(true);
+                    expect(automations.reconciles.at(-1)?.input).toMatchObject({
+                        triggers: [{ triggerId: privateIdentity.triggerId, intervalStartsAt: nextPrivateStart }],
+                        observationOnly: { brokerDelivery: freshApproval.brokerDelivery },
+                    });
+                    await expect(readHostedDataViewScheduleEdit(privateTarget, encryptedOperation)).resolves.toMatchObject({
+                        kind: 'ready', enabled: true, delivery: revisedDelivery, trigger: { id: privateIdentity.triggerId, schedule: nextPrivateSchedule },
+                    });
+                    expect(await withdrawn(freshApproval.brokerDelivery.permission)).toBe(false);
+                    await disarmHostedDataViewTriggers(automations.rows.get(privateIdentity.automationId)!, id => id === privateIdentity.triggerId, encryptedOperation);
                 } finally {
                     encryptedAccount.dispose();
                 }
-
-                const encrypted = storeMigratedPrivate(migratedPrivate);
-                await expect(readHostedDataViewScheduleEdit(privateTarget, encryptedOperation)).resolves.toMatchObject({ delivery: revisedDelivery });
-                await disarmHostedDataViewTriggers(encrypted, id => id === privateIdentity.triggerId, encryptedOperation);
-                expect(await withdrawn(revisedApproval.brokerDelivery.permission)).toBe(true);
 
                 const plain = storeMigratedPrivate(restored);
                 const plainOperation = await reopen(plainCredentials, 'plain');
@@ -1115,6 +1766,36 @@ it('retries the committed schedule and preserves report approvals through replac
                         prepared: nextApproval, predecessor: restoredApproval };
                     await expect(renewHostedDataViewAutomation(privateTarget, retry, plainOperation, false,
                         { expectedRevision: plain.templateVersion, name: newName, schedule: nextPrivateSchedule })).resolves.toBe(true);
+                    const { createAccountEncryptionFirstKeyFixture } = await import('@/dev/testkit/fixtures/accountEncryptionFirstKey');
+                    const { runAccountEncryptionModeMigration } = await import('@/sync/ops/account/runAccountEncryptionModeMigration');
+                    const { request, proposedCredentials } = await createAccountEncryptionFirstKeyFixture({ accountId, token: plainCredentials.token });
+                    const current = automations.rows.get(privateIdentity.automationId)!;
+                    const automationsForMigration = await buildAccountEncryptionMigrationAutomations({
+                        plainBrokerReviewAuthority: await plainCustody.broker.authority(),
+                        accountId, fromMode: 'plain', toMode: 'e2ee', sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
+                        targetCredentials: proposedCredentials, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                        inventory: { templates: [{ automationId: current.id, expectedTemplateVersion: current.templateVersion,
+                            templateCiphertext: JSON.stringify({ ...current.observationOnly, templateVersion: current.templateVersion }),
+                            triggerDefinitionEnvelopes: [] }], runs: [] },
+                    });
+                    const permission = nextApproval.brokerDelivery.permission;
+                    const brokerWithdrawal = { accountId, serverId, endpointUrl: serverUrl, token: plainCredentials.token,
+                        targetCredentials: proposedCredentials };
+                    interruptedPredecessor = restoredApproval.brokerDelivery.permission;
+                    try {
+                        await expect(runAccountEncryptionModeMigration({
+                            request: { ...request, automations: automationsForMigration },
+                            ...{ brokerWithdrawal },
+                            migrate: async () => {
+                                expect(await withdrawn(permission)).toBe(false);
+                                return { success: true, mode: 'e2ee', accountVersion: 9, settingsVersion: 4 };
+                            },
+                            activateTargetMode: () => undefined,
+                        })).resolves.toMatchObject({ success: true, mode: 'e2ee' });
+                        await vi.waitFor(async () => expect(await withdrawn(permission)).toBe(true));
+                    } finally {
+                        interruptedPredecessor = undefined;
+                    }
                     await disarmHostedDataViewTriggers(automations.rows.get(privateIdentity.automationId)!,
                         id => id === privateIdentity.triggerId, plainOperation);
                     expect(await withdrawn(nextApproval.brokerDelivery.permission)).toBe(true);
@@ -1129,6 +1810,7 @@ it('retries the committed schedule and preserves report approvals through replac
         }
     } finally {
         Object.defineProperty(Platform, 'OS', os);
+        releaseDatabaseProjection?.();
         try {
             await connection?.dispose();
         } finally {
@@ -1140,3 +1822,55 @@ it('retries the committed schedule and preserves report approvals through replac
         }
     }
 });
+
+async function prepareDatabaseActionBoundary(serverId: string, homeId: string) {
+    const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-database-workbench/manifest');
+    const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest');
+    const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+    const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const { PluginMachineExecutionOriginV1Schema } = await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
+    const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+    const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+    const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+    const { configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { RPC_ERROR_CODES, RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
+    const manifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
+    if (!manifest.ok) throw new Error('Expected the Database Workbench declarations');
+    const machineId = 'db-workbench';
+    const pluginId = manifest.manifest.id;
+    const actions = [SAVED_DATABASE_QUERY_READ_ACTION_V1, DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1].map(identity => {
+        const declaration = manifest.manifest.contributes.actions.find(action => action.id === identity.localId);
+        if (!declaration) throw new Error('Expected the Database Workbench action definition');
+        return [buildQualifiedPluginContributionKey(identity), declaration] as const;
+    });
+    const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: homeId,
+        sourceRef: { machineId, pluginId, sourceCustody: { kind: 'development', registeredRootId: 'db-workbench-fixture' } },
+    });
+    const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+        actionsById: Object.fromEntries(actions.map(([key, declaration]) => [key, {
+            id: declaration.id, pluginId, occurrenceId: 'database-current', available: true, title: declaration.title,
+            scopes: declaration.scopes, surfaces: declaration.surfaces, execution: declaration.execution, dangerLevel: declaration.dangerLevel,
+            personOnly: declaration.personOnly, confirmation: declaration.confirmation, executionOrigin,
+        }])),
+        installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Database Workbench', version: manifest.manifest.version,
+            enabled: true, source: { kind: 'localPath', locator: pluginId } } },
+    });
+    const committed = unionPluginUiProjections([{ machineId, serverId, serverIdentityId: homeId, phase: 'current',
+        interactionEnabled: true, projection: normalizePluginUiProjection(projection, 'ios') }],
+        new Map([[pluginId, executionOrigin]])).pluginUiProjection;
+    const configureSocket: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['configureSocket']> = socket => {
+        configureConnectedServerSocketBoundary(socket);
+        socket.emitWithAck = async (event, request) => {
+            if (event === SOCKET_RPC_EVENTS.CALL && request?.method === machineId + ':' + RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { ok: true, result: { protocolVersion: 1, projection } };
+            }
+            if (event === SOCKET_RPC_EVENTS.CALL && request?.method === machineId + ':' + RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+                const definition = actions.find(([, action]) => request && JSON.stringify(request).includes(action.id))?.[1];
+                if (definition) return { ok: true, result: { ok: true, inputSchema: definition.inputSchema, outputSchema: definition.resultSchema } };
+            }
+            return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+        };
+    };
+    return { configureSocket, release: publishCommittedAppShellPluginUiProjection(() => committed) };
+}

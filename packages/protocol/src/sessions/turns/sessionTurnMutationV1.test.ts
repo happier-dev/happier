@@ -4,6 +4,7 @@ import {
   ExactSessionTurnEndMutationV1Schema,
   SessionTurnMutationV1Schema,
   isExactSessionTurnMutationPositiveReceiptV1,
+  SessionTurnTranscriptAnchorsV1Schema,
 } from './sessionTurnMutationV1.js';
 
 const exactEnd = {
@@ -35,6 +36,17 @@ describe('host-stamped begin turn facts', () => {
     expect(SessionTurnMutationV1Schema.safeParse({ ...begin, action: 'complete', startingInputId: 'local-input' }).success).toBe(false);
   });
 
+  it('round-trips the waiting turn link on begin and ignores terminal write attempts', () => {
+    const transcriptAnchors = { continuesTurnId: 'waiting-turn', userMessageSeqs: [7] };
+    const begun = SessionTurnMutationV1Schema.parse({ ...begin, transcriptAnchors });
+    expect(SessionTurnTranscriptAnchorsV1Schema.parse('transcriptAnchors' in begun ? begun.transcriptAnchors : undefined))
+      .toEqual(transcriptAnchors);
+    expect(SessionTurnMutationV1Schema.parse({ ...begin, action: 'complete', transcriptAnchors }))
+      .toMatchObject({ transcriptAnchors: { userMessageSeqs: [7] } });
+    expect(SessionTurnMutationV1Schema.parse({ ...begin, action: 'complete', transcriptAnchors }))
+      .not.toHaveProperty('transcriptAnchors.continuesTurnId');
+  });
+
   it('rejects malformed facts and unknown nested authority', () => {
     for (const invalid of [
       { ...facts, initiator: 'automation' },
@@ -45,6 +57,24 @@ describe('host-stamped begin turn facts', () => {
     ]) {
       expect(SessionTurnMutationV1Schema.safeParse({ ...begin, ...invalid }).success).toBe(false);
     }
+  });
+});
+
+describe('helpersOut terminal fact', () => {
+  const issue = { v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const,
+    code: 'agent_session_error' as const, source: 'unknown' as const, occurredAt: 100 };
+  const terminalMutations = {
+    complete: { ...exactEnd, action: 'complete' as const, mutationId: 'complete-1' },
+    fail: { ...exactEnd, action: 'fail' as const, mutationId: 'fail-1', issue },
+    cancel: { ...exactEnd, action: 'cancel' as const, mutationId: 'cancel-1' },
+  } as const;
+  it('accepts only the two terminal values on complete, fail and cancel', () => {
+    for (const [action, mutation] of Object.entries(terminalMutations)) {
+      expect(SessionTurnMutationV1Schema.parse({ ...mutation, action, helpersOut: 'this_request' })).toMatchObject({ helpersOut: 'this_request' });
+      expect(SessionTurnMutationV1Schema.parse({ ...mutation, action, helpersOut: 'other_requests' })).toMatchObject({ helpersOut: 'other_requests' });
+      expect(SessionTurnMutationV1Schema.safeParse({ ...mutation, action, helpersOut: 'request-1' }).success).toBe(false);
+    }
+    expect(SessionTurnMutationV1Schema.safeParse({ ...exactEnd, helpersOut: 'this_request' }).success).toBe(false);
   });
 });
 

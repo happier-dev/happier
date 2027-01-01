@@ -90,6 +90,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "artifact.public_link.revoke",
   "artifact.public_link.update",
   "artifact.publish_from_file",
+  "artifact.revisions.accept",
   "artifact.revisions.restore",
   "artifact.revisions.trim",
   "artifact.update",
@@ -780,6 +781,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "review.prepare_round",
   "review.reviewers.set",
   "review.start",
+  "review.tryIt.compare.start",
   "review.verdict.submit",
   "review.walkthrough",
   "reviews.comments.attachEvidence",
@@ -808,6 +810,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "scm.change.include",
   "scm.commit.backout",
   "scm.commit.create",
+  "scm.commit.createForFiles",
   "scm.commit.undoLast",
   "scm.conflict.acceptSide",
   "scm.conflict.markResolved",
@@ -829,6 +832,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "scm.diffSummary.reviewed.unmark",
   "scm.hostingRepository.publish",
   "scm.pullRequest.checkout",
+  "scm.pullRequest.openForFiles",
   "scm.pullRequest.openOrReuse",
   "scm.pullRequest.prepareWorktree",
   "scm.pullRequest.runStacked",
@@ -958,6 +962,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.permission.remote.grants.revoke",
   "session.permission.respond",
   "session.permission_mode.set",
+  "session.plan.offer",
   "session.public_link.create",
   "session.public_link.remove",
   "session.read_state.set",
@@ -1253,6 +1258,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "workflow.run.cancel",
   "workflow.run.delete",
   "workflow.run.edit",
+  "workflow.run.handover",
   "workflow.run.invocations.complete_review",
   "workflow.run.invocations.publish_draft",
   "workflow.run.invocations.retry",
@@ -1263,6 +1269,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "workflow.run.resume",
   "workflow.run.review.draft.set",
   "workflow.run.start",
+  "workflow.run.update",
   "workflow.run.view.reset",
   "workflow.run.view.set",
   "workflow.store.adopt",
@@ -1540,6 +1547,7 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly publishFromFile: (input: PublicActionInputById["artifact.publish_from_file"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.publish_from_file">>;
     readonly revisions: Readonly<{
+      readonly accept: (input: PublicActionInputById["artifact.revisions.accept"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.revisions.accept">>;
       readonly list: (input: PublicActionInputById["artifact.revisions.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.revisions.list">>;
       readonly restore: (input: PublicActionInputById["artifact.revisions.restore"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.revisions.restore">>;
       readonly trim: (input: PublicActionInputById["artifact.revisions.trim"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.revisions.trim">>;
@@ -3565,6 +3573,12 @@ export type GeneratedActions = Readonly<{
       readonly set: (input: PublicActionInputById["review.reviewers.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.reviewers.set">>;
     }> ;
     readonly start: (input: PublicActionInputById["review.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.start">>;
+    readonly tryIt: Readonly<{
+      readonly compare: Readonly<{
+        readonly get: (input: PublicActionInputById["review.tryIt.compare.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.tryIt.compare.get">>;
+        readonly start: (input: PublicActionInputById["review.tryIt.compare.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.tryIt.compare.start">>;
+      }> ;
+    }> ;
     readonly verdict: Readonly<{
       readonly submit: (input: PublicActionInputById["review.verdict.submit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.verdict.submit">>;
     }> ;
@@ -3624,6 +3638,7 @@ export type GeneratedActions = Readonly<{
     readonly commit: Readonly<{
       readonly backout: (input: PublicActionInputById["scm.commit.backout"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.commit.backout">>;
       readonly create: (input: PublicActionInputById["scm.commit.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.commit.create">>;
+      readonly createForFiles: (input: PublicActionInputById["scm.commit.createForFiles"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.commit.createForFiles">>;
       readonly resolveOutcome: (input: PublicActionInputById["scm.commit.resolveOutcome"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.commit.resolveOutcome">>;
       readonly undoLast: (input: PublicActionInputById["scm.commit.undoLast"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.commit.undoLast">>;
     }> ;
@@ -3682,6 +3697,7 @@ export type GeneratedActions = Readonly<{
       readonly get: (input: PublicActionInputById["scm.pullRequest.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.get">>;
       readonly list: (input: PublicActionInputById["scm.pullRequest.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.list">>;
       readonly openCompose: (input: PublicActionInputById["scm.pullRequest.openCompose"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.openCompose">>;
+      readonly openForFiles: (input: PublicActionInputById["scm.pullRequest.openForFiles"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.openForFiles">>;
       readonly openOrReuse: (input: PublicActionInputById["scm.pullRequest.openOrReuse"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.openOrReuse">>;
       readonly prepareWorktree: (input: PublicActionInputById["scm.pullRequest.prepareWorktree"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.prepareWorktree">>;
       readonly runStacked: (input: PublicActionInputById["scm.pullRequest.runStacked"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.runStacked">>;
@@ -4029,6 +4045,9 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly permissionMode: Readonly<{
       readonly set: (input: PublicActionInputById["session.permission_mode.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.permission_mode.set">>;
+    }> ;
+    readonly plan: Readonly<{
+      readonly offer: (input: PublicActionInputById["session.plan.offer"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.plan.offer">>;
     }> ;
     readonly publicLink: Readonly<{
       readonly create: (input: PublicActionInputById["session.public_link.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.public_link.create">>;
@@ -4876,6 +4895,7 @@ export type GeneratedActions = Readonly<{
       readonly delete: (input: PublicActionInputById["workflow.run.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.delete">>;
       readonly edit: (input: PublicActionInputById["workflow.run.edit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.edit">>;
       readonly get: (input: PublicActionInputById["workflow.run.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.get">>;
+      readonly handover: (input: PublicActionInputById["workflow.run.handover"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.handover">>;
       readonly invocations: Readonly<{
         readonly completeReview: (input: PublicActionInputById["workflow.run.invocations.complete_review"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.invocations.complete_review">>;
         readonly get: (input: PublicActionInputById["workflow.run.invocations.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.invocations.get">>;
@@ -4900,6 +4920,7 @@ export type GeneratedActions = Readonly<{
       }> ;
       readonly start: (input: PublicActionInputById["workflow.run.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.start">>;
       readonly summaries: (input: PublicActionInputById["workflow.run.summaries"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.summaries">>;
+      readonly update: (input: PublicActionInputById["workflow.run.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.update">>;
       readonly wait: (input: PublicActionInputById["workflow.run.wait"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.wait">>;
     }> ;
     readonly runView: Readonly<{
@@ -5250,6 +5271,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         publishFromFile: (input: PublicActionInputById["artifact.publish_from_file"], options?: ActionExecutionOptions) => execute("artifact.publish_from_file", input, options),
         revisions: {
+          accept: (input: PublicActionInputById["artifact.revisions.accept"], options?: ActionExecutionOptions) => execute("artifact.revisions.accept", input, options),
           list: (input: PublicActionInputById["artifact.revisions.list"], options?: ActionExecutionOptions) => execute("artifact.revisions.list", input, options),
           restore: (input: PublicActionInputById["artifact.revisions.restore"], options?: ActionExecutionOptions) => execute("artifact.revisions.restore", input, options),
           trim: (input: PublicActionInputById["artifact.revisions.trim"], options?: ActionExecutionOptions) => execute("artifact.revisions.trim", input, options),
@@ -7399,6 +7421,12 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           set: (input: PublicActionInputById["review.reviewers.set"], options?: ActionExecutionOptions) => execute("review.reviewers.set", input, options),
         },
         start: (input: PublicActionInputById["review.start"], options?: ActionExecutionOptions) => execute("review.start", input, options),
+        tryIt: {
+          compare: {
+            get: (input: PublicActionInputById["review.tryIt.compare.get"], options?: ActionExecutionOptions) => execute("review.tryIt.compare.get", input, options),
+            start: (input: PublicActionInputById["review.tryIt.compare.start"], options?: ActionExecutionOptions) => execute("review.tryIt.compare.start", input, options),
+          },
+        },
         verdict: {
           submit: (input: PublicActionInputById["review.verdict.submit"], options?: ActionExecutionOptions) => execute("review.verdict.submit", input, options),
         },
@@ -7464,6 +7492,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         commit: {
           backout: (input: PublicActionInputById["scm.commit.backout"], options?: ActionExecutionOptions) => execute("scm.commit.backout", input, options),
           create: (input: PublicActionInputById["scm.commit.create"], options?: ActionExecutionOptions) => execute("scm.commit.create", input, options),
+          createForFiles: (input: PublicActionInputById["scm.commit.createForFiles"], options?: ActionExecutionOptions) => execute("scm.commit.createForFiles", input, options),
           resolveOutcome: (input: PublicActionInputById["scm.commit.resolveOutcome"], options?: ActionExecutionOptions) => execute("scm.commit.resolveOutcome", input, options),
           undoLast: (input: PublicActionInputById["scm.commit.undoLast"], options?: ActionExecutionOptions) => execute("scm.commit.undoLast", input, options),
         },
@@ -7522,6 +7551,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           get: (input: PublicActionInputById["scm.pullRequest.get"], options?: ActionExecutionOptions) => execute("scm.pullRequest.get", input, options),
           list: (input: PublicActionInputById["scm.pullRequest.list"], options?: ActionExecutionOptions) => execute("scm.pullRequest.list", input, options),
           openCompose: (input: PublicActionInputById["scm.pullRequest.openCompose"], options?: ActionExecutionOptions) => execute("scm.pullRequest.openCompose", input, options),
+          openForFiles: (input: PublicActionInputById["scm.pullRequest.openForFiles"], options?: ActionExecutionOptions) => execute("scm.pullRequest.openForFiles", input, options),
           openOrReuse: (input: PublicActionInputById["scm.pullRequest.openOrReuse"], options?: ActionExecutionOptions) => execute("scm.pullRequest.openOrReuse", input, options),
           prepareWorktree: (input: PublicActionInputById["scm.pullRequest.prepareWorktree"], options?: ActionExecutionOptions) => execute("scm.pullRequest.prepareWorktree", input, options),
           runStacked: (input: PublicActionInputById["scm.pullRequest.runStacked"], options?: ActionExecutionOptions) => execute("scm.pullRequest.runStacked", input, options),
@@ -7877,6 +7907,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         permissionMode: {
           set: (input: PublicActionInputById["session.permission_mode.set"], options?: ActionExecutionOptions) => execute("session.permission_mode.set", input, options),
+        },
+        plan: {
+          offer: (input: PublicActionInputById["session.plan.offer"], options?: ActionExecutionOptions) => execute("session.plan.offer", input, options),
         },
         publicLink: {
           create: (input: PublicActionInputById["session.public_link.create"], options?: ActionExecutionOptions) => execute("session.public_link.create", input, options),
@@ -8766,6 +8799,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           delete: (input: PublicActionInputById["workflow.run.delete"], options?: ActionExecutionOptions) => execute("workflow.run.delete", input, options),
           edit: (input: PublicActionInputById["workflow.run.edit"], options?: ActionExecutionOptions) => execute("workflow.run.edit", input, options),
           get: (input: PublicActionInputById["workflow.run.get"], options?: ActionExecutionOptions) => execute("workflow.run.get", input, options),
+          handover: (input: PublicActionInputById["workflow.run.handover"], options?: ActionExecutionOptions) => execute("workflow.run.handover", input, options),
           invocations: {
             completeReview: (input: PublicActionInputById["workflow.run.invocations.complete_review"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.complete_review", input, options),
             get: (input: PublicActionInputById["workflow.run.invocations.get"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.get", input, options),
@@ -8790,6 +8824,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           },
           start: (input: PublicActionInputById["workflow.run.start"], options?: ActionExecutionOptions) => execute("workflow.run.start", input, options),
           summaries: (input: PublicActionInputById["workflow.run.summaries"], options?: ActionExecutionOptions) => execute("workflow.run.summaries", input, options),
+          update: (input: PublicActionInputById["workflow.run.update"], options?: ActionExecutionOptions) => execute("workflow.run.update", input, options),
           wait: (input: PublicActionInputById["workflow.run.wait"], options?: ActionExecutionOptions) => execute("workflow.run.wait", input, options),
         },
         runView: {

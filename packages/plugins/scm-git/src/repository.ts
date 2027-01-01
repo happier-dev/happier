@@ -24,7 +24,8 @@ import { parseGitWorktreeListPorcelain, parseGitWorktreeListRecords } from './wo
 import { readGitPathOutput } from './readGitPathOutput.js';
 import type { GitBranchIntegrationObservations } from './operations/branchIntegration.js';
 import { inspectGitOrphanWorktree, readGitRetentionFacts, resolveGitRetainedWorktreeRepository } from './operations/worktreeRetentionFacts.js';
-import { projectPullRequestStatus, resolveDefaultPullRequestStatusProjectionRegistry, type PullRequestStatusProjectionRegistry } from './operations/pullRequestStatusProjection.js';
+import { readForkCheckoutTarget } from './operations/pullRequestForkBranch.js';
+import { readGitPullRequestStatus, resolveStatusHostingProviderRegistry, type PullRequestStatusProjectionRegistry } from './operations/pullRequestStatusProjection.js';
 
 const NOT_A_REPOSITORY: ScmRepoDetection = { isRepo: false, rootPath: null, mode: null };
 
@@ -128,9 +129,12 @@ function hasMeaningfulTrackedChange(statusChar: string): boolean {
     return statusChar !== ' ' && statusChar !== '.' && statusChar !== '?';
 }
 
-/** Only a remote name with a slash makes `<remote>/<branch>` ambiguous; every other repository needs no extra read. */
+/** Only a remote name with a slash makes `<remote>/<branch>` ambiguous; every other repository needs no extra read. A fork's checkout
+ *  named `<owner>/<branch>` has its upstream's short name, so Git writes `remotes/<owner>/<branch>`; its own mark says what it follows. */
 async function readAmbiguousUpstreamTarget(context: ScmBackendContext, status: ScmExecResult, remotes: ScmExecResult) {
     const { head, upstream } = parseGitStatusPorcelainV2Z(status.stdout ?? '').branch;
+    const fork = head && upstream?.startsWith('remotes/') ? await readForkCheckoutTarget(context.cwd, head) : null;
+    if (fork?.source) return fork.source;
     if (!head || !upstream || !remotes.success || !parseGitRemoteVerbose(remotes.stdout ?? '').some(({ name }) => name.includes('/'))) return undefined;
     const configured = await runScmCommand({ bin: 'git', cwd: context.cwd, timeoutMs: 10_000,
         args: ['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', `refs/heads/${head}`] });
@@ -334,12 +338,11 @@ export async function getGitSnapshot(input: {
     });
     // Without a remote, hosting cannot contribute any facts. Local status must
     // not wait for the host's external Connected Account deployment inventory.
-    const snapshot = projectPullRequestStatus({
-        snapshot: baseSnapshot,
-        ...(baseSnapshot.repo.remotes.length > 0
-            ? { registry: await (input.resolveHostingProviderRegistry ?? resolveDefaultPullRequestStatusProjectionRegistry)() }
-            : {}),
-    });
+    const registry = baseSnapshot.repo.remotes.length > 0 && input.resolveHostingProviderRegistry
+        ? await input.resolveHostingProviderRegistry()
+        : await resolveStatusHostingProviderRegistry(baseSnapshot.repo.remotes);
+    const forkCheckout = registry ? await readForkCheckoutTarget(context.cwd, baseSnapshot.branch.head) : null;
+    const snapshot = await readGitPullRequestStatus({ cwd: context.cwd, snapshot: baseSnapshot, ...(registry ? { registry } : {}), forkCheckout });
 
     if (request?.includeWorktreeStatus === true && snapshot.repo.worktrees.length > 0) {
         const worktrees = await enrichGitWorktreesWithStatus({

@@ -51,7 +51,7 @@ const capability = {
     version: 1 as const,
     homeDirectory: true,
     homeEnrollment: true,
-    homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+    homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
 };
 
 function directoryActions(actions: Extract<AuthEntryActionV1, { kind: 'authenticate' }>[]): AccountServiceAuthenticationFlowProps['service']['authenticationActions'] {
@@ -220,7 +220,7 @@ describe('AccountServiceAuthenticationFlow', () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: desktop.invoke });
         vi.stubGlobal('window', { location: { assign: host.sameTab } });
         const authenticationActions = directoryActions([
-            { kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home' },
+            { kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'Certificate' } },
         ]);
         const navigate = vi.fn<(href: string) => void>();
         const stop = installDesktopDeepLinks(navigate);
@@ -259,6 +259,71 @@ describe('AccountServiceAuthenticationFlow', () => {
             await expect(completeAccountDirectoryCertificateReturn(Object.fromEntries(returnRoute.searchParams)))
                 .rejects.toMatchObject({ code: 'mtls-required' });
             expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+        } finally {
+            stop();
+        }
+    });
+
+    it('claims a browser certificate return at the saved Account Service address', async () => {
+        desktop.invoke.mockReset().mockResolvedValue(null);
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: desktop.invoke });
+        const gateway = service.authority.endpointUrl;
+        const address = service.transport.runtimeOrigin;
+        const identity = service.authority.serverIdentityId;
+        const { seedPersistedHomeProfilesForTests } = await import('@/dev/testkit/fixtures/persistedHomeProfiles');
+        await seedPersistedHomeProfilesForTests({
+            activeServerId: identity,
+            profiles: [{
+                id: identity, name: 'Acme', serverIdentityId: identity, serverUrl: gateway, canonicalServerUrl: gateway,
+                addressSelection: { enteredUrl: address, canonicalServerUrl: gateway, serverIdentityId: identity,
+                    selectedBy: 'person', useCanonical: false },
+                createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+            }],
+        });
+        const claims: string[] = [];
+        network.request.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.origin === gateway) return new Response('No required SSL certificate was sent', { status: 400 });
+            if (url.origin !== address) throw new Error('Unexpected Account Service address');
+            if (url.pathname === '/v1/auth/mtls/claim' && init?.method === 'POST') {
+                claims.push(url.href);
+                return Response.json({ success: true, token: 'service-session' });
+            }
+            return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+                serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: gateway },
+                accountDirectory: capability,
+            } }));
+        });
+        const authenticationActions = directoryActions([
+            { kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'Certificate' } },
+        ]);
+        const navigate = vi.fn<(href: string) => void>();
+        const stop = installDesktopDeepLinks(navigate);
+        try {
+            const screen = await renderScreen(<AccountServiceAuthenticationFlow service={{ ...service, authenticationActions }} intent={intent}
+                onPostAuthContinuation={() => {}} returnTo="/setup/wizard" onResult={vi.fn()}
+                onExternalAuthStarted={vi.fn()} onBack={vi.fn()} />);
+            await screen.pressByTestIdAsync('account-service-auth-mtls-login-keyless');
+            expect(screen.findByTestId('oauth-browser-wait-title')).toBeTruthy();
+            const opened = desktop.invoke.mock.calls.find(([command]) => command === 'plugin:opener|open_url');
+            const start = new URL(String(opened?.[1]?.url));
+            expect(start.origin + start.pathname).toBe(gateway + '/v1/auth/mtls/start');
+            const callback = new URL(start.searchParams.get('returnTo') ?? '');
+            expect(callback.searchParams.get('accountServiceEndpoint')).toBe(gateway);
+            expect(callback.searchParams.get('accountServiceIdentity')).toBe(identity);
+            callback.searchParams.set('code', 'one-time-code');
+            desktop.receive?.([callback.href]);
+            await vi.waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+            const route = new URL(navigate.mock.lastCall![0], 'https://app.example.test');
+            expect(route.pathname).toBe('/mtls');
+            const params = Object.fromEntries(route.searchParams);
+            await expect(completeAccountDirectoryCertificateReturn({ ...params, state: 'another-attempt' }))
+                .rejects.toMatchObject({ code: 'invalid-code' });
+            expect(network.request).not.toHaveBeenCalled();
+
+            await expect(completeAccountDirectoryCertificateReturn(params)).resolves.toMatchObject({ kind: 'authenticated' });
+            expect(claims).toEqual([address + '/v1/auth/mtls/claim']);
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).not.toBeNull();
         } finally {
             stop();
         }

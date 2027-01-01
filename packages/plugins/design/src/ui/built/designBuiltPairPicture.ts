@@ -1,5 +1,5 @@
 import type { DesignBuildManifestV1 } from '../../artifacts/designBuildManifestV1.js';
-import { designBuiltLook, designBuiltTop, type DesignBuiltLook, type DesignBuiltPair } from './designBuiltView.js';
+import { designBuiltLook, designBuiltScreen, designBuiltTop, type DesignBuiltLook, type DesignBuiltPair, type DesignBuiltPictureReference } from './designBuiltView.js';
 
 type View = DesignBuildManifestV1['views'][number];
 type Seen = Pick<NonNullable<DesignBuildManifestV1['observations']>[number], 'id' | 'viewId' | 'place' | 'look' | 'designLook'>;
@@ -10,6 +10,7 @@ export type DesignBuiltPairPicture = Readonly<{
     viewId: string;
     design: Size;
     built: Size;
+    references?: Readonly<{ reference: DesignBuiltPictureReference; built: DesignBuiltPictureReference }>;
     look?: DesignBuiltLook;
     designLook?: DesignBuiltLook;
     /** Width over height of both pictures. */
@@ -36,7 +37,7 @@ export function designBuiltPairPicture(build: Pick<DesignBuildManifestV1, 'views
     const design = { width: reference.width, height: reference.height };
     const top = designBuiltTop(built);
     const pair: DesignBuiltPair = {
-        id: view.id, frameId: view.frameId, label: view.label ?? '', screen: built.measuredViewport ?? design, design,
+        id: view.id, frameId: view.frameId, label: view.label ?? '', screen: designBuiltScreen(view), design,
         built: { width: built.width, height: built.height, top, wholePage: built.wholePage ?? false },
     };
     const things = told?.things.filter(({ viewId }) => viewId === view.id) ?? [];
@@ -45,6 +46,10 @@ export function designBuiltPairPicture(build: Pick<DesignBuildManifestV1, 'views
     const designLook = things.length === 1 ? things[0]!.designLook : undefined;
     return {
         viewId: view.id, design, built: { width: built.width, height: built.height, ...(top ? { top } : {}) },
+        references: {
+            reference: { blobId: reference.blobId, sha256: reference.sha256, sizeBytes: reference.sizeBytes, mime: reference.mime },
+            built: { blobId: built.blobId, sha256: built.sha256, sizeBytes: built.sizeBytes, mime: built.mime },
+        },
         ...(look ? { look } : {}), ...(designLook ? { designLook } : {}),
         shape: !look ? WHOLE : look.width > 0.95 ? ACROSS : within,
     };

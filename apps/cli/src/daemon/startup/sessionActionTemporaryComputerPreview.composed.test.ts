@@ -113,7 +113,7 @@ it.each([
   } } }));
   await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, installationId: home.installationId,
-    createdAt: 1, publicKey: Buffer.from(home.keys.publicKey).toString('base64url'),
+    createdAt: 1, publicKey: Buffer.from(home.keys.ed25519PublicKey).toString('base64url'),
     privateKey: Buffer.from(home.keys.secretKey).toString('base64url') }), { mode: 0o600 });
   const installed: StoredCredentials = home.encryption
     ? { token: home.daemonToken, encryption: home.encryption, credentialProvenance: 'stored_session' }

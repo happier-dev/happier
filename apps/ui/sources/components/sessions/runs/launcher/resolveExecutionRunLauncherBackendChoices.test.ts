@@ -12,6 +12,8 @@ import { resolveExecutionRunLauncherBackendChoices, resolveInitialExecutionRunBa
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import { readBundledAgentPresentation } from '@happier-dev/agents/presentation';
+import { readReviewLauncherReviewerReason } from './reviewLauncherReviewerPresentation';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 const record = AcpCatalogRecordV1Schema.parse({
     v: 1,
@@ -248,6 +250,22 @@ describe('resolveExecutionRunLauncherBackendChoices', () => {
         expect(choices[0]).toMatchObject({ disabled: true, unavailableReason: expect.any(String) });
     });
 
+    it('keeps a reviewer switched off by the Full guest out of fresh picks', () => {
+        const codex = 'agent:happier.agent.codex/codex';
+        const claude = 'agent:happier.agent.claude/claude';
+        const capabilities = { structuredNarration: false };
+        const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['claude'],
+            executionRunsBackends: null, bringsOwnAgents: true, backendEnabledByTargetKey: { [codex]: false }, reviewEngines: [
+                { engineId: 'codex', value: codex, label: 'Codex', enabled: true, capabilities },
+                { engineId: 'claude', value: claude, label: 'Claude', enabled: true, capabilities },
+            ] });
+        expect(choices).toEqual([
+            expect.objectContaining({ targetKey: codex, disabled: true, searchOnly: true }),
+            expect.objectContaining({ targetKey: claude, disabled: false }),
+        ]);
+        expect(resolveInitialExecutionRunBackendTargetKey(choices[0]!.backendTarget, choices)).toBeNull();
+    });
+
     describe('Machine facts', () => {
         const machineAgent = (overrides: Partial<MachineAgent>): MachineAgent => ({
             agentId: 'claude', title: 'Claude', state: 'ready', installed: true, version: '1.0.0', latestVersion: null, update: null,
@@ -255,6 +273,23 @@ describe('resolveExecutionRunLauncherBackendChoices', () => {
             platform: { supported: true },
             install: { available: true, mode: 'vendor_recipe', sizeBytes: null, guideUrl: null, requiresVendorConsent: false },
             dependencies: [], job: null, stale: false, ...overrides,
+        });
+
+        it('shows missing Machine sign-in only when a Review would use it and discovery supplied no readiness', () => {
+            const capabilities = { structuredNarration: false };
+            const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: [], executionRunsBackends: null,
+                reviewEngines: [{ engineId: 'claude', label: 'Claude', enabled: true, capabilities }],
+                machineAgents: [machineAgent({ state: 'needsSignIn', signIn: { status: 'signedOut', via: null,
+                    nativeLogin: 'terminal', connectedServices: [] } })],
+            });
+            const choice = choices[0]!;
+            const reviewer = { kind: 'engine' as const, engineId: 'claude' };
+            expect(readReviewLauncherReviewerReason(reviewer, choice)).toBe('t:machineAgents.needsSignIn');
+            expect(readReviewLauncherReviewerReason({ ...reviewer, modelSelection: {
+                agentTargetKey: choice.targetKey,
+                providerConnectionId: ProviderConnectionIdSchema.parse('6a37defb-c9fd-46bd-8b59-5a341cf630a9'),
+                modelId: 'claude-sonnet',
+            } }, choice)).toBeUndefined();
         });
 
         it('reads not-ready Agents by the shared picker rule: placed and opening setup, never a fresh choice', () => {

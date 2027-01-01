@@ -179,7 +179,7 @@ export const RemoteHostsCollectionList = React.memo(function RemoteHostsCollecti
             testID={`settings.remoteHosts.hostRow.${host.id}`}
             title={host.name}
             subtitle={hostTargetLine(host)}
-            icon={(
+            icon={rail ? <Icon name="desktop" color={theme.colors.text.secondary} /> : (
                 <HappierCollectionListMark rowRole="catalogRow">
                     <Icon name="desktop" size={20} color={theme.colors.text.secondary} />
                 </HappierCollectionListMark>
@@ -197,7 +197,7 @@ export const RemoteHostsCollectionList = React.memo(function RemoteHostsCollecti
             testID="settings.remoteHosts.accessRow"
             title={t('settingsRemoteHostsPage.accessTitle')}
             subtitle={t('settingsRemoteHostsPage.accessRowSubtitle')}
-            icon={(
+            icon={rail ? <Icon name="key" color={theme.colors.text.secondary} /> : (
                 <HappierCollectionListMark rowRole="catalogRow">
                     <Icon name="key" size={20} color={theme.colors.text.secondary} />
                 </HappierCollectionListMark>
@@ -252,11 +252,7 @@ const RemoteHostDraftRow = React.memo(function RemoteHostDraftRow() {
             testID="settings.remoteHosts.rail.draft"
             titles={remoteHostDraftTitle}
             placeholder={t('settingsRemoteHostsPage.newHostTitle')}
-            mark={(
-                <HappierCollectionListMark>
-                    <Icon name="desktop" size={20} color={theme.colors.text.secondary} />
-                </HappierCollectionListMark>
-            )}
+            mark={<Icon name="desktop" color={theme.colors.text.secondary} />}
         />
     );
 });

@@ -10,6 +10,14 @@ export function isConnectedAccountSignedOut(status: ConnectedServiceCredentialHe
 }
 
 /**
+ * Whether a signed-out account's way to sign in no longer exists, so that it can only be connected another way or
+ * removed: the Home keeps such an account (a sign-in from an older Happier) without a method to run again.
+ */
+export function isConnectedAccountSignInRetired(account: Readonly<{ status?: unknown; authenticationModeId?: string | null }>): boolean {
+    return account.authenticationModeId === null && isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(account.status));
+}
+
+/**
  * DISPLAY parse for a connected-service credential status. Returns the status
  * only when it is an EXPLICIT, recognized value; `null`, `undefined`, `''` and
  * any unrecognized string all become `null` — no pill, no health claim, no

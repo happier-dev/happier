@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
@@ -11,8 +13,13 @@ import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, SESSION_PENDING_TIMED_RES
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import {
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions';
 
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
@@ -61,7 +68,7 @@ describe("Send at reset in a Session on another person's computer", () => {
     afterEach(() => { vi.restoreAllMocks(); });
     afterAll(async () => { try { await app?.close(); } finally { await harness?.close(); } });
 
-    async function createMachine(accountId: string, more: Readonly<{ installationPublicKey?: Uint8Array<ArrayBuffer>; signInId?: string }> = {}) {
+    async function createMachine(accountId: string, more: Readonly<{ installationMlDsa65PublicKey?: Uint8Array<ArrayBuffer>; signInId?: string }> = {}) {
         return db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(), active: true, lastActiveAt: new Date(), ...more,
             metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
@@ -83,7 +90,7 @@ describe("Send at reset in a Session on another person's computer", () => {
     async function startByAgent(guestId: string, friendId: string, machine: Machine, privateKey: Uint8Array) {
         const bearer = await auth.createToken(guestId, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
         const { id: signInId } = await db.accountSignIn.findFirstOrThrow({ where: { accountId: guestId }, orderBy: { createdAt: 'desc' } });
-        await createMachine(guestId, { signInId, installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) });
+        await createMachine(guestId, { signInId, installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) });
         const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
         const answer = await send(bearer, `/v1/actions/${actionId}/execution-authorization`, { v: 1, machineId: machine.id, startsWithoutSignIn: true, envelope: {
             v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId: machine.id }, input: { directory: { kind: 'path', path: '/workspace' },
@@ -110,8 +117,8 @@ describe("Send at reset in a Session on another person's computer", () => {
         const friend = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const guestToken = await createAccountTokenForTests(guest.id, { kind: 'account', authority: 'present_user' });
         const friendToken = await createAccountTokenForTests(friend.id, { kind: 'account', authority: 'present_user' });
-        const keys = tweetnacl.sign.keyPair();
-        const machine = await createMachine(friend.id, { installationPublicKey: new Uint8Array(keys.publicKey) });
+        const keys = installationKeyPairFixture();
+        const machine = await createMachine(friend.id, { installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) });
         await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: guest.id, accessLevel: 'view', createdByAccountId: friend.id } });
         const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
         const createSealedSession = async () => {

@@ -62,6 +62,8 @@ describe('SessionDetailsPanel (keep mounted tabs)', () => {
     it('publishes pin/unpin affordances that change real tab state and retain the file icon', async () => {
         const screen = await mountPanel(runtime);
         const { t } = await import('@/text');
+        // One file alone folds the tab strip into its own header; a second one brings the strip back.
+        await act(async () => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab('b.txt'), { intent: 'pinned' }));
         await act(async () => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab('a.txt'), { intent: 'preview' }));
         const pin = screen.findHostByTestId('session-details-tab-pin-file_a.txt');
         expect(pin?.props.accessibilityLabel).toBe(`${t('session.detailsPanel.pinTabA11y')}: a.txt`);
@@ -131,6 +133,8 @@ describe.each([true, false])('SessionDetailsPanel exact-Home Board action (Home 
             </SessionBoardControllerProvider></runtime.Wrapper>;
         }
         const screen = await renderScreen(<Panel />);
+        // The launchers stand on the tab strip, which one file alone folds away.
+        await act(async () => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab('b.txt'), { intent: 'pinned' }));
         await act(async () => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab('a.txt'), { intent: 'pinned' }));
         await flushHookEffects({ cycles: 30 });
         expect(screen.findHostByTestId('session-details-open-board')).toBeNull();

@@ -1,5 +1,6 @@
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
-import { canRetryTriageOutsideTakeV1, type TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
+import { triageEntryRowKey } from '../../projection/listWindow.js';
+import type { TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
 import type { TriageBulkSessionsPhaseV1, TriageBulkUnavailableReasonV1 } from '../../sessions/bulkEntrySessionsController.js';
 
 export type TriageBulkEntryOutcomeV1 = ReturnType<
@@ -39,23 +40,39 @@ export function isTriageBulkEntryOutcomeIncompleteV1(outcome: TriageBulkEntryOut
         || outcome.directSend === 'uncertain';
 }
 
-const TASK_TAKEN_FIRST_CODES_V1: readonly string[] = ['task_version_conflict', 'task_not_ready', 'task_claim_lost'];
+const TASK_TAKEN_FIRST_CODES_V1: readonly string[] = ['task_version_conflict', 'task_not_ready', 'task_claim_lost', 'task_review_pending'];
 
 /** The Task owner refused this start's Take: somebody was faster, so pressing again with the same facts can't win. */
 export function wasTriageTaskTakenFirstV1(start: TriageStartEntrySessionResultV1): boolean {
-    return start.type === 'linkPending' && (start.takeRefusal !== undefined
-        || (start.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(start.outsideTake))
-        || start.failure?.codes.some((code) => TASK_TAKEN_FIRST_CODES_V1.includes(code)) === true);
+    if (start.type !== 'linkPending') return false;
+    const take = start.outsideTake;
+    if (take !== undefined) {
+        return take.status === 'task_claimed'
+            || (take.status === 'refused' && TASK_TAKEN_FIRST_CODES_V1.includes(take.reason));
+    }
+    return start.takeRefusal !== undefined
+        || start.failure?.codes.some((code) => TASK_TAKEN_FIRST_CODES_V1.includes(code)) === true;
+}
+
+export function readTriageTaskChoicesV1(start: TriageStartEntrySessionResultV1) {
+    return start.type === 'linkPending' && start.outsideTake?.status === 'task_choices' ? start.outsideTake.choices : null;
+}
+
+/** The one Session a press started, by the first entry it works on. What was left out is said beside it. */
+export function readTriageOneStartedSessionV1(phase: TriageBulkSessionsPhaseV1) {
+    if (phase.kind !== 'settled' || phase.results.length !== 1 || phase.unavailableKeys.length > 0 || phase.refusals.length > 0) return null;
+    const result = phase.results[0]!;
+    if (result.status !== 'settled') return null;
+    const { start, entries } = result.outcome;
+    const refused = new Set(entries.flatMap(entry => entry.takeRefusal === undefined ? [] : [triageEntryRowKey(entry.entryRef)]));
+    const title = result.unit.entries.find(entry => !refused.has(triageEntryRowKey(entry.entryRef)))?.presentation.label;
+    return title === undefined || (start.type !== 'linked' && start.type !== 'opened') ? null : { sessionId: start.sessionId, title };
 }
 
 /** The one Session a press started, with nothing left out: it is named and opened, not counted. */
 export function readTriageOnlyStartedSessionV1(phase: TriageBulkSessionsPhaseV1) {
-    if (phase.kind !== 'settled' || phase.results.length !== 1 || phase.unavailableKeys.length > 0 || phase.refusals.length > 0) return null;
-    const result = phase.results[0]!;
-    if (result.status !== 'settled' || result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1)) return null;
-    const { start } = result.outcome;
-    const title = result.unit.entries[0]?.presentation.label;
-    return title === undefined || (start.type !== 'linked' && start.type !== 'opened') ? null : { sessionId: start.sessionId, title };
+    return phase.kind === 'settled' && phase.results.some(result => result.status === 'settled'
+        && result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1)) ? null : readTriageOneStartedSessionV1(phase);
 }
 
 /** Pressing this Take again can change nothing: its Session started, or somebody else has the Task. */
@@ -93,7 +110,8 @@ export function summarizeTriageBulkSettlementV1(input: Readonly<{
             continue;
         }
         const start = result.outcome.start;
-        if (start.type === 'creationPending') {
+        if (start.type === 'creationPending' || ('delivery' in start && start.delivery === 'outcomeUnknown')
+            || hasUnconfirmedTake(start)) {
             unknown += 1;
             continue;
         }
@@ -103,7 +121,10 @@ export function summarizeTriageBulkSettlementV1(input: Readonly<{
             notStarted += 1;
             continue;
         }
-        opened += 1;
+        // These Takes started no work, even if a native Session had already been created for them.
+        const allTakesRefused = start.type === 'linkPending' && start.outsideTakeRefusals !== undefined
+            && result.outcome.entries.every(entry => entry.takeRefusal !== undefined);
+        if (!allTakesRefused && readTriageTaskChoicesV1(start) === null && !wasTriageTaskTakenFirstV1(start)) opened += 1;
         incompleteEntries += result.outcome.entries.filter(
             isTriageBulkEntryOutcomeIncompleteV1,
         ).length;
@@ -114,6 +135,11 @@ export function summarizeTriageBulkSettlementV1(input: Readonly<{
         notStarted,
         left: input.unavailableCount + input.refusalCount + incompleteEntries,
     });
+}
+
+function hasUnconfirmedTake(start: TriageStartEntrySessionResultV1): boolean {
+    return start.type === 'linkPending'
+        && start.outsideTakeRefusals?.some(({ refusal }) => refusal.status === 'uncertain') === true;
 }
 
 function sessionOutcome(result: TriageStartEntrySessionResultV1): TriageBulkEntryOutcomeV1['session'] {
@@ -143,8 +169,25 @@ export function projectTriageBulkEntryOutcomesV1(input: Readonly<{
     compose: TriageBulkComposeOutcomeV1;
 }>): readonly TriageBulkEntryOutcomeV1[] {
     const send = directSendOutcome(input.start);
+    const refusals = new Map(('outsideTakeRefusals' in input.start ? input.start.outsideTakeRefusals ?? [] : [])
+        .map(({ entryRef, refusal }) => [triageEntryRowKey(entryRef), refusal]));
+    const primaryTake = input.start.type === 'linkPending' ? input.start.outsideTake : undefined;
+    const releaseFailures = new Map((input.start.type === 'openPending' ? input.start.taskReleaseFailures ?? [] : [])
+        .map(({ entryRef, failure }) => [triageEntryRowKey(entryRef), failure]));
+    const stoppedBeforeLink = hasUnconfirmedTake(input.start);
     return input.entries.map((entry, index) => {
-        const link: TriageBulkEntryOutcomeV1['link'] = index === 0
+        const key = triageEntryRowKey(entry.entryRef);
+        const takeRefusal = refusals.get(key) ?? (index === 0 && primaryTake?.status === 'task_claimed' ? primaryTake : undefined);
+        if (takeRefusal !== undefined) {
+            const uncertain = takeRefusal.status === 'uncertain';
+            return {
+                entryRef: entry.entryRef, session: uncertain ? sessionOutcome(input.start) : 'notCreated',
+                attachment: uncertain ? 'uncertain' : 'refused', link: 'notAttempted',
+                newSessionSeed: 'notRequested', directSend: 'notRequested', takeRefusal,
+            };
+        }
+        const taskReleaseFailure = releaseFailures.get(key);
+        const link: TriageBulkEntryOutcomeV1['link'] = stoppedBeforeLink ? 'notAttempted' : index === 0
             ? input.start.type === 'opened' || input.start.type === 'openPending' || input.start.type === 'linked'
                 ? 'created'
                 : input.start.type === 'linkPending'
@@ -164,6 +207,7 @@ export function projectTriageBulkEntryOutcomesV1(input: Readonly<{
                             : 'notRequested';
         return {
             entryRef: entry.entryRef,
+            ...(taskReleaseFailure === undefined ? {} : { taskReleaseFailure }),
             session: sessionOutcome(input.start),
             attachment,
             link,
@@ -210,10 +254,6 @@ export const TRIAGE_BULK_UNAVAILABLE_COPY_V1: Readonly<Record<
   newSessionUnavailable: {
     key: 'plugins.triage.surface.bulk.newSessionUnavailable',
     fallback: 'The New Session surface did not settle on something a session can be started from.',
-  },
-  checkoutRequiresNewSessionAuthoring: {
-    key: 'plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring',
-    fallback: 'This action needs a new checkout. Use Attach to New Session so you can choose where to create it.',
   },
   sharedPlacementIncompatible: {
     key: 'plugins.triage.surface.bulk.sharedPlacementIncompatible',
@@ -264,6 +304,11 @@ export const TRIAGE_BULK_UNAVAILABLE_COPY_V1: Readonly<Record<
   },
 });
 
+
+export const TRIAGE_SEVERAL_TASKS_COPY_V1 = {
+    key: 'plugins.triage.surface.actions.severalTasks',
+    fallback: 'Nothing was started: several of your Tasks are about this. Open the one you want done and start it there.',
+} as const;
 
 export const TRIAGE_TASK_TAKEN_FIRST_COPY_V1 = {
     key: 'plugins.triage.tasks.ready.takenFirst',

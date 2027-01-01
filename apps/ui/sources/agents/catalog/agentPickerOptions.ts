@@ -1,7 +1,20 @@
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import type { TranslationKey } from '@/text';
 import type { AgentId } from '@/agents/registry/registryCore';
 import { getAgentCore } from '@/agents/registry/registryCore';
+
+import { resolveBundledAgentIdFromContributionIdentity } from './resolveBundledAgentIdFromContributionIdentity';
+
+/** Exact source for a choice whose Agent title can also name an independent contribution. */
+export function formatQualifiedAgentPickerLabel(identity: PluginContributionIdentityV1, title?: string): string {
+    const bundledId = resolveBundledAgentIdFromContributionIdentity(identity);
+    if (bundledId) return title ?? formatAgentLikeIdForDisplay(bundledId);
+    const qualifiedId = buildQualifiedPluginContributionKey(identity);
+    return joinHappierFacts(title ?? formatAgentLikeIdForDisplay(qualifiedId), qualifiedId);
+}
 
 export type AgentPickerOption = Readonly<{
     agentId: AgentId;

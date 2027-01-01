@@ -6,7 +6,6 @@ import {
     PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT,
 } from "@happier-dev/protocol";
 import { describe, expect, it, vi } from "vitest";
-import tweetnacl from "tweetnacl";
 import { connect, type Socket } from "node:net";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -14,15 +13,12 @@ import { createServer } from "node:http";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { createLocalServicePreviewUpgradeClient } from "./upgradeClient";
 import { proxyLocalServicePreviewWebSocketUpgrade } from "./websocketAdapter";
+import { peerMediationGrantSigningEnv } from "@/testkit/env";
 
 type PreviewTunnelModule = typeof import("./tunnel");
 
 async function loadPreviewTunnelModule(): Promise<PreviewTunnelModule | null> {
     return import("./tunnel.js").catch(() => null) as Promise<PreviewTunnelModule | null>;
-}
-
-function toBase64Url(bytes: Uint8Array): string {
-    return Buffer.from(bytes).toString("base64url");
 }
 
 const preview: LocalServicePreviewResourceV1 = {
@@ -209,15 +205,13 @@ describe("local service preview PMS tunnel opener", () => {
         expect(mod?.createLocalServicePreviewTunnelOpener).toBeTypeOf("function");
         if (!mod?.createLocalServicePreviewTunnelOpener) return;
 
-        const keyPair = tweetnacl.sign.keyPair();
         const relay = createRelayHarness();
         const openTunnel = mod.createLocalServicePreviewTunnelOpener({
             env: {
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "true",
                 [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "5173",
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxFrameBytes]: `${64 * 1024}`,
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
             } as NodeJS.ProcessEnv,
             nowMs: () => 1_000,
             resolvePreviewAccountId: () => "account_1",
@@ -361,7 +355,6 @@ describe("local service preview PMS tunnel opener", () => {
         expect(mod?.createLocalServicePreviewTunnelOpener).toBeTypeOf("function");
         if (!mod?.createLocalServicePreviewTunnelOpener) return;
 
-        const keyPair = tweetnacl.sign.keyPair();
         const relay = createRelayHarness();
         const generatedIds = ["tunnel_1", "sub_a", "sub_b"];
         const openTunnel = mod.createLocalServicePreviewTunnelOpener({
@@ -369,8 +362,7 @@ describe("local service preview PMS tunnel opener", () => {
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "true",
                 [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "5173",
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxFrameBytes]: `${64 * 1024}`,
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
             } as NodeJS.ProcessEnv,
             nowMs: () => 1_000,
             resolvePreviewAccountId: () => "account_1",
@@ -431,15 +423,13 @@ describe("local service preview PMS tunnel opener", () => {
         expect(mod?.createLocalServicePreviewTunnelOpener).toBeTypeOf("function");
         if (!mod?.createLocalServicePreviewTunnelOpener) return;
 
-        const keyPair = tweetnacl.sign.keyPair();
         const relay = createRelayHarness();
         const openTunnel = mod.createLocalServicePreviewTunnelOpener({
             env: {
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "true",
                 [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "5173",
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxFrameBytes]: `${64 * 1024}`,
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
             } as NodeJS.ProcessEnv,
             nowMs: () => 1_000,
             resolvePreviewAccountId: () => "account_1",
@@ -522,15 +512,13 @@ describe("local service preview PMS tunnel opener", () => {
         expect(mod?.createLocalServicePreviewTunnelOpener).toBeTypeOf("function");
         if (!mod?.createLocalServicePreviewTunnelOpener) return;
 
-        const keyPair = tweetnacl.sign.keyPair();
         const relay = createRelayHarness();
         const openTunnel = mod.createLocalServicePreviewTunnelOpener({
             env: {
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "true",
                 [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "5173",
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxFrameBytes]: `${64 * 1024}`,
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
             } as NodeJS.ProcessEnv,
             nowMs: () => 1_000,
             resolvePreviewAccountId: () => "account_1",
@@ -618,15 +606,13 @@ describe("local service preview PMS tunnel opener", () => {
     it("rejects regressive client credit ACKs through the shared duplex session", async () => {
         const mod = await loadPreviewTunnelModule();
         if (!mod?.createLocalServicePreviewTunnelOpener) throw new Error("preview tunnel module unavailable");
-        const keyPair = tweetnacl.sign.keyPair();
         const relay = createRelayHarness();
         const stream = await mod.createLocalServicePreviewTunnelOpener({
             env: {
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "true",
                 [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "5173",
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxFrameBytes]: `${64 * 1024}`,
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
             } as NodeJS.ProcessEnv,
             resolvePreviewAccountId: () => "account_1",
             createRelayTransport: relay.createTransport,
@@ -678,15 +664,13 @@ describe("local service preview PMS tunnel opener", () => {
     it("keeps read and write half-closes independent and rejects writes after endWrite", async () => {
         const mod = await loadPreviewTunnelModule();
         if (!mod?.createLocalServicePreviewTunnelOpener) throw new Error("preview tunnel module unavailable");
-        const keyPair = tweetnacl.sign.keyPair();
         const relay = createRelayHarness();
         const stream = await mod.createLocalServicePreviewTunnelOpener({
             env: {
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "true",
                 [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "5173",
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxFrameBytes]: `${64 * 1024}`,
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: "grant-key-1",
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: toBase64Url(keyPair.secretKey),
+                ...peerMediationGrantSigningEnv(),
             } as NodeJS.ProcessEnv,
             resolvePreviewAccountId: () => "account_1",
             createRelayTransport: relay.createTransport,

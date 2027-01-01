@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
+import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 import { getActionSpec } from './actionSpecs.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
@@ -110,5 +111,84 @@ describe('an Action that the person named on a token', () => {
     expect(required(naming('deployments.rollback'))).toEqual([]);
     expect(required({ ...naming('deployments.rollback'),
       actionPolicy: { 'deployments.bindings.set': { approvalRequiredSurfaces: ['api'] } } })).toEqual(['deployments.bindings.set']);
+  });
+});
+
+describe('saved choices for plugin children of a token Workflow step', () => {
+  it.each([
+    { actionId: 'discussion.rename', named: false },
+    { actionId: 'machines.metadata.update', named: false },
+    { actionId: 'discussion.rename', named: true },
+  ] as const)('runs $actionId with Plugins Allowed and the signed Account choice (named: $named)', ({ actionId, named }) => {
+    const parentActionId = 'plugin:example.workflow-step/run';
+    const grant = named ? naming('workflow.run.start', parentActionId, actionId) : API_TOKEN_FULL_GRANT_V1;
+    const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'signed-root', binding: {
+        serverIdentityId: 'home', accountId: 'person', custodianAccountId: 'person', principalId: 'person',
+        credentialId: 'token', machineId: 'worker', installationId: 'install', actionId: 'workflow.run.start',
+        requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'worker' },
+        grant, patSurface: 'api',
+      },
+    });
+    const initiatingCaller = {
+      kind: 'workflowRun', runId: 'run', startApprovedByOwner: true, stepSavedByOwner: true,
+      authorization: { principal: { kind: 'api', accountId: 'person', principalId: 'person', credentialId: 'token' },
+        admittedPermissionCeiling: 'default' },
+    } as const;
+    const context = call(grant, { surface: 'plugin', externalActionExecutionAuthorization,
+      actionCaller: { kind: 'plugin', pluginId: 'example.workflow-step', contributionLocalId: 'run', initiatingCaller } });
+    const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['plugin'] },
+      actions: named ? { [actionId]: { approvalRequiredSurfaces: ['api'] } } : {} });
+    if (named) expect(asks(actionId, { ...context, surface: 'agent', actionCaller: initiatingCaller }, { settings })).toBe(false);
+    expect(asks(actionId, context, { settings })).toBe(false);
+
+    const pluginAsk = normalizeActionsSettingsV1({ v: 1,
+      actions: { [actionId]: { approvalRequiredSurfaces: named ? ['api', 'plugin'] : ['plugin'] } } });
+    expect(asks(actionId, context, { settings: pluginAsk })).toBe(true);
+    if (named) {
+      expect(asks(actionId, { ...context, actionCaller: initiatingCaller }, { settings: pluginAsk })).toBe(true);
+    }
+  });
+});
+
+describe('named consent for plugin children of a token Workflow step', () => {
+  it.each([
+    { label: 'computer setup with apps', actionId: 'machines.setup.apply', input: { targets: [{ appChildren: [{ action: 'app' }] }] } },
+    { label: 'pull request approval', actionId: 'action.invoke', profileActionId: 'plugin:happier.scm.github/github/pull-request/pending-review-submit',
+      input: { reviewId: '7', verdict: 'approve' } },
+    { label: 'pull request changes requested', actionId: 'action.invoke', profileActionId: 'plugin:happier.scm.github/github/pull-request/pending-review-submit',
+      input: { reviewId: '7', verdict: 'requestChanges' } },
+    { label: 'the Run’s missing profile', actionId: 'discussion.rename', approvalProfileId: 'gone', input: {} },
+    { label: 'the inherited Plugins default', actionId: 'machines.metadata.update', inherited: true, input: {} },
+  ] as const)('uses the existing named-token rule for $label', (scenario) => {
+    const { actionId, input } = scenario;
+    const profileActionId = 'profileActionId' in scenario ? scenario.profileActionId : actionId;
+    const inherited = 'inherited' in scenario;
+    const grant = naming('workflow.run.start', 'plugin:example.workflow-step/run', profileActionId);
+    const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'signed-root', binding: {
+        serverIdentityId: 'home', accountId: 'person', custodianAccountId: 'person', principalId: 'person',
+        credentialId: 'token', machineId: 'worker', installationId: 'install', actionId: 'workflow.run.start',
+        requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'worker' },
+        grant, patSurface: 'api',
+      },
+    });
+    const initiatingCaller = {
+      kind: 'workflowRun', runId: 'run', startApprovedByOwner: true, stepSavedByOwner: true,
+      authorization: { principal: { kind: 'api', accountId: 'person', principalId: 'person', credentialId: 'token' },
+        admittedPermissionCeiling: 'default' },
+    } as const;
+    const context = call(grant, { surface: 'plugin', externalActionExecutionAuthorization,
+      actionCaller: inherited ? initiatingCaller : { kind: 'plugin', pluginId: 'example.workflow-step', contributionLocalId: 'run', initiatingCaller },
+      ...('approvalProfileId' in scenario ? { approvalProfileId: scenario.approvalProfileId } : {}) });
+    const settings = normalizeActionsSettingsV1({ v: 1,
+      approvalWaivedSurfaces: inherited ? {} : { [profileActionId]: ['plugin'] },
+      actions: { [profileActionId]: { approvalRequiredSurfaces: ['api'] } } });
+    expect(asks(actionId, context, { settings, input, profileActionId })).toBe(!inherited);
+    if (inherited) {
+      expect(asks(actionId, { ...context, externalActionCredential: call(API_TOKEN_FULL_GRANT_V1).externalActionCredential })).toBe(true);
+      const pluginAsk = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['plugin'] } } });
+      expect(asks(actionId, context, { settings: pluginAsk, input })).toBe(true);
+    }
   });
 });

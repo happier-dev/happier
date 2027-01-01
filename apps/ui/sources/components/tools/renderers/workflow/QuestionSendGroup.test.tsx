@@ -168,9 +168,8 @@ describe('QuestionSendGroup', () => {
     expect(text).not.toContain('Release notes · Mention it?');
   });
 
-  it('claims nothing about an answer that waits for the computer, and still moves on', async () => {
-    const moveOn = vi.fn();
-    const waits = (id: string) => ({ id, label: `Waits ${id}`, moveOn, send: vi.fn(async () => 'waiting' as const) });
+  it('claims nothing about an answer that waits for the computer', async () => {
+    const waits = (id: string) => ({ id, label: `Waits ${id}`, send: vi.fn(async () => 'waiting' as const) });
     const set = (questions: ReadonlyArray<React.ComponentProps<typeof ReadyQuestionEntry>['question']>) => (
       <QuestionSendGroup>{questions.map(entry => <ReadyQuestionEntry key={entry.id} question={entry} ready />)}</QuestionSendGroup>
     );
@@ -186,14 +185,11 @@ describe('QuestionSendGroup', () => {
     const all = await renderScreen(set([waits('q4'), waits('q5')]));
     await all.pressByTestIdAsync('question-group-send');
     expect(all.findByTestId('question-group-results')).toBeNull();
-    expect(moveOn).toHaveBeenCalledOnce();
   });
 
-  it('moves on after each settled set while the group remains mounted', async () => {
-    const firstMoveOn = vi.fn();
-    const laterMoveOn = vi.fn();
-    const firstSet = [question('q1'), question('q2')].map(entry => ({ ...entry, moveOn: firstMoveOn }));
-    const laterSet = [question('q3'), question('q4')].map(entry => ({ ...entry, moveOn: laterMoveOn }));
+  it('sends a later set after the first one settled while the group remains mounted', async () => {
+    const firstSet = [question('q1'), question('q2')];
+    const laterSet = [question('q3'), question('q4')];
     function workGroup(questions: ReadonlyArray<(typeof firstSet)[number]>) {
       return (
         <QuestionSendGroup>
@@ -207,15 +203,12 @@ describe('QuestionSendGroup', () => {
     expect(screen.findByTestId('question-group-summary')?.props.children).toBe(
       'sessionWork.questions.sentAll:{"count":2}',
     );
-    expect(firstMoveOn).toHaveBeenCalledOnce();
 
     // Work keeps this provider mounted when the section is empty, then shows the later questions in it.
     await screen.update(workGroup([]));
     await screen.update(workGroup(laterSet));
     await screen.pressByTestIdAsync('question-group-send');
     expect(screen.findByTestId('question-group-result:q4')).toBeTruthy();
-    expect(laterMoveOn).toHaveBeenCalledOnce();
-    expect(firstMoveOn).toHaveBeenCalledOnce();
   });
 
   it('shows no send bar while nothing is answered', async () => {

@@ -648,11 +648,11 @@ describe('managed guest CLI source supplier', () => {
       if (new URL(url).pathname.endsWith('/releases')) return Response.json(['0.3.9', '0.3.10-preview.1', '0.4.0-preview.1'].map(version => ({ tag_name: `cli-v${version}`, draft: false, prerelease: true })));
       if (url.includes('/releases/tags/')) return Response.json({ assets: [
         { name: 'checksums-happier-v0.3.10-preview.1.txt', browser_download_url: 'https://downloads.example/checksums.txt' },
-        { name: 'checksums-happier-v0.3.10-preview.1.txt.minisig', browser_download_url: 'https://downloads.example/checksums.txt.minisig' },
+        { name: 'checksums-happier-v0.3.10-preview.1.txt.minisig2', browser_download_url: 'https://downloads.example/checksums.txt.minisig2' },
         { name: 'happier-v0.3.10-preview.1-linux-x64.tar.gz', browser_download_url: 'https://downloads.example/cli.tar.gz' },
       ] });
       expect(init?.credentials).toBe('omit');
-      return new Response(url.endsWith('.minisig') ? 'invalid signature' : `${'a'.repeat(64)}  happier-v0.3.10-preview.1-linux-x64.tar.gz\n`);
+      return new Response(url.endsWith('.minisig2') ? 'invalid signature' : `${'a'.repeat(64)}  happier-v0.3.10-preview.1-linux-x64.tar.gz\n`);
     };
     await expect(resolveManagedGuestCliBuildIdentity({ homeUrl: 'https://home.example', target: { os: 'linux', arch: 'x64' }, homeFetchImpl, fetchImpl,
       readLocalPayloadMetadata: async () => { throw new Error('Public identity must not read controller payload files'); },
@@ -672,7 +672,7 @@ describe('managed guest CLI source supplier', () => {
       if (new URL(url).pathname.endsWith('/releases')) return Response.json([{ tag_name: 'cli-v0.3.10', draft: false, prerelease: false }]);
       if (url.includes('/releases/tags/')) return Response.json({ assets: [
         { name: 'checksums-happier-v0.3.10.txt', browser_download_url: 'https://downloads.example/checksums.txt' },
-        { name: 'checksums-happier-v0.3.10.txt.minisig', browser_download_url: 'https://downloads.example/checksums.txt.minisig' },
+        { name: 'checksums-happier-v0.3.10.txt.minisig2', browser_download_url: 'https://downloads.example/checksums.txt.minisig2' },
         { name: 'happier-v0.3.10-linux-x64.tar.gz', browser_download_url: 'https://downloads.example/cli.tar.gz' },
       ] });
       return new Response('upstream content must stay private', { status });

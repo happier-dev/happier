@@ -1,5 +1,8 @@
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { MachinePoolCapacityWaitV1, MachinePoolWorkerStartV1 } from '@happier-dev/protocol/machines/pools/v1';
+import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
+import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SPAWN_SESSION_ERROR_CODES, SessionLaunchRetiredV1Schema, normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { isDefiniteSpawnPreAdmissionRejection } from '@/session/services/spawnPreAdmissionRejection';
@@ -10,6 +13,38 @@ import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/c
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { WINDOWS_TERMINAL_ACCESS_FAILURE } from '@/daemon/platform/windows/windowsTerminalSpawn';
+
+export class WorkflowSessionCapacityRefusal extends WorkflowSessionCompositionError {
+  constructor(readonly wait: MachinePoolCapacityWaitV1) {
+    super('waiting_for_capacity');
+  }
+}
+
+// The Home checks both receiver reachability and room for this blocker.
+export function readAutomaticWorkflowStartupAvailabilityWait(
+  worker: MachinePoolWorkerStartV1 | undefined, machineId: string,
+): MachinePoolCapacityWaitV1 | undefined {
+  return worker?.startOrigin === 'automatic'
+    ? { kind: 'waiting_for_capacity', poolId: worker.poolId, blockers: [{ machineId, reason: 'machine_busy' }] }
+    : undefined;
+}
+
+/** Replay only a startup the creator refused before attempting the effect. */
+export async function retryWorkflowSessionStartupForCapacity<T>(
+  start: (retry: boolean) => Promise<T>,
+  wait?: (details: MachinePoolCapacityWaitV1) => Promise<void>,
+): Promise<T> {
+  let retry = false;
+  for (;;) {
+    try {
+      return await start(retry);
+    } catch (error) {
+      if (!(error instanceof WorkflowSessionCapacityRefusal) || !wait) throw error;
+      await wait(error.wait);
+      retry = true;
+    }
+  }
+}
 
 /** Retain the creator's existing typed projection, including its retry decision. */
 export function readWorkflowSessionStartupRefusal(error: unknown): Extract<SessionSpawnNewResultV1, { type: 'error' }> | undefined {
@@ -29,10 +64,11 @@ export function readWorkflowSessionStartupRefusal(error: unknown): Extract<Sessi
     ...('agentId' in details ? { agentId: details.agentId } : {}) });
 }
 
-/** Native classification stays at its producer; recovery metadata stays content-free. */
+/** Decode the creator’s refusal for both live and recovered Workflow steps. */
 function workflowSessionStartupRefusalError(
   refusal: Extract<SessionSpawnNewResultV1, { type: 'error' }>, occurredAt: number,
 ): WorkflowSessionCompositionError {
+  if (refusal.code === 'waiting_for_capacity') return new WorkflowSessionCapacityRefusal(refusal.details);
   const launch = 'launchError' in refusal ? refusal.launchError : undefined;
   const provider = 'providerError' in refusal ? refusal.providerError : undefined;
   const code = launch?.code ?? provider?.code ?? refusal.code;
@@ -60,11 +96,19 @@ function workflowSessionStartupRefusalError(
   const runtimeIssueV1 = projectSessionRuntimeIssueMetadataV1({ v: 1, scope: 'primary_session', status: 'failed',
     code, source: failureCause.failureReason === 'usage_limit' ? 'usage_limit' : 'unknown', occurredAt, failureCause,
     ...('agentId' in refusal && refusal.agentId ? { agentId: refusal.agentId } : {}) });
-  const message = launch?.spawnFailure?.errno === WINDOWS_TERMINAL_ACCESS_FAILURE.spawnFailure.errno
-    ? WINDOWS_TERMINAL_ACCESS_FAILURE.errorMessage : code;
+  // The Session creator has already projected the explanation for the requester.
+  const diagnostic = launch && ((launch.failureCause?.failureReason === 'unclassified_provider_error'
+      && launch.failureCause.providerErrorMessage) || launch.spawnFailure || launch.childExit)
+    ? launch.message : undefined;
+  const message = launch?.code === 'acp_permission_intent_unsupported' ? launch.message
+    : launch?.spawnFailure?.errno === WINDOWS_TERMINAL_ACCESS_FAILURE.spawnFailure.errno
+      ? WINDOWS_TERMINAL_ACCESS_FAILURE.errorMessage : diagnostic ?? code;
+  const runtimeIssue = diagnostic && runtimeIssueV1.failureCause
+    ? { ...runtimeIssueV1, failureCause: { ...runtimeIssueV1.failureCause, providerErrorMessage: message } }
+    : runtimeIssueV1;
   const details = provider?.missingPresetSecret
     ? { code: 'provider_secret_missing' as const, missingPresetSecret: provider.missingPresetSecret } : undefined;
-  return new WorkflowSessionCompositionError(code, message, details, undefined, runtimeIssueV1, actionFailureCause);
+  return new WorkflowSessionCompositionError(code, message, details, undefined, runtimeIssue, actionFailureCause);
 }
 
 /** Both live observation and cold recovery consume the original operation's typed result. */
@@ -82,7 +126,8 @@ export function readWorkflowSessionStartupError(operation: ActionOperationSnapsh
   if (code === 'account_settings_unavailable') {
     return Object.assign(new WorkflowSessionCompositionError(code), { retryable: true as const });
   }
-  return new WorkflowSessionCompositionError(code, operation.error?.error ?? code, undefined, undefined, undefined,
+  const refusal = readActionFailurePresentationV1(code, operation.error?.details)?.startRefusal;
+  return new WorkflowSessionCompositionError(code, operation.error?.error ?? code, refusal, undefined, undefined,
     operation.error?.failureCause);
 }
 
@@ -114,13 +159,23 @@ export function rethrowWorkflowSessionStartupFailure(error: unknown, spawnNonce?
   throw error;
 }
 
+export function readFailedWorkflowSessionStartup(execution: WorkflowProgressEnvelopeV1['execution']): ActionOperationSnapshotV1 | undefined {
+  if (execution?.kind !== 'action' || execution.actionId !== 'session.spawn_new' || execution.awaitedOperations?.length !== 1) return undefined;
+  const output = execution.output;
+  return readRetainedWorkflowSessionStartupFailure(
+    output && typeof output === 'object' && 'operation' in output ? output.operation : undefined,
+    execution.awaitedOperations[0]!, execution.actionRequestId,
+  );
+}
+
 /** Terminal startup failure remains a fact after its process-local owner retires. */
 export function readRetainedWorkflowSessionStartupFailure(
-  snapshot: unknown, address: ActionCompletionOperation, creationKey: string,
+  snapshot: unknown, address: ActionCompletionOperation, creationKey: string, accountId?: string,
 ): ActionOperationSnapshotV1 | undefined {
   const parsed = ActionOperationSnapshotV1Schema.safeParse(snapshot);
   return parsed.success && parsed.data.state === 'failed' && parsed.data.operationId === address.operationId
     && parsed.data.actionId === 'session.spawn_new' && parsed.data.scope.machineId === address.machineId
     && parsed.data.requestId === creationKey
+    && (accountId === undefined || parsed.data.scope.accountId === accountId)
     && readWorkflowSessionStartupError(parsed.data) instanceof WorkflowSessionCompositionError ? parsed.data : undefined;
 }

@@ -110,7 +110,7 @@ import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScop
 import { acknowledgeWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 
-const SCM_DIFF_COMMIT_TIMEOUT_MS = 120_000;
+const SCM_LONG_OPERATION_TIMEOUT_MS = 120_000;
 
 const SCM_WRITE_CAPABILITY_METHODS = {
     writeInclude: RPC_METHODS.SCM_CHANGE_INCLUDE,
@@ -209,8 +209,9 @@ async function withRequesterGitIdentity<T extends MachineScmRpcRequest>(method: 
 }
 
 function resolveScmRpcTimeoutMs(method: string): number | undefined {
-    if (method === RPC_METHODS.SCM_DIFF_COMMIT) {
-        return SCM_DIFF_COMMIT_TIMEOUT_MS;
+    if (method === RPC_METHODS.SCM_DIFF_COMMIT || method === RPC_METHODS.SCM_PULL_REQUEST_OPEN_FOR_FILES
+        || method === RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES) {
+        return SCM_LONG_OPERATION_TIMEOUT_MS;
     }
     return undefined;
 }

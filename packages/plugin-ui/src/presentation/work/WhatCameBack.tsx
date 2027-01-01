@@ -6,6 +6,7 @@ import { useOptionalHappierUiPlatform } from '../../environment/context.js';
 import { HappierDecorativeSvg as Svg } from '../content/DecorativeSvg.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { HappierPageSheet } from '../layout/PageSection.js';
+import { HAPPIER_PAPER } from './paper.js';
 import { resolveHappierWorkHost, useHappierWorkTheme, type HappierWorkHost, type HappierWorkTheme } from './workTheme.js';
 
 /** One picture of the result. Two are before and now, in this order; one stands alone. */
@@ -74,7 +75,6 @@ export type WhatCameBackSmallProps = Shared & Readonly<{
 
 /** Lab agents-at-work-1227, story 10 (`.cm-ba`): the pictures lie on clay, on paper of their own in every theme. */
 const TRAY = { light: '#e4b48f', dark: '#a97c5c' } as const;
-const PAPER = { ink: '#3a2a1e', ground: '#fbf6ee', bar: '#efe6d8', address: '#6f655a', edge: 'rgba(60,40,20,0.12)' } as const;
 
 /** What came back, large: the sentence for the person first, then only what there is to show. It reads nothing itself. */
 export const WhatCameBack = memo(function WhatCameBack(props: WhatCameBackProps) {
@@ -125,18 +125,18 @@ function Pictures(props: Readonly<{ pictures: readonly WhatCameBackPicture[]; na
       {pictures.map((picture) => {
         const frame = <>
           {picture.address === undefined ? null : (
-            <View style={{ height: 24, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: PAPER.bar }}>
-              <Text role="backAddress" numberOfLines={1} style={{ color: PAPER.address }}>{picture.address}</Text>
+            <View style={{ height: 24, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: HAPPIER_PAPER.bar }}>
+              <Text role="backAddress" numberOfLines={1} style={{ color: HAPPIER_PAPER.address }}>{picture.address}</Text>
             </View>
           )}
           {picture.picture}
         </>;
-        const paper = { borderRadius: 11, borderWidth: 1, borderColor: PAPER.edge, overflow: 'hidden', backgroundColor: PAPER.ground } as const;
+        const paper = { borderRadius: 11, borderWidth: 1, borderColor: HAPPIER_PAPER.edge, overflow: 'hidden', backgroundColor: HAPPIER_PAPER.ground } as const;
         return (
           <View key={picture.key} style={pictures.length === 1 ? { flexShrink: 1, width: 340 } : { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }}>
             <View style={{ marginLeft: 2, marginBottom: 9, columnGap: 7, ...(narrow ? {} : { flexDirection: 'row', alignItems: 'baseline' }) }}>
-              <Text role="backTitle" style={{ color: PAPER.ink }}>{picture.label}</Text>
-              {picture.detail === undefined ? null : <Text role="standsDetail" style={{ color: PAPER.ink, flexShrink: 1, opacity: 0.86 }}>{picture.detail}</Text>}
+              <Text role="backTitle" style={{ color: HAPPIER_PAPER.ink }}>{picture.label}</Text>
+              {picture.detail === undefined ? null : <Text role="standsDetail" style={{ color: HAPPIER_PAPER.ink, flexShrink: 1, opacity: 0.86 }}>{picture.detail}</Text>}
             </View>
             {picture.open === undefined ? <View style={paper}>{frame}</View>
               : <HappierPressable accessibilityRole="button" accessibilityLabel={picture.open.label} onPress={picture.open.onPress} style={paper}>{frame}</HappierPressable>}

@@ -20,6 +20,7 @@ import {
     installHomeGovernanceBoundaries,
     waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 
@@ -114,6 +115,30 @@ describe('HomeAuthenticationPolicySections', () => {
         expect(harness.requestsFor('/v1/home/policy/set').map(({ input }) => input)).toEqual([
             { expectedRevision: 5, sessionDefaults: null },
         ]);
+    });
+
+    it('saves how long new sessions on this Home collect messages from other sessions', async () => {
+        const { HomeSessionDefaultsSection } = await import('./HomeTeamsPolicySections');
+        const serverId = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'owner', currentAccount: true });
+        const projection = homeGovernanceProjectionFixture();
+        projection.policy = { ...projection.policy, revision: 5 };
+        harness.answer(serverId, '/v1/home/governance/get', { body: projection });
+        harness.answer(serverId, '/v1/home/policy/set', { status: 409, body: { error: 'home_policy_revision_conflict' } });
+        const screen = await renderScreen(<HomeSessionDefaultsSection context={{
+            scope: { serverId, accountId: 'owner' },
+            homeName: 'Home A',
+            projection,
+            mutationsAvailable: true,
+            approvalPending: false,
+            refresh: vi.fn(),
+        }} />);
+
+        const row = 'home-session-defaults-collectMessages';
+        await waitForHomeGovernance(() => expect(screen.getTextContent(screen.findByTestId(row)!)).toContain('leveledSettings.notSet'));
+        await chooseDropdownMenuItem(screen, row, '10');
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/home/policy/set').map(({ input }) => input)).toEqual([
+            { expectedRevision: 5, sessionDefaults: { settings: { sessionMessageCollect: { afterMinutes: 10 } } } },
+        ]));
     });
 
     it('edits Team provider kinds through the Home policy revision owner', async () => {
@@ -625,9 +650,16 @@ describe('HomeAuthenticationPolicySections', () => {
 
         const screen = await renderScreen(<HomePrivateEndpointsSection context={context} ceilingFixed={null} />);
         await screen.pressByTestIdAsync('home-policy-identity-network-mode:private_allowlist');
-        screen.changeTextByTestId('home-policy-identity-network-hostnames', 'idp.corp.example\n');
-        screen.changeTextByTestId('home-policy-identity-network-cidrs', '10.0.0.0/8');
         screen.changeTextByTestId('home-policy-identity-network-ports', '443\n8443');
+        // The Home checks the name and the address it leads to, so either one alone is incomplete.
+        for (const [hostnames, cidrs] of [['idp.corp.example', ''], ['', '10.0.0.0/8']] as const) {
+            screen.changeTextByTestId('home-policy-identity-network-hostnames', hostnames);
+            screen.changeTextByTestId('home-policy-identity-network-cidrs', cidrs);
+            await screen.pressByTestIdAsync('home-policy-identity-network-save');
+            expect(screen.getTextContent()).toContain('homeGovernance.privateEndpointsInvalid');
+            expect(harness.requestsFor('/v1/home/policy/set')).toHaveLength(0);
+        }
+        screen.changeTextByTestId('home-policy-identity-network-hostnames', 'idp.corp.example\n');
         await screen.pressByTestIdAsync('home-policy-identity-network-save');
 
         await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/home/policy/set')).toHaveLength(1));

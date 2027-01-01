@@ -1,3 +1,4 @@
+import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { AutomationEventAdmitInputV1Schema, AutomationEventSourcesListInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -31,6 +32,7 @@ import {
   prepareGithubPreviewSourceRead,
   type GithubAutomationEventCheckpointedPullObserver,
 } from './githubAutomationEventObserver.js';
+import { normalizeGithubWebhookDelivery } from './githubWebhookNormalization.js';
 import { parseGithubRepositoryEventsCursor } from './githubRepositoryEventsCursor.js';
 import { capturedRepositoryPullRequestEvent, capturedRepositoryPullRequestMergedEvent } from './testkit/githubRepositoryPullRequestEvent.fixture.js';
 import { observeGithubDeploymentReviewsV1 } from './githubDeploymentMonitor.js';
@@ -1351,6 +1353,50 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(checkpoints.put).toHaveBeenCalledTimes(puts);
   });
 
+  it('delivers a waiting deployment after the source lost its saved checkpoint row', async () => {
+    const base = definition({ automationId: 'deployments-resumed', sourceSelectorId: sourceSelectorA,
+      eventLocalId: 'automation/deployment-review-v1' });
+    const source: SourceDefinition = { ...base, sourceInstanceId: 'github:repository:77:deployment-review',
+      sourceConfig: { ...base.sourceConfig as Readonly<Record<string, JsonValue>>, deploymentReview: { monitoringMachineId: 'machine-1' } } };
+    // The real Collection rule: a deleted row refuses an 'absent' write.
+    const { collection, control } = createInMemoryAccountCollection({
+      definition: GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION, pluginId: GITHUB_PLUGIN_ID });
+    const rowId = checkpointRow({ automationId: source.automationId, sourceSelectorId: sourceSelectorA,
+      eventLocalId: 'automation/deployment-review-v1' }).id;
+    const admissions: AutomationEventAdmitInput[] = [];
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [source]);
+      if (action === 'automation.event.source.status.report') return {};
+      if (action !== 'automation.event.admit') throw new Error(`Unexpected Action ${action}`);
+      admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
+      return { results: [{ kind: 'admitted', runId: 'run-github-observation', checkpointSafe: true }] };
+    }) };
+    const http = createPluginHttpFixture({ request: async request => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(
+      request.url.includes('/pending_deployments') ? [{ environment: { id: 42, name: 'production' }, current_user_can_approve: true }]
+        : request.url.includes('?') ? { total_count: 1, workflow_runs: [{ id: 81 }] }
+          : { id: 81, run_attempt: 1, repository: { id: 77, full_name: 'acme/widgets' } },
+    )) }) });
+    const manifest = { contributes: { ui: {
+      views: [{ id: 'deployment-review', container: 'appPage', target: { kind: 'app' }, renderer: 'review', title: 'Deployment review' }],
+      renderers: [{ id: 'review', kind: 'reactNative', artifact: 'github-forge-native' }],
+    } } } as const;
+    const run = async () => {
+      const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => 2000, manifest });
+      await observer.runCycle(sourceAttemptContext(observer, observerBackgroundContext({ actions,
+        collection: collection as unknown as CheckpointCollection, http,
+        notifications: { send: vi.fn(async () => ({ deliveries: [], replayed: false })) } })));
+    };
+    await run();
+    expect(admissions).toHaveLength(1);
+    control.tombstone(rowId);
+    expect(control.inspect(rowId)).toMatchObject({ deleted: true });
+
+    await run();
+
+    expect(admissions).toHaveLength(2);
+    expect(control.inspect(rowId)).toMatchObject({ deleted: false });
+  });
+
   it('shares one advancing-clock receipt across checks consumers of the same provider read', async () => {
     const sha = 'a'.repeat(40);
     const providerOccurredAt = Date.parse('2026-08-10T12:00:00Z');
@@ -1496,8 +1542,119 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(readSubject(admissions[1]!)).toEqual(firstSubject);
     expect(http.request.mock.calls.every(([request]) => (request as { url: string }).url.endsWith('/graphql'))).toBe(true);
   });
+  it.each([1, 120])('retries a changed PR head in a list of %i after a partial read and a lost admission answer', async count => {
+    const source = definition({ automationId: 'pr-head', sourceSelectorId: sourceSelectorA,
+      eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle });
+    const opens = { ...definition({ automationId: 'opens-only', sourceSelectorId: sourceSelectorB,
+      eventLocalId: source.eventRef.localId as GithubAutomationEventLocalIdV1 }),
+      filter: { v: 1, all: [{ field: '/pullRequest/action', op: 'in', values: ['opened', 'reopened'] }] } } satisfies ReturnType<typeof definition>;
+    const checkpoints = createCheckpointCollection([]);
+    const changes: AutomationEventAdmitInput[] = [];
+    let now = 2_000;
+    let head = 'a'.repeat(40);
+    let status = 200;
+    let loseAnswer = true;
+    let updatedAt = '1970-01-01T00:00:02.500Z';
+    let unreadable = false;
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [source, opens]);
+      if (action === 'automation.event.source.status.report') return {};
+      if (action === 'automation.event.admit') {
+        changes.push(AutomationEventAdmitInputV1Schema.parse(input));
+        if (loseAnswer) { loseAnswer = false; throw new Error('answer was lost'); }
+        return { results: [changes.length === 2
+          ? { kind: 'blocked', reason: 'occurrenceConflict', checkpointSafe: false }
+          : { kind: 'admitted', runId: 'new-head', checkpointSafe: true }] };
+      }
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+    const fork = { id: 88, full_name: 'octocat/widgets' };
+    const repository = { id: 77, full_name: 'acme/renamed-widgets' };
+    let listSize = count;
+    const pullRequest = (index: number) => ({
+      id: 455 + index, number: 33 + index, state: 'open', draft: false, updated_at: updatedAt,
+      user: { id: 99, login: 'octocat', type: 'User' },
+      head: { sha: index === count - 1 ? head : 'a'.repeat(40), ref: 'fork-branch', repo: fork },
+      base: { sha: 'd'.repeat(40), ref: 'main', repo: repository },
+    });
+    const http = { request: vi.fn(async ({ url, headers }: { url: string; headers?: Record<string, string> }) => {
+      const current = new URL(url);
+      if (current.pathname.endsWith('/events')) return headers?.['If-None-Match']
+        ? { status: 304, headers: {}, body: new Uint8Array() }
+        : { status: 200, headers: { etag: 'same-events' }, body: encode([]) };
+      expect(current.pathname).toBe('/repos/acme/widgets/pulls');
+      expect(current.searchParams.get('per_page')).toBe('100');
+      const page = Number(current.searchParams.get('page') ?? 1);
+      const pages = Math.ceil(listSize / 100);
+      if (page === pages && status !== 200) return { status, headers: {}, body: encode({ message: 'temporarily unavailable' }) };
+      const offset = (page - 1) * 100;
+      current.searchParams.set('page', String(page + 1));
+      return { status: 200,
+        headers: page < pages ? { link: `<${current}>; rel="next"` } : {},
+        body: encode(Array.from({ length: Math.min(100, listSize - offset) }, (_, index) => unreadable && count > 1 && offset + index === 0
+          ? { id: 455, state: 'open' } : pullRequest(offset + index))) };
+    }) };
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
+    const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
+    const cycle = () => observer.runCycle(sourceAttemptContext(observer, context));
+    await cycle();
+    expect(changes).toHaveLength(0);
+    const listRequests = () => http.request.mock.calls.filter(([req]) => new URL(req.url).pathname.endsWith('/pulls'));
+    expect(listRequests()).toHaveLength(Math.ceil(count / 100));
+    head = 'b'.repeat(40);
+    status = 503;
+    now += 60_000;
+    await cycle();
+    expect(changes).toHaveLength(0);
+    status = 200;
+    unreadable = true;
+    now += 60_000;
+    await cycle();
+    updatedAt = '1970-01-01T00:00:02.600Z'; // a comment moved updated_at after Home recorded the first admission
+    now += 60_000;
+    await cycle();
+    now += 60_000;
+    await cycle();
+    expect(changes).toHaveLength(2);
+    expect(changes[0]?.occurredAt).not.toBe(changes[1]?.occurredAt);
+    expect(changes[0]?.occurrenceId).toBe(changes[1]?.occurrenceId);
+    if (count > 1) {
+      const [row] = checkpoints.put.mock.calls.filter(([value]) => value[GITHUB_AUTOMATION_EVENT_CHECKPOINT_FIELD.automationId] === source.automationId).at(-1) ?? [];
+      expect(row?.payload.cursor).toMatchObject({
+        openPullRequestHeads: expect.arrayContaining([{ id: '455', headSha: 'a'.repeat(40) }]),
+      });
+    }
+    expect(changes[1]?.payload).toMatchObject({
+      pullRequest: { id: String(454 + count), action: 'synchronize', headSha: head,
+        headRepository: { repository: 'octocat/widgets' }, baseRepository: { repository: 'acme/renamed-widgets' } },
+    });
+    const delivery = normalizeGithubWebhookDelivery({
+      providerDeliveryId: 'distinct-webhook-delivery-id', receivedAtMs: now,
+      rawBody: encode({ action: 'synchronize', before: 'a'.repeat(40), after: head, repository, pull_request: pullRequest(count - 1) }),
+    });
+    expect(delivery.automationEvents).toContainEqual(expect.objectContaining({
+      occurrenceId: changes[1]?.occurrenceId, occurredAtMs: changes[1]?.occurredAt,
+    }));
+    const missingBefore = normalizeGithubWebhookDelivery({
+      providerDeliveryId: 'old-delivery', receivedAtMs: now,
+      rawBody: encode({ action: 'synchronize', repository, pull_request: pullRequest(count - 1) }),
+    });
+    expect(missingBefore.automationEvents).toContainEqual(expect.objectContaining({
+      occurrenceId: 'github:repository:77:delivery:old-delivery',
+    }));
+    const previousListRequests = listRequests().length;
+    listSize = 0;
+    now += 60_000;
+    await cycle();
+    expect(listRequests()).toHaveLength(previousListRequests + 1);
+    expect(changes).toHaveLength(2);
+  });
+
   it('admits lifecycle and existing projections through one shared checkpointed provider scan', async () => {
-    const lifecycle = definition({ automationId: 'lifecycle', sourceSelectorId: sourceSelectorA, eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle });
+    const lifecycle = { ...definition({ automationId: 'lifecycle', sourceSelectorId: sourceSelectorA,
+      eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle }),
+      filter: { v: 1, all: [{ field: '/pullRequest/action', op: 'eq', value: 'opened' }] } } satisfies ReturnType<typeof definition>;
     const opened = definition({ automationId: 'opened', sourceSelectorId: sourceSelectorB, eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened });
     const push = definition({ automationId: 'push', sourceSelectorId: '00000000-0000-4000-8000-000000000003' });
     const checkpoints = createCheckpointCollection([lifecycle, opened, push].map(source => checkpointRow({ automationId: source.automationId,
@@ -2091,11 +2248,30 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
         return { results: [{ kind: 'admitted', runId: 'preview-run', checkpointSafe: true }] }; }
       throw new Error(`Unexpected Action ${action}`);
     }) };
-    const http = { request: vi.fn(async () => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify([
-      { id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:00.900Z', repo: event.repo, payload: {} }, event,
-    ])) })) };
-    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => 2_000 });
-    await observer.runCycle(sourceAttemptContext(observer, observerBackgroundContext({ actions, collection: checkpoints.collection, http })));
+    let delivered = false;
+    let now = 2_000;
+    const http = { request: vi.fn(async ({ url }: { url: string }) => {
+      const current = new URL(url);
+      const repository = { id: 77, full_name: 'acme/widgets' };
+      const pr = event.payload.pull_request;
+      const body = current.pathname.endsWith('/pulls') ? [{
+        ...pr, state: 'open', updated_at: '1970-01-01T00:00:01.500Z',
+        user: { id: 99, login: 'fixture-actor', type: 'User' },
+        head: { ...pr.head, sha: 'b'.repeat(40), repo: kind === 'fork' ? { id: 78, full_name: 'fork/widgets' } : repository },
+        base: { ...pr.base, repo: repository },
+      }] : [
+        { id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:00.900Z', repo: event.repo, payload: {} },
+        ...(delivered ? [event] : []),
+      ];
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+    }) };
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
+    const cycle = () => observer.runCycle(sourceAttemptContext(observer, observerBackgroundContext({ actions, collection: checkpoints.collection, http })));
+    await cycle();
+    expect(admissions).toEqual([]);
+    delivered = true;
+    now += 60_000;
+    await cycle();
     expect(admissions).toHaveLength(1);
     expect(admissions[0]).toMatchObject({ eventRef: source.eventRef, payload: {
       repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' },
@@ -2104,7 +2280,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
         headRepository: { kind: 'github', repository: kind === 'fork' ? 'fork/widgets' : 'acme/widgets' },
         author: { id: '99', login: 'fixture-actor', kind: 'unsupported' } },
     } });
-    expect(http.request).toHaveBeenCalledTimes(1);
+    expect(http.request).toHaveBeenCalledTimes(4);
   });
 
   it.each([['plugin_action_form_connected_account_options_unavailable', 60_000], ['plugin_action_unavailable', 1_000]])(
@@ -2136,7 +2312,11 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       sourceSelectorId: index === 0 ? sourceSelectorA : sourceSelectorB, eventLocalId }));
     const checkpoints = createCheckpointCollection(sources.map(source => checkpointRow({ automationId: source.automationId,
       sourceSelectorId: source.sourceSelectorId, eventLocalId })));
-    const event = capturedRepositoryPullRequestMergedEvent;
+    const event = { ...capturedRepositoryPullRequestMergedEvent, payload: {
+      ...capturedRepositoryPullRequestMergedEvent.payload, pull_request: {
+        ...capturedRepositoryPullRequestMergedEvent.payload.pull_request, merge_commit_sha: null,
+      },
+    } };
     const closed = { ...structuredClone(event), id: '110', payload: { ...event.payload, action: 'closed',
       number: 34, pull_request: { ...event.payload.pull_request, id: 456, number: 34 } } };
     const admissions: AutomationEventAdmitInput[] = [];
@@ -2154,6 +2334,9 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       const path = new URL(url).pathname;
       if (path.endsWith('/events')) return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify([closed, event,
         { id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:00.900Z', repo: event.repo, payload: {} }])) };
+      if (path.endsWith('/pulls')) {
+        return { status: 200, headers: {}, body: new TextEncoder().encode('[]') };
+      }
       pullReads.push(path);
       if (unavailable) return { status: 503, headers: {}, body: new Uint8Array() };
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ ...event.payload.pull_request,
@@ -2181,6 +2364,8 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       : expect.objectContaining({ pullRequest: expect.objectContaining({ ...fact, action: 'merged' }) })));
     const admitted = admissions.length;
     expect(pullReads).toEqual(['/repos/acme/widgets/pulls/33']);
+    expect(http.request.mock.calls.filter(([req]) => new URL(req.url).pathname.endsWith('/pulls')))
+      .toHaveLength(eventLocalId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle ? 1 : 0);
     now += 60_000;
     await observer.runCycle(sourceAttemptContext(observer, context));
     expect(admissions).toHaveLength(admitted);
@@ -2188,8 +2373,9 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
   });
 
   it.each([[GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged, 403], [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged, 404],
-    [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 403], [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 404]])(
-    'keeps delivering %s when the account may not read pull requests (%i)', async (eventLocalId, status) => {
+    [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 403], [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 404],
+    [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged, 200], [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 200]])(
+    'keeps delivering %s when the pull request can\'t be read or names no merge commit (%i)', async (eventLocalId, status) => {
     const source = definition({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA, eventLocalId });
     const checkpoints = createCheckpointCollection([checkpointRow({ automationId: source.automationId, sourceSelectorId: source.sourceSelectorId, eventLocalId })]);
     const event = capturedRepositoryPullRequestMergedEvent;
@@ -2208,7 +2394,8 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     let now = 2_000;
     const http = { request: vi.fn(async ({ url }: { url: string }) => new URL(url).pathname.endsWith('/events')
       ? { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(events)) }
-      : { status, headers: {}, body: new TextEncoder().encode('{}') }) };
+      : { status, headers: {}, body: new TextEncoder().encode(JSON.stringify(status === 200
+        ? { ...(url.endsWith('/35') ? next : event).payload.pull_request, state: 'closed', merged: false, merge_commit_sha: null } : {})) }) };
     const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
     const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
     await observer.runCycle(sourceAttemptContext(observer, context));
@@ -2848,6 +3035,46 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(checkpoints.put).toHaveBeenCalledTimes(1);
     expect(statuses).toEqual([expect.objectContaining({ kind: 'catalogReconciliation',
       observedRevision: '8', adoptedRevision: '7', state: 'reconciling' })]);
+  });
+
+  it.each([false, true])('admits only newer pull requests after enabling (retained checkpoint: %s)', async retained => {
+    const eventLocalId = GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle;
+    const identity = { automationId: 'automation-a', sourceSelectorId: sourceSelectorA, eventLocalId };
+    const source = { ...definition({ ...identity, triggerRevision: retained ? 2 : 1 }),
+      filterPolicy: 'activePullRequest' as const,
+      observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef, observationStartsAt: 1_500 } };
+    const checkpoints = createCheckpointCollection(retained ? [checkpointRow(identity)] : []);
+    const newer = { ...capturedRepositoryPullRequestEvent, id: 'newer', created_at: '1970-01-01T00:00:02.000Z' };
+    const older = { ...newer, id: 'older', created_at: '1970-01-01T00:00:01.500Z', payload: {
+      ...newer.payload, number: 31, pull_request: { ...newer.payload.pull_request, id: 401, number: 31 },
+    } };
+    const admissions: AutomationEventAdmitInput[] = [];
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [source]);
+      if (action === 'automation.event.source.status.report') return {};
+      if (action === 'automation.event.admit') {
+        admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
+        return { results: [{ kind: 'admitted', runId: 'newer-run', checkpointSafe: true }] };
+      }
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    const http = { request: vi.fn(async ({ url }: { url: string }) => ({
+      status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(
+        new URL(url).pathname.endsWith('/events') ? [newer, older, {
+          id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:01.000Z', repo: newer.repo, payload: {},
+        }] : [],
+      )),
+    })) };
+    let now = 3_000;
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
+    const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toMatchObject([{ payload: { pullRequest: { number: newer.payload.number, action: 'opened' } } }]);
+    expect(checkpoints.rowCount()).toBe(1);
+    expect(http.request).toHaveBeenCalledTimes(2);
+    now += 60_000;
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toHaveLength(1);
   });
 
   it('persists the first baseline of a fresh trigger at Protocol trigger revision zero', async () => {

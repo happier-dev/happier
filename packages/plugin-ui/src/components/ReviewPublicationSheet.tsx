@@ -80,6 +80,7 @@ export type ReviewPublicationBlockedCause =
   | 'reviewMoved'
   | 'reviewHeadUnknown'
   | 'reviewRoundUnavailable'
+  | 'reviewReplaced'
   | 'selectionUnavailable'
   | 'nothingToPublish'
   | 'noFindingChecked'
@@ -114,6 +115,7 @@ export function reviewPublicationBlockedReason(text: PluginTranslate, cause: Rev
     case 'reviewMoved': return text('happier.plugin-ui.reviewPublication.blocked.reviewMoved', 'The pull request has new commits. Review the current commit before publishing this verdict.');
     case 'reviewHeadUnknown': return text('happier.plugin-ui.reviewPublication.blocked.reviewHeadUnknown', 'Publishing waits until the review’s commit can be verified.');
     case 'reviewRoundUnavailable': return text('happier.plugin-ui.reviewPublication.blocked.reviewRoundUnavailable', 'This review round is not ready to publish.');
+    case 'reviewReplaced': return text('happier.plugin-ui.reviewPublication.blocked.reviewReplaced', 'The pull request has another Review now. Open that one to publish.');
     case 'selectionUnavailable': return text('happier.plugin-ui.reviewPublication.blocked.selectionUnavailable', 'A checked finding is no longer open for publishing. Check the findings again.');
     case 'nothingToPublish': return text('happier.plugin-ui.reviewPublication.blocked.nothingToPublish', 'Choose a review type or check a finding to publish.');
     case 'noFindingChecked': return text('happier.plugin-ui.reviewPublication.blocked.noFindingChecked', 'Check at least one finding to publish.');
@@ -162,7 +164,7 @@ function includedByDefault(proposal: ReviewCommentProposalWithBodyV1): boolean {
   return proposal.state === 'proposed' && proposal.finding?.severity !== 'nit' && !proposal.published;
 }
 
-const INITIAL_SELECTION: Readonly<{ choices: ReadonlyMap<string, boolean>; cleared: boolean }> = {
+const INITIAL_SELECTION: Readonly<{ choices: ReadonlyMap<string, boolean>; cleared: boolean; initialIds?: ReadonlySet<string> }> = {
   choices: new Map(),
   cleared: false,
 };
@@ -170,11 +172,16 @@ const INITIAL_SELECTION: Readonly<{ choices: ReadonlyMap<string, boolean>; clear
 /** Keep explicit choices across pages. Clearing the draft leaves later proposals unchecked too. */
 export function useReviewPublicationSelection(
   proposals: readonly ReviewCommentProposalWithBodyV1[],
+  initialSelectedIds?: readonly string[],
 ): readonly [selectedIds: readonly string[], setSelectedIds: (ids: readonly string[]) => void, uncheck: (ids: readonly string[]) => void] {
-  const [selection, setSelection] = useState(INITIAL_SELECTION);
+  const [selection, setSelection] = useState(() => initialSelectedIds === undefined
+    ? INITIAL_SELECTION
+    : { choices: new Map<string, boolean>(), cleared: true, initialIds: new Set(initialSelectedIds) });
   const selectedIds = useMemo(
     () => proposals.filter((proposal) => selection.choices.get(proposal.id)
-      ?? (!selection.cleared && includedByDefault(proposal))).map((proposal) => proposal.id),
+      ?? (selection.initialIds === undefined
+        ? (!selection.cleared && includedByDefault(proposal))
+        : selection.initialIds.has(proposal.id) && !proposal.published)).map((proposal) => proposal.id),
     [selection, proposals],
   );
   const setSelectedIds = useCallback((ids: readonly string[]) => {

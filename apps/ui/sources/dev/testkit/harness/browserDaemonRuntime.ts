@@ -16,8 +16,8 @@ type ClientActionRequest = Parameters<ClientActionExecute>[0];
 type ReverseClient = Readonly<{
     hasConnectedClientRpcHandler(method: string): boolean;
     callConnectedClientRpc(method: string, payload: unknown,
-        options?: Readonly<{ timeoutMs?: number | null; signal?: AbortSignal; onIssued?: () => void;
-            answeringClient?: SocketRpcAnsweringClientV1 }>): Promise<
+        options: Readonly<{ timeoutMs?: number | null; signal?: AbortSignal; onIssued?: () => void;
+            answeringClient?: SocketRpcAnsweringClientV1; principalAccountId: string | undefined }>): Promise<
             Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; error?: string; errorCode?: string }>>;
 }>;
 
@@ -82,7 +82,8 @@ export async function loadBrowserDaemonRuntimeForTests() {
         vi.importActual<{ createBrowserAutomationReverseDispatcher(input: Readonly<{
             getMachineClient(): ReverseClient | null | undefined;
         }>): RuntimeActionExecute }>(reverseSource),
-        vi.importActual<{ createClientActionReverseDispatcher(getMachineClient: () => ReverseClient | null | undefined,
+        vi.importActual<{ readClientActionApprovalOwner(actionId: string): 'receiver' | undefined;
+            createClientActionReverseDispatcher(getMachineClient: () => ReverseClient | null | undefined,
             voiceRun?: VoiceRunActionDispatchRequestV1['voiceRun']):
             (request: Omit<ClientActionRequest, 'execute'> & Partial<Pick<ClientActionRequest, 'execute'>>) => ReturnType<ClientActionExecute> }>(clientSource),
         vi.importActual<{ createUnavailableActionTransportDeps(): ActionExecutorDeps }>(transportsSource),

@@ -3003,6 +3003,18 @@ Missing host attribution or unexpected host
 failures remain errors. This is development-source behavior; loaded-runtime
 validation is a separate check.
 
+In 0.3 development, a non-secret Account setting may declare `levels` to use the
+managed work-settings chooser. A field targeting an Agent uses
+`{ scope: 'agent', places }` with any of `home`, `team`, `group`, `project` and
+`preset`; `preset` must be listed to count. A field targeting the plugin uses
+`{ scope: 'job', places: ['home'] }`. The person's own value is always eligible.
+The Preset editor and the options of one start offer the fields of the chosen
+Agent, and **Started with** shows what counted. Bots and Workflow steps can't
+carry declared fields. The existing qualified settings field id, schema, default and display metadata
+apply. Secret fields, daemon fields and server-specific bindings are
+ineligible. Agent runtimes read the admitted value through their usual Account
+Settings service, including when a Session or Run reopens.
+
 The daemon's existing generation-scoped build cache retains these selected
 registry projections separately from full replies. It shares output-equivalent
 host contexts, but full replies still distinguish locale, Host UI API and
@@ -3275,11 +3287,13 @@ and `services.secrets.readSavedSecret` answers just those references. Queries, b
 sharing and rows that weren't named are refused there. The App saves the changes
 afterwards. When an Action needs nothing of that computer, the result can be
 `{ result }` instead: the finished answer, checked against that Action's own result
-schema, and nothing is sent. The App runs the naming Action only when the listed
+schema, and nothing is sent. A read or an edit of a saved Design is answered this way, so
+the Home checks the person's own access to it. The App runs the naming Action only when the listed
 Action's `personOnly`, `surfaces` and the person's Off and Ask settings allow this
 caller. Off ends the request. In the other cases that computer asks or refuses as
 usual, without the data. When an Agent's call to a listed Action there needs saved
-data, the call becomes an approval request. Once the person approves it in their App,
+data, or a listed `readOnly` Action stops there because the computer has no key for
+the person's Account, the call becomes an approval request. Once the person approves it in their App,
 the App runs the naming Action for that Agent and sends the data with the decision;
 a `{ result }` then goes along as the answer. A decision given outside the App brings
 no data, so the approved call fails with `requester_account_material_unavailable`.
@@ -9924,6 +9938,11 @@ view reads the exact saved-query revision's trust status from Database Workbench
 or agent Session. The view and the Board keep the query reference, and the definition owner
 keeps the query and its trust status.
 
+When a Board widget or saved View page opens a View backed by hosted Product
+Analytics, the App opens the definition under the current Account. The mounted
+Resource reads and observes the existing hosted analytics Action through the
+Account runtime, so the View can open and update without a Machine.
+
 A mounted Product Analytics Trend or Breakdown View on its Collector Machine
 observes commits to the source partition through the existing daemon Action
 watch. On a different Machine the View shows that the Collector is elsewhere.
@@ -10312,7 +10331,8 @@ the existing viewer family, and the mounted singleton `detailsTab` receives its
 File-host purpose only from an exact current private `openableContent` handoff.
 Persisted destination/input and a viewer declaration do not supply that custody.
 Session and Project `detailsTab` destinations also use the existing pushed phone
-detail host. Other pane destinations retain their desktop/tablet admission policy;
+detail host, and a `detailsPane` opens over the whole phone page with Back and
+Close. Other pane destinations retain their desktop/tablet admission policy;
 no author phone opt-in, new manifest field or transport shape is introduced.
 
 Public `StoredImage` supports the host's shared Media stage through an optional
@@ -10986,7 +11006,7 @@ A transcript-only Session widget can be removed through `widgets.item.remove` us
 
 A shown Home widget's frame keeps its place while the body waits for the measured viewport to reach it. The body then mounts through the standard plugin surface host, which reads any Account execution and targeted declarations needed by that mount.
 
-The declaration correlates a viewer field through `connectedAccountPurposeBindings: [{ path, purpose, consumer: { pluginId, localId } }]`. The consumer must identify an explicitly declared current Resource whose purpose advertises the permitted services. The existing purpose admission/materialization owner admits that Resource consumer and uses the viewer's own qualified purpose selection, including an admitted member of a selected group. Changing that selection uses the existing Connected Account preference and lifetime, and can affect other viewer bindings for the same qualified purpose; it is not an instance-only connection edit. Personal pinned references, by contrast, remain instance bindings. The exact target supplies current Resource and service-authentication declarations; a Session pin is resolved before its full credential binding, without granting execution from the pin. Missing connection is a typed Connect requirement; missing declaration or read authority remains unavailable/denied. Shared content retains viewer intent, not the selected private ref or credentials.
+The declaration correlates a viewer field through `connectedAccountPurposeBindings: [{ path, purpose, consumer: { pluginId, localId } }]`. The consumer must identify an explicitly declared current Resource whose purpose advertises the permitted services. That Resource must use `scope: 'surface'`: only a mounted surface carries its viewer, so manifest admission refuses a `connectedAccounts` request on a `global` or `session` Resource. The existing purpose admission/materialization owner admits that Resource consumer and uses the viewer's own qualified purpose selection, including an admitted member of a selected group. Changing that selection uses the existing Connected Account preference and lifetime, and can affect other viewer bindings for the same qualified purpose; it is not an instance-only connection edit. Personal pinned references, by contrast, remain instance bindings. The exact target supplies current Resource and service-authentication declarations; a Session pin is resolved before its full credential binding, without granting execution from the pin. Missing connection is a typed Connect requirement; missing declaration or read authority remains unavailable/denied. Shared content retains viewer intent, not the selected private ref or credentials.
 
 `widgets.item.move` accepts `{ ref, toIndex, area? }` for current-view widget-ordinal reordering, or `{ ref, to: { surface, tabId?, area?, index } }` for owner-native insertion. Project `area` selects main or aside within the same dashboard document; it does not create another Artifact. Board view changes use its existing layout owner. Cross-surface movement admits both authorities, adds through the destination and conditionally removes through the source; refused/unknown outcomes report observed owner state rather than promising a transaction across independent stores. Add retains the caller's instance id and returns the acknowledged qualified reference.
 
@@ -12195,6 +12215,9 @@ tail cursor for both the browse source and the exact project, preserving the
 native record, method and contribution occurrence bindings. Linked `readAfter`
 continues to read the persisted project. Existing contributions can omit the
 field, and the host still accepts cursors carrying a single source digest.
+Secure transcript refresh can continue an accepted tail across a daemon restart
+when the host verifies the exact cursor against the current Session, link, source
+and custody binding. The read runs through the current plugin occurrence.
 
 A bundled External Session source that starts from the oldest page declares
 `transcriptPaging: 'forward'`. A continuing initial page supplies a `tailCursor`
@@ -12220,6 +12243,10 @@ when automatic restoration after daemon restart is disabled. It owns native
 acquisition and release; the Action does not acquire a second resource or roll
 one back on a failed preference write. Viewer expiry still releases demand whose
 old Account can no longer send its detach request.
+
+Automatic restoration can reopen transcript observation before passive status
+demand joins. When it joins the existing observer, the observation reconciler
+reads current status for that link even if the source has made no new changes.
 
 The daemon owns the viewer lease TTL. The UI renews halfway through the remaining
 `expiresAtMs` lifetime and retries a failed renewal halfway through that remaining
@@ -12520,6 +12547,12 @@ posts it to the Task's Discussion under the person's own name, and opens the ord
 private New Session composer in a fresh draft with the title and notes as plain text.
 The composer receives no Task reference, and a note that isn't posted neither holds it back nor is dropped. Triage offers it to the person
 Responsible for somebody else's Task.
+
+In 0.3 development source, `useHostSessionStartReadiness(machine)` from the same entry returns what the App's
+start window says about a Machine before anybody presses Start: ready, asleep, waking, offline or
+unavailable, with the reason and, for a Machine that can be woken, the next step. The start window and
+this hook read the same decision. It returns `null` on a host without it, and the start window then
+says it after the press.
 
 In 0.3 development source, public `SelectionTiles` also exposes operation tiles
 through `variant: 'action'` and `onPress`. `HappierSelectionTiles` owns their
@@ -14612,7 +14645,12 @@ generation; `deviceState` first appears in 1.2. Semantic Host API 1.3 adds
 Project, Session, and Services surfaces and opens the existing Machine file
 browser at that root. The closed request carries no target. The result is a
 checkout-relative path, `cancelled`, or `unavailable` with a typed reason.
-The picker retires with its request or mount. Earlier replies keep their
+The picker retires with its request or mount. Semantic Host API 1.18 has
+`writeClipboardImage` for one PNG. A page has it only where it may write text to
+the clipboard and the App's clipboard takes a picture, which is in a browser or a
+desktop window. A hosted file page asks for 1.18 to get it; a React Native page in a browser has it
+without negotiating. Native copies go through the `clipboard.write` Action, which carries
+text only. A refusal by the platform rejects the call. Earlier replies keep their
 closed method sets. A 1.1 wire negotiation request reaching a 1.0-only
 Host API receives `incompatible_api_version`; there is no silent downgrade.
 An older host's injected single-range controller can instead refuse a later

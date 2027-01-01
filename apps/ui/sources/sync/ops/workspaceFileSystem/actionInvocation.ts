@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1, FilesystemEffectFailureDetailsV1Schema, FilesystemMutationOutputSchema, type FilesystemActionId, type FilesystemMutationActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
@@ -28,7 +28,7 @@ export async function invokeWorkspaceFileSystemAction(
     target: WorkspaceFileSystemRouteTarget,
     actionId: FilesystemActionId,
     input: unknown,
-    options?: Readonly<{ signal?: AbortSignal | null; accountId?: string; timeoutMs?: number | null; delivery?: UiFilesystemActionDelivery['execute']; callerContext?: ActionExecutorContext }>,
+    options?: Readonly<{ signal?: AbortSignal | null; accountId?: string; timeoutMs?: number | null; delivery?: UiFilesystemActionDelivery['execute']; callerContext?: ActionExecutorContext; confirmed?: true }>,
 ): Promise<ActionExecuteResult> {
     const route = projectWorkspaceFileSystemRoute(target);
     const actionInput = target.kind === 'managed' && input !== null && typeof input === 'object'
@@ -70,13 +70,14 @@ export async function invokeWorkspaceFileSystemAction(
         externalActionTarget: { kind: 'machine', machineId: route.machineId },
     } as const;
     try {
-        // Run-now present-user entry: `execute` alone offers the in-place default confirmation.
+        // Reviewed editor saves carry the present person's exact confirmation to this write.
+        const executeForPerson = options?.confirmed ? execute.confirmed : execute;
         const result = options?.callerContext?.executeOrdinaryChildAction
             ? await options.callerContext.executeOrdinaryChildAction(actionId, actionInput, {
                 serverId, ...(expectedAccountId ? { expectedAccountId } : {}),
                 ...(signal ? { signal } : {}), externalActionTarget: context.externalActionTarget,
             })
-            : await execute(actionId, actionInput, context);
+            : await executeForPerson(actionId, actionInput, context);
         // Cancellation stays a rejection for mounted byte-delivery callers; `execute` would
         // otherwise settle an aborted approval wait as a typed failure.
         if (!result.ok) signal?.throwIfAborted();
@@ -96,7 +97,7 @@ export async function invokeWorkspaceFileSystemMutation(
 ): Promise<WorkspaceFileSystemMutationResponse> {
     const result = await invokeWorkspaceFileSystemAction(target, actionId, input, options);
     if (!result.ok) return projectWorkspaceFileSystemActionFailure(result);
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) return { success: false, errorCode: 'approval_required',
         error: 'The Action awaits approval.', approvalArtifactId: approval.data.artifactId };
     const parsed = FilesystemMutationOutputSchema.safeParse(result.result);

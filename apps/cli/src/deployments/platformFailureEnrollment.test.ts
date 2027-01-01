@@ -45,7 +45,7 @@ it.each([
             return { ok: false, errorCode: 'source_unavailable', error: 'Second enrollment refused' };
         }
         const authored = WorkflowTriggerAddRequestV1Schema.parse(input).trigger;
-        if (authored.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in authored) throw new Error('Expected authored Event');
+        if (authored.kind !== 'pluginEvent' || !('sourceInstanceId' in authored)) throw new Error('Expected authored Event');
         if (!isRecord(authored.sourceConfig)) throw new Error('Expected an object source config');
         const definition = { v: 1, sourceInstanceId: authored.sourceInstanceId,
             sourceConfig: retained ? { ...authored.sourceConfig, periodMs: 600000 } : authored.sourceConfig,
@@ -247,7 +247,7 @@ it.each([
                     environmentId: scope.environmentId, targetLinkId: 'target-link', credentialPrincipal: fixture.credentialPrincipal, observingSince: 1 } }) };
         }
         const trigger = WorkflowTriggerAddRequestV1Schema.parse(input).trigger;
-        if (trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in trigger) throw new Error('Expected authored Event');
+        if (trigger.kind !== 'pluginEvent' || !('sourceInstanceId' in trigger)) throw new Error('Expected authored Event');
         authored.push(trigger.observationTransport);
         const id = `trigger-${authored.length}`;
         return { ok: true, result: { triggerId: id, triggerDefinition: { triggerId: id, definition: { v: 1,
@@ -315,7 +315,7 @@ it.each(['enrolled', 'refused'] as const)(
             }
             sequence++;
             const trigger = WorkflowTriggerAddRequestV1Schema.parse(input).trigger;
-            if (trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in trigger) throw new Error('Expected authored Event');
+            if (trigger.kind !== 'pluginEvent' || !('sourceInstanceId' in trigger)) throw new Error('Expected authored Event');
             const id = `trigger-${sequence}`;
             return { ok: true, result: { triggerId: id, triggerDefinition: { triggerId: id, definition: { v: 1,
                 sourceInstanceId: trigger.sourceInstanceId, sourceConfig: trigger.sourceConfig, displayLabel: trigger.displayLabel,

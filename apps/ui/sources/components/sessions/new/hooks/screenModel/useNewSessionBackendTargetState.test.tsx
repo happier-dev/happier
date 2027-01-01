@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, 
 
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
-import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { AgentExecutionTargetV1Schema, buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveSessionStartV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
@@ -108,6 +108,13 @@ const configuredPreferredEntries = [
         subtitle: 'review-bot',
     }),
 ];
+
+function roleCatalogEntriesFixture(entries: readonly (ResolvedBackendCatalogEntry & { enabled: boolean })[]) {
+    return entries.map(entry => ({
+        ...entry,
+        backendTarget: AgentExecutionTargetV1Schema.parse(parseBackendTargetKeyV2(entry.backendTargetKey)),
+    }));
+}
 
 describe('useNewSessionBackendTargetState', () => {
     it('follows the Project Agent before Account fallback, retains unavailable targets, and lets authored picks win', async () => {
@@ -284,7 +291,7 @@ describe('useNewSessionBackendTargetState', () => {
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
         const hook = await renderHook(() => useNewSessionBackendTargetState({ entries: candidates, projectionPhase: 'ready',
             machineTarget: { machineId: machine.id, serverId: home.id, load: false } }));
-        const row = await renderHook(() => useDefaultRoleEngineEntry({ entries: candidates, ready: true, scope }));
+        const row = await renderHook(() => useDefaultRoleEngineEntry({ entries: roleCatalogEntriesFixture(candidates), ready: true, scope }));
         expect(hook.getCurrent().selectedCatalogAgentId).toBe('claude');
         await act(async () => machineAgentInventoryStore.publish(key, { status: 'ready', lastCheckedAt: 1,
             items: candidates.map(entry => MachineAgentInventoryItemSchema.parse({ agentId: entry.agentId, title: entry.title,
@@ -383,7 +390,7 @@ describe('useNewSessionBackendTargetState', () => {
         const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
         const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
-        const entries = [...configuredPreferredEntries];
+        const entries = roleCatalogEntriesFixture(configuredPreferredEntries);
         const row = await renderHook(() => useDefaultRoleEngineEntry({ entries, ready: true, scope }));
         expect(machineAgentInventoryStore.read(key).status !== 'idle').toBe(asked);
         await row.unmount();
@@ -396,9 +403,9 @@ describe('useNewSessionBackendTargetState', () => {
             entries: configuredPreferredEntries, configuredCatalogReady: false,
             machineTarget: { machineId: null, serverId: home.id, load: false },
         }));
-        const rowEntries = (['claude', 'codex'] as const).map(agentId => resolvedEntryFixture({ ...configuredPreferredEntries[0]!,
+        const rowEntries = roleCatalogEntriesFixture((['claude', 'codex'] as const).map(agentId => resolvedEntryFixture({ ...configuredPreferredEntries[0]!,
             backendTarget: { kind: 'backend', backendId: agentId }, backendTargetKey: `agent:happier.agent.${agentId}/${agentId}`,
-            backendId: agentId, agentId, agentCatalogEntry: createResolvedAgentCatalogEntryFixture({ agentId }) }));
+            backendId: agentId, agentId, agentCatalogEntry: createResolvedAgentCatalogEntryFixture({ agentId }) })));
         const row = await renderHook(() => useDefaultRoleEngineEntry({ entries: rowEntries, ready: true, scope }));
         try {
             expect(row.getCurrent()?.agentId).toBe('claude');

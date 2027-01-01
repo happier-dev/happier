@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
@@ -19,9 +21,8 @@ import {
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
-    computeExternalActionRequestEnvelopeDigestV1,
-    encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -92,7 +93,7 @@ describe('deployment candidate receipt E2EE ProjectSource.audience key envelopes
             ],
         });
 
-        const installationKey = nacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const machineId = randomUUID();
         const installationId = randomUUID();
         await db.machine.create({
@@ -100,7 +101,7 @@ describe('deployment candidate receipt E2EE ProjectSource.audience key envelopes
                 id: machineId,
                 accountId: owner.accountId,
                 installationId,
-                installationPublicKey: new Uint8Array(installationKey.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(installationKey.publicKey),
                 metadata: encodePlainMachineStoredContent({
                     host: 'Deploy carrier',
                     platform: 'linux',
@@ -341,7 +342,7 @@ describe('deployment candidate receipt E2EE ProjectSource.audience key envelopes
             ],
         });
 
-        const installationKey = nacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const machineId = randomUUID();
         const installationId = randomUUID();
         await db.machine.create({
@@ -349,7 +350,7 @@ describe('deployment candidate receipt E2EE ProjectSource.audience key envelopes
                 id: machineId,
                 accountId: owner.accountId,
                 installationId,
-                installationPublicKey: new Uint8Array(installationKey.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(installationKey.publicKey),
                 metadata: encodePlainMachineStoredContent({
                     host: 'Deploy carrier',
                     platform: 'linux',

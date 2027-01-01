@@ -135,6 +135,7 @@ const localeFixture = async (t, prefix) => {
     await put(join(uiPackageDir, 'package.json'), '{"name":"@fixture/ui","type":"module"}');
     await put(join(uiPackageDir, 'sources/text/_all.ts'), "export const SUPPORTED_LANGUAGE_CODES = ['en', 'fr'];");
     await put(join(uiPackageDir, 'sources/text/bundledPluginTranslations/fr.generated.ts'), 'export const BUNDLED_PLUGIN_TRANSLATIONS = {};');
+    await put(fixture.path('packages/plugins/design/src/registry/illustrations.json'), '{"items":[]}');
     const publish = async value => {
         await put(join(uiPackageDir, 'sources/text/translations/fr.ts'), `export const fr = { greeting: ${JSON.stringify(value)} };`);
         return prepareLocaleAssets({ uiPackageDir });
@@ -399,14 +400,14 @@ test('exact source asset preparation reuses unchanged outputs after retiring the
     const red = await make('red');
     const green = await make('green');
     const changed = await make('changed', 'deux');
-    assert.match(await run(await make('baseline-red'), undefined, 'baseline RED'), /compiled=9 reused=0/);
-    assert.match(await run(await make('baseline-green'), undefined, 'baseline GREEN'), /compiled=9 reused=0/);
-    assert.match(await run(red, capture, 'paired RED'), /compiled=9 reused=0/);
+    assert.match(await run(await make('baseline-red'), undefined, 'baseline RED'), /compiled=10 reused=0/);
+    assert.match(await run(await make('baseline-green'), undefined, 'baseline GREEN'), /compiled=10 reused=0/);
+    assert.match(await run(red, capture, 'paired RED'), /compiled=10 reused=0/);
     await rm(red.fixture.root, { recursive: true, force: true });
-    assert.match(await run(green, { ...capture, retain: false }, 'paired GREEN'), /compiled=0 reused=9/);
-    assert.match(await run(changed, { ...capture, retain: false }, 'changed translation'), /compiled=2 reused=7/);
+    assert.match(await run(green, { ...capture, retain: false }, 'paired GREEN'), /compiled=0 reused=10/);
+    assert.match(await run(changed, { ...capture, retain: false }, 'changed translation'), /compiled=2 reused=8/);
     assert.match(await run(await make('new-install'), { ...capture, retain: false, installIdentity: 'new-install' },
-        'changed installation'), /compiled=9 reused=0/);
+        'changed installation'), /compiled=10 reused=0/);
     for (const view of [green, changed]) assert.equal((await view.bundles()).length, 2);
     assert.notDeepEqual(await green.bundles(), await changed.bundles());
 
@@ -422,22 +423,133 @@ test('exact source asset preparation reuses unchanged outputs after retiring the
     const workerPaths = publicWorkers.map(path => join(green.uiPackageDir, path));
     const workerTimes = await Promise.all(workerPaths.map(async path => (await stat(path)).mtimeMs));
 
-    assert.match(await run(green, undefined, 'full to Node only', false), /compiled=0 reused=5/);
+    assert.match(await run(green, undefined, 'full to Node only', false), /compiled=0 reused=6/);
     assert.ok(pairedReferencesExist.every(Boolean), 'paired reuse materializes its referenced bundles');
     assert.deepEqual(record(green).outputPaths.toSorted(), sourceOutputs(green).toSorted());
     assert.deepEqual(await Promise.all(workerPaths.map(async path => (await stat(path)).mtimeMs)), workerTimes);
     for (const asset of record(green).assetPaths) assert.ok((await stat(asset)).isFile());
-    assert.match(await run(green, undefined, 'Node only to full'), /compiled=0 reused=9/);
+    assert.match(await run(green, undefined, 'Node only to full'), /compiled=0 reused=10/);
 
     const workerEntry = join(green.uiPackageDir, 'sources/components/atmosphere/atmosphere.worker.ts');
     await green.put(workerEntry, 'globalThis.workerMarker = 2;');
-    assert.match(await run(green, undefined, 'Node only after browser worker edit', false), /compiled=0 reused=5/);
-    assert.match(await run(green, undefined, 'full after browser worker edit'), /compiled=1 reused=8/);
+    assert.match(await run(green, undefined, 'Node only after browser worker edit', false), /compiled=0 reused=6/);
+    assert.match(await run(green, undefined, 'full after browser worker edit'), /compiled=1 reused=9/);
     assert.match(await readFile(join(green.uiPackageDir, SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorker), 'utf8'), /workerMarker=2/);
 
     const nodeOnly = await make('cold-node-only');
-    assert.match(await run(nodeOnly, undefined, 'cold Node only', false), /compiled=5 reused=0/);
+    assert.match(await run(nodeOnly, undefined, 'cold Node only', false), /compiled=6 reused=0/);
     for (const path of publicWorkers) await assert.rejects(stat(join(nodeOnly.uiPackageDir, path)), { code: 'ENOENT' });
     for (const path of sourceOutputs(nodeOnly)) assert.ok((await stat(path)).isFile());
-    assert.match(await run(nodeOnly, undefined, 'first full after cold Node only'), /compiled=4 reused=5/);
+    assert.match(await run(nodeOnly, undefined, 'first full after cold Node only'), /compiled=4 reused=6/);
+});
+
+test('native locale packs exclude protocol schema runtime and zod closures', async t => {
+    const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+    const uiPackageDir = join(repoRoot, 'apps/ui');
+    const fixture = await createTempFixture(t, { prefix: 'happier-locale-closure-' });
+    const outputDirectory = fixture.path('locales');
+    const outputPath = fixture.path('candidate.js');
+    const prepared = await prepareLocaleAssets({
+        uiPackageDir,
+        outputDirectory,
+        outputPath,
+        publicationPath: fixture.path('published.js'),
+        projection: 'native',
+    });
+    const forbidden = prepared.inputPaths.filter(input =>
+        input.includes('/node_modules/zod/')
+        || input.endsWith('/zodRuntimePolicy.ts')
+        || input.endsWith('/actionSpecs.ts')
+        || input.endsWith('/workflowV1.ts'));
+    assert.deepEqual(forbidden, [], 'native locale compilation must stay on pure copy modules without schema or zod closures');
+
+    const map = await readFile(outputPath, 'utf8');
+    const specifier = /"fr": require\(("(?:[^"\\]|\\.)*")\)/u.exec(map);
+    assert.ok(specifier, 'native locale map contains the compiled French asset');
+    const frAssetPath = join(dirname(outputPath), JSON.parse(specifier[1]));
+    const module = { exports: {} };
+    runInNewContext(await readFile(frAssetPath, 'utf8'), { module, exports: module.exports });
+    assert.equal(typeof module.exports.bundle.host.workflows.problem.preExecution.selectionUnavailable, 'string');
+    assert.ok(module.exports.bundle.host.workflows.problem.preExecution.selectionUnavailable.length > 0);
+});
+
+test('locale preparation prunes sibling languages from shared multi-locale tables while preserving target and English fallback', async t => {
+    const fixture = await createTempFixture(t, { prefix: 'happier-locale-prune-' });
+    const uiPackageDir = fixture.path('apps/ui');
+    const put = async (path, contents) => { await mkdir(dirname(path), { recursive: true }); await writeFile(path, contents); };
+    await put(fixture.path('package.json'), '{"private":true,"type":"module"}');
+    await put(join(uiPackageDir, 'package.json'), '{"name":"@fixture/ui","type":"module"}');
+    await put(join(uiPackageDir, 'sources/text/_all.ts'),
+        "export const DEFAULT_LANGUAGE = 'en';\nexport const SUPPORTED_LANGUAGE_CODES = ['en', 'fr', 'de', 'zh-Hans', 'zh-Hant'];");
+    await put(join(uiPackageDir, 'sources/text/translations/sharedFeatureTranslations.ts'), `
+const defaultRequesterLabel = 'DEFAULT_REQUESTER_SENTINEL';
+const frCopy = {
+    title: 'FR_SHARED_KEEP_SENTINEL',
+    greet: ({ label = defaultRequesterLabel } = {}) => label,
+};
+const deCopy = {
+    title: 'DE_SHARED_PRUNE_SENTINEL',
+    greet: ({ label = defaultRequesterLabel } = {}) => label,
+};
+const zhHansCopy = { title: 'ZHHANS_SHARED_SENTINEL' };
+const zhHantCopy = { title: 'ZHHANT_SHARED_SENTINEL' };
+export const languageDisplayNames = {
+    en: 'English',
+    fr: 'Français',
+    de: 'Deutsch',
+};
+export const sharedFeatureTranslations = {
+    en: { title: 'EN_FALLBACK_KEEP_SENTINEL', onlyEnglish: 'EN_ONLY_SENTINEL' },
+    fr: frCopy,
+    de: deCopy /* comment before comma */,
+    'zh-Hans': zhHansCopy,
+    'zh-Hant': zhHantCopy,
+};
+`);
+    await put(join(uiPackageDir, 'sources/text/translations/fr.ts'),
+        "import { languageDisplayNames, sharedFeatureTranslations } from './sharedFeatureTranslations';\nexport const fr = { shared: sharedFeatureTranslations.fr, fallback: sharedFeatureTranslations.en.onlyEnglish, names: languageDisplayNames };");
+    await put(join(uiPackageDir, 'sources/text/translations/de.ts'),
+        "import { sharedFeatureTranslations } from './sharedFeatureTranslations';\nexport const de = { shared: sharedFeatureTranslations.de };");
+    await put(join(uiPackageDir, 'sources/text/translations/zh-Hans.ts'),
+        "import { sharedFeatureTranslations } from './sharedFeatureTranslations';\nexport const zhHans = { shared: sharedFeatureTranslations['zh-Hans'] };");
+    await put(join(uiPackageDir, 'sources/text/translations/zh-Hant.ts'),
+        "import { zhHans } from './zh-Hans';\nimport { sharedFeatureTranslations } from './sharedFeatureTranslations';\nexport const zhHant = { base: zhHans.shared.title, own: sharedFeatureTranslations['zh-Hant'].title };");
+    for (const lang of ['fr', 'de', 'zh-Hans', 'zh-Hant']) {
+        await put(join(uiPackageDir, `sources/text/bundledPluginTranslations/${lang}.generated.ts`),
+            'export const BUNDLED_PLUGIN_TRANSLATIONS = {};');
+    }
+    const outputDirectory = fixture.path('locales');
+    const outputPath = fixture.path('candidate.js');
+    const prepared = await prepareLocaleAssets({
+        uiPackageDir,
+        outputDirectory,
+        outputPath,
+        publicationPath: fixture.path('published.js'),
+        projection: 'native',
+    });
+    const map = await readFile(outputPath, 'utf8');
+    const readLocaleSource = async lang => {
+        const escaped = lang.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const match = new RegExp(`"${escaped}": require\\(("(?:[^"\\\\]|\\\\.)*")\\)`, 'u').exec(map);
+        assert.ok(match, `map contains ${lang}`);
+        return await readFile(join(dirname(outputPath), JSON.parse(match[1])), 'utf8');
+    };
+    const frSource = await readLocaleSource('fr');
+    const frMod = { exports: {} };
+    runInNewContext(frSource, { module: frMod, exports: frMod.exports });
+    assert.equal(frMod.exports.bundle.host.shared.title, 'FR_SHARED_KEEP_SENTINEL', 'French keeps French copy');
+    assert.equal(frMod.exports.bundle.host.shared.greet(), 'DEFAULT_REQUESTER_SENTINEL', 'destructured default helper stays alive');
+    assert.equal(frMod.exports.bundle.host.fallback, 'EN_ONLY_SENTINEL', 'missing French text still falls back to English');
+    assert.equal(frMod.exports.bundle.host.names.de, 'Deutsch', 'plain-text language name map stays intact');
+    assert.equal(frSource.includes('DE_SHARED_PRUNE_SENTINEL'), false, 'French excludes German copy');
+    assert.equal(frSource.includes('ZHHANS_SHARED_SENTINEL'), false, 'French excludes zh-Hans copy');
+
+    const zhHantSource = await readLocaleSource('zh-Hant');
+    const zhHantMod = { exports: {} };
+    runInNewContext(zhHantSource, { module: zhHantMod, exports: zhHantMod.exports });
+    assert.equal(zhHantMod.exports.bundle.host.base, 'ZHHANS_SHARED_SENTINEL', 'zh-Hant preserves zh-Hans base');
+    assert.equal(zhHantMod.exports.bundle.host.own, 'ZHHANT_SHARED_SENTINEL', 'zh-Hant preserves zh-Hant own copy');
+    assert.equal(zhHantSource.includes('DE_SHARED_PRUNE_SENTINEL'), false, 'zh-Hant excludes German copy');
+    assert.ok(prepared.inputPaths.some(p => p.endsWith('sharedFeatureTranslations.ts')),
+        'inputPaths retains shared multi-locale source path for cache invalidation');
 });

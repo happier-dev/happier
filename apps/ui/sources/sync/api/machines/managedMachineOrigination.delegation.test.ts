@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { bindManagedPresetAcquireOriginV1 } from '@happier-dev/cli-common/machines/managed';
-import nacl from 'tweetnacl';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -45,13 +44,13 @@ describe('delegated managed guest command origination', () => {
         const binding = { serverIdentityId: homeId, accountId, actionId, requestId: 'delegated-exec',
             target: { kind: 'machine' as const, machineId: controller.machineId },
             authentication: { kind: 'account' as const, tokenEpoch: 0 } };
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(47));
         const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(53), 'base64url') };
         const provider = { pluginId: 'custom.compute', localId: 'vm' };
         const machine = ManagedMachineFullV1Schema.parse({ id: 'team-guest', homeId, custodianAccountId, controller,
             guestActivityRole: 'manage', ...(carrier === 'available' ? { controllerAccess: {
-                custodian: { accountId: custodianAccountId }, installationPublicKey: encodeBase64(keys.publicKey, 'base64url'),
+                custodian: { accountId: custodianAccountId }, installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url'),
             } } : {}), launch: { provider, schemaVersion: 1, name: 'Team guest', choices: {} },
             allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
             resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-guest' } },
@@ -131,12 +130,12 @@ describe('a Start by somebody who may only use the computer', () => {
         const controller = { machineId: 'company-controller', installationId: 'company-installation' };
         const binding = { serverIdentityId: homeId, accountId, actionId, requestId: 'use-start',
             target: { kind: 'machine' as const, machineId: controller.machineId }, authentication: { kind: 'account' as const, tokenEpoch: 0 } };
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(47));
         const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(53), 'base64url') };
         const provider = { pluginId: 'custom.compute', localId: 'vm' };
         const machine = ManagedMachineFullV1Schema.parse({ id: 'team-guest', homeId, custodianAccountId, controller, guestActivityRole: 'use',
-            controllerAccess: { custodian: { accountId: custodianAccountId }, installationPublicKey: encodeBase64(keys.publicKey, 'base64url') },
+            controllerAccess: { custodian: { accountId: custodianAccountId }, installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url') },
             launch: { provider, schemaVersion: 1, name: 'Team guest', choices: {} }, allocation: 'bound', creationState: 'active',
             desired: 'stop', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
             resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-guest' } } });
@@ -204,7 +203,7 @@ describe('delegated managed preset origination', () => {
                     launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1,
                         name: 'Team VM private launch', choices: {} } },
                 descriptor, custodianAccountId: 'company',
-                installationPublicKey: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
+                installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(3)).publicKey, 'base64url'),
             });
             const publicCarrier = JSON.parse(JSON.stringify(preset)) as Record<string, unknown>;
             expect(publicCarrier).not.toHaveProperty('name');
@@ -278,7 +277,7 @@ describe('delegated managed preset origination', () => {
             const actionId = 'machines.managed.acquire';
             const route = '/v1/actions/machines.managed.acquire';
             const controller = { machineId: 'team-controller', installationId: 'team-controller-installation' };
-            const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37));
+            const keys = installationKeyPairFixture(new Uint8Array(32).fill(37));
             const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
                 secret: encodeBase64(new Uint8Array(32).fill(41), 'base64url') };
             const encryption = await createEncryptionFromAuthCredentials(credentials);
@@ -330,7 +329,7 @@ describe('delegated managed preset origination', () => {
                 if (path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1) {
                     routingReads.push(body);
                     return Response.json({ kind: 'resolved', controller, controllerAccess: {
-                        custodian: { accountId: custodianAccountId }, installationPublicKey: encodeBase64(keys.publicKey, 'base64url'),
+                        custodian: { accountId: custodianAccountId }, installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url'),
                     } });
                 }
                 if (path === `${route}/execution-authorization`) {
@@ -424,7 +423,7 @@ describe('delegated managed preset origination', () => {
         const serverUrl = 'https://delegated-delete.example.test';
         const accountId = 'requester';
         const controller = { machineId: 'company-controller', installationId: 'company-installation' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
         const requestId = 'delegated-delete';
         const token = createAccountTokenForTests(accountId, { currentAccount: true });
         const credentials = { token };
@@ -442,7 +441,7 @@ describe('delegated managed preset origination', () => {
                 launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1,
                     name: 'Team VM private launch', choices: {} } },
             descriptor, custodianAccountId: 'company',
-            installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
+            installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
         });
         const read = {
             machine: { id: 'created-resource', homeId, custodianAccountId: 'company', enrollmentAccountId: accountId,
@@ -471,7 +470,7 @@ describe('delegated managed preset origination', () => {
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, machineId => machineId === controller.machineId
                 ? { ...createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId: 'company',
                     machine: createMachineFixture({ id: machineId, activeAt: Date.now() }) }),
-                installationId: controller.installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64') }
+                installationId: controller.installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') }
                 : null);
             if (path.endsWith('/execution-authorization')) {
                 authorizations += 1;

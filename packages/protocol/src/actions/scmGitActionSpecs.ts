@@ -1,3 +1,5 @@
+import { SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from './actionIds.js';
+import { ScmRepositoryFilesCurrentBranchInputV1Schema, ScmRepositoryFilesCurrentBranchResultV1Schema, ScmRepositoryFilesPullRequestInputV1Schema, ScmRepositoryFilesPullRequestActionResultV1Schema } from '../scm/repositoryFilesPullRequest.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { ScmRepositoryDiscoverRequestSchema, ScmRepositoryDiscoverResponseSchema } from '../scm/repositoryDiscovery.js';
 
@@ -80,6 +82,8 @@ import {
   describeScmChangeDiscardApprovalSummary,
   describeScmCommitBackoutApprovalSummary,
   describeScmCommitCreateApprovalSummary,
+  describeScmCommitFilesApprovalSummary,
+  describeScmPullRequestFilesApprovalSummary,
   describeScmCommitUndoLastApprovalSummary,
   describeScmRemotePublishApprovalSummary,
   describeScmRemotePullApprovalSummary,
@@ -199,6 +203,10 @@ const ScmCommitCreateActionInputSchema = lazyZodSchema(() => z.safeExtend(scm.Sc
 }));
 export type ScmCommitCreateActionInput = z.infer<typeof ScmCommitCreateActionInputSchema>;
 
+const ScmCommitFilesActionInputSchema = lazyZodSchema(() => z.safeExtend(ScmRepositoryFilesCurrentBranchInputV1Schema, {
+  workspace: z.optional(ManagedWorkspaceAddressV2Schema),
+}));
+
 /** Where every list and write of files counts from, also for a Session in a folder inside the repository. */
 const PATHS_COUNT_FROM_REPOSITORY = "Paths count from the repository's own folder, as scm.status.snapshot lists them, not from the Session's folder.";
 
@@ -237,6 +245,9 @@ const worktreeRemoveInputFields = [
   { path: 'discardUncommittedChanges', title: 'Uncommitted changes that may be lost', widget: 'text' },
 ] as const;
 
+const SessionScmLogInputSchema = lazyZodSchema(() => z.safeExtend(scm.ScmLogListRequestSchema, {
+  sessionId: z.optional(SessionTargetV1Schema),
+}));
 const SessionScmStatusInputSchema = lazyZodSchema(() => z.extend(scm.ScmStatusSnapshotRequestSchema, {
   sessionId: z.optional(SessionTargetV1Schema),
 }));
@@ -267,11 +278,12 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   ScmActionSpecDefinition<'scm.change.exclude', typeof scm.ScmChangeApplyRequestSchema, typeof scm.ScmChangeApplyResponseSchema>,
   ScmActionSpecDefinition<'scm.change.discard', typeof ScmChangeDiscardActionInputSchema, typeof scm.ScmChangeDiscardResponseSchema>,
   ScmActionSpecDefinition<'scm.commit.create', typeof ScmCommitCreateActionInputSchema, typeof scm.ScmCommitCreateResponseSchema>,
+  ScmActionSpecDefinition<typeof SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, typeof ScmCommitFilesActionInputSchema, typeof ScmRepositoryFilesCurrentBranchResultV1Schema>,
   ScmActionSpecDefinition<'scm.commit.resolveOutcome', typeof scm.ScmCommitResolveOutcomeRequestSchema, typeof scm.ScmCommitResolveOutcomeResponseSchema>,
   ScmActionSpecDefinition<'scm.commit.undoLast', typeof scm.ScmCommitUndoLastRequestSchema, typeof scm.ScmCommitUndoLastResponseSchema>,
   ScmActionSpecDefinition<'scm.commit.backout', typeof scm.ScmCommitBackoutRequestSchema, typeof scm.ScmCommitBackoutResponseSchema>,
   ScmActionSpecDefinition<'scm.history.entries', ReturnType<typeof z.lazy<typeof ScmHistoryEntriesInputV1Schema>>, ReturnType<typeof z.lazy<typeof ScmHistoryEntriesResponseSchema>>>,
-  ScmActionSpecDefinition<'scm.log.list', typeof scm.ScmLogListRequestSchema, typeof scm.ScmLogListResponseSchema>,
+  ScmActionSpecDefinition<'scm.log.list', typeof SessionScmLogInputSchema, typeof scm.ScmLogListResponseSchema>,
   ScmActionSpecDefinition<'scm.branch.list', typeof branches.ScmBranchListRequestSchema, typeof branches.ScmBranchListResponseSchema>,
   ScmActionSpecDefinition<'scm.branch.create', typeof branches.ScmBranchCreateRequestSchema, typeof branches.ScmBranchCreateResponseSchema>,
   ScmActionSpecDefinition<'scm.branch.checkout', typeof branches.ScmBranchCheckoutRequestSchema, typeof branches.ScmBranchCheckoutResponseSchema>,
@@ -582,6 +594,33 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     },
   }),
   defineScmActionSpec({
+    id: SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1,
+    approval: { result: 'required' },
+    approvalPresentation: { summary: describeScmCommitFilesApprovalSummary, scmRepository: 'commits' },
+    workspaceWrite: true,
+    title: 'Commit files to the current branch',
+    description: 'Write the reviewed file contents and commit exactly those files to the current branch.',
+    safety: 'danger',
+    approvalPolicy: { uiConfirmation: 'direct' },
+    placements: [],
+    bindings: { rpcMethod: SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1 },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
+    sideEffectClass: 'write', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
+    inputSchema: ScmCommitFilesActionInputSchema,
+    outputSchema: ScmRepositoryFilesCurrentBranchResultV1Schema,
+    inputHints: {
+      title: 'Commit files to the current branch',
+      description: 'Provide the reviewed branch, commit and SHA-256 of every existing file. Use null for expected absence.',
+      fields: [
+        { path: 'cwd', title: 'Repository directory', widget: 'text' },
+        { path: 'baseCommit', title: 'Base commit', widget: 'text' },
+        { path: 'baseBranch', title: 'Base branch', widget: 'text' },
+        { path: 'title', title: 'Commit message', widget: 'text' },
+        { path: 'files', title: 'Files', widget: 'json' },
+      ],
+    },
+  }),
+  defineScmActionSpec({
     id: 'scm.commit.resolveOutcome', approval: {result: 'required'},
     title: 'Resolve commit outcome',
     description: 'Inspect a known candidate commit and its expected target history without publishing or retrying it.',
@@ -670,6 +709,8 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   defineScmActionSpec({
     id: 'scm.log.list', returnsContent: 'none', approval: {result: 'required'},
     examples: { voice: { argsExample: '{"limit":5}' } },
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+    executionPlacementForInput: sessionScmExecutionPlacement,
     title: 'Log list',
     description: 'Log list in the explicitly selected source-control repository.',
     safety: 'safe',
@@ -677,7 +718,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     bindings: { rpcMethod: 'scm.log.list' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'read', localRepository: 'read',
-    inputSchema: scm.ScmLogListRequestSchema,
+    inputSchema: SessionScmLogInputSchema,
     outputSchema: scm.ScmLogListResponseSchema,
     inputHints: {
       description: 'Read commit history for the selected repository.',
@@ -1129,6 +1170,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   ScmActionSpecDefinition<'scm.stash.drop', typeof stash.ScmStashDropRequestSchema, typeof stash.ScmStashDropResponseSchema>,
   ScmActionSpecDefinition<'scm.pullRequest.list', typeof ScmPullRequestListRequestSchema, typeof ScmPullRequestListResponseSchema>,
   ScmActionSpecDefinition<'scm.pullRequest.get', typeof SessionScmPullRequestGetInputSchema, typeof ScmPullRequestGetResponseSchema>,
+  ScmActionSpecDefinition<typeof SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1, typeof ScmRepositoryFilesPullRequestInputV1Schema, typeof ScmRepositoryFilesPullRequestActionResultV1Schema>,
   ScmActionSpecDefinition<'scm.pullRequest.openOrReuse', typeof ScmPullRequestOpenOrReuseRequestSchema, typeof ScmPullRequestOpenOrReuseResponseSchema>,
   ScmActionSpecDefinition<'scm.pullRequest.openCompose', typeof ScmPullRequestOpenComposeRequestSchema, typeof ScmPullRequestOpenComposeResponseSchema>,
   ScmActionSpecDefinition<'scm.pullRequest.checkout', typeof ScmPullRequestCheckoutRequestSchema, typeof ScmPullRequestCheckoutResponseSchema>,
@@ -1402,6 +1444,35 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
         { path: 'prReference.number', title: 'Pull request number', widget: 'text' },
         { path: 'prReference.url', title: 'Pull request URL', widget: 'text' },
         { path: 'prReference.headBranch', title: 'Head branch', widget: 'text' },
+      ],
+    },
+  }),
+  defineScmActionSpec({
+    id: SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1,
+    title: 'Open pull request for files',
+    description: 'Commit the supplied files on a new branch and open a pull request. Use a partial result to continue.',
+    approvalPresentation: { summary: describeScmPullRequestFilesApprovalSummary },
+    safety: 'danger',
+    approval: { result: 'optional', flow: 'deferred' },
+    approvalPolicy: { uiConfirmation: 'direct' },
+    workspaceWrite: true,
+    placements: [],
+    bindings: { rpcMethod: SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    sideEffectClass: 'external', changesAccount: false, hostingCredentials: true,
+    inputSchema: ScmRepositoryFilesPullRequestInputV1Schema,
+    outputSchema: ScmRepositoryFilesPullRequestActionResultV1Schema,
+    inputHints: {
+      title: 'Open pull request for files',
+      description: 'Provide the exact file contents and base commit reviewed for the pull request.',
+      fields: [
+        { path: 'cwd', title: 'Repository directory', widget: 'text' },
+        { path: 'baseCommit', title: 'Base commit', widget: 'text' },
+        { path: 'baseBranch', title: 'Base branch', widget: 'text' },
+        { path: 'branchName', title: 'New branch', widget: 'text' },
+        { path: 'title', title: 'Commit or pull request title', widget: 'text' },
+        { path: 'files', title: 'Files to commit', widget: 'json' },
+        { path: 'continuation', title: 'Previous partial result', widget: 'json' },
       ],
     },
   }),
@@ -2345,7 +2416,8 @@ export function isScmMemberFolderRpcMethod(method: string): boolean {
 
 /** The managed workspace carries its exact placement through these RPCs. */
 export function supportsManagedWorkspaceScmRpcMethod(method: string): boolean {
-  return method === RPC_METHODS.SCM_COMMIT_CREATE || method === RPC_METHODS.SCM_REMOTE_PUSH
+  return method === RPC_METHODS.SCM_COMMIT_CREATE || method === RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES
+    || method === RPC_METHODS.SCM_REMOTE_PUSH
     || method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
     || findScmRpcSpec(method)?.localRepository === 'read';
 }
@@ -2374,6 +2446,11 @@ function declaresGitIdentity(schema: z.core.$ZodType): boolean {
     case 'lazy': return declaresGitIdentity((schema as z.core.$ZodLazy)._zod.innerType);
     default: return false;
   }
+}
+
+/** The result contract declared by the Action that owns this RPC method. */
+export function getScmRpcOutputSchema(method: string): z.core.$ZodType | undefined {
+  return findScmRpcSpec(method)?.outputSchema;
 }
 
 function findScmRpcSpec(method: string) {

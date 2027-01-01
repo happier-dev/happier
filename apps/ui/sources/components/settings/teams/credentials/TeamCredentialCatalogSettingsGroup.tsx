@@ -9,6 +9,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { useLockedTeamLabel } from '../useLockedTeamLabel';
 import { teamsUnavailableHomeReason } from '../teamsDirectoryViewState';
 import type { HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import { TeamSignInRequiredLines } from '@/components/teams/entry/TeamSignInRequiredLines';
 import { t } from '@/text';
 import { teamCredentialCatalogConfidenceLabel } from './catalogConfidencePresentation';
 import { teamCredentialCatalogStatusLabel } from './catalogStatusPresentation';
@@ -16,12 +17,13 @@ import { teamCredentialCatalogStatusLabel } from './catalogStatusPresentation';
 import {
     deliveryModeLabel,
     recipientDeliveryMode,
-    resourceStateLabel,
     resourceSharerLabel,
     resourceSourceLabel,
     teamCredentialRecoveryLabel,
     teamCredentialRecoveryPresentation,
 } from './teamCredentialPresentation';
+import { resourceCauseLabel } from './readinessPresentation';
+import { teamCredentialStatusPresentation } from './credentialStatusPresentation';
 import { CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 
 export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCredentialCatalogSettingsGroup(props: Readonly<{
@@ -70,7 +72,11 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         label: t('common.retry'),
         onPress: () => Promise.resolve(props.onRetry?.()).catch(() => undefined),
     } : undefined;
-    const state = !props.catalog.current ? orderedResources.length > 0 ? (
+    const teamSignIns = props.catalog.probe?.teamSignIns ?? [];
+    const signInLines = teamSignIns.length > 0
+        ? <TeamSignInRequiredLines testIDPrefix={`team-credential-catalog:${props.sourceKind}`} signIns={teamSignIns} /> : null;
+    // The Teams that wait for their sign-in say so themselves; what the others share is current.
+    const state = !props.catalog.current && !(signInLines && condition?.reason === 'sign_in_required') ? orderedResources.length > 0 ? (
         <SurfaceFreshnessLine
             testID={`team-credential-catalog-stale:${props.sourceKind}`}
             reason={[t('teams.stale.label'), condition && condition.reason !== 'loading' ? teamsUnavailableHomeReason(condition) : null].filter(Boolean).join(' ')}
@@ -102,12 +108,12 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         const teamName = resource.teamId === null ? null : props.catalog.teamNameById[resource.teamId] ?? t('teams.title');
         const state = teamCredentialCatalogStatusLabel(status)
             // A list asks no computer, so a connection nobody was asked about has no state to report.
-            ?? (isTeamCredentialSourceUnobserved(resource) ? null : resourceStateLabel(resource.readiness));
+            ?? (isTeamCredentialSourceUnobserved(resource) ? null : resourceCauseLabel(resource));
         // A disabled row must still say why it cannot open and what its
         // recovery is; an openable row's destination is the recovery, so
         // the state alone is enough.
         const recoveryLabel = resourceCurrent && recovery !== null
-            ? teamCredentialRecoveryLabel(recovery)
+            ? teamCredentialStatusPresentation(resource).handoff ?? teamCredentialRecoveryLabel(recovery)
             : null;
         const mode = recipientDeliveryMode(resource);
         const delivery = mode ? deliveryModeLabel(mode) : null;
@@ -154,6 +160,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
                     count={props.catalog.current || orderedResources.length > 0 ? orderedResources.length : undefined}
                 />
                 {rows}
+                {signInLines}
                 {state}
             </>
         );
@@ -161,6 +168,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
     return (
         <ItemGroup title={props.title} description={props.description} surface={props.surface}>
             {rows}
+            {signInLines}
             {state}
         </ItemGroup>
     );

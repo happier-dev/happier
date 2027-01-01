@@ -484,7 +484,9 @@ async function executeBrowserControlAction(
         const dispatch = BrowserCommandDispatchResultV1Schema.safeParse(opened).data;
         const refusalCode = isActionExecuteFailure(opened) ? opened.errorCode
             : dispatch?.status === 'failed' ? dispatch.error.code : null;
-        if (!refusalCode || refusalCode === 'sandbox_unavailable' || ((command.data.kind === 'openView' || command.data.kind === 'setTarget')
+        if (!refusalCode || refusalCode === 'sandbox_unavailable'
+            || (command.data.kind === 'openView' && command.data.emulation)
+            || ((command.data.kind === 'openView' || command.data.kind === 'setTarget')
             && command.data.engineOverride === 'managed')) return opened;
         result = dispatchBrowserControlCommand(state, command.data, {
             ...control.readDispatchOptions?.(command.data),

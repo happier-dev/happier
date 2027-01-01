@@ -1,3 +1,4 @@
+import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { projectSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
@@ -39,7 +40,6 @@ import { isInstalledAccountAuthRefusal } from '@/api/connection/createLoopbackRe
 import { DaemonHomeReadinessError } from './peer/iroh/failureClassification';
 import { createManagedActivityInventory, createLiveWorkProducerGroup, type LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { projectDaemonRequesterWorkAttribution } from './lifecycle/requesterWorkAttribution';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createExecutionRunLiveWorkProducer } from './executionRunRegistry';
 import { readMachineName } from '@happier-dev/protocol/machines/machineDisplayNames';
 import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -97,6 +97,7 @@ import { browserClose } from './guard/actuators/browserClose';
 import { serviceStop } from './guard/actuators/serviceStop';
 import { sessionStop as stopGuardSession } from './guard/actuators/sessionStop';
 import { createComputerSessionStop, createGuardSessionRunnerStop } from './guard/actuators/sessionRunnerStop';
+import { settleRestartedTurn } from './sessions/stageObservedExit';
 import { applySessionMemoryCeilingOverrideToMetadata, readSessionMemoryCeilingOverride } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -152,7 +153,7 @@ import { createMachineSessionProjectReclassification, subscribeMachineSessionPro
 import { subscribeActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { getServerProfile, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { reconcileAgentRuntimeRestartDisposition } from './sessions/reconcileAgentRuntimeRestartDisposition';
-import { findTrackedSessionByHappySessionId } from './sessionEncryption/requesterSessionAccountContextCustody';
+import { findTrackedSessionByHappySessionId, readSessionAccountId } from './sessionEncryption/requesterSessionAccountContextCustody';
 import { createDaemonSessionHandoffMetadataBridge } from './sessions/createDaemonSessionHandoffMetadataBridge';
 import { startDaemonHeartbeatLoop } from './lifecycle/heartbeat';
 
@@ -296,8 +297,10 @@ import type {
   ManagedServiceSessionBaseUrlResolver,
   ManagedServiceSessionClientAccessResolver,
 } from '@/plugins/runtime/invocation/services/managedServiceEndpointProjection';
+import { createDaemonBoundHomeIdentityReader } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { createBoundMachineTargetResolver, createCurrentMachineExecutionOriginContextResolver, readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createServerUrlServerFeaturesSnapshotStore, readServerFeaturesSnapshot } from '@/features/serverFeaturesSnapshotStore';
+import { observePluginUiFeatureDecisions } from '@/features/featureDecisionService';
 import { startServerFeaturesSnapshotRefreshLoop } from './serverFeaturesSnapshotRefreshLoop';
 import { resolveMachineConnectionHandover } from './lifecycle/requestDaemonSelfRestart';
 import { createDaemonPeerMediationObservabilityRuntime } from './machine/peerMediationObservabilityRuntime';
@@ -347,9 +350,7 @@ import { createDaemonAgentIsolationEffects } from './agentIsolation/createDaemon
 import { resolveAgentIsolationSharedLaunchCli } from './agentIsolation/memberCliRuntime';
 import { createDaemonPluginDevelopmentReviewApprovalPublisher } from '@/plugins/daemon/developmentReviewApproval';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
-import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { startBackgroundRegistryUpdateCheck } from '@/registries/updates/startBackgroundRegistryUpdateCheck';
-import { createRequiredPluginInstaller } from '@/plugins/daemon/requiredPlugins';
 import { createCliRegistryUpdateCheck } from '@/registries/updates/createCliRegistryUpdateCheck';
 import { createClientActionMachineRpcExecutor } from '@/plugins/runtime/invocation/actions/clientActionMachineRpc';
 import { createMachinePluginDaemonDatabaseLimitsPolicy } from '@/plugins/runtime/context/daemonDatabaseLimitsPolicy';
@@ -359,12 +360,17 @@ import { readTrackedSessionRequester } from './sessionEncryption/requesterSessio
 import { readLiveTrackedSessionRpcContext, withTrackedSessionRpc, withTrackedSessionRpcContext } from './sessionEncryption/withTrackedSessionRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
-import { createDaemonConnectedAccountPurposeBindingRuntime } from './connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
+import {
+  createAgentStartConnectedAccountPurposes,
+  createAgentStartPluginRegistryInputs,
+  createAgentStartRequiredPluginInstaller,
+} from './agentRuntime/foregroundPlugins';
 import { createConnectedAccountActionTeamResourceCatalogReader } from './connectedServices/purposeBindings/actionTeamResourceCatalog';
 import { createTeamCredentialBrokerActionExecutor } from '@/providers/broker/teamCredentialActionExecution';
 import { createTeamCredentialBrokerWatcherRead } from '@/providers/broker/teamCredentialBrokerWatcherRead';
 import { withTeamCredentialActionRuntime } from '@/providers/broker/teamCredentialActionRuntime';
 import { createTeamCredentialBrokerActionPurposeExecutor } from '@/providers/broker/teamCredentialActionClient';
+import { createTeamCredentialDeploymentSourceHandoff } from '@/providers/broker/teamCredentialDeploymentSourceHandoff';
 import { openTeamCredentialProviderBroker } from '@/api/client/providerBrokerApi';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -446,6 +452,7 @@ import {
 import {
   createQualifiedConnectedAccountEstablishedRuntimeOwner,
 } from './connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { createOwnMachineBrokerCredentialOpener } from './connectedServices/brokerMachineCredential';
 import {
   createQualifiedConnectedAccountAttemptTransactionAdapters,
 } from './connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
@@ -453,7 +460,6 @@ import {
   reconcileConnectedServicesProjectionForPluginConsumers as reconcileProjectionAndInvalidateConnectedAccounts,
 } from './connectedServices/purposeBindings/reconcileConnectedServicesProjectionForPluginConsumers';
 import {
-  listQualifiedConnectedAccountGroupsV4,
   listQualifiedConnectedAccountsV4,
   readQualifiedConnectedAccountGroupV4,
   resolveQualifiedConnectedAccountAtomicV4Negotiation,
@@ -983,6 +989,10 @@ export async function startDaemon(
       logger.warn('[DAEMON RUN] Could not clear abandoned deployment registry configs for this daemon');
     }
     const credentials = bootstrapContext.credentials;
+    const openBrokerCredential = createOwnMachineBrokerCredentialOpener({
+      credentials,
+      readServerHttpBaseUrl: readDaemonHomeServerHttpBaseUrl,
+    });
     mutationCredentials = credentials;
     const api = bootstrapContext.api;
     // Authentication can establish a descriptor for a credential-seeded or
@@ -1035,6 +1045,7 @@ export async function startDaemon(
     const externalActionAccountId = readAccountIdFromToken(credentials.token);
     let pluginChangeService: DaemonPluginChangeOwner | null = null;
     const admissionDrain = createDaemonAdmissionDrain({
+      isShutdownRequested: () => homeTransportCancellation.signal.aborted,
       isPluginHandoffQuiescing: () => pluginChangeService?.isQuiescing() === true,
     });
     let workflowRuntime: ReturnType<typeof createProductionDaemonWorkflowRuntime> | null = null;
@@ -1046,20 +1057,28 @@ export async function startDaemon(
       const viewFacts = await browserTryItViewReader?.(view) ?? { actions: [], recordings: [] };
       return { ...viewFacts, ...(machineName ? { machineName } : {}) };
     };
+    const admitWorkflowCheckout: NonNullable<import('@/session/actions/cliActionDeps/types').CliActionDepsParams['admitRequesterArtifactCheckout']> =
+      async (context, ownSessionRunsAsMember) => {
+        const { admitWorkflowCheckoutForSession } = await import('./workflows/workflowStepReports');
+        return admitWorkflowCheckoutForSession(agentIsolation.read, context, ownSessionRunsAsMember);
+      };
     const getWorkflowRuntime = externalActionAccountId
       ? async (scope?: Readonly<{ credentials: StoredCredentials; accountId: string; serverId: string; machineOwnRuntime?: true }>) => {
           const { createProductionDaemonWorkflowRuntime } = await import('./workflows/daemonRuntime');
           if (scope) {
-            return createProductionDaemonWorkflowRuntime({ ...scope, secretSources: authoritativeSecretSources, admissionDrain, readTryItView });
+            return createProductionDaemonWorkflowRuntime({ ...scope, machineOwnerAccountId: externalActionAccountId,
+              secretSources: authoritativeSecretSources, admissionDrain, readTryItView, admitWorkflowCheckout });
           }
           return workflowRuntime ??= createProductionDaemonWorkflowRuntime({
             secretSources: authoritativeSecretSources,
             credentials,
             accountId: externalActionAccountId,
+            machineOwnerAccountId: externalActionAccountId,
             serverId: configuration.activeServerId,
             admissionDrain,
             machineOwnRuntime: true,
             readTryItView,
+            admitWorkflowCheckout,
           });
         }
       : null;
@@ -1142,6 +1161,17 @@ export async function startDaemon(
       openServiceDatabaseFinding: createWorktreeDatabaseFindingPublisher(
         async (request, signal) => await apiMachineForSessions?.openServiceDatabaseFindingPublication(request, signal),
       ),
+      async replaceServiceDatabaseFinding(request) {
+        const lease = pluginReloadController.tryAcquireRuntimeRegistry();
+        if (!lease) return false;
+        try {
+          const handle = lease.registry.projectManagedServices.listProjectServices().find(service =>
+            service.kind === 'workspace' && service.instanceId === request.managedServiceId
+            && service.workspace.machineId === request.machineId && service.homeServerIdentityId === request.homeId);
+          return Boolean(handle?.kind === 'workspace' && handle.requester.accountId === request.accountId && handle.isCurrent()
+            && handle.isServing() && handle.replaceFindingContext?.(request.start));
+        } finally { await lease.release(); }
+      },
       clientActionExecute: createClientActionReverseDispatcher(() => apiMachineForSessions),
       confidentialSecretFill: async (args) => confidentialSecretFill
         ? await confidentialSecretFill(args) : { status: 'refused', code: 'target_unavailable' },
@@ -1307,8 +1337,7 @@ export async function startDaemon(
         logger.debug('[DAEMON RUN] Server-features snapshot refresh failed (non-fatal)', error);
       },
     });
-    const resolveBoundHomeServerIdentityId = () => {
-      if (homeTransportCancellation.signal.aborted) return null;
+    const resolveBoundHomeServerIdentityId = createDaemonBoundHomeIdentityReader(homeTransportCancellation.signal, () => {
       // Home transport authenticates the binding at startup/reconnect.
       // Origin stamps carry that identity; each real use still admits it.
       const boundIdentity = homeIrohTransport?.authenticatedHomeServerIdentityId ?? homeTarget.homeServerIdentityId;
@@ -1317,7 +1346,7 @@ export async function startDaemon(
       return snapshot?.status === 'ready'
         ? snapshot.features.capabilities.serverIdentity.serverIdentityId ?? null
         : null;
-    };
+    });
     const resolvePeerMediationTrustRoots = () => {
       return resolvePeerMediationTrustRootsFromSnapshot(
         serverFeaturesSnapshotStore.getSnapshot(),
@@ -1443,6 +1472,10 @@ export async function startDaemon(
           });
         },
       });
+    observePluginUiFeatureDecisions(
+      serverFeaturesSnapshotStore.subscribe,
+      pluginRegistryProjectionInvalidation.invalidateProjection,
+    );
     const publishDaemonStateForCurrentOwner = (
       state: Parameters<typeof writeDaemonStateForLockOwner>[1],
     ): boolean => {
@@ -1732,6 +1765,10 @@ export async function startDaemon(
         serverFeaturesSnapshotRefreshLoop.stop();
         await daemonServerWorkScheduler?.flushAll(2_000);
       },
+      // Give up local Follow custody before retiring executable plugin generations.
+      releaseMachineConnectivityResources: async () => {
+        await daemonConnectivityCoordinator?.pause();
+      },
       disposePluginRuntimeRegistry: async () => await disposePluginRuntimeRegistry(),
     });
     let archivedManagedCheckoutExitRetry: ReturnType<typeof createArchivedManagedCheckoutExitRetry> | null = null;
@@ -2011,6 +2048,7 @@ export async function startDaemon(
         getAccountEncryptionMode: (signal, options) => api.getAccountEncryptionMode({ ...options, signal }),
         configuration: connectedAccountPersistence.configuration,
         configurationOwner: connectedAccountConfigurationOwner,
+        openBrokerCredential,
         enrichCredentialContext: input => connectedServiceRefreshCoordinator
           ? connectedServiceRefreshCoordinator.enrichQualifiedConnectedAccountCredentialContext(input)
           : Promise.resolve({ status: 'unavailable' as const }),
@@ -2043,7 +2081,9 @@ export async function startDaemon(
         openTunnel: openTeamCredentialQuotaTunnel,
       })(request);
     };
+    const deploymentSourceHandoff = createTeamCredentialDeploymentSourceHandoff();
     const executeTeamCredentialBrokerAction = createTeamCredentialBrokerActionPurposeExecutor({
+      deploymentSourceHandoff,
       get initiatorMachineId() { return machineId; },
       openBroker: async (request, signal, requestHeaders) => await runWithServerHttpBaseUrl(
         readDaemonHomeServerHttpBaseUrl(), () => api.openTeamCredentialProviderBroker(request, { signal, requestHeaders })),
@@ -2056,7 +2096,8 @@ export async function startDaemon(
         })(request);
       },
     });
-    const connectedAccountPurposeBindingRuntime = createDaemonConnectedAccountPurposeBindingRuntime({
+    const connectedAccountPurposeBindingRuntime = createAgentStartConnectedAccountPurposes({
+      credentials,
       credentialOwnerAccountId: readAccountIdFromToken(credentials.token) ?? undefined,
       coordinatorInventoryIsObserved: () => apiMachine?.hasCurrentAccountChangesObserver() === true,
       readQuotaRuntime: () => {
@@ -2066,7 +2107,7 @@ export async function startDaemon(
             () => quotaRuntime.probeGroupQuotaSnapshots(request)),
         } : null;
       },
-      get workerMachineId() { return machineId; },
+      readWorkerMachineId: () => machineId,
       establishedRuntimeOwner: establishedConnectedAccountRuntimeOwner,
       openTeamDirect: teamCredentialDirectMaterialClient.open,
       executeTeamCredentialBrokerAction,
@@ -2084,46 +2125,6 @@ export async function startDaemon(
           account,
           signal,
         }),
-      qualifiedApi: {
-        async listAccountsForServices(services, signal) {
-          signal.throwIfAborted();
-          const result = await listQualifiedConnectedAccountsV4({ token: credentials.token, services, signal,
-            requestPurpose: 'connected-accounts:daemon-coordinator' });
-          signal.throwIfAborted();
-          return result;
-        },
-        async listAccounts(service, signal) {
-          signal.throwIfAborted();
-          const result = await listQualifiedConnectedAccountsV4({
-            token: credentials.token,
-            service,
-            signal,
-            requestPurpose: 'connected-accounts:purpose-binding',
-          });
-          signal.throwIfAborted();
-          return result;
-        },
-        async listGroups(service, signal) {
-          signal.throwIfAborted();
-          const result = await listQualifiedConnectedAccountGroupsV4({
-            token: credentials.token,
-            service,
-            signal,
-          });
-          signal.throwIfAborted();
-          return result;
-        },
-        async readGroup(group, signal) {
-          signal.throwIfAborted();
-          const result = await readQualifiedConnectedAccountGroupV4({
-            token: credentials.token,
-            group,
-            signal,
-          });
-          signal.throwIfAborted();
-          return result;
-        },
-      },
       reloadController: pluginReloadController,
     });
     const connectedAccountRequestAuthRegistry =
@@ -2235,7 +2236,7 @@ export async function startDaemon(
       return machine && targetAdmitted !== undefined ? { machine, admitted: targetAdmitted,
         repositoryCacheSafe: targetRepositoryCacheSafe === true, presetContent: targetPresetContent } : null;
     };
-    const browserRuntimeActionExecute = api.createBrowserRuntimeActionExecutor({
+    const browserRuntimeActionExecute = api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor, {
       observeExecution: request => apiMachineForSessions
         ? apiMachineForSessions.observeActionExecution(request)
         : Promise.resolve({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }),
@@ -2245,7 +2246,6 @@ export async function startDaemon(
     confidentialActionInputs = api.createConfidentialActionInputsExecutor({ secretSources: authoritativeSecretSources,
       machineId: () => machineId, readHostIdentity: resolveCurrentMachineExecutionOriginContext });
     const readPluginRegistrySourceHome = captureServerHttpBaseUrl();
-    const pluginRegistrySourceHost = createCliRegistryHostV1({ credentials, secretSources: authoritativeSecretSources });
     const isolationWorkspaceScope = `${requesterRuntimeServerId}:${resolveAccountSettingsScopeKey(credentials)}`;
     const readIsolationRoots = () => {
       const workspaces = getActiveProjectAccountRowsSnapshot();
@@ -2398,6 +2398,23 @@ export async function startDaemon(
     const readDaemonRequesterWorkAttribution = () => projectDaemonRequesterWorkAttribution(
       machineResourceTarget(), resolveBoundHomeServerIdentityId());
     const pluginRuntimeOwner = createDaemonPluginRuntimeOwner({
+      ...createAgentStartPluginRegistryInputs({
+        happyHomeDir: configuration.happyHomeDir,
+        credentials,
+        secretSources: authoritativeSecretSources,
+        readRegistrySourceHome: readPluginRegistrySourceHome,
+        reloadController: pluginReloadController,
+        connectedAccountPurposes: connectedAccountPurposeBindingRuntime,
+        // Collection and plugin feature decisions use the same live daemon snapshot.
+        resolveServerFeaturesSnapshot: () => serverFeaturesSnapshotStore.getSnapshot(),
+        // The plugin census owns admission if the Home warmup is unavailable.
+        awaitAccountSettingsReadiness: async () => { await accountCatalogReadiness; },
+        accountStorageDependencies: {
+          resolveBaseUrl: readDaemonHomeServerHttpBaseUrl,
+          readTransportIdentity: () => apiMachine?.readServerTransportIdentity() ?? null,
+          isAccountChangesCurrent: () => apiMachine?.hasCurrentAccountChangesFeed() === true,
+        },
+      }),
       connectMcpEventServer,
       localInference: {
         status: async (request) => (await loadLocalInference()).status(request),
@@ -2452,11 +2469,6 @@ export async function startDaemon(
         if (!apiMachineForSessions) throw new Error('Machine service recovery is unavailable');
         await apiMachineForSessions.ensureEnvironmentServices(scope);
       },
-      happyHomeDir: configuration.happyHomeDir,
-      marketplaceRegistryHost: {
-        withSource: (sourceId, use, signal) => runWithServerHttpBaseUrl(readPluginRegistrySourceHome(), () => (signal
-          ? createCliRegistryHostV1({ credentials, secretSources: authoritativeSecretSources, signal }) : pluginRegistrySourceHost).withSource(sourceId, use)),
-      },
       ...(managedResourcePreflight ? { managedResourcePreflight } : {}),
       daemonDatabaseLimits: createMachinePluginDaemonDatabaseLimitsPolicy(),
       resolveCurrentMachineId: () => machineId,
@@ -2472,7 +2484,7 @@ export async function startDaemon(
           const { actionCaller, requesterWorkAttributionV1, externalActionExecutionAuthorization, machineAdmission } = request.context;
           if (actionCaller?.kind === 'plugin' && actionCaller.originSurface === 'background' && !actionCaller.initiatingCaller
             && !externalActionExecutionAuthorization && !machineAdmission && requesterWorkAttributionV1
-            && getActionSpec(request.actionId).bindings?.rpcMethod === RPC_METHODS.MACHINES_SERVICE_DETAIL) {
+            && (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec(request.actionId).bindings?.rpcMethod === RPC_METHODS.MACHINES_SERVICE_DETAIL) {
             const local = readDaemonRequesterWorkAttribution();
             if (local && isDeepStrictEqual(requesterWorkAttributionV1, local)) {
               // This native detail read carries the daemon background requester's held custody.
@@ -2536,12 +2548,7 @@ export async function startDaemon(
         if (!accountId) throw new Error('account_identity_unavailable');
         return accountId;
       },
-      // Account Collection client preflight and plugin-facing feature decisions are
-      // both advisory reads of this existing daemon-owned snapshot. Supplying it once
-      // here keeps a single cache/currentness path; the resolved runtime fans it out.
-      resolveServerFeaturesSnapshot: () => serverFeaturesSnapshotStore.getSnapshot(),
       staleCandidateCleanup: 'exclusiveHome',
-      reloadController: pluginReloadController,
       availabilityReporter: createDaemonPluginAvailabilityReporter({
         credentials,
         getHomeServerIdentityId: resolveBoundHomeServerIdentityId,
@@ -2549,26 +2556,7 @@ export async function startDaemon(
         resolveServerUrl: readDaemonHomeServerHttpBaseUrl,
         signal: homeTransportCancellation.signal,
       }),
-      connectedAccounts: connectedAccountPurposeBindingRuntime.owner,
-      actionFormConnectedAccounts: Object.freeze({
-        admitActionPurposeBindings:
-          connectedAccountPurposeBindingRuntime.admitActionPurposeBindings,
-        resolveBindingIntent:
-          connectedAccountPurposeBindingRuntime.resolveBindingIntent,
-        resolveBindingIntentSelection:
-          connectedAccountPurposeBindingRuntime.resolveBindingIntentSelection,
-        activatePurposeBindings:
-          connectedAccountPurposeBindingRuntime.activatePurposeBindings,
-      }),
       providers: providerOperationsSource,
-      // Wait for the Account warmup attempt so healthy startup sees its hydrated
-      // settings. The plugin census owns admission when Home is unavailable.
-      awaitAccountSettingsReadiness: async () => { await accountCatalogReadiness; },
-      accountStorageDependencies: {
-        resolveBaseUrl: readDaemonHomeServerHttpBaseUrl,
-        readTransportIdentity: () => apiMachine?.readServerTransportIdentity() ?? null,
-        isAccountChangesCurrent: () => apiMachine?.hasCurrentAccountChangesFeed() === true,
-      },
       onInitialRegistryPublished: resolveInitialPluginRegistryPublished,
       awaitInitialRuntimeActivation: async () => {
         await Promise.race([
@@ -2682,13 +2670,15 @@ export async function startDaemon(
     };
     await accountCatalogReadiness;
     const registryUpdateCheck = createCliRegistryUpdateCheck({ credentials, secretSources: authoritativeSecretSources, signal: homeTransportCancellation.signal });
-    const installRequiredPlugins = createRequiredPluginInstaller({
-      happyHomeDir: configuration.happyHomeDir, changeService: pluginRuntimeOwner.changeService,
+    const installRequiredPlugins = createAgentStartRequiredPluginInstaller({
+      happyHomeDir: configuration.happyHomeDir,
+      readRegistrySourceHome: readPluginRegistrySourceHome,
+      changeService: pluginRuntimeOwner.changeService,
     });
     // A Session start tries again what an unreachable catalogue left missing.
     const checkRegistryUpdates = async () => {
       await pluginRuntimeInitialization;
-      await runWithServerHttpBaseUrl(readPluginRegistrySourceHome(), installRequiredPlugins);
+      await installRequiredPlugins();
       await startBackgroundRegistryUpdateCheck(registryUpdateCheck);
     };
     void checkRegistryUpdates()
@@ -2758,7 +2748,6 @@ export async function startDaemon(
         token: credentials.token,
         establishedRuntimeOwner: establishedConnectedAccountRuntimeOwner,
         cleanupAccountHomes: account => scheduleRevokedConnectedAccountHomeCleanup(connectedServiceGroupHomeCleanupScheduler, account),
-        legacyCredentialApi: api,
         resolveV4Support: () =>
           resolveQualifiedConnectedAccountAtomicV4Negotiation(
             serverFeaturesSnapshotStore.getSnapshot(),
@@ -3162,6 +3151,7 @@ export async function startDaemon(
       stopSession,
       stopRequesterSessionForHandoff,
       isSessionAlreadyRunning,
+      waitForSessionStop,
       isSessionRespawnPending,
       isSessionAgentKept,
       sessionRunnerStatus,
@@ -3190,6 +3180,7 @@ export async function startDaemon(
       retryTemporaryThrottleNow,
       cancelTemporaryThrottleRecovery,
       readInputContinuation,
+      registerWorkflowSessionInputRecovery,
       cancelWorkflowSessionInput,
       restoreReattachedSessionTargetRelays,
       reconcileReattachedConnectedServiceCredentialProjection,
@@ -3225,6 +3216,11 @@ export async function startDaemon(
       materializeSessionProcessEnvironment,
       materializeMemberRunConnectedServices,
     } = await startDaemonSessionControlRuntime({
+      // Session stamps name this computer's local Home profile, like the runtime context that checks them.
+      readDaemonRequesterWorkAttribution: () => {
+        const own = readDaemonRequesterWorkAttribution();
+        return own && { ...own, serverId: requesterRuntimeServerId };
+      },
       removeMemberReviewWork,
       ...(startupControl ? { startupControl } : {}),
       ...(startupSessionHosts ? { startupSessionHosts } : {}),
@@ -3673,7 +3669,6 @@ export async function startDaemon(
     const computerStop: Parameters<typeof createComputerSessionStop>[0] = { stopSession: (id, options) => stopSession(id, options),
       withAccess: withGuardAccess, ownSettingsRead: accountCatalogWarmup.settingsReady };
     const stopGuardSessionRunner = createGuardSessionRunnerStop(computerStop);
-    const stopRestartedSession = createComputerSessionStop(computerStop);
     const readGuardEligibility = async (tracked: TrackedSession, signal?: AbortSignal) =>
       withGuardEligibilityAccess(tracked, access => readCurrentSessionEligibility({ access }), signal);
     const guardFacts = createReadGuardFacts({ ...guardSources,
@@ -3956,7 +3951,7 @@ export async function startDaemon(
           { readStorageComposerMediaStageFacts }, { readStorageSessionHandoffFacts }, { resolveCanonicalAbsolutePath },
           { readResidentVoiceModelPackPaths }, { readSessionDraftPresence },
           { createStorageWorktreeOperations }, { createLogRetentionOwner }, { createProjectWorkspaceRetirement },
-          { resolveTrackedSessionRuntimeAgentId }, { resolveVendorResumeIdFromSessionMetadata }, { storagePolicyUnavailableError }] = await Promise.all([
+          { resolveTrackedSessionRuntimeAgentId }, { resolveVendorResumeIdFromSessionMetadata }, { readStoragePolicy, storagePolicyUnavailableError }] = await Promise.all([
           import('@/session/creation/managedSessionDirectories'), import('@/workspaces/projectAccountRows'),
           import('./local/services/inventory/terminalRegistry'), import('./resources/readStorageWorktrees'),
           import('@/transfers/staging/composerMediaStageStore'), import('@/session/handoff/state/sessionHandoffSourceExportStore'),
@@ -3980,6 +3975,7 @@ export async function startDaemon(
             machineId: target.machineId, serverId: target.serverId, activeServerDir,
             initialKeptDueAtMs: metadata?.status === 'ready' ? metadata.metadata.keptDueAtMs : undefined,
             readCredentials: async () => credentials === capturedCredentials ? capturedCredentials : null,
+            readCleanupPeriods: () => readStoragePolicy(resourcesPolicy)?.agentSessionCleanup,
             projectItems: async rows => (await storageRoutes!.getService(target)).projectAgentSessionItems(rows),
             async publishKeptDueAtMs(keptDueAtMs) {
               const current = machineResourceTarget();
@@ -3999,7 +3995,9 @@ export async function startDaemon(
           const agentId = resolveTrackedSessionRuntimeAgentId(tracked);
           const nativeSessionId = (agentId && resolveVendorResumeIdFromSessionMetadata(agentId, tracked.happySessionMetadataFromLocalWebhook))
             || tracked.vendorResumeId;
-          return [{ sessionId: tracked.happySessionId, cwd, running: true, ...(agentId ? { agentId } : {}),
+          return [{ sessionId: tracked.happySessionId, cwd, running: true,
+            requesterAccountId: readSessionAccountId(tracked) ?? target.custodianAccountId,
+            ...(agentId ? { agentId } : {}),
             ...(nativeSessionId ? { nativeSessionId } : {}) }];
         });
         const readProjects = () => {
@@ -4350,6 +4348,8 @@ export async function startDaemon(
         }
         if (workspace.controller.machineId !== machineId
           || workspace.controller.installationId !== requester.bootstrap.attribution.installationId) return;
+        // The runner can exit before the exact Stop settles its checkout custody.
+        await waitForSessionStop(sessionId);
         if (await isSessionAlreadyRunning(sessionId)) {
           archivedManagedCheckoutExitRetry?.defer(sessionId);
           return;
@@ -4834,6 +4834,7 @@ export async function startDaemon(
                   actionOperations: {
                     admit: async (request, signal) => await api.admitTeamCredentialProviderBrokerRequest(request, { signal }),
                     execute: createTeamCredentialBrokerActionExecutor({
+                      deploymentSourceHandoff,
                       purposeBindings: connectedAccountPurposeBindingRuntime,
                       withRuntime: async (read, request) => {
                         const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
@@ -5252,6 +5253,7 @@ export async function startDaemon(
         installExternalSessionHostOperations,
         readMaterializedStateObservationBinding,
         isSessionAlreadyRunning,
+        waitForSessionStop,
         isSessionRespawnPending,
         isSessionAgentKept,
         loadLocalSessionMetadataForHandoff,
@@ -5415,6 +5417,7 @@ export async function startDaemon(
         connectedAccountProviderRequestAuth,
         connectedAccountUsage,
         listProviderConnectedAccountProfiles: connectedAccountPurposeBindingRuntime.listCoordinatorAccounts,
+        listProviderConnectedAccountGroups: connectedAccountPurposeBindingRuntime.listProviderModelPools,
         onAutomationWorkerStarted: (worker: AutomationWorkerHandle) => {
           automationWorker = worker;
           automationActivity.notifyChanged();
@@ -5445,6 +5448,7 @@ export async function startDaemon(
                 const workflowServerIdentityId = resolveWorkflowHomeServerIdentityId();
                 return runtime.createCoordinatorForMachine({ ...input, readInputContinuation, cancelWorkflowSessionInput, managedMachineAction: managedMachinePolicyAdapter, openManagedProjectWorkspace, openRunSandbox,
                   browserRuntimeActionExecute,
+                  readBrowserCredentialTarget: (view, locator) => api.readBrowserCredentialTarget(view, locator),
                   resolveRequesterFolder: async (work, signal) => {
                     const attribution = input.requesterWorkAttributionV1;
                     return attribution && workflowServerIdentityId ? await readRequesterWorkFolder({
@@ -5474,6 +5478,7 @@ export async function startDaemon(
                         serverIdentityId: resolveBoundHomeServerIdentityId() ?? '', serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
                         machineId: input.machineId, installation, isCurrent: input.enrolledRunAdmission?.verifyMachineAdmissionCurrent ?? current,
                         isAcceptedStep: request.isAcceptedStep ?? (() => false),
+                        homeReadConnection: request.homeReadConnection,
                         ...(request.request.signal ? { signal: request.request.signal } : {}) }) : null;
                     const prepared = request.retainedOperation || held ? null : await prepareWorkflowSessionRequester({
                       credentials: request.request.credentials, attribution: stamp,
@@ -5481,16 +5486,20 @@ export async function startDaemon(
                       boundary: { serverId: stamp.serverId, serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
                         happyHomeDir: configuration.happyHomeDir, getObservedServerIdentityId: resolveBoundHomeServerIdentityId },
                       verifyMachineAdmissionCurrent: current,
+                      homeReadConnection: request.homeReadConnection,
                       ...(request.request.signal ? { signal: request.request.signal } : {}),
                     });
                     if (!request.retainedOperation && !prepared && !held) throw Object.assign(new Error('Workflow requester Session authority unavailable'), {
                       code: 'project_requester_credentials_unavailable',
                     });
-                    const handler = createMachineSessionSpawnRpcHandler({ handlers: { spawnSession, stopSession },
-                      serverId: stamp.serverId, awaitAgentSessionOpen });
+                    const handler = createMachineSessionSpawnRpcHandler({ handlers: {
+                      spawnSession: options => spawnSession({ ...options, workflowHomeReadConnection: request.homeReadConnection }),
+                      stopSession,
+                    }, serverId: stamp.serverId, awaitAgentSessionOpen });
                     let startedAsOwn = false;
                     return await runObservedWorkflowSessionStartup(held ? { ...request, actionAdmission: held.admission } : request, { serverId: stamp.serverId, machineId: input.machineId,
                       machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
+                      shutdownSignal: admissionDrain.shutdownSignal,
                       readMachineMetadataSnapshot: () => client.getMachineMetadataSnapshot(),
                       managedMachineAction: managedMachinePolicyAdapter,
                       ...(installation ? { sessionCreationInstallation: installation } : {}),
@@ -5506,6 +5515,7 @@ export async function startDaemon(
                       transport: operation => ({
                         spawn: async (spawnRequest, options) => {
                           if (held && await current()) return await spawnSession({ ...spawnRequest, ...options,
+                            workflowHomeReadConnection: request.homeReadConnection,
                             spawnActionContext: { ...options?.localActionContext, ...operation },
                             projectSetupOperation: { ...operation, actionCaller: options?.localActionContext?.actionCaller } });
                           if (!prepared || !await current()) throw new Error('project_requester_credentials_unavailable');
@@ -5522,7 +5532,8 @@ export async function startDaemon(
                       observeOperation: async (operation, options) => await input.machineActionDirectTargetTransport.invoke(
                         ACTION_OPERATION_RPC_METHODS_V2.get, { operationId: operation.operationId,
                           ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
-                          ...(options.includeSetupReview ? { includeSetupReview: true } : {}) },
+                          ...(options.includeSetupReview ? { includeSetupReview: true } : {}),
+                          ...(options.sinceRevision !== undefined ? { sinceRevision: options.sinceRevision } : {}) },
                         options.signal ? { signal: options.signal } : undefined),
                       cancelOperation: async operation => await input.machineActionDirectTargetTransport.invoke(
                         ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: operation.operationId }),
@@ -5553,8 +5564,10 @@ export async function startDaemon(
               },
             }
           : {}),
-        prepareApiMachineForSessions:
-          machineRpcRouteAttachments.prepareApiMachineForSessions,
+        prepareApiMachineForSessions: client => {
+          machineRpcRouteAttachments.prepareApiMachineForSessions(client);
+          registerWorkflowSessionInputRecovery(client);
+        },
         persistedTakeoverAdmissionWaiter,
         attachPersistedTakeoverAdmissionOwner,
         ...(externalActionIngressOwner
@@ -5625,7 +5638,16 @@ export async function startDaemon(
         // The canonical stop lifecycle serializes this with public Stop/Resume. Home has to confirm each end
         // before a waiting message can start the next runner, so this needs the attached Machine client.
         const retireRestartedSessions = async (): Promise<void> => {
-          if (!machineSyncRuntime.apiMachine) return;
+          const sessionClient = machineSyncRuntime.apiMachineForSessions;
+          if (!sessionClient) return;
+          const stopRestartedSession = createComputerSessionStop({
+            ...computerStop,
+            settleRestartedTurn: mutation => settleRestartedTurn({
+              mutation,
+              enqueueExactTurnEnd: end => sessionClient.enqueueDaemonTerminalExactTurnEnd(end, { awaitDelivery: true }),
+              withFailureTranscript: sessionClient.withObservedExitFailureTranscript,
+            }),
+          });
           const restartRetirementResults =
             await reconcileAgentRuntimeRestartDisposition({
               trackedSessions: trackedSessionsByKey.values(),

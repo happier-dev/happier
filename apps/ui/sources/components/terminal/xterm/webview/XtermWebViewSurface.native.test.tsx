@@ -1,6 +1,6 @@
 import * as React from 'react';
 import renderer, { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import { Terminal } from '@xterm/xterm';
 
@@ -50,11 +50,35 @@ vi.mock('react-native-unistyles', async () => {
     });
 });
 
+const runtimeAsset = vi.hoisted(() => ({ reads: 0, failCount: 0 }));
+vi.mock('./xtermWebViewAssets.generated', async (importOriginal) => ({
+    ...await importOriginal<Record<string, unknown>>(),
+    requireXtermWebViewBundleAsset: () => 'xterm-native-test-asset',
+}));
+vi.mock('expo-asset', () => ({
+    Asset: {
+        fromModule: (asset: string) => ({
+            localUri: `file:///app/assets/${asset}`,
+            downloadAsync: async () => {
+                runtimeAsset.reads += 1;
+                if (runtimeAsset.failCount > 0) {
+                    runtimeAsset.failCount -= 1;
+                    throw new Error('xterm asset unavailable');
+                }
+            },
+        }),
+    },
+}));
+
 import { encodeChunkedEnvelope } from '@/components/ui/webview/bridge/chunkedBridge';
 import { createTerminalStreamRuntime } from '@/sync/domains/terminal/stream/runtime';
 
 import { XtermWebViewSurface } from './XtermWebViewSurface.native';
 import type { XtermWebViewSurfaceHandle } from './XtermWebViewSurface.native';
+import {
+    clearLoadedXtermWebViewRuntime,
+    loadXtermWebViewRuntime,
+} from './xtermWebViewRuntime';
 import { renderScreen } from '@/dev/testkit';
 
 
@@ -112,6 +136,15 @@ const nativeWebViewBootFailureCases = [
 }>[];
 
 describe('XtermWebViewSurface (native)', () => {
+    beforeEach(async () => {
+        runtimeAsset.reads = 0;
+        runtimeAsset.failCount = 0;
+        const { File } = await import('expo-file-system');
+        const runtime = new File('file:///app/assets/xterm-native-test-asset');
+        if (!runtime.exists) await runtime.write(new TextEncoder().encode('/* offline xterm bundle */'));
+        await loadXtermWebViewRuntime();
+    });
+
     it('keeps the read-only cursor hidden through the real HTML bridge without replacing retained output', async () => {
         postMessageSpy.mockReset();
         const ref = React.createRef<XtermWebViewSurfaceHandle>();
@@ -992,5 +1025,112 @@ describe('XtermWebViewSurface (native)', () => {
         emitEnvelope({ v: 1, type: 'link', payload: { url: 'https://example.com/docs' } });
 
         expect(onLink).toHaveBeenCalledWith('https://example.com/docs');
+    });
+
+    it('mounts once on cold runtime load, reloads after shedding, falls back to CDN in dev, and retries/fails closed in prod', async () => {
+        clearLoadedXtermWebViewRuntime();
+        runtimeAsset.reads = 0;
+        runtimeAsset.failCount = 0;
+        webViewRenderCount = 0;
+        lastWebViewProps = null;
+
+        // Concurrent cold loads share one packaged-asset read.
+        const [a, b] = await Promise.all([loadXtermWebViewRuntime(), loadXtermWebViewRuntime()]);
+        expect(a).toBe('/* offline xterm bundle */');
+        expect(b).toBe(a);
+        expect(runtimeAsset.reads).toBe(1);
+
+        // Shedding clears cache and cold mount renders WebView once with offline bundle.
+        expect(clearLoadedXtermWebViewRuntime()).toBe(true);
+        const coldScreen = await renderScreen(
+            <XtermWebViewSurface fontSize={12} lineHeightPx={18} onInput={vi.fn()} onResize={vi.fn()} onReady={vi.fn()} />,
+        );
+        try {
+            await vi.waitFor(() => expect(webViewRenderCount).toBe(1));
+            expect(lastWebViewProps?.source?.html).toContain('/* offline xterm bundle */');
+            expect(lastWebViewProps?.source?.html).not.toContain('cdn.jsdelivr.net');
+            expect(runtimeAsset.reads).toBe(2);
+        } finally {
+            await coldScreen.unmount();
+        }
+
+        // Dev mode (__DEV__ undefined/true): asset read failure falls back to CDN ESM.
+        clearLoadedXtermWebViewRuntime();
+        runtimeAsset.failCount = 1;
+        webViewRenderCount = 0;
+        lastWebViewProps = null;
+        const devFallbackScreen = await renderScreen(
+            <XtermWebViewSurface fontSize={12} lineHeightPx={18} onInput={vi.fn()} onResize={vi.fn()} onReady={vi.fn()} />,
+        );
+        try {
+            await vi.waitFor(() => expect(webViewRenderCount).toBe(1));
+            expect(lastWebViewProps?.source?.html).toContain('cdn.jsdelivr.net');
+        } finally {
+            await devFallbackScreen.unmount();
+        }
+
+        // Production mode (__DEV__ === false): transient read failure retries once and recovers offline;
+        // repeated read failure exhausts retry and reports renderer failure without mounting a broken WebView.
+        const originalDev = (globalThis as { __DEV__?: unknown }).__DEV__;
+        (globalThis as { __DEV__?: unknown }).__DEV__ = false;
+        try {
+            clearLoadedXtermWebViewRuntime();
+            runtimeAsset.failCount = 1;
+            webViewRenderCount = 0;
+            lastWebViewProps = null;
+            const onFailureRecovered = vi.fn();
+            const prodRecovered = await renderScreen(
+                <XtermWebViewSurface fontSize={12} lineHeightPx={18} onInput={vi.fn()} onResize={vi.fn()} onReady={vi.fn()} onRendererFailure={onFailureRecovered} />,
+            );
+            try {
+                await vi.waitFor(() => expect(webViewRenderCount).toBe(1));
+                expect(lastWebViewProps?.source?.html).toContain('/* offline xterm bundle */');
+                expect(onFailureRecovered).not.toHaveBeenCalled();
+            } finally {
+                await prodRecovered.unmount();
+            }
+
+            clearLoadedXtermWebViewRuntime();
+            runtimeAsset.failCount = 5;
+            webViewRenderCount = 0;
+            lastWebViewProps = null;
+            const onFailureExhausted = vi.fn();
+            const failedRef = React.createRef<XtermWebViewSurfaceHandle>();
+            const prodFailed = await renderScreen(
+                <XtermWebViewSurface ref={failedRef} fontSize={12} lineHeightPx={18} bridgeMaxChunkBytes={64_000} onInput={vi.fn()} onResize={vi.fn()} onReady={vi.fn()} onRendererFailure={onFailureExhausted} />,
+            );
+            try {
+                // Queue a byte write before asset read exhausts its retry; rejectedWrites must report it.
+                const queued = failedRef.current?.writeBytes(writeBytesInput({
+                    terminalId: 'term-asset-fail',
+                    seq: 1,
+                    byteOffset: 0,
+                    bytes: new Uint8Array([65, 66]),
+                    writeGeneration: 1,
+                }));
+                await vi.waitFor(() => expect(onFailureExhausted).toHaveBeenCalledWith(expect.objectContaining({
+                    type: 'boot-retry-exhausted',
+                    code: 'terminal_webview_load_error',
+                })));
+                if (queued) {
+                    expect(onFailureExhausted.mock.calls[0]?.[0]?.rejectedWrites).toEqual([
+                        expect.objectContaining({ terminalId: 'term-asset-fail', seq: 1, byteLength: 2 }),
+                    ]);
+                }
+                expect(webViewRenderCount).toBe(0);
+
+                // Changing bridgeMaxChunkBytes resets failure state and retries runtime loading cleanly.
+                runtimeAsset.failCount = 0;
+                await prodFailed.update(
+                    <XtermWebViewSurface ref={failedRef} fontSize={12} lineHeightPx={18} bridgeMaxChunkBytes={32_000} onInput={vi.fn()} onResize={vi.fn()} onReady={vi.fn()} onRendererFailure={onFailureExhausted} />,
+                );
+                await vi.waitFor(() => expect(webViewRenderCount).toBe(1));
+                expect(lastWebViewProps?.source?.html).toContain('/* offline xterm bundle */');
+            } finally {
+                await prodFailed.unmount();
+            }
+        } finally {
+            (globalThis as { __DEV__?: unknown }).__DEV__ = originalDev;
+        }
     });
 });

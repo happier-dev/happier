@@ -12,8 +12,10 @@ import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { projectSessionWorkspaceLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { DevcontainerChildProjectionV1Schema } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+import { applyNewSessionDraftSeedV1, type NewSessionDraftSeedV1 } from '../../newSessionDraftSeed';
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -130,6 +132,73 @@ function publishMachinePathSnapshot(snapshot: Partial<ReturnType<typeof storage.
 }
 
 describe('useNewSessionMachinePathState', () => {
+    describe('folder defaults for a seeded New Session', () => {
+        const repositoryQuery = {
+            kind: 'repository',
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' },
+        } satisfies NonNullable<NewSessionDraftSeedV1['projectQuery']>;
+        const seedDraft = (seed: NewSessionDraftSeedV1) => applyNewSessionDraftSeedV1({
+            seed, existingDraft: null, updatedAt: 1,
+        });
+        const params = (draft: ReturnType<typeof seedDraft>) => ({
+            machines: toMachines({ id: 'laptop' }, { id: 'devbox' }),
+            recentMachinePaths: [
+                { machineId: 'laptop', path: '/laptop/elsewhere' },
+                { machineId: 'devbox', path: '/devbox/elsewhere' },
+            ],
+            machineIdParam: undefined,
+            pathParam: undefined,
+            placementProjectQuery: draft.placementProjectQuery,
+            persistedExecutionTarget: draft.executionTarget,
+            persistedPlacementExplicit: draft.placementExplicit,
+            persistedMachineId: draft.selectedMachineId,
+            persistedPath: draft.selectedPath,
+        });
+
+        it('leaves a repository draft without a folder before and after changing computers', async () => {
+            const draft = seedDraft({ projectQuery: repositoryQuery });
+            const hook = await renderMachinePathState(params(draft));
+            try {
+                expect.soft(hook.getCurrent()).toMatchObject({
+                    selectedMachineId: 'laptop', selectedPath: '', directoryKind: 'path', directoryIntent: null,
+                });
+
+                await act(async () => hook.getCurrent().setSelectedMachineId('devbox'));
+                const changed = hook.getCurrent();
+                expect.soft(changed).toMatchObject({
+                    selectedMachineId: 'devbox', selectedPath: '', directoryKind: 'path', directoryIntent: null,
+                });
+                expect.soft(changed.getRequestedPath()).toBe('');
+
+                await act(async () => hook.getCurrent().setSelectedPath('/devbox/example-app'));
+                const chosen = hook.getCurrent().placementForPersistence;
+                const reopened = await renderMachinePathState(params({
+                    ...draft,
+                    placementExplicit: chosen.placementExplicit,
+                    executionTarget: chosen.executionTarget,
+                    selectedMachineId: chosen.selectedMachineId,
+                    selectedPath: chosen.selectedPath,
+                }));
+                try {
+                    expect(reopened.getCurrent().directoryIntent).toEqual({ kind: 'path', path: '/devbox/example-app' });
+                } finally {
+                    await reopened.unmount();
+                }
+            } finally {
+                await hook.unmount();
+            }
+        });
+
+        it('still proposes the last-used folder for an ordinary New Session', async () => {
+            const hook = await renderMachinePathState(params(seedDraft({})));
+            try {
+                expect(getSelection(hook.getCurrent())).toEqual({ selectedMachineId: 'laptop', selectedPath: '/laptop/elsewhere' });
+            } finally {
+                await hook.unmount();
+            }
+        });
+    });
+
     it.each(['home', 'team', 'group'] as const)('retains a %s Machine default absent from inventory for the destination owner to explain', async layer => {
         const props: HookParams = {
             machines: toMachines({ id: 'member-machine' }), recentMachinePaths: [],
@@ -628,6 +697,25 @@ describe('useNewSessionMachinePathState', () => {
             await act(async () => hook.getCurrent().setSelectedPath('/Users/Shared/project'));
             await hook.rerender({ serverId, machines: [machine], recentMachinePaths: [], machineIdParam: machine.id, pathParam: undefined });
             expect(hook.getCurrent().selectedPath).toBe('/Users/Shared/project');
+        } finally { await hook.unmount(); }
+    });
+
+    it('starts on a known Dev Container in its reported workspace and preserves a chosen folder', async () => {
+        const devcontainerChild = DevcontainerChildProjectionV1Schema.parse({
+            relation: { managedMachineId: 'managed-child', managedMachineKind: 'devcontainer', parentMachineId: 'controller' },
+            observation: {
+                nativeResourceId: 'container', user: 'dev', workspaceFolder: '/workspaces/project',
+                storage: { kind: 'child', childPath: '/workspaces/project' },
+            },
+        });
+        const machine = makeMachine({ id: 'devcontainer', metadata: { platform: 'linux', homeDir: '/home/dev', devcontainerChild } });
+        const props: HookParams = { machines: [machine], recentMachinePaths: [], machineIdParam: machine.id, pathParam: undefined };
+        const hook = await renderMachinePathState(props);
+        try {
+            expect(hook.getCurrent().selectedPath).toBe('/workspaces/project');
+            await act(async () => hook.getCurrent().setSelectedPath('/workspaces/other'));
+            await hook.rerender({ ...props, persistedMachineId: machine.id, persistedPath: '/workspaces/other' });
+            expect(hook.getCurrent().selectedPath).toBe('/workspaces/other');
         } finally { await hook.unmount(); }
     });
 
@@ -1247,6 +1335,32 @@ describe('useNewSessionMachinePathState', () => {
             selectionOrigin: { kind: 'machine_pool', poolId },
         });
         await hook.unmount();
+    });
+
+    it('exposes the committed recent folder for Project lookup after switching computers', async () => {
+        const { useNewSessionMachinePathDraft, useNewSessionMachinePathStateFromDraft } = await import('./useNewSessionMachinePathState');
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const home = await network.addHome('https://folder-placement-project.test', 'folder-member');
+        const serverId = resolveServerProfileScopeId(home);
+        const machines = toMachines({ id: 'machine-a' }, { id: 'machine-b' });
+        const recentMachinePaths = [{ machineId: 'machine-a', path: '/first/repo' }, { machineId: 'machine-b', path: '/second/repo' }];
+        const hook = await renderHook(() => {
+            const draft = useNewSessionMachinePathDraft({ serverId, machines, recentMachinePaths, machineIdParam: undefined, pathParam: undefined });
+            return useNewSessionMachinePathStateFromDraft(draft, {});
+        });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                selectedMachineId: 'machine-a', selectedPath: '/first/repo',
+                projectLookupFolder: { machineId: 'machine-a', path: '/first/repo' },
+            }));
+            await act(async () => hook.getCurrent().setSelectedMachineTarget({ machineId: 'machine-b' }));
+            expect(hook.getCurrent()).toMatchObject({
+                selectedMachineId: 'machine-b', selectedPath: '/second/repo',
+                projectLookupFolder: { machineId: 'machine-b', path: '/second/repo' },
+            });
+            await act(async () => hook.getCurrent().setDirectoryIntent({ kind: 'managed' }));
+            expect(hook.getCurrent().projectLookupFolder).toBeNull();
+        } finally { await hook.unmount(); }
     });
 
     it('commits an explicit Machine and its Machine-scoped path through one target transition', async () => {
@@ -2238,6 +2352,43 @@ describe('useNewSessionMachinePathState', () => {
     });
 
     describe('directory intent', () => {
+        it('offers the container project folder without changing explicit folder choices', async () => {
+            const draft = createManagedMachineSelectionDraft({
+                selection: { kind: 'preset', homeId: 'home-a', id: 'preset-a', revision: 1 },
+                receipt: { launch: { provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1,
+                    name: 'Container', choices: {} }, optionStatus: 'current', prerequisites: [],
+                    billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['delete'] },
+                    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            });
+            const params = { machines: toMachines({ id: 'host' }), recentMachinePaths: [],
+                machineIdParam: undefined, pathParam: undefined, requestedManagedMachineSelection: draft };
+            const hook = await renderMachinePathState(params);
+            try {
+                expect(hook.getCurrent().directoryIntent).toEqual({ kind: 'devcontainerWorkspace' });
+                expect(hook.getCurrent().getRequestedPath()).toBe('');
+                await act(async () => hook.getCurrent().setDirectoryIntent({ kind: 'managed' }));
+                expect(hook.getCurrent().directoryIntent).toEqual({ kind: 'managed' });
+                await act(async () => hook.getCurrent().setSelectedPath('/chosen'));
+                expect(hook.getCurrent().directoryIntent).toEqual({ kind: 'path', path: '/chosen' });
+            } finally { await hook.unmount(); }
+
+            const reopened = await renderMachinePathState({ ...params, initialDirectoryKind: 'managed' });
+            try {
+                expect(reopened.getCurrent().directoryIntent).toEqual({ kind: 'managed' });
+            } finally { await reopened.unmount(); }
+
+            const reopenedProject = await renderMachinePathState({ ...params, initialDirectoryKind: 'devcontainerWorkspace' });
+            try {
+                const other = createManagedMachineSelectionDraft({
+                    selection: { kind: 'preset', homeId: 'home-a', id: 'other-preset', revision: 1 },
+                    receipt: { ...draft.receipt, launch: { ...draft.receipt.launch,
+                        provider: { pluginId: 'custom.compute', localId: 'vm' } } },
+                });
+                await act(async () => reopenedProject.getCurrent().setManagedMachineTarget(other));
+                expect(reopenedProject.getCurrent().directoryIntent).toEqual({ kind: 'managed' });
+            } finally { await reopenedProject.unmount(); }
+        });
+
         it('applies pushed picker intent changes even when choosing the same remembered folder', async () => {
             const initial = {
                 machines: toMachines({ id: 'machine-a', metadata: { homeDir: '/a' } }),

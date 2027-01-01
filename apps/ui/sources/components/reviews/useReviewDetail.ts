@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
@@ -16,7 +17,10 @@ const snapshotOwner = {
     },
 };
 /** The opened Review demands metadata; its Artifact and comments retain their existing owners. */
-export function useReviewDetail(reviewId: string, options?: Readonly<{ scope?: ServerAccountScope | null; enabled?: boolean; includeRecord?: boolean; openedContent?: OpenedArtifactViewContent }>) {
+export function useReviewDetail(reviewId: string, options?: Readonly<{
+    scope?: ServerAccountScope | null; enabled?: boolean; includeRecord?: boolean;
+    openedContent?: OpenedArtifactViewContent; openedArtifact?: DecryptedArtifact;
+}>) {
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const usesActiveLifetime = options?.scope === undefined || areServerAccountScopesEqual(options.scope, activeLifetime?.scope);
     const resolvedBinding = useServerCredentialAccountScopeBinding(options?.scope?.serverId ?? (usesActiveLifetime ? activeLifetime?.scope.serverId : null));
@@ -27,12 +31,13 @@ export function useReviewDetail(reviewId: string, options?: Readonly<{ scope?: S
     const enabled = options?.enabled !== false && presented && reviewId.length > 0;
     const includeRecord = options?.includeRecord === true;
     const openedContent = options?.openedContent;
+    const openedArtifact = options?.openedArtifact;
     const key = lifetime ? reviewDetailKey(lifetime.scope, reviewId) : '';
     const snapshot = useReviewSnapshotContinuity(key, enabled, lifetime, snapshotOwner);
     React.useEffect(() => {
         if (!enabled || !lifetime?.isCurrent()) return;
-        return observeReviewDetail(lifetime.scope, reviewId, { includeRecord, openedContent });
-    }, [enabled, includeRecord, lifetime, openedContent, reviewId]);
+        return observeReviewDetail(lifetime.scope, reviewId, { includeRecord, openedContent, openedArtifact });
+    }, [enabled, includeRecord, lifetime, openedArtifact, openedContent, reviewId]);
     const refresh = React.useCallback(async () => {
         if (enabled && lifetime?.isCurrent()) await refreshReviewDetail(lifetime.scope, reviewId);
     }, [enabled, lifetime, reviewId]);

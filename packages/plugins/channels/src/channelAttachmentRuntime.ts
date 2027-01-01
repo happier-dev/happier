@@ -197,6 +197,7 @@ export async function prepareChannelFileSessionInput(input: Readonly<{
   text: string;
   attachments: readonly SessionSendAttachment[];
   sessionId: string;
+  sessionLocation?: Pick<Awaited<ReturnType<SessionHandle['summary']>>, 'machineId'>;
 }>, context: PluginInvocationContext): Promise<Readonly<{ text: string }>> {
   const sections = [input.text];
   const values = input.attachments.map(attachment => ChannelFileValueV1Schema.parse(attachment.value.value));
@@ -205,8 +206,9 @@ export async function prepareChannelFileSessionInput(input: Readonly<{
     || attachmentMime(value.descriptor.mediaType) === 'application/pdf';
   const fetch = operationFiles(values.filter(hasText), context);
   const readConnection = operationConnections(context);
-  const session = await context.services.sessions.get(input.sessionId, { signal: context.signal });
-  const summary = await session?.summary({ signal: context.signal });
+  const options = { signal: context.signal };
+  const summary = input.sessionLocation
+    ?? await (await context.services.sessions.get(input.sessionId, options))?.summary(options);
   const inlineSections = await mapWithConcurrency(values, CHANNEL_ATTACHMENT_FETCH_CONCURRENCY, context.signal, async (value) => {
     // A file without text only gets a notice here; dispatch reports a connection it can't read.
     const connection = hasText(value) ? await readConnection(value) : await readConnection(value).catch(() => undefined);

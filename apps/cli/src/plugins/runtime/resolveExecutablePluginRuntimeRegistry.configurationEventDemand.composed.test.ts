@@ -7,6 +7,9 @@ import {
     PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
 } from '@happier-dev/plugin-sdk/events';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import {
     AutomationSourceSelectorIdV1Schema,
     AutomationTriggerIdSchema,
@@ -26,6 +29,7 @@ import {
     PluginAvailabilityCollectionWritersClaimBatchInputV1Schema,
 } from '@happier-dev/protocol/plugins/availability/actions';
 
+import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import * as persistence from '@/persistence';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
@@ -52,7 +56,11 @@ const defaultPluginId = 'example.event-demand';
 const machineServicesPluginId = 'happier.machine.services';
 const machineId = 'machine-event-demand';
 const accountId = 'event-demand-account';
-const credentials = { token: 'fixture.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.signature', encryption: null } as const;
+const credentialsForAccount = (id: string) => ({
+    token: 'fixture.' + Buffer.from(JSON.stringify({ sub: id })).toString('base64url') + '.signature',
+    encryption: null,
+} as const);
+const credentials = credentialsForAccount(accountId);
 const sourceConfigSchema = { type: 'object', additionalProperties: false } as const;
 type SourceRead = ReturnType<typeof AutomationEventStoredDefinitionsReadHttpRequestV1Schema.parse>;
 
@@ -109,10 +117,12 @@ async function createEventDemandFixture(params: Readonly<{
     broker?: ReturnType<typeof createStablePluginEventsBroker>;
     eager?: boolean;
     deferConfiguredActivation?: boolean;
-    actionCompletion?: boolean;
-    actionCompletionPhase?: 'before';
+    actionCompletionPhase?: 'before' | 'after';
 }>) {
     const pluginId = params.pluginId ?? defaultPluginId;
+    // The Home index is retained per Account. Give each phase its own stored policy.
+    const fixtureAccountId = params.actionCompletionPhase ? `${accountId}-${params.actionCompletionPhase}` : accountId;
+    const fixtureCredentials = credentialsForAccount(fixtureAccountId);
     const observed = { activations: 0, starts: 0, sourcePages: [] as unknown[], errors: [] as unknown[],
         requests: [] as SourceRead[], queriedBeforePublication: false,
         activeBeforeConfiguration: false, sourceReadsBeforeConfiguration: 0 };
@@ -120,10 +130,10 @@ async function createEventDemandFixture(params: Readonly<{
     // Filesystem credentials, HTTP and the Account socket are the substituted boundaries.
     // Source custody, publisher signing, activation, services and adoption stay real.
     vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true, machineId });
-    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(fixtureCredentials);
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         if (new URL(url).pathname === '/v2/changes') return httpResponse({ changes: [], nextCursor: 0 });
-        if (String(url).endsWith('/v1/account/profile')) return httpResponse({ id: accountId });
+        if (String(url).endsWith('/v1/account/profile')) return httpResponse({ id: fixtureAccountId });
         if (String(url).endsWith('/v1/account/encryption/currentness')) return httpResponse({
             mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
             updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
@@ -147,17 +157,25 @@ async function createEventDemandFixture(params: Readonly<{
         await params.beforeResponse?.(request);
         return httpResponse(sourcePage(request, present));
     });
-    if (params.actionCompletion) {
-        const rows = [{ automationId: 'action-completion', triggerId: 'after', triggerRevision: 1,
-            ownerAccountId: accountId, workflowId: 'workflow', workflowRevision: 1,
-            actionIds: ['deployments.deploy'], phase: params.actionCompletionPhase ?? 'after',
-            subjectKind: 'environment', subjectKey: 'private-subject-key' }];
-        vi.spyOn(axios, 'request').mockResolvedValue(httpResponse({ v: 1, rows }));
-        // The authenticated socket boundary supplies the current structural row to a retained Account index.
-        const { applyCliActionAutomationUpdateV1 } = await import('@/api/actionAutomations');
-        const { resolveServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
-        applyCliActionAutomationUpdateV1({ token: credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-            body: { actionIndex: { automationId: 'action-completion', rows } } });
+    if (params.actionCompletionPhase) {
+        const index = ActionAutomationIndexV1Schema.parse({ v: 1, rows: [{
+            automationId: 'action-completion', triggerId: 'action-trigger', triggerRevision: 1,
+            ownerAccountId: fixtureAccountId, workflowId: 'workflow', workflowRevision: 1,
+            actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], phase: params.actionCompletionPhase,
+            subjectKind: 'environment', subjectKey: 'private-subject-key',
+        }] });
+        const features = FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } } });
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            if (new URL(input instanceof Request ? input.url : input).pathname === '/v1/features'
+                && init?.method === 'GET') return Response.json(features);
+            throw new Error('Unexpected request to the Home feature transport');
+        });
+        vi.spyOn(axios, 'request').mockImplementation(async request => {
+            if (request.url && new URL(request.url).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+                return httpResponse(index);
+            }
+            throw new Error('Unexpected request to the Action index transport');
+        });
     }
     const plugin = definePlugin({
         id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
@@ -172,7 +190,7 @@ async function createEventDemandFixture(params: Readonly<{
                 run: () => { throw new Error('Demand observation must not reset a source'); } },
         },
         events: { changed: { declaration: { kind: 'event', title: 'Changed', payloadSchema: { type: 'object' },
-            automation: { v: 1, eligible: true, ...(params.actionCompletion ? { completesActionIds: ['deployments.deploy'], completionOutcome: 'failed' as const } : {}), source: { sourceContractVersion: 1,
+            automation: { v: 1, eligible: true, ...(params.actionCompletionPhase ? { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], completionOutcome: 'failed' as const } : {}), source: { sourceContractVersion: 1,
                 supportedObservationTransports: params.multiTransport ? ['checkpointedPull', 'socket'] : ['checkpointedPull'],
                 sourceConfigSchema,
                 setupActionRef: { pluginId, localId: 'setup' }, historyGapResetActionRef: { pluginId, localId: 'reset' },
@@ -212,8 +230,8 @@ async function createEventDemandFixture(params: Readonly<{
         runtimeOptions: { resolveCurrentMachineId: () => machineId, stableEventsBroker: broker,
             ...(params.accountStorageDependencies ? { accountStorageDependencies: params.accountStorageDependencies } : {}),
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'server-event-demand', machineId }),
-            ...(!params.unscoped ? { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({
-                getAccountSettings: () => accountSettingsParse({}), allowEnvironmentOverride: false,
+            ...(!params.unscoped ? { scopedActionRuntime: { credentials: fixtureCredentials, actionsSettingsProvider: createActionSettingsProvider({
+                getAccountSettings: () => accountSettingsParse({}),
             }) } } : {}) },
     });
     observed.activeBeforeConfiguration = fixture.registry.activatedPluginIds.has(pluginId);
@@ -226,7 +244,10 @@ function invalidateSources(broker: ReturnType<typeof createStablePluginEventsBro
     broker.publishHostEventEnvelope({ eventId: '@happier/automation/event-sources-invalidated', scope: { kind: 'account' }, payload: {} });
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+    vi.restoreAllMocks();
+    resetServerFeaturesClientForTests();
+});
 
 describe('configuration-driven Automation Event activation', () => {
 
@@ -255,7 +276,7 @@ describe('configuration-driven Automation Event activation', () => {
     });
 
     it('keeps native terminal observers dormant for only a before Action row and no Event definition', async () => {
-        const { fixture, observed } = await createEventDemandFixture({ present: () => false, actionCompletion: true, actionCompletionPhase: 'before' });
+        const { fixture, observed } = await createEventDemandFixture({ present: () => false, actionCompletionPhase: 'before' });
         try {
             expect(observed.activations).toBe(0);
             expect(observed.starts).toBe(0);
@@ -263,7 +284,7 @@ describe('configuration-driven Automation Event activation', () => {
     });
 
     it('activates native terminal observers for a scoped after Action row without an Event definition', async () => {
-        const { fixture, observed } = await createEventDemandFixture({ present: () => false, actionCompletion: true });
+        const { fixture, observed } = await createEventDemandFixture({ present: () => false, actionCompletionPhase: 'after' });
         try {
             await vi.waitFor(() => expect(observed.starts).toBe(1));
             expect(observed.activations).toBe(1);
@@ -406,10 +427,10 @@ describe('configuration-driven Automation Event activation', () => {
             const inventory = await createPluginRegistryStateStore({ happyHomeDir: fixture.happyHomeDir }).readAvailabilityInventory();
             expect(fixture.lease.durableRevision).toBe(inventory.revision);
             await owner.initialize();
-            await vi.waitFor(() => expect(published).toBe(true));
+            await vi.waitFor(() => expect(observed.requests).toHaveLength(1));
+            expect(published).toBe(true);
             expect(publications).toContainEqual(expect.arrayContaining([defaultPluginId]));
             expect(observed.queriedBeforePublication).toBe(false);
-            expect(observed.requests).toHaveLength(1);
             expect(observed.requests[0]?.input).toEqual({ transport: { kind: 'checkpointedPull' }, pageSize: 1 });
             expect(observed.activations).toBe(0);
             expect(observed.starts).toBe(0);
@@ -620,8 +641,8 @@ describe('configuration-driven Automation Event activation', () => {
         try {
             expect(observed.activations).toBe(0);
             await owner.initialize();
-            expect(observed.activations).toBe(1);
             await vi.waitFor(() => expect(observed.starts).toBe(1));
+            expect(observed.activations).toBe(1);
         } finally {
             await owner.changeService.shutdown();
             await fixture.dispose();

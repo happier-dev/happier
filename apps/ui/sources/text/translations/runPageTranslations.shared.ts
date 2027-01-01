@@ -108,6 +108,7 @@ export type RunPageTranslations = Readonly<{
         reviewerNotStarted: (params: Reviewer) => string;
         notSaved: string;
         decisionsUnavailable: string;
+        findingsUnavailable: string;
         followUpUnavailable: Readonly<{
             notResumable: string;
             ended: string;
@@ -136,6 +137,8 @@ export type RunPageTranslations = Readonly<{
         checking: string;
         unavailableTitle: string;
         unavailableReason: string;
+        /** A colleague in a shared Session: Reviews, plans and tasks start with its owner's sign-ins. */
+        ownerOnly: string;
     }>;
 }>;
 
@@ -203,8 +206,8 @@ export const runPageTranslationsEnglish = { en: {
             askAboutThis: 'Ask about this',
             createTask: 'Create task',
             fixesSelected: ({ count }) => (count === 1 ? '1 fix selected' : `${count} fixes selected`),
-            noFixesSelected: 'Choose the fixes to implement',
-            implementFixes: ({ count }) => (count === 1 ? 'Implement 1 fix' : count > 1 ? `Implement ${count} fixes` : 'Implement fixes'),
+            noFixesSelected: 'Choose what to fix',
+            implementFixes: ({ count }) => (count === 1 ? 'Fix 1 finding' : count > 1 ? `Fix ${count} findings` : 'Fix findings'),
             implementFixesRequest: ({ count }) => `Fix the ${count === 1 ? 'review finding' : `${count} review findings`} attached here. Check first and dismiss anything that is wrong. Test the change, mark what you fixed as resolved, then tell me what you fixed and what you dismissed.`,
             couldNotSaveChoice: 'Couldn’t save your choice.',
             questionNotKept: 'Your question was sent, but couldn’t be saved with the finding.',
@@ -238,6 +241,7 @@ export const runPageTranslationsEnglish = { en: {
             reviewerNotStarted: ({ reviewer }) => `${reviewer} couldn’t start.`,
             notSaved: 'This finding wasn’t saved, so it can’t take a decision yet.',
             decisionsUnavailable: 'Couldn’t load your decisions.',
+            findingsUnavailable: 'Couldn’t load the findings.',
             followUpUnavailable: {
                 notResumable: 'This review ended; follow-ups need a review that stays open.',
                 ended: 'This review didn’t finish, so it can’t take follow-ups.',
@@ -270,5 +274,6 @@ export const runPageTranslationsEnglish = { en: {
             checking: 'Checking which agents can run here',
             unavailableTitle: 'Agents can’t start in this session',
             unavailableReason: 'Its machine doesn’t offer reviews, plans or delegated tasks right now.',
+            ownerOnly: 'Only this session’s owner can start this here.',
         },
     } } as const satisfies Pick<Record<string, RunPageTranslations>, "en">;

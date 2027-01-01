@@ -178,15 +178,6 @@ vi.mock('@/components/sessions/agentInput/routing/RecipientChip', () => ({
     });
   },
 }));
-vi.mock('@/sync/domains/input/participants/resolveParticipantRoutedSend', async () => {
-  const actual = await vi.importActual<typeof import('@/sync/domains/input/participants/resolveParticipantRoutedSend')>(
-    '@/sync/domains/input/participants/resolveParticipantRoutedSend',
-  );
-  return {
-    ...actual,
-    resolveParticipantRoutedSend: () => null,
-  };
-});
 
 const {
   default: MessageScreen,
@@ -737,6 +728,54 @@ describe('Session message route hydration', () => {
         }),
       ]),
     );
+  });
+
+  it.each(['stopped', 'out of reach', 'working'] as const)('sends to the helper of this page only while it can take a message (%s)', async (state) => {
+    const actual = await vi.importActual<typeof import('@/sync/domains/session/participants/deriveSessionParticipantTargets')>(
+      '@/sync/domains/session/participants/deriveSessionParticipantTargets');
+    deriveSessionParticipantTargetsMock.mockImplementation((...args) => actual.deriveSessionParticipantTargets(args[0] as never));
+    deriveAutoRecipientFromFocusedToolTranscriptMock.mockImplementation((...args) =>
+      actual.deriveAutoRecipientFromFocusedToolTranscript(args[0] as never));
+    const now = Date.now();
+    const seenAt = state === 'working' ? now : now - 600_000;
+    mockSession = { id: 'session-1', accessLevel: 'owner', active: state === 'working', activeAt: seenAt,
+      presence: state === 'working' ? 'online' : seenAt,
+      metadata: { flavor: 'claude', ...(state === 'stopped'
+        ? { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: seenAt } } : {}) } };
+    const call = (id: string, name: string, input: object, result: object | null) => ({ kind: 'tool-call', id, localId: null, createdAt: seenAt,
+      tool: { id, name, input, result, state: 'completed', createdAt: seenAt, startedAt: seenAt, completedAt: seenAt, description: null }, children: [] });
+    mockMessage = call('message-1', 'Task', { team_name: 'team-a', name: 'alpha' },
+      { tool_use_result: { status: 'teammate_spawned', agent_id: 'alpha@team-a', team_name: 'team-a', name: 'alpha' } });
+    mockCommittedMessages = [call('team-create', 'AgentTeamCreate', { team_name: 'team-a' }, null), mockMessage];
+    const submit = vi.spyOn(sync, 'submitMessage').mockResolvedValue({ type: 'pending' } as never);
+    try {
+      const screen = await renderMessageScreen(MessageScreen);
+      const input = () => screen.findByTestId('session-composer-input')!;
+      expect(screen.findByTestId('agent-input-recipient-chip')?.props.recipient).toMatchObject({ memberId: 'alpha@team-a' });
+      await act(async () => { input().props.onChangeText('For alpha only'); });
+      await act(async () => { input().props.onSend(); await flushHookEffects({ cycles: 2, turns: 2 }); });
+
+      if (state === 'working') {
+        expect(screen.findByTestId('session-recipient-unreachable')).toBeNull();
+        await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+        expect(JSON.stringify(submit.mock.calls[0])).toContain('alpha@team-a');
+        return;
+      }
+      expect(submit).not.toHaveBeenCalled();
+      const { t } = await import('@/text');
+      expect(screen.tree.findAll(node => node.props.testID === 'session-recipient-unreachable' && node.props.text)[0]?.props.text).toBe(t(state === 'stopped'
+        ? 'session.participants.recipientEnded' : 'session.participants.recipientUnreachable', { name: 'alpha' }));
+      expect(input().props.value).toBe('For alpha only');
+
+      await act(async () => { screen.findByTestId('agent-input-recipient-chip')!.props.onRecipientChange(null); });
+      expect(screen.findByTestId('session-recipient-unreachable')).toBeNull();
+      await act(async () => { input().props.onSend(); await flushHookEffects({ cycles: 2, turns: 2 }); });
+      await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+      expect(submit.mock.calls[0]![1]).toBe('For alpha only');
+      expect(JSON.stringify(submit.mock.calls[0])).not.toContain('alpha@team-a');
+    } finally {
+      submit.mockRestore();
+    }
   });
 
   it('does not render the focused-tool composer when the focused tool has no auto-recipient, even if other participant targets exist', async () => {

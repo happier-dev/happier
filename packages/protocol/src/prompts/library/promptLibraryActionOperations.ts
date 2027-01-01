@@ -19,6 +19,7 @@ import {
   PromptBundleCreateActionInputV1Schema,
   validatePromptBundleBodyV1AgainstSchemaId,
   readSkillBundleContentV1,
+  readSkillBundleMarkdownV1,
   projectPromptBundleActionEntriesV1,
   type PromptBundleBodyV1,
   type PromptBundleEntryV1,
@@ -170,8 +171,11 @@ export async function readSkillInLibrary(params: Readonly<{
   if (!bundled && (!artifact || artifact.id !== skillId)) return notFound;
   const content = bundled ?? (artifact ? readSkillBundleContentV1(artifact) : null);
   if (!content || sessionItem && sessionItem.digest !== content.digest) return notFound;
-  const { body, skillMd, frontmatter: { name } } = content;
-  if (sessionItem && sessionItem.name !== name) return notFound;
+  const { frontmatter: { name } } = content;
+  // An Agent reads the copy it was given; the library shows the stored one.
+  const body = sessionItem ? content.agentBody : content.body;
+  const skillMd = readSkillBundleMarkdownV1(body.entries) ?? content.skillMd;
+  if (sessionItem && sessionItem.name !== content.agentName) return notFound;
   const file = request.file === undefined ? undefined : body.entries.find(entry => entry.path === request.file);
   if (request.file !== undefined && !file) return notFound;
   const lock: SkillLockV1 = bundled ? { provenance: bundled.provenance, updatePolicy: 'manual' } : readSkillLockV1(artifact?.header);
@@ -752,8 +756,15 @@ export async function readPromptDocInLibrary(params: Readonly<{
   const artifact = await params.store.read(params.artifactId, params.signal ? { signal: params.signal } : undefined);
   throwIfAborted(params.signal);
   if (!artifact) return { ok: false, errorCode: 'prompt_doc_not_found', error: 'prompt_doc_not_found' };
+  const document = readPromptDocArtifactContentV1(artifact);
+  if (!document.ok) return document;
+  return { ...document, artifactId: params.artifactId, revision: artifact.revision,
+    ...(artifact.provenance ? { provenance: { savedBy: artifact.provenance.savedBy } } : {}) };
+}
+/** Decodes the kind-owned payload after the Artifact reader has supplied its saved content. */
+export function readPromptDocArtifactContentV1(artifact: Pick<PromptLibraryStoredArtifact, 'header' | 'body'>) {
   if (artifact.header?.kind !== 'prompt_doc.v2') {
-    return { ok: false, errorCode: 'prompt_doc_wrong_kind', error: 'prompt_doc_wrong_kind' };
+    return { ok: false, errorCode: 'prompt_doc_wrong_kind', error: 'prompt_doc_wrong_kind' } as const;
   }
   const header = PromptDocArtifactHeaderV1Schema.safeParse(artifact.header);
   const body = parseArtifactBody(artifact.body, (value) => {
@@ -761,10 +772,9 @@ export async function readPromptDocInLibrary(params: Readonly<{
     return parsed.success ? parsed.data : null;
   });
   if (!header.success || !body) {
-    return { ok: false, errorCode: 'prompt_doc_invalid_body', error: 'prompt_doc_invalid_body' };
+    return { ok: false, errorCode: 'prompt_doc_invalid_body', error: 'prompt_doc_invalid_body' } as const;
   }
-  return { ok: true, artifactId: params.artifactId, title: header.data.title, markdown: body.markdown, revision: artifact.revision,
-    ...(artifact.provenance ? { provenance: { savedBy: artifact.provenance.savedBy } } : {}) };
+  return { ok: true, title: header.data.title, markdown: body.markdown } as const;
 }
 
 export async function updatePromptBundleInLibrary(params: Readonly<{

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -17,18 +17,31 @@ import { settleReviewedSessionMcpAction, startSessionMcpAgent } from '../../src/
 
 const run = createRunDirs({ runLabel: 'core' });
 
+const testDir = run.testDir('dbw-metrics-f15');
+let fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchFixture>>;
+let source: Awaited<ReturnType<typeof runFreshDeploymentSourceSmoke>>;
+let collector: Awaited<ReturnType<typeof fixture.enrollDaemon>>;
+
+beforeAll(async () => {
+    const started = performance.now();
+    fixture = await startDatabaseWorkbenchFixture({ testDir });
+    source = await runFreshDeploymentSourceSmoke(fixture);
+    const { account, machine } = source;
+    // The fresh Account created/read its Source and reached the enrolled daemon.
+    console.info('F15-G1-known-good', { serverId: fixture.serverId, machineId: machine.target.machineId,
+        elapsedMs: Math.round(performance.now() - started) });
+    collector = await fixture.enrollDaemon(account);
+    await fixture.assertKnownGoodMachineControl(account, collector);
+    expect(collector.target.machineId).not.toBe(machine.target.machineId);
+    console.info('F15 collector ready', { elapsedMs: Math.round(performance.now() - started) });
+}, 0);
+
+afterAll(async () => { await fixture?.stop(); });
+
 it('F15 chooses Metrics independently on a fresh Environment through Action, Postgres Home and collector daemon', async () => {
-    const testDir = run.testDir('dbw-metrics-f15');
-    const fixture = await startDatabaseWorkbenchFixture({ testDir });
+    const { account, machine, sourceId } = source;
     let agent: Awaited<ReturnType<typeof startSessionMcpAgent>> | undefined;
     try {
-        const { account, machine, sourceId } = await runFreshDeploymentSourceSmoke(fixture);
-        // G1 runs first: the fresh Account created/read its Source and reached
-        // the enrolled daemon through the ordinary Machine Action transport.
-        console.info('F15-G1-known-good', { serverId: fixture.serverId, machineId: machine.target.machineId });
-        const collector = await fixture.enrollDaemon(account);
-        await fixture.assertKnownGoodMachineControl(account, collector);
-        expect(collector.target.machineId).not.toBe(machine.target.machineId);
         const roles = await account.execute('machines.roles.get', { serverId: fixture.serverId, machineId: collector.target.machineId });
         if (!roles.ok) throw new Error(`F15 collector roles refused (${JSON.stringify(roles)})`);
         const policy = MachineRolesGetResultV1Schema.parse(roles.result);
@@ -105,6 +118,6 @@ it('F15 chooses Metrics independently on a fresh Environment through Action, Pos
         ]);
         console.info('F15 selected Environment Telemetry changed through the MCP Session and refused another scope');
     } finally {
-        try { await agent?.stop(); } finally { await fixture.stop(); }
+        await agent?.stop();
     }
 });

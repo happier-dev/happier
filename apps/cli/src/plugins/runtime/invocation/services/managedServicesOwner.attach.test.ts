@@ -154,7 +154,7 @@ describe('managed Provider attached endpoint lifetime', () => {
                 application: { agentTargetKey: 'agent:happier.agent.codex/codex',
                     implementationIdentity: { pluginId: 'acme.attach', localId: 'gateway' }, endpointTemplateId: 'models',
                     protocol: 'openai-responses' },
-            }, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.alloc(64).toString('base64url') } });
+            }, signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: Buffer.alloc(3309).toString('base64url') } });
             const unexpectedTeamRequest = async (): Promise<never> => { throw new Error('Personal forwarding entered Team policy'); };
             const broker = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), resolveRequestPolicy: unexpectedTeamRequest, createRequestId: () => 'attached-http', admit: unexpectedTeamRequest });
             // Authenticated machine-stream admission is the external boundary;

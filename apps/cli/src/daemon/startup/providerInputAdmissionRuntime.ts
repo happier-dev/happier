@@ -10,7 +10,7 @@ export type ProviderInputAdmissionRequest = Readonly<{
   action: 'enforce';
   serviceId: string;
   groupId: string;
-  reason?: 'group_unavailable' | 'generation_pending';
+  reason?: 'group_unavailable' | 'group_missing' | 'generation_pending';
   epochId?: string;
 }> | Readonly<{
   action: 'clear';

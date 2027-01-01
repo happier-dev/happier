@@ -14,7 +14,7 @@ import { reloadConfiguration } from '@/configuration';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import { removeTempDir } from '@/testkit/fs/tempDir';
 import { logger } from '@/ui/logger';
-import { canSteer, createRunParentSession, openCloudSession, openSession, startRun, withFailingClose, type BusyChoice, type CloudHome, type EngineConversation } from './host';
+import { canSteer, createRunParentSession, openCloudSession, openSession, readAnswer, startRun, withFailingClose, type BusyChoice, type CloudHome, type EngineConversation } from './host';
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 import type { ConversationRecording, VendorRecording } from './recordings/fill';
 import twoThoughts from './recordings/opencode-two-thoughts.json';
@@ -314,7 +314,7 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
     }
 
     const empty = engine.emptyOutcome;
-    check('empty', empty && 'failure' in empty
+    check('empty', empty
       ? 'reports a typed failure when Factory ends without an answer'
       : 'completes vendor success without fabricating an answer or a failure',
     async ({ start, end, settled, next, observe, agentMessages }) => {
@@ -323,13 +323,12 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       const before = await agentMessages();
       end('empty');
       const terminal = await settled();
-      if (empty && 'failure' in empty) {
+      if (empty) {
         expect(terminal).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: empty.failure } });
       } else {
         expect(terminal).toMatchObject({ status: 'completed', lastRuntimeIssue: null });
         await observe();
-        const expected = empty ? [...before, expect.objectContaining({ localId: expect.stringMatching(empty.statusMessageId) })] : before;
-        expect(await agentMessages()).toEqual(expected);
+        expect(await agentMessages()).toEqual(before);
       }
       await next();
     });
@@ -349,7 +348,7 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
     });
 
     check('readRefusal', 'handles a definitive observation failure and accepts the next message', async ({
-      vendor, start, observe, working, stop, settled, end, reply, next, visibleOnce, readTurn, readProgress,
+      vendor, start, observe, working, stop, settled, end, reply, next, readTurn, readProgress,
     }) => {
       if (engine.agentId === 'droid') vendor.refuseReading!(404);
       await start();
@@ -360,7 +359,7 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
         vendor.refuseReading!(null);
       }
       await observe(); // Establish that the admitted turn and its vendor account can be read.
-      if (engine.agentId === 'droid') await visibleOnce('Factory is running this turn.');
+      if (engine.agentId === 'droid') await working();
 
       if (engine.agentId !== 'codex') {
         vendor.refuseReading!(401);
@@ -437,16 +436,23 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       await next();
     });
 
-    check('quick', 'keeps a second message open until its own answer', async ({ vendor, start, end, reply, observe, readTurn }) => {
+    check('quick', 'keeps a second message open until its own answer', async ({ vendor, start, end, reply, observe, readTurn, agentMessages }) => {
       await start();
+      if (engine.agentId === 'droid') {
+        await observe();
+        expect(await readTurn()).toMatchObject({ status: 'in_progress' });
+        expect(await agentMessages()).toHaveLength(0);
+      }
       end({ text: CLOUD_REPLY });
       await reply(CLOUD_REPLY);
       vendor.repeatPriorEnd?.();
       await start();
       await observe();
       expect(await readTurn()).toMatchObject({ status: 'in_progress' });
+      if (engine.agentId === 'droid') expect(await agentMessages()).toHaveLength(1);
       end({ text: CLOUD_NEXT });
       await reply(CLOUD_NEXT);
+      if (engine.agentId === 'droid') expect(await agentMessages()).toHaveLength(2);
     });
 
     for (const orderly of [false, true]) check('restartRunning',
@@ -812,12 +818,19 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await conversation.answer('approved');
       expect(await allowed).toBe('allowed');
       const denied = vendor.askForTool(TOOL);
+      const { requestId, nativeChoice } = await readAnswer(() => ({ requests: conversation.pendingAsks }), 'denied');
+      const offeredDecision = conversation.pendingAsks[requestId]?.nativeChoices?.choices
+        .find(choice => choice.id === nativeChoice?.choiceId)?.decision;
       await conversation.answer('denied');
       expect(await denied).toBe('refused');
-      // Refusing one tool leaves the turn to the vendor.
-      await vendor.say('Then I leave it.');
-      await vendor.finishTurn();
-      expect(await conversation.outcome()).toEqual(COMPLETED);
+      // Some vendors offer an abort in place of a tool-only denial. In the Session it stops the turn;
+      // a background Run that ends without an answer after it counts as stopped.
+      if (offeredDecision !== 'abort') await vendor.say('Then I leave it.');
+      if (offeredDecision === 'abort' && surface !== 'background Run') await waitFor(() => expect(vendor.stops).toBe(1));
+      else await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(
+        offeredDecision === 'abort' ? { ...COMPLETED, status: 'cancelled' } : COMPLETED,
+      );
     });
 
     scenario('settles after the vendor ends a refused tool turn', async ({ vendor }, conversation) => {

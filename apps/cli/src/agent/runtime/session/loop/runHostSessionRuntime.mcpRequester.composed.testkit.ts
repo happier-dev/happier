@@ -34,6 +34,7 @@ export async function startMcpRequesterParent(input: Readonly<{
   pluginRuntimeRegistryLease: HostSessionRuntimeConfig['pluginRuntimeRegistryLease'];
   backendTarget?: HostSessionRuntimeRunOptions['backendTarget'];
   nativeParentSelection?: boolean;
+  nativeParentSteer?: boolean;
   authorizeNativeParentTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlan>[0]['authorizeNewTurn'];
   onRuntimeStopReady?: (stop: () => Promise<void>) => void;
   foregroundRunnerBootstrap?: Readonly<{ agentId: string; bootstrapFilePath: string; authorityFilePath: string }>;
@@ -87,10 +88,19 @@ export async function startMcpRequesterParent(input: Readonly<{
     return {
       async send(request) {
         providerInputs.push(request);
-        incarnationTurnId = request.delivery.turnId;
         emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
-        emit({ kind: 'turn-start', turnId: incarnationTurnId, startedBy: 'host' });
+        if (request.delivery.kind === 'newTurn') {
+          incarnationTurnId = request.delivery.turnId;
+          emit({ kind: 'turn-start', turnId: incarnationTurnId, startedBy: 'host' });
+        }
         return { status: 'admitted' };
+      },
+      async cancel({ turnId }) {
+        if (incarnationTurnId === turnId) {
+          incarnationTurnId = null;
+          emit({ kind: 'turn-cancelled', turnId, cause: 'user' });
+        }
+        return { status: 'requested', turnId };
       },
       watch(listener) { eventListener = listener; return { dispose() { if (eventListener === listener) eventListener = undefined; } }; },
       async updateConfiguration(request) { return { status: 'applied', changed: [
@@ -127,7 +137,7 @@ export async function startMcpRequesterParent(input: Readonly<{
     policyAgentId: input.agentConfig?.policyAgentId ?? 'pi',
     sessionInput: buildPluginSessionBindingInput({ credentials: input.credentials, directory: metadata.path }),
     lease: createLease('codex'),
-    sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false,
+    sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn', ...(input.nativeParentSteer ? ['steer' as const] : [])], cancel: true,
       configuration: true, workspaceWrites: 'deny' },
     createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
     // Only the external provider SDK is substituted. Production native admission,
@@ -229,10 +239,14 @@ export async function startMcpRequesterParent(input: Readonly<{
         parent.messageQueue.push({ text, localId, userMessageSeq: 1, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) },
           { permissionMode, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) });
       },
-      async submitNativePrompt(text: string) {
+      async submitNativePrompt(text: string, localId = crypto.randomUUID() as string, userMessageSeqs?: number[]) {
         if (!startedRuntime) throw new Error('Native Session runtime is unavailable');
-        await startedRuntime.sendTurnPrompt(text, { localId: crypto.randomUUID(),
-          turnId: crypto.randomUUID(), userMessageSeq: 1 });
+        await startedRuntime.sendTurnPrompt(text, { localId,
+          turnId: crypto.randomUUID(), userMessageSeq: userMessageSeqs?.[0] ?? 1, userMessageSeqs });
+      },
+      async steerNativePrompt(text: string) {
+        if (!startedRuntime) throw new Error('Native Session runtime is unavailable');
+        await startedRuntime.steerInFlightTurn(text, { localId: crypto.randomUUID(), userMessageSeq: 2 });
       },
       async reopenNativeAgent() {
         if (!startedRuntime) throw new Error('Native Session runtime is unavailable');

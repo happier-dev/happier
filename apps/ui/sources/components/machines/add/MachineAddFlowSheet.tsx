@@ -609,6 +609,16 @@ function MachineAddCommandBody(
           onPress={() => setUseLink(true)}
         />
       ) : null}
+      {/* Last, on its own line: the system and the link keep their place when the chosen system changes it. */}
+      {flow.commandInstallsFromHome ? (
+        <Text
+          testID={`${testID}.commandInstallsFromHome`}
+          variant="meta"
+          style={styles.commandSource}
+        >
+          {t('addFlows.commandInstallsFromHome')}
+        </Text>
+      ) : null}
     </View>
   );
   if (pairingShown) {
@@ -777,5 +787,9 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'baseline',
+  },
+  commandSource: {
+    width: '100%',
+    color: theme.colors.text.tertiary,
   },
 }));

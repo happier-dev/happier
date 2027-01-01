@@ -7,13 +7,14 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/pro
 import { configuration } from '@/configuration';
 import { readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { requestSessionStop } from '@/session/services/requestSessionStop';
 import type { setSessionMode } from '@/session/services/setSessionMode';
 import { buildSessionRunnerRuntimeRefreshRequestV1, projectSessionRunnerReadFailureV1, RestartSessionRunnerResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 import { buildSessionRunnerProviderBindingRestartRequestV2, buildSessionRunnerRuntimeRefreshRequestV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { SessionRunnerRuntimeStatusV2Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV2';
-import { readSessionRunnerRuntimeStateForRestartV1, SessionRunnerRuntimeStateV1Schema, type SessionRunnerRuntimeStateV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
+import { readSessionRunnerRuntimeStateForRestartV1, SessionRunnerRuntimeStateV1AnswerSchema, type SessionRunnerRuntimeStateV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
@@ -240,7 +241,7 @@ export function createCliControlActionDeps(
         const refusal = projectSessionRunnerReadFailureV1(sessionId, rawStatus);
         if (mode === 'force_current_cli' || refusal.status !== 'unsupported_daemon') return refusal;
         const rawLegacyStatus = await readStatus(RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET);
-        const legacyStatus = SessionRunnerRuntimeStateV1Schema.safeParse(rawLegacyStatus);
+        const legacyStatus = SessionRunnerRuntimeStateV1AnswerSchema.safeParse(rawLegacyStatus);
         if (!legacyStatus.success) return projectSessionRunnerReadFailureV1(sessionId, rawLegacyStatus);
         runtimeState = legacyStatus.data;
       }
@@ -273,6 +274,15 @@ export function createCliControlActionDeps(
       }
       const { requestSessionStop, resolveSessionStopEffectActionId } = await import("@/session/services/requestSessionStop");
       const effectActionId = resolveSessionStopEffectActionId(context?.externalActionExecutionAuthorization?.binding.actionId);
+      // A limited token's proven call has no Account keys, so it can't read which computer runs the Session.
+      // The owner allowed this Stop; this computer carries it out with its own sign-in, as it does the token's starts.
+      if (params.installedCredentials && readProvenLimitedApiToken(context?.externalActionExecutionAuthorization)) {
+        return await requestSessionStop({ credentials: params.installedCredentials, idOrPrefix: sessionId, stopIntent,
+          serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
+          ...(signal ? { signal } : {}),
+          ...(context ? { actionContext: context } : {}),
+        });
+      }
       return await requestSessionStop({ credentials: params.credentials, idOrPrefix: sessionId, stopIntent,
         serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
         invokeMachineRpc: request => callMachineAction({ machineId: request.machineId, method: request.method,

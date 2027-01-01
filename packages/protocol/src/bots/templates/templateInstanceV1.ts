@@ -1,6 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { PendingLocalIdSchema } from '../../sessions/pending/pendingLocalId.js';
 import { BotTemplateChannelNeedV1Schema, BotTemplateSourceWorkflowV1Schema, BotTemplateDraftRefV1Schema,
   BotTemplateReleaseSourceV1Schema, BotTemplateReleaseSourceV2Schema, BotTemplateVersionV1Schema } from './botTemplateV1.js';
 
@@ -16,6 +17,13 @@ const instanceFields = () => ({
   mcpServerIds: z.record(z.string().check(z.minLength(1)), z.string().check(z.minLength(1))),
   channelNeeds: z.optional(z.array(BotTemplateChannelNeedV1Schema)),
   sourceWorkflowNeeds: z.optional(z.array(BotTemplateSourceWorkflowV1Schema)),
+  deferredSetupSteps: z.optional(z.array(z.tuple([
+    z.enum(['software', 'account', 'mcp', 'channel', 'starterAutomation', 'sourceAutomation']),
+    z.string().check(z.minLength(1)),
+  ]))),
+  /** The accepted release's paused starters wait for this exact input to be taken. */
+  starterSetup: z.optional(z.strictObject({ firstInputLocalId: PendingLocalIdSchema,
+    initialTriggersDigest: z.string().check(z.minLength(1)), completed: z.optional(z.literal(true)) })),
   follow: z.boolean(),
   skippedVersion: z.optional(BotTemplateVersionV1Schema),
 });

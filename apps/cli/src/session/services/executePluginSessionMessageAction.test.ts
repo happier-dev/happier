@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionMessageContentSchema, type SessionMessageContent } from '@/api/types';
@@ -81,7 +80,7 @@ describe('executePluginSessionMessageAction', () => {
     // A message's chosen model and mode become the Session's own choice.
     vi.spyOn(axios, 'patch').mockResolvedValue({ status: 200, data: { success: true, metadataLayoutVersion: 1,
       sharedMetadata: { version: 2 }, agentState: { version: 2 } } });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const { executor } = createCliActionExecutorHarness({ token: 'token', credentials: { token: 'token', encryption: null },
       serverIdentityId: 'home-1', externalActionMachineInstallationId: 'installation-1',
       externalActionMachineRequestPrivateKey: keys.secretKey,

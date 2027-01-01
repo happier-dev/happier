@@ -283,9 +283,9 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 return await reply.code(400).send({ error: "invalid_request" });
             }
 
-            const result = await auth.revokeAllApiTokens(request.userId);
-            app.disconnectApiTokenSockets?.(result.revokedTokenIds);
-            return await reply.send({ revokedCount: result.revokedCount });
+            const { revokedCount, revokedTokenIds } = await auth.revokeAllApiTokens(request.userId);
+            app.disconnectApiTokenSockets?.(revokedTokenIds);
+            return await reply.send({ revokedCount, revokedTokenIds: [...revokedTokenIds] });
         },
     );
 

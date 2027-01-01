@@ -20,6 +20,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { CurrentSessionPresentationActionInputV1Schema, type CurrentSessionPresentationIntentResultV1 } from '@happier-dev/protocol/sessions';
+import type { WorkPieceSource } from './workPieces';
 import type { PresentationService } from '@happier-dev/plugin-sdk/interactions';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -90,7 +91,7 @@ const { Item } = await import('@/components/ui/lists/Item');
 const { ExpandableItem } = await import('@/components/ui/lists/ExpandableItem');
 const { SessionWorkView } = await import('./SessionWorkView');
 const { SessionWorkerQuestion } = await import('./SessionWorkerQuestion');
-const { groupWorkByState } = await import('./workProjection');
+const { groupWorkByState, projectWork } = await import('./workProjection');
 const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');
 const { SessionPresentedSurfacePresentationTarget } = await import('@/components/sessions/companion/presentation/SessionPresentedSurfacePresentationTarget');
 const { readSessionPresentationAdapterAtAddress } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
@@ -125,11 +126,18 @@ function CountedWorkMap(props: Readonly<{ serverId: string; counter: ReturnType<
 function WorkHost(props: Readonly<{ serverId: string; sessionId?: string; onPane?: (pane: AppPaneScopeApi) => void;
     presentationTarget?: boolean; showWork?: boolean; workPresented?: boolean; onRevealComposer?: () => void;
     children?: React.ReactNode; showComposerQuestion?: boolean; leadAsks?: boolean;
-    onSources?: (sources: ReturnType<typeof useSessionWorkSourcesOwner>) => void }>) {
+    onSources?: (sources: ReturnType<typeof useSessionWorkSourcesOwner>) => void;
+    /** The saved pieces of the job, beside what the Session itself shows. */
+    pieceSources?: readonly WorkPieceSource[] }>) {
     const sessionId = props.sessionId ?? 'lead';
     const activity = useSessionAgentActivity({ sessionId, serverId: props.serverId });
-    const sources = useSessionWorkSourcesOwner({ sessionId, serverId: props.serverId,
+    const owned = useSessionWorkSourcesOwner({ sessionId, serverId: props.serverId,
         ownerMetadata: storage.getState().sessions[sessionId]?.metadata ?? null, agentActivity: activity });
+    const { pieceSources } = props;
+    const sources = React.useMemo(() => pieceSources ? { ...owned, projection: projectWork({
+        sessionId, reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), agentEntries: [], pieceSources,
+        describeAgentStatus: entry => entry.status, describeProgress: () => '',
+    }) } : owned, [owned, pieceSources, sessionId]);
     React.useLayoutEffect(() => props.onSources?.(sources), [props.onSources, sources]);
     const scopeId = createSessionPaneScopeId(sessionId, props.serverId);
     const workView = props.showWork !== false ? <SessionWorkView sessionId={sessionId} serverId={props.serverId} scopeId={scopeId} onRevealComposer={props.onRevealComposer} /> : null;
@@ -1047,6 +1055,56 @@ describe('phone Work List → Map', () => {
         }
     });
 
+    it.each(['phone', 'desktop'] as const)('carries the line to whoever leads through every view of a job where the chat is another screen: %s', async device => {
+        deviceDimensions.width = device === 'phone' ? 390 : 1400;
+        const connection = await restoreServerAccountForTest({
+            serverUrl: `https://work-line-${device}.test`, serverIdentityId: `srv_work_line_${device}`, accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const { serverId } = connection;
+        await ensureSessionDraftRepositoryHydrated(getActiveServerAccountScope()!);
+        storage.setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId }) }, sessionListRowsByServerId: {} });
+        const letter: WorkPieceSource['ref'] = { kind: 'task', ownerAccountId: 'account', taskId: 'letter' };
+        const pieceSources: readonly WorkPieceSource[] = [
+            { ref: letter, title: 'The text of the letter', href: '/tasks/letter', classification: { state: 'started' }, workerKeys: [] },
+            { ref: { ...letter, taskId: 'day' }, title: 'Send it on a chosen day', href: '/tasks/day', classification: { state: 'unstarted' }, workerKeys: [], blockedBy: [{ ownerAccountId: 'account', taskId: 'letter' }] },
+        ];
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
+        const screen = await renderScreen(<SessionViewerSourceAccountScopeProvider accountLifetime={captureActiveServerAccountScopeLifetime()}>
+            <WorkHost serverId={serverId} pieceSources={pieceSources} />
+        </SessionViewerSourceAccountScopeProvider>, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            for (const view of ['list', 'board', 'flow', 'map', 'timeline']) {
+                await screen.pressByTestIdAsync(`session-work-view:${view}`);
+                expect([view, screen.findByTestId('work-message') !== null]).toEqual([view, device === 'phone']);
+            }
+            if (device !== 'phone') return;
+            const line = () => screen.findByTestId('work-message.input')?.props.value;
+            const write = (patch: Parameters<typeof writeExistingSessionDraft>[0]['patch']) => act(async () =>
+                writeExistingSessionDraft({ scope: getActiveServerAccountScope()!, sessionId: 'lead', patch }));
+            await write({ text: 'Begin with the letter' });
+            expect(line()).toBe('Begin with the letter');
+            // The line only writes to whoever leads, so what the chat holds for a helper must not stand in it.
+            await write({ routing: { recipient: { mode: 'manual', recipient: { kind: 'execution_run', runId: 'run', label: 'Scout' } } } });
+            expect(line()).toBe('');
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+            resetSessionDraftRepositoryForTests();
+            await connection.dispose();
+        }
+    });
+
     it('settles Map and commits nothing for unrelated Session arrivals', async () => {
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-map-counts.test', serverIdentityId: 'srv_work_map_counts', accountId: 'account',
@@ -1303,6 +1361,73 @@ describe('phone Work List → Map', () => {
             expect(routerPush).not.toHaveBeenCalled();
         } finally {
             await screen.unmount();
+            storage.setState(initial, true);
+            await connection.dispose();
+        }
+    });
+
+    it('leads from a member start refused for its missing folder to the folder field of that member', async () => {
+        const { SessionRolesV1Schema } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+        const { SessionAgentsLaunchMenu } = await import('@/components/sessions/agents/launch/SessionAgentsLaunchMenu');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
+        const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { Modal } = await import('@/modal');
+        const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const actionModule = await import('@/sync/ops/actions/defaultActionExecutor');
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-crew-folder.test', serverIdentityId: 'srv_work_crew_folder', accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const { serverId } = connection;
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        const machine = createMachineFixture({ id: 'machine', active: true, activeAt: Date.now() });
+        publishMachineActivityForTest([machine]);
+        const roles = SessionRolesV1Schema.parse({ overrides: {}, sessionRoles: {}, notes: '', crew: { source: { kind: 'account' }, rows: [
+            { rowId: 'review', as: 'session', label: 'Reviewer', job: 'Read the change' },
+            { rowId: 'build', as: 'session', label: 'Builder', job: 'Check the build',
+                setup: { kind: 'custom', setup: { placement: { fixed: { serverId, machineId: 'machine' } } } } },
+        ] } });
+        storage.setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId, ...workingTurn(),
+            metadata: { path: '/repo', host: 'machine', machineId: 'machine', work: { sessionRolesV1: roles } } }) },
+            machines: { machine }, machineListByServerId: { [serverId]: [machine] }, sessionListRowsByServerId: {} });
+        const createExecutor = actionModule.createDefaultActionExecutor;
+        const executor = vi.spyOn(actionModule, 'createDefaultActionExecutor').mockImplementation(options => {
+            const delegate = createExecutor(options);
+            return { ...delegate, execute: async (...args) => args[0] === SESSION_SPAWN_NEW_ACTION_ID_V1
+                ? { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', details: { missing: 'directory' }, effectAttempted: false }
+                : await delegate.execute(...args) };
+        });
+        const show = vi.mocked(Modal.show);
+        show.mockClear();
+        modalAlert.mockClear();
+        const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>;
+        const screen = await renderScreen(<SessionViewerSourceAccountScopeProvider accountLifetime={captureActiveServerAccountScopeLifetime()}>
+            <WorkHost serverId={serverId} />
+        </SessionViewerSourceAccountScopeProvider>, { wrapper });
+        try {
+            await vi.waitFor(() => expect(screen.tree.findByType(SessionAgentsLaunchMenu).props.crew?.rows).toHaveLength(2));
+            await act(async () => { screen.tree.findByType(SessionAgentsLaunchMenu).props.crew.onStart('build'); });
+            await vi.waitFor(() => expect(modalAlert).toHaveBeenCalledOnce());
+            const [, reason, buttons] = modalAlert.mock.calls[0]!;
+            expect(reason).toBe('crews.memberFolderRequired');
+            await act(async () => { buttons.find((button: { text: string }) => button.text === 'crews.openSetup').onPress(); });
+            const opened = show.mock.lastCall![0];
+            const sheet = await renderScreen(React.createElement(opened.component, { ...opened.props, onClose: () => {}, setChrome: () => {} }), { wrapper });
+            expect(sheet.findHostByTestId('crew.row.build.setup.custom.placement.directory')?.props.value).toBe('');
+            await sheet.unmount();
+        } finally {
+            await screen.unmount();
+            executor.mockRestore();
             storage.setState(initial, true);
             await connection.dispose();
         }
@@ -1957,7 +2082,7 @@ describe('Work selected controls', () => {
         }
     }, 180_000);
 
-    it('retries only the unconfirmed helper and waits for the stopped row before going on', async () => {
+    it('keeps a Session Stop unconfirmed across the next turn and waits for the stopped row before going on', async () => {
         const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
         const { ExternalActionRequestEnvelopeV1Schema, getActionSpec } = await import('@happier-dev/protocol/actions');
         const { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
@@ -2040,6 +2165,9 @@ describe('Work selected controls', () => {
                         await stopRelease.promise;
                         return reply({ ok: false, errorCode: 'outcome_unknown', error: 'The reply did not arrive', effectAttempted: true });
                     }
+                    if (stops.filter(id => id === sessionId).length === 2) {
+                        return reply({ ok: false, errorCode: 'outcome_unknown', error: 'The retry reply did not arrive', effectAttempted: true });
+                    }
                     return reply({ ok: false, errorCode: 'permission_denied', error: 'Stop access was withdrawn' });
                 }
                 return reply({ ok: true, result: { sessionId, stopped: true } });
@@ -2074,9 +2202,29 @@ describe('Work selected controls', () => {
             await act(async () => stopRelease.resolve());
             await waitForHomeGovernance(() => expect(controls.records.get(keys[1])?.status).toBe('unconfirmed'));
             expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))?.kind).toBe('no_answer');
-            expect(controls.retryable(keys).map(target => target.key)).toEqual([keys[1]]);
+            expect(controls.retryable(keys)).toEqual([stopTarget(keys[1])]);
             await act(async () => controls.retry(keys));
-            await waitForHomeGovernance(() => expect(controls.records.get(keys[1])?.status).toBe('refused'));
+            await waitForHomeGovernance(() => {
+                expect(stops.filter(id => id === 'beta')).toHaveLength(2);
+                expect(controls.records.get(keys[1])?.status).toBe('unconfirmed');
+            });
+            await act(async () => {
+                beta = { ...beta, ...workingTurn(), latestTurnId: 'beta-B' };
+                apply();
+            });
+            await waitForHomeGovernance(() => expect(controls.records.get(keys[1])).toMatchObject({
+                status: 'unconfirmed', stopTurnId: 'beta-A',
+            }));
+            expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))?.kind).toBe('no_answer');
+            expect(controls.retryable(keys)).toEqual([]);
+            await act(async () => controls.retry(keys));
+            expect(stops.filter(id => id === 'beta')).toHaveLength(2);
+            const currentBeta = stopTarget(keys[1]);
+            if (!currentBeta) throw new Error('Missing Stop for the current helper');
+            await act(async () => controls.stop([currentBeta]));
+            await waitForHomeGovernance(() => expect(controls.records.get(keys[1])).toMatchObject({
+                status: 'refused', stopTurnId: 'beta-B',
+            }));
             expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))).toEqual({
                 kind: 'refused', reason: 'errors.permissionDenied',
             });

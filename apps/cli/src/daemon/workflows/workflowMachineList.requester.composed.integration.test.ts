@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { beforeEach, afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createActionExecutor, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -36,7 +36,7 @@ it('refuses Machine List in a detached Workflow started by a scoped API token wi
     const installedToken = await auth.createToken(account.id, undefined,
         { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: true,
-        installationId: randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+        installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),

@@ -39,7 +39,8 @@ export function reportRequesterMachineUse(input: Readonly<{
     credentials: StoredCredentials;
     serverBaseUrl: string;
     machineId: string;
-    machineLabel?: string;
+    /** Asked only when the line is printed: the dispatch itself reads the Machine without its name. */
+    readMachineName?: () => Promise<string | undefined>;
     /** Display name from Home's Machine access record, when available. */
     owner?: string | null;
     surface: 'cli' | 'agent';
@@ -89,7 +90,7 @@ export function reportRequesterMachineUse(input: Readonly<{
         };
         const claimed = await recordRequesterMachineNotice(trackedCompareAndSet, { pending: input.surface === 'agent', sendsSignIn });
         if (!claimed) return;
-        const machine = input.machineLabel || input.machineId;
+        const machine = await input.readMachineName?.() || input.machineId;
         const title = input.owner
             ? requesterMachineNoticeEnglish.runsOn({ owner: input.owner, machine })
             : requesterMachineNoticeEnglish.runsOnSomeoneElses({ machine });

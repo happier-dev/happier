@@ -314,16 +314,17 @@ export function readCliPrivateSourceEntries({ projectDir, manifest, publicPrefix
 
 // esbuild wraps a literally required ES module, and everything it imports, in lazy
 // initializers. Split output can then read a binding before its initializer ran
-// (evanw/esbuild#4601), which left Protocol schemas undefined in shipped binaries.
-// Each module the CLI requires lazily is its own entry instead: Node loads it on
-// demand and it shares every module instance with the statically imported graph.
+// (evanw/esbuild#4601), which left Protocol schemas and constants undefined in
+// split source runtimes. Each module required lazily is its own entry instead:
+// Node loads it on demand and it shares every module instance with the statically
+// imported graph.
 const LAZY_SOURCE_ENTRIES = Object.freeze({
   'lazy/actionSpecs': '@happier-dev/protocol/actions/actionSpecs',
   'lazy/workflowPluginSourceV1': '@happier-dev/protocol/workflows/workflowPluginSourceV1',
 });
 
 /** Entries for lazily required modules, and the resolver that keeps their requires at runtime. */
-async function readLazySourceEntries({ repoDir, publicPrefix, chunkDir }) {
+export async function readLazySourceEntries({ repoDir, publicPrefix, chunkDir }) {
   const packages = await readWorkspacePackages(repoDir);
   const entries = Object.fromEntries(Object.entries(LAZY_SOURCE_ENTRIES).flatMap(([name, specifier]) => {
     // A tree without the module emits no entry; a require of it still fails below.
@@ -345,7 +346,8 @@ async function readLazySourceEntries({ repoDir, publicPrefix, chunkDir }) {
         const output = outputs.get(path);
         if (!output) return { errors: [{ text: `A bundled require() of an ES module source must be declared in LAZY_SOURCE_ENTRIES: ${args.path}` }] };
         // esbuild's shared require helper resolves from the chunk directory.
-        return { path: `${posix.relative(chunkDir, output)}.js`, external: true };
+        const target = `${posix.relative(chunkDir, output)}.js`;
+        return { path: target.startsWith('../') ? target : `./${target}`, external: true };
       });
     },
   } };

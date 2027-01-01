@@ -58,6 +58,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     checkoutPickerOpen: boolean;
     setCheckoutPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
+    worktreeNameTaken?: boolean;
     pullRequestReview?: NewSessionPullRequestReview | null;
     onPullRequestCheckout?: (machineId: string, path: string) => void;
     selectedMachineId: string | null;
@@ -254,6 +255,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         checkoutPickerOpen: params.checkoutPickerOpen,
         setCheckoutPickerOpen: params.setCheckoutPickerOpen,
         checkoutCreationDraft: params.checkoutCreationDraft,
+        worktreeNameTaken: params.worktreeNameTaken,
         pullRequestReview: params.pullRequestReview,
         onPullRequestCheckout: params.onPullRequestCheckout,
         serverId: params.targetServerId,

@@ -303,6 +303,7 @@ function writePublicComposerAgent(dir: string): string {
       const kimiJournal = scenario === 'bundled-retained-kimi'
         ? join(process.env.KIMI_CODE_HOME, 'sessions', 'fixture-workspace', 'provider-created', 'agents', 'main')
         : null;
+      let kimiForkChild;
       const capturedStandardToolUpdates = ${JSON.stringify(SHARED_RAW_ACP_TOOL_TRANSITIONS.filter(fixture => fixture.expected.toolName === 'write_file').flatMap(fixture => fixture.updates))};
       if (process.env.PUBLIC_ACP_ENV_CAPTURE) {
         writeFileSync(process.env.PUBLIC_ACP_ENV_CAPTURE, JSON.stringify({
@@ -599,6 +600,7 @@ function writePublicComposerAgent(dir: string): string {
               ...(scenario.startsWith('agy-api-key-') ? {
                 agentInfo: { name: 'agy', version: scenario === 'agy-api-key-old-peer' ? '1.5.11' : '1.5.18' },
               } : {}),
+              ...(scenario === 'kimi-native-fork' ? { agentInfo: { name: 'Kimi Code CLI', version: '2.9.1' } } : {}),
               ...(scenario.startsWith('standard-fork-metadata-') ? {
                 agentInfo: { name: 'fixture-acp', version: scenario.endsWith('-legacy') ? '2.0.0' : '2.1.0' },
               } : {}),
@@ -633,6 +635,8 @@ function writePublicComposerAgent(dir: string): string {
                       }
                     : (scenario === 'retained-copilot-native-fork' || scenario.startsWith('retained-copilot-selected-fork'))
                       ? { loadSession: true, sessionCapabilities: { close: {}, list: {}, resume: {} } }
+                    : scenario === 'kimi-native-fork'
+                      ? { loadSession: true, sessionCapabilities: { list: {}, resume: {}, close: {}, delete: {}, fork: {} } }
                     : scenario === 'kimi-native-reopen' || scenario.startsWith('retained-qwen-native-fork') || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork'
                       ? { loadSession: true, sessionCapabilities: { resume: {} } }
                     : scenario.startsWith('history-fork')
@@ -908,6 +912,32 @@ function writePublicComposerAgent(dir: string): string {
               selectedMode = request.params.modeId;
               ok(request.id, {});
             }
+          } else if (scenario === 'kimi-native-fork' && ['session/fork', 'session/load', 'session/resume'].includes(request.method)) {
+            // kimi-code@7216a4c packages/acp-server/src/server.ts: fork activates
+            // the new ID on this connection; resume reattaches without replay.
+            const { cwd, sessionId } = request.params;
+            const fork = request.method === 'session/fork';
+            const path = join(cwd, 'native-fork.json');
+            const saved = JSON.parse(readFileSync(fork ? join(cwd, 'native-session.json') : path, 'utf8'));
+            if (sessionId !== saved.id) {
+              send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Unknown native session' } });
+              continue;
+            }
+            kimiForkChild = fork ? { ...saved, id: 'kimi-forked' } : saved;
+            nativeOpenMethod = request.method;
+            if (fork) {
+              writeFileSync(path, JSON.stringify(kimiForkChild));
+              const home = process.env.KIMI_CODE_HOME;
+              const sessionDir = join(home, 'sessions', 'fixture-workspace', kimiForkChild.id);
+              const journalDir = join(sessionDir, 'agents', 'main');
+              mkdirSync(journalDir, { recursive: true });
+              writeFileSync(join(home, 'session_index.jsonl'), JSON.stringify({ sessionId: kimiForkChild.id, workDir: cwd, sessionDir }) + '\\n');
+              writeFileSync(join(journalDir, 'wire.jsonl'), JSON.stringify({ type: 'metadata', protocol_version: '1.5' }) + '\\n');
+            } else if (request.method === 'session/load') {
+              for (const prompt of kimiForkChild.prompts) userUpdate(kimiForkChild.id, prompt);
+            }
+            ok(request.id, { ...(fork ? { sessionId: kimiForkChild.id } : {}), configOptions: [],
+              modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } });
           } else if (scenario === 'kimi-native-reopen' && ['session/load', 'session/resume'].includes(request.method)) {
             const retained = JSON.parse(readFileSync(join(request.params.cwd, 'native-session.json'), 'utf8'));
             if (request.params.sessionId !== retained.id) {
@@ -1436,6 +1466,24 @@ function writePublicComposerAgent(dir: string): string {
                 } else update(sessionId, quota);
                 ok(request.id, { stopReason: 'end_turn' });
               }
+            } else if (scenario === 'kimi-native-fork') {
+              if (kimiForkChild?.id !== sessionId) {
+                send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Unknown native session' } });
+                continue;
+              }
+              const text = JSON.stringify({ nativeOpenMethod, prompts: kimiForkChild.prompts });
+              const turnId = kimiForkChild.prompts.length;
+              kimiForkChild.prompts.push(request.params.prompt[0].text);
+              writeFileSync(join(process.cwd(), 'native-fork.json'), JSON.stringify(kimiForkChild));
+              const records = [
+                { type: 'turn.prompt', agentId: 'main', turnId, origin: { kind: 'user' } },
+                { type: 'context.append_loop_event', agentId: 'main', event: { type: 'content.part', turnId: String(turnId), part: { type: 'text', text } } },
+                { type: 'turn.ended', agentId: 'main', turnId, reason: 'completed' },
+              ];
+              appendFileSync(join(process.env.KIMI_CODE_HOME, 'sessions', 'fixture-workspace', sessionId, 'agents', 'main', 'wire.jsonl'),
+                records.map(record => JSON.stringify(record) + '\\n').join(''));
+              update(sessionId, text);
+              ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'kimi-native-reopen') {
               update(sessionId, JSON.stringify({ nativeOpenMethod, retainedPreviousInput, prompt: request.params.prompt }));
               ok(request.id, { stopReason: 'end_turn' });
@@ -3301,14 +3349,11 @@ describe('createPublicAcpSession', () => {
 
   it.each([
     { agentId: 'auggie', manifest: AUGGIE_PLUGIN_MANIFEST, factory: createAuggieAgentRuntime,
-      permissionMode: 'read_only', launchIntent: 'read-only', differentIntent: 'plan', nativeChoice: 'reject-once',
       tool: { kind: 'edit', toolName: 'Edit', title: 'str-replace-editor', rawInput: { filePath: 'notes.txt', oldText: 'old', newText: 'new' } } },
     { agentId: 'copilot', manifest: COPILOT_PLUGIN_MANIFEST, factory: createCopilotAgentRuntime,
-      permissionMode: 'read_only', launchIntent: 'read-only', differentIntent: 'plan', nativeChoice: 'reject-once',
       tool: { kind: 'edit', toolName: 'Write', title: 'Write', rawInput: { path: 'scratch.txt', content: 'fixture' } } },
-  ] as const)('preserves the Run permission across retained $agentId ACP prompts', async ({
-    agentId, manifest, factory, permissionMode, launchIntent, differentIntent, nativeChoice, tool,
-  }) => {
+  ].flatMap(agent => (['read_only', 'workspace_write'] as const).map(permissionMode => ({ ...agent, permissionMode }))))(
+    'holds a retained $agentId ACP Run to its $permissionMode permission', async ({ agentId, manifest, factory, permissionMode, tool }) => {
     await withTempDir('happier-retained-acp-permission-', async dir => {
       const pluginId = manifest.id;
       const runId = `${agentId}-retained-permission`;
@@ -3351,10 +3396,29 @@ describe('createPublicAcpSession', () => {
       const replyPath = auditPath + '.permissions';
       try {
         await host.provisionRuntime();
-        for (const [index, text] of ['first input', 'second input'].entries()) {
+        if (permissionMode === 'workspace_write') {
+          await expect(host.deliverInput(runId, { text: 'first input' }, {
+            localId: 'message-0',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' },
+          })).resolves.toMatchObject({ status: 'admitted' });
+          // The stand-in ends this turn without an answer; only the next message matters here.
+          await host.waitForTurnCompletion!().catch(() => undefined);
+          // This Agent can't narrow an open conversation, so the message never reaches it.
+          await expect(host.deliverInput(runId, { text: 'refused input' }, {
+            localId: 'refused',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+          })).resolves.toMatchObject({
+            status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported' },
+          });
+          expect(readFileSync(auditPath, 'utf8').trimEnd().split('\n')).toEqual(['first input']);
+          return;
+        }
+        // Plan is as narrow as read-only: the Run keeps its own permission and the write is still refused.
+        const inputs = [['first input', 'read-only'], ['second input', 'read-only'], ['third input', 'plan']] as const;
+        for (const [index, [text, ceiling]] of inputs.entries()) {
           await expect(host.deliverInput(runId, { text }, {
             localId: 'message-' + index,
-            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: launchIntent },
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: ceiling },
           })).resolves.toMatchObject({ status: 'admitted' });
           // A denied write is refused to the Agent, which then ends the turn itself without a word.
           const completion = host.waitForTurnCompletion!().then(
@@ -3363,20 +3427,13 @@ describe('createPublicAcpSession', () => {
           await vi.waitFor(() => {
             const answers = readFileSync(replyPath, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
             expect(answers).toHaveLength(index + 1);
-            expect(answers[index]).toMatchObject({ outcome: { outcome: 'selected', optionId: nativeChoice } });
+            expect(answers[index]).toMatchObject({ outcome: { outcome: 'selected', optionId: 'reject-once' } });
           });
           await expect(completion).resolves.toMatchObject({ status: 'cancelled',
             error: { executionRunErrorCode: 'execution_run_tool_refused', refusedTool: { name: tool.kind, readOnly: true } } });
-          // Both attempts still reached the same retained ACP child.
-
         }
-        await expect(host.deliverInput(runId, { text: 'refused input' }, {
-          localId: 'refused',
-          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: differentIntent },
-        })).resolves.toMatchObject({
-          status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported' },
-        });
-        expect(readFileSync(auditPath, 'utf8').trimEnd().split('\n')).toEqual(['first input', 'second input']);
+        // All of them reached the same retained ACP child.
+        expect(readFileSync(auditPath, 'utf8').trimEnd().split('\n')).toEqual(inputs.map(([text]) => text));
       } finally { await host.dispose(); }
     });
   });
@@ -4114,6 +4171,57 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it('continues a negotiated Kimi fork after a cold resume without replaying the parent', async () => {
+    await withTempDir('happier-public-kimi-fork-', async dir => {
+      const fixture = createFixture(dir, 'kimi-native-fork');
+      const { signal } = fixture.dependencies;
+      const { id: pluginId, version } = KIMI_PLUGIN_MANIFEST;
+      const agent = PluginAgentContributionV2Schema.parse(KIMI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kimi'));
+      const factory = await createKimiAgentRuntime({ plugin: { id: pluginId, version }, agent, signal });
+      const sessions = factory.sessions;
+      if (!sessions) throw new Error('Kimi Session factory missing');
+      const sessionId = 'happier-child';
+      const launchEnvironment = { values: { KIMI_CODE_HOME: dir }, unset: [] };
+      const source = { id: 'parent-native-id', prompts: ['Parent saved prompt'] };
+      await writeFile(path.join(dir, 'native-session.json'), JSON.stringify(source));
+
+      const exchange = async (request: AgentSessionOpenRequest, input: string, method: string, prompts: string[]) => {
+        const context = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
+          protocols: { acp: {
+            open: (request, options) => createPublicAcpSession(request, { ...options, transport: fixture.options.transport },
+              { ...fixture.dependencies, agentId: agent.id, pluginId }),
+            async openExecutionRunConversationV1() { throw new Error('Unexpected finite run'); },
+          } },
+        });
+        try {
+          const runtime = await sessions.open(request, context.context);
+          const events: AgentSessionRuntimeEvent[] = [];
+          const watch = runtime.watch(event => events.push(event));
+          try {
+            expect(runtime.runtimeCapabilities?.sessionCapabilities?.sessionFork).toMatchObject({
+              conversation: 'supported', fromMessage: 'unsupported',
+            });
+            await runtime.send({ inputIds: [method], input: { text: input }, delivery: { kind: 'newTurn', turnId: method } });
+            await collectUntil(events, 'turn-complete');
+            expect(events.filter(event => event.kind === 'message-delta')).toEqual([
+              expect.objectContaining({ turnId: method, text: JSON.stringify({ nativeOpenMethod: method, prompts }) }),
+            ]);
+            return events.find(event => event.kind === 'provider-session-id')?.providerSessionId;
+          } finally { watch.dispose(); await runtime.dispose(); }
+        } finally { await context.dispose(); }
+      };
+
+      const childPrompt = 'Child saved prompt';
+      const providerSessionId = await exchange({ kind: 'fork', sessionId, cwd: dir, launchEnvironment,
+        source: { sessionId: 'happier-parent', providerSessionId: source.id, cwd: dir } }, childPrompt, 'session/fork', source.prompts);
+      expect(providerSessionId).toBe('kimi-forked');
+      if (!providerSessionId) throw new Error('Missing Kimi fork identity');
+      await expect(exchange({ kind: 'resume', sessionId, cwd: dir, launchEnvironment, providerSessionId },
+        'Continue the child', 'session/resume', [...source.prompts, childPrompt])).resolves.toBe(providerSessionId);
+      expect(JSON.parse(readFileSync(path.join(dir, 'native-session.json'), 'utf8'))).toEqual(source);
+    });
+  });
+
   it.each(['2.9.0', '2.8.1', 'unknown'])('applies the verified Kimi workflow and clears only completed intent (%s)', async (version) => {
     await withTempDir('happier-public-kimi-workflow-', async dir => {
       const fixture = createFixture(dir, `kimi-workflow-${version}`);
@@ -4181,11 +4289,8 @@ describe('createPublicAcpSession', () => {
             const unattendedPlan = { ...plan, permissionIntent: { value: 'yolo' as const, updatedAtMs: 11 } };
             await expect(session.updateConfiguration(unattendedPlan)).resolves.toMatchObject({ status: 'applied' });
             await sendAndObserveMode('plan', 'plan');
-            expect(readAcpSessionModeIntentFromMetadata(metadata)?.modeId).toBeNull();
-            await sendAndObserveMode('restored-approval', 'auto');
-            await expect(session.updateConfiguration({ ...unattendedPlan, mode: { value: 'plan', updatedAtMs: 20 } }))
-              .resolves.toMatchObject({ status: 'applied' });
-            expect(publications.modesSource.read().currentModeId).toBe('plan');
+            expect(readAcpSessionModeIntentFromMetadata(metadata)?.modeId).toBe('plan');
+            expect(publications.modesSource.read().currentModeId).toBe('default');
             await expect(session.updateConfiguration({ ...unattendedPlan, mode: { value: null, updatedAtMs: 21 } }))
               .resolves.toMatchObject({ status: 'applied' });
             await sendAndObserveMode('cleared-plan', 'auto');

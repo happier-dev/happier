@@ -4,43 +4,127 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HappierFieldBoxHeightScope } from '@happier-dev/plugin-ui/presentation';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 
+import { formatAgentNameListFolded } from '@/components/capabilities/identity/agentNameList';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CommitOnBlurField } from '@/components/ui/forms/CommitOnBlurField';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { randomUUID } from '@/platform/randomUUID';
 import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { editOwnTask } from './editOwnTask';
+import { sendNoteToLead } from './sendNoteToLead';
+import { useLeadAgent } from './useLeadAgent';
 
 type Hold = Readonly<{ reason?: string }>;
-type Named = Parameters<typeof recordSessionWorkEvent>[0]['helpers'];
+type Name = Parameters<typeof recordSessionWorkEvent>[0]['helpers'][number];
+type WorkHoldTarget = Readonly<{ address: TaskResourceAddressV1; named: Name; pieceLeadSessionId?: string }>;
+type Note = Parameters<typeof sendNoteToLead>[0] & Readonly<{ localId: string }>;
+type HoldOperation = Readonly<{ lifetime: ServerAccountScopeLifetime; pageLeadSessionId: string | undefined }>;
+type PendingNotice = Readonly<{ operation: HoldOperation; note: Note; reason: string }>;
+type NoticeRetry = Readonly<{ sessionId: string; serverId: string; reason: string; send: () => void }>;
 
-/** Holds new work of these Tasks, or allows it again. What was refused, or never answered, stays as `error`. */
-export function useWorkHold(lifetime: ServerAccountScopeLifetime | null | undefined, leadSessionId: string | undefined, named: Named) {
+export function useWorkHold(lifetime: ServerAccountScopeLifetime | null | undefined, pageLeadSessionId: string | undefined) {
     const mounted = useMountedRef();
-    const [busy, setBusy] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
-    const write = async (tasks: readonly TaskResourceAddressV1[], hold: Hold | null): Promise<boolean> => {
+    const [active, setActive] = React.useState<HoldOperation>();
+    const [failure, setFailure] = React.useState<HoldOperation & Readonly<{ error: string | null }>>();
+    const [notices, setNotices] = React.useState<readonly PendingNotice[]>([]);
+    const current = lifetime?.isCurrent() === true;
+    const busy = current && active?.lifetime === lifetime && active?.pageLeadSessionId === pageLeadSessionId;
+    const pending = current ? notices.find(({ operation }) => operation.lifetime === lifetime && operation.pageLeadSessionId === pageLeadSessionId) : undefined;
+
+    async function sendNotice(operation: HoldOperation, note: Note) {
+        const failed = await sendNoteToLead(note);
+        if (!mounted.current || !operation.lifetime.isCurrent()) return;
+        setNotices(previous => {
+            const remaining = previous.filter(item => item.operation.lifetime === operation.lifetime && item.note.localId !== note.localId);
+            return failed && !failed.targetUnavailable ? [...remaining, { operation, note, reason: failed.message ?? failed.title }] : remaining;
+        });
+    }
+
+    async function write(
+        tasks: readonly TaskResourceAddressV1[],
+        next: Hold | null,
+        onApplied?: (results: readonly Awaited<ReturnType<typeof editOwnTask>>[], operation: HoldOperation) => Promise<void> | void,
+    ) {
         if (!lifetime?.isCurrent()) return false;
-        setBusy(true);
-        const failures = await Promise.all(tasks.map(task => editOwnTask(lifetime.scope, task, { fields: { hold } })));
-        const reason = failures.find(value => value !== null) ?? null;
-        if (mounted.current && lifetime.isCurrent()) {
-            setBusy(false);
-            setError(reason);
+        const operation = { lifetime, pageLeadSessionId };
+        setActive(operation);
+        try {
+            const results = await Promise.all(tasks.map(address => editOwnTask(lifetime.scope, address, { fields: { hold: next } })));
+            const error = results.find(result => result.error !== null)?.error ?? null;
+            if (!lifetime.isCurrent()) return false;
+            if (mounted.current) setFailure({ ...operation, error });
+            await onApplied?.(results, operation);
+            return error === null;
+        } finally {
+            if (mounted.current && lifetime.isCurrent()) setActive(previous => previous === operation ? undefined : previous);
         }
-        return reason === null;
+    }
+
+    const hold = (targets: readonly WorkHoldTarget[], next: Hold | null) => {
+        fireAndForget(write(targets.map(target => target.address), next, async (results, operation) => {
+            const { lifetime, pageLeadSessionId } = operation;
+            if (next !== null) {
+                if (!pageLeadSessionId) return;
+                const helpers = [...new Set(results.flatMap((result, index) => result.error === null ? [targets[index]!.named] : []))];
+                if (helpers.length > 0) recordSessionWorkEvent({ lifetime, leadSessionId: pageLeadSessionId, kind: 'paused', helpers });
+                return;
+            }
+            const namesByLead = new Map<string, Set<Name>>();
+            results.forEach((result, index) => {
+                if (!('clearance' in result) || !result.clearance) return;
+                const { named, pieceLeadSessionId } = targets[index]!;
+                const leadSessionId = result.clearance.leadSessionId ?? pieceLeadSessionId;
+                if (!leadSessionId) return;
+                const names = namesByLead.get(leadSessionId) ?? new Set<Name>();
+                names.add(named);
+                namesByLead.set(leadSessionId, names);
+            });
+            await Promise.all([...namesByLead].map(([sessionId, names]) => sendNotice(operation, {
+                sessionId, serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                localId: randomUUID(), message: t('stayInCharge.allowNotice', { names: formatAgentNameListFolded([...names].map(({ name }) => name)) }),
+            })));
+        }), { tag: 'useWorkHold' });
     };
-    /** New work held or allowed: the lead's chat says so once it was accepted. */
-    const hold = (tasks: readonly TaskResourceAddressV1[], next: Hold | null) => fireAndForget((async () => {
-        if (!await write(tasks, next) || !lifetime || leadSessionId === undefined) return;
-        recordSessionWorkEvent({ lifetime, leadSessionId, kind: next ? 'paused' : 'allowed', helpers: named });
-    })(), { tag: 'useWorkHold' });
-    return { busy, error, hold, sayWhy: (tasks: readonly TaskResourceAddressV1[], reason: string) => write(tasks, { reason: reason.trim() }) };
+
+    const retry: NoticeRetry | undefined = pending && {
+        sessionId: pending.note.sessionId,
+        serverId: pending.note.serverId,
+        reason: pending.reason,
+        send: () => fireAndForget((async () => {
+            const { operation, note } = pending;
+            if (!operation.lifetime.isCurrent()) return;
+            setActive(operation);
+            try {
+                await sendNotice(operation, note);
+            } finally {
+                if (mounted.current && operation.lifetime.isCurrent()) setActive(previous => previous === operation ? undefined : previous);
+            }
+        })(), { tag: 'useWorkHold.notifyLead' }),
+    };
+
+    return {
+        busy, retry,
+        error: current && failure?.lifetime === lifetime && failure?.pageLeadSessionId === pageLeadSessionId ? failure?.error ?? null : null,
+        hold, sayWhy: (tasks: readonly TaskResourceAddressV1[], reason: string) => write(tasks, { reason: reason.trim() }),
+    };
+}
+
+/** The work was allowed, yet its lead doesn't know: what kept the message away, and another try with the same one. */
+export function WorkNoticeRetry({ id, retry, busy }: Readonly<{ id: string; retry: NoticeRetry; busy: boolean }>) {
+    const { name } = useLeadAgent(retry.sessionId, retry.serverId);
+    return <View style={[styles.why, styles.notice]}>
+        <Text variant="meta" style={styles.text} accessibilityRole="alert">
+            {t('stayInCharge.allowNoticeFailed', { lead: name || t('crews.lead') })}{'\n'}{retry.reason}
+        </Text>
+        <RoundButton testID={`session-work-notify-lead:${id}`} size="small" display="secondary" title={t('stayInCharge.notifyLead')}
+            loading={busy} onPress={retry.send} />
+    </View>;
 }
 
 /** Why new work is paused, and the way back; under it, why the last press didn't count. */
@@ -53,6 +137,7 @@ export function WorkPauseLine(props: Readonly<{
     onAllow: () => void;
     busy: boolean;
     error: string | null;
+    retry?: NoticeRetry;
 }>) {
     const { id, reason } = props;
     const { theme } = useUnistyles();
@@ -69,11 +154,13 @@ export function WorkPauseLine(props: Readonly<{
                 loading={props.busy} onPress={props.onAllow} />
         </View> : null}
         {props.error ? <Text variant="meta" style={styles.error} accessibilityRole="alert">{props.error}</Text> : null}
+        {props.retry ? <WorkNoticeRetry id={id} busy={props.busy} retry={props.retry} /> : null}
     </>;
 }
 
 const styles = StyleSheet.create(theme => ({
     why: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, maxWidth: '100%' },
+    notice: { flexWrap: 'wrap' },
     field: { width: 160, minWidth: 0, flexShrink: 1 },
     text: { color: theme.colors.text.secondary, flexShrink: 1 },
     error: { color: theme.colors.state.danger.foreground },

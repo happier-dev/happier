@@ -1,4 +1,5 @@
 import { createRelayRuntimeRestartTaskKind, createRelayRuntimeStatusTaskKind, createRemoteSshManageHostTaskKind } from '@happier-dev/cli-common/systemTasks';
+import { PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND } from '@happier-dev/protocol/system/tasks/promptPayloadContracts';
 import { EventEmitter } from 'node:events';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -141,12 +142,15 @@ const runtimeNotInstalled = {
 
 describe('remote Personal Home creation', () => {
   it.each([
-    { decision: 'decline services', conflicts: true, refusal: 'service_reconciliation_declined' },
-    { decision: 'decline channel', conflicts: true, refusal: 'release_channel_switch_declined' },
-    { decision: 'accept both', conflicts: true, refusal: null },
-    { decision: 'no conflicts', conflicts: false, refusal: null },
-  ])('handles $decision using the Desktop SSH result parser', async ({ decision, conflicts, refusal }) => {
+    { decision: 'decline services', conflicts: true, refusal: 'service_reconciliation_declined', appSignIn: null },
+    { decision: 'decline channel', conflicts: true, refusal: 'release_channel_switch_declined', appSignIn: null },
+    { decision: 'accept both', conflicts: true, refusal: null, appSignIn: null },
+    { decision: 'no conflicts', conflicts: false, refusal: null, appSignIn: null },
+    { decision: 'approve app sign-in', conflicts: false, refusal: null, appSignIn: { kind: 'approved' } },
+    { decision: 'refuse app sign-in', conflicts: false, refusal: null, appSignIn: { kind: 'failed', code: 'present_user_required' } },
+  ])('handles $decision using the Desktop SSH result parser', async ({ decision, conflicts, refusal, appSignIn }) => {
     runRemoteTextSyncMock.mockReset();
+    const appSignInLink = 'happier:///pair?v=2&payload=fixture';
     const descriptor = {
       v: 1,
       homeServerIdentityId: 'srv_remote_home',
@@ -155,7 +159,21 @@ describe('remote Personal Home creation', () => {
       endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }],
     };
     const createCommands: string[] = [];
-    runRemoteTextSyncMock.mockImplementation(({ remoteCommand }: { remoteCommand: string }) => {
+    runRemoteTextSyncMock.mockImplementation(({ remoteCommand, input, rejectOnNonZero }: {
+      remoteCommand: string;
+      input?: string;
+      rejectOnNonZero?: boolean;
+    }) => {
+      if (remoteCommand.includes("'auth' 'approve'")) {
+        expect(remoteCommand).toContain("'--server' 'remote-profile' '--no-persist' '--request-json-stdin'");
+        expect(remoteCommand).not.toContain(appSignInLink);
+        expect(input).toBe(appSignInLink);
+        if (appSignIn?.kind === 'failed') {
+          if (rejectOnNonZero !== false) throw new Error('SSH command exited with status 1');
+          return { status: 1, stdout: JSON.stringify({ success: false, error: { code: appSignIn.code } }), stderr: '' };
+        }
+        return { status: 0, stdout: JSON.stringify({ success: true }), stderr: '' };
+      }
       let output: object;
       if (remoteCommand.includes("'service' 'list' '--json'")) {
         output = { ok: true, data: { services: conflicts ? [{
@@ -199,6 +217,7 @@ describe('remote Personal Home creation', () => {
     const result = kind.run({
       params: {
         action: 'personalHome.create',
+        ...(appSignIn ? { signInInvokingApp: true } : {}),
         channel: 'preview',
         relayRuntime: { channel: 'preview', mode: 'system' },
         ssh: { target: 'dev@example.test', auth: 'agent' },
@@ -206,6 +225,7 @@ describe('remote Personal Home creation', () => {
       emit: () => undefined,
       prompt: async ({ kind }) => {
         prompts.push(kind);
+        if (kind === PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND) return { link: appSignInLink };
         return kind === 'daemon.replaceRemoteBackgroundServices'
           ? { replaceExistingServices: decision !== 'decline services' }
           : { switchDefaultReleaseChannel: decision !== 'decline channel' };
@@ -216,7 +236,9 @@ describe('remote Personal Home creation', () => {
       await expect(result).rejects.toMatchObject({ code: refusal });
       expect(createCommands).toEqual([]);
     } else {
-      await expect(result).resolves.toMatchObject({ personalHome: { status: 'complete' } });
+      await expect(result).resolves.toMatchObject({
+        personalHome: { status: 'complete', ...(appSignIn ? { appSignIn } : {}) },
+      });
       expect(createCommands).toHaveLength(1);
       expect(createCommands[0]?.match(/--(?:replace-services|switch-channel)\b/g) ?? [])
         .toEqual(conflicts ? ['--replace-services', '--switch-channel'] : []);
@@ -224,6 +246,7 @@ describe('remote Personal Home creation', () => {
     const expectedPrompts = conflicts
       ? ['daemon.replaceRemoteBackgroundServices', 'releaseChannel.switchDefaultForSetup']
       : [];
+    if (appSignIn) expectedPrompts.push(PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND);
     expect(prompts).toEqual(decision === 'decline services' ? expectedPrompts.slice(0, 1) : expectedPrompts);
   });
 });

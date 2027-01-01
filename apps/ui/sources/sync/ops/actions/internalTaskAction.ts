@@ -54,30 +54,27 @@ function nameUnreachableHome(request: ServerFetch, credentials: AuthCredentials)
 
 export async function readTaskSpendingSessionMembers(account: LazyActionAccountContext, check: WorkSpendingLimitCheckInputV1,
   signal?: AbortSignal): Promise<WorkSpendingLimitCheckInputV1> {
-  const { leadSessionId } = check;
-  if (leadSessionId === undefined) return check;
+  const { leadSessionIds = [] } = check;
+  if (leadSessionIds.length === 0) return check;
   const sessionIds = new Set(check.members.map(member => member.sessionId));
   let omitsOtherAccounts = check.omitsOtherAccounts;
   const storageKinds = ['active', 'archived'] as const;
-  const outcomes = await Promise.allSettled(storageKinds.map(storage => account.withAccountEncryptionReadRequest(signal, async request => {
-    let cursor: string | null = null;
-    do {
+  const outcomes = await Promise.allSettled(leadSessionIds.flatMap(underSessionId =>
+    storageKinds.map(storage => account.withAccountEncryptionReadRequest(signal, async request => {
       const page = await fetchSessionListPageCompat({
         request, token: account.credentials.token, credentials: account.credentials, serverId: account.serverId,
         source: { kind: 'query', allowV1Fallback: false, body: {
           v: 1, storage, includeInactive: true, scope: 'all_accessible', attention: 'any',
-          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, underSessionId: leadSessionId,
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, underSessionId,
         } },
-        cursor, limit: SESSION_LIST_PAGE_MAX_LIMIT,
+        cursor: null, limit: SESSION_LIST_PAGE_MAX_LIMIT,
       });
-      if (page.metadataUpgradeRequiredCount > 0 || page.membershipUnavailableReason) omitsOtherAccounts = true;
+      if (page.nextCursor || page.metadataUpgradeRequiredCount > 0 || page.membershipUnavailableReason) omitsOtherAccounts = true;
       for (const row of page.sessions) {
         if (row.effectiveAccess?.level === 'owner') sessionIds.add(row.id);
         else omitsOtherAccounts = true;
       }
-      cursor = page.nextCursor;
-    } while (cursor);
-  })));
+    }))));
   signal?.throwIfAborted();
   account.assertCurrent();
   return { ...check, members: [...sessionIds].map(sessionId => ({ kind: 'session', sessionId })),
@@ -86,7 +83,7 @@ export async function readTaskSpendingSessionMembers(account: LazyActionAccountC
 
 export async function executeInternalTaskHostAction(args: Readonly<{
   actionId: InternalTaskActionId; input: unknown; shares?: ItemSharesV1; signal?: AbortSignal;
-}> & Pick<Parameters<typeof executeInternalTaskAction>[0], 'acceptanceAuthor' | 'readAcceptanceBasis' | 'spending'>, admittedAccount?: LazyActionAccountContext): Promise<InternalTaskActionOutput> {
+}> & Pick<Parameters<typeof executeInternalTaskAction>[0], 'acceptanceAuthor' | 'readAcceptanceBasis' | 'readOutsideBlockers' | 'spending' | 'admittedTaskStart'>, admittedAccount?: LazyActionAccountContext): Promise<InternalTaskActionOutput> {
   const account = admittedAccount ? {
     scope: admittedAccount.accountLifetime.scope, credentials: admittedAccount.credentials, request: admittedAccount.request,
     requireCurrent: () => { args.signal?.throwIfAborted(); admittedAccount.assertCurrent(); },

@@ -3,7 +3,7 @@ import { captureManagedPendingNativeIdentity, captureManagedSubmittedNativeIdent
     type ManagedReconciliationHome } from '@happier-dev/cli-common/machines/managed';
 import { ManagedAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerCurrentnessV1Schema,
     ManagedControllerMachineOutputV1Schema, ManagedControllerSubmitOutputV1Schema, ManagedErrorV1Schema,
-    projectManagedEnrollmentCorrelationV1, type ManagedEnrollmentFullCorrelationV1,
+    isManagedPresetAcquireInputV1, projectManagedEnrollmentCorrelationV1, type ManagedEnrollmentFullCorrelationV1,
     type ManagedAcquireInputV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { isManagedOpaquePresetMachineV1, ManagedMachineFullV1Schema, type ManagedMachineFullV1,
@@ -89,7 +89,10 @@ qualification?: Pick<ManagedAdmissionInputV1, 'presetPolicy' | 'originalActionEn
     const body = ManagedAdmissionInputV1Schema.parse({ input: computeInput, requestId: params.requestId,
         continuationPresent: agentStart !== undefined, requestEnvelopeDigest, ...qualification });
     const postAdmission = (request: Parameters<typeof createUiManagedAccountHomeRequest>[0]) =>
-        createUiManagedAccountHomeRequest(request)('admit', body, ManagedAdmissionOutputV1Schema);
+        createUiManagedAccountHomeRequest(
+            isManagedPresetAcquireInputV1(input) && input.brokerRental ? { ...request, brokerRental: true } : request,
+        )
+            ('admit', body, ManagedAdmissionOutputV1Schema);
     const recovery = params.acquireResponseRecovery;
     async function admit() {
         let issued = false;

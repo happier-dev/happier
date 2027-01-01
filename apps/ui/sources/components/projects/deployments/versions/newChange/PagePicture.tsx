@@ -1,11 +1,12 @@
 import * as React from 'react';
-import { Image, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
+import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 
-/** What a page's picture is cut to: the top of the page, as on a wide screen. */
+/** What a page's picture is cut to: the page from its top left corner, where its name stands. */
 const PAGE_PICTURE_RATIO = 320 / 236;
 
 /** A page of the site: its real picture where there is one, otherwise its address. Nothing in it can be taken for a picture of the page. */
@@ -21,7 +22,7 @@ export const PagePicture = React.memo(function PagePicture({ address, picture, s
 }>) {
     const { theme } = useUnistyles();
     const frame = [styles.frame, size === 'large' ? styles.large : null, active ? styles.active : null];
-    if (picture) return <View style={frame}><Image source={{ uri: picture }} style={styles.image} resizeMode="cover" accessibilityIgnoresInvertColors /></View>;
+    if (picture) return <View style={frame}><SafeExpoImage source={{ uri: picture }} style={styles.image} contentFit="cover" contentPosition="top left" accessibilityIgnoresInvertColors /></View>;
     return (
         <View style={[frame, styles.address, picture === null ? styles.waiting : null]}>
             <Icon name="globe" size={22} color={theme.colors.text.secondary} />

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -114,7 +115,7 @@ export type AccountHistoricalEncryptionKeyForgetResultV1 = z.infer<
 export const AccountEncryptionAutomationTemplatesRecoverInputV1Schema =
   lazyZodSchema(() => z.strictObject({}));
 export const AccountEncryptionAutomationTemplatesRecoverResultV1Schema =
-  lazyZodSchema(() =>
+  createAnswerReadSchema(lazyZodSchema(() =>
     z.strictObject({
       templates: z.array(
         z.strictObject({
@@ -129,7 +130,7 @@ export const AccountEncryptionAutomationTemplatesRecoverResultV1Schema =
         }),
       ),
     }),
-  );
+  ));
 export type AccountEncryptionAutomationTemplatesRecoverResultV1 = z.infer<
   typeof AccountEncryptionAutomationTemplatesRecoverResultV1Schema
 >;

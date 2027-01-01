@@ -1,7 +1,8 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { ServerFetchOptions } from '@/sync/http/client';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1, MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1, MachinePublishedRowV1Reader, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import {
     MACHINE_CARETAKING_OBSERVATION_PROJECTION_V1,
     MACHINE_PRESENCE_EVENTS_PROJECTION_V1,
@@ -34,6 +35,9 @@ import {
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
 
+const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
+const machinePresenceTransitionsV1Answer = answerReader(MachinePresenceTransitionsV1Schema);
+
 const MACHINES_CENSUS_CACHE_NAMESPACE = 'machines-census';
 
 const selectedReads = createScopedBatchResolutionSingleFlight<MachinePublishedRowV1 | null>();
@@ -42,6 +46,12 @@ const censusReads = createScopedResolutionSingleFlight<MachineCensus>();
 const explicitReads = createScopedResolutionSingleFlight<unknown>();
 
 /** Unknown classes stay absent through row decoding; custody requires explicit Full. */
+const machineAnswer = z.transform((body, ctx) => {
+    const parsed = MachinePublishedRowV1Reader.safeParse(body);
+    if (parsed.success) return parsed.data;
+    ctx.issues.push({ code: 'custom', input: body, message: parsed.error.message });
+    return z.NEVER;
+});
 function normalizeMachineBatchAccessClasses(value: unknown): unknown {
     if (!value || typeof value !== 'object' || !('results' in value) || !Array.isArray(value.results)) return value;
     return { ...value, results: value.results.map((result: unknown) => {
@@ -121,17 +131,26 @@ function assertMachineReadResponse(response: Response): void {
         { status: response.status, kind: response.status >= 500 ? 'server' : 'config' });
 }
 
-const machineDetailResponse = z.object({ machine: MachinePublishedRowWireV1Schema });
+const machineDetailResponse = z.object({ machine: z.unknown() });
 
 /** Read the narrow projection that includes the public recipient of one named computer. */
-export async function readMachineActionBootstrap(params: Readonly<{
+export async function readMachineActionBootstrap(params: ExactMachineRowRead): Promise<MachinePublishedRowV1 | null> {
+    return await readExactPublishedMachineRow({ ...params, projection: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 });
+}
+
+type ExactMachineRowRead = Readonly<{
     request: MachineRowsRequest;
     machineId: string;
     includeAccessClass?: true;
     signal?: AbortSignal;
+}>;
+
+/** Read one Machine, including its stored content unless a narrower projection is requested. */
+export async function readExactPublishedMachineRow(params: ExactMachineRowRead & Readonly<{
+    projection?: typeof MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1;
 }>): Promise<MachinePublishedRowV1 | null> {
     const response = await params.request(`/v1/machines/${encodeURIComponent(params.machineId)}`, {
-        headers: { Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
+        headers: { ...(params.projection ? { Accept: params.projection } : {}),
             ...(params.includeAccessClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {}) }, signal: params.signal,
     }, {
         requestOrigin: { owner: 'machine-rows', purpose: 'read-machine-rows',
@@ -139,7 +158,8 @@ export async function readMachineActionBootstrap(params: Readonly<{
     });
     if (response.status === 404) return null;
     assertMachineReadResponse(response);
-    const { machine } = machineDetailResponse.parse(await response.json());
+    const body = machineDetailResponse.parse(await response.json());
+    const machine = MachinePublishedRowV1Reader.parse(body.machine);
     if (machine.id !== params.machineId) throw new Error('Invalid Machine detail response');
     return machine;
 }
@@ -250,7 +270,7 @@ async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly str
         };
         const consume = async (response: Response) => {
             assertMachineReadResponse(response);
-            return MachineReadBatchResponseV1Schema.parse(normalizeMachineBatchAccessClasses(await response.json()));
+            return machineBatchAnswer.parse(normalizeMachineBatchAccessClasses(await response.json()));
         };
         const query = new URLSearchParams();
         if (source.includePairingStatus) query.set(MACHINE_PAIRING_STATUS_QUERY_V1, '1');
@@ -349,7 +369,7 @@ export async function readMachineCensus(params: Readonly<{
                 : row;
             if (presenceTransitions === undefined) return machine;
             if (presenceTransitions === null) return { ...machine, presenceTransitions };
-            const parsed = MachinePresenceTransitionsV1Schema.safeParse(presenceTransitions);
+            const parsed = machinePresenceTransitionsV1Answer.safeParse(presenceTransitions);
             return parsed.success ? { ...machine, presenceTransitions: parsed.data } : machine;
         });
         const validator = response.headers.get('ETag');
@@ -381,7 +401,7 @@ export function readTeamSharedMachineRows(params: Readonly<{
 }>): Promise<HomeDomainResult<readonly MachinePublishedRowV1[]>> {
     return requestHomeDomain({ scope: params.scope,
         path: `/v1/machines?sharedWithTeamId=${encodeURIComponent(params.sharedWithTeamId)}&daemonStateScope=active`,
-        method: 'GET', input: undefined, schema: z.array(MachinePublishedRowWireV1Schema),
+        method: 'GET', input: undefined, schema: z.array(machineAnswer),
         effect: 'read', signal: params.signal });
 }
 

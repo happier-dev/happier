@@ -34,7 +34,7 @@ import {
   type StageUsageLimitRecoveryMutation,
 } from './persistUsageLimitRecoveryFieldDurably';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from './resolveRoutedUsageLimitRecoveryResumePromptMode';
-import { hasSameUsageLimitRecoveryIdentity } from './mergeUsageLimitRecoveryIntent';
+import { hasSameUsageLimitRecoveryIdentity, USER_CANCELLED_USAGE_LIMIT_WAIT } from './mergeUsageLimitRecoveryIntent';
 import { createBackoffSessionUsageLimitRecoveryControlAdapter } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
 import { readTeamCredentialLimitReadiness } from './readTeamCredentialLimitReadiness';
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
@@ -486,6 +486,7 @@ export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
       ...existing,
       status: 'cancelled',
       nextCheckAtMs: null,
+      lastProbeError: USER_CANCELLED_USAGE_LIMIT_WAIT,
     },
   }), 'cancel');
   const persistedIntent = persistedMetadata ? parseRecoveryIntent(persistedMetadata) : null;

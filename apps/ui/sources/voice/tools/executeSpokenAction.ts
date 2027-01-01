@@ -226,6 +226,11 @@ export async function executeSpokenAction(
               if (played?.status === 'completed') {
                 return { ...result, result: { ...body, notificationTold: true } };
               }
+              if (played?.status === 'cancelled' && !reply?.endInReply) {
+                // The person interrupted this readout. Deliver the Watch result
+                // without asking the model for another answer to the same turn.
+                return { ...result, result: { ...body, notificationTold: false } };
+              }
               if (reply?.endInReply && (!played || played.status === 'unavailable')) {
                 // Direct providers without exact tool playback use the same device speech as host announcements.
                 const { speakDeviceText } = await import('@/voice/local/speakDeviceText');

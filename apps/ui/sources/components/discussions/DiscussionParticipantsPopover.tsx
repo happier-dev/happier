@@ -1,4 +1,5 @@
-import { discussionParticipantSessionId, resolveDiscussionParticipantPresentation, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
+import { canRequestDiscussionModelParticipantStart, discussionParticipantSessionId, resolveDiscussionParticipantPresentation, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
+import { discussionFailureLabel } from './discussionFailureLabel';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
@@ -32,6 +33,7 @@ import {
   Popover,
 } from '@/components/ui/popover';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -44,6 +46,14 @@ import { useDiscussionCrewGroups } from './useDiscussionCrewGroups';
 import type { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
 import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
+import { useArtifactHeaderProjections } from '@/components/artifacts/useArtifactTitleProjections';
+import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
+import { TaskShareSheet, type TaskShareSheetProps } from '@/components/sharing/tasks/TaskShareSheet';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { renderSelectionListAccessory, SelectionList, type SelectionListOption, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import type { AuthoredExecutableParticipantSelectionV1, ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSource,
@@ -108,6 +118,7 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border.default,
   },
   footerEnd: { marginLeft: 'auto' },
+  footerWide: { flex: 1 },
   panel: { flex: 1, minHeight: 0, minWidth: 0 },
   panelBody: { flex: 1, minHeight: 0, minWidth: 0 },
   agentsContent: { paddingBottom: theme.space.s12 },
@@ -121,6 +132,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   resolutionArchive: { marginTop: theme.space.s8 },
 }));
+
+/** A Task's comments are read by whoever may open the Task: its own sharing window says who, the roster can't. */
+export type DiscussionShareRef =
+  | (Readonly<{ kind: 'task' }> & Pick<TaskShareSheetProps, 'taskId' | 'ownerAccountId' | 'scope'>)
+  | Readonly<{ kind: 'artifact'; artifactId: string }>
+  | Readonly<{ kind: 'publicReview' }>;
 
 /** What the roster says about this Discussion: who reads it, and who may answer. */
 export type DiscussionRosterFacts = Readonly<{
@@ -223,12 +240,21 @@ export const DiscussionRosterFaces = React.memo(function DiscussionRosterFaces(
 /**
  * A participant's Agent mark (lab T2-S): its Session's Agent, or the Agent a model slot's launch names, through
  * the catalog owner; a participant whose Agent this device cannot see keeps the catalog's neutral mark.
+ * `face`: it stands where a person's face would (who leads linked work, lab agents-at-work-1227 11-9), in a ringed
+ * disc `size` across.
  */
-export function ParticipantAgentMark(props: Readonly<{ agentId: string | null | undefined; machineId: string | null; serverId: string | null; size: number }>) {
-  return props.agentId
-    ? <SessionAgentCatalogIdentityIcon agentId={props.agentId} machineId={props.machineId} serverId={props.serverId} size={props.size} />
-    : <AgentIcon agentId={null} size={props.size} />;
+export function ParticipantAgentMark(props: Readonly<{ agentId: string | null | undefined; machineId: string | null; serverId: string | null; size: number; face?: boolean }>) {
+  const size = props.face ? Math.round(props.size * FACE_MARK_SHARE) : props.size;
+  const mark = props.agentId
+    ? <SessionAgentCatalogIdentityIcon agentId={props.agentId} machineId={props.machineId} serverId={props.serverId} size={size} />
+    : <AgentIcon agentId={null} size={size} />;
+  return props.face
+    ? <View style={[rosterFaceStyles.face, { width: props.size, height: props.size, borderRadius: props.size / 2 }]}>{mark}</View>
+    : mark;
 }
+
+/** An Agent's mark inside its face: it clears the ring as a person's initial does. */
+const FACE_MARK_SHARE = 0.56;
 
 const rosterFaceStyles = StyleSheet.create((theme) => ({
   agentMark: {
@@ -237,6 +263,13 @@ const rosterFaceStyles = StyleSheet.create((theme) => ({
     borderRadius: (ROSTER_FACE_PX + 4) / 2,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: theme.colors.surface.base,
+  },
+  face: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: theme.colors.edge.default,
     backgroundColor: theme.colors.surface.base,
   },
 }));
@@ -316,8 +349,10 @@ export const DiscussionParticipantsPopover = React.memo(
       canManage?: boolean;
       /** The owner handed the Discussion over and left. */
       onLeft?: () => void;
+      shareRef?: DiscussionShareRef | null;
     }>,
   ) {
+    const { shareRef } = props;
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<View>(null);
     const management = props.management ?? null;
@@ -331,7 +366,7 @@ export const DiscussionParticipantsPopover = React.memo(
     const viewerIsOwner =
       props.roster !== null &&
       props.roster.ownerAccountId === props.viewerAccountId;
-    const subtitle = props.roster
+    const subtitle = props.roster && !shareRef
       ? `${props.discussionTitle} · ${formatDiscussionRosterLine(summarizeDiscussionRoster(props.roster))}`
       : props.discussionTitle;
     return (
@@ -350,7 +385,11 @@ export const DiscussionParticipantsPopover = React.memo(
             tooltipHidden={open}
             expanded={open}
             hasPopup="dialog"
-            onPress={() => (open ? close() : setOpen(true))}
+            onPress={(event) => {
+              if (shareRef?.kind === 'task') showTaskShareSheet({ ...shareRef, anchor: resolvePressTriggerAnchor(event) });
+              else if (open) close();
+              else setOpen(true);
+            }}
           />
         </View>
         {open ? (
@@ -443,6 +482,7 @@ export const DiscussionParticipantsPopover = React.memo(
                     />
                   ) : props.roster ? (
                     <DiscussionRosterWithAgents
+                      shareRef={shareRef}
                       scope={props.scope}
                       {...(props.accountLifetime ? { accountLifetime: props.accountLifetime } : {})}
                       discussionId={props.discussionId}
@@ -457,13 +497,7 @@ export const DiscussionParticipantsPopover = React.memo(
                       onRequestClose={close}
                     />
                   ) : (
-                    <EmptyState
-                      layout="line"
-                      lineLoading
-                      title={t(
-                        'session.collaboration.discussion.participants.loading',
-                      )}
-                    />
+                    <DiscussionRosterPending management={management} />
                   )}
                   {management ? (
                     <DiscussionParticipantOperationLine
@@ -771,6 +805,7 @@ function useDiscussionRosterAgentSections(
 }
 
 type DiscussionRosterProps = Readonly<{
+  shareRef?: DiscussionShareRef | null;
   scope: ServerAccountScope;
   accountLifetime?: ServerAccountScopeLifetime;
   discussionId: string;
@@ -791,11 +826,47 @@ function DiscussionRosterWithAgents(props: DiscussionRosterProps & Readonly<{ se
   return <DiscussionRoster {...props} management={props.canManage ? props.management : null} afterAccess={afterAccess} />;
 }
 
+function readDiscussionAnchorHeader(artifact: Extract<DecryptedArtifact, { isDecrypted: true }>) {
+  return artifact;
+}
+
 function DiscussionRoster(
-  props: DiscussionRosterProps & Readonly<{ afterAccess?: readonly SelectionListSectionDescriptor[] }>,
+  props: DiscussionRosterProps & Readonly<{ afterAccess?: readonly SelectionListSectionDescriptor[]; peopleOnly?: boolean }>,
 ) {
-  const { roster } = props;
+  const { roster, shareRef, scope } = props;
   const facts = summarizeDiscussionRoster(roster);
+  const artifactId = shareRef?.kind === 'artifact' ? shareRef.artifactId : null;
+  const artifactIds = React.useMemo(() => artifactId ? [artifactId] : [], [artifactId]);
+  const artifact = useArtifactHeaderProjections(scope, artifactIds, readDiscussionAnchorHeader, true, undefined, props.accountLifetime)[0];
+  const afterAccess = React.useMemo<readonly SelectionListSectionDescriptor[]>(() => {
+    const sections = props.afterAccess ?? NO_SECTIONS;
+    if (!artifactId || artifact?.id !== artifactId) return sections;
+    const header = artifact.rawHeader ?? artifact.header;
+    const source = {
+      artifactId, kind: typeof header?.kind === 'string' ? header.kind : null,
+      name: artifact.title || t('artifacts.untitled'), linkPath: artifactViewRoute(artifactId),
+      sealed: artifact.storageMode === 'e2ee',
+      ...(artifact.bodyVersion === undefined ? {} : {
+        revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
+      }),
+    };
+    return [{
+      id: 'item-sharing',
+      kind: 'static',
+      options: [{
+        id: 'item-sharing',
+        testID: 'discussion-item-sharing',
+        label: t('shareSheet.documents.shareTitle', { name: source.name }),
+        onSelect: () => showDocumentShareSheet({
+          ...source, scope, ...(source.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? { readDesignAlbum: true } : {}),
+        }),
+      }],
+    }, ...sections];
+  }, [artifact, artifactId, props.afterAccess, scope]);
+  const note = shareRef?.kind === 'artifact' ? t('shareSheet.documents.summary.commentReaders')
+    : shareRef?.kind === 'publicReview' ? t('shareSheet.documents.summary.reviewReaders')
+    : t(facts.inherited ? 'session.collaboration.discussion.participants.inheritedNote'
+        : 'session.collaboration.discussion.participants.privateNote');
   const principalTags = React.useCallback(
     (principal: SharePrincipalPresentation) =>
       principal.ref.kind === 'account' &&
@@ -813,11 +884,10 @@ function DiscussionRoster(
       discussionTitle={props.discussionTitle}
       roster={roster}
       management={props.management}
-      afterAccess={props.afterAccess ?? NO_SECTIONS}
+      afterAccess={afterAccess}
       principalTags={principalTags}
-      notes={[facts.inherited
-        ? t('session.collaboration.discussion.participants.inheritedNote')
-        : t('session.collaboration.discussion.participants.privateNote')]}
+      notes={[note]}
+      {...(props.peopleOnly ? { peopleOnly: true } : {})}
       {...(props.onChanged ? { onChanged: props.onChanged } : {})}
       onRequestClose={props.onRequestClose}
       {...(props.maxHeight === undefined ? {} : { maxHeight: props.maxHeight })}
@@ -930,12 +1000,12 @@ function DiscussionAgentMenu(
             category,
           }]
         : []),
-      ...(management && unstarted && 'launch' in participant
+      ...(management && unstarted && 'sessionId' in participant && canRequestDiscussionModelParticipantStart(participant)
         ? [{
             id: RESTART_ID,
             testID: `${props.testID}:restart`,
             // A Crew's member may never have started: it waits for its first question.
-            ...(isDiscussionCrewParticipantLaunch(participant.launch)
+            ...(participant.crewInvitation || ('launch' in participant && isDiscussionCrewParticipantLaunch(participant.launch))
               ? { title: t('session.collaboration.discussion.controls.crewStartNow') }
               : { title: t('session.collaboration.discussion.manage.startAgain'),
                   subtitle: t('session.collaboration.discussion.manage.startAgainBody') }),
@@ -999,11 +1069,18 @@ function DiscussionAgentMenu(
           return;
         }
         if (id === RESTART_ID) {
-          if ('launch' in participant)
+          if ('launch' in participant) {
             void management.inviteExecutable(
               { kind: 'model', launch: participant.launch },
               { participantSlotId: participant.participant.participantSlotId, answerPolicy: participant.answerPolicy, startNow: true },
             );
+          } else if ('launchUnavailable' in participant && participant.launchUnavailable) {
+            publishPresentationNotice({
+              key: `discussion-participant-start:${participant.participant.participantSlotId}`,
+              severity: 'error',
+              message: discussionFailureLabel('discussion_participant_launch_unavailable'),
+            });
+          }
           return;
         }
         const next = ANSWER_POLICIES.find((value) => value === id);
@@ -1047,9 +1124,18 @@ function DiscussionAgentMenu(
   );
 }
 
+/** Who is here isn't known yet: being read, or the read failed and says so with its repeat. */
+function DiscussionRosterPending(props: Readonly<{ management: Pick<DiscussionParticipantManagement, 'status' | 'refresh'> | null }>) {
+  const { management } = props;
+  return management?.status === 'error'
+    ? <SurfaceStateCard testID="discussion-roster-failed" size="line" kind="error" title={t('session.collaboration.discussion.controls.peopleFailed')}
+        action={{ testID: 'discussion-roster-retry', label: t('session.collaboration.discussion.retry'), onPress: () => { void management.refresh(); } }} />
+    : <EmptyState layout="line" lineLoading title={t('session.collaboration.discussion.participants.loading')} />;
+}
+
 /**
- * The Discussion page's Participants tab: the same roster sheet as the header's popover, people only
- * (agents have their own tab), with Leave at its foot. The owner's Leave resolves here too.
+ * The Discussion page's People tab: the same roster sheet as the header's popover, people only
+ * (agents have their own tab, Invite is the header's), with Leave at its foot. The owner's Leave resolves here too.
  */
 export function DiscussionParticipantsPanel(
   props: Readonly<{
@@ -1066,12 +1152,14 @@ export function DiscussionParticipantsPanel(
     onLeave?: () => void;
     management?: DiscussionParticipantManagement | null;
     onLeft?: () => void;
+    shareRef?: DiscussionShareRef | null;
   }>,
 ) {
   const management = props.management ?? null;
   const watchRoster = management?.watchRoster;
   React.useEffect(() => watchRoster?.(), [watchRoster]);
   const resolving = management?.ownerLeave.kind === 'transfer_or_archive';
+  const phone = useSurfaceStateSize() === 'phone';
   const [bodyHeight, setBodyHeight] = React.useState<number | null>(null);
   return (
     <View testID="discussion-participants-tab" style={styles.panel}>
@@ -1088,8 +1176,11 @@ export function DiscussionParticipantsPanel(
             resolveAccountLabel={props.resolveAccountLabel}
             onLeft={() => props.onLeft?.()}
           />
+        ) : props.shareRef?.kind === 'task' ? (
+          <TaskShareSheet {...props.shareRef} presentation="inline" {...(bodyHeight === null ? {} : { maxHeight: bodyHeight })} />
         ) : props.roster ? (
           <DiscussionRoster
+            shareRef={props.shareRef}
             scope={props.scope}
             {...(props.accountLifetime ? { accountLifetime: props.accountLifetime } : {})}
             discussionId={props.discussionId}
@@ -1097,14 +1188,15 @@ export function DiscussionParticipantsPanel(
             viewerAccountId={props.viewerAccountId}
             roster={props.roster}
             presentAccountIds={props.presentAccountIds}
-            // This sheet invites people. The Agents tab owns agent invitations.
+            // Who is in, only: the header's Invite adds people, the Agents tab agents.
+            peopleOnly
             management={null}
             {...(props.onChanged ? { onChanged: props.onChanged } : {})}
             onRequestClose={() => undefined}
             {...(bodyHeight === null ? {} : { maxHeight: bodyHeight })}
           />
         ) : (
-          <EmptyState layout="line" lineLoading title={t('session.collaboration.discussion.participants.loading')} />
+          <DiscussionRosterPending management={management} />
         )}
       </View>
       {management ? <DiscussionParticipantOperationLine management={management} serverId={props.scope.serverId} /> : null}
@@ -1117,7 +1209,7 @@ export function DiscussionParticipantsPanel(
                 onPress={() => management?.cancelLeave()} />
             </View>
           ) : (
-            <RoundButton testID="discussion-participants-leave" size="small" display="secondary"
+            <RoundButton testID="discussion-participants-leave" size={phone ? 'normal' : 'small'} display="secondary" {...(phone ? { style: styles.footerWide } : {})}
               title={t('session.collaboration.discussion.participants.leave')} onPress={() => props.onLeave?.()} />
           )}
         </View>
@@ -1143,7 +1235,7 @@ export function DiscussionAgentsPanel(
   React.useEffect(() => watchRoster?.(), [watchRoster]);
   if (!props.roster) {
     return <View testID="discussion-agents-tab" style={styles.panel}>
-      <EmptyState layout="line" lineLoading title={t('session.collaboration.discussion.participants.loading')} />
+      <DiscussionRosterPending management={props.management} />
     </View>;
   }
   return <DiscussionAgentsList {...props} roster={props.roster} />;

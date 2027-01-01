@@ -18,7 +18,7 @@ import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflow
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { readQaOverview, type QaHostApi, type QaOverview } from '../../../../../../packages/plugins/qa/src/overview';
 import { listQaNeedsYou } from '../../../../../../packages/plugins/qa/src/qaTests';
-import { answerQaRead, fileRow, projectRow } from '../../../../../../packages/plugins/qa/src/qaFixtures.testSupport';
+import { answerQaRead, fileRow, projectRow, run as listedRun } from '../../../../../../packages/plugins/qa/src/qaFixtures.testSupport';
 
 const [homeId, accountId, projectKey, branch] = ['srv_qa-needs-you', 'alice', 'acme/shop', 'fix-coupon'];
 const missing = { testId: 'checkout-button' };
@@ -32,6 +32,7 @@ it('joins five tests that miss one control on an encrypted Account, and drops th
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret, contentRoot } });
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) };
     const runs = new Map<string, Awaited<ReturnType<typeof sealedRun>>>();
+    const history: Record<string, ReturnType<typeof listedRun>[]> = {};
     const newest = new Map<string, Readonly<{ runId: string; state: string; errorCode: string | null }>>();
 
     async function sealedRun(file: File, id: string, reason?: string) {
@@ -67,6 +68,8 @@ it('joins five tests that miss one control on an encrypted Account, and drops th
     }
     const record = async (file: File, id: string, reason?: string) => {
         runs.set(id, await sealedRun(file, id, reason));
+        // Newest first, as the Home lists a file's Runs.
+        (history[`repo:.happier/workflows/${file}.yaml`] ??= []).unshift(listedRun(id, reason ? 'failed' : 'succeeded', reason ? 60 : 1));
         const key = deriveRepositoryWorkflowLookupKeyV1({ homeId, accountId, projectIdentity: projectKey, branch, normalizedRef: `repo:.happier/workflows/${file}.yaml` }, { mode: 'e2ee', contentRoot });
         newest.set(key!, { runId: id, state: reason ? 'failed' : 'succeeded', errorCode: reason ? 'workflow_tests_failed' : null });
     };
@@ -95,7 +98,7 @@ it('joins five tests that miss one control on an encrypted Account, and drops th
             return page;
         } },
     });
-    const host = { projects: [projectRow('shop', '/work/shop')], files: { '/work/shop': files.map(name => fileRow(name, 'test')) }, branches: { '/work/shop': branch }, projectKeys: { '/work/shop': projectKey } };
+    const host = { projects: [projectRow('shop', '/work/shop')], files: { '/work/shop': files.map(name => fileRow(name, 'test')) }, branches: { '/work/shop': branch }, projectKeys: { '/work/shop': projectKey }, fileRuns: { [projectKey]: history } };
     const hostApi = { executeAction: async (action: string, input: object, options?: { externalActionTarget?: { project?: { directory?: string } } }) =>
         action === 'workflow.run.summaries' ? await owner.execute({ actionId: action, input: input as never, context: { serverIdentityId: homeId } })
             : answerQaRead(host, action, input, options?.externalActionTarget?.project?.directory) } as unknown as QaHostApi;

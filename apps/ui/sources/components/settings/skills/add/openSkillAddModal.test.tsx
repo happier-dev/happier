@@ -335,6 +335,68 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         expect(home.boundary.list()).toHaveLength(0);
     });
 
+    it.each([
+        // Longer than a Skill's name may be: cut at a word.
+        ['Read CHANGELOG.md in ~/work/storefront and list what changed since the last release', 'read-changelog-md-in-work-storefront-and-list-what-changed-since'],
+        ['R\u00e9sum\u00e9 der Pr\u00fcfung', 'resume-der-prufung'],
+        ['A'.repeat(80), 'a'.repeat(64)],
+        // Nothing a Skill's name may hold is left, so the text itself still carries the title.
+        ['\u30ea\u30ea\u30fc\u30b9\u30ce\u30fc\u30c8', 'new-skill'],
+    ])('names the Skill after the finished work: %s', async (title, name) => {
+        await createRegistrySourcesUiHome('use-again-name');
+        const { Modal } = await import('@/modal');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { openSkillFromFinishedWork } = await import('./openSkillFromFinishedWork');
+        vi.mocked(Modal.show).mockClear();
+        await openSkillFromFinishedWork({ title, goal: 'Explain the changes', selectedMessages: [], lifetime: captureActiveServerAccountScopeLifetime(), push: vi.fn() });
+        const { text } = (vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props as { params: { initialWriteDraft: { text: string } } }).params.initialWriteDraft;
+        expect(/^name: (.+)$/m.exec(text)?.[1]).toBe(name);
+        expect(text).toContain(`# ${title}`);
+        expect(text).toContain('Explain the changes');
+    });
+
+    it('opens what was chosen from finished work as an unsaved Skill without its keys, saves it on Add and reopens it', async () => {
+        const { home } = await createRegistrySourcesUiHome('use-again-skill');
+        const { Modal } = await import('@/modal');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { SkillInstructionsSection } = await import('../detail/SkillInstructionsSection');
+        const { SkillDetailScreen } = await import('../detail/SkillDetailScreen');
+        const { skillHref } = await import('../skillsCollectionModel');
+        const { openSkillFromFinishedWork } = await import('./openSkillFromFinishedWork');
+        const push = vi.fn();
+        vi.mocked(Modal.show).mockClear();
+        const open = (selectedMessages: readonly string[], title: string | null = 'Release notes') => openSkillFromFinishedWork({
+            title, goal: title && 'Explain the changes', selectedMessages, lifetime: captureActiveServerAccountScopeLifetime(), push });
+        await expect(open([], null)).resolves.toEqual({ kind: 'unavailable', reason: 'no_portable_text' });
+        expect(Modal.show).not.toHaveBeenCalled();
+        await expect(open(['Read /home/fixture/app/CHANGELOG.md and pull request 4321.',
+            `Earlier consent: ask first\nAPI_KEY=${['sk-ant-', 'api03-fixtureSecretKey987654321'].join('')}`])).resolves.toEqual({ kind: 'opened' });
+        const modal = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+        expect(modal?.component).toBe(SkillAddModal);
+        const ModalContent = modal!.component;
+        const screen = await renderScreen(<ModalContent {...modal!.props} onClose={() => {}} />);
+        const seeded = screen.findByType(SkillInstructionsSection).props.draft!.text;
+        for (const kept of ['name: release-notes', 'Explain the changes', 'Read /home/fixture/app/CHANGELOG.md and pull request 4321.', 'Earlier consent: ask first']) {
+            expect(seeded).toContain(kept);
+        }
+        expect(seeded).not.toContain('fixtureSecretKey');
+        expect(home.boundary.list()).toHaveLength(0);
+        await screen.pressByTestIdAsync('skills.add:primary');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('skills.add:open-added')).not.toBeNull());
+        expect(home.boundary.list()).toHaveLength(1);
+        const { id } = home.boundary.list()[0]!;
+        await screen.pressByTestIdAsync('skills.add:open-added');
+        expect(push).toHaveBeenCalledExactlyOnceWith(skillHref(id));
+        await screen.update(<SkillDetailScreen skillId={id} />);
+        await waitForHomeGovernance(() => expect(screen.findByType(SkillInstructionsSection).props.skillMd).toBe(seeded));
+
+        // Work nobody named goes by its first request: chosen, that stands there once, and the name stays the person's to write.
+        const request = '公開前にリンクを確認する';
+        await open([request], request);
+        const { text } = (vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props as { params: { initialWriteDraft: { text: string } } }).params.initialWriteDraft;
+        expect(text).toBe(`---\nname: new-skill\ndescription: Explain the changes\n---\n\nExplain the changes\n\n${request}\n`);
+    });
+
     it('keeps Write in the modal, preserves its draft on mode visits, and creates only on Add', async () => {
         const { home, sourceId, externalRequests } = await createRegistrySourcesUiHome('modal-write');
         const { Modal } = await import('@/modal');

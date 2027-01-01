@@ -1,4 +1,5 @@
-import { installationRecipientFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionRequesterInvocationContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -24,8 +25,14 @@ import axios from 'axios';
 import { z } from 'zod/mini';
 import fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import tweetnacl from 'tweetnacl';
-import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, createActionExecutor, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol';
+import {
+  API_TOKEN_FULL_GRANT_V1,
+  ApiTokenGrantV1Schema,
+  createActionExecutor,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+} from '@happier-dev/protocol';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { projectUsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageSummary';
@@ -52,7 +59,7 @@ import { ScmPullRequestWorkEvidenceSchema, ScmWorkEvidenceReadResponseSchema } f
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TaskResourceSelectionV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
-import { TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { digestTodoWorkerSessionIdV1, TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
@@ -136,14 +143,23 @@ function registerAccountingRoutes(app: FastifyInstance,
 }
 
 describe('Work spending admission Usage read', () => {
-  it.each(['session', 'workflowRun'] as const)('checks Task spending under the captured Account of a %s Run', async callerKind => {
+  it.each(['session', 'workflowRun', 'sharedSession'] as const)('checks Task spending under the captured Account for %s', async callerKind => {
     const app = fastify();
     const origin = 'http://run-work-spending.test';
     const scope = { serverId: 'task-home', accountId: 'requester' };
     const leadSessionId = 'c111111111111111111111111';
     const report = { ...createSessionNotificationContextFixture('c222222222222222222222222'), manager: { sessionId: leadSessionId } };
     const workerSessionId = 'c333333333333333333333333';
-    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`, encryption: null };
+    const formerSessionId = 'c444444444444444444444444';
+    const runSessionId = 'run-session';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`, encryption: null,
+      ...(callerKind === 'sharedSession' && { requesterSessionCredentialScope: {
+        serverId: scope.serverId, serverHttpBaseUrl: origin, requesterSession: {
+          sessionId: runSessionId, attribution: { ...scope, machineId: 'shared-machine', installationId: 'installed-identity' },
+          machineAdmission: { custodianAccountId: 'another-account', role: 'use' as const },
+        },
+      } }),
+    };
     const features = registerAccountHomeHttp(app, scope);
     const limit = { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' };
     const job = TaskResourceV1Schema.parse({
@@ -154,15 +170,20 @@ describe('Work spending admission Usage read', () => {
     const piece = TaskResourceV1Schema.parse({
       ...job, taskId: 'piece',
       content: { t: 'plain', v: { id: 'piece', title: 'Piece', done: false, parentId: 'job', createdAt: 1, updatedAt: 1,
-        linkedSessions: { [workerSessionId]: { linkedAt: 1, title: 'Worker' } } } },
+        linkedSessions: { [workerSessionId]: { linkedAt: 1, title: 'Worker' } },
+        formerWorkers: [digestTodoWorkerSessionIdV1(formerSessionId)] } },
     });
     const queries: string[][] = [];
     const reportReads: string[] = [];
     let installedJob = job;
     let installedPiece = piece;
+    let nextPiece = TaskResourceV1Schema.parse({ ...piece, taskId: 'next',
+      content: { t: 'plain', v: { id: 'next', title: 'Next', done: false, parentId: 'job', createdAt: 1, updatedAt: 1 } },
+    });
+    let totalTokens = 12;
     let usageCredentialIsCurrent = false;
     app.get<{ Querystring: { selection?: string } }>('/v1/tasks', async request => {
-      const tasks = [installedJob, installedPiece];
+      const tasks = [installedJob, installedPiece, nextPiece];
       if (request.query.selection === undefined) return { tasks };
       const selection = TaskResourceSelectionV1Schema.parse(JSON.parse(request.query.selection));
       if (selection.kind !== 'ids') throw new Error('Expected Task graph selection by address');
@@ -175,8 +196,14 @@ describe('Work spending admission Usage read', () => {
       installedPiece = TaskResourceV1Schema.parse({ ...piece, version: 2, content: TaskResourceMutateRequestV1Schema.parse(request.body).content });
       return installedPiece;
     });
+    app.get(`/v1/tasks/${scope.accountId}/next`, async () => nextPiece);
+    app.put(`/v1/tasks/${scope.accountId}/next`, async request => {
+      nextPiece = TaskResourceV1Schema.parse({ ...nextPiece, version: nextPiece.version + 1,
+        content: TaskResourceMutateRequestV1Schema.parse(request.body).content });
+      return nextPiece;
+    });
     app.put(`/v1/tasks/${scope.accountId}/job`, async request => {
-      installedJob = TaskResourceV1Schema.parse({ ...job, version: 2, content: TaskResourceMutateRequestV1Schema.parse(request.body).content });
+      installedJob = TaskResourceV1Schema.parse({ ...installedJob, version: installedJob.version + 1, content: TaskResourceMutateRequestV1Schema.parse(request.body).content });
       return installedJob;
     });
     app.get(`/v1/kv/${TODO_LABEL_CATALOG_KEY_V1}`, async (_request, reply) => reply.code(404).send({ error: 'not_found' }));
@@ -190,27 +217,45 @@ describe('Work spending admission Usage read', () => {
     });
     registerAccountingRoutes(app, async request => {
       expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
-      queries.push(UsageAnalyticsQueryRequestSchema.parse(request.body).filters?.sessionIds ?? []);
-      return response;
+      const query = UsageAnalyticsQueryRequestSchema.parse(request.body);
+      const ids = query.filters?.sessionIds ?? [];
+      queries.push(ids);
+      const scopedResponse = { ...response, totals: { ...response.totals,
+        tokens: { ...response.totals.tokens, input: totalTokens - 2, total: totalTokens },
+      } };
+      if (query.breakdowns?.includes('session')) {
+        const keys = [leadSessionId, report.id, workerSessionId, formerSessionId];
+        return { ...response, breakdowns: { session: keys.map(key => ({
+          key, ...response.totals,
+          tokens: { ...response.totals.tokens, input: key === formerSessionId ? totalTokens : 0,
+            output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: key === formerSessionId ? totalTokens : 0 },
+        })) },
+          coverage: { status: 'complete', reasons: [], missingDimensions: [], sources: [],
+            range: { ...query.dateRange, complete: true },
+            ranked: [{ dimension: 'session', totalEntries: keys.length, returnedEntries: keys.length, complete: true }] } };
+      }
+      return ids.includes(formerSessionId) ? scopedResponse : {
+        ...response, totals: { ...response.totals, tokens: { ...response.totals.tokens, input: 1, output: 1, total: 2 } },
+      };
     });
     cleanup = installAxiosFastifyAdapter({ app, origin });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
     const account = createAccountServerActionDeps({ credentials, token: credentials.token,
       serverId: scope.serverId, serverHttpBaseUrl: origin, isCredentialCurrent: () => usageCredentialIsCurrent });
     const executor = createActionExecutor({
-      ...createCliActionDeps({ token: credentials.token, credentials, sessionId: 'run-session', mode: 'plain', ctx: null,
+      ...createCliActionDeps({ token: credentials.token, credentials, sessionId: runSessionId, mode: 'plain', ctx: null,
         serverId: scope.serverId, serverHttpBaseUrl: origin }, () => ({ ...createUnavailableActionTransportDeps(), ...account })),
       ...account,
     });
     try {
       const context: ActionExecutorContext = {
-        surface: 'agent', authority: 'account_automation', bypassApprovals: true, defaultSessionId: 'run-session',
+        surface: 'agent', authority: 'account_automation', bypassApprovals: true, defaultSessionId: runSessionId,
         serverId: scope.serverId, runtimeAccountId: scope.accountId, runtimeRunId: 'background-run', approvalProfileId: null,
         actionCaller: callerKind === 'workflowRun' ? { kind: 'workflowRun', runId: 'background-run',
           authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }
-          : { kind: 'session', sessionId: 'run-session', starterDepth: 0, turnDepth: 0 },
+          : { kind: 'session', sessionId: runSessionId, starterDepth: 0, turnDepth: 0 },
       };
-      const attribution = { requestRef: 'request', requester: scope, persona: { serverId: scope.serverId, sessionId: 'run-session' }, origin: null };
+      const attribution = { requestRef: 'request', requester: scope, persona: { serverId: scope.serverId, sessionId: runSessionId }, origin: null };
       const guest = await executor.execute('tasks.internal.list', { ready: true }, {
         ...context, actionRequestAttributionV1: { ...attribution, requester: { ...scope, accountId: 'guest' } },
       });
@@ -229,6 +274,18 @@ describe('Work spending admission Usage read', () => {
       expect(installedJob.version).toBe(1);
 
       usageCredentialIsCurrent = true;
+      if (callerKind === 'sharedSession') {
+        const take = await executor.execute('tasks.internal.transition', {
+          taskId: 'piece', expectedVersion: 1, state: 'started', claim: { kind: 'take' },
+        }, admittedContext);
+        expect(take, JSON.stringify(take)).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'started' },
+          unknownSpendingLimits: [{ ownerAccountId: scope.accountId, taskId: 'job' }],
+        } });
+        expect(reportReads).toEqual([]);
+        expect(queries).toEqual([]);
+        expect(installedJob.version).toBe(1);
+        return;
+      }
       if (callerKind === 'workflowRun') {
         const take = await executor.execute('tasks.internal.transition', {
           taskId: 'piece', expectedVersion: 1, state: 'started', claim: { kind: 'take' },
@@ -242,12 +299,26 @@ describe('Work spending admission Usage read', () => {
         ]) } });
       }
       expect(reportReads.sort()).toEqual(['active', 'archived']);
-      expect(queries).toEqual([[leadSessionId, report.id, workerSessionId]]);
+      expect(queries).toEqual([[]]);
       expect(installedJob).toMatchObject({ version: 2, content: { v: { hold: { by: { accountId: scope.accountId } } } } });
+      if (callerKind === 'workflowRun') {
+        const allow = await executor.execute('tasks.internal.edit', { taskId: 'job', expectedVersion: 2,
+          fields: { hold: null },
+        }, { ...admittedContext, surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+        expect(allow, JSON.stringify(allow)).toMatchObject({ ok: true, result: { status: 'applied' } });
+        const take = (taskId: string) => executor.execute('tasks.internal.transition', {
+          taskId, expectedVersion: 1, state: 'started', claim: { kind: 'take' },
+        }, admittedContext);
+        expect(await take('piece')).toMatchObject({ ok: true, result: { todo: { state: 'started' } } });
+        expect(installedJob).toHaveProperty('content.v.workSpendingAllowedAmount', 12);
+        totalTokens = 13;
+        expect(await take('next')).toMatchObject({ ok: false, errorCode: 'task_not_ready' });
+        expect(installedJob).toHaveProperty('content.v.hold');
+      }
     } finally { cleanup?.(); cleanup = undefined; await app.close(); }
   });
 
-  it('adds owned active and archived reports through the requester’s compact Session pages', async () => {
+  it('counts owned rows from one compact page per lead and storage, marking a continuation incomplete', async () => {
     const app = fastify();
     const origin = resolveActiveHomeHttpBaseUrl();
     const serverId = configuration.activeServerId;
@@ -287,14 +358,14 @@ describe('Work spending admission Usage read', () => {
     const input = {
       limit: { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' },
       members: [{ kind: 'session', sessionId: leadSessionId }, { kind: 'session', sessionId: child.id }],
-      leadSessionId, omitsOtherAccounts: false, requester: { serverId, accountId: 'installed' },
+      leadSessionIds: [leadSessionId], omitsOtherAccounts: false, requester: { serverId, accountId: 'installed' },
     } as const;
     const usage = createAccountServerActionDeps({ token, serverId, serverHttpBaseUrl: origin }).usageActions;
     try {
       expect(await usage.checkWorkSpendingLimitV1(input, { surface: 'agent', runtimeAccountId: 'installed' }))
         .toEqual({ status: 'reached', response: 'pause', amount: 12, bound: 'at_least' });
-      expect(reads.sort()).toEqual(['active:', `active:${cursor}`, 'archived:']);
-      expect(accountingFilters).toEqual([[leadSessionId, child.id, grandchild.id, archived.id]]);
+      expect(reads.sort()).toEqual(['active:', 'archived:']);
+      expect(accountingFilters).toEqual([[leadSessionId, child.id, archived.id]]);
     } finally { cleanup?.(); cleanup = undefined; await app.close(); }
   });
 
@@ -906,7 +977,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     const listEnvironments = vi.fn(async (environmentIds: string[]) => ({ ok: true as const, nextCursor: null,
       items: environmentIds.filter(id => ownedEnvironmentCalls.has(id)).map(id =>
         createDeploymentEnvironmentHeaderV1({ id, serverId: 'home', telemetryMachineId: collectorMachineId })) }));
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     app.post('/v1/deployments/environments', async request => {
       const framed = decodeExternalActionHttpBodyV1(request.body);
       if (!framed) throw new Error('The signed Environment request must be framed');
@@ -933,7 +1004,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       ...createUnavailableActionTransportDeps(),
       ...createAccountServerActionDeps({
         token: 'daemon-token', serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'http://usage.test',
-        externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,
+        externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
         externalActionMachineInstallationId: 'installation',
       }),
       deploymentAction: deploymentDeps.deploymentAction,
@@ -1286,7 +1357,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(ExternalActionHttpErrorSchema.parse(refusal)).toEqual(refusal);
     const app = fastify();
     const origin = 'http://usage-recap-refusal.test';
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = 'installation';
     const target = { kind: 'machine', machineId: 'machine' } as const;
     const externalActionCredential = { accountId: 'account', principalId: 'principal', credentialId: 'credential',
@@ -1893,7 +1964,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       });
     });
     const origin = 'http://usage.test';
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     if (signedCoach) {
       app.post('/v1/account/encryption/currentness', getCurrentness);
       app.post('/v2/account/settings', getSettings);
@@ -1961,7 +2032,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       };
       if (ownAgent) {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-          installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+          installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
           privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const execute = async (actionId: typeof USAGE_COACH_APPLY_ACTION_ID | typeof USAGE_COACH_UNDO_ACTION_ID, input: unknown) => {
           const prepared = await prepareInstalledRequesterAccountActionContext({
@@ -2718,7 +2789,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     const publishAccount = (token: string) => setActiveAccountSettingsSnapshot({
       source: 'network', settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }),
+      scopeKey: resolveAccountSettingsScopeKey({ token }),
     });
     publishAccount('owner-token');
     const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' } };
@@ -2799,7 +2870,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     const actionId = USAGE_CALENDAR_EXPORT_ACTION_ID_V1;
     const custodian = { accountId: 'installed-account', token: 'installed-bearer', encryption: null };
     const requester = { accountId: 'agent-requester', token: 'requester-bearer' };
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const caller = { kind: 'session', sessionId: 'requester-agent-session', starterDepth: 0, turnDepth: 1 } as const;
     const invocation = projectExternalActionRequesterInvocationContextV1({
       surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: caller.sessionId,
@@ -2845,7 +2916,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async () => ({ ok: true }));
     cleanup = installAxiosFastifyAdapter({ app, origin });
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId, createdAt: 1, publicKey: encodeBase64(installation.publicKey, 'base64url'),
+      installationId, createdAt: 1, publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'),
       privateKey: encodeBase64(installation.secretKey, 'base64url') });
 
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({
@@ -3026,7 +3097,7 @@ describe('CLI and MCP personal usage Account transport', () => {
   });
   it.each([1, 51])('signs the exact query effect and preserves an unmarked Home scope denial (%s slices)', async count => {
     const app = fastify();
-    const signer = tweetnacl.sign.keyPair();
+    const signer = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-minted-invocation', binding: {
       serverIdentityId: 'home', accountId: 'account', principalId: 'principal', credentialId: 'credential',
@@ -3074,7 +3145,7 @@ describe('CLI and MCP personal usage Account transport', () => {
 
   it.each(['current', 'route-absent', 'refused'] as const)('shares Account admission and preserves exact signed quota on a %s Home', async home => {
     const app = fastify();
-    const signer = tweetnacl.sign.keyPair();
+    const signer = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-minted-invocation', binding: {
       serverIdentityId: 'home', accountId: 'requester', principalId: 'principal', credentialId: 'credential',
@@ -3197,7 +3268,7 @@ describe('CLI and MCP personal usage Account transport', () => {
 
   it('projects a signed recipient’s broker quota without substituting the installed Account', async () => {
     const app = fastify();
-    const signer = tweetnacl.sign.keyPair();
+    const signer = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const sessionId = 'borrower-session';
     const selection = { resourceId: 'shared-muse', service: { pluginId: 'example.accounts', localId: 'muse' } };

@@ -1,9 +1,8 @@
-import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import axios from 'axios';
 import { randomUUID } from 'node:crypto';
 import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -58,12 +57,12 @@ it.each([
     await writeStoredCredentialsForServerId(profile, { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret } });
     const credentials = await readStoredCredentialsForServerId(profile);
     if (!credentials) throw new Error('Missing fixture credentials');
-    const keyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+    const keyPair = installationKeyPairFixture(new Uint8Array(32).fill(8));
     // Own E2EE dispatch pins the installation key from authenticated Machine content.
     const metadata = mode === 'e2ee' ? createMachineContentCodec({ encryptionMode: 'e2ee',
         encryptionKey: secret, encryptionVariant: 'legacy' }).encodeStored(MachinePublishedMetadataV1Schema.parse({
         host: 'guest', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier',
-        installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64url'),
+        ...machineMetadataKeysFixture(keyPair.publicKey),
     })) : null;
     const childAction = 'machines.agentIsolation.set';
     const target = { kind: 'machine' as const, machineId: scenario === 'other Machine' ? 'other' : 'guest' };
@@ -124,7 +123,7 @@ it.each([
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
         const machineId = url.endsWith('/v1/machines/controller') ? 'controller' : target.machineId;
         const machine = { id: machineId, kind: 'persistent', active: true, installationId: machineId === 'controller' ? 'controller-installation' : 'guest-installation',
-            installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64'), revokedAt: null,
+            installationPublicKey: Buffer.from(keyPair.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keyPair.publicKey).toString('base64url'), revokedAt: null,
             replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             metadata, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
             access: { custodian: { accountId: 'account', displayName: 'Account' }, role: 'manage', resourceMode: mode, accessState: 'ready' } };

@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema,
   type DiscussionAgentPostResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -12,7 +13,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { logger } from '@/ui/logger';
 import { createActionSettingsProvider, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { DiscussionAgentPostPublicationV1, DiscussionWorkflowPostPublicationV1 } from '@happier-dev/protocol/discussions/api';
@@ -20,7 +21,7 @@ import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/wo
 import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 
 /** Account composition supplies policy and resource crypto, never a second writer. */
@@ -64,7 +65,7 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
         requestLocalId: original.requestLocalId, acceptedTurnId: original.acceptedTurnId,
         ...(original.workflow ? { runId: original.workflow.runId, invocationId: original.workflow.invocationRecordId } : {}) };
       if (result.ok) {
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (approval.success) {
           logger.infoFile('[Discussion reply return] Publication awaiting approval', { ...correlation, phase,
             artifactId: approval.data.artifactId });
@@ -169,7 +170,7 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
     let actionsSettingsProvider = params.actionsSettingsProvider;
     if (verifiedPersonDiscussionAnswer) {
       const provider = actionsSettingsProvider ?? createActionSettingsProvider({
-        scopeKey: runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(params.credentials.token)),
+        scopeKey: runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(params.credentials)),
         credentials: params.credentials,
       });
       const accountSettings = provider.getAccountSettings?.();

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -40,6 +40,8 @@ import { buildServiceDefinition, resolveServiceBackend } from './utils/service/s
 import { buildStackHarnessEnv, writeFakeBin } from './testkit/core/fake_bin_harness.mjs';
 import { runNodeCaptureSync } from './testkit/core/run_node_capture.mjs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
+import { DEFAULT_MINISIGN_PUBLIC_KEY } from '@happier-dev/release-runtime/minisign';
+import { createMinisignTestSigner } from '../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 for (const failureTarget of ['service', 'updater']) {
 test(`self-host uninstall preserves payload and retained data when ${failureTarget} teardown fails`, async (t) => {
@@ -128,45 +130,6 @@ test('self-host forwarding hides both the capability probe and forwarded child w
   const commands = JSON.parse(result.stdout.trim());
   assert.deepEqual(commands.map(({ windowsHide }) => windowsHide), [true, true]);
 });
-
-function b64(buf) {
-  return Buffer.from(buf).toString('base64');
-}
-
-function base64UrlToBuffer(value) {
-  const s = String(value ?? '')
-    .replace(/-/g, '+')
-    .replace(/_/g, '/')
-    .padEnd(Math.ceil(String(value ?? '').length / 4) * 4, '=');
-  return Buffer.from(s, 'base64');
-}
-
-function createMinisignKeyPair() {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const jwk = publicKey.export({ format: 'jwk' });
-  const rawPublicKey = base64UrlToBuffer(jwk.x);
-  assert.equal(rawPublicKey.length, 32);
-
-  const keyId = Buffer.from('0123456789abcdef', 'hex');
-  const publicKeyBytes = Buffer.concat([Buffer.from('Ed'), keyId, rawPublicKey]);
-  const pubkeyFile = `untrusted comment: minisign public key\n${b64(publicKeyBytes)}\n`;
-  return { pubkeyFile, keyId, privateKey };
-}
-
-function signMinisignMessage({ message, keyId, privateKey }) {
-  const signature = sign(null, message, privateKey);
-  const sigLineBytes = Buffer.concat([Buffer.from('Ed'), keyId, signature]);
-  const trustedComment = 'trusted comment: test';
-  const trustedSuffix = Buffer.from(trustedComment.slice('trusted comment: '.length), 'utf-8');
-  const globalSignature = sign(null, Buffer.concat([signature, trustedSuffix]), privateKey);
-  return [
-    'untrusted comment: signature from happier stack test',
-    b64(sigLineBytes),
-    trustedComment,
-    b64(globalSignature),
-    '',
-  ].join('\n');
-}
 
 function sha256Hex(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
@@ -615,7 +578,7 @@ test('pickReleaseAsset returns matching archive and checksum assets', () => {
   const assets = [
     { name: 'happier-server-v1.2.3-linux-x64.tar.gz', browser_download_url: 'https://example.test/server.tar.gz' },
     { name: 'checksums-happier-server-v1.2.3.txt', browser_download_url: 'https://example.test/checksums.txt' },
-    { name: 'checksums-happier-server-v1.2.3.txt.minisig', browser_download_url: 'https://example.test/checksums.txt.minisig' },
+    { name: 'checksums-happier-server-v1.2.3.txt.minisig2', browser_download_url: 'https://example.test/checksums.txt.minisig2' },
   ];
   const picked = pickReleaseAsset({
     assets,
@@ -625,7 +588,7 @@ test('pickReleaseAsset returns matching archive and checksum assets', () => {
   });
   assert.equal(picked.archiveUrl, 'https://example.test/server.tar.gz');
   assert.equal(picked.checksumsUrl, 'https://example.test/checksums.txt');
-  assert.equal(picked.signatureUrl, 'https://example.test/checksums.txt.minisig');
+  assert.equal(picked.signatureUrl, 'https://example.test/checksums.txt.minisig2');
 });
 
 test('self-host release installer reports archive source url', async (t) => {
@@ -666,12 +629,8 @@ test('self-host release installer reports archive source url', async (t) => {
   const archiveBytes = await (await import('node:fs/promises')).readFile(archivePath);
   const archiveSha = sha256Hex(archiveBytes);
   const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
+  const { publicKeyFile: pubkeyFile, sign } = createMinisignTestSigner();
+  const sigFile = sign(checksumsText);
 
   const archiveUrl = `data:application/octet-stream;base64,${archiveBytes.toString('base64')}`;
   const checksumsUrl = `data:text/plain,${encodeURIComponent(checksumsText)}`;
@@ -681,7 +640,7 @@ test('self-host release installer reports archive source url', async (t) => {
     version: '1.2.3-preview.1',
     archive: { name: archiveName, url: archiveUrl },
     checksums: { name: `checksums-happier-server-v1.2.3-preview.1.txt`, url: checksumsUrl },
-    checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig`, url: sigUrl },
+    checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig2`, url: sigUrl },
   };
 
   const installRoot = join(tmp, 'install');
@@ -752,12 +711,8 @@ test('self-host release installer fails closed when packaged node_modules sideca
   const archiveBytes = await (await import('node:fs/promises')).readFile(archivePath);
   const archiveSha = sha256Hex(archiveBytes);
   const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
+  const { publicKeyFile: pubkeyFile, sign } = createMinisignTestSigner();
+  const sigFile = sign(checksumsText);
 
   const archiveUrl = `data:application/octet-stream;base64,${archiveBytes.toString('base64')}`;
   const checksumsUrl = `data:text/plain,${encodeURIComponent(checksumsText)}`;
@@ -767,7 +722,7 @@ test('self-host release installer fails closed when packaged node_modules sideca
     version: '1.2.3-preview.1',
     archive: { name: archiveName, url: archiveUrl },
     checksums: { name: `checksums-happier-server-v1.2.3-preview.1.txt`, url: checksumsUrl },
-    checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig`, url: sigUrl },
+    checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig2`, url: sigUrl },
   };
 
   const installRoot = join(tmp, 'install');
@@ -847,18 +802,14 @@ test('self-host release installer fails closed when packaged Prisma sidecar set 
       const archiveBytes = await readFile(archivePath);
       const archiveSha = sha256Hex(archiveBytes);
       const checksumsText = `${archiveSha} ${archiveName}\n`;
-      const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-      const sigFile = signMinisignMessage({
-        message: Buffer.from(checksumsText, 'utf-8'),
-        keyId,
-        privateKey,
-      });
+      const { publicKeyFile: pubkeyFile, sign } = createMinisignTestSigner();
+      const sigFile = sign(checksumsText);
 
       const bundle = {
         version: '1.2.3-preview.1',
         archive: { name: archiveName, url: `data:application/octet-stream;base64,${archiveBytes.toString('base64')}` },
         checksums: { name: `checksums-happier-server-v1.2.3-preview.1.txt`, url: `data:text/plain,${encodeURIComponent(checksumsText)}` },
-        checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
+        checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig2`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
       };
 
       const installRoot = join(tmp, 'install');
@@ -937,18 +888,14 @@ test('self-host release update preserves the last known-good runtime when bundle
   const archiveBytes = await readFile(archivePath);
   const archiveSha = sha256Hex(archiveBytes);
   const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
+  const { publicKeyFile: pubkeyFile, sign } = createMinisignTestSigner();
+  const sigFile = sign(checksumsText);
 
   const bundle = {
     version: '1.2.4-preview.1',
     archive: { name: archiveName, url: `data:application/octet-stream;base64,${archiveBytes.toString('base64')}` },
     checksums: { name: `checksums-happier-server-v1.2.4-preview.1.txt`, url: `data:text/plain,${encodeURIComponent(checksumsText)}` },
-    checksumsSig: { name: `checksums-happier-server-v1.2.4-preview.1.txt.minisig`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
+    checksumsSig: { name: `checksums-happier-server-v1.2.4-preview.1.txt.minisig2`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
   };
 
   const mod = await import('./self_host_runtime.mjs');
@@ -1040,18 +987,14 @@ test('self-host release update rolls back promoted sidecars when binary install 
   const archiveBytes = await readFile(archivePath);
   const archiveSha = sha256Hex(archiveBytes);
   const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
+  const { publicKeyFile: pubkeyFile, sign } = createMinisignTestSigner();
+  const sigFile = sign(checksumsText);
 
   const bundle = {
     version: '1.2.5-preview.1',
     archive: { name: archiveName, url: `data:application/octet-stream;base64,${archiveBytes.toString('base64')}` },
     checksums: { name: `checksums-happier-server-v1.2.5-preview.1.txt`, url: `data:text/plain,${encodeURIComponent(checksumsText)}` },
-    checksumsSig: { name: `checksums-happier-server-v1.2.5-preview.1.txt.minisig`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
+    checksumsSig: { name: `checksums-happier-server-v1.2.5-preview.1.txt.minisig2`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
   };
 
   const mod = await import('./self_host_runtime.mjs');
@@ -1134,18 +1077,14 @@ test('self-host release update fails closed if the process dies after sidecar pr
   const archiveBytes = await readFile(archivePath);
   const archiveSha = sha256Hex(archiveBytes);
   const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
+  const { publicKeyFile: pubkeyFile, sign } = createMinisignTestSigner();
+  const sigFile = sign(checksumsText);
 
   const bundle = {
     version: '1.2.6-preview.1',
     archive: { name: archiveName, url: `data:application/octet-stream;base64,${archiveBytes.toString('base64')}` },
     checksums: { name: `checksums-happier-server-v1.2.6-preview.1.txt`, url: `data:text/plain,${encodeURIComponent(checksumsText)}` },
-    checksumsSig: { name: `checksums-happier-server-v1.2.6-preview.1.txt.minisig`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
+    checksumsSig: { name: `checksums-happier-server-v1.2.6-preview.1.txt.minisig2`, url: `data:text/plain,${encodeURIComponent(sigFile)}` },
   };
 
   const runtimeModuleUrl = new URL('./self_host_runtime.mjs', import.meta.url).href;
@@ -1235,12 +1174,8 @@ test('self-host release installer ignores extra root entries when extracting bun
   const archiveBytes = await (await import('node:fs/promises')).readFile(archivePath);
   const archiveSha = sha256Hex(archiveBytes);
   const checksumsText = `${archiveSha} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
+  const { publicKeyFile: pubkeyFile, sign } = createMinisignTestSigner();
+  const sigFile = sign(checksumsText);
 
   const archiveUrl = `data:application/octet-stream;base64,${archiveBytes.toString('base64')}`;
   const checksumsUrl = `data:text/plain,${encodeURIComponent(checksumsText)}`;
@@ -1250,7 +1185,7 @@ test('self-host release installer ignores extra root entries when extracting bun
     version: '1.2.3-preview.1',
     archive: { name: archiveName, url: archiveUrl },
     checksums: { name: `checksums-happier-server-v1.2.3-preview.1.txt`, url: checksumsUrl },
-    checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig`, url: sigUrl },
+    checksumsSig: { name: `checksums-happier-server-v1.2.3-preview.1.txt.minisig2`, url: sigUrl },
   };
 
   const installRoot = join(tmp, 'install');
@@ -1579,7 +1514,7 @@ test('pickReleaseAsset supports windows zip artifacts', () => {
   const assets = [
     { name: 'happier-server-v1.2.3-windows-x64.zip', browser_download_url: 'https://example.test/server.zip' },
     { name: 'checksums-happier-server-v1.2.3.txt', browser_download_url: 'https://example.test/checksums.txt' },
-    { name: 'checksums-happier-server-v1.2.3.txt.minisig', browser_download_url: 'https://example.test/checksums.txt.minisig' },
+    { name: 'checksums-happier-server-v1.2.3.txt.minisig2', browser_download_url: 'https://example.test/checksums.txt.minisig2' },
   ];
   const picked = pickReleaseAsset({
     assets,
@@ -1594,7 +1529,7 @@ test('pickReleaseAsset supports windows tar.gz artifacts', () => {
   const assets = [
     { name: 'happier-server-v1.2.3-windows-x64.tar.gz', browser_download_url: 'https://example.test/server.tgz' },
     { name: 'checksums-happier-server-v1.2.3.txt', browser_download_url: 'https://example.test/checksums.txt' },
-    { name: 'checksums-happier-server-v1.2.3.txt.minisig', browser_download_url: 'https://example.test/checksums.txt.minisig' },
+    { name: 'checksums-happier-server-v1.2.3.txt.minisig2', browser_download_url: 'https://example.test/checksums.txt.minisig2' },
   ];
   const picked = pickReleaseAsset({
     assets,
@@ -1636,8 +1571,7 @@ test('resolveSelfHostDefaults isolates publicdev into a side-by-side self-host r
 });
 
 test('resolveMinisignPublicKeyText prefers inline override and otherwise returns bundled key', () => {
-  const bundled = resolveMinisignPublicKeyText({});
-  assert.match(bundled, /minisign public key/i);
+  assert.equal(resolveMinisignPublicKeyText({}), DEFAULT_MINISIGN_PUBLIC_KEY);
   assert.equal(resolveMinisignPublicKeyText({ HAPPIER_MINISIGN_PUBKEY: 'hello' }), 'hello');
 });
 

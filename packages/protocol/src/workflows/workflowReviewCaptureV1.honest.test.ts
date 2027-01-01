@@ -5,6 +5,8 @@ import { ReviewTryItReportV1Schema, type ReviewTryItStepResultV1 } from '../revi
 import { WorkflowReviewCaptureResultV1Schema } from './workflowDiscussionCaptureV1.js';
 import { captureWorkflowReviewV1 } from './workflowReviewCaptureV1.js';
 
+import { resolveWorkflowRunStartInputsV1 } from './workflowStartPreparationV1.js';
+
 const scenario = { scenarioId: 'ledger', targetId: 'desktop', attempt: 1 };
 const expected = 'The saved filter survives a reload';
 
@@ -26,9 +28,9 @@ const secretInput = (name: string) => ({
   name, valueType: 'json', required: false, inputType: { hostType: 'savedSecretReference' },
 });
 
-function capture(steps: readonly Partial<ReviewTryItStepResultV1>[]) {
+function capture(steps: readonly Partial<ReviewTryItStepResultV1>[], viewport?: { width: number; height: number }) {
   const report = ReviewTryItReportV1Schema.parse({
-    v: 1, targets: [{ targetId: 'desktop', kind: 'browser' }], scenarios: [{ scenarioId: 'ledger', title: 'Ledger' }],
+    v: 1, targets: [{ targetId: 'desktop', kind: 'browser', ...(viewport ? { viewport } : {}) }], scenarios: [{ scenarioId: 'ledger', title: 'Ledger' }],
     recordings: [], notCovered: [],
     steps: steps.map((step, index) => ({
       ...scenario, stepId: `step-${index + 1}`, occurrence: 1, title: 'Reload', verdict: 'passed',
@@ -41,6 +43,22 @@ function capture(steps: readonly Partial<ReviewTryItStepResultV1>[]) {
 }
 
 describe('capturing an honest Browser test', () => {
+  it('lets a standalone replay answer the optional Browser size and defaults to the observed size', () => {
+    const seen = { kind: 'custom', width: 390, height: 844 };
+    const custom = { kind: 'custom', width: 900, height: 700 };
+    const draft = capture([{ actions: [check] }], { width: seen.width, height: seen.height });
+    expect(draft.definition?.inputs).toContainEqual(expect.objectContaining({
+      name: 'browser_size', valueType: 'json', required: false, default: seen,
+    }));
+    expect(draft.definition?.blocks[0]).toMatchObject({
+      body: [{ input: { emulation: { kind: 'input', name: 'browser_size' } } }],
+    });
+    const inputs = { app_url: 'https://shop.example/' };
+    expect(resolveWorkflowRunStartInputsV1(draft.definition!, inputs).browser_size).toEqual(seen);
+    expect(resolveWorkflowRunStartInputsV1(draft.definition!, { ...inputs, browser_size: custom }).browser_size).toEqual(custom);
+    expect(capture([{ actions: [check] }]).definition?.inputs.map(input => input.name)).toEqual(['app_url']);
+  });
+
   it('keeps a failed query step open with its expected text even when the next step recorded a check', () => {
     const draft = capture([{ verdict: 'failed', expected }, { verification: 'checked', actions: [check] }]);
     expect(draft.unresolved).toEqual([{ stepId: 'step-1', occurrence: 1, name: 'Reload', reason: 'needs_check', expected }]);

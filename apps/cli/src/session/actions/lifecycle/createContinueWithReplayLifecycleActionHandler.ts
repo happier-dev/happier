@@ -62,7 +62,13 @@ export function createContinueWithReplayLifecycleActionHandler(params: Readonly<
             },
             {
                 spawnSession,
-                ...(requester ? { credentials: requester.credentials, isCurrent } : {}),
+                ...(requester ? { credentials: requester.credentials, isCurrent, requester: { bootstrap: requester, isCurrent } } : {}),
+                birthContext: {
+                    requesterSettings: requester?.savedSecretOperationContext,
+                },
+                currentMachineId: params.deps?.currentMachineId,
+                actionContext: context?.localActionContext,
+                signal: context?.signal,
                 summaryExecution: createRequesterReplaySummaryExecution(
                     parsed.data.replay.previousSessionId, requester, startsOnInstalledSignIn, context?.signal,
                 ),

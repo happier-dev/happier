@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from "@happier-dev/protocol/dataViews/homeViewCheckV1";
+import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
 import type { Tx } from "@/storage/inTx";
 
 const mocks = vi.hoisted(() => ({
@@ -204,5 +206,18 @@ describe("W30-A Server Automation Event Status & Payload Schema Projection Dedup
         expect(mocks.materializationWhereCalls).toHaveLength(1);
         expect((mocks.materializationWhereCalls[0] as unknown[]).length).toBe(1);
         expect(mocks.resolveDeclarationRefCounts).toEqual([1]);
+    });
+
+    it("answers without a plugin declaration for a chart check the Home itself reads", async () => {
+        const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
+        await expect(readAutomationTriggerEventDeclarations("acc-1", {
+            triggerEventDeclarations: [{
+                kind: "pluginEvent",
+                eventRef,
+                observationTransport: { kind: "checkpointedPull" },
+                homeViewCheck: { automationId: "source-automation", triggerId: AutomationTriggerIdSchema.parse("source-trigger"), viewId: "owner-view", viewRevision: 3 },
+            }],
+        })).resolves.toEqual({ triggerEvents: [{ event: eventRef, payloadSchema: null }] });
+        expect(mocks.materializationWhereCalls).toHaveLength(0);
     });
 });

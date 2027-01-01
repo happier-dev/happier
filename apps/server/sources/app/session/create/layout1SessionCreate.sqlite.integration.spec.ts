@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { buildBackendTargetKeyV2 } from "@happier-dev/protocol/backends/targets/backendTargetRefV2";
 import { registerSessionTurnMutationRoute } from "@/app/api/routes/session/registerSessionTurnMutationRoute";
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions/executor/workflowTriggerAccountHost";
@@ -193,13 +194,14 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             possessionSignature: encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes)),
         }));
         expect(enrolled.status).toBe("enrolled");
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationRecipient = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
         const signIn = await db.accountSignIn.create({ data: { accountId: owner.id, kind: "account" } });
         const installationId = randomUUID();
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: owner.id, metadata: "{}", installationId, signInId: signIn.id,
-            installationPublicKey: Buffer.from(installation.publicKey),
+            installationPublicKey: Buffer.from(installation.ed25519PublicKey),
+            installationMlDsa65PublicKey: Buffer.from(installation.publicKey),
             installationXWingPublicKey: Buffer.from(installationRecipient.publicKey),
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
             operationProtocolCapabilitiesRevision: 1,
@@ -225,7 +227,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
 
         const upgradeRequest = {
             v: 1 as const, homeId, accountId: owner.id, machineId: machine.id, installationId,
-            installationEd25519Pk: encode(installation.publicKey), signInId: signIn.id, xwingPk: encode(installationRecipient.publicKey),
+            installationEd25519Pk: encode(installation.ed25519PublicKey), signInId: signIn.id, xwingPk: encode(installationRecipient.publicKey),
         };
         const acknowledgement = {
             v: 1 as const, requestId: computeMachineContentRootRequestIdV1(upgradeRequest),
@@ -836,14 +838,14 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
     });
 
-    it.each(["important", "quiet", "explicit-custom"] as const)(
+    it.each(["important", "everything", "quiet", "explicit-custom"] as const)(
         "limits a fresh Workflow step's reporting to its admitted origin under %s Follow", async choice => {
         const owner = await createPlainAccount("pk-admitted-workflow-owner");
         const other = await createPlainAccount("pk-admitted-workflow-other");
         const lead = await inTx(tx => createOrRejoinLayout1SessionByTagInTx(tx,
             prepared({ accountId: owner.id, tag: "workflow-lead" })));
         if (lead.kind !== "created") throw new Error("Workflow lead was not created");
-        const accountPolicy = { preset: choice === "important" ? "important" : "quiet" } as const;
+        const accountPolicy = { preset: choice === "explicit-custom" ? "quiet" : choice } as const;
         await inTx(tx => updateAccountFollowCreationPreferencesInTx(tx, {
             accountId: owner.id, patch: { managerPolicy: accountPolicy },
         }));
@@ -899,14 +901,17 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         } else {
             expect.soft(delivery(report), "routine step report").toBeNull();
             expect.soft(delivery(success), "routine step success").toBeNull();
-            if (choice === "important") {
+            if (choice === "important" || choice === "everything") {
                 expect(delivery(failure)).toBe("wake");
+                expect(delivery({ kind: "stalled" })).toBe("wake");
                 expect(delivery(question)).toBe("wake");
-                expect(delivery({ ...question, mode: "continue" })).toBe("wake");
-                expect(delivery(approval)).toBe("wake");
+                expect(delivery({ ...question, mode: "continue" })).toBe(choice === "important" ? "next_turn" : "wake");
+                expect(delivery(approval)).toBe(choice === "important" ? "next_turn" : "wake");
             } else {
                 expect(delivery(failure)).toBe("next_turn");
                 expect(delivery(question)).toBeNull();
+                expect(delivery({ ...question, mode: "continue" })).toBeNull();
+                expect(delivery({ kind: "stalled" })).toBeNull();
                 expect(delivery(approval)).toBe("wake");
                 expect(policy).toEqual({ preset: "custom", events: {
                     failed_or_stopped: { delivery: "quiet", voice: true },

@@ -3,7 +3,6 @@ import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from "@happier-dev/protocol/c
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
-import { peerMediationGrantSigningEnv } from "@/testkit/env";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -41,7 +40,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
             HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
             HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES_EXTERNAL_API__ENABLED: "1",
             HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
-            ...peerMediationGrantSigningEnv(),
             HAPPIER_DB_CONNECTION_LIMIT: "10",
         })) {
             previousEnv.set(key, process.env[key]);

@@ -356,7 +356,7 @@ test('release-verify delegates immutable bytes to one exact-download tokenless-v
   assert.equal(tokenless.env?.GITHUB_TOKEN, undefined);
   assert.match(tokenless.run, /verify-artifacts\.mjs/);
   assert.match(tokenless.run, /--checksums/);
-  assert.match(tokenless.run, /--public-key/);
+  assert.doesNotMatch(tokenless.run, /--public-key/, 'the release key built into release-runtime decides');
 });
 
 test('shared verification retains independent run provenance and signed artifact verdicts', async () => {

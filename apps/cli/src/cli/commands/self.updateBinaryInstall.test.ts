@@ -316,6 +316,21 @@ describe.skipIf(process.platform === 'win32')('happier self update for binary in
     expect(await currentVersion()).toBe('9.9.9');
   });
 
+  it.each([
+    ['/opt/happier/bin/happier', '0.2.30'],
+    ['/opt/happier/bin/happier', 'v0.2.30-preview.4'],
+    ['/usr/lib/node_modules/@happier-dev/cli/bin/happier.mjs', '0.1.2'],
+  ])('answers --to with a 0.2 version in one sentence before it looks up or downloads anything (%s, %s)', async (invokedPath, target) => {
+    await installInitial('9.9.9');
+    const result = await runSelf({ invokedPath, rawArgv: ['happier', 'self', 'update', '--to', target] });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.errors).toContain('Going back from Happier 0.3 to 0.2 is not supported');
+    expect(result.logs).not.toContain('npm install');
+    expect(releaseState.prepared).toEqual([]);
+    expect(await currentVersion()).toBe('9.9.9');
+  });
+
   it('binds an exact --to version and routes hdev to the publicdev ring', async () => {
     await installInitial('9.9.9-dev.1', 'publicdev');
     const result = await runSelf({ invokedPath: '/opt/happier/bin/hdev', rawArgv: ['hdev', 'self', 'update', '--to', 'v9.9.10-dev.2'] });

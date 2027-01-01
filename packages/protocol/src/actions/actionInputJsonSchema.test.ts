@@ -21,6 +21,24 @@ import {
 } from './actionInputJsonSchema.js';
 
 describe('actionInputJsonSchema', () => {
+  it('publishes the shared worktree choices accepted by Delegate start', () => {
+    const spec = getActionSpec('subagents.delegate.start');
+    const { inputSchema } = actionSpecToActionDefinitionV1(spec, { includeOutputSchema: false });
+    const validate = compileActionInputJsonSchema(inputSchema);
+    for (const workspaceChoice of [
+      { kind: 'shared_new_worktree', displayName: 'shared-files' },
+      { kind: 'reuse_shared_worktree', producerRunId: 'run_shared' },
+    ]) {
+      const input = { crewRowId: 'reviewer', instructions: 'Read the shared files.', workspaceChoice };
+      expect(spec.inputSchema.safeParse(input).success).toBe(true);
+      expect(validate(input)).toBe(true);
+    }
+    const incomplete = { crewRowId: 'reviewer', instructions: 'Read the shared files.',
+      workspaceChoice: { kind: 'reuse_shared_worktree' } };
+    expect(spec.inputSchema.safeParse(incomplete).success).toBe(false);
+    expect(validate(incomplete)).toBe(false);
+  });
+
   it.each(listActionSpecs())('publishes a usable title and JSON input schema for built-in Action $id', (spec) => {
     const definition = actionSpecToActionDefinitionV1(spec, { includeOutputSchema: false });
     expect(definition.title, spec.id).toEqual(expect.any(String));

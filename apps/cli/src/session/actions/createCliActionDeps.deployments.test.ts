@@ -1,11 +1,11 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import axios from 'axios';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createHash, randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, createEmptyMachineSetupDesiredV1 } from '@happier-dev/protocol';
-import { ed25519, x25519 } from '@noble/curves/ed25519';
+import { x25519 } from '@noble/curves/ed25519';
 import { encodeBase64, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { encryptWithDataKey } from '@/api/encryption';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -108,14 +108,14 @@ it('presents the accepted Setup Run when requesting Home authority for its catal
       purpose: 'standard', deployerMode: 'managers', controllerMachineId: machineId },
     target: { kind: 'new', installationId }, destination: { kind: 'stored' }, deploy: { requestKey: 'redis-deploy' },
   };
-  const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+  const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(9));
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(url).pathname;
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     expect(path).toBe(`/v1/machines/${machineId}`);
     return { status: 200, data: { machine: { id: machineId, kind: 'persistent', active: true, installationId,
       storageMode: 'plain', revokedAt: null, replacedByMachineId: null,
-      installationPublicKey: Buffer.from(installationKey.publicKey).toString('base64'),
+      installationPublicKey: Buffer.from(installationKey.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installationKey.publicKey).toString('base64url'),
       access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
     } } };
   });
@@ -164,7 +164,7 @@ it('asks Home for the preview Environment\'s own controller when the Workflow Ru
     expect(new URL(url).pathname).toBe(`/v1/machines/${controllerMachineId}`);
     return { status: 200, data: { machine: { id: controllerMachineId, kind: 'persistent', active: true,
       installationId: 'preview-installation', storageMode: 'plain', revokedAt: null, replacedByMachineId: null,
-      installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(19))).toString('base64'),
+      installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture(new Uint8Array(32).fill(19)).publicKey).toString('base64url'),
       access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
   });
   const send = vi.spyOn(axios, 'post').mockResolvedValue({ status: 403, data: { error: 'credential_scope_denied' } });
@@ -173,7 +173,7 @@ it('asks Home for the preview Environment\'s own controller when the Workflow Ru
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null },
     serverId, serverIdentityId: serverId, serverApiUrl: 'https://deployment-home.test', machineId: publisher,
     pluginActionExecutionOwner: 'current_process',
-    externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey,
+    externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(9)).secretKey,
     externalActionMachineInstallationId: 'workflow-installation',
     machineActionDirectTargetTransport: { machineId: publisher, invoke: async () => { throw new Error('Home must admit the preview first'); } },
   });
@@ -231,7 +231,7 @@ it.each([
       expect(path).toBe(`/v1/machines/${input.machineId}`);
       return { status: 200, data: { machine: { id: input.machineId, kind: 'persistent', active: true,
         installationId: input.installationId, storageMode: 'plain', revokedAt: null, replacedByMachineId: null,
-        installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(19))).toString('base64'),
+        installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture(new Uint8Array(32).fill(19)).publicKey).toString('base64url'),
         access: { custodian: { accountId: 'deployment-account', displayName: 'Owner' },
           role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
     });
@@ -245,7 +245,7 @@ it.each([
       if (new URL(url).pathname.endsWith('/execution-authorization')) {
         expect(request).toMatchObject({ machineId: 'workflow-publisher', installationProof: expect.anything(), workflowActionOrigin });
         return { status: 200, data: JSON.parse(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof',
-            installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(19)) }, input.installationId), binding: {
+            installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(19)), input.installationId), binding: {
           accountId: 'deployment-account', custodianAccountId: 'deployment-account',
           authentication: { kind: 'terminal', tokenEpoch: 7 }, accountEncryptionMode: 'plain',
           serverIdentityId: 'srv_deployment_home', machineId: input.machineId, installationId: input.installationId,
@@ -275,7 +275,7 @@ it.each([
       serverIdentityId: 'srv_deployment_home', serverApiUrl: 'https://deployment-home.test', machineId: 'workflow-publisher',
       pluginActionExecutionOwner: 'current_process',
       runActionOperation: async () => { throw new Error('The receiving daemon owns the backup operation'); },
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey,
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(9)).secretKey,
       externalActionMachineInstallationId: 'workflow-installation',
       machineActionDirectTargetTransport: { machineId: 'workflow-publisher', invoke: async () => {
         throw new Error('The Workflow publisher is not the backup target');
@@ -611,7 +611,7 @@ it('admits a same-Account PAT deployments.targets.check for Cloudflare Pages thr
     },
   });
 
-  const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+  const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(11));
 
   const runPatCheck = async (mode: 'plain' | 'e2ee', projectSourceId: 'source-matching' | 'source-mismatched') => {
     const input = {
@@ -787,7 +787,7 @@ it.each([['plain', 'session'], ['e2ee', 'session'], ['plain', 'daemon'], ['e2ee'
     } });
     const signed = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
       serverId: 'deployment-home', serverIdentityId: 'srv_deployment_home', serverHttpBaseUrl: 'https://deployment-home.test',
-      target: root.binding.target, installationId: 'installed-reader', privateKey: tweetnacl.sign.keyPair().secretKey, isCurrent: async () => true });
+      target: root.binding.target, installationId: 'installed-reader', privateKey: installationKeyPairFixture().secretKey, isCurrent: async () => true });
     if (!signed) throw new Error('Missing signed Session HTTP projection');
     authorization = await projectRequesterAccountActionAuthorization({ authorization: signed,
       serverIdentityId: 'srv_deployment_home', bootstrap: { credentials, serverHttpBaseUrl: 'https://deployment-home.test',
@@ -904,7 +904,7 @@ describe('Deployment Actions through the default CLI Account front door', () => 
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'staging', serverId: 'deployment-home', controllerMachineId: 'selected-controller' });
     const machine = { id: 'selected-controller', kind: 'persistent', active: false, installationId: 'selected-installation',
       revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
-      installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(19))).toString('base64'),
+      installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture(new Uint8Array(32).fill(19)).publicKey).toString('base64url'),
       access: { custodian: { accountId: 'deployment-account', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const input = { serverId: 'deployment-home', environmentId: 'staging', expectedRevision: 1, requestKey: 'retained-draft',
       targetLinkId: 'target-link', expectedTargetLinkRevision: 1, ...artifact };
@@ -923,7 +923,7 @@ describe('Deployment Actions through the default CLI Account front door', () => 
       expect(request.envelope).toMatchObject({ input: original });
       if (String(url).endsWith('/execution-authorization')) return { status: 200,
         data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof',
-            installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(19)) }, machine.installationId), binding: {
+            installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(19)), machine.installationId), binding: {
           accountId: 'deployment-account', authentication: { kind: 'account', tokenEpoch: 7 }, accountEncryptionMode: 'plain',
           serverIdentityId: 'srv_deployment_home', custodianAccountId: 'deployment-account', machineId: machine.id,
           installationId: machine.installationId, actionId: 'deployments.deploy', requestId: 'controller-request', target: request.envelope.target,
@@ -968,7 +968,7 @@ describe('Deployment Actions through the default CLI Account front door', () => 
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
       const controller = { id: isRead ? actionId === 'deployments.logs.read' ? 'selected-builder' : 'selected-runtime' : 'current-controller', kind: 'persistent', active: true,
         installationId: 'current-installation', revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
-        installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(19))).toString('base64'),
+        installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture(new Uint8Array(32).fill(19)).publicKey).toString('base64url'),
         access: { custodian: { accountId: 'deployment-account', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
       const environment = createDeploymentEnvironmentHeaderV1({ id: 'staging', serverId: 'deployment-home',
         controllerMachineId: isRead ? 'environment-controller' : controller.id, buildMachineId: 'selected-builder' });
@@ -1026,7 +1026,7 @@ describe('Deployment Actions through the default CLI Account front door', () => 
         if (String(url).endsWith('/execution-authorization')) {
           events.push('authorize');
           return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof',
-            installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(19)) }, controller.installationId), binding: {
+            installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(19)), controller.installationId), binding: {
             accountId: 'deployment-account', authentication: { kind: 'account', tokenEpoch: 7 }, accountEncryptionMode: 'plain',
             serverIdentityId: 'srv_deployment_home', custodianAccountId: 'deployment-account', machineId: controller.id,
             installationId: controller.installationId, actionId, requestId: 'relay-request', target: prepared.envelope.target,
@@ -1126,13 +1126,13 @@ describe('Deployment Actions through the default CLI Account front door', () => 
   it('relays deployments.environments.telemetry.set to the Environment controller through dispatchOriginalDeploymentRoot by default', async () => {
     const accountToken = `header.${Buffer.from(JSON.stringify({ sub: 'deployment-account', tokenEpoch: 7,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-    const controllerKey = ed25519.getPublicKey(new Uint8Array(32).fill(41));
+    const controllerKey = installationKeyPairFixture(new Uint8Array(32).fill(41)).publicKey;
     const controller = {
       id: 'telemetry-controller',
       kind: 'persistent',
       active: true,
       installationId: 'telemetry-installation',
-      installationPublicKey: Buffer.from(controllerKey).toString('base64'),
+      installationMlDsa65PublicKey: Buffer.from(controllerKey).toString('base64url'),
       revokedAt: null,
       replacedByMachineId: null,
       storageMode: 'plain',

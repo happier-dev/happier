@@ -18,8 +18,7 @@ import {
 } from "@happier-dev/protocol";
 import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES, getHomeLoginAdmissionId } from "@happier-dev/protocol/auth/accountDirectory";
 import { openHomeEnrollmentTokenOther } from "@happier-dev/protocol/crypto/homeEnrollmentTokenOther";
-import { openBoxBundleWithSecretKey } from "@happier-dev/protocol/crypto/boxBundle";
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
+import { createHomeEnrollmentTokenRecipient } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 // The GitHub endpoints and avatar host are faked through the global fetch stub below.
@@ -51,7 +50,7 @@ import { registerApiRoutes } from "./api";
 import type { Fastify as TypedFastify } from "./types";
 import { enableAuthentication } from "./utils/enableAuthentication";
 import { resolveApiRateLimitPluginOptions } from "./utils/apiRateLimitPolicy";
-import { canonicalHomeLoginAssertionBytes } from "@/app/accountDirectory/accountDirectorySigner";
+import { createTestIssuerKey, signTestHomeLoginAssertion } from "@/app/accountDirectory/accountDirectorySigner.testkit";
 import { plainPrivateLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 const DIRECTORY_PROOF = "directory-composition-proof";
@@ -62,12 +61,6 @@ const SERVING_ENDPOINT_URL = "https://accounts-composition.example.test";
 
 function encodeOwned(bytes: Uint8Array): string {
     return privacyKit.encodeBase64(new Uint8Array(bytes));
-}
-
-function copyOwnedBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    return copy;
 }
 
 function createDirectoryKeyLoginPayload(
@@ -444,8 +437,7 @@ describe("API auth-token composition (integration)", () => {
     it.each([
         ["default", false, "plain"], ["file", false, "e2ee"], ["database", false, "e2ee"],
         ["database", true, "plain"], ["database", true, "e2ee"],
-    ] as const)("redeems the selected Home token profile with %s continuity and interactive approval %s (%s)", async (continuity, requiresApproval, mode) => {
-        const profile = getHomeEnrollmentTokenRecipientProfile();
+    ] as const)("redeems the Home token with %s continuity and interactive approval %s (%s)", async (continuity, requiresApproval, mode) => {
         const canonicalServerUrl = "https://home-assertion-credential.example.test";
         harness.resetEnv({
             HAPPIER_CANONICAL_SERVER_URL: canonicalServerUrl,
@@ -463,23 +455,21 @@ describe("API auth-token composition (integration)", () => {
             revision: 1,
             endpoints: [{ kind: "https" as const, url: canonicalServerUrl }],
         };
-        const issuerKeyPair = tweetnacl.sign.keyPair();
-        const clientKeyPair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), tweetnacl.randomBytes);
+        const issuer = createTestIssuerKey();
+        const clientKeyPair = await createHomeEnrollmentTokenRecipient(tweetnacl.randomBytes);
         const account = await db.account.create({
             data: { publicKey: "api-home-assertion-credential-account", encryptionMode: mode },
             select: { id: true },
         });
         const issuerServerIdentityId = "srv_home_assertion_credential_issuer";
-        const issuerSigningKeyId = createHash("sha256")
-            .update(issuerKeyPair.publicKey)
-            .digest("hex");
+        const issuerSigningKeyId = issuer.keyId;
         await db.accountDirectoryLink.create({
             data: {
                 accountId: account.id,
                 issuerServerIdentityId,
                 issuerSubjectId: account.id,
                 issuerSigningKeyId,
-                issuerSigningPublicKey: copyOwnedBytes(issuerKeyPair.publicKey),
+                issuerSigningPublicKey: issuer.publicKey,
             },
         });
         const nowMs = Date.now();
@@ -495,16 +485,7 @@ describe("API auth-token composition (integration)", () => {
             expiresAtMs: nowMs + 120_000,
             keyId: issuerSigningKeyId,
         };
-        const assertion: HomeLoginAssertionV1 = {
-            ...unsignedAssertion,
-            signatureBase64Url: encodeBase64(
-                tweetnacl.sign.detached(
-                    canonicalHomeLoginAssertionBytes(unsignedAssertion),
-                    issuerKeyPair.secretKey,
-                ),
-                "base64url",
-            ),
-        };
+        const assertion: HomeLoginAssertionV1 = await signTestHomeLoginAssertion(unsignedAssertion, issuer.seed);
         // Exercise the production API resolver as well as the route's default resolver.
         // The database store is the same owner used by PostgreSQL/MySQL deployments.
         const app = createProductionCompositionApp(continuity === "default" ? {} : {
@@ -524,8 +505,7 @@ describe("API auth-token composition (integration)", () => {
                 });
                 expect(pending.statusCode, pending.body).toBe(202);
                 expect(pending.json()).toMatchObject({ outcome: "approval_required" });
-                if (profile === "xwing-other") expect(pending.json()).toHaveProperty("homeAccountId", account.id);
-                else expect(pending.json()).not.toHaveProperty("homeAccountId");
+                expect(pending.json()).toHaveProperty("homeAccountId", account.id);
                 expect(pending.json()).not.toHaveProperty("sealedHomeTokenBase64Url");
                 approvalId = pending.json<{ approvalId: string }>().approvalId;
                 const approver = await auth.createToken(account.id, undefined, {
@@ -549,25 +529,20 @@ describe("API auth-token composition (integration)", () => {
             const body = response.json<{ sealedHomeTokenBase64Url: string; homeAccountId?: string }>();
             const envelope = decodeBase64(body.sealedHomeTokenBase64Url, "base64url");
             let opened: Uint8Array | null;
-            if (profile === "xwing-other") {
-                expect(body.homeAccountId).toBe(account.id);
-                const carrier = {
-                    purpose: "home-directory-approval",
-                    admission: { homeId: homeServerIdentityId, accountId: account.id, admissionId: getHomeLoginAdmissionId(assertion, approvalId) },
-                    envelope,
-                    recipient: clientKeyPair,
-                    maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
-                } as const;
-                opened = await openHomeEnrollmentTokenOther(carrier);
-                if (requiresApproval) {
-                    await expect(openHomeEnrollmentTokenOther({
-                        ...carrier,
-                        admission: { ...carrier.admission, admissionId: assertion.signatureBase64Url },
-                    })).resolves.toBeNull();
-                }
-            } else {
-                expect(body).not.toHaveProperty("homeAccountId");
-                opened = openBoxBundleWithSecretKey({ bundle: envelope, recipientSecretKey: clientKeyPair.secretKey });
+            expect(body.homeAccountId).toBe(account.id);
+            const carrier = {
+                purpose: "home-directory-approval",
+                admission: { homeId: homeServerIdentityId, accountId: account.id, admissionId: getHomeLoginAdmissionId(assertion, approvalId) },
+                envelope,
+                recipient: clientKeyPair,
+                maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+            } as const;
+            opened = await openHomeEnrollmentTokenOther(carrier);
+            if (requiresApproval) {
+                await expect(openHomeEnrollmentTokenOther({
+                    ...carrier,
+                    admission: { ...carrier.admission, admissionId: getHomeLoginAdmissionId(assertion) },
+                })).resolves.toBeNull();
             }
             expect(opened).not.toBeNull();
             const credential = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(opened!)) as { token: string };
@@ -711,23 +686,21 @@ describe("API auth-token composition (integration)", () => {
             revision: 1,
             endpoints: [{ kind: "https" as const, url: canonicalServerUrl }],
         };
-        const issuerKeyPair = tweetnacl.sign.keyPair();
-        const clientKeyPair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), tweetnacl.randomBytes);
+        const issuer = createTestIssuerKey();
+        const clientKeyPair = await createHomeEnrollmentTokenRecipient(tweetnacl.randomBytes);
         const account = await db.account.create({
             data: { publicKey: "api-descriptor-owner-account" },
             select: { id: true },
         });
         const issuerServerIdentityId = "srv_descriptor_owner_issuer";
-        const issuerSigningKeyId = createHash("sha256")
-            .update(issuerKeyPair.publicKey)
-            .digest("hex");
+        const issuerSigningKeyId = issuer.keyId;
         await db.accountDirectoryLink.create({
             data: {
                 accountId: account.id,
                 issuerServerIdentityId,
                 issuerSubjectId: account.id,
                 issuerSigningKeyId,
-                issuerSigningPublicKey: copyOwnedBytes(issuerKeyPair.publicKey),
+                issuerSigningPublicKey: issuer.publicKey,
             },
         });
         const nowMs = Date.now();
@@ -743,16 +716,7 @@ describe("API auth-token composition (integration)", () => {
             expiresAtMs: nowMs + 120_000,
             keyId: issuerSigningKeyId,
         };
-        const assertion: HomeLoginAssertionV1 = {
-            ...unsignedAssertion,
-            signatureBase64Url: encodeBase64(
-                tweetnacl.sign.detached(
-                    canonicalHomeLoginAssertionBytes(unsignedAssertion),
-                    issuerKeyPair.secretKey,
-                ),
-                "base64url",
-            ),
-        };
+        const assertion: HomeLoginAssertionV1 = await signTestHomeLoginAssertion(unsignedAssertion, issuer.seed);
         const lifecycleStore: HomeConnectionDescriptorContinuityStore = {
             read: async () => {
                 throw new Error("lifecycle descriptor owner unavailable");

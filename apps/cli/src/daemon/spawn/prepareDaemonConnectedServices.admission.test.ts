@@ -439,7 +439,7 @@ describe('connected-account spawn admission', () => {
       } } },
       auth: {
         selections: [], groupSelections: new Map(), credentialRevisionsByServiceId: new Map(),
-        qualifiedPurposeBindingSnapshot: null, credentialBindings: [],
+        qualifiedPurposeBindingSnapshot: null, credentialBindings: [], retainedSecondaryModelBindings: undefined,
       },
     })).toMatchObject({ ok: false, result: {
       type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'connected_service_bindings_invalid',

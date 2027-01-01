@@ -1,3 +1,4 @@
+import { SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -147,6 +148,15 @@ function applyLinkedPermission(
             && applyTranscriptPermission(message.tool, details, { toolId: id, createdAt, hasCall: message.realID !== null, input: link.input })) {
             changed.add(message.id);
         }
+        // The Agent's state keeps an answer under the ids of the question it admitted. The call itself may carry none.
+        const admitted = fromAgentState && message.tool.permission?.id === id ? asRecord(link.input) : null;
+        if (admitted && Array.isArray(admitted.questions)) {
+            const input = { ...asRecord(message.tool.input), ...admitted };
+            if (!sameStrictJsonValue(message.tool.input, input)) {
+                message.tool.input = input;
+                changed.add(message.id);
+            }
+        }
         if (message.tool.permission?.id === id) {
             const toolIds = sidechainId || child ? state.sidechainToolIdToMessageId : state.toolIdToMessageId;
             if (!toolIds.has(id)) toolIds.set(id, message.id);
@@ -216,17 +226,35 @@ function hasDifferentRequestTime(current: TranscriptPermission, incoming: Transc
 
 /** Returns whether the row changed the tool. A fuller record from the Agent's own state is never replaced. */
 function applyTranscriptPermission(tool: ToolCall, permission: TranscriptPermission, options: Readonly<{ toolId: string; createdAt: number; hasCall: boolean; input: unknown }>): boolean {
-    if (tool.permission && (tool.permission.status !== 'pending' || hasDifferentRequestTime(tool.permission, permission))) return false;
+    const current = tool.permission;
+    if (current && hasDifferentRequestTime(current, permission)) return false;
     if (permission.status === 'pending') {
-        // A call that already has its outcome is no longer waiting for anybody.
-        if (tool.permission || tool.state !== 'running') return false;
+        // The offered operands can arrive after the call completes or on an older page.
+        // Recover them from the matching offer without restoring its pending state.
+        if (tool.state !== 'running' || (current && current.status !== 'pending')) {
+            if (current ? current.id !== options.toolId : !permission.toolCallId || !permission.turnId) return false;
+            const requested = permission.nativeChoices ? asRecord(options.input) : null;
+            if (!requested) return false;
+            const input = { ...requested, ...asRecord(tool.input) };
+            if (sameStrictJsonValue(tool.input, input)) return false;
+            tool.input = input;
+            return true;
+        }
+        if (tool.permission) {
+            const { questionFormV1 } = permission;
+            if (tool.permission.id !== options.toolId || !questionFormV1
+                || sameStrictJsonValue(tool.permission.questionFormV1, questionFormV1)) return false;
+            tool.permission = { ...tool.permission, questionFormV1 };
+            return true;
+        }
         tool.permission = { id: options.toolId, ...permission };
         // A call can arrive before its command is known; whoever answers must see what the request asks for.
         const requested = asRecord(options.input);
-        if (requested) tool.input = { ...asRecord(tool.input), ...requested };
+        if (requested && !permission.questionFormV1) tool.input = { ...asRecord(tool.input), ...requested };
         tool.startedAt = null;
         return true;
     }
+    if (current && current.status !== 'pending') return false;
     const requestCreatedAt = permission.requestCreatedAt ?? tool.permission?.requestCreatedAt;
     tool.permission = { id: options.toolId, ...tool.permission, ...permission, requestCreatedAt };
     if (tool.state !== 'running') return true;
@@ -295,6 +323,8 @@ function applyPermissionAnnotation(
         }, changed, allocateId, false);
     }
 
+    const sourceSeq = normalizeTranscriptSeq(annotation.seq);
+    const raisedQuestionOffer = permission.status === 'pending' && permission.source === SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1;
     const rootId = state.toolIdToMessageId.get(requestId);
     const child = resolveSidechainToolMessage(state, requestId);
     let matched = false;
@@ -307,8 +337,12 @@ function applyPermissionAnnotation(
             toolId: requestId, createdAt, hasCall: message.realID !== null, input,
         });
         const displayed = message.tool.permission;
-        matched ||= displayed?.id === requestId && !hasDifferentRequestTime(displayed, permission);
-        if (!applied) continue;
+        const isSameRequest = displayed?.id === requestId && !hasDifferentRequestTime(displayed, permission);
+        matched ||= isSameRequest;
+        // A raised question's offer is its transcript source, even without a tool call.
+        const receivedSource = isSameRequest && raisedQuestionOffer && message.seq == null && sourceSeq != null;
+        if (receivedSource) message.seq = sourceSeq;
+        if (!applied && !receivedSource) continue;
         changed.add(messageId);
         if (messageId === child?.messageId) markSidechainParentsChanged(state, child.sidechainId, changed);
     }
@@ -319,7 +353,7 @@ function applyPermissionAnnotation(
         id: messageId,
         // No call row yet: the call takes this message over when it arrives.
         realID: null,
-        seq: normalizeTranscriptSeq(annotation.seq),
+        seq: sourceSeq,
         localId: null,
         role: 'agent',
         createdAt,

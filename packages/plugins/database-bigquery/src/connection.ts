@@ -1,3 +1,4 @@
+import { databaseConsoleStatementsV1 } from '@happier-dev/databases/statements';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createCanonicalJsonSigningInput, PluginError, type PluginDatabaseEngineDefinitionV1, type PluginDatabaseEngineRuntimeV1 } from '@happier-dev/plugin-sdk';
 import {
@@ -147,14 +148,18 @@ function parameterType(parameter: DatabaseValueV1): string {
 }
 
 function queryConfiguration(statement: DatabaseStatementV1) {
+    if (statement.parameters.length === 0) return { query: statement.sql, useLegacySql: false };
+    const slots = databaseConsoleStatementsV1(statement.sql, 'bigquery')[0]?.parameterSlots ?? [];
     return {
         query: statement.sql, useLegacySql: false,
-        ...(statement.parameters.length === 0 ? {} : {
-            parameterMode: 'POSITIONAL',
-            queryParameters: statement.parameters.map(parameter => ({
+        parameterMode: slots.some(slot => slot.name !== undefined) ? 'NAMED' : 'POSITIONAL',
+        queryParameters: statement.parameters.map((parameter, index) => {
+            const name = slots[index]?.name;
+            return {
+                ...(name === undefined ? {} : { name }),
                 parameterType: { type: parameterType(parameter) },
                 parameterValue: parameter.type === 'null' ? {} : { value: String(parameter.value) },
-            })),
+            };
         }),
     };
 }

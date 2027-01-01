@@ -68,10 +68,34 @@ vi.mock('@/sync/store/hooks', () => ({
     useLocalSetting: () => 1,
 }));
 
+const runtimeAsset = vi.hoisted(() => ({ reads: 0, failNext: false }));
+vi.mock('../bridge/tiptapWebViewBundle.generated', async (importOriginal) => ({
+    ...await importOriginal<Record<string, unknown>>(),
+    requireTiptapWebViewBundleAsset: () => 'tiptap-native-test-asset',
+}));
+vi.mock('expo-asset', () => ({
+    Asset: {
+        fromModule: (asset: string) => ({
+            localUri: `file:///app/assets/${asset}`,
+            downloadAsync: async () => {
+                runtimeAsset.reads += 1;
+                if (runtimeAsset.failNext) {
+                    runtimeAsset.failNext = false;
+                    throw new Error('tiptap asset unavailable');
+                }
+            },
+        }),
+    },
+}));
+
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { storage } = await import('@/sync/domains/state/storage');
 const { TiptapWebViewSurface } = await import('./TiptapWebViewSurface.native');
+const {
+    clearLoadedTiptapWebViewRuntime,
+    loadTiptapWebViewRuntime,
+} = await import('../bridge/tiptapWebViewRuntime');
 const { requestOpenExternalUrl } = await import('@/utils/url/requestOpenExternalUrl');
 const initialStorage = storage.getState();
 afterEach(async () => { storage.setState(initialStorage, true); await homes.reset(); });
@@ -112,6 +136,14 @@ function readRequestDocRequestId(callStartIndex: number): string {
 }
 
 describe('TiptapWebViewSurface (native)', () => {
+    beforeEach(async () => {
+        runtimeAsset.reads = 0;
+        runtimeAsset.failNext = false;
+        const { File } = await import('expo-file-system');
+        const runtime = new File('file:///app/assets/tiptap-native-test-asset');
+        if (!runtime.exists) await runtime.write(new TextEncoder().encode('/* offline tiptap bundle */'));
+        await loadTiptapWebViewRuntime();
+    });
 
     it('restarts after a process exit, rejects the interrupted save, and confirms edits on the replacement', async () => {
         const ref = React.createRef<MarkdownEditorSurfaceRef>();
@@ -919,6 +951,63 @@ describe('TiptapWebViewSurface (native)', () => {
             expect(lastWebViewProps?.source).toBe(initialSource);
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it('mounts once on cold runtime load, fails closed via onUnavailable on read failure, and reloads after shedding', async () => {
+        clearLoadedTiptapWebViewRuntime();
+        runtimeAsset.reads = 0;
+        webViewRenderCount = 0;
+        lastWebViewProps = null;
+
+        // Concurrent cold loads share one packaged-asset read.
+        const [a, b] = await Promise.all([loadTiptapWebViewRuntime(), loadTiptapWebViewRuntime()]);
+        expect(a).toBe('/* offline tiptap bundle */');
+        expect(b).toBe(a);
+        expect(runtimeAsset.reads).toBe(1);
+
+        // Shedding clears cache and cold mount renders WebView exactly once with offline bundle.
+        expect(clearLoadedTiptapWebViewRuntime()).toBe(true);
+        const coldScreen = await renderScreen(
+            <TiptapWebViewSurface resetKey="cold-mount" value="# offline" onChange={vi.fn()} />,
+        );
+        try {
+            await vi.waitFor(() => expect(webViewRenderCount).toBe(1));
+            expect(lastWebViewProps?.source?.html).toContain('/* offline tiptap bundle */');
+            expect(lastWebViewProps?.source?.html).not.toContain('cdn.jsdelivr.net');
+            expect(runtimeAsset.reads).toBe(2);
+        } finally {
+            await coldScreen.unmount();
+        }
+
+        // Transient asset read failure fails closed via onUnavailable with zero WebView mount (D9: no CDN fallback).
+        clearLoadedTiptapWebViewRuntime();
+        runtimeAsset.failNext = true;
+        webViewRenderCount = 0;
+        lastWebViewProps = null;
+        const onUnavailable = vi.fn();
+        const failedScreen = await renderScreen(
+            <TiptapWebViewSurface resetKey="asset-failure" value="# unsaved" onChange={vi.fn()} onUnavailable={onUnavailable} />,
+        );
+        try {
+            await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledWith('# unsaved'));
+            expect(webViewRenderCount).toBe(0);
+            expect(failedScreen.findAllByType(WebView)).toHaveLength(0);
+        } finally {
+            await failedScreen.unmount();
+        }
+
+        // Next open retries asset read and recovers cleanly offline.
+        webViewRenderCount = 0;
+        lastWebViewProps = null;
+        const recoveredScreen = await renderScreen(
+            <TiptapWebViewSurface resetKey="recovered" value="# back" onChange={vi.fn()} />,
+        );
+        try {
+            await vi.waitFor(() => expect(webViewRenderCount).toBe(1));
+            expect(lastWebViewProps?.source?.html).toContain('/* offline tiptap bundle */');
+        } finally {
+            await recoveredScreen.unmount();
         }
     });
 });

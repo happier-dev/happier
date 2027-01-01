@@ -8,7 +8,7 @@ import { ScmWorkingSnapshotSchema, createScmCapabilities } from '@happier-dev/pr
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DaemonFilesystemListDirectoryRequestSchema, DaemonFilesystemListDirectoryResponseSchema, DaemonFilesystemListRootsResponseSchema } from '@happier-dev/protocol/machines/fileBrowser';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePathBrowserView } from '@/components/ui/pathBrowser/MachinePathBrowserModal';
 import { PathSelectionList } from '@/components/ui/pathPicker/PathSelectionList';
@@ -188,7 +188,7 @@ beforeEach(async () => {
     }) };
     const machineRows = MACHINES.map(machine => ({
         ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine: { ...machine, activeAt: Date.now() } }),
-        ...(machine.id === 'machine-1' ? { installationPublicKey: readActions[0]!.machine.installationPublicKey } : {}),
+        ...(machine.id === 'machine-1' ? { installationMlDsa65PublicKey: readActions[0]!.machine.installationMlDsa65PublicKey } : {}),
         metadata: encodePlainMachineStoredContent(machine.metadata),
     }));
     account = await restoreServerAccountForTest({ serverUrl: 'https://workflow-where.test', serverIdentityId: HOME_ID, accountId: 'account-a',
@@ -277,6 +277,46 @@ function stepOptions(step: SelectionListStep, sectionId: string) {
 }
 
 describe('workflow project target control', () => {
+    it('shows the saved container project folder in the editable and read-only placement', async () => {
+        const { t } = await import('@/text');
+        const target = { machineId: 'machine-1', directory: { kind: 'devcontainerWorkspace' as const } };
+        const label = t('newSession.folder.containerProjectFolder');
+        for (const props of [{}, { onChange: vi.fn() }]) {
+            const screen = await renderControl({ ...props, target, part: 'folder' });
+            expect(screen.getTextContent()).toContain(label);
+            await screen.unmount();
+        }
+    });
+
+    it('says the container project folder of a Dev Container preset in every presentation and in its open picker', async () => {
+        const label = t('newSession.folder.containerProjectFolder');
+        const target = { machineId: 'machine-1', directory: '~', sessionPlacement: {
+            kind: 'preset', homeId: HOME_ID, presetId: 'dev-box', projectFiles: { kind: 'none' } } };
+        const conversation = { kind: 'fresh', directory: { kind: 'devcontainerWorkspace' } };
+        const renderRow = (_row: string, _label: string, control: React.ReactNode) => control;
+        const renderChip = (chip: { field: string; value: string | null }) => React.createElement('Chip', { key: chip.field }, chip.value);
+        const presentations = [{ presentation: 'rows', renderRow }, { presentation: 'field' }, { presentation: 'chip' },
+            { presentation: 'inline' }, { presentation: 'sentence', renderChip }];
+        for (const presentation of presentations) for (const editing of [{}, { onChange: vi.fn() }]) {
+            const screen = await renderControl({ ...presentation, ...editing, target, conversation });
+            expect(screen.getTextContent(), JSON.stringify([presentation.presentation, Object.keys(editing)])).toContain(label);
+            await screen.unmount();
+        }
+        const onChange = vi.fn();
+        const screen = await renderControl({ target, conversation, onChange });
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const picker = await vi.waitFor(() => {
+            const list = screen.findAllByType(SelectionList).find(node => node.props.testID === 'cloud-code-picker');
+            expect(list).toBeDefined();
+            return list!;
+        });
+        expect(picker.props.selectedOptionId).toBe('container-project-folder');
+        await screen.pressByTestIdAsync('cloud-code-picker:cloud-code:option:no-folder');
+        expect(onChange).toHaveBeenLastCalledWith(target);
+        await screen.unmount();
+    });
+
     it.each([false, true])('selects the requester workspace for member placement (shared %s)', async isShared => {
         const memberMachine = createMachineFixture({ ...MACHINES[1], isShared,
             access: { custodian: { accountId: isShared ? 'custodian-account' : 'account-a', displayName: 'Machine owner' },
@@ -932,6 +972,26 @@ describe('workflow project target control', () => {
         expect(onChange).not.toHaveBeenCalled();
     });
 
+    it('offers a computer that is off, and no computer made for the Run, to work that waits for the person\'s own', async () => {
+        presetRows.push(cloudPreset());
+        storage.getState().applyMachines([MACHINES[0]!, createAnsweredMachineFixture({ ...MACHINES[1]!, active: false, activeAt: 1 })], true, { sourceServerId: account!.home.id });
+        const place = { purpose: 'trigger', machines: undefined, machineEditable: true, target: { machineId: 'machine-1', directory: '/repo/payments' } };
+        const preset = `workflow-editor-machine-managed-machine:${HOME_ID}:preset:cloud:1`;
+        const ordinary = await renderControl({ ...place, onChange: vi.fn() });
+        await ordinary.pressByTestIdAsync('agent-input-machine-chip');
+        await vi.waitFor(() => expect(ordinary.findByTestId(preset)).not.toBeNull());
+        expect(ordinary.findHostByTestId('workflow-editor-machine-option:machine-2')?.props.accessibilityState?.disabled).toBe(true);
+        await ordinary.unmount();
+
+        const onChange = vi.fn();
+        const waiting = await renderControl({ ...place, waitsForOwnComputer: true, onChange });
+        await waiting.pressByTestIdAsync('agent-input-machine-chip');
+        await vi.waitFor(() => expect(waiting.findHostByTestId('workflow-editor-machine-option:machine-2')).not.toBeNull());
+        expect(waiting.findByTestId(preset)).toBeNull();
+        await waiting.pressByTestIdAsync('workflow-editor-machine-option:machine-2');
+        expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
+    });
+
     it('can select an existing Restricted Machine for an Account schedule', async () => {
         const onChange = vi.fn();
         const restricted = { ...MACHINES[1]!, accessClass: 'restricted' as const };
@@ -999,6 +1059,37 @@ describe('workflow project target control', () => {
         expect(show.mock.calls).toHaveLength(before);
         expect(onChange).not.toHaveBeenCalled();
         show.mockRestore();
+    });
+
+    it.each([
+        ['Review on Linux', 'review', 'linux', '/srv/remote-user', '~/repo', '/srv/remote-user/repo'],
+        ['Review with an absolute folder', 'review', 'linux', '/srv/remote-user', '/projects/repo', '/projects/repo'],
+        ['Hunt', undefined, 'linux', '/srv/remote-user', '~/repo', '/srv/remote-user/repo'],
+        ['Run on Windows', 'run', 'win32', String.raw`D:\Users\Remote`, String.raw`~\repo/child`, String.raw`D:\Users\Remote\repo\child`],
+    ] as const)('uses the selected Machine folder when typing a path for %s', async (_title, purpose, platform, homeDir, typed, expected) => {
+        const { WorkflowStartPlacementPicker } = await import('./WorkflowProjectTargetControl');
+        const machine = MACHINES[1]!;
+        const otherMachine = { ...machine, metadata: { ...machine.metadata!, homeDir, platform } };
+        const target = { machineId: otherMachine.id, directory: '/old-folder' };
+        const onChange = vi.fn();
+        const input = new EventTarget();
+        const screen = await renderScreen(<WorkflowStartPlacementPicker
+            target={target} onChange={onChange} machines={[MACHINES[0]!, otherMachine]}
+            machineName="Remote box" machineHomeDir="/home/local-user"
+            machinePoolPurpose={purpose} picker="folder" testIDPrefix="workflow-editor"
+            args={{ maxHeight: 600, requestClose: () => {} } as never}
+        />, { wrapper: ModalHost, createNodeMock: element => element.type === 'TextInput' ? {
+            focus() {},
+            addEventListener: input.addEventListener.bind(input),
+            removeEventListener: input.removeEventListener.bind(input),
+        } : {} });
+        try {
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', typed); });
+            await act(async () => {
+                input.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter' }));
+            });
+            expect(onChange).toHaveBeenLastCalledWith({ machineId: otherMachine.id, directory: expected });
+        } finally { await screen.unmount(); }
     });
 
     it('closes the folder picker when the host moves to another Machine, applying nothing', async () => {
@@ -1116,5 +1207,21 @@ describe('workflow where summary', () => {
         expect(await place('/Users/me/project', '/Users/me')).toBe('Mac Studio · ~/project');
         expect(await place('/Users/me/', '/Users/me')).toBe('Mac Studio · workspacePresentation.homeFolder');
         expect(await place('~\\')).toBe('Mac Studio · workspacePresentation.homeFolder');
+    });
+
+    it('labels a container project folder separately from managed no-folder', async () => {
+        const { useWorkflowPlace } = await import('./WorkflowProjectTargetControl');
+        const container = await renderHook(() => useWorkflowPlace({
+            target: { machineId: 'machine-1', directory: { kind: 'devcontainerWorkspace' } },
+            machineName: 'Dev Container',
+        }));
+        expect(container.getCurrent().summary).toBe('Dev Container · newSession.folder.containerProjectFolder');
+        await container.unmount();
+        const managed = await renderHook(() => useWorkflowPlace({
+            target: { machineId: 'machine-1', directory: { kind: 'managed' } },
+            machineName: 'Managed Machine',
+        }));
+        expect(managed.getCurrent().summary).toBe('Managed Machine · newSession.folder.noFolder');
+        await managed.unmount();
     });
 });

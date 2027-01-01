@@ -2,14 +2,18 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildTaskAddressKeyV1, InternalTaskAccessOutputSchema, InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { buildTaskAddressKeyV1, InternalTaskAccessOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readTodoResponsibleAccountIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { readArtifactMakerSessionId } from '@/components/artifacts/artifactBrowserModel';
+import { DiscussionAudienceLine } from '@/components/discussions/DiscussionAudienceLine';
+import { useDiscussionReviewedAudience } from '@/components/discussions/discussionAudience';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { ReturnedEdition } from '@/components/results/ReturnedEdition';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -18,10 +22,11 @@ import { FlowSelectField } from '@/components/ui/forms/dropdown/FlowSelectField'
 import { Text } from '@/components/ui/text/Text';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { retryAccountTaskInventory, useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { returnTaskEdition } from '@/sync/ops/discussions/returnTaskEdition';
+import { readTaskReturnAudience, returnTaskEdition } from '@/sync/ops/discussions/returnTaskEdition';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
@@ -38,31 +43,21 @@ type ReturnableTasks = Readonly<{ tasks: readonly ReturnableTask[]; /** They cou
 const NO_READERS: readonly SharePrincipalPresentation[] = [];
 const readContext = (scope: ServerAccountScope) => ({ surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId }) as const;
 
-/** Other people's open Tasks the person is Responsible for, read once for the sheet, and again when the Home is back after a read that failed. */
+/** Other people's open Tasks the person is Responsible for, as the App's own list of Tasks has them now. */
 export function useReturnableTasks(scope: ServerAccountScope): ReturnableTasks {
     const { serverId, accountId } = scope;
-    const [read, setRead] = React.useState<Readonly<{ serverId: string; accountId: string; tasks: readonly ReturnableTask[] | null }> | null>(null);
-    const [attempt, setAttempt] = React.useState(0);
-    const retry = React.useCallback(() => setAttempt(count => count + 1), []);
-    const current = read?.serverId === serverId && read.accountId === accountId ? read : null;
-    const failed = current !== null && current.tasks === null;
-    React.useEffect(() => failed ? subscribeHomeAccountChange(retry, { serverIds: [serverId], reconnect: { readNotCurrent: () => true } }) : undefined, [failed, retry, serverId]);
-    React.useEffect(() => {
-        let shown = true;
-        const settle = (tasks: readonly ReturnableTask[] | null) => { if (shown) setRead({ serverId, accountId, tasks }); };
-        void createFrontDoorActionExecute()('tasks.internal.list', {}, readContext({ serverId, accountId })).then(result => {
-            const list = result.ok ? InternalTaskListOutputSchema.safeParse(result.result) : null;
-            // Without the list there is nowhere to return to; the other two ways to share stand on their own.
-            if (!list?.success || list.data.status === 'failed') { settle(null); return; }
-            settle(list.data.status !== 'ok' ? NO_TASKS : list.data.todos.flatMap(task => {
-                if (task.done || readTodoResponsibleAccountIdV1(task) !== accountId || !task.ownerAccountId || task.ownerAccountId === accountId) return [];
-                const address = { taskId: task.id, ownerAccountId: task.ownerAccountId };
-                return [{ ...address, key: buildTaskAddressKeyV1(address), ownerName: task.ownerDisplayName ?? null, title: task.title }];
-            }));
-        }, () => settle(null));
-        return () => { shown = false; };
-    }, [serverId, accountId, attempt]);
-    return { tasks: current?.tasks ?? NO_TASKS, failed, retry };
+    const { binding } = useServerCredentialAccountScopeBinding(serverId);
+    const lifetime = binding?.accountId === accountId ? binding : null;
+    const read = useAccountTaskInventory(lifetime);
+    const inventory = 'inventory' in read ? read.inventory : null;
+    const tasks = React.useMemo(() => inventory?.todos.flatMap(task => {
+        if (task.done || readTodoResponsibleAccountIdV1(task) !== accountId || !task.ownerAccountId || task.ownerAccountId === accountId) return [];
+        const address = { taskId: task.id, ownerAccountId: task.ownerAccountId };
+        return [{ ...address, key: buildTaskAddressKeyV1(address), ownerName: task.ownerDisplayName ?? null, title: task.title }];
+    }) ?? NO_TASKS, [inventory, accountId]);
+    const retry = React.useCallback(() => { if (lifetime) retryAccountTaskInventory(lifetime); }, [lifetime]);
+    // Without the list there is nowhere to return to; the other two ways to share stand on their own.
+    return { tasks, failed: read.status === 'unavailable' && inventory === null, retry };
 }
 
 /** Who reads the Task: whoever it belongs to and everyone it is shared with. A suggestion the person changes freely. */
@@ -93,8 +88,14 @@ function useTaskReaders(task: ReturnableTask | null, scope: ServerAccountScope):
     return task && read?.key === task.key ? read.readers : null;
 }
 
-/** `copied`: this version went out as its own document to the people in `given`, although it isn't on the Task yet: `saved` until all of them can open it. */
-type Submission = Readonly<{ localId: string; copyId: string; sent?: string; retry?: boolean; copied?: 'saved' | 'shared'; given?: readonly string[] }>;
+/** A saved copy can be posted again after a refused return. */
+type Submission = Readonly<{
+    localId: string;
+    copyId: string;
+    sent?: string;
+    uncertainReceipt?: Readonly<{ reviewedAudience: string; expectedTaskVersion: number }>;
+    copied?: 'saved';
+}>;
 const newSubmission = (): Submission => ({ localId: randomUUID(), copyId: randomUUID() });
 
 /** One version back to the Task: the person's sentence and exactly this version, under their own name. */
@@ -103,33 +104,58 @@ export function ReturnVersionToTask(props: Readonly<{
 }>) {
     const { version, scope, tasks } = props;
     const router = useRouter();
-    const [chosen, setChosen] = React.useState<ReturnableTask | null>(null);
-    const task = chosen ?? (tasks.length === 1 ? tasks[0]! : null);
+    // The list follows the Home; the Task somebody is writing to stays, and sending says if it isn't theirs anymore.
+    const [task, setTask] = React.useState<ReturnableTask | null>(null);
+    if (!task && tasks.length === 1) setTask(tasks[0]!);
     const readers = useTaskReaders(task, scope);
     const [words, setWords] = React.useState('');
     const [submission, setSubmission] = React.useState(newSubmission);
     const [returned, setReturned] = React.useState<Readonly<{ artifactId: string; bodyVersion: number }> | null>(null);
     const [pending, setPending] = React.useState(false);
     const held = pending || returned !== null;
+    const { serverId, accountId } = scope;
+    const taskId = task?.taskId;
+    const ownerAccountId = task?.ownerAccountId;
+    const readAudience = React.useCallback((signal?: AbortSignal) => taskId && ownerAccountId
+        ? readTaskReturnAudience({ serverId, accountId }, { taskId, ownerAccountId }, signal)
+        : Promise.resolve(null), [serverId, accountId, taskId, ownerAccountId]);
+    const { audience, retry: retryAudience } = useDiscussionReviewedAudience({
+        subject: task && !returned ? JSON.stringify([serverId, accountId, task.key]) : null,
+        readAudience, requirePreview: true,
+    });
+    const text = words.trim();
+    const sentTo = (people: string[]) => JSON.stringify([task?.key, text, people.sort()]);
+    const readyReceipt = readers !== null && audience.status === 'ready' ? audience.receipt : undefined;
+    const ready = (selected: readonly SharePrincipalPresentation[]) => Boolean(task && text && (readyReceipt ||
+        (submission.uncertainReceipt && submission.sent === sentTo(selected.map(person => person.key)))));
 
     const onSubmit = async ({ recipients }: DocumentShareSelection) => {
         if (!task) return undefined;
-        const text = words.trim();
-        const people = recipients.map(sharePrincipalKey).sort();
-        const sent = JSON.stringify([task.key, text, people]);
-        // The same words to the same people go on where they stopped; anything changed is a post of its own, with the copy that went out already.
+        const people = recipients.map(sharePrincipalKey);
+        const sent = sentTo(people);
+        // Replay the reviewed intent before asking for a new review. The previous post may be on the Task already.
+        const replayReceipt = submission.sent === sent ? submission.uncertainReceipt : undefined;
+        const reviewedAudience = replayReceipt?.reviewedAudience ?? readyReceipt;
+        if (reviewedAudience === undefined) return { failure: t('session.collaboration.discussion.reviewedAudience.unavailable') };
+        // Reuse a private copy after a refusal. A changed submission gets its own copy if the earlier one may have gone out.
         const current: Submission = submission.sent === undefined || submission.sent === sent ? submission
-            : submission.copied ? { ...submission, localId: randomUUID(), retry: false } : newSubmission();
+            : submission.copied && !submission.uncertainReceipt ? { ...submission, localId: randomUUID(), uncertainReceipt: undefined } : newSubmission();
         setPending(true);
         setSubmission({ ...current, sent });
         try {
             const result = await returnTaskEdition({ scope, task: { taskId: task.taskId, ownerAccountId: task.ownerAccountId },
                 edition: { artifactId: version.artifact.id, bodyVersion: version.bodyVersion, shown: version.artifact },
-                text, recipients, localId: current.localId, copyId: current.copyId, ...(current.retry ? { retry: true } : {}) });
+                text, recipients, reviewedAudience, localId: current.localId, copyId: current.copyId, ...(replayReceipt ? { retry: { expectedTaskVersion: replayReceipt.expectedTaskVersion } } : {}) });
             if (result.kind === 'returned') { setReturned(result.edition); return undefined; }
-            const { failure, postMayHaveReachedHome, copied } = result;
-            setSubmission({ ...current, sent, retry: postMayHaveReachedHome, ...(copied ? { copied, given: people } : {}) });
+            const { failure, postMayHaveReachedHome, copied, expectedTaskVersion } = result;
+            setSubmission({ ...current, sent, uncertainReceipt: postMayHaveReachedHome && expectedTaskVersion !== undefined
+                ? { reviewedAudience, expectedTaskVersion } : undefined,
+                ...(copied ? { copied } : {}) });
             if (postMayHaveReachedHome) return { failure: t('sessionWork.cameBack.toTask.unknown') };
+            if (failure.errorCode === 'discussion_audience_changed') {
+                retryAudience();
+                return { failure: t('session.collaboration.discussion.reviewedAudience.changed') };
+            }
             if (failure.errorCode === 'task_not_responsible') return { failure: t('sessionWork.cameBack.toTask.givenAway') };
             // The reason first, where the Home gave one, then what it means for this return.
             const reason = resolveActionExecutionErrorMessage(createActionExecuteFailureError(failure), '', { closedCodesOnly: true });
@@ -144,15 +170,18 @@ export function ReturnVersionToTask(props: Readonly<{
     };
     /** Who can read it, and who can't open it: for them the words are the result. */
     const reach = (selected: readonly SharePrincipalPresentation[], readiness: ReadonlyMap<string, ResourceRecipientReadinessSummaryV1>) => {
-        if (selected.length === 0) return t('sessionWork.cameBack.toTask.noReaders');
+        // A document written by hand has no Session behind it.
+        const ownSession = readArtifactMakerSessionId({ ...version.artifact, bodyVersion: version.bodyVersion }) !== null;
+        const sessionPrivate = ownSession ? t('sessionWork.cameBack.toTask.sessionPrivate') : null;
+        if (selected.length === 0) return [t('sessionWork.cameBack.toTask.noReaders'), sessionPrivate].filter(Boolean).join(' ');
         const closed = selected.filter(person => readiness.get(person.key)?.readyCount === 0);
         const able = selected.filter(person => !closed.includes(person));
         const facts = (people: readonly SharePrincipalPresentation[]) => ({ names: joinList(people.map(person => person.displayName)), count: people.length });
         return [
             closed.length > 0 ? t('sessionWork.cameBack.toTask.cantOpen', facts(closed)) : null,
-            able.length === 0 ? t('sessionWork.cameBack.toTask.ownBody')
-                : t(submission.copied === 'shared' && able.every(person => submission.given?.includes(person.key))
-                    ? 'sessionWork.cameBack.toTask.readers' : 'sessionWork.cameBack.toTask.willRead', facts(able)),
+            able.length === 0 ? ownSession ? t('sessionWork.cameBack.toTask.ownBody') : null
+                : t('sessionWork.cameBack.toTask.willRead', facts(able)),
+            able.length > 0 ? sessionPrivate : null,
         ].filter(Boolean).join(' ');
     };
     const shown = (selected: readonly SharePrincipalPresentation[], readiness: ReadonlyMap<string, ResourceRecipientReadinessSummaryV1>) => <View style={styles.form}>
@@ -170,20 +199,23 @@ export function ReturnVersionToTask(props: Readonly<{
             <FlowSelectField testID="document-return:task" label={t('sessionWork.cameBack.toTask.task')}
                 items={tasks.map(item => ({ id: item.key, title: item.title, ...(item.ownerName ? { subtitle: item.ownerName } : {}) }))}
                 selectedId={task?.key ?? null} value={task?.title ?? t('sessionWork.cameBack.toTask.chooseTask')} prompt={task === null}
-                readOnly={held || submission.copied !== undefined || tasks.length === 1} onSelect={key => setChosen(tasks.find(item => item.key === key) ?? null)} />
+                readOnly={held || submission.copied !== undefined || tasks.every(item => item.key === task?.key)} onSelect={key => setTask(tasks.find(item => item.key === key) ?? null)} />
             <FieldTextInput testID="document-return:words" value={words} onChangeText={setWords} multiline minLines={2} growWithText
                 editable={!held} autoCapitalize="sentences" accessibilityLabel={t('sessionWork.cameBack.toTask.words')}
                 placeholder={t('sessionWork.cameBack.toTask.words')} />
-            <Text variant="meta" style={styles.readers} accessibilityLiveRegion="polite" testID="document-return:readers">
+            <HappierBodyEdgeContext.Provider value>
+                <DiscussionAudienceLine testID="document-return:visible-to" audience={audience} viewerAccountId={accountId} onRetry={retryAudience} />
+            </HappierBodyEdgeContext.Provider>
+            {readers !== null ? <Text variant="meta" style={styles.readers} accessibilityLiveRegion="polite" testID="document-return:readers">
                 {reach(selected, readiness)}
-            </Text>
+            </Text> : null}
             {submission.copied ? <VersionCopyNote stage={submission.copied} copyId={submission.copyId} scope={scope} onRequestClose={props.onRequestClose} /> : null}
         </>}
     </View>;
     return <ReviewedDocumentShareSheet testID="document-return" artifactId={submission.copyId} kind={props.kind}
         scope={scope} presentation="full" onRequestClose={props.onRequestClose}
-        reviewedSelection={{ onSubmit, version: { shown, toTask: { suggested: readers ?? NO_READERS, given: submission.given, open: submission.copied === 'shared', again: submission.copied !== undefined && !submission.retry,
-            ready: task !== null && readers !== null && words.trim().length > 0 } } }} />;
+        reviewedSelection={{ onSubmit, version: { shown, toTask: { suggested: readers ?? NO_READERS, open: false, again: submission.copied !== undefined && !submission.uncertainReceipt,
+            ready } } }} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

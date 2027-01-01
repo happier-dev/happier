@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { DeploymentEnvironmentListResultV1Schema, projectDeploymentTargetLinkFailureV1, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreationReviewV1, type DeploymentReceiptHeaderV1 } from '../../deployments/deploymentActionsV1.js';
 import { DeploymentArtifactContentReferenceV1Schema, hasDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '../../artifacts/deploymentArtifactKindsV1.js';
@@ -8,7 +9,6 @@ import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, 
 import { readRecord } from '../../inputs/inputRecords.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { executeItemShareActionV1 } from './itemShares.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentDomainListResultV1Schema, DeploymentDomainMutationResultV1Schema, DeploymentEnvironmentGetResultV1Schema,
   DeploymentEnvironmentMaintenanceSetResultV1Schema, type DeploymentDomainHeaderV1, type DeploymentEnvironmentMaintenanceSetInputV1 } from '../../deployments/deploymentActionsV1.js';
@@ -80,7 +80,7 @@ export async function executeEnvironmentMaintenance(
       outcomes.push({ domainId: domain.domainId, ...failure, ...(automationNotices ? { automationNotices: [...automationNotices] } : {}) });
       continue;
     }
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(updated.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(updated.result);
     if (approval.success) {
       outcomes.push({ domainId: domain.domainId, kind: approval.data.kind, artifactId: approval.data.artifactId });
       continue;

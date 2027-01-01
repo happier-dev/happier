@@ -698,6 +698,23 @@ describe('QualifiedAccountDetailView', () => {
         expect(screen.findByTestId('qualified-account-detail:default-switch')).toBeNull();
     });
 
+    it('offers a sign-in that can never work again to no agent, and only takes it back where it is still the default', async () => {
+        const codex = { agentId: 'codex', title: 'Codex' };
+        const claude = { agentId: 'claude', title: 'Claude' };
+        const agents = (screen: Awaited<ReturnType<typeof renderDetail>>) => screen.findAllByType(DropdownMenu)
+            .find(menu => menu.props.items.some((item: { testID?: string }) => item.testID?.startsWith('qualified-account-detail:default-for:agent:')))
+            ?.props.items.map((item: { id: string }) => item.id);
+        const retired = { status: 'needs_reauth', authenticationModeId: null } as const;
+        const unused = await renderDetail({ ...retired,
+            agentDefaults: { choices: [{ ...codex, isDefault: false }], setDefault: vi.fn(), disabledReason: 'Loading' } });
+        expect(unused.findByTestId('qualified-account-detail:default-for')).toBeNull();
+        const choices = [{ ...codex, isDefault: true }, { ...claude, isDefault: false }];
+        expect(agents(await renderDetail({ ...retired, agentDefaults: { choices, setDefault: vi.fn() } }))).toEqual(['codex']);
+        // Signed out but repairable: nothing is taken away.
+        expect(agents(await renderDetail({ status: 'needs_reauth', authenticationModeId: 'oauth',
+            agentDefaults: { choices, setDefault: vi.fn() } }))).toEqual(['codex', 'claude']);
+    });
+
     it('says a signed-out account is blocked in a banner here, with the fix, and keeps its usage in view', async () => {
         const onReconnect = vi.fn();
         const screen = await renderDetail({

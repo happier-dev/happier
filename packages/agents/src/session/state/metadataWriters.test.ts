@@ -5,7 +5,7 @@ import { resolvePermissionIntentFromSessionMetadata } from './metadataReaders.js
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { snapshotSessionRolesAtSpawnV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createSessionOwnerMetadataV1, parseSessionOwnerMetadataEnvelopeV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1, readSessionMessageCollectV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 describe('metadataWriters', () => {
   it('reads only the applicable Account preference for Session birth memory', () => {
@@ -41,6 +41,11 @@ describe('metadataWriters', () => {
       directory: { kind: 'path', path: '/work/shared' }, modelSelection: { v: 1, updatedAt: 3, ref: selection },
     }) });
     expect(owner).toMatchObject({ ok: true, ownerMetadata: { runtime: { modelSelectionIntentV1: { v: 1, updatedAt: 3, selection } } } });
+  });
+
+  it.each(['managed', 'devcontainerWorkspace'] as const)('records the private folder of a %s start on another person\'s Machine', kind => {
+    const owner = createSessionOwnerMetadataV1({ metadata: metadataWriters.buildScopedSessionBirthMetadata('machine-shared', { directory: { kind } }) });
+    expect(owner).toMatchObject({ ok: true, ownerMetadata: { workspace: { sessionDirectoryV1: { v: 1, kind: 'managed' } } } });
   });
 
   it('keeps the Role a Session starts as on another person\'s Machine, without a copy of its text', () => {
@@ -90,6 +95,45 @@ describe('metadataWriters', () => {
     expect(metadataWriters.applyInitialSessionCreationFactsToMetadata(copied, {})).not.toHaveProperty('lastNotifiedManagerSessionId');
   });
 
+  it('leaves the choice to skip the upkeep out of the Session', () => {
+    const identity = { createdAsBot: true, skipMemoryUpkeep: true } as const;
+    const kept = metadataWriters.applyInitialSessionCreationFactsToMetadata(identity, { identity });
+    expect(kept).toHaveProperty('createdAsBot', true);
+    expect(kept).not.toHaveProperty('skipMemoryUpkeep');
+  });
+
+  it('records the receiving Session collection interval without a manager and preserves explicit Off at the next start', () => {
+    const options = { sessionMessageCollect: { afterMinutes: 7 }, tellLeadWhenQuietAfterMs: 180_000 };
+    const metadata = metadataWriters.buildCommittedLaunchMetadata({ options });
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    expect(owner).toMatchObject({ ok: true, ownerMetadata: { runtime: {
+      sessionMessageCollect: { afterMinutes: 7 }, tellLeadWhenQuietAfterMs: 180_000,
+    } } });
+    if (!owner.ok) throw new Error('Invalid birth metadata');
+    const shared = projectSessionSharedMetadataV1({ metadata });
+    expect(shared).not.toHaveProperty('sessionMessageCollect');
+    const reopened = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: shared, ownerMetadata: owner.ownerMetadata });
+    expect(readSessionMessageCollectV1(reopened)).toBe(7);
+
+    const facts = { sessionMessageCollect: { afterMinutes: null }, tellLeadWhenQuietAfterMs: 60_000 };
+    const off = metadataWriters.applyInitialSessionCreationFactsToMetadata(reopened, facts);
+    expect(off).toMatchObject({ sessionMessageCollect: { afterMinutes: null }, tellLeadWhenQuietAfterMs: 60_000 });
+    expect(readSessionMessageCollectV1(off)).toBeNull();
+    const freshWithoutChoice = metadataWriters.applyInitialSessionCreationFactsToMetadata(reopened, {});
+    expect(freshWithoutChoice).not.toHaveProperty('sessionMessageCollect');
+    expect(readSessionMessageCollectV1(freshWithoutChoice)).toBeNull();
+  });
+
+  it('reopens the collection interval in the requester owner record of a Session on another person’s Machine', () => {
+    const start = { directory: { kind: 'path' as const, path: '/work/shared' }, sessionMessageCollect: { afterMinutes: 4 } };
+    const metadata = metadataWriters.buildScopedSessionBirthMetadata('machine-shared', start);
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error('Invalid birth metadata');
+    const envelope = parseSessionOwnerMetadataEnvelopeV1(JSON.stringify({ t: 'plain', v: owner.ownerMetadata }));
+    if (envelope?.t !== 'plain') throw new Error('Requester owner record did not open');
+    expect(readSessionMessageCollectV1(envelope.v)).toBe(4);
+  });
+
   it('writes the birth preference into private metadata using the mutable view binding', () => {
     const metadata = metadataWriters.buildCommittedLaunchMetadata({ options: { initialToolCalls: 'hidden' } });
     const owner = createSessionOwnerMetadataV1({ metadata });
@@ -97,6 +141,26 @@ describe('metadataWriters', () => {
     expect(metadataWriters.applySessionStateUpdatesToMetadata(metadata, [{
       fieldId: 'view.transcriptToolCalls', value: 'shown',
     }])).toMatchObject({ work: { viewPreferences: { toolCalls: 'shown' } } });
+  });
+
+  it.each(['scoped', 'committed'] as const)('keeps %s Start settings private through a live Work change', kind => {
+    const startSettingsApplied = { coordinationHelperQuietReport: { value: { afterMinutes: null }, source: 'request' as const } };
+    const metadata = kind === 'scoped'
+      ? metadataWriters.buildScopedSessionBirthMetadata('machine-shared', {
+        directory: { kind: 'path', path: '/work/shared' }, startSettingsApplied,
+      })
+      : metadataWriters.buildCommittedLaunchMetadata({ options: { startSettingsApplied } });
+    const updated = metadataWriters.applySessionStateUpdatesToMetadata(metadata, [{
+      fieldId: 'view.transcriptToolCalls', value: 'shown',
+    }]);
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata: updated });
+    const owner = createSessionOwnerMetadataV1({ metadata: updated });
+    if (!owner.ok) throw new Error('Invalid birth metadata');
+
+    expect(sharedMetadata).not.toHaveProperty('work');
+    const view = projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata });
+    expect(view.work).toMatchObject({ sessionStartSettingsV1: startSettingsApplied, viewPreferences: { toolCalls: 'shown' } });
+    expect(metadataWriters.applyInitialSessionCreationFactsToMetadata(view, {}).work).not.toHaveProperty('sessionStartSettingsV1');
   });
 
   it('saves an effort chosen at the start as no older than its model', () => {

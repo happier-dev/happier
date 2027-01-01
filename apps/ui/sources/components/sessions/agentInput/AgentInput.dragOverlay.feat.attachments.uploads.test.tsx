@@ -158,13 +158,17 @@ function PickerComposerHarness({ inputRef, onDrafts }: Readonly<{
     </>;
 }
 
-function UploadComposerHarness({ inputRef, onDrafts }: Readonly<{
+function UploadComposerHarness({ inputRef, onDrafts, inlineFile = false }: Readonly<{
     inputRef: React.RefObject<MultiTextInputHandle | null>;
     onDrafts?: (drafts: readonly AttachmentDraft[]) => void;
+    inlineFile?: boolean;
 }>) {
-    const [value, setValue] = React.useState('Before after');
-    const [mentions, setMentions] = React.useState<readonly ComposerStructuredInputMention[]>([]);
-    const attachments = useAttachmentDraftManager({ enabled: true, maxFileBytes: 1024,
+    const token = formatInlineReferenceTokenV1({ ref: 'attachment:first-image', label: 'first.png' });
+    const [value, setValue] = React.useState(inlineFile ? token : 'Before after');
+    const [mentions, setMentions] = React.useState<readonly ComposerStructuredInputMention[]>(inlineFile ? [{
+        kind: 'happier.attachment', ref: 'attachment:first-image', label: 'first.png', tokenText: token, start: 0, end: token.length,
+    }] : []);
+    const attachments = useAttachmentDraftManager({ enabled: true, maxFileBytes: 1024, references: mentions,
         initialDrafts: [{ id: 'first-image', status: 'pending', source: { kind: 'memory', name: 'first.png',
             bytes: new Uint8Array([1]), mimeType: 'image/png', previewUri: 'blob:first-image' } }] });
     React.useEffect(() => { onDrafts?.(attachments.drafts); }, [attachments.drafts, onDrafts]);
@@ -172,6 +176,7 @@ function UploadComposerHarness({ inputRef, onDrafts }: Readonly<{
         autocompleteKinds={[]} autocompleteSuggestions={async () => []}
         structuredInputMentions={mentions} onStructuredInputMentionsChange={setMentions}
         onAttachmentsAdded={attachments.addWebFiles} hasSendableAttachments={attachments.hasSendableAttachments}
+        attachmentDraftIds={attachments.attachmentDraftIds}
         attachmentRowItems={projectAgentInputAttachmentRowItems({ transferAttachments: attachments.agentInputAttachments })} />;
 }
 
@@ -334,6 +339,37 @@ describe('AgentInput (attachments drag overlay)', () => {
         }
     });
 
+    it('restores a locally held file and its tray row when undo restores the deleted chip', async () => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        mounted.push({ root, container });
+        const inputRef = React.createRef<MultiTextInputHandle>();
+        await act(async () => { root.render(<UploadComposerHarness inputRef={inputRef} inlineFile />); });
+        const input = container.querySelector('[data-testid="new-session-composer-input"]')!;
+        const tray = () => container.querySelector('[data-testid="agent-input-attachment-drop-target"]');
+        const chip = () => input.querySelector('[data-composer-chip]');
+        expect(chip()).not.toBeNull();
+        expect(tray()).not.toBeNull();
+        await act(async () => {
+            inputRef.current?.focus();
+            inputRef.current?.setSelection({ start: 0, end: 0 });
+            for (let press = 0; press < 2; press += 1) {
+                input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+            }
+        });
+        expect(chip()).toBeNull();
+        expect(tray()).toBeNull();
+        await act(async () => {
+            input.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true }));
+        });
+        expect(chip()).not.toBeNull();
+        expect(tray()).not.toBeNull();
+        expect(scanInlineReferenceTokensV1(inputRef.current?.getText() ?? '')).toEqual([
+            expect.objectContaining({ ref: 'attachment:first-image', label: 'first.png' }),
+        ]);
+    });
+
     it('shows Attach beside the pointer and retires it on Escape without changing the draft', async () => {
         const rendered = await renderAgentInput(() => {});
         await act(async () => { rendered.dropSurface.dispatchEvent(createFileDragEvent('dragenter', [], { x: 96, y: 128 })); });
@@ -383,7 +419,7 @@ describe('AgentInput (attachments drag overlay)', () => {
             rendered.dropSurface.dispatchEvent(createFileDragEvent('dragover', [file]));
             rendered.dropSurface.dispatchEvent(createFileDragEvent('drop', [file]));
         });
-        expect(onAttachmentsAdded).toHaveBeenCalledWith([file]);
+        expect(onAttachmentsAdded).toHaveBeenCalledWith([file], { inline: true });
     });
 
     it.each([
@@ -425,7 +461,7 @@ describe('AgentInput (attachments drag overlay)', () => {
             value: { files: [], items: [{ kind: 'file', getAsFile: () => file }], types: ['Files'] },
         });
         await act(async () => { rendered.dropSurface.dispatchEvent(event); });
-        expect(onAttachmentsAdded).toHaveBeenCalledWith([file]);
+        expect(onAttachmentsAdded).toHaveBeenCalledWith([file], { inline: true });
     });
 
     it('binds each dropped upload receipt at the composer caret', async () => {
@@ -460,7 +496,7 @@ describe('AgentInput (attachments drag overlay)', () => {
         }] } });
         await act(async () => { rendered.dropSurface.dispatchEvent(event); });
         expect(onAttachmentsAdded).toHaveBeenCalledWith([], { sources: [{ kind: 'folder', name: 'Design',
-            mimeType: 'inode/directory', entries: [], directories: [] }] });
+            mimeType: 'inode/directory', entries: [], directories: [] }], inline: true });
         expect(onChangeText.mock.calls.at(-1)?.[0].trim()).toBe('[Design](happier-ref:attachment:folder-draft)');
     });
 

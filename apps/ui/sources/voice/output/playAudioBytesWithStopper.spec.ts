@@ -554,6 +554,45 @@ describe('playAudioBytesWithStopper (web)', () => {
     await playback;
   });
 
+  it('passes caller bytes directly and skips ctx.resume when QA output tap is disabled and AudioContext is running', async () => {
+    setVoiceQaOutputTapEnabled(false);
+    const resume = vi.fn(async () => {});
+    let decodedInput: ArrayBuffer | null = null;
+    class RunningAudioContext {
+      state = 'running';
+      destination = {};
+      resume = resume;
+      async decodeAudioData(bytes: ArrayBuffer) {
+        decodedInput = bytes;
+        return { duration: 0.1 } as AudioBuffer;
+      }
+      createBufferSource() {
+        const source = {
+          buffer: null,
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(() => {
+            queueMicrotask(() => source.onended?.());
+          }),
+          stop: vi.fn(),
+          onended: null as (() => void) | null,
+        };
+        return source as unknown as AudioBufferSourceNode;
+      }
+    }
+    (globalThis as any).AudioContext = RunningAudioContext;
+
+    const inputBytes = new Uint8Array([82, 73, 70, 70, 9, 8, 7, 6]).buffer;
+    await playAudioBytesWithStopper({
+      bytes: inputBytes,
+      format: 'wav',
+      registerPlaybackStopper: () => () => {},
+    });
+
+    expect(resume).toHaveBeenCalledTimes(0);
+    expect(decodedInput).toBe(inputBytes);
+  });
+
   it('registers a stopper and resolves when playback finishes', async () => {
     (globalThis as any).AudioContext = undefined;
     const createObjectURL = vi.fn(() => 'blob:mock');

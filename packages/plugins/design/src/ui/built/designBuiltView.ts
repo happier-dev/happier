@@ -1,3 +1,4 @@
+import type { ArtifactBlobReferenceV1Schema } from '@happier-dev/plugin-sdk/resources';
 import type { HappierPictureComparisonProps } from '@happier-dev/plugin-ui/components';
 
 /** A place in a picture, in shares of it (0 to 1). */
@@ -20,8 +21,20 @@ export type DesignBuiltVersion = Readonly<{
     added?: boolean;
 }>;
 
+export type DesignBuiltPictureReference = ReturnType<typeof ArtifactBlobReferenceV1Schema.parse>;
 export type DesignBuiltPicture = Readonly<{ width: number; height: number }>;
+export type DesignBuiltPictureTarget = Readonly<{ number: number; viewId: string }>
+    | Readonly<{ frameId: string; viewportId?: string; modeId?: string }>;
 export type DesignBuiltSide = 'design' | 'built';
+
+/** The screen recorded with a pair, with retained picture dimensions for earlier records. */
+export function designBuiltScreen({ reference, built }: Readonly<{
+    reference?: DesignBuiltPicture;
+    built?: DesignBuiltPicture & Readonly<{ measuredViewport?: DesignBuiltPicture; seen?: DesignBuiltPicture }>;
+}>): DesignBuiltPicture {
+    const { width, height } = built?.measuredViewport ?? built?.seen ?? reference ?? built ?? { width: 1, height: 1 };
+    return { width, height };
+}
 
 /** One screen at one size: the design it was given and the picture of the work. */
 export type DesignBuiltPair = Readonly<{
@@ -41,6 +54,7 @@ export type DesignBuiltPair = Readonly<{
         /** Where it was taken. An agent may not say; `added` is a person's own picture. */
         source?: Readonly<{ kind: 'browser' | 'simulator' | 'computer' | 'added'; name?: string }> | undefined;
     }>;
+    references?: Readonly<Partial<Record<DesignBuiltSide, DesignBuiltPictureReference>>>;
     /** Why there is no picture of a side. */
     missing?: Readonly<{ design?: string; built?: string }>;
 }>;
@@ -69,7 +83,7 @@ export type DesignBuiltObservation = Readonly<{
     rightSince?: number;
 }>;
 
-export type DesignBuiltComment = Readonly<{ id: string; viewId: string; text: string; place: DesignBuiltPlace; mine: boolean; cleared: boolean }>;
+export type DesignBuiltComment = Readonly<{ id: string; viewId: string; text: string; place: DesignBuiltPlace; mine: boolean; cleared: boolean; canClear?: boolean }>;
 
 export type DesignBuiltOpened = Readonly<{
     pairs: readonly DesignBuiltPair[];
@@ -88,13 +102,19 @@ export type DesignBuiltControls = Readonly<{
     /** Follows the built versions; a new one or an answer calls back. */
     open(number: number, signal: AbortSignal): Promise<DesignBuiltOpened>;
     /** An address the page can show, for one picture of the opened pair. */
-    picture(number: number, viewId: string, side: DesignBuiltSide, signal: AbortSignal): Promise<string>;
+    picture(number: number, viewId: string, side: DesignBuiltSide, signal: AbortSignal, reference?: DesignBuiltPictureReference): Promise<string>;
     /** Who changed the design after the newest version was built, and when. `takenOver`: it only took over what was built, so there is nothing to build again. */
     designChanged?: Readonly<{ at: number; by?: Readonly<{ name: string; you?: boolean }>; takenOver?: true }>;
     /** The name of the part of the design at a place: “Basket”. */
     partAt?(pair: DesignBuiltPair, place: DesignBuiltPlace): string | undefined;
     /** An agent is at work on it now: repairing it, or building it anew. */
-    working?: Readonly<{ agent: string; anew?: boolean; onOpen?: () => void }>;
+    working?: Readonly<{
+        agent: string;
+        anew?: boolean;
+        /** The accepted item repair, available while the open build's saved answers refresh. */
+        repair?: Readonly<{ number: number; observationId: string }>;
+        onOpen?: () => void;
+    }>;
     /** A look that didn't work, after the newest version. */
     missed?: Readonly<{ title: string; reason: string }>;
     /** This person may not edit the design, so the page says who decides. */
@@ -102,13 +122,14 @@ export type DesignBuiltControls = Readonly<{
     onBuild?: () => Promise<void>;
     onTryAgain?: () => Promise<void>;
     /** Saves the picture as a new version and names its number. */
-    onAddPicture?: (file: File, viewId: string | undefined) => Promise<number>;
+    onAddPicture?: (file: File, target?: DesignBuiltPictureTarget) => Promise<number>;
+    canAddCurrentPicture?: true;
     onRepair?: (number: number, observationId: string) => Promise<void>;
     onFine?: (number: number, observationId: string, fine: boolean) => Promise<void>;
     onChangeDesign?: (number: number, observationId: string) => Promise<void>;
     /** Who a drawing can go to; both when it isn't said. */
     audiences?: readonly DesignBuiltAudience[];
-    onSay?: (number: number, said: Readonly<{ viewId: string; drawing: DesignBuiltDrawing; place: DesignBuiltPlace; text: string; to: DesignBuiltAudience }>) => Promise<void>;
+    prepareSay?: (number: number, said: Readonly<{ viewId: string; drawing: DesignBuiltDrawing; place: DesignBuiltPlace; text: string; to: DesignBuiltAudience }>) => () => Promise<void>;
     onClearComment?: (commentId: string, cleared: boolean) => Promise<void>;
     onDelete?: (number: number) => Promise<void>;
 }>;

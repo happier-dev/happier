@@ -98,6 +98,7 @@ describe('SessionListHeaderItem Organize source', () => {
         const scope = { serverId: 'srv_header', machineId: 'machine_a', rootPath: '/repo' };
         function Header({ title }: { title: string }) {
             const getRowMoveActionHandlers = useSessionListRowMoveActionHandlers({
+                readRowLabel: () => title,
                 openMoveSheetForTreeRow: async () => {},
                 moveTreeRowToWorkspaceRoot: () => {},
                 readSectionMoveMenuItems: () => null,

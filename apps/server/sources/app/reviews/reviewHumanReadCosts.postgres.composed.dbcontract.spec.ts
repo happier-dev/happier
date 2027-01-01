@@ -532,7 +532,7 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
                     if ('runId' in query.args.where) measured.directWorkflowSeeks++;
                     if ('composedWorkflowRunId' in query.args.where) measured.composedWorkflowSeeks++;
                 }
-                const candidates = query.rawSql?.includes('ReviewMetadata') && /ORDER BY[\s\S]+LIMIT/i.test(query.rawSql);
+                const candidates = query.rawSql?.includes('ReviewMetadata') && /\bORDER BY\b[\s\S]+\bLIMIT\s+\$\d+\s*$/i.test(query.rawSql);
                 if (query.model !== 'Artifact' && !candidates) return;
                 for (const row of result) {
                     expect(row).not.toHaveProperty('header');
@@ -541,7 +541,9 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
                 if (candidates) {
                     measured.candidateQueries++;
                     measured.candidateRows += result.length;
-                    measured.candidateBytes += result.reduce((bytes, row) => bytes + Buffer.byteLength(JSON.stringify(row)), 0);
+                    measured.candidateBytes += result.reduce((bytes, row) => bytes + Buffer.byteLength(JSON.stringify(
+                        row, (_key, value: unknown) => typeof value === 'bigint' ? value.toString() : value,
+                    )), 0);
                 }
             } });
             try {

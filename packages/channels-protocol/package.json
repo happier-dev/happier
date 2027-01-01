@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": false,
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -15,6 +16,11 @@
       "happier-source": "./src/v1/index.ts",
       "types": "./dist/v1/index.d.ts",
       "default": "./dist/v1/index.js"
+    },
+    "./v1/action-ids": {
+      "happier-source": "./src/v1/actionIds.ts",
+      "types": "./dist/v1/actionIds.d.ts",
+      "default": "./dist/v1/actionIds.js"
     },
     "./testing/v1": {
       "happier-source": "./src/testing/v1/index.ts",

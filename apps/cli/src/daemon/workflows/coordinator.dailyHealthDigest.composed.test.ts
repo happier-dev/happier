@@ -210,6 +210,7 @@ describe('Daily health digest scheduled child execution', () => {
   it('carries an exact saved no-start occurrence into Updates and the read-only digest', async () => {
     const accountId = 'account-owner';
     const serverId = 'freshness-home';
+    const profileId = 'local-freshness-profile';
     const machineId = workspace.machineId;
     const credentials = { token: makeAccountJwt(accountId), encryption: null };
     const installation = await readOrCreateInstallationIdentity();
@@ -293,13 +294,14 @@ describe('Daily health digest scheduled child execution', () => {
         async readBackupOperations(target) { historyTargets.push(target); return []; },
         async backup() { throw new Error('Freshness reads retained receipts without executing a backup'); },
       });
-      const executor = createCliActionExecutorFromCredentials({ credentials, serverId, serverIdentityId: serverId,
+      const executor = createCliActionExecutorFromCredentials({ credentials, serverId: profileId, serverIdentityId: serverId,
         serverApiUrl: baseUrl, machineId, externalActionMachineInstallationId: installation.installationId,
         externalActionMachineRequestPrivateKey: new Uint8Array(Buffer.from(installation.privateKey, 'base64url')),
         pluginActionExecutionOwner: 'current_process', deploymentBackupAction,
         actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
       });
-      const observe = createBackupFreshnessObserver({ credentials, serverId, serverHttpBaseUrl: baseUrl, machineId }, executor);
+      const observerHost = { credentials, serverId: profileId, homeServerIdentityId: serverId, serverHttpBaseUrl: baseUrl };
+      const observe = createBackupFreshnessObserver({ ...observerHost, machineId }, executor);
       const listNoticeRows = async () => {
         const response = await app.inject({ method: 'GET', url: '/v1/artifacts' });
         expect(response.statusCode).toBe(200);
@@ -311,8 +313,7 @@ describe('Daily health digest scheduled child execution', () => {
       await observe(disabled.automationId);
       await observe(started.automationId);
       await expect(observe(unknown.automationId)).rejects.toMatchObject({ code: 'source_unavailable' });
-      await createBackupFreshnessObserver({ credentials, serverId, serverHttpBaseUrl: baseUrl,
-        machineId: 'unassigned-controller' }, executor)(missed.automationId);
+      await createBackupFreshnessObserver({ ...observerHost, machineId: 'unassigned-controller' }, executor)(missed.automationId);
       expect(await listNoticeRows()).toEqual([]);
       expect(historyTargets).toEqual([]);
       // The sole controller receives the existing wake while the digest has never run.
@@ -328,10 +329,11 @@ describe('Daily health digest scheduled child execution', () => {
       const artifact = await runWithServerHttpBaseUrl(baseUrl,
         () => store.read(artifactId, { includeSharedAudience: false }));
       const notice = artifact && readOwnedNoticeArtifactV1(artifact, accountId);
-      expect(notice).toMatchObject({ healthPhase: 'open', source: { kind: 'host', topic: 'service_health',
+      expect(notice).toMatchObject({ page: { environment: { serverId } }, healthPhase: 'open', source: { kind: 'host', topic: 'service_health',
         subject: { kind: 'backup', environmentId: environment.id, check: 'run' } } });
       if (!artifact || !notice || notice.kind !== ACCOUNT_NOTICE_ARTIFACT_KIND_V1) throw new Error('Missed backup notice was unreadable');
       expect(notice.title).toMatch(/backup missed/i);
+      expect(notice.title).not.toContain(environment.id);
       expect(projectAccountNoticeInboxItemV1({ artifactId, serverId, header: notice,
         createdAt: artifact.createdAt, pageRoute: '/environment' })).toMatchObject({ view: 'updates', read: false });
       await observe(missed.automationId);

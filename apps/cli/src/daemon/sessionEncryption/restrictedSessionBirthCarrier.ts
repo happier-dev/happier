@@ -1,9 +1,12 @@
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { OpenedActionTriggerV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import type { DiscussionSealedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { ExternalActionRequesterInvocationV1, RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
@@ -12,6 +15,8 @@ export type SessionStartApprovalProfile = Pick<NonNullable<SessionOwnerMetadataV
 type WorkflowStepOrigin = Readonly<{
   runId: string;
   workDepth: number;
+  retainedConnectedServices?: ConnectedServiceBindingsV2;
+  sessionStartRules?: readonly OpenedActionTriggerV1[];
   startContentNotice?: SessionCapabilityNoticeV1;
   publish?: (sessionId: string) => Promise<void>;
 }>;
@@ -22,10 +27,13 @@ type OpenedRestrictedSessionStart = Readonly<{
   guestWorkKey?: string;
   startValues?: RestrictedSessionStartValuesV1 | undefined;
   invocation?: ExternalActionRequesterInvocationV1 | undefined;
+  /** The place in a Discussion the person's device reserved for this Session. */
+  discussion?: Readonly<{ participant: unknown; launch: DiscussionSealedParticipantLaunchV1 }> | undefined;
   /** This computer started the Session itself, as a step of an encrypted guest's Run it holds the key of. */
   workflowStep?: Readonly<WorkflowStepOrigin & {
     recipientFingerprint: string;
-    sealOwnerMetadata?(dataKey: Uint8Array, profile: SessionStartApprovalProfile):
+    sealOwnerMetadata?(dataKey: Uint8Array, selected: SessionStartApprovalProfile
+      & Pick<SessionOwnerMetadataV1, 'work' | 'workCapacityV1'> & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'sessionMessageCollect'>):
       RestrictedSessionBirthV1['ownerMetadata'];
     publish(sessionId: string): Promise<void>;
   }> | undefined;
@@ -53,6 +61,11 @@ export function readRestrictedSessionBirthCarrier(authorization: ExternalActionE
 
 export function readRestrictedSessionWorkflowStep(authorization: ExternalActionExecutionAuthorizationV1): WorkflowStepOrigin | undefined {
   return admittedStarts.get(authorization)?.workflowStep;
+}
+
+export function readAdmittedSessionStartSettings(authorization: ExternalActionExecutionAuthorizationV1 | undefined) {
+  const start = authorization && admittedStarts.get(authorization);
+  return start?.startValues?.sessionStartSettings;
 }
 
 export function readAdmittedSessionStartValues(authorization: ExternalActionExecutionAuthorizationV1): RestrictedSessionStartValuesV1 | undefined {

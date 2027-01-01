@@ -1,6 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import {
@@ -11,48 +10,20 @@ import {
 import { readCliAccessKey } from '../../src/testkit/cliAccessKey';
 import { fetchJson } from '../../src/testkit/http';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { selectCodexAppServer } from '../../src/testkit/uiE2e/codexRoutingSettings';
+import { setSessionReplayEnabled } from '../../src/testkit/uiE2e/ensureSessionReplayForkEnabled';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { startCliAuthLoginForTerminalConnect, type StartedCliTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
-import { openNewSessionMachineSelection } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
+import { selectCurrentPathCheckoutIfPresent, selectNewSessionMachine, sendFromNewSessionComposer } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
 import { approveTerminalConnect } from '../../src/testkit/uiE2e/approveTerminalConnect';
 import { createAccountAndReachConnectMachineState, gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { waitFor } from '../../src/testkit/timing';
+import { selectNewSessionAgent } from '../../src/testkit/uiE2e/selectNewSessionAgent';
+import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
-
-function resolveServerLightSqliteDbPath(params: { suiteDir: string }): string {
-  return resolve(join(params.suiteDir, 'server-light-data', 'happier-server-light.sqlite'));
-}
-
-function readLatestMachineIdFromServerLightDb(params: { suiteDir: string }): string {
-  const dbPath = resolveServerLightSqliteDbPath({ suiteDir: params.suiteDir });
-  try {
-    const raw = execFileSync('sqlite3', ['-json', dbPath, 'select id from Machine order by createdAt desc limit 1;'], {
-      encoding: 'utf8',
-    });
-    const parsed = JSON.parse(raw) as Array<{ id?: unknown }>;
-    const id = parsed?.[0]?.id;
-    if (typeof id === 'string' && id.trim()) return id.trim();
-  } catch {
-    // ignore - pollers can retry
-  }
-  throw new Error(`Failed to read machine id from server light sqlite db: ${dbPath}`);
-}
-
-async function waitForLatestMachineId(params: { suiteDir: string; timeoutMs?: number }): Promise<string> {
-  const timeoutMs = params.timeoutMs ?? 60_000;
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < timeoutMs) {
-    try {
-      return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-    } catch {
-      await new Promise((r) => setTimeout(r, 250));
-    }
-  }
-  return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-}
 
 function parseSessionIdFromUrl(url: string): string {
   const pathname = new URL(url).pathname;
@@ -64,15 +35,15 @@ function parseSessionIdFromUrl(url: string): string {
   return sessionId;
 }
 
-async function writeExecutableStub(params: Readonly<{ targetPath: string; stdoutLine: string }>): Promise<void> {
-  const line = params.stdoutLine.replaceAll('"', '\\"');
-  const contents = process.platform === 'win32'
-    ? `@echo off\r\necho ${line}\r\n`
-    : `#!/bin/sh\necho "${line}"\n`;
-  await writeFile(params.targetPath, contents, 'utf8');
-  if (process.platform !== 'win32') {
-    await chmod(params.targetPath, 0o755);
-  }
+async function expectCompletedCodexReply(page: Page, requestLogPath: string, prompt: string): Promise<void> {
+  const escapedPrompt = prompt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  await expect(page.getByText(new RegExp(`reply:[\\s\\S]*${escapedPrompt}[\\s\\S]*done`))).toHaveCount(1, { timeout: 180_000 });
+  const requests = await readFakeCodexAppServerRequestLog(requestLogPath);
+  expect(requests.some((entry) => entry.method === 'turn/start'
+    && Array.isArray(entry.params?.input)
+    && entry.params.input.some((item: unknown) => isRecord(item)
+      && typeof item.text === 'string'
+      && item.text.includes(prompt)))).toBe(true);
 }
 
 async function waitForLoggedRequest(params: {
@@ -98,7 +69,7 @@ async function waitForEligibleServerTurn(params: Readonly<{
   baseUrl: string;
   token: string;
   sessionId: string;
-  turnId: string;
+  agentTurnId: string;
 }>): Promise<void> {
   await waitFor(async () => {
     const response = await fetchJson<Record<string, unknown>>(
@@ -108,12 +79,13 @@ async function waitForEligibleServerTurn(params: Readonly<{
         timeoutMs: 15_000,
       },
     );
-    if (response.status !== 200 || response.data.latestTurnId !== params.turnId) return false;
+    if (response.status !== 200) return false;
     const turns = Array.isArray(response.data.turns) ? response.data.turns.filter(isRecord) : [];
     return turns.some((turn) => {
       const rollback = isRecord(turn.rollback) ? turn.rollback : null;
       const transcriptAnchors = isRecord(turn.transcriptAnchors) ? turn.transcriptAnchors : null;
-      return turn.turnId === params.turnId
+      return turn.turnId === response.data.latestTurnId
+        && turn.agentTurnId === params.agentTurnId
         && turn.status === 'completed'
         && rollback?.state === 'eligible'
         && typeof transcriptAnchors?.startUserMessageSeq === 'number';
@@ -121,40 +93,13 @@ async function waitForEligibleServerTurn(params: Readonly<{
   }, {
     timeoutMs: 60_000,
     intervalMs: 250,
-    context: `server rollback eligibility for ${params.turnId}`,
+    context: `server rollback eligibility for Codex turn ${params.agentTurnId}`,
   });
 }
 
 async function setCodexBackendModeToAppServer(page: Page, uiBaseUrl: string): Promise<void> {
   await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/agents/codex`);
-  const backendModeRow = page.getByTestId('settings-provider-field-codexBackendMode');
-  await expect(backendModeRow).toHaveCount(1, { timeout: 60_000 });
-  if ((await backendModeRow.getByText('App Server').count()) > 0) return;
-  await backendModeRow.click();
-  await page.getByRole('menuitemradio', { name: /App Server/i }).click();
-  await expect(backendModeRow).toContainText('App Server', { timeout: 60_000 });
-}
-
-async function setSessionReplayEnabled(page: Page, uiBaseUrl: string, enabled: boolean): Promise<void> {
-  await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/session`);
-  const replayItem = page.getByTestId('settings-session-replay-enabled-item');
-  await expect(replayItem).toHaveCount(1, { timeout: 60_000 });
-  const replaySwitch = replayItem.locator('input[type="checkbox"]').first();
-  if ((await replaySwitch.count()) === 0) {
-    if (enabled) {
-      await replayItem.click();
-    }
-    return;
-  }
-  const checked = await replaySwitch.isChecked().catch(() => false);
-  if (checked !== enabled) {
-    await replayItem.click();
-  }
-  if (enabled) {
-    await expect(replaySwitch).toBeChecked({ timeout: 60_000 });
-  } else {
-    await expect(replaySwitch).not.toBeChecked({ timeout: 60_000 });
-  }
+  await selectCodexAppServer(page);
 }
 
 async function maybeDismissDetectedClisModal(page: Page, opts?: Readonly<{ timeoutMs?: number }>): Promise<boolean> {
@@ -195,43 +140,16 @@ async function createCodexSessionFromComposer(params: {
   await maybeDismissDetectedClisModal(page).catch(() => false);
   await expect(page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 60_000 });
   await expect(page.getByTestId('new-session-composer-input')).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByTestId('agent-input-machine-chip')).toHaveCount(1, { timeout: 60_000 });
-  await openNewSessionMachineSelection({ page, uiBaseUrl });
-  await expect(page.getByTestId(`new-session-machine:${machineId}`)).toHaveCount(1, { timeout: 120_000 });
-  await page.getByTestId(`new-session-machine:${machineId}`).click();
+  await selectNewSessionMachine({ page, uiBaseUrl, machineId });
 
-  await page.waitForURL((url) => url.pathname.endsWith('/new'), { timeout: 60_000 });
   await maybeDismissDetectedClisModal(page, { timeoutMs: 30_000 }).catch(() => false);
   await expect(page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 60_000 });
   await expect(page.getByTestId('new-session-composer-input')).toBeVisible({ timeout: 60_000 });
 
-  // Agent options can depend on the selected machine (CLI availability), so pick machine first.
-  // After the machine is selected, open the agent picker and select Codex.
-  await expect(page.getByTestId('agent-input-agent-chip')).toHaveCount(1, { timeout: 60_000 });
-  await page.getByTestId('agent-input-agent-chip').click();
-  await maybeDismissDetectedClisModal(page, { timeoutMs: 30_000 }).catch(() => false);
-
-  const codexAgentRow = page.getByTestId('new-session-agent:codex').first();
-  await expect(codexAgentRow).toBeVisible({ timeout: 60_000 });
-  await expect(codexAgentRow).toBeEnabled({ timeout: 60_000 });
-  await codexAgentRow.scrollIntoViewIfNeeded().catch(() => {});
-  await codexAgentRow.click();
-
-  const applyButton = page.locator('[data-testid="agent-input-chip-picker.apply"]:visible').first();
-  if ((await applyButton.count()) > 0) {
-    await expect(applyButton).toBeEnabled({ timeout: 60_000 });
-    await applyButton.click();
-    await expect(applyButton).toHaveCount(0, { timeout: 60_000 }).catch(async () => {
-      await page.keyboard.press('Escape').catch(() => {});
-      await expect(page.locator('[data-testid="agent-input-chip-picker.apply"]:visible')).toHaveCount(0, { timeout: 60_000 });
-    });
-  }
-
-  await expect(page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 60_000 });
-  await page.getByTestId('new-session-composer-input').fill(prompt);
-  await page.getByTestId('new-session-composer-input').press('Enter');
-  await expect(page.locator('textarea[data-testid="session-composer-input"]:visible')).toHaveCount(1, { timeout: 180_000 });
-  return parseSessionIdFromUrl(page.url());
+  await selectCurrentPathCheckoutIfPresent(page);
+  await selectNewSessionAgent({ page, agentId: 'codex' });
+  const { sessionId } = await sendFromNewSessionComposer({ page, prompt });
+  return sessionId;
 }
 
 async function readMessageActionHandle(page: Page, text: string): Promise<{ wrapper: Locator; messageId: string }> {
@@ -262,7 +180,7 @@ test.describe('ui e2e: Codex app-server fork and rollback', () => {
   let daemon: StartedDaemon | null = null;
 
   test.beforeAll(async () => {
-    test.setTimeout(420_000);
+    test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
     await mkdir(cliHomeDir, { recursive: true });
     await writeFile(resolve(join(cliHomeDir, 'AGENTS.md')), '# UI e2e fixture\n', 'utf8');
 
@@ -307,11 +225,6 @@ test.describe('ui e2e: Codex app-server fork and rollback', () => {
     const testDir = resolve(join(suiteDir, 't1-codex-app-server-fork-rollback'));
     await mkdir(testDir, { recursive: true });
 
-    const fakeBinDir = resolve(join(testDir, 'fake-bin'));
-    await mkdir(fakeBinDir, { recursive: true });
-    const fakeCodexCliPath = resolve(join(fakeBinDir, process.platform === 'win32' ? 'codex.cmd' : 'codex'));
-    await writeExecutableStub({ targetPath: fakeCodexCliPath, stdoutLine: 'codex 0.0.0-e2e' });
-
     const fakeCodexRequestLogPath = resolve(join(testDir, 'fake-codex-app-server.requests.jsonl'));
     const fakeCodexAppServerPath = await writeFakeCodexAppServerScript({
       dir: testDir,
@@ -329,6 +242,7 @@ test.describe('ui e2e: Codex app-server fork and rollback', () => {
         CI: '1',
         HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_VARIANT: 'dev',
+        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
       },
     });
 
@@ -344,23 +258,25 @@ test.describe('ui e2e: Codex app-server fork and rollback', () => {
         ...process.env,
         HOME: cliHomeDir,
         CI: '1',
-        PATH: process.platform === 'win32'
-          ? `${fakeBinDir};${process.env.PATH ?? ''}`
-          : `${fakeBinDir}:${process.env.PATH ?? ''}`,
         HAPPIER_HOME_DIR: cliHomeDir,
         HAPPIER_SERVER_URL: server.baseUrl,
         HAPPIER_WEBAPP_URL: uiBaseUrl,
         HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_VARIANT: 'dev',
+        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+        HAPPIER_MACHINE_RPC_WORKING_DIRECTORY: testDir,
+        CODEX_HOME: resolve(join(cliHomeDir, '.codex')),
+        HAPPIER_CODEX_BACKEND_MODE: 'appServer',
+        HAPPIER_CODEX_PATH: fakeCodexAppServerPath,
         HAPPIER_CODEX_APP_SERVER_BIN: fakeCodexAppServerPath,
         HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '10000',
       },
     });
 
     await setCodexBackendModeToAppServer(page, uiBaseUrl);
-    await setSessionReplayEnabled(page, uiBaseUrl, false);
+    await setSessionReplayEnabled({ page, uiBaseUrl, enabled: false });
 
-    const machineId = await waitForLatestMachineId({ suiteDir, timeoutMs: 120_000 });
+    const machineId = await waitForDaemonMachineId({ cliHomeDir });
     const parentPrompt = `codex-app-server-parent-1 ${run.runId}`;
     const parentSessionId = await createCodexSessionFromComposer({
       page,
@@ -369,19 +285,20 @@ test.describe('ui e2e: Codex app-server fork and rollback', () => {
       prompt: parentPrompt,
     });
 
-    await page.goto(`${uiBaseUrl}/session/${parentSessionId}`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('transcript-chat-list')).toHaveCount(1, { timeout: 120_000 });
-    await expect(page.getByText(`reply:${parentPrompt}:done`)).toHaveCount(1, { timeout: 180_000 });
+    await expectCompletedCodexReply(page, fakeCodexRequestLogPath, parentPrompt);
 
     await page.getByLabel('Open session actions').click();
     await expect(page.getByRole('button', { name: /Fork session/i })).toHaveCount(1, { timeout: 60_000 });
     await page.keyboard.press('Escape');
 
     const secondPrompt = `codex-app-server-parent-2 ${run.runId}`;
-    const composer = page.locator('textarea[data-testid="session-composer-input"]:visible').first();
+    const composer = page.getByTestId('session-composer-input').filter({ visible: true }).first();
     await composer.fill(secondPrompt);
-    await composer.press('Enter');
-    await expect(page.getByText(`reply:${secondPrompt}:done`)).toHaveCount(1, { timeout: 180_000 });
+    const send = page.getByTestId('session-composer-send');
+    await expect(send).toBeEnabled({ timeout: 60_000 });
+    await send.click();
+    await expectCompletedCodexReply(page, fakeCodexRequestLogPath, secondPrompt);
 
     const accessKey = await readCliAccessKey(cliHomeDir);
     if (!accessKey) throw new Error('missing authenticated CLI access key for server turn discriminator');
@@ -389,7 +306,7 @@ test.describe('ui e2e: Codex app-server fork and rollback', () => {
       baseUrl: server.baseUrl,
       token: accessKey.token,
       sessionId: parentSessionId,
-      turnId: 'turn-2',
+      agentTurnId: 'turn-2',
     });
 
     const secondPromptMessage = await readMessageActionHandle(page, secondPrompt);
@@ -407,11 +324,13 @@ test.describe('ui e2e: Codex app-server fork and rollback', () => {
         && entry.params?.numTurns === 1,
     });
 
-    await expect(composer).toHaveValue(secondPrompt, { timeout: 60_000 });
+    await expect(composer).toHaveText(secondPrompt, { timeout: 60_000 });
 
     await page.getByLabel('Open session actions').click();
     await expect(page.getByRole('button', { name: /Fork session/i })).toHaveCount(1, { timeout: 60_000 });
     await page.getByRole('button', { name: /Fork session/i }).click();
+    await expect(page.getByTestId('session-fork-strategy-replay')).toBeDisabled({ timeout: 60_000 });
+    await page.getByTestId('session-fork-strategy-native').click();
 
     await page.waitForURL(
       (url) => {

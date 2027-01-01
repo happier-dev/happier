@@ -92,10 +92,12 @@ describe('AddToBoardPopover library recovery', () => {
             updatedAt,
             header: encodePlainArtifactStoredContent({
                 kind: 'workflow-definition.v1', definitionId: id,
-                revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title, description },
+                revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title, description }, previewSteps: [],
             }),
         });
-        harness.answerDefinitions(serverId, { body: [row(firstId, 'First workflow', 2), row(secondId, laterTitle, 1)] });
+        // This inventory predates the open picker. Publishing Artifact changes for these rows
+        // would also wake the exact-row reader, independently of the pagination controls.
+        const inventory = [row(firstId, 'First workflow', 2), row(secondId, laterTitle, 1)];
         const workflowCursors: string[] = [];
         harness.home.answer(serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
             const url = new URL(request.url);
@@ -104,7 +106,7 @@ describe('AddToBoardPopover library recovery', () => {
                 workflowCursors.push(cursor);
                 if (workflowCursors.length === 1) return { status: 403, body: { error: 'forbidden' } };
             }
-            const response = createArtifactListHttpResponse(url, harness.home.artifacts(serverId).list());
+            const response = createArtifactListHttpResponse(url, inventory);
             return { status: response.status, body: await response.json() };
         } });
         const runCursors: unknown[] = [];

@@ -1,22 +1,28 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import Fastify from 'fastify';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { decodeBase64 } from 'privacy-kit';
 import { Server } from 'socket.io';
 import { io as ioClient } from 'socket.io-client';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { DECISION_ACTION_IDS, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
 import {
-    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
-    computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    ExternalActionHttpErrorSchema, signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1,
-    ExternalActionDaemonDispatchRequestSchema, createExternalActionDaemonDispatchResponseV1,
-    prepareExternalActionResponseEnvelopeV1,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  ExternalActionHttpErrorSchema,
+  ExternalActionDaemonDispatchRequestSchema,
+  createExternalActionDaemonDispatchResponseV1,
+  prepareExternalActionResponseEnvelopeV1,
 } from '@happier-dev/protocol/actions';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -30,7 +36,6 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { buildSessionActionChildCreationProofPayloadV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { registerMachineAdmissionRoutes } from '@/app/api/routes/machines/registerMachineAdmissionRoutes';
@@ -69,10 +74,10 @@ async function createPatFixture() {
 }
 
 async function createMachineFixture(accountId: string) {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId,
-        installationId, installationPublicKey: new Uint8Array(keys.publicKey), active: true,
+        installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), active: true,
         metadata: encodePlainMachineStoredContent({ host: 'catalog-refusal', platform: 'linux' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         operationProtocolCapabilitiesRevision: 1,

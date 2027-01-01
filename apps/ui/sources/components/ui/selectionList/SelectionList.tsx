@@ -28,7 +28,7 @@ import { SelectionListFooter } from './SelectionListFooter';
 import { SelectionListInputAttentionContext } from './SelectionListInputAttentionContext';
 import { SelectionListPointerFocusContext } from './SelectionListPointerFocusContext';
 import { SelectionListExplicitRowFocusContext, SelectionListHostsRowControlsContext, SelectionListLabelHighlightQueryContext } from './SelectionListOptionStateContext';
-import { SelectionListRosterContext } from './SelectionListOptionPresentationContext';
+import { SelectionListPartedSectionContext, SelectionListRosterContext, SelectionListRowRulesContext } from './SelectionListOptionPresentationContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
 import { createSelectionListKeyPressHandler } from './SelectionListKeyboardInput';
 import { SelectionListMeasureHost } from './SelectionListMeasureHost';
@@ -120,6 +120,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
     },
     bareSurface: { backgroundColor: 'transparent' },
+    // The row stays while the list scrolls under it, so a line closes the list off above it.
+    pinnedRow: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     /** `field`: the bordered field and the control beside it on the rows' edge, its accessory row beneath, above the rows. */
     fieldZone: {
         gap: theme.space.s8,
@@ -140,6 +142,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginBottom: theme.space.s8,
         backgroundColor: 'transparent',
     },
+    /** A phone sheet's search: the quiet fill of the other search fields, no border (lab `startAs`, phone). */
+    filledSearchField: { backgroundColor: theme.colors.edge.fill, borderColor: 'transparent' },
     contentWithDetail: { flexDirection: 'row', flex: 1, minHeight: 0 },
     contentBesideDetail: { flex: 1, minWidth: 0, minHeight: 0 },
     // The detail column reads as part of the same surface: a hairline, never a second card.
@@ -983,7 +987,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     const gridGeometry = React.useMemo(() => {
         if (virtualizedOptionSource) return null;
         if (columnCount <= 1) return null;
-        const groups: Array<{ id: string; options: Array<{ id: string; focusable: boolean; command: boolean }> }> = [];
+        const groups: Array<{ id: string; options: Array<{ id: string; focusable: boolean; command: boolean; subtitleLines?: number }> }> = [];
         for (const sectionPlan of renderPlan) {
             if (!sectionPlanRendersOptions(sectionPlan)) continue;
             if (sectionPlan.options.length === 0) continue;
@@ -994,6 +998,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                     id: option.id,
                     focusable: sectionFocusable && option.disabled !== true,
                     command: option.command === true,
+                    ...(option.subtitleLines === undefined ? {} : { subtitleLines: option.subtitleLines }),
                 })),
             });
         }
@@ -1631,7 +1636,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             },
         } : {};
 
-    const seatInputAsField = props.inputPlacement === 'field';
+    const filledSearchField = props.inputPlacement === 'searchField';
+    const seatInputAsField = props.inputPlacement === 'field' || filledSearchField;
     // One canonical input node, positioned by `inputPlacement`. Every placement
     // renders the SAME element — same query state, ref, key handler, listbox id
     // and active-descendant wiring — so a keyboard-seated surface cannot drift
@@ -1650,9 +1656,9 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             <SelectionListSearchHeader
                 style={[
                     surface === 'none' ? styles.bareSurface : surfaceBackground,
-                    seatInputAsField ? [styles.bodySearchField, styles.fieldSearchField] : styles.searchFieldWithoutDivider,
+                    seatInputAsField ? [styles.bodySearchField, styles.fieldSearchField, filledSearchField && styles.filledSearchField] : styles.searchFieldWithoutDivider,
                 ]}
-                leadingSearchIcon={!seatInputAsField}
+                leadingSearchIcon={!seatInputAsField || filledSearchField}
                 testID={selectionListTestId(resolvedTestId, 'header')}
                 inputTestID={props.inputTestID}
                 value={inputValue}
@@ -1803,7 +1809,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             collapsable={false}
             onLayout={measureNativeHeight ? measuredPopoverHeight.onFooterLayout : undefined}
         >
-            {props.pinnedRow}
+            {props.pinnedRow != null ? <View style={styles.pinnedRow}>{props.pinnedRow}</View> : null}
             <SelectionListFooter
                 testID={selectionListTestId(resolvedTestId, 'footer')}
                 hints={footerHints}
@@ -1830,6 +1836,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             foregroundOverlay={props.currentUiContextForegroundOverlay} invokeRef={commandInvokeRef} /> : null}
         <ListPresentationProvider value="grouped">
         <SelectionListRosterContext.Provider value={props.roster === true}>
+        <SelectionListPartedSectionContext.Provider value={props.partedSectionId ?? null}>
+        <SelectionListRowRulesContext.Provider value={props.rowRules !== false}>
         <SelectionListPageTextEdgeContext.Provider value={seatInputInBody}>
         <SelectionListInputAttentionContext.Provider value={requestInputAttention}>
         <SelectionListPointerFocusContext.Provider value={focusOptionFromPointer}>
@@ -1887,6 +1895,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         </SelectionListPointerFocusContext.Provider>
         </SelectionListInputAttentionContext.Provider>
         </SelectionListPageTextEdgeContext.Provider>
+        </SelectionListRowRulesContext.Provider>
+        </SelectionListPartedSectionContext.Provider>
         </SelectionListRosterContext.Provider>
         </ListPresentationProvider>
         </SelectionListActivationCommandContext.Provider>

@@ -151,6 +151,7 @@ async function createHarness() {
     text: () =>
       createTextModuleMock({
         translate: (key: string, params?: Record<string, unknown>) => {
+          if (key === 'session.agentAuthRequired.message') return `session.agentAuthRequired.message:${String(params?.agent ?? '')}`;
           if (key === 'status.lastSeen') return `status.lastSeen:${String(params?.time ?? '')}`;
           if (key === 'time.minutesAgo') return `time.minutesAgo:${String(params?.count ?? '')}`;
           if (key === 'time.hoursAgo') return `time.hoursAgo:${String(params?.count ?? '')}`;
@@ -1038,7 +1039,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
     const { servedMachineActionRelayInstallationPublicKey } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const controllerAccess = {
-      installationPublicKey: encodeBase64(decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url'),
+      installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey(),
       custodian: { accountId: teamPreset ? foreign.accountId : scope.accountId },
     };
     const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'Sandbox', choices: {} };
@@ -1349,7 +1350,15 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const params = createRetryParams(context.storageState.settings, { draftScope: context.scope,
       targetServerId: context.scope.serverId, allowedTargetServerIds: [context.scope.serverId], permissionMode: 'read-only' });
     const hook = await renderHook(() => context.useCreateNewSession(params));
-    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    const settlement = vi.fn();
+    await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
+    expect(settlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'rejected', errorCode: 'spawn_failed',
+      failure: expect.objectContaining({
+        ok: false, errorCode: 'spawn_failed',
+        failureCause: expect.objectContaining({ phase: 'session.launch.client_start', errorCode: 'workspace_preparation_failed' }),
+      }),
+    }));
     expect(context.modalAlertSpy).not.toHaveBeenCalled();
     const failure = readStartFailure(hook.getCurrent());
     expect(failure.text).toContain(launchMessage);
@@ -1364,15 +1373,39 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
+  it.each([
+    ['storage_policy_requires_plaintext', 'settingsAccount.encryptionPlainOnlyHome'],
+    ['storage_policy_requires_e2ee', 'settingsAccount.encryptionRequiredByHome'],
+  ] as const)('shows the Home policy %s without offering Retry', async (code, key) => {
+    const context = await setupCurrentAccountSessionActionHarness(undefined, () => ({
+      type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code, message: code,
+        failureCause: { phase: 'client_start', failureReason: 'unknown', code, httpStatus: 400, retryable: false } },
+    }));
+    const params = createRetryParams(context.storageState.settings, { draftScope: context.scope,
+      targetServerId: context.scope.serverId, allowedTargetServerIds: [context.scope.serverId], permissionMode: 'read-only' });
+    const hook = await renderHook(() => context.useCreateNewSession(params));
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      const failure = readStartFailure(hook.getCurrent());
+      expect(failure.text).toBe(key);
+      const line = hook.getCurrent().startFailureLine;
+      expect([line?.action?.label, line?.secondaryAction?.label]).not.toContain('common.retry');
+      await act(async () => { failure.openDetails(); });
+      expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(code);
+    } finally { await hook.unmount(); }
+  });
+
   it('explains an unavailable Agent before any Session creation', async () => {
-    const { useCreateNewSession, modalAlertSpy, storageState, sessionSpawnNewActionBoundarySpy } = await setupHarness();
+    const { useCreateNewSession, storageState, sessionSpawnNewActionBoundarySpy } = await setupHarness();
     const params = createRetryParams(storageState.settings, {
       spawnBackendTarget: { kind: 'backend', backendId: 'missing-plugin-agent' },
     });
     const hook = await renderHook(() => useCreateNewSession(params));
-    await act(async () => { await hook.getCurrent().handleCreateSession(); });
-    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('agent_unavailable');
-    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('newSession.agentUnavailable');
+    const settlement = vi.fn();
+    await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
+    expect(readStartFailure(hook.getCurrent()).text).toContain('newSession.agentUnavailable');
+    expect(settlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'rejected', errorCode: 'agent_unavailable' }));
     expect(sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
     await hook.unmount();
   });
@@ -1405,6 +1438,20 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('Provider catalog is offline');
     expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('action_failed');
     await hook.unmount();
+  });
+
+  it('tells whoever asked for the Session when its own window has said why already', async () => {
+    const { useCreateNewSession, modalAlertSpy, storageState } = await setupHarness();
+    const settlement = vi.fn();
+    for (const [change, told] of [[{ selectedMachineId: null, selectedMachine: null }, true], [{ spawnBackendTarget: { kind: 'backend', backendId: 'missing-plugin-agent' } }, false]] as const) {
+      modalAlertSpy.mockClear();
+      settlement.mockClear();
+      const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, change)));
+      await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
+      expect(modalAlertSpy.mock.calls.length > 0).toBe(told);
+      expect(settlement.mock.calls[0]?.[0].personTold ?? false).toBe(told);
+      await hook.unmount();
+    }
   });
 
   it('requires vendor consent for a known missing CLI and restores the editable draft when declined', async () => {
@@ -1753,7 +1800,9 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     expect(launch.settlement).not.toHaveBeenCalled();
     await act(async () => { launch.decide(false); });
     await launch.waitForCreation();
-    expect(launch.settlement).toHaveBeenCalledWith({ status: 'rejected' });
+    expect(launch.settlement).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'rejected', errorCode: 'approval_canceled', failure: expect.objectContaining({ effectAttempted: false }),
+    }));
     expect(launch.hook.getCurrent().isCreating).toBe(false);
     expect(launch.uploadedBytes).toEqual([]);
     expect(launch.submittedMessages).toEqual([]);
@@ -3263,7 +3312,9 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     try {
       await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
       expect(hook.getCurrent().isCreating).toBe(false);
-      expect(settlement).toHaveBeenCalledWith({ status: 'rejected' });
+      expect(settlement).toHaveBeenCalledWith(expect.objectContaining({ status: 'rejected', errorCode: 'spawn_failed',
+        failure: expect.objectContaining({ failureCause: expect.objectContaining({ errorCode: 'filesystem_identity_custody_unavailable' }) }),
+      }));
       expect(readStartFailure(hook.getCurrent()).text).not.toBe('');
       expect(attempts.mock.calls.at(-1)?.[0]).toBeNull();
       expect(context.sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
@@ -3400,6 +3451,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     { outcome: 'accepted', surface: 'page' },
     { outcome: 'refused', surface: 'page' },
     { outcome: 'accepted', surface: 'docked handoff' },
+    { outcome: 'runner exited', surface: 'docked handoff' },
+    { outcome: 'configured Agent signed out', surface: 'docked handoff' },
   ] as const)('opens the committed Session in the $surface while its first turn settles as $outcome', async ({ outcome, surface }) => {
     const context = await setupTaskHarness();
     const { storage } = await import('@/sync/domains/state/storageStore');
@@ -3409,7 +3462,12 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { resolveSessionSpawnNewResultFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
     const sessionId = 'spawnui-committed-session';
     const draftId = 'spawnui-draft';
-    const prompt = 'Start here';
+    const signedOut = outcome === 'configured Agent signed out';
+    const runnerExited = outcome === 'runner exited' || signedOut;
+    const { buildConfiguredAcpAgentSelectionV1 } = await import('@happier-dev/protocol/agents/executionTargetV1');
+    const target = buildConfiguredAcpAgentSelectionV1('letter').agentTarget;
+    const title = 'Letter agent';
+    const prompt = runnerExited ? 'Fix the two startup findings.' : 'Start here';
     writeNewSessionDraft({ scope: context.scope, draftId, patch: { text: prompt }, materializationIntent: 'userEdit' });
     context.storageState.applySessions([createSessionFixture({ id: sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
     const address = { serverId: context.scope.serverId, machineId: 'm1', operationId: 'spawnui-operation' };
@@ -3434,6 +3492,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
       draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId, setIsCreating,
       allowedTargetServerIds: [context.scope.serverId], draftId, launchUserAttemptId: 'spawnui-attempt', selectedMachine: machine,
+      ...(signedOut ? { agentType: target.identity.localId, spawnBackendTarget: target, configuredAgentTitle: title } : {}),
       promptStore: createNewSessionPromptStore(prompt), router, onStartAnother,
     })), surface === 'docked handoff' ? {
       wrapper: ({ children }) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
@@ -3466,14 +3525,26 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       // The destination replaces the New Session screen: the launch completes without its launcher.
       await hook.unmount();
 
-      const refusal = { type: 'error' as const, code: 'spawn_failed' as const, retryable: false,
-        launchError: { kind: 'launch_error' as const, code: 'provider_model_not_found', message: 'provider_model_not_found' } };
+      const { classifyPrimarySessionRuntimeIssue } = await import('../../../../../../cli/src/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue');
+      const message = 'Authentication required';
+      const issue = classifyPrimarySessionRuntimeIssue({
+        provider: target.identity.localId, cause: 'session_error', startupPhase: 'client_start',
+        error: { code: 'acp_session_start_failed', severity: 'error', message, details: { requestErrorCode: -32000 } },
+      });
+      if (signedOut) expect(context.sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0].agentTarget).toEqual(target);
+      const refusal = { type: 'error' as const, code: 'spawn_failed' as const, retryable: runnerExited,
+        ...(runnerExited ? { sessionId } : {}),
+        launchError: { kind: 'launch_error' as const,
+          ...(signedOut ? { code: issue.code, message, failureCause: issue.failureCause } : runnerExited ? { code: 'CHILD_EXITED_BEFORE_WEBHOOK', message: 'Session host exited before startup' }
+            : { code: 'provider_model_not_found', message: 'provider_model_not_found' }) } };
       const settled = outcome === 'accepted'
         ? { ...spawnSuccess(sessionId), executionTarget: { serverId: context.scope.serverId, machineId: 'm1' },
           initialInput: { status: 'accepted' as const, localId: firstTurnLocalId } }
         : refusal;
       terminal.resolve({ kind: 'found', operation: { version: 1, operationId: address.operationId, revision: 3,
-        actionId: 'session.spawn_new', state: 'succeeded', scope: { accountId: context.scope.accountId, machineId: 'm1' },
+        actionId: 'session.spawn_new', state: runnerExited ? 'failed' : 'succeeded',
+        ...(runnerExited ? { error: { errorCode: refusal.code, error: refusal.code } } : {}),
+        scope: { accountId: context.scope.accountId, machineId: 'm1' },
         requestId: 'spawnui-request', title: 'Create session', createdAt: 1, startedAt: 2, settledAt: 3,
         cancellation: 'supported', result: projectSessionSpawnNewActionResultV1(settled) } });
       await act(async () => { await createPromise; });
@@ -3490,9 +3561,20 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         expect(context.modalAlertSpy).not.toHaveBeenCalled();
       } else {
         expect(firstMessage()).toMatchObject({ localId: firstTurnLocalId, text: prompt,
-          pendingLaunch: { state: 'failed', message: resolveSessionSpawnNewResultFailureMessage(refusal), draftId } });
+          pendingLaunch: { state: 'failed', message: signedOut
+            ? expect.stringContaining((await import('@/text')).t('session.agentAuthRequired.message', { agent: title }))
+            : resolveSessionSpawnNewResultFailureMessage(refusal, undefined, 'details'), draftId } });
         expect(storage.getState().markSessionOptimisticThinking).not.toHaveBeenCalled();
-        // The row carries the typed reason; a non-retryable refusal offers no Retry anywhere.
+        const message = firstMessage()!;
+        const { getPendingMessageVisualState, isAnotherAccountsUnsentMessage, isRetryableNewSessionFirstTurn }
+          = await import('@/components/sessions/pending/pendingMessageVisualState');
+        const visual = getPendingMessageVisualState(message);
+        expect(visual.kind).toBe(runnerExited ? 'send_failed' : 'launch_failed');
+        expect(isRetryableNewSessionFirstTurn(message)).toBe(runnerExited);
+        expect(isAnotherAccountsUnsentMessage(message, context.scope)).toBe(false);
+        if (runnerExited) {
+          expect(isAnotherAccountsUnsentMessage(message, { ...context.scope, accountId: 'other-account' })).toBe(true);
+        }
         expect(context.modalAlertSpy).not.toHaveBeenCalled();
         expect(readDraftComposerText(getSessionDraftSnapshot(context.scope, { kind: 'newSession', draftId }))).toBe(prompt);
       }
@@ -4132,7 +4214,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     })));
     const settlement = vi.fn();
     await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
-    expect(settlement).toHaveBeenCalledWith({ status: 'rejected', sessionId: 'session-created', errorCode: code });
+    expect(settlement).toHaveBeenCalledWith({ status: 'rejected', sessionId: 'session-created', errorCode: code, personTold: true });
     expect(sessionSpawnNewActionBoundarySpy.mock.calls, JSON.stringify({ alerts: modalAlertSpy.mock.calls, rpc: harness.machineRpcSpy.mock.calls })).toHaveLength(1);
     expect(sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0].initialInput).toEqual({ text: 'Keep this first prompt' });
     expect(readDraftComposerText(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-created' }))).toBe('Keep this first prompt');

@@ -243,6 +243,12 @@ const loadNativeModel = (file, noInterpolate = false) => {
     } else model = resolveEnvironment(noInterpolate ? model : interpolate(model), nativeEnvironment);
     for (const [key, definition] of Object.entries(model.volumes || {})) {
         const volume = definition || {};
+        // Compose takes no driver, options or labels beside external.
+        const other = volume.external && Object.keys(volume).find(name => name !== 'name' && name !== 'external');
+        if (other) {
+            process.stderr.write('volumes.' + key + ': conflicting parameters \"external\" and \"' + other + '\" specified\n');
+            process.exit(1);
+        }
         if (volume.name === undefined) {
             if (volume.external) volume.name = typeof volume.external === 'object' && volume.external.name || key;
             else {
@@ -305,6 +311,9 @@ if (args[0] === 'system' && args[1] === 'dial-stdio' && state.nativeInventoryUna
             if (previous.health[service] !== current.health[service]) {
                 emitContainerEvent(row, 'health_status: '+(current.health[service] || 'healthy'));
             }
+        }
+        for (const row of previous.containers) {
+            if (!current.containers.some(container => container.Id === row.Id)) emitContainerEvent(row, 'destroy');
         }
         previous = current;
     };
@@ -513,8 +522,12 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         withStateLock(current => {
             for (const entry of manifest) {
                 const configuration = fs.readFileSync(path.join(unpacked, entry.Config));
-                const image = imageFor('sha256:' + hash(configuration), current);
+                const configDigest = 'sha256:' + hash(configuration);
+                const image = imageFor(configDigest, current) ?? current.archiveImages?.[configDigest];
                 if (!image) throw new Error('fixture_unregistered_build_image');
+                current.images[image.image.registryReference] = image;
+                current.images[configDigest] = image;
+                current.images[image.nativeId] = image;
                 for (const tag of entry.RepoTags || []) current.tags[tag] = image.image.registryReference;
             }
         });
@@ -682,6 +695,12 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     }
     const model = loadNativeModel(files[0]);
     const project = args[args.indexOf('--project-name') + 1];
+    for (const definition of Object.values(model.volumes || {})) {
+        if (definition.external && !state.volumes.some(row => row.name === definition.name)) {
+            process.stderr.write('external volume \"' + definition.name + '\" not found\n');
+            process.exit(1);
+        }
+    }
     ensureNetworks(model, project);
     const incarnation = state.recreateContainerIds ? '/up-' + (state.incarnation = (state.incarnation || 0) + 1) : '';
     const retainedVolumeMounts = state.retainContainersForVolumeNameOnlyChanges === true;
@@ -1099,7 +1118,9 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
 } else if (args[0] === 'inspect' && args[1] === '--type' && args[2] === 'container') {
     const emit = () => {
         const current = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        write(current.containers.filter(row => args.includes(row.Id)).map(row => ({ ...row,
+        const matching = current.containers.filter(row => args.includes(row.Id));
+        if (matching.length !== args.length - 3) process.exitCode = 1;
+        write(matching.map(row => ({ ...row,
             ...(row.State.Status === 'exited' && row.Config?.Env?.some(value => value.startsWith('OTEL_EXPORTER_OTLP_ENDPOINT='))
                 ? { NetworkSettings: { ...row.NetworkSettings, Networks: Object.fromEntries(
                     Object.keys(row.NetworkSettings.Networks).map(name => [name, { NetworkID: '' }])) } } : {}),
@@ -1219,7 +1240,7 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
     await chmod(executablePath, 0o755);
 
     async function registerImage(service: string, revision: string, options?: Readonly<{
-        volumes?: readonly string[]; registryReferences?: readonly string[]; containerd?: boolean;
+        volumes?: readonly string[]; registryReferences?: readonly string[]; containerd?: boolean; archiveLoadOnly?: boolean;
     }>) {
         const imageDirectory = join(directory, `image-${service}-${revision}`);
         // Composed journeys may register the same service/revision more than once
@@ -1246,7 +1267,12 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             nativeId: options?.containerd ? image.manifestDigest : `sha256:${createHash('sha256').update(`native-store:${service}:${revision}`).digest('hex')}`,
             manifest: manifestBytes.toString('utf8'), configuration: config.toString('utf8') };
         const state = JSON.parse(await readFile(statePath, 'utf8')) as { images: Record<string, DockerImageFixture>;
-            tags: Record<string, string>; registryManifests?: Record<string, string> };
+            tags: Record<string, string>; registryManifests?: Record<string, string>; archiveImages?: Record<string, DockerImageFixture> };
+        if (options?.archiveLoadOnly) {
+            state.archiveImages = { ...state.archiveImages, [image.configDigest]: fixture };
+            await writeState(state);
+            return image;
+        }
         state.images[reference] = fixture;
         state.images[image.configDigest] = fixture;
         state.images[fixture.nativeId] = fixture;
@@ -1418,6 +1444,19 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
         async seedVolume(name: string, project: string) {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as { volumes: Array<{ name: string; project: string }> };
             state.volumes.push({ name, project });
+            await writeState(state);
+        },
+        async removeCurrentComposeGeneration(removeVolume: boolean) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as {
+                containers: Array<{ Config?: { Labels?: Record<string, string> } }>;
+                networks: Array<{ Labels?: Record<string, string> }>;
+                volumes: Array<{ name: string }>;
+            };
+            const projects = new Set(state.containers.map(container => container.Config?.Labels?.['com.docker.compose.project'])
+                .filter((project): project is string => project !== undefined));
+            state.containers = state.containers.filter(container => !projects.has(container.Config?.Labels?.['com.docker.compose.project'] ?? ''));
+            state.networks = state.networks.filter(network => !projects.has(network.Labels?.['com.docker.compose.project'] ?? ''));
+            if (removeVolume) state.volumes = state.volumes.filter(volume => volume.name !== 'target-review-shared');
             await writeState(state);
         },
         async readVolumeNames() {

@@ -1,6 +1,7 @@
 
 
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
+import { requiredReviewPeopleTranslations, type RequiredReviewPeopleTranslation } from './requiredReviewPeopleTranslations';
 
 export type Count = Readonly<{ count: number }>;
 
@@ -98,6 +99,13 @@ export type ReviewWalkthroughTranslations = {
             laptop: string;
             desktop: string;
             whatToTry: string;
+            goesThrough: string;
+            somethingElse: string;
+            addFeature: (params: Readonly<{ title: string }>) => string;
+            leaveOutFeature: (params: Readonly<{ title: string }>) => string;
+            /** The reason beside a feature the person added. */
+            featureAddedByPerson: string;
+            suggestingFeatures: string;
             whatToCheck: string;
             whatToCheckPlaceholder: string;
             description: string;
@@ -198,6 +206,7 @@ export type ReviewWalkthroughTranslations = {
         sourceWorkflow: string;
         pendingFacet: string;
     };
+    requiredPeople: RequiredReviewPeopleTranslation;
     detail: {
         doubleCheck: string;
         suggestionGuidance: string;
@@ -234,6 +243,14 @@ export type ReviewWalkthroughTranslations = {
           sawPass: (params: Readonly<{ name: string }>) => string;
           sawBlocked: (params: Readonly<{ name: string }>) => string;
           sawNotRun: (params: Readonly<{ name: string }>) => string;
+          groupWaiting: (params: Readonly<{ count: number }>) => string;
+          addExpectation: string;
+          addedByYou: string;
+          addedNotTried: string;
+          featureReached: string;
+          featureNotChecked: string;
+          featureNotReached: string;
+          featureNotGotTo: (params: Readonly<{ name: string }>) => string;
           expected: string;
           whatHappened: string;
           personSaw: (params: Readonly<{ name: string }>) => string;
@@ -252,6 +269,20 @@ export type ReviewWalkthroughTranslations = {
           simulator: string;
           computer: string;
           width: (params: Readonly<{ width: number }>) => string;
+          /** The report of a try at several sizes. */
+          sizes: Readonly<{
+            grid: string;
+            replay: string;
+            view: string;
+            browserAt: (params: Readonly<{ count: number }>) => string;
+            atTime: (params: Readonly<{ time: string }>) => string;
+            play: string;
+            failed: string;
+            blocked: string;
+            notRun: string;
+            passed: string;
+            notTried: string;
+          }>;
           attempt: (params: Readonly<{ number: number }>) => string;
           app: string;
           code: string;
@@ -273,6 +304,27 @@ export type ReviewWalkthroughTranslations = {
           beforeInRound: (params: Readonly<{ result: string; round: number }>) => string;
           signedInAs: string;
           savedSignIn: string;
+          /** The app before the change beside the app that was tried. */
+          compare: Readonly<{
+            open: string;
+            comparedWith: string;
+            title: string;
+            line: string;
+            another: string;
+            report: string;
+            repeating: string;
+            waiting: string;
+            saving: string;
+            noAccess: string;
+            notSetUp: string;
+            notFound: string;
+            notRepeated: string;
+            notReached: string;
+            notAllowed: string;
+            isPrivate: string;
+            needsTester: string;
+            noPicture: string;
+          }>;
         }>;
         historyEarlierRuns: (params: Count) => string;
         seenBefore: string;
@@ -320,6 +372,8 @@ export type ReviewWalkthroughTranslations = {
         unreadable: string;
         reviewersCount: (params: Count) => string;
         stepReviewers: (params: Readonly<{ step: number; count: number }>) => string;
+        stepReviews: (params: Readonly<{ step: number }>) => string;
+        stepDoubleChecks: (params: Readonly<{ step: number }>) => string;
         peopleNone: string;
         askPeople: string;
         assumptionsDescription: string;
@@ -340,7 +394,10 @@ export type ReviewWalkthroughTranslations = {
         /** How far a running reviewer's own tool is; `name` when several run at once. */
         reviewerProgress: (params: Readonly<{ index: number; total: number; name?: string }>) => string;
         glanceFailed: string;
+        glanceStopped: string;
         glanceToDecide: (params: Count) => string;
+        /** The Review page can't count the opened round's findings yet; true of the whole Review. */
+        glanceSomeToDecide: string;
         glanceNotPosted: (params: { count: string }) => string;
         applyChooseFirst: (params: Readonly<{ choice: string }>) => string;
         applyUnchanged: string;
@@ -356,17 +413,24 @@ export type ReviewWalkthroughTranslations = {
         qualityShowLess: string;
         glanceWaitingForRequired: string;
         glanceAllDecided: string;
+        glanceBlockersFound: (params: Count) => string;
+        doubleCheckVerified: (params: Readonly<{ verified: number; total: number }>) => string;
+        /** What one checker found true of the findings it answered. */
+        reviewerVerified: (params: Readonly<{ verified: number; total: number }>) => string;
+        /** How a tester's expectations ended ("App check: 1 failed, 3 passed"); an outcome with no expectation says nothing. */
+        appCheckFact: (params: Readonly<{ results: readonly string[] }>) => string;
+        roundSteps: (params: Count) => string;
         glanceNoFindings: string;
         glancePartialNoFindings: string;
         glanceChecksBlocked: (params: Readonly<{ count: number }>) => string;
         findingsEmpty: string;
+        findingsNoneSaved: string;
         findingNoDetails: string;
         findingNoDetailsAt: (params: Readonly<{ location: string }>) => string;
         findingUnreadable: string;
         findingRedacted: string;
         showInChanges: string;
         findingsCount: (params: Count) => string;
-        startedAt: (params: Readonly<{ time: string }>) => string;
         submitReview: string;
         submitTitle: string;
         approve: string;
@@ -375,6 +439,15 @@ export type ReviewWalkthroughTranslations = {
         summaryPlaceholder: string;
         newRound: string;
         copyFixPrompt: string;
+        /** Where the words go: the responsible person, in the Task's discussion. */
+        requestChangesTo: (params: Readonly<{ name: string }>) => string;
+        requestChangesNobody: string;
+        requestChangesAsk: (params: Readonly<{ name: string }>) => string;
+        /** Who reads what is published on the pull request instead. */
+        requestChangesPullRequestReaders: string;
+        requestChangesShareFirst: (params: Readonly<{ name: string }>) => string;
+        requestChangesOtherTask: string;
+        requestChangesTaskUnread: string;
         newRoundDescription: string;
         newRoundPullRequestDescription: string;
         newRoundNote: (params: Readonly<{ round: number }>) => string;
@@ -387,6 +460,27 @@ export type ReviewWalkthroughTranslations = {
         continuesSavedWork: string;
         startsFresh: string;
         askedAgain: string;
+        waitingForPerson: (params: Readonly<{ name: string }>) => string;
+        waitingForPeople: (params: Readonly<{ count: number }>) => string;
+        waitingForAnswers: (params: Readonly<{ count: number }>) => string;
+        asked: string;
+        didNotAnswer: string;
+        /** How each finding is known. `reported` ones are the reviewers' own word, never a recorded try. */
+        checks: {
+          fact: (params: Readonly<{ parts: readonly string[] }>) => string;
+          triedCount: (params: Count) => string;
+          readCount: (params: Count) => string;
+          /** All of them from one reviewer; `more` stands after those really tried. */
+          reportedBy: (params: Readonly<{ name: string; count: number; more: boolean }>) => string;
+          reportedCount: (params: Readonly<{ count: number; more: boolean }>) => string;
+          reallyTried: string;
+          onlyRead: string;
+          saysTried: (params: Readonly<{ name: string }>) => string;
+          usedApp: string;
+          saysRanTest: (params: Readonly<{ name: string }>) => string;
+          readCode: string;
+          cameOut: string;
+        };
         needsAccess: string;
         requiredGroupArchived: string;
         editRequirements: string;
@@ -625,6 +719,12 @@ export const en: ReviewWalkthroughTranslations = {
             laptop: 'Laptop',
             desktop: 'Desktop',
             whatToTry: 'What to try',
+            goesThrough: 'What it goes through',
+            somethingElse: 'Something else',
+            addFeature: ({ title }) => `Add ${title}`,
+            leaveOutFeature: ({ title }) => `Leave out ${title}`,
+            featureAddedByPerson: 'You added it',
+            suggestingFeatures: 'Looking at what the change touches',
             whatToCheck: 'What to check',
             whatToCheckPlaceholder: 'Renaming a saved filter keeps its results',
             description: 'Reviewers read the changes, testers try them on your Machine, and both report here.',
@@ -720,6 +820,7 @@ export const en: ReviewWalkthroughTranslations = {
         sourceWorkflow: 'From a workflow',
         pendingFacet: 'Pending',
     },
+    requiredPeople: requiredReviewPeopleTranslations.en,
     detail: {
         doubleCheck: 'Double-check',
         suggestionGuidance: 'Suggestions only. You decide.',
@@ -743,7 +844,7 @@ export const en: ReviewWalkthroughTranslations = {
           leadDisagree: ({ first, second, title }) => `${first} and ${second} disagree about “${title}”.`,
           leadBlocked: ({ title }) => `“${title}” couldn’t be checked.`,
           leadBlockedCount: ({ count, total }) => `${count} of ${total} expectations couldn’t be checked.`,
-          leadNotRun: ({ count, total }) => `${count} of ${total} expectations weren’t tried.`,
+          leadNotRun: ({ count, total }) => `${count} of ${total} expectations ${count === 1 ? 'wasn’t' : 'weren’t'} tried.`,
           leadFixed: ({ title }) => `Fixed. ${title}.`,
           leadFixedCount: ({ count }) => `${count} problems fixed.`,
           leadPassed: ({ names }) => `Everything ${names} tried works.`,
@@ -756,6 +857,14 @@ export const en: ReviewWalkthroughTranslations = {
           sawPass: ({ name }) => `${name} saw it pass`,
           sawBlocked: ({ name }) => `${name} couldn’t check it`,
           sawNotRun: ({ name }) => `${name} didn’t try it`,
+          groupWaiting: ({ count }) => `${count} waiting`,
+          addExpectation: 'Add an expectation…',
+          addedByYou: 'Added by you',
+          addedNotTried: 'The test ended before this was tried.',
+          featureReached: 'Reached',
+          featureNotChecked: 'Reached, not checked',
+          featureNotReached: 'Not reached',
+          featureNotGotTo: ({ name }) => `${name} didn’t get to it.`,
           expected: 'Expected',
           whatHappened: 'What happened',
           personSaw: ({ name }) => `${name} saw`,
@@ -774,6 +883,19 @@ export const en: ReviewWalkthroughTranslations = {
           simulator: 'Simulator',
           computer: 'Computer',
           width: ({ width }) => `${width} px`,
+          sizes: {
+            grid: 'Grid',
+            replay: 'Replay',
+            view: 'View',
+            browserAt: ({ count }) => `Browser at ${count} sizes`,
+            atTime: ({ time }) => `at ${time}`,
+            play: 'play',
+            failed: 'Failed',
+            blocked: 'Blocked',
+            notRun: 'Not run',
+            passed: 'Passed',
+            notTried: 'Not tried',
+          },
           attempt: ({ number }) => `Try ${number}`,
           app: 'App',
           code: 'Code',
@@ -795,6 +917,26 @@ export const en: ReviewWalkthroughTranslations = {
           beforeInRound: ({ result, round }) => `${result} in round ${round}`,
           signedInAs: 'Signed in as',
           savedSignIn: 'saved sign-in',
+          compare: {
+            open: 'Compare',
+            comparedWith: 'Compared with before',
+            title: 'The app before the change',
+            line: 'The same steps are repeated there, so you see each one before and after.',
+            another: 'Use another address',
+            report: 'Report',
+            repeating: 'Repeating the steps on the app before the change…',
+            waiting: 'The comparison is paused and hasn’t reached this step.',
+            saving: 'Saving the recording…',
+            noAccess: 'You can’t open this comparison. Its run was deleted or isn’t shared with you.',
+            notSetUp: 'The app couldn’t be prepared for the comparison, so this step wasn’t repeated.',
+            notFound: 'What this step uses wasn’t found in the app before the change.',
+            notRepeated: 'This step couldn’t be repeated on the app before the change.',
+            notReached: 'The comparison ended before this step.',
+            notAllowed: 'The browser wasn’t allowed to repeat this step.',
+            isPrivate: 'This step enters something private, so it wasn’t repeated.',
+            needsTester: 'This step can’t be repeated without the tester.',
+            noPicture: 'There’s no picture of this step.',
+          },
         },
         historyEarlierRuns: ({ count }) => count === 1 ? 'Also in 1 earlier run' : `Also in ${count} earlier runs`,
         seenBefore: 'Seen before',
@@ -840,6 +982,8 @@ export const en: ReviewWalkthroughTranslations = {
         unreadable: 'This review’s record can’t be read on this device.',
         reviewersCount: ({ count }) => count === 1 ? '1 reviewer' : `${count} reviewers`,
         stepReviewers: ({ step, count }) => count === 1 ? `Step ${step} · 1 reviewer` : `Step ${step} · ${count} reviewers`,
+        stepReviews: ({ step }) => `Step ${step} · Engines and bots review`,
+        stepDoubleChecks: ({ step }) => `Step ${step} · Agents double-check findings`,
         peopleNone: 'No one was asked to review',
         askPeople: 'Ask people',
         assumptionsDescription: 'What was taken as given',
@@ -859,7 +1003,9 @@ export const en: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `Reviewing · ${done} of ${total} reviewers done`,
         reviewerProgress: ({ index, total, name }) => (name ? `${name}: part ${index} of ${total}` : `Part ${index} of ${total}`),
         glanceFailed: 'The review couldn’t finish',
+        glanceStopped: 'Stopped before it finished',
         glanceToDecide: ({ count }) => count === 1 ? '1 finding to decide' : `${count} findings to decide`,
+        glanceSomeToDecide: 'This Review has findings to decide',
         glanceNotPosted: ({ count }) => `${count} not posted`,
         applyChooseFirst: ({ choice }) => `Choose “${choice}” on the findings you want fixed in the Review, then approve.`,
         applyUnchanged: 'Nothing accepted, nothing changed',
@@ -875,17 +1021,22 @@ export const en: ReviewWalkthroughTranslations = {
         qualityShowLess: 'Show less',
         glanceWaitingForRequired: 'Waiting for a required reviewer',
         glanceAllDecided: 'Every finding is decided',
+        glanceBlockersFound: ({ count }) => count === 1 ? '1 blocker found' : `${count} blockers found`,
+        doubleCheckVerified: ({ verified, total }) => `Verified ${verified} of ${total} by the double-check`,
+        reviewerVerified: ({ verified, total }) => verified === total ? `Verified ${verified}` : `Verified ${verified} of ${total}`,
+        appCheckFact: ({ results }) => `App check: ${results.join(', ')}`,
+        roundSteps: ({ count }) => count === 1 ? '1 step' : `${count} steps`,
         glanceNoFindings: 'Nothing to fix',
         glancePartialNoFindings: 'Didn’t finish · no findings yet',
         glanceChecksBlocked: ({ count }) => count === 1 ? 'One check couldn’t be done' : `${count} checks couldn’t be done`,
         findingsEmpty: 'No findings in this round',
+        findingsNoneSaved: 'No findings were saved',
         findingNoDetails: 'A finding has no details',
         findingNoDetailsAt: ({ location }) => `The finding at ${location} has no details`,
         findingUnreadable: 'Couldn’t read a finding',
         findingRedacted: 'A finding was redacted',
         showInChanges: 'Show in Changes',
         findingsCount: ({ count }) => count === 1 ? '1 finding' : `${count} findings`,
-        startedAt: ({ time }) => `Started ${time}`,
         submitReview: 'Submit review',
         submitTitle: 'Submit your review',
         approve: 'Approve',
@@ -894,6 +1045,13 @@ export const en: ReviewWalkthroughTranslations = {
         summaryPlaceholder: 'Add a summary (optional)',
         newRound: 'New round',
         copyFixPrompt: 'Copy fix prompt',
+        requestChangesTo: ({ name }) => `To ${name}, in the Task’s discussion`,
+        requestChangesNobody: 'Nobody is responsible for this Task yet.',
+        requestChangesAsk: ({ name }) => `The Task belongs to ${name}. You can copy this and ask them.`,
+        requestChangesPullRequestReaders: 'Pull request: visible to everyone who can open it',
+        requestChangesShareFirst: ({ name }) => `${name} can’t open this Task yet. Share it with them, then send again.`,
+        requestChangesOtherTask: 'This Review doesn’t belong to the Task any more.',
+        requestChangesTaskUnread: 'Couldn’t open the Task.',
         newRoundDescription: 'The reviewers read the updated code in this review.',
         newRoundPullRequestDescription: 'The reviewers read what is pushed to the pull request.',
         newRoundNote: ({ round }) => `Round ${round} verdicts stay visible, marked round ${round}, and no longer count. Findings are matched against round ${round}: new, still there or not found. You decide what is fixed.`,
@@ -904,7 +1062,26 @@ export const en: ReviewWalkthroughTranslations = {
         continuesSession: 'continues its session',
         continuesSavedWork: 'continues saved work',
         startsFresh: 'starts fresh',
-        askedAgain: 'asked again',
+        askedAgain: 'Asked again',
+        waitingForPerson: ({ name }) => `Waiting for ${name}`,
+        waitingForPeople: ({ count }) => `Waiting for ${count} people`,
+        waitingForAnswers: ({ count }) => `Waiting for ${count} answers`,
+        asked: 'Asked',
+        didNotAnswer: 'Didn’t answer',
+        checks: {
+          fact: ({ parts }) => parts.join(', '),
+          triedCount: ({ count }) => `${count} really tried`,
+          readCount: ({ count }) => `${count} only read`,
+          reportedBy: ({ name, count, more }) => more ? `${name} says it tried ${count} more` : `${name} says it tried ${count}`,
+          reportedCount: ({ count, more }) => more ? `${count} more tried, by the reviewers’ own word` : `${count} tried, by the reviewers’ own word`,
+          reallyTried: 'Really tried',
+          onlyRead: 'Only read',
+          saysTried: ({ name }) => `${name} says it tried this`,
+          usedApp: 'Used the app',
+          saysRanTest: ({ name }) => `${name} says it ran a test`,
+          readCode: 'Read the code, didn’t run it',
+          cameOut: 'Came out',
+        },
         needsAccess: 'Needs access',
         requiredGroupArchived: 'Required Group archived. No eligible reviewers.',
         editRequirements: 'Edit requirements',

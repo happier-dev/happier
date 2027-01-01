@@ -49,6 +49,26 @@ export type SessionListProjectHeaderViewModelState = Readonly<{
     groupProjectByGroupKey: ReadonlyMap<string, QualifiedProjectKeyV1>;
 }>;
 
+/** Apply Account-bound names outside the shared structural cache. Keep the existing header layout and actions. */
+export function applyAddressedSessionListProjectHeaderTitles(
+    state: SessionListProjectHeaderViewModelState,
+    displays: ReadonlyMap<string, ProjectGroupDisplay>,
+): SessionListProjectHeaderViewModelState {
+    if (displays.size === 0) return state;
+    let headers = state.projectHeaderViewModelByGroupKey;
+    const resolveProjectKey = createProjectGroupIdentityKeyResolver();
+    for (const [groupKey, project] of state.groupProjectByGroupKey) {
+        const display = displays.get(resolveProjectKey(project));
+        const header = headers.get(groupKey);
+        if (!header || !display?.title
+            || (header.displayTitle === display.title && header.hasCustomLabel === display.hasCustomLabel)) continue;
+        if (headers === state.projectHeaderViewModelByGroupKey) headers = new Map(headers);
+        headers.set(groupKey, { ...header, displayTitle: display.title, hasCustomLabel: display.hasCustomLabel });
+    }
+    return headers === state.projectHeaderViewModelByGroupKey ? state
+        : { ...state, projectHeaderViewModelByGroupKey: headers };
+}
+
 const EMPTY_SESSION_LIST_PROJECT_HEADER_VIEW_MODEL_STATE: SessionListProjectHeaderViewModelState = {
     projectHeaderViewModelByGroupKey: new Map<string, SessionListProjectHeaderViewModel>(),
     scopeHintByLegacyWorkspaceKey: new Map<string, WorkspaceScopeBase>(),
@@ -358,6 +378,7 @@ function buildSessionListProjectHeaderViewModelStateCacheKey(
         parts.push(
             `#${encodeCacheString(item.groupKey ?? '')}`
             + `${encodeCacheString(item.title ?? '')}`
+            + `${encodeCacheString(item.fallbackGroupDisplay?.title ?? '')}`
             + `${encodeCacheString(item.workspaceKey ?? '')}`
             + `${encodeCacheString(projectIdentityKey ?? '')}`
             + `${encodeWorkspaceForCacheKey(item.workspace)}`
@@ -523,13 +544,17 @@ export function buildSessionListProjectHeaderViewModels(input: ProjectHeaderProj
             fallbackPathDisplayMode: input.workspacePathDisplayModeV1,
         }), hasCustomLabel: false };
 
+        // The full path already tells folders apart.
+        const displayTitle = !item.projectKey && input.workspacePathDisplayModeV1 !== 'path'
+            ? item.fallbackGroupDisplay?.title ?? presentation.displayTitle : presentation.displayTitle;
+
         const headerMachineId = item.projectKey
             ? baseline?.machineId ?? null
             : readSessionListProjectHeaderMachineIdForKey(item, displayByProject, null);
 
         projectHeaderViewModelByGroupKey.set(groupKey, {
             collapseKey: groupKey,
-            displayTitle: presentation.displayTitle,
+            displayTitle,
             hasCustomLabel: presentation.hasCustomLabel,
             workspaceRefId: presentation.workspaceRefId,
             legacyWorkspaceKey,

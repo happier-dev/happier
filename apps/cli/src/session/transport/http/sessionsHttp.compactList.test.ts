@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionMachineRequestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCompactSessionListRowFixture as compactRow, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -120,7 +120,7 @@ describe('compact Session list document demand', () => {
 
   it('hydrates a Machine-authorized Session list with a valid signature over the batch on the wire', async () => {
     const session = createSessionRecordFixture({ id: 'signed-session' });
-    const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const binding = {
       authorizationToken: 'session-list-token', effectActionId: 'session.list',
       target: { kind: 'machine', machineId: 'machine' }, installationId: 'installation', requestId: 'request',

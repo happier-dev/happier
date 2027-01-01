@@ -1,6 +1,7 @@
 export * from './sessionExecutionTargetV1.js';
 export * from './sessionDirectoryIntentV1.js';
 export * from './sessionSpawnNewResultV1.js';
+export * from './sessionRetainedCopyV1.js';
 export * from './sessionSpawnNewInputV2.js';
 export * from './sessionCreationIdentityV1.js';
 export * from './sessionCreationCorrespondenceV1.js';

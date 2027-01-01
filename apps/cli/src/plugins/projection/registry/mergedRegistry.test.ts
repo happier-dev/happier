@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { createPluginStateStore } from '@/plugins/store/state.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 
@@ -93,10 +94,35 @@ async function writePluginManifest(rootDir: string, manifestOverrides?: Record<s
 }
 
 describe('resolveMergedContributionRegistry', () => {
+    it('replaces bundled Channels and its Actions with the installed declaration in the same Home', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-merged-replacement-'));
+        const happyHomeDir = join(root, 'home');
+        const pluginRoot = join(root, 'channels');
+        const pluginId = 'happier.channels';
+        try {
+            const original = await resolveMergedContributionRegistry({ happyHomeDir });
+            expect(original.pluginDeclarations?.some(item => item.pluginId === pluginId)).toBe(true);
+            await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
+            await writeFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), JSON.stringify(createPluginManifestV2Fixture({
+                id: pluginId, version: '2.0.0',
+                contributes: { actions: [{ id: 'replacement', title: 'Replacement', scopes: ['global'], surfaces: ['ui'],
+                    execution: { target: 'daemon' }, dangerLevel: 'safe', placementBindings: [] }] },
+            })));
+            await writeFile(join(pluginRoot, 'daemon.mjs'), 'export function activate() {}');
+            await seedCurrentLocalPathPluginFixture({ happyHomeDir, pluginRoot, pluginId, manifestVersion: '2.0.0' });
+            const replaced = await resolveMergedContributionRegistry({ happyHomeDir });
+            expect(replaced.pluginDeclarations?.filter(item => item.pluginId === pluginId).map(item => item.manifest.version))
+                .toEqual(['2.0.0']);
+            expect(replaced.actions.filter(item => item.pluginId === pluginId).map(item => item.definition.id)).toEqual(['replacement']);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('reuses admitted bundled entries instead of rebuilding their projection on each merged read', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-merged-registry-reuse-'));
         const builtIn = getResolvedContributionRegistry();
-        await resolveMergedContributionRegistry({ happyHomeDir });
+        const first = await resolveMergedContributionRegistry({ happyHomeDir });
 
         const reads = [];
         for (let read = 0; read < 3; read += 1) {
@@ -106,6 +132,9 @@ describe('resolveMergedContributionRegistry', () => {
             if (!registry.providers || !builtIn.providers || !registry.accountCollections || !builtIn.accountCollections) {
                 throw new Error('Expected canonical provider and Account collection projections');
             }
+            // With no installed sources, retain the admitted tables, including the
+            // indexes. A second full merge copies even unchanged family arrays.
+            expect(registry.actionsById === first.actionsById).toBe(true);
             expect(registry.agents[0]).toBe(builtIn.agents[0]);
             expect(registry.providers[0]).toBe(builtIn.providers[0]);
             expect(registry.accountCollections[0]).toBe(builtIn.accountCollections[0]);

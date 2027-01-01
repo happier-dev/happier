@@ -261,7 +261,7 @@ export const SettingAnchor = React.memo(function SettingAnchor(props: SettingAnc
  * place from the anchor's: only the anchor's first row can be first and only its last row can be last, and the line
  * the section draws (or leaves out) after the anchor is its last row's.
  */
-function AnchoredRows(props: Readonly<{ children?: React.ReactNode; showDivider?: boolean }>) {
+export function AnchoredRows(props: Readonly<{ children?: React.ReactNode; showDivider?: boolean }>) {
     const position = useItemGroupRowPosition();
     const rows = React.Children.toArray(props.children);
     const last = rows.at(-1);

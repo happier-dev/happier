@@ -138,7 +138,19 @@ export async function installSourcePreparationInputs(repoDir, component) {
   if (!existsSync(pluginChecker)) await writeFile(pluginChecker, `
     import {cpSync,existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
     import {join,dirname} from 'node:path';
-    const root = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
+    const daemonRootIndex = process.argv.indexOf('--daemon-output-root');
+    const packagedRootIndex = process.argv.indexOf('--packaged-registry-root');
+    const rootIndex = packagedRootIndex >= 0 ? packagedRootIndex : daemonRootIndex;
+    const root = process.argv[rootIndex + 1];
+    if (packagedRootIndex >= 0) {
+      const directory = join(root, 'assets/bundled-plugin-manifests');
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'resolved-registry-fields.v2.jsonl'), '');
+      writeFileSync(join(directory, 'resolved-registry.v3.json'), JSON.stringify([
+        '', { rows: [], fieldRanges: [] },
+      ]));
+      process.exit(0);
+    }
     const source = 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts';
     const locator = join(root, source);
     mkdirSync(dirname(locator), {recursive:true});

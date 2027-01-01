@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readWorkBoardArtifactV1 } from '../boards/workBoardArtifactV1.js';
@@ -27,10 +28,10 @@ export const MachineDeploymentReferencesInputV1Schema = lazyZodSchema(() => z.re
   homeId: z.string().check(z.trim(), z.minLength(1)), machineId: z.string().check(z.trim(), z.minLength(1)),
   cursor: z.optional(z.string().check(z.minLength(1))),
 })));
-export const MachineDeploymentReferencesPageV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
+export const MachineDeploymentReferencesPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.readonly(z.strictObject({
   homeId: z.string().check(z.trim(), z.minLength(1)), machineId: z.string().check(z.trim(), z.minLength(1)),
   coverage: z.enum(['complete', 'partial']), references: z.readonly(z.array(MachineReferenceV1Schema)), nextCursor: z.nullable(z.string()),
-})));
+}))));
 export type MachineDeploymentReferencesInputV1 = z.infer<typeof MachineDeploymentReferencesInputV1Schema>;
 export type MachineDeploymentReferencesPageV1 = z.infer<typeof MachineDeploymentReferencesPageV1Schema>;
 /** Locally assembled review. The Home page contract carries relational references only. */

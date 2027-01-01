@@ -180,7 +180,12 @@ async function createPluginChangeService(): Promise<DaemonPluginChangeService> {
   });
   activePluginReloadController = reloadController;
   activePluginCliActionHost ??= await createPluginCliActionHost();
+  const { credentials, serverUrl } = activePluginCliActionHost.managedResourcePreflight;
   const owner = createDaemonPluginRuntimeOwner({
+    marketplaceRegistryHost: {
+      withSource: (sourceId, use, signal) => runWithServerHttpBaseUrl(serverUrl, () =>
+        createCliRegistryHostV1({ credentials, signal }).withSource(sourceId, use)),
+    },
     happyHomeDir: configuration.happyHomeDir,
     reloadController,
     staleCandidateCleanup: 'disabled',
@@ -2170,6 +2175,40 @@ describe('handlePluginsCommand', () => {
       process.exitCode = previousExitCode;
       await rm(sourceRoot, { recursive: true, force: true });
       await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it('sends a caller-relative archive preview to the daemon with its absolute path', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-plugin-relative-preview-'));
+    const originalCwd = process.cwd();
+    const previousExitCode = process.exitCode;
+    const output = captureConsoleJsonOutput();
+    try {
+      const source = join(root, 'sample');
+      await materializeSamplePluginFixture(source);
+      await writeFile(join(source, 'package.json'), JSON.stringify({
+        name: '@acme/sample', version: '1.0.0', keywords: ['happier-plugin'],
+        happier: { manifest: '.happier-plugin/plugin.json' },
+        files: ['.happier-plugin', 'daemon.mjs', 'agentRuntime.mjs'],
+      }), 'utf8');
+      const archive = join(await realpath(root), 'sample.tgz');
+      expect(await packLocalPlugin({ locator: source, outPath: archive })).toMatchObject({ ok: true });
+
+      process.chdir(root);
+      await runCompiledPluginCommand(['install', './sample.tgz', '--dry-run', '--json', '--machine', 'machine-1']);
+      expect(output.json()).toMatchObject({
+        ok: true, data: { dryRun: true, plugin: { pluginId: SAMPLE_PLUGIN_ID } },
+      });
+      expect(activePluginCliActionHost?.delivered.at(-1)).toMatchObject({
+        target: { kind: 'machine', machineId: 'machine-1' },
+        input: { kind: 'archive', path: archive, dryRun: true },
+      });
+      expect(daemonBoundary.requestChange).not.toHaveBeenCalled();
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+      process.chdir(originalCwd);
+      await rm(root, { recursive: true, force: true });
     }
   });
 

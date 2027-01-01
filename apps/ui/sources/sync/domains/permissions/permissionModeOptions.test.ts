@@ -13,6 +13,7 @@ import {
     getPermissionModeOptionsForSession,
     normalizePermissionModeForAgentType,
     restrictPermissionModeOptions,
+    resolveAssignmentStartOutgoing,
 } from './permissionModeOptions';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { adaptDaemonContributionRegistryProjectionToMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
@@ -37,7 +38,7 @@ describe('permissionModeOptions', () => {
         expect(normalizePermissionModeForAgentType('plan', resolved.agentId, resolved.sessionModeDescriptor)).toBe('plan');
         expect(normalizePermissionModeForAgentType('plan', 'acme.agent')).toBe('read-only');
     });
-    it('promises no question for Default where the Agent itself may start in Auto', () => {
+    it('describes Default where the Agent itself may start in Auto', () => {
         const describeDefault = (agent: string) => getPermissionModeOptionsForAgentType(agent)
             .find(option => option.value === 'default')?.description;
         for (const agent of ['claude', 'qwen'] as const) {
@@ -49,6 +50,29 @@ describe('permissionModeOptions', () => {
         for (const agent of ['muse', 'gemini'] as const) {
             expect(describeDefault(agent)).toBe(t('agentInput.permissionMode.defaultDescription'));
         }
+    });
+
+    it('maps every outgoing fact to the window kind and normalized mode', () => {
+        expect(resolveAssignmentStartOutgoing({ mode: 'yolo', outgoingAllowed: false }))
+            .toEqual({ kind: 'never', mode: 'yolo' });
+        expect(resolveAssignmentStartOutgoing({ agentId: 'unlisted', mode: 'plan', outgoingAllowed: true }))
+            .toEqual({ kind: 'named', mode: 'plan' });
+        expect(resolveAssignmentStartOutgoing({ agentId: 'claude', mode: 'safe-yolo', outgoingAllowed: false }))
+            .toEqual({ kind: 'sometimes', mode: 'safe-yolo' });
+        expect(resolveAssignmentStartOutgoing({ agentId: 'gemini', mode: 'default', outgoingAllowed: false }))
+            .toEqual({ kind: 'asks', mode: 'default' });
+        expect(resolveAssignmentStartOutgoing({ agentId: 'gemini', mode: 'default', outgoingAllowed: true }))
+            .toEqual({ kind: 'sometimes', mode: 'default' });
+        expect(resolveAssignmentStartOutgoing({ agentId: 'gemini', mode: 'read-only', outgoingAllowed: false }))
+            .toEqual({ kind: 'named', mode: 'read-only' });
+        expect(resolveAssignmentStartOutgoing({ agentId: 'gemini', mode: 'full-access', outgoingAllowed: false }))
+            .toEqual({ kind: 'never', mode: 'yolo' });
+        expect(resolveAssignmentStartOutgoing({ agentId: 'claude', mode: 'default', outgoingAllowed: false }))
+            .toEqual({ kind: 'ownDefault', mode: 'default' });
+        expect(resolveAssignmentStartOutgoing({ agentId: 'unlisted', mode: 'default', outgoingAllowed: false })).toBeUndefined();
+        expect(resolveAssignmentStartOutgoing({ mode: 'default', outgoingAllowed: true })).toBeUndefined();
+        expect(resolveAssignmentStartOutgoing({ agentId: 'claude', outgoingAllowed: false })).toBeUndefined();
+        expect(resolveAssignmentStartOutgoing({ agentId: 'claude', mode: 'default' })).toBeUndefined();
     });
 
     it('exposes canonical intents in option lists', () => {

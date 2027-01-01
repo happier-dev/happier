@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
-import * as privacyKit from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createServiceAccountTokenIdentityFields } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
@@ -17,6 +16,7 @@ import { recordDriverStatements } from '@/testkit/driverStatements';
 import { plainPrivateLabel, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 
 import { registerExternalProviderApiRoutes, type ExternalProviderBrokerDispatch } from './registerExternalProviderApiRoutes';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('external Provider Pool open cost', () => {
     beforeAll(async () => {
@@ -96,9 +96,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('external Provid
                     HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
                     HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES_EXTERNAL_API__ENABLED: '1',
                     HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
-                    HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'route-grant-key',
-                    HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: privacyKit
-                        .encodeBase64(new Uint8Array(32).fill(9), 'base64url').replace(/=+$/u, ''),
+                    ...peerMediationGrantSigningEnv(),
                 },
                 dispatch,
                 readCurrentBrokerPresence: async () => ({ state: 'known', machineIds: new Set(machines) }),

@@ -34,8 +34,9 @@ import { machineNativeEffectAdmission, MachineNativeEffectAdmissionError } from 
 import { inspectProjectNativeCommand, projectNativeServiceScope, resolveEnvironmentComposeProjectName } from '@/workspaces/projectSetup/projectNativeResolution';
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { createProjectDotenvPreparation } from '@/workspaces/projectSetup/projectDotenv';
-import type { ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { readNativeComposeSourceBytes } from './nativeComposeSource';
+import { readProjectDefinitionFileBytes } from '@/workspaces/projectSetup/nativeDefinitionFiles';
+import { PROJECT_COMPOSE_FILE_NAMES_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { assertStoredComposeToolSupport } from '@/workspaces/projectSetup/nativeComposeSource';
 import { nativeComposeSourceVariables } from '@/workspaces/projectSetup/nativeComposeInterpolation';
 import { projectNativeComposeReview, readNativeComposeRestartPolicy, type NativeComposeRuntimeReview } from '@/workspaces/projectSetup/nativeComposeReview';
@@ -113,6 +114,8 @@ export type NativeComposeProjectRender = Readonly<{
     /** Invocation-only source plan; never serialized as review/receipt content. */
     sharedData?: NativeComposeSharedDataPlan;
     namedVolumes: NonNullable<OwnServerDeploymentSourceV1['namedVolumes']>;
+    /** Bound volumes that are gone from this Docker engine; starting this project creates them empty. */
+    missingNamedVolumes?: NonNullable<OwnServerDeploymentSourceV1['namedVolumes']>;
     /** Host-only declarations for the existing managed Machine enrollment path. */
     appEnrollments?: readonly NativeComposeAppEnrollment[];
     basis: Readonly<{
@@ -357,17 +360,17 @@ export async function removeNativeComposeRunDatabase(input: NativeComposeRunData
 function readComposeDatabaseConnection(service: Record<string, unknown>, value: string) {
     let connection: URL;
     try { connection = new URL(value); }
-    catch { return; }
+    catch { return undefined; }
     const defaultPort = connection.protocol === 'postgres:' || connection.protocol === 'postgresql:' ? 5432
         : connection.protocol === 'mysql:' || connection.protocol === 'mariadb:' ? 3306 : undefined;
     if (!defaultPort || !['localhost', '127.0.0.1', '[::1]'].includes(connection.hostname.toLowerCase())
-        || [...connection.searchParams.keys()].some(key => /^(?:host|hostaddr|port|service|socket|socketpath)$/iu.test(key))) return;
+        || [...connection.searchParams.keys()].some(key => /^(?:host|hostaddr|port|service|socket|socketpath)$/iu.test(key))) return undefined;
     const matches = Array.isArray(service.ports) ? service.ports.filter(port => record(port)
         && (port.protocol === undefined || port.protocol === 'tcp')
         && Number(port.published) === Number(connection.port || defaultPort)
         && (port.host_ip === undefined || ['0.0.0.0', '::', '127.0.0.1', '::1'].includes(String(port.host_ip)))) : [];
     const target = matches.length === 1 ? matches[0].target : undefined;
-    if (typeof target === 'number') return { connection, target };
+    return typeof target === 'number' ? { connection, target } : undefined;
 }
 
 const composeDatabaseModelError = () => new PluginError({ code: 'test_database_service_unavailable',
@@ -396,7 +399,7 @@ export async function readNativeComposeRunDatabaseVariables(input: NativeCompose
 /** An already-visible launcher declaration reads its own checkout's connection candidates. */
 export async function inspectNativeComposeRunDatabaseVariables(input: Readonly<{
     root: string;
-    source: Extract<ProjectServiceDeclarationRefV1['selection'], { kind: 'native' }>['source'];
+    source: Parameters<typeof inspectProjectNativeCommand>[0]['source'];
     variableNames: readonly string[];
     requester?: Readonly<{ serverId: string; accountId: string }>;
     signal?: AbortSignal;
@@ -456,7 +459,11 @@ export async function startNativeComposeRunDatabase(input: NativeComposeRunDatab
     if (service.network_mode !== undefined || service.depends_on !== undefined || service.links !== undefined
         || service.external_links !== undefined || service.configs !== undefined || service.secrets !== undefined
         || service.deploy !== undefined || service.scale !== undefined) throw composeDatabaseModelError();
-    const instance: Record<string, unknown> = { ...service, ports: [{ target, host_ip: '127.0.0.1', protocol: 'tcp' }] };
+    const instance: Record<string, unknown> = {
+        ...service,
+        network_mode: 'bridge',
+        ports: [{ target, host_ip: '127.0.0.1', protocol: 'tcp' }],
+    };
     if (service.build !== undefined && service.image === undefined) {
         instance.image = `${input.originalProjectName}-${input.composeService}`;
     }
@@ -474,7 +481,11 @@ export async function startNativeComposeRunDatabase(input: NativeComposeRunDatab
     const startError = () => new PluginError({ code: 'test_database_start_failed', message: 'The disposable database did not become ready.' });
     try {
         const started = await compose('up', '--detach', '--wait', '--no-deps', input.composeService);
-        if (started.exitCode !== 0) throw startError();
+        if (started.exitCode !== 0) {
+            throw /\bis unhealthy\b/u.test(started.stderr ?? '')
+                ? new PluginError({ code: 'test_database_unhealthy', message: 'The disposable database did not pass its Compose health check.' })
+                : startError();
+        }
         input.signal?.throwIfAborted();
         const published = await compose('port', input.composeService, String(target));
         const match = /^127\.0\.0\.1:(\d+)$/u.exec(published.stdout.trim());
@@ -491,7 +502,7 @@ export async function startNativeComposeRunDatabase(input: NativeComposeRunDatab
         try { await removeNativeComposeRunDatabase(input); }
         catch { logger.warnLocalFile(`Could not remove database project ${project}.`); }
         if (input.signal?.aborted) throw new PluginError({ code: 'cancelled', message: 'The database setup was stopped.' });
-        throw startError();
+        throw isPluginError(error) && error.code === 'test_database_unhealthy' ? error : startError();
     }
 }
 
@@ -873,9 +884,11 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
     const observe = (rows: readonly Container[] | null): ManagedServiceNativeObservationV1 => {
         if (cleared) return stoppedObservation;
         if (!rows) return unknownObservation;
-        // A missing deployment generation is not a stopped incumbent that can
-        // be started again. Only deploy/rollback can recreate missing resources.
-        if (input.environment && rows.length === 0) return unknownObservation;
+        // Docker confirmed that no admitted replicas remain. This is distinct
+        // from an unavailable inspection and from stopped, retained replicas.
+        if (input.environment && rows.length === 0) {
+            return nativeContainers?.length === 0 ? { ...unknownObservation, readiness: 'not_ready' } : unknownObservation;
+        }
         if (rows.every(row => ['created', 'exited', 'dead'].includes(row.state))) return stoppedObservation;
         const selected = rows.filter(row => row.service === target
             && (!copyController || row.state !== 'created' && row.state !== 'exited'));
@@ -1071,7 +1084,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
                 changed(rows) {
                     const parsed = rows ? containers(JSON.stringify(rows), project) : null;
                     if (parsed) observedIds = parsed.map(row => row.id);
-                    engineRows = parsed && parsed.length === ids?.length ? parsed : null;
+                    engineRows = parsed && (parsed.length === ids?.length || input.environment && parsed.length === 0) ? parsed : null;
                     if (engineRows && input.environment && engineRows.some(row => row.service !== target)) engineRows = null;
                     const configuration = input.environment?.facts?.configuration;
                     // A replicated service has been fully up since its newest member started.
@@ -1103,7 +1116,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
                         nativeContainers = next;
                         if (changed) invalidateProcessLaunchDiscovery();
                     }
-                    if (!nativeContainers) accounting.cancel();
+                    if (!nativeContainers?.length) accounting.cancel();
                     listener(observe(engineRows));
                 },
             });
@@ -1299,6 +1312,17 @@ function nativeModel(stdout: string): Record<string, unknown> {
     return value;
 }
 
+async function resolveNativeComposeFiles(input: Readonly<Pick<NativeComposeEnvironmentProjectInput, 'source' | 'sourceKind' | 'files' | 'railpack'>>): Promise<readonly string[]> {
+    if (input.railpack || input.sourceKind !== 'repository' || input.files.length !== 1
+        || input.files[0] !== PROJECT_COMPOSE_FILE_NAMES_V1[0]) return input.files;
+    for (const file of PROJECT_COMPOSE_FILE_NAMES_V1) {
+        const read = await readProjectDefinitionFileBytes(input.source.rootPath, file);
+        if (read.kind === 'read') return [file];
+        if (read.kind === 'refused') return input.files;
+    }
+    return input.files;
+}
+
 function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInput, 'envPort'>
     & Readonly<{ envPort?: DeploymentExecEnvPortV1 }>,
     candidate?: Readonly<{ admissionProjectName: string; startFirst?: true }>): NativeComposeEnvironmentProject {
@@ -1308,7 +1332,11 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
     const adoptedOrigin = nativeOrigin && nativeOrigin.projectName === projectName && nativeOrigin.dockerEndpoint === input.expectedEngineId
         ? nativeOrigin : undefined;
     const admissionProjectName = candidate?.admissionProjectName ?? projectName;
-    const files = [...input.files];
+    let files = [...input.files];
+    let filesResolution: Promise<void> | undefined;
+    const resolveFiles = () => filesResolution ??= (async () => {
+        files = [...await resolveNativeComposeFiles(input)];
+    })();
     const profiles = [...(input.profiles ?? [])];
     const selected = [...input.services];
     const copiesPerComputer = new Map<string, DeploymentCopiesPerComputerV1>(input.copiesPerComputer?.map(({ service, copies }) => [service, copies]));
@@ -1611,6 +1639,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         runningTargets.set(model, targets);
     };
     const normalize = async (signal?: AbortSignal, definitionReview = false) => {
+        await resolveFiles();
         const toolVersion = (await run(['compose', 'version', '--short'], signal)).stdout.trim();
         if (input.railpack) {
             // The source has no Compose file. Only the existing native runtime
@@ -1722,10 +1751,21 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         const { model: normalized, configInputDigests, toolVersion } = await normalize(signal);
         const composeVariables = nativeComposeSourceVariables(normalized);
         const declaredVolumes = normalized.volumes;
-        for (const binding of input.storage?.namedVolumes ?? []) {
-            // Compose reports a volume declared without settings (`data:`) as null.
-            if (record(declaredVolumes) && Object.hasOwn(declaredVolumes, binding.volume)) {
-                declaredVolumes[binding.volume] = { name: binding.physicalName, external: true };
+        const missingNamedVolumes: { volume: string; physicalName: string }[] = [];
+        // The last binding of a volume is the one in use: a restored backup gives it another physical name.
+        const volumeBindings = new Map((input.storage?.namedVolumes ?? []).flatMap(binding =>
+            record(declaredVolumes) && Object.hasOwn(declaredVolumes, binding.volume) ? [[binding.volume, binding.physicalName] as const] : []));
+        if (record(declaredVolumes) && volumeBindings.size) {
+            const listed = await run(['volume', 'ls', '--format', '{{.Name}}'], signal);
+            const present = new Set(listed.stdout.split(/\r?\n/u).map(value => value.trim()));
+            for (const [volume, physicalName] of volumeBindings) {
+                // Compose reports a volume declared without settings (`data:`) as null.
+                const declared = record(declaredVolumes[volume]) ? declaredVolumes[volume] : {};
+                // External keeps Compose from ever recreating data that is there. A volume that is gone is Compose's to
+                // create, unless the file itself says that somebody else provides it.
+                const external = declared.external === true || present.has(physicalName);
+                declaredVolumes[volume] = external ? { name: physicalName, external: true } : { ...declared, name: physicalName };
+                if (!external) missingNamedVolumes.push({ volume, physicalName });
             }
         }
         if (!record(normalized.services)) return nativeRefusal('native_compose_configuration_invalid');
@@ -1871,6 +1911,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 ...(storage ? { storage: { durableData: storage.durableData, warnings: storage.warnings.map(warning => ({ ...warning,
                     service: actualLaunch.secretRedactionLease!.redact(warning.service),
                     target: actualLaunch.secretRedactionLease!.redact(warning.target) })) } } : {}),
+                ...(missingNamedVolumes.length ? { missingNamedVolumes } : {}),
                 basis: { manifestFingerprint: input.source.manifestFingerprint, configInputDigests, toolVersion, physicalProjectName: projectName,
                     ...(input.expectedEngineId === undefined ? {} : { nativeGeneration: await nativeGeneration(signal, adoptedGeneration) }) } };
             if (options?.purpose === 'serviceCommand') assertCandidateServiceSupported(model, result, options.service);

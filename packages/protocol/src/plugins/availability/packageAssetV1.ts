@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { exactAnswerPart, createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import { PLUGIN_PACKAGE_ASSET_ARCHIVE_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
@@ -67,7 +67,8 @@ function hasBoundedResourceSet(resources: readonly PackageAssetArchiveResourceV1
 
 export const PackageAssetArchiveDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
   archiveDigestSha256: PluginUiArtifactDigestV1Schema,
-  resources: z.array(PackageAssetArchiveResourceV1Schema),
+  // Readers compare this complete set to the archive link and manifest.
+  resources: exactAnswerPart(z.array(PackageAssetArchiveResourceV1Schema)),
 }).check(z.superRefine((value, context) => {
   if (!hasBoundedResourceSet(value.resources)) {
     context.addIssue({

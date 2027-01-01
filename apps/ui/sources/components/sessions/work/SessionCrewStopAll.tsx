@@ -17,6 +17,7 @@ import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { SessionCrewTreeRow } from './projectSessionCrewTree';
 import type { WorkItem, WorkStateGroups } from './workProjection';
@@ -53,6 +54,7 @@ function readNameInTree(branches: readonly SessionCrewTreeRow[], item: WorkItem)
 /**
  * "Stop all 3 agents" beside the Crew's heading: the lead and everyone who works under it. Offered while it stops more
  * than one agent; only what this person may stop is counted. Once everything stands still, "Go on" stands in its place.
+ * On the line above the message field, after the lead's own turn was stopped, one helper under it is enough.
  */
 export function SessionCrewStopAll(props: Readonly<{
     sessionId: string;
@@ -63,7 +65,10 @@ export function SessionCrewStopAll(props: Readonly<{
     inner: readonly SessionCrewTreeRow[];
     groups: WorkStateGroups;
     leadStatus: WorkItem['status'] | null | undefined;
+    place?: 'heading' | 'line';
 }>) {
+    const onLine = props.place === 'line';
+    const phone = useDeviceType() === 'phone';
     const { serverId, sessionId, groups } = props;
     const { goOn, helpers, standstill, stopAll, stoppingAll } = useWorkStops();
     const { sessions, runCount } = React.useMemo(() => readWorkUnderLead(groups), [groups]);
@@ -81,10 +86,11 @@ export function SessionCrewStopAll(props: Readonly<{
     const keeps = ids.filter((_, index) => states[index] === 'keep');
     const withLead = states[0] === 'stop';
     // In-session Runs end with their Session, which may have no independent work beside them.
-    const leadCount = Number(withLead && !(runCount > 0 && isBackgroundOnlyWorkStatus(props.leadStatus)));
+    // On the line the lead's own turn was stopped already, so only those who still work are counted.
+    const leadCount = Number(!onLine && withLead && !(runCount > 0 && isBackgroundOnlyWorkStatus(props.leadStatus)));
     const underCount = targets.length - Number(withLead) + (withLead ? runCount : 0);
     const count = underCount + leadCount;
-    const label = stoppingAll ? asked : t(keeps.length > 0 ? 'crews.stopSome' : 'crews.stopAll', { count });
+    const label = stoppingAll ? asked : onLine && (phone || count < 2) ? t('stepIn.line.stopAll') : t(keeps.length > 0 ? 'crews.stopSome' : 'crews.stopAll', { count });
 
     const stop = useEventCallback(async () => {
         const names = new Map(ids.map((id, index) => {
@@ -109,7 +115,7 @@ export function SessionCrewStopAll(props: Readonly<{
             label={t(standstill.silent.length > 0 ? 'stepIn.goOnOthers' : 'stepIn.goOnAll')}
             onPress={() => fireAndForget(goOn(keys), { tag: 'SessionCrewStopAll.goOn' })} />;
     }
-    if (!stoppingAll && count < 2) return null;
+    if (!stoppingAll && count < 2 && !(onLine && withLead && underCount > 0)) return null;
     return <TextLinkButton testID="session-crew-stop-all" label={label} disabled={stoppingAll}
         onPress={() => fireAndForget(stop(), { tag: 'SessionCrewStopAll' })} />;
 }

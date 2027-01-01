@@ -65,31 +65,43 @@ export function readVoiceSetupTryTurn(input: Readonly<{
     since: number | null;
     transcriptEntries?: readonly Readonly<{ kind: string; text: string; createdAt: number }>[];
 }>): Readonly<{ said: string | null; reply: string | null }> {
-    type Row = Readonly<{ at: number; said?: string; reply?: string }>;
+    type Row = Readonly<{ at: number } & (
+        { kind: 'spoken' | 'reply'; text: string } | { kind: 'typed' }
+    )>;
     const rows: Row[] = [];
     for (const entry of input.transcriptEntries ?? []) {
         if (!entry.text.trim()) continue;
-        if (entry.kind === 'user') rows.push({ at: entry.createdAt, said: entry.text });
-        else if (entry.kind === 'assistant') rows.push({ at: entry.createdAt, reply: entry.text });
+        if (entry.kind === 'user') rows.push({ at: entry.createdAt, kind: 'spoken', text: entry.text });
+        else if (entry.kind === 'assistant') rows.push({ at: entry.createdAt, kind: 'reply', text: entry.text });
     }
     for (const message of input.messages) {
-        if (message.kind === 'user-text' && message.text.trim() && isSpokenInput(message.meta)) rows.push({ at: message.createdAt, said: message.text });
-        else if (message.kind === 'agent-text' && !message.isThinking
-            && message.text.trim() && !hasVoiceTranscriptNoteMeta(message.meta)) rows.push({ at: message.createdAt, reply: message.text });
+        if (message.kind === 'user-text' && message.text.trim()) {
+            rows.push(isSpokenInput(message.meta)
+                ? { at: message.createdAt, kind: 'spoken', text: message.text }
+                : { at: message.createdAt, kind: 'typed' });
+        } else if (message.kind === 'agent-text' && !message.isThinking && message.text.trim() && !hasVoiceTranscriptNoteMeta(message.meta)) {
+            rows.push({ at: message.createdAt, kind: 'reply', text: message.text });
+        }
     }
     for (const queued of input.pending) {
         const meta = queued.rawRecord && typeof queued.rawRecord === 'object' ? (queued.rawRecord as { meta?: unknown }).meta : undefined;
-        if (queued.text.trim() && isSpokenInput(meta)) rows.push({ at: queued.createdAt, said: queued.text });
+        if (queued.text.trim()) rows.push(isSpokenInput(meta)
+            ? { at: queued.createdAt, kind: 'spoken', text: queued.text }
+            : { at: queued.createdAt, kind: 'typed' });
     }
     let said: string | null = null;
     let reply: string | null = null;
+    let awaitingSpokenReply = false;
     for (const row of rows.sort((left, right) => left.at - right.at)) {
         if (input.since !== null && row.at < input.since) continue;
-        if (row.said !== undefined) {
-            said = row.said;
+        if (row.kind === 'spoken') {
+            awaitingSpokenReply = true;
+            said = row.text;
             reply = null;
-        } else if (said !== null) {
-            reply = row.reply ?? reply;
+        } else if (row.kind === 'typed') {
+            awaitingSpokenReply = false;
+        } else if (awaitingSpokenReply) {
+            reply = row.text;
         }
     }
     return { said, reply };

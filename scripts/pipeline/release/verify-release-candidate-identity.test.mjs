@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
@@ -19,6 +18,7 @@ import {
   validateRunIdentityEvidence,
 } from './verify-release-candidate-identity.mjs';
 import { validateCandidateVersions } from './lib/rolling-version-allocation.mjs';
+import { createMinisignTestSigner } from '../../testing/releaseArtifactFixtures.mjs';
 
 const SOURCE_SHA = 'a'.repeat(40);
 
@@ -448,21 +448,13 @@ test('candidate verification rechecks an admitted retained product without assig
     records: [buildManifestRecord({
       product: 'hstack', channel: 'preview', version: '0.3.0-preview.73',
       os: 'linux', arch: 'x64', url: 'https://example.test/hstack-v0.3.0-preview.73-linux-x64.tar.gz',
-      sha256: 'c'.repeat(64), signature: 'https://example.test/checksums-hstack-v0.3.0-preview.73.txt.minisig',
+      sha256: 'c'.repeat(64), signature: 'https://example.test/checksums-hstack-v0.3.0-preview.73.txt.minisig2',
       publishedAt: '2026-10-02T00:00:00.000Z', commitSha: SOURCE_SHA,
       buildWorkflowRunId: '123', publicationWorkflowRunId: '123',
     })],
   });
-  // GitHub is the boundary; real Ed25519 signatures exercise the canonical trust owner.
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  const keyId = Buffer.alloc(8, 3);
-  const comment = Buffer.from('retained release fixture');
-  const directory = await mkdtemp(join(tmpdir(), 'happier-retained-identity-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const publicKeyPath = join(directory, 'release.pub');
-  await writeFile(publicKeyPath, `untrusted comment: fixture\n${Buffer.concat([
-    Buffer.from('Ed'), keyId, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32),
-  ]).toString('base64')}`);
+  // GitHub is the boundary; real signatures exercise the canonical trust owner.
+  const signer = createMinisignTestSigner({ trustedComment: 'retained release fixture' });
   let mutation = '';
   let retainedConclusion = 'failure';
   const server = createServer((request, response) => {
@@ -481,11 +473,8 @@ test('candidate verification rechecks an admitted retained product without assig
               ...(mutation === 'rolling' && request.url.includes('rolling') ? { publication: { workflowRunId: '999' } } : {}),
             })) });
       const envelope = `${createHash('sha256').update(payload).digest('hex')}  latest.json\n`;
-      const signed = sign(null, Buffer.from(envelope), privateKey);
-      const signedEnvelope = ['untrusted comment: fixture',
-        Buffer.concat([Buffer.from('Ed'), keyId, signed]).toString('base64'),
-        `trusted comment: ${comment}`, sign(null, Buffer.concat([signed, comment]), privateKey).toString('base64')].join('\n');
-      response.end(request.url.endsWith('.minisig') ? (mutation === 'signature' ? 'invalid signature' : signedEnvelope)
+      const signedEnvelope = signer.sign(envelope);
+      response.end(request.url.endsWith('.minisig2') ? (mutation === 'signature' ? 'invalid signature' : signedEnvelope)
         : request.url.endsWith('.txt') ? envelope : payload);
       return;
     }
@@ -503,7 +492,7 @@ test('candidate verification rechecks an admitted retained product without assig
                 : mutation === 'dedicated' ? '.github/workflows/publish-hstack-binaries.yml' : '.github/workflows/release.yml@preview',
               repository: { full_name: mutation === 'repository' ? 'attacker/happier' : 'happier-dev/happier' } }
           : request.url?.startsWith('/repos/happier-dev/happier/releases/tags/stack-')
-            ? { assets: ['latest.json', 'checksums-hstack-v0.3.0-preview.73.txt', 'checksums-hstack-v0.3.0-preview.73.txt.minisig']
+            ? { assets: ['latest.json', 'checksums-hstack-v0.3.0-preview.73.txt', 'checksums-hstack-v0.3.0-preview.73.txt.minisig2']
                 .map((name) => ({ name, browser_download_url: `${origin}/assets/${request.url.endsWith('stack-preview') ? 'rolling' : 'immutable'}/${name}` })) }
             : null;
     response.statusCode = payload ? 200 : 404;
@@ -524,11 +513,12 @@ test('candidate verification rechecks an admitted retained product without assig
     '--candidate-build-run-id', '456', '--publication-run-id', '456', '--current-run-id', '456',
     '--refs', 'heads/preview', '--tags', 'stack-preview', '--manifests', 'hstack:preview:stack-preview',
     '--api-base-url', `http://127.0.0.1:${server.address().port}`,
-    '--retained-stack-version', '0.3.0-preview.73', '--public-key', publicKeyPath,
+    '--retained-stack-version', '0.3.0-preview.73',
   ];
-  await assert.doesNotReject(() => main(args));
+  const verify = (argv = args) => main(argv, process.env, signer.publicKeyFile);
+  await assert.doesNotReject(() => verify());
   retainedConclusion = 'cancelled';
-  await assert.doesNotReject(() => main(args),
+  await assert.doesNotReject(() => verify(),
     'the existing v1 resume reader admits completed cancelled aggregates with a successful exact signed product');
   retainedConclusion = 'failure';
   for (const [failure, expected] of [
@@ -540,20 +530,20 @@ test('candidate verification rechecks an admitted retained product without assig
     ['rolling', /rolling manifest does not match/],
   ]) {
     mutation = failure;
-    await assert.rejects(() => main(args), expected, failure);
+    await assert.rejects(() => verify(), expected, failure);
   }
   mutation = '';
-  await assert.rejects(() => main(args.slice(0, -4)), /build workflow run ID/,
+  await assert.rejects(() => verify(args.slice(0, -2)), /build workflow run ID/,
     'without an admitted retained version a fresh product must still identify the current run');
   mutation = 'current-failed';
-  await assert.rejects(() => main(args), /current build workflow run is not active or successful/,
+  await assert.rejects(() => verify(), /current build workflow run is not active or successful/,
     'retained product evidence must not admit a failed current orchestrator');
   for (const [failure, expected] of [
     ['top-version', /release manifest.*record identity mismatch/],
     ['schema', /release manifest.*unsupported identity/],
   ]) {
     mutation = failure;
-    await assert.rejects(() => main(args), expected,
+    await assert.rejects(() => verify(), expected,
       `a correctly signed ${failure} violation must be rejected by the canonical published-manifest parser`);
   }
 });

@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   MachineProcessesActionResultV1Schema,
   MachineProcessesCheckResultV1Schema,
@@ -69,6 +70,8 @@ export type ProcessesController = Readonly<{
   presentedSessionId?: string;
   /** The tab cannot act (offline, stale, a recipient): menus say why instead. */
   unavailableReason: string | null;
+  /** Rows whose confirmed Stop the computer has not answered yet. */
+  stopping: ReadonlySet<string>;
   leaving: ReadonlySet<string>;
   hidden: ReadonlySet<string>;
   /** Memory the meter already shows as given back, until the next sample measures it. */
@@ -152,6 +155,35 @@ function durationSince(startedAtMs: number): string {
   return formatMachineDuration(Math.max(0, Date.now() - startedAtMs));
 }
 
+/** How long it has run, from its root process. */
+function runningFact(item: ProcessesOwnerItem): readonly ProcessConfirmFact[] {
+  const root = item.owner.members.find((member) => member.ref === item.rootRef);
+  return root ? [{
+    label: t('machineProcesses.kill.facts.running'),
+    value: t('machineProcesses.kill.runningSince', {
+      time: formatAsOfTime(root.startedAtMs),
+      duration: durationSince(root.startedAtMs),
+    }),
+  }] : [];
+}
+
+/** What Stop asks when the person's own setting asks first, or the work is somebody else's: what ends, and what that frees. */
+function describeStop(item: ProcessesOwnerItem, name: string): ProcessConfirmContent {
+  const { requester, owner: { kind } } = item.owner;
+  return {
+    testID: requester ? 'machine-processes-stop-guest' : 'machine-processes-stop',
+    title: t('machineProcesses.stopGuest.title', { name }),
+    paragraphs: requester ? [t('machineProcesses.kill.guest', { name: describeProcessRequester(requester) })]
+      : kind === 'session' ? [t('machineProcesses.kill.treeGentler')] : [],
+    facts: [
+      ...(item.memoryBytes ? [{ label: t('resourceProposal.frees'), value: formatProcessMemory(item.memoryBytes) }] : []),
+      ...runningFact(item),
+    ],
+    confirmLabel: t(kind === 'session' ? 'machineProcesses.menu.stopSession'
+      : kind === 'service' ? 'machineProcesses.menu.stopService' : 'machineProcesses.stopGuest.confirm'),
+  };
+}
+
 function readActionResult<T>(
   outcome: Awaited<ReturnType<typeof executeMachineProcessesActionV1>>,
   parse: (value: unknown) => { success: true; data: T } | { success: false },
@@ -160,7 +192,7 @@ function readActionResult<T>(
 > {
   if (!outcome.ok) return { kind: isActionApprovalDeclinedErrorCode(outcome.errorCode) || outcome.errorCode === 'cancelled' ? 'declined' : 'failed' };
   if (
-    ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result).success
+    ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result).success
   )
     return { kind: 'approval' };
   const parsed = parse(outcome.result);
@@ -247,6 +279,9 @@ export function useProcessesController(
   const reducedMotion = useReducedMotionPreference();
   const navigateToSession = useNavigateToSession();
   const writeClipboard = useClipboardWrite(input.serverId);
+  const [stopping, setStopping] = React.useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [leaving, setLeaving] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -376,19 +411,25 @@ export function useProcessesController(
 
   const runStop = React.useCallback(
     (item: ProcessesOwnerItem, target: MachineProcessTargetV1,
-      presentation?: Pick<MachineProcessesActionScope, 'confirmation' | 'defaultUiConfirmation'>) => {
+      { confirmation, defaultUiConfirmation }: Readonly<{ confirmation: NonNullable<MachineProcessesActionScope['confirmation']>; defaultUiConfirmation?: boolean }>) => {
       const captured = captureTarget();
       if (!captured || latest.current.unavailableReason) return;
       const { machineId, actionScope, isCurrent, binding } = captured;
       const accountLifetime = readServerAccountScopeOwnerLifetime(binding);
       const name = titleOf(item);
       setMeterNote(null);
+      const showStopping = (on: boolean) => setStopping((current) => on ? add(current, item.key) : remove(current, item.key));
       fireAndForget(
         (async () => {
           const outcome = await executeMachineProcessesActionV1(
             'machines.processes.stop',
             { machineId, targets: [target] },
-            { ...actionScope, ...presentation },
+            // Stopping from the person's yes, or from the request itself where nothing is asked.
+            { ...actionScope, defaultUiConfirmation, onTransportIssued: () => showStopping(true), confirmation: async (request) => {
+              const confirmed = await confirmation(request);
+              if (confirmed) showStopping(true);
+              return confirmed;
+            } },
           );
           // The notice follows the Account when Stop returns from an owner page to the list.
           if (!accountLifetime.isCurrent()) return;
@@ -425,7 +466,7 @@ export function useProcessesController(
             });
           }
           if (!gone || notice.code) publishPresentationNotice({ key: noticeKey, ...notice });
-        })(),
+        })().finally(() => showStopping(false)),
         { tag: 'MachineProcesses.stop' },
       );
     },
@@ -440,22 +481,9 @@ export function useProcessesController(
       if (latest.current.unavailableReason) return;
       const target = resolveProcessesOwnerStopTarget(item);
       if (!target) return;
-      const requester = item.owner.requester;
-      if (!requester) {
-        runStop(item, target, { confirmation });
-        return;
-      }
-      const name = titleOf(item);
-      runStop(item, target, {
-        defaultUiConfirmation: true,
-        confirmation: async () => (await showProcessConfirmDialog({
-          testID: 'machine-processes-stop-guest',
-          title: t('machineProcesses.stopGuest.title', { name }),
-          paragraphs: [t('machineProcesses.kill.guest', { name: describeProcessRequester(requester) })],
-          facts: [],
-          confirmLabel: t('machineProcesses.stopGuest.confirm'),
-        })) === 'confirm',
-      });
+      const ask = async () => await showProcessConfirmDialog(describeStop(item, titleOf(item))) === 'confirm';
+      if (item.owner.requester) runStop(item, target, { defaultUiConfirmation: true, confirmation: ask });
+      else runStop(item, target, { confirmation: confirmation ?? ask });
     },
     [runStop, titleOf],
   );
@@ -720,17 +748,7 @@ export function useProcessesController(
               label: t('machineProcesses.kill.facts.using'),
               value: usingValue(item),
             },
-            ...(root
-              ? [
-                  {
-                    label: t('machineProcesses.kill.facts.running'),
-                    value: t('machineProcesses.kill.runningSince', {
-                      time: formatAsOfTime(root.startedAtMs),
-                      duration: durationSince(root.startedAtMs),
-                    }),
-                  },
-                ]
-              : []),
+            ...runningFact(item),
             ...(canResumeOwnSessionTree(item)
               ? [
                   {
@@ -860,6 +878,7 @@ export function useProcessesController(
     () => ({
       presentedSessionId: input.presentedSessionId,
       unavailableReason: input.unavailableReason,
+      stopping,
       leaving,
       hidden,
       pendingFreedBytes,
@@ -891,6 +910,7 @@ export function useProcessesController(
       pendingFreedBytes,
       previewStop,
       stop,
+      stopping,
     ],
   );
 }

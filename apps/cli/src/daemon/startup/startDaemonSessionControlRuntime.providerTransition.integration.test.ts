@@ -1,4 +1,5 @@
 import { access, mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
@@ -6,6 +7,7 @@ import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/ru
 import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { sealSessionModelTransitionProviderV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createRuntimeOverrideSynchronizers, createRuntimeOverrideTarget } from '@/agent/runtime/createRuntimeOverrideSynchronizers';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -36,7 +38,11 @@ import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, HAPPIER_CONNECTED_SERVICE
 import { prepareDaemonSpawnLifecycle } from '@/daemon/spawn/prepareDaemonSpawnLifecycle';
 import { MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { resolveExecutionRunChildSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
+import * as installationStore from '@/daemon/identity/store';
 import { hashProcessCommand, readSessionMarker, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
 import { ConnectedAccountProviderSessionAdmissionV1Schema } from '@/providers/lifecycle/connectedAccountProviderSessionAdmission';
@@ -57,13 +63,14 @@ async function createRequesterProviderFixture({
   requesterEncryption?: 'e2ee';
   catalog?: 'manual' | 'probe';
   requesterAccountId?: string;
+  requesterInstallationId?: () => Promise<string>;
+  requesterSignInIsHere?: () => boolean;
   initiallyEnableOther?: boolean;
   directory?: string;
   spawnPrerequisiteMarkerPath?: string;
   processEnv?: NodeJS.ProcessEnv;
 }> = {}) {
   let fullCatalog: ReturnType<typeof splitProviderSettingsV1>['catalog'];
-  let selected: SelectedProviderConnectionV1 | null = null;
   const endpointUrl = 'https://1.1.1.1/v1';
   const resourceId = 'requester-provider-key';
   const ref = formatSharedSavedSecretRefV1(resourceId);
@@ -135,7 +142,6 @@ async function createRequesterProviderFixture({
       });
       const snapshot = { status: 'ready' as const, revision: 2, catalog: splitProviderSettingsV1(settings).catalog };
       fullCatalog = snapshot.catalog;
-      selected = projectSelectedProviderConnectionV1({ snapshot, machineId, connectionId });
       return { ...snapshot, catalog: {
         ...snapshot.catalog,
         machineGrants: snapshot.catalog.machineGrants.filter(grant => grant.connectionId !== otherConnectionId || initiallyEnableOther),
@@ -146,9 +152,19 @@ async function createRequesterProviderFixture({
   const transport = await createAttachedManagedRunControlTransport(fixture);
   const send = (operation: Parameters<typeof dispatchCurrentRunnerDaemonPluginService>[0]['operation']) =>
     dispatchCurrentRunnerDaemonPluginService({ authority: transport.authority, operation });
-  const lent = (): SelectedProviderConnectionV1 => {
+  const lent = (connection = connectionId, includeAccountGrant = false): SelectedProviderConnectionV1 => {
+    const selected = projectSelectedProviderConnectionV1({
+      snapshot: { status: 'ready', revision: enablement.revision, catalog: {
+        ...fullCatalog,
+        machineGrants: fullCatalog.machineGrants.filter(grant => grant.connectionId !== otherConnectionId || enablement.enabled),
+      } },
+      machineId: fixture.fixture.machineId,
+      connectionId: connection,
+    });
     if (!selected) throw new Error('Expected a selected requester Provider');
-    return { ...selected, credentials: [{ ref, value: providerKey }] };
+    return { ...selected, credentials: [{ ref, value: providerKey }],
+      catalog: includeAccountGrant ? { ...selected.catalog,
+        accountGrants: fullCatalog.accountGrants.filter(grant => grant.connectionId === connection) } : selected.catalog };
   };
   return { fixture, transport, send, lent, readProviderCatalogRequests: () => providerCatalogReads,
     interruptNextProviderCatalogRead() { catalogReadFailure = new Error('Requester Home temporarily offline'); },
@@ -537,6 +553,148 @@ it.each(['manual', 'probe'] as const)("changes the model of an encrypted guest's
   }
 });
 
+it("keeps a guest's Session and its Runs on the Provider they sent when their sign-in never came here", { timeout: 60_000 }, async () => {
+  let signInIsHere = true;
+  const { fixture, transport, send, lent } = await createRequesterProviderFixture({
+    requesterEncryption: 'e2ee', requesterSignInIsHere: () => signInIsHere,
+    requesterInstallationId: async () => (await readOrCreateInstallationIdentity()).installationId,
+  });
+  const { tracked, requester } = fixture;
+  const { agentTargetKey, agentId, machineId } = fixture.fixture;
+  if (!requester) throw new TypeError('Expected issued requester');
+  const { attribution } = requester.bootstrap;
+  const { installationId } = await readOrCreateInstallationIdentity();
+  const requestedScope = (accountId: string) => resolveAccountSettingsScopeKeyForAccount(accountId);
+  const authorize = (requestId: string, selected: string = modelId, providerConnectionId = connectionId) =>
+    authorizeCurrentAgentRuntimeDaemonModelTransition({ authority: transport.authority, requestId,
+      selection: { agentTargetKey, providerConnectionId, modelId: selected } });
+  const prepareRun = async (providerConnectionId = connectionId, expectedAccountSettingsScopeKey = requestedScope(attribution.accountId)) => {
+    const acquired = await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget: { kind: 'backend', backendId: agentId } });
+    if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Missing the Run snapshot');
+    const { snapshotId } = acquired.result;
+    try {
+      const prepared = await fixture.dispatchRequest({ v: 1,
+        context: { token: 'a'.repeat(43), sessionId: 'parent-session', executionRunSnapshotId: snapshotId }, operation: { kind: 'execution_run.provider.prepare_v1', selection: { agentTargetKey, providerConnectionId, modelId },
+        backendTarget: { kind: 'backend', backendId: agentId }, agentId, runId: fixture.proof.executionRunId, controllerOccurrenceId: fixture.proof.executionRunOccurrenceId, expectedAccountSettingsScopeKey } });
+      if (!prepared.ok) return { refused: prepared.error };
+      if (prepared.result.kind !== 'execution_run.provider.prepared') throw new Error('Unexpected answer');
+      const binding = prepared.result.ok ? prepared.result.providerBinding : undefined;
+      return prepared.result.ok ? { connectionId: binding && 'connectionId' in binding ? binding.connectionId : undefined,
+        key: prepared.result.environmentOverlay.find(entry => entry.name === 'RUN_PROVIDER_TOKEN')?.value }
+        : { refused: prepared.result.providerError };
+    } finally { await fixture.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId }); }
+  };
+  try {
+    const provider = lent();
+    // The Session runs on the Provider the guest picked: as after a start, its launch keeps the model and the binding.
+    tracked.lentProvider = provider;
+    await send({ kind: 'plugin_services.prepare_v1', requestId: 'started', invocationId: 'started',
+      providerTransition: { agentTargetKey, providerConnectionId: connectionId, modelId } });
+    const admitted = tracked.spawnOptions?.providerBindingMetadataV1;
+    if (!admitted) throw new TypeError('Expected the running Provider binding');
+    // Restricted access: the Home signed the start, and only the Provider the guest picked came along.
+    tracked.requesterSessionRuntimeContext = undefined;
+    signInIsHere = false;
+    const { credentials: _key, ...withoutKey } = provider;
+    tracked.scopedSessionRequester = { attribution, homeServerIdentityId: 'home', startValues: { provider: withoutKey },
+      start: { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new',
+        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee', accountId: attribution.accountId,
+        custodianAccountId: 'account', serverIdentityId: 'home', machineId, installationId,
+        requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId } } } };
+
+    await expect(authorize('running-model')).resolves.toMatchObject({ selection: { providerConnectionId: connectionId, modelId },
+      sessionBindingMetadata: { bindingSecurityFingerprint: admitted.bindingSecurityFingerprint } });
+    await expect(authorize('not-sent', modelId, otherConnectionId)).rejects.toThrow();
+
+    expect(await prepareRun()).toEqual({ connectionId, key: providerKey });
+    await expect(prepareRun(otherConnectionId)).resolves.toMatchObject({ refused: { code: 'provider_switch_unsupported' } });
+    await expect(prepareRun(connectionId, requestedScope('someone-else'))).resolves.toMatchObject({ refused: { code: 'provider_authorization_changed' } });
+
+    // A restart of this daemon keeps the start's record without the key.
+    tracked.lentProvider = undefined;
+    await expect(authorize('after-restart')).rejects.toMatchObject({ failureCause: { actionCause: { errorCode: 'lent_accounts_session_restart_required' } } });
+  } finally {
+    await transport.cleanup();
+    await fixture.cleanup();
+  }
+});
+
+it('admits only a guest Provider sealed for this Session and enabled on its Machine', { timeout: 60_000 }, async () => {
+  const { fixture, transport, send, lent, publishOtherEnablement } = await createRequesterProviderFixture({
+    requesterEncryption: 'e2ee',
+    requesterInstallationId: async () => (await readOrCreateInstallationIdentity()).installationId,
+  });
+  const { tracked, requester } = fixture;
+  const { agentTargetKey, machineId, snapshot } = fixture.fixture;
+  const sessionId = transport.authority.sessionId;
+  try {
+    const homeId = requester?.bootstrap.homeServerIdentityId;
+    if (!requester || !homeId) throw new Error('Expected an issued requester and its Home');
+    const { attribution } = requester.bootstrap;
+    const installation = await readOrCreateInstallationIdentity();
+    const recipient = await readOwnInstallationRecipient(installation);
+    const scope = { homeId, accountId: attribution.accountId, sessionId, machineId, installationId: installation.installationId };
+    tracked.scopedSessionRequester = { attribution, homeServerIdentityId: homeId,
+      start: { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new',
+        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee', accountId: attribution.accountId,
+        custodianAccountId: 'account', serverIdentityId: homeId, machineId, installationId: installation.installationId,
+        requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId } } } };
+    tracked.lentProvider = lent();
+
+    const seal = (selectedProviderConnection: SelectedProviderConnectionV1, scopeOverride: Partial<typeof scope> = {}) =>
+      sealSessionModelTransitionProviderV1({ ...recipient, randomBytes, selectedProviderConnection, ...scope, ...scopeOverride });
+    const target = { agentTargetKey, providerConnectionId: otherConnectionId, modelId: replacementModelId };
+    const prepare = (
+      invocationId: string,
+      requesterProviderConnection?: ReturnType<typeof seal>,
+      providerTransition = target,
+    ) => send({ kind: 'plugin_services.prepare_v1', requestId: invocationId, invocationId, providerTransition,
+      ...(requesterProviderConnection ? { requesterProviderConnection } : {}) });
+
+    await expect(prepare('old-client')).rejects.toMatchObject({ code: 'provider_switch_unsupported' });
+    await expect(prepare('wrong-session', seal(lent(otherConnectionId), { sessionId: 'another-session' })))
+      .rejects.toMatchObject({ code: 'provider_authorization_changed' });
+    await expect(prepare('wrong-requester', seal(lent(otherConnectionId), { accountId: 'account' })))
+      .rejects.toMatchObject({ code: 'provider_authorization_changed' });
+
+    const identityReadFailure = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync')
+      .mockImplementation(() => { throw { v: 1, code: 'provider_catalog_unavailable', retryable: true, action: 'retry' }; });
+    try {
+      await expect(prepare('identity-read-failure', seal(lent(otherConnectionId))))
+        .rejects.toMatchObject({ code: 'provider_catalog_unavailable' });
+    } finally {
+      identityReadFailure.mockRestore();
+    }
+
+    publishOtherEnablement(false);
+    const accountOnly = lent(otherConnectionId, true);
+    expect(accountOnly.catalog.accountGrants).toHaveLength(1);
+    expect(accountOnly.catalog.machineGrants).toHaveLength(0);
+    await expect(prepare('disabled', seal(accountOnly))).rejects.toMatchObject({ code: 'provider_not_enabled_on_machine' });
+
+    const gatewayId = ProviderConnectionIdSchema.parse('run-gateway');
+    const gatewayCatalog = snapshot.providerConnectionsCatalog;
+    const gateway = gatewayCatalog && projectSelectedProviderConnectionV1({ snapshot: gatewayCatalog, machineId, connectionId: gatewayId });
+    if (!gateway) throw new Error('Expected the managed Gateway with an upstream Account binding');
+    await expect(prepare('oauth', seal(gateway), { ...target, providerConnectionId: gatewayId, modelId: 'example' }))
+      .rejects.toMatchObject({ code: 'provider_own_machine_required' });
+
+    publishOtherEnablement(true);
+    const replacementKey = 'synthetic-replacement-provider-key';
+    const selected = lent(otherConnectionId);
+    await expect(prepare('enabled', seal({ ...selected,
+      credentials: selected.credentials?.map(credential => ({ ...credential, value: replacementKey })),
+    }))).resolves.toMatchObject({ providerTransition: {
+      handoff: { sessionBindingMetadata: { connectionId: otherConnectionId, model: { id: replacementModelId } } },
+      environmentOverlay: expect.arrayContaining([{ name: 'RUN_PROVIDER_TOKEN', value: replacementKey, source: 'provider' }]),
+    } });
+    await send({ kind: 'plugin_services.close_v1', requestId: 'close-enabled', invocationId: 'enabled' });
+  } finally {
+    await transport.cleanup();
+    await fixture.cleanup();
+  }
+});
+
 it('refuses native-home Provider staging for an isolated requester without an admitted native source', { timeout: 60_000 }, async () => {
   const { fixture, transport, send } = await createRequesterProviderFixture({ materializeInNativeHome: true });
   const requester = fixture.requester;
@@ -634,8 +792,14 @@ it('keeps a reopened guest\'s private home for Provider switches and lent select
       connectedServicesBindingsRaw: {},
       connectedServiceSelections: [],
       connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: privateHome },
-      boundProfiles: [],
-      activeBindings: [],
+      boundProfiles: [{ serviceId: 'happier.agent.claude/anthropic', profileId: 'lent' }],
+      activeBindings: [{
+        serviceId: 'happier.agent.claude/anthropic',
+        profileId: 'lent',
+        groupId: null,
+        groupGeneration: null,
+        credentialRevision: null,
+      }],
     });
     expect(target?.agentLaunchMaterials).toBeUndefined();
     expect(target?.connectedServiceSelectionsEnv).not.toHaveProperty('ANTHROPIC_API_KEY');

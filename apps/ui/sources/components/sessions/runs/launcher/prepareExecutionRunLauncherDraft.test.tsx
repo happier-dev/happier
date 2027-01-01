@@ -143,10 +143,16 @@ it('opens global Review authoring in the existing modal and closes it when its A
     try {
         vi.mocked(Modal.show).mockClear();
         vi.mocked(Modal.hide).mockClear();
-        await act(async () => hook.getCurrent()({ scope, sessionId: null, actionId: 'review.start', input }));
+        await act(async () => hook.getCurrent()(reviewQaStartSeed({ scope, sessionId: null,
+            exploreApp: { machineId: 'qa-machine', cwd: '/checkout/ledger' }, address: 'http://localhost:5173',
+            instructions: 'Start with payments.' })));
         await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
         expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({
-            props: { sessionId: null, serverId: scope.serverId, draft: input },
+            props: { sessionId: null, serverId: scope.serverId, workspace: { machineId: 'qa-machine', cwd: '/checkout/ledger' },
+                draft: { ...input, scope: 'repository', cwd: '/checkout/ledger', instructions: 'Start with payments.',
+                    // The request holds only the person's words, so what they change is what the tester gets.
+                    steps: [expect.objectContaining({ kind: 'try', instructions: '',
+                        tryIt: expect.objectContaining({ app: { url: 'http://localhost:5173' }, exploreApp: true }) })] } },
         });
         expect(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 's1' })).toBeNull();
         publishAppliedActiveServerRuntimeAvailability(false);

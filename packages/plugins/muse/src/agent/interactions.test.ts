@@ -16,6 +16,9 @@ import { createAdmittedMuseSessionFixture } from './testkit/admittedSession.test
 import { assignMcpWireNames } from '@/mcp/runtime/assignMcpWireNames';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readMuseRecord } from './events.js';
+import { createNativeAgentSessionInteractionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { PLUGIN_MANIFEST } from '../manifest.js';
 
 // The shared fixture owns native-process and Home network boundaries.
 
@@ -43,6 +46,82 @@ async function expectNativeApprovalApplied(
     expect({ response, decisionCount: audit.decisionCount, released: audit.released })
         .toEqual({ response: undefined, decisionCount: 1, released: true });
 }
+
+it('keeps the accepted late steer and its tool approval in the live turn', async () => {
+    const capture = readMuseRecord(JSON.parse(await readFile(new URL('./testkit/fixtures/advanced.json', import.meta.url), 'utf8')));
+    if (!Array.isArray(capture.rows)) throw new Error('Expected the MSP capture');
+    const source = capture.rows.map(readMuseRecord);
+    const params = (index: number) => readMuseRecord(readMuseRecord(source[index]?.message).params);
+    const incumbent = params(81).turnId;
+    const carried = params(118).turnId;
+    const intoTurn = (index: number, turnId: JsonValue) => {
+        const row = source[index]!;
+        const message = readMuseRecord(row.message);
+        const native = params(index);
+        return { ...row, message: { ...message, params: { ...native, turnId,
+            ...(native.item ? { item: { ...readMuseRecord(native.item), turnId } } : {}),
+        } } };
+    };
+    // The capture shows the accepted steer starting its own native turn after
+    // the incumbent terminal. Use a successful incumbent and a recorded
+    // approval on the carried input to replay the late-send interleaving.
+    const rows = [...source.slice(0, 3)];
+    const playbackSteps: Array<{ requestRow: number; receiveUntilRow: number }> = [];
+    function step(...frames: JsonValue[]) {
+        const requestRow = rows.length;
+        rows.push(...frames.map(readMuseRecord));
+        playbackSteps.push({ requestRow, receiveUntilRow: rows.length });
+    }
+    step(...source.slice(6, 11));
+    step(...source.slice(78, 84));
+    step(source[97]!, source[98]!, intoTurn(44, incumbent), ...source.slice(117, 120), intoTurn(88, carried));
+    step(source[99]!, intoTurn(101, carried), source[103]!, ...source.slice(138, 141), source[150]!, source[151]!);
+    step(...source.slice(11, 17), ...source.slice(31, 34), ...source.slice(42, 45));
+    let operations: ReturnType<typeof createNativeAgentSessionInteractionOperations> | undefined;
+    const fixture = await createAdmittedMuseSessionFixture({ native: { recording: { rows }, playbackSteps },
+        readActiveTurnAdmissionWitness: () => operations?.readActiveTurnAdmissionWitness() ?? null });
+    const events = createAgentSessionRuntimeHarness();
+    try {
+        const sessionId = fixture.host.sessionId;
+        const cwd = process.cwd();
+        const session = await fixture.open({ kind: 'create', sessionId, cwd });
+        const capabilities = readAgentSessionCapabilities(PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'muse'));
+        if (!capabilities) throw new Error('Expected Muse Session capabilities');
+        const host = operations = createNativeAgentSessionInteractionOperations({ session, sessionId, cwd,
+            context: fixture.context, capabilities, publications: fixture.publications });
+        host.subscribeRuntimeEvents(events.recordRuntimeEvent);
+        const authority = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } as const;
+        await fixture.run(() => host.sendTurnPrompt('First prompt', { localId: 'first-input', turnId: 'working-turn',
+            causalPermissionAuthority: authority }));
+        await events.until('turn-start');
+        await fixture.run(() => host.steerInFlightTurn('Late prompt', { localId: 'late-input',
+            causalPermissionAuthority: authority }));
+        const [id, nativeChoices] = await vi.waitFor(() => {
+            const entry = Object.entries(fixture.host.getAgentStateSnapshot()?.requests ?? {})[0];
+            if (!entry?.[1].nativeChoices) {
+                throw new Error(`Expected an actionable late-steer approval; events: ${events.canonicalEvents().map(event => event.kind).join(', ')}; completed: ${Object.values(fixture.host.getAgentStateSnapshot()?.completedRequests ?? {}).map(request => request.decision).join(', ')}`);
+            }
+            return [entry[0], entry[1].nativeChoices] as const;
+        });
+        expect(host.readActiveTurnAdmissionWitness()).toMatchObject({ turnId: 'working-turn', sourceInputId: 'late-input' });
+        expect(await invokeHomeRpc(fixture, RPC_METHODS.SESSION_PERMISSION_RESPOND, { id, approved: true, decision: 'approved',
+            nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'allow_once' },
+        })).toBeUndefined();
+        await vi.waitFor(() => expect(host.readActiveTurnId()).toBeNull());
+        await vi.waitFor(() => expect(fixture.host.getAgentStateSnapshot()?.completedRequests?.[id]?.decision).toBe('approved'));
+        events.expectExactlyOneTerminalEvent({ turnId: 'working-turn' });
+        expect(events.canonicalEvents().filter(event => event.kind === 'transcript-message-committed'))
+            .toMatchObject([{ role: 'assistant', text: 'STEERED', turnId: 'working-turn' }]);
+        await fixture.run(() => host.sendTurnPrompt('Further prompt', { localId: 'later-input', turnId: 'later-turn' }));
+        await vi.waitFor(() => events.expectExactlyOneTerminalEvent({ turnId: 'later-turn' }));
+        expect((await fixture.readAudit()).methods.filter(method => method.startsWith('turn/') || method === 'approval/decide'))
+            .toEqual(['turn/start', 'turn/steer', 'approval/decide', 'turn/start']);
+    } finally {
+        await operations?.resetOrDisposeRuntime('session_closed');
+        events.dispose();
+        await fixture.dispose();
+    }
+});
 
 it.each(['single', 'staged'] as const)('applies the offered abort to a %s shell approval without asking again', async (shape) => {
     const scratch = await mkdtemp(join(tmpdir(), 'muse-approval-abort-'));

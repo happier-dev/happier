@@ -61,7 +61,7 @@ it('proposes what to count, and lets you say what has to stay', () => {
     const stay = [...el.querySelectorAll<HTMLElement>('.gx-now__m button')];
     stay[1]!.click();
     expect(stay.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
-    press(el, 'Yes, try to improve it');
+    press(el, 'Choose how to try');
     expect(el.querySelector('.gx-now__s')!.textContent).toContain('Nothing on your site changes while it tries');
 });
 

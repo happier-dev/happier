@@ -1,3 +1,11 @@
+import { LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { LocalServiceDatabaseFindingReplaceInputV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { getDaemonServiceDatabaseFindingReplacement } from '@/daemon/machineAdmissionTransport';
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { continueAfterSocketRpcCallerAbort } from '@happier-dev/protocol/rpc/errorIdentity';
+import { readHostedArtifactPublicationSessionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createExternalActionContinuationCipherV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -24,13 +32,14 @@ import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess
 import type { StoredCredentials } from '@/persistence';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
+import { prepareNestedApprovalKeyEvidence } from './approvalRootKeyEvidence';
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { admitOwnAccountAction, assertRequesterActionPolicy, keepsOpenedTokenDeploymentRoot, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ExecutionRunAuthoredLaunchOriginSchema, isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { isAppApprovedAgentSessionInputInvocationV1, isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
-import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunStartActionIdV1, isHomeMcpRequesterMachineSessionActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { refuseSharedSessionRunStartV1, type ExecutionRunStartLocalityPhase } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunObservationActionIdV1, isExecutionRunStartActionIdV1, isHomeMcpRequesterMachineSessionActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isProjectWorkerCopyInspectActionIdV1, isProjectWorkerCopyRetireActionIdV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -43,11 +52,13 @@ import { isManagedCreatorLifecycleInvocationV1, isSessionAgentReadinessRootActio
 import { isPluginError } from '@happier-dev/plugin-sdk';
 
 import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, projectExternalActionExecutionResultV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionRunNowIdempotencyKeyV1, projectExternalActionApprovalDecisionAdmissionV1,
   projectRegistryAppUpdateAdmissionV1, projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1,
   projectExternalActionContributedActionV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readOfficeEditorActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/officeEditorActionMetadata';
+import { createRestrictedMachineRpcErrorV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { projectDeploymentReadAdmissionV1, projectExternalActionDeploymentLinkEnvironmentIdV1,
   projectExternalActionDeploymentMetadataEnvironmentIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectPrivateMountedDatabaseReadInputV1, readDeploymentReadAdmissionHomeIdV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -67,8 +78,8 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { HostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { completeActionResult, completeSpawnActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { completeActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invokeAdmittedReviewedChild } from './managedReviewedChild';
 import { isApiTokenActionEffectWithinTargetV1, isApiTokenGrantRestrictedV1, projectApiTokenSessionSpawnAdmissionV1, readSessionPresetAcquisitionRouteV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -107,13 +118,16 @@ import { setApprovalTraceArtifactId, timeApprovalPhase, timeApprovalPhaseSync, t
 import { AccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, projectUnexpectedActionFailureV1,
   type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { captureRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, rethrowRequesterHomeReadFailure, type RequesterCurrentnessRefusalBranch } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { ownerShareRefusal } from '@/api/machine/machineOwnerShareMaterial';
 import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { logger } from '@/ui/logger';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { preparedResponse, beforeEffectResponse } from './response';
+import { createCredentialedWorkflowActionAdmissionReader } from '@/daemon/workflows/workflowActionAdmission';
+import { readWorkflowSessionStartAdmission } from '@/daemon/workflows/workflowSessionStartAdmission';
+import { WorkflowSessionCompositionError } from '@/daemon/workflows/workflowConversation';
+import { preparedResponse, beforeEffectResponse, externalActionShutdownRefusal } from './response';
 import type { RetainedApprovalProgress, SignedRootActionApprovalAcknowledgement } from './signedRootActionApproval';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { sameMachineServiceLogsResourceInput, parseMachineServiceLogsResourceResponse } from './machineServiceLogsResource';
@@ -150,7 +164,7 @@ export type ExternalActionExecutor = Readonly<{
     context?: ActionExecutorContext,
   ) => Promise<ActionExecuteResult>;
   observeSessionBirth?: (actionInput: unknown, context: ActionExecutorContext) =>
-    Promise<SessionSpawnNewResultV1 | null>;
+    Promise<ActionExecuteResult | null>;
 }>;
 
 /**
@@ -231,6 +245,7 @@ export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
 }> | null>;
 
 export type ExecuteExternalActionResult = Readonly<
+  | ReturnType<typeof externalActionShutdownRefusal>
   | {
     kind: 'invalid_request';
     errorCode: ExternalActionPreOpenFailureCode;
@@ -301,7 +316,7 @@ type ExecuteExternalActionInput = Readonly<{
   prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
   resolveTarget: ResolveExternalActionTarget;
   executor: ExternalActionExecutor;
-  /** Only the authenticated Home transport may request this passive observation. */
+  /** Only the authenticated Home transport may ask to observe an earlier dispatch. A person's own start that was never born goes on from here. */
   observeSessionBirth?: true;
   /** The daemon's existing runtime lease owner, never chosen by the caller. */
   acquirePluginRuntimeRegistryLease?: () => Promise<PluginRuntimeRegistryLease>;
@@ -394,6 +409,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   trace(stage: string): void;
 }>, acknowledge?: RetainedApprovalProgress<ExecuteExternalActionResult>): Promise<ExecuteExternalActionResult> {
   const { actionId, envelope, apiTokenPrincipal, trace } = admitted;
+  const captureSendCurrentness = async <T>(read: () => Promise<T>) =>
+    actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1
+      ? await captureRequesterCurrentnessRefusal(read)
+      : { value: await read(), branch: undefined };
+  const sendShutdownRefusal = (branch: RequesterCurrentnessRefusalBranch | undefined) =>
+    branch === 'daemon_shutting_down' && !input.signal?.aborted
+      ? externalActionShutdownRefusal(envelope.data.requestId) : undefined;
   const accountPrincipal = 'authentication' in input.principal ? input.principal : null;
   const sessionActionOrigin = accountPrincipal && 'sessionActionOrigin' in accountPrincipal
     ? accountPrincipal.sessionActionOrigin : null;
@@ -454,6 +476,17 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
   let rootAdmittedTarget: ExternalActionTargetV1 | undefined;
   const rootBinding = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
+  if (rootBinding?.restrictedTarget && rootBinding.accountId !== rootBinding.custodianAccountId
+    && actionId.data === ACTION_INVOKE_ACTION_ID_V1) {
+    const contributedAction = parseQualifiedPluginActionId(rootBinding.contributedActionId);
+    if (contributedAction && readOfficeEditorActionMachineAdmissionV1(contributedAction) === 'use') {
+      // Only a refusal is possible here. A request that can proceed still goes
+      // through normal signed-root verification before it can have effects.
+      if (input.signal?.aborted) return cancelledBeforeOpen();
+      const refusal = createRestrictedMachineRpcErrorV1();
+      return { kind: 'invalid_request', errorCode: refusal.code, failureCause: refusal.failureCause, requestId: rootBinding.requestId };
+    }
+  }
   const externalSessionCloud = readExternalSessionCloudActionScopeV1(actionId.data, envelope.data) === true;
   const retainedTranscript = rootBinding && !externalSessionCloud && accountPrincipal?.authority === 'present_user'
     ? readForeignRetainedSessionTranscriptTargetV1(rootBinding) : undefined;
@@ -490,12 +523,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const restrictedDeploymentCarrier = executionAuthorization?.success && isRestrictedDeploymentCarrierCodecV1(executionAuthorization.data.binding);
   const plainRestrictedStart = executionAuthorization?.success && isPlainRestrictedBackgroundStartBindingV1(executionAuthorization.data.binding);
   const plainStartCodec = plainRestrictedStart && executionAuthorization.data.requesterAccountContext !== undefined;
-  const heldPlainWorkflowCodec = plainStartCodec && pressedWorkflowStart;
   if (plainStartCodec && envelope.data.v !== 1) {
     return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
   }
   const managedControllerCodec = executionAuthorization?.success
-    && (plainStartCodec && !heldPlainWorkflowCodec || executionAuthorization.data.providerDescribeCodec
+    && (plainStartCodec || executionAuthorization.data.providerDescribeCodec
       || usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding));
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
   let openedCodec: Parameters<typeof admitOwnAccountAction>[0]['openedCodec'];
@@ -588,7 +620,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
     controllerInvocation = opened?.invocation;
     restrictedReviewBirth = opened?.restrictedReviewBirth;
-    if (opened && pressedWorkflowStart && !restrictedWorkflowBirth) {
+    if (opened && pressedWorkflowStart && authorization.binding.accountEncryptionMode === 'e2ee' && !restrictedWorkflowBirth) {
       return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
     }
     // The managed codec admits sign-ins only on the exact Run or Review start.
@@ -672,10 +704,16 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...diagnostic, stage, branch, envelopeVersion: envelope.data.v,
     }); } catch { /* File diagnostics cannot change custody. */ }
   };
+  // Review carries the prepared Account ports into its reviewers after the round is recorded.
+  // Ingress still waits on the original signal and checks it before executing the Action.
+  const requesterSignal = actionId.data === REVIEW_START_ACTION_ID_V1
+    ? continueAfterSocketRpcCallerAbort(input.signal) : input.signal;
   const prepareOwnAccount = executionAuthorization?.success && input.prepareRequesterAccountContext !== undefined
     // A Restricted computer holds nobody's sign-in, its owner's included: their start runs without one, like a guest's.
     && !pressedWorkflowStart && !scopedDetachedRun && !matchesInstalledRestrictedSpawnScope(undefined, executionAuthorization.data)
     && (externalSessionCloudPat || isOriginalOwnAccountActionCustody(executionAuthorization.data.binding)
+      || (executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId
+        && readHostedArtifactPublicationSessionV1(executionAuthorization.data.binding) !== undefined)
       || isRetainedSessionAccountActionCustody(executionAuthorization.data.binding)
       || isGuestApiTokenActionCustody(executionAuthorization.data.binding)
       || isForwardedOwnAccountSessionResumeCustody(executionAuthorization.data.binding)
@@ -686,17 +724,18 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const workflowSetupRequester = managedControllerCodec && executionAuthorization?.success
     && input.prepareRequesterAccountContext !== undefined
     && readWorkflowSetupRequesterRunId(executionAuthorization.data.binding) !== null;
-  if ((!managedControllerCodec || workflowSetupRequester) && !heldPlainWorkflowCodec && !restrictedCopy && executionAuthorization?.success
+  if ((!managedControllerCodec || workflowSetupRequester) && !restrictedCopy && executionAuthorization?.success
     && (executionAuthorization.data.requesterAccountContext || prepareOwnAccount)) {
     const authorization = executionAuthorization.data;
     diagnoseSessionInput('requester_prepare', 'started');
     if (!input.prepareRequesterAccountContext) return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
     trace('requester_prepare.begin');
     // A busy or unreachable Home means "not now": the request waits for it as long as its caller does.
-    const preparedRequester = await runExternalActionPhase('requester_prepare', input.currentMachineId, () =>
-      readRequesterHomeWithinActionLifetime(async () => await input.prepareRequesterAccountContext!({ authorization,
-        ...(externalSessionCloudPat ? { ownExternalSessionCloudRead: true as const } : {}),
-        ...(input.signal ? { signal: input.signal } : {}) }), input.signal), input.signal);
+    const { value: preparedRequester, branch } = await captureSendCurrentness(() =>
+      runExternalActionPhase('requester_prepare', input.currentMachineId, () =>
+        readRequesterHomeWithinActionLifetime(async () => await input.prepareRequesterAccountContext!({ authorization,
+          ...(externalSessionCloudPat ? { ownExternalSessionCloudRead: true as const } : {}),
+          ...(requesterSignal ? { signal: requesterSignal } : {}) }), input.signal), input.signal));
     trace('requester_prepare.end');
     requesterContext = preparedRequester.ok ? preparedRequester.value : null;
     if (requesterContext?.guestWorkProof) scopedWorkProof = requesterContext.guestWorkProof;
@@ -707,6 +746,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     // codec-only, and a member's own opaque copy refuses typed at its opener.
     if (!requesterContext && !(workflowSetupRequester && !preparedRequester.ok && !preparedRequester.executionFailure)) {
       const requesterFailure = !preparedRequester.ok ? preparedRequester.executionFailure : undefined;
+      const shutdown = !requesterFailure ? sendShutdownRefusal(branch) : undefined;
+      if (shutdown) return shutdown;
       const requesterHomeUnavailable = requesterFailure?.errorCode === 'project_requester_home_unavailable';
       diagnoseSessionInput('requester_prepare', requesterHomeUnavailable ? 'home_unavailable' : 'refused');
       if (requesterHomeUnavailable) refuseExternalActionPhase('requester_prepare', input.currentMachineId, undefined, {
@@ -754,6 +795,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let ownEmbedComposerEncryption: NonNullable<StoredCredentials['encryption']> | undefined;
   let openedByRunnerSession = false;
   let hasProtectedLogsOperands = false;
+  let reservedDiscussionParticipantLaunch: NonNullable<ReturnType<typeof openExternalActionRequestV2>>['reservedDiscussionParticipantLaunch'];
   let logsOperands: Pick<NonNullable<ReturnType<typeof openExternalActionRequestV2>>, 'resourceContinuation' | 'machineServiceLogsGeneration'> = {};
   const carriesCollection = Boolean(input.bindActionContinuation && executionAuthorization?.success
     && executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId
@@ -779,14 +821,18 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       resolveEncryption = async () => ({ serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material });
     } else if (executionAuthorization?.success && (recipientTransport || executionAuthorization.data.invocationTransportKey)) {
       const reviewed: { refusal?: DeploymentChildDerivationRefusal } = {};
-      const openedTransport = recipientTransport ? await readReviewedExternalActionInput({ authorization: executionAuthorization.data,
-        envelope: request, onRefused: reason => { reviewed.refusal = reason; },
-        ...(input.signal ? { signal: input.signal } : {}) }, recipientTransport) : null;
+      const transport = recipientTransport ? await captureSendCurrentness(() => readReviewedExternalActionInput({
+        authorization: executionAuthorization.data, envelope: request, onRefused: reason => { reviewed.refusal = reason; },
+        ...(input.signal ? { signal: input.signal } : {}) }, recipientTransport)) : null;
+      const openedTransport = transport?.value;
       if (openedTransport?.material.type === 'contentRoot') invocationSecret = openedTransport.material.contentRoot;
       invocationSessionKey = openedTransport?.sessionDataKey;
       if (input.signal?.aborted) return cancelledBeforeOpen();
-      if (!openedTransport) return refuseExternalActionEnvelope(request,
-        reviewed.refusal ? `reviewed_input_${reviewed.refusal}` : 'reviewed_input_unavailable');
+      if (!openedTransport) {
+        const shutdown = reviewed.refusal === 'root_custody_unavailable' ? sendShutdownRefusal(transport?.branch) : undefined;
+        return shutdown ?? refuseExternalActionEnvelope(request,
+          reviewed.refusal ? `reviewed_input_${reviewed.refusal}` : 'reviewed_input_unavailable');
+      }
       resolveEncryption = async () => ({
         serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material: openedTransport.material,
       });
@@ -801,10 +847,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       kind: 'invalid_request', errorCode: 'encrypted_action_unsupported', requestId: request.requestId,
     };
     trace('encryption_resolution.begin');
-    const encryptionPhase = await runExternalActionPhase('encryption_resolution', input.currentMachineId, () => resolveEncryption(
-      input.signal,
-      executionAuthorization?.success ? executionAuthorization.data : undefined,
-    ), input.signal);
+    const resolve = resolveEncryption;
+    const { value: encryptionPhase, branch: encryptionRefusal } = await captureSendCurrentness(() =>
+      runExternalActionPhase('encryption_resolution', input.currentMachineId, () => resolve(
+        input.signal, executionAuthorization?.success ? executionAuthorization.data : undefined,
+      ), input.signal));
     trace('encryption_resolution.end');
     if (encryptionPhase.ok ? input.signal?.aborted : encryptionPhase.executionFailure?.errorCode === 'cancelled') {
       return cancelledBeforeOpen();
@@ -812,6 +859,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     diagnoseSessionInput('encryption_resolution', encryptionPhase.ok ? 'resolved' : 'unavailable');
     if (!encryptionPhase.ok) {
       const failure = encryptionPhase.executionFailure;
+      const shutdown = !failure ? sendShutdownRefusal(encryptionRefusal) : undefined;
+      if (shutdown) return shutdown;
       return { kind: 'invalid_request', requestId: request.requestId,
         errorCode: failure?.errorCode ?? 'encrypted_action_unsupported',
         ...(failure?.failureCause ? { failureCause: failure.failureCause } : {}) };
@@ -894,6 +943,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
     openedByRunnerSession = input.receivingCustody.kind === 'encrypted-runner'
       && !limitedToken && resolveEncryption === input.resolveEncryption && input.currentSessionId !== undefined;
+    reservedDiscussionParticipantLaunch = opened.reservedDiscussionParticipantLaunch;
     decodedInput = opened.input;
     decodedWorkflowPreparation = opened.workflowPreparation;
     registryThemeContent = opened.registryThemeContent;
@@ -1012,6 +1062,19 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   const reviewKeyRefusal = await readReviewRunKeyRefusal(actionId.data, decodedInput, requesterContext?.authorization);
   if (reviewKeyRefusal) return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId, execution: reviewKeyRefusal });
+
+  if (restrictedSessionStart?.birth && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+    const participant = SessionSpawnNewMachineActionInputV2Schema.safeParse(decodedInput).data?.discussionParticipant;
+    const heldDiscussionId = restrictedSessionStart.startValues?.discussion?.discussionId;
+    // The place and the key belong together: this computer writes nothing for a start whose Discussions differ.
+    if (participant?.discussionId !== heldDiscussionId || Boolean(participant) !== Boolean(reservedDiscussionParticipantLaunch)) {
+      return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
+        execution: { ok: false, errorCode: 'discussion_participant_launch_unavailable', error: 'Invite this Agent again', effectAttempted: false } });
+    }
+    if (participant && reservedDiscussionParticipantLaunch) {
+      restrictedSessionStart = { ...restrictedSessionStart, discussion: { participant, launch: reservedDiscussionParticipantLaunch.reserved } };
+    }
+  }
 
   // Token Session custody admitted a discovery root; its opened input must describe a covered Action.
   if (executionAuthorization?.success
@@ -1182,7 +1245,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const sendSessionId = readRecord(decodedInput).sessionId;
   const pressedSend = openedOwnAccountRoot && typeof sendSessionId === 'string'
     ? sendSessionId : requesterContext?.invocation?.presentUserSessionSend;
-  const sessionCreationDefaults = managedSessionCreationTag ? controllerInvocation?.sessionCreationDefaults : ownInvocation?.sessionCreationDefaults;
+  const startInvocation = managedSessionCreationTag ? controllerInvocation : ownInvocation;
+  const sessionCreationDefaults = startInvocation?.sessionCreationDefaults;
   const patAdmission = executionAuthorization?.success && 'credentialId' in executionAuthorization.data.binding
     ? executionAuthorization.data.binding : apiTokenPrincipal;
   const keptRunStart = executionAuthorization?.success === true && isHomeKeptRunStartV1(executionAuthorization.data.binding);
@@ -1190,6 +1254,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     && !sessionActionOrigin && !workflowActionOrigin
     && isAppApprovedAgentSessionInputInvocationV1(actionId.data,
       ownInvocation ?? (restrictedSessionStart && !envelope.data.managedCreationCodec ? controllerInvocation : undefined));
+  const workflowAsk = ownInvocation?.requesterPolicy;
+  const appApprovedAgentWorkflow = actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
+    && accountPrincipal?.authentication.kind === 'account' && !sessionActionOrigin && !workflowActionOrigin
+    && root?.actionId === actionId.data && ownInvocation === (requesterContext?.invocation ?? controllerInvocation)
+    && ownInvocation?.caller.kind === 'host' && ownInvocation.authority === 'present_user'
+    && !!ownInvocation.defaultSessionId && workflowAsk?.actionId === actionId.data
+    && workflowAsk.requestId === root.requestId && workflowAsk.approvedAsk?.actionId === actionId.data;
   const actionSurface = sessionActionOrigin || workflowActionOrigin ? 'agent'
     : executionAuthorization?.success && executionAuthorization.data.binding.homeMcp ? 'mcp'
       : patAdmission ? readExternalActionPatAdmissionSurfaceV1(patAdmission.patSurface)
@@ -1205,6 +1276,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     target: envelope.data.target,
     currentMachineId: input.currentMachineId,
     openedMachineRoute: (managedControllerCodec || restrictedCopy !== undefined) && rootAdmittedTarget?.kind === 'machine',
+    // The Session selects a record on the Machine Home admitted for this observation.
+    admittedRetainedRunObservation: scopedDetachedRun && isExecutionRunObservationActionIdV1(actionId.data),
     ...(limitedToken?.sessionDataKey && envelope.data.target?.kind === 'session'
       ? { provenLimitedTokenSessionId: envelope.data.target.sessionId } : {}),
     ...(admittedSessionShell ? { admittedSessionShell } : {}),
@@ -1302,6 +1375,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let expectedSessionMachineId: string | undefined;
   let sharedSession = false;
   let keptReviewSession: Extract<ExternalActionTargetV1, { kind: 'session' }> | undefined;
+  let targetCurrentnessRefusal: RequesterCurrentnessRefusalBranch | undefined;
   trace('target_resolution.begin');
   try {
     // The Home hides another person's Session from this computer's Account. The start kept here for that person names it.
@@ -1313,18 +1387,23 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     // A verified, reconciled keyless Status reads existence and state through the signed Home effect.
     // Do not reopen this exact Session under the daemon's installed login to check that it exists.
     target = limitedToken?.keylessSessionStatusTarget ?? retainedTranscript ?? admittedControllerSession
-      ?? keptReviewSession ?? signedRestartTarget ?? signedResumeTarget ?? await timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
-      actionId: actionId.data,
-      actionInput: decodedInput,
-      target: reconciliation.target,
-      currentMachineId: input.currentMachineId,
-      context: placementContext,
-      ...(actionId.data === 'session.handoff' && !root?.handoffContinuation && !root?.handoffPreflight
-        && root?.handoffAdmission?.controllerMachineId ? { admittedHandoff: root.handoffAdmission } : {}),
-      onAdmittedSessionMachine: machineId => { expectedSessionMachineId = machineId; },
-      onSharedSession: () => { sharedSession = true; },
-      ...(input.signal ? { signal: input.signal } : {}),
-    }));
+      ?? keptReviewSession ?? signedRestartTarget ?? signedResumeTarget ?? null;
+    if (!target) {
+      const resolved = await captureSendCurrentness(() => timeApprovalPhase('approval.external.target_resolution', () => resolveTarget({
+        actionId: actionId.data,
+        actionInput: decodedInput,
+        target: reconciliation.target,
+        currentMachineId: input.currentMachineId,
+        context: placementContext,
+        ...(actionId.data === 'session.handoff' && !root?.handoffContinuation && !root?.handoffPreflight
+          && root?.handoffAdmission?.controllerMachineId ? { admittedHandoff: root.handoffAdmission } : {}),
+        onAdmittedSessionMachine: machineId => { expectedSessionMachineId = machineId; },
+        onSharedSession: () => { sharedSession = true; },
+        ...(input.signal ? { signal: input.signal } : {}),
+      })));
+      target = resolved.value;
+      targetCurrentnessRefusal = resolved.branch;
+    }
   } catch (error) {
     trace('target_resolution.threw');
     const refusal = refuseExternalActionPhase('target_resolution', input.currentMachineId, error, {
@@ -1350,6 +1429,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ? reconciliation.target : undefined;
   if (sharedHomeTarget) target = sharedHomeTarget;
   if (!target) {
+    const shutdown = sendShutdownRefusal(targetCurrentnessRefusal);
+    if (shutdown) return shutdown;
     return prepare({
       v: 1,
       actionId: actionId.data,
@@ -1386,11 +1467,15 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ?? input.executionAuthorization?.requesterAccountProjection;
   if (requesterProjection && admittedAuthorization) {
     trace('requester_account_currentness.begin');
-    const current = requesterProjection.accountId === admittedAuthorization.binding.accountId
+    const check = () => runExternalActionPhase('requester_account_currentness', input.currentMachineId,
+      () => requesterProjection.isCurrent());
+    const checked = requesterProjection.accountId === admittedAuthorization.binding.accountId
       && requesterProjection.serverId === input.currentServerId && !input.signal?.aborted
-      ? await runExternalActionPhase('requester_account_currentness', input.currentMachineId,
-          () => requesterProjection.isCurrent()) : null;
+      ? await captureSendCurrentness(check) : null;
+    const current = checked?.value;
     if (!current?.ok) {
+      const shutdown = !current?.executionFailure ? sendShutdownRefusal(checked?.branch) : undefined;
+      if (shutdown) return shutdown;
       return prepare({ v: 1, actionId: actionId.data,
         ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
         execution: current?.executionFailure ?? { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
@@ -1404,19 +1489,22 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ?? input.executionAuthorization?.requesterHttpProjection;
   if (requesterHttpProjection && admittedAuthorization) {
     trace('requester_http_currentness.begin');
-    const current = requesterHttpProjection.accountId === admittedAuthorization.binding.accountId
+    const checked = requesterHttpProjection.accountId === admittedAuthorization.binding.accountId
       && requesterHttpProjection.serverId === input.currentServerId
       && requesterHttpProjection.serverIdentityId === admittedAuthorization.binding.serverIdentityId
       && (admittedAuthorization.binding.accountEncryptionMode === undefined
         || requesterHttpProjection.accountEncryptionMode === admittedAuthorization.binding.accountEncryptionMode)
       && !input.signal?.aborted
-      ? await runExternalActionPhase('requester_http_currentness', input.currentMachineId,
-          () => requesterHttpProjection.isCurrent()) : null;
+      ? await captureSendCurrentness(() => runExternalActionPhase('requester_http_currentness',
+          input.currentMachineId, () => requesterHttpProjection.isCurrent())) : null;
+    const current = checked?.value;
     if (!current?.ok || Boolean(input.signal?.aborted)) {
+      const typedRefusal = current && !current.ok ? current.executionFailure : undefined;
+      const shutdown = !typedRefusal ? sendShutdownRefusal(checked?.branch) : undefined;
+      if (shutdown) return shutdown;
       return prepare({ v: 1, actionId: actionId.data,
         ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
-        execution: current && !current.ok && current.executionFailure
-          ? current.executionFailure : { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
+        execution: typedRefusal ?? { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
     }
     Object.defineProperty(admittedAuthorization, 'requesterHttpProjection', { value: requesterHttpProjection, enumerable: false });
     trace('requester_http_currentness.end');
@@ -1428,27 +1516,32 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     const cancelAddress = projectionAuthorization.binding.requesterOperationRead && actionId.data === ACTION_OPERATION_CANCEL_ACTION_ID_V1
       ? ActionOperationAddressV1Schema.safeParse(decodedInput) : undefined;
     trace('requester_http_projection.begin');
-    const projection = await runExternalActionPhase('requester_http_projection', input.currentMachineId, () => projectExternalActionRequesterHttpAuthorization({
-      authorization: projectionAuthorization,
-      serverId: input.currentServerId!,
-      serverIdentityId: projectionAuthorization.binding.serverIdentityId,
-      serverHttpBaseUrl,
-      target,
-      installationId: input.currentInstallationId!,
-      privateKey: input.externalActionMachineRequestPrivateKey!,
-      rootAdmitted: true,
-      resolvedTargetAdmitted: true,
-      ...(cancelAddress?.success ? { requesterOperationCancelAddress: cancelAddress.data } : {}),
-      isCurrent: input.isInstallationCurrent
-        ? async () => input.isInstallationCurrent!()
-        : readRequesterAccountActionContext(projectionAuthorization)?.isCustodyCurrent ?? (() => input.verifyExecutionAuthorization!({
-          authorization: admittedAuthorization!, effectActionId: actionId.data, target,
-          ...(input.signal ? { signal: input.signal } : {}),
-        })),
-      ...(input.signal ? { signal: input.signal } : {}),
-    }));
+    const { value: projection, branch } = await captureSendCurrentness(() =>
+      runExternalActionPhase('requester_http_projection', input.currentMachineId, () =>
+        projectExternalActionRequesterHttpAuthorization({
+          authorization: projectionAuthorization,
+          serverId: input.currentServerId!,
+          serverIdentityId: projectionAuthorization.binding.serverIdentityId,
+          serverHttpBaseUrl,
+          target,
+          installationId: input.currentInstallationId!,
+          privateKey: input.externalActionMachineRequestPrivateKey!,
+          rootAdmitted: true,
+          resolvedTargetAdmitted: true,
+          ...(cancelAddress?.success ? { requesterOperationCancelAddress: cancelAddress.data } : {}),
+          isCurrent: input.isInstallationCurrent
+            ? async () => input.isInstallationCurrent!()
+            : readRequesterAccountActionContext(projectionAuthorization)?.isCustodyCurrent ?? (() => input.verifyExecutionAuthorization!({
+              authorization: admittedAuthorization!, effectActionId: actionId.data, target,
+              ...(input.signal ? { signal: input.signal } : {}),
+            })),
+          // An admitted Review writes its round and its Run's result after its caller left. Each request still brings its own signal.
+          ...(input.signal && actionId.data !== REVIEW_START_ACTION_ID_V1 ? { signal: input.signal } : {}),
+        })));
     trace('requester_http_projection.end');
     if (!projection.ok) {
+      const shutdown = !projection.executionFailure ? sendShutdownRefusal(branch) : undefined;
+      if (shutdown) return shutdown;
       return prepare({ v: 1, actionId: actionId.data,
         ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
         execution: projection.executionFailure ?? { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } });
@@ -1567,7 +1660,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   // Home admitted this exact root above. Finite work keeps the same local port
   // as RPC ingress; withdrawal applies at the next signed request.
   const originalRootCurrentness = originalAuthorization
-    ? async () => !input.signal?.aborted && input.isInstallationCurrent?.() !== false
+    ? async () => !requesterSignal?.aborted && input.isInstallationCurrent?.() !== false
     : undefined;
   const nativeContributedDeployment = actionId.data === ACTION_INVOKE_ACTION_ID_V1
     && needsDaemonDeploymentActionDeps(actionId.data, admittedAuthorization?.binding.deploymentReadAdmission);
@@ -1656,13 +1749,14 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   if (admittedAuthorization && pressedWorkflowStart) {
     const sources = restrictedWorkflowBirth?.sources ?? plainPressedStart?.workflowRunSources;
     retainPressedWorkflowMaterial(admittedAuthorization, { ...(restrictedWorkflowBirth ? { birth: restrictedWorkflowBirth } : {}),
-      ...(sources ? { sources } : {}) });
+      ...(sources ? { sources } : {}), ...(plainStartSignIns ? { signIns: plainStartSignIns } : {}) });
   }
   const scopedStart = admittedAuthorization !== undefined && (pressedWorkflowStart || restrictedSessionStart !== undefined || restrictedReviewBirth !== undefined
     || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
   if (admittedAuthorization?.binding.accountEncryptionMode === 'plain' && scopedStart
     && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && envelope.data.v === 1 && envelope.data.startValues) {
-    retainRestrictedSessionBirthCarrier(admittedAuthorization, { startValues: envelope.data.startValues });
+    const { accountMode: _accountMode, ...startValues } = envelope.data.startValues;
+    retainRestrictedSessionBirthCarrier(admittedAuthorization, { startValues });
   }
   if (admittedAuthorization && workspaceSyncRows) {
     retainRequesterWorkspaceSyncRows(admittedAuthorization, workspaceSyncRows, restrictedCopy ? { sourceSeal: restrictedCopy.source } : undefined);
@@ -1673,7 +1767,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   });
   else if (admittedAuthorization) {
     const scopedRunStart = scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1;
-    if (plainStartSignIns) retainScopedRunSignIns(admittedAuthorization, plainStartSignIns);
+    if (!pressedWorkflowStart && plainStartSignIns) retainScopedRunSignIns(admittedAuthorization, plainStartSignIns);
     else if (scopedRunStart && reviewRunner?.runSignIns) retainScopedRunSignIns(admittedAuthorization, reviewRunner.runSignIns);
     else if (rootBinding?.accountEncryptionMode === 'plain' && envelope.data.v === 1) {
       const providerSignIns = scopedRunStart || isScopedReviewStartBindingV1(admittedAuthorization.binding)
@@ -1803,7 +1897,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ? invocation?.requesterPolicy
     : controllerInvocation?.requesterPolicy && getActionSpec(actionId.data).originalExecution?.requesterCredentials === 'none'
       ? controllerInvocation.requesterPolicy : undefined;
+  const workflowSessionLeaf = admittedAuthorization
+    ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : undefined;
+  const workspaceWrites = resolveWorkspaceWritesV1(invocation?.workspaceWrites, workflowSessionLeaf?.workspaceWrites,
+    sessionActionOrigin?.workspaceWrites);
   let context: RpcActionExecutorContext = {
+    ...(reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch } : {}),
     ...(keptReviewSession && root ? { openRequesterSessionHere: async (sessionId, signal) =>
       sessionId === keptReviewSession.sessionId ? await input.openRetainedSession?.(root, sessionId, signal) : undefined } : {}),
     ...(admitOpenedManagedPresetShare ? { admitOpenedManagedPresetShare } : {}),
@@ -1848,7 +1947,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     } : {}),
     ...(recordActionStartDiagnostic ? { recordActionStartDiagnostic } : {}),
     surface: pluginCaller ? 'plugin' : actionSurface,
-    ...(appApprovedAgentInput ? { agentAuthoredContent: true as const } : {}),
+    ...(appApprovedAgentInput || appApprovedAgentWorkflow ? { agentAuthoredContent: true as const } : {}),
     // Restore the mounted transport only for the signed, Machine-addressed Computer action.
     ...(actionSurface === 'voice' && !pluginCaller && invocation?.caller.kind === 'host'
       && invocation.authority === 'account_automation' && target.kind === 'machine'
@@ -1886,9 +1985,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(!envelope.data.managedCreationCodec && invocation.presentUserConfirmation
         ? { presentUserConfirmation: invocation.presentUserConfirmation } : {}),
       ...(invocation.callerInputConstraints ? { callerInputConstraints: invocation.callerInputConstraints } : {}),
-      ...(invocation.workspaceWrites ? { workspaceWrites: invocation.workspaceWrites } : {}),
       ...(ownInvocation?.defaultSessionId ? { defaultSessionId: ownInvocation.defaultSessionId } : {}),
       ...(sessionCreationDefaults ? { sessionCreationDefaults } : {}),
+      ...(actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && startInvocation?.caller.kind === 'host' && startInvocation.admittedSessionRolesV1?.startedCrewRow
+        && startInvocation.approvalProfileId ? { approvalProfileId: startInvocation.approvalProfileId,
+          approvalProfileTeamOrGroupDerived: startInvocation.approvalProfileTeamOrGroupDerived } : {}),
+      ...(actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && ownInvocation?.admittedSessionBirthSettings
+        ? { admittedSessionBirthSettings: ownInvocation.admittedSessionBirthSettings } : {}),
       ...(actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && ownInvocation?.admittedPresetSecretBindingsV1
         ? { admittedPresetSecretBindingsV1: ownInvocation.admittedPresetSecretBindingsV1 } : {}),
       ...(actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && ownInvocation?.admittedSessionRolesV1
@@ -1897,7 +2000,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ...(admittedSessionCollectorPolicy
       ? { externalRequesterPolicy: admittedSessionCollectorPolicy }
       : requesterPolicy ? { externalRequesterPolicy: requesterPolicy } : {}),
-    ...(admittedAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : {}),
+    ...workflowSessionLeaf,
     ...(actionId.data === 'session.handoff' && admittedAuthorization?.binding.handoffAdmission?.recap
         && !admittedAuthorization.binding.handoffContinuation && !admittedAuthorization.binding.handoffPreflight
         && admittedAuthorization.binding.custodianAccountId === admittedAuthorization.binding.accountId
@@ -1910,6 +2013,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           },
         } : {}),
     ...(sessionActionOrigin ? projectSessionActionOriginContextV1(sessionActionOrigin) : {}),
+    ...(workspaceWrites === undefined ? {} : { workspaceWrites }),
     ...(registryThemeContent ? { registryThemeContent } : {}),
     ...(serviceDatabaseFinding && input.machineAdmission && input.machineAdmission.actorAccountId !== input.machineAdmission.custodianAccountId
       ? { serviceDatabaseFinding } : {}),
@@ -1919,6 +2023,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
             accountId: apiTokenPrincipal.accountId,
             principalId: apiTokenPrincipal.principalId,
             credentialId: apiTokenPrincipal.credentialId,
+            parentTokenId: patAdmission?.parentTokenId ?? apiTokenPrincipal.parentTokenId ?? null,
             grant: tokenGrant,
           },
         }
@@ -1940,10 +2045,14 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
             || isProjectWorkerCopyInspectActionIdV1(actionId.data) || isProjectWorkerCopyRetireActionIdV1(actionId.data)
             || executionAuthorization.data.binding.deploymentChildRoot === true
             || actionId.data === 'deployments.teardown'
+            || executionAuthorization.data.binding.workflowActionOrigin?.sessionStartLeaf !== undefined
             || isFleetVitalsSummaryChildRootV1(executionAuthorization.data.binding)
             || isReviewedMachineSetupChildRootV1(executionAuthorization.data.binding)
             || openedOwnTransport && executionAuthorization.data.binding.accountId === input.currentAccountId
             ? { originalActionEnvelope: envelope.data } : {}),
+          ...(openedOwnTransport && input.receivingCustody.kind === 'account'
+            ? { prepareNestedApprovalKeyEvidence: prepareNestedApprovalKeyEvidence(
+                executionAuthorization.data, envelope.data, openedOwnTransport.encryption.material, true) } : {}),
           signExternalActionApprovalInput: ({ actionId: approvalActionId, input: approvalInput, target: approvalTarget, requesterConfirmation, sessionTargetsV1 }) =>
             signExternalActionApprovalInputV1({
               authorizationToken: executionAuthorization.data.token,
@@ -1953,7 +2062,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
               ...(requesterConfirmation ? { requesterConfirmation } : {}),
               ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}),
               privateKey: input.externalActionMachineRequestPrivateKey!,
-            }),
+            }, signCliMachineInstallationMessage),
         }
       : {}),
     // An unqualified Account operation has no Machine resource restriction.
@@ -2006,6 +2115,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (error instanceof AccountSettingsContentInvalidError) {
       return { ok: false, errorCode: error.code, error: error.code, effectAttempted: false };
     }
+    if (error instanceof WorkflowSessionCompositionError) {
+      return { ok: false, errorCode: error.code, error: error.code, effectAttempted: false,
+        ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
+    }
     const typed = phase.executionFailure ?? (error instanceof ManagedMachineControllerError
       ? error.toActionFailure(actionId.data) : typedFailure);
     const code = typed?.errorCode ?? (isPluginError(error) ? error.code : undefined);
@@ -2017,21 +2130,65 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     return { ...projectUnexpectedActionFailureV1(false, requestId), effectAttempted: false };
   };
   let internalExecution: ActionExecuteResult;
+  let executionCurrentnessRefusal: RequesterCurrentnessRefusalBranch | undefined;
   try {
     trace('action_execution.begin');
     internalExecution = await withWebLatencyTrace(envelope.data.requestId, () => timeWebLatencyPhase('daemon.action.execute', async () => {
+      if (actionId.data === LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1) {
+        const request = LocalServiceDatabaseFindingReplaceInputV1Schema.safeParse(decodedInput);
+        const admission = input.machineAdmission;
+        if (!request.success) return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
+        if (!serviceDatabaseFinding || admittedBinding?.accountEncryptionMode !== 'e2ee' || target.kind !== 'machine'
+          || request.data.machineId !== target.machineId || !admission || admission.actorAccountId === admission.custodianAccountId
+          || !await getDaemonServiceDatabaseFindingReplacement(admittedBinding.serverIdentityId)?.({
+            ...request.data, homeId: admittedBinding.serverIdentityId, accountId: admission.actorAccountId, start: serviceDatabaseFinding,
+          })) {
+          return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        }
+        return { ok: true, result: {} };
+      }
       const executor = requesterContext?.executor ?? input.executor;
+      const sessionStartBinding = admittedAuthorization?.binding;
+      if (sessionStartBinding?.workflowActionOrigin?.sessionStartLeaf !== undefined) {
+        const sessionStartOrigin = sessionStartBinding.workflowActionOrigin;
+        const credentials = sessionStartBinding.accountId === input.currentAccountId
+          && input.receivingCustody.kind === 'account' && input.currentAccountId
+          ? input.receivingCustody.readOwnWorkflowRunCredentials?.(input.currentAccountId) : undefined;
+        if (actionId.data !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !credentials || !input.currentServerHttpBaseUrl) {
+          return targetUnavailable();
+        }
+        const readAdmission = createCredentialedWorkflowActionAdmissionReader({ credentials,
+          serverHttpBaseUrl: input.currentServerHttpBaseUrl });
+        const admission = await readAdmission({ runId: sessionStartOrigin.runId, context });
+        const start = admission ? await readWorkflowSessionStartAdmission({ admission, context,
+          openedInput: decodedInput, machineId: input.currentMachineId,
+          teamRead: { credentials, serverId: input.currentServerId ?? sessionStartBinding.serverIdentityId,
+            serverHttpBaseUrl: input.currentServerHttpBaseUrl } }) : null;
+        if (!start) return targetUnavailable();
+        decodedInput = start.input;
+        context = { ...context, ...start.context };
+      }
       if (input.observeSessionBirth) {
         // This request observes a previous daemon dispatch with a lost acknowledgement.
         effectMayHaveStarted = true;
-        const observed = actionId.data === 'session.spawn_new' && admittedAuthorization && originalRootCurrentness
+        const observed = actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && admittedAuthorization && originalRootCurrentness
           && await originalRootCurrentness()
           ? await executor.observeSessionBirth?.(decodedInput, context) : null;
-        return observed ? completeSpawnActionResult(observed)
-          : projectUnexpectedActionFailureV1(null, envelope.data.requestId);
+        const binding = admittedAuthorization?.binding;
+        const start = readRecord(decodedInput);
+        const cause = observed?.ok === false ? observed.failureCause : undefined;
+        const canContinueBeforeBirth = cause && !('kind' in cause)
+          && cause.nativeErrorReason === SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH
+          && context.surface === 'cli' && context.authority === 'present_user'
+          && binding && 'authentication' in binding && binding.authentication.kind === 'account' && binding.accountId === binding.custodianAccountId
+          && projectPresentSessionSpawnFirstInputCreationTagV1(decodedInput, binding.requestId) !== undefined
+          && readRecord(start.directory).kind === 'path' && !readRecord(start.sessionPlacement).configuredSandbox;
+        if (!canContinueBeforeBirth) return observed ?? projectUnexpectedActionFailureV1(null, envelope.data.requestId);
+        // Settings preparation can lose its socket before action admission. Use the
+        // original signed input so the ordinary creation and send owners coalesce it.
       }
       if (!logsOperands.resourceContinuation) {
-        const execute = (value: unknown, executionContext: ActionExecutorContext) => {
+        const execute = async (value: unknown, executionContext: ActionExecutorContext) => {
           effectMayHaveStarted = true;
           if (actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1 && !pluginCaller
             && originalAuthorization?.requesterAccountContext
@@ -2045,10 +2202,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
               executionContext = handoffContext;
             }
           }
-          return executor.execute(actionId.data, value, {
+          const { value: execution, branch } = await captureSendCurrentness(() => executor.execute(actionId.data, value, {
             ...executionContext,
             reportActionEffectDispatch: dispatched => { effectMayHaveStarted = dispatched; },
-          });
+          }));
+          executionCurrentnessRefusal = branch;
+          return execution;
         };
         const reviewed = await invokeAdmittedReviewedChild({ parent: managedReviewedParent ?? requesterContext?.invocation?.reviewedParent,
           requesterOwnedReview: !managedReviewedParent && Boolean(requesterContext?.invocation?.reviewedParent),
@@ -2166,6 +2325,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
     return prepare({ v: 1, actionId: actionId.data, requestId, execution });
   }
+  if (!internalExecution.ok && internalExecution.errorCode === 'not_authenticated' && !effectMayHaveStarted) {
+    const shutdown = sendShutdownRefusal(executionCurrentnessRefusal);
+    if (shutdown) return shutdown;
+  }
   const reviewedCandidate = context.externalActionExecutionAuthorization?.binding.deploymentCandidatePublication?.reviewed;
   if (!internalExecution.ok && reviewedCandidate
     && (internalExecution.errorCode === 'action_interactive_review_required' || internalExecution.errorCode === 'approval_stale')) {
@@ -2230,7 +2393,7 @@ function addressesExistingExecutionRun(actionId: string): boolean {
   return actionId.startsWith('execution.run.') && actionId !== 'execution.run.list' && !isExecutionRunStartActionIdV1(actionId);
 }
 
-function targetNotLocal(phase: 'target_machine_locality' | 'target_session_locality'): ActionExecuteResult {
+function targetNotLocal(phase: ExecutionRunStartLocalityPhase): ActionExecuteResult {
   return {
     ok: false,
     errorCode: 'target_not_local',

@@ -1,5 +1,5 @@
 import { createConnectedAccountPurposeMaterializer, readConnectedAccountPurposeInventory, readConnectedAccountPurposeTargetInventory,
-  projectConnectedAccountPurposeTargetInventory, projectConnectedAccountActionFormOptions,
+  projectConnectedAccountPurposeTargetInventory, projectConnectedAccountActionFormOptions, projectUniqueConfiguredAccountBases,
   createConnectedAccountPurposeTargetAccountListing, connectedAccountListedAccountOutOfScope as listedAccountOutOfScope,
   CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND, type ConnectedAccountPurposeInventoryEntry, type ConnectedAccountPurposeTargetSource } from '@happier-dev/cli-common/connectedAccounts';
 import type { DaemonPluginActionFormConnectedAccountOption } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -7,7 +7,7 @@ import type { RequesterConnectedAccountObservation } from '@/api/client/accountE
 import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { MAX_INTERACTION_TRANSIENT_CHOICES_V1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { isOwnedQualifiedConnectedAccountGroupMemberV4, isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4, isQualifiedConnectedAccountProfileActiveV4, isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { ConnectedAccountServiceIdentityV1Schema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { ConnectedServiceCredentialRevisionV1, PluginConnectedAccountAuthenticationV2, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -28,6 +28,7 @@ import type {
 } from '@/plugins/runtime/connectedAccounts/configuredOrigins';
 import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
 import type {
+  ConfiguredConnectedAccountBases,
   StablePluginConnectedAccountsOwner,
 } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import type { PluginReloadController, PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -151,6 +152,9 @@ export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
     signal?: AbortSignal,
     service?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][],
   ): Promise<readonly QualifiedConnectedAccountProfileV4[]>;
+  listProviderModelPools(
+    service: QualifiedConnectedAccountRef['service'], signal?: AbortSignal,
+  ): Promise<readonly QualifiedConnectedAccountGroupV4[]>;
   listGroupQuotaTargets(input: Readonly<{
     service: QualifiedConnectedAccountRef['service'];
     groupId: string;
@@ -324,6 +328,8 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       signal: AbortSignal;
     }>,
   ) => Promise<readonly ConnectedAccountConfiguredEndpoint[]>;
+  /** Carries an existing requester refusal when a purpose selects that exact account. */
+  assertExactAccountAvailable?(account: QualifiedConnectedAccountRef): void;
   qualifiedApi?: Readonly<{
     listAccountsForServices(
       services: readonly QualifiedConnectedAccountRef['service'][],
@@ -415,9 +421,31 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     }
   };
 
-  const { list: listServiceInventories, invalidate: invalidateCoordinatorInventories } = createCoordinatorInventory({
-    read: readCoordinatorInventories, isObserved: params.coordinatorInventoryIsObserved,
+  const resolveConfiguredEndpoints = params.resolveConnectedAccountEndpoints;
+  const {
+    list: listServiceInventories, listConfigured: listConfiguredServiceBases, invalidate: invalidateCoordinatorInventories,
+  } = createCoordinatorInventory({
+    read: readCoordinatorInventories,
+    isObserved: params.coordinatorInventoryIsObserved,
+    async projectConfigured(accounts, signal) {
+      const inventory = await Promise.allSettled(accounts.map(async profile =>
+        await resolveConfiguredEndpoints?.({ account: profile.ref, signal }) ?? []));
+      signal.throwIfAborted();
+      const read = inventory.filter(entry => entry.status === 'fulfilled').length;
+      return {
+        entries: inventory.map((entry, index) => ({ profile: accounts[index]!,
+          bases: entry.status === 'fulfilled' ? entry.value.map(endpoint => endpoint.base) : null })),
+        status: read === inventory.length ? 'complete' : read === 0 ? 'unavailable' : 'truncated',
+      };
+    },
   });
+
+  const readConfiguredInventories = async (serviceRefs: readonly PluginContributionRef[], signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (!resolveConfiguredEndpoints || !params.qualifiedApi
+      || await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised') return [];
+    return await listConfiguredServiceBases(serviceRefs, signal);
+  };
 
   const listServiceAccounts = async (service: QualifiedConnectedAccountRef['service'], signal: AbortSignal, observationOnly = false) =>
     (await listServiceInventories([service], signal, observationOnly))[0];
@@ -764,7 +792,11 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     readAccountRuntime: params.readAccountRuntime,
     store: bindingStore,
     selectTarget,
-    resolveTarget,
+    resolveTarget: params.assertExactAccountAvailable ? async (target, signal, observationOnly, accountInUse, pickPoolAccount) => {
+      signal.throwIfAborted();
+      if (target.kind === 'account' && !observationOnly) params.assertExactAccountAvailable?.(target.account);
+      return await resolveTarget(target, signal, observationOnly, accountInUse, pickPoolAccount);
+    } : resolveTarget,
     probeIdlePoolQuota: params.readQuotaRuntime ? async ({ group, profileIds, signal }) => {
       const result = await params.readQuotaRuntime?.()?.probeGroupQuotaSnapshots({
         serviceId: buildQualifiedPluginContributionKey(group.service),
@@ -832,6 +864,15 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       return admitOpenedTeamDirectMaterial({ establishedRuntimeOwner: params.establishedRuntimeOwner, account: input.account, opened });
     },
     projectTargetAccounts,
+    async resolveUnselectedHostingAccount(serviceRefs, base, signal) {
+      // Only a connected account can be used or compete: an old signed-out or expired one stays out.
+      const now = Date.now();
+      const connected = (await readConfiguredInventories(serviceRefs, signal)).flatMap(inventory => inventory.entries)
+        .filter(entry => isQualifiedConnectedAccountProfileActiveV4(entry.profile, now));
+      const readable = connected.flatMap(({ profile, bases }) => bases === null ? [] : [{ account: profile.ref, bases }]);
+      if (readable.length !== connected.length) return null;
+      return projectUniqueConfiguredAccountBases(readable).get(base) ?? null;
+    },
     assertTargetAccountMaterializable,
     async resolveCredentialConfigurationRevision(account, signal) {
       if (!params.establishedRuntimeOwner.readCredentialConfigurationRevision) throw listedAccountOutOfScope();
@@ -861,8 +902,42 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       };
     },
   });
+  const listCoordinatorAccounts = async (signal = new AbortController().signal,
+    demandedService?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][]) => {
+    signal.throwIfAborted();
+    if (await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised' || !params.qualifiedApi) {
+      return Object.freeze([]);
+    }
+    if (demandedService) {
+      const services = 'pluginId' in demandedService ? [demandedService] : demandedService;
+      return Object.freeze((await listServiceInventories(services, signal, true)).flat());
+    }
+    const lease = await runtimeRegistry.acquire();
+    try {
+      assertCurrentRegistry(lease, signal);
+      const services = (lease.listServices?.() ?? []).filter(service => service.availability === 'available');
+      const accounts = await listServiceInventories(services.map(service => service.service), signal, true);
+      assertCurrentRegistry(lease, signal);
+      return Object.freeze(accounts.flat());
+    } finally {
+      await lease.release();
+    }
+  };
+  const listConfiguredAccounts: NonNullable<StablePluginConnectedAccountsOwner['listConfiguredAccounts']> = async input => {
+    const inventories = await readConfiguredInventories(input.serviceRefs, input.signal);
+    let status: ConfiguredConnectedAccountBases['status'] = 'complete';
+    for (const inventory of inventories) {
+      if (inventory.status === 'unavailable') status = 'unavailable';
+      else if (inventory.status === 'truncated' && status === 'complete') status = 'truncated';
+    }
+    return Object.freeze({
+      bases: Object.freeze([...new Set(inventories.flatMap(inventory => inventory.entries.flatMap(entry => entry.bases ?? [])))]),
+      status,
+    });
+  };
+
   return Object.freeze({
-    owner: bindingOwner,
+    owner: Object.freeze({ ...bindingOwner, listConfiguredAccounts }),
     readSessionPurposeBindingSnapshot: bindingOwner.readSessionPurposeBindingSnapshot,
     readBindingObservation: bindingOwner.readBindingObservation,
     readCredentialConfigurationRevision: bindingOwner.readCredentialConfigurationRevision,
@@ -887,28 +962,13 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     },
     createActionFormConnectedAccountOptionsReader,
     listActionFormConnectedAccountOptions: input => createActionFormConnectedAccountOptionsReader(input)(input),
-    async listCoordinatorAccounts(signal = new AbortController().signal, demandedService?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][]) {
+    listCoordinatorAccounts,
+    async listProviderModelPools(service, signal = new AbortController().signal) {
       signal.throwIfAborted();
-      if (
-        await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised'
-        || !params.qualifiedApi
-      ) {
-        return Object.freeze([]);
-      }
-      if (demandedService) {
-        const services = 'pluginId' in demandedService ? [demandedService] : demandedService;
-        return Object.freeze((await listServiceInventories(services, signal, true)).flat());
-      }
-      const lease = await runtimeRegistry.acquire();
-      try {
-        assertCurrentRegistry(lease, signal);
-        const services = (lease.listServices?.() ?? []).filter(service => service.availability === 'available');
-        const accounts = await listServiceInventories(services.map(service => service.service), signal, true);
-        assertCurrentRegistry(lease, signal);
-        return Object.freeze(accounts.flat());
-      } finally {
-        await lease.release();
-      }
+      if (await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised' || !params.qualifiedApi) return [];
+      const { groups } = await params.qualifiedApi.listGroups(service, signal);
+      signal.throwIfAborted();
+      return groups;
     },
     async listGroupQuotaTargets(input) {
       input.signal.throwIfAborted();

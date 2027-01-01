@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import * as syncClient from '@happier-dev/sync-client';
@@ -17,8 +19,9 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema, createDeploymentCandidatePublicationV1,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1,
-  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
@@ -133,7 +136,7 @@ it.each(['missing candidate', 'admitted receipt'] as const)('replays private nat
         originalAdmissionAtDeploy = headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === authorization.token;
         signedDeploy = verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: 'deployments.deploy', target,
           installationId: h.installation.installationId, requestId: envelope.requestId, method: 'POST', path, body: args[1],
-          signature: String(headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: Buffer.from(h.installation.publicKey, 'base64url') });
+          signature: String(headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: Buffer.from(readInstallationMlDsa65PublicKey(h.installation), 'base64url') });
         admittedReceipt = DeploymentReceiptResultV1Schema.parse({ ok: true, environmentId: input.environmentId,
           deploymentId: receipt.deployment.id, revision: 1, deploymentRevision: 1, state: 'queued' });
         return { status: 200, data: admittedReceipt };

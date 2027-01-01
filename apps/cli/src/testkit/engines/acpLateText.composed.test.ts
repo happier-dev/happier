@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { withGrokEngine } from './acp';
+import { withCodeBuddyEngine, withGeminiEngine, withGrokEngine } from './acp';
 import { createRunParentSession, openSession, startRun, withRuntimeObserver } from './host';
 
 const completeBackgroundReply = (promptId: string, sessionId = '$conversation') => ({
@@ -14,6 +14,145 @@ const chunk = (promptId: string, text: string, sessionId = '$conversation') => (
   sessionId, _meta: { promptId, turnStartMs: 1000 },
   update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
 } });
+
+const lateCloseReply = (stopReason: 'cancelled' | 'end_turn') => ({ id: '$prompt', result: { stopReason } });
+const lateCloseUpdate = (sessionUpdate: 'agent_message_chunk' | 'tool_call_update', text: string) => ({
+  method: 'session/update', params: { sessionId: '$conversation', update: sessionUpdate === 'agent_message_chunk'
+    ? { sessionUpdate, content: { type: 'text', text } }
+    : { sessionUpdate, toolCallId: 'late-close-tool', status: text } },
+});
+
+const lateCloseRecordings = [
+  { agent: 'Gemini', engine: withGeminiEngine, stop: lateCloseUpdate('tool_call_update', 'completed') },
+  { agent: 'CodeBuddy', engine: withCodeBuddyEngine, stop: lateCloseUpdate('tool_call_update', 'failed') },
+] as const;
+
+for (const { agent, engine, stop } of lateCloseRecordings) {
+  it.each([{ surface: 'Session', open: openSession }, { surface: 'kept Run', open: startRun }])(
+    `shows ${agent === 'CodeBuddy' ? 'the empty-answer notice' : 'the next answer'} after a slow ${agent} stop in a $surface`,
+    async ({ open }) => {
+      const stoppedReply = Promise.withResolvers<(confirmRead?: boolean) => Promise<void>>();
+      await engine(async fixture => {
+        const { vendor } = fixture;
+        const conversation = await open(fixture, 'First question');
+        try {
+          await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+          await vendor.replay!([
+            lateCloseUpdate('agent_message_chunk', 'LATEA'),
+            lateCloseUpdate('tool_call_update', 'pending'),
+          ]);
+          await vendor.replay!(agent === 'CodeBuddy' ? [
+            lateCloseUpdate('agent_message_chunk', 'LATEOLD'),
+            lateCloseReply('end_turn'),
+          ] : [
+            stop,
+            lateCloseUpdate('agent_message_chunk', 'LATEOLD'),
+            lateCloseReply('cancelled'),
+          ], true);
+          const replacement = conversation.sendWhileBusy('Next question', 'stop and send');
+          void replacement.catch(() => undefined);
+          const releaseStoppedReply = await stoppedReply.promise;
+          await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 7_000 });
+          if (agent === 'CodeBuddy') {
+            const prompt = vendor.captureAcpPrompt();
+            await vendor.replay!([lateCloseReply('end_turn')]);
+            await releaseStoppedReply(false);
+            prompt.notify('session/update', lateCloseUpdate('agent_message_chunk', 'Late answer').params.update);
+            await replacement;
+            await vi.waitFor(() => expect(conversation.shown()).toContain('The agent finished without returning an answer.'), { timeout: 5_000 });
+          } else {
+            await vendor.replay!([
+              lateCloseUpdate('agent_message_chunk', 'Next answer'),
+              lateCloseReply('end_turn'),
+            ]);
+            await replacement;
+            await vi.waitFor(() => expect(conversation.shown()).toContain('Next answer'), { timeout: 5_000 });
+            await releaseStoppedReply();
+          }
+          expect(conversation.shown()).not.toContain('LATEOLD');
+        } finally {
+          await conversation.dispose();
+        }
+      }, stoppedReply.resolve);
+    },
+  );
+
+  it.each([{ surface: 'Session', open: openSession }, { surface: 'kept Run', open: startRun }])(
+    `drops old ${agent} words when stop closes before the next prompt in a $surface`,
+    async ({ open }) => {
+      const stoppedReply = Promise.withResolvers<() => Promise<void>>();
+      await engine(async fixture => {
+        const { vendor } = fixture;
+        const conversation = await open(fixture, 'First question');
+        try {
+          await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+          await vendor.replay!([
+            lateCloseUpdate('agent_message_chunk', 'LATEA'),
+            lateCloseUpdate('tool_call_update', 'pending'),
+          ]);
+          await vendor.replay!([
+            stop,
+            lateCloseUpdate('agent_message_chunk', 'LATEOLD'),
+            lateCloseReply('cancelled'),
+          ], true);
+          const firstStop = conversation.stop();
+          const secondStop = conversation.stop();
+          const releaseStoppedReply = await stoppedReply.promise;
+          await releaseStoppedReply();
+          await Promise.all([firstStop, secondStop]);
+          await conversation.send('Next question');
+          await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+          await vendor.replay!([lateCloseUpdate('agent_message_chunk', 'Next answer'), lateCloseReply('end_turn')]);
+          await vi.waitFor(() => expect(conversation.shown()).toContain('Next answer'));
+          expect(conversation.shown()).not.toContain('LATEOLD');
+        } finally {
+          await conversation.dispose();
+        }
+      }, stoppedReply.resolve);
+    },
+  );
+}
+
+it.each([{ surface: 'Session', open: openSession }, { surface: 'kept Run', open: startRun }])(
+  'keeps the start of a Gemini answer that streams across the old cancelled reply in a $surface',
+  async ({ open }) => {
+    const stoppedReply = Promise.withResolvers<() => Promise<void>>();
+    await withGeminiEngine(async fixture => {
+      const { vendor } = fixture;
+      const conversation = await open(fixture, 'First question');
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+        await vendor.replay!([
+          lateCloseUpdate('agent_message_chunk', 'Checking first'),
+          { method: 'session/update', params: { sessionId: '$conversation', update: {
+            sessionUpdate: 'tool_call', toolCallId: 'late-close-tool', title: 'Run command', kind: 'execute', status: 'pending',
+          } } },
+        ]);
+        await vi.waitFor(() => expect(conversation.shown()).toContain('late-close-tool'));
+        await vendor.replay!([
+          lateCloseUpdate('tool_call_update', 'completed'),
+          lateCloseReply('cancelled'),
+        ], true);
+        const replacement = conversation.sendWhileBusy('Next question', 'stop and send');
+        void replacement.catch(() => undefined);
+        const releaseStoppedReply = await stoppedReply.promise;
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 7_000 });
+        // Extend the recorded successor answer past the stopped prompt's reply.
+        await vendor.replay!([lateCloseUpdate('agent_message_chunk', 'The answer starts here')]);
+        await releaseStoppedReply();
+        await vendor.replay!([
+          lateCloseUpdate('agent_message_chunk', ' and keeps going.'),
+          lateCloseReply('end_turn'),
+        ]);
+        await replacement;
+        await vi.waitFor(() => expect(conversation.shown()).toContain('and keeps going.'));
+        expect(conversation.shown()).toContain('The answer starts here and keeps going.');
+      } finally {
+        await conversation.dispose();
+      }
+    }, stoppedReply.resolve);
+  },
+);
 
 it('shows Grok background replies independently of foreground answers in the Session', () => withGrokEngine(async engine => {
   const conversation = await openSession(engine, 'Start background work');

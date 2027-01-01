@@ -292,6 +292,52 @@ describe('buildInboxWorkGroups (ORC R-10)', () => {
             .toEqual(['session:home-a:failed-step']);
     });
 
+    describe('a Run whose step Session already asks', () => {
+        const waiting = (blockId: string, blockKind: 'step' | 'action') => ({ sourceKey: '$root', blockId, name: `Step ${blockId}`, sessionIds: [],
+            observation: { recordId: `record-${blockId}`, sequence: '1', attempt: '0', contentRevision: '2',
+                lifecycle: 'waiting_for_approval' as const, blockKind } });
+        const heldRun = (destinations: ReturnType<typeof waiting>[], facts: Partial<Parameters<typeof createWorkflowRunSummaryFixture>[0]> = {}) =>
+            workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'review-run', state: 'running', attentionRequired: true,
+                invocationAttentionRequired: true, heldCount: 0, heldStep: null,
+                stepProgress: { completed: 0, total: 3, destinations }, ...facts }), null);
+        const question = (id: string): InboxSessionAttentionEntry => ({ ...entry(session(id), 'review-run'), pendingPermissions: [],
+            pendingUserActions: [{ id: `question-${id}`, kind: 'user_action', tool: 'AskUserQuestion', arguments: {}, createdAt: 1 }] });
+        const build = (row: ReturnType<typeof heldRun>, sessionEntries: InboxSessionAttentionEntry[]) => buildInboxWorkGroups({ ...EMPTY,
+            sessionEntries, workflowRuns: [row], resolveSession, resolveOriginRunId: readOrigin });
+
+        it('is one entry, the question of its Session, and keeps the Run that Session stands for', () => {
+            const groups = build(heldRun([waiting('review', 'step')]), [question('step')]);
+            expect(shape(groups)).toEqual([{ root: 'run:review-run', items: ['session:home-a:step'] }]);
+            expect(groups[0]?.items[0]).toMatchObject({ foldedUnderRunId: 'review-run', standsForRun: true });
+        });
+        it('is one entry for a permission of its Session', () => {
+            const row = heldRun([waiting('review', 'step')], { heldStep: { kind: 'child_session_permission', invocationId: 'record-review', label: 'Step review', sessionId: 'step' } });
+            expect(shape(build(row, [entry(step, 'review-run')]))[0]?.items).toEqual(['session:home-a:step']);
+        });
+        it('is one entry per Session when two steps ask', () => {
+            const groups = build(heldRun([waiting('one', 'step'), waiting('two', 'step')]), [question('step'), question('step-two')]);
+            expect(shape(groups)[0]?.items).toEqual(['session:home-a:step', 'session:home-a:step-two']);
+        });
+        it('keeps the row of a Run that waits on a second step no listed Session shows', () => {
+            const groups = build(heldRun([waiting('one', 'step'), waiting('two', 'step')]), [question('step')]);
+            expect(shape(groups)[0]?.items).toEqual(['run:review-run', 'session:home-a:step']);
+        });
+        it('keeps the row of a Run that also waits on a real approval step, and names that step', () => {
+            const items = build(heldRun([waiting('one', 'step'), waiting('publish', 'action')]), [question('step'), question('step-two')])[0]!.items;
+            expect(items.map(item => item.key)).toEqual(['run:review-run', 'session:home-a:step', 'session:home-a:step-two']);
+            expect(items[0]).toMatchObject({ heldStepLabel: 'Step publish', heldStepNeed: 'approval' });
+        });
+        it('keeps the row when a result review or an unseen failure needs the person too', () => {
+            for (const facts of [{ heldCount: 1 }, { failureUnseen: true }]) {
+                expect(shape(build(heldRun([waiting('one', 'step')], facts), [question('step')]))[0]?.items[0]).toBe('run:review-run');
+            }
+        });
+        it('keeps the row without calling it an approval when the reader has no such Session', () => {
+            expect(build(heldRun([waiting('review', 'step')]), [])[0]?.items).toMatchObject([
+                { kind: 'workflow_run', heldStepLabel: 'Step review', heldStepNeed: 'review' }]);
+        });
+    });
+
     it('attributes only earlier step failures to the retained Run failure while it waits for retry', () => {
         const runId = 'waiting-for-retry';
         const failedAt = Date.parse('2026-09-08T10:01:00.000Z');

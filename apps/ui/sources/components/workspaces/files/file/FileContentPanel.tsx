@@ -136,8 +136,8 @@ type FileContentPanelProps = {
      * 1-based file lines and 0-based UTF-16 characters. Keep it referentially stable.
      */
     intelligence?: FileCodeIntelligenceBinding | null;
-    /** Room under the code while a phone sheet covers the bottom of the page (P7 name sheet). */
-    codeBottomInset?: number;
+    /** Room after the last line for what floats over the end of a phone's page (its bars, the tab bar, the name sheet). */
+    bottomInset?: number;
     scrollTestID?: string;
     onLayout?: (e: any) => void;
     onContentSizeChange?: (width: number, height: number) => void;
@@ -275,7 +275,7 @@ function FileContentPanelInner({
     liveMoment,
     agentPresence,
     intelligence,
-    codeBottomInset,
+    bottomInset = 0,
     scrollTestID,
     onLayout,
     onContentSizeChange,
@@ -691,7 +691,7 @@ function FileContentPanelInner({
                 intelligence={codeIntelligence}
                 contentPaddingHorizontal={CODE_CANVAS_CONTENT_PADDING}
                 contentPaddingVertical={CODE_CANVAS_CONTENT_PADDING}
-                contentPaddingBottom={codeBottomInset}
+                contentPaddingBottom={bottomInset}
                 externalScrollView={!virtualized && Platform.OS !== 'web' ? externalCodeScrollView : undefined}
                 virtualized={virtualized}
                 scrollToLineId={scroll.lineId}
@@ -735,6 +735,7 @@ function FileContentPanelInner({
                 leadingContent={reviewFileNotes ? <>{reviewFileNotes}{diffLeadingContent}</> : diffLeadingContent}
                 contentPaddingHorizontal={CODE_CANVAS_CONTENT_PADDING}
                 contentPaddingVertical={CODE_CANVAS_CONTENT_PADDING}
+                contentPaddingBottom={bottomInset}
                 externalScrollView={!effectiveDiffVirtualized && Platform.OS !== 'web' ? externalCodeScrollView : undefined}
                 virtualized={effectiveDiffVirtualized}
                 scrollToLineId={scroll.lineId}
@@ -820,7 +821,7 @@ function FileContentPanelInner({
                             style={{
                                 paddingHorizontal: markdownPreviewHorizontalPadding,
                                 paddingTop: markdownPreviewTopPadding,
-                                paddingBottom: markdownPreviewBottomPadding,
+                                paddingBottom: markdownPreviewBottomPadding + bottomInset,
                             }}
                         >
                             <WorkspaceMarkdownView

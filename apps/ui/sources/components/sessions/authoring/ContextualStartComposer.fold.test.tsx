@@ -277,6 +277,19 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await long.unmount();
   });
 
+  it('shows a reviewer switched off in Settings only in search', async () => {
+    const choices = { enabled: true, where: null, selectedIds: new Set<string>(), sections: [{ category: 'newAgent' as const,
+      section: { kind: 'static' as const, id: 'agents', options: [
+        { id: 'claude', label: 'Claude', onSelect: () => undefined },
+        { id: 'codex', label: 'Codex', pick: false, searchOnly: true, disabled: true },
+      ] } }] };
+    const screen = await renderScreen(<Composer source={choices} />);
+    expect(shownIds(screen)).toEqual(['claude']);
+    await screen.update(<Composer source={{ ...choices, search: { value: 'Codex', onChange: () => undefined } }} />);
+    expect(shownIds(screen)).toContain('codex');
+    await screen.unmount();
+  });
+
   it('suggests the first ready choice, waits for an earlier kind that is still being read, and never a person', () => {
     const base = source({ models: 2, sessions: 2, bots: 1 });
     expect(firstReadyWhoOption(base)?.id).toBe('model:0');

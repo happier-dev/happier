@@ -1,8 +1,10 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonMachineLiveStreamSourceAdmitResponseV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1';
-import { MachineInstallationIdentityV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import tweetnacl from 'tweetnacl';
+import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createComputerRoutes } from '@/daemon/computer/routes';
 import { createComputerCaptureSource } from '@/daemon/computer/source';
@@ -36,9 +38,9 @@ describe('personal live stream source admission RPC', () => {
             sourceId, streamFamily: MACHINE_VITALS_STREAM_FAMILY,
             adapter: { start: async () => { throw new Error('Admission must not start sampling'); } },
         });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installation = MachineInstallationIdentityV1Schema.parse({ version: 1, installationId: 'installation', createdAt: 0,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+            publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const handlers = new Map<string, RpcHandler<unknown, unknown>>();
         registerMachineLiveStreamSourceAdmissionHandler({ registerHandler(method, handler) {
             handlers.set(method, handler as RpcHandler<unknown, unknown>);
@@ -93,9 +95,9 @@ describe('personal live stream source admission RPC', () => {
         const broker = createBrowserDaemonControlBroker();
         broker.registerAdapter(runtime.adapter);
         const browser = createBrowserDaemonControlRoutes({ broker, captureRegistry: registry });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installation = MachineInstallationIdentityV1Schema.parse({ version: 1, installationId: 'installation', createdAt: 0,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+            publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const handlers = new Map<string, RpcHandler<unknown, unknown>>();
         registerMachineLiveStreamSourceAdmissionHandler({ registerHandler(method, handler) {
             // Untyped RPC transport boundary; the production request parser and signing are real.
@@ -179,9 +181,9 @@ describe('personal live stream source admission RPC', () => {
         }
     });
     it('signs the real Computer owner admission and refuses owner and other-person sources', async () => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installation = MachineInstallationIdentityV1Schema.parse({ version: 1, installationId: 'installation', createdAt: 0,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+            publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const registry = createMachineLiveStreamCaptureRegistry();
         const admission = { machineId: 'machine', installationId: installation.installationId,
             actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use' as const, encryptionMode: 'plain' as const };
@@ -220,7 +222,7 @@ describe('personal live stream source admission RPC', () => {
                 homeServerIdentityId: 'home', actorAccountId: 'guest', sourceId: sources[0]!.sourceId,
                 sourceOccurrenceId: expect.any(String), streamFamily: 'screen' } } } } });
         if (!result?.result.ok) throw new Error('expected signed admission');
-        expect(verifyMachineInstallationProof({ publicKey: installation.publicKey, payload: result.result.sourceAdmission.payload,
+        expect(verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installation), payload: result.result.sourceAdmission.payload,
             proof: result.result.sourceAdmission.proof })).toBe(true);
         for (const source of sources.slice(1)) expect(await invoke(source.sourceId))
             .toMatchObject({ result: { ok: false, reasonCode: 'capture_source_denied' } });

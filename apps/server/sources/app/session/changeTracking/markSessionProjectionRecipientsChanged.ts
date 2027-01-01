@@ -36,6 +36,8 @@ export async function markSessionProjectionRecipientsChanged(params: {
     hint?: unknown;
     /** False when this writer changed only a projection, not a Follow source fact. */
     followSourceChanged?: boolean;
+    /** Set by the turn owner on the first application of a new current turn. */
+    startedTurn?: Readonly<{ id: string; accountId: string }>;
     /** False only at a writer that changes no Usage rows, transcript counts or publication ceiling. */
     usageAccountingChanged?: false;
     /**
@@ -125,6 +127,7 @@ export async function markSessionProjectionRecipientsChanged(params: {
     await invalidateSessionFollowDestinationsForSourceChangeInTx(params.tx, {
         sourceSessionId: params.sessionId,
         recipientsBySession: destinationRecipients,
+        startedTurn: params.startedTurn,
     });
     return cursors;
 }

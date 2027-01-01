@@ -1,7 +1,9 @@
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionStateFieldApprovalConflict } from '@happier-dev/agents/session/state/metadataWriters';
 import type { MetadataUpdatePort } from '@happier-dev/agents';
 import type { SessionMetadata } from '@happier-dev/protocol/sessions/control/contract';
+import { readSessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { HappyError } from '@/utils/errors/errors';
 import type { Metadata } from '@happier-dev/session-core/state';
 
 function isForbiddenMetadataUpdateError(error: unknown): boolean {
@@ -44,17 +46,19 @@ export function createUiSessionStateMetadataUpdatePort(params: Readonly<{
                 if (error instanceof SessionStateFieldApprovalConflict) {
                     return { ok: false, reason: error.code, effectAttempted: false };
                 }
-                if (isForbiddenMetadataUpdateError(error)) {
-                    return { ok: false, reason: 'forbidden' };
-                }
-                const code = typeof (error as { code?: unknown } | null)?.code === 'string'
-                    ? (error as { code: string }).code
-                    : 'unknown_error';
+                const code = (error instanceof HappyError ? readActionErrorCodeV1(error) : null)
+                    ?? readSessionMetadataMutationFailureCodeV1(error);
                 if (code === 'metadata_tuple_conflict') return { ok: false, reason: 'conflict' };
                 if (code === 'unsupported' || code === 'conflict' || code === 'forbidden' || code === 'unknown_error') {
                     return { ok: false, reason: code };
                 }
-                return { ok: false, reason: 'unknown_error' };
+                if (code === 'session_metadata_update_failed') {
+                    return { ok: false, reason: isForbiddenMetadataUpdateError(error) ? 'forbidden' : 'unknown_error' };
+                }
+                throw createActionExecuteFailureError({
+                    ok: false, errorCode: code, error: code,
+                    failureCause: { ...projectActionFailureCauseV1(error, 'session.metadata_update'), errorCode: code },
+                });
             }
         },
     };

@@ -141,7 +141,7 @@ function readRetainedPreview(state: ReturnType<typeof storage.getState>, serverI
     shareToolNames: prefs.shareToolNames,
     shareToolArgs: prefs.shareToolArgs,
     shareFilePaths: prefs.shareFilePaths,
-  });
+  }, state.sessions[sessionId]?.ownerAccountId);
   return preview.text && preview.role
     ? { role: preview.role, text: preview.text, createdAt: last.createdAt ?? null }
     : undefined;

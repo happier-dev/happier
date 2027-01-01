@@ -1,4 +1,4 @@
-import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { join } from 'node:path';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -182,11 +182,11 @@ describe('registry native GitHub credentials after Machine admission', () => {
       const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
       const requester = scenario === 'custodian' || scenario === 'custodian-missing-role' || scenario === 'no-login' || scenario === 'invalid-selection'
         ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
-      const installation = nacl.sign.keyPair();
+      const installation = installationKeyPairFixture();
       const readsFiles = scenario === 'manage-files';
       const copiesBoard = scenario === 'manage-store-board';
       const hasConnectedAccount = scenario === 'manage-connected' || readsFiles;
-      const machine = await db.machine.create({ data: { id: `registry-${owner.id}`, accountId: owner.id, installationId: 'registry-installation', installationPublicKey: new Uint8Array(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(installation.publicKey)), active: true,
+      const machine = await db.machine.create({ data: { id: `registry-${owner.id}`, accountId: owner.id, installationId: 'registry-installation', installationPublicKey: new Uint8Array(installation.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(installation.publicKey)), active: true,
         metadata: encodePlainMachineStoredContent({ host: 'registry-host', platform: 'linux', happyCliVersion: 'test',
           homeDir: plugins.happyHomeDir, happyHomeDir: plugins.happyHomeDir }),
         daemonState: encodePlainMachineStoredContent({ status: 'running' }),
@@ -369,7 +369,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
         onTestFinished(() => socket.close());
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
           version: 1, installationId: 'registry-installation', createdAt: 1,
-          publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+          publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
           privateKey: Buffer.from(installation.secretKey).toString('base64url'),
         });
       }

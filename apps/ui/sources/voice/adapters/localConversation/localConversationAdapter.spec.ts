@@ -155,7 +155,8 @@ describe('local conversation voice adapter', () => {
     const selected = storage.getState().settings.voice;
     expect(adapter.resolveSurfaceCapabilities?.(selected)).toEqual({ allowsGlobalStart: true,
       controlSessionScope: 'global', requiresVoiceAgentFeature: true, bargeInEnabled: true, cancelResponse: 'immediate',
-      textReplies: true, canUseBrowserTools: true, holdToTalk: true });
+      // The default recognizer hears finished recordings, so a reply is stopped with a button.
+      hearsWhileSpeaking: false, textReplies: true, canUseBrowserTools: true, holdToTalk: true });
     // A stored `local_direct` id folds into this adapter's own configuration at parse
     // (f5d18447478), so the next selection here is a different provider.
     expect(adapter.resolveSurfaceCapabilities?.({ ...selected, providerId: 'happier.voice.openai/realtime-openai' }))
@@ -704,14 +705,14 @@ describe('local conversation voice adapter', () => {
           if (watch === 'region') receive({ status: 'frame', width: 1, height: 1, rgba: new Uint8Array([255, 0, 0, 255]) });
           return () => {};
         }, undefined, false);
-        expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: watch === 'region' ? 'changed' : 'watching' });
+        expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: watch === 'region' ? 'changed' : 'watching', area: 'whole_picture' });
         if (watch === 'region') expect(feature.regionWatch.readSpoken()).toBe(true);
       }
       const report = watch === 'active region'
         ? (await import('@/voice/visual/resolveComputerRegionWatchMessage')).resolveComputerRegionWatchMessage({
-          kind: 'region', status: 'unavailable', code: 'target_unavailable',
+          kind: 'region', status: 'unavailable', code: 'target_unavailable', area: 'whole_picture',
         })
-        : t(watch === 'run' ? 'voicePresence.runWatch.finished' : 'voicePresence.heldPicture.changed');
+        : t(watch === 'run' ? 'voicePresence.runWatch.finished' : 'voicePresence.heldPicture.screenChanged');
       const spoken = () => expoSpeechSpeak.mock.calls.map(([text]) => text);
       expect(spoken()).not.toContain(report);
 
@@ -764,8 +765,9 @@ describe('local conversation voice adapter', () => {
       expect(adapter.getSnapshot()).toMatchObject({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
         status: 'connected', mode: 'idle', canStop: true });
       await interruption;
+      // The microphone was open before the reply, so Voice listens again.
       expect(adapter.getSnapshot()).toMatchObject({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-        status: 'connected', mode: 'idle', canStop: true });
+        status: 'connected', mode: 'listening', canStop: true });
       expect(localVoiceAgentRpc.readRetainedRun()?.status).toBe('running');
     } finally {
       read.resolve(ExecutionRunTurnStreamReadResponseSchema.parse({ streamId: 'stream-1', events: [], nextCursor: 0, done: true }));

@@ -6,6 +6,38 @@ import type { ProjectDefinitionDetectionV1 } from '@happier-dev/protocol/workspa
 import { inspectProjectImportCandidates, resolveProjectDevcontainerSelection, resolveProjectToolchainSelection, resolveProjectNativeCommand } from './projectNativeResolution';
 
 describe('project native resolution', () => {
+    it('runs newer-pinned scripts and services with Yarn Classic without changing their reviewed invocation', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'native-yarn-classic-'));
+        const source = { kind: 'native', tool: 'package_script', file: 'package.json', target: 'dev' } as const;
+        const packageJson = join(root, 'package.json');
+        const scripts = { dev: 'echo YARN_SCRIPT_READY' };
+        const runtimeOverlay = { PATH: join(root, 'bin') };
+        const installed = (version: string) => ({
+            resolveTool: async () => ({ executablePath: join(root, 'runtime'), version, environmentOverlay: runtimeOverlay }),
+        });
+        const io = installed('1.22.22');
+        try {
+            await writeFile(packageJson, JSON.stringify({ packageManager: 'yarn@4.6.0', scripts }));
+            const packageManagerVersion = { tool: 'yarn', requestedVersion: '4.6.0', installedVersion: '1.22.22' };
+            for (const usage of ['script', 'service'] as const) {
+                const result = await resolveProjectNativeCommand({ root, source, usage, io });
+                expect.soft(result).toMatchObject({ kind: 'resolved', packageManagerVersion,
+                    environmentOverlay: { ...runtimeOverlay, SKIP_YARN_COREPACK_CHECK: '1' } });
+                expect.soft(result.kind === 'resolved' && result.reviewInvocation).toEqual({ args: ['run', 'dev'] });
+            }
+            expect(await resolveProjectNativeCommand({ root, source, usage: 'setup', io }))
+                .toEqual({ kind: 'refused', reason: 'unavailable', code: 'native_tool_version_mismatch', packageManagerVersion });
+
+            for (const [packageManager, version] of [
+                ['yarn@4.6.0', '1.22.20'], ['yarn@4.6.0', '4.7.0'], ['yarn@1.22.19', '1.22.22'],
+                ['yarn@1.22.22', '1.22.22'], ['npm@10.9.0', '11.21.3'], [undefined, '1.22.22'],
+            ] as const) {
+                await writeFile(packageJson, JSON.stringify({ packageManager, scripts }));
+                const result = await resolveProjectNativeCommand({ root, source, usage: 'script', io: installed(version) });
+                expect(result.kind === 'resolved' && result.environmentOverlay).toEqual(runtimeOverlay);
+            }
+        } finally { await rm(root, { recursive: true, force: true }); }
+    });
     it('matches the installed version of an integrity-qualified package manager in Imports and Setup', async () => {
         const root = await mkdtemp(join(tmpdir(), 'native-manager-reference-'));
         try {

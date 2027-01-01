@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 import type { RegistryProvenanceV1 } from '@happier-dev/protocol/registries';
-import { projectStoreThemeCard, projectStoreThemeCoverageFacts, projectStoreThemeListingFacts, themeSummaryMatchesMode, groupInstalledStoreThemes, projectInstalledStoreThemeRows } from './storeThemes';
+import { projectStoreThemeCard, projectStoreThemeCoverageFacts, projectStoreThemeListingFacts, themeMatchesMode, groupInstalledStoreThemes, projectInstalledStoreThemeRows } from './storeThemes';
 import { parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { projectThemeLibraryEntry } from '@/theme/profiles/themeProfilePresentation';
 import { t } from '@/text';
@@ -15,21 +15,24 @@ function entry(id: string, contributionId: string, own = false) {
 }
 
 describe('Store theme metadata projection', () => {
-    it('keeps unknown-mode listings in Any without claiming either mode or inventing a miniature', () => {
-        expect(themeSummaryMatchesMode(summary, null)).toBe(true);
-        expect(themeSummaryMatchesMode(summary, 'light')).toBe(false);
-        expect(themeSummaryMatchesMode(summary, 'dark')).toBe(false);
+    it('keeps unknown-mode listings under every filter until their own faces say otherwise, without inventing a miniature', () => {
+        expect(themeMatchesMode(summary, null)).toBe(true);
+        expect(themeMatchesMode(summary, 'light')).toBe(true);
+        expect(themeMatchesMode(summary, 'dark')).toBe(true);
+        expect(themeMatchesMode(summary, 'dark', [{ mode: 'dark' }])).toBe(true);
+        expect(themeMatchesMode(summary, 'light', [{ mode: 'dark' }])).toBe(false);
         expect(projectStoreThemeCard(summary, 'Open VSX').faces).toEqual([]);
         const unknown = { ...summary, themeMetadata: { includes: [{ key: 'unclassified', label: 'Unclassified' }] } };
-        expect(themeSummaryMatchesMode(unknown, 'dark')).toBe(false);
+        expect(themeMatchesMode(unknown, 'dark')).toBe(true);
+        expect(themeMatchesMode(unknown, 'dark', [{ mode: 'light' }])).toBe(false);
         expect(projectStoreThemeCard(unknown, 'Open VSX').summary).toBe('');
     });
 
     it('uses published face modes and miniatures without loading documents', () => {
         const dark = entry('dark', 'dark').miniature;
         const item = { ...summary, themeMetadata: { includes: [{ key: 'dark', label: 'Midnight', mode: 'dark' as const }], preview: [dark] } };
-        expect(themeSummaryMatchesMode(item, 'dark')).toBe(true);
-        expect(themeSummaryMatchesMode(item, 'light')).toBe(false);
+        expect(themeMatchesMode(item, 'dark')).toBe(true);
+        expect(themeMatchesMode(item, 'light')).toBe(false);
         expect(projectStoreThemeCard(item, 'Catalog').faces).toBe(item.themeMetadata.preview);
         expect(projectStoreThemeCard(item, 'Catalog').summary).toBe(t('themeCard.dark'));
     });

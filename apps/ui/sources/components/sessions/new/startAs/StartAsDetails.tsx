@@ -12,9 +12,26 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import type { StartAsFact, StartAsListRow } from './startAsPickerTypes';
+import { useStartAccountUsage } from './useStartAccountUsage';
+
+type FactsProps = Readonly<{ facts: ReadonlyArray<StartAsFact>; testID?: string }>;
 
 /** The facts of a start ("Sets", "From your composer"), in columns: one owner draws facts, `HappierMetadata`. */
-export function StartAsFacts(props: Readonly<{ facts: ReadonlyArray<StartAsFact>; testID?: string }>) {
+export function StartAsFacts(props: FactsProps) {
+    const named = props.facts.find((fact) => fact.usageOf)?.usageOf;
+    return named ? <FactsWithUsage {...props} of={named} /> : <FactColumns {...props} />;
+}
+
+/** Only a start that names an account of the person's own looks at the usage in hand. */
+function FactsWithUsage(props: FactsProps & Readonly<{ of: NonNullable<StartAsFact['usageOf']> }>) {
+    const usage = useStartAccountUsage(props.of.account, props.of.serverId, props.of.modelId);
+    const { value, asOf } = usage ?? {};
+    const facts = React.useMemo(() => value === undefined ? props.facts : props.facts.flatMap((fact): StartAsFact[] => fact.usageOf
+        ? [fact, { id: 'accountUsage', label: t('instrument.quota.popoverTitle'), value, source: asOf }] : [fact]), [asOf, props.facts, value]);
+    return <FactColumns facts={facts} testID={props.testID} />;
+}
+
+function FactColumns(props: FactsProps) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const styles = stylesheet;
@@ -38,10 +55,6 @@ export function StartAsFacts(props: Readonly<{ facts: ReadonlyArray<StartAsFact>
     return <CorePluginUiPresentationScope inherit><HappierMetadata presentation="columns" theme={pluginTheme} entries={entries} testID={props.testID} /></CorePluginUiPresentationScope>;
 }
 
-/** The whole start already says what a chosen Preset sets, and what a hand choice replaced in it. */
-const isWholeStart = (row: StartAsListRow, startFacts: ReadonlyArray<StartAsFact> | undefined) =>
-    startFacts !== undefined && row.kind === 'preset';
-
 /** What a start with this row applies: everything with its source once it is chosen, before that what the composer adds. */
 export function StartAsRowFacts(props: Readonly<{
     row: StartAsListRow;
@@ -50,15 +63,20 @@ export function StartAsRowFacts(props: Readonly<{
     testID: string;
 }>) {
     const { row, startFacts } = props;
-    const sets = row.details.setsFactIds ?? [];
-    const facts = (startFacts ?? props.composerFacts).filter((fact) => isWholeStart(row, startFacts) || !sets.includes(fact.id));
+    // A Preset of your own is one list of its setup; a Crew, a Role and the plain default add to what the composer says.
+    const startsWith = row.details.startsWith ?? [];
+    const own = startsWith.length > 0;
+    const sets = [...(row.details.setsFactIds ?? []), ...startsWith.map((fact) => fact.id)];
+    // The whole start of a chosen Preset already says what it sets, and what a hand choice replaced in it.
+    const facts = startFacts && row.kind === 'preset' ? startFacts
+        : [...startsWith, ...(startFacts ?? props.composerFacts).filter((fact) => !sets.includes(fact.id))];
     if (facts.length === 0) return null;
-    // A Preset of your own starts with its setup; a Crew, a Role and the plain default add to what the composer says.
-    const own = isWholeStart(row, startFacts) && sets.length > 0;
+    // "From your composer" already says whose choice these are; only another source is named there.
+    const shown = own ? facts : facts.map((fact) => fact.chosenHere ? { ...fact, source: undefined } : fact);
     return (
         <View style={stylesheet.facts}>
             <Text style={stylesheet.sectionTitle}>{t(own ? 'newSession.startAs.startsWith' : 'newSession.startAs.fromComposer')}</Text>
-            <StartAsFacts facts={facts} testID={props.testID} />
+            <StartAsFacts facts={shown} testID={props.testID} />
         </View>
     );
 }
@@ -77,7 +95,6 @@ export function StartAsDetailsBody(props: Readonly<{
 }>) {
     const styles = stylesheet;
     const { row, startFacts, titled = true } = props;
-    const sections = isWholeStart(row, startFacts) ? row.details.sections.filter((section) => section.id !== 'sets') : row.details.sections;
     return (
         <ScrollView testID={`start-as-details:${row.kind}:${row.id}`} contentContainerStyle={styles.body}>
             {titled || row.unavailable || row.details.description ? <View style={styles.head}>
@@ -91,7 +108,7 @@ export function StartAsDetailsBody(props: Readonly<{
                 </Link> : null}
                 {row.details.description ? <Text style={styles.description}>{row.details.description}</Text> : null}
             </View> : null}
-            {sections.map((section) => (
+            {row.details.sections.map((section) => (
                 <View key={section.id} style={styles.section}>
                     {section.title ? <Text style={styles.sectionTitle}>{section.title}</Text> : null}
                     {section.content}

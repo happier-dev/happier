@@ -1,5 +1,6 @@
 import { MachineContentRootUpgradeSlotV1Schema } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
+import { readEndedMachineSignInIdsInTx } from "@/app/auth/accountSignIns";
 import type { Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/db";
 import { encodeCanonicalBase64Url } from "@happier-dev/protocol/machines/peer/mediation/strictBase64Url";
@@ -58,11 +59,22 @@ export async function requiresLegacyMachineRegistrationRePairInTx(
     accountId: string,
     machineId: string,
 ): Promise<boolean> {
+    const ids = await listLegacyMachineRegistrationRePairIdsInTx(tx, accountId, [machineId]);
+    return ids.has(machineId);
+}
+
+/** Read the one readiness decision for a Machine projection batch. */
+export async function listLegacyMachineRegistrationRePairIdsInTx(
+    tx: Tx,
+    accountId: string,
+    machineIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+    if (machineIds.length === 0) return new Set();
     // Defer this import. The predecessor cohort depends on authentication, which reads Machine admission.
     const { ownPersistentMachinePredecessorWhere } = await import("./machinePredecessorInstallations");
-    const row = await tx.machine.findFirst({
+    const rows = await tx.machine.findMany({
         where: {
-            id: machineId, accountId, ...ownPersistentMachinePredecessorWhere,
+            id: { in: [...machineIds] }, accountId, ...ownPersistentMachinePredecessorWhere,
             account: { encryptionMode: "e2ee", accountScopedWriteV2At: { not: null } },
         },
         select: {
@@ -70,8 +82,25 @@ export async function requiresLegacyMachineRegistrationRePairInTx(
             signInId: true, dataEncryptionKey: true, contentRootUpgradeV1: true,
         },
     });
-    if (!row || isPlainMachineDataKeyMarker(row.dataEncryptionKey)) return false;
-    const { readAdmittedAccountPqEnrollmentInTx } = await import("@/app/encryption/accountContentKeyAdmission");
-    const enrollment = await readAdmittedAccountPqEnrollmentInTx(tx, accountId);
-    return !enrollment || !isMachineContentRootUpgradeReady(row, enrollment.binding);
+    const candidates = rows.filter(row => !isPlainMachineDataKeyMarker(row.dataEncryptionKey));
+    if (candidates.length === 0) return new Set();
+    const { readCurrentAccountPqBindingInTx } = await import("@/app/encryption/accountContentKeyAdmission");
+    const current = await readCurrentAccountPqBindingInTx(tx, accountId);
+    if (!current) return new Set(candidates.map(row => row.id));
+    return new Set(candidates.flatMap(row => isMachineContentRootUpgradeReady(row, current.binding) ? [] : [row.id]));
+}
+
+/** Read the one pairing-status decision for eligible owned Machines. */
+export async function listMachinePairingRequiredIdsInTx(
+    tx: Tx,
+    accountId: string,
+    machines: readonly Readonly<{ id: string; signInId: string | null; legacySignInsRevoked: boolean }>[],
+): Promise<ReadonlySet<string>> {
+    if (machines.length === 0) return new Set();
+    const endedSignIns = await readEndedMachineSignInIdsInTx(tx, accountId,
+        machines[0]?.legacySignInsRevoked === true, machines.map(machine => machine.signInId));
+    const contentRootPairingRequiredIds = await listLegacyMachineRegistrationRePairIdsInTx(tx, accountId,
+        machines.map(machine => machine.id));
+    return new Set(machines.flatMap(machine =>
+        contentRootPairingRequiredIds.has(machine.id) || endedSignIns.has(machine.signInId) ? [machine.id] : []));
 }

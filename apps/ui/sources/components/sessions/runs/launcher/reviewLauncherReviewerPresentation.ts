@@ -98,7 +98,7 @@ export function resolveReviewLauncherRoleChoice(role: RoleRailItem, choices: rea
     });
     const { agentTargetKey } = role;
     if (agentTargetKey) return ready.find(({ choice }) => choiceRunsAgent(choice, agentTargetKey))?.choice ?? null;
-    const restricted = role.handsOff ? ready.filter(({ writes }) => writes === 'as_role') : [];
+    const restricted = role.workspaceWrites === 'deny' ? ready.filter(({ writes }) => writes === 'as_role') : [];
     const candidates = restricted.length > 0 ? restricted : ready;
     return (candidates.find(({ choice }) => choice.targetKey === preferredTargetKey) ?? candidates[0])?.choice ?? null;
 }

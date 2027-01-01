@@ -61,7 +61,7 @@ describe('resolveEntrySessionWorkspace', () => {
         const source = createTestkitPrepareReviewWorkspace({ results: [unavailable] });
         expect(await resolveEntrySessionWorkspace(source.deps, REQUEST)).toEqual({ status: 'failed', failure: {
             reason: 'failed', retryable: true,
-            failure: { codes: ['checkout_unavailable'], requestId: 'workspace-17' },
+            failure: { codes: ['checkout_unavailable'], requestId: 'workspace-17', source: unavailable.failure },
         } });
     });
     it('prepares a native-bound workspace without a synthetic selected connected account', async () => {
@@ -241,10 +241,10 @@ describe('resolveEntrySessionWorkspace', () => {
     it('maps every non-prepared arm to a typed failure that yields no directory', async () => {
         const arms: readonly (readonly [
             TriagePrepareReviewWorkspaceResultV1,
-            Readonly<{ reason: 'refused' | 'failed'; retryable: boolean }>,
+            Readonly<{ reason: 'refused' | 'failed'; retryable: boolean; failure?: Readonly<{ codes: readonly string[] }> }>,
         ])[] = [
             [{ kind: 'workspaceRequired' }, { reason: 'refused', retryable: false }],
-            [{ kind: 'workspaceMismatch' }, { reason: 'refused', retryable: false }],
+            [{ kind: 'workspaceMismatch' }, { reason: 'refused', retryable: false, failure: { codes: ['workspaceMismatch'] } }],
             [{ kind: 'unsupported' }, { reason: 'refused', retryable: false }],
             [{ kind: 'unavailable', reason: 'account' }, { reason: 'failed', retryable: true }],
             [{ kind: 'unavailable', reason: 'machine' }, { reason: 'failed', retryable: true }],
@@ -252,9 +252,9 @@ describe('resolveEntrySessionWorkspace', () => {
             // A moved instance, pull request or head means the request carries a
             // stale observation. Repeating it unchanged must never succeed: the
             // user re-observes and starts again.
-            [{ kind: 'refused', reason: 'instanceMoved' }, { reason: 'refused', retryable: false }],
-            [{ kind: 'refused', reason: 'pullRequestMoved' }, { reason: 'refused', retryable: false }],
-            [{ kind: 'refused', reason: 'observedHeadMoved' }, { reason: 'refused', retryable: false }],
+            [{ kind: 'refused', reason: 'instanceMoved' }, { reason: 'refused', retryable: false, failure: { codes: ['instanceMoved'] } }],
+            [{ kind: 'refused', reason: 'pullRequestMoved' }, { reason: 'refused', retryable: false, failure: { codes: ['pullRequestMoved'] } }],
+            [{ kind: 'refused', reason: 'observedHeadMoved' }, { reason: 'refused', retryable: false, failure: { codes: ['observedHeadMoved'] } }],
         ];
 
         for (const [result, failure] of arms) {

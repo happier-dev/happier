@@ -84,7 +84,7 @@ async function measure(viewers: readonly string[]) {
                     routeKind: 'server_relay', sourceMachineId: 'machine', targetMachineId: 'viewer', streamId,
                     streamFamily: 'browser.streamed', sourceId, iat: 1_000, exp: 61_000,
                     aud: 'happier-live-stream-relay-authorization' },
-                    signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AQID' } } }, 'present_user'))
+                    signature: { keyId: 'key', alg: 'ml-dsa-65', valueBase64Url: 'AQID' } } }, 'present_user'))
                 .toEqual({ ok: true, streamId });
         }
         serverCpuUs = 0;

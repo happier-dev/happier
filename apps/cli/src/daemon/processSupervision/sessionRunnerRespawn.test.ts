@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TrackedSession } from '@/daemon/types';
 import {
   SPAWN_SESSION_ERROR_CODES,
+  type SpawnSessionErrorCode,
   type SpawnSessionOptions,
 } from '@/session/shared/spawnSessionContract';
 
@@ -114,14 +115,17 @@ describe('createSessionRunnerRespawnManager', () => {
     }
   });
 
-  it.each([
-    SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
-    SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
-    SPAWN_SESSION_ERROR_CODES.BACKEND_DISABLED,
-    SPAWN_SESSION_ERROR_CODES.SESSION_INITIAL_ACCESS_NOT_AUTHENTICATED,
-    SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
-    SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING,
-  ])('settles an awaiting restart after one permanent replacement refusal (%s)', async errorCode => {
+  it.each<{ errorCode: SpawnSessionErrorCode; expectedCode: string }>([
+    ...[
+      SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
+      SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
+      SPAWN_SESSION_ERROR_CODES.BACKEND_DISABLED,
+      SPAWN_SESSION_ERROR_CODES.SESSION_INITIAL_ACCESS_NOT_AUTHENTICATED,
+      SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
+      SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING,
+    ].map(errorCode => ({ errorCode, expectedCode: String(errorCode) })),
+    { errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, expectedCode: 'team_credential_access_removed' },
+  ])('settles an awaiting restart after one permanent replacement refusal ($expectedCode)', async ({ errorCode, expectedCode }) => {
     vi.useFakeTimers();
     const failure = { ok: false, status: 'partial_failure' } as const;
     const handoff = createVersionRuntimeRefreshAttemptHandoff<RestartSessionRunnerCompletion>({
@@ -131,7 +135,13 @@ describe('createSessionRunnerRespawnManager', () => {
       processCommandHash: 'runner-command', processStartTimeMs: 100,
       spawnOptions: { directory: '/repo', resume: 'vendor-session' } };
     const target = { sessionId: 'signed-out', previousPid: tracked.pid, tracked };
-    const spawnSession = vi.fn(async () => ({ type: 'error' as const, errorCode, errorMessage: 'User action required' }));
+    const spawnSession = vi.fn(async () => ({
+      type: 'error' as const, errorCode, errorMessage: 'User action required',
+      ...(expectedCode === 'team_credential_access_removed' ? {
+        errorDetail: { kind: 'session_creation_team_credential_refused',
+          code: 'session_team_credential_binding_rejected', reason: 'access_removed' },
+      } : {}),
+    }));
     const terminal = vi.fn(({ reason, detail }: Parameters<NonNullable<Parameters<typeof createSessionRunnerRespawnManager>[0]['onRespawnTerminal']>>[0]) => {
       handoff.settle(target.sessionId, target.previousPid, buildVersionRuntimeRefreshTerminalCompletion(reason, detail));
     });
@@ -154,10 +164,10 @@ describe('createSessionRunnerRespawnManager', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       expect(spawnSession).toHaveBeenCalledTimes(1);
       expect(terminal).toHaveBeenCalledTimes(1);
-      expect(terminal.mock.calls[0]?.[0]).toMatchObject({ detail: errorCode });
+      expect(terminal.mock.calls[0]?.[0]).toMatchObject({ detail: expectedCode });
       expect(settled).toBe(true);
       await expect(restart).resolves.toMatchObject({ signaled: true,
-        completion: { ok: false, status: 'spawn_failed', diagnostics: { errorCode } } });
+        completion: { ok: false, status: 'spawn_failed', diagnostics: { errorCode: expectedCode } } });
       expect(handoff.hasPending()).toBe(false);
     } finally {
       manager.markStopRequested(target.sessionId, { reason: 'test_cleanup', requestedAtMs: 1_000 });

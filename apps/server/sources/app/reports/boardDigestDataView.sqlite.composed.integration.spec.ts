@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -134,10 +135,10 @@ describe("a Board digest with a Data View (SQLite integration)", () => {
             ...(mode === "e2ee" ? createSignedAccountContentBinding(publicKey, tweetnacl.sign.keyPair.fromSeed(secret)) : {}) } });
         if (mode === "e2ee") await enrollE2eeFixtureAccount(person.id, secret);
         const stranger = await db.account.create({ data: { encryptionMode: "plain" } });
-        const signingKey = tweetnacl.sign.keyPair();
+        const signingKey = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: person.id, active: true, installationId,
-            installationPublicKey: new Uint8Array(signingKey.publicKey), metadataVersion: 1,
+            installationMlDsa65PublicKey: new Uint8Array(signingKey.publicKey), metadataVersion: 1,
             metadata: encodePlainMachineStoredContent({ host: "controller", platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/controller", happyHomeDir: "/home/controller/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64") } });

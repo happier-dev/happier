@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { act, createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import type { StoreSearchState } from './StoreSearch';
@@ -36,6 +36,16 @@ it('binds native Software job and category membership by exact choice rather tha
     expect(facts[0]?.fields).toMatchObject({ category: [storeEditorialGroupKey('curated', 'development')],
         job: [storeEditorialGroupKey('curated', 'develop')] });
     expect(facts[1]?.fields).toMatchObject({ category: [], job: [] });
+});
+
+it('names a category filter as the Store does, and keeps a publisher’s own words', async () => {
+    const { t } = await import('@/text');
+    const { useStoreFilterFieldsForSources } = await import('./catalog/useStoreFilterFields');
+    const hook = await renderHook(() => useStoreFilterFieldsForSources([], []));
+    const label = hook.getCurrent().category.valueLabel;
+    expect(label('Design template')).toBe(t('capabilities.store.kinds.designTemplate.title'));
+    expect(label('editorial-systems')).toBe('editorial-systems');
+    await hook.unmount();
 });
 
 it('filters by the admitted verification fact rather than creator name or listing text', async () => {

@@ -186,6 +186,15 @@ function resolveRowAnchor<Item>(layout: PageCollectionLayout<Item>, anchor: Page
   return at === undefined || at >= layout.cells.length ? undefined : Math.max(0, layout.top + layout.offsetAt(at) + anchor.inset);
 }
 
+/** The first drawn row, while the page still shows what stands above the list: rows put before it leave it where it is. */
+function readPrependAnchor<Item>(previous: PageCollectionLayout<Item>, next: PageCollectionLayout<Item>, offset: number,
+  viewport: Readonly<{ top: number; bottom: number }> | null | undefined): PageRowAnchor | undefined {
+  const key = previous.cells[0]?.keys[0];
+  if (key === undefined || (next.cellOfKey.get(key) ?? 0) === 0) return undefined;
+  if (viewport == null || previous.top - offset >= viewport.bottom - viewport.top) return undefined;
+  return { key, inset: offset - previous.top };
+}
+
 /**
  * The cells' draw units, read once per layout: each run of one sheet (`unit`) or a lone cell, its cells before the
  * sheet (its heading), where its in-sheet cells start, and which unit and cell each row key sits in. A window update then
@@ -356,6 +365,8 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     + (at < split ? 0 : sideBySide ? -leadHeight : stackedGap), [leadHeight, placement, sideBySide, split, stackedGap]);
   const totalHeight = sideBySide ? Math.max(leadHeight, placement.total - leadHeight) : placement.total + stackedGap;
   const lastLayout = useRef<PageCollectionLayout<Item> | null>(null);
+  // The row older rows were put before, and where the page went for it: it stays put while those rows are measured.
+  const heldOnPrepend = useRef<Readonly<{ anchor: PageRowAnchor; offset: number }> | null>(null);
   const wasPresented = useRef(false);
   const captureAnchor = useCallback<HappierRetainedScrollAnchorReaderInternal>(offset => {
     const previous = lastLayout.current;
@@ -387,10 +398,19 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     if (!continuous || previous === null || (previous.offsetAt === orderedOffsetAt && previous.top === readingTop)) return;
     const offset = scroll?.readOffset() ?? tracker.getVisibleWindow?.()?.top;
     if (offset === undefined) return;
-    const anchor = readRowAnchor(previous, offset);
+    const held = heldOnPrepend.current;
+    // Any other offset means that the reader scrolled on.
+    const stays = held !== null && Math.abs(held.offset - offset) <= 1 ? held.anchor : undefined;
+    const reading = stays ?? readRowAnchor(previous, offset);
+    const prepended = reading === undefined && request.preserveVisibleContentPositionOnPrepend === true
+      ? readPrependAnchor(previous, layout, offset, tracker.getVisibleWindow?.()) : undefined;
+    const anchor = reading ?? prepended;
     const target = anchor === undefined ? undefined : resolveRowAnchor(layout, anchor);
+    const hold = stays ?? prepended;
+    heldOnPrepend.current = hold === undefined || target === undefined ? null : { anchor: hold, offset: target };
     if (target !== undefined && target !== offset) scrollToOffset?.(target);
-  }, [cellIndex, cells, orderedOffsetAt, placement, presented, readingTop, scroll, scrollToOffset, sideBySide, split, tracker]);
+  }, [cellIndex, cells, orderedOffsetAt, placement, presented, readingTop, request.preserveVisibleContentPositionOnPrepend, scroll, scrollToOffset,
+    sideBySide, split, tracker]);
   const position = useCallback((offset: number) => {
     if (presented && top !== undefined) scrollToOffset?.(Math.max(0, top + offset));
   }, [presented, scrollToOffset, top]);

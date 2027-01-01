@@ -190,6 +190,27 @@ describe('ActionInputFields', () => {
         expect(onPatch).toHaveBeenCalledWith({ savedQuery: replacement });
     });
 
+    it('says that a saved Preset is not among the choices instead of reading as not chosen', async () => {
+        const field = effectiveField({ path: 'profileId', title: 'Preset', widget: 'select',
+            optionsSourceId: 'sessions.spawn.profiles.available' });
+        const renderField = (state: import('./inputFieldOptionsStore').InputFieldOptionsState, profileId?: string) => (
+            <ActionInputFields fields={[field]} input={{ profileId }} frame="none" editable
+                resolveFieldOptions={Object.assign(() => state.options, { state: () => state })} onPatch={vi.fn()} />
+        );
+        const ready = { status: 'ready', options: [{ label: 'Careful reviewer', value: 'preset-1' }] } as const;
+        const screen = await renderScreen(renderField(ready, 'preset-1'));
+        expect(screen.getTextContent()).toContain('Careful reviewer');
+
+        await screen.update(renderField(ready, 'preset-gone'));
+        expect(screen.getTextContent()).toContain('common.unavailable');
+        expect(screen.getTextContent()).not.toContain('preset-gone');
+
+        await screen.update(renderField({ status: 'loading', options: [] }, 'preset-gone'));
+        expect(screen.getTextContent()).not.toContain('common.unavailable');
+        await screen.update(renderField(ready));
+        expect(screen.getTextContent()).not.toContain('common.unavailable');
+    });
+
     it('holds a dependent choice field closed until the field it reads from is chosen, without a failure line', async () => {
         const machine = effectiveField({ path: 'machineId', title: 'Machine', widget: 'select', optionsSourceId: 'sessions.spawn.machines.available' });
         const profile = effectiveField({ path: 'profileId', title: 'Browser profile', widget: 'select',

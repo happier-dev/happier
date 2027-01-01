@@ -83,7 +83,7 @@ export function WorkflowImportReview(props: Readonly<{
                         role="listitem"
                         testID={`workflow-import-issue-${index}`}
                     >
-                        <Text style={styles.issueMessage}>{formatWorkflowIssueText(issue)}</Text>
+                        <Text style={styles.issueMessage}>{formatWorkflowIssueText(issue, repairDraft)}</Text>
                         <Text selectable style={styles.issuePath}>{issue.path || '/'}</Text>
                     </View>
                 ))}

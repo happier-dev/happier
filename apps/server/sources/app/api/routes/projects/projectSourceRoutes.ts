@@ -36,14 +36,14 @@ function defaultsResultStatus(result: ProjectDeploymentDefaultsOutputV1): 200 | 
         : result.error === 'project_defaults_access_denied' ? 403
         : result.error === 'project_defaults_conflict' || result.error === 'project_defaults_content_unavailable' ? 409 : 400;
 }
-function resultStatus(result: { ok: boolean; error?: 'source_invalid' | 'source_unavailable' }): 200 | 400 | 404;
-function resultStatus(result: { ok: boolean; error?: 'source_invalid' | 'source_unavailable' | 'source_access_denied' | 'source_conflict' }): 200 | 400 | 403 | 404 | 409;
+function resultStatus(result: { ok: boolean; error?: 'source_invalid' | 'source_unavailable' | 'team_authentication_required' }): 200 | 400 | 403 | 404;
+function resultStatus(result: { ok: boolean; error?: 'source_invalid' | 'source_unavailable' | 'source_access_denied' | 'source_conflict' | 'team_authentication_required' }): 200 | 400 | 403 | 404 | 409;
 function resultStatus(result: { ok: boolean; error?: string }): 200 | 400 | 403 | 404 | 409 | 503;
 function resultStatus(result: { ok: boolean; error?: string }): 200 | 400 | 403 | 404 | 409 | 503 {
     return result.ok ? 200
     : result.error === 'source_conflict'
         || PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1.some(code => code === result.error) ? 409
-    : result.error === 'source_access_denied' ? 403
+    : result.error === 'source_access_denied' || result.error === 'team_authentication_required' ? 403
     : result.error === 'source_unavailable' ? 404
     : result.error === 'artifact_unavailable' || result.error === 'source_backend_unavailable' ? 503 : 400;
 }

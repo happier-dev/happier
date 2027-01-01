@@ -12,6 +12,7 @@ import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 export type MachineOperationRequesterContext = Readonly<{
     callerAuthority: ActionRequiredAuthority;
     sessionActionOrigin?: SessionActionRpcOriginV1;
+    sessionActionSource?: ExternalActionExecutionAuthorizationV1['binding']['sessionActionSource'];
     executionBinding?: ExternalActionExecutionAuthorizationV1['binding'];
 }>;
 

@@ -15,7 +15,9 @@ export const INTERNAL_CLAUDE_EVENT_TYPES = new Set<string>([
 /**
  * Claude-native JSONL record types the pinned CLI durably writes beside the
  * conversation and that carry no recipient-facing transcript row. Advancing
- * past one of these is complete, not lossy; every other unmapped record is an
+ * past one of these is complete, not lossy. A record on no list needs no line
+ * here when it has neither a body nor a place in the conversation: the
+ * projection logs its type and shows nothing. Any other unmapped record is an
  * unsupported record whose loss must be reported instead of hidden.
  *
  * Basis: record types observed across the local `~/.claude/projects` corpus
@@ -26,11 +28,11 @@ export const INTERNAL_CLAUDE_EVENT_TYPES = new Set<string>([
  * ratifies. `agent-setting`, `ai-title`, and `bridge-session` are session
  * bookkeeping envelopes — an agent setting, the generated session title, and
  * bridge sequence state — that carry no message body, so a page that advances
- * past one is complete rather than lossy. Keep this bookkeeping list explicit:
- * new or malformed native records produce a visible unsupported-content row
- * and safe diagnostic so transcripts stay readable across Claude CLI releases.
+ * past one is complete rather than lossy. Add a type here only when it carries a
+ * body, `parentUuid` or `content` and still isn't conversation (such as
+ * `api-request-blob`), or when its log line is too frequent to be useful.
  * Only actual source loss, such as replacement or an unread boundary, is a
- * discontinuity; an unknown record must never be skipped silently.
+ * discontinuity; an unknown record must never be skipped without its log line.
  */
 export const CLAUDE_NON_TRANSCRIPT_RECORD_TYPES = new Set<string>([
     ...INTERNAL_CLAUDE_EVENT_TYPES,
@@ -48,6 +50,10 @@ export const CLAUDE_NON_TRANSCRIPT_RECORD_TYPES = new Set<string>([
     'tools-used',
     // Claude Code 2.1.353 names the account a conversation was opened with.
     'session-owner',
+    // Claude Code 2.1.358 lists the conversations one was started from, and the tools
+    // and responses whose data went into it: ids only, no message.
+    'derived-from',
+    'data-flow-records',
     // Claude Code 2.1.353 marks when a tool call began running. The call itself is the
     // assistant's `tool_use` with the same id, which is already in the conversation.
     'call-started',

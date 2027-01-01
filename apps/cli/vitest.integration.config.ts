@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs'
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating'
+import { createUiProductionHooksVitestConfig } from '../../packages/tests/vitest.uiProductionHooks'
 import cliVitestConfig from './vitest.config'
 
 const testEnv = dotenv.config({
@@ -49,12 +50,8 @@ mergedTestEnv.HAPPIER_FEATURE_POLICY_ENV = '';
 
 export default defineConfig({
     ...cliVitestConfig,
-    // Vite/Vitest source maps for large TS module graphs can consume a lot of memory.
-    // Integration tests in this repo don't require sourcemaps to assert behavior.
-    esbuild: {
-        ...cliVitestConfig.esbuild,
-        sourcemap: false,
-    },
+    // Tests that cross into the App share its platform boundaries.
+    plugins: [...(createUiProductionHooksVitestConfig().plugins ?? []), ...(cliVitestConfig.plugins ?? [])],
     test: {
         // Ensure per-file module isolation so long-running integration suites don't
         // retain large module graphs across files (can otherwise OOM in single-fork mode).
@@ -98,7 +95,8 @@ export default defineConfig({
             ...(process.env.HAPPIER_E4_WORKER === '1' ? [] : [claudeMessagesOriginWorkerTest]),
             ...(daemonTestServerUrl ? [] : [daemonIntegrationTest]),
         ],
-        globalSetup: ['./src/test-setup.slow.ts'],
+        // Runs from source. It names the few tests that also read built files; only those build something first.
+        globalSetup: ['./src/test-setup.integration.ts'],
         coverage: {
             provider: 'v8',
             reporter: ['text', 'json', 'html'],

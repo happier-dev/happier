@@ -6,6 +6,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 
 import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeaderSlot';
 import { projectComingUp } from '@/components/sessions/work/SessionWorkComingUp';
+import { useBotPause } from '@/components/sessions/work/useBotPause';
 import { SessionHabitsSection, type SessionHabitsFrameProps } from '@/components/sessions/work/SessionSetupSections';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -18,14 +19,13 @@ import { Modal } from '@/modal';
 import { readSessionListRenderableSharedMetadata } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { useSessionSelector } from '@/sync/store/hooks';
+import { WaysToHelpEntry } from '@/components/sessions/ways/WaysToHelpEntry';
 import { t } from '@/text';
-import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 
 type Toggle = Readonly<{ value: boolean; disabled?: boolean; change(next: boolean): void }>;
-type BotControls = Readonly<{ title: string; pause: Toggle; suggestions: Toggle }>;
+type BotControls = Readonly<{ title: string; pause: Toggle; suggestions?: Toggle; waysToHelp?: React.ReactNode }>;
 
 export function SessionAutomationsPaneContent(props: Readonly<{
     summary: Pick<ReturnType<typeof projectComingUp>, 'enabledCount' | 'failedCount'> | null;
@@ -50,13 +50,14 @@ export function SessionAutomationsPaneContent(props: Readonly<{
                     rightElement={<Switch testID="session-automations-pause" accessibilityLabel={pauseTitle}
                         value={bot.pause.value} disabled={bot.pause.disabled} onValueChange={bot.pause.change} />} />
             </ItemGroup>
-            <ItemGroup title={t('sessionWork.automationsPane.suggestions')}
-                description={t('sessionWork.automationsPane.suggestionsDescription', { name: bot.title })}>
-                <Item title={suggestionsTitle} subtitle={t('sessionWork.automationsPane.memoryUpkeepDescription')}
+            {bot.waysToHelp || bot.suggestions ? <ItemGroup title={t('sessionWork.automationsPane.suggestions')}
+                description={bot.suggestions ? t('sessionWork.automationsPane.suggestionsDescription', { name: bot.title }) : undefined}>
+                {bot.waysToHelp}
+                {bot.suggestions ? <Item title={suggestionsTitle} subtitle={t('sessionWork.automationsPane.memoryUpkeepDescription')}
                     icon={<Icon name="sparkle" />} showChevron={false}
                     rightElement={<Switch testID="session-automations-suggestions" accessibilityLabel={suggestionsTitle}
-                        value={bot.suggestions.value} disabled={bot.suggestions.disabled} onValueChange={bot.suggestions.change} />} />
-            </ItemGroup>
+                        value={bot.suggestions.value} disabled={bot.suggestions.disabled} onValueChange={bot.suggestions.change} />} /> : null}
+            </ItemGroup> : null}
         </> : null}
         <PopoverBoundaryProvider boundaryRef={contentRef}>{props.children}</PopoverBoundaryProvider>
     </SidePaneInspectorSections></ItemList>;
@@ -68,49 +69,32 @@ function SessionAutomationsLiveContent(props: SessionHabitsFrameProps) {
     const { session, sessionId, serverId, automations } = props;
     const { accountLifetime, editor, read } = automations;
     const [savingSuggestions, setSavingSuggestions] = React.useState(false);
-    const [savingPause, setSavingPause] = React.useState(false);
     const summary = React.useMemo(() => projectComingUp(automations.selectedRows), [automations.selectedRows]);
     const isBot = session !== null && readSessionBotV1(readSessionListRenderableSharedMetadata(session)?.bot) !== null;
     const paused = useSessionSelector(sessionId, serverId, current => current?.botPausedAt != null);
     const canEdit = session !== null && isSessionAccessOwner(session.access, session.accessLevel);
-    const upkeepSet = isBot ? automations.session?.sets.find(set =>
-        set.scopeSessionId === sessionId && sameStrictJsonValue(set.target, upkeep.target)) : undefined;
-    const upkeepTrigger = upkeepSet?.triggers.find(trigger => trigger.kind === upkeep.trigger.kind);
-    const upkeepEnabled = upkeepSet?.enabled === true && upkeepTrigger?.enabled === true;
-    const changePause = async (next: boolean) => {
-        setSavingPause(true);
+    // What the Bot already has, on or off, stands in the list below with its own switch.
+    const offersUpkeep = isBot && automations.session?.status === 'ready' && !automations.session.sets.some(set =>
+        set.scopeSessionId === sessionId && sameStrictJsonValue(set.target, upkeep.target)
+        && set.triggers.some(trigger => trigger.kind === upkeep.trigger.kind));
+    const pause = useBotPause({ sessionId, serverId, name: props.title, accountLifetime });
+    const addUpkeep = async (next: boolean) => {
+        if (!next || !accountLifetime?.isCurrent()) return;
+        setSavingSuggestions(true);
         try {
-            const result = await sessionDisplayActions.setBotPausedAt(sessionId, next ? Date.now() : null, { serverId });
-            if (!result.ok) alertActionFailure({ reason: result.error, code: result.errorCode ?? null });
+            await editor.add({ target: upkeep.target, lifetimeSession: { sessionId }, trigger: upkeep.trigger }, accountLifetime);
+            automations.session?.retry();
+        } catch (error) {
+            void Modal.alert(t('sessionWork.automationsPane.suggestionsSaveFailed'), formatWorkflowProblemMessage(error));
         } finally {
-            setSavingPause(false);
-        }
-    };
-    const changeSuggestions = async (next: boolean) => {
-        if (!accountLifetime?.isCurrent()) return;
-        if (upkeepSet && upkeepTrigger) {
-            await editor.toggle({ automationId: upkeepSet.automationId, triggerId: upkeepTrigger.id }, next);
-        } else if (next) {
-            setSavingSuggestions(true);
-            try {
-                await editor.add({ target: upkeep.target, lifetimeSession: { sessionId }, trigger: upkeep.trigger }, accountLifetime);
-                automations.session?.retry();
-            } catch (error) {
-                void Modal.alert(t('sessionWork.automationsPane.suggestionsSaveFailed'), formatWorkflowProblemMessage(error));
-            } finally {
-                setSavingSuggestions(false);
-            }
+            setSavingSuggestions(false);
         }
     };
     const bot = isBot ? {
         title: props.title,
-        pause: { value: paused, disabled: !canEdit || savingPause, change: changePause },
-        suggestions: {
-            value: upkeepEnabled,
-            disabled: !canEdit || automations.session?.status !== 'ready' || savingSuggestions
-                || (upkeepSet !== undefined && editor.pending.has(upkeepSet.automationId)),
-            change: changeSuggestions,
-        },
+        waysToHelp: canEdit ? <WaysToHelpEntry sessionId={sessionId} serverId={serverId} /> : null,
+        pause: { value: paused, disabled: !canEdit || pause.pending, change: pause.change },
+        suggestions: offersUpkeep ? { value: savingSuggestions, disabled: !canEdit || savingSuggestions, change: addUpkeep } : undefined,
     } : undefined;
     return <SessionAutomationsPaneContent summary={!read.attachedPage?.nextCursor && (read.status === 'ready' || automations.selectedRows.length > 0) ? summary : null}
         bot={bot}>{props.children}</SessionAutomationsPaneContent>;

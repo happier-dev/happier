@@ -20,7 +20,7 @@ import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/ma
 import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { logger } from '@/ui/logger';
 import { assertSavedHttpHomeAnswering } from '@/api/client/savedHttpHomeAnswer';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, readInvocationServerProfileId, resolveActiveHomeHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { hasStoredSessionCredentialProvenance, readStoredCredentialsForServerId, replaceStoredCredentialsForServerIdIfCurrent, type StoredCredentials } from '@/persistence';
@@ -86,12 +86,93 @@ export class StoredSignInRenewalRefused extends HttpStatusError {
   }
 }
 
+export class StoredSignInRenewalUnavailable extends Error {
+  constructor() {
+    super('Could not reach the Home to renew this sign-in');
+  }
+}
+
+/** Authentication's 401, before the operation runs. A route or publisher's own refusal cannot be replayed. */
+export function isStoredSignInBearerRefusal(status: number, body: unknown): boolean {
+  return status === 401 && typeof body === 'object' && body !== null && 'error' in body
+    && !('authorizationRefusal' in body)
+    && (body.error === 'invalid_token' || body.error === 'authentication_failed' || body.error === 'Invalid token');
+}
+
+type RefusedSignIn = {
+  credentials: StoredCredentials;
+  renewal: Promise<StoredCredentials>;
+};
+
+// A confirmed refusal is stable for that saved renewal credential. An unavailable Home is tried again on demand.
+const refusedSignIns = new Map<string, RefusedSignIn>();
+
+function readRefusedSignInRenewal(serverId: string, credentials: StoredCredentials): Promise<StoredCredentials> | undefined {
+  const pending = refusedSignIns.get(serverId);
+  return pending?.credentials.token === credentials.token && pending.credentials.refreshCredential === credentials.refreshCredential
+    ? pending.renewal : undefined;
+}
+
+function isRenewableAccountBearer(token: string): boolean {
+  const kind = readAuthTokenProvenance(decodeJwtPayload(token), { allowLegacyHome: true })?.provenance.kind;
+  return kind === 'terminal' || kind === 'account';
+}
+
+/** The active Home owning an already scoped HTTP or socket request. Match its full mounted path. */
+export function readRefusedSignInHome(
+  requestUrl: string, verified?: Readonly<{ serverId: string; url: string }>,
+): string | undefined {
+  const serverId = configuration.activeServerId;
+  const invokedProfile = readInvocationServerProfileId();
+  if (invokedProfile !== undefined && invokedProfile !== serverId) return undefined;
+  if (verified && verified.serverId !== serverId) return undefined;
+  const home = verified ? normalizeServerHttpBaseUrl(verified.url) : resolveActiveHomeHttpBaseUrl();
+  const url = normalizeServerHttpBaseUrl(requestUrl);
+  return url === home || url.startsWith(`${home}/`) || url.startsWith(`${home}?`) ? home : undefined;
+}
+
+/** Recover one authenticated refusal on a selected Home, or adopt the saved successor from another process. */
+export async function renewRefusedStoredSignIn(
+  serverId: string, token: string, serverHttpBaseUrl: string,
+): Promise<StoredCredentials | undefined> {
+  if (!isRenewableAccountBearer(token)) return undefined;
+  const current = await readStoredCredentialsForServerId(serverId);
+  if (!current?.refreshCredential || current.requesterSessionCredentialScope
+    || !isRenewableAccountBearer(current.token) || !sameAccountSignIn(token, current.token)) return undefined;
+  if (token !== current.token) return current;
+
+  const pending = readRefusedSignInRenewal(serverId, current);
+  if (pending) return await pending;
+  const renewal = (async () => {
+    try {
+      const updated = await renewStoredProfileCredential(serverId, current, {
+        serverHttpBaseUrl, throwOnSignInRefusal: true, refusedBearer: true,
+      });
+      if (updated && updated.token !== token && sameAccountSignIn(token, updated.token)) return updated;
+    } catch (error) {
+      if (!(error instanceof StoredSignInRenewalRefused)) throw error;
+      // The Home permits a concurrent rotation. Check the same local CAS owner before reporting sign-out.
+      const winner = await readStoredCredentialsForServerId(serverId);
+      if (winner?.refreshCredential && winner.token !== token && sameAccountSignIn(token, winner.token)) return winner;
+      throw error;
+    }
+    throw new StoredSignInRenewalUnavailable();
+  })();
+  refusedSignIns.set(serverId, { credentials: current, renewal });
+  void renewal.then(forget, error => { if (!(error instanceof StoredSignInRenewalRefused)) forget(); });
+  function forget() {
+    if (refusedSignIns.get(serverId)?.renewal === renewal) refusedSignIns.delete(serverId);
+  }
+  return await renewal;
+}
+
 type RenewalOptions = Readonly<{
   request?: (path: string, init: RequestInit) => Promise<Response>;
   serverHttpBaseUrl?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
   throwOnSignInRefusal?: boolean;
+  refusedBearer?: true;
 }>;
 
 export async function renewStoredCredentialsForServerId(
@@ -147,7 +228,17 @@ export async function renewStoredProfileCredential(
   if (!refreshCredential && !readAccountSignInIdFromToken(current.token)) {
     return await bootstrapRetainedTerminal(serverId, current, readResponse);
   }
-  if (!storedSignInNeedsRenewal(current)) return current;
+  if (!(input.refusedBearer && refreshCredential) && !storedSignInNeedsRenewal(current)) return current;
+  const pending = refreshCredential && !input.refusedBearer ? readRefusedSignInRenewal(serverId, current) : undefined;
+  if (pending) {
+    try {
+      return await pending;
+    } catch (error) {
+      if (error instanceof StoredSignInRenewalUnavailable
+        || (!input.throwOnSignInRefusal && error instanceof StoredSignInRenewalRefused)) return current;
+      throw error;
+    }
+  }
   const response = await readResponse(refreshCredential ? ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1
     : ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, {
     method: 'POST',
@@ -164,6 +255,7 @@ export async function renewStoredProfileCredential(
   }
   const parsed = AccountRefreshCredentialResponseV1Schema.safeParse(response.data);
   if (!parsed.success) return current;
+  if (input.refusedBearer && !sameAccountSignIn(current.token, parsed.data.token)) return current;
   if (input.signal?.aborted) return current;
   return await replaceStoredCredentialsForServerIdIfCurrent(serverId, current,
     { ...current, token: parsed.data.token, refreshCredential: parsed.data.refreshCredential });
@@ -176,7 +268,9 @@ export async function renewStoredCredentialsForActiveHome(input: Omit<RenewalOpt
   const selected = input.selectedCredentials;
   // Reuse only a credential already selected from the active Home’s saved sign-in.
   if (selected && hasStoredSessionCredentialProvenance(selected)) {
-    return await renewStoredProfileCredential(serverId, selected, input);
+    const saved = selected.refreshCredential ? await readStoredCredentialsForServerId(serverId) : null;
+    const current = saved && sameAccountSignIn(selected.token, saved.token) ? saved : selected;
+    return await renewStoredProfileCredential(serverId, current, input);
   }
   return await renewStoredCredentialsForServerId(serverId, input);
 }

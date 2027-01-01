@@ -387,8 +387,13 @@ describe('Referrals', () => {
       '4,550',
     );
     expect(mounted.text()).toContain('Not linked to a post');
-    expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeTruthy();
-    await mounted.pressByName('Open post');
+    // What each brought, and the share that signed up: 31 of 642, 13 of 117.
+    for (const figure of ['642', '31', '4.8%', '117', '13', '11.1%'])
+      expect(mounted.byTestId('seo-referral-post-table')!.textContent).toContain(figure);
+    // The whole row opens its post; visits no link explains open nothing.
+    const rows = await mounted.kit.getAllByRole('button');
+    expect(rows.map(({ name }) => name).filter(name => name?.includes('Not linked'))).toEqual([]);
+    await mounted.kit.press(rows.find(({ name }) => name?.includes('Launch'))!);
     expect(onOpen).toHaveBeenCalledWith('post-launch');
   });
 
@@ -425,7 +430,7 @@ describe('Referrals', () => {
     expect(mounted.byTestId('seo-referrals-organic-total')!.textContent).toBe(
       '4,550',
     );
-    expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
+    expect((await mounted.kit.getAllByRole('button')).some(({ name }) => name?.includes('Launch'))).toBe(false);
     expect(mounted.byTestId('seo-referral-posts')!.textContent).not.toMatch(
       /\b0 visits\b/u,
     );

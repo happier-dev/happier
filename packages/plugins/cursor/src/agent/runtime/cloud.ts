@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { isPluginError, isRecord, PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   AgentInputImageUnavailableError,
@@ -108,6 +110,13 @@ function readPullRequests(git: unknown) {
     const url = isRecord(branch) ? readVendorLink(branch.prUrl) : null;
     return url ? [url] : [];
   }))];
+}
+
+function pullRequestMessages(urls: readonly string[], resultRunId?: string) {
+  return urls.map(url => {
+    const linkId = `cursor-pull-request:${createHash('sha256').update(url).digest('hex')}`;
+    return { messageId: resultRunId ? `${linkId}:${resultRunId}` : linkId, text: `Agent pull requests\n${url}` };
+  });
 }
 
 export function openCursorCloudSession(request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext): AgentSessionRuntime {
@@ -247,9 +256,11 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       : final.startsWith(reply) ? final : [reply, final].join('\n\n');
     if (result) emit({ kind: 'transcript-message-committed', role: 'assistant', text: result,
       messageId: run.id, streamMessageId: run.id, turnId });
-    const pullRequests = readPullRequests(end.git);
-    if (pullRequests.length) emit({ kind: 'transcript-message-committed', role: 'assistant',
-      messageId: run.id + ':pull-requests', text: ['Agent pull requests', ...pullRequests].join('\n') });
+    // A pull request is the turn's result only when Cursor returned no answer.
+    const pullRequestIsResult = end.status === 'FINISHED' && !result.trim();
+    for (const message of pullRequestMessages(readPullRequests(end.git), pullRequestIsResult ? run.id : undefined)) {
+      emit({ kind: 'transcript-message-committed', role: 'assistant', ...message, ...(pullRequestIsResult ? { turnId } : {}) });
+    }
     if (end.status === 'FINISHED') emit({ kind: 'turn-complete', ...scope });
     else if (end.status === 'CANCELLED') emit({ kind: 'turn-cancelled', cause: 'providerCancelled', ...scope });
     else {
@@ -498,10 +509,16 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           if (end) finishRun(run, end, credential);
           return nothingNew;
         }
-        if (!end?.text) return { status: 'unavailable', diagnostic: historyUnavailable };
+        const pullRequests = readPullRequests(end?.git);
+        // As in a live answer, pull requests are the result only when the finished run returned no text.
+        const pullRequestIsResult = end?.status === 'FINISHED' && !end.text?.trim() && pullRequests.length > 0;
+        const text = pullRequestIsResult ? undefined : end?.text;
+        if (!text && !pullRequestIsResult) return { status: 'unavailable', diagnostic: historyUnavailable };
+        const messages = pullRequestMessages(pullRequests, pullRequestIsResult ? target.id : undefined);
+        if (text) messages.unshift({ messageId: target.id, text });
         // Leave the record repeatable for the host's durable, message-ID keyed replay.
-        return { status: 'replay', events: [stamp({ kind: 'transcript-message-committed', role: 'assistant',
-          messageId: target.id, text: end.text } as const)], nextCursor: after };
+        return { status: 'replay', events: messages.map(message =>
+          stamp({ kind: 'transcript-message-committed', role: 'assistant', ...message } as const)), nextCursor: after };
       } catch (error) {
         const failure = diagnostic(error, historyUnavailable);
         if (failure.code === 'connected_account_refused') return { status: 'unavailable', diagnostic: failure };

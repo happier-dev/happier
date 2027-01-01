@@ -17,6 +17,7 @@ import type { VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
  * database, verifies signatures, or admits deliveries.
  */
 export type PluginWebhookRoutingKindV1 = "accountEndpoint" | "providerInstallation";
+export const HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND = 'hostedRepositoryV1';
 export const DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1 = "discordSharedInstallationV1";
 
 /** Installs of an app the Home runs itself require Always-On, and so do their deliveries. */
@@ -133,7 +134,8 @@ export function isEndpointSetupCompatibleWithRoutingKindV1(params: Readonly<{
     providerInstallationId: string | null;
 }>): boolean {
     if (params.routingKind === "accountEndpoint") {
-        return (params.setupKind === "accountEndpointV1" || params.setupKind === "capabilityUrlV1") && params.providerInstallationId === null;
+        return (params.setupKind === "accountEndpointV1" || params.setupKind === "capabilityUrlV1"
+            || params.setupKind === HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND) && params.providerInstallationId === null;
     }
     return (params.setupKind === "githubSharedInstallationV1" || params.setupKind === "slackSharedInstallationV1"
         || params.setupKind === DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1)

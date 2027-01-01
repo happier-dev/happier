@@ -3,15 +3,22 @@ import * as React from 'react';
 import { act } from 'react';
 import { executeSentryScanPage } from '../../../sentry/src/scan/scanIssuesPage.js';
 import { matchWorkspaceRoutePatterns } from '../../../../../apps/ui/sources/components/appShell/workspace/workspaceRouteMatch.js';
-import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
+import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/plugin-sdk/errors';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { makeTodoGiveBackTakeKeyV1 } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginClientTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './detail/taskActionControl.test-support.js';
 import { invokeSourcePanelFixtureAction } from './sourcePanelActions.test-support.js';
-import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput, PluginUiTestkitHostHandlers, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput, PluginUiTestkitHostHandlers, PluginUiTestkitOpenNewSessionInput, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
 import type { PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
+import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { bindTodoClaimV1, createTodoItemV1, digestTodoWorkerSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { derivePluginSessionInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
@@ -24,7 +31,9 @@ import { useTriageSavedViews } from './views/useTriageSavedViews.js';
 import { useTriagePinnedEntries } from './marks/useTriagePinnedEntries.js';
 import { useTriageConfiguredSources } from './configuration/useTriageConfiguredSources.js';
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
-import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../settings/actions.js';
+import {
+    TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, TRIAGE_SEEDED_ACTIONS_V1, TriageActionsCatalogValueV1Schema,
+} from '../settings/actions.js';
 import { TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 } from '../settings/savedViews.js';
 import { readTriageActionsForSurface } from '../actions/actionsCatalog.js';
 import { readTriageSavedViewsForSurface } from '../actions/savedViews.js';
@@ -34,10 +43,14 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import type { MenuSubmenu, TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
 import type { HostTaskOwnWork } from '@happier-dev/plugin-ui/hostApi';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost, type PluginUiPresentationHost } from '../../../../plugin-ui/src/presentationHost/context.js';
-import { TriageDetailInstance, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
+import { HappierPageChromeProvider } from '../../../../plugin-ui/src/presentation/layout/pageChrome.js';
+import { TriageDetailInstance, TriageSourceCommentComposer, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { triageSourcePanelIntentKeyV1 } from '@happier-dev/triage-sources/runtime';
+import * as triageProtocol from '@happier-dev/triage-protocol/v1';
 import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
 import {
+    buildTriageEntryRouteSegmentV1,
+    TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1,
     formatTriageTimestampV1,
     TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
@@ -45,6 +58,7 @@ import {
     TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
     TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1,
     MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1,
+    TRIAGE_DEFAULT_FIX_ACTION_ID_V1,
     TriageConfiguredSourceInstanceV1Schema,
     TriageDetailSurfaceInputV1JsonSchema,
     TriageDetailSurfaceInputV1Schema,
@@ -56,6 +70,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PluginUiContextEnrichmentV1, PluginUiPageNavigationV1 } from '@happier-dev/plugin-sdk/ui';
+import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } from '../actions/configuredActionRunProtocol.js';
 import { TriageMountedUiInputV1Schema } from '../actions/mountedUiProtocol.js';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveResourceProtocol.js';
 import { TriageEditTaskActionInputV1Schema, TriageTaskDraftV1Schema } from '../actions/tasksProtocol.js';
@@ -65,16 +80,18 @@ import {
     TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, TriageStartEntrySessionActionResultV1Schema,
     TriageStartEntrySessionInputV1Schema, TriageUnlinkEntryFromSessionActionInputV1Schema,
     TriageUnlinkEntryFromSessionActionResultV1Schema,
+    TriageStartEntrySessionResultV1Schema,
 } from '../actions/entrySessionProtocol.js';
 import { invokeTriageMountedUiAction } from './mountedActions.js';
 import { activate as activateMountedUi } from '../actions/mountedUi.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
+import { createTriageStartEntrySessionActionHandler } from '../actions/entrySession.js';
 import { graphFixture } from '../internalTasks/taskGraph.test-support.js';
 import { readPassInternalTaskList } from '../internalTasks/source.js';
 import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
-    TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageTransitionTaskActionInputV1Schema } from '../actions/tasksProtocol.js';
-import { TriageGetResultV1Schema, TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
+    TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageTransitionTaskActionInputV1Schema } from '../actions/tasksProtocol.js';
+import { TriageGetResultV1Schema, TriageScanResultV1Schema, type TriageGetResultV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_MY_TASKS_ROUTE_LENS_V1 } from './navigation/openLinkedEntry.js';
 
 type TaskGraphFixture = Awaited<ReturnType<typeof graphFixture>>;
@@ -92,9 +109,10 @@ import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '../actions/entryDet
 import {
     TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
     TriageReobserveEntryInputV1Schema,
+    TriageReobserveEntryResultV1Schema,
 } from '../actions/reobserveEntryProtocol.js';
 import { readTriageEntryDetail } from '../actions/readEntryDetail.js';
-import { createTestkitSourceSessionRelations, readTestkitSourceSessionLinks } from '../sessions/testkit/entrySessionTestkit.test-support.js';
+import { createTestkitActionInvoker, createTestkitSourceSessionRelations, readTestkitSourceSessionLinks, testkitTriageActionId } from '../sessions/testkit/entrySessionTestkit.test-support.js';
 import { listTriagePinnedEntries, setTriageEntryPinned } from '../actions/userMarks.js';
 import { reobserveTriageEntry } from '../actions/reobserveEntry.js';
 import { findConfiguredSourceInstanceRow, readExactConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
@@ -108,7 +126,7 @@ import {
     TRIAGE_SET_ENTRY_PINNED_ACTION_LOCAL_ID_V1,
     TriageSetEntryPinnedInputV1Schema,
 } from '../actions/userMarksProtocol.js';
-import { CORPUS_SESSION_LINKS_INDEX_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
+import { CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SESSION_LINKS_INDEX_ID, CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { fromCorpusStoredRow, toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import type { CorpusSessionLinkRowV1, CorpusSourceInstanceRowV1 } from '../corpus/collections/rows.js';
 import { deriveSessionLinkEntryTag, deriveSessionLinkTag } from '../corpus/identity/tags.js';
@@ -133,13 +151,23 @@ import { readTriageListWindowSnapshot, refreshTriageListWindow } from './window/
 import { renderSurface as renderShellSurface } from './surface.js';
 import { TriageResourceSurface } from './resourceSurface.js';
 import { renderSurface as renderEntrySessionCompanion } from './detail/sessionCompanion.js';
-import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../projection/listWindow.js';
+import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1, triageEntryRowKey } from '../projection/listWindow.js';
 import { createTriageEphemeralSharedScopeFixture, createTriageEphemeralSharedScopeOriginFixture } from './window/ephemeralSharedScope.test-support.js';
 import { useTriageListWindow } from './window/useTriageListWindow.js';
 import { useTriageListWindowViewDemand } from './window/useTriageListWindowViewDemand.js';
 import { usePersonalTaskOrder } from './list/usePersonalTaskOrder.js';
+import { getLinearEntry } from '../../../linear/src/source.js';
+import { LINEAR_PLUGIN } from '../../../linear/src/manifest.js';
+import { hostGraphql as linearHost, inaccessibleIssueError, instance as linearInstance, localRef as linearLocalRef } from '../../../linear/src/fixtures.test-support.js';
 import { useGithubOverview } from '../../../scm-github/src/ui/detail/panelReaders.js';
-import { GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1 } from '../../../scm-github/src/triage/contribution.js';
+import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1, GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../scm-github/src/triage/contribution.js';
+import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../../../scm-github/src/observations/githubProviderContracts.js';
+import { encodeGithubTriageConfiguration } from '../../../scm-github/src/triage/configuration.js';
+import { buildGithubCollisionScope } from '../../../scm-github/src/triage/identity.js';
+import { getGithubTriageEntry } from '../../../scm-github/src/triage/operations.js';
+import { GITHUB_ISSUE_RESPONSE, GITHUB_OTHER_REPOSITORY_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../../../scm-github/src/triage/__fixtures__/githubResponses.js';
+import { createStubGithubTransport, GITHUB_TEST_ACCOUNT } from '../../../scm-github/src/triage/testkit/githubTriage.test-support.js';
+import type { TriageAdmittedGetExecutorV1 } from '../composer/resolveForDispatch.js';
 import { GithubOverviewResultV1Schema } from '../../../scm-github/src/triage/detail/contracts.js';
 import { GithubSecurityAlertBody } from '../../../scm-github/src/ui/securityAlerts/detail.js';
 import { GITHUB_SECURITY_ALERT_ACTION_IDS_V1, GithubSecurityAlertReadResultV1Schema } from '../../../scm-github/src/triage/securityAlerts/actionContracts.js';
@@ -224,6 +252,11 @@ const DESCRIPTOR = Object.freeze({
         workflowSubject: 'pullRequest',
         displayName: 'Pull request',
         pluralDisplayName: 'Pull requests',
+    }, {
+        id: 'issue',
+        workflowSubject: 'issue',
+        displayName: 'Issue',
+        pluralDisplayName: 'Issues',
     }],
 });
 const TASK_DESCRIPTOR = { ...DESCRIPTOR, kinds: DESCRIPTOR.kinds.map(kind => ({ ...kind, task: true,
@@ -412,16 +445,20 @@ const OTHER_ADMITTED_MOUNT = Object.freeze({
     },
 });
 
-function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean;
-    fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture }> = {}) {
+function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean; discussionTaskDetail?: boolean;
+    sharedTaskEdit?: boolean;
+    fixPullRequestState?: 'unprojected' | 'unreachable'; exactPullRequestState?: () => 'open' | 'merged' | 'closed';
+    taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture; exactSource?: ExactSourceFixture }> = {}) {
     const contributesDetail = options.contributesDetail !== false;
+    const exactSource = options.exactSource;
     return createSurfaceContextFixture({
         ...(options.responsible === undefined ? {} : { accountScope: { serverId: 'task-home', accountId: 'task-viewer' } }),
         ...(options.taskGraph === undefined ? {} : { accountScope: options.taskGraph.viewer }),
         mount: {
             kind: 'destination',
-            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: (options.taskEdit || options.taskGraph) ? 'tasks' : 'triage' },
+            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: options.discussionTaskDetail ? TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1 : (options.taskEdit || (options.taskGraph && !options.exactPullRequestState)) ? 'tasks' : 'triage' },
             container: options.localNavigation ? 'detailsTab' : 'appPage',
+            ...(options.discussionTaskDetail && options.taskGraph ? { instanceKey: buildTriageEntryRouteSegmentV1(options.taskGraph.ref('old')) } : {}),
         },
         targetedContributions: {
             target: {
@@ -460,7 +497,7 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                             if (!admitted.ok) throw new Error(`Public descriptor refused: ${admitted.reason}`);
                             return PluginJsonValueV2Schema.parse(admitted.descriptor);
                         })() : options.fixPullRequestState !== undefined ? {
-                            ...DESCRIPTOR, kinds: [{ ...DESCRIPTOR.kinds[0], workflowSubject: 'issue', detailTabs: [
+                            ...DESCRIPTOR, settingsPageId: 'settings', kinds: [{ ...DESCRIPTOR.kinds[0], workflowSubject: 'issue', detailTabs: [
                                 { kind: 'shared', id: 'overview' }, { kind: 'shared', id: 'activity' },
                             ] }, { id: 'fix-pr', workflowSubject: 'pullRequest', displayName: 'Pull request',
                                 pluralDisplayName: 'Pull requests', detailTabs: [
@@ -477,7 +514,17 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                             contributor: CONTRIBUTOR, role, action: { pluginId: SOURCE.pluginId, localId: role },
                         })) : [],
                         surfaces: contributesDetail ? [DETAIL_SURFACE] : [],
-                    }, ...(options.sharedTask ? [{
+                    }, ...(exactSource === undefined ? [] : [{
+                        contributor: { ...CONTRIBUTOR, pluginId: exactSource.instance.instance.source.pluginId,
+                            contributionId: exactSource.instance.instance.source.localId },
+                        protocol: PROTOCOL,
+                        descriptor: PluginJsonValueV2Schema.parse(exactSource.descriptor),
+                        operations: [],
+                        surfaces: exactSource.renderDetail === undefined ? [] : [{
+                            ...DETAIL_SURFACE, contributor: { ...CONTRIBUTOR, pluginId: exactSource.instance.instance.source.pluginId,
+                                contributionId: exactSource.instance.instance.source.localId },
+                        }],
+                    }]), ...(options.sharedTask ? [{
                         contributor: INTERNAL_TASK_CONTRIBUTOR, protocol: PROTOCOL,
                         descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
                         surfaces: options.taskGraph ? [{ ...DETAIL_SURFACE, contributor: INTERNAL_TASK_CONTRIBUTOR }] : [],
@@ -486,6 +533,14 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                             contributor: INTERNAL_TASK_CONTRIBUTOR, role,
                             action: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, localId: `internal/tasks/${role}-v1` },
                         })),
+                        ...(options.sharedTaskEdit === undefined ? {} : {
+                            surfaces: [{ ...DETAIL_SURFACE, contributor: INTERNAL_TASK_CONTRIBUTOR }],
+                            operations: options.sharedTaskEdit ? [{
+                                point: { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocol: PROTOCOL },
+                                contributor: INTERNAL_TASK_CONTRIBUTOR, role: 'edit',
+                                action: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, localId: 'internal/tasks/edit-v1' },
+                            }] : [],
+                        }),
                     }] : [])],
                 }],
             }],
@@ -566,9 +621,24 @@ function PostMutationProbe(): React.ReactElement {
     );
 }
 
+const FIXTURE_FIX_REPOSITORY = { kind: 'github', deployment: 'https://example.test', repository: 'example/repository' } as const;
+const FIXTURE_CONFIGURED_AGENT = { kind: 'agent', identity: { pluginId: 'happier.test-backend', localId: 'configured' } } as const;
+const FIXTURE_MAKER_AGENT = { kind: 'agent', identity: { pluginId: 'happier.test-backend', localId: 'maker' } } as const;
+
+type ExactSourceFixture = Readonly<{
+    instance: TriageConfiguredSourceInstanceV1;
+    descriptor: TriageAdmittedSourceV1['descriptor'];
+    executeGet: TriageAdmittedGetExecutorV1;
+    renderDetail?: (input: unknown) => React.ReactNode;
+}>;
+
 function createHarness(options: Readonly<{
+    exactSource?: ExactSourceFixture;
+    exactPullRequestState?: () => 'open' | 'merged' | 'closed';
     securityAlert?: boolean;
     nativeRoutingToken?: string;
+    authorPullRequest?: boolean;
+    unassigned?: boolean;
     secondInstance?: boolean;
     secondInstanceObservesEntry?: boolean;
     firstInstanceObservesEntry?: boolean;
@@ -582,20 +652,26 @@ function createHarness(options: Readonly<{
     deferLinkedEntry?: boolean;
     taskEdit?: boolean;
     sharedTask?: boolean; taskGraph?: TaskGraphFixture; taskInventory?: boolean;
+    sharedTaskAccess?: 'edit' | 'owner';
     uninstalledSource?: boolean;
     noActiveSource?: boolean;
     unavailableSourceCode?: string;
     /** The viewer is Responsible for the shared Task. */
     responsible?: boolean;
     absentEntryIds?: readonly string[];
-    exactReadFailure?: TriageSourceFailureV1;
+    exactReadFailure?: TriageSourceFailureV1 | (() => TriageSourceFailureV1 | undefined);
     partialScan?: boolean;
     revokedEntryIds?: readonly string[];
     revokedEntryCode?: string;
 }> = {}) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
     const accountKv = createTestkitAccountKv();
+    const source = options.exactSource?.instance.instance.source ?? SOURCE;
     control.sourceInstances.seed(toCorpusStoredValue({ ...instanceRow(),
+        ...(options.exactSource === undefined ? {} : {
+            sourceQualifiedId: `${source.pluginId}/${source.localId}`,
+            configured: options.exactSource.instance,
+        }),
         ...(options.noActiveSource ? { lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.retired, retiredReason: 'userRemoved' as const } : {}),
     }));
     if (options.secondInstance === true) {
@@ -633,9 +709,9 @@ function createHarness(options: Readonly<{
     let finalLinkedSessionId: string | null = null;
 
     const admitted = [{
-        contributor: CONTRIBUTOR,
+        contributor: { ...CONTRIBUTOR, pluginId: source.pluginId, contributionId: source.localId },
         protocol: PROTOCOL,
-        descriptor: options.securityAlert ? { ...DESCRIPTOR, kinds: [{ id: 'dependabot-alert', workflowSubject: 'errorIssue', displayName: 'Dependabot alert', pluralDisplayName: 'Dependabot alerts' }] } : options.taskEdit ? TASK_DESCRIPTOR : DESCRIPTOR,
+        descriptor: options.exactSource?.descriptor ?? (options.securityAlert ? { ...DESCRIPTOR, kinds: [{ id: 'dependabot-alert', workflowSubject: 'errorIssue', displayName: 'Dependabot alert', pluralDisplayName: 'Dependabot alerts' }] } : options.taskEdit ? TASK_DESCRIPTOR : DESCRIPTOR),
         operations: { listInstances: {}, scan: { role: 'scan' }, get: {} },
         surfaces: { detail: {} },
     } as unknown as TriageAdmittedSourceV1, ...(options.otherSourceEntry === true ? [{
@@ -698,11 +774,14 @@ function createHarness(options: Readonly<{
             localRef: { kindId: options.securityAlert ? 'dependabot-alert' : 'pull-request', collisionScope: 'example/repository', entryId: '17' },
             locator: testkitLocator(options.nativeRoutingToken === undefined ? {} : { routingToken: options.nativeRoutingToken }),
             snapshot: testkitSnapshot({
+                ...(options.unassigned === true ? { assigneeLabel: null } : {}),
+                ...(options.exactPullRequestState?.() === 'merged' ? { state: { presentation: 'resolved', nativeLabel: 'Merged' } } : {}),
                 title: Reflect.get(operation as object, 'source') === 'other'
                     ? 'Another source matching entry'
                     : 'Replace the duplicated normalizer',
             }),
-            viewer: testkitViewer({ involvement: options.taskEdit || options.responsible ? ['assignee'] : [] }),
+            viewer: testkitViewer({ involvement: options.authorPullRequest ? ['author'] : options.taskEdit || options.responsible ? ['assignee'] : [] }),
+            ...(options.authorPullRequest ? { repository: FIXTURE_FIX_REPOSITORY } : {}),
             sourceUpdatedAtMs: observationRevision.current,
         }, {
             kind: 'present',
@@ -820,14 +899,16 @@ function createHarness(options: Readonly<{
                 readSourceSnapshot: async () => ({ contributions: admitted }),
                 nowMs: () => observationRevision.current,
                 // The fixture source is the external provider boundary; admission and qualification stay real.
-                executeGet: async (_operation, request) => {
+                executeGet: async (operation, request, cancellation) => {
                     getEntryIds.push(request.localRef.entryId);
+                    if (options.exactSource !== undefined) return options.exactSource.executeGet(operation, request, cancellation);
                     if (options.taskGraph && request.instance.instance.sourceInstanceId
                         === INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId) {
                         return TriageGetResultV1Schema.parse(await options.taskGraph.kit.invokeAction('internal/tasks/get-v1', request));
                     }
-                    if (options.exactReadFailure !== undefined) {
-                        return { kind: 'unresolved', localRef: request.localRef, failure: options.exactReadFailure };
+                    const failure = typeof options.exactReadFailure === 'function' ? options.exactReadFailure() : options.exactReadFailure;
+                    if (failure !== undefined) {
+                        return { kind: 'unresolved', localRef: request.localRef, failure };
                     }
                     if (options.revokedEntryIds?.includes(request.localRef.entryId)) {
                         return { kind: 'unresolved', localRef: request.localRef, failure: { class: 'permission', code: options.revokedEntryCode ?? 'task_not_found' } };
@@ -835,12 +916,16 @@ function createHarness(options: Readonly<{
                     if (options.absentEntryIds?.includes(request.localRef.entryId)) {
                         return { kind: 'absent', localRef: request.localRef };
                     }
+                    const pullRequestState = options.exactPullRequestState?.();
                     return {
                         kind: 'present',
                         localRef: request.localRef,
                         locator: testkitLocator(options.nativeRoutingToken === undefined ? {} : { routingToken: options.nativeRoutingToken }),
                         snapshot: testkitSnapshot({
+                            ...(options.unassigned === true ? { assigneeLabel: null } : {}),
                             ...(options.taskEdit ? { projectionTruncated: true } : {}),
+                            ...(pullRequestState === 'merged' ? { state: { presentation: 'resolved', nativeLabel: 'Merged' } }
+                                : pullRequestState === 'closed' ? { state: { presentation: 'closed', nativeLabel: 'Closed' } } : {}),
                             title: options.sharedTask
                                 ? 'Review onboarding checklist'
                                 : isLongEntry
@@ -851,8 +936,10 @@ function createHarness(options: Readonly<{
                                         ? 'Replace the duplicated normalizer after mutation'
                                         : 'Replace the duplicated normalizer',
                         }),
-                        viewer: testkitViewer({ involvement: options.taskEdit || options.responsible ? ['assignee'] : [] }),
+                        viewer: testkitViewer({ involvement: options.authorPullRequest ? ['author'] : options.taskEdit || options.responsible ? ['assignee'] : [] }),
+                        ...(options.authorPullRequest ? { repository: FIXTURE_FIX_REPOSITORY } : {}),
                         sourceUpdatedAtMs: observationRevision.current,
+                        ...(options.sharedTaskAccess === undefined ? {} : { detailData: { state: 'unstarted', access: options.sharedTaskAccess } }),
                         ...(options.responsible ? { taskFields: { title: 'Review onboarding checklist', body: 'Read it before Friday.' } } : options.taskEdit ? { taskFields: {
                             title: mutated ? 'Replace the duplicated normalizer after mutation' : 'Replace the duplicated normalizer',
                             body: 'Complete source notes\n\nPreserve Markdown.  \n', dueDate: '2026-11-20',
@@ -1006,7 +1093,7 @@ let currentHarness: ReturnType<typeof createHarness> | null = null;
 let lastPageLocation: Readonly<{ subPath: string; backLocation: string | undefined }> | null = null;
 let lastPageNavigation: PluginUiPageNavigationV1 | null = null;
 
-type OwnHost = Partial<Pick<PluginUiPresentationHost, 'taskOwnWork' | 'renderTaskPersonTop' | 'renderSessionQuestion' | 'renderSessionPart'>>;
+type OwnHost = Partial<Pick<PluginUiPresentationHost, 'taskOwnWork' | 'taskShareSheet' | 'renderTaskPersonTop' | 'renderSessionQuestion' | 'renderSessionPart'>>;
 function OwnPresentationHost({ children, parentMenu, ...own }: React.PropsWithChildren<OwnHost & Readonly<{ parentMenu?: boolean }>>) {
     const host = useOptionalPluginUiPresentationHost()!;
     return <PluginUiPresentationHostProviderInternal host={{ ...host, ...own, ...(parentMenu !== true ? {} : { renderPopover: popover => {
@@ -1028,24 +1115,34 @@ function ParentChoices(props: Readonly<{ submenu: MenuSubmenu; onSelect: (id: st
 
 async function mountShell(
     options: Readonly<{
+        exactSource?: ExactSourceFixture;
+        exactPullRequestState?: () => 'open' | 'merged' | 'closed';
+        unassigned?: boolean;
         contributesDetail?: boolean;
         resource?: boolean;
         localNavigation?: boolean;
+        discussionTaskDetail?: boolean;
+        onDiscussionPaneMenuSelect?: (id: string) => void;
+        coversDiscussion?: boolean;
         sourcePanelProbe?: boolean;
         subPath?: string;
+        discussionTask?: ReturnType<TaskGraphFixture['ref']>;
+        taskPageChrome?: boolean;
         launchInput?: JsonValue;
         deliveredLaunch?: { current: JsonValue | undefined };
-        explicitOpen?: boolean;
+        explicitOpen?: boolean | (() => boolean);
+        peopleDirectory?: PluginUiPresentationHost['usePeopleDirectory'];
         deferSourceDescriptor?: boolean;
         absentEntryIds?: readonly string[];
         /** The host's private-work door, as the app binds it. */
         taskOwnWork?: HostTaskOwnWork;
+        taskShareSheet?: OwnHost['taskShareSheet'];
         renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
         parentMenu?: boolean;
         renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
         renderSessionPart?: PluginUiPresentationHost['renderSessionPart'];
         responsible?: boolean;
-        exactReadFailure?: TriageSourceFailureV1;
+        exactReadFailure?: TriageSourceFailureV1 | (() => TriageSourceFailureV1 | undefined);
         partialScan?: boolean;
     revokedEntryIds?: readonly string[];
     revokedEntryCode?: string;
@@ -1059,8 +1156,9 @@ async function mountShell(
         secondInstanceFails?: boolean;
         /** Read configured sources from the harness's Account Collections, as a live Account-backed mount does. */
         accountData?: boolean;
+        beforeSourceRosterQuery?: () => Promise<void>;
         watchAccountData?: PluginUiDataClient['watchAccountData'];
-        detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession'> & {
+        detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession' | 'presentActionFailure' | 'selectActionInput' | 'watchSession'> & {
             executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
         };
         pinnedEntryIds?: readonly string[];
@@ -1074,7 +1172,12 @@ async function mountShell(
         sessionTitle?: string;
         archivedSessionId?: string;
         hostedDetail?: boolean;
+        graphPageScope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
+        pluginVersion?: string;
+        detailTab?: ReturnType<typeof createSurfaceContextFixture>['mount'];
+        holdGraphDelete?: () => boolean | void;
         offerPrimaryWrite?: boolean;
+        pullRequestFixWrite?: React.ReactElement;
         tabbedDetail?: boolean;
         sourceOverviewProbe?: boolean;
         securityAlert?: boolean;
@@ -1095,7 +1198,10 @@ async function mountShell(
         fixPullRequestState?: 'unprojected' | 'unreachable';
         taskEdit?: boolean;
         sharedTask?: boolean; taskGraph?: TaskGraphFixture; taskInventory?: boolean;
+        sharedTaskAccess?: 'edit' | 'owner';
+        taskPin?: Readonly<{ entryRef: ReturnType<TaskGraphFixture['ref']>; title: string }>;
         readSession?: PluginUiTestkitHostHandlers['readSession'];
+        sharedTaskEdit?: boolean;
         uninstalledSource?: boolean;
         onTaskEdit?: (input: unknown) => void;
         onTaskDraft?: (input: unknown) => void;
@@ -1112,6 +1218,10 @@ async function mountShell(
     }> = {},
 ): Promise<PluginUiTestkit> {
     const harness = createHarness({
+        ...(options.exactSource === undefined ? {} : { exactSource: options.exactSource }),
+        exactPullRequestState: options.exactPullRequestState,
+        unassigned: options.unassigned,
+        ...(options.pullRequestFixWrite === undefined ? {} : { authorPullRequest: true }),
         ...(options.securityAlert ? { securityAlert: true, nativeRoutingToken: 'example/repository' } : {}),
         ...(options.sourceOverviewProbe ? { nativeRoutingToken: 'example/repository' } : {}),
         ...(options.secondInstance === undefined ? {} : { secondInstance: options.secondInstance }),
@@ -1130,6 +1240,7 @@ async function mountShell(
         ...(options.deferLinkedEntry === undefined ? {} : { deferLinkedEntry: options.deferLinkedEntry }),
         ...(options.taskEdit === undefined ? {} : { taskEdit: options.taskEdit }),
         ...(options.sharedTask === undefined ? {} : { sharedTask: options.sharedTask }),
+        ...(options.sharedTaskAccess === undefined ? {} : { sharedTaskAccess: options.sharedTaskAccess }),
         ...(options.responsible === undefined ? {} : { responsible: options.responsible }),
         ...(options.taskGraph === undefined ? {} : { taskGraph: options.taskGraph, taskInventory: options.taskInventory }),
         ...(options.uninstalledSource === undefined ? {} : { uninstalledSource: options.uninstalledSource }),
@@ -1145,6 +1256,11 @@ async function mountShell(
     options.onHarness?.(harness);
     let hostSubPath = options.subPath ?? '';
     if (options.pinnedEntryIds) await harness.seedPins(options.pinnedEntryIds);
+    if (options.taskPin !== undefined) {
+        await setTriageEntryPinned({ v: 1, pinned: true, entryRef: options.taskPin.entryRef,
+            displayAtMark: { title: options.taskPin.title, scopeLabel: 'Tasks' },
+        }, { collections: harness.collections, nowMs: () => 2_000 });
+    }
     if (options.noScannedEntries) harness.observes.current = false;
     if (options.linkedSessionCount !== undefined) {
         await harness.seedLinkedSessions(options.linkedSessionCount);
@@ -1163,17 +1279,51 @@ async function mountShell(
             ...(request === undefined ? {} : { request }),
         } }),
     });
-    const admittedSurface = surfaceContext(options);
+    const admittedSurface = {
+        ...surfaceContext(options),
+        ...(options.discussionTask === undefined ? {} : { mount: {
+            kind: 'destination' as const, container: 'detailsTab' as const,
+            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1 },
+            instanceKey: buildTriageEntryRouteSegmentV1(options.discussionTask),
+        } }),
+        ...(options.pullRequestFixWrite === undefined ? {} : {
+            accountScope: { serverId: 'server-a', accountId: 'fixture-account' },
+            preferredAgent: { targetKey: buildAgentTargetKeyV2(FIXTURE_CONFIGURED_AGENT), label: 'Configured Agent' },
+        }),
+    };
     // The host retains one delivered launch object until navigation retires it.
-    const pageLaunch = options.explicitOpen ? { kind: 'explicit' as const } : undefined;
+    const pageLaunch = { kind: 'explicit' as const };
+    const { explicitOpen } = options;
+    const isExplicitOpen = typeof explicitOpen === 'function' ? explicitOpen : () => explicitOpen === true;
     const resource = { kind: 'pullRequest' as const, url: 'https://example.test/pull/17' };
     const resourceSurface = defineUiSurface(() => <TriageResourceSurface resource={resource} />);
+    const exactFixture = options.exactSource;
+    const exactIdentity = exactFixture?.instance.instance.source;
+    const exactRenderer = exactFixture?.renderDetail;
+    const exactMount = exactIdentity === undefined || exactRenderer === undefined ? null : (() => {
+        const { pluginId, localId: contributionId } = exactIdentity;
+        const identity = { pluginId, localId: DETAIL_RENDERER_ID };
+        const contributor = { ...CONTRIBUTOR, pluginId, contributionId };
+        return { ...ADMITTED_MOUNT, contributor, rendererChain: [identity],
+            executionOrigin: { ...ADMITTED_MOUNT.executionOrigin,
+                materializationRef: { ...ADMITTED_MOUNT.executionOrigin.materializationRef, pluginId },
+            },
+            contributorTargetedContributions: { ...ADMITTED_MOUNT.contributorTargetedContributions,
+                target: { ...ADMITTED_MOUNT.contributorTargetedContributions.target, pluginId },
+            },
+            selectedRenderer: { ...ADMITTED_MOUNT.selectedRenderer, identity, renderer: {
+                ...ADMITTED_MOUNT.selectedRenderer.renderer,
+                model: projectedDetailModel({ pluginId, generation: CONTRIBUTOR_GENERATION, text: DETAIL_BODY_TEXT }),
+            } },
+        };
+    })();
     const { targetedContributions: _targetedContributions, ...accountSurface } = admittedSurface;
-    const dataClient = options.accountData === true ? harnessDataClient(harness, options.watchAccountData) : undefined;
+    const dataClient = options.accountData === true
+        ? harnessDataClient(harness, options.watchAccountData, options.beforeSourceRosterQuery) : undefined;
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-186', mountNonce: 'fixture-mount-186' },
-            authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' },
+            authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: options.pluginVersion ?? '0.0.0' },
             ...(options.subPath === undefined ? {} : { subPath: options.subPath }),
             ...(options.launchInput === undefined ? {} : { launchInput: options.launchInput }),
             // The semantic host omits activity. This page is presented unless
@@ -1181,17 +1331,49 @@ async function mountShell(
             surface: (context) => {
                 const entry = (options.resource ? resourceSurface : renderShellSurface)(
                     { ...context,
+                        ...(options.holdGraphDelete && options.taskGraph ? {
+                            hostApi: heldGraphDeleteHost(context.hostApi, options.taskGraph.host, options.holdGraphDelete),
+                        } : {}),
                         ...(options.deliveredLaunch === undefined ? {} : { launchInput: options.deliveredLaunch.current }),
-                        ...(pageLaunch === undefined ? {} : { launch: pageLaunch }),
+                        ...(isExplicitOpen() ? { launch: pageLaunch } : {}),
                         activity: { active: options.activeSurface ?? true } });
                 const shown = dataClient === undefined ? entry
                     : React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient });
                 const own: OwnHost = {
                     ...(options.taskOwnWork === undefined ? {} : { taskOwnWork: options.taskOwnWork }),
+                    ...(options.taskShareSheet === undefined ? {} : { taskShareSheet: options.taskShareSheet }),
                     ...(options.renderTaskPersonTop === undefined ? {} : { renderTaskPersonTop: options.renderTaskPersonTop }),
                     ...(options.renderSessionQuestion === undefined ? {} : { renderSessionQuestion: options.renderSessionQuestion }),
                     ...(options.renderSessionPart === undefined ? {} : { renderSessionPart: options.renderSessionPart }),
                 };
+                if (options.discussionTaskDetail && options.hostedDetail) {
+                    const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
+                    const chrome = {
+                        showsTitle: false,
+                        renderPaneTabHeader: ({ title, actions }: { title: string; actions?: React.ReactNode }) => (
+                            <header aria-label="Task pane"><h2 role="heading" aria-level={2}>{title}</h2>{actions}</header>
+                        ),
+                        ...(options.onDiscussionPaneMenuSelect === undefined ? {} : { paneTabMenu: {
+                            items: [{ id: 'keep', label: 'Keep tab' }],
+                            onSelect: options.onDiscussionPaneMenuSelect,
+                        } }),
+                    };
+                    const content = Object.keys(own).length === 0 && options.parentMenu === undefined ? root.props.children : (
+                        <OwnPresentationHost {...own} {...(options.parentMenu === undefined ? {} : { parentMenu: options.parentMenu })}>{root.props.children}</OwnPresentationHost>
+                    );
+                    return React.cloneElement(root, undefined, <HappierPageChromeProvider chrome={chrome}>{content}</HappierPageChromeProvider>);
+                }
+                if (options.coversDiscussion) {
+                    const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
+                    return React.cloneElement(root, undefined, <HappierPageChromeProvider chrome={{ showsTitle: false,
+                        renderPageMenu: menu => <nav aria-label="Task pages">{menu}</nav> }}>{root.props.children}</HappierPageChromeProvider>);
+                }
+                if (options.taskPageChrome) {
+                    const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
+                    return React.cloneElement(root, undefined, <HappierPageChromeProvider chrome={{ showsTitle: false, columnMaxWidthPx: 1100 }}>
+                        {root.props.children}
+                    </HappierPageChromeProvider>);
+                }
                 if (Object.keys(own).length === 0 && options.parentMenu === undefined) return shown;
                 // Inside the surface's own provider, which the test host's Action buttons need too.
                 const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
@@ -1202,26 +1384,27 @@ async function mountShell(
                     ...(options.hostTarget.executionReady === undefined ? {} : { machineExecutionReady: options.hostTarget.executionReady }) }
                 : options.deferSourceDescriptor ? { ...admittedSurface, targetedContributions: {
                     ...admittedSurface.targetedContributions!, points: [],
-                } } : admittedSurface,
+                } } : options.detailTab === undefined ? admittedSurface : { ...admittedSurface, mount: options.detailTab },
             adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({
                 ...(options.taskGraph ? { actionBindings: { commit: controls.commit } } : {}),
-                ephemeralSharedScope: harness.ephemeralSharedScope,
+                ephemeralSharedScope: options.graphPageScope ?? harness.ephemeralSharedScope,
                 sessions: true,
                 overlays: true,
+                ...(options.peopleDirectory === undefined ? {} : { peopleDirectory: options.peopleDirectory }),
                 ...(options.hostedDetail ? { detailsPane: { available: true } } : {}),
                 targetedSurfaces: {
-                    readCurrentMounts: () => [ADMITTED_MOUNT, OTHER_ADMITTED_MOUNT],
+                    readCurrentMounts: () => exactMount === null ? [ADMITTED_MOUNT, OTHER_ADMITTED_MOUNT] : [exactMount],
                     readContributorManifest: (pluginId: string) => (
-                        pluginId === OTHER_SOURCE.pluginId
-                            ? OTHER_CONTRIBUTOR_MANIFEST
+                        pluginId === exactMount?.contributor.pluginId ? { ...CONTRIBUTOR_MANIFEST, id: pluginId }
+                            : pluginId === OTHER_SOURCE.pluginId ? OTHER_CONTRIBUTOR_MANIFEST
                             : CONTRIBUTOR_MANIFEST
                     ),
                     renderAdmittedContent: ({ content, launchInput }) => options.securityAlert ? (
                         <TriageDetailInstance><GithubSecurityAlertBody input={TriageDetailSurfaceInputV1Schema.parse(launchInput)}
                             detailActivity={securityAlertActivity}
                             renderers={securityAlertRenderers} /></TriageDetailInstance>
-                    ) : (
-                        <>{content}<PostMutationProbe />{options.offerPrimaryWrite ? <PrimaryWriteProbe /> : null}
+                    ) : exactRenderer !== undefined ? exactRenderer(launchInput) : (
+                        <>{content}<PostMutationProbe />{options.pullRequestFixWrite ?? (options.offerPrimaryWrite ? <PrimaryWriteProbe /> : null)}
                           {options.sourcePanelProbe ? <ResourceSourcePanelProbe /> : null}
                           {options.sourceOverviewProbe ? <MountedOverviewProbe input={launchInput} /> : null}</>
                     ),
@@ -1244,6 +1427,9 @@ async function mountShell(
                     runtime: 'waiting', operational: 'ready',
                     workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [],
                 })),
+                watchSession: options.detailHost?.watchSession,
+                selectActionInput: options.detailHost?.selectActionInput,
+                presentActionFailure: options.detailHost?.presentActionFailure,
                 notify: async (notification) => { options.onNotification?.(notification); },
                 diagnostic: ({ data }) => { options.onDiagnostic?.(data); },
                 publishCurrentUiContext: ({ enrichment }) => options.publishCurrentUiContext?.(enrichment),
@@ -1420,10 +1606,18 @@ async function openTheRow(shell: PluginUiTestkit): Promise<void> {
  */
 /** The Account Collections a host-cloned surface entry reads its configured sources and links through. */
 function harnessDataClient(harness: NonNullable<typeof currentHarness>,
-    watchAccountData: PluginUiDataClient['watchAccountData'] = async () => ({ dispose() {} })): PluginUiDataClient {
+    watchAccountData: PluginUiDataClient['watchAccountData'] = async () => ({ dispose() {} }),
+    beforeSourceRosterQuery?: () => Promise<void>): PluginUiDataClient {
+    const sourceInstances = beforeSourceRosterQuery === undefined ? harness.collections.sourceInstances : {
+        ...harness.collections.sourceInstances,
+        async query(...args: Parameters<typeof harness.collections.sourceInstances.query>) {
+            await beforeSourceRosterQuery();
+            return harness.collections.sourceInstances.query(...args);
+        },
+    };
     return {
         collection<TDefinition extends PluginAccountCollectionDefinition>(definition: TDefinition) {
-            const collection = definition.id === 'source-instances' ? harness.collections.sourceInstances
+            const collection = definition.id === 'source-instances' ? sourceInstances
                 : definition.id === 'session-links' ? harness.collections.sessionLinks
                 : definition.id === 'user-marks' ? harness.collections.userMarks : null;
             if (collection === null) throw new Error(`Undeclared test Collection: ${definition.id}`);
@@ -1510,16 +1704,25 @@ it.each([false, true])('publishes and dispatches real detail controls from a res
     const published: (PluginUiContextEnrichmentV1 | null)[] = [];
     let aggregateReads = 0;
     const page = await mountShell({ resource: true, localNavigation, automaticDemandOnly: true, tabbedDetail: true,
-        sourcePanelProbe: true, linkedSessionCount: MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1, activeSurface: true,
+        sourcePanelProbe: true, linkedSessionCount: 2, activeSurface: true,
+        onHarness: ({ collections: { sessionLinks } }) => {
+            // The Collection boundary supplies two short pages with its real cursor.
+            // Separate cases exercise the full linked-Session page size.
+            const query = sessionLinks.query;
+            vi.spyOn(sessionLinks, 'query').mockImplementation(request =>
+                query(request.index === 'by-entry' ? { ...request, limit: 1 } : request));
+        },
         onAggregateRead: () => { aggregateReads += 1; },
         publishCurrentUiContext: context => { published.push(context); } });
     // The kind's tab row stands while the entry reads (F10); the source body mounts once its read lands.
     await vi.waitFor(async () => { await expect(page.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined(); });
     const commands = published.at(-1)?.commands;
     expect(commands?.length).toBeGreaterThan(0);
-    const find = (kind: string) => commands?.find(command => command.command.kind === 'executeAction'
-        && TriageMountedUiInputV1Schema.safeParse(command.command.input).success
-        && TriageMountedUiInputV1Schema.parse(command.command.input).operation.kind === kind);
+    const find = (kind: string) => commands?.find(command => {
+        if (command.command.kind !== 'executeAction') return false;
+        const parsed = TriageMountedUiInputV1Schema.safeParse(command.command.input);
+        return parsed.success && parsed.data.operation.kind === kind;
+    });
     const tab = find('selectDetailTab');
     const session = find('selectLinkedSession');
     const source = find('loadMoreSourceItems');
@@ -1544,8 +1747,10 @@ it.each([false, true])('publishes and dispatches real detail controls from a res
     await expect(page.getByRole('tab', { name: 'Files', state: { selected: true } })).resolves.toBeDefined();
     await invoke(session);
     await expect(page.getByRole('tab', { name: 'Session', state: { selected: true } })).resolves.toBeDefined();
+    const bothLinks = { linkedSessionIds: expect.arrayContaining(['session-linked-001', 'session-linked-002']) };
+    expect(published.at(-1)?.detail).not.toMatchObject(bothLinks);
     await invoke(moreSessions);
-    expect(published.at(-1)?.detail).toMatchObject({ linkedSessionIds: expect.arrayContaining(['session-linked-201']) });
+    expect(published.at(-1)?.detail).toMatchObject(bothLinks);
     expect(aggregateReads).toBe(0);
 });
 
@@ -1558,6 +1763,60 @@ it.each([false, true])('switches rendered resource tabs without an app-page navi
     await expect(page.getByRole('tab', { name: nextTab, state: { selected: true } })).resolves.toBeDefined();
     await page.press(await page.getByRole('tab', { name: 'Overview' }));
     await expect(page.getByRole('tab', { name: 'Overview', state: { selected: true } })).resolves.toBeDefined();
+});
+
+it.each([
+    { step: 'resolve', recovery: 'readiness' },
+    { step: 'exact', recovery: 'readiness' },
+    { step: 'exact', recovery: 'Retry' },
+    { step: 'detail', recovery: 'readiness' },
+    { step: 'exact', recovery: 'refusal' },
+] as const)('handles the $step resource read through $recovery', async ({ step, recovery }) => {
+    const actionId = step === 'resolve' ? TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1
+        : step === 'exact' ? TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 : TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1;
+    let reads = 0;
+    let resolutionReads = 0;
+    let canRead = false;
+    const hostTarget = { ready: false, pending: false, executionReady: false };
+    const page = await mountShell({ resource: true, activeSurface: true, hostTarget,
+        detailHost: { executeAction: async ({ action }) => {
+            if (action === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1) resolutionReads += 1;
+            if (action !== actionId) return undefined;
+            reads += 1;
+            if (canRead) return undefined;
+            throw new PluginError({ code: recovery === 'refusal' ? 'denied' : 'plugin_action_machine_required', retryable: false });
+        } },
+    });
+    if (recovery === 'refusal') {
+        await expect(page.getByText("The source refused this entry's details. Details below say why.")).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
+    } else if (recovery === 'Retry') {
+        await expect(page.getByText('Your sources could not be reached')).resolves.toBeDefined();
+        canRead = true;
+        hostTarget.ready = true;
+        await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
+    } else {
+        await vi.waitFor(() => expect(reads).toBe(1));
+        await act(async () => {});
+    }
+    if (recovery !== 'Retry') {
+        const context = await page.context.hostApi.context();
+        canRead = true;
+        hostTarget.ready = true;
+        await act(async () => { await page.updateSurface({ ...context, machineConnectionPending: false, machineExecutionReady: true }); });
+        // An unrelated context publication must not spend that admission twice.
+        await act(async () => { await page.updateSurface({ ...context, translations: { 'fixture.unrelated': 'Updated' },
+            machineConnectionPending: false, machineExecutionReady: true }); });
+    }
+    if (recovery === 'refusal') {
+        await expect(page.getByText("The source refused this entry's details. Details below say why.")).resolves.toBeDefined();
+        expect(reads).toBe(1);
+    } else {
+        await vi.waitFor(() => expect(reads).toBe(2));
+        await expect(page.queryByText('Your sources could not be reached')).resolves.toBeUndefined();
+    }
+    // A pressed Retry resolves again, because the connection may have changed; readiness repeats only the failed step.
+    expect(resolutionReads).toBe(step === 'resolve' || recovery === 'Retry' ? 2 : 1);
 });
 
 it('recovers failed fix PR links in a resource preview through its mounted Retry', async () => {
@@ -1708,6 +1967,238 @@ afterEach(async () => {
 function openedFixtureEntry(): string {
     return `Opened ${formatTriageTimestampV1('en', testkitSnapshot().createdAtMs ?? 0, 'relative', Date.now())}`;
 }
+
+const failedChecks = {
+    repository: FIXTURE_FIX_REPOSITORY.repository,
+    pullRequestNumber: 17,
+    head: 'failed-head',
+    checks: [
+        { id: 'check-2', name: 'Browser tests', link: 'https://example.test/run/2', excerpt: 'Expected one item' },
+        { id: 'check-1', name: 'Compile', link: 'https://example.test/run/1' },
+    ],
+};
+const failedCheckEvidence = expect.stringMatching(
+    /Pull request #17[\s\S]*failed-head[\s\S]*Compile[\s\S]*run\/1[\s\S]*Browser tests[\s\S]*run\/2[\s\S]*Expected one item/,
+);
+
+async function mountPullRequestFix(options: Readonly<{
+    red?: boolean;
+    linkedSessionCount?: number;
+    beforeStart?: Promise<void>;
+    beforeSend?: Promise<void>;
+    makerStatus?: 'archived' | 'readOnly';
+    catalogFailureAfterSend?: PluginError;
+    beforeChooserDismissal?: Promise<void>;
+}> = {}) {
+    let setRed!: React.Dispatch<React.SetStateAction<boolean>>;
+    const merge: TriageDetailPrimaryWriteV1 = { id: 'merge', title: 'Merge', disabledReason: null, pending: false, execute: async () => {} };
+    const blockedMerge: TriageDetailPrimaryWriteV1 = { ...merge, disabledReason: 'Required checks failed', failedChecks };
+    function ForgeWrite(): null {
+        const [red, showRed] = React.useState(options.red ?? false);
+        const offer = useTriageEvidenceDisclosure().primaryWrite?.offer;
+        React.useLayoutEffect(() => { setRed = showRed; }, []);
+        React.useLayoutEffect(() => {
+            offer?.(red ? blockedMerge : merge);
+            return () => { offer?.(null); };
+        }, [offer, red]);
+        return null;
+    }
+    const start = vi.fn(async (input: JsonValue) => {
+        TriageStartEntrySessionInputV1Schema.parse(input);
+        await options.beforeStart;
+        return TriageStartEntrySessionResultV1Schema.parse({
+            v: 1, type: 'opened', sessionId: 'new-fix-session', disposition: 'created', delivery: 'notRequested',
+        });
+    });
+    const send = vi.fn(async (_input: JsonValue) => {
+        await options.beforeSend;
+        if (options.catalogFailureAfterSend !== undefined) {
+            throw new PluginError({ code: 'session_machine_not_shared', message: 'Not shared' });
+        }
+        return { status: 'accepted', localId: 'check-fix-message' };
+    });
+    const openNewSession = vi.fn(async (_input: PluginUiTestkitOpenNewSessionInput) => {
+        await options.beforeChooserDismissal;
+    });
+    const profileId = 'repository-fix-profile';
+    const shell = await mountShell({
+        activeSurface: true, pullRequestFixWrite: <ForgeWrite />, linkedSessionCount: options.linkedSessionCount ?? 1,
+        onHarness({ accountKv }) {
+            accountKv.seed(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, TriageActionsCatalogValueV1Schema.parse({
+                ...TRIAGE_SEEDED_ACTIONS_V1,
+                actions: TRIAGE_SEEDED_ACTIONS_V1.actions.flatMap(action =>
+                    action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1 && action.target.kind === 'agent'
+                        ? [{ ...action, profileId, target: { ...action.target, delivery: 'send' } }]
+                        : []),
+            }));
+        },
+        detailHost: { openNewSession, async executeAction({ action, input }) {
+            switch (testkitTriageActionId(action)) {
+                case 'actions/read-v1':
+                    if (options.catalogFailureAfterSend !== undefined && send.mock.calls.length > 0) {
+                        throw options.catalogFailureAfterSend;
+                    }
+                    return undefined;
+                case 'tasks.internal.list': return { status: 'ok', scope: { serverId: 'server-a', accountId: 'fixture-account' },
+                    todos: [], undoneOrder: [], completedOrder: [] };
+                case 'sessions.spawn.profiles.list': return { items: [{
+                    id: profileId, name: 'Repository Fix', preferredAgentTargetKey: buildAgentTargetKeyV2(FIXTURE_CONFIGURED_AGENT),
+                    checkout: 'reuse_workspace',
+                }], coverage: 'complete' };
+                case 'agents.backends.list': return { items: [
+                    { targetKey: buildAgentTargetKeyV2(FIXTURE_CONFIGURED_AGENT), enabled: true, label: 'Configured Agent', agentTarget: FIXTURE_CONFIGURED_AGENT },
+                    { targetKey: buildAgentTargetKeyV2(FIXTURE_MAKER_AGENT), enabled: true, label: 'Maker Agent', agentTarget: FIXTURE_MAKER_AGENT },
+                ] };
+                case 'projects.list': return { items: [{
+                    projectKey: { id: 'fixture-project' }, serverId: 'server-a', machineId: 'machine-a',
+                    rootPath: '/checkouts/repository', label: 'repository', reachable: true, forge: FIXTURE_FIX_REPOSITORY, worktrees: [],
+                }], truncated: false };
+                case 'session.status.get': return { ok: true, session: {
+                    id: 'session-linked-001', createdAt: 1, updatedAt: 2, active: true, activeAt: 2, encryption: null,
+                    ...(options.makerStatus === 'archived' ? { archivedAt: 3 } : {}),
+                    ...(options.makerStatus === 'readOnly' ? { effectiveAccess: {
+                        v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'share-maker' }],
+                        capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }),
+                    } } : {}),
+                }, agentTarget: FIXTURE_MAKER_AGENT };
+                case TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1: return await start(input);
+                case 'session.message.send': return await send(input);
+                default: return undefined;
+            }
+        } },
+    });
+    await openTheRow(shell);
+    const press = async (label: string, count = 1) => {
+        await shell.findByRole('button', { name: label });
+        const button = [...document.querySelectorAll<HTMLElement>('[role="button"], button')]
+            .find(node => (node.getAttribute('aria-label') ?? node.textContent) === label);
+        if (button === undefined) throw new Error(`Missing rendered Fix button named ${label}`);
+        // Both clicks go through the rendered RNW control in the same commit.
+        await act(async () => {
+            for (let i = 0; i < count; i++) button.click();
+        });
+    };
+    return { shell, press, start, send, openNewSession, showRed: (red: boolean) => act(async () => { setRed(red); }) };
+}
+
+describe('mounted pull-request Fix routing', () => {
+    it('starts the ordinary Fix with the named configured Agent in the matching checkout', async () => {
+        const { press, start, send, openNewSession } = await mountPullRequestFix();
+        await press('Fix with Configured Agent', 2);
+        expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            destination: expect.objectContaining({
+                kind: 'new',
+                spawn: expect.objectContaining({ agentTarget: FIXTURE_CONFIGURED_AGENT }),
+                materialization: { kind: 'selectedProject', directory: '/checkouts/repository' },
+            }),
+        }));
+        expect(send).not.toHaveBeenCalled();
+        expect(openNewSession).not.toHaveBeenCalled();
+    });
+
+    it('sends one grouped failed-check message to the maker when Fix is pressed twice', async () => {
+        const { press, start, send, openNewSession } = await mountPullRequestFix({ red: true });
+        await press('Fix with Maker Agent', 2);
+        expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionId: 'session-linked-001', message: failedCheckEvidence,
+            forgeEvidence: { v: 1, items: [expect.objectContaining({ text: failedCheckEvidence })] },
+        }));
+        expect(start).not.toHaveBeenCalled();
+        expect(openNewSession).not.toHaveBeenCalled();
+    });
+
+    it('sends the primary Fix to the maker after dismissing the alternate Agent chooser', async () => {
+        const dismissed = Promise.withResolvers<void>();
+        const { shell, start, send, openNewSession } = await mountPullRequestFix({
+            red: true, beforeChooserDismissal: dismissed.promise,
+        });
+        await shell.findByRole('button', { name: 'Fix with Maker Agent' });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'More actions' })); });
+        try {
+            await act(async () => { await shell.press(await shell.getByRole('menuitem', { name: 'Fix with another Agent…' })); });
+            expect(openNewSession).toHaveBeenCalledOnce();
+            expect(send).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { dismissed.resolve(); });
+        }
+
+        const primary = await shell.queryByRole('button', { name: 'Fix with Maker Agent' })
+            ?? await shell.getByRole('button', { name: 'Fix with Configured Agent' });
+        await act(async () => { await shell.press(primary); });
+        expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionId: 'session-linked-001', message: failedCheckEvidence,
+        }));
+        expect(openNewSession).toHaveBeenCalledOnce();
+        expect(start).not.toHaveBeenCalled();
+    });
+
+    it.each(['ordinary', 'failed checks'] as const)('admits only the first Fix while %s is pending', async (first) => {
+        const settled = Promise.withResolvers<void>();
+        const beginsRed = first === 'failed checks';
+        const { press, showRed, start, send, openNewSession } = await mountPullRequestFix(beginsRed
+            ? { red: true, beforeSend: settled.promise } : { beforeStart: settled.promise });
+        const firstEffect = beginsRed ? send : start;
+        const secondEffect = beginsRed ? start : send;
+        const firstLabel = beginsRed ? 'Fix with Maker Agent' : 'Fix with Configured Agent';
+        const secondLabel = beginsRed ? 'Fix with Configured Agent' : 'Fix with Maker Agent';
+        try {
+            await press(firstLabel);
+            await vi.waitFor(() => expect(firstEffect).toHaveBeenCalledOnce());
+            await showRed(!beginsRed);
+            await press(secondLabel);
+            expect(secondEffect).not.toHaveBeenCalled();
+            expect(openNewSession).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { settled.resolve(); });
+        }
+        await press(secondLabel);
+        expect(secondEffect).toHaveBeenCalledOnce();
+        expect(firstEffect).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        ['archived', 'The Session behind this is archived.'],
+        ['readOnly', 'You can’t write in the Session behind this.'],
+    ] as const)('explains an already %s maker before opening the existing chooser', async (makerStatus, reason) => {
+        const { shell, press, start, send, openNewSession } = await mountPullRequestFix({ red: true, makerStatus });
+        await press('Fix with Configured Agent');
+        expect(openNewSession).toHaveBeenCalledOnce();
+        expect(send).not.toHaveBeenCalled();
+        expect(start).not.toHaveBeenCalled();
+        await vi.waitFor(() => shell.getByText(`${reason} Choose who fixes it.`));
+    });
+
+    it('keeps both explanations visible when the maker and the Fix catalog refuse', async () => {
+        const message = 'Your account refused access to the saved Fix actions.';
+        const { shell, press, start, send, openNewSession } = await mountPullRequestFix({
+            red: true,
+            catalogFailureAfterSend: new PluginError({ code: 'fixture_catalog_refused', message, details: { requestId: 'fix-catalog-refusal' } }),
+        });
+        await press('Fix with Maker Agent');
+        expect(send).toHaveBeenCalledOnce();
+        expect(start).not.toHaveBeenCalled();
+        expect(openNewSession).not.toHaveBeenCalled();
+        await vi.waitFor(async () => {
+            await shell.getByText('The computer behind this isn’t shared with you.');
+            await shell.getByText(message);
+        });
+    });
+
+    it('opens the existing chooser with failed checks when two linked Sessions leave the maker unknown', async () => {
+        const { shell, press, start, send, openNewSession } = await mountPullRequestFix({ red: true, linkedSessionCount: 2 });
+        await press('Fix with Configured Agent');
+        await vi.waitFor(() => shell.getByText('Couldn’t find out who made this change. Choose who fixes it.'));
+        expect(openNewSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            request: expect.objectContaining({
+                attachments: expect.arrayContaining([expect.objectContaining({
+                    value: expect.objectContaining({ value: { v: 1, forgeEvidence: { v: 1, items: [expect.objectContaining({ text: failedCheckEvidence })] } } }),
+                })]),
+            }),
+        }));
+        expect(start).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+    });
+});
 
 describe('opening a row into the source detail', () => {
     it.each(['click', 'Enter', 'Peek', 'agent'] as const)('opens an unsynchronized pin through one exact read: %s', async (gesture) => {
@@ -2882,6 +3373,24 @@ describe('opening a row into the source detail', () => {
         expect(document.body.textContent).toContain('detail-request-51');
     });
 
+    it('presents a failed plugin start on newly opened detail and keeps Retry', async () => {
+        const code = 'plugin_activation_failed';
+        const words = 'This plugin could not start on this machine.';
+        const shell = await mountShell({
+            detailFailure: new PluginError({ code, message: code, retryable: true }),
+            detailHost: { presentActionFailure: ({ failure }) => ({
+                reason: failure.errorCode === code ? words : null, nextStep: null, technicalDetails: [],
+            }) },
+        });
+        await openTheRow(shell);
+        const failure = () => document.querySelector('[data-testid="triage-detail-read-failure"]');
+        await vi.waitFor(() => expect(failure()?.textContent).toContain(words));
+        await expect(shell.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        expect(document.body.textContent).not.toContain('Try again when the connection is available');
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        expect(failure()?.textContent?.match(/plugin_activation_failed/g)).toHaveLength(1);
+    });
+
     it('opens Manage sources from a retired entry binding', async () => {
         const shell = await mountShell({ detailFailure: new PluginError({ code: 'triage_source_retired', retryable: false }) });
         await openTheRow(shell);
@@ -2947,6 +3456,42 @@ describe('opening a row into the source detail', () => {
         await act(async () => { await shell.press(await shell.findByRole('button', { name: 'Retry: Fix pull request' })); });
         // The retried read lands as the fix step, named after the pull request.
         await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-story-fix-pr"]')?.textContent).toContain('Unprojected fix'));
+    });
+
+    it('retries the fix step after the source Action handler becomes available', async () => {
+        const code = 'plugin_action_handler_missing';
+        const words = "This isn't available right now. Try again in a moment.";
+        let handlerAvailable = false;
+        let reads = 0;
+        const shell = await mountShell({
+            fixPullRequestState: 'unprojected',
+            activeSurface: true,
+            detailHost: {
+                executeAction: async ({ action }) => {
+                    if (testkitTriageActionId(action) !== 'marks/read-fix-pull-requests-v1') return undefined;
+                    reads += 1;
+                    if (handlerAvailable) return undefined;
+                    return { v: 1, candidates: [], primary: null, incomplete: true,
+                        nativeFailure: { class: 'unknown', code } };
+                },
+                presentActionFailure: ({ failure }) => ({
+                    reason: failure.errorCode === code ? words : null, nextStep: null, technicalDetails: [],
+                }),
+            },
+        });
+        await openTheRow(shell);
+        await expect(shell.getByText(words)).resolves.toBeDefined();
+        expect(reads).toBe(1);
+
+        const fixStep = () => document.querySelector('[data-testid="triage-story-fix-pr"]');
+        expect(fixStep()?.textContent).toContain('Retry');
+        handlerAvailable = true;
+        // The source can register its handler while the App's host readiness stays the same.
+        await act(async () => {});
+        expect(reads).toBe(1);
+        await act(async () => { await shell.press(await shell.findByRole('button', { name: 'Retry: Fix pull request' })); });
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-story-fix-pr"]')?.textContent).toContain('Unprojected fix'));
+        expect(reads).toBe(2);
     });
 
     it('keeps the PR story open without a linked Sessions notice when the list is empty', async () => {
@@ -4323,7 +4868,8 @@ describe('opening a row into the source detail', () => {
         expect(opens[0].view).toEqual(TRIAGE_TASK_DETAIL_DESTINATION_V1);
         expect(parseTriageRouteSubPathV1(opens[0].subPath).selection).toEqual(taskRef);
         const task = await mountShell({
-            subPath: opens[0].subPath, accountData: true, sharedTask: true, noScannedEntries: true, automaticDemandOnly: true,
+            subPath: opens[0].subPath, accountData: true, sharedTask: true, sharedTaskAccess: 'owner',
+            noScannedEntries: true, automaticDemandOnly: true,
         });
         await expect(task.getByRole('heading', { name: title })).resolves.toBeDefined();
         await press(task, 'button', /options$/i);
@@ -4347,6 +4893,225 @@ describe('opening a row into the source detail', () => {
         await expect(pr.queryByRole('menuitem', { name: linkLabel })).resolves.toBeUndefined();
     }, 60_000);
 
+    it.each([
+        { linkReadable: true, state: 'active' },
+        { linkReadable: false, state: 'active' },
+        { linkReadable: false, state: 'unknown' },
+        { linkReadable: true, state: 'loading' },
+        { linkReadable: true, state: 'archived' },
+    ] as const)('after a field takes the issue Task it shows the Fix or Session for $state', async ({ linkReadable, state }) => {
+        const scope = { serverId: 'fixture-server', accountId: 'fixture-account' };
+        const taskId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const sessionId = 'session-linked-001';
+        const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const unstarted = createTodoItemV1({ id: taskId, title: 'Fix the normalizer', about }, 1);
+        let row = { key: `todo.${taskId}`, version: 1, value: unstarted };
+        const port: AccountJsonKvCollectionPort = {
+            async read(key) { return key === row.key ? structuredClone(row) : { value: null, version: -1 }; },
+            async list() { return [structuredClone(row)]; },
+            async mutate() { throw new Error('The open issue only reads the Task'); },
+        };
+        const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+        let finishRead: (value: null) => void = () => {};
+        const loading = new Promise<null>(resolve => { finishRead = resolve; });
+        const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>();
+        const shell = await mountShell({
+            ...(state === 'archived' ? { archivedSessionId: sessionId } : {}),
+            ...(state === 'loading' ? { readSession: () => loading } : {}),
+            ...(state === 'unknown' ? { readSession: () => null } : {}),
+            fixPullRequestState: 'unprojected', accountData: true, unassigned: true, sessionTitle: 'Fix from the message field',
+            async watchAccountData(selection, listener) {
+                if (selection.kind === 'internalTasks') listeners.add(listener);
+                return { dispose() { listeners.delete(listener); } };
+            },
+            detailHost: {
+                openNewSession,
+                async executeAction({ action, input }) {
+                    if (action !== 'tasks.internal.list') return;
+                    return executeInternalTaskAction({ actionId: action, input, port, scope, requireCurrent() {},
+                        createId() { throw new Error('The open issue does not create a Task'); } });
+                },
+            },
+        });
+        await openTheRow(shell);
+        await expect(shell.getByRole('button', { name: 'Start a Session' })).resolves.toBeDefined();
+        const harness = currentHarness!;
+        const detailReads = () => harness.readDetailInputs.filter(input => input.entryRef.entryId === about.entryId).length;
+        const openingReads = detailReads();
+        expect(openingReads).toBeGreaterThan(0);
+
+        // The App's field writes the Session relationship before the Task claim reaches this mounted page.
+        if (linkReadable) await harness.seedLinkedSessions(1);
+        const publishTask = async (value: typeof unstarted) => {
+            row = { ...row, value, version: row.version + 1 };
+            await act(async () => {
+                for (const listener of listeners) listener({ kind: 'internalTasks', accountId: scope.accountId,
+                    tasks: [{ taskId, ownerAccountId: scope.accountId }] });
+            });
+        };
+        const claimed = bindTodoClaimV1(unstarted, { sessionId }, 2);
+        await publishTask(claimed);
+        if (state === 'archived') {
+            const press = async (role: 'button' | 'menuitem', name: string | RegExp) => {
+                const target = await vi.waitFor(async () => {
+                    const match = (await shell.queryAllByRole(role)).find(candidate => candidate.state?.disabled !== true
+                        && (typeof name === 'string' ? candidate.name === name : name.test(candidate.name ?? '')));
+                    if (match === undefined) throw new Error(`No available ${role} named ${name}`);
+                    return match;
+                });
+                await act(async () => { await shell.press(target); });
+            };
+            await press('button', /fix options/i);
+            await press('menuitem', 'Add instructions…');
+            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+            expect(openNewSession.mock.calls[0]?.[0].request).toMatchObject({
+                postCreateAction: { input: { take: { kind: 'outside', archivedTake: {
+                    task: { taskId, ownerAccountId: scope.accountId }, expectedVersion: 2, replaceAttempt: { sessionId },
+                } } } },
+            });
+            await expect(shell.queryByRole('button', { name: 'Open Session' })).resolves.toBeUndefined();
+        } else {
+            await expect(shell.getByRole('button', { name: 'Open Session' })).resolves.toBeDefined();
+        }
+
+        const sessionCard = () => document.querySelector(
+            `[data-testid="triage-story-agent"] [data-testid="triage-session-card-${sessionId}"]`);
+        if (state === 'active' || state === 'archived') {
+            await vi.waitFor(() => expect(sessionCard()?.textContent ?? '').toContain('Fix from the message field'));
+            if (!linkReadable) {
+                const agent = () => document.querySelector('[data-testid="triage-story-agent"]');
+                expect(agent()?.textContent).toContain('You took this on in Happier');
+                await expect(shell.queryByRole('button', { name: 'Start a Session' })).resolves.toBeUndefined();
+                await expect(shell.queryByRole('button', { name: 'Send to a Session…' })).resolves.toBeUndefined();
+            }
+        } else if (!linkReadable) {
+            expect(sessionCard()).toBeNull();
+            await publishTask({ ...claimed, title: 'Fix the duplicated normalizer', updatedAt: 3 });
+        }
+        expect(detailReads()).toBe(openingReads + 1);
+        await act(async () => { finishRead(null); });
+    });
+
+    it('shows whose Task stays In progress on the issue after its Session settles and opens the Task', async () => {
+        const scope = { serverId: 'task-home', accountId: 'task-viewer' };
+        const taskId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const row = { key: `todo.${taskId}`, version: 1, value: bindTodoClaimV1(
+            { ...createTodoItemV1({ id: taskId, title: 'Untangle the normalizer', about }, 1), owner: 'bob' }, { sessionId: 'bobs' }, 2) };
+        const port: AccountJsonKvCollectionPort = {
+            async read(key) { return key === row.key ? structuredClone(row) : { value: null, version: -1 }; },
+            async list() { return [structuredClone(row)]; },
+            async mutate() { throw new Error('The open issue only reads the Task'); },
+        };
+        const opens: PluginUiTestkitOpenSurfaceInput[] = [];
+        const shell = await mountShell({
+            fixPullRequestState: 'unprojected', accountData: true, responsible: true,
+            readSession: ({ sessionId }) => ({ sessionId, title: 'Fix', lifecycle: 'active', runtime: 'idle', operational: 'ready',
+                pendingPermissions: [], settled: true,
+                workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' } }),
+            peopleDirectory: ({ enabled }) => ({ status: enabled ? 'ready' : 'idle', retry() {},
+                people: enabled ? [{ accountId: 'bob', name: 'Bob Stone' }] : [] }),
+            detailHost: {
+                openSurface: request => { opens.push(request); },
+                async executeAction({ action, input }) {
+                    if (action !== 'tasks.internal.list') return;
+                    return executeInternalTaskAction({ actionId: action, input, port, scope, requireCurrent() {},
+                        createId() { throw new Error('The open issue does not create a Task'); } });
+                },
+            },
+        });
+        await openTheRow(shell);
+        const tasks = () => document.querySelector('[data-testid="triage-story-linked-tasks"]');
+        await vi.waitFor(() => expect(tasks()?.textContent ?? '').toContain('Bob Stone · In progress'));
+        expect(tasks()?.querySelector('[aria-label="Bob Stone"], [data-testid*="avatar"]')).not.toBeNull();
+        await expect(shell.queryByRole('button', { name: 'Open Session' })).resolves.toBeUndefined();
+        expect(document.querySelector('[data-testid="triage-story-agent"] [data-testid="triage-session-card-bobs"]')).toBeNull();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Open the Task' })); });
+        await vi.waitFor(() => expect(opens).toHaveLength(1));
+        expect(parseTriageRouteSubPathV1(opens[0].subPath).selection)
+            .toEqual({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId) });
+    });
+
+    it.each([
+        { completed: false, state: 'ready_for_review', label: 'Ready for review' },
+        { completed: true, state: 'completed', label: 'Done' },
+    ])('reopens an about-only returned Task and shows its title, state and result ($state)', async ({ completed, state, label }) => {
+        const graph = await graphFixture();
+        try {
+            const { parentId: _parent, ...task } = graph.readStored('old');
+            const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+            graph.rows.get('todo.old')!.value = { ...task, title: 'Replace the duplicated normalizer', about };
+            returnGraphTask(graph, 'The normalizer is fixed.', 3, {});
+            graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), lastReturned: { by: { sessionId: 'session' }, version: 3 } };
+            if (completed) graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), state, done: true, completedAt: 4 };
+            const openIssue = async () => {
+                const shell = await mountShell({ fixPullRequestState: 'unprojected', taskGraph: graph, taskInventory: true,
+                    sharedTask: true, accountData: true, noScannedEntries: true, subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+                        selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' } }) });
+                return shell;
+            };
+            let shell = await openIssue();
+            await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+            expect((document.body.textContent ?? '').match(/Replace the duplicated normalizer/g)).toHaveLength(1);
+            await expect(shell.getByText(label)).resolves.toBeDefined();
+            await expect(shell.getByText('The normalizer is fixed.')).resolves.toBeDefined();
+            await shell.dispose();
+            mounted.splice(mounted.indexOf(shell), 1);
+            shell = await openIssue();
+            await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+            expect((document.body.textContent ?? '').match(/Replace the duplicated normalizer/g)).toHaveLength(1);
+            await expect(shell.getByText(label)).resolves.toBeDefined();
+            await expect(shell.getByText('The normalizer is fixed.')).resolves.toBeDefined();
+            await expect(shell.queryByRole('button', { name: 'Unlink Replace the duplicated normalizer' })).resolves.toBeUndefined();
+            await shell.dispose();
+            mounted.splice(mounted.indexOf(shell), 1);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('asks which Task is meant before Add instructions opens a field', async () => {
+        const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        // Both Tasks were taken from this issue, so they share its title.
+        const rows = ['started', 'unstarted'].map((state, index) => {
+            const id = `a53badec-991d-4c1a-8747-078c17d09b5${index}`;
+            return { key: `todo.${id}`, version: 1, value: { id, title: 'Accept every postcode', about, state, done: false, createdAt: 1, updatedAt: 1 } };
+        });
+        const port: AccountJsonKvCollectionPort = {
+            async read(key) { return rows.find(row => row.key === key) ?? { value: null, version: -1 }; },
+            async list() { return structuredClone(rows); },
+            async mutate() { throw new Error('Asking which Task is meant writes nothing.'); },
+        };
+        const opens: PluginUiTestkitOpenSurfaceInput[] = [];
+        const openNewSession = vi.fn();
+        const shell = await mountShell({
+            fixPullRequestState: 'unprojected', accountData: true,
+            detailHost: {
+                openNewSession,
+                openSurface: request => { opens.push(request); },
+                async executeAction({ action, input }) {
+                    if (action !== 'tasks.internal.list') return;
+                    return executeInternalTaskAction({ actionId: action, input, port, requireCurrent() {},
+                        scope: { serverId: 'fixture-server', accountId: 'fixture-account' },
+                        createId() { throw new Error('Asking which Task is meant creates nothing.'); } });
+                },
+            },
+        });
+        await openTheRow(shell);
+        const press = async (role: 'button' | 'menuitem', name: string | RegExp) => {
+            const target = await vi.waitFor(async () => {
+                const match = (await shell.queryAllByRole(role)).find(candidate => candidate.state?.disabled !== true
+                    && (typeof name === 'string' ? candidate.name === name : name.test(candidate.name ?? '')));
+                if (match === undefined) throw new Error(`No available ${role} named ${name}`);
+                return match;
+            });
+            await act(async () => { await shell.press(target); });
+        };
+        await press('button', /fix options/i);
+        await press('menuitem', 'Add instructions…');
+        await press('button', /^Accept every postcode, To do · /);
+        expect(openNewSession).not.toHaveBeenCalled();
+        expect(opens.map(open => parseTriageRouteSubPathV1(open.subPath).selection?.entryId)).toEqual(['a53badec-991d-4c1a-8747-078c17d09b51']);
+    }, 60_000);
+
     it('offers private work only to the person Responsible for a colleague’s Task, and names exactly that Task', async () => {
         const entryId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
         const label = 'Work on my own…';
@@ -4356,7 +5121,7 @@ describe('opening a row into the source detail', () => {
                 subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
                     selection: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId, owner) } }),
                 activeSurface: true, automaticDemandOnly: true, accountData: true, noScannedEntries: true,
-                sharedTask: true, responsible, taskOwnWork: { open },
+                sharedTask: true, sharedTaskAccess: owner === undefined ? 'owner' : 'edit', responsible, taskOwnWork: { open },
             });
             await expect(shell.getByRole('heading', { name: 'Review onboarding checklist' })).resolves.toBeDefined();
             const options = await vi.waitFor(async () => {
@@ -4375,6 +5140,112 @@ describe('opening a row into the source detail', () => {
         for (const other of [await openStart('task-owner', false), await openStart(undefined, true)]) {
             await expect(other.shell.queryByRole('menuitem', { name: label })).resolves.toBeUndefined();
         }
+    });
+
+    it('opens the returned Task handover for an editor with the open findings and Prompt Library default', async () => {
+        const selection = { source: INTERNAL_TASK_SOURCE_V1,
+            ...internalTaskLocalRefV1('a53badec-991d-4c1a-8747-078c17d09b5f', 'task-owner') };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection });
+        const pullRequestHeadSha = 'a'.repeat(40);
+        const pullRequestUrl = 'https://github.com/example/repository/pull/17';
+        const earlier = { by: { sessionId: 'earlier-session' }, version: 4, report: 'Implemented the first pass',
+            branch: 'first-pass', pullRequestUrl, pullRequestHeadSha };
+        const admittedReview = { reviewId: 'returned-review', roundOrdinal: 3 };
+        const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>();
+        const findingsRead = vi.fn();
+        const open = (editable: boolean) => mountShell({
+            subPath, activeSurface: true, automaticDemandOnly: true, accountData: true,
+            noScannedEntries: true, sharedTask: true, sharedTaskEdit: editable, sessionTitle: 'Earlier implementation',
+            onHarness({ accountKv }) {
+                accountKv.seed(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, {
+                    ...TriageActionsCatalogValueV1Schema.parse(TRIAGE_SEEDED_ACTIONS_V1),
+                    taskDefaults: { handoverPrompt: 'handover-notes' },
+                });
+            },
+            detailHost: {
+                openNewSession,
+                async executeAction(request) {
+                    if (request.action === 'prompts.invocation.resolve') {
+                        expect(request.input).toEqual({ invocationId: 'handover-notes' });
+                        return { status: 'resolved', text: 'Explain the follow-up.' };
+                    }
+                    if (request.action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
+                        const reply = await currentHarness!.executeAction(request);
+                        const exact = TriageReobserveEntryResultV1Schema.parse(reply);
+                        if (exact.kind !== 'observed') return reply;
+                        const { observation } = exact;
+                        const { outcome } = observation;
+                        if (outcome.kind !== 'present') return reply;
+                        return { ...exact, observation: { ...observation, outcome: { ...outcome, snapshot: {
+                            ...outcome.snapshot, version: 5,
+                        } } }, taskFields: { title: 'Review onboarding checklist', body: 'Check the onboarding flow.' },
+                            detailData: { state: 'ready_for_review', access: editable ? 'edit' : 'view', earlierResult: earlier,
+                                links: [{ url: pullRequestUrl }] } };
+                    }
+                    if (request.action === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1
+                        && TriageReadEntryDetailInputV1Schema.parse(request.input).entryRef.kindId === 'pull-request') {
+                        expect(request.input).toMatchObject({ returnedReviewHead: pullRequestHeadSha });
+                        return { kind: 'read', instance: configuredInstance(), linkedSessions: [], admittedReview };
+                    }
+                    if (request.action === 'reviews.comments.list') {
+                        findingsRead(request.input);
+                        return { items: [
+                            { state: 'open', findingId: 'a', body: 'Check missing input' },
+                            { state: 'open', findingId: 'b', body: 'Handle empty result' },
+                            { state: 'resolved', findingId: 'c', body: 'Already answered' },
+                        ] };
+                    }
+                },
+            },
+        });
+        const viewer = await open(false);
+        await vi.waitFor(() => viewer.getByText('Implemented the first pass'));
+        expect(await viewer.queryByRole('button', { name: 'Hand over…' })).toBeUndefined();
+        expect(findingsRead).not.toHaveBeenCalled();
+        await viewer.dispose();
+        mounted.splice(mounted.indexOf(viewer), 1);
+
+        const editor = await open(true);
+        await vi.waitFor(() => editor.getByText('Implemented the first pass'));
+        await expect(editor.getByText('What came back')).resolves.toBeDefined();
+        expect(findingsRead).not.toHaveBeenCalled();
+        const handover = await editor.findByRole('button', { name: 'Hand over…' });
+        await act(async () => { await editor.press(handover); });
+        const seed = await vi.waitFor(() => {
+            expect(openNewSession).toHaveBeenCalledTimes(1);
+            return openNewSession.mock.calls[0][0].request;
+        });
+        expect(seed.prompt).toContain('Check the onboarding flow.');
+        expect(seed.prompt).toContain('Implemented the first pass');
+        expect(seed.prompt).toContain('Explain the follow-up.');
+        expect(seed.prompt).toContain(`Branch: first-pass
+Returned version: 4
+Its Session: Earlier implementation
+${pullRequestUrl}`);
+        expect(seed.prompt).toContain('Still open from the review:\n- Check missing input\n- Handle empty result');
+        expect(seed.prompt).not.toContain('Already answered');
+        expect(findingsRead).toHaveBeenCalledExactlyOnceWith({ ...admittedReview, states: ['open'], allPages: true });
+    });
+
+    it('opens a cold built-in Task before the configured-source roster settles', async () => {
+        const entryId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const selection = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId, 'task-owner') };
+        const roster = Promise.withResolvers<void>();
+        const rosterStarted = vi.fn();
+        const shell = await mountShell({
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection }),
+            activeSurface: true, automaticDemandOnly: true, accountData: true,
+            noScannedEntries: true, sharedTask: true,
+            beforeSourceRosterQuery() { rosterStarted(); return roster.promise; },
+        });
+        try {
+            await vi.waitFor(() => expect(rosterStarted).toHaveBeenCalled());
+            await vi.waitFor(() => expect(currentHarness?.exactReads[0]?.entryRef).toEqual(selection));
+            await expect(shell.getByRole('heading', { name: 'Review onboarding checklist' })).resolves.toBeDefined();
+        } finally {
+            await act(async () => { roster.resolve(); });
+        }
+        expect(currentHarness?.exactReads.map(read => read.entryRef)).toEqual([selection]);
     });
 
     it.each(['readable', 'locked'] as const)('names an owner-qualified shared Task opened by link (%s)', async (access) => {
@@ -4546,7 +5417,7 @@ describe('opening a row into the source detail', () => {
         expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
     });
 
-    it.each([true, false])('shows source absence after one exact read of an identity-only link (explicit: %s)', async (explicitOpen) => {
+    it.each([true, false])('shows source absence once every connection says an identity-only link is gone (explicit: %s)', async (explicitOpen) => {
         const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
             selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'github:1424792902', entryId: '532' } });
         const shell = await mountShell({ subPath, explicitOpen, absentEntryIds: ['532'], activeSurface: true, secondInstance: true });
@@ -4555,10 +5426,10 @@ describe('opening a row into the source detail', () => {
                 await expect(shell.getByText('This entry is no longer at the source.')).resolves.toBeDefined();
             });
         });
-        expect(currentHarness?.getEntryIds).toEqual(['532']);
-        expect(currentHarness?.exactReads).toHaveLength(1);
-        // Direct open overlaps one read-detail-v1 with the exact read; absence triggers no second read (82d82a59090).
-        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
+        expect(currentHarness?.getEntryIds).toEqual(['532', '532']);
+        expect(currentHarness?.exactReads).toHaveLength(2);
+        // Details are read once a connection has the entry; none has it here.
+        expect(currentHarness?.readDetailInstanceIds).toEqual([]);
         expect(lastPageLocation).toBeNull();
         await expect(shell.getByRole('heading', { name: 'Pull request #532' })).resolves.toBeDefined();
         expect(document.body.textContent).not.toMatch(/github:1424792902|Reading…/);
@@ -5163,6 +6034,281 @@ describe('opening a row into the source detail', () => {
         })).resolves.toBeUndefined();
     });
 
+    it.each(['unclassified transient', 'unclassified transient without work', 'permission', 'disconnected'] as const)('uses the right issue page when the tracker is %s', async mode => {
+        const scope = { serverId: 'server-a', accountId: 'fixture-account' };
+        const entryRef = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
+        const id = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const workTitle = 'Shared work that I can read';
+        const hasWork = mode !== 'unclassified transient without work';
+        let failure: TriageSourceFailureV1 | undefined;
+        let published: PluginUiContextEnrichmentV1 | null = null;
+        const openSurface = vi.fn();
+        const shell = await mountShell({
+            subPath, activeSurface: true, accountData: true, publishCurrentUiContext: context => { published = context; }, fixPullRequestState: 'unprojected',
+            ...(mode === 'disconnected' ? { noActiveSource: true, noScannedEntries: true }
+                : { exactReadFailure: () => failure }),
+            detailHost: { openSurface, async executeAction({ action }) {
+                if (action === 'tasks.internal.list') return {
+                    status: 'ok', scope, undoneOrder: hasWork ? [id] : [], completedOrder: [],
+                    todos: hasWork ? [createTodoItemV1({ id, title: workTitle, about: entryRef }, 1)] : [],
+                };
+            } },
+        });
+        if (mode !== 'disconnected') {
+            await vi.waitFor(async () => { await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined(); });
+            failure = { class: mode === 'permission' ? 'permission' : 'transient', code: 'test-source-refusal' };
+            await act(async () => { await refreshMountedShell(shell, published); });
+        }
+        if (mode === 'unclassified transient' || mode === 'unclassified transient without work') {
+            await expect(shell.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+            await expect(shell.queryByRole('heading', { name: workTitle })).resolves.toBeUndefined();
+            await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        } else {
+            await expect(shell.findByRole('heading', { name: workTitle })).resolves.toBeDefined();
+            await expect(shell.findByRole('button', { name: 'Open the Task' })).resolves.toBeDefined();
+            await expect(shell.queryByText(DETAIL_BODY_TEXT)).resolves.toBeUndefined();
+            const recovery = await shell.findByRole('button', { name: mode === 'permission' ? 'Retry' : 'Configure Example forge' });
+            if (mode === 'permission') {
+                failure = { class: 'transient', code: 'test-source-offline' };
+                const reads = currentHarness!.exactReads.length;
+                await act(async () => { await shell.press(recovery); });
+                await vi.waitFor(() => expect(currentHarness!.exactReads.length).toBeGreaterThan(reads));
+                await expect(shell.getByRole('heading', { name: workTitle })).resolves.toBeDefined();
+                await expect(shell.queryByText(DETAIL_BODY_TEXT)).resolves.toBeUndefined();
+            } else {
+                await act(async () => { await shell.press(recovery); });
+                await vi.waitFor(() => expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
+                    view: { pluginId: SOURCE.pluginId, localId: 'settings' },
+                })));
+            }
+        }
+    });
+
+    it('keeps launch offers on an open GitHub issue', async () => {
+        const repository = GITHUB_OTHER_REPOSITORY_RESPONSE;
+        const transport = createStubGithubTransport({ respond(request) {
+            switch (new URL(request.url).pathname) {
+                case `/repositories/${repository.id}`: return { status: 200, body: repository };
+                case '/user': return { status: 200, body: { login: 'colleague' } };
+                case `/repos/${repository.full_name}/issues/7`: return { status: 200, body: GITHUB_ISSUE_RESPONSE };
+                case `/repos/${repository.full_name}/issues/7/parent`: return { status: 404, body: {} };
+                case `/repos/${repository.full_name}/issues/7/sub_issues`:
+                case `/repos/${repository.full_name}/issues/7/blocked_by`: return { status: 200, body: [] };
+                default: return undefined;
+            }
+        } });
+        const source = { pluginId: GITHUB_TEST_ACCOUNT.service.pluginId, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
+        const entryRef = { source, kindId: 'issue', collisionScope: buildGithubCollisionScope(String(repository.id)), entryId: '7' };
+        const instance = TriageConfiguredSourceInstanceV1Schema.parse({
+            v: 1, instance: { source, sourceInstanceId: INSTANCE }, localInstanceKey: 'github.com',
+            binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: GITHUB_TEST_ACCOUNT },
+            configuration: { v: 1, token: encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } }) },
+        });
+        const page = await mountShell({
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }),
+            activeSurface: true, accountData: true, noScannedEntries: true, automaticDemandOnly: true,
+            launchInput: buildTriageEntryDetailLaunchInput({
+                entryRef, sourceInstance: instance.instance,
+            }) as unknown as JsonValue,
+            exactSource: { instance, descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
+                executeGet: async (_operation, request) => {
+                    const result = await getGithubTriageEntry(request, transport.context);
+                    // The fixture crosses this provider boundary in-process; the Action wire carries JSON.
+                    return TriageGetResultV1Schema.parse(JSON.parse(JSON.stringify(result)));
+                },
+            },
+        });
+        await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+        await expect(page.findByRole('button', { name: 'Fix options' })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await expect(page.findByRole('menuitem', { name: 'Orchestrate this' })).resolves.toBeDefined();
+    });
+
+    it.each([
+        { status: 429, code: 'github_rate_limited', keepsDraft: true },
+        { status: 503, code: 'github_server_error', keepsDraft: true },
+        { status: 403, code: 'github_forbidden', keepsDraft: false },
+    ])('settles an open GitHub issue with an unsent comment after $code', async ({ status, code, keepsDraft }) => {
+        const repository = GITHUB_OTHER_REPOSITORY_RESPONSE;
+        const issuePath = `/repos/${repository.full_name}/issues/7`;
+        const opened = 'The already-read GitHub issue body';
+        let issueStatus = 200;
+        let latestRead: ReturnType<typeof TriageGetResultV1Schema.parse> | undefined;
+        let exactReads = 0;
+        let published: PluginUiContextEnrichmentV1 | null = null;
+        const transport = createStubGithubTransport({ respond(request) {
+            switch (new URL(request.url).pathname) {
+                case `/repositories/${repository.id}`: return { status: 200, body: repository };
+                case '/user': return { status: 200, body: { login: 'colleague' } };
+                case issuePath: return issueStatus === 200 ? { status: 200, body: GITHUB_ISSUE_RESPONSE }
+                    : { status: issueStatus, headers: { 'x-github-request-id': 'read-17' }, body: { message: 'Issue read refused' } };
+                case `${issuePath}/parent`: return { status: 404, body: {} };
+                case `${issuePath}/sub_issues`:
+                case `${issuePath}/blocked_by`: return { status: 200, body: [] };
+                default: return undefined;
+            }
+        } });
+        const source = { pluginId: GITHUB_TEST_ACCOUNT.service.pluginId, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
+        const entryRef = { source, kindId: 'issue', collisionScope: buildGithubCollisionScope(String(repository.id)), entryId: '7' };
+        const instance = TriageConfiguredSourceInstanceV1Schema.parse({
+            v: 1, instance: { source, sourceInstanceId: INSTANCE }, localInstanceKey: 'github.com',
+            binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: GITHUB_TEST_ACCOUNT },
+            configuration: { v: 1, token: encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } }) },
+        });
+        const shell = await mountShell({
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }),
+            activeSurface: true, accountData: true, noScannedEntries: true, explicitOpen: true,
+            publishCurrentUiContext: context => { published = context; },
+            exactSource: { instance, descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
+                async executeGet(_operation, request) {
+                    exactReads++;
+                    // The source Action can already be rate-limited before attempting another HTTP request.
+                    latestRead = issueStatus === 429
+                        ? { kind: 'unresolved', localRef: request.localRef,
+                            failure: { class: 'rateLimit', code: 'github_rate_limited' } }
+                        : TriageGetResultV1Schema.parse(JSON.parse(JSON.stringify(await getGithubTriageEntry(request, transport.context))));
+                    return latestRead;
+                },
+                // The fixture renders the public composer that GitHub uses, without fetching comments unrelated to the exact read.
+                renderDetail(input) {
+                    const { observation } = TriageDetailSurfaceInputV1Schema.parse(input);
+                    return <><Text value={opened} /><TriageSourceCommentComposer sourceName="GitHub"
+                        action={{ pluginId: source.pluginId, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate }}
+                        buildInput={body => ({ body })} internal={{ anchor: observation.entryRef }} /></>;
+                },
+            },
+        });
+        await vi.waitFor(() => expect(document.body.textContent).toContain(opened));
+        const entityLabel = () => published?.entity?.label;
+        expect.soft(entityLabel()).toBe(GITHUB_ISSUE_RESPONSE.title);
+        const editor = document.querySelector<HTMLTextAreaElement>('[data-testid="triage-source-comment-card"] textarea');
+        if (editor === null) throw new Error('The source comment editor did not open');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, 'Keep this unsent comment');
+            editor.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        issueStatus = status;
+        await act(async () => { await refreshMountedShell(shell, published); });
+        await vi.waitFor(() => expect(latestRead).toMatchObject({ kind: 'unresolved', failure: { code } }));
+        const retry = await shell.findByRole('button', { name: 'Retry' });
+        if (keepsDraft) {
+            expect.soft(entityLabel()).toBe(GITHUB_ISSUE_RESPONSE.title);
+            expect.soft(document.body.textContent).toContain(opened);
+            expect.soft(editor.isConnected).toBe(true);
+            expect.soft(editor.value).toBe('Keep this unsent comment');
+            expect.soft(document.body.textContent).toContain('Last read');
+            expect.soft(document.body.textContent).not.toContain('These details could not be read');
+            expect(document.body.textContent).not.toContain('they may be out of date');
+            const readsBeforeRetry = exactReads;
+            await act(async () => { await shell.press(retry); });
+            await vi.waitFor(() => expect(exactReads).toBe(readsBeforeRetry + 1));
+            await expect(shell.getByText(opened)).resolves.toBeDefined();
+            expect(editor.isConnected).toBe(true);
+        } else {
+            await expect(shell.queryByText(opened)).resolves.toBeUndefined();
+            expect(editor.isConnected).toBe(false);
+        }
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        expect(document.body.textContent).toContain(code);
+        if (status === 503) expect(document.body.textContent).toContain('read-17');
+    });
+
+    it('shows authorized work when the reader’s own GitHub connection gets an issue HTTP 404', async () => {
+        const repository = GITHUB_REPOSITORY_RESPONSE;
+        const issuePath = `/repos/${repository.full_name}/issues/7`;
+        const transport = createStubGithubTransport({ respond(request) {
+            switch (new URL(request.url).pathname) {
+                case `/repositories/${repository.id}`: return { status: 200, body: repository };
+                case '/user': return { status: 200, body: { login: 'colleague' } };
+                case issuePath: return { status: 404, headers: { 'content-type': 'application/json' }, body: {
+                    message: 'Not Found',
+                    documentation_url: 'https://docs.github.com/rest/issues/issues#get-an-issue',
+                    status: '404',
+                } };
+                default: return undefined;
+            }
+        } });
+        const source = { pluginId: GITHUB_TEST_ACCOUNT.service.pluginId, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
+        const entryRef = { source, kindId: 'issue', collisionScope: buildGithubCollisionScope(String(repository.id)), entryId: '7' };
+        const token = encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } });
+        if (token === null) throw new Error('Invalid GitHub test configuration');
+        const instance = TriageConfiguredSourceInstanceV1Schema.parse({
+            v: 1, instance: { source, sourceInstanceId: INSTANCE }, localInstanceKey: 'github.com',
+            binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: GITHUB_TEST_ACCOUNT },
+            configuration: { v: 1, token },
+        });
+        const id = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const workTitle = 'Shared work that I can read without GitHub access';
+        let exactResult: TriageGetResultV1 | undefined;
+        const shell = await mountShell({
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }),
+            activeSurface: true, accountData: true, noScannedEntries: true,
+            exactSource: { instance, descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
+                executeGet: async (_operation, request) => {
+                    exactResult = await getGithubTriageEntry(request, transport.context);
+                    return exactResult;
+                },
+            },
+            detailHost: { async executeAction({ action }) {
+                if (action === 'tasks.internal.list') return {
+                    status: 'ok', scope: { serverId: 'server-a', accountId: 'fixture-account' },
+                    undoneOrder: [id], completedOrder: [],
+                    todos: [createTodoItemV1({ id, title: workTitle, about: entryRef }, 1)],
+                };
+            } },
+        });
+        await vi.waitFor(() => expect(transport.requests.some(request => new URL(request.url).pathname === issuePath)).toBe(true));
+        await expect(shell.findByRole('heading', { name: workTitle })).resolves.toBeDefined();
+        expect(exactResult).toMatchObject({ kind: 'unresolved', failure: { class: 'permission', code: 'github_not_found' } });
+        expect(exactResult).not.toHaveProperty('failure.signIn');
+        await expect(shell.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        await expect(shell.queryByRole('button', { name: 'Manage sources' })).resolves.toBeUndefined();
+    });
+
+    it('shows authorized work when the reader’s own Linear connection gets an issue GraphQL error', async () => {
+        let issueRequested = false;
+        const transport = linearHost(({ operationName }) => {
+            if (operationName === 'LinearViewer') return { data: { viewer: { id: 'viewer-1' } } };
+            if (operationName === 'LinearIssue') {
+                issueRequested = true;
+                return { data: null, errors: [inaccessibleIssueError] };
+            }
+            throw new Error(`Unexpected Linear test operation: ${operationName}`);
+        });
+        const instance = TriageConfiguredSourceInstanceV1Schema.parse(linearInstance);
+        const source = instance.instance.source;
+        const declaration = LINEAR_PLUGIN.manifest.contributes.targetedPluginContributions.find(({ id }) => id === source.localId);
+        const admitted = admitTriageSourceDescriptorV1(declaration?.descriptor);
+        if (!admitted.ok) throw new Error(`Invalid Linear test descriptor: ${admitted.reason}`);
+        const entryRef = { source, ...linearLocalRef };
+        const id = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const workTitle = 'Shared work that I can read without Linear access';
+        let exactResult: TriageGetResultV1 | undefined;
+        const shell = await mountShell({
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }),
+            activeSurface: true, accountData: true, noScannedEntries: true,
+            exactSource: { instance, descriptor: admitted.descriptor,
+                executeGet: async (_operation, request) => {
+                    exactResult = await getLinearEntry(request, transport.context);
+                    return exactResult;
+                },
+            },
+            detailHost: { async executeAction({ action }) {
+                if (action === 'tasks.internal.list') return {
+                    status: 'ok', scope: { serverId: 'server-a', accountId: 'fixture-account' },
+                    undoneOrder: [id], completedOrder: [],
+                    todos: [createTodoItemV1({ id, title: workTitle, about: entryRef }, 1)],
+                };
+            } },
+        });
+        await vi.waitFor(() => expect(issueRequested).toBe(true));
+        await expect(shell.findByRole('heading', { name: workTitle })).resolves.toBeDefined();
+        expect(exactResult).toMatchObject({ kind: 'unresolved', failure: { class: 'permission', code: 'linear/notFoundUnverified' } });
+        await expect(shell.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        await expect(shell.queryByRole('button', { name: 'Manage sources' })).resolves.toBeUndefined();
+    });
+
     it('says the source contributes no detail view rather than mounting nothing', async () => {
         const shell = await mountShell({ contributesDetail: false });
 
@@ -5174,36 +6320,484 @@ describe('opening a row into the source detail', () => {
 });
 
 
+// Substitute the host's held-action binding. Preview and writes still reach the Task graph fixture.
+const graphHeldHosts = new WeakMap<PluginUiHostApi, PluginUiHostApi>();
+function heldGraphDeleteHost(host: PluginUiHostApi, admittedHost: TaskGraphFixture['host'], onHeld: () => boolean | void): PluginUiHostApi {
+    const existing = graphHeldHosts.get(host);
+    if (existing !== undefined) return existing;
+    const executeAction: PluginUiHostApi['executeAction'] = async (action, input, options) => {
+        if (action !== TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 || options?.onHeld === undefined) {
+            return host.executeAction(action, input, options);
+        }
+        if (onHeld() === false) throw declinedGraphDelete();
+        let finish!: (value: 'sent' | 'dropped') => void;
+        const decision = new Promise<'sent' | 'dropped'>(resolve => { finish = resolve; });
+        options.onHeld({
+            send: () => finish('sent'), drop: () => finish('dropped'), decision,
+            presentActionFailure: (...args) => {
+                if (host.presentActionFailure === undefined) throw new Error('Missing host failure presentation');
+                return host.presentActionFailure(...args);
+            },
+            notify: message => { void admittedHost.notify(message); },
+        });
+        if (await decision === 'dropped') throw declinedGraphDelete();
+        return admittedHost.executeAction(action, input);
+    };
+    const binding = { ...host, executeAction };
+    graphHeldHosts.set(host, binding);
+    return binding;
+}
+
+function declinedGraphDelete() {
+    return new PluginError({ code: 'denied', diagnostics: [
+        { severity: 'error', code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, message: 'Declined' },
+    ] });
+}
+
 async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     selection?: ReturnType<TaskGraphFixture['ref']>;
     readSession?: PluginUiTestkitHostHandlers['readSession'];
+    pluginVersion?: string;
+    watchSession?: PluginUiTestkitHostHandlers['watchSession'];
     renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
     renderSessionPart?: PluginUiPresentationHost['renderSessionPart'];
     query?: string;
+    taskInventory?: boolean;
+    taskPin?: Readonly<{ entryRef: ReturnType<TaskGraphFixture['ref']>; title: string }>;
     watchAccountData?: PluginUiDataClient['watchAccountData'];
     onOpenTaskGraphDestination?: (subPath: string) => void;
+    explicitOpen?: () => boolean;
+    executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
+    presentActionFailure?: PluginUiTestkitHostHandlers['presentActionFailure'];
+    selectActionInput?: PluginUiTestkitHostHandlers['selectActionInput'];
+    subPath?: string;
+    scope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
+    holdDelete?: true | (() => boolean | void);
+    openNewSession?: PluginUiTestkitHostHandlers['openNewSession'];
     onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
+    onHarness?: (harness: ReturnType<typeof createHarness>) => void;
+    publishCurrentUiContext?: (context: PluginUiContextEnrichmentV1 | null) => void;
+    activeSurface?: boolean;
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
+    hostedDetail?: boolean;
+    taskShareSheet?: OwnHost['taskShareSheet'];
+    discussionTask?: ReturnType<TaskGraphFixture['ref']>;
+    taskPageChrome?: boolean;
     parentMenu?: boolean;
+    exactPullRequestState?: () => 'open' | 'merged' | 'closed';
 } = {}) {
-    return await mountShell({ taskGraph, taskInventory: options.query !== undefined, sharedTask: true, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: true,
-        automaticDemandOnly: options.query === undefined,
+    return await mountShell({ taskGraph, taskInventory: options.taskInventory ?? (options.query !== undefined), taskPin: options.taskPin, sharedTask: true, hostedDetail: options.hostedDetail, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, activeSurface: options.activeSurface, accountData: true, noScannedEntries: options.exactPullRequestState === undefined,
+        discussionTask: options.discussionTask,
+        taskShareSheet: options.taskShareSheet,
+        taskPageChrome: options.taskPageChrome,
+        launchInput: options.discussionTask === undefined ? undefined : buildTriageEntryDetailLaunchInput({
+            entryRef: options.discussionTask,
+            sourceInstance: { source: options.discussionTask.source,
+                sourceInstanceId: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId },
+        }) as unknown as JsonValue,
+        exactPullRequestState: options.exactPullRequestState,
+        automaticDemandOnly: options.query === undefined && options.exactPullRequestState === undefined,
         watchAccountData: options.watchAccountData,
         readSession: options.readSession,
         renderSessionQuestion: options.renderSessionQuestion,
         renderSessionPart: options.renderSessionPart,
-        subPath: buildTriageRouteSubPathV1({
+        graphPageScope: options.scope,
+        pluginVersion: options.pluginVersion,
+        explicitOpen: options.explicitOpen,
+        holdGraphDelete: options.holdDelete === true ? () => undefined : options.holdDelete,
+        subPath: options.subPath ?? buildTriageRouteSubPathV1({
             ...(taskGraph.viewer.accountId === 'guest' ? TRIAGE_ROUTE_DEFAULT_LENS_V1 : TRIAGE_MY_TASKS_ROUTE_LENS_V1),
             ...(options.query === undefined ? {} : { filters: { ...TRIAGE_MY_TASKS_ROUTE_LENS_V1.filters, tasks: 'everyone' } }),
             query: options.query ?? '',
             selection: options.query === undefined ? options.selection ?? taskGraph.ref(id) : null,
         }),
         onNotification: options.onNotification,
-        ...(options.onOpenTaskGraphDestination === undefined ? {} : { detailHost: { openSurface: ({ subPath }) => {
-            if (subPath !== undefined) options.onOpenTaskGraphDestination?.(subPath);
-        } } }),
+        onHarness: options.onHarness,
+        publishCurrentUiContext: options.publishCurrentUiContext,
+        detailHost: { executeAction: options.executeAction, presentActionFailure: options.presentActionFailure,
+            watchSession: options.watchSession,
+            ...(options.openNewSession === undefined ? {} : { openNewSession: options.openNewSession }),
+            selectActionInput: options.selectActionInput,
+            ...(options.onOpenTaskGraphDestination === undefined ? {} : {
+            openSurface: ({ subPath }) => { if (subPath !== undefined) options.onOpenTaskGraphDestination?.(subPath); },
+        }) },
     });
 }
+
+it.each([
+    { target: 'Task', refusal: undefined },
+    { target: 'Task', refusal: 'task_access_denied' },
+    { target: 'Task', refusal: 'signed_out' },
+    { target: 'outside issue', refusal: undefined },
+    { target: 'outside issue', refusal: 'deployment_access_denied' },
+])('retains the open $target on transport loss and settles the next answer ($refusal)', async ({ target, refusal }) => {
+    const graph = target === 'Task' ? await graphFixture() : null;
+    const body = graph === null ? DETAIL_BODY_TEXT : 'Already read Task notes';
+    const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+    let published: PluginUiContextEnrichmentV1 | null = null;
+    let failure: string | undefined;
+    let reads = 0;
+    let notesDraft: HTMLTextAreaElement | null = null;
+    const executeAction = async ({ action }: PluginUiTestkitExecuteActionInput) => {
+        if (action !== TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) return undefined;
+        reads++;
+        if (failure !== undefined) throw new PluginError({ code: failure });
+        return undefined;
+    };
+    const options = {
+        activeSurface: true,
+        hostedDetail: true,
+        watchAccountData: (async (selection, listener) => {
+            // Ordinary Home reconnects wake Task data watches even if catch-up has no collection changes.
+            if (selection.kind === 'internalTasks') listeners.add(listener);
+            return { dispose() { listeners.delete(listener); } };
+        }) satisfies PluginUiDataClient['watchAccountData'],
+        publishCurrentUiContext: (context: PluginUiContextEnrichmentV1 | null) => { published = context; },
+    };
+    try {
+        if (graph !== null) graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes: body };
+        const page = graph === null ? await mountShell({ ...options, accountData: true, noScannedEntries: true,
+            explicitOpen: true,
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+                selection: { source: SOURCE, kindId: 'issue', collisionScope: 'example/repository', entryId: '17' } }),
+            detailHost: { executeAction },
+        }) : await openGraphPage(graph, 'old', { ...options, taskInventory: true, executeAction });
+        await vi.waitFor(() => expect(document.body.textContent).toContain(body));
+        if (graph !== null && refusal === undefined) {
+            await pressGraphButton(page, 'Edit title and notes');
+            notesDraft = document.querySelector<HTMLTextAreaElement>('[data-testid="' + TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1 + '"] textarea[aria-label="Notes"]');
+            if (notesDraft === null) throw new Error('Task Notes editor did not open');
+            const editor = notesDraft;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, 'Unsaved notes');
+                editor.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        }
+        const readCount = reads;
+        expect(readCount).toBe(1);
+
+        failure = 'server_unreachable';
+        await act(async () => { await refreshMountedShell(page, published); });
+        await vi.waitFor(() => expect(reads).toBe(readCount + 1));
+        await act(async () => {});
+        if (notesDraft === null) {
+            expect.soft(document.body.textContent).toContain(body);
+        } else {
+            expect(notesDraft.isConnected).toBe(true);
+            expect(notesDraft.value).toBe('Unsaved notes');
+        }
+        expect.soft(document.body.textContent).toContain('they may be out of date');
+
+        failure = refusal;
+        await act(async () => { for (const listener of listeners) listener(); });
+        await vi.waitFor(() => expect(reads).toBe(readCount + 2));
+        if (refusal === undefined) {
+            await vi.waitFor(() => expect(document.body.textContent).not.toContain('they may be out of date'));
+            if (notesDraft === null) expect(document.body.textContent).toContain(body);
+            else {
+                expect(notesDraft.isConnected).toBe(true);
+                expect(notesDraft.value).toBe('Unsaved notes');
+            }
+        } else {
+            await vi.waitFor(() => expect(document.body.textContent).not.toContain(body));
+        }
+        expect(document.body.textContent).not.toContain('they may be out of date');
+        expect(reads).toBe(readCount + 2);
+    } finally { await graph?.kit.dispose(); }
+});
+
+it('keeps already-read Task notes and Retry after a Home HTTP 503', async () => {
+    const graph = await graphFixture();
+    let published: PluginUiContextEnrichmentV1 | null = null;
+    const notes = 'Already read Task notes before Home HTTP 503';
+    try {
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), notes };
+        const page = await openGraphPage(graph, 'destination', { hostedDetail: true, activeSurface: true,
+            publishCurrentUiContext: context => { published = context; } });
+        await vi.waitFor(() => expect(document.body.textContent).toContain(notes));
+        const entityLabel = () => published?.entity?.label;
+        expect(entityLabel()).toBe('Destination job');
+        graph.network.readStatus = 503;
+        await act(async () => { await refreshMountedShell(page, published); });
+        await expect(page.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        // The tab keeps the Task's name, and the failure is one line, not a page that denies the details.
+        expect.soft(entityLabel()).toBe('Destination job');
+        expect.soft(document.body.textContent).not.toContain('These details could not be read');
+        expect.soft(document.body.textContent).toContain('Last read');
+        expect.soft(document.body.textContent).toContain(notes);
+        expect(document.body.textContent).not.toContain('they may be out of date');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('preserves stored Task Notes when saving after a width change and fresh detail mount', async () => {
+    const graph = await graphFixture();
+    const notes = 'Keep **these notes**.  \n\n- And this line.\n';
+    const edits: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>[] = [];
+    const open = () => openGraphPage(graph, 'old', { executeAction: async ({ action, input }) => {
+        if (action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) edits.push(TriageEditTaskActionInputV1Schema.parse(input));
+        return undefined; // Delegate to the fixture's real source action and stored Task writer.
+    } });
+    const edit = async (page: Awaited<ReturnType<typeof open>>) => {
+        await pressGraphButton(page, 'Edit title and notes');
+        return document.querySelector<HTMLTextAreaElement>(`[data-testid="${TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1}"] textarea[aria-label="Notes"]`);
+    };
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes };
+        const wide = await open();
+        await measureFillRegion(1280);
+        const firstEditor = await edit(wide);
+        expect(firstEditor?.value).toBe(notes);
+        await measureFillRegion(390);
+        // Exercise the fresh-detail case even when the shell happens to retain its detail.
+        await act(async () => { await wide.dispose(); });
+        const narrow = await open();
+        await measureFillRegion(390);
+        const remountedEditor = await edit(narrow);
+        expect(remountedEditor?.value).toBe(notes);
+        expect(remountedEditor).not.toBe(firstEditor);
+        await pressGraphButton(narrow, 'Save changes');
+        expect(edits).toEqual([]);
+        expect(graph.readStored('old').notes).toBe(notes);
+
+        await edit(narrow);
+        const title = document.querySelector<HTMLInputElement>(`[data-testid="${TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1}"] input[aria-label="Title"]`)!;
+        expect(title.value).toBe('Existing task');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, 'Renamed task');
+            title.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await pressGraphButton(narrow, 'Save changes');
+        expect(edits.map(({ fields, expectedVersion }) => ({ fields, expectedVersion })))
+            .toEqual([{ fields: { title: 'Renamed task' }, expectedVersion: 1 }]);
+        expect(graph.readStored('old')).toMatchObject({ title: 'Renamed task', notes });
+    } finally { await graph.kit.dispose(); }
+});
+
+describe.each(['list', 'address', 'discussion'] as const)('Task Notes resize from the %s', entryPoint => {
+    it.each([
+        { start: 1280, end: 390, operation: 'read' },
+        { start: 390, end: 1280, operation: 'read' },
+        { start: 1280, end: 390, operation: 'cancel' },
+        { start: 390, end: 1280, operation: 'save' },
+    ] as const)('keeps the mounted Notes for $operation from $start to $end', async ({ start, end, operation }) => {
+        const graph = await graphFixture();
+        const notes = 'Stored Task Notes.';
+        const draft = 'Unsaved Task Notes.  \n';
+        const edits: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>[] = [];
+        const nextRead = Promise.withResolvers<void>();
+        let exactReads = 0;
+        let resizing = false;
+        const kit: typeof graph.kit = { ...graph.kit, invokeAction: async (...call: Parameters<typeof graph.kit.invokeAction>) => {
+            if (call[0] === 'internal/tasks/get-v1') {
+                exactReads += 1;
+                if (resizing) await nextRead.promise;
+            }
+            return graph.kit.invokeAction(...call);
+        } };
+        const notesSection = () => document.querySelector(`[data-testid="${TRIAGE_TASK_STORY_TEST_ID_V1}:notes"]`);
+        const editor = () => notesSection()?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]');
+        try {
+            graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes };
+            const page = await openGraphPage({ ...graph, kit }, 'old', {
+                query: entryPoint === 'list' ? 'Existing task' : undefined,
+                discussionTask: entryPoint === 'discussion' ? graph.ref('old') : undefined,
+                taskPageChrome: true,
+                executeAction: async ({ action, input }) => {
+                    if (action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) edits.push(TriageEditTaskActionInputV1Schema.parse(input));
+                    return undefined;
+                },
+            });
+            async function measure(width: number) {
+                if (entryPoint !== 'discussion') return measureFillRegion(width);
+                // The qualified launch uses DetailPage's outer layout and has no Collection stage.
+                let node = notesSection()?.parentElement ?? null;
+                let layout: LayoutHandler | undefined;
+                while (node !== null) {
+                    const handler: unknown = Reflect.get(node, '__reactLayoutHandler');
+                    if (typeof handler === 'function') layout = handler as LayoutHandler;
+                    node = node.parentElement;
+                }
+                expect(layout).toBeDefined();
+                await act(async () => { layout!({ nativeEvent: { layout: { x: 0, y: 0, width, height: 800 } } }); });
+            }
+            if (entryPoint === 'list') {
+                await measure(start);
+                await pressGraphButton(page, 'Existing task');
+            }
+            await vi.waitFor(() => expect(notesSection()?.textContent).toContain(notes));
+            await measure(start);
+            const pinned = () => document.querySelector('[data-testid="triage-detail-footer"]') !== null;
+            expect(pinned()).toBe(start === 390);
+            const sectionBefore = notesSection();
+            let editorBefore: HTMLTextAreaElement | undefined | null;
+            if (operation !== 'read') {
+                await pressGraphButton(page, 'Edit title and notes');
+                editorBefore = editor();
+                expect(editorBefore?.value).toBe(notes);
+                await act(async () => {
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editorBefore, draft);
+                    editorBefore!.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+                expect(editor()?.value).toBe(draft);
+            }
+            const readsBeforeResize = exactReads;
+            expect(readsBeforeResize).toBeGreaterThan(0);
+            resizing = true;
+            await measure(end);
+            expect(pinned()).toBe(end === 390);
+            if (operation === 'read') expect(notesSection()?.textContent).toContain(notes);
+            else expect(editor()?.value).toBe(draft);
+            expect(notesSection()).toBe(sectionBefore);
+            if (operation !== 'read') expect(editor()).toBe(editorBefore);
+            expect(exactReads).toBe(readsBeforeResize);
+            resizing = false;
+            nextRead.resolve();
+            if (operation === 'cancel') {
+                await pressGraphButton(page, 'Cancel');
+                expect(editor()).toBeNull();
+                expect(notesSection()?.textContent).toContain(notes);
+                await pressGraphButton(page, 'Edit title and notes');
+                expect(editor()?.value).toBe(notes);
+                await pressGraphButton(page, 'Cancel');
+            } else if (operation === 'save') {
+                await pressGraphButton(page, 'Save changes');
+                await vi.waitFor(() => expect(notesSection()?.textContent).toContain(draft.trim()));
+                expect(editor()).toBeNull();
+            }
+            expect(edits.map(({ fields, expectedVersion }) => ({ fields, expectedVersion })))
+                .toEqual(operation === 'save' ? [{ fields: { body: draft }, expectedVersion: 1 }] : []);
+            expect(graph.readStored('old').notes).toBe(operation === 'save' ? draft : notes);
+        } finally { nextRead.resolve(); await graph.kit.dispose(); }
+    });
+});
+
+const missingWords = 'The date is missing.';
+const missingField = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What’s missing?"]');
+
+async function fillWhatIsMissing(words = missingWords) {
+    const field = await vi.waitFor(() => {
+        const found = missingField();
+        expect(found).not.toBeNull();
+        return found!;
+    });
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, words);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+}
+
+async function writeWhatIsMissing(page: Awaited<ReturnType<typeof openGraphPage>>, button = 'Open it again') {
+    await fillWhatIsMissing();
+    await pressGraphButton(page, button);
+}
+
+it.each(['save', 'version conflict'] as const)('keeps a Discussion Task editor across Details remounts until %s', async ending => {
+    const graph = await graphFixture();
+    const shared = createTriageEphemeralSharedScopeOriginFixture();
+    const edits: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>[] = [];
+    const editorRoot = () => document.querySelector(`[data-testid="${TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1}"]`);
+    const title = () => editorRoot()?.querySelector<HTMLInputElement>('input[aria-label="Title"]');
+    const notes = () => editorRoot()?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]');
+    const originalWidth = window.innerWidth;
+    const mount = async (id: string, width: number) => {
+        window.innerWidth = width;
+        window.dispatchEvent(new Event('resize'));
+        const page = await mountShell({
+            taskGraph: graph, sharedTask: true, accountData: true, noScannedEntries: true,
+            localNavigation: true, hostedDetail: true,
+            detailTab: {
+                kind: 'destination', container: 'detailsTab',
+                destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: triageProtocol.TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1 },
+                instanceKey: triageProtocol.buildTriageEntryRouteSegmentV1(graph.ref(id)),
+            },
+            graphPageScope: shared.forExecutionOrigin(`${id}:${width}`),
+            detailHost: { executeAction: async ({ action, input }) => {
+                if (action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) edits.push(TriageEditTaskActionInputV1Schema.parse(input));
+                return undefined; // Use the fixture's real source action and versioned Task writer.
+            } },
+        });
+        await vi.waitFor(async () => {
+            expect(editorRoot() ?? await page.queryByRole('button', { name: 'Edit title and notes' })).toBeTruthy();
+        });
+        return page;
+    };
+    const close = async (page: PluginUiTestkit) => {
+        mounted.splice(mounted.indexOf(page), 1);
+        await act(async () => { await page.dispose(); });
+        expect(editorRoot()).toBeNull();
+    };
+    const enter = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+        const prototype = input instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const typedTitle = 'Rename from the draft';
+    const typedNotes = 'Unsaved **notes**.  \n';
+    const writeDraft = async (page: PluginUiTestkit) => {
+        await pressGraphButton(page, 'Edit title and notes');
+        await act(async () => {
+            enter(title()!, typedTitle);
+            enter(notes()!, typedNotes);
+        });
+    };
+    const expectDraft = () => {
+        expect(title()?.value).toBe(typedTitle);
+        expect(notes()?.value).toBe(typedNotes);
+    };
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes: 'Stored notes' };
+        let page = await mount('old', 1440);
+        await writeDraft(page);
+        expectDraft();
+        if (ending === 'version conflict') {
+            graph.rows.set('todo.old', { version: 2, value: { ...graph.readStored('old'), notes: 'A newer edit' } });
+        }
+        // The App changes the Details frame, disposing the surface while retaining the tab address.
+        for (const width of [390, 1440]) {
+            const previousEditor = editorRoot();
+            await close(page);
+            page = await mount('old', width);
+            expect(editorRoot()).not.toBe(previousEditor);
+            expectDraft();
+        }
+
+        await close(page);
+        const other = await mount('destination', 390);
+        expect(editorRoot()).toBeNull();
+        await pressGraphButton(other, 'Edit title and notes');
+        expect(title()?.value).toBe(graph.readStored('destination').title);
+        await pressGraphButton(other, 'Cancel');
+        await close(other);
+
+        page = await mount('old', 390);
+        expectDraft();
+        await pressGraphButton(page, 'Save changes');
+        expect(edits.map(({ fields, expectedVersion }) => ({ fields, expectedVersion })))
+            .toEqual([{ fields: { title: typedTitle, body: typedNotes }, expectedVersion: 1 }]);
+        if (ending === 'version conflict') {
+            expect(graph.readStored('old').notes).toBe('A newer edit');
+            expectDraft();
+        } else {
+            expect(graph.readStored('old')).toMatchObject({ title: typedTitle, notes: typedNotes });
+            expect(editorRoot()).toBeNull();
+            await close(page);
+            page = await mount('old', 1440);
+            expect(editorRoot()).toBeNull();
+            await pressGraphButton(page, 'Edit title and notes');
+            await act(async () => { enter(notes()!, 'Discard these words'); });
+        }
+        await pressGraphButton(page, 'Cancel');
+        await close(page);
+        await mount('old', 1440);
+        expect(editorRoot()).toBeNull();
+        expect(edits).toHaveLength(1);
+    } finally {
+        window.innerWidth = originalWidth;
+        window.dispatchEvent(new Event('resize'));
+        shared.retire();
+        await graph.kit.dispose();
+    }
+});
 
 function startGraphTaskWithPi(graph: TaskGraphFixture, id: string) {
     const { parentId: _parent, ...task } = graph.readStored(id);
@@ -5223,20 +6817,59 @@ function graphPiSession(failed = false): NonNullable<PluginUiTestkitHostHandlers
     });
 }
 
-it('shows FOLLOW readiness once on the Task page while keeping the saved status in the menu', async () => {
+describe.each([
+    { layout: 'wide', hostedDetail: true },
+    { layout: 'pinned phone foot', hostedDetail: false },
+])('Task Start in the $layout', ({ hostedDetail }) => {
+    it.each([
+        { answer: 'open', state: 'backlog', inMenu: true },
+        { answer: 'taken', state: 'started', inMenu: true },
+        { answer: 'not_now', state: 'backlog', inMenu: false },
+        { answer: 'absent', state: 'backlog', inMenu: false },
+    ] as const)('places Start according to the $answer ask in $state', async ({ answer, state, inMenu }) => {
+        const graph = await graphFixture();
+        try {
+            const { parentId: _parent, ...task } = graph.readStored('old');
+            const ask = { to: 'colleague', by: graph.viewer.accountId, at: 2,
+                ...(answer === 'taken' || answer === 'not_now' ? { answer, answeredAt: 3 } : {}) };
+            graph.rows.get('todo.old')!.value = { ...task, state, ...(answer === 'absent' ? {} : { ask }) };
+            const page = await openGraphPage(graph, 'old', { hostedDetail });
+            await page.findByRole('heading', { name: task.title });
+            const more = await page.findByRole('button', { name: 'More actions' });
+            const foot = document.querySelector('[data-testid="triage-detail-footer"]');
+            expect(foot !== null).toBe(!hostedDetail);
+            const start = (await page.queryAllByRole('button')).find(({ name }) => /^Start(?: with .+)?$/.test(name ?? ''));
+            if (inMenu) {
+                expect(start).toBeUndefined();
+                await act(async () => { await page.press(more); });
+                await expect(page.findByRole('menuitem', { name: 'Start' })).resolves.toBeDefined();
+            } else {
+                expect(start).toBeDefined();
+            }
+        } finally { await graph.kit.dispose(); }
+    });
+});
+
+it('shows the stopped mark beside the saved status and keeps the held Task controls', async () => {
     const graph = await graphFixture();
     try {
         startGraphTaskWithPi(graph, 'old');
         const page = await openGraphPage(graph, 'old', { readSession: graphPiSession() });
         await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
-        await vi.waitFor(async () => {
-            expect(await page.queryByRole('button', { name: 'Change status, Ready for review' }),
-                document.body.textContent ?? '').toBeDefined();
-        });
-        await expect(page.getByRole('button', { name: 'Mark as done' })).resolves.toBeDefined();
-        expect((await page.queryAllByRole('button')).filter(button => button.name === 'Mark as done')).toHaveLength(1);
-        await pressGraphButton(page, 'Change status, Ready for review');
+        await expect(page.findByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
+        await pressGraphButton(page, 'Change status, In progress');
         await expect(page.getByRole('menuitemradio', { name: 'In progress', state: { checked: true } })).resolves.toBeDefined();
+        await vi.waitFor(() => {
+            const properties = document.querySelector(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}"]`);
+            expect(properties?.textContent).toContain('Stopped');
+        });
+        await expect(page.findByRole('button', { name: 'Open Pi work' })).resolves.toBeDefined();
+        await expect(page.findByRole('button', { name: 'Hand over…' })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await vi.waitFor(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0));
+        const controls = [...(await page.queryAllByRole('button')), ...(await page.queryAllByRole('menuitem'))];
+        expect(controls.some(control => control.name?.startsWith('Start'))).toBe(false);
         expect(graph.readStored('old').state).toBe('started');
     } finally { await graph.kit.dispose(); }
 });
@@ -5252,17 +6885,18 @@ it('says what the list row knows while the Task is read, and offers no second St
         } };
         const page = await openGraphPage({ ...graph, kit }, 'old', { query: 'Existing task', readSession: graphPiSession() });
         await measureFillRegion(1200);
-        await seesText('Ready for review');
+        await seesText('In progress');
         await pressGraphButton(page, 'Existing task');
         await vi.waitFor(() => {
             expect(document.body.textContent).toContain('Reading this task');
         });
         const buttons = await page.queryAllByRole('button');
         // The list row's own mark, and the page's status beside it.
-        expect(buttons.filter(button => button.name === 'Change status, Ready for review')).toHaveLength(2);
+        expect(buttons.filter(button => button.name === 'Change status, In progress')).toHaveLength(2);
         expect(buttons.filter(button => button.name?.startsWith('Start') === true)).toEqual([]);
         read.resolve();
-        await expect(page.findByRole('button', { name: 'Mark as done' })).resolves.toBeDefined();
+        await seesText('Pi’s work');
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
     } finally { read.resolve(); await graph.kit.dispose(); }
 });
 
@@ -5367,6 +7001,914 @@ it.each([false, true])('exposes an asked Task’s claim binding only while it is
     } finally { await graph.kit.dispose(); }
 });
 
+it.each([
+    // What the App publishes for a stopped worker (pluginSurfaceSessionState.test.ts): its Session is still open, or archived since.
+    ['open', { lifecycle: 'cancelled', workStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Stopped' } }],
+    ['archived', { lifecycle: 'archived', workStatus: { state: 'archived', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Archived' } }],
+] as const)('reads a stopped worker by ID and shows its stop beside the saved status on a freshly opened Task (Session %s)', async (session, published) => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const readIds: string[] = [];
+        const page = await openGraphPage(graph, 'old', { readSession: ({ sessionId, includeArchivedStop }) => {
+            readIds.push(sessionId);
+            return {
+                sessionId, runtime: 'offline', operational: 'none', pendingPermissions: [], ...published,
+                ...(includeArchivedStop && published.lifecycle === 'archived' ? { archivedStopWord: 'Stopped' } : {}),
+            };
+        } });
+        await expect(page.findByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
+        await vi.waitFor(() => {
+            const properties = document.querySelector(`[data-testid="${TRIAGE_TASK_PROPERTIES_TEST_ID_V1}"]`);
+            const card = document.querySelector('[data-testid="triage-session-card-session"]');
+            expect(properties?.textContent).toContain('Stopped');
+            expect(card?.textContent).toContain(session === 'archived' ? 'Archived' : 'Stopped');
+        });
+        expect(readIds).toContain('session');
+        expect(graph.readStored('old').state).toBe('started');
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([true, false])('counts a claimed worker on a paused Task only while it is working (settled: %s)', async settled => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        graph.rows.get('todo.old')!.value = {
+            ...graph.readStored('old'),
+            hold: { at: 2, by: { kind: 'person', accountId: graph.viewer.accountId } },
+        };
+        const readSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', {
+            readSession: async request => {
+                const state = await readSession(request);
+                return settled || state == null ? state : {
+                    ...state, settled: false,
+                    workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+                };
+            },
+        });
+        await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
+        await expect(page.getByText('New work paused')).resolves.toBeDefined();
+        await vi.waitFor(() => {
+            const banner = document.querySelector('[data-testid="triage-task-pause"]');
+            expect(banner).not.toBeNull();
+            expect(banner?.textContent?.includes('1 is still working')).toBe(!settled);
+        });
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([
+    ['free', true], ['held by a worker that failed', false], ['finished', false],
+] as const)('offers a plain start only on a Task that can be taken (%s)', async (kind, offered) => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        if (kind === 'held by a worker that failed') startGraphTaskWithPi(graph, 'old');
+        else graph.rows.get('todo.old')!.value = kind === 'finished' ? { ...task, state: 'completed', done: true } : task;
+        const page = await openGraphPage(graph, 'old', { readSession: graphPiSession(true) });
+        await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+        if (kind === 'held by a worker that failed') await expect(page.findByRole('button', { name: 'Hand over…' })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await vi.waitFor(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0));
+        const starts = [...(await page.queryAllByRole('button')), ...(await page.queryAllByRole('menuitem'))]
+            .filter(control => control.name?.startsWith('Start'));
+        expect(starts.length > 0, starts.map(control => control.name).join()).toBe(offered);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('marks an open Task as done from its menu, which then no longer offers it', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'unstarted', done: false };
+        const page = await openGraphPage(graph, 'old');
+        await pressGraphButton(page, 'More actions');
+        await act(async () => { await page.press(await page.findByRole('menuitem', { name: 'Mark as done' })); });
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', done: true }));
+        await expect(page.findByRole('button', { name: 'Open again' })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await vi.waitFor(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0));
+        expect(await page.queryByRole('menuitem', { name: 'Mark as done' })).toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([
+    { initialState: 'unstarted' as const, initialDone: false, surface: 'List', action: 'Mark as done', target: 'Done', finalState: 'completed' as const, finalDone: true },
+    { initialState: 'unstarted' as const, initialDone: false, surface: 'Board', action: 'Mark as done', target: 'Done', finalState: 'completed' as const, finalDone: true },
+    { initialState: 'completed' as const, initialDone: true, surface: 'Task page', action: 'Open again', target: 'To do', finalState: 'unstarted' as const, finalDone: false },
+])('shows $action on $surface before the write finishes and while its reread is pending', async ({ initialState, initialDone, surface, action, target, finalState, finalDone }) => {
+    const graph = await graphFixture();
+    const write = Promise.withResolvers<void>();
+    const writeStarted = Promise.withResolvers<void>();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: initialState, done: initialDone };
+        const page = await openGraphPage(graph, 'old', {
+            ...(initialState === 'completed' ? {} : { query: 'Existing task' }),
+            executeAction: async ({ action: invoked }) => {
+                if (invoked === TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 || invoked === 'tasks.internal.transition') {
+                    writeStarted.resolve();
+                    await write.promise;
+                }
+                return undefined;
+            },
+        });
+        const rowKey = encodeURIComponent(triageEntryRowKey(graph.ref('old')));
+        const listStatus = (name: string) => document.querySelector(
+            `[data-testid="triage-task-order-drop:${rowKey}"] [aria-label="Change status, ${name}"]`,
+        );
+        // On the Board the passive status mark is a ring for To do and gains a check for Done.
+        const boardMark = () => document.querySelector(`[data-testid="triage-entry-row:${rowKey}:chrome"] svg`);
+        if (surface !== 'Task page') {
+            await measureFillRegion(1440);
+            if (surface === 'Board') await pressToolbarMenuItem(page, 'View', 'menuitemradio', 'Board');
+            await pressGraphButton(page, 'Existing task');
+            await vi.waitFor(() => {
+                expect(queryDetailButton('Change status, To do')).toBeDefined();
+                if (surface === 'List') expect(listStatus('To do')).not.toBeNull();
+                else expect(boardMark()?.querySelectorAll('path')).toHaveLength(0);
+            });
+        }
+        await vi.waitFor(() => expect(document.body.textContent).toContain(initialState === 'completed' ? 'Done' : 'To do'));
+        const release = currentHarness!.blockNextReobservation('old');
+        try {
+            let press: Promise<void>;
+            if (action === 'Mark as done') press = pressGraphMenu(page, action);
+            else {
+                await pressGraphButton(page, action);
+                press = writeWhatIsMissing(page);
+            }
+            await writeStarted.promise;
+            try {
+                await vi.waitFor(async () => {
+                    if (surface === 'Task page') {
+                        expect(await page.queryByRole('button', { name: `Change status, ${target}` })).toBeDefined();
+                    } else {
+                        expect(queryDetailButton(`Change status, ${target}`)).toBeDefined();
+                        if (surface === 'List') expect(listStatus(target)).not.toBeNull();
+                        else expect(boardMark()?.querySelectorAll('path')).toHaveLength(1);
+                    }
+                });
+                expect(graph.readStored('old')).toMatchObject({ state: initialState, done: initialDone });
+            } finally { write.resolve(); }
+            await press;
+            await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: finalState, done: finalDone }));
+            await expect(page.findByRole('button', { name: `Change status, ${target}` })).resolves.toBeDefined();
+            expect(document.body.textContent).not.toContain(`Moving to ${target}…`);
+            if (action === 'Open again') {
+                // A second press is admitted against the edition written by the first, before its exact read returns.
+                await pressGraphMenu(page, 'Mark as done');
+                await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', done: true }));
+            }
+        } finally {
+            write.resolve();
+            release();
+        }
+        await expect(page.findByRole('button', { name: 'Change status, Done' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('reobserves the changed Task once without reading its Account detail again', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'unstarted', done: false };
+        const page = await openGraphPage(graph, 'old');
+        await page.findByRole('button', { name: 'Change status, To do' });
+        const harness = currentHarness!;
+        const count = () => ({
+            exact: harness.exactReads.filter(input => input.entryRef.entryId === 'old').length,
+            source: harness.getEntryIds.filter(id => id === 'old').length,
+            detail: harness.readDetailInputs.filter(input => input.entryRef.entryId === 'old').length,
+        });
+        const before = count();
+        await pressGraphMenu(page, 'Mark as done');
+        await page.findByRole('button', { name: 'Open again' });
+        await vi.waitFor(() => expect(count().source - before.source).toBe(1));
+        await act(async () => {});
+        const after = count();
+        expect({ exact: after.exact - before.exact, source: after.source - before.source, detail: after.detail - before.detail })
+            .toEqual({ exact: 1, source: 1, detail: 0 });
+    } finally { await graph.kit.dispose(); }
+});
+
+it('does not let a Task read started before a write restore its old status when it arrives last', async () => {
+    const graph = await graphFixture();
+    const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+    let holdNextRead = false;
+    const oldReadHeld = Promise.withResolvers<void>();
+    const heldRead = Promise.withResolvers<void>();
+    try {
+        const kit: typeof graph.kit = { ...graph.kit, invokeAction: async (...call: Parameters<typeof graph.kit.invokeAction>) => {
+            if (holdNextRead && call[0] === 'internal/tasks/get-v1') {
+                holdNextRead = false;
+                const result = await graph.kit.invokeAction(...call);
+                oldReadHeld.resolve();
+                await heldRead.promise;
+                return result;
+            }
+            return graph.kit.invokeAction(...call);
+        } };
+        const page = await openGraphPage({ ...graph, kit }, 'old', { taskInventory: true, watchAccountData: async (selection, listener) => {
+            if (selection.kind === 'internalTasks') listeners.add(listener);
+            return { dispose() { listeners.delete(listener); } };
+        } });
+        await vi.waitFor(() => expect(document.body.textContent).toContain('To do'));
+        holdNextRead = true;
+        const row = graph.rows.get('todo.old')!;
+        row.version++;
+        await act(async () => {
+            for (const listener of listeners) listener({ kind: 'internalTasks', accountId: graph.viewer.accountId,
+                tasks: [{ taskId: 'old', ownerAccountId: graph.viewer.accountId }] });
+        });
+        await oldReadHeld.promise;
+        row.version--;
+        await pressGraphMenu(page, 'Mark as done');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', done: true }));
+        heldRead.resolve();
+        await vi.waitFor(async () => expect(await page.queryByText('Done')).toBeDefined());
+    } finally {
+        heldRead.resolve();
+        await graph.kit.dispose();
+    }
+});
+
+it.each([['open', false], ['finished', true]] as const)('keeps the Task’s own entries in one menu, in order (%s)', async (_kind, finished) => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: finished ? 'completed' : 'unstarted', done: finished };
+        const page = await openGraphPage(graph, 'old');
+        await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await expect(page.findByRole('menuitem', { name: 'Investigate' })).resolves.toBeDefined();
+        const names = (await page.queryAllByRole('menuitem')).map(item => item.name?.split(' · ')[0]);
+        expect(names.filter(name => name !== 'Share…')).toEqual(['Investigate', 'Edit title and notes',
+            ...(finished ? [] : ['Mark as done', 'Pause new work']), 'Orchestrate this', 'Delete']);
+        await pressGraphChoice('Edit title and notes');
+        await vi.waitFor(() => expect(document.querySelector('input[aria-label="Title"]')).not.toBeNull());
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([['free', 'unstarted'], ['finished', 'completed']] as const)(
+'opens an ordinary draft from Investigate and leaves the Task as it is (%s)', async (_kind, state) => {
+    const graph = await graphFixture();
+    const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state, done: state === 'completed' };
+        const before = graph.readStored('old');
+        const page = await openGraphPage(graph, 'old', { openNewSession });
+        await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+        await pressGraphMenu(page, 'Investigate');
+        await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledTimes(1));
+        expect(openNewSession.mock.calls[0][0].request.prompt).toBe('Look into this and tell me what you find.');
+        expect(graph.readStored('old')).toEqual(before);
+    } finally { await graph.kit.dispose(); }
+});
+
+function mountDiscussionTask(graph: TaskGraphFixture, options: Pick<Parameters<typeof mountShell>[0],
+    'hostedDetail' | 'resource' | 'detailHost' | 'renderTaskPersonTop' | 'onDiscussionPaneMenuSelect' | 'coversDiscussion'> = {}) {
+    const entryRef = graph.ref('old');
+    const sourceInstance = { source: INTERNAL_TASK_SOURCE_V1,
+        sourceInstanceId: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId };
+    return mountShell({
+        ...options,
+        taskGraph: graph, sharedTask: true, accountData: true, noScannedEntries: true,
+        localNavigation: true, discussionTaskDetail: true,
+        ...(options.resource ? {} : { launchInput: buildTriageEntryDetailLaunchInput({ entryRef, sourceInstance }) as unknown as JsonValue }),
+        detailHost: {
+            ...options.detailHost,
+            executeAction: async request => {
+                if (request.action === 'discussion.get') {
+                    return { discussion: { title: 'Falling sales', capabilities: { postMessages: true } } };
+                }
+                if (options.resource && request.action === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1) {
+                    return { kind: 'resolved', entryRef, sourceInstance, locator: testkitLocator() };
+                }
+                return options.detailHost?.executeAction?.(request);
+            },
+        },
+    });
+}
+
+function seedDiscussionTask(graph: TaskGraphFixture, fields: Partial<ReturnType<TaskGraphFixture['readStored']>> = {}) {
+    const { parentId: _parent, ...task } = graph.readStored('old');
+    graph.rows.get('todo.old')!.value = { ...task, discussion: { serverId: graph.viewer.serverId, discussionId: 'falling' }, ...fields };
+    return task.title;
+}
+
+const taskActionFoot = () => document.querySelector('[data-testid="triage-detail-footer"]');
+const taskActionRow = () => document.querySelector('[data-testid="triage-action-row-verbs"]');
+
+it('puts a linked Discussion Task launch actions in the head menu, including Ask and Open again', async () => {
+    const graph = await graphFixture();
+    const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>().mockResolvedValue(undefined);
+    const selectActionInput = vi.fn<NonNullable<PluginUiTestkitHostHandlers['selectActionInput']>>().mockResolvedValue({
+        kind: 'serverStartDraft', draft: {
+            executionTarget: { serverId: graph.viewer.serverId, machineId: 'machine-a' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
+            directory: { kind: 'path', path: '/workspace' },
+        },
+    });
+    try {
+        const title = seedDiscussionTask(graph, { state: 'completed', done: true, completedAt: 3 });
+        const transitions: (JsonValue | undefined)[] = [];
+        const page = await mountDiscussionTask(graph, {
+            detailHost: {
+                openNewSession, selectActionInput,
+                executeAction: async ({ action, input }) => {
+                    if (action === 'tasks.internal.transition') transitions.push(input);
+                    if (action === 'discussion.post') return { status: 'applied' };
+                    if (testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                        return graph.invoke(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, input);
+                    }
+                    return undefined;
+                },
+            },
+        });
+        await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+        await vi.waitFor(() => expect(document.body.textContent).toMatch(/From\s*Falling sales/));
+        expect(taskActionFoot()).toBeNull();
+        expect(taskActionRow()).toBeNull();
+        await expect(page.findByRole('button', { name: 'Change status, Done' })).resolves.toBeDefined();
+        const more = await page.findByRole('button', { name: 'More actions' });
+        await act(async () => { await page.press(more); });
+        const headMenuItems = await page.queryAllByRole('menuitem');
+        expect(headMenuItems[0]?.name?.split(' · ')[0]).toBe('Open again');
+        await expect(page.findByRole('menuitem', { name: 'Ask' })).resolves.toBeDefined();
+        await pressGraphChoice('Ask');
+        await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+        expect(openNewSession.mock.calls[0]?.[0].request).toMatchObject({ creationReview: { body: { params: { action: 'Ask' } } } });
+        await act(async () => { await page.press(await page.findByRole('button', { name: 'More actions' })); });
+        await pressGraphChoice('Open again');
+        expect(graph.readStored('old').state).toBe('completed');
+        await writeWhatIsMissing(page);
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'unstarted', done: false }));
+        expect(transitions).toHaveLength(1);
+        await vi.waitFor(() => expect(taskActionFoot()?.querySelector('[aria-label="More actions"]')).toBeTruthy());
+        expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps the foot for a linked Discussion Task addressed as a resource', async () => {
+    const graph = await graphFixture();
+    try {
+        const title = seedDiscussionTask(graph, { state: 'completed', done: true, completedAt: 3 });
+        const page = await mountDiscussionTask(graph, { resource: true });
+        await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+        await expect(page.findByRole('button', { name: 'Open again' })).resolves.toBeDefined();
+        expect(taskActionFoot()?.textContent).toContain('Open again');
+        expect(taskActionFoot()?.querySelector('[aria-label="More actions"]')).toBeTruthy();
+        expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([{ hostedDetail: false, layout: 'phone' }, { hostedDetail: true, layout: 'computer' }])(
+    'keeps Start in the existing action row for an unstarted Discussion Task on $layout', async ({ hostedDetail }) => {
+        const graph = await graphFixture();
+        try {
+            const title = seedDiscussionTask(graph, { state: 'unstarted', done: false });
+            const page = await mountDiscussionTask(graph, { hostedDetail });
+            await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+            await vi.waitFor(async () => {
+                expect((await page.queryAllByRole('button')).some(button => /^Start(?: with .+)?$/.test(button.name ?? ''))).toBe(true);
+            });
+            expect(taskActionFoot() !== null).toBe(!hostedDetail);
+            expect((hostedDetail ? taskActionRow() : taskActionFoot())?.querySelector('[aria-label="More actions"]')).toBeTruthy();
+            expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+        } finally { await graph.kit.dispose(); }
+    },
+);
+
+it.each([{ hostedDetail: false, layout: 'phone' }, { hostedDetail: true, layout: 'computer' }])(
+    'keeps Take it in the foot of an asked Discussion Task on $layout', async ({ hostedDetail }) => {
+        const graph = await graphFixture();
+        // The App's question renders across the presentation host boundary.
+        function Question({ onFoot }: TaskPersonTopProps) {
+            React.useLayoutEffect(() => {
+                onFoot(<Button title="Take it" />);
+                return () => onFoot(null);
+            }, [onFoot]);
+            return null;
+        }
+        try {
+            const title = seedDiscussionTask(graph, { owner: graph.viewer.accountId,
+                ask: { to: graph.viewer.accountId, by: 'colleague', at: 2 } });
+            const page = await mountDiscussionTask(graph, { hostedDetail, renderTaskPersonTop: props => <Question {...props} /> });
+            await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+            await expect(page.findByRole('button', { name: 'Take it' })).resolves.toBeDefined();
+            expect(taskActionFoot()?.textContent).toBe('Take it');
+            expect(taskActionRow()?.querySelector('[aria-label="More actions"]')).toBeTruthy();
+            expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+        } finally { await graph.kit.dispose(); }
+    },
+);
+
+it('uses the single head menu for a linked Discussion Task at computer width', async () => {
+    const graph = await graphFixture();
+    try {
+        const title = seedDiscussionTask(graph, { state: 'completed', done: true, completedAt: 3 });
+        const keepTab = vi.fn();
+        const page = await mountDiscussionTask(graph, { hostedDetail: true, onDiscussionPaneMenuSelect: keepTab });
+        await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+        const more = await page.findByRole('button', { name: 'More actions' });
+        expect(document.querySelector('header[aria-label="Task pane"] [aria-label="More actions"]')).not.toBeNull();
+        expect(taskActionFoot()).toBeNull();
+        expect(taskActionRow()).toBeNull();
+        await expect(page.findByRole('button', { name: 'Change status, Done' })).resolves.toBeDefined();
+        expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+        await act(async () => { await page.press(more); });
+        await expect(page.findByRole('menuitem', { name: 'Ask' })).resolves.toBeDefined();
+        await expect(page.findByRole('menuitem', { name: 'Open again' })).resolves.toBeDefined();
+        await pressGraphChoice('Keep tab');
+        expect(keepTab).toHaveBeenCalledExactlyOnceWith('keep');
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([{ state: 'completed', done: true, inHead: true }, { state: 'unstarted', done: false, inHead: false }] as const)(
+    'offers a phone its page menu in the head only when a $state Discussion Task keeps no actions at its foot', async ({ inHead, state, done }) => {
+        const graph = await graphFixture();
+        try {
+            const title = seedDiscussionTask(graph, { state, done, ...(done ? { completedAt: 3 } : {}) });
+            const page = await mountDiscussionTask(graph, { coversDiscussion: true });
+            await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+            await expect(page.findByRole('button', { name: 'More actions' })).resolves.toBeDefined();
+            expect(document.querySelector('nav[aria-label="Task pages"] [aria-label="More actions"]') !== null).toBe(inHead);
+            expect(taskActionFoot() !== null).toBe(!inHead);
+            expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+        } finally { await graph.kit.dispose(); }
+    },
+);
+
+it('keeps the foot for an unlinked Task launch', async () => {
+    const graph = await graphFixture();
+    try {
+        const title = seedDiscussionTask(graph, { state: 'completed', done: true, completedAt: 3, discussion: undefined });
+        const page = await mountDiscussionTask(graph);
+        await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+        await expect(page.findByRole('button', { name: 'Open again' })).resolves.toBeDefined();
+        expect(taskActionFoot()?.textContent).toContain('Open again');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('opens What’s missing from the head menu of a returned Discussion Task', async () => {
+    const graph = await graphFixture();
+    const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>().mockResolvedValue({
+        status: 'opened', requestId: 'open-again',
+    });
+    try {
+        const settledClaim = { attempt: { sessionId: 'session', runId: 'returned-run' }, expectedVersion: 0 };
+        const title = seedDiscussionTask(graph, { state: 'completed', done: true, settledClaim });
+        const page = await mountDiscussionTask(graph, { detailHost: { openNewSession } });
+        await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await pressGraphChoice('Open again');
+        expect(graph.readStored('old').state).toBe('completed');
+        await writeWhatIsMissing(page);
+        await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+        expect(openNewSession.mock.calls[0]?.[0].request.prompt).toContain('The date is missing.');
+        // The Task is open before its words leave for a new Session, and what came back stays on it.
+        expect(graph.readStored('old')).toMatchObject({ state: 'unstarted', done: false, settledClaim });
+        expect(openNewSession.mock.calls[0]?.[0].request.postCreateAction)
+            .toMatchObject({ input: { take: { expectedVersion: graph.rows.get('todo.old')!.version } } });
+    } finally { await graph.kit.dispose(); }
+});
+
+it('draws a Task’s notes and links with the page, so nothing under them moves later', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, notes: 'Call the printer.', links: [{ url: 'https://example.test/paper', title: 'Paper prices' }] };
+        const page = await openGraphPage(graph, 'old');
+        await expect(page.findByRole('button', { name: 'Add a blocker' })).resolves.toBeDefined();
+        expect(document.querySelector('[data-testid="triage-task-links"]')?.textContent).toContain('Paper prices');
+        expect(document.body.textContent).toContain('Call the printer.');
+    } finally { await graph.kit.dispose(); }
+});
+
+async function openFinishedTask(graph: TaskGraphFixture, options: {
+    worker?: 'person' | 'agent' | 'different report' | 'same report' | 'run';
+    archived?: boolean;
+    refuseOpen?: boolean;
+    holdOpen?: Promise<void>;
+    refuseSend?: boolean;
+    beforeStart?: () => Promise<void>;
+    loseSendReply?: boolean;
+    refuseSecondSend?: boolean;
+} = {}) {
+    const row = graph.rows.get('todo.old')!;
+    const worker = options.worker ?? 'agent';
+    const { linkedSessions: _links, ...task } = graph.readStored('old');
+    const runId = worker === 'run' || worker === 'same report' ? 'returned-run' : undefined;
+    row.value = { ...task, state: 'completed', done: true,
+        ...(worker === 'person' ? { owner: graph.viewer.accountId }
+            : worker === 'run' ? {} : { assignee: { kind: 'session', sessionId: 'session' }, formerWorkers: [digestTodoWorkerSessionIdV1('session')] }),
+        ...(worker === 'different report' || runId !== undefined ? {
+            report: 'The first draft is ready.',
+            settledClaim: { attempt: { sessionId: worker === 'same report' ? 'session' : 'former',
+                ...(runId === undefined ? {} : { runId }) }, expectedVersion: 0 },
+        } : {}),
+    };
+    const invoker = createTestkitActionInvoker(options.refuseSend ? { send: [{ status: 'rejected', code: 'session_input_muted' }] } : {});
+    const { collections } = createTestkitCorpusCollections();
+    const calls: Array<{ action: string; input: unknown }> = [];
+    const startInputs: Array<ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>> = [];
+    const admitted = new Set<string>();
+    const context = {
+        signal: new AbortController().signal,
+        services: {
+            storage: { account: { collection: ({ id }: PluginAccountCollectionDefinition) =>
+                id === CORPUS_SESSION_LINKS_COLLECTION_ID ? collections.sessionLinks
+                    : id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID ? collections.sourceInstances : collections.userMarks } },
+            actions: { execute: async (id: string, input: unknown) => {
+                if (id === 'tasks.internal.transition') return graph.invoke(id, input);
+                const result = await (invoker.execute as (id: string, value: unknown) => Promise<unknown>)(id, input);
+                if (id !== 'session.message.send' || !options.loseSendReply) return result;
+                if (options.refuseSecondSend && startInputs.length === 2) {
+                    return { status: 'rejected', code: 'session_input_muted' };
+                }
+                const localId = sessionInputId(input);
+                const status = admitted.has(localId) ? 'alreadyAccepted' : 'accepted';
+                admitted.add(localId);
+                return { status, localId };
+            } },
+        },
+    } as unknown as PluginInvocationContext;
+    const start = createTriageStartEntrySessionActionHandler();
+    const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>(async () => ({ status: 'opened', requestId: 'open-again' }));
+    const changes = watchGraphChanges(graph);
+    const inputResults = vi.fn();
+    let acceptedLocalId: string | undefined;
+    function sessionInputId(input: unknown) {
+        if (input === null || typeof input !== 'object' || !('idempotencyKey' in input)
+            || typeof input.idempotencyKey !== 'string') throw new Error('No original input');
+        return derivePluginSessionInputLocalIdV1({
+            caller: { pluginId: 'happier.triage', contributionLocalId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 },
+            sessionId: 'session', idempotencyKey: input.idempotencyKey,
+        });
+    }
+    const originalInputId = () => sessionInputId(invoker.callsFor('session.message.send')[0]?.input);
+    const page = await openGraphPage(graph, 'old', {
+        openNewSession, watchAccountData: changes.watchAccountData, watchSession: () => {},
+        readSession: ({ sessionId }) => ({
+            sessionId, title: 'Session work', agent: sessionId === 'session'
+                ? { agentId: 'pi', displayName: 'Pi' } : { agentId: 'claude', displayName: 'Claude' },
+            lifecycle: options.archived ? 'archived' : 'active',
+            runtime: 'waiting', operational: 'ready',
+            workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' },
+            settled: true, pendingPermissions: [],
+        }),
+        presentActionFailure: ({ failure }) => ({
+            reason: failure.errorCode === 'session_input_muted' ? 'This Session is muted.' : null,
+            nextStep: null, technicalDetails: [],
+        }),
+        executeAction: async ({ action, input }) => {
+            if (action === 'session.input.result.get') {
+                inputResults(input);
+                const localId = originalInputId();
+                expect(input).toEqual({ sessionId: 'session', localId });
+                return { ok: true, sessionId: 'session', localId, result: { kind: 'pending' },
+                    ...(acceptedLocalId !== localId ? {} : { acceptedTurnId: 'accepted-task-turn' }) };
+            }
+            if (action === 'discussion.post' || action === 'session.pending.withdraw' || action === 'tasks.internal.transition') {
+                calls.push({ action, input });
+                if (action === 'discussion.post') return { status: 'posted' };
+                if (action === 'session.pending.withdraw') return { outcome: 'removed' };
+                if (input !== null && typeof input === 'object' && 'state' in input && input.state === 'unstarted' && !('claim' in input)) {
+                    await options.holdOpen;
+                    if (options.refuseOpen) return { status: 'refused', reason: 'task_version_conflict' };
+                }
+            }
+            if (testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                await options.beforeStart?.();
+                calls.push({ action: 'start', input });
+                const parsed = TriageStartEntrySessionInputV1Schema.parse(input);
+                startInputs.push(parsed);
+                const result = await start(parsed, context);
+                if (options.loseSendReply && startInputs.length === 1) throw new PluginError({ code: 'timeout' });
+                return PluginJsonValueV2Schema.parse(result);
+            }
+            return undefined;
+        },
+    });
+    await pressGraphButton(page, 'Open again');
+    return { page, calls, startInputs, openNewSession, changes,
+        inputResults, admitted,
+        async publishInput(accepted = false) {
+            acceptedLocalId = accepted ? originalInputId() : undefined;
+            await act(async () => { page.invalidateSession('session', `sha256:${'b'.repeat(64)}`); });
+        },
+        sends: () => invoker.callsFor('session.message.send'),
+        posts: () => calls.filter(({ action }) => action === 'discussion.post').map(({ input }) => input),
+        transitions: () => calls.filter(({ action }) => action === 'tasks.internal.transition').map(({ input }) => input),
+    };
+}
+
+/** Another Session takes the open Task and finishes it. */
+async function finishInAnotherSession(graph: TaskGraphFixture) {
+    const change = async (input: object) => expect(await graph.invoke('tasks.internal.transition', {
+        taskId: 'old', expectedVersion: graph.rows.get('todo.old')!.version, ...input,
+    })).toMatchObject({ status: 'applied' });
+    await change({ state: 'started', claim: { kind: 'take', attemptBinding: { sessionId: 'another' } } });
+    await change({ state: 'completed' });
+    return change;
+}
+
+describe('opening a finished Task with instructions', () => {
+    it('keeps the lost-reply notice until the original Session input arrives and posts it once', async () => {
+        const graph = await graphFixture();
+        const notice = 'It isn’t clear whether it arrived.';
+        try {
+            const flow = await openFinishedTask(graph, { loseSendReply: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText(notice);
+            await vi.waitFor(() => expect(flow.inputResults).toHaveBeenCalled());
+            const delivery = flow.startInputs[0]?.delivery;
+            if (delivery?.kind !== 'send' || delivery.idempotencyKey === undefined) throw new Error('Expected the original send');
+            const localId = delivery.idempotencyKey;
+            await flow.publishInput();
+            await vi.waitFor(() => expect(flow.inputResults).toHaveBeenCalledTimes(2));
+            expect(document.body.textContent).toContain(notice);
+            expect(missingField()?.value).toBe(missingWords);
+            expect(flow.posts()).toEqual([]);
+            await flow.publishInput(true);
+            await seesText('Open again: ' + missingWords);
+            expect(document.body.textContent).not.toContain(notice);
+            await flow.publishInput(true);
+            expect(flow.sends()).toEqual([expect.objectContaining({ input: expect.objectContaining({ idempotencyKey: localId, message: missingWords }) })]);
+            expect(flow.posts()).toEqual([expect.objectContaining({ localId,
+                content: { v: 1, parts: [{ t: 'text', text: missingWords }], taskChangeRequest: true },
+            })]);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it.each([false, true])('sends again after a lost reply with edited words: %s', async edited => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, { loseSendReply: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText('It isn’t clear whether it arrived.');
+            await vi.waitFor(() => expect(flow.inputResults).toHaveBeenCalled());
+            const words = edited ? 'Please add the date and time.' : missingWords;
+            if (edited) {
+                expect(missingField()?.disabled).toBe(false);
+                await fillWhatIsMissing(words);
+            }
+            await pressGraphButton(flow.page, 'Send it back');
+            await seesText('Open again: ' + words);
+            expect(missingField()).toBeNull();
+            const [first, second] = flow.startInputs.map(({ delivery }) => delivery?.idempotencyKey);
+            expect(first).toEqual(expect.any(String));
+            expect(second).toEqual(expect.any(String));
+            expect(second === first).toBe(!edited);
+            expect(flow.admitted.size).toBe(edited ? 2 : 1);
+            expect(flow.sends()).toEqual([
+                expect.objectContaining({ input: expect.objectContaining({ idempotencyKey: first, message: missingWords }) }),
+                expect.objectContaining({ input: expect.objectContaining({ idempotencyKey: second, message: words }) }),
+            ]);
+            await flow.publishInput(true);
+            expect(flow.posts()).toEqual([expect.objectContaining({ localId: second,
+                content: { v: 1, parts: [{ t: 'text', text: words }], taskChangeRequest: true },
+            })]);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('keeps following the original send when its retry is refused', async () => {
+        const graph = await graphFixture();
+        const notice = 'It isn’t clear whether it arrived.';
+        try {
+            const flow = await openFinishedTask(graph, { loseSendReply: true, refuseSecondSend: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText(notice);
+            await vi.waitFor(() => expect(flow.inputResults).toHaveBeenCalled());
+            await pressGraphButton(flow.page, 'Send it back');
+            await seesText('This Session is muted.');
+            expect(graph.readStored('old')).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'session' } });
+            expect(document.body.textContent).toContain(notice);
+            await flow.publishInput(true);
+            await seesText('Open again: ' + missingWords);
+            expect(flow.posts()).toHaveLength(1);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('closes the form and stops following a lost reply on Cancel', async () => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, { loseSendReply: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText('It isn’t clear whether it arrived.');
+            await vi.waitFor(() => expect(flow.inputResults).toHaveBeenCalledTimes(1));
+            await pressGraphButton(flow.page, 'Cancel');
+            await vi.waitFor(() => expect(missingField()).toBeNull());
+            await flow.publishInput(true);
+            expect(flow.inputResults).toHaveBeenCalledTimes(1);
+            expect(flow.posts()).toEqual([]);
+            expect(document.body.textContent).not.toContain(missingWords);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('opens before sending to its assigned Session, and Undo releases it as open', async () => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph);
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText('Open again: ' + missingWords);
+            expect(flow.calls.map(({ action }) => action)).toEqual(['tasks.internal.transition', 'start', 'discussion.post']);
+            expect(flow.startInputs[0]).toMatchObject({ destination: { kind: 'existing', sessionId: 'session' }, take: { expectedVersion: 2 } });
+            expect(flow.startInputs[0]?.take).not.toHaveProperty('replaceAttempt');
+            expect(flow.sends()).toHaveLength(1);
+            await pressGraphButton(flow.page, 'Undo');
+            await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'unstarted', done: false }));
+            expect(flow.transitions()).toEqual([
+                expect.objectContaining({ state: 'unstarted', expectedVersion: 1 }),
+                expect.objectContaining({ state: 'unstarted', expectedVersion: 3, claim: expect.objectContaining({ kind: 'release' }) }),
+            ]);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('keeps refused words and posts them once after retrying at the version given back', async () => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, { refuseSend: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText('It’s open again, but your words weren’t sent. This Session is muted.');
+            expect(graph.readStored('old')).toMatchObject({ state: 'unstarted', done: false });
+            expect(missingField()?.value).toBe(missingWords);
+            expect(flow.posts()).toEqual([]);
+            const currentVersion = graph.rows.get('todo.old')!.version;
+            expect(currentVersion).toBeGreaterThan(2);
+            await pressGraphButton(flow.page, 'Send it to Pi');
+            await seesText('Open again: ' + missingWords);
+            expect(flow.transitions()).toEqual([expect.objectContaining({ state: 'unstarted', expectedVersion: 1 })]);
+            expect(flow.startInputs.map(({ take }) => take)).toEqual([{ expectedVersion: 2 }, { expectedVersion: currentVersion }]);
+            expect(flow.sends()).toHaveLength(2);
+            expect(flow.posts()).toEqual([expect.objectContaining({
+                content: { v: 1, parts: [{ t: 'text', text: missingWords }], taskChangeRequest: true },
+            })]);
+            expect(missingField()).toBeNull();
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it.each([
+        { name: 'after the page has read it', read: true },
+        { name: 'before the page has read it', read: false },
+    ])('sends refused words to nobody once another Session finished the Task and it was opened again, $name', async ({ read }) => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, { refuseSend: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText('It’s open again, but your words weren’t sent.');
+            const change = await finishInAnotherSession(graph);
+            await change({ state: 'unstarted' });
+            if (read) await flow.changes.push('old');
+            else await pressGraphButton(flow.page, 'Send it to Pi');
+            await seesText('It changed while you were reading.');
+            expect(missingField()?.value).toBe(missingWords);
+            expect(await flow.page.queryByRole('button', { name: 'Send it to Pi' })).toBeUndefined();
+            expect(flow.sends()).toHaveLength(1);
+            expect(flow.posts()).toEqual([]);
+            expect(graph.readStored('old')).toMatchObject({ state: 'unstarted', assignee: { kind: 'session', sessionId: 'another' } });
+            expect(graph.readStored('old')).not.toHaveProperty('attemptBinding');
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('starts afresh with the Session that finished the Task meanwhile', async () => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, { refuseSend: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText('It’s open again, but your words weren’t sent.');
+            await finishInAnotherSession(graph);
+            await flow.changes.push('old');
+            await seesText('It changed while you were reading.');
+            expect(missingField()?.value).toBe(missingWords);
+            await pressGraphButton(flow.page, 'Open it again for Claude');
+            await seesText('Open again: ' + missingWords);
+            expect(flow.sends().map(({ input }) => input)).toEqual([
+                expect.objectContaining({ sessionId: 'session' }), expect.objectContaining({ sessionId: 'another', message: missingWords }),
+            ]);
+            expect(flow.posts()).toHaveLength(1);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('offers no retry when the Task changed between opening and sending', async () => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, { beforeStart: async () => {
+                const change = await finishInAnotherSession(graph);
+                await change({ state: 'unstarted' });
+            } });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText('It changed while you were reading.');
+            expect(missingField()?.value).toBe(missingWords);
+            expect(await flow.page.queryByRole('button', { name: 'Send it to Pi' })).toBeUndefined();
+            expect(flow.sends()).toEqual([]);
+            expect(flow.posts()).toEqual([]);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('shares one reopen, send and Activity post between two presses in flight', async () => {
+        const graph = await graphFixture();
+        const releaseOpen = Promise.withResolvers<void>();
+        try {
+            const flow = await openFinishedTask(graph, { holdOpen: releaseOpen.promise });
+            await fillWhatIsMissing();
+            const button = await flow.page.getByRole('button', { name: 'Open it again for Pi' });
+            await act(async () => {
+                await Promise.all([flow.page.press(button), flow.page.press(button)]);
+            });
+            await vi.waitFor(() => expect(flow.transitions()).toHaveLength(1));
+            releaseOpen.resolve();
+            await seesText('Open again: ' + missingWords);
+            expect(flow.transitions()).toHaveLength(1);
+            expect(flow.sends()).toHaveLength(1);
+            expect(flow.posts()).toHaveLength(1);
+        } finally { releaseOpen.resolve(); await graph.kit.dispose(); }
+    });
+
+    it('sends nothing if the Task owner refuses to open it', async () => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, { refuseOpen: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText('It changed while you were reading.');
+            expect(graph.readStored('old').state).toBe('completed');
+            expect(flow.calls.map(({ action }) => action)).toEqual(['tasks.internal.transition']);
+            expect(missingField()?.value).toBe(missingWords);
+            expect(await flow.page.queryByRole('button', { name: 'Send it to Pi' })).toBeUndefined();
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('reopens a person’s Task and Undo completes it again', async () => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, { worker: 'person' });
+            await writeWhatIsMissing(flow.page);
+            await seesText('Open again: ' + missingWords);
+            expect(graph.readStored('old').state).toBe('unstarted');
+            expect(flow.calls.map(({ action }) => action)).toEqual(['tasks.internal.transition', 'discussion.post']);
+            await pressGraphButton(flow.page, 'Undo');
+            await vi.waitFor(() => expect(graph.readStored('old').state).toBe('completed'));
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('names and addresses the assigned Session when another Session wrote the report', async () => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, { worker: 'different report' });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText('Open again: ' + missingWords);
+            expect(flow.sends()).toEqual([expect.objectContaining({
+                input: expect.objectContaining({ sessionId: 'session', message: missingWords }),
+            })]);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it.each([
+        { worker: 'agent', archived: true, name: 'an archived Session', button: 'Open it again for Pi' },
+        { worker: 'run', archived: false, name: 'a Run report without an assignment', button: 'Open it again' },
+        { worker: 'same report', archived: false, name: 'a Run report from the assigned Session', button: 'Open it again' },
+    ] as const)('opens a composer with the opened version for $name', async ({ button, ...options }) => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, options);
+            await writeWhatIsMissing(flow.page, button);
+            await vi.waitFor(() => expect(flow.openNewSession).toHaveBeenCalledTimes(1));
+            const request = flow.openNewSession.mock.calls[0]![0].request;
+            expect(request.prompt).toContain(missingWords);
+            expect(request.postCreateAction).toMatchObject({ input: { take: { expectedVersion: 2 } } });
+            expect(request.postCreateAction).not.toHaveProperty('input.take.replaceAttempt');
+            expect(graph.readStored('old').state).toBe('unstarted');
+            expect(flow.calls.map(({ action }) => action)).toEqual(['tasks.internal.transition']);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('takes and releases an opened Task through its owner using an ordinary claim', async () => {
+        const graph = await graphFixture();
+        try {
+            startGraphTaskWithPi(graph, 'old');
+            const invoke = (input: unknown) => graph.invoke('tasks.internal.transition', input);
+            await expect(invoke({ taskId: 'old', state: 'completed', expectedVersion: 1 }))
+                .resolves.toMatchObject({ status: 'applied', todo: { version: 2, state: 'completed' } });
+            await expect(invoke({ taskId: 'old', state: 'unstarted', expectedVersion: 2 }))
+                .resolves.toMatchObject({ status: 'applied', todo: { version: 3, state: 'unstarted' } });
+            const attemptBinding = { sessionId: 'session' };
+            const takeKey = makeTodoGiveBackTakeKeyV1('task-instructions');
+            const taken = await invoke({ taskId: 'old', state: 'started', expectedVersion: 3,
+                claim: { kind: 'take', attemptBinding, takeKey } });
+            expect(taken).toMatchObject({ status: 'applied', todo: { version: 4, state: 'started' },
+                beforeTake: { takeKey, state: 'unstarted' } });
+            expect(taken).toHaveProperty('beforeTake');
+            if (taken === null || typeof taken !== 'object' || !('beforeTake' in taken)) throw new Error('Expected a take receipt');
+            await expect(invoke({ taskId: 'old', state: 'unstarted', expectedVersion: 4,
+                claim: { kind: 'release', attemptBinding, beforeTake: taken.beforeTake } }))
+                .resolves.toMatchObject({ status: 'applied', todo: { version: 5, state: 'unstarted' } });
+            expect(graph.readStored('old')).not.toHaveProperty('attemptBinding');
+        } finally { await graph.kit.dispose(); }
+    });
+});
+
 it('preserves Pi and its Session tab on a viewer-qualified own Task address', async () => {
     const graph = await graphFixture();
     try {
@@ -5386,13 +7928,15 @@ it('still says who did a Task and leads to that chat after it was marked as done
         const { linkedSessions: _links, ...task } = graph.readStored('old');
         graph.rows.get('todo.old')!.value = task;
         const page = await openGraphPage(graph, 'old', { readSession: graphPiSession() });
-        await pressGraphButton(page, 'Mark as done');
+        await pressGraphMenu(page, 'Mark as done');
         await vi.waitFor(() => expect(graph.readStored('old').state).toBe('completed'));
         await expect(page.findByRole('button', { name: 'Change status, Done' })).resolves.toBeDefined();
         await vi.waitFor(() => expect(document.body.textContent).toContain('Pi’s work'));
         await expect(page.findByRole('button', { name: 'Open Pi work' })).resolves.toBeDefined();
         await expect(page.queryByRole('button', { name: 'Start a Session' })).resolves.toBeUndefined();
         expect(document.querySelector('[data-testid="triage-session-card-session"]')).not.toBeNull();
+        // The status says it; a Happier Task has no other source it could have been saved at.
+        expect(document.body.textContent).not.toContain('Saved at the source');
     } finally { await graph.kit.dispose(); }
 });
 
@@ -5401,7 +7945,7 @@ it.each([true, false])('gives a viewer of a finished Task no way to a chat that 
     try {
         const { parentId: _parent, ...task } = graph.readStored('old');
         graph.rows.get('todo.old')!.value = { ...task, state: 'completed', done: true, completedAt: 3,
-            assignee: { kind: 'session', sessionId: 'session' }, ...(named ? { previousWorkerSessionIds: ['session'] } : {}) };
+            assignee: { kind: 'session', sessionId: 'session' }, ...(named ? { formerWorkers: [digestTodoWorkerSessionIdV1('session')] } : {}) };
         const readIds: string[] = [];
         const page = await openGraphPage(graph, 'old', { readSession: input => { readIds.push(input.sessionId); return graphPiSession()(input); } });
         await expect(page.findByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
@@ -5410,6 +7954,46 @@ it.each([true, false])('gives a viewer of a finished Task no way to a chat that 
         await expect(page.queryByRole('button', { name: 'Open Pi work' })).resolves.toBeUndefined();
         await expect(page.queryByRole('tab', { name: 'Session' })).resolves.toBeUndefined();
         expect(readIds).not.toContain('session');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('opens a shared finished Task again without its worker’s chat when that chat is not shared', async () => {
+    const graph = await graphFixture({ childOnly: true, access: 'edit' });
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'completed', done: true, completedAt: 3,
+            assignee: { kind: 'session', sessionId: 'session' }, formerWorkers: [digestTodoWorkerSessionIdV1('session')] };
+        const readIds: string[] = [];
+        const actions: string[] = [];
+        const page = await openGraphPage(graph, 'old', {
+            readSession: input => { readIds.push(input.sessionId); return graphPiSession()(input); },
+            executeAction: async ({ action }) => { actions.push(action); return action === 'discussion.post' ? { status: 'posted' } : undefined; },
+        });
+        await pressGraphButton(page, 'Open again');
+        await writeWhatIsMissing(page);
+        await seesText('Open again: ' + missingWords);
+        expect(graph.readStored('old').state).toBe('unstarted');
+        expect(actions.filter(action => testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1)).toEqual([]);
+        expect(readIds).not.toContain('session');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps saying which Discussion a Task came from while its tabs change on a phone', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'),
+            discussion: { serverId: graph.viewer.serverId, discussionId: 'falling' } };
+        const page = await openGraphPage(graph, 'old', { readSession: graphPiSession(), executeAction: async ({ action }) =>
+            action === 'discussion.get' ? { discussion: { title: 'Falling sales', capabilities: { postMessages: true } } } : undefined });
+        const saysOrigin = () => vi.waitFor(() => expect(document.body.textContent).toMatch(/From\s*Falling sales/));
+        await saysOrigin();
+        for (const name of ['Session', 'Overview', 'Session', 'Overview']) {
+            const tab = await page.findByRole('tab', { name });
+            await act(async () => { await page.press(tab); });
+            await expect(page.findByRole('tab', { name, state: { selected: true } })).resolves.toBeDefined();
+            await saysOrigin();
+        }
     } finally { await graph.kit.dispose(); }
 });
 
@@ -5430,11 +8014,8 @@ it('shows the worker on the Task and the earlier permission on its own Session c
                     attentionType: 'approval', word: 'Permission required' },
                 pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary: 'Check the migration', answers: ['allowOnce'] }] }
             : currentSession(input) });
-        await vi.waitFor(async () => {
-            expect(await page.queryByRole('button', { name: 'Change status, Ready for review' }),
-                document.body.textContent ?? '').toBeDefined();
-        });
-        expect(document.body.textContent).toContain('Pi’s work');
+        await expect(page.findByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
+        await seesText('Pi’s work');
         const earlier = document.querySelector('[data-testid="triage-session-card-earlier"]');
         expect(earlier?.textContent).toContain('Codex needs you');
         await expect(page.getByRole('button', { name: 'Open Earlier work' })).resolves.toBeDefined();
@@ -5544,7 +8125,7 @@ it.each([true, false])('shows the bound Session question on a returned Task only
     } finally { await graph.kit.dispose(); }
 });
 
-it('credits the saved result after the successor settles a turn', async () => {
+it('shows the previous result as earlier work after the successor settles without returning', async () => {
     const graph = await graphFixture();
     try {
         const { parentId: _parent, ...task } = graph.readStored('old');
@@ -5552,6 +8133,7 @@ it('credits the saved result after the successor settles a turn', async () => {
             attemptBinding: { sessionId: 'session' }, claimedAt: 3,
             assignee: { kind: 'session', sessionId: 'session' },
             settledClaim: { expectedVersion: 1, attempt: { sessionId: 'former' } },
+            lastReturned: { by: { sessionId: 'former' }, version: 2 },
             report: 'Saved report from the earlier attempt',
             linkedSessions: {
                 former: { title: 'Earlier attempt', linkedAt: 2 },
@@ -5563,11 +8145,10 @@ it('credits the saved result after the successor settles a turn', async () => {
             readSession: input => input.sessionId === 'former' ? graphPermissionSession('former', 'Earlier attempt') : currentSession(input),
         });
         await vi.waitFor(async () => expect(await page.queryByText('Saved report from the earlier attempt')).toBeDefined());
-        await expect(page.findByRole('button', { name: 'Change status, Ready for review' })).resolves.toBeDefined();
-        await vi.waitFor(() => {
-            const result = document.querySelector('[data-testid="triage-task-review"]');
-            expect(result?.textContent).toContain('Codex brought it back.');
-        });
+        await expect(page.findByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
+        await expect(page.getByText('Earlier result')).resolves.toBeDefined();
+        await expect(page.getByRole('button', { name: 'Open its Session' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
     } finally { await graph.kit.dispose(); }
 });
 
@@ -5623,6 +8204,104 @@ function returnGraphTask(graph: TaskGraphFixture, report: string, edition: numbe
             attempt, returnVersion: edition, prRef: { url: 'https://example.test/pull/61' },
             ...(handoff.merged ? { mergeCommitSha: 'a'.repeat(40) } : {}) } }) } });
 }
+it('sends the same Task draft after its plugin version remounts the page', async () => {
+    const graph = await graphFixture();
+    const shared = createTriageEphemeralSharedScopeOriginFixture();
+    const sent = vi.fn();
+    const post = vi.fn();
+    const mount = (version: string, taskId = 'old') => openGraphPage(graph, taskId, {
+        pluginVersion: version,
+        scope: shared.forExecutionOrigin(version),
+        readSession: graphPiSession(),
+        executeAction: async ({ action, input }) => {
+            if (testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                sent(TriageStartEntrySessionInputV1Schema.parse(input));
+                return { v: 1, type: 'linked', sessionId: 'session', disposition: 'existing', finalOpen: 'suppressed',
+                    delivery: 'accepted' };
+            }
+            if (action === 'discussion.post') {
+                post(input);
+                return { status: 'posted' };
+            }
+            return undefined;
+        },
+    });
+    const field = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What should change?"]');
+    try {
+        returnGraphTask(graph, 'The first draft is ready.', 3);
+        const first = await mount('0.0.1');
+        await pressGraphButton(first, 'Ask for a change');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), missingWords);
+            field()?.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(field()?.value).toBe(missingWords);
+        await act(async () => { await first.dispose(); });
+        const other = await mount('0.0.2', 'other');
+        await other.getByRole('heading', { name: 'Existing job' });
+        expect(field()).toBeNull();
+        await act(async () => { await other.dispose(); });
+        const replacement = await mount('0.0.2');
+        await vi.waitFor(() => expect(field()?.value).toBe(missingWords));
+        await pressGraphButton(replacement, 'Send it to Pi');
+        await vi.waitFor(() => expect(post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            content: { v: 1, parts: [{ t: 'text', text: missingWords }], taskChangeRequest: true },
+        })));
+        expect(sent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            delivery: expect.objectContaining({ text: missingWords }),
+        }));
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each(['returned', 'finished'] as const)('presents the Session’s computer when a $0 Task send is refused', async kind => {
+    const graph = await graphFixture();
+    const machineId = 'tasks-own-computer';
+    const message = '2 machines can’t be reached.';
+    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(
+        ({ failure }) => ({ reason: failure.message ?? null, nextStep: null, technicalDetails: [] }),
+    );
+    try {
+        returnGraphTask(graph, 'The first draft is ready.', 3);
+        if (kind === 'finished') {
+            graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), state: 'completed', done: true,
+                assignee: { kind: 'session', sessionId: 'session' }, formerWorkers: [digestTodoWorkerSessionIdV1('session')] };
+        }
+        const readSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', {
+            readSession: async request => {
+                const session = await readSession(request);
+                return session && { ...session, workspace: { machineId } };
+            },
+            executeAction: async ({ action }) => {
+                if (testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                    throw Object.assign(new PluginError({ code: 'machine_unreachable', message }), {
+                        actionHandlerInvocation: 'notStarted' as const,
+                    });
+                }
+                return undefined;
+            },
+            presentActionFailure,
+        });
+        await pressGraphButton(page, kind === 'returned' ? 'Ask for a change' : 'Open again');
+        const label = kind === 'returned' ? 'What should change?' : 'What’s missing?';
+        const field = await vi.waitFor(() => {
+            const field = document.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`);
+            expect(field).not.toBeNull();
+            return field!;
+        });
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, missingWords);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await pressGraphButton(page, kind === 'returned' ? 'Send it to Pi' : 'Open it again for Pi');
+        await seesText(message);
+        expect(document.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)?.value).toBe(missingWords);
+        expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+            failure: expect.objectContaining({ errorCode: 'machine_unreachable', details: { machineId } }),
+        }));
+    } finally { await graph.kit.dispose(); }
+});
+
 const seesText = (words: string) => vi.waitFor(() => expect(document.body.textContent).toContain(words));
 const YES = { returnVersion: 3, attempt: { sessionId: 'session' }, acceptedBy: { kind: 'person', accountId: 'account' } };
 
@@ -5632,6 +8311,7 @@ it.each([false, true])('accepts what came back on the Task page and says who did
         returnGraphTask(graph, 'Both emails are written.', 3);
         const page = await openGraphPage(graph, 'old');
         await seesText('Both emails are written.');
+        expect((await page.queryAllByRole('button')).filter(button => button.name === 'Accept')).toHaveLength(1);
         await pressGraphButton(page, 'Accept');
         await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', returnAcceptances: [YES] }));
         await seesText('You accepted it.');
@@ -5639,6 +8319,131 @@ it.each([false, true])('accepts what came back on the Task page and says who did
         expect(document.body.textContent).not.toContain('Saved at the source');
         await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
     } finally { await graph.kit.dispose(); }
+});
+
+it.each(['chat-only turn', 'another Return'] as const)('S56 waits for a new Return after asking for a correction (%s)', async outcome => {
+    const graph = await graphFixture();
+    const attempt = { sessionId: 'session' };
+    const version = () => graph.rows.get('todo.old')!.version;
+    const transition = (input: object, claimant?: typeof attempt) => graph.execute('tasks.internal.transition',
+        { taskId: 'old', expectedVersion: version(), ...input }, claimant);
+    const firstReport = outcome === 'another Return' ? 'First work report' : undefined;
+    const returnTask = (report?: string) => transition({
+        state: 'ready_for_review', claim: { kind: 'result', ...(report === undefined ? {} : { report }) },
+    }, attempt);
+    const invoker = createTestkitActionInvoker();
+    const { collections } = createTestkitCorpusCollections();
+    const start = createTriageStartEntrySessionActionHandler();
+    const refresh = Promise.withResolvers<void>();
+    const refreshing = vi.fn();
+    let correctionPosted = false;
+    const context = {
+        signal: new AbortController().signal,
+        services: {
+            storage: { account: { collection: ({ id }: PluginAccountCollectionDefinition) =>
+                id === CORPUS_SESSION_LINKS_COLLECTION_ID ? collections.sessionLinks
+                    : id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID ? collections.sourceInstances : collections.userMarks } },
+            actions: { execute: async (id: string, input: unknown) => id === 'tasks.internal.transition'
+                ? graph.invoke(id, input)
+                : (invoker.execute as (id: string, value: unknown) => Promise<unknown>)(id, input) },
+        },
+    } as unknown as PluginInvocationContext;
+    const open = async (id: 'old' | 'other', working = false, inList = false) => {
+        const idle = graphPiSession();
+        const page = await openGraphPage(graph, id, {
+            ...(inList ? { query: 'Existing task' } : {}),
+            readSession: async request => {
+                const session = await idle(request);
+                return working && session ? { ...session, runtime: 'working', operational: 'working', settled: false, workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' } } : session;
+            },
+            executeAction: async ({ action, input }) => {
+                if (action === 'discussion.post') {
+                    correctionPosted = true;
+                    return { status: 'posted' };
+                }
+                if (correctionPosted && testkitTriageActionId(action) === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
+                    refreshing();
+                    await refresh.promise;
+                }
+                if (testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                    return PluginJsonValueV2Schema.parse(await start(TriageStartEntrySessionInputV1Schema.parse(input), context));
+                }
+                return undefined;
+            },
+        });
+        if (inList) {
+            await measureFillRegion(1200);
+            await pressGraphButton(page, 'Existing task');
+        }
+        return page;
+    };
+    const ask = async (page: PluginUiTestkit, words: string) => {
+        const expectedVersion = version() + 1;
+        await pressGraphButton(page, 'Ask for a change');
+        const field = await vi.waitFor(() => {
+            const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What should change?"]');
+            expect(field).not.toBeNull();
+            return field!;
+        });
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, words);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await pressGraphButton(page, 'Send it to Pi');
+        await vi.waitFor(() => expect(invoker.callsFor('session.message.send').at(-1)).toMatchObject({ input: { message: expect.stringContaining(words) } }));
+        expect(version()).toBe(expectedVersion);
+        expect(graph.readStored('old')).toMatchObject({ state: 'started', attemptBinding: attempt });
+    };
+    try {
+        expect(await transition({ state: 'started', claim: { kind: 'take', attemptBinding: attempt } })).toMatchObject({ status: 'applied' });
+        expect(await returnTask(firstReport)).toMatchObject({
+            status: 'applied', todo: { lastReturned: { by: attempt, version: version() } },
+        });
+        const firstReturn = version();
+        let page = await open('old');
+        await ask(page, 'Please fix the date.');
+        await vi.waitFor(() => expect(refreshing).toHaveBeenCalled());
+        await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="What should change?"]')).toBeNull());
+        refresh.resolve();
+        await leaveGraphPage(page);
+
+        page = await open('old', true, true);
+        await vi.waitFor(async () => expect((await page.queryAllByRole('button'))
+            .filter(button => button.name === 'Change status, In progress')).toHaveLength(2));
+        expect(await page.queryByRole('button', { name: 'Accept' })).toBeUndefined();
+        expect(await page.queryByRole('button', { name: 'Ask for a change' })).toBeUndefined();
+        await leaveGraphPage(page);
+
+        page = await open('old', false, true);
+        await vi.waitFor(async () => expect((await page.queryAllByRole('button'))
+            .filter(button => button.name === 'Change status, In progress')).toHaveLength(2));
+        expect(await graph.invoke('tasks.internal.read', { taskId: 'old' })).toMatchObject({ status: 'applied', todo: {
+            state: 'started', lastReturned: { by: attempt, version: firstReturn },
+        } });
+        expect(graph.readStored('old').report).toBe(firstReport);
+        await seesText('Earlier result');
+        await seesText(firstReport ?? 'A result, without a report.');
+        expect(await page.queryByRole('button', { name: 'Accept' })).toBeUndefined();
+        expect(await page.queryByRole('button', { name: 'Ask for a change' })).toBeUndefined();
+        expect(graph.readStored('old').returnAcceptances ?? []).toEqual([]);
+        if (outcome === 'chat-only turn') return;
+        await leaveGraphPage(page);
+
+        expect(await returnTask('Corrected date and source')).toMatchObject({
+            status: 'applied', todo: { lastReturned: { by: attempt, version: version() } },
+        });
+        const secondReturn = version();
+        expect(secondReturn).toBeGreaterThan(firstReturn);
+        page = await open('old', false, true);
+        await vi.waitFor(async () => expect((await page.queryAllByRole('button'))
+            .filter(button => button.name === 'Change status, Ready for review')).toHaveLength(2));
+        await seesText('Corrected date and source');
+        expect(document.body.textContent).not.toContain('First work report');
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({
+            state: 'completed', returnAcceptances: [{ ...YES, returnVersion: secondReturn }],
+        }));
+    } finally { refresh.resolve(); await graph.kit.dispose(); }
 });
 
 it('takes a yes back from the card that says it, and the Task asks for it again', async () => {
@@ -5657,18 +8462,84 @@ it('takes a yes back from the card that says it, and the Task asks for it again'
     } finally { await graph.kit.dispose(); }
 });
 
-it('says what a yes did also when the Task is ready only because its Agent finished', async () => {
+it('keeps a claimed job part out of review when its Agent finished without returning', async () => {
     const graph = await graphFixture();
     try {
         startGraphTaskWithPi(graph, 'old');
         graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), parentId: 'other' };
         const page = await openGraphPage(graph, 'old', { readSession: graphPiSession() });
-        await pressGraphButton(page, 'Accept');
-        await vi.waitFor(() => expect(graph.readStored('old').state).toBe('completed'));
-        await seesText('You accepted “Existing task”');
-        await pressGraphButton(page, 'Undo');
-        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'ready_for_review', done: false }));
+        await page.findByRole('button', { name: 'Change status, In progress' });
+        await seesText('Pi’s work');
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
+        expect(graph.readStored('old').state).toBe('started');
     } finally { await graph.kit.dispose(); }
+});
+
+it.each([
+    { plain: false, deleteFirst: false }, { plain: false, deleteFirst: true },
+    { plain: true, deleteFirst: false }, { plain: true, deleteFirst: true },
+])('own-page Accept shares the deletion notice (plain: $plain, Delete first: $deleteFirst)', async ({ plain, deleteFirst }) => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const answer = Promise.withResolvers<void>();
+    const acceptStarted = vi.fn();
+    const deletion = delayGraphDeletion(graph, 'spare');
+    try {
+        returnGraphTask(graph, 'Both emails are written.', 3, plain ? undefined : { merged: true });
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), parentId: 'other' };
+        graph.rows.set('todo.spare', { version: 1, value: {
+            ...graph.readStored('destination'), id: 'spare', title: 'Spare task', parentId: 'old',
+            state: 'completed', done: true, completedAt: Date.now(),
+        } });
+        const page = await openGraphPage(graph, 'old', { holdDelete: true, executeAction: async ({ action }) => {
+            if (action === TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1) {
+                acceptStarted();
+                await answer.promise;
+            }
+            return undefined;
+        } });
+        await seesText('Both emails are written.');
+        const label = plain ? 'Mark as done' : 'Accept';
+        const accept = await vi.waitFor(async () => {
+            const button = [...document.querySelectorAll<HTMLElement>('button, [role="button"]')]
+                .find(node => (node.getAttribute('aria-label') ?? node.textContent) === label);
+            expect(button, document.body.textContent ?? '').toBeDefined();
+            return button!;
+        });
+        const holdDeletion = async () => {
+            await pressGraphButton(page, 'More for Spare task');
+            await pressGraphChoice('Delete');
+            await seesText('“Spare task” is deleted');
+        };
+        if (deleteFirst) await holdDeletion();
+        await act(async () => { accept.click(); });
+        if (deleteFirst) {
+            await vi.waitFor(() => expect(acceptStarted.mock.calls.length + deletion.started.mock.calls.length).toBe(1));
+            expect(acceptStarted).not.toHaveBeenCalled();
+            expect(deletion.started).toHaveBeenCalledOnce();
+            await act(async () => { deletion.release(); });
+        }
+        await vi.waitFor(() => expect(acceptStarted).toHaveBeenCalledOnce());
+        if (!deleteFirst) await holdDeletion();
+        await act(async () => { answer.resolve(); });
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({
+            state: 'completed', returnAcceptances: [YES],
+        }));
+        const notice = document.querySelectorAll('[data-testid="triage-job-notice"]');
+        expect(notice).toHaveLength(1);
+        expect(notice[0]!.textContent).toContain(deleteFirst ? 'You accepted “Existing task”' : '“Spare task” is deleted');
+        await pressGraphButton(page, 'Undo');
+        if (deleteFirst) {
+            await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'ready_for_review' }));
+            expect(deletedGraphRow(graph, 'spare')).toHaveLength(1);
+        } else {
+            expect(deletion.started).not.toHaveBeenCalled();
+            await seesText('Spare task');
+            expect(graph.readStored('old').state).toBe('completed');
+        }
+    } finally {
+        answer.resolve(); deletion.release();
+        await graph.kit.dispose();
+    }
 });
 
 it.each([false, true])('accepts nothing when something newer came back meanwhile, shows it, and accepts that (encrypted Home: %s)', async encrypted => {
@@ -5731,6 +8602,147 @@ it('asks again for a version that came back after an accepted one', async () => 
     } finally { await graph.kit.dispose(); }
 });
 
+it('uses the saved Start at once when sending an unstarted Task to a Session', async () => {
+    const graph = await graphFixture({ childOnly: true, access: 'edit' });
+    const dispatch = vi.fn();
+    const resolvePrompt = vi.fn();
+    try {
+        const task = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'unstarted' };
+        const page = await openGraphPage(graph, 'old', {
+            onHarness({ accountKv }) {
+                accountKv.seed(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, {
+                    ...TRIAGE_SEEDED_ACTIONS_V1,
+                    taskDefaults: { handoverPrompt: 'handover-notes' },
+                    actions: TRIAGE_SEEDED_ACTIONS_V1.actions.map(action =>
+                        action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1 && action.target.kind === 'agent'
+                            ? { ...action, target: { ...action.target, delivery: 'send' } } : action),
+                });
+            },
+            selectActionInput: async () => ({ kind: 'sessionAddress', session: { serverId: graph.viewer.serverId, sessionId: 'recipient' } }),
+            async executeAction({ action, input }) {
+                if (action === 'prompts.invocation.resolve') {
+                    resolvePrompt(input);
+                    return { status: 'resolved', text: 'Handover instructions' };
+                }
+                if (testkitTriageActionId(action) === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1) {
+                    dispatch(input);
+                    return { v: 1, type: 'sent', sessionId: 'recipient', delivery: 'accepted' };
+                }
+            },
+        });
+        await pressGraphButton(page, 'Send to a Session…');
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ handoff: expect.objectContaining({ delivery: 'send' }) })));
+        expect(resolvePrompt).not.toHaveBeenCalled();
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([
+    ['view', 1440], ['view', 390], ['edit', 1440], ['edit', 390],
+] as const)('shows Task launch offers only when the reader can edit (%s at %ipx)', async (access, width) => {
+    const graph = await graphFixture({ childOnly: true, access });
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'unstarted' };
+        const page = await openGraphPage(graph, 'old', { taskShareSheet: { open: vi.fn() } });
+        await page.findByRole('heading', { name: 'Existing task' });
+        await seesText(access === 'edit' ? 'Shared with you · You can edit' : 'Shared with you · View only');
+        await measureFillRegion(width);
+        const buttons = (await page.getAllByRole('button')).map(button => button.name ?? '');
+        for (const offer of [/^Start(?: with .+)?$/, /^Start options$/, /^Start a Session$/, /^Send to a Session…$/]) {
+            expect.soft(buttons.some(name => offer.test(name)), String(offer)).toBe(access === 'edit');
+        }
+        await pressGraphButton(page, 'More actions');
+        await expect(page.findByRole('menuitem', { name: 'Share…' })).resolves.toBeDefined();
+        const menu = (await page.queryAllByRole('menuitem')).map(item => item.name?.split(' · ')[0]);
+        for (const name of ['Investigate', 'Orchestrate this']) {
+            expect.soft(menu.includes(name), name).toBe(access === 'edit');
+        }
+        expect.soft(buttons.includes('Ask') || menu.includes('Ask'), 'Ask').toBe(access === 'edit');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('refreshes shared Task access once per grant change while keeping the open draft', async () => {
+    let access: 'view' | 'edit' = 'edit';
+    const graph = await graphFixture({ childOnly: true, get access() { return access; } });
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes: 'Stored notes.' };
+        const page = await openGraphPage(graph, 'old', { query: 'Existing task', taskInventory: true });
+        await measureFillRegion(1440);
+        await pressGraphButton(page, 'Existing task');
+        const scope = currentHarness!.ephemeralSharedScope;
+        const row = () => readTriageListWindowSnapshot(page.context.hostApi, scope).window?.rows
+            .find(item => item.entryRef.entryId === 'old');
+        const exactReads = () => graph.requests.filter(request => request === 'GET /v1/tasks/account/old').length;
+        const refreshList = async () => {
+            await act(async () => { await refreshTriageListWindow('manual', page.context.hostApi, scope); });
+        };
+        const assertRowAccess = (viewOnly: boolean) => {
+            const snapshot = row()?.content?.outcome.snapshot;
+            expect(snapshot?.version).toBe(1);
+            expect(snapshot?.taskCapabilities !== undefined).toBe(viewOnly);
+        };
+        const editable = 'Shared with you · You can edit';
+        const viewOnly = 'Shared with you · View only';
+        const expectWorkControls = async (mayEdit: boolean) => {
+            for (const name of ['Start a Session', 'Send to a Session…']) {
+                await vi.waitFor(async () => expect((await page.queryByRole('button', { name })) !== undefined).toBe(mayEdit));
+            }
+        };
+        const expectAccess = async (mayEdit: boolean) => {
+            await vi.waitFor(() => expect(document.body.textContent).toContain(mayEdit ? editable : viewOnly));
+            await expectWorkControls(mayEdit);
+        };
+        await expectAccess(true);
+        await vi.waitFor(() => assertRowAccess(false));
+        const openingReads = exactReads();
+        const changeAccess = async (next: typeof access, expectedReads: number) => {
+            access = next;
+            await refreshList();
+            assertRowAccess(next === 'view');
+            await vi.waitFor(() => expect(exactReads()).toBe(expectedReads));
+        };
+
+        await refreshList();
+        expect(exactReads()).toBe(openingReads);
+        await changeAccess('view', openingReads + 1);
+        await expectAccess(false);
+        await refreshList();
+        expect(exactReads()).toBe(openingReads + 1);
+        await changeAccess('edit', openingReads + 2);
+        await expectAccess(true);
+        await refreshList();
+        expect(exactReads()).toBe(openingReads + 2);
+
+        await pressGraphButton(page, 'Edit title and notes');
+        const title = () => document.querySelector<HTMLInputElement>('input[aria-label="Title"]');
+        const notes = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]');
+        const typedTitle = 'Unsaved title';
+        const typedNotes = 'Unsaved **notes**.  \n';
+        await act(async () => {
+            for (const [field, draft, prototype] of [
+                [title(), typedTitle, HTMLInputElement.prototype],
+                [notes(), typedNotes, HTMLTextAreaElement.prototype],
+            ] as const) {
+                expect(field).not.toBeNull();
+                Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(field, draft);
+                field!.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        });
+
+        await changeAccess('view', openingReads + 3);
+        await expectWorkControls(false);
+        expect(title()?.value).toBe(typedTitle);
+        expect(notes()?.value).toBe(typedNotes);
+        await changeAccess('edit', openingReads + 4);
+        await expectWorkControls(true);
+        expect(title()?.value).toBe(typedTitle);
+        expect(notes()?.value).toBe(typedNotes);
+        await refreshList();
+        expect(exactReads()).toBe(openingReads + 4);
+    } finally { await graph.kit.dispose(); }
+});
+
 it('shows a reader who may only view the Task what came back, without a button', async () => {
     const graph = await graphFixture({ childOnly: true, access: 'view' });
     try {
@@ -5771,7 +8783,7 @@ async function pressGraphButton(shell: PluginUiTestkit, name: string) {
 async function pressGraphChoice(label: string) {
     const item = await vi.waitFor(() => {
         const node = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')]
-            .find(choice => choice.textContent?.includes(label));
+            .find(choice => choice.textContent?.includes(label) && choice.getAttribute('aria-disabled') !== 'true');
         expect(node, `Missing ${label} in ${document.body.textContent}`).toBeDefined();
         return node!;
     });
@@ -5782,6 +8794,101 @@ async function pressGraphMenu(shell: PluginUiTestkit, label: string) {
     await pressGraphButton(shell, 'More actions');
     await pressGraphChoice(label);
 }
+
+function graphStarts(graph: TaskGraphFixture, deletedId: string) {
+    const starts: Array<{ task: string; version: number | undefined; deletes: number }> = [];
+    const host = {
+        selectActionInput: async () => ({ kind: 'serverStartDraft', draft: {
+            executionTarget: { serverId: graph.viewer.serverId, machineId: 'machine-a' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
+            directory: { kind: 'path', path: '/workspace' },
+        } }),
+        executeAction: async ({ action, input }) => {
+            if (testkitTriageActionId(action) !== TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) return undefined;
+            const { entryRef, take } = TriageStartEntrySessionInputV1Schema.parse(input);
+            starts.push({ task: entryRef.entryId, version: take && 'expectedVersion' in take ? take.expectedVersion : undefined,
+                deletes: deletedGraphRow(graph, deletedId).length });
+            return { v: 1, type: 'linked', sessionId: 'started', disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' };
+        },
+    } satisfies Pick<NonNullable<Parameters<typeof openGraphPage>[2]>, 'executeAction' | 'selectActionInput'>;
+    return { starts, host };
+}
+
+it.each(['start', 'undo', 'refused'] as const)('uses the visible phase Start count during held deletion (%s)', async decision => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const deletion = delayGraphDeletion(graph, 'spare');
+    const { starts, host } = graphStarts(graph, 'spare');
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true };
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true };
+        const task = { ...graph.readStored('destination'), parentId: 'old', createdBy: graph.viewer.accountId };
+        graph.rows.set('todo.keep', { value: { ...task, id: 'keep', title: 'Keep task' }, version: 3 });
+        graph.rows.set('todo.spare', { value: { ...task, id: 'spare', title: 'Spare task' }, version: 7 });
+        const page = await openGraphPage(graph, 'old', { holdDelete: true, ...host });
+        await page.findByRole('button', { name: 'Start 2 Tasks' });
+        await pressGraphButton(page, 'More for Spare task');
+        await pressGraphChoice('Delete');
+        await seesText('“Spare task” is deleted');
+        await page.findByRole('button', { name: 'Start 1 Task' });
+        expect(await page.queryByRole('button', { name: 'Start 2 Tasks' })).toBeUndefined();
+        if (decision === 'undo') {
+            await pressGraphButton(page, 'Undo');
+            await page.findByRole('button', { name: 'Start 2 Tasks' });
+            expect(deletedGraphRow(graph, 'spare')).toHaveLength(0);
+            expect(starts).toEqual([]);
+            return;
+        }
+
+        await pressGraphButton(page, 'Start 1 Task');
+        await vi.waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
+        expect(starts).toEqual([]);
+        if (decision === 'refused') {
+            graph.rows.get('todo.spare')!.version++;
+        }
+        await act(async () => { deletion.release(); });
+        if (decision === 'refused') {
+            await seesText('“Spare task” is still there');
+            expect(deletedGraphRow(graph, 'spare')).toHaveLength(0);
+        }
+        await vi.waitFor(() => expect(starts).toEqual([{ task: 'keep', version: 3, deletes: decision === 'refused' ? 0 : 1 }]));
+        if (decision === 'refused') {
+            await pressGraphButton(page, 'Start 2 Tasks');
+            await vi.waitFor(() => expect(starts).toHaveLength(3));
+            await seesText('“Spare task” is still there');
+        }
+    } finally { deletion.release(); await graph.kit.dispose(); }
+});
+
+it.each(['start', 'undo'] as const)('stops leading to a phase during held deletion (%s)', async decision => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const deletion = delayGraphDeletion(graph, 'old');
+    const { starts, host } = graphStarts(graph, 'old');
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true };
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true, createdBy: graph.viewer.accountId };
+        graph.rows.set('todo.child', { version: 2, value: {
+            ...graph.readStored('destination'), id: 'child', title: 'Phase task', parentId: 'old',
+        } });
+        const page = await openGraphPage(graph, 'other', { holdDelete: true, ...host });
+        await page.findByRole('button', { name: 'Start Existing task' });
+        await pressGraphButton(page, 'More for Existing task');
+        await pressGraphChoice('Delete');
+        await seesText('“Existing task” is deleted');
+        expect(await page.queryByRole('button', { name: 'Start Existing task' })).toBeUndefined();
+        if (decision === 'undo') {
+            await pressGraphButton(page, 'Undo');
+            await page.findByRole('button', { name: 'Start Existing task' });
+            return;
+        }
+
+        await pressGraphButton(page, 'Start 1 Task');
+        await vi.waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
+        expect(starts).toEqual([]);
+        await act(async () => { deletion.release(); });
+        await vi.waitFor(() => expect(starts).toEqual([{ task: 'child', version: 3, deletes: 1 }]));
+        expect(graph.readStored('child').parentId).toBe('other');
+    } finally { deletion.release(); await graph.kit.dispose(); }
+});
 
 it.each([false, true])('says after the pause that a separately shared grandchild can still be started (%s)', async shared => {
     const graph = await graphFixture({ taskGrants: id => shared && id === 'nested' ? [{
@@ -5816,7 +8923,70 @@ it.each([false, true])('says after the pause that a separately shared grandchild
     } finally { await graph.kit.dispose(); }
 });
 
-it('pauses a job on the Tasks page, reopens its child, clears the pause and reviews deletion', async () => {
+it.each([
+    ['destination', 'Show the basket', 'After “Show the basket”'],
+    ['missing', '1 blocker you can’t see here', 'Waits for something you can’t see here'],
+] as const)('names once what a waiting Task needs (%s) and restores Start when it can be taken', async (blockerId, label, line) => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, blockedBy: [blockerId] };
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), title: 'Show the basket' };
+        const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>();
+        const waiting = await openGraphPage(graph, 'old', { openNewSession });
+        await waiting.findByRole('button', { name: 'Ask' });
+        await pressGraphButton(waiting, 'More actions');
+        await waiting.findByRole('menuitem', { name: 'Investigate' });
+        const isWorkLaunch = ({ name }: { name?: string }) => /^(?:Start(?:$| with | a Session)|Send to a Session|Review first)/u.test(name ?? '');
+        const controls = [...await waiting.queryAllByRole('button'), ...await waiting.queryAllByRole('menuitem')];
+        expect(controls.filter(isWorkLaunch).map(({ name }) => name)).toEqual([]);
+        expect(openNewSession).not.toHaveBeenCalled();
+        await seesText(label);
+        expect(document.body.textContent).not.toContain(line);
+
+        mounted.splice(mounted.indexOf(waiting), 1);
+        await act(async () => { await waiting.dispose(); });
+        graph.rows.set(`todo.${blockerId}`, { version: 1,
+            value: { ...graph.readStored('destination'), id: blockerId, state: 'completed', done: true } });
+        const ready = await openGraphPage(graph, 'old', { openNewSession });
+        await vi.waitFor(async () => {
+            const start = (await ready.queryAllByRole('button')).find(isWorkLaunch);
+            expect(start).toBeDefined();
+        });
+        expect(document.body.textContent).not.toContain(line);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('says on a Task what its job waits for, until somebody has begun it', async () => {
+    const graph = await graphFixture();
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, blockedBy: ['destination'] };
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), title: 'Show the basket' };
+        const waiting = await openGraphPage(graph, 'old');
+        await seesText('After “Show the basket”');
+        mounted.splice(mounted.indexOf(waiting), 1);
+        await act(async () => { await waiting.dispose(); });
+
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), state: 'started' };
+        const begun = await openGraphPage(graph, 'old');
+        await begun.findByRole('button', { name: 'More actions' });
+        expect(document.body.textContent).not.toContain('After “Show the basket”');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('names an inherited blocker on the job page and keeps its piece out of Start', async () => {
+    const graph = await graphFixture();
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, blockedBy: ['destination'] };
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), title: 'Show the basket' };
+        const page = await openGraphPage(graph, 'other');
+        await seesText('After “Show the basket”');
+        expect(await page.queryByRole('button', { name: 'Start Existing task' })).toBeUndefined();
+        expect(await page.queryByRole('button', { name: 'Start 1 Task' })).toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('pauses a job on the Tasks page, reopens its child and clears the pause', async () => {
     const graph = await graphFixture();
     try {
         const job = await openGraphPage(graph, 'other');
@@ -5825,24 +8995,11 @@ it('pauses a job on the Tasks page, reopens its child, clears the pause and revi
         mounted.splice(mounted.indexOf(job), 1);
         await act(async () => { await job.dispose(); });
 
-        const destinations: string[] = [];
-        const child = await openGraphPage(graph, 'old', {
-            onOpenTaskGraphDestination: subPath => destinations.push(subPath),
-        });
+        const child = await openGraphPage(graph, 'old');
         await expect(child.getByText('Paused with Existing job')).resolves.toBeDefined();
         await pressGraphButton(child, 'Allow new work');
         await vi.waitFor(() => expect(graph.readStored('other').hold).toBeUndefined());
         await vi.waitFor(async () => expect(await child.queryByRole('button', { name: 'Allow new work' })).toBeUndefined());
-        await pressGraphMenu(child, 'Delete');
-        await vi.waitFor(() => expect(graph.rows.has('todo.old')).toBe(false));
-        expect(graph.previews).toHaveLength(2);
-        expect(graph.previews[0]).toMatchObject({ parent: { taskId: 'other', title: 'Existing job' } });
-        expect(graph.previews[1]).toMatchObject({ parent: { taskId: 'other', title: 'Renamed job' } });
-        await vi.waitFor(() => expect(destinations).toEqual([buildTriageRouteSubPathV1({
-            ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, selection: graph.ref('other'),
-        })]));
-        await act(async () => { await child.updatePageLocation(destinations[0]!); });
-        await expect(child.getByRole('heading', { name: 'Renamed job' })).resolves.toBeDefined();
     } finally { await graph.kit.dispose(); }
 });
 
@@ -5884,18 +9041,637 @@ it('takes the reason from whoever paused the Task and shows it to everybody else
     } finally { await graph.kit.dispose(); }
 });
 
-it('returns to the list after deleting a top-level Task from its detail', async () => {
+async function leaveGraphPage(page: PluginUiTestkit) {
+    mounted.splice(mounted.indexOf(page), 1);
+    await act(async () => { await page.dispose(); });
+}
+
+const deletedGraphRow = (graph: TaskGraphFixture, id: string) =>
+    graph.requests.filter(request => request.startsWith('DELETE ') && request.endsWith('/' + id + '/delete'));
+
+it.each(['undo', 'expiry'] as const)('holds own phase deletion on its job until %s', async decision => {
     const graph = await graphFixture({ conflictOnDelete: false });
+    const scope = createTriageEphemeralSharedScopeFixture();
     try {
         const destinations: string[] = [];
-        const page = await openGraphPage(graph, 'destination', {
+        const held = vi.fn();
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true };
+        const child = await openGraphPage(graph, 'old', { scope, holdDelete: held,
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath) });
+        await pressGraphMenu(child, 'Delete the phase');
+        await vi.waitFor(() => expect(destinations).toEqual([
+            buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, selection: graph.ref('other') }),
+        ]));
+        expect(graph.previews).toHaveLength(0);
+        expect(await child.queryByRole('button', { name: 'Undo' })).toBeUndefined();
+        if (decision === 'undo') await leaveGraphPage(child);
+
+        const job = decision === 'undo'
+            ? await openGraphPage(graph, 'other', { scope, holdDelete: held, subPath: destinations[0] })
+            : child;
+        if (decision === 'expiry') {
+            await act(async () => { await child.updatePageLocation(destinations[0]!); });
+        }
+        await job.findByRole('heading', { name: 'Existing job' });
+        await job.findByRole('button', { name: 'Undo' });
+        expect(await job.queryByText('Existing task')).toBeUndefined();
+        expect(graph.previews).toHaveLength(0);
+        expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+        if (decision === 'undo') {
+            const reload = await openGraphPage(graph, 'other', {
+                scope: createTriageEphemeralSharedScopeFixture(), holdDelete: held, subPath: destinations[0],
+            });
+            await vi.waitFor(() => reload.getByText('Existing task'));
+            expect(await reload.queryByRole('button', { name: 'Undo' })).toBeUndefined();
+            expect(held).toHaveBeenCalledTimes(1);
+            expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+            await leaveGraphPage(reload);
+            await pressGraphButton(job, 'Undo');
+            await vi.waitFor(() => job.getByText('Existing task'));
+            expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+            expect(graph.rows.has('todo.old')).toBe(true);
+        } else {
+            await vi.waitFor(() => expect(deletedGraphRow(graph, 'old')).toHaveLength(1), { timeout: 11_000 });
+            await leaveGraphPage(job);
+            expect(deletedGraphRow(graph, 'old')).toHaveLength(1);
+        }
+    } finally { await graph.kit.dispose(); }
+}, 18_000);
+
+it.each(['same page', 'new page'] as const)('holds a whole job on the Tasks list (%s) and restores the job on Undo', async destination => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const scope = createTriageEphemeralSharedScopeFixture();
+    try {
+        const destinations: string[] = [];
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, createdBy: graph.viewer.accountId };
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), createdBy: graph.viewer.accountId };
+        const job = await openGraphPage(graph, 'other', { scope, holdDelete: true,
+            // The host answers an open with a launch, also where the page is already mounted.
+            explicitOpen: () => destinations.length > 0,
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath) });
+        await pressGraphMenu(job, 'Delete the job');
+        await vi.waitFor(() => expect(destinations).toEqual([buildTriageRouteSubPathV1(TRIAGE_MY_TASKS_ROUTE_LENS_V1)]));
+        expect(graph.previews).toHaveLength(0);
+        if (destination === 'same page') await act(async () => { await job.updatePageLocation(destinations[0]!); });
+        else await leaveGraphPage(job);
+        const list = destination === 'same page' ? job
+            : await openGraphPage(graph, 'other', { scope, holdDelete: true, subPath: destinations[0] });
+        await measureFillRegion(1200);
+        await list.findByRole('button', { name: 'Undo' });
+        await vi.waitFor(() => list.getByText('Its Task stays in your list.'));
+        await vi.waitFor(() => list.getByText('Destination job'));
+        expect(await list.queryByText('Existing job')).toBeUndefined();
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(0);
+        await pressGraphButton(list, 'Undo');
+        await vi.waitFor(() => list.getByText('Existing job'));
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(0);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('leaves the job and its phase alone when the deletion confirmation is declined', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const scope = createTriageEphemeralSharedScopeFixture();
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true };
+        const destinations: string[] = [];
+        const decline = vi.fn(() => false);
+        const child = await openGraphPage(graph, 'old', { scope, holdDelete: decline,
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath) });
+        await pressGraphMenu(child, 'Delete the phase');
+        await vi.waitFor(() => expect(destinations).toHaveLength(1));
+        await leaveGraphPage(child);
+        const job = await openGraphPage(graph, 'other', { scope, holdDelete: decline, subPath: destinations[0] });
+        await vi.waitFor(() => expect(decline).toHaveBeenCalledTimes(1));
+        await job.findByRole('heading', { name: 'Existing job' });
+        await vi.waitFor(() => job.getByText('Existing task'));
+        expect(await job.queryByRole('button', { name: 'Undo' })).toBeUndefined();
+        expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+        expect(graph.rows.has('todo.old')).toBe(true);
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each(['refused', 'wrong page', 'reload', 'other Account', 'disappeared'] as const)(
+    'drops or isolates own Task deletion when the destination is %s', async scenario => {
+        const graph = await graphFixture({ conflictOnDelete: false });
+        const scope = createTriageEphemeralSharedScopeFixture();
+        const target = scenario === 'other Account'
+            ? { ...graph, viewer: { ...graph.viewer, accountId: 'other-viewer' } }
+            : graph;
+        const held = vi.fn();
+        const onNotification = vi.fn();
+        try {
+            const destinations: string[] = [];
+            const child = await openGraphPage(graph, 'old', { scope, holdDelete: held, onNotification,
+                onOpenTaskGraphDestination: subPath => {
+                    destinations.push(subPath);
+                    if (scenario === 'refused') throw new Error('Surface unavailable');
+                } });
+            await pressGraphMenu(child, 'Delete');
+            await vi.waitFor(() => expect(destinations).toHaveLength(1));
+            expect(graph.previews).toHaveLength(0);
+            if (scenario === 'refused') {
+                await vi.waitFor(() => expect(onNotification).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' })));
+            }
+            await leaveGraphPage(child);
+            if (scenario === 'wrong page') {
+                const unrelated = await openGraphPage(graph, 'destination', { scope, holdDelete: held });
+                await unrelated.findByRole('heading', { name: 'Destination job' });
+                await leaveGraphPage(unrelated);
+            }
+            if (scenario === 'disappeared') graph.rows.delete('todo.old');
+            const job = await openGraphPage(target, 'other', {
+                holdDelete: held, subPath: destinations[0],
+                scope: scenario === 'reload' ? createTriageEphemeralSharedScopeFixture() : scope,
+            });
+            await job.findByRole('heading', { name: 'Existing job' });
+            if (scenario !== 'disappeared') await vi.waitFor(() => job.getByText('Existing task'));
+            await leaveGraphPage(job);
+            expect(graph.previews).toHaveLength(0);
+            expect(held).not.toHaveBeenCalled();
+            expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+        } finally { await graph.kit.dispose(); }
+    },
+);
+
+function delayGraphDeletion(graph: TaskGraphFixture, id: string) {
+    const started = vi.fn();
+    const answer = Promise.withResolvers<void>();
+    const execute = graph.host.executeAction.bind(graph.host);
+    const calls = vi.spyOn(graph.host, 'executeAction').mockImplementation(async (action, input, options) => {
+        if (action === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 && (input as { taskId?: string }).taskId === id) {
+            started();
+            await answer.promise;
+        }
+        return execute(action, input, options);
+    });
+    return { started, release: answer.resolve, calls };
+}
+
+it('rereads healthy Tasks on a nameless signal, reports refused refresh, and recovers on the next signal', async () => {
+    const graph = await graphFixture();
+    try {
+        const refusedHostReads = new Set<string>();
+        const watchers = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, createdBy: graph.viewer.accountId, title: 'Existing job' };
+        const page = await mountShell({
+            taskGraph: graph, taskInventory: true, sharedTask: true, accountData: true,
+            noScannedEntries: true, refusedHostReads,
+            async watchAccountData(selection, listener) {
+                if (selection.kind === 'internalTasks') watchers.add(listener);
+                return { dispose() { watchers.delete(listener); } };
+            },
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, selection: null }),
+        });
+        await measureFillRegion(1440);
+        const snapshot = () => readTriageListWindowSnapshot(page.context.hostApi, currentHarness!.ephemeralSharedScope);
+        const reads = () => graph.requests.filter(request => request.startsWith('GET /v1/tasks?') || request === 'GET /v1/tasks').length;
+        await vi.waitFor(() => {
+            expect(snapshot().window?.coverage).toBe('complete');
+            expect(watchers.size).toBeGreaterThan(0);
+        });
+        const reconnect = async () => {
+            await act(async () => { for (const watcher of watchers) watcher(undefined); });
+        };
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, createdBy: graph.viewer.accountId, title: 'Changed Task' };
+        const beforeHealthyReconnect = reads();
+        await reconnect();
+        await vi.waitFor(() => expect(reads()).toBe(beforeHealthyReconnect + 1));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Changed Task'));
+
+        refusedHostReads.add(TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1);
+        await act(async () => {
+            await refreshTriageListWindow('manual', page.context.hostApi, currentHarness!.ephemeralSharedScope);
+        });
+        await vi.waitFor(() => expect(snapshot().freshness).toBe('stale'));
+        const taskLane = () => snapshot().window?.lanes.find(lane =>
+            lane.source.pluginId === graph.ref('old').source.pluginId
+                && lane.source.localId === graph.ref('old').source.localId);
+        expect(taskLane()?.health.kind).toBe('unavailable');
+        expect(snapshot().unreadableSources?.map(source => source.sourceInstanceId)).toContain(taskLane()?.sourceInstanceId);
+        await vi.waitFor(() => {
+            const review = document.querySelector('[aria-label$="source needs attention"], [aria-label$="sources need attention"]');
+            expect(review?.getAttribute('aria-label') ?? document.body.textContent).toMatch(/needs? attention|sources could not be reached/i);
+        });
+        expect(document.body.textContent).not.toContain('Happier tasks may have more');
+        await expect(page.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
+
+        refusedHostReads.clear();
+        const beforeRecovery = reads();
+        await reconnect();
+        await vi.waitFor(() => expect(snapshot().window?.coverage).toBe('complete'));
+        expect(reads()).toBe(beforeRecovery + 1);
+    } finally { await graph.kit.dispose(); }
+});
+
+
+function seedTaskJobs(graph: TaskGraphFixture, jobCount: number, piecesPerJob: number): void {
+    const { parentId: _parent, ...task } = graph.readStored('old');
+    graph.rows.clear();
+    for (let job = 1; job <= jobCount; job++) {
+        const id = `job-${job}`;
+        graph.rows.set(`todo.${id}`, { version: 1, value: {
+            ...task, id, group: true, title: `Small job Task ${job}`, createdBy: graph.viewer.accountId,
+        } });
+        for (let piece = 1; piece <= piecesPerJob; piece++) {
+            const childId = `${id}-piece-${piece}`;
+            graph.rows.set(`todo.${childId}`, { version: 1, value: {
+                ...task, id: childId, parentId: id, title: `Piece ${job}.${piece}`, createdBy: graph.viewer.accountId,
+            } });
+        }
+    }
+}
+
+it('treats a five-job page with only folded pieces left as complete', async () => {
+    const graph = await graphFixture();
+    try {
+        seedTaskJobs(graph, 5, 33);
+        const page = await openGraphPage(graph, 'job-1', { hostedDetail: true, taskInventory: true });
+        await measureFillRegion(1440);
+        await page.findByRole('heading', { name: 'Small job Task 1' });
+        await vi.waitFor(() => page.getByText('5 loaded'));
+        expect(document.body.textContent).not.toContain('Happier tasks may have more');
+        await expect(page.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('finds a matching folded piece from the initial search', async () => {
+    const graph = await graphFixture();
+    try {
+        seedTaskJobs(graph, 5, 33);
+        const page = await openGraphPage(graph, 'job-1', { hostedDetail: true, taskInventory: true, query: 'Piece 2.19' });
+        await measureFillRegion(1440);
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Piece 2.19'));
+        await vi.waitFor(() => {
+            const snapshot = readTriageListWindowSnapshot(page.context.hostApi, currentHarness!.ephemeralSharedScope);
+            expect(snapshot.window?.coverage).toBe('complete');
+        });
+        expect(document.body.textContent).not.toContain('Happier tasks may have more');
+        await expect(page.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps Load more across more than one page of jobs until the last job', async () => {
+    const graph = await graphFixture();
+    try {
+        seedTaskJobs(graph, 60, 0);
+        const page = await openGraphPage(graph, 'job-1', { hostedDetail: true, taskInventory: true });
+        await measureFillRegion(1440);
+        await page.findByRole('heading', { name: 'Small job Task 1' });
+        await vi.waitFor(async () => expect(await page.queryByRole('button', { name: 'Load more' })).toBeDefined());
+        const more = await page.findByRole('button', { name: 'Load more' });
+        await act(async () => { await page.press(more); });
+        await vi.waitFor(() => expect(document.body.textContent).toContain('60 loaded'));
+        await expect(page.queryByRole('button', { name: 'Load more' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+
+function watchGraphChanges(graph: TaskGraphFixture) {
+    const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+    const watchAccountData: PluginUiDataClient['watchAccountData'] = async (selection, listener) => {
+        if (selection.kind === 'internalTasks') listeners.add(listener);
+        return { dispose() { listeners.delete(listener); } };
+    };
+    const push = async (id: string) => {
+        await act(async () => {
+            for (const listener of listeners) listener({ kind: 'internalTasks', accountId: graph.viewer.accountId,
+                tasks: [{ taskId: id, ownerAccountId: graph.viewer.accountId }] });
+        });
+    };
+    return { watchAccountData, push };
+}
+
+type OwnDeleteDestinationOptions = Pick<NonNullable<Parameters<typeof openGraphPage>[2]>,
+    'scope' | 'taskInventory' | 'taskPin' | 'watchAccountData' | 'executeAction'>;
+
+async function openTasksAfterOwnDelete(graph: TaskGraphFixture, options: OwnDeleteDestinationOptions) {
+    const scope = options.scope ?? createTriageEphemeralSharedScopeFixture();
+    graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, createdBy: graph.viewer.accountId };
+    graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), createdBy: graph.viewer.accountId };
+    const opened = vi.fn();
+    const job = await openGraphPage(graph, 'other', { scope, onOpenTaskGraphDestination: opened });
+    await pressGraphMenu(job, 'Delete the job');
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+    await leaveGraphPage(job);
+    const list = await openGraphPage(graph, 'other', { scope, holdDelete: true, subPath: opened.mock.calls[0]![0], ...options });
+    await measureFillRegion(1200);
+    await vi.waitFor(() => list.getByText('Destination job'));
+    return list;
+}
+
+async function reachTasksAfterOwnDelete(graph: TaskGraphFixture, options: OwnDeleteDestinationOptions = {}) {
+    const list = await openTasksAfterOwnDelete(graph, options);
+    await list.findByRole('button', { name: 'Undo' });
+    return list;
+}
+
+it('hides a held job, keeps its Tasks in the list and folds them back on Undo', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    try {
+        const firstTask = { ...graph.readStored('old'), createdBy: graph.viewer.accountId };
+        graph.rows.get('todo.old')!.value = firstTask;
+        graph.rows.set('todo.second', { version: 1, value: { ...firstTask, id: 'second', title: 'Second task' } });
+
+        const list = await reachTasksAfterOwnDelete(graph, { taskInventory: true });
+        expect(await list.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
+        await list.findByRole('button', { name: 'Existing task' });
+        await list.findByRole('button', { name: 'Second task' });
+
+        await pressGraphButton(list, 'Undo');
+        await list.findByRole('button', { name: 'Existing job' });
+        expect(await list.queryByText('0 of 2 done')).toBeDefined();
+        expect(await list.queryByRole('button', { name: 'Existing task' })).toBeUndefined();
+        expect(await list.queryByRole('button', { name: 'Second task' })).toBeUndefined();
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(0);
+        await leaveGraphPage(list);
+
+        const deleting = await reachTasksAfterOwnDelete(graph, { taskInventory: true });
+        await pressGraphButton(deleting, 'Close');
+        await deleting.findByRole('button', { name: 'Existing task' });
+        await deleting.findByRole('button', { name: 'Second task' });
+        expect(await deleting.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(1);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps a pinned Task and a search result visible while their job deletion is held', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    try {
+        const firstTask = { ...graph.readStored('old'), createdBy: graph.viewer.accountId };
+        graph.rows.get('todo.old')!.value = firstTask;
+        graph.rows.set('todo.second', { version: 1, value: { ...firstTask, id: 'second', title: 'Searchable child' } });
+        graph.rows.set('todo.third', { version: 1, value: { ...graph.readStored('destination'),
+            id: 'third', title: 'Searchable top-level Task', createdBy: graph.viewer.accountId } });
+        const list = await reachTasksAfterOwnDelete(graph, { taskInventory: true,
+            taskPin: { entryRef: graph.ref('old'), title: firstTask.title } });
+        expect.soft(await list.queryByRole('button', { name: 'Existing task' }), 'pinned Task').toBeDefined();
+        expect(await list.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
+        await list.findByRole('button', { name: 'Searchable child' });
+
+        await act(async () => {
+            await list.updatePageLocation(buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, query: 'Searchable' }));
+        });
+        await list.findByRole('button', { name: 'Searchable top-level Task' });
+        expect(await list.queryByRole('button', { name: 'Destination job' })).toBeUndefined();
+        expect.soft(await list.queryByRole('button', { name: 'Searchable child' }), 'Task found by search').toBeDefined();
+        expect(await list.queryByRole('button', { name: 'Undo' })).toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps Try again after the Home refuses the arrived delete preview', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const failedPreview = Promise.withResolvers<void>();
+    const refused = vi.fn();
+    const execute = graph.host.executeAction.bind(graph.host);
+    vi.spyOn(graph.host, 'executeAction').mockImplementation(async (action, input, options) => {
+        if (action === 'tasks.internal.read' && (input as { preview?: { kind: string } }).preview?.kind === 'delete'
+            && !refused.mock.calls.length) {
+            refused();
+            await failedPreview.promise;
+            return { status: 'failed', reason: 'server_unreachable' };
+        }
+        return execute(action, input, options);
+    });
+    try {
+        const list = await openTasksAfterOwnDelete(graph, { taskInventory: true });
+        await vi.waitFor(() => expect(refused).toHaveBeenCalledOnce());
+        await act(async () => { failedPreview.resolve(); });
+        expect.soft(await list.queryByText('“Existing job” is still there'), 'deletion refusal card').toBeDefined();
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(0);
+
+        await pressGraphButton(list, 'Try again');
+        await list.findByRole('button', { name: 'Undo' });
+    } finally { failedPreview.resolve(); await graph.kit.dispose(); }
+});
+
+it('keeps a deleted job hidden and its Task in the list when the Tasks refresh fails', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const refresh = Promise.withResolvers<void>();
+    const failedRefresh = vi.fn();
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), createdBy: graph.viewer.accountId };
+        const list = await reachTasksAfterOwnDelete(graph, { taskInventory: true, executeAction: async ({ action }) => {
+            if (action !== TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 || deletedGraphRow(graph, 'other').length === 0) return undefined;
+            failedRefresh();
+            await refresh.promise;
+            throw new PluginError({ code: 'unavailable', retryable: true });
+        } });
+        expect(await list.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
+        await pressGraphButton(list, 'Close');
+        await vi.waitFor(() => expect(failedRefresh).toHaveBeenCalled());
+        await act(async () => { refresh.resolve(); });
+        await list.findByRole('button', { name: 'Destination job' });
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(1);
+        expect(await list.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
+        await list.findByRole('button', { name: 'Existing task' });
+    } finally { refresh.resolve(); await graph.kit.dispose(); }
+});
+
+it('own-page delete repair waits for a held phase answer before the job opens Tasks', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const first = delayGraphDeletion(graph, 'old');
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true };
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true };
+        const opened = vi.fn();
+        const job = await openGraphPage(graph, 'other', { holdDelete: true, onOpenTaskGraphDestination: opened });
+        await pressGraphButton(job, 'More for Existing task');
+        await pressGraphChoice('Delete');
+        await job.findByRole('button', { name: 'Undo' });
+
+        await pressGraphMenu(job, 'Delete the job');
+        expect(opened).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(first.started).toHaveBeenCalledOnce());
+        await act(async () => { first.release(); });
+        await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+        expect(deletedGraphRow(graph, 'old')).toHaveLength(1);
+    } finally { first.release(); await graph.kit.dispose(); }
+});
+
+it.each(['on its own', 'beside an open Task', 'of the open Task'] as const)('deletes from a row with Undo and no question, %s', async place => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    try {
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), createdBy: graph.viewer.accountId };
+        graph.rows.set('todo.third', { version: 1, value: { ...graph.readStored('destination'), id: 'third', title: 'Third task' } });
+        const held = vi.fn();
+        const list = await openGraphPage(graph, 'destination', { holdDelete: held, taskInventory: true, hostedDetail: place !== 'on its own',
+            ...(place === 'on its own' ? { subPath: buildTriageRouteSubPathV1(TRIAGE_MY_TASKS_ROUTE_LENS_V1) }
+                : { selection: graph.ref(place === 'of the open Task' ? 'destination' : 'third') }) });
+        await measureFillRegion(1440);
+
+        await pressGraphButton(list, 'More actions for Destination job');
+        await pressGraphChoice('Delete');
+        await list.findByRole('button', { name: 'Undo' });
+        await seesText('“Destination job” is deleted');
+        expect(held).toHaveBeenCalledOnce();
+        expect(deletedGraphRow(graph, 'destination')).toHaveLength(0);
+        expect(await list.queryByRole('button', { name: 'More actions for Destination job' })).toBeUndefined();
+        if (place === 'of the open Task') {
+            await vi.waitFor(async () => expect(await list.queryByRole('heading', { name: 'Destination job' })).toBeUndefined());
+        }
+
+        await pressGraphButton(list, 'Undo');
+        await list.findByRole('button', { name: 'More actions for Destination job' });
+        expect(deletedGraphRow(graph, 'destination')).toHaveLength(0);
+
+        await pressGraphButton(list, 'More actions for Destination job');
+        await pressGraphChoice('Delete');
+        await list.findByRole('button', { name: 'Undo' });
+        await pressGraphButton(list, 'More actions for Third task');
+        await pressGraphChoice('Delete');
+        await vi.waitFor(() => expect(deletedGraphRow(graph, 'destination')).toHaveLength(1));
+        await seesText('“Third task” is deleted');
+        expect(deletedGraphRow(graph, 'third')).toHaveLength(0);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('own-page delete repair waits for the held list answer before previewing a row deletion', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const first = delayGraphDeletion(graph, 'other');
+    try {
+        graph.rows.set('todo.third', { version: 1, value: { ...graph.readStored('destination'),
+            id: 'third', title: 'Third task', createdBy: graph.viewer.accountId } });
+        const list = await reachTasksAfterOwnDelete(graph);
+        const rowPreviews = (id: string) => first.calls.mock.calls.filter(([action, input]) => {
+            const read = input as { taskId?: string; preview?: { kind: string } };
+            return action === 'tasks.internal.read' && read.taskId === id && read.preview?.kind === 'delete';
+        });
+        await pressGraphButton(list, 'More actions for Destination job');
+        await pressGraphChoice('Delete');
+        expect(rowPreviews('destination')).toHaveLength(0);
+        await vi.waitFor(() => expect(first.started).toHaveBeenCalledOnce());
+        await pressGraphButton(list, 'More actions for Third task');
+        await pressGraphChoice('Delete');
+        await seesText('“Third task” is still there');
+        await act(async () => { first.release(); });
+        await list.findByRole('button', { name: 'Undo' });
+        await pressGraphButton(list, 'Close');
+        await vi.waitFor(() => expect(deletedGraphRow(graph, 'destination')).toHaveLength(1));
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(1);
+        expect(rowPreviews('destination')).toHaveLength(1);
+        expect(rowPreviews('third')).toHaveLength(0);
+        expect(deletedGraphRow(graph, 'third')).toHaveLength(0);
+    } finally { first.release(); await graph.kit.dispose(); }
+});
+
+it('own-page delete repair says why the Task stays when the first target inventory fails', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const changes = watchGraphChanges(graph);
+    const scope = createTriageEphemeralSharedScopeFixture();
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true };
+        const opened = vi.fn();
+        const child = await openGraphPage(graph, 'old', { scope, onOpenTaskGraphDestination: opened });
+        await pressGraphMenu(child, 'Delete the phase');
+        await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+        await leaveGraphPage(child);
+
+        const execute = graph.host.executeAction.bind(graph.host);
+        const inventory = vi.fn(async () => {
+            if (inventory.mock.calls.length === 1) return { status: 'failed', reason: 'server_unreachable' };
+            return execute('tasks.internal.list', {});
+        });
+        vi.spyOn(graph.host, 'executeAction').mockImplementation((action, input, options) =>
+            action === 'tasks.internal.list' ? inventory() : execute(action, input, options));
+        const held = vi.fn();
+        const notices = vi.fn();
+        const job = await openGraphPage(graph, 'other', { scope, holdDelete: held, subPath: opened.mock.calls[0]![0],
+            watchAccountData: changes.watchAccountData, onNotification: notices,
+            presentActionFailure: ({ failure }) => ({ reason: failure.errorCode === 'server_unreachable' ? 'Can’t reach this Home' : null,
+                nextStep: null, technicalDetails: [] }) });
+        await job.findByRole('heading', { name: 'Existing job' });
+        await vi.waitFor(() => expect(inventory).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(notices).toHaveBeenCalledWith(expect.objectContaining({
+            message: '“Existing task” is still there\nCan’t reach this Home',
+        })));
+        expect(await job.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+        await changes.push('old');
+        expect(inventory).toHaveBeenCalledTimes(2);
+        await act(async () => { expect(await inventory.mock.results[1]!.value).toMatchObject({ status: 'ok' }); });
+        expect(notices).toHaveBeenCalledOnce();
+        expect(held).not.toHaveBeenCalled();
+        expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('own-page delete repair reads the arrival once without a list inventory watch', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const changes = watchGraphChanges(graph);
+    const execute = vi.spyOn(graph.host, 'executeAction');
+    const inventoryReads = () => execute.mock.calls.filter(([action]) => action === 'tasks.internal.list').length;
+    try {
+        const list = await reachTasksAfterOwnDelete(graph, { watchAccountData: changes.watchAccountData });
+        const heldReads = inventoryReads();
+        await changes.push('other');
+        expect(inventoryReads()).toBe(heldReads);
+        await pressGraphButton(list, 'Undo');
+        await vi.waitFor(() => list.getByText('Existing job'));
+
+        const idleReads = inventoryReads();
+        await changes.push('other');
+        expect(inventoryReads()).toBe(idleReads);
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(0);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('opens a phase, its Task and its job from the picture while Home cannot answer', async () => {
+    const graph = await graphFixture();
+    const releaseReads: (() => void)[] = [];
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), title: 'New checkout', group: true };
+        const task = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, parentId: 'build' };
+        graph.rows.set('todo.build', { version: 1, value: { ...task, id: 'build', title: 'Build', group: true } });
+        graph.rows.set('todo.move', { version: 1, value: { ...task, id: 'move', title: 'Move', group: true } });
+        graph.rows.set('todo.pack', { version: 1, value: { ...task, id: 'pack', title: 'Pack the boxes', parentId: 'move' } });
+        const destinations: string[] = [];
+        const page = await openGraphPage(graph, 'build', {
             onOpenTaskGraphDestination: subPath => destinations.push(subPath),
         });
-        await pressGraphMenu(page, 'Delete');
-        await vi.waitFor(() => expect(graph.rows.has('todo.destination')).toBe(false));
-        await vi.waitFor(() => expect(lastPageLocation?.subPath).toBe(buildTriageRouteSubPathV1(TRIAGE_MY_TASKS_ROUTE_LENS_V1)));
-        expect(destinations).toEqual([]);
-    } finally { await graph.kit.dispose(); }
+        await page.findByRole('heading', { name: 'Build' });
+        const picture = await vi.waitFor(() => {
+            const node = document.querySelector<HTMLElement>('[data-testid="triage-job-picture"]');
+            expect(node).not.toBeNull();
+            return node!;
+        });
+        const layout: LayoutHandler = Reflect.get(picture, '__reactLayoutHandler');
+        await act(async () => { layout({ nativeEvent: { layout: { x: 0, y: 0, width: 1100, height: 900 } } }); });
+        const move = picture.querySelector<HTMLElement>('[role="button"][aria-label^="Move,"]');
+        expect(move).not.toBeNull();
+        graph.network.down = true;
+        const pressAndArrive = async (control: HTMLElement, entryId: string, title: string) => {
+            releaseReads.push(currentHarness!.blockNextReobservation(entryId));
+            await act(async () => { control.click(); });
+            const subPath = destinations.at(-1);
+            expect(parseTriageRouteSubPathV1(subPath).selection?.entryId).toBe(entryId);
+            const window = readTriageListWindowSnapshot(page.context.hostApi, currentHarness!.ephemeralSharedScope);
+            expect(window.window?.rows.some(row => row.entryRef.entryId === entryId) ?? false).toBe(false);
+            await act(async () => { await page.updatePageLocation(subPath!); });
+            expect(currentHarness!.exactReads.some(read => read.entryRef.entryId === entryId)).toBe(true);
+            await expect(page.queryByRole('heading', { name: title })).resolves.toBeDefined();
+            await expect(page.queryByRole('button', { name: 'More actions' })).resolves.toBeUndefined();
+            expect((await page.queryAllByRole('button')).some(button => /^Start(?: with .+)?$/.test(button.name ?? ''))).toBe(false);
+        };
+        await pressAndArrive(move!, 'move', 'Move');
+        await expect(page.queryByRole('heading', { name: 'Build' })).resolves.toBeUndefined();
+        await expect(page.getByText('0 of 1 done')).resolves.toBeDefined();
+        expect(document.querySelector('[role="img"][aria-label="To do"]')).not.toBeNull();
+        const movedPicture = document.querySelector<HTMLElement>('[data-testid="triage-job-picture"]')!;
+        await act(async () => { Reflect.get(movedPicture, '__reactLayoutHandler')({ nativeEvent: { layout: { x: 0, y: 0, width: 1100, height: 900 } } }); });
+        expect(movedPicture.querySelector('[aria-label^="Move,"][aria-current="true"]')).not.toBeNull();
+        const pack = document.querySelector<HTMLElement>('[aria-label^="Pack the boxes,"]');
+        expect(pack, document.body.textContent ?? '').not.toBeNull();
+        await pressAndArrive(pack!, 'pack', 'Pack the boxes');
+        const backToJob = document.querySelector<HTMLElement>('[role="link"][aria-label="New checkout"]');
+        expect(backToJob).not.toBeNull();
+        await pressAndArrive(backToJob!, 'other', 'New checkout');
+        await act(async () => { releaseReads.pop()!(); });
+        await vi.waitFor(() => page.getByRole('button', { name: 'Retry' }));
+        await expect(page.getByRole('heading', { name: 'New checkout' })).resolves.toBeDefined();
+    } finally {
+        for (const release of releaseReads) release();
+        await graph.kit.dispose();
+    }
 });
 
 it('moves a task found by search to a job outside the window with one detail inventory read', async () => {
@@ -6014,5 +9790,224 @@ it('opens a child-only share without disclosing the paused job and presents a re
         await vi.waitFor(() => expect(graph.requests).toContain('PUT /v1/tasks/account/old'));
         await vi.waitFor(() => expect(document.body.textContent).toContain('This change is not available for this task.'));
         expect(graph.readStored('old').state).toBe('unstarted');
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([
+    { scenario: 'Merge in Happier', inHappier: true },
+    { scenario: 'squash on the forge before opening' },
+    { scenario: 'a later descendant', laterHead: true, containsReturnedHead: true },
+    { scenario: 'an unrelated later head', laterHead: true, containsReturnedHead: false, refusal: 'task_pr_head_rewritten' },
+    { scenario: 'the Task page with no commit in the return', taskPage: true, noReturnedHead: true, refusal: 'task_pr_returned_head_missing' },
+    { scenario: 'the Task page with an unavailable comparison', taskPage: true, laterHead: true, refusal: 'task_pr_comparison_unavailable' },
+    { scenario: 'the phase page with a typed comparison failure', phasePage: true, laterHead: true, comparisonFailure: 'machine_offline', refusal: 'machine_offline' },
+    { scenario: 'another Account with edit access', shared: true },
+    { scenario: 'a readable Task without edit access', shared: true, viewOnly: true },
+    { scenario: 'an addressed read-only Task', taskPage: true, shared: true, viewOnly: true },
+    { scenario: 'the addressed Task and another completed Task on the same pull request', taskPage: true, completedCompetitor: true },
+    { scenario: 'the addressed phase return and another completed Task on the same pull request', phasePage: true, completedCompetitor: true },
+    { scenario: 'a concurrent Accept on the same open Task', taskPage: true, accept: 'racing' },
+    { scenario: 'a renewed return on the same open Task', taskPage: true, superseded: true, refreshSuperseded: true },
+    { scenario: 'a merge seen later on the same open Task', taskPage: true, shared: true, mergeLater: true },
+    { scenario: 'a fresh merge after a Task evidence outage', taskPage: true, shared: true, mergeLater: true, mergeAfterOutage: true },
+    { scenario: 'Accept before Merge', accept: 'before' },
+    { scenario: 'Accept after Merge', accept: 'after' },
+    { scenario: 'a closed pull request', closed: true },
+    { scenario: 'a newer return before Task admission', superseded: true, refusal: 'task_version_conflict' },
+    { scenario: 'two Tasks returning the same pull request', competing: true },
+])('settles the matching Task through pull request detail for $scenario', async ({
+    inHappier, laterHead, containsReturnedHead, shared, viewOnly, accept, closed, superseded, competing,
+    taskPage, phasePage, noReturnedHead, comparisonFailure, refusal, completedCompetitor, refreshSuperseded, mergeLater, mergeAfterOutage,
+}) => {
+    const url = testkitLocator().webUrl!;
+    const returnedHead = '1'.repeat(40);
+    const mergeCommit = '3'.repeat(40);
+    const prState: { value: 'open' | 'merged' | 'closed' } = { value: inHappier || mergeLater ? 'open' : closed ? 'closed' : 'merged' };
+    const readPullRequest = vi.fn(async () => {
+        if (mergeAfterOutage && prState.value === 'open') return undefined;
+        return {
+            state: prState.value, url, headBranch: 'worker/fix',
+            headSha: laterHead ? '2'.repeat(40) : returnedHead,
+            mergeCommitSha: mergeAfterOutage ? undefined : mergeCommit, containsReturnedHead,
+        };
+    });
+    const graph = await graphFixture({
+        childOnly: shared, access: viewOnly ? 'view' : undefined,
+        linkedEvidence: {
+            readPullRequest,
+            readDeployment: async () => { throw new Error('Merge does not read deployments'); },
+            compareCommit: async () => {
+                if (comparisonFailure !== undefined) throw Object.assign(new Error('Machine offline'), { code: comparisonFailure });
+                return undefined;
+            },
+        },
+    });
+    try {
+        returnGraphTask(graph, 'A returned change', 3);
+        const returned = graph.readStored('old');
+        graph.rows.set('todo.old', { version: 3, value: {
+            ...returned, handoff: {
+                kind: 'mark_completed_on_merge', taskId: 'old', attempt: returned.settledClaim!.attempt,
+                returnVersion: 3, prRef: { url, ...(noReturnedHead ? {} : { headSha: returnedHead }) },
+                ...(accept === undefined ? {} : { requireAccept: true }),
+            },
+        } });
+        if (phasePage) {
+            graph.rows.set('todo.destination', { version: 1, value: { ...graph.readStored('destination'), parentId: 'other', group: true } });
+            graph.rows.set('todo.old', { version: 3, value: { ...graph.readStored('old'), parentId: 'destination' } });
+        }
+        const initial = graph.readStored('old');
+        if (competing || completedCompetitor) {
+            graph.rows.set('todo.another', { version: 3, value: {
+                ...initial, id: 'another', ...(completedCompetitor ? { state: 'completed', completedAt: 4 } : {}),
+                handoff: { ...initial.handoff!, taskId: 'another', ...(completedCompetitor ? { mergeCommitSha: mergeCommit } : {}) },
+            } });
+        }
+        const acceptReturn = async (version: number) => {
+            expect(await graph.invoke('tasks.internal.transition', { taskId: 'old', expectedVersion: version,
+                claim: { kind: 'accept', returnVersion: 3 } })).toMatchObject({ status: 'applied' });
+        };
+        if (accept === 'before') {
+            await acceptReturn(3);
+            expect(graph.readStored('old').state).toBe('ready_for_review');
+        }
+        const observed: unknown[] = [];
+        const executeAction = async ({ action, input }: PluginUiTestkitExecuteActionInput) => {
+            if (action !== 'tasks.internal.transition') return undefined;
+            if (accept === 'racing' && observed.length === 0) await acceptReturn(3);
+            if (superseded && observed.length === 0) {
+                expect(input).toMatchObject({ taskId: 'old', expectedVersion: 3, claim: { kind: 'merge' } });
+                graph.rows.set('todo.old', { version: 4, value: { ...initial, report: 'A newer returned change',
+                    settledClaim: { ...initial.settledClaim!, expectedVersion: 3 },
+                    handoff: { ...initial.handoff!, returnVersion: 4 } } });
+            }
+            const result = await graph.invoke(action, input).catch((error: unknown) => {
+                observed.push(error);
+                throw error;
+            });
+            observed.push(result);
+            return PluginJsonValueV2Schema.parse(result);
+        };
+        let notifyTaskChanges: (() => void) | undefined;
+        const open = async () => {
+            if (taskPage || phasePage) {
+                return openGraphPage(graph, taskPage ? 'old' : 'destination', {
+                    executeAction, ...(mergeLater ? { exactPullRequestState: () => prState.value } : {}),
+                    watchAccountData: async (target, receive) => {
+                        if (target.kind === 'internalTasks') notifyTaskChanges = () => receive(undefined);
+                        return { dispose() {} };
+                    },
+                });
+            }
+            const shell = await mountShell({ taskGraph: graph, resource: !inHappier, exactPullRequestState: () => prState.value,
+                detailHost: { executeAction },
+            });
+            if (inHappier) await openTheRow(shell);
+            await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+            return shell;
+        };
+        const shell = await open();
+        if (inHappier) {
+            expect(graph.readStored('old')).toEqual(initial);
+            prState.value = 'merged';
+            currentHarness?.publishNewerObservation();
+            // The provider confirms its write and calls the mounted source's completion callback.
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Complete source mutation' })); });
+        }
+        if (accept === 'racing' || refreshSuperseded || mergeLater) {
+            const first = mergeLater
+                ? { status: 'refused', reason: mergeAfterOutage ? 'task_pr_unavailable' : 'task_pr_not_merged' }
+                : { code: 'task_version_conflict' };
+            await vi.waitFor(() => expect(observed).toEqual([expect.objectContaining(first)]));
+            expect(graph.rows.get('todo.old')?.version).toBe(mergeLater ? 3 : 4);
+            expect(graph.readStored('old').handoff?.mergeCommitSha).toBeUndefined();
+            if (mergeLater) {
+                prState.value = 'merged';
+                const harness = currentHarness!;
+                const refreshObservation = async () => {
+                    harness.publishNewerObservation();
+                    await act(async () => { await refreshTriageListWindow('manual', shell.context.hostApi, harness.ephemeralSharedScope); });
+                };
+                await refreshObservation();
+                if (mergeAfterOutage) {
+                    const attempts = [
+                        expect.objectContaining(first),
+                        expect.objectContaining({ status: 'refused', reason: 'task_pr_comparison_unavailable' }),
+                    ];
+                    await vi.waitFor(() => expect(observed).toEqual(attempts));
+                    await refreshObservation();
+                    await refreshObservation();
+                    expect(observed).toEqual(attempts);
+                    expect(readPullRequest).toHaveBeenCalledTimes(2);
+                    expect(graph.rows.get('todo.old')?.version).toBe(3);
+                    return;
+                }
+            } else {
+                await act(async () => { notifyTaskChanges?.(); notifyTaskChanges?.(); });
+            }
+            await vi.waitFor(() => expect(graph.readStored('old').state).toBe('completed'));
+            expect(observed).toEqual([expect.objectContaining(first), expect.objectContaining({ status: 'applied' })]);
+            expect(graph.rows.get('todo.old')?.version).toBe(mergeLater ? 4 : 5);
+            expect(readPullRequest).toHaveBeenCalledTimes(mergeLater ? 2 : 1);
+            return;
+        }
+        if (closed || competing || viewOnly) {
+            if (viewOnly) await vi.waitFor(() => expect(graph.requests.some(request =>
+                request === 'GET /v1/tasks' || request.startsWith('GET /v1/tasks?'))).toBe(true));
+            expect(observed).toEqual([]);
+            expect(graph.rows.get('todo.old')?.version).toBe(3);
+            expect(graph.readStored('old')).toEqual(initial);
+            expect(graph.rows.get('todo.another')?.version).toBe(competing ? 3 : undefined);
+            expect(readPullRequest).not.toHaveBeenCalled();
+            return;
+        }
+        if (refusal !== undefined) {
+            // Stale Task editions cross the host boundary as typed errors.
+            const refused = superseded ? expect.objectContaining({ code: refusal })
+                : expect.objectContaining({ status: comparisonFailure === undefined ? 'refused' : 'failed', reason: refusal });
+            await vi.waitFor(() => expect(observed).toEqual([refused]));
+            if (superseded) {
+                expect(graph.readStored('old').report).toBe('A newer returned change');
+                expect(readPullRequest).not.toHaveBeenCalled();
+                expect(graph.requests.some(request => request.startsWith('PUT /v1/tasks/'))).toBe(false);
+            }
+            expect(graph.rows.get('todo.old')?.version).toBe(superseded ? 4 : 3);
+            expect(graph.readStored('old')).toMatchObject({ state: 'ready_for_review',
+                handoff: { returnVersion: superseded ? 4 : 3 } });
+            expect(graph.readStored('old').handoff?.mergeCommitSha).toBeUndefined();
+            if (taskPage || phasePage) {
+                const said = noReturnedHead ? 'It’s merged, but this came back without a commit to compare.' : phasePage
+                    ? 'Couldn’t check whether this work was merged.' : 'It’s merged, but whether it holds this work couldn’t be checked.';
+                await vi.waitFor(() => expect(document.body.textContent).toContain(said));
+                if (taskPage) {
+                    // The card holds the step that ends it, so the menu doesn't offer it again.
+                    expect((await shell.queryAllByRole('button')).filter(button => button.name === 'Mark as done' || button.name === 'Accept')).toHaveLength(1);
+                    await pressGraphButton(shell, 'More actions');
+                    await expect(shell.findByRole('menuitem', { name: 'Delete' })).resolves.toBeDefined();
+                    expect(await shell.queryByRole('menuitem', { name: 'Mark as done' })).toBeUndefined();
+                    await pressGraphButton(shell, 'More actions');
+                }
+                const listReads = () => graph.requests.filter(request => request === 'GET /v1/tasks' || request.startsWith('GET /v1/tasks?')).length;
+                const before = listReads();
+                await act(async () => { notifyTaskChanges?.(); });
+                await vi.waitFor(() => expect(listReads()).toBeGreaterThan(before));
+                expect(observed).toHaveLength(1);
+                mounted.splice(mounted.indexOf(shell), 1);
+                await act(async () => { await shell.dispose(); });
+                await open();
+                await vi.waitFor(() => expect(observed).toEqual([refused, refused]));
+            }
+            return;
+        }
+        await vi.waitFor(() => expect(graph.readStored('old').handoff?.mergeCommitSha).toBe(mergeCommit));
+        expect(graph.readStored('old').state).toBe(accept === 'after' ? 'ready_for_review' : 'completed');
+        if (accept === 'after') await acceptReturn(4);
+        expect(graph.readStored('old').state).toBe('completed');
+        if (completedCompetitor) expect(graph.rows.get('todo.another')?.version).toBe(3);
+        const settled = structuredClone(graph.rows.get('todo.old'));
+        await open();
+        expect(graph.rows.get('todo.old')).toEqual(settled);
+        expect(readPullRequest).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session', prRef: { url, headSha: returnedHead },
+            returnedHeadSha: returnedHead });
     } finally { await graph.kit.dispose(); }
 });

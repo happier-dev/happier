@@ -1,3 +1,4 @@
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { CustodySchema, WorkspaceSyncManagedTargetCustodySchema, encodeRequesterCustodyForDisk, readRequesterCredentialCustodyRecord,
   type RequesterCredentialCustodyRecord,
   type RequesterSessionCredentialBinding, type RequesterCredentialCustodyBinding, type ManagedWorkspaceSyncCredentialCustodyBinding,
@@ -501,6 +502,7 @@ export async function admitRequesterSessionBootstrap(input: Readonly<{
 }
 
 type RequesterSessionBootstrapInput = Readonly<{
+  homeReadConnection?: HomeReadConnection;
   machineAdmission?: SavedSecretOperationContextV1['machineAdmission'] | null;
   credentials: StoredCredentials;
   attribution: RequesterWorkAttributionV1;
@@ -582,7 +584,8 @@ async function prepareRequesterSessionBootstrapForAccount(
       : input.boundSessionId ? undefined : await resolveServerProfileHomeIdentityId(input.boundary.serverId));
     input.signal?.throwIfAborted();
     if (input.boundary.getObservedServerIdentityId && !homeServerIdentityId) return null;
-    const readAccountCurrentness = async (signal = currentnessSignal()) => await runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl, async () => {
+    const readAccountCurrentness = (signal = currentnessSignal()) => exchangeAfterHomeReconnect(input.homeReadConnection, signal,
+      () => runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl, async () => {
       if (!live || signal.aborted || !await verify(signal)) return null;
       const accountId = authenticatedAccountId
         ?? (await fetchAccountProfile({ token: credentials.token, projection: 'self', signal })).id;
@@ -592,7 +595,7 @@ async function prepareRequesterSessionBootstrapForAccount(
       return (currentness.mode === 'e2ee' || readAccountE2eeCustody(credentials) !== 'active')
         && live && !signal.aborted
         && observation.isCurrent(currentness) ? currentness : null;
-    });
+    }));
     // An immediate birth on the same receiver can start from the invocation's
     // authenticated snapshot. The Session still owns its observation lifetime.
     const account = input.admittedAccount;
@@ -648,9 +651,9 @@ async function prepareRequesterSessionBootstrapForAccount(
     let cleanup: (() => Promise<void>) | null = async () => undefined;
     // Admission already reads a fresh authority witness. Retain its Settings
     // minimum only until bootstrap; an idle encryption identity has no cursor.
-    const initializationSettingsWitness = admittedCurrentness ?? await fetchAccountEncryptionCurrentness({
-      credentials, token: credentials.token, serverBaseUrl: input.boundary.serverHttpBaseUrl, signal: currentnessSignal(),
-    });
+    const initializationSettingsWitness = admittedCurrentness ?? await exchangeAfterHomeReconnect(input.homeReadConnection, launchSignal,
+      () => fetchAccountEncryptionCurrentness({ credentials, token: credentials.token,
+        serverBaseUrl: input.boundary.serverHttpBaseUrl, signal: launchSignal }));
     const settingsVersionFloor = admittedSettings ? admittedSettings.settingsVersion : initializationSettingsWitness.settingsVersion;
     if (!sameRequesterAccountEncryptionCurrentness(initializationSettingsWitness, currentness)) return null;
     const isObservationCurrent = async () => {
@@ -669,7 +672,7 @@ async function prepareRequesterSessionBootstrapForAccount(
       signal?.throwIfAborted();
       return await (signal ? waitForObservation(isObservationCurrent(), signal) : isObservationCurrent());
     };
-    const readPreparationCurrentness = () => isCurrent(input.signal);
+    const readPreparationCurrentness = () => exchangeAfterHomeReconnect(input.homeReadConnection, launchSignal, () => isCurrent(launchSignal));
     if (!await readPreparationCurrentness()) return null;
     // Birth and recovery share this decision: another person's installation holds no key to these Settings.
     const settingsWithheld = !!machineAdmission && !ownMachine
@@ -681,7 +684,7 @@ async function prepareRequesterSessionBootstrapForAccount(
       : admittedSettings ?? await runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl,
       () => bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
         caller: 'requester_session_admission',
-        signal: launchSignal, allowCacheFallback: false,
+        homeConnection: input.homeReadConnection, signal: launchSignal, allowCacheFallback: false,
         expectedAccountEncryptionMode: currentness.mode, honorAccountSettingsModeEnv: false,
         minSettingsVersion: settingsVersionFloor,
         shouldCommit: () => !input.signal?.aborted }));

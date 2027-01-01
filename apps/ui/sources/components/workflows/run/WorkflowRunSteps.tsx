@@ -20,6 +20,7 @@ import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/Wor
 import { formatWorkflowInvocationElapsedLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
 import {
     describeWorkflowInvocationAttempt,
+    describeWorkflowStatusBesideName,
     workflowLifecycleAwaitsDecision,
     type WorkflowInvocationLifecycleContext,
     type WorkflowRecordedStatus,
@@ -36,7 +37,7 @@ import { readWorkflowActionFieldRequests } from '@/components/workflows/presenta
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
-import { listWorkflowReusedFlowNodeIds, readWorkflowLoopOccurrenceItem, walkWorkflowInvocationAncestry } from './workflowInvocationStructure';
+import { indexWorkflowReusedFlowNodes, readWorkflowLoopOccurrenceItem, walkWorkflowInvocationAncestry } from './workflowInvocationStructure';
 import { workflowRunStyles as styles } from './workflowRunStyles';
 
 type StepOccurrenceFact = Readonly<{
@@ -52,7 +53,7 @@ type StepPresentation = Readonly<{
     displayedOccurrenceId: string | null;
     frameInputs: Readonly<Record<string, JsonValue>> | undefined;
     notTaken: boolean;
-    reused: boolean;
+    reused: 'completed' | 'failed' | undefined;
     slots: WorkflowDocumentStepSlots;
 }>;
 
@@ -147,6 +148,7 @@ export function WorkflowRunSteps(props: Readonly<{
     notStartedLabel?: string;
     /** Prior results a replay reused from its source Run; they have no occurrence in this Run. */
     reusedInvocations?: readonly WorkflowInvocationPathV1[];
+    reusedFailures?: readonly WorkflowInvocationPathV1[];
     machineId: string | null;
     serverId?: string | null;
     definition: WorkflowDefinitionV1;
@@ -154,6 +156,10 @@ export function WorkflowRunSteps(props: Readonly<{
     flowRunStates?: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>;
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
     materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
+    /** Who changed which of this Run's own steps while it went on, in words. */
+    stepEdits?: ReadonlyMap<string, string>;
+    /** The steps somebody took out of this Run while it went on; `stepEdits` says who. */
+    leftOutSteps?: ReadonlySet<string>;
     inputs?: Readonly<Record<string, JsonValue>>;
     sessionDisplayLabelsById?: ReadonlyMap<string, string>;
     /** Accepted definition identity, distinct from this call site's occurrence path. */
@@ -179,7 +185,8 @@ export function WorkflowRunSteps(props: Readonly<{
     const actionFieldRequests = React.useMemo(() => readWorkflowActionFieldRequests(draft), [draft]);
     const resolveActionFieldOptions = useActionFieldOptionsForMachine({ machineId: props.machineId,
         serverId: props.serverId ?? null, enabled: props.machineId !== null && actionFieldRequests.hasActionBlocks, requests: actionFieldRequests.requests });
-    const reusedNodes = React.useMemo(() => listWorkflowReusedFlowNodeIds(props.reusedInvocations), [props.reusedInvocations]);
+    const reusedNodes = React.useMemo(() => indexWorkflowReusedFlowNodes(props.reusedInvocations, props.reusedFailures),
+        [props.reusedInvocations, props.reusedFailures]);
     const notTaken = React.useMemo(() => props.flowProjection === undefined ? undefined
         : listWorkflowFlowNotTakenNodeIds(props.flowProjection, props.flowRunStates, { reusedNodes }),
     [props.flowProjection, props.flowRunStates, reusedNodes]);
@@ -221,7 +228,7 @@ export function WorkflowRunSteps(props: Readonly<{
         ? selectedEntry.blockId : null;
     const presentationContext = React.useMemo(() => ({}), [draft, acceptedByBlockId, props.frozenChildren,
         props.sessionDisplayLabelsById, presentEngine, props.invocationStatusContext,
-        props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.recordedStatuses, sourceKey, preferredLanguage]);
+        props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.recordedStatuses, props.stepEdits, props.leftOutSteps, sourceKey, preferredLanguage]);
     const [previousPresentations] = React.useState(() => ({ current: new Map<string, StepPresentation>() }));
     const { byBlock, factsByBlock } = React.useMemo(() => {
         const byBlock = new Map<string, WorkflowRunInvocationIndexV1[]>();
@@ -276,7 +283,7 @@ export function WorkflowRunSteps(props: Readonly<{
             const displayedOccurrence = selected ?? only;
             const displayedOccurrenceId = displayedOccurrence?.id ?? null;
             const blockNotTaken = notTaken?.has(nodeId) === true;
-            const blockReused = reusedNodes.has(nodeId);
+            const blockReused = reusedNodes.get(nodeId);
             const leaf = block?.kind === 'step' ? acceptedByBlockId.get(blockId) : undefined;
             const progress = displayedOccurrence === null ? undefined : props.progressById?.get(displayedOccurrence.id);
             const frameInputs = leaf && progress ? props.inputs : undefined;
@@ -350,6 +357,15 @@ export function WorkflowRunSteps(props: Readonly<{
                 engineLabel: [...new Set(identities.map(identity => identity.label))].join(', ') || chosenSpeaker || t('workflows.input.unavailable'),
                 modelMode: identities.length === 1 ? identities[0]!.modelId : undefined,
             };
+            const editLabel = props.stepEdits?.get(blockId);
+            // Left out where it stands is what this step's state says; a piece that had begun it keeps its own state.
+            const leftOut = editLabel !== undefined && props.leftOutSteps?.has(blockId) === true
+                && occurrences.every(({ lifecycle }) => lifecycle === 'skipped');
+            const edited = editLabel === undefined || leftOut ? undefined
+                : <Text testID={`${props.testIDPrefix}-${blockId}-edited`} style={styles.provenance}>{editLabel}</Text>;
+            const reason = displayedOccurrence === null ? undefined : props.recordedStatuses?.get(displayedOccurrence.id)?.reason;
+            const notes = reason === undefined ? edited
+                : <><Text testID={`${props.testIDPrefix}-${blockId}-reason`} style={styles.provenance}>{reason}</Text>{edited}</>;
             const elapsed = formatWorkflowInvocationElapsedLabel(progress?.timing);
             // The single occurrence opens from the step's footer, worded for what it opens (lab
             // run-A_steps "Open conversation", "Review"), instead of a bare "Attempt 1" line.
@@ -372,15 +388,20 @@ export function WorkflowRunSteps(props: Readonly<{
                 ...(enginePresentation === undefined ? {} : { enginePresentation }),
                 ...(block?.kind === 'workflow' ? { nestedDefinition: child ?? null } : {}),
                 settled: displayedOccurrence !== null && isTerminalWorkflowInvocationLifecycle(displayedOccurrence.lifecycle),
-                state: displayedOccurrence === null
+                state: leftOut ? <Text testID={`${props.testIDPrefix}-${blockId}-left-out`} style={styles.provenance}>{editLabel}</Text>
+                    : displayedOccurrence === null
                     ? blockNotTaken
                         ? <Text style={styles.provenance}>{t('workflows.map.notTaken')}</Text>
-                        : blockReused ? <Text style={styles.provenance}>{t('workflows.map.reused')}</Text>
-                        : props.notStartedLabel === undefined ? null : <Text style={styles.provenance}>{props.notStartedLabel}</Text>
+                        : blockReused !== undefined ? <>
+                            {blockReused === 'failed' && <WorkflowLifecycleStatus lifecycle="failed" chrome="plain" />}
+                            <Text style={styles.provenance}>{t('workflows.map.reused')}</Text>
+                        </>
+                        : occurrences.length === 0 && props.notStartedLabel !== undefined
+                            ? <Text style={styles.provenance}>{props.notStartedLabel}</Text> : null
                     : <>
                     {elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}
                     <WorkflowLifecycleStatus lifecycle={displayedOccurrence.lifecycle} blockKind={block?.kind ?? null} context={props.invocationStatusContext}
-                        presentation={props.recordedStatuses?.get(displayedOccurrence.id)}
+                        presentation={describeWorkflowStatusBesideName(props.recordedStatuses?.get(displayedOccurrence.id))}
                         markerOnly={!props.recordedStatuses?.has(displayedOccurrence.id) && workflowLifecycleAwaitsDecision(displayedOccurrence.lifecycle)} />
                 </>,
                 occurrenceSelector: occurrences.length > 1 ? <WorkflowRunOccurrenceSelector
@@ -390,11 +411,14 @@ export function WorkflowRunSteps(props: Readonly<{
                     progressById={props.progressById}
                     invocationStatusContext={props.invocationStatusContext}
                 /> : null,
-                footer: child === undefined ? openWork : <>
+                footer: child === undefined ? notes === undefined ? openWork : <>{notes}{openWork}</> : <>
+                    {notes}
                     {openWork}
                     <WorkflowRunSteps
                         {...props} definition={child} sourceKey={block?.kind === 'workflow' ? block.workflowRef : sourceKey} workflowPath={[...workflowPath, blockId]}
                         callInvocationId={selected?.id ?? props.callInvocationId}
+                        stepEdits={undefined}
+                        leftOutSteps={undefined}
                         inputs={progress?.container?.kind === 'body' ? progress.container.frameInputs : undefined}
                         testIDPrefix={`${props.testIDPrefix}-${blockId}`} />
                 </>,
@@ -411,8 +435,8 @@ export function WorkflowRunSteps(props: Readonly<{
         ...(props.serverId ? { serverId: props.serverId } : {}),
     }), [props.machineId, props.serverId]);
     const presentationNote = React.useMemo(
-        () => (workflowPath.length === 0 ? <Text style={styles.sectionLabel}>{t('workflows.run.frozenVersion')}</Text> : null),
-        [preferredLanguage, workflowPath.length],
+        () => (workflowPath.length === 0 ? <Text style={styles.sectionLabel}>{t(props.stepEdits?.size ? 'workflows.run.stepsEdit.changedNote' : 'workflows.run.frozenVersion')}</Text> : null),
+        [preferredLanguage, props.stepEdits, workflowPath.length],
     );
     const presentation = React.useMemo<WorkflowDocumentPresentation>(() => ({
         editable: false,

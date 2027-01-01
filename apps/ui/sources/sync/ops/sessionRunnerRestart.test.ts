@@ -107,7 +107,9 @@ describe('session runner restart op', () => {
                 if (status === 'legacy') return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
                 return { ...statusResponse(runtimeState), runnerProcessIdentity: status === 'unattested' ? null : { pid: 123 } };
             }
-            if (method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET) return runtimeState;
+            if (method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET) {
+                return { ...runtimeState, displayHint: 'observed', runner: { ...runtimeState.runner, displayHint: 'observed' } };
+            }
             return { ok: true, status: 'restarted', sessionId: 's1' };
         };
         const { createDefaultActionExecutor } = await import('./actions/defaultActionExecutor');

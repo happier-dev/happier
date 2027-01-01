@@ -31,7 +31,7 @@ import {
   isAuthenticationResponseStatus,
   isTerminalAuthError,
 } from '@/sync/runtime/connectivity/authErrors';
-import { isTransientConnectivityError, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isTransientConnectivityError, readServerUnreachableFetchCode, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 
 import {
@@ -105,7 +105,6 @@ type SessionEncryption = {
 export type SessionByIdEncryption = {
   borrowAdmittedRotatedContentRoot?: Encryption['borrowAdmittedRotatedContentRoot'];
   beginSessionRecoveryHistoryRead?: Encryption['beginSessionRecoveryHistoryRead'];
-  readAdmittedAccountResealHistory?: Encryption['readAdmittedAccountResealHistory'];
   decryptEncryptionKey: Encryption['decryptEncryptionKey'];
   initializeSessions: (
     sessionKeys: Map<string, Uint8Array | null>,
@@ -453,6 +452,7 @@ type SessionByIdReadParams = Readonly<{
   prefetched?: SessionByIdPrefetchedRead;
   /** Exact access/list reconciliation and draft recovery can omit full Session hydration. */
   contentDemand?: SessionByIdContentDemand;
+  includeHelpersOut?: true;
   isHistoricalSessionDemandCurrent?: () => boolean;
   serverId?: string | null;
   credentials: AuthCredentials;
@@ -584,6 +584,7 @@ async function fetchAndApplySessionByIdWithHistory(
       fresh: params.fresh ?? params.includeMetadataTupleMutationSnapshot === true,
       timeoutMs: params.timeoutMs,
       accessProjectionVersion: params.accessProjectionVersion,
+      includeHelpersOut: params.includeHelpersOut,
       onBatch: params.contentDemand === 'encryption-context'
         || (params.contentDemand === 'list-projection' && !params.applySessionListRows) ? undefined : publication.bind,
     });
@@ -600,7 +601,9 @@ async function fetchAndApplySessionByIdWithHistory(
       return { ok: false, session: null, errorCode: 'invalid_response' };
     }
     params.log.log(`[sessionById] Failed to fetch session ${sessionId}: ${err instanceof Error ? err.message : 'unknown error'}`);
-    return { ok: false, session: null, errorCode: isTransientConnectivityError(err) ? 'network_error' : 'request_failed' };
+    const errorCode = readServerUnreachableFetchCode(err)
+      ?? (isTransientConnectivityError(err) ? 'network_error' : 'request_failed');
+    return { ok: false, session: null, errorCode };
   }
   await ensureAccountCurrentness();
   if (!isCurrent()) return staleResult();
@@ -663,7 +666,7 @@ async function fetchAndApplySessionByIdWithHistory(
   if (String(row.id ?? '').trim() !== sessionId) {
     return { ok: false, session: null, errorCode: 'invalid_response' };
   }
-  const observation = V2SessionByIdResponseSchema.shape.observationCursor.safeParse(
+  const observation = answerReader(V2SessionByIdResponseSchema.shape.observationCursor).safeParse(
     isUnknownRecord(body) ? body.observationCursor : undefined,
   );
   if (!observation.success) return { ok: false, session: null, errorCode: 'invalid_response' };

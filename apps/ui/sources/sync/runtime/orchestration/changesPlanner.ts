@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { PROFILE_TRANSFERRED_SOURCE_ROOTS_V1 } from '@happier-dev/protocol/profiles/read';
 import { readReviewChangeScopeV1, type ReviewChangeScopeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -50,17 +51,17 @@ import {
 import { AuthoringMemoryChangeHintV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { USAGE_COACH_SUPPRESSIONS_KV_KEY } from '@happier-dev/protocol/usage/coach/coachSuppressionsKey';
 import { readSavedSecretDisclosureActivityEntityIdV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { ProjectAccountRowChangeHintV1Schema, PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1, buildProjectAccountRowPhysicalKeyV1, parseProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1, readProjectAccountRowChangeHintV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { isProjectSourceAccountChangeEntityIdV1, ProjectSourceRowChangeHintV1Schema,
     type ProjectSourceRowChangeHintV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { SessionDraftChangeHintV1Schema, type SessionDraftChangeHintV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
-import { SessionDraftChangeHintV2Schema, canonicalSessionDraftAddressV2, readSessionDraftAccountChangeEntityIdV2, type SessionDraftAddressV2, type SessionDraftChangeHintV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import type { SessionDraftChangeHintV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
+import { canonicalSessionDraftAddressV2, readSessionDraftAccountChangeEntityIdV2, readSessionDraftChangeHint, type SessionDraftAddressV2, type SessionDraftChangeHintV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { isProfileCatalogAccountChangeEntityIdV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { launchProfileArtifactSharingAdapterV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { parseConnectedAccountCatalogPhysicalKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { ManagedMachinePolicyChangeHintV1Schema, readManagedMachineInventoryChangeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { safeReadManagedMachinePolicyChangeHintV1, readManagedMachineInventoryChangeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { isSessionSystemRecordChangeKind } from '@/sync/domains/sessionSystemRecords/changeWatch';
 import type { HomeAccountChangeEvent } from './homeAccountChange';
@@ -112,10 +113,10 @@ export type PlannedSessionTranscriptRepair = Readonly<{
 
 export type ChangeCheckpointDecision =
     | 'critical'
+    | 'ignored'
     | 'unsupported';
 
 export type ChangeCheckpointBlockedReason =
-    | 'unsupported-kind'
     | 'unsupported-hint'
     | 'partial-materialization'
     | 'pending-not-converged';
@@ -128,7 +129,6 @@ export type ChangeCheckpointClassification = {
     plannerOwner: string;
     snapshotDomain: string | null;
     materializationProof: string | null;
-    blockedReason?: ChangeCheckpointBlockedReason;
 };
 
 export type ChangeCheckpointClientState = {
@@ -222,17 +222,14 @@ function claimsProjectAccountRow(change: ApiChangeEntry): boolean {
 }
 
 export function getChangeProjectAccountRowHint(change: ApiChangeEntry) {
-    if (change.kind !== 'account') return null;
-    const key = parseProjectAccountRowPhysicalKeyV1(change.entityId);
-    if (!key) return null;
-    const parsed = ProjectAccountRowChangeHintV1Schema.safeParse(change.hint);
-    return parsed.success && buildProjectAccountRowPhysicalKeyV1(parsed.data.key) === buildProjectAccountRowPhysicalKeyV1(key)
-        ? parsed.data : null;
+    return readProjectAccountRowChangeHintV1(change);
 }
+
+const authoringMemoryHintAnswer = answerReader(AuthoringMemoryChangeHintV1Schema);
 
 export function getChangeAuthoringMemoryHint(change: ApiChangeEntry) {
     if (change.kind !== 'account') return null;
-    const parsed = AuthoringMemoryChangeHintV1Schema.safeParse(change.hint);
+    const parsed = authoringMemoryHintAnswer.safeParse(change.hint);
     return parsed.success ? parsed.data : null;
 }
 
@@ -343,12 +340,7 @@ function readSessionOrganizationHint(change: ApiChangeEntry) {
 }
 
 export function getChangeSessionDraftHint(change: ApiChangeEntry): SessionDraftChangeHintV1 | SessionDraftChangeHintV2 | null {
-    if (change.kind !== 'account') return null;
-    const schema = isRecord(change.hint) && change.hint.v === 2
-        ? SessionDraftChangeHintV2Schema
-        : SessionDraftChangeHintV1Schema;
-    const parsed = schema.safeParse(change.hint);
-    return parsed.success ? parsed.data : null;
+    return change.kind === 'account' ? readSessionDraftChangeHint(change.hint) : null;
 }
 
 function readHintStringArray(change: ApiChangeEntry, key: string): string[] {
@@ -410,11 +402,10 @@ export function classifyChangeForCheckpoint(
             kind,
             cursor,
             entityId,
-            decision: 'unsupported',
+            decision: 'ignored',
             plannerOwner: 'unsupported',
             snapshotDomain: null,
             materializationProof: null,
-            blockedReason: 'unsupported-kind',
         };
     }
 
@@ -424,7 +415,7 @@ export function classifyChangeForCheckpoint(
             ? { kind, cursor, entityId, decision: 'critical', plannerOwner: 'session-system-records',
                 snapshotDomain: 'session-system-records', materializationProof: 'session-system-records-invalidation' }
             : { kind, cursor, entityId, decision: 'unsupported', plannerOwner: 'session-system-records',
-                snapshotDomain: null, materializationProof: null, blockedReason: 'unsupported-hint' };
+                snapshotDomain: null, materializationProof: null };
     }
     if (kind === 'account' && isProfileCatalogAccountChangeEntityIdV1(entityId)) {
         return { kind, cursor, entityId, decision: 'critical', plannerOwner: 'profile-catalog',
@@ -436,7 +427,7 @@ export function classifyChangeForCheckpoint(
             ? { kind, cursor, entityId, decision: 'critical', plannerOwner: 'project-account-rows',
                 snapshotDomain: 'project-account-rows', materializationProof: 'project-account-rows' }
             : { kind, cursor, entityId, decision: 'unsupported', plannerOwner: 'project-account-rows',
-                snapshotDomain: null, materializationProof: null, blockedReason: 'unsupported-hint' };
+                snapshotDomain: null, materializationProof: null };
     }
 
     if (getChangeAuthoringMemoryHint(change)) {
@@ -1559,7 +1550,7 @@ export function plannedChangesAffectUsageAccounting(planned: PlannedChangeAction
             && (change.entityId === 'self' || readConnectedServicesAccountChangeV1(change) === null)
             && parseConnectedAccountCatalogPhysicalKeyV1(change.entityId) === null
             && !isConnectedMetadataAccountRow(change.entityId)
-            && !ManagedMachinePolicyChangeHintV1Schema.safeParse(change.hint).success;
+            && !safeReadManagedMachinePolicyChangeHintV1(change.hint).success;
     });
     return plannedChangesAffectUsageQuery({ ...planned, changes: relevant });
 }

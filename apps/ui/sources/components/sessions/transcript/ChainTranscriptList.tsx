@@ -220,6 +220,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
     const transcriptToolCalls = useSetting('transcriptToolCalls');
     const transcriptTurnToolCallsGroupStrategy = useSetting('transcriptTurnToolCallsGroupStrategy');
     const transcriptSessionCommon = useTranscriptSessionCommon();
+    const { ownerAccountId } = transcriptSessionCommon.messageDisplay;
     const transcriptMessageSelection = useOptionalTranscriptSelectionState();
     const toolViewTimelineChromeMode = transcriptSessionCommon.toolChrome.toolViewTimelineChromeMode;
     const sessionThinkingDisplayMode = transcriptSessionCommon.messageDisplay.sessionThinkingDisplayMode;
@@ -278,11 +279,12 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
             messageIdsOldestFirst,
             messagesById,
             pendingMessages: targetPendingMessages,
+            ownerAccountId,
             discardedMessages: targetDiscardedMessages,
             groupToolCalls,
             toolCallsGroupStrategy,
         });
-    }, [groupToolCalls, groupingMode, messageIdsOldestFirst, messagesById, targetDiscardedMessages, targetPendingMessages, toolCallsGroupStrategy]);
+    }, [groupToolCalls, groupingMode, messageIdsOldestFirst, messagesById, ownerAccountId, targetDiscardedMessages, targetPendingMessages, toolCallsGroupStrategy]);
 
     React.useEffect(() => {
         turnsCacheRef.current = turnsCache;
@@ -295,10 +297,11 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
             messageIdsOldestFirst,
             messagesById,
             pendingMessages: targetPendingMessages,
+            ownerAccountId,
             discardedMessages: targetDiscardedMessages,
             groupConsecutiveToolCalls: groupToolCalls,
         });
-    }, [groupToolCalls, groupingMode, messageIdsOldestFirst, messagesById, targetDiscardedMessages, targetPendingMessages]);
+    }, [groupToolCalls, groupingMode, messageIdsOldestFirst, messagesById, ownerAccountId, targetDiscardedMessages, targetPendingMessages]);
 
     React.useEffect(() => {
         if (groupingMode === 'turns') {
@@ -352,6 +355,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     messageIdsOldestFirst,
                     messagesById,
                     pendingMessages: targetPendingMessages,
+                    ownerAccountId,
                     discardedMessages: targetDiscardedMessages,
                 }),
                 getMessageById: (messageId) => messagesById[messageId] ?? null,
@@ -370,10 +374,11 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
             messageIdsOldestFirst,
             messagesById,
             pendingMessages: targetPendingMessages,
+            ownerAccountId,
             discardedMessages: targetDiscardedMessages,
             groupConsecutiveToolCalls: groupToolCalls,
         }));
-    }, [getChainMessage, sessionThinkingDisplayMode, expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, hasPendingToolApproval, linearCache, messageIdsOldestFirst, messagesById, shownToolStepsTurnIds, targetDiscardedMessages, targetPendingMessages, toolVisibility.toolCalls, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
+    }, [getChainMessage, sessionThinkingDisplayMode, expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, hasPendingToolApproval, linearCache, messageIdsOldestFirst, messagesById, ownerAccountId, shownToolStepsTurnIds, targetDiscardedMessages, targetPendingMessages, toolVisibility.toolCalls, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
     const renderedItems = React.useMemo<ChainTranscriptListItem[]>(() => {
         if (shellFrame.dataOrder === 'newest-first') {
             return [...items].reverse();

@@ -1,11 +1,13 @@
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 import { installVersionedPayload, resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { RelayHostEngine } from '@happier-dev/cli-common/relayHost';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
-import { resolveRelayReleaseTag } from '@/capabilities/systemTasks/relayRuntime/_releaseTagsAndRepo';
+import { configuration } from '@/configuration';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { resolveDoctorRepairReport } from '@/diagnostics/doctorRepair/resolveDoctorRepairReport';
 import { handleServiceRepairCliCommand } from './service/repair/handleServiceRepairCliCommand';
@@ -96,13 +98,27 @@ it.skipIf(process.platform === 'win32').each([false, true])(
         payloadRoot: createCliPayload(homeDir, newCliVersion), source: null, cleanup: async () => {},
       });
 
-      let cliRelease = oldCliVersion;
       let homeVersion = oldHomeVersion;
-      const relayTag = resolveRelayReleaseTag('alpha');
-      vi.stubGlobal('fetch', vi.fn(async (input: string) => {
-        const tag = new URL(input).pathname.split('/').at(-1);
-        return Response.json({ tag_name: tag, body: `version: ${tag === relayTag ? newHomeVersion : cliRelease}` });
-      }));
+      // Like the published rolling releases: the version is in the asset names, never in the tag.
+      // The repair is replayed in this process, so the newest CLI is the version under test.
+      const releases = createServer((request, response) => {
+        const tag = (request.url ?? '').split('/').at(-1);
+        const product = tag === 'server-alpha' ? 'happier-server' : 'happier';
+        const version = tag === 'server-alpha' ? newHomeVersion : configuration.currentCliVersion;
+        const os = process.platform === 'darwin' ? 'darwin' : 'linux';
+        const names = [`checksums-${product}-v${version}.txt`, `checksums-${product}-v${version}.txt.minisig2`,
+          `${product}-v${version}-${os}-${process.arch}.tar.gz`];
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ tag_name: tag, body: `Rolling release.\n\nCurrent version: v${version}`,
+          assets: names.map((name) => ({ name, browser_download_url: `https://releases.invalid/${name}` })) }));
+      });
+      releases.listen(0, '127.0.0.1');
+      await once(releases, 'listening');
+      onTestFinished(() => { releases.close(); });
+      const address = releases.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP release server');
+      vi.stubEnv('NODE_ENV', 'development');
+      vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL', `http://127.0.0.1:${address.port}`);
       readStatus.mockImplementation(async ({ channel, mode }) => {
         const alpha = channel === 'alpha' && mode === 'system';
         const stable = stableInstalled && channel === 'stable' && mode === 'user';
@@ -155,7 +171,6 @@ it.skipIf(process.platform === 'win32').each([false, true])(
         expect(wire.localRelays?.relays).toEqual([]);
       }
       try {
-        cliRelease = newCliVersion;
         process.argv[1] = installedCli;
         const args = ['self', 'update', '--to', newCliVersion];
         await handleSelfCliCommand({ args, rawArgv: ['halpha', ...args], terminalRuntime: null });

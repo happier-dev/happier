@@ -264,7 +264,7 @@ describe('SubAgentRunView', () => {
             metadata={null as any}
             messages={[] as any}
         />);
-        expect(collectHostText(screen.tree).join(' ')).toContain(t('session.pendingMessages.admissionRejected.modelNotGranted'));
+        expect(collectHostText(screen.tree).join(' ')).toContain(t('session.startFailure.teamCredentialBinding.model_not_allowed'));
     });
 
     it('never shows a failed Run\'s raw SDK text or a local path', async () => {

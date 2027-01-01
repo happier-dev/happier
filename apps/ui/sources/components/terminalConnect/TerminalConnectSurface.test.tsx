@@ -2,6 +2,10 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
+import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { createWorkspaceState } from '@/components/appShell/workspace/workspaceState';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TerminalConnectSurface } from './TerminalConnectSurface';
 
 const navigation = vi.hoisted(() => ({ focused: true }));
@@ -100,6 +104,29 @@ describe('terminal pairing storage disclosure', () => {
         expect(approval.findAllHostsByTestId('welcome-planet')).toHaveLength(0);
     });
 
+    it.each([
+        { page: 'the web link over an open Home', pathname: '/terminal/connect', active: true, ownPage: 0 },
+        { page: 'the web link before Home opens', pathname: '/terminal/connect', active: false, ownPage: 1 },
+        { page: 'the scanner', pathname: '/scan/terminal', active: true, ownPage: 1 },
+    ])('draws a page of its own only where no Home stands under the question: $page', async ({ pathname, active, ownPage }) => {
+        const workspace: WorkspaceNavigationContextValue = {
+            active,
+            state: createWorkspaceState({ id: 'home-tab', target: { kind: 'home', params: {} }, pinned: false, preview: false }),
+            canGoBack: false, canGoForward: false, openHref: () => true,
+            activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {}, back: () => {}, forward: () => {},
+            navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: () => () => {},
+        };
+        const screen = await renderScreen(<WorkspaceNavigationProvider value={workspace}>
+            <CurrentRouteLocationProvider value={{ pathname, params: {} }}>
+                <TerminalConnectSurface state={{ kind: 'approval', isLoading: false, storageMode: 'e2ee',
+                    homeUrl: 'https://target-home.example.test', onApprove: vi.fn(), onReject: vi.fn() }} />
+            </CurrentRouteLocationProvider>
+        </WorkspaceNavigationProvider>);
+        expect(screen.findAllHostsByTestId('welcome-atmosphere')).toHaveLength(ownPage);
+        expect(screen.findByTestId('terminal-connect-approve')).not.toBeNull();
+    });
+
     it('keeps approval unavailable until the target Account mode is known', async () => {
         const state = {
             kind: 'approval' as const,
@@ -175,6 +202,43 @@ describe('terminal pairing storage disclosure', () => {
 
 describe('terminal connect frame', () => {
     const message = { kind: 'message' as const, title: 'terminal.connectTerminal', loading: true };
+
+    // The approved lab draws a Close (and a phone's handle, which answers as Close does) on every step of the sheet.
+    it('closes as the step already answers: decline while it asks, Back from How it works, Home on a problem', async () => {
+        const [onReject, onHome] = [vi.fn(), vi.fn()];
+        const approval = { kind: 'approval' as const, isLoading: false, storageMode: 'e2ee' as const,
+            homeUrl: 'https://target-home.example.test', onApprove: vi.fn(), onReject };
+        const close = 'terminal-link-close';
+        const screen = await renderScreen(<TerminalConnectSurface testID="terminal-link" state={approval} />);
+        await screen.pressByTestIdAsync('terminal-connect-details');
+        await screen.pressByTestIdAsync(close);
+        expect(screen.findByTestId('terminal-connect-approve')).not.toBeNull();
+        expect(onReject).not.toHaveBeenCalled();
+
+        // While the answer is on its way there is nothing left to decline.
+        await screen.update(<TerminalConnectSurface testID="terminal-link" state={{ ...approval, isLoading: true }} />);
+        await screen.pressByTestIdAsync(close);
+        expect(onReject).not.toHaveBeenCalled();
+
+        await screen.update(<TerminalConnectSurface testID="terminal-link" state={approval} />);
+        await screen.pressByTestIdAsync(close);
+        expect(onReject).toHaveBeenCalledOnce();
+
+        await screen.unmount();
+        const problem = await renderScreen(
+            <InjectedAuthProvider credentials={null} authenticatedDisplay>
+                <TerminalConnectSurface testID="terminal-link" onHome={onHome} state={{ kind: 'message', title: 'Declined' }} />
+            </InjectedAuthProvider>,
+        );
+        await problem.pressByTestIdAsync(close);
+        expect(onHome).toHaveBeenCalledOnce();
+    });
+
+    it('gives a signed-out problem no Back of its own for the sheet\'s Close', async () => {
+        const screen = await renderScreen(<TerminalConnectSurface testID="terminal-link" onHome={vi.fn()} state={{ kind: 'message', title: 'Declined' }} />);
+        expect(screen.findByTestId('terminal-link-close')).toBeNull();
+        expect(screen.findByTestId('unauth-shell-back-chevron')).toBeNull();
+    });
 
     it('keeps a signed-out terminal link in the welcome split workflow pane', async () => {
         const screen = await renderScreen(<TerminalConnectSurface testID="terminal-connect" state={message} />);

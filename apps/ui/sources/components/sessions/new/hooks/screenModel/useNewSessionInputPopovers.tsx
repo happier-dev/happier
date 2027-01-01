@@ -35,6 +35,7 @@ import { useSessionMachineChoicePopover, useSessionPathChoicePopover, type Sessi
 import { type ManagedMachineSelectionDraft, type ManagedMachineSelectionOffer, type ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import type { NewSessionMachinePickerInventory } from './useNewSessionMachinePickerInventory';
 import type { MachineIsolationWorkKind } from '@/components/machines/security/isolation/machineIsolationChoices';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
 type ExternalSessionBrowseLockContext = Parameters<typeof resolveExternalSessionBrowseLockedSource>[0];
@@ -76,6 +77,11 @@ export function useNewSessionInputPopovers(params: Readonly<{
     leadingMachineOptions?: SessionMachineChoiceParams['leadingOptions'];
     /** Focused remote-workspace Where popover (replaces the generic Machine Picker for remote checkouts). */
     remoteWorkspaceWhere?: RemoteWorkspaceWherePopoverProps | null;
+    remoteWorkspaceCopy?: Readonly<{
+        sourceServerId: string;
+        onSourceMachine: boolean;
+        selectMachine: SessionMachineChoiceParams['selectMachineTarget'];
+    }>;
     machinePoolGroups: ReadonlyArray<ServerScopedMachinePoolGroup>;
     machinePoolRequestKey: string;
     selectMachinePoolTarget: NonNullable<SessionMachineChoiceParams['selectMachinePoolTarget']>;
@@ -265,6 +271,30 @@ export function useNewSessionInputPopovers(params: Readonly<{
             },
         };
     }, [cloudWhere, effectiveCloudWhereStep, standardMachinePopover]);
+    const copy = params.remoteWorkspaceCopy;
+    const copyHome = copy?.sourceServerId;
+    const copyGroups = React.useMemo(() => copyHome && !params.machineInventory
+        ? params.machineGroups.filter(group => areServerProfileIdentifiersEquivalent(group.serverId, copyHome))
+        : undefined, [copyHome, params.machineGroups, params.machineInventory]);
+    const copyInventory = React.useMemo(() => copyHome && params.machineInventory ? {
+        ...params.machineInventory,
+        allowedServerIds: params.machineInventory.allowedServerIds.filter(id => areServerProfileIdentifiersEquivalent(id, copyHome)),
+    } : undefined, [copyHome, params.machineInventory]);
+    const copyMachinePopover = useSessionMachineChoicePopover({
+        machineInventory: copyInventory,
+        machineGroups: copyGroups,
+        selectedMachine: params.selectedMachine,
+        selectedServerId: params.selectedServerId,
+        targetServerId: params.targetServerId,
+        selectMachineTarget: copy?.selectMachine ?? params.selectMachineTarget,
+        recentMachines: params.recentMachines,
+        favoriteMachineItems: params.favoriteMachineItems,
+        toggleFavoriteMachine: params.toggleFavoriteMachine,
+        useMachinePickerSearch: params.useMachinePickerSearch,
+        onRefreshMachines: params.onRefreshMachines,
+        onOpen: params.onMachinePickerOpen,
+        isolationWorkKind: params.isolationWorkKind,
+    });
     const remoteWorkspaceWhere = params.remoteWorkspaceWhere;
     const remoteWorkspaceWhereRef = React.useRef(remoteWorkspaceWhere);
     remoteWorkspaceWhereRef.current = remoteWorkspaceWhere;
@@ -308,6 +338,9 @@ export function useNewSessionInputPopovers(params: Readonly<{
                         } : cloudWhere}
                         presentation={presentation}
                         onRequestClose={requestClose}
+                        copyOnSourceMachine={copy?.onSourceMachine}
+                        copyMachinePicker={copyHome ? (typeof copyMachinePopover.renderContent === 'function'
+                            ? copyMachinePopover.renderContent(props) : copyMachinePopover.renderContent) : undefined}
                     />
                 );
             },
@@ -316,7 +349,8 @@ export function useNewSessionInputPopovers(params: Readonly<{
             scrollEnabled: true,
             keyboardShouldPersistTaps: 'handled',
         };
-    }, [cloudWhere, remoteWorkspaceWhereSignature, cloudSelected ? standardMachinePopover : null]);
+    }, [cloudWhere, copy?.onSourceMachine, copyHome, copyMachinePopover, remoteWorkspaceWhereSignature,
+        cloudSelected ? standardMachinePopover : null]);
     const machinePopover = remoteWorkspacePopover ?? ordinaryWherePopover;
 
     const resumePopover = React.useMemo<AgentInputContentPopoverConfig>(() => {

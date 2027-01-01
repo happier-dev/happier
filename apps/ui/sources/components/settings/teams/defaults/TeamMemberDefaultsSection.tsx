@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { sessionModelPickerValueFromRef, isTeamCredentialProviderModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import type { ManagedSessionDefaultsV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ProjectSessionDefaultsGetOutputV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
@@ -23,7 +24,9 @@ import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dro
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { HelperQuietReportRow } from '@/components/settings/levels/HelperQuietReportRow';
+import { DeclaredSettingRow, type SharedSettingsPlace } from '@/components/settings/levels/DeclaredSettingRow';
+import { LeveledSettingLeftovers } from '@/components/settings/levels/LeveledSettingLeftovers';
+import { WorkSettingRow } from '@/components/settings/levels/WorkSettingRow';
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -32,7 +35,7 @@ import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
-import type { LeveledSettingPlace } from '@/hooks/settings/useLeveledSetting';
+import { useLeveledSettingsPicker } from '@/hooks/settings/useLeveledSettingsPicker';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useProjectSessionDefaultsSectionAdapter, type ProjectSessionDefaultsInheritance, type ProjectSessionDefaultsSectionInput } from '@/hooks/projects/useProjectSessionDefaultsSectionAdapter';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -65,6 +68,8 @@ import {
 
 /** The "None" row of a defaults menu; a trimmed id so the page field can show it. */
 const NONE_ID = '__none__';
+
+const NO_CHOICES: LeveledSettingChoicesV1 = Object.freeze({});
 
 type SaveDefaults = (next: ManagedSessionDefaultsV1) => void;
 type DefaultsAttention = Readonly<Pick<React.ComponentProps<typeof AttentionBanner>, 'title' | 'description' | 'action' | 'accessibilityLiveRegion'>>;
@@ -120,7 +125,7 @@ type ProjectScopeDefaultsProps = ProjectSessionDefaultsSectionInput & Readonly<{
   sourceAudience?: ProjectSessionDefaultsGetOutputV1['sourceAudience'];
   editable: boolean;
   busy: boolean;
-  workPlace?: LeveledSettingPlace;
+  workPlace?: SharedSettingsPlace;
   testID: string;
 }>;
 
@@ -217,10 +222,12 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
       (approvalProfileId: string | null | undefined) => save(withApprovalProfile(defaults, approvalProfileId)),
     );
 
+    const fixed = scope.kind === 'team' ? stored?.team.fixedSettings : undefined;
+    const workChoices = React.useMemo(() => fixed ? { ...defaults.settings, ...fixed } : defaults.settings ?? NO_CHOICES, [defaults.settings, fixed]);
     const homeServerId = context.scope.serverId;
     const placeTeamId = 'address' in context ? context.address.teamId : undefined;
     const placeGroupId = scope.kind === 'group' ? scope.groupId : undefined;
-    const workPlace = React.useMemo<LeveledSettingPlace | undefined>(() => home ? { kind: 'home', serverId: homeServerId }
+    const workPlace = React.useMemo<SharedSettingsPlace | undefined>(() => home ? { kind: 'home', serverId: homeServerId }
       : placeTeamId === undefined ? undefined
         : placeGroupId === undefined ? { kind: 'team', serverId: homeServerId, teamId: placeTeamId }
           : { kind: 'group', serverId: homeServerId, teamId: placeTeamId, groupId: placeGroupId },
@@ -275,6 +282,7 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
           save: saveApprovalProfile,
         }}
         workPlace={workPlace}
+        workChoices={workChoices}
         workShared
         // Team, Group and Home defaults name no default Agent; their Agents with a value lead.
         selectedAgent={undefined}
@@ -330,6 +338,7 @@ function ProjectScopeDefaults(props: ProjectScopeDefaultsProps) {
         save: selectApprovalProfile,
       }}
       workPlace={props.workPlace}
+      workChoices={defaults.settings ?? NO_CHOICES}
       workShared={shared}
       workSection
       workProjectName={props.projectName}
@@ -355,8 +364,10 @@ function DefaultsEditor(props: Readonly<{
   /** Only a project names the Agent its new sessions start with. */
   projectAgent?: Readonly<{ current: AgentExecutionTargetV1 | undefined; onSelect: (target: AgentExecutionTargetV1 | undefined) => void }>;
   approvalProfile: Omit<React.ComponentProps<typeof ApprovalProfileDefaultRow>, 'testID'> | null;
-  /** How helpers work here; a project gives these settings their own section, the others keep them with the rest. */
-  workPlace: LeveledSettingPlace | undefined;
+  /** How agents work here and how work starts; a project gives these settings their own sections, the others keep them with the rest. */
+  workPlace: SharedSettingsPlace | undefined;
+  /** What this place holds itself. */
+  workChoices: LeveledSettingChoicesV1;
   workShared: boolean;
   workProjectName?: string;
   workSection?: boolean;
@@ -370,9 +381,15 @@ function DefaultsEditor(props: Readonly<{
     () => getResolvedAgentCatalogEntries({ enabledAgentIds }).filter((entry) => entry.backendTargetKey !== null),
     [enabledAgentIds],
   );
-  const work = props.workPlace
-    ? <HelperQuietReportRow testID={`${testID}-helperQuiet`} place={props.workPlace} shared={props.workShared}
-        projectName={props.workProjectName} onApprovalPending={props.onApprovalPending} /> : null;
+  const { workPlace } = props;
+  const workRow = { shared: props.workShared, projectName: props.workProjectName, onApprovalPending: props.onApprovalPending };
+  const listed = useLeveledSettingsPicker({ serverId: workPlace?.serverId ?? null, target: workPlace?.kind ?? 'team', choices: props.workChoices });
+  const sections = workPlace ? listed.work.filter(({ rows }) => rows.length > 0).map(({ id: section, title, rows }) => ({
+    section, title,
+    rows: rows.map(({ id, testID: name }) => <WorkSettingRow key={id} id={id} testID={`${testID}-${name}`} place={workPlace} {...workRow} />),
+  })) : [];
+  // A Project gives its work settings sections of their own; the other pages keep them with the rest.
+  const ownSection = ({ section }: typeof sections[number]) => props.workSection || section === 'newCoordinators';
   return (
     <>
       {props.attention ? <AttentionBanner testID={`${testID}-attention`} {...props.attention} /> : null}
@@ -384,9 +401,19 @@ function DefaultsEditor(props: Readonly<{
             onSelect={props.projectAgent.onSelect} testID={`${testID}-agent`} />
         ) : null}
         {props.approvalProfile ? <ApprovalProfileDefaultRow {...props.approvalProfile} testID={`${testID}-approvalProfile`} /> : null}
-        {props.workSection ? null : work}
+        {sections.map(entry => ownSection(entry) ? null : <React.Fragment key={entry.section}>{entry.rows}</React.Fragment>)}
       </ItemGroup>
-      {props.workSection && work ? <ItemGroup testID={`${testID}-work`} title={t('leveledSettings.whileAgentsWork')}>{work}</ItemGroup> : null}
+      {sections.filter(ownSection).map(({ section, title, rows }) => (
+        <ItemGroup key={section} testID={`${testID}-${section}`} title={t(title)}>{rows}</ItemGroup>
+      ))}
+      {workPlace ? listed.owners.map(({ owner, settings }) => (
+        <ItemGroup key={owner.key} testID={`${testID}-${owner.key}`} title={t(`leveledSettings.owner.${owner.kind}`, { name: owner.name })}>
+          {settings.map(setting => <DeclaredSettingRow key={setting.id} setting={setting} testID={`${testID}-${setting.id}`} place={workPlace} {...workRow} />)}
+        </ItemGroup>
+      )) : null}
+      {workPlace && listed.leftovers.length > 0 ? <ItemGroup testID={`${testID}-leftovers`} surface="none">
+        <LeveledSettingLeftovers leftovers={listed.leftovers} testID={`${testID}-leftover`} place={workPlace} onApprovalPending={props.onApprovalPending} />
+      </ItemGroup> : null}
       <AgentDefaultsList agents={agents} state={row} selected={props.selectedAgent}
         conflictsFor={props.conflictsFor} testID={testID} />
     </>

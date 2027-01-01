@@ -300,7 +300,6 @@
     "src/plugins/testkit/accountRegistrySources.ts",
     "src/plugins/testkit/admittedRuntime.ts",
     "src/plugins/testkit/bundledPluginAvailabilityHttpFixture.ts",
-    "src/plugins/testkit/copiedCodexActivationProbe.ts",
     "src/plugins/testkit/customAcp.ts",
     "src/plugins/testkit/fixtures/authoring-examples/plugin-ui-portable/ui/reviewPanel.web.tsx",
     "src/plugins/testkit/fixtures/packed-external-voice-provider/src/voiceAgentRuntime.ts",

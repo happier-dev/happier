@@ -901,8 +901,28 @@ for (const owner of ['proc/pm.mjs', 'dev/expo_dev.mjs']) test(`${owner} imports 
     await cp(join(sourceRepoDir, 'packages', 'release-runtime', 'src'), join(releaseRuntimeDir, 'src'), { recursive: true });
     // The real Tailscale source export now consumes this Protocol runtime
     // contract. Retain its actual source export map without publishing dist.
+    // Expo's startup also loads the build-input inventory and its source owners.
     for (const relativePath of [
       'apps/stack/bin/localToolingPackagePin.mjs',
+      'apps/cli/scripts/build-owned/bundledPluginMembership.ts',
+      'apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs',
+      'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs',
+      'apps/stack/scripts/build/committed_migrations.mjs',
+      'apps/stack/scripts/build/server_generated_clients.mjs',
+      'apps/stack/scripts/build/sourceRuntimeNativeInputs.mjs',
+      'apps/stack/scripts/build/source_author_inputs.mjs',
+      'apps/stack/scripts/build/source_immutable_payload.mjs',
+      'apps/stack/scripts/build/source_overlay.mjs',
+      'apps/stack/scripts/build/source_revision.mjs',
+      'apps/stack/scripts/build/source_revision_install.mjs',
+      'apps/stack/scripts/build/source_revision_install_disk.mjs',
+      'apps/stack/scripts/build/source_revision_selection.mjs',
+      'apps/stack/scripts/build/source_runtime_processes.mjs',
+      'apps/ui/scripts/localeAssetPaths.cjs',
+      'apps/ui/scripts/sourcePluginUiGraph.mjs',
+      'apps/ui/scripts/sourceUiAssetPaths.mjs',
+      'packages/protocol/scripts/generate-embedded-feature-policies.mjs',
+      'scripts/plugins/publishable.mjs',
       'packages/protocol/package.json',
       'packages/protocol/src/system/tasks/tailscaleSecureAccessTaskContract.ts',
       'packages/release-runtime/package.json',
@@ -916,6 +936,9 @@ for (const owner of ['proc/pm.mjs', 'dev/expo_dev.mjs']) test(`${owner} imports 
       await cp(join(sourceRepoDir, relativePath), destination);
     }
     await mkdir(join(repoDir, 'node_modules/@happier-dev'), { recursive: true });
+    const requireFromCliCommon = createRequire(join(sourceRepoDir, 'packages', 'cli-common', 'package.json'));
+    await symlink(dirname(requireFromCliCommon.resolve('semver/package.json')), join(repoDir, 'node_modules', 'semver'),
+      process.platform === 'win32' ? 'junction' : 'dir');
     await symlink(join(repoDir, 'packages/protocol'), join(repoDir, 'node_modules/@happier-dev/protocol'),
       process.platform === 'win32' ? 'junction' : 'dir');
     await symlink(releaseRuntimeDir, join(repoDir, 'node_modules/@happier-dev/release-runtime'),

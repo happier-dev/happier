@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
@@ -191,8 +192,8 @@ export function resolveMemorySearchCorporaV1(
   return query.corpora ?? (query.scope.type === 'project' ? PROJECT_SEARCH_CORPORA : SESSION_SEARCH_CORPORA);
 }
 
-export const MemorySearchResultV1Schema = lazyZodSchema(() => z.union([
-  z.looseObject({
+export const MemorySearchResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => {
+  const success = z.looseObject({
     v: z.literal(1),
     ok: z.literal(true),
     hits: z.array(MemorySearchResultHitV1Schema),
@@ -200,14 +201,26 @@ export const MemorySearchResultV1Schema = lazyZodSchema(() => z.union([
     project: z.optional(MemoryProjectSearchCoverageV1Schema),
     nextCursor: z.optional(z.string().check(z.minLength(1))),
     hasMore: z.optional(z.boolean()),
-  }),
-  z.looseObject({
+  });
+  const failure = z.looseObject({
     v: z.literal(1),
     ok: z.literal(false),
     errorCode: MemorySearchErrorCodeSchema,
     error: z.string().check(z.minLength(1)),
-  }),
-]));
+  });
+  const result = z.union([success, failure]);
+  // The result remains open. Project only fields declared by the other form.
+  return z.core.clone(result, {
+    ...result.def,
+    checks: [z.overwrite<z.infer<typeof result>>(value => {
+      const [own, other] = value.ok ? [success.shape, failure.shape] : [failure.shape, success.shape];
+      for (const key of Object.keys(other)) {
+        if (!Object.hasOwn(own, key)) delete value[key];
+      }
+      return value;
+    })],
+  });
+}));
 export type MemorySearchResultV1 = z.infer<typeof MemorySearchResultV1Schema>;
 
 /** One mixed-version corpus policy; callbacks retain their exact authenticated target. */

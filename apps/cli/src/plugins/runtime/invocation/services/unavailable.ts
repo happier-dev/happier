@@ -15,7 +15,7 @@ import {
     PluginError,
 } from '@happier-dev/plugin-sdk';
 import { createManifestTargetedContributionsService } from '@happier-dev/cli-common/plugins/registration';
-import { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
+import type { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
 import { readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type {
@@ -250,7 +250,7 @@ function createDeploymentInvocationServices(seed: PluginInvocationServicesSeed):
 }> {
     const admission = seed.deploymentSource;
     if (!admission || !seed.retainCleanup) return { deploymentSource: null, deploymentExecEnv: null };
-    const sourcePort = createDeploymentSourceMaterializationPort({ admit: admission.admit,
+    const sourceOptions: Parameters<typeof createDeploymentSourceMaterializationPort>[0] = { admit: admission.admit,
         onProgress: phase => phase === 'export' ? admission.onUploadPhase?.('source') : undefined, invocation: {
         identity: admission.identity, signal: seed.signal,
         assertCurrent() {
@@ -258,10 +258,14 @@ function createDeploymentInvocationServices(seed: PluginInvocationServicesSeed):
                 message: 'Deployment source invocation has ended' });
         },
         retainCleanup: seed.retainCleanup,
-    } });
-    const environments = new WeakMap<Awaited<ReturnType<typeof sourcePort.materialize>>, PluginServices['deploymentExecEnv']>();
+    } };
+    type SourcePort = ReturnType<typeof createDeploymentSourceMaterializationPort>;
+    let sourcePort: SourcePort | undefined;
+    const environments = new WeakMap<Awaited<ReturnType<SourcePort['materialize']>>, PluginServices['deploymentExecEnv']>();
     return {
         deploymentSource: Object.freeze<PluginServices['deploymentSource']>({ async materialize(request, options) {
+            const { createDeploymentSourceMaterializationPort } = await import('@/deployments/targets/ownServer/exactCommitRelease');
+            sourcePort ??= createDeploymentSourceMaterializationPort(sourceOptions);
             const source = await sourcePort.materialize(request, options);
             await admission.onUploadPhase?.('build');
             if (admission.createExecEnv) environments.set(source, admission.createExecEnv(source, seed.signal, seed.retainCleanup!));
@@ -598,12 +602,17 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                 interactions,
                 params.filesystemRoots,
             );
+            const forChannelIngress = sessions.forChannelIngress;
             // The owner may carry host-only companions for Agent runtimes.
             // Rebuild the exact public service so none become author-visible
             // merely because structural typing accepted the richer object.
             return Object.freeze({
                 current: sessions.current,
                 ...(sessions.decodeImagePixels ? { decodeImagePixels: sessions.decodeImagePixels } : {}),
+                ...(forChannelIngress ? { forChannelIngress: async (...args: Parameters<typeof forChannelIngress>) => {
+                    if (refusal) throw new PluginError({ code: refusal.errorCode, message: refusal.error });
+                    return await forChannelIngress(...args);
+                } } : {}),
                 list: sessions.list,
                 get: sessions.get,
                 watch: sessions.watch,
@@ -727,6 +736,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                         ? { actionRequestAttributionV1 }
                         : {}),
                     signal: seed.signal,
+                    ...(seed.taskEditSettlementSignal ? { taskEditSettlementSignal: seed.taskEditSettlementSignal } : {}),
                     ...(seed.retireReadObservation ? { retireReadObservation: seed.retireReadObservation } : {}),
                     isOccurrenceCurrent: seed.isOccurrenceCurrent,
                     ...(seed.readCurrentOccurrenceId ? { readCurrentOccurrenceId: seed.readCurrentOccurrenceId } : {}),

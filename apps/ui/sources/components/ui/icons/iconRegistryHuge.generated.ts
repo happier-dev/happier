@@ -41,6 +41,7 @@ import Bookmark01Icon from '@hugeicons/core-free-icons/Bookmark01Icon';
 import BookmarkPlusIcon from '@hugeicons/core-free-icons/BookmarkPlusIcon';
 import Books01Icon from '@hugeicons/core-free-icons/Books01Icon';
 import BotIcon from '@hugeicons/core-free-icons/BotIcon';
+import Briefcase01Icon from '@hugeicons/core-free-icons/Briefcase01Icon';
 import BrowserIcon from '@hugeicons/core-free-icons/BrowserIcon';
 import BubbleChatIcon from '@hugeicons/core-free-icons/BubbleChatIcon';
 import Bug01Icon from '@hugeicons/core-free-icons/Bug01Icon';
@@ -236,6 +237,7 @@ import SentIcon from '@hugeicons/core-free-icons/SentIcon';
 import Settings01Icon from '@hugeicons/core-free-icons/Settings01Icon';
 import Share01Icon from '@hugeicons/core-free-icons/Share01Icon';
 import Shield01Icon from '@hugeicons/core-free-icons/Shield01Icon';
+import ShieldQuestionMarkIcon from '@hugeicons/core-free-icons/ShieldQuestionMarkIcon';
 import ShuffleIcon from '@hugeicons/core-free-icons/ShuffleIcon';
 import SidebarLeft01Icon from '@hugeicons/core-free-icons/SidebarLeft01Icon';
 import SidebarRight01Icon from '@hugeicons/core-free-icons/SidebarRight01Icon';
@@ -252,6 +254,7 @@ import StopCircleIcon from '@hugeicons/core-free-icons/StopCircleIcon';
 import StopIcon from '@hugeicons/core-free-icons/StopIcon';
 import Sun01Icon from '@hugeicons/core-free-icons/Sun01Icon';
 import TableIcon from '@hugeicons/core-free-icons/TableIcon';
+import Tablet01Icon from '@hugeicons/core-free-icons/Tablet01Icon';
 import Tag02Icon from '@hugeicons/core-free-icons/Tag02Icon';
 import Target01Icon from '@hugeicons/core-free-icons/Target01Icon';
 import TerminalIcon from '@hugeicons/core-free-icons/TerminalIcon';
@@ -332,6 +335,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'bookmark-plus'() { return BookmarkPlusIcon; },
     get 'books'() { return Books01Icon; },
     get 'brackets-curly'() { return ThirdBracketIcon; },
+    get 'briefcase'() { return Briefcase01Icon; },
     get 'broom'() { return CleanIcon; },
     get 'browsers'() { return BrowserIcon; },
     get 'bug'() { return Bug01Icon; },
@@ -384,6 +388,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'database'() { return Database02Icon; },
     get 'desktop'() { return ComputerPhoneSyncIcon; },
     get 'device-mobile'() { return SmartPhone01Icon; },
+    get 'device-tablet'() { return Tablet01Icon; },
     get 'discord-logo'() { return DiscordIcon; },
     get 'dots-six-vertical'() { return GripVerticalIcon; },
     get 'dots-three'() { return MoreHorizontalIcon; },
@@ -522,6 +527,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'share-network'() { return PeerToPeer01Icon; },
     get 'shield'() { return Shield01Icon; },
     get 'shield-check'() { return SecurityCheckIcon; },
+    get 'shield-question'() { return ShieldQuestionMarkIcon; },
     get 'shuffle'() { return ShuffleIcon; },
     get 'sidebar-left-close'() { return SidebarLeft01Icon; },
     get 'sidebar-left-open'() { return SidebarRight01Icon; },

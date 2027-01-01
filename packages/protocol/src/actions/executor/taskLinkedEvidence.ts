@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import * as z from 'zod/v4-mini';
 
 import {
@@ -21,7 +22,6 @@ import { ScmPullRequestGetResponseSchema } from '../../scm/pullRequests.js';
 import type { TodoLinkedEvidenceReaderV1 } from '../../todos/todoLinkedTaskV1.js';
 import type { ActionId } from '../actionIds.js';
 import {
-  ActionApprovalRequestCreatedResultSchema,
   type ActionApprovalRequestCreatedResult,
   type ActionExecuteFailure,
   type ActionExecuteResult,
@@ -63,7 +63,7 @@ async function readAction<T>(
 ): Promise<{ kind: 'read'; value: T } | { kind: 'interrupted'; value: ActionExecuteFailure | ActionApprovalRequestCreatedResult }> {
   const result = await output;
   if (!result.ok) return { kind: 'interrupted', value: result };
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+  const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
   if (approval.success) return { kind: 'interrupted', value: approval.data };
   const parsed = schema.safeParse(result.result);
   return parsed.success ? { kind: 'read', value: parsed.data } : { kind: 'interrupted', value: invalidOutput };
@@ -218,6 +218,36 @@ export function createTodoLinkedEvidenceReaderV1(execute: ExecuteEvidenceAction)
     async compareCommit(input) {
       const relation = await compareCommit(execute, input);
       return typeof relation === 'object' ? refuseForTask(relation, 'task_pr_unavailable') : relation;
+    },
+  };
+}
+
+/** Share PR reads and exact commit comparisons within one release, under each building Session. */
+export function createDeploymentReleaseVersionEvidenceReaderV1(execute: ExecuteEvidenceAction, releaseSha: string) {
+  const evidence = createTodoLinkedEvidenceReaderV1(execute);
+  const pullRequests = new Map<string, ReturnType<typeof evidence.readPullRequest>>();
+  const comparisons = new Map<string, ReturnType<typeof evidence.compareCommit>>();
+  return {
+    async read({ sessionId, pullRequestUrl }: { sessionId: string; pullRequestUrl: string }): Promise<CommitComparison> {
+      try {
+        const pullRequestKey = JSON.stringify([sessionId, pullRequestUrl]);
+        let pullRequest = pullRequests.get(pullRequestKey);
+        if (!pullRequest) {
+          pullRequest = evidence.readPullRequest({ sessionId, prRef: { url: pullRequestUrl } });
+          pullRequests.set(pullRequestKey, pullRequest);
+        }
+        const pr = await pullRequest;
+        if (pr?.state !== 'merged' || !pr.mergeCommitSha) return undefined;
+        const compareKey = JSON.stringify([sessionId, pr.mergeCommitSha]);
+        let comparison = comparisons.get(compareKey);
+        if (!comparison) {
+          comparison = evidence.compareCommit({ sessionId, baseOid: pr.mergeCommitSha, headOid: releaseSha });
+          comparisons.set(compareKey, comparison);
+        }
+        return await comparison;
+      } catch {
+        return undefined;
+      }
     },
   };
 }

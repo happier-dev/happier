@@ -316,7 +316,12 @@ describe('ActionSpec-derived RPC registrar', () => {
             ...failure, details: { status: 'waiting', reason: 'source_key_unavailable', edgeCommitted: true, source },
         });
         expect(module.unwrapActionResultForRpc('session.spawn_new', { ...failure,
-            details: { ...failure.details, source: { ...source, secret: 'invalid-spawn-dto' } },
+            details: { ...failure.details, source: { ...source, newerAnswerField: 'ignored' } },
+        })).toEqual({
+            ...failure, details: { status: 'waiting', reason: 'source_key_unavailable', edgeCommitted: true, source },
+        });
+        expect(module.unwrapActionResultForRpc('session.spawn_new', { ...failure,
+            details: { ...failure.details, source: { ...source, sessionId: null } },
         })).not.toHaveProperty('details');
         expect(module.unwrapActionResultForRpc('memory.search', failure)).not.toHaveProperty('details');
     });

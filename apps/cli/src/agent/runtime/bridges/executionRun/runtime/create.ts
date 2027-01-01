@@ -1,3 +1,5 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { ConnectedServiceRunTeamPoolSelection } from '@/daemon/connectedServices/runs/materializeContract';
 
 import type { resolvePoolRunTeamAccount } from '@/session/services/poolTeamCredentialLaunch';
@@ -158,6 +160,7 @@ export type ExecutionRunBroughtAgents = Readonly<{ accountId: string; agents: Wo
 function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     backgroundTaskDirect?: true | 'voice_auto';
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
     nativeProcessOwner?: CreateCliExecutionRunBackendParams['nativeProcessOwner'];
     onToolNormalizationSource?: CreateCliExecutionRunBackendParams['onToolNormalizationSource'];
     functionTools?: CreateCliExecutionRunBackendParams['functionTools'];
@@ -210,7 +213,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
+    workflowTriggerAsk?: true;
     /** Normalized Protocol settings; the outer input normalizes raw settings exactly once. */
     accountSettings?: AccountSettings | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
@@ -236,6 +240,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
     providerLaunch?: ExecutionRunProviderLaunchServices;
     resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
+    readReviewProjectInstructions?: CreateCliExecutionRunBackendParams['readReviewProjectInstructions'];
 }>): LazyExecutionRunRuntimeShellConfig {
     const admittedOptions = opts;
     let resolvedBackendPromise: Promise<ExecutionRunHostRuntime> | null = null;
@@ -751,7 +756,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     const issue = recoveryKind === 'usage_limit'
                         ? classifyPrimarySessionRuntimeIssue({ provider: agentId, cause: 'session_error', error: input.diagnostic })
                         : null;
-                    const wait = issue && shouldAutomaticallyWaitForUsageLimit(issue, opts.accountSettings?.usageLimitRecoverySettingsV1)
+                    const wait = issue && shouldAutomaticallyWaitForUsageLimit(
+                        issue, opts.accountSettings?.usageLimitRecoverySettingsV1, opts.usageLimitRecoveryPreference,
+                    )
                         ? buildRecoveryIntentFromUsageLimitIssue({ issue, providerId: agentId }) : null;
                     if (recoveryKind === 'usage_limit' && (!wait || wait.selectedAuth.kind !== 'native' || wait.nextCheckAtMs === null)) {
                         return { status: 'failed' };
@@ -759,11 +766,12 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     if (!nativeRetryScheduler) {
                         const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
                             nowMs: Date.now,
+                            shutdownSignal: signal,
                             resume: async () => ({ status: 'superseded', reason: 'run_waiter_unavailable' }),
                         });
                         nativeRetryScheduler = scheduler;
                         providerResources.register(async () => {
-                            try { await scheduler.finishRun(connectedServicesRunKey); }
+                            try { await scheduler.finishRun(connectedServicesRunKey, { preserveWaiting: true }); }
                             finally { scheduler.dispose(); }
                         });
                     }
@@ -961,9 +969,12 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     ...(runnerAccount.materialization ? { runnerConnectedAccountMaterialization: runnerAccount.materialization } : {}) } : {}),
                 permissionMode: opts.permissionMode,
                 workspaceWrites: opts.workspaceWrites,
+                workflowTriggerAsk: opts.workflowTriggerAsk,
                 nativeSandbox: opts.nativeSandbox,
+                nativeUsageLimitWaiting: opts.usageLimitRecoveryPreference === 'ask' ? false as const : undefined,
                 accountSettings: opts.accountSettings ?? null,
                 ...(opts.resolveAccountSettingsSnapshot ? { resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot } : {}),
+                readReviewProjectInstructions: opts.readReviewProjectInstructions,
                 ...(opts.workflowActionContext ? { workflowActionContext: opts.workflowActionContext } : {}),
                 ...(opts.readApprovalProfileSelection ? { readApprovalProfileSelection: opts.readApprovalProfileSelection } : {}),
                 start: opts.start ?? null,
@@ -1069,6 +1080,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
 export function createExecutionRunRuntime(opts: Readonly<{
     backgroundTaskDirect?: true | 'voice_auto';
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
     nativeProcessOwner?: CreateCliExecutionRunBackendParams['nativeProcessOwner'];
     onToolNormalizationSource?: CreateCliExecutionRunBackendParams['onToolNormalizationSource'];
     functionTools?: CreateCliExecutionRunBackendParams['functionTools'];
@@ -1118,7 +1130,8 @@ export function createExecutionRunRuntime(opts: Readonly<{
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
+    workflowTriggerAsk?: true;
     accountSettings?: Readonly<Record<string, unknown>> | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     providerConnectedServices?: ConnectedServiceBindingsV2;
@@ -1143,6 +1156,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
     providerLaunch?: ExecutionRunProviderLaunchServices;
     resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
+    readReviewProjectInstructions?: CreateCliExecutionRunBackendParams['readReviewProjectInstructions'];
 }>): ExecutionRunHostRuntime {
     const resolvedBackendTarget = resolveExecutionRunCompatBackendTarget(opts.backendTarget);
     const backendId = String(opts.backendId ?? '').trim();
@@ -1176,6 +1190,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             launchAuthority: opts.launchAuthority,
             ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
             nativeSandbox: opts.nativeSandbox,
+            usageLimitRecoveryPreference: opts.usageLimitRecoveryPreference,
             nativeProcessOwner: opts.nativeProcessOwner,
             readOwnTurnWorkAuthority: opts.readOwnTurnWorkAuthority,
             runtimeAccountId: opts.runtimeAccountId,
@@ -1237,6 +1252,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
             permissionMode: opts.permissionMode,
             workspaceWrites: opts.workspaceWrites,
+            workflowTriggerAsk: opts.workflowTriggerAsk,
             accountSettings,
             ...(opts.connectedServices !== undefined ? { connectedServices: opts.connectedServices } : {}),
             ...(opts.providerConnectedServices ? { providerConnectedServices: opts.providerConnectedServices } : {}),
@@ -1265,6 +1281,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
                         opts.resolveProvidersFeatureEnabled,
                 }
                 : {}),
+            readReviewProjectInstructions: opts.readReviewProjectInstructions,
             ...(opts.resolveAccountSettingsSnapshot
                 ? { resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot }
                 : {}),

@@ -30,7 +30,7 @@ it('reads retained run findings once for follow-up when durable roots already ow
     const root = buildReviewCommentFixture({ id: 'durable', reviewId: 'durable-review', findingIdentity: '1'.repeat(64),
         finding: { id: 'durable', title: 'Durable finding', summary: 'Saved', severity: 'high', category: 'correctness' } });
     const members = [member];
-    const record = { round: { reviewId: 'durable-review', roundOrdinal: 1, state: 'completed' as const, reviewerIds: [] }, comments: [root] };
+    const record = { round: { reviewId: 'durable-review', roundOrdinal: 1, startedAt: 1, state: 'completed' as const, reviewerIds: [] }, comments: [root] };
     const hook = await renderHook(() => useReviewFindingsModel({ members, record,
         reviewerCount: 1, scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct: false,
         pending: {}, onDecideComment: async () => false }));
@@ -44,7 +44,7 @@ it('changes only the pending finding projection while retaining the other rows a
     const comments = ['first', 'second'].map((id, index) => buildReviewCommentFixture({ id, reviewId: 'pending-review',
         findingIdentity: String(index + 1).repeat(64),
         finding: { id, title: id, summary: id, severity: 'high', category: 'correctness' } }));
-    const record = { round: { reviewId: 'pending-review', roundOrdinal: 1, state: 'completed' as const, reviewerIds: [] }, comments };
+    const record = { round: { reviewId: 'pending-review', roundOrdinal: 1, startedAt: 1, state: 'completed' as const, reviewerIds: [] }, comments };
     const members: readonly ReviewFindingsMember[] = [];
     const onDecideComment = async () => true;
     const hook = await renderHook(({ pending }: { pending: Readonly<Record<string, ReviewTriageStatus>> }) =>
@@ -71,7 +71,7 @@ it('sends selected durable root identities to one bulk writer and refuses View w
         requestId: 'bulk-refusal', details: { reason: 'revision_changed', privateDiagnostic: 'secret transport detail' },
         failureCause: { phase: 'reviews.comments.bulkTransition', errorClass: 'HttpStatusError', errorCode: 'review_comment_conflict', httpStatus: 409 } })!;
     const hook = await renderHook(({ canAct }) => useReviewFindingsModel({ members: [], reviewerCount: 0,
-        record: { round: { reviewId: root.reviewId!, roundOrdinal: 1, state: 'completed', reviewerIds: [] }, comments: [root, other] },
+        record: { round: { reviewId: root.reviewId!, roundOrdinal: 1, startedAt: 1, state: 'completed', reviewerIds: [] }, comments: [root, other] },
         scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct, pending: {}, onDecideComment: async () => false,
         onBulkDecideComments: async (commentIds, decision) => {
             if (refused) {
@@ -110,7 +110,7 @@ it.each(['page', 'card'] as const)('keeps a View recipient’s persisted decisio
     const writes: string[] = [];
     function Finding() {
         const model = useReviewFindingsModel({ members: [], reviewerCount: 0,
-            record: { round: { reviewId: root.reviewId!, roundOrdinal: 1, state: 'completed', reviewerIds: [] }, comments: [root] },
+            record: { round: { reviewId: root.reviewId!, roundOrdinal: 1, startedAt: 1, state: 'completed', reviewerIds: [] }, comments: [root] },
             scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct: false, pending: {},
             onDecideComment: async () => { writes.push(root.id); return true; } });
         return <>{model.rows.map(row => <ReviewFindingRow key={row.rowId} {...row} density={density} divided={false}
@@ -136,7 +136,7 @@ it('withdraws a dismissed durable finding from Implement when a later bulk trans
         findingIdentity: 'b'.repeat(64), state: 'dismissed' });
     const requests: ReturnType<typeof buildReviewTriageTransitionRequestV1>[] = [];
     const hook = await renderHook(({ comment, pending }: { comment: ReviewCommentV1; pending: Readonly<Record<string, ReviewTriageStatus>> }) => useReviewFindingsModel({ members: [], reviewerCount: 0,
-        record: { round: { reviewId: root.reviewId!, roundOrdinal: 2, state: 'running', reviewerIds: [] }, comments: [comment, unavailable] },
+        record: { round: { reviewId: root.reviewId!, roundOrdinal: 2, startedAt: 1, state: 'running', reviewerIds: [] }, comments: [comment, unavailable] },
         scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct: true, pending,
         onDecideComment: async ({ comment }, decision) => {
             requests.push(buildReviewTriageTransitionRequestV1({ comment, decision, clientMutationId: 'reopen-dismissed' }));
@@ -183,7 +183,7 @@ it('links Session findings by saved Review comment identity and leaves unbound d
 });
 
 it('uses a durable finding root once across reviewers and rounds, then writes its current decision by comment identity', async () => {
-    const round = { reviewId: 'review-1', roundOrdinal: 2, reviewerIds: ['first', 'second'], state: 'completed' as const };
+    const round = { reviewId: 'review-1', roundOrdinal: 2, startedAt: 1, reviewerIds: ['first', 'second'], state: 'completed' as const };
     const root = {
         ...buildReviewCommentFixture({ id: 'durable-root', body: 'An older projection', engineId: 'codex' }),
         reviewId: round.reviewId,
@@ -245,7 +245,7 @@ it('shows an edited current comment body beside its original finding evidence an
             filePath: 'src/a.ts', evidence: 'Original verification.', patch: '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new' } });
     function Finding({ comment }: { comment: ReviewCommentV1 }) {
         const model = useReviewFindingsModel({ members: [], reviewerCount: 1,
-            record: { round: { reviewId: 'review-edit', roundOrdinal: 1, state: 'completed', reviewerIds: ['first'] }, comments: [comment] },
+            record: { round: { reviewId: 'review-edit', roundOrdinal: 1, startedAt: 1, state: 'completed', reviewerIds: ['first'] }, comments: [comment] },
             scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct: false, pending: {},
             onDecideComment: async () => false });
         return <>{model.rows.map(row => <ReviewFindingBody key={row.rowId} rowId={row.rowId}
@@ -297,7 +297,7 @@ it('keeps native finding replies readable from the shared comment window without
         parentCommentId: 'another-root', body: 'Unrelated thread content' });
     function Finding({ comments }: { comments: readonly ReviewCommentV1[] }) {
         const model = useReviewFindingsModel({ members: [], reviewerCount: 1,
-            record: { round: { reviewId: 'review-thread', roundOrdinal: 1, state: 'completed', reviewerIds: ['first'] }, comments },
+            record: { round: { reviewId: 'review-thread', roundOrdinal: 1, startedAt: 1, state: 'completed', reviewerIds: ['first'] }, comments },
             scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct: false, pending: {},
             onDecideComment: async () => false });
         return <>{model.rows.map(row => <ReviewFindingRow key={row.rowId} {...row} density="page" divided={false}
@@ -374,7 +374,7 @@ it('names who found a finding whenever the round had several reviewers, the same
                 { roundOrdinal: 2, runId: 'run-old-codex', reviewerId: 'step-1-reviewer-2' }],
             finding: { id: 'earlier', title: 'Earlier', summary: 'An earlier round', severity: 'high', category: 'correctness' } }),
     ];
-    const round = { reviewId: 'attribution-review', roundOrdinal: 3, state: 'completed' as const,
+    const round = { reviewId: 'attribution-review', roundOrdinal: 3, startedAt: 1, state: 'completed' as const,
         reviewerIds: ['step-1-reviewer-1', 'step-1-reviewer-2'],
         reviewerDisplayNames: { 'step-1-reviewer-1': 'Claude', 'step-1-reviewer-2': 'Codex' } };
     const members: readonly ReviewFindingsMember[] = [];

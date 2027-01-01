@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { ProviderAccountUsageRecordIdSchema, ProviderAccountUsageHistoryWitnessV1Schema } from '../../connect/providerAccountUsagePrimitives.js';
 import { SessionPendingMessageInputV1Schema, SessionPendingWithdrawResultV1Schema } from '../control/pendingWithdrawV1.js';
@@ -35,7 +35,7 @@ const PendingOrdinaryRequestedActionV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export const PendingMessageRequestedActionV1Schema = lazyZodSchema(() => z.union([
   PendingOrdinaryRequestedActionV1Schema,
-  z.strictObject({ v: z.literal(1), kind: z.literal('reset_start'), reset: PendingResetStartBindingV1Schema }),
+  z.strictObject({ v: z.literal(1), kind: z.literal('reset_start'), reset: exactAnswerPart(PendingResetStartBindingV1Schema) }),
   // Recovery changes execution authority and cannot be ignored by a V1 reader.
   z.strictObject({ v: z.literal(2), kind: z.literal('recover_execution_run') }),
 ]));
@@ -73,7 +73,7 @@ export const SessionPendingActionSetResultV1Schema = lazyZodSchema(() => z.stric
 }));
 export type SessionPendingActionSetInputV1 = z.infer<typeof SessionPendingActionSetInputV1Schema>;
 export type SessionPendingActionSetResultV1 = z.infer<typeof SessionPendingActionSetResultV1Schema>;
-export const PendingResetStartSetResultV1Schema = SessionPendingActionSetResultV1Schema;
+export const PendingResetStartSetResultV1Schema = createAnswerReadSchema(SessionPendingActionSetResultV1Schema);
 export const PendingResetStartCancelResultV1Schema = lazyZodSchema(() => SessionPendingWithdrawResultV1Schema);
 export type PendingResetStartSetInputV1 = z.infer<typeof PendingResetStartSetInputV1Schema>;
 export type PendingResetStartCancelInputV1 = z.infer<typeof PendingResetStartCancelInputV1Schema>;
@@ -122,7 +122,7 @@ export const PENDING_RESET_STARTS_READ_BATCH_PATH = '/v2/pending/reset-starts/re
 export const PendingResetStartsReadBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
   sources: z.array(QualifiedConnectedServiceUsageSourceV4Schema).check(z.minLength(1)),
 }));
-export const PendingResetStartsReadResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const PendingResetStartsReadResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   entries: z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(PendingResetStartCancelInputV1Schema, { serverId: true }), {
     reset: PendingResetStartBindingV1Schema,
     authorityCurrent: z.boolean(),
@@ -132,7 +132,7 @@ export const PendingResetStartsReadResultV1Schema = lazyZodSchema(() => z.strict
   unboundEntries: z.optional(z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(PendingResetStartCancelInputV1Schema, { serverId: true }), {
     authorityCurrent: z.boolean(),
   })))),
-}));
+})));
 export type PendingResetStartsReadInputV1 = z.infer<typeof PendingResetStartsReadInputV1Schema>;
 export type PendingResetStartsReadResultV1 = z.infer<typeof PendingResetStartsReadResultV1Schema>;
 
@@ -228,12 +228,20 @@ export const DEFAULT_PENDING_REQUESTED_ACTION_V1 = Object.freeze({
   kind: 'enqueue',
 } satisfies PendingRequestedActionV1);
 
+export class MalformedStoredPendingRequestedActionError extends Error {
+  constructor() {
+    super('Malformed non-null Pending requested action');
+    this.name = 'MalformedStoredPendingRequestedActionError';
+  }
+}
+
 export function normalizePendingRequestedActionV1(value: unknown, source: 'input' | 'stored' = 'input'): PendingRequestedActionV1 {
   if (value === null || value === undefined) {
     return DEFAULT_PENDING_REQUESTED_ACTION_V1;
   }
   const parsed = (source === 'stored' ? PendingRequestedActionV1StoredSchema : PendingRequestedActionV1Schema).safeParse(value);
   if (!parsed.success) {
+    if (source === 'stored') throw new MalformedStoredPendingRequestedActionError();
     throw new Error('Malformed non-null Pending requested action');
   }
   return parsed.data;

@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -17,10 +20,13 @@ import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } fr
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
-import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { createHostReviewedChildPortV1, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { CHANNELS_PLUGIN_ID, SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1 } from '@happier-dev/channels-protocol/v1';
+import { GITHUB_CHANNEL_ACTION_IDS } from '@happier-dev/protocol/identity/githubApps';
+import { setupGithubChannels } from '../../../../../../packages/plugins/scm-github/src/githubChannelActions.js';
 import { ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { plugin as analyticsViewsPlugin } from '@happier-dev/plugins-analytics-views/manifest';
 import { PLUGIN_MANIFEST as githubManifest } from '@happier-dev/plugins-scm-github/manifest';
@@ -120,9 +126,7 @@ import { createStablePluginResourcesOwner } from './services/resources';
 import { createDynamicResourceActionBinding } from './services/resourceActions';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineConnectorSecretGrantInputV1Schema, computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import * as installationStore from '@/daemon/identity/store';
@@ -137,7 +141,7 @@ import { logger } from '@/ui/logger';
 import type { WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const deploymentRoleFixtureSelector = { type: 'object', properties: {
@@ -618,6 +622,52 @@ function fact(overrides: Partial<PluginTargetActivationFact> = {}): PluginTarget
 }
 
 describe('buildTargetActionInvocationRegistry', () => {
+    it('refuses a null GitHub Channels setup account and admits an omitted one', async () => {
+        const { id: pluginId, version: pluginVersion } = githubManifest;
+        const localId = GITHUB_CHANNEL_ACTION_IDS.setup;
+        const contribution = { family: 'actions' as const, localId };
+        const unexpected = async (): Promise<never> => { throw new Error('No stored GitHub Account is selected'); };
+        const owner = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unexpected,
+            resolveTarget: unexpected,
+            materializeAccount: unexpected,
+            projectTargetAccounts: unexpected,
+            assertTargetAccountMaterializable: unexpected,
+            materializeNative: async () => {
+                throw new PluginError({ code: 'plugin_connected_account_native_unavailable' });
+            },
+        });
+        const target = buildRegistry({
+            contributes: registry({ pluginManifest: normalizePluginManifestV2(githubManifest) }),
+            targetRegistrations: [{ pluginId, occurrenceId: '7', registration: { ...contribution, value: setupGithubChannels } }],
+            targetActivationFacts: [fact({ pluginId, pluginVersion, required: [contribution], bound: [contribution] })],
+            actionFormConnectedAccounts: owner,
+            createServices: createPluginInvocationServicesFactory({
+                loggerSink: { write() {} },
+                connectedAccounts: createStablePluginConnectedAccountsHost(owner),
+            }),
+            resolveHostBinding: createTargetActionHostBindingResolver({ createServiceBinding: createPluginInvocationServiceBinding }),
+        });
+        const invoke = (input: JsonValue) => target.invoke({ pluginId, localId, input, surface: 'plugin',
+            caller: {
+                kind: 'plugin', pluginId: CHANNELS_PLUGIN_ID, occurrenceId: '7',
+                contribution: { id: SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1,
+                    qualifiedId: `${CHANNELS_PLUGIN_ID}/actions/${SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1}` },
+                sourceCustody: { kind: 'managed', immutableGenerationId: 'immutable-alpha', installSource: 'archive' },
+            },
+        });
+        const setup = { repository: 'acme/widgets' };
+        try {
+            await expect(invoke({ ...setup, credentialRef: null })).resolves.toMatchObject({
+                status: 'unavailable', code: 'plugin_action_form_connected_account_options_unavailable',
+            });
+            await expect(invoke(setup)).resolves.toMatchObject({
+                status: 'failed', code: 'plugin_connected_account_native_unavailable',
+            });
+        } finally { target.dispose(); }
+    });
+
     it('refuses a directly delivered Team credential before an Event watcher can acquire it', async () => {
         const { service, attemptActionId: localId } = GITHUB_BROKER_WATCHER_V1;
         const { pluginId } = service;
@@ -1216,10 +1266,10 @@ describe('buildTargetActionInvocationRegistry', () => {
                 if (signedContinuation) {
                     // Real requester custody and signing; Home HTTP/socket and vendor HTTP are boundaries.
                     requesterChannel = await createRequesterCurrentnessSocketHarness();
-                    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+                    const keys = installationKeyPairFixture(new Uint8Array(32).fill(43));
                     const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
                         version: 1, createdAt: 1, installationId: 'installation-controller',
-                        publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url'),
+                        publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url'),
                     });
                     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
                     restoreInstallation = () => installation.mockRestore();
@@ -2139,11 +2189,11 @@ describe('buildTargetActionInvocationRegistry', () => {
 
     it('seals a minted connector token through the admitted Account invocation for its distinct target installation', async () => {
         const portable = manifest({ execution: { target: 'account', account: { artifactId: 'portable', exportName: 'activate' } } });
-        const controller = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
-        const receiver = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+        const controller = installationKeyPairFixture(new Uint8Array(32).fill(41));
+        const receiver = installationKeyPairFixture(new Uint8Array(32).fill(42));
         const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, createdAt: 1, installationId: 'controller-installation',
-            publicKey: encodeBase64(controller.publicKey, 'base64url'), privateKey: encodeBase64(controller.secretKey, 'base64url'),
+            publicKey: encodeBase64(controller.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(controller.secretKey, 'base64url'),
         });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const token = 'minted-connector-token-withheld-from-result';
@@ -2878,7 +2928,7 @@ describe('buildTargetActionInvocationRegistry', () => {
         const createOwner = (accountId: string) => {
             const materializeAccount = vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { authorization: `Bearer ${accountId}` } }));
             const readStore = vi.fn(async () => ({ v: 1 as const, bindings: [{ purpose, target: {
-                kind: 'account' as const, account: { service, accountId: `${accountId}-provider` },
+                kind: 'account' as const, account: { service, accountId: 'same-provider-account' },
             } }] }));
             return { materializeAccount, readStore, owner: createConnectedAccountPurposeBindingOwner({
                 credentialOwnerAccountId: accountId,
@@ -2918,6 +2968,84 @@ describe('buildTargetActionInvocationRegistry', () => {
             expect(result).toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
         }
         else expect(result).toEqual({ status: 'executed', value: { used: owns ? 'Bearer alice' : 'Bearer bob' } });
+    });
+
+    it('opens only the guest Connected Account reviewed for a due Workflow child', async () => {
+        const fixture = connectedAccountActionManifest({ omitInputHints: true });
+        const pluginManifest = normalizePluginManifestV2({ ...fixture, hostAccess: { ...fixture.hostAccess,
+            required: fixture.hostAccess.required.map(request => request.capability === 'connectedAccounts'
+                ? { ...request, scope: { ...request.scope, materializationKinds: ['httpHeaders'] } }
+                : request),
+        } });
+        const action = { pluginId: 'acme.alpha', localId: 'run' };
+        const service = { pluginId: action.pluginId, localId: 'account' };
+        const purpose = { consumer: action, purpose: 'action-account' };
+        const reviewedAccount = { service, accountId: 'reviewed-provider-account' };
+        let guestSelection: typeof reviewedAccount | null = reviewedAccount;
+        const unavailable = async (): Promise<never> => { throw new Error('No selection or inventory is needed'); };
+        const makeOwner = (accountId: string, availableAccount: () => typeof guestSelection) => {
+            // Account inventory and raw authorization material are the external boundary.
+            const materializeAccount = vi.fn(async ({ account }: Parameters<ConnectedAccountPurposeBindingOwnerDependencies['materializeAccount']>[0]) => ({
+                kind: 'httpHeaders' as const, headers: { authorization: `Bearer ${accountId}:${account.accountId}` },
+            }));
+            const readStore = vi.fn(async () => ({ v: 1 as const, bindings: [] }));
+            return { materializeAccount, readStore, owner: createConnectedAccountPurposeBindingOwner({
+                credentialOwnerAccountId: accountId,
+                store: { read: readStore, update: unavailable, subscribe: () => ({ dispose() {} }) },
+                selectTarget: unavailable,
+                resolveTarget: async target => target.kind === 'account' && target.account.accountId === availableAccount()?.accountId
+                    ? { account: target.account, displayName: accountId } : null,
+                materializeAccount, projectTargetAccounts: unavailable, assertTargetAccountMaterializable: async () => undefined,
+            }) };
+        };
+        const installed = makeOwner('installed', () => reviewedAccount);
+        const guest = makeOwner('guest', () => guestSelection);
+        const guestHost = { ...createDeploymentTargetRoleAdmissionFixture('inspect').host,
+            readConnectedAccountPurposes: () => ({ ...guest.owner, owner: guest.owner }) };
+        const provider = vi.fn(async (_input: JsonValue, context: PluginInvocationContext) => {
+            const material = await context.services.connectedAccounts.materialize(purpose.purpose, {
+                kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'],
+            });
+            return material.kind === 'httpHeaders' ? { used: material.headers.authorization ?? null } : null;
+        });
+        const target = buildRegistry({ contributes: registry({ pluginManifest }), targetActivationFacts: [fact()],
+            targetRegistrations: [{ pluginId: action.pluginId, occurrenceId: '7', registration: {
+                family: 'actions', localId: action.localId, value: provider,
+            } }],
+            actionFormConnectedAccounts: installed.owner,
+            readDeploymentTargetRoleAdmissionHost: async () => guestHost,
+            createServices: createPluginInvocationServicesFactory({ loggerSink: { write() {} }, connectedAccounts: createStablePluginConnectedAccountsHost(installed.owner) }),
+            resolveHostBinding: createTargetActionHostBindingResolver({ createServiceBinding: (generation, id) => createPluginInvocationServiceBinding(generation, id) }),
+        });
+        const input = { credentialRef: reviewedAccount };
+        const actionId = formatQualifiedPluginActionId(action);
+        const context = { surface: 'ui', runtimeAccountId: 'guest', machineAdmission: { actorAccountId: 'guest',
+            custodianAccountId: 'installed', machineId: 'fixture-machine', installationId: 'fixture-installation',
+            role: 'use', encryptionMode: 'plain' } } as const;
+        const connectedAccount = { account: reviewedAccount, ownerAccountId: 'guest' };
+        const due = (preparedInput = input, reviewed = connectedAccount) => invokeHostReviewedChildV1({
+            parent: { actionId: 'workflow.trigger.add', input: { fixedReadReview: { steps: [
+                { actionId: 'session.work_state.get', input: { sessionId: 'source-session' }, connectedAccount: null },
+                { actionId, input, connectedAccount: reviewed },
+            ] } } },
+            context,
+            approvedBy: { accountId: reviewed.ownerAccountId },
+            child: { action, input: preparedInput, role: 'weekly-source-read' },
+            execute: (_envelope, approvalContext) => target.invoke({ ...action, surface: 'ui', input: preparedInput, approvalContext }),
+        });
+        await expect(due()).resolves.toEqual({ status: 'executed', value: { used: 'Bearer guest:reviewed-provider-account' } });
+        guestSelection = { service, accountId: 'replacement-provider-account' };
+        const replacementInput = { credentialRef: guestSelection };
+        await expect(due(replacementInput)).resolves.toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
+        guestSelection = reviewedAccount;
+        const installedApproval = { account: reviewedAccount, ownerAccountId: 'installed' };
+        await expect(due(input, installedApproval)).resolves.toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
+        guestSelection = null;
+        await expect(due()).resolves.toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
+        expect(provider).toHaveBeenCalledTimes(1);
+        expect(guest.materializeAccount).toHaveBeenCalledTimes(1);
+        expect(installed.readStore).not.toHaveBeenCalled();
+        expect(installed.materializeAccount).not.toHaveBeenCalled();
     });
 
     it('does not dispatch a Connected Accounts Action after its occurrence retires', async () => {
@@ -4264,7 +4392,7 @@ describe('buildTargetActionInvocationRegistry', () => {
         stored.state.environment.content.definition = definition;
         stored.state.receipt.content.sourceIntent = definition;
         const input = { ...stored.input, ...(role === 'deploy' ? { sourceIntent: definition } : {}) };
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const link = stored.state.environment.targetLinks[0]!.targetLink;
         link.machineId = 'runtime'; link.installationId = 'runtime-installation';
         const host = { ...stored.host, machineId: 'runtime', installationId: 'runtime-installation',
@@ -4279,7 +4407,7 @@ describe('buildTargetActionInvocationRegistry', () => {
         // Installed identity, signed Home transport and executable resolution are
         // genuine system boundaries; the role, source, facade and Exec owners stay real.
         const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: host.installationId, createdAt: 1, publicKey: encodeBase64(keys.publicKey, 'base64url'),
+            installationId: host.installationId, createdAt: 1, publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'),
             privateKey: encodeBase64(keys.secretKey, 'base64url') });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const requests: unknown[] = [];

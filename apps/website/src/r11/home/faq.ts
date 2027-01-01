@@ -21,7 +21,7 @@ export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<s
     ] },
     { id: 'code', q: 'Is my code sent anywhere?', a: [
         'Your code stays on your computer. The agent reads and writes files locally; what syncs is the conversation and the session state needed to show you the same session on another device.',
-        'That sync is end-to-end encrypted by default: content is encrypted on your device and the server stores ciphertext it cannot read. Message ids, timestamps, device ids and session ids are metadata and are not encrypted. There is also an explicit plaintext mode for people who want server-readable content: it is opt-in, it is labelled, and it is not the default.',
+        'That sync is end-to-end encrypted by default: content is encrypted on your device and the server stores ciphertext it cannot read. Message ids, timestamps, device ids and session ids are metadata and are not encrypted. A Personal Home works differently: it stores your conversations unencrypted on your own computer, so search works there. On any other server, plaintext is opt-in and labelled.',
         'Run <code>happier home create</code> to create a Personal Home on your computer (or <code>--ssh user@host</code> on a trusted remote computer), so the Home data stays on infrastructure you control.',
     ] },
     { id: 'others', q: 'Can anyone else see my sessions?', a: [
@@ -45,7 +45,7 @@ export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<s
         'This works on your own computer, once it has reached your Home before, with the agent’s own sign-in there. A sign-in you connected to Happier, a Project with a saved setup and starts from your phone need the Home, so they wait until it answers.',
     ] },
     { id: 'agents', q: 'Which agents does Happier support?', a: [
-        `${NAMED_AGENTS.length} coding agents ship as built-ins, including Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot, Qwen, Kimi, Auggie, Kilo, Kiro, Pi and Grok. Beyond those, the Custom ACP backend takes any CLI that speaks the Agent Client Protocol, and once you have defined it, it appears in the agent picker next to the built-ins.`,
+        `${NAMED_AGENTS.length} coding agents ship as built-ins, including Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot, Qwen, Kimi, Auggie, Kilo, Kiro, Pi and Grok. Dozens more, such as goose, Amp and Cline, come from the public ACP Registry with one press, and the Custom ACP backend takes any other CLI that speaks the Agent Client Protocol, and once you have defined it, it appears in the agent picker next to the built-ins.`,
         'Happier does not bundle the agent CLIs. It detects what is installed on the computer you selected and shows you the rest: each agent’s settings page reports detection status and can run a best-effort installer on that computer if you want it to. Not every agent supports every Happier feature, either; session handoff, for one, depends on the agent runtime, including Claude Code, OpenCode and Codex.',
     ] },
     { id: 'plan', q: 'Does it work with my Claude or Codex subscription?', a: [
@@ -113,7 +113,7 @@ export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<s
         'The tablet layout is the useful part: the embedded terminal defaults to a docked bottom panel on tablet-sized screens, the way it does on the web, instead of the single-focus presentation phones get. An iPad and a keyboard is a genuinely reasonable place to review a diff and steer a session.',
     ] },
     { id: 'workComputer', q: 'Can I use it on a work computer?', a: [
-        'Technically, easily: it is public source you can read before you run it, session content is end-to-end encrypted by default, and you can create a Personal Home inside your own network with <code>happier home create</code>. That covers much of what a security review asks.',
+        'Technically, easily: it is public source you can read before you run it, and session content is end-to-end encrypted by default with Happier Cloud or your own relay. Or keep it inside your own network: <code>happier home create</code> creates a Personal Home, which stores it unencrypted on your own computer. That covers much of what a security review asks.',
         'Organisationally, ask first. Your employer may have rules about what runs on the endpoint, and your provider agreement may have rules about connecting a work account to third-party tooling. Neither of those is a question a marketing page can answer for you: check them before you connect a work account, not after.',
     ] },
 ];

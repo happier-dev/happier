@@ -107,6 +107,9 @@ export type PluginArtifactFileSet = ReadonlyMap<string, Uint8Array>;
 /** Producer-owned safe codes; private transport messages never leave the adapter. */
 export type PluginArtifactSourceFailureCode = string;
 
+/** The App server retired a hosted asset addressed by this loaded App build. */
+export const APP_EXACT_ASSET_GONE = 'app_exact_asset_gone';
+
 export class PluginArtifactSourceError extends Error {
     constructor(readonly code: PluginArtifactSourceFailureCode, readonly reason?: string) {
         super(code);
@@ -151,7 +154,7 @@ export type PluginSelectedArtifactLeaseFileResult =
     | Readonly<{
         kind: 'unavailable';
         code: 'artifact_file_not_declared' | 'artifact_lease_revoked' | 'artifact_lease_files_released'
-            | 'artifact_source_unavailable' | 'artifact_source_integrity_invalid';
+            | 'artifact_source_unavailable' | 'artifact_source_integrity_invalid' | typeof APP_EXACT_ASSET_GONE;
     }>;
 
 export type PluginSelectedArtifactLease = Readonly<{
@@ -1107,10 +1110,16 @@ export async function acquirePluginSelectedArtifactLease(input: Readonly<{
         if (typeof record.bytes !== 'function') {
             return Object.freeze({ kind: 'available', file: record.file, bytes: new Uint8Array(record.bytes) });
         }
-        const sourceBytes = await awaitArtifactWork(record.bytes().catch(() => null), cancellation.signal);
+        const result = await awaitArtifactWork(record.bytes().catch((error: unknown) => (
+            error instanceof PluginArtifactSourceError ? error : null
+        )), cancellation.signal);
         if (!isCurrent()) return Object.freeze({ kind: 'unavailable', code: 'artifact_lease_revoked' });
         if (!files) return Object.freeze({ kind: 'unavailable', code: 'artifact_lease_files_released' });
-        if (!sourceBytes) return Object.freeze({ kind: 'unavailable', code: 'artifact_source_unavailable' });
+        if (result === null || result instanceof PluginArtifactSourceError) {
+            const code = result?.code === APP_EXACT_ASSET_GONE ? result.code : 'artifact_source_unavailable';
+            return Object.freeze({ kind: 'unavailable', code });
+        }
+        const sourceBytes = result;
         if (sourceBytes.byteLength !== record.file.byteSize) {
             return Object.freeze({ kind: 'unavailable', code: 'artifact_source_integrity_invalid' });
         }

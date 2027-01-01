@@ -426,11 +426,11 @@ export function projectWelcomeEntryViewModel(
     };
 }
 
-/** The product's promises, without end-to-end encryption on a Home whose new Accounts don't get it. */
+/** The product's promises. End-to-end encryption is one of them only where a verified Home gives it to new Accounts. */
 function welcomeTrustLine(options: WelcomeHomeFacts): string {
     const encryption = options.verifiedServerFeatures?.snapshot.features.capabilities.encryption;
-    return encryption && resolveEffectiveDefaultAccountEncryptionMode(encryption.storagePolicy, encryption.defaultAccountMode) === 'plain'
-        ? t('welcome.welcomeTrustLinePlain') : t('welcome.welcomeTrustLine');
+    return encryption && resolveEffectiveDefaultAccountEncryptionMode(encryption.storagePolicy, encryption.defaultAccountMode) === 'e2ee'
+        ? t('welcome.welcomeTrustLine') : t('welcome.welcomeTrustLinePlain');
 }
 
 /**

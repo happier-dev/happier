@@ -50,10 +50,12 @@ type CodexEngine = SimulatedEngine & {
     permissionRequests(method: string): readonly Record<string, unknown>[];
     requestCommandApproval(params: Record<string, unknown>): Promise<unknown>;
     requestUserInput(questions: unknown[]): Promise<unknown>;
+    setGoal(goal: Record<string, unknown>): Promise<unknown>;
     endConnection(): void;
     finishWithoutTerminal(): void;
     openChildModelRequest(threadId: string, turnId: string, interruptible: boolean): { aborted(): boolean; receivedInterrupt(): boolean; settle(): void };
     emitStdout(line: string): void;
+    startGoalTurn(owner?: string): Promise<Readonly<{ settings: Record<string, unknown>; turnId: string; finish(): Promise<void> }>>;
     failTurn(message: string): void;
   };
 };
@@ -62,9 +64,9 @@ type CodexEngine = SimulatedEngine & {
 export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void,
   stdioMaxFrameBytes?: number, connectedAccount = false,
   fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
-    'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure' | 'observer'
+    'nativeVersion' | 'configRequirements' | 'initializeConfigWarning' | 'threadSettingsUpdateFailure' | 'nativeProcessResult' | 'threadStartFailure' | 'reviewerUpdateFailure' | 'observer'
     | 'threadStartModel' | 'threadResumeModel' | 'configuredModel' | 'collaborationModeListResponse' | 'collaborationModeListFailure'
-    | 'reportResumedCollaborationMode'>
+    | 'reportResumedCollaborationMode' | 'threadOpenFailure' | 'beforeConfigReadResponse' | 'onBackgroundTerminalsClean' | 'turnStartFailure' | 'goalRead' | 'goalSetEcho' | 'beforeGoalSetResponse'>
     & Readonly<{ personalMcp?: boolean; sessionBridge?: boolean }>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let readThreadConfig: () => Record<string, unknown> | undefined = () => undefined;
@@ -86,7 +88,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   let deferredSteer: { response?: Promise<void>; sent(): void } | undefined;
   const recordedThreads = new Set<string>();
   const childModelRequests = new Map<string, { turnId: string; abort: AbortController; interruptible: boolean }>();
-  await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
+  await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification, startGoalTurn }) => {
     if (fixtureOptions?.personalMcp) {
       await writeFile(join(directory, 'config.toml'), '[mcp_servers.happier]\nurl = "http://127.0.0.1:49152/mcp"\n');
     }
@@ -182,6 +184,19 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         permissionRequests: sent,
         endConnection() { readNative().socket.terminate(); },
         emitStdout(line) { readNative().socket.send(line); },
+        async startGoalTurn(owner) {
+          const { threadId } = readNative();
+          if (owner !== undefined) emitNotification('thread/goal/updated', { threadId, goal: {
+            threadId, objective: `Goal set by ${owner}`, status: 'active',
+            tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1,
+          } });
+          const { settings, turnId } = startGoalTurn(threadId);
+          return {
+            settings,
+            turnId,
+            finish: async () => emitNotification('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } }),
+          };
+        },
         get prompts() {
           if (connectedAccount && readTurnStarts().length > 0 && !sent('account/login/start').some(params =>
             params.type === 'chatgptAuthTokens' && params.chatgptAccountId === CONNECTED_ACCOUNT_ID)) {
@@ -283,6 +298,10 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
           const { threadId, turnId } = readNative();
           return requestNative('item/tool/requestUserInput', { threadId, turnId, itemId: 'native-question', questions });
         },
+        setGoal(goal) {
+          const { threadId } = readNative();
+          return requestNative('thread/goal/set', { threadId, ...goal });
+        },
         refuseStart(reason) { refusal = reason || null; },
         loseNextAnswer(activityBeforeRefusal) {
           if (activityBeforeRefusal) activityBeforeRefusalAt = readTurnStarts().length + 1;
@@ -340,6 +359,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       { name: 'Default', mode: 'default', model: null, reasoning_effort: null },
     ] },
     ...fixtureOptions,
+    get threadSettingsUpdateFailure() { return fixtureOptions?.threadSettingsUpdateFailure; },
     get collaborationModeListFailure() { return fixtureOptions?.collaborationModeListFailure; },
     get threadStartFailure() {
       if (fixtureOptions?.personalMcp && readThreadConfig()?.['mcp_servers.happier.command']) {

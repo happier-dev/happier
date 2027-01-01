@@ -330,6 +330,7 @@
   "plugins.triage.publication.rejected.changed": "Эта попытка пропущена, так как pull request изменился",
   "plugins.triage.publication.result.published": "Ревью опубликовано",
   "plugins.triage.publication.result.partial": "Ревью опубликовано частично",
+  "plugins.triage.publication.result.none": "Ревью не опубликовано",
   "plugins.triage.publication.result.unknown": "Результат публикации неизвестен",
   "plugins.triage.publication.result.unreadable": "Результат публикации не читается",
   "plugins.triage.publication.result.commentsOne": "На {forge} опубликован 1 комментарий.",

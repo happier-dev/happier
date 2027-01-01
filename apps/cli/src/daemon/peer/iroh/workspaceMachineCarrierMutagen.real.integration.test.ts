@@ -20,7 +20,7 @@ import { createReadStream } from 'node:fs';
 import { access, mkdir, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -242,7 +242,7 @@ function createGrantMint(
       aud: 'happier-daemon-route-grant' as const,
       proofKind: kind,
     };
-    const signature = tweetnacl.sign.detached(
+    const signature = signMlDsa65(
       Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
       signingSecretKey,
     );
@@ -251,7 +251,7 @@ function createGrantMint(
       payload,
       signature: {
         keyId: 'mutagen-composed-signing-key',
-        alg: 'Ed25519' as const,
+        alg: 'ml-dsa-65' as const,
         valueBase64Url: base64url(signature),
       },
     };
@@ -407,7 +407,7 @@ describe('production handoff -> Mutagen manager -> broker -> controller -> nativ
       else await testController.forceRelayOnly();
       const native = createIrohNodeNativeModule(rawAddon);
       const nativeStartMachineTunnel = vi.spyOn(native, 'startMachineTunnel');
-      const signingKeyPair = tweetnacl.sign.keyPair();
+      const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
       const trustRoots = [{
         keyId: 'mutagen-composed-signing-key',
         publicKey: base64url(signingKeyPair.publicKey),

@@ -22,6 +22,24 @@ import {
     type SessionContentAvailability,
 } from './encryptedContentAvailability';
 
+type SessionRouteDocumentRequirement = 'current' | 'opened';
+
+function canOpenWhileMetadataReconciles(
+    session: Readonly<{
+        metadataLayoutVersion?: number;
+        metadataVersion?: number;
+        [SESSION_LIST_DOCUMENT_ADMISSION]?: SessionListDocumentAdmission;
+    }>,
+): boolean {
+    const admission = session[SESSION_LIST_DOCUMENT_ADMISSION];
+    // Owner metadata hints can announce a revision without its documents. A
+    // layout change can withdraw fields and still requires a current read.
+    return admission !== undefined && admission.metadataAudience === 'owner'
+        && admission.metadataLayoutVersion === 1
+        && (admission.observedMetadataLayoutVersion ?? admission.metadataLayoutVersion) === 1
+        && hasNewerObservedSessionMetadata(session);
+}
+
 type SessionRouteDataCandidate = Readonly<{
     metadataLayoutVersion?: number;
     metadataProjection?: Session['metadataProjection'];
@@ -36,21 +54,26 @@ type SessionRouteDataCandidate = Readonly<{
     [SESSION_LIST_DOCUMENT_ADMISSION]?: SessionListDocumentAdmission;
 }> | null | undefined;
 
-/** A full publication must cover the currently observed row without crossing document custody. */
+/** Compare a full publication to the scoped row; route presentation can open while metadata reconciles. */
 export function isHydratedSessionCurrentForListState(
     session: Pick<Session, 'id' | 'seq' | 'updatedAt' | 'metadataLayoutVersion' | 'metadataVersion' | 'agentStateVersion' | 'archivedAt' | 'currentStorageState' | typeof SESSION_LIST_DOCUMENT_ADMISSION>,
     getCurrentSessionListRenderable: ((sessionId: string) => SessionListRenderableSession | null | undefined) | undefined,
     sessionPublicationUpdatedAt = session.updatedAt,
     publicationObservation?: Readonly<{ accountId: string; cursor: number | undefined }>,
+    documentRequirement: SessionRouteDocumentRequirement = 'current',
 ): boolean {
     if (!getCurrentSessionListRenderable) return true;
     const currentRenderable = getCurrentSessionListRenderable(session.id);
     if (!currentRenderable) return false;
     const observedAdmission = currentRenderable[SESSION_LIST_DOCUMENT_ADMISSION];
     if (observedAdmission && !areSessionListDocumentAdmissionsEqual(session[SESSION_LIST_DOCUMENT_ADMISSION], observedAdmission)) return false;
-    if (hasNewerObservedSessionMetadata({ ...session, [SESSION_LIST_DOCUMENT_ADMISSION]: observedAdmission })) return false;
+    const canOpenBeforeRowObservations = documentRequirement === 'opened' && observedAdmission !== undefined
+        && (observedAdmission.observedMetadataLayoutVersion ?? observedAdmission.metadataLayoutVersion) === 1
+        && canOpenWhileMetadataReconciles(session);
+    if (!canOpenBeforeRowObservations
+        && (hasNewerObservedSessionMetadata({ ...session, [SESSION_LIST_DOCUMENT_ADMISSION]: observedAdmission })
+            || (observedAdmission?.observedAgentStateVersion ?? currentRenderable.agentStateVersion) > session.agentStateVersion)) return false;
     if (!observedAdmission && currentRenderable.metadataVersion > session.metadataVersion) return false;
-    if ((observedAdmission?.observedAgentStateVersion ?? currentRenderable.agentStateVersion) > session.agentStateVersion) return false;
     if (currentRenderable.seq > session.seq) return false;
     if (readSessionFullPublicationUpdatedAt({ id: session.id, serverId: currentRenderable.serverId }) > sessionPublicationUpdatedAt) {
         // A completed external snapshot reports the source's recency, which can
@@ -64,7 +87,8 @@ export function isHydratedSessionCurrentForListState(
             || observed.serverObservationCursor === undefined
             || publicationObservation.cursor < observed.serverObservationCursor) return false;
     }
-    if (!classifySessionTupleApplyCurrentness(currentRenderable, session).fullyCurrent) return false;
+    const tupleCurrentness = classifySessionTupleApplyCurrentness(currentRenderable, session);
+    if (!tupleCurrentness.metadataCurrent || (!tupleCurrentness.agentStateCurrent && !canOpenBeforeRowObservations)) return false;
     return (currentRenderable.archivedAt ?? null) === (session.archivedAt ?? null);
 }
 
@@ -93,6 +117,22 @@ export function hasAuthoritativeSessionRouteData(
     session: SessionRouteDataCandidate,
     options?: Readonly<{ hasSessionEncryption: boolean }>,
 ): boolean {
+    return hasSessionRouteData(session, 'current', options);
+}
+
+/** A page can open a complete publication while same-layout document revisions reconcile. */
+export function hasOpenedSessionRouteData(
+    session: SessionRouteDataCandidate,
+    options?: Readonly<{ hasSessionEncryption: boolean }>,
+): boolean {
+    return hasSessionRouteData(session, 'opened', options);
+}
+
+function hasSessionRouteData(
+    session: SessionRouteDataCandidate,
+    documentRequirement: SessionRouteDocumentRequirement,
+    options: Readonly<{ hasSessionEncryption: boolean }> | undefined,
+): boolean {
     // A presentation reconstruction has no full documents, even when its source row
     // retained opened-version witnesses or a settled unavailable display answer.
     if (!session || session.metadataProjection === 'displayOnly') return false;
@@ -104,14 +144,15 @@ export function hasAuthoritativeSessionRouteData(
     // Markerless values retain the existing internal full-publication contract. Compact
     // and cached display ingress writes list rows; B1 document readers attach custody.
     if (admission) {
+        const requireCurrentDocuments = documentRequirement === 'current' || !canOpenWhileMetadataReconciles(session);
         // Display/cache custody proves only opened metadata. Route controls also need the
         // actual Agent-state document, including an explicitly opened null/privacy redaction.
         if (typeof session.metadataVersion !== 'number' || typeof session.agentStateVersion !== 'number'
             || !hasCurrentSessionListDisplayMetadata({ ...session, metadata: session.metadata,
                 metadataVersion: session.metadataVersion, encryptionMode: session.encryptionMode ?? undefined })
-            || hasNewerObservedSessionMetadata(session)
             || admission.openedAgentStateVersion !== session.agentStateVersion
-            || session.agentStateVersion < (admission.observedAgentStateVersion ?? session.agentStateVersion)) return false;
+            || (requireCurrentDocuments && (hasNewerObservedSessionMetadata(session)
+                || session.agentStateVersion < (admission.observedAgentStateVersion ?? session.agentStateVersion)))) return false;
     }
     if (options && session.encryptionMode !== 'plain' && !options.hasSessionEncryption) return false;
     if (metadataLayoutVersion === 0) {

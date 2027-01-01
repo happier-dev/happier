@@ -138,7 +138,7 @@ describe('VoiceTranscriptProjector', () => {
         expect(received).toHaveLength(1);
         const message = received[0]!;
         if (message.kind !== 'user-text' && message.kind !== 'agent-text') throw new Error('Voice turn must remain text');
-        expect(resolveTranscriptMessageDisplayText(message)).toMatchObject({ text: input.text, isVoiceAgentTurn: true });
+        expect(resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined })).toMatchObject({ text: input.text, isVoiceAgentTurn: true });
     });
 
     it('delivers one acknowledged visible continuation through the real writer and two independent transcript consumers', async () => {

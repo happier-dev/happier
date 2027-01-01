@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineMetadataKeysFixture, installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -135,7 +135,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         ['Restricted own Console statement', DATABASE_STATEMENT_RUN_ACTION_ID_V1, true, true],
         ['Full own Console statement', DATABASE_STATEMENT_RUN_ACTION_ID_V1, false, true],
     ] as const)('%s uses a one-use request and response and carries a sign-in only for Full', async (_label, actionId, restricted, own?: boolean) => {
-        const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const daemonSignKey = installationKeyPairFixture(new Uint8Array(32).fill(9));
         const statement = makeDatabaseStatementInput();
         const mounted = actionId === DATABASE_TARGETS_LIST_ACTION_ID_V1;
         const input = mounted ? {
@@ -153,7 +153,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         homes.answer(serverId, '/v1/machines', { body: { machines: [] } });
         if (own) {
             const row = { ...createPlainMachineRowFixture({ id: hostMachineId, accountId: guestAccountId }),
-                accessClass: restricted ? 'restricted' : 'full', installationId, installationPublicKey: encodeBase64(daemonSignKey.publicKey, 'base64'),
+                accessClass: restricted ? 'restricted' : 'full', installationId, installationMlDsa65PublicKey: encodeBase64(daemonSignKey.publicKey, 'base64url'),
                 access: { custodian: { accountId: guestAccountId, displayName: 'Owner' }, role: 'manage',
                     resourceMode: 'plain', accessState: 'ready' },
             };
@@ -248,7 +248,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         if (accountMode === 'e2ee') await signInToEncryptedHome();
         const actionId = DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1;
         const requestId = 'req-backup-history';
-        const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const daemonSignKey = installationKeyPairFixture(new Uint8Array(32).fill(9));
         const input = { serverId: serverIdentityId, environmentId: 'environment-1', targetLinkId: 'link-1',
             deploymentId: 'deployment-1', machineId: hostMachineId, installationId, expectedRevision: 1, configRevision: 1 };
         const result = { kind: 'history', audience: 'reader', environmentId: input.environmentId,
@@ -299,17 +299,17 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         const { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const { storage } = await import('@/sync/domains/state/storageStore');
         if (accountMode === 'e2ee') await signInToEncryptedHome();
-        const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
-        const installationPublicKey = encodeBase64(daemonSignKey.publicKey, 'base64');
+        const daemonSignKey = installationKeyPairFixture(new Uint8Array(32).fill(9));
+        const installationMlDsa65PublicKey = encodeBase64(daemonSignKey.publicKey, 'base64url');
         const access = { custodian: { accountId: guestAccountId, displayName: 'Owner' }, role: 'manage' as const,
             resourceMode: accountMode, accessState: 'ready' as const };
         const row = { ...createPlainMachineRowFixture({ id: hostMachineId, accountId: guestAccountId }),
-            installationId, installationPublicKey, access };
+            installationId, installationMlDsa65PublicKey, access };
         const priorStorage = storage.getState();
         onTestFinished(() => storage.setState(priorStorage, true));
         const opened = createMachineFixture({ id: hostMachineId, kind: 'persistent', access, storageMode: accountMode,
-            installationId, installationPublicKey,
-            metadata: createMachineMetadataFixture({ installationPublicKey: encodeBase64(daemonSignKey.publicKey, 'base64url') }) });
+            installationId, installationMlDsa65PublicKey,
+            metadata: createMachineMetadataFixture(machineMetadataKeysFixture(daemonSignKey.publicKey)) });
         storage.setState({ profileScope: account!.accountLifetime.scope, machines: { [hostMachineId]: opened },
             machineListByServerId: fromCurrentRow ? { [serverIdentityId]: [opened] } : {},
             machineListStatusByServerId: fromCurrentRow ? { [serverIdentityId]: 'idle' } : {},
@@ -392,7 +392,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
         const { createPluginSurfaceActionDispatchHandler } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
         const { createPluginSurfaceActionControls } = await import('@/components/plugins/surfaces/pluginSurfaceActionControls');
-        const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+        const daemonSignKey = installationKeyPairFixture(new Uint8Array(32).fill(11));
         const { action, input: { target } } = makeDatabaseStatementInput();
         const describeAction = parseQualifiedPluginActionId(DATABASE_DESCRIBE_ACTION_ID_V1)!;
         const environmentDatabaseTarget = { kind: 'deploymentEnvironment' as const, ...target.environment, controllerMachineId: hostMachineId };
@@ -545,7 +545,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
     });
 
     it('allows an Account automation to read the selected deployment status without sending a sign-in', async () => {
-        const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(10));
+        const daemonSignKey = installationKeyPairFixture(new Uint8Array(32).fill(10));
         const actionId = 'deployments.health.current';
         const input = { serverId: serverIdentityId, environmentId: 'env-1', targetLinkId: 'link-data-1', machineId: hostMachineId };
         const expectedAdmission = projectDeploymentReadAdmissionV1(actionId, input);

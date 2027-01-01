@@ -1,6 +1,6 @@
-import { installationXWingPublicKeyFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationXWingPublicKeyFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import tweetnacl from 'tweetnacl';
 import { beforeEach, afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1, type SignedRootActionId } from '@happier-dev/protocol/actions';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, type ExternalActionExecutionAuthorizationV1 }
@@ -39,9 +39,11 @@ import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from
 import { DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1 } from '@happier-dev/protocol';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionMachineRpcParamsDigestV1, decodeDeploymentChildExecutionV1,
-  encodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1,
-  verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionMachineRpcParamsDigestV1,
+  decodeDeploymentChildExecutionV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readOriginalActionEnvelopeMachineRpcKindV1, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -62,7 +64,7 @@ const storage = vi.hoisted(() => {
     id: string; projectSourceId: string; controllerMachineId: string; deletedAt: null; deployerMode: 'members';
   }> | null } = { publicKey: new Uint8Array(), revokedAt: null, deploymentEnvironment: null };
   const machine = () => ({ id: 'project-machine', accountId: account.id, kind: 'persistent', active: true,
-    installationId: 'project-installation', installationPublicKey: state.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(state.publicKey), revokedAt: state.revokedAt,
+    installationId: 'project-installation', installationMlDsa65PublicKey: state.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(state.publicKey), revokedAt: state.revokedAt,
     metadata: encodePlainMachineStoredContent({}), daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
     replacedByMachineId: null, account, grants: [] });
   const reader = { $executeRaw: async () => 0,
@@ -96,7 +98,7 @@ vi.mock('../../../../server/sources/storage/db', async importOriginal => ({
 const homeId = 'srv_PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP';
 const profileId = 'project-local-profile';
 const serverUrl = 'https://project-home.test';
-const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
 const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'project-owner' })).toString('base64url')}.signature`;
 const credentials = { token, encryption: null };
 const target = { kind: 'machine' as const, machineId: 'project-machine' };
@@ -257,7 +259,7 @@ describe('paired terminal Project Account Actions through CLI custody and signed
   it('carries signed Fleet Vitals admission to the exact Machine Get at Home', async () => withHome(async currentness => {
     const publication = {
       id: target.machineId, kind: 'persistent', managedMachineRef: null, active: true, activeAt: Date.now(), createdAt: 1, updatedAt: 1, seq: 1,
-      installationId: 'project-installation', installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+      installationId: 'project-installation', installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
       revokedAt: null, replacedByMachineId: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       metadata: encodePlainMachineStoredContent({ host: 'Test Machine', platform: 'linux', happyCliVersion: '0.3.0',
         homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }), metadataVersion: 1,
@@ -345,7 +347,7 @@ describe('paired terminal Project Account Actions through CLI custody and signed
       [link.contentArtifactId, { header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime' }, content: environment.targetLinks[0].content }],
       [input.contentArtifactId, { header: createDeploymentReceiptArtifactHeaderV1('Candidate', candidate.content), content: candidate.content }],
     ]);
-    const memberKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
+    const memberKeys = installationKeyPairFixture(new Uint8Array(32).fill(18));
     const deploymentHttpPaths: string[] = [];
     const codecAdmissions: boolean[] = [];
     httpBoundary((method, path, _body, headers) => {
@@ -403,7 +405,7 @@ describe('paired terminal Project Account Actions through CLI custody and signed
       return undefined;
     });
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId: 'project-installation', createdAt: 1, publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+      installationId: 'project-installation', createdAt: 1, publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(installation.secretKey).toString('base64url') });
     const signedChildren: unknown[] = [];
     currentness.server.on('connection', socket => socket.on('rpc-call', (raw: Readonly<{

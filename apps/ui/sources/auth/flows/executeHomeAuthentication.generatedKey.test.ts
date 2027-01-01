@@ -7,7 +7,7 @@ import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/acco
 import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
-import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { finishLaunchCurtain, holdLaunchCurtain } from '@/boot/launchCurtain';
 import { projectSessionBlockedSurfacePresentation } from '@/components/sessions/shell/sessionBlockedSurfaceState';
@@ -26,6 +26,7 @@ import { executeHomeAuthentication } from './executeHomeAuthentication';
 import { scheduleCreatedAccountPqEnrollment } from './scheduleCreatedAccountPqEnrollment';
 
 installTokenStorageWebPlatformMocks();
+installTokenStorageTestIsolation('generated_key_auth');
 const browserStorage = await vi.hoisted(async () => {
   // Real Home persistence captures its browser backend while the owner loads.
   const { installLocalStorageMock } =
@@ -712,48 +713,46 @@ describe('generated-key provisioning on a Plain Home', () => {
     }
   });
 
-  it('follows the newest enrollment when either Account setup finishes first', async () => {
+  it.each(['older', 'newer'] as const)('follows the newest enrollment when the %s Account setup finishes first', async (firstFinisher) => {
     finishLaunchCurtain();
-    for (const firstFinisher of ['older', 'newer'] as const) {
-      const accountId = `overlapping-setup-${firstFinisher}`;
-      const home = installHome('e2ee', accountId);
-      const loginWithCredentials = async (credentials: AuthCredentials) => {
-        expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, credentials)).toBe(true);
-        return { kind: 'completed' as const };
-      };
-      await executeHomeAuthentication({ request, loginWithCredentials, returnTo: '/' });
-      const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId });
-      if (!credentials) throw new Error('Expected the new Account to be signed in');
+    const accountId = `overlapping-setup-${firstFinisher}`;
+    const home = installHome('e2ee', accountId);
+    const loginWithCredentials = async (credentials: AuthCredentials) => {
+      expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, credentials)).toBe(true);
+      return { kind: 'completed' as const };
+    };
+    await executeHomeAuthentication({ request, loginWithCredentials, returnTo: '/' });
+    const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId });
+    if (!credentials) throw new Error('Expected the new Account to be signed in');
 
-      const scope = { serverId: homeId, accountId };
-      const target = { canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId };
-      const olderHome = createDeferred<null>();
-      const newerHome = createDeferred<typeof target>();
-      const older = scheduleCreatedAccountPqEnrollment({ serverId: homeId, resolveHome: () => olderHome.promise }, credentials.token);
-      expect(readAccountPqSelfEnrollment(scope)).toEqual({ status: 'enrolling' });
-      let settled = false;
-      const waiting = waitForAccountPqSelfEnrollment(scope).then(() => { settled = true; });
-      const newer = scheduleCreatedAccountPqEnrollment({ serverId: homeId, resolveHome: () => newerHome.promise }, credentials.token);
-      try {
-        if (firstFinisher === 'older') {
-          olderHome.resolve(null);
-          await older;
-          await setImmediate();
-          expect.soft(settled, 'the retired run completed first').toBe(false);
-          expect.soft(readAccountPqSelfEnrollment(scope)).toEqual({ status: 'enrolling' });
-        }
-        newerHome.resolve(target);
-        await newer;
-        await setImmediate();
-        expect.soft(settled, 'the current run completed').toBe(true);
-        expect(home.enrolled()).toBe(true);
-      } finally {
+    const scope = { serverId: homeId, accountId };
+    const target = { canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId };
+    const olderHome = createDeferred<null>();
+    const newerHome = createDeferred<typeof target>();
+    const older = scheduleCreatedAccountPqEnrollment({ serverId: homeId, resolveHome: () => olderHome.promise }, credentials.token);
+    expect(readAccountPqSelfEnrollment(scope)).toEqual({ status: 'enrolling' });
+    let settled = false;
+    const waiting = waitForAccountPqSelfEnrollment(scope).then(() => { settled = true; });
+    const newer = scheduleCreatedAccountPqEnrollment({ serverId: homeId, resolveHome: () => newerHome.promise }, credentials.token);
+    try {
+      if (firstFinisher === 'older') {
         olderHome.resolve(null);
-        newerHome.resolve(target);
-        await Promise.all([older, newer, waiting]);
+        await older;
+        await setImmediate();
+        expect.soft(settled, 'the retired run completed first').toBe(false);
+        expect.soft(readAccountPqSelfEnrollment(scope)).toEqual({ status: 'enrolling' });
       }
-      expect.soft(readAccountPqSelfEnrollment(scope)).toEqual({ status: 'enrolled' });
+      newerHome.resolve(target);
+      await newer;
+      await setImmediate();
+      expect.soft(settled, 'the current run completed').toBe(true);
+      expect(home.enrolled()).toBe(true);
+    } finally {
+      olderHome.resolve(null);
+      newerHome.resolve(target);
+      await Promise.all([older, newer, waiting]);
     }
+    expect.soft(readAccountPqSelfEnrollment(scope)).toEqual({ status: 'enrolled' });
   });
 
   it('re-prepares enrollment after launch if an installation joins during the first proof', async () => {

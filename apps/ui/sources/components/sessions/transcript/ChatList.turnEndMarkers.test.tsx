@@ -77,6 +77,7 @@ const { useHydrateSessionForRoute } =
 const { useSessionViewShellSession } =
   await import('../shell/sessionViewStableSession');
 const { ChatList } = await import('./ChatList');
+const { PresentedSessionTaskItemsContext } = await import('@/components/sessions/work/sessionWorkTaskItems');
 const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
 const { AppSessionTranscriptSourceProvider } =
   await import('./source/appSessionTranscriptSource');
@@ -131,6 +132,7 @@ const withInterruptedTurn = (code: string) =>
       source: code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE ? 'dependency_failure' : 'stream_error',
       occurredAt: T0 + 140_000, agentId: 'cursor',
     },
+    ...(code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE ? { agentTurnId: 'cursor-run-b' } : {}),
     transcriptAnchors: { startUserMessageSeq: 3, userMessageSeqs: [3] },
   } : turn),
 });
@@ -215,6 +217,20 @@ const messages = [
   } satisfies SessionMessageV1,
   agentText(4, 'Starting on attachments.'),
 ];
+
+const taskWorkedFor = (serverId: string) => ({
+  sessionId, scope: { serverId, accountId: 'reader' }, items: null,
+  links: [{ key: 'task', title: 'Keep every draft', href: '/task', works: true }],
+}) as never;
+/** Everything drawn, in order: the Task's line belongs to the first message's row, not to the list's header above the free room. */
+function expectTaskRightAboveTheFirstMessage(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  const [line, ...doubled] = screen.findAllHostsByTestId('transcript-session-task');
+  expect(doubled).toEqual([]);
+  const row = screen.root.findAll((node) => typeof node.type === 'string' && String(node.props.testID ?? '').startsWith('transcript-item-'))[0]!;
+  const hostParent = (node: typeof row): typeof row => typeof node.parent!.type === 'string' ? node.parent! : hostParent(node.parent!);
+  expect(line && hostParent(line)).toBe(hostParent(row));
+  expect(screen.getTextContent()).toMatch(/Keep every draft\W+Make composer drafts persist/);
+}
 
 type PoolScenario =
   | 'answered continuation' | 'reopened continuation' | 'older page' | 'successive moves'
@@ -321,6 +337,7 @@ describe('Session open → settled turns and read cursor → transcript markers'
     cutOff: boolean;
     disconnected?: boolean;
     answerSaveFailed?: boolean;
+    answerRun?: 'same' | 'other';
     poolScenario?: PoolScenario;
   }> = [
     { showTurnDuration: true, turnsAtOpen: true, cutOff: false },
@@ -334,6 +351,8 @@ describe('Session open → settled turns and read cursor → transcript markers'
     { showTurnDuration: true, turnsAtOpen: false, cutOff: true },
     { showTurnDuration: false, turnsAtOpen: true, cutOff: true, disconnected: true },
     { showTurnDuration: false, turnsAtOpen: true, cutOff: true, answerSaveFailed: true },
+    { showTurnDuration: false, turnsAtOpen: true, cutOff: true, answerSaveFailed: true, answerRun: 'same' },
+    { showTurnDuration: false, turnsAtOpen: true, cutOff: true, answerSaveFailed: true, answerRun: 'other' },
     ...([
       'answered continuation', 'reopened continuation', 'older page', 'successive moves',
       'waiting for the reset', 'unfinished continuation', 'completed without a reply', 'unrelated answer', 'intervening message', 'intervening Stop',
@@ -341,8 +360,8 @@ describe('Session open → settled turns and read cursor → transcript markers'
       .map(poolScenario => ({ showTurnDuration: true, turnsAtOpen: true, cutOff: false, disconnected: false, poolScenario })),
   ];
   it.each(cases)(
-    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen, answer cut off: $cutOff, cloud disconnected: $disconnected, answer save failed: $answerSaveFailed, pool: $poolScenario)',
-    async ({ showTurnDuration, turnsAtOpen, cutOff, disconnected, answerSaveFailed, poolScenario }) => {
+    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen, answer cut off: $cutOff, cloud disconnected: $disconnected, answer save failed: $answerSaveFailed, stored answer run: $answerRun, pool: $poolScenario)',
+    async ({ showTurnDuration, turnsAtOpen, cutOff, disconnected, answerSaveFailed, answerRun, poolScenario }) => {
       const pool = poolScenario ? spentKeyRecovery(poolScenario) : null;
       const issue = answerSaveFailed ? SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE
         : disconnected ? SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE : SESSION_HOST_LOST_TURN_ISSUE_CODE;
@@ -361,8 +380,12 @@ describe('Session open → settled turns and read cursor → transcript markers'
       const http = createHomeHubArtifactHttpBoundary('reader');
       let turnReads = 0;
       const olderPage = poolScenario === 'older page';
-      const allMessages = pool?.recoveryMessages ?? messages;
-      const sessionRecord = pool ? {
+      const allMessages = answerRun ? [...messages, {
+        ...agentText(5, 'Image attachments now persist with the draft.'),
+        localId: answerRun === 'same' ? 'cursor-run-b' : 'cursor-run-other',
+        transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' },
+      } satisfies SessionMessageV1] : pool?.recoveryMessages ?? messages;
+      const sessionRecord = pool || answerRun ? {
         ...wireSession(sessionId),
         seq: allMessages.at(-1)!.seq,
         latestTurnId: turns.latestTurnId,
@@ -445,10 +468,12 @@ describe('Session open → settled turns and read cursor → transcript markers'
             sessionId={sessionId}
             serverId={serverId}
           >
-            <ChatList
-              session={session}
-              sessionSurfaceKey={sessionAddressKey({ sessionId, serverId })}
-            />
+            <PresentedSessionTaskItemsContext.Provider value={taskWorkedFor(serverId)}>
+              <ChatList
+                session={session}
+                sessionSurfaceKey={sessionAddressKey({ sessionId, serverId })}
+              />
+            </PresentedSessionTaskItemsContext.Provider>
           </AppSessionTranscriptSourceProvider>
         ) : null;
       }
@@ -501,14 +526,17 @@ describe('Session open → settled turns and read cursor → transcript markers'
           .includes('marker:transcript-marker:turn-end:turn-a');
         if (olderPage) {
           expect(rendered.getTextContent()).not.toContain('Continue where you left off');
+          expect(rendered.findAllHostsByTestId('transcript-session-task')).toEqual([]);
           await act(async () => { await sync.loadOlderMessages(sessionId); });
           await flushHookEffects({ cycles: 40 });
           expect(rendered.getTextContent()).toContain('Continue where you left off');
           expect(rendered.getTextContent()).not.toContain('Make composer drafts persist per session.');
           expect(stoppedTurn()).toBe(false);
+          expect(rendered.findAllHostsByTestId('transcript-session-task')).toEqual([]);
           await act(async () => { await sync.loadOlderMessages(sessionId); });
           await flushHookEffects({ cycles: 40 });
           expect(rendered.getTextContent()).toContain('Make composer drafts persist per session.');
+          expectTaskRightAboveTheFirstMessage(rendered);
         }
         expect(rendered.findAllHostsByTestId('transcript-event-connected-service-account-switch'))
           .toHaveLength(poolScenario === 'successive moves' ? 2 : 1);
@@ -536,7 +564,8 @@ describe('Session open → settled turns and read cursor → transcript markers'
           | undefined,
       );
       const messageRows = rows.filter((row) => !row.startsWith('marker:'));
-      expect(messageRows).toHaveLength(4);
+      expect(messageRows).toHaveLength(answerRun ? 5 : 4);
+      expectTaskRightAboveTheFirstMessage(screen);
       // Message rows keep transcript order; seq N is the Nth message row.
       const at = (seq: number) => rows.indexOf(messageRows[seq - 1]!);
       const newIndex = rows.indexOf('marker:transcript-marker:new');
@@ -546,6 +575,15 @@ describe('Session open → settled turns and read cursor → transcript markers'
       const turnA = rows.indexOf('marker:transcript-marker:turn-end:turn-a');
       const turnB = rows.indexOf('marker:transcript-marker:turn-end:turn-b');
       if (cutOff) {
+        if (answerRun) {
+          expect(screen.getTextContent()).toContain('Image attachments now persist with the draft.');
+        }
+        if (answerRun === 'same') {
+          expect(screen.getTextContent()).not.toContain("Happier couldn't save this answer");
+          expect(turnB).toBe(-1);
+          expect(screen.findAllHostsByTestId('transcript-turn-failure-retry')).toHaveLength(0);
+          return;
+        }
         if (answerSaveFailed) {
           expect(screen.getTextContent()).toContain(
             "Happier couldn't save this answer when it arrived. Cursor still has it. After this Session stops, reopening it can load the answer if you haven't sent anything newer.",

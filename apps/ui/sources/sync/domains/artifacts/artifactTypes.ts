@@ -1,8 +1,8 @@
 import type { ApprovalRequestPublicRead } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
-import type { ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
+import type { ArtifactBodyEditionFactsV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactBodyEnvelopeV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
-import type { ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { ArtifactAcceptedVersionsV1, ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactCallerAccessV1, ArtifactHttpLockedListItemV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -17,7 +17,7 @@ import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/review
 /** Authorized opened bytes for the opaque local frame. */
 export type ArtifactHtmlPreview = Readonly<{ bundle: ArtifactHtmlBundleV1 }>;
 
-export type ArtifactBodyInput = ArtifactBodyV1 | null | Readonly<{ bytes: Uint8Array; mime: string }>;
+export type ArtifactBodyInput = ArtifactBodyV1 | null | Readonly<{ bytes: Uint8Array; mime: string } & ArtifactBodyEditionFactsV1>;
 
 /**
  * Encrypted artifact from API
@@ -60,7 +60,13 @@ export interface Artifact {
 /** Team discovery can retain an admitted row without disclosing unavailable content or key envelopes. */
 export type ArtifactLockedListItem = ArtifactHttpLockedListItemV1;
 
-export type ArtifactListItem = Artifact | ArtifactLockedListItem;
+type ArtifactListAcceptance = Readonly<{
+    /** An omitted projection is unknown. An empty projection means there are no accepted versions. */
+    acceptedVersions?: Readonly<ArtifactAcceptedVersionsV1>;
+}>;
+
+export type ArtifactReadableListItem = Artifact & ArtifactListAcceptance;
+export type ArtifactListItem = ArtifactReadableListItem | ArtifactLockedListItem;
 
 type LockedArtifact = Extract<DecryptedArtifact, { isDecrypted: false }>;
 
@@ -142,8 +148,9 @@ export interface DecryptedArtifactBase {
     /** Target-bound public read for Session presentation only. */
     embeddedPublicApproval?: ApprovalRequestPublicRead;
     provenance?: ArtifactRevisionProvenanceV1;
-    bodySavedBy?: ArtifactBodySavedByV1;
-    /** The one Account the Home saw write this content. Exact reads only. */
+    /** `provenance` was read with this row from the Home, and every part of it came and opened. */
+    detailsOpened?: true;
+      /** The one Account the Home saw write this content. Exact reads only. */
     bodyWrittenBy?: string;
     /** What the exact approval revision's body said about its Inbox row before the body was evicted. */
     evictedOpenApprovalAdmission?: 'unreadable' | 'superseded_header_facts' | 'no_app_continuation' | 'told_by_run' | 'own_row';
@@ -177,7 +184,7 @@ export interface DecryptedArtifactBase {
  * locked branch; they are data that the current client cannot open, not missing rows.
  */
 export type DecryptedArtifact =
-    | (DecryptedArtifactBase & Readonly<{
+    | (DecryptedArtifactBase & ArtifactListAcceptance & Readonly<{
         isDecrypted: true;
         availability?: Readonly<{ kind: 'available' }>;
     }>)

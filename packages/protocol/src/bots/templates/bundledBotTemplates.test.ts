@@ -4,6 +4,8 @@ import { BotTemplateReleaseV1AuthoringSchema } from './botTemplateV1.js';
 
 describe('bundled Bot template releases', () => {
   it.each([
+    ['customer-help', 'Customer help'], ['morning-summary', 'Morning summary'],
+    ['shop-watch', 'Shop watch'], ['notes', 'Notes'],
     ['release-captain', 'Release captain'], ['pr-reviewer', 'PR reviewer'],
     ['ci-fixer', 'CI fixer'], ['dependency-gardener', 'Dependency gardener'],
     ['issue-sorter', 'Issue sorter'], ['docs-keeper', 'Docs keeper'],

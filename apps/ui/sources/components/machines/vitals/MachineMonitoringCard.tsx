@@ -103,6 +103,7 @@ export const MachineMonitoringCard = React.memo(function MachineMonitoringCard(
         <>
           <SettingCardRow
             first
+            controlIsField={editable}
             testID="machine-monitoring-mode"
             label={t('machineDetailPage.settingsTab.monitoringReads')}
             control={editable ? (

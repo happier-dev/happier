@@ -13,9 +13,7 @@ const runtimeFetchMock = vi.hoisted(() => vi.fn());
 // stays real, including the refusal cases that must issue no mutation.
 const setOptionsSpy = vi.hoisted(() => vi.fn());
 const routerReplaceSpy = vi.hoisted(() => vi.fn());
-// A cold-start deep link has no history behind it: the safe exit owner must
-// replace to the root instead of issuing a `back` that goes nowhere.
-const routerCanGoBackMock = vi.hoisted(() => vi.fn(() => false));
+const routerDismissToSpy = vi.hoisted(() => vi.fn());
 // The route reads its link from the router, and Expo Router updates a mounted
 // dynamic route's params IN PLACE. This holder is how a second link arrives.
 const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
@@ -24,7 +22,7 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({
         navigation: { setOptions: setOptionsSpy },
-        router: { replace: routerReplaceSpy, canGoBack: routerCanGoBackMock },
+        router: { replace: routerReplaceSpy, dismissTo: routerDismissToSpy },
         params: () => routeParams.current,
         pathname: () => routePathname.current,
     }).module;
@@ -68,11 +66,17 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { TeamInvitationAcceptResultV1Schema, TeamInvitationPreviewResultV1Schema, createTeamInvitationTargetBindingV1 } from '@happier-dev/protocol/teams';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import { t } from '@/text';
+import { Modal } from '@/modal';
+import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
 import { resolveCompactAppDestinations, hrefForDestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { createWorkspaceNavigationAdapter } from '@/components/appShell/workspace/workspaceNavigationAdapter';
 import { createWorkspaceState, reduceWorkspaceState } from '@/components/appShell/workspace/workspaceState';
 import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { WorkspaceProvider } from '@/components/appShell/workspace/WorkspaceProvider';
+import { WorkspaceAppShellProvider } from '@/components/appShell/workspace/WorkspaceAppShellProvider';
+import { installWorkspaceBrowserHistory } from '@/components/appShell/workspace/workspaceBrowserHistory';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 import { storage } from '@/sync/domains/state/storage';
@@ -482,7 +486,7 @@ describe('TeamJoinScreen', () => {
         expect(rendered.findByTestId('team-join-invalid')).not.toBeNull();
     });
 
-    it('exits a cold-start invitation link through the safe back owner when there is no history', async () => {
+    it('leaves an invitation link for Home itself, never back through the page Expo opened with the bearer', async () => {
         const rendered = await renderScreen(<TeamJoinScreen token="not-a-token" />);
         // The state reads as a dead-end step: its heading names the problem and "Back to Happier"
         // is the one way out, in place of the shell's back chevron.
@@ -492,7 +496,22 @@ describe('TeamJoinScreen', () => {
 
         await rendered.pressByTestIdAsync('unauth-shell-leave');
 
-        expect(routerReplaceSpy).toHaveBeenCalledWith('/');
+        expect(routerDismissToSpy).toHaveBeenCalledWith('/');
+    });
+
+    it('answers a broken invitation in the sheet when signed in, and leaves it the same way', async () => {
+        const rendered = await renderScreenBase(
+            <AuthProvider initialCredentials={{ token: createAccountTokenForTests('account-1', { currentAccount: true }) }}>
+                <TeamJoinScreen token="not-a-token" />
+            </AuthProvider>,
+        );
+        expect(rendered.findByTestId('team-join-shell')).toBeNull();
+        expect(rendered.findByTestId('team-join-invalid-close')).not.toBeNull();
+        expect(rendered.getTextContent()).toContain(t('teams.join.invalidTitle'));
+
+        await rendered.pressByTestIdAsync('unauth-shell-leave');
+
+        expect(routerDismissToSpy).toHaveBeenCalledWith('/');
     });
 
     it('rejects a malformed bearer before it can reach any Home', async () => {
@@ -610,7 +629,7 @@ describe('TeamJoinScreen', () => {
         expect(rendered.getTextContent()).not.toContain(t('teams.join.usedTitle'));
         expect(rendered.findByTestId('team-auth-entry-unavailable-action')).toBeNull();
         await rendered.pressByTestIdAsync('team-auth-entry-unavailable-secondary-action');
-        expect(routerReplaceSpy).toHaveBeenCalledWith('/');
+        expect(routerDismissToSpy).toHaveBeenCalledWith('/');
     });
 
     it.each([
@@ -936,6 +955,97 @@ describe('TeamJoinScreen', () => {
             expect(getActiveServerId()).toBe('srv_acme_home');
         } finally {
             await rendered?.unmount();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('keeps the first Team destination through workspace restoration after sign-in', async () => {
+        routePathname.current = '/join/invitation';
+        routeParams.current = { token: TOKEN, target: 'srv_acme_home' };
+        const location = {
+            origin: 'https://workspace.test', pathname: routePathname.current, search: '', hash: '',
+            get href() { return this.origin + this.pathname + this.search + this.hash; },
+        };
+        const browserWrites: string[] = [];
+        const history = { state: null as unknown,
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                this.state = state;
+                if (!href) return;
+                browserWrites.push(String(href));
+                const next = new URL(href, location.origin);
+                location.pathname = next.pathname;
+                location.search = next.search;
+            },
+            pushState(state: unknown, unused: string, href: string) { this.replaceState(state, unused, href); },
+            go() {},
+        };
+        const events = new EventTarget();
+        vi.stubGlobal('window', { location, history, sessionStorage: { getItem: () => 'main' },
+            localStorage: globalThis.localStorage,
+            addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+            dispatchEvent: events.dispatchEvent.bind(events) });
+        installWorkspaceBrowserHistory();
+        let rendered: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        const releaseRestore = createDeferred<void>();
+        try {
+            const origin = 'https://acme-home.example';
+            const home = await homeBoundary.addHome({ name: 'Acme', serverUrl: origin, accountId: null,
+                accountEncryptionMode: 'plain', teamsEnabled: true });
+            await setServerProfileIdentityForUrl(origin, 'srv_acme_home');
+            await setActiveServerId(home, { scope: 'device' });
+            homeBoundary.answer(home, '/v1/account/encryption', {
+                body: { mode: 'plain', updatedAt: 0 }, respondAfter: releaseRestore.promise,
+            });
+            // Expo writes its parent while mounting the requested Settings leaf.
+            routerReplaceSpy.mockImplementation((href: string) => {
+                if (href.startsWith('/settings/teams/')) history.replaceState(history.state, '', '/settings');
+            });
+            runtimeFetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+                if (input.includes('/v1/team-invitations/preview')) return Response.json(TeamInvitationPreviewResultV1Schema.parse({ outcome: 'ok', preview: teamInvitationPreviewFixture() }));
+                if (!input.includes('/v1/auth/entry')) throw new Error(`Unexpected Team request: ${input}`);
+                const signedIn = new Headers(init?.headers).get('authorization') === `Bearer ${tokenForSub('fresh-account')}`;
+                return Response.json(AuthEntryProjectionV1Schema.parse({ v: 1, state: signedIn ? 'already_member' : 'admission_required',
+                    scope: { kind: 'invitation' },
+                    home: { serverId: 'srv_acme_home', displayName: 'Acme', storageMode: null },
+                    team: { teamId: 'team-1', name: 'Acme Team', logo: null },
+                    ...signedIn ? { account: { firstName: 'Ada', lastName: null, username: 'ada', avatarUrl: null } } : { invitationEmailVerificationRequired: false },
+                    actions: signedIn ? [{ kind: 'continue' }] : [{ kind: 'authenticate', methodId: 'email_password', action: 'login', mode: 'either', origin: 'home', presentation: { displayName: 'Email' } }], autoRedirect: null }));
+            });
+            rendered = await renderScreen(<WorkspaceAppShellProvider>
+                <TeamJoinRoute />
+            </WorkspaceAppShellProvider>);
+            await waitForHomeGovernance(() => {
+                expect(runtimeFetchMock.mock.calls.some(([input]) => String(input).includes('/v1/auth/entry'))).toBe(true);
+                expect(rendered!.findHostByTestId('team-auth-entry-continue')).toBeNull();
+            });
+            // Publish the credential the invitation observes after sign-in.
+            const server = homeBoundary.findByServerUrl(origin)!;
+            server.accountId = 'fresh-account';
+            const token = tokenForSub(server.accountId);
+            server.token = token;
+            await act(async () => {
+                expect(await TokenStorage.setCredentialsForServerUrl(origin, { serverId: home }, { token })).toBe(true);
+                for (const listener of appStateListeners) listener('active');
+            });
+            await waitForHomeGovernance(() => {
+                const button = rendered!.findHostByTestId('team-auth-entry-continue');
+                expect(button, rendered!.getTextContent()).not.toBeNull();
+                expect(button?.props.disabled).not.toBe(true);
+                expect(button?.props.accessibilityState?.disabled).not.toBe(true);
+            });
+            expect(getActiveServerId()).toBe('srv_acme_home');
+            expect(location.pathname).toBe('/join/invitation');
+            await act(async () => rendered!.pressByTestId('team-auth-entry-continue'));
+            await act(async () => releaseRestore.resolve());
+            await waitForHomeGovernance(() => expect(storage.getState().profileScope?.accountId).toBe('fresh-account'));
+            await waitForHomeGovernance(() => {
+                expect(location.pathname, JSON.stringify(browserWrites)).toBe('/settings/teams/srv_acme_home/team-1');
+            });
+        } finally {
+            releaseRestore.resolve();
+            await rendered?.unmount();
+            routerReplaceSpy.mockReset();
+            routeParams.current = {};
             vi.unstubAllGlobals();
         }
     });
@@ -1435,4 +1545,131 @@ describe('certificate browser return with a held Team invitation', () => {
             await app.close();
         }
     });
+});
+
+it.each([
+    'cancel', 'confirm', 'renewed-at-question', 'renewed-at-registration', 'replaced-at-question', 'replaced-at-registration',
+] as const)('reviews the saved sign-in before creating an invited Account (%s)', async (scenario) => {
+    const identity = 'srv_invitation_peer_key';
+    const origin = 'https://invitation-peer-key.test';
+    const home = await homeBoundary.addHome({
+        name: 'Acme', serverUrl: origin, serverIdentityId: identity, accountId: null,
+        accountEncryptionMode: 'plain', teamsEnabled: true,
+    });
+    await setActiveServerId(home, { scope: 'device' });
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+        serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: origin }, auth: { keyChallenge: { v2: true } },
+    } });
+    tryWriteServerEnabledBitInPlace(features, 'teams', true);
+    homeBoundary.answer(home, '/v1/features', { body: features });
+    homeBoundary.answer(home, '/v1/auth/challenge', { body: createKeyChallengeIssueFixture(origin, identity) });
+    const newCredentials = { token: tokenForSub('created-account') };
+    let changeDuringRegistration = () => {};
+    homeBoundary.answer(home, '/v1/auth', { select: () => {
+        changeDuringRegistration();
+        const record = homeBoundary.findByServerUrl(origin);
+        if (!record) throw new Error('Expected the invitation Home');
+        record.accountId = 'created-account';
+        record.token = newCredentials.token;
+        return { body: newCredentials };
+    } });
+    runtimeFetchMock.mockImplementation(async (input: string) => {
+        const { pathname } = new URL(input);
+        if (pathname === '/v1/team-invitations/preview') return Response.json(TeamInvitationPreviewResultV1Schema.parse({
+            outcome: 'ok', preview: teamInvitationPreviewFixture({ home: { serverId: identity } }),
+        }));
+        if (pathname === '/v1/auth/entry') return Response.json(AuthEntryProjectionV1Schema.parse({
+            v: 1, state: 'admission_required', scope: { kind: 'invitation' },
+            home: { serverId: identity, displayName: 'Acme', storageMode: null },
+            team: { teamId: 'team-1', name: 'Acme Team', logo: null },
+            invitationEmailVerificationRequired: false,
+            actions: [{ kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed',
+                origin: 'home', presentation: { displayName: 'Device key' } }],
+            autoRedirect: null,
+        }));
+        return new Response(null, { status: 404 });
+    });
+
+    const saved = {
+        token: createAccountTokenForTests('already-signed-in', { currentAccount: true, signInId: 'invitation-test-sign-in' }),
+        secret: Buffer.alloc(32, 7).toString('base64url'),
+        refreshCredential: 'initial-refresh-credential',
+    };
+    const replaced = scenario.startsWith('replaced');
+    const changed = replaced
+        ? { token: tokenForSub('different-account'), secret: Buffer.alloc(32, 8).toString('base64url') }
+        : { ...saved, token: createAccountTokenForTests('already-signed-in', {
+            currentAccount: true, signInId: 'invitation-test-sign-in', expiresAtSeconds: 4_102_444_801,
+        }), refreshCredential: 'renewed-refresh-credential' };
+    expect(resolveAuthCredentialsScopeKey(changed) === resolveAuthCredentialsScopeKey(saved)).toBe(!replaced);
+    const target = { serverId: identity };
+    const snapshot = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!)
+        .filter(key => key.startsWith('auth_credentials__srv_'))
+        .map(key => ({ key, value: localStorage.getItem(key)! }));
+    const replay = (written: ReturnType<typeof snapshot>) => {
+        for (const { key, value } of written) localStorage.setItem(key, value);
+    };
+    // Capture valid storage bytes for emulating a peer's writes before this window has heard about them.
+    expect(await TokenStorage.setCredentialsForServerUrl(origin, target, changed)).toBe(true);
+    const peerChange = snapshot();
+    expect(await TokenStorage.setCredentialsForServerUrl(origin, target, saved)).toBe(true);
+    const peerWrite = snapshot();
+    expect(peerWrite.length).toBeGreaterThan(0);
+    for (const { key } of peerWrite) localStorage.removeItem(key);
+    const rendered = await renderScreen(<TeamJoinScreen token={TOKEN} {...boundTarget(identity)} />);
+    await waitForTestId(rendered, 'team-auth-entry-action:key_challenge');
+
+    // The other tab has saved its sign-in, and this tab has yet to receive the storage event.
+    replay(peerWrite);
+    if (scenario.endsWith('at-registration')) changeDuringRegistration = () => replay(peerChange);
+    const decision = createDeferred<boolean>();
+    const confirm = vi.spyOn(Modal, 'confirm').mockReturnValueOnce(decision.promise).mockResolvedValue(false);
+    let disclosedRecovery = false;
+    const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        if ('component' in config && config.component === SecretKeyBackupModal) {
+            disclosedRecovery = config.props?.secret instanceof Uint8Array
+                && config.props.secret.length === 32
+                && Buffer.from(config.props.secret).toString('base64url') !== changed.secret;
+            queueMicrotask(() => { void config.props?.onSaved(); });
+        }
+        return 'recovery-modal';
+    });
+    try {
+        act(() => { rendered.pressByTestId('team-auth-entry-action:key_challenge'); });
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledWith(
+            t('settingsAccount.accountKeyReplacement.title'), expect.any(String), expect.any(Object),
+        ));
+        expect(homeBoundary.requestsFor('/v1/auth')).toHaveLength(0);
+        if (scenario.endsWith('at-question')) replay(peerChange);
+        await act(async () => { decision.resolve(scenario !== 'cancel'); });
+        if (scenario === 'replaced-at-registration') {
+            await waitForHomeGovernance(() => expect(disclosedRecovery).toBe(true));
+            expect(homeBoundary.requestsFor('/v1/auth')).toHaveLength(1);
+            expect(confirm).toHaveBeenCalledOnce();
+            const stored = await TokenStorage.getCredentialsForServerUrl(origin, target);
+            expect(stored?.token === changed.token && 'secret' in stored && stored.secret === changed.secret).toBe(true);
+        } else if (scenario !== 'cancel' && scenario !== 'replaced-at-question') {
+            await waitForTestId(rendered, 'team-auth-entry-admission-complete-action');
+            expect(homeBoundary.requestsFor('/v1/auth')).toHaveLength(1);
+            expect(confirm).toHaveBeenCalledOnce();
+        } else {
+            if (scenario === 'replaced-at-question') {
+                await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledTimes(2));
+            }
+            await waitForHomeGovernance(() => {
+                const action = rendered.findByTestId('home-auth-key_challenge-provision-keyed');
+                expect(action).not.toBeNull();
+                expect(action?.props.accessibilityState?.busy).not.toBe(true);
+            });
+            expect(homeBoundary.requestsFor('/v1/auth')).toHaveLength(0);
+            const stored = await TokenStorage.getCredentialsForServerUrl(origin, target);
+            const kept = scenario === 'cancel' ? saved : changed;
+            expect(stored?.token === kept.token && 'secret' in stored && stored.secret === kept.secret).toBe(true);
+        }
+        expect(runtimeFetchMock.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/team-invitations/accept')).toBe(false);
+    } finally {
+        decision.resolve(false);
+        confirm.mockRestore();
+        show.mockRestore();
+    }
 });

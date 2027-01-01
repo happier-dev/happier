@@ -22,7 +22,7 @@ import { resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId } f
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
-import { materializeExactV021ConnectedServiceCredential } from '../compatibility/exactV021ConnectedServiceMaterialization';
+import { createStoredConnectedAccountMaterializerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { resolveConnectedServiceHomeDir } from '../homes/resolveConnectedServiceHomeDir';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { resolveConnectedServiceNativeHomeTarget } from '../materialize/resolveConnectedServiceNativeHomeTarget';
@@ -89,11 +89,7 @@ const purposeOwner = createConnectedAccountPurposeBindingOwner({
     ? { displayName: target.account.accountId, account: target.account }
     : { displayName: target.groupId, account: { service: target.service, accountId: 'backup' },
       group: { groupId: target.groupId, generation: 3 } },
-  materializeAccount: async input => await materializeExactV021ConnectedServiceCredential({
-    registry: runtimeFixture.registry, serviceId: materializationRecord.serviceId, account: input.account,
-    record: materializationRecord, request: input.request, signal: input.signal,
-    ...(input.observeMaterializationSecretValues ? { observeMaterializationSecretValues: input.observeMaterializationSecretValues } : {}),
-  }),
+  materializeAccount: createStoredConnectedAccountMaterializerFixture(() => materializationRecord),
 });
 
 /**
@@ -374,7 +370,7 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
           if (promoting && change === 'requester') throw Object.assign(new Error('requester_account_context_unavailable'), {
             code: 'requester_account_context_unavailable' });
           if (promoting && change === 'group-read') throw new Error('Home group read failed');
-          if (promoting && change === 'missing') return { status: 404, data: {} };
+          if (promoting && change === 'missing') return { status: 404, data: { error: 'connect_group_not_found' } };
           return { status: 200, data: { group: { v: 1, ref: { service, groupId: 'pool' }, incarnation: 'pool-incarnation',
             displayName: 'Pool', policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
             activeConnectedAccountId: promoting && change === 'member' ? 'replacement' : 'backup',
@@ -780,6 +776,36 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
     const refused = new Error('next credential acquisition refused');
     credentialRead.mockRejectedValueOnce(refused);
     await expect(materializeSessionConnectedServiceRuntimeAuthSelection(params)).rejects.toBe(refused);
+  });
+
+  it.each(['profile', 'group'] as const)('uses the exact Broker revision to prepare a running %s switch', async (kind) => {
+    const serviceId = CODEX_SERVICE_KEY;
+    const profileId = 'broker-backup';
+    const groupId = 'broker-pool';
+    const target = kind === 'profile'
+      ? { source: 'connected' as const, selection: kind, profileId, groupId: null }
+      : { source: 'connected' as const, selection: kind, profileId, groupId };
+    const bindings: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+      [serviceId]: kind === 'profile' ? { source: 'connected', selection: kind, profileId }
+        : { source: 'connected', selection: kind, groupId },
+    } };
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: profileId },
+      authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: CREDENTIAL_REVISION,
+      configurationRevision: null, content: { t: 'plain', v: { pointer: 'home-pointer' } },
+      metadata: { kind: 'oauth', secretLocation: 'broker', providerIdentity: { accountId: 'provider-account' } },
+    }) });
+    const result = await materializeSessionConnectedServiceRuntimeAuthSelection({
+      credentials: { token: 'token', encryption: null },
+      api: { getAccountEncryptionMode: async () => 'plain' } as unknown as ApiClient,
+      input: { mode: 'preflight',
+        tracked: { trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon', happySessionId: 'broker-session', pid: 123 },
+        sessionId: 'broker-session', agentId: 'codex', serviceId,
+        previous: null, next: { ...target, serviceId }, previousBindings: bindings, normalizedBindings: bindings,
+      },
+    });
+    expect(result).toMatchObject({ profileId, credentialRevision: CREDENTIAL_REVISION, sourceProviderAccountId: 'provider-account' });
+    expect(result).not.toHaveProperty('credential');
   });
 
   it('prepares the exact qualified credential revision for restart without a legacy native record', async () => {

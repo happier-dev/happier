@@ -1,3 +1,4 @@
+import { projectPersonExplicitStopAtMs } from './sessionExplicitStopV1.js';
 import { SessionSharedMetadataV1Schema, type SessionSharedMetadataV1, type SessionOwnerMetadataV1 } from './sessionMetadataSchemasV1.js';
 import { resolveLinkedExternalSessionMetadataV1 } from '../external/linkedSessionMetadata.js';
 import { projectSessionWorkDisplayV1 } from '../work/state/sessionWorkStatePrimary.js';
@@ -41,6 +42,7 @@ export function projectSessionOwnerDisplayV1(owner: SessionOwnerMetadataV1): Ses
   const linked = owner.nativeSession ? resolveLinkedExternalSessionMetadataV1(owner.nativeSession, 'stored') : null;
   const external = linked?.ok ? linked.linkedSession : null;
   const fork = owner.history?.forkV1;
+  const personExplicitStopAtMs = projectPersonExplicitStopAtMs(runtime?.sessionExplicitStopV1);
   return SessionOwnerDisplayV1Schema.parse({
     v: 1,
     ...(workspace?.name !== undefined ? { name: workspace.name } : {}),
@@ -73,6 +75,7 @@ export function projectSessionOwnerDisplayV1(owner: SessionOwnerMetadataV1): Ses
       ...(terminal.reason !== undefined ? { reason: terminal.reason } : {}),
     } } : {}),
     ...(recovery ? { sessionUsageLimitRecoveryV1: projectSessionUsageLimitRecoveryDisplayV1(recovery) } : {}),
+    ...(personExplicitStopAtMs !== undefined ? { personExplicitStopAtMs } : {}),
     ...(owner.work?.sessionWorkStateV1 ? { workDisplay: projectSessionWorkDisplayV1(owner.work.sessionWorkStateV1) } : {}),
     ...((owner.work?.statusReason !== undefined || owner.work?.statusReasonSetAt !== undefined
       || owner.work?.statusProgress !== undefined || owner.work?.statusProgressSetAt !== undefined) ? { work: {

@@ -14,11 +14,8 @@ export {
     KeyTree
 } from './modules/tree/keyTree';
 export {
-    createEphemeralTokenGenerator,
-    createEphemeralTokenVerifier
-} from './modules/tokens/ephemeral';
-export {
-    createPersistentTokenGenerator,
-    createPersistentTokenVerifier,
+    createPersistentToken,
+    createReleasedPersistentTokenVerifier,
     resolveLegacyBunStandardBase64PersistentTokenPublicKey,
+    resolveReleasedPersistentTokenPublicKey,
 } from './modules/tokens/persistent';

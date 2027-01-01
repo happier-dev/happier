@@ -32,12 +32,17 @@ async function mount(format: keyof typeof surfaces, stat: OpenableContentStatRes
         ? contributes.resources?.find(item => item.id === german.resourceId) : undefined;
     const translations = resource?.kind === 'asset'
         ? JSON.parse(readFileSync(new URL('../' + resource.path, import.meta.url), 'utf8')) : {};
-    const files: Zippable = {};
-    // The explicit ZIP file tuple works when TextEncoder and fflate use different Uint8Array realms.
-    for (const [name, content] of Object.entries(entries)) files[name] = [strToU8(content), {}];
-    const bytes = zipSync(files);
-    const statFile = vi.fn(async () => stat.status === 'ready' ? { ...stat, sizeBytes: bytes.byteLength } : stat);
-    const read = vi.fn(async () => ({ status: 'ready' as const, revision: 'file-revision', content: {
+    const encode = (items: Readonly<Record<string, string>>) => {
+        const files: Zippable = {};
+        // The explicit ZIP file tuple works when TextEncoder and fflate use different Uint8Array realms.
+        for (const [name, content] of Object.entries(items)) files[name] = [strToU8(content), {}];
+        return zipSync(files);
+    };
+    let bytes = encode(entries);
+    let revision = stat.status === 'ready' ? stat.revision : 'file-revision';
+    let notify: (() => void) | undefined;
+    const statFile = vi.fn(async () => stat.status === 'ready' ? { ...stat, revision, sizeBytes: bytes.byteLength } : stat);
+    const read = vi.fn(async () => ({ status: 'ready' as const, revision, content: {
         kind: 'base64' as const, base64: Buffer.from(bytes).toString('base64'),
     } }));
     await act(async () => {
@@ -53,10 +58,24 @@ async function mount(format: keyof typeof surfaces, stat: OpenableContentStatRes
                 locale: 'de', translations,
             }),
             launchInput: { kind: 'workspaceFile', handle: 'opaque' },
-            handlers: { statOpenableContent: statFile, readOpenableContent: read },
+            handlers: {
+                statOpenableContent: statFile,
+                readOpenableContent: read,
+                watchOpenableContent: ({ publish }) => {
+                    notify = publish;
+                    return { dispose: () => { notify = undefined; } };
+                },
+            },
         }));
     });
-    return { ui: mounts.at(-1)!, statFile, read };
+    return {
+        ui: mounts.at(-1)!, statFile, read,
+        async replace(next: string, items: Readonly<Record<string, string>>) {
+            revision = next;
+            bytes = encode(items);
+            await act(async () => { notify?.(); });
+        },
+    };
 }
 
 const ready = { status: 'ready', sizeBytes: 40, contentClass: 'binary',
@@ -104,4 +123,27 @@ it('uses German names for the slide selector', async () => {
     });
     await deck.ui.findByRole('tablist', { name: 'Folien' });
     await deck.ui.getByRole('tab', { name: 'Folie 1' });
+});
+
+it('reads the new file edition on a workspace change and skips a second read for the same edition', async () => {
+    const zipped = await mount('zip', ready, { 'Berichte/health.txt': 'before' });
+    await vi.waitFor(async () => {
+        expect(await zipped.ui.queryByText('before'), document.body.textContent ?? '').toBeDefined();
+    });
+
+    await zipped.replace('new-file-revision', { 'Berichte/health.txt': 'after' });
+    await vi.waitFor(async () => {
+        expect(await zipped.ui.queryByText('after'), document.body.textContent ?? '').toBeDefined();
+    });
+    expect(await zipped.ui.queryByText('before')).toBeUndefined();
+    expect(zipped.read).toHaveBeenLastCalledWith(expect.objectContaining({
+        request: expect.objectContaining({ expectedRevision: 'new-file-revision' }),
+    }));
+
+    zipped.statFile.mockClear();
+    zipped.read.mockClear();
+    await zipped.replace('new-file-revision', { 'Berichte/health.txt': 'after' });
+    await vi.waitFor(() => expect(zipped.statFile).toHaveBeenCalled());
+    expect(zipped.read).not.toHaveBeenCalled();
+    await zipped.ui.getByText('after');
 });

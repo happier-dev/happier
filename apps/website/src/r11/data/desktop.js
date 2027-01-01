@@ -312,7 +312,7 @@ export default {
         ],
         [
           'Which computers does it run on?',
-          'Macs with Apple Silicon or Intel, Windows on x64, and Linux on x64 as an AppImage, a DEB or an RPM. Every download comes with checksums and a signature.',
+          'Macs with Apple Silicon or Intel, Windows on x64, and Linux on x64 as an AppImage, a DEB or an RPM. Every download comes with checksums and a post-quantum signature.',
         ],
         [
           'How does it update?',

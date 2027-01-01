@@ -40,7 +40,7 @@ it('verifies a Backup receiver Setup child at Home only on the Manage receiver i
       method, callerInputAuthorization: root,
       workspaceSyncSourceExecution: { method, requestId: 'receiver-plan', params, originalActionEnvelope: envelope,
         externalActionExecution: { v: 1, authorization: root, effectActionId: 'machines.setup.plan', target,
-          installationId: 'source-installation', machineSignature: 'A'.repeat(86),
+          installationId: 'source-installation', machineSignature: 'A'.repeat(4412),
           reviewedChild: { actionId: 'machines.setup.plan', role: BACKUP_RECEIVER_SETUP_CHILDREN_V1.plan.role,
             inputDigest: computeActionInputApprovalDigestV1('machines.setup.plan', params) } } },
       privateKey: keys.secretKey, daemonToken: 'receiver-daemon', serverHttpBaseUrl: 'https://home.invalid',

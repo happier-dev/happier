@@ -18,7 +18,7 @@ import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessio
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { writeMemorySettingsToDisk } from '@/settings/memorySettings';
 
@@ -323,6 +323,14 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(text).not.toContain('change_title');
     expect(text).not.toMatch(/rename the session/i);
   });
+  it('uses the accepted answer sentence from the Session’s Instructions', async () => {
+    const answerConsentSentence = 'Send the final answer in this conversation once the customer question is resolved.';
+    const base = { toolDelivery: 'native_mcp' as const, settings: {}, profileId: null, memoryRecallGuidanceEnabled: false };
+    const allowed = await resolveEffectiveCodingPromptPlan({ ...base, answerConsentInstruction: answerConsentSentence });
+    const askFirst = await resolveEffectiveCodingPromptPlan({ ...base, sessionMetadata: { work: {} } });
+    expect(allowed.text).toContain(answerConsentSentence);
+    expect(askFirst.text).not.toContain(answerConsentSentence);
+  });
   it('places the Session stack before Role and Notes and retains caller startup content', async () => {
     const instructions = 'CURRENT_BUILDER_INSTRUCTIONS';
     const roleContext = { role: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder',
@@ -596,7 +604,7 @@ describe('resolveEffectiveCodingPromptText', () => {
     { agentId: 'pi', toolDelivery: 'native_extension' },
     { agentId: 'claude', toolDelivery: 'native_mcp' },
   ] as const)('uses the Agent memory Action policy in $agentId Session instructions', async ({ agentId, toolDelivery }) => {
-    await withConfiguredDaemonTestHome({ prefix: 'coding-memory-policy-', env: { HAPPIER_ACTIONS_SETTINGS_V1: undefined } }, async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'coding-memory-policy-' }, async () => {
       try {
         await writeMemorySettingsToDisk({ enabled: true });
         for (const disabledSurface of ['agent', 'mcp'] as const) {
@@ -604,7 +612,7 @@ describe('resolveEffectiveCodingPromptText', () => {
             MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS.map(actionId => [actionId, { disabledSurfaces: [disabledSurface] }]),
           ) } };
           const settings = accountSettingsParse(rawSettings);
-          setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken('coding-memory-policy'),
+          setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: 'coding-memory-policy' }),
             source: 'network', settingsVersion: disabledSurface === 'agent' ? 1 : 2, settings, rawSettings,
             settingsSecretsReadKeys: [], loadedAtMs: 1 });
           const text = await resolveEffectiveCodingPromptText({ agentId, toolDelivery, settings, profileId: null });

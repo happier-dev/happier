@@ -53,6 +53,9 @@ const READABLE_BADGE_WORDS_WIDTH = 72;
 /** Less than any label's letters take on average, so a badge that shows its whole label never counts as cut. Its caret is slack too. */
 const NARROWEST_LETTER_WIDTH = 5;
 
+/** A work item this short ("Goal complete") shows its whole label; a longer one may shorten to `READABLE_BADGE_WORDS_WIDTH`. */
+const WHOLE_BADGE_LABEL_LENGTH = 16;
+
 /** The width under which a badge beside the status no longer says its words; a quiet note or a question may shorten. */
 function readableBadgeWidth(badge: AgentInputStatusBadgeDescriptor): number {
     if (badge.emphasis === 'quiet' || badge.dismiss) return 0;
@@ -83,6 +86,10 @@ export type SessionInstrumentStripLineAction = Readonly<{
 
 export type SessionInstrumentStripConnectionStatus = Readonly<{
     text: string;
+    /** Why, in quiet ink on the lines under `text`. */
+    reason?: string;
+    /** Where a wrapping line stops growing over the page behind it; its host then offers the whole words (`secondaryAction`, `detailsAction`). */
+    maxLines?: number;
     color: string;
     dotColor: string;
     isPulsing?: boolean;
@@ -93,6 +100,8 @@ export type SessionInstrumentStripConnectionStatus = Readonly<{
     action?: SessionInstrumentStripLineAction;
     /** A second way forward after the action (Sign in beside a connected account's one-tap switch); quiet. */
     secondaryAction?: SessionInstrumentStripLineAction;
+    /** Technical details after the recovery choices. */
+    detailsAction?: SessionInstrumentStripLineAction;
     /** The longer explanation behind a short line: the shared tooltip on hover/focus, and read with the line. */
     detail?: string;
     /** A coming stop (plan 50 G3-5): the text is followed by a countdown that ticks in its own leaf. */
@@ -212,7 +221,25 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const isCompact = availableWidth !== null && availableWidth < COMPACT_WIDTH;
     const wrapsAction = props.connectionStatus?.wrapAction === true
         && availableWidth !== null && shouldCompactStatusRowActions(availableWidth);
+    // Two ways on never fit beside a phone's sentence: together they take the line under it.
+    const actionsBelow = props.connectionStatus?.detailsAction !== undefined
+        || (wrapsAction && props.connectionStatus?.secondaryAction !== undefined);
     const isCollapsed = availableWidth !== null && availableWidth < COLLAPSE_WIDTH;
+    const recovery = props.connectionStatus?.action;
+    const connectionActions = recovery ? (
+        <>
+            <View style={recovery.truncates ? instrumentStripStyles.connectionActionHost : undefined}>
+                <TextLinkButton testID={recovery.testID ?? 'agent-input-connection-recovery'}
+                    tone="strong" size="meta" label={recovery.label} onPress={recovery.onPress} disabled={recovery.disabled} />
+            </View>
+            {[props.connectionStatus?.secondaryAction, props.connectionStatus?.detailsAction].map(action => action ? (
+                <View key={action.testID ?? action.label}>
+                    <TextLinkButton testID={action.testID ?? 'agent-input-connection-secondary'}
+                        tone="quiet" size="meta" label={action.label} onPress={action.onPress} disabled={action.disabled} />
+                </View>
+            ) : null)}
+        </>
+    ) : null;
 
     // Status-badge popover state (moved verbatim from the composer status container).
     const statusBadgeAnchorRef = React.useRef<any>(null);
@@ -294,10 +321,20 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
 
     // Badges that stay whole can leave the sentence, or the goal beside it, no room at all. Measured once per content
     // and width, so the row the sentence then gets for itself does not send it back.
-    const rowContent = JSON.stringify([availableWidth, props.connectionStatus?.text, props.connectionStatus?.action?.label,
+    const rowContent = JSON.stringify([availableWidth, props.connectionStatus?.text, props.connectionStatus?.reason, props.connectionStatus?.action?.label,
         allBadges.map((badge) => badge.label)]);
     const [crowdedRowContent, setCrowdedRowContent] = React.useState<string | null>(null);
     const statusTakesRow = lineStacks || crowdedRowContent === rowContent;
+    // The changed lines give way before the words of the goal or workflow beside the status, once per content and width.
+    // Their digits decide that width, so an Agent's next edit does not bring them back to be measured again.
+    const git = model.git;
+    const countsContent = `${rowContent}:${[git?.linesAdded, git?.linesRemoved, git?.changedFiles].map((count) => count ? String(count).length : 0)}`;
+    const [crowdedCountsContent, setCrowdedCountsContent] = React.useState<string | null>(null);
+    const countsCanGiveWay = git !== null && (git.hasLineChanges || git.hasAnyChanges) && availableWidth !== null && !isCollapsed
+        && !statusTakesRow && workBadges.some((badge) => readableBadgeWidth(badge) > 0);
+    const countsGiveWay = countsCanGiveWay && crowdedCountsContent === countsContent;
+    const staysWhole = availableWidth !== null && !isCollapsed && !statusTakesRow
+        && workBadges.some((badge) => readableBadgeWidth(badge) > 0 && badge.label.length <= WHOLE_BADGE_LABEL_LENGTH);
     // A word of up to eight letters ("Ready") is narrower than that by itself.
     const giveCrampedStatusItsRow = ({ width, height }: Readonly<{ width: number; height: number }>) => {
         if ((width < READABLE_STATUS_WIDTH && (props.connectionStatus?.text.length ?? 0) > 8)
@@ -398,6 +435,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                         key="git"
                         git={model.git}
                         compact={compact}
+                        markOnly={countsGiveWay}
                         onPress={props.onGitPress}
                     />
                 ),
@@ -458,11 +496,12 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     return (
         // The host's actions alone (a closed keyboard's accessory draws nothing) take only the height they draw.
         <View ref={stripRowRef} onLayout={onLayout}
-            style={[instrumentStripStyles.root, contentInsetStyle, props.collapseWhenEmpty && !hasStatus ? instrumentStripStyles.rootCollapsed : null]}>
+            style={[instrumentStripStyles.root, contentInsetStyle, props.collapseWhenEmpty && !hasStatus ? instrumentStripStyles.rootCollapsed : null,
+                props.connectionStatus?.working && props.connectionStatus.wrapText && !statusTakesRow ? instrumentStripStyles.rootHoldingLine : null]}>
             {props.connectionStatus ? (
                 <Animated.View key={lineKey} testID="agent-input-connection-line"
                     style={[instrumentStripStyles.connectionGroup, statusTakesRow ? instrumentStripStyles.connectionGroupStacked : null,
-                        wrapsAction ? instrumentStripStyles.connectionGroupWrapping : null]}
+                        (wrapsAction || actionsBelow) ? instrumentStripStyles.connectionGroupWrapping : null]}
                     entering={lineChanged.current && !reducedMotion ? FadeIn.duration(motionTokens.guardMoment.lineCrossFadeMs) : undefined}>
                     {props.connectionStatus.working ? (
                         <ActivitySpinner size={12} variant={WORK_STATUS_WORKING_SPINNER_VARIANT} color={props.connectionStatus.color} />
@@ -471,7 +510,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             color={props.connectionStatus.dotColor}
                             isPulsing={props.connectionStatus.isPulsing}
                             size={6}
-                            style={instrumentStripStyles.connectionDot}
+                            style={props.connectionStatus.reason ? instrumentStripStyles.connectionDotAtFirstLine : instrumentStripStyles.connectionDot}
                         />
                     )}
                     {wrapConnectionDetail(
@@ -487,7 +526,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             // The status row stays one line (owner 2026-11-11): the sentence gives way with an ellipsis,
                             // its action and the instruments keep their width; its full words stay its accessible text.
                             // Stacked at accessibility sizes or when the action needs its full explanation, let it wrap.
-                            numberOfLines={lineStacks || props.connectionStatus.wrapText ? undefined : 1}
+                            numberOfLines={props.connectionStatus.maxLines ?? (lineStacks || props.connectionStatus.wrapText ? undefined : 1)}
                         >
                             {props.connectionStatus.working && props.connectionStatus.working.sinceMs !== null ? (
                                 <>
@@ -499,6 +538,9 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                                 <RetryStatusText nextRetryAtMs={props.connectionStatus.nextRetryAtMs}
                                     fallback={props.connectionStatus.text} suffix={props.connectionStatus.retryStatusSuffix} />
                             )}
+                            {props.connectionStatus.reason ? (
+                                <Text style={instrumentStripStyles.connectionReason}>{`\n${props.connectionStatus.reason}`}</Text>
+                            ) : null}
                             {props.connectionStatus.countdownTo !== undefined ? (
                                 <>
                                     {' '}
@@ -510,40 +552,34 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                         props.connectionStatus,
                     )}
                     {/* The status line's one recovery ends its sentence (lab `b-ask E`), drawn by the shared text link. */}
-                    {props.connectionStatus.action ? (
-                        <View style={props.connectionStatus.action.truncates ? instrumentStripStyles.connectionActionHost : undefined}>
-                            <TextLinkButton
-                                testID={props.connectionStatus.action.testID ?? 'agent-input-connection-recovery'}
-                                tone="strong"
-                                size="meta"
-                                label={props.connectionStatus.action.label}
-                                onPress={props.connectionStatus.action.onPress}
-                                disabled={props.connectionStatus.action.disabled}
-                            />
+                    {actionsBelow ? (
+                        <View style={[instrumentStripStyles.connectionActions, wrapsAction && badges.length > 0 ? instrumentStripStyles.connectionActionsAboveBadges : null]}>
+                            {connectionActions}
                         </View>
-                    ) : null}
-                    {props.connectionStatus.action && props.connectionStatus.secondaryAction ? (
-                        <View>
-                            <TextLinkButton
-                                testID={props.connectionStatus.secondaryAction.testID ?? 'agent-input-connection-secondary'}
-                                tone="quiet"
-                                size="meta"
-                                label={props.connectionStatus.secondaryAction.label}
-                                onPress={props.connectionStatus.secondaryAction.onPress}
-                                disabled={props.connectionStatus.secondaryAction.disabled}
-                            />
-                        </View>
-                    ) : null}
+                    ) : connectionActions}
                     {/* Work items stand beside the status they qualify (0.2); the gauges keep the right. They give way
                         before the sentence, so a long side question never squeezes the Session's own status. */}
                     {workBadges.map((badge) => (
                         // A layout is reported once per size: mounted anew when the strip learns its width, so it is judged with it.
-                        <View key={`work-${badge.key}-${availableWidth === null ? 'first' : 'sized'}`}
-                            onLayout={(event) => { if (event.nativeEvent.layout.width < readableBadgeWidth(badge)) setCrowdedRowContent(rowContent); }}
+                        <View key={`work-${badge.key}-${availableWidth === null ? 'first' : countsGiveWay ? 'alone' : 'sized'}`}
+                            onLayout={(event) => {
+                                if (event.nativeEvent.layout.width >= readableBadgeWidth(badge)) return;
+                                if (countsCanGiveWay && !countsGiveWay) setCrowdedCountsContent(countsContent);
+                                else setCrowdedRowContent(rowContent);
+                            }}
                             style={[instrumentStripStyles.connectionWorkItem, badge.dismiss ? instrumentStripStyles.connectionWorkItemDismissible : null]}>
                             {renderBadge(badge)}
                         </View>
                     ))}
+                    {/* The line's free room: with none left, a work item is losing letters. */}
+                    {(countsCanGiveWay && !countsGiveWay) || staysWhole ? (
+                        <View key={`room:${countsContent}:${countsGiveWay}`} style={instrumentStripStyles.connectionFreeRoom}
+                            onLayout={(event) => {
+                                if (event.nativeEvent.layout.width >= 0.5) return;
+                                if (countsCanGiveWay && !countsGiveWay) setCrowdedCountsContent(countsContent);
+                                else setCrowdedRowContent(rowContent);
+                            }} />
+                    ) : null}
                 </Animated.View>
             ) : workBadges.length > 0 ? (
                 <View style={instrumentStripStyles.connectionGroup}>{workBadges.map(renderBadge)}</View>

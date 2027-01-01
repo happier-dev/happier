@@ -167,7 +167,10 @@ export function useTriageSettledLocation(input: Readonly<{
     const open = launch ?? pageLaunch;
     const pendingOpen = open !== undefined && adoptedLaunch.current !== open ? open : null;
     const pendingLaunch = pendingOpen !== null && 'entryRef' in pendingOpen ? pendingOpen : null;
-    const currentSubPath = observeRoute(subPath, pendingOpen !== null, surface);
+    // An open that names no entry is an ordinary move to the list: it closes the detail like Back does.
+    const opensEntry = pendingLaunch !== null
+      || (pendingOpen !== null && parseTriageRouteSubPathV1(subPath).selection !== null);
+    const currentSubPath = observeRoute(subPath, opensEntry, surface);
     const located = pendingLaunch?.entryRef ?? (
       currentSubPath === undefined ? null : parseTriageRouteSubPathV1(currentSubPath).selection
     );

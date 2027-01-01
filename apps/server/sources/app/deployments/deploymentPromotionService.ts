@@ -6,11 +6,13 @@ import { createDeploymentInTx } from './deploymentService';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { isDeploymentEnvironmentRemoval } from './deploymentLiveReferences';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { buildDeploymentEnvironmentHrefV1 } from '@happier-dev/deployments';
 
 /** Admit source provenance; the receipt owner commits the candidate only after destination admission. */
 export async function promoteDeploymentInTx(tx: Tx, actorAccountId: string, input: DeploymentPromoteAdmissionInputV1,
     authentication: DeploymentAuthentication = {},
     executionBinding?: ExternalActionExecutionAuthorizationBindingV1,
+    includeVisitorVersionCandidates = false,
 ) {
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     if (input.sourceEnvironmentId === input.environmentId) return deploymentFailure('deployment_invalid');
@@ -39,9 +41,10 @@ export async function promoteDeploymentInTx(tx: Tx, actorAccountId: string, inpu
         state: { in: deploymentInProgressStates() } }, select: { id: true, operation: true, teardownProof: true } });
     if (removal && isDeploymentEnvironmentRemoval(removal)) return { ok: false as const, error: 'deployment_in_progress' as const,
         deploymentId: removal.id,
-        href: `/deployments/environments/${encodeURIComponent(source.row.id)}/deployments/${encodeURIComponent(removal.id)}` };
+        href: buildDeploymentEnvironmentHrefV1({ serverId: input.serverId, projectSourceId: source.row.projectSourceId,
+            environmentId: source.row.id, deploymentId: removal.id }) };
     const retained = await tx.deployment.findFirst({ where: { id: input.sourceDeploymentId, environmentId: source.row.id } });
     if (!retained || (retained.state !== 'succeeded' && retained.state !== 'running_unverified')) return deploymentFailure('deployment_conflict');
     return createDeploymentInTx(tx, actorAccountId, input, 'promote', authentication, executionBinding,
-        { environment: destination, repeatedReceipt: null });
+        { environment: destination, repeatedReceipt: null }, undefined, includeVisitorVersionCandidates);
 }

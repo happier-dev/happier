@@ -1,4 +1,7 @@
-import { ExecutionRunGetResponseSchema } from '../../execution/runs/responseSchemas.js';
+import { WorkflowActionInputSchemasV1 } from '../../workflows/actionsV1.js';
+import { WorkflowRunRevisionRecordV1Schema } from '../../workflows/workflowRunStorageV1.js';
+import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '../actionIds.js';
+import { ExecutionRunGetResponseAnswerSchema } from '../../execution/runs/responseSchemas.js';
 import { toStructuredQuestionPermissionInput } from '../../plugins/interactions/transientV1.js';
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../actionIdsPetsV1.js';
@@ -20,6 +23,8 @@ import { readTriggeredSessionAttentionCreatedAt } from '../actionApprovalPolicy.
 import { PluginSessionHookInstallProposalInputV1Schema, PluginSessionHookStatusResponseV1Schema,
   type PluginSessionHookInstallProposalInputV1 } from '../../sessions/external/hookManagementV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { isFileEditorMutationActionId } from '../scopeActionIdsV1.js';
+import { readFileEditorApprovalReview, ScopeActionInputSchemas } from '../scopeActionFamily.js';
 import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from '../sessionStateFieldActions.js';
 import type { AdmittedActionInputById } from '../actionSpecs.js';
 import { isAccountEncryptionDowngradeSettingsInvocationV1 } from '../settings/settingsDeclarations.js';
@@ -29,11 +34,16 @@ import { machineAccessApprovalDisclosure } from '../specs/machine/access.js';
 import type { ApprovalPresentationContext } from '../actionSpecs.js';
 import { isBrowserStepOfPresentPerson, prepareBrowserReviewedClick, readBrowserFormBeforeInputApproval } from './browser.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '../projectActionIdsV1.js';
+import { ProjectSetupSetInputV1Schema, PROJECT_SETUP_VARIABLE_INHERITANCE_NOTICE_V1 } from '../../projects/projectSetupSetV1.js';
+import { readAcceptedProjectSetupV1 } from '../../projects/projectSetupV1.js';
+import { ArtifactActionOutputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
 import { DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { readMaintenanceDomainNames } from './deploymentAction.js';
 import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
+import { readActionSecretInputPaths } from '../actionInputHintsRuntime.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
-import { resolvePluginLocalizedStringV2Text } from '../../plugins/contributions/publicTypes.js';
+import { resolvePluginLocalizedStringV2Text, type PluginLocalizedStringV2 } from '../../plugins/contributions/publicTypes.js';
 import type { PluginActionContributionV2 } from '../../plugins/actions/v2.js';
 import { isDatabaseActionIdV1 } from '../actionIdsDatabaseV1.js';
 import { databaseActionMetadata } from '../databaseActionMetadata.js';
@@ -186,7 +196,9 @@ export function projectPreparedActionOperation(actionId: ActionId, input: unknow
     canConfirmInFlow: isPresentUserHostInvocation(context) && !classification.askStored && !isAccountEncryptionDowngradeSettingsInvocationV1(normalizedInput),
     ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}),
     ...(context.agentStartWorkDepth === undefined ? {} : { agentStartAdmission: { workDepth: context.agentStartWorkDepth,
-      ...(context.agentStartWorkspaceWrites ? { workspaceWrites: context.agentStartWorkspaceWrites } : {}) } }) };
+      ...(context.agentStartWorkspaceWrites ? { workspaceWrites: context.agentStartWorkspaceWrites } : {}),
+      ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && context.sessionStartRunNamespace ? { sessionStartRunNamespace: context.sessionStartRunNamespace } : {}),
+    } }) };
 }
 
 export async function resolveComputerActionSelection(
@@ -231,14 +243,16 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
   if (actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1) {
     const parsed = DeploymentVersionSaveActionInputV1Schema.safeParse(input);
     if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-    if (!parsed.data.draft) return null;
-    if (!deps.prepareDeploymentVersionSave) return forApproval || (parsed.data.draft.pageEditor &&
-      (context.actionCaller?.kind === 'session' || context.surface === 'agent' || !DeploymentVersionSaveInputV1Schema.safeParse(input).success))
+    const authoredDraft = parsed.data.draft;
+    const joinVisitorChoices = !authoredDraft && !parsed.data.content && !!context.readWorkflowVisitorVersionChoices;
+    if (!authoredDraft && !joinVisitorChoices) return null;
+    if (!deps.prepareDeploymentVersionSave) return authoredDraft && (forApproval || (authoredDraft.pageEditor &&
+      (context.actionCaller?.kind === 'session' || context.surface === 'agent' || !DeploymentVersionSaveInputV1Schema.safeParse(input).success)))
       ? { ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' } : null;
     const candidate = await deps.prepareDeploymentVersionSave({ input: parsed.data, context, forApproval });
-    if ('errorCode' in candidate) return candidate;
+    if ('errorCode' in candidate) return joinVisitorChoices && !context.signal?.aborted ? null : candidate;
     const prepared = DeploymentVersionSaveInputV1Schema.safeParse(candidate.input);
-    if (!prepared.success || forApproval && !prepared.data.content)
+    if (!prepared.success || forApproval && !prepared.data.content && (!joinVisitorChoices || prepared.data.draft))
       return { ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' };
     return { input: prepared.data, preview: projectNativeJsonValueForTransport(prepared.data.content ?? null) };
   }
@@ -378,39 +392,64 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
 }
 
 /** The pressed contribution's own title, verb, description and field names, read once from the receiver's catalog. */
-export function readContributedActionReview(deps: Pick<ActionExecutorDeps, 'listContributedActionDefinitions'>, input: unknown) {
+export function readContributedActionReview(
+  deps: Pick<ActionExecutorDeps, 'listContributedActionDefinitions'>, input: unknown, forCarriedReview = false,
+) {
   const invocation = ActionInvokeInputSchema.safeParse(input);
   if (!invocation.success) return null;
   const id = formatQualifiedPluginActionId(invocation.data.action);
   const definition = deps.listContributedActionDefinitions?.({ id }).find(candidate => candidate.id === id);
   const bundledDatabase: Pick<PluginActionContributionV2, 'title' | 'confirmation' | 'dangerLevel' | 'secretInputPaths'> | undefined =
     isDatabaseActionIdV1(id) ? databaseActionMetadata[id] : undefined;
-  const title = definition?.title ?? (bundledDatabase ? resolvePluginLocalizedStringV2Text(bundledDatabase.title) : undefined);
+  const catalogText = definition?.localizedApprovalText;
+  const localizedTitle = catalogText?.title ?? (definition ? undefined : bundledDatabase?.title);
+  const title = definition?.title ?? (localizedTitle === undefined ? undefined : resolvePluginLocalizedStringV2Text(localizedTitle));
   if (!title) return null;
+  const localizedDescription = catalogText?.description;
   const description = definition?.description;
-  // The receiver's own declaration is in the reader's language; the bundled one is the fallback without a catalog.
-  const declaredConfirmation = resolveTargetActionConfirmationPresentation(definition?.confirmation ?? bundledDatabase?.confirmation,
-    projectTargetActionApprovalInput(invocation.data.input ?? null, bundledDatabase?.secretInputPaths ?? []));
+  const hiddenPaths = readActionSecretInputPaths({
+    inputHints: definition?.inputHints, secretInputPaths: definition?.secretInputPaths ?? bundledDatabase?.secretInputPaths,
+  }, invocation.data.input, { includeInactive: true });
+  const projection = projectTargetActionApprovalInput(invocation.data.input ?? null, hiddenPaths);
+  const declaredConfirmation = resolveTargetActionConfirmationPresentation(definition?.confirmation ?? bundledDatabase?.confirmation, projection);
   const confirmVerb = definition?.confirmVerb ?? declaredConfirmation?.confirmLabel;
-  // The facts the author chose for this question; a hidden operand stays out of it.
-  const confirmationFields = declaredConfirmation?.inputFields?.filter(field => !bundledDatabase?.secretInputPaths?.includes(field.path));
-  const confirmationTitle = declaredConfirmation?.title === undefined ? '' : resolvePluginLocalizedStringV2Text(declaredConfirmation.title).trim();
-  const confirmationBody = declaredConfirmation?.body === undefined ? '' : resolvePluginLocalizedStringV2Text(declaredConfirmation.body).trim();
+  const confirmationFields = declaredConfirmation?.inputFields;
+  const visible = (field: { path: string }) => projection !== null && !projection.isConfidential(field.path);
+  // A local confirmation shows the author's chosen fields. A Computer's carried review also shows its form facts.
+  const hintedFields = confirmationFields === undefined || forCarriedReview ? definition?.inputHints?.fields ?? [] : [];
+  const question = declaredConfirmation?.title;
+  const body = declaredConfirmation?.body;
+  const confirmationTitle = question === undefined ? '' : resolvePluginLocalizedStringV2Text(question).trim();
+  const confirmationBody = body === undefined ? '' : resolvePluginLocalizedStringV2Text(body).trim();
+  const fieldTitle = (fallback: PluginLocalizedStringV2, localized?: PluginLocalizedStringV2) => ({
+    title: resolvePluginLocalizedStringV2Text(fallback),
+    ...(typeof localized === 'object' ? { localizedTitle: localized } : {}),
+  });
   return {
     presentation: {
       title,
-      ...(confirmVerb === undefined ? {} : { confirmVerb }),
+      ...(typeof localizedTitle === 'object' ? { localizedTitle } : {}),
+      ...(confirmVerb === undefined ? {} : { confirmVerb: resolvePluginLocalizedStringV2Text(confirmVerb) }),
+      ...(typeof confirmVerb === 'object' ? { localizedConfirmVerb: confirmVerb } : {}),
       ...(description ? { description } : {}),
+      ...(typeof localizedDescription === 'object' ? { localizedDescription } : {}),
       ...(confirmationTitle || confirmationBody ? { confirmation: {
-        ...(confirmationTitle ? { title: confirmationTitle } : {}),
-        ...(confirmationBody ? { body: confirmationBody } : {}),
+        ...(confirmationTitle ? { title: confirmationTitle, ...(typeof question === 'object' ? { localizedTitle: question } : {}) } : {}),
+        ...(confirmationBody ? { body: confirmationBody, ...(typeof body === 'object' ? { localizedBody: body } : {}) } : {}),
       } } : {}),
       ...(bundledDatabase?.dangerLevel === 'destructive' || definition?.sideEffectClass === 'danger' || definition?.irreversible === true ? { destructive: true as const } : {}),
-      fields: confirmationFields ? confirmationFields.map(({ path, title, valueLabels }) => ({ path,
-        title: resolvePluginLocalizedStringV2Text(title), ...(valueLabels ? { valueLabels } : {}) }))
-        : (definition?.inputHints?.fields ?? []).map(field => ({ path: field.path, title: field.title })),
+      fields: [
+        ...(confirmationFields ?? []).filter(visible).map(({ path, title, valueLabels }) => ({ path,
+          ...fieldTitle(title, title), ...(valueLabels ? {
+            valueLabels: Object.fromEntries(Object.entries(valueLabels).map(([value, label]) => [value, resolvePluginLocalizedStringV2Text(label)])),
+            ...(Object.values(valueLabels).some(label => typeof label === 'object') ? { localizedValueLabels: valueLabels } : {}),
+          } : {}) })),
+        ...hintedFields.filter(field => visible(field) && !confirmationFields?.some(declared => declared.path === field.path))
+          .map(field => ({ path: field.path, ...fieldTitle(field.title, catalogText?.fieldTitles?.[field.path]) })),
+      ],
     },
-    secretInputPaths: bundledDatabase?.secretInputPaths?.map(path => `input.${path}`) ?? [],
+    secretInputPaths: hiddenPaths.map(path => `input.${path}`),
+    ...(projection?.confidentialPaths.length ? { displayInput: { ...invocation.data, input: projection.input } } : {}),
   };
 }
 
@@ -449,6 +488,12 @@ export async function prepareSessionHookInstallReview(input: PluginSessionHookIn
   return { actionArgs: { ...input, expectedPreviewId: row.status.installPreview.previewId }, installPreview: row.status.installPreview };
 }
 
+export function readWorkflowRunUpdateApprovalRevision(actionId: ActionId | null, preview: unknown) {
+  if (actionId !== WORKFLOW_RUN_UPDATE_ACTION_ID_V1) return undefined;
+  const revision = WorkflowRunRevisionRecordV1Schema.safeParse(readRecord(preview).workflowRunUpdateRevision);
+  return revision.success ? revision.data : undefined;
+}
+
 export async function prepareApprovalRequest(params: Readonly<{
   deps: ActionExecutorDeps;
   actionId: ActionId;
@@ -474,6 +519,16 @@ export async function prepareApprovalRequest(params: Readonly<{
 }>): Promise<Readonly<{ actionArgs: unknown; preview: unknown; confirmedSetupInput?: ProjectPrepareInputV1; liveQuestionAnswer?: true }> | ActionExecuteResult | null> {
   const spec = getActionSpec(params.actionId);
   const liveApprovalInput = requiresLiveApprovalInput(spec, params.input);
+  let workflowRunUpdateRevision: ReturnType<typeof readWorkflowRunUpdateApprovalRevision>;
+  if (params.actionId === WORKFLOW_RUN_UPDATE_ACTION_ID_V1 && !params.forCarriedReview && !params.forLiveConfirmation) {
+    const prepared = await params.deps.workflowAction?.prepareRunUpdateApproval?.({
+      actionId: params.actionId, input: WorkflowActionInputSchemasV1[params.actionId].parse(params.input), context: params.context,
+    });
+    if (!prepared) return null;
+    if ('ok' in prepared) return prepared;
+    if ('kind' in prepared) return { ok: true, result: prepared };
+    workflowRunUpdateRevision = prepared.revisionRecord;
+  }
   const scm = await prepareScmApproval({ deps: params.deps, spec, input: params.input, context: params.context });
   if (scm && 'ok' in scm) return scm;
   if (scm && scm.input !== params.input) params = { ...params, input: scm.input, actionArgs: scm.input };
@@ -759,7 +814,8 @@ export async function prepareApprovalRequest(params: Readonly<{
   if (computerApprovalDisplay && params.actionId === 'computer.target.select') {
     computerApprovalDisplay = { machineDisplayName: computerApprovalDisplay.machineDisplayName, requiresTargetSelection: true };
   }
-  const contributed = params.actionId === 'action.invoke' ? readContributedActionReview(params.deps, params.input) : null;
+  const contributed = params.actionId === 'action.invoke'
+    ? readContributedActionReview(params.deps, params.input, params.forCarriedReview) : null;
   const carriedContributedInput = params.carriedContributedSecretInputPaths === undefined ? undefined
     : projectTargetActionApprovalInput(params.input, [...params.carriedContributedSecretInputPaths, ...(contributed?.secretInputPaths ?? [])]);
   if (carriedContributedInput === null) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
@@ -790,16 +846,21 @@ export async function prepareApprovalRequest(params: Readonly<{
   const runResponse = params.actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
     ? ExecutionRunPermissionRespondInputSchema.safeParse(params.input) : undefined;
   const runAnswer = runResponse?.success && 'answers' in runResponse.data ? runResponse.data : undefined;
-  const pendingRequest: SessionStatusPendingRequestLookup | undefined = isQuestionAnswer && typeof answerInput.requestId === 'string'
-    ? { requestId: answerInput.requestId,
-        ...(inputRequestCreatedAt !== undefined
-          ? { requestCreatedAt: inputRequestCreatedAt } : { readQuestionCreatedAt: true }),
+  const attentionRequestKind = isQuestionAnswer ? 'user_action'
+    : params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 ? 'permission'
+    : undefined;
+  const triggeredRequestCreatedAt = attentionRequestKind
+    ? readTriggeredSessionAttentionCreatedAt(params.input, params.context, attentionRequestKind) : undefined;
+  const pendingRequest: SessionStatusPendingRequestLookup | undefined = triggeredRequestCreatedAt === undefined
+    && isQuestionAnswer && typeof answerInput.requestId === 'string'
+    ? { requestId: answerInput.requestId, readQuestionCreatedAt: true,
+        ...(inputRequestCreatedAt !== undefined ? { requestCreatedAt: inputRequestCreatedAt } : {}),
         ...(typeof answerInput.turnId === 'string' ? { turnId: answerInput.turnId } : {}) }
     : undefined;
   let observedQuestionCreatedAt: number | undefined;
   let sessionPermissionRequest: Record<string, unknown> | null = null;
   let questions: ReturnType<typeof buildAgentRequestSemanticSummary>['questions'] = [];
-  if ((nativePermissionAnswer || questionAnswers || pendingRequest) && params.deps.sessionStatusGet) {
+  if ((nativePermissionAnswer || isQuestionAnswer) && params.deps.sessionStatusGet) {
     const sessionId = resolveSessionIdFromInput(params.input, params.context);
     if (sessionId) {
       try {
@@ -808,11 +869,14 @@ export async function prepareApprovalRequest(params: Readonly<{
           ...(pendingRequest ? { pendingRequest } : {}),
           context: params.context, ...(serverId ? { serverId } : {}), ...(params.context.signal ? { signal: params.context.signal } : {}) }));
         if (status.success && status.data.ok !== false && status.data.session.id === sessionId) {
-          const candidates = pendingRequest?.requestCreatedAt !== undefined
+          const candidates = (triggeredRequestCreatedAt ?? pendingRequest?.requestCreatedAt) !== undefined
             ? [status.data.triggeringPendingRequest] : status.data.pendingRequests;
-          const request = candidates?.find(request => request?.kind === (isQuestionAnswer ? 'user_action' : 'permission')
+          const request = candidates?.find(request => request && request.kind === attentionRequestKind
             && request.requestId === answerInput.requestId
             && (!isQuestionAnswer || answerInput.turnId === undefined || request.turnId === undefined || request.turnId === answerInput.turnId));
+          if (triggeredRequestCreatedAt !== undefined && !request && Array.isArray(status.data.pendingRequests)) {
+            return { ok: false, errorCode: 'permission_request_not_found', error: 'permission_request_not_found', effectAttempted: false };
+          }
           if (request && isQuestionAnswer) {
             const createdAt = SessionQuestionRequestCreatedAtSchema.safeParse(status.data.selectedPendingQuestionCreatedAt);
             if (createdAt.success) observedQuestionCreatedAt = createdAt.data;
@@ -834,7 +898,7 @@ export async function prepareApprovalRequest(params: Readonly<{
       sessionId: null, runId: runAnswer.runId, includeStructured: true, includeLatestToolResult: false,
     });
     params.context.signal?.throwIfAborted();
-    const status = current.ok ? ExecutionRunGetResponseSchema.safeParse(current.result) : undefined;
+    const status = current.ok ? ExecutionRunGetResponseAnswerSchema.safeParse(current.result) : undefined;
     if (status?.success && status.data.run.runId === runAnswer.runId
       && status.data.run.attention?.requests?.some(request => request.requestId === runAnswer.requestId)) {
       const offer = status.data.questionOffers?.find(request => request.requestId === runAnswer.requestId);
@@ -938,7 +1002,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     actionId: params.actionId,
     ...(contributed ? { contributedAction: contributed.presentation } : {}),
     ...hostReviewed,
-    actionArgs: observedInput,
+    actionArgs: carriedContributedInput ? observedInput : contributed?.displayInput ?? observedInput,
     summary: buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
       ...(teamMemberPresentation ? { teamMemberPresentation } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}),
       ...(scmRepository ? { scmRepository } : {}), ...(crewUpdate ? { crewUpdate } : {}),
@@ -968,6 +1032,15 @@ export async function prepareApprovalRequest(params: Readonly<{
   }) ?? defaultPreview;
   const preparationFailure = readActionFailureEnvelope(customized);
   if (preparationFailure) return preparationFailure;
+  if (isFileEditorMutationActionId(params.actionId)) {
+    const fileEditorReview = readFileEditorApprovalReview(customized);
+    const bound = ScopeActionInputSchemas[params.actionId].safeParse(readRecord(customized).actionArgs);
+    const resolution = bound.success && 'resolution' in bound.data ? bound.data.resolution : undefined;
+    if (!bound.success || !bound.data.tabId || !fileEditorReview || fileEditorReview.resolution !== resolution) {
+      return { ok: false, errorCode: 'client_surface_unavailable', error: 'client_surface_unavailable', effectAttempted: false };
+    }
+    return { actionArgs: bound.data, preview: { ...defaultPreview, actionArgs: bound.data, fileEditorReview } };
+  }
   const { accountErasure: _untrustedErasure, accountErasureSharedEnvironmentDetails: _untrustedErasureDetails,
     teamArtifactCustody: _untrustedCustody, sessionStateFieldBasis: _untrustedFieldBasis, ...customizedRecord } = readRecord(customized);
   // The host can report a completed no-op while preparing a review.
@@ -1029,6 +1102,35 @@ export async function prepareApprovalRequest(params: Readonly<{
       details: { kind: 'pendingApproval', code: 'project_setup_effect_changed', ...setupReview,
         ...(setupInput.data.consentScope ? { consentScope: setupInput.data.consentScope } : {}) },
     };
+  const setupEdit = params.actionId === PROJECT_SETUP_SET_ACTION_ID_V1
+    ? ProjectSetupSetInputV1Schema.safeParse(params.input).data : undefined;
+  let restoresProjectVariableInheritance = false;
+  if (setupEdit?.intent.kind === 'addVariableNames') {
+    const { context, deps } = params;
+    const unavailable = { ok: false, errorCode: 'project_setup_review_unavailable', error: 'project_setup_review_unavailable' } as const;
+    const row = await deps.readProjectSetupApprovalRow?.(setupEdit.projectRef, context);
+    if (!row) return unavailable;
+    if ('ok' in row) return row;
+    const currentRevision = row.revision < 0 ? 'absent' : row.revision;
+    // The writer uses this same expected revision. A different private list must get its own review.
+    if (currentRevision !== setupEdit.expectedRevision) return {
+      ok: true, result: { ok: false, errorCode: 'project_setup_conflict', currentRevision },
+    };
+    const accepted = await readAcceptedProjectSetupV1({ ...row.organization, signal: context.signal,
+      readArtifact: async artifactId => {
+        if (!deps.artifactAction) return null;
+        const raw = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId }, context,
+          signal: context.signal, readOnly: true });
+        const failure = readActionFailureEnvelope(raw);
+        if (failure) throw Object.assign(new Error(failure.error), failure, { code: failure.errorCode });
+        const opened = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(raw).data?.artifact;
+        return opened?.access === 'owner' ? opened : null;
+      },
+    });
+    if (accepted.kind === 'unavailable') return { ok: false, errorCode: accepted.code, error: accepted.code,
+      ...(accepted.failureCause ? { failureCause: accepted.failureCause } : {}) };
+    restoresProjectVariableInheritance = accepted.setupOverrides?.environmentVariables?.length === 0;
+  }
   const customizedSummary = typeof customizedRecord.summary === 'string'
     ? customizedRecord.summary.trim()
     : '';
@@ -1041,6 +1143,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   const preview = {
     ...customizedRecord,
     actionId: params.actionId,
+    ...(workflowRunUpdateRevision ? { workflowRunUpdateRevision } : {}),
     ...(sessionStateFieldBasis ? { sessionStateFieldBasis } : {}),
     ...(params.handoffTargetReplacementApproval ? { handoffTargetReplacementApproval: params.handoffTargetReplacementApproval } : {}),
     ...(params.sessionCreationDirectoryApproval ? { sessionCreationDirectoryApproval: params.sessionCreationDirectoryApproval } : {}),
@@ -1049,8 +1152,9 @@ export async function prepareApprovalRequest(params: Readonly<{
     // This private preview is distinct from shared observations. A declared
     // review schema validates its safe projection, including live-only inputs
     // whose raw operands stay with the originating waiter.
-    actionArgs: workflowStartReviewInput ?? (carriedContributedInput ? observedInput : projectApprovalReviewInput(spec, params.input)),
-    summary,
+    actionArgs: workflowStartReviewInput ?? (carriedContributedInput ? observedInput
+      : contributed?.displayInput ?? projectApprovalReviewInput(spec, params.input)),
+    summary: restoresProjectVariableInheritance ? `${summary}\n\n${PROJECT_SETUP_VARIABLE_INHERITANCE_NOTICE_V1}` : summary,
     ...(accountSignIn ? { accountSignIn } : {}),
     ...(teamCredentialDefaults ? { teamCredentialDefaults } : {}),
     ...(teamCredentialSources.length ? { teamCredentialSources } : {}),
@@ -1086,17 +1190,10 @@ export async function prepareApprovalRequest(params: Readonly<{
     return { actionArgs: confirmedSetupInput, preview, confirmedSetupInput };
   }
 
-  const attentionRequestKind = isQuestionAnswer ? 'user_action'
-    : params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 ? 'permission'
-    : undefined;
-  if (attentionRequestKind) {
-    // The approval outlives the trigger context. Replay answers the same occurrence.
-    const requestCreatedAt = inputRequestCreatedAt
-      ?? readTriggeredSessionAttentionCreatedAt(params.input, params.context, attentionRequestKind)
-      ?? observedQuestionCreatedAt;
-    if (requestCreatedAt !== undefined) {
-      return { actionArgs: { ...readRecord(params.actionArgs), requestCreatedAt }, preview };
-    }
+  // The approval outlives the trigger context. Replay answers the same occurrence.
+  const requestCreatedAt = triggeredRequestCreatedAt ?? inputRequestCreatedAt ?? observedQuestionCreatedAt;
+  if (requestCreatedAt !== undefined) {
+    return { actionArgs: { ...readRecord(params.actionArgs), requestCreatedAt }, preview };
   }
 
   if (params.actionId !== 'teams.invitations.accept' || !params.deps.homeDomainAction) {

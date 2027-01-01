@@ -22,6 +22,8 @@ export type StartWay = Readonly<{
     ready?: string;
     /** Absent when this way is not possible here. */
     onPress?: () => void;
+    /** The press leads to what is missing first: the picture stays dimmed. */
+    notYet?: boolean;
 }>;
 
 const PRETTY: (TextStyle & { textWrap: 'pretty' }) | null = Platform.OS === 'web' ? { textWrap: 'pretty' } : null;
@@ -42,7 +44,7 @@ const WayCard = React.memo(function WayCard({ way, compact, cardWidth }: Readonl
     const { theme } = useUnistyles();
     const { onPress } = way;
     const content = (<>
-        <View style={[compact ? styles.pictureCompact : styles.picture, onPress ? null : styles.dimmed]}><StartSceneArt scene={way.scene} compact={compact} cardWidth={cardWidth} /></View>
+        <View style={[compact ? styles.pictureCompact : styles.picture, onPress && !way.notYet ? null : styles.dimmed]}><StartSceneArt scene={way.scene} compact={compact} cardWidth={cardWidth} /></View>
         <View style={[styles.words, compact ? styles.wordsCompact : null]}>
             <Text variant="heading" emphasis="semiBold" style={[styles.title, compact ? styles.titleCompact : null, BALANCED, onPress ? null : styles.quiet]}>{way.title}</Text>
             <Text variant="body" style={[styles.body, PRETTY]}>{way.body}</Text>

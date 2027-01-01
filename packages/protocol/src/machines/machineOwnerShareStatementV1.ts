@@ -9,7 +9,7 @@ import {
 import type { PrincipalRefV1 } from '../teams/principal.js';
 import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1 } from '../actions/specs/machine/accessActionIdsV1.js';
 import {
-  MachineAccessGrantSetInputV1Schema, MachineAccessGrantRemoveInputV1Schema, MachineAccessGrantsListResultV1Schema,
+  MachineAccessGrantSetInputV1Schema, MachineAccessGrantRemoveInputV1Schema, MachineAccessGrantsListResultV1Reader,
   type MachineAccessRoleV1,
 } from './machineAccessV1.js';
 import type { MachineMetadataFieldPortV1 } from './machineMetadataFieldV1.js';
@@ -48,7 +48,7 @@ export function readMachineOwnerShareChangeV1(
 }
 
 export function readMachineOwnerShareRemainingV1(input: unknown, machineId: string, ownerAccountId: string) {
-  const parsed = MachineAccessGrantsListResultV1Schema.safeParse(input);
+  const parsed = MachineAccessGrantsListResultV1Reader.safeParse(input);
   if (!parsed.success) return null;
   const grants = parsed.data;
   if ('kind' in grants || grants.machineId !== machineId || grants.custodian.accountId !== ownerAccountId) return null;

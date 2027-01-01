@@ -112,7 +112,8 @@ describe('Prompt catalog captured Account mutation publication', () => {
         if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}?keys=${encodeURIComponent(keys.join(','))}`) {
           return Response.json({ status: 'listed', rows: keys.map(key => ({
             key, revision: catalog.revision(key), content: { t: 'plain', v: catalog.read(key) },
-          })) });
+            futureRowField: true,
+          })), futureAnswerField: true });
         }
         return catalog.handle(path, init);
       },

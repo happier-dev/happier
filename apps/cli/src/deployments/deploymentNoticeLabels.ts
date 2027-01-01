@@ -6,26 +6,27 @@ import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourc
 import { logger } from '@/ui/logger';
 
 /** What a deployment notice is about: the Project and its Environment, as the App names them ("Notes Production").
- * Two Projects can both have a "Production". A notice still goes out, with the Environment's name, when the Project cannot be read. */
+ * Two Projects can both have a "Production". A notice still goes out with the name that can be read, never with an id. */
 export async function readDeploymentNoticeSubject(
     host: Readonly<{ credentials: Pick<StoredCredentials, 'token'>; serverHttpBaseUrl: string }>,
     detail: Pick<DeploymentEnvironmentDetailV1, 'environment'> & Readonly<{ content?: Pick<NonNullable<DeploymentEnvironmentDetailV1['content']>, 'name'> | null }>,
     signal: AbortSignal,
 ): Promise<string> {
     const { environment } = detail;
-    const name = detail.content?.name ?? environment.id;
+    const name = detail.content?.name;
     try {
         const read = await createCliProjectSourceActionDeps({ serverHttpBaseUrl: host.serverHttpBaseUrl, admitAccount: () => null,
             resolveRequestHeaders: () => ({ Authorization: `Bearer ${host.credentials.token}` }) })
             .projectSourcesRead!({ serverId: environment.serverId, sourceId: environment.projectSourceId }, { signal });
         if (!read.ok) throw createActionExecuteFailureError('errorCode' in read ? read : { ok: false, errorCode: read.error, error: read.error });
         const project = read.source.name;
+        if (name === undefined) return project;
         return project.localeCompare(name, undefined, { sensitivity: 'accent' }) === 0 ? name : `${project} ${name}`;
     } catch (error) {
         if (!signal.aborted) logger.warnLocalFile('[deploymentHealth] Project name unavailable', {
             failureCause: projectActionFailureCauseV1(error, 'deployment.notice.project_name', { allowUnknownErrorCode: false }),
         });
-        return name;
+        return name ?? 'Your app';
     }
 }
 

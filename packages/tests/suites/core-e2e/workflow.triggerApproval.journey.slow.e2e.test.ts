@@ -1,15 +1,12 @@
-import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testkit/finJourney';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
-import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
+import { prepareRetainedEncryptedSession } from '../../src/testkit/retainedEncryptedSession';
 import { connectExternalMcp, parseMcpActionExecuteResult } from '../../src/testkit/externalMcp';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
@@ -38,7 +35,8 @@ async function startTriggerAuthors(actor: Awaited<ReturnType<FinJourneyFixture['
   try {
     const mcp = await connectExternalMcp({ sessionId: agent.sessionId, cliHome: machine.homeDir,
       serverBaseUrl: fixture.server.baseUrl, cliLaunch: { command: process.execPath,
-        args: [resolve(repoRootDir(), 'apps/cli/src/index.ts')], env: { NODE_OPTIONS: fixture.sourceOptions,
+        args: [resolve(repoRootDir(), 'apps/cli/src/index.ts'), '--server', machine.cliServerId],
+        env: { HAPPIER_VARIANT: 'dev', NODE_OPTIONS: fixture.sourceOptions,
           HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' } },
     });
     const callers: readonly TriggerAuthor[] = [
@@ -82,7 +80,7 @@ async function assertRemovalAsks(actor: Awaited<ReturnType<FinJourneyFixture['cr
 it('J12 agent and MCP trigger authoring asks and rejected changes preserve Account triggers', async () => {
   if (!fixture) throw new Error('Trigger approval Home did not start');
   const actor = await fixture.createAccount('trigger-owner');
-  const machine = await fixture.enrollDaemon(actor, { env: { ...process.env,
+  const machine = await fixture.enrollDaemon(actor, { recoverMachineContentRoot: true, env: { ...process.env,
     HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
   const authors = await startTriggerAuthors(actor, machine);
   try {
@@ -139,19 +137,17 @@ it('J12 agent and MCP trigger authoring asks and rejected changes preserve Accou
 it('J12 Session cleanup exemption never bypasses agent or MCP removal approval', async () => {
   if (!fixture) throw new Error('Trigger approval Home did not start');
   const actor = await fixture.createAccount('session-trigger-owner');
-  const machine = await fixture.enrollDaemon(actor, { env: { ...process.env,
+  const machine = await fixture.enrollDaemon(actor, { recoverMachineContentRoot: true, env: { ...process.env,
     HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
   const authors = await startTriggerAuthors(actor, machine);
   try {
     // The fixed regression was the Session cleanup approval exemption leaking to
     // ordinary callers, so Account-only removal would not discriminate that bug.
-    const dataKey = randomBytes(32);
-    const session = await createSessionWithCiphertexts({ baseUrl: fixture.server.baseUrl, token: actor.credentials.token,
-      metadataCiphertextBase64: encryptDataKeyBase64({ v: 1, path: machine.workspaceDir, homeDir: machine.homeDir,
-        machineId: machine.target.machineId, host: 'fin-trigger-owner', flavor: 'claude', version: '0.0.0-test' }, dataKey),
-      dataEncryptionKeyBase64: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey,
-        recipientPublicKey: actor.credentials.encryption.publicKey, randomBytes })).toString('base64'),
-      agentStateCiphertextBase64: encryptDataKeyBase64({ requests: {}, completedRequests: {} }, dataKey) });
+    const seedSession = await prepareRetainedEncryptedSession(fixture.server.baseUrl, actor.credentials);
+    const session = await seedSession({
+      path: machine.workspaceDir, homeDir: machine.homeDir, machineId: machine.target.machineId,
+      host: 'fin-trigger-owner', flavor: 'claude', version: '0.0.0-test',
+    }, { requests: {}, completedRequests: {} });
     const sessionCreated = await actor.execute('workflow.trigger.add', {
       lifetimeSession: { sessionId: session.sessionId },
       target: { kind: 'inline', definition: { version: 1, blocks: [

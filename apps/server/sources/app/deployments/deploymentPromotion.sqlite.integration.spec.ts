@@ -1,10 +1,11 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, computeDeploymentTransitionRequestDigestV1, encodePlainArtifactStoredContent, DeploymentPromoteAdmissionInputV1Schema, DeploymentReceiptListResultV1Schema,
     type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -28,7 +29,7 @@ import { promoteDeploymentInTx } from './deploymentPromotionService';
 import { listDeploymentReceiptsInTx } from './deploymentReadService';
 import { transitionDeploymentInTx } from './deploymentService';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
 describe('stored promotion storage composition', () => {
@@ -75,7 +76,7 @@ describe('stored promotion storage composition', () => {
     });
 
     async function promotionFixture(deployerId?: string) {
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         if (deployerId) await makeShareEligibleForTest(owner.id, deployerId);
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: randomUUID(),
@@ -86,7 +87,7 @@ describe('stored promotion storage composition', () => {
             metadata: encodePlainMachineStoredContent({ host: 'promotion-controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         const artifact = async (kind: string, content: unknown, actorAccountId = owner.id) => {
             const created = await createArtifact({ actorUserId: actorAccountId, artifactId: randomUUID(),
                 header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Promotion fixture' })),
@@ -200,9 +201,10 @@ describe('stored promotion storage composition', () => {
         // A new Promote is refused while the source's Delete runs, and admitted once it no longer runs.
         const during = await promotionFixture();
         const removal = await runningDelete(during.owner, during.retained);
+        const source = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: during.retained.environmentId } });
         // The person sees the running Delete that blocks it, never that the Environment is gone.
         expect(await promote(during.owner, during.input)).toEqual({ ok: false, error: 'deployment_in_progress', deploymentId: removal.id,
-            href: `/deployments/environments/${during.retained.environmentId}/deployments/${removal.id}` });
+            href: `/deployments/${source.projectSourceId}?serverId=${during.input.serverId}&deploymentEnvironment=${during.retained.environmentId}&deployment=${removal.id}` });
         await db.deployment.update({ where: { id: removal.id }, data: { state: 'failed' } });
         expect(await promote(during.owner, during.input)).toMatchObject({ ok: true });
     });

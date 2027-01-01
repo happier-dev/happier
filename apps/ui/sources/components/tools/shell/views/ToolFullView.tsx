@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { ToolCall, Message } from "@happier-dev/session-core/messages";
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { CodeView } from '@/components/ui/media/CodeView';
 import { Metadata } from '@happier-dev/session-core/state';
@@ -27,6 +28,7 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { TextSelectabilityScope } from '@/components/ui/text/Text';
 import { resolveToolHeaderTextPresentation } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
 import { resolvePermissionPromptSurface } from '@/utils/sessions/permissions/permissionPromptPolicy';
+import { isChannelAnswerCall } from '@/components/sessions/channelAnswers/channelAnswerModel';
 import {
     isSidechainHydrationPendingStatus,
     useEnsureSidechainsLoaded,
@@ -39,7 +41,7 @@ import { toolDetailsTranscriptSource } from '@/components/sessions/transcript/so
 import { applyLoadedToolOutput, detachedToolOutputStatusText, useDetachedToolOutput } from './useDetachedToolOutput';
 import { TranscriptNicknameSidechainScope } from '@/components/sessions/transcript/references/TranscriptNicknameReferences';
 import { createAppSidechainHistoryLoader } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
-import { resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
+import { hasLoadableToolTranscriptSidechain, resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
 import {
     SidechainHydrationInlineStatus,
     shouldShowSidechainHydrationInlineStatus,
@@ -50,6 +52,7 @@ import { ToolError } from '@/components/tools/shell/presentation/ToolError';
 import { resolveToolPermissionTerminalErrorMessage } from '../permissions/resolveToolPermissionTerminalErrorMessage';
 import { formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
 import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
+import { ToolSectionSpacingProvider } from '@/components/tools/shell/presentation/ToolSectionView';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useHistoricalTranscriptAgentId } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -174,11 +177,12 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     }, [normalizedToolName, toolForRendering]);
     const isSubAgentTranscriptTool = isSubAgentTranscriptToolName(normalizedToolName);
 
+    const hasLoadableSidechain = hasLoadableToolTranscriptSidechain(normalizedToolName, toolForRendering);
     const sidechainHydration = useEnsureSidechainsLoaded({
         enabled:
             typeof sessionId === 'string' &&
             sessionId.length > 0 &&
-            isSubAgentTranscriptTool && source.loadSidechain !== null,
+            hasLoadableSidechain && source.loadSidechain !== null,
         sessionId,
         sidechainIds: [transcriptSidechainId],
         loadSidechain: source.loadSidechain,
@@ -193,12 +197,13 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
             transcriptSidechainId ? sidechainHydration.bySidechainId[transcriptSidechainId]?.status : undefined,
         );
     const showSidechainHydrationStatus =
-        isSubAgentTranscriptTool &&
+        hasLoadableSidechain &&
         shouldShowSidechainHydrationInlineStatus({
             messageCount: messages.length,
             sidechainId: transcriptSidechainId,
             status: sidechainHydrationStatus,
             toolFinished: toolForRendering.state !== 'running',
+            normalizedToolName,
         });
 
     // Check if there's a specialized content view for this tool.
@@ -230,10 +235,11 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         normalizedSessionId !== null &&
         isSubAgentTranscriptTool &&
         (sidechainId !== null || messages.length > 0);
+    const channelAnswerActionId = isChannelAnswerCall(toolForRendering) ? SEND_CHANNEL_ANSWER_ACTION_REF : undefined;
     const resolvedPermissionPromptSurface =
         forcePermissionFooterInTranscript
             ? 'transcript'
-            : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name);
+            : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name, channelAnswerActionId);
 
     const transcriptInteraction = interaction;
     const loadOlderSidechain = React.useMemo(
@@ -388,18 +394,27 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                     <ToolCallDetailsSections tool={toolForRendering} serverId={serverId} sessionId={sessionId} declinedApproval={declinedApproval} />
                 </TextSelectabilityScope>
             ) : (
-                <PageContentColumn style={styles.pageBody}>
+                <PageContentColumn style={[styles.pageBody, normalizedToolName === 'Script' ? styles.scriptBody : null]}>
                     <TextSelectabilityScope selectable>
-                        <SpecializedFullView
-                            tool={toolForRendering}
-                            metadata={metadata || null}
-                            messages={messages}
-                            sessionId={sessionId}
-                            serverId={serverId ?? undefined}
-                            detailLevel="full"
-                            jumpChildId={normalizedJumpChildId}
-                            interaction={interaction}
-                        />
+                        {normalizedToolName === 'Script' && showSidechainHydrationStatus ? (
+                            <SidechainHydrationInlineStatus
+                                testID="tool-sidechain-loading"
+                                status={sidechainHydrationStatus}
+                            />
+                        ) : null}
+                        <ToolSectionSpacingProvider spacing="page">
+                            <SpecializedFullView
+                                tool={toolForRendering}
+                                metadata={metadata || null}
+                                messages={messages}
+                                sessionId={sessionId}
+                                serverId={serverId ?? undefined}
+                                detailLevel="full"
+                                onDetailsPage
+                                jumpChildId={normalizedJumpChildId}
+                                interaction={interaction}
+                            />
+                        </ToolSectionSpacingProvider>
                     </TextSelectabilityScope>
                 </PageContentColumn>
             )}
@@ -438,6 +453,10 @@ const styles = StyleSheet.create((theme) => ({
     // The call's own body stands on the page header's text edge, so its prose lines up with the title above it.
     pageBody: {
         paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx,
+    },
+    scriptBody: {
+        // The first section stands clear of the call's outcome, about as far as the sections stand from each other.
+        paddingTop: theme.space.s20,
     },
     transcriptPageHeader: {
         paddingBottom: HAPPIER_PAGE_METRICS.sectionGapPx,

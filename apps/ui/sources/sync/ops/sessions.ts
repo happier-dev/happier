@@ -1,5 +1,7 @@
 import { isAgentStateRequestCoveredByCompletedRequests } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { readSessionQuestionHandoverV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { SessionPlanOfferResponseV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { sessionUnarchiveWithServerScope } from './sessionArchive';
 import { t } from '@/text';
@@ -91,7 +93,7 @@ import { isAccountSettingsScopeChangedDuringSpawnPreparationError } from '@/sync
 import { isSocketIoAckTimeoutError, readRpcRequestDisposition, type NativeAnswerRetentionOptions } from '@happier-dev/sync-client';
 import { readRpcFailureCode } from './actions/rpcFailureCode';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
-import { readMachineControlTargetForSession } from './sessionMachineTarget';
+import { readAccountSessionControlTarget, readMachineControlTargetForSession } from './sessionMachineTarget';
 import { stopSessionUsingCanonicalStrategy } from './sessionStopStrategy';
 import {
     isProviderSafeDaemonSessionMethodAbsent,
@@ -1123,6 +1125,51 @@ function qualifyNativeAnswerRetention(
     return { observedAgentStateVersion: session.agentStateVersion };
 }
 
+/**
+ * The offer lives in the runtime. Only a known stopped Session needs the same
+ * running-required Resume request used before sending an attached Task.
+ */
+export async function wakeSessionForPlanOffer(sessionId: string, accountLifetime: ServerAccountScopeLifetime): Promise<ActionExecuteFailure | null> {
+    const { scope } = accountLifetime;
+    const session = selectHomeQualifiedSession(storage.getState(), sessionId, scope.serverId, getActiveServerSnapshot().serverId);
+    if (session?.active !== false || session.archivedAt != null) return null;
+    return withActionAccountRequestSignal({ accountLifetime }, undefined, async signal => {
+        const { projectSessionMessageTarget, startSessionAtHomeForImmediateWork } = await import('./actions/sessionMessageDelivery');
+        const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+        try {
+            const target = projectSessionMessageTarget(await readAccountSessionControlTarget(account, sessionId, signal));
+            if (!target.stopped) return null;
+            const started = await startSessionAtHomeForImmediateWork({ account, target, signal, renew: !target.isRecipient });
+            return started.ok ? null : started;
+        } finally {
+            account.dispose();
+        }
+    });
+}
+
+export async function sessionRespondPlanOffer(
+    sessionId: string,
+    payload: SessionPlanOfferResponseV1,
+    accountLifetime: ServerAccountScopeLifetime,
+): Promise<void> {
+    await withActionAccountRequestSignal({ accountLifetime }, undefined, async signal => {
+        const result = await sessionRpcWithServerAccountScope<unknown, SessionPlanOfferResponseV1>({
+            sessionId, scope: accountLifetime.scope, signal,
+            method: SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, payload,
+        });
+        if (result === null || result === undefined) {
+            throw createRpcCallError({ error: 'session_interaction_response_invalid', errorCode: 'session_interaction_response_invalid' });
+        }
+        if (result && typeof result === 'object' && 'errorCode' in result && result.errorCode === 'plan_offer_stale') {
+            const { status, responseId } = readRecord(readRecord(result).details);
+            throw Object.assign(createRpcCallError({ error: result.errorCode, errorCode: result.errorCode }), {
+                offerStatus: status, offerResponseId: responseId,
+            });
+        }
+        assertSessionInteractionResponseApplied(result);
+    });
+}
+
 async function sendSessionPermissionResponse(
     sessionId: string,
     params: SessionPermissionResponseParams<'answers'>,
@@ -1300,13 +1347,16 @@ export async function sessionRespondToUserAction(
         method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
-        ...(options?.retainNativeAnswer && 'turnId' in params && TurnIdSchema.safeParse(params.turnId).success
+        ...(options?.retainNativeAnswer && !('disposition' in params && params.disposition === 'later')
+            && 'turnId' in params && TurnIdSchema.safeParse(params.turnId).success
             ? { retainNativeAnswer: qualifyNativeAnswerRetention(
                 sessionId, options.scope ?? activeAccount?.scope ?? null,
                 options.scope?.serverId ?? serverId ?? getActiveServerSnapshot().serverId,
                 'disposition' in params ? undefined : params, activeAccount ?? undefined,
             ) } : {}),
-        payload: 'disposition' in params ? params : encodeSessionPermissionResponseV1({ ...params, answeringClientCategory: readAnsweringClientCategory() }),
+        payload: 'disposition' in params ? params
+            : 'answerConsentOutcome' in params ? { ...params, answeringClientCategory: readAnsweringClientCategory() }
+            : encodeSessionPermissionResponseV1({ ...params, answeringClientCategory: readAnsweringClientCategory() }),
     };
     const result = options?.scope
         ? await sessionRpcWithServerAccountScope<unknown, SessionUserActionAnswerRpcParamsV1>({
@@ -1320,10 +1370,11 @@ export async function sessionRespondToUserAction(
     if (lifetime && !('disposition' in params)) {
         const kind = params.approved ? 'answered' : 'dismissed';
         fireAndForget(import('./sessions/sessionWorkEvents').then(({ recordHelperWorkEvent }) =>
-            recordHelperWorkEvent({ lifetime, kind, sessionId, requestId: params.id })), { tag: 'sessionUserAction.workEvent' });
+            recordHelperWorkEvent({ lifetime, kind, sessionId, requestId: params.id, requestCreatedAt: params.requestCreatedAt })), { tag: 'sessionUserAction.workEvent' });
     }
     const retained = readRetainedSessionAnswer(result);
-    if (retained && !('disposition' in request.payload && request.payload.disposition === 'pass_up')) {
+    if (retained && !('disposition' in request.payload
+        && (request.payload.disposition === 'pass_up' || request.payload.disposition === 'later'))) {
         showRetainedSessionAnswer(sessionId, retained, request.payload, options?.scope ?? getActiveServerAccountScope(),
             options?.scope?.serverId ?? serverId ?? getActiveServerSnapshot().serverId);
     }

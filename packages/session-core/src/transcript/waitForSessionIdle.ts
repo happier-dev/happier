@@ -1,4 +1,4 @@
-import { UpdateContainerSchema, type UpdateContainer } from '@happier-dev/protocol/updates';
+import { updateContainerAnswer, type UpdateContainer } from '@happier-dev/protocol/updates';
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import {
   detectSessionTurnActivityFromProjection, hasSessionProjectedBlockedInput, readSessionProjectedPendingInputCount,
@@ -271,8 +271,7 @@ export async function waitForIdleObservation(params: Readonly<{
     const onUpdate = async (raw: unknown) => {
       if (settled) return;
       // Route before full Zod validation: unrelated Account/Session traffic must not
-      // pay UpdateContainerSchema parsing on every socket frame. Every candidate frame
-      // for params.sessionId still passes through canonical UpdateContainerSchema.safeParse.
+      // parse every socket frame. Each candidate for this Session goes through the shared update reader.
       if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !('body' in raw)) return;
       const rawBody = (raw as { body?: unknown }).body;
       if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody) || !('t' in rawBody)) return;
@@ -292,7 +291,7 @@ export async function waitForIdleObservation(params: Readonly<{
       } else {
         return;
       }
-      const parsed = UpdateContainerSchema.safeParse(raw);
+      const parsed = updateContainerAnswer.safeParse(raw);
       if (!parsed.success) return;
       const update: UpdateContainer = parsed.data;
       if (update.body.t === 'delete-session') {

@@ -104,6 +104,12 @@ export const BuiltinPublicPresentationV1Schema = lazyDefinition(() => z.union([
     BuiltinStorePublishedPublicPresentationV1Schema,
 ]));
 export type BuiltinPublicPresentationV1 = z.infer<typeof BuiltinPublicPresentationV1Schema>;
+/** The widget a copied public presentation stands for, as the readers that name a widget take it. */
+export function readBuiltinPublicPresentationInstanceV1({ widgetId, inputs }: BuiltinPublicPresentationV1) {
+    return { definition: { kind: 'builtin' as const, id: widgetId },
+        bindings: Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, { kind: 'value' as const, value }])),
+    } satisfies Pick<WidgetInstanceV1, 'definition' | 'bindings'>;
+}
 
 /**
  * Missing default Overview only: render without writing, then retain the whole layout on its first edit.
@@ -242,7 +248,7 @@ const usagePresentationInputs: Readonly<Partial<Record<UsageBuiltinWidgetIdV1, r
 function usageInputs(id: UsageBuiltinWidgetIdV1): WidgetInputDescriptorV1 {
     const styles = id === 'usage_breakdowns' ? ['breakdowns', USAGE_CREW_STYLE] as const
         : id === 'usage_flow' ? ['flow', 'agentRiver'] as const
-        : id === 'usage_outcomes' ? ['outcomes', 'shipped', 'bought', 'perPr'] as const
+        : id === 'usage_outcomes' ? ['outcomes', 'shipped', 'bought', 'perPr', 'sessionToMerge', 'sessionsToPrs'] as const
         : id === 'usage_cost_facts' ? ['costFacts', 'basis'] as const
         : id === 'usage_project_ledger' ? ['ledger', 'workFlow'] as const
         : id === 'usage_rhythm' ? ['heatmap', 'weekdayHour', 'sky', 'weekTide', 'daylight',
@@ -254,7 +260,7 @@ function usageInputs(id: UsageBuiltinWidgetIdV1): WidgetInputDescriptorV1 {
         : id === 'usage_recap' ? ['recap', 'personalRecords'] as const
         : id === 'usage_human_loop' ? ['humanLoop', 'tide'] as const : null;
     const labels: Readonly<Record<string, string>> = { breakdowns: 'Breakdowns', crew: 'Crew', flow: 'Flow', agentRiver: 'Agent river',
-        outcomes: 'Outcomes', shipped: 'Shipped', bought: 'What it bought', perPr: 'Cost per PR', costFacts: 'Cost facts', basis: 'Cost basis', ledger: 'Project ledger', workFlow: 'Agent → project → outcome', heatmap: 'Calendar', weekdayHour: 'Weekday / hour', sky: 'Sky of days',
+        outcomes: 'Outcomes', shipped: 'Shipped', bought: 'What it bought', perPr: 'Cost per PR', sessionToMerge: 'Session → merge', sessionsToPrs: 'Sessions to merged PRs', costFacts: 'Cost facts', basis: 'Cost by basis', ledger: 'Project ledger', workFlow: 'Agent → project → outcome', heatmap: 'Calendar', weekdayHour: 'Weekday / hour', sky: 'Sky of days',
         weekTide: 'Week tide', daylight: 'Daylight', lanes: 'Lanes', dial: 'Dial', timeline: 'Machine timeline', recap: 'Recap',
         personalRecords: 'Personal records', humanLoop: 'Human loop', tide: 'Steering by Agent',
         ninetyPlanets: 'Planets of the period', streakThread: 'Streak thread', weeksSkyline: 'Weeks skyline',

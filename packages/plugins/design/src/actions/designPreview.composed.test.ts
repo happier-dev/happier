@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
+import { z } from 'zod';
 import { computeSha256HexDigest, definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, type ActionsService, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
@@ -12,6 +13,7 @@ import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
+import { createArtifactPublicLinkActionsV1 } from '../../../../protocol/src/actions/executor/artifactPublicLinkActions.js';
 import { createActionExecuteFailureError } from '../../../../protocol/src/actions/actionExecutionResult.js';
 import { createWorktreeReadTransferHost } from '../../../../../apps/cli/src/transfers/worktreeReadTransfer';
 import { TransferSessionStore } from '../../../../transfers/src/node/transferSessionStore.js';
@@ -29,7 +31,8 @@ import * as design from '../manifest.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { designAccountStorageAccess, designActions } from './designActions.js';
 import { designExportActions } from './designExportActions.js';
-import { designPreviewActions, designPreviewSources } from './designPreviewActions.js';
+import { designPreviewActions } from './designPreviewActions.js';
+import { designPreviewSources } from './designPreviewSources.js';
 import { readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DesignRepoPagesResultSchema, DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia } from './designRepoContracts.js';
 
@@ -45,7 +48,8 @@ const previewRevision = { headerVersion: 1, bodyVersion: 1 };
 const repoRef = { kind: 'repo' as const, workspaceId: 'private-checkout', machineId: 'private-machine',
     path: '.happier/designs/private-work/work.json' };
 const repoSaveBasis = { manifestHash: 'a'.repeat(64), files: {} };
-const sourceHeader = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Checkout', projectKey: 'private-project', projectSourceId: 'private-source' };
+const sourceHeader = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Checkout' };
+const sourceFiling = { projectKey: 'private-project', projectSourceId: 'private-source' };
 const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
 const unusedImage = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 72));
 const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 1));
@@ -74,8 +78,9 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     const bytes = packaged ? encodeDesignPackageV1({ snapshot, assets: [image, unusedImage, font, unusedFont], fontFaces }) : undefined;
     let workRevision = expectedRevision;
     let workTitle = 'Review';
+    let workHeader: typeof sourceHeader & { reviewQuestion?: string } = sourceHeader;
     const associations = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
-    const created = new Map<string, { header: Record<string, unknown>; body: string | Uint8Array; revision: typeof previewRevision }>();
+    const created = new Map<string, { header: Record<string, unknown>; body: string | Uint8Array; revision: typeof previewRevision; provenance?: { projectKey: string; projectSourceId?: string } }>();
     // Artifact persistence and binary transfer are the system boundary. The manifest and account Action are real.
     let remoteState = repoSaveBasis;
     let currentFrameRevision = 1;
@@ -161,7 +166,7 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 if (bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, encodeDesignPackageV1({
                     snapshot: nextSnapshot, assets: [image, unusedImage, font, unusedFont], fontFaces,
                 }));
-                return { artifact: { artifactId, access, header: sourceHeader, revision: workRevision,
+                return { artifact: { artifactId, access, header: workHeader, provenance: sourceFiling, revision: workRevision,
                     body: bytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : nextSnapshot } };
             }
             if (id === 'artifact.create' || id === 'artifact.update') {
@@ -177,7 +182,10 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 const body = 'body' in input ? input.body : transfer?.bytes;
                 if (body === undefined || (transfer && transfer.mime !== DESIGN_PACKAGE_MIME_V1)) throw new Error('Artifact content unavailable');
                 const revision = current ? { headerVersion: current.revision.headerVersion + 1, bodyVersion: current.revision.bodyVersion + 1 } : previewRevision;
-                created.set(artifactId, { header: input.header, body, revision });
+                // A save that names no Project keeps the one the document has.
+                const { projectKey, projectSourceId } = input.filing === undefined ? current?.provenance ?? {} : input.filing ?? {};
+                created.set(artifactId, { header: input.header, body, revision,
+                    ...(projectKey ? { provenance: { projectKey, ...(projectSourceId ? { projectSourceId } : {}) } } : {}) });
                 return { artifactId, revision };
             }
             throw new Error(`Unexpected Artifact Action ${id}`);
@@ -203,6 +211,7 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions, storage } });
     return { kit, actions, created, associations, snapshot,
         counts: () => ({ artifactListCalls, artifactHeadersRead, collectionGetCalls, collectionQueryCalls }),
+        setSourceQuestion(reviewQuestion: string) { workHeader = { ...sourceHeader, reviewQuestion }; },
         resetCounts() { artifactListCalls = 0; artifactHeadersRead = 0; collectionGetCalls = 0; collectionQueryCalls = 0; },
         goOffline() { offline = true; }, allowRepoSave() {
         remoteState = { manifestHash: 'b'.repeat(64), files: {} };
@@ -211,6 +220,28 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
         workRevision = { ...expectedRevision, bodyVersion: expectedRevision.bodyVersion + 1 };
     } };
 }
+
+it('opens an existing Work and lists its preview when their Artifact headers carry review details', async () => {
+    const { kit, created, associations, snapshot } = await setup();
+    try {
+        const reviewQuestion = 'Which of these photos would you print?';
+        const workHeader = { ...sourceHeader, reviewQuestion };
+        const previewId = 'photo-review';
+        const previewHeader = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Private photo review',
+            reviewQuestion, sharerName: 'Nora Photographer' };
+        created.set(ref.artifactId, { header: workHeader, body: snapshot, revision: expectedRevision });
+        created.set(previewId, { header: previewHeader, body: snapshot, revision: previewRevision });
+        associations.set(previewId, { id: previewId, workArtifactId: ref.artifactId });
+        const caller = { accountScope, surface: 'ui' } as const;
+
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.read, { ref }, caller)).resolves.toMatchObject({
+            artifactId: ref.artifactId, header: workHeader, revision: expectedRevision, work: { roots: ['frame'] },
+        });
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
+            previews: [{ artifactId: previewId, frozenAt: 2 }],
+        });
+    } finally { await kit.dispose(); }
+});
 
 it('keeps the photo delivery on an untouched refresh and switches to embedded on the same preview', async () => {
     const { kit, created } = await setup({ packaged: true });
@@ -235,7 +266,8 @@ it('keeps the photo delivery on an untouched refresh and switches to embedded on
 });
 
 it('freezes the next Work version for a different Account to adopt while keeping the link snapshot', async () => {
-    const { kit, created, associations, nextVersion } = await setup({ packaged: true });
+    const { kit, created, associations, nextVersion, setSourceQuestion } = await setup({ packaged: true });
+    setSourceQuestion('A question kept with the Design');
     const caller = { accountScope, surface: 'ui' } as const;
     await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller);
     const [existingId, before] = [...created.entries()][0]!;
@@ -243,7 +275,7 @@ it('freezes the next Work version for a different Account to adopt while keeping
     const originalLinkBytes = before.body.slice();
 
     const first = await kit.invokeAction(DESIGN_ACTION_IDS.previewFreeze, { ref }, caller);
-    expect(first).toHaveProperty('version', '4');
+    expect(first).toEqual({ name: 'Checkout', version: '4', contentBase64: encodeBase64(originalLinkBytes) });
     expect(first).toHaveProperty('contentBase64', encodeBase64(originalLinkBytes));
     nextVersion();
     const latest = await kit.invokeAction(DESIGN_ACTION_IDS.previewFreeze, { ref }, caller);
@@ -271,11 +303,24 @@ it('freezes the next Work version for a different Account to adopt while keeping
         ref: { serverId: accountScope.serverId, artifactId: copy.artifactId },
     }, readerCaller)).resolves.toMatchObject({ work: { nodes: { frame: { title: 'Latest review' } } } });
     expect(artifact.header).toMatchObject({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, storeLineage: { source } });
+    expect(artifact.header).not.toHaveProperty('reviewQuestion');
+    expect(artifact.header).not.toHaveProperty('sharerName');
     expect(artifact.body).toEqual(decodeBase64(contentBase64));
     if (typeof artifact.body === 'string') throw new Error('Expected the adopted package');
     expect(JSON.parse(decodeDesignPackageV1(artifact.body).snapshot)).toMatchObject({
         nodes: { frame: { title: 'Latest review' } },
     });
+});
+
+it('does not carry the source question when another Account duplicates a Design', async () => {
+    const { kit, created, setSourceQuestion } = await setup({ access: 'view' });
+    setSourceQuestion('A question kept with the Design');
+    try {
+        await kit.invokeAction(DESIGN_ACTION_IDS.duplicate, { ref, destination: 'personal', title: 'My copy' },
+            { accountScope, surface: 'ui' });
+        const [copy] = created.values();
+        expect(copy?.header).toEqual({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'My copy' });
+    } finally { await kit.dispose(); }
 });
 
 it('freezes a checkout Work at its save basis without creating a Home preview', async () => {
@@ -324,7 +369,7 @@ it('replaces a Store copy at its reviewed revision and leaves it intact after a 
     expect(created.get(artifactId)).toBe(saved);
 });
 
-it('offers a refresh when Store replacement brings different content at the placed revision', async () => {
+it.each(['retained', 'reintroduced'] as const)('offers a refresh when Store replacement changes a %s block', async placement => {
     const block = {
         id: 'hero', title: 'Hero', revision: 2,
         layerTree: { roots: ['hero'], nodes: { hero: {
@@ -345,23 +390,26 @@ it('offers a refresh when Store replacement brings different content at the plac
     const source = { sourceId: 'community', itemId: 'review', version: '4' };
     const { artifactId } = await kit.invokeAction(DESIGN_ACTION_IDS.storeAdopt, { kind: 'designSystem', source }, caller) as { artifactId: string };
     const adopted = created.get(artifactId)!;
+    const adoptedBody = typeof adopted.body === 'string' ? adopted.body : decodeDesignPackageV1(adopted.body).snapshot;
+    expect.soft(JSON.parse(adoptedBody).blocks[0].revision).toBe(1);
     const localTree = { ...block.layerTree, nodes: { hero: {
         ...block.layerTree.nodes.hero, attributes: { title: 'Local' },
     } } };
-    created.set(artifactId, { ...adopted, body: JSON.stringify({ ...system,
-        blocks: [{ ...block, layerTree: localTree }, { ...unchanged, revision: 3 }],
+    const revision = placement === 'retained' ? adopted.revision : { ...adopted.revision, bodyVersion: 3 };
+    created.set(artifactId, { ...adopted, revision, body: JSON.stringify({ ...system,
+        blocks: [...(placement === 'retained' ? [{ ...block, layerTree: localTree }] : []), { ...unchanged, revision: 3 }],
     }) });
     const work = DesignWorkV1Schema.parse(JSON.parse(snapshot));
     const localPlacement = stampDesignBlockProvenance(localTree, { systemId: artifactId, blockId: block.id, revision: 2 });
     const placed = { ...work, frames: { frame: { ...work.frames.frame!, layerTree: localPlacement } } };
     await kit.invokeAction(DESIGN_ACTION_IDS.restore, {
-        ref: { serverId: accountScope.serverId, artifactId }, expectedRevision: adopted.revision,
+        ref: { serverId: accountScope.serverId, artifactId }, expectedRevision: revision,
         store: { kind: 'designSystem', source: { ...source, version: '5' } },
     }, caller);
     const saved = created.get(artifactId)!;
     const savedSystem = JSON.parse(saved.body as string) as typeof system;
     const libraries = new Map([[artifactId, { bodyVersion: saved.revision.bodyVersion, blocks: savedSystem.blocks }]]);
-    expect(projectDesignLibraryPlacements(placed, libraries).behind).toMatchObject([{ blockId: 'hero', latest: 3 }]);
+    expect(projectDesignLibraryPlacements(placed, libraries).behind).toMatchObject([{ blockId: 'hero', latest: placement === 'retained' ? 3 : 4 }]);
     expect(savedSystem.blocks[0]?.layerTree).toEqual(block.layerTree);
     expect(savedSystem.blocks[1]?.revision).toBe(3);
 });
@@ -388,12 +436,13 @@ it('preserves repo conflicts and routes an edit from its own admitted read', asy
 it('publishes the admitted checkout into the requester’s Preview and keeps its provenance private', async () => {
     const { kit, created, associations } = await setup({ repo: true, denied: true });
     try {
-        const result = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis }, { accountScope, surface: 'ui' });
+        const result = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis, sharerName: 'Nora' }, { accountScope, surface: 'ui' });
         const [[previewId, opened]] = [...created.entries()];
         expect(result).toMatchObject({ ref: { serverId: accountScope.serverId, artifactId: previewId },
             frozen: { at: opened.header.frozenAt } });
         expect(associations.get(previewId)).toEqual({ id: previewId, repo: repoRef });
-        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Review', unsplashPhotoDelivery: 'embedded', frozenAt: expect.any(Number) });
+        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Review', sharerName: 'Nora',
+            unsplashPhotoDelivery: 'embedded', frozenAt: expect.any(Number) });
         for (const value of [repoRef.path, repoRef.workspaceId, repoRef.machineId]) {
             expect(JSON.stringify(opened)).not.toContain(value);
         }
@@ -560,7 +609,7 @@ it('round-trips an independent Account Work with its media and saves an agent ed
             await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToRepo, { ref, target: repoRef }, context))
                 .resolves.toMatchObject({ ref: repoRef, repoSaveBasis: { manifestHash: expect.any(String) } });
             await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToRepo, { ref, target: repoRef }, context))
-                .rejects.toMatchObject({ code: 'version_mismatch' });
+                .rejects.toMatchObject({ code: 'design_repo_folder_taken', message: 'This folder already has a design. Choose another name.' });
             const result = await kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, { ref: repoRef }, context);
             const [[artifactId, artifact]] = [...created.entries()];
             expect(result).toMatchObject({ ref: { artifactId, serverId: accountScope.serverId } });
@@ -625,6 +674,68 @@ it('round-trips an independent Account Work with its media and saves an agent ed
                 .rejects.toMatchObject({ code: 'version_mismatch', details: { file: repoManifest.assets[image.assetId]!.file } });
             expect(created.get(existingPreviewRef.artifactId)).toBe(beforeRefusal);
             expect(created.size).toBe(beforePublish + 1);
+
+            await writeFile(mediaPath(image.assetId), image.bytes);
+            await writeFile(mediaPath(unusedImage.assetId), unusedImage.bytes);
+            const readDraft = async () => DesignRepoWorkReadResultSchema.parse(await kit.invokeAction(
+                DESIGN_ACTION_IDS.read, { ref: repoRef, includeAssets: true }, agent));
+            const restore = async (basis: Awaited<ReturnType<typeof readDraft>>, draft: typeof basis.work,
+                confirmUnsupportedMarkup?: string[]) => kit.invokeAction(DESIGN_ACTION_IDS.restore, {
+                ref: repoRef, repoSaveBasis: basis.repoSaveBasis, draft,
+                ...(confirmUnsupportedMarkup ? { confirmUnsupportedMarkup } : {}),
+            }, agent);
+            const current = await readDraft();
+            const withDetails = (work: typeof current.work) => ({
+                ...work, roots: [...work.roots, 'Details'],
+                nodes: { ...work.nodes, Details: { ...work.nodes.frame!, title: 'Details' } },
+                frames: { ...work.frames, Details: { ...work.frames.frame!, frameId: 'Details', layerTree: { roots: [], nodes: {} } } },
+            });
+            await restore(current, withDetails(current.work));
+            const { value: twoFrames } = decodeDesignRepoManifest(await readFile(workPath));
+            const heroFile = twoFrames.frames.frame!.file;
+            const detailsFile = twoFrames.frames.Details!.file;
+            const framePath = (file: string) => join(dirname(workPath), file);
+            for (const [file, comment] of [[heroFile, 'Hero note'], [detailsFile, 'Details note']] as const) {
+                await writeFile(framePath(file), (await readFile(framePath(file), 'utf8')) + `<!-- ${comment} -->`);
+            }
+            const diagnosed = await readDraft();
+            expect(diagnosed.diagnostics.map(({ file }) => file)).toEqual(expect.arrayContaining([heroFile, detailsFile]));
+            const { frame: heroNode, ...nodes } = diagnosed.work.nodes;
+            const { frame: hero, ...frames } = diagnosed.work.frames;
+            const draft = { ...diagnosed.work, roots: ['NewHero', 'Details'],
+                nodes: { ...nodes, NewHero: heroNode! }, frames: { ...frames, NewHero: { ...hero!, frameId: 'NewHero' } } };
+            const refusal = { code: 'design_repo_markup_confirmation_required',
+                details: { diagnostics: [expect.objectContaining({ file: heroFile })] } };
+            await expect(restore(diagnosed, draft)).rejects.toMatchObject(refusal);
+            let active = await readDraft();
+            expect(active.repoSaveBasis.manifestHash).toBe(diagnosed.repoSaveBasis.manifestHash);
+            expect(active.work.roots).toEqual(['frame', 'Details']);
+            await expect(restore(active, draft, [detailsFile])).rejects.toMatchObject(refusal);
+            active = await readDraft();
+            expect(active.repoSaveBasis.manifestHash).toBe(diagnosed.repoSaveBasis.manifestHash);
+            expect(active.work.roots).toEqual(['frame', 'Details']);
+
+            await restore(active, draft, [heroFile]);
+            const renamed = await readDraft();
+            expect(renamed.work.roots).toEqual(['NewHero', 'Details']);
+            expect(renamed.work.frames.NewHero!.layerTree).toEqual(hero!.layerTree);
+            expect(renamed.diagnostics.map(({ file }) => file)).toEqual([detailsFile]);
+            expect(await readFile(framePath(heroFile), 'utf8')).toContain('<!-- Hero note -->');
+
+            // A new copy leaves the diagnosed Details operand active.
+            await restore(renamed, { ...renamed.work, roots: ['NewHero', 'Details', 'Copy'],
+                nodes: { ...renamed.work.nodes, Copy: renamed.work.nodes.Details! },
+                frames: { ...renamed.work.frames, Copy: { ...renamed.work.frames.Details!, frameId: 'Copy' } } });
+            const copied = await readDraft();
+            expect(copied.work.roots).toEqual(['NewHero', 'Details', 'Copy']);
+            expect(copied.diagnostics.map(({ file }) => file)).toEqual([detailsFile]);
+
+            // An explicit deletion goes through the pages Action.
+            await kit.invokeAction(DESIGN_ACTION_IDS.pages, {
+                ref: repoRef, repoSaveBasis: copied.repoSaveBasis, roots: ['NewHero', 'Copy'],
+                nodes: { NewHero: copied.work.nodes.NewHero!, Copy: copied.work.nodes.Copy! },
+            }, agent);
+            expect((await readDraft()).work.roots).toEqual(['NewHero', 'Copy']);
         } finally {
             try { await daemon?.dispose(); } finally { await kit.dispose(); }
         }
@@ -733,8 +844,8 @@ it.each(['page', 'viewport'] as const)('exports, publishes, and prepares Build f
             operations: [{ op: 'set_frame_styles', styles: { width: '321px' } }],
         });
         expect(saved).toMatchObject({ frameRevision: expect.any(Number) });
-        const organizedHeader = { projectKey: 'existing-project', projectSourceId: 'existing-source', presentation: { note: 'keep' } };
-        created.set(built.ref.artifactId, { ...firstCopy, header: { ...firstCopy.header, ...organizedHeader } });
+        const organizedHeader = { presentation: { note: 'keep' } }, provenance = { projectKey: 'existing-project', projectSourceId: 'existing-source' };
+        created.set(built.ref.artifactId, { ...firstCopy, provenance, header: { ...firstCopy.header, ...organizedHeader } });
         const reopened = await readRepoDesignEditor(invoke, repoRef, signal);
         const nextBuilt = await prepareRepoBuild(reopened.repoSaveBasis) as typeof built;
         expect(nextBuilt.ref).toEqual(built.ref);
@@ -743,7 +854,7 @@ it.each(['page', 'viewport'] as const)('exports, publishes, and prepares Build f
         expect(JSON.parse(decodeDesignPackageV1(secondCopy.body as Uint8Array).snapshot)).toMatchObject({
             frames: { frame: { styles: { width: '321px' } } },
         });
-        expect.soft(secondCopy.header).toMatchObject(organizedHeader);
+        expect.soft(secondCopy).toMatchObject({ header: organizedHeader, provenance });
 
         const agentEdit = (input: JsonValue) => kit.invokeAction(DESIGN_ACTION_IDS.edit, {
             ref: nextBuilt.ref, expectedRevision: created.get(built.ref.artifactId)!.revision, ...Object(input),
@@ -765,6 +876,37 @@ it.each(['page', 'viewport'] as const)('exports, publishes, and prepares Build f
         });
         expect(JSON.parse(decodeDesignPackageV1(firstCopy.body as Uint8Array).snapshot).frames.frame.styles.width)
             .not.toBe('321px');
+
+        const agent = { accountScope, surface: 'agent', agentCaller: true } as const;
+        const read = async () => DesignRepoWorkReadResultSchema.parse(await kit.invokeAction(
+            DESIGN_ACTION_IDS.read, { ref: repoRef }, agent));
+        const observed = await read();
+        expect(observed.repoSaveBasis.files).not.toHaveProperty(picture);
+        const prepare = (basis: typeof observed.repoSaveBasis) => kit.invokeAction(
+            DESIGN_ACTION_IDS.builtPrepareRepo, { ref: repoRef, repoSaveBasis: basis }, agent);
+        const removePhoto = (basis: typeof observed) => kit.invokeAction(DESIGN_ACTION_IDS.edit, {
+            ref: repoRef, repoSaveBasis: basis.repoSaveBasis, frameId: 'frame', mutationId: 'remove-photo',
+            expectedFrameRevision: basis.work.frames.frame!.frameRevision,
+            operations: [{ op: 'delete', nodeId: 'image' }],
+        }, agent);
+        await expect.soft(prepare(observed.repoSaveBasis)).rejects.toMatchObject({
+            code: 'design_invalid_edit', details: { file: expect.stringMatching(/^assets\//u) },
+        });
+        await expect.soft(removePhoto(observed)).rejects.toMatchObject({
+            code: 'design_invalid_edit', details: { file: picture },
+        });
+        expect((await read()).work.frames.frame!.layerTree.nodes.image).toBeDefined();
+
+        const assetsObserved = DesignRepoWorkReadResultSchema.parse(await kit.invokeAction(
+            DESIGN_ACTION_IDS.read, { ref: repoRef, includeAssets: 'scene' }, agent));
+        await expect(prepare(assetsObserved.repoSaveBasis)).resolves.toHaveProperty('ref');
+        await writeFile(join(dirname(workPath), picture), Uint8Array.of(137, 80, 78, 73));
+        const changed = { code: 'version_mismatch', details: { file: picture } };
+        await expect(prepare(assetsObserved.repoSaveBasis)).rejects.toMatchObject(changed);
+        await expect(removePhoto(assetsObserved)).rejects.toMatchObject({ code: 'version_mismatch' });
+        await writeFile(join(dirname(workPath), picture), unusedImage.bytes);
+        await expect(removePhoto(assetsObserved)).resolves.toHaveProperty('frameRevision');
+        expect((await read()).work.frames.frame!.layerTree.nodes.image).toBeUndefined();
     } finally {
         await kit.dispose();
         await daemon.dispose();
@@ -899,6 +1041,57 @@ it('stamps a copy frozen before copies carried their facts, then keeps that stam
     } finally { await kit.dispose(); }
 });
 
+it('gives readers from before the question a copy, a list and link facts they accept', async () => {
+    const { kit, created, setSourceQuestion } = await setup({ packaged: true });
+    const caller = { accountScope, surface: 'ui' } as const;
+    // What an App or a Design page released before the question reads from a list of previews.
+    const earlierList = z.object({ previews: z.array(z.object({ artifactId: z.string().min(1), frozenAt: z.number().int().nonnegative() })) });
+    try {
+        setSourceQuestion('Which photo would you take again?');
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, sharerName: 'Nora' }, caller) as { ref: typeof ref };
+        const { artifactId } = published.ref;
+        const copy = created.get(artifactId)!;
+        expect(copy.header).toMatchObject({ reviewQuestion: 'Which photo would you take again?', sharerName: 'Nora' });
+
+        const listed = await kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller);
+        expect(listed).toMatchObject({ previews: [{ artifactId, question: { text: 'Which photo would you take again?', at: copy.header.frozenAt } }] });
+        expect(earlierList.parse(listed)).toEqual({ previews: [{ artifactId, frozenAt: expect.any(Number) }] });
+
+        // The link Action's answer is strict on both sides, so an unknown field there would refuse the whole answer.
+        const links = createArtifactPublicLinkActionsV1({
+            read: async () => ({ artifactId, access: 'owner', header: copy.header, encryptionMode: 'plain', dataKey: null, revision: copy.revision }),
+            randomBytes: length => new Uint8Array(length), request: async () => ({ publicShares: [] }),
+        });
+        await expect(links({ actionId: 'artifact.public_link.list', input: { artifactId } })).resolves.toEqual({
+            publicShares: [], unsplashPhotoDelivery: 'embedded',
+            frozen: { at: copy.header.frozenAt, version: expectedRevision.bodyVersion },
+        });
+        const refreshed = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller) as Record<string, unknown>;
+        expect(refreshed.frozen).toEqual({ at: copy.header.frozenAt, version: expectedRevision.bodyVersion });
+    } finally { await kit.dispose(); }
+});
+
+it('refreshes the saved question without losing the publisher name when the scene did not change', async () => {
+    const { kit, created, setSourceQuestion } = await setup({ packaged: true });
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        setSourceQuestion('Which photo would you take again?');
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, sharerName: 'Nora' }, caller) as { ref: typeof ref };
+        const copy = () => created.get(published.ref.artifactId)!;
+        expect(copy().header).toMatchObject({ reviewQuestion: 'Which photo would you take again?', sharerName: 'Nora' });
+        const before = copy();
+        setSourceQuestion('Which photo should go first?');
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller))
+            .resolves.toMatchObject({ reviewQuestion: 'Which photo should go first?' });
+        expect(copy().header).toMatchObject({ reviewQuestion: 'Which photo should go first?', sharerName: 'Nora' });
+        expect(copy().body).toEqual(before.body);
+        setSourceQuestion('');
+        await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller);
+        expect(copy().header).not.toHaveProperty('reviewQuestion');
+        expect(copy().header).toHaveProperty('sharerName', 'Nora');
+    } finally { await kit.dispose(); }
+});
+
 it('reads only the selected Work’s Preview headers even when the Account inventory grows', async () => {
     const { kit, created, associations, counts, resetCounts } = await setup();
     const caller = { accountScope, surface: 'ui' } as const;
@@ -954,7 +1147,7 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
     const releasePreview = Promise.withResolvers<void>();
     const reads: string[] = [];
     let heldPreview: string | undefined;
-    const { kit, created, associations, nextVersion } = await setup({ packaged: true,
+    const { kit, created, associations, nextVersion, setSourceQuestion } = await setup({ packaged: true,
         refreshCloud: async () => ({ publicShare: { id: 'captured-share' },
             publishedVersion: { kind: 'cloud', bodyVersion: 9 }, frozen: { at: 4, version: 2 } }),
         onArtifactRead(artifactId) {
@@ -970,14 +1163,17 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
     const cloudDestination = { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_4luMRDbZRe1sLam081BDhxUa5LuzbXf3', accountId: 'cloud-account' };
     try {
         const home = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: typeof ref };
-        const cloud = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, cloudDestination }, caller) as { ref: typeof ref };
+        setSourceQuestion('Which Cloud photo would you frame?');
+        const cloud = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, cloudDestination, sharerName: 'Nora' }, caller) as { ref: typeof ref };
         expect(cloud.ref.artifactId).not.toBe(home.ref.artifactId);
         expect(associations.get(cloud.ref.artifactId)).toMatchObject({ workArtifactId: ref.artifactId, cloudDestination });
         const beforeCloud = created.get(cloud.ref.artifactId);
+        expect(beforeCloud?.header).toMatchObject({ reviewQuestion: 'Which Cloud photo would you frame?', sharerName: 'Nora' });
         const beforeHome = created.get(home.ref.artifactId);
 
         const basis = { existingPreviewRef: cloud.ref };
         nextVersion();
+        setSourceQuestion('Which Cloud photo would you retake?');
         reads.length = 0;
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, basis, caller)).rejects.toMatchObject({ code: 'design_preview_source_unavailable' });
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, {
@@ -991,6 +1187,7 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
         const finished = expect(refresh).resolves.toEqual({
             ref: cloud.ref, revision: { headerVersion: 2, bodyVersion: 2 },
             publishedVersion: { kind: 'cloud', bodyVersion: 9 }, frozen: { at: 4, version: 2 },
+            reviewQuestion: 'Which Cloud photo would you retake?',
         });
         await Promise.race([previewReadStarted.promise, finished]);
         const readsWhilePreviewWasHeld = [...reads];
@@ -998,13 +1195,15 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
         await finished;
         expect(readsWhilePreviewWasHeld.sort()).toEqual([cloud.ref.artifactId, ref.artifactId].sort());
         expect(reads).toHaveLength(2);
-        const updated = created.get(cloud.ref.artifactId)!.body;
-        expect(JSON.parse(typeof updated === 'string' ? updated : decodeDesignPackageV1(updated).snapshot))
+        const updated = created.get(cloud.ref.artifactId)!;
+        expect(updated.header).toMatchObject({ reviewQuestion: 'Which Cloud photo would you retake?', sharerName: 'Nora' });
+        expect(JSON.parse(typeof updated.body === 'string' ? updated.body : decodeDesignPackageV1(updated.body).snapshot))
             .toMatchObject({ nodes: { frame: { title: 'Latest review' } } });
         expect(created.get(home.ref.artifactId)).toEqual(beforeHome);
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
             previews: [{ artifactId: home.ref.artifactId, frozenAt: 1 }],
-            cloudPreviews: [{ artifactId: cloud.ref.artifactId, cloudDestination }],
+            cloudPreviews: [{ artifactId: cloud.ref.artifactId, cloudDestination,
+                question: { text: 'Which Cloud photo would you retake?', at: updated.header.frozenAt } }],
         });
     } finally {
         releasePreview.resolve();

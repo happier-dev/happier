@@ -825,4 +825,95 @@ describe('target composer attachment registry', () => {
       vi.useRealTimers();
     }
   });
+
+  it('defers composer attachment schema compilation until admission and shares one validator when preparedValueSchema is omitted', async () => {
+    const jsonSchemaValidation = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');
+    const compileSpy = vi.spyOn(jsonSchemaValidation, 'compilePluginJsonSchema');
+    try {
+      const registry = createTargetComposerAttachmentRegistry({
+        activateAttachmentOnDemand: async () => {},
+        targetRegistrations: [],
+        declaredAttachments: [
+          {
+            attachment: ATTACHMENT,
+            title: 'Issue',
+            cardinality: 'many',
+            valueSchema: {
+              type: 'object',
+              required: ['issueId'],
+              properties: { issueId: { type: 'string' } },
+              additionalProperties: false,
+            },
+          },
+          {
+            attachment: { pluginId: 'acme.other', localId: 'unused-attachment' },
+            title: 'Unused',
+            cardinality: 'one',
+            valueSchema: {
+              type: 'object',
+              required: ['unusedId'],
+              properties: { unusedId: { type: 'string' } },
+              additionalProperties: false,
+            },
+          },
+          {
+            attachment: { pluginId: 'acme.broken', localId: 'bad-schema' },
+            title: 'Broken',
+            cardinality: 'one',
+            valueSchema: { type: 'not-a-json-schema-type' as unknown as 'object' },
+          },
+        ],
+        resolveOccurrenceLifecycle: () => ({
+          isCurrent: () => true,
+          retirementSignal: new AbortController().signal,
+        }),
+        createInvocationContext: () => Object.freeze({
+          context: scopedInvocationContext(),
+          complete: () => {},
+        }),
+      });
+
+      expect(registry.isDeclared(ATTACHMENT)).toBe(true);
+      expect(registry.requires({ attachment: ATTACHMENT, phase: 'prepareForSend' })).toBe(false);
+      expect(compileSpy).toHaveBeenCalledTimes(0);
+
+      const draft = {
+        v: 1,
+        attachment: ATTACHMENT,
+        instanceId: 'att-1',
+        key: 'issue-42',
+        presentation: { typeLabel: 'Client label', label: '#42' },
+        value: { issueId: '42' },
+      } as const satisfies ComposerAttachmentInputV1;
+      const admittedDraft = registry.admit({ phase: 'draft', attachments: [draft] });
+      expect(admittedDraft[0]?.presentation.typeLabel).toBe('Issue');
+      expect(compileSpy).toHaveBeenCalledTimes(1);
+
+      // Re-admitting draft or prepared without a distinct preparedValueSchema reuses the compiled validator.
+      registry.admit({ phase: 'draft', attachments: [draft] });
+      registry.admit({ phase: 'prepared', attachments: [draft] });
+      expect(compileSpy).toHaveBeenCalledTimes(1);
+
+      // Invalid values still fail closed.
+      expect(() => registry.admit({
+        phase: 'draft',
+        attachments: [{ ...draft, value: { issueId: 123 } }],
+      })).toThrow(/does not satisfy its declared schema/i);
+
+      // Uncompilable declared schema still fails closed on admission.
+      expect(() => registry.admit({
+        phase: 'draft',
+        attachments: [{
+          v: 1,
+          attachment: { pluginId: 'acme.broken', localId: 'bad-schema' },
+          instanceId: 'bad-1',
+          key: 'bad-key',
+          presentation: { typeLabel: 'Broken', label: 'bad' },
+          value: {},
+        }],
+      })).toThrow(/invalid declaration/i);
+    } finally {
+      compileSpy.mockRestore();
+    }
+  });
 });

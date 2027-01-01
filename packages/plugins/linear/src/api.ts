@@ -7,6 +7,8 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { materializeTriageSourceAuthorizationV1, parseRetryAfterNotBeforeMsV1 } from '@happier-dev/triage-sources/runtime';
 import { LINEAR_ORIGIN, LINEAR_PURPOSE } from './contracts.js';
 
+export const LINEAR_ISSUE_NOT_FOUND = 'notFoundUnverified';
+
 export class LinearRequestError extends Error {
   constructor(readonly failure: TriageSourceFailureV1) { super(failure.code); }
 }
@@ -48,6 +50,7 @@ export async function requestLinearGraphql(input: Readonly<({
 }) & {
   operationName: string;
   query: string; variables?: Readonly<Record<string, unknown>>;
+  exactIssueRead?: boolean;
 }>): Promise<Record<string, unknown>> {
   const { context } = input;
   context.signal.throwIfAborted();
@@ -76,9 +79,10 @@ export async function requestLinearGraphql(input: Readonly<({
   try { envelope = record(JSON.parse(new TextDecoder().decode(response.body))); } catch {
     if (response.status >= 200 && response.status < 300) throw linearFailure('responseInvalid');
   }
-  const codes = Array.isArray(envelope.errors) ? envelope.errors.map((error) => {
+  const errors: unknown[] = Array.isArray(envelope.errors) ? envelope.errors : [];
+  const codes = errors.map((error) => {
     try { return record(record(error).extensions).code; } catch { return undefined; }
-  }) : [];
+  });
   if (response.status === 429 || codes.includes('RATELIMITED')) {
     const retryNotBeforeMs = retryDeadline(response.headers, Date.now());
     throw new LinearRequestError({ class: 'rateLimit', code: 'linear/rateLimited', ...(retryNotBeforeMs === undefined ? {} : { retryNotBeforeMs }) });
@@ -86,6 +90,8 @@ export async function requestLinearGraphql(input: Readonly<({
   if (response.status === 401 || codes.includes('AUTHENTICATION_ERROR') || codes.includes('UNAUTHENTICATED')) throw linearFailure('authenticationFailed', 'authentication');
   if (response.status === 403 || codes.includes('FORBIDDEN')) throw linearFailure('permissionDenied', 'permission');
   if (response.status >= 500) throw linearFailure('upstreamUnavailable', 'transient');
+  if (input.exactIssueRead && codes.length === 1 && codes[0] === 'INPUT_ERROR'
+    && record(errors[0]).message === 'Entity not found: Issue') throw linearFailure(LINEAR_ISSUE_NOT_FOUND, 'permission');
   if (response.status < 200 || response.status >= 300 || codes.length > 0) throw linearFailure('queryRejected');
   return record(envelope.data);
 }

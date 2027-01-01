@@ -18,6 +18,7 @@ import { setSessionModel } from './setSessionModel';
 
 it.each([
   { active: true, applyTiming: 'next_prompt' as const, explicit: false, deliveryMode: 'direct' as const, expectedStatus: 'intent_updated' },
+  { active: true, applyTiming: 'immediate' as const, explicit: false, deliveryMode: 'direct' as const, expectedStatus: 'restart_required' },
   { active: true, applyTiming: 'next_prompt' as const, explicit: false, deliveryMode: 'brokered' as const, expectedStatus: 'intent_updated' },
   { active: false, applyTiming: 'next_prompt' as const, explicit: false, deliveryMode: 'brokered' as const, expectedStatus: 'intent_updated' },
   { active: true, applyTiming: 'immediate' as const, explicit: false, deliveryMode: 'brokered' as const, expectedStatus: 'restart_required' },

@@ -15,6 +15,7 @@ import type { PressedRestrictedWorkflowStart } from './runInstalledRestrictedWor
 
 type PressedWorkflowMaterial = Readonly<{
   birth?: RestrictedWorkflowBirthV1;
+  signIns?: WorkflowRunSignInsV1;
   sources?: readonly WorkflowRunSavedSourceV1[];
 }>;
 const admittedWorkflowMaterial = new WeakMap<ExternalActionExecutionAuthorizationV1, PressedWorkflowMaterial>();
@@ -74,7 +75,13 @@ export function bindPressedRestrictedStartToCredentials(credentials: StoredCrede
     ...(start.sources ? { savedSources: start.sources } : {}),
     ...(start.replaySourceKey ? { replaySourceKey: start.replaySourceKey } : {}),
   }) : scoped;
-  return bindScopedWorkflowRun(credentialsForRun, { runId, requesterAccountId, ...(!start && providerSignIns ? { providerSignIns } : {}), ...(signIns ? { signIns } : {}) });
+  const environments = signIns?.startEnvironments;
+  const launchProfiles = !start && Array.isArray(environments)
+    ? environments.flatMap(environment => environment.launchProfile ? [environment.launchProfile] : [])
+    : [];
+  return bindScopedWorkflowRun(credentialsForRun, { runId, requesterAccountId,
+    ...(!start && providerSignIns ? { providerSignIns } : {}), ...(signIns ? { signIns } : {}),
+    ...(launchProfiles.length ? { launchProfiles } : {}) });
 }
 
 export function bindKeptStartToCredentials(credentials: StoredCredentials, runId: string, requesterAccountId: string,
@@ -118,7 +125,7 @@ export async function useTeamArmedWorkflowFirstStart<T>(input: Readonly<{
   frozenInputs: ArmedWorkflowRunFrozenInputsV1;
   teamController: Pick<ArmOpening, 'presetId' | 'installation' | 'requesterBinding'>;
   grant: ArmOpening['grant'];
-  installationEd25519SecretKey: Uint8Array;
+  installationSecretKey: Uint8Array;
   installationXWingSeed: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
   signal?: AbortSignal;
@@ -136,7 +143,7 @@ export async function useTeamArmedWorkflowFirstStart<T>(input: Readonly<{
   }
   signal?.throwIfAborted();
   return await openTeamControllerArmedWorkflowGrantV1({ ...teamController, grant,
-    installationEd25519SecretKey: input.installationEd25519SecretKey, installationXWingSeed: input.installationXWingSeed,
+    installationSecretKey: input.installationSecretKey, installationXWingSeed: input.installationXWingSeed,
     ...(triggerOccurrence ? { trigger: { envelope, occurrence: triggerOccurrence } } : {}),
     use: async arm => {
       const { material, trigger } = arm;
@@ -158,7 +165,7 @@ export function bindHeldRunKey(credentials: StoredCredentials, { accountXWingPub
 
 /** The computer's own sign-in plus the Run key and the person's public key its sealed start brought, exactly as a guest's Run is held. */
 export function bindRestrictedStartToCredentials(credentials: StoredCredentials, runId: string,
-  start: Pick<RestrictedWorkflowFirstStart, 'runDataKey' | 'recipientKeyEnvelopes' | 'ownerWriteRecipient' | 'launchFacts' | 'roles' | 'signIns' | 'launchProfiles' | 'approvalProfiles' | 'stepApprovalAccountMlDsa65Pk'>,
+  start: Pick<RestrictedWorkflowFirstStart, 'runDataKey' | 'recipientKeyEnvelopes' | 'ownerWriteRecipient' | 'launchFacts' | 'roles' | 'signIns' | 'brokerRefresh' | 'launchProfiles' | 'approvalProfiles' | 'stepApprovalAccountMlDsa65Pk'>,
   namedSessions?: NonNullable<StoredCredentials['heldWorkflowRun']>['birth']['namedSessions'],
   requesterAccountId?: string,
 ): StoredCredentials {
@@ -170,5 +177,6 @@ export function bindRestrictedStartToCredentials(credentials: StoredCredentials,
     ...(start.roles ? { roles: start.roles } : {}),
     ...(start.launchProfiles ? { launchProfiles: start.launchProfiles } : {}),
     ...(start.approvalProfiles ? { approvalProfiles: start.approvalProfiles } : {}),
+    ...(start.brokerRefresh ? { brokerRefresh: start.brokerRefresh } : {}),
     ...(start.signIns ? { signIns: start.signIns } : {}), ...(namedSessions ? { namedSessions } : {}) } });
 }

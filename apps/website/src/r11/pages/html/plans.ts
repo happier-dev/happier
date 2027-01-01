@@ -253,7 +253,7 @@ export function renderPlans(
     const RIBBONS = CLOUD_PLAN_COLUMNS.filter(c => c.id === 'free' || c.id === 'plus').map((c) => {
         const id = c.id;
         const days = c.limits.sessionRetentionDays ?? 365;
-        const label = retention(days);
+        const label = retention(c.limits.sessionRetentionDays);
         const aria = days >= 365
             ? esc(substitute(copy.exampleHistoryOnEverySession, { plan: c.id === 'free' ? copy.free : c.name }))
             : esc(substitute(copy.exampleHistoryOnSessionsFrom, { plan: c.id === 'free' ? copy.free : c.name, retention: label }));

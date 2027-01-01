@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import axios from 'axios';
 import fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol';
@@ -57,12 +57,12 @@ describe('managed power admission across the signed Home route and controller', 
         'reconciles a retained unknown Start from fresh %s inspection before the newer Stop', async power => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id,
             metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey), active: true,
+            installationId: controller.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), active: true,
             pluginMaterializationRevision: 1n, operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({ externalActionExecutionAuthorization: { protocolVersions: [1] } }) } });
         const manifest = await seedLimaAvailability(account.id, homeId, controller.machineId);
@@ -172,12 +172,12 @@ describe('managed power admission across the signed Home route and controller', 
     ] as const)('projects committed $intent after unavailable $failureBoundary (reviewed wake $reviewedWake)', async ({ failureBoundary, intent, reviewedWake }) => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id,
             metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey), active: true,
+            installationId: controller.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), active: true,
             pluginMaterializationRevision: 1n, operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({ externalActionExecutionAuthorization: { protocolVersions: [1] } }) } });
         const manifest = await seedLimaAvailability(account.id, homeId, controller.machineId);
@@ -199,7 +199,7 @@ describe('managed power admission across the signed Home route and controller', 
             ? await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) : token;
         const guest = reviewedWake
             ? await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: false,
-                installationId: randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+                installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
                 metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
                 dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } }) : null;

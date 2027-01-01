@@ -22,7 +22,7 @@ type V2Model = { id: string; providerID: string; variant?: string };
 type V1SessionPermission = { permission: string; pattern: string; action: string };
 type V2SessionUpdate = { permissions?: readonly { action: string; resource: string; effect: 'allow' | 'deny' | 'ask' }[] };
 type PermissionAnswer = { request: Row; reply(decision: string, message?: string): void };
-type Server = { emit(type: string, properties: Row): void; created: Set<string>; stop(): void; stopped: Promise<never> };
+type Server = { emit(type: string, properties: Row): void; created: Set<string>; disconnectEvents(): void; stop(): void; stopped: Promise<never> };
 type Turn = { server: Server; sessionID: string; user: Message; assistant: Message; model: Row; waiting: ((message: Message) => void)[]; steered: Message[] };
 type OpenCodeExitOrder = 'connection first' | 'process first';
 
@@ -58,6 +58,10 @@ const v2History = ({ info, parts }: Message) => {
 };
 
 const LIMIT = { type: 'retry', attempt: 1, message: '5 hour usage limit reached. It will reset in 2 hours.', action: { reason: 'account_rate_limit' } };
+type OpenCodeMcpConfig = Readonly<{
+  command: readonly [string, ...string[]];
+  environment?: Record<string, string>;
+}>;
 
 const answer = (value: unknown, status = 200) => ({ ok: status < 400, status, statusText: '', headers: { 'content-type': 'application/json' }, body: new Response(JSON.stringify(value)).body });
 // OpenCode 1 recording: oc1-stop-then-next-aborted.jsonl.
@@ -77,20 +81,24 @@ export type OpenCodeVendor = SimulatedVendor & {
   holdV2CancellationReportRequests(): ReadonlySet<string>;
   abortV1Answer(): void;
   openV2ChildModelRequest(sessionId: string, parentId?: string, interruptible?: boolean,
-    options?: Readonly<{ discovery?: 'inventory' | 'held' }>): {
+    options?: Readonly<{ discovery?: 'inventory' | 'held'; interruption?: 'unconfirmed' | 'refused' }>): {
     signal: AbortSignal;
     receivedInterrupt(): boolean;
     revealInInventory(): void;
     announceCreation(): void;
     publishLaunch(callId: string): void;
     askForShell(input: Readonly<{ command: string; description: string }>, runAllowedTool: () => Promise<void>): Promise<string>;
+    finish(outcome: 'succeeded' | 'failed', delivery?: 'after-disconnect' | 'after-removal'): void;
+    exitProcess(order: OpenCodeExitOrder): Promise<void>;
   };
   holdNextCommandCatalog(until: () => Promise<void>): void;
   holdNextMcpRegistration(): { requested: Promise<void>; release(): void };
+  enableV2McpRegistration(): ReadonlyMap<string, OpenCodeMcpConfig>;
   holdNextHistoryRead(): { requested: Promise<void>; release(): void };
   finishTurnAndDrainEvents(): Promise<void>;
   startNativePromptAfterTurn(text: string, waitForHostTurn?: () => Promise<unknown>): Promise<void>;
   finishV2AtOutputLimit(): void;
+  failV2Execution(error: Readonly<{ type: string; message: string; status: number }>): void;
   readHistory: AgentExternalSessionsManagedEndpointRead;
   startManagedBrowse(): Promise<ReturnType<ManagedServiceHandle['snapshot']>>;
   dropNextPromptResponse(): void;
@@ -143,7 +151,7 @@ export const withOpenCodeEngine = (
   const backgroundShells = new Map<string, Readonly<{ server: Server; sessionID: string; callId: string; command: string }>>();
   const conversations = new Map<string, Message[]>();
   const managedExits = new WeakMap<Server, (order: OpenCodeExitOrder) => Promise<void>>();
-  const childModelRequests = new Map<string, { parentId: string; abort: AbortController; interruptible: boolean; receivedInterrupt: boolean; settlement?: Promise<void> }>();
+  const childModelRequests = new Map<string, { parentId: string; abort: AbortController; interruption?: 'rejected' | 'unconfirmed' | 'refused'; receivedInterrupt: boolean; settlement?: Promise<void> }>();
   const heldCancellationReports = new Set<string>();
   let holdCancellationReports = false;
   const v1Permissions = new Map<string, readonly V1SessionPermission[]>();
@@ -160,6 +168,7 @@ export const withOpenCodeEngine = (
   let answerLost = false;
   let holdCommandCatalog: (() => Promise<void>) | undefined;
   let holdMcpRegistration: (() => Promise<void>) | undefined;
+  let mcpRegistrations: Map<string, OpenCodeMcpConfig> | undefined;
   let holdHistoryRead: (() => Promise<void>) | undefined;
   let onTodoRead: (() => void) | undefined;
   let dropPromptResponse = false;
@@ -386,14 +395,17 @@ export const withOpenCodeEngine = (
         const event = envelope(type, properties);
         for (const stream of streams) write(stream, event);
       },
+      disconnectEvents() {
+        for (const stream of streams) stream.close();
+        streams.clear();
+      },
       stop() {
         if (!alive) return;
         alive = false;
         running -= 1;
         if (turn?.server === server) { turn = null; status = { type: 'idle' }; }
         reject(new Error('The connection was closed'));
-        for (const stream of streams) stream.close();
-        streams.clear();
+        server.disconnectEvents();
       } };
     const request = async ({ pathAndQuery, method = 'GET', body, signal }: ManagedServiceRequest) => {
       if (!alive) throw new Error('The connection was refused');
@@ -452,6 +464,20 @@ export const withOpenCodeEngine = (
       }
       if (v2) {
         const noContent = () => ({ ...answer(null, 204), body: null });
+        if (mcpRegistrations) {
+          if (path === '/api/mcp' && method === 'GET') {
+            return answer({ location, data: [...mcpRegistrations.keys()].map(name => ({ name, status: { status: 'connected' } })) });
+          }
+          const registeredName = path.startsWith('/api/experimental/mcp/') && decodeURIComponent(path.slice('/api/experimental/mcp/'.length));
+          if (registeredName && method === 'PUT') {
+            mcpRegistrations.set(registeredName, read<{ config: OpenCodeMcpConfig }>().config);
+            return noContent();
+          }
+          if (registeredName && method === 'DELETE') {
+            mcpRegistrations.delete(registeredName);
+            return noContent();
+          }
+        }
         if (path === '/api/health' && startup?.shape === 'preview') return answer({ healthy: true });
         if (path === '/api/info' && startup?.shape !== 'preview') {
           return answer({ version, pid: process.pid, urls: [baseUrl], paths: { config: cwd } });
@@ -481,7 +507,9 @@ export const withOpenCodeEngine = (
           const child = childModelRequests.get(childId);
           if (!child) return answer({ error: 'Not Found' }, 404);
           child.receivedInterrupt = true;
-          if (!child.interruptible) return answer({ interrupted: false }, 409);
+          if (child.interruption === 'rejected') return answer({ interrupted: false }, 409);
+          if (child.interruption === 'refused') return answer({ interrupted: false });
+          if (child.interruption === 'unconfirmed') return answer({ interrupted: true });
           heldCancellationReports.delete(childId);
           child.abort.abort();
           const settle = () => {
@@ -854,6 +882,9 @@ export const withOpenCodeEngine = (
         holdMcpRegistration = () => { requested.resolve(); return held.promise; };
         return { requested: requested.promise, release: held.resolve };
       },
+      enableV2McpRegistration() {
+        return mcpRegistrations ??= new Map();
+      },
       holdNextHistoryRead() {
         let release!: () => void;
         const held = new Promise<void>(resolve => { release = resolve; });
@@ -925,6 +956,7 @@ export const withOpenCodeEngine = (
         // Recorded in oc2-run-output-limit.wire.jsonl: the step ends with length before the execution fails.
         endTurn({ finish: 'length' }, { type: 'output-limit', message: 'Response still truncated after two output token limit continuations' });
       },
+      failV2Execution(error) { endTurn({ finish: 'error', error }); },
       async readHistory({ pathAndQuery }) {
         const path = new URL(pathAndQuery, 'http://127.0.0.1:4096').pathname;
         if (path === '/api/info') return answer(null, 404);
@@ -1080,7 +1112,7 @@ export const withOpenCodeEngine = (
       openV2ChildModelRequest(sessionId, parentId = readTurn().sessionID, interruptible = true, options) {
         const { server } = readTurn();
         const abort = new AbortController();
-        const child = { parentId, abort, interruptible, receivedInterrupt: false };
+        const child = { parentId, abort, interruption: interruptible ? options?.interruption : 'rejected' as const, receivedInterrupt: false };
         childModelRequests.set(sessionId, child);
         const revealInInventory = () => {
           if (!conversations.has(sessionId)) conversations.set(sessionId, []);
@@ -1132,6 +1164,22 @@ export const withOpenCodeEngine = (
             answers.delete(id);
             if (decision === 'once' || decision === 'always') await runAllowedTool();
             return decision;
+          },
+          finish(outcome, delivery) {
+            if (delivery) server.disconnectEvents();
+            abort.abort();
+            if (delivery === 'after-removal') {
+              conversations.delete(sessionId);
+              return;
+            }
+            store(server, sessionId, { role: 'idle', outcome }, []);
+            server.emit(`session.execution.${outcome}`, { sessionID: sessionId });
+          },
+          async exitProcess(order) {
+            const exit = managedExits.get(server);
+            if (!exit) throw new Error('Expected a supervised OpenCode server');
+            abort.abort();
+            await exit(order);
           },
         };
       },

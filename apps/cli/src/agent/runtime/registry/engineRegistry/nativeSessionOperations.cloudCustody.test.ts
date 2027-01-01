@@ -152,6 +152,53 @@ it('publishes the confirmed cancellation before the source Session can hand over
     }
 });
 
+it('publishes the observed end of background work during Session Stop while discarding retiring active snapshots', async () => {
+    let observe: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    const interactionClosed = Promise.withResolvers<void>();
+    let sequence = 0;
+    const envelope = () => ({ sessionId: 'session', sequence: ++sequence, emittedAtMs: sequence });
+    const sendActivity = (state: 'active' | 'idle', activeCount: number) => {
+        observe?.({ ...envelope(), kind: 'runtime-activity-snapshot', state, activeCount });
+    };
+    const { operations: runtime } = createNativeAgentSessionOperations({
+        host: {
+            logger: { debug() {}, warn() {}, infoFile() {} },
+            classifyRuntimeIssue() { throw new Error('Unexpected runtime exit'); },
+        },
+        session: {
+            watch(listener) {
+                observe = listener;
+                return { dispose() {} };
+            },
+            async send() { return { status: 'admitted' }; },
+            async dispose() {
+                sendActivity('active', 3);
+                sendActivity('idle', 0);
+                interactionClosed.resolve();
+                await new Promise<void>(resolve => setImmediate(resolve));
+            },
+        },
+        expectedSessionId: 'session',
+        conversation: {
+            signal: new AbortController().signal,
+            delivery: ['newTurn'],
+            cancellation: { declared: false },
+        },
+        interactionLifecycle: { onTurnTerminal: () => interactionClosed.promise },
+    });
+    const activity: number[] = [];
+    runtime.subscribeRuntimeEvents(event => {
+        if (event.kind === 'runtime-activity-snapshot') activity.push(event.activeCount);
+    });
+    sendActivity('active', 1);
+    observe?.({ ...envelope(), kind: 'turn-start', turnId: 'turn', startedBy: 'provider' });
+    observe?.({ ...envelope(), kind: 'turn-complete', turnId: 'turn' });
+    sendActivity('active', 2);
+    await runtime.resetOrDisposeRuntime('session_closed');
+    sendActivity('active', 4);
+    expect(activity).toEqual([1, 2, 0]);
+});
+
 it.each(['reads', 'never reads because of Stop'] as const)('settles a message written into a turn that ended before the Agent %s it', async (what) => {
     let observe: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     let sequence = 0;

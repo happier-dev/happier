@@ -1,6 +1,6 @@
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import type { DesignWorkV1 } from './designWorkV1.js';
 
 export const DESIGN_PACKAGE_MIME_V1 = 'application/vnd.happier.design-package.v1';

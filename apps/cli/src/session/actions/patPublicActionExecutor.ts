@@ -69,7 +69,7 @@ export type CliActionSessionTarget =
 
 export type CliActionMachineTarget =
   | Readonly<{ ok: true; machineId: string }>
-  | Readonly<{ ok: false; code: string; candidates?: readonly string[]; details?: Readonly<Record<string, unknown>> }>;
+  | Readonly<{ ok: false; code: string; message?: string; candidates?: readonly string[]; details?: Readonly<Record<string, unknown>> }>;
 
 /**
  * Optional reusable SDK client handle for long-lived PAT surfaces (such as stdio
@@ -211,6 +211,7 @@ function encryptedDaemonTarget(credentials: StoredCredentials, machineId: string
 export async function resolvePatMachineTarget(params: Readonly<{
   credentials: StoredCredentials;
   requestedMachineId?: string;
+  allowSoleInactiveMachine?: boolean;
   signal?: AbortSignal;
   serverApiUrl: string;
   allowConfiguredMachineTarget: boolean;
@@ -234,6 +235,7 @@ export async function resolvePatMachineTarget(params: Readonly<{
   const resolved = await resolveCurrentAccountMachineTarget({
     token: params.credentials.token,
     ...(params.requestedMachineId !== undefined ? { requestedMachineId: params.requestedMachineId } : {}),
+    ...(params.allowSoleInactiveMachine ? { allowSoleInactiveMachine: true } : {}),
     ...(!params.allowConfiguredMachineTarget ? { serverHttpBaseUrl: params.serverApiUrl } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
@@ -241,7 +243,9 @@ export async function resolvePatMachineTarget(params: Readonly<{
   if (resolved.kind === 'selection_required') {
     return { ok: false, code: 'machine_selection_required', candidates: resolved.candidates.map(({ machineId }) => machineId) };
   }
-  return { ok: false, code: resolved.code, ...(resolved.details ? { details: resolved.details } : {}) };
+  return { ok: false, code: resolved.code,
+    ...(params.allowSoleInactiveMachine ? { message: resolved.message } : {}),
+    ...(resolved.details ? { details: resolved.details } : {}) };
 }
 
 export async function resolvePatSessionTarget(params: Readonly<{
@@ -405,7 +409,7 @@ async function usesSessionOnlyPatTargets(params: Readonly<{
 }>): Promise<boolean> {
   const token = resolveCliApiTokenForSdk(params.credentials.token);
   const credential = parseAccountApiTokenCredentialV1(token);
-  if (credential && !credential.permissionPublicKey) return false;
+  if (credential?.contentPublicKey && !credential.permissionKeyHash) return false;
 
   const sdk = await import('@happier-dev/sdk');
   const client = params.sdkClient
@@ -417,7 +421,7 @@ async function usesSessionOnlyPatTargets(params: Readonly<{
   } catch {
     // This only chooses the target: the Action itself reports a bad token, an unreachable Home or a cancel.
     // Older endpoints and the daemon's local Action API may omit token introspection.
-    return Boolean(credential?.permissionPublicKey);
+    return Boolean(credential?.permissionKeyHash);
   } finally {
     if (!params.sdkClient) await client.close();
   }
@@ -758,7 +762,7 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
   const requestedMachineId = params.machineId ?? (operand?.kind === 'ready' ? operand.machineId : undefined);
   if (requestedMachineId === undefined && !params.context?.externalActionTarget
     && isWorkflowRunContentReadActionIdV1(publicActionId.data)
-    && parseAccountApiTokenCredentialV1(resolveCliApiTokenForSdk(params.credentials.token))?.permissionPublicKey) {
+    && parseAccountApiTokenCredentialV1(resolveCliApiTokenForSdk(params.credentials.token))?.permissionKeyHash) {
     // The SDK resolves an unnamed relay from the signed token statement.
     const configured = params.allowConfiguredMachineTarget ? await resolveConfiguredMachineTarget() : null;
     return { kind: 'ready', input: params.input, ...(configured ? { target: configured } : {}) };
@@ -779,7 +783,7 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
     }
     // A token for chosen Sessions is shown no computer, running or not. On an encrypted Account it can't open the list.
     if (noMachine && isSessionListActionId(publicActionId.data)
-      && parseAccountApiTokenCredentialV1(resolveCliApiTokenForSdk(params.credentials.token))?.permissionPublicKey
+      && parseAccountApiTokenCredentialV1(resolveCliApiTokenForSdk(params.credentials.token))?.permissionKeyHash
       && await usesSessionOnlyPatTargets({ ...params, ...(signal ? { signal } : {}) })) {
       return { kind: 'settled', result: { ok: false, errorCode: 'e2ee_machine_required', error: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } };
     }

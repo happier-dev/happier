@@ -408,8 +408,12 @@ export function createSessionBoundScmAction(
         const admission = admitPolicy(capabilities);
         if (!admission.success) return admission;
       }
+      // Log RPC has a strict repository request. The Session operand was already routed above.
+      const { sessionId: _repositorySessionOperand, ...repositoryRequest } = inputRecord;
+      const repositoryOnly = method === RPC_METHODS.SCM_LOG_LIST || method === RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES
+        || method === RPC_METHODS.SCM_PULL_REQUEST_OPEN_FOR_FILES;
       const machineInput = {
-        ...inputRecord,
+        ...(repositoryOnly ? repositoryRequest : inputRecord),
         ...(actionId.startsWith('scm.diffSummary.') || machineInventory || (workspace && actionId === 'scm.diff.file' && retainedReviewAction)
           ? {}
           : { outcomeVersion: 1 }),

@@ -54,23 +54,49 @@ vi.mock('node:child_process', async importOriginal => {
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
+const resetIso = '2026-10-19T14:20:00.000Z';
+const resetMessage = `The GitHub API rate limit has been reached. Try again after ${resetIso}.`;
+const memberFailures = {
+  network: { code: 'download_failed', message: 'private member diagnostic',
+    failureCause: { phase: 'agent.install.download', errorClass: 'Error', errorCode: 'ENOTFOUND', httpStatus: null } },
+  missingLibrary: { code: 'install_failed', message: 'private member diagnostic',
+    failureCause: { phase: 'agent.install.system_library', errorClass: 'Error', errorCode: null, httpStatus: null,
+      nativeErrorCode: 'libatomic.so.1', nativeErrorReason: 'dnf' } },
+  killed: { code: 'install_failed', message: 'private member diagnostic',
+    failureCause: { phase: 'agent.install.vendor', errorClass: 'Error', errorCode: null, httpStatus: null, nativeErrorReason: 'killed' } },
+  rateLimited: { code: 'rate_limited', message: resetMessage },
+  untrustedReset: { code: 'rate_limited', message: `${resetMessage} private member diagnostic` },
+  malformedReset: { code: 'rate_limited', message: resetMessage.replace('10-19', '02-30') },
+} as const;
+
 test.skipIf(process.platform !== 'linux').each([
-  { role: 'use', accountId: 'member', networkFailure: true, regranted: false },
-  { role: 'use', accountId: 'member', networkFailure: false, regranted: false },
-  { role: 'manage', accountId: 'member', networkFailure: false, regranted: false },
-  { role: 'manage', accountId: 'custodian', networkFailure: false, regranted: false },
-  { role: 'use', accountId: 'member', networkFailure: false, regranted: true },
-] as const)('registered $role $accountId install uses the Agent placement (networkFailure=$networkFailure, regranted=$regranted)', async ({ role, accountId, networkFailure, regranted }) => {
+  { role: 'use', accountId: 'member', failure: 'network', regranted: false },
+  { role: 'use', accountId: 'member', failure: 'missingLibrary', regranted: false },
+  { role: 'use', accountId: 'member', failure: 'killed', regranted: false },
+  { role: 'use', accountId: 'member', failure: 'rateLimited', regranted: false },
+  { role: 'use', accountId: 'member', failure: 'untrustedReset', regranted: false },
+  { role: 'use', accountId: 'member', failure: 'malformedReset', regranted: false },
+  { role: 'use', accountId: 'member', failure: false, regranted: false },
+  { role: 'manage', accountId: 'member', failure: false, regranted: false },
+  { role: 'manage', accountId: 'custodian', failure: false, regranted: false },
+  { role: 'use', accountId: 'member', failure: false, regranted: true },
+] as const)('registered $role $accountId install uses the Agent placement (failure=$failure, regranted=$regranted)', async ({ role, accountId, failure, regranted }) => {
   const directory = await mkdtemp(join(tmpdir(), 'member-install-boundary-'));
   const requester: AgentIsolationMemberRequester = { kind: 'isolated', separationRequired: role === 'use', homeServerIdentityId: 'home',
     requester: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' } };
   const identity = deriveAgentIsolationMemberIdentity(requester);
-  const expectedOutcome: AgentInstallJobOutcome = networkFailure
-    ? { kind: 'failed', code: 'download_failed', stepId: 'cli.fixture', message: 'Download failed',
-      failureCause: { phase: 'agent.install.download', errorClass: 'Error', errorCode: 'ENOTFOUND', httpStatus: null } }
+  const expectedOutcome: AgentInstallJobOutcome = failure
+    ? { kind: 'failed', stepId: 'cli.fixture', ...memberFailures[failure] }
     : { kind: 'succeeded', version: '1.0.0' };
-  // The member boundary intentionally sanitizes the diagnostic message.
-  const expectedRetainedOutcome = expectedOutcome.kind === 'failed' ? { ...expectedOutcome, message: expect.any(String) } : expectedOutcome;
+  const expectedMessages = {
+    missingLibrary: expect.stringContaining('sudo dnf install -y libatomic'),
+    killed: expect.stringMatching(/memory.*swap/i),
+    rateLimited: expect.stringContaining(resetIso),
+    untrustedReset: expect.not.stringMatching(/\d{4}-\d{2}-\d{2}/),
+    malformedReset: expect.not.stringMatching(/\d{4}-\d{2}-\d{2}/),
+    network: expect.any(String),
+  };
+  const expectedRetainedOutcome = failure ? { ...expectedOutcome, message: expectedMessages[failure] } : expectedOutcome;
   Object.assign(os, { directory, home: identity.home, workspace: identity.workspaceRoot, capture: join(directory, 'capture'), dispatch: [], outcome: expectedOutcome });
   const boundary = createAgentIsolationMemberPreparationBoundary({ activeServerDir: directory, requesterIdentity: requester,
     custodianAccountId: 'custodian', encryptionMode: 'plain', uid: 2401 });
@@ -127,8 +153,9 @@ test.skipIf(process.platform !== 'linux').each([
       .toMatchObject({ done: true, outcome: expectedRetainedOutcome });
     const read = handlers.get(RPC_METHODS.DAEMON_AGENTS_INSTALL_READ)!;
     const readRequest = { jobId: result.jobId, cursor: 0 };
-    expect(await read(readRequest, context)).toMatchObject({ ok: true, done: true,
-      outcome: expectedRetainedOutcome });
+    const terminal = await read(readRequest, context);
+    expect(terminal).toMatchObject({ ok: true, done: true, outcome: expectedRetainedOutcome });
+    expect(JSON.stringify(terminal)).not.toContain('private member diagnostic');
     expect(await read(readRequest, { ...context, machineAdmission: { ...context.machineAdmission!, actorAccountId: 'other-account' } }))
       .toMatchObject({ ok: false, errorCode: 'job_not_found' });
     expect(owner.list('other-account')).toEqual({ ok: true, jobs: [] });

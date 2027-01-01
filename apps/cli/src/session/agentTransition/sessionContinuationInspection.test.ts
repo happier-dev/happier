@@ -313,7 +313,7 @@ describe('configured continuation target resolution', () => {
       id: 'target-a', name: 'target-a', title: 'Before refresh', launch: { kind: 'command' as const, command: process.execPath, args: [] },
        env: {}, capabilities: { supportsLoadSession: true }, createdAt: 1, updatedAt: 1,
     }] });
-    const scopeKey = resolveAccountSettingsScopeKey({ token: 'test-token', encryption: null });
+    const scopeKey = resolveAccountSettingsScopeKey({ token: 'test-token' });
     setActiveAccountSettingsSnapshot({
       source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey,
@@ -346,7 +346,7 @@ describe('configured continuation target resolution', () => {
         schemaVersion: 6,
       }),
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKey({ token: 'test-token', encryption: null }),
+      scopeKey: resolveAccountSettingsScopeKey({ token: 'test-token' }),
       acpCatalog: { status: 'ready', revision: 1, record: configuredCatalog },
     });
     try {
@@ -421,7 +421,7 @@ describe('configured continuation target resolution', () => {
         id: 'target-a', name: 'target-a', title: 'target-a', launch: { kind: 'command' as const, command: process.execPath, args: [] },
          env: {}, capabilities: {}, createdAt: 1, updatedAt: 1,
       }] } }), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKey({ token: 'test-token', encryption: null }), acpCatalog: catalog,
+      scopeKey: resolveAccountSettingsScopeKey({ token: 'test-token' }), acpCatalog: catalog,
     });
     try {
       expect(await resolveSessionContinuationTargetAgent({

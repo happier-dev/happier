@@ -1,3 +1,4 @@
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { resolveMachineRegistrationPath } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { projectManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -6,7 +7,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentFlowCostObserver, type DeploymentFlowCostObserver } from './workflow.deploymentFlowCosts.testkit';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -96,7 +97,6 @@ import { createGitWorkspace, runGit } from '../../../../apps/cli/src/scm/rpc/__t
 import { removeTempDir } from '../../../../apps/cli/src/testkit/fs/tempDir';
 import { pluginReloadController } from '../../../../apps/cli/src/plugins/runtime/reload/singleton';
 import { acquireRequesterAccountEncryptionCurrentness } from '../../../../apps/cli/src/api/client/accountEncryptionCurrentnessObservation';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { registerExternalActionRpcHandler, type ExternalActionIngressOwner } from '../../../../apps/cli/src/rpc/handlers/externalAction';
 import type { RpcHandler, RpcHandlerContext } from '../../../../apps/cli/src/api/rpc/types';
 import { ACTION_API_SERVER_ORIGIN, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -384,7 +384,7 @@ async function createNativeSetupApp(server: ServerBoundary, machine: Machine, ca
     const project = await server.createDeploymentProjectSource();
     nativeBoundary.credentials = credentials;
     nativeBoundary.identity = { version: 1, createdAt: 1, installationId: machine.installationId,
-        publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'), privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
+        publicKey: Buffer.from(machine.keys.secretKey.slice(32)).toString('base64url'), privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
     // Pre-seeding runs at the enrolled host before its RPC front doors start.
     // Retain the same authenticated local-root custody as controlServer; the
     // real physical requester owner decides identity without inventing a role.
@@ -589,7 +589,7 @@ describe('explicit present-user Workflow parent approval replay', () => {
         nativeBoundary.credentials = credentials;
         nativeBoundary.machineId = host.id;
         nativeBoundary.identity = { version: 1, createdAt: 1, installationId: host.installationId,
-            publicKey: encodeBase64(host.keys.publicKey, 'base64url'), privateKey: encodeBase64(host.keys.secretKey, 'base64url') };
+            publicKey: encodeBase64(host.keys.secretKey.slice(32), 'base64url'), privateKey: encodeBase64(host.keys.secretKey, 'base64url') };
         const client = await runWithServerHttpBaseUrl(server.baseUrl, async () => {
             const api = await ApiClient.create(credentials);
             const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: server.baseUrl, token: credentials.token });
@@ -1033,7 +1033,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
         const previousIdentity = nativeBoundary.identity;
         nativeBoundary.machineId = host.id;
         nativeBoundary.identity = { version: 1, createdAt: 1, installationId: host.installationId,
-            publicKey: Buffer.from(host.keys.publicKey).toString('base64url'),
+            publicKey: Buffer.from(host.keys.secretKey.slice(32)).toString('base64url'),
             privateKey: Buffer.from(host.keys.secretKey).toString('base64url') };
         cleanups.push(async () => { nativeBoundary.machineId = previousMachineId; nativeBoundary.identity = previousIdentity; });
     }
@@ -1080,7 +1080,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     }
     if (nativeApp && registeredSetup) {
         nativeBoundary.identity = { version: 1, createdAt: 1, installationId: host.installationId,
-            publicKey: Buffer.from(host.keys.publicKey).toString('base64url'), privateKey: Buffer.from(host.keys.secretKey).toString('base64url') };
+            publicKey: Buffer.from(host.keys.secretKey.slice(32)).toString('base64url'), privateKey: Buffer.from(host.keys.secretKey).toString('base64url') };
     }
     if (nativeApp && registeredSetup) {
         const target = setupInput.targets[0];
@@ -1671,7 +1671,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     };
     for (const machine of [first, second, ...(authoredSetup || installedParent ? [host] : [])]) {
         const installation: NonNullable<typeof nativeBoundary.identity> = { version: 1, createdAt: 1,
-            installationId: machine.installationId, publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'),
+            installationId: machine.installationId, publicKey: Buffer.from(machine.keys.secretKey.slice(32)).toString('base64url'),
             privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
         const receiving = await receiver(machine, installation);
         const { executor, installed, accountExecutor } = receiving;
@@ -1787,7 +1787,10 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
         });
         server.setReceiver(machine.id, async (request, signal, transport) => {
             if (!installed && !handler) throw new Error('receiving_front_door_not_registered');
-            if (machine.id !== host.id && (!deploymentWalk || request.executionAuthorization?.binding.workflowActionOrigin)) {
+            const setupReviewPlan = request.actionId === 'machines.setup.plan'
+                && !request.executionAuthorization?.binding.workflowActionOrigin;
+            const workflowTargetDelivery = machine.id !== host.id && !setupReviewPlan;
+            if (workflowTargetDelivery && (!deploymentWalk || request.executionAuthorization?.binding.workflowActionOrigin)) {
                 expect(request.executionAuthorization?.binding).toMatchObject({ machineId: machine.id,
                     installationId: machine.installationId, workflowActionOrigin: { runId: coordinatingRunId } });
             }
@@ -1818,7 +1821,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
                 }
                 receivingDiagnostics.push(observed);
             }
-            if (machine.id !== host.id) delivered.push({ publisher: host.id, receiver: machine.id, runId: coordinatingRunId });
+            if (workflowTargetDelivery) delivered.push({ publisher: host.id, receiver: machine.id, runId: coordinatingRunId });
             // Installed credential/key reads belong to this receiving daemon,
             // then return to the publisher's files when its socket call ends.
             const previous = { credentials: nativeBoundary.credentials,
@@ -2583,7 +2586,7 @@ async function walkReplacementLinkMove(mode: 'plain' | 'e2ee') {
     return { ...walk, links: (await environment.read()).targetLinks, sourceLinkId, destination };
 }
 
-async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMachine' | 'otherMachine' = 'sameMachine') {
+async function prepareStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMachine' | 'otherMachine' = 'sameMachine') {
     const fixtureRun = await fixture('exact', undefined, true, false, undefined, undefined, mode, undefined, 'dataMove');
     const { server, host: source, nativeApp, credentials } = fixtureRun;
     // The same Machine opens the source's own seal; another Machine first receives a copy seal.
@@ -2696,6 +2699,10 @@ async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMach
         runId: randomUUID(), source: { kind: 'inline', definition: createDeploymentDataMoveWorkflowV1(reviewed) },
         executionTarget: { kind: 'detached_run' }, inputs: { dataMove: reviewed },
     });
+    return { fixtureRun, request };
+}
+
+async function walkStatefulDataMove({ fixtureRun, request }: Awaited<ReturnType<typeof prepareStatefulDataMove>>) {
     const walk = await walkDeploymentWorkflow(fixtureRun, request);
     const detailObservations = (await fixtureRun.readReceivingDiagnostics()).filter(item => item.boundary === 'source-writer-detail');
     return { ...walk, detailObservations };
@@ -2763,27 +2770,40 @@ describe('built-in deployment Workflow step walks', () => {
         { step: 'appServices', action: 'machines.services.list', state: 'completed' },
         { step: 'appHealth', action: 'deployments.health.read', state: 'completed' },
     ];
-    // The destination never ran the backup: it restores from the Run's carried result, read back from the source repository.
-    it.each(['plain', 'e2ee'] as const)('seals the source backup credential for another Machine, then restores there, cuts over and verifies the app (%s)', async mode => {
-        const { outcome, leaves, asks, settlements, detailObservations } = await walkStatefulDataMove(mode, 'otherMachine');
-        expect(outcome.state, JSON.stringify({ outcome, leaves, asks, settlements, detailObservations })).toBe('succeeded');
-        // The destination's own seal is written before any writer stops; the restore there opens it.
-        expect(leaves).toMatchObject([
-            { step: 'copyRestoreSeal', action: 'deployments.bindings.set', state: 'completed' },
-            ...dataMovePrefix, ...dataMoveRestore,
-        ]);
-        expect(detailObservations[0]).toMatchObject({ kind: 'service', state: 'stopped', phase: 'stopped' });
-        expect(settlements.every(approval => approval.status === 'executed')).toBe(true);
-    });
+    describe.each(['plain', 'e2ee'] as const)('Data Move (%s)', mode => {
+        let move: Awaited<ReturnType<typeof prepareStatefulDataMove>>;
 
-    it.each(['plain', 'e2ee'] as const)('restores the verified Data Move backup on the source Machine, cuts over and verifies the app (%s)', async mode => {
-        const { outcome, leaves, asks, settlements, detailObservations } = await walkStatefulDataMove(mode);
-        expect(outcome.state, JSON.stringify({ leaves, asks, settlements, detailObservations })).toBe('succeeded');
-        expect(leaves).toMatchObject([{ step: 'copyRestoreSeal', state: 'skipped', refusal: 'condition_false' },
-            ...dataMovePrefix, ...dataMoveRestore]);
-        expect(asks).toEqual([]);
-        expect(detailObservations[0]).toMatchObject({ kind: 'service', state: 'stopped', phase: 'stopped' });
-        expect(settlements).toEqual([]);
+        // Two deployed Environments and a configured backup are ready before the walk's own time starts.
+        describe('to another Machine', () => {
+            beforeEach(async () => { move = await prepareStatefulDataMove(mode, 'otherMachine'); });
+
+            // The destination never ran the backup: it restores from the Run's carried result, read back from the source repository.
+            it('seals the source backup credential for another Machine, then restores there, cuts over and verifies the app', async () => {
+                const { outcome, leaves, asks, settlements, detailObservations } = await walkStatefulDataMove(move);
+                expect(outcome.state, JSON.stringify({ outcome, leaves, asks, settlements, detailObservations })).toBe('succeeded');
+                // The destination's own seal is written before any writer stops; the restore there opens it.
+                expect(leaves).toMatchObject([
+                    { step: 'copyRestoreSeal', action: 'deployments.bindings.set', state: 'completed' },
+                    ...dataMovePrefix, ...dataMoveRestore,
+                ]);
+                expect(detailObservations[0]).toMatchObject({ kind: 'service', state: 'stopped', phase: 'stopped' });
+                expect(settlements.every(approval => approval.status === 'executed')).toBe(true);
+            });
+        });
+
+        describe('on the source Machine', () => {
+            beforeEach(async () => { move = await prepareStatefulDataMove(mode); });
+
+            it('restores the verified Data Move backup on the source Machine, cuts over and verifies the app', async () => {
+                const { outcome, leaves, asks, settlements, detailObservations } = await walkStatefulDataMove(move);
+                expect(outcome.state, JSON.stringify({ leaves, asks, settlements, detailObservations })).toBe('succeeded');
+                expect(leaves).toMatchObject([{ step: 'copyRestoreSeal', state: 'skipped', refusal: 'condition_false' },
+                    ...dataMovePrefix, ...dataMoveRestore]);
+                expect(asks).toEqual([]);
+                expect(detailObservations[0]).toMatchObject({ kind: 'service', state: 'stopped', phase: 'stopped' });
+                expect(settlements).toEqual([]);
+            });
+        });
     });
 });
 
@@ -2947,7 +2967,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
                 serverHttpBaseUrl: server.baseUrl, externalActionMachineInstallationId: machine.installationId,
                 externalActionMachineRequestPrivateKey: machine.keys.secretKey,
                 ...(requester ? { savedSecretOperationContext: requester.savedSecretOperationContext } : {}),
-                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings, allowEnvironmentOverride: false }),
+                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
                 machineActionDirectTargetTransport: { machineId: machine.id, invoke: async () => {
                     nativeEffects += 1;
                     throw new Error('A held Prepare cannot perform a Session effect');

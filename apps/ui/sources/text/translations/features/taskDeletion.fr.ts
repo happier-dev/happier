@@ -19,5 +19,13 @@ export const taskDeletion = createTaskDeletionTranslations({
 }, {
     makeTask: 'En faire une tâche',
     made: 'Cette étape est maintenant une tâche',
+    already: 'Cette étape est déjà une tâche',
     failed: 'Impossible de faire une tâche de cette étape. Rien n’a été enregistré.',
+    saveUnsure: 'Enregistrement non confirmé. Appuyez à nouveau sur « En faire une tâche ».',
+    undoUnsure: 'La tâche est peut-être encore là. Regardez dans Tâches.',
+}, {
+    ready: ({ title }) => `« ${title} » est prête pour la revue`,
+    accept: 'Acceptez-la ou dites ce qu’il faut changer',
+    merge: 'Fusionnez-la ou dites ce qu’il faut changer',
+    several: ({ count }) => `${count} tâches`,
 });

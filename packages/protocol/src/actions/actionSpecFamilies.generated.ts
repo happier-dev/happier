@@ -66,6 +66,7 @@ import { MANAGED_GITHUB_APP_ACTION_SPECS } from './specs/identity/githubApps.js'
 import { MANAGED_IDENTITY_PROVIDER_ACTION_SPECS } from './specs/identityProviders.js';
 import { RUNTIME_ACTION_SPECS } from './specs/index.js';
 import { LOCAL_DAEMON_SERVICE_ACTION_SPECS } from './specs/localDaemonService.js';
+import { LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1 } from './specs/localServices.js';
 import { MACHINE_ACCESS_ACTION_SPECS } from './specs/machine/access.js';
 import { MACHINE_ADMIN_ACCESS_ACTION_SPECS } from './specs/machine/adminAccess.js';
 import { MACHINE_AGENT_ISOLATION_ACTION_SPECS } from './specs/machine/agentIsolation.js';
@@ -245,6 +246,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
   () => SESSION_ORGANIZATION_RESOURCE_ACTION_SPECS,
   () => MACHINE_CONNECTION_ACTION_SPECS,
   () => LOCAL_DAEMON_SERVICE_ACTION_SPECS,
+  () => LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1,
   () => MACHINE_TERMINAL_ACTION_SPECS,
   () => MACHINE_ACCESS_ACTION_SPECS,
   () => MACHINE_VITALS_ACTION_SPECS,
@@ -402,7 +404,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["projects.starters.create"],
   ["projects.deploymentDefaults.read", "projects.deploymentDefaults.set", "projects.sources.moveToTeam", "projects.sources.list", "projects.sources.read", "projects.sources.setupRequirements", "projects.sources.create", "projects.sources.update", "projects.sources.delete"],
   ["artifact.access.grants.list", "artifact.access.grants.set", "artifact.access.grants.remove"],
-  ["artifact.create", "artifact.get", "artifact.export", "artifact.list", "artifact.update", "artifact.delete", "artifact.publish_from_file", "artifact.revisions.list", "artifact.revisions.restore", "artifact.revisions.trim", "storage.inventory.read", "artifact.public_link.create", "artifact.public_link.update", "artifact.public_link.comments.list", "artifact.public_link.comments.set_hidden", "artifact.public_link.comments.delete", "artifact.public_link.comments.reply", "artifact.public_link.list", "artifact.public_link.revoke", "artifact.public_link.audit", "artifact.public_link.join"],
+  ["artifact.create", "artifact.get", "artifact.export", "artifact.list", "artifact.update", "artifact.delete", "artifact.publish_from_file", "artifact.revisions.list", "artifact.revisions.restore", "artifact.revisions.trim", "artifact.revisions.accept", "storage.inventory.read", "artifact.public_link.create", "artifact.public_link.update", "artifact.public_link.comments.list", "artifact.public_link.comments.set_hidden", "artifact.public_link.comments.delete", "artifact.public_link.comments.reply", "artifact.public_link.list", "artifact.public_link.revoke", "artifact.public_link.audit", "artifact.public_link.join"],
   ["growth.social.post.create", "growth.social.post.get", "growth.social.post.list", "growth.social.post.put", "growth.social.post.delete"],
   ["template.draft", "template.release", "template.open", "template.preview", "template.export_file", "template.instantiate", "template.updates.diff", "template.updates.apply", "template.updates.skip", "template.follow.stop"],
   ["launch_profiles.publish"],
@@ -435,6 +437,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["collection.space.membership.set", "session.folders.list", "session.folders.create", "session.folders.update", "session.folders.reorder", "session.folders.delete", "session.folders.archive", "session.tags.list", "session.tags.create", "session.tags.rename", "session.tags.delete"],
   ["machines.security.inspect", "machines.doctor.snapshot", "machines.activity.list", "machines.capabilities.detect", "machines.runs.list", "machines.metadata.update", "machines.homeClientCertificate.set", "machines.daemon.stop", "machines.remove", "machines.cli.updateRemote", "machines.capabilities.install", "machines.replacement.set", "machines.replacement.clear", "machines.add.local.start", "machines.add.local.cancel", "machines.add.ssh.start", "machines.add.ssh.status", "machines.add.ssh.respond", "machines.add.ssh.cancel", "homes.reconnect", "homes.connect", "homes.clientCertificate.replace", "homes.clientCertificate.remove", "homes.switch", "homes.forget", "homes.connect_and_focus", "homes.personal.create", "machines.add.command", "machines.pairing.create", "machines.pairing.cancel", "machines.managed.bootstrap.respond"],
   ["machines.local.service.status", "machines.local.service.start", "machines.local.service.stop", "machines.local.service.restart", "machines.local.service.autostart.set", "machines.local.service.update", "machines.local.service.disconnect", "machines.local.service.cancel", "machines.local.service.pathExposure.set"],
+  ["localServices.databaseFinding.replace"],
   ["machines.terminal.open", "machines.terminal.list", "machines.terminal.read", "machines.terminal.write", "machines.terminal.close", "machines.terminal.restart"],
   ["machines.work.summary.get", "machines.access.grants.list", "machines.access.grant.set", "machines.access.grant.remove", "machines.access.leave", "machines.access.prepareKeys"],
   ["machines.vitals.get", "machines.vitals.history.get", "machines.vitals.summaries.list"],
@@ -480,7 +483,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["identity.githubApps.list", "identity.githubApps.cloneSources.list", "identity.githubApps.create", "identity.githubApps.manifestSetup.start", "identity.githubApps.update", "identity.githubApps.verifyInstallation", "identity.githubApps.remove"],
   ["session.hooks.manage", "plugins.sessionHooks.status.get", "plugins.sessionHooks.install", "plugins.sessionHooks.disable", "plugins.sessionHooks.enable", "plugins.sessionHooks.uninstall"],
   ["sessions.external.materialize.start", "sessions.external.takeover.start", "sessions.external.operation.status.get", "sessions.external.operation.cancel", "sessions.external.operation.resume", "sessions.external.operation.retry", "sessions.external.operation.discard"],
-  ["workflow.store.adopt", "workflow.store.version", "workflow.store.updates.check", "workflow.store.updates.apply", "workflow.subjects.list", "workflow.run.locator_repair.search", "workflow.run.locator_repair.accept", "workflow.validate", "workflow.run.start", "workflow.activity.list", "workflow.run.list", "workflow.run.summaries", "workflow.run.get", "workflow.run.wait", "workflow.run.read_state.set", "workflow.run.edit", "workflow.run.pause", "workflow.run.resume", "workflow.run.cancel", "workflow.run.invocations.list", "workflow.run.invocations.get", "workflow.run.invocations.retry", "workflow.run.delete", "workflow.run.invocations.publish_draft", "workflow.run.invocations.complete_review", "workflow.definition.list", "workflow.definition.get", "workflow.definition.create", "workflow.definition.update", "workflow.definition.edit", "workflow.definition.delete", "workflow.definition.import", "workflow.definition.export", "workflow.definition.capture", "workflow.trigger.list", "workflow.trigger.add", "workflow.trigger.update", "workflow.trigger.remove", "workflow.trigger.run_now"],
+  ["workflow.store.adopt", "workflow.store.version", "workflow.store.updates.check", "workflow.store.updates.apply", "workflow.subjects.list", "workflow.run.locator_repair.search", "workflow.run.locator_repair.accept", "workflow.validate", "workflow.run.start", "workflow.activity.list", "workflow.run.list", "workflow.run.summaries", "workflow.run.get", "workflow.run.wait", "workflow.run.read_state.set", "workflow.run.edit", "workflow.run.pause", "workflow.run.resume", "workflow.run.update", "workflow.run.cancel", "workflow.run.handover", "workflow.run.invocations.list", "workflow.run.invocations.get", "workflow.run.invocations.retry", "workflow.run.delete", "workflow.run.invocations.publish_draft", "workflow.run.invocations.complete_review", "workflow.definition.list", "workflow.definition.get", "workflow.definition.create", "workflow.definition.update", "workflow.definition.edit", "workflow.definition.delete", "workflow.definition.import", "workflow.definition.export", "workflow.definition.capture", "workflow.trigger.list", "workflow.trigger.add", "workflow.trigger.update", "workflow.trigger.remove", "workflow.trigger.run_now"],
   ["workflow.events.list"],
   ["policy.show", "policy.check", "policy.templates"],
   ["machines.presets.prepare", "machines.presets.list", "machines.presets.get", "machines.presets.create", "machines.presets.update", "machines.presets.archive", "machines.presets.restore"],
@@ -495,7 +498,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["notifications.notify_me"],
   ["reports.board.digest"],
   ["action.options.resolve", "action.invoke"],
-  ["review.human.get", "review.reviewers.set", "review.verdict.submit", "review.prepare_round", "review.settle_round", "review.new_round", "reviews.list", "review.get", "review.publication.preview", "review.history.list", "review.creation_audience.preview", "review.start", "review.import", "review.apply", "review.walkthrough", "review.explain_findings"],
+  ["review.human.get", "review.reviewers.set", "review.verdict.submit", "review.prepare_round", "review.settle_round", "review.new_round", "reviews.list", "review.tryIt.compare.start", "review.tryIt.compare.get", "review.get", "review.publication.preview", "review.history.list", "review.creation_audience.preview", "review.start", "review.import", "review.apply", "review.walkthrough", "review.explain_findings"],
   ["subagents.side_question.start", "subagents.plan.start", "subagents.delegate.start", "voice_agent.start", "sessions.subagents.list", "sessions.subagents.get", "sessions.subagents.control", "sessions.subagents.watch", "sessions.subagents.upsert", "sessions.subagents.updateStatus", "sessions.subagents.complete"],
   ["execution.run.start", "execution.run.list", "execution.run.get", "execution.run.send", "execution.run.ensure", "execution.run.ensure_or_start", "execution.run.stream.start", "execution.run.stream.read", "execution.run.stream.cancel", "execution.run.stop", "execution.run.cancel_turn", "execution.run.action", "execution.run.permission.respond", "execution.run.wait"],
   ["session.workspace.return.capture", "session.workspace.return.prepare", "session.workspace.return.apply", "session.open", "session.fork", "session.continue_with_replay", "session.rollback", "session.checkpoint_code_rollback", "session.handoff", "session.handoff.prepare_target", "session.handoff.prepare_target_result.get", "session.handoff.prepare_target.resume", "session.handoff.commit", "session.handoff.abort", "session.handoff.status.get"],
@@ -523,7 +526,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["follow.preferences.get", "follow.preferences.set", "follow.list", "follow.preview", "session.delivery.mute.set", "session.delivery.mute.remove", "session.delivery.mute.list"],
   ["session.read_state.set", "session.usageLimit.waitResume.enable", "session.usageLimit.waitResume.cancel", "session.usageLimit.checkNow", "session.usageLimit.consumeResetCredit"],
   ["session.vendor_plugin_catalog.list", "session.skill_catalog.list", "session.history.get", "session.input.result.get", "session.transcript.get", "session.events.get", "session.wait.idle"],
-  ["session.permission.respond", "session.approval_reviewer.set", "session.attention.set", "session.permission.remote.pending.list", "session.permission.remote.respond", "session.user_action.remote.answer", "session.permission.remote.grants.list", "session.permission.remote.grants.revoke", "session.needs_you.raise", "session.user_action.answer", "session.control.switch", "session.mode.set", "session.config_option.set", "session.connected_services_auth.set", "session.target.primary.set", "session.target.tracked.set"],
+  ["session.permission.respond", "session.approval_reviewer.set", "session.attention.set", "session.permission.remote.pending.list", "session.permission.remote.respond", "session.user_action.remote.answer", "session.permission.remote.grants.list", "session.permission.remote.grants.revoke", "session.plan.offer", "session.needs_you.raise", "session.user_action.answer", "session.control.switch", "session.mode.set", "session.config_option.set", "session.connected_services_auth.set", "session.target.primary.set", "session.target.tracked.set"],
   ["session.list", "session.activity.get", "session.messages.recent.get"],
   ["ui.voice_global.reset", "pet.import", "pet.delete", "ui.pet.choose", "ui.voice_agent.teleport", "ui.current_context.read", "account.home_continuation.invoke", "ui.current_context.command.invoke", "ui.current_context.reveal"],
   ["memory.search", "search.settings.get", "search.settings.set", "memory.status", "memory.clear_index", "search.conversations", "memory.get_window", "memory.ensure_up_to_date"],
@@ -537,7 +540,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["approval.request.list", "approval.request.get", "approval.request.create", "approval.request.decide"],
   ["session.log.tail", "transcript.page", "transcript.readAfter", "transcript.follow", "transcript.unfollow", "transcript.import", "transcript.search"],
   ["sessions.external.candidates.list", "sessions.external.candidate.delete", "sessions.external.link.ensure", "sessions.external.follow", "sessions.external.unfollow", "sessions.external.backgroundFollow.set", "sessions.external.status.get", "sessions.external.transcript.page", "sessions.external.transcript.readAfter", "sessions.external.takeover"],
-  ["scm.suggestion.apply", "scm.backend.describe", "scm.status.snapshot", "scm.worktrees.enrichment", "scm.diff.file", "scm.file.read", "scm.blame.get", "scm.diff.commit", "scm.change.include", "scm.change.exclude", "scm.change.discard", "scm.commit.create", "scm.commit.resolveOutcome", "scm.commit.undoLast", "scm.commit.backout", "scm.history.entries", "scm.log.list", "scm.branch.list", "scm.branch.create", "scm.branch.checkout", "scm.branch.merge", "scm.branch.rebase", "scm.branch.operation.continue", "scm.branch.operation.skip", "scm.branch.operation.abort", "scm.conflict.acceptSide", "scm.conflict.markResolved", "scm.worktree.create", "scm.worktree.remove", "scm.worktree.prune", "scm.remote.add", "scm.remote.setUrl", "scm.remote.remove", "scm.remote.fetch", "scm.remote.pull", "scm.remote.push", "scm.remote.publish", "scm.stash.list", "scm.stash.show", "scm.stash.create", "scm.stash.apply", "scm.stash.pop", "scm.stash.drop", "scm.pullRequest.list", "scm.pullRequest.get", "scm.pullRequest.openOrReuse", "scm.pullRequest.openCompose", "scm.pullRequest.checkout", "scm.pullRequest.prepareWorktree", "scm.reviewWorkspace.materializePrepared", "scm.pullRequest.runStacked", "scm.repository.discover", "scm.repository.clone", "scm.repository.init", "scm.repository.removeIndexLock", "scm.hostingRepository.resolveAddress", "scm.hostingRepository.get", "scm.hostingRepository.describePublishTargets", "scm.hostingRepository.publish", "scm.diffSummary.capture", "scm.diffSummary.draftPullRequest", "scm.diffSummary.generate", "scm.diffSummary.result.list", "scm.diffSummary.result.clear", "scm.diffSummary.commitPlan.accept", "scm.diffSummary.commitPlan.stop", "scm.diffSummary.commitPlan.includeHookChanges", "scm.diffSummary.commitPlan.cancel", "scm.diffSummary.commitPlan.recover", "scm.diffSummary.reviewed.mark", "scm.diffSummary.reviewed.unmark", "scm.diffSummary.result.read", "scm.diffSummary.result.edit", "scm.diffSummary.result.undo", "scm.diffSummary.result.delete", "scm.diffSummary.refine", "scm.diffSummary.addOutputs", "scm.diffSummary.discuss"],
+  ["scm.suggestion.apply", "scm.backend.describe", "scm.status.snapshot", "scm.worktrees.enrichment", "scm.diff.file", "scm.file.read", "scm.blame.get", "scm.diff.commit", "scm.change.include", "scm.change.exclude", "scm.change.discard", "scm.commit.create", "scm.commit.createForFiles", "scm.commit.resolveOutcome", "scm.commit.undoLast", "scm.commit.backout", "scm.history.entries", "scm.log.list", "scm.branch.list", "scm.branch.create", "scm.branch.checkout", "scm.branch.merge", "scm.branch.rebase", "scm.branch.operation.continue", "scm.branch.operation.skip", "scm.branch.operation.abort", "scm.conflict.acceptSide", "scm.conflict.markResolved", "scm.worktree.create", "scm.worktree.remove", "scm.worktree.prune", "scm.remote.add", "scm.remote.setUrl", "scm.remote.remove", "scm.remote.fetch", "scm.remote.pull", "scm.remote.push", "scm.remote.publish", "scm.stash.list", "scm.stash.show", "scm.stash.create", "scm.stash.apply", "scm.stash.pop", "scm.stash.drop", "scm.pullRequest.list", "scm.pullRequest.get", "scm.pullRequest.openForFiles", "scm.pullRequest.openOrReuse", "scm.pullRequest.openCompose", "scm.pullRequest.checkout", "scm.pullRequest.prepareWorktree", "scm.reviewWorkspace.materializePrepared", "scm.pullRequest.runStacked", "scm.repository.discover", "scm.repository.clone", "scm.repository.init", "scm.repository.removeIndexLock", "scm.hostingRepository.resolveAddress", "scm.hostingRepository.get", "scm.hostingRepository.describePublishTargets", "scm.hostingRepository.publish", "scm.diffSummary.capture", "scm.diffSummary.draftPullRequest", "scm.diffSummary.generate", "scm.diffSummary.result.list", "scm.diffSummary.result.clear", "scm.diffSummary.commitPlan.accept", "scm.diffSummary.commitPlan.stop", "scm.diffSummary.commitPlan.includeHookChanges", "scm.diffSummary.commitPlan.cancel", "scm.diffSummary.commitPlan.recover", "scm.diffSummary.reviewed.mark", "scm.diffSummary.reviewed.unmark", "scm.diffSummary.result.read", "scm.diffSummary.result.edit", "scm.diffSummary.result.undo", "scm.diffSummary.result.delete", "scm.diffSummary.refine", "scm.diffSummary.addOutputs", "scm.diffSummary.discuss"],
   ["ui.command_palette.list", "ui.command_palette.invoke"],
   ["ui.find"],
   ["ui.prompts.picker.open", "ui.prompts.picker.select", "ui.prompts.picker.apply", "ui.prompts.history"],
@@ -915,6 +918,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["artifact_revisions_list", "artifact.revisions.list"],
   ["artifact_revisions_restore", "artifact.revisions.restore"],
   ["artifact_revisions_trim", "artifact.revisions.trim"],
+  ["artifact_revisions_accept", "artifact.revisions.accept"],
   ["storage_inventory_read", "storage.inventory.read"],
   ["artifact_public_link_create", "artifact.public_link.create"],
   ["artifact_public_link_update", "artifact.public_link.update"],
@@ -1670,7 +1674,9 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["workflow_run_edit", "workflow.run.edit"],
   ["workflow_run_pause", "workflow.run.pause"],
   ["workflow_run_resume", "workflow.run.resume"],
+  ["workflow_run_update", "workflow.run.update"],
   ["workflow_run_cancel", "workflow.run.cancel"],
+  ["workflow_run_handover", "workflow.run.handover"],
   ["workflow_run_invocations_list", "workflow.run.invocations.list"],
   ["workflow_run_invocations_get", "workflow.run.invocations.get"],
   ["workflow_run_invocations_retry", "workflow.run.invocations.retry"],
@@ -1779,6 +1785,8 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["review_prepare_round", "review.prepare_round"],
   ["review_new_round", "review.new_round"],
   ["reviews_list", "reviews.list"],
+  ["review_try_it_compare_start", "review.tryIt.compare.start"],
+  ["review_try_it_compare_get", "review.tryIt.compare.get"],
   ["review_get", "review.get"],
   ["review_publication_preview", "review.publication.preview"],
   ["review_history_list", "review.history.list"],
@@ -1981,6 +1989,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["session_attention_set", "session.attention.set"],
   ["session_permission_remote_grants_list", "session.permission.remote.grants.list"],
   ["session_permission_remote_grants_revoke", "session.permission.remote.grants.revoke"],
+  ["session_plan_offer", "session.plan.offer"],
   ["session_needs_you_raise", "session.needs_you.raise"],
   ["session_user_action_answer", "session.user_action.answer"],
   ["session_control_switch", "session.control.switch"],
@@ -2083,8 +2092,8 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
 
 /** Default direct candidates only. Runtime settings and admission still apply. */
 export const ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS = {
-  agent: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","session.tasks.set","session.needs_you.raise"],
-  mcp: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","projects.list","machines.list","session.message.send","session.status.get","session.tasks.set","session.transcript.get","session.wait.idle","session.needs_you.raise","session.list","session.activity.get","approval.request.list","approval.request.decide"],
+  agent: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","session.tasks.set","session.plan.offer","session.needs_you.raise"],
+  mcp: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","projects.list","machines.list","session.message.send","session.status.get","session.tasks.set","session.transcript.get","session.wait.idle","session.plan.offer","session.needs_you.raise","session.list","session.activity.get","approval.request.list","approval.request.decide"],
 } as const;
 
 /** Registered Action input optionsSourceId values, available without evaluating Action families. */

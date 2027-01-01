@@ -8,19 +8,28 @@ import { discussionFailure, discussionSuccess, type DiscussionResult } from './s
 /** Socket and signed-upload carriers share installed publisher custody and currentness. */
 export async function admitInstalledDiscussionPublisherInTx(tx: Tx, input: Readonly<{
     accountId: string; machineId: string; installationId: string;
-    source?: Readonly<{ sessionId: string; sourceSession?: SessionInputSourceSessionV1 }>;
+    custodianAccountId?: string;
+    source?: Readonly<{ sessionId: string; sourceSession?: SessionInputSourceSessionV1;
+        /** The Workflow Run whose accepted step this Session answered. */
+        workflowRunId?: string }>;
     lockAuthority?: true;
 }>): Promise<DiscussionResult<undefined>> {
     // Commit callers acquire the canonical Machine/AccessKey locks before
     // reading admission facts; byte preparation never grants commit authority.
-    if (input.source && !await hasCurrentSessionActionRpcSourceBindingInTx(tx, {
+    // A Workflow's answer is posted by the Machine its Run is assigned to; its
+    // Session can live on another Machine. Every other source is posted by the
+    // Machine that hosts the Session.
+    if (input.source?.workflowRunId !== undefined) {
+        if (!await tx.automationRun.findFirst({ where: { id: input.source.workflowRunId, accountId: input.accountId,
+            assignments: { some: { machineId: input.machineId } } }, select: { id: true } })) return discussionFailure('discussion_post_denied');
+    } else if (input.source && !await hasCurrentSessionActionRpcSourceBindingInTx(tx, {
         accountId: input.accountId, machineId: input.machineId, installationId: input.installationId,
         sourceSessionId: input.source.sessionId,
         ...(input.lockAuthority ? { lockAuthority: true } : {}),
     })) return discussionFailure('discussion_post_denied');
     const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: input.accountId, machineId: input.machineId });
     if (admission.kind !== 'admitted') return discussionFailure(admission.code);
-    if (admission.custodianAccountId !== input.accountId) return discussionFailure('discussion_machine_custodian_mismatch');
+    if (admission.custodianAccountId !== (input.custodianAccountId ?? input.accountId)) return discussionFailure('discussion_machine_custodian_mismatch');
     if (admission.installationId !== input.installationId) return discussionFailure('discussion_machine_installation_mismatch');
     if (input.source) {
         const session = await tx.session.findUnique({ where: { id: input.source.sessionId }, select: { archivedAt: true } });

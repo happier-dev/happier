@@ -284,6 +284,25 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
             .toEqual({ trendTx: 1, funnelTx: 1 });
     });
 
+    it('admits a Chart reader through the exact Hosted Analytics query without reading event data', async () => {
+        const f = await createEnvironmentFixture();
+        const service = createHostedAnalyticsService(process.env);
+        const auth = { authenticationAuthority: 'present_user' as const };
+        const window = { serverId, environmentId: f.environmentId, since: 0, until: Date.now() + 10_000 };
+
+        const readStore = vi.fn(() => { throw new Error('Chart admission must not read the event store'); });
+        vi.stubGlobal('fetch', readStore);
+        expect(await service.queryHostedAnalytics(f.ownerId, auth, 'funnel', window, undefined, true)).toEqual({
+            status: 200, body: { ok: true, result: { admitted: true } },
+        });
+        expect(await service.queryHostedAnalytics(f.ownerId, auth, 'funnel', { ...window, funnelId: 'absent' }, undefined, true))
+            .toMatchObject({ status: 404, body: { ok: false, code: 'funnel_not_found' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
+        expect(await service.queryHostedAnalytics(other.id, auth, 'funnel', window, undefined, true))
+            .toMatchObject({ status: 404, body: { ok: false, code: 'deployment_unavailable' } });
+        expect(readStore).not.toHaveBeenCalled();
+    });
+
     it('reads the saved funnel for an Automation or API token like for the person', async () => {
         const f = await createEnvironmentFixture();
         const service = createHostedAnalyticsService(process.env);
@@ -475,6 +494,9 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 preflightOrmCount: warmPreflight.summary?.ormCount,
                 ingestBlobOpens,
                 ingestTxCount: warmIngest.summary?.txCount,
+                ingestVersionReads: warmIngest.summary?.sqlFingerprints
+                    ?.filter(statement => statement.table === 'DeploymentVersion' && statement.verb === 'SELECT')
+                    .reduce((count, statement) => count + statement.count, 0),
                 ingestClaimDeletes: warmIngest.summary?.sqlFingerprints
                     ?.filter(statement => statement.table === 'SimpleCache' && statement.verb === 'DELETE')
                     .reduce((count, statement) => count + statement.count, 0),
@@ -485,6 +507,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 ingestBlobOpens: 0,
                 // Public admission read snapshot + single atomic write transaction (claims, usage, batch quiescence).
                 ingestTxCount: 2,
+                ingestVersionReads: 0,
                 ingestClaimDeletes: 1,
             });
         } finally {

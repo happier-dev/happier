@@ -26,6 +26,7 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionPostInputV1Schema, DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionSecondOpinionStartInputV1Schema, DiscussionSecondOpinionStartResultV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
+import { PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { resolveDiscussionSecondOpinionSourceGrantsV1 } from '@happier-dev/protocol/discussions/secondOpinion';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionMessageContentV1Schema, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
@@ -42,7 +43,9 @@ import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/session
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createSecondOpinionSourceFixture, discussionSecondOpinionSecurityContracts } from './secondOpinionSecurity.testkit';
 import { writeSessionPublicShare } from '@/app/share/storedContentPublicShare';
-import { createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol';
+import tweetnacl from 'tweetnacl';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, createPlainSessionOwnerMetadataEnvelopeV1, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const document = (text: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text }] });
@@ -69,10 +72,15 @@ describe('Second opinion source admission (SQLite)', () => {
         expect(await db.discussion.count({ where: { creationLocalId: request.creationLocalId } })).toBe(0);
     });
     discussionSecondOpinionSecurityContracts();
-    it.each(['friend', 'shared_team', 'agent_approval', 'agent_audience_changed'] as const)('admits the confirmed person grant through its real subject owner (%s)', async relationship => {
+    it.each(['friend', 'shared_team', 'agent_approval', 'agent_audience_changed', 'agent_shared_source'] as const)('admits the confirmed person grant through its real subject owner (%s)', async relationship => {
         const { owner, reader, source, answer } = await fixture();
-        const agent = relationship === 'agent_approval' || relationship === 'agent_audience_changed';
-        const agentPublisher = agent ? await db.session.create({ data: {
+        const sharedSource = relationship === 'agent_shared_source';
+        const agent = sharedSource || relationship === 'agent_approval' || relationship === 'agent_audience_changed';
+        if (sharedSource) {
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id,
+                createdByAccountId: owner.id, accountId: reader.id, accessLevel: 'view' } });
+        }
+        const agentPublisher = sharedSource ? source : agent ? await db.session.create({ data: {
             accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
         } }) : null;
         if (relationship !== 'friend') {
@@ -84,7 +92,7 @@ describe('Second opinion source admission (SQLite)', () => {
             })) });
         }
         const reviewer = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
-        if (relationship !== 'friend') {
+        if (relationship !== 'friend' && !sharedSource) {
             await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: reviewer.id,
                 createdByAccountId: owner.id, accountId: reader.id, accessLevel: 'view' } });
         }
@@ -92,7 +100,11 @@ describe('Second opinion source admission (SQLite)', () => {
         const fail = (error: string) => ({ ok: false as const, errorCode: error, error });
         // These ports stand in for HTTP only. Every access decision and persistent effect below is real.
         const deps: Pick<ActionExecutorDeps, 'discussionAction' | 'sessionTranscriptGet' | 'sessionAccessAction'> = {
-            discussionAction: async ({ actionId, input }) => {
+            discussionAction: async ({ actionId, input, context: actionContext }) => {
+                if (sharedSource && (actionId === 'discussion.create' || actionId === 'discussion.post')) {
+                    expect(actionContext).toMatchObject({ actionCaller: { kind: 'host' }, runtimeAccountId: owner.id,
+                        approvedActionReplay: { origin: { caller: { kind: 'session', sessionId: source.id } } } });
+                }
                 if (actionId === 'discussion.second_opinion.start') return previewDiscussionSecondOpinion({ ...actor,
                     request: projectDiscussionSecondOpinionPreviewInputV1(DiscussionSecondOpinionStartInputV1Schema.parse(input)) });
                 if (actionId === 'discussion.create') {
@@ -179,6 +191,7 @@ describe('Second opinion source admission (SQLite)', () => {
             sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
         } as ActionExecutorDeps);
         const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home',
+            ...(sharedSource ? { serverIdentityId: await getOrCreateServerIdentityId() } : {}),
             actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
                 'discussion.second_opinion.start': ['ui'], 'discussion.create': ['ui'], 'discussion.invite': ['ui'],
                 'discussion.post': ['ui'], 'session.access.grant.set': ['ui'], 'session.transcript.get': ['ui'],
@@ -193,16 +206,20 @@ describe('Second opinion source admission (SQLite)', () => {
             actionCaller: { kind: 'session' as const, sessionId: agentPublisher.id, starterDepth: 0, turnDepth: 0 },
         } : null;
         const preview = await executor.execute('discussion.second_opinion.start', request, agentContext ?? context);
-        expect(preview).toMatchObject({ ok: true, result: { status: 'preview', preview: {
+        expect(preview).toMatchObject({ ok: true, result: { status: 'preview', preview: sharedSource ? {
+            discussionAudienceAccountIds: [owner.id],
+            publisher: { audienceAccountIds: [owner.id, reader.id].sort(), disclosure: { ok: true } },
+            missingDiscussionSourceAccountIds: [], reviewers: [{ missingSourceAccountIds: [] }],
+        } : {
             canGrantSource: true, missingDiscussionSourceAccountIds: [reader.id],
             reviewers: [{ canGrantSource: true, missingSourceAccountIds: [reader.id] }],
         } } });
         if (!preview.ok || !preview.result || typeof preview.result !== 'object' || !('preview' in preview.result)) throw new Error('Expected preview');
         const admittedPreview = DiscussionSecondOpinionPreviewResponseV1Schema.parse({ ok: true, value: preview.result.preview });
         if (!admittedPreview.ok) throw new Error('Expected admitted preview facts');
-        expect(resolveDiscussionSecondOpinionSourceGrantsV1(admittedPreview.value)).toEqual({ ok: true, accountIds: [reader.id] });
-        expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: source.id } })).toBe(0);
-        expect(await inTx(tx => readCommittedSessionMessageInTx(tx, { accountId: reader.id, authentication,
+        if (!sharedSource) expect(resolveDiscussionSecondOpinionSourceGrantsV1(admittedPreview.value)).toEqual({ ok: true, accountIds: [reader.id] });
+        expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: source.id } })).toBe(sharedSource ? 1 : 0);
+        if (!sharedSource) expect(await inTx(tx => readCommittedSessionMessageInTx(tx, { accountId: reader.id, authentication,
             sessionId: source.id, messageId: answer.id }))).toMatchObject({ row: null });
         const ask = { ...request, intent: 'ask', confirmedPreview: preview.result.preview };
         if (relationship === 'friend') {
@@ -265,7 +282,7 @@ describe('Second opinion source admission (SQLite)', () => {
                 .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approved-opinion' } });
             const retained = ApprovalRequestV2Schema.parse(approval);
             const card = describeApprovalActionFields({ actionId: retained.actionId, actionArgs: retained.actionArgs, status: 'open' });
-            expect.soft(card.rows).toEqual(expect.arrayContaining([expect.objectContaining({
+            if (!sharedSource) expect.soft(card.rows).toEqual(expect.arrayContaining([expect.objectContaining({
                 title: 'Added to the Discussion',
                 entries: expect.arrayContaining([expect.objectContaining({ reference: { kind: 'account', id: reader.id } })]),
             })]));
@@ -296,9 +313,27 @@ describe('Second opinion source admission (SQLite)', () => {
             if (!asked.ok) throw new Error(asked.errorCode);
             outcome = asked.result;
         }
-        expect(outcome).toMatchObject({ status: 'asked', grantedAccountIds: [reader.id] });
+        expect(outcome).toMatchObject({ status: 'asked', grantedAccountIds: sharedSource ? [] : [reader.id] });
         const secondOpinion = DiscussionSecondOpinionStartResultV1Schema.parse(outcome);
         if (secondOpinion.status !== 'asked') throw new Error('Expected an addressed question');
+        if (sharedSource) {
+            const discussionId = secondOpinion.discussion.discussionId;
+            expect(await listDiscussionParticipants({ ...actor, discussionId }))
+                .toMatchObject({ ok: true, value: { participants: [{ participant: { kind: 'session', sessionId: reviewer.id } }] } });
+            await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
+                const url = DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', discussionId);
+                const read = (accountId: string) => app.inject({ method: 'GET', url, headers: { 'x-test-user-id': accountId } });
+                const opened = await read(owner.id);
+                expect(opened.statusCode).toBe(200);
+                expect(DiscussionMessagesResponseV1Schema.parse(opened.json()).messages).toMatchObject([
+                    { content: { t: 'plain', v: document('Private answer') } },
+                    { id: secondOpinion.messageRef.messageId, authorAccountId: owner.id, producerV1: null,
+                        addressingV1: { participantSessionIds: [reviewer.id] } },
+                ]);
+                expect((await read(reader.id)).statusCode).toBe(404);
+            });
+            return;
+        }
         expect(await inTx(tx => readCommittedSessionMessageInTx(tx, { accountId: reader.id, authentication,
             sessionId: source.id, messageId: answer.id }))).toMatchObject({ row: { id: answer.id, content: { t: 'plain', v: { text: 'Private answer' } } } });
         const followUp = document('Later Payments context');
@@ -581,6 +616,30 @@ describe('Second opinion source admission (SQLite)', () => {
         expect(await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request }))
             .toMatchObject({ ok: true, value: { sourceContentReady: false } });
     });
+    it('lets the owner ask about an encrypted Session after turning encryption off', async () => {
+        const { owner, reader, source, answer } = await encryptedSourceFixture();
+        await db.sessionMessage.update({ where: { id: answer.id }, data: { content: { t: 'encrypted', c: 'opaque-ciphertext' } } });
+        const request = { source: { kind: 'session' as const, message: { kind: 'session' as const,
+            session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } }, reviewers: [] };
+        const ready = async (actorAccountId: string) => {
+            const preview = await previewDiscussionSecondOpinion({ authentication, actorAccountId, request });
+            if (!preview.ok) throw new Error(preview.error);
+            return preview.value.sourceContentReady;
+        };
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id, createdByAccountId: owner.id,
+            accountId: reader.id, accessLevel: 'view' } });
+        // The switch keeps the Account's public key and leaves the Session encrypted.
+        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
+        expect(await ready(owner.id)).toBe(true);
+        await db.sessionDataKeyEnvelope.create({ data: { sessionId: source.id, recipientAccountId: owner.id,
+            encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self', dataKey: randomBytes(32),
+                contentRoot: randomBytes(32), randomBytes })) } });
+        expect(await ready(owner.id)).toBe(true);
+        expect(await ready(reader.id)).toBe(false);
+        // An Account that never had keys can't open it.
+        await db.account.update({ where: { id: owner.id }, data: { contentPublicKey: null, contentPublicKeySig: null } });
+        expect(await ready(owner.id)).toBe(false);
+    });
     it('uses the canonical stored Session envelope reader without reinterpreting a source mode mismatch', async () => {
         const { owner, source, answer } = await encryptedSourceFixture();
         const request = { source: { kind: 'session' as const, message: { kind: 'session' as const,
@@ -731,6 +790,121 @@ describe('Second opinion source admission (SQLite)', () => {
             .toEqual({ ok: false, error: 'discussion_content_unavailable' });
         expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(1);
     });
+    it.each([
+        { mode: 'e2ee', place: 'colleague', caller: 'ui', refused: true }, { mode: 'e2ee', place: 'colleague', caller: 'agent', refused: true },
+        { mode: 'e2ee', place: 'colleague', caller: 'ui', refused: false, askedInApp: true },
+        { mode: 'e2ee', place: 'colleague', caller: 'agent', refused: false, appStarts: true },
+        { mode: 'e2ee', place: 'colleague', caller: 'agent', refused: true, appStarts: false },
+        { mode: 'e2ee', place: 'own', caller: 'ui', refused: false }, { mode: 'e2ee', place: 'own', caller: 'agent', refused: false },
+        { mode: 'plain', place: 'colleague', caller: 'ui', refused: false }, { mode: 'plain', place: 'colleague', caller: 'agent', refused: false },
+        { mode: 'plain', place: 'colleague', caller: 'ui', refused: false, lost: 'access_denied' }, { mode: 'plain', place: 'colleague', caller: 'agent', refused: false, lost: 'access_denied' },
+        { mode: 'plain', place: 'own', caller: 'ui', refused: false, lost: 'machine_unavailable' }, { mode: 'e2ee', place: 'own', caller: 'agent', refused: false, lost: 'machine_unavailable' },
+    ] as const)('says before the Ask whether a new reviewer can start on the chosen computer ($mode Account, $place computer, asked by $caller, in the App: $askedInApp, then lost: $lost)', async row => {
+        const { mode, place, caller, refused } = row;
+        const { owner, reader, source, answer } = await fixture();
+        if (mode === 'e2ee') await createRotatedE2eeAccount({ existingAccountId: owner.id });
+        // A computer's stored details follow its own owner's Account.
+        const stored = mode === 'e2ee' && place === 'own'
+            ? { metadata: 'encrypted', daemonState: 'encrypted', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                dataKey: new Uint8Array(randomBytes(32)), recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes })) }
+            : { metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+                daemonState: encodePlainMachineStoredContent({ status: 'running' }), dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) };
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: place === 'own' ? owner.id : reader.id, installationId: crypto.randomUUID(),
+            ...stored, active: true,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
+        if (place === 'colleague') expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: reader.id, machineId: machine.id,
+            principal: { kind: 'account', accountId: owner.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+        const executionTarget = { serverId: 'home', machineId: machine.id };
+        const directory = { kind: 'path' as const, path: '/work' };
+        const askingMachineId = 'appStarts' in row ? (await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, installationId: crypto.randomUUID(), active: true,
+            metadata: 'encrypted', daemonState: 'encrypted',
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                dataKey: new Uint8Array(randomBytes(32)), recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes })),
+        } })).id : undefined;
+        if (askingMachineId && 'appStarts' in row && row.appStarts) {
+            const askingMachine = await db.machine.findUniqueOrThrow({ where: { id: askingMachineId } });
+            await db.accessKey.create({ data: { accountId: owner.id, machineId: askingMachineId, sessionId: source.id, data: 'opaque' } });
+            await db.session.update({ where: { id: source.id }, data: { runtimeMachineTarget: {
+                homeId: await getOrCreateServerIdentityId(), accountId: owner.id, sessionId: source.id,
+                machineId: askingMachineId, installationId: askingMachine.installationId!,
+            } } });
+        }
+        const mutations: string[] = [];
+        // The HTTP and transcript ports only. The preview, its admission and the executor are real.
+        const executor = createActionExecutor({
+            discussionAction: async ({ actionId, input }) => {
+                if (actionId === 'discussion.second_opinion.start') return previewDiscussionSecondOpinion({ actorAccountId: owner.id, authentication,
+                    ...('askedInApp' in row ? { askedInApp: true } : {}),
+                    ...(askingMachineId ? { askingMachineId } : {}),
+                    request: projectDiscussionSecondOpinionPreviewInputV1(DiscussionSecondOpinionStartInputV1Schema.parse(input)) });
+                mutations.push(actionId);
+                return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
+            },
+            sessionTranscriptGet: async () => ({ ok: true, sessionId: source.id, items: [{ id: answer.id, semanticRole: 'assistant', role: 'assistant',
+                kind: 'message', createdAt: 1, text: 'Private answer' }], hasMore: false, nextCursor: null,
+                diagnostics: { rawRowsScanned: 1, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 } }),
+            approvalsCreate: async () => { mutations.push('approval'); return { artifactId: 'approval' }; },
+        } as ActionExecutorDeps);
+        const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: Object.fromEntries(['discussion.second_opinion.start',
+            'discussion.create', 'discussion.invite', 'discussion.post', 'session.transcript.get'].map(id => [id, ['ui']])) });
+        const context = caller === 'ui' ? { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home', actionsSettings }
+            : { surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home', actionsSettings: normalizeActionsSettingsV1({ v: 1 }), runtimeAccountId: owner.id, defaultSessionId: source.id,
+                defaultSessionMachineId: askingMachineId ?? 'machine', actionRequestId: 'ask-opinion',
+                actionCaller: { kind: 'session' as const, sessionId: source.id, starterDepth: 0, turnDepth: 0 } };
+        const request = { intent: 'preview', title: 'Second opinion', question: 'What would you change?',
+            source: { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
+            reviewers: [
+                { participantSlotId: 'model', selection: { kind: 'model', launch: { executionTarget, directory,
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } },
+                { participantSlotId: 'role', selection: { kind: 'agent', choice: { kind: 'role', roleId: 'reviewer' }, placement: { executionTarget, directory } } },
+            ],
+            retry: { creationLocalId: crypto.randomUUID(), quoteLocalId: crypto.randomUUID(), questionLocalId: crypto.randomUUID() } };
+        const previewed = await executor.execute('discussion.second_opinion.start', request, context);
+        const disclosure = refused ? { ok: false, reason: 'destination_runtime_not_allowed' } : { ok: true };
+        expect(previewed, JSON.stringify(previewed)).toMatchObject({ ok: true, result: { status: 'preview', preview: { reviewers: [{ disclosure }, { disclosure }] } } });
+        if (!previewed.ok) throw new Error(previewed.errorCode);
+        const shown = DiscussionSecondOpinionStartResultV1Schema.parse(previewed.result);
+        if (shown.status !== 'preview') throw new Error('Expected the preview');
+        expect(shown.preview).toMatchObject('appStarts' in row && row.appStarts ? { requesterAppStartsReviewers: true } : {});
+        if (!('appStarts' in row && row.appStarts)) expect(shown.preview).not.toHaveProperty('requesterAppStartsReviewers');
+        const one = { ...request, reviewers: request.reviewers.slice(0, 1), intent: 'ask', confirmedPreview: { ...shown.preview, reviewers: shown.preview.reviewers.slice(0, 1) } };
+        if ('lost' in row) {
+            if (row.lost === 'access_denied') await db.machineGrant.deleteMany({ where: { machineId: machine.id } });
+            else await db.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
+            // The computer's own refusal, as the start would give it.
+            expect(await executor.execute('discussion.second_opinion.start', request, context)).toMatchObject({ ok: false, errorCode: row.lost });
+            if (caller === 'ui') expect(await executor.execute('discussion.second_opinion.start', one, context))
+                .toMatchObject({ ok: true, result: { status: 'pending', stage: 'grant', errorCode: row.lost, grantedAccountIds: [] } });
+            expect(mutations).toEqual([]);
+            expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(0);
+            return;
+        }
+        if ('askedInApp' in row) {
+            // The person's App starts each reviewer there with this Discussion's key, one or several.
+            await executor.execute('discussion.second_opinion.start', one, context);
+            await executor.execute('discussion.second_opinion.start', { ...request, intent: 'ask', confirmedPreview: shown.preview }, context);
+            expect(mutations).toEqual(['discussion.create', 'discussion.create']);
+            // An Account that has not finished its encryption setup has no such start.
+            await db.account.update({ where: { id: owner.id }, data: { accountScopedWriteV2At: null, pqSigningPublicKey: null } });
+            expect(await executor.execute('discussion.second_opinion.start', request, context)).toMatchObject({ ok: true,
+                result: { preview: { reviewers: [{ disclosure: { ok: false, reason: 'destination_runtime_not_allowed' } }, { disclosure: { ok: false } }] } } });
+            return;
+        }
+        const asked = await executor.execute('discussion.second_opinion.start', one, context);
+        if (!refused) {
+            expect(mutations, JSON.stringify(asked)).toEqual([caller === 'agent' ? 'approval' : 'discussion.create']);
+            return;
+        }
+        expect(asked).toMatchObject({ ok: false });
+        expect(JSON.stringify(asked)).toContain(PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE);
+        // A preview confirmed before the Account was encrypted or the computer changed hands stops at the same point.
+        if (caller === 'ui') expect(await executor.execute('discussion.second_opinion.start', { ...one, confirmedPreview: { ...one.confirmedPreview,
+            reviewers: one.confirmedPreview.reviewers.map(reviewer => ({ ...reviewer, disclosure: { ok: true } })) } }, context))
+            .toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', effectAttempted: false });
+        expect(mutations).toEqual([]);
+        expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(0);
+    });
     it('exposes the closed read-only preview route and previews a model without creating its Session', async () => {
         const { owner, source, answer } = await fixture();
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
@@ -743,10 +917,14 @@ describe('Second opinion source admission (SQLite)', () => {
             request.authTokenKind = 'account';
         });
         registerDiscussionRoutes(app);
+        // Registered without an installation: the older start route still serves it.
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
         const payload = { source: { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
             publisherSessionId: source.id,
             reviewers: [{ selection: { kind: 'model', launch: {
-                executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/work' },
+                executionTarget: { serverId: 'home', machineId: machine.id }, directory: { kind: 'path', path: '/work' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             } }, participantSlotId: 'slot' }] };
         const before = await db.session.count();

@@ -25,7 +25,7 @@ import { usageCostKindPhrase } from '../usageCostPresentation';
 import { Dimensions } from 'react-native';
 import { router } from 'expo-router';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
-import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows, StackedSeriesChart, UsageDayHorizon, UsageOutcomesBody, UsageWorkFlow } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows, StackedSeriesChart, UsageDayHorizon, UsageOutcomesBody, UsageSessionToMerge, UsageWorkFlow } from '@happier-dev/plugin-ui/presentation';
 import { DEFAULT_USAGE_COACH_PREFERENCES_V1 } from '@happier-dev/protocol/account/settings/usageCoachPreferencesV1';
 import {
   getUsageQueryKey,
@@ -45,7 +45,7 @@ import {
   evaluateUsageCoach,
 } from '@happier-dev/protocol/usage/coach/evaluateUsageCoach';
 import type { UsageCoachDetailFacts } from '@happier-dev/protocol/usage/coach/coachFinding';
-import type { UsageQueryBatchResult, UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import type { UsageQueryBatchResult, UsageQueryResultSlice, UsageWorkSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { collectUsageWorkSources } from '@happier-dev/protocol/usage/usageWorkSources';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -67,6 +67,7 @@ import { UsageSessionPageHost, useUsageSessionRows } from './usageBodyKit';
 import { UsageWorkAutopsy } from './UsageWorkAutopsy';
 import { UsageHumanLoopWidget } from './UsageHumanLoopWidget';
 import { UsageParallelWidget } from './UsageParallelWidget';
+import { readUsageOutcomesPlacementAbsence } from './plans/usagePlansPagePlacements';
 import { UsageOutcomesWidget } from './UsageOutcomesWidget';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
@@ -90,6 +91,7 @@ import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/
 import { createProjectAccountRowsSync } from '@/sync/engine/projects/projectAccountRowsSync';
 import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { applyMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } from '@/sync/store/settings/mcpServerCatalogSnapshot';
@@ -209,6 +211,13 @@ const work = allocateFixtureWork({
   contributions,
   evidence: [evidence('s1', 't1', 2493)],
 });
+/** The same work, with each Session's commit compared against one target: s1 took the most per kept line. */
+const keptLines = (sessionId: string, turnId: string, commit: string, addedLines: number, status: 'retained' | 'partial' = 'retained') => ({ commitSha: commit.repeat(40), sessionId, turnId,
+  repositoryKey: 'repo', checkpointRef: `checkpoint/${sessionId}/${turnId}`, checkpointCommitSha: 'a'.repeat(40),
+  attributionScope: 'no_happier_checkpoint_overlap_observed' as const, branch: { ref: 'refs/heads/glass' as const, headSha: 'c'.repeat(40) },
+  retainedChange: { targetSha: 'c'.repeat(40), method: 'changed_file_tree_comparison' as const, status, addedLines, removedLines: 0 } });
+const comparedWork = allocateFixtureWork({ contributions, evidence: [evidence('s1', 't1', 2493)],
+  branchEvidence: [keptLines('s1', 't1', 'd', 60), keptLines('s2', 't2', 'e', 300)] });
 const coachDetail: UsageCoachDetailFacts = {
   coverage: 'partial',
   compactions: [
@@ -420,7 +429,7 @@ describe('Work and Coach widget bodies', () => {
 
     for (const [button, renderedRow] of [
       ['ledger.project.p1.session.open.s1', 'ledger.project.p1.session-row-0'],
-      ['value.open.s1', 'value.merged-row-0'],
+      ['value.open.s1', 'value.sessions-row-0'],
       [`${outcome}.session.open.s1`, `${outcome}.session-row-0`],
     ] as const) {
       const spokenRow = screen.findByTestId(renderedRow)?.props.accessibilityLabel;
@@ -938,12 +947,12 @@ describe('Work and Coach widget bodies', () => {
       const branchPr = branches.columns.findIndex((column: { tag?: boolean }) => column.tag);
       const branchOnly = branches.rows.find((row: readonly unknown[]) => row.includes('branch-only')) ?? branches.rows[0];
       expect.soft(branchOnly[branchPr]).toBe(complete ? '—' : '');
-      const unlinked = screen.findAllByType(RankedRows).find(node => node.props.rows.some((row: { id: string }) => row.id === 's2'));
-      expect.soft(unlinked?.props.label === t('usage.board.work.unlinkedTitle')).toBe(complete);
-      expect.soft(unlinked?.props.rows.some((row: { id: string }) => row.id === 's2')).toBe(true);
+      const sessions = screen.findAllByType(HappierDataRows).find(node => node.props.testID === 'coverage-value.sessions')!.props;
+      const unlinked = sessions.rows[(sessions.rowIds as readonly string[]).indexOf('s2')]!;
+      expect.soft(unlinked[2].includes(t('usage.board.work.noOutcome'))).toBe(complete);
       const autopsy = screen.findByTestId('coverage-autopsy.summary');
       expect.soft(autopsy !== null).toBe(true);
-      expect.soft(screen.getTextContent().split(t('usage.board.work.unlinkedTitle')).length - 1).toBe(complete ? 2 : 0);
+      expect.soft(screen.getTextContent().split(t('usage.board.work.unlinkedTitle')).length - 1).toBe(complete ? 1 : 0);
       await screen.unmount();
     }
   });
@@ -1157,16 +1166,16 @@ describe('Work and Coach widget bodies', () => {
     const previous = storage.getState();
     const serverId = actionHome!.homes.work!.id;
     const session = createSessionListRenderableSessionFixture({ id: 's1', metadata: {
-      name: 'Retained session', path: '/work', host: 'NLDW3-5-36-33', machineId: 'machine',
+      name: 'Retained session', path: '/work', host: 'NODE3-5-36-33', machineId: 'machine',
     } });
     storage.setState({ machines: {}, machineDisplayById: {}, machineListByServerId: { [serverId]: null },
       machineListStatusByServerId: { [serverId]: 'error' }, sessionListRowsByServerId: { [serverId]: { s1: session } } });
     try {
       const ledger = await renderScreen(<UsageProjectLedgerWidget {...props} serverId={serverId} id="usage_project_ledger" testID="retained-ledger" />);
-      expect(ledger.getTextContent()).toContain('NLDW3-5-36-33');
+      expect(ledger.getTextContent()).toContain('NODE3-5-36-33');
       const meta = await renderScreen(<UsageSessionValueWidget {...props} serverId={serverId}
         query={normalizeUsageQuery({ ...query, session: 's1' })} id="usage_session_value" testID="retained-meta" />);
-      expect(meta.getTextContent()).toContain('NLDW3-5-36-33');
+      expect(meta.getTextContent()).toContain('NODE3-5-36-33');
       const machine = createMachineFixture({ id: 'machine' });
       await act(async () => storage.getState().applyMachines([{ ...machine,
         metadata: { ...machine.metadata!, displayName: 'Renamed computer' } }]));
@@ -1904,10 +1913,9 @@ describe('Work and Coach widget bodies', () => {
       query={normalizeUsageQuery({ ...query, metric: 'tokens' })} slice={withFixtureWorkAccounting({ ...slice, work })}
       id="usage_session_value" testID="value" />);
     try {
-      const ranked = screen.findAllByType(RankedRows).find(node => node.props.testID === 'value.unlinked')!;
-      const rows = ranked.props.rows as readonly { id: string }[];
-      expect(rows.length).toBeLessThan(contributions.length);
-      expect(Object.keys(ranked.props.leads)).toEqual(rows.map(row => row.id));
+      const list = screen.findAllByType(HappierDataRows).find(node => node.props.testID === 'value.sessions')!;
+      expect(list.props.rows.length).toBeLessThan(contributions.length);
+      expect(list.props.rowLeads).toHaveLength(list.props.rows.length);
     } finally { await screen.unmount(); }
   });
   // USAGE-ACCEPT 1121 #13: the qualifier is said once for the group, never on its rows.
@@ -1921,10 +1929,9 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(<UsageSessionValueWidget {...props}
       query={normalizeUsageQuery({ ...query, metric: 'tokens' })} slice={withFixtureWorkAccounting({ ...slice, work })}
       id="usage_session_value" testID="value" />);
-    const rows = screen.findAllByType(RankedRows).find(node => node.props.testID === 'value.unlinked')!.props.rows as
-      readonly { id: string; annotation?: string }[];
+    const list = screen.findAllByType(HappierDataRows).find(node => node.props.testID === 'value.sessions')!.props;
     const qualifier = t('usage.board.page.tokensFromParts');
-    expect(Object.fromEntries(rows.map(row => [row.id, row.annotation?.includes(qualifier) ?? false])))
+    expect(Object.fromEntries((list.rowIds as readonly string[]).map((id, index) => [id, String(list.rows[index][2]).includes(qualifier)])))
       .toEqual({ s1: false, s2: false });
     // 80B M2: how the totals were added up is the header Details' to say, never the card body's.
     expect(screen.getTextContent()).not.toContain(t(allFromParts ? 'usage.board.page.tokensFromPartsOnce' : 'usage.board.page.tokensFromPartsSome'));
@@ -1941,23 +1948,10 @@ describe('Work and Coach widget bodies', () => {
       id="usage_session_value" testID="value" />);
     const outcomes = await renderScreen(<UsageOutcomesWidget {...props} query={tokenQuery} slice={withFixtureWorkAccounting({ ...slice, work })}
       id="usage_outcomes" testID="outcomes" />);
-    expect(value.findByTestId('value.merged')).toBeTruthy();
-    expect(value.findByTestId('value.unlinked')).toBeTruthy();
+    expect(value.findByTestId('value.sessions')).toBeTruthy();
     const qualifier = t('usage.board.page.tokensFromPartsOnce');
     expect([value.getTextContent().split(qualifier).length - 1, outcomes.getTextContent().split(qualifier).length - 1])
       .toEqual([0, 0]);
-  });
-
-  it('draws every Session value group against one bar scale, so a small linked Session never fills a bar (acceptance r230 #82)', async () => {
-    const sized = (id: string, sessionId: string, turnId: string, total: number) =>
-      ({ ...contribution(id, sessionId, turnId), tokens: { ...tokens, total } });
-    const work = allocateFixtureWork({ contributions: [sized('small', 's1', 't1', 100), sized('big', 's2', 't2', 10_000)],
-      evidence: [evidence('s1', 't1', 7)] });
-    const screen = await renderScreen(<UsageSessionValueWidget {...props} query={normalizeUsageQuery({ ...query, metric: 'tokens' })}
-      slice={withFixtureWorkAccounting({ ...slice, work })} id="usage_session_value" testID="value" />);
-    const linked = screen.findAllByType(RankedRows).find(node => node.props.testID !== 'value.unlinked')!;
-    const bar = (id: string) => screen.findAllByType(HappierProgress).find(node => node.props.testID === `${id}-bar-0`)?.props.value as number;
-    expect([bar(linked.props.testID as string), bar('value.unlinked')]).toEqual([0.01, 1]);
   });
 
   it('groups Session value counts by locale, like every other Usage count (acceptance r230 #86)', async () => {
@@ -2023,7 +2017,8 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(<UsageProjectLedgerWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: branchWork })} id="usage_project_ledger" testID="ledger" />);
     expect(screen.findByTestId('ledger.branches')).toBeTruthy();
     expect(screen.getTextContent()).toContain('standalone');
-    expect(screen.getTextContent()).toContain(branch.headSha.slice(0, 7));
+    // The commit is the opened row's (lab d2work: one line per branch).
+    expect(screen.getTextContent()).not.toContain(branch.headSha.slice(0, 7));
     expect(screen.findByTestId('ledger.provider.provider.openrouter')).toBeTruthy();
     expect(screen.findAllByTestId('ledger.provider.claude')).toHaveLength(0);
     // The Session without a binding never borrows the Agent's name, and an unknown provider is not
@@ -2535,7 +2530,7 @@ describe('Work and Coach widget bodies', () => {
       const head = branch.headSha.slice(0, 7);
       expect(screen.findByTestId(`${branchRow}.session.open.s2`)).toBeFalsy();
       const headLabel = `${t('usage.board.work.commit')} ${head}`;
-      expect(screen.getTextContent().includes(headLabel)).toBe(width === 700);
+      expect(screen.getTextContent()).not.toContain(headLabel);
       expect(screen.findByTestId(`${branchRow}.commits`)).toBeNull();
       await screen.pressByTestIdAsync(`${branchRow}.toggle`);
       const commits = screen.findHostByTestId(`${branchRow}.commits`)!;
@@ -2664,40 +2659,56 @@ describe('Work and Coach widget bodies', () => {
     );
     const text = screen.getTextContent();
     expect(screen.findByTestId('ledger.conservation')).toBeTruthy();
-    expect(text).toContain('$3.00');
-    expect(text).toContain('$6.00');
     expect(text).toContain('$9.00');
+    // Which part went where is the opened Project's to say, with why the rest is not linked.
+    expect(screen.findByTestId('ledger.project.p1.linked')).toBeNull();
+    await screen.pressByTestIdAsync('ledger.project.p1.toggle');
+    const parts = screen.findHostByTestId('ledger.project.p1.linked')!
+      .findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string').map(node => node.props.children);
+    expect(parts.slice(0, 4)).toEqual([t('usage.board.work.linkedToPrs'), '$3.00', t('usage.board.work.notLinked'), '$6.00']);
+    expect(parts.slice(4).filter(part => part === '$3.00')).toHaveLength(2);
   });
 
-  it('session value never draws an unlinked session as zero output', async () => {
+  it('plots each compared Session by its amount and kept lines, and never one nothing was compared for at zero', async () => {
+    const shown = allocateFixtureWork({ contributions: [...contributions, contribution('d', 's3', 't3')], evidence: [evidence('s1', 't1', 2493)],
+      branchEvidence: [keptLines('s1', 't1', 'd', 60), keptLines('s2', 't2', 'e', 300)] });
     const screen = await renderScreen(
       <WidgetPresentationProvider value={{ size: 'full',
         footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'tall' },
         geometry: { width: 700, height: 500 } }}>
-        <UsageSessionValueWidget {...props} id="usage_session_value" testID="value" />
+        <UsageSessionValueWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: shown })} id="usage_session_value" testID="value" />
       </WidgetPresentationProvider>,
     );
-    expect(screen.findByType(OutcomeScatter).props.points).toMatchObject([
-      { id: 's1', x: 6, y: 1 },
-    ]);
-    const unlinked = screen.findAllByType(RankedRows).find(rows => rows.props.testID === 'value.unlinked');
-    expect(unlinked?.props.rows).toMatchObject([{ id: 's2', value: 3 }]);
-    expect(screen.findHostByTestId('value.open.s2')).not.toBeNull();
+    const scatter = screen.findByType(OutcomeScatter).props;
+    expect(scatter.points).toMatchObject([{ id: 's1', x: 6, y: 60 }, { id: 's2', x: 3, y: 300 }]);
+    // A round amount axis in four even steps, its zero without cents (lab d2work).
+    expect(scatter.xDomain).toEqual([0, 8]);
+    expect(scatter.xTicks!.map((tick: { label: string }) => tick.label)).toEqual(['$0', '$2', '$4', '$6', '$8']);
+    // The person's own median rate: half way between a tenth and a hundredth of a dollar a line.
+    expect(1 / scatter.rate!.yPerX).toBeCloseTo(0.055);
+    // Both ends by name, on amounts and words alone; the uncompared Session waits in the whole list.
+    const list = (id: string) => screen.findAllByType(HappierDataRows).find(rows => rows.props.testID === `value.${id}`)?.props;
+    expect(list('most')).toMatchObject({ rowIds: ['s2'], barless: true });
+    expect(list('least')).toMatchObject({ rowIds: ['s1'], barless: true });
+    expect(list('sessions')).toBeUndefined();
+    await screen.pressByTestIdAsync('value.sessions.more.toggle');
+    expect(list('sessions')).toMatchObject({ rowIds: ['s3'] });
+    expect(screen.findHostByTestId('value.open.s3')).not.toBeNull();
   });
 
-  it('labels the merged count in Session value\'s opened rows, said once aloud (acceptance r227 #71)', async () => {
+  it('labels the kept lines in Session value\'s opened rows, said once aloud (acceptance r227 #71)', async () => {
     const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'full',
       footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'tall' },
       geometry: { width: 700, height: 500 } }}>
-      <UsageSessionValueWidget {...props} id="usage_session_value" testID="value" />
+      <UsageSessionValueWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: comparedWork })} id="usage_session_value" testID="value" />
     </WidgetPresentationProvider>);
     await screen.pressByTestIdAsync('value.scatter-values-toggle');
     const row = screen.findHostByTestId('value.scatter-values-row-0');
-    const unit = t('usage.board.work.mergedCount', { count: 1 });
+    const unit = t('usage.board.work.linesKeptCount', { count: 60, lines: '60' });
     expect(screen.getTextContent()).toContain(unit);
     const spoken = String(row?.props.accessibilityLabel ?? '');
     expect(spoken).toContain(unit);
-    expect(spoken).not.toContain(t('usage.board.work.yMerged'));
+    expect(spoken).not.toContain(t('usage.board.work.linesKept'));
   });
 
   it('says the cost basis once, by the caption, and leaves Cost per PR, Session value and scatter amounts bare (acceptance r227 #70)', async () => {
@@ -2706,7 +2717,7 @@ describe('Work and Coach widget bodies', () => {
       footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'tall' },
       geometry: { width: 700, height: 500 } }}>
       <UsageOutcomesWidget {...props} id="usage_outcomes" testID="outcomes" />
-      <UsageSessionValueWidget {...props} id="usage_session_value" testID="value" />
+      <UsageSessionValueWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: comparedWork })} id="usage_session_value" testID="value" />
     </WidgetPresentationProvider>);
     const captioned = screen.findAllByType(RankedRows).filter(rows => rows.props.basis);
     expect(captioned.map(rows => rows.props.testID)).toEqual(expect.arrayContaining(['outcomes.prs']));
@@ -2738,7 +2749,7 @@ describe('Work and Coach widget bodies', () => {
     expect(parts.filter(part => part.toLowerCase().includes(mergedIn.split(' ')[0]!.toLowerCase()))).toHaveLength(1);
   });
 
-  it('shows unlinked Sessions once when a wide scatter has no witnessed outcome axis', async () => {
+  it('lists every Session once when no kept lines give a wide scatter its axis', async () => {
     const unlinked = allocateFixtureWork({ contributions, evidence: [] });
     const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'full',
       footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'tall' },
@@ -2759,7 +2770,7 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(
       <UsageSessionValueWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: draftWork })} id="usage_session_value" testID="draft-value" />,
     );
-    expect(screen.getTextContent()).toContain(`${witness.pullRequest!.title} · ${t('usage.board.work.state_draft')}`);
+    expect(screen.getTextContent()).toContain(`${t('usage.board.work.prColumn')} ${t('usage.board.work.state_draft')}`);
   });
 
   it('outcomes shows the exact PR and the session funnel', async () => {
@@ -2768,8 +2779,9 @@ describe('Work and Coach widget bodies', () => {
     );
     expect(screen.findByType(OutcomeFunnel).props.steps).toMatchObject([
       { id: 'sessions', value: 2 },
+      { id: 'changedFiles', value: 1 },
+      { id: 'committed', value: 1 },
       { id: 'witnessed', value: 1 },
-      { id: 'allocated', value: 1 },
       { id: 'merged', value: 1 },
     ]);
     expect(screen.getTextContent()).toContain('2493');
@@ -2957,7 +2969,7 @@ describe('Work and Coach widget bodies', () => {
       `${t('usage.board.work.workPartialTitle')} · ${t('usage.board.work.workUnreadOther', { count: 1, formattedCount: '1' })}`);
   });
 
-  it('dates the Work links at the ledger total by their own read, older than the accounting beside them, until Refresh moves both (J-A35)', async () => {
+  it('dates the Work links in the opened Project by their own read, older than the accounting beside them, until Refresh moves both (J-A35)', async () => {
     const { readUsagePageFreshness } = await import('./usageBodyKit');
     const linksAt = Date.UTC(2026, 10, 24, 13, 3);
     const accountingAt = Date.UTC(2026, 10, 24, 14, 24);
@@ -2970,8 +2982,8 @@ describe('Work and Coach widget bodies', () => {
     // A usage event moved accounting on; Work was read earlier and was not reread.
     const older = read(linksAt, accountingAt);
     const screen = await renderScreen(<UsageProjectLedgerWidget {...props} slice={older} id="usage_project_ledger" testID="ledger" />);
-    const total = () => screen.findByTestId('ledger.conservation')?.props.accessibilityLabel ?? '';
-    expect.soft(total().toLowerCase()).toContain(linksRead(linksAt).toLowerCase());
+    expect.soft(screen.getTextContent().toLowerCase()).not.toContain(linksRead(linksAt).toLowerCase());
+    await screen.pressByTestIdAsync('ledger.project.p1.toggle');
     expect.soft(screen.getTextContent().toLowerCase()).toContain(linksRead(linksAt).toLowerCase());
     // The page's one freshness line keeps accounting's time and names Work's older read apart, never Work at T2.
     expect.soft(readUsagePageFreshness([older])).toMatchObject({ asOfMs: accountingAt, olderSource: { source: 'work', asOfMs: linksAt } });
@@ -2979,7 +2991,7 @@ describe('Work and Coach widget bodies', () => {
     const refreshedAt = Date.UTC(2026, 10, 24, 15, 0);
     const refreshed = read(refreshedAt, refreshedAt);
     await screen.update(<UsageProjectLedgerWidget {...props} slice={refreshed} id="usage_project_ledger" testID="ledger" />);
-    expect.soft(total().toLowerCase()).toContain(linksRead(refreshedAt).toLowerCase());
+    expect.soft(screen.getTextContent().toLowerCase()).toContain(linksRead(refreshedAt).toLowerCase());
     expect.soft(readUsagePageFreshness([refreshed]).olderSource).toBeNull();
   });
   it('states no Work read time when every target answered outside a repository (J-A Delivery 37)', async () => {
@@ -3218,8 +3230,8 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(<UsageOutcomesWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: ambiguous, workSummary: projectUsageWorkSummary(ambiguous.outcomes, true, { work: ambiguous, contributions: fixtureContributions(ambiguous) }) })}
       id="usage_outcomes" testID="outcomes" />);
     expect(screen.findByType(OutcomeFunnel).props.steps).toMatchObject([
-      { id: 'sessions', value: 1 }, { id: 'witnessed', value: 1 },
-      { id: 'allocated', value: 0 }, { id: 'merged', value: 0 },
+      { id: 'sessions', value: 1 }, { id: 'changedFiles', value: 1 }, { id: 'committed', value: 1 },
+      { id: 'witnessed', value: 1 }, { id: 'merged', value: 0 },
     ]);
   });
 
@@ -3574,15 +3586,41 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const titleText = titleCell?.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
       .map(node => node.props.children).join('');
     expect(titleText).toBe(t('usage.board.work.allProjects'));
-    expect(screen.findByTestId('ledger.conservation')?.props.accessibilityLabel).toContain(t('usage.board.charts.coveragePartialShort'));
+    // The table's last row is its total: no second one stands under it (lab d2work).
+    expect(screen.findByTestId('ledger.conservation')).toBeNull();
   });
 
-  it('the ledger keeps its read state unchanged: the linked and not linked parts add back to the total', async () => {
+  it('a settled ledger says no read state, and its opened Project’s linked and not linked parts add back to the total', async () => {
     const screen = await renderScreen(<UsageProjectLedgerWidget {...props} query={tokensQuery} id="usage_project_ledger" testID="ledger" />);
     const label = screen.findByTestId('ledger.conservation')?.props.accessibilityLabel as string;
-    expect(label).toContain(t('usage.board.work.conservation', { allocated: '14', unallocated: '28' }));
     expect(label).not.toContain(t('usage.board.work.workPartialTitle'));
     expect(screen.getTextContent()).toContain(t('usage.board.work.notLinkedPart', { amount: '28' }));
+    await screen.pressByTestIdAsync('ledger.project.p1.toggle');
+    const parts = screen.findHostByTestId('ledger.project.p1.linked')!
+      .findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string').map(node => node.props.children);
+    expect(parts).toEqual(expect.arrayContaining(['14', '28']));
+  });
+
+  it('continues the table\u2019s own columns with an opened Project\u2019s branches, and keeps its row mounted (lab d2work)', async () => {
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 1000, height: 800 } }}>
+      <UsageProjectLedgerWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: comparedWork })} id="usage_project_ledger" testID="ledger" />
+    </WidgetPresentationProvider>);
+    const table = () => screen.findAllByType(HappierDataTable).find(node => node.props.testID === 'ledger.projects')!.props;
+    expect(table().rows).toHaveLength(1);
+    expect(table().columns.at(-1)?.label).toBe(t('usage.board.work.worthColumn'));
+    const row = screen.findHostByTestId('ledger.project.p1.toggle');
+    await screen.pressByTestIdAsync('ledger.project.p1.toggle');
+    expect(screen.findHostByTestId('ledger.project.p1.toggle')).toBe(row);
+    expect(table().subRows).toEqual([false, true]);
+    // The branch's own Sessions and amount, each under the Project's figure for the same thing.
+    expect(table().rows[1]).toHaveLength(table().columns.length);
+    expect(table().rows[1]!.slice(0, 3)).toEqual(['glass', expect.any(String), 2]);
+    expect(table().rows[1]!.at(-1)).toBe(6);
+    // Its other details open once, under the last branch, with the linked and unlinked parts and no second branch list.
+    expect(screen.findAllHostsByTestId('ledger.project.p1.detail')).toHaveLength(1);
+    expect(screen.findByTestId('ledger.project.p1.linked')).toBeTruthy();
+    expect(screen.findByTestId('ledger.project.p1.branches')).toBeNull();
   });
 
   // D16 (USAGE-LAB-FIDELITY-1202, lab d2work-A/P): a full-width ledger is a table, one column per compared fact with
@@ -3599,7 +3637,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const columns = table!.props.columns as readonly { label: string; proportion?: boolean; marks?: boolean }[];
     // 77B V8: who worked on each project is its own "Agents used" column, so the marks line up.
     expect(columns.map(column => column.label)).toEqual([t('usage.board.work.projectColumn'), t('usage.board.work.agentsUsedColumn'),
-      t('usage.board.work.funnelSessions'), t('usage.board.page.mergedPrs'), t('usage.board.page.perMergedPr'), t('usage.tokens')]);
+      t('usage.board.work.sessionsColumn'), t('usage.board.page.mergedPrs'), t('usage.board.page.perMergedPr'), t('usage.tokens')]);
     expect(columns[1]?.marks).toBe(true);
     expect(columns.at(-1)?.proportion).toBe(true);
     // Each fact is its own cell; one merged PR took the Project's whole amount, which ends the row.
@@ -3640,9 +3678,190 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(table.props.columns[at].label).toBe(t('usage.board.work.prColumn'));
     expect(table.props.rows[0][at]).toBe('#2493');
     expect(table.props.rowTags[0].label.toLowerCase()).toBe(t('usage.board.work.state_merged').toLowerCase());
+    // One line: the branch, then what its pull request calls the work; the row carries no caret and no commit.
+    expect(table.props.rowTitles[0]).toEqual({ strong: 'relay-retry', after: evidence('s1', 't1', 2493).pullRequest.title });
+    expect(table.props.columns.map((column: { label: string }) => column.label)).toEqual([t('usage.board.work.branchColumn'), t('usage.board.work.projectColumn'),
+      t('usage.board.work.agentsColumn'), t('usage.board.work.sessionsColumn'), t('usage.board.work.perSessionColumn'), t('usage.board.work.prColumn'),
+      t('usage.board.work.linesKept'), t('usage.tokens')]);
+    // A phone's branch line holds the name and who worked on it, with the amount alone; the work's title opens with it (lab d2work-P).
+    const phone = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 340, height: 800 } }}>
+      <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={shipped} id="usage_project_ledger" testID="phone" />
+    </WidgetPresentationProvider>);
+    const lines = phone.findAllByType(HappierDataRows).find(node => node.props.testID === 'phone.branches')!;
+    expect(lines.props.rowTitles[0]).toEqual({ strong: 'relay-retry' });
+    expect(phone.findAllByType(HappierProgress).some(node => String(node.props.testID).startsWith('phone.branches-bar'))).toBe(false);
+    expect(phone.getTextContent()).not.toContain(evidence('s1', 't1', 2493).pullRequest.title);
     // Costs keeps the usage linked to each PR and leaves the Session funnel to Work (lab d2views COST).
     const perPr = await renderScreen(<UsageOutcomesWidget {...props} query={tokensQuery} slice={shipped} id="usage_outcomes" testID="costs" presentation={{ style: 'perPr' }} />);
     expect(perPr.findByType(UsageOutcomesBody).props.model).toMatchObject({ kind: 'work', funnel: undefined, groups: [{ rows: [{ value: 14 }] }] });
+  });
+
+  describe('what only the checkout and the Session start say (lab d2work)', () => {
+    const DAY = 86_400_000;
+    const monthQuery = normalizeUsageQuery({ ...tokensQuery, period: { startMs: 0, endMs: 30 * DAY } });
+    const branch = (name: string) => ({ ref: `refs/heads/${name}` as const, headSha: 'c'.repeat(40) });
+    /** Three Sessions, one Turn each: s1 on `glass`, s2 on `pricing-copy`, s3 linked to nothing. */
+    const rows = ['s1', 's2', 's3'].map((id, index) => ({ ...contribution(`on-${id}`, id, `t-${id}`), observedAtMs: (2 + index) * DAY }));
+    const linked = (id: string, name: string, number: number, state: 'merged' | 'closed', firstOwnCommitAtMs?: number): UsageWorkEvidence => {
+      const base = evidence(id, `t-${id}`, number);
+      return { ...base, branchRepositoryKey: 'repo', branches: [branch(name)], ...(firstOwnCommitAtMs === undefined ? {} : { firstOwnCommitAtMs }),
+        pullRequest: { ...base.pullRequest, state, headBranch: name, createdAtMs: 3 * DAY, ...(state === 'merged' ? { mergedAtMs: 4 * DAY } : {}) } };
+    };
+    const onBranch = (id: string, name: string) => ({ sessionId: id, turnId: `t-${id}`, repositoryKey: 'repo', checkpointRef: `checkpoint/${id}`,
+      checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed' as const, branch: branch(name) });
+    type WorkFacts = Pick<UsageWorkSourceSnapshot, 'evidence' | 'branchEvidence' | 'checkoutFacts' | 'sessionStarts'>;
+    /** The page's own aggregation: only it carries the checkout facts and the Session starts to a widget. */
+    const read = (facts: WorkFacts) => resolveUsagePageAggregation({ queries: [monthQuery], nowMs: 30 * DAY,
+      accounting: [{ query: monthQuery, status: 'available', value: { ...slice.accounting!, contributions: rows } }],
+      work: [{ query: monthQuery, status: 'available', asOfMs: 30 * DAY, evidence: [], branchEvidence: [], pullRequestReadSessions: ['s1', 's2', 's3'], ...facts }],
+    }, bundledUsageModelPriceCatalog).results[0]!;
+    const placed = (width: number, body: React.ReactNode) => <WidgetPresentationProvider value={{ size: 'large',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width, height: 800 } }}>{body}</WidgetPresentationProvider>;
+
+    it('counts the Sessions that changed files between all Sessions and the committed ones', async () => {
+      const screen = await renderScreen(<UsageOutcomesWidget {...props} query={monthQuery} id="usage_outcomes" testID="outcomes" slice={read({
+        evidence: [linked('s1', 'glass', 2471, 'merged')], checkoutFacts: [{ sessionId: 's2', changed: true }] })} />);
+      expect(screen.findByType(OutcomeFunnel).props.steps.map((step: { label: string; value: number }) => [step.label, step.value])).toEqual([
+        [t('usage.board.work.sessionsColumn'), 3], [t('usage.board.work.funnelChangedFiles'), 2], [t('usage.board.work.funnelCommitted'), 1],
+        [t('usage.board.work.funnelWitnessed'), 1], [t('usage.board.work.funnelMerged'), 1]]);
+    });
+
+    const places = [['the table', 1000], ['a phone', 340]] as const;
+    const branchTags = async (width: number, facts: Parameters<typeof read>[0]) => {
+      const screen = await renderScreen(placed(width, <UsageProjectLedgerWidget {...props} query={monthQuery} slice={read(facts)} id="usage_project_ledger" testID="ledger" />));
+      const list = [...screen.findAllByType(HappierDataTable), ...screen.findAllByType(HappierDataRows)].find(node => node.props.testID === 'ledger.branches')!;
+      return (name: string) => {
+        const label: string | undefined = list.props.rowTags[list.props.rowTitles.findIndex((title: { strong: string }) => title.strong === name)]?.label;
+        return label && { label, variant: screen.findAllByType(StatusPill).find(node => node.props.label === label)?.props.variant };
+      };
+    };
+
+    it.each(places)('says on %s which branch has changes nobody committed', async (_place, width) => {
+      const tag = await branchTags(width, { branchEvidence: [onBranch('s1', 'glass'), onBranch('s2', 'pricing-copy'), onBranch('s3', 'docs-search')],
+        // The same branch name in another repository is another branch.
+        checkoutFacts: [{ sessionId: 's2', changed: true, pendingBranch: { repositoryKey: 'repo', branch: branch('pricing-copy') } },
+          { sessionId: 's3', changed: true, pendingBranch: { repositoryKey: 'elsewhere', branch: branch('docs-search') } }] });
+      expect(tag('pricing-copy')).toEqual({ label: t('usage.board.work.notCommitted'), variant: 'neutral' });
+      expect(tag('docs-search')).toBeUndefined();
+      expect(tag('glass')).toBeUndefined();
+    });
+
+    it.each(places)('marks on %s a branch whose pull request was closed without a merge', async (_place, width) => {
+      const tag = await branchTags(width, { evidence: [linked('s1', 'glass', 2471, 'closed')], branchEvidence: [onBranch('s1', 'glass')] });
+      expect(tag('glass')).toEqual({ label: expect.stringMatching(new RegExp(`^${t('usage.board.work.state_closed')}$`, 'i')), variant: 'danger' });
+    });
+
+    it('shows the middle time from the first Session to the merge with its chart, how many pull requests that counts, and nothing when no start is known', async () => {
+      const merged = [linked('s1', 'glass', 2471, 'merged', 3 * DAY), linked('s2', 'pricing-copy', 2480, 'merged', 3 * DAY)];
+      const show = (slice: UsageQueryResultSlice) => renderScreen(placed(480, <>
+        <UsageOutcomesWidget {...props} query={monthQuery} slice={slice} id="usage_outcomes" testID="bought" presentation={{ style: 'bought' }} />
+        <UsageOutcomesWidget {...props} query={monthQuery} slice={slice} id="usage_outcomes" testID="outcomes" />
+      </>));
+      const figure = (screen: Awaited<ReturnType<typeof show>>) => screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'bought.bought.sessionToMerge')?.props;
+      const start = (sessionId: string, days: number) => ({ sessionId, startedAtMs: days * DAY });
+
+      const part = await show(read({ evidence: merged, sessionStarts: [start('s1', 2.4)] }));
+      const counted = t('usage.board.work.sessionToMergeCounted', { counted: 1, total: 2 });
+      expect(figure(part)).toMatchObject({ label: t('usage.board.work.sessionToMerge'), value: '1.6 d', caption: expect.stringContaining(counted) });
+      const hint = part.findAllByType(ChartDatum).find(node => node.props.testID === 'bought.bought.sessionToMerge.detail');
+      expect(hint?.props.datum.subtitle).toContain(t('usage.board.work.sessionToMergeHint'));
+      const chart = part.findAllByType(UsageSessionToMerge)[0]!;
+      expect(chart.props.model).toMatchObject({ startMs: 2 * DAY, sessions: [{ id: 's1' }],
+        opened: { atMs: 3 * DAY }, merged: { atMs: 4 * DAY } });
+      expect(chart.props.model.ticks.map((tick: { label: string }) => tick.label)).toEqual(['Sat 3', 'Sun 4', 'Mon 5']);
+      expect(part.getTextContent()).toContain('#2471');
+
+      const whole = await show(read({ evidence: merged, sessionStarts: [start('s1', 2.4), start('s2', 1)] }));
+      expect(figure(whole)).toMatchObject({ value: '2.3 d', caption: t('usage.board.work.sessionToMergeCaption') });
+      expect(whole.findAllByType(ChartDatum).some(node => node.props.testID === 'bought.bought.sessionToMerge.detail')).toBe(false);
+
+      // Cost per PR counts from the first Session too, so its line and the chart beside it name one time.
+      const line = (screen: Awaited<ReturnType<typeof show>>, number: number) => String(screen.findAllByType(RankedRows)
+        .find(rows => rows.props.testID === 'outcomes.prs')?.props.rows.find((row: { label: string }) => row.label.includes(`#${number}`))?.annotation);
+      const mergedIn = (days: number) => t('usage.board.work.mergedIn', { duration: t('usage.board.howYouWork.durationDaysShort', { days: String(days) }) });
+      expect(line(part, 2471)).toContain(mergedIn(2));
+      expect(line(whole, 2480)).toContain(mergedIn(3));
+      // Beside such times, one counted from the opening would read as the same measure.
+      expect(line(part, 2480)).not.toContain(mergedIn(1));
+
+      const untimed = read({ evidence: merged });
+      // Its own card leaves the page then, while Cost per PR stays.
+      expect(readUsageOutcomesPlacementAbsence(untimed, 'sessionToMerge')).toBe('workAwaitingEvidence');
+      expect(readUsageOutcomesPlacementAbsence(untimed, 'perPr')).toBeNull();
+      const none = await show(untimed);
+      expect(line(none, 2471)).toContain(mergedIn(1));
+      expect(figure(none)).toBeUndefined();
+      expect(none.findAllByType(UsageSessionToMerge)).toHaveLength(0);
+      expect(none.getTextContent()).not.toContain(t('usage.board.work.sessionToMerge'));
+    });
+
+    it('gives Cost per PR, Session \u2192 merge and the funnel a card each, and compares the Sessions side by side on a wide page (lab d2work A)', async () => {
+      const keeping = (work: UsageWorkEvidence, addedLines: number): UsageWorkEvidence => ({ ...work,
+        retainedChange: { targetSha: 'd'.repeat(40), method: 'changed_file_tree_comparison', status: 'retained', addedLines, removedLines: 0 } });
+      const slice = read({ evidence: [keeping(linked('s1', 'glass', 2471, 'merged', 3 * DAY), 4000), keeping(linked('s2', 'pricing-copy', 2480, 'merged'), 1)],
+        sessionStarts: [{ sessionId: 's1', startedAtMs: 2.4 * DAY }] });
+      const card = (style: string) => <UsageOutcomesWidget {...props} query={monthQuery} slice={slice} id="usage_outcomes" testID={style} presentation={{ style }} />;
+      const screen = await renderScreen(placed(1000, <>{card('perPr')}{card('sessionToMerge')}{card('sessionsToPrs')}
+        <UsageSessionValueWidget {...props} query={monthQuery} slice={slice} id="usage_session_value" testID="value" /></>));
+      expect(screen.findAllByType(RankedRows).map(rows => String(rows.props.testID)).filter(id => id.endsWith('.prs'))).toEqual(['perPr.prs']);
+      expect(screen.findAllByType(UsageSessionToMerge).map(chart => chart.props.testID)).toEqual(['sessionToMerge.sessionToMergeChart']);
+      expect(screen.findAllByType(OutcomeFunnel).map(funnel => funnel.props.testID)).toEqual(['sessionsToPrs.funnel']);
+      // The comparison says what came of a Session, not which pull request it was.
+      const words = `${t('usage.board.work.prColumn')} ${t('usage.board.work.state_merged')}`;
+      const most = screen.findAllByType(HappierDataRows).find(node => node.props.testID === 'value.most')!;
+      expect(most.props.rows[0]![2]).toBe(`${t('usage.board.work.linesKeptCount', { count: 4000, lines: '4,000' })} \u00b7 ${words}`);
+      expect(screen.findByType(OutcomeScatter).props.points.map((point: { annotation?: string }) => point.annotation)).toEqual([words, words]);
+      expect(screen.findByTestId('value.sides')).toBeTruthy();
+      const half = await renderScreen(placed(480, <UsageSessionValueWidget {...props} query={monthQuery} slice={slice} id="usage_session_value" testID="value" />));
+      expect(half.findByTestId('value.sides')).toBeNull();
+    });
+  });
+
+  it('says a branch\u2019s kept lines as one number, and its amount as its cost (lab d2work)', async () => {
+    const keptBy = async (rows: ReturnType<typeof keptLines>[]) => {
+      const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+        footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 1000, height: 800 } }}>
+        <UsageProjectLedgerWidget {...props} slice={withFixtureWorkAccounting({ ...slice,
+          work: allocateFixtureWork({ contributions, evidence: [evidence('s1', 't1', 2493)], branchEvidence: rows }) })} id="usage_project_ledger" testID="ledger" />
+      </WidgetPresentationProvider>);
+      const { columns, rows: cells } = screen.findAllByType(HappierDataTable).find(node => node.props.testID === 'ledger.branches')!.props;
+      expect(columns.at(-1)!.label).toBe(t('usage.cost'));
+      return cells[0]![columns.findIndex((column: { label: string }) => column.label === t('usage.board.work.linesKept'))];
+    };
+    const [first, second] = [keptLines('s1', 't1', 'd', 60), keptLines('s2', 't2', 'e', 300)];
+    // Two commits against the branch's own head add up; one compared with something else never joins them.
+    expect(await keptBy([first, second])).toBe(360);
+    expect(await keptBy([first, { ...second, retainedChange: { ...second.retainedChange, targetSha: 'f'.repeat(40) } }])).toBe(60);
+    expect(await keptBy([first, keptLines('s2', 't2', 'e', 300, 'partial')]))
+      .toBe(`360 · ${t('usage.board.work.linesKeptPartial')}`);
+  });
+
+  it('names the computer beside a branch only where two rows would read the same', async () => {
+    const previous = storage.getState();
+    const machines = ['buildbox', 'devbox'].map(name => {
+      const row = createMachineFixture({ id: `twin-${name}` });
+      return { ...row, metadata: row.metadata && { ...row.metadata, host: name, displayName: name } };
+    });
+    const rows = [['s1', 'twin-buildbox'], ['s2', 'twin-devbox'], ['s3', 'twin-devbox']].map(([id, machineId]) => ({ ...contribution(`on-${id}`, id!, 't'), machineId: machineId! }));
+    const at = (sessionId: string, repositoryKey: string, ref: string) => ({ sessionId, turnId: 't', repositoryKey, checkpointRef: `checkpoint/${sessionId}/t`,
+      checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed' as const,
+      branch: { ref: `refs/heads/${ref}`, headSha: 'c'.repeat(40) } });
+    const work = allocateFixtureWork({ contributions: rows, evidence: [], branchEvidence: [at('s1', 'repo-a', 'glass'), at('s2', 'repo-b', 'glass'), at('s3', 'repo-b', 'lone')] });
+    storage.getState().applyMachines(machines);
+    try {
+      const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+        footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 1000, height: 800 } }}>
+        <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={withFixtureWorkAccounting({ ...slice, work })} id="usage_project_ledger" testID="ledger" />
+      </WidgetPresentationProvider>);
+      const table = screen.findAllByType(HappierDataTable).find(node => node.props.testID === 'ledger.branches')!;
+      const project = (name: string) => table.props.rows.filter((row: readonly unknown[]) => row[0] === name).map((row: readonly unknown[]) => String(row[1]));
+      const lone = project('lone');
+      expect(lone).toHaveLength(1);
+      expect(lone[0]).not.toContain('devbox');
+      expect(project('glass').sort()).toEqual([`${lone[0]} · buildbox`, `${lone[0]} · devbox`]);
+      await screen.unmount();
+    } finally { storage.setState(previous, true); }
   });
 
   it('names each typed cause the owner gives and the plain partial without a count', async () => {
@@ -3767,17 +3986,12 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
       geometry: { width, height: 500 } }}>
       <UsageProjectLedgerWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: branchWork })} id="usage_project_ledger" testID="ledger" />
     </WidgetPresentationProvider>);
-    const text = screen.getTextContent();
-    expect(text).toContain('+1 / −0');
-    if (width === 390) {
-      expect(text).not.toContain('027cb70');
-      const branchRow = `ledger.branch.${branchWork.branches[0]!.key}`;
-      await screen.pressByTestIdAsync(`${branchRow}.toggle`);
-      expect(screen.findHostByTestId(`${branchRow}.meta`)?.props.children).toContain(`${t('usage.board.work.commit')} 027cb70`);
-    } else {
-      expect(text).toContain(`${t('usage.board.work.commit')} 027cb70`);
-      expect(text.split('027cb70')).toHaveLength(2);
-    }
+    expect(screen.getTextContent()).not.toContain('027cb70');
+    const branchRow = `ledger.branch.${branchWork.branches[0]!.key}`;
+    await screen.pressByTestIdAsync(`${branchRow}.toggle`);
+    const meta = String(screen.findHostByTestId(`${branchRow}.meta`)?.props.children);
+    expect(meta).toContain(`${t('usage.board.work.commit')} 027cb70 · +1 / −0`);
+    expect(meta.split('027cb70')).toHaveLength(2);
   });
 
   it('on the Tokens lens the Session cost basis is said once; the Cost over time caption names the currency and elapsed axis (acceptance 1122 #58)', async () => {
@@ -3841,7 +4055,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(readings?.findAll(node => node.props.children === '$0.03')).not.toHaveLength(0);
   });
 
-  it('leaves Work money bare where the page basis selector already names its basis; off the page it keeps the basis (309 Cost-lens observation)', async () => {
+  it('leaves Work money bare where the page basis selector already names its basis; off the page its caption says the basis once (309 Cost-lens observation)', async () => {
     const workQuery = normalizeUsageQuery({ ...query, metric: 'cost', costBasis: 'api_equivalent' });
     const row = contribution('a', 's1', 't1');
     const measured = { ...row, cost: { ...row.cost, apiEquivalentUsd: 7 } };
@@ -3853,7 +4067,15 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const ledger = <UsageProjectLedgerWidget {...props} query={workQuery} slice={costSlice} id="usage_project_ledger" testID="ledger" />;
     const phrase = t('usage.board.page.kindApiEquivalent');
     const offPage = await renderScreen(ledger);
-    try { expect(offPage.getTextContent()).toContain(`$7.00 ${phrase}`); } finally { await offPage.unmount(); }
+    // Off the page the card's own caption says it once; no amount repeats it.
+    try {
+      expect(offPage.getTextContent()).toContain('$7.00');
+      expect(offPage.getTextContent()).not.toContain(phrase);
+    } finally { await offPage.unmount(); }
+    const { WidgetFrameBodyCaptionContext } = await import('@/components/widgets/frame/widgetFrameBodyCaption');
+    let caption: string | null = null;
+    const framed = await renderScreen(<WidgetFrameBodyCaptionContext.Provider value={next => { caption = next ?? caption; }}>{ledger}</WidgetFrameBodyCaptionContext.Provider>);
+    try { expect(String(caption).split(phrase)).toHaveLength(2); } finally { await framed.unmount(); }
     const onPage = await renderScreen(<UsagePageCaptionHost metric="cost" basisSaid={false} costBasisKind="api_equivalent">
       {ledger}
     </UsagePageCaptionHost>);

@@ -3,6 +3,8 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 
 import { t } from '@/text';
 
+import { formatCalendarDate } from './triggerSchedule';
+
 export type ScheduleHold = NonNullable<
   WorkflowTriggerSetV1['scheduleHolds']
 >[number];
@@ -35,6 +37,25 @@ export function readTriggerScheduleHold(
 ): ScheduleHold | undefined {
   if (!set?.scheduleHolds || !triggerId) return undefined;
   return set.scheduleHolds.find((hold) => hold.triggerId === triggerId);
+}
+
+/**
+ * A schedule whose monthly limit was reached rests until that limit's next month, or until the person resumes it. The
+ * day is the limit's own, so it reads as the first of the month wherever the person is now.
+ */
+export function presentSpendingLimitPause(
+  set: Pick<WorkflowTriggerSetV1, 'triggers' | 'context'> | null | undefined,
+  triggerId: string | null | undefined,
+  nowMs: number,
+): ScheduleHoldPresentation | null {
+  const trigger = set?.triggers.find((candidate) => candidate.id === triggerId);
+  if (trigger?.kind !== 'schedule' || trigger.pauseSource !== 'spending_limit'
+    || trigger.pausedUntil === undefined || trigger.pausedUntil <= nowMs) return null;
+  const period = set?.context?.spendingLimits?.[trigger.id]?.period;
+  const offsetMinutes = period?.kind === 'month' ? period.timeZoneOffsetMinutes : -new Date(trigger.pausedUntil).getTimezoneOffset();
+  const day = new Date(trigger.pausedUntil + offsetMinutes * 60_000);
+  const date = formatCalendarDate({ month: day.getUTCMonth() + 1, day: day.getUTCDate() });
+  return { text: t('stayInCharge.limitMonthlyPaused', { date }), short: t('stayInCharge.limitMonthlyPausedShort', { date }) };
 }
 
 /** The first held trigger of a set, for a row that speaks for the whole set (a retained 0.2 set). */

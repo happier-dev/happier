@@ -39,12 +39,13 @@ export function readRepositoryTriggerFile(set: Pick<WorkflowTriggerSetV1, 'targe
     return ref?.kind === 'repo' ? { workflow: set.target.ref, name: workflowRepositoryFileNameV1(ref.path) } : null;
 }
 
-/** A row is named by what it runs (07 S16 presentation item 4). */
+/** A row is named by what it runs (07 S16 presentation item 4); a repository file without a known title by its file name. */
 export function describeTriggerTarget(target: TriggerTargetV1 | undefined, resolveWorkflowTitle: (ref: string) => string | null): string {
     return workflowTriggerDisplayNameV1({ target }, {
         then: { runWorkflow: t('workflows.triggers.then.runWorkflow'), sendPrompt: t('workflows.triggers.then.sendPrompt'),
             notifyMe: t('workflows.triggers.then.notifyMe'), doAction: t('workflows.triggers.then.doAction') },
-        block: workflowBlockReferenceLabel, resolveWorkflowTitle,
+        block: workflowBlockReferenceLabel,
+        resolveWorkflowTitle: ref => resolveWorkflowTitle(ref) ?? readRepositoryTriggerFile({ target })?.name ?? null,
         empty: t('workflows.triggers.row.steps', { count: 0 }),
     }) ?? t('workflows.triggers.row.workflowUnavailable');
 }

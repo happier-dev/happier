@@ -4,8 +4,11 @@ import {
   addSessionShareRecipientsV1,
   createSessionOwnerMetadataV1,
   projectSessionOwnerCompatibilityViewV1,
+  projectSessionMetadataRetentionSourceV1,
   projectSessionSharedMetadataV1,
   projectSessionObservedControlsV1,
+  readSessionMessageCollectV1,
+  readSessionOwnLeveledSettingV1,
   readSessionModesMetadata,
   removeSessionShareAccountV1,
   SessionOwnerModeCatalogV1Schema,
@@ -71,7 +74,55 @@ describe('Project Source metadata', () => {
   });
 });
 
+describe('Session message collection metadata', () => {
+  it('keeps the birth choice private even when a shared metadata writer retains unknown fields', () => {
+    const raw = { v: 1, sessionMessageCollect: { afterMinutes: 5 }, futureSharedFact: true };
+    expect(projectSessionMetadataRetentionSourceV1('shared', raw)).toEqual({ v: 1, futureSharedFact: true });
+    expect(readSessionMessageCollectV1({ v: 1, runtime: { tellLeadWhenQuietAfterMs: 120_000 } })).toBeNull();
+  });
+
+  it('lets a current Bot choice override birth except when birth fixed the interval', () => {
+    const work = { bot: { kind: 'bot' }, settings: { sessionMessageCollect: { afterMinutes: 8 } } };
+    expect(readSessionMessageCollectV1({ v: 1, work })).toBe(8);
+    expect(readSessionMessageCollectV1({ v: 1, work, runtime: { sessionMessageCollect: { afterMinutes: 3 } } })).toBe(8);
+    expect(readSessionMessageCollectV1({ v: 1, work, runtime: {
+      sessionMessageCollect: { afterMinutes: 3, fixedAtBirth: true },
+    } })).toBe(3);
+  });
+
+  it('lets a current Bot choice override its start for repair and check-in except a fixed one', () => {
+    const bot = { kind: 'bot' };
+    const started = { value: { maxRounds: 1 }, source: 'preset' };
+    const chosen = { automaticFixRounds: { maxRounds: 0 } };
+    const read = (work: object) => readSessionOwnLeveledSettingV1(JSON.parse(JSON.stringify({ v: 1, work })), 'automaticFixRounds');
+    expect(read({ sessionStartSettingsV1: { automaticFixRounds: started } })).toEqual(started);
+    expect(read({ bot, settings: chosen, sessionStartSettingsV1: { automaticFixRounds: started } })).toEqual({ value: { maxRounds: 0 }, source: 'bot' });
+    const fixed = { value: { maxRounds: 5 }, source: 'team', fixed: true };
+    expect(read({ bot, settings: chosen, sessionStartSettingsV1: { automaticFixRounds: fixed } })).toEqual(fixed);
+    expect(read({ bot })).toBeUndefined();
+  });
+
+  it.each([0, -1, 1.5])('refuses a collection interval of %s minutes on write', afterMinutes => {
+    const metadata = { sessionMessageCollect: { afterMinutes } };
+    expect(createSessionOwnerMetadataV1({ metadata })).toMatchObject({
+      ok: false, unsupportedFields: ['runtime.sessionMessageCollect.afterMinutes'],
+    });
+    expect(readSessionMessageCollectV1(metadata)).toBeNull();
+  });
+});
+
 describe('retained metadata projection', () => {
+  // Recorded producer: cli-v0.2.29 createVendorResumeIdMetadataPublisher with the agy manifest's `agySessionId`.
+  it.each(['input', 'stored'] as const)('keeps the conversation of a 0.2 Antigravity Session in its 0.3 field (%s)', purpose => {
+    const metadata = { path: '/work', flavor: 'agy', agySessionId: 'released-conversation' };
+    const converted = createSessionOwnerMetadataV1({ metadata }, purpose);
+    if (!converted.ok) throw new Error(`Refused: ${converted.unsupportedFields.join()}`);
+    expect(converted.ownerMetadata.nativeSession).toEqual({ antigravitySessionId: 'released-conversation' });
+    const current = createSessionOwnerMetadataV1({ metadata: { ...metadata, antigravitySessionId: 'current-conversation' } }, purpose);
+    if (!current.ok) throw new Error('Expected owner metadata');
+    expect(current.ownerMetadata.nativeSession).toEqual({ antigravitySessionId: 'current-conversation' });
+  });
+
   it('writes released configured ACP identity once and preserves it through the next owner write', () => {
     const metadata = {
       path: '/work',

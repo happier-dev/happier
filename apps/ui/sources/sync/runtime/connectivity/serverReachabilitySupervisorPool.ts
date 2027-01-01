@@ -252,8 +252,22 @@ function ensureNetworkRecoveryListenerInstalled(): void {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     const target = window;
     const online = () => { void invalidateAllServerReachabilitySupervisors(); };
+    const focus = () => {
+        if (globalThis.document?.visibilityState !== 'visible') return;
+        // Switching windows can leave the document visible throughout. Wake
+        // sleeping retries while leaving healthy and in-flight probes alone.
+        for (const entry of entriesByScopeKey.values()) {
+            if (entry.state.phase === 'offline' && entry.state.nextRetryAt !== null) {
+                void invalidateEntrySupervisor(entry, { supersede: true }).catch(() => undefined);
+            }
+        }
+    };
     target.addEventListener('online', online);
-    removeNetworkRecoveryListener = () => target.removeEventListener?.('online', online);
+    target.addEventListener('focus', focus);
+    removeNetworkRecoveryListener = () => {
+        target.removeEventListener?.('online', online);
+        target.removeEventListener?.('focus', focus);
+    };
 }
 
 function resolveReachabilityScope(serverUrlRaw: string, token: string | null, certificate?: PreparedHomeCertificateEndpoint): Readonly<{
@@ -641,9 +655,12 @@ export async function waitForServerReachable(params: Readonly<{
     /** Semantic carrier for Homes whose canonical URL has no reachable ingress. */
     homeCarrier?: HomeCarrier | null;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
-}>): Promise<void> {
+}>): Promise<'answered' | 'recovered'> {
     await waitForNetworkAllowed({ signal: params.signal, timeoutMs: params.timeoutMs });
     const entry = getOrCreateEntry(params.serverUrl, params.token, params.certificateEndpoint);
+    // A fresh successful probe alone does not establish that the Home came back.
+    // Keep the offline verdict for this wait, including across supervisor restarts.
+    let observedOffline = entry.state.phase === 'offline';
     const recheck = params.recheckAfterFailure && entry.state.phase === 'online'
         ? invalidateEntrySupervisor(entry, { requireFreshProbe: true }) : undefined;
     // Admission consumes the same transport selection/start operation as socket
@@ -660,11 +677,12 @@ export async function waitForServerReachable(params: Readonly<{
         stopOnOffline: params.stopOnOffline,
         predicate: (state) => state.phase === 'online' || (params.acceptAuthFailed === true && state.phase === 'auth_failed'),
         onState: (state) => {
+            if (state.phase !== 'offline') return;
+            observedOffline = true;
             // Foreground reach diagnostics follow an actual canonical outage,
             // never the duration of a caller's wait or intentional shutdown.
             if (!homeIdentityId || params.signal?.aborted || !networkAllowed
                 || isBrowserOffline()
-                || state.phase !== 'offline'
                 || entry.recordedFailuresForOfflineEpisode.has(homeIdentityId)) return;
             entry.recordedFailuresForOfflineEpisode.add(homeIdentityId);
             try {
@@ -676,6 +694,7 @@ export async function waitForServerReachable(params: Readonly<{
     });
     try {
         await waiting;
+        return observedOffline ? 'recovered' : 'answered';
     } finally {
         // The wait's existing deadline/cancellation owns this startup demand.
         // A timed-out observer must not keep an unanswered probe alive forever.
@@ -1035,6 +1054,15 @@ export function reportServerReachabilityProbeResult(
         return;
     }
     entry.supervisor.reportProbeResult?.(probe, scope);
+}
+
+/** The Home answers its check but could not be opened: the supervisor's own pauses pace the next attempt. */
+export function deferServerReachabilityAfterFailedOpen(
+    serverUrl: string, token: string | null, certificateEndpoint?: PreparedHomeCertificateEndpoint,
+): void {
+    const entry = findEntryForRead(serverUrl, token, certificateEndpoint);
+    if (entry?.state.phase !== 'online') return;
+    entry.supervisor.reportProbeResult?.({ status: 'server_unreachable' }, entry.supervisor.captureProbeReportScope?.());
 }
 
 export function reportServerAuthFailed(

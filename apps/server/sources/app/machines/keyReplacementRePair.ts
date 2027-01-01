@@ -16,7 +16,7 @@ export function readKeyReplacementRePairFingerprint(input: Readonly<{
         legacySignInsRevoked: boolean;
         xWingContentPublicKey: Uint8Array | null;
     }>;
-    machine: Readonly<{ installationId: string | null; installationPublicKey: Uint8Array | null }>;
+    machine: Readonly<{ installationId: string | null; installationPublicKey: Uint8Array | null; installationMlDsa65PublicKey: Uint8Array | null }>;
     rePairInstallation: VerifiedMachineInstallationIdentity | undefined;
 }>): string | null {
     const { account, machine, rePairInstallation: identity } = input;

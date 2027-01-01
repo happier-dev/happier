@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 
 import {
   SESSION_ORGANIZATION_MAX_ID_LENGTH,
@@ -19,14 +19,14 @@ const SessionOrganizationPinFieldsSchema = lazyZodSchema(() => z.strictObject({
   }));
 const hasPinMembership = (pin: Readonly<{ listPinned: boolean; railPinned: boolean }>) => pin.listPinned || pin.railPinned;
 
-export const SessionOrganizationPinSchema = defineStoredReadProjection(
+export const SessionOrganizationPinSchema = exactAnswerPart(defineStoredReadProjection(
   lazyZodSchema(() => SessionOrganizationPinFieldsSchema.check(z.refine(hasPinMembership))),
   // The retained 0.2 row has neither flag and represents only a Session-list pin.
   () => lazyZodSchema(() => z.extend(createStoredReadSchema(SessionOrganizationPinFieldsSchema), {
     listPinned: z._default(z.boolean(), true),
     railPinned: z._default(z.boolean(), false),
   }).check(z.refine(hasPinMembership))),
-);
+));
 export type SessionOrganizationPin = z.infer<typeof SessionOrganizationPinSchema>;
 export const SessionOrganizationPinStoredSchema = createStoredReadSchema(SessionOrganizationPinSchema);
 export const SessionOrganizationPinSurfaceSchema = lazyZodSchema(() => z.enum(['list', 'rail']));

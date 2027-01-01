@@ -10,6 +10,7 @@ import { appendNextTurnContextToQueuedPrompt, combinePermissionModeQueuedPrompts
 import { runPermissionModePromptLoop } from './runPermissionModePromptLoop';
 import { createSessionProviderInputConsumerSessionAdapter } from './waitForNextPermissionModeMessage';
 import { createSessionProviderInputConsumer } from './session/input/sessionProviderInputConsumer';
+import { buildAppendSystemPromptBaseV1 } from '@happier-dev/protocol/prompts/buildAppendSystemPromptBaseV1';
 import { resolveEffectiveCodingPromptPlan } from '@/agent/prompting/coding/resolveEffectiveCodingPrompt';
 import type { PromptPlanComposition } from '@/agent/prompting/promptComposition';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
@@ -20,6 +21,7 @@ import { PLUGIN_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 type PlanTurn = Readonly<{
   text: string;
   plan: string;
+  workStartPreferencesV1?: PermissionModeQueuedPrompt['workStartPreferencesV1'];
   nativeStartupRefused?: boolean;
   accepted?: boolean;
   compact?: 'started' | 'completed';
@@ -57,7 +59,12 @@ async function dispatchPlans(turns: readonly PlanTurn[], nativePlans?: (string |
     ? { v: 1, id: 'happier.coding_session_plan', revision: 1, instructions: initialNativePlan } : null;
   if (reviewNotes) queue.push({ text: 'Review facts', localId: 'review-note', userMessageSeq: 1,
     fileReviewNote: { action: 'discard', paths: ['app.ts'] } }, { permissionMode: 'default' });
-  queue.push({ text: turns[0].text, localId: 'input-0' }, { permissionMode: 'default', appendSystemPrompt: 'BASE_OVERRIDE' });
+  const queueTurn = (index: number) => {
+    const { text, workStartPreferencesV1 } = turns[index];
+    queue.push({ text, localId: `input-${index}`, ...(workStartPreferencesV1 ? { workStartPreferencesV1 } : {}) },
+      { permissionMode: 'default', appendSystemPrompt: 'BASE_OVERRIDE' });
+  };
+  queueTurn(0);
   // Only the Agent's native I/O and Session transport are substituted. Queue,
   // prompt composition/dispatch and provider-acceptance custody remain real.
   await runPermissionModePromptLoop({
@@ -121,7 +128,7 @@ async function dispatchPlans(turns: readonly PlanTurn[], nativePlans?: (string |
         expect(dispatchedInputs.flat()).not.toContain('review-note');
       }
       if (index === turns.length) { finished = true; return; }
-      queue.push({ text: turns[index].text, localId: `input-${index}` }, { permissionMode: 'default', appendSystemPrompt: 'BASE_OVERRIDE' });
+      queueTurn(index);
     },
     currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => undefined, setCurrentPermissionModeUpdatedAt: () => undefined,
     initialResumeId,
@@ -143,6 +150,22 @@ async function dispatchPlans(turns: readonly PlanTurn[], nativePlans?: (string |
 }
 
 describe('session prompt-plan re-delivery', () => {
+  it('states the Plan-first choice after sending the shared instructions and restores the fallback when the block is withdrawn', async () => {
+    const plan = buildAppendSystemPromptBaseV1({ settings: {} });
+    const workStartPreferencesV1 = { v: 1, bigWork: 'show_plan_first' } as const;
+    const prompts = await dispatchPlans([
+      { text: 'First big request', plan, workStartPreferencesV1 },
+      { text: 'Second big request', plan, workStartPreferencesV1 },
+      { text: 'Big request without helper guidance', plan: '', workStartPreferencesV1 },
+    ]);
+    expect(prompts[0]).toContain('## Working with helpers');
+    expect(prompts[1]).not.toContain('## Working with helpers');
+    for (const prompt of prompts.slice(0, 2)) {
+      expect(prompt).toContain('For big work, the user wants to see the plan first. Do small work yourself as usual.');
+      expect(prompt).not.toContain('enter Plan mode before you start');
+    }
+    expect(prompts[2]).toContain('enter Plan mode before you start');
+  });
   it('sends native control bytes unchanged and retains review notes for the following ordinary input', async () => {
     const noteText = formatFileReviewNoteV1({ action: 'discard', paths: ['app.ts'] }, 'agent');
     expect(await dispatchPlans([{ text: '/native-command', plan: '' }, { text: 'Continue', plan: '' }],

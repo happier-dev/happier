@@ -1,3 +1,4 @@
+import { ArtifactDesignBuildAudienceScopeV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { drainEndedTeamBrokerScopes, recordEndedTeamBrokerScopeInTx } from '@/app/deployments/privateBroker/endTeamBrokerScope';
 import { readDeploymentEnvironmentAutomationDisableAudienceInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { listTeamIdsWithIdleComputeProvidersInTx, teamHasStandingProviderComputersInTx } from '@/app/sandboxes/homeComputeProviderStorage';
@@ -21,6 +22,7 @@ import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublicati
 import { withdrawPublicProfileInTx } from '@/app/account/profile/publicProfileWithdrawal';
 import { deleteErasedAccountRunsInTx, detachTeamOwnedWorkflowReceiptsInTx } from '@/app/workflows/workflowRunErasure';
 import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
+import { eraseSharedChartCheckRecipientInTx, readSharedChartCheckRecipientErasureTargetsInTx } from '@/app/automations/sharedChartCheckConsent';
 import { eraseCommunityIndexAccountInTx } from '@/app/communityIndex/erase';
 import { writeCommunityIndexCatalogRevisionInTx } from '@/app/communityIndex/catalogRevision';
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
@@ -38,6 +40,7 @@ import { pendingAccountErasureKeys, pendingAdminErasurePrefix, pendingSelfErasur
 import { enqueueEndingTeamBillingInTx } from '@/app/billing/teamBillingCancellation';
 import { deleteErasedAccountMachinesInTx, deleteErasedAccountRows, type StoppedErasure } from '@/app/account/erasure/deleteErasedAccountRows';
 import { eraseRetainedAccountContentInTx } from '@/app/account/erasure/eraseRetainedAccountContent';
+import { eraseReviewHandoversForAccountInTx } from '@/app/reviews/reviewHandoverErasure';
 import { withdrawErasedAccountAccessInTx } from '@/app/account/erasure/withdrawErasedAccountAccess';
 import { eraseSessionRetentionNoticeInTx } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
@@ -66,7 +69,8 @@ import { readDiscussionAccessGrantsForAccountErasureInTx } from "@/app/discussio
 import { resolveDiscussionAudiencesInTx } from "@/app/discussions/access";
 import { assertTeamOwnershipAllowsAccountErasureInTx } from "@/app/teams/memberships/erasurePrecondition";
 import { purgeRetiredAccountDeploymentGraphInTx, type ErasedEnvironmentAudience, type SharedEnvironmentPreview } from "@/app/deployments/deploymentAccountPurge";
-import { publishAccountTeamMembershipsChangedInTx } from "@/app/teams/teamChanges";
+import { publishAccountTeamMembershipsChangedInTx, readTeamChangePublicationAudienceInTx } from "@/app/teams/teamChanges";
+import { eraseTeamRequiredReviewerInTx, readTeamIdsWithRequiredReviewerInTx } from '@/app/teams/eraseTeamRequiredReviewer';
 import { clearSessionResponsibilitiesForAccountRemovalInTx, readSessionResponsibilityRemovalSessionIdsInTx } from "@/app/session/access/sessionResponsibilityService";
 import { getWorkflowPublicationAudienceInTx } from "@/app/workflows/workflowPublicationAudience";
 import { readAutomationMachineAssignmentRemovalPublicationAudienceInTx } from "@/app/automations/automationMachineAssignmentRemoval";
@@ -700,18 +704,22 @@ async function deleteErasedBlobRowsInTx(tx: Tx, accountId: string, deleted: Acco
 async function readAccountErasureScopeInTx(tx: Tx, accountId: string, deploymentContentSourceIds?: readonly string[],
     retiringEnvironmentIds: readonly string[] = [],
 ) {
-    const [shares, discussions, ownedSessions, responsibilitySessionIds, machines, projectSourceAccountIds, deploymentAutomationAudiences] = await Promise.all([
+    const [shares, discussions, ownedSessions, responsibilitySessionIds, machines, projectSourceAccountIds, reviewPolicyTeamIds, deploymentAutomationAudiences] = await Promise.all([
         readSessionAccessGrantsForAccountErasureInTx(tx, accountId),
         readDiscussionAccessGrantsForAccountErasureInTx(tx, accountId),
         tx.session.findMany({ where: { accountId }, select: { id: true } }),
         readSessionResponsibilityRemovalSessionIdsInTx(tx, accountId),
         readMachineAccessGrantsForAccountErasureInTx(tx, accountId),
         deploymentContentSourceIds ? readProjectSourceErasurePublicationAudienceInTx(tx, accountId, deploymentContentSourceIds) : [],
+        deploymentContentSourceIds ? readTeamIdsWithRequiredReviewerInTx(tx, accountId) : [],
         Promise.all(retiringEnvironmentIds.map(id => readDeploymentEnvironmentAutomationDisableAudienceInTx(tx, id))),
     ]);
     // Physical deletion cascades owned Machines and received/authored grants.
     // Admit their current audience before lifecycle locks, even when a foreign
     // grant creator no longer has access to the Machine it once shared.
+    const policyAccountIds = await readTeamChangePublicationAudienceInTx(tx, {
+        teamIds: reviewPolicyTeamIds, excludeAccountIds: [accountId], discussions: 'unchanged',
+    });
     const machineIds = machines.sort();
     const machineAudiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds);
     const machineAccountIds = [...new Set([...machineAudiences.values()].flat())].sort();
@@ -737,6 +745,7 @@ async function readAccountErasureScopeInTx(tx: Tx, accountId: string, deployment
     return {
         machineIds,
         machineAccountIds,
+        reviewPolicyTeamIds,
         ownedSessionIds,
         scopedLifecycleSessionIds: [
             ...scopedAutomations.flatMap(automation => automation.scopeSessionId ? [automation.scopeSessionId] : []),
@@ -747,7 +756,7 @@ async function readAccountErasureScopeInTx(tx: Tx, accountId: string, deployment
             ...deploymentAutomationAudiences.flatMap(audience => audience.sessionIds),
             ...runnerAudiences.flatMap(audience => audience.sessionIds)])].sort(),
         discussionIds: discussions.map(discussion => discussion.id).sort(),
-        accountIds: [...new Set([accountId, ...machineAccountIds, ...projectSourceAccountIds,
+        accountIds: [...new Set([accountId, ...machineAccountIds, ...projectSourceAccountIds, ...policyAccountIds,
             ...deploymentAutomationAudiences.flatMap(audience => audience.accountIds),
             ...[...discussionAudiences.values()].flat(), ...workflowAudience.accountIds,
             ...runners.map(runner => runner.creatorAccountId), ...runnerAudiences.flatMap(audience => audience.accountIds)])].sort(),
@@ -859,6 +868,7 @@ async function endEmptyTeamInTx(tx: Tx, id: string): Promise<void> {
     if ((await tx.team.deleteMany({ where: { id, ...emptyTeam } })).count !== 1) return;
     await recordEndedTeamBrokerScopeInTx(tx, id);
     await deleteProjectSourcesOfEndedTeamInTx(tx, id);
+    await eraseRetainedBuildAudienceInTx(tx, { kind: 'team', teamId: id });
     await forgetSubscriberInTx(tx, 'team', id, new Date());
 }
 
@@ -915,6 +925,55 @@ export async function finishPendingAccountErasures(): Promise<void> {
     await drainEndedTeamBrokerScopes();
     if (pending.length > 0) {
         log({ module: "account-erasure", examined: pending.length, deleted }, "Account erasure completion sweep ran");
+    }
+}
+
+async function eraseRetainedBuildAudienceInTx(
+    tx: Tx,
+    subject: { kind: 'account'; accountId: string } | { kind: 'team'; teamId: string },
+): Promise<void> {
+    const { sql, identifier, dialect } = storageSql();
+    const scope = identifier('audienceApproval');
+    const accountId = subject.kind === 'account' ? subject.accountId : null;
+    const reader = subject.kind === 'account' ? { accountId: subject.accountId } : { teamId: subject.teamId };
+    const readerPath = subject.kind === 'account' ? '$.accountId' : '$.teamId';
+    const readerId = subject.kind === 'account' ? subject.accountId : subject.teamId;
+    const storedReader = JSON.stringify({ principals: [reader] });
+    const matchesReader = dialect === 'postgres'
+        ? sql.sql`${scope} @> ${storedReader}::jsonb`
+        : dialect === 'mysql'
+            ? sql.sql`JSON_CONTAINS(${scope}, ${storedReader})`
+            : sql.sql`EXISTS (
+                SELECT 1 FROM json_each(${scope}, '$.principals') AS principal
+                WHERE json_extract(principal.value, ${readerPath}) = ${readerId}
+            )`;
+    const requester = JSON.stringify({ requesterAccountId: accountId });
+    const matchesRequester = dialect === 'postgres'
+        ? sql.sql`${scope} @> ${requester}::jsonb`
+        : dialect === 'mysql'
+            ? sql.sql`JSON_CONTAINS(${scope}, ${requester})`
+            : sql.sql`json_extract(${scope}, '$.requesterAccountId') = ${accountId}`;
+    const matches = accountId === null ? matchesReader : sql.sql`(${matchesRequester} OR ${matchesReader})`;
+    const rows = await tx.$queryRaw<{ artifactId: string; number: number }[]>(sql.sql`
+        SELECT ${identifier('artifactId')}, ${identifier('number')} FROM ${identifier('ArtifactDesignBuild')}
+        WHERE ${scope} IS NOT NULL AND ${matches}
+        ORDER BY ${identifier('artifactId')}, ${identifier('number')}
+        ${dialect === 'sqlite' ? sql.empty : sql.sql`FOR UPDATE`}
+    `);
+    for (const address of rows) {
+        const where = { artifactId_number: address };
+        const row = await tx.artifactDesignBuild.findUnique({ where, select: { audienceApproval: true } });
+        const parsed = ArtifactDesignBuildAudienceScopeV1Schema.safeParse(row?.audienceApproval);
+        if (!parsed.success) continue;
+        const scope = parsed.data;
+        const audienceApproval = scope.requesterAccountId === accountId ? getActivePrismaRuntime().DbNull
+            : {
+                ...scope,
+                principals: scope.principals.filter(principal => subject.kind === 'account'
+                    ? principal.kind !== 'account' || principal.accountId !== subject.accountId
+                    : !('teamId' in principal) || principal.teamId !== subject.teamId),
+            };
+        await tx.artifactDesignBuild.update({ where, data: { audienceApproval } });
     }
 }
 
@@ -1283,6 +1342,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         // Before the Sessions and Automations these receipts point to are deleted.
         await detachTeamOwnedWorkflowReceiptsInTx(tx, input.accountId);
         await eraseProjectSourceAccountReferencesInTx(tx, input.accountId, deploymentCleanup.retiringSetups);
+        await eraseTeamRequiredReviewerInTx(tx, input.accountId, admission.erasureScope.reviewPolicyTeamIds);
         // A release keeps its package Artifacts from being deleted.
         await tx.accountPluginUiArtifact.deleteMany({ where: { release: { accountId: input.accountId } } });
         await tx.accountPluginRelease.deleteMany({ where: { accountId: input.accountId } });
@@ -1321,8 +1381,10 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     if (rows.status === "unfinished") return pendingWithNotice({ status: "disabled_pending_completion" });
 
     const purged = await inTx(async (tx) => {
-        const admission = await admitDeletion(tx, []);
+        const sharedCheckTargets = await readSharedChartCheckRecipientErasureTargetsInTx(tx, input.accountId);
+        const admission = await admitDeletion(tx, [], undefined, undefined, sharedCheckTargets.map(target => target.accountId));
         if (admission.status === "stopped") return admission;
+        await eraseSharedChartCheckRecipientInTx(tx, input.accountId, sharedCheckTargets.map(target => target.id));
         const { erasureScope, currentLocators } = admission;
         const pending = pendingManagedIds.length > 0 || !coversAccountErasureBlobLocators(currentLocators, deletedLocators);
         await tx.publicShareAccessLog.deleteMany({ where: { userId: input.accountId } });
@@ -1354,7 +1416,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         for (const ids of portableQueryChunks({ values: [...retainedManagedIds], bindingsPerValue: 1, fixedBindings: 2 })) {
             retainedMachines.push(...await tx.managedMachine.findMany({
                 where: { ...managedOwner, id: { in: [...ids] } },
-                select: { id: true, enrolledMachineId: true, bootstrapCredentialRef: true, launch: true, admittedInput: true },
+                select: { id: true, enrolledMachineId: true, bootstrapCredentialRef: true, launch: true, admittedInput: true, reviewedFacts: true },
             }));
         }
         if (retainedManagedIds.size === 0) {
@@ -1441,9 +1503,14 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             // Board items likewise keep their place in other people's Sessions.
             await publicationTx.$executeRaw(sql.sql`UPDATE ${identifier("SessionSystemRecord")} SET ${identifier("contentWriterAccountId")} = NULL
                 WHERE ${identifier("contentWriterAccountId")} = ${deletedAccountId}`);
+            await eraseRetainedBuildAudienceInTx(publicationTx, { kind: 'account', accountId: deletedAccountId });
             await deleteErasedAccountRunsInTx(publicationTx, deletedAccountId);
+            await eraseReviewHandoversForAccountInTx(publicationTx, deletedAccountId);
             const teamIds = (await publicationTx.teamMembership.findMany({ where: { accountId: deletedAccountId }, select: { teamId: true } }))
                 .map(({ teamId }) => teamId);
+            await publicationTx.artifactRevisionAcceptance.updateMany({
+                where: { acceptedBy: deletedAccountId }, data: { acceptedBy: null, actorKind: null, actorId: null },
+            });
             if (pending) {
                 await eraseRetainedAccountContentInTx(publicationTx, deletedAccountId, retainedMachines);
                 await publicationTx.teamMembership.deleteMany({ where: { accountId: deletedAccountId } });

@@ -3,6 +3,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { resolveHref } from 'expo-router/build/link/href';
 import type { ApprovalRequest, ApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isFileEditorMutationActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
@@ -13,7 +15,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
-import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_APPROVAL_PROMPT_MARK_COLUMN, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome, resolveConfidentialSubmitOutcome } from '@/components/approvals/confidentialSecretApprovalModel';
 import { t } from '@/text';
@@ -26,16 +28,19 @@ import { readApprovalQuestionKey } from '@/components/approvals/approvalAutomati
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PetImportConfirmationCard } from '@/components/approvals/PetImportConfirmationCard';
 import { ApprovalPromptChrome } from './ApprovalPromptChrome';
+import { ChannelMark } from '@/components/sessions/channelAnswers/ChannelMark';
+import { useHeldChannelAnswer } from '@/components/sessions/channelAnswers/useHeldChannelAnswer';
 import { ApprovalOpenButton } from './ApprovalOpenButton';
 import { BrowserOpenApprovalProgress, BrowserSandboxAllowOnCard } from '@/components/approvals/BrowserOpenOperationStatus';
 import { ApprovalSessionConsentRow, saveConsentWithAnswer, useApprovalRequestSessionConsentChoice } from '@/components/approvals/ApprovalSessionConsentChoice';
 import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
 import { readApprovalAskingSessionIdV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
-import { alertApprovalFailure, isApprovalReplayRouteUnavailable, readApprovalDecisionFailure, useApprovalDecisionHandler, useApprovalHome } from './useApprovalDecisionHandler';
+import { alertApprovalFailure, isApprovalReplayRouteUnavailable, useApprovalDecisionHandler, useApprovalHome } from './useApprovalDecisionHandler';
 import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { isMachineAccessApproval } from '@/components/approvals/machineAccessApproval';
+import { useMachineAccessApprovalNames } from '@/components/approvals/useMachineAccessApprovalNames';
 import { ApprovalPreviewSummary, ApprovalPreviewSummaryRenderScope } from '@/components/approvals/ApprovalPreviewCard';
 import { WorkflowApprovalReason, type WorkflowApprovalReasonHref } from '@/components/approvals/WorkflowApprovalReason';
 import { ServiceOutputDisclosure } from '@/components/sessions/localServices/ServiceOutputDisclosure';
@@ -69,7 +74,7 @@ import { CapabilityEnableApproval } from '@/components/sessions/capabilities/Cap
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { ToolOutcomeStatus } from '../presentation/ToolOutcomeStatus';
-import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
+import { formatApprovalStatusLabel, formatApprovedWaitingNote } from '@/components/approvals/approvalStatusLabel';
 import {
     describeApprovalAgent,
     isApprovalAgentRequester,
@@ -113,6 +118,8 @@ type ApprovalPromptCardProps<TApproval extends ApprovalRequest | TargetActionApp
     canApprove?: boolean;
     disabledReason?: TranscriptPermissionDisabledReason;
     chrome?: 'card' | 'inline';
+    /** In the conversation an answer to somebody outside is the letter itself, with its own head, beside the ones already sent. */
+    asLetter?: boolean;
     /** A declined request's tool row defers its output here: it stays reachable in Technical details. */
     toolOutput?: string | null;
     /** Whether the transcript row currently demands its visual body (an approved Agent visual reads as that visual). */
@@ -280,13 +287,15 @@ function PromptDeliveryReceipt({ receipt, resend, settledStatus }: Readonly<{
 }>) {
     return (
         <View style={styles.deliveryReceipt}>
-            {settledStatus}
-            <ToolOutcomeStatus testID="approval-prompt-delivery" label={receipt.detail}
-                glyph={receipt.kind === 'sent' ? 'check' : receipt.kind === 'held' ? 'clock' : receipt.kind === 'not_sent' ? 'minus-circle' : 'warning-circle'}
-                tone="quiet" />
-            {receipt.subtitle ? (
-                <Text testID="approval-prompt-delivery-reason" style={styles.previewText}>{receipt.subtitle}</Text>
-            ) : null}
+            <View style={styles.deliveryWords}>
+                {settledStatus}
+                <ToolOutcomeStatus testID="approval-prompt-delivery" label={receipt.detail}
+                    glyph={receipt.kind === 'sent' ? 'check' : receipt.kind === 'held' ? 'clock' : receipt.kind === 'not_sent' ? 'minus-circle' : 'warning-circle'}
+                    tone="quiet" />
+                {receipt.subtitle ? (
+                    <Text testID="approval-prompt-delivery-reason" style={styles.previewText}>{receipt.subtitle}</Text>
+                ) : null}
+            </View>
             {resend.sendAgain ? (
                 <ApprovalDecisionBar layout="inline" size="small" quiet busy={resend.sending}
                     approve={{ label: t('session.pendingMessages.actions.sendAgain'), onPress: resend.sendAgain,
@@ -325,6 +334,10 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const automaticChecks = readApprovalAutomaticChecksForRequest(props.approval);
     const question = readApprovalQuestionKey(props.artifact.id, automaticChecks);
     const decisionRecorded = recordedQuestion === question;
+    // An answer to somebody outside is read, changed and sent as the letter it is.
+    const heldAnswer = useHeldChannelAnswer(props.approval, decisionDisabled || computerDeleted || isDeciding || decisionRecorded);
+    const narrowedInput = heldAnswer?.narrowedInput;
+    const unsendable = heldAnswer?.sendable === false;
     const askingSessionId = readApprovalAskingSessionIdV1(props.approval) ?? props.sessionId;
     const ownsAskingSession = useSessionOwnedByViewer(askingSessionId, approvalHome.serverId);
     const sessionConsentChoice = useApprovalRequestSessionConsentChoice({
@@ -350,12 +363,12 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
         ? (href: WorkflowApprovalReasonHref) => openChecksRoute(resolveHref(href)) : undefined, [openChecksRoute]);
     const onDecision = React.useCallback(async (decision: 'approve' | 'reject' | 'cancel') => {
         if (accessDisabled || requesterDecision.withheld || isDeciding || decision !== 'cancel' && approvalRouteUnavailable
-            || decision === 'approve' && (computerDeleted || cannotRun)) return;
+            || decision === 'approve' && (computerDeleted || cannotRun || unsendable)) return;
         let settledOnCard = false;
         try {
             setIsDeciding(true);
             let consentSave: Promise<void> | null = null;
-            const ok = await decide(decision, { onExecution: execution => {
+            const ok = await decide(decision, { ...(decision === 'approve' && narrowedInput ? { narrowedInput } : {}), onExecution: execution => {
                 settledOnCard = execution !== null;
                 consentSave = saveConsentWithAnswer(sessionConsentChoice, decision, execution);
                 setRecordedQuestion(question);
@@ -369,7 +382,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
         } finally {
             setIsDeciding(false);
         }
-    }, [accessDisabled, approvalRouteUnavailable, requesterDecision.withheld, decide, isDeciding, question, cannotRun, computerDeleted, sessionConsentChoice]);
+    }, [accessDisabled, approvalRouteUnavailable, requesterDecision.withheld, decide, isDeciding, question, cannotRun, computerDeleted, sessionConsentChoice, narrowedInput, unsendable]);
     const consentWithDecision = checks.decision?.kind === 'consent' && !decisionRecorded && !requesterDecision.withheld;
     const checksCard = automaticChecks ? (
         <ApprovalAutomaticChecks checks={automaticChecks} actionTitle={title} serverId={approvalHome.serverId}
@@ -390,26 +403,40 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
         <ApprovalDecisionFooter
             {...(checks.decision?.kind === 'consent' ? { testIDPrefix: 'approval-prompt-consent',
                 approveLabel: t('workflows.triggers.checks.allow'), rejectLabel: t('workflows.triggers.checks.skip') }
-                : { rejectLabel: viewerDecision.label,
+                : { rejectLabel: viewerDecision.decision === 'reject' && heldAnswer ? heldAnswer.keepLabel : viewerDecision.label,
+                    ...(heldAnswer ? { approveLabel: heldAnswer.sendLabel } : {}),
                     ...(checks.decision?.kind === 'override' ? { approveLabel: t('workflows.triggers.checks.approveAnyway') } : {}) })}
             approveHidden={computerDeleted || (checks.decision?.kind === 'consent'
                 ? !automaticChecksPresentation.canAllow : cannotRun !== null)}
             disabled={accessDisabled}
             decisionDisabled={approvalRouteUnavailable && (checks.decision?.kind === 'consent' || viewerDecision.decision !== 'cancel')}
-            approveDisabled={approvalRouteUnavailable}
+            approveDisabled={approvalRouteUnavailable || checks.decision?.kind !== 'consent' && unsendable}
             disabledReason={approvalDisabledReason}
             isDeciding={isDeciding}
             onApprove={() => { void (checks.decision?.kind === 'consent' ? checks.answerConsent('allow') : onDecision('approve')); }}
             onReject={() => { void (checks.decision?.kind === 'consent' ? checks.answerConsent('skip') : onDecision(viewerDecision.decision)); }}
         />
     );
+    // The person sends or keeps an answer right below its letter; every other state keeps the card's own footer.
+    const answerFoot = heldAnswer && !decisionDisabled && !computerDeleted && !cannotRun && !checks.decision && viewerDecision.decision === 'reject'
+        ? heldAnswer.foot({ decision: { busy: isDeciding,
+            onSend: () => { void onDecision('approve'); }, onKeep: () => { void onDecision('reject'); } } }) : null;
+    if (props.asLetter && heldAnswer && answerFoot && !checksCard) return (
+        <View testID="approval-prompt-card">
+            {heldAnswer.letter({ head: true, ...(decisionRecorded ? {} : { foot: answerFoot }) })}
+            {computerNotice ? <Text style={styles.previewText}>{computerNotice.text}</Text> : null}
+        </View>
+    );
+    const showsFields = !heldAnswer && actionFields.rows.length > 0 && !(settledFailure && props.approval.input === null);
+    const receipt = deliveryReceipt ? <PromptDeliveryReceipt receipt={deliveryReceipt} resend={resultResend} /> : null;
     return (
         <ApprovalPromptChrome
             testID="approval-prompt-card"
             chrome={props.chrome ?? 'card'}
-            title={title}
-            subtitle={target.detail ?? props.approval.detail}
+            title={heldAnswer?.title ?? title}
+            subtitle={heldAnswer ? heldAnswer.detail : target.detail ?? props.approval.detail}
             subtitleNumberOfLines={2}
+            {...(heldAnswer ? { mark: <ChannelMark channel={heldAnswer.channel} size={16} />, titleDetail: heldAnswer.question, titleNumberOfLines: 1 } : {})}
             {...settledChrome}
             footer={props.approval.status === 'open' && !decisionRecorded ? (requesterDecision.withheld ? (
                 <Text testID="approval-prompt-requester-waiting" style={styles.previewText}>
@@ -423,26 +450,30 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
                 </View>
             ) : consentWithDecision ? (
                 <View style={styles.consentDecision}>{checksCard}{decisionFooter}</View>
-            ) : decisionFooter) : undefined}
+            ) : answerFoot ? <View style={(props.chrome ?? 'card') === 'inline' ? styles.answerFootInline : null}>{answerFoot}</View> : decisionFooter) : undefined}
         >
             {props.approval.status === 'open' && !decisionRecorded ? (
                 <WorkflowApprovalReason testID="approval-prompt-reason" origin={props.approval.executionOriginV1}
                     serverId={approvalHome.serverId} onNavigate={onOpenReason} />
             ) : null}
             {consentWithDecision ? null : checksCard}
-            {deliveryReceipt ? <PromptDeliveryReceipt receipt={deliveryReceipt} resend={resultResend} /> : null}
-            {failure?.reason && !checksCarryRefusal ? (
+            {heldAnswer ? receipt : null}
+            {heldAnswer ? heldAnswer.letter({ head: false, reason: failure?.reason, ...(answerFoot && props.approval.status === 'open' && !decisionRecorded ? { foot: null } : {}) }) : failure?.reason && !checksCarryRefusal ? (
                 <View testID="approval-prompt-execution-failure" accessibilityRole="alert">
                     <Text style={styles.previewText}>{failure.reason}</Text>
                 </View>
             ) : null}
+            {/* Why it failed reads before whether the Agent heard of it and the press that tells it again. */}
+            {heldAnswer ? null : receipt}
             {/* A card is not a page section, wherever it sits: its disclosures stay the inline toggle. */}
             <ItemGroupRowPositionBoundary>
-                {failure && failure.technicalDetails.length > 0 ? <ApprovalTechnicalDetails lines={failure.technicalDetails} /> : null}
+                {failure && failure.technicalDetails.length > 0 && !(settledFailure && showsFields) ? <ApprovalTechnicalDetails lines={failure.technicalDetails} /> : null}
                 {/* A settled live-only request keeps no operands. */}
-                {actionFields.rows.length > 0 && !(settledFailure && props.approval.input === null) ? (
-                    <ActionApprovalFieldsCard presentation={actionFields} databaseTarget={databaseTarget} serverId={approvalHome.serverId}
-                        collapsed={(props.chrome ?? 'card') === 'inline' && props.approval.status === 'open'} />
+                {showsFields ? (
+                    <ActionApprovalFieldsCard key={settledFailure ? 'failed' : 'asked'} presentation={actionFields}
+                        databaseTarget={databaseTarget} serverId={approvalHome.serverId} settled={settledFailure}
+                        failureTechnicalDetails={settledFailure ? failure?.technicalDetails : undefined}
+                        collapsed={settledFailure || (props.chrome ?? 'card') === 'inline' && props.approval.status === 'open'} />
                 ) : null}
             </ItemGroupRowPositionBoundary>
             {computerNotice || cannotRun ? <Text style={styles.previewText}>{computerNotice?.text ?? cannotRun}</Text> : approvalRouteUnavailable ? (
@@ -477,7 +508,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // An agent's private Discussion draft reads as the answer it would post, as in the Discussion thread.
     const discussionDraft = useDiscussionDraftApproval(props.approval, approvalHome.serverId ?? null);
     // A Task's result goes only to the readers shown beside it, here as in the thread and on its page.
-    const taskReturn = useDiscussionTaskReturnReview(props.approval.status === 'open' ? discussionDraft : null, approvalHome.serverId ?? null);
+    const { review: taskReturn, copiesOpen, refused: taskReturnRefused } = useDiscussionTaskReturnReview(
+        props.approval.status === 'open' ? discussionDraft : null, approvalHome.serverId ?? null, props.artifact.id);
     const taskReturnWithheld = taskReturn !== null && taskReturn.prepareApprove === null;
     const draftAnswer = props.approval.status === 'open' && !taskReturn ? discussionDraft?.answer ?? null : null;
     const approveAdmission = review.admission;
@@ -486,9 +518,10 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         [props.approval],
     );
     const offlineMachineName = useServerScopedMachineName(approvalHome.serverId, readApprovalOfflineMachineId(executionFailure), { loadHistorical: false });
+    const shareNames = useMachineAccessApprovalNames(props.approval, approvalHome.serverId ?? null);
     const failureOutcome = React.useMemo(
-        () => executionFailure ? presentApprovalFailureOutcome(props.approval, executionFailure, offlineMachineName) : null,
-        [executionFailure, offlineMachineName, props.approval],
+        () => executionFailure ? presentApprovalFailureOutcome(props.approval, executionFailure, offlineMachineName, shareNames) : null,
+        [executionFailure, offlineMachineName, props.approval, shareNames],
     );
     // A declined request keeps its review at its originating call: what was asked, and that the person said no.
     const declined = (props.approval.status === 'rejected' || props.approval.status === 'canceled') && executionFailure === null;
@@ -501,6 +534,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // Declared secret inputs are chosen on the approval's own page, like a fill; plain Approve cannot answer them.
     const confidentialInputs = review.confidentialInputs;
     const secretPrompt = confidentialAction || confidentialInputs !== null;
+    const fileEditorPrompt = isFileEditorMutationActionId(props.approval.actionId);
     // A settled confidential fill reads as what was entered and what is still held for the person (lab `b-secret` F);
     // a refused one is a failure and says why through the failure outcome.
     const confidentialOutcome = React.useMemo(() => {
@@ -633,6 +667,12 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         computer?: ComputerApprovalDecisionOptions }>) => {
         if (accessDisabled || requesterDecision.withheld || isDeciding || (decision !== 'cancel' && approvalRouteUnavailable)
             || (decision === 'approve' && (computerDeleted || approvalWithheld || publicLinkWithheld || taskReturnWithheld))) return;
+        if (decision === 'approve' && fileEditorPrompt) {
+            if (approvalHome.serverId && transcriptSource.navigate) {
+                showApprovalReview({ artifactId: props.artifact.id, serverId: approvalHome.serverId });
+            }
+            return;
+        }
         if (decision === 'approve' && secretPrompt) {
             // The asking Home as this device addresses it, else the Home this card was read from; never a raw identity.
             const home = resolveApprovalHomeServerId({
@@ -672,27 +712,29 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 },
             });
             if (!ok) {
+                taskReturnRefused(null);
                 Modal.alert(t('common.error'), t('approvals.decisionError'));
             } else await consentSave;
         } catch (error) {
-            if (readApprovalDecisionFailure(error)?.errorCode === 'discussion_audience_changed') taskReturn?.retry();
+            taskReturnRefused(error);
             // A saved decision whose effect failed or went stale settles on this card from its record
             // (owner ruling C3): one message, in place. Only a decision that was never saved alerts.
             if (!settledOnCard) alertApprovalFailure(error);
         } finally {
             setIsDeciding(false);
         }
-    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, experimentChoice, requesterDecision.withheld, decide, isDeciding, proposal, publicLink, publicLinkWithheld, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, taskReturn, taskReturnWithheld, transcriptSource]);
+    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, experimentChoice, fileEditorPrompt, requesterDecision.withheld, decide, isDeciding, proposal, publicLink, publicLinkWithheld, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, taskReturn, taskReturnRefused, taskReturnWithheld, transcriptSource]);
     answerWithComputerChoice.current = options => { void onDecision('approve', { computer: options }); };
 
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
     // Declared before the branches below return, so a card that changes branch keeps one hook order.
     const [cardSummary, setCardSummary] = React.useState<string | null>(null);
     // A prompt waiting on a decision shows what it changes and keeps the rest behind Details, at every width.
-    const factsCard = React.useMemo(() => ({ summary: draftAnswer ?? cardSummary,
+    const failedForGood = failureOutcome !== null && props.approval.status !== 'open';
+    const factsCard = React.useMemo(() => ({ summary: draftAnswer ?? cardSummary, settled: failedForGood,
         failureTechnicalDetails: failureOutcome?.technicalDetails, outputText: toolOutput,
         collapsed: failureOutcome !== null || draftAnswer !== null || (chrome === 'inline' && props.approval.status === 'open') }),
-    [cardSummary, chrome, draftAnswer, failureOutcome, props.approval.status, toolOutput]);
+    [cardSummary, chrome, draftAnswer, failedForGood, failureOutcome, props.approval.status, toolOutput]);
 
     // An approved Agent visual is that visual's one transcript occurrence (owner amendment 2026-10-26): the same
     // live reference and controls as an Allowed call, at the request's position, with no card around it.
@@ -732,7 +774,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // A settled failure heads with what failed on one line, then says why and what to do in full beneath it, then
     // Details: a reason cut into the headline lost its next step in the tray and at 390 (DESIGN-ACCEPT-152 #5). The live
     // request beside it already says what the Action does, so the failure does not repeat that.
-    const settledFailure = failureOutcome !== null && props.approval.status !== 'open' && !petImport?.outcome;
+    const settledFailure = failedForGood && !petImport?.outcome;
     const cardTitle = petImport?.outcome ? requestTitle : failureOutcome ? failureOutcome.headline : requestTitle;
     // A summary that only repeats the title says nothing more: the card reads it once.
     // The failure headline names the action, so a summary that only repeats that name is not a second line.
@@ -768,6 +810,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         <ToolOutcomeStatus testID={declined ? 'approval-prompt-declined' : 'approval-prompt-done'} label={formatApprovalStatusLabel(props.approval.status)}
             glyph={declined ? 'minus-circle' : 'check'} tone="quiet" />
     ) : null;
+    const receipt = deliveryReceipt ? <PromptDeliveryReceipt receipt={deliveryReceipt} resend={resultResend} settledStatus={settledStatus} /> : null;
     return (
         <ApprovalPromptChrome
             testID="approval-prompt-card"
@@ -790,7 +833,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             footer={props.approval.status !== 'open' ? (settledStatus ? deliveryReceipt ? undefined : settledStatus
             : approvedNotStarted ? (
                 <ApprovalDecisionBar layout="inline" size="small" quiet busy={isDeciding}
-                    note={approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : t('approvals.approvedNotStarted')}
+                    note={approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : formatApprovedWaitingNote(props.approval)}
                     noteTestID="approval-prompt-not-started"
                     approve={decisionDisabled && !approvalRouteUnavailable ? undefined : {
                         label: continuation === 'app' ? undefined : t('common.retry'),
@@ -830,12 +873,13 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 <ApprovalDecisionFooter
                     approveLabel={checksDecision?.kind === 'override' ? t('workflows.triggers.checks.approveAnyway')
                         : secretPrompt ? t('approvals.confidential.review')
+                        : fileEditorPrompt ? t('approvals.review')
                         : projectCommandDecisions?.approve ?? proposalLabels?.approve ?? discussionDraft?.postLabel ?? review.approveVerb ?? undefined}
                     irreversible={review.irreversible && !secretPrompt}
                     rejectLabel={ownDecision?.label ?? projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraft?.declineLabel ?? viewerDecision.label}
                     disabled={accessDisabled}
                     decisionDisabled={approvalRouteUnavailable && ownDecision?.decision !== 'cancel'}
-                    approveHidden={computerDeleted}
+                    approveHidden={computerDeleted || fileEditorPrompt && !transcriptSource.navigate}
                     approveDisabled={approvalRouteUnavailable || approvalWithheld || publicLinkWithheld || taskReturnWithheld}
                     approveAccessibilityHint={approvalWithheld ? readApprovalWithheldHint(approveAdmission)
                         : publicLink && publicLinkWithheld ? readPublicLinkApprovalWithheldHint(publicLink) : undefined}
@@ -862,12 +906,12 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     serverId={approvalHome.serverId}
                     onNavigate={transcriptSource.navigate ? onOpenReason : undefined} />
             ) : null}
-            {deliveryReceipt ? <PromptDeliveryReceipt receipt={deliveryReceipt} resend={resultResend} settledStatus={settledStatus} /> : null}
+            {settledFailure ? null : receipt}
             {draftAnswer !== null ? (
                 <DiscussionDraftAnswer testID="approval-prompt-discussion-draft" answer={draftAnswer} />
             ) : null}
-            {taskReturn && discussionDraft ? (
-                <DiscussionTaskReturnReview testID="approval-prompt-discussion-draft" draft={discussionDraft} review={taskReturn} />
+            {taskReturn && discussionDraft || copiesOpen ? (
+                <DiscussionTaskReturnReview testID="approval-prompt-discussion-draft" draft={discussionDraft} review={taskReturn} copiesOpen={copiesOpen} />
             ) : null}
             {experimentChoice.proposal && !settledFailure ? <ExperimentProposal subject={experimentChoice.proposal.subject} draft={experimentChoice.proposal.draft} /> : null}
             {confidentialOutcome ? (
@@ -888,6 +932,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     ) : null}
                 </View>
             ) : null}
+            {settledFailure ? receipt : null}
             {failureOutcome?.code === 'sandbox_unavailable' && !decisionDisabled ? (
                 <BrowserSandboxAllowOnCard request={props.approval} serverId={approvalHome.serverId} />
             ) : null}
@@ -917,10 +962,10 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 <PromptDocApprovalDiff request={promptDocUpdate} serverId={transcriptSource.serverId ?? null}
                     testID="approval-prompt-prompt-doc-diff" />
             // A Computer ask's card already says what and where; only a failure or output adds to it (as on the approval page).
-            ) : (computerAction || experimentChoice.proposal || taskReturn) && !failureOutcome && !toolOutput ? null
+            ) : (computerAction || experimentChoice.proposal || taskReturn || fileEditorPrompt) && !failureOutcome && !toolOutput ? null
             : shownFields && (deploymentRequest || shownFields.rows.length > 0 || failureOutcome || toolOutput) ? (
                 // A card is not a page section, wherever it sits: its disclosures stay the inline toggle.
-                <ItemGroupRowPositionBoundary>
+                <ItemGroupRowPositionBoundary key={failedForGood ? 'failed' : 'asked'}>
                     {deploymentRequest ? <DeploymentRequestFacts reading={deploymentRequest} request={props.approval}
                         serverId={approvalHome.serverId} card={factsCard} decided={props.approval.status !== 'open'} testID="approval-prompt" />
                         : <ActionApprovalFieldsCard {...factsCard} presentation={shownFields} request={props.approval}
@@ -939,7 +984,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             ) : null}
             {publicLink ? <PublicLinkApprovalChoiceField choice={publicLink} onCard disabled={isDeciding} /> : null}
             <ApprovalSessionConsentRow choice={sessionConsentChoice} onCard
-                open={props.approval.status === 'open' && !decisionRecorded && !decisionDisabled}
+                open={props.approval.status === 'open' && !decisionRecorded && !decisionDisabled && !fileEditorPrompt}
                 agentLabel={describeApprovalAgent(props.approval.createdBy.agentId)} actionTitle={actionTitle}
                 disabled={isDeciding || approvalWithheld || publicLinkWithheld} />
         </ApprovalPromptChrome>
@@ -968,6 +1013,8 @@ export const ApprovalPromptCard = React.memo(function ApprovalPromptCard(
 });
 
 const styles = StyleSheet.create((theme) => ({
+    // Under its letter, which starts on the title's column.
+    answerFootInline: { paddingLeft: HAPPIER_APPROVAL_PROMPT_MARK_COLUMN },
     headerAccessories: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -975,8 +1022,12 @@ const styles = StyleSheet.create((theme) => ({
     },
     deliveryReceipt: {
         alignItems: 'flex-start',
-        gap: theme.space.s2,
+        gap: theme.space.s8,
         marginBottom: theme.space.s8,
+    },
+    deliveryWords: {
+        alignItems: 'flex-start',
+        gap: theme.space.s2,
     },
     failureGroup: {
         gap: theme.space.s2,

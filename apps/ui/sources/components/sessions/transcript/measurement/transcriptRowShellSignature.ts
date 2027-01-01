@@ -363,12 +363,12 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
         // notice this row paints ONCE for the whole queue, derived from session capabilities rather
         // than from any pending record, so no per-message key can see it. The row's own `onLayout`
         // stays the measurement authority for it. Do not buy it back with a ticking field.
-        const pendingRows = resolvePendingMessageRowsForTranscript(item.pendingMessages, item.pendingQueueContexts);
+        const pendingRows = resolvePendingMessageRowsForTranscript(item.pendingMessages, item.pendingQueueContexts, item.ownerAccountId);
         return {
             ...base,
             structuralKey: [
-                ...pendingRows.map(buildPendingMessagePresentationKey),
-                ...item.discardedMessages.map((message) => buildDiscardedPendingMessagePresentationKey(message)),
+                ...pendingRows.map(row => buildPendingMessagePresentationKey(row, item.ownerAccountId)),
+                ...item.discardedMessages.map((message) => buildDiscardedPendingMessagePresentationKey(message, item.ownerAccountId)),
             ].join('|'),
             expansionKey: 'tools:none|thinking:none',
             rowState: 'pending-action',
@@ -565,8 +565,8 @@ function buildPaintedLinePresentationKey(line: Readonly<{ text: string; maxLines
  * this module. Fixing it needs that state threaded in, not a hardcoded clamp here, which would
  * UNDER-key the expanded message.
  */
-function buildPendingTextPresentationKey(message: Pick<PendingMessage, 'id' | 'text' | 'displayText' | 'localId' | 'createdAt' | 'rawRecord' | 'accountActor'>): string {
-    return buildTextExtentPresentationKey(prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '', null);
+function buildPendingTextPresentationKey(message: Pick<PendingMessage, 'id' | 'text' | 'displayText' | 'localId' | 'createdAt' | 'rawRecord' | 'accountActor' | 'pendingSentWithLimitedAccess'>, ownerAccountId: string | undefined): string {
+    return buildTextExtentPresentationKey(prepareUserTextMessageBody(pendingMessageAsUserText(message), { ownerAccountId }).text ?? '', null);
 }
 
 /** What the queued bubble paints besides text: its picture and file set, which size the row once painted. */
@@ -580,6 +580,7 @@ function buildPendingMediaPresentationKey(message: Pick<PendingMessage, 'rawReco
 
 function buildPendingMessagePresentationKey(
     presentation: PendingMessagePresentation,
+    ownerAccountId: string | undefined,
 ): string {
     const { message } = presentation;
     return [
@@ -587,19 +588,19 @@ function buildPendingMessagePresentationKey(
         message.localId ?? '',
         presentation.followInput ? JSON.stringify(['follow', presentation.followSourceKey, presentation.count,
             presentation.needsYou, presentation.opensSourceSession])
-            : `${presentation.isHostInput ? 'host:' : ''}${buildPendingTextPresentationKey(message)}${buildPendingMediaPresentationKey(message)}`,
+            : `${presentation.isHostInput ? 'host:' : ''}${buildPendingTextPresentationKey(message, ownerAccountId)}${buildPendingMediaPresentationKey(message)}`,
     ].join(':');
 }
 
-function buildDiscardedPendingMessagePresentationKey(message: DiscardedPendingMessage): string {
-    const presentation = resolvePendingMessageContentPresentation(message);
+function buildDiscardedPendingMessagePresentationKey(message: DiscardedPendingMessage, ownerAccountId: string | undefined): string {
+    const presentation = resolvePendingMessageContentPresentation(message, ownerAccountId);
     return [
         'discarded',
         message.id,
         message.localId ?? '',
         message.discardedReason ? 'reason' : '',
         presentation.followInput ? JSON.stringify(['follow', presentation.followSourceKey, presentation.needsYou])
-            : `${presentation.isHostInput ? 'host:' : ''}${buildPendingTextPresentationKey(message)}${buildPendingMediaPresentationKey(message)}`,
+            : `${presentation.isHostInput ? 'host:' : ''}${buildPendingTextPresentationKey(message, ownerAccountId)}${buildPendingMediaPresentationKey(message)}`,
     ].join(':');
 }
 

@@ -3,8 +3,9 @@ import { db } from '@/storage/db';
 import { answerPlatformProbe, createHostedPlainGuest } from './hostedPlainGuest.testkit';
 
 type Refusal = Readonly<{ status: number; code: string }>;
+type FailedSandboxState = 'error' | 'cancelled';
 type Sandbox = {
-    managedId: string; type: string; ttlSeconds: number; state: 'provisioning' | 'ready' | 'archiving' | 'archived';
+    managedId: string; type: string; ttlSeconds: number; state: 'provisioning' | 'ready' | 'archiving' | 'archived' | FailedSandboxState;
     health?: 'degraded';
     guest: ReturnType<typeof createHostedPlainGuest>;
     /** What of Happier comes back after a stop: Boat ends every process and only starts the system's enabled services again. */
@@ -21,7 +22,7 @@ export function createBoatWeb(homeId: string, now: () => number = Date.now, crea
     const calls: string[] = [];
     const deletions = new Map<string, string>();
     const madeWith = new Map<string, string>();
-    const state: { refusesCreate?: Refusal; losesCreate?: 'before' | 'after'; refusesResume?: Refusal; isDown?: boolean; deferDeletion?: boolean; created: number } = { created: 0 };
+    const state: { createFailure?: FailedSandboxState; refusesCreate?: Refusal; losesCreate?: 'before' | 'after'; refusesResume?: Refusal; isDown?: boolean; deferDeletion?: boolean; created: number } = { created: 0 };
 
     const setOnline = async (sandbox: Sandbox, active: boolean) => {
         const machineId = sandbox.guest.registration()?.machineId;
@@ -72,7 +73,7 @@ export function createBoatWeb(homeId: string, now: () => number = Date.now, crea
                 id = `bx_${suffix}`;
                 madeWith.set(key, id);
                 sandboxes.set(id, { managedId: body.labels['happier-managed-id'], type: body.type, ttlSeconds: body.ttlSeconds,
-                    state: 'provisioning', guest: createGuest(), enabled: { service: false, userServicesAtBoot: false } });
+                    state: state.createFailure ?? 'provisioning', guest: createGuest(), enabled: { service: false, userServicesAtBoot: false } });
             }
             if (state.losesCreate === 'after') { state.losesCreate = undefined; return new Response(null, { status: 502 }); }
             return ok({ sandbox: show(id, sandboxes.get(id)!) });

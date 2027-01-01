@@ -3,7 +3,6 @@ import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/c
 import { createVoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { commitExternalVoiceProviderRegistration, removeExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -39,7 +38,6 @@ import { storage } from '@/sync/domains/state/storage';
 import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
-import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { getVoiceContributedSettingsDeclarations, voiceSettingsDeclarationRegistry } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { getVoiceContributedSettingRefs } from '@/voice/settings/useVoiceContributedSettingRefs';
@@ -295,6 +293,12 @@ beforeEach(async () => {
   });
   platformOsMock.value = 'ios';
   resetServerFeaturesClientForTests();
+  const homeMachines: Record<string, ReturnType<typeof createMachineFixture>> = {
+    'machine-1': createMachineFixture({ activeAt: Date.now() }),
+    'machine-2': createMachineFixture({ id: 'machine-2', active: false, createdAt: 2, updatedAt: 2, activeAt: 2 }),
+  };
+  // Serve Home wire rows from their own fixture. Hydrated client rows carry normalized identity fields.
+  const machineRow = (id: string) => createPlainMachineRowFixture({ id, accountId: 'voice-account', machine: homeMachines[id] });
   account = await restoreServerAccountForTest({ serverUrl: 'https://voice-selection.example.test', accountId: 'voice-account',
     request: async (url, init) => {
       const path = new URL(String(url)).pathname;
@@ -333,12 +337,6 @@ beforeEach(async () => {
         content: { t: 'plain', v: providerCatalog } });
       if (path === '/v1/artifacts') return Response.json([]);
       const machineId = path.startsWith('/v1/machines/') ? decodeURIComponent(path.slice('/v1/machines/'.length)) : null;
-      const machineRow = (id: string) => {
-        const machine = storage.getState().machines[id];
-        return MachinePublishedRowV1Schema.parse({ ...createPlainMachineRowFixture({ id, accountId: 'voice-account' }),
-          ...(machine ? { ...machine, metadata: encodePlainMachineStoredContent(machine.metadata),
-            daemonState: encodePlainMachineStoredContent(machine.daemonState) } : {}) });
-      };
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, machineRow);
       if (machineId?.endsWith('/access')) {
         const machine = machineRow(machineId.slice(0, -'/access'.length));
@@ -346,7 +344,7 @@ beforeEach(async () => {
           access: machine.access, canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [] });
       }
       if (machineId) return Response.json({ machine: machineRow(machineId) });
-      if (path === '/v1/machines') return Response.json(Object.keys(storage.getState().machines).map(machineRow));
+      if (path === '/v1/machines') return Response.json(Object.keys(homeMachines).map(machineRow));
       if (path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
       if (path === '/v1/account/project-rows/list') return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
       if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: 3,
@@ -361,10 +359,7 @@ beforeEach(async () => {
     settingsScope: scope,
     profileScope: scope,
     settings: settingsParse({ experiments: true, featureToggles: { 'voice.agent': true, 'execution.runs': true } }),
-    machines: {
-      'machine-1': createMachineFixture({ activeAt: Date.now() }),
-      'machine-2': createMachineFixture({ id: 'machine-2', active: false, createdAt: 2, updatedAt: 2, activeAt: 2 }),
-    },
+    machines: homeMachines,
   });
   await publishMachineCensus();
   await refreshAcpCatalog(scope);
@@ -938,6 +933,22 @@ describe('LocalConversationSection', () => {
     const batchRow = batch.findRowByTitle(handsFreeTitle);
     expect(batchRow?.props.rightElement?.props.disabled).toBe(true);
     expect(typeof batchRow?.props.subtitle).toBe('string');
+  });
+
+  it('offers interrupting by speaking only for a recognizer that hears the person while Voice speaks', async () => {
+    const LocalConversationSection = await loadLocalConversationSection();
+    const defaults = readLocalConversationVoiceSettings(voiceSettingsDefaults);
+    const row = async (stt: typeof defaults.stt) => {
+      const voice = createLocalConversationVoice({ stt, tts: { ...defaults.tts, bargeInEnabled: true } });
+      const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={() => {}} />);
+      return screen.findRowByTitle(t('settingsVoice.pages.conversations.interruptTitle'));
+    };
+    const live = await row({ ...defaults.stt, provider: 'local_neural' });
+    expect(live?.props.rightElement?.props).toMatchObject({ value: true });
+    expect(live?.props.rightElement?.props.disabled).not.toBe(true);
+    const batch = await row({ ...defaults.stt, provider: 'happier.voice.openai-compat/stt' });
+    expect(batch?.props.rightElement?.props).toMatchObject({ value: false, disabled: true });
+    expect(batch?.props.subtitle).toBe(t('settingsVoice.pages.conversations.interruptUnsupported'));
   });
 
   it.each(['permissionIntent', 'idleTtlSeconds', 'commitModelId'] as const)(

@@ -1,13 +1,22 @@
 /// <reference types="vite/client" />
 import axios from 'axios';
+import { buildSessionStopHoldV1, writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { sanitizeSessionRuntimeIssueV1, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
+import { createConnectedServiceContinuationMessageDispatcher } from '@/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
+import { buildRuntimeGroupSwitchContinuation } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import * as switchRecovery from '@/daemon/connectedServices/continuation/switchRecovery';
 import { createConnectedServiceProviderActivityProofRecorder } from '@/daemon/connectedServices/recovery/providerActivityProofRecorder';
 import { verifyProviderActivityOutcome } from '@/daemon/connectedServices/recovery/verifyProviderActivityOutcome';
 import { checkRuntimeAuthUsageLimitRecovery } from '@/daemon/connectedServices/runtimeAuth/checkRuntimeAuthUsageLimitRecovery';
 import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
-import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { captureSessionLaunchControlMetadata } from '@/agent/runtime/createSessionMetadata';
+import { readHostedSessionScope, runAddedHostedSession, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readUsageLimitIssueFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
 import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
 import type { MaterializeNextPendingResult } from '@/api/session/sessionClientPort';
 import { readSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -16,8 +25,14 @@ import type { RuntimeAuthRecoveryScheduler } from '@/daemon/connectedServices/ru
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { answerLatestTurnInputsRead, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { encryptSessionPayload, openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
-import { buildUsageLimitIssueFingerprint, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { EventEmitter } from 'node:events';
 import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createStopSession } from '@/daemon/sessions/stopSession';
+import { settleConnectedServiceCredentialDeletion } from '@/daemon/connectedServices/refresh/settleConnectedServiceCredentialDeletion';
+import { legacyPidSessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import type { TrackedSession } from '@/daemon/types';
+import type { HostedSessionEnd } from '@/daemon/sessionHost/daemonSessionHost';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '@/daemon/connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -62,7 +77,7 @@ import {
   type RunnerTerminationEvent,
   type RunnerTerminationOutcome,
 } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
-import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
+import { registerRunnerTerminationHandlers, requestHostedSessionTermination } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import type { RuntimeTurnMessageHandler } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -79,8 +94,7 @@ import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { FeaturesResponseSchema, accountSettingsParse } from '@happier-dev/protocol';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { createAccountEncryptionCurrentnessRequestFixture, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -97,6 +111,9 @@ import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protoc
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
+import { createPublicAcpSession } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { createPublicAcpDiagnostic } from '@/agent/acp/runtime/publicSession/diagnostic';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -238,7 +255,9 @@ describe('runSessionLoopLifecycle presence renewal', () => {
     const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
       mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
-    queue.push({ text: 'Continue the first turn', localId: 'retry-composed-first', userMessageSeq: 1 }, { permissionMode: 'default' });
+    queue.pushIsolate({
+      text: 'Answer the question', localId: 'retry-composed-first', userMessageSeq: 1, continuesTurnId: 'question-before-host-restart',
+    }, { permissionMode: 'default' });
     const fixture = createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createMetadata() });
     const registeredMutations: RegisteredSessionStateFieldMutationV1[] = [];
     const session = Object.assign(fixture, {
@@ -246,7 +265,7 @@ describe('runSessionLoopLifecycle presence renewal', () => {
         registeredMutations.push(mutation);
         fixture.updateMetadata(current => applyRegisteredSessionStateFieldMutationToMetadata(current!, mutation));
       },
-      async enqueueSessionTurnMutation() {},
+      enqueueSessionTurnMutation: vi.fn<NonNullable<SessionLoopLifecycleParams['session']['enqueueSessionTurnMutation']>>(async () => {}),
       async enqueueSessionEventCommitted() { return { persisted: true as const, delivered: false as const }; },
     });
     let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
@@ -291,6 +310,9 @@ describe('runSessionLoopLifecycle presence renewal', () => {
     try {
       await vi.waitFor(() => { expect(listener).toBeTypeOf('function'); expect(stop).toBeTypeOf('function'); });
       await vi.waitFor(() => expect(turnId, JSON.stringify(base.messageBuffer.getMessages())).not.toBe(''));
+      await vi.waitFor(() => expect(session.enqueueSessionTurnMutation).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'begin', turnId, transcriptAnchors: expect.objectContaining({ continuesTurnId: 'question-before-host-restart' }),
+      })));
       emit({ kind: 'turn-progress', turnId });
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(readSharedProgress()).toBeUndefined();
@@ -323,6 +345,12 @@ describe('runSessionLoopLifecycle presence renewal', () => {
       const completedTurnId = turnId;
       queue.push({ text: 'Continue the second turn', localId: 'retry-composed-second', userMessageSeq: 2 }, { permissionMode: 'default' });
       await vi.waitFor(() => expect(turnId).not.toBe(completedTurnId));
+      await vi.waitFor(() => {
+        const begin = session.enqueueSessionTurnMutation.mock.calls.map(([mutation]) => mutation)
+          .find(mutation => mutation.action === 'begin' && mutation.turnId === turnId);
+        expect(begin).toBeDefined();
+        expect(begin).not.toHaveProperty('transcriptAnchors.continuesTurnId');
+      });
       emit({ kind: 'turn-progress', turnId, retry: { attempt: 1, reason: 'rate_limited' } });
       await vi.waitFor(() => expect(readSharedProgress()).toMatchObject({ turnId, attempt: 1 }));
       fixture.updateMetadata(current => writeSessionExplicitStopV1ToMetadata(current!, {
@@ -947,6 +975,146 @@ describe('runSessionLoopLifecycle checkpoint controls', () => {
 });
 
 describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
+  it.each([
+    ['daemon drain', 'fail'],
+    ['cloud Agent during daemon drain', 'fail'],
+    ['idle daemon drain', null],
+    ['credential deletion', 'cancel'],
+    ['host handoff', 'cancel'],
+    ['turn Stop just before daemon drain', 'cancel'],
+    ['standalone terminal SIGTERM', 'cancel'],
+  ] as const)('settles the exact open turn on %s', async (scenario, action) => {
+    const base = createLifecycleParams({ policyAgentId: 'codex' });
+    const standalone = scenario === 'standalone terminal SIGTERM';
+    const terminal = standalone;
+    if (scenario === 'cloud Agent during daemon drain') {
+      Object.assign(base.runtime, { explicitTurnCancellationSupported: false });
+    }
+    const processBoundary = new EventEmitter();
+    const loop = createDeferred<void>();
+    const started = createDeferred<void>();
+    const ended = createDeferred<HostedSessionEnd>();
+    const stopStarted = createDeferred<void>();
+    const releaseAgent = createDeferred<void>();
+    let commandEnded = false;
+    const controls: { stopTurn: Parameters<SessionLoopLifecycleParams['setAbortRequestedCallback']>[0] } = { stopTurn: null };
+    let endSession: NonNullable<TrackedSession['hostedSession']>['end'] | undefined;
+    let emit: RuntimeTurnMessageHandler | undefined;
+    const runtime = base.runtime as unknown as Record<'cancelTurn' | 'subscribeRuntimeEvents', Mock>;
+    runtime.subscribeRuntimeEvents.mockImplementation((handler: RuntimeTurnMessageHandler) => {
+      emit = handler;
+      return () => { emit = undefined; };
+    });
+    runtime.cancelTurn.mockImplementation(async (reason: string) => {
+      if (scenario === 'cloud Agent during daemon drain') return 'runtime_reports_outcome';
+      if (scenario === 'turn Stop just before daemon drain') {
+        if (reason === 'user') stopStarted.resolve();
+        await releaseAgent.promise;
+      }
+      emit?.(canonicalRuntimeEvent({
+        kind: 'turn-cancelled', sessionId: 'session-1', emittedAtMs: 2,
+        turnId: 'turn-1', agentTurnId: 'agent-turn-1', cause: 'providerCancelled',
+      }));
+      return 'runtime_reports_outcome';
+    });
+
+    const pid = process.pid;
+    const key = legacyPidSessionTrackingKey(pid);
+    const tracked: TrackedSessionMap = new Map();
+    const run = () => runSessionLoopLifecycle({
+      ...base, opts: { ...base.opts, startedBy: terminal ? 'terminal' : undefined },
+      setAbortRequestedCallback: callback => { controls.stopTurn = callback; },
+      deps: {
+        ...base.deps,
+        registerRunnerTerminationHandlersFn: options => registerRunnerTerminationHandlers({
+          ...options, process: processBoundary, exit: () => { commandEnded = true; }, sessionExitReport: null,
+        }),
+        runPermissionModePromptLoopFn: async () => {
+          if (scenario !== 'idle daemon drain') emit?.(canonicalRuntimeEvent({
+            kind: 'turn-start', sessionId: 'session-1', emittedAtMs: 1, turnId: 'turn-1', startedBy: 'host',
+          }));
+          started.resolve();
+          await loop.promise;
+        },
+      },
+    });
+    const running = terminal ? run() : runAddedHostedSession({
+      environment: process.env, workingDirectory: process.cwd(),
+      end: exitCode => {
+        commandEnded = true;
+        tracked.delete(key);
+        ended.resolve({ exitCode, signal: null, hostLost: false });
+      },
+    }, () => {
+      const scope = readHostedSessionScope()!;
+      endSession = async stop => {
+        requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM', ...stop });
+        releaseAgent.resolve();
+        return { status: 'termination_requested' };
+      };
+      return run();
+    });
+    onTestFinished(async () => { releaseAgent.resolve(); loop.resolve(); await running; });
+    await started.promise;
+
+    if (terminal) {
+      processBoundary.emit('SIGTERM');
+      await vi.waitFor(() => expect(commandEnded).toBe(true));
+    } else {
+      tracked.set(key, {
+        trackingKey: key, pid, startedBy: 'daemon', happySessionId: 'session-1',
+        hostedSession: {
+          end: endSession!,
+          observesCommandEnd: () => true,
+          observed: ended.promise.then(() => undefined),
+          readReportedExit: () => undefined,
+          hasReportedCommandEnd: () => commandEnded, reportHostMissing: () => {},
+          waitForCommandEnd: async () => { await ended.promise; return true; },
+        },
+      });
+      const stopSession = createStopSession({
+        trackedSessionsByKey: tracked, readHostAttachmentState: async () => ({ status: 'absent' }),
+        waitForTrackedRunnersExit: async () => { throw new Error('Expected the hosted command to settle its own exit'); },
+      });
+      const app = createDaemonControlApp({
+        getChildren: () => [...tracked.values()], machineId: 'machine-1',
+        stopSession: (id, intent, _signal, stop?: { hostStopping?: true }) => stopSession(id, { ...stop, stopIntent: intent }),
+        spawnSession: async () => { throw new Error('Unexpected spawn'); },
+        requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'test-token',
+      });
+      onTestFinished(() => app.close());
+      const stoppingTurn = scenario === 'turn Stop just before daemon drain' ? controls.stopTurn?.() : undefined;
+      if (stoppingTurn) await stopStarted.promise;
+      if (scenario === 'credential deletion') {
+        await settleConnectedServiceCredentialDeletion({
+          binding: { serviceId: 'openai', profileId: 'default' },
+          affectedTargets: [{ pid, agentId: 'codex', sessionId: 'session-1' }],
+          stopSession,
+          isCredentialTargetPresent: () => tracked.has(key),
+        });
+      } else if (scenario === 'host handoff') {
+        // The direct source retirement on handoff passes only the Session id.
+        await expect(stopSession('session-1')).resolves.toMatchObject({ status: 'stopped' });
+      } else {
+        const response = await app.inject({
+          method: 'POST', url: '/stop', headers: { 'x-happier-daemon-token': 'test-token' },
+          payload: { stopSessions: true },
+        });
+        await stoppingTurn;
+        expect(response.json()).toMatchObject({
+          status: 'stopping', sessionResults: [{ sessionId: 'session-1', result: { status: 'stopped' } }],
+        });
+      }
+    }
+    const mutations = vi.mocked(base.session.enqueueSessionTurnMutation).mock.calls.map(([mutation]) => mutation);
+    expect(mutations.filter(mutation => mutation.action === 'fail' || mutation.action === 'cancel'
+      || mutation.action === 'complete')).toEqual(action ? [
+      expect.objectContaining(action === 'fail'
+        ? { action, turnId: 'turn-1', issue: expect.objectContaining({ code: 'session_host_lost' }) }
+        : { action, turnId: 'turn-1', reason: scenario === 'turn Stop just before daemon drain' ? 'user' : 'providerCancelled' }),
+    ] : []);
+  });
+
   it('preserves caller process-lifecycle ownership while exposing canonical explicit stop', async () => {
     const baseParams = createLifecycleParams({ policyAgentId: 'claude' });
     let registration: Parameters<typeof registerRunnerTerminationHandlers>[0] | null = null;
@@ -1457,21 +1625,180 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     await runPromise;
   });
 
+  it.each([['SIGINT', 'user'], ['SIGTERM', 'providerCancelled']] as const)(
+    'settles a standalone terminal turn on %s', async (signal, reason) => {
+      const base = createLifecycleParams({ policyAgentId: 'codex' });
+      const processBoundary = new EventEmitter();
+      const started = createDeferred<void>();
+      const loop = createDeferred<void>();
+      const exited = createDeferred<void>();
+      let emit: RuntimeTurnMessageHandler | undefined;
+      const runtime = base.runtime as unknown as Record<'cancelTurn' | 'subscribeRuntimeEvents', Mock>;
+      runtime.subscribeRuntimeEvents.mockImplementation((handler: RuntimeTurnMessageHandler) => {
+        emit = handler;
+        return () => { emit = undefined; };
+      });
+      runtime.cancelTurn.mockImplementation(async () => {
+        emit?.(canonicalRuntimeEvent({
+          kind: 'turn-cancelled', sessionId: 'session-1', emittedAtMs: 2,
+          turnId: 'turn-1', agentTurnId: 'agent-turn-1', cause: 'providerCancelled',
+        }));
+        return 'runtime_reports_outcome';
+      });
+      const running = runSessionLoopLifecycle({
+        ...base,
+        opts: { ...base.opts, startedBy: 'terminal' },
+        deps: {
+          ...base.deps,
+          registerRunnerTerminationHandlersFn: options => registerRunnerTerminationHandlers({
+            ...options, process: processBoundary, exit: () => { exited.resolve(); }, sessionExitReport: null,
+          }),
+          runPermissionModePromptLoopFn: async () => {
+            emit?.(canonicalRuntimeEvent({
+              kind: 'turn-start', sessionId: 'session-1', emittedAtMs: 1, turnId: 'turn-1', startedBy: 'host',
+            }));
+            started.resolve();
+            await loop.promise;
+          },
+        },
+      });
+      onTestFinished(async () => { loop.resolve(); await running; });
+      await started.promise;
+      processBoundary.emit(signal);
+      await exited.promise;
+      const mutations = vi.mocked(base.session.enqueueSessionTurnMutation).mock.calls.map(([mutation]) => mutation);
+      expect(mutations.filter(mutation => mutation.action === 'fail' || mutation.action === 'cancel'
+        || mutation.action === 'complete')).toEqual([
+        expect.objectContaining({ action: 'cancel', turnId: 'turn-1', reason }),
+      ]);
+    },
+  );
+
+  it.each([
+    ['host shutdown after a person stops the turn', 'user', 'host_shutdown'],
+    ['host shutdown before the native Agent reports an outcome', 'user', 'host_shutdown'],
+    ['a second Stop from an Agent', 'user', 'host_shutdown'],
+    ['killSession from a person', 'user', 'session_closed'],
+    ['killSession from an Agent', 'providerCancelled', 'session_closed'],
+    ['a signed Stop from Home', 'user', 'host_shutdown'],
+    ['a managing Agent Stop from Home', 'providerCancelled', 'host_shutdown'],
+  ] as const)('settles the exact turn on %s and disposes with the Session reason', async (scenario, reason, disposal) => {
+    const base = createLifecycleParams({ policyAgentId: 'codex' });
+    const rpc = new RpcHandlerManager({ scopePrefix: base.session.sessionId, encryptionMode: 'plain' });
+    const disposeExecutionRuns = vi.fn(async () => {});
+    Object.assign(base.session, { rpcHandlerManager: rpc, disposeExecutionRuns });
+    const started = createDeferred<void>();
+    const loop = createDeferred<void>();
+    const firstStopStarted = createDeferred<void>();
+    const releaseFirstStop = createDeferred<void>();
+    let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
+    let emit: RuntimeTurnMessageHandler | undefined;
+    vi.mocked(base.runtime.subscribeRuntimeEvents).mockImplementation(handler => {
+      emit = handler;
+      return () => { emit = undefined; };
+    });
+    let cancellations = 0;
+    vi.mocked(base.runtime.cancelTurn).mockImplementation(async () => {
+      if (++cancellations === 1 && !scenario.startsWith('killSession') && !scenario.endsWith('from Home')) {
+        firstStopStarted.resolve();
+        await releaseFirstStop.promise;
+        return 'runtime_reports_outcome';
+      }
+      if (scenario !== 'host shutdown before the native Agent reports an outcome') {
+        emit?.(canonicalRuntimeEvent({
+          kind: 'turn-cancelled', sessionId: 'session-1', turnId: 'turn-1',
+          emittedAtMs: 2, cause: 'providerCancelled',
+        }));
+      }
+      return 'runtime_reports_outcome';
+    });
+    const running = runSessionLoopLifecycle({
+      ...base,
+      deps: {
+        ...base.deps,
+        registerKillSessionHandlerFn: undefined,
+        registerRunnerTerminationHandlersFn: options => {
+          termination = registerRunnerTerminationHandlers({
+            ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => {},
+          });
+          return termination;
+        },
+        runPermissionModePromptLoopFn: async () => {
+          emit?.(canonicalRuntimeEvent({
+            kind: 'turn-start', sessionId: 'session-1', turnId: 'turn-1', startedBy: 'host', emittedAtMs: 1,
+          }));
+          started.resolve();
+          await loop.promise;
+        },
+      },
+    });
+    try {
+      await started.promise;
+      if (scenario.startsWith('killSession')) {
+        const verifiedPeerAuthority = scenario === 'killSession from a person' ? 'present_user' : 'account_automation';
+        await expect(rpc.invokeLocal(RPC_METHODS.KILL_SESSION, {}, { verifiedPeerAuthority }))
+          .resolves.toEqual({ status: 'requested' });
+      } else if (scenario.endsWith('from Home')) {
+        const manager = { kind: 'session' as const, sessionId: 'lead' };
+        const written = buildSessionStopHoldV1({ rawSession: { id: base.session.sessionId },
+          stopIntent: 'explicit_stop', requestId: 'signed-request', requestedAtMs: Date.now(),
+          ...(scenario === 'a signed Stop from Home' ? { executionAuthority: 'present_user' as const } : {
+            actionContext: { surface: 'agent' as const, authority: 'account_automation' as const,
+              actionCaller: { ...manager, starterDepth: 0, turnDepth: 0 } }, admittedSessionCaller: manager,
+          }),
+        });
+        if (written.kind !== 'hold') throw new Error('Expected the Home Stop hold');
+        vi.mocked(base.session.getMetadataSnapshot).mockReturnValue(
+          writeSessionExplicitStopV1ToMetadata(base.session.getMetadataSnapshot() ?? createMetadata(), written.stop),
+        );
+        termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
+      } else {
+        const stop = rpc.invokeLocal('abort', {}, { verifiedPeerAuthority: 'present_user' });
+        await firstStopStarted.promise;
+        if (scenario === 'a second Stop from an Agent') {
+          await rpc.invokeLocal('abort', {}, { verifiedPeerAuthority: 'account_automation' });
+        }
+        termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM', hostStopping: true });
+        releaseFirstStop.resolve();
+        await stop;
+      }
+      await termination!.whenTerminated;
+      expect(vi.mocked(base.session.enqueueSessionTurnMutation).mock.calls.map(([mutation]) => mutation)
+        .filter(mutation => mutation.action === 'cancel' || mutation.action === 'fail')).toEqual([
+        expect.objectContaining({ action: 'cancel', turnId: 'turn-1', reason }),
+      ]);
+      expect(disposeExecutionRuns).toHaveBeenCalledExactlyOnceWith(disposal);
+    } finally {
+      releaseFirstStop.resolve();
+      termination?.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
+      loop.resolve();
+      await running;
+    }
+  });
+
   // Claude and Codex say only that their turn was cancelled, never by whom.
   it.each([
-    ["a person's Stop from the Processes page, in a shared host", { stoppedByPerson: true }, false, 'user'],
-    ["a person's Stop from the Processes page, in a process of its own", {}, true, 'user'],
-    ['a restart or a cleanup', {}, false, 'providerCancelled'],
-    ["the Session's own Stop", null, false, 'user'],
-  ] as const)('records who stopped the answer: %s', async (_label, signal, toldBefore, cause) => {
+    ["a person's Stop from the Processes page, in a shared host", { stoppedByPerson: true }, false, 'user', undefined, undefined],
+    ["a person's Stop from the Processes page, in a process of its own", {}, true, 'user', undefined, undefined],
+    ['a restart or a cleanup', {}, false, 'providerCancelled', undefined, undefined],
+    ["a managing Agent's Stop of its helper", {}, false, 'providerCancelled', 'providerCancelled', 'lead-session'],
+    ['the provider says user during computer retirement', {}, false, 'providerCancelled', 'user', undefined],
+    ["the Session's own Stop", null, false, 'user', undefined, undefined],
+  ] as const)('records who stopped the answer: %s', async (_label, signal, toldBefore, cause, providerCause = 'providerCancelled', managerSessionId) => {
     const base = createLifecycleParams({ policyAgentId: 'codex' });
     Object.assign(base.session, { wasStoppedByPerson: () => toldBefore });
+    if (managerSessionId) {
+      const metadata = writeSessionExplicitStopV1ToMetadata(createMetadata(), {
+        v: 1, cause: 'explicit_stop', requestId: 'managed-stop', requestedAtMs: 1, managerSessionId,
+      });
+      Object.assign(base.session, { getMetadataSnapshot: () => metadata });
+    }
     let emit: RuntimeTurnMessageHandler | null = null;
     const runtime = base.runtime as unknown as Record<'cancelTurn' | 'subscribeRuntimeEvents', ReturnType<typeof vi.fn>>;
     runtime.subscribeRuntimeEvents.mockImplementation((handler: RuntimeTurnMessageHandler) => { emit = handler; return () => undefined; });
     runtime.cancelTurn.mockImplementation(async () => {
       emit?.(canonicalRuntimeEvent({ kind: 'turn-cancelled', sessionId: 'session-1', emittedAtMs: 2,
-        turnId: 'turn-1', agentTurnId: 'agent-turn-1', cause: 'providerCancelled' }));
+        turnId: 'turn-1', agentTurnId: 'agent-turn-1', cause: providerCause }));
     });
     let abort: (() => void | Promise<void>) | null = null;
     let onTerminate: ((event: RunnerTerminationEvent, outcome: RunnerTerminationOutcome) => void | Promise<void>) | null = null;
@@ -1498,6 +1825,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     } else await abort!();
     loop.resolve();
     await running;
+    if (managerSessionId) expect(base.session.settleExplicitStopTurn).not.toHaveBeenCalled();
     expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body)
       .filter(body => body.type === 'turn_cancelled')).toEqual([{ type: 'turn_cancelled', id: 'agent-turn-1', cause }]);
   });
@@ -1834,8 +2162,10 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
             : null,
       },
     }));
+    const onPersonStoppedTurn = vi.fn();
     const params: SessionLoopLifecycleParams = {
       ...baseParams,
+      onPersonStoppedTurn,
       opts: {
         ...baseParams.opts,
         startedBy: 'daemon',
@@ -1866,6 +2196,9 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     };
 
     await runSessionLoopLifecycle(params);
+
+    // The turn that asked and waits was not stopped by the person, so their answer isn't held back.
+    expect(onPersonStoppedTurn).toHaveBeenCalledTimes(outcome === 'other-question' ? 1 : 0);
 
     await vi.waitFor(() => expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenCalledTimes(2));
     expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenNthCalledWith(1, {
@@ -2082,6 +2415,188 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
         action: 'complete',
       },
     );
+  });
+});
+
+describe('foreground quiet at real ACP prompt delivery', () => {
+  it.each(['silent', 'interrupt', 'progress', 'refused', 'ended'] as const)('handles the %s ACP case', async scenario => {
+    const registry = await pluginReloadController.acquireRuntimeRegistry({
+      resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({
+        contributes: getResolvedContributionRegistry(), pluginIds: [],
+      }),
+    });
+    onTestFinished(() => registry.release());
+    const dir = await mkdtemp(join(tmpdir(), 'quiet-acp-'));
+    const lifetime = new AbortController();
+    onTestFinished(async () => { lifetime.abort(); await rm(dir, { recursive: true, force: true }); });
+    const script = writeAcpTestAgentScript({
+      dir, fileName: 'quiet-agent.mjs', source: String.raw`
+        import { existsSync, watch, writeFileSync } from 'node:fs';
+        import { createInterface } from 'node:readline';
+        const dir = process.argv[2];
+        const send = payload => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...payload }) + '\n');
+        let pending;
+        let count = 0;
+        const watcher = watch(dir, (event, file) => {
+          if (event !== 'rename' || pending === undefined || !existsSync(dir + '/' + file)) return;
+          if (file === 'speak') {
+            send({ method: 'session/update', params: { sessionId: 'provider-session', update: {
+              sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'First words' },
+            } } });
+          } else if (file === 'finish') {
+            send({ id: pending, result: { stopReason: 'end_turn' } });
+            pending = undefined;
+          }
+        });
+        try {
+          for await (const line of createInterface({ input: process.stdin })) {
+            const request = JSON.parse(line);
+            if (request.method === 'initialize') {
+              send({ id: request.id, result: { protocolVersion: 1, agentInfo: { name: 'quiet-fixture', version: '1' }, agentCapabilities: {} } });
+            } else if (request.method === 'session/new') {
+              send({ id: request.id, result: { sessionId: 'provider-session' } });
+            } else if (request.method === 'session/prompt') {
+              writeFileSync(dir + '/prompt-' + ++count, '');
+              if (process.argv[3] === 'refused') send({ id: request.id, error: { code: -32602, message: 'Refused prompt' } });
+              else pending = request.id;
+            } else if (request.method === 'session/cancel') {
+              const cancelled = pending;
+              pending = undefined;
+              setTimeout(() => {
+                if (cancelled !== undefined) send({ id: cancelled, result: { stopReason: 'cancelled' } });
+              }, 50);
+            }
+          }
+        } finally {
+          watcher.close();
+        }
+      `,
+    });
+    const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+    const interval = 1_000;
+    const commit = vi.mocked(base.session.enqueueAgentMessageCommitted!);
+    const session = Object.assign(base.session, {
+      getMetadataSnapshot: () => ({ ...createMetadata(), path: dir, tellLeadWhenQuietAfterMs: interval }),
+      hasSessionManager: () => true,
+      getServerIdentityId: () => 'server-1',
+      isForegroundTurnWaitingForPerson: () => false,
+      getAgentStateRequestStore: () => null,
+    });
+    const quiet = () => commit.mock.calls.flatMap(([, body]) => body.type === 'helper-quiet-v1' ? [body] : []);
+    const declaration = readAgentCatalogSnapshot().agentDefinitionsById.get('codex');
+    if (!declaration?.richDefinition || !declaration.pluginId) throw new Error('Missing Codex Agent declaration');
+    const publications = createNativeAgentSessionPublications({
+      agentId: declaration.id, session, signal: lifetime.signal,
+      isCurrent: () => !lifetime.signal.aborted, supportsInFlightSteer: false,
+    });
+    const dependencies = {
+      pluginId: declaration.pluginId, agentId: declaration.id, signal: lifetime.signal,
+      isCurrent: () => !lifetime.signal.aborted,
+      systemTools: { resolve: async () => ({ toolId: 'quiet-fixture', launch: { kind: 'binary' as const, executablePath: process.execPath, args: [script, dir, scenario] } }) },
+      interactions: { async request() { throw new Error('Unexpected interaction'); } },
+      media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+      models: publications.services.models, modes: publications.services.modes,
+    };
+    const contextFixture = createAcpSessionRuntimeContextFixture({
+      agent: declaration.richDefinition.definition, pluginId: declaration.pluginId,
+      publications, session, sessionId: session.sessionId, directory: dir,
+      signal: lifetime.signal, services: createUnavailablePluginServices(),
+      protocols: { acp: { open: (request, options) => createPublicAcpSession(request, options, dependencies) } },
+    });
+    const opened = await createPublicAcpSession({ kind: 'create', sessionId: session.sessionId, cwd: dir }, {
+      transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'quiet-fixture' }, timeouts: { initializeMs: 5_000, idleMs: 60_000 } },
+    }, dependencies);
+    if (!opened.cancel) throw new Error('Missing ACP cancellation');
+    const runtime = openAgentRuntime(opened, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+      context: contextFixture.context, cwd: dir, connectedAccounts: [],
+      capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+      cancellation: { declared: true, cancel: opened.cancel.bind(opened) },
+      configuration: { declared: false }, compaction: { capability: null },
+    }, publications);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const unsubscribe = runtime.subscribeRuntimeEvents(event => events.push(event));
+    let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
+    let interrupt: ((inputIds?: readonly string[]) => void | Promise<void>) | null = null;
+    const queue = base.permissionModeState.messageQueue;
+    const send = (n: number) => queue.pushIsolate({
+      text: `Prompt ${n}`, localId: `quiet-input-${n}`, userMessageSeq: n,
+    }, { permissionMode: 'default' });
+    // The subprocess uses real time. Polling its receipts must leave the fake deadline clock alone.
+    const pollWithClockStopped = { interval: 0 };
+    const waitForPrompt = (n: number) => expect.poll(async () =>
+      await readFile(join(dir, `prompt-${n}`), 'utf8').then(() => true, () => false),
+      pollWithClockStopped,
+    ).toBe(true);
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const running = runSessionLoopLifecycle({
+      ...base, session, runtime, hookRuntime: runtime, runtimeDirectory: dir,
+      config: { ...base.config, startRuntimeBeforeFirstPrompt: true, lifecycleHooks: { createCheckpointLifecycle: () => ({}) } },
+      setAbortRequestedCallback: callback => { interrupt = callback; },
+      deps: { ...base.deps, registerRunnerTerminationHandlersFn: options => {
+        const handlers = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller',
+          sessionExitReport: null, exit: () => undefined });
+        terminate = handlers.requestTermination;
+        return handlers;
+      } },
+    });
+    try {
+      send(1);
+      await waitForPrompt(1);
+      if (scenario === 'refused') {
+        await expect.poll(() => runtime.readActiveTurnAdmissionWitness?.(), pollWithClockStopped).toBeNull();
+        await vi.advanceTimersByTimeAsync(interval * 2);
+        expect(quiet()).toEqual([]);
+        return;
+      }
+      const firstTurn = runtime.readActiveTurnAdmissionWitness?.()?.turnId;
+      expect(firstTurn).toBeDefined();
+      let expectedTurn = firstTurn;
+      expect(events.some(event => event.kind === 'input-accepted' || event.kind === 'turn-start')).toBe(false);
+      if (scenario === 'interrupt') {
+        await vi.advanceTimersByTimeAsync(interval / 2);
+        if (!interrupt) throw new Error('Missing foreground interrupt handler');
+        await (interrupt as (ids: readonly string[]) => Promise<void>)(['quiet-input-2']);
+        send(2);
+        await waitForPrompt(2);
+        expectedTurn = runtime.readActiveTurnAdmissionWitness?.()?.turnId;
+        expect(expectedTurn).toBeDefined();
+        expect(expectedTurn).not.toBe(firstTurn);
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', turnId: firstTurn }));
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'turn-start', turnId: expectedTurn }));
+      } else if (scenario === 'progress') {
+        await vi.advanceTimersByTimeAsync(interval / 2);
+        await writeFile(join(dir, 'speak'), '');
+        await expect.poll(() => events.some(event => event.kind === 'message-delta' && event.text === 'First words'), pollWithClockStopped).toBe(true);
+      } else if (scenario === 'ended') {
+        await writeFile(join(dir, 'finish'), '');
+        await expect.poll(() => events.some(event => event.kind === 'turn-complete'), pollWithClockStopped).toBe(true);
+        await vi.advanceTimersByTimeAsync(interval * 2);
+        expect(quiet()).toEqual([]);
+        return;
+      }
+      await vi.advanceTimersByTimeAsync(interval - 1);
+      expect(quiet()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(quiet()).toEqual([expect.objectContaining({ requester: expect.objectContaining({ requestRef: expectedTurn }),
+        quietV1: { elapsedMs: interval } })]);
+      await vi.advanceTimersByTimeAsync(interval);
+      expect(quiet()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      const activeTurn = runtime.readActiveTurnAdmissionWitness?.()?.turnId;
+      try {
+        if (activeTurn) {
+          await writeFile(join(dir, 'finish'), '');
+          await expect.poll(() => events.some(event =>
+            event.kind === 'turn-complete' && event.turnId === activeTurn)).toBe(true);
+        }
+      } finally {
+        terminate?.({ kind: 'killSession' });
+        await running;
+        unsubscribe();
+        await contextFixture.dispose();
+      }
+    }
   });
 });
 
@@ -2642,9 +3157,6 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
   });
 
   it.each(['native', 'http'] as const)('settles a %s Browser tool when the real host Stop cancels its containing turn', async entrypoint => {
-    // Session policy must retain its reviewed waiver despite the launching
-    // process's standalone CLI policy.
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {} }));
     const lease = await pluginReloadController.acquireRuntimeRegistry({
       resolveRuntimeRegistry: async () => await resolveExecutablePluginRuntimeRegistry({
         contributes: getResolvedContributionRegistry(), pluginIds: [],
@@ -3207,16 +3719,16 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     }
   });
 
-  it.each(['no-partial', 'committed-partial'] as const)('lets canonical runtime cancellation retain exact reply custody without an abort-side duplicate (%s)', async partial => {
+  it.each(['no-partial', 'streamed-partial', 'undelivered-partial', 'committed-partial'] as const)('publishes the available partial reply with the first cancellation (%s)', async partial => {
     const baseParams = createLifecycleParams({ policyAgentId: 'codex' });
     // The provider and acknowledged transcript transport are the boundaries;
     // Stop, ordered transcript projection and terminal mutation stay real.
     const partialSeq = 42;
     Object.assign(baseParams.session, {
-      getLastObservedMessageSeq: () => partial === 'committed-partial' ? partialSeq : 40,
+      getLastObservedMessageSeq: () => partial === 'no-partial' ? 40 : partialSeq,
       getCommittedUserMessageSeq: (localId: string) => localId === 'original-addressed-question' ? 40 : null,
       enqueueAgentMessageCommitted: vi.fn<NonNullable<SessionLoopLifecycleParams['session']['enqueueAgentMessageCommitted']>>(async (_provider, body) => ({
-        persisted: true as const, delivered: true as const,
+        persisted: true as const, delivered: !(body.type === 'message' && partial === 'undelivered-partial'),
         committedSequence: body.type === 'message' ? partialSeq : partialSeq + 1,
       })),
     });
@@ -3264,6 +3776,13 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             turnId: 'turn-1', messageId: 'exact-stopped-partial', role: 'assistant',
             text: 'The stopped turn retained this partial answer',
           }));
+          if (partial === 'streamed-partial' || partial === 'undelivered-partial') {
+            runtimeEventHandler?.(canonicalRuntimeEvent({
+              kind: 'message-delta', sessionId: 'session-1', emittedAtMs: 1, turnId: 'turn-1',
+              messageId: 'exact-stopped-partial', channel: 'assistant',
+              text: 'The stopped turn retained this partial answer',
+            }));
+          }
           await abortRequested?.();
         }),
       },
@@ -3284,18 +3803,133 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     const mutations = vi.mocked(baseParams.session.enqueueSessionTurnMutation!).mock.calls.map(([mutation]) => mutation);
     const cancel = mutations.find(mutation => mutation.action === 'cancel');
     expect(cancel).toMatchObject({ action: 'cancel', turnId: 'turn-1' });
-    // Earlier append_transcript_anchors is equally valid custody. Inspect the
-    // complete emitted turn history, not one incidental terminal packet shape.
-    const retainedResultSeqs = mutations.flatMap(mutation =>
+    // Home can settle a waiting Ask on its first cancellation witness. Its
+    // exact partial must already be a turn anchor by then.
+    expect(mutations.filter(mutation => mutation.action === 'cancel')).toHaveLength(1);
+    const retainedResultSeqs = mutations.slice(0, mutations.indexOf(cancel!)).flatMap(mutation =>
       'turnId' in mutation && mutation.turnId === 'turn-1'
         && 'transcriptAnchors' in mutation && typeof mutation.transcriptAnchors?.finalAssistantMessageSeq === 'number'
         ? [mutation.transcriptAnchors.finalAssistantMessageSeq] : []);
-    if (partial === 'committed-partial') {
-      expect(commits.some(([, body, options]) => body.type === 'message'
-        && options.localId === 'exact-stopped-partial')).toBe(true);
-      expect(retainedResultSeqs).toContain(partialSeq);
+    if (partial === 'committed-partial' || partial === 'streamed-partial') {
+      expect(commits.some(([, body]) => body.type === 'message'
+        && body.message === 'The stopped turn retained this partial answer')).toBe(true);
+      expect(retainedResultSeqs).toEqual([partialSeq]);
     } else {
       expect(retainedResultSeqs).toEqual([]);
+    }
+  });
+
+  it.each(['next-input', 'session-close'] as const)('keeps Stop responsive with an unacknowledged foreground write (%s)', async afterStop => {
+    const base = createLifecycleParams({ policyAgentId: 'codex', runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+    const { session } = base;
+    const rpc = new RpcHandlerManager({ scopePrefix: session.sessionId, encryptionMode: 'plain' });
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+      mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
+    let writeStarted = false;
+    const homeAcknowledgement = createDeferred<boolean>();
+    let writeSettled = false;
+    let closeRetiredPendingWrite = false;
+    let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    const deliveries: (readonly string[])[] = [];
+    const nativeStops: string[] = [];
+    const provider: AgentSessionRuntime = {
+      async send(request) {
+        deliveries.push(request.inputIds);
+        const { turnId } = request.delivery;
+        listener?.(canonicalRuntimeEvent({ kind: 'input-accepted', sessionId: session.sessionId,
+          inputIds: request.inputIds, delivery: request.delivery, emittedAtMs: 1 }));
+        listener?.(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: session.sessionId, turnId, emittedAtMs: 1 }));
+        if (request.inputIds.includes('first-input')) {
+          listener?.(canonicalRuntimeEvent({ kind: 'transcript-message-committed', sessionId: session.sessionId,
+            turnId, messageId: 'partial-answer', role: 'assistant', text: 'Partial answer awaiting Home', emittedAtMs: 2 }));
+        }
+        return { status: 'admitted' };
+      },
+      watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+      dispose() {},
+    };
+    const runtime = openAgentRuntime(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+      context: {} as AgentSessionRuntimeContext, cwd: '/workspace', connectedAccounts: [],
+      capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+      cancellation: { declared: true, cancel: async ({ turnId }) => {
+        nativeStops.push(turnId);
+        listener?.(canonicalRuntimeEvent({ kind: 'turn-cancelled', sessionId: session.sessionId, turnId, cause: 'user', emittedAtMs: 3 }));
+        return { status: 'requested', turnId, outcomeReportedByRuntime: true };
+      } },
+      configuration: { declared: false }, compaction: { capability: null },
+    });
+    const cancelMutations = () => vi.mocked(session.enqueueSessionTurnMutation!).mock.calls
+      .map(([mutation]) => mutation).filter(mutation => mutation.action === 'cancel');
+    const cancelsAtClose: string[][] = [];
+    Object.assign(session, {
+      rpcHandlerManager: rpc,
+      enqueueAgentMessageCommitted: vi.fn<NonNullable<SessionLoopLifecycleParams['session']['enqueueAgentMessageCommitted']>>(async (_provider, body) => {
+        if (body.type !== 'message') return { persisted: true, delivered: true, committedSequence: 43 };
+        writeStarted = true;
+        const delivered = await homeAcknowledgement.promise;
+        writeSettled = true;
+        return { persisted: true, delivered, ...(delivered ? { committedSequence: 42 } : {}) };
+      }),
+      // A disconnected SessionClient retires pending delivery in prepareForClose.
+      // At the transport boundary the local journal still has the text, but no Home sequence.
+      prepareForClose: vi.fn(() => {
+        if (writeStarted && !writeSettled) closeRetiredPendingWrite = true;
+        homeAcknowledgement.resolve(false);
+      }),
+      endSessionAndClose: vi.fn(async () => {
+        cancelsAtClose.push(cancelMutations().map(mutation => mutation.turnId ?? 'no-turn'));
+      }),
+    });
+    let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
+    let readTurnSignal: (() => AbortSignal) | undefined;
+    const running = runSessionLoopLifecycle({ ...base, runtime, hookRuntime: runtime,
+      permissionModeState: { ...base.permissionModeState, messageQueue: queue },
+      setAbortRequestedCallback: (_callback, signalReader) => { readTurnSignal = signalReader; },
+      deps: { ...base.deps, registerRunnerTerminationHandlersFn: options => {
+        termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined });
+        return termination;
+      } },
+    });
+    try {
+      queue.push({ text: 'Start a reply', localId: 'first-input', userMessageSeq: 40 }, { permissionMode: 'default' });
+      await vi.waitFor(() => expect(deliveries).toEqual([['first-input']]));
+      await vi.waitFor(() => expect(rpc.hasHandler('abort')).toBe(true));
+      // The write is entered at the Session transport before Stop is requested.
+      await vi.waitFor(() => expect(writeStarted).toBe(true));
+      const stoppedSignal = readTurnSignal?.();
+      let stopReply: unknown;
+      const stopping = rpc.invokeLocal('abort', {}, { rpcContext: { callerAuthority: 'present_user' } })
+        .then(value => { stopReply = value; });
+      void stopping.catch(() => undefined);
+      await vi.waitFor(() => expect(nativeStops).toHaveLength(1));
+      expect(stoppedSignal?.aborted).toBe(true);
+      await vi.waitFor(() => expect(stopReply).toEqual({ requested: true }));
+      expect(writeSettled).toBe(false);
+      const stoppedTurnId = nativeStops[0];
+      if (afterStop === 'session-close') {
+        // The outstanding ACK is never supplied. Close retires delivery and drains one cancel.
+        termination!.requestTermination({ kind: 'killSession', stoppedByPerson: true });
+        await vi.waitFor(() => expect(cancelsAtClose).toEqual([[stoppedTurnId]]));
+        await expect(termination!.whenTerminated).resolves.toMatchObject({
+          event: { kind: 'killSession', stoppedByPerson: true },
+          outcome: { exitCode: 0 },
+        });
+        expect(closeRetiredPendingWrite).toBe(true);
+        expect(cancelMutations()).toEqual([expect.objectContaining({ turnId: stoppedTurnId })]);
+      } else {
+        queue.push({ text: 'Try the next message', localId: 'next-input', userMessageSeq: 45 }, { permissionMode: 'default' });
+        // A queued message still observes the host's existing transcript settlement boundary.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(deliveries).toEqual([['first-input']]);
+        expect(writeSettled).toBe(false);
+        homeAcknowledgement.resolve(true);
+        await vi.waitFor(() => expect(deliveries).toEqual([['first-input'], ['next-input']]));
+        expect(cancelMutations()).toEqual([expect.objectContaining({ turnId: stoppedTurnId })]);
+      }
+    } finally {
+      homeAcknowledgement.resolve(false);
+      termination?.requestTermination({ kind: 'killSession' });
+      await running;
     }
   });
 
@@ -4413,7 +5047,11 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: false },
+    { connected: true, acceptsFailure: true, recoveryUnavailable: false, refusalClock: 'recorded' },
+    { connected: true, acceptsFailure: true, recoveryUnavailable: false, refusalClock: 'absent' },
     { connected: true, acceptsFailure: true, recoveryUnavailable: false, waiting: true },
+    ...(['stalled reply', 'normal reply', 'pool exhausted'] as const).map(poolRecovery =>
+      ({ connected: true, acceptsFailure: true, recoveryUnavailable: false, waiting: true, poolRecovery })),
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, foreground: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, foreground: true, deferredRestart: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, gateway: true, waiting: true },
@@ -4423,16 +5061,17 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     ...(['claude', 'codex'] as const).map(singleAccount =>
       ({ connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, singleAccount, restoredCredit: true })),
   ] as const)('reports valid quota evidence only after the host accepts its failed turn (%j)', async (scenario) => {
-    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, directShare, nativeSignIn, singleAccount, encryptionMode, restoredCredit } =
+    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, directShare, nativeSignIn, singleAccount, encryptionMode, restoredCredit, refusalClock, poolRecovery } =
       { unnamed: false, wrappedBilling: false, gateway: false, waiting: false, foreground: false, deferredRestart: false, signInRefusal: undefined,
-        structuredStatus: undefined, directShare: false, nativeSignIn: undefined, singleAccount: undefined, encryptionMode: 'plain' as const, restoredCredit: false, ...scenario };
-    const nativeAgent = nativeSignIn?.agent ?? singleAccount;
+        structuredStatus: undefined, directShare: false, nativeSignIn: undefined, singleAccount: undefined, encryptionMode: 'plain' as const, restoredCredit: false, refusalClock: undefined, poolRecovery: undefined, ...scenario };
+    const nativeAgent = nativeSignIn?.agent ?? singleAccount ?? (refusalClock ? 'claude' : undefined);
     const serviceId = nativeAgent === 'claude' ? restoredCredit ? 'happier.agent.claude/anthropic' : 'happier.agent.claude/claude-subscription'
       : nativeAgent === 'codex' ? restoredCredit ? 'happier.voice.openai/openai' : 'happier.agent.codex/openai-codex'
         : 'happier.agent.antigravity/antigravity-account';
     const sessionId = singleAccount ? 'c123456789012345678901234' : 'session-1';
     let nowMs = Date.now();
     const resetAtMs = nowMs + 120_000;
+    const providerRefusedAt = refusalClock === 'recorded' ? nowMs - 200 : null;
     const apiKeySelection = { kind: 'profile', serviceId, profileId: 'selected-profile',
       credentialRevision: 'csr_abcdefghijklmnopqrstuv' } as const;
     const apiKeySelectionsRaw = serializeConnectedServiceChildSelectionValues([apiKeySelection]) ?? '';
@@ -4497,16 +5136,14 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         let wakePending: ((changed: boolean) => void) | undefined;
         let pendingChanged = false;
         let committedWaitCount = 0;
+        let activeProfile = 'selected-profile';
+        const providerWrites: string[] = [];
+        const pendingAtHomeForPool: (typeof waitingInputs[number] & { priority?: true })[] = [];
+
         let latestInput = { localId: 'quota-input', text: 'Continue' };
-        const arrivedBeforeWait = new Date(nowMs - 1);
-        const arrival = new Map<string, Date>();
         const refuse = new Set(['quota-input', 'more-questions', 'waiting-next-1']);
         const presentReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'session-guest',
           sessionRelationship: 'sharedEditor', verifiedPresentUser: true } as const;
-        const appReceipt = { v: 1, issuer: 'authenticatedMachine', verifiedPresentUser: true,
-          actorAccountId: 'session-owner', sessionRelationship: 'owner',
-          admittedTarget: { homeId: 'home', accountId: 'session-owner', sessionId,
-            machineId: 'machine', installationId: 'installation' } } as const;
         const nextWaitingInputs = [
           { text: 'Next question 1', localId: 'waiting-next-1', userMessageSeq: 6 },
           { text: 'Next question 2', localId: 'waiting-next-2', userMessageSeq: 7 },
@@ -4515,19 +5152,48 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           if (wakePending) wakePending(true);
           else pendingChanged = true;
         };
+        if (poolRecovery) {
+          // The Pending rows and terminal provider are external boundaries. Use Home's
+          // real selector for the head and the exhausted-pool hold.
+          const [loadHomeClaim] = Object.values(import.meta.glob<{
+            selectPendingProviderInvocation(input: {
+              rows: readonly { localId: string; position: number; messageRole: 'user'; requestedAction: { v: 1; kind: 'enqueue' | 'send_now' } }[];
+              foregroundState: 'ready'; deliveryTiming: 'after_foreground_ready'; readRuntimeActivity: () => 'idle';
+              explicitActionsOnly?: 'waiting_for_quota_reset';
+            }): Readonly<{ localId: string }> | Readonly<{ deferredReason: string }>;
+          }>('../../../../../../../apps/server/sources/app/session/pending/selectPendingProviderInvocation.ts'));
+          const { selectPendingProviderInvocation } = await loadHomeClaim();
+          base.session.materializeNextPendingMessageSafely = async () => {
+            const selection = selectPendingProviderInvocation({
+              rows: pendingAtHomeForPool.map((input, position) => ({ ...input, position, messageRole: 'user',
+                requestedAction: { v: 1, kind: input.priority ? 'send_now' : 'enqueue' },
+              })),
+              foregroundState: 'ready', deliveryTiming: 'after_foreground_ready', readRuntimeActivity: () => 'idle',
+              explicitActionsOnly: activeProfile === 'selected-profile' ? 'waiting_for_quota_reset' : undefined,
+            });
+            if ('deferredReason' in selection) {
+              if (selection.deferredReason === 'no_pending') return { type: 'no_pending' };
+              expect(selection.deferredReason).toBe('waiting_for_quota_reset');
+              waitingDeferredByHome = true;
+              return { type: 'deferred', reason: 'waiting_for_quota_reset' };
+            }
+            const [next] = pendingAtHomeForPool.splice(pendingAtHomeForPool.findIndex(input => input.localId === selection.localId), 1);
+            queue.pushIsolate(next!, { permissionMode: 'default' });
+            return { type: 'materialized', localId: next!.localId, seq: next!.userMessageSeq, content: next!.text };
+          };
+        }
         if (singleAccount) {
           // Resolve Home's source with Vitest so its imports keep Home's alias scope.
           const [loadHomeClaim] = Object.values(import.meta.glob<{
-            readPendingQuotaWait(wait: { armed: boolean; dueAtMs: number | null } | undefined,
-              issue: SessionRuntimeIssueV1 | null): Readonly<{ retryAfter: Date | null }> | null;
+            holdsPendingSessionInput(wait: { armed: boolean; dueAtMs: number | null } | undefined,
+              issue: SessionRuntimeIssueV1 | null): boolean;
             selectPendingProviderInvocation(input: {
-              rows: readonly { localId: string; position: number; messageRole: 'user'; createdAt: Date;
-                inputAdmissionReceipt: typeof presentReceipt | typeof appReceipt; requestedAction: { v: 1; kind: 'enqueue' } }[];
+              rows: readonly { localId: string; position: number; messageRole: 'user'; requestedAction: { v: 1; kind: 'enqueue' } }[];
               foregroundState: 'ready'; deliveryTiming: 'after_foreground_ready'; readRuntimeActivity: () => 'idle';
-              explicitActionsOnly?: 'waiting_for_quota_reset'; quotaRetryAfter?: Date;
+              explicitActionsOnly?: 'waiting_for_quota_reset';
             }): Readonly<{ localId: string }> | Readonly<{ deferredReason: string }>;
           }>('../../../../../../../apps/server/sources/app/session/pending/selectPendingProviderInvocation.ts'));
-          const { readPendingQuotaWait, selectPendingProviderInvocation } = await loadHomeClaim();
+          const { holdsPendingSessionInput, selectPendingProviderInvocation } = await loadHomeClaim();
           // Simulate the Home boundary for ordinary Pending claims. The runner must
           // wait for the real daemon reply before it can even attempt one.
           Object.assign(base.session, {
@@ -4551,19 +5217,16 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
               },
             } : {}),
             materializeNextPendingMessageSafely: async (): Promise<MaterializeNextPendingResult> => {
-              const quotaWait = readPendingQuotaWait(
+              const quotaWait = holdsPendingSessionInput(
                 homeWait && { armed: homeWait.status === 'armed', dueAtMs: homeWait.dueAtMs },
                 SessionRuntimeIssueV1Schema.safeParse(rawSession.lastRuntimeIssue).data ?? null,
               );
               const selection = selectPendingProviderInvocation({
                 rows: pendingAtHome.map((input, position) => ({ ...input, position, messageRole: 'user',
-                  createdAt: arrival.get(input.localId) ?? arrivedBeforeWait,
-                  inputAdmissionReceipt: input.localId === 'after-credit' ? appReceipt : presentReceipt,
                   requestedAction: { v: 1, kind: 'enqueue' },
                 })),
                 foregroundState: 'ready', deliveryTiming: 'after_foreground_ready', readRuntimeActivity: () => 'idle',
                 explicitActionsOnly: quotaWait ? 'waiting_for_quota_reset' : undefined,
-                quotaRetryAfter: quotaWait?.retryAfter ?? undefined,
               });
               if ('deferredReason' in selection) {
                 if (selection.deferredReason === 'no_pending') return { type: 'no_pending' };
@@ -4686,6 +5349,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         const provider: AgentSessionRuntime = {
           async send(request) {
             const inputId = request.inputIds[0]!;
+            if (poolRecovery) providerWrites.push(...request.inputIds.map(id => activeProfile + ':' + id));
             if (restoredCredit && inputId !== 'quota-input') deliveredWaitingInputs.push(...request.inputIds);
             if (waiting && (restoredCredit ? !refuse.has(inputId) : inputId !== 'quota-input')) {
               if (!restoredCredit) deliveredWaitingInputs.push(...request.inputIds);
@@ -4709,7 +5373,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
               pendingAtHome.push(...nextWaitingInputs);
             } else if (inputId === nextWaitingInputs[0]!.localId) {
               latestInput = nextWaitingInputs[0]!;
-            } else if (singleAccount) pendingAtHome.push(...waitingInputs);
+            } else if (poolRecovery) pendingAtHomeForPool.push(...waitingInputs);
+            else if (singleAccount) pendingAtHome.push(...waitingInputs);
             else if (waiting) {
               for (const input of waitingInputs) queue.pushIsolate(input, { permissionMode: 'default' });
             }
@@ -4731,7 +5396,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                 failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: structuredStatus },
               }) : {
                 code: 'provider_usage_limit', severity: 'error', message: 'Usage Limit Reached',
-                details: { v: 1, source: 'usage_limit', ...(restoredCredit ? { failureCause: {
+                details: { v: 1, source: 'usage_limit', ...(refusalClock ? { occurredAt: providerRefusedAt } : {}), ...(restoredCredit ? { failureCause: {
                   phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'billing_error',
                 } } : {}), ...(unnamed ? {} : { runtimeAuthClassification: {
                   kind: signInRefusal ? 'auth_expired' : 'usage_limit',
@@ -4761,15 +5426,19 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           }, undefined, [], undefined, undefined, async () => ({ status: 'admitted' }),
         );
         const reports: unknown[] = [];
+        let publicIssue: SessionRuntimeIssueV1 | undefined;
         recoveryNotify.mockImplementation(async (body: unknown) => {
           expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.some(([, value]) => value.type === 'turn_failed')).toBe(true);
           expect(failedTurnAccepted).toBe(true);
           const mutation = vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls
             .map(([value]) => value).findLast((value) => value.action === 'fail');
           if (!mutation || mutation.action !== 'fail') throw new Error('Missing accepted failure issue');
-          expect(body).toMatchObject({ [unnamed ? 'modelSourceFailure' : 'classification']: {
-            runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(mutation.issue),
-          } });
+          publicIssue = mutation.issue;
+          if (!refusalClock) {
+            expect(body).toMatchObject({ [unnamed ? 'modelSourceFailure' : 'classification']: {
+              runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(mutation.issue),
+            } });
+          }
           reports.push(body);
           if (daemon) {
             const response = await daemon.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
@@ -4788,13 +5457,30 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
         const catalogTemplate = readAgentCatalogSnapshot().catalogEntriesById.codex;
         if (structuredStatus && !catalogTemplate) throw new Error('Missing fixture Agent catalog entry');
+        const poolInputConsumer = poolRecovery ? createSessionProviderInputConsumer({
+          messageQueue: queue,
+          session: createSessionProviderInputConsumerSessionAdapter(base.session),
+          reconcileWhenEmpty: 'skip',
+          refreshBeforeQueuedBatch: false,
+        }) : undefined;
+        const poolRpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
+        if (poolInputConsumer) {
+          registerSessionProviderInputAdmissionRpc({
+            consumer: poolInputConsumer,
+            rpcHandlerRegistrar: poolRpc,
+          });
+        }
         const runLifecycle = () => runSessionLoopLifecycle({
-          ...base, runtime, hookRuntime: directShare ? Object.assign(runtime, { readAppliedTeamCredentialModel: () => ({
+          ...base, runtime, inputConsumer: poolInputConsumer, hookRuntime: directShare ? Object.assign(runtime, { readAppliedTeamCredentialModel: () => ({
             kind: 'team_credential_provider_model' as const, teamId: 'team-1', resourceId: 'shared-resource', expectedResourceRevision: 1,
             deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.antigravity/antigravity', modelId: 'fixture-model',
           }) }) : runtime,
-          ...(restoredCredit ? { opts: { ...base.opts, startedBy: 'daemon' as const } }
-            : foreground ? { opts: { ...base.opts, startedBy: 'terminal' as const } } : {}),
+          opts: {
+            ...base.opts,
+            ...(restoredCredit ? { startedBy: 'daemon' as const }
+              : foreground ? { startedBy: 'terminal' as const } : {}),
+            ...(nativeSignIn ? { launchControlMetadata: captureSessionLaunchControlMetadata() } : {}),
+          },
           ...(nativeSignIn ? { readActiveModelSelection: () => ({
             source: 'native', agentTargetKey: 'backend:' + nativeSignIn.agent, modelId: 'default',
           }) } : {}),
@@ -4872,8 +5558,52 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
               // transport is still waiting for its recovery decision.
               await new Promise<void>(resolve => setImmediate(resolve));
               expect(deliveredWaitingInputs).toEqual([]);
-              expect(singleAccount ? pendingAtHome : Array.from(queue.readDispatchableMessages()))
+              expect(poolRecovery ? pendingAtHomeForPool : singleAccount ? pendingAtHome : Array.from(queue.readDispatchableMessages()))
                 .toMatchObject(waitingInputs);
+              if (poolRecovery) {
+                expect(providerWrites).toEqual(['selected-profile:quota-input']);
+                nowMs += 60_000;
+                if (poolRecovery === 'pool exhausted') {
+                  finishReport.resolve();
+                  await vi.waitFor(() => expect(waitingDeferredByHome).toBe(true));
+                  expect(pendingAtHomeForPool).toEqual(waitingInputs);
+                  expect(providerWrites).toEqual(['selected-profile:quota-input']);
+                  return;
+                }
+                activeProfile = 'new-profile';
+                const continuation = buildRuntimeGroupSwitchContinuation({
+                  tracked: null, sessionId, serviceId, groupId: 'selected-pool',
+                  activeProfileId: activeProfile, generation: 8, action: 'hot_applied',
+                });
+                const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+                  credentials, sendMessage: async message => {
+                    expect(message.continueBeforeQueuedInput).toBe(true);
+                    priorityAdmissions.push(message.localId);
+                    pendingAtHomeForPool.unshift({ text: 'Continue', localId: message.localId, userMessageSeq: 4, priority: true });
+                    return { ok: true, sessionId, localId: message.localId, waited: false };
+                  },
+                });
+                const outcome = await dispatcher.enqueueInterruptedOriginContinuation({
+                  sessionId, attemptId: continuation.attemptId, interruptedOriginId: 'quota-input',
+                  interruption: 'provider_failed_turn', recoveryKind: 'usage_limit', resumePromptMode: 'standard',
+                });
+                expect(outcome).toMatchObject({ status: 'enqueued' });
+                const { classification, modelSourceFailure } = reports[0] as {
+                  classification: Parameters<typeof switchRecovery.releaseInputAfterUsageLimitContinuation>[0]['classification'];
+                  modelSourceFailure: { turnId: string };
+                };
+                if (poolRecovery === 'normal reply') finishReport.resolve();
+                await switchRecovery.releaseInputAfterUsageLimitContinuation({
+                  sessionId, classification, continuation, outcome,
+                  clear: async (_sessionId, scope) => poolRpc.invokeLocal(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, { action: 'clear', ...scope }),
+                }, modelSourceFailure.turnId);
+                await vi.waitFor(() => expect(providerWrites).toEqual([
+                  'selected-profile:quota-input',
+                  ...[...priorityAdmissions, ...waitingInputs.map(input => input.localId)].map(id => 'new-profile:' + id),
+                ]));
+                expect(pendingAtHomeForPool).toEqual([]);
+                return;
+              }
               if (scheduler) {
                 expect(reports).toEqual([expect.objectContaining({ inputLocalId: 'quota-input' })]);
                 expect(scheduler.readForSession(sessionId)).toEqual([expect.objectContaining({
@@ -4897,8 +5627,10 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                   });
                   expect(homeWait).toEqual({ status: 'armed', dueAtMs: null });
                   const sendNew = (text: string, localId: string, userMessageSeq: number) => {
-                    arrival.set(localId, new Date(++nowMs));
+                    ++nowMs;
                     pendingAtHome.push({ text, localId, userMessageSeq });
+                    // Model Home's transaction for a new present-user send, covered by the real Home suite.
+                    if (homeWait?.dueAtMs === null) homeWait = projectUsageLimitWait(null);
                     publishPendingChange();
                   };
                   sendNew('Credit is available again', 'after-credit', 4);
@@ -4969,7 +5701,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             });
             expect(JSON.stringify(sharedReaderIssue)).not.toContain('lender-account');
             expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body)).toContainEqual({
-              type: 'message', message: expect.stringContaining('Ask the person who shared it to reconnect it.'),
+              type: 'message', message: expect.stringContaining('Ask the person who shared this credential to fix it.'),
             });
           } else {
             expect(sharedReaderIssue?.teamCredential).toBeUndefined();
@@ -4981,9 +5713,20 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             resourceId: 'shared-resource', reasonCode: 'connected_service_credential_reconnect_required',
           } });
           expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body)).toContainEqual({
-            type: 'message', message: expect.stringContaining('Ask the person who shared it to reconnect it.'),
+            type: 'message', message: expect.stringContaining('Ask the person who shared this credential to fix it.'),
           });
           return;
+        }
+        if (refusalClock) {
+          const report = reports[0] as { classification?: { runtimeIssueFingerprint?: string } } | undefined;
+          const fingerprint = report?.classification?.runtimeIssueFingerprint;
+          expect(fingerprint).toEqual(expect.any(String));
+          expect(readUsageLimitIssueFailureAtMs(fingerprint)).toBe(providerRefusedAt ?? undefined);
+          if (!publicIssue || !fingerprint) throw new Error('Missing published issue or recovery fingerprint');
+          expect(isSessionUsageLimitRecoveryForIssue(publicIssue, { issueFingerprint: fingerprint })).toBe(true);
+          expect(isSessionUsageLimitRecoveryForIssue(
+            { ...publicIssue, occurredAt: publicIssue.occurredAt + 1 }, { issueFingerprint: fingerprint },
+          )).toBe(false);
         }
         // The daemon's request-auth owner can have evidence even when the Agent has no named Account.
         const expectNamedReport = acceptsFailure && (structuredStatus
@@ -5681,7 +6424,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
 });
 
 describe('runSessionLoopLifecycle required transcript admission', () => {
-  it('terminalizes as a typed failure instead of success after an earlier stable tool admission loses custody', async () => {
+  it.each(['turn-complete', 'turn-failed'] as const)('settles %s as failed after required tool output cannot be saved', async kind => {
+    loggerDebugMock.mockClear();
     const baseParams = createLifecycleParams({ policyAgentId: 'cursor' });
     let runtimeEventHandler: RuntimeTurnMessageHandler | null = null;
     const runtime = baseParams.runtime as unknown as {
@@ -5730,7 +6474,13 @@ describe('runSessionLoopLifecycle required transcript admission', () => {
           }));
           await new Promise((resolve) => setImmediate(resolve));
           runtimeEventHandler?.(canonicalRuntimeEvent({
-            kind: 'turn-complete',
+            kind,
+            ...(kind === 'turn-failed' ? {
+              diagnostic: {
+                code: 'usage_limit', severity: 'error', message: 'Usage limit reached',
+                details: { v: 1, source: 'usage_limit' },
+              },
+            } : {}),
             sessionId: 'session-1',
             emittedAtMs: 3,
             turnId: 'turn-required-output',
@@ -5745,14 +6495,22 @@ describe('runSessionLoopLifecycle required transcript admission', () => {
       action: 'complete',
       turnId: 'turn-required-output',
     }));
-    expect(session.enqueueSessionTurnMutation).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'fail',
-      turnId: 'turn-required-output',
-      issue: expect.objectContaining({
-        code: 'runtime_transcript_required_admission_failed',
-        source: 'stream_error',
-      }),
-    }));
+    const turnFailures = session.enqueueSessionTurnMutation.mock.calls.filter(([mutation]) =>
+      mutation.action === 'fail' && mutation.turnId === 'turn-required-output');
+    expect(turnFailures).toEqual([[expect.objectContaining({
+      issue: expect.objectContaining(kind === 'turn-failed'
+        ? { code: 'usage_limit', source: 'usage_limit' }
+        : { code: 'runtime_transcript_required_admission_failed', source: 'stream_error' }),
+    })]]);
+    expect(loggerDebugMock).toHaveBeenCalledWith(
+      '[Test] Required runtime transcript admission failed',
+      expect.objectContaining({ eventKind: 'tool-result' }),
+    );
+    if (kind === 'turn-failed') {
+      const failureNotices = session.enqueueAgentMessageCommitted.mock.calls.filter(([, body]) =>
+        body.type === 'message' && body.message.includes('Usage limit reached'));
+      expect(failureNotices).toHaveLength(1);
+    }
     expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenCalledWith(expect.objectContaining({
       event: 'assistant_message_end',
       turnId: 'turn-required-output',

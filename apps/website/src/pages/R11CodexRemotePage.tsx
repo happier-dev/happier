@@ -40,7 +40,7 @@ const FAQ_ITEMS = [
     },
     {
         q: 'How is my Codex session protected in transit and at rest?',
-        a: 'Happier encrypts session transcripts end-to-end by default so the sync server only sees ciphertext. You can self-host the relay or create a 0.3 Personal Home on your own hardware with `happier home create`, and approve permissions from iOS, Android, web, or the native desktop notch.',
+        a: 'Happier encrypts session transcripts end-to-end by default so the sync server only sees ciphertext. You can self-host the relay too. A 0.3 Personal Home, created with `happier home create`, stores transcripts unencrypted on your own hardware instead. Either way, you approve permissions from iOS, Android, web, or the native desktop notch.',
     },
 ] as const;
 
@@ -132,7 +132,7 @@ export function R11CodexRemotePage() {
                                         <h3>End-to-end encryption &amp; self-hosting</h3>
                                     </div>
                                     <p>
-                                        End-to-end encrypted transcripts by default, native mobile apps and macOS desktop notch approvals, plus a self-hostable relay or Personal Home on your own hardware.
+                                        End-to-end encrypted transcripts by default, native mobile apps and macOS desktop notch approvals, plus a self-hostable relay. Or store everything on your own hardware, in a Personal Home.
                                     </p>
                                     <span className="ed-bn__jump" aria-hidden="true">→</span>
                                 </a>

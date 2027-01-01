@@ -27,6 +27,7 @@ export default defineConfig({
             "sources/startServer.s3Availability.integration.spec.ts",
             "sources/app/api/routes/account/accountRoutes.profile.core.integration.spec.ts",
             "sources/app/api/routes/auth/authRoutes.accountSignIns.integration.spec.ts",
+            "sources/app/api/routes/home/homeManagedIdentityProviderRoutes.integration.spec.ts",
             "sources/app/api/routes/auth/authRoutes.mtlsSignedInMapping.feat.auth.mtls.integration.spec.ts",
             "sources/app/teams/directory/directoryProjectionRepository.sqlCost.sqlite.integration.spec.ts",
             "scripts/**/*.dbcontract.spec.ts",
@@ -71,6 +72,7 @@ export default defineConfig({
             ] : []),
             ...(process.env.HAPPIER_DB_PROVIDER === 'postgres' ? [
                 'sources/app/presence/machineOfflineAlerts.sqlite.integration.spec.ts',
+                'sources/app/workflows/workflowVisitorVersionHandoff.sqlite.integration.spec.ts',
                 'sources/app/plans/managedServerUsage.sqlite.composed.integration.spec.ts',
                 'sources/app/machines/managed/hostedPresetController.composed.integration.spec.ts',
                 'sources/app/machines/managed/managedPairingApproval.composed.integration.spec.ts',
@@ -90,6 +92,7 @@ export default defineConfig({
                 'sources/app/automations/automationScheduleOccurrenceProjection.integration.spec.ts',
                 'sources/app/automations/automationClaimService.composed.integration.spec.ts',
                 'sources/app/automations/automationScheduleTriggerFiring.feat.automations.integration.spec.ts',
+                'sources/app/automations/automationPreviousMonth.composed.integration.spec.ts',
                 'sources/app/automations/automationReplyHandoffWorker.integration.spec.ts',
             ] : []),
         ],

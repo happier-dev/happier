@@ -2,14 +2,13 @@ import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1 } from './actionIds.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-export { bindScmRefineSavedSessionV1, verifyScmRefineSavedSessionV1, isScmRefineInputPurposeV1,
+export { bindScmRefineSavedSessionV1, isScmRefineInputPurposeV1,
   isScmRefineSavedSessionScopeV1, isScmRefineInputRpcPurposeV1 } from './executor/scmRefineInputPurpose.js';
 import { computeCanonicalDomainSeparatedDigest, encodeCanonicalLengthDelimited } from '../crypto/canonicalDigest.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { ActionResolvedSessionTargetsV1Schema, type ActionResolvedSessionTargetsV1 } from './sessionTargetV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
-import { MachineInstallationPrivateKeySchema, MachineInstallationPublicKeySchema } from '../machines/identity/installationIdentity.js';
+import { MachineInstallationStatementSignatureSchema } from '../machines/identity/installationKeySchemas.js';
 import { PeerRouteEphemeralPublicKeyV2Schema } from '../machines/peer/mediation/directRouteGrantV2.js';
 import { SOCKET_RPC_EVENTS, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSeedRoutingV1Schema,
   WorkspaceSyncSourceExecutionV1Schema, type WorkspaceSyncSourceExecutionV1,
@@ -49,6 +48,7 @@ import { ExternalActionRequestEnvelopeSchema, ExternalActionRequestIdV1Schema, E
   readExternalActionReviewDocumentSubjectEnvelopeV1,
   projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
   projectExternalActionDiscussionEnvelopeOperandsV1,
+  readExternalActionReviewApplyEnvelopeReviewIdV1,
   projectExternalActionSessionBatchEnvelopeOperandsV1,
   projectExternalActionTeamQuotaEnvelopeResourceIdV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
@@ -127,6 +127,7 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
       && externalActionTargetsEqualV1(ExternalActionTargetV1Schema.parse(binding.target), ExternalActionTargetV1Schema.parse(input.envelope.target))
       && (terminalSession !== undefined || binding.requestEnvelopeDigest === computeExternalActionRequestEnvelopeDigestV1(input.envelope))
       && binding.teamCredentialResourceId === projectExternalActionTeamQuotaEnvelopeResourceIdV1(input)
+      && binding.reviewApplyReviewId === readExternalActionReviewApplyEnvelopeReviewIdV1(input)
       && binding.discussionId === discussion.discussionId && sameStrictJsonValue(binding.discussionTask, discussion.discussionTask)
       && sameStrictJsonValue(binding.sessionIds, sessionBatch.sessionIds)
       && (input.actionId !== SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1.folder || binding.automationId === sessionBatch.automationId)
@@ -271,7 +272,7 @@ export function decodeReviewedActionChildHttpProofV1(value: string): ReviewedAct
   } catch { return null; }
 }
 
-type MachineRequest = Readonly<{
+export type ExternalActionMachineRequestV1 = Readonly<{
   authorizationToken: string;
   effectActionId: string;
   target: ExternalActionTargetV1;
@@ -287,7 +288,8 @@ type MachineRequest = Readonly<{
   deploymentNativeIncumbentSource?: DeploymentChildExecutionProofV1['nativeIncumbentSource'];
 }>;
 
-function machineRequestBytes(request: MachineRequest, proof?: DeploymentChildExecutionProofV1): Uint8Array {
+/** What a computer signs of an HTTP request; see externalActionMachineSignature.ts. */
+export function encodeExternalActionMachineRequestV1(request: ExternalActionMachineRequestV1, proof?: DeploymentChildExecutionProofV1): Uint8Array {
   if (request.deploymentNativeIncumbentSource && (!request.deploymentChildExecution && !proof
     || proof?.nativeIncumbentSource && createCanonicalJsonSigningInput(request.deploymentNativeIncumbentSource)
       !== createCanonicalJsonSigningInput(proof.nativeIncumbentSource))) {
@@ -317,9 +319,9 @@ function machineRequestBytes(request: MachineRequest, proof?: DeploymentChildExe
   ]);
 }
 
-type ApprovalInput = Readonly<{ authorizationToken: string; actionId: string; target: ExternalActionTargetV1; input: unknown;
+export type ExternalActionApprovalInputV1 = Readonly<{ authorizationToken: string; actionId: string; target: ExternalActionTargetV1; input: unknown;
   requesterConfirmation?: ApprovalRequesterConfirmationV1; sessionTargetsV1?: ActionResolvedSessionTargetsV1 }>;
-type MachineRpcRequest = Readonly<{
+export type ExternalActionMachineRpcRequestV1 = Readonly<{
   authorizationToken: string;
   reviewedChild?: ReviewedActionChildHttpProofV1;
   /** Exact incumbent private custody, authenticated by the installed producer. */
@@ -355,7 +357,7 @@ export function readSessionSpawnNativeCredentialChildV1(input: Readonly<{
   return admission.data.input;
 }
 
-function machineRpcRequestBytes(request: MachineRpcRequest, payloadProof?: Readonly<{ paramsPresent: boolean; paramsDigest: string }>,
+export function encodeExternalActionMachineRpcRequestV1(request: ExternalActionMachineRpcRequestV1, payloadProof?: Readonly<{ paramsPresent: boolean; paramsDigest: string }>,
   sourceProof?: DeploymentChildExecutionProofV1): Uint8Array {
   const event = request.event ?? SOCKET_RPC_EVENTS.CALL;
   if (event !== SOCKET_RPC_EVENTS.CALL && event !== SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1
@@ -385,7 +387,8 @@ function machineRpcRequestBytes(request: MachineRpcRequest, payloadProof?: Reado
     const routing = controllerProof.externalActionExecution.deploymentChildRouting;
     const separator = request.method.indexOf(':');
     const method = request.method.slice(separator + 1);
-    const archivePhase = routing && routing.kind !== 'dataRole' && routing.kind !== 'review' && routing.kind !== 'prepare'
+    const archivePhase = routing && routing.kind !== 'dataRole' && routing.kind !== 'prepare'
+      && (routing.kind !== 'review' || controllerProof.archiveOrigin?.candidateFolder)
       && !(routing.kind === 'member' && routing.phase === 'cleanup')
       && readDeploymentArchiveRpcEffectV1(method) === request.effectActionId;
     const referenceInventory = (routing?.kind === 'review' || routing?.kind === 'member' && routing.phase !== 'cleanup')
@@ -436,34 +439,7 @@ function machineRpcRequestBytes(request: MachineRpcRequest, payloadProof?: Reado
   ]);
 }
 
-export function signExternalActionMachineRpcRequestV1(input: MachineRpcRequest & Readonly<{ privateKey: string | Uint8Array }>): string {
-  const privateKey = typeof input.privateKey === 'string'
-    ? decodeBase64(MachineInstallationPrivateKeySchema.parse(input.privateKey), 'base64url') : input.privateKey;
-  return encodeBase64(signEd25519Message(machineRpcRequestBytes(input), privateKey), 'base64url');
-}
-
-export function verifyExternalActionMachineRpcRequestV1(input: Omit<MachineRpcRequest, 'deploymentChildExecution'> & Readonly<{
-  publicKey: string | Uint8Array; signature: string;
-  /** Verification-only projection from an existing signed source packet. */
-  paramsPresent?: boolean; paramsDigest?: string;
-  deploymentChildExecution?: WorkspaceSyncSourceExecutionV1 | DeploymentChildExecutionProofV1;
-}>): boolean {
-  try {
-    const publicKey = typeof input.publicKey === 'string'
-      ? decodeBase64(MachineInstallationPublicKeySchema.parse(input.publicKey), 'base64url') : input.publicKey;
-    const signature = decodeBase64(input.signature, 'base64url');
-    if (encodeBase64(signature, 'base64url') !== input.signature) return false;
-    if ((input.paramsDigest === undefined) !== (input.paramsPresent === undefined)
-      || input.paramsDigest !== undefined && input.params !== undefined) return false;
-    const child = input.deploymentChildExecution;
-    const proof = child && 'paramsDigest' in child ? DeploymentChildExecutionProofV1Schema.parse(child) : undefined;
-    return verifyEd25519Signature(machineRpcRequestBytes({ ...input,
-      deploymentChildExecution: child && !('paramsDigest' in child) ? child : undefined }, input.paramsDigest !== undefined
-      && input.paramsPresent !== undefined ? { paramsDigest: input.paramsDigest, paramsPresent: input.paramsPresent } : undefined, proof), signature, publicKey);
-  } catch { return false; }
-}
-
-function approvalInputBytes(input: ApprovalInput): Uint8Array {
+export function encodeExternalActionApprovalInputV1(input: ExternalActionApprovalInputV1): Uint8Array {
   return encodeCanonicalLengthDelimited([
     'happier-external-action-approval-input-v1', input.authorizationToken,
     input.actionId, createCanonicalJsonSigningInput(ExternalActionTargetV1Schema.parse(input.target)),
@@ -473,29 +449,13 @@ function approvalInputBytes(input: ApprovalInput): Uint8Array {
   ]);
 }
 
-export function signExternalActionApprovalInputV1(input: ApprovalInput & Readonly<{ privateKey: string | Uint8Array }>): string {
-  const privateKey = typeof input.privateKey === 'string'
-    ? decodeBase64(MachineInstallationPrivateKeySchema.parse(input.privateKey), 'base64url') : input.privateKey;
-  return encodeBase64(signEd25519Message(approvalInputBytes(input), privateKey), 'base64url');
-}
-
-export function verifyExternalActionApprovalInputV1(input: ApprovalInput & Readonly<{ publicKey: string | Uint8Array; signature: string }>): boolean {
-  try {
-    const publicKey = typeof input.publicKey === 'string'
-      ? decodeBase64(MachineInstallationPublicKeySchema.parse(input.publicKey), 'base64url') : input.publicKey;
-    const signature = decodeBase64(input.signature, 'base64url');
-    if (encodeBase64(signature, 'base64url') !== input.signature) return false;
-    return verifyEd25519Signature(approvalInputBytes(input), signature, publicKey);
-  } catch { return false; }
-}
-
 /** Redeems only a retained Home prepare phase, signed by the receiving installation. */
 export const HandoffFiniteCarrierClaimV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   kind: z.literal('handoff_finite_carrier'),
   authorization: ExternalActionExecutionAuthorizationV1Schema,
   carrierPublicKey: PeerRouteEphemeralPublicKeyV2Schema,
-  machineSignature: z.string().check(z.regex(/^[A-Za-z0-9_-]{86}$/u)),
+  machineSignature: MachineInstallationStatementSignatureSchema,
 }));
 export const OwnedHandoffFiniteCarrierClaimV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -506,28 +466,5 @@ export const OwnedHandoffFiniteCarrierClaimV1Schema = lazyZodSchema(() => z.stri
   targetMachineId: z.string().check(z.minLength(1)),
   targetInstallationId: z.string().check(z.minLength(1)),
   carrierPublicKey: PeerRouteEphemeralPublicKeyV2Schema,
-  machineSignature: z.string().check(z.regex(/^[A-Za-z0-9_-]{86}$/u)),
+  machineSignature: MachineInstallationStatementSignatureSchema,
 }));
-
-/** Uses the existing installation key; the Home authorization is never sufficient alone. */
-export function signExternalActionMachineRequestV1(input: MachineRequest & Readonly<{ privateKey: string | Uint8Array }>): string {
-  const privateKey = typeof input.privateKey === 'string'
-    ? decodeBase64(MachineInstallationPrivateKeySchema.parse(input.privateKey), 'base64url') : input.privateKey;
-  return encodeBase64(signEd25519Message(machineRequestBytes(input), privateKey), 'base64url');
-}
-
-export function verifyExternalActionMachineRequestV1(input: Omit<MachineRequest, 'deploymentChildExecution'> & Readonly<{
-  publicKey: string | Uint8Array; signature: string;
-  deploymentChildExecution?: WorkspaceSyncSourceExecutionV1 | DeploymentChildExecutionProofV1;
-}>): boolean {
-  try {
-    const publicKey = typeof input.publicKey === 'string'
-      ? decodeBase64(MachineInstallationPublicKeySchema.parse(input.publicKey), 'base64url') : input.publicKey;
-    const signature = decodeBase64(input.signature, 'base64url');
-    if (encodeBase64(signature, 'base64url') !== input.signature) return false;
-    const child = input.deploymentChildExecution;
-    const proof = child && 'paramsDigest' in child ? DeploymentChildExecutionProofV1Schema.parse(child) : undefined;
-    return verifyEd25519Signature(machineRequestBytes({ ...input,
-      deploymentChildExecution: child && !('paramsDigest' in child) ? child : undefined }, proof), signature, publicKey);
-  } catch { return false; }
-}

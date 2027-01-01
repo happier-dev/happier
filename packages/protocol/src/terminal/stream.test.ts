@@ -66,7 +66,7 @@ describe('terminal byte stream protocol', () => {
     expect(schema.safeParse({ ...valid, data: Uint8Array.from([1, 2, 3]) }).success).toBe(false);
   });
 
-  it('rejects unknown fields at every terminal stream wire boundary', () => {
+  it('projects stream read answers and keeps requests and direct frame reads exact', () => {
     const api = requireTerminalStreamApi();
     const bytesFrame = {
       t: 'bytes',
@@ -132,14 +132,14 @@ describe('terminal byte stream protocol', () => {
       byteOffset: 0,
       unexpected: true,
     }).success).toBe(false);
-    expect(api.TerminalStreamReadResponseSchema.safeParse({ ...readOk, unexpected: true }).success).toBe(false);
+    expect(api.TerminalStreamReadResponseSchema.parse({ ...readOk, code: unavailable.code })).toEqual(readOk);
     for (const frame of [bytesFrame, ...controlFrames]) {
-      expect(api.TerminalStreamReadResponseSchema.safeParse({
+      expect(api.TerminalStreamReadResponseSchema.parse({
         ...readOk,
         frames: [{ ...frame, unexpected: true }],
-      }).success).toBe(false);
+      })).toEqual({ ...readOk, frames: [frame] });
     }
-    expect(api.TerminalStreamReadResponseSchema.safeParse({ ...unavailable, unexpected: true }).success).toBe(false);
+    expect(api.TerminalStreamReadResponseSchema.parse({ ...unavailable, frames: readOk.frames })).toEqual(unavailable);
     expect(api.TerminalStreamAckRequestSchema.safeParse({
       terminalId: 'term-1',
       ackedByteOffset: 1,

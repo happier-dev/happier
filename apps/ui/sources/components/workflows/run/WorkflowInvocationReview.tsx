@@ -79,6 +79,8 @@ export function WorkflowInvocationReview(props: Readonly<{
     waitPresentation?: Pick<NonNullable<WorkflowReviewCardProps['waitIdentity']>,
         'title' | 'subtitle' | 'waitingLabel' | 'primaryLabel' | 'consequence' | 'onStop' | 'stopConsequence' | 'previousResult'>;
     acknowledgeUncertainPriorEffects?: Readonly<{ recordId: string; contentRevision: string }>;
+    /** `card`: the question with its answers inside the step's own card. */
+    presentation?: WorkflowReviewCardProps['presentation'];
 }>): React.ReactElement {
     const { invocation, buffers, allowAuthoring = true } = props;
     const accountLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
@@ -403,6 +405,7 @@ export function WorkflowInvocationReview(props: Readonly<{
     return <View style={!props.compact ? { flexGrow: 0, flexShrink: 1, minHeight: 0 } : progress.blockKind === 'wait' ? undefined : { flex: 1, minHeight: 0 }}>
         <WorkflowReviewCard progress={progress} contract={contract} waitForYou={progress.blockKind === 'wait'} invocationId={invocation.id}
             serverId={accountLifetime?.scope.serverId}
+            presentation={props.presentation}
             onOpenWaitResource={accountLifetime?.isCurrent() ? async (intent) => (
                 accountLifetime.isCurrent() && props.current() ? openResource(intent) : false
             ) : undefined}

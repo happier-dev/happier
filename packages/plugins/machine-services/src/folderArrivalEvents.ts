@@ -173,6 +173,10 @@ type FolderRecipients = ReadonlyMap<string, PluginCheckpointedEventSourceDefinit
 function folderRecipientKey({ automationId, triggerId, triggerRevision, sourceSelectorId }: PluginCheckpointedEventSourceDefinitionV1): string {
     return JSON.stringify([automationId, triggerId, triggerRevision, sourceSelectorId]);
 }
+/** An edited trigger is still the same one: it lived through a gap that began before the edit. */
+function folderTriggerKey({ automationId, triggerId }: PluginCheckpointedEventSourceDefinitionV1): string {
+    return JSON.stringify([automationId, triggerId]);
+}
 type FolderReadContext = Pick<PluginInvocationContext, 'chosenMachine' | 'signal'>;
 type FolderWatcherRef = NonNullable<BackgroundServiceContext['materialization']>;
 type FolderArrivalAdapter = PluginCheckpointedEventSourceAdapterV1<FolderArrivalSourceConfigV1, FolderCheckpointCandidate> & Readonly<{
@@ -313,7 +317,7 @@ function isStoredCheckpoint(value: unknown): value is FolderCheckpointV1 {
  * Guarantees:
  * - Zero idle polling (`nextEligibleAt: null`; wakes strictly on native `fs.watch` events).
  * - Explicit initial baseline (pre-existing files emit 0 events).
- * - Write-settle check (emits 1 event only after writes settle for `settleMs`).
+ * - Write-settle check (emits 1 event only after the file's size and time stayed the same for `settleMs`).
  * - Visible `observation_gap` on daemon reconnect after an offline period.
  */
 export function createFolderArrivalEventSourceAdapter(
@@ -321,7 +325,10 @@ export function createFolderArrivalEventSourceAdapter(
     watchDirectory: typeof watch = watch,
 ): FolderArrivalAdapter {
     type PendingFile = {
-        timer: ReturnType<typeof setTimeout>;
+        timer?: ReturnType<typeof setTimeout>;
+        /** The file as it was after the last notification; it has to be the same once the settle interval is over. */
+        sample?: Promise<BigIntStats | null>;
+        sampling?: boolean;
         writeOrder: number;
         renamed: boolean;
         recipients: FolderRecipients;
@@ -336,7 +343,11 @@ export function createFolderArrivalEventSourceAdapter(
         directoryIdentity?: string;
         watcherError: string | null;
         observationGap: boolean;
+        /** Attaching ends a time in which a saved watch was lost; not so right after its last trigger was turned on again. */
+        attachEndsGap: boolean;
         recipients: FolderRecipients;
+        /** The triggers that were watching when the latest gap was found and have stayed since. */
+        gapTriggers: Set<string>;
         /** Retry the observation and its matching baseline together until the checkpoint is saved. */
         pendingCheckpoint: PluginCheckpointedEventAttemptResultV1<FolderCheckpointCandidate> | null;
         baselineFiles?: FolderCheckpointV1['files'];
@@ -348,6 +359,8 @@ export function createFolderArrivalEventSourceAdapter(
     const liveWatchers = new Map<string, LiveWatchState>();
     const pendingListeners = new Map<string, Set<() => void>>();
     const folderRefreshes = new Map<string, FolderRefresh>();
+    /** Watches whose last trigger was turned off in this service: nobody expected them to watch. */
+    const turnedOff = new Set<string>();
     let writeOrder = 0;
     let wakeCallback: ((sourceInstanceId?: string) => Promise<void>) | null = null;
 
@@ -371,12 +384,24 @@ export function createFolderArrivalEventSourceAdapter(
         if (hadPending) invalidatePending(state);
     }
 
-    function scheduleSettleCheck(sourceInstanceId: string, state: LiveWatchState, filename: string, renamed: boolean): void {
-        const existing = state.settleTimers.get(filename);
-        if (existing) clearTimeout(existing.timer);
-        const previouslySettled = state.settledQueue.get(filename);
-        state.settledQueue.delete(filename);
+    /** One read at a time: a write reported meanwhile makes it read once more, however many there were. */
+    function sampleFile(state: LiveWatchState, filename: string, pending: PendingFile): void {
+        if (pending.sampling) return;
+        pending.sampling = true;
+        pending.sample = (async () => {
+            for (;;) {
+                const sampledWrite = pending.writeOrder;
+                const info = await readFolderFileInfo(state.directoryPath, filename).catch(() => null);
+                if (pending.writeOrder === sampledWrite || state.settleTimers.get(filename) !== pending) {
+                    pending.sampling = false;
+                    return info;
+                }
+            }
+        })();
+    }
 
+    function startSettleTimer(sourceInstanceId: string, state: LiveWatchState, filename: string, pendingFile: PendingFile): void {
+        clearTimeout(pendingFile.timer);
         const timer = setTimeout(() => {
             void (async () => {
                 const currentPending = () => {
@@ -384,6 +409,7 @@ export function createFolderArrivalEventSourceAdapter(
                     return liveWatchers.get(state.basis) === state && pending?.timer === timer ? pending : undefined;
                 };
                 try {
+                    const sampled = await currentPending()?.sample;
                     if (!currentPending()) return;
                     const settled = await readFolderFileInfo(state.directoryPath, filename).then(
                         info => ({ kind: 'entry' as const, info }),
@@ -391,6 +417,13 @@ export function createFolderArrivalEventSourceAdapter(
                     );
                     const pending = currentPending();
                     if (!pending) return;
+                    if (settled.kind === 'entry' && settled.info
+                        && (settled.info.size !== sampled?.size || settled.info.mtimeNs !== sampled?.mtimeNs)) {
+                        // Still being written, although no notification said so: the same arrival waits another interval.
+                        pending.sample = Promise.resolve(settled.info);
+                        startSettleTimer(sourceInstanceId, state, filename, pending);
+                        return;
+                    }
                     state.settleTimers.delete(filename);
                     if (settled.kind === 'gap') {
                         state.settledQueue.delete(filename);
@@ -425,16 +458,26 @@ export function createFolderArrivalEventSourceAdapter(
         // Node timers can be unref'd; the browser build types setTimeout as a number.
         const handle: unknown = timer;
         if (typeof handle === 'object' && handle !== null && 'unref' in handle && typeof handle.unref === 'function') handle.unref();
+        pendingFile.timer = timer;
+    }
+
+    function scheduleSettleCheck(sourceInstanceId: string, state: LiveWatchState, filename: string, renamed: boolean): void {
+        const existing = state.settleTimers.get(filename);
+        const previouslySettled = state.settledQueue.get(filename);
+        state.settledQueue.delete(filename);
+
+        const pending: PendingFile = existing ?? {
+            writeOrder: 0, renamed, recipients: state.recipients,
+            ...(previouslySettled?.file ? { previouslySettled } : {}),
+        };
+        pending.writeOrder = ++writeOrder;
+        state.settleTimers.set(filename, pending);
+        startSettleTimer(sourceInstanceId, state, filename, pending);
+        sampleFile(state, filename, pending);
         if (!existing) {
-            state.settleTimers.set(filename, {
-                timer, writeOrder: ++writeOrder, renamed, recipients: state.recipients,
-                ...(previouslySettled?.file ? { previouslySettled } : {}),
-            });
             invalidatePending(state);
             return;
         }
-        existing.timer = timer;
-        existing.writeOrder = ++writeOrder;
         if (renamed) {
             // A rename can replace a pending file. Retain the audience of that notice;
             // the settle-time identity check keeps the original audience for a queued file's edits.
@@ -502,7 +545,9 @@ export function createFolderArrivalEventSourceAdapter(
             watcher: null,
             watcherError: null,
             observationGap: false,
+            attachEndsGap: !turnedOff.delete(stateKey),
             recipients: new Map(definitions.map(definition => [folderRecipientKey(definition), definition])),
+            gapTriggers: new Set(),
             pendingCheckpoint: null,
             settleTimers: new Map(),
             folderRefresh,
@@ -688,9 +733,12 @@ export function createFolderArrivalEventSourceAdapter(
                 const recipients = activeRecipients.get(key);
                 if (recipients) {
                     state.recipients = recipients;
+                    const watching = new Set([...recipients.values()].map(folderTriggerKey));
+                    for (const trigger of state.gapTriggers) if (!watching.has(trigger)) state.gapTriggers.delete(trigger);
                 } else {
                     disposeWatchState(state);
                     liveWatchers.delete(key);
+                    turnedOff.add(key);
                     state.folderRefresh.watchKeys.delete(key);
                     if (state.folderRefresh.watchKeys.size === 0) folderRefreshes.delete(state.directoryPath);
                 }
@@ -773,6 +821,7 @@ export function createFolderArrivalEventSourceAdapter(
                     nextEligibleAt: null,
                     ...(watcherDegraded ? { status: { state: 'attention' as const, code: 'watcher_error' } } : {}),
                 };
+                state.attachEndsGap = true;
                 state.pendingCheckpoint = result;
                 return result;
             }
@@ -807,8 +856,11 @@ export function createFolderArrivalEventSourceAdapter(
                     scanArrivals?.delete(name);
                 }
             }
-            const missedFiles = scanArrivals !== undefined && scanArrivals.size > 0;
-            const status = missedFiles
+            const gap = (newlyAttached && state.attachEndsGap) || (scanArrivals !== undefined && scanArrivals.size > 0);
+            state.attachEndsGap = true;
+            const gapTriggers = new Set([...state.recipients.values()].map(folderTriggerKey));
+            if (gap) state.gapTriggers = gapTriggers;
+            const status = gap
                 ? { state: 'attention' as const, code: 'observation_gap', lastObservedAt: observedAt }
                 : watcherDegraded ? { state: 'attention' as const, code: 'watcher_error' } : undefined;
             const observations: PluginCheckpointedEventAttemptResultV1<FolderCheckpointCandidate>['observations'][number][] = [];
@@ -891,9 +943,10 @@ export function createFolderArrivalEventSourceAdapter(
                 complete: true,
                 nextEligibleAt: null,
                 ...(status ? { status } : {}),
+                ...(gap ? { selectStatusDefinition: (member: PluginCheckpointedEventSourceDefinitionV1) => gapTriggers.has(folderTriggerKey(member)) } : {}),
             };
             // Keep the classified identities and gap date while Machine routing is unavailable.
-            if (observations.length > 0 || missedFiles) state.pendingCheckpoint = result;
+            if (observations.length > 0 || gap) state.pendingCheckpoint = result;
             return observations.length > 0 ? routePendingObservations(context, state, result) : result;
         },
 
@@ -903,6 +956,7 @@ export function createFolderArrivalEventSourceAdapter(
             if (!state) return;
             state.baselineFiles = checkpoint.value.files;
             const wasPending = state.pendingCheckpoint?.checkpoint === checkpoint;
+            const savedGap = wasPending && state.pendingCheckpoint?.status?.code === 'observation_gap';
             if (wasPending) state.pendingCheckpoint = null;
             for (const [relativePath, committed] of checkpoint.committedSettled ?? []) {
                 if (state.settledQueue.get(relativePath) === committed) {
@@ -910,7 +964,8 @@ export function createFolderArrivalEventSourceAdapter(
                 }
             }
             // A native wake may already have been consumed replaying the previous observation.
-            if (wasPending && (state.settledQueue.size > 0 || state.observationGap || state.watcher === null)) {
+            // After a gap, look again so the trigger's status returns to observing.
+            if (wasPending && (savedGap || state.settledQueue.size > 0 || state.observationGap || state.watcher === null)) {
                 void wakeCallback?.(definition.sourceInstanceId).catch(() => {});
             }
         },

@@ -14,7 +14,7 @@ type RunGrantScope = Omit<MachineAutomationRunSecretGrantV1, 'v' | 'sealedConten
 /** The person's own accounts a saved start names for its steps. Unlike a pinned resource, each is read as it is when the Run is due. */
 export function listArmedRunSignInAccountsV1(scope: Readonly<{ accountId: string; resources: readonly AutomationArmingResourceV1[] }>): QualifiedConnectedAccountRef[] {
   return scope.resources.flatMap(resource => resource.kind === 'connectedService' && resource.credentialRevision === undefined
-    && !resource.teamCredentialResource && resource.ownerAccountId === scope.accountId ? [resource.ref] : []);
+    && !resource.brokerPin && !resource.teamCredentialResource && resource.ownerAccountId === scope.accountId ? [resource.ref] : []);
 }
 
 /** The person's own Provider keys a saved start names for its steps, read when the Run is due like those accounts. */

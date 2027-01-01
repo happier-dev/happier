@@ -1,4 +1,6 @@
 import axios from 'axios';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
@@ -52,7 +54,7 @@ async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; compu
     const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
       createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
     let settings: { content: AccountSettingsStoredContentEnvelope | null; version: number } = { content: null, version: 4 };
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const { pathname } = new URL(url);
       if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
       if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode,
@@ -64,7 +66,7 @@ async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; compu
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null, managedMachineRef: null,
         installationId: 'installation', installationPublicKey: Buffer.alloc(32, 7).toString('base64'), accessClass: 'full',
         access: { custodian: { accountId: input.computerOf, displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
-          ...(input.plain ? { sessionStart: 'scoped' } : {}) } } } };
+          ...(input.plain && config?.headers?.[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] && config.headers.Accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? { sessionStart: 'scoped' } : {}) } } } };
       throw new Error(`Unexpected fixture Home read: ${pathname}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {

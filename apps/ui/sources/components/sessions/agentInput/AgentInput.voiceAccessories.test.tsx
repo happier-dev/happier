@@ -243,7 +243,7 @@ async function renderComposer(overrides: Record<string, unknown> = {}): Promise<
  * would silently test the one-row case while claiming to test two rows.
  */
 const NEW_SESSION_LABELS = {
-    machineName: 'leeroy-mbp',
+    machineName: 'studio-mac',
     currentPath: 'happier/dev',
     resumeSessionId: 'resume-1',
 } as const;

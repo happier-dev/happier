@@ -171,6 +171,31 @@ describe('inline executable participant selection', () => {
     await screen.unmount();
   });
 
+  it('shows a passed-on guest message in a capture step as people read it', async () => {
+    const accountLifetime = await captureHome();
+    const { DiscussionPatternCapturePanel } = await import('@/components/discussions/DiscussionPatternCapturePanel');
+    const { captureWorkflowDiscussionV1 } = await import('@happier-dev/protocol/workflows');
+    const { DiscussionOpenedMessageV1Schema } = await import('@happier-dev/protocol/discussions/actions');
+    const discussion = { serverId: accountLifetime.scope.serverId, discussionId: 'captured-discussion' };
+    const message = DiscussionOpenedMessageV1Schema.parse({ id: 'guest-words', seq: 1,
+      discussionId: discussion.discussionId, localId: null, authorAccountId: accountLifetime.scope.accountId, accountActor: null,
+      producerV1: null, content: { v: 1, parts: [{ t: 'text', text: 'The dark ones look good' }], forwardedGuest: { name: 'Lea' } },
+      mentionedAccountIds: [], createdAt: 1, messageRef: { kind: 'discussion', discussion, messageId: 'guest-words' } });
+    const draft = captureWorkflowDiscussionV1({ discussion, messageIds: [message.id] }, [message]);
+    expect(draft.inputs.question).toContain('unverified');
+    const capture: React.ComponentProps<typeof DiscussionPatternCapturePanel>['capture'] = {
+      state: { status: 'review', request: { discussion, messageIds: [message.id] }, draft, error: null },
+      canOpenEditor: false, open: async () => undefined, close: () => undefined, review: async () => undefined,
+      setInputPerRun: () => undefined, openEditor: () => undefined,
+    };
+    const screen = await renderScreen(<DiscussionPatternCapturePanel capture={capture} accountLifetime={accountLifetime}
+      anchorRef={React.createRef()} discussionTitle="Review"
+      messages={[{ id: message.id, author: 'Lea', text: 'The dark ones look good' }]} />);
+    expect(screen.getTextContent()).toContain('The dark ones look good');
+    expect(screen.getTextContent()).not.toContain('unverified');
+    await screen.unmount();
+  });
+
   it.each([
     { needsNewAgent: true, permissionMode: undefined },
     { needsNewAgent: false, permissionMode: 'read-only' },
@@ -429,16 +454,19 @@ describe('inline executable participant selection', () => {
     await screen.pressByTestIdAsync('session-discussion-invite');
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:discussion-bot')).not.toBeNull());
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:unopened-bot')).not.toBeNull());
-    // The share sheet's one list draws its agents as the shared picker's tiles, under its one search.
+    // The window lists who can still join through the shared picker's tiles, under its one search.
     const { SelectionListTile } = await import('@/components/ui/selectionList/SelectionListTile');
     await vi.waitFor(() => expect(screen.findAllByType(SelectionListTile).length).toBeGreaterThan(0));
     await vi.waitFor(() => {
       expect(screen.getTextContent()).toContain('Display discussion-bot');
       expect(screen.getTextContent()).toContain('Display unopened-bot');
     });
-    // The same saved choices and Add an agent as every other start.
-    expect(screen.findByTestId('start-as-row:preset:builtin:work')).not.toBeNull();
+    // The same saved choices and Add an agent as every other start; Presets wait behind their chip.
     expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull();
+    expect(screen.findByTestId('start-as-row:preset:builtin:work')).toBeNull();
+    await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
+    expect(screen.findByTestId('start-as-row:preset:builtin:work')).not.toBeNull();
+    await screen.pressByTestIdAsync('contextual-start-who-filter:all');
     // Measure the additional authoritative read caused by highlighting one row.
     const reads = () => boundary.http.requests.filter(request => /^\/v2\/sessions\/(discussion-bot|unopened-bot)$/.test(request.path.split('?')[0]!));
     const displayReads = reads().length;
@@ -601,6 +629,79 @@ describe('inline executable participant selection', () => {
     await screen.unmount();
   });
 
+  it('invites a person from the window\'s list, says when that failed, and keeps who has access one step away', async () => {
+    const accountLifetime = await captureHome();
+    const home = accountLifetime.scope.serverId;
+    const viewer = accountLifetime.scope.accountId;
+    boundary.setRows(home, []);
+    const person = (id: string, firstName: string) => ({ id, firstName, lastName: null, avatar: null, username: id, bio: null, status: 'none', publicKey: null });
+    boundary.http.answer(home, '/v1/user/search', { body: { users: [person('jonas', 'Jonas'), person('sam', 'Sam')], nextCursor: null } });
+    const grant = (accountId: string, name: string) => ({ principal: { kind: 'account' as const, accountId }, accessLevel: 'edit' as const,
+      createdByAccountId: viewer, createdAt: 1, display: { name }, readiness: { readyCount: 1, pendingCount: 0,
+        unavailableCounts: { plain_account: 0, encryption_setup_required: 0, encryption_inconsistent: 0 } } });
+    const base = { discussionId: 'discussion', ownerAccountId: viewer, access: 'owner' as const };
+    const roster = DiscussionParticipantsListResponseV1Schema.parse({ ...base, grants: [grant('sam', 'Sam')], participants: [] });
+    const noEffect = async () => undefined;
+    // Only the access request is observed; the roster's other management inputs are inert here.
+    const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
+      accountLifetime, ensureRoster: async () => roster, watchRoster: () => () => undefined,
+      modelParticipants: [], ownerLeave: { kind: 'closed' }, canRetry: true, refresh: noEffect, inviteExecutable: noEffect,
+      setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
+      transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
+    const grantsPath = '/v1/discussions/discussion/access/grants';
+    boundary.http.answer(home, grantsPath, { status: 503, body: {} });
+    const screen = await renderScreen(<DiscussionInviteButton scope={accountLifetime.scope} accountLifetime={accountLifetime}
+      discussionId="discussion" discussionTitle="Release review" roster={roster} management={management} />);
+    await screen.pressByTestIdAsync('session-discussion-invite');
+    const option = (id: string) => screen.findAllByType(ListOptionPressable).find(node => node.props.testID === `discussion-invite-person-${id}`);
+    await vi.waitFor(() => expect(option('jonas')).toBeDefined());
+    // Who can read it already isn't offered again.
+    expect(option('sam')).toBeUndefined();
+    await act(async () => option('jonas')!.props.onPress());
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-failed:account:jonas')).not.toBeNull());
+    await vi.waitFor(() => expect(option('jonas')!.props.accessibilityState?.checked).toBe(false));
+    boundary.http.answer(home, grantsPath, { body: { ...base, grants: [grant('sam', 'Sam'), grant('jonas', 'Jonas')], changed: true } });
+    await act(async () => option('jonas')!.props.onPress());
+    await vi.waitFor(() => expect(option('jonas')!.props.accessibilityState?.checked).toBe(true));
+    expect(screen.findByTestId('discussion-invite-failed:account:jonas')).toBeNull();
+    // A second press takes the invitation back.
+    boundary.http.answer(home, `DELETE ${grantsPath}`, { body: { ...base, grants: [grant('sam', 'Sam')], changed: true } });
+    // It counts once the invitation itself has gone through.
+    await vi.waitFor(async () => {
+      if (option('jonas')!.props.accessibilityState?.checked) await act(async () => option('jonas')!.props.onPress());
+      expect(option('jonas')!.props.accessibilityState?.checked).toBe(false);
+    });
+    // One step further stands who has access, with what the share sheet can do; Back returns to the list.
+    await screen.pressByTestIdAsync('discussion-invite-access');
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-list')).toBeNull());
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Sam'));
+    await screen.pressByTestIdAsync('discussion-sheet-back');
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-list')).not.toBeNull());
+    await screen.unmount();
+  });
+
+  it('reads the people of an invitation again from the Retry under their heading', async () => {
+    const accountLifetime = await captureHome();
+    const home = accountLifetime.scope.serverId;
+    boundary.setRows(home, []);
+    boundary.http.answer(home, '/v1/user/search', { status: 503, body: {} });
+    function Host() {
+      return <DiscussionInviteButton scope={accountLifetime.scope} accountLifetime={accountLifetime}
+        draft={{ participants: [], onChange: () => undefined, accounts: new Map(), agents: useDraftDiscussionAgents(accountLifetime.scope, 'people') }} />;
+    }
+    const screen = await renderScreen(<Host />);
+    await screen.pressByTestIdAsync('session-discussion-invite');
+    const error = 'contextual-start-who:section:people:error';
+    await vi.waitFor(() => expect(screen.findByTestId(error)).not.toBeNull());
+    boundary.http.answer(home, '/v1/user/search', { body: { users: [{ id: 'jonas', firstName: 'Jonas', lastName: null, avatar: null,
+      username: 'jonas', bio: null, status: 'none', publicKey: null }], nextCursor: null } });
+    await screen.pressByTestIdAsync(`${error}:retry`);
+    await vi.waitFor(() => expect(screen.findAllByType(ListOptionPressable)
+      .some(node => node.props.testID === 'discussion-invite-person-jonas')).toBe(true));
+    expect(screen.findByTestId(error)).toBeNull();
+    await screen.unmount();
+  });
+
   it('chooses who a new Discussion starts with from the shared agent tiles', async () => {
     const accountLifetime = await captureHome();
     boundary.setRows(accountLifetime.scope.serverId, ['draft-peer']);
@@ -626,7 +727,12 @@ describe('inline executable participant selection', () => {
     await vi.waitFor(() => expect(peer()!.props.accessibilityState?.checked).toBe(true));
     // A saved Preset is chosen here too: remembered for after the create, and taken back by choosing it again.
     await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull());
+    // Adding an agent stands apart from the people and agents there are.
+    expect(screen.findByTestId('contextual-start-who:section:who:commands:header:group-separator')).not.toBeNull();
+    await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
     await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+    // Chosen, it stands in the whole list too.
+    await screen.pressByTestIdAsync('contextual-start-who-filter:all');
     expect(newAgents).toEqual([expect.objectContaining({ kind: 'agent', choice: expect.objectContaining({ kind: 'preset', presetId: 'builtin:work' }) })]);
     expect(invited).toEqual([{ kind: 'session', sessionId: 'draft-peer' }]);
     await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');

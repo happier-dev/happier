@@ -2,26 +2,28 @@ import { ReviewPrepareRoundInputV1Schema, ReviewNewRoundInputV1Schema, type Revi
 import { prepareReviewRoundV1, prepareReviewHumanRoundV1, projectPreparedReviewComparisonV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { ScmComparisonCaptureActionOutputSchema, type ScmComparisonCaptureActionInput, type ScmComparisonCaptureInput } from '../../../scm/diffSummary.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
+import { matchScmHostingPullRequestWebUrl } from '../../../scm/hostingRepositoryIdentity.js';
 import { ScmLogListResponseSchema, type ScmLogListRequest, type ScmLogListResponse } from '../../../scm/index.js';
-import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_GET_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput } from '../sessionScope.js';
 import { readReviewRunActionPayload } from '../executionRuns.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '../../../artifacts/artifactActionIdsV1.js';
 import { ArtifactActionOutputSchemasV1 } from '../../../artifacts/artifactActionsV1.js';
-import { materializeReviewDocumentEditionV1, type ReviewDocumentEditionRequestV1 } from '../../../reviews/reviewKindsV1.js';
-import { readLatestReviewRoundForWorkflowV1, type ReviewArtifactV1, type ReviewRoundBindingV1, type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
+import { materializeReviewDocumentEditionV1, type ReviewDocumentEditionRequestV1, type ReviewDocumentSubjectV1 } from '../../../reviews/reviewKindsV1.js';
+import { readLatestReviewRoundForWorkflowV1, type ReviewArtifactV1, type ReviewRoundBindingV1, type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1, type ReviewTaskReturnBindingV1 } from '../../../reviews/reviewArtifactV1.js';
 import type { ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '../../specs/projectSourcesActionIdsV1.js';
 import { ProjectSourcesReadOutputV1Schema } from '../../../projects/sources/projectSourceV1.js';
 import { SessionStatusResultSchema, type SessionStatusResult } from '../../../sessions/control/contract.js';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../../../automations/automationStoredContentEnvelopeV1.js';
 import { utf8ByteLength } from '../../../bugs/reports/utf8.js';
+import { readsOnlyNamedContentV1 } from '../../../auth/restrictedMachineCredentialScope.js';
 import { RpcError } from '../../../rpc/errors.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
 import type { HostReviewedParentV1 } from '../../approvedOperationV1.js';
-import { reviewReviewerIdentitiesForStartV1 } from '../../../reviews/reviewStart.js';
+import { isSealedLimitedTokenReviewBindingV1, reviewReviewerIdentitiesForStartV1 } from '../../../reviews/reviewStart.js';
 import { readCapturedReviewSelectedPathsV1 } from '../../../reviews/scope.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
 import { StrictJsonValueSchema, type JsonObject } from '../../../json/strictJsonValue.js';
@@ -31,6 +33,164 @@ import { WorkspaceRefV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { deriveReviewContinuationRunIdV1 } from '../../../workflows/workflowInvocationIdentityV1.js';
 import { resolveSessionProjectKeyV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { resolveSessionProjectContextSourceV1, type ProjectContextSourceResolutionV1 } from '../../../projects/projectListProjectionV1.js';
+
+import { computeActionInputApprovalDigestV1 } from '../../actionInputApprovalDigestV1.js';
+import { InternalTaskReadOutputSchema, InternalTaskTransitionOutputSchema } from '../../internalTaskActions.js';
+import { buildTaskAddressKeyV1, type TaskResourceAddressV1 } from '../../../todos/taskResourceAddressV1.js';
+import { ReviewListItemV1Schema, type ReviewTaskLinkV1 } from '../../../reviews/reviewListV1.js';
+import { projectReviewHeadCurrentnessV1 } from '../../../reviews/reviewPublicationEvidence.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../tasks/entryRefV1.js';
+import { invalidActionOutputFailure, isDeferredApprovalResult } from '../resultProjection.js';
+import { hasResourceAccessLevelV1 } from '../../../teams/resourceGrantAccessV1.js';
+
+type ReadTask = Extract<ReturnType<typeof InternalTaskReadOutputSchema.parse>, { status: 'applied' }>['todo'];
+
+type ReviewTaskReturn = Readonly<{
+  owningTask: TaskResourceAddressV1;
+  reviewId: string;
+  ordinal: number;
+  document: boolean;
+  expectedVersion: number;
+  returned: NonNullable<ReadTask['lastReturned']>;
+}>;
+
+type ExecuteChild = (id: ActionId, input: unknown, ctx: ActionExecutorContext) => Promise<ActionExecuteResult>;
+
+function refusal(reason: string) {
+  return { ok: false as const, errorCode: reason, error: reason, effectAttempted: false as const };
+}
+
+/** Read the Task owner's projection in the Review requester's context. */
+export async function readReviewTaskV1(task: TaskResourceAddressV1, ctx: ActionExecutorContext, execute: ExecuteChild):
+  Promise<{ todo: ReadTask; refused?: never } | { todo?: never; refused: ActionExecuteResult }> {
+  const read = await execute('tasks.internal.read', task, ctx);
+  if (!read.ok || isDeferredApprovalResult(read)) return { refused: read };
+  const parsed = InternalTaskReadOutputSchema.safeParse(read.result);
+  if (!parsed.success) return { refused: invalidActionOutputFailure(parsed.error) };
+  const result = parsed.data;
+  if (result.status !== 'applied') return { refused: refusal('reason' in result ? result.reason : 'task_claim_lost') };
+  return { todo: result.todo };
+}
+
+function reviewMatchesTaskContent(subject: ReviewDocumentSubjectV1 | undefined, reviewedHead: string | undefined, todo: ReadTask): boolean {
+  return subject
+    ? todo.results?.some(result => result.artifactId === subject.artifactId && result.bodyVersion === subject.bodyVersion) === true
+    : projectReviewHeadCurrentnessV1(reviewedHead, todo.handoff?.prRef.headSha) === 'current';
+}
+
+function reviewMatchesTaskPullRequest(source: ScmComparison['source'] | undefined, todo: ReadTask, comparison?: ScmComparison): boolean {
+  if (source?.kind !== 'pullRequest') return true;
+  const url = todo.handoff?.prRef.url;
+  if (comparison) return comparison.pullRequest?.url === url;
+  // A round captured before the return has a persisted locator, even when its Machine is offline.
+  return url === undefined || matchScmHostingPullRequestWebUrl(source.locator, url) !== false;
+}
+
+/** Seal a return only when the captured subject belongs to that Task's read result. */
+export function bindReviewTaskReturnV1(task: TaskResourceAddressV1, todo: ReadTask, subject: ReviewDocumentSubjectV1 | undefined,
+  comparison: ScmComparison | undefined): ReviewTaskReturnBindingV1 | undefined {
+  const returned = todo.lastReturned;
+  if (!returned || todo.attemptBinding || !reviewMatchesTaskContent(subject, comparison?.endpoints.after ?? undefined, todo)) return undefined;
+  // The capture itself attests the PR URL. Ranges and working trees supply only the reviewed head.
+  if (!reviewMatchesTaskPullRequest(comparison?.source, todo, comparison)) return undefined;
+  return { task, version: returned.version };
+}
+
+/** A continuation reads the persisted Task link through the executor of the person or Workflow starting it. */
+export async function bindReviewRoundTaskReturnV1(reviewId: string, subject: ReviewDocumentSubjectV1 | undefined,
+  comparison: ScmComparison | undefined, ctx: ActionExecutorContext, execute: ExecuteChild): Promise<ReviewTaskReturnBindingV1 | undefined> {
+  const read = await execute(REVIEW_GET_ACTION_ID_V1, { reviewId }, ctx);
+  if (!read.ok || isDeferredApprovalResult(read)) return undefined;
+  const review = ReviewListItemV1Schema.safeParse(readRecord(read.result).review);
+  const owningTask = review.data?.owningTask;
+  if (!owningTask || review.data?.owningTaskRefusal) return undefined;
+  const task = await readReviewTaskV1(owningTask, ctx, execute);
+  return task.todo ? bindReviewTaskReturnV1(owningTask, task.todo, subject, comparison) : undefined;
+}
+
+export async function readReviewTaskReturnV1(
+  binding: { reviewId: string; roundOrdinal?: number; task?: TaskResourceAddressV1 }, ctx: ActionExecutorContext,
+  deps: ActionExecutorDeps, execute: ExecuteChild,
+  summary?: ReviewTaskLinkV1 | null,
+): Promise<{ kind: 'linked'; task: ReviewTaskReturn } | { kind: 'blocked'; outcome: ActionExecuteResult } | null> {
+  const blocked = (outcome: ActionExecuteResult) => ({ kind: 'blocked' as const, outcome });
+  const { reviewId } = binding;
+  const fromGive = summary === undefined;
+  // Give has only the displayed address. Fix already has the admitted Review projection.
+  if (summary === undefined && deps.homeDomainAction) {
+    const result = await deps.homeDomainAction({ actionId: 'review.get', input: { reviewId }, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    const failure = readActionFailureEnvelope(result);
+    if (failure) return blocked(failure);
+    const review = ReviewListItemV1Schema.safeParse(readRecord(result).review);
+    if (!review.success) return blocked(invalidActionOutputFailure(review.error));
+    summary = review.data;
+  }
+  if (summary?.owningTaskRefusal) return blocked(refusal(summary.owningTaskRefusal));
+  const persisted = summary?.owningTask;
+  if (persisted && binding.task && (buildTaskAddressKeyV1(persisted) !== buildTaskAddressKeyV1(binding.task))) {
+    return blocked(refusal('task_claim_lost'));
+  }
+  const owningTask = persisted ?? (fromGive ? binding.task : undefined);
+  if (!owningTask) return null;
+  const ordinal = binding.roundOrdinal ?? summary?.currentRoundOrdinal;
+  const reviewRecord = await deps.reviewRecords?.(ctx).read(reviewId, ctx.signal);
+  const round = reviewRecord?.rounds.find(candidate => candidate.ordinal === ordinal);
+  if (!round) return blocked(refusal('review_record_unavailable'));
+  const task = await readReviewTaskV1(owningTask, ctx, execute);
+  if (!task.todo) return blocked(task.refused);
+  const { todo } = task;
+  if (todo.access !== undefined && !hasResourceAccessLevelV1(todo.access, 'edit')) {
+    return blocked(refusal('resource_permission_denied'));
+  }
+  if (todo.readiness?.ready === false && todo.readiness.reason === 'on_hold') {
+    return blocked(refusal(todo.readiness.reason));
+  }
+  const returned = todo.lastReturned;
+  const sealed = round.taskReturn;
+  if (!returned || todo.version === undefined) return blocked(refusal('task_claim_lost'));
+  // A round without a sealed return (reviewed before it came back) is matched by its content.
+  const matches = sealed
+    ? sealed.version === returned.version && buildTaskAddressKeyV1(sealed.task) === buildTaskAddressKeyV1(owningTask)
+    : reviewMatchesTaskContent(round.subject, round.reviewedHead, todo)
+      && reviewMatchesTaskPullRequest(round.comparisonCapture?.input.source, todo);
+  if (!matches) return blocked(refusal('task_claim_lost'));
+  return {
+    kind: 'linked', task: { owningTask, reviewId, ordinal: round.ordinal, document: round.subject !== undefined, expectedVersion: todo.version, returned },
+  };
+}
+
+export async function takeReviewTaskReturnV1(
+  task: ReviewTaskReturn, sessionId: string, ctx: ActionExecutorContext, execute: ExecuteChild,
+): Promise<ActionExecuteResult | null> {
+  const { owningTask, returned, expectedVersion, reviewId, ordinal } = task;
+  const takeKey = 'review-correction:' + computeActionInputApprovalDigestV1('tasks.internal.transition', {
+    ...owningTask, reviewId, ordinal, returnVersion: returned.version, sessionId,
+  });
+  const response = await execute('tasks.internal.transition', {
+    ...owningTask, expectedVersion, state: 'started',
+    claim: { kind: 'take', replaceAttempt: returned.by, attemptBinding: { sessionId }, takeKey, returnVersion: returned.version },
+  }, ctx);
+  if (!response.ok || isDeferredApprovalResult(response)) return response;
+  const taken = InternalTaskTransitionOutputSchema.safeParse(response.result);
+  if (!taken.success) return invalidActionOutputFailure(taken.error);
+  return taken.data.status === 'applied' ? null : refusal('reason' in taken.data ? taken.data.reason : 'task_claim_lost');
+}
+
+/** Use the same Task Discussion marker as Ask for a change, once per authored correction. */
+export async function saveReviewTaskCorrectionV1(
+  task: ReviewTaskReturn, text: string, ctx: ActionExecutorContext, execute: ExecuteChild,
+): Promise<ActionExecuteResult | null> {
+  if (!ctx.actionRequestId) return refusal('admission_unavailable');
+  const localId = 'review-correction-' + computeActionInputApprovalDigestV1('discussion.post', {
+    task: task.owningTask, press: ctx.actionRequestId,
+  });
+  const outcome = await execute('discussion.post', {
+    anchorTask: { source: INTERNAL_TASK_SOURCE_V1,
+      ...internalTaskLocalRefV1(task.owningTask.taskId, task.owningTask.ownerAccountId) },
+    localId, content: { v: 1, parts: [{ t: 'text', text: text.normalize('NFC') }], taskChangeRequest: true },
+  }, ctx);
+  return !outcome.ok || isDeferredApprovalResult(outcome) ? outcome : null;
+}
 
 /** Initial Review consumers share the Session's Machine and accepted Project snapshot. */
 export async function readReviewSessionStatusV1(ctx: ActionExecutorContext, sessionId: string,
@@ -55,7 +215,12 @@ export async function resolveReviewProjectSourceV1(deps: ActionExecutorDeps, ctx
   sessionId: string | undefined, serverId: string | undefined, cwd: string | undefined,
   executeHostChild: RoundActionInvocation['executeHostChild'], sessionStatus?: SessionStatusResult): Promise<Pick<ReviewRoundStartV1, 'projectSourceId' | 'projectOwner'>> {
   // A scoped Review carries its own data key, not custody of the requester's Project rows.
-  if (ctx.externalActionExecutionAuthorization?.binding.restrictedReviewStartCodec) return {};
+  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  // A limited token on an encrypted Account has no key for the Project list either.
+  if (binding?.restrictedReviewStartCodec || !sessionId && isSealedLimitedTokenReviewBindingV1(binding)) return {};
+  // Home named the Project of this folder with the start. Without one the Review goes on without a Project.
+  const readsOnlyNamed = binding !== undefined && readsOnlyNamedContentV1(binding);
+  if (readsOnlyNamed && !sessionId) return binding.reviewProjectSourceId ? { projectSourceId: binding.reviewProjectSourceId } : {};
   let source: ProjectContextSourceResolutionV1 | undefined;
   if (sessionId && deps.sessionStatusGet) {
     const status = sessionStatus ?? await readReviewSessionStatusV1(ctx, sessionId, executeHostChild, true);
@@ -73,7 +238,7 @@ export async function resolveReviewProjectSourceV1(deps: ActionExecutorDeps, ctx
         ...(project && 'workspaceRefId' in project ? { workspaceId: project.workspaceRefId } : {}) }, ctx.serverIdentityId ?? serverId ?? '', refs,
         normalizeServerId ? { normalizeServerId: id => normalizeServerId(id) ?? '' } : {}) });
   }
-  if (source?.kind === 'unavailable') throw createActionExecuteFailureError({ ok: false,
+  if (source?.kind === 'unavailable' && !readsOnlyNamed) throw createActionExecuteFailureError({ ok: false,
     errorCode: 'project_association_unavailable', error: 'project_association_unavailable',
     ...(source.failureCause ? { failureCause: source.failureCause } : {}) });
   if (source?.kind !== 'source') return {};
@@ -131,6 +296,12 @@ export function readAdmittedImprovePlacementV1(context: ActionExecutorContext): 
   return { target: { kind: 'machine', machineId: workspace.machineId }, input: { cwd: workspace.directory, sessionId } };
 }
 
+export function withReviewComparisonPlacementV1(
+  context: ActionExecutorContext, input: ReviewComparisonPlacement['input'], target: ReviewComparisonPlacement['target'],
+): ReviewReplayPlacementContext {
+  return { ...context, [acceptedReviewReplayPlacement]: { input, target } };
+}
+
 export function readAcceptedReviewReplayScmTargetV1(
   context: ReviewReplayPlacementContext, sessionId: string, cwd: unknown,
 ): ReviewRoundComparisonCaptureV1['target'] | undefined {
@@ -180,7 +351,7 @@ async function readReviewCapture(inv: Pick<RoundActionInvocation, 'executeHostCh
 async function readReviewComparisonPage(inv: Pick<RoundActionInvocation, 'executeHostChild'>, request: ScmComparisonCaptureInput,
   context: ActionExecutorContext) {
   const captured = await readReviewCapture(inv, request, context);
-  if ('observation' in captured) throw new RpcError('invalid_action_output', 'invalid_action_output');
+  if (!('comparison' in captured)) throw new RpcError('invalid_action_output', 'invalid_action_output');
   return captured;
 }
 
@@ -243,7 +414,7 @@ async function includeReviewChanges(inv: RoundActionInvocation, comparison: ScmC
   const response = await inv.executeHostChild('scm.diffSummary.capture', { cwd: placement?.input.cwd ?? comparison.repository.rootPath,
     source: comparison.source, comparisonId: comparison.id, ...(sessionId ? { sessionId } : {}) }, inv.ctx);
   const captured = response.ok ? ScmComparisonCaptureActionOutputSchema.safeParse(response.result) : null;
-  if (!captured?.success || !captured.data.success || 'observation' in captured.data
+  if (!captured?.success || !captured.data.success || !('comparison' in captured.data)
     || captured.data.comparison.id !== comparison.id) return comparison;
   const selected = new Set(selectedPaths);
   const evidence = new Map(captured.data.comparison.inventory.files.map(file => [file.path, file.evidence]));
@@ -363,6 +534,8 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
       comparisonTarget,
       ...(previousReview ? { previousReview } : {}),
+      bindTaskReturn: (subject, comparison) => bindReviewRoundTaskReturnV1(input.reviewRound.reviewId,
+        subject, comparison, inv.ctx, inv.executeHostChild),
       startedAt: Date.now(), signal: inv.ctx.signal,
       // Names are copy: a Session that can't be read any more never stops a round.
       readReviewerIdentities: reviewInput => readReviewReviewerIdentitiesV1(reviewInput, inv.ctx, inv.executeHostChild)
@@ -386,6 +559,8 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       return { ok: true, result: await prepareReviewHumanRoundV1(review, {
         reviewRecords: records, startedAt: Date.now(), signal: inv.ctx.signal, scope: input.scope,
         subject: input.subject, readDocumentEdition: subject => readReviewDocumentEditionV1(subject, inv.ctx, inv.executeHostChild),
+        bindTaskReturn: (subject, comparison) => bindReviewRoundTaskReturnV1(review.reviewId,
+          subject, comparison, inv.ctx, inv.executeHostChild),
         workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
         captureComparison: (request, target) => captureReviewComparisonV1(inv, request, { ...inv.ctx, externalActionTarget: target }),
         captureRange: (request, target) => captureReviewRange(inv, request, { ...inv.ctx, externalActionTarget: target }),

@@ -1,3 +1,13 @@
+import { SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ScmRepositoryFilesCurrentBranchInputV1, ScmRepositoryFilesPullRequestInputV1 } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
+import {
+    commitRepositoryFilesOnCurrentBranch, hasConcurrentSafePaths, openRepositoryFilesPullRequest, prepareRepositoryFilesPullRequest,
+    type RepositoryFilesPullRequestHost,
+} from './repositoryFilesPullRequest';
+import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
+import { resolveIsAdministrativeWorkspacePathWithScmWorkspace } from '@/scm/workspace/workspacePortability';
+import { writeFileForRpc } from '@/rpc/handlers/fileSystem/writeFileForRpc';
+import { executeFilesystemMutationAction } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
 import { relative, resolve } from 'node:path';
 import { projectVerifiedExternalActionRequesterContext, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -11,6 +21,7 @@ import { ActionExecuteFailureSchema, isActionExecuteFailure, projectActionFailur
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { FileReviewNoteV1, FileReviewNoteOperationV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { scmPathMatchesScopePath } from '@happier-dev/protocol/scm/pathScope';
+import { ScmSelectedMutationPathSchema } from '@happier-dev/protocol/scm/selectedMutationPath';
 import { logger } from '@/ui/logger';
 import type { ScmHistoryEntriesRequest, ScmHistoryEntriesResponse } from '@happier-dev/protocol/scm/entriesHistoryV1';
 import { SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm/operationError';
@@ -36,11 +47,12 @@ import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protoco
 import { resolveFilesystemAccessPolicy, type FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import type { ScmBackendRegistry } from '@/scm/registry';
-import { resolveCwd, describeScmGitIdentity, normalizeRepoRootRelativePath } from '@/scm/runtime';
+import { resolveCwd, describeScmGitIdentity, normalizeRepoRootRelativePath, runScmCommand } from '@/scm/runtime';
 import { createNonRepositoryScmSnapshotResponse, notRepositoryResponse, runScmRoute } from '@/scm/rpc/dispatch';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonFile, readCapturedScmComparisonPage, readCurrentWholeWorkingTreeComparison } from '@/scm/comparisons/captureScmComparison';
 import { findCapturedComparisonFile, projectCapturedComparison, projectCapturedScmOutput } from '@/scm/comparisons/projectCapturedComparison';
+import { readGitComparisonChangedPaths } from '@/scm/comparisons/readGitComparisonFiles';
 import type { ReadRepositoryCheckpointTranscriptPage } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
 import { readPullRequestComparisonHead, type ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmDiffSummaryResultAction } from './executeScmDiffSummaryResultAction';
@@ -403,6 +415,12 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 && sameStrictJsonValue(admittedSourceRead.sourceAction, request.source.locator.sourceAction)
                 ? admittedSourceRead.readPage : params.readPullRequestComparisonPage;
             try {
+                if (request.projection?.kind === 'changedPaths') {
+                    if (request.comparisonId || request.source?.kind !== 'revisionRange') return unavailable;
+                    const changedPaths = await readGitComparisonChangedPaths({ cwd: authorized.cwd, range: request.source,
+                        paths: request.projection.paths, signal: params.signal });
+                    return { success: true, changedPaths };
+                }
                 if (request.projection?.kind === 'pullRequestHead') {
                     if (request.comparisonId || request.source?.kind !== 'pullRequest') return unavailable;
                     const observation = await readPullRequestComparisonHead({ source: request.source, readPage: readPullRequestComparisonPage });
@@ -507,12 +525,14 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                     const captured = await readCapturedScmComparisonFile({ cwd: authorized.cwd, ...request.captured });
                     const file = findCapturedComparisonFile(captured, request.captured.path);
                     if (!file || typeof file.evidence.unifiedDiff !== 'string') return unavailable;
+                    const tooLarge = { success: false as const, errorCode: SCM_OPERATION_ERROR_CODES.TOO_LARGE,
+                        error: 'Captured file evidence exceeds the socket response limit.' };
                     if (Buffer.byteLength(file.evidence.unifiedDiff, 'utf8') * 2 > WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES) {
-                        return { ...unavailable, error: 'Captured file evidence exceeds the socket response limit.' };
+                        return tooLarge;
                     }
                     const response = { success: true, diff: file.evidence.unifiedDiff, capturedFile: file };
                     return Buffer.byteLength(JSON.stringify(response), 'utf8') <= WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES
-                        ? response : { ...unavailable, error: 'Captured file evidence exceeds the socket response limit.' };
+                        ? response : tooLarge;
                 } catch { return unavailable; }
             }
             let liveRequest: scm.ScmDiffFileRequest;
@@ -1206,6 +1226,80 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                     : notRepositoryResponse<ScmPullRequestOpenComposeResponse>(),
             });
         }
+        case SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1:
+        case SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1: {
+            const request = params.input as ScmRepositoryFilesPullRequestInputV1 | ScmRepositoryFilesCurrentBranchInputV1;
+            const currentBranch = params.actionId === SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1;
+            return runMutation(async () => {
+                const accessPolicy = params.accessPolicy ?? resolveFilesystemAccessPolicy();
+                const approvedPath = resolveCwd(request.cwd, params.workingDirectory, accessPolicy);
+                if (!approvedPath.ok) {
+                    return { kind: 'partial', stage: currentBranch ? 'write' : 'worktree', errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH };
+                }
+                const filesystem = {
+                    workingDirectory: approvedPath.cwd,
+                    accessPolicy,
+                    getAdditionalAllowedReadDirs: () => [],
+                    getAdditionalAllowedWriteDirs: () => [],
+                };
+                const createHost = (registry = params.registry): RepositoryFilesPullRequestHost => ({
+                    executeScm: (actionId, input) => {
+                        params.signal?.throwIfAborted();
+                        return executeScmActionOperation({ ...params, actionId, input, registry, runMutation: undefined, rpcCompatibility: undefined });
+                    },
+                    checkCommitIdentity: async cwd => {
+                        const checked = await runScmRoute<scm.ScmRequestBase, scm.ScmCommitCreateResponse>({
+                            ...routeBase,
+                            request: { cwd },
+                            registry,
+                            onNonRepository: async () => notRepositoryResponse<scm.ScmCommitCreateResponse>(),
+                            runWithBackend: async ({ context }) => {
+                                const identity = await describeScmGitIdentity(context.cwd);
+                                if (identity?.identity && (identity.source !== 'native' || (
+                                    await runScmCommand({ bin: 'git', cwd: context.cwd, args: ['var', 'GIT_AUTHOR_IDENT'] })
+                                ).success)) return { success: true };
+                                return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMIT_IDENTITY_REQUIRED };
+                            },
+                        });
+                        return checked.success ? null : checked.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED;
+                    },
+                    writeFile: input => {
+                        params.signal?.throwIfAborted();
+                        return writeFileForRpc(input, filesystem);
+                    },
+                    deleteFile: input => executeFilesystemMutationAction({
+                        ...filesystem, signal: params.signal, actionId: 'daemon.filesystem.delete', input,
+                    }),
+                });
+                if (currentBranch) {
+                    const direct = request as ScmRepositoryFilesCurrentBranchInputV1;
+                    const invalidPath = () => ({ kind: 'partial', stage: 'write', errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH });
+                    if (!hasConcurrentSafePaths(direct.files)) return invalidPath();
+                    return runWithScmBackendRegistryLease(params.registry, async registry => {
+                        for (const { path } of direct.files) {
+                            const normalized = normalizeRepoRootRelativePath(path);
+                            if (!normalized.ok || normalized.relativePath !== path || !ScmSelectedMutationPathSchema.safeParse(path).success
+                                || path.split('/').some(segment => segment === '.' || /[\\:]/.test(segment))
+                                || await resolveIsAdministrativeWorkspacePathWithScmWorkspace({ relativePath: path, registry })) return invalidPath();
+                        }
+                        return commitRepositoryFilesOnCurrentBranch({ ...direct, cwd: approvedPath.cwd }, createHost(registry), filesystem, params.signal);
+                    }, { includeHostingProviders: false });
+                }
+                const host = createHost();
+                const pullRequest = request as ScmRepositoryFilesPullRequestInputV1;
+                let reviewed;
+                try {
+                    reviewed = await prepareRepositoryFilesPullRequest({ ...pullRequest, cwd: approvedPath.cwd }, host);
+                } catch (error) {
+                    return { kind: 'partial', stage: 'worktree', errorCode: readActionErrorCodeV1(error) ?? 'COMMAND_FAILED' };
+                }
+                let leftoverWorktreePath: string | undefined;
+                const opened = await openRepositoryFilesPullRequest(reviewed, host, pullRequest.continuation, {
+                    requireFreshWorktree: true, reportLeftover: path => { leftoverWorktreePath = path; },
+                });
+                return opened.kind === 'pullRequest' && leftoverWorktreePath ? { ...opened, leftoverWorktreePath } : opened;
+            });
+        }
         case 'scm.pullRequest.openOrReuse': {
             const request = params.input as ScmPullRequestOpenOrReuseRequest;
             return runMutation(async () => await runScmRoute<ScmPullRequestOpenOrReuseRequest, ScmPullRequestOpenOrReuseResponse>({
@@ -1370,16 +1464,18 @@ async function executeScmActionOperationInAccountScope(params: ExecuteScmActionO
     }
     let request = parsed.data;
     if (params.actionId === 'scm.diffSummary.generate' || params.actionId === 'scm.diffSummary.draftPullRequest') {
-        const scopedRequest = ScmDiffSummaryGenerateInputSchema.parse(request);
+        const parsedRequest = ScmDiffSummaryGenerateInputSchema.parse(request);
+        // One spelling from here on: the capture, the saved result and the Run each look this folder up.
+        const authorized = resolveCwd(parsedRequest.cwd, params.workingDirectory, params.accessPolicy ?? resolveFilesystemAccessPolicy());
+        const scopedRequest = authorized.ok ? { ...parsedRequest, cwd: authorized.cwd } : parsedRequest;
         const sourceSessionId = typeof scopedRequest.source.sessionId === 'string' ? scopedRequest.source.sessionId : undefined;
-        if (!await admitReviewScope(params, { cwd: scopedRequest.cwd,
+        if (!authorized.ok || !await admitReviewScope(params, { cwd: scopedRequest.cwd,
             ...(params.sessionId ?? scopedRequest.sessionId ? { sessionId: params.sessionId ?? scopedRequest.sessionId } : {}),
             ...(sourceSessionId ? { sourceSessionId } : {}) })) {
             return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Comparison evidence is unavailable for this caller.' };
         }
-        if (params.actionId === 'scm.diffSummary.draftPullRequest') {
-            request = { ...scopedRequest, pullRequestDraft: scopedRequest.pullRequestDraft ?? {}, outputs: ['summary'] };
-        }
+        request = params.actionId === 'scm.diffSummary.draftPullRequest'
+            ? { ...scopedRequest, pullRequestDraft: scopedRequest.pullRequestDraft ?? {}, outputs: ['summary'] } : scopedRequest;
     }
     const localActionId = params.actionId;
     const requesterContext = params.actionContext && projectVerifiedExternalActionRequesterContext(params.actionContext);

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
+import { RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 
 import { prepareExecutionRunProviderLaunch } from './providerLaunch';
 import { prepareExecutionRunRuntimeProviderLaunch } from './providerPreparation';
@@ -68,6 +69,36 @@ describe('Execution Run Team credential Provider launch', () => {
       for (const release of launchReleases) await release();
       await worker.cleanup();
     }
+  });
+
+  it('sends an attached brokered launch to the daemon without an Account Settings scope', async () => {
+    const target = readBackendTargetRefV2({ kind: 'backend', backendId: 'codex' });
+    const selection = {
+      kind: 'team_credential_provider_model' as const, resourceId: 'shared-resource', teamId: 'team',
+      expectedResourceRevision: 3, agentTargetKey: buildBackendTargetKeyV2(target), modelId: 'shared-model',
+      deliveryMode: 'brokered' as const,
+    };
+    const prepareOperation = RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS.find(
+      schema => new Set<string>(schema.shape.kind.def.values).has('execution_run.provider.prepare_v1'),
+    );
+    if (!prepareOperation) throw new Error('Missing daemon Run preparation parser');
+    const prepareLaunch = vi.fn(async request => {
+      const parsed = prepareOperation.parse({ kind: 'execution_run.provider.prepare_v1', ...request });
+      expect(parsed).not.toHaveProperty('expectedAccountSettingsScopeKey');
+      expect(parsed).toMatchObject({ runId: 'shared-run', teamCredentialModel: selection });
+      return {
+        environment: {}, unsetEnvKeys: [], additionalRedactionValues: [],
+        sanitizeDiagnosticText: (text: string) => text,
+        revalidateBeforeCommit: async () => ({ ok: true as const }), cleanupOnExit: async () => {},
+      };
+    });
+
+    await prepareExecutionRunRuntimeProviderLaunch({ scope: 'session_owned', providerLaunch: { prepareLaunch },
+      backendTarget: target, agentId: 'codex', runId: 'shared-run', happyHomeDir: '/tmp/happier', teamCredentialModel: selection,
+      resolveAccountSettingsSnapshot: async () => null,
+    });
+
+    expect(prepareLaunch).toHaveBeenCalledOnce();
   });
 
   it('consumes the parent Session owner with the exact Run identity and retains cleanup', async () => {

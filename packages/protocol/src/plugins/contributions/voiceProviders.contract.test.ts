@@ -142,7 +142,7 @@ describe('canonical Voice provider declarations', () => {
       });
     }
   });
-  it('keeps refined Voice setting field references in both JSON dialects', () => {
+  it.each(['draft-7', 'draft-2020-12'] as const)('keeps refined Voice setting field references in %s', (target) => {
     const manifestForSettings = (settings: unknown) => ({
       schemaVersion: 2, id: 'acme.voice', version: '0.1.0', displayName: 'Voice fixture',
       engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
@@ -154,24 +154,22 @@ describe('canonical Voice provider declarations', () => {
           client: { artifactId: 'voice-runtime-web', exportName: 'activate' }, settings },
       ] },
     });
-    for (const target of ['draft-7', 'draft-2020-12'] as const) {
-      const manifest = zodSchemaToJsonSchemaObject(PluginManifestV2Schema, { target, unrepresentable: 'any' });
-      // The native dialect compiler resolves references and their refinement siblings.
-      const validateManifest = compileProtocolJsonSchema(manifest, target === 'draft-7' ? 'draft-07' : target);
-      const validManifest = manifestForSettings(reservedSttSettings);
-      expect(PluginManifestV2Schema.safeParse(validManifest).success).toBe(true);
-      expect(validateManifest(validManifest)).toBe(true);
-      for (const field of [
-        { ...reservedSttSettings.fields[0], id: '' },
-        { ...reservedSttSettings.fields[0], schema: { type: 'string', minLength: -1 } },
-        { ...reservedSttSettings.fields[0], undeclared: true },
-      ]) {
-        const settings = { ...reservedSttSettings, fields: [field] };
-        const invalidManifest = manifestForSettings(settings);
-        expect(VoiceProviderSettingsSchema.safeParse(settings).success).toBe(false);
-        expect(PluginManifestV2Schema.safeParse(invalidManifest).success).toBe(false);
-        expect(validateManifest(invalidManifest)).toBe(false);
-      }
+    const manifest = zodSchemaToJsonSchemaObject(PluginManifestV2Schema, { target, unrepresentable: 'any' });
+    // The native dialect compiler resolves references and their refinement siblings.
+    const validateManifest = compileProtocolJsonSchema(manifest, target === 'draft-7' ? 'draft-07' : target);
+    const validManifest = manifestForSettings(reservedSttSettings);
+    expect(PluginManifestV2Schema.safeParse(validManifest).success).toBe(true);
+    expect(validateManifest(validManifest)).toBe(true);
+    for (const field of [
+      { ...reservedSttSettings.fields[0], id: '' },
+      { ...reservedSttSettings.fields[0], schema: { type: 'string', minLength: -1 } },
+      { ...reservedSttSettings.fields[0], undeclared: true },
+    ]) {
+      const settings = { ...reservedSttSettings, fields: [field] };
+      const invalidManifest = manifestForSettings(settings);
+      expect(VoiceProviderSettingsSchema.safeParse(settings).success).toBe(false);
+      expect(PluginManifestV2Schema.safeParse(invalidManifest).success).toBe(false);
+      expect(validateManifest(invalidManifest)).toBe(false);
     }
   });
   it('requires materialized header requirements to be a subset of the allowed contract', () => {

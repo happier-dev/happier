@@ -317,6 +317,28 @@ it('gives a failing check’s cause a second line on a phone', async () => {
   expect(cause.props.numberOfLines).toBeUndefined();
 });
 
+// Lab B3: 24 bars leave a phone's line room for the uptime and the response; a state without a tone starts the line instead
+// of pushing whose check it is into a narrow column beside it.
+it('keeps the figures beside the bars and the whole line of a colleague’s waiting check on a phone', async () => {
+  const shared = (key: string, lastResults: unknown) => ({ ...(row(key, `${key}.acme.dev`, lastResults) as object), kind: 'sharedCheck', checkId: key,
+    native: { name: key, enabled: true }, environment: { id: 'env-desk', title: 'Support desk' }, setUpBy: 'Tomás Ferreira' }) as never;
+  const screen = await renderScreen(
+    <ServiceCheckList testID="monitoring.checks" rows={[row('own', 'api.acme.dev', results('up', 250)), shared('mail', { kind: 'neverObserved' })]}
+      scope={{ serverId: 'server-1', accountId: 'account-1' } as never} selection={SELECTION} accessibilityLabel="Checks" />,
+  );
+  await act(async () => {
+    for (const node of screen.root.findAll((candidate) => typeof candidate.props.onLayout === 'function')) {
+      node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } } });
+    }
+  });
+  // Found by what it is given: a memoized component can't be found by its type.
+  const bars = screen.root.findAll((node) => node.props.slots !== undefined && Array.isArray(node.props.cells));
+  expect([...new Set(bars.map((node) => node.props.cells.length))]).toEqual([24]);
+  expect(bars[0]!.props.cells.slice(-3).every((cell: { tone: string }) => cell.tone !== 'empty')).toBe(true);
+  const line = screen.root.findAll((node) => node.type === Text && /Tomás Ferreira/.test(String([node.props.children].flat().join(''))))[0];
+  expect(String(line?.props.children)).toMatch(/^Waiting for the first check · .*Support desk · Set up by Tomás Ferreira/u);
+});
+
 // A card fits its rows at one row height each (WidgetFrameBodyRowsContext), so a failing cause ellipsizes on its one
 // line there and the Check page, one press away, carries it whole.
 it('keeps a failing check’s cause to one line inside a card', async () => {

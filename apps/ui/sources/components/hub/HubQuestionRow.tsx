@@ -5,12 +5,14 @@ import { happierPageRowDividerWidth, joinHappierFacts, useHappierPageSection } f
 
 import { InboxRelativeTime } from '@/components/inbox/InboxRelativeTime';
 import { QuestionQuickAnswer } from '@/components/inbox/questions/QuestionQuickAnswer';
+import { WayToHelpNotice } from '@/components/sessions/ways/WayToHelpNotice';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { HomeAttention } from '@/hooks/inbox/useHomeAttention';
+import { useHelperQuestionAskers } from '@/components/tools/shell/userActions/useHelperQuestionAskers';
 import { t } from '@/text';
 
 /** Home's first question: answered here when one short choice does, else its words and Answer open it. */
@@ -19,6 +21,7 @@ export function HubQuestionRow({ question }: Readonly<{ question: NonNullable<Ho
     const { summary } = question;
     const ruled = useItemGroupRowPosition()?.ruled === true;
     const dividerColor = useHappierPageSection()?.rowDividerColor;
+    const helperAskers = useHelperQuestionAskers({ ...question.address, requests: React.useMemo(() => [question.request], [question.request]) });
     const more = summary.questionCount > 1 ? t('tools.askUserQuestion.multipleQuestions', { count: summary.questionCount }) : null;
     return (
         <View>
@@ -31,6 +34,7 @@ export function HubQuestionRow({ question }: Readonly<{ question: NonNullable<Ho
                 <QuestionQuickAnswer
                     testID="hub.question"
                     summary={summary}
+                    helperName={helperAskers.get(question.request.id)}
                     phase={question.phase}
                     disabled={question.answersHeld}
                     answeredElsewhere={question.answeredElsewhere}
@@ -57,6 +61,15 @@ export function HubQuestionRow({ question }: Readonly<{ question: NonNullable<Ho
         {ruled ? <View style={[styles.divider, { height: happierPageRowDividerWidth(), backgroundColor: dividerColor }]} /> : null}
         </View>
     );
+}
+
+/** A way to help, while no question waits: the same row, with its own answers. */
+export function HubWayRow({ way }: Readonly<{ way: NonNullable<HomeAttention['way']> }>) {
+    const { theme } = useUnistyles();
+    return <View style={styles.row}>
+        <View style={styles.mark}><Icon name="eye" size={18} color={theme.colors.state.attention.foreground} /></View>
+        <View style={styles.body}><WayToHelpNotice testID="hub.way" entry={way.entry} serverId={way.serverId} /></View>
+    </View>;
 }
 
 const styles = StyleSheet.create((theme) => ({

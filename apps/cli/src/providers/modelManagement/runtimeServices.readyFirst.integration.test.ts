@@ -11,7 +11,7 @@ import { createProviderProbeHttpClient } from '@/providers/probe/client';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createRuntimeProviderModelManagementServices } from './runtimeServices';
 
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary,
@@ -104,7 +104,7 @@ async function openPicker(scenario: Scenario, wait: () => Promise<void>, guest =
     return { v: 1, connectionId: id, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 };
   }) });
   const catalog = splitProviderSettingsV1(settings).catalog;
-  const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('ready-picker-test'),
+  const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'ready-picker-test' }),
     providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog } };
   setActiveAccountSettingsSnapshot(snapshot);
   const resolveAddresses = async (hostname: string) => {
@@ -210,11 +210,13 @@ it.each(cases)('shows a selectable %s model before its held peer settles', async
     if (scenario !== 'warm saved') expect(run.responses).toHaveLength(0);
     if (scenario === 'stale account') expect(run.readyRow()?.catalog.stale).toBe(true);
     const hasSlowAccount = scenario !== 'cold saved' && scenario !== 'warm saved';
+    await vi.waitFor(() => expect(run.current().shownData?.pendingAccountSources).toEqual(hasSlowAccount ? [slowTarget] : undefined));
     wait.resolve();
     await run.settled.promise;
     await vi.waitFor(() => {
       expect(run.current().status).toBe('success');
       expect(run.current().loading).toBe(false);
+      expect(run.current().shownData?.pendingAccountSources).toBeUndefined();
       const error = { code: 'provider_catalog_unavailable', connectedAccountTarget: slowTarget };
       if (scenario === 'saved and account') {
         expect(run.current().shownData?.combinedProjection?.managedSources).toMatchObject({ status: 'error', error });

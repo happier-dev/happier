@@ -3,8 +3,7 @@ import { MachineRecipeReadTargetV1Schema, type MachineRecipeReadTargetV1 } from 
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { buildPluginProjectionFamilyV2 } from '@/plugins/projection/families';
-import { machineRecipesProjectionFamily } from '@/plugins/projection/registry/machineRecipes';
+import { buildRuntimeMachineRecipesProjection } from '@/plugins/projection/registry/machineRecipes';
 
 /** Project only the optional target fact from the same opened Machine owner. */
 export function projectMachineRecipeReadTarget(
@@ -39,11 +38,12 @@ export function createMachineRecipeReadAction(params: Readonly<{
       try {
         const runtimeRegistry = lease.registry;
         if (runtimeRegistry.contributes.machineRecipes === undefined) return unavailable;
-        const family = buildPluginProjectionFamilyV2({ registry: runtimeRegistry.contributes,
+        const family = await buildRuntimeMachineRecipesProjection({ registry: runtimeRegistry.contributes,
           generation: runtimeRegistry.generation,
           readPluginBrandAsset: pluginId => runtimeRegistry.getPluginBrandAsset?.(pluginId),
           ...(input.recipeRefs !== undefined ? { machineRecipeRefs: input.recipeRefs } : {}),
-        }, machineRecipesProjectionFamily);
+        });
+        context.signal?.throwIfAborted();
         const target = input.offerings ? undefined : projectMachineRecipeReadTarget(params.readMachineMetadataSnapshot?.());
         return { entries: Object.values(family.entriesById), ...(target ? { target } : {}) };
       } finally { await lease.release(); }

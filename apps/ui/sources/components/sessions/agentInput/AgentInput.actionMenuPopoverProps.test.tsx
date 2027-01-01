@@ -363,6 +363,34 @@ describe('AgentInput (action menu popover props)', () => {
         ).toBe(false);
     });
 
+    it('chooses how much agents ask under the same control, also where the Agent’s own mode is fixed', async () => {
+        captured.last = null;
+        capturedPermissionPicker.last = null;
+        const { AgentInput } = await import('./AgentInput');
+        const onChange = vi.fn();
+        const screen = await renderScreen(<AgentInput
+                    value=""
+                    placeholder="Type"
+                    onChangeText={() => {}}
+                    onSend={() => {}}
+                    approvalInvolvement={{ value: 'ask', refusal: null, onChange }}
+                    autocompleteKinds={[]}
+                    autocompleteSuggestions={async () => []}
+                />);
+        expect(screen.findByTestId('agent-input-permission-chip')?.props.accessibilityLabel).toContain('leveledSettings.involvement.ask');
+        const closed = screen.findAllByType('Popover').length;
+
+        await screen.pressByTestIdAsync('agent-input-permission-chip');
+        // The level's own list is the last one drawn; it is the same picker as the Agent's mode above it.
+        const levels = capturedPermissionPicker.last as unknown as { selected: string; options: { value: string }[]; onSelect: (level: string) => void };
+        expect(levels.selected).toBe('ask');
+        expect(levels.options.map(option => option.value)).toEqual(['ask', 'imp', 'own']);
+
+        act(() => { levels.onSelect('own'); });
+        expect(onChange).toHaveBeenCalledWith('own');
+        expect(screen.findAllByType('Popover')).toHaveLength(closed);
+    });
+
     it("routes the pending delivery row through the SelectionList popover and per-option onSelect dispatches the mutation", async () => {
         captured.last = null;
         capturedActionMenuContent.last = null;
@@ -667,6 +695,31 @@ describe('AgentInput (action menu popover props)', () => {
         await screen.update(<AgentInput {...props} openActionChipRequest={{ ...request }} />);
         expect(screen.findByTestId('dismiss-connections')).toBeFalsy();
         expect(onIntent).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens an overflow picker at the requested branch of its live list', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        setComposerPlacements({ capabilities: 'overflow' });
+        capturedSelectionListPopover.last = null;
+        const branches = { id: 'branches', sections: [] };
+        const root = { id: 'checkout', sections: [{ kind: 'static' as const, id: 'entries', options: [
+            { id: 'new-worktree', label: 'New worktree', openStep: branches },
+        ] }] };
+        const props = { value: '', placeholder: 'Type', onChangeText: () => {}, onSend: () => {}, autocompleteKinds: [],
+            autocompleteSuggestions: async () => [], agentType: 'codex' as const, onAgentClick: () => {},
+            onMachineClick: () => {}, machineName: 'Builder' };
+        const chipKey = 'test-checkout';
+        const extraActionChips = [{
+            key: chipKey,
+            controlId: 'capabilities' as const,
+            placement: { id: 'capabilities' as const, title: 'Worktree', defaultPlacement: 'overflow' as const },
+            collapsedOptionsPopover: { presentation: 'list' as const, title: 'Worktree', label: 'Worktree', rootStep: root, onSelect: () => {} },
+            render: () => React.createElement('View'),
+        }];
+        const screen = await renderScreen(<AgentInput {...props} extraActionChips={extraActionChips} />);
+        const request = { chipKey, key: 'branch-repair', openAtOptionId: 'new-worktree' };
+        await screen.update(<AgentInput {...props} extraActionChips={extraActionChips} openActionChipRequest={request} />);
+        expect(capturedSelectionListPopover.last).toMatchObject({ rootStep: root, openAt: branches });
     });
 
     it('toggles a visible extra-chip content popover closed when the chip is pressed twice', async () => {

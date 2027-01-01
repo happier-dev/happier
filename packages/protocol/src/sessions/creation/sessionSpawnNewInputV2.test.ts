@@ -95,6 +95,10 @@ describe('SessionSpawnNewInputV2Schema', () => {
       initialInput: { text: 'Write a short README' },
     };
     expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(schema.parse(home))).toEqual(home);
+    const linked = { ...schema.parse(home),
+      reviewHandover: { reviewId: 'review', roundOrdinal: 1, task: { ownerAccountId: 'owner', taskId: 'task' } } };
+    expect(schema.parse(linked)).toEqual(linked);
+    expect(sessionSpawnInput.SessionSpawnNewHomeActionInputV2Schema.safeParse(linked).success).toBe(false);
     expect(schema.safeParse({ ...home, executionTarget: input.executionTarget }).success).toBe(false);
     expect(schema.safeParse({ ...home, configuration: cloudConfiguration }).success).toBe(false);
     expect(schema.safeParse({ ...home, directory: input.directory }).success).toBe(false);
@@ -365,6 +369,14 @@ describe('SessionSpawnNewInputV2Schema', () => {
     expect(SessionSpawnNewInputV2Schema.safeParse({ ...input, initialTriggers: [{ ...initialTriggers[0],
       trigger: { ...initialTriggers[0]!.trigger, policy: { kind: 'currentTurn', sourceTurnId: 'turn' } } }] }).success).toBe(false);
   });
+  it('admits a run lifecycle trigger when creating a Session', () => {
+    const initialTriggers = [{
+      target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
+      trigger: { kind: 'runLifecycle', enabled: true, source: { kind: 'workflow_run', runId: 'run-1' }, condition: 'terminal' },
+    }];
+    expect(SessionSpawnNewInputV2Schema.parse({ ...input, initialTriggers }).initialTriggers).toEqual(initialTriggers);
+  });
+
   it('requires an explicit directory intent and excludes checkout creation from managed sessions', () => {
     expect(SessionSpawnNewInputV2Schema.parse(input).directory).toEqual(input.directory);
     expect(SessionSpawnNewInputV2Schema.parse({ ...input, directory: { kind: 'managed' } }).directory)

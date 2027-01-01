@@ -60,22 +60,43 @@ export function isRunnableAutomationSchedule(trigger: Readonly<{
                 && trigger.remainingOccurrences === pendingOneTimeSchedule.remainingOccurrences);
 }
 
-export function computeNextDueAtForAutomation(params: {
-    now: Date;
+export type AutomationScheduleTiming = Readonly<{
     scheduleKind: AutomationScheduleKind;
     everyMs: number | null;
     scheduleExpr: string | null;
     timezone?: string | null;
+}>;
+
+function readIntervalPeriodMs(everyMs: number | null): number | undefined {
+    return typeof everyMs === "number" && Number.isFinite(everyMs) && everyMs > 0 ? Math.floor(everyMs) : undefined;
+}
+
+/** Duration between this admitted occurrence and the prior tick of the same schedule. */
+export function readAutomationPriorSchedulePeriodMs(
+    schedule: AutomationScheduleTiming,
+    occurrence: Date,
+): number | undefined {
+    if (schedule.scheduleKind === "interval") return readIntervalPeriodMs(schedule.everyMs) || undefined;
+    if (schedule.scheduleKind !== "cron" || !schedule.scheduleExpr) return undefined;
+    try {
+        const previous = parseAutomationCronExpression(schedule.scheduleExpr, schedule.timezone, occurrence).prev().toDate();
+        const periodMs = occurrence.getTime() - previous.getTime();
+        return periodMs > 0 ? periodMs : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+export function computeNextDueAtForAutomation(params: AutomationScheduleTiming & {
+    now: Date;
     scheduledAt?: Date | null;
     intervalAnchor?: Date;
 }): Date | null {
     if (params.scheduleKind === "once") return params.scheduledAt ?? null;
     if (params.scheduleKind === "interval") {
-        if (typeof params.everyMs !== "number" || !Number.isFinite(params.everyMs) || params.everyMs <= 0) {
-            return null;
-        }
+        const period = readIntervalPeriodMs(params.everyMs);
+        if (period === undefined) return null;
         const now = params.now.getTime();
-        const period = Math.floor(params.everyMs);
         if (!params.intervalAnchor) return new Date(now + period);
         const anchor = params.intervalAnchor.getTime();
         const elapsedPeriods = Math.max(0, Math.floor((now - anchor) / period) + 1);

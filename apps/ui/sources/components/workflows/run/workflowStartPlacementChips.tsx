@@ -29,7 +29,7 @@ export function createWorkflowStartPlacementChips(
     machineName: string | null;
     machineHomeDir?: string | null;
     /** What the chips say: a saved cloud computer names itself, not the own computer beside it. */
-    placeLabels: Readonly<{ machine: string | null; folder: string | null }>;
+    placeLabels: Readonly<{ machine: string | null; folder: string | null; projectFolder?: boolean }>;
     machines?: readonly Machine[];
     accountLifetime?: ServerAccountScopeLifetime | null;
     onChange?: (target: WorkflowAuthoringTarget) => void;
@@ -55,6 +55,7 @@ export function createWorkflowStartPlacementChips(
     ...(params.onChange === undefined ? {} : { onChange: params.onChange }),
     ...(params.onChangePool === undefined ? {} : { onChangePool: params.onChangePool }),
     ...(params.pool ? { pool: params.pool } : {}),
+    ...(params.placeLabels.projectFolder ? { projectFolder: { kind: 'project_folder' as const } } : {}),
     testIDPrefix: params.testIDPrefix,
   };
   const revision = JSON.stringify([
@@ -63,6 +64,7 @@ export function createWorkflowStartPlacementChips(
     params.onChange !== undefined,
     params.machines?.length ?? null,
     params.ownedMachinesOnly === true,
+    params.placeLabels.projectFolder === true,
   ]);
   // Until a Machine is set the folder chip waits in place, disabled, so nothing jumps (owner 2026-11-13).
   const folderLabel =

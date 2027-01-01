@@ -153,12 +153,16 @@ describe('BotTemplatePreview', () => {
 
     it('shows the next example on request, and only one of them to assistive technology', async () => {
         const content = { ...release.content, workedExample: { request: 'First request', reply: 'First reply' },
-            moreExamples: { label: 'Another check', items: [{ request: 'Second request', reply: 'Second reply' }] } };
+            moreExamples: { label: 'Another check', items: [{ request: 'Second request', reply: 'Second reply', sources: [{ kind: 'shop' as const, name: 'The delivery page' }] }] } };
         const screen = await renderScreen(<BotTemplatePreview content={content} />);
+        const shownReply = () => screen.getTextContent(screen.findByTestId('bot-template-example-reply')!);
         const current = () => [...new Set(screen.findAll((node) => typeof node.props.markdown === 'string' && !isHidden(node)).map((node) => node.props.markdown))];
         expect(current()).toEqual(['First request', 'First reply']);
+        expect(shownReply()).not.toContain('The delivery page');
         await screen.pressByTestIdAsync('bot-template-try-another');
         expect(current()).toEqual(['Second request', 'Second reply']);
+        // What an answer was read from stands under it.
+        expect(shownReply()).toContain('The delivery page');
         await screen.pressByTestIdAsync('bot-template-try-another');
         expect(current()).toEqual(['First request', 'First reply']);
     });
@@ -195,10 +199,25 @@ describe('BotTemplatePreview', () => {
         const screen = await renderScreen(at({ kind: 'idle' }));
         await act(async () => { screen.changeTextByTestId('bot-template-try', 'Is it broken?'); });
         await screen.pressByTestIdAsync('bot-template-try-ask');
-        await screen.update(at({ kind: 'failed', question: 'Is it broken?', reason: 'invalid_output' }));
+        await screen.update(at({ kind: 'failed', question: 'Is it broken?', error: { code: 'invalid_output' } }));
         expect(screen.getTextContent()).toContain(t('session.startFailure.cause.invalid_output'));
         await screen.pressByTestIdAsync('bot-template-try-again');
         expect(ask.mock.calls).toEqual([['Is it broken?'], ['Is it broken?']]);
+    });
+
+    it('shows a question left without an answer when the preview opens again, and asks it again', async () => {
+        const ask = vi.fn();
+        const at = (state: BotTemplateTryModel['state']) => <BotTemplatePreview content={release.content} tryIt={{ agentName: 'Claude', state, ask }} />;
+        const screen = await renderScreen(at({ kind: 'interrupted', question: 'Is it broken?', reason: 'computer_stopped' }));
+        const exchange = () => screen.findByTestId('bot-template-try-exchange');
+        expect(screen.getTextContent()).toContain('Is it broken?');
+        expect(screen.getTextContent()).toContain(t('botTemplates.tryComputerStopped'));
+        await screen.pressByTestIdAsync('bot-template-try-again');
+        expect(ask).toHaveBeenCalledExactlyOnceWith('Is it broken?');
+        await screen.update(at({ kind: 'asking', question: 'Is it broken?' }));
+        expect(exchange()).not.toBeNull();
+        await screen.update(at({ kind: 'answered', question: 'Is it broken?', answer: 'It waits for the clock.' }));
+        expect(screen.getTextContent()).toContain('It waits for the clock.');
     });
 
     it('gives a need from its own row, and takes it back there', async () => {

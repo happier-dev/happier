@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createScmCapabilities } from '@happier-dev/protocol/scm';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ScmRepositoryFilesCurrentBranchInputV1Schema } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
@@ -39,6 +41,30 @@ beforeEach(async () => {
 afterEach(() => { standardCleanup(); });
 
 describe('SCM mutation transport outcomes', () => {
+    it.each([
+        { kind: 'commit', headCommit: 'b'.repeat(40), branchName: 'main' },
+        { success: false, errorCode: 'INVALID_PATH', error: 'Invalid path' },
+        { kind: 'partial', stage: 'commit', errorCode: 'COMMIT_HOOK_FAILED', writtenPaths: ['map.md'] },
+    ])('carries the commit-for-files reply through the App and machine transport (%j)', async reply => {
+        const { invokeUiScmAction } = await import('./scmActionInvocation');
+        const actionId = RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES;
+        const schema = getActionSpec(actionId).outputSchema;
+        if (!schema) throw new Error('The commit Action must declare its result schema');
+        const input = { cwd: '/repo', baseCommit: 'a'.repeat(40), baseBranch: 'main', title: 'Update map',
+            files: [{ path: 'map.md', content: 'reviewed map', expectedHash: null }] };
+        storage.setState(state => ({ settings: { ...state.settings, scmGitRepoPreferredBackend: 'sapling' } }));
+        rpc.mockResolvedValue(reply);
+        const result = await invokeUiScmAction({ actionId, input, schema, confirmed: true, context: {
+            serverId, expectedAccountId: 'scm-account', externalActionTarget: { kind: 'machine', machineId: 'map-machine' },
+        } });
+        const request = rpc.mock.calls.find(([call]) => call.method === actionId)?.[0];
+        expect.soft(request).toMatchObject({ machineId: 'map-machine', timeoutMs: 120_000 });
+        expect.soft(ScmRepositoryFilesCurrentBranchInputV1Schema.safeParse(request?.payload)).toMatchObject({
+            success: true, data: { ...input, outcomeVersion: 1, backendPreference: { kind: 'prefer', backendId: 'sapling' } },
+        });
+        expect(result).toMatchObject(reply);
+    });
+
     it('keeps both the capability read and the admitted commit in the selected managed Project', async () => {
         const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'remote-project', managedId: 'guest',
             controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/repo' } as const;

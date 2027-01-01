@@ -78,7 +78,7 @@ describe('shared UsageQuery', () => {
 
     expect(request.includePriceCatalog).toBe(true);
     expect(usageQueryToAnalyticsRequest(explicitDemand, 1_000)).toEqual(request);
-    expect(usageQueryToAnalyticsRequest(optOut, 1_000).includePriceCatalog).toBeUndefined();
+    expect(usageQueryToAnalyticsRequest(optOut, 1_000).includePriceCatalog).toBe(false);
     expect(getUsageQueryKey(explicitDemand)).toBe(getUsageQueryKey(defaultDemand));
     expect(normalizeUsageQueryBatchInput({ queries: [defaultDemand, explicitDemand, optOut] })
       .queries.map(getUsageQueryKey)).toEqual([getUsageQueryKey(optOut), getUsageQueryKey(defaultDemand)].sort());
@@ -120,8 +120,8 @@ describe('shared UsageQuery', () => {
 
   it('asks for every key a selected Project\'s usage may carry when given its scope (owner 11-08)', () => {
     const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, projects: ['payments'] });
-    const scope = (projectKey: string) => projectKey === 'payments' ? ['payments', 'nldw6'] : [projectKey];
-    expect(usageQueryToAnalyticsRequest(query, 0, scope).filters?.projectKeys).toEqual(['payments', 'nldw6']);
+    const scope = (projectKey: string) => projectKey === 'payments' ? ['payments', 'node6'] : [projectKey];
+    expect(usageQueryToAnalyticsRequest(query, 0, scope).filters?.projectKeys).toEqual(['payments', 'node6']);
     expect(usageQueryToAnalyticsRequest(query, 0).filters?.projectKeys).toEqual(['payments']);
   });
 

@@ -267,3 +267,59 @@ describe('withJsonOwnerFileLock — crash recovery without per-lock fsync', () =
     });
   });
 });
+
+it('waits for the local owner to release before starting the file-lock timeout', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-owner-lock-local-'));
+  const lockPath = join(root, 'changes-cursors.json.lock');
+  const options = {
+    lockPath,
+    timeoutMs: 5_000,
+    staleAfterMs: 10_000,
+    errorCode: 'changes_cursor_lock_timeout',
+    queueInProcess: true as const,
+  };
+  const phases: string[] = [];
+  const waiters: Promise<string>[] = [];
+  const busyThread = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  try {
+    await withJsonOwnerFileLock(options, async () => {
+      phases.push('holder entered');
+      for (const name of ['first', 'second']) {
+        waiters.push(withJsonOwnerFileLock(options, async () => {
+          phases.push(name);
+          return name;
+        }).catch((error: Error) => error.message));
+      }
+      // Let the contenders reach the file lock, then block the event loop past its
+      // five-second budget while the real owner file still belongs to this process.
+      await delay(50);
+      Atomics.wait(busyThread, 0, 0, options.timeoutMs + 100);
+      await delay(50);
+      const owner = JSON.parse(await readFile(lockPath, 'utf8')) as { pid: number };
+      expect(owner.pid).toBe(process.pid);
+      phases.push('holder leaving');
+    });
+
+    await expect(Promise.all(waiters)).resolves.toEqual(['first', 'second']);
+    expect(phases).toEqual(['holder entered', 'holder leaving', 'first', 'second']);
+  } finally {
+    await Promise.all(waiters);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it('tries a free lock once even when the process was busy past the timeout', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-owner-lock-busy-'));
+  const busyThread = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  try {
+    const result = withJsonOwnerFileLock({
+      lockPath: join(root, 'changes-cursors.json.lock'),
+      timeoutMs: 200,
+      errorCode: 'lock_timeout',
+    }, async () => 'ran');
+    Atomics.wait(busyThread, 0, 0, 300);
+    await expect(result).resolves.toBe('ran');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -42,6 +42,20 @@ describe('CollectionIndexRow', () => {
         expect(renderedText(screen)).not.toContain('settings.overview');
     });
 
+    // A glyph wider than the column's box hung left of the column's text edge.
+    it('draws its glyph at the column size, as every row under it', async () => {
+        const { HAPPIER_COLLECTION_LIST_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+        const { CollectionList } = await import('./CollectionList');
+        const { Icon } = await import('@/components/ui/icons/Icon');
+        const screen = await renderScreen(
+            <CollectionList testID="column" title="Machines">
+                <CollectionIndexRow testID="rail.all" selected={false} onPress={() => {}} />
+            </CollectionList>,
+        );
+        expect(screen.findAll(node => node.type === Icon && node.props.name === 'squares-four')[0]?.props.size)
+            .toBe(HAPPIER_COLLECTION_LIST_METRICS.rowGlyph);
+    });
+
     it('marks itself selected only at the collection root, with the same selection the other rail rows draw', async () => {
         const selected = await renderScreen(<CollectionIndexRow testID="a" selected onPress={() => {}} />);
         const idle = await renderScreen(<CollectionIndexRow testID="a" selected={false} onPress={() => {}} />);

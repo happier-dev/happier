@@ -1,10 +1,11 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { MachineInstallationStoredBindingSchema, MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema,
+import { MachineInstallationStoredBindingSchema, MachineInstallationProofV1Schema, MachineInstallationMlDsa65PublicKeySchema,
     MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { MachineAccessClassV1Schema } from '../machines/machineAccessV1.js';
 import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantAccessV1.js';
@@ -12,7 +13,9 @@ import type { SessionDataKeyCipher } from '../crypto/sessionDataKeyBundleV0.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { computeTeamCredentialSourceMemberKeyV1 } from '../teams/credentials/directMaterialV1.js';
-import { MachineSessionSecretGrantContentV1Schema, type MachineSessionSecretGrantContentV1 } from './machineSessionSecretGrantContentV1.js';
+import { ConnectedServiceSessionGrantContentV1Schema, MachineSessionSecretGrantContentV1Schema, type MachineSessionSecretGrantContentV1 } from './machineSessionSecretGrantContentV1.js';
+import { openBrokerRentalSessionSignInV1, verifyBrokerRentalSessionSignInPacketV1 } from '../broker/brokerRentalReceiptV1.js';
+import { deriveManagedRestrictedMachineIdV1, type InstalledRentalBrokerPinV1 } from '../machines/enrollmentV1.js';
 import { TeamCredentialDirectMaterialIdentityV1Schema } from '../teams/credentials/directMaterialCensusV1.js';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '../teams/credentials/sessionBindingIntentV1.js';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '../teams/credentials/sessionBindingRejectionV1.js';
@@ -84,6 +87,13 @@ function connectedAccountSourceMemberKey(content: MachineSessionSecretGrantConte
 
 /** Team material names the subject's resource. Its prepared revision can precede this Session grant's revision. */
 function contentMatchesSubject(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): boolean {
+    if (content.kind === 'brokerConnectedService') {
+        const { scope } = content.packet;
+        return subject.credential.kind === 'connectedService' && scope.sessionId === subject.sessionId
+            && scope.machineId === subject.machineId && scope.installationId === subject.installationId
+            && sameQualifiedConnectedAccountRef(scope.ref, subject.credential)
+            && scope.authenticationModeId === content.authenticationModeId;
+    }
     if (subject.credential.kind !== content.kind) return false;
     if (subject.credential.kind === 'startProject' && content.kind === 'startProject' && subject.credential.workspaceRef) {
         const { id, serverId } = subject.credential.workspaceRef;
@@ -126,6 +136,11 @@ function decodeEnvelope(plaintext: Uint8Array, subject: MachineSessionSecretGran
     }
 }
 
+/** Another item's key goes to an encrypted Session only. */
+function isEncryptedSessionOnly({ credential }: MachineSessionSecretGrantSubjectV1): boolean {
+    return credential.kind === 'followSource' || credential.kind === 'discussion';
+}
+
 /** Seals one selected credential to the admitted installation for exactly one Session. */
 export async function sealMachineSessionSecretGrantV1(input: Readonly<{
     issuer: MachineSecretGrantIssuerV1;
@@ -136,8 +151,8 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
     content: MachineSessionSecretGrantContentV1;
     randomBytes: (length: number) => Uint8Array;
 }>): Promise<MachineSessionSecretGrantV1> {
-    if (input.subject.credential.kind === 'followSource' && !input.sessionCipher) {
-        throw new Error('Follow source grants require a Session cipher');
+    if (isEncryptedSessionOnly(input.subject) && !input.sessionCipher) {
+        throw new Error('This grant requires a Session cipher');
     }
     const plaintext = input.sessionCipher
         ? new TextEncoder().encode(await input.sessionCipher.seal(admitEnvelope(input.subject, input.content)))
@@ -153,10 +168,16 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
     }
 }
 
+export type OpenedMachineSessionSecretGrantContentV1 = Exclude<MachineSessionSecretGrantContentV1, { kind: 'brokerConnectedService' }>
+    & Readonly<{ brokerRental?: true }>;
+
 /** The exact consumer read: the installation opens a grant only for the Session it is running. */
 export async function openMachineSessionSecretGrantV1(input: Readonly<{
     /** This Machine's own Home and Account, never the Home's claim. */
     issuer: MachineSecretGrantIssuerV1;
+    /** Custodian of the admitted installation. Only the installed reader opens a rental packet. */
+    rentalCustodianAccountId?: string;
+    rentalBroker?: InstalledRentalBrokerPinV1;
     grant: MachineSessionSecretGrantV1;
     machineId: string;
     installationId: string;
@@ -164,12 +185,12 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
     installationXWingSeed: Uint8Array;
     /** The Session's own data key. `null` only for a plain Session: an encrypted one's grant opens with its key or not at all. */
     sessionCipher: SessionDataKeyCipher | null;
-}>): Promise<MachineSessionSecretGrantContentV1 | null> {
+}>): Promise<OpenedMachineSessionSecretGrantContentV1 | null> {
     const parsed = MachineSessionSecretGrantV1Schema.safeParse(input.grant);
     if (!parsed.success || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId
         || parsed.data.sessionId !== input.sessionId) return null;
     const { sealedContent, scopedWorkProofs: _proofs, ...subject } = parsed.data;
-    if (subject.credential.kind === 'followSource' && !input.sessionCipher) return null;
+    if (isEncryptedSessionOnly(subject) && !input.sessionCipher) return null;
     const teamEnvelope = subject.credential.kind === 'teamCredential' ? readTeamConnectedAccountSessionGrantEnvelopeV1(sealedContent) : null;
     const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: teamEnvelope?.ciphertext ?? sealedContent,
         recipientXWingSeed: input.installationXWingSeed, context: machineSecretGrantXWingContextV1(subject, input.issuer) });
@@ -183,7 +204,23 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
             content = decodeEnvelope(plaintext, subject);
         }
         // The metadata Home checked must describe the credential the Machine actually opens.
-        return content && teamEnvelope?.sourceMemberKey === connectedAccountSourceMemberKey(content) ? content : null;
+        if (!content || teamEnvelope?.sourceMemberKey !== connectedAccountSourceMemberKey(content)) return null;
+        if (content.kind !== 'brokerConnectedService') return content;
+        const { packet, credentialRevision, authenticationModeId } = content;
+        const pin = input.rentalBroker;
+        const { homeId, accountId, managedId, installationId, brokerId } = packet.scope;
+        if (!pin || pin.homeId !== homeId || pin.managedId !== managedId || pin.machineId !== subject.machineId
+            || pin.installationId !== installationId || pin.brokerId !== brokerId || packet.scope.sessionId !== subject.sessionId
+            || homeId !== input.issuer.homeId || accountId !== input.issuer.accountId || !input.rentalCustodianAccountId
+            || deriveManagedRestrictedMachineIdV1({ homeId, accountId: input.rentalCustodianAccountId, managedId, installationId }) !== subject.machineId) {
+            return null;
+        }
+        if (!await verifyBrokerRentalSessionSignInPacketV1(packet, pin.receiptPublicKey, packet.scope)) return null;
+        const payload = await openBrokerRentalSessionSignInV1({ packet, recipientXWingSeed: input.installationXWingSeed });
+        const credential = ConnectedServiceSessionGrantContentV1Schema.safeParse({
+            kind: 'connectedService', credentialRevision, authenticationModeId, payload,
+        });
+        return credential.success ? { ...credential.data, brokerRental: true } : null;
     } finally {
         plaintext.fill(0);
     }
@@ -243,7 +280,7 @@ export type SessionSecretGrantResultV1 = z.infer<typeof SessionSecretGrantResult
 const sessionGrantInstallationSchema = lazyZodSchema(() => z.strictObject({
     installationId: id,
     accessClass: MachineAccessClassV1Schema,
-    installationPublicKey: MachineInstallationPublicKeySchema,
+    installationMlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
     installationBinding: z.optional(MachineInstallationStoredBindingSchema),
     custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
@@ -255,6 +292,8 @@ const sessionProjectSelectionSchema = lazyZodSchema(() => z.strictObject({
     homeId: id,
     custodianAccountId: id,
     installation: sessionGrantInstallationSchema,
+    /** The computer keeps no sign-in of the Session's person: their access there or the computer itself is Restricted. */
+    accessRestricted: z.optional(z.literal(true)),
     workspaceRef: z.nullable(ProjectAccountWorkspaceRefKeyV1Schema),
     hasProject: z.boolean(),
 }));
@@ -264,7 +303,7 @@ export type SessionProjectSelectionV1 = z.infer<typeof sessionProjectSelectionSc
  * The sign-ins and the Project one Session on another person's Machine has from its own person, and the installation they
  * are sealed to: what that person's own device needs to seal them again. `null` when there is nothing they may renew.
  */
-export const SessionLentAccountsResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionLentAccountsResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     lent: z.nullable(z.strictObject({
         homeId: z.string().check(z.minLength(1)),
         custodianAccountId: z.string().check(z.minLength(1)),
@@ -273,7 +312,7 @@ export const SessionLentAccountsResponseV1Schema = lazyZodSchema(() => z.strictO
         installation: sessionGrantInstallationSchema,
     })),
     projectSelection: z.optional(z.nullable(sessionProjectSelectionSchema)),
-}));
+})));
 export type SessionLentAccountsV1 = NonNullable<z.infer<typeof SessionLentAccountsResponseV1Schema>['lent']>;
 
 export function computeSessionSecretGrantRequestDigestV1(body: SessionSecretGrantMachineBodyV1): string {

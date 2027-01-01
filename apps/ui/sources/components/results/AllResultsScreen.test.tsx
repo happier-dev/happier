@@ -3,25 +3,31 @@ import * as ReactNative from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { ArtifactAcceptedVersionsV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { ReviewGetHttpBodyV1Schema, ReviewListHttpBodyV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { createReviewListResponseFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { createDeferred, invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { encodeBase64 } from '@/encryption/base64';
 import { SUPPORTED_LANGUAGE_CODES, t } from '@/text';
 import { allResultsTranslations } from '@/text/translations/allResultsTranslations';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 // The native list draws nothing in this renderer; the shared stand-in draws every row it is given.
+// As the real list does, a row already drawn is drawn again only for a new item or new `extraData`.
 vi.mock('react-native', async importOriginal => ({
     ...await importOriginal<typeof import('react-native')>(),
     ...(await import('@/dev/testkit/mocks/virtualizedList')).createCapturingFlatListMock().module,
@@ -29,7 +35,7 @@ vi.mock('react-native', async importOriginal => ({
 
 vi.mock('@/components/ui/lists/virtualized', async importOriginal => ({
     ...await importOriginal<typeof import('@/components/ui/lists/virtualized')>(),
-    VirtualizedList: (await import('react-native')).FlatList,
+    VirtualizedList: (await import('@/dev/testkit/mocks/virtualizedList')).createRowKeepingListMock(),
 }));
 
 await initializeArtifactInventoryDemandHarness();
@@ -38,13 +44,14 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
 const { matchWorkspaceDestinationRoute } = await import('@/components/appShell/workspace/workspaceRoutes');
-const { artifactViewRoute } = await import('@/components/artifacts/artifactViewRoute');
+const { artifactViewRoute, reviewViewRoute } = await import('@/components/artifacts/artifactViewRoute');
+const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { storage } = await import('@/sync/domains/state/storage');
 const { sealArtifactPrivateRevisionMetadata } = await import('@/sync/domains/artifacts/accountArtifactEnvelope');
 const { resolveUniqueServerProfileByUrl, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 
 const sessionId = 'result-session';
-const workspaceRefId = 'result-checkout';
+const workspaceRefId = 'edb34bcd-e344-4538-a6f9-cfc430b61b8f';
 const pathname = '/projects/results';
 const returned = { v: 1, at: 20, by: { kind: 'session', id: sessionId } } satisfies ArtifactReturnedV1;
 const id = (index: number) => `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`;
@@ -74,6 +81,7 @@ describe('/projects/results', () => {
         fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
             const response = await answer?.(url, init);
             if (response) return response;
+            if (url.pathname === '/v1/reviews/list') return Response.json(createReviewListResponseFixture([], fixture.accountId));
             if (url.pathname === '/v1/account/project-rows/list') {
                 const profile = resolveUniqueServerProfileByUrl(url.origin);
                 if (profile) {
@@ -103,9 +111,13 @@ describe('/projects/results', () => {
         .filter(url => url.pathname === '/v1/artifacts' || url.pathname.startsWith('/v1/artifacts/'));
     const listRequests = () => artifactRequests().filter(url => url.pathname === '/v1/artifacts');
 
-    function document(index: number, title: string, header: Readonly<Record<string, unknown>> = { returned }, bodyVersion = 3, body = `Saved text for ${title}`) {
+    function document(index: number, title: string,
+        { returned: result, projectKey, ...header }: Readonly<Record<string, unknown>> & ArtifactRevisionProvenanceV1 = { returned },
+        bodyVersion = 3, body = `Saved text for ${title}`, access: 'owner' | 'view' = 'owner') {
         return createPlainArtifactHttpFixture({
             id: id(index), rawHeader: { kind: 'markdown', title, ...header },
+            provenance: { returned: result, projectKey }, access,
+            ownerAccountId: access === 'view' ? 'return-owner' : fixture.accountId,
             title, isDecrypted: true, headerVersion: 1, bodyVersion, body,
             seq: index, createdAt: updatedAt - 1000, updatedAt,
         }, fixture.accountId);
@@ -145,8 +157,12 @@ describe('/projects/results', () => {
 
     it.each(['project', 'session'] as const)('shows only the addressed %s returns with their title, version and time', async address => {
         const projectKey = projectWorkspaceRefV1(checkout(serverId())).projectKey;
+        if (address === 'session') {
+            storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: serverId(),
+                access: createSessionAccessFixture('view') })]);
+        }
         fixture.inventory = [
-            document(1, 'Matched return', { returned, projectKey }),
+            document(1, 'Matched return', { returned, projectKey }, 3, undefined, address === 'session' ? 'view' : 'owner'),
             document(2, 'Plain document', { projectKey }),
             document(3, 'Unrelated return', { projectKey: 'other-project', returned: { ...returned, by: { kind: 'session', id: 'other-session' } } }),
             document(4, 'Project only', { projectKey, returned: { ...returned, by: { kind: 'session', id: 'other-session' } } }),
@@ -167,11 +183,75 @@ describe('/projects/results', () => {
         }
     });
 
-    it.each(['session', 'execution_run', 'workflow_run'] as const)('names the Session a %s worked in, and leaves the place empty while its name is not known', async kind => {
-        const header = { returned: { ...returned, by: { kind, id: kind === 'session' ? sessionId : 'worker-1', ...(kind === 'session' ? {} : { sessionId }) } } };
-        fixture.inventory = [{ ...document(1, 'Spring sale page', header),
+    const person = (bodyVersion: number, displayName: string | null) => ({ bodyVersion, acceptedAt: 30, acceptedBy: { bodyVersion, displayName }, actor: { kind: 'person' as const } });
+    it.each([1440, 390])('says beside each result whether somebody accepted it, and who, at width %i', async width => {
+        const standing = (index: number) => page.findHostByTestId(`${row(index)}:standing`);
+        const accepted: ReadonlyArray<readonly [ArtifactAcceptedVersionsV1 | undefined, string | null, number?, number?]> = [
+            [[person(1, null)], 'You accepted it'],
+            [[person(1, 'Sam')], 'Sam accepted it'],
+            [[{ ...person(1, null), actor: { kind: 'session', sessionId } }], 'Accepted by an agent'],
+            [[{ ...person(1, 'Sam'), actor: { kind: 'workflowRun' } }], 'Accepted in a workflow'],
+            [[{ bodyVersion: 1, acceptedAt: 30 }], 'It was accepted'],
+            [[], 'Not accepted yet'],
+            [undefined, null],
+            // Version 2 came back after version 1 was accepted, and somebody saved version 3 after an accepted one.
+            [[person(1, null)], 'You accepted version 1', 2, 2],
+            [[person(2, 'Sam'), person(1, null)], 'Sam accepted version 2', 2, 3],
+        ];
+        const documents = accepted.map(([, , back = 1, saved = 1], index) =>
+            document(index + 1, `Result ${index + 1}`, { returned: { ...returned, bodyVersion: back } }, saved));
+        fixture.inventory = documents.map((item, index) => ({ ...item, ...(accepted[index]![0] ? { acceptedVersions: accepted[index]![0] } : {}) }));
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        const expectStandings = () => accepted.forEach(([, words], index) => {
+            const said = standing(index + 1);
+            expect(said === null ? '' : textOf(said), `result ${index + 1}`).toBe(words ?? '');
+        });
+        expectStandings();
+        expect(listRequests().map(url => url.searchParams.get('includeAcceptedVersions'))).toEqual(['true']);
+        expect(page.getTextContent().includes('Where it stands')).toBe(width === 1440);
+
+        // Opening a result, its picture and a change on the Home read rows without their acceptance.
+        fixture.inventory = documents;
+        await act(async () => { await (await import('@/sync/sync')).sync.refreshArtifactsByIds(documents.map(item => item.id)); });
+        await page.pressByTestIdAsync(row(1));
+        if (width === 1440) await vi.waitFor(() => expect(page.getTextContent()).toContain('Saved text for Result 1'));
+        expectStandings();
+        expect(listRequests()).toHaveLength(1);
+    });
+
+    it('fits every column beside the sidebar of a 1440 window', async () => {
+        fixture.inventory = [{ ...document(1, 'Sale page'), acceptedVersions: [],
             provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(1), bodyVersion: 3,
-                provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'sale/index.html', sha: 'a'.repeat(64) } } }) }];
+                provenance: { returned, savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'sale/index.html', sha: 'a'.repeat(64) } } }) }];
+        const page = await openPage({ serverId: serverId(), sessionId }, 928);
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        const heading = page.getTextContent();
+        for (const column of ['result', 'version', 'whereItStands', 'madeBy', 'changed'] as const) {
+            expect(heading).toContain(t(`sessionWork.allResults.${column}`));
+        }
+    });
+
+    it('knows who made a result when only the chat asked for it', async () => {
+        const { RepeatResultLine } = await import('@/components/workflows/repeat/RepeatResultButton');
+        fixture.inventory = [document(1, 'Marketing in February')];
+        screen = await renderScreen(<RepeatResultLine artifactId={id(1)} bodyVersion={3} serverId={serverId()} />);
+        await vi.waitFor(() => expect(storage.getState().artifacts[id(1)]?.provenance).toMatchObject({ returned }));
+    });
+
+    it('says nothing about acceptance on a Home that does not tell it', async () => {
+        fixture.inventory = [document(1, 'From an older Home')];
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        expect(page.getTextContent()).not.toContain('Where it stands');
+        expect(page.getTextContent()).not.toContain('Not accepted yet');
+    });
+
+    it.each(['session', 'execution_run', 'workflow_run'] as const)('names the Session a %s worked in, and leaves the place empty while its name is not known', async kind => {
+        const details: ArtifactRevisionProvenanceV1 = { returned: { ...returned, by: { kind, id: kind === 'session' ? sessionId : 'worker-1', ...(kind === 'session' ? {} : { sessionId }) } } };
+        fixture.inventory = [{ ...document(1, 'Spring sale page'),
+            provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(1), bodyVersion: 3,
+                provenance: { ...details, savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'sale/index.html', sha: 'a'.repeat(64) } } }) }];
         const page = await openPage({ serverId: serverId(), sessionId });
         await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
         expect(page.findHostByTestId(`${row(1)}:by`)).toBeNull();
@@ -182,9 +262,10 @@ describe('/projects/results', () => {
     });
 
     it('names the Automation that made a result instead of the conversation its step worked in', async () => {
-        fixture.inventory = [{ ...document(1, 'Stock list', { returned: { ...returned, by: { kind: 'workflow_run', id: 'stock-run', sessionId } } }),
+        fixture.inventory = [{ ...document(1, 'Stock list'),
             provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(1), bodyVersion: 3,
-                provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'stock-list.html', sha: 'a'.repeat(64) } } }) }];
+                provenance: { returned: { ...returned, by: { kind: 'workflow_run', id: 'stock-run', sessionId } },
+                    savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'stock-list.html', sha: 'a'.repeat(64) } } }) }];
         const page = await openPage({ serverId: serverId(), sessionId });
         await act(async () => { storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: serverId(),
             metadata: { path: '/repo/results', host: 'runner', summary: { text: 'Step one', updatedAt: 1 } } as never })]); });
@@ -221,11 +302,10 @@ describe('/projects/results', () => {
         };
         fixture.inventory = await Promise.all(ids.map(async (runId, index) => {
             const number = index + 1;
-            return { ...document(number, `Listed result ${number}`, { returned: { ...returned, bodyVersion: 3,
-                by: { kind: 'workflow_run', id: runId, sessionId } } }),
+            return { ...document(number, `Listed result ${number}`),
                 provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(number), bodyVersion: 3,
-                    provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId },
-                        source: { sessionId, machineId: 'results-machine', path: 'report.md', sha: 'a'.repeat(64) } } }) };
+                    provenance: { returned: { ...returned, bodyVersion: 3, by: { kind: 'workflow_run', id: runId, sessionId } },
+                        savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'report.md', sha: 'a'.repeat(64) } } }) };
         }));
         const page = await openPage({ serverId: serverId(), sessionId });
         await vi.waitFor(() => expect(exactReads).toHaveLength(1));
@@ -323,7 +403,7 @@ describe('/projects/results', () => {
         fixture.holdList = () => list.promise;
         act(() => storage.getState().addArtifact({ id: id(1), title: 'Held return', isDecrypted: true, sourceServerId: serverId(),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: updatedAt, updatedAt, header: { kind: 'markdown', title: 'Held return' },
-            rawHeader: { kind: 'markdown', title: 'Held return', returned } }));
+            rawHeader: { kind: 'markdown', title: 'Held return' }, provenance: { returned } }));
         const page = await openPage({ serverId: serverId(), sessionId }, 1440, false);
         try {
             expect(page.findHostByTestId(row(1))).not.toBeNull();
@@ -438,7 +518,9 @@ describe('/projects/results', () => {
         fixture.inventory = await Promise.all(['Readable encrypted return', 'Locked encrypted return'].map(async (title, index) => {
             const artifact = document(index + 1, title);
             return { ...artifact, ownerAccountId: accountId, encryptionMode: 'e2ee' as const,
-                header: await sealArtifactHeader(codec, artifact.id, { kind: 'markdown', title, returned: { ...returned, bodyVersion: 2 } }, { ownerAccountId: accountId }),
+                header: await sealArtifactHeader(codec, artifact.id, { kind: 'markdown', title }, { ownerAccountId: accountId }),
+                provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: artifact.id, bodyVersion: 3,
+                    provenance: { returned: { ...returned, bodyVersion: 2 } }, contentDataKey: key }),
                 dataEncryptionKey: await wrap(index === 0 ? secret : new Uint8Array(32).fill(31)), body: undefined };
         }));
         await syncSwitchServer(null);
@@ -463,6 +545,352 @@ describe('/projects/results', () => {
         expect(fixture.pages.map(page => page.headers)).toEqual([200]);
         // One list of results and, once, the person's own list of kept live pages.
         expect(artifactRequests().map(url => url.pathname)).toEqual(['/v1/artifacts', expect.stringMatching(/^\/v1\/artifacts\/(?!11111111)/u)]);
+    });
+
+    type HeldReview = Parameters<typeof createReviewListResponseFixture>[0][number];
+    /** The Home's list: newest change first, a page at a time, for the asked conversations or for every document. */
+    function holdReviews(reviews: readonly HeldReview[]) {
+        const asked: ReviewListRequestV1[] = [];
+        const newest = [...reviews].sort((left, right) => (right.updatedAt ?? 2) - (left.updatedAt ?? 2));
+        answer = async (url, init) => {
+            if (url.pathname !== '/v1/reviews/list' || !init?.body) return null;
+            const query = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init.body)));
+            asked.push(query);
+            const matching = newest.filter(({ reviewId, sourceSessionId, rounds }) => query.reviewIds ? query.reviewIds.includes(reviewId)
+                : query.subjectKind === 'document' ? rounds.at(-1)?.subject
+                    : sourceSessionId !== null && query.sourceSessionIds?.includes(sourceSessionId));
+            const from = Number(query.cursor ?? 0);
+            const next = from + query.limit!;
+            return Response.json(createReviewListResponseFixture(matching.slice(from, next), fixture.accountId, next < matching.length ? String(next) : null, query.includeRoundEvidence));
+        };
+        return asked;
+    }
+    const code = (reviewId: string, at: number, more: Partial<HeldReview['rounds'][number]> = {}): HeldReview =>
+        ({ reviewId, sourceSessionId: sessionId, updatedAt: at, rounds: [{ state: 'completed', finishedAt: at, ...more }] });
+    const ofDocument = (reviewId: string, artifactId: string, bodyVersion: number, at: number, more: Partial<HeldReview['rounds'][number]> = {}): HeldReview =>
+        ({ reviewId, sourceSessionId: null, updatedAt: at, rounds: [{ state: 'completed', finishedAt: at, subject: { artifactId, bodyVersion }, ...more }] });
+    const reviewRow = (reviewId: string, ordinal = 1) => `results:row:review:${reviewId}:${ordinal}`;
+    const nameConversation = () => act(async () => { storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: serverId(),
+        metadata: { path: '/repo/results', host: 'runner', summary: { text: 'Count the teapots', updatedAt: 1 } } as never })]); });
+
+    it.each([
+        { scenario: 'competing Reviews', width: 1440, running: false, withdrawn: false },
+        { scenario: 'a running round', width: 390, running: true, withdrawn: false },
+        { scenario: 'withdrawn access', width: 390, running: false, withdrawn: true },
+    ])('opens the Document Review named by the real results row with $scenario', async ({ width, running, withdrawn }) => {
+        const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
+        const { hrefForDestinationRef, resolveCompactAppDestinations, resolveDestinationRefFromHref } =
+            await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            search: true, externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        const subject = { artifactId: id(1), bodyVersion: 1 };
+        const finished = ofDocument('finished-reading', id(1), 1, updatedAt + 30, { state: 'partial', startedAt: updatedAt + 1 });
+        const reviews = running
+            ? [{ ...finished, updatedAt: updatedAt + 40, rounds: [
+                ...finished.rounds, { state: 'running' as const, finishedAt: null, startedAt: updatedAt + 40, subject },
+            ] }]
+            : [finished, ofDocument('earlier-finish', id(1), 1, updatedAt + 20, { startedAt: updatedAt + 10 })];
+        fixture.inventory = [document(1, 'Letter', { returned }, 1)];
+        holdReviews(reviews);
+        const list = answer!;
+        let canOpen = true;
+        answer = async (url, init) => {
+            if (url.pathname === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+            if (url.pathname !== '/v1/reviews/get') return list(url, init);
+            const { reviewId } = ReviewGetHttpBodyV1Schema.parse(JSON.parse(String(init?.body)));
+            const stored = createReviewListResponseFixture(reviews.filter(review => review.reviewId === reviewId), fixture.accountId).items[0];
+            if (!stored || (!canOpen && reviewId === finished.reviewId)) return Response.json({ error: 'review_not_found' }, { status: 404 });
+            const { needsYou, roundEvidence, ...review } = stored;
+            return Response.json({ review, contentArtifact: roundEvidence!.contentArtifact,
+                human: { reviewId, roundOrdinal: review.currentRoundOrdinal, requests: [], verdicts: [], needsYou } });
+        };
+        async function openDocument(href: string) {
+            const ref = resolveDestinationRefFromHref(catalog, href);
+            if (!ref) throw new Error(`No workspace destination for ${href}`);
+            return renderScreen(<DestinationInstanceContext.Provider value={{
+                tabId: 'results-document', ref, pathname: new URL(href, 'https://app.test').pathname,
+                focused: true, visible: true, isFocused: () => true, navigation,
+            }}><InjectedAuthProvider credentials={null}>
+                <AppPaneProvider><ArtifactDetailScreen /></AppPaneProvider>
+            </InjectedAuthProvider></DestinationInstanceContext.Provider>);
+        }
+        async function expectFinished(view: Screen) {
+            await vi.waitFor(() => {
+                const details = view.findHostByTestId('document-review.detail');
+                expect(details ? textOf(details) : '').toContain(t('reviewWalkthrough.collection.statePartial'));
+            });
+            await view.pressByTestIdAsync('document-review:open');
+            expect(navigation.push).toHaveBeenLastCalledWith(reviewViewRoute(finished.reviewId, { serverId: serverId(), roundOrdinal: 1 }));
+        }
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        const standing = running ? t('reviewWalkthrough.collection.statePartial') : t('reviewWalkthrough.detail.glancePartialNoFindings');
+        await vi.waitFor(() => expect(page.getTextContent()).toContain(standing));
+        canOpen = !withdrawn;
+        await page.pressByTestIdAsync(row(1));
+        if (width === 1440) {
+            await expectFinished(page);
+            await page.pressByTestIdAsync('results:detail:openAsPage');
+        }
+        const href = String(navigation.pushRetainingCurrent.mock.lastCall?.[0]);
+        const documentPage = await openDocument(href);
+        try {
+            if (withdrawn) {
+                await vi.waitFor(() => expect(documentPage.getTextContent()).toContain(t('artifacts.notFoundReason')));
+                expect(documentPage.findHostByTestId('document-review:open')).toBeNull();
+            } else {
+                await expectFinished(documentPage);
+            }
+        } finally { await documentPage.unmount(); }
+
+        if (running) {
+            const { createWorkspaceNavigationHistory, recordWorkspaceNavigation, stepWorkspaceNavigation } =
+                await import('@/components/appShell/workspace/workspaceNavigationHistory');
+            const documentRef = resolveDestinationRefFromHref(catalog, href)!;
+            const reloaded = hrefForDestinationRef(catalog, documentRef);
+            expect(reloaded).not.toBeNull();
+            const reopened = await openDocument(reloaded!);
+            try { await expectFinished(reopened); } finally { await reopened.unmount(); }
+
+            const resultsHref = `${pathname}?${new URLSearchParams({ serverId: serverId(), sessionId })}`;
+            const history = [
+                { tabId: 'all-results', href: resultsHref },
+                { tabId: 'results-document', href: reloaded! },
+                { tabId: 'review-round', href: String(navigation.push.mock.lastCall?.[0]) },
+            ].reduce((history, entry) => recordWorkspaceNavigation(history, {
+                tabId: entry.tabId, groupId: 'main', target: resolveDestinationRefFromHref(catalog, entry.href)!,
+            }), createWorkspaceNavigationHistory());
+            const backToDocument = stepWorkspaceNavigation(history, -1);
+            const restored = await openDocument(hrefForDestinationRef(catalog, backToDocument.entry!.target)!);
+            try { await expectFinished(restored); } finally { await restored.unmount(); }
+            const backToResults = stepWorkspaceNavigation(backToDocument.history, -1);
+            expect(hrefForDestinationRef(catalog, backToResults.entry!.target)).toBe(resultsHref);
+            expect(page.getTextContent()).toContain(standing);
+            await page.pressByTestIdAsync(row(1));
+            expect(navigation.pushRetainingCurrent).toHaveBeenLastCalledWith(href);
+
+            const plain = await openDocument(artifactViewRoute(id(1), { serverId: serverId(), bodyVersion: 1 }));
+            try {
+                await vi.waitFor(() => expect(plain.getTextContent()).toContain(t('documentReview.readingHint')));
+                await plain.pressByTestIdAsync('document-review:open');
+                expect(navigation.push).toHaveBeenLastCalledWith(reviewViewRoute(finished.reviewId, { serverId: serverId(), roundOrdinal: 2 }));
+            } finally { await plain.unmount(); }
+        }
+    });
+
+    it.each([1440, 390])('lists the finished Reviews of a conversation that gave nothing else back, at width %i', async width => {
+        holdReviews([
+            code('prices', 50, { toDecide: 2 }),
+            { ...code('letter', 40), rounds: [{ state: 'completed', finishedAt: 30 }, { state: 'completed', finishedAt: 40 }] },
+            { ...code('labels', 60), rounds: [{ state: 'running', finishedAt: null }] },
+            code('boxes', 70, { asksYou: true }),
+            { ...code('foreign', 90), sourceSessionId: 'other-session' },
+        ]);
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        await nameConversation();
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('letter', 2))).not.toBeNull());
+        const letter = textOf(page.findHostByTestId(reviewRow('letter', 2))!);
+        for (const words of ['Look at letter', 'Review', 'Count the teapots', 'Round 2', 'Nothing to fix']) expect(letter).toContain(words);
+        // Once, at its newest finished round; one that runs or waits for an answer isn't back yet.
+        for (const other of [reviewRow('letter'), reviewRow('labels'), reviewRow('foreign')]) expect(page.findHostByTestId(other)).toBeNull();
+        expect(page.findHostByTestId(reviewRow('boxes'))).toBeNull();
+        expect(page.findHostByTestId('results:empty')).toBeNull();
+        // The conversation whose work was reviewed didn't make the Review.
+        expect(page.getTextContent()).not.toContain(t('sessionWork.allResults.madeBy'));
+        await page.pressByTestIdAsync(reviewRow('letter', 2));
+        expect(navigation.pushRetainingCurrent).toHaveBeenLastCalledWith(reviewViewRoute('letter', { serverId: serverId(), roundOrdinal: 2 }));
+    });
+
+    it('shows an older finished code Review verdict and reads it with the returned Document’s Review', async () => {
+        fixture.inventory = [document(1, 'Letter', { returned }, 1)];
+        const asked = holdReviews([
+            { ...code('checks', updatedAt + 3), rounds: [
+                { state: 'completed', changesRequested: true, finishedAt: updatedAt + 1 },
+                { state: 'running', finishedAt: null },
+            ] },
+            ofDocument('letter', id(1), 1, updatedAt + 2),
+        ]);
+        const page = await openPage({ serverId: serverId(), sessionId });
+        const standing = (key: string) => {
+            const node = page.findHostByTestId(`${key}:standing`);
+            return node ? textOf(node) : null;
+        };
+        await vi.waitFor(() => expect(standing(reviewRow('checks'))).toBe(t('reviewWalkthrough.detail.verdictChangesRequested')));
+        expect(standing(row(1))).toContain(t('reviewWalkthrough.detail.glanceNoFindings'));
+        expect(asked.filter(query => query.reviewIds)).toMatchObject([{
+            reviewIds: ['checks', 'letter'],
+            includeRoundEvidence: [{ reviewId: 'checks', roundOrdinal: 1 }, { reviewId: 'letter', roundOrdinal: 1 }],
+        }]);
+        await page.pressByTestIdAsync(reviewRow('checks'));
+        expect(navigation.pushRetainingCurrent).toHaveBeenLastCalledWith(reviewViewRoute('checks', { serverId: serverId(), roundOrdinal: 1 }));
+    });
+
+    it.each([1440, 390])('says how a listed document was reviewed in its own row, by version, at width %i', async width => {
+        const saved = updatedAt;
+        fixture.inventory = [
+            { ...document(1, 'Letter', { returned }, 1), acceptedVersions: [person(1, null)] },
+            { ...document(2, 'Prices', { returned: { ...returned, bodyVersion: 2 } }, 2), acceptedVersions: [] },
+            { ...document(3, 'Labels', { returned }, 1), acceptedVersions: [] },
+            { ...document(4, 'Budget', { returned }, 1), acceptedVersions: [] },
+        ];
+        const asked = holdReviews([
+            ofDocument('r-letter', id(1), 1, saved + 10), ofDocument('r-letter-before', id(1), 1, saved + 5, { toDecide: 3 }),
+            { ...ofDocument('r-prices', id(2), 1, saved + 20), sourceSessionId: sessionId },
+            ofDocument('r-other', id(9), 1, saved + 30),
+            { ...ofDocument('r-budget', id(4), 1, saved + 40), canReadEvidence: false },
+        ]);
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        const standing = (index: number) => page.findHostByTestId(`${row(index)}:standing`)!.findAll(node => typeof node.type === 'string'
+            && node.children.length > 0 && node.children.every(child => typeof child === 'string')).map(textOf);
+        await vi.waitFor(() => expect(standing(1)).toEqual(['You accepted it', 'Review: Nothing to fix']));
+        expect(standing(2)).toEqual(['Not accepted yet']);
+        // Nobody reviewed it, or this reader may not know: the page says neither.
+        expect(standing(3)).toEqual(['Not accepted yet']);
+        expect(standing(4)).toEqual(['Not accepted yet']);
+        for (const reviewId of ['r-letter', 'r-prices', 'r-other']) expect(page.findHostByTestId(reviewRow(reviewId))).toBeNull();
+        expect(asked).toHaveLength(3);
+    });
+
+    it('shows the returned edition’s own Review when later editions have been reviewed', async () => {
+        fixture.inventory = [document(1, 'Letter', { returned }, 2), document(2, 'Memo', { returned }, 2),
+            document(3, 'Notes', { returned }, 1)];
+        const asked = holdReviews([
+            ofDocument('letter-v1', id(1), 1, updatedAt + 1, { state: 'partial' }),
+            ofDocument('letter-v2', id(1), 2, updatedAt + 2),
+            { ...ofDocument('memo', id(2), 2, updatedAt + 3), rounds: [
+                { state: 'completed', changesRequested: true, finishedAt: updatedAt + 2, subject: { artifactId: id(2), bodyVersion: 1 } },
+                { state: 'completed', finishedAt: updatedAt + 3, subject: { artifactId: id(2), bodyVersion: 2 } },
+            ] },
+            { ...ofDocument('notes', id(3), 1, updatedAt + 4), cannotReadAddressedEvidence: true },
+        ]);
+        const page = await openPage({ serverId: serverId(), sessionId });
+        const standing = (index: number) => textOf(page.findHostByTestId(`${row(index)}:standing`)!);
+        await vi.waitFor(() => expect(standing(1)).toContain(t('sessionWork.allResults.reviewed', {
+            version: 1, outcome: t('reviewWalkthrough.detail.glancePartialNoFindings'),
+        })));
+        expect(standing(2)).toContain(t('sessionWork.allResults.reviewed', {
+            version: 1, outcome: t('reviewWalkthrough.detail.verdictChangesRequested'),
+        }));
+        expect(page.findHostByTestId(row(3))).not.toBeNull();
+        const unreadable = page.findHostByTestId(`${row(3)}:standing`);
+        expect(unreadable ? textOf(unreadable) : '').toContain(t('runs.runDetails.savedReviewUnavailable'));
+        expect(page.findHostByTestId(reviewRow('notes'))).toBeNull();
+        expect(asked.filter(query => query.includeRoundEvidence)).toMatchObject([{
+            reviewIds: ['letter-v1', 'memo', 'notes'],
+            includeRoundEvidence: [
+                { reviewId: 'letter-v1', roundOrdinal: 1 },
+                { reviewId: 'memo', roundOrdinal: 1 },
+                { reviewId: 'notes', roundOrdinal: 1 },
+            ],
+        }]);
+    });
+
+    it('finds the Review of an old document behind sixty newer ones, and stops there', async () => {
+        fixture.inventory = [document(1, 'Letter', { returned }, 1)];
+        const asked = holdReviews([
+            ofDocument('wanted', id(1), 1, updatedAt),
+            ...Array.from({ length: 59 }, (_, index) => ofDocument(`newer-${index}`, id(100 + index), 1, updatedAt + 1000 + index)),
+            ...Array.from({ length: 60 }, (_, index) => ofDocument(`older-${index}`, id(200 + index), 1, updatedAt - 5000 - index)),
+        ]);
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await vi.waitFor(() => expect(page.getTextContent()).toContain('Review: Nothing to fix'));
+        expect(asked.filter(query => query.subjectKind === 'document').map(query => query.cursor ?? null)).toEqual([null, '50']);
+    });
+
+    it.each([0, 50, 200])('asks once for %i Reviews beside 200 results, and for the next only when the person reads on', async count => {
+        fixture.inventory = Array.from({ length: 200 }, (_, index) => ({ ...document(index + 1, `Return ${index + 1}`), updatedAt: updatedAt - index * 1000 }));
+        const asked = holdReviews(Array.from({ length: count }, (_, index) => code(`code-${index}`, updatedAt - index * 1000 - 500)));
+        const page = await openPage({ serverId: serverId(), sessionId }, 390);
+        const byConversation = () => asked.filter(query => query.sourceSessionIds);
+        await vi.waitFor(() => expect(page.findHostByTestId(count > 0 ? reviewRow('code-49') : row(200))).not.toBeNull());
+        expect(asked).toHaveLength(2);
+        expect(byConversation()).toMatchObject([{ sourceSessionIds: [sessionId] }]);
+        const order = () => page.findAll(node => typeof node.type === 'string' && /^results:row:[^:]+(:[^:]+:\d+)?$/u.test(node.props.testID ?? '')).map(node => node.props.testID as string);
+        if (count < 200) { expect(order()).toHaveLength(200 + count); return; }
+        // What is older than the Reviews read so far waits, so the next ones come in below.
+        const before = order();
+        expect(before).toHaveLength(100);
+        const list = page.findAll(node => typeof node.props.onEndReached === 'function')[0]!;
+        await act(async () => { list.props.onEndReached({ distanceFromEnd: 0 }); });
+        await vi.waitFor(() => expect(order()).toHaveLength(200));
+        expect(order().slice(0, before.length)).toEqual(before);
+        expect(byConversation().map(query => query.cursor ?? null)).toEqual([null, '50']);
+    });
+
+    it('lists the Reviews of a Project whose conversations nothing else has read, the later pages as the person reads on', async () => {
+        const asked = holdReviews([...Array.from({ length: 60 }, (_, index) => code(`code-${index}`, updatedAt - index * 1000)),
+            { ...code('earlier', updatedAt - 100_000), sourceSessionId: 'earlier-session' }]);
+        const reviews = answer!;
+        const sessionPages: Array<string | null> = [];
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, filteredListing: { enabled: true, projectSelectorVersion: 1 } },
+            workflows: { enabled: false }, automations: { enabled: false }, social: { friends: { enabled: false } } } });
+        const sessions = createCompactSessionListFetchBoundary(async (path, init) => {
+            const { pathname: asks } = new URL(path, 'https://home.test');
+            if (asks === '/v1/features' || asks === '/v1/features/authenticated') return Response.json(features);
+            if (asks !== '/v2/sessions/query') return null;
+            const { cursor = null } = JSON.parse(String(init.body)) as { cursor?: string | null };
+            sessionPages.push(cursor);
+            const conversation = cursor === null ? sessionId : 'earlier-session';
+            const session = createSessionFixture({ id: conversation });
+            const nextCursor = cursor === null ? 'cursor_v2_page:1' : null;
+            return Response.json({ sessions: [{ ...createPlainSessionCurrentProjectionRecordFixture({ id: conversation,
+                metadata: { path: '/repo/results', host: 'runner', machineId: 'results-machine' } }),
+                viewer: createSessionOwnerViewerFixture(session) }],
+            nextCursor, hasNext: nextCursor !== null, attentionNextCursor: null, attentionHasNext: false });
+        });
+        answer = async (url, init) => await reviews(url, init) ?? await sessions(url.href, init);
+        await getServerFeaturesSnapshot({ serverId: serverId(), force: true });
+        const page = await openPage({ serverId: serverId(), workspaceRefId }, 390);
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('code-49'))).not.toBeNull());
+        expect(asked).toMatchObject([{ sourceSessionIds: [sessionId] }]);
+        expect(sessionPages).toEqual([null]);
+        const readOn = async () => {
+            const list = page.findAll(node => typeof node.props.onEndReached === 'function')[0]!;
+            await act(async () => { list.props.onEndReached({ distanceFromEnd: 0 }); });
+        };
+        await readOn();
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('code-59'))).not.toBeNull());
+        await readOn();
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('earlier'))).not.toBeNull());
+        // What was on screen stayed: the Reviews are asked anew for both conversations up to where they were.
+        expect(page.findHostByTestId(reviewRow('code-59'))).not.toBeNull();
+        expect(sessionPages).toEqual([null, 'cursor_v2_page:1']);
+        expect(asked.at(-1)).toMatchObject({ sourceSessionIds: ['earlier-session', sessionId], cursor: '50' });
+    });
+
+    it('stops reading on when a later page of Reviews fails before anything is listed, until the person retries', async () => {
+        // The first fifty still run, so nothing is listed from them.
+        const asked = holdReviews([...Array.from({ length: 50 }, (_, index): HeldReview =>
+            ({ ...code(`running-${index}`, updatedAt - index), rounds: [{ state: 'running', finishedAt: null }] })), code('finished', updatedAt - 100)]);
+        const reviews = answer!;
+        const later = () => asked.filter(query => query.cursor === '50');
+        let down = true;
+        answer = async (url, init) => {
+            const response = await reviews(url, init);
+            return down && response && asked.at(-1)?.cursor === '50' ? Response.json({ error: 'unavailable' }, { status: 503 }) : response;
+        };
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await vi.waitFor(() => expect(later()).not.toHaveLength(0));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 1500)); });
+        expect(later()).toHaveLength(1);
+        await pressRetry(page);
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 1500)); });
+        expect(later()).toHaveLength(2);
+        down = false;
+        await pressRetry(page);
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('finished'))).not.toBeNull());
+    });
+
+    it('keeps the results when the Reviews could not be read, and reads them again on Retry', async () => {
+        fixture.inventory = [document(1, 'Letter')];
+        answer = async url => url.pathname === '/v1/reviews/list' ? Response.json({ error: 'internal' }, { status: 500 }) : null;
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await vi.waitFor(() => expect(page.findHostByTestId('results:stale')).not.toBeNull());
+        expect(page.findHostByTestId(row(1))).not.toBeNull();
+        holdReviews([code('prices', updatedAt)]);
+        await pressRetry(page);
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('prices'))).not.toBeNull());
+        expect(page.findHostByTestId('results:stale')).toBeNull();
     });
 });
 

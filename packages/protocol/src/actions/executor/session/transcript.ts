@@ -95,6 +95,7 @@ export async function dispatchSessionTranscript(inv: Pick<CoreInvocation, 'actio
             context: ctx,
             sessionId,
             ...(typeof data.messageId === 'string' ? { messageId: data.messageId } : {}),
+            ...(typeof data.localId === 'string' ? { localId: data.localId } : {}),
             ...(data.projection === 'externalShareableV1' ? { projection: data.projection } : {}),
             ...(data.projection === 'externalShareableV1' && ctx.actionCaller?.kind === 'plugin'
               ? { callerPluginId: ctx.actionCaller.pluginId }

@@ -6,6 +6,8 @@ export type WidgetDefinitionTranslation = Readonly<{
     yourWidget: string;
     moreInSource: string;
     groupKnown: string;
+    groupKnownNow: string;
+    groupReading: string;
     groupNeedsYou: string;
     groupAsks: string;
     groupTotal: (params: Readonly<{ count: string }>) => string;
@@ -98,6 +100,8 @@ export const widgetDefinitionTranslationsEnglish = { en: {
         yourWidget: "Your widget",
         moreInSource: "There is more in the source than this shows.",
         groupKnown: "I know this",
+        groupKnownNow: "I know this now",
+        groupReading: "Reading…",
         groupNeedsYou: "I need you here",
         groupAsks: "I’ll ask you",
         groupTotal: ({ count }: Readonly<{ count: string }>) => `${count} in all`,

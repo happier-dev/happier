@@ -56,6 +56,7 @@ export function areChromeConfigsEqual(
             && a.titleTestID === b.titleTestID
             && a.subtitleTestID === b.subtitleTestID
             && a.closeButtonTestID === b.closeButtonTestID
+            && a.closeWhenAnchored === b.closeWhenAnchored
             && a.scrollHost === b.scrollHost
             && a.screenKey === b.screenKey
             && a.bodyScroll === b.bodyScroll
@@ -115,6 +116,7 @@ export function mergeChromeConfig(
             titleTestID: override.titleTestID !== undefined ? override.titleTestID : base.titleTestID,
             subtitleTestID: override.subtitleTestID !== undefined ? override.subtitleTestID : base.subtitleTestID,
             closeButtonTestID: override.closeButtonTestID !== undefined ? override.closeButtonTestID : base.closeButtonTestID,
+            closeWhenAnchored: override.closeWhenAnchored !== undefined ? override.closeWhenAnchored : base.closeWhenAnchored,
             scrollHost: override.scrollHost !== undefined ? override.scrollHost : base.scrollHost,
             screenKey: override.screenKey !== undefined ? override.screenKey : base.screenKey,
             bodyScroll: override.bodyScroll !== undefined ? override.bodyScroll : base.bodyScroll,
@@ -134,6 +136,8 @@ export function resolveCustomModalPresentation(
     deviceType: 'phone' | 'tablet',
     /** Content that draws its own phone sheet (no card chrome) still needs the bottom edge on a phone. */
     contentPhonePresentation?: 'sheet',
+    /** It was a phone sheet or page before: the control it came from belongs to the phone's layout. */
+    shownOnPhone = false,
 ): Readonly<{
     card: (Omit<CustomModalChromeCardConfig, 'scrollHost'> & {
         scrollHost?: Exclude<CustomModalChromeCardConfig['scrollHost'], 'body-unless-anchored'>;
@@ -157,7 +161,7 @@ export function resolveCustomModalPresentation(
     // uses the same centred presentation as a programmatic open.
     const missingTrigger = requestedAnchor?.kind === 'view'
         && (trigger == null || ('isConnected' in trigger && trigger.isConnected === false));
-    const anchor = !missingTrigger && deviceType !== 'phone' ? requestedAnchor ?? null : null;
+    const anchor = !missingTrigger && !shownOnPhone && deviceType !== 'phone' ? requestedAnchor ?? null : null;
     const frameScrollHost = card?.scrollHost === 'body-unless-anchored'
         ? (anchor ? 'bounded' : 'body')
         : card?.scrollHost;

@@ -1,6 +1,6 @@
-import { PluginError, type JsonValue, type PluginCancellationOptions, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type JsonValue, type PluginCancellationOptions, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 
-import { triageExactReadContentWithheldError } from '../../sourceResourceFailure.js';
+import { classifyTriageReadRefusalV1, TRIAGE_ENTRY_ABSENT_V1, triageExactReadContentWithheldError } from '../../sourceResourceFailure.js';
 import type { CorpusQualifiedObservationV1 } from '../../corpus/fold/qualify.js';
 import {
   foldTriagePostMutationObservation,
@@ -12,10 +12,16 @@ import {
   TriageReobserveEntryResultV1Schema,
 } from '../../actions/reobserveEntryProtocol.js';
 import { deriveTriageDetailMountInstanceKey } from './mountKey.js';
-import type { TriageTaskFieldChoicesV1, TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageSourceFailureV1, TriageTaskFieldChoicesV1, TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
 
 /** Transient values from the exact read; never part of a retained list row. */
 export type TriageExactEntryReadV1 = Readonly<{ taskFields?: TriageTaskFieldsV1; taskVersion?: number; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue }>;
+
+export type TriageExactEntryReadFailureV1 = Readonly<{
+  failure?: PluginError;
+  sourceFailure?: TriageSourceFailureV1;
+  refusal: ReturnType<typeof classifyTriageReadRefusalV1>;
+}>;
 
 type TriagePostMutationHostV1 = Readonly<{
   executeAction(
@@ -45,17 +51,19 @@ export async function reobserveTriagePostMutationRow(
     /** A mounted linked row borrows its opening read until it can hand it off to detail. */
     linkedRowLifetime?: AbortSignal;
     keepViewerFacts?: boolean;
+    /** An unbound open can try another connection on a qualified absence. */
+    unboundOpen?: boolean;
     sourceInstanceRowId?: string;
     /** The source declares a directory for this kind: the opened detail asks for it in this one read. */
     includeTaskFieldChoices?: boolean;
     /** A link's title and state. It is not the opened entry's answer, so its caller neither shares nor publishes it. */
     summaryOnly?: true;
-    onReadFailure?: (error: unknown) => void;
+    onReadFailure?: (failure: TriageExactEntryReadFailureV1) => void;
     onExactRead?: (read: TriageExactEntryReadV1, observation: CorpusQualifiedObservationV1) => void;
     publishObservation?: (observation: CorpusQualifiedObservationV1, keepViewerFacts?: boolean) => TriageListRowV1 | null;
   }>,
 ): Promise<TriageListRowV1 | null> {
-  const { summaryOnly, keepViewerFacts, includeTaskFieldChoices, onReadFailure, onExactRead, publishObservation, sharedScope, linkedRowLifetime, sourceInstanceRowId, ...cancellation } = options;
+  const { summaryOnly, keepViewerFacts, unboundOpen, includeTaskFieldChoices, onReadFailure, onExactRead, publishObservation, sharedScope, linkedRowLifetime, sourceInstanceRowId, ...cancellation } = options;
   const signal = linkedRowLifetime ?? cancellation.signal;
   const previous = 'observations' in row ? row : null;
   const prior = previous?.observations.find(
@@ -111,24 +119,27 @@ export async function reobserveTriagePostMutationRow(
       }
     }
   } catch (error) {
-    onReadFailure?.(error);
+    const failure = isPluginError(error) ? error : undefined;
+    onReadFailure?.({ failure, refusal: classifyTriageReadRefusalV1(failure?.code) });
     return null;
   }
   if (result.kind === 'present_content_withheld') {
-    onReadFailure?.(triageExactReadContentWithheldError(result.reason));
+    onReadFailure?.({ failure: triageExactReadContentWithheldError(result.reason), refusal: 'contentWithheld' });
     return null;
   }
   if (result.kind !== 'observed' || result.observation.outcome.kind === 'unresolved') {
-    const failure = result.kind === 'unavailable' ? result.failure
+    const sourceFailure = result.kind === 'unavailable' ? result.failure
       : result.kind === 'observed' && result.observation.outcome.kind === 'unresolved'
         ? result.observation.outcome.failure : undefined;
-    if (result.kind === 'observed' && !signal?.aborted) {
+    const refusal = classifyTriageReadRefusalV1(sourceFailure?.code, sourceFailure);
+    if (unboundOpen !== true && result.kind === 'observed' && !signal?.aborted && (prior?.outcome.kind !== 'present' || refusal !== undefined)) {
       publishObservation?.({ entryRef: result.entryRef, ...result.observation }, keepViewerFacts);
     }
-    onReadFailure?.(new PluginError({ code: failure?.code ?? (result.kind === 'rejected' ? 'denied' : result.kind),
-      ...(failure?.detail === undefined ? {} : { message: failure.detail }),
-      ...(failure?.requestId === undefined ? {} : { details: { requestId: failure.requestId } }),
-    }));
+    const failure = new PluginError({ code: sourceFailure?.code ?? (result.kind === 'rejected' ? 'denied' : result.kind),
+      ...(sourceFailure?.detail === undefined ? {} : { message: sourceFailure.detail }),
+      ...(sourceFailure?.requestId === undefined ? {} : { details: { requestId: sourceFailure.requestId } }),
+    });
+    onReadFailure?.({ failure, sourceFailure, refusal });
     return null;
   }
   const observation: CorpusQualifiedObservationV1 = {
@@ -141,7 +152,10 @@ export async function reobserveTriagePostMutationRow(
     ...(taskVersion === undefined ? {} : { taskVersion }),
     ...(result.taskFieldChoices === undefined ? {} : { taskFieldChoices: result.taskFieldChoices }),
     ...(result.detailData === undefined ? {} : { detailData: result.detailData }) }, observation);
-  const published = publishObservation?.(observation, keepViewerFacts);
+  // Another connection may still have the entry, so one connection's absence stays with the open detail.
+  const unboundAbsence = unboundOpen === true && observation.outcome.kind === 'absent';
+  if (unboundAbsence) onReadFailure?.({ failure: new PluginError(TRIAGE_ENTRY_ABSENT_V1), refusal: 'absent' });
+  const published = unboundAbsence ? null : publishObservation?.(observation, keepViewerFacts);
   if (published != null) return published;
   return foldTriagePostMutationObservation({
     row: previous,

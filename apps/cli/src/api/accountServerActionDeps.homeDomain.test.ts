@@ -186,8 +186,8 @@ describe('Home family CLI adapter', () => {
     { name: 'app sign-in required', payload: { error: 'present_user_required' },
       expected: { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false,
         details: { error: 'present_user_required' } } },
-    // A key outside that closed shape is not a scope refusal; the typed 403 keeps its code (1ccab2ad626).
-    { name: 'unknown key', payload: { error: 'credential_scope_denied', reason: 'private' }, rejected: 'credential_scope_denied' },
+    { name: 'additive field', payload: { error: 'credential_scope_denied', reason: 'private' },
+      expected: { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' } },
     { name: 'other typed refusal', payload: { error: 'unknown_denial' }, rejected: 'unknown_denial' },
     { name: 'untyped refusal', payload: { message: 'forbidden' }, rejected: 'not_authenticated' },
   ])('keeps the strict scope refusal at the Home Action boundary ($name)', async ({ payload, expected, rejected }) => {

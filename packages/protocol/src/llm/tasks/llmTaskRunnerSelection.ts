@@ -17,7 +17,7 @@ import {
 } from './llmTaskRunnerConfigV1.js';
 
 /** Background tasks whose runner this owner picks. */
-const BACKGROUND_EXECUTION_RUN_TASK_IDS_V1 = ['session_title', 'voice_cleanup'] as const;
+const BACKGROUND_EXECUTION_RUN_TASK_IDS_V1 = ['session_title', 'voice_cleanup', 'qa_feature_suggestion'] as const;
 /** Happier's own small text tasks that a Run names. A person starts the foreground tasks, and their caller picks the runner. */
 export const ExecutionRunOwnTaskIdV1Schema = lazyZodSchema(() => z.enum([
   ...BACKGROUND_EXECUTION_RUN_TASK_IDS_V1, 'deploy_suggestion', 'session_replay_summary', 'bot_template_try',
@@ -50,6 +50,7 @@ export const LLM_TASK_DECLARATIONS_V1: Readonly<Record<LlmTaskIdV1, LlmTaskDecla
   scm_diff_summary: { settingKey: 'sourceControl.summaryModel', structuredOutput: 'required', permissionModes: ['read_only'], costTiers: 'low_only' },
   // A person waits for it. It has no choice of its own: the default for background tasks decides.
   page_part: { settingKey: 'backgroundTasks.defaultRunner', structuredOutput: 'required', permissionModes: ['no_tools'], costTiers: 'cheapest_first' },
+  qa_feature_suggestion: { settingKey: 'backgroundTasks.defaultRunner', backgroundDefault: true, structuredOutput: 'required', permissionModes: ['no_tools'], costTiers: 'cheapest_first' },
   side_question: { settingKey: 'session.resume.sideQuestionRunner', structuredOutput: 'optional', permissionModes: ['read_only', 'no_tools'], costTiers: 'cheapest_first' },
   session_replay_summary: { settingKey: 'session.resume.summaryModel', structuredOutput: 'optional', permissionModes: ['no_tools', 'read_only'], costTiers: 'cheapest_first' },
   session_title: { settingKey: 'backgroundTasks.sessionTitleRunner', backgroundDefault: true, structuredOutput: 'optional', permissionModes: ['no_tools'], costTiers: 'cheapest_first' },

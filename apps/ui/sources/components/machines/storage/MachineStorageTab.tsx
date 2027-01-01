@@ -172,6 +172,7 @@ export const StorageTabBarAccessory = React.memo(
       <StorageTabControls
         serverId={props.serverId}
         machineId={props.machineId}
+        machineName={props.machineName}
         params={props.params}
         setParams={props.setParams}
       />
@@ -183,6 +184,7 @@ function StorageTabControls(
   props: Readonly<{
     serverId: string;
     machineId: string;
+    machineName: string;
     params: StorageParams;
     setParams: (next: MachinePageTabParams) => void;
     /** In the body (a phone): the age leads on the left and the switch ends the line (lab `rs` Hp). */
@@ -196,14 +198,19 @@ function StorageTabControls(
   });
   const disk = props.params.view === 'disk';
   const [sizing, setSizing] = React.useState(false);
-  const { sizeAgain } = storage;
+  // The store keeps one failure for a sizing and for a read; only the press knows that it was a sizing.
+  const [pressFailed, setPressFailed] = React.useState(false);
+  const { sizeAgain, retry } = storage;
   const onSizeAgain = React.useCallback(() => {
     setSizing(true);
     fireAndForget(
-      sizeAgain().finally(() => setSizing(false)),
+      sizeAgain().then((state) => setPressFailed(state.status === 'error')).finally(() => setSizing(false)),
       { tag: 'MachineStorageTab.sizeAgain' },
     );
   }, [sizeAgain]);
+  const stale = storage.status === 'error' && !storage.offline;
+  if (pressFailed && storage.status === 'ready') setPressFailed(false);
+  const readFailed = stale && !pressFailed && storage.summary?.measurement?.status !== 'failed';
   if (!storage.summary) return null;
   return (
     <View style={[styles.controls, props.inBody ? styles.controlsInBody : null]}>
@@ -218,10 +225,11 @@ function StorageTabControls(
         <StorageFreshnessLine
           sizedAt={storage.summary.sizedAt}
           offline={storage.offline}
-          stale={storage.status === 'error' && !storage.offline}
+          stale={stale}
           failure={storage.failure}
+          failedText={readFailed ? t('machineStorage.states.error', { machine: props.machineName }) : t('machineStorage.sizeAgainFailed')}
           sizing={sizing}
-          onSizeAgain={storage.offline ? null : onSizeAgain}
+          onSizeAgain={storage.offline ? null : readFailed ? retry : onSizeAgain}
         />
       )}
       {!recipient ? (
@@ -396,6 +404,7 @@ function StorageMainView(
           <StorageTabControls
             serverId={props.serverId}
             machineId={props.machineId}
+            machineName={props.machineName}
             params={props.params}
             setParams={props.setParams}
             inBody
@@ -960,7 +969,7 @@ function StorageResultSection(
   );
 }
 
-/** "Everything else on leeroy-mbp": the invitation to the whole disk (lab `rs` H, Hp). */
+/** "Everything else on studio-mac": the invitation to the whole disk (lab `rs` H, Hp). */
 function StorageInvite(
   props: Readonly<{
     capacityKey: MachineStorageKey;
@@ -1007,13 +1016,15 @@ function StorageInvite(
   );
 }
 
-/** "Sized 10:41 · Size again", "Sizing…", "Offline · as of 10:41", or the failed re-size with its retry. */
+/** "Sized 10:41 · Size again", "Sizing…", "Offline · as of 10:41", or the failed re-size or read with its retry. */
 function StorageFreshnessLine(
   props: Readonly<{
     sizedAt: number;
     offline: boolean;
     stale: boolean;
     failure?: ReturnType<typeof useMachineStorageSummary>['failure'];
+    /** What to say when the failure carries no reason of its own. */
+    failedText: string;
     sizing: boolean;
     onSizeAgain: (() => void) | null;
   }>,
@@ -1033,7 +1044,7 @@ function StorageFreshnessLine(
       busy={props.sizing}
       signal={props.offline ? 'quiet' : undefined}
       tone={failed ? 'warning' : 'neutral'}
-      reason={failed ? `${label} · ${failure.reason ?? t('machineStorage.sizeAgainFailed')}` : label}
+      reason={failed ? `${label} · ${failure.reason ?? props.failedText}` : label}
       action={props.onSizeAgain && !props.sizing ? {
         label: props.stale ? t('machineStorage.tryAgain') : t('machineStorage.sizeAgain'),
         testID: 'machine-storage-size-again',

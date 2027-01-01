@@ -1,3 +1,8 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
@@ -12,7 +17,6 @@ import {
   normalizeActionsSettingsV1,
   sealEncryptedDataKeyEnvelopeV1,
   sealRunnerMachineContentKeyVerifierFactV1,
-  signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
@@ -91,7 +95,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
     registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId, settings });
     registerPlainArtifactRoutes(app, accountId);
     const snapshot = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, following: { enabled: true } } },
-      capabilities: { serverIdentity: { serverIdentityId } } });
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
     app.get('/v1/features', async () => snapshot);
     app.get('/v1/features/authenticated', async () => snapshot);
     app.get('/v2/sessions/:sessionId', async request => ({ session: createSessionRecordFixture({
@@ -156,7 +160,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
     const restore = installAxiosFastifyAdapter({ app, origin: new URL(serverUrl).origin });
     const events: string[] = [];
     app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
-    const homeFeatures = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+    const homeFeatures = FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
     app.get('/v1/features', async () => homeFeatures);
     app.get('/v1/features/authenticated', async () => homeFeatures);
     let creationCorrespondence: unknown;
@@ -188,16 +192,16 @@ describe('credentialed CLI relation source-key preparation composition', () => {
         content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material: credentials.encryption,
           record: { key: 'purposes', value: { v: 1, bindings: [] } }, randomBytes }),
       }));
-    const senderSigning = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const senderSigning = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const installation = { version: 1 as const, installationId: '11111111-1111-4111-8111-111111111113', createdAt: 1,
-      publicKey: encodeBase64(senderSigning.publicKey, 'base64url'), privateKey: encodeBase64(senderSigning.secretKey, 'base64url') };
+      publicKey: encodeBase64(senderSigning.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(senderSigning.secretKey, 'base64url') };
     app.get('/v1/machines/sender-machine', async () => ({ machine: { ...MachinePublishedRowV1Schema.parse({
       ...createAvailableSessionSpawnMachineSnapshot('sender-machine', { dataEncryptionKey: sealKey(runnerKey) }),
       active: true, storageMode: 'e2ee', managedMachineRef: null,
-      installationId: installation.installationId, installationPublicKey: encodeBase64(senderSigning.publicKey),
+      installationId: installation.installationId, installationPublicKey: encodeBase64(senderSigning.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(senderSigning.publicKey).toString('base64url'),
       metadata: encodeBase64(encrypt(runnerKey, 'dataKey', MachinePublishedMetadataV1Schema.parse({
         host: 'sender', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/sender', happyHomeDir: '/home/sender/.happier',
-        installationPublicKey: installation.publicKey,
+        ...machineMetadataKeysFixture(readInstallationMlDsa65PublicKey(installation)),
       }))), metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
     }), access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } } }));
     const source = SessionFollowSourceV1Schema.parse({
@@ -243,7 +247,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
                 sessionCreationCorrespondenceV1: creationCorrespondence })),
       }) };
     });
-    const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(19));
     const bindingPayload = {
       v: 1 as const,
       purpose: 'happier.ephemeral-runner.machine-content-key' as const,
@@ -311,7 +315,7 @@ describe('credentialed CLI relation source-key preparation composition', () => {
       externalActionMachineInstallationId: installation.installationId,
       resolveServerFeaturesSnapshot: async () => ({
         status: 'ready' as const, provenance,
-        features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }),
+        features: FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } }),
       }),
       actionsSettingsProvider: {
         getActionsSettings: () => actionsSettings,

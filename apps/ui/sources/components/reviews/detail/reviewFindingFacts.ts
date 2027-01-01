@@ -2,7 +2,7 @@ import type { ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/c
 import type { ReviewFindingScopeAttribution } from '@happier-dev/protocol/reviews/reviewFindingClassification';
 import type { ReviewWorkflowHistoryResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
-import { isReviewCommentSuggestionDispositionV1, readReviewCommentSuggestionReasonV1, type ReviewCommentV1, type ReviewFindingFixCheckV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { isReviewCommentSuggestionDispositionV1, readReviewCommentSuggestionReasonV1, type ReviewCommentActorRefV1, type ReviewCommentV1, type ReviewFindingFixCheckV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { readReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -32,6 +32,60 @@ export function reviewFindingCheckerVerdict(comment: Pick<ReviewCommentV1, 'disp
         verdict = next;
     }
     return verdict;
+}
+
+/**
+ * What the round's own double-check said of the findings it answered: how many it found true, of how many. Only the runs
+ * the round recorded for its reviewers answer for it: a later round of the same Workflow, a check of a fix and an answer
+ * that names no run say nothing here. `null` while no finding carries an answer of this round.
+ */
+export function countReviewDoubleCheck(comments: readonly Pick<ReviewCommentV1, 'dispositions' | 'dispositionNotes'>[],
+    round: Readonly<{ reviewerOutcomes?: readonly Readonly<{ runId?: string }>[] }>): Readonly<{ verified: number; total: number }> | null {
+    const roundRunIds = new Set(round.reviewerOutcomes?.flatMap(({ runId }) => runId ? [runId] : []));
+    let verified = 0;
+    let total = 0;
+    for (const comment of comments) {
+        const answers = Object.entries(comment.dispositionNotes ?? {}).flatMap(([key, note]) => note.by.kind === 'workflow'
+            && note.by.executionRunId && roundRunIds.has(note.by.executionRunId) && isReviewCommentSuggestionDispositionV1(comment.dispositions[key]) ? [comment.dispositions[key]] : []);
+        if (answers.length === 0) continue;
+        total += 1;
+        if (answers.every(answer => answer === 'suggest_fix')) verified += 1;
+    }
+    return total > 0 ? { verified, total } : null;
+}
+
+/** What one reviewer did in a round, by its findings: the ones it reported, and its answers as a checker. */
+export type ReviewReviewerFindingCount = Readonly<{ found: ReadonlySet<string>; verified: number; answered: number }>;
+
+/**
+ * Each reviewer's findings in a round, counted from who reported each finding and whose run answered it. A finding two
+ * reviewers reported is one finding that both found. `null` while a finding of the round doesn't say who reported it.
+ */
+export function countReviewReviewerFindings(
+    comments: readonly Pick<ReviewCommentV1, 'id' | 'roundOrdinal' | 'parentCommentId' | 'appearances' | 'dispositions' | 'dispositionNotes'>[],
+    round: Readonly<{ ordinal: number; reviewerOutcomes?: readonly Readonly<{ reviewerId: string; runId?: string }>[] }>,
+): ReadonlyMap<string, ReviewReviewerFindingCount> | null {
+    const reviewerByRun = new Map((round.reviewerOutcomes ?? []).flatMap(({ reviewerId, runId }) => runId ? [[runId, reviewerId] as const] : []));
+    const counts = new Map<string, { found: Set<string>; verified: number; answered: number }>();
+    const of = (reviewerId: string) => {
+        const count = counts.get(reviewerId) ?? { found: new Set<string>(), verified: 0, answered: 0 };
+        counts.set(reviewerId, count);
+        return count;
+    };
+    for (const comment of comments) {
+        if (comment.parentCommentId) continue;
+        const reporters = (comment.appearances ?? []).filter(appearance => appearance.roundOrdinal === round.ordinal);
+        if (reporters.length === 0 && comment.roundOrdinal === round.ordinal) return null;
+        for (const { reviewerId } of reporters) of(reviewerId).found.add(comment.id);
+        for (const [key, note] of Object.entries(comment.dispositionNotes ?? {})) {
+            const answer = comment.dispositions[key];
+            const checker = note.by.kind === 'workflow' && note.by.executionRunId ? reviewerByRun.get(note.by.executionRunId) : undefined;
+            if (!checker || !isReviewCommentSuggestionDispositionV1(answer)) continue;
+            of(checker).answered += 1;
+            if (answer === 'suggest_fix') of(checker).verified += 1;
+        }
+    }
+    return counts;
 }
 
 /**
@@ -99,6 +153,12 @@ export function reviewFindingDecidedNote(comment: Pick<ReviewCommentV1, 'transit
         : t('reviewWalkthrough.detail.decidedAt', { time });
 }
 
+/** The name of an Agent or reviewer that acted on a finding; null when its Run or Agent isn't known. */
+export function reviewFindingActorName(by: ReviewCommentActorRefV1, reviewers: ReadonlyMap<string, Readonly<{ name: string | null }>>): string | null {
+    return by.kind === 'agent' ? resolveFindingAgentName(by.agentId)
+        : by.kind === 'workflow' && by.executionRunId ? reviewers.get(by.executionRunId)?.name ?? null : null;
+}
+
 /** A saved suggestion is advice beside triage. The admitted actor supplies credit, even when its label is missing. */
 export function reviewFindingSuggestions(
     comment: Pick<ReviewCommentV1, 'dispositions' | 'dispositionNotes' | 'extensions'> | undefined,
@@ -110,8 +170,7 @@ export function reviewFindingSuggestions(
         if (!isReviewCommentSuggestionDispositionV1(disposition)) return [];
         const reviewer = note.by.kind === 'workflow' && note.by.executionRunId
             ? reviewers.get(note.by.executionRunId) : undefined;
-        const agentName = note.by.kind === 'agent' ? resolveFindingAgentName(note.by.agentId) : null;
-        const name = agentName ?? reviewer?.name ?? t('reviewWalkthrough.detail.unnamedVerifier');
+        const name = reviewFindingActorName(note.by, reviewers) ?? t('reviewWalkthrough.detail.unnamedVerifier');
         const time = formatShortRelativeTime(note.at);
         return [{
             key, reason: note.reason, category: readReviewCommentSuggestionReasonV1(comment, key), at: note.at, order: reviewer?.order ?? Number.MAX_SAFE_INTEGER,

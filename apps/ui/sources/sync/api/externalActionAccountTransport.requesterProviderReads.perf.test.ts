@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -172,7 +171,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
             machineId: `shared-machine-${index}`,
             installationId: `installation-${index}`,
             requestId: `describe-req-${index}`,
-            keyPair: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20 + index)),
+            keyPair: installationKeyPairFixture(new Uint8Array(32).fill(20 + index)),
         }));
         const machineById = new Map(machines.map((machine) => [machine.machineId, machine]));
 
@@ -290,7 +289,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                     machineCustody: {
                         accountMode: 'e2ee',
                         installationId: machine.installationId,
-                        installationPublicKey: machine.keyPair.publicKey,
+                        installationMlDsa65PublicKey: encodeBase64(machine.keyPair.publicKey, 'base64url'),
                         custodian,
                     },
                 }),
@@ -356,7 +355,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                 machineCustody: {
                     accountMode: 'e2ee',
                     installationId: firstMachine.installationId,
-                    installationPublicKey: firstMachine.keyPair.publicKey,
+                    installationMlDsa65PublicKey: encodeBase64(firstMachine.keyPair.publicKey, 'base64url'),
                     custodian,
                 },
             });
@@ -381,7 +380,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
     it('overlaps provider catalog and settings reads before mint on shared-Machine model projection and rejects missing connectionId in 0 HTTP requests', async () => {
         const machineId = 'shared-picker-machine';
         const installationId = 'picker-installation';
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(41));
         const path = `/v1/actions/${PROVIDER_MODEL_PROJECTION_ACTION_ID_V1}`;
         const mintPath = `${path}/execution-authorization`;
 
@@ -402,7 +401,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
             machineCustody: {
                 accountMode: 'e2ee',
                 installationId,
-                installationPublicKey: installation.publicKey,
+                installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 custodian,
             },
         });
@@ -511,7 +510,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
             machineCustody: {
                 accountMode: 'e2ee',
                 installationId,
-                installationPublicKey: installation.publicKey,
+                installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 custodian,
             },
         });
@@ -568,7 +567,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
     ] as const)('sends $name to another person\'s computer with only the connection it names', async ({ actionId, input, result }) => {
         const { machineId } = saved;
         const installationId = 'own-provider-installation';
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(44));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(44));
         const path = `/v1/actions/${actionId}`;
         homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: sealCatalogRow('Mine', 1) });
         homes.answer(serverId, '/v2/account/settings', { body: sealSettingsBody(9) });
@@ -593,7 +592,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
         await expect(executeOriginalAccountActionTransport({ account: capturedAccount!, accountMode: 'e2ee', input, authority: 'present_user',
             binding: { serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 1 }, actionId, requestId: 'own-provider',
                 target: { kind: 'machine', machineId } },
-            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
         })).resolves.toEqual({ ok: true, result });
         const named = !('connectedAccountSource' in input || 'sessionId' in input);
         expect(received?.invocation?.selectedProviderConnection?.catalog.connections.map(({ id }) => id)).toEqual(named ? ['pc_saved'] : undefined);
@@ -608,7 +607,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
     it('overlaps fresh-authority encryption currentness and settings reads before mint on shared-Machine Describe', async () => {
         const machineId = 'shared-describe-parallel';
         const installationId = 'describe-parallel-installation';
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(43));
         const path = `/v1/actions/${PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1}`;
         const mintPath = `${path}/execution-authorization`;
         const describeResult = DaemonProviderConnectionsDescribeResponseV1Schema.parse({
@@ -709,7 +708,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
             machineCustody: {
                 accountMode: 'e2ee',
                 installationId,
-                installationPublicKey: installation.publicKey,
+                installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 custodian,
             },
         });
@@ -746,12 +745,12 @@ describe('externalActionAccountTransport requester Provider read parallelism and
         const machineA = {
             machineId: 'shared-abort-a',
             installationId: 'inst-abort-a',
-            keyPair: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51)),
+            keyPair: installationKeyPairFixture(new Uint8Array(32).fill(51)),
         };
         const machineB = {
             machineId: 'shared-abort-b',
             installationId: 'inst-abort-b',
-            keyPair: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52)),
+            keyPair: installationKeyPairFixture(new Uint8Array(32).fill(52)),
         };
         const machineById = new Map([
             [machineA.machineId, machineA],
@@ -848,7 +847,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                 machineCustody: {
                     accountMode: 'e2ee',
                     installationId: machineA.installationId,
-                    installationPublicKey: machineA.keyPair.publicKey,
+                    installationMlDsa65PublicKey: encodeBase64(machineA.keyPair.publicKey, 'base64url'),
                     custodian,
                 },
             }).finally(() => { accountA.dispose(); });
@@ -870,7 +869,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                 machineCustody: {
                     accountMode: 'e2ee',
                     installationId: machineB.installationId,
-                    installationPublicKey: machineB.keyPair.publicKey,
+                    installationMlDsa65PublicKey: encodeBase64(machineB.keyPair.publicKey, 'base64url'),
                     custodian,
                 },
             });
@@ -891,7 +890,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                 machineCustody: {
                     accountMode: 'e2ee',
                     installationId: machineB.installationId,
-                    installationPublicKey: machineB.keyPair.publicKey,
+                    installationMlDsa65PublicKey: encodeBase64(machineB.keyPair.publicKey, 'base64url'),
                     custodian,
                 },
             });

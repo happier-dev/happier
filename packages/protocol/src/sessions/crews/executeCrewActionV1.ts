@@ -1,6 +1,7 @@
 import type { ActionExecuteResult } from '../../actions/actionExecutionResult.js';
 import { readActionFailureEnvelope } from '../../actions/executor/actionFailureEnvelope.js';
 import { invalidActionOutputFailure } from '../../actions/executor/resultProjection.js';
+import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { readArtifactDeleteHeaderV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../../actions/executor/types.js';
 import { CREW_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
@@ -28,7 +29,7 @@ export async function executeCrewActionV1(
   runArtifactAction: NonNullable<ActionExecutorDeps['artifactAction']>,
   prepareAcknowledgement?: ActionExecutorDeps['prepareCrewUpdateAcknowledgement'],
 ): Promise<ActionExecuteResult> {
-  const request = <T extends ArtifactActionIdV1>(
+  const request = <T extends Exclude<ArtifactActionIdV1, typeof ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1>>(
     artifactActionId: T,
     artifactInput: ArtifactActionInputV1<T>,
     crewMutation?: true,

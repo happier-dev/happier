@@ -196,7 +196,7 @@ it('skips private IO for a full Artifact budget and removes the candidate that l
                 expect(full.statusCode, full.body).toBe(413);
                 expect(full.json()).toEqual(refused.json());
                 const update = await upload({ kind: 'update', artifactId: winner.artifactId, blobId: crypto.randomUUID(),
-                    expectedBodyVersion: 1, body: 'AgAF' });
+                    expectedHeaderVersion: 1, expectedBodyVersion: 1, body: 'AgAF' });
                 expect(update.statusCode, update.body).toBe(413);
                 expect(update.json()).toMatchObject({ error: 'quota_exceeded', budget: 'account', limitBytes: 9 });
                 vi.stubEnv('HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES', '8');

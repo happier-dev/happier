@@ -473,9 +473,7 @@ export async function approveCliDirectHomeQr(input: Readonly<{
       qrSecret,
       issuedAtMs: invite.issuedAtMs,
       expiresAtMs: invite.expiresAtMs,
-      ...('requesterKeyCommitmentBase64Url' in invite
-          ? { expectedRequesterKeyCommitment: decodeBase64(invite.requesterKeyCommitmentBase64Url, 'base64url') }
-          : { expectedRequesterPublicKey: decodeBase64(invite.requesterPublicKeyBase64Url, 'base64url') }),
+      expectedRequesterKeyCommitment: decodeBase64(invite.requesterKeyCommitmentBase64Url, 'base64url'),
       adapters: { ...adapters, close: async () => {} },
       signal,
     }).completion;

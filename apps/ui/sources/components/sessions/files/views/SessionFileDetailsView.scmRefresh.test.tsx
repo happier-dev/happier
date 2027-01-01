@@ -1,14 +1,18 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ScmStatusSnapshotRequest } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from './sessionFilesViewTestkit';
+import { transferMachine } from '../sessionFileTransferTestkit';
 import { createSessionFileNativeTransferBoundary } from '../sessionFileNativeTransferTestkit';
 
 installSessionFilesViewBoundaries();
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let diffVersion = 1;
+let pagedStatus: ReturnType<typeof fileViewSnapshot> | null;
+let heldHeadPages: Promise<void>[];
 let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
 const diff = (version: number) => 'diff --git a/src/a.txt b/src/a.txt\n--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1 +1 @@\n-old\n+new-' + version + '\n';
 const snapshot = (pendingAdded: number) => fileViewSnapshot({ fetchedAt: pendingAdded ? 1 : 2, entries: [{
@@ -20,17 +24,39 @@ const snapshot = (pendingAdded: number) => fileViewSnapshot({ fetchedAt: pending
 // Load the shared runtime graph during collection, outside this file-refresh operation's budget.
 await prepareSessionFilesViewTestkit();
 const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
+const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
+const { scmStatusSync } = await import('@/scm/scmStatusSync');
 beforeEach(async () => {
     standardCleanup();
     diffVersion = 1;
+    pagedStatus = null;
+    heldHeadPages = [];
     transfer = createSessionFileNativeTransferBoundary({ bytes: new TextEncoder().encode('file-content'), name: 'a.txt' });
     fixture = await createSessionFilesViewFixture({
         serverIdentityId: 'srv_scm_refresh',
+        machine: transferMachine({ id: 'm1', storageMode: 'plain', presenceProtocolVersion: 1,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { scmStatusSnapshotPaging: { protocolVersions: [1] } } }),
         machineCarrierOrigin: 'http://127.0.0.1:48126', request: transfer.request,
         rpc: (request) => {
             if (request.method === 'statFile') return { success: true, exists: true, kind: 'file', sizeBytes: 12 };
             if (request.method === 'scm.diff.file') return { success: true, diff: diff(diffVersion) };
-            if (request.method === 'scm.status.snapshot') return { success: true, snapshot: snapshot(1) };
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                if (!pagedStatus) return { success: true, snapshot: snapshot(1) };
+                const { detail, entriesPage: page } = request.payload as ScmStatusSnapshotRequest;
+                const { entries } = pagedStatus;
+                if (detail) return { success: true, snapshot: { ...pagedStatus, detail, entries: [] } };
+                if (!page) return { success: true, snapshot: pagedStatus };
+                const cursor = page.cursor ?? 0;
+                const end = cursor + page.limit;
+                const response = { success: true, snapshot: {
+                    ...pagedStatus,
+                    entries: page.path ? entries.filter(entry => entry.path === page.path) : entries.slice(cursor, end),
+                    entriesPage: { totalFiles: entries.length, nextCursor: !page.path && end < entries.length ? end : null },
+                } };
+                const heldHead = !page.path && !page.cursor ? heldHeadPages.shift() : undefined;
+                return heldHead?.then(() => response) ?? response;
+            }
             return transfer.rpc(request);
         },
     });
@@ -39,6 +65,55 @@ beforeEach(async () => {
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
 describe('SessionFileDetailsView (SCM refresh)', () => {
+    it.each(['cold', 'last-known clean'] as const)('loads Changes beyond the first page from a %s Session file link', async (initialStatus) => {
+        const changed = snapshot(1).entries[0]!;
+        pagedStatus = fileViewSnapshot({ entries: [{ ...changed, path: 'src/0.txt' }, changed] });
+        const firstHead = createDeferred<void>();
+        const secondHead = createDeferred<void>();
+        heldHeadPages = [firstHead.promise, secondHead.promise];
+        fixture.setSnapshot(initialStatus === 'cold' ? null : fileViewSnapshot());
+        const { parseSessionPaneUrlState, createSessionPaneDetailsTab } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+        const { readWorkspaceFileLinkView } = await import('@/utils/url/sessionFileDeepLink');
+        const { t } = await import('@/text');
+        const url = new URL(`/session/${fixture.session.id}?details=file&path=src%2Fa.txt`, 'https://happier.test');
+        const target = parseSessionPaneUrlState(Object.fromEntries(url.searchParams))?.details;
+        if (target?.kind !== 'file') throw new Error('Expected the address to open a file');
+        const tab = createSessionPaneDetailsTab(target)!;
+        try {
+            const screen = await fixture.render(<SessionFileDetailsView sessionId={fixture.session.id} serverId={fixture.scope.serverId}
+                scopeId={`session:${fixture.session.id}`} filePath={target.path} initialView={readWorkspaceFileLinkView(tab.resource)} />);
+            expect(screen.findByTestId('file-action-toolbar')).not.toBeNull();
+            await vi.waitFor(() => expect(heldHeadPages).toHaveLength(1));
+
+            // Keep the queue occupied while the first page publishes and the file view admits its lookup.
+            const refreshAfterOpen = scmStatusSync.invalidateFromMutationAndAwait(fixture.scope);
+            await act(async () => firstHead.resolve());
+            await vi.waitFor(() => expect(heldHeadPages).toHaveLength(0));
+            await flushHookEffects({ cycles: 20 });
+            expect(fixture.storage.getState().getWorkspaceScmSnapshot(fixture.scope)?.entries.map(entry => entry.path)).toEqual(['src/0.txt']);
+
+            // This refresh shares the next queue cycle with the already-admitted file lookup.
+            const refreshDuringLookup = scmStatusSync.invalidateFromMutationAndAwait(fixture.scope);
+            await act(async () => {
+                secondHead.resolve();
+                await Promise.all([refreshAfterOpen, refreshDuringLookup, scmStatusSync.getWorkspaceSync(fixture.scope).awaitQueue()]);
+            });
+            await vi.waitFor(() => {
+                const header = screen.findByType(FilePageHeader);
+                expect(header.props.statusLabel).toBe(t('detailsSurface.file.statusModified'));
+                expect(header.props.modes.map((mode: { id: string }) => mode.id)).toEqual(expect.arrayContaining(['view', 'changes']));
+            });
+            expect(fixture.storage.getState().getWorkspaceScmSnapshot(fixture.scope)?.entriesPage).toEqual({ totalFiles: 2, nextCursor: 1 });
+            const pages = fixture.requests.filter(request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT)
+                .map(request => request.payload as ScmStatusSnapshotRequest).filter(request => !request.detail);
+            expect(pages).toContainEqual(expect.objectContaining({ entriesPage: { limit: 1, path: 'src/a.txt' } }));
+            expect(pages.every(request => request.entriesPage?.limit === 1)).toBe(true);
+        } finally {
+            firstHead.resolve();
+            secondHead.resolve();
+        }
+    });
+
     it('opens a repository-relative captured file under its retained base when the Session cwd is nested', async () => {
         const metadata = fixture.session.metadata;
         if (!metadata) throw new Error('The nested Session fixture must have workspace metadata');
@@ -183,5 +258,20 @@ describe('SessionFileDetailsView (SCM refresh)', () => {
         await act(async () => { fixture.storage.getState().applySessions([fixture.session]); });
         const hydratedScope = screen.tree.root.findByType(WorkspaceFileDetailsView).props.scope;
         expect(hydratedScope).toMatchObject(fixture.scope);
+    });
+
+    it('shows a file loading while its Session is being read, and opens it once the Session is there', async () => {
+        const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
+        const serverId = fixture.scope.serverId;
+        fixture.storage.setState((state) => ({ sessions: {}, sessionListRowsByServerId: {}, sessionListIndexByServerId: {},
+            ordinarySessionListMembershipByServerId: {}, concurrentSessionListCacheByServerId: {},
+            machines: {}, machineListByServerId: { [serverId]: [] },
+            machineListStatusByServerId: { ...state.machineListStatusByServerId, [serverId]: 'idle' } }));
+        const screen = await fixture.render(<SessionFileDetailsView sessionId="s1" serverId={serverId} scopeId="session:s1" filePath="src/a.txt" />);
+        expect(screen.findByTestId('file-details-loading')).not.toBeNull();
+        expect(screen.findByTestId('file-details-scope-unavailable')).toBeNull();
+        await act(async () => { fixture.storage.getState().applySessions([fixture.session]); });
+        expect(screen.findByTestId('file-details-scope-unavailable')).toBeNull();
+        expect(screen.tree.root.findByType(WorkspaceFileDetailsView).props.scope).toMatchObject({ rootPath: fixture.scope.rootPath });
     });
 });

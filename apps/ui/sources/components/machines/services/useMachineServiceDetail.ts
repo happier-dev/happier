@@ -1,7 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { MachineServiceControlResultV1Schema, MachineServicesDetailResultV1Schema, type MachineServiceAccountingV1, type MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { type MachineServiceNativeRuntimeFactsV1 } from '@happier-dev/protocol/local/services/nativeRuntimeFactsV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -97,7 +98,7 @@ export function useMachineServiceControl(input: Readonly<{
           if (parsed.success) {
             outcome = parsed.data.kind === 'outcome_unknown' ? { kind: 'unknown' }
               : parsed.data.kind === 'unsupported' ? { kind: 'unsupported' } : null;
-          } else if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) outcome = { kind: 'approval' };
+          } else if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) outcome = { kind: 'approval' };
         }
         setRecord({ key, pending: null, outcome });
       })

@@ -3,7 +3,7 @@ import type { z } from '../zodRuntimePolicy.js';
 import { isSessionAccessActionId, type SessionAccessActionId } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
 import { bindHomeDomainHttpRequestV1, type HomeDomainHttpRequestV1 } from './homeDomainHttpBinding.js';
-import { SessionPublicLinkCreateActionInputV1Schema } from '../sessions/access/sessionAccessActionsV1.js';
+import { SESSION_PUBLIC_LINK_OWNER_PATH_V1, SessionPublicLinkCreateActionInputV1Schema, type SessionPublicLinkSettingsUpdateRequestV1 } from '../sessions/access/sessionAccessActionsV1.js';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../teams/credentials/sessionBindingRejectionV1.js';
 import { readActionFailureCauseV1, type ActionExecuteFailure } from './actionExecutionResult.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -53,15 +53,20 @@ export function sessionAccessActionOutputSchemaV1(actionId: SessionAccessActionI
 export function bindSessionAccessActionHttpRequestV1(
   actionId: SessionAccessActionId,
   input: unknown,
-): HomeDomainHttpRequestV1 {
+): HomeDomainHttpRequestV1 & Readonly<{ updatesSessionPublicLink?: true }> {
   const spec = getActionSpec(actionId);
   if (!spec.serverTransport) {
     throw new TypeError(`Session access Action declares no server transport: ${actionId}`);
   }
   if (actionId === 'session.public_link.create') {
+    const { sessionId, updateSettings, networkOff, ...settings } = SessionPublicLinkCreateActionInputV1Schema.parse(input);
+    if (updateSettings !== undefined) {
+      const body: SessionPublicLinkSettingsUpdateRequestV1 = { updateSettings };
+      return { method: spec.serverTransport.method, path: SESSION_PUBLIC_LINK_OWNER_PATH_V1.replace(':sessionId', encodeURIComponent(sessionId)),
+        body, updatesSessionPublicLink: true };
+    }
     // Current fragment-wrapped keys must never reach the released token writer:
     // a predecessor can strip new fields while retaining its legacy token hash.
-    const { sessionId, networkOff, ...settings } = SessionPublicLinkCreateActionInputV1Schema.parse(input);
     return { method: spec.serverTransport.method, path: spec.serverTransport.path,
       body: { subject: { kind: 'session', id: sessionId }, ...settings,
         ...(networkOff === true ? { networkOff: true } : {}) } };

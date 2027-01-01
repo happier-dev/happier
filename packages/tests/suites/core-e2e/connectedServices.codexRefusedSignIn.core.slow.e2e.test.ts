@@ -18,7 +18,7 @@ import { repoRootDir } from '../../src/testkit/paths';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 import { waitForSessionActive } from '../../src/testkit/providers/scenarios/sessionRuntime';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchMessagesSince, fetchSessionsV2, fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
 // Real Home, daemon, runner and pool. Only the Codex executable and the vendor's token service are stand-ins.
@@ -34,7 +34,7 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
   const vendor = await startFakeTokenServer({ respond: ({ path, body }) => path === '/oauth/token'
     ? { status: 400, body: { error: 'invalid_grant' } }
     : path === '/responses'
-      ? body === JSON.stringify({ accessToken: 'backup-access' }) && input.backupWorks
+      ? JSON.parse(body).accessToken === 'backup-access' && input.backupWorks
         ? { status: 200, body: {} }
         : input.workStatus === 403
           ? { status: 403, body: { error: { code: 'permission_denied' } } }
@@ -106,7 +106,7 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
       log: async () => (await readFakeCodexAppServerRequestLog(requestLogPath)).map(request => [request.method, request.method === 'turn/start' ? (request.params as { input?: unknown }).input : null]),
       turns: async () => (await readFakeCodexAppServerRequestLog(requestLogPath)).filter(request => request.method === 'turn/start').length };
   }));
-  return { sessions, renewals: () => vendor.requests().filter(request => request.path === '/oauth/token').map(request => new URLSearchParams(request.body).get('refresh_token')),
+  return { sessions, baseUrl, token, serverId: journey.serverId, credentials: account.uiCredentials, renewals: () => vendor.requests().filter(request => request.path === '/oauth/token').map(request => new URLSearchParams(request.body).get('refresh_token')),
     readPool: async () => await fetchQualifiedConnectedAccountGroup(pool) };
 }
 
@@ -131,7 +131,7 @@ it.each([1, 2])('finishes the refused message on the pool\'s other account witho
 }, 600_000);
 
 it('asks for a sign-in that names the account only when no account of the pool works', async () => {
-  const { sessions: [session], readPool, renewals } = await startPool('none', { backupWorks: false, sessions: 1 });
+  const { sessions: [session], readPool, renewals, baseUrl, token, serverId, credentials } = await startPool('none', { backupWorks: false, sessions: 1 });
   await session!.send();
   await waitFor(async () => (await session!.state()).lastRuntimeIssue != null, {
     timeoutMs: 120_000, intervalMs: 1_000, context: 'the refused turn publishes its reason',
@@ -155,6 +155,25 @@ it('asks for a sign-in that names the account only when no account of the pool w
   expect((await session!.transcript()).filter(line => line.includes(`"text":"${session!.prompt}"`))).toHaveLength(1);
   expect(await session!.turns()).toBeLessThanOrEqual(2);
   expect((await readPool()).activeConnectedAccountId).toBe('backup');
+  const { buildRenderableFromRowAndCache } = await import('../../../../apps/ui/sources/sync/engine/sessions/sessionSnapshot');
+  const { toWorkReportSessionSource } = await import('../../../../apps/ui/sources/components/sessions/work/sessionWorkSources');
+  const { readWorkSessionFailure } = await import('../../../../apps/ui/sources/components/sessions/work/workFailureCause');
+  const { id } = await session!.state();
+  const { sessions: rows } = await fetchSessionsV2(baseUrl, token);
+  const row = rows.find(candidate => candidate.id === id);
+  if (!row) throw new Error('The failed Session is missing from Work’s Home inventory');
+  expect(row.latestTurnStatus).toBe('failed');
+  const qualifiedServiceId = ConnectedAccountServiceKeyIngressSchema.parse(serviceId);
+  expect(row.lastRuntimeIssue).toMatchObject({
+    source: 'auth_error', agentTurnId: expect.any(String),
+    usageLimit: { connectedService: { serviceId: qualifiedServiceId, profileId: 'backup' } },
+  });
+  expect(row.latestTurnId).toEqual(expect.any(String));
+  expect(row.lastRuntimeIssue?.agentTurnId).not.toBe(row.latestTurnId);
+  const renderable = buildRenderableFromRowAndCache(row, credentials, undefined, undefined);
+  const source = toWorkReportSessionSource({ record: renderable, serverId }, Date.now());
+  const cause = source.failureIssue && readWorkSessionFailure(source.failureIssue, undefined, { sessionId: id, serverId });
+  expect(cause).toMatchObject({ waits: true, account: { serviceId: qualifiedServiceId, accountId: 'backup' } });
 }, 600_000);
 
 it('keeps a direct vendor 403 as a provider refusal', async () => {

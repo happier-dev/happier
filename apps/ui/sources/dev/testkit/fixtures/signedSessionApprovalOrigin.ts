@@ -1,9 +1,10 @@
-import tweetnacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { settleApprovalExecutionOriginReplayInputsV1, type ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 /**
@@ -39,7 +40,7 @@ export function buildSettledSignedSessionApprovalOrigin(input: Readonly<{
     const actionRequestAttributionV1 = input.admittedAttribution ?? { requestRef: 'original-input',
         requester: { serverId: serverIdentityId, accountId: input.requesterAccountId ?? accountId },
         persona: { serverId: serverIdentityId, sessionId }, origin: null };
-    const privateKey = input.installationPrivateKey ?? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41)).secretKey;
+    const privateKey = input.installationPrivateKey ?? installationKeyPairFixture(new Uint8Array(32).fill(41)).secretKey;
     const origin = buildApprovalExecutionOriginV1({ actionId, input: actionInput, targetSessionId: null, context: {
         surface: 'agent', authority: 'account_automation', serverId, serverIdentityId, runtimeAccountId: accountId,
         actionCaller: caller, actionRequestId: requestId, actionRequestAttributionV1, callerPermissionMode: null,

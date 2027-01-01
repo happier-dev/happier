@@ -74,4 +74,19 @@ describe('targeted Action RPC request', () => {
       ...request, target: { kind: 'machine', machineId: 'machine-1' },
     }).success).toBe(false);
   });
+
+  it('sends a held launch reservation, and leaves out a launch its caller has already opened', () => {
+    const agentIdentity = { pluginId: 'happier.agent.codex', localId: 'codex' };
+    const launch = { kind: 'crew_member' as const, crewId: 'crew-1', crewRowId: 'row-1',
+      display: { agentIdentity, name: 'Reviewer' } };
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const opened = createTargetedActionRpcRequestV1({ cwd: '/repo' }, target, { reservedDiscussionParticipantLaunch: launch });
+    expect(opened).not.toHaveProperty('reservedDiscussionParticipantLaunch');
+
+    const digest = 'A'.repeat(43);
+    const reservation = { launch, salt: digest,
+      reserved: { kind: 'sealed' as const, agentIdentity, launch: 'sealed-launch', tag: digest } };
+    expect(createTargetedActionRpcRequestV1({ cwd: '/repo' }, target, { reservedDiscussionParticipantLaunch: reservation })
+      .reservedDiscussionParticipantLaunch).toEqual(reservation);
+  });
 });

@@ -19,5 +19,13 @@ export const taskDeletion = createTaskDeletionTranslations({
 }, {
     makeTask: 'Transformar em tarefa',
     made: 'Este passo agora é uma tarefa',
+    already: 'Este passo já é uma tarefa',
     failed: 'Não foi possível transformar este passo em tarefa. Nada foi salvo.',
+    saveUnsure: 'O salvamento não foi confirmado. Pressione “Transformar em tarefa” novamente.',
+    undoUnsure: 'Talvez a tarefa ainda exista. Veja em Tarefas.',
+}, {
+    ready: ({ title }) => `“${title}” está pronta para revisão`,
+    accept: 'Aceite ou diga o que deve mudar',
+    merge: 'Mescle ou diga o que deve mudar',
+    several: ({ count }) => `${count} tarefas`,
 });

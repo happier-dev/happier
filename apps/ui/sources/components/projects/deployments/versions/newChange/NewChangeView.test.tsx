@@ -88,6 +88,17 @@ describe('starting a test or a flag', () => {
         await screen.unmount();
     });
 
+    it('begins a flag described in the page editor with its page and words, before the address has been read', async () => {
+        const start = { pageAddress: 'https://shop.example.com/newsletter', wish: 'Ask for the address on the server.' };
+        const { screen, asked } = await show('flag', { asked: start, pages: { status: 'loading', address: null, pages: [] } });
+        expect(new Set(asked.map((say) => JSON.stringify([say.purpose, say.page?.address, say.wish])))).toEqual(new Set([JSON.stringify(['flag', start.pageAddress, start.wish])]));
+        await screen.pressByTestIdAsync('new-change.back');
+        await measure(screen);
+        await screen.pressByTestIdAsync('new-change.agent');
+        expect(asked.at(-1)).toMatchObject({ purpose: 'flag', page: null });
+        expect(asked.at(-1)?.wish).toBeUndefined();
+    });
+
     it('says of a flag what happens with it, and offers no versions', async () => {
         const { around } = await show('flag', { initialStep: 'say' });
         expect(around.at(-1)).toMatchObject({ versionsChoice: null, example: null, note: expect.any(String) });

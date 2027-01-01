@@ -10,7 +10,8 @@ import { DatabaseTargetV1Schema } from '@happier-dev/protocol/databases/database
 import { DatabaseAgentLevelV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentDeployerV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
+import { isAgentCaller, normalizeActionCallerContext } from '@happier-dev/protocol/actions/executor/callerContext';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PluginActionSurfaceV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { RequestPluginDataNamesV1Schema, type RequestPluginDataNamesV1, type RequestPluginChangesV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
@@ -163,8 +164,10 @@ async function admitDatabaseConnection(person: Person, { contribution, input }: 
 }
 
 /** What the App reads or answers for this caller follows the Action's own rules and the person's Off and Ask, as on the computer. */
-export async function readChoiceForCaller(person: Person, work: RequestPluginWorkV1, caller: ActionExecutorContext) {
+export async function readChoiceForCaller(person: Person, work: RequestPluginWorkV1, callerContext: ActionExecutorContext) {
     if (work.kind !== 'actions') return 'allowed';
+    const caller = normalizeActionCallerContext(callerContext);
+    if (!caller) return 'ask';
     const { contribution, input } = work;
     const surface = PluginActionSurfaceV2Schema.safeParse(caller.surface);
     const action = await readAskedAction(person, work);
@@ -195,7 +198,7 @@ async function finishHere(person: Person, work: RequestPluginWorkV1, result: Jso
 
 /** For a computer without the person's encryption key: what its plugin work needs of their saved data, for this one request. */
 export async function readRequestPluginData(person: Person, work: RequestPluginWorkV1 | null,
-    request: Readonly<{ computer: Readonly<{ machineId: string; installationId: string; serverIdentityId?: string }>; caller: ActionExecutorContext; approvedAsk?: boolean; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal;
+    request: Readonly<{ computer: Readonly<{ machineId: string; installationId: string; serverIdentityId?: string }>; caller: ActionExecutorContext; approvedAsk?: boolean; approvedByPerson?: boolean; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal;
         /** `sendable`: `maySendSavedSecretToComputerV1`. */
         confirmedHttpRequestHeaders?: ReadonlyMap<string, number | null>;
         admitCollectionQuery?(answer: AnswerCollectionQuery): void;
@@ -216,10 +219,14 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
     // That computer asks or refuses, without their data.
     if (choice === 'ask') return [];
     if (typeof choice !== 'string') return choice;
-    const [{ executeCapturedScopeContributedAction }, { createDefaultActionExecutor }] = await Promise.all([
-        import('@/components/appShell/currentUiContext/contributedActionInvocation'), import('@/sync/ops/actions/defaultActionExecutor')]);
-    const context = { surface: 'plugin' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },
+    const [{ executeCapturedScopeContributedAction }, { createDefaultActionExecutor }, { createHostReviewedChildPortV1 }] = await Promise.all([
+        import('@/components/appShell/currentUiContext/contributedActionInvocation'), import('@/sync/ops/actions/defaultActionExecutor'),
+        import('@happier-dev/protocol/actions/executor/deploymentRoleChild')]);
+    const app = { surface: 'plugin' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },
         serverId: person.accountLifetime.scope.serverId, runtimeAccountId: person.accountLifetime.scope.accountId };
+    // Their own yes to this work covers the steps it takes here. An answer from the settings leaves each step its question.
+    const context = { ...app, ...(request.approvedByPerson && work.kind === 'actions' ? { hostReviewedChild: createHostReviewedChildPortV1({
+        actionId: ACTION_INVOKE_ACTION_ID_V1, input: { action: work.contribution, input: work.input }, context: app, reviewAdmitted: true }) } : {}) };
     const host = createDefaultActionExecutor();
     // The naming Action itself always runs for the App, so it is told who asked.
     const asked = { computer: request.computer, agentCaller: isAgentCaller(request.caller), ...(request.caller.authority ? { authority: request.caller.authority } : {}) };

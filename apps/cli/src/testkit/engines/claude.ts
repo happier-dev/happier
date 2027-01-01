@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { appendFile, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { appendFile, mkdir, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { expect, vi } from 'vitest';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type {
@@ -24,7 +24,7 @@ import { createUnreadEventReport } from './recordings/unreadEvents';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 export type ClaudeQuestion = Readonly<{ question: string; header: string; multiSelect: boolean; options: readonly Readonly<{ label: string; description: string }>[] }>;
-type EditDecisionReason = 'workingDir' | 'safetyCheck';
+type EditDecisionReason = 'workingDir' | 'safetyCheck' | 'rule';
 
 export type ClaudeVendor = SimulatedVendor & {
   readToolApproval(name: string, input: unknown, agentId?: string): Promise<Readonly<{ behavior?: string; message?: string; interrupt?: boolean }>>;
@@ -34,9 +34,14 @@ export type ClaudeVendor = SimulatedVendor & {
   askQuestions(questions: readonly ClaudeQuestion[]): Promise<Readonly<Record<string, string>> | null>;
   readPermissionMode(): string | null;
   readEffectivePermissionMode(): string | null;
+  enterPlanMode(): void;
   readLivePermissionModes(): readonly string[];
   readonly processes: ReturnType<typeof createSdkExecFixture>['processes'];
   readSdkLaunchArgs(): readonly string[];
+  readPromptSpeeds(): readonly string[];
+  refuseFast(reason: string): void;
+  withholdSpeedReply(): void;
+  finishTurnAtStandardSpeed(reason?: string): Promise<void>;
   withholdNextPromptIdentity(): void;
   acknowledgeLatestPrompt(): Promise<void>;
   reachToolBoundary(): Promise<void>;
@@ -45,7 +50,7 @@ export type ClaudeVendor = SimulatedVendor & {
 
 type WireRecord = Readonly<{ type?: string; subtype?: string; is_backgrounded?: boolean; request_id?: string; uuid?: string; message?: { content?: unknown };
   tool_use_result?: { answers?: Readonly<Record<string, string>> };
-  request?: { subtype?: string; mode?: string; cancel_queued?: boolean }; response?: { request_id?: string; response?: { behavior?: string; interrupt?: boolean; message?: string; updatedPermissions?: readonly unknown[]; updatedInput?: { answers?: Readonly<Record<string, string>> } } } }>;
+  request?: { subtype?: string; mode?: string; cancel_queued?: boolean; settings?: { fastMode?: boolean } }; response?: { request_id?: string; response?: { behavior?: string; interrupt?: boolean; message?: string; updatedPermissions?: readonly unknown[]; updatedInput?: { answers?: Readonly<Record<string, string>> } } } }>;
 
 const flag = (args: readonly string[], name: string) => {
   const at = args.findIndex(arg => arg === name || arg.startsWith(`${name}=`));
@@ -71,18 +76,23 @@ export const withClaudeEngine = (
   run: (engine: SimulatedEngine & { vendor: ClaudeVendor }) => Promise<void>,
   terminal = false,
   init: Readonly<{
+    workspaceDirectory?: string;
+    beforeResumeInitialize?: () => Promise<void>;
     beforePromptWrite?: (text: string) => Promise<void>;
     beforePromptRead?: (text: string) => Promise<void>;
     afterPromptRead?: (text: string) => Promise<void>;
     tools?: readonly string[];
     mcp_servers?: readonly object[];
     apiKeySource?: string;
+    initializeModels?: readonly unknown[];
     initializeAccount?: Readonly<{ apiKeySource?: string; tokenSource?: string }>;
+    requireNativeResumeFile?: boolean;
+    onLaunch?: (launch: PluginProtocolClientSpecByKind<'jsonStream'>['launch']) => void;
   }> = {},
   acknowledgePrompts = true,
 ) => withTempDir('happier-engine-claude-', async cwd => {
-  const { initializeAccount, beforePromptWrite, beforePromptRead, afterPromptRead, ...sessionInit } = init;
-  const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts, initializeAccount });
+  const { workspaceDirectory = cwd, initializeAccount, initializeModels, beforeResumeInitialize, beforePromptWrite, beforePromptRead, afterPromptRead, requireNativeResumeFile, onLaunch, ...sessionInit } = init;
+  const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts, initializeAccount, initializeModels });
   let args: readonly string[] = [];
   let sessionId = '';
   let turnRunning = false;
@@ -97,6 +107,10 @@ export const withClaudeEngine = (
   let initializationRefusal: string | null = null;
   let answerLost = false;
   const prompts: VendorPrompt[] = [];
+  const promptSpeeds: string[] = [];
+  let fast = false;
+  let fastRefusal: string | null = null;
+  let withholdSpeedReply = false;
   const steers: string[] = [];
   /** Messages Claude has taken but not yet read; it reads them at the next tool boundary or the end of the turn. */
   let unread: { uuid: string | undefined; text: string }[] = [];
@@ -107,10 +121,13 @@ export const withClaudeEngine = (
   let followed: Parameters<NativeAgentSessionHostServiceOwners['transcripts']['fileFollow']['follow']>[0] | undefined;
   let rows = 0;
   let withholdPromptIdentity = false;
+  let nativeConfigDir = cwd;
+  const nativeTranscriptPath = (id: string) => join(nativeConfigDir, 'projects', 'engine-project', `${id}.jsonl`);
   // Claude Code runs its start hook, writes the prompt to its own transcript and only then calls the model.
   const acceptPrompt = async (text: string) => {
     if (!startHook) return;
-    const event = { session_id: sessionId, cwd, transcript_path: join(cwd, `${sessionId}.jsonl`) };
+    const event = { session_id: sessionId, cwd: workspaceDirectory,
+      transcript_path: requireNativeResumeFile ? nativeTranscriptPath(sessionId) : join(cwd, `${sessionId}.jsonl`) };
     if (!started) await startHook(sessionId, { ...event, hook_event_name: 'SessionStart', source: flag(args, '--resume') ? 'resume' : 'startup' });
     started = true;
     await sdk.emitSessionHook(sessionId, { ...event, hook_event_name: 'UserPromptSubmit', prompt: text });
@@ -149,12 +166,23 @@ export const withClaudeEngine = (
         await acceptPrompt(text);
         if (afterPromptRead) await afterPromptRead(text);
         if (!withholdPromptIdentity) {
-          await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model'), ...sessionInit });
+          await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd: workspaceDirectory, tools: [], mcp_servers: [], model: flag(args, '--model'), ...(initializeModels ? { fast_mode_state: fast ? 'on' : 'off' } : {}), ...sessionInit });
         }
         withholdPromptIdentity = false;
         prompts.push({ text, model: flag(args, '--model'), effort: flag(args, '--effort'), conversation: sessionId, resumed: flag(args, '--resume') });
+        promptSpeeds.push(fast ? 'fast' : 'standard');
         if (answerLost) { answerLost = false; await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' }); }
       })();
+    } else if (record.type === 'control_request' && record.request?.subtype === 'apply_flag_settings' && record.request.settings?.fastMode !== undefined) {
+      const requested = record.request.settings.fastMode;
+      if (requested === true && fastRefusal) {
+        await sdk.emit({ type: 'control_response', response: {
+          subtype: 'error', request_id: record.request_id, error: fastRefusal,
+        } });
+      } else {
+        fast = requested;
+        if (!withholdSpeedReply) await sdk.emit({ type: 'control_response', response: { subtype: 'success', request_id: record.request_id } });
+      }
     } else if (record.type === 'control_request' && record.request?.subtype === 'set_permission_mode') {
       await sdk.emit({ type: 'control_response', response: { subtype: 'success', request_id: record.request_id, response: {} } });
     } else if (record.type === 'control_request' && record.request?.subtype === 'background_tasks') {
@@ -217,7 +245,10 @@ export const withClaudeEngine = (
   ): Promise<PluginProtocolClientHandle<K>>;
   async function spawn(request: PluginProtocolClientSpec, options?: Parameters<typeof base.clients.spawn>[1]) {
     if (request.kind !== 'jsonStream') throw new Error('Expected Claude to launch with stream JSON');
+    onLaunch?.(request.launch);
+    nativeConfigDir = requireNativeResumeFile ? request.launch.env?.CLAUDE_CONFIG_DIR ?? cwd : cwd;
     args = request.launch.args ?? [];
+    fast = false;
     firstProcessWrite = sdk.written.length;
     sessionId = flag(args, '--resume') ?? flag(args, '--session-id') ?? randomUUID();
     turnRunning = started = false;
@@ -225,6 +256,21 @@ export const withClaudeEngine = (
     running += 1;
     void client.wait().then(() => { running -= 1; });
     return { ...client, client: { ...client.client, async write(value: Parameters<typeof client.client.write>[0]) {
+      const resumeId = flag(args, '--resume');
+      if (beforeResumeInitialize && resumeId && isRecord(value) && value.type === 'control_request'
+        && isRecord(value.request) && value.request.subtype === 'initialize') {
+        await beforeResumeInitialize();
+      }
+      if (requireNativeResumeFile && resumeId && isRecord(value) && value.type === 'control_request'
+        && isRecord(value.request) && value.request.subtype === 'initialize') {
+        try {
+          await stat(nativeTranscriptPath(resumeId));
+        } catch (error) {
+          if (!isRecord(error) || error.code !== 'ENOENT') throw error;
+          await sdk.exitWith({ exitCode: 1, signal: null, stderr: `No conversation found with session ID: ${resumeId}` });
+          return;
+        }
+      }
       if (initializationRefusal !== null && isRecord(value) && value.type === 'control_request'
         && isRecord(value.request) && value.request.subtype === 'initialize') {
         await sdk.exitWith({ exitCode: 47, signal: null, stderr: initializationRefusal });
@@ -238,9 +284,12 @@ export const withClaudeEngine = (
   }
   const exec = { ...base, clients: { ...base.clients, spawn } };
   const unreadEvents = createUnreadEventReport('Claude');
+  let enteredPlanAt: number | undefined;
   const readEffectivePermissionMode = () => {
     let currentMode = flag(args, '--permission-mode');
-    for (const { request, response } of sdk.written.slice(firstProcessWrite) as WireRecord[]) {
+    const nativeWrites = sdk.written.slice(firstProcessWrite) as WireRecord[];
+    for (const [index, { request, response }] of nativeWrites.entries()) {
+      if (index + firstProcessWrite === enteredPlanAt) currentMode = 'plan';
       if (request?.subtype === 'set_permission_mode' && request.mode) currentMode = request.mode;
       for (const update of response?.response?.updatedPermissions ?? []) {
         const nativeUpdate = update as { type?: string; mode?: string; destination?: string };
@@ -249,7 +298,7 @@ export const withClaudeEngine = (
         }
       }
     }
-    return currentMode;
+    return enteredPlanAt === sdk.written.length ? 'plan' : currentMode;
   };
   const { logger, settings, storage } = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
   vi.spyOn(logger, 'debug').mockImplementation((message, fields) => {
@@ -288,12 +337,16 @@ export const withClaudeEngine = (
     prompts, steers, processes: sdk.processes, get stops() { return stops; }, get running() { return running; },
     readPermissionMode: () => flag(args, '--permission-mode'),
     readSdkLaunchArgs: () => args,
+    readPromptSpeeds: () => promptSpeeds.slice(),
+    refuseFast: reason => { fastRefusal = reason; },
+    withholdSpeedReply: () => { withholdSpeedReply = true; },
     withholdNextPromptIdentity() { withholdPromptIdentity = true; },
     async acknowledgeLatestPrompt() {
       if (!promptUuid) throw new Error('Claude has not received a prompt');
       await sdk.emit({ type: 'command_lifecycle', command_uuid: promptUuid, state: 'started', session_id: sessionId });
     },
     readEffectivePermissionMode, reachToolBoundary,
+    enterPlanMode: () => { enteredPlanAt = sdk.written.length; },
     readLivePermissionModes: () => (sdk.written as WireRecord[]).flatMap(({ request }) =>
       request?.subtype === 'set_permission_mode' && typeof request.mode === 'string' ? [request.mode] : []),
     async say(text, use) {
@@ -303,13 +356,20 @@ export const withClaudeEngine = (
           ...(use ? { usage: { input_tokens: use.input, output_tokens: use.output,
             cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } : {}) } };
       if (use) {
-        const project = join(cwd, 'projects', 'engine-project');
-        await mkdir(project, { recursive: true });
-        await appendFile(join(project, `${sessionId}.jsonl`), JSON.stringify({ ...row, cwd, timestamp: new Date().toISOString() }) + '\n');
+        const transcript = nativeTranscriptPath(sessionId);
+        await mkdir(dirname(transcript), { recursive: true });
+        await appendFile(transcript, JSON.stringify({ ...row, cwd, timestamp: new Date().toISOString() }) + '\n');
       }
       await sdk.emit(row);
     },
-    finishTurn: () => result({}),
+    finishTurn: () => result(initializeModels
+      ? { fast_mode_state: fast ? 'on' : 'off', usage: { speed: fast ? 'fast' : 'standard' } }
+      : {}),
+    finishTurnAtStandardSpeed: reason => result({
+      fast_mode_state: fast ? 'on' : 'off',
+      usage: { speed: 'standard' },
+      ...(reason ? { fast_mode_disabled_reason: reason } : {}),
+    }),
     readToolApproval: (name, input, agentId) => askPermission(name, input, { agentId }),
     async askForTool({ name, input }, runAllowedTool) {
       const { behavior, updatedPermissions, interrupt } = await askPermission(name, input);
@@ -354,7 +414,7 @@ export const withClaudeEngine = (
       }
       const emit = async (interrupt?: string) => {
         for (const record of fillRecording<WireRecord>(frames, {
-          conversation: sessionId, workspace: cwd, file: join(cwd, 'sample-file'),
+          conversation: sessionId, workspace: workspaceDirectory, file: join(workspaceDirectory, 'sample-file'),
           ...(promptUuid === undefined ? {} : { prompt: promptUuid }),
           ...(previousPromptUuid === undefined ? {} : { previousPrompt: previousPromptUuid }),
           ...(interrupt === undefined ? {} : { interrupt }),

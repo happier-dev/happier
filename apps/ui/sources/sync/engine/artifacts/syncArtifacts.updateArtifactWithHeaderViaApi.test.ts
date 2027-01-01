@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 
 import { deriveLegacyAccountContentKey, Encryption } from '@/sync/encryption/encryption';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -19,7 +20,8 @@ import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope, mak
 import { serveItemShareRecord } from '@/dev/testkit/harness/itemShareRecordHome';
 import { recordItemShare } from '@/sync/ops/teams/shareRecordTransport';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { openArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
+import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
+import { openArtifactManagerRevisionPartV1, readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { createWorkBoardV1} from '@happier-dev/protocol/boards/workBoardV1';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 
@@ -30,6 +32,52 @@ const homes = createHomeGovernanceHarness();
 afterEach(() => homes.reset());
 
 describe('updateArtifactWithHeaderViaApi', () => {
+  it('seals a body-only edit with the recovered Artifact key and the matching header and body versions', async () => {
+    const artifactId = 'a786219c-cffc-4d35-9bc5-cd52dd4ef5e1';
+    const encryption = await Encryption.create(new Uint8Array(32).fill(81));
+    const previousKey = new Uint8Array(32).fill(82);
+    const currentKey = new Uint8Array(32).fill(83);
+    const wrap = async (key: Uint8Array) => encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }));
+    const previousEnvelope = await wrap(previousKey);
+    const codec = new ArtifactEncryption(currentKey);
+    const currentEnvelope = await wrap(currentKey);
+    const excerpt = 'a'.repeat(600);
+    const header = { title: 'Document', excerpt };
+    const previousBody = `${excerpt}Before`;
+    const body = `${excerpt}After`;
+    const current: DecryptedArtifact = {
+      id: artifactId, title: header.title, header, rawHeader: header, body: previousBody,
+      ownerAccountId: 'owner', access: 'owner', storageMode: 'e2ee', isDecrypted: true,
+      headerVersion: 5, seq: 1, createdAt: 1, updatedAt: 1,
+      storageIdentity: { contentKeyEnvelope: previousEnvelope, provenanceKeyEnvelope: null },
+    };
+    const retainedHeader = { ...header, title: 'Renamed' };
+    const storedHeader = await codec.encryptHeader(retainedHeader);
+    const storedBody = await codec.encryptBody({ body: previousBody });
+    const artifactDataKeys: ArtifactDataKeyCache = new Map([[artifactId, { envelope: previousEnvelope, dataKey: previousKey }]]);
+    const request = async (path: string) => {
+      expect(path).toBe(`/v1/artifacts/${artifactId}`);
+      return Response.json({ id: artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+        dataEncryptionKey: currentEnvelope, header: storedHeader, body: storedBody,
+        headerVersion: 7, bodyVersion: 3, seq: 1, createdAt: 1, updatedAt: 1 });
+    };
+    const submitUpdate = vi.fn(async (_write: ArtifactUpdateRequest) => ({ success: true as const, bodyVersion: 4 }));
+    const publish = vi.fn();
+    const { updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+    await updateArtifactWithHeaderViaApi({
+      credentials: { token: createAccountTokenForTests('owner') }, artifactId, header, body, savedBy: null,
+      encryption, artifactDataKeys, request, submitUpdate, getArtifact: () => current, updateArtifact: publish,
+    });
+    expect(submitUpdate).toHaveBeenCalledOnce();
+    const [write] = submitUpdate.mock.calls[0]!;
+    expect(write.header).toBeUndefined();
+    expect(write).toMatchObject({ expectedHeaderVersion: 7, expectedBodyVersion: 3 });
+    await expect(codec.decryptBody(write.body!)).resolves.toMatchObject({ body });
+    expect(publish.mock.calls[0]?.[0]).toMatchObject({
+      headerVersion: 7, bodyVersion: 4, title: retainedHeader.title, rawHeader: retainedHeader,
+      storageIdentity: { contentKeyEnvelope: currentEnvelope, header: storedHeader },
+    });
+  });
   it('refuses private pins with only an active public link and preserves safe writes when its audience cannot be observed', async () => {
     const surface = { serverId: 'home', accountId: 'owner', owner: { kind: 'workBoard', boardId: 'board' } } as const;
     const instance = { v: 1, id: 'copy', definition: { kind: 'artifact', artifactId: 'private-definition' }, bindings: {} } as const;
@@ -126,7 +174,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
     expect(current.body).toBe(JSON.stringify(safe));
   });
   it.each([['editor', false, false], ['editor', true, false], ['owner', false, false], ['editor', false, true]] as const)(
-    'initializes legacy provenance to the owner when %s saves (first CAS refused: %s, paired without the content root: %s)', async (callerId, refuseFirst, withoutRoot) => {
+    'keeps personal edit saves readable when %s saves (first CAS refused: %s, paired without the content root: %s)', async (callerId, refuseFirst, withoutRoot) => {
     const artifactId = '11111111-1111-4111-8111-111111111111';
     const ownerSecret = new Uint8Array(32).fill(15);
     const editorSecret = new Uint8Array(32).fill(16);
@@ -195,7 +243,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
         provenanceDataEncryptionKey: callerProvenanceEnvelope });
       const write = JSON.parse(String(init?.body)) as ArtifactUpdateRequest;
       if (refuseFirst && !refused) { refused = true; return Response.json({ success: false, error: 'version-mismatch' }); }
-      expect(write.expectedOwnerContentPublicKeyFingerprint).toBe(withoutRoot ? undefined : ownerRecipient.row.contentPublicKeyFingerprint);
+      expect(write.expectedOwnerContentPublicKeyFingerprint).toBe(callerId === 'owner' ? ownerRecipient.row.contentPublicKeyFingerprint : undefined);
       stored = { ...stored, body: write.body!, provenance: write.provenance ?? null,
         provenanceDataEncryptionKey: write.provenanceDataEncryptionKey ?? stored.provenanceDataEncryptionKey, bodyVersion: stored.bodyVersion + 1 };
       return Response.json({ success: true, headerVersion: 1, bodyVersion: stored.bodyVersion });
@@ -205,8 +253,9 @@ describe('updateArtifactWithHeaderViaApi', () => {
     let current = await fetchArtifactWithBodyFromApi({ credentials, serverId, artifactId, encryption, artifactDataKeys: cache,
       request, prepareRecipientKeys: false, fresh: true }) ?? undefined;
     expect(current).toMatchObject({ body: 'Before', isDecrypted: true });
+    const author = { kind: 'agent', accountId: callerId, sessionId: 'saving-session' } as const;
     const save = (body = 'After') => updateArtifactWithHeaderViaApi({ credentials, serverId, artifactId,
-      header: { title: 'Legacy' }, body, savedBy: { kind: 'person', accountId: callerId }, encryption,
+      header: { title: 'Legacy' }, body, savedBy: author, encryption,
       artifactDataKeys: cache, request, getArtifact: () => current, updateArtifact: row => { current = row; } });
     const read = current!;
     if (callerId === 'editor' && !withoutRoot) {
@@ -224,12 +273,14 @@ describe('updateArtifactWithHeaderViaApi', () => {
       expect(editor.current).toBeNull();
     }
     await save();
-    if (withoutRoot) {
-      // Private details this App couldn't open again would stop its next save.
+    if (callerId === 'editor') {
       await save('Again');
       await expect(codec.decryptBody(stored.body)).resolves.toMatchObject({ body: 'Again' });
-      expect(stored).toMatchObject({ bodyVersion: 3, provenance: null, provenanceDataEncryptionKey: null });
+      expect(stored).toMatchObject({ bodyVersion: 3, provenance: expect.any(String), provenanceDataEncryptionKey: null });
       expect(editor.current).toBeNull();
+      expect(current?.provenance).toEqual({ savedBy: { kind: 'agent', accountId: callerId } });
+      await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 3, provenance: stored.provenance,
+        contentDataKey: dataKey })).resolves.toEqual({ savedBy: { kind: 'agent', accountId: callerId } });
       return;
     }
     expect(stored.provenanceDataEncryptionKey).toBeTruthy();
@@ -238,7 +289,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
     });
     expect(privateKey).not.toBeNull();
     await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 2, provenance: stored.provenance,
-      dataKey: privateKey })).resolves.toEqual({ savedBy: { kind: 'person', accountId: callerId } });
+      dataKey: privateKey, contentDataKey: dataKey })).resolves.toEqual({ savedBy: author });
     await expect(editorEncryption.decryptEncryptionKey(editor.current!.encryptedDataKey, {
       serverId, accountId: 'editor', dataKeyPurpose: 'artifact',
     })).resolves.toEqual(dataKey);
@@ -257,7 +308,9 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const source = { machineId: 'laptop', sha: 'a'.repeat(64), sessionId: 'maker', path: 'sale/index.html' };
     let current: DecryptedArtifact = { id: artifactId, ownerAccountId: 'owner', access: 'owner', title: 'Sale page', rawHeader: { title: 'Sale page' },
       header: { title: 'Sale page' }, body: 'Before', provenance: { savedBy: maker, source }, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-      storageMode: mode, isDecrypted: true };
+      storageMode: mode, isDecrypted: true,
+      ...(mode === 'e2ee' && { storageIdentity: { contentKeyEnvelope: 'own-copy', provenanceKeyEnvelope: 'own-details-copy' } }),
+    };
     const writes: ArtifactUpdateRequest[] = [];
     const { updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
     const save = (input: Pick<Parameters<typeof updateArtifactWithHeaderViaApi>[0], 'body' | 'checks' | 'savedBy'>) => updateArtifactWithHeaderViaApi({
@@ -271,7 +324,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
       },
       getArtifact: () => current, updateArtifact: row => { current = row; } });
     const stored = async () => await openArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: current.bodyVersion!,
-      provenance: writes.at(-1)?.provenance, dataKey: provenanceDataKey });
+      provenance: writes.at(-1)?.provenance, dataKey: provenanceDataKey, contentDataKey: dataKey });
     const links = { name: 'Every link opens', outcome: 'failed' } as const;
     const phone = { name: 'Opened on a phone', outcome: 'passed' } as const;
 
@@ -300,6 +353,83 @@ describe('updateArtifactWithHeaderViaApi', () => {
     await save({ body: 'Without an author', savedBy: null });
     expect(await stored()).toEqual({ savedBy: maker, source, skillCreator: maker });
   });
+  it.each([
+    { mode: 'plain', write: 'header', key: 'available', clear: true },
+    { mode: 'plain', write: 'body', key: 'available', clear: true },
+    { mode: 'e2ee', write: 'header', key: 'available', clear: true },
+    { mode: 'e2ee', write: 'body', key: 'available', clear: true },
+    { mode: 'e2ee', write: 'header', key: 'arrives before save', clear: true },
+    { mode: 'e2ee', write: 'header', key: 'absent', clear: true },
+    { mode: 'e2ee', write: 'header', key: 'unopenable', clear: true },
+    { mode: 'e2ee', write: 'body', key: 'unopenable', clear: true },
+    { mode: 'e2ee', write: 'header', key: 'absent', clear: false },
+    { mode: 'e2ee', write: 'body', key: 'absent', clear: false },
+  ] as const)('updates $mode $write with managers key $key (remove filing: $clear)', async ({ mode, write, key, clear }) => {
+    const artifactId = 'c3424bd2-1c56-4f3e-b30a-52a849c2ad8f';
+    const encryption = await Encryption.create(new Uint8Array(32).fill(25));
+    const otherDevice = await Encryption.create(new Uint8Array(32).fill(28));
+    const dataKey = new Uint8Array(32).fill(26);
+    const managersKey = new Uint8Array(32).fill(27);
+    const contentCodec = new ArtifactEncryption(dataKey);
+    const managerCodec = new ArtifactEncryption(managersKey);
+    const wrap = async (device: Encryption, data: Uint8Array, purpose: 'artifact' | 'artifact-provenance') =>
+      encodeBase64(await device.encryptEncryptionKey(data, { suite: 'legacy', purpose }));
+    const dataEncryptionKey = mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : await wrap(encryption, dataKey, 'artifact');
+    const ownedWrap = await wrap(encryption, managersKey, 'artifact-provenance');
+    const unreadableWrap = await wrap(otherDevice, managersKey, 'artifact-provenance');
+    const prior = clear ? await sealArtifactPrivateRevisionMetadata({
+      mode, artifactId, bodyVersion: 1, dataKey: managersKey, contentDataKey: dataKey, writeManagers: true,
+      provenance: { projectKey: '/private/approval', projectSourceId: 'private-source' },
+    }) : null;
+    const header = { title: 'Approval' };
+    const body = { body: 'Before' };
+    const row = {
+      id: artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
+      header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : await contentCodec.encryptHeader(header),
+      body: mode === 'plain' ? encodePlainArtifactStoredContent(body) : await contentCodec.encryptBody(body),
+      dataEncryptionKey, provenance: prior, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    };
+    const cache: ArtifactDataKeyCache = new Map();
+    const writes: ArtifactUpdateRequest[] = [];
+    let reads = 0;
+    const bodyVersion = write === 'body' ? 2 : 1;
+    const request = async (path: string, init?: RequestInit) => {
+      expect(path).toBe(`/v1/artifacts/${artifactId}`);
+      if (init?.method !== 'POST') {
+        reads++;
+        const provenanceDataEncryptionKey = mode === 'plain' || key === 'absent' || (key === 'arrives before save' && reads === 1) ? null
+          : key === 'unopenable' ? unreadableWrap : ownedWrap;
+        return Response.json({ ...row, provenanceDataEncryptionKey });
+      }
+      writes.push(JSON.parse(String(init.body)) as ArtifactUpdateRequest);
+      return Response.json({ success: true, headerVersion: 2, bodyVersion });
+    };
+    const { fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+    const common = { credentials: { token: createAccountTokenForTests('owner') }, artifactId,
+      encryption: mode === 'e2ee' ? encryption : null, artifactDataKeys: cache, request };
+    const current = await fetchArtifactWithBodyFromApi({ ...common, prepareRecipientKeys: false, fresh: true });
+    expect(current).toMatchObject({ body: 'Before' });
+    expect(current?.provenance?.projectKey).toBe(clear && key === 'available' ? '/private/approval' : undefined);
+    await updateArtifactWithHeaderViaApi({ ...common, header: { title: 'Renamed' }, savedBy: null,
+      ...(clear ? { filing: null } : {}), ...(write === 'body' ? { body: 'After' } : {}),
+      getArtifact: () => current ?? undefined, updateArtifact: () => {},
+      expectedRevision: { headerVersion: 1, bodyVersion: 1 } });
+    expect(writes).toHaveLength(1);
+    const saved = writes[0]!;
+    expect(saved.body !== undefined).toBe(write === 'body');
+    expect(saved).not.toHaveProperty('provenanceDataEncryptionKey');
+    if (key === 'arrives before save') expect(reads).toBe(2);
+    const frame = readArtifactRevisionDetailsFrameV1({ mode, provenance: saved.provenance });
+    if (clear && key !== 'unopenable' && key !== 'absent') {
+      const part = frame?.managers?.t === 'plain' ? frame.managers.v : await openArtifactManagerRevisionPartV1({ mode, artifactId, bodyVersion, provenance: saved.provenance,
+        openManagers: value => managerCodec.decryptHeaderRaw(value) });
+      expect(part).toMatchObject({ artifactId, bodyVersion });
+      expect(part?.facts).toEqual({});
+    } else {
+      expect(frame?.managers).toBeUndefined();
+    }
+  });
+
   it('skips E2EE provenance initialization when savedBy is explicitly null while preserving it for ordinary document writes', async () => {
     const artifactId = '22222222-2222-4222-8222-222222222222';
     const ownerSecret = new Uint8Array(32).fill(25);
@@ -327,6 +457,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
       updatedAt: 1,
       storageMode: 'e2ee',
       isDecrypted: true,
+      storageIdentity: { contentKeyEnvelope: ownerEnvelope, provenanceKeyEnvelope: null },
     };
     const calls: string[] = [];
     let lastWrite: ArtifactUpdateRequest | undefined;
@@ -362,7 +493,9 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const artifactDataKeys: ArtifactDataKeyCache = new Map(mode === 'e2ee'
       ? [['document', { envelope: 'cached-key', dataKey }]] : []);
     let current: DecryptedArtifact = { id: 'document', title: 'File', header: { title: 'File' }, rawHeader: { title: 'File' },
-      body: fileReference, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, storageMode: mode, isDecrypted: true };
+      body: fileReference, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, storageMode: mode, isDecrypted: true,
+      ...(mode === 'e2ee' && { storageIdentity: { contentKeyEnvelope: 'cached-key', provenanceKeyEnvelope: null } }),
+    };
     const writes: Readonly<{ path: string; request: ArtifactUpdateRequest }>[] = [];
     let storedFile = true;
     // Captured HTTP models the required binary-head admission contract, not verified current server behavior.
@@ -416,17 +549,58 @@ describe('updateArtifactWithHeaderViaApi', () => {
     expect(updated[0]?.bodyVersion).toBe(1);
   });
 
+  it.each(['plain', 'e2ee'] as const)('keeps the previous-picture fact on the exact %s edition', async mode => {
+    const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(9)) : null;
+    const dataKey = ArtifactEncryption.generateDataEncryptionKey();
+    const artifactDataKeys: ArtifactDataKeyCache = new Map(encryption
+      ? [['document', { envelope: 'cached-key', dataKey }]] : []);
+    let current: DecryptedArtifact = { id: 'document', title: 'Deck', header: { title: 'Deck' }, rawHeader: { title: 'Deck' },
+      body: fileReference, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, storageMode: mode, isDecrypted: true,
+      ...(encryption && { storageIdentity: { contentKeyEnvelope: 'cached-key', provenanceKeyEnvelope: null } }) };
+    const { updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+    const write = (previousPictureMayRemain?: true) => updateArtifactWithHeaderViaApi({
+      credentials: { token: 'token' }, artifactId: current.id, header: { title: 'Deck' },
+      body: { bytes: Uint8Array.of(current.bodyVersion!, 2, 3), mime: fileReference.mime, previousPictureMayRemain },
+      encryption, artifactDataKeys, getArtifact: () => current, updateArtifact: artifact => { current = artifact; },
+      request: async (path, init) => {
+        expect(path).toBe(ARTIFACT_UPLOAD_PATH_V1);
+        const upload = init?.body;
+        const frame = upload && typeof upload === 'object' && 'uri' in upload && typeof upload.uri === 'string'
+          ? await new (await import('expo-file-system')).File(upload.uri).bytes()
+          : new Uint8Array(await new Response(upload).arrayBuffer());
+        const wire = decodeArtifactUploadMetadataV1(frame.subarray(0, frame.indexOf(10)));
+        if (wire.kind !== 'update') throw new Error('Expected a binary update');
+        const envelope = encryption ? await new ArtifactEncryption(dataKey).decryptBody(wire.body)
+          : decodePlainArtifactStoredContent(wire.body);
+        expect(envelope).toHaveProperty('body.sha256', hashArtifactBinaryContent(Uint8Array.of(current.bodyVersion!, 2, 3)));
+        expect(envelope).not.toHaveProperty('previousPictureMayRemain');
+        const details = await openArtifactPrivateRevisionMetadata({ mode, artifactId: current.id, bodyVersion: current.bodyVersion! + 1,
+          provenance: wire.provenance, contentDataKey: dataKey });
+        expect(details?.previousPictureMayRemain).toBe(previousPictureMayRemain);
+        return Response.json({ success: true, headerVersion: current.headerVersion + Number(wire.header !== undefined),
+          bodyVersion: current.bodyVersion! + 1 });
+      },
+    });
+    await write(true);
+    expect(current.provenance?.previousPictureMayRemain).toBe(true);
+    await write();
+    expect(current.provenance?.previousPictureMayRemain).toBeUndefined();
+  });
+
   it.each(['plain', 'e2ee'] as const)('preserves reference-only updates to a retained blob in %s', async (mode) => {
     const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(9)) : null;
     const dataKey = mode === 'e2ee' ? ArtifactEncryption.generateDataEncryptionKey() : null;
     const artifactDataKeys: ArtifactDataKeyCache = new Map();
     const artifactId = 'document';
-    if (dataKey && encryption) artifactDataKeys.set(artifactId, { envelope: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })), dataKey });
+    const keyEnvelope = dataKey && encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })) : undefined;
+    if (dataKey && keyEnvelope) artifactDataKeys.set(artifactId, { envelope: keyEnvelope, dataKey });
     const reference: ArtifactBlobReferenceV1 = { blobId: 'b6a4bb92-8b93-4b18-b8b4-230041388a62',
       mime: 'application/zip', sizeBytes: 3, sha256: hashArtifactBinaryContent(new Uint8Array([1, 2, 3])) };
     const current: DecryptedArtifact = { id: artifactId, header: { title: 'File' }, rawHeader: { title: 'File' },
       title: 'File', body: reference, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-      storageMode: mode, isDecrypted: true };
+      storageMode: mode, isDecrypted: true,
+      ...(keyEnvelope && { storageIdentity: { contentKeyEnvelope: keyEnvelope, provenanceKeyEnvelope: null } }),
+    };
     const updated: DecryptedArtifact[] = [];
     const request = async (path: string, init?: RequestInit) => {
       expect(path).toBe(`/v1/artifacts/${artifactId}/content/binary`);
@@ -497,6 +671,8 @@ describe('updateArtifactWithHeaderViaApi', () => {
       createdAt: 0,
       updatedAt: 0,
       isDecrypted: true,
+      storageMode: 'e2ee',
+      storageIdentity: { contentKeyEnvelope: 'envelope-a1', provenanceKeyEnvelope: null },
     };
 
     const updated: DecryptedArtifact[] = [];

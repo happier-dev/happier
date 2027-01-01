@@ -21,7 +21,10 @@ export type UsageWorkFlowLabels = Readonly<{
 const NODE_WIDTH = 6;
 const BANDS_HEIGHT = 240;
 const LABEL_GAP = 8;
-/** An edge column holds a name and its amount on one line from here on; a narrower card keeps the names. */
+/**
+ * Every column holds a name and its amount on one line from here on. A narrower card says the amounts where the flow
+ * arrives, at its outcomes, and only the names before them (lab `d2work` A); the exact values stay under the chart.
+ */
 const AMOUNT_LABEL_MIN_WIDTH = 760;
 const MARK_PX = 16;
 /** Width of one drawn character for its font size: the estimate `usageChartFitText` cuts a name by. */
@@ -55,14 +58,19 @@ export function UsageWorkFlow(props: UsageChartBaseProps & Readonly<{
   const [current, setCurrent] = useState(0);
   const showAmounts = width !== null && width >= AMOUNT_LABEL_MIN_WIDTH;
   const markRoom = props.agentMarks ? MARK_PX + LABEL_GAP : 0;
-  const amountRoom = (node: UsageWorkFlowNode) => showAmounts
+  const amountRoom = (node: UsageWorkFlowNode) => showAmounts || node.column === 2
     ? labels.amount(node.value, node.partial).length * fontSize * CHARACTER_WIDTH + LABEL_GAP : 0;
   // An edge column is as wide as its own longest line, so a name is cut only where the bands would lose their room. An
-  // outcome says a state in words and carries its amount behind it, so a wide card gives it more than a name.
+  // outcome says a state in words and carries its amount behind it, so a wide card gives it more than a name, as far as
+  // the Projects' names and amounts beside their nodes stay whole.
   const sums = useMemo(() => layoutUsageWorkFlow(model, { columns: [0, 0, 0], nodeWidth: 0, bandsHeight: 1, gap: 0 }).nodes, [model]);
-  const edgeRoom = (column: 0 | 2) => width === null ? 0 : Math.min(Math.round(width * (column === 2 && showAmounts ? 0.46 : 0.32)), Math.ceil(Math.max(0, ...sums.filter(node => node.column === column)
+  const edgeRoom = (column: 0 | 2, most: number) => width === null ? 0 : Math.min(Math.round(most), Math.ceil(Math.max(0, ...sums.filter(node => node.column === column)
     .map(node => (node.entry.label.length + 0.5) * fontSize * CHARACTER_WIDTH + amountRoom(node))) + LABEL_GAP + (column === 0 ? markRoom : 0)));
-  const left = edgeRoom(0), right = edgeRoom(2);
+  const projectRoom = Math.max(0, ...sums.filter(node => node.column === 1)
+    .map(node => (node.entry.label.length + 2.5 + labels.amount(node.value, node.partial).length) * fontSize * CHARACTER_WIDTH + 2 * LABEL_GAP));
+  const share = (width ?? 0) * 0.32;
+  const left = edgeRoom(0, share);
+  const right = edgeRoom(2, showAmounts ? Math.max(share, Math.min((width ?? 0) * 0.46, (width ?? 0) - left - 2 * projectRoom)) : (width ?? 0) * 0.4);
   const flow = useMemo(() => width === null ? null : layoutUsageWorkFlow(model, {
     columns: [left, Math.round((left + width - right - NODE_WIDTH) / 2), width - right - NODE_WIDTH],
     nodeWidth: NODE_WIDTH, bandsHeight: BANDS_HEIGHT, gap: lineHeight,
@@ -71,15 +79,16 @@ export function UsageWorkFlow(props: UsageChartBaseProps & Readonly<{
   const inset = Math.ceil(lineHeight / 2);
   const height = (flow?.height ?? BANDS_HEIGHT) + 2 * inset;
   const projectLabels = new Map(width === null ? [] : (flow?.nodes ?? []).filter(node => node.column === 1).map(node => {
-    const figure = labels.amount(node.value, node.partial);
+    const figure = showAmounts ? labels.amount(node.value, node.partial) : undefined;
+    const figureLength = figure === undefined ? 0 : figure.length + 2;
     const center = inset + node.y + node.height / 2;
     const x = node.x + NODE_WIDTH + LABEL_GAP;
     const characterWidth = fontSize * CHARACTER_WIDTH;
     // The amount keeps its own room. The hit uses the same fitted line as the ink.
-    const text = usageChartFitText(node.entry.label, (width - left - right) / 2 - 2 * LABEL_GAP - (figure.length + 2) * characterWidth, fontSize);
+    const text = usageChartFitText(node.entry.label, (width - left - right) / 2 - 2 * LABEL_GAP - figureLength * characterWidth, fontSize);
     return [node, {
       line: { x, y: r1(center + fontSize * 0.35), size: 'body', tone: 'text', halo: props.paint.paper, figure, text } as const,
-      bounds: { x, y: center - lineHeight / 2, width: (text.length + 2 + figure.length) * characterWidth, height: lineHeight },
+      bounds: { x, y: center - lineHeight / 2, width: (text.length + figureLength) * characterWidth, height: lineHeight },
     }] as const;
   }));
   const nodeHit = (node: UsageWorkFlowNode): ChartPlotHit => ({ key: nodeKey(node), testID: testID ? `${testID}-${nodeKey(node)}` : undefined,
@@ -142,7 +151,7 @@ export function UsageWorkFlow(props: UsageChartBaseProps & Readonly<{
           const start = node.column === 0 ? markRoom : node.x + NODE_WIDTH + LABEL_GAP;
           const end = node.column === 0 ? node.x - LABEL_GAP : width;
           const name = { x: start, y, size: 'body', tone: 'text', text: usageChartFitText(node.entry.label, end - start - amountRoom(node), fontSize) } as const;
-          if (!showAmounts) return [svgText.draw(name, key)];
+          if (!showAmounts && node.column === 0) return [svgText.draw(name, key)];
           // An Agent's amount stands at its node, an outcome's straight after its name: each beside the bands it sums.
           return node.column === 2 ? [svgText.draw({ ...name, figure: amount }, key)]
             : [svgText.draw(name, key), svgText.draw({ x: end, y, size: 'body', anchor: 'end', tone: 'secondary', text: amount }, `${key}-amount`)];

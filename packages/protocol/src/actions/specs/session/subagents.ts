@@ -2,6 +2,7 @@ import { startChangesAccount } from '../accountChangingInput.js';
 import { readCrewRunRowSelectorV1 } from '../../agentStartActions.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
+import { RUN_START_APPROVAL_PRESENTATION } from '../agentStartApproval.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
 import { PlanStartInputSchema, DelegateStartInputSchema, VoiceAgentStartInputSchema } from '../executionRuns.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
@@ -119,7 +120,7 @@ function createSubagentActionSpecs() {
   {
     id: 'subagents.plan.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
-    approvalPresentation: { leadInputPaths: ['instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    approvalPresentation: { ...RUN_START_APPROVAL_PRESENTATION, leadInputPaths: ['instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: (input, context) => resolveExecutionRunMachineRuntimeDemand(
       readRecord(readRecord(input).target).kind === 'detached' ? { sessionId: null } : input, context),
     titleKey: "commandPalette.commands.startPlanRunTitle",
@@ -135,7 +136,7 @@ function createSubagentActionSpecs() {
       fields: [
         {
           path: 'backendTargetKeys',
-          title: 'Agents',
+          title: 'Agent',
           description: 'The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.',
           widget: 'multiselect',
           required: true,
@@ -178,22 +179,22 @@ function createSubagentActionSpecs() {
         },
         {
           path: 'configOptions',
-          title: 'Config options (e.g. reasoning effort)',
+          title: 'Configuration',
           description: 'Optional agent config-option overrides applied to every started run, e.g. {"reasoning_effort":"high"}. Merged canonically; a conflict with sessionConfigOptionOverrides fails.',
           widget: 'json',
           optionsSourceId: 'agents.config_options.available',
         },
         {
           path: 'connectedServices',
-          title: 'Connected services (json)',
-          description: 'Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.',
+          title: 'Connected services',
+          description: 'Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or specify an account such as "cs:<serviceId>:profile:<id>". An exact connectedServicesByBackendTargetKey entry overrides it.',
           widget: 'json',
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },
         {
           path: 'connectedServicesByBackendTargetKey',
           title: 'Connected services per target (json)',
-          description: 'Optional connected-services selection per backend target key. Accepts "native", a per-service string ("<service>:group:<id>", "<service>:<profileId>", "<service>:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.',
+          description: 'Optional account choice keyed by the exact target. Accepts the same forms as connectedServices. An omitted entry uses the blanket selection if supplied. Otherwise, attached omission inherits the parent choice; independent starts use Account defaults.',
           widget: 'textarea',
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },
@@ -217,13 +218,13 @@ function createSubagentActionSpecs() {
   {
     id: 'subagents.delegate.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
-    approvalPresentation: { leadInputPaths: ['instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    approvalPresentation: { ...RUN_START_APPROVAL_PRESENTATION, leadInputPaths: ['instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     originalExecution: { machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: (input, context) =>
       Boolean(readCrewRunRowSelectorV1('subagents.delegate.start', input) && (readRecord(input).sessionId ?? context.defaultSessionId)),
     title: 'Hand off a task',
-    description: 'Start one helper Run with a task of its own. Put the task in instructions and choose the Agent in backendTargetKeys, or a member of this Session’s Crew in crewRowId. For several helpers, start it once for each.',
+    description: 'Start one helper Run with a task of its own. Put the task in instructions and choose the Agent in backendTargetKeys, or a member of this Session’s Crew in crewRowId. For several helpers, start it once for each. Use workspaceChoice with shared_new_worktree for the first helper and reuse_shared_worktree with that Run’s ID as producerRunId for later helpers in this Session.',
     sideEffectClass: 'external', changesAccount: startChangesAccount,
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
@@ -236,13 +237,13 @@ function createSubagentActionSpecs() {
         { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
         {
           path: 'launchProfileId',
-          title: 'Launch profile id',
+          title: 'Preset',
           widget: 'select',
           optionsSourceId: 'sessions.spawn.profiles.available',
         },
         {
           path: 'backendTargetKeys',
-          title: 'Agents',
+          title: 'Agent',
           description: 'The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.',
           widget: 'multiselect',
           optionsSourceId: 'execution.backends.enabled',
@@ -290,22 +291,22 @@ function createSubagentActionSpecs() {
         },
         {
           path: 'configOptions',
-          title: 'Config options (e.g. reasoning effort)',
+          title: 'Configuration',
           description: 'Optional agent config-option overrides applied to every started run, e.g. {"reasoning_effort":"high"}. Merged canonically; a conflict with sessionConfigOptionOverrides fails.',
           widget: 'json',
           optionsSourceId: 'agents.config_options.available',
         },
         {
           path: 'connectedServices',
-          title: 'Connected services (json)',
-          description: 'Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.',
+          title: 'Connected services',
+          description: 'Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or specify an account such as "cs:<serviceId>:profile:<id>". An exact connectedServicesByBackendTargetKey entry overrides it.',
           widget: 'json',
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },
         {
           path: 'connectedServicesByBackendTargetKey',
           title: 'Connected services per target (json)',
-          description: 'Optional connected-services selection per backend target key. Accepts "native", a per-service string ("<service>:group:<id>", "<service>:<profileId>", "<service>:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.',
+          description: 'Optional account choice keyed by the exact target. Accepts the same forms as connectedServices. An omitted entry uses the blanket selection if supplied. Otherwise, attached omission inherits the parent choice; independent starts use Account defaults.',
           widget: 'textarea',
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },
@@ -366,7 +367,7 @@ function createSubagentActionSpecs() {
         },
         {
           path: 'connectedServices',
-          title: 'Connected services (json)',
+          title: 'Connected services',
           description: 'Optional blanket connected-services selection for every target. An exact connectedServicesByBackendTargetKey entry overrides it.',
           widget: 'json',
           optionsSourceId: 'sessions.spawn.connected_services.available',

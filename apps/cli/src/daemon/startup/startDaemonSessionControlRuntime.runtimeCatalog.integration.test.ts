@@ -1,7 +1,11 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
@@ -35,8 +39,9 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
+import { runSelectionPostSwitchRecovery } from '../connectedServices/sessionAuthSwitch/runSelectionPostSwitchRecovery';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { answerLatestTurnInputsRead, createLatestTurnProjectionFixture } from '@/testkit/backends/latestTurnInputs';
@@ -49,12 +54,13 @@ import { activate as activateOpenRouter, PLUGIN_MANIFEST as openRouterManifest }
 import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { resolveQualifiedConnectedAccountPeerOperationTransport } from '@/api/client/qualifiedConnectedAccountApi';
 import { executeConnectedServiceConfigurationActionV1 } from '@happier-dev/protocol/connect/executeConfigurationActionV1';
 import { routeSessionUsageLimitRecoveryWaitResumeEnable } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlRouter';
 
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '../connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectTemporaryThrottleRecoveryMetadata } from '../connectedServices/runtimeAuth/projection/temporaryThrottleRecoveryMetadata';
 import tweetnacl from 'tweetnacl';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -63,7 +69,8 @@ import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { deriveManagedStartApprovalRequestIdV1 } from '@happier-dev/protocol/approvals/creation';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
-import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { CONNECTED_SERVICE_ERROR_CODES } from '@happier-dev/protocol';
 import { CODEX_KEY_ENVIRONMENT_USES } from '../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys';
 import { resolveSelectedBuiltInContributions } from '@/plugins/projection/registry/selected';
 import { buildTrackedSessionFromMarker } from '@/daemon/sessions/trackedSessionFromMarker';
@@ -77,9 +84,8 @@ import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profil
 import { ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerReportV1Schema, ManagedControllerSubmitInputV1Schema, MachineSetupApplyResultV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectAdmittedManagedMachinePresetForRecipientV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, ManagedPolicyCensusInputV1Schema, MANAGED_POLICY_PROOF_HEADER, createManagedPolicyProofV1, decodeManagedPolicyProofV1, managedPolicyDigestV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, ManagedPolicyCensusInputV1Schema, MANAGED_POLICY_PROOF_HEADER, decodeManagedPolicyProofV1, managedPolicyDigestV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedControllerIntentReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { AgentProviderBindingAdapter, AgentSessionRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
@@ -108,7 +114,16 @@ import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import type { AgentState } from '@/api/types';
+import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
+import { registerSessionQuestionAnswerDelivery } from '@/agent/permissions/sessionQuestionAnswerDelivery';
+import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
+import { deriveQuestionReplyLocalId } from '@/session/services/sessionMessageReply';
+import { createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol';
+import type { SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingMachineAdmissionRequestV1Schema,
+    type SessionPendingMachineAdmissionRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { MachineMetadataSchema, type Update } from '@/api/types';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -202,7 +217,6 @@ import {
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -236,8 +250,10 @@ import { legacyPidSessionTrackingKey, mintSessionTrackingKey, trackedSessionsFor
 // procfs; wrapped exports permit that fixture under native ESM namespaces.
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
-    return { ...actual, open: vi.fn(actual.open), readdir: vi.fn(actual.readdir) };
+    return { ...actual, open: vi.fn(actual.open), readdir: vi.fn(actual.readdir), rename: vi.fn(actual.rename) };
 });
+// Observe the recovery entry point while executing its original implementation.
+vi.mock('../connectedServices/sessionAuthSwitch/runSelectionPostSwitchRecovery', { spy: true });
 // The process census reads /proc synchronously through this adapter.
 vi.mock('@/processes/census/linuxProcfs', async importOriginal => {
     const actual = await importOriginal<typeof import('@/processes/census/linuxProcfs')>();
@@ -276,7 +292,7 @@ import { ManagedMachineV1Schema, projectRetainedManagedCredentialSelectionsV1 } 
 import { ManagedMachinePresetStoredContentV1Schema, type ManagedMachinePresetStoredContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentSchemaV1';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
-import { readStoredCredentials, updateSettings, writeStoredCredentialsForServerId } from '@/persistence';
+import { readStoredCredentials, updateSettings, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { fixture as managedNativeFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -287,7 +303,7 @@ import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { readCurrentAccountSettingsContentFingerprint } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { verifyRunnerAgentBindingAgainstGeneration } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
@@ -325,6 +341,7 @@ import {
     resolveQualifiedPurposeBindingSnapshotForAgentSpawn,
 } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import {
+    AGENT_RUNTIME_DAEMON_SERVICES_PATH,
     AgentRuntimeDaemonServiceRequestV1Schema,
 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import {
@@ -467,6 +484,8 @@ async function serveBundledAgentsWithAccounts(
     }));
     return fixture.registry;
 }
+
+const homePoolNotFound = { status: 404, data: { error: CONNECTED_SERVICE_ERROR_CODES.authGroupNotFound } };
 
 // Answers one Home read; every other read keeps the answer it had before.
 function answerHomeRead(path: string, data: unknown) {
@@ -2282,7 +2301,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect((await readStoredCredentials())?.token).toBe(controllerCredentials.token);
         if (finiteRpc) {
             const rawSettings = { actionsSettingsV1: { v: 1, actions: { 'machines.managed.power.set': { enabled: false } } } };
-            setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(alice.token), settingsVersion: 1,
+            setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: alice.token }), settingsVersion: 1,
                 source: 'network', loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
                 settings: AccountSettingsSchema.parse(rawSettings), rawSettings });
         }
@@ -2514,7 +2533,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
         let childInput: unknown;
         let childReached = false;
-        const creationGuest = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(75));
+        const creationGuest = installationKeyPairFixture(new Uint8Array(32).fill(75));
         let creationAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
         let creationCodecMaterial: { type: 'dataKey'; machineKey: Uint8Array } | undefined;
         const childCodecKeys: Uint8Array[] = [];
@@ -2560,7 +2579,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     authorizationToken: 'root-machines.managed.acquire', effectActionId: 'machines.managed.acquire',
                     target: { kind: 'machine', machineId }, installationId: installation.installationId,
                     requestId: 'codec-machines.managed.acquire', method: 'POST', path, body,
-                    publicKey: installation.publicKey, signature,
+                    publicKey: readInstallationMlDsa65PublicKey(installation), signature,
                 })).toBe(true);
             }
             // Home's installation-signed policy endpoints authenticate the
@@ -2651,7 +2670,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     const signature = config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
                     expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({ authorizationToken: 'private-root',
                         effectActionId: 'machines.managed.acquire', target: rootTarget, installationId: installation.installationId,
-                        requestId: 'private-acquire', method: 'POST', path, body, publicKey: installation.publicKey, signature })).toBe(true);
+                        requestId: 'private-acquire', method: 'POST', path, body, publicKey: readInstallationMlDsa65PublicKey(installation), signature })).toBe(true);
                 }
                 if (!request.envelope.requestId) throw new Error('Expected a setup request identity');
                 const binding = { serverIdentityId: homeId, accountId: requesterAccountId,
@@ -2903,14 +2922,14 @@ describe('startDaemonSessionControlRuntime', () => {
             const wakeTarget = { homeId, managedId: enrolled.id, enrolledMachineId: enrolled.enrolledMachineId!,
                 expectedIntentRevision: enrolled.intentRevision, controller: enrolled.controller,
                 origin: { kind: 'finite-command' as const, actionRequestId: 'private-finite' }, reason: 'admitted-work' as const };
-            const guest = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(44));
+            const guest = installationKeyPairFixture(new Uint8Array(32).fill(44));
             const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'private-finite-root', binding: {
                 accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: requesterMode,
                 serverIdentityId: homeId, machineId: 'private-guest', installationId: 'guest-installation', actionId: sealedSend ? 'session.message.send' : 'projects.prepare',
                 requestId: 'private-finite', target: { kind: 'machine', machineId: 'private-guest' },
                 requestEnvelopeDigest: 'a'.repeat(43), admittedMachineRole: 'manage',
                 ...(sealedSend ? { machineRuntimeDemand: 'required' } : {}),
-            }, managedFiniteWake: { target: wakeTarget, installationPublicKey: installation.publicKey,
+            }, managedFiniteWake: { target: wakeTarget, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
                 installationXWingPublicKey: await readInstallationXWingPublicKey(installation) } });
             const guestCarrier = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: await encodeRequesterCredentials(bob), accountProofKeys: resolveAccountProofKeys(bob),
                 purpose: { kind: 'external_action' }, ...installationRecipientFixture(guest), randomBytes: tweetnacl.randomBytes,
@@ -3288,7 +3307,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     : policy === 'deferred-acquire' ? { 'machines.managed.acquire': { approvalRequiredSurfaces: ['cli'] } } : {},
                     ...(policy === 'explicit-delete-waiver' ? { approvalWaivedSurfaces: { 'machines.managed.delete': ['cli'] } } : {}) },
             });
-            return setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsVersion,
+            return setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsVersion,
                 source: 'network', loadedAtMs: Date.now(), settingsSecretsReadKeys: [], settings, rawSettings: settings });
         };
         publishPolicy(1, policy === 'disabled');
@@ -3465,7 +3484,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 activationFailures.push(body);
                 const proof = decodeManagedPolicyProofV1(String(options?.headers?.[MANAGED_POLICY_PROOF_HEADER]));
                 expect(proof?.purpose).toEqual({ kind: 'accepted-input-start', target: wakeTarget });
-                expect(proof && verifyMachineInstallationProof({ payload: proof.payload, proof: proof.proof, publicKey: installation.publicKey })).toBe(true);
+                expect(proof && verifyMachineInstallationProof({ payload: proof.payload, proof: proof.proof, publicKey: readInstallationMlDsa65PublicKey(installation) })).toBe(true);
                 return { status: 200, data: { ok: true, didFail: true } };
             }
             if (path.endsWith('/report-intent')) {
@@ -3499,7 +3518,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const census = ManagedPolicyCensusInputV1Schema.parse(body);
                 expect(verifyMachineInstallationProof({ payload: { version: 1, machineId: policyController.machineId,
                     installationId: installation.installationId, accountId: machine.custodianAccountId, managedPolicyCensus: { homeId } },
-                    proof: census.proof, publicKey: installation.publicKey })).toBe(true);
+                    proof: census.proof, publicKey: readInstallationMlDsa65PublicKey(installation) })).toBe(true);
                 policyCensusReads += 1;
                 return { status: 200, data: { machines: exposePolicy ? [projectPolicyMachine(), ...cleanupPeers] : [], targets: [],
                     retentionContinuations: admittedRetention?.managedId === machine.id ? [admittedRetention] : [] } };
@@ -3528,7 +3547,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         resourceDigest: managedPolicyDigestV1('resource', opaqueCleanup ? null : machine.resource),
                         purposeDigest: managedPolicyDigestV1('purpose', admission.purpose) });
                     expect(proof && verifyMachineInstallationProof({ payload: proof.payload, proof: proof.proof,
-                        publicKey: installation.publicKey })).toBe(true);
+                        publicKey: readInstallationMlDsa65PublicKey(installation) })).toBe(true);
                     if (opaqueCleanup) machine = ManagedMachineV1Schema.parse({ ...machine, intentRevision: machine.intentRevision + 1 });
                 }
                 return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ machine: projectPolicyMachine(),
@@ -4204,7 +4223,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 .mock.calls.at(-1)?.[0];
             // A change needs the person's own choices: the daemon has read them once.
             getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
-            setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(daemonToken), settingsVersion: 1,
+            setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: daemonToken }), settingsVersion: 1,
                 source: 'network', loadedAtMs: Date.now(), ...readAccountSettingsSecretReadCustody(startParams.credentials),
                 settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(startParams.credentials),
                 settings: AccountSettingsSchema.parse({}), rawSettings: {} });
@@ -4362,6 +4381,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 accountId: 'account-external-action-ingress',
                 principalId: 'account-external-action-ingress',
                 credentialId: '11111111-1111-4111-8111-111111111111',
+                parentTokenId: null,
                 expiresAt: null,
                 authority: 'account_automation',
                 grant: API_TOKEN_FULL_GRANT_V1,
@@ -5925,12 +5945,13 @@ describe('startDaemonSessionControlRuntime', () => {
 
         const credentialRevision =
             'csr_0123456789ABCDEFGHJKMNPQRS';
+        const expiresAt = Date.now() + 60 * 60 * 1000;
         const credential = buildConnectedServiceCredentialRecord({
             now: 1_000,
             serviceId: 'openai-codex',
             profileId: 'primary',
             kind: 'oauth',
-            expiresAt: null,
+            expiresAt,
             oauth: {
                 accessToken: 'rotated-daemon-access-token',
                 refreshToken: 'refresh-token',
@@ -6644,6 +6665,20 @@ describe('startDaemonSessionControlRuntime', () => {
                 typeof sessionRunnerRespawnModule
                     .createSessionRunnerRespawnManager
             >[0];
+        const accountPlugins = await createAdmittedPluginRuntimeFixture({
+            runtimeOptions: { pluginIds: ['happier.agent.codex'] },
+        });
+        onTestFinished(() => accountPlugins.dispose());
+        const establishedConnectedAccountRuntimeOwner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+            reloadController: accountPlugins.controller,
+            credentials: { token: 'token-daemon', encryption: null },
+            getAccountEncryptionMode: async () => 'plain',
+            configuration: {
+                read: async () => null,
+                secrets: { admit: async () => undefined, has: async () => false, read: async () => null },
+            },
+        });
+        let homeFeatures: CliServerFeaturesSnapshot | undefined;
         const respawnOwnerInputs: RespawnOwnerParams[] = [];
         const createSessionRunnerRespawnManager =
             sessionRunnerRespawnModule
@@ -6674,11 +6709,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
                 resolveQualifiedConnectedAccountRequestAuthTransport:
-                    () => ({
-                        kind: 'legacy',
-                        peerClass: 'revisioned_v2_v3',
-                        serviceId: 'openai-codex',
+                    service => resolveQualifiedConnectedAccountPeerOperationTransport({
+                        service, operation: 'request_auth', snapshot: homeFeatures,
                     }),
+                establishedConnectedAccountRuntimeOwner,
                 trackedSessionsByKey,
                 spawnAwaiterByKey: new Map(),
                 spawnResultResolverByKey: new Map(),
@@ -7394,6 +7428,12 @@ describe('startDaemonSessionControlRuntime', () => {
                 readTrustedCaller: async () => runnerBirth,
                 registerTranscriptSecrets: values => { transcriptSecrets.push(...values); },
             }));
+            await expect(controlInput?.connectedAccountRequestAuth?.lookupRequestAuth({
+                subject: replacementPrincipal!, purpose,
+            })).rejects.toMatchObject({ code: 'connected_account_capability_indeterminate' });
+            expect(readQualifiedCredential).not.toHaveBeenCalled();
+            expect(transcriptSecrets).toEqual([]);
+            homeFeatures = providerAccountUsageV4ServerFeatures;
             const replacementRequestAuthLease =
                 await controlInput?.connectedAccountRequestAuth
                     ?.lookupRequestAuth({
@@ -7401,6 +7441,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         purpose,
                     });
             expect(replacementRequestAuthLease).toMatchObject({
+                expiresAt,
                 headers: {
                     authorization: 'Bearer rotated-daemon-access-token',
                     'chatgpt-account-id': 'account-primary',
@@ -7413,6 +7454,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             });
             expect(transcriptSecrets).toContain('rotated-daemon-access-token');
+            expect(transcriptSecrets).not.toContain('refresh-token');
+            expect(transcriptSecrets).not.toContain('id-token');
             // Current H only declares `authorization`; the account-id header
             // therefore discriminates the retained-G request-auth use. The
             // current Account selection still narrows it to `primary` above.
@@ -8635,6 +8678,8 @@ describe('startDaemonSessionControlRuntime', () => {
         refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string, input?: { text: string; localId: string }, savedChoice?: 'second') => Promise<unknown>;
         /** Sends a request on the pool's current key; the vendor refuses it only when the returned call runs. */
         sendRequest: (sessionId: string) => Promise<() => Promise<unknown>>;
+        authorizePoolInput: (inputId: string, usageLimitRecoveryPreference?: 'ask' | 'switch_then_wait'
+            | Readonly<{ status: 'unavailable'; source: 'project' }>) => Promise<unknown>;
         readSingleAccountRefusal: (turnId: string, resetAtMs: number) => Promise<unknown>;
         reachSingleAccountReset: (resetAtMs: number) => Promise<void>;
         finishTurn: () => Promise<unknown>;
@@ -8649,6 +8694,7 @@ describe('startDaemonSessionControlRuntime', () => {
         /** The owner asks for another account by the App, the CLI or an Action. */
         switchAccountNow: (request?: Readonly<{ accountId?: string | null; resumePromptMode?: 'standard' | 'off' }>) => Promise<unknown>;
         onPoolSwitch: (effect: () => void) => void;
+        setPoolPromptMode: (mode: 'off' | 'standard') => void;
         readLimitWait: () => import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
         settlePiOpeningInput: () => Promise<readonly { accountId: string; message: string }[]>;
         enableLimitWait: () => Promise<unknown>;
@@ -8673,13 +8719,13 @@ describe('startDaemonSessionControlRuntime', () => {
         reportCloudRefusal: (kind: 'usage_limit' | 'auth_expired', used?: Readonly<{ accountId: string; generation: number }>) => Promise<unknown>;
     }>) => Promise<void>;
     /** A person's pool pays for a Session through the managed gateway; a pool the Agent asks for itself behaves the same. */
-    const withSessionOnPool = async (ownSignIn: boolean, run: RunOnPool) => {
+    const withSessionOnPool = async (ownSignIn: boolean | 'profile-e', run: RunOnPool) => {
         for (const road of ['gateway', 'direct', 'terminal'] as const) {
             await withSessionsOnPool(road, ownSignIn, run).catch(cause => { throw new Error(`On the ${road} road`, { cause }); });
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn: boolean | 'switch_during_open' | 'restart_before_manual_switch' | 'defer_answer' | 'lent_active' = false) => {
+    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean | 'profile-e', run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn: boolean | 'switch_during_open' | 'restart_before_manual_switch' | 'defer_answer' | 'lent_active' = false) => {
         const readWallClock = Date.now.bind(Date);
         let offsetMs = 0;
         const clock = gatewayAgent || piSignIn ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
@@ -8711,11 +8757,12 @@ describe('startDaemonSessionControlRuntime', () => {
         let generation = 1;
         let runtimeStateRevision = 1;
         let onPoolSwitch: (() => void) | undefined;
+        let resumePromptMode = DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2.resumePromptMode;
         const memberStates = new Map<string, unknown>();
         let applyClaudeGeneration: ((profileId: string, generation: number) => Promise<void>) | undefined;
         const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
             v: 1, ref: { service, groupId: 'two-keys' }, incarnation: 'incarnation', displayName: 'Two keys',
-            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch },
+            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch, resumePromptMode },
             activeConnectedAccountId: lentActive && active === 'first' ? null : active,
             ...(lentActive && active === 'first' ? { activeTeamCredentialMemberKey: 'lent-key' } : {}),
             generation, runtimeStateRevision, state: {}, createdAt: 1, updatedAt: 1,
@@ -8768,7 +8815,11 @@ describe('startDaemonSessionControlRuntime', () => {
         fetchSessionTurnsProjectionMock.mockImplementation((async ({ sessionId }: { sessionId: string }) => createLatestTurnProjectionFixture(sessionId, 'stopped')) as never);
         const accountRead = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const request = new URL(String(url));
-            if ((gatewayAgent || claudeIdentity || piSignIn) && request.pathname === '/v4/connect/qualified/group') {
+            if (request.pathname === '/v4/connect/qualified/group') {
+                const ref = QualifiedConnectedAccountGroupRefSchema.parse(JSON.parse(request.searchParams.get('group')!));
+                if (ref.groupId !== 'two-keys' || buildQualifiedPluginContributionKey(ref.service) !== serviceId) {
+                    return homePoolNotFound;
+                }
                 return { status: 200, data: { group: await readGroup() } };
             }
             if (piSignIn && request.pathname === '/v4/connect/qualified/accounts') {
@@ -8979,11 +9030,17 @@ describe('startDaemonSessionControlRuntime', () => {
         };
         let runtime = await startPoolRuntime(registry, trackedSessionsByKey);
         try {
+            const agentSignIn = ownSignIn === 'profile-e'
+                ? { kind: 'profile' as const, serviceId, profileId: 'e', credentialRevision }
+                : ownSignIn ? { kind: 'group' as const, serviceId, groupId: 'two-keys',
+                    activeProfileId: 'first', fallbackProfileId: 'first', generation: 1, credentialRevision } : null;
             registry.registerTarget({ pid: 7791, sessionId: 'pool-session', agentId: piSignIn ? 'pi' : gatewayAgent ?? 'opencode',
                 connectedServicesBindingsRaw: lentActive ? poolBinding : { v: 2, bindingsByServiceId: {
-                    [serviceId]: { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
-                ...(ownSignIn ? { connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group',
-                    serviceId, groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1, credentialRevision }]) } } : {}) });
+                    [serviceId]: ownSignIn === 'profile-e' ? { source: 'connected', selection: 'profile', profileId: 'e' }
+                        : { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
+                ...(agentSignIn ? { connectedServiceSelectionsEnv: {
+                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([agentSignIn]),
+                } } : {}) });
             if ((road === 'fixed-cloud' || piSignIn === 'switch_during_open' || restartBeforeManualSwitch) && tracked.spawnOptions) {
                 const sessionTarget = registry.getBySessionId('pool-session');
                 if (!sessionTarget) throw new Error('Expected the Session to have a pool binding');
@@ -9119,7 +9176,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled',
                         };
                         if (action === 'restart_prepare') return { status: 'ready' };
-                        if (action === 'restart_hold' || action === 'restart_hold_at_boundary') {
+                        if (action === 'restart_hold' || action === 'restart_hold_at_boundary' || action === 'restart_hold_for_account_choice') {
                             const signal = request.signal;
                             if (signal && !signal.aborted) {
                                 await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
@@ -9535,6 +9592,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         generation += 1;
                     }
                     runtimeIssue = await runner.refuse(response);
+                    if (!runtimeIssue) throw new Error('Expected the runner to report a runtime issue');
                     expect(actual).toEqual([response.status, response.body]);
                     if (lentActive) {
                         expect(runtimeIssue).toMatchObject({ source: 'team_credential', teamCredential: { reasonCode: 'team_credential_usage_limit' } });
@@ -9657,8 +9715,53 @@ describe('startDaemonSessionControlRuntime', () => {
                 }
                 return { answer: null, requests, memberStates, recoveries };
             };
+            const poolRunnerDispatchContext = {
+                sessionId: 'pool-session', trackedSession: tracked,
+                runner: { pid: tracked.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:pool' },
+                retainedAgent: createAgentSessionRunnerFactoryBinding({
+                    v: 1, pluginId: 'happier.agent.opencode', pluginVersion: '1.0.0', agentId: 'opencode', localAgentId: 'opencode',
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'single', installSource: 'localPath' },
+                    locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+                    normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+                }),
+                invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
+                isCurrent: async () => true,
+            };
+            const poolRunnerCapability = 'e'.repeat(43);
             try {
                 await run({ staged, readActive: () => active, askClaudePool,
+                    authorizePoolInput: async (inputId, usageLimitRecoveryPreference) => {
+                        if (!tracked.agentRuntimeDaemonServiceAuthorityFilePath) {
+                            const place = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing };
+                            const path = await createAgentRuntimeDaemonServiceAuthorityPath(place);
+                            onTestFinished(async () => await rm(path, { force: true }));
+                            const { runner, retainedAgent, invocationContext } = poolRunnerDispatchContext;
+                            const authority = await publishAgentRuntimeDaemonServiceAuthority({
+                                ...place, path, sessionId: 'pool-session', runner, retainedAgent, httpPort: 43_123,
+                                capability: poolRunnerCapability, readPluginHardRevocationRevision: async () => 0,
+                            });
+                            Object.assign(tracked, {
+                                processStartTimeMs: runner.processStartTimeMs,
+                                processCommandHash: runner.processCommandHash,
+                                runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
+                                runnerAgentInvocationContext: invocationContext,
+                                agentRuntimeDaemonServiceAuthorityFilePath: path,
+                                agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
+                            });
+                        }
+                        const seq = ++turn;
+                        const reply = await control.inject({
+                            method: 'POST', url: AGENT_RUNTIME_DAEMON_SERVICES_PATH,
+                            headers: { 'x-happier-daemon-token': poolRunnerCapability },
+                            payload: {
+                                v: 1, context: { token: poolRunnerCapability, sessionId: 'pool-session' },
+                                operation: { kind: 'turn.admission.authorize', requestId: 'admit-' + seq, keepsGitName: true,
+                                    ...(usageLimitRecoveryPreference ? { usageLimitRecoveryPreference } : {}),
+                                    witness: { turnId: 'turn-' + seq, inputId, userMessageSeq: seq, userMessageSeqs: [seq] } },
+                            },
+                        });
+                        return reply.json();
+                    },
                     settlePiOpeningInput: async () => {
                         if (!runner) throw new Error('Expected the opened Pi Session');
                         await expect.poll(() => piOpeningRequests.length).toBe(1);
@@ -9739,18 +9842,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             AgentRuntimeDaemonServiceRequestV1Schema.parse({
                                 v: 1, context: { token: 'e'.repeat(43), sessionId: 'pool-session' },
                                 operation: { kind: 'provider_broker.refusal.read', requestId: turnId, turnId },
-                            }), {
-                                sessionId: 'pool-session', trackedSession: tracked,
-                                runner: { pid: tracked.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:pool' },
-                                retainedAgent: createAgentSessionRunnerFactoryBinding({
-                                    v: 1, pluginId: 'happier.agent.opencode', pluginVersion: '1.0.0', agentId: 'opencode', localAgentId: 'opencode',
-                                    sourceCustody: { kind: 'managed', immutableGenerationId: 'single', installSource: 'localPath' },
-                                    locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
-                                    normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
-                                }),
-                                invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
-                                isCurrent: async () => true,
-                            });
+                            }), poolRunnerDispatchContext);
                         if (reply.ok && reply.result.kind === 'provider_broker.refusal' && reply.result.requestAuthUsageLimit) {
                             runtimeIssue = { v: 1, scope: 'primary_session', agentId: 'opencode', agentTurnId: turnId,
                                 status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: Date.now(),
@@ -9862,6 +9954,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                     switchAccountNow: async request => await reportLimit({ requestedSwitch: true, resetsAtMs: null, ...request }),
                     onPoolSwitch: effect => { onPoolSwitch = effect; },
+                    setPoolPromptMode: mode => { resumePromptMode = mode; },
                     endRunner: () => {
                         trackedSessionsByKey.delete(tracked.trackingKey);
                         fetchSessionByIdCompatMock.mockImplementation((async () => ({ id: 'pool-session', active: false, metadataVersion: 1, encryptionMode: 'plain',
@@ -10218,6 +10311,36 @@ describe('startDaemonSessionControlRuntime', () => {
         const readSwitchedSessions = (staged: readonly unknown[]) => readNotices(staged)
             .filter(([, type]) => type === 'connected-service-account-switch').map(([sessionId]) => sessionId).sort();
 
+        it('keeps the active account when a potentially winning usage-limit choice was unreadable', async () => {
+            await withSessionsOnPool('gateway', false, async ({ authorizePoolInput, readActive, refuseCurrentAccount }) => {
+                expect(await authorizePoolInput('first-input', { status: 'unavailable', source: 'project' })).toMatchObject({
+                    ok: true, result: { kind: 'turn.admission', status: 'admitted' },
+                });
+                await refuseCurrentAccount();
+                expect(readActive()).toBe('first');
+            });
+        });
+
+        it('publishes the usage-limit choice only for a recorded runner turn and clears it on the next input', async () => {
+            await withSessionsOnPool('gateway', false, async ({ authorizePoolInput, readActive, refuseCurrentAccount }) => {
+                const admitted = { ok: true, result: { kind: 'turn.admission', status: 'admitted' } };
+                expect(await authorizePoolInput('first-input', 'ask')).toMatchObject(admitted);
+                expect(await authorizePoolInput('first-input', 'switch_then_wait')).toMatchObject(admitted);
+
+                updateSessionMarkerActiveTurnMock.mockResolvedValueOnce(false);
+                expect(await authorizePoolInput('unrecorded-input')).toMatchObject({ ok: false, error: {
+                    code: 'agent_runtime_daemon_service_admission_custody_unavailable',
+                } });
+
+                await refuseCurrentAccount();
+                expect(readActive()).toBe('first');
+
+                expect(await authorizePoolInput('later-input')).toMatchObject(admitted);
+                await refuseCurrentAccount();
+                expect(readActive()).toBe('second');
+            });
+        });
+
         it('repeats only the message that was refused', async () => {
             await withSessionsOnPool('gateway', false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn, finishTurn, readWait }) => {
                 await refuseCurrentAccount();
@@ -10323,39 +10446,25 @@ describe('startDaemonSessionControlRuntime', () => {
             { saved: 'off', explicit: 'standard', waiting: true, sendsPrompt: true },
             { saved: 'standard', changedTo: 'off', waiting: true, sendsPrompt: false },
         ] as const)('uses the named or current prompt mode when switching accounts ($saved, $explicit, $changedTo)', async scenario => {
-            let savedMode: 'standard' | 'off' = scenario.saved;
-            const readSettings = getActiveAccountSettingsSnapshotMock.getMockImplementation()!;
-            const defaultSettings = AccountSettingsSchema.parse({});
-            getActiveAccountSettingsSnapshotMock.mockImplementation(() => {
-                const snapshot = readSettings();
-                const settings = snapshot?.settings ?? defaultSettings;
-                return {
-                    settingsSecretsReadKeys: snapshot?.settingsSecretsReadKeys ?? [],
-                    settings: { ...settings, usageLimitRecoverySettingsV1: { ...settings.usageLimitRecoverySettingsV1, resumePromptMode: savedMode } },
-                };
-            });
-            try {
-                await withSessionsOnPool('direct', false, async ({ readActive, refuseCurrentAccount, reportLimitOfUnknownScope,
-                    switchAccountNow, onPoolSwitch, reachReset }) => {
-                    if (scenario.waiting) {
-                        expect(await reportLimitOfUnknownScope(Date.now() + 60 * 60_000)).toMatchObject({ status: 'temporary_retry_armed' });
-                    }
-                    const changedTo = 'changedTo' in scenario ? scenario.changedTo : undefined;
-                    if (changedTo !== undefined) {
-                        onPoolSwitch(() => { savedMode = changedTo; });
-                    }
-                    await refuseCurrentAccount();
-                    expect(await switchAccountNow('explicit' in scenario ? { resumePromptMode: scenario.explicit } : undefined))
-                        .toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
-                    expect(readActive()).toBe('second');
-                    if (scenario.waiting) expect(await reachReset()).toEqual({ status: 'inactive' });
-                    expect(sendSessionMessageMock.mock.calls.map(([message]) => message.pendingAdmissionMode)).toEqual([
-                        scenario.sendsPrompt ? undefined : 'queued_user_input_only',
-                    ]);
-                }, false);
-            } finally {
-                getActiveAccountSettingsSnapshotMock.mockImplementation(readSettings);
-            }
+            await withSessionsOnPool('direct', false, async ({ readActive, refuseCurrentAccount, reportLimitOfUnknownScope,
+                switchAccountNow, onPoolSwitch, reachReset, setPoolPromptMode }) => {
+                setPoolPromptMode(scenario.saved);
+                if (scenario.waiting) {
+                    expect(await reportLimitOfUnknownScope(Date.now() + 60 * 60_000)).toMatchObject({ status: 'temporary_retry_armed' });
+                }
+                const changedTo = 'changedTo' in scenario ? scenario.changedTo : undefined;
+                if (changedTo !== undefined) {
+                    onPoolSwitch(() => setPoolPromptMode(changedTo));
+                }
+                await refuseCurrentAccount();
+                expect(await switchAccountNow('explicit' in scenario ? { resumePromptMode: scenario.explicit } : undefined))
+                    .toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
+                expect(readActive()).toBe('second');
+                if (scenario.waiting) expect(await reachReset()).toEqual({ status: 'inactive' });
+                expect(sendSessionMessageMock.mock.calls.map(([message]) => message.pendingAdmissionMode)).toEqual([
+                    scenario.sendsPrompt ? undefined : 'queued_user_input_only',
+                ]);
+            }, false);
         });
 
         it('keeps a refusal of a Run apart from the Session that started it', async () => {
@@ -10428,6 +10537,10 @@ describe('startDaemonSessionControlRuntime', () => {
         { name: 'only the model source', ownSignIn: false, notices: [{ sessionId: 'pool-session', data: {
             type: 'connected-service-account-switch', serviceId: 'acme.accounts/keys', groupId: 'two-keys',
             fromProfileId: 'first', toProfileId: 'second', reason: 'usage_limit', mode: 'hot_apply' } }] },
+        { name: 'the model pool with a separate Agent sign-in on the same service', ownSignIn: 'profile-e' as const,
+            notices: [{ sessionId: 'pool-session', data: {
+                type: 'connected-service-account-switch', serviceId: 'acme.accounts/keys', groupId: 'two-keys',
+                fromProfileId: 'first', toProfileId: 'second', reason: 'usage_limit', mode: 'hot_apply' } }] },
         // Its runner reports the failed turn, and that recovery writes the notice.
         { name: "the Agent's own sign-in", ownSignIn: true, notices: [] },
     ])('tells the Session when a refused request moves its pool to another account ($name)', async ({ ownSignIn, notices }) => {
@@ -10753,18 +10866,13 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('leaves the refused message to the person who turned continuing off', async () => {
-        getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
-            settings: { usageLimitRecoverySettingsV1: { resumePromptMode: 'off' } } }) as never);
-        try {
-            await withSessionOnPool(false, async ({ readActive, refuseCurrentAccount, reportFailedTurn }) => {
-                await refuseCurrentAccount();
-                await reportFailedTurn();
-                expect(readActive()).toBe('second');
-                expect(sendSessionMessageMock.mock.calls.every(([message]) => message.pendingAdmissionMode === 'queued_user_input_only')).toBe(true);
-            });
-        } finally {
-            getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
-        }
+        await withSessionOnPool(false, async ({ readActive, refuseCurrentAccount, reportFailedTurn, setPoolPromptMode }) => {
+            setPoolPromptMode('off');
+            await refuseCurrentAccount();
+            await reportFailedTurn();
+            expect(readActive()).toBe('second');
+            expect(sendSessionMessageMock.mock.calls.every(([message]) => message.pendingAdmissionMode === 'queued_user_input_only')).toBe(true);
+        });
     });
 
     it.each([
@@ -11009,7 +11117,10 @@ describe('startDaemonSessionControlRuntime', () => {
         );
         // The external Account API refuses the missing group; domain normalization,
         // catalog admission and auth-generation application remain real.
-        const groupRead = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: null });
+        const groupRead = vi.spyOn(axios, 'get').mockImplementation(async (url) =>
+            new URL(String(url)).pathname === '/v4/connect/qualified/group'
+                ? homePoolNotFound
+                : { status: 404, data: null });
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(7790), startedBy: 'daemon',
             happySessionId: 'sess-qualified-generation-apply',
@@ -11483,6 +11594,212 @@ describe('startDaemonSessionControlRuntime', () => {
         vi.mocked(logger.warn).mockClear();
     });
 
+    it.each(['reconnect', 'cancel', 'auth refused', 'deadline expired'] as const)('settles a kept question answer when the Machine is offline (%s)', async outcome => {
+        const sessionId = 'c'.repeat(25);
+        const machineId = 'machine-wake-answer';
+        const requestId = 'kept-question';
+        const turnId = 'waiting-turn';
+        const createdAt = 123;
+        const localId = deriveQuestionReplyLocalId({
+            sessionId, requestSessionId: sessionId, requestLocalId: requestId,
+            questionOccurrenceKey: pendingRequestOccurrenceKey({ sessionId, requestId, turnId, requestCreatedAt: createdAt }),
+        });
+        const { sendSessionMessage } = await vi.importActual<typeof import('@/session/services/sendSessionMessage')>(
+            '@/session/services/sendSessionMessage',
+        );
+        const previousSend = sendSessionMessageMock.getMockImplementation();
+        sendSessionMessageMock.mockImplementation(sendSessionMessage);
+        onTestFinished(() => {
+            if (previousSend) sendSessionMessageMock.mockImplementation(previousSend);
+            else sendSessionMessageMock.mockReset();
+        });
+        const secret = new Uint8Array(32).fill(7);
+        const credentials = { token: 'token-wake-answer', encryption: { type: 'legacy' as const, secret } };
+        const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: credentials.encryption });
+        const currentness = {
+            mode: 'e2ee', version: 1, signingKeyFingerprint: null, updatedAt: 1,
+            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
+            recipientEnvelopeReadiness: { status: 'available' },
+        };
+        const metadata = createTestMetadata({ machineId, path: '/workspace' });
+        fetchSessionByIdMock.mockResolvedValue({ ...createSessionRecordFixture({
+            id: sessionId, active: true, machineId, metadataVersion: 1,
+            metadata: encodeBase64(encrypt(secret, 'legacy', metadata)), dataEncryptionKey: null,
+        }), encryptionMode: 'e2ee' });
+        const homeIdentity = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+            if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+                return Response.json(FeaturesResponseSchema.parse({ features: {} }));
+            }
+            throw new Error(`Unexpected Home fetch: ${url.pathname}`);
+        });
+        onTestFinished(() => { homeIdentity.mockRestore(); });
+        const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
+            if (url.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+            if (url.endsWith('/v1/auth/ping')) return { status: 200, data: {} };
+            if (url.endsWith('/v2/changes')) return { status: 200, data: { changes: [], nextCursor: 0 } };
+            throw new Error(`Unexpected Home read: ${url}`);
+        });
+        onTestFinished(() => { http.mockRestore(); });
+
+        const admitted: SessionPendingMachineAdmissionRequestV1[] = [];
+        const machineSocket = createApiSessionSocketStub({
+            emitWithAck: (event, payload) => {
+                if (event !== SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1) return resolveApiSessionSocketDefaultAck(event, payload);
+                const request = SessionPendingMachineAdmissionRequestV1Schema.parse(payload);
+                admitted.push(request);
+                return { v: 1, result: { status: 'accepted', localId: request.localId } };
+            },
+        });
+        machineSocket.connect.mockImplementation(() => machineSocket);
+        socketIoBoundary.io.mockImplementation((_url, options) => {
+            const auth = options?.auth;
+            return (auth && typeof auth === 'object' && 'clientType' in auth && auth.clientType === 'machine-scoped'
+                ? machineSocket : createApiSessionSocketStub()) as never;
+        });
+        onTestFinished(() => {
+            if (socketIoBoundary.actualIo) socketIoBoundary.io.mockImplementation(socketIoBoundary.actualIo);
+        });
+
+        const machine = new ApiMachineClient(credentials.token, {
+            id: machineId, encryptionMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy',
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        });
+        onTestFinished(async () => { await machine.shutdown(); });
+        machine.connect();
+        await vi.waitFor(() => expect(machineSocket.connect).toHaveBeenCalled(), { timeout: 5000 });
+
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId, credentials, api: {} as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => machine,
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
+            onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+        });
+        onTestFinished(async () => { await runtime.stopControlServer(); });
+        const dispatch = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0].agentRuntimeDaemonServices?.dispatch;
+        if (!dispatch) throw new Error('The daemon did not register the runner service');
+        const binding = createAgentSessionRunnerFactoryBinding({
+            v: 1, pluginId: 'plugin.runner', pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-composer-attachment', installSource: 'localPath' },
+            locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+            normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+        });
+        const controller = new AbortController();
+        if (outcome === 'deadline expired') {
+            const previousTimeout = process.env.HAPPIER_SESSION_MESSAGE_ADMISSION_TIMEOUT_MS;
+            process.env.HAPPIER_SESSION_MESSAGE_ADMISSION_TIMEOUT_MS = '250';
+            onTestFinished(() => {
+                if (previousTimeout === undefined) delete process.env.HAPPIER_SESSION_MESSAGE_ADMISSION_TIMEOUT_MS;
+                else process.env.HAPPIER_SESSION_MESSAGE_ADMISSION_TIMEOUT_MS = previousTimeout;
+            });
+        }
+        const enteredWait = Promise.withResolvers<void>();
+        // Observe the real Machine subscription. Stop at this boundary or at an early daemon reply.
+        const observe = machine.onConnectionStateChange.bind(machine);
+        const subscription = vi.spyOn(machine, 'onConnectionStateChange').mockImplementation(listener => {
+            const unsubscribe = observe(listener);
+            enteredWait.resolve();
+            return unsubscribe;
+        });
+        onTestFinished(() => { controller.abort(); subscription.mockRestore(); });
+        const daemonReply = Promise.withResolvers<SessionInputEnqueueResultV1>();
+        let state: AgentState = { requests: {}, completedRequests: {} };
+        const store = new AgentStateRequestStore({ logPrefix: '[Wake answer]', session: {
+            sessionId, getAgentStateSnapshot: () => state,
+            updateAgentState: updater => { state = updater(state); },
+            updateAgentStateRequestSettlement: async updater => { state = updater(state); },
+        } });
+        onTestFinished(() => { store.dispose(); });
+        registerSessionQuestionAnswerDelivery({
+            store, sessionId, targetMachineId: machineId, serverUrl: configuration.serverUrl, readCredentials: async () => credentials,
+            readAdmittedCause: async () => undefined, signal: controller.signal,
+            exactSessionMaterial: { sessionId, material: { mode: 'e2ee', dataEncryptionKey: secret } },
+            machineAdmissionTransport: async (request, options) => {
+                try {
+                    const response = await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                        v: 1, context: { token: 'a'.repeat(43), sessionId },
+                        operation: { kind: 'session.input.admit', requestId: 'wake-answer', request },
+                    }), {
+                        sessionId, retainedAgent: binding,
+                        runner: { pid: 23124, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:wake-answer' },
+                        isCurrent: async () => true,
+                        invocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: false },
+                        signal: options?.signal,
+                    });
+                    if (!response.ok || response.result.kind !== 'session.input.admission' || response.result.status !== 'resolved') {
+                        throw new Error(`Unexpected daemon response: ${JSON.stringify(response)}`);
+                    }
+                    daemonReply.resolve(response.result.admission);
+                    return response.result.admission;
+                } catch (error) {
+                    daemonReply.reject(error);
+                    throw error;
+                }
+            },
+        });
+        await store.publishRequestAndWait({
+            requestId, turnId, createdAt, toolName: 'AskUserQuestion', kind: 'user_action',
+            toolInput: { questions: [{ id: 'release', question: 'Continue?', selection: 'single',
+                required: true, options: [{ id: 'yes', label: 'Yes' }] }] },
+            questionV1: { mode: 'wait', lasting: false },
+            responseTarget: { kind: 'session_question_answer', sessionId },
+        });
+        await expect(store.completeRequest({
+            requestId, status: 'approved', decision: 'approved', structuredAnswersV1: { release: ['yes'] },
+        })).resolves.toBe(true);
+        expect(state.completedRequests?.[requestId]?.responseTarget).toMatchObject({ kind: 'session_question_answer' });
+        let observed: 'waiting' | SessionInputEnqueueResultV1 | undefined;
+        const waitingOrReply = Promise.race([enteredWait.promise.then(() => 'waiting' as const), daemonReply.promise]);
+        let dispatchError: unknown;
+        void waitingOrReply.then(result => { observed = result; }, error => { dispatchError = error; });
+        await vi.waitFor(() => {
+            if (dispatchError) throw dispatchError;
+            const failed = vi.mocked(logger.debug).mock.calls.find(
+                ([message]) => typeof message === 'string' && message.startsWith('[Wake answer] Response target handler failed'),
+            );
+            if (failed?.[1]) throw failed[1];
+            expect(observed).toBeDefined();
+        }, { timeout: 5000 });
+        expect(observed).toBe('waiting');
+        expect(admitted).toEqual([]);
+
+        if (outcome === 'cancel') {
+            controller.abort();
+            await expect(daemonReply.promise).resolves.toEqual({ status: 'rejected', code: 'session_input_cancelled' });
+        }
+        if (outcome === 'auth refused') {
+            machineSocket.trigger('connect_error', Object.assign(new Error('invalid token'), {
+                data: { statusCode: 401, error: 'invalid-token' },
+            }));
+            await expect(daemonReply.promise).resolves.toEqual({ status: 'rejected', code: 'session_input_unauthorized' });
+            expect(admitted).toEqual([]);
+            return;
+        }
+        if (outcome === 'deadline expired') {
+            await expect(daemonReply.promise).resolves.toMatchObject({
+                status: 'rejected', code: 'session_input_target_unavailable',
+                failureCause: { phase: 'session.message.machine_admission_disconnected' },
+            });
+        }
+
+        machineSocket.connected = true;
+        machineSocket.trigger('connect');
+        if (outcome !== 'reconnect') {
+            await vi.waitFor(() => expect(machine.homeReadConnection.read().phase).toBe('online'));
+            expect(admitted).toEqual([]);
+            return;
+        }
+
+        await expect(daemonReply.promise).resolves.toEqual({ status: 'accepted', localId });
+        await vi.waitFor(() => expect(state.completedRequests?.[requestId]?.responseTarget).toBeUndefined());
+        store.replayCompletedResponseTargets();
+        expect(admitted).toMatchObject([{ localId, sessionId, content: { t: 'encrypted' } }]);
+    });
+
     it('resolves Composer attachments through the current daemon registry using the stable admission identity', async () => {
         const sessionId = 'session-composer-attachment-dispatch';
         const binding = createAgentSessionRunnerFactoryBinding({
@@ -11538,9 +11855,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     requires: vi.fn(() => true),
                     supports: vi.fn(() => true),
                     async resolveForDispatch({ withRequesterAccount, ...input }: ResolveAttachmentInput) {
-                        return await withRequesterAccount!((requesterAccount) =>
-                            resolveForDispatch({ ...input, requesterAccount }),
-                        );
+                        if (!withRequesterAccount) throw new Error('Expected Composer requester custody');
+                        return await withRequesterAccount((requesterAccount) => {
+                            if (!requesterAccount) throw new Error('Expected the Composer requester Account');
+                            return resolveForDispatch({ ...input, requesterAccount });
+                        });
                     },
                     afterMessageAccepted,
                 },
@@ -11575,6 +11894,7 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
+                homeReadConnection: { read: () => ({ phase: 'online' }) },
                 enqueueSessionPendingByMachine,
                 registerLocalServicesRoutes: vi.fn(),
                 registerMachineAccessLossReceiver: () => {},
@@ -21247,13 +21567,17 @@ describe('startDaemonSessionControlRuntime', () => {
     ] as const;
 
     it.each([
+        ...(['unused pool deleted, used pool moves while live', 'unused pool deleted, used pool moves while away',
+            'unused pool deleted, used pool moves after return'] as const)
+            .map(scenario => ({ scenario, ...poolMoveAgents[3] })),
         ...([
             { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
             poolMoveAgents[3],
         ] as const).flatMap(agent => (['idle pool edited', 'idle pool key changed'] as const)
             .map(scenario => ({ scenario, ...agent }))),
         ...(['idle', 'active turn', 'Claude sign-in manually moved', 'Home moves Claude sign-in',
-            'Home moves Claude sign-in with a blocked peer', 'Claude sign-in moves after a refusal'] as const).map(scenario => ({
+            'Home moves Claude sign-in with a blocked peer', 'Claude sign-in moves after a refusal',
+            'lost runner clear is recovered', 'lost clear survives renewal', 'old runner clear does not release a newer hold'] as const).map(scenario => ({
             scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
             localId: 'claude-subscription', legacyService: 'claude-subscription' as const,
         })),
@@ -21299,14 +21623,52 @@ describe('startDaemonSessionControlRuntime', () => {
             scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
             localId: 'anthropic', legacyService: 'anthropic' as const,
         })),
-        ...(['saved B', 'no saved choice', 'saved B then A', 'Home returns for the waiting input',
+        ...(['saved B', 'a retained runtime snapshot already shows saved B', 'no saved choice', 'saved B then A', 'Home returns for the waiting input',
             'B is signed out at replacement', 'runner hold is unavailable', 'offline local turn with no change'] as const).map(scenario => ({
             scenario: `pinned choice after daemon replacement: ${scenario}` as const,
             agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const,
         })),
         { scenario: 'active turn', ...poolMoveAgents[3] },
         { scenario: 'active turn', ...poolMoveAgents[5] },
+        ...(['manual lent pool to own nonmember during an answer', 'manual lent pool to own member during an answer',
+            'manual lent pool to own member while idle', 'manual lent pool to Agent sign-in during an answer',
+            'manual stopped lent pool to Agent sign-in', 'manual missing rollout for Agent sign-in',
+            'manual stopped lent pool to Agent sign-in on another Account’s computer',
+            'manual stopped own account to lent pool'] as const)
+            .map(scenario => ({ scenario, ...poolMoveAgents[5] })),
+        ...(['own to shared', 'shared to own', 'shared to own with an attached Run', 'shared to own across daemon replacement',
+            'manual choice before the shared pool notice', 'manual choice after the shared pool notice',
+            'manual pin joins the active shared pool', 'share withdrawn while the manual switch waits'] as const)
+            .map(scenario => ({ scenario, ...poolMoveAgents[5] })),
+        ...(['hot pinned account after daemon replacement', 'hot pool member after daemon replacement',
+            'hot pinned account when the marker write fails',
+            'held deleted pool to an account', 'held deleted pool to another pool',
+            'held exhausted pool to an account', 'held exhausted pool to another pool',
+            'choice before input to an account', 'choice before input to another pool',
+            'held deleted pool interrupted before the choice'] as const)
+            .map(scenario => ({ scenario, ...poolMoveAgents[5] })),
     ])('handles pending input when the pool account changes ($agent, $localId, $scenario)', async ({ scenario, agent, pluginId, localId, legacyService }) => {
+        const sharedSwitchWithRun = scenario === 'shared to own with an attached Run';
+        const sharedSwitchAcrossRestart = scenario === 'shared to own across daemon replacement';
+        const manualLeavesShare = scenario.startsWith('manual lent pool to ') || scenario.startsWith('manual stopped lent pool')
+            || scenario.startsWith('manual missing rollout');
+        const switchDuringAnswer = manualLeavesShare && scenario.endsWith('during an answer');
+        const switchesToNative = scenario.includes('Agent sign-in');
+        const stoppedOwnToLent = scenario === 'manual stopped own account to lent pool';
+        const guestSwitch = scenario === 'manual stopped lent pool to Agent sign-in on another Account’s computer';
+        const stoppedSwitch = stoppedOwnToLent || (switchesToNative && !switchDuringAnswer);
+        const missingRollout = scenario === 'manual missing rollout for Agent sign-in';
+        const switchesToNonmember = scenario === 'manual lent pool to own nonmember during an answer';
+        const startsShared = manualLeavesShare || scenario === 'shared to own' || sharedSwitchWithRun || sharedSwitchAcrossRestart;
+        const manualBeforePoolNotice = scenario === 'manual choice before the shared pool notice';
+        const manualAfterPoolNotice = scenario === 'manual choice after the shared pool notice';
+        const withdrawBeforeRestart = scenario === 'share withdrawn while the manual switch waits';
+        const manualPinJoinsPool = scenario === 'manual pin joins the active shared pool' || withdrawBeforeRestart;
+        const manualChoosesOtherPool = manualBeforePoolNotice || manualAfterPoolNotice;
+        const manualPoolBoundary = manualChoosesOtherPool || manualPinJoinsPool;
+        const crossesSharedAccount = startsShared || stoppedOwnToLent || scenario === 'own to shared' || manualPoolBoundary;
+        const sharedCredential = { teamId: 'lender-team', resourceId: 'shared-openai' };
+        const manualCredential = { teamId: 'another-team', resourceId: 'manually-chosen-openai' };
         const createsPool = scenario === 'terminal creates a pool with the same account';
         const changesOtherPool = scenario === 'terminal changes another pool to a different account';
         const renewsKey = scenario === 'terminal renews the same account key';
@@ -21330,6 +21692,24 @@ describe('startDaemonSessionControlRuntime', () => {
         const manualAtBoundary = scenario === 'manual choice at a busy terminal receipt';
         const queuedAtTurnEnd = manualAtBoundary || scenario.startsWith('queued at turn end');
         const hotApply = agent === 'codex';
+        const choiceBeforeInput = scenario.startsWith('choice before input');
+        const leavesHeldPool = choiceBeforeInput || scenario.startsWith('held ');
+        const heldPoolIsExhausted = scenario.startsWith('held exhausted pool');
+        const choosesAnotherPool = scenario.includes('to another pool');
+        const stopsHeldInput = scenario === 'held deleted pool interrupted before the choice';
+        let usedPoolDeleted = false;
+        const hotMarkerWriteFails = scenario === 'hot pinned account when the marker write fails';
+        const reattachesHotProfile = hotMarkerWriteFails || scenario === 'hot pinned account after daemon replacement';
+        const reattachesHotAccount = reattachesHotProfile || scenario === 'hot pool member after daemon replacement';
+        const deletedSibling = scenario.startsWith('unused pool deleted,');
+        const moveWhileAway = scenario === 'unused pool deleted, used pool moves while away';
+        const moveWhileLive = scenario === 'unused pool deleted, used pool moves while live';
+        const { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE: siblingService } = await import('@happier-dev/plugin-sdk/connected-accounts');
+        const siblingServiceId = buildQualifiedPluginContributionKey(siblingService);
+        const siblingGroupId = 'anthropic-pool';
+        const siblingAccount = 'anthropic-key';
+        let siblingDeleted = false;
+        const siblingCredentialReads: string[] = [];
         const piRecovery = scenario === 'Pi startup during machine recovery';
         const homeConfirmsAnswer = scenario === 'Home confirms the answer after daemon restart';
         const answerEndsWhileAway = scenario === 'answer ends while daemon is away';
@@ -21341,13 +21721,18 @@ describe('startDaemonSessionControlRuntime', () => {
             || homeConfirmsAnswer || answerEndsWhileAway;
         const returnsToOriginalAccount = scenario === 'pool returns during a background Run';
         const overlappingRun = scenario === 'pool moves during an answer and a background Run';
-        const backgroundRun = readsDuringRun || scenario === 'pool moves during a background Run' || returnsToOriginalAccount || overlappingRun;
+        const backgroundRun = readsDuringRun || scenario === 'pool moves during a background Run'
+            || returnsToOriginalAccount || overlappingRun || sharedSwitchWithRun;
         const service = { pluginId, localId };
         const sharedClaudeHome = agent === 'claude' && legacyService === 'claude-subscription';
         const piRequestTime = !manualAtBoundary && agent === 'pi'
             && (legacyService === 'claude-subscription' || legacyService === 'openai-codex');
         const manualSignInMove = scenario === 'Claude sign-in manually moved';
-        const blockedPeer = scenario === 'Home moves Claude sign-in with a blocked peer';
+        const renewsBeforeClear = scenario === 'lost clear survives renewal';
+        const lostRunnerClear = scenario === 'lost runner clear is recovered' || renewsBeforeClear;
+        const supersededRunnerClear = scenario === 'old runner clear does not release a newer hold';
+        const testingRunnerClear = lostRunnerClear || supersededRunnerClear;
+        const blockedPeer = scenario === 'Home moves Claude sign-in with a blocked peer' || testingRunnerClear;
         const automaticSignInMove = scenario === 'Claude sign-in moves after a refusal';
         const homeSignInMove = scenario === 'Home moves Claude sign-in' || blockedPeer || automaticSignInMove;
         const claudeSignIn = manualSignInMove || homeSignInMove;
@@ -21358,7 +21743,7 @@ describe('startDaemonSessionControlRuntime', () => {
             : legacyService === 'github' ? 'fine-grained-pat' : 'api-key';
         const { buildCodexCloudAuthFile } = await import('../../../../../packages/plugins/codex/src/agent/auth/services/openai/cloud/authFile');
         const { createSessionProviderInputConsumer } = await import('@/agent/runtime/session/input/sessionProviderInputConsumer');
-        const { registerSessionProviderInputAdmissionRpc } = await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
+        const { registerSessionProviderInputAdmissionRpc, createSessionRunnerRestartAdmission } = await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
         const application = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')>(
             '../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth',
         );
@@ -21382,7 +21767,7 @@ describe('startDaemonSessionControlRuntime', () => {
         if (accountChangeWake || readsAcrossPages || scenario === 'second move after reattachment' || hotApply || restartsDuringAnswer || sharedClaudeHome) {
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
-        if (backgroundRun || queuedAtTurnEnd) Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
+        if (deletedSibling || backgroundRun || queuedAtTurnEnd) Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         const claudeConfigDir = join(home, 'claude-native');
         const claudeResumeId = 'c545e07f-cc17-4ca7-bcce-d637ae03adec';
         if (pinnedReattach) {
@@ -21402,7 +21787,8 @@ describe('startDaemonSessionControlRuntime', () => {
             tokenType: null, providerAccountId: accountId, providerEmail: null,
         });
         let revisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
-        const revisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+        const initialRevisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+        let revisionB = initialRevisionB;
         const rotatedRevisionA = 'csr_cccccccccccccccccccccc';
         const signedInCredentials = new Map<string, ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse>>();
         if (homeSignInMove) {
@@ -21430,6 +21816,12 @@ describe('startDaemonSessionControlRuntime', () => {
             for (const [accountId, credentialRevision] of [[accountA, revisionA], [accountB, revisionB]]) {
                 const ref = { service, accountId };
                 const request = async ({ url, body }: { url: string; body?: string | Uint8Array }) => {
+                    if (new URL(url).pathname.endsWith('/oauth/profile')) {
+                        return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+                            account: { uuid: accountId, email_address: accountId + '@example.test', has_claude_max: true },
+                            organization: { uuid: 'fixture-organization', rate_limit_tier: 'max_5x' },
+                        })) };
+                    }
                     const { grant_type } = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body));
                     const rotating = grant_type === 'refresh_token';
                     return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify({
@@ -21482,9 +21874,26 @@ describe('startDaemonSessionControlRuntime', () => {
         const pinnedBindings = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
             [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId },
         } });
-        const bindings = pinnedReattach ? pinnedBindings(accountA) : { v: 2 as const, bindingsByServiceId: {
+        const githubService = { pluginId: 'happier.scm.forge.github', localId: 'github-account' };
+        const githubId = buildQualifiedPluginContributionKey(githubService);
+        const github = { source: 'connected' as const, selection: 'profile' as const, profileId: 'github-account' };
+        const githubRevision = 'csr_gggggggggggggggggggggg';
+        const poolBindings = { v: 2 as const, bindingsByServiceId: {
             [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId, profileId: accountA },
+            ...(deletedSibling ? { [siblingServiceId]: {
+                source: 'connected' as const, selection: 'group' as const, groupId: siblingGroupId,
+            } } : {}),
+            ...(sharedSwitchAcrossRestart ? { [githubId]: github } : {}),
         } };
+        const siblingSelection = { kind: 'group', serviceId: siblingServiceId, groupId: siblingGroupId,
+            activeProfileId: siblingAccount, fallbackProfileId: siblingAccount, generation: 4, policy: null, credentialRevision: revisionA };
+        const openAiModel = 'openai/gpt-5.4';
+        const agentTargetKey = 'agent:happier.agent.pi/pi';
+        const nativeChoice = (modelId: string, version: number) => ({
+            v: 2 as const, updatedAt: version, ref: { source: 'native' as const, agentTargetKey, modelId },
+        });
+        const startsPinned = stoppedOwnToLent || pinnedReattach || reattachesHotProfile || manualPinJoinsPool;
+        const bindings = startsPinned ? pinnedBindings(accountA) : poolBindings;
         const claimedBeforeStartup = scenario === 'claimed before daemon startup';
         const duringReattachment = scenario === 'queued during reattachment' || scenario === 'unchanged during reattachment'
             || scenario === 'empty during reattachment';
@@ -21500,17 +21909,31 @@ describe('startDaemonSessionControlRuntime', () => {
                 ...(pinnedReattach ? { resume: claudeResumeId } : {}),
                 backendTarget: { kind: 'backend', backendId: agent, sourceKind: 'built_in' },
                 connectedServices: bindings,
-                connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
-                environmentVariables: {
-                    ...(pinnedReattach ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {}),
-                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([pinnedReattach
-                        ? { kind: 'profile', serviceId, profileId: accountA, credentialRevision: revisionA }
-                        : {
-                            kind: 'group', serviceId, groupId, activeProfileId: observesDifferentAccount ? accountB : accountA,
-                            fallbackProfileId: accountA,
-                            ...(!accountChangeWake || renewsKey ? { generation: accountChangeWake ? 2 : 1, credentialRevision: revisionA } : {}),
-                        }]),
-                },
+                ...(deletedSibling ? { modelSelection: nativeChoice(openAiModel, 1) } : {}),
+                ...(startsShared || stoppedOwnToLent ? {
+                    modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.6-luna' } },
+                } : {}),
+                ...(startsShared ? {
+                    teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, ...sharedCredential, expectedResourceRevision: 1, deliveryMode: 'brokered' }],
+                    ...(sharedSwitchAcrossRestart ? {
+                        connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
+                        environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+                            kind: 'profile', serviceId: githubId, profileId: github.profileId, credentialRevision: githubRevision,
+                        }]) },
+                    } : {}),
+                } : {
+                    connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
+                    environmentVariables: {
+                        ...(pinnedReattach ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {}),
+                        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([startsPinned
+                            ? { kind: 'profile', serviceId, profileId: accountA, credentialRevision: revisionA }
+                            : {
+                                kind: 'group', serviceId, groupId, activeProfileId: observesDifferentAccount ? accountB : accountA,
+                                fallbackProfileId: accountA,
+                                ...(!accountChangeWake || renewsKey ? { generation: accountChangeWake ? 2 : 1, credentialRevision: revisionA } : {}),
+                            }, ...(deletedSibling ? [siblingSelection] : [])]),
+                    },
+                }),
             },
         };
         const peerSessionId = readsAcrossPages ? 'resting-pool-peer' : 'claude-blocked-pool-peer';
@@ -21521,6 +21944,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const peer: TrackedSession = {
             ...tracked, trackingKey: readsAcrossPages ? legacyPidSessionTrackingKey(7715) : mintSessionTrackingKey(),
             happySessionId: peerSessionId,
+            ...(renewsBeforeClear ? { startedBy: 'happy directly - likely by user from terminal' } : {}),
             spawnOptions: { ...tracked.spawnOptions!, existingSessionId: peerSessionId },
         };
         if (readsAcrossPages) {
@@ -21533,8 +21957,10 @@ describe('startDaemonSessionControlRuntime', () => {
             }]) };
         }
         let pool: { accountId: string | null; generation: number } = { accountId: accountA, generation: accountChangeWake ? 2 : 1 };
+        let activeShared = startsShared || stoppedOwnToLent || manualPinJoinsPool;
         let poolRuntimeStateRevision = 1;
-        let otherPool = changesOtherPool || readsAcrossPages ? { accountId: accountA, generation: 1 } : null;
+        let otherPool = choosesAnotherPool ? { accountId: accountB, generation: 1 }
+            : changesOtherPool || readsAcrossPages || manualChoosesOtherPool ? { accountId: accountA, generation: 1 } : null;
         let accountChangePublished = false;
         const pageReads: number[] = [];
         const { buildConnectedServicesAccountChangeV1 } = await import('@happier-dev/protocol/changes');
@@ -21549,9 +21975,14 @@ describe('startDaemonSessionControlRuntime', () => {
                     contentKeyFingerprint: null, updatedAt: 1 } };
             }
             if (request.pathname === '/v1/account/profile') {
-                return { status: 200, data: { id: 'pool-owner', connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] } };
+                return { status: 200, data: { id: 'pool-owner',
+                    connectedServicesV2: sharedSwitchAcrossRestart ? [{ serviceId: 'github', groups: [],
+                        profiles: [{ profileId: github.profileId, status: 'connected', kind: 'token' }] }] : [],
+                    connectedServiceCredentialRevisionsV1: sharedSwitchAcrossRestart
+                        ? [{ serviceId: 'github', profileId: github.profileId, credentialRevision: githubRevision }] : [],
+                } };
             }
-            if (request.pathname === '/v1/account/saved-secrets/resources/materials' && (accountChangeWake || homeSignInMove || readsAcrossPages)) {
+            if (request.pathname === '/v1/account/saved-secrets/resources/materials' && (accountChangeWake || homeSignInMove || readsAcrossPages || crossesSharedAccount)) {
                 return { status: 200, data: { resources: [] } };
             }
             if (request.pathname === '/v2/changes' && readsAcrossPages) {
@@ -21574,16 +22005,28 @@ describe('startDaemonSessionControlRuntime', () => {
                     entries: [{ sessionId: 'withdrawn-session', status: 'unavailable', cursor: 3 }],
                 } } };
             }
-            if (request.pathname === '/v2/changes' && (accountChangeWake || homeSignInMove)) {
+            if (request.pathname === '/v2/changes' && (accountChangeWake || homeSignInMove || crossesSharedAccount)) {
                 const after = Number(request.searchParams.get('after'));
                 const cursor = after + 1;
-                return { status: 200, data: accountChangePublished && (!homeSignInMove || after === 0)
+                return { status: 200, data: accountChangePublished && (!(homeSignInMove || crossesSharedAccount) || after === 0)
                     ? { changes: [{ ...buildConnectedServicesAccountChangeV1(service), cursor, changedAt: cursor }], nextCursor: cursor }
                     : { changes: [], nextCursor: after } };
             }
             if (request.pathname === '/v4/connect/qualified/accounts') {
-                return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-                    accounts: [accountA, accountB].map((accountId, index) => ({ ref: { service, accountId },
+                const sibling = deletedSibling && request.searchParams.get('service')?.includes(siblingService.pluginId);
+                const requestedService = sibling ? siblingService : service;
+                if (sharedSwitchAcrossRestart && request.searchParams.get('service')?.includes(githubService.pluginId)) {
+                    return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({
+                        service: githubService, accounts: [{
+                            ref: { service: githubService, accountId: github.profileId }, status: 'connected', kind: 'token',
+                            authenticationModeId: 'fine-grained-pat', revisionSemantics: 'revisioned', credentialRevision: githubRevision,
+                            configurationReady: true, configurationRevision: null, scopes: [],
+                        }],
+                    }) };
+                }
+                return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service: requestedService,
+                    accounts: (sibling ? [siblingAccount] : [accountA, accountB]).map((accountId, index) => ({
+                        ref: { service: requestedService, accountId },
                         status: accountId === accountB && bNeedsSignIn ? 'needs_reauth' : 'connected',
                         authenticationModeId, revisionSemantics: 'revisioned', credentialRevision: index ? revisionB : revisionA,
                         configurationReady: true, configurationRevision: null, scopes: [],
@@ -21597,21 +22040,48 @@ describe('startDaemonSessionControlRuntime', () => {
                     await releaseGroupRead.promise;
                 }
                 const { groupId: requestedGroupId } = JSON.parse(request.searchParams.get('group')!) as { groupId: string };
-                const current = requestedGroupId === groupId ? pool : requestedGroupId === otherGroupId ? otherPool : null;
-                if (!current) return { status: 404, data: null };
+                const sibling = deletedSibling && requestedGroupId === siblingGroupId;
+                const current = sibling ? (siblingDeleted ? null : { accountId: siblingAccount, generation: 4 })
+                    : requestedGroupId === groupId ? (usedPoolDeleted ? null : pool) : requestedGroupId === otherGroupId ? otherPool : null;
+                if (!current) return homePoolNotFound;
+                const manualPool = manualChoosesOtherPool && requestedGroupId === otherGroupId;
+                const usesShare = activeShared || manualPool;
                 return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
-                    v: 1, ref: { service, groupId: requestedGroupId }, incarnation: `fixture-${requestedGroupId}`, displayName: 'Anthropic',
+                    v: 1, ref: { service: sibling ? siblingService : service, groupId: requestedGroupId },
+                    incarnation: `fixture-${requestedGroupId}`, displayName: 'Pool',
                     policy: automaticSignInMove ? { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, strategy: 'priority' }
                         : DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
-                    activeConnectedAccountId: current.accountId, generation: current.generation,
+                    activeConnectedAccountId: usesShare ? null : current.accountId, generation: current.generation,
+                    ...(usesShare ? { activeTeamCredentialMemberKey: 'borrowed-account' } : {}),
                     runtimeStateRevision: poolRuntimeStateRevision, state: {}, createdAt: 1, updatedAt: 2,
-                    members: [accountA, accountB].map((connectedAccountId, priority) => ({
-                        v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
-                    })),
+                    members: [
+                        ...(sibling ? [siblingAccount] : switchesToNonmember ? [accountA] : [accountA, accountB]).map((connectedAccountId, priority) => ({
+                            v: 1, connectedAccountId, priority,
+                            enabled: true,
+                            state: heldPoolIsExhausted && requestedGroupId === groupId && current.accountId === null
+                                ? { exhaustedUntilMs: Date.now() + 60_000 } : {},
+                            createdAt: 1, updatedAt: 1,
+                        })),
+                        ...(crossesSharedAccount ? [{
+                            v: 1, memberKey: 'borrowed-account', teamCredential: manualPool ? manualCredential : sharedCredential, priority: 2,
+                            enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+                        }] : []),
+                    ],
                 }) } };
             }
             if (request.pathname === '/v4/connect/qualified/credential') {
                 const ref = JSON.parse(request.searchParams.get('ref') ?? 'null') as { accountId: string };
+                if (ref.accountId === siblingAccount) siblingCredentialReads.push(ref.accountId);
+                if (sharedSwitchAcrossRestart && ref.accountId === github.profileId) {
+                    return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                        ref, revisionSemantics: 'revisioned', credentialRevision: githubRevision,
+                        authenticationModeId: 'fine-grained-pat', configurationRevision: null, metadata: { scopes: [] },
+                        content: { t: 'plain', v: buildConnectedServiceCredentialRecord({
+                            now: 1, serviceId: 'github', profileId: ref.accountId, kind: 'token',
+                            token: { token: fixtureKey(ref.accountId), providerAccountId: null, providerEmail: null },
+                        }) },
+                    }) };
+                }
                 const signedIn = signedInCredentials.get(ref.accountId);
                 if (signedIn) return { status: 200, data: signedIn };
                 return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
@@ -21621,14 +22091,15 @@ describe('startDaemonSessionControlRuntime', () => {
                         now: 1, serviceId: claudeSignIn ? 'claude-subscription' : 'openai-codex', profileId: ref.accountId, kind: 'oauth',
                         expiresAt: null, oauth: codexOAuth(ref.accountId),
                     }) : legacyService ? buildConnectedServiceCredentialRecord({
-                        now: 1, serviceId: legacyService, profileId: ref.accountId, kind: 'token',
+                        now: 1, serviceId: ref.accountId === siblingAccount ? 'anthropic' : legacyService,
+                        profileId: ref.accountId, kind: 'token',
                         token: { token: fixtureKey(ref.accountId), providerAccountId: null, providerEmail: null },
                     }) : { apiKey: fixtureKey(ref.accountId) } },
                 }) };
             }
             return { status: 404, data: null };
         });
-        answerPlainAccountCurrentness();
+        onTestFinished(() => { homeRead.mockRestore(); });
         const registry = new ConnectedServiceRuntimeRegistry();
         const pending = [accountChangeWake ? 'before Account change' : restartsDuringAnswer ? 'alder' : 'birch'];
         if (backgroundRun) pending.length = 0;
@@ -21646,6 +22117,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const peerPending = blockedPeer ? [{ message: 'blocked prompt', status: 'blocked' as const }] : [];
         let foregroundBoundary: Promise<boolean> | null = null;
         let replacing: unknown = null;
+        const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
         const startRunner = (blocked = false) => {
             const queue = new MessageQueue2<{ mode: string }, string>(() => 'fixture-hash');
             const consumer = createSessionProviderInputConsumer({
@@ -21665,12 +22137,19 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                 },
             });
+            const runnerRpc = manualLeavesShare
+                ? new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' })
+                : null;
             let handleAdmission: RpcHandler;
             registerSessionProviderInputAdmissionRpc({
                 consumer,
+                ...(runnerRpc ? { runnerRestartAdmission: createSessionRunnerRestartAdmission(() => runnerRpc, {
+                    observeForegroundInputBoundary: consumer.observeForegroundInputBoundary,
+                }) } : {}),
                 rpcHandlerRegistrar: { registerHandler: (_method, handler) => { handleAdmission = handler; } },
             });
-            return { consumer, handleAdmission: (request: unknown) => handleAdmission(request) };
+            return { consumer, handleAdmission: (request: unknown, signal?: AbortSignal) =>
+                handleAdmission(request, signal && { signal }) };
         };
         const predecessor = startRunner();
         const peerRunner = blockedPeer || readsAcrossPages ? startRunner(true) : null;
@@ -21681,9 +22160,11 @@ describe('startDaemonSessionControlRuntime', () => {
             pool = { accountId: accountB, generation: 2 };
         }
         let runner = predecessor;
-        let vendorAccount = accountA;
+        let vendorAccount = startsShared ? sharedCredential.resourceId : accountA;
+        const codexLogins: string[] = [];
         let sendCodexInput: ((message: string) => Promise<void>) | undefined;
         let finishCodexAnswer: (() => Promise<void>) | undefined;
+        let handleHeldPoolAdmission: RpcHandler | undefined;
         const codexRpc = new Map<string, RpcHandler>();
         if (hotApply) {
             const { createCodexAppServerRuntime } = await import('../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime');
@@ -21703,9 +22184,11 @@ describe('startDaemonSessionControlRuntime', () => {
                         launchFeatures: { realtimeConversationAdvertised: false },
                         async request(method, params) {
                             if (method === 'account/login/start') {
+                                if (manualLeavesShare) throw new Error('The active brokered provider connection cannot log in again');
                                 const login = params as { chatgptAccountId: string; accessToken: string };
                                 expect(login.accessToken).toBe(codexOAuth(login.chatgptAccountId).accessToken);
                                 vendorAccount = login.chatgptAccountId;
+                                codexLogins.push(vendorAccount);
                             }
                             if (method === 'thread/start' || method === 'thread/resume') return { threadId: 'native-thread' };
                             if (method === 'turn/start') {
@@ -21742,12 +22225,24 @@ describe('startDaemonSessionControlRuntime', () => {
             registerSessionControlHandlers({ registerHandler: (method, handler) => { codexRpc.set(method, handler); } },
                 { sessionRuntimeControls: adaptAgentSessionRuntimeAuthControl(codex.runtimeAuth) });
         }
+        const restartPrepareEntered = Promise.withResolvers<void>();
+        const releaseRestartPrepare = Promise.withResolvers<void>();
+        let heldFirstRestartPrepare = false;
         const terminalReceipt = Promise.withResolvers<void>();
         let replayHoldAttempts = 0;
+        const peerClearEpochs: string[] = [];
         const runnerWaitingForReceipt = Promise.withResolvers<'waiting for terminal receipt'>();
         const manualHoldReleased = Promise.withResolvers<'runner hold released'>();
         vi.mocked(callSessionRpc).mockImplementation(async ({ method, request, signal }) => {
             if (method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)) {
+                if (manualLeavesShare) {
+                    // This in-process RPC fixture receives on behalf of the separate tracked runner.
+                    if (request && typeof request === 'object' && 'expectedPid' in request) {
+                        expect(request.expectedPid).toBe(tracked.pid);
+                        return await runner.handleAdmission({ ...request, expectedPid: process.pid }, signal);
+                    }
+                    return await runner.handleAdmission(request, signal);
+                }
                 const action = Reflect.get(request as object, 'action');
                 // Native process activity and restart custody terminate at the runner boundary.
                 if (action === 'activity_read') return { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled' };
@@ -21763,6 +22258,12 @@ describe('startDaemonSessionControlRuntime', () => {
                     deferred.resolve('turn boundary');
                     return { status: await foregroundBoundary ? 'ready' : 'released' };
                 }
+                if (action === 'restart_prepare' && manualPoolBoundary && !heldFirstRestartPrepare) {
+                    heldFirstRestartPrepare = true;
+                    replacing = predecessor.consumer;
+                    restartPrepareEntered.resolve();
+                    await releaseRestartPrepare.promise;
+                }
                 if (action === 'restart_prepare') return { status: manualAtBoundary ? 'busy' : 'ready' };
                 if (action === 'restart_prepare_at_boundary' && manualAtBoundary) {
                     runnerWaitingForReceipt.resolve('waiting for terminal receipt');
@@ -21770,14 +22271,24 @@ describe('startDaemonSessionControlRuntime', () => {
                     await terminalReceipt.promise;
                     return { status: 'ready' };
                 }
-                if (action === 'restart_hold' || action === 'restart_hold_at_boundary') {
+                if (action === 'restart_hold' || action === 'restart_hold_at_boundary' || action === 'restart_hold_for_account_choice') {
                     if (pinnedReattach && !holdUnavailable) replacing = predecessor.consumer;
                     if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
                     if (manualAtBoundary) manualHoldReleased.resolve('runner hold released');
                     return { status: 'released' };
                 }
-                const recipient = method.startsWith(`${peerSessionId}:`) ? peerRunner! : runner;
-                return await recipient.handleAdmission(request);
+                const isPeer = method.startsWith(`${peerSessionId}:`);
+                const recipient = isPeer ? peerRunner! : runner;
+                if (testingRunnerClear && isPeer && action === 'clear') {
+                    const epochId = Reflect.get(request as object, 'epochId');
+                    expect(epochId).toBeTypeOf('string');
+                    peerClearEpochs.push(epochId);
+                    if (peerClearEpochs.length === 1) {
+                        if (lostRunnerClear) throw Object.assign(new Error('Runner disconnected'), { code: 'ECONNRESET' });
+                        await recipient.handleAdmission({ action: 'enforce', reason: 'generation_pending', serviceId, groupId, epochId: 'newer-epoch' });
+                    }
+                }
+                return await (handleHeldPoolAdmission?.(request) ?? recipient.handleAdmission(request));
             }
             const codexHandler = [...codexRpc].find(([rpcMethod]) => method.endsWith(rpcMethod))?.[1];
             if (codexHandler) return await codexHandler(request);
@@ -21793,11 +22304,28 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             return { type: 'no_pending' };
         });
+        const codexHome = join(home, 'codex-native');
+        const codexResumeId = 'c545e07f-cc17-4ca7-bcce-d637ae03adec';
+        const codexSessions = join(codexHome, 'sessions', '2027', '01', '01');
+        const rollout = join(codexSessions, 'rollout-2027-01-01T10-00-00-' + codexResumeId + '.jsonl');
+        if (switchesToNative) tracked.vendorResumeId = codexResumeId;
+        if (switchesToNative && !missingRollout) {
+            await mkdir(codexSessions, { recursive: true });
+            await writeFile(rollout, JSON.stringify({ type: 'session_meta', payload: { id: codexResumeId } }) + '\n');
+        }
+        let stoppedMetadata: Record<string, unknown> = {
+            flavor: 'codex', machineId: 'machine-claude-hand-move', path: home,
+            connectedServices: startsPinned ? pinnedBindings(accountA) : poolBindings,
+            modelSelectionIntentV2: tracked.spawnOptions?.modelSelection,
+            ...(switchesToNative ? { codexSessionId: codexResumeId } : {}),
+        };
         const sessionRecord = (id: string) => ({ ...createSessionRecordFixture({
-            id, encryptionMode: 'plain', metadata: JSON.stringify({}),
-        }), encryptionMode: 'plain' as const });
+            id, encryptionMode: 'plain', metadata: JSON.stringify(manualLeavesShare || stoppedOwnToLent ? stoppedMetadata : {}),
+        }), encryptionMode: 'plain' as const,
+            ...(manualLeavesShare ? { acceptedTeamCredentialBinding: tracked.spawnOptions?.teamCredentialBindings?.[0] } : {}),
+        });
         fetchSessionByIdMock.mockResolvedValue({ id: sessionId, encryptionMode: 'plain' });
-        fetchSessionByIdCompatMock.mockResolvedValue(sessionRecord(sessionId));
+        fetchSessionByIdCompatMock.mockImplementation(async () => sessionRecord(sessionId));
         if (blockedPeer || readsAcrossPages) {
             fetchSessionByIdMock.mockImplementation(async ({ sessionId: id }) => ({ id, encryptionMode: 'plain' }));
             fetchSessionByIdCompatMock.mockImplementation(async ({ sessionId: id }) => sessionRecord(id));
@@ -21845,45 +22373,140 @@ describe('startDaemonSessionControlRuntime', () => {
         const spawn = vi.mocked(executeSpawnSessionRequest);
         spawn.mockReset();
         onTestFinished(() => { spawn.mockReset(); });
+        const { prepareDaemonConnectedServices } = await import('../spawn/prepareDaemonConnectedServices');
+        let replacementMessage: string | undefined;
+        let replacementPiAuth: Readonly<{ environment: Readonly<Record<string, string>>; subjectId: string }> | undefined;
         const replacements: NonNullable<TrackedSession['spawnOptions']>[] = [];
         let replacementInput = Promise.withResolvers<boolean>();
-        const replacementOptions = Promise.withResolvers<NonNullable<TrackedSession['spawnOptions']>>();
+        const piLaunch = Promise.withResolvers<Extract<Awaited<ReturnType<typeof prepareDaemonConnectedServices>>, { ok: true }>>();
         const launchedSelection = Promise.withResolvers<unknown>();
-        const launchReplacement: Parameters<typeof spawn.mockImplementationOnce>[0] = async (spawnInput) => {
+        const prepareReplacement = async (input: Parameters<typeof executeSpawnSessionRequest>[0], targetSessionId: string,
+            managedPurpose?: Parameters<typeof prepareDaemonConnectedServices>[0]['managedPurpose'],
+        ) => {
+            const options = startsShared && !input.options.connectedServiceMaterializationIdentityV1
+                ? { ...input.options, connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity }
+                : input.options;
+            const prepared = await prepareDaemonConnectedServices({
+                options, managedPurpose, catalogAgentId: agent,
+                normalizedExistingSessionId: targetSessionId, requestedSessionId: targetSessionId,
+                effectiveResume: input.options.resume ?? '', credentials: input.credentials,
+                api: fixtureApi, connectedServiceRefreshCoordinator: null, connectedServicesMaterializationBaseDir: home,
+                processEnv: {}, pluginRuntimeRegistry: plugins, connectedAccountsOwner: accounts,
+                activatePurposeBindings: accounts.activatePurposeBindings,
+            });
+            if (!prepared.ok) {
+                expect.soft(prepared.ok, 'Replacement sign-in preparation failed: ' + prepared.result.errorCode + ' ' + prepared.result.errorMessage).toBe(true);
+                return prepared;
+            }
+            const materialization = prepared.auth;
+            onTestFinished(async () => {
+                await materialization?.materializationPurposeLease?.dispose();
+                await materialization?.cleanupOnExit?.();
+            });
+            return prepared;
+        };
+        const isMusePool = agent === 'muse';
+        const selectionFromEnvironment = (environment: Record<string, string> | undefined) =>
+            JSON.parse(environment?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
+        let shareWithdrawn = false;
+        const launchReplacement: Parameters<typeof spawn.mockImplementationOnce>[0] = async (spawnInput): Promise<SpawnSessionResult> => {
             const { options } = spawnInput;
-            replacements.push(options);
+            if (scenario !== 'second move after reattachment') replacements.push(options);
+            if (shareWithdrawn) {
+                // The Home-to-launch composition checks the same refusal against real Home admission.
+                return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+                    errorMessage: 'Team credential access removed',
+                    errorDetail: { kind: 'session_creation_team_credential_refused',
+                        code: 'session_team_credential_binding_rejected', reason: 'access_removed' } };
+            }
+            // Team broker admission is covered through Home in executeSpawnSessionRequest.teamPool.
+            // At this process boundary keep its admitted pool out of native credential materialization.
+            const savedBindings = crossesSharedAccount ? ConnectedServiceBindingsV2IngressSchema.parse(options.connectedServices) : null;
+            const savedSelection = savedBindings?.bindingsByServiceId[serviceId];
+            const selectedPool = savedSelection?.source === 'connected' && savedSelection.selection === 'group' && savedSelection.groupId;
+            const borrowed = selectedPool ? await (await import('@/session/services/poolTeamCredentialLaunch')).readPoolActiveTeamCredential({
+                target: { kind: 'group', service, groupId: selectedPool }, connectedServices: savedBindings,
+                contributes: plugins.contributes, readProviderSettings: async () => null,
+                openHome: async () => ({ token: spawnInput.credentials.token, homeDomainAction: undefined }),
+            }) : null;
+            const managedPurpose = borrowed && savedBindings ? {
+                agentConnectedServices: (await import('@/providers/spawn/authorize')).filterSuppressedConnectedServiceBindings({
+                    bindings: savedBindings, suppressConnectedServiceIds: [serviceId],
+                }).bindings,
+            } : undefined;
+            const prepared = await prepareReplacement(spawnInput, sessionId, managedPurpose);
+            if (!prepared.ok) {
+                replacementInput.resolve(false);
+                return prepared.result;
+            }
+            if (deletedSibling) {
+                const lease = prepared.auth?.materializationPurposeLease;
+                if (!lease) throw new Error('Missing Pi account materialization lease');
+                replacementPiAuth = { environment: prepared.auth?.env ?? {}, subjectId: lease.subjectId };
+            }
             if (piRecovery) {
-                replacementOptions.resolve(options);
+                piLaunch.resolve(prepared);
                 return { type: 'success', sessionId };
             }
-            let launchEnvironment = options.environmentVariables;
-            if (backgroundRun || scenario === 'idle pool key changed') {
-                const { prepareDaemonConnectedServices } = await import('../spawn/prepareDaemonConnectedServices');
-                const prepared = await prepareDaemonConnectedServices({
-                    options, catalogAgentId: agent, normalizedExistingSessionId: sessionId, requestedSessionId: sessionId,
-                    effectiveResume: '', credentials: spawnInput.credentials,
-                    api: { getAccountEncryptionMode: async () => 'plain' } as typeof spawnInput.api,
-                    connectedServiceRefreshCoordinator: null, connectedServicesMaterializationBaseDir: home,
-                    processEnv: {}, pluginRuntimeRegistry: plugins, connectedAccountsOwner: accounts,
-                    activatePurposeBindings: accounts.activatePurposeBindings,
+            let launchEnvironment = prepared.auth?.env;
+            if (scenario === 'second move after reattachment') {
+                const { prepareDaemonSpawnChildEnvironment } = await import('../spawn/prepareDaemonSpawnChildEnvironment');
+                const { createProviderLaunchResourceScope } = await import('@/providers/lifecycle/resourceScope');
+                const { createProviderRedactionLease } = await import('@/providers/spawn/redaction');
+                // Use the accepted launch projection for the marker. Only executable admission and the process are fixtures.
+                const child = await prepareDaemonSpawnChildEnvironment({
+                    options: prepared.options, resolvedAgentId: agent,
+                    admittedAgentCliLaunch: { ok: true, launchSpec: {
+                        source: 'override', resolvedPath: process.execPath, command: process.execPath, args: [],
+                    } },
+                    effectiveModelSelection: undefined, terminal: undefined, profileEnvironmentVariables: {},
+                    daemonSpawnHooks: null, processEnv: {}, pluginRuntimeRegistry: plugins,
+                    connectedServiceAuth: prepared.auth, connectedServiceMaterializationIdentity: prepared.materializationIdentity,
+                    providerBindingAttempt: null, providerAgentTargetKey: null,
+                    providerDiagnosticRedactionLease: createProviderRedactionLease({ values: [] }),
+                    launchResourceScope: createProviderLaunchResourceScope(),
                 });
-                if (!prepared.ok) return prepared.result;
-                if (prepared.auth?.materializationPurposeLease) {
-                    const lease = prepared.auth.materializationPurposeLease;
-                    onTestFinished(() => lease.dispose());
+                if (!child.ok) {
+                    expect.soft(child.ok, 'Replacement child launch preparation failed: ' + child.result.errorCode + ' ' + child.result.errorMessage).toBe(true);
+                    return child.result;
                 }
-                launchEnvironment = prepared.auth?.env;
-                if (scenario === 'idle pool key changed') {
-                    expect(Object.values(launchEnvironment ?? {})).toContain(fixtureKey(accountA));
+                replacements.push(child.trackedSpawnOptions);
+                launchEnvironment = child.extraEnvForChild;
+            }
+            const selection = selectionFromEnvironment(launchEnvironment);
+            if (scenario === 'idle pool key changed' || readsAcrossPages) {
+                expect(Object.values(launchEnvironment ?? {})).toContain(fixtureKey(readsAcrossPages ? accountB : accountA));
+            }
+            if (isMusePool || scenario === 'second move after reattachment') {
+                const expectedAccount = replacements.length === 2 ? accountA : accountB;
+                if (isMusePool) {
+                    const { MUSE_NATIVE_AUTH_FILE_ID, MUSE_NATIVE_HOME } =
+                        await import('../../../../../packages/plugins/muse/src/connectedAccounts/declarations');
+                    const nativeHome = launchEnvironment?.[MUSE_NATIVE_HOME.environmentKey];
+                    expect.soft(nativeHome).toBeDefined();
+                    if (nativeHome) {
+                        expect(JSON.parse(await readFile(join(nativeHome, MUSE_NATIVE_AUTH_FILE_ID), 'utf8')))
+                            .toMatchObject({ providers: { meta: { api_key: fixtureKey(expectedAccount), access_token: fixtureKey(expectedAccount) } } });
+                    }
+                } else {
+                    expect(Object.values(launchEnvironment ?? {})).toContain(fixtureKey(expectedAccount));
                 }
             }
-            const selection = JSON.parse(launchEnvironment?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
             launchedSelection.resolve(selection);
             runner = startRunner();
             const next = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
-            const selectedAccount = selection?.activeProfileId ?? selection?.profileId;
-            if (next) vendor(selectedAccount, next.message);
-            const additionalMessages = queuedAtTurnEnd ? 2 : restartsDuringAnswer && !homeReturns ? 1 : 0;
+            if (manualLeavesShare) {
+                expect(borrowed).toBeNull();
+                if (switchesToNative) expect(selection).toBeUndefined();
+            }
+            const selectedAccount = borrowed?.resourceId ?? selection?.activeProfileId ?? selection?.profileId
+                ?? (switchesToNative ? 'agent-sign-in' : undefined);
+            if (next) {
+                if (deletedSibling) replacementMessage = next.message;
+                vendor(selectedAccount, next.message);
+            }
+            const additionalMessages = queuedAtTurnEnd ? 2
+                : ((crossesSharedAccount && !stoppedOwnToLent) || (restartsDuringAnswer && !homeReturns)) ? 1 : 0;
             for (let index = 0; next && index < additionalMessages; index += 1) {
                 const following = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
                 if (following) vendor(selectedAccount, following.message);
@@ -21895,9 +22518,20 @@ describe('startDaemonSessionControlRuntime', () => {
         if (readsAcrossPages) {
             spawn.mockImplementation(async input => {
                 if (input.options.existingSessionId !== peerSessionId) return await launchReplacement(input);
-                const selection = JSON.parse(input.options.environmentVariables?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
-                peerSelection(selection);
+                const prepared = await prepareReplacement(input, peerSessionId);
+                if (!prepared.ok) return prepared.result;
+                const environment = prepared.auth?.env;
+                peerSelection(selectionFromEnvironment(environment));
+                expect.soft(Object.values(environment ?? {})).toContain(fixtureKey(accountB));
                 return { type: 'success', sessionId: peerSessionId };
+            });
+        } else if (stoppedOwnToLent) {
+            spawn.mockImplementationOnce(async input => {
+                const { resolveSessionRuntimeSnapshot } = await import('../sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot');
+                const restored = resolveSessionRuntimeSnapshot({
+                    incomingOptions: input.options, persistedMetadata: stoppedMetadata,
+                });
+                return launchReplacement({ ...input, options: restored.spawnOptions });
             });
         } else {
             spawn.mockImplementationOnce(launchReplacement);
@@ -21911,14 +22545,25 @@ describe('startDaemonSessionControlRuntime', () => {
                 projectionListeners.add(listener);
                 return { dispose() { projectionListeners.delete(listener); } };
             },
-            resolveCredentialRevision: async account => account.accountId === accountB ? revisionB : revisionA,
+            resolveCredentialRevision: async account => account.accountId === github.profileId ? githubRevision
+                : account.accountId === accountB ? revisionB : revisionA,
             store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
             selectTarget: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
-            resolveTarget: async target => target.kind === 'group'
-                ? pool.accountId === null ? null : { account: { service, accountId: pool.accountId }, displayName: 'Anthropic',
-                    group: { groupId, generation: pool.generation } }
-                : target.kind === 'account' ? { account: target.account, displayName: 'Anthropic' } : null,
+            resolveTarget: async target => {
+                if (target.kind === 'account') return { account: target.account, displayName: 'Account' };
+                if (target.kind !== 'group') return null;
+                if (deletedSibling && target.groupId === siblingGroupId) {
+                    if (siblingDeleted) return null;
+                    return { account: { service: siblingService, accountId: siblingAccount }, displayName: 'Anthropic',
+                        group: { groupId: siblingGroupId, generation: 4 } };
+                }
+                const current = target.groupId === groupId ? pool
+                    : target.groupId === otherGroupId ? otherPool : null;
+                return current?.accountId ? { account: { service, accountId: current.accountId }, displayName: 'Pool',
+                    group: { groupId: target.groupId, generation: current.generation } } : null;
+            },
             materializeAccount: async ({ request, account, observeMaterializationSecretValues }): Promise<ConnectedAccountMaterialization> => {
+                if (account.accountId === siblingAccount) siblingCredentialReads.push(account.accountId);
                 const value = fixtureKey(account.accountId);
                 observeMaterializationSecretValues?.([value]);
                 if (homeSignInMove && request.kind === 'files') {
@@ -21940,20 +22585,32 @@ describe('startDaemonSessionControlRuntime', () => {
                         lastRefreshIso: new Date(1).toISOString(),
                     }))) } };
                 }
+                if (isMusePool && request.kind === 'files') {
+                    const { MUSE_NATIVE_AUTH_FILE_ID } = await import('../../../../../packages/plugins/muse/src/connectedAccounts/declarations');
+                    const { buildMuseNativeAuth } = await import('../../../../../packages/plugins/muse/src/connectedAccounts/nativeAuth');
+                    return { kind: 'files', files: Object.fromEntries(
+                        request.fileIds.filter(id => id === MUSE_NATIVE_AUTH_FILE_ID).map(id => [id, Buffer.from(JSON.stringify(
+                            buildMuseNativeAuth({ access_token: value, api_key: value, api_base_url: 'https://api.meta.ai/v1',
+                                mechanism: 'api_key', obtained_via: 'api_key' }),
+                        ))]),
+                    ) };
+                }
                 if (request.kind !== 'environment') throw new Error('Unexpected native material');
                 return { kind: 'environment', env: Object.fromEntries(request.keys.map(name => [name, value])) };
             },
         });
         const plugins = await serveBundledAgentsWithAccounts(
-            [`happier.agent.${agent}`, ...(legacyService === 'github' || piRequestTime ? [pluginId] : [])],
-            pinnedReattach || piRecovery || hotApply || homeSignInMove ? accounts : undefined,
+            [`happier.agent.${agent}`, ...(legacyService === 'github' || piRequestTime || deletedSibling ? [pluginId] : []),
+                ...(deletedSibling ? [siblingService.pluginId] : []),
+                ...(sharedSwitchAcrossRestart ? [githubService.pluginId] : [])],
+            pinnedReattach || piRecovery || hotApply || homeSignInMove || deletedSibling ? accounts : undefined,
         );
         if (piRecovery) {
             // Startup materializes Pi's replacement against this machine's Run inventory.
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
         let unregisterPredecessorSecrets: (() => Promise<void>) | undefined;
-        if (pinnedReattach || scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove) {
+        if (deletedSibling || pinnedReattach || scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove) {
             const registryLease = acquireAuthoritativePluginRuntimeRegistryLeaseMock.getMockImplementation()!;
             acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async (...args) => {
                 const lease = await registryLease(...args);
@@ -21965,7 +22622,19 @@ describe('startDaemonSessionControlRuntime', () => {
                 readTrustedCaller: async () => runnerBirth, registerTranscriptSecrets: () => {},
             });
         }
-        const fixtureCredentials = { token: 'token-daemon', encryption: null };
+        const fixtureCredentials: StoredCredentials = guestSwitch ? {
+            token: `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`,
+            encryption: null,
+            requesterSessionCredentialScope: {
+                serverId: 'home', serverHttpBaseUrl: 'http://home.example.test',
+                requesterSession: {
+                    sessionId,
+                    attribution: { serverId: 'home', accountId: 'guest', machineId: 'machine-claude-hand-move',
+                        installationId: 'installation' },
+                    machineAdmission: { custodianAccountId: 'computer-owner' },
+                },
+            },
+        } : { token: 'token-daemon', encryption: null };
         const fixtureApi = { push: () => ({}), getAccountEncryptionMode: async () => 'plain' as const } as never;
         const unexpectedRefresh = async (): Promise<never> => { throw new Error('Unexpected refresh transport'); };
         const refreshCoordinator = automaticSignInMove ? new ConnectedServiceRefreshCoordinator({
@@ -21988,6 +22657,9 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         }) : null;
         const terminalSwitchAttempts: unknown[] = [];
+        const withdrawal = Promise.withResolvers<unknown>();
+        const manualRefusal = Promise.withResolvers<unknown>();
+        const hotSwitchEvents: unknown[] = [];
         const startRuntime = (trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>,
             connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry,
             activatePurposeBindings?: Parameters<typeof startDaemonSessionControlRuntime>[0]['activatePurposeBindings'],
@@ -22000,6 +22672,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 async stageTranscriptEvent({ data }) {
                     if (data?.type === 'connected-service-account-switch-deferral') deferred.resolve('turn boundary');
                     if ((terminal || signedOut || holdUnavailable) && data?.type === 'connected-service-account-switch-attempt') terminalSwitchAttempts.push(data);
+                    if (manualLeavesShare && data?.type === 'connected-service-account-switch-attempt' && !data.ok) {
+                        manualRefusal.resolve(data);
+                    }
+                    if (withdrawBeforeRestart && data?.type === 'connected-service-account-switch-attempt' && !data.ok) {
+                        withdrawal.resolve(data);
+                    }
+                    if (reattachesHotAccount && (data?.type === 'connected-service-account-switch'
+                        || data?.type === 'connected-service-account-switch-attempt')) hotSwitchEvents.push(data);
                     return { persisted: true, delivered: true };
                 },
             },
@@ -22010,7 +22690,8 @@ describe('startDaemonSessionControlRuntime', () => {
             getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(),
-            processEnv: pinnedReattach ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {},
+            processEnv: pinnedReattach ? { CLAUDE_CONFIG_DIR: claudeConfigDir }
+                : switchesToNative ? { CODEX_HOME: codexHome } : {},
         });
         let launchedClaudeCredentialPath: string | undefined;
         if (homeSignInMove) {
@@ -22041,10 +22722,10 @@ describe('startDaemonSessionControlRuntime', () => {
             if (blockedPeer) expect(await launch(peer)).toBe(launchedClaudeCredentialPath);
         }
         let recoveredDuringAnswer: Awaited<ReturnType<typeof startRuntime>> | undefined;
-        const trackedSessions = new Map([[tracked.trackingKey, tracked]]);
+        const trackedSessions = new Map(stoppedSwitch ? [] : [[tracked.trackingKey, tracked]]);
         if (blockedPeer || readsAcrossPages) trackedSessions.set(peer.trackingKey, peer);
         const runtime = await startRuntime(trackedSessions, registry,
-            pinnedReattach || scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove
+            deletedSibling || pinnedReattach || scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove
                 ? accounts.activatePurposeBindings : undefined);
         onTestFinished(() => runtime.stopControlServer());
         try {
@@ -22103,12 +22784,268 @@ describe('startDaemonSessionControlRuntime', () => {
                     connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: tracked.spawnOptions?.environmentVariables,
                     connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
             }
+            if (leavesHeldPool) {
+                const { runPermissionModePromptLoop } = await import('@/agent/runtime/runPermissionModePromptLoop');
+                const { createSessionProviderInputConsumerSessionAdapter } = await import('@/agent/runtime/waitForNextPermissionModeMessage');
+                const { createMutableApiSessionClientFixture } = await import('@/testkit/backends/sessionFixtures');
+                const { MessageBuffer } = await import('@/ui/ink/messageBuffer');
+                const { combinePermissionModeQueuedPrompts } = await import('@/agent/runtime/permissions/queuedPrompt');
+                const queue = new MessageQueue2<
+                    import('@/agent/runtime/permissions/queuedPrompt').PermissionModeQueuedPromptMode,
+                    import('@/agent/runtime/permissions/queuedPrompt').PermissionModeQueuedPrompt
+                >(() => 'codex', {
+                    batcher: combinePermissionModeQueuedPrompts,
+                });
+                const waitingForPool = Promise.withResolvers<unknown>();
+                const loopAbort = new AbortController();
+                let inputAbort = new AbortController();
+                const observeProviderInputSettlement = vi.fn(async () => true);
+                const session = createMutableApiSessionClientFixture({
+                    sessionId,
+                    metadata: createTestMetadata(),
+                    overrides: {
+                        observeProviderInputSettlement,
+                        materializeNextPendingMessageSafely: async () => {
+                            const localId = pending.shift();
+                            if (!localId) return { type: 'no_pending' };
+                            queue.pushImmediate({ text: localId, localId }, { permissionMode: 'default' });
+                            return { type: 'materialized', localId, seq: null, content: null };
+                        },
+                    },
+                });
+                const input = createSessionProviderInputConsumer({
+                    messageQueue: queue,
+                    session: createSessionProviderInputConsumerSessionAdapter(session),
+                });
+                registerSessionProviderInputAdmissionRpc({
+                    consumer: input,
+                    rpcHandlerRegistrar: { registerHandler: (_method, handler) => { handleHeldPoolAdmission = handler; } },
+                });
+                let saved = { connectedServices: bindings, connectedServicesUpdatedAt: 1 };
+                fetchSessionByIdCompatMock.mockImplementation(async () => ({
+                    ...sessionRecord(sessionId), metadata: JSON.stringify(saved),
+                }));
+                const writeMetadata = updateSessionMetadataWithRetryMock.getMockImplementation()!;
+                updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }) => {
+                    saved = { ...saved, ...await updater(saved) };
+                    return { version: 2, metadata: saved };
+                });
+                onTestFinished(() => { updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata); });
+                const firstAnswer = Promise.withResolvers<void>();
+                const stayAfterAnswer = Promise.withResolvers<void>();
+                const loop = runPermissionModePromptLoop({
+                    providerName: 'Codex', agentMessageType: 'codex', explicitPermissionMode: undefined,
+                    session, messageQueue: queue, inputConsumer: input,
+                    runtime: {
+                        beginTurnLifecycle() {},
+                        async sendTurnPrompt(prompt) { await sendCodexInput!(prompt); },
+                        subscribeRuntimeEvents: () => () => {},
+                        async waitForTurnCompletion() {
+                            await finishCodexAnswer!();
+                            if (vendor.mock.calls.length === 1) {
+                                firstAnswer.resolve();
+                                await stayAfterAnswer.promise;
+                            }
+                        },
+                        async cancelTurn() {},
+                        async steerInFlightTurn() { throw new Error('Expected a new turn'); },
+                        readSessionIdentity: () => ({ sessionId: 'native-thread' }),
+                        async updateSessionRuntimeConfig() {},
+                        async resetOrDisposeRuntime() {},
+                    },
+                    permissionHandler: { setPermissionMode() {}, reset() {} },
+                    createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
+                    messageBuffer: new MessageBuffer(), shouldExit: () => loopAbort.signal.aborted,
+                    getAbortSignal: () => inputAbort.signal, keepAlive() {}, setThinking() {}, sendReady() {},
+                    currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+                    formatPromptErrorMessage: String, onPromptFailure: error => { waitingForPool.resolve(error); },
+                    registerProviderAcceptedEffect() {},
+                });
+                try {
+                    await vi.waitFor(() => expect(vendor.mock.calls).toEqual([[accountA, 'birch']]));
+                    await firstAnswer.promise;
+                    if (heldPoolIsExhausted) pool = { accountId: null, generation: 2 };
+                    else usedPoolDeleted = true;
+                    await runtime.reconcileConnectedServicesProjection({
+                        source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
+                        connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
+                    });
+                    const refusal = heldPoolIsExhausted ? 'no_eligible_member'
+                        : 'connected_service_auth_group_authority_group_missing';
+                    expect(input.readProviderInputAdmission()).toMatchObject({ kind: 'action_required', serviceId, groupId });
+                    if (!choiceBeforeInput) {
+                        pending.push('cedar');
+                        stayAfterAnswer.resolve();
+                        await expect(waitingForPool.promise).resolves.toMatchObject({ code: refusal });
+                    }
+                    expect(vendor.mock.calls).toEqual([[accountA, 'birch']]);
+                    if (stopsHeldInput) {
+                        inputAbort.abort();
+                        inputAbort = new AbortController();
+                        await vi.waitFor(() => expect(observeProviderInputSettlement).toHaveBeenCalledWith(
+                            expect.objectContaining({ localId: 'cedar', kind: 'rejected_before_effect', diagnostic: expect.objectContaining({ code: 'input_stopped_before_read' }) }),
+                        ));
+                    } else if (!choiceBeforeInput) {
+                        pending.push('dogwood');
+                    }
+                    const handlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                    const result = await handlers.handleSessionConnectedServiceAuthSwitch!({
+                        sessionId, agentId: agent,
+                        bindings: choosesAnotherPool ? { v: 2, bindingsByServiceId: {
+                            [serviceId]: { source: 'connected', selection: 'group', groupId: otherGroupId, profileId: accountB },
+                        } } : pinnedBindings(accountB),
+                    }, stopInput.signal);
+                    expect(result).toMatchObject({ ok: true, action: 'hot_applied' });
+                    expect(codexLogins).toEqual([accountB]);
+                    if (choiceBeforeInput) {
+                        expect(pending).toEqual([]);
+                        pending.push('cedar', 'dogwood');
+                        stayAfterAnswer.resolve();
+                    }
+                    expect(input.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+                    if (stopsHeldInput) {
+                        expect(vendor.mock.calls).toEqual([[accountA, 'birch']]);
+                        queue.pushImmediate({ text: 'dogwood', localId: 'dogwood' }, { permissionMode: 'default' });
+                        await vi.waitFor(() => expect(vendor.mock.calls).toEqual([[accountA, 'birch'], [accountB, 'dogwood']]));
+                    } else {
+                        await vi.waitFor(() => expect(vendor.mock.calls).toEqual([
+                            [accountA, 'birch'], [accountB, 'cedar'], [accountB, 'dogwood'],
+                        ]));
+                    }
+                } finally {
+                    loopAbort.abort();
+                    inputAbort.abort();
+                    stayAfterAnswer.resolve();
+                    await loop;
+                }
+                return;
+            }
+            if (deletedSibling) {
+                const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');
+                const { adoptSessionsFromMarkers } = await import('../reattach');
+                const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+                const markers = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
+                const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-key.json') });
+                const observed = { pid: tracked.pid, processStartTimeMs: tracked.processStartTimeMs!, command: processCommand };
+                await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
+                    readProcessIdentityByPidFn: async () => observed });
+                const marker = await markers.readSessionMarker(tracked.trackingKey);
+                if (!marker) throw new Error('Missing Pi runner marker');
+                const publishModel = (modelId: string, version: number) => fetchSessionByIdCompatMock.mockResolvedValue({
+                    ...sessionRecord(sessionId), metadataVersion: version,
+                    metadata: JSON.stringify({ connectedServices: bindings,
+                        modelSelectionIntentV2: nativeChoice(modelId, version),
+                    }),
+                });
+                publishModel(openAiModel, 1);
+                const first = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                expect(first?.message).toBe('birch');
+                vendor(accountA, first!.message);
+                const notify = (owner: typeof runtime, services = [service]) => owner.reconcileConnectedServicesProjection({
+                    source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
+                    connectedServiceRefs: services, ...emptyConnectedServicesProjection,
+                });
+                let recovered = runtime;
+                let adopted: TrackedSession | undefined = tracked;
+                let applyMove: () => Promise<void>;
+                if (moveWhileLive) {
+                    siblingDeleted = true;
+                    await notify(runtime, [siblingService]);
+                    pool = { accountId: accountB, generation: 2 };
+                    applyMove = () => notify(runtime);
+                } else {
+                    await runtime.stopControlServer();
+                    siblingDeleted = true;
+                    if (moveWhileAway) pool = { accountId: accountB, generation: 2 };
+                    const retained = new Map<SessionTrackingKey, TrackedSession>();
+                    await adoptSessionsFromMarkers({
+                        markers: [marker], trackedSessionsByKey: retained, deviceLocalSecretStorage,
+                        happyProcesses: [{ pid: tracked.pid, command: processCommand, type: 'daemon-spawned-session' }],
+                        processIdentityByPid: new Map([[tracked.pid, observed]]),
+                    });
+                    adopted = retained.get(tracked.trackingKey);
+                    expect(adopted?.reattachedFromDiskMarker).toBe(true);
+                    expect(JSON.parse(adopted?.spawnOptions?.environmentVariables?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]'))
+                        .toContainEqual(siblingSelection);
+                    recoveredDuringAnswer = await startRuntime(retained, new ConnectedServiceRuntimeRegistry(), accounts.activatePurposeBindings);
+                    recovered = recoveredDuringAnswer;
+                    await recovered.initializeReattachedSessions();
+                    const catchUp = () => recovered.reconcileReattachedConnectedServiceCredentialProjection();
+                    if (!moveWhileAway) {
+                        await catchUp();
+                        pool = { accountId: accountB, generation: 2 };
+                    }
+                    applyMove = moveWhileAway ? catchUp : () => notify(recovered);
+                }
+                siblingCredentialReads.length = 0;
+                pending.push('after move');
+                const move = applyMove().then(
+                    () => ({ status: 'settled' as const }),
+                    (error: Error) => ({ status: 'failed' as const, error: error.message }),
+                );
+                const outcome = await Promise.race([move, exit.promise.then(() => ({ status: 'runner exited' as const }))]);
+                if (outcome.status === 'runner exited') {
+                    await recovered.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                    expect(await move).toEqual({ status: 'settled' });
+                    expect(await replacementInput.promise).toBe(true);
+                    expect(ConnectedServiceBindingsV2Schema.parse(replacements[0]?.connectedServices).bindingsByServiceId[siblingServiceId])
+                        .toEqual(bindings.bindingsByServiceId[siblingServiceId]);
+                } else if (adopted) {
+                    const admission = await authorizeRetainedTurn('after move', 2, adopted);
+                    if (admission.ok && admission.result.kind === 'turn.admission' && admission.result.status === 'admitted'
+                        && predecessor.consumer.readProviderInputAdmission().kind === 'admitted') {
+                        const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                        if (next) vendor(accountA, next.message);
+                    }
+                    console.info('Pi runner after Home move', outcome, admission);
+                }
+                expect(vendor.mock.calls).toEqual([[accountA, 'birch'], [accountB, 'after move']]);
+                expect(siblingCredentialReads).toEqual([]);
+                const piAuth = replacementPiAuth;
+                if (!piAuth) throw new Error('Missing replacement Pi launch auth');
+                const { preparePiQualifiedConnectedAccounts } = await import('../../../../../packages/plugins/pi/src/agent/runtime/qualifiedConnectedAccounts');
+                const { createStablePluginConnectedAccountsHost } = await import('@/plugins/runtime/invocation/services/connectedAccounts');
+                const accountHost = createStablePluginConnectedAccountsHost(accounts);
+                onTestFinished(() => accountHost.retire());
+                const { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } =
+                    await import('../connectedServices/requestAuth/agentPurposeDeclarations');
+                const authorizedPurposes = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+                    agentId: agent, contributions: plugins.contributes, catalogEntry: plugins.contributes.catalogEntriesById.pi,
+                })?.authorizedPurposes;
+                const { startPiPoolVendor } = await import('./piPoolMoveVendor.test-support');
+                const pi = await startPiPoolVendor({
+                    initialProvider: 'openai', providerIds: ['openai', 'anthropic'],
+                    async prepare(_root, agentDir) {
+                        const connectedAccounts = accountHost.bind({
+                            plugin: { id: 'happier.agent.pi', version: '1.0.0' },
+                            contribution: { id: 'pi', qualifiedId: agentTargetKey },
+                            session: { id: sessionId }, occurrenceId: 'pi-replacement', correlationId: 'pi-replacement',
+                            surface: 'agent', signal: stopInput.signal, retirementSignal: stopInput.signal, isOccurrenceCurrent: () => true,
+                        }, (authorizedPurposes ?? []).map(scope => ({
+                            ...scope, purpose: scope.purpose.purpose, operations: ['use' as const],
+                        })), { exactPurposeBindingSubjectId: piAuth.subjectId });
+                        const material = await preparePiQualifiedConnectedAccounts({
+                            launchEnvironment: { values: { ...piAuth.environment, PI_CODING_AGENT_DIR: agentDir }, unset: [] },
+                            context: { signal: stopInput.signal, services: { connectedAccounts } },
+                        });
+                        onTestFinished(() => material.dispose());
+                    },
+                });
+                onTestFinished(() => pi.close());
+                expect(replacementMessage).toBe('after move');
+                await pi.send(replacementMessage!);
+                expect(pi.requests).toEqual([
+                    { prompt: 'after move', authorization: 'Bearer ' + fixtureKey(accountB), accountId: null },
+                ]);
+                expect(siblingCredentialReads).toEqual([]);
+                return;
+            }
             if (accountChangeWake) {
                 resetInMemoryAccountSettingsContextForTests();
                 onTestFinished(resetInMemoryAccountSettingsContextForTests);
                 getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
                 setActiveAccountSettingsSnapshot({
-                    scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
+                    scopeKey: resolveAccountSettingsScopeKey({ token: 'token-daemon' }), source: 'network', settingsVersion: 1,
                     loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
                 });
                 const client = new ApiMachineClient('token-daemon', {
@@ -22159,6 +23096,309 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             const lifecycle = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].handleConnectedServiceTurnLifecycle!;
             const inFlight = { sessionId, turnId: 'preceding-turn' };
+            if (manualLeavesShare || stoppedOwnToLent) {
+                const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
+                const { registerMachineRpcHandlers } = await import('@/api/machine/rpcHandlers');
+                const { createCliControlActionDeps } = await import('@/session/services/cliControlActionDeps');
+                const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+                const { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } =
+                    await import('@happier-dev/protocol/actions/actionIds');
+                const handlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                const control = createDaemonControlApp({ ...handlers, controlToken: 'control' });
+                onTestFinished(() => control.close());
+                const address = new URL(await control.listen({ host: '127.0.0.1', port: 0 }));
+                const state = vi.spyOn(daemonPersistence, 'readDaemonState').mockResolvedValue({
+                    pid: process.pid, httpPort: Number(address.port), controlToken: 'control',
+                    startedAt: Date.now(), startedWithCliVersion: 'test',
+                });
+                onTestFinished(() => { state.mockRestore(); });
+                const machineId = 'machine-claude-hand-move';
+                const machine = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain',
+                    authorizeRequest: async () => ({ ok: true }) });
+                registerMachineRpcHandlers({ rpcHandlerManager: machine, handlers: {
+                    spawnSession: async () => { throw new Error('The Action must reach the running Session'); },
+                    stopSession: async () => false, requestShutdown() {},
+                } });
+                const deps = createCliControlActionDeps({ token: fixtureCredentials.token, sessionId, mode: 'plain', ctx: null }, {
+                    callMachineAction: ({ machineId, method, request }) => machine.handleRequest({
+                        method: `${machineId}:${method}`, params: request,
+                        authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+                        callerAuthority: 'present_user',
+                    }, undefined, 'authenticated_home_socket'),
+                    readServerFeaturesSnapshot: async () => undefined,
+                    resolveServerRequestHeaders: () => null,
+                    resolveTransportForSession: unexpected,
+                    withProjectHome: operation => operation(),
+                });
+                const cli = createActionExecutor(deps);
+                const notify = accountUsageControlTransport.notifyDaemonConnectedServiceTurnLifecycle;
+                pending.length = 0;
+                if (switchDuringAnswer) {
+                    pending.push('answer in progress');
+                    const first = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                    expect(first?.message).toBe('answer in progress');
+                    expect(await notify({ ...inFlight, event: 'task_started' }))
+                        .toMatchObject({ status: 'continue', turnCustody: { status: 'recorded' } });
+                    await sendCodexInput!(first!.message);
+                }
+                const account = switchesToNonmember ? accountB : accountA;
+                const lentPoolChoice = { v: 2 as const, bindingsByServiceId: {
+                    [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId },
+                } };
+                const choice = stoppedOwnToLent ? lentPoolChoice : switchesToNative ? { v: 2, bindingsByServiceId: {
+                    [serviceId]: { source: 'native' },
+                } } : pinnedBindings(account);
+                if (stoppedSwitch) {
+                    answerPlainAccountCurrentness();
+                    resetInMemoryAccountSettingsContextForTests();
+                    onTestFinished(resetInMemoryAccountSettingsContextForTests);
+                    getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+                    setActiveAccountSettingsSnapshot({
+                        scopeKey: resolveAccountSettingsScopeKey({ token: fixtureCredentials.token }), source: 'network', settingsVersion: 1,
+                        loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
+                    });
+                    updateSessionMetadataWithRetryMock.mockClear();
+                    if (stoppedOwnToLent) {
+                        const originalWrite = updateSessionMetadataWithRetryMock.getMockImplementation()!;
+                        updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }) => ({
+                            version: 2, metadata: stoppedMetadata = await updater(stoppedMetadata),
+                        }));
+                        onTestFinished(() => { updateSessionMetadataWithRetryMock.mockImplementation(originalWrite); });
+                    }
+                }
+                const switched = cli.execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, {
+                    sessionId, machineId, routing: { agentId: agent, selectedServiceId: serviceId, bindings: choice },
+                }, { surface: 'cli', authority: 'present_user' });
+                if (stoppedSwitch) {
+                    const result = await switched;
+                    if (missingRollout || guestSwitch) {
+                        expect(result, JSON.stringify(result)).toMatchObject({ ok: false,
+                            errorCode: 'provider_session_state_unavailable_for_resume',
+                            details: { diagnostics: { uxDiagnostic: {
+                                code: guestSwitch ? 'connected_service_materialization_identity_missing'
+                                    : 'provider_session_state_unavailable_for_resume',
+                            } } },
+                        });
+                        expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+                    } else {
+                        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, action: 'metadata_updated' } });
+                        const writes = await Promise.all(updateSessionMetadataWithRetryMock.mock.results.map(write => write.value));
+                        expect(writes).toContainEqual(expect.objectContaining({ metadata: expect.objectContaining({
+                            connectedServices: choice,
+                        }) }));
+                        if (stoppedOwnToLent) {
+                            const { requestInactiveSessionResume } = await import('@/session/services/requestInactiveSessionResume');
+                            pending.push('first message after reopen');
+                            await expect(requestInactiveSessionResume({
+                                credentials: fixtureCredentials, sessionId, requestId: 'stopped-pool-reopen',
+                                rawSession: sessionRecord(sessionId), metadata: stoppedMetadata,
+                                executionAuthority: 'present_user', spawnSession: runtime.spawnSession,
+                            })).resolves.toEqual({ ok: true });
+                            expect(vendor.mock.calls).toEqual([[sharedCredential.resourceId, 'first message after reopen']]);
+                        }
+                    }
+                    return;
+                }
+                pending.push('first waiting message', 'second waiting message');
+                if (switchDuringAnswer) {
+                    expect(await switched).toMatchObject({ ok: true, result: { ok: true, action: 'restart_requested' } });
+                    expect(runnerLive).toBe(true);
+                    await finishCodexAnswer!();
+                    expect(await notify({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' }))
+                        .toMatchObject({ status: 'continue' });
+                    predecessor.consumer.releaseInputBatch();
+                }
+                const retired = exit.promise.then(() => 'runner exited');
+                expect(await Promise.race([
+                    retired, switchDuringAnswer ? manualRefusal.promise : switched,
+                ])).toBe('runner exited');
+                await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                expect(await switched).toMatchObject({ ok: true, result: { ok: true, action: 'restart_requested' } });
+                expect(await replacementInput.promise).toBe(true);
+                expect(spawn).toHaveBeenCalledOnce();
+                if (switchesToNative) {
+                    expect(replacements[0]?.observedRespawnVendorResumeId).toEqual({
+                        agentTargetKey: 'agent:happier.agent.codex/codex', value: codexResumeId,
+                    });
+                }
+                expect(vendor.mock.calls).toEqual([
+                    ...(switchDuringAnswer ? [[sharedCredential.resourceId, 'answer in progress']] : []),
+                    [switchesToNative ? 'agent-sign-in' : account, 'first waiting message'],
+                    [switchesToNative ? 'agent-sign-in' : account, 'second waiting message'],
+                ]);
+                expect(codexLogins).toEqual([]);
+                expect(pending).toEqual([]);
+                return;
+            }
+            if (crossesSharedAccount) {
+                resetInMemoryAccountSettingsContextForTests();
+                onTestFinished(resetInMemoryAccountSettingsContextForTests);
+                getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+                setActiveAccountSettingsSnapshot({
+                    scopeKey: resolveAccountSettingsScopeKey({ token: 'token-daemon' }), source: 'network', settingsVersion: 1,
+                    loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
+                });
+                const client = new ApiMachineClient('token-daemon', {
+                    id: 'machine-codex-pool-move', encryptionMode: 'plain',
+                    metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+                });
+                onTestFinished(() => client.shutdown());
+                client.onConnectedServicesProjection(runtime.reconcileConnectedServicesProjection);
+                pending.length = 0;
+                expect(await lifecycle({ ...inFlight, event: 'task_started' })).toMatchObject({ status: 'continue' });
+                await sendCodexInput!('before the pool moves');
+                activeShared = !startsShared;
+                pool = { accountId: accountA, generation: 2 };
+                pending.push('first waiting message', 'second waiting message');
+                accountChangePublished = true;
+                homeRead.mockClear();
+                const retired = exit.promise.then(() => 'runner exit');
+                if (manualPoolBoundary) {
+                    const handlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                    const chosenGroupId = manualChoosesOtherPool ? otherGroupId : groupId;
+                    const choice = { v: 2, bindingsByServiceId: {
+                        [serviceId]: { source: 'connected', selection: 'group', groupId: chosenGroupId },
+                    } } as const;
+                    const deferredFailures: unknown[] = [];
+                    const receivePoolNotice = () => runtime.reconcileConnectedServicesProjection({
+                        ...emptyConnectedServicesProjection,
+                        source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
+                        connectedServiceRefs: [service], onDeferredFailure: error => deferredFailures.push(error),
+                    });
+                    if (manualAfterPoolNotice) {
+                        await receivePoolNotice();
+                        expect(await deferred.promise).toBe('turn boundary');
+                        expect(replacements).toEqual([]);
+                    }
+                    const handChange = handlers.handleSessionConnectedServiceAuthSwitch!({
+                        sessionId, agentId: agent, bindings: choice,
+                    }, stopInput.signal);
+                    expect(await Promise.race([
+                        restartPrepareEntered.promise.then(() => 'preparing'),
+                        handChange,
+                    ])).toBe('preparing');
+                    expect(runnerLive).toBe(true);
+                    await finishCodexAnswer!();
+                    await lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' });
+                    let notice: Promise<void> | undefined;
+                    if (manualBeforePoolNotice) {
+                        onPoolRead = async () => { groupRead.resolve(); };
+                        notice = receivePoolNotice();
+                        void notice.catch(() => undefined);
+                        await Promise.race([groupRead.promise, notice.then(() => {
+                            throw new Error('Pool notice did not reach the active Session');
+                        })]);
+                    }
+                    shareWithdrawn = withdrawBeforeRestart;
+                    releaseRestartPrepare.resolve();
+                    if (withdrawBeforeRestart) await retired;
+                    else expect(await Promise.race([retired, handChange])).toBe('runner exit');
+                    await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                    const manualResult = await handChange;
+                    await notice;
+                    expect(deferredFailures).toEqual([]);
+                    if (withdrawBeforeRestart) {
+                        const failure = manualResult.ok ? await withdrawal.promise : manualResult;
+                        expect(failure).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed' });
+                        expect(vendor.mock.calls).toEqual([[accountA, 'before the pool moves']]);
+                        expect(pending).toEqual(['first waiting message', 'second waiting message']);
+                        expect(spawn).toHaveBeenCalledOnce();
+                        return;
+                    }
+                    expect(manualResult).toMatchObject({ ok: true, action: 'restart_requested' });
+                    expect(await replacementInput.promise).toBe(true);
+                    expect(replacements).toEqual([expect.objectContaining({ existingSessionId: sessionId,
+                        connectedServices: { v: 2, bindingsByServiceId: {
+                            [serviceId]: { source: 'connected', selection: 'group', groupId: chosenGroupId },
+                        } },
+                    })]);
+                    expect(signals.mock.calls.filter(([pid, signal]) => Math.abs(pid) === tracked.pid && signal === 'SIGTERM'))
+                        .toHaveLength(1);
+                    const account = manualChoosesOtherPool ? manualCredential.resourceId : sharedCredential.resourceId;
+                    expect(vendor.mock.calls).toEqual([
+                        [accountA, 'before the pool moves'], [account, 'first waiting message'], [account, 'second waiting message'],
+                    ]);
+                    expect(pending).toEqual([]);
+                    expect(codexLogins).toEqual([]);
+                    return;
+                }
+                if (sharedSwitchAcrossRestart) {
+                    const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');
+                    const { adoptSessionsFromMarkers } = await import('../reattach');
+                    const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+                    const markers = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
+                    const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-key.json') });
+                    const observed = { pid: tracked.pid, processStartTimeMs: tracked.processStartTimeMs!, command: processCommand };
+                    await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
+                        readProcessIdentityByPidFn: async () => observed });
+                    await finishCodexAnswer!();
+                    await lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' });
+                    await runtime.stopControlServer();
+                    const marker = await markers.readSessionMarker(tracked.trackingKey);
+                    if (!marker) throw new Error('Expected the accepted runner marker');
+                    const reattached = new Map<SessionTrackingKey, TrackedSession>();
+                    await adoptSessionsFromMarkers({ markers: [marker], trackedSessionsByKey: reattached, deviceLocalSecretStorage,
+                        happyProcesses: [{ pid: tracked.pid, command: processCommand, type: 'daemon-spawned-session' }],
+                        processIdentityByPid: new Map([[tracked.pid, observed]]) });
+                    expect(reattached.get(tracked.trackingKey)?.spawnOptions?.teamCredentialBindings)
+                        .toEqual(tracked.spawnOptions?.teamCredentialBindings);
+                    const reattachedOptions = reattached.get(tracked.trackingKey)?.spawnOptions;
+                    expect(reattachedOptions?.connectedServiceMaterializationIdentityV1).toEqual(connectedServiceMaterializationIdentity);
+                    const { readConnectedServiceChildSelectionsFromEnv } = await import('../connectedServices/connectedServiceChildEnvironment');
+                    expect(readConnectedServiceChildSelectionsFromEnv(reattachedOptions?.environmentVariables ?? {})?.get(githubId))
+                        .toMatchObject({ kind: 'profile', profileId: github.profileId, credentialRevision: githubRevision });
+                    const recoveredRegistry = new ConnectedServiceRuntimeRegistry();
+                    const recovered = recoveredDuringAnswer = await startRuntime(reattached, recoveredRegistry);
+                    await recovered.initializeReattachedSessions();
+                    const reconciliation = recovered.reconcileReattachedConnectedServiceCredentialProjection();
+                    expect(await Promise.race([retired, reconciliation.then(() => 'reconciled')])).toBe('runner exit');
+                    const recoveredTarget = recoveredRegistry.getBySessionId(sessionId);
+                    expect(recoveredTarget?.connectedServicesBindingsRaw.bindingsByServiceId?.[serviceId])
+                        .toEqual({ source: 'connected', selection: 'group', groupId });
+                    expect(recoveredTarget?.activeBindings).toEqual([
+                        expect.objectContaining({ serviceId: githubId, profileId: github.profileId,
+                            credentialRevision: githubRevision }),
+                    ]);
+                    await recovered.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                    await reconciliation;
+                    expect(await replacementInput.promise).toBe(true);
+                    expect(replacements[0]?.connectedServices).toMatchObject({ bindingsByServiceId: { [githubId]: github } });
+                    expect(vendor.mock.calls).toEqual([[sharedCredential.resourceId, 'before the pool moves'],
+                        [accountA, 'first waiting message'], [accountA, 'second waiting message']]);
+                    expect(pending).toEqual([]);
+                    return;
+                }
+                await client['syncChangesOnConnect']({ reason: 'live' });
+                expect(homeRead).toHaveBeenCalledWith(expect.stringContaining('/v2/changes?'), expect.anything());
+                expect(homeRead).toHaveBeenCalledWith(expect.stringContaining('/v4/connect/qualified/group?'), expect.anything());
+                if (sharedSwitchWithRun) expect(await Promise.race([childObserved.promise, retired])).toBe('Run observed');
+                expect(runnerLive).toBe(true);
+                expect(pending).toEqual(['first waiting message', 'second waiting message']);
+                await finishCodexAnswer!();
+                await lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' });
+                if (sharedSwitchWithRun) {
+                    expect(runnerLive).toBe(true);
+                    expect(pending).toEqual(['first waiting message', 'second waiting message']);
+                    await retainExecutionRunState({
+                        ...child, status: 'succeeded', finishedAtMs: 2,
+                        inputTurns: { occurrenceId: child.inputTurns.occurrenceId,
+                            last: { ...child.inputTurns.current, state: 'completed' } },
+                    });
+                }
+                expect(await retired).toBe('runner exit');
+                await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                expect(await replacementInput.promise).toBe(true);
+                expect(replacements[0]).toMatchObject({ existingSessionId: sessionId, connectedServices: bindings });
+                expect(spawn).toHaveBeenCalledOnce();
+                expect(vendor.mock.calls).toEqual([
+                    [startsShared ? sharedCredential.resourceId : accountA, 'before the pool moves'],
+                    [startsShared ? accountA : sharedCredential.resourceId, 'first waiting message'],
+                    [startsShared ? accountA : sharedCredential.resourceId, 'second waiting message'],
+                ]);
+                expect(pending).toEqual([]);
+                expect(codexLogins).toEqual([]);
+                return;
+            }
             let readClaudeVendorAccount: (() => Promise<string>) | undefined;
             if (sharedClaudeHome) {
                 const { readCurrentCatalogHook } = await import('@/agent/catalog/runtimeEntry');
@@ -22201,6 +23441,60 @@ describe('startDaemonSessionControlRuntime', () => {
                 pending.length = 0;
                 await sendNativePrompt('before pool move', 1);
 
+                if (testingRunnerClear) {
+                    const { buildConnectedServiceAuthGroupCommittedGenerationFact } =
+                        await import('../connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome');
+                    pool = { accountId: accountB, generation: 2 };
+                    const result = await runtime.consumeCommittedAuthGroupGeneration({
+                        committedGeneration: buildConnectedServiceAuthGroupCommittedGenerationFact({
+                            decisionId: 'claude-runner-clear',
+                            provenance: 'hard_limit',
+                            decisionCommittedTarget: { serviceId, groupId, profileId: accountB, generation: 2, credentialRevision: revisionB },
+                        }),
+                        switchReason: 'automatic_runtime_failure',
+                        executionAuthority: 'runtime_recovery',
+                        sessions: [sessionId, peerSessionId].map(sessionId => ({
+                            sessionId, activity: 'live', fromProfileId: accountA, applicationOwnerId: agent,
+                        })),
+                    });
+                    expect(result).toMatchObject({
+                        acknowledgeable: false,
+                        appliedSessionCount: 1,
+                        resultsBySessionId: {
+                            [sessionId]: { reconciliationDisposition: 'converged' },
+                            [peerSessionId]: lostRunnerClear
+                                ? { reconciliationDisposition: 'failed', errorCode: 'provider_adoption_clear_failed', pendingRecorded: true }
+                                : { reconciliationDisposition: 'superseded_after_apply', errorCode: 'provider_adoption_clear_superseded' },
+                        },
+                    });
+                    expect(peerClearEpochs).toHaveLength(1);
+                    const [epochId] = peerClearEpochs;
+                    expect(peerRunner!.consumer.readProviderInputAdmission()).toMatchObject({
+                        reason: 'generation_pending', epochId: lostRunnerClear ? epochId : 'newer-epoch',
+                    });
+                    expect(predecessor.consumer.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+                    await sendNativePrompt('healthy sibling keeps working', 2);
+                    expect(vendor.mock.calls).toEqual([[accountA, 'before pool move'], [accountB, 'healthy sibling keeps working']]);
+                    if (lostRunnerClear) {
+                        if (renewsBeforeClear) {
+                            expect(registry.getBySessionId(peerSessionId)?.activeBindings).toEqual(expect.arrayContaining([
+                                expect.objectContaining({ serviceId, groupId, profileId: accountB, groupGeneration: 2, credentialRevision: initialRevisionB }),
+                            ]));
+                            const signedInB = signedInCredentials.get(accountB)!;
+                            expect(signedInB.credentialRevision).toBe(initialRevisionB);
+                            revisionB = 'csr_dddddddddddddddddddddd';
+                            signedInCredentials.set(accountB, QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...signedInB, credentialRevision: revisionB }));
+                        }
+                        await runtime.reconcileConnectedServicesProjection({
+                            source: 'reconnect', executionAuthority: 'passive_projection', signal: stopInput.signal,
+                            connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
+                        });
+                        expect(peerClearEpochs).toEqual([epochId, epochId]);
+                        expect(peerRunner!.consumer.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+                    }
+                    expect(spawn).not.toHaveBeenCalled();
+                    return;
+                }
                 if (automaticSignInMove) {
                     const { handleConnectedServiceRuntimeAuthFailureForSession } = await vi.importActual<
                         typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession')
@@ -22241,7 +23535,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     onTestFinished(resetInMemoryAccountSettingsContextForTests);
                     getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
                     setActiveAccountSettingsSnapshot({
-                        scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
+                        scopeKey: resolveAccountSettingsScopeKey({ token: 'token-daemon' }), source: 'network', settingsVersion: 1,
                         loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
                     });
                     const client = new ApiMachineClient('token-daemon', {
@@ -22333,7 +23627,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         version: saved.metadataVersion + 1,
                         metadata: await updater(JSON.parse(saved.metadata)),
                     }));
-                    onTestFinished(() => updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata));
+                    onTestFinished(() => { updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata); });
                 }
                 await runtime.stopControlServer();
 
@@ -22368,6 +23662,22 @@ describe('startDaemonSessionControlRuntime', () => {
                 }
                 const recovered = recoveredDuringAnswer = await startRuntime(reattached, new ConnectedServiceRuntimeRegistry(),
                     pinnedReattach ? accounts.activatePurposeBindings : undefined);
+                if (scenario === 'pinned choice after daemon replacement: a retained runtime snapshot already shows saved B') {
+                    const { refreshTrackedSessionsRuntimeSnapshot } = await import('../sessions/runtimeSnapshot/respawn');
+                    const live = reattached.get(tracked.trackingKey)!;
+                    // Opening an already-running Session can refresh its resume options before replay.
+                    await refreshTrackedSessionsRuntimeSnapshot({
+                        sessionId, incomingOptions: live.spawnOptions!, trackedSessions: reattached.values(),
+                        readPersistedSessionMetadata: async () => JSON.parse(homeChoice(accountB, 2).metadata),
+                    });
+                    expect(live).toMatchObject({
+                        reattachedFromDiskMarker: true,
+                        spawnOptions: { connectedServices: pinnedBindings(accountB), connectedServicesUpdatedAt: 2 },
+                    });
+                    const { readConnectedServiceChildSelectionsFromEnv } = await import('../connectedServices/connectedServiceChildEnvironment');
+                    expect(readConnectedServiceChildSelectionsFromEnv(live.spawnOptions!.environmentVariables!)?.get(serviceId))
+                        .toMatchObject({ kind: 'profile', profileId: accountA });
+                }
                 await recovered.initializeReattachedSessions();
                 const reconciliation = recovered.reconcileReattachedConnectedServiceCredentialProjection();
                 const settled = reconciliation.then(() => 'reconciled', (error: Error) => error.message);
@@ -22632,6 +23942,101 @@ describe('startDaemonSessionControlRuntime', () => {
                     })).toBeTruthy();
                 };
             }
+            if (reattachesHotAccount) {
+                const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');
+                const { adoptSessionsFromMarkers } = await import('../reattach');
+                const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+                const markers = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
+                const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-key.json') });
+                const observed = { pid: tracked.pid, processStartTimeMs: tracked.processStartTimeMs!, command: processCommand };
+                await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
+                    readProcessIdentityByPidFn: async () => observed });
+                const restoreMarkerRead = readSessionMarkerMock.getMockImplementation()!;
+                readSessionMarkerMock.mockImplementation(markers.readSessionMarker);
+                onTestFinished(() => { readSessionMarkerMock.mockImplementation(restoreMarkerRead); });
+                let saved = { connectedServices: bindings, connectedServicesUpdatedAt: 1 };
+                fetchSessionByIdCompatMock.mockImplementation(async () => ({
+                    ...sessionRecord(sessionId), metadata: JSON.stringify(saved),
+                }));
+                const writeMetadata = updateSessionMetadataWithRetryMock.getMockImplementation()!;
+                updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }) => {
+                    saved = { ...saved, ...await updater(saved) };
+                    return { version: 2, metadata: saved };
+                });
+                onTestFinished(() => { updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata); });
+                const first = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                expect(first?.message).toBe('birch');
+                await sendCodexInput!(first!.message);
+                await finishCodexAnswer!();
+                if (reattachesHotProfile) {
+                    const handlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                    const rename = vi.mocked(filesystem.rename);
+                    const realRename = rename.getMockImplementation()!;
+                    let markerWriteFailures = 0;
+                    if (hotMarkerWriteFails) {
+                        rename.mockImplementation(async (source, destination) => {
+                            if (basename(String(destination)) === `${tracked.trackingKey}.json`) {
+                                markerWriteFailures += 1;
+                                throw Object.assign(new Error('fixture marker write failure'), { code: 'EIO' });
+                            }
+                            await realRename(source, destination);
+                        });
+                    }
+                    const recovery = vi.mocked(runSelectionPostSwitchRecovery);
+                    const priorRecoveryCalls = recovery.mock.calls.length;
+                    const result = await handlers.handleSessionConnectedServiceAuthSwitch!({
+                        sessionId, agentId: agent, bindings: pinnedBindings(accountB),
+                    }, stopInput.signal).finally(() => {
+                        if (hotMarkerWriteFails) rename.mockImplementation(realRename);
+                    });
+                    if (hotMarkerWriteFails) expect(markerWriteFailures).toBe(1);
+                    expect(result).toMatchObject({ ok: true, action: 'hot_applied' });
+                    if (hotMarkerWriteFails) {
+                        expect(codexLogins).toEqual([accountB]);
+                        expect(recovery.mock.calls.slice(priorRecoveryCalls)).toEqual([[expect.objectContaining({
+                            sessionId, action: 'hot_applied',
+                        })]]);
+                        return;
+                    }
+                } else {
+                    pool = { accountId: accountB, generation: 2 };
+                    await runtime.reconcileConnectedServicesProjection({
+                        source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
+                        connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
+                    });
+                }
+                expect(codexLogins).toEqual([accountB]);
+                const priorSwitchEvents = hotSwitchEvents.slice();
+                await runtime.stopControlServer();
+                const marker = await markers.readSessionMarker(tracked.trackingKey);
+                expect(marker).not.toBeNull();
+                const reattached = new Map<SessionTrackingKey, TrackedSession>();
+                await adoptSessionsFromMarkers({
+                    markers: [marker!], trackedSessionsByKey: reattached, deviceLocalSecretStorage,
+                    happyProcesses: [{ pid: tracked.pid, command: processCommand, type: 'daemon-spawned-session' }],
+                    processIdentityByPid: new Map([[tracked.pid, observed]]),
+                });
+                const live = reattached.get(tracked.trackingKey)!;
+                expect(live).toMatchObject({ reattachedFromDiskMarker: true, pid: tracked.pid });
+                const recovered = recoveredDuringAnswer = await startRuntime(reattached, new ConnectedServiceRuntimeRegistry(),
+                    accounts.activatePurposeBindings);
+                pending.push('cedar');
+                await recovered.initializeReattachedSessions();
+                await recovered.reconcileReattachedConnectedServiceCredentialProjection();
+                await expect(authorizeRetainedTurn('cedar', 2, live, true)).resolves.toMatchObject({
+                    ok: true, result: { status: 'admitted' },
+                });
+                const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                expect(next?.message).toBe('cedar');
+                await sendCodexInput!(next!.message);
+                await finishCodexAnswer!();
+                expect(vendor.mock.calls).toEqual([[accountA, 'birch'], [accountB, 'cedar']]);
+                expect(codexLogins).toEqual([accountB]);
+                expect(hotSwitchEvents).toEqual(priorSwitchEvents);
+                expect(spawn).not.toHaveBeenCalled();
+                expect(pending).toEqual([]);
+                return;
+            }
             if (scenario !== 'unchanged during reattachment') {
                 pool = { accountId: scenario === 'empty during reattachment' ? null : accountB, generation: 2 };
             }
@@ -22648,7 +24053,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
                 getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
                 setActiveAccountSettingsSnapshot({
-                    scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
+                    scopeKey: resolveAccountSettingsScopeKey({ token: 'token-daemon' }), source: 'network', settingsVersion: 1,
                     loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
                 });
                 const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
@@ -23038,16 +24443,12 @@ describe('startDaemonSessionControlRuntime', () => {
             await settlement;
             expect(spawn).toHaveBeenCalledOnce();
             if (piRecovery) {
-                const options = await replacementOptions.promise;
-                const selection = JSON.parse(options.environmentVariables?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
-                expect(selection).toMatchObject({ activeProfileId: accountB, generation: 2 });
-                const { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } = await import('../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn');
-                const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
-                    agentId: agent, bindings: ConnectedServiceBindingsV2Schema.parse(options.connectedServices), contributions: plugins.contributes,
-                });
+                const { options, auth, qualifiedPurposeBindingSnapshot: snapshot } = await piLaunch.promise;
+                expect(selectionFromEnvironment(auth?.env)).toMatchObject({ activeProfileId: accountB, generation: 2 });
                 if (!snapshot) throw new Error('Missing Pi Connected Account purposes');
                 const purposeLease = accounts.activateSessionPurposeBindings({ sessionId, ...snapshot });
                 onTestFinished(() => purposeLease.dispose());
+                await auth?.materializationPurposeLease?.dispose();
                 const pi = plugins.agentRuntimesByAgentId.get(agent)?.sessionRunnerFactoryBinding;
                 if (!pi) throw new Error('Missing Pi Session runner binding');
                 const { createPiAgentRuntime } = await import('../../../../../packages/plugins/pi/src/agent/runtime/engine');
@@ -23164,7 +24565,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 processIdentityByPid: new Map([[replacementPid, observedIdentity]]),
             });
             expect(reattached.get(key)?.reattachedFromDiskMarker).toBe(true);
-            expect(JSON.parse(reattached.get(key)?.spawnOptions?.environmentVariables?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0])
+            expect(selectionFromEnvironment(reattached.get(key)?.spawnOptions?.environmentVariables))
                 .toMatchObject({ activeProfileId: accountB, generation: 2, credentialRevision: revisionB });
 
             applyConnectedServiceAuthGenerationToTrackedSessionMock.mockImplementationOnce(application.applyConnectedServiceAuthGenerationToTrackedSession);
@@ -23192,6 +24593,7 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(vendor.mock.calls).toEqual([[accountB, 'birch'], [accountA, 'cedar']]);
             expect(pending).toEqual([]);
         } finally {
+            releaseRestartPrepare.resolve();
             terminalReceipt.resolve();
             releaseGroupRead.resolve();
             await unregisterPredecessorSecrets?.();
@@ -23211,31 +24613,48 @@ describe('startDaemonSessionControlRuntime', () => {
         'duplicate notification', 'first application fails', 'pool empty', 'same account renewed',
         'missed during disconnect', 'missed before reattachment', 'lent member active at reconnect',
         'Home unavailable at qualified lookup', 'Home unavailable at profile lookup',
+        'Pi unused pool deleted while away', 'Pi used pool deleted while away',
+        'Pi unused pool deleted while live', 'Pi used pool moves alone',
     ] as const)(
-    'applies a qualified OpenAI pool change from Home to an already-running Copilot (%s)', async (scenario) => {
-        await serveBundledAgents('happier.agent.copilot');
-        const { OPENAI_CONNECTED_ACCOUNT_SERVICE: service } = await import('@happier-dev/plugin-sdk/connected-accounts');
+    'applies a qualified OpenAI pool change from Home to an already-running Session (%s)', async (scenario) => {
+        const pi = scenario.startsWith('Pi ');
+        const livePi = scenario === 'Pi unused pool deleted while live';
+        const usedPoolDeleted = scenario === 'Pi used pool deleted while away';
+        const secondPool = pi && scenario !== 'Pi used pool moves alone';
+        const agent = pi ? 'pi' : 'copilot';
+        await serveBundledAgents(`happier.agent.${agent}`);
+        const { OPENAI_CONNECTED_ACCOUNT_SERVICE: service, CLAUDE_CONNECTED_ACCOUNT_SERVICE: unusedService } =
+            await import('@happier-dev/plugin-sdk/connected-accounts');
+        const unusedServiceId = buildQualifiedPluginContributionKey(unusedService);
+        const unusedGroupId = 'alternate';
         const serviceId = buildQualifiedPluginContributionKey(service);
         const groupId = 'two-keys';
         const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
-        const sessionId = 'copilot-pool-session';
+        const sessionId = pi ? 'pi-pool-session' : 'copilot-pool-session';
         const bindings = { v: 2 as const, bindingsByServiceId: {
             [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId, profileId: 'oaA01' },
+            ...(secondPool ? { [unusedServiceId]: {
+                source: 'connected' as const, selection: 'group' as const, groupId: unusedGroupId, profileId: 'other',
+            } } : {}),
         } };
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(7788), startedBy: 'daemon', happySessionId: sessionId, pid: 7788,
+            ...(pi && !livePi ? { reattachedFromDiskMarker: true } : {}),
             spawnOptions: {
                 directory: '/tmp/workspace-copilot-pool',
-                backendTarget: { kind: 'backend', backendId: 'copilot', sourceKind: 'built_in' },
+                backendTarget: { kind: 'backend', backendId: agent, sourceKind: 'built_in' },
                 connectedServices: bindings,
                 connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
                 environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
                     kind: 'group', serviceId, groupId, activeProfileId: 'oaA01', fallbackProfileId: 'oaA01', generation: 1,
-                }]) },
+                }, ...(secondPool ? [{
+                    kind: 'group', serviceId: unusedServiceId, groupId: unusedGroupId,
+                    activeProfileId: 'other', fallbackProfileId: 'other', generation: 1,
+                }] : [])]) },
             },
         };
         const registry = new ConnectedServiceRuntimeRegistry();
-        const runtime = await startDaemonSessionControlRuntime({
+        const startRuntime = (registry: ConnectedServiceRuntimeRegistry, tracked: TrackedSession) => startDaemonSessionControlRuntime({
             machineId: 'machine-copilot-pool', credentials: { token: 'token-daemon', encryption: null },
             api: {} as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
@@ -23246,6 +24665,16 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
+        const runtime = await startRuntime(registry, tracked);
+        if (pi) {
+            fetchSessionByIdCompatMock.mockResolvedValue({
+                id: sessionId, metadataVersion: 1, encryptionMode: 'plain',
+                metadata: JSON.stringify({ modelSelectionIntentV2: { v: 2, updatedAt: 1,
+                    ref: { source: 'native', agentTargetKey: 'agent:happier.agent.pi/pi', modelId: 'openai/gpt-5.4' },
+                } }),
+            });
+        }
+        let changed = !pi;
         const lentMemberActive = scenario === 'lent member active at reconnect';
         const outageAtStartup = scenario === 'Home unavailable at profile lookup' ? 'profile'
             : scenario === 'Home unavailable at qualified lookup' ? 'qualified' : null;
@@ -23258,23 +24687,33 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             if (String(url).includes('/v4/connect/qualified/accounts?')) {
                 if (unavailableHomeRead === 'qualified') throw connectionRefused();
-                return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-                    accounts: ['oaA01', 'oaB02'].map(accountId => ({ ref: { service, accountId }, status: 'connected',
+                const alternate = new URL(String(url)).searchParams.get('service')?.includes(unusedService.pluginId);
+                const requestedService = alternate ? unusedService : service;
+                return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service: requestedService,
+                    accounts: (alternate ? ['other'] : ['oaA01', 'oaB02']).map(accountId => ({
+                        ref: { service: requestedService, accountId }, status: 'connected',
                         authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision,
                         configurationReady: true, configurationRevision: null, scopes: [] })),
                 }) };
             }
             if (!String(url).includes('/v4/connect/qualified/group?')) return { status: 404, data: null };
+            const alternate = JSON.parse(new URL(String(url)).searchParams.get('group') ?? '{}').groupId === unusedGroupId;
+            if (pi && changed && (alternate ? !usedPoolDeleted : usedPoolDeleted)) {
+                return { status: 404, data: { error: 'connect_group_not_found' } };
+            }
+            const requestedGroup = alternate ? unusedGroupId : groupId;
+            const requestedService = alternate ? unusedService : service;
+            const accountIds = alternate ? ['other'] : ['oaA01', 'oaB02'];
             return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
-                v: 1, ref: { service, groupId }, incarnation: 'two-keys', displayName: 'OpenAI',
+                v: 1, ref: { service: requestedService, groupId: requestedGroup }, incarnation: 'two-keys', displayName: 'OpenAI',
                 policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
                 activeConnectedAccountId: lentMemberActive || scenario === 'pool empty' ? null
-                    : scenario === 'same account renewed' ? 'oaA01' : 'oaB02',
+                    : alternate ? 'other' : !changed || scenario === 'same account renewed' ? 'oaA01' : 'oaB02',
                 ...(lentMemberActive ? { activeTeamCredentialMemberKey: 'lent-member' } : {}),
-                generation: scenario === 'same account renewed' ? 1 : 2,
+                generation: alternate || !changed || scenario === 'same account renewed' ? 1 : 2,
                 runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 2,
                 members: [
-                    ...['oaA01', 'oaB02'].map((connectedAccountId, priority) => ({
+                    ...accountIds.map((connectedAccountId, priority) => ({
                         v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
                     })),
                     ...(lentMemberActive ? [{
@@ -23286,21 +24725,25 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         answerPlainAccountCurrentness();
         try {
-            if (!outageAtStartup && scenario !== 'missed before reattachment') {
-                registry.registerTarget({ pid: tracked.pid, sessionId, agentId: 'copilot', spawnTrackingKey: tracked.trackingKey,
+            if ((!pi || livePi) && !outageAtStartup && scenario !== 'missed before reattachment') {
+                registry.registerTarget({ pid: tracked.pid, sessionId, agentId: agent, spawnTrackingKey: tracked.trackingKey,
                     connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: tracked.spawnOptions?.environmentVariables,
                     connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
             }
             const holds: string[] = [];
+            const missingPoolHolds: string[] = [];
             vi.mocked(callSessionRpc).mockImplementation(async ({ method, request }) => {
                 expect(method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)).toBe(true);
                 const action = Reflect.get(request as object, 'action');
                 if (action === 'enforce') {
                     const reason = Reflect.get(request as object, 'reason');
                     holds.push(reason);
+                    if (reason === 'group_missing') missingPoolHolds.push(Reflect.get(request as object, 'serviceId'));
                     return { status: 'enforced' };
                 }
-                expect(request).toMatchObject({ action: 'clear', serviceId, groupId, applicationSettled: true });
+                expect(request).toMatchObject(pi
+                    ? { action: 'clear' }
+                    : { action: 'clear', serviceId, groupId, applicationSettled: true });
                 return { status: 'cleared' };
             });
             const applicationEntered = Promise.withResolvers<void>();
@@ -23323,8 +24766,53 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             const notifyHome = () => runtime.reconcileConnectedServicesProjection({
                 source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
-                connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
+                connectedServiceRefs: livePi ? [unusedService, service] : [service], ...emptyConnectedServicesProjection,
             });
+            if (pi) {
+                changed = true;
+                releaseApplication.resolve();
+                if (livePi) await notifyHome();
+                else {
+                    await runtime.initializeReattachedSessions();
+                    await runtime.reconcileReattachedConnectedServiceCredentialProjection();
+                }
+                expect(missingPoolHolds).toEqual(usedPoolDeleted ? [serviceId] : []);
+                if (usedPoolDeleted) {
+                    expect(applications).not.toHaveBeenCalled();
+                    return;
+                }
+                const applied = registry.getBySessionId(sessionId);
+                expect(applied?.activeBindings).toContainEqual(
+                    expect.objectContaining({ serviceId, groupId, profileId: 'oaB02', groupGeneration: 2 }),
+                );
+                await reconnect();
+                expect(applications).toHaveBeenCalledTimes(1);
+                expect(missingPoolHolds).toEqual([]);
+                if (scenario === 'Pi unused pool deleted while away') {
+                    await runtime.stopControlServer();
+                    const nextRegistry = new ConnectedServiceRuntimeRegistry();
+                    const nextRuntime = await startRuntime(nextRegistry, {
+                        ...tracked,
+                        spawnOptions: {
+                            ...tracked.spawnOptions!,
+                            environmentVariables: applied?.connectedServiceSelectionsEnv,
+                        },
+                    });
+                    try {
+                        const reapplied = vi.spyOn(nextRuntime.connectedServiceAuthGroupPreTurnSwitchCoordinator, 'applyCommittedGeneration');
+                        await nextRuntime.initializeReattachedSessions();
+                        await nextRuntime.reconcileReattachedConnectedServiceCredentialProjection();
+                        expect(nextRegistry.getBySessionId(sessionId)?.activeBindings).toContainEqual(
+                            expect.objectContaining({ serviceId, groupId, profileId: 'oaB02', groupGeneration: 2 }),
+                        );
+                        expect(reapplied).not.toHaveBeenCalled();
+                        expect(missingPoolHolds).toEqual([]);
+                    } finally {
+                        await nextRuntime.stopControlServer();
+                    }
+                }
+                return;
+            }
             if (scenario === 'same account renewed') {
                 await expect(notifyHome()).resolves.toBeUndefined();
                 expect(holds).toEqual([]);
@@ -23397,6 +24885,634 @@ describe('startDaemonSessionControlRuntime', () => {
             readGroup.mockRestore();
             await runtime.stopControlServer();
         }
+    });
+
+    it.each(([
+        ['live runner', 'request auth'], ['reattached runner', 'request auth'],
+        ['live runner', 'static keys'], ['reattached runner', 'static keys'],
+        ['live runner', 'deleted static pool'], ['live runner', 'deleted static pool with unavailable admission RPC'], ['live runner', 'used static pool moves'], ['live runner', 'both static pools move'],
+        ['live runner', 'static pools stay put'], ['live runner', 'other static pool moves'],
+        ['live runner', 'used static pool moves while other model active'],
+    ] as const))(
+    'Pi uses the current member of the newly selected model pool (%s, %s)', async (lifecycle, auth) => {
+        const { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, CLAUDE_CONNECTED_ACCOUNT_SERVICE,
+            OPENAI_CONNECTED_ACCOUNT_SERVICE, OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } =
+            await import('@happier-dev/plugin-sdk/connected-accounts');
+        const { readQualifiedConnectedAccountGroupV4 } = await import('@/api/client/qualifiedConnectedAccountApi');
+        const { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } =
+            await import('../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn');
+        const { scopeConnectedAccountPurposeBindingLease } =
+            await import('../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner');
+        const { createSessionModelTransitionAuthorizer } = await import('@/providers/sessions/authorizeSessionModelTransitionTarget');
+        const { createSessionModelTransitionCoordinator } = await import('@/providers/sessions/sessionModelTransitionCoordinator');
+        const { createSessionModelTransitionRpc } = await import('@/agent/runtime/session/loop/createSessionModelTransitionRpc');
+        const { MessageQueue2 } = await import('@/agent/runtime/modeMessageQueue');
+        const { createSessionProviderInputConsumer, ProviderInputGroupUnavailableError } =
+            await import('@/agent/runtime/session/input/sessionProviderInputConsumer');
+        const { registerSessionProviderInputAdmissionRpc } =
+            await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
+        const { startPiPoolVendor, piPoolVendorToken } = await import('./piPoolMoveVendor.test-support');
+        const home = await mkdtemp(join(tmpdir(), 'pi-model-pool-'));
+        const originalScope = { happyHomeDir: configuration.happyHomeDir, activeServerDir: configuration.activeServerDir };
+        Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
+        onTestFinished(async () => {
+            Object.assign(configuration, originalScope);
+            await rm(home, { recursive: true, force: true, maxRetries: 5 });
+        });
+
+        const sessionId = 'running-pi-model-pool';
+        const agentTargetKey = 'agent:happier.agent.pi/pi';
+        const credentials = { token: 'token-daemon', encryption: null };
+        const isStatic = auth !== 'request auth';
+        const bothPoolsMove = auth === 'both static pools move';
+        const usedPoolMoves = bothPoolsMove || auth === 'used static pool moves';
+        const otherPoolMoves = auth === 'other static pool moves';
+        const usedPoolMovesLate = auth === 'used static pool moves while other model active';
+        const roundTrip = usedPoolMoves || otherPoolMoves || usedPoolMovesLate || auth === 'static pools stay put';
+        const firstProvider = isStatic ? 'openai' : 'openai-codex';
+        const x = { service: isStatic ? OPENAI_CONNECTED_ACCOUNT_SERVICE : OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE, groupId: 'openai-pool' };
+        const y = { service: isStatic ? ANTHROPIC_CONNECTED_ACCOUNT_SERVICE : CLAUDE_CONNECTED_ACCOUNT_SERVICE, groupId: 'anthropic-pool' };
+        const apiKey = (accountId: string) => 'sk-pi-model-pool-' + accountId;
+        const xKey = buildQualifiedPluginContributionKey(x.service);
+        const yKey = buildQualifiedPluginContributionKey(y.service);
+        const codexAccount = 'codex-primary';
+        const newOpenAiAccount = 'openai-second';
+        let activeOpenAiAccount = codexAccount;
+        const claudeA = 'claude-account-a';
+        const claudeB = 'claude-account-b';
+        const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+        const bindings = { v: 2 as const, bindingsByServiceId: {
+            [xKey]: { source: 'connected' as const, selection: 'group' as const, groupId: x.groupId },
+            [yKey]: { source: 'connected' as const, selection: 'group' as const, groupId: y.groupId },
+        } };
+        let activeClaudeAccount: string | null = claudeA;
+        const groupReads: string[] = [];
+        vi.spyOn(axios, 'get').mockImplementation(async (raw) => {
+            const url = new URL(String(raw));
+            if (isStatic && url.pathname === '/v4/connect/qualified/credential') {
+                const ref = JSON.parse(url.searchParams.get('ref') ?? '{}') as typeof x & { accountId: string };
+                return { status: 200, data: {
+                    ref, authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: revision,
+                    configurationRevision: null, metadata: { scopes: [] },
+                    content: { t: 'plain', v: { v: 1, values: { apiKey: apiKey(ref.accountId) } } },
+                } };
+            }
+            if (url.pathname === '/v1/account/profile') {
+                return { status: 200, data: { id: 'pool-owner', connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] } };
+            }
+            if (url.pathname === '/v4/connect/qualified/accounts') {
+                const alternate = url.searchParams.get('service')?.includes(y.service.pluginId);
+                const service = alternate ? y.service : x.service;
+                return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({
+                    service, accounts: (alternate ? [claudeA, claudeB] : [codexAccount, newOpenAiAccount]).map(accountId => ({
+                        ref: { service, accountId }, status: 'connected',
+                        authenticationModeId: isStatic ? 'api-key' : alternate ? 'setup-token' : 'oauth', revisionSemantics: 'revisioned',
+                        credentialRevision: revision, configurationReady: true, configurationRevision: null, scopes: [],
+                    })),
+                }) };
+            }
+            if (url.pathname !== '/v4/connect/qualified/group') return { status: 404, data: null };
+            const alternate = JSON.parse(url.searchParams.get('group') ?? '{}').groupId === y.groupId;
+            const ref = alternate ? y : x;
+            groupReads.push(ref.groupId);
+            if (alternate && activeClaudeAccount === null) return homePoolNotFound;
+            return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
+                v: 1, ref, incarnation: ref.groupId, displayName: ref.groupId,
+                policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+                activeConnectedAccountId: alternate ? activeClaudeAccount : activeOpenAiAccount,
+                generation: (alternate ? activeClaudeAccount === claudeB : activeOpenAiAccount === newOpenAiAccount) ? 2 : 1,
+                runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 2,
+                members: (alternate ? [claudeA, claudeB] : [codexAccount, newOpenAiAccount]).map((connectedAccountId, priority) => ({
+                    v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+                })),
+            }) } };
+        });
+        answerPlainAccountCurrentness();
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected account operation'); };
+        const accounts = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+            resolveCredentialRevision: async () => revision,
+            resolveTarget: async (target, signal) => {
+                if (target.kind !== 'group') return null;
+                const group = await readQualifiedConnectedAccountGroupV4({
+                    token: credentials.token, group: { service: target.service, groupId: target.groupId }, signal,
+                });
+                if (!group?.activeConnectedAccountId) return null;
+                return {
+                    account: { service: target.service, accountId: group.activeConnectedAccountId },
+                    displayName: group.displayName ?? target.groupId, group: { groupId: target.groupId, generation: group.generation },
+                };
+            },
+            materializeAccount: async ({ request, account, credentialRevisionBasis }): Promise<ConnectedAccountMaterialization> => {
+                if (isStatic && request.kind === 'environment') {
+                    credentialRevisionBasis?.captureCredentialRevision(revision);
+                    return { kind: 'environment', env: Object.fromEntries(request.keys.map(key => [key, apiKey(account.accountId)])) };
+                }
+                if (request.kind !== 'httpHeaders') throw new Error('Expected request-time bearer material');
+                const codex = buildQualifiedPluginContributionKey(account.service) === xKey;
+                const token = piPoolVendorToken(codex ? 'openai-codex' : 'anthropic', account.accountId);
+                credentialRevisionBasis?.captureCredentialRevision(revision);
+                return { kind: 'httpHeaders', headers: {
+                    authorization: 'Bearer ' + token, ...(codex ? { 'chatgpt-account-id': account.accountId } : {}),
+                } };
+            },
+        });
+        const plugins = await serveBundledAgentsWithAccounts(['happier.agent.pi', x.service.pluginId, y.service.pluginId], accounts);
+        const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId: 'pi', bindings, contributions: plugins.contributes });
+        if (!snapshot) throw new Error('Missing Pi Connected Account purposes');
+        const purposeLease = accounts.activateSessionPurposeBindings({ sessionId, ...snapshot });
+        onTestFinished(() => purposeLease.dispose());
+        const subject = scopeConnectedAccountPurposeBindingLease({
+            lease: purposeLease, subjectId: purposeLease.subjectId, parentSessionId: sessionId,
+            uses: snapshot.requestAuthUses ?? [], registerRedaction() {},
+        });
+        if (!isStatic) expect(subject.listPurposeUses()).toHaveLength(2);
+        const retainedAgent = createAgentSessionRunnerFactoryBinding({
+            v: 1, pluginId: 'happier.agent.pi', pluginVersion: '1.0.0', agentId: 'pi', localAgentId: 'pi',
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'pi-model-pool', installSource: 'localPath' },
+            locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+            normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+        });
+        const { hashProcessCommand, readSessionMarker } = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
+        const command = 'happier pi --started-by daemon';
+        const runner = { pid: 7788, processStartTimeMs: 200, processCommandHash: hashProcessCommand(command), processCommand: command };
+        const tracked: TrackedSession = {
+            ...runner, trackingKey: roundTrip ? mintSessionTrackingKey() : legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', happySessionId: sessionId,
+            runnerProcessIdentity: runner,
+            vendorResumeId: 'native-pi-conversation',
+            spawnOptions: {
+                directory: home, existingSessionId: sessionId, backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' },
+                connectedServices: bindings, connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
+                environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([
+                    { serviceId: xKey, groupId: x.groupId, activeProfileId: codexAccount },
+                    { serviceId: yKey, groupId: y.groupId, activeProfileId: claudeA },
+                ].map(selection => ({ ...selection, kind: 'group', fallbackProfileId: selection.activeProfileId, generation: 1,
+                    credentialRevision: revision }))) },
+            },
+        };
+        let runnerLive = true;
+        await installTrackedRunnerProcfsBoundary(tracked, () => runnerLive);
+        const retirement = Promise.withResolvers<void>();
+        const replacement = Promise.withResolvers<NonNullable<TrackedSession['spawnOptions']>>();
+        if (isStatic) {
+            if (roundTrip) {
+                const runnerBirth = await captureProcessBirthWitness(process.pid);
+                onTestFinished(await registerLocalSessionRpcTarget({
+                    sessionId, credentialToken: 'runner-session-token', handleRequest: async () => ({}), cancelRequest: () => {},
+                    readTrustedCaller: async () => runnerBirth, registerTranscriptSecrets: () => {},
+                }));
+            }
+            const coordinator = await vi.importActual<typeof import('../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator')>(
+                '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator',
+            );
+            const coordinatorMock = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock;
+            const previousCoordinator = coordinatorMock.getMockImplementation()!;
+            coordinatorMock.mockImplementation(coordinator.createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator);
+            const application = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')>(
+                '../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth',
+            );
+            const apply = applyConnectedServiceAuthGenerationToTrackedSessionMock;
+            const previousApply = apply.getMockImplementation()!;
+            apply.mockImplementation(application.applyConnectedServiceAuthGenerationToTrackedSession);
+            onTestFinished(() => {
+                coordinatorMock.mockImplementation(previousCoordinator);
+                apply.mockImplementation(previousApply);
+            });
+            vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+                if (Math.abs(pid) === runner.pid && signal === 'SIGTERM') {
+                    runnerLive = false;
+                    retirement.resolve();
+                }
+                if (pid === runner.pid && signal === 0 && !runnerLive) {
+                    throw Object.assign(new Error('Fixture runner exited'), { code: 'ESRCH' });
+                }
+                return true;
+            });
+            vi.spyOn(await import('../pidSafety'), 'isPidSafeHappySessionProcess').mockResolvedValue(true);
+            const realSignal = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal')>(
+                '../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal',
+            );
+            requestConnectedServiceSessionRestartSignalMock.mockImplementationOnce(realSignal.requestConnectedServiceSessionRestartSignal);
+            vi.mocked(executeSpawnSessionRequest).mockReset();
+            onTestFinished(() => { vi.mocked(executeSpawnSessionRequest).mockReset(); });
+            vi.mocked(executeSpawnSessionRequest).mockImplementationOnce(async ({ options }) => {
+                replacement.resolve(options);
+                return { type: 'success', sessionId };
+            });
+        }
+        let registry = new ConnectedServiceRuntimeRegistry();
+        const startRuntime = (trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>) => startDaemonSessionControlRuntime({
+            machineId: 'machine-pi-model-pool', credentials, api: { getAccountEncryptionMode: async () => 'plain' } as never,
+            connectedServicesMaterializationBaseDir: home, activatePurposeBindings: accounts.activatePurposeBindings,
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+            connectedServiceRuntimeRegistry: registry, trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
+            onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+        });
+        let trackedRunner = tracked;
+        const trackedSessions = new Map([[tracked.trackingKey, tracked]]);
+        let runtime = await startRuntime(trackedSessions);
+        onTestFinished(() => runtime.stopControlServer());
+        registry.registerTarget({ pid: tracked.pid, sessionId, agentId: 'pi', spawnTrackingKey: tracked.trackingKey,
+            connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: tracked.spawnOptions?.environmentVariables,
+            connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
+        const predecessor = await startPiPoolVendor({
+            initialProvider: firstProvider, providerIds: [firstProvider, 'anthropic'],
+            ...(isStatic ? {
+                prepare: async (_root: string, agentDir: string) => writeFile(join(agentDir, 'auth.json'), JSON.stringify({
+                    openai: { type: 'api_key', key: apiKey(codexAccount) },
+                    anthropic: { type: 'api_key', key: apiKey(claudeA) },
+                })),
+            } : {
+                lookup: async request => await runtime.connectedAccountProviderRequestAuth.lookupRequestAuth({ ...request, subject }),
+            }),
+        });
+        onTestFinished(() => predecessor.close());
+        let pi = predecessor;
+        // The two fixture pools are exclusively used by their own native models.
+        const currentPool = () => pi.readModelId() === pi.modelId('anthropic') ? yKey : xKey;
+        const createInput = () => createSessionProviderInputConsumer({
+            messageQueue: new MessageQueue2<never, string>(() => ''),
+            session: { waitForMetadataUpdate: async () => false },
+            appliesToProviderInput: ({ serviceId }) => serviceId === currentPool() || serviceId === 'host-runtime',
+        });
+        let input = createInput();
+        let handleAdmission: import('@/api/rpc/types').RpcHandler | undefined;
+        const registerInput = () => registerSessionProviderInputAdmissionRpc({
+            consumer: input, rpcHandlerRegistrar: { registerHandler: (_method, handler) => { handleAdmission = handler; } },
+        });
+        registerInput();
+        vi.mocked(callSessionRpc).mockImplementation(async ({ method, request, signal }) => {
+            if (method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)) return { runs: [] };
+            if (isStatic && method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)) {
+                const action = Reflect.get(request as object, 'action');
+                if (auth === 'deleted static pool with unavailable admission RPC'
+                    && action === 'enforce' && Reflect.get(request as object, 'reason') === 'group_missing') {
+                    const { createRpcCallError } = await import('@happier-dev/protocol/rpc/errors');
+                    throw createRpcCallError({ error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND' });
+                }
+                // The hosted Session's RPC is absent between exit and the replacement's registration.
+                if (roundTrip && action === 'clear' && !runnerLive) {
+                    const { createRpcCallError } = await import('@happier-dev/protocol/rpc/errors');
+                    throw createRpcCallError({ error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND' });
+                }
+                if (action === 'activity_read') return {
+                    session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled',
+                };
+                if (action === 'restart_prepare') return { status: 'ready' };
+                if (action === 'restart_hold' || action === 'restart_hold_at_boundary' || action === 'restart_hold_for_account_choice') {
+                    if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+                    return { status: 'released' };
+                }
+            }
+            if (!method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION) || !handleAdmission) {
+                throw new Error('Expected the runner input admission RPC');
+            }
+            return await handleAdmission(request);
+        });
+        const nativeSelection = (modelId: string) => ({ source: 'native' as const, agentTargetKey, modelId });
+        const initialModel = pi.modelId(firstProvider);
+        let modelIntent = { v: 2 as const, updatedAt: 1, ref: nativeSelection(initialModel) };
+        const publishModel = (modelId: string, version: number) => {
+            modelIntent = { v: 2, updatedAt: version, ref: nativeSelection(modelId) };
+            fetchSessionByIdCompatMock.mockResolvedValue({
+
+                ...createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain' }),
+                metadataVersion: version, encryptionMode: 'plain',
+                metadata: JSON.stringify({
+                    connectedServices: bindings,
+                    modelSelectionIntentV2: modelIntent,
+                }),
+            });
+        };
+        publishModel(initialModel, 1);
+        fetchSessionByIdMock.mockResolvedValue({ id: sessionId, encryptionMode: 'plain' });
+        const dispatchDaemon = async (operation: import('@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol').AgentRuntimeDaemonServiceOperationV1) => {
+            const dispatch = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].agentRuntimeDaemonServices!.dispatch;
+            return await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                v: 1, context: { token: 'e'.repeat(43), sessionId },
+                operation,
+            }), {
+                sessionId, trackedSession: trackedRunner, runner: { ...trackedRunner.runnerProcessIdentity!, snapshotIdentity: 'snapshot:pi-model-pool' },
+                retainedAgent, invocationContext: { cwd: home, environment: {}, providerBindingActive: false },
+                isCurrent: async () => true,
+            });
+        };
+        const authorizeTurn = (seq: number) => dispatchDaemon({
+            kind: 'turn.admission.authorize', requestId: `input-${seq}`, keepsGitName: true,
+            witness: { turnId: `turn-${seq}`, inputId: `input-${seq}`, userMessageSeq: seq, userMessageSeqs: [seq] },
+        });
+        await expect(authorizeTurn(1)).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+        await pi.send('First turn on Codex');
+        groupReads.length = 0;
+        if (lifecycle === 'reattached runner') {
+            await runtime.stopControlServer();
+            activeClaudeAccount = claudeB;
+            const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');
+            const { adoptSessionsFromMarkers } = await import('../reattach');
+            const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+            const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-key.json') });
+            const observedIdentity = { pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command };
+            await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
+                readProcessIdentityByPidFn: async () => observedIdentity });
+            const marker = await readSessionMarker(tracked.trackingKey);
+            if (!marker) throw new Error('Missing Pi runner marker');
+            const retained = new Map<SessionTrackingKey, TrackedSession>();
+            await adoptSessionsFromMarkers({
+                markers: [marker], trackedSessionsByKey: retained, deviceLocalSecretStorage,
+                happyProcesses: [{ pid: runner.pid, command, type: 'daemon-spawned-session' }],
+                processIdentityByPid: new Map([[runner.pid, observedIdentity]]),
+            });
+            trackedRunner = retained.get(tracked.trackingKey)!;
+            expect(trackedRunner?.reattachedFromDiskMarker).toBe(true);
+            registry = new ConnectedServiceRuntimeRegistry();
+            runtime = await startRuntime(retained);
+            await runtime.initializeReattachedSessions();
+            await runtime.reconcileReattachedConnectedServiceCredentialProjection();
+            expect(groupReads).toContain(x.groupId);
+        } else {
+            if (!roundTrip || bothPoolsMove || otherPoolMoves) activeClaudeAccount = claudeB;
+            await runtime.reconcileConnectedServicesProjection({
+                source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
+                connectedServiceRefs: [x.service, y.service], ...emptyConnectedServicesProjection,
+            });
+        }
+        // Record whether daemon reconciliation visited Y while the runner still used X.
+        const beforeModelChange = groupReads.includes(y.groupId);
+        const startReplacement = async (options: NonNullable<TrackedSession['spawnOptions']>, initialProvider: 'openai' | 'anthropic') => {
+            const { prepareDaemonConnectedServices } = await import('../spawn/prepareDaemonConnectedServices');
+            const prepared = await prepareDaemonConnectedServices({
+                options, catalogAgentId: 'pi', normalizedExistingSessionId: sessionId, requestedSessionId: sessionId,
+                effectiveResume: '', credentials,
+                api: { getAccountEncryptionMode: async () => 'plain' } as never,
+                connectedServiceRefreshCoordinator: null, connectedServicesMaterializationBaseDir: home,
+                processEnv: {}, pluginRuntimeRegistry: plugins, connectedAccountsOwner: accounts,
+                activatePurposeBindings: accounts.activatePurposeBindings,
+            });
+            if (!prepared.ok) throw new Error(JSON.stringify(prepared.result));
+            const lease = prepared.auth?.materializationPurposeLease;
+            if (!lease) throw new Error('Missing replacement Pi account materialization lease');
+            onTestFinished(() => lease.dispose());
+            const { preparePiQualifiedConnectedAccounts } = await import('../../../../../packages/plugins/pi/src/agent/runtime/qualifiedConnectedAccounts');
+            const { createStablePluginConnectedAccountsHost } = await import('@/plugins/runtime/invocation/services/connectedAccounts');
+            const accountHost = createStablePluginConnectedAccountsHost(accounts);
+            onTestFinished(() => accountHost.retire());
+            const signal = new AbortController().signal;
+            const authorizedPurposes = snapshot.authorizedPurposes;
+            if (!authorizedPurposes) throw new Error('Missing replacement Pi account purposes');
+            const successor = await startPiPoolVendor({
+                initialProvider, providerIds: ['openai', 'anthropic'],
+                async prepare(_root, agentDir) {
+                    const connectedAccounts = accountHost.bind({
+                        plugin: { id: 'happier.agent.pi', version: '1.0.0' },
+                        contribution: { id: 'pi', qualifiedId: agentTargetKey },
+                        session: { id: sessionId }, occurrenceId: 'pi-replacement', correlationId: 'pi-replacement',
+                        surface: 'agent', signal, retirementSignal: signal, isOccurrenceCurrent: () => true,
+                    }, authorizedPurposes.map(scope => ({
+                        ...scope, purpose: scope.purpose.purpose, operations: ['use' as const],
+                    })), { exactPurposeBindingSubjectId: lease.subjectId });
+                    const material = await preparePiQualifiedConnectedAccounts({
+                        launchEnvironment: { values: { ...prepared.auth?.env, PI_CODING_AGENT_DIR: agentDir }, unset: [] },
+                        context: { signal, services: { connectedAccounts } },
+                    });
+                    onTestFinished(() => material.dispose());
+                },
+            });
+            onTestFinished(() => successor.close());
+            return { successor, prepared };
+        };
+        const adoptReplacement = async (provider: 'openai' | 'anthropic') => {
+            const options = await replacement.promise;
+            if (options.modelSelection) expect(options.modelSelection.ref.modelId).toBe(pi.modelId(provider));
+            const { successor, prepared } = await startReplacement(options, provider);
+            pi = successor;
+            input = createInput();
+            registerInput();
+            runnerLive = true;
+            const successorPid = runner.pid;
+            const successorIdentity = runner;
+            trackedRunner = {
+                ...trackedRunner, ...successorIdentity, runnerProcessIdentity: successorIdentity, trackingKey: mintSessionTrackingKey(),
+                reportMarkerCustody: undefined,
+                spawnOptions: {
+                    ...prepared.options,
+                    environmentVariables: { ...prepared.options.environmentVariables, ...prepared.auth?.env },
+                },
+            };
+            await installTrackedRunnerProcfsBoundary(trackedRunner, () => true);
+            // The fake executable reports the selection emitted by actual spawn preparation.
+            trackedSessions.set(trackedRunner.trackingKey, trackedRunner);
+            registry.registerTarget({ pid: successorPid, sessionId, agentId: 'pi', spawnTrackingKey: trackedRunner.trackingKey,
+                connectedServicesBindingsRaw: trackedRunner.spawnOptions?.connectedServices,
+                connectedServiceSelectionsEnv: trackedRunner.spawnOptions?.environmentVariables,
+                connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
+        };
+        if (usedPoolMoves) {
+            activeOpenAiAccount = newOpenAiAccount;
+            const moving = runtime.reconcileConnectedServicesProjection({
+                source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
+                connectedServiceRefs: [x.service], ...emptyConnectedServicesProjection,
+            });
+            const outcome = await Promise.race([moving.then(() => 'settled'), retirement.promise.then(() => 'retiring')]);
+            expect(outcome).toBe('retiring');
+            await runtime.onChildExited(runner.pid, { trackingKey: tracked.trackingKey, reason: 'process-exited', code: null, signal: 'SIGTERM' });
+            await moving;
+            expect(vi.mocked(logger.warn).mock.calls.filter(([message]) =>
+                String(message).includes('Generation input admission release failed')),
+            JSON.stringify(vi.mocked(callSessionRpc).mock.calls.map(([call]) => call.request))).not.toHaveLength(0);
+            await adoptReplacement('openai');
+            expect(registry.getBySessionId(sessionId)?.activeBindings).toEqual(expect.arrayContaining([
+                expect.objectContaining({ serviceId: xKey, profileId: newOpenAiAccount, groupGeneration: 2, credentialRevision: revision }),
+                expect.objectContaining({ serviceId: yKey, profileId: bothPoolsMove ? claudeB : claudeA, groupGeneration: bothPoolsMove ? 2 : 1, credentialRevision: revision }),
+            ]));
+        }
+        const createModelRpc = (activeModelId: string) => {
+            const initialTarget = {
+                selection: { agentTargetKey, providerConnectionId: null, modelId: activeModelId },
+                policy: 'live' as const, providerBinding: null, sessionBindingMetadata: null, runtimeBindingBasis: null,
+                revalidateBeforeEffect: async () => true,
+            };
+            let readActiveTarget: () => import('@/providers/sessions/sessionModelTransitionCoordinator').AuthorizedSessionModelTransitionTarget = () => initialTarget;
+            const authorizer = createSessionModelTransitionAuthorizer({
+                sessionId, machineId: 'machine-pi-model-pool', agentId: 'pi', agentTargetKey, nativeModelApplyPolicy: 'live',
+                readActiveTarget: () => readActiveTarget(),
+            });
+            const transition = createSessionModelTransitionCoordinator({
+                runId: 'running-pi', agentTargetKey, initialActiveTarget: initialTarget, initialActiveTargetConfirmed: true,
+                conversation: { agentId: 'pi', hasMessages: true },
+                readModelSelectionIntent: () => modelIntent,
+                ...(isStatic ? {
+                    prepareNativeModelPoolReconciliation: (target, previous) =>
+                        target.selection.modelId === previous.selection.modelId ? undefined : async () => {
+                            const reply = await dispatchDaemon({ kind: 'model_transition.refresh', selection: target.selection });
+                            if (!reply.ok) throw Object.assign(new Error(reply.error.code), reply.error);
+                            if (reply.result.kind !== 'model_transition.refresh') throw new Error('Expected model refresh');
+                            return reply.result.status;
+                        },
+                } : {}),
+                isCurrentRun: () => true, checkCurrentPublisherAuthority: async () => true,
+                authorize: async selection => {
+                    const target = await authorizer(selection);
+                    const targetPool = selection.modelId === initialModel ? xKey : yKey;
+                    const currentPool = readActiveTarget().selection.modelId === initialModel ? xKey : yKey;
+                    const unavailable = input.findUnavailableGroup(scope => scope.serviceId === targetPool);
+                    if (unavailable && (!isStatic || targetPool === currentPool)) throw new ProviderInputGroupUnavailableError(unavailable.reason);
+                    return target;
+                },
+                publishIntent: async selection => {
+                    if ('source' in selection ? selection.source !== 'native' : selection.providerConnectionId !== null) {
+                        throw new Error('Expected a native Pi selection');
+                    }
+                    publishModel(selection.modelId, modelIntent.updatedAt + 1);
+                    return { accepted: true, updatedAt: modelIntent.updatedAt };
+                },
+                applyRuntime: async target => {
+                    await pi.selectModel(target.selection.modelId);
+                    return { status: 'applied' };
+                },
+                readRuntimeModelId: () => pi.readModelId(),
+                async publishActive() {},
+                async revokeActiveSelectionProof() {},
+                async fencePromptAdmission(epochId, enforcement) {
+                    await input.enforceProviderInputAdmission({
+                        kind: 'action_required', reason: 'generation_pending', serviceId: 'host-runtime', groupId: 'model-transition', epochId,
+                    }, enforcement);
+                },
+                async clearPromptAdmission(epochId) {
+                    await input.clearProviderInputAdmission({ serviceId: 'host-runtime', groupId: 'model-transition', epochId });
+                },
+                transferPromptAdmission: unexpected,
+            });
+            onTestFinished(() => transition.dispose());
+            readActiveTarget = transition.readActiveTarget;
+            const modelRpc = createSessionModelTransitionRpc({
+                signal: new AbortController().signal, readAuthorityPreparation: async () => ({ status: 'claimed' }),
+            });
+            modelRpc.settle(transition);
+            return modelRpc;
+        };
+        let modelRpc = createModelRpc(pi.readModelId()!);
+        const selectModel = (modelId: string) => modelRpc.handler({
+            v: 1, selection: { agentTargetKey, providerConnectionId: null, modelId }, applyTiming: 'immediate',
+        });
+        const targetModel = pi.modelId('anthropic');
+        if (roundTrip) {
+            if (otherPoolMoves) {
+                const changing = selectModel(targetModel);
+                const outcome = await Promise.race([changing, retirement.promise.then(() => 'retiring' as const)]);
+                if (outcome !== 'retiring') expect(outcome).toMatchObject({ ok: true, status: 'armed' });
+                await retirement.promise;
+                await runtime.onChildExited(runner.pid, { trackingKey: trackedRunner.trackingKey, reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                await expect(changing).resolves.toMatchObject({ ok: true, status: 'armed' });
+                await adoptReplacement('anthropic');
+                modelRpc = createModelRpc(pi.readModelId()!);
+            } else {
+                await expect(selectModel(targetModel)).resolves.toMatchObject({ ok: true, status: 'applied' });
+            }
+            await expect(authorizeTurn(2)).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+            await expect(input.runProviderInputDispatch({
+                abortSignal: new AbortController().signal, dispatch: async () => pi.send('First turn on Anthropic'),
+            })).resolves.toMatchObject({ status: 'dispatched' });
+            expect(pi.requests.at(-1)).toEqual({
+                prompt: 'First turn on Anthropic', authorization: apiKey(bothPoolsMove || otherPoolMoves ? claudeB : claudeA), accountId: null,
+            });
+            if (usedPoolMovesLate) {
+                activeOpenAiAccount = newOpenAiAccount;
+                await runtime.reconcileConnectedServicesProjection({
+                    source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
+                    connectedServiceRefs: [x.service], ...emptyConnectedServicesProjection,
+                });
+            }
+            groupReads.length = 0;
+            const returning = selectModel(initialModel);
+            if (usedPoolMovesLate) {
+                const outcome = await Promise.race([returning, retirement.promise.then(() => 'retiring' as const)]);
+                if (outcome !== 'retiring') expect(outcome).toMatchObject({ ok: true, status: 'armed' });
+                await retirement.promise;
+                await runtime.onChildExited(runner.pid, { trackingKey: trackedRunner.trackingKey, reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                await expect(returning).resolves.toMatchObject({ ok: true, status: 'armed' });
+                await adoptReplacement('openai');
+            } else {
+                await expect(returning).resolves.toMatchObject({ ok: true, status: 'applied' });
+            }
+            expect(groupReads).toContain(x.groupId);
+            await expect(authorizeTurn(3)).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+            await expect(input.runProviderInputDispatch({
+                abortSignal: new AbortController().signal, dispatch: async () => pi.send('Back to OpenAI'),
+            })).resolves.toMatchObject({ status: 'dispatched' });
+            expect(pi.requests.at(-1)).toEqual({
+                prompt: 'Back to OpenAI', authorization: 'Bearer ' + apiKey(usedPoolMoves || usedPoolMovesLate ? newOpenAiAccount : codexAccount), accountId: null,
+            });
+            return;
+        }
+        if (auth === 'deleted static pool with unavailable admission RPC') {
+            activeClaudeAccount = null;
+            await expect(selectModel(targetModel)).resolves.toMatchObject({
+                ok: false, status: 'apply_failed',
+                failureCause: { actionCause: {
+                    phase: 'model_transition.pool_reconciliation', errorCode: 'group_unavailable_admission_failed',
+                } },
+            });
+            expect(pi.readModelId()).toBe(initialModel);
+            expect(pi.requests).toHaveLength(1);
+            return;
+        }
+        if (auth === 'deleted static pool') {
+            activeClaudeAccount = null;
+            await expect(selectModel(targetModel)).resolves.toMatchObject({
+                ok: false, reason: 'connected_service_auth_group_authority_group_missing',
+            });
+            expect(pi.readModelId()).toBe(initialModel);
+            await expect(selectModel(initialModel)).resolves.toMatchObject({ ok: true });
+            await expect(authorizeTurn(2)).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+            await pi.send('After choosing back');
+            expect(pi.requests.at(-1)).toEqual({
+                prompt: 'After choosing back', authorization: 'Bearer ' + apiKey(codexAccount), accountId: null,
+            });
+            expect(vi.mocked(executeSpawnSessionRequest)).not.toHaveBeenCalled();
+            return;
+        }
+        if (isStatic) {
+            const changing = selectModel(targetModel);
+            const first = await Promise.race([changing, retirement.promise.then(() => 'retiring' as const)]);
+            if (first === 'retiring') {
+                await runtime.onChildExited(runner.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+            }
+            const transition = await changing;
+            expect(transition, JSON.stringify(transition)).toMatchObject({ ok: true, status: 'armed' });
+            if (first !== 'retiring') {
+                await retirement.promise;
+                await runtime.onChildExited(runner.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+            }
+            const options = await replacement.promise;
+            expect(vi.mocked(executeSpawnSessionRequest)).toHaveBeenCalledOnce();
+            expect(options.modelSelection?.ref.modelId).toBe(targetModel);
+            const { successor } = await startReplacement(options, 'anthropic');
+            await successor.send('First turn on Claude');
+            expect(beforeModelChange).toBe(false);
+            expect([...pi.requests, ...successor.requests]).toEqual([
+                { prompt: 'First turn on Codex', authorization: 'Bearer ' + apiKey(codexAccount), accountId: null },
+                { prompt: 'First turn on Claude', authorization: apiKey(claudeB), accountId: null },
+            ]);
+            return;
+        }
+        await expect(selectModel(pi.modelId('anthropic'))).resolves.toMatchObject({ ok: true, status: 'applied' });
+        await expect(authorizeTurn(2)).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+        expect(input.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+        groupReads.length = 0;
+        await expect(input.runProviderInputDispatch({
+            abortSignal: new AbortController().signal, dispatch: async () => pi.send('First turn on Claude'),
+        })).resolves.toMatchObject({ status: 'dispatched' });
+        expect(groupReads).toContain(y.groupId);
+        expect(pi.requests).toEqual([
+            { prompt: 'First turn on Codex', authorization: 'Bearer ' + piPoolVendorToken('openai-codex', codexAccount), accountId: codexAccount },
+            { prompt: 'First turn on Claude', authorization: 'Bearer ' + piPoolVendorToken('anthropic', claudeB), accountId: null },
+        ]);
+        console.info(`Pi model pool (${lifecycle}): Home read Y before model change: ${beforeModelChange}`);
     });
 
     it.each(['passive_projection', 'runtime_recovery'] as const)(
@@ -24167,7 +26283,10 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
                         credentialPresence: { status: 'present', credentialRevision: currentCredentialRevision },
                         affectedTargets: expect.arrayContaining([expect.objectContaining({
-                            sessionId: 'sess-reattached-direct-b', materializedCredentialRevision: currentCredentialRevision,
+                            sessionId: 'sess-reattached-direct-b',
+                            activeBindings: expect.arrayContaining([expect.objectContaining({
+                                serviceId: CODEX_QUALIFIED_SERVICE_KEY, profileId, credentialRevision: oldCredentialRevision,
+                            })]),
                         })]),
                     }));
                 } else {
@@ -25114,6 +27233,8 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         if (childActivity === 'credential retirement') {
             try {
+                // The notification omits the credential. The Home confirms the deletion.
+                answerHomeRead('/v4/connect/qualified/accounts', { accounts: [] });
                 // The Session holds the deleted credential and has an active child.
                 const serviceId = 'happier.agent.claude/anthropic';
                 const profileId = 'retirement-primary';
@@ -27457,7 +29578,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    it('keeps exact provider-outcome proof waits pending when tracked activity cannot be provider-verified', async () => {
+    it('keeps a group wait through unverified activity and ends it on a completed Home turn', async () => {
         // The control server sanitizes every classification to the qualified key first.
         const serviceKey = buildQualifiedPluginContributionKey({ pluginId: 'happier.agent.gemini', localId: 'gemini-account' });
         const sourceRevision = 'csr_abcdefghijklmnopqrstuv';
@@ -27626,6 +29747,25 @@ describe('startDaemonSessionControlRuntime', () => {
                 pendingTargetGeneration: 2,
                 pendingTargetCredentialRevision: targetRevision,
             }),
+        ]);
+
+        const sessionId = 'sess-activity-proof-only';
+        const turnId = 'terminal-after-refusal';
+        fetchSessionTurnsProjectionMock.mockResolvedValueOnce({
+            sessionId, turns: [{ turnId, status: 'completed', terminalAt: Date.now() + 1 }],
+        });
+        expect(await controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId, turnId, event: 'task_started',
+        })).toMatchObject({ turnCustody: { status: 'recorded' } });
+        expect(runtimeAuthRecoveryScheduler?.readForSession(sessionId)).toEqual([
+            expect.objectContaining({ status: 'resumed_awaiting_proof' }),
+        ]);
+
+        expect(await controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId, turnId, event: 'assistant_message_end', terminalStatus: 'completed',
+        })).toMatchObject({ turnCustody: { status: 'recorded' } });
+        await expect.poll(() => runtimeAuthRecoveryScheduler?.readForSession(sessionId)).toEqual([
+            expect.objectContaining({ status: 'cancelled', terminalReason: 'usage_limit_recovery_superseded' }),
         ]);
     });
 
@@ -29590,6 +31730,108 @@ describe('startDaemonSessionControlRuntime', () => {
             /** `replaced` null: the Home doesn't answer which computers were replaced. */
             moveToComputer: (machineId: string, replaced: readonly unknown[] | null) => { metadata = { ...metadata, machineId }; replacedComputers = replaced; } };
     }
+
+    it.each(['failed', 'in_progress'] as const)('retires a saved sign-in refusal on restart when the newer turn is %s', async (status) => {
+        const sessionId = 'sess-newer-turn-at-restart';
+        const otherSessionId = 'sess-other-pending-notice';
+        const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-restarted-sign-in-'));
+        const originalActiveServerDir = configuration.activeServerDir;
+        Object.assign(configuration, { activeServerDir });
+        onTestFinished(async () => {
+            Object.assign(configuration, { activeServerDir: originalActiveServerDir });
+            await rm(activeServerDir, { recursive: true, force: true });
+        });
+        answerPlainAccountCurrentness();
+        const refusedAt = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(refusedAt);
+        onTestFinished(() => { clock.mockRestore(); });
+        const stageTranscriptEvent = vi.fn(async () => ({ persisted: true as const, delivered: true }));
+        const start = async () => {
+            const runtime = await startDaemonSessionControlRuntime({
+                machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
+                api: { getAccountEncryptionMode: async () => 'plain' } as never,
+                daemonSessionMutationCustody: { stageTranscriptEvent },
+                connectedServicesMaterializationBaseDir: join(activeServerDir, 'materialized'),
+                getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+                trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
+                onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+            });
+            const control = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+            return { runtime, recovery: control.runtimeAuthRecoveryScheduler! };
+        };
+        const before = await start();
+        try {
+            const classification = {
+                kind: 'auth_expired', serviceId: 'happier.agent.claude/claude-subscription', profileId: 'primary', groupId: null,
+                resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+            } as const;
+            for (const id of [sessionId, otherSessionId]) {
+                const report = { reportId: `refused-sign-in-${id}`, sessionId: id, switchesThisTurn: 0, classification };
+                const intake = await before.recovery.beginClassifiedFailure(report);
+                if (!('attemptId' in intake)) throw new Error('Expected the refused sign-in to be admitted');
+                await before.recovery.enqueueHandlerFailure({
+                    ...report, expectedAttemptId: intake.attemptId,
+                    error: Object.assign(new Error('Home unavailable'), { code: 'ECONNRESET' }),
+                });
+                expect(before.recovery.read(id)?.pendingVisibleEvents).toHaveLength(1);
+            }
+            const nextRetryAt = before.recovery.read(sessionId)?.nextRetryAtMs;
+            if (nextRetryAt == null) throw new Error('Expected a saved retry');
+            clock.mockReturnValue(nextRetryAt + 1_000);
+        } finally {
+            await before.runtime.stopControlServer();
+        }
+
+        const turnId = 'newer-turn';
+        const startedAt = refusedAt + 1;
+        const readTurns = Promise.withResolvers<void>();
+        const releaseTurns = Promise.withResolvers<void>();
+        const readOtherTurns = fetchSessionTurnsProjectionMock.getMockImplementation();
+        fetchSessionTurnsProjectionMock.mockImplementation(async () => {
+            readTurns.resolve();
+            await releaseTurns.promise;
+            const updatedAt = status === 'failed' ? startedAt + 1 : startedAt;
+            return { v: 1, sessionId, latestTurnId: turnId, updatedAt, turns: [
+                { turnId: 'refused-turn', startedAt: refusedAt - 1, terminalAt: refusedAt, updatedAt: refusedAt, status: 'failed' },
+                { turnId, startedAt, updatedAt, status, ...(status === 'failed' ? { terminalAt: updatedAt } : {}) },
+            ] };
+        });
+        onTestFinished(() => { if (readOtherTurns) fetchSessionTurnsProjectionMock.mockImplementation(readOtherTurns); });
+        handleConnectedServiceRuntimeAuthFailureForSessionMock.mockClear();
+        sendSessionMessageMock.mockClear();
+        const after = await start();
+        let replay: ReturnType<typeof after.recovery.wake> | undefined;
+        let drain: Promise<number> | undefined;
+        try {
+            expect(after.recovery.read(sessionId)).toMatchObject({ status: 'waiting' });
+            replay = after.recovery.wake({ sessionId, reason: 'timer' });
+            await Promise.race([readTurns.promise, replay]);
+            const delivered: string[] = [];
+            drain = after.recovery.drainPendingVisibleEvents!(async (delivery) => {
+                delivered.push(delivery.sessionId);
+            });
+            releaseTurns.resolve();
+            if (status === 'in_progress') {
+                // Both notices were queued before reopening the scheduler. The second
+                // must reach its receiver even when the first Session never ends its turn.
+                await vi.waitFor(() => expect(delivered).toContain(otherSessionId));
+            }
+            await expect(replay).resolves.toEqual({ status: 'superseded' });
+            await drain;
+            expect(delivered).toEqual([sessionId, otherSessionId]);
+            expect(after.recovery.readForSession(sessionId)).toEqual([]);
+            expect(after.recovery.read(otherSessionId)?.pendingVisibleEvents ?? []).toEqual([]);
+            expect(handleConnectedServiceRuntimeAuthFailureForSessionMock).not.toHaveBeenCalled();
+            expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            expect(stageTranscriptEvent).not.toHaveBeenCalled();
+        } finally {
+            releaseTurns.resolve();
+            await after.runtime.stopControlServer();
+            await Promise.allSettled([replay, drain]);
+        }
+    });
 
     it('admits a due account continuation with two qualified credential reads', async () => {
         const { sessionId, resetsAtMs, recovery, sentMessages, quotaCredentialReads } = await startSessionWaitingForReset('account');

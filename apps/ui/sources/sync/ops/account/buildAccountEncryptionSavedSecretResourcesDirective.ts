@@ -1,3 +1,4 @@
+import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
 import type { SavedSecretResourceEnvelopeCensusRecipientV1, SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import {
   openSavedSecretResourceStoredContentV1,
@@ -53,19 +54,20 @@ export async function buildAccountEncryptionSavedSecretResourcesDirective(
   try {
     targetOwnerKeys = await params.readTargetOwnerKeys?.() ?? [];
     for (const row of owned) {
-      if (!row.storedContent || row.entry.revision === null)
+      const item = { kind: 'savedSecret' as const, title: row.entry.name ?? undefined };
+      if (row.entry.revision === null)
         throw new Error('saved_secret_migration_unavailable');
+      if (!row.storedContent)
+        throw new AccountEncryptionMigrationItemReadError(item);
       let sourceDataKey: Uint8Array | null = null;
       let targetDataKey: Uint8Array | null = null;
       try {
         if (row.encryptionMode === 'e2ee') {
           sourceDataKey = row.recipientEnvelope
-            ? await params.openSourceDataKey(
-                row.recipientEnvelope.encryptedDataKey,
-              )
+            ? await params.openSourceDataKey(row.recipientEnvelope.encryptedDataKey)
             : null;
           if (!sourceDataKey)
-            throw new Error('saved_secret_migration_unavailable');
+            throw new AccountEncryptionMigrationItemReadError(item);
         }
         const content =
           row.encryptionMode === 'plain'
@@ -81,7 +83,7 @@ export async function buildAccountEncryptionSavedSecretResourcesDirective(
                 resourceDataKey: sourceDataKey!,
                 ownerKeys: sourceOwnerKeys,
               });
-        if (!content) throw new Error('saved_secret_migration_unavailable');
+        if (!content) throw new AccountEncryptionMigrationItemReadError(item);
         if (params.toMode === 'plain') {
           items.push({
             resourceId: row.resourceId,

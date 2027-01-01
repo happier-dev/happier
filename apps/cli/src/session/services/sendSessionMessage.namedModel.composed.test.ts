@@ -68,6 +68,8 @@ beforeEach(() => {
   });
   get.mockImplementation(async (url: string) => {
     if (url.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+    if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: { id: 'machine-1', kind: 'persistent',
+      active: true, revokedAt: null, replacedByMachineId: null, storageMode: 'plain' } } };
     throw new Error(`Unexpected HTTP request: ${url}`);
   });
   post.mockImplementation(async (url: string) => {

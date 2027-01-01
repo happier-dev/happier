@@ -1,5 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, answerReader, createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { ProjectOpenDraftDocumentV2Schema } from '../projects/openProjectDraftV1.js';
 import { DiscussionCommentItemModeV1Schema } from '../discussions/artifactCommentRecipientsV1.js';
 import { DocPassageRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
@@ -31,6 +31,7 @@ import {
   DraftFieldV1Schema,
   SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1,
   SessionDraftAddressV1Schema,
+  SessionDraftChangeHintV1Schema,
   SessionDraftDocumentV1Schema,
   SessionDraftExpectedRevisionV1Schema,
   SessionDraftPrivatePayloadV1Schema,
@@ -39,6 +40,7 @@ import {
   canonicalSessionDraftAddressV1,
   createSessionDraftAuthoringFieldsSchema,
   type SessionDraftAddressV1,
+  type SessionDraftChangeHintV1,
   type SessionDraftDocumentV1,
 } from './sessionDrafts.js';
 
@@ -376,17 +378,19 @@ export function createSessionDraftPrivatePayloadV2(
   });
 }
 
+const SessionDraftPlainContentV2Schema = z.strictObject({
+  t: z.literal('plain'),
+  v: SessionDraftPrivatePayloadV2Schema,
+});
+const SessionDraftEncryptedContentV2Schema = z.strictObject({
+  t: z.literal('encrypted'),
+  /** Visible content epoch protects opaque newSession rows from V1 writers. */
+  v: z.optional(z.literal(2)),
+  c: z.string().check(z.minLength(1), z.maxLength(SESSION_DRAFT_MAX_CIPHERTEXT_LENGTH)),
+});
 export const SessionDraftStoredContentEnvelopeV2Schema = z.discriminatedUnion('t', [
-  z.strictObject({
-    t: z.literal('plain'),
-    v: SessionDraftPrivatePayloadV2Schema,
-  }),
-  z.strictObject({
-    t: z.literal('encrypted'),
-    /** Visible content epoch protects opaque newSession rows from V1 writers. */
-    v: z.optional(z.literal(2)),
-    c: z.string().check(z.minLength(1), z.maxLength(SESSION_DRAFT_MAX_CIPHERTEXT_LENGTH)),
-  }),
+  SessionDraftPlainContentV2Schema,
+  exactAnswerPart(SessionDraftEncryptedContentV2Schema),
 ]);
 export type SessionDraftStoredContentEnvelopeV2 = z.infer<typeof SessionDraftStoredContentEnvelopeV2Schema>;
 export const SessionDraftStoredContentEnvelopeV2StoredSchema: typeof SessionDraftStoredContentEnvelopeV2Schema = createStoredReadSchema(SessionDraftStoredContentEnvelopeV2Schema);
@@ -419,10 +423,10 @@ export const SessionDraftRecordV2Schema: z.ZodMiniObject<{
 export type SessionDraftRecordV2 = z.infer<typeof SessionDraftRecordV2Schema>;
 
 const draftUpdatedAt = SessionDraftRecordV2Schema.shape.updatedAt;
-export const SessionDraftOwnerPresenceResponseSchema = z.discriminatedUnion('present', [
+export const SessionDraftOwnerPresenceResponseSchema = createAnswerReadSchema(z.discriminatedUnion('present', [
   z.strictObject({ present: z.literal(true), updatedAt: draftUpdatedAt }),
   z.strictObject({ present: z.literal(false), updatedAt: z.nullable(draftUpdatedAt) }),
-]);
+]));
 export type SessionDraftOwnerPresenceResponse = z.infer<typeof SessionDraftOwnerPresenceResponseSchema>;
 
 export const SessionDraftReadRequestV2Schema = z.strictObject({
@@ -441,11 +445,11 @@ export const SessionDraftReadResponseV2Schema: z.ZodMiniDiscriminatedUnion<[
     z.ZodMiniObject<{
         status: z.ZodMiniLiteral<"absent">;
     }, z.core.$strict>,
-], "status"> = z.discriminatedUnion('status', [
+], "status"> = createAnswerReadSchema(z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('present'), record: SessionDraftRecordV2Schema }),
   z.strictObject({ status: z.literal('deleted'), record: SessionDraftRecordV2Schema }),
   z.strictObject({ status: z.literal('absent') }),
-]);
+]));
 export type SessionDraftReadResponseV2 = z.infer<typeof SessionDraftReadResponseV2Schema>;
 
 /**
@@ -499,10 +503,10 @@ export type SessionDraftListRequestV2 = z.infer<typeof SessionDraftListRequestV2
 export const SessionDraftListResponseV2Schema: z.ZodMiniObject<{
     items: z.ZodMiniArray<typeof SessionDraftRecordV2Schema>;
     nextAfter: z.ZodMiniOptional<typeof CanonicalSessionDraftAddressV2Schema>;
-}, z.core.$strict> = z.strictObject({
+}, z.core.$strict> = createAnswerReadSchema(z.strictObject({
   items: z.array(SessionDraftRecordV2Schema),
   nextAfter: z.optional(CanonicalSessionDraftAddressV2Schema),
-});
+}));
 export type SessionDraftListResponseV2 = z.infer<typeof SessionDraftListResponseV2Schema>;
 export const SessionDraftListResponseV2StoredContentSchema: z.ZodMiniObject<{
     items: z.ZodMiniArray<typeof SessionDraftRecordV2StoredContentSchema>;
@@ -536,7 +540,7 @@ export const SessionDraftMutateResponseV2Schema: z.ZodMiniDiscriminatedUnion<[
             }, z.core.$strict>,
         ]>;
     }, z.core.$strict>,
-], "status"> = z.discriminatedUnion('status', [
+], "status"> = createAnswerReadSchema(z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('updated'), record: SessionDraftRecordV2Schema }),
   z.strictObject({
     status: z.literal('conflict'),
@@ -545,7 +549,7 @@ export const SessionDraftMutateResponseV2Schema: z.ZodMiniDiscriminatedUnion<[
       z.strictObject({ status: z.literal('absent') }),
     ]),
   }),
-]);
+]));
 export type SessionDraftMutateResponseV2 = z.infer<typeof SessionDraftMutateResponseV2Schema>;
 
 /**
@@ -556,10 +560,23 @@ export type SessionDraftMutateResponseV2 = z.infer<typeof SessionDraftMutateResp
 export const SessionDraftChangeHintV2Schema = z.strictObject({
   v: z.literal(2),
   sessionDraftV2: z.literal(true),
-  address: SessionDraftAddressV2Schema,
+  address: exactAnswerPart(SessionDraftAddressV2Schema),
   revision: z.number().check(z.int(), z.nonnegative()),
   status: z.enum(['present', 'deleted']),
 });
 export type SessionDraftChangeHintV2 = z.infer<typeof SessionDraftChangeHintV2Schema>;
 export const SessionDraftSocketUpdateV2Schema = SessionDraftChangeHintV2Schema;
 export type SessionDraftSocketUpdateV2 = SessionDraftChangeHintV2;
+
+const draftChangeHintV1Answer = answerReader(SessionDraftChangeHintV1Schema);
+const draftChangeHintV2Answer = answerReader(SessionDraftChangeHintV2Schema);
+
+export function readSessionDraftChangeHint(
+  value: unknown,
+): SessionDraftChangeHintV1 | SessionDraftChangeHintV2 | null {
+  // Draft notifications are address-only. They never deliver draft content.
+  if (!value || typeof value !== 'object' || 'content' in value) return null;
+  const reader = 'v' in value && value.v === 2 ? draftChangeHintV2Answer : draftChangeHintV1Answer;
+  const parsed = reader.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}

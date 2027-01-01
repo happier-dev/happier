@@ -403,11 +403,14 @@ export async function revalidateRegistryConnectedAccountActionFormInput(input: R
         ? { resolveOptionalAccess: input.resolveOptionalAccess }
         : {}),
     });
-    if (!authorization || !input.actionFormConnectedAccounts) return actionFormUnavailable();
-    if (!mapping) return actionFormUnavailable();
+    if (!authorization || !mapping) return actionFormUnavailable();
     const selected = readDeclaredConnectedAccountActionSelection(input.value, mapping, authorization.serviceRefs);
     if (selected.kind === 'invalid') return actionFormUnavailable();
     if (selected.kind === 'inherit') return actionFormUnavailable();
+    // An admitted Broker selection does not use this Machine's Account bindings.
+    if (selected.kind === 'team_resource' && mapping.path === 'credentialRef'
+      && input.admittedTeamPrincipal?.selection.deliveryMode === 'brokered') continue;
+    if (!input.actionFormConnectedAccounts) return actionFormUnavailable();
     if (selected.kind === 'native' || selected.kind === 'team_resource') continue;
     try {
       if (mapping.path === 'credentialRef' && input.admittedTeamPrincipal) continue;
@@ -471,6 +474,8 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
   actionFormConnectedAccounts?: ActionFormConnectedAccountBindings;
   admittedBindings?: ReadonlyMap<string, AdmittedRegistryConnectedAccountActionBinding>;
   resolveAutomationEventHistoryGapSource?: ResolveRegistryCurrentAutomationEventHistoryGapSource;
+  /** Fixed-read review and its execution expose the owner's selected-credential refusal directly. */
+  preserveSelectedAccountRefusal?: true;
   signal: AbortSignal;
   isCurrent(): boolean;
 }>): Promise<
@@ -551,7 +556,7 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
     // caller explicitly chose a native service. An empty operation lease
     // would hide a valid Session/global binding instead.
     if (selected.kind === 'inherit') continue;
-    if (selected.kind === 'invalid' || !authorization || !actionFormConnectedAccounts) return actionFormUnavailable();
+    if (selected.kind === 'invalid' || !authorization) return actionFormUnavailable();
     const purposeKey = JSON.stringify([
       authorization.purpose.consumer.pluginId,
       authorization.purpose.consumer.localId,
@@ -561,6 +566,12 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
     purposeKeys.add(purposeKey);
     purposes.push(authorization.purpose);
 
+    if (selected.kind === 'team_resource' && mapping.path === 'credentialRef'
+      && input.admittedTeamPrincipal?.selection.deliveryMode === 'brokered') {
+      teamResourceSelections.push({ purpose: authorization.purpose, teamId: selected.teamId, selection: selected.selection });
+      continue;
+    }
+    if (!actionFormConnectedAccounts) return actionFormUnavailable();
     if (selected.kind === 'native') continue;
     if (selected.kind === 'team_resource') {
       teamResourceSelections.push({ purpose: authorization.purpose, teamId: selected.teamId, selection: selected.selection });
@@ -629,7 +640,8 @@ export async function resolveRegistryConnectedAccountActionPurposeBindingSnapsho
         }));
       }
     } catch (error) {
-      if (input.signal.aborted) throw error;
+      if (input.signal.aborted || (input.preserveSelectedAccountRefusal && isPluginError(error)
+        && error.code === 'plugin_host_access_resource_not_selected')) throw error;
       preserveActionFormFailure(error);
       return input.isCurrent() ? actionFormUnavailable() : actionGenerationRetired();
     }

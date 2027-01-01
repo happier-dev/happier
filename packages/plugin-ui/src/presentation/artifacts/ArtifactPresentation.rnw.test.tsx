@@ -56,7 +56,7 @@ describe('shared artifact presentation', () => {
   });
   it('keeps decorative grid previews outside the web accessibility tree', async () => {
     const previews: readonly HappierArtifactPreview[] = [
-      { kind: 'markdown', text: '# Preview heading\nPreview body' },
+      { kind: 'markdown', lines: [{ kind: 'heading', text: 'Preview heading' }, { kind: 'text', text: 'Preview body' }] },
       { kind: 'code', text: 'const preview = true;', language: 'typescript' },
       { kind: 'workflow', steps: [{ title: 'Build' }] },
       { kind: 'board', layout: { mode: 'canvas', source: { sections: [], hasFilter: false, pickedCount: 0 }, widgets: [] } },

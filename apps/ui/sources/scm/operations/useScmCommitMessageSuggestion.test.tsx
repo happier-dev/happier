@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { installationXWingPublicKeyAnswer } from '@/dev/testkit/fixtures/machineFixtures';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -16,7 +16,6 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parseToken } from '@/utils/auth/parseToken';
 import { encodeBase64 } from '@/encryption/base64';
-import nacl from 'tweetnacl';
 
 installSessionFilesViewBoundaries();
 let fixture: Awaited<ReturnType<typeof createSuggestionFixture>>;
@@ -38,7 +37,7 @@ async function createSuggestionFixture(input: Readonly<{
     rpc: NonNullable<Parameters<typeof createSessionFilesViewFixture>[0]>['rpc'];
 }>) {
     const serverIdentityId = 'srv_commit_suggestion';
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const startRequests: unknown[] = [];
     const request: NonNullable<NonNullable<Parameters<typeof createSessionFilesViewFixture>[0]>['request']> = async (url, init) => {
         const path = new URL(String(url)).pathname;
@@ -46,7 +45,7 @@ async function createSuggestionFixture(input: Readonly<{
         const accountId = authorization?.startsWith('Bearer ') ? parseToken(authorization.slice(7)) : null;
         if ((path === '/v1/machines' || path === '/v1/machines/m1' || path === '/v1/machines/read-batch') && accountId) {
             const machine = { ...createPlainMachineRowFixture({ id: 'm1', accountId }),
-                installationId: 'suggestion-installation', installationPublicKey: encodeBase64(installation.publicKey),
+                installationId: 'suggestion-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 ...installationXWingPublicKeyAnswer(encodeBase64(installation.publicKey)) };
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
                 return createMachineReadBatchResponseFixture(init.body, id => id === machine.id ? machine : null);

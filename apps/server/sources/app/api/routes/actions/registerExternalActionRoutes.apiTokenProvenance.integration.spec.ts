@@ -1,3 +1,6 @@
+import { signExternalActionMachineRequestV1 } from "@happier-dev/protocol/actions/externalActionMachineSignature";
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import Fastify from "fastify";
@@ -16,10 +19,8 @@ import { ExternalActionDaemonDispatchRequestSchema, createExternalActionDaemonDi
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     type ExternalActionExecutionAuthorizationBindingV1 } from "@happier-dev/protocol/actions/externalActionApi";
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from "@happier-dev/protocol/actions/externalActionExecutionAuthorization";
+import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1 } from "@happier-dev/protocol/actions/externalActionExecutionAuthorization";
 import { Server } from "socket.io";
-import tweetnacl from 'tweetnacl';
-import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 import { auth } from "@/app/auth/auth";
 import type { Fastify as AppFastify } from "@/app/api/types";
@@ -110,7 +111,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain', active: false } });
         const machineId = (await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id, active: true, lastActiveAt: new Date(),
             metadata: encodePlainMachineStoredContent({ host: 'computer', platform: 'linux' }), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } })).id;
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } })).id;
         const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
             actions: { families: ['messaging'], ids: ['session.open', 'session.model.set', 'session.spawn_new'] }, targets: { sessions: [session.id], machines: [machineId] },
             create: { machineId, agentTargetKey: 'agent:happier.agent.claude/claude', directory: 'managed', placement: { folderId: null, tagIds: [] } } });
@@ -238,11 +239,11 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
     it("routes an Environment-only CI deploy without granting its controller Machine and retains exact token consent", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const serverId = await getOrCreateServerIdentityId();
-        const installationKeys = tweetnacl.sign.keyPair();
+        const installationKeys = installationKeyPairFixture();
         const controller = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
             metadata: encodePlainMachineStoredContent({ host: 'ci-controller', platform: 'linux' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(installationKeys.publicKey), active: true,
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeys.publicKey), active: true,
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         } });
@@ -455,7 +456,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
             metadata: encodePlainMachineStoredContent({ host: 'shared-host', platform: 'linux' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), active: true,
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), active: true,
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         } });
@@ -564,11 +565,11 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineId = crypto.randomUUID();
         const installationId = crypto.randomUUID();
-        const installationKeys = tweetnacl.sign.keyPair();
+        const installationKeys = installationKeyPairFixture();
         await db.machine.create({ data: { id: machineId, accountId: account.id,
             metadata: encodePlainMachineStoredContent({ host: "grant-test", platform: "linux" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
-            installationId, installationPublicKey: new Uint8Array(installationKeys.publicKey), active: true,
+            installationId, installationMlDsa65PublicKey: new Uint8Array(installationKeys.publicKey), active: true,
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         } });
@@ -908,7 +909,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             metadata: encodePlainMachineStoredContent({ host: 'owner-host', platform: 'linux', happyCliVersion: '0.3.0',
                 homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(32), active: true,
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(32), active: true,
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
         // `view` is the Machine Use role.
@@ -945,7 +946,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
                     if (!signInId) throw new Error('Expected a signed-in terminal token');
                     await db.machine.create({ data: { id: crypto.randomUUID(), accountId, signInId,
                         metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-                        installationId: crypto.randomUUID(), installationPublicKey: crypto.getRandomValues(new Uint8Array(32)) } });
+                        installationId: crypto.randomUUID(), installationMlDsa65PublicKey: crypto.getRandomValues(new Uint8Array(32)) } });
                 }
                 return minted;
             };
@@ -980,7 +981,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             metadata: encodePlainMachineStoredContent({ host: 'owner-host', platform: 'linux', happyCliVersion: '0.3.0',
                 homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(32), active: true,
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(32), active: true,
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
         const actionId = 'sessions.external.materialize.start';

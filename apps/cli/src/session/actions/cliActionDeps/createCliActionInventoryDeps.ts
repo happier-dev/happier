@@ -15,7 +15,7 @@ import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSch
   AgentConfigOptionsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
 import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectAgentModelInventoryLimit } from '@happier-dev/protocol/actions/actionSpecs';
-import { MACHINE_DETAIL_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_DETAIL_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -26,6 +26,8 @@ import { readAgentTargetReadinessV1 } from '@happier-dev/protocol/actions/execut
 import { AgentModelSearchRankSchema } from '@happier-dev/protocol/models/descriptor';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { resolveSessionSpawnMultiProviderPool } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { projectManagedSessionDefaultsLayers } from '@happier-dev/protocol/teams/managedDefaults';
 
 import type { resolveAccountSettingsHttpBaseUrl } from '@/settings/accountSettings/resolveAccountSettingsHttpBaseUrl';
 import { readSettings, type StoredCredentials } from '@/persistence';
@@ -36,12 +38,13 @@ import type { ProbedAgentConfigOptionsResult } from '@/capabilities/probes/agent
 import type { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { isScopedReviewStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isScopedReviewEngineDiscoveryBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readForeignOwnSessionReviewEngineDiscoveryTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import type { AcpCatalogUnavailableError, requireReadyAcpCatalog } from '@/agent/acp/catalog/configured/resolveBackend';
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import type { SessionCreationAgentConnectedAccounts } from '@/session/creation/resolveSessionCreationAgentTarget';
+import { readDefaultSessionAgentTarget, type SessionCreationAgentConnectedAccounts } from '@/session/creation/resolveSessionCreationAgentTarget';
 import { readCliActionBoundSessionId } from '../cliActionBoundSession';
 import type { createCliBoundSessionMetadataReader } from '../resolveCliActionCallerSession';
 import type { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
@@ -69,7 +72,12 @@ import { createMachineInventoryProbe } from './probeMachineInventory';
 import type { CliOriginalAccountMachineActionDispatch } from './machineTransport';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { readRequesterAccountActionContext, resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { isProvenLimitedTokenReview } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
+import { isEmbedStatementV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { isProvenLimitedTokenReview, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 
 type ModelInventoryItem = Readonly<{
   id: string;
@@ -686,11 +694,31 @@ export function createCliActionInventoryDeps(params: Readonly<{
         items: limitItems(items, args.limit),
       };
     },
-    readAccountAcpCatalog: async ({ signal }) => {
+    readAccountAcpCatalog: async ({ signal, context, definitionId }: Readonly<{
+      signal?: AbortSignal; context?: ActionExecutorContext; definitionId?: string;
+    }>) => {
+      // The owner's signed grant names this one Agent, so the computer reads it with its own sign-in. Saved Secrets stay with the owner.
+      const authorization = context?.externalActionExecutionAuthorization;
+      const binding = authorization?.binding;
+      const namesThisAgent = definitionId !== undefined && binding?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && 'grant' in binding
+        && binding.grant.create?.agentTargetKey === buildBackendTargetKeyV2(buildConfiguredAcpAgentSelectionV1(definitionId).agentTarget);
+      const grantedAgent = !namesThisAgent ? undefined
+        // An Account without encryption opens its own Agents for this call already. Its ordinary tokens keep their Saved Secrets.
+        : binding.accountEncryptionMode === 'plain'
+          ? !isEmbedStatementV2(binding) ? undefined : { source: undefined, refusal: apiTokenEncryptionAccessRequired('This API token can’t start this Agent. Start it in the signed-in Happier app.') }
+          : params.credentials?.encryptionUnavailable && params.installedCredentials && readProvenLimitedApiToken(authorization)
+            ? { source: { operation: null, credentials: params.installedCredentials }, refusal: params.credentials.encryptionUnavailable }
+            : undefined;
       try {
-        const captured = await readAcpCatalogSnapshot(signal);
+        const captured = await readAcpCatalogSnapshot(signal, grantedAgent?.source);
         await captured.assertCurrent();
-        return captured.catalog;
+        const catalog: AcpCatalogSnapshotV1 = captured.catalog;
+        if (!grantedAgent || !('record' in catalog)) return catalog;
+        const definitions = catalog.record.definitions.filter(definition => definition.id === definitionId);
+        if (definitions.some(({ env }) => Object.values(env).some(value => listValueRefSecretIdsV1(value).length > 0))) {
+          throw createActionExecuteFailureError(grantedAgent.refusal);
+        }
+        return { ...catalog, record: { ...catalog.record, definitions } };
       } catch (error) {
         const { AcpCatalogUnavailableError } = await import("@/agent/acp/catalog/configured/resolveBackend");
         if (error instanceof AcpCatalogUnavailableError) return { status: 'unavailable', reason: error.reason };
@@ -715,7 +743,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
         }
       }
       const binding = context.externalActionExecutionAuthorization?.binding;
-      const scoped = binding && (isScopedReviewStartBindingV1(binding) || readForeignOwnSessionReviewEngineDiscoveryTargetV1(binding));
+      const scoped = binding && (isScopedReviewStartBindingV1(binding) || isScopedReviewEngineDiscoveryBindingV1(binding) || readForeignOwnSessionReviewEngineDiscoveryTargetV1(binding));
       // Scoped discovery can use the installed engine declarations without opening the custodian's Account.
       const ownReviewCredentials = isProvenLimitedTokenReview(context.externalActionExecutionAuthorization, REVIEW_START_ACTION_ID_V1)
         ? params.installedCredentials : undefined;
@@ -764,9 +792,25 @@ export function createCliActionInventoryDeps(params: Readonly<{
         acpCatalogSnapshot: heldCatalog ?? captured?.catalog,
         agentCatalogSnapshot,
       });
+      const accountSettings = captured?.account.settings;
+      const admittedPool = context?.sessionCreationDefaults?.multiProviderPool;
+      const usesDefaultPool = admittedPool !== undefined ? admittedPool !== null
+        : accountSettings !== undefined && resolveSessionSpawnMultiProviderPool({
+          settings: accountSettings, authoredProviderBinding: false,
+        }).kind === 'pool';
+      const installedDefault = usesDefaultPool ? undefined : readDefaultSessionAgentTarget(agentCatalogSnapshot);
+      const admittedDefaults = context?.sessionCreationDefaults?.context;
+      // A Project can name its own default Agent.
+      const projectDefault = !usesDefaultPool && admittedDefaults ? projectManagedSessionDefaultsLayers({
+        ...admittedDefaults, agentTargetKey: installedDefault ? buildBackendTargetKeyV2(installedDefault) : '',
+      }).agentTarget.value : undefined;
+      const defaultAgentTarget = projectDefault ?? installedDefault;
+      const defaultTargetKey = defaultAgentTarget ? buildBackendTargetKeyV2(defaultAgentTarget) : undefined;
+      const listedEnabledDefaultTargetKey = defaultTargetKey && items.some(item => item.targetKey === defaultTargetKey && item.enabled)
+        ? defaultTargetKey : undefined;
       await captured?.assertCurrent();
       onAcpCatalog?.(heldCatalog ?? captured?.catalog ?? null);
-      return { items };
+      return { items, ...(listedEnabledDefaultTargetKey ? { defaultTargetKey: listedEnabledDefaultTargetKey } : {}) };
     },
     agentsConnectedDefaultRoutesRead: async ({ machineId, agentIds, signal }, context) => {
       const { operation, credentials, requesterAccount, withheld } = resolveInventoryAccount(machineId ? context : undefined);

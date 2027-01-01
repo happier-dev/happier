@@ -133,11 +133,11 @@ export function createEmbedSessionRuntime(input: Readonly<{
             }
             let proof: ApiTokenActionProof | undefined;
             if (credential.proof) {
-                const { statement, permissionPublicKey } = credential.proof;
+                const { statement, permissionKeyHash } = credential.proof;
                 const secret = input.encryption.openSecret(credential.proof.secret);
                 if (!secret) throw new Error('credential_rejected');
                 const { sessionKey } = credential;
-                proof = { secret, statement, permissionPublicKey, accountId: self.accountId, tokenId: self.credentialId,
+                proof = { secret, statement, permissionKeyHash, accountId: self.accountId, tokenId: self.credentialId,
                     ...(sessionKey ? { readSessionDataKey: () => input.encryption.openSecret(sessionKey) } : {}) };
             }
             admittedScope = { intent: target, controller, request, self, token: credential.token, ...(proof ? { proof } : {}) };

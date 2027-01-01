@@ -1,13 +1,15 @@
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofCreationV1';
 import { sessionConnectedAccountPickProofRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { randomBytes } from "node:crypto";
 import { endSignInWithoutFullMachineAccess } from '@/app/machines/machineAccessCustody';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import tweetnacl from "tweetnacl";
-import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from "@happier-dev/protocol";
+import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import {
     computeSessionSecretGrantRequestDigestV1,
     openMachineSessionSecretGrantV1,
+    RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER,
     sealMachineSessionSecretGrantV1,
     SessionLentAccountsResponseV1Schema,
     SessionSecretGrantResultV1Schema,
@@ -31,6 +33,10 @@ import { getMachineInstallationSocketRoom } from "@/app/api/socketRooms";
 import { machineSecretGrantStorageKey } from "@/app/deployments/environmentSecretGrantRepository";
 import { endAccountSignIn } from '@/app/auth/endAccountSignIn';
 import { captureMachineAccessImpactsInTx, applyMachineAccessImpactsInTx } from '@/app/machines/machineAccessEffects';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
+import { currentAccountStoredContentCompatibilityHeaders } from "@/app/api/testkit/accountStoredContentCompatibility";
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ensureOtherComputerSignInInTx, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { removeMachineAccessGrantInTx, setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
@@ -92,14 +98,14 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" }, select: { id: true } });
         const custodian = shared
             ? await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } }) : account;
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: machineId, accountId: custodian.id,
             metadata: encodePlainMachineStoredContent({ host: "machine-r", platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
-            installationId: "installation-r", installationPublicKey: Buffer.from(keys.publicKey) } });
+            installationId: "installation-r", installationMlDsa65PublicKey: Buffer.from(keys.publicKey) } });
         const resource = await inTx(tx => createSavedSecretResourceInTx(tx, {
             accountId: account.id, resourceId, displayName: "Token", kind: "token",
             encryptionMode: "plain",
@@ -160,6 +166,43 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         });
     }
 
+    async function addOwnMachine(f: Awaited<ReturnType<typeof fixture>>, machineId: string) {
+        const keys = installationKeyPairFixture();
+        const machine = await db.machine.create({ data: { id: machineId, accountId: f.account.id,
+            metadata: encodePlainMachineStoredContent({ host: machineId, platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/own", happyHomeDir: "/home/own/.happier" }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1, installationId: `${machineId}-installation`, installationMlDsa65PublicKey: Buffer.from(keys.publicKey) } });
+        await db.accessKey.create({ data: { accountId: f.account.id, machineId: machine.id, sessionId: f.sessionA.id,
+            data: "own-session-machine-binding" } });
+        return machine;
+    }
+
+    async function addForeignMachine(f: Awaited<ReturnType<typeof fixture>>, machineId: string) {
+        const custodian = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const keys = installationKeyPairFixture();
+        const xwing = await createXWingDraft11Recipient(randomBytes(32));
+        const machine = await db.machine.create({ data: { id: machineId, accountId: custodian.id,
+            metadata: encodePlainMachineStoredContent({ host: machineId, platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/foreign", happyHomeDir: "/home/foreign/.happier" }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1, installationId: `${machineId}-installation`, installationMlDsa65PublicKey: Buffer.from(keys.publicKey),
+            installationXWingPublicKey: Buffer.from(xwing.publicKey) } });
+        await db.userRelationship.createMany({ data: [
+            { fromUserId: custodian.id, toUserId: f.account.id, status: "friend" },
+            { fromUserId: f.account.id, toUserId: custodian.id, status: "friend" },
+        ] });
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
+            actorAccountId: custodian.id, machineId: machine.id,
+            principal: { kind: "account", accountId: f.account.id }, level: "view", accessClass: "full",
+        }))).toMatchObject({ kind: "saved" });
+        await db.accessKey.create({ data: { accountId: f.account.id, machineId: machine.id, sessionId: f.sessionA.id,
+            data: "foreign-session-machine-binding" } });
+        return { machine, custodian };
+    }
+
     async function pairInstallation(f: Awaited<ReturnType<typeof fixture>>, installationXWingSeed: Uint8Array = randomBytes(32)) {
         const installationXWingPublicKey = (await createXWingDraft11Recipient(installationXWingSeed)).publicKey;
         const homeId = await getOrCreateServerIdentityId();
@@ -168,7 +211,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             .toString("base64url");
         const installationBinding = await signMachineInstallationBindingV1({
             payload: { v: 1, homeId, accountId: f.custodian.id, machineId: f.machine.id, installationId: "installation-r",
-                installationEd25519Pk: Buffer.from(f.machine.installationPublicKey!).toString("base64url"),
+                installationMlDsa65Pk: Buffer.from(f.machine.installationMlDsa65PublicKey!).toString("base64url"),
                 installationXWingPk: Buffer.from(installationXWingPublicKey).toString("base64url") },
             recoverySecret, accountMlDsa65Pk, randomBytes,
         });
@@ -271,6 +314,56 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         expect(await read()).toEqual(picked);
         // The person's other Session there picked nothing.
         expect(await read(f.sessionB.id)).toEqual({ ok: true, grants: [] });
+    });
+
+    it("returns no project choice when the Session has an own and a foreign current computer", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await pairInstallation(f);
+        await addOwnMachine(f, "machine-own-current");
+        expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: f.sessionA.id }))).toBeNull();
+    });
+
+    it("returns no project choice when two foreign computers are current", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await pairInstallation(f);
+        await addForeignMachine(f, "machine-foreign-current");
+        expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: f.sessionA.id }))).toBeNull();
+    });
+
+    it("returns no project choice when the only foreign computer has lost access", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await pairInstallation(f);
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: f.custodian.id, machineId: f.machine.id,
+            principal: { kind: "account", accountId: f.account.id } }))).toMatchObject({ kind: "removed" });
+        expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: f.sessionA.id }))).toBeNull();
+    });
+
+    it("keeps a stored Session placement authoritative", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        const { homeId } = await pairInstallation(f);
+        const target = { homeId, accountId: f.account.id, sessionId: f.sessionA.id, machineId: f.machine.id, installationId: "installation-r" };
+        await db.session.update({ where: { id: f.sessionA.id }, data: { runtimeMachineTarget: target } });
+        await addForeignMachine(f, "machine-foreign-earlier");
+        expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: f.sessionA.id }))).toMatchObject({
+            machineId: f.machine.id, installationId: "installation-r", custodianAccountId: f.custodian.id,
+        });
+    });
+
+    it.each(["plain", "e2ee"] as const)("keeps the sole foreign project choice for a %s Account", async encryptionMode => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await pairInstallation(f);
+        await db.account.update({ where: { id: f.account.id }, data: {
+            encryptionMode, ...(encryptionMode === "e2ee" ? createSignedAccountContentBinding() : {}),
+        } });
+        await db.session.update({ where: { id: f.sessionA.id }, data: { encryptionMode } });
+        expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: f.sessionA.id }))).toMatchObject({
+            machineId: f.machine.id, custodianAccountId: f.custodian.id, hasProject: false, workspaceRef: null,
+        });
     });
 
     it("refuses issuance without an authenticated Session-start issuer", async () => {
@@ -560,6 +653,51 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         expect(await setAt("refresh_failed_retryable")).toEqual({ ok: true, grants: [grant] });
         expect(await setAt("needs_reauth"))
             .toEqual({ ok: false, error: "grant_invalid", reason: "connected_service_credential_reconnect_required" });
+    });
+
+    it("leaves an optional account that can't be used out of a plain guest's start, and refuses the same account when it is required", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "restricted");
+        const { homeId } = await pairInstallation(f);
+        await db.machine.update({ where: { id: f.machine.id }, data: { active: true, lastActiveAt: new Date(), operationProtocolCapabilities: {
+            requesterExecutionIsolation: { protocolVersions: [1] }, externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        await f.connectAccount("acct-1");
+        await f.connectAccount("acct-2");
+        const service = { pluginId: "example.oauth", localId: "mail" };
+        const ref = { service, accountId: "acct-2" };
+        const [source] = await inTx(tx => readQualifiedConnectedAccountSourceIdentitiesInTx(tx, [{ accountId: f.account.id, ref }]));
+        expect(await mutateQualifiedConnectedServiceCredentialHealth({ accountId: f.account.id, ref,
+            expectedCredentialRevision: source!.credentialRevision, expectedConfigurationRevision: source!.configurationRevision,
+            health: { v: 1, status: "needs_reauth", reconnectRequired: true } })).toMatchObject({ status: "written" });
+        const token = await auth.createToken(f.account.id, undefined, { kind: "account", authority: "present_user", signIn: "new" });
+        await withAuthenticatedTestApp(app => {
+            sessionRoutes(app);
+            registerExternalActionRoutes(app, { dispatch: async () => { throw new Error("The Home carries out no start here"); } });
+        }, async app => {
+            const signed = await app.inject({ method: "POST", url: "/v1/actions/session.spawn_new/execution-authorization",
+                headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId: f.machine.id, envelope: { v: 1, requestId: "guest-start", target: { kind: "machine", machineId: f.machine.id },
+                    input: { directory: { kind: "path", path: "/workspace" },
+                        agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } } } } } });
+            expect(signed.statusCode, signed.body).toBe(200);
+            const start = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: signed.json().token, binding: signed.json().binding });
+            expect(start.binding).toMatchObject({ accountEncryptionMode: "plain", restrictedTarget: true, custodianAccountId: f.custodian.id });
+            const target = f.target(f.sessionA.id);
+            await db.session.update({ where: { id: target.sessionId }, data: { tag: deriveRestrictedSpawnSessionCreationTagV1(start.binding),
+                runtimeMachineTarget: { ...target, homeId, accountId: f.account.id } } });
+            const usable = f.connectedGrant(target.sessionId);
+            const signedOut = { ...usable, credential: { kind: "connectedService" as const, ...ref }, sealedContent: "sealed-signed-out" };
+            const publish = async (optionalConnectedAccounts?: readonly (typeof ref)[], proof: string | undefined = start.token) => (await app.inject({
+                method: "POST", url: `/v1/sessions/${target.sessionId}/machine-secret-grants`,
+                headers: { authorization: `Bearer ${token}`, ...(proof ? { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: proof } : {}) },
+                payload: { operation: "set", ...target, grants: [usable, signedOut],
+                    ...(optionalConnectedAccounts ? { optionalConnectedAccounts } : {}) } })).json();
+            expect(await publish()).toEqual({ ok: false, error: "grant_invalid", reason: "connected_service_credential_reconnect_required" });
+            expect(await publish([ref], "")).toEqual({ ok: false, error: "machine_unavailable" });
+            expect(await db.machineSecretGrant.count({ where: { sessionId: target.sessionId } })).toBe(0);
+            expect(await publish([ref])).toEqual({ ok: true, grants: [usable] });
+            expect(await f.access(f.signed({ operation: "read", ...target }))).toEqual({ ok: true, grants: [usable] });
+        }, { authentication: "real" });
     });
 
     it("tells only the Session's owner which sign-ins their Session has and where to seal them again", async () => {
@@ -1026,7 +1164,7 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
         const member = team.recipient;
         const reader = machineOwner === "member" ? member : machineOwner === "teamOwner" ? team.custodian
             : await db.account.create({ data: { encryptionMode: "plain" } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationXWingPublicKey = (await createXWingDraft11Recipient(randomBytes(32))).publicKey;
         const machine = await db.machine.create({ data: { id: `machine-${crypto.randomUUID()}`, accountId: reader.id,
             metadata: encodePlainMachineStoredContent({ host: "machine-t", platform: "linux", happyCliVersion: "test",
@@ -1034,11 +1172,11 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
-            installationId: "installation-t", installationPublicKey: Buffer.from(keys.publicKey) } });
+            installationId: "installation-t", installationMlDsa65PublicKey: Buffer.from(keys.publicKey) } });
         const recoverySecret = randomBytes(32);
         const installationBinding = await signMachineInstallationBindingV1({
             payload: { v: 1, homeId: await getOrCreateServerIdentityId(), accountId: reader.id, machineId: machine.id,
-                installationId: "installation-t", installationEd25519Pk: Buffer.from(keys.publicKey).toString("base64url"),
+                installationId: "installation-t", installationMlDsa65Pk: Buffer.from(keys.publicKey).toString("base64url"),
                 installationXWingPk: Buffer.from(installationXWingPublicKey).toString("base64url") },
             recoverySecret, randomBytes,
             accountMlDsa65Pk: Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString("base64url"),

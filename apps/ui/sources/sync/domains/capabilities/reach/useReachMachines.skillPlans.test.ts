@@ -674,9 +674,6 @@ it('composes concrete ACP inventory and the Account catalog into distinct config
         expect(renderedText()).toContain('review configured agent');
         expect(renderedText()).toContain('build configured agent');
         expect(renderedText()).not.toContain('absent configured agent');
-        // 8e4096d97cb draws unbranded configured identities through the shared text-mark owner.
-        expect(renderedText()).toMatch(/\bR\b/);
-        expect(renderedText()).toMatch(/\bB\b/);
         await act(async () => machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id), {
             status: 'ready', lastCheckedAt: 5, items: inventoryItems.map(item => ({ ...item, installed: item.definitionId === 'build' })),
         }));

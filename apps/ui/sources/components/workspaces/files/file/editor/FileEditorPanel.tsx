@@ -36,7 +36,7 @@ export type FileEditorPanelProps = CodeEditorWithFindProps &
   Readonly<{
     theme?: unknown;
     /** Phone composition: the key row sits on the keyboard with Save pinned (files lab ED1p). */
-    accessory?: Pick<CodeEditorAccessoryBarProps, 'save' | 'languageIntelligence' | 'onFind'> | null;
+    accessory?: Pick<CodeEditorAccessoryBarProps, 'save' | 'languageIntelligence' | 'onFind' | 'status'> | null;
     peek?: FileEditorPeekProps;
     /** The selection Comment's open composer; it takes the peek's room under its lines. */
     inlineComment?: FileEditorInlineComment | null;
@@ -80,6 +80,7 @@ export const FileEditorPanel = React.memo(function FileEditorPanel(
           save={accessory.save}
           onFind={accessory.onFind}
           languageIntelligence={accessory.languageIntelligence}
+          status={accessory.status}
           onChanges={onChanges}
         />
       ) : null}

@@ -6,6 +6,7 @@ import { sessionProjectFilesConsumeRequesterAccountContentV1 } from '../../../se
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
 import { phrase } from '../approvalPhrase.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, hasSessionSpawnFirstInputV1, projectSessionSpawnNewActionInputV2 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
+import { ManagedSessionDirectoryIntentV1Schema, SessionDirectoryPathIntentV1Schema } from '../../../sessions/creation/sessionDirectoryIntentV1.js';
 import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, isSessionStartOutcomeUnknownV1, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
 import type { ActionSpecProjectionMetadata, ActionSpecSurfaceBindings, ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { actionInputServerId } from '../definition.js';
@@ -56,6 +57,7 @@ import { readRecord, readNonEmptyString } from '../../../inputs/inputRecords.js'
 import { resolveSessionDriveMachineRuntimeDemandV1, resolveSessionIdFromInput } from '../../executor/sessionScope.js';
 import { redactObservationInputPaths } from '../observationRedaction.js';
 import { readApprovalModelReference } from '../../actionApprovalValueReferences.js';
+import { readAgentStartApprovalProfileReference } from '../agentStartApproval.js';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '../../../machines/managed/actionIdsV1.js';
 
 /** Raw launch environment and private account selections never enter shared Action history. */
@@ -222,7 +224,7 @@ export const SessionSpawnNewInputHints = {
     { path: 'machineSetupPlanInput', title: 'Machine software setup', description: 'Install the selected software on this Machine before starting the Agent. This spawn approval includes setup.', widget: 'json' },
     { path: 'organizationPlacement', title: 'Organization placement', widget: 'json' },
     { path: 'agentTarget', title: 'Agent target', description: 'Copy the selected catalog row\'s complete agentTarget. A configured Agent uses {kind:"agent",identity:{pluginId,localId},definitionId}; definitionId belongs beside identity.', widget: 'json', optionsSourceId: 'agents.backends.enabled' },
-    { path: 'modelSelection', title: 'Model selection', description: 'Native model options carry a model id in option.value. Use {v:1,ref:{agentTargetKey,providerConnectionId:null,modelId:option.value},updatedAt:<milliseconds>}, with the selected Agent target key. Provider catalog choices retain their structured ref. A Connected Account profile is not a providerConnectionId.', widget: 'json', optionsSourceId: 'agents.models.available' },
+    { path: 'modelSelection', title: 'Model', description: 'Native model options carry a model id in option.value. Use {v:1,ref:{agentTargetKey,providerConnectionId:null,modelId:option.value},updatedAt:<milliseconds>}, with the selected Agent target key. Provider catalog choices retain their structured ref. A Connected Account profile is not a providerConnectionId.', widget: 'json', optionsSourceId: 'agents.models.available' },
     { path: 'title', title: 'Title', widget: 'text' },
     { path: 'permissionMode', title: 'Permission mode', description: `Canonical intent: ${AGENT_PERMISSION_INTENTS_V1.join(', ')}. Use "read-only" for reading and planning; some agents can still make edits.`, widget: 'text' },
     { path: 'allowedTools', title: 'Allowed tool rules', widget: 'json' },
@@ -234,7 +236,7 @@ export const SessionSpawnNewInputHints = {
       description: 'Optional full snapshot: {mode:{value:null,updatedAtMs:0},model:{value:null,updatedAtMs:0},permissionIntent:{value:null,updatedAtMs:0},options:{}}. Set model.value to a model-id string or null, permissionIntent.value to a canonical intent or null, and options[option.value] to {value:<scalar>,updatedAtMs:<milliseconds>}. For model-scoped choices, first supply draftInput.modelSelection or draftInput.configuration.model; without a selected model the inventory contains only session-wide options. Config-option choices name option ids, not snapshots or selected values; read agents.config_options.list with modelId for their value choices. Omit configuration when no override is needed.'
         + ' For Cloud, use no Project file transfer and supply a first text message. For a fresh Session set configuration.providerEnvironment and pass the selection declared by the Agent. For Agents that accept a saved environment ID, put it in configuration.providerEnvironment.selection.savedEnvironmentId. To continue a known conversation set configuration.providerSessionResume with kind "provider_session.v1", source "cloud" and the exact providerSessionId. Use a managed directory for explicit environments and continuation. Use an empty providerEnvironment only when the Agent declares a default and follow its checkout requirements.',
     },
-    { path: 'profileId', title: 'Profile id', widget: 'text', optionsSourceId: 'sessions.spawn.profiles.available' },
+    { path: 'profileId', title: 'Preset', widget: 'select', optionsSourceId: 'sessions.spawn.profiles.available' },
     { path: 'crewRowId', title: 'Crew row id', description: 'With crewId, start one row of that saved Crew as a standalone Session. With a lead Session, start from its current roster. A person supplies manager.sessionId for the roster path.', widget: 'text' },
     { path: 'connectedServices', title: 'Connected services', description: 'From an Agent Session, omission inherits the parent Connected selection when the child resolves to the same Agent. Root starts and other Agents use Account defaults. Pass an explicit binding object to override; {v:2,bindingsByServiceId:{}} requests native authentication. Read your Session selection through session.status.get. Pass the selected option.value through this schema; a Connected Account profile id is not a modelSelection.ref.providerConnectionId.', widget: 'json', optionsSourceId: 'sessions.spawn.connected_services.available' },
     { path: 'useOwnAccountForPurpose', title: 'Use my own account for this start', widget: 'json',
@@ -797,10 +799,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
           const placement = SessionPresetPlacementV1Schema.safeParse(value);
           return placement.success ? { kind: 'machinePreset', id: placement.data.presetId, homeId: placement.data.homeId, makesMachine: true } : undefined;
         }
-        if (path === 'approvalProfileId' && (value === null || typeof value === 'string')) {
-          return { kind: 'approvalProfile', id: value };
-        }
-        if (path !== 'modelSelection') return;
+        if (path !== 'modelSelection') return readAgentStartApprovalProfileReference(path, value);
         const model = readApprovalModelReference(value);
         if (model?.kind !== 'agentModel') return model;
         const args = readRecord(input);
@@ -879,10 +878,16 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     surfaceBindings: {
       voice: {
         inputSchema: SessionSpawnNewActionVoiceInputV2Schema,
-        toolInputSchema: lazyZodSchema(() => z.pick(SessionSpawnNewActionInputV2BaseSchema, {
-          executionTarget: true, directory: true, spokenAgentName: true, spokenModelName: true,
+        toolInputSchema: lazyZodSchema(() => z.extend(z.pick(SessionSpawnNewActionInputV2BaseSchema, {
+          executionTarget: true, spokenAgentName: true, spokenModelName: true,
           title: true, initialInput: true, permissionMode: true, modelSelection: true,
           connectedServicesAuthIntent: true, teamCredentialBindings: true,
+        }), {
+          // Voice can't create a Dev Container, so it isn't told about the container's own project folder.
+          directory: z.optional(z.discriminatedUnion('kind', [
+            z.strictObject({ kind: z.literal('path'), path: SessionDirectoryPathIntentV1Schema }),
+            ManagedSessionDirectoryIntentV1Schema,
+          ])),
         })),
         toolDescription: 'Start a separate coding Session. Put the computer IDs in executionTarget {serverId,machineId}, the Agent name in spokenAgentName, and a model explicitly named by the person in spokenModelName. Use directory {kind:"path",path} or {kind:"managed"}; ask which folder if needed. Use initialInput {text} only for a task the person asks the new Agent to do. Read Session status for the outcome.',
         inputHints: { ...SessionSpawnNewInputHints, fields: [...SessionSpawnNewInputHints.fields.map(field => field.path === 'agentTarget'

@@ -29,6 +29,50 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
         await addFolderListingHomeForTests(homes, { serverIdentityId: 'srv_reload_home', list: request => directoryRpc(request),
             machineIds: ['listing-machine', 'write-machine', 'm1'] });
     });
+    it('never draws ignored rows from a first listing invalidated while it was in flight', async () => {
+        const scope = { serverId: 'srv_reload_home', machineId: 'listing-machine', rootPath: '/cold-classified-listing' };
+        const workspaceCacheKey = buildWorkspaceCacheKey(scope);
+        const first = createDeferred<void>();
+        const refresh = createDeferred<void>();
+        const reply: Awaited<ReturnType<FolderList>> = { success: true, gitIgnoreAvailable: true, entries: [
+            { name: '.git', type: 'directory', gitIgnored: true },
+            { name: 'b.pptx', type: 'file', gitIgnored: false },
+        ] };
+        let rootReads = 0;
+        directoryRpc.mockImplementation(async ({ payload }) => {
+            if (payload.path !== scope.rootPath) return { success: true, entries: [] };
+            const pending = rootReads++ === 0 ? first : refresh;
+            await pending.promise;
+            return reply;
+        });
+
+        const hook = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true, visibilityMode: 'project' }));
+        const snapshots: string[][] = [];
+        const record = () => snapshots.push(hook.getCurrent().nodes.map(node => node.path));
+        const unsubscribe = hook.subscribe(record);
+        try {
+            await waitForHomeGovernance(() => expect(directoryRpc).toHaveBeenCalledTimes(1));
+            expect(directoryRpc.mock.calls[0]?.[0].payload.includeGitIgnore).toBe(true);
+            await act(async () => clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, reason: 'recovery' }));
+            await act(async () => first.resolve());
+            await waitForHomeGovernance(() => expect(hook.getCurrent().nodes.map(node => node.path)).toContain('b.pptx'));
+            expect(hook.getCurrent().nodes.map(node => node.path)).not.toContain('.git');
+            await waitForHomeGovernance(() => {
+                expect(rootReads).toBe(2);
+                expect(hook.getCurrent().recoveryInFlight).toBe(true);
+            });
+            await act(async () => refresh.resolve());
+            await waitForHomeGovernance(() => expect(hook.getCurrent().recoveryInFlight).toBe(false));
+            expect(hook.getCurrent().gitIgnoreAvailable).toBe(true);
+            expect(snapshots.flat()).not.toContain('.git');
+        } finally {
+            unsubscribe();
+            await hook.unmount();
+            first.resolve();
+            refresh.resolve();
+        }
+    });
+
     it.each([500, 501])('preserves the listing boundary and incompleteness for %i files through fresh, warm and offline trees', async (count) => {
         const scope = { serverId: 'srv_reload_home', machineId: 'listing-machine', rootPath: `/listing-${count}` };
         const workspaceCacheKey = buildWorkspaceCacheKey(scope);

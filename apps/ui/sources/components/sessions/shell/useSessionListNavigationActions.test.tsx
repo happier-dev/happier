@@ -9,6 +9,9 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { resolveNewSessionDraftRouteScope } from '@/components/sessions/new/navigation/newSessionDraftRouteIdentity';
+import { readNewSessionRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { clearTempData } from '@/utils/sessions/tempDataStore';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -243,13 +246,23 @@ describe('useSessionListNavigationActions', () => {
             }, { seedSessionId: 'seed_b' });
         });
 
-        expect(routerPushSpy.mock.lastCall?.[0]).toEqual({ pathname: '/new', params: {
-            draftId: expect.any(String), spawnServerId: serverIdB,
-        } });
-        const draftId = routerPushSpy.mock.lastCall?.[0]?.params.draftId;
-        expect(readNewSessionDraftFromRepository({ scope: { serverId: serverIdB, accountId: 'account-b' }, draftId }))
+        const href = routerPushSpy.mock.lastCall?.[0];
+        expect(href?.pathname).toBe('/new');
+        const { draftId, draftServerId, draftAccountId } = readNewSessionRouteParams(href.params);
+        const scope = resolveNewSessionDraftRouteScope({
+            activeScope: { serverId: serverIdA, accountId: 'account-a' },
+            draftServerId,
+            draftAccountId,
+            requestedScopeResolution: draftServerId
+                ? await resolveServerCredentialAccountScope(draftServerId)
+                : { kind: 'unknown_home' },
+        });
+        expect(draftId).toBeTruthy();
+        const presentedDraft = scope && draftId ? readNewSessionDraftFromRepository({ scope, draftId }) : null;
+        expect(presentedDraft)
             .toMatchObject({ targetServerId: serverIdB, selectedMachineId: 'machine-b',
-                ...(remembered ? { selectedProfileId: 'profile-b' } : { selectedPath: '/project' }) });
+                selectedPath: remembered ? '/checkout' : '/project',
+                ...(remembered ? { selectedProfileId: 'profile-b' } : {}) });
     });
 
     it('keeps the no-folder Machine draft when navigation fails', async () => {

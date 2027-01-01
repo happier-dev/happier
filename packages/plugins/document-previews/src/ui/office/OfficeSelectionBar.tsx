@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentProps } from 'react';
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import {
     HappierSelectionActionBar, HappierText, Menu, usePluginTheme, useSurfaceContext, type HappierSelectionActionBarAction, type HappierSelectionActionBarHost,
 } from '@happier-dev/plugin-ui';
@@ -6,15 +6,20 @@ import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
 
 const placeTestID = 'office-selection-place';
+const statusTestID = 'office-selection-status';
+
+/** The bar's words lead; what stands beside them as a sign is quieter. */
+const glyphColor = 'var(--o-quiet)';
 
 const host: HappierSelectionActionBarHost = {
     // The place is said quietly beside what can be done with it.
     Text: ({ children, style: { fontWeight, ...style }, ...props }) => props.testID === placeTestID
         ? <HappierText {...props} style={{ fontSize: style.fontSize, lineHeight: style.lineHeight }} variant="meta" tone="secondary">{children}</HappierText>
-        : <HappierText {...props} style={style} variant="meta"
+        // Why something can't be done is a sentence, and a phone shows all of it.
+        : <HappierText {...props} {...props.testID === statusTestID ? { numberOfLines: undefined, style: { ...style, flexShrink: 1 } } : { style }} variant="meta"
         emphasis={fontWeight === '600' ? 'semiBold' : fontWeight === '500' ? 'medium' : 'regular'}>{children}</HappierText>,
-    renderGlyph: (glyph, color, size) => glyph === 'dismiss' ? <OfficeGlyph name="close" color={color} size={size} />
-        : glyph === 'more' ? <OfficeGlyph name="more" color={color} size={size} /> : null,
+    renderGlyph: (glyph, _color, size) => glyph === 'dismiss' ? <OfficeGlyph name="close" color={glyphColor} size={size} />
+        : glyph === 'more' ? <OfficeGlyph name="more" color={glyphColor} size={size} /> : null,
     OverflowMenu: OfficeOverflowMenu,
 };
 
@@ -30,7 +35,7 @@ function OfficeOverflowMenu({ items, onSelect, accessibilityLabel }:
 }
 
 /** The shared selection bar, naming the place. `actions` holds what a format adds beside Add to message (Type, Another picture). */
-export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd, onCopy, onDismiss }: Readonly<{
+export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd, onCopy, onDismiss, children }: Readonly<{
     /** The place in words; null while nothing is selected. */
     place: string | null;
     actions?: readonly HappierSelectionActionBarAction[];
@@ -40,6 +45,8 @@ export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd,
     onAdd?: () => void;
     onCopy?: () => void;
     onDismiss(): void;
+    /** What one of its actions opened, beside the bar. */
+    children?: ReactNode;
 }>) {
     const copy = useDocumentPreviewCopy();
     const { colors } = usePluginTheme();
@@ -63,11 +70,17 @@ export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd,
     }] : [];
     // A phone's bar has no room for the place and a word about it; the frame in the file still shows the place.
     const said = narrow && status ? status : null;
-    return <div className="office-selection-seat">
-        <HappierSelectionActionBar testID="office-selection-bar" visible={place !== null} label={said ?? place ?? ''} labelTestID={said ? 'office-selection-status' : narrow ? undefined : placeTestID}
-            status={said ? null : status} statusTestID="office-selection-status" host={host} accessibilityLabel={copy('officePage.selection')}
+    const shownActions = narrow ? [...actions.length > 0 ? actions : copies, ...adds] : [...adds, ...actions, ...copies];
+    // Two presses with words don't fit beside the place on a phone: they share the line under it.
+    const stacked = narrow && shownActions.filter(action => action.presentation !== 'glyph').length > 1;
+    return <div className="office-selection-seat" data-shown={place !== null || undefined} data-stacked={stacked || undefined}>
+        <HappierSelectionActionBar testID="office-selection-bar" visible={place !== null} label={said ?? place ?? ''} labelTestID={said ? statusTestID : narrow ? undefined : placeTestID}
+            status={said ? null : status} statusTestID={statusTestID} host={host} accessibilityLabel={copy('officePage.selection')}
             colors={{ foreground: colors.text, background: colorScheme === 'dark' ? colors.elevatedSurface : colors.surface, primary: { background: colors.text, foreground: colors.canvas } }}
-            actions={narrow ? [...copies, ...actions, ...adds] : [...adds, ...actions, ...copies]}
+            // A phone's bar has room for one small verb beside the main one, and none for a line between them and the place.
+            divided={!narrow} stacked={stacked}
+            actions={shownActions.map(action => ({ ...action, renderIcon: (_color, size) => action.renderIcon(glyphColor, size) }))}
             dismiss={narrow ? { label: copy('officePage.clearSelection'), onPress: onDismiss } : undefined} />
+        {children}
     </div>;
 }

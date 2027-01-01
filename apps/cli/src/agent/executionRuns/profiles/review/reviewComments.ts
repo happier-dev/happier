@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import type { ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewRoundBindingV1, type ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { prepareReviewRoundV1, projectPreparedReviewComparisonV1, readReviewPullRequestCaptureV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
+import { prepareReviewRoundV1, projectPreparedReviewComparisonV1, readReviewPullRequestCaptureV1, type ReviewRoundTaskReturnBinderV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import type { readReviewDocumentEditionV1 } from '@happier-dev/protocol/actions/executor/review/rounds';
 import { deriveAdmittedDetachedReviewIdV1, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewDocumentEditionV1Schema, ReviewDocumentSubjectV1Schema, type ReviewDocumentSubjectV1 } from '@happier-dev/protocol/reviews/reviewKindsV1';
@@ -24,13 +24,16 @@ import type { ActionExecuteFailure, ReviewCommentAnchorV1, ReviewCommentCreateRe
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
-import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { redactTranscriptSecrets, redactTranscriptSecretsExcept } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 import { createCliReviewCommentActionExecutorForReview, createCliReviewCommentActionExecutorFromCredentials, resolveCliReviewCommentPrincipalSigningContext, type ReviewCommentActionExecutor, type ReviewCommentCreateBatchItem } from '@/agent/reviews/comments/executor';
 import type { ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey } from '@/api/artifacts/accountArtifactStore';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { captureServerHttpBaseUrl, readInvocationServerProfileId, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { shouldRepeatHomeExchange } from '@/api/client/classifyServerEndpointError';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { logger } from '@/ui/logger';
+import { createAdmittedWorkRequestHeaders, readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -45,6 +48,41 @@ import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperati
 import { runWithScmExecutionRunAccountScope } from '@/agent/runtime/bridges/executionRun/profileStart';
 import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
 import { readSavedReviewDocument } from './savedReviewDocument';
+
+export type ReviewRoundSettlementDelivery = Readonly<{
+  signal: AbortSignal;
+  repeatUntilHomeAnswers: ApiSessionClient['repeatUntilHomeAnswers'];
+}>;
+
+async function settleReviewRound(
+  runId: string,
+  records: Pick<ReviewRecordPortV1, 'settle'>,
+  settlement: Parameters<ReviewRecordPortV1['settle']>[0],
+  delivery?: ReviewRoundSettlementDelivery,
+): Promise<(() => void) | undefined> {
+  try {
+    await records.settle(settlement);
+    return undefined;
+  } catch (error) {
+    if (!delivery || delivery.signal.aborted || !shouldRepeatHomeExchange(error)) throw error;
+    // Keep only this round's write, its admitted port and Home until the write settles.
+    const readHomeUrl = captureServerHttpBaseUrl();
+    const serverId = readInvocationServerProfileId();
+    return () => {
+      void delivery.repeatUntilHomeAnswers(`review-round-settlement:${runId}`, async signal => {
+        const serverApiUrl = readHomeUrl();
+        await runWithServerHttpBaseUrl(serverId ? { serverId, serverApiUrl } : serverApiUrl,
+          () => records.settle({ ...settlement, signal: signal ?? delivery.signal }));
+      }, { signal: delivery.signal, shouldRetry: shouldRepeatHomeExchange }).catch(error => {
+        if (delivery.signal.aborted) return;
+        const failure = normalizeActionExecutorThrownError(error, 'review.round.settle');
+        logger.warn('[ExecutionRun] The Review record of an ended Run could not be stored', {
+          runId, code: failure.errorCode,
+        });
+      });
+    };
+  }
+}
 
 type CreateBatchResults = Awaited<ReturnType<NonNullable<ReviewCommentActionExecutor['createBatch']>>>;
 
@@ -67,9 +105,7 @@ export type RequesterReviewRunPorts = Readonly<{
 
 function reviewRunAuthorizationHeaders(authorization: ExternalActionExecutionAuthorizationV1) {
   return async (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
-    const headers = await authorization.requesterHttpProjection?.createRequestHeaders({
-      ...request, effectActionId: authorization.binding.actionId,
-    });
+    const headers = await createAdmittedWorkRequestHeaders(authorization, { ...request, effectActionId: authorization.binding.actionId });
     if (!headers) throw createReviewRunCustodyRefusal();
     return headers;
   };
@@ -183,12 +219,12 @@ function findingAnchor(finding: ReviewFinding, runId: string): ReviewCommentAnch
     : { kind: 'line', filePath: finding.filePath, line: finding.startLine };
 }
 
-function findingExplanation(finding: ReviewFinding): string {
+function findingExplanation(finding: Pick<ReviewFinding, 'title' | 'summary' | 'whyItMatters' | 'evidence' | 'suggestion'>): string {
   return [finding.summary === finding.title ? undefined : finding.summary, finding.whyItMatters, finding.evidence, finding.suggestion].filter(Boolean).join('\n\n');
 }
 
 /** The finding its own words name: the same place, title and explanation as before, or a new one. */
-function exactFindingIdentity(finding: ReviewFinding, documentSubject?: ReviewDocumentSubjectV1) {
+function exactFindingIdentity(finding: Pick<ReviewFinding, 'filePath' | 'title' | 'summary'>, documentSubject?: ReviewDocumentSubjectV1) {
   return createReviewFindingIdentityV1({ path: finding.filePath, title: finding.title, documentSubject,
     fingerprint: { normalizedMessageHash: createReviewFindingMessageHashV1(finding.summary) } });
 }
@@ -207,7 +243,11 @@ export function projectReviewRunTriage(comments: readonly ReviewCommentV1[]): Re
   }) };
 }
 
-type FoundAgain = Readonly<{ identity: string; lastReply?: ReviewCommentV1 }>;
+type FoundAgain = Readonly<{ identity: string; commentId: string; reworded: boolean; replySaved: boolean; lastReply?: ReviewCommentV1 }>;
+
+function foundAgainReplyMutationId(mutation: string, parentId: string): string {
+  return `review-found-again-words:${mutation}:${parentId}`;
+}
 
 type ReadCapturedComparisonPage = (input: Parameters<typeof readCapturedScmComparisonPage>[0])
   => Promise<Awaited<ReturnType<typeof readCapturedScmComparisonPage>> | null>;
@@ -263,7 +303,7 @@ export function createReviewRunCommentService(deps: Readonly<{
   };
   /** Match an unambiguous tool occurrence before consulting the reviewer's words or its earlier comment reference. */
   const readFoundAgain = async (execute: ReviewCommentActionExecutor, review: ReviewRoundBindingV1, reviewerId: string,
-    findings: readonly ReviewFinding[], documentSubject?: ReviewDocumentSubjectV1): Promise<ReadonlyMap<ReviewFinding, FoundAgain>> => {
+    findings: readonly ReviewFinding[], reporterRunId: string, mutation: string, documentSubject?: ReviewDocumentSubjectV1): Promise<ReadonlyMap<ReviewFinding, FoundAgain>> => {
     const foundAgain = new Map<ReviewFinding, FoundAgain>();
     const roundKeys = new Map<string, ReviewFinding | null>();
     if (review.roundOrdinal > 1) {
@@ -273,39 +313,58 @@ export function createReviewRunCommentService(deps: Readonly<{
         roundKeys.set(key, roundKeys.has(key) ? null : finding);
       }
     }
-    if (![...roundKeys.values()].some(Boolean) && !findings.some(finding => finding.earlierFindingId)) return foundAgain;
+    if (!(documentSubject && review.roundOrdinal > 1 && findings.length > 0) && ![...roundKeys.values()].some(Boolean)
+      && !findings.some(finding => finding.earlierFindingId || (review.roundOrdinal > 1 && finding.test))) return foundAgain;
     const listed = ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(await execute('reviews.comments.list', {
       reviewId: review.reviewId, includeHistory: true, allPages: true,
     })).items;
     const earlier = new Map<string, ReviewCommentV1>();
     const earlierKeys = new Map<string, ReviewCommentV1 | null>();
     const lastReplies = new Map<string, ReviewCommentV1>();
-    const exact = new Map(findings.map(finding => [finding, exactFindingIdentity(finding, documentSubject)]));
+    // A bound Review stays with one Document. Compare the opened finding's words
+    // across editions, then reuse the root's stored identity and original anchor.
+    const comparisonIdentity = (comment: ReviewCommentV1) => documentSubject && comment.finding
+      ? exactFindingIdentity(comment.finding) : comment.findingIdentity!;
+    const exact = new Map(findings.map(finding => [finding, exactFindingIdentity(finding)]));
     const reported = new Set(exact.values());
-    const known = new Set<string>();
+    const known = new Map<string, ReviewCommentV1>();
+    const savedReplies = new Set<string>();
     for (const comment of listed) {
       if (comment.parentCommentId) {
+        const reason = readReviewFindingFoundAgainReasonV1(comment);
+        if (!reason) continue;
+        if (reason === reviewFindingFoundAgainReasonV1(review.roundOrdinal) && comment.author.kind === 'executionRun'
+          && comment.author.runId === reporterRunId
+          && comment.transitions[0]?.clientMutationId === foundAgainReplyMutationId(mutation, comment.parentCommentId)) {
+          savedReplies.add(comment.parentCommentId);
+        }
         const previous = lastReplies.get(comment.parentCommentId);
-        if ((!previous || previous.createdAt <= comment.createdAt) && readReviewFindingFoundAgainReasonV1(comment)) {
+        if (comment.body !== reason && (!previous || previous.createdAt <= comment.createdAt)) {
           lastReplies.set(comment.parentCommentId, comment);
         }
         continue;
       }
       if (!comment.findingIdentity || comment.tombstone) continue;
-      if (documentSubject && (comment.anchor.kind !== 'doc_passage'
-        || comment.anchor.passage.ref.artifactId !== documentSubject.artifactId
-        || comment.anchor.passage.revision.bodyVersion !== documentSubject.bodyVersion)) continue;
+      if (documentSubject && (comment.reviewId !== review.reviewId || !comment.finding
+        || (comment.anchor.kind !== 'finding' && (comment.anchor.kind !== 'doc_passage'
+          || comment.anchor.passage.ref.artifactId !== documentSubject.artifactId))
+        || (comment.roundOrdinal !== undefined && comment.roundOrdinal > review.roundOrdinal))) continue;
       earlier.set(comment.id, comment);
-      if (reported.has(comment.findingIdentity)) known.add(comment.findingIdentity);
+      const identity = comparisonIdentity(comment);
+      if (reported.has(identity)) {
+        const previous = known.get(identity);
+        const exactEdition = documentSubject && exactFindingIdentity(comment.finding!, documentSubject);
+        if (!previous || !documentSubject || comment.findingIdentity === exactEdition) known.set(identity, comment);
+      }
       if (comment.finding?.toolFindingKey && comment.appearances?.some(appearance =>
         appearance.reviewerId === reviewerId && appearance.roundOrdinal < review.roundOrdinal)) {
         const key = createReviewFindingIdentityV1({ toolFindingKey: comment.finding.toolFindingKey });
         earlierKeys.set(key, earlierKeys.has(key) ? null : comment);
       }
     }
-    const match = (finding: ReviewFinding, comment: ReviewCommentV1) => {
-      const lastReply = lastReplies.get(comment.id);
-      foundAgain.set(finding, { identity: comment.findingIdentity!, ...(lastReply ? { lastReply } : {}) });
+    const match = (finding: ReviewFinding, comment: ReviewCommentV1, reworded = true) => {
+      foundAgain.set(finding, { identity: comment.findingIdentity!, commentId: comment.id, reworded,
+        replySaved: savedReplies.has(comment.id), lastReply: lastReplies.get(comment.id) });
       earlier.delete(comment.id);
     };
     for (const [key, finding] of roundKeys) {
@@ -313,14 +372,24 @@ export function createReviewRunCommentService(deps: Readonly<{
       if (!finding || !comment?.findingIdentity) continue;
       const ownExact = exact.get(finding);
       // A second, differently reported occurrence still owns its existing exact match.
-      if (ownExact !== comment.findingIdentity && !reported.has(comment.findingIdentity)) match(finding, comment);
+      const identity = comparisonIdentity(comment);
+      if (ownExact !== identity && !reported.has(identity)) match(finding, comment);
     }
     for (const finding of findings) {
       if (foundAgain.has(finding) || !finding.earlierFindingId) continue;
       const comment = earlier.get(finding.earlierFindingId);
-      if (!comment?.findingIdentity || known.has(comment.findingIdentity) || known.has(exact.get(finding)!)
+      if (!comment?.findingIdentity || known.has(comparisonIdentity(comment)) || known.has(exact.get(finding)!)
         || normalizeReviewFindingPathV1(comment.finding?.filePath) !== normalizeReviewFindingPathV1(finding.filePath)) continue;
       match(finding, comment);
+    }
+    if (review.roundOrdinal > 1) {
+      for (const [finding, identity] of exact) {
+        if ((!documentSubject && !finding.test) || foundAgain.has(finding)) continue;
+        const comment = known.get(identity);
+        if (comment?.appearances?.some(appearance => appearance.roundOrdinal < review.roundOrdinal)) {
+          match(finding, comment, false);
+        }
+      }
     }
     return foundAgain;
   };
@@ -340,25 +409,29 @@ export function createReviewRunCommentService(deps: Readonly<{
     });
   };
   /**
-   * What a round adds to a finding it found again: the reviewer's own words when they differ from the finding's and from
-   * the last round's that did, so a wrongly named finding can't hide another problem, and open work again when an Agent had recorded the fix. A person's own Fixed stays.
+   * Keep the reviewer's test for this round, and their words when they describe the finding differently.
+   * Open work again when an Agent recorded the fix. A person's own Fixed stays.
    */
   const keepFoundAgain = async (execute: ReviewCommentActionExecutor, roundOrdinal: number, reporter: Readonly<{ agentId: string; runId: string }>, mutation: string,
-    principal: ReviewCommentCreateBatchItem['principal'], saved: ReviewCommentV1, reworded: ReviewFinding | undefined, lastReply: ReviewCommentV1 | undefined): Promise<ReviewCommentV1> => {
+    principal: ReviewCommentCreateBatchItem['principal'], saved: ReviewCommentV1, finding: ReviewCommentCreateRequestV1['finding'], again?: FoundAgain): Promise<ReviewCommentV1> => {
     const { id, reviewId, projectId, workspace } = saved;
     const scope = { ...(reviewId ? { reviewId } : {}), ...(projectId ? { projectId } : {}), ...(workspace ? { workspace } : {}) };
     const options = { principal: { actor: principal!.actor, ...(principal?.workflowScope ? { workflowScope: principal.workflowScope } : {}) } };
     let comment = saved;
-    if (reworded) {
-      const place = reworded.filePath ? `\`${reworded.filePath}${reworded.startLine ? `:${reworded.startLine}` : ''}\`` : '';
+    if (again?.commentId === id && !again.replySaved && finding) {
       const reason = reviewFindingFoundAgainReasonV1(roundOrdinal);
-      const body = [`**${reworded.title}**`, [`${reason}, ${reworded.severity}`, place].filter(Boolean).join(', '),
-        findingExplanation(reworded)].join('\n\n');
-      const lastReason = lastReply && readReviewFindingFoundAgainReasonV1(lastReply);
-      const repeated = lastReason && typeof lastReply?.body === 'string' && lastReply.body.replace(lastReason, reason) === body;
-      if (!repeated) comment = ReviewCommentActionOutputSchemasV1['reviews.comments.reply'].parse(await execute('reviews.comments.reply', {
+      let body = reason;
+      if (again.reworded) {
+        const place = finding.filePath ? `\`${finding.filePath}${finding.startLine ? `:${finding.startLine}` : ''}\`` : '';
+        const words = [`**${finding.title}**`, [`${reason}, ${finding.severity}`, place].filter(Boolean).join(', '),
+          findingExplanation(finding)].join('\n\n');
+        const lastReason = again.lastReply && readReviewFindingFoundAgainReasonV1(again.lastReply);
+        if (!lastReason || typeof again.lastReply?.body !== 'string' || again.lastReply.body.replace(lastReason, reason) !== words) body = words;
+      }
+      if (body !== reason || finding.test) comment = ReviewCommentActionOutputSchemasV1['reviews.comments.reply'].parse(await execute('reviews.comments.reply', {
         ...scope, parentCommentId: id, expectedParentServerRevision: comment.serverRevision,
-        body, evidence: [reviewFindingFoundAgainEvidenceV1(roundOrdinal)], clientMutationId: `review-found-again-words:${mutation}:${id}`,
+        body, evidence: [reviewFindingFoundAgainEvidenceV1(roundOrdinal), ...(finding.test ? [finding.test] : [])],
+        clientMutationId: foundAgainReplyMutationId(mutation, id),
         // The Run that reported the finding speaks about it, as it does when it is asked.
       }, { principal: { actor: { kind: 'executionRun', ...reporter } } })).parent;
     }
@@ -373,6 +446,7 @@ export function createReviewRunCommentService(deps: Readonly<{
     async prepareNewRound(run: ExecutionRunState, captureOptions?: Readonly<{
       readPullRequestComparisonPage: ReadPullRequestComparisonPage;
       readDocumentEdition?: (request: Parameters<typeof readReviewDocumentEditionV1>[0]) => ReturnType<typeof readReviewDocumentEditionV1>;
+      bindTaskReturn?: (reviewId: string, ...args: Parameters<ReviewRoundTaskReturnBinderV1>) => ReturnType<ReviewRoundTaskReturnBinderV1>;
       signal?: AbortSignal;
     }>, scope?: ReviewNewRoundScopeV1, subject?: ReviewDocumentSubjectV1) {
       const { reviewRecords } = readPorts(run);
@@ -391,6 +465,7 @@ export function createReviewRunCommentService(deps: Readonly<{
       if (document && !document.ok) throw createActionExecuteFailureError(document);
       const reviewInput = document ? { ...retainedInput, subject: document.subject } : retainedInput;
       const cwd = run.launch?.cwd ?? deps.cwd;
+      const bindTaskReturn = captureOptions?.bindTaskReturn;
       const prepare = async () => {
         const captured = reviewInput.comparisonId ? await readCapturedScmComparison({ cwd,
           comparisonId: reviewInput.comparisonId, ...(run.sessionId ? { sessionId: run.sessionId } : {}) }) : null;
@@ -406,6 +481,7 @@ export function createReviewRunCommentService(deps: Readonly<{
             ...(run.sessionId ? { sessionId: run.sessionId } : {}) } } : {}),
           previousRoundContext: { ...(scope === undefined ? {} : { scope }) },
         }, { reviewRecords, cwd, sourceKind: 'direct', startedAt: Date.now(), signal: captureOptions?.signal,
+          bindTaskReturn: bindTaskReturn && ((subject, comparison) => bindTaskReturn(reviewRound.reviewId, subject, comparison)),
           ...(deps.scope.workspace ? { comparisonTarget: { kind: 'machine', machineId: deps.scope.workspace.machineId } } : {}),
           captureComparison: async input => (await captureComparison(input)).comparison,
           captureRange: async input => {
@@ -441,13 +517,16 @@ export function createReviewRunCommentService(deps: Readonly<{
       await reviewRecords.settle({ ...reviewRound, outcome: 'failed', finishedAt: Date.now(), runs: [],
         ...(typeof reviewerId === 'string' ? { reviewerOutcomes: [{ key: reviewerId, outcome: 'launch_failed', ...reason }] } : {}) });
     },
-    async settleRound(run: ExecutionRunState): Promise<void> {
-      if (run.structuredMeta?.kind === 'review_follow_up.v1') return saveFollowUpAnswer(run);
+    async settleRound(run: ExecutionRunState, delivery?: ReviewRoundSettlementDelivery): Promise<(() => void) | undefined> {
+      if (run.structuredMeta?.kind === 'review_follow_up.v1') {
+        await saveFollowUpAnswer(run);
+        return undefined;
+      }
       const input = record(run.intentInput);
-      if (run.intent !== 'review' || input?.reviewRoundSettlement !== 'execution') return;
+      if (run.intent !== 'review' || input?.reviewRoundSettlement !== 'execution') return undefined;
       const { reviewRecords } = readPorts(run);
       const binding = ReviewRoundBindingV1Schema.safeParse(input.reviewRound);
-      if (!binding.success) return;
+      if (!binding.success) return undefined;
       if (!reviewRecords || !deps.scope.workspace) {
         throw Object.assign(new Error('Artifact content is unavailable'), { code: 'artifact_content_unavailable' });
       }
@@ -467,7 +546,7 @@ export function createReviewRunCommentService(deps: Readonly<{
         runs: [{ kind: 'execution', runId: run.runId, machineId: deps.scope.workspace.machineId,
           ...(run.sessionId ? { sessionId: run.sessionId } : {}) }],
       } satisfies Parameters<ReviewRecordPortV1['settle']>[0];
-      await reviewRecords.settle(settlement);
+      return await settleReviewRound(run.runId, reviewRecords, settlement, delivery);
     },
     async materialize(params: Readonly<{
       findings: readonly ReviewFinding[];
@@ -502,7 +581,8 @@ export function createReviewRunCommentService(deps: Readonly<{
       const runReview = ReviewRoundBindingV1Schema.safeParse(record(intentInput)?.reviewRound);
       const review = params.review ?? (runReview.success ? runReview.data : undefined);
       const comments: Array<ReviewRunMaterialization['comments'][number]> = [];
-      const pending: Array<ReviewCommentCreateBatchItem & { findingId: string; reworded?: ReviewFinding; lastReply?: ReviewCommentV1 }> = [];
+      type PendingFinding = ReviewCommentCreateBatchItem & { findingId: string; again?: FoundAgain };
+      const pending: PendingFinding[] = [];
       const failures: Array<ReviewRunMaterialization['failures'][number]> = [];
       const input = record(intentInput);
       const savedImport = readSavedReviewDocument(input) !== undefined;
@@ -522,10 +602,13 @@ export function createReviewRunCommentService(deps: Readonly<{
           // A missing link never costs the finding.
           ? await readRangePullRequestUrl(params.run, review.reviewId, params.readCapturedComparisonPage).catch(() => undefined) : undefined;
       const resolveSnapshot = createReviewCommentSnapshotResolver();
-      const foundAgain = review && reviewerId ? await readFoundAgain(execute, review, reviewerId, params.findings, subject).catch(error => {
+      const replyMutation = `${producingRunId}:${producingCallId}`;
+      const foundAgain = review && reviewerId
+        ? await readFoundAgain(execute, review, reviewerId, params.findings, producingRunId, replyMutation, subject).catch(error => {
         const failure = normalizeActionExecutorThrownError(error, 'review.comments.materialize');
+        const needsDocumentHistory = subject !== undefined && review.roundOrdinal > 1;
         for (const finding of params.findings) {
-          if (finding.earlierFindingId || finding.toolFindingKey) {
+          if (needsDocumentHistory || finding.earlierFindingId || finding.toolFindingKey || (review.roundOrdinal > 1 && finding.test)) {
             failures.push({ findingId: finding.id, ...failure, error: redactTranscriptSecrets(failure.error) });
           }
         }
@@ -580,6 +663,7 @@ export function createReviewRunCommentService(deps: Readonly<{
             ...(finding.scopeAttribution === undefined ? {} : { scopeAttribution: finding.scopeAttribution }),
             ...(finding.extensions === undefined ? {} : { extensions: finding.extensions }),
             finding: ReviewFindingContentSchema.parse({ ...finding,
+              ...(finding.test ? { test: redactTranscriptSecretsExcept(finding.test, ['kind', 'status', 'picture']) } : {}),
               publicationPlacement: inlineThreshold.success && reviewFindingFallsBelowThreshold(finding.severity, inlineThreshold.data)
                 ? 'summary' : undefined,
             }),
@@ -593,7 +677,7 @@ export function createReviewRunCommentService(deps: Readonly<{
             linkedRefs: [...(pullRequestUrl ? [{ kind: 'pullRequest' as const, url: pullRequestUrl }] : []), ...(params.run ? [{ kind: 'executionRun' as const, id: producingRunId }] : []), ...(producingSessionId ? [{ kind: 'session' as const, id: producingSessionId }] : [])],
             clientMutationId: `review-finding:${createHash('sha256').update(mutationSource).digest('hex')}`,
           };
-          return { pending: { findingId: finding.id, ...(again ? { reworded: finding, lastReply: again.lastReply } : {}), input,
+          return { pending: { findingId: finding.id, ...(again ? { again } : {}), input,
             principal: {
               ...(params.workflowScope ? { workflowScope: params.workflowScope } : {}),
               actor: workflowRunId
@@ -608,7 +692,7 @@ export function createReviewRunCommentService(deps: Readonly<{
                 effectBodySha256Base64Url: createHash('sha256').update(stringifyReviewCommentPrincipalCanonicalJsonV1(input)).digest('base64url'),
               },
             },
-          } satisfies ReviewCommentCreateBatchItem & { findingId: string; reworded?: ReviewFinding; lastReply?: ReviewCommentV1 } };
+          } satisfies PendingFinding };
         } catch (error) {
           const failure = normalizeActionExecutorThrownError(error, 'review.comments.materialize');
           return { failure: { findingId: finding.id, ...failure, error: redactTranscriptSecrets(failure.error) } };
@@ -623,8 +707,8 @@ export function createReviewRunCommentService(deps: Readonly<{
           if (!execute.createBatch) throw createActionExecuteFailureError({ ok: false, error: 'Review Comment batch transport is unavailable', errorCode: 'review_comment_request_failed' });
           const results = await keepSavedBefore(execute, review, pending, await execute.createBatch(pending));
           const kept = await Promise.allSettled(results.map(async (result, index) => result.ok && review
-            ? keepFoundAgain(execute, review.roundOrdinal, { agentId: engineId, runId: producingRunId }, `${producingRunId}:${producingCallId}`, pending[index]!.principal,
-              result.comment, pending[index]!.reworded, pending[index]!.lastReply) : null));
+            ? keepFoundAgain(execute, review.roundOrdinal, { agentId: engineId, runId: producingRunId }, replyMutation, pending[index]!.principal,
+              result.comment, pending[index]!.input.finding, pending[index]!.again) : null));
           for (const [index, result] of results.entries()) {
             const finding = pending[index]!;
             if (!result.ok) {

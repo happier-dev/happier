@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { describeRoleWorkspaceWrites } from '@/components/roles/catalog/rolePresentation';
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -50,8 +51,11 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
         ...(item.engineLabel ? [{ id: 'model', label: t('roles.settings.engineTitle'), value: item.engineLabel,
           ...(item.engineIcon ? { glyph: item.engineIcon } : {}) }] : []),
         // A Role that may not change files keeps its agent to reading, whatever the composer allows.
-        ...(item.handsOff ? [{ id: 'permission', label: t('newSession.startAs.permission'),
+        ...(item.workspaceWrites === 'deny' ? [{ id: 'permission', label: t('newSession.startAs.permission'),
           value: getPermissionModeLabel('read-only') }] : []),
+        // One that asks first keeps the composer's permission mode, so it is a fact of its own beside it.
+        ...(item.workspaceWrites === 'ask' ? [{ id: 'changesFiles', label: t('roles.settings.changeFilesTitle'),
+          value: describeRoleWorkspaceWrites('ask') }] : []),
       ];
       return {
         kind: 'role',
@@ -60,7 +64,7 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
         ...(item.origin ? { tag: item.origin } : {}),
         summary: item.purpose,
         mark,
-        ...(item.handsOff ? { handsOff: true as const } : {}),
+        ...(item.workspaceWrites === 'deny' ? { handsOff: true as const } : {}),
         ...(reason ? { unavailable: { reason } } : {}),
         details: {
           ...(item.purpose ? { description: item.purpose } : {}),

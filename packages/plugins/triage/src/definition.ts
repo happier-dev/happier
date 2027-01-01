@@ -4,6 +4,7 @@ import { TRIAGE_ACCOUNT_ACTIONS, TRIAGE_ACCOUNT_RESOURCES, TRIAGE_ACCOUNT_DEFINI
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from './accountExecution.js';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/reviews';
 import { taskSubjectKinds } from './internalTasks/automationSubject.js';
+import { TASK_EVENT_CHECKPOINTS } from './internalTasks/eventCheckpoints.js';
 import { taskEventActions, taskEventBackgroundServices, taskEvents } from './internalTasks/automationEvents.js';
 
 import {
@@ -289,7 +290,7 @@ function createTriagePlugin(): TriagePlugin {
       required: [{
         id: 'account-storage',
         capability: 'storage.account',
-        reason: 'Read and write configured sources, saved views, entry actions, Session links, and pins in this Happier Account.',
+        reason: 'Read and write configured sources, saved views, entry actions, Session links, pins, and Task event checkpoints in this Happier Account.',
         scope: { enabled: true },
       }, {
         id: 'review-session-read',
@@ -326,6 +327,7 @@ function createTriagePlugin(): TriagePlugin {
       [CORPUS_SOURCE_INSTANCES_COLLECTION_ID]: CORPUS_SOURCE_INSTANCES_COLLECTION,
       [CORPUS_SESSION_LINKS_COLLECTION_ID]: CORPUS_SESSION_LINKS_COLLECTION,
       [CORPUS_USER_MARKS_COLLECTION_ID]: CORPUS_USER_MARKS_COLLECTION,
+      [TASK_EVENT_CHECKPOINTS.id]: TASK_EVENT_CHECKPOINTS,
     },
     workItems: { 'work-items': {
       client: { artifactId: TRIAGE_ENTITY_DRAG_DROP_ARTIFACT_ID_V1, exportName: 'activate' },

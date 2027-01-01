@@ -1,3 +1,4 @@
+import type { MachinePendingEnqueueRequest } from '@/api/machine/enqueueSessionPendingByMachine';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import type {
     AgentRuntimeDaemonTurnContributionsResultV1,
@@ -10,8 +11,6 @@ import type {
     ComposerReferenceResolutionV1,
     PluginContributionIdentityV1,
     SessionInputEnqueueResultV1,
-    SessionPendingEnqueueByMachineRequestV1,
-    SessionPendingExecutionRunEnqueueByMachineRequestV2,
 } from '@happier-dev/protocol';
 import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand, RunnerAdmittedFactsReleaseDemand } from './agentRuntimeDaemonServiceProtocol';
@@ -55,8 +54,7 @@ export type DaemonAgentRuntimeTurnContributionsBridge = Readonly<{
         signal?: AbortSignal;
     }>): Promise<SessionBrokerApplicationFailureEvidence | null>;
     admitSessionInput?(params: Readonly<{
-        sessionId: string;
-        request: SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2;
+        request: MachinePendingEnqueueRequest;
         signal?: AbortSignal;
     }>): Promise<SessionInputEnqueueResultV1>;
     resolvePrompt(params: Readonly<{

@@ -47,7 +47,7 @@ import { resolveAskUserQuestionHeaderSubtitle } from '@/components/tools/shell/p
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
 import { resolvePermissionPromptSurface } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
-import { resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
+import { hasLoadableToolTranscriptSidechain, resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
 import {
     SidechainHydrationInlineStatus,
     shouldShowSidechainHydrationInlineStatus,
@@ -55,10 +55,10 @@ import {
 import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages";
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Typography } from '@/constants/Typography';
-import { isGenericSubAgentToolName, isSubAgentTranscriptToolName } from '@happier-dev/protocol/tools/v2';
+import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
 import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
-import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
+import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, selectToolResultApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
 import { TranscriptJumpAttention } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
@@ -235,6 +235,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             normalizedToolName,
         });
     }, [messageId, normalizedToolName, props.approvalRequests, sessionId, toolForRendering]);
+    const resultApprovalRequests = selectToolResultApprovalRequests({
+        matching: matchingApprovalRequests, requests: props.approvalRequests, tool: toolForRendering });
     const declinedApproval = readDeclinedApprovalAtCall(matchingApprovalRequests);
     const declinedApprovalShown = declinedApproval !== null;
     let knownTool = headerModel.knownTool;
@@ -304,11 +306,12 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
         [transcriptSidechainId],
     );
 
+    const hasLoadableSidechain = hasLoadableToolTranscriptSidechain(normalizedToolName, toolForRendering);
     const sidechainHydration = useEnsureSidechainsLoaded({
         enabled:
             isExpanded &&
             transcriptSource.loadSidechain !== null &&
-            isSubAgentTranscriptToolName(normalizedToolName),
+            hasLoadableSidechain,
         sessionId,
         loadSidechain: transcriptSource.loadSidechain,
         sidechainIds,
@@ -322,12 +325,13 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
         ? sidechainHydration.bySidechainId[transcriptSidechainId]?.status ?? sidechainHydration.status
         : sidechainHydration.status;
     const showSidechainHydrationStatus = isExpanded
-        && isSubAgentTranscriptToolName(normalizedToolName)
+        && hasLoadableSidechain
         && shouldShowSidechainHydrationInlineStatus({
             messageCount: props.messages?.length ?? 0,
             sidechainId: transcriptSidechainId,
             status: sidechainHydrationStatus,
             toolFinished: toolForRendering.state !== 'running',
+            normalizedToolName,
         });
 
     const { density: timelineDensity, iconSize } = deriveToolTimelineDensity(effectiveDetailLevel);
@@ -624,7 +628,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             ) : null}
         </TranscriptJumpAttention>
         <TranscriptToolResultCard tool={toolForRendering} sessionId={sessionId} serverId={props.serverId} messageId={props.messageId}
-            approvalRequests={matchingApprovalRequests}
+            approvalRequests={resultApprovalRequests}
             mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true} />
         </TranscriptRowSeqProvider>
         </NativePlanApprovalScope>

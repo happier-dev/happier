@@ -54,6 +54,7 @@ export const RPC_METHODS = {
   DAEMON_SESSION_CREATION_PREPARE: 'daemon.sessionCreation.prepare.v1',
   /** Read-only directory approval facts; registration is the mixed-version support boundary. */
   DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT: 'daemon.sessionCreation.directoryPreflight.v1',
+  /** Read-only retained-copy facts for the requester-owned selected Machine. */
   /** New Session is open on this Machine: held while the intent lasts; the daemon prepares for the Session. */
   DAEMON_SESSION_CREATION_INTENT: 'daemon.sessionCreation.intent.v1',
   STOP_SESSION: 'stop-session',
@@ -289,7 +290,7 @@ export const RPC_METHODS = {
   DAEMON_SIMULATOR_PREVIEW_ACTION: 'daemon.devices.simulator.preview.action',
   // Server-relayed live-stream start trigger (SIM-P0-1). The viewer cannot start a relay stream
   // on its own user-scoped socket (the relay handler only accepts starts from the source machine
-  // socket), so the UI delivers the server-minted, Ed25519-signed startRequest to the capture
+  // socket), so the UI delivers the server-minted, signed startRequest to the capture
   // daemon over the canonical machine-RPC channel; the daemon then emits the start on its own
   // machine-scoped socket where the server verifies the signature and creates relay state.
   DAEMON_LIVE_STREAM_RELAY_START: 'daemon.machines.liveStream.relay.start',
@@ -421,6 +422,7 @@ export const RPC_METHODS = {
   DAEMON_SESSION_GOAL_CLEAR: 'daemon.sessionGoal.clear',
   DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE: 'daemon.sessionUsageLimit.waitResume.enable',
   DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL: 'daemon.sessionUsageLimit.waitResume.cancel',
+  DAEMON_SESSION_INPUT_USAGE_LIMIT_RECOVERY_V1: 'daemon.sessionInput.usageLimitRecoveryV1',
   DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW: 'daemon.sessionUsageLimit.checkNow',
   DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT: 'daemon.sessionUsageLimit.consumeResetCredit',
   DAEMON_SESSION_RUNNER_STATUS_GET: 'daemon.sessionRunner.status.get',
@@ -553,6 +555,7 @@ export const RPC_METHODS = {
   SCM_CHANGE_EXCLUDE: 'scm.change.exclude',
   SCM_CHANGE_DISCARD: 'scm.change.discard',
   SCM_COMMIT_CREATE: 'scm.commit.create',
+  SCM_COMMIT_CREATE_FOR_FILES: 'scm.commit.createForFiles',
   SCM_COMMIT_RESOLVE_OUTCOME: 'scm.commit.resolveOutcome',
   SCM_COMMIT_BACKOUT: 'scm.commit.backout',
   SCM_COMMIT_UNDO_LAST: 'scm.commit.undoLast',
@@ -587,6 +590,7 @@ export const RPC_METHODS = {
   SCM_STASH_SHOW: 'scm.stash.show',
   SCM_PULL_REQUEST_LIST: 'scm.pullRequest.list',
   SCM_PULL_REQUEST_GET: 'scm.pullRequest.get',
+  SCM_PULL_REQUEST_OPEN_FOR_FILES: 'scm.pullRequest.openForFiles',
   SCM_PULL_REQUEST_OPEN_OR_REUSE: 'scm.pullRequest.openOrReuse',
   SCM_PULL_REQUEST_OPEN_COMPOSE: 'scm.pullRequest.openCompose',
   SCM_PULL_REQUEST_CHECKOUT: 'scm.pullRequest.checkout',
@@ -630,6 +634,7 @@ export const RPC_METHODS = {
 
 export const SESSION_RPC_METHODS = {
   SESSION_COMPACT: 'session-compact',
+  SESSION_PLAN_OFFER: 'session.plan.offer',
   SESSION_NEEDS_YOU_RAISE: 'session.needs_you.raise',
   /** Lossless structured-answer wire alias retained for supported 0.2 clients. */
   SESSION_STRUCTURED_QUESTION_RESPOND_V1: 'session.structuredQuestion.respond.v1',
@@ -657,6 +662,7 @@ export const SESSION_RPC_METHODS = {
   SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ABANDONED_V1: 'session.pendingMessage.composerAdmission.abandoned.v1',
   SESSION_WORK_STATE_GET: 'session.workState.get',
   SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1: 'session.cloudTranscript.observe.v1',
+  SESSION_PLAN_OFFER_RESPOND_V1: 'session.planOffer.respond.v1',
   SESSION_GOAL_GET: 'session.goal.get',
   SESSION_GOAL_SET: 'session.goal.set',
   SESSION_GOAL_SET_IF_CURRENT: 'session.goal.setIfCurrent',

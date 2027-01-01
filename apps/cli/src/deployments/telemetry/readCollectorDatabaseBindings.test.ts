@@ -9,7 +9,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { createAutomationEventAdoptedDefinitionSetV1 } from '@/plugins/runtime/automations/automationEventAdoptedDefinitionSet';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createDeploymentTargetRoleAdmissionFixture } from '../targets/deploymentTargetRoleAdmission.testkit';
 import { createCollectorDatabaseFindingDemand, projectCollectorDatabaseFindingDemand, readCollectorDatabaseBindings } from './readCollectorDatabaseBindings';
 
@@ -60,7 +60,7 @@ describe('Environment Capture binding demand', () => {
             await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
                 setActiveAccountSettingsSnapshot({
                     source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
-                    settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(host.credentials.token),
+                    settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: host.credentials.token }),
                 });
                 const signal = new AbortController().signal;
                 const endpointKey = databaseEndpointKey({ engine: 'postgresql', hostname: 'db.internal', port: 5432, database: 'orders' });

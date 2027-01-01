@@ -354,6 +354,9 @@ function createWorkspaceCompilerBoundary(
   };
 }
 
+// A run that only executes tests builds without the declarations of dependencies; the cases here are about the full build.
+delete process.env.HAPPIER_WORKSPACE_BUILD_FOR_TESTS;
+
 describe('buildSharedDeps', () => {
   it('prepares cli-common helpers without holding the shared runtime publication lock', async ({ onTestFinished }) => {
     const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happier-shared-helper-lock-order-');

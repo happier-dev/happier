@@ -57,6 +57,8 @@ When a scoped Session starts from a plain Account, your Home can read the start 
 
 A background Run on someone else's **Full** Machine brings the connected accounts and Pools you choose. When you choose your own model provider, Happier also sends that connection and the keys it needs on this Machine. If you leave both choices unset, the Run uses your default connected account for that Agent. When you select a Preset in the App or CLI for a detached Run, it receives the Preset’s launch values and the saved secrets that can go with the start. Happier names an unavailable Preset, including one that adds library instructions or Skills. If it uses one of your custom Agents, that Agent and its own saved or typed secrets come along for this Run only, and the Machine's owner may be able to read them. The same goes for the steps of a Workflow you start there yourself. For a schedule, the Machine keeps the custom Agent and its secrets with the schedule. When you change or delete one, your App or your own computer updates that copy the next time it is running and online. It also brings a Happier sign-in made for that Machine. If Happier restarts there, start a new Run. The same goes for a Run you start yourself inside your Session there. The account and custom Agent you send with it stay in that Machine's memory for later Runs of that Session, until the Session ends. This is also true after you change or delete the Agent. When your Agent starts such a Run, it can use only an account or custom Agent that this Session or one of its Runs already uses, because only your own devices can send another one. A Run on the Session's own Agent uses the Session's account by itself; for another Agent, it has to name the account.
 
+In 0.3 development, on someone else's **Restricted** Machine, a plain Account can bring a connected account it chooses to a detached Run or Review, or to a Workflow you start yourself. The connected account's lending policy decides whether it can be used there. The App and CLI seal the sign-in for that Machine's installation. An account that requires your own Machine, such as a personal Claude subscription, still needs to run there.
+
 In 0.3 development, an encrypted background Run on another person’s Machine can bring the Skills, prompts, and tool servers you select. Each Workflow step receives its own selection. When the start has a known folder, a detached Run, Review, or Workflow step can bring your Project’s eligible variables, approved setup, and automatic library Skills. This includes starts from a plain Account on a Restricted Machine. Saving or arming a schedule seals the selected versions to that Machine for its scheduled runs. The Machine’s owner may be able to read what the Machine receives. Look in a child Session’s transcript or a background Run’s details for anything that could not come along, such as a tool server the Machine cannot use, Project variables and setup, or an unreadable commit identity.
 
 When you save a schedule for someone else's Machine or for a cloud computer that starts while your devices are offline, Happier saves the Roles its steps name with the schedule. If a Role uses your model Provider connection on someone else's Machine, enable that connection for the Machine before saving. Turning off a Provider connection for that Machine does not change a saved schedule, so turn off, delete, or save the schedule again to stop using the connection. The schedule uses the saved Role until you save again, even if you edit or delete the Role from your library. The schedule names steps that need a Role it couldn't carry. In 0.3 development, when you save a schedule in the App on an encrypted Account with Full access to another person's Machine, Happier keeps the selected Session Preset's launch values and eligible saved secrets on that Machine with the schedule. The Machine's owner may be able to read those values. An online App updates the copy after you change or delete the Preset. For a schedule on a Home-managed cloud computer, Happier names any step that requires a private Session Preset and keeps the schedule off. After you change a tool server’s key, save the schedule again to use the new key. The schedule keeps the Project variables and secrets from when you saved it, so save it again after changing or deleting any of them.
@@ -83,7 +85,7 @@ Happier tells you when it can't bring something. The lead's permissions also app
 to its members. The Machine's owner may be able to read what you send there,
 including Saved Secrets. To apply Crew roster edits here, start a new lead Session.
 
-Restricted has a limit to know before you choose it. It keeps your Account sign-in and Account key off the Machine, but it doesn't limit which files an Agent there can read. In 0.3 development builds, you can press **Run** for a supported Workflow on a Restricted installation, including a new computer that a supported Preset enrolls in your Account. The Run can use the Actions in that Workflow and the Workflows it calls. If your Account uses encryption, the Machine's owner also needs an encrypted Account and the installation needs the owner's signed key. Scheduled Workflows on an existing Machine still need Full access. Some cloud computers can be created for one scheduled Run without a device of yours online. An encrypted Account cannot schedule a Run that creates a computer from a preset managed by another Account's controller.
+Restricted has a limit to know before you choose it. It keeps your Account sign-in and Account key off the Machine, but it doesn't limit which files an Agent there can read. In 0.3 development builds, you can press **Run** for a supported Workflow on a Restricted installation, including a new computer that a supported Preset enrolls in your Account. The Run can use the Actions in that Workflow and the Workflows it calls. If your Account uses encryption, the Machine's owner also needs an encrypted Account and the installation needs the owner's signed key. You can also save a schedule on one fixed Restricted Machine, with or without Account encryption, even while that Machine is offline. Your Happier sign-in and Account encryption key stay on your own devices. Some cloud computers can be created for one scheduled Run without a device of yours online. An encrypted Account cannot schedule a Run that creates a computer from a preset managed by another Account's controller.
 
 With Restricted access, open **New Shell** in your own running Session on that Machine. The Shell opens in the Session’s folder without your Happier sign-in or Account key. Project and Machine Shells require a different access level.
 
@@ -126,6 +128,7 @@ owner can assign **Admin**. The roster can be read without permission to edit it
 | Shared item | First level | Second level | Admin |
 | --- | --- | --- | --- |
 | Session | **Can view**: read the session | **Can steer**: contribute input and pending messages | Manage session access; runtime approval delegation is separate |
+| Shared folder | **Can view**: open everything in it, add comments, and run its workflows on their own machine | **Can edit**: change everything in it | Change everything in it and manage sharing |
 | Workflow | **Can use**: see and run it | **Can edit**: change the shared original | Edit and manage document grants |
 | Role | **Can use**: use it, with personal overrides in your own Settings | **Can edit**: change it for everyone it is shared with | Edit and manage document grants |
 | Preset | **Can use**: start sessions with it | **Can edit**: change the shared original | Edit and manage document grants |
@@ -566,7 +569,7 @@ When you create or regenerate a public link, Happier can configure:
 
 - **expiration**: 7 days, 30 days, or never
 - **max uses**: unlimited, 10, or 50
-- **consent requirement**: whether the viewer must explicitly consent before opening
+- **consent requirement**: whether the viewer must explicitly consent before opening (off unless you turn it on)
 
 For Session public links, consent-required opens record the viewer's IP address and user agent after acceptance. With consent disabled, access records omit both fields. Recorded IPs follow the Home's [trusted proxy configuration](/self-hosting/env#networking--reverse-proxy), shared with API rate limits.
 
@@ -595,9 +598,10 @@ After a public link exists, Happier shows:
 
 You can also:
 
+- change when the link expires and how many openings it allows, at the same address (in 0.3 development builds). The count of openings so far stays, and choosing **7 days** counts from that moment. An expired or used-up link opens again the same way
 - open the link
 - copy the link
-- regenerate it
+- make a new link, which has a new address and stops the current one
 - delete it
 
 For a Session with a primary Team, enabling or widening a public link follows

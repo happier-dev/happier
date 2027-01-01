@@ -55,7 +55,10 @@ export function createVoiceSessionManager(deps: Readonly<{
         const runtime = deps.requestRuntime(targetSessionAddress, cancellation.signal);
         if (!runtime) { if (preparing === request) preparing = null; return; }
         let startingLifecycle: VoiceSessionLifecycleController | null = null;
+        let finishAbandoned: (() => void) | undefined;
+        const abandoned = signal && new Promise<void>((resolve) => { finishAbandoned = resolve; });
         const abandon = () => {
+          finishAbandoned?.();
           if (preparing !== request) return;
           preparing = null;
           cancellation.abort();
@@ -76,7 +79,8 @@ export function createVoiceSessionManager(deps: Readonly<{
           const starting = lifecycle.toggle(targetSessionAddress, conversationSelection, startMuted);
           runtime.adopt(lifecycle.getSnapshot());
           request.adopted = true;
-          await starting;
+          // The activation can finish independently after Stop has retired this Start.
+          await (abandoned ? Promise.race([starting, abandoned]) : starting);
         } finally {
           if (!cancellation.signal.aborted) attemptId = getVoiceSessionAttemptId();
           signal?.removeEventListener('abort', abandon);

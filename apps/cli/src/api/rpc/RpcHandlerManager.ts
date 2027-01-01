@@ -6,6 +6,7 @@ import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions
 import { isPluginError, type PluginErrorContractData } from '@happier-dev/protocol/plugins/errors';
 import { createSocketRpcAbortError, createSocketRpcContinuation, type SocketRpcContinuationHandler } from '@happier-dev/sync-client';
 import { SocketRpcContinuationReturnV1Schema, SocketRpcRegistrationBatchReceiptV1Schema, supportsSocketRpcResponseContentV1 } from '@happier-dev/protocol/socketRpc';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { PendingNativeAnswerV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { openWorkspaceSyncTargetOperationContinuation } from './workspaceSyncOperationContinuation';
 import { isExecutionRunStartRpcPurpose, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -21,6 +22,7 @@ import type { MachineKeyRefusal } from '@/api/machine/installedMachineKey';
 import { SessionGoalControlFailureV1Schema, type SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { createHash, randomUUID } from 'node:crypto';
 import { decodeBase64, encodeBase64, encrypt, decrypt } from '@/api/encryption';
+import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import type {
     RpcHandler,
@@ -42,6 +44,8 @@ import { readAdmittedSessionStopRpcV1 } from '@happier-dev/protocol/actions/sess
 import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema, SessionTransferRoutingV1Schema, SessionTransferRpcMethodV1Schema, SessionActionRpcOriginV1Schema, isSessionActionRpcMethodV1, SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import type { SocketRpcTransportAcknowledgementV1 } from '@happier-dev/protocol/socketRpc';
+import { WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { isSocketRpcWorkflowRunRevisionServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/automations/event';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -164,6 +168,8 @@ type RequestDiagnostic = {
     }>;
 };
 
+const socketRpcRegistrationBatchReceiptAnswer = answerReader(SocketRpcRegistrationBatchReceiptV1Schema);
+
 // One family table owns both request decoding and response encoding. Dual-use
 // reads retain ordinary encrypted client admission; the other families are Home-only.
 const SERVER_ORIGIN_RPC_FAMILIES: readonly Readonly<{
@@ -175,6 +181,7 @@ const SERVER_ORIGIN_RPC_FAMILIES: readonly Readonly<{
     bindsManagedInstallation?: boolean;
 }>[] = [
     { methods: [AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1], isAuthorization: isSocketRpcAutomationReplyHandoffServerOriginAuthorizationContext, serverOnly: true },
+    { methods: [WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1], isAuthorization: isSocketRpcWorkflowRunRevisionServerOriginAuthorizationContext, serverOnly: true },
     { methods: [SESSION_SERVER_START_DAEMON_RPC_METHOD_V1], isAuthorization: isSocketRpcSessionServerStartServerOriginAuthorizationContext, serverOnly: true },
     { methods: [MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1],
         isAuthorization: value => ManagedPluginWebhookOriginV1Schema.safeParse(value).success, serverOnly: true },
@@ -734,8 +741,8 @@ export class RpcHandlerManager {
         const restrictedProjectCopy = parsedInputAuthorization?.success
             && hasRestrictedProjectCopySourceV1(parsedInputAuthorization.data.binding);
         const archiveRouting = archiveProof?.externalActionExecution.deploymentChildRouting;
+        // The parsed archive proof already binds the allowed phase and candidate.
         const deploymentArchiveChild = Boolean(parsedInputAuthorization?.success && archiveExecution && archiveProof?.archiveOrigin && archiveRouting
-            && (archiveRouting.kind === 'build' || archiveRouting.kind === 'member' && archiveRouting.phase !== 'cleanup')
             && (parsedInputAuthorization.data.binding.deploymentChildRoot === true)
             && archiveRouting.actionId === `deployments.${deploymentOperationForRootActionV1(parsedInputAuthorization.data.binding.actionId,
                 parsedInputAuthorization.data.binding.deploymentPreparationAdmission)}`
@@ -1518,6 +1525,11 @@ export class RpcHandlerManager {
                         target: execution.target, reviewedChild: execution.reviewedChild };
                     if (childFamily === 'creation') {
                         let refusal: DiscussionSessionCreationRefusal | undefined;
+                        const wrapper = TargetedActionRpcRequestV1Schema.safeParse(decryptedParams);
+                        if (wrapper.success && wrapper.data.reservedDiscussionParticipantLaunch
+                            && (isServerOriginRequest || this.isContentFreeRequest(request) || rpcContent.mode !== 'e2ee')) {
+                            return await deny('discussion_launch');
+                        }
                         const admitted = await readReviewedSessionActionCreation({ ...review,
                             onDiscussionRefused: reason => { refusal = reason; } });
                         if (!admitted) return await deny(refusal ?? 'caller_input_authorization');
@@ -1531,13 +1543,16 @@ export class RpcHandlerManager {
                                 input: admitted.child },
                             context: { signal: controller.signal, runtimeAccountId: binding.accountId,
                                 externalActionTarget: binding.target, externalActionExecutionAuthorization: callerInputAuthorization,
-                                reservedDiscussionParticipantLaunch: admitted.discussionParticipantLaunch },
+                                reservedDiscussionParticipantLaunch: admitted.reservation },
                             ...(machineAdmission?.success ? { receivingAdmission: machineAdmission.data } : {}),
                             reviewAdmitted: true,
                             execute: async (_input, context) => ({ ok: true as const, context }),
                         });
                         if (!issued.ok) return await deny('caller_input_authorization');
                         reviewedChildActionContext = issued.context;
+                        if (wrapper.success && targetMethod === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+                            decryptedParams = wrapper.data.input;
+                        }
                     } else if (!await isReviewedMachineRpcChild(childFamily, review)) {
                         return await deny('caller_input_authorization');
                     }
@@ -1639,7 +1654,8 @@ export class RpcHandlerManager {
             }
             const admitsSessionActor = this.scopeKind === 'session'
                 && request.method === `${this.scopePrefix}:${targetMethod}`
-                && (targetMethod === SESSION_RPC_METHODS.SESSION_GOAL_SET
+                && (targetMethod === SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1
+                    || targetMethod === SESSION_RPC_METHODS.SESSION_GOAL_SET
                     || targetMethod === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS
                     || targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_START
                     || targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_SEND)
@@ -1668,6 +1684,7 @@ export class RpcHandlerManager {
                 ...(actingAccountId ? { actingAccountId } : {}),
                 ...(source === 'local_session_channel' ? { verifiedLocalPeer: true as const } : {}),
                 ...(source === 'authenticated_home_socket' && (isRawSessionSpawnRpcMethodV1(targetMethod)
+                    || targetMethod === RPC_METHODS.DAEMON_SESSION_INPUT_USAGE_LIMIT_RECOVERY_V1
                     || resolveSocketRpcSessionAuthorization(targetMethod)?.releasedOwnerMachineRead)
                     ? { authenticatedHomeSocket: true as const } : {}),
                 ...(localActionContext ? { localActionContext } : {}),
@@ -1792,7 +1809,7 @@ export class RpcHandlerManager {
             if (confidential) {
                 return await respond(request, { error: 'confidential_continuation_failed', errorCode: 'confidential_continuation_failed' });
             }
-            const preparationFailure = isProjectSource && restrictedProjectCopy && failedPhase === 'requester_preparation'
+            const preparationFailure = failedPhase === 'requester_preparation'
                 ? parseActionExecuteFailure(settledError) ?? (settledError instanceof Error ? parseActionExecuteFailure(settledError.cause) : null)
                 : null;
             const rpcErrorCode = readRpcErrorCode(settledError) ?? preparationFailure?.errorCode;
@@ -1812,14 +1829,15 @@ export class RpcHandlerManager {
             );
             const errorResponse = {
                 error: redactBugReportSensitiveText(capabilityDetails ? readOutcomeCode(error, true)
-                    : settledError instanceof Error ? settledError.message : 'Unknown error'),
+                    : preparationFailure?.error ?? (settledError instanceof Error ? settledError.message : 'Unknown error')),
                 ...(rpcErrorCode ? { errorCode: rpcErrorCode } : {}),
                 ...(error && typeof error === 'object' && 'requestId' in error && typeof error.requestId === 'string'
                     ? { requestId: error.requestId } : {}),
                 ...(error && typeof error === 'object' && 'effectAttempted' in error && typeof error.effectAttempted === 'boolean'
                     ? { effectAttempted: error.effectAttempted } : {}),
                 ...(capabilityDetails || finiteDetails ? { details: capabilityDetails ?? finiteDetails } : {}),
-                failureCause: forwardedCause.success ? forwardedCause.data : projectActionFailureCauseV1(settledError, 'rpc.handler'),
+                failureCause: forwardedCause.success ? forwardedCause.data : projectActionFailureCauseV1(settledError,
+                    failedPhase === 'requester_preparation' ? 'rpc.requester_preparation' : 'rpc.handler'),
             };
             const outcomeCode = readOutcomeCode(settledError, true);
             const response = await respond(request, pluginError ? {
@@ -1874,7 +1892,8 @@ export class RpcHandlerManager {
         rpcContext?: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'callerInputAuthorization'
             | 'callerAuthority' | 'callerInputConstraints' | 'sessionActionOrigin' | 'originalActionEnvelope'
             | 'followHostResource' | 'requesterSessionBootstrap' | 'localActionContext' | 'workspaceSyncSourceWriterTargetRouting'
-            | 'retainedCheckoutTeardown' | 'sessionProjectOpenRows' | 'verifiedLocalPeer' | 'reviewedChildActionContext'>;
+            | 'retainedCheckoutTeardown' | 'sessionProjectOpenRows' | 'verifiedLocalPeer' | 'reviewedChildActionContext'
+            | 'readAnswerConsentProposal' | 'readPlanTrackerDestination'>;
     }>): Promise<unknown> {
         return await this.invokeLocalHandler(method, params, this.handlers.get(this.getPrefixedMethod(method)), options);
     }
@@ -1939,9 +1958,12 @@ export class RpcHandlerManager {
                     signal,
                 });
                 signal.throwIfAborted();
-                if (!authorization.ok) return { error: authorization.error,
-                    ...(authorization.errorCode ? { errorCode: authorization.errorCode } : {}),
-                    ...(authorization.failureCause ? { failureCause: authorization.failureCause } : {}), effectAttempted: false };
+                if (!authorization.ok) {
+                    if (authorization.admissionPredicate) this.reportAdmissionDenial(diagnostic, authorization.admissionPredicate);
+                    return { error: authorization.error,
+                        ...(authorization.errorCode ? { errorCode: authorization.errorCode } : {}),
+                        ...(authorization.failureCause ? { failureCause: authorization.failureCause } : {}), effectAttempted: false };
+                }
                 directWorkspaceRequester = authorization.directWorkspaceRequester;
                 localSessionAuthorization = authorization.localSessionAuthorization;
                 machineAdmission = authorization.machineAdmission ?? machineAdmission;
@@ -1976,6 +1998,8 @@ export class RpcHandlerManager {
                         verifyMachineAdmissionCurrent: options.rpcContext.verifyMachineAdmissionCurrent,
                         callerInputAuthorization: options.rpcContext.callerInputAuthorization,
                         sessionActionOrigin: options.rpcContext.sessionActionOrigin,
+                        readAnswerConsentProposal: options.rpcContext.readAnswerConsentProposal,
+                        readPlanTrackerDestination: options.rpcContext.readPlanTrackerDestination,
                         originalActionEnvelope: options.rpcContext.originalActionEnvelope,
                         followHostResource: options.rpcContext.followHostResource,
                         requesterSessionBootstrap: options.rpcContext.requesterSessionBootstrap,
@@ -2059,7 +2083,7 @@ export class RpcHandlerManager {
             });
             socket.on(SOCKET_RPC_EVENTS.REGISTERED_BATCH, (data: unknown) => {
                 if (this.socket !== socket || !this.initialRegistrationOffer) return;
-                const receipt = SocketRpcRegistrationBatchReceiptV1Schema.safeParse(data);
+                const receipt = socketRpcRegistrationBatchReceiptAnswer.safeParse(data);
                 if (!receipt.success) return;
                 this.initialRegistrationOffer = null;
                 for (const rejection of receipt.data.rejected) onRegistrationError(rejection);

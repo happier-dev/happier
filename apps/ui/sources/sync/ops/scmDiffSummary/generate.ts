@@ -18,6 +18,7 @@ import type {
 } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { SCM_DIFF_SUMMARY_CACHE_SCHEMA_VERSION, ScmComparisonCaptureOutputSchema, ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm';
 import { ScmDiffFileResponseSchema, type ScmDiffFileResponse } from '@happier-dev/protocol/scm';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import type { ScmComparisonSource, ScmComparisonFile } from '@happier-dev/protocol/scm/comparison';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -39,7 +40,7 @@ import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domai
 import type { ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
 import { invokeUiScmAction, readUiScmActionFailure, type UiScmActionFailure, type UiScmActionExecutor } from '@/sync/ops/scm/scmActionInvocation';
 import { sessionExecutionRunGet } from '@/sync/ops/sessionExecutionRuns';
-import { getPreferredLanguage } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
     readScmDiffSummaryRunnerChoice,
@@ -335,6 +336,9 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
                 ...(sessionId ? { sessionId } : {}) } },
             schema: ScmDiffFileResponseSchema, context: actionContext(params), executor: deps.actionExecutor,
             shouldContinue: current });
+        if (!result.success && result.errorCode === SCM_OPERATION_ERROR_CODES.TOO_LARGE) {
+            return { ...result, error: t('files.fileTooLargeToPreview') };
+        }
         const refusal = readUiScmActionFailure(result);
         if (refusal) { const { ok: _ok, ...failure } = refusal; return { ...failure, success: false }; }
         const parsed = ScmDiffFileResponseSchema.safeParse(result);

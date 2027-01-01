@@ -24,6 +24,20 @@ describe('buildAgentRequestNotificationContent', () => {
     expect(readNotificationQuestionAnswer(undefined, PUSH_NOTIFICATION_ACTION_IDS.questionChoice2V1, undefined)).toBeNull();
   });
 
+  it('uses the owner-provided consent proposal sentence when no ordinary question exists', () => {
+    const content = buildAgentRequestNotificationContent({
+      kind: 'user_action', sessionId: 'session-1', requestId: 'proposal-1', turnId: 'turn-1',
+      toolName: 'AskUserQuestion', toolInput: { questions: [] }, questionV1: {
+        mode: 'wait', lasting: true, type: 'decision', proposal: {
+          sentence: 'Allow this Action for the Account?', actionRef: 'happier.channels/actions/send',
+          accountName: 'Acme', ownerName: 'Lee', people: 'Lee and Priya',
+          scope: { kind: 'plugin_target', targetKey: 'account' },
+        },
+      },
+    });
+    expect(content.body).toBe('Agent needs your input\nAllow this Action for the Account?');
+  });
+
   it.each([undefined, 'turn-1'])('keeps visual content out of notifications for turn %s', (turnId) => {
     const picture = { artifactId: 'private-picture', bodyVersion: 42, description: 'Private picture caption' };
     const page = { artifactId: 'private-page', bodyVersion: 1, description: 'Private page caption' };

@@ -1,6 +1,13 @@
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { ProjectScriptRunInputV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
+import { WorkflowTriggerRunNowRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { AnalyticsViewRevisionV1Schema, type AnalyticsViewSeriesInputV1 } from '@happier-dev/database-protocol/v1';
-import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
+import { DiscussionReadInputV1Schema, type DiscussionAskedRequestFieldV1 } from '@happier-dev/protocol/discussions/actions';
 import { HOSTED_DATA_VIEW_MIN_INTERVAL_MS } from '@happier-dev/protocol/automations/automationSchedule';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -10,8 +17,12 @@ import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@h
 import type { WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { isWorkflowMetricSevereThresholdStricter, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
-import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStep } from '@happier-dev/protocol/workflows';
+import type { WorkflowResolvedInputsV1, WorkflowCondition, WorkflowListChangeConditionV1, WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowMetricCrossingInputsV1, WorkflowMetricReactionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowReadingBindingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
@@ -24,46 +35,167 @@ import { TRIGGER_INTERVAL_UNIT_MS } from '../triggers/triggerSchedule';
 
 /**
  * A check of a saved Data View: "Tell me when the number is below 50". It is an ordinary Account trigger set, so it lists,
- * pauses and keeps its history where every other one does. This module only writes and reads that one shape.
+ * pauses and keeps its history where every other one does. Discussion list checks share the trigger and notification writer.
  */
 export type CheckSide = 'above' | 'below';
 /** What a reading is called: "2 days in a row". A length of its own has no name. */
 export type CheckUnit = 'hour' | 'day' | 'week' | 'reading';
-export function readCheckUnit(granularity: ViewCheckSource['granularity']): CheckUnit {
+export function readCheckUnit(granularity: CheckGranularity): CheckUnit {
     return granularity === 'hour' || granularity === 'day' || granularity === 'week' ? granularity : 'reading';
 }
+/** Typed seam for the screen. The start form owns the remaining fields and writes the final inputs. */
+export type HomeCheckImproveSetup = Readonly<{
+    objective: string;
+    unit: string;
+    goodEnough: string;
+    comparator: 'lt' | 'gt' | null;
+    mustStay: readonly string[];
+    note: string;
+}>;
+
+export function readHomeCheckImproveSetup(params: Readonly<{
+    name: string; side: CheckSide | 'either'; limit: number | null; unit?: string;
+    mustStay?: readonly string[]; note?: string;
+}>): HomeCheckImproveSetup {
+    return {
+        objective: params.name.trim(), unit: params.unit ?? '',
+        goodEnough: params.limit === null ? '' : String(params.limit),
+        comparator: params.side === 'above' ? 'lt' : params.side === 'below' ? 'gt' : null,
+        mustStay: [...(params.mustStay ?? [])], note: params.note ?? '',
+    };
+}
+
 export type CheckSchedule = Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
+type SeriesGranularity = Extract<WorkflowAnomalyBacktestInputV1, Readonly<{ granularity: unknown }>>['granularity'];
+/** `reading`: one number each time it looks, of no fixed length. */
+export type CheckGranularity = SeriesGranularity | 'reading';
 export type ViewCheckSource = Readonly<{
     viewRef: AnalyticsViewSeriesInputV1['viewRef'];
-    granularity: Extract<WorkflowAnomalyBacktestInputV1, Readonly<{ granularity: unknown }>>['granularity'];
+    granularity: SeriesGranularity;
+    unit?: string;
 }>;
+/** A number that isn't a saved View's: its own module writes the check, in the same window. */
+export type WrittenCheckSource = Readonly<{
+    granularity: CheckGranularity;
+    write: (value: ViewCheckValue, machineId: string | null, cooldownMs?: number) => ViewCheckWrite;
+}>;
+/** An unsaved selection carries its Action and operands, even if its producer is currently unavailable. */
+export type QualifiedCheckSource = Readonly<{
+    kind: 'qualified';
+    binding: WorkflowReadingBindingV1;
+    machineId?: string;
+}>;
+export type NumericCheckSource = ViewCheckSource | QualifiedCheckSource;
+export type CheckSource = NumericCheckSource | WrittenCheckSource;
+
+export function readCheckGranularity(source: CheckSource): CheckGranularity {
+    return 'kind' in source ? source.binding.granularity : source.granularity;
+}
+
+export type DiscussionListCheckSource = Readonly<{
+    kind: 'discussion_list';
+    discussionId: string;
+    askedRequestFields: readonly DiscussionAskedRequestFieldV1[];
+    change: WorkflowListChangeConditionV1['change'];
+}>;
+
 /** How sure the check is before it tells: readings in a row, the least count behind a reading, and a further limit that tells right away. */
 export type CheckCare = Readonly<{ readings: number; atLeast: number | null; secondLimit: number | null }>;
 export const AT_ONCE: CheckCare = { readings: 1, atLeast: null, secondLimit: null };
-export type ViewCheckValue = Readonly<{
-    side: CheckSide;
-    /** Null while nothing or no number is typed. */
-    limit: number | null;
+/** The Agent's own step in a check, and in the Workflow that looks into one of the Home. */
+export const CHECK_LOOK_STEP_ID = 'investigate';
+export function splitCheckLookStep(block: WorkflowStep) {
+    const { metricReaction, onlyWhen, runWhen, inputMode, ...step } = block;
+    return { step, checkFields: { metricReaction, onlyWhen, runWhen, inputMode } };
+}
+export type CheckLookStep = ReturnType<typeof splitCheckLookStep>['step'];
+export function writeCheckWorkflowInputs(choice: CheckWorkflowInputs): Pick<WorkflowNestedLeafV1, 'workflowRef' | 'input'> {
+    return { workflowRef: choice.workflowRef, input: Object.fromEntries(Object.entries(choice.inputs)
+        .map(([key, value]) => [key, { kind: 'literal', value }])) };
+}
+
+type CheckWorkflowInputs = Readonly<{ workflowRef: string; inputs: WorkflowResolvedInputsV1 }>;
+export type CheckOwnWorkflow = CheckWorkflowInputs & Readonly<{ crossingInputs: WorkflowMetricCrossingInputsV1 }>;
+export type CheckSavedResponse =
+    | Readonly<{ kind: 'prompt'; promptArtifactId: string; step: CheckLookStep; crossingInputs: WorkflowMetricCrossingInputsV1 }>
+    | Readonly<{ kind: 'script'; workspace: WorkspaceAddressV1; scriptName: string; crossingInputs: WorkflowMetricCrossingInputsV1 }>
+    | Readonly<{ kind: 'automation'; automationId: string }>;
+
+export function writeCheckSavedResponse(choice: CheckSavedResponse, reaction: WorkflowMetricReactionV1): WorkflowStep | WorkflowActionLeafV1 {
+    const guard = { id: CHECK_LOOK_STEP_ID, metricReaction: { ...reaction,
+        ...('crossingInputs' in choice ? { crossingInputs: choice.crossingInputs } : {}) },
+    ...('notifyBlockId' in reaction ? { runWhen: 'always' as const } : {}) };
+    if (choice.kind === 'prompt') return { ...choice.step, ...guard, promptArtifactId: choice.promptArtifactId };
+    return choice.kind === 'script'
+        ? { ...guard, kind: 'action', actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input: {
+            workspace: { kind: 'literal', value: choice.workspace },
+            selection: { kind: 'literal', value: { kind: 'named', name: choice.scriptName } },
+        } }
+        : { ...guard, kind: 'action', actionId: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, input: {
+            automationId: { kind: 'literal', value: choice.automationId },
+        } };
+}
+
+export function readCheckSavedResponse(block: WorkflowStep | WorkflowActionLeafV1): CheckSavedResponse | undefined {
+    const reaction = block.metricReaction;
+    if (!reaction || block.id !== CHECK_LOOK_STEP_ID) return undefined;
+    if (block.kind === 'step') {
+        if (!block.promptArtifactId || !reaction.crossingInputs) return undefined;
+        const { promptArtifactId, ...agent } = block;
+        return { kind: 'prompt', promptArtifactId, step: splitCheckLookStep(agent).step, crossingInputs: reaction.crossingInputs };
+    }
+    const input = Object.fromEntries(Object.entries(block.input).flatMap(([key, binding]) =>
+        binding.kind === 'literal' ? [[key, binding.value]] : []));
+    if (block.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && reaction.crossingInputs) {
+        const script = ProjectScriptRunInputV1Schema.safeParse(input);
+        if (script.success && script.data.selection.kind === 'named') {
+            return { kind: 'script', workspace: script.data.workspace, scriptName: script.data.selection.name, crossingInputs: reaction.crossingInputs };
+        }
+    } else if (block.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) {
+        const automation = WorkflowTriggerRunNowRequestV1Schema.safeParse(input);
+        if (automation.success) return { kind: 'automation', automationId: automation.data.automationId };
+    }
+    return undefined;
+}
+
+type CheckExperimentWorkflow = CheckWorkflowInputs & Readonly<{ project?: WorkflowProjectTargetV1; crossingInputs?: undefined }>;
+export type ViewCheckInvestigation = Readonly<{ name: string }>
+    & (Readonly<{ step: CheckLookStep }> | CheckExperimentWorkflow | CheckOwnWorkflow | Readonly<{ savedResponse: CheckSavedResponse }>);
+export function readCheckImproveInvestigation(look: ViewCheckInvestigation | undefined): Extract<ViewCheckInvestigation, CheckExperimentWorkflow> | undefined {
+    return look && 'workflowRef' in look && !look.crossingInputs ? look : undefined;
+}
+
+export type CheckDraftValue = Readonly<{
     title: string;
     message: WorkflowActionTextBindingV1;
     sendTo: readonly NotificationSendTo[];
     when: CheckSchedule;
+}>;
+export type ViewCheckValue = CheckDraftValue & Readonly<{
+    side: CheckSide;
+    /** Null while nothing or no number is typed. */
+    limit: number | null;
     care: CheckCare;
     notifyOnMissingUpdates?: boolean;
+    investigation?: ViewCheckInvestigation;
 }>;
 type SetTriggerId = WorkflowTriggerSetV1['triggers'][number]['id'];
-/** What a check of the Home is made of. It writes the message itself, to the Inbox and the phone. */
-export type HomeCheckValue = Pick<ViewCheckValue, 'side' | 'limit' | 'when' | 'care' | 'notifyOnMissingUpdates'>;
+export type HomeCheckTelegramDelivery = Pick<Extract<HostedDataViewAutomationDelivery, { kind: 'alert'; destination: object }>, 'destination' | 'credential'>;
+export type HomeCheckValue = Pick<ViewCheckValue, 'side' | 'limit' | 'when' | 'care' | 'notifyOnMissingUpdates'> & {
+    cooldownMs?: number;
+    telegram?: HomeCheckTelegramDelivery;
+};
 export type ViewCheckRecord =
     | Readonly<{ kind: 'window'; looker: 'computer'; set: WorkflowTriggerSetV1; triggerId: string; value: ViewCheckValue; machineId: string }>
-    | Readonly<{ kind: 'window'; looker: 'home'; set: WorkflowTriggerSetV1; triggerId: SetTriggerId; value: HomeCheckValue }>
-    /** A check of the Home for an encrypted Account: its limit can be read only once it is opened here. */
+    | Readonly<{ kind: 'window'; looker: 'home'; set: WorkflowTriggerSetV1; triggerId: SetTriggerId; value: HomeCheckValue; rearm?: Readonly<{ name?: string }> }>
+    /** A check of the Home whose review must be opened before it can be edited. */
     | Readonly<{ kind: 'sealed'; set: WorkflowTriggerSetV1; triggerId: SetTriggerId }>
     /** Written or changed elsewhere: it opens in the trigger's own window. */
     | Readonly<{ kind: 'other'; set: WorkflowTriggerSetV1; triggerId: string | null }>;
 
 const SERIES_ACTION_ID = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
 const SERIES_STEP_ID = 'numbers';
+const DISCUSSION_LIST_STEP_ID = 'requests';
 const NOTICE_STEP_ID = 'notify';
 const PREVIEW_DAYS = 30;
 /** Tells once per breach: only a normal reading starts it again. */
@@ -92,11 +224,11 @@ export function isSecondLimitFurther(side: CheckSide, limit: number, secondLimit
 
 /** The message's words around the number the check read; `write` puts the number's token where its language wants it. */
 export function buildCheckMessage(write: (value: string) => string, valueLabel: string,
-    valuePath: readonly (string | number)[] = ['periods', 'last', 'value']): WorkflowActionTextBindingV1 {
+    valuePath: readonly (string | number)[] = ['periods', 'last', 'value']) {
     const value = seriesResult(valuePath);
     const { ref, token } = bindWorkflowValueToken([], value, valueLabel);
     return { kind: 'text', document: { text: write(token), references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label: valueLabel, token }] },
-        input: [value] };
+        input: [value] } satisfies WorkflowActionTextBindingV1;
 }
 
 /** The words exactly as the notice step writes them for one reading. */
@@ -105,10 +237,10 @@ export function renderCheckMessage(message: WorkflowActionTextBindingV1, value: 
     return rendered.ok && typeof rendered.value === 'string' ? rendered.value : '';
 }
 
-/** A finished day is read once a day, an hour every hour, a week every week. */
-export function defaultCheckSchedule(granularity: ViewCheckSource['granularity']): CheckSchedule {
+/** A finished day is read once a day, an hour every hour, a week every week, and a number of no fixed length every hour. */
+export function defaultCheckSchedule(granularity: CheckGranularity): CheckSchedule {
     const daily = createDefaultWhen('schedule') as CheckSchedule;
-    const hourly = granularity === 'hour' || (typeof granularity === 'number' && granularity < DAY_MS);
+    const hourly = granularity === 'hour' || granularity === 'reading' || (typeof granularity === 'number' && granularity < DAY_MS);
     return hourly ? { kind: 'schedule', schedule: null, expression: '', timezone: daily.timezone,
         everyMs: TRIGGER_INTERVAL_UNIT_MS.hours, intervalUnit: 'hours' } : daily;
 }
@@ -124,28 +256,30 @@ function buildHomeCheckCondition(side: CheckSide, limit: number, care: CheckCare
 }
 
 /** What the Home has to be asked for, or what it still needs. */
-export function buildHomeCheckWrite(value: HomeCheckValue) {
+export function buildHomeCheckWrite(value: HomeCheckValue, viewRef: AnalyticsViewSeriesInputV1['viewRef']) {
     const missing = missingLimit(value);
     if (missing || value.limit === null) return { ready: false, missing: missing ?? 'limit' } as const;
     const trigger: AutomationTriggerDefinitionInput | null = buildTriggerDefinition({ when: homeCheckSchedule(value.when), enabled: true, sessionId: null });
     if (trigger?.kind !== 'schedule' || trigger.schedule.kind === 'once') return { ready: false, missing: 'schedule' } as const;
     if (trigger.schedule.kind === 'interval' && trigger.schedule.everyMs < HOSTED_DATA_VIEW_MIN_INTERVAL_MS) return { ready: false, missing: 'too_often' } as const;
-    const delivery = { kind: 'alert' as const, condition: buildHomeCheckCondition(
-        value.side, value.limit, value.care, undefined, value.notifyOnMissingUpdates,
-    ) } satisfies HostedDataViewAutomationDelivery;
-    return { ready: true, delivery, trigger: { ...trigger, schedule: trigger.schedule } } as const;
+    const condition = buildHomeCheckCondition(value.side, value.limit, value.care, value.cooldownMs, value.notifyOnMissingUpdates);
+    const delivery: HostedDataViewAutomationDelivery = value.telegram === undefined
+        ? { kind: 'alert', condition } : { kind: 'alert', condition, ...value.telegram };
+    return { ready: true, delivery, trigger: { ...trigger, schedule: trigger.schedule, chartRef: viewRef } } as const;
 }
 
 /** A check of the Home with what it sends, or null for one this window would change by saving it. */
 export function openHomeCheck(set: WorkflowTriggerSetV1, delivery: HostedDataViewAutomationDelivery): Extract<ViewCheckRecord, { looker: 'home' }> | null {
     const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
     const when = trigger && readTriggerWhen(trigger);
-    if (!trigger || when?.kind !== 'schedule' || when.once !== undefined || delivery.kind !== 'alert' || delivery.destination || delivery.condition.kind !== 'threshold') return null;
+    if (!trigger || when?.kind !== 'schedule' || when.once !== undefined || delivery.kind !== 'alert' || delivery.condition.kind !== 'threshold') return null;
     const { condition } = delivery;
     const { direction: side, threshold: limit, notifyOnMissingUpdates = false } = condition;
     const care = readCare(condition);
     return sameStrictJsonValue(buildHomeCheckCondition(side, limit, care, condition.cooldownMs, notifyOnMissingUpdates), normalizeCheckCondition(condition, care))
-        ? { kind: 'window', looker: 'home', set, triggerId: trigger.id, value: { side, limit, when, care, notifyOnMissingUpdates } } : null;
+        ? { kind: 'window', looker: 'home', set, triggerId: trigger.id, value: { side, limit, when, care, notifyOnMissingUpdates,
+            ...(delivery.destination && { telegram: { destination: delivery.destination, credential: delivery.credential } }),
+            ...(condition.cooldownMs === ONCE_PER_BREACH_MS ? {} : { cooldownMs: condition.cooldownMs }) } } : null;
 }
 
 function normalizeCheckCondition(condition: Extract<WorkflowSeriesCondition, { kind: 'threshold' }>, care: CheckCare) {
@@ -165,33 +299,89 @@ function buildCheckOpenBinding(source: ViewCheckSource) {
     return { kind: 'literal', value: { kind: 'data_view', artifactId, revision: revision.bodyVersion } } as const;
 }
 
-function buildDefinition(source: ViewCheckSource, value: ViewCheckValue, limit: number, cooldownMs?: number) {
-    const parsed = normalizeWorkflowIngress({ version: 1, blocks: [
-        { kind: 'action', id: SERIES_STEP_ID, actionId: SERIES_ACTION_ID, input: {
-            viewRef: { kind: 'literal', value: source.viewRef },
-            range: { kind: 'metric_series_range', granularity: source.granularity, seasonality: 'none', previewDays: PREVIEW_DAYS },
-        } },
-        { kind: 'action', id: NOTICE_STEP_ID, actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
-            title: { kind: 'literal', value: value.title }, message: value.message, open: buildCheckOpenBinding(source),
-            ...Object.fromEntries(Object.entries(writeNotificationSendTo(value.sendTo)).map(([key, entry]) => [key, { kind: 'literal', value: entry }])),
-        }, onlyWhen: buildViewCheckCondition(value.side, limit, value.care, cooldownMs, value.notifyOnMissingUpdates) },
-    ] });
-    return parsed.kind === 'parsed' ? parsed.definition : null;
+function buildNoticeStep(value: CheckDraftValue, onlyWhen: WorkflowCondition, open?: ReturnType<typeof buildCheckOpenBinding>) {
+    return { kind: 'action', id: NOTICE_STEP_ID, actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
+        title: { kind: 'literal', value: value.title }, message: value.message,
+        ...(open && { open }),
+        ...Object.fromEntries(Object.entries(writeNotificationSendTo(value.sendTo)).map(([key, entry]) => [key, { kind: 'literal', value: entry }])),
+    }, onlyWhen };
 }
 
-/** The one write behind Start checking and Save, or what it still needs. */
-export function buildViewCheckWrite(source: ViewCheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number) {
-    const missing = missingLimit(value);
-    if (missing || value.limit === null) return { ready: false, missing: missing ?? 'limit' } as const;
+function buildMachineCheckWrite(when: CheckSchedule, machineId: string | null, blocks: readonly unknown[]) {
     if (machineId === null) return { ready: false, missing: 'machine' } as const;
-    const trigger = buildTriggerDefinition({ when: value.when, enabled: true, sessionId: null });
-    const definition = buildDefinition(source, value, value.limit, cooldownMs);
-    if (trigger === null || definition === null) return { ready: false, missing: 'schedule' } as const;
+    const trigger = buildTriggerDefinition({ when, enabled: true, sessionId: null });
+    const parsed = normalizeWorkflowIngress({ version: 1, blocks });
+    if (trigger?.kind !== 'schedule' || parsed.kind !== 'parsed') return { ready: false, missing: 'schedule' } as const;
     return { ready: true, write: {
-        target: { kind: 'inline' as const, definition },
+        target: { kind: 'inline' as const, definition: parsed.definition },
         project: { machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
         trigger, executionTarget: { kind: 'session' as const }, inputs: {},
     } } as const;
+}
+
+function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number) {
+    const missing = missingLimit(value);
+    if (missing || value.limit === null) return { ready: false, missing: missing ?? 'limit' } as const;
+    const condition = buildViewCheckCondition(value.side, value.limit, value.care, cooldownMs, value.notifyOnMissingUpdates);
+    const range = { kind: 'metric_series_range', granularity: 'kind' in source ? source.binding.granularity : source.granularity,
+        seasonality: 'none', previewDays: PREVIEW_DAYS } as const;
+    if ('kind' in source) return buildMachineCheckWrite(value.when, machineId, [
+        { kind: 'action', id: SERIES_STEP_ID, actionId: ACTION_INVOKE_ACTION_ID_V1,
+            report: { kind: 'reading', ...('previousSampleInput' in source.binding ? { previousSampleInput: source.binding.previousSampleInput } : {}) },
+            input: {
+                action: { kind: 'literal', value: source.binding.action },
+                requiredReadOnly: { kind: 'literal', value: true },
+                input: { kind: 'object', fields: {
+                    ...Object.fromEntries(Object.entries(source.binding.inputs).map(([field, operand]) =>
+                        [field, { kind: 'literal', value: operand } satisfies WorkflowActionFieldBindingV1])),
+                    ...('rangeInput' in source.binding ? { [source.binding.rangeInput]: range } : {}),
+                } },
+            },
+        },
+        buildNoticeStep(value, { ...condition, series: seriesResult([WORKFLOW_READING_RESULT_FIELD_V1]) }),
+    ]);
+    const investigation = value.investigation
+        ? 'savedResponse' in value.investigation
+            ? writeCheckSavedResponse(value.investigation.savedResponse, { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID })
+            : 'step' in value.investigation
+            ? { ...value.investigation.step, runWhen: 'always' as const, metricReaction: { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID } }
+            : { kind: 'workflow' as const, id: CHECK_LOOK_STEP_ID, name: value.investigation.name, runWhen: 'always' as const,
+                ...writeCheckWorkflowInputs(value.investigation),
+                metricReaction: { name: value.investigation.name, notifyBlockId: NOTICE_STEP_ID,
+                    ...(value.investigation.crossingInputs ? { crossingInputs: value.investigation.crossingInputs } : {}) } }
+        : null;
+    const built = buildMachineCheckWrite(value.when, machineId, [
+        { kind: 'action', id: SERIES_STEP_ID, actionId: SERIES_ACTION_ID, input: {
+            viewRef: { kind: 'literal', value: source.viewRef }, range,
+        } },
+        buildNoticeStep(value, condition, buildCheckOpenBinding(source)),
+        ...(investigation ? [investigation] : []),
+    ]);
+    if (!built.ready) return built;
+    const trigger: typeof built.write.trigger = { ...built.write.trigger, chartRef: source.viewRef };
+    const project = value.investigation && 'project' in value.investigation ? value.investigation.project : undefined;
+    return { ...built, write: { ...built.write, trigger, project: project ?? built.write.project } };
+}
+
+export type ViewCheckWrite = ReturnType<typeof buildSeriesCheckWrite>;
+
+/** The one write behind Start checking and Save, or what it still needs. */
+export function buildViewCheckWrite(source: CheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number): ViewCheckWrite {
+    return 'write' in source ? source.write(value, machineId, cooldownMs) : buildSeriesCheckWrite(source, value, machineId, cooldownMs);
+}
+
+export function buildDiscussionListCheckWrite(source: DiscussionListCheckSource, value: CheckDraftValue, machineId: string | null) {
+    const read = DiscussionReadInputV1Schema.safeParse({ discussionId: source.discussionId, askedRequestFields: source.askedRequestFields });
+    if (!read.success) return { ready: false, missing: 'source' } as const;
+    const condition: WorkflowListChangeConditionV1 = { kind: 'list_changed',
+        producer: { blockId: DISCUSSION_LIST_STEP_ID, scope: { kind: 'current' } }, change: source.change };
+    return buildMachineCheckWrite(value.when, machineId, [
+        { kind: 'action', id: DISCUSSION_LIST_STEP_ID, actionId: DISCUSSION_READ_ACTION_ID_V1, input: {
+            discussionId: { kind: 'literal', value: read.data.discussionId },
+            askedRequestFields: { kind: 'literal', value: read.data.askedRequestFields },
+        } },
+        buildNoticeStep(value, condition),
+    ]);
 }
 
 export const isCheckOn = (set: WorkflowTriggerSetV1) => set.enabled && set.triggers.some(trigger => trigger.enabled);
@@ -212,10 +402,14 @@ function readSource(set: WorkflowTriggerSetV1, artifactId: string): ViewCheckSou
     return null;
 }
 
-/** Where a check of a computer reads its numbers, as it was saved; null for one of the Home. */
+/** Where a check reads its numbers: from the computer workflow or the saved Home schedule. */
 export function readCheckSource(set: WorkflowTriggerSetV1, artifactId: string): ViewCheckSource | null {
     const source = readSource(set, artifactId);
-    return source === 'other' ? null : source;
+    if (source !== null) return source === 'other' ? null : source;
+    if (set.hostedDataViewArtifactId !== artifactId) return null;
+    const chartRef = set.triggers.find((trigger): trigger is Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'schedule' }> =>
+        trigger.kind === 'schedule')?.chartRef;
+    return chartRef?.artifactId === artifactId ? { viewRef: chartRef, granularity: 'day' } : null;
 }
 
 /** The saved View a check reads, whoever looks; null for one that reads something else. */
@@ -231,9 +425,32 @@ export function readCheckedViewId(set: WorkflowTriggerSetV1): string | null {
     return null;
 }
 
-function readWindowRecord(set: WorkflowTriggerSetV1, source: ViewCheckSource): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
+function readViewCheckInvestigation(agent: WorkflowStep): ViewCheckInvestigation | undefined {
+    const { step, checkFields: { metricReaction } } = splitCheckLookStep(agent);
+    return metricReaction && { name: metricReaction.name, step };
+}
+
+export function readCheckWorkflowInputs(workflow: WorkflowNestedLeafV1): CheckWorkflowInputs | undefined {
+    const inputs = Object.fromEntries(Object.entries(workflow.input).flatMap(([key, binding]) =>
+        binding.kind === 'literal' ? [[key, binding.value]] : []));
+    if (Object.keys(inputs).length !== Object.keys(workflow.input).length) return undefined;
+    return { workflowRef: workflow.workflowRef, inputs };
+}
+
+function readViewCheckWorkflowInvestigation(workflow: WorkflowNestedLeafV1, noticeId: string, project: WorkflowTriggerSetV1['project']): ViewCheckInvestigation | undefined {
+    const reaction = workflow.metricReaction;
+    if (!reaction || !('notifyBlockId' in reaction) || reaction.notifyBlockId !== noticeId) return undefined;
+    const saved = readCheckWorkflowInputs(workflow);
+    if (!saved) return undefined;
+    const authored = { name: reaction.name, ...saved };
+    if (reaction.crossingInputs) return { ...authored, crossingInputs: reaction.crossingInputs };
+    const target = WorkflowProjectTargetV1Schema.safeParse(project);
+    return { ...authored, ...(target.success && target.data.directory !== WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 ? { project: target.data } : {}) };
+}
+
+function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
     const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
-    const notice = set.target?.kind === 'inline' ? set.target.definition.blocks[1] : undefined;
+    const [, notice, followup] = set.target?.kind === 'inline' ? set.target.definition.blocks : [];
     const machineId = set.project?.machineId;
     if (!trigger || !machineId || notice?.kind !== 'action' || notice.onlyWhen?.kind !== 'threshold') return null;
     const when = readTriggerWhen(trigger);
@@ -242,7 +459,15 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: ViewCheckSource): E
     const condition = notice.onlyWhen;
     const { direction, threshold, cooldownMs, notifyOnMissingUpdates = false } = condition;
     const care = readCare(condition);
+    const reaction = followup?.kind === 'step' || followup?.kind === 'action' ? followup.metricReaction : undefined;
+    const savedResponse = followup && (followup.kind === 'step' || followup.kind === 'action')
+        && reaction && 'notifyBlockId' in reaction && reaction.notifyBlockId === notice.id ? readCheckSavedResponse(followup) : undefined;
+    const investigation = savedResponse && reaction ? { name: reaction.name, savedResponse }
+        : followup?.kind === 'step' && reaction && 'notifyBlockId' in reaction && reaction.notifyBlockId === notice.id
+            ? readViewCheckInvestigation(followup)
+            : followup?.kind === 'workflow' ? readViewCheckWorkflowInvestigation(followup, notice.id, set.project) : undefined;
     const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when, care, notifyOnMissingUpdates,
+        ...(investigation ? { investigation } : {}),
         sendTo: readNotificationSendTo(Object.fromEntries(Object.entries(notice.input)
             .flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : []))) };
     // Anything this window can't show would be lost by its Save, so only an exact round trip opens here.
@@ -256,12 +481,16 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: ViewCheckSource): E
 }
 
 /**
- * Every check of this Data View among the Account's trigger sets. `readDelivery` says what one of the Home's sends; it comes
- * with the Home's own code, which a bell on a Board card doesn't load only to know that there is one.
+ * Checks of the saved Data View or of the exact selected chart. `readDelivery` opens Home checks of the Data View.
  */
-export function readViewChecks(sets: readonly WorkflowTriggerSetV1[], artifactId: string,
+export function readViewChecks(sets: readonly WorkflowTriggerSetV1[], selection: string | QualifiedCheckSource,
     readDelivery?: (review: string | undefined) => HostedDataViewAutomationDelivery | null): readonly ViewCheckRecord[] {
     return sets.flatMap((set): ViewCheckRecord[] => {
+        if (typeof selection !== 'string') {
+            const record = readWindowRecord(set, selection);
+            return record ? [record] : [];
+        }
+        const artifactId = selection;
         const other = { kind: 'other' as const, set, triggerId: set.triggers[0]?.id ?? null };
         if (set.hostedDataViewArtifactId === artifactId && set.observationOnly) {
             const { hostedDataViewAlert, brokerDelivery, brokerDeliveryReview } = set.observationOnly;
@@ -270,7 +499,9 @@ export function readViewChecks(sets: readonly WorkflowTriggerSetV1[], artifactId
             if (!brokerDelivery || !trigger) return [];
             const delivery = readDelivery?.(brokerDeliveryReview) ?? null;
             // A digest compares nothing. An encrypted Account's list can't tell the two apart yet.
-            return delivery === null ? [{ kind: 'sealed', set, triggerId: trigger.id }] : delivery.kind === 'digest' ? [] : [openHomeCheck(set, delivery) ?? other];
+            if (delivery?.kind === 'digest') return [];
+            if (delivery === null || brokerDelivery.input === undefined) return [{ kind: 'sealed', set, triggerId: trigger.id }];
+            return [openHomeCheck(set, delivery) ?? other];
         }
         const source = readSource(set, artifactId);
         return source === null ? [] : [source === 'other' ? other : readWindowRecord(set, source) ?? other];
@@ -344,6 +575,11 @@ export function suggestCheckLimit(periods: readonly CheckPeriod[], side: CheckSi
     const edge = sorted[side === 'below' ? Math.floor(sorted.length * 0.1) : Math.ceil(sorted.length * 0.9) - 1]!;
     const step = checkLimitStep(sorted[0]!, sorted.at(-1)!);
     return roundToStep(side === 'below' ? Math.ceil(edge / step) * step : Math.floor(edge / step) * step, step);
+}
+
+/** Which side a new check starts on: below, unless the numbers rest on zero, which nothing could go below. */
+export function suggestCheckSide(periods: readonly CheckPeriod[]): CheckSide {
+    return suggestCheckLimit(periods, 'below') === 0 && periods.every(({ value }) => value >= 0) ? 'above' : 'below';
 }
 
 /** Where a second limit starts: a fifth of the chart further out than the first, for the person to pull. */

@@ -8,6 +8,7 @@ vi.mock('@/modal', async () => {
 
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { alertApprovalFailure, assertApprovalExecutionSucceeded, presentApprovalFailure, presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
 
 describe('approval decision execution outcome', () => {
@@ -47,6 +48,17 @@ describe('approval decision execution outcome', () => {
             details: { reason: 'live_invocation_unavailable' }, effectAttempted: false };
         expect(presentRecordedApprovalFailure(failure).reason).toBe(t('approvals.approveWhereAsked'));
         expect(presentApprovalFailure(failure).reason).toBe(t('approvals.approveWhereAsked'));
+    });
+    it('says the Session is stopped when Home confirms the approved effect never ran', async () => {
+        alert.mockClear();
+        try {
+            requireActionSuccess({ ok: false, errorCode: 'session_not_running',
+                error: 'session_not_running', effectAttempted: false });
+        } catch (error) {
+            alertApprovalFailure(error);
+        }
+        expect(alert).toHaveBeenCalledTimes(1);
+        expect(alert.mock.calls[0]?.[1]).toBe(t('errors.sessionNotRunning'));
     });
     it('says that the saved item an Ask needs isn’t the person’s to use', () => {
         // The App looked for the saved item before it sent the answer, so nothing ran.
@@ -125,7 +137,7 @@ describe('approval decision execution outcome', () => {
         } catch (error) {
             alertApprovalFailure(error);
         }
-        expect(alert.mock.calls[0]?.[1]).toBe(t('settingsActions.reasons.presentUserRequired'));
+        expect(alert.mock.calls[0]?.[1]).toBe(t('askSomebody.needsPerson.action'));
         // The sign-in sentence stays for a decision this sign-in could not make.
         expect(presentApprovalFailure(new HappyError('refused', false, { code: 'present_user_required' })).reason)
             .toBe(t('approvals.decisionAuthorityError'));

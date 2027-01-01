@@ -1,3 +1,4 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { recordHomeComputerResourceInTx, sandboxReserveTx } from '@/app/sandboxes/sandboxLedger';
@@ -20,9 +21,9 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { type ManagedControllerStoppedObservationV1, type ManagedPolicyAdmissionInputV1, type ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isMachineRetentionPolicySupportedV1, isManagedMachineActiveBoundV1, isManagedMachineDeleteUnstartedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { readHomeMadePresetRetentionInTx, validateManagedLaunchInTx, validateManagedPresetSnapshotRecipientsInTx } from "./machinePresetService";
+import { WORKFLOW_RUN_MACHINE_HOURS_USED_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import { createSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
@@ -205,14 +206,14 @@ export async function requireManagedPolicyPurposeInTx(tx: Tx, row: StoredManaged
     if (context.custodianAccountId !== enrollmentAccountId || context.actorAccountId !== row.custodianAccountId
         || row.enrolledMachineId !== context.machineId || context.role !== 'manage'
         || !guest || guest.accountId !== enrollmentAccountId || guest.installationId !== context.installationId
-        || classifyMachineAvailabilityState(guest) !== 'available' || !guest.installationPublicKey
+        || classifyMachineAvailabilityState(guest) !== 'available' || !guest.installationMlDsa65PublicKey
         || method !== `${context.machineId}:${MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD}`
         || managedTarget.homeId !== row.homeId || managedTarget.managedId !== row.id
         || !sameManagedInput(managedTarget.controller, machine.controller)
         || (options.admission && managedTarget.expectedRevision !== row.intentRevision)
         || !verifyMachineInstallationProof({ payload: { version: 1, machineId: context.machineId, installationId: context.installationId,
             accountId: context.custodianAccountId, rpcAdmission: { context, method, managedTarget, managedIdleDecision: decision } }, proof,
-            publicKey: guest.installationPublicKey })) throw new ManagedMachineError('permission_denied');
+            publicKey: guest.installationMlDsa65PublicKey })) throw new ManagedMachineError('permission_denied');
     const account = await tx.account.findUnique({ where: { id: enrollmentAccountId }, select: { encryptionMode: true } });
     if (account?.encryptionMode !== context.encryptionMode || decision.confirmedAt - decision.since < machine.retention.afterMs) throw new ManagedMachineError('intent_changed');
     return await retentionIntent(machine.retention.effect);
@@ -373,17 +374,22 @@ export async function admitManagedControl(params: Readonly<{
                         || params.admittedCreationRecovery) return carrier;
                     if (!canSign) throw new ManagedMachineError('permission_denied');
                     const storedLease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: current.id } });
-                    const entryDigest = readBrokerRentalLeaseResource(storedLease?.resource)?.entryDigest;
-                    if (!storedLease || !entryDigest) throw new ManagedMachineError('broker_operation_unavailable');
+                    const leaseResource = readBrokerRentalLeaseResource(storedLease?.resource);
+                    const entryDigest = leaseResource?.entryDigest;
+                    if (!storedLease || !leaseResource || !entryDigest) throw new ManagedMachineError('broker_operation_unavailable');
                     let brokerRentalControl: ManagedBrokerRentalControlV1;
                     if (deleteNow) {
                         brokerRentalControl = { command: 'delete', entryDigest };
                     } else {
                         if (storedLease.status === 'running' && !replayed) return carrier;
-                        const lease = !replayed && storedLease.status === 'hibernated'
-                            ? await reopenHomeComputerInTx(tx, { accountId: params.actorAccountId,
-                                managedMachineId: current.id, now: new Date() })
-                            : storedLease;
+                        let lease = storedLease;
+                        if (!replayed && storedLease.status === 'hibernated') {
+                            lease = await reopenHomeComputerInTx(tx, { accountId: params.actorAccountId,
+                                managedMachineId: current.id, now: new Date() });
+                            // Subsequent controls own the desired state. The hold keeps the Wake it funded.
+                            await tx.hostedSandboxLease.update({ where: { id: lease.id },
+                                data: { resource: { ...leaseResource, wakeOperationId: request.requestId } } });
+                        }
                         if (lease.status !== 'reserved' && lease.status !== 'running') throw new ManagedMachineError('lease_unavailable');
                         brokerRentalControl = { command: 'wake', entryDigest, lease: { id: lease.id, endsAt: lease.expiresAt.getTime() } };
                     }
@@ -760,7 +766,8 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     }
     if (options.hostedRetentionStop && row.enrolledMachineId) {
         await settleRunsOfEndedManagedMachineInTx(tx, { machineId: row.enrolledMachineId, now: new Date(),
-            lifecyclePoolSelections: options.lifecyclePoolSelections });
+            lifecyclePoolSelections: options.lifecyclePoolSelections,
+            machineEndCode: options.fundingStop === 'insufficient_credits' ? WORKFLOW_RUN_MACHINE_HOURS_USED_V1 : options.fundingStop });
         const offline = await markManagedMachineOfflineInTx(tx, row.enrolledMachineId);
         if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
     }
@@ -1303,15 +1310,16 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
         return result;
     }, mayEndGuest ? {
         intent: 'content',
-        async readAdditionalAccountIdsInTx(tx, row) {
+        async readAdditionalAudienceInTx(tx, row) {
             fencedPublishers = undefined;
             const scope = readReport(row)?.scope;
-            if (!scope) return [];
+            if (!scope) return { accountIds: [] };
             const publisherAudience = await readInstalledMachinePublisherAudienceInTx(tx, scope);
             const guestAccounts = await readManagedWakeControllerPublicationAccountIdsInTx(tx, [scope.machineId]);
             fencedPublishers = { tx, scope, publishers: publisherAudience.publishers };
             const runAccounts = await readEndedManagedMachineRunAccountIdsInTx(tx, scope);
-            return [...publisherAudience.accountIds, ...guestAccounts, ...runAccounts];
+            return { accountIds: [...publisherAudience.accountIds, ...guestAccounts, ...runAccounts],
+                accountFenceIntent: publisherAudience.accountFenceIntent };
         },
     } : undefined);
 }
@@ -1578,9 +1586,12 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
         return { machine: projectManagedMachine(updated) };
     }, scheduledRefusal ? {
         intent: 'content',
-        readAdditionalAccountIdsInTx: async (tx, row) => (await getWorkflowPublicationAudienceInTx(tx, {
-            accountId: readManagedEnrollmentAccountId(row), runIds: [canonical.requestId],
-        })).accountIds,
+        async readAdditionalAudienceInTx(tx, row) {
+            const { accountIds } = await getWorkflowPublicationAudienceInTx(tx, {
+                accountId: readManagedEnrollmentAccountId(row), runIds: [canonical.requestId],
+            });
+            return { accountIds };
+        },
     } : undefined);
 }
 
@@ -1684,7 +1695,7 @@ export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollment
             id: true,
             accountId: true,
             installationId: true,
-            ...(brokerRental ? { installationBinding: true, installationPublicKey: true, installationXWingPublicKey: true, accessClass: true } : {}),
+            ...(brokerRental ? { installationBinding: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true, accessClass: true } : {}),
             revokedAt: true,
             replacedByMachineId: true,
         },
@@ -1706,8 +1717,8 @@ export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollment
         if ('installation' in enrollment) {
             const expected = enrollment.installation;
             if (machine.accessClass !== 'restricted' || machine.installationBinding || machine.id !== expected.machineId
-                || machine.installationId !== expected.installationId || !machine.installationPublicKey || !machine.installationXWingPublicKey
-                || Buffer.from(machine.installationPublicKey).toString('base64url') !== expected.installationEd25519Pk
+                || machine.installationId !== expected.installationId || !machine.installationMlDsa65PublicKey || !machine.installationXWingPublicKey
+                || Buffer.from(machine.installationMlDsa65PublicKey).toString('base64url') !== expected.installationMlDsa65Pk
                 || Buffer.from(machine.installationXWingPublicKey).toString('base64url') !== expected.installationXWingPk) {
                 throw new ManagedMachineError('enrollment_retired');
             }

@@ -3,8 +3,8 @@ import type { PreNormalizedActionSpec } from './definition.js';
 import type { ActionExecutionPlacement, ActionSurfaces } from '../metadata.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { ARTIFACT_ACCESS_ACTION_IDS_V1, ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1 } from '../../artifacts/artifactAccessV1.js';
-import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
-import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
+import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
+import { ARTIFACT_REVISION_ACCEPT_TRANSPORT_V1, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
 import { ARTIFACT_LIST_SORTS_V1, type ArtifactListSortV1 } from '../../artifacts/artifactListPageV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { PublicShareCommentModeV1Schema } from '../../sharing/storedContentPublicShareV1.js';
@@ -67,10 +67,11 @@ export type PublicLinkCreationObservation = Readonly<{
 export function projectPublicLinkCreationObservation(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const result = value as Record<string, unknown>;
-  if (typeof result.url !== 'string' && !(result.publicShare && typeof result.publicShare === 'object')
+  if (result.updated !== true && typeof result.url !== 'string' && !(result.publicShare && typeof result.publicShare === 'object')
     && !(result.keyDerivation === 'fragment_v1' && typeof result.id === 'string')) return result;
   // Issued capability material stays with the person, never as an agent-openable template.
   const { url: _url, ...rest } = result;
+  if (result.updated === true) return rest;
   return { ...rest, status: 'public_link_created', nextStep: 'artifact_share_sheet',
     message: 'Public link created. Copy or Open it from the Artifact Share sheet.',
   } satisfies PublicLinkCreationObservation;
@@ -87,10 +88,11 @@ export const ARTIFACT_ACTION_COPY = {
   'artifact.publish_from_file': ['Save a file as a document', 'Turn a file on a machine into a document in your account.'],
   'artifact.revisions.list': ['List document versions', 'See the earlier versions of a document.', { titleKey: 'workflows.actionTitles.artifactRevisions' }],
   'artifact.revisions.restore': ['Restore document version', 'Make an earlier version of a document the current one.', { titleKey: 'workflows.actionTitles.artifactRestore' }],
+  [ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1]: ['Accept document version', 'Accept this saved version of a document.'],
   'artifact.revisions.trim': ['Clear old document versions', 'Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.'],
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: ['Read storage inventory', 'See scoped storage totals and one page of the largest stored items.', { titleKey: 'workflows.actionTitles.artifactUsage' }],
   'artifact.public_link.create': ['Create document link', 'Create an anonymous or signed-in link to a document.', { titleKey: 'workflows.actionTitles.artifactShare' }],
-  'artifact.public_link.update': ['Update document link', 'Change the comment settings on an existing public link.'],
+  'artifact.public_link.update': ['Update document link', 'Change who may comment, the expiry or the number of openings of an existing public link, or renew its copy.'],
   'artifact.public_link.comments.list': ['Read link comments', 'See guest comments on a public document link, with their owner-only email.'],
   'artifact.public_link.comments.set_hidden': ['Change comment visibility', 'Hide or show a comment on a public document link.'],
   'artifact.public_link.comments.delete': ['Delete link comment', 'Remove a comment from a public document link.'],
@@ -173,6 +175,12 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     } : {}),
     ...(id === ARTIFACT_CREATE_ACTION_ID_V1 || id === ARTIFACT_UPDATE_ACTION_ID_V1
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
+    ...(id === ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 ? {
+      approvalPolicy: { uiConfirmation: 'direct' as const },
+      serverTransport: ARTIFACT_REVISION_ACCEPT_TRANSPORT_V1,
+    } : {}),
+    ...(id === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1
+      ? { originalExecution: { machineAdmission: 'requester_own_work' as const } } : {}),
     // Publishing from a file creates a private Account document.
     // Public-link creation carries its own in-page network choice (owner ruling
     // 2026-10-16); revocation keeps its destructive confirmation.
@@ -201,7 +209,9 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     inputSchema: ArtifactActionInputSchemasV1[id], outputSchema: ArtifactActionOutputSchemasV1[id],
     ...(['artifact.public_link.create', 'artifact.create', 'artifact.update', 'artifact.publish_from_file', 'artifact.get', 'artifact.revisions.restore'].includes(id)
       ? { projectObservationOutput: projectPublicLinkCreationObservation } : {}),
-    approvalPresentation: { summary: () => ARTIFACT_ACTION_COPY[id][1],
+    approvalPresentation: { summary: input => id === 'artifact.list' && readRecord(input).returned !== undefined
+      ? 'See the documents and files returned for the chosen leads.'
+      : ARTIFACT_ACTION_COPY[id][1],
       // The confirm already names the document; the link's raw share id stays exact under Technical details.
       ...(id === 'artifact.public_link.revoke' ? { technicalInputPaths: ['shareId'], inputHints: { fields: [...PUBLIC_LINK_SUBJECT_FIELDS,
         { path: 'shareId', title: 'Link', widget: 'text' }] } } : {}),
@@ -237,7 +247,9 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ] : id === 'artifact.list' ? [{ path: 'sort', title: 'Sort', widget: 'select',
       options: ARTIFACT_LIST_SORTS_V1.map(value => ({ value, label: ARTIFACT_SORT_LABELS[value],
         labelKey: `artifacts.browser.sort.${value}` })),
-    }, { path: 'audience', title: 'Show', widget: 'select', options: [{ value: 'received', label: 'Only what others shared with you' }] }]
+    }, { path: 'audience', title: 'Show', widget: 'select', options: [{ value: 'received', label: 'Only what others shared with you' }] },
+    { path: 'returned', title: 'Returned results', widget: 'json',
+      description: 'Documents and files made by or returned to the selected lead Sessions.' }]
       : id === STORAGE_INVENTORY_READ_ACTION_ID_V1 ? [{ path: 'sort', title: 'Sort', widget: 'select',
         options: [{ value: 'size_desc', label: 'Largest first' }] }] : [] },
     cli: { acceptsServerId: true, commands: [{ path: id.split('.').map((segment) => segment.replaceAll('_', '-')), visibility: 'canonical' }] },

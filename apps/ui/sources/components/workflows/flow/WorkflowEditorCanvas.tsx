@@ -69,6 +69,7 @@ import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
 import { WorkflowAgentChangeTint } from '../editor/WorkflowAgentChangeTint';
 import { workflowEditorStyles } from '../editor/workflowEditorStyles';
 import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
+import type { WorkflowDocumentPresentation } from '../editor/workflowDocumentPresentation';
 import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetryPill } from '../editor/WorkflowBlockSummary';
 import { WorkflowFloatingBar } from '../editor/stepIo/WorkflowFloatingBar';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
@@ -99,6 +100,7 @@ import {
   resolveWorkflowFlowEditTarget,
   type WorkflowFlowEditTarget,
   type WorkflowFlowNode,
+  type WorkflowFlowNodeRunState,
   type WorkflowFlowProjection,
 } from './workflowFlowProjection';
 
@@ -150,11 +152,19 @@ type Props = Readonly<{
   runDefinition?: WorkflowDefinitionV1 | null;
   runFrozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>> | undefined;
   runScope?: Parameters<typeof useWorkflowCanvasRunStates>[0]['scope'];
+  runAccountLifetime?: Parameters<typeof useWorkflowCanvasRunStates>[0]['accountLifetime'];
+  runHistory?: Pick<Parameters<typeof useWorkflowCanvasRunStates>[0], 'retryAttempt' | 'reportFailure'>;
+  /** How a step that waits for a person is answered on its own card. Absent, a card only says it waits. */
+  renderStepAnswer?: ((invocationId: string, itemLabel: string | undefined) => React.ReactNode) | undefined;
   /** The editor's Account for entity carries; without it a step moves only through Move. */
   dragScope?: EntityDragScopeV1 | null;
   onCopyBlockYaml?: (block: WorkflowBlock) => void;
   /** False for a workflow this person cannot change (read-only or built-in): the same map, with nothing that writes. */
   editable?: boolean;
+  /** What the host still offers and says for a step of a map it can't write otherwise (`WorkflowDocumentPresentation.step`). */
+  readStepSlots?: WorkflowDocumentPresentation['step'];
+  /** The new steps such a map still takes between its own (`WorkflowDocumentPresentation.add`). */
+  add?: WorkflowDocumentPresentation['add'];
   touchViewport?: boolean;
   /** Keeps the place a phone's Canvas was left at while a step's page is open. */
   keptView?: React.RefObject<ZoomableViewportPlace | null>;
@@ -217,6 +227,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     definition: props.runDefinition ?? null,
     frozenChildren: props.runFrozenChildren,
     scope: props.runScope,
+    accountLifetime: props.runAccountLifetime,
+    ...props.runHistory,
   });
   const [renaming, setRenaming] = React.useState<string | null>(null);
   // A step is held by its card and dragged; the connections it can go to are each one draft edit. The List
@@ -326,11 +338,18 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     context: { readDraft: readDraftForMenu, onChange: changeFromMenu, onSelect: selectFromMenu, onBlockRemoved: reportRemoval },
     copyYaml: props.onCopyBlockYaml,
   }), [carryingStore, changeFromMenu, openNode, props.onCopyBlockYaml, readDraftForMenu, renameFromMenu, reportRemoval, selectFromMenu, takesSteps, touchViewport]);
+  const { readStepSlots } = props;
   const renderMenu = React.useCallback((node: WorkflowFlowNode, block: WorkflowBlock | undefined) => {
+    if (!editable && block !== undefined && node.nodeId === node.blockId) {
+      return <WorkflowBlockActionsMenu blockLabel={workflowBlockCardName(block)} actions={readStepSlots?.(block.id)?.actions ?? []}
+        testID={`${testIDPrefix}-node-${node.nodeId}-actions`} />;
+    }
     return block === undefined || !isOwnNode(node) ? null : (
       <WorkflowCanvasCardMenu block={block} edit={cardEdit} testID={`${testIDPrefix}-node-${node.nodeId}-actions`} />
     );
-  }, [cardEdit, isOwnNode, testIDPrefix]);
+  }, [cardEdit, editable, isOwnNode, readStepSlots, testIDPrefix]);
+  const leftOutSteps = React.useMemo(() => readStepSlots === undefined ? undefined
+    : new Set([...blocksById.keys()].filter(blockId => readStepSlots(blockId)?.leftOut === true)), [blocksById, readStepSlots]);
   const onNodeKeyDown = useEventCallback((node: WorkflowFlowNode, key: string) => {
     if (key !== 'F2' || ownBlock(node) === null) return false;
     setRenaming(node.blockId);
@@ -356,7 +375,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   const renderSlot = React.useCallback(
     // A read-only map, or one showing a Run, has no "+" between its steps.
-    (slot: HappierWorkMapSlot) => !takesSteps ? null : (
+    (slot: HappierWorkMapSlot) => !takesSteps && props.add === undefined ? null : (
       <WorkflowCanvasSlot
         parentNodeId={slot.parentNodeId}
         index={slot.index}
@@ -367,6 +386,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         draftStore={draftStore}
         projection={projection}
         onChange={onChange}
+        add={takesSteps ? undefined : props.add}
         onSelectBlock={onSelectBlock}
         // A step added here is written in its own editor, the one a card opens.
         requestPromptFocus={handleRequestPromptFocus}
@@ -381,6 +401,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       clearMove,
       draftStore,
       takesSteps,
+      props.add,
       handleRequestPromptFocus,
       onChange,
       onSelectBlock,
@@ -409,9 +430,12 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
           />
         );
       }
+      // A step this person just added to a Run says that here, as its card in the List does.
+      const own = node.nodeId === node.blockId ? readStepSlots?.(node.blockId) : undefined;
+      if (own?.ownNew !== undefined) return own.state ?? null;
       return block === undefined || !isOwnNode(node) ? null : <WorkflowRetryPill block={block} testID={`${testIDPrefix}-node-${node.nodeId}-retry`} />;
     },
-    [isOwnNode, testIDPrefix, theme.colors.state.danger.textForeground, theme.colors.text.secondary],
+    [isOwnNode, readStepSlots, testIDPrefix, theme.colors.state.danger.textForeground, theme.colors.text.secondary],
   );
   // Under an Agent step's name, what runs it (lab `canvas-authoring` "Claude Code · Opus 5.5"), on a read-only map too.
   const authoringFacts = props.authoringFacts;
@@ -450,6 +474,12 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       );
     },
     [issueTexts, testIDPrefix],
+  );
+  const { renderStepAnswer } = props;
+  const renderAnswer = React.useCallback(
+    (_node: WorkflowFlowNode, waiting: WorkflowFlowNodeRunState, several: boolean) =>
+      renderStepAnswer?.(waiting.invocationId, several ? waiting.repetitions?.at(-1)?.label : undefined) ?? null,
+    [renderStepAnswer],
   );
   const bindLeading = React.useCallback(
     (node: WorkflowFlowNode, leading: React.ReactNode, block: WorkflowBlock | undefined) => {
@@ -505,6 +535,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       renderFact,
       renderSubtitle,
       renderIssue,
+      renderAnswer,
       renderMenu,
       bindLeading,
       header: canvasHeader,
@@ -518,6 +549,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       highlightedIds,
       props.result,
       onNodeKeyDown,
+      renderAnswer,
       renderFact,
       renderIssue,
       renderLabel,
@@ -541,6 +573,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         agentMarkForNode={agentMarkForNode}
         canvasEdit={canvasEdit}
         quietsUnreached={props.runShown !== undefined}
+        leftOutSteps={leftOutSteps}
         notStartedLabel={props.runShown?.unreachedLabel}
         intrinsicSpine={touchViewport}
         testIDPrefix={testIDPrefix}
@@ -550,6 +583,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       agentMarkForNode,
       canvasEdit,
       handleSelectNode,
+      leftOutSteps,
       projection,
       props.onEditStep,
       props.runShown,
@@ -820,7 +854,7 @@ function WorkflowCanvasZoomControls({
 }
 
 /** Interactive canvas content keeps its own press and drag; the bare ground pans. */
-const CANVAS_PAN_EXCLUDED = 'button, a, input, textarea, select, [role="button"], [role="link"], [draggable="true"], [contenteditable="true"]';
+const CANVAS_PAN_EXCLUDED = 'button, a, input, textarea, select, [role="button"], [role="link"], [role="radio"], [role="switch"], [role="tab"], [role="combobox"], [role="menuitem"], [draggable="true"], [contenteditable="true"]';
 
 /**
  * Pressing and dragging the bare canvas ground moves the view (web): the scroll position follows the pointer,
@@ -892,6 +926,7 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
     draftStore: WorkflowEditorDraftStore;
     projection: WorkflowFlowProjection;
     onChange: Props['onChange'];
+    add: Props['add'];
     onSelectBlock: (blockId: string | null) => void;
     requestPromptFocus: (blockId: string) => void;
     composerScope?: AuthoringComposerScope;
@@ -946,7 +981,7 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
   const handlePressMoveHere = useEventCallback(() => {
     if (carrying !== null && apply(carrying)) props.onMoveComplete?.();
   });
-  if (place === null) return null;
+  if (place === null || props.add?.takes(place.list, place.index) === false) return null;
   // A place that would leave the step where it is, or inside itself, takes nothing.
   const content =
     carrying !== null ? (
@@ -957,6 +992,7 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
       <WorkflowAddBlockMenu
         // An empty list's one place to add says so in words (lab `.wc-slot`); between steps the + is enough.
         variant={count === 0 ? 'place' : 'connection'}
+        offers={props.add?.offers}
         onFailurePath={parentNodeId !== null && projection.nodesById.get(parentNodeId)?.kind === 'stepFailure'}
         testID={testID}
         scopeLabel={t('workflows.editor.addAccessibility')}

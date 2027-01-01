@@ -146,6 +146,7 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   }>;
   homeToken: string;
   homeTokenChoose: string;
+  homeTokenTeam: string;
   homeTokenNew: string;
   homeTokenNewTitle: (params: { platform: string }) => string;
   homeTokenPlaceholder: (params: { platform: string }) => string;
@@ -154,6 +155,10 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   homeTokenSaveFailed: string;
   homeTokensFailed: string;
   onPlatformBodyHome: string;
+  /** Shown where a Team's Environment deploys without a Machine: who can read what of it, and what nobody reads there. */
+  homeCanRead: string;
+  /** A Team's deploys have no computer chosen yet. */
+  chooseDeploysFrom: string;
   /** An Environment without a Machine on a Home whose Broker doesn't take this platform. */
   needsMachine: (params: { platform: string }) => string;
   /** Variables of an Environment without a Machine that this device, Account or Home can't send. */
@@ -165,16 +170,8 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   variablesNeedRelink: (params: { platform: string }) => string;
   variablesNeedRelinkBody: (params: { platform: string }) => string;
   /** A hosted grant Link's withdrawal from any signed-in device (Permissions → Platform access). */
-  grantWithdraw: string;
-  grantWithdrawBody: (params: { platform: string }) => string;
-  grantWithdrawFailed: string;
   /** The Broker did not acknowledge the close: the grant may still be open. The row's Retry is safe to press. */
-  grantWithdrawUnconfirmed: string;
-  grantWithdrawn: string;
-  grantWithdrawnBody: (params: { platform: string }) => string;
   /** A removal whose Broker grant close the Home could not get acknowledged; the result offers Retry. */
-  grantClosePendingTitle: string;
-  grantClosePendingBody: string;
 }>;
 
 export const deploymentPlatformLinkTranslations = {
@@ -319,6 +316,7 @@ export const deploymentPlatformLinkTranslations = {
     hostUncheckedBody: ({ machine }) => `Review setup opens ${machine}’s setup, where Happier checks it can build and run apps.`,
     homeToken: 'Token',
     homeTokenChoose: 'Choose a token',
+    homeTokenTeam: 'Everyone in the Team who can deploy can use it',
     homeTokenNew: 'New token…',
     homeTokenNewTitle: ({ platform }) => `New ${platform} token`,
     homeTokenPlaceholder: ({ platform }) => `Paste a ${platform} API token`,
@@ -327,6 +325,8 @@ export const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Couldn’t save this token',
     homeTokensFailed: 'Couldn’t read your saved tokens',
     onPlatformBodyHome: 'Pick the token, then a project that already exists.',
+    homeCanRead: "This Home and everyone in the Team with access can read this environment’s repository, build settings, names of variables, log destinations and address, and who deployed when, even if their own account is encrypted. The values of variables and the key are never shown.",
+    chooseDeploysFrom: "Choose where it deploys from",
     needsMachine: ({ platform }) => `On this Home, ${platform} deploys from one of your Machines. Choose the Machine in this environment’s settings.`,
     variablesNeedMachine: 'Changing these variables needs a machine',
     variablesNeedMachineBody: ({ platform }) => `Without one, Happier can’t send them to ${platform} from here. After you choose a machine, link ${platform} again; Happier can’t deploy until you do.`,
@@ -334,13 +334,5 @@ export const deploymentPlatformLinkTranslations = {
     variablesNeedPhoneOrMachineBody: ({ platform }) => `This app can’t send them to ${platform}, but the Happier app on your phone or computer can. If you choose a machine instead, link ${platform} again afterwards; Happier can’t deploy until you do.`,
     variablesNeedRelink: ({ platform }) => `Link ${platform} again to change these variables`,
     variablesNeedRelinkBody: ({ platform }) => `This environment has a machine now, but ${platform} was linked without one. Unlink it, then link it again. Your app keeps running on ${platform}, and linking sends your saved variables.`,
-    grantWithdraw: 'Withdraw access',
-    grantWithdrawBody: ({ platform }) => `Turns off this ${platform} access on every device, including one you lost. Deploys stop until you connect ${platform} again.`,
-    grantWithdrawFailed: 'Couldn’t withdraw access',
-    grantWithdrawUnconfirmed: 'Access may still be on.',
-    grantWithdrawn: 'Access withdrawn',
-    grantWithdrawnBody: ({ platform }) => `Deploys stop until you connect ${platform} again.`,
-    grantClosePendingTitle: 'Platform access isn’t withdrawn yet',
-    grantClosePendingBody: 'The removal finished, but its platform access is still open. Retry to turn it off.',
   },
 } satisfies Pick<Record<SupportedLanguage, DeploymentPlatformLinkCopy>, 'en'>;

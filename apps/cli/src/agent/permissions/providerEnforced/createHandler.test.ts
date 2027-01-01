@@ -17,7 +17,7 @@ afterEach(async () => {
 });
 
 function createSession(flush = async () => {}) {
-  const scopeKey = resolveAccountSettingsScopeKey({ token: 'permission-factory-account', encryption: null });
+  const scopeKey = resolveAccountSettingsScopeKey({ token: 'permission-factory-account' });
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}),
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
   commitActivePromptLibraryCatalog({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),

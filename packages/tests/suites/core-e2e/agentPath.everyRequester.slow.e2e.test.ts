@@ -92,8 +92,8 @@ async function startComputer(fixture: ProjectDaemonFixture, testDir: string, mod
   // The sign-ins of whoever runs this test must not reach the fake Agent.
   const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
   const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...exported, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
-  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-    principal: { kind: 'account', accountId: accountIdOf(member) } });
+  expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(member) } })).toMatchObject({ kind: 'saved' });
   const ownConnectedKey = mode === 'encrypted' ? `sk-ant-synthetic-${randomUUID()}` : undefined;
   if (ownConnectedKey) await accept(owner, 'machines.access.prepareKeys', machine.target);
   const ownConnectedAccount = ownConnectedKey ? {
@@ -563,13 +563,13 @@ describe('one message from the person who asks to the Agent and back', () => {
     await stop();
 
     const principal = { kind: 'account' as const, accountId: accountIdOf(person) };
-    await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'restricted', principal });
+    expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'restricted', principal })).toMatchObject({ kind: 'saved' });
     try {
       expect.soft(await command('restricted-ensure', [...ensure, '--resume'])).toMatchObject({ ok: false });
       expect.soft(await command('restricted-send', ['send', sessionId, next, '--run', runId])).toMatchObject({ ok: false });
       expect(await active()).toBe(false);
     } finally {
-      await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal });
+      expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal })).toMatchObject({ kind: 'saved' });
     }
     const refusal = await command('restored-full-stopped-ensure', [...ensure, '--resume']);
     expect.soft(refusal).toMatchObject({ ok: false, error: { code: 'requester_account_material_unavailable' } });

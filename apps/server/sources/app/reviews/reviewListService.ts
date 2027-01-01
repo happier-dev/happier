@@ -3,24 +3,28 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readArtifactHeadersForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx, receivedArtifactOwnerSqlPredicate, resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { artifactFolderAccessSqlPredicate } from '@/app/artifacts/artifactSharedFolderStorage';
-import { sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
+import { sqliteDateTimeMilliseconds, sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { resourceGrantReceivedIdsSql } from '@/app/teams/resourceGrantAccess';
 import { resolveTeamArtifactScopeInTx } from '@/app/artifacts/artifactTeamResourceQuery';
 import { createArtifactResourceSpaceMembershipWhere } from '@/app/session/organization/organizationQueries';
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { artifactAccessSqlPredicate, artifactTeamOwnerMembershipSqlPredicate, readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { artifactOrdinarySqlPredicate } from '@/app/artifacts/artifactClassification';
 import { ReviewCommentOperationError } from './comments/errors';
 import { FIRST_REVIEW_WORKFLOW_RUN, type ReviewAccessCapability, type ReviewDetailAdmission } from './reviewAccess';
-import { openRequestedReviewIdsSql, readAdmittedReviewNeedsYouInTx, readAdmittedReviewRoundVetoesInTx } from './reviewHumanService';
+import { openRequestedReviewIdsSql, openReviewContinuationSql, readAdmittedReviewNeedsYouInTx, readAdmittedReviewRoundVetoesInTx } from './reviewHumanService';
 import { REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { ReviewFindingSeveritySchema, type ReviewFindingSeverity } from '@happier-dev/protocol/reviews/reviewFindingClassification';
-import { reviewRoundEvidenceKeyV1, type ReviewRoundEvidenceAddressV1, type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistoryRequestV1,
+import { reviewRoundEvidenceKeyV1, type ReviewRoundEvidenceAddressV1, type ReviewRoundEvidenceFactsV1, type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistoryRequestV1,
     type ReviewHistoryResponseV1, type ReviewWorkflowHistoryRequestV1, type ReviewWorkflowHistoryResponseV1,
     type ReviewSeenBeforeRequestV1, type ReviewSeenBeforeResponseV1, type ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { projectReviewHandoverFactV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { TaskResourceAddressV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { resolveTaskAnchorsInTx } from '@/app/todos/taskGrantStorageAdapter';
 
 type CountRow = { reviewId: string; findingSeverity: string | null; total: number | bigint; needsDecision: number | bigint };
 const VALID_FINDING_SEVERITIES: ReadonlySet<string> = new Set(ReviewFindingSeveritySchema.options);
@@ -39,8 +43,37 @@ function needsDecision(alias: string) {
     const status = dialect().col(alias, 'review_triage_status');
     return sql`(${status} IS NULL OR ${status} IN (${prismaRuntime.join([...REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1])}))`;
 }
-function actionable(alias: string) {
-    return sql`${unsettled(alias)} AND ${needsDecision(alias)}`;
+/** SQL projection of reviewTriageNeedsDecisionV1 and wasFixedReviewFindingFoundAgainV1, before paging or grouping. */
+function actionable(roundOrdinal: ReturnType<typeof sql>, roundStartedAt: ReturnType<typeof sql>) {
+    const { dialect: provider } = storageSql();
+    const startedAt = provider === 'postgres' ? sql`EXTRACT(EPOCH FROM ${roundStartedAt}) * 1000`
+        : provider === 'mysql' ? sql`TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', ${roundStartedAt}) DIV 1000`
+        : sql`(CASE WHEN typeof(${roundStartedAt}) = 'text' THEN ${sqliteDateTimeMilliseconds(roundStartedAt)} ELSE ${roundStartedAt} END)`;
+    // Both account modes persist these transition fields outside the content envelope, in history order.
+    const transition = provider === 'postgres' ? {
+        rows: sql`jsonb_array_elements(CAST(c.transitions_json AS jsonb)) WITH ORDINALITY AS t(value, entry_order)`,
+        position: sql`t.entry_order`, from: sql`t.value->>'fromState'`, to: sql`t.value->>'toState'`,
+        at: sql`CAST(t.value->>'transitionedAt' AS bigint)`,
+    } : provider === 'mysql' ? {
+        rows: sql`JSON_TABLE(c.transitions_json, '$[*]' COLUMNS (entry_order FOR ORDINALITY,
+            from_state VARCHAR(32) PATH '$.fromState', to_state VARCHAR(32) PATH '$.toState',
+            at_ms BIGINT PATH '$.transitionedAt')) AS t`,
+        position: sql`t.entry_order`, from: sql`t.from_state`, to: sql`t.to_state`, at: sql`t.at_ms`,
+    } : {
+        rows: sql`json_each(c.transitions_json) AS t`, position: sql`t.key`,
+        from: sql`json_extract(t.value, '$.fromState')`, to: sql`json_extract(t.value, '$.toState')`,
+        at: sql`json_extract(t.value, '$.transitionedAt')`,
+    };
+    return sql`((${unsettled('c')} AND ${needsDecision('c')}) OR CASE
+        WHEN c.state <> 'dismissed' AND COALESCE(c.review_triage_status, '') <> 'reject'
+            AND EXISTS (SELECT 1 FROM review_comment_appearances p WHERE p.comment_id = c.id AND p.round_ordinal < ${roundOrdinal})
+            AND EXISTS (SELECT 1 FROM review_comment_appearances p WHERE p.comment_id = c.id AND p.round_ordinal = ${roundOrdinal})
+        THEN COALESCE((SELECT CASE WHEN ${transition.to} = 'resolved' AND ${transition.at} <= ${startedAt} THEN 1 ELSE 0 END
+            FROM ${transition.rows}
+            WHERE COALESCE(${transition.from}, '') <> ${transition.to}
+                AND (c.state = 'resolved' OR ${transition.at} <= ${startedAt})
+            ORDER BY ${transition.position} DESC LIMIT 1), 0)
+        ELSE 0 END = 1)`;
 }
 function roots(alias: string) {
     const { col } = dialect();
@@ -70,9 +103,38 @@ type ReviewCandidateRow = {
     finishedAt: Date | string | number | bigint | null;
     sourceSessionId: string | null;
     sourceSessionSeq: number | bigint | null;
+    openContinuationAccountId: string | null;
+    handoverRecipientAccountId: string | null;
+    handover: unknown;
+    owningTask: unknown;
 };
 
 type ReviewReader = Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication }>;
+type AdmittedReviewTaskLink = Pick<ReviewListItemV1, 'owningTask' | 'owningTaskRefusal'>;
+
+/** Project the Task owner's read decision for an already admitted Review. */
+export async function readAdmittedReviewTaskLinksInTx(
+    tx: Tx, input: ReviewReader, reviews: readonly { reviewId: string; owningTask: unknown }[],
+): Promise<ReadonlyMap<string, AdmittedReviewTaskLink>> {
+    const linked = reviews.flatMap(({ reviewId, owningTask }) => {
+        const task = TaskResourceAddressV1Schema.safeParse(owningTask);
+        if (!task.success) return [];
+        const ref = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.data.taskId, task.data.ownerAccountId) };
+        return [{ reviewId, ref }];
+    });
+    if (linked.length === 0) return new Map();
+    const admitted = await resolveTaskAnchorsInTx(tx, {
+        actorAccountId: input.actorAccountId, authentication: input.authentication ?? backgroundDeliveryAuthentication(),
+        refs: linked.map(({ ref }) => ref), includeKey: true,
+    });
+    return new Map<string, AdmittedReviewTaskLink>(linked.map(({ reviewId, ref }) => {
+        const read = admitted.get(ref);
+        if (!read?.ok) return [reviewId, { owningTaskRefusal: read?.error ?? 'task_not_found' }];
+        const key = read.value.key;
+        if (key?.kind === 'task' && !key.encryptedDataKey) return [reviewId, { owningTaskRefusal: 'task_content_unavailable' }];
+        return [reviewId, { owningTask: read.value.address }];
+    }));
+}
 
 /** Admit and filter each grant arm before the keyset page. */
 async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { actorAccountId: string }, before?: Readonly<{ id: string; updatedAt: Date }>): Promise<ReviewCandidateRow[]> {
@@ -131,7 +193,7 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
     else if (updated?.op === 'before') smart.push(sql`${updatedAt} < ${new Date(updated.atMs)}`);
     else if (updated?.op === 'after') smart.push(sql`${updatedAt} > ${new Date(updated.atMs)}`);
     const finding = needsDecision !== undefined || scope === 'needsYou'
-        ? sql`EXISTS (SELECT 1 FROM review_comments c WHERE c.review_id = ${artifactId} AND ${roots('c')} AND ${actionable('c')})`
+        ? sql`EXISTS (SELECT 1 FROM review_comments c WHERE c.review_id = ${artifactId} AND ${roots('c')} AND ${actionable(col('m', 'currentRoundOrdinal'), col('m', 'startedAt'))})`
         : undefined;
     if (needsDecision !== undefined && finding) {
         smart.push(needsDecision ? finding : sql`NOT ${finding}`);
@@ -171,7 +233,8 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
     }
     const owned = sql`${accountId} = ${actorAccountId}`;
     const open = scope === undefined ? undefined : sql`${artifactId} IN (${openRequestedReviewIdsSql(actorAccountId)})`;
-    const ownedAttention = scope === 'needsYou' ? sql`(${open} OR ${finding})` : undefined;
+    const continuation = openReviewContinuationSql(actorAccountId);
+    const ownedAttention = scope === 'needsYou' ? sql`(${open} OR ${finding} OR ${continuation})` : undefined;
     const sharedAttention = scope === 'needsYou' ? (() => {
         // Any live Edit/Admin grant can contribute, independently of the selected Team bucket.
         // Admission below still qualifies Team credentials and decides the row's actual attention;
@@ -180,9 +243,9 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
             resourceIdColumn: 'artifactId', minimumAccess: 'edit' });
         const folderEdit = artifactFolderAccessSqlPredicate(actorAccountId, undefined, 'edit');
         const accountOwnerInTeamScope = team === null ? prismaRuntime.empty : sql`${owned} OR`;
-        return sql`(${open} OR ((${accountOwnerInTeamScope} ${artifactTeamOwnerMembershipSqlPredicate(actorAccountId, true)} OR ${artifactId} IN (${editable}) OR ${folderEdit}) AND ${finding}))`;
+        return sql`(${open} OR ${continuation} OR ((${accountOwnerInTeamScope} ${artifactTeamOwnerMembershipSqlPredicate(actorAccountId, true)} OR ${artifactId} IN (${editable}) OR ${folderEdit}) AND ${finding}))`;
     })() : undefined;
-    const myWork = scope === 'myWork' ? open : undefined;
+    const myWork = scope === 'myWork' ? sql`(${open} OR ${continuation})` : undefined;
     const take = limit + 1;
     const runBranch = async (branch: SelectionBranch): Promise<ReviewCandidateRow[]> => {
         const common = [sql`${col('a', 'deletedAt')} IS NULL`, runtime.raw(artifactOrdinarySqlPredicate(mysql)), ...branch.selection];
@@ -197,7 +260,10 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
                 ${col('m', 'subjectKind')} AS ${name('subjectKind')}, ${col('m', 'sourceKind')} AS ${name('sourceKind')},
                 ${col('m', 'state')} AS ${name('state')}, ${col('m', 'currentRoundOrdinal')} AS ${name('currentRoundOrdinal')},
                 ${col('m', 'startedAt')} AS ${name('startedAt')}, ${col('m', 'finishedAt')} AS ${name('finishedAt')},
-                ${col('m', 'sourceSessionId')} AS ${name('sourceSessionId')}, ${col('m', 'sourceSessionSeq')} AS ${name('sourceSessionSeq')}
+                ${col('m', 'sourceSessionId')} AS ${name('sourceSessionId')}, ${col('m', 'sourceSessionSeq')} AS ${name('sourceSessionSeq')},
+                ${col('m', 'handoverRecipientAccountId')} AS ${name('handoverRecipientAccountId')}, ${col('m', 'handover')} AS ${name('handover')},
+                ${col('m', 'owningTask')} AS ${name('owningTask')},
+                CASE WHEN ${continuation} THEN ${col('m', 'handoverRecipientAccountId')} END AS ${name('openContinuationAccountId')}
             FROM ${artifact} a JOIN ${name('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${artifactId}
             WHERE ${runtime.join([...common, ...where], ' AND ')}
             ORDER BY ${updatedAt} DESC, ${artifactId} DESC LIMIT ${take}`;
@@ -270,6 +336,10 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
         finishedAt: row.finishedAt,
         sourceSessionId: row.sourceSessionId,
         sourceSessionSeq: row.sourceSessionSeq === null ? null : Number(row.sourceSessionSeq),
+        openContinuationAccountId: row.openContinuationAccountId,
+        handoverRecipientAccountId: row.handoverRecipientAccountId,
+        handover: row.handover,
+        owningTask: row.owningTask,
     }));
     const page = rows.slice(0, parsed.limit);
     if (page.length === 0) return { items: [], cursor: null };
@@ -304,11 +374,15 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
             return access ? [{ ...access, reviewId: row.reviewId }] : [];
         }),
         facts: new Map(page.map(row => [row.reviewId, { currentRoundOrdinal: row.currentRoundOrdinal,
-            pendingDecisionCount: byId.get(row.reviewId)?.needsDecision ?? 0 }])),
+            pendingDecisionCount: byId.get(row.reviewId)?.needsDecision ?? 0,
+            continuationRequested: row.openContinuationAccountId !== null }])),
     });
+    const taskLinks = await readAdmittedReviewTaskLinksInTx(tx, input, page);
     const last = page.at(-1);
     const items: ReviewListResponseV1['items'] = page.flatMap(row => {
         const rowNeedsYou = needsYou.get(row.reviewId);
+        const handoverFact = projectReviewHandoverFactV1({ handoverRecipientAccountId: row.handoverRecipientAccountId,
+            handover: row.handover, readerAccountId: actorAccountId });
         if (!rowNeedsYou || (parsed.scope === 'needsYou' && !rowNeedsYou.needsYou)) return [];
         const currentRoundWorkflowRunId = laterRoundWorkflowRuns.get(row.reviewId);
         return [{
@@ -316,6 +390,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
             workflowId: row.workflowId,
             workflowRunId: firstWorkflowRuns.get(row.reviewId) ?? null,
             ...(currentRoundWorkflowRunId === undefined ? {} : { currentRoundWorkflowRunId }),
+            ...taskLinks.get(row.reviewId),
             sourceSessionId: row.sourceSessionId,
             sourceSessionSeq: row.sourceSessionSeq,
             subjectKind: row.subjectKind as ReviewListItemV1['subjectKind'],
@@ -329,6 +404,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
             updatedAt: millis(row.updatedAt),
             counts: byId.get(row.reviewId) ?? { total: 0, needsDecision: 0 },
             needsYou: rowNeedsYou,
+            ...(handoverFact === undefined ? {} : { handover: handoverFact }),
         }];
     });
     if (parsed.includeRoundEvidence && items.length) {
@@ -348,22 +424,13 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
         const artifacts = new Map((await readBodiesForAdmittedArtifactHeadersInTx(tx, admittedHeaders)).map(artifact => [artifact.id, artifact]));
         const admittedRounds = [...addresses].flatMap(([reviewId, ordinals]) => artifacts.has(reviewId)
             ? [...ordinals].map(roundOrdinal => ({ reviewId, roundOrdinal })) : []);
-        const vetoes = await readAdmittedReviewRoundVetoesInTx(tx, admittedRounds);
-        const findingVetoes = await readAdmittedReviewRoundFindingVetoesInTx(tx, admittedRounds);
+        const facts = await readAdmittedReviewRoundFactsInTx(tx, admittedRounds);
         for (const item of items) {
             const ordinals = addresses.get(item.reviewId);
             const artifact = artifacts.get(item.reviewId);
             if (!ordinals || !artifact) continue;
             item.roundEvidence = {
-                rounds: [...ordinals].map(roundOrdinal => {
-                    const findingVeto = findingVetoes.get(reviewRoundEvidenceKeyV1({ reviewId: item.reviewId, roundOrdinal }));
-                    return {
-                        roundOrdinal,
-                        requiredRepliesSettled: !vetoes.requiredOpen.get(item.reviewId)?.has(roundOrdinal),
-                        changesRequested: vetoes.changesRequested.get(item.reviewId)?.has(roundOrdinal) ?? false,
-                        hasOpenFinding: findingVeto === undefined ? false : findingVeto,
-                    };
-                }),
+                rounds: [...ordinals].map(roundOrdinal => facts.get(reviewRoundEvidenceKeyV1({ reviewId: item.reviewId, roundOrdinal }))!),
                 contentArtifact: projectArtifactHttpRead(artifact),
             };
         }
@@ -373,12 +440,17 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
 }
 
 /** Project detail from this read snapshot's admitted Review and counts. */
-export function projectAdmittedReviewDetail({ reviewId, detail }: ReviewDetailAdmission, counts: ReviewCounts): ReviewListItemV1 {
+export function projectAdmittedReviewDetail(
+    { reviewId, detail }: ReviewDetailAdmission, counts: ReviewCounts, readerAccountId?: string, taskLink?: AdmittedReviewTaskLink,
+): ReviewListItemV1 {
     const { artifactId: _artifactId, ...metadata } = detail.metadata;
+    const handover = projectReviewHandoverFactV1({ handoverRecipientAccountId: metadata.handoverRecipientAccountId,
+        handover: metadata.handover, readerAccountId: readerAccountId ?? '' });
     return {
         projectSourceId: metadata.projectSourceId,
         workflowId: metadata.workflowId,
         workflowRunId: metadata.workflowRuns[0]?.runId ?? null,
+        ...taskLink,
         sourceSessionId: metadata.sourceSessionId,
         sourceSessionSeq: metadata.sourceSessionSeq,
         subjectKind: metadata.subjectKind as ReviewListItemV1['subjectKind'],
@@ -391,6 +463,7 @@ export function projectAdmittedReviewDetail({ reviewId, detail }: ReviewDetailAd
         startedAt: millis(metadata.startedAt),
         finishedAt: metadata.finishedAt === null ? null : millis(metadata.finishedAt),
         counts,
+        ...(handover === undefined ? {} : { handover }),
     };
 }
 
@@ -408,7 +481,8 @@ export async function readAdmittedReviewCountsInTx(tx: Tx, reviewIds: readonly s
     for (const chunk of portableQueryChunks({ values: [...new Set(reviewIds)], bindingsPerValue: 1, fixedBindings: REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.length + REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.length })) {
         rows.push(...await tx.$queryRaw<CountRow[]>(sql`SELECT ${col('c', 'review_id')} AS ${identifier('reviewId')},
             ${col('c', 'finding_severity')} AS ${identifier('findingSeverity')}, COUNT(*) AS ${identifier('total')},
-            SUM(CASE WHEN ${actionable('c')} THEN 1 ELSE 0 END) AS ${identifier('needsDecision')} FROM review_comments c
+            SUM(CASE WHEN ${actionable(col('m', 'currentRoundOrdinal'), col('m', 'startedAt'))} THEN 1 ELSE 0 END) AS ${identifier('needsDecision')}
+            FROM review_comments c LEFT JOIN ${identifier('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${col('c', 'review_id')}
             WHERE ${col('c', 'review_id')} IN (${prismaRuntime.join(chunk)}) AND ${roots('c')}
             GROUP BY ${col('c', 'review_id')}, ${col('c', 'finding_severity')}`));
     }
@@ -434,6 +508,26 @@ export async function readAdmittedReviewCountsInTx(tx: Tx, reviewIds: readonly s
         }
     }
     return counts;
+}
+
+/** Read the evidence facts only for rounds selected through Artifact admission in this snapshot. */
+export async function readAdmittedReviewRoundFactsInTx(tx: Tx, rounds: readonly ReviewRoundEvidenceAddressV1[]) {
+    const facts = new Map<string, ReviewRoundEvidenceFactsV1>();
+    if (rounds.length === 0) return facts;
+    const vetoes = await readAdmittedReviewRoundVetoesInTx(tx, rounds);
+    const findingVetoes = await readAdmittedReviewRoundFindingVetoesInTx(tx, rounds);
+    for (const address of rounds) {
+        const { reviewId, roundOrdinal } = address;
+        const key = reviewRoundEvidenceKeyV1(address);
+        const findingVeto = findingVetoes.get(key);
+        facts.set(key, {
+            roundOrdinal,
+            requiredRepliesSettled: !vetoes.requiredOpen.get(reviewId)?.has(roundOrdinal),
+            changesRequested: vetoes.changesRequested.get(reviewId)?.has(roundOrdinal) ?? false,
+            hasOpenFinding: findingVeto === undefined ? false : findingVeto,
+        });
+    }
+    return facts;
 }
 
 /** A finding keeps its Review-local decision even if a later round does not report it again. */
@@ -493,7 +587,8 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
         authentication: input.authentication, artifactIds: shared });
     const withheld = shared.filter(id => !opened.has(id));
     const rows = await tx.$queryRaw<Row[]>(sql`WITH authorized_reviews AS (
-        SELECT ${col('a', 'id')} AS id, ${col('a', 'createdAt')} AS observed ${inWorkflow}
+        SELECT ${col('a', 'id')} AS id, ${col('a', 'createdAt')} AS observed, ${col('m', 'currentRoundOrdinal')} AS round_ordinal,
+            ${col('m', 'startedAt')} AS round_started_at ${inWorkflow}
         ${withheld.length === 0 ? prismaRuntime.empty : sql`AND ${col('a', 'id')} NOT IN (${sqlTextSetSubquery(storageSql().dialect, withheld, 'utf8mb4_unicode_ci')})`}
     ), current_review AS (SELECT * FROM authorized_reviews WHERE id = ${input.reviewId}),
     earlier_reviews AS (SELECT r.* FROM authorized_reviews r JOIN current_review n ON r.observed < n.observed OR (r.observed = n.observed AND r.id < n.id)),
@@ -503,7 +598,7 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
         COUNT(DISTINCT CASE WHEN r.id <> ${input.reviewId} THEN r.id END) AS ${identifier('priorReviewCount')}, MIN(r.observed) AS ${identifier('firstObservedAt')},
         MAX(CASE WHEN r.id = ${input.reviewId} THEN 1 ELSE 0 END) AS ${identifier('inCurrentReview')},
         MAX(CASE WHEN r.id = (SELECT id FROM previous_review) THEN 1 ELSE 0 END) AS ${identifier('inPreviousReview')},
-        COUNT(DISTINCT CASE WHEN r.id <> ${input.reviewId} AND ${actionable('c')} THEN r.id END) AS ${identifier('openReviewCount')}
+        COUNT(DISTINCT CASE WHEN r.id <> ${input.reviewId} AND ${actionable(sql`r.round_ordinal`, sql`r.round_started_at`)} THEN r.id END) AS ${identifier('openReviewCount')}
         FROM relevant r JOIN review_comments c ON ${col('c', 'review_id')} = r.id WHERE ${roots('c')} GROUP BY ${col('c', 'finding_identity')}),
     appearance_facts AS (SELECT ${col('c', 'finding_identity')} AS ${identifier('findingIdentity')},
         ${col('p', 'review_id')}, ${col('p', 'round_ordinal')}, ${col('p', 'run_id')}, ${col('p', 'reviewer_id')}, ${col('p', 'machine_id')}, ${col('p', 'session_id')}
@@ -514,7 +609,7 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
         WHERE review_id <> ${input.reviewId}) qualified_runs GROUP BY ${identifier('findingIdentity')}),
     earlier_open AS (SELECT ${col('c', 'finding_identity')} AS ${identifier('findingIdentity')}, r.id AS review_id, ${col('c', 'id')} AS comment_id, r.observed,
         ROW_NUMBER() OVER (PARTITION BY ${col('c', 'finding_identity')} ORDER BY r.observed DESC, r.id DESC, ${col('c', 'id')}) AS recency
-        FROM earlier_reviews r JOIN review_comments c ON ${col('c', 'review_id')} = r.id WHERE ${roots('c')} AND ${actionable('c')})
+        FROM earlier_reviews r JOIN review_comments c ON ${col('c', 'review_id')} = r.id WHERE ${roots('c')} AND ${actionable(sql`r.round_ordinal`, sql`r.round_started_at`)})
     SELECT (SELECT id FROM previous_review) AS ${identifier('previousReviewId')}, g.*, rc.${identifier('priorRunCount')},
         p.review_id AS ${identifier('appearanceReviewId')}, p.round_ordinal AS ${identifier('roundOrdinal')},
         p.run_id AS ${identifier('runId')}, p.reviewer_id AS ${identifier('reviewerId')}, p.machine_id AS ${identifier('machineId')}, p.session_id AS ${identifier('sessionId')},

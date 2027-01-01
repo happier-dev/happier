@@ -1,6 +1,7 @@
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import { readProviderCatalogInContext, writeProviderCatalogAndPublishInContext } from '@/sync/api/account/apiProviderCatalog';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { revokeMachineWithProviderCleanup, type MachineRevokeWithProviderCleanupResult } from '@happier-dev/protocol/machines/account/revokeWithProviderCleanup';
 import {
     areAccountSettingsScopesEqual,
@@ -72,8 +73,38 @@ export async function machineRevokeWithProviderCleanup(
         if (context.accountId !== expectedSettingsScope.accountId) {
             return { ok: false, status: 409, error: 'account_settings_scope_changed' };
         }
+        const withdrawalFailure = (error: unknown) =>
+            parseActionExecuteFailure(error)?.errorCode ?? 'broker_operation_unavailable';
+        const prepareWithdrawal = async (): Promise<() => Promise<string | undefined>> => {
+            try {
+                const { createUiConnectedAccountBroker } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+                const withdraw = await createUiConnectedAccountBroker(context)?.computerPermissions.prepareRemoval(id);
+                return async () => {
+                    try {
+                        await withdraw?.();
+                    } catch (error) {
+                        return withdrawalFailure(error);
+                    }
+                };
+            } catch (error) {
+                const code = withdrawalFailure(error);
+                return async () => code;
+            }
+        };
+        const { inspectUiDeploymentBrokerCustody } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+        const repair = inspectUiDeploymentBrokerCustody({ homeId: context.serverIdentityId, endpointUrl: context.endpointUrl }).kind === 'bound'
+            ? await import('@/sync/api/machines/brokerMachineRepairSetup').then(async api => {
+                const pin = await api.readBrokerMachineRepairPermission(expectedSettingsScope, id);
+                return pin ? () => api.withdrawBrokerMachineRepairPermission(expectedSettingsScope, pin, new AbortController().signal) : undefined;
+            }).catch(() => undefined)
+            : undefined;
         return await revokeMachineWithProviderCleanup(id, {
-            revoke: () => machineRevokeFromAccount(id, context.request),
+            revoke: async () => {
+                const result = await machineRevokeFromAccount(id, context.request);
+                if (result.ok || result.status === 410 && result.error === 'machine_revoked') void repair?.().catch(() => {});
+                return result;
+            },
+            withdrawPermissions: await prepareWithdrawal(),
             readCatalog: () => readProviderCatalogInContext(context),
             writeCatalog: value => writeProviderCatalogAndPublishInContext(context, value),
         });

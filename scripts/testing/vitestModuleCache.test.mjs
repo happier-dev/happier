@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -96,6 +96,24 @@ export default { plugins: [{ name: 'count', enforce: 'pre', transform(code, id) 
   assert.equal(run('another'), 0);
 });
 
+test('what several configurations translated the same way is kept once', t => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vitest-module-cache-')));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  symlinkSync(packages, join(folder, 'node_modules'));
+  writeFileSync(join(folder, 'package.json'), '{"type":"module"}');
+  writeFileSync(join(folder, 'value.test.js'), `import { expect, test } from 'vitest';
+test('value', () => { expect(1).toBe(1); });
+`);
+  for (const name of ['one', 'another', 'one']) {
+    writeFileSync(join(folder, `${name}.config.js`), `export default { plugins: [{ name: '${name}' }], test: { fsModuleCache: true, fsModuleCachePath: './cache' } };`);
+    const { stdout, stderr } = spawnSync(process.execPath, [join(packages, 'vitest/vitest.mjs'), 'run', '--config', `${name}.config.js`], { cwd: folder, env: { ...ownEnvironment(), NO_COLOR: '1' }, encoding: 'utf8' });
+    assert.match(`${stdout}${stderr}`, /Tests +1 passed/);
+  }
+  const cache = join(folder, 'cache'), kept = readdirSync(cache).filter(name => /^[0-9a-f]{40}$/.test(name));
+  assert.equal(kept.length, 2);
+  assert.equal(new Set(kept.map(name => statSync(join(cache, name)).ino)).size, 1);
+});
+
 // A package can have its own copy of Vitest. `test` of one copy does not know the tests that the other one runs.
 test('a run does not load what another copy of Vitest translated', t => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vitest-module-cache-')));
@@ -113,4 +131,43 @@ test('value', () => { expect(1).toBe(1); });
     const { stdout, stderr } = spawnSync(process.execPath, [join(copy, 'vitest.mjs'), 'run'], { cwd: folder, env: { ...ownEnvironment(), NO_COLOR: '1' }, encoding: 'utf8' });
     assert.match(`${stdout}${stderr}`, /Tests +1 passed/);
   }
+});
+
+test('a removed disk transform is recreated before it is served again', t => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vitest-module-cache-')));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  symlinkSync(packages, join(folder, 'node_modules'));
+  writeFileSync(join(folder, 'value.ts'), 'export const value: number = 42;');
+  writeFileSync(join(folder, 'vitest.config.mjs'), 'export default {};');
+  const entry = join(folder, 'recover.mjs');
+  writeFileSync(entry, `
+import assert from 'node:assert/strict';
+import { unlinkSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createVitest } from 'vitest/node';
+
+async function withTransform(run) {
+  const vitest = await createVitest('test', {
+    root: process.cwd(), config: 'vitest.config.mjs', watch: false,
+    fsModuleCache: true, fsModuleCachePath: resolve('cache'),
+  });
+  try {
+    const [project] = vitest.projects;
+    await run(() => project._transformService.transform(resolve('value.ts'), project.vite.environments.ssr));
+  } finally {
+    await vitest.close();
+  }
+}
+
+await withTransform(async transform => assert.match((await transform()).code, /42/));
+await withTransform(async transform => {
+  const cached = await transform();
+  unlinkSync(cached.__vitestTmp);
+  assert.match((await transform()).code, /42/);
+});
+`);
+  const { status, stdout, stderr } = spawnSync(process.execPath, [entry], {
+    cwd: folder, env: ownEnvironment(), encoding: 'utf8',
+  });
+  assert.equal(status, 0, stdout + stderr);
 });

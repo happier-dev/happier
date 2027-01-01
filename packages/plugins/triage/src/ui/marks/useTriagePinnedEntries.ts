@@ -7,7 +7,7 @@ import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePlug
 import type { TriageListLoadMoreV1 } from '../../projection/listWindowStore.js';
 import type { TriageListDisplayRowV1 } from './pinnedRows.js';
 import { useTriageDurableAccount } from '../durable/accountDurableState.js';
-import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
+import { diagnoseTriageMountedUiActionFailure, presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import {
   createActionTriageMarksTransport,
   createDirectTriageMarksTransport,
@@ -283,9 +283,9 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
     return () => { controller.abort(); };
   }, [active, demand, transport, readiness.pending, readiness.ready, readiness.revision]);
 
-  const reportWatchFailure = useEffectEvent(async (error: unknown) => {
+  const reportWatchFailure = useEffectEvent((error: unknown) => {
     setUnavailableReason(text('plugins.triage.surface.pins.unavailable', UNAVAILABLE_REASON));
-    await presentTriageMountedUiActionFailure(hostApi, error, text);
+    diagnoseTriageMountedUiActionFailure(hostApi, error);
   });
   useEffect(() => {
     if (!active || !dataClient || readiness.pending || readiness.ready === false) return;
@@ -302,9 +302,9 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
     }, { signal: controller.signal }).then(watch => {
       if (controller.signal.aborted) watch.dispose();
       else controller.signal.addEventListener('abort', () => watch.dispose(), { once: true });
-    }).catch(async (error: unknown) => {
+    }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
-      await reportWatchFailure(error);
+      reportWatchFailure(error);
     });
     return () => controller.abort();
   }, [active, dataClient, readiness.pending, readiness.ready, readiness.revision]);

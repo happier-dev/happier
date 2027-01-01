@@ -6,7 +6,7 @@ import {
     CLIENT_UPGRADE_REQUIRED_HTTP_STATUS,
     type AnyClientUpgradeRequiredV1,
 } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
-import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
+import { OperationUpdateRequiredV1AnswerSchema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 
 import type { AccountEncryptionCurrentnessErrorResponse } from '@happier-dev/protocol/account/encryptionMode';
 
@@ -111,7 +111,7 @@ export async function readHomeAdmissionExplicitRefusal(response: Response): Prom
         const upgrade = AnyClientUpgradeRequiredV1Schema.safeParse(body);
         if (upgrade.success) return { kind: 'update_required', status, requirement: upgrade.data, retryable: false };
     }
-    const operationUpdate = OperationUpdateRequiredV1Schema.safeParse(body);
+    const operationUpdate = OperationUpdateRequiredV1AnswerSchema.safeParse(body);
     if (operationUpdate.success) {
         return { kind: 'update_required', status, requirement: operationUpdate.data, retryable: false };
     }

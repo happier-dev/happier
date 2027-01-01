@@ -1,13 +1,13 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, ActionSessionAddressV1Schema, AutomationRunCauseSchema, createWorkflowAccountRunActionOwner, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, ExecutionRunResultContractV1Schema, ResolvedRoleV1Schema, withExecutionRunStartFailureDetails, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
@@ -36,6 +36,8 @@ import { DurableWorkflowCoordinatorStore } from './production';
 import { bindWorkflowActionInputV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { ScmComparisonCaptureInputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+
+import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 
 const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
 const authorization = { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const };
@@ -519,34 +521,24 @@ describe('workflow Action leaves', () => {
       expect(store.list().find((row) => row.blockId === leaf.id)?.result).toBeUndefined();
     }
   });
-  it('continues Group and Run Always after stopping a command waiting for a duration', async () => {
+  it('finishes Group and Run Always after Stop during a cleanup command', async () => {
     const controller = new AbortController();
-    const started = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<AbortSignal>();
+    const commandResult = { exitCode: 0, stdout: 'finished', stderr: '' };
+    const commandFinished = Promise.withResolvers<typeof commandResult>();
     const store = createInMemoryWorkflowCoordinatorStore();
     const held: WorkflowActionLeafV1 = { kind: 'action', id: 'held', actionId: 'machines.command.run',
-      input: { command: { kind: 'literal', value: 'sleep 30' } } };
+      input: { command: { kind: 'literal', value: 'wait-for-release' } } };
     const inner: WorkflowActionLeafV1 = { kind: 'action', id: 'inner', actionId: 'machines.list', input: {} };
     const outer = { ...inner, id: 'outer' };
+    let commandCalls = 0;
     let cleanupCalls = 0;
     const executor = createTestActionExecutor({
-      // The process transport supplies a real duration wait using the current test runtime on every platform.
       machineCommandRun: async (_input, { signal }) => {
         if (!signal) throw new Error('Expected the active Workflow signal');
-        const child = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); setTimeout(() => {}, 30_000)']);
-        const closed = once(child, 'close');
-        const stopProcess = () => { child.kill(); };
-        onTestFinished(stopProcess);
-        signal.addEventListener('abort', stopProcess, { once: true });
-        try {
-          await once(child.stdout, 'data');
-          started.resolve('waiting');
-          await closed;
-          if (!signal.aborted) return { exitCode: 0, stdout: 'ready', stderr: '' };
-          return { ok: false, errorCode: 'command_cancelled', error: 'Command cancelled',
-            details: { exitCode: -1, stdout: 'ready', stderr: '' } };
-        } finally {
-          signal.removeEventListener('abort', stopProcess);
-        }
+        commandCalls += 1;
+        started.resolve(signal);
+        return await commandFinished.promise;
       },
       machinesList: async () => { cleanupCalls += 1; return { items: [] }; },
     });
@@ -557,21 +549,30 @@ describe('workflow Action leaves', () => {
         externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
           project: { machineId: workspace.machineId, directory: workspace.directory } } }),
         observeRun: async () => { throw new Error('Immediate Action has no awaited Runs'); } } });
-    const request = { runId: 'stopped-duration', definition: {
+    const request = { runId: 'stopped-cleanup-command', definition: {
       ...definition([{ kind: 'group', id: 'group', body: [], always: [held, inner] }]), alwaysAtEnd: [outer],
     }, inputs: {}, executionTarget, authorization, materializedLeaves: [held, inner, outer].map(frozen) };
     const running = coordinator.run({ ...request, signal: controller.signal });
-    expect(await Promise.race([started.promise, running])).toBe('waiting');
+    const commandSignal = await Promise.race([
+      started.promise,
+      running.then(result => { throw new Error(`Run settled before the cleanup command started: ${JSON.stringify(result)}`); }),
+    ]);
 
     controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    const commandAbortedOnStop = commandSignal.aborted;
+    commandFinished.resolve(commandResult);
+
     await expect(running).resolves.toMatchObject({ state: 'cancelled' });
-    expect(store.list().find(row => row.blockId === 'held')).toMatchObject({ lifecycle: 'cancelled', reason: 'command_cancelled' });
+    expect(commandAbortedOnStop).toBe(false);
+    expect(store.list().find(row => row.blockId === held.id)).toMatchObject({ lifecycle: 'completed', result: commandResult });
     await expect(coordinator.run({ ...request, cancelCleanup: true })).resolves.toMatchObject({ state: 'cancelled' });
-    expect(store.list().filter(row => row.lifecycle === 'completed').map(row => row.blockId)).toEqual(['inner', 'outer']);
+    expect(store.list().filter(row => row.lifecycle === 'completed').map(row => row.blockId)).toEqual(['held', 'inner', 'outer']);
+    expect(commandCalls).toBe(1);
     expect(cleanupCalls).toBe(2);
   });
 
-  it.each([50, undefined])('settles a hanging Action and continues its Group when given a deadline (%s)', async timeoutMs => {
+  it.each([{ timeoutMs: 50, queued: false }, { timeoutMs: undefined, queued: false }, { timeoutMs: 50, queued: true }])(
+    'settles a hanging Action using its own deadline ($timeoutMs, queued=$queued)', async ({ timeoutMs, queued }) => {
     const controller = new AbortController();
     const started = Promise.withResolvers<AbortSignal | undefined>();
     const lateAnswer = Promise.withResolvers<{ exitCode: number; stdout: string; stderr: string }>();
@@ -593,13 +594,27 @@ describe('workflow Action leaves', () => {
       checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
         frontier: { nextBlockOrdinal: 0, paused: false } } });
     const store = await loadStore();
+    const blockerFinished = Promise.withResolvers<{ exitCode: number; stdout: string; stderr: string }>();
+    const blockerStarted = Promise.withResolvers<void>();
     const held: WorkflowActionLeafV1 = { kind: 'action', id: 'held', actionId: 'machines.command.run',
       input: { command: { kind: 'literal', value: 'wait-for-release' } }, onFailure: { then: 'continue' },
-      ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+      ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(queued ? { oneAtATime: true } : {}) };
     const cleanup: WorkflowActionLeafV1 = { kind: 'action', id: 'cleanup', actionId: 'machines.list', input: {} };
     const next = { ...cleanup, id: 'next' };
+    const blocker: WorkflowActionLeafV1 = { kind: 'action', id: 'blocker', actionId: held.actionId, oneAtATime: true,
+      input: { command: { kind: 'literal', value: 'blocker' } } };
+    const prepare: WorkflowActionLeafV1 = { kind: 'action', id: 'prepare', actionId: held.actionId,
+      input: { command: { kind: 'literal', value: 'prepare' } } };
     const executor = createTestActionExecutor({
-      machineCommandRun: async (_input, { signal }) => {
+      machineCommandRun: async (input, { signal }) => {
+        if (input.command === 'blocker') {
+          blockerStarted.resolve();
+          return await blockerFinished.promise;
+        }
+        if (input.command === 'prepare') {
+          await blockerStarted.promise;
+          return { exitCode: 0, stdout: '', stderr: '' };
+        }
         started.resolve(signal);
         return await lateAnswer.promise;
       },
@@ -613,11 +628,33 @@ describe('workflow Action leaves', () => {
           project: { machineId: workspace.machineId, directory: workspace.directory } } }),
         observeRun: async () => { throw new Error('Immediate Action has no awaited Runs'); } } });
     const request = { runId, definition: definition([
-      { kind: 'group', id: 'group', body: [held], always: [cleanup] }, next,
-    ]), inputs: {}, executionTarget, authorization, materializedLeaves: [held, cleanup, next].map(frozen) };
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      { kind: 'group', id: 'group', body: queued ? [{
+        kind: 'parallel', id: 'parallel', failurePolicy: 'collect_outcomes',
+        branches: [
+          { id: 'first', blocks: [blocker] },
+          { id: 'second', blocks: [prepare, held] },
+        ],
+      }] : [held], always: [cleanup] }, next,
+    ]), inputs: {}, executionTarget, authorization, materializedLeaves: [held, cleanup, next, ...(queued ? [blocker, prepare] : [])].map(frozen) };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
     const running = coordinator.run({ ...request, signal: controller.signal });
     try {
+      let admittedAt: number | undefined;
+      let queuedAt: number | undefined;
+      if (queued) {
+        await blockerStarted.promise;
+        const waiting = await vi.waitFor(async () => {
+          const rows = await store.listByLifecycle({ runId, lifecycles: ['waiting_for_capacity'] });
+          const waiting = rows.find(row => row.blockId === 'held');
+          expect(waiting).toBeDefined();
+          return waiting!;
+        });
+        queuedAt = waiting.acceptedAtMs;
+        expect((await store.readInvocationBindingRow(waiting.recordId))?.progress.timing).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(500);
+        admittedAt = Date.now();
+        blockerFinished.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      }
       const effectSignal = await Promise.race([started.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
       await vi.advanceTimersByTimeAsync(50);
       expect(effectSignal?.aborted).toBe(timeoutMs !== undefined);
@@ -637,14 +674,23 @@ describe('workflow Action leaves', () => {
         lateAnswer.resolve({ exitCode: 0, stdout: 'late result', stderr: '' });
         await vi.advanceTimersByTimeAsync(0);
         const reopened = await loadStore();
-        expect(await reopened.listByLifecycle({ runId, lifecycles: ['failed'] })).toEqual([
-          expect.objectContaining({ blockId: 'held', reason: 'code_step_timeout' }),
-        ]);
+        const failed = await reopened.listByLifecycle({ runId, lifecycles: ['failed'] });
+        expect(failed).toEqual(expect.arrayContaining([expect.objectContaining({ blockId: 'held', reason: 'code_step_timeout' })]));
+        if (admittedAt !== undefined) {
+          const heldRow = failed.find(row => row.blockId === 'held')!;
+          const timing = (await reopened.readInvocationBindingRow(heldRow.recordId))?.progress.timing;
+          expect(timing).toEqual({
+            startedAt: new Date(admittedAt).toISOString(),
+            finishedAt: new Date(admittedAt + timeoutMs).toISOString(),
+          });
+          expect(Number(queuedAt)).toBeLessThanOrEqual(admittedAt - 500);
+          expect(Date.parse(timing!.finishedAt!) - Date.parse(timing!.startedAt)).toBe(timeoutMs);
+        }
       }
     } finally {
       lateAnswer.resolve({ exitCode: 0, stdout: '', stderr: '' });
-      await running;
-      vi.useRealTimers();
+      blockerFinished.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      try { await running; } finally { vi.useRealTimers(); }
     }
   });
 
@@ -782,6 +828,49 @@ describe('workflow Action leaves', () => {
     });
     expect(store.list().find((row) => row.blockId === leaf.id)?.result).toBeUndefined();
   });
+  it.each([
+    { target: 'unselected', reason: 'session_not_selected', lifecycle: 'failed', state: 'interrupted' },
+    { target: 'disappeared', reason: 'session_not_found', lifecycle: 'failed', state: 'interrupted' },
+    { target: 'reply lost', reason: 'outcome_uncertain', lifecycle: 'outcome_uncertain', state: 'outcome_uncertain' },
+  ] as const)('settles a Delegate Action when its Session is $target', async ({ target, reason, lifecycle, state }) => {
+    const sessionId = 'c222222222222222222222222';
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'check', actionId: 'subagents.delegate.start', input: {
+      instructions: { kind: 'literal', value: 'Check the changes' },
+      backendTargetKeys: { kind: 'literal', value: [buildBackendTargetKeyV2({
+        kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+      })] },
+      ...(target === 'unselected' ? {} : { sessionId: { kind: 'literal', value: sessionId } }),
+    } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const start = vi.fn(async () => target === 'disappeared'
+      // The selected Session vanished before the CLI could dispatch Start.
+      ? { ok: false, code: 'session_not_found', details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') }
+      // The transport reached the Session host but lost the reply.
+      : { ok: false, errorCode: 'native_response_lost', error: 'native_response_lost' });
+    const coordinator = createWorkflowCoordinator({
+      store,
+      executeStep: async () => { throw new Error('An Action step does not use the Delegate step executor'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: {
+        executor: createTestActionExecutor({
+          executionRunStart: start,
+          resolveSessionReference: async ({ sessionId: selectedId }) => selectedId
+            ? { kind: 'unique', address: { serverId: 'home', sessionId: selectedId } } : { kind: 'none' },
+        }),
+        buildContext: async ({ runId, authorization }) => ({
+          surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId, authorization },
+        }),
+        observeRun: async () => { throw new Error('A failed start has no helper to observe'); },
+      },
+    });
+    const run = { runId: 'delegate-action-failure', definition: definition([leaf]), inputs: {}, executionTarget,
+      authorization, materializedLeaves: [frozen(leaf)] };
+
+    await expect(coordinator.run(run)).resolves.toMatchObject({ state, reason });
+    expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({ lifecycle, reason });
+    expect(start).toHaveBeenCalledTimes(target === 'unselected' ? 0 : 1);
+  });
+
   it('collects definitive pre-invoke Action failures without preventing a successful sibling', async () => {
     let effects = 0;
     const leaf: WorkflowActionLeafV1 = { ...goal, input: { sessionId: { kind: 'item', field: 'value', path: ['sessionId'] },
@@ -956,15 +1045,15 @@ describe('workflow Action leaves', () => {
     expect(effects).toBe(1);
     expect(store.list().find((row) => row.blockId === goal.id)?.lifecycle).toBe('completed');
   });
-  it('admits a named Action role from the frozen leaf selection without a live role lookup', async () => {
-    let starts = 0;
+  it('keeps the built Action ceiling when launching the named Role from the frozen leaf selection', async () => {
+    const limits: unknown[] = [];
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const targetKey = buildBackendTargetKeyV2(agentTarget);
     const requestIds: (string | undefined)[] = [];
     const executor = createTestActionExecutor({ executionRunCheckProtocolV2: async () => ({ ok: true }),
       executionRunStart: async (_sessionId, _request, options) => {
         requestIds.push(options?.actionRequestId);
-        starts++; return { runId: 'role-run', callId: 'call', sidechainId: 'call' };
+        limits.push(options?.workspaceWrites); return { runId: 'role-run', callId: 'call', sidechainId: 'call' };
       },
       reviewEnginesList: async () => ({ items: [{ value: targetKey, label: 'Codex' }] }),
     });
@@ -974,13 +1063,13 @@ describe('workflow Action leaves', () => {
     } };
     const role = ResolvedRoleV1Schema.parse({ roleId: 'pinned-reviewer', name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review'),
       engine: { agentTargetKey: targetKey },
-      runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
+      runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'ask', secondOpinion: 'off', enabled: true });
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent'); },
       resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async (input) => {
         const selected = ResolvedRoleV1Schema.safeParse('role' in input ? input.role : undefined);
-        return { surface: 'agent', authority: 'account_automation', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        return { surface: 'agent', authority: 'account_automation', agentStartWorkspaceWrites: 'deny', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
           agentStartContext: { caller: { kind: 'originless', runId: input.runId, runDepth: input.workDepth },
             baseline: { machineId: workspace.machineId, directory: workspace.directory }, ledSubtreeSessionIds: [],
             roles: selected.success ? { [selected.data.roleId]: selected.data } : {}, workDepthLimit: 4,
@@ -990,7 +1079,7 @@ describe('workflow Action leaves', () => {
     const result = await coordinator.run({ runId: 'role-action', definition: definition([leaf]), inputs: {}, executionTarget,
       authorization, materializedLeaves: [{ ...frozen(leaf), role, selection: { agentTarget } }] });
     expect(result.state, result.reason).toBe('succeeded');
-    expect(starts).toBe(1);
+    expect(limits).toEqual(['deny']);
     const launch = store.list().find((row) => row.blockId === leaf.id)?.execution;
     expect(launch).toMatchObject({ kind: 'action', actionRequestId: expect.any(String) });
     expect(requestIds).toEqual([launch?.kind === 'action' ? launch.actionRequestId : undefined]);
@@ -1563,16 +1652,43 @@ describe('workflow Action leaves', () => {
       resourceId: 'team-auth', deliveryMode: 'brokered', expectedResourceRevision: 7 }];
     const accepted = frozen(leaf);
     const store = createInMemoryWorkflowCoordinatorStore();
-    const completed: WorkflowMaterializedLeafV1 = { ...accepted, admittedPresetSecretBindingsV1: { requirements: [], bindings: {} },
+    const completed: WorkflowMaterializedLeafV1 = { ...accepted, selection: { profileRevision: { record: 2 } },
+      admittedPresetSecretBindingsV1: { requirements: [], bindings: {} },
       actionInput: { ...accepted.actionInput, teamCredentialBindings, permissionMode: 'read-only' } };
-    // Only the input the Action is handed matters here; the machine transport beyond it is absent.
-    await createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
+    const born: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const key = buildBackendTargetKeyV2(agentTarget);
+    const executor = createTestActionExecutor({
+      prepareSessionSpawnNewInput: async (input, _context, documents) => {
+        const projected = projectSessionSpawnStartV1(input, {
+          documents, managed: {}, routingFor: candidate => candidate === key ? { key, target: agentTarget } : undefined,
+        });
+        if (!projected.ok) throw new Error(projected.refusal.code);
+        const { executionTarget } = projected.input;
+        if (!executionTarget) throw new Error('Expected the projected Session execution target');
+        return { input: { ...projected.input, executionTarget },
+          defaults: { context: {}, authoredChoices: {}, startProvenance: projected.provenance } };
+      },
+      sessionSpawnNew: async args => {
+        born.push(args);
+        return { type: 'success', disposition: 'created', sessionId: 'started-by-action',
+          executionTarget: { serverId: 'home', machineId: 'machine' },
+          organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+      },
+    });
+    const runId = 'completed-by-preset';
+    const result = await createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
       resolveWorkspace: async () => ({ ok: true, workspace }),
-      action: { executor: createTestActionExecutor({}), buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation',
+          serverId: 'home', runtimeAccountId: 'account', executionRunWorkflowRunId: runId, agentStartWorkDepth: 1,
+          actionCaller: { kind: 'workflowRun', runId, authorization } }),
         observeRun: async () => { throw new Error('No Run to observe'); } },
-    }).run({ runId: 'completed-by-preset', definition: definition([leaf]), materializedLeaves: [completed], inputs: { topic: 'Goals' }, executionTarget, authorization });
+    }).run({ runId, definition: definition([leaf]), materializedLeaves: [completed], inputs: { topic: 'Goals' }, executionTarget, authorization });
+    expect(result, JSON.stringify(store.list().map(({ reason, reasonMessage }) => ({ reason, reasonMessage })))).toMatchObject({ state: 'succeeded' });
     expect(store.list().find(row => row.blockId === leaf.id)?.execution).toMatchObject({ kind: 'action',
       input: { title: 'Goals', permissionMode: 'read-only', teamCredentialBindings } });
+    expect(born).toMatchObject([{ context: { sessionCreationDefaults: { startProvenance: {
+      profileId: 'team-start', profileRevision: { record: 2 },
+    } } } }]);
   });
 
   it('substitutes workflow values inside Action text with the encoding its frozen field type declares', async () => {
@@ -1612,6 +1728,27 @@ describe('workflow Action leaves', () => {
     expect(await coordinator.run(params)).toMatchObject({ state: 'outcome_uncertain' });
     expect(await coordinator.run(params)).toMatchObject({ state: 'outcome_uncertain' });
     expect(effects).toBe(1);
+  });
+
+  it('requires an exact child Run ID before a Workflow start Action can reach an approval under Ask', async () => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'start-child', actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+      input: { source: { kind: 'literal',
+        value: projectNativeJsonValueForTransport({ kind: 'inline', definition: definition([goal]) }) } } };
+    const executor = createTestActionExecutor({});
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const prepare = vi.spyOn(executor, 'prepare');
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({
+        surface: 'agent', authority: 'account_automation', workspaceWrites: 'ask',
+      }), observeRun: async () => { throw new Error('No launch'); } },
+    });
+    expect(await coordinator.run({ runId: 'parent-run', definition: definition([leaf]), materializedLeaves: [frozen(leaf)],
+      inputs: {}, executionTarget, authorization })).toMatchObject({ state: 'failed', reason: 'invalid_input' });
+    expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({
+      validationIssues: expect.arrayContaining([expect.objectContaining({ pointer: '/runId' })]),
+    });
+    expect(prepare).not.toHaveBeenCalled();
   });
 
   it('rejects a runtime input binding with pointer issues before Action admission', async () => {

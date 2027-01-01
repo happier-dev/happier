@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { observeWebSandboxPageFailure } from '@/utils/web/observeWebSandboxPageFailure';
 import { resolveWebSandboxPageUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 
 import type { McpAppFramePresentation } from './mcpAppFramePresentation';
@@ -27,6 +28,10 @@ export function McpAppSandboxFrame(props: Readonly<{
     const loaded = React.useRef(false);
     const connectedFrame = React.useRef<HTMLIFrameElement | null>(null);
     const [documentRevision, setDocumentRevision] = React.useState(0);
+    const frameId = React.useId();
+    const sandboxUrl = resolveWebSandboxPageUrl(window.location.origin, `mcp-${frameId}:${documentRevision}`);
+    const onError = React.useRef(props.onError);
+    onError.current = props.onError;
     React.useLayoutEffect(() => {
         // Hiding the screen ends the connection, and a sandbox page takes its document only once:
         // back on the same frame, or with another document for it, start a fresh one.
@@ -47,14 +52,16 @@ export function McpAppSandboxFrame(props: Readonly<{
         };
         // Message delivery is queued after this layout effect, including from a cached proxy.
         window.addEventListener('message', receive);
+        const stopObserving = observeWebSandboxPageFailure(sandboxUrl, () => onError.current?.());
         return () => {
+            stopObserving?.();
             window.removeEventListener('message', receive);
             bound.current?.dispose();
             bound.current = null;
         };
-    }, [documentRevision, onRetired, presentation]);
+    }, [onRetired, presentation, sandboxUrl]);
     return (
-        <iframe key={documentRevision} ref={iframe} src={resolveWebSandboxPageUrl(window.location.origin)} title={props.title} data-testid={props.testID}
+        <iframe key={documentRevision} ref={iframe} src={sandboxUrl} title={props.title} data-testid={props.testID}
             sandbox="allow-scripts" referrerPolicy="no-referrer" style={style}
             onError={props.onError}
             onLoad={() => {

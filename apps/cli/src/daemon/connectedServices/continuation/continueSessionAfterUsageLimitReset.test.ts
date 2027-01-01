@@ -1,9 +1,11 @@
+import '../../../../../ui/sources/dev/vitestSetup';
+import { isHostWrittenInput } from '@happier-dev/session-core/messages';
 import { join } from 'node:path';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import type { TrackedSession } from '@/daemon/types';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
-import { authorizeConnectedServiceRuntimeAuthFailureSource, handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import { authorizeConnectedServiceRuntimeAuthFailureSource, buildRuntimeGroupSwitchContinuation, handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import type { RuntimeAuthRecoveryIntent } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
@@ -14,6 +16,11 @@ import { deriveSessionInputActionRequestAttributionV1, readAccountChangeRefusalV
 import type { CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { buildTrustedHostSessionInputAdmissionV1, projectSettledSessionInputMeta, readSessionInputAuthority, readSessionInputRequest, SessionInputAdmissionReceiptV1Schema, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { createPendingMessageFixture } from '../../../../../ui/sources/dev/testkit/fixtures/transcriptFixtures';
+import { pendingMessageAsUserText } from '../../../../../ui/sources/components/sessions/pending/pendingMessageUserText';
+import { prepareUserTextMessageBody } from '../../../../../ui/sources/components/sessions/transcript/messageDisplayText';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { configuration } from '@/configuration';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
@@ -632,6 +639,10 @@ describe('continueSessionAfterUsageLimitReset', () => {
         } }) },
       }), expect.anything());
     expect(http.post).toHaveBeenCalledOnce();
+    const [, sent] = http.post.mock.calls[0]!;
+    expect(isHostWrittenInput({
+      localId: sent.localId, meta: sent.content.v.meta, accountActor: { accountId: ownerAccountId },
+    }, undefined, ownerAccountId)).toBe(true);
   });
 
   describe('whose turn stopped', () => {
@@ -963,23 +974,104 @@ describe('continueSessionAfterUsageLimitReset', () => {
       failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 },
     });
     const signInAgain = async (overrides: Partial<RawSessionRecord> = {}, previousBindings = ownAccount,
-      { switchReason = 'manual' as 'manual' | 'automatic_runtime_failure', service = serviceId, resumePromptMode = 'standard' as 'standard' | 'off' } = {}) => {
+      { switchReason = 'manual' as 'manual' | 'automatic_runtime_failure', service = serviceId, resumePromptMode = 'standard' as 'standard' | 'off', waitingWithHelpers = false, rejectedInput = false } = {}) => {
       http.post.mockClear();
       const metadata = { ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined };
       fixture({ active, lastRuntimeIssue: signedOut(), metadata: JSON.stringify(metadata), ...overrides });
+      if (waitingWithHelpers) {
+        const read = http.get.getMockImplementation()!;
+        http.get.mockImplementation(async (url: string) => url.endsWith('/pending')
+          ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued', createdAt: 150,
+            personMessageAt: 150, requestedAction: { v: 1, kind: 'enqueue' } }] } } : read(url));
+        http.patch.mockImplementation(async (_url: string, body: { requestedAction: unknown }) => ({
+          status: 200, data: { ok: true, didUpdate: true, requestedAction: body.requestedAction },
+        }));
+      }
       await createConnectedServiceContinuationHandler({ credentials, interruptedOriginId: null, resumePromptMode,
+        ...(waitingWithHelpers ? { pendingQueueDeliveryTiming: 'after_runtime_idle',
+          signInRepair: { refusedAt: 120, signal: new AbortController().signal,
+            ...(rejectedInput ? { rejectedInput: { localId: 'refused', occurredAt: 120 } } : {}) } } as const : {}),
         resolveInterruption: input => resolveConnectedServiceContinuationInterruptionForSwitch({ ...input, interruptedSessionId: sessionId }),
       })({ sessionId, attemptId: 'signed-in', action: 'restart_requested', switchReason, previousBindings, serviceIds: new Set([service]) });
       return http.post.mock.calls.map(([, body]) => body);
     };
     const pool = selection({ source: 'connected', selection: 'group', groupId: 'pool-1' });
 
+    it.each(['unchanged', 'changed'] as const)('admits a model pool continuation only while the model source is %s', async model => {
+      const afterMove = selection({ source: 'connected', selection: 'group', groupId: 'pool-1', profileId: 'B' });
+      const direct = selection({ source: 'connected', selection: 'profile', profileId: 'E' });
+      const { rawSession, metadata } = fixture({ active, lastRuntimeIssue: signedOut('pool-1', 'A') });
+      rawSession.metadata = JSON.stringify({ ...metadata, connectedServices: model === 'unchanged' ? direct : afterMove });
+      let selectedModel = afterMove;
+      const readingPolicy = Promise.withResolvers<void>();
+      const policy = Promise.withResolvers<'standard'>();
+      const modelSource = {
+        readModelSourceSelection: async () => selectedModel.bindingsByServiceId[serviceId] ?? null,
+      };
+      const pending = createConnectedServiceContinuationHandler({
+        credentials, interruptedOriginId: 'model-pool-refusal', resumePromptMode: 'standard', recoveryKind: 'auth_expired',
+        resolveResumePromptMode: () => { readingPolicy.resolve(); return policy.promise; },
+        resolveInterruption: () => 'provider_failed_turn',
+        ...modelSource,
+      })(buildRuntimeGroupSwitchContinuation({
+        tracked: null, sessionId, serviceId, groupId: 'pool-1', activeProfileId: 'B', generation: 2, action: 'hot_applied',
+      }));
+      await readingPolicy.promise;
+      if (model === 'changed') selectedModel = direct;
+      policy.resolve('standard');
+      await pending;
+      expect(http.post).toHaveBeenCalledTimes(model === 'unchanged' ? 1 : 0);
+    });
+
+    it('sends one continuation when the person commits a choice before the automatic continuation goes out', async () => {
+      const afterAutomaticCommit = selection({ source: 'connected', selection: 'group', groupId: 'pool-1', profileId: 'B' });
+      const chosen = selection({ source: 'connected', selection: 'profile', profileId: 'E' });
+      const { rawSession, metadata } = fixture({ active, lastRuntimeIssue: signedOut('pool-1', 'A') });
+      rawSession.metadata = JSON.stringify({ ...metadata, connectedServices: afterAutomaticCommit });
+      const resolvingPolicy = Promise.withResolvers<void>();
+      const policy = Promise.withResolvers<'standard'>();
+      const automatic = createConnectedServiceContinuationHandler({
+        credentials, interruptedOriginId: 'old-recovery-report', resumePromptMode: 'standard', recoveryKind: 'auth_expired',
+        resolveResumePromptMode: () => { resolvingPolicy.resolve(); return policy.promise; },
+        resolveInterruption: () => 'provider_failed_turn',
+      })(buildRuntimeGroupSwitchContinuation({
+        tracked: null, sessionId, serviceId, groupId: 'pool-1', activeProfileId: 'B', generation: 2, action: 'hot_applied',
+      }));
+      await resolvingPolicy.promise;
+      // Home has committed E while the automatic continuation is still preparing its admission.
+      rawSession.metadata = JSON.stringify({ ...metadata, connectedServices: chosen });
+      policy.resolve('standard');
+      await automatic;
+
+      // The chooser offers its own continuation for the same refused turn.
+      const manual = await createConnectedServiceContinuationHandler({
+        credentials, interruptedOriginId: null, resumePromptMode: 'standard',
+        resolveInterruption: () => 'provider_failed_turn',
+      })({ sessionId, attemptId: 'manual-E', action: 'hot_applied', switchReason: 'manual',
+        serviceIds: new Set([serviceId]), previousBindings: afterAutomaticCommit });
+      expect(manual?.status).toBe('enqueued');
+      expect(http.post.mock.calls.map(([, body]) => body.localId)).toEqual([
+        manual?.status === 'enqueued' ? manual.localId : undefined,
+      ]);
+    });
+
+    it('shows the recovery prompt while queued and after the Session records it', async () => {
+      const [sent] = await signInAgain();
+      const { localId, content: { v: record } } = sent;
+      const pending = createPendingMessageFixture({ id: 'queued-recovery', localId, text: record.content.text, rawRecord: record });
+      const normalized = normalizeRawMessage('committed-recovery', localId, 1, record);
+      if (!normalized) throw new Error('Expected the recovery input to normalize');
+      const [committed] = reducer(createReducer(), [normalized]).messages;
+      if (committed?.kind !== 'user-text') throw new Error('Expected a committed user message');
+      for (const message of [pendingMessageAsUserText(pending), committed]) {
+        expect(prepareUserTextMessageBody(message, { ownerAccountId }).text).toBe('Continue where you left off');
+      }
+    });
+
     it('goes on once, with the account itself and with the pool it came from', async () => {
       const [sent, ...more] = await signInAgain();
       expect(more).toEqual([]);
       expect(sent).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' },
-        // Home adds nothing when a newer message already waits there.
-        deliveryMode: 'continuation_if_no_queued_user_input',
         content: { v: { content: { text: 'Continue where you left off' } } } });
       // A second press, another tab, or a computer that restarted in between offers the same message.
       expect((await signInAgain()).map(body => body.localId)).toEqual([sent.localId]);
@@ -1002,19 +1094,43 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect((await signInAgain({ latestTurnId: 'later-failed-turn' })).map(body => body.localId)).toEqual([second.localId]);
     });
 
-    it('leaves the start to a message that already waits, with Continue switched on', async () => {
-      const waiting = ['my-own-message'];
-      http.post.mockImplementation(async (_url: string, body: { localId: string; deliveryMode?: string }) => {
-        // Home's own rule for a continuation while a person's message waits.
-        const suppressed = body.deliveryMode === 'continuation_if_no_queued_user_input' && waiting.length > 0;
-        if (!suppressed) waiting.push(body.localId);
-        return { status: 200, data: { didWrite: !suppressed, terminal: false, ...(suppressed ? { suppressed: true } : {}) } };
+    it('admits the interrupted Turn with priority when a newer message is queued', async () => {
+      if (!active) {
+        // Home accepted the prompt and owns waking this managed Session.
+        http.post.mockImplementation(async (_url, body: { localId: string }) => ({
+          status: 200, data: { didWrite: true, terminal: false, managedActivationLocalId: body.localId },
+        }));
+      }
+      const prompts = await signInAgain({}, ownAccount, { waitingWithHelpers: true });
+      expect(prompts).toEqual([expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } })]);
+      expect(prompts[0].deliveryMode).toBeUndefined();
+    });
+
+    it.runIf(active)('continues the interrupted Turn ahead of waiting messages while helpers still run', async () => {
+      const prompts = await signInAgain({ runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
+        runtimeActivityObservedAt: 140, runtimeActivityRevision: 3 }, ownAccount, { waitingWithHelpers: true });
+      expect(http.patch).not.toHaveBeenCalled();
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toMatchObject({
+        requestedAction: { v: 1, kind: 'send_now' },
+        content: { v: { content: { text: 'Continue where you left off' } } },
       });
-      await signInAgain();
-      expect(waiting).toEqual(['my-own-message']);
-      waiting.pop();
-      const [sent] = await signInAgain();
-      expect(waiting).toEqual([sent.localId]);
+      expect(prompts[0].deliveryMode).toBeUndefined();
+    });
+
+    it('releases the exact unaccepted input before newer messages', async () => {
+      if (!active) http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
+      const prompts = await signInAgain(
+        { runtimeActivityState: 'active', runtimeActivityActiveCount: 1, runtimeActivityObservedAt: 140, runtimeActivityRevision: 3 },
+        ownAccount,
+        { waitingWithHelpers: true, rejectedInput: true },
+      );
+      expect(http.patch).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(`/v2/sessions/${sessionId}/pending/refused/action`),
+        { requestedAction: { v: 1, kind: 'enqueue' }, expectedQuotaRefusalAtMs: 120 },
+        expect.anything(),
+      );
+      expect(prompts.map(body => body.deliveryMode)).toEqual(active ? [] : ['queued_user_input_only']);
     });
 
     it('only lets waiting messages go when the person switched the Continue message off', async () => {

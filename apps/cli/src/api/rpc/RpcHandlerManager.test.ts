@@ -1,4 +1,5 @@
-import { installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,7 +30,6 @@ import { computeExternalActionRequestEnvelopeDigestV1, computeExternalActionSock
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent, readMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema,
   WorkspaceSyncSeedRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -39,6 +39,7 @@ import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSy
 import axios, { CanceledError } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import type { PrepareExternalActionRequesterAccountContext } from '@/daemon/externalActions/executeExternalAction';
 import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1,
@@ -147,8 +148,8 @@ it.each<{
     import('@/api/externalActionExecutionAuthorization'), import('./workspaceSyncTargetContent'),
     import('@happier-dev/protocol/actions/externalActionExecutionAuthorization'),
   ]);
-  const controller = tweetnacl.sign.keyPair();
-  const worker = tweetnacl.sign.keyPair();
+  const controller = installationKeyPairFixture();
+  const worker = installationKeyPairFixture();
   const actorAccountId = member ? 'borrower' : controllerCustodian;
   const admission = { actorAccountId, custodianAccountId: 'source-owner', machineId: 'source',
     installationId: 'source-installation', role: sourceRole ?? (member ? 'use' as const : 'manage' as const), encryptionMode: 'plain' as const };
@@ -169,7 +170,7 @@ it.each<{
     accountServerId: 'home', sourceMachineId: 'source', sourceRootPath: '/source', originalActionEnvelope: envelope,
     sourceContext: { machineAdmission: admission, callerAuthority: 'account_automation', workspaceWrites: 'allow' } });
   const destination = { machineId: 'controller', installationId: 'controller-installation',
-    installationPublicKey: encodeBase64(controller.publicKey, 'base64url') };
+    installationMlDsa65PublicKey: encodeBase64(controller.publicKey, 'base64url') };
   const receiving = receivingRole ? { actorAccountId, custodianAccountId: controllerCustodian,
     machineId: destination.machineId, installationId: destination.installationId, role: receivingRole,
     encryptionMode: 'plain' as const, ...(receivingMismatch ? { [receivingMismatch]: 'foreign' } : {}) } : undefined;
@@ -184,7 +185,7 @@ it.each<{
       privateKey: worker.secretKey, workspaceSyncSourceRouting: source }) });
   const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
     installationId: destination.installationId, createdAt: 1,
-    publicKey: destination.installationPublicKey, privateKey: encodeBase64(controller.secretKey, 'base64url') });
+    publicKey: encodeBase64(controller.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(controller.secretKey, 'base64url') });
   const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, raw) => {
     const body = raw as { proof: Parameters<typeof verifyMachineInstallationProof>[0]['proof'] };
     expect(verifyMachineInstallationProof({ publicKey: controller.publicKey, proof: body.proof,
@@ -246,8 +247,8 @@ it.each<{ member: boolean; receivingRole?: 'manage' | 'use' }>([
     import('@happier-dev/protocol/projects/openProjectV1'), import('@happier-dev/protocol/actions/externalActionApi'),
     import('@/api/externalActionExecutionAuthorization'), import('./workspaceSyncTargetContent'),
   ]);
-  const parent = tweetnacl.sign.keyPair();
-  const chosen = tweetnacl.sign.keyPair();
+  const parent = installationKeyPairFixture();
+  const chosen = installationKeyPairFixture();
   const homeId = 'srv_installed_seed_home';
   const writer = { machineId: 'physical-source-parent', installationId: 'physical-source-installation' };
   const actorAccountId = member ? 'borrower' : 'source-owner';
@@ -283,7 +284,7 @@ it.each<{ member: boolean; receivingRole?: 'manage' | 'use' }>([
     targetContext: { ...source.sourceContext, machineAdmission: { ...admission, custodianAccountId: 'target-owner',
       machineId: input.machineId, installationId: root.binding.installationId } } });
   const seed = WorkspaceSyncSeedRoutingV1Schema.parse({ v: 1, sourceWriterTarget, target });
-  const destination = { ...writer, installationPublicKey: Buffer.from(parent.publicKey).toString('base64url') };
+  const destination = { ...writer, installationMlDsa65PublicKey: Buffer.from(parent.publicKey).toString('base64url') };
   const packetMethod = `${writer.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
   const packetContent = installedContent.createWorkspaceSyncTargetContent({ destination, recipient: installationRecipientFixture(parent), method: packetMethod, routing: source });
   const packetParams = await socketRpcCodec.encodeParams(packetContent, input, { method: packetMethod, callId: bindingCallId });
@@ -296,7 +297,7 @@ it.each<{ member: boolean; receivingRole?: 'manage' | 'use' }>([
   const params = { t: 'workspace_sync_seed_v1', operationId: source.operationId, sourceWorkspaceRefId: 'physical-source-ref',
     targetMachineId: 'physical-target-parent', seedRequestKey: 'a'.repeat(64), contentPolicy };
   const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-    ...writer, createdAt: 1, publicKey: destination.installationPublicKey,
+    ...writer, createdAt: 1, publicKey: Buffer.from(parent.ed25519PublicKey).toString('base64url'),
     privateKey: Buffer.from(parent.secretKey).toString('base64url') });
   let current = true;
   const post = vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
@@ -361,7 +362,7 @@ it.each<{ member: boolean; receivingRole?: 'manage' | 'use' }>([
 
 it.each(['ordinary Account-codec baseline', 'installation-sealed request', 'physical-parent installation-sealed request'] as const)(
   'opens an installation-sealed TARGET and binds its reply without borrowing the chosen child Account key: %s', async transport => {
-  const target = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+  const target = installationKeyPairFixture(new Uint8Array(32).fill(41));
   const targetMachineId = 'chosen-target-child';
   const targetInstallationId = 'chosen-target-installation';
   const physicalParent = transport === 'physical-parent installation-sealed request';
@@ -401,7 +402,7 @@ it.each(['ordinary Account-codec baseline', 'installation-sealed request', 'phys
     serverId: homeId, machineId: targetMachineId, targetPath: routing.target.targetRootPath });
   const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
     installationId: recipientInstallationId, createdAt: 1,
-    publicKey: Buffer.from(target.publicKey).toString('base64url'), privateKey: Buffer.from(target.secretKey).toString('base64url') });
+    publicKey: Buffer.from(target.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(target.secretKey).toString('base64url') });
   let homeVerified = false;
   const post = vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
     expect(String(url)).toBe(`https://installed-target-home.invalid/v1/machines/${recipientMachineId}/admission/verify`);
@@ -515,7 +516,7 @@ it.each(['ordinary Account-codec baseline', 'installation-sealed request', 'phys
 });
 
 it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existing RPC carrier without sending Account keys', async mode => {
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(18));
   const machineKey = new Uint8Array(32).fill(7);
   // Bob's work on Alice's Machine holds the sign-in the Home made for that Machine.
   const credentials: StoredCredentials = { token: createOtherComputerSignInToken('bob', 'machine'), encryption: mode === 'plain' ? null
@@ -566,6 +567,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
   });
   let failRequesterCleanup = false;
   let refuseEffect = false;
+  let requesterPreparationError: Error | undefined;
   const prepare: PrepareExternalActionRequesterAccountContext = async ({ authorization: root, purpose, signal }) => {
     const prepared = await prepareRequesterAccountActionContext({ authorization: root, purpose: purpose ?? { kind: 'external_action' },
       machineId: 'machine', installationId: 'installation', installationPrivateKey: installation.secretKey,
@@ -578,6 +580,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
         privateKey: installation.secretKey, serverHttpBaseUrl: 'https://bob-home.test', signal }),
       createExecutor: admitted => {
         retired = admitted.isCurrent;
+        if (requesterPreparationError) throw requesterPreparationError;
         if (root.binding.custodianAccountId !== root.binding.accountId) {
           expect(admitted.credentials.encryption).toBeNull();
           if (mode === 'e2ee') expect(admitted.accountSettingsContext).toBeNull();
@@ -657,7 +660,24 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
     failRequesterCleanup = false;
     refuseEffect = false;
     expect(await run(seal(authorization, params, method))).toMatchObject({ ok: true, result: { machines: [] } });
-    expect(await run(seal(authorization, params, 'other:machines.managed.list'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    requesterPreparationError = new SyntaxError('Requester executor did not load');
+    const preparationFailure = await run();
+    expect(preparationFailure).toMatchObject({ error: requesterPreparationError.message,
+      failureCause: { phase: 'rpc.requester_preparation', errorClass: 'SyntaxError', errorCode: null } });
+    expect(preparationFailure).not.toHaveProperty('errorCode', RPC_ERROR_CODES.FORBIDDEN);
+    expect(await retired?.()).toBe(false);
+    const typedCause = ActionFailureCauseV1Schema.parse({
+      phase: 'requester.executor', errorClass: 'Error', errorCode: 'action_failed', httpStatus: null,
+    });
+    requesterPreparationError = new Error('Requester executor preparation failed', {
+      cause: createActionExecuteFailureError({ ok: false, errorCode: 'action_failed', error: 'action_failed', failureCause: typedCause }),
+    });
+    expect(await run()).toMatchObject({ errorCode: 'action_failed', failureCause: typedCause });
+    requesterPreparationError = undefined;
+    expect(await run(seal(authorization, params, 'other:machines.managed.list'))).toMatchObject({
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+      failureCause: { phase: 'rpc.admission.requester_account_preparation', errorCode: RPC_ERROR_CODES.FORBIDDEN },
+    });
     expect(await run(seal(authorization, params, 'machines.managed.get'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     let freshSpawnEffects = 0;
     rpc.registerHandler(RPC_METHODS.SPAWN_HAPPY_SESSION, () => { freshSpawnEffects += 1; return { type: 'success' }; });
@@ -929,7 +949,7 @@ it('refuses Machine access-loss custody without a reserved server-origin stamp',
 it('admits caller-local Home labels but refuses a payload for another Machine before handler execution', async () => {
   const machineAdmission = { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'machine-a',
     installationId: 'installation-a', role: 'manage' as const, encryptionMode: 'plain' as const };
-  const key = tweetnacl.sign.keyPair();
+  const key = installationKeyPairFixture();
   let current = true;
   // Only Home's authenticated HTTP verification is substituted; admission and signing stay real.
   const network = vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
@@ -969,7 +989,7 @@ it('admits authenticated socket work once but freshly admits local children and 
     installationId: 'installation-a', role: 'manage' as const, encryptionMode: 'plain' as const };
   const method = RPC_METHODS.SCM_BACKEND_DESCRIBE;
   const prefixedMethod = `machine-a:${method}`;
-  const key = tweetnacl.sign.keyPair();
+  const key = installationKeyPairFixture();
   let current = true;
   let admissions = 0;
   let handled = 0;
@@ -1037,7 +1057,7 @@ it('consumes Home socket admission once and freshly verifies peer requests carry
     installationId: 'installation-a', role: 'manage' as const, encryptionMode: 'plain' as const };
   const method = RPC_METHODS.SCM_BACKEND_DESCRIBE;
   const prefixedMethod = `machine-a:${method}`;
-  const key = tweetnacl.sign.keyPair();
+  const key = installationKeyPairFixture();
   let current = true;
   let handled = 0;
   // Only Home HTTP is substituted; the real admission reader signs the exact
@@ -1373,7 +1393,7 @@ it('retains the Home-admitted original Session proof at exact Project Machine in
     requestId: origin.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
     sessionActionOrigin: origin, sessionActionSource: { machineId: 'source', installationId: 'source-install' },
   } });
-  const targetKey = tweetnacl.sign.keyPair();
+  const targetKey = installationKeyPairFixture();
   const method = `target:${RPC_METHODS.PROJECTS_OPEN}`;
   const post = vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
     expect(String(url)).toBe('https://project-home.invalid/v1/machines/target/admission/verify');
@@ -2818,7 +2838,7 @@ describe('RpcHandlerManager external Action cancellation', () => {
     const accountId = 'requester';
     const target = { kind: 'machine' as const, machineId: 'receiver' };
     const installationId = 'test-installation';
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(21));
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) };
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: { ...material,
       publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } };

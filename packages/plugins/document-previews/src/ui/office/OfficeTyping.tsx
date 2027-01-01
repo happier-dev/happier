@@ -1,9 +1,11 @@
-import { useId, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Badge, Button } from '@happier-dev/plugin-ui';
 
+import { officePlaceKey } from '../../office/address.js';
 import type { OfficeConflictPlace, OfficeDraft, OfficeEditable, OfficeTyping, OfficeTypingState } from '../../office/typing/typing.js';
 import type { OfficeRect, OfficeTextLook } from '../../office/viewer/adapter.js';
 import { useDocumentPreviewCopy } from '../copy.js';
+import { lineStyle } from './lineStyle.js';
 import { OfficeGlyph } from './officeUi.js';
 
 type Editable = Extract<OfficeEditable, { ok: true }>;
@@ -17,7 +19,7 @@ const outcome = { original: 'typing.nowOriginal', unknown: 'typing.nowUnknown' }
 
 function currentDraft(state: OfficeTypingState): OfficeDraft | undefined {
     const place = state.editing?.place;
-    return place ? state.drafts.find(draft => JSON.stringify(draft.place) === JSON.stringify(place)) : undefined;
+    return place ? state.drafts.find(draft => officePlaceKey(draft.place) === officePlaceKey(place)) : undefined;
 }
 
 /** Edit, and on a wide page Cancel and Save, at the end of the row above the file. */
@@ -68,36 +70,21 @@ function useTypedField({ typing, state }: Props, editable: Editable) {
 }
 
 /** The field in the file, exactly over what is typed. */
-type InPlaceProps = Props & Readonly<{ rect: OfficeRect; look?: OfficeTextLook }>;
+type InPlaceProps = Props & Readonly<{ rect: OfficeRect; look?: OfficeTextLook; onField: (field: HTMLElement | null) => void }>;
 
-export function OfficeTypingInPlace({ rect, look, ...props }: InPlaceProps) {
+export function OfficeTypingInPlace({ rect, look, onField, ...props }: InPlaceProps) {
     const editable = props.state.editing?.editable;
-    return editable?.ok ? <InPlace {...props} editable={editable} rect={rect} look={look} /> : null;
+    return editable?.ok ? <InPlace {...props} editable={editable} rect={rect} look={look} onField={onField} /> : null;
 }
 
-/** The field stands around the text's own box, so the words stay where they are when it opens. */
-const FIELD_EDGE = 2;
-
-function lineStyle(rect: OfficeRect, look: OfficeTextLook | undefined): CSSProperties {
-    // A slide's box has its own insets; a paragraph has none, so the field gives it some air on the outside.
-    const air = look?.padding ? 0 : 6;
-    const { top = air, right = air, bottom = air, left = air } = look?.padding ?? {};
-    const out = FIELD_EDGE + air;
-    return {
-        left: rect.x - out, top: rect.y - out, width: rect.width + 2 * out, minHeight: rect.height + 2 * out,
-        padding: `${top}px ${right}px ${bottom}px ${left}px`,
-        ...(look ? {
-            fontFamily: look.fontFamily, fontSize: look.fontSize, fontWeight: look.fontWeight,
-            fontStyle: look.italic ? 'italic' : undefined, lineHeight: look.lineHeight ? `${look.lineHeight}px` : undefined,
-            color: look.color, background: look.background, textAlign: look.align, direction: look.direction,
-            alignContent: look.vertical === 'middle' ? 'center' : look.vertical === 'bottom' ? 'end' : undefined,
-        } : {}),
-    };
-}
-
-function InPlace({ editable, rect, look, typing, state }: InPlaceProps & Readonly<{ editable: Editable }>) {
+function InPlace({ editable, rect, look, onField, typing, state }: InPlaceProps & Readonly<{ editable: Editable }>) {
     const field = useTypedField({ typing, state }, editable);
-    if (editable.input === 'lines') return <textarea className="office-typing-in-place" style={lineStyle(rect, look)} {...field} />;
+    const element = useRef<HTMLTextAreaElement>(null);
+    useLayoutEffect(() => {
+        onField(element.current);
+        return () => onField(null);
+    }, []);
+    if (editable.input === 'lines') return <textarea ref={element} className="office-typing-in-place" style={lineStyle(rect, look)} {...field} />;
     // A cell's words stand at its foot, so what is typed doesn't jump.
     return <input className="office-typing-in-place" autoComplete="off" {...field}
         style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, paddingTop: Math.max(0, rect.height - 15) }} />;
@@ -122,6 +109,7 @@ function useHint(state: OfficeTypingState, narrow: boolean): { text: ReactNode; 
     if (!editable.ok) return { text: copy(why[editable.reason]) };
     const broken = state.following.filter(item => item.broken);
     if (broken.length > 0) return { text: copy(broken.some(item => item.total) ? 'typing.breaksTotal' : 'typing.breaks'), need: true };
+    if (state.onlyHere && state.drafts.length > 0) return { text: copy('typing.notKept'), need: true };
     const total = state.following.find(item => item.total);
     if (!total) return null;
     const [before, after] = copy('typing.totalBecomes', { value: '\n' }).split('\n');
@@ -134,7 +122,7 @@ export function OfficeTypingNotice({ state }: Readonly<{ state: OfficeTypingStat
     if (state?.phase.kind !== 'changed') return null;
     return <p className="office-typing-notice" data-testid="office-typing-changed" role="status">
         <OfficeGlyph name="people" size={17} color="var(--o-need)" />
-        <span><b>{state.phase.by ? copy('typing.changedBy', { name: state.phase.by }) : copy('typing.changed')}</b> {copy('typing.kept')}</span>
+        <span><b>{state.phase.by ? copy('typing.changedBy', { name: state.phase.by }) : copy('typing.changed')}</b> {copy(state.onlyHere ? 'typing.notKept' : 'typing.kept')}</span>
     </p>;
 }
 
@@ -146,15 +134,17 @@ function Card({ kind, line, small, children }: Readonly<{ kind: string; line: Re
 }
 
 /** Under the file while somebody types, and what became of a save. It never covers the file. */
-export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props & Readonly<{ narrow: boolean; localControls: boolean }>) {
+export function OfficeTypingSeat({ typing, state, narrow, localControls, inPlace }: Props & Readonly<{ narrow: boolean; localControls: boolean; inPlace: boolean }>) {
     const copy = useDocumentPreviewCopy();
     const hint = useHint(state, narrow);
     const { phase } = state;
-    const saveCopy = <Button testID="office-typing-save-copy" variant="secondary" title={copy('typing.saveCopy')} onPress={() => { void typing.saveCopy(); }} />;
+    // Where the file may not be changed, trying again rarely helps: the copy is the way out.
+    const readOnly = phase.kind === 'refused' && phase.result.status === 'refused' && phase.result.errorCode === 'permission_denied';
+    const saveCopy = <Button testID="office-typing-save-copy" variant={readOnly ? 'primary' : 'secondary'} title={copy('typing.saveCopy')} onPress={() => { void typing.saveCopy(); }} />;
 
     if (phase.kind === 'changed') {
         // The notice over the file already says it; the question comes with the newer file.
-        return phase.reviewing ? <WhichIsRight typing={typing} places={phase.places} by={phase.by} /> : null;
+        return phase.reviewing ? <WhichIsRight typing={typing} places={phase.places} by={phase.by} noCopy={state.noCopy} /> : null;
     }
     if (phase.kind === 'unconfirmed') {
         return <Card kind="unconfirmed" line={copy(outcome[phase.current])}>
@@ -166,10 +156,11 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
     }
     if (phase.kind === 'refused') {
         const waiting = phase.result.status === 'refused' && phase.result.approvalArtifactId !== undefined;
-        return <Card kind="refused" small={copy('typing.kept')}
-            line={copy(waiting ? 'typing.waiting' : phase.result.status === 'unavailable' ? 'typing.unreachable' : 'typing.notSaved')}>
-            {saveCopy}
-            {waiting ? null : <Button testID="office-typing-try-again" title={copy('typing.tryAgain')} onPress={() => { void typing.save(); }} />}
+        return <Card kind="refused" small={copy(state.onlyHere ? 'typing.notKept' : 'typing.kept')}
+            line={copy(waiting ? 'typing.waiting' : phase.result.status === 'unavailable' ? 'typing.unreachable' : readOnly ? 'typing.readOnly' : 'typing.notSaved')}>
+            {readOnly || state.noCopy ? null : saveCopy}
+            {waiting ? null : <Button testID="office-typing-try-again" variant={readOnly && !state.noCopy ? 'secondary' : 'primary'} title={copy('typing.tryAgain')} onPress={() => { void typing.save(); }} />}
+            {readOnly && !state.noCopy ? saveCopy : null}
         </Card>;
     }
     if (phase.kind === 'saved' && phase.broken) {
@@ -180,7 +171,7 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
         </Card>;
     }
     if (phase.kind === 'saved' && phase.copyName) {
-        return <Card kind="copied" line={copy('typing.savedCopy', { name: phase.copyName })}>
+        return <Card kind="copied" line={copy(phase.topFolder ? 'typing.savedCopyTop' : 'typing.savedCopy', { name: phase.copyName })}>
             <Button variant="secondary" title={copy('officePage.ok')} onPress={typing.dismiss} />
         </Card>;
     }
@@ -191,13 +182,13 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
     const { editable } = state.editing;
     return <section className="office-typing-seat" data-testid="office-typing-seat">
         {line}
-        {editable?.ok ? <UnderThumb key={JSON.stringify(state.editing.place)} typing={typing} state={state} editable={editable} /> : null}
+        {editable?.ok && !inPlace ? <UnderThumb key={state.editing.place ? officePlaceKey(state.editing.place) : undefined} typing={typing} state={state} editable={editable} /> : null}
         {localControls ? <div className="office-typing-row"><CancelAndSave typing={typing} state={state} saving={phase.kind === 'saving'} /></div> : null}
     </section>;
 }
 
 /** What was typed beside what the latest file says. One place: press the right one. Several: one list, one answer. */
-function WhichIsRight({ typing, places, by }: Readonly<{ typing: OfficeTyping; places: readonly OfficeConflictPlace[]; by?: string }>) {
+function WhichIsRight({ typing, places, by, noCopy }: Readonly<{ typing: OfficeTyping; places: readonly OfficeConflictPlace[]; by?: string; noCopy?: boolean }>) {
     const copy = useDocumentPreviewCopy();
     const [busy, setBusy] = useState(false);
     const run = (work: () => Promise<void>) => () => { setBusy(true); void work().finally(() => setBusy(false)); };
@@ -208,7 +199,7 @@ function WhichIsRight({ typing, places, by }: Readonly<{ typing: OfficeTyping; p
         <div className="office-which-places">{places.map(({ draft, now }) => {
             const mine = words(draft.shown, copy('typing.youTyped'));
             const latest = words(now ?? copy('typing.gone'), by ? copy('typing.savedBy', { name: by }) : copy('typing.somebodySaved'));
-            return <div className="office-which" key={JSON.stringify(draft.place)}>
+            return <div className="office-which" key={officePlaceKey(draft.place)}>
                 {only ? null : <small>{draft.name ?? draft.label}</small>}
                 <div className="office-which-two" data-long={draft.place.format !== 'xlsx' || undefined}>
                     {only && now !== null ? <button type="button" data-testid="office-typing-mine" disabled={busy} onClick={run(typing.useMine)}>{mine}</button> : <div data-testid="office-typing-mine">{mine}</div>}
@@ -217,8 +208,8 @@ function WhichIsRight({ typing, places, by }: Readonly<{ typing: OfficeTyping; p
             </div>;
         })}</div>
         {/* One place that is still there is answered by pressing the right value. */}
-        {only && places[0]!.now !== null ? null : <div className="office-card-answers">
-            <Button testID="office-typing-save-copy" variant={only ? 'secondary' : 'plain'} disabled={busy} title={copy('typing.saveCopy')} onPress={run(typing.saveCopy)} />
+        {only && (noCopy || places[0]!.now !== null) ? null : <div className="office-card-answers">
+            {noCopy ? null : <Button testID="office-typing-save-copy" variant={only ? 'secondary' : 'plain'} disabled={busy} title={copy('typing.saveCopy')} onPress={run(typing.saveCopy)} />}
             {only ? null : <>
                 <Button testID="office-typing-use-latest" variant="secondary" disabled={busy} title={copy('typing.useLatest')} onPress={run(typing.useLatest)} />
                 <Button testID="office-typing-use-mine" busy={busy} disabled={places.every(place => place.now === null)} title={copy('typing.useMine')} onPress={run(typing.useMine)} />

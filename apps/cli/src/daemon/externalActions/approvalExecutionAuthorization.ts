@@ -1,13 +1,12 @@
-import { randomBytes } from 'node:crypto';
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentVersionSaveInputV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { isExternalActionAuthorizationBoundToEnvelope, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { isOwnEncryptedSessionApprovalProposalV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { classifyOwnEncryptedApprovalKeyEvidenceV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openInstalledControllerCodec, readOwnInstallationRecipient, withInstallationXWing } from './openInstalledControllerCodec';
@@ -18,50 +17,17 @@ import { admitAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryptio
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
-import { readRequesterAccountActionContext, retainApprovedAskPluginData, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionsSettings, retainApprovedAskPluginData, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody, readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { admitOwnAccountAction, keepsOpenedTokenDeploymentRoot, prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
-import { openExternalActionRequestV2, projectExternalActionEncryptionBindingV2, sealExternalActionRequestV2,
+import { openExternalActionApprovalKeyEvidenceV2, openExternalActionRequestV2, projectExternalActionEncryptionBindingV2,
   type ExternalActionApiTokenContentAccessV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { PrepareExternalActionRequesterAccountContext, ResolveExternalActionEncryption } from './executeExternalAction';
-import { projectInstalledAccountEncryption } from './installedAccountEncryption';
-
-type Authorization = NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
-
-function readPreparedSaveKeyEvidence(binding: Authorization['binding'], input: unknown) {
-  if (binding.actionId !== DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 || !('authentication' in binding)
-    || (binding.authentication.kind !== 'account' && binding.authentication.kind !== 'terminal')
-    || !binding.sessionActionOrigin || binding.accountEncryptionMode !== 'e2ee'
-    || binding.accountId !== binding.custodianAccountId) return undefined;
-  const saved = DeploymentVersionSaveInputV1Schema.safeParse(input);
-  if (!saved.success || !saved.data.content || saved.data.environmentId !== binding.environmentId) return undefined;
-  return { requestEnvelopeDigest: binding.requestEnvelopeDigest, environmentId: saved.data.environmentId, content: saved.data.content };
-}
-
-/** Exchange the admitted draft transport for Account-key evidence of the exact reviewed reference. */
-export function prepareDeploymentSaveApprovalKeyEvidence(
-  authorization: Authorization,
-  envelope: NonNullable<ActionExecutorContext['originalActionEnvelope']>,
-  credentials: Parameters<typeof projectInstalledAccountEncryption>[0],
-): NonNullable<ActionExecutorContext['prepareDeploymentSaveApprovalKeyEvidence']> {
-  return preparedInput => {
-    const { binding } = authorization;
-    const input = readPreparedSaveKeyEvidence(binding, preparedInput);
-    if (!input || envelope.v !== 2 || envelope.invocationKeys || envelope.managedCreationCodec || authorization.invocationTransportKey
-      || !isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: binding.actionId, machineId: binding.machineId, envelope })) {
-      return undefined;
-    }
-    const encryption = projectInstalledAccountEncryption(credentials);
-    if (!encryption?.accountContentEncryption) return undefined;
-    const transport = { binding: projectExternalActionEncryptionBindingV2(binding), material: encryption.material,
-      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
-    const opened = openExternalActionRequestV2({ ...transport, envelope });
-    if (!opened || !DeploymentVersionSaveInputV1Schema.safeParse(opened.input).data?.draft) return undefined;
-    return sealExternalActionRequestV2({ ...transport, writePolicy: { requestCiphertext: envelope.payload.c }, input, randomBytes });
-  };
-}
+import { prepareNestedApprovalKeyEvidence, projectApprovalRootKeyEvidence, readPreparedSaveKeyEvidence } from './approvalRootKeyEvidence';
+import { createCredentialedWorkflowActionAdmissionReader } from '../workflows/workflowActionAdmission';
+import { readWorkflowSessionStartRuntime } from '../workflows/workflowSessionStartAdmission';
 
 /** Reacquire the ingress owner's private custody after decoding an approval. */
 export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readonly<{
@@ -240,7 +206,16 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
   };
   return async request => {
     const workflowRequester = input.prepareWorkflowRequester?.(request);
-    const requesterContext: Awaited<ReturnType<typeof prepareRequesterContext>> = workflowRequester ?? await prepareRequesterContext(request);
+    // A step that signed its own request was admitted at the ingress. Its replay takes the same access from there,
+    // once the Run's own requester is proven; every other step keeps the Run's custody.
+    const requesterContext: Awaited<ReturnType<typeof prepareRequesterContext>> =
+      workflowRequester && !request.authorization.binding.workflowActionOrigin ? workflowRequester : await prepareRequesterContext(request);
+    const stopped = [request.signal, input.daemonWorkSignal].find(signal => signal?.aborted);
+    if (stopped) {
+      // Stopping is no refusal: the saved consent stays for the next replay.
+      await requesterContext?.dispose?.();
+      throw stopped.reason;
+    }
     if (!requesterContext) return null;
     const { openedTokenInput, accountKeyProofChecked, openedCodec, ...prepared } = requesterContext;
     try {
@@ -257,6 +232,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         await prepared.dispose?.();
         return null;
       }
+      let prepareChildEvidence: ActionExecutorContext['prepareNestedApprovalKeyEvidence'];
       if (!('credentialId' in binding) && binding.accountId === input.installedAccountId) {
         const original = request.authorization;
         const envelope = request.originalActionEnvelope;
@@ -280,20 +256,30 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
           // Origin currentness already verified the installation's signature over the reviewed input and authorization token.
           const proof = request.proposalKeyEvidence;
           const encryption = await input.resolveEncryption?.(request.signal, original);
-          const nestedProposal = isOwnEncryptedSessionApprovalProposalV1(binding)
-            && isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: APPROVAL_REQUEST_CREATE_ACTION_ID_V1,
+          const evidenceKind = !workflowRequester && request.approvedAction
+            && classifyOwnEncryptedApprovalKeyEvidenceV1(original, request.approvedAction.actionId, undefined, proof);
+          const exactProposal = evidenceKind === 'session_proposal'
+            && isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: binding.actionId,
               machineId: input.machineId, envelope: proof });
           const savedReference = request.approvedAction?.actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1
             ? readPreparedSaveKeyEvidence(binding, request.approvedAction.actionArgs) : undefined;
+          const expectedProof = savedReference ?? (evidenceKind === 'nested_action' ? projectApprovalRootKeyEvidence(binding) : undefined);
           const opened = !envelope && !proof.invocationKeys && !proof.managedCreationCodec && !original.invocationTransportKey
-            && (nestedProposal || savedReference) && encryption?.accountContentEncryption
+            && (exactProposal || expectedProof) && encryption?.accountContentEncryption
             && encryption.serverIdentityId === binding.serverIdentityId
-            ? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-                envelope: proof, material: encryption.material, binding: projectExternalActionEncryptionBindingV2(binding) }) : null;
-          if (!encryption || !opened || (savedReference && !sameStrictJsonValue(opened.input, savedReference))) {
+            ? expectedProof
+              ? openExternalActionApprovalKeyEvidenceV2({ envelope: proof, material: encryption.material,
+                  binding: projectExternalActionEncryptionBindingV2(binding) })
+              : openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                  envelope: proof, material: encryption.material, binding: projectExternalActionEncryptionBindingV2(binding) })
+            : null;
+          if (!encryption || !opened || (expectedProof && !sameStrictJsonValue(opened.input, expectedProof))) {
             throw createActionExecuteFailureError(buildApprovalOriginFailure('proposal_key_evidence_unavailable'));
           }
           evidence = { opened: { encryption } };
+          if (evidenceKind === 'nested_action' && !savedReference) {
+            prepareChildEvidence = root => root.token === original.token ? proof : undefined;
+          }
         } else if (!openedCodec && envelope?.v === 2 && envelope.target && !accountKeyProofChecked && !original.invocationTransportKey) {
           const encryption = await input.resolveEncryption?.(request.signal, original);
           if (encryption?.accountContentEncryption && encryption.serverIdentityId === binding.serverIdentityId
@@ -302,6 +288,9 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
                 accountId: binding.accountId, actionId: binding.actionId, requestId: binding.requestId,
                 target: envelope.target, authentication: { kind: binding.authentication.kind, tokenEpoch: binding.authentication.tokenEpoch } } })) {
             evidence = { opened: { encryption } };
+            if (input.receivingCustody.kind === 'account') {
+              prepareChildEvidence = prepareNestedApprovalKeyEvidence(original, envelope, encryption.material, false);
+            }
           }
         }
         await admitAccount(binding, request.signal, evidence);
@@ -338,8 +327,20 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         return null;
       }
       const actionsSettings = workflowRequester ? workflowRequester.actionsSettings : authorization.invocationTransportKey ? undefined
-        : readRequesterAccountActionContext(authorization)?.savedSecretOperationContext.readSnapshot()?.settings.actionsSettingsV1
+        : await readRequesterAccountActionsSettings(authorization)
           ?? prepared.actionsSettings ?? await input.readAdmittedRequesterActionsSettings?.({ ...request, authorization });
+      let workflowSessionStartRuntime = request.workflowSessionStartRuntime;
+      if (binding.workflowActionOrigin?.sessionStartLeaf && !workflowSessionStartRuntime) {
+        const credentials = input.receivingCustody.kind === 'account'
+          ? input.receivingCustody.readOwnWorkflowRunCredentials?.(binding.accountId) : undefined;
+        const runId = binding.workflowActionOrigin.runId;
+        const admission = credentials && await createCredentialedWorkflowActionAdmissionReader({
+          credentials, serverHttpBaseUrl: input.serverBaseUrl,
+        })({ runId, context: { actionRequestId: binding.requestId, externalActionExecutionAuthorization: authorization,
+          signal: request.signal }, phase: 'approval_replay' });
+        workflowSessionStartRuntime = (admission && await readWorkflowSessionStartRuntime(admission)) ?? undefined;
+        if (!workflowSessionStartRuntime) { await prepared.dispose?.(); return null; }
+      }
       const decidingRequester = input.requesterAccountContext;
       const approvedAsk = decidingRequester?.invocation?.requesterPolicy?.approvedAsk;
       const decision = decidingRequester?.authorization.binding.approvalDecisionAdmission;
@@ -348,11 +349,13 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         retainApprovedAskPluginData(authorization, decidingRequester.authorization);
       }
       return { ...prepared, ...(actionsSettings ? { actionsSettings } : {}),
+        ...(prepareChildEvidence ? { prepareNestedApprovalKeyEvidence: prepareChildEvidence } : {}),
+        ...(workflowSessionStartRuntime ? { workflowSessionStartRuntime } : {}),
         signExternalActionApprovalInput: ({ actionId, input: approvedInput, target, requesterConfirmation, sessionTargetsV1 }) =>
           signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
             actionId, input: approvedInput, target, privateKey: installation.privateKey,
             ...(requesterConfirmation ? { requesterConfirmation } : {}),
-            ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }),
+            ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }, signCliMachineInstallationMessage),
         authorization };
     } catch (error) {
       await prepared.dispose?.();

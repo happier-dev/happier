@@ -79,6 +79,8 @@ export type AuthCredentialPersistenceOptions = Readonly<{
         target?: HomeCredentialTarget;
         /** Refuse adoption when another Account replaced the captured one. */
         expectedCredentials?: AuthCredentials;
+        /** The saved sign-in already reviewed before this Account was created. */
+        reviewedCredentials?: AuthCredentials | null;
         /** Used only after the historical-key Forget action confirms destructive discard. */
         discardHistoricalEncryption?: boolean;
         /**
@@ -230,10 +232,13 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             }
         }
         let previousCredentials: AuthCredentials | null;
+        let reviewed = options?.reviewedCredentials;
         for (;;) {
             const expected = options?.expectedCredentials;
             if (expected) {
                 previousCredentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+            } else if (reviewed !== undefined) {
+                previousCredentials = reviewed;
             } else {
                 const { readHomeCredentialsBeforeAdoption } = await import('@/sync/domains/server/adoptHomeProfile');
                 const { confirmSavedAccountKeyReplacement } = await import('@/components/account/confirmAccountKeyDiscard');
@@ -261,6 +266,14 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 break;
             } catch (error) {
                 if (!(error instanceof HomeCredentialReviewChangedError)) throw error;
+                if (reviewed !== undefined) {
+                    const { readHomeCredentialsBeforeAdoption } = await import('@/sync/domains/server/adoptHomeProfile');
+                    const latest = await readHomeCredentialsBeforeAdoption(target, 'surface');
+                    if ((latest && resolveAuthCredentialsScopeKey(latest)) !== (reviewed && resolveAuthCredentialsScopeKey(reviewed))) {
+                        return { kind: 'kept' };
+                    }
+                    reviewed = latest;
+                }
             }
         }
         let retirePendingArchives = false;

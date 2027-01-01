@@ -44,7 +44,8 @@ export type ReviewedMachineRpcChildFamilyV1 =
   | 'session_project_files_source'
   | 'session_workspace_return_capture'
   | 'deployment'
-  | 'fleet_vitals';
+  | 'fleet_vitals'
+  | 'registry_agent_install';
 
 /** The receiving Machine a Backup configure root's own reviewed input named, signed into its native admission. */
 export function readBackupReceiverMachineIdV1(
@@ -105,6 +106,9 @@ export function readReviewedMachineRpcChildFamilyV1(input: Readonly<{
     && reviewedChild.role === SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1.role && fits(method)) return 'session_workspace_return_capture';
   if (isFleetVitalsSummaryChildRootV1(binding) && method === RPC_METHODS.MACHINES_VITALS_GET
     && fits(MACHINE_VITALS_GET_ACTION_ID_V1)) return 'fleet_vitals';
+  if (root === 'agents.acp.backends.installFromRegistry' && 'authentication' in binding && binding.accountId === binding.custodianAccountId
+    && (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE || method === RPC_METHODS.CAPABILITIES_DETECT
+      || method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START) && fits(root)) return 'registry_agent_install';
   if (binding.deploymentChildRoot === true && method === RPC_METHODS.DAEMON_DEPLOYMENT_CHILD
     && fits(deploymentChildEffectActionIdForRootV1(root, binding.deploymentPreparationAdmission, effect ?? root))) return 'deployment';
   return null;
@@ -172,6 +176,12 @@ export function isFleetVitalsSummaryChildOperandV1(input: Readonly<{
   const operand = MachineVitalsGetInputV1Schema.safeParse(input.params);
   return operand.success && operand.data.view === 'summary'
     && operand.data.machineId === input.machineId && operand.data.serverId === input.binding.serverIdentityId;
+}
+
+/** A Registry install looks at, and starts on, only the computers its own input names. */
+export function isRegistryAgentInstallChildMachineV1(rootInput: unknown, machineId: string): boolean {
+  const { installOn } = readRecord(rootInput);
+  return Array.isArray(installOn) && installOn.includes(machineId);
 }
 
 /** Roots whose reviewed Setup children run on a Machine their own review named; they carry the original envelope there. */

@@ -229,7 +229,8 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
         unusable: enrolled ? isNeverReportedMachine(enrolled) : false,
         fenceToken: lease.fenceToken,
         endedAt: input.endedAt,
-        status: lease.status === 'running' ? input.activeStatus : 'failed',
+        status: lease.status === 'running' || (input.activeStatus === 'hibernated' && input.confirmedProviderResource !== undefined)
+            ? input.activeStatus : 'failed',
         confirmedAbsent: input.confirmedAbsent,
     }, { skipReadback: true });
 }
@@ -249,7 +250,7 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
 }
 
 /** Apply a definitive absence through the managed deletion owner without issuing a second provider effect. */
-export async function reportHostedPresetProviderAbsence(row: StoredManagedMachine, endedAt: Date): Promise<boolean> {
+export async function reportHostedPresetProviderAbsence(row: StoredManagedMachine, observedAt: Date, endedAt = observedAt): Promise<boolean> {
     if (row.allocation === 'confirmed-absent') return true;
     if (row.allocation === 'unsubmitted') {
         const { machine } = await cancelManagedCreation({ actorAccountId: row.custodianAccountId,
@@ -258,7 +259,7 @@ export async function reportHostedPresetProviderAbsence(row: StoredManagedMachin
         return machine.allocation === 'confirmed-absent';
     }
     const snapshot = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(row.launch).content);
-    if (!snapshot.success || snapshot.data.t !== 'encrypted') return false;
+    if (!snapshot.success) return false;
     const target = { homeId: row.homeId, managedId: row.id };
     const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';
     const requestId = alreadyDeleting ? readManagedCurrentRequestId(row) : 'hosted-account-erasure-' + row.id;
@@ -275,7 +276,7 @@ export async function reportHostedPresetProviderAbsence(row: StoredManagedMachin
         ...buildSubmittedManagedIntentCorrelation(machine, outstanding),
         presetContent: snapshot.data,
         result: { kind: 'confirmed' },
-        observation: { availability: 'absent', storage: 'lost', observedAt: endedAt.getTime() },
+        observation: { availability: 'absent', storage: 'lost', observedAt: observedAt.getTime() },
     }, undefined, endedAt);
     return reported.machine.allocation === 'confirmed-absent';
 }

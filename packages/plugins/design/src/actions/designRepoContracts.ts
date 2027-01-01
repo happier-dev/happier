@@ -7,7 +7,7 @@ import {
 import { decodeBase64, encodeBase64, readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
 import { isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { designId } from '../artifacts/designMarkup.js';
 import { DesignPackageFontFacesV1Schema, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';

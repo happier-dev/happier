@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, AccountDirectoryRouteErrorResponseV1Schema, type AccountDirectoryMeResponseV1, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
@@ -40,7 +40,10 @@ import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, p
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 
+import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
 import { openCliPrivateLabelForAccount } from '@/api/privateLabels';
+import { confirmSignInRemoval } from '@/cli/commands/auth/confirmSignInRemoval';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { bindStoredCredentialRecoveryHistory, withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
@@ -66,7 +69,6 @@ import {
 } from '@/persistence';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { resolveCliHomeEnrollmentSelection, resolveCliHomeTarget, type CliKeptHomeEnrollment } from '@/server/homeTarget';
-import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { fetchExactCliAccountServiceFeatures } from './cliAccountServiceFeatures';
 import {
@@ -90,7 +92,7 @@ import {
   type CliAccountServiceRecoveryKey,
 } from './cliAccountServiceAuth';
 import { configuration } from '@/configuration';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { fetchCliHomeAuthEntry } from './cliAuthEntryClient';
 import { resolveCliAccountServiceSetupTarget } from './cliAccountServiceSetupTarget';
@@ -105,11 +107,13 @@ type CliHomeEnrollmentCommit = Readonly<{
   material: 'ready' | 'missing' | 'invalid';
   machineRegistered: boolean;
 }>;
+type CliHomeSignInRefusal = Extract<CliAccountServiceHomeEntryOutcome, { kind: 'cancelled' | 'invalid_arguments' }>;
+type CliHomeEnrollmentCommitResult = CliHomeEnrollmentCommit | CliHomeSignInRefusal;
 type CliHomeEnrollmentAdapters = AccountServiceHomeEnrollmentAdapters<
   Uint8Array,
   CliHomeEnrollmentTransport,
   CliHomeEnrollmentCredential,
-  CliHomeEnrollmentCommit
+  CliHomeEnrollmentCommitResult
 >;
 
 export type CliAccountServiceSetupEntryInput = Readonly<{
@@ -713,7 +717,6 @@ export async function runCliAccountServiceSetupEntry(
   }
   const service = discovery.service;
   const usesTargetDerivedService = context.kind !== 'none' && input.endpoint === undefined;
-  if (!usesTargetDerivedService) await session.selectService(service);
   const storedCredential = await session.readCredential(service);
   let existingAuthentication: Extract<
     CliAccountServiceAuthenticationOutcome,
@@ -1095,7 +1098,7 @@ export async function runCliAccountServiceSetupEntry(
           operationSignal?: AbortSignal,
         ): CliHomeEnrollmentAdapters => ({
             createRequesterKeyPair: async () => {
-              const pair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), randomBytes);
+              const pair = await createHomeEnrollmentTokenRecipient(randomBytes);
               return { publicKeyBase64: encodeBase64(pair.publicKey), secretKey: pair.secretKey };
             },
             requestAssertion: async ({ homeServerIdentityId, clientBoxPublicKeyBase64 }) => HomeLoginAssertionResponseV1Schema.parse(await jsonRequest(
@@ -1147,14 +1150,53 @@ export async function runCliAccountServiceSetupEntry(
               const profileId = profileIds.get(home.homeServerIdentityId);
               if (!profileId) throw new Error('Home profile was not adopted');
               const existing = await readStoredCredentialCustodyForServerId(profileId);
-              const existingMaterialMatchesAccount = existing?.encryption
-                ? resolveAccountSettingsCachePath({ token: existing.token })
-                  === resolveAccountSettingsCachePath({ token: credential.token })
-                : false;
-              const materialConflict = Boolean(existing?.encryption && !existingMaterialMatchesAccount);
-              await writeStoredCredentialsForServerId(
+              let expected = existing;
+              const accountId = readAccountIdFromToken(credential.token);
+              const sameAccount = existing && (existing.token === credential.token
+                || (accountId !== null && readAccountIdFromToken(existing.token) === accountId));
+              const wayOn = `To sign in to a different Account, run \`${readCliToolName()} --server ${profileId} auth logout\` first.`;
+              const releaseUnusedSignIn = async (): Promise<void> => {
+                if (existing?.token === credential.token) return;
+                const signedOut = await confirmAccountSignInLogout(
+                  credential.token,
+                  AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs),
+                  (path, init) => fetchWithCredentialRedirectRefusal(
+                    endpointUrl(transport.runtime.runtimeOrigin, path), init, fetchWithConfiguredHomeTransport,
+                  ),
+                );
+                if (!signedOut) announce('Could not confirm sign-out of the incomplete Home sign-in.');
+              };
+              if (existing && !sameAccount) {
+                try {
+                  const replace = await withoutProgress(() => confirmSignInRemoval({
+                    serverIds: [profileId],
+                    yes: false,
+                    json: !input.promptInputFn,
+                    reason: `Another Account is signed in to ${homeLabels.get(home.homeServerIdentityId) ?? 'this Home'} on this computer.`,
+                    question: 'Replace the saved sign-in?',
+                    nonInteractiveInstruction: wayOn,
+                    promptInputFn: input.promptInputFn,
+                    signal: operationSignal,
+                  }));
+                  if (!replace) {
+                    await releaseUnusedSignIn();
+                    return { kind: 'cancelled' };
+                  }
+                  // The reviewed sign-in can have been renewed while the question was open.
+                  const current = await readStoredCredentialCustodyForServerId(profileId);
+                  if (current && sameAccountSignIn(existing.token, current.token)) expected = current;
+                } catch (error) {
+                  await releaseUnusedSignIn();
+                  if (error instanceof Error && 'code' in error && error.code === 'invalid_arguments') {
+                    return { kind: 'invalid_arguments', message: error.message };
+                  }
+                  throw error;
+                }
+              }
+              const materialConflict = Boolean(existing?.encryption && !sameAccount);
+              const saved = await writeStoredCredentialsForServerId(
                 profileId,
-                existingMaterialMatchesAccount && existing?.encryption
+                sameAccount && existing?.encryption
                   ? {
                     token: credential.token,
                     encryption: existing.encryption,
@@ -1164,7 +1206,13 @@ export async function runCliAccountServiceSetupEntry(
                     ...(existing.encryptionOffAtMs !== undefined ? { encryptionOffAtMs: existing.encryptionOffAtMs } : {}),
                   }
                   : { token: credential.token, encryption: null },
+                { expected, signal: operationSignal },
               );
+              if (!saved) {
+                await releaseUnusedSignIn();
+                if (operationSignal?.aborted) return { kind: 'cancelled' };
+                return { kind: 'invalid_arguments', message: 'The saved sign-in changed. Run setup again to review it.' };
+              }
               try {
                 return await completeCommittedHomeCredential({
                   homeServerIdentityId: home.homeServerIdentityId,
@@ -1211,10 +1259,11 @@ export async function runCliAccountServiceSetupEntry(
         const enrollmentAdapters = createEnrollmentAdapters(signal);
         const mapCommit = async (
           homeServerIdentityId: string,
-          commit: CliHomeEnrollmentCommit,
+          commit: CliHomeEnrollmentCommitResult,
           selection: 'explicit' | 'preferred' | 'sole',
           directoryAdoptionFailures: readonly Readonly<{ homeServerIdentityId: string; label: string }>[],
         ): Promise<CliAccountServiceDirectoryAttemptOutcome> => {
+          if ('kind' in commit) return commit;
           if (commit.material !== 'ready') {
             return {
               kind: 'home_material_required',
@@ -1272,7 +1321,7 @@ export async function runCliAccountServiceSetupEntry(
         };
         const mapEnrollment = async (
           homeServerIdentityId: string,
-          enrollment: AccountServiceHomeEnrollmentResult<Uint8Array, CliHomeEnrollmentCommit>,
+          enrollment: AccountServiceHomeEnrollmentResult<Uint8Array, CliHomeEnrollmentCommitResult>,
           selection: 'explicit' | 'preferred' | 'sole',
           directoryAdoptionFailures: readonly Readonly<{ homeServerIdentityId: string; label: string }>[],
         ): Promise<CliAccountServiceDirectoryAttemptOutcome> => {
@@ -1354,7 +1403,7 @@ export async function runCliAccountServiceSetupEntry(
           homeLabels.set(home.homeServerIdentityId, home.label ?? home.canonicalServerUrl);
         };
         const mapJourney = async (
-          journey: AccountServiceDirectoryJourneyResult<Uint8Array, CliHomeEnrollmentCommit>,
+          journey: AccountServiceDirectoryJourneyResult<Uint8Array, CliHomeEnrollmentCommitResult>,
         ): Promise<CliAccountServiceDirectoryAttemptOutcome> => {
           const adoptionFailures = journey.adoption.failures.map(({ homeServerIdentityId, label }) => ({
             homeServerIdentityId,

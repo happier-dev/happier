@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { VerifiedEphemeralSessionRunnerPrincipalSchema } from '@happier-dev/protocol/ephemeralRunner/principal';
 import { ACTION_API_SERVER_ORIGIN, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions';
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 
 import { createEphemeralRunnerRestrictedRpcAdmission } from './restrictedTransportAdmission';
@@ -11,7 +11,7 @@ const principal = VerifiedEphemeralSessionRunnerPrincipalSchema.parse({
   kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'creator',
   activationId: '00000000-0000-4000-8000-000000000013', sessionId: 'session-13', machineId: 'machine-13',
   installationId: 'installation-13',
-  installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey, 'base64url'),
+  installationPublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(3)).ed25519PublicKey, 'base64url'),
   creatorTokenEpoch: 2,
 });
 

@@ -1,6 +1,7 @@
+import { readAgentAccountStartSettingsV1, retainAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
-import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, machineMetadataKeysFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import axios, { AxiosError } from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -26,13 +27,17 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessio
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { socketRpcCodec } from '@happier-dev/sync-client';
-import { openExternalActionInvocationTransportKeyV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionInvocationTransportKeyV1, openManagedControllerActionCodecV1, openSessionRunStartWorkKeyV1, SessionRunStartWorkKeyHandoffV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
+import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1, sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -46,8 +51,13 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { buildCausalSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
+import { recoverSessionMessageRepliesForMachine } from '@/session/services/sessionMessageReply';
+import { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import { PEER_SESSION_RETURN_BINDING_META_KEY, SessionMessageReplyAdmissionV1Schema, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionDeps } from './createCliActionDeps';
@@ -152,6 +162,7 @@ function answerKeptRunAction(params: {
 
 it.each([
   { mode: 'plain', held: false, scenario: 'reads the reply for a plain Account' },
+  { mode: 'e2ee', held: false, scenario: 'keeps the Preset refusal on a Full Replay fork', forkMode: 'deleted-preset' },
   { mode: 'e2ee', held: false, scenario: 'reads the reply for an encrypted Account' },
   { mode: 'e2ee', held: true, scenario: 'explains the held Session to Send and Open' },
   { mode: 'e2ee', held: false, scenario: 'forks a running Session with Replay', forkMode: 'running' },
@@ -164,11 +175,18 @@ it.each([
     const forkMode = 'forkMode' in scenario ? scenario.forkMode : undefined;
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-guest-send-' }, async () => {
       const home = 'https://home.test', serverIdentityId = 'srv_home', machineId = 'owner-machine', installationId = 'owner-installation';
-      const key = tweetnacl.sign.keyPair();
+      const key = installationKeyPairFixture();
       const ownSessionId = 'cmwiqxdcs00r2mcnz01awx7f6';
       const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5', localId = 'guest-input', turnId = 'accepted-turn', answerId = 'answer-message';
       const secret = new Uint8Array(32).fill(1);
       const material = { type: 'legacy' as const, secret };
+      const profileTransfer = forkMode === 'deleted-preset' ? {
+        status: 'present', revision: 1,
+        content: sealProfileTransferContentV1({
+          mode: 'e2ee', material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          record: { v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 0, inventory: [] },
+        }),
+      } : undefined;
       const provenance = forkMode
         ? { v: 1, kind: 'account', authority: 'present_user' }
         : { v: 1, kind: 'terminal', authority: 'account_automation' };
@@ -180,12 +198,27 @@ it.each([
         : { encryptionVariant: 'legacy' as const, encryptionKey: secret };
       const contentKeyFingerprint = mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
+      const forkAgent = { pluginId: 'happier.agent.opencode', localId: 'opencode' };
+      const agentAccountSettings = { v: 1, agent: forkAgent, decisions: { fixture: {
+        value: 'disabled', decision: { status: 'available', source: 'team', lock: { organization: 'Team' }, groupConflict: false },
+      } } } as const;
       const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         credentials, accountEncryptionMode: mode, storedContentMode: mode,
         ...(mode === 'e2ee' ? sourceEncryption : {}),
-        metadata: { machineId, path: '/repo', lifecycleState: 'running', ...(forkMode ? { flavor: 'opencode',
+        metadata: { machineId, path: '/repo', lifecycleState: 'running',
+          ...(forkMode === 'deleted-preset' ? { profileId: 'deleted-preset' } : {}),
+          ...(forkMode ? { flavor: 'opencode',
+          sessionModeOverrideV1: { v: 1, updatedAt: 5, modeId: 'plan', resumeModeId: 'ask-first' },
+          work: { sessionStartSettingsV1: retainAgentAccountStartSettingsV1(undefined, agentAccountSettings) },
           sessionConfigOptionOverridesV1: { v: 1, updatedAt: 5, overrides: { reasoning_effort: { updatedAt: 5, value: 'high' } } } } : {}) }, agentState: null });
       const machineKey = mode === 'e2ee' ? await createResourceDataKey({ suite: 'legacy', purpose: 'machine', credentials: { token, encryption: material }, mode }) : null;
+      const machineContent = createMachineContentCodec(machineKey?.mode === 'e2ee'
+        ? { encryptionMode: 'e2ee', encryptionKey: machineKey.dataKey, encryptionVariant: 'dataKey' }
+        : { encryptionMode: 'plain' });
+      const machineMetadata = machineContent.encodeStored({
+        host: 'studio', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier',
+        ...machineMetadataKeysFixture(key.publicKey),
+      });
       const session = { ...createSessionNotificationContextFixture(sessionId), active: true, encryptionMode: mode, metadataLayoutVersion: 1,
         metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, machineId,
         dataEncryptionKey: sourceKey?.mode === 'e2ee' ? sourceKey.dataEncryptionKey : null,
@@ -210,6 +243,7 @@ it.each([
       let heldForSignIn: string | undefined;
       const sockets = new Set<ReturnType<typeof createApiSessionSocketStub>>();
       const routed: Array<{ method: unknown; hostUp: boolean }> = [];
+      const openedRunStartHandoffs: boolean[] = [];
       const answerStart = (requestId: string) => {
         homeCut = ownerComputer === 'startsDuringCut';
         if (ownerComputer === 'waitingForSignIn') heldForSignIn = requestId;
@@ -230,12 +264,20 @@ it.each([
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, updatedAt: 1,
           signingKeyFingerprint: null, contentKeyFingerprint, ...(mode === 'e2ee' ? { pqEnrollmentAvailable: true } : {}) } };
         if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
+        if (profileTransfer) {
+          if (pathname === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: profileTransfer };
+          if (pathname === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [],
+            nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: profileTransfer } };
+          if (pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 1 } };
+          if (pathname === AUTHORING_MEMORY_ROUTE_V1 + '/lastUsedProfile') return { status: 200, data: { status: 'absent' } };
+        }
         if (forkMode && pathname === '/v1/account/profile') return { status: 200, data: { id: 'guest' } };
         if (forkMode && (pathname === '/v1/account/entity-rows/connected-accounts/purposes'
           || pathname === '/v1/account/entity-rows/prompt-library')) return { status: 200, data: { status: 'absent' } };
         if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
         if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: !machineOff, presenceProtocolVersion: 1, kind: 'persistent',
-          storageMode: mode, dataEncryptionKey: machineKey?.mode === 'e2ee' ? machineKey.dataEncryptionKey : null, revokedAt: null,
+          storageMode: mode, metadata: machineMetadata,
+          dataEncryptionKey: machineKey?.mode === 'e2ee' ? machineKey.dataEncryptionKey : MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null,
           replacedByMachineId: null, managedMachineRef: null, installationId,
           ...machineRowKeysFixture(key, installationId), accessClass: forkMode === 'restricted' ? 'restricted' : 'full',
           // The Home's answer for a Machine that runs this person's Sessions without their sign-in.
@@ -257,7 +299,9 @@ it.each([
         if (pathname === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { hasMore: false, messages: [
           row(answerId, 2, { role: 'agent', content: { type: 'text', text: 'The answer' } })] } };
         if (pathname === '/v2/sessions' || pathname === '/v2/sessions/archived') return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
-        if (pathname === '/v1/artifacts') return { status: 200, data: { items: [], hasUnclassified: false } };
+        if (profileTransfer && pathname === '/v1/account/entity-rows/mcp') return { status: 200, data: { status: 'absent' } };
+        if (pathname === '/v1/artifacts') return { status: 200,
+          data: profileTransfer ? artifactListResponse(String(url), []) : { items: [], hasUnclassified: false } };
         unexpected.push(`GET ${pathname}`);
         throw notFound('not found');
       });
@@ -265,11 +309,15 @@ it.each([
         const { pathname } = new URL(String(url), home);
         const otherSignIn = answerOtherComputerSignIn(String(url), body, config as { headers?: unknown });
         if (otherSignIn) return otherSignIn;
+        if (profileTransfer && pathname === PROFILE_RECORD_READ_ROUTE_V1) {
+          expect(body).toEqual({ id: 'deleted-preset', includeTransferControl: true });
+          return { status: 200, data: { row: { status: 'deleted', revision: 1 }, transferControl: profileTransfer } };
+        }
         if (pathname === '/v1/kv' && body?.mutations?.[0]?.key === requesterMachineNoticeKey(machineId)) {
           refusedMachineNoticeWrites();
           return { status: 503, data: { error: 'unavailable' } };
         }
-        if (forkMode && pathname === '/v1/account/project-rows/list') {
+        if (pathname === '/v1/account/project-rows/list') {
           return { status: 200, data: { status: 'listed', rows: [], coverage: 'complete' } };
         }
         if (pathname.startsWith('/v1/actions/')) {
@@ -305,11 +353,14 @@ it.each([
             expect(childOwner).toMatchObject({ ok: true, ownerMetadata: { history: { forkV1: {
               parentSessionId: sessionId, parentCutoffSeqInclusive: 2, strategy: 'replay',
             } } } });
+            expect.soft(childOwner.ok && readAgentAccountStartSettingsV1(childOwner.ownerMetadata.work)).toEqual(agentAccountSettings);
+            expect.soft(opened.invocation?.sessionCreationDefaults?.agentAccountSettingsByAgentTargetKey)
+              .toEqual({ [`${forkAgent.pluginId}/${forkAgent.localId}`]: agentAccountSettings });
             expect(JSON.stringify(body)).not.toContain(sessionId);
             const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
             const child = openExternalActionRequestV2({ envelope, binding, material: opened.material,
               projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
-            expect(child?.input).toMatchObject({ configuration: { options: { reasoning_effort: { value: 'high', updatedAtMs: 5 } } } });
+            expect(child?.input).toMatchObject({ agentModeId: 'ask-first', configuration: { mode: { value: 'ask-first' }, options: { reasoning_effort: { value: 'high', updatedAtMs: 5 } } } });
             if (!child) throw new Error('Expected the addressed installation to open the child start');
             const receiverProfileId = 'owner-home-profile';
             const admission = await readActionApprovalScopeAdmissionV1({
@@ -346,6 +397,12 @@ it.each([
           }
           return { status: 200, data: { didWrite: true, terminal: false } };
         }
+        const discardPrefix = `/v2/sessions/${sessionId}/pending/`;
+        if (pathname.startsWith(discardPrefix) && pathname.endsWith('/discard')) {
+          const localId = pathname.slice(discardPrefix.length, -'/discard'.length);
+          queued = queued.filter(id => id !== localId);
+          return { status: 200, data: { didWrite: true } };
+        }
         if (pathname === `${inputPath}/reply`) {
           disposition = Reflect.get(Object(body), 'kind') === 'inline' ? 'inline' : 'released';
           return { status: 200, data: { v: 1, ok: true, progress: progress() } };
@@ -358,6 +415,21 @@ it.each([
         if (event !== 'rpc-call') return { ok: true };
         const method = Reflect.get(Object(payload), 'method');
         routed.push({ method, hostUp: session.active });
+        if (mode === 'e2ee' && method === `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`) {
+          const content = { mode: 'e2ee' as const, cipher: {
+            encryptRaw: async (value: unknown) => encryptSessionPayload({ ctx: sourceEncryption, payload: value }),
+            decryptRaw: async (value: string) => decrypt(sourceEncryption.encryptionKey, sourceEncryption.encryptionVariant, decodeBase64(value)),
+          } };
+          const decoded = await socketRpcCodec.decodeRequestParams(content, Reflect.get(Object(payload), 'params'), method);
+          const { guestWorkKeyHandoff, ...request } = Object(decoded.params);
+          const handoff = SessionRunStartWorkKeyHandoffV1Schema.safeParse(guestWorkKeyHandoff);
+          const opened = handoff.success ? openSessionRunStartWorkKeyV1({
+            handoff: handoff.data, request, homeId: serverIdentityId, accountId: 'guest', sessionId, machineId, installationId,
+            installationXWing: installationXWingFixture(key.secretKey),
+          }) : null;
+          openedRunStartHandoffs.push(opened !== null);
+          opened?.fill(0);
+        }
         if (forkMode && machineKey?.mode === 'e2ee' && method === `${machineId}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
           const content = { mode: 'e2ee' as const, cipher: {
             encryptRaw: async (value: unknown) => encodeBase64(encrypt(machineKey.dataKey, 'dataKey', value)),
@@ -389,6 +461,13 @@ it.each([
         const forked = await executor.execute('session.fork',
           { sessionId, forkPoint: { type: 'latest' }, strategy: 'replay' },
           { surface: 'cli', authority: 'present_user' });
+        if (forkMode === 'deleted-preset') {
+          expect(forked, JSON.stringify({ forked, unexpected })).toMatchObject({
+            ok: false, errorCode: 'target_unavailable', details: { reason: 'profile_unavailable' },
+          });
+          expect(signedActions).toEqual([]);
+          return;
+        }
         if (forkMode === 'restricted') {
           expect(forked).toMatchObject({ ok: false });
           expect(signedActions).toEqual([]);
@@ -477,7 +556,7 @@ it.each([
         waiting.length = 0;
         const away = await executor.execute('session.message.send', { sessionId, message: 'Later', reply: 'none', localId: 'away-input' }, { surface: 'cli', authority: 'present_user' });
         expect.soft(away, JSON.stringify({ mode, without, away, signedActions, waiting })).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'away-input',
-          startFailure: { code: 'machine_offline', message: 'The computer of this Session is offline' } } });
+          startFailure: { code: 'machine_offline', message: '"studio" is offline' } } });
         expect.soft(waiting.map(readEntry)).toEqual([expect.objectContaining({ localId: 'away-input', opened: expect.objectContaining({ role: 'user' }) })]);
         expect.soft(signedActions.splice(0)).toEqual(without ? [] : ['/v1/actions/session.open/execution-authorization']);
       }
@@ -495,26 +574,32 @@ it.each([
         ['Agent resumes a Run', ...resumeRun, agent],
         ['person starts a Run', 'execution.run.start', { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Look', permissionMode: 'read_only',
           retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' }, person],
-        // As in the app, their own device makes one Run of this, and only that Run is asked of the Session.
         ['person delegates a task', 'subagents.delegate.start', { sessionId, backendTargetKeys: ['agent:claude'], instructions: 'Look' }, person],
         ['person asks for a plan', 'subagents.plan.start', { sessionId, backendTargetKeys: ['agent:claude'], instructions: 'Look' }, person],
       ] as const;
       const stopSession = (computer: typeof ownerComputer) => {
         Object.assign(session, { active: false, rollbackEligibleTurnStarts: [1], pendingActivationAuthorization: undefined, pendingActivationFailureDetails: undefined });
         ownerComputer = computer;
-        queued = []; heldForSignIn = undefined; waiting.length = 0; routed.length = 0;
+        queued = []; heldForSignIn = undefined; waiting.length = 0; routed.length = 0; openedRunStartHandoffs.length = 0;
       };
       for (const [name, actionId, input, context] of work) {
-        stopSession('starts');
-        const answer = await executor.execute(actionId, input, context.authority === 'present_user'
-          ? { ...context, actionRequestId: randomUUID() } : context);
-        const facts = `${name}: ${JSON.stringify({ answer, routed, unexpected, signedActions })}`;
-        expect.soft(waiting.map(readEntry), facts).toEqual([
-          expect.objectContaining({ resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 })]);
-        expect.soft(waiting.map(entry => Reflect.get(Object(entry), 'automatedInput')), facts)
-          .toEqual([context.authority === 'account_automation' ? true : undefined]);
-        const asked = `${sessionId}:${actionId.startsWith('subagents.') ? 'execution.run.start' : actionId}`;
-        expect.soft(routed.filter(call => call.method === asked), facts).toEqual([{ method: asked, hostUp: true }]);
+        const activeStates = actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1 ? [false] : [false, true];
+        for (const active of activeStates) {
+          stopSession('starts');
+          session.active = active;
+          const answer = await executor.execute(actionId, input, context.authority === 'present_user'
+            ? { ...context, actionRequestId: randomUUID() } : context);
+          const facts = `${name} (initially ${active ? 'awake' : 'asleep'}): ${JSON.stringify({ answer, routed, unexpected, signedActions })}`;
+          expect.soft(waiting.map(readEntry), facts).toEqual(active ? [] : [
+            expect.objectContaining({ resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 })]);
+          expect.soft(waiting.map(entry => Reflect.get(Object(entry), 'automatedInput')), facts)
+            .toEqual(active ? [] : [context.authority === 'account_automation' ? true : undefined]);
+          const asked = `${sessionId}:${actionId.startsWith('subagents.') ? 'execution.run.start' : actionId}`;
+          expect.soft(routed.filter(call => call.method === asked), facts).toEqual([{ method: asked, hostUp: true }]);
+          if (mode === 'e2ee' && actionId !== EXECUTION_RUN_ENSURE_ACTION_ID_V1) {
+            expect.soft(openedRunStartHandoffs, facts).toEqual([true]);
+          }
+        }
       }
       expect.soft(refusedMachineNoticeWrites).toHaveBeenCalled();
       // Handing off a task keeps who asks: an Agent stays an Agent on this road, and one whose own Session can't be read starts nothing.
@@ -539,6 +624,7 @@ it.each([
       stopSession('refuses');
       const refused = await executor.execute(...resumeRun, { ...person, actionRequestId: randomUUID() });
       expect.soft(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'resume_failed' });
+      expect.soft(queued, JSON.stringify(refused)).toEqual([]);
       expect.soft(routed).toEqual([]);
       if (mode === 'e2ee') {
         // Home keeps the accepted request queued while telling the person what their next step is.
@@ -598,7 +684,7 @@ it.each(['account', 'terminal'] as const)(
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-guest-start-' }, async () => {
       const home = 'https://home.test', serverIdentityId = 'srv_home', machineId = 'owner-machine', installationId = 'owner-installation';
       const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5', ownSessionId = 'cmwiqxdcs00r2mcnz01awx7f6';
-      const key = tweetnacl.sign.keyPair();
+      const key = installationKeyPairFixture();
       const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest', tokenEpoch: 0, provenance: { v: 1, kind: signIn,
         authority: signIn === 'account' ? 'present_user' : 'account_automation' } })).toString('base64url')}.signature`;
       const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: null };
@@ -620,7 +706,7 @@ it.each(['account', 'terminal'] as const)(
         if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: !computerOff, presenceProtocolVersion: 1, kind: 'persistent',
           metadata: encodePlainMachineStoredContent({ host: 'studio', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
           storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null, managedMachineRef: null,
-          installationId, installationPublicKey: Buffer.from(key.publicKey).toString('base64'), accessClass: 'full',
+          installationId, installationPublicKey: Buffer.from(key.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(key.publicKey).toString('base64url'), accessClass: 'full',
           access: { custodian: { accountId: custodian, displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } } };
         throw Object.assign(new AxiosError(`GET ${pathname}`), { response: { status: 404, data: { error: 'not found' } } });
       });
@@ -836,17 +922,23 @@ it.each(['account', 'terminal'] as const)(
     });
   }, 30_000);
 
-it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as const)(
-  'lets an Agent ask a Session shared with its person and read the answer (%s, running: %s)', async (mode, running) => {
+it.each([
+  ['plain', 'plain', true, false], ['plain', 'plain', false, false],
+  ['e2ee', 'e2ee', true, true], ['e2ee', 'e2ee', false, true],
+  ['e2ee', 'plain', true, true], ['plain', 'e2ee', true, false], ['e2ee', 'plain', true, false],
+] as const)(
+  'asks a shared Session and receives a reply when allowed (Account: %s, Session: %s, running: %s, Account key: %s)',
+  async (accountMode, mode, running, hasAccountKey) => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-agent-ask-' }, async () => {
       const home = 'https://home.test', serverIdentityId = 'srv_home';
       const ownSessionId = 'cmwiqxdcs00r2mcnz01awx7f8', sessionId = 'cmwiqxdcs00r2mcnz01awx7f9';
+      const otherSessionId = 'cmwiqxdcs00r2mcnz01awx7fa';
       const localId = 'agent-ask', turnId = 'accepted-turn', answerId = 'answer-message';
       const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) };
       const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest', tokenEpoch: 4,
         provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
-      const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: mode === 'e2ee' ? material : null };
-      const contentKeyFingerprint = mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+      const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: hasAccountKey ? material : null };
+      const contentKeyFingerprint = accountMode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint);
       // The owner's Session key, sealed to the guest, and shared metadata that names no computer.
       const key = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials: { token, encryption: material }, mode });
@@ -858,6 +950,10 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
         metadata: ctx ? encryptSessionPayload({ ctx, payload: sharedMetadata }) : JSON.stringify(sharedMetadata) });
       const own = createSessionRecordFixture({ id: ownSessionId, active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'guest-machine' }) });
       const inputPath = `/v2/sessions/${sessionId}/messages/by-local-id/${localId}`;
+      const returnLocalId = 'agent-ask-later';
+      const returnPath = `/v2/sessions/${sessionId}/messages/by-local-id/${returnLocalId}`;
+      let returnedProgress: SessionMessageReplyProgressV1 | undefined;
+      let originalContent: ReturnType<typeof stored> | undefined;
       const row = (id: string, seq: number, payload: object, messageLocalId: string | null = null) => ({
         id, seq, localId: messageLocalId, createdAt: 1, updatedAt: 1, content: stored(payload) });
       const progress = (disposition = 'observing') => ({ v: 1, mode: 'wait', disposition, acceptedTurnId: turnId,
@@ -868,14 +964,23 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
         const { pathname } = new URL(String(url), home);
         if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
         if (pathname === `/v2/sessions/${ownSessionId}`) return { status: 200, data: { session: own } };
-        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, updatedAt: 1,
+        if (pathname === `/v2/sessions/${otherSessionId}`) return { status: 200, data: { session: { ...own, id: otherSessionId } } };
+        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode: accountMode, version: 1, updatedAt: 1,
           signingKeyFingerprint: null, contentKeyFingerprint } };
         if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
         if (pathname.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
-        if (pathname === inputPath && waiting.length > 0) return { status: 200, data: { message: {
-          ...row('input-message', 1, { role: 'user', content: { type: 'text', text: 'Question' } }, localId), acceptedTurnId: turnId,
-          turn: { turnId, status: 'completed', startedAt: 1, updatedAt: 3, terminalAt: 3,
-            transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 } } } } };
+        if (pathname === '/delivery-mutes' || pathname.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+        if (pathname === '/v2/machines/guest-machine/session-message-replies/pending') return { status: 200, data: {
+          v: 1, entries: [{ requestSessionId: sessionId, requestLocalId: returnLocalId, progress: returnedProgress }], nextAfter: null } };
+        if ((pathname === inputPath && waiting.length > 0) || (pathname === returnPath && originalContent)) {
+          const message = pathname === returnPath
+            ? { ...row('return-input', 1, {}, returnLocalId), content: originalContent }
+            : row('input-message', 1, { role: 'user', content: { type: 'text', text: 'Question' } }, localId);
+          return { status: 200, data: { message: { ...message, acceptedTurnId: turnId,
+            turn: { turnId, status: 'completed', startedAt: 1, updatedAt: 3, terminalAt: 3,
+              transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 } } } } };
+        }
+        if (pathname === `${returnPath}/reply`) return { status: 200, data: { v: 1, status: 'available', progress: returnedProgress } };
         if (pathname === `${inputPath}/reply`) return { status: 200, data: { v: 1, status: 'available', progress: progress() } };
         if (pathname === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pending: [] } };
         if (pathname === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { hasMore: false, messages: [
@@ -909,6 +1014,21 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
         sessionInputSource: { sourceSessionId: ownSessionId, sourceTurnId: 'own-turn', via: 'action' } } as const;
 
+      const inputAdmission = buildCausalSessionInputAdmissionV1({
+        ...agent.sessionInputSource, causalPermissionAuthority: agent.causalPermissionAuthority,
+      });
+      // The signed wire is exercised through Home in the cross-Machine Action suite.
+      const sendReturn = () => sendSessionMessage({ credentials, idOrPrefix: sessionId, localId: returnLocalId,
+        message: 'A later question', wait: false, timeoutMs: 5_000, inputAdmission, replyIntent: { mode: 'return' },
+        resolveAuthorizationHeaders: () => ({ authorization: 'test-signed-request' }),
+      });
+      if (!hasAccountKey && (accountMode === 'e2ee' || mode === 'e2ee')) {
+        const result = await sendReturn();
+        expect.soft(result).toMatchObject({ ok: false, code: 'encryption_material_unavailable' });
+        expect(waiting).toEqual([]);
+        return;
+      }
+
       const otherModel = await executor.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
         sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Look',
         permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
@@ -919,7 +1039,9 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
       expect({ waiting, sourceCalls }).toEqual({ waiting: [], sourceCalls: [] });
 
       const later = await executor.execute('session.message.send', { sessionId, message: 'Question', reply: 'return', localId }, agent);
-      expect.soft(later, JSON.stringify({ later, unexpected })).toMatchObject({ ok: false, errorCode: 'session_reply_return_unavailable', error: expect.stringContaining('"wait"') });
+      expect.soft(later, JSON.stringify({ later, unexpected })).toMatchObject({
+        ok: true, result: { status: 'rejected', code: 'session_input_unauthorized' },
+      });
       expect.soft(waiting).toEqual([]);
 
       const asked = await executor.execute('session.message.send', { sessionId, message: 'Question', reply: 'wait', localId, timeoutSeconds: 5 }, agent);
@@ -935,6 +1057,75 @@ it.each([['plain', true], ['plain', false], ['e2ee', true], ['e2ee', false]] as 
       expect.soft(JSON.stringify(opened)).not.toContain(ownSessionId);
       expect.soft(observed, facts).toEqual([{ kind: 'inline' }]);
       expect.soft(sourceCalls, facts).toEqual([]);
+
+      waiting.length = 0;
+      const sent = await sendReturn();
+      expect(sent, JSON.stringify({ sent, unexpected })).toMatchObject({ ok: true, localId: returnLocalId });
+      expect(waiting).toHaveLength(1);
+      const original = Object(waiting[0]);
+      const returnReply = SessionMessageReplyAdmissionV1Schema.parse(original.reply);
+      expect(returnReply).toEqual({ mode: 'return', sourceSession: agent.sessionInputSource });
+      originalContent = original.content ?? { t: 'encrypted', c: original.ciphertext };
+      if (!originalContent) throw new Error('Pending did not retain the original input');
+      const openedOriginal = openSessionStoredContent({
+        ...(ctx ? { mode: 'e2ee' as const, ctx } : { mode: 'plain' as const, ctx: null }), content: originalContent,
+      });
+      expect(openedOriginal).toMatchObject({ content: { text: 'A later question' } });
+      expect(JSON.stringify(openedOriginal)).not.toContain(ownSessionId);
+
+      const completed: SessionMessageReplyProgressV1 = { ...returnReply, v: 1, disposition: 'return_pending', acceptedTurnId: turnId,
+        outcome: { kind: 'answer', result: { sessionId, messageId: answerId } } };
+      type Recovery = Parameters<typeof recoverSessionMessageRepliesForMachine>[0];
+      const deliver = vi.fn<Recovery['machineAdmissionTransport']>(async request => ({ status: 'accepted', localId: request.localId }));
+      const acknowledge = vi.fn<Recovery['markReturned']>(async () => ({ v: 1, ok: true,
+        progress: { ...completed, disposition: 'returned' } }));
+      const wake = vi.fn<NonNullable<Recovery['machineResumeTransport']>>(async () => ({ type: 'success', sessionId: ownSessionId }));
+      const recover = () => recoverSessionMessageRepliesForMachine({ credentials, serverId: serverIdentityId, machineId: 'guest-machine',
+        signal: new AbortController().signal, isCurrent: async () => true,
+        machineAdmissionTransport: deliver, machineResumeTransport: wake, markReturned: acknowledge });
+      const expectOnlyNotice = (destinationSessionId: string, name: string) => {
+        const requests = deliver.mock.calls.map(([request]) => request);
+        expect.soft(requests, name).toEqual([expect.objectContaining({ sessionId: destinationSessionId,
+          content: { t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({ happierInputRequestV1: expect.objectContaining({
+            returnedAnswer: expect.objectContaining({ outcome: 'failed', delivery: 'next_turn' }) }) }) }) } })]);
+        expect.soft(JSON.stringify(requests), name).not.toContain('On Monday');
+        expect.soft(acknowledge, name).toHaveBeenCalledTimes(1);
+        deliver.mockClear();
+        acknowledge.mockClear();
+        wake.mockClear();
+      };
+      if (hasAccountKey) {
+        if (originalContent.t === 'plain') {
+          const retainedContent = originalContent;
+          const meta = { ...Object(Reflect.get(Object(retainedContent.v), 'meta')) };
+          delete meta[PEER_SESSION_RETURN_BINDING_META_KEY];
+          originalContent = { t: 'plain', v: { ...Object(retainedContent.v), meta } };
+          returnedProgress = completed;
+          await recover();
+          expectOnlyNotice(ownSessionId, 'Original without a binding');
+          originalContent = retainedContent;
+        }
+        returnedProgress = { ...completed, sourceSession: { ...agent.sessionInputSource, sourceSessionId: otherSessionId } };
+        await recover();
+        expectOnlyNotice(otherSessionId, 'Different asking Session');
+      } else {
+        Object.assign(own, { active: false, metadata: JSON.stringify({ machineId: 'guest-machine', path: '/repo',
+          claudeSessionId: 'native-source', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+          ...(running ? { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 1 } } : {}),
+        }) });
+      }
+      returnedProgress = completed;
+      await recover();
+      expect(deliver.mock.calls.map(([request]) => request), JSON.stringify({ unexpected })).toEqual([expect.objectContaining({
+        sessionId: ownSessionId, requestedAction: { v: 1, kind: 'enqueue' },
+        content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'On Monday' },
+          meta: expect.objectContaining({ happierInputRequestV1: expect.objectContaining({
+            returnedAnswer: expect.objectContaining({ delivery: 'next_turn', requestSessionId: sessionId, requestLocalId: returnLocalId }),
+          }) }) }) },
+      })]);
+      expect(acknowledge.mock.calls).toEqual([[{ requestSessionId: sessionId, requestLocalId: returnLocalId,
+        returnedInputLocalId: deliver.mock.calls[0]?.[0].localId }]]);
+      expect(wake).toHaveBeenCalledTimes(accountMode === 'plain' && !running ? 1 : 0);
     });
   });
 

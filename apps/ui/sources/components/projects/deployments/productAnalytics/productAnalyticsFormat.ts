@@ -1,4 +1,5 @@
 import { formatHappierDuration } from '@happier-dev/plugin-ui/components';
+import { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/plugins-telemetry/capture-views';
 import { t } from '@/text';
 import {
   formatWithCachedNumberFormatter,
@@ -12,6 +13,10 @@ import {
 
 /** A figure and its unit set apart, so the unit can sit smaller beside metric numerals ("412.6" + "k", "41.3" + "%"). */
 export type ProductFigure = Readonly<{ value: string; unit: string }>;
+
+export function productBreakdownKeyLabel(key: string): string {
+  return key === ANALYTICS_DIRECT_SOURCE_KEY ? t('deploymentTelemetry.product.cards.direct') : key;
+}
 
 const NO_FIGURE: ProductFigure = Object.freeze({ value: '—', unit: '' });
 

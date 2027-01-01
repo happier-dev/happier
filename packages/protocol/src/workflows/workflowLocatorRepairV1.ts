@@ -141,10 +141,19 @@ const locatorRepairBrowserFields = () => ({
 });
 const WorkflowLocatorRepairSearchTargetV1Schema = lazyZodSchema(() => locatorRepairCapture(locatorRepairBrowserFields()));
 
+const WorkflowLocatorRepairSourceRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('no_repair'),
+  occurrence: WorkflowInvocationRecordIdSchema,
+  oldLocator: WorkflowLocatorV1Schema,
+  reason: z.literal('source_refused'),
+  errorCode: z.string(),
+}));
+
 export const WorkflowLocatorRepairStepV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('locator_repair.v1'),
   ...WorkflowLocatorRepairSearchV1Schema.shape,
   targets: z.array(WorkflowLocatorRepairSearchTargetV1Schema),
+  refusals: z.optional(z.array(WorkflowLocatorRepairSourceRefusalV1Schema)),
 }));
 export type WorkflowLocatorRepairStepV1 = z.infer<typeof WorkflowLocatorRepairStepV1Schema>;
 export type WorkflowLocatorRepairBrowserCaptureV1 = Pick<WorkflowLocatorRepairStepV1['targets'][number],
@@ -166,11 +175,12 @@ export const WorkflowLocatorRepairAnswerV1Schema = lazyZodSchema(() => z.union([
 
 export const WorkflowLocatorRepairResultV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('locator_repair.v1'),
-  repairs: z.array(z.discriminatedUnion('kind', [
+  repairs: z.array(z.union([
     z.strictObject({ kind: z.literal('verified'), occurrence: WorkflowInvocationRecordIdSchema,
       locator: WorkflowLocatorV1Schema, reason: reason(), source: WorkflowLocatorRepairCaptureV1Schema }),
     z.strictObject({ kind: z.literal('no_repair'), occurrence: WorkflowInvocationRecordIdSchema,
       reason: z.enum(['no_answer', 'no_replacement', 'browser_proof_unavailable', 'browser_proof_stale']), explanation: z.optional(reason()) }),
+    WorkflowLocatorRepairSourceRefusalV1Schema,
   ])),
 }));
 export type WorkflowLocatorRepairResultV1 = z.infer<typeof WorkflowLocatorRepairResultV1Schema>;
@@ -196,9 +206,12 @@ export function workflowLocatorRepairDefinitionV1(
   targets: readonly unknown[],
   tests: readonly WorkflowDefinitionV1[],
   selection?: Pick<WorkflowResolvedStepSelectionV1, 'agentTarget' | 'modelSelection' | 'connectedServices' | 'teamCredentialBindings'>,
+  refusals: NonNullable<WorkflowLocatorRepairStepV1['refusals']> = [],
 ): WorkflowDefinitionV1 {
   const modelSelection = selection && readAuthoredSessionModelSelection(selection);
-  const marker = WorkflowLocatorRepairStepV1Schema.parse({ kind: 'locator_repair.v1', ...search, targets });
+  const marker = WorkflowLocatorRepairStepV1Schema.parse({
+    kind: 'locator_repair.v1', ...search, targets, ...(refusals.length > 0 ? { refusals } : {}),
+  });
   const instructions = targets.map((_, index) => {
     const target = marker.targets[index];
     return { occurrence: target.occurrence, viewId: workflowLocatorRepairViewIdV1(index), leafId: target.leafId,

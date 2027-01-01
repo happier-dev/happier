@@ -73,6 +73,27 @@ describe('connected-services projection retry scheduler', () => {
     }
   });
 
+  it('waits for the Home retry delay even when it exceeds the normal backoff', async () => {
+    vi.useFakeTimers();
+    try {
+      const work = vi.fn()
+        .mockRejectedValueOnce({ status: 429, response: { headers: { 'retry-after': '3' } } })
+        .mockResolvedValueOnce(undefined);
+      const scheduler = createConnectedServicesProjectionRetryScheduler({
+        baseDelayMs: 100, maxDelayMs: 1_000, ...fakeTimers,
+      });
+      scheduler.schedule(work, { runImmediately: true });
+
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(work).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(work).toHaveBeenCalledTimes(2);
+      expect(scheduler.hasPendingWork()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('cancels a pending retry and ignores late completion from the cancelled epoch', async () => {
     vi.useFakeTimers();
     try {

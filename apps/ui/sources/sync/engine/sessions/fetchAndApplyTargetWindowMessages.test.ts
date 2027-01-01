@@ -1,4 +1,4 @@
-import { type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { type SessionMessagePageRowV1, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { describe, expect, it, vi } from 'vitest';
 
 
@@ -32,7 +32,7 @@ function buildEncryptedApiMessage(params: { id: string; seq: number; updatedAt?:
     };
 }
 
-function buildTextContent(message: SessionMessageV1) {
+function buildTextContent(message: SessionMessagePageRowV1) {
     return {
         id: message.id,
         seq: message.seq,
@@ -117,7 +117,7 @@ describe('fetchAndApplyTargetWindowMessages', () => {
             }
             throw new Error(`unexpected target-window request ${path}`);
         });
-        const decryptMessages = vi.fn(async (messages: SessionMessageV1[]) =>
+        const decryptMessages = vi.fn(async (messages: SessionMessagePageRowV1[]) =>
             messages.map((message) => buildTextContent(message)),
         );
         let windowState = createInactiveSessionMessagesWindowState();
@@ -187,7 +187,7 @@ describe('fetchAndApplyTargetWindowMessages', () => {
                 { status: 200, headers: { 'Content-Type': 'application/json' } },
             );
         });
-        const decryptMessages = vi.fn(async (messages: SessionMessageV1[]) =>
+        const decryptMessages = vi.fn(async (messages: SessionMessagePageRowV1[]) =>
             messages.map((message) => buildTextContent(message)),
         );
         const applyMessages = vi.fn<(sessionId: string, messages: NormalizedMessage[]) => void>();
@@ -285,7 +285,7 @@ describe('fetchAndApplyTargetWindowMessages', () => {
                 { status: 200, headers: { 'Content-Type': 'application/json' } },
             );
         });
-        const decryptMessages = vi.fn(async (messages: SessionMessageV1[]) =>
+        const decryptMessages = vi.fn(async (messages: SessionMessagePageRowV1[]) =>
             messages.map((message) => buildTextContent(message)),
         );
         const sessionReceivedMessages = new Map<string, Map<string, number>>();
@@ -339,7 +339,7 @@ describe('fetchAndApplyTargetWindowMessages', () => {
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
         ));
-        const decryptMessages = vi.fn(async (messages: SessionMessageV1[]) =>
+        const decryptMessages = vi.fn(async (messages: SessionMessagePageRowV1[]) =>
             messages.map((message) => (message.id === 'target' ? null : buildTextContent(message))),
         );
         const encryption = { decryptMessages };
@@ -566,7 +566,7 @@ describe('fetchAndApplyTargetWindowMessages', () => {
             direction: 'older',
             limit: 2,
             scope: 'main',
-            getSessionEncryption: sessionEncryptionGetter({ decryptMessages: vi.fn(async (messages: SessionMessageV1[]) => messages.map(buildTextContent)) }),
+            getSessionEncryption: sessionEncryptionGetter({ decryptMessages: vi.fn(async (messages: SessionMessagePageRowV1[]) => messages.map(buildTextContent)) }),
             request,
             sessionReceivedMessages: new Map<string, Map<string, number>>(),
             applyMessages: vi.fn(),
@@ -633,7 +633,7 @@ describe('fetchAndApplyTargetWindowMessages', () => {
             direction: 'newer',
             limit: 2,
             scope: 'main',
-            getSessionEncryption: sessionEncryptionGetter({ decryptMessages: vi.fn(async (messages: SessionMessageV1[]) => messages.map(buildTextContent)) }),
+            getSessionEncryption: sessionEncryptionGetter({ decryptMessages: vi.fn(async (messages: SessionMessagePageRowV1[]) => messages.map(buildTextContent)) }),
             isRouteMessageIdLoaded: (routeMessageId) => routeMessageId === 'server:target',
             request,
             sessionReceivedMessages: new Map<string, Map<string, number>>(),
@@ -1076,7 +1076,7 @@ describe('F1: cursor seed guards (wrong-window cursor isolation)', () => {
             direction: 'older',
             limit: 2,
             scope: 'main',
-            getSessionEncryption: sessionEncryptionGetter({ decryptMessages: vi.fn(async (messages: SessionMessageV1[]) => messages.map(buildTextContent)) }),
+            getSessionEncryption: sessionEncryptionGetter({ decryptMessages: vi.fn(async (messages: SessionMessagePageRowV1[]) => messages.map(buildTextContent)) }),
             request,
             sessionReceivedMessages: new Map<string, Map<string, number>>(),
             applyMessages: vi.fn(),

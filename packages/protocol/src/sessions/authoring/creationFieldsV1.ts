@@ -19,6 +19,8 @@ export const SessionAuthoringCheckoutCreationDraftV1Schema = lazyZodSchema(() =>
   branchMode: z.optional(z.enum(['new', 'existing'])),
   /** Comes from a saved choice, not from this start: the Machine gives it a name of its own, and a folder without Git starts as it is. */
   automatic: z.optional(z.literal(true)),
+  /** Fix asked for this worktree: without it the start is refused, never moved to the folder. */
+  required: z.optional(z.literal(true)),
 }));
 
 export type SessionAuthoringCheckoutCreationDraftV1 = z.infer<

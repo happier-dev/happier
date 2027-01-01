@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -141,9 +142,11 @@ func diskReadMetadata(path string, _ ...map[string]diskMetadata) (diskMetadata, 
 	return diskLinuxMetadata(stat, fsType), nil
 }
 func diskSetBackgroundPriority() error {
-	niceErr := unix.Setpriority(unix.PRIO_PROCESS, 0, 19)
-	_, _, ioErr := unix.Syscall(unix.SYS_IOPRIO_SET, 1, 0, 3<<13)
-	if niceErr != nil {
+	// Linux sets both priorities per thread. Update the pure-Go helper's
+	// existing threads so future threads also inherit the background priorities.
+	_, _, niceErr := syscall.AllThreadsSyscall(unix.SYS_SETPRIORITY, unix.PRIO_PROCESS, 0, 19)
+	_, _, ioErr := syscall.AllThreadsSyscall(unix.SYS_IOPRIO_SET, 1, 0, 3<<13)
+	if niceErr != 0 {
 		return niceErr
 	}
 	if ioErr != 0 {

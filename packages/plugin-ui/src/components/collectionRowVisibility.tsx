@@ -53,8 +53,9 @@ export function CollectionRowVisibility(props: Readonly<{
     if (typeof IntersectionObserver !== 'function' || !(node instanceof Element)) return;
     // The viewport root includes clipping by every ancestor, including a containing page scroller.
     const observer = new IntersectionObserver(entries => {
-      const entry = entries.find(entry => entry.target === node);
-      if (entry) setVisible(entry.isIntersecting);
+      // This observer has one target. A delivery can include several updates for it, in queue order.
+      const entry = entries[entries.length - 1];
+      if (entry?.target === node) setVisible(entry.isIntersecting);
     });
     observer.observe(node);
     return () => observer.disconnect();

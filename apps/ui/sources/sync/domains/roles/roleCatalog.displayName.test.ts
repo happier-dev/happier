@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 
+import { lockedArtifactLine, presentArtifactGone, presentArtifactWaitingForAccess } from '@/components/artifacts/presentLockedArtifact';
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 
 import {
@@ -55,7 +56,7 @@ describe('a role as people read it', () => {
     expect(findRoleDisplayName(accountRoleId)).toBeNull();
   });
 
-  it('says the catalog is reading, or that the role is gone, instead of the id', () => {
+  it('says the catalog is reading, or what keeps the role from this person, instead of the id', () => {
     expect(
       resolveRoleDisplayName(accountRoleId, [], {
         entry: null,
@@ -67,7 +68,15 @@ describe('a role as people read it', () => {
         entry: null,
         status: 'ready',
       }),
-    ).toBe(t('roles.rail.unavailableRole'));
+    ).toBe(lockedArtifactLine({ title: t('roles.rail.title'), hint: presentArtifactGone().hint }));
+    // Shared with this person, but its key has not arrived: it is neither deleted nor unshared.
+    expect(
+      resolveRoleDisplayName(accountRoleId, [], {
+        entry: null,
+        status: 'ready',
+        lockedArtifactIds: [accountRoleId],
+      }),
+    ).toBe(lockedArtifactLine({ title: t('roles.rail.title'), hint: presentArtifactWaitingForAccess().title }));
     expect(
       resolveRoleDisplayName(accountRoleId, [], {
         entry: null,

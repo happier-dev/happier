@@ -1,3 +1,4 @@
+import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import type { DaemonStartupSource } from '@/daemon/ownership/daemonOwnershipMetadata';
@@ -6,7 +7,7 @@ import { resolveDaemonServiceLaunchdLabel, type DaemonServiceTargetMode } from '
 
 export type DaemonTakeoverDecision =
   | Readonly<{ kind: 'ok' }>
-  | Readonly<{ kind: 'conflict'; owner: CurrentDaemonOwner }>
+  | Readonly<{ kind: 'conflict'; owner: CurrentDaemonOwner; reason?: 'protected-release-owner' }>
   | Readonly<{ kind: 'manual-owner-takeover'; owner: CurrentDaemonOwner }>
   | Readonly<{ kind: 'manual-owner-replace'; owner: CurrentDaemonOwner }>
   /** A pinned service starting while the default-following daemon serves its server: stop it. */
@@ -41,9 +42,27 @@ function isDefaultFollowingServiceOwnerYieldingToPinned(params: Readonly<{
     );
 }
 
+function isOlderReleaseLine(owner: CurrentDaemonOwner): boolean {
+  const currentLine = /^v?(\d+\.\d+)\./.exec(owner.currentCliVersion)?.[1];
+  return currentLine !== undefined && compareSemVer(owner.state.startedWithCliVersion, `${currentLine}.0-0`) === -1;
+}
+
+function isOwnDevelopmentOwner(owner: CurrentDaemonOwner): boolean {
+  return owner.releaseChannelMatches
+    && (owner.currentPublicReleaseChannel === 'alpha' || owner.currentPublicReleaseChannel === 'dev');
+}
+
+function protectsReleaseOwner(owner: CurrentDaemonOwner): boolean {
+  return owner.currentPublicReleaseChannel !== 'stable'
+    && !isOwnDevelopmentOwner(owner)
+    && (isOlderReleaseLine(owner)
+      || (owner.currentPublicReleaseChannel === 'dev' && owner.state.startedWithPublicReleaseChannel === 'stable'));
+}
+
 function canImplicitlyReplaceConflictingManualOwner(
   owner: CurrentDaemonOwner,
   startupSource: DaemonStartupSource,
+  requireForegroundAdmission: boolean,
 ): boolean {
   if (startupSource !== 'manual' && startupSource !== 'self-restart') {
     return false;
@@ -55,6 +74,13 @@ function canImplicitlyReplaceConflictingManualOwner(
     return false;
   }
 
+  if (requireForegroundAdmission) {
+    // Foreground admission first shipped on the 0.3 line, including its prereleases.
+    // Older releases didn't record how they were started; such a daemon can belong to a service.
+    return owner.serviceManaged === false && owner.startupSource !== 'unknown'
+      && (compareSemVer(owner.state.startedWithCliVersion, '0.3.0-0') === -1
+        || (isOwnDevelopmentOwner(owner) && compareSemVer(owner.state.startedWithCliVersion, owner.currentCliVersion) === -1));
+  }
   return !owner.versionMatches || !owner.releaseChannelMatches;
 }
 
@@ -62,29 +88,37 @@ export function resolveDaemonTakeoverDecision(params: Readonly<{
   ownership: DaemonOwnerEvaluation;
   takeoverRequested: boolean;
   startupSource: DaemonStartupSource;
+  intent?: 'session-autostart' | 'daemon-restart';
   /** The starting daemon's own service shape; `null`/absent for any daemon a service did not start. */
   serviceTargetMode?: DaemonServiceTargetMode | null;
 }>): DaemonTakeoverDecision {
-  if (params.ownership.kind !== 'none' && isDefaultFollowingServiceOwnerYieldingToPinned({
-    owner: params.ownership.owner,
+  if (params.ownership.kind === 'none') return { kind: 'ok' };
+
+  const { owner } = params.ownership;
+  const explicitTakeoverAllowed = params.intent === 'daemon-restart'
+    ? owner.serviceManaged === false
+    : owner.serviceManaged !== true;
+  const explicitTakeover = params.ownership.kind === 'conflict' && params.takeoverRequested && explicitTakeoverAllowed;
+  if (protectsReleaseOwner(owner)) {
+    return explicitTakeover
+      ? { kind: 'manual-owner-takeover', owner }
+      : { kind: 'conflict', owner, reason: 'protected-release-owner' };
+  }
+  if (isDefaultFollowingServiceOwnerYieldingToPinned({
+    owner,
     startupSource: params.startupSource,
     serviceTargetMode: params.serviceTargetMode ?? null,
   })) {
-    return { kind: 'default-following-owner-yield', owner: params.ownership.owner };
+    return { kind: 'default-following-owner-yield', owner };
   }
-  if (params.ownership.kind === 'none' || params.ownership.kind === 'compatible') {
-    return { kind: 'ok' };
+  if (params.ownership.kind === 'compatible') return { kind: 'ok' };
+  if (explicitTakeover) return { kind: 'manual-owner-takeover', owner };
+
+  if (canImplicitlyReplaceConflictingManualOwner(owner, params.startupSource, params.intent !== undefined)) {
+    return { kind: 'manual-owner-replace', owner };
   }
 
-  if (params.takeoverRequested && params.ownership.owner.serviceManaged !== true) {
-    return { kind: 'manual-owner-takeover', owner: params.ownership.owner };
-  }
-
-  if (canImplicitlyReplaceConflictingManualOwner(params.ownership.owner, params.startupSource)) {
-    return { kind: 'manual-owner-replace', owner: params.ownership.owner };
-  }
-
-  return { kind: 'conflict', owner: params.ownership.owner };
+  return { kind: 'conflict', owner };
 }
 
 function describeTakeoverAction(action: 'start' | 'start-sync' | 'restart'): string {

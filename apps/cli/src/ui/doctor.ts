@@ -8,6 +8,8 @@
 import chalk from 'chalk'
 import { banner, createStepPrinter, sectionTitle } from '@happier-dev/cli-common/output'
 import { configuration } from '@/configuration'
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl'
+import { OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient'
 import { readSettings } from '@/persistence'
 import { inspectDaemonRunningStateAndCleanupStaleState } from '@/daemon/controlClient'
 import { readDaemonProcessesForDoctor } from '@/daemon/doctor'
@@ -29,7 +31,7 @@ import {
 } from '@/ui/doctorRuntimeDiagnostics'
 import { renderDoctorHappierRuntimeInventory } from '@/ui/doctorRuntimeInventory'
 import { unregisteredMachineMessage } from '@/daemon/controlClientCore'
-import { formatPublishedDaemonHomeRoute, readPublishedDaemonHomeRoute } from '@/daemon/homeRouteStatus'
+import { formatPublishedDaemonHomeRoute, readPublishedDaemonHomeRoute, readUnregisteredHomeCompatibility } from '@/daemon/homeRouteStatus'
 import {
     redactDaemonStateForDisplay,
     redactDoctorDiagnosticText,
@@ -212,6 +214,8 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
     try {
         const inspection = await inspectDaemonRunningStateAndCleanupStaleState();
         const state = 'state' in inspection ? inspection.state : await readDaemonState();
+        const homeRoute = inspection.status === 'starting' || inspection.status === 'running'
+            ? readPublishedDaemonHomeRoute(state?.homeRoute) : undefined;
 
         if (inspection.status === 'running') {
             const state = inspection.state;
@@ -235,10 +239,15 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
             if (state.httpPort) {
                 console.log(`  HTTP Port: ${state.httpPort}`);
             }
+            const registrationBlocker = inspection.machineControlReady === false
+                ? await readUnregisteredHomeCompatibility({
+                    serverUrl: resolveServerHttpBaseUrl(), authenticated: auth?.authenticated ?? readiness?.authenticated ?? false,
+                    homeRoute, signInRefusal: readiness?.machineRegistrationReason,
+                }) : undefined;
             console.log(`  Machine RPCs: ${inspection.machineControlReady === true
                 ? chalk.green('registered')
                 : inspection.machineControlReady === false
-                    ? chalk.red(unregisteredMachineMessage)
+                    ? chalk.red(registrationBlocker ? OLDER_HOME_MESSAGE : unregisteredMachineMessage)
                     : chalk.gray('(unknown — readiness unconfirmed)')}`);
         } else if (inspection.status === 'starting') {
             console.log(chalk.yellow('⚠️  Daemon is starting or control status is unknown'));
@@ -249,10 +258,7 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
             console.log(chalk.red('❌ Daemon is not running'));
         }
 
-        if (state && (inspection.status === 'starting' || inspection.status === 'running')) {
-            const homeRoute = readPublishedDaemonHomeRoute(state.homeRoute);
-            if (homeRoute) console.log(`  Home connection: ${await formatPublishedDaemonHomeRoute(homeRoute)}`);
-        }
+        if (homeRoute) console.log(`  Home connection: ${await formatPublishedDaemonHomeRoute(homeRoute)}`);
 
         // Show daemon state file
         if (state) {

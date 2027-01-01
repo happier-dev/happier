@@ -6,7 +6,19 @@ import { t } from '@/text';
 import { isTerminalWorkflowRunState, type WorkStatusInput } from './resolveWorkStatusTone';
 
 export type WorkflowRunWorkStatusSummary = Pick<WorkflowRunSummaryV1, 'state'> & Partial<Pick<WorkflowRunSummaryV1,
-    'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired' | 'startWaitReason' | 'heldStep' | 'hasFailedSteps' | 'errorCode'>>;
+    'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired' | 'startWaitReason' | 'heldStep' | 'hasFailedSteps' | 'errorCode' | 'origin' | 'wasTaken'>>;
+/** The date a schedule started this Run for. */
+export function readScheduleDate(summary: Partial<Pick<WorkflowRunSummaryV1, 'origin'>>): number | null {
+    const cause = summary.origin?.kind === 'automation' ? summary.origin.cause : undefined;
+    return cause?.kind === 'trigger' && cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : null;
+}
+
+/** A schedule date a person stopped before a computer took it. */
+export function isSkippedScheduleDate(summary: WorkflowRunWorkStatusSummary): boolean {
+    return summary.state === 'cancelled' && readScheduleDate(summary) !== null
+        && summary.wasTaken === false && summary.errorCode == null;
+}
+
 export type WorkflowRunWorkStatusFacts = Extract<WorkStatusInput, { kind: 'workflow_run' }>['facts'];
 
 export type WorkflowRunWorkStatusContext = Pick<WorkflowRunWorkStatusFacts,
@@ -31,6 +43,11 @@ export function presentWorkflowRunMachineWait(state: WorkflowRunWorkStatusSummar
         : machine.name ? t('workflows.run.waitsForMachineOnline', { machine: machine.name }) : null;
 }
 
+/** A Run that ended without failing itself, done or with nothing to do, still says that some of its steps failed. */
+export function workflowRunEndShowsFailedSteps(state: WorkflowRunSummaryV1['state']): boolean {
+    return state === 'succeeded' || state === 'skipped';
+}
+
 /** Normalize already-admitted Run facts; failure identity and attention stay with the Run owner. */
 export function readWorkflowRunWorkStatusFacts(
     summary: WorkflowRunWorkStatusSummary,
@@ -47,7 +64,7 @@ export function readWorkflowRunWorkStatusFacts(
         : state === 'waiting_for_review' || summary.heldStep
             ? t('workflows.runState.waiting_for_review') : t('workStatus.buckets.needs_you')) : undefined;
     // A test Run says what its tests know: nothing yet when their setup stopped them, never that the Run broke.
-    const outcome = summary.hasFailedSteps && state === 'succeeded' ? 'completed_with_failures'
+    const outcome = summary.hasFailedSteps && workflowRunEndShowsFailedSteps(state) ? 'completed_with_failures'
         : state === 'failed' && isWorkflowNotSetUpCodeV1(summary.errorCode) ? 'not_set_up' : context.outcome;
     const testWord = state !== 'failed' ? undefined : outcome === 'not_set_up' ? t('workflowSuites.word.notSetUp')
         : summary.errorCode === WORKFLOW_TESTS_FAILED ? t('workflowSuites.word.testsFailed') : undefined;
@@ -58,12 +75,13 @@ export function readWorkflowRunWorkStatusFacts(
         failureUnseen: summary.failureUnseen,
         invocationAttentionRequired: summary.invocationAttentionRequired,
         heldStep: summary.heldStep,
+        startWaitReason: summary.startWaitReason,
         inAttentionWindow,
         outcome,
-        word: context.word ?? (outcome === 'completed_with_failures' ? t('workflows.runState.completed_with_failures') : undefined) ?? testWord ?? attentionWord
+        word: context.word ?? (isSkippedScheduleDate(summary) ? t('workflows.runState.skipped') : undefined) ?? (outcome === 'completed_with_failures' ? t('workflows.runState.completed_with_failures') : undefined) ?? testWord ?? attentionWord
             ?? presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
                 namePending: context.machineNamePending, start: context.computerStart }, summary.startWaitReason)
-            // Parked outside the attention window: a date ends the wait, and nobody is asked.
-            ?? (state === 'waiting_for_review' ? t('workStatus.words.waiting') : t(`workflows.runState.${state}`)),
+            // Parked outside the attention window, a date ends the wait and nobody is asked; a full computer may have a name this person can't read.
+            ?? (state === 'waiting_for_review' || (state === 'running' && summary.startWaitReason) ? t('workStatus.words.waiting') : t(`workflows.runState.${state}`)),
     };
 }

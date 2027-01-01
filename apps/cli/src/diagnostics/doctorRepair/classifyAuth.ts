@@ -72,6 +72,7 @@ export function classifyAuth(params: Readonly<{
         kind: 'machine_not_registered_for_profile',
         severity: 'info',
         autoApplyWithoutPrompt: false,
+        ...(active.registrationBlocker ? { registrationBlocker: active.registrationBlocker } : {}),
         serverId: active.serverId,
         serverName: active.serverName,
         serverUrl: active.serverUrl,

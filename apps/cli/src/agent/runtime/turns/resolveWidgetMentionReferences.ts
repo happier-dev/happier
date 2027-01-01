@@ -1,4 +1,6 @@
-import { isSameWidgetDefinitionV1, parseWidgetInstanceRefKeyV1, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
+import { WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets/actionsV1';
+import { isSameWidgetDefinitionV1 } from '@happier-dev/protocol/widgets/builtinWidgetDescriptorV1';
+import { parseWidgetInstanceRefKeyV1 } from '@happier-dev/protocol/widgets/widgetSurfaceRefV1';
 import { stableDiagnosticCode } from '@/agent/runtime/stableDiagnosticCode';
 
 export type WidgetMentionReference = Readonly<{ ref: string; opaque: string }>;

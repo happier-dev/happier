@@ -60,6 +60,8 @@ export type CodeEditorAccessoryBarProps = Readonly<{
    * once the server can answer them (P7-R20, P7-R26); without it the row stays as it was.
    */
   languageIntelligence?: Pick<CodeIntelligenceController, 'getSnapshot' | 'subscribe'> & Partial<Pick<CodeIntelligenceController, 'nextEditSuggestions'>> | null;
+  /** The editor's quiet status line (AI suggestions), at the head of its foot. */
+  status?: React.ReactNode;
   testID?: string;
 }>;
 
@@ -161,6 +163,7 @@ export const CodeEditorAccessoryBar = React.memo(
         keyboardSticky={props.keyboardSticky}
         testID={testID}
         accessibilityLabel={t('files.editing.editorKeys')}
+        status={props.status}
         above={<EditorSignatureStrip help={signature} testID={`${testID}-signature`} />}
         leading={<EditorAccessoryHideKeyboardKey testID={testID} />}
         trailing={

@@ -1,4 +1,4 @@
-import { scmComparisonSourceSupportsCommitPlan } from '@happier-dev/protocol/scm/comparison';
+import { scmComparisonSourceSupportsCommitPlan, type ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import type { ScmComparisonCaptureInput } from '@happier-dev/protocol/scm/diffSummary';
 import { addCommitSelectionRenameSources, isAtomicCommitStrategy, normalizeCommitSelectionPaths, type ScmCommitStrategy } from '@/scm/settings/commitStrategy';
 import type { ScmCommitSelectionPatch, ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
@@ -14,6 +14,11 @@ import {
     type SessionScmReviewComparison,
 } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { t } from '@/text';
+
+export function describeCapturedInventoryUnavailable(inventory: ScmComparison['inventory']): string {
+    return inventory.unavailableCode === 'turn_checkpoint_unavailable' ? t('files.checkpointUnavailable')
+        : inventory.reasons.join(' · ') || t('hunkReview.noticeUnavailable');
+}
 
 /**
  * What the Files view draws for a comparison. The comparison (from the link or the scope picker) is

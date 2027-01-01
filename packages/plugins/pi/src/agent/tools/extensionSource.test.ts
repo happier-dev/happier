@@ -15,6 +15,77 @@ import {
 import { preparePiHappierToolsExtension } from './assets.js';
 
 describe('Pi Happier tools extension', () => {
+  it.each([
+    {
+      label: 'the previously selected tools in a resumed conversation',
+      active: ['read', 'grep', 'find', 'ls', 'mcp_file'],
+      settings: {},
+      beforeRestriction: ['read', 'edit'],
+      expected: ['read', 'edit', 'mcp_file'],
+    },
+    {
+      label: 'Pi settings for a conversation opened with a restriction',
+      active: ['read', 'grep', 'find', 'ls'],
+      settings: { defaultTools: ['read', 'write'] },
+      expected: ['read', 'write'],
+    },
+    {
+      label: 'Pi settings with modifiers for a conversation opened with a restriction',
+      active: ['read', 'grep', 'find', 'ls'],
+      settings: { defaultTools: ['-bash', '+grep'] },
+      expected: ['read', 'edit', 'write', 'grep'],
+    },
+    {
+      label: 'the native defaults for a conversation opened with a restriction',
+      active: ['read', 'grep', 'find', 'ls', 'mcp_file'],
+      settings: {},
+      expected: ['read', 'bash', 'edit', 'write', 'mcp_file'],
+    },
+    {
+      label: 'an exact read-only selection made in Pi settings',
+      active: ['read', 'grep', 'find', 'ls', 'mcp_file'],
+      settings: { defaultTools: ['read', 'grep', 'find', 'ls'] },
+      beforeRestriction: ['read', 'bash', 'write'],
+      expected: ['read', 'grep', 'find', 'ls', 'mcp_file'],
+    },
+    {
+      label: 'a different selection made in Pi',
+      active: ['read', 'grep', 'find', 'mcp_file'],
+      settings: {},
+      expected: ['read', 'grep', 'find', 'mcp_file'],
+    },
+  ])('uses $label', async ({ active, settings, beforeRestriction, expected }) => {
+    const prepared = await preparePiHappierToolsExtension({ directory: '/workspace' });
+    try {
+      const extension = await import(pathToFileURL(prepared.extensionPath).href);
+      const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+      const selected = new Set(active);
+      const toolEntries = (names: readonly string[]) => names.map(name => ({ name }));
+      const previous = beforeRestriction && {
+        type: 'message', message: { role: 'system', toolsAdded: toolEntries(beforeRestriction) },
+      };
+      const leaf = {
+        type: 'message', parentId: previous ? 'previous' : null,
+        message: { role: 'system', toolsAdded: toolEntries(active.filter(name => !beforeRestriction?.includes(name))),
+          toolsRemoved: toolEntries(beforeRestriction?.filter(name => !selected.has(name)) ?? []) },
+      };
+      const builtins = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
+      extension.default({
+        registerFlag() {}, registerCommand() {}, registerTool() {},
+        getFlag: () => prepared.configPath,
+        getSettings: () => settings,
+        getAllTools: () => builtins.map(name => ({ name, sourceInfo: { source: 'builtin' } })),
+        getActiveTools: () => [...selected],
+        setActiveTools(names: string[]) { selected.clear(); names.forEach(name => selected.add(name)); },
+        on(name: string, handler: (event: unknown, ctx: unknown) => unknown) { handlers.set(name, handler); },
+      });
+      await handlers.get('session_start')?.({}, {
+        sessionManager: { getLeafEntry: () => leaf, getEntry: () => previous },
+      });
+      expect([...selected].sort()).toEqual([...expected].sort());
+    } finally { await prepared.dispose(); }
+  });
+
   it('inherits the admitted private context reference into the bridge child while preserving call JSON and cwd', async () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-pi-tools-inherited-context-'));
     // Generated native ESM is outside Vitest's module graph; observe its real OS adapter.

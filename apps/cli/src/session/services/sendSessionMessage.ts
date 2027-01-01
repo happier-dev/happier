@@ -1,12 +1,16 @@
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isRpcMachineAdmissionUnavailable, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SESSION_COMPUTER_OFFLINE_MESSAGE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import type { SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1,
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1,
   type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { isActiveLatestTurnStatus } from '@/api/session/sessionTurnStatusSnapshot';
+import { readSessionAgentState } from '@/session/actions/cliActionDeps/sessionStateReaders';
 import { isApiTokenGrantRestrictedV1, isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -39,13 +43,14 @@ import type { ProviderErrorV1, SessionInputRequest, SessionMessageProvenance, Se
 import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isPreDispatchInputRejectionCodeV1, SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE, SessionInputAdmissionRejectionCodeV1Schema, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import { ExecutionRunGetResponseSchema, ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readExecutionRunInputRefusal, type ExecutionRunInputRefusal } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionTurnWorkflowInvocationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionInputForgeEvidenceMetaV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { readWorkflowSessionInputPermissionRefusalV2, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { projectSessionMessageTurnFailureV1, readWorkflowSessionInputPermissionRefusalV2, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readAuthenticationStatus, readHttpStatus } from '@/api/client/httpStatusError';
@@ -54,7 +59,7 @@ import { SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, SESSION_MODEL_CHOICE_BY_OWNER
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionMessageRefV1Schema, type SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import { EXECUTION_RUN_REPLY_REFUSALS_META_KEY, readExecutionRunReplyRefusal } from '@/agent/runtime/bridges/executionRun/messages/sessionMessageReply';
-import { SessionPendingSendToolOutcomeV1Schema, type SessionPendingSendToolOutcomeV1, type SessionMessageReplyMutationResultV1, type SessionMessageReplyOutcomeV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { bindPeerSessionReturn, PEER_SESSION_RETURN_BINDING_META_KEY, replyDestination, SessionPendingSendToolOutcomeV1Schema, type SessionMessageReplyAdmissionV1, type SessionPendingSendToolOutcomeV1, type SessionMessageReplyMutationResultV1, type SessionMessageReplyOutcomeV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SESSION_OPEN_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readHappierActionToolResultCandidates } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
@@ -70,6 +75,7 @@ import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/s
 
 import { fetchEncryptedTranscriptPageAfterSeq } from '@/api/session/fetchEncryptedTranscriptWindow';
 import { readAxiosResponseErrorCode, readHttpAdmissionRejectionCode } from '@/api/client/readAxiosResponseErrorCode';
+import { isProvenPreDispatchConnectionFailure } from '@/api/client/classifyServerEndpointError';
 import type { prepareOriginalAccountPendingSessionResume } from '@/api/externalActionExecutionAuthorization';
 import { readSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import {
@@ -89,7 +95,7 @@ import {
   waitForTranscriptEncryptedMessageByLocalId,
   type TranscriptMessageLookupResult,
 } from '@/api/session/transcriptMessageLookup';
-import { isMachineCliSignIn, type StoredCredentials } from '@/persistence';
+import { isMachineCliSignIn, readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -136,7 +142,7 @@ import {
 } from '@happier-dev/session-core/transcript';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { readParticipantTeamMessage, readParticipantTeamMessageTool } from './participantTeamMessage';
-import { resolveSessionTransportContext, type ResolvedSessionTransportTarget, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
+import { hasOwnBoundSessionResultKey, resolveSessionTransportContext, type ResolvedSessionTransportTarget, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
 import { isOwnHomeMcpSessionSendV1, rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, readAgentRequestToSharedSession, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
 import { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import { isSessionNamedByHeldWorkflowStart, readSessionOwnerMetadata } from '@/daemon/workflows/heldWorkflowStepSession';
@@ -146,7 +152,7 @@ import {
   type SessionMessageModelSelectionInput,
 } from './resolveSessionMessageModel';
 import { requestInactiveSessionResume, type InactiveSessionResumeResult } from './requestInactiveSessionResume';
-import { isSessionDataKeyNamedByOwner, readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
+import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
 import { describeUnattendedSessionStartRefusal, prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
 import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
 import { buildImmutableSessionInputEqualityEnvelopeV1 } from './sessionInputEqualityEnvelope';
@@ -225,6 +231,8 @@ export type WaitForSessionInputResult =
         | Extract<SessionMessageReplyMutationResultV1, { ok: false }>['error']
         | 'result_read_failed';
       candidates?: string[];
+      /** Receipt observed before the reply wait ended. */
+      inputMessageRef?: SessionMessageRefV1;
       /** The typed cause of an observation that could not be read, such as an ended Home reply wait. */
       failureCause?: ActionFailureCauseV1;
     }>;
@@ -232,7 +240,7 @@ export type WaitForSessionInputResult =
 export type WaitForSessionInputReplyResult = Exclude<WaitForSessionInputResult, { ok: true }> | Readonly<{
   ok: true; sessionId: string; localId: string; inputMessageRef?: SessionMessageRefV1;
   result: Exclude<SessionInputResultV1, { kind: 'failed' }>
-    | (Extract<SessionInputResultV1, { kind: 'failed' }> & Readonly<{ partialText?: string }>)
+    | (Extract<SessionInputResultV1, { kind: 'failed' }> & Readonly<{ partialText?: string; firstAssistantText?: string }>)
     | Readonly<{ kind: 'fulfilled'; outcome: SessionMessageReplyOutcomeV1 }>;
   blockedSend?: Extract<SendSessionMessageResult, { ok: false }>;
   blockedReason?: PendingQueueDeliveryBlockedReason;
@@ -264,6 +272,8 @@ export type WaitForSessionInputResultParams = Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   /** Canonical ask waits on this original input's immutable fulfillment, not just text. */
   observeReply?: boolean;
+  /** Workflow report materialization may need the first answer of a failed turn. */
+  includeFirstAssistantText?: true;
   observePublisherLoss?: boolean;
   observePendingSendToolOutcome?: boolean;
   includeStartupFailureMessage?: boolean;
@@ -312,6 +322,7 @@ export type WaitForSessionInputResultParams = Readonly<{
 );
 
 type SendSessionMessageParams = Readonly<{
+  onUnconfirmedAdmissionError?: (error: unknown) => void;
   /** Verified host-only root proof; never read from authored message metadata. */
   callerInputAuthorization?: import('@happier-dev/protocol').ExternalActionExecutionAuthorizationV1;
   credentials: StoredCredentials;
@@ -333,6 +344,8 @@ type SendSessionMessageParams = Readonly<{
   targetRunsHere?: Readonly<{ stoppedByPerson: boolean }>;
   /** This approval result may only be sealed to the asking Session's owner-bound key. */
   requireOwnBoundResultKey?: true;
+  /** Host-only constraint for input derived from an encrypted source. */
+  requiresEncryptedTarget?: boolean;
   /** Content authority already bound to the exact hosting Session. */
   exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
   /**
@@ -494,20 +507,19 @@ function readHttpMachineReachDenial(error: unknown) {
 function readHttpAdmissionFailureCause(error: unknown) {
   const response = error && typeof error === 'object' && 'response' in error ? error.response : undefined;
   const data = response && typeof response === 'object' && 'data' in response ? response.data : undefined;
-  const failure = ActionFailureCauseV1Schema.safeParse(data && typeof data === 'object' && 'failureCause' in data
+  const failure = ActionFailureCauseV1AnswerSchema.safeParse(data && typeof data === 'object' && 'failureCause' in data
     ? data.failureCause : undefined);
   return failure.success ? failure.data : undefined;
 }
 
-function isExactRequestedActionConflictHttpResponse(error: unknown): boolean {
+function isRequestedActionConflictHttpResponse(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const response = (error as { response?: unknown }).response;
   if (!response || typeof response !== 'object') return false;
   const data = (response as { data?: unknown }).data;
   if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
   const record = data as Record<string, unknown>;
-  return Object.keys(record).length === 1
-    && record.error === 'requested-action-conflict';
+  return record.error === 'requested-action-conflict' && !('code' in record);
 }
 
 function readProvenPreWriteHttpAdmissionRejectionCode(
@@ -519,7 +531,7 @@ function readProvenPreWriteHttpAdmissionRejectionCode(
   if (status === 401 || status === 403) return exactCode ?? 'session_input_unauthorized';
   if (status === 404) return exactCode ?? 'session_input_target_unavailable';
   if (status === 405 || status === 501) return exactCode;
-  if (status === 409 && isExactRequestedActionConflictHttpResponse(error)) {
+  if (status === 409 && isRequestedActionConflictHttpResponse(error)) {
     return 'session_input_idempotency_conflict';
   }
   return null;
@@ -726,17 +738,6 @@ function projectBlockedPromptDeliveryAdmissionResult(reason: PendingQueueDeliver
     : { status: 'rejected', code: rejection.data };
 }
 
-export function projectTurnFailureSettlement(
-  failure: Readonly<{ kind: 'cancelled' }> | Readonly<{ kind: 'failed'; runtimeIssueV1?: SessionRuntimeIssueV1 }>,
-  localId: string,
-): Extract<SessionMessageSendResultV1, { status: 'failed' | 'cancelled' }> {
-  if (failure.kind === 'cancelled') return { status: 'cancelled', localId, code: 'session_input_turn_cancelled' };
-  return {
-    status: 'failed', localId, code: 'session_input_turn_failed',
-    ...(failure.runtimeIssueV1 ? { runtimeIssueV1: failure.runtimeIssueV1 } : {}),
-  };
-}
-
 function projectBlockedPromptDelivery(
   delivery: Extract<CurrentPromptDeliveryOutcome, { kind: 'blocked' }>,
   localId: string,
@@ -758,7 +759,7 @@ function projectBlockedPromptDelivery(
     message,
     admissionResult,
     ...(settlementIssue ? {
-      settlementResult: projectTurnFailureSettlement({ kind: 'failed', runtimeIssueV1: settlementIssue }, localId),
+      settlementResult: projectSessionMessageTurnFailureV1({ kind: 'failed', runtimeIssueV1: settlementIssue }, localId),
     } : {}),
   };
   return { result, sendResult };
@@ -783,6 +784,16 @@ export function refuseFinishedExecutionRunInput(localId: string, errorCode: Exec
   return { ...sendResult, admissionResult: rejectUnavailableSessionInputV1('session.message.pending_delivery', { failureCause: {
     phase: 'session.message.pending_delivery', errorClass: 'Error', errorCode, httpStatus: null,
   } }) };
+}
+
+export class InvalidSessionMessageReplyError extends Error {
+  constructor() {
+    super('Home returned an invalid Session reply');
+  }
+}
+
+function isTerminalReplyReadError(error: unknown): boolean {
+  return error instanceof InvalidSessionMessageReplyError || readReplyWaitAuthorizationRefusal(error) !== undefined;
 }
 
 function readReplyWaitAuthorizationRefusal(error: unknown): 'not_authenticated' | 'credential_scope_denied' | undefined {
@@ -844,7 +855,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
     } catch (error) {
       // Unavailable custody is not completion; the original input remains observable.
       params.signal?.throwIfAborted();
-      if (readReplyWaitAuthorizationRefusal(error)) throw error;
+      if (isTerminalReplyReadError(error)) throw error;
     }
     return undefined;
   };
@@ -954,7 +965,8 @@ async function readStartupFailureTranscriptMessage(params: CliAssistantTurnTrans
         ? decodeTranscriptBody(content)?.text : undefined;
 }
 
-async function readOriginalReplyAnswer(
+/** The exact settled answer of a Session, read by its message id and opened with the Session's own key. */
+export async function readOriginalReplyAnswer(
     params: CliAssistantTurnTranscript, messageId: string, acceptedTurnId: string | undefined,
 ): Promise<AssistantTurnOutcome> {
     const { token, sessionId, sidechainId, ctx, signal, resolveAuthorizationHeaders } = params;
@@ -1227,7 +1239,7 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
             finalAssistantMessageId: outcome.finalAssistantMessageId, ...(outcome.usage ? { usage: outcome.usage } : {}) } : outcome;
         }
       } catch (error) {
-        if (params.reply && readReplyWaitAuthorizationRefusal(error)) throw error;
+        if (params.reply && isTerminalReplyReadError(error)) throw error;
         // An unavailable transcript is not completion. Reobserve on change or reconnect.
       }
       if (!(await events.waitForChange(revision, params))) break;
@@ -1324,7 +1336,7 @@ async function readTargetExecutionRun(params: Readonly<{
   const result = params.readExecutionRun
     ? { ok: true as const, data: await params.readExecutionRun({ ...request, runId: params.runId, crypto: params.crypto }) }
     : await getExecutionRun({ ...params.crypto, ...request, token: params.credentials.token, request: { runId: params.runId } });
-  const parsed = result.ok ? ExecutionRunGetResponseSchema.safeParse(result.data) : null;
+  const parsed = result.ok ? ExecutionRunGetResponseAnswerSchema.safeParse(result.data) : null;
   return parsed?.success ? parsed.data.run : null;
 }
 
@@ -1541,7 +1553,9 @@ function openHomeReplyWaitEventSource(params: Readonly<{
  * input's terminal transcript evidence. It never enqueues or redispatches a
  * prompt, so callers can safely retry after a daemon restart or wait budget.
  */
-export function waitForSessionInputResult(params: WaitForSessionInputResultParams & { observeReply: true }): Promise<WaitForSessionInputReplyResult>;
+export function waitForSessionInputResult(params: WaitForSessionInputResultParams & (
+  { observeReply: true } | { includeStartupFailureMessage: true }
+)): Promise<WaitForSessionInputReplyResult>;
 export function waitForSessionInputResult(params: WaitForSessionInputResultParams): Promise<WaitForSessionInputResult>;
 export async function waitForSessionInputResult(params: WaitForSessionInputResultParams): Promise<WaitForSessionInputReplyResult> {
   const serverId = params.serverId ?? configuration.activeServerId;
@@ -1563,6 +1577,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
   const removed = new AbortController();
   const { signal, dispose } = mergeAbortSignals([params.signal, removed.signal]);
   let events: SessionEventSource | undefined;
+  let inputMessageRef: SessionMessageRefV1 | undefined;
   try {
     const sessionTarget = params.resolvedSessionTarget && params.resolvedSessionTarget.sessionId === params.idOrPrefix
       ? params.resolvedSessionTarget
@@ -1656,7 +1671,13 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       ? await waitForCurrentPromptDelivery({ ...deliveryParams, readReply })
       : await waitForCurrentPromptDelivery(deliveryParams);
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
-    if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
+    if (promptDelivery.kind === 'materialized') {
+      inputMessageRef = SessionMessageRefV1Schema.parse({ kind: 'session',
+        session: { serverId, sessionId: sessionTarget.sessionId }, messageId: promptDelivery.message.id });
+    }
+    if (params.signal?.aborted) {
+      return { ok: false, code: 'cancelled', ...(inputMessageRef ? { inputMessageRef } : {}) };
+    }
     if (promptDelivery.kind === 'rejected') return { ok: false, code: promptDelivery.code };
     if (promptDelivery.kind === 'resume_failed') {
       const { result, sendResult } = projectResumeFailedPromptDelivery(promptDelivery.issue, localId);
@@ -1738,11 +1759,11 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     if (outcome.kind !== 'missing') await observeSettledWorkflowTurn();
     const replyOutcome = originalReply?.status === 'available' ? originalReply.progress.outcome : undefined;
     if (outcome.kind === 'missing') {
-      if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
+      if (params.signal?.aborted) return { ok: false, code: 'cancelled', inputMessageRef };
       const awaitingReply = originalReply?.status === 'available' && !replyOutcome;
       if (observation?.kind !== 'snapshot' && (awaitingReply || params.scope === 'user')
         && acceptedDeadlineMs !== null && Date.now() >= acceptedDeadlineMs) {
-        return { ok: false, code: 'session_reply_timeout' };
+        return { ok: false, code: 'session_reply_timeout', inputMessageRef };
       }
     }
     const acceptedTurnId = originalReply?.status === 'available' ? originalReply.progress.acceptedTurnId : undefined;
@@ -1752,23 +1773,31 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     const startupFailureMessage = params.includeStartupFailureMessage && diagnosticId
       && issue?.failureCause?.phase === 'client_start'
       ? await readStartupFailureTranscriptMessage(completionParams, diagnosticId) : undefined;
+    let result: Extract<WaitForSessionInputReplyResult, { ok: true }>['result'];
+    if (outcome.kind === 'failed') {
+      const { firstAssistantText: _firstAssistantText, ...failure } = outcome;
+      result = params.includeFirstAssistantText ? outcome : failure;
+    } else {
+      result = outcome.kind === 'fulfilled' ? outcome
+        : resultFromAssistantTurnOutcome(outcome.kind === 'pending_send_tool' ? { kind: 'missing' } : outcome,
+          { serverId, sessionId: sessionTarget.sessionId });
+    }
     return {
       ok: true,
       sessionId: sessionTarget.sessionId,
       localId,
       ...(startupFailureMessage ? { startupFailureMessage } : {}),
-      inputMessageRef: SessionMessageRefV1Schema.parse({ kind: 'session',
-        session: { serverId, sessionId: sessionTarget.sessionId }, messageId: promptDelivery.message.id }),
+      inputMessageRef,
       ...(originalReply?.status === 'none' ? { replyObservation: 'no_obligation' as const } : {}),
       ...(replyOutcome ? { replyOutcome } : {}),
       ...(outcome.kind === 'pending_send_tool' ? { pendingSendToolOutcome: outcome.outcome } : {}),
-      result: outcome.kind === 'fulfilled' || outcome.kind === 'failed' ? outcome
-        : resultFromAssistantTurnOutcome(outcome.kind === 'pending_send_tool' ? { kind: 'missing' } : outcome,
-          { serverId, sessionId: sessionTarget.sessionId }),
+      result,
     };
   } catch (error) {
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
-    if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
+    if (params.signal?.aborted) {
+      return { ok: false, code: 'cancelled', ...(inputMessageRef ? { inputMessageRef } : {}) };
+    }
     if (parseActionExecuteFailure(error)) throw error;
     const refusal = params.observeReply ? readReplyWaitAuthorizationRefusal(error) : undefined;
     return { ok: false, code: refusal ?? 'result_read_failed',
@@ -1851,10 +1880,11 @@ export async function sendSessionMessage(
         : {}),
     };
   }
-  if (params.requireOwnBoundResultKey && (sessionTarget.mode !== 'e2ee' || sessionTarget.ctx.encryptionVariant !== 'dataKey'
-    || readSessionAccessProjectionRoleV1(sessionTarget.rawSession) !== 'owner' || sessionTarget.rawSession.dataEncryptionKey == null
-    || !await isSessionDataKeyNamedByOwner({ credential: params.credentials, session: sessionTarget.rawSession,
-      sessionId: sessionTarget.sessionId, dataKey: sessionTarget.ctx.encryptionKey }))) {
+  if (params.requiresEncryptedTarget && sessionTarget.mode === 'plain') {
+    return { ok: false, code: 'content_unavailable', effectAttempted: false,
+      ...(params.inputAdmission ? { admissionResult: rejectedProtectedInputBeforeAdmission('content_unavailable') } : {}) };
+  }
+  if (params.requireOwnBoundResultKey && !await hasOwnBoundSessionResultKey(params.credentials, sessionTarget)) {
     return { ok: false, code: 'content_unavailable', effectAttempted: false };
   }
   if (params.localId !== undefined && readPendingLocalId(params.localId) === null) {
@@ -1985,18 +2015,18 @@ export async function sendSessionMessage(
   } catch {
     return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_invalid' } };
   }
+  const sourceRequest = protectedAdmission?.request;
+  const sourceSessionId = sourceRequest?.sourceSession?.sourceSessionId;
+  const fromAnotherSession = sourceSessionId !== undefined && sourceSessionId !== sessionId;
+  const interSessionSteer = fromAnotherSession && params.requestedAction?.kind === 'steer_now';
   const sessionRole = readSessionAccessProjectionRoleV1(sessionTarget.rawSession);
   const agentRequest = readAgentRequestToSharedSession(sessionTarget.rawSession, protectedAdmission?.request);
-  if (agentRequest?.replyIntent?.mode === 'return') {
-    // A later answer goes to the Session that asked, and this message can't name it.
-    return { ok: false, code: 'session_reply_return_unavailable',
-      message: 'Nothing was sent. A Session of another person can\u2019t send its answer back later. Ask again with reply "wait".' };
-  }
+  const peerReturnSource = agentRequest?.replyIntent?.mode === 'return' ? agentRequest.sourceSession : undefined;
   if (agentRequest) {
     const admission = buildTrustedHostSessionInputAdmissionV1(agentRequest.producer === 'happierMcp' ? 'mcp' : 'agent',
       undefined, agentRequest.permission.requestedPermissionCeiling);
     protectedAdmission = { ...admission, request: { ...admission.request,
-      ...(agentRequest.replyIntent ? { replyIntent: agentRequest.replyIntent } : {}) } };
+      ...(agentRequest.replyIntent?.mode === 'wait' ? { replyIntent: agentRequest.replyIntent } : {}) } };
   }
   const waitsAtHome = params.waitsAtHome || (sessionRole === 'recipient' && executionRunRecipient === undefined
     && isOwnHomeMcpSessionSendV1(params.callerInputAuthorization?.binding));
@@ -2010,6 +2040,19 @@ export async function sendSessionMessage(
       structuredInput: params.messageMeta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1],
     });
   const usesSharedAccountPending = usesAccountPending && sessionRole === 'recipient';
+  if (peerReturnSource && (!usesSharedAccountPending || !params.resolveAuthorizationHeaders)) {
+    return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_unauthorized' } };
+  }
+  const canWaitForCollection = fromAnotherSession && sourceRequest?.v === 1 && executionRunRecipient === undefined
+    && !sourceRequest.replyIntent && !sourceRequest.returnedAnswer && !sourceRequest.followDeliveryV1
+    && !sourceRequest.discussionAddressing && !sourceRequest.sourceSession?.discussionAddressing
+    && params.informationDelivery === undefined && params.executionAuthority !== 'present_user'
+    && !params.recovery && !params.pendingAdmissionMode
+    && (params.requestedAction === undefined || params.requestedAction.kind === 'enqueue'
+      || params.requestedAction.kind === 'steer_if_active')
+    // Account HTTP may carry a mark only when Home sees the signed source Session.
+    && (!usesAccountPending || Boolean(params.resolveAuthorizationHeaders
+      && sourceSessionId === params.callerInputAuthorization?.binding.sessionActionOrigin?.caller.sessionId));
   const requiresMachineAdmission = !usesAccountPending && requiresMachineAdmissionForSessionInput({
     request: protectedAdmission?.request ?? null,
     mode: sessionTarget.mode,
@@ -2074,7 +2117,7 @@ export async function sendSessionMessage(
       request: { ...protectedAdmission.request, actionRequestAttributionV1: attribution } };
   }
   const replyIntent = protectedAdmission?.request.replyIntent;
-  if (replyIntent) {
+  if (replyIntent || peerReturnSource) {
     const { readSessionMessageReplyCapability } = await import('./sessionMessageReply');
     const capability = await readSessionMessageReplyCapability({ credentials: params.credentials, sessionId,
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -2086,7 +2129,7 @@ export async function sendSessionMessage(
     if (capability === 'unsupported') return { ok: false, code: 'unsupported',
         admissionResult: { status: 'rejected', code: 'session_input_target_update_required' } };
   }
-  const replyAdmission = replyIntent ? { ...replyIntent,
+  const replyAdmission: SessionMessageReplyAdmissionV1 | undefined = peerReturnSource ? { mode: 'return' as const, sourceSession: peerReturnSource } : replyIntent ? { ...replyIntent,
     ...(protectedAdmission?.request.discussionAddressing
       ? { discussion: protectedAdmission.request.discussionAddressing } : {}),
     ...(protectedAdmission?.request.v === 2
@@ -2101,9 +2144,13 @@ export async function sendSessionMessage(
   const informationDelivery = params.informationDelivery !== undefined;
   // Exact Execution Runs retain their own lifecycle and turn availability.
   const receiverControlled = executionRunRecipient === undefined
-    && (informationDelivery || senderSessionId !== undefined || discussionAddressing !== undefined);
-  if (receiverControlled && params.requestedAction?.kind === 'steer_now') {
-    // Receiver-controlled delivery may wait for a new turn. An exact steer cannot.
+    && (informationDelivery || senderSessionId !== undefined || discussionAddressing !== undefined || interSessionSteer);
+  if (params.requestedAction?.kind === 'steer_now' && (
+    (receiverControlled && !interSessionSteer)
+    || (executionRunRecipient === undefined && !params.recovery
+      && sessionTarget.rawSession.active === true && isActiveLatestTurnStatus(sessionTarget.rawSession.latestTurnStatus)
+      && readRecord(readSessionAgentState(sessionTarget)?.capabilities).inFlightSteerSupported === false)
+  )) {
     return { ok: false, code: 'admission_rejected', admissionResult: {
       status: 'rejected', code: 'session_input_invalid', effectAttempted: false,
       failureCause: { phase: 'session.message.send', errorClass: 'UnknownThrownValue', errorCode: 'unsupported_action',
@@ -2190,8 +2237,20 @@ export async function sendSessionMessage(
   )) return { ok: false, code: 'credential_scope_denied' };
   const callerMeta = stripSessionInputProtectedMeta(sanitizeSessionInputForgeEvidenceMetaV1(params.messageMeta ?? {}));
   delete callerMeta[SESSION_MESSAGE_PROVENANCE_META_KEY];
+  delete callerMeta[PEER_SESSION_RETURN_BINDING_META_KEY];
+  const destination = replyAdmission?.mode === 'return' && !informationDelivery
+    ? replyDestination(replyAdmission.discussion, replyAdmission.humanOrigin, replyAdmission.sourceSession) : null;
+  const sender = params.provenSenderCredentials ?? params.credentials;
+  const peerReturnBinding = destination && !readProtectedSessionDataKeyScope(sender)
+    ? bindPeerSessionReturn(resolveAccountProofKeys(sender, readAccountE2eeCustody(sender)), sessionId, localId, destination)
+    : undefined;
+  if (peerReturnSource && !peerReturnBinding
+    && (accountEncryptionCurrentness?.mode !== 'plain' || sessionTarget.mode === 'e2ee')) {
+    return { ok: false, code: 'encryption_material_unavailable' };
+  }
   const baseMeta = {
     ...callerMeta,
+    ...(peerReturnBinding ? { [PEER_SESSION_RETURN_BINDING_META_KEY]: peerReturnBinding } : {}),
     // Important: `source: 'cli'` is reserved for CLI-authored transcript traffic that
     // the running agent runtime should treat as "self-sent" (e.g. local provider echoes).
     // A `happier session send` prompt is user intent and must be delivered to the runtime
@@ -2254,8 +2313,15 @@ export async function sendSessionMessage(
   // Only Home knows whether this worker's report is quiet. Pending owns its start.
   const workerReportUsesHomeActivation = follow && 'event' in follow && follow.event.kind === 'update_posted'
     && params.followRelations?.some(relation => relation.relation === 'manager');
-  const shouldResumeInactiveSession = messageStartsInactiveSession && !params.targetRunsHere
+  const mayResumeInactiveSession = messageStartsInactiveSession && !params.targetRunsHere
     && !usesSharedAccountPending && !usesHeldWorkflowPending && !workerReportUsesHomeActivation;
+  // Somebody else's computer that starts this Session without the person's sign-in does so for the message itself.
+  const otherMachineId = mayResumeInactiveSession && requiresMachineAdmission && protectedAdmission?.request.v === 2 && !crossesStopHold
+    ? resolveSessionInputTargetMachineId({ decryptedMetadata, rawSession: sessionTarget.rawSession as Readonly<Record<string, unknown>>,
+        ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}) }) : null;
+  const shouldResumeInactiveSession = mayResumeInactiveSession && !(otherMachineId
+    && await (await import('@/api/machine/resolveCurrentAccountMachineTarget')).isAnotherPersonsMachine({ credentials: params.credentials,
+      machineId: otherMachineId, sessionStart: 'scoped', ...(params.signal ? { signal: params.signal } : {}) }));
   if (protectedAdmission?.request.v === 2 && !executionRunRecipient && decryptedMetadata) {
     // When this send starts the owner's Session, use the same permission selection as resume.
     const launchPermission = shouldResumeInactiveSession && !params.recovery && sessionRole === 'owner'
@@ -2283,6 +2349,31 @@ export async function sendSessionMessage(
     ...(params.recovery || receiverControlled || heldExplicitSend ? { requestedAction: { v: 1, kind: 'enqueue' } as const }
       : params.requestedAction ? { requestedAction: params.requestedAction } : {}),
   });
+  // Run reads share the Session's already-resolved encryption context.
+  const crypto: SessionStoredContentCryptoContext = sessionTarget.mode === 'plain'
+    ? { mode: 'plain', ctx: null }
+    : { mode: 'e2ee', ctx: sessionTarget.ctx };
+
+  const readFinishedRunInputRefusal = async () => {
+    if (!executionRunRecipient || params.startsExecutionRun || params.replyIntent || requestedAction.kind === 'recover_execution_run'
+      || (!params.readExecutionRun && params.resolveAuthorizationHeaders)) return null;
+    const run = await readTargetExecutionRun({ ...params, sessionId, runId: executionRunRecipient.runId, crypto }).catch(() => null);
+    // The Run may have taken this input before it finished.
+    if (!run || readExecutionRunInputTurnOutcome({ run, localId }) !== null) return null;
+    return readExecutionRunInputRefusal(run);
+  };
+
+  // The approval publisher can return a declined result to the Session only while its Pending identity is free.
+  const checkBeforeAdmission = executionRunRecipient && !params.wait && isApprovalResultLocalIdV1(localId);
+  if (checkBeforeAdmission) {
+    const refusal = await readFinishedRunInputRefusal();
+    if (refusal) {
+      const failure = refuseFinishedExecutionRunInput(localId, refusal);
+      const admission = failure.admissionResult;
+      if (admission?.status === 'rejected') return { ...failure, admissionResult: { ...admission, effectAttempted: false } };
+      return failure;
+    }
+  }
   const machineEqualityContext = requiresMachineAdmission && sessionTarget.mode === 'e2ee' ? sessionTarget.ctx : null;
   // Ask for startup separately so an unavailable existing Session keeps its delivery action.
   const queuedMessageStartsSession = messageStartsInactiveSession && !params.recovery
@@ -2449,6 +2540,7 @@ export async function sendSessionMessage(
       const machineAdmissionRequest = {
         ...(executionRunRecipient ? { v: 2 as const, recipient: executionRunRecipient }
           : { v: 1 as const, ...(params.recovery ? { recovery: params.recovery } : {}),
+            ...(canWaitForCollection ? { mayWait: true as const } : {}),
             ...(queuedMessageStartsSession ? { resumeWhenAvailable: true } : {}) }),
         sessionId,
         targetMachineId,
@@ -2474,6 +2566,11 @@ export async function sendSessionMessage(
       });
       if (result.status === 'rejected') {
         await namedModel?.undo();
+        if (followOriginal && result.code === 'session_input_muted') return {
+          ok: true, sessionId, localId, waited: false, suppressed: true,
+          receiverDelivery: { disposition: 'drop', reason: 'muted' },
+          admissionResult: result,
+        };
         return {
           ok: false,
           code: 'admission_rejected',
@@ -2510,7 +2607,8 @@ export async function sendSessionMessage(
       }
       let terminal = false;
       // Home answered for the requester; the Machine owner's credential cannot read their queue.
-      if (result.status === 'alreadyAccepted' && !executionRunRecipient && !params.signedStartSession) {
+      if (result.status === 'alreadyAccepted' && !executionRunRecipient && !params.signedStartSession
+        && !(protectedAdmission?.request.v === 1 && protectedAdmission.request.returnedAnswer?.startedWork?.kind === 'execution_run_handover')) {
         try {
           const pendingStatuses = await listPendingQueueV2DeliveryStatusesFromServer({
             token: params.credentials.token,
@@ -2673,6 +2771,7 @@ export async function sendSessionMessage(
               requestedAction,
               ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
               ...(nextTurnNote ? { nextTurnNote } : {}),
+              ...(canWaitForCollection ? { mayWait: true as const } : {}),
               ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1 ? {
                 followDeliveryV1: protectedAdmission.request.followDeliveryV1,
                 ...(params.followSources ? { followSources: [...params.followSources] } : {}),
@@ -2691,6 +2790,7 @@ export async function sendSessionMessage(
               requestedAction,
               ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
               ...(nextTurnNote ? { nextTurnNote } : {}),
+              ...(canWaitForCollection ? { mayWait: true as const } : {}),
               ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1 ? {
                 followDeliveryV1: protectedAdmission.request.followDeliveryV1,
                 ...(params.followSources ? { followSources: [...params.followSources] } : {}),
@@ -2707,6 +2807,25 @@ export async function sendSessionMessage(
     }
   } catch (error) {
     const status = readHttpResponseStatus(error);
+    // The Pending route maps its failed admission transaction to this typed 503.
+    // A generic gateway 503 or a lost response after dispatch leaves custody unknown.
+    if (!machineAdmissionInvoked && params.onUnconfirmedAdmissionError
+      && (status === 429 || (status === 503 && readAxiosResponseErrorCode(error) === 'transaction-unavailable')
+        || isProvenPreDispatchConnectionFailure(error))) {
+      params.onUnconfirmedAdmissionError(error);
+      await namedModel?.undo();
+      return { ok: false, code: 'admission_rejected', effectAttempted: false };
+    }
+    // The Pending access check refused this Session before enqueue.
+    if (!machineAdmissionInvoked && error instanceof Error && 'code' in error
+      && error.code === 'session_access_authentication_unavailable') {
+      await namedModel?.undo();
+      return {
+        ok: false, code: 'admission_rejected', effectAttempted: false,
+        admissionResult: { status: 'rejected', code: 'session_input_unauthorized', effectAttempted: false,
+          failureCause: projectActionFailureCauseV1(error, 'session.message.pending_http_admission', { allowUnknownErrorCode: true }) },
+      };
+    }
     const admissionRejectionCode = status !== null && !machineAdmissionInvoked
       ? readProvenPreWriteHttpAdmissionRejectionCode(error, status)
       : null;
@@ -2720,7 +2839,7 @@ export async function sendSessionMessage(
     };
     if (admissionRejectionCode !== null) {
       const failureCause = readHttpAdmissionFailureCause(error);
-      if (followOriginal && admissionRejectionCode === 'session_input_muted') return {
+      if ((followOriginal || usesSharedAccountPending && fromAnotherSession) && admissionRejectionCode === 'session_input_muted') return {
         ok: true, sessionId, localId, waited: false, suppressed: true,
         receiverDelivery: { disposition: 'drop', reason: 'muted' },
         admissionResult: { status: 'rejected', code: admissionRejectionCode },
@@ -2959,25 +3078,10 @@ export async function sendSessionMessage(
     }
   }
 
-  // Run reads share the Session's already-resolved encryption context.
-  const crypto: SessionStoredContentCryptoContext = sessionTarget.mode === 'plain'
-    ? { mode: 'plain', ctx: null }
-    : { mode: 'e2ee', ctx: sessionTarget.ctx };
-
-  const readFinishedRunInputRefusal = async () => {
-    if (!executionRunRecipient || params.startsExecutionRun || params.replyIntent || requestedAction.kind === 'recover_execution_run'
-      || (!params.readExecutionRun && params.resolveAuthorizationHeaders)) return null;
-    const run = await readTargetExecutionRun({ ...params, sessionId, runId: executionRunRecipient.runId, crypto }).catch(() => null);
-    // The Run may have taken this input before it finished.
-    if (!run || readExecutionRunInputTurnOutcome({ run, localId }) !== null) return null;
-    const refusal = readExecutionRunInputRefusal(run);
-    return refusal ? refuseFinishedExecutionRunInput(localId, refusal) : null;
-  };
-
   if (!params.wait) {
     // The host of a finished Run returns the message, so a sender who watches for no answer hears it here.
-    const refusal = executionRunRecipient ? await readFinishedRunInputRefusal() : null;
-    if (refusal) return refusal;
+    const refusal = executionRunRecipient && !checkBeforeAdmission ? await readFinishedRunInputRefusal() : null;
+    if (refusal) return refuseFinishedExecutionRunInput(localId, refusal);
     return {
       ok: true,
       sessionId,
@@ -3026,7 +3130,7 @@ export async function sendSessionMessage(
     if (typeof turnOutcome === 'object' && turnOutcome?.kind === 'blocked') {
       if (turnOutcome.reason === 'session_input_target_unavailable' && !turnOutcome.inputDeliveryIssue && !turnOutcome.runtimeIssueV1) {
         const refusal = await readFinishedRunInputRefusal();
-        if (refusal) return refusal;
+        if (refusal) return refuseFinishedExecutionRunInput(localId, refusal);
       }
       return projectBlockedPromptDelivery(turnOutcome, localId).sendResult;
     }
@@ -3040,7 +3144,7 @@ export async function sendSessionMessage(
         message: turnOutcome.kind === 'failed'
           ? 'Execution Run turn failed'
           : 'Execution Run turn cancelled',
-        settlementResult: projectTurnFailureSettlement(turnOutcome, localId),
+        settlementResult: projectSessionMessageTurnFailureV1(turnOutcome, localId),
       };
     }
     return {
@@ -3108,7 +3212,7 @@ export async function sendSessionMessage(
           ok: false,
           code: 'wait_failed',
           message: assistantTurnOutcome.message,
-          settlementResult: projectTurnFailureSettlement(assistantTurnOutcome, localId),
+          settlementResult: projectSessionMessageTurnFailureV1(assistantTurnOutcome, localId),
           ...(admissionResult ? { admissionResult } : {}),
         };
       }
@@ -3227,7 +3331,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: projectedFailure.message,
-        settlementResult: projectTurnFailureSettlement(projectedFailure, localId),
+        settlementResult: projectSessionMessageTurnFailureV1(projectedFailure, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }
@@ -3243,7 +3347,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: transcriptFailure.message,
-        settlementResult: projectTurnFailureSettlement(transcriptFailure, localId),
+        settlementResult: projectSessionMessageTurnFailureV1(transcriptFailure, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }
@@ -3278,7 +3382,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: assistantTurnOutcome.message,
-        settlementResult: projectTurnFailureSettlement(assistantTurnOutcome, localId),
+        settlementResult: projectSessionMessageTurnFailureV1(assistantTurnOutcome, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }

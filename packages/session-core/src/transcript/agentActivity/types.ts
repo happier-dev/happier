@@ -138,6 +138,8 @@ export type AgentActivityEntry = Readonly<{
      */
     parentId: string | null;
     runId: string | null;
+    /** Backend identity observed for this execution attempt by the local roster. */
+    backendId?: string;
     sidechainId: string | null;
     /** The local `SessionSubagent.id` behind this entry, when a local source contributed one. */
     subagentId: string | null;
@@ -177,6 +179,7 @@ export type AgentActivityLocalEntry = Readonly<{
     updatedAtMs: number | null;
     endedAtMs: number | null;
     runId: string | null;
+    backendId?: string;
     sidechainId: string | null;
     subagentId: string | null;
     crewRowId?: string;

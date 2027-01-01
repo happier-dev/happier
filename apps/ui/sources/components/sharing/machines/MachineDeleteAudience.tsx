@@ -1,6 +1,6 @@
 import * as React from 'react';
 import {
-  MachineAccessGrantsListResponseV1Schema,
+  MachineAccessGrantsListResultV1Reader,
   type MachineAccessGrantsListResponseV1,
 } from '@happier-dev/protocol/machines/machineAccessV1';
 
@@ -58,11 +58,11 @@ export function MachineDeleteAudience(
       .then((result) => {
         if (abort.signal.aborted) return;
         const parsed = result?.ok
-          ? MachineAccessGrantsListResponseV1Schema.safeParse(result.result)
+          ? MachineAccessGrantsListResultV1Reader.safeParse(result.result)
           : null;
         setRead(
           // Who may not manage it isn't told who has access: that is not "nobody".
-          parsed?.success && parsed.data.machineId === machineId && parsed.data.canManage
+          parsed?.success && !('kind' in parsed.data) && parsed.data.machineId === machineId && parsed.data.canManage
             ? { kind: 'ready', response: parsed.data }
             : { kind: 'unavailable' },
         );

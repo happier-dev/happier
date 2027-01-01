@@ -51,6 +51,21 @@ describe('GitLab Connected Account REST pull requests', () => {
     },
   );
 
+  it('looks up the fork when two projects have a merge request from the same branch name', async () => {
+    const fork = 'people/team/project';
+    const projectUrl = `${provider.baseUrl}/api/v4/projects/${encodeURIComponent(fork)}`;
+    vi.stubGlobal('fetch', async (url: string) => Response.json(url === projectUrl
+      ? { id: 21, path_with_namespace: fork }
+      : [
+          { ...row(1), source_branch: 'main', source_project_id: 4, target_project_id: 4 },
+          { ...row(2), source_branch: 'main', source_project_id: 21, target_project_id: 4 },
+          { ...row(3), source_branch: 'main', source_project_id: 32, target_project_id: 4 },
+        ]));
+    const matches = await adapter.listPullRequests({ provider, runtimeServices, head: 'main', headRepositoryNameWithOwner: fork });
+    expect(matches.map(({ number, headRepositoryNameWithOwner }) => ({ number, headRepositoryNameWithOwner })))
+      .toEqual([{ number: 2, headRepositoryNameWithOwner: fork }]);
+  });
+
   it('resolves a note permalink to the same merge request as its bare URL', async () => {
     const fetcher = vi.fn(async () => Response.json(row()));
     vi.stubGlobal('fetch', fetcher);

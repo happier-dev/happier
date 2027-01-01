@@ -1,19 +1,20 @@
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { admitSelectedTaskStartsV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { SessionManagerRefusalCodeV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 import { describePieceRefusal } from './editOwnTask';
+import { describeManagerRefusal } from './putUnderPresentation';
 import type { SelectedWorkStopTarget } from './selectedWorkStop';
 import type { TaskPieceBasis } from './sessionWorkTaskItems';
 
 /** Which Agent goes on, on whose computer and in which folder. */
-export type GiveTo = Readonly<{ agentTarget: AgentExecutionTargetV1; machineId: string; directory: string }>;
+export type GiveTo = Readonly<{ agentTarget: AgentExecutionTargetV1; machineId: string; directory: string; manager?: Readonly<{ sessionId: string }> }>;
 
 /** One start of a new agent on one Task. Asked for again, it is the same start: its Session and its first message exist once. */
 export type OwnTaskStart = Readonly<{
@@ -32,14 +33,15 @@ export type OwnTaskStartAnswer =
     /** Nobody knows whether it started. Only the same start again can tell. */
     | Readonly<{ status: 'unknown' }>;
 
-type Execute = (actionId: 'action.invoke' | 'tasks.internal.list', input: unknown) => Promise<ActionExecuteResult>;
+type Execute = (actionId: 'action.invoke' | 'tasks.internal.list', input: unknown,
+    target?: Readonly<{ externalActionTarget: Readonly<{ kind: 'machine'; machineId: string }> }>) => Promise<ActionExecuteResult>;
 
 export function planOwnTaskStart(start: Omit<ReadyTaskStart, 'startKey'>): ReadyTaskStart {
     return { ...start, startKey: randomUUID() };
 }
 
 function readStartAnswer(value: unknown): OwnTaskStartAnswer {
-    const result = (value ?? {}) as Readonly<{ type?: string; delivery?: string; takeRefusal?: string; failureCode?: string; failureCause?: unknown; failure?: { codes?: readonly string[] } }>;
+    const result = (value ?? {}) as Readonly<{ type?: string; delivery?: string; takeRefusal?: string; failureCode?: string; failureCause?: unknown; spawnFailure?: unknown; failure?: { codes?: readonly string[] } }>;
     switch (result.type) {
         case 'opened': case 'linked': case 'openPending':
             return result.delivery === 'accepted' ? { status: 'ok' } : result.delivery === 'outcomeUnknown' ? { status: 'unknown' }
@@ -49,7 +51,9 @@ function readStartAnswer(value: unknown): OwnTaskStartAnswer {
         case 'creationPending': return { status: 'unknown' };
         default: {
             const code = result.failureCode ?? result.failure?.codes?.[0] ?? 'action_failed';
-            return { status: 'failed', why: resolveActionExecutionErrorMessage({ code, failureCause: result.failureCause }, t('errors.operationFailed')) };
+            return { status: 'failed', why: SessionManagerRefusalCodeV1Schema.safeParse(code).success
+                ? describeManagerRefusal(code)
+                : describePieceRefusal(code, undefined, { details: result.spawnFailure, failureCause: result.failureCause }) };
         }
     }
 }
@@ -66,16 +70,18 @@ async function startOne(execute: Execute, scope: ServerAccountScope, { basis, ti
                 destination: { kind: 'new', creationKey: startKey,
                     spawn: { executionTarget: { serverId: scope.serverId, machineId: to.machineId }, agentTarget: to.agentTarget },
                     materialization: { kind: 'selectedProject', directory: to.directory } },
+                ...(to.manager === undefined ? {} : { manager: to.manager }),
                 take: { expectedVersion: version, ...(attempt ? { replaceAttempt: attempt } : {}) },
                 // The words are the ones the person's own start of a Task sends.
                 delivery: { kind: 'send', configuredText: true, idempotencyKey: startKey,
                     attachments: [{ entryRef, display, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, title }] },
                 finalOpen: 'suppressed',
             },
-        });
+        // No Task page stands behind this press that would name the computer whose plugin starts it.
+        }, { externalActionTarget: { kind: 'machine', machineId: to.machineId } });
         if (response.ok) return readStartAnswer(response.result);
         return isActionOutcomeUnknownErrorCodeV1(response.errorCode) ? { status: 'unknown' }
-            : { status: 'failed', why: describePieceRefusal(response.errorCode, response.error) };
+            : { status: 'failed', why: describePieceRefusal(response.errorCode, response.error, response) };
     } catch {
         return { status: 'unknown' };
     }
@@ -85,7 +91,7 @@ async function startOne(execute: Execute, scope: ServerAccountScope, { basis, ti
 export async function startOwnTasks(
     execute: Execute, scope: ServerAccountScope, starts: ReadonlyMap<string, ReadyTaskStart>,
 ): Promise<ReadonlyMap<string, OwnTaskStartAnswer>> {
-    const refuseAll = (code: string, message?: string) => new Map([...starts.keys()].map(key => [key, { status: 'failed' as const, why: describePieceRefusal(code, message) }]));
+    const refuseAll = (code: string, refusal?: Extract<ActionExecuteResult, { ok: false }>) => new Map([...starts.keys()].map(key => [key, { status: 'failed' as const, why: describePieceRefusal(code, refusal?.error, refusal) }]));
     let admission: Awaited<ReturnType<typeof admitSelectedTaskStartsV1>>;
     try {
         const refused: { current?: Extract<ActionExecuteResult, { ok: false }> } = {};
@@ -95,7 +101,7 @@ export async function startOwnTasks(
             refused.current = response;
             return { status: 'unavailable', reason: response.errorCode };
         }, [...starts.values()].map(({ basis }) => ({ taskId: basis.address.taskId, ownerAccountId: basis.address.ownerAccountId })));
-        if (refused.current) return refuseAll(refused.current.errorCode, refused.current.error);
+        if (refused.current) return refuseAll(refused.current.errorCode, refused.current);
         admission = answer;
     } catch {
         return refuseAll('invalid_action_output');

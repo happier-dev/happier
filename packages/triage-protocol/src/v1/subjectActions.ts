@@ -45,6 +45,8 @@ export const TriageAgentActionDeclarationV1Schema = defineProtocolObject({
     /** `start` runs in the background; `review` opens the prefilled composer. */
     launchMode: defineProtocolUnion([defineProtocolLiteral('start'), defineProtocolLiteral('review')]),
     instruction: defineProtocolString({ minLength: 1 }),
+    /** Opt in to taking an issue through the same admission path as Fix. */
+    takesTask: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
 }, { policy: 'closed' });
 
 /** One declaration: the schema's members plus the owner-prefixed id (`deployments.fix-deploy`, `example.plugin/triage-issue`). */

@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
@@ -381,7 +382,7 @@ describe('sessionRegistry', () => {
       executeExternalSessionHistoricalImportCommand: async () => { throw new Error('Unexpected transcript import'); },
       spawnSession: async () => { throw new Error('A stopped transcript does not start a Session'); },
     });
-    const installation = nacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const authentication = scopedSessionRequester.start.binding.authentication;
     const sessionTarget = { kind: 'session' as const, sessionId: target.sessionId };
     const projectDir = join(transcript.source.configDir, 'projects', transcript.source.projectId);

@@ -1,27 +1,34 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { WorkflowProjectTargetV1, WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
+import { StyleSheet } from 'react-native-unistyles';
 
+import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
 import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { PageRowDensityProvider } from '@/components/ui/lists/useResolvedItemDensity';
 import { Text } from '@/components/ui/text/Text';
-import { ScheduleRows, ThenRows } from '@/components/workflows/triggers/TriggerPopover';
+import { BesideField, BesideSelect, RunsInRows, ScheduleRows, ThenRows } from '@/components/workflows/triggers/TriggerPopover';
+import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
+import { createDefaultThen, projectSessionTriggerWorkflowInputFields, TRIGGER_THEN_KINDS } from '@/components/workflows/triggers/sessionTriggerForm';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
+import { OnlyYou } from './OnlyYou';
 import { RepeatDeck, type RepeatResultCard } from './RepeatDeck';
 import { RepeatResultOptions, type RepeatResultFact } from './RepeatResultOptions';
-import { describeDays, describeRepeatEdition, readRepeatWord } from './repeatDates';
+import { describeDays, describeRepeatEdition, readRepeatWord, unbrokenDate } from './repeatDates';
 import type { RepeatResultSource } from './repeatResultSources';
-import type { RepeatResultForm, RepeatResultPeriod } from './repeatResult';
+import { useNotifyMeChannelOptions, useTriggerThenOptions, useTriggerWorkflowDefinition } from '@/components/workflows/triggers/useTriggerThenOptions';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { REPEAT_RESULT_REACH, type RepeatResultForm, type RepeatResultPeriod } from './repeatResult';
 
 /** `ask`: before it is on. `on`: just turned on, the coming dates stand alone. `change`: on already, opened again. */
 export type RepeatResultStep = 'ask' | 'on' | 'change';
@@ -44,8 +51,15 @@ export type RepeatResultViewProps = Readonly<{
     onMakeNow: (() => void) | null;
     /** What one is made from, as the last Run recorded it: for the line and the marks on each sheet. */
     sources: readonly RepeatResultSource[];
+    /** The conversation the result belongs to. */
+    sessionId: string;
+    serverId?: string;
     sessionTitle: string;
+    /** Where the conversation itself works; null while this device doesn't know it, and then nothing else is offered. */
+    chatProject: WorkflowProjectTargetV1 | null;
     machineName: string | null;
+    /** One can also be made on a cloud computer: only where this Home would really do it. `chosen`: it is; `other` is the computer to go back to. */
+    cloud?: Readonly<{ price: string | null; chosen: boolean; other: string; onSwitch: () => void }> | null;
     /** Its next ones wait while that computer is off. */
     machineWaits: boolean;
     facts: readonly RepeatResultFact[];
@@ -63,10 +77,6 @@ export type RepeatResultViewProps = Readonly<{
     onStep: (step: RepeatResultStep) => void;
 }>;
 
-const NO_OPTIONS = Object.freeze([]);
-const NO_INPUT_TEXT = Object.freeze({});
-const ignore = () => {};
-
 /** "One like this every month?" (lab agents-at-work, story 4): the real result, what comes behind it, and when. */
 export function RepeatResultView(props: RepeatResultViewProps & CustomModalInjectedProps) {
     const { step, form, setChrome, onClose, onStep, onSave, onTurnOff, trial, pending, canSave, problem = null, status } = props;
@@ -82,8 +92,32 @@ export function RepeatResultView(props: RepeatResultViewProps & CustomModalInjec
     // Its days say more about an example than when it was made, which was just now.
     const example = React.useMemo(() => made?.result ? { ...made.result, fact: describeDays(made.period) } : null, [made]);
     const on = step === 'on';
+    const workflowRef = !on && form.then.kind === 'runWorkflow' ? form.then.ref : null;
+    const { workflowOptions } = useTriggerThenOptions({ libraryEnabled: !on && form.then.kind === 'runWorkflow' });
+    const workflow = useTriggerWorkflowDefinition(workflowRef, !on && form.then.kind === 'runWorkflow');
+    const notifyChannels = useNotifyMeChannelOptions(!on && form.then.kind === 'notifyMe');
+    const [rawInputText, setRawInputText] = React.useState<Readonly<Record<string, string>>>({});
+    const workflowFields = form.then.kind === 'runWorkflow' && workflow.definition ? projectSessionTriggerWorkflowInputFields({
+        when: form.when, inputs: workflow.definition.inputs, definition: workflow.definition,
+        values: form.then.inputs, rawTextValues: rawInputText,
+        ...(props.serverId ? { originSession: { serverId: props.serverId, sessionId: props.sessionId } } : {}),
+    }) : [];
+    const changeThen = (then: Parameters<typeof ThenRows>[0]['then']) => {
+        if (then.kind === 'kept') return;
+        if (then.kind !== form.then.kind || (then.kind === 'runWorkflow' && form.then.kind === 'runWorkflow' && then.ref !== form.then.ref)) {
+            setRawInputText({});
+        }
+        props.onChange({ ...form, then });
+    };
+    const changeInput = (name: string, value: JsonValue | undefined) => {
+        if (form.then.kind !== 'runWorkflow') return;
+        const inputs = { ...form.then.inputs };
+        if (value === undefined) delete inputs[name]; else inputs[name] = value;
+        changeThen({ ...form.then, inputs });
+    };
+    const place = form.project ?? props.chatProject;
 
-    const title = on ? next ? t('repeatResult.nextComes', { date: next.fullDate }) : t(`repeatResult.isOn.${word}`)
+    const title = on ? next ? t('repeatResult.nextComes', { date: unbrokenDate(next.fullDate) }) : t(`repeatResult.isOn.${word}`)
         : step === 'change' ? t(`repeatResult.every.${word}`) : t(`repeatResult.ask.${word}`);
     const subtitle = on ? next ? next.about ? t('repeatResult.nextBodyAbout', { time: next.time, month: next.about }) : t('repeatResult.nextBody', { time: next.time }) : null
         : step === 'change' ? t('repeatResult.changeBody') : made ? t('repeatResult.exampleBody') : t('repeatResult.waiting');
@@ -110,16 +144,21 @@ export function RepeatResultView(props: RepeatResultViewProps & CustomModalInjec
                 <ItemGroup surface="none" constrainToContentWidth={false}>
                     <ScheduleRows testID="repeat-result.when" when={form.when} recurringOnly fieldsBeside preview={null}
                         onChange={(when) => { if (when.kind === 'schedule') props.onChangeWhen(when); }} />
-                    <Item testID="repeat-result.then" mode="info" title={t('workflows.triggers.then.label')} detail={t('workflows.triggers.then.sendPrompt')} showChevron={false} />
+                    <BesideSelect testID="repeat-result.then" title={t('workflows.triggers.then.label')} selectedId={form.then.kind} onSelect={(id) => {
+                            const choice = TRIGGER_THEN_KINDS.find(candidate => candidate === id);
+                            if (choice && choice !== form.then.kind) changeThen(createDefaultThen(choice));
+                        }}
+                        items={TRIGGER_THEN_KINDS.filter(kind => REPEAT_RESULT_REACH.then.includes(kind)).map(kind => ({ id: kind, title: t(`workflows.triggers.then.${kind}`) }))} />
                     <ThenRows testID="repeat-result.then" scope="session" then={form.then}
-                        onChange={(then) => { if (then.kind === 'sendPrompt') props.onChange({ ...form, then }); }}
-                        workflowOptions={NO_OPTIONS} sendToOptions={null} sendToFailure={null} machineId={null} serverId={null} directory={null}
-                        workflowFields={NO_OPTIONS} nextRunAt={next?.at ?? null} rawInputText={NO_INPUT_TEXT} onChangeInputText={ignore} onChangeInputValue={ignore}
+                        onChange={changeThen}
+                        workflowOptions={workflowOptions} sendToOptions={notifyChannels.result?.kind === 'ready' ? notifyChannels.result.options : null} sendToFailure={null}
+                        machineId={place?.machineId ?? null} serverId={props.serverId ?? null} directory={place?.directory ?? null}
+                        workflowFields={workflowFields} nextRunAt={next?.at ?? null} rawInputText={rawInputText}
+                        onChangeInputText={(name, text) => setRawInputText(current => ({ ...current, [name]: text }))} onChangeInputValue={changeInput}
                         pending={pending !== null} />
-                    <Item testID="repeat-result.session" mode="info" title={t('workflows.triggers.then.session')} detail={props.sessionTitle} showChevron={false} />
-                    {props.machineName ? <Item testID="repeat-result.runs-on" mode="info" title={t('workflows.triggers.editor.runsOn')} detail={props.machineName} showChevron={false} /> : null}
-                    {props.machineName && props.machineWaits ? <View style={styles.onlyWhile}><OutcomeRow testID="repeat-result.only-while" glyph="laptop" link={null}
-                        text={t('repeatResult.onlyWhile', { computer: props.machineName })} /></View> : null}
+                    <RunsIn {...props} />
+                    <RunsOn {...props} />
+                    <WhenItCanStart {...props} phone={phone} />
                 </ItemGroup>
             </PageRowDensityProvider></ListPresentationProvider>
             <RepeatResultOptions sources={props.sources} testID="repeat-result" facts={props.facts} more={props.limit} moreSummary={props.limitText ?? null} />
@@ -127,12 +166,48 @@ export function RepeatResultView(props: RepeatResultViewProps & CustomModalInjec
     </View>;
 }
 
-/** Nobody else gets what these windows make: it stands beside their answer. */
-export function OnlyYou() {
-    const { theme } = useUnistyles();
-    return <View style={styles.only}>
-        <Icon name="lock" size={15} color={theme.colors.text.secondary} />
-        <Text variant="body" style={styles.quiet}>{t('repeatResult.onlyYou')}</Text>
+/** In the chat itself, which lives on its own computer, or a new Session each time, there or elsewhere. */
+function RunsIn({ form, chatProject, sessionId, serverId, sessionTitle, onChange }: RepeatResultViewProps) {
+    if (form.then.kind !== 'sendPrompt') return null;
+    const then = form.then;
+    const own = { sessionId, machineId: chatProject?.machineId ?? '', title: sessionTitle, others: REPEAT_RESULT_REACH.otherSessions };
+    // Without the chat's place there is nowhere to begin a new one yet.
+    const kinds = REPEAT_RESULT_REACH.runsIn.filter(kind => kind !== 'newSession' || (form.project ?? chatProject) !== null);
+    return <RunsInRows testID="repeat-result" fieldsBeside kinds={kinds} ownSession={own} machineId={null} serverId={serverId ?? null}
+        runsIn={then.runsIn ?? (form.project === null ? { kind: 'session', sessionId, machineId: own.machineId } : { kind: 'newSession' })}
+        onChange={(next) => {
+            const ownSession = next.kind === 'session' && next.sessionId === sessionId;
+            onChange({ ...form, project: ownSession ? null : form.project, then: { ...then, runsIn: next } });
+        }} />;
+}
+
+/** The chat's own computer, or another of the person's: then its folder is asked for too. What it brings back comes to the chat all the same. */
+function RunsOn({ form, chatProject, machineName, onChange }: RepeatResultViewProps) {
+    const place = form.project ?? chatProject;
+    // Back on the chat's own computer they are made in the chat again.
+    const choose = (next: WorkflowRunsOnTargetV1) => {
+        const ownMachine = next.machineId === chatProject?.machineId;
+        const project = ownMachine ? form.project?.machineId === next.machineId ? form.project : null : next;
+        const then = form.then.kind !== 'sendPrompt' || form.then.runsIn?.kind === 'backgroundRun' ? form.then
+            : { ...form.then, runsIn: ownMachine ? undefined : { kind: 'newSession' } as const };
+        onChange({ ...form, project, then });
+    };
+    if (place === null) return machineName ? <Item testID="repeat-result.runs-on" mode="info" title={t('workflows.triggers.editor.runsOn')} detail={machineName} showChevron={false} /> : null;
+    return <TriggerRunsOnRow testID="repeat-result.runs-on" presentation="sentence" waitsForOwnComputer scheduledRuns description="" target={place} onChange={choose}
+        renderChip={({ field, title, value, placeholder, ...trigger }) => field === 'folder' && place.machineId === chatProject?.machineId ? null
+            : <BesideField testID={field === 'machine' ? 'repeat-result.runs-on' : 'repeat-result.folder'} title={field === 'machine' ? t('workflows.triggers.editor.runsOn') : title}>
+                <SessionAuthoringFieldSelectTrigger {...trigger} title={title} label={value ?? placeholder} span="column" />
+            </BesideField>} />;
+}
+
+/** When the chosen computer can do it, and the other kind of computer beside it. */
+function WhenItCanStart({ cloud, machineName, machineWaits, phone }: RepeatResultViewProps & Readonly<{ phone: boolean }>) {
+    if (!cloud?.chosen && !(machineName && machineWaits)) return null;
+    return <View style={[styles.onlyWhile, cloud && !phone ? styles.beside : null]}>
+        {cloud?.chosen ? <OutcomeRow testID="repeat-result.wakes" glyph="cloud" link={null} text={t('repeatResult.wakesItself')} />
+            : <OutcomeRow testID="repeat-result.only-while" glyph="laptop" link={null} text={t('repeatResult.onlyWhile', { computer: machineName ?? '' })} />}
+        {cloud ? <View style={phone ? styles.switchBelow : styles.switchBeside}><TextLinkButton testID="repeat-result.switch" presentation="inline" emphasis="semiBold" tone="strong" size="meta" onPress={cloud.onSwitch}
+            label={cloud.chosen ? t('repeatResult.useComputer', { computer: cloud.other }) : t('repeatResult.useCloud', { price: cloud.price })} /></View> : null}
     </View>;
 }
 
@@ -160,7 +235,10 @@ const styles = StyleSheet.create((theme) => ({
     words: { flex: 1, minWidth: 0 },
     // It belongs to the row above it, not to Options below.
     onlyWhile: { paddingBottom: theme.space.s20 },
-    only: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+    beside: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between', columnGap: theme.space.s12 },
+    switchBeside: { marginLeft: 'auto' },
+    // Under the words, not under their mark.
+    switchBelow: { alignSelf: 'flex-start', marginLeft: 22, marginTop: theme.space.s8 },
     line: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12, minHeight: 28, marginTop: theme.space.s16 },
     lineAction: { marginTop: -7, marginRight: -theme.space.s12 },
     lineActionText: { color: theme.colors.text.primary },

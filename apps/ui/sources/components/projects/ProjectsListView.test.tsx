@@ -466,9 +466,9 @@ describe('ProjectsListView', () => {
     it('offers distinct online same-name Machine choices in the single add entrance', async () => {
         const nowMs = Date.now();
         machinesMock = [
-            createMachine({ id: 'm1', host: 'leeroy-mbp', active: true, activeAt: nowMs }),
-            createMachine({ id: 'm2', host: 'leeroy-mbp', active: true, activeAt: nowMs - 1 }),
-            createMachine({ id: 'm3', host: 'leeroy-mbp', active: false, activeAt: 1 }),
+            createMachine({ id: 'm1', host: 'studio-mac', active: true, activeAt: nowMs }),
+            createMachine({ id: 'm2', host: 'studio-mac', active: true, activeAt: nowMs - 1 }),
+            createMachine({ id: 'm3', host: 'studio-mac', active: false, activeAt: 1 }),
         ];
 
         const { ProjectsListView } = await import('./ProjectsListView');
@@ -478,7 +478,7 @@ describe('ProjectsListView', () => {
         const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'projects-list:add:menu');
         expect(menu?.props.items.find((item: { id: string }) => item.id === 'folder')?.submenu.items
             .map((item: { id: string; title: string }) => ({ id: item.id, title: item.title })))
-            .toEqual([{ id: 'machine:m1', title: 'leeroy-mbp · m1' }, { id: 'machine:m2', title: 'leeroy-mbp · m2' }]);
+            .toEqual([{ id: 'machine:m1', title: 'studio-mac · m1' }, { id: 'machine:m2', title: 'studio-mac · m2' }]);
         expect(screen.findByTestId('projects-add:header')).toBeTruthy();
         expect(screen.findByTestId('projects-add-first-machine:m1')).toBeNull();
         expect(screen.findByTestId('projects-add-first-machine:m2')).toBeNull();
@@ -487,7 +487,7 @@ describe('ProjectsListView', () => {
     it('does not create a Project or navigate when folder selection is cancelled', async () => {
         const nowMs = Date.now();
         machinesMock = [
-            createMachine({ id: 'm1', host: 'leeroy-mbp', active: true, activeAt: nowMs }),
+            createMachine({ id: 'm1', host: 'studio-mac', active: true, activeAt: nowMs }),
         ];
         folderSelection.path = null;
 
@@ -502,7 +502,7 @@ describe('ProjectsListView', () => {
     });
 
     it.each(['/repo', '/repo '])('retains the chosen folder %j in Open without creating a renderer-owned checkout', async (path) => {
-        machinesMock = [createMachine({ id: 'm1', host: 'leeroy-mbp', activeAt: Date.now() })];
+        machinesMock = [createMachine({ id: 'm1', host: 'studio-mac', activeAt: Date.now() })];
         folderSelection.path = path;
 
         const { ProjectsListView } = await import('./ProjectsListView');
@@ -775,7 +775,7 @@ describe('ProjectsListView', () => {
                 enabled: true, createdAtMs: 1, updatedAtMs: 1 };
 
         it('reports unavailable sync status without inventing a conflict in a closed project row', async () => {
-            machinesMock = [createMachine({ id: 'm1', host: 'leeroy-mbp' })];
+            machinesMock = [createMachine({ id: 'm1', host: 'studio-mac' })];
             workspaceRefsV1Mock = [{ id: 'wr_source', serverId,
                 machineId: 'm2', rootPath: '/source', createdAtMs: 1 }, targetWorkspaceRef()];
             // The accepted source checkout has no reachable Machine; structural refs remain valid.

@@ -1,3 +1,6 @@
+import { createApprovedSecondOpinionFixture } from '@/dev/testkit/fixtures/approvedSecondOpinionFixture';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { parseToken } from '@/utils/auth/parseToken';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -60,9 +63,8 @@ import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/s
 import type { ComputerTargetPickerModal } from '@/components/computer/showComputerTargetPicker';
 import type { SavedSecretPickerModal } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
 import { projectTargetActionApprovalInvocationV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -446,7 +448,7 @@ async function createSignedRequesterApprovalOrigin(
   const target = { kind: 'session' as const, sessionId: 'session-1' };
   const requestId = 'received-question';
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input });
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(29));
   const actionRequestAttributionV1 = { requestRef: requestId,
     requester: { serverId: creatorLocalServerId ?? source.serverId, accountId: requesterAccountId },
     persona: { serverId: creatorLocalServerId ?? source.serverId, sessionId: 'session-1' }, origin: null };
@@ -500,7 +502,7 @@ async function captureApiApprovalProducer(actionId: ApprovalRequestV2['actionId'
   if (!installationId) throw new Error('Expected the Home-published API installation');
   const target = { kind: 'session' as const, sessionId: 'session-1' };
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'request-1', target, input });
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(29));
   // Home issuer and installed-key signing are external boundaries. Their admitted
   // principal is confined to this captured Account, Action and exact target;
   // the actual executor, origin producer, Artifact writer and readers stay real.
@@ -1039,7 +1041,7 @@ function clientExecutionEffects() {
 function exactApprovalMachine(accountId = 'account-1') {
   const publishedRow = createPlainMachineRowFixture({ id: 'machine-exact', accountId });
   const published = { ...publishedRow,
-    installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29)).publicKey, 'base64') };
+    installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(29)).publicKey, 'base64url') };
   return normalizePlainMachineRow(published);
 }
 
@@ -1196,6 +1198,93 @@ const approvalDetailScreenModule = await import('./ApprovalDetailScreen');
 await import('@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker');
 
 describe('ApprovalDetailScreen', () => {
+  it.each([
+    { actionId: 'machines.access.grant.set', method: 'PUT', code: 'principal_ineligible', reasonKey: 'session.access.subjectIneligible' },
+    { actionId: 'machines.access.grant.remove', method: 'DELETE', code: 'principal_not_found', reasonKey: 'session.access.subjectNotFound' },
+    { actionId: 'machines.access.leave', method: 'DELETE', code: 'custodian_protected', reasonKey: 'machines.sharing.custodianProtected' },
+  ] as const)('shows a Home refusal after App approval of a CLI $actionId request', async ({ actionId, method, code, reasonKey }) => {
+    const { default: axios } = await import('axios');
+    const { createCliActionExecutorFromCredentials } = await import('../../../../cli/src/session/actions/createCliActionExecutorFromCredentials');
+    const { createCliActionExecutorHarness } = await import('../../../../cli/src/session/actions/createCliActionExecutorHarness');
+    const { createAccountServerActionDeps } = await import('../../../../cli/src/api/accountServerActionDeps');
+    const { formatCliActionFailureText } = await import('../../../../cli/src/cli/commands/session/shared/normalizeActionExecuteResult');
+    const { ActionApprovalRequestCreatedResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const { buildActionExecuteResultFromRecordedApprovalExecution } = await import('@happier-dev/protocol/actions/actionExecutor');
+    currentArtifact = null;
+    await prepareApprovalFixture();
+    const serverApiUrl = 'https://provider-settings-account.test';
+    const home = homes.findByServerUrl(serverApiUrl);
+    if (!home?.token) throw new Error('Expected the signed-in test Home');
+    const { token } = home;
+    await homes.requireActionApproval(account.serverId, actionId, 'cli');
+    const serverIdentityId = approvalHomeFixture.profile?.serverIdentityId ?? 'srv_approval_home_b';
+    const adapter = axios.defaults.adapter;
+    onTestFinished(() => { axios.defaults.adapter = adapter; });
+    // The App and terminal use the same Home and its stateful Artifact API.
+    axios.defaults.adapter = async config => {
+      const response = await homes.request(String(config.url), { method: config.method,
+        headers: Object.fromEntries(Object.entries(config.headers.toJSON()).map(([key, value]) => [key, String(value)])),
+        ...(config.data === undefined ? {} : { body: typeof config.data === 'string' ? config.data : JSON.stringify(config.data) }) });
+      return { config, status: response.status, statusText: response.statusText,
+        headers: Object.fromEntries(response.headers), data: await response.json() };
+    };
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const cli = createCliActionExecutorFromCredentials({ credentials, serverApiUrl, serverId: account.serverId, serverIdentityId });
+    const appHome = { credentials: { token, encryption: null }, token, serverId: account.serverId,
+      serverIdentityId, serverHttpBaseUrl: serverApiUrl };
+    const appAccountPort = createAccountServerActionDeps(appHome);
+    const { executor: appExecutor } = createCliActionExecutorHarness({ ...appHome,
+      sessionId: 'cli-global', mode: 'plain', ctx: null }, {
+      machineAccessAction: appAccountPort.machineAccessAction,
+      isApprovalExecutionOriginCurrent: async ({ origin }) => origin.accountId === 'account-1' && origin.serverIdentityId === serverIdentityId,
+    });
+    homes.answer(account.serverId, '/v1/actions/approval.request.decide', { select: async input => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
+      const execution = await appExecutor.execute('approval.request.decide', envelope.input, {
+        surface: 'ui', authority: 'present_user', serverId: account.serverId, serverIdentityId,
+        runtimeAccountId: 'account-1', actionRequestId: envelope.requestId,
+      });
+      return { body: ExternalActionResponseEnvelopeV1Schema.parse({
+        v: 1, actionId: 'approval.request.decide', requestId: envelope.requestId, execution,
+      }) };
+    } });
+    const path = '/v1/machines/machine-exact/access';
+    const target = { serverId: serverIdentityId, machineId: 'machine-exact' };
+    const principal = actionId === 'machines.access.grant.remove'
+      ? { kind: 'group', teamId: 'team-1', groupId: 'recipient-private-id' }
+      : { kind: 'account', accountId: 'recipient-private-id' };
+    const input = actionId === 'machines.access.leave' ? target : { ...target, principal,
+      ...(actionId === 'machines.access.grant.set' ? { level: 'view', accessClass: 'full' } : {}) };
+    homes.answer(account.serverId, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [] } });
+    homes.answer(account.serverId, `${method} ${path}`, { body: { kind: 'refused', code } });
+    const cliContext = { surface: 'cli', authority: 'account_automation', actionRequestId: '190de380-d35e-4695-b832-838aa5953d66' } as const;
+    const created = await cli.execute(actionId, input, cliContext);
+    if (!created.ok) throw new Error(JSON.stringify(created));
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(created.result);
+    expect(homes.requestsFor(path).filter(request => request.method === method)).toHaveLength(0);
+
+    const { ApprovalDetailScreen } = approvalDetailScreenModule;
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifactId} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.approve')).not.toBeNull());
+    await screen.pressByTestIdAsync('approvals.approve');
+    await waitForHomeGovernance(() => {
+      const stored = JSON.parse(homes.artifacts(account.serverId).readPlainBody(artifactId)!);
+      expect(stored).toMatchObject({ status: 'failed', execution: { ok: false, errorCode: code } });
+      expect(homes.requestsFor(path).filter(request => request.method === method)).toHaveLength(1);
+    });
+    const receipt = ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(account.serverId).readPlainBody(artifactId)!));
+    expect(receipt.execution).toMatchObject({ ok: false, errorCode: code, error: code });
+    const { ApprovalRequestGetResultV1Schema } = await import('@happier-dev/protocol/approvals/approvalRequestPublicRead');
+    const read = await cli.execute('approval.request.get', { artifactId }, cliContext);
+    if (!read.ok) throw new Error(read.error);
+    const { request } = ApprovalRequestGetResultV1Schema.parse(read.result);
+    const terminal = buildActionExecuteResultFromRecordedApprovalExecution(request);
+    if (!terminal || terminal.ok) throw new Error('Expected the CLI receipt to be a failure');
+    expect(formatCliActionFailureText(undefined, terminal)).toBe(code);
+    await vi.waitFor(() => expect(approvalStatus(screen)).toBe(t('approvals.status.failed')));
+    expect(approvalItem(screen, 'approvals.status')?.props.subtitle).toBe(t(reasonKey));
+  });
+
   it.each(['session', 'project', 'managed-project', 'retained-project', 'machine-only', 'wrong-machine'] as const)('opens a file write only with its workspace scope (%s)', async (scope) => {
     const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
     const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
@@ -2333,7 +2422,7 @@ describe('ApprovalDetailScreen', () => {
     expect(screen.findByTestId('approvals.automatic-checks:skipped:0')).not.toBeNull();
   });
 
-  it.each(['executed', 'failed'] as const)('leaves an approved request for the next Inbox item only when it ran (%s)', async status => {
+  it.each(['executed', 'failed'] as const)('keeps an approved request open beside the Inbox list with its result (%s)', async status => {
     const alert = await observeApprovalFailureAlerts();
     const artifact = await createCurrentApprovalArtifact('server-approval', { placedOnMachine: true });
     currentArtifact = artifact;
@@ -2347,8 +2436,8 @@ describe('ApprovalDetailScreen', () => {
       ...approvedFixtureLifecycle(artifact.body, executedAtMs), execution });
     const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
     const { registerPendingNavigationRuntime } = await import('@/activity/source/pendingNavigationRuntime');
-    const moveOn = vi.fn(async () => ({ status: 'none' as const }));
-    onTestFinished(registerPendingNavigationRuntime(moveOn));
+    const next = vi.fn(async () => ({ status: 'none' as const }));
+    onTestFinished(registerPendingNavigationRuntime(next));
     const screen = await renderScreen(<InboxItemDetail needsYou onClose={() => {}}
       focus={{ kind: 'approval', id: artifact.id, serverId: '' }} />);
     remoteArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled) };
@@ -2357,7 +2446,7 @@ describe('ApprovalDetailScreen', () => {
     await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.approve')).not.toBeNull());
     await screen.pressByTestIdAsync('approvals.approve');
     await vi.waitFor(() => expect(approvalStatus(screen)).toBe(t(status === 'executed' ? 'approvals.status.executed' : 'approvals.status.notRun')));
-    expect(moveOn).toHaveBeenCalledTimes(status === 'executed' ? 1 : 0);
+    expect(next).not.toHaveBeenCalled();
     if (status === 'failed') expect(readRenderedText(screen)).toContain(t('toolView.actionOutcome.cause.machineManageRequired'));
     expect(alert).not.toHaveBeenCalled();
   });
@@ -2562,6 +2651,74 @@ describe('ApprovalDetailScreen', () => {
     await screen.unmount();
   });
 
+  it.each(['plain', 'encrypted'] as const)('clears a held receipt only after the %s answer reaches the Agent', async mode => {
+    const request = await produceSettledAgentApproval('held');
+    const artifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+    currentArtifact = artifact;
+    if (request.delivery?.status !== 'held') throw new Error('Expected the held receipt');
+    const { localId } = request.delivery;
+    const { buildSessionMessageByLocalIdPath } = await import('@/sync/api/session/readSessionMessageByLocalId');
+    const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const { ApprovalPromptCard } = await import('@/components/tools/shell/approvals/ApprovalPromptCard');
+    const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit');
+    const content = mode === 'encrypted' ? { t: 'encrypted', c: 'opaque' }
+      : { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Approved' } } };
+    const acceptedContent = mode === 'encrypted' ? { t: 'encrypted', c: 'opaque' }
+      : { t: 'plain', v: { v: 1, acceptedAtMs: 3, delivery: { kind: 'newTurn', turnId: 'answer-turn' } } };
+    const row = { id: 'answer-message', seq: 33, localId, messageRole: 'user', content, createdAt: 2, updatedAt: 3 };
+    let answer: unknown = { ...row, turnStartWitnessId: 'earlier-turn' };
+    let reads = 0;
+    const publish = () => act(async () => {
+      publishHomeAccountChangeWake(account.serverId,
+        { t: 'account-change', changeKinds: ['session'], entityIds: ['session-1'] }, 'socket');
+    });
+    const path = buildSessionMessageByLocalIdPath('session-1', localId);
+    homes.answer(account.serverId, path, {
+      select: () => {
+        reads++;
+        return { body: { message: answer } };
+      },
+    });
+
+    const transcript = createTestSessionTranscriptSource({ sessionId: 'session-1', serverId: account.serverId });
+    const renderReceiptViews = () => renderScreen(<ApprovalDetailScreen artifactId={artifact.id} />, page => <>
+      {page}
+      {wrapWithSessionTranscriptSource(<ApprovalPromptCard artifact={{ ...artifact, sourceServerId: account.serverId }}
+        approval={request} sessionId="session-1" />, transcript)}
+    </>);
+    const screen = await renderReceiptViews();
+    try {
+      await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+      expect(approvalItem(screen, 'approvals.result-delivery')?.props.detail).toBe(t('session.askRecord.waitsForResume'));
+      expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.waitsForResume'));
+      const readBeforeRefusal = reads;
+      answer = { ...row, notDelivered: { reason: 'resume_failed' }, turnStartWitnessId: 'earlier-turn' };
+      await publish();
+      await vi.waitFor(() => expect(reads).toBeGreaterThan(readBeforeRefusal));
+      expect(approvalItem(screen, 'approvals.result-delivery')?.props.detail).toBe(t('session.askRecord.waitsForResume'));
+      expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.waitsForResume'));
+      answer = { ...row, deliveryResolution: { v: 1, kind: 'provider_accepted', content: acceptedContent } };
+      await publish();
+      await vi.waitFor(() => {
+        expect(approvalItem(screen, 'approvals.result-delivery')).toBeUndefined();
+        expect(screen.findByTestId('approval-prompt-delivery')).toBeNull();
+      });
+      expect(artifactWrites()).toHaveLength(0);
+      expect(clientExecutionEffects()).toHaveLength(0);
+    } finally { await screen.unmount(); }
+
+    // Reopening gets the same held Artifact and discovers the committed answer at its exact ID.
+    const reloaded = await renderReceiptViews();
+    try {
+      await vi.waitFor(() => {
+        expect(approvalStatus(reloaded)).toBe(t('approvals.status.executed'));
+        expect(approvalItem(reloaded, 'approvals.result-delivery')).toBeUndefined();
+        expect(reloaded.findByTestId('approval-prompt-delivery')).toBeNull();
+      });
+    } finally { await reloaded.unmount(); }
+  });
+
   it.each(['rejected', 'outcomeUnknown'] as const)('sends a finished request\'s answer again after %s and then says Sent, without a new run', async status => {
     const settled = await produceSettledAgentApproval(status);
     const artifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled) };
@@ -2653,6 +2810,27 @@ describe('ApprovalDetailScreen', () => {
     expect(running.getTextContent()).toContain(t('approvals.runsInApprovingApp'));
     expect(running.findByTestId('approvals.retry')).toBeNull();
     await running.unmount();
+  });
+
+  it('withdraws a second opinion that may have got partway without saying nothing ran', async () => {
+    const { executionOriginV1 } = await produceSettledAgentApproval('accepted');
+    const opinion = createApprovedSecondOpinionFixture();
+    const saved = ApprovalRequestV2Schema.parse({ ...opinion, executionOriginV1: { ...opinion.executionOriginV1,
+      accountId: executionOriginV1.accountId, serverId: executionOriginV1.serverId, serverIdentityId: executionOriginV1.serverIdentityId } });
+    currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(saved), body: JSON.stringify(saved) };
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    try {
+      expect(screen.getTextContent()).not.toContain(t('approvals.approvedNotStarted'));
+      expect(screen.getTextContent()).toContain(t('errors.scmOutcomeUnknown'));
+      await screen.pressByTestIdAsync('approvals.reject');
+      const readSaved = () => JSON.parse(homes.artifacts(account.serverId).readPlainBody('artifact-1') ?? 'null');
+      await vi.waitFor(() => expect(readSaved()).toMatchObject({ status: 'failed', execution: { errorCode: 'approval_canceled' } }));
+      expect(readSaved().execution).not.toHaveProperty('effectAttempted');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('voiceSurface.actionCanceled')));
+      expect(screen.getTextContent()).not.toContain(t('approvals.status.notRun'));
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it.each(['approve', 'cancel'] as const)('leaves an approved App request open for the person to %s', async decision => {
@@ -3792,7 +3970,7 @@ describe('ApprovalDetailScreen', () => {
     expect(clientExecutionEffects()).toHaveLength(0);
   });
 
-  it.each(['approval_stale', 'action_failed'] as const)('refreshes a typed %s target refusal and only alerts non-stale failures', async (errorCode) => {
+  it.each(['approval_stale', 'action_failed'] as const)('shows a recorded %s target refusal on the page instead of in an alert', async (errorCode) => {
     const alert = await observeApprovalFailureAlerts();
     currentArtifact = await createApiTargetActionApprovalArtifact();
     const request = TargetActionApprovalRequestV1Schema.parse({
@@ -3807,13 +3985,13 @@ describe('ApprovalDetailScreen', () => {
     const screen = await renderScreen(<ApprovalDetailScreen artifactId="target-api-artifact-1" />);
     await screen.pressByTestIdAsync('approvals.approve');
 
+    await vi.waitFor(() => expect(approvalStatus(screen)).toBe(t('approvals.status.failed')));
     if (errorCode === 'approval_stale') expect(approvalItem(screen, 'approvals.status')?.props.subtitle).toBe(t('approvals.staleFailure'));
     expect(screen.findByTestId('approvals.execution-failure') === null).toBe(true);
-    expect(approvalStatus(screen)).toBe(t('approvals.status.failed'));
     expect(screen.findByTestId('approvals.approve')).toBeNull();
     expect(screen.findByTestId('approvals.reject')).toBeNull();
-    if (errorCode === 'approval_stale') expect(alert).not.toHaveBeenCalled();
-    else expect(alert).toHaveBeenCalledTimes(1);
+    if (errorCode === 'action_failed') expect(screen.getTextContent()).toContain('Current policy differs');
+    expect(alert).not.toHaveBeenCalled();
     expect(clientExecutionEffects()).toHaveLength(0);
     expect(artifactWrites()).toHaveLength(0);
   });
@@ -4955,7 +5133,7 @@ describe('ApprovalDetailScreen', () => {
       action: 'bindSecret', connectionId: 'pc_secret', credentialSlotId: 'apiKey', savedSecretId: 'ss_saved_key', scope: 'account',
     };
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input });
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(9));
     const executor = createActionExecutor({
       actionAutomations: createActionAutomationPortV1({ accountId: 'account-1', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
       sessionSpawnNew: async () => { throw new Error('Review must happen before starting'); },
@@ -6120,6 +6298,120 @@ describe('ApprovalDetailScreen', () => {
     });
 
     expect(JSON.parse(homes.artifacts(account.serverId).readPlainBody('artifact-1')!)).toMatchObject({ decision: { kind: 'approve' } });
+  });
+
+  it('offers No and withholds Yes for a file draft unavailable on this App', async () => {
+    const artifact = await createCurrentApprovalArtifact('server-approval');
+    const base = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+    const actionId = 'file.editor.save';
+    const actionArgs = { tabId: 'file:src/main.ts' };
+    const request = ApprovalRequestV2Schema.parse({
+      ...base, actionId, actionArgs, summary: 'Save draft',
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+      preview: { fileEditorReview: { path: 'src/main.ts', baseHash: 'disk', draftDigest: 'a'.repeat(64) } },
+    });
+    currentArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
+    expect(screen.findByTestId('approvals.approve')).toBeNull();
+    expect(screen.findByTestId('approvals.reject')?.props.disabled).toBe(false);
+    expect(readRenderedText(screen)).toContain(t('files.editing.approval.notOpenHere'));
+    expect(readRenderedText(screen)).toContain('src/main.ts');
+  });
+
+  // The review itself (draft and diff) is dropped once a request settles, so this reads the record the App then holds.
+  it.each([
+    { name: 'a save', actionId: 'file.editor.save', resolution: undefined, result: { status: 'saved', hash: 'written' },
+      said: () => [t('files.editing.approval.saveTitle', { file: 'main.ts' }), t('files.editing.approval.savedSummary')] },
+    { name: 'a save that met a newer version', actionId: 'file.editor.save', resolution: undefined, result: { status: 'conflict' },
+      said: () => [t('files.editing.approval.saveTitle', { file: 'main.ts' }), t('files.editing.conflictOnDisk'), t('files.editing.editsKept')] },
+    { name: 'Use mine', actionId: 'file.editor.resolve', resolution: 'useMine', result: { status: 'resolved', hash: 'written' },
+      said: () => [t('files.editing.approval.useMineTitle', { file: 'main.ts' }), t('files.editing.approval.savedSummary')] },
+    { name: 'Use theirs', actionId: 'file.editor.resolve', resolution: 'useTheirs', result: { status: 'resolved' },
+      said: () => [t('files.editing.approval.useTheirsTitle', { file: 'main.ts' }), t('files.editing.editsSetAside')] },
+    { name: 'Discard', actionId: 'file.editor.resolve', resolution: 'discardDraft', result: { status: 'resolved' },
+      said: () => [t('files.editing.approval.discardTitle', { file: 'main.ts' }), t('files.editing.approval.discardedSummary')] },
+    { name: 'a declined Use mine', actionId: 'file.editor.resolve', resolution: 'useMine', result: null,
+      said: () => [t('files.editing.approval.useMineTitle', { file: 'main.ts' })] },
+  ] as const)('names the file and what happened after $name, on the page and in the dialog', async ({ actionId, resolution, result, said }) => {
+    const { settleApprovalRequestReplayInputs } = await import('@happier-dev/protocol/approvals/approvalRequestTransition');
+    const artifact = await createCurrentApprovalArtifact('server-approval');
+    const base = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+    const execution = result ? { executedAtMs: 3, ok: true as const, result } : undefined;
+    const asked = ApprovalRequestV2Schema.parse({
+      ...base, actionId, actionArgs: { tabId: 'file:src/main.ts', ...(resolution ? { resolution } : {}) }, summary: getActionSpec(actionId).title,
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+      preview: { fileEditorReview: { path: 'src/main.ts', baseHash: 'disk', draftDigest: 'a'.repeat(64), ...(resolution ? { resolution } : {}) } },
+    });
+    const settled = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs({ ...asked,
+      decision: { kind: result ? 'approve' : 'reject', decidedAtMs: 2 } }, execution),
+      status: result ? 'executed' : 'rejected', updatedAtMs: 3, ...(execution ? { execution } : {}) });
+    expect(settled.preview).toBeUndefined();
+    currentArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled) };
+    const words = [...said(), result ? t('approvals.status.executed') : t('approvals.status.rejected')];
+
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const page = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
+    await vi.waitFor(() => { for (const word of [...words, 'src/main.ts']) expect(readRenderedText(page)).toContain(word); });
+    // The question's present tense would read as if the change were still to come.
+    expect(readRenderedText(page)).not.toContain(t('files.editing.approval.saveSummary'));
+    expect(readRenderedText(page)).not.toContain(t('files.editing.approval.useMineSummary'));
+
+    const { ApprovalReviewModal } = await import('./ApprovalReviewModal');
+    const setChrome = vi.fn();
+    const dialog = await renderScreen(<ApprovalReviewModal artifactId="artifact-1" serverId={account.serverId}
+      onClose={() => {}} onDismissed={() => {}} setChrome={setChrome} />);
+    await vi.waitFor(() => {
+      const chrome = setChrome.mock.lastCall?.[0];
+      for (const word of words) expect(`${chrome?.title} ${chrome?.subtitle}`).toContain(word);
+    });
+    expect(readRenderedText(dialog)).toContain('src/main.ts');
+  });
+
+  it.each([
+    { actionId: 'file.editor.save', resolution: undefined, before: 'disk text', after: 'draft text' },
+    { actionId: 'file.editor.resolve', resolution: 'useMine', before: 'disk text', after: 'draft text' },
+    { actionId: 'file.editor.resolve', resolution: 'useTheirs', before: 'draft text', after: 'disk text' },
+    { actionId: 'file.editor.resolve', resolution: 'discardDraft', before: 'draft text', after: 'disk text' },
+  ] as const)('shows what $actionId $resolution replaces until the draft changes', async ({ actionId, resolution, before, after }) => {
+    const artifact = await createCurrentApprovalArtifact('server-approval');
+    const base = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+    const tabId = 'file:src/main.ts';
+    const actionArgs = { tabId, ...(resolution ? { resolution } : {}) };
+    const { hashBinaryContent } = await import('@/sync/encryption/binaryContent');
+    const { registerFileEditorActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
+    const { DiffViewer } = await import('@/components/ui/code/diff/DiffViewer');
+    let draft = 'draft text';
+    const listeners = new Set<() => void>();
+    onTestFinished(registerFileEditorActionOwner(() => ({
+      tabId, serverId: account.serverId, accountId: 'account-1', editing: true,
+      save: async () => { throw new Error('The page never saves by itself'); },
+      resolve: async () => { throw new Error('The page never resolves by itself'); },
+      review: {
+        read: () => ({ path: 'src/main.ts', draft, base: { text: 'disk text', hash: 'disk' }, conflict: null }),
+        subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        execute: async () => { throw new Error('Nothing is approved here'); },
+        refuseStale: () => {},
+      },
+    })));
+    const request = ApprovalRequestV2Schema.parse({
+      ...base, actionId, actionArgs, summary: 'Change draft',
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+      preview: { fileEditorReview: { path: 'src/main.ts', baseHash: 'disk',
+        draftDigest: hashBinaryContent(new TextEncoder().encode(draft)), ...(resolution ? { resolution } : {}) } },
+    });
+    currentArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
+    await vi.waitFor(() => expect(screen.findAllByType(DiffViewer).map(viewer => viewer.props)).toEqual([
+      expect.objectContaining({ oldText: before, newText: after, filePath: 'src/main.ts' })]));
+    expect(screen.findByTestId('approvals.approve')?.props.disabled).toBe(false);
+
+    await act(async () => { draft = 'typed after the request'; listeners.forEach(listener => listener()); });
+    expect(screen.findByTestId('approvals.approve')).toBeNull();
+    expect(screen.findAllByType(DiffViewer)).toHaveLength(0);
+    expect(screen.findByTestId('approvals.reject')?.props.disabled).toBe(false);
+    expect(readRenderedText(screen)).toContain(t('files.editing.approval.changedSince'));
   });
 
   it('renders legacy external session.title.set requests without offering an unsafe approval replay', async () => {

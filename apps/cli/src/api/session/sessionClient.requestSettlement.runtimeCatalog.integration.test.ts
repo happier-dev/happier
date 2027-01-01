@@ -107,7 +107,7 @@ describe('ApiSessionClient exact request settlement recovery', () => {
       const unsubscribe = client.subscribeToSessionConnectionState(readState);
       const turnId = 'outage-turn';
       const occurrence = new AbortController();
-      const request = (requestId: string, toolName: string, input: unknown,
+      const request = (requestId: string, toolName: string, input: Readonly<Record<string, unknown>>,
         ceiling: 'read-only' | 'default',
         permissionHandler: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'> = permissions) =>
         requestNativePermissionDecision({
@@ -118,7 +118,7 @@ describe('ApiSessionClient exact request settlement recovery', () => {
           } },
           signal: occurrence.signal,
           request: { requestId, toolName, input, nativeChoices,
-            requireExplicitApproval: needsAnswer && requestId === 'during-cut',
+            ...(needsAnswer && requestId === 'during-cut' ? { requireExplicitApproval: true as const } : {}),
             source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE },
           async acknowledgeDecisionApplication(result) { if (requestId === 'during-cut') applied.push(result.decision); },
         });
@@ -145,6 +145,7 @@ describe('ApiSessionClient exact request settlement recovery', () => {
             || (scenario === 'ask-lost-ack' && state?.requests?.['during-cut'])
           )) {
             await commit(url, body, config);
+            if (row.agentStateVersion === undefined) throw new Error('Expected the Home to commit an Agent state version');
             lostAckVersion = row.agentStateVersion;
             vi.mocked(axios.get).mockImplementation((target, options) => {
               if (new URL(String(target)).pathname === `/v2/sessions/${row.id}`) return Promise.reject(outage);

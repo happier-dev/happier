@@ -52,6 +52,8 @@ export type SessionListIndexItem =
         presentationAnchorGroupKey?: string;
         workspaceKey?: string;
         projectKey?: QualifiedProjectKeyV1;
+        /** The name of a group without an accepted Project, as its rows carry it. */
+        fallbackGroupDisplay?: SessionListFallbackGroupDisplay;
         seedSessionId?: string | null;
         workspaceScopeHint?: Readonly<{ serverId: string; machineId: string; rootPath: string }> | null;
         serverId?: string;
@@ -281,6 +283,7 @@ export function areSessionListIndexItemsEqual(
         && previous.workspaceKey === next.workspaceKey
         && previous.projectKey?.serverId === next.projectKey?.serverId
         && previous.projectKey?.projectKey === next.projectKey?.projectKey
+        && previous.fallbackGroupDisplay?.title === next.fallbackGroupDisplay?.title
         && (previous.seedSessionId ?? null) === (next.seedSessionId ?? null)
         && previous.serverId === next.serverId
         && previous.serverName === next.serverName
@@ -395,6 +398,7 @@ export function buildSessionListIndexFromViewData(
                 presentationAnchorGroupKey: item.presentationAnchorGroupKey,
                 workspaceKey: item.workspaceKey,
                 projectKey: item.projectKey,
+                fallbackGroupDisplay: item.fallbackGroupDisplay,
                 seedSessionId: item.seedSessionId ?? null,
                 workspaceScopeHint: item.workspaceScopeHint ?? null,
                 serverId: item.serverId,

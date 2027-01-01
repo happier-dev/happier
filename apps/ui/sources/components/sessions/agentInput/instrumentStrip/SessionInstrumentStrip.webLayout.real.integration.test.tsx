@@ -42,6 +42,16 @@ vi.mock('expo-router', async () => {
   return createExpoRouterMock().module;
 });
 
+// The Session store is the boundary: a test names the changed lines its strip shows.
+const changedLines = vi.hoisted(() => ({ current: null as import('./useInstrumentStripModel').InstrumentStripModel['git'] }));
+vi.mock('./useInstrumentStripModel', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./useInstrumentStripModel')>();
+  return { ...actual, useInstrumentStripModel: (...input: Parameters<typeof actual.useInstrumentStripModel>) => {
+    const model = actual.useInstrumentStripModel(...input);
+    return changedLines.current ? { ...model, git: changedLines.current } : model;
+  } };
+});
+
 installWebLayoutBridge();
 
 // Prepare the real component graph during collection, outside the render assertion budget.
@@ -55,6 +65,7 @@ afterEach(async () => {
   root = null;
   host?.remove();
   host = null;
+  changedLines.current = null;
 });
 
 it('anchors Work and Side Question to the badge that opened the popover', async () => {
@@ -213,6 +224,34 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     expect(action.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
   });
 
+  it('takes no more room when the line of a running answer needs a second row', async () => {
+    const measure = async (word: string) => {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <View testID="frame" style={{ width: 358 }}>
+            <SessionInstrumentStrip connectionStatus={{ text: word, color: '#888', dotColor: '#888', wrapText: true,
+              working: { word, sinceMs: null }, action: { label: 'Stop now', onPress: () => {} } }} />
+          </View>,
+        );
+      });
+      const layout = await measureWebLayout(host, { viewport: { width: 390, height: 844 }, texts: [word, 'Stop now'], settle: (replay) => act(replay) });
+      const frame = layout.rect('frame');
+      const sentence = layout.rect('agent-input-connection-status-text');
+      await act(async () => root?.unmount());
+      root = null;
+      host.remove();
+      return { strip: frame.bottom - frame.top, line: sentence.bottom - sentence.top, gap: frame.bottom - sentence.bottom };
+    };
+    const one = await measure('Working');
+    const two = await measure('Codex finishes this answer with the earlier rights.');
+    expect(two.line).toBeGreaterThan(one.line);
+    expect(two.strip).toBe(one.strip);
+    expect(two.gap).toBeGreaterThanOrEqual(one.gap - 1);
+  });
+
   it('keeps a wrapping sentence as far from the message box as a sentence of one line', async () => {
     const gapBelow = async (text: string) => {
       host = document.createElement('div');
@@ -268,6 +307,37 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     expect(action.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
   });
 
+  it('reads why a shared credential refused the turn on a phone, not only what to press', async () => {
+    const { presentSessionTeamCredentialDenial } = await import('@/components/sessions/presentation/sessionTeamCredentialDenialPresentation');
+    const { resolveSessionViewConnectionStatus } = await import('@/components/sessions/shell/view/resolveSessionViewConnectionStatus');
+    const denial = presentSessionTeamCredentialDenial({ resolveResourceDisplayName: () => 'Acme OpenAI', issue: {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'team_credential', source: 'team_credential', occurredAt: 1,
+      sanitizedPreview: 'Refused', teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'reasoning_effort_not_allowed' },
+    } })!;
+    const status = resolveSessionViewConnectionStatus({
+      connectedServicesRestartState: null, restartingText: '', switchFailedText: '', inactiveStatusText: null, sessionStatusResuming: false,
+      sessionStatusState: 'failed', sessionStatusText: 'Error', sessionStatusColor: '#b00', sessionStatusDotColor: '#b00', sessionStatusPulsing: false,
+      providerBinding: { text: denial.line, wrapText: true, wrapAction: true, statesFailure: true, action: denial.action, color: '#b60' },
+    })!;
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width: 358 }}>
+          <SessionInstrumentStrip connectionStatus={{ ...status, action: { label: denial.actionLabel, onPress: () => {} } }} />
+        </View>,
+      );
+    });
+    expect(host.textContent).toContain(denial.body);
+    const layout = await measureWebLayout(host, { viewport: { width: 390, height: 844 }, texts: [denial.line, denial.actionLabel], settle: (replay) => act(replay) });
+    const sentence = layout.rect('agent-input-connection-status-text');
+    expect(sentence.clipped).not.toBe(true);
+    // The strip's own reading width beside a short action; a longer one goes below.
+    expect(sentence.right - sentence.left).toBeGreaterThanOrEqual(200);
+    expect(layout.rect('agent-input-connection-recovery').right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
+  });
+
   it('gives a refused start its own row when the draft actions would press it into a narrow column', async () => {
     const refusal = 'DB_PASSWORD is linked to a vault, which can’t be read on this computer. Save the value itself in Secrets, or start on another computer of your own.';
     host = document.createElement('div');
@@ -291,6 +361,65 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     const sentence = layout.rect('agent-input-connection-status-text');
     expect(sentence.right - sentence.left).toBeGreaterThan(600);
     expect(layout.rect('draft-actions').top).toBeGreaterThanOrEqual(sentence.bottom - 0.5);
+  });
+
+  it.each([
+    ['together', 390, 358], ['after the dock opened', 390, 358], ['together', 1440, 850], ['after the dock opened', 1440, 850],
+  ] as const)('keeps why a start failed readable beside a shared computer\'s badge (notice %s, %i px)', async (arrives, viewport, width) => {
+    const title = 'Couldn’t start this session';
+    const reason = 'MCP execution cannot use the current requester transport. Choose the Agent again and start once more.';
+    const runsOn = 'Runs on Ada’s build computer';
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const render = (failed: boolean) => act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width }}>
+          <SessionInstrumentStrip
+            connectionStatus={failed ? {
+              text: title, reason, maxLines: 3, color: '#111', dotColor: '#b00', wrapText: true, wrapAction: true,
+              action: { label: 'Continue editing', onPress: () => {}, testID: 'continue' },
+              secondaryAction: { label: 'Details', onPress: () => {}, testID: 'details' },
+            } : null}
+            statusBadges={[{ key: 'runs-on', label: runsOn, labelNumberOfLines: 0, tone: 'neutral', testID: 'badge', renderPopover: () => null }]}
+            statusTrailingActions={<View testID="close" style={{ width: 28, height: 28 }} />}
+          />
+        </View>,
+      );
+    });
+    const measure = () => measureWebLayout(host!, {
+      viewport: { width: viewport, height: 844 },
+      texts: [runsOn, 'Continue editing', 'Details'],
+      settle: (replay) => act(replay),
+    });
+    if (arrives === 'after the dock opened') {
+      await render(false);
+      await measure();
+    }
+    await render(true);
+    const layout = await measure();
+    const frame = layout.rect('frame');
+    const sentence = layout.rect('agent-input-connection-status-text');
+    expect(sentence.text).toContain(title);
+    expect(sentence.text).toContain(reason);
+    expect(sentence.width).toBeGreaterThan(width * 0.6);
+    for (const id of ['continue', 'details']) {
+      const action = layout.rect(id);
+      expect(action.clipped).not.toBe(true);
+      expect(action.receivesPointer).toBe(true);
+      expect(action.right).toBeLessThanOrEqual(frame.right + 0.5);
+      for (const other of ['badge', 'close']) {
+        const neighbour = layout.rect(other);
+        expect(action.right <= neighbour.left + 0.5 || action.bottom <= neighbour.top + 0.5).toBe(true);
+      }
+      // On a phone a finger reaches 22 px around the middle of a link, and as far around the middle of the badge under it.
+      const badge = layout.rect('badge');
+      if (viewport === 390) {
+        expect((badge.top + badge.bottom) / 2 - (action.top + action.bottom) / 2).toBeGreaterThanOrEqual(44);
+      }
+    }
+    // Both ways on stand on one line, never one of them alone under the sentence.
+    expect(Math.abs(layout.rect('continue').top - layout.rect('details').top)).toBeLessThan(2);
   });
 
   it('keeps a trailing instrument on the status line instead of wrapping it to a row of its own', async () => {
@@ -830,7 +959,7 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
     const GOAL = 'Goal complete';
     const FAILURE = 'PRs & Issues can’t open';
     const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
-    const measure = async (label: string) => {
+    const measure = async (label: string, note: boolean) => {
       host = document.createElement('div');
       document.body.appendChild(host);
       root = createRoot(host);
@@ -842,7 +971,7 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
               statusBadges={[
                 { key: 'work', placement: 'withStatus', label, testID: 'goal', tone: 'complete', emphasis: 'prominent',
                   icon: () => <View style={{ width: 14, height: 14 }} />, renderPopover: () => null },
-                { key: 'note', label: 'Note', testID: 'note', emphasis: 'prominent' },
+                ...(note ? [{ key: 'note', label: 'Note', testID: 'note', emphasis: 'prominent' as const }] : []),
               ]}
               statusRegions={[{
                 emphasis: 'prominent',
@@ -854,22 +983,85 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
       });
       const layout = await measureWebLayout(host, {
         viewport: { width: 400, height: 300 },
-        texts: ['Unread', label, FAILURE, 'Note'],
+        texts: ['Unread', label, FAILURE, ...(note ? ['Note'] : [])],
         settle: (replay) => act(replay),
       });
-      const rects = { frame: layout.rect('frame'), goal: layout.rect('goal'), failure: layout.rect('failed-summary') };
+      const rects = { frame: layout.rect('frame'), goal: layout.rect('goal'), label: layout.rect('goal:label'), failure: layout.rect('failed-summary') };
       await act(async () => root?.unmount());
       host.remove();
       return rects;
     };
-    const long = await measure(GOAL);
+    const long = await measure(GOAL, true);
     expect(long.goal.width).toBeGreaterThanOrEqual(104);
     expect(long.goal.right).toBeLessThanOrEqual(long.frame.right + 0.5);
     expect(long.failure.top).toBeGreaterThanOrEqual(long.goal.bottom - 4);
     expect(long.failure.right).toBeLessThanOrEqual(long.frame.right + 0.5);
-    // A short word is whole on the one line.
-    const short = await measure('Goal');
+    // A short word is whole as well: on the one line where it fits, on a line above where it doesn't.
+    const short = await measure('Goal', false);
     expect(short.failure.top).toBeLessThan(short.goal.bottom);
+    const crowded = await measure('Goal', true);
+    expect(crowded.label.width).toBeGreaterThanOrEqual(short.label.width - 0.5);
+  });
+
+  it('lets the changed lines give way before the words of a goal beside the status', async () => {
+    const GOAL = 'Goal complete';
+    const setLines = (linesAdded: number, linesRemoved: number) => {
+      changedLines.current = { hasLineChanges: true, hasAnyChanges: true, isComplete: true, linesAdded, linesRemoved, changedFiles: 7 } as typeof changedLines.current;
+    };
+    setLines(12, 3);
+    const measure = async (noteWidth: number, status = 'Unread') => {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+      const show = () => act(async () => {
+        root!.render(
+          <View testID="frame" style={{ width: 358 }}>
+            <SessionInstrumentStrip
+              connectionStatus={{ text: status, color: '#888', dotColor: '#888' }}
+              statusBadges={[{ key: 'work', placement: 'withStatus', label: GOAL, testID: 'goal', tone: 'complete', emphasis: 'prominent',
+                icon: () => <View style={{ width: 14, height: 14 }} />, renderPopover: () => null }]}
+              statusTrailingActions={<View style={{ width: noteWidth, height: 20 }} />}
+            />
+          </View>,
+        );
+      });
+      const showsCounts = () => host!.querySelector('[data-testid="session-instrument-git-added"]') !== null;
+      await show();
+      const layout = await measureWebLayout(host, {
+        viewport: { width: 400, height: 300 },
+        texts: [status, GOAL],
+        settle: (replay) => act(replay),
+      });
+      const goal = layout.rect('goal');
+      const line = layout.rect('agent-input-connection-status-text');
+      const git = host.querySelector('[data-testid="session-instrument-git"]')?.getAttribute('aria-label') ?? '';
+      const counts = showsCounts();
+      // The Agent edits on: new numbers of the same width, before the browser has measured anything again.
+      if (changedLines.current) setLines(15, 4);
+      await show();
+      const countsAfterEdit = showsCounts();
+      if (changedLines.current) setLines(12, 3);
+      await act(async () => root?.unmount());
+      host.remove();
+      return { goal, line, git, counts, countsAfterEdit };
+    };
+    const roomy = await measure(10);
+    expect(roomy.counts).toBe(true);
+    let narrow = roomy;
+    for (const noteWidth of [55, 65, 75, 85, 95]) if (narrow.counts) narrow = await measure(noteWidth);
+    expect(narrow.counts).toBe(false);
+    expect(narrow.countsAfterEdit).toBe(false);
+    // The mark stays, and still says the numbers.
+    expect(narrow.git).toBe(roomy.git);
+    expect(narrow.git).toContain('12');
+    // Every word of the goal, on the status' own line.
+    expect(narrow.goal.width).toBeGreaterThanOrEqual(roomy.goal.width - 0.5);
+    expect(narrow.goal.top).toBeLessThan(narrow.line.bottom);
+    // Without counts to give, the instruments go below instead: the goal stays whole beside a longer status.
+    changedLines.current = null;
+    const offline = await measure(60, 'Studio Mac mini is offline');
+    expect(offline.goal.width).toBeGreaterThanOrEqual(roomy.goal.width - 0.5);
+    expect(offline.goal.top).toBeLessThan(offline.line.bottom);
   });
 
   it('keeps the Session status readable beside the sentence of a plugin that failed', async () => {

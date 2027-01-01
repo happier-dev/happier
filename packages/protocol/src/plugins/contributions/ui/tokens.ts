@@ -112,6 +112,13 @@ export const PLUGIN_UI_ICON_TOKENS_V1 = [
   'image',
   // Work that starts by itself.
   'robot',
+  // Several people (sharing), and something done.
+  'people',
+  'done',
+  // A key or a saved secret.
+  'key',
+  // A list whose rows are ticked off.
+  'checklist',
 ] as const;
 
 export const PluginUiIconTokenV1Schema = lazyZodSchema(() => z.enum(PLUGIN_UI_ICON_TOKENS_V1));

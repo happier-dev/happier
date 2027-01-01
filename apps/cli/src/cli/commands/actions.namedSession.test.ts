@@ -36,7 +36,7 @@ beforeEach(async () => {
   vi.stubEnv('HAPPIER_SESSION_MCP_CONTEXT_FILE', '');
   vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {}, capabilities: {} })));
-  await updateMachineRegistration(current => ({ ...current, machineId: 'this-computer' }));
+  await updateMachineRegistration(current => ({ ...current, machineId: 'this-computer', accountId: 'session-owner' }));
 });
 
 afterEach(async () => {

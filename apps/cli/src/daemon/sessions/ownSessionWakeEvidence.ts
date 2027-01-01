@@ -12,7 +12,7 @@ import type { StoredCredentials } from '@/persistence';
 import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMetadataLayout';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { openEncryptedSessionForWrite } from '@/session/services/resolveSessionTransportContext';
-import { hasRetiredSessionOwnerMetadata, openSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
+import { hasRetiredSessionOwnerMetadata, openSessionForRead, type OpenedSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { canonicalAbsolutePathsEqual, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { admitUnattendedOwnSessionStart, type OwnSessionLocalConversation } from '../sessionEncryption/ownMachineAccountKeys';
@@ -24,7 +24,7 @@ export function describeUnattendedSessionStartRefusal(session: RawSessionRecord)
     : 'This Session can only be started by its owner';
 }
 
-type OpenedOwnSession = Awaited<ReturnType<typeof openSessionForRead>>;
+type OpenedOwnSession = OpenedSessionForRead;
 type OwnSessionWakeSource = Readonly<{
   credentials: StoredCredentials;
   sessionId: string;

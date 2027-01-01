@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import tweetnacl from "tweetnacl";
 import { MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1, MachineLiveStreamCapsV1Schema, MachineLiveStreamRelayAuthorizationPayloadV1Schema, createMachineLiveStreamRelayAuthorizationSigningInputV1, type MachineLiveStreamCapsV1, type MachineLiveStreamSourceAdmissionBindingV1, type MachineLiveStreamRelayAuthorizationV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
 import { type MachineLiveStreamCodecIdV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import type { SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
+import { signRouteGrantPayload } from '../mintDirectRouteGrantV1';
 
 export type MintMachineLiveStreamRelayAuthorizationV1Result =
     | Readonly<{
@@ -56,10 +56,6 @@ export type MintMachineLiveStreamRelayAuthorizationV1Input = Readonly<{
     }>;
 }>;
 
-function toBase64Url(bytes: Uint8Array): string {
-    return Buffer.from(bytes).toString("base64url");
-}
-
 export function mintMachineLiveStreamRelayAuthorizationV1(
     input: MintMachineLiveStreamRelayAuthorizationV1Input,
 ): MintMachineLiveStreamRelayAuthorizationV1Result {
@@ -110,20 +106,12 @@ export function mintMachineLiveStreamRelayAuthorizationV1(
         exp: input.nowMs + input.ttlMs,
         aud: MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1,
     });
-    const signature = tweetnacl.sign.detached(
-        Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload), "utf8"),
-        input.signingKey.secretKey,
-    );
 
     return {
         ok: true,
         relayAuthorization: {
             payload,
-            signature: {
-                keyId: input.signingKey.keyId,
-                alg: "Ed25519",
-                valueBase64Url: toBase64Url(signature),
-            },
+            signature: signRouteGrantPayload({ signingInput: createMachineLiveStreamRelayAuthorizationSigningInputV1(payload), signingKey: input.signingKey }),
         },
         receipt: PEER_MEDIATION_RECEIPTS.routeGrantMinted,
     };

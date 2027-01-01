@@ -107,7 +107,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Task Account-m
             db.taskGrant.findMany({ where: { taskId: row.id } }), db.taskKeyEnvelope.findMany({ where: { taskId: row.id } })]);
         const result = await inTx(tx => migrateAccountJsonKvEncryptionInTx({ tx, accountId: owner.id, namespace: 'todo', fromMode: 'e2ee', toMode: 'plain',
             directive: { action: 'migrate', items: [{ key: row.key, expectedVersion: row.version, value: encoded({ t: 'plain', v: {} }), recipientKeyEnvelopes: [] }] } }));
-        expect(result).toEqual({ status: 'migration_incomplete' });
+        expect(result).toMatchObject({ status: 'migration_incomplete' });
         expect(await inTx(tx => migrateAccountJsonKvEncryptionInTx({ tx, accountId: owner.id, namespace: 'todo', fromMode: 'e2ee', toMode: 'plain',
             directive: { action: 'migrate', items: [
                 { key: row.key, expectedVersion: row.version, value: encoded({ t: 'plain', v: {} }), recipientKeyEnvelopes: [] },

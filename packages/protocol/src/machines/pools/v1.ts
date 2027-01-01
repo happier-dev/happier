@@ -1,7 +1,13 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { TeamErrorCodeV1 } from '../../teams/errors.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MachinePoolIdV1Schema } from './idV1.js';
+import {
+  MachinePoolCountV1Schema,
+  MachinePoolPercentageV1Schema, MachinePoolStartOriginV1Schema, MachinePoolWorkerStartV1Schema,
+} from './capacityV1.js';
+import { MachinePoolCapacityBlockerV1Schema, MachinePoolCapacityWaitV1Schema } from './capacityWaitV1.js';
 import { ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { WorkspaceExecutionConfigAddressV1Schema } from '../../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectMemoryDemandV1Schema } from '../../workspaces/projectSetup/projectMemoryDemandV1.js';
@@ -16,6 +22,14 @@ import {
 } from '../../crypto/privateLabelSchemaV1.js';
 
 export { MachinePoolIdV1Schema, type MachinePoolIdV1 } from './idV1.js';
+export { MachinePoolCapacityWaitV1Schema, type MachinePoolCapacityWaitV1, type MachinePoolCapacityBlockerV1 } from './capacityWaitV1.js';
+export {
+  MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, MACHINE_POOL_PRESSURE_WATCH_EVENT_V1,
+  MachinePoolPressureChangeV1Schema, MachinePoolPressureReplyV1Schema,
+  MachinePoolPressureWatchV1Schema, MachinePoolWorkerStartV1Schema, machinePoolPressurePolicyKeyV1,
+  type MachinePoolPressureChangeV1,
+  type MachinePoolPressureReplyV1, type MachinePoolPressureWatchV1, type MachinePoolStartOriginV1, type MachinePoolWorkerStartV1,
+} from './capacityV1.js';
 
 /** Closed purpose model: automation and Boards remain own-Machine destinations. */
 export const MachineDestinationPurposeV1Schema = lazyZodSchema(() => z.enum([
@@ -85,9 +99,6 @@ export const MachinePoolPriorityTierV1Schema = lazyZodSchema(() => z.number().ch
 export const MachinePoolRoutingV1Schema = lazyZodSchema(() => z.enum(['least_busy', 'fill_first']));
 export type MachinePoolRoutingV1 = z.infer<typeof MachinePoolRoutingV1Schema>;
 
-const MachinePoolCountV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.maximum(2_147_483_647)));
-
-const MachinePoolPercentageV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.gte(1), z.lte(100)));
 const MachinePoolLoadLimitsV1Schema = lazyZodSchema(() => z.strictObject({
   maximumCpuBusyPercent: z.optional(z.nullable(MachinePoolPercentageV1Schema)),
   minimumFreeMemoryPercent: z.optional(z.nullable(MachinePoolPercentageV1Schema)),
@@ -283,15 +294,16 @@ export type MachinePoolManagedPresetProjectionV1 = z.infer<typeof MachinePoolMan
  * The Home-local selection result. `machineId` alone is returned; the caller binds its own captured
  * `serverId`, because a server cannot manufacture the client's configured Home identity.
  */
-export const MachinePoolResolveResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const MachinePoolResolveResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('resolved'),
     poolId: MachinePoolIdV1Schema,
     machineId: z.string().check(z.minLength(1)),
     priorityTier: MachinePoolPriorityTierV1Schema,
-    managedPreset: z.optional(MachinePoolManagedPresetProjectionV1Schema),
+    managedPreset: z.optional(exactAnswerPart(MachinePoolManagedPresetProjectionV1Schema)),
+    poolWorkerStart: z.optional(exactAnswerPart(MachinePoolWorkerStartV1Schema)),
     repositoryLocality: z.optional(z.enum(['matched', 'none', 'not_found', 'unavailable'])),
-    /** Every computer had its full number of Sessions and no other could start, so this is the least busy one. */
+    /** The press fell back to the running computer with the fewest active Sessions. */
     overfull: z.optional(z.literal(true)),
   }),
   /**
@@ -302,19 +314,20 @@ export const MachinePoolResolveResultV1Schema = lazyZodSchema(() => z.discrimina
     kind: z.literal('start_preset'),
     poolId: MachinePoolIdV1Schema,
     priorityTier: MachinePoolPriorityTierV1Schema,
-    preset: z.strictObject({
+    preset: exactAnswerPart(z.strictObject({
       homeId: z.string().check(z.minLength(1)),
       id: z.string().check(z.minLength(1)),
       revision: z.number().check(z.int(), z.nonnegative()),
-    }),
+    })),
   }),
+  MachinePoolCapacityWaitV1Schema,
   z.strictObject({
     kind: z.literal('unavailable'),
     poolId: MachinePoolIdV1Schema,
     reason: z.enum(['empty', 'no_available_machine', 'maximum_reached', 'presence_unavailable', 'worker_status_unavailable', 'managed_preset_unavailable']),
     code: z.optional(ManagedRefusalCodeV1Schema),
   }),
-]));
+])));
 export type MachinePoolResolveResultV1 = z.infer<typeof MachinePoolResolveResultV1Schema>;
 
 /**
@@ -322,7 +335,7 @@ export type MachinePoolResolveResultV1 = z.infer<typeof MachinePoolResolveResult
  * another Account's pool are indistinguishable. The two `not_eligible` codes echo only IDs the
  * authorized owner already supplied, never hidden foreign metadata.
  */
-export const MachinePoolErrorV1Schema = lazyZodSchema(() => z.discriminatedUnion('code', [
+export const MachinePoolErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('code', [
   z.strictObject({ code: z.enum(['invalid_request', 'unsupported_action']), message: z.string().check(z.minLength(1)) }),
   z.strictObject({ code: z.literal('pool_not_found') }),
   z.strictObject({ code: z.literal('team_seat_required') }),
@@ -335,7 +348,7 @@ export const MachinePoolErrorV1Schema = lazyZodSchema(() => z.discriminatedUnion
     code: z.literal('member_preset_not_eligible'),
     presetIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
   }),
-]));
+])));
 export type MachinePoolErrorV1 = z.infer<typeof MachinePoolErrorV1Schema>;
 
 /** New-reference admission only; saved unavailable references retain their edit semantics. */
@@ -361,13 +374,13 @@ const machinePoolTeamUnavailableCodes = [
   'team_authentication_required', 'team_authentication_unavailable',
   'team_seat_required',
 ] as const satisfies ReadonlyArray<TeamErrorCodeV1>;
-export const MachinePoolListOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachinePoolListOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   pools: z.array(MachinePoolPrivateViewV1Schema),
   /** Present on an opted-in definition list, including an empty collection. */
   loadLimitsSupported: z.optional(z.literal(true)),
   memberEligibility: z.optional(z.array(MachinePoolMemberEligibilityV1Schema)),
   teamUnavailable: z.optional(z.enum(machinePoolTeamUnavailableCodes)),
-}));
+})));
 export type MachinePoolListOutputV1 = z.infer<typeof MachinePoolListOutputV1Schema>;
 
 /** Client Action results use the same list contract after the label owner opens each Pool. */
@@ -459,10 +472,10 @@ export const MachinePoolDeleteReviewV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type MachinePoolDeleteReviewV1 = z.infer<typeof MachinePoolDeleteReviewV1Schema>;
 
-export const MachinePoolDeleteOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachinePoolDeleteOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   poolId: MachinePoolIdV1Schema,
   deleted: z.literal(true),
-}));
+})));
 export type MachinePoolDeleteOutputV1 = z.infer<typeof MachinePoolDeleteOutputV1Schema>;
 
 export const MachinePoolDeleteWireOutputV1Schema = lazyZodSchema(() => z.union([
@@ -486,6 +499,8 @@ const machinePoolSessionResolveFields = () => ({
     poolId: MachinePoolIdV1Schema,
     requestKey: z.string().check(z.minLength(1)),
     purpose: z.optional(z.union([z.literal('session'), MachinePoolPressPurposeV1Schema])),
+    /** Omitted Session starts keep press behavior. */
+    startOrigin: z.optional(MachinePoolStartOriginV1Schema),
     repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
     localRepositoryMachineIds: z.optional(z.array(z.string())),
 });
@@ -502,13 +517,41 @@ const MachinePoolWorkerResolveInputV1Schema = lazyZodSchema(() => z.strictObject
 export const MachinePoolResolveActionInputV1Schema = lazyZodSchema(() => z.union([
   MachinePoolManagedPresetResolveInputV1Schema,
   z.strictObject(machinePoolSessionResolveFields()),
+  z.strictObject({
+    ...machinePoolSessionResolveFields(),
+    purpose: z.literal('workflow'),
+    /** Place on a connected, eligible Computer in this list. An empty list admits none. */
+    allowedMachineIds: z.array(z.string().check(z.minLength(1))),
+  }),
   MachinePoolWorkerResolveInputV1Schema,
 ]));
 
-/** An Account host can attach pressure observations it already holds to Session placement. */
-export const MachinePoolResolveInputV1Schema = lazyZodSchema(() => z.union([
-  MachinePoolManagedPresetResolveInputV1Schema,
-  z.strictObject({ ...machinePoolSessionResolveFields(), busyMachineIds: z.optional(z.array(z.string())) }),
-  MachinePoolWorkerResolveInputV1Schema,
+export const MACHINE_POOL_WORKFLOW_PLACEMENT_PATH_V1 = '/v1/machines/pools/workflow-placement';
+
+const workflowPoolPlacementFields = () => ({
+    poolId: MachinePoolIdV1Schema,
+    allowedMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+});
+
+export const MachinePoolWorkflowPlacementInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
+    z.strictObject({
+        operation: z.literal('select'), ...workflowPoolPlacementFields(),
+        requestKeys: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+    }),
+    z.strictObject({
+        operation: z.literal('wait'), ...workflowPoolPlacementFields(),
+        /** The recorded Session target cannot be replaced by another Pool member. */
+        committed: z.optional(z.literal(true)),
+        blockers: z.array(MachinePoolCapacityBlockerV1Schema).check(z.minLength(1)),
+    }),
 ]));
+export type MachinePoolWorkflowPlacementInputV1 = z.infer<typeof MachinePoolWorkflowPlacementInputV1Schema>;
+
+export const MachinePoolWorkflowPlacementResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('selected'), results: z.array(MachinePoolResolveResultV1Schema).check(z.minLength(1)) }),
+    z.strictObject({ kind: z.literal('changed') }),
+    z.strictObject({ kind: z.literal('server_shutdown') }),
+])));
+
+export const MachinePoolResolveInputV1Schema = MachinePoolResolveActionInputV1Schema;
 export type MachinePoolResolveInputV1 = z.infer<typeof MachinePoolResolveInputV1Schema>;

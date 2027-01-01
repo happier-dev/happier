@@ -335,6 +335,11 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     headingCondition: {
         paddingBottom: theme.space.s4,
     },
+    /** As a step card's foot (`stepCardFoot`), on the name's own edge. */
+    headingFoot: {
+        gap: theme.space.s4,
+        paddingBottom: theme.space.s4,
+    },
     /** A list item's content on the name column (its ordinal hangs in the gutter). */
     blockColumn: {
         flexGrow: 1,
@@ -455,6 +460,11 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         color: theme.colors.text.primary,
         flexShrink: 1,
     },
+    /** A step taken out of a Run that is going on keeps its name, quiet and struck. */
+    headingNameLeftOut: {
+        color: theme.colors.text.secondary,
+        textDecorationLine: 'line-through',
+    },
     /** An unnamed leaf's kind label when it can't be edited: quiet, not a disabled-looking placeholder. */
     headingNamePlaceholder: {
         color: theme.colors.text.secondary,
@@ -523,6 +533,13 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         gap: theme.space.s4,
         marginLeft: 'auto',
     },
+    /** A step taken out: for how many pieces, and the way back beside it. */
+    leftOutLine: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s8,
+    },
     // The canonical composer owns the prompt field's own chrome and focus
     // treatment; this frame only positions it inside the step row.
     promptFrame: {
@@ -541,6 +558,12 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     metaAction: {
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.button.secondary.tint,
+    },
+    /** What stands where a prompt is written, for a step that is told a saved one. */
+    savedPrompt: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
+        padding: theme.space.s12,
     },
     issueText: {
         ...Typography.variant('body'),

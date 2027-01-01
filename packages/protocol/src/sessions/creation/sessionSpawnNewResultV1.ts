@@ -1,4 +1,6 @@
+import { MachinePoolCapacityWaitV1Schema } from '../../machines/pools/capacityWaitV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '../../rpc/errorIdentity.js';
@@ -8,18 +10,20 @@ import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { describeProviderRefusalV1, readProviderRefusalV1 } from '../../providers/refusalTextV1.js';
 import { TerminalHostUnavailableSpawnErrorDetailSchema } from '../spawnSession.js';
 
+import { SessionPendingPreparedFirstWaitingV1Schema } from '../pending/preparedFirstWaitingV1.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../messages/sessionInputAdmissionRejectionV1.js';
 import { SessionAccessErrorCodeV1Schema } from '../access/sessionAccessErrorCodeV1.js';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../../teams/credentials/sessionBindingRejectionV1.js';
-import {
-  SESSION_ORGANIZATION_MAX_ASSIGNMENTS_PER_MUTATION,
-} from '../organization/constants.js';
+import { SessionOrganizationPlacementV1Schema, SessionSectionPlacementV1Schema } from './sessionOrganizationPlacementV1.js';
+export { SessionOrganizationPlacementV1Schema, SessionSectionPlacementV1Schema, type SessionOrganizationPlacementV1 } from './sessionOrganizationPlacementV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
+import { SessionManagerRefusalCodeV1Schema, SessionManagerRefusalV1Schema } from '../follow/sessionManagerV1.js';
 import { SessionFollowSourceKeyPreparationResultV1Schema } from '../follow/sessionFollowSourceKeyPreparationV1.js';
 import { SessionAttestedContextV1Schema } from './sessionAttestedContextV1.js';
 import { SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
+import { SessionRetainedCopyFactV1Schema } from './sessionRetainedCopyV1.js';
 import { isSpawnSessionWebhookTimeout, SPAWN_SESSION_ERROR_CODES } from './spawnSessionErrorCode.js';
 import { ActionOperationAddressV1Schema } from '../../actions/operations/addressV1.js';
 import {
@@ -31,35 +35,6 @@ import {
 export function isSessionStartOutcomeUnknownV1(code: unknown): boolean {
   return isSpawnSessionWebhookTimeout(code) || code === MACHINE_RPC_TIMEOUT_ERROR_CODE || isActionOutcomeUnknownErrorCodeV1(code);
 }
-
-/**
- * Creation-time Account organization intent. Existing Session organization
- * edits are a separate domain and must not be inferred from this snapshot.
- */
-const uniquePlacementTagIds = z.superRefine<{ tagIds: string[] }>((value, context) => {
-  const seen = new Set<string>();
-  for (const [index, tagId] of value.tagIds.entries()) {
-    if (seen.has(tagId)) {
-      context.addIssue({
-        code: "custom",
-        path: ['tagIds', index],
-        message: 'Organization placement tag ids must be unique.',
-      });
-    }
-    seen.add(tagId);
-  }
-});
-export const SessionOrganizationPlacementV1Schema = lazyZodSchema(() => z.strictObject({
-  folderId: z.nullable(SessionCreationOpaqueIdV1Schema),
-  tagIds: z.array(SessionCreationOpaqueIdV1Schema).check(z.maxLength(SESSION_ORGANIZATION_MAX_ASSIGNMENTS_PER_MUTATION)),
-}).check(uniquePlacementTagIds));
-export type SessionOrganizationPlacementV1 = z.infer<typeof SessionOrganizationPlacementV1Schema>;
-
-/** Public Action vocabulary; birth, correspondence and daemon DTOs retain folderId. */
-export const SessionSectionPlacementV1Schema = lazyZodSchema(() => z.strictObject({
-  sectionId: SessionOrganizationPlacementV1Schema.shape.folderId,
-  tagIds: SessionOrganizationPlacementV1Schema.shape.tagIds,
-}).check(uniquePlacementTagIds));
 
 export const SessionSpawnNewInitialInputDispositionV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('notRequested') }),
@@ -116,6 +91,7 @@ const SessionSpawnNewErrorCodeV1Schema = lazyZodSchema(() => z.union([
     'agent_cli_missing',
     'agent_cli_not_ready',
     'agent_signed_out',
+    'discussion_participant_launch_unavailable',
     SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING,
     SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD,
     SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE,
@@ -126,6 +102,8 @@ export type SessionSpawnNewErrorCodeV1 = z.infer<typeof SessionSpawnNewErrorCode
 
 /** The guest reconnected and its lookup found no committed birth for the pending start. */
 export const SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH = 'daemon_reconnected_before_session_birth_confirmed';
+
+export const CLOUD_SESSION_START_SETTINGS_UNSUPPORTED = 'cloud_start_settings_unsupported';
 
 /** Content-free predicates; diagnostic facts never supply target or caller authority. */
 export const SessionSpawnNewIncompatibleTargetV1Schema = lazyZodSchema(() => z.strictObject({
@@ -161,9 +139,12 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     executionTarget: SessionExecutionTargetV1Schema,
     organizationPlacement: SessionOrganizationPlacementV1Schema,
     initialInput: SessionSpawnNewInitialInputDispositionV1Schema,
+    /** The Home confirms the first input is queued on this prepared Machine. */
+    waiting: z.optional(SessionPendingPreparedFirstWaitingV1Schema),
     /** Persisted birth facts, including when a creation key rejoins an existing Session. */
-    attestedContext: z.optional(SessionAttestedContextV1Schema),
+    attestedContext: z.optional(exactAnswerPart(SessionAttestedContextV1Schema)),
     filesNotCopied: z.optional(SessionForkFilesNotCopiedV1Schema),
+    retainedCopy: z.optional(SessionRetainedCopyFactV1Schema),
     worktreeInclude: z.optional(ScmWorktreeIncludeSummarySchema),
     sourceKeyPreparation: z.optional(SessionFollowSourceKeyPreparationResultV1Schema),
     agentUpdate: z.optional(SessionAgentUpdateNoticeV1Schema),
@@ -176,8 +157,12 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     operation: z.optional(ActionOperationAddressV1Schema),
     /** Committed/attached proof for an opted-in observer, never input acceptance or native readiness. */
     sessionId: z.optional(asProtocolZod(SessionIdSchema)),
+    /** The allocated identity of a first input, which can still be awaiting admission. */
+    initialInputLocalId: z.optional(PendingLocalIdSchema),
   }).check(z.refine(value => value.sessionId === undefined || value.outcome === 'accepted', {
     path: ['sessionId'], message: 'Committed Session proof requires an accepted receipt.',
+  })).check(z.refine(value => value.initialInputLocalId === undefined || value.sessionId !== undefined, {
+    path: ['initialInputLocalId'], message: 'First input identity requires a committed Session.',
   })),
   z.strictObject({
     type: z.literal('error'),
@@ -252,11 +237,22 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     retryable: z.literal(false),
     details: OperationUpdateRequiredV1Schema,
   }),
+  z.strictObject({
+    type: z.literal('error'), code: z.literal('waiting_for_capacity'), retryable: z.literal(true),
+    details: MachinePoolCapacityWaitV1Schema,
+    effectAttempted: z.literal(false),
+  }),
   z.extend(SessionTeamCredentialBindingMutationRejectionV1Schema, {
     type: z.literal('error'),
     retryable: z.literal(false),
   }),
+  z.strictObject({
+    type: z.literal('error'), code: SessionManagerRefusalCodeV1Schema, retryable: z.literal(false),
+    details: SessionManagerRefusalV1Schema, effectAttempted: z.literal(false),
+  }).check(z.refine(value => value.code === value.details.error, { path: ['code'] })),
 ]));
+export const SessionSpawnNewResultV1AnswerSchema: typeof SessionSpawnNewResultV1Schema =
+  createAnswerReadSchema(SessionSpawnNewResultV1Schema);
 export type SessionSpawnNewResultV1 = z.infer<typeof SessionSpawnNewResultV1Schema>;
 
 export const SessionSpawnNewMachineActionResultV1Schema = lazyZodSchema(() => z.union([
@@ -265,6 +261,8 @@ export const SessionSpawnNewMachineActionResultV1Schema = lazyZodSchema(() => z.
   SessionSpawnNewResultV1Schema._zod.def.options[2],
   SessionSpawnNewResultV1Schema._zod.def.options[3],
   SessionSpawnNewResultV1Schema._zod.def.options[4],
+  SessionSpawnNewResultV1Schema._zod.def.options[5],
+  SessionSpawnNewResultV1Schema._zod.def.options[6],
 ]));
 type SessionSpawnNewMachineActionResultV1 = z.infer<typeof SessionSpawnNewMachineActionResultV1Schema>;
 

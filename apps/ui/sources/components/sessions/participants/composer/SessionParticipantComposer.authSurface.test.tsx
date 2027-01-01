@@ -284,7 +284,7 @@ describe('SessionParticipantComposer auth send surface', () => {
 
         const sessionId = 's_auth_surface';
         const runningOn = createHydratedPlainMachineFixture({ id: 'machine-1', accountId, machine: { activeAt: Date.now(),
-            installationPublicKey: await servedMachineActionRelayInstallationPublicKey() } });
+            installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() } });
         const refusal = createNotAuthenticatedError();
         const send = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-auth-surface.example.test',
             serverIdentityId: 'srv_auth_surface', accountId, machineId: 'machine-1', actionId: 'session.message.send', tokenEpoch: 0,

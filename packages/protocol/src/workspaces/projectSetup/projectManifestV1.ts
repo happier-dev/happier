@@ -11,6 +11,9 @@ import { ProjectWorktreePortSlotsV1Schema } from './worktreePortsV1.js';
 
 export { ProjectMemoryDemandV1Schema, type ProjectMemoryDemandV1 } from './projectMemoryDemandV1.js';
 
+/** Compose's implicit discovery order, shared by authoring, inspection, and host source admission. */
+export const PROJECT_COMPOSE_FILE_NAMES_V1 = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'] as const;
+
 const nonempty = z.string().check(z.minLength(1));
 export const ProjectNativeFilePathV1Schema = nonempty.check(z.regex(
   /^(?![\s\S]*\u0000)(?![\\/]|[a-zA-Z]:|~[\\/])(?!\.\.(?:[\\/]|$))(?![\s\S]*[\\/]\.\.(?:[\\/]|$))[\s\S]+$/u,

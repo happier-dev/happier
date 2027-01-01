@@ -1,5 +1,5 @@
 import type { MachineServiceDiscoveryCandidateV1, MachineServiceIdentityV1, MachineServiceRowV1, MachineServiceWatchV1 } from '@happier-dev/protocol';
-import { DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 } from '@happier-dev/deployments/projection/deploymentHealthAggregate';
+import { DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1, DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 } from '@happier-dev/deployments/projection/deploymentHealthAggregate';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { managedServiceEndpointHostPolicyForMode, readManagedServiceEndpointUrl } from '@happier-dev/protocol/plugins/managedServiceEndpointUrl';
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
@@ -84,6 +84,7 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
                 : undefined;
             const facts = handle.readNativeRuntimeFacts?.();
             const freshness = unavailableReason || facts?.freshness !== 'current' ? 'unavailable' : 'current';
+            const missing = handle.kind === 'environment' && freshness === 'current' && handle.readNativeContainers?.()?.length === 0;
             const status = freshness !== 'current' ? 'unknown'
                 : snapshot.readiness === 'not_ready' ? 'down'
                     : snapshot.nativePhase === 'unknown' ? 'unknown'
@@ -91,9 +92,10 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
                             : snapshot.state === 'healthy' ? 'up' : 'unknown';
             const reason = unavailableReason ?? (freshness !== 'current' ? 'coverage_unavailable'
                 : snapshot.nativePhase === 'stopped' ? 'stopped'
-                    : snapshot.readiness === 'not_ready' ? 'not_ready'
-                        : status === 'unknown' && snapshot.nativePhase === 'running' && snapshot.readiness === 'not_reported'
-                            ? DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 : undefined);
+                    : missing ? DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1
+                        : snapshot.readiness === 'not_ready' ? 'not_ready'
+                            : status === 'unknown' && snapshot.nativePhase === 'running' && snapshot.readiness === 'not_reported'
+                                ? DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 : undefined);
             const nativeHealth: NonNullable<MachineServiceRowV1['health']> = {
                 status, observedAtMs: unavailableReason ? null : (facts?.observedAt ?? null), freshness,
                 ...(unavailableReason || facts?.healthSince === undefined ? {} : { since: facts.healthSince }),
@@ -122,11 +124,11 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
                 ...(facts.configuration.replicas === null ? {} : { replicas: facts.configuration.replicas }),
                 ...(facts.configuration.copiesUnavailable ? { copiesUnavailable: facts.configuration.copiesUnavailable } : {}) } : null : undefined;
             const capabilities = handle.kind === 'adopted' || handle.kind === 'infrastructure' ? handle.capabilities : {
-                exec: Boolean(handle.executeServiceCommand),
-                start: handle.kind === 'environment' && handle.nativeControlCapabilities?.start === true,
-                stop: handle.kind === 'environment' && handle.nativeControlCapabilities?.stop === true,
-                restart: handle.kind === 'environment' && handle.nativeControlCapabilities?.restart === true,
-                logs: Boolean(handle.readLogs), accounting: Boolean(handle.readAccounting),
+                exec: !missing && Boolean(handle.executeServiceCommand),
+                start: !missing && handle.kind === 'environment' && handle.nativeControlCapabilities?.start === true,
+                stop: !missing && handle.kind === 'environment' && handle.nativeControlCapabilities?.stop === true,
+                restart: !missing && handle.kind === 'environment' && handle.nativeControlCapabilities?.restart === true,
+                logs: !missing && Boolean(handle.readLogs), accounting: !missing && Boolean(handle.readAccounting),
             };
             const row: MachineServiceRowV1 = {
                 serviceId: handle.serviceId,

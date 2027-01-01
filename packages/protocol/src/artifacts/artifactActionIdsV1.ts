@@ -7,6 +7,7 @@ export const ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 = 'artifact.publish_from_fi
 export const ARTIFACT_DELETE_ACTION_ID_V1 = 'artifact.delete';
 export const ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 = 'artifact.public_link.create';
 export const ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1 = 'artifact.revisions.trim';
+export const ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 = 'artifact.revisions.accept';
 export const STORAGE_INVENTORY_READ_ACTION_ID_V1 = 'storage.inventory.read';
 
 /** These Actions can open the current Artifact before their own effect. */
@@ -43,7 +44,7 @@ export function isCloudDesignPreviewOwnerActionIdV1(actionId: string): actionId 
 
 export const ARTIFACT_ACTION_IDS_V1 = [
   ARTIFACT_CREATE_ACTION_ID_V1, 'artifact.get', ARTIFACT_EXPORT_ACTION_ID_V1, 'artifact.list', ARTIFACT_UPDATE_ACTION_ID_V1, ARTIFACT_DELETE_ACTION_ID_V1,
-  ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, 'artifact.revisions.list', 'artifact.revisions.restore', ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1,
+  ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, 'artifact.revisions.list', 'artifact.revisions.restore', ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1, ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1,
   ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, ...ARTIFACT_PUBLIC_LINK_REVIEW_ACTION_IDS_V1, 'artifact.public_link.list', 'artifact.public_link.revoke', 'artifact.public_link.audit', 'artifact.public_link.join',
 ] as const;
 
@@ -60,6 +61,7 @@ export function isAnalyticsViewDocumentResourceV1(resource: Readonly<{ pluginId:
   return resource.pluginId === ANALYTICS_VIEWS_PLUGIN_ID && resource.localId === ANALYTICS_VIEW_DOCUMENT_ID;
 }
 export const ANALYTICS_VIEW_ACTION_IDS = {
+  readAdmission: 'read-admission',
   create: 'create',
   list: 'list',
   read: 'read',

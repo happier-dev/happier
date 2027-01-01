@@ -57,24 +57,27 @@ export function projectDesignMaskLayers(
         const cleanAttrs: Record<string, string> = { ...attrs };
         delete cleanAttrs.alt;
         const asSvg = { kind: 'element' as const, namespace: 'svg' as const, styles: paint };
+        const corners = roundedMaskPath(styles['border-radius'], x, y, width, height);
         const radius = styles['border-radius']?.split(/\s+/u)[0];
-        const rectAttrs = { ...box, ...(radius === undefined ? {} : { rx: radius }) };
+        const shape: Pick<Extract<DesignLayerV1, { kind: 'element' }>, 'tag' | 'attributes'> = corners
+            ? { tag: 'path', attributes: { d: corners } }
+            : { tag: 'rect', attributes: { ...box, ...(radius === undefined ? {} : { rx: radius }) } };
+        const cornerClip = (path: string) => {
+            const clipLayerId = uniqueId('mask-corners');
+            const clipId = `clip-${clipLayerId.replace(/[^\w-]/gu, '_')}`;
+            const pathId = uniqueId('mask-corners-path');
+            nodes![pathId] = { ...asSvg, tag: 'path', attributes: { d: path }, styles: {}, children: [] };
+            nodes![clipLayerId] = { ...asSvg, tag: 'clipPath', attributes: { id: clipId }, styles: {}, children: [pathId] };
+            nodes![maskLayerId] = { ...mask, children: [...mask.children, clipLayerId] };
+            return `url(#${clipId})`;
+        };
         let projected: Extract<DesignLayerV1, { kind: 'element' }>;
         if (source.tag === 'img') {
             const fit = styles['object-fit']?.replace(/\s*!important\s*$/iu, '').trim();
             const focal = designFocalCell(styles['object-position']);
             const alignment = ['Min', 'Mid', 'Max'] as const;
             const alignmentMode = `x${alignment[focal.x]}Y${alignment[focal.y]}`;
-            const clip = imageMaskClipPath(styles['border-radius'], x, y, width, height);
-            if (clip) {
-                const clipLayerId = uniqueId('image-clip');
-                const clipId = `clip-${clipLayerId.replace(/[^\w-]/gu, '_')}`;
-                const pathId = uniqueId('image-clip-path');
-                nodes[pathId] = { ...asSvg, tag: 'path', attributes: { d: clip }, styles: {}, children: [] };
-                nodes[clipLayerId] = { ...asSvg, tag: 'clipPath', attributes: { id: clipId }, styles: {}, children: [pathId] };
-                nodes[maskLayerId] = { ...mask, children: [...mask.children, clipLayerId] };
-                cleanAttrs['clip-path'] = `url(#${clipId})`;
-            }
+            if (corners) cleanAttrs['clip-path'] = cornerClip(corners);
             projected = {
                 ...asSvg, tag: 'image', attributes: {
                     ...cleanAttrs, preserveAspectRatio: fit === 'cover' ? `${alignmentMode} slice`
@@ -89,19 +92,19 @@ export function projectDesignMaskLayers(
             };
         } else if (!gradient && !glyphs.length) {
             projected = {
-                ...asSvg, tag: 'rect', styles: { ...paint, fill: background && !background.includes('gradient(') ? background : 'transparent' },
-                attributes: { ...cleanAttrs, ...rectAttrs }, children: [],
+                ...asSvg, tag: shape.tag, styles: { ...paint, fill: background && !background.includes('gradient(') ? background : 'transparent' },
+                attributes: { ...cleanAttrs, ...shape.attributes }, children: [],
             };
         } else {
             const children: string[] = [];
             let textFill = styles.color ?? 'currentColor';
-            const addRect = (fill: string) => {
-                const key = uniqueId('mask-rect');
-                nodes![key] = { ...asSvg, tag: 'rect', attributes: rectAttrs, styles: { fill }, children: [] };
+            const addShape = (fill: string) => {
+                const key = uniqueId('mask-shape');
+                nodes![key] = { ...asSvg, ...shape, styles: { fill }, children: [] };
                 children.push(key);
             };
             if (gradient && gradient.kind !== 'conic') {
-                if (!clipText && styles['background-color']) addRect(styles['background-color']);
+                if (!clipText && styles['background-color']) addShape(styles['background-color']);
                 const key = uniqueId('mask-gradient');
                 const gradientId = `mask-paint-${key.replace(/[^\w-]/gu, '_')}`;
                 const attributes: Record<string, string> = { id: gradientId, gradientUnits: 'userSpaceOnUse' };
@@ -128,9 +131,9 @@ export function projectDesignMaskLayers(
                     attributes, styles: {}, children: stops };
                 children.push(key);
                 if (clipText) textFill = `url(#${gradientId})`;
-                else addRect(`url(#${gradientId})`);
+                else addShape(`url(#${gradientId})`);
             } else if (gradient?.kind === 'conic') {
-                if (styles['background-color']) addRect(styles['background-color']);
+                if (styles['background-color']) addShape(styles['background-color']);
                 const key = uniqueId('mask-conic');
                 const wedges = conicWedges(gradient, width, height).map(({ points, color }) => {
                     const wedgeId = uniqueId('mask-wedge');
@@ -138,10 +141,13 @@ export function projectDesignMaskLayers(
                     return wedgeId;
                 });
                 // A nested viewport clips the sectors to the shape's box.
-                nodes[key] = { ...asSvg, tag: 'svg', attributes: { x: String(x), y: String(y), width: String(width), height: String(height) },
-                    styles: { overflow: 'hidden' }, children: wedges };
-                children.push(key);
-            } else if (background && !background.includes('gradient(') && !clipText) addRect(background);
+                nodes[key] = { ...asSvg, tag: 'svg', attributes: box, styles: { overflow: 'hidden' }, children: wedges };
+                if (corners) {
+                    const clipped = uniqueId('mask-conic-clip');
+                    nodes[clipped] = { ...asSvg, tag: 'g', attributes: { 'clip-path': cornerClip(corners) }, styles: {}, children: [key] };
+                    children.push(clipped);
+                } else children.push(key);
+            } else if (background && !background.includes('gradient(') && !clipText) addShape(background);
             if (glyphs.length) {
                 const key = uniqueId('mask-text');
                 const clipConic = clipText && gradient?.kind === 'conic';
@@ -205,7 +211,7 @@ function conicWedges(gradient: Extract<DesignGradient, { kind: 'conic' }>, width
 }
 
 /** Resolve the Design corner shorthand against the mask's existing box for a portable SVG clip. */
-function imageMaskClipPath(radius: string | undefined, x: number, y: number, width: number, height: number): string | undefined {
+function roundedMaskPath(radius: string | undefined, x: number, y: number, width: number, height: number): string | undefined {
     if (!radius || width <= 0 || height <= 0) return;
     const [horizontal, vertical = horizontal, ...extra] = radius.replace(/\s*!important\s*$/iu, '').split('/');
     if (extra.length) return;

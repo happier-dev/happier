@@ -362,6 +362,13 @@ describe('SessionAuthoringControls', () => {
     await screen.update(<SessionAuthoringControls presentation="fields" fields={['profileId']}
       values={{ ...baseValues(), profileId: 'retained-profile' }} facts={facts} onChangeField={() => {}} />);
     expect(screen.findAllByTestId('session-authoring-control-profileId-row').length).toBeGreaterThan(0);
+    // Deleted or not shared: said in words, also to a person who has no Preset of their own, and never by its id.
+    for (const profiles of [facts.profiles, []]) {
+      await screen.update(<SessionAuthoringControls presentation="fields" fields={['profileId']}
+        values={{ ...baseValues(), profileId: 'retained-profile' }} facts={{ profiles }} onChangeField={() => {}} />);
+      expect(screen.getTextContent()).toContain('boards.card.missing');
+      expect(screen.getTextContent()).not.toContain('retained-profile');
+    }
     await screen.unmount();
   });
   it('uses the same honest empty engine summary in chips and fields', async () => {

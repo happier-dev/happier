@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { STORE_COPY_UPDATE_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { getArtifactKindPolicyV1, STORE_COPY_UPDATE_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1,
     WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readStoreArtifactCopyLineageV1, isWave2CommunityPayloadV1, RegistryCopyLineageV1Schema,
-    type RegistryCopyLineageV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
+    type RegistryCopyLineageV1, type RegistryItemV1, type RegistryKindV1 } from '@happier-dev/protocol/registries';
 import { WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
 import { useDestinationGlobalParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -21,14 +21,20 @@ import { useStorage } from '@/sync/domains/state/storageStore';
 
 type HeldStoreCopy = Readonly<{ artifactId: string; version: string }>;
 
-const OPEN_ONLY_COPY_KINDS: Readonly<Partial<Record<RegistryItemV1['payload']['kind'], string>>> = {
-    designTemplate: DESIGN_WORK_ARTIFACT_KIND_V1,
-    designSystem: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
-    workflow: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
-};
+const OPEN_ONLY_COPY_KINDS = new Map<RegistryKindV1, string>([
+    ['designTemplate', DESIGN_WORK_ARTIFACT_KIND_V1],
+    ['designSystem', DESIGN_SYSTEM_ARTIFACT_KIND_V1],
+    ['workflow', WORKFLOW_DEFINITION_ARTIFACT_KIND_V1],
+]);
+const openOnlyKindByArtifact = new Map(Array.from(OPEN_ONLY_COPY_KINDS, ([kind, artifactKind]) => [artifactKind, kind] as const));
+
+/** A local editor document can be copied from a listing with a different publication kind. */
+export function readHeldStoreCopyRegistryKind(artifactKind: string): RegistryKindV1 | undefined {
+    return openOnlyKindByArtifact.get(artifactKind) ?? getArtifactKindPolicyV1(artifactKind).registryKind;
+}
 export const HELD_STORE_COPY_ARTIFACT_KINDS = Object.freeze([
     ...STORE_COPY_UPDATE_ARTIFACT_KINDS_V1,
-    ...Object.values(OPEN_ONLY_COPY_KINDS),
+    ...OPEN_ONLY_COPY_KINDS.values(),
 ]);
 
 const NO_KINDS: readonly string[] = Object.freeze([]);
@@ -60,10 +66,10 @@ export function storeCopyHref(kind: RegistryItemV1['payload']['kind'], artifactI
 }
 
 /**
- * The Account's own copy of the listing. Prefer its exact version, except when
- * Review named one copy. The Design and Workflow editors handle their own updates.
+ * The Account's own copy of the listing. Prefer a new copy made on the page, then
+ * the named Review copy or the listed version. Design and Workflow handle their own updates.
  */
-export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean): Readonly<{
+export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean, preferredArtifactId: string | undefined): Readonly<{
     copy: HeldStoreCopy | null;
     resolving: boolean;
     retry: (() => void) | null;
@@ -71,7 +77,7 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
 }> {
     const payload = enabled ? item?.payload : undefined;
     const versionListed = payload && 'version' in payload ? payload.version : null;
-    const editorArtifactKind = (payload && OPEN_ONLY_COPY_KINDS[payload.kind]) ?? null;
+    const editorArtifactKind = (payload && OPEN_ONLY_COPY_KINDS.get(payload.kind)) ?? null;
     const exactBotCopy = payload?.kind === 'botTemplate';
     const artifactKind = exactBotCopy ? BOT_TEMPLATE_ARTIFACT_KIND_V1 : editorArtifactKind ?? (payload && isWave2CommunityPayloadV1(payload)
         && STORE_COPY_UPDATE_ARTIFACT_KINDS_V1.includes(payload.artifactKind) ? payload.artifactKind : null);
@@ -80,6 +86,7 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
     const held = useStorage(useShallow(state => {
         if (!item || !artifactKind) return { loaded: false, artifactId: null, version: null };
         const loaded = isArtifactInventoryReady(state, kinds);
+        let reviewedCopy: HeldStoreCopy | null = null;
         let current: HeldStoreCopy | null = null;
         let earlier: HeldStoreCopy | null = null;
         for (const artifact of Object.values(state.artifacts)) {
@@ -88,11 +95,15 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
             if (source?.sourceId !== item.summary.sourceId || source.itemId !== item.summary.itemId) continue;
             if (exactBotCopy && source.version !== versionListed) continue;
             const copy = { artifactId: artifact.id, version: source.version };
-            if (artifact.id === reviewed) return { loaded, ...copy };
+            if (artifact.id === preferredArtifactId) return { loaded, ...copy };
+            if (artifact.id === reviewed) {
+                if (!preferredArtifactId) return { loaded, ...copy };
+                reviewedCopy = copy;
+            }
             if (source.version === versionListed) current ??= copy;
             else earlier ??= copy;
         }
-        const copy = reviewed ? null : current ?? earlier;
+        const copy = reviewed ? reviewedCopy : current ?? earlier;
         return { loaded, artifactId: copy?.artifactId ?? null, version: copy?.version ?? null };
     }), artifactKind ? heldCopyScope : noSubscription);
     const { failed, retry } = useArtifactInventoryRead(artifactKind !== null && !held.loaded, kinds);

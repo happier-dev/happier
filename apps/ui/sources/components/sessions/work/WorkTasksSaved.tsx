@@ -7,11 +7,12 @@ import type { PlanTaskSaveState } from '@/components/sessions/plans/planTaskSave
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { t } from '@/text';
 
 import { WorkFootTray } from './WorkFootTray';
 
-export type WorkTasksCounts = Readonly<{ needsYou: number; review: number; working: number; open: number }>;
+export type WorkTasksCounts = Readonly<{ needsYou: number; review: number; working: number; open: number; waiting: number }>;
 
 /** The line at the foot of Work after "Save as tasks": what was saved, or what still needs an answer. */
 export function WorkTasksSaved(props: Readonly<{
@@ -30,11 +31,12 @@ export function WorkTasksSaved(props: Readonly<{
 }>) {
     const { counts, state } = props;
     const { theme } = useUnistyles();
-    const count = counts ? counts.needsYou + counts.review + counts.working + counts.open : 0;
+    const count = counts ? counts.needsYou + counts.review + counts.working + counts.open + counts.waiting : 0;
     // While the answer is unknown the line stays: closing it would invite a second save.
     const pending = counts !== null && (state.kind === 'unsaved' || state.kind === 'saving' || state.kind === 'unsure' || state.kind === 'checking');
     const said = counts === null ? t('session.planOutput.workAlreadySaved')
-        : state.kind === 'saved' ? t('session.planOutput.workSaved', { count, ...counts, job: props.job }) : null;
+        : state.kind === 'saved' ? t('session.planOutput.workSaved', { count, ...counts, job: props.job,
+            waitingPart: counts.waiting > 0 ? `${counts.waiting} ${describePieceGroup('waiting')}` : undefined }) : null;
     return (
         <WorkFootTray testID="work-tasks-saved">
             {said ? (

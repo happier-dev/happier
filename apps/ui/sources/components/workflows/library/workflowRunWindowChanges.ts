@@ -9,7 +9,7 @@ import { isBeyondWorkflowRunListSpan, isWorkflowRunFailureNews, workflowRunListF
 
 /** Work membership requires the immutable trigger scope carried by the Session list answer. */
 export function assertWorkflowRunWindowScope(windowId: WorkflowRunListWindowId, runs: readonly WorkflowRunSummaryV1[]): void {
-    if ((windowId.startsWith('session-origin:') || windowId.startsWith('session-destination:'))
+    if ((windowId.startsWith('session-origin:') || windowId.startsWith('session-destination:') || windowId.startsWith('session-work:'))
         && runs.some(run => isTriggeredWorkflowRun(run) && run.automationScopeSessionId === undefined)) {
         throw new Error('workflow_run_scope_unavailable');
     }

@@ -11,6 +11,7 @@ import type {
   ScmPullRequestReference,
   ScmWorkingSnapshot,
 } from '@happier-dev/plugin-sdk/scm';
+import { projectScmBackendFailure } from '@happier-dev/plugin-sdk/scm/backend';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { type HostingProviderRuntimeServices as ScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
 import { readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
@@ -19,7 +20,8 @@ import type { ScmBackendContext } from '../types.js';
 import { getGitSnapshot } from '../repository.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { runScmCommand } from '../runtime.js';
-import { mapGitErrorCode } from '../remote.js';
+import { createCheckoutBranch, prepareDeletedForkCheckoutBranch, prepareForkCheckoutBranch } from './pullRequestForkBranch.js';
+import { mapGitErrorCode, sameGitRemoteTarget } from '../remote.js';
 import { fetchGitRemoteCheckoutRef, trackFetchedRemoteBranch } from './fetchRemoteCheckoutRef.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
@@ -27,8 +29,8 @@ import { readRemoteUrl, resolveDefaultPullRequestStatusProjectionRegistry } from
 import { realizeGitWorkspaceCheckout, resolveGitRepoRoot, resolveGitWorktreesRoot } from '../workspaceIntegration.js';
 import {
     assertGitWorkspaceCheckoutMutationPathsAuthorized,
+    fetchGitSourceRef,
     resolveGitExistingBranchWorktreePath,
-    sameGitRemoteTarget,
 } from './materializeGitWorkspaceCheckout.js';
 import type {
     ScmWorkspaceIntegrationWorkspaceCheckoutRealizationInput,
@@ -199,11 +201,12 @@ export function createGitPullRequestCheckoutOperations(
         metadata: PullRequestCheckoutMetadata;
         branch: string;
         requireRemoteRef: boolean;
-    }>): Promise<(ScmPullRequestCheckoutResponse & ScmPullRequestPrepareWorktreeResponse) | null> {
+        authorizeBranch?: (branch: string) => Promise<void>;
+    }>): Promise<string | (ScmPullRequestCheckoutResponse & ScmPullRequestPrepareWorktreeResponse)> {
         if (!input.metadata.remoteRef) {
-            return input.requireRemoteRef
+            return input.requireRemoteRef || input.metadata.pullRequest?.isCrossRepository
                 ? errorResponse('Pull request checkout metadata did not include a provider checkout ref', SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED)
-                : null;
+                : input.branch;
         }
 
         const source = resolvePullRequestFetchSource(input.snapshot, input.provider);
@@ -211,6 +214,34 @@ export function createGitPullRequestCheckoutOperations(
             remoteRef: input.metadata.remoteRef });
         if (!fetched.success) return { ...fetched, ...errorResponse(
             fetched.error ?? 'Remote ref fetch failed', fetched.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED) };
+
+        const { pullRequest } = input.metadata;
+        if (pullRequest?.isCrossRepository) {
+            const headSha = await readRef({ cwd: input.context.cwd, ref: 'FETCH_HEAD' });
+            const baseRemote = input.provider.remoteName;
+            if (!headSha || !baseRemote) {
+                return errorResponse('The pull request does not identify a checkout target', SCM_OPERATION_ERROR_CODES.REMOTE_UPSTREAM_REQUIRED);
+            }
+            const checkout = { cwd: input.context.cwd, branch: input.branch, headSha, baseRemote, authorizeBranch: input.authorizeBranch };
+            if (!pullRequest.headRepositoryNameWithOwner) {
+                if (pullRequest.number == null) {
+                    return errorResponse('Pull request checkout metadata did not include a number', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST);
+                }
+                return prepareDeletedForkCheckoutBranch({ ...checkout, number: pullRequest.number }).catch(projectScmBackendFailure);
+            }
+            return prepareForkCheckoutBranch({
+                ...checkout,
+                repository: pullRequest.headRepositoryNameWithOwner,
+                source: {
+                    deployment: input.provider.baseUrl,
+                    remotes: input.snapshot.repo.remotes,
+                    async fetchTip(cloneUrl) {
+                        const source = await fetchGitSourceRef({ repoRoot: input.context.cwd, cloneUrl, ref: `refs/heads/${input.branch}` });
+                        return source.commitSha;
+                    },
+                },
+            }).catch(projectScmBackendFailure);
+        }
 
         const existingBranchSha = await readRef({ cwd: input.context.cwd, ref: `refs/heads/${input.branch}` });
         if (existingBranchSha) {
@@ -221,26 +252,19 @@ export function createGitPullRequestCheckoutOperations(
                     SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE,
                 );
             }
-            return null;
+            return input.branch;
         }
 
-        const created = await runScmCommand({
-            bin: 'git',
-            cwd: input.context.cwd,
-            args: ['branch', '--', input.branch, 'FETCH_HEAD'],
-            timeoutMs: 30_000,
-            env: buildScmNonInteractiveEnv(),
-        });
+        const created = await createCheckoutBranch(input.context.cwd, input.branch, 'FETCH_HEAD');
         if (!created.success) {
             return errorResponse(created.stderr || 'Pull request branch creation failed', mapGitErrorCode(created.stderr));
         }
-        // A fork's branch lives in another repository, so this remote has nothing to track.
         const { remoteName } = source;
         if (remoteName && input.metadata.pullRequest?.isCrossRepository === false) {
             const commitSha = await readRef({ cwd: input.context.cwd, ref: `refs/heads/${input.branch}` });
             if (commitSha) await trackFetchedRemoteBranch({ cwd: input.context.cwd, remoteName, branch: input.branch, commitSha });
         }
-        return null;
+        return input.branch;
     }
 
     return Object.freeze({
@@ -250,16 +274,11 @@ export function createGitPullRequestCheckoutOperations(
                 reference: request.prReference,
             });
             if ('error' in resolved) return resolved.error;
-            const { snapshot, provider, metadata, branch } = resolved;
-            const branchPreparationError = await prepareProviderCheckoutBranch({
-                context,
-                snapshot,
-                provider,
-                metadata,
-                branch,
-                requireRemoteRef: true,
+            const { snapshot, provider, metadata } = resolved;
+            const branch = await prepareProviderCheckoutBranch({
+                context, snapshot, provider, metadata, branch: resolved.branch, requireRemoteRef: true,
             });
-            if (branchPreparationError) return branchPreparationError;
+            if (typeof branch !== 'string') return branch;
 
             const switched = await runScmCommand({
                 bin: 'git',
@@ -285,31 +304,25 @@ export function createGitPullRequestCheckoutOperations(
                 reference: request.prReference,
             });
             if ('error' in resolved) return resolved.error;
-            const { snapshot, provider, metadata, branch } = resolved;
+            const { snapshot, provider, metadata } = resolved;
             const repoRoot = resolveGitRepoRoot(context);
-            const targetPath = request.mode === 'local'
-                ? context.cwd
-                : await resolveGitExistingBranchWorktreePath({
-                    worktreesRoot: await resolveGitWorktreesRoot(repoRoot),
-                    branchName: branch,
+            const worktreesRoot = request.mode === 'local' ? null : await resolveGitWorktreesRoot(repoRoot);
+            let targetPath = context.cwd;
+            async function authorizeBranch(branchName: string) {
+                targetPath = worktreesRoot
+                    ? await resolveGitExistingBranchWorktreePath({ worktreesRoot, branchName,
+                        assertFilesystemPathAuthorized: context.assertFilesystemPathAuthorized })
+                    : context.cwd;
+                await assertGitWorkspaceCheckoutMutationPathsAuthorized({
+                    repoRoot, targetPath, branchName, branchMode: 'existing',
                     assertFilesystemPathAuthorized: context.assertFilesystemPathAuthorized,
                 });
-            await assertGitWorkspaceCheckoutMutationPathsAuthorized({
-                repoRoot,
-                targetPath,
-                branchName: branch,
-                branchMode: 'existing',
-                assertFilesystemPathAuthorized: context.assertFilesystemPathAuthorized,
+            }
+            if (!metadata.pullRequest?.isCrossRepository) await authorizeBranch(resolved.branch);
+            const branch = await prepareProviderCheckoutBranch({
+                context, snapshot, provider, metadata, branch: resolved.branch, requireRemoteRef: false, authorizeBranch,
             });
-            const branchPreparationError = await prepareProviderCheckoutBranch({
-                context,
-                snapshot,
-                provider,
-                metadata,
-                branch,
-                requireRemoteRef: false,
-            });
-            if (branchPreparationError) return branchPreparationError;
+            if (typeof branch !== 'string') return branch;
             const realizeWorkspaceCheckout = deps?.realizeWorkspaceCheckout ?? realizeGitWorkspaceCheckout;
             const realized = await realizeWorkspaceCheckout({
                 context,

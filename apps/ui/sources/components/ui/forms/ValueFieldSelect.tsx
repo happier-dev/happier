@@ -98,8 +98,10 @@ export const ValueFieldSelect = React.memo(function ValueFieldSelect(props: Read
     placeholder?: string;
     /** A search field atop the menu, for a list long enough to look through (a person's Projects). */
     searchPlaceholder?: string;
-    /** The menu's line when it has no choices (a list still loading, or none to choose). */
-    emptyLabel?: string;
+    /** The menu's line when it has no choices (a list still loading, or none to choose). Null hides it while `footerNote` explains the state. */
+    emptyLabel?: string | null;
+    /** What the menu says about its list as a whole (still loading, incomplete). */
+    footerNote?: React.ComponentProps<typeof DropdownMenu>['footerNote'];
     /** An action below the results, retained when the local search has no matches. */
     footer?: React.ComponentProps<typeof DropdownMenu>['footer'];
     /** The menu opened or closed: a list read only while it is open starts here. */
@@ -144,6 +146,7 @@ export const ValueFieldSelect = React.memo(function ValueFieldSelect(props: Read
             }}
             {...(props.keepsOpen === undefined ? {} : { closeOnSelect: false })}
             {...(props.emptyLabel === undefined ? {} : { emptyLabel: props.emptyLabel })}
+            {...(props.footerNote === undefined ? {} : { footerNote: props.footerNote })}
             footer={props.footer}
             placement="bottom"
             // A select's menu opens under the field's leading edge (its own value column), never back over the

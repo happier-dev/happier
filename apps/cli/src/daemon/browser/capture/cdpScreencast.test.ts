@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBrowserCdpScreencastProducer, type BrowserCdpScreencastFrame } from './cdpScreencast';
 import type { BrowserSidecarCdpEventSubscriber, BrowserSidecarViewLifecycleSubscriber } from '../sidecar/controlAdapter';
+import { createBrowserSidecarCdpTransport } from '../sidecar/cdpTransport';
 import { createBrowserViewportOwner } from '../sidecar/viewport';
 
 const view = { browserSessionId: 'browser', viewId: 'page' };
@@ -39,6 +40,75 @@ function harness(reply?: (command: Readonly<{ method: string; sessionId?: string
 
 afterEach(() => vi.useRealTimers());
 describe('shared browser screencast encoding owner', () => {
+    it.each(['before', 'after'] as const)(
+        'resumes the same viewer when the document commits %s the inactive-page reply', async commitTiming => {
+            vi.useFakeTimers();
+            const handle = { targetId: 'target', sessionId: 'page-cdp' };
+            const starts: number[] = [];
+            const stops: number[] = [];
+            const closePipe = Promise.withResolvers<void>();
+            let receive: (message: unknown) => void = () => undefined;
+            const cdp = createBrowserSidecarCdpTransport({ client: {
+                closed: closePipe.promise,
+                subscribe(listener) { receive = listener; return () => { receive = () => undefined; }; },
+                async sendJson(message) {
+                    const { id, method } = message as { id: number; method: string };
+                    if (method === 'Page.startScreencast') {
+                        starts.push(id);
+                        if (starts.length === 2) return; // Hold Chromium's reply across the commit.
+                    }
+                    if (method === 'Page.stopScreencast') stops.push(id);
+                    receive({ id, result: {} });
+                },
+            } });
+            const contextCapture = { resolvePageHandle: () => handle, subscribeCdpEvents: cdp.subscribeCdpEvents, transport: cdp };
+            const viewportOwner = createBrowserViewportOwner(contextCapture);
+            const producer = createBrowserCdpScreencastProducer({
+                contextCapture: { ...contextCapture, resolveViewportOwner: () => viewportOwner },
+            });
+            const frames: string[] = [];
+            const errors: unknown[] = [];
+            const notify = (method: string, params: Record<string, unknown>, sessionId = handle.sessionId) =>
+                receive({ sessionId, method, params });
+            const paint = (data: string) => notify('Page.screencastFrame', { sessionId: 1, data });
+            try {
+                const viewer = await producer.start({ view, purpose: 'humanViewer',
+                    onFrame: frame => frames.push(frame.dataBase64), onError: error => errors.push(error) });
+                expect(viewer).not.toBeNull();
+                paint('before');
+                await viewportOwner.setViewport(view, { width: 800, height: 600, deviceScaleFactor: 1 });
+                await vi.advanceTimersByTimeAsync(0);
+                expect(starts).toHaveLength(2);
+                expect(stops).toHaveLength(1);
+
+                const commit = () => notify('Page.frameNavigated', { frame: { id: 'main', loaderId: 'new-document' } });
+                if (commitTiming === 'before') commit();
+                receive({ id: starts[1], error: { code: -32000, message: 'Not attached to an active page' } });
+                if (commitTiming === 'after') {
+                    notify('Page.frameNavigated', { frame: { id: 'embedded', parentId: 'main' } });
+                    notify('Page.frameNavigated', { frame: { id: 'other' } }, 'other-cdp');
+                    await vi.advanceTimersByTimeAsync(60_000);
+                    expect(starts).toHaveLength(2);
+                    commit();
+                }
+                await vi.advanceTimersByTimeAsync(0);
+
+                expect(errors).toEqual([]);
+                expect(starts).toHaveLength(3);
+                expect(stops).toHaveLength(1);
+                paint('new-document');
+                expect(frames).toEqual(['before', 'new-document']);
+                await producer.closeView(view);
+                expect(errors).toEqual([expect.objectContaining({ message: 'capture_source_unavailable' })]);
+            } finally {
+                await producer.dispose();
+                viewportOwner.dispose();
+                cdp.dispose();
+                closePipe.resolve();
+            }
+        },
+    );
+
     it('requests one fresh frame for a new recording on a settled shared page and stays idle', async () => {
         vi.useFakeTimers();
         const h = harness();
@@ -117,6 +187,7 @@ describe('shared browser screencast encoding owner', () => {
                     return oldCommand.promise;
                 }
                 if (command.sessionId === 'reopened-cdp' && failCurrentCommand) return Promise.reject(failure);
+                return undefined;
             });
             const errors: unknown[] = [];
             try {

@@ -18,7 +18,7 @@ import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCata
 import { resolveRunnerMcpServers, type RunnerMcpServersBridgeResult } from './runtime/resolveRunnerMcpServers';
 import { connectSessionMcpClient } from './runtime/sessionMcpLocalClient';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
@@ -79,7 +79,7 @@ describe('createHappierMcpServer plugin tools', () => {
       let current = true;
       const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
         settingsVersion: 0, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: runWithServerHttpBaseUrl(endpoint, () => resolveAccountSettingsScopeKeyForToken(credentials.token)),
+        scopeKey: runWithServerHttpBaseUrl(endpoint, () => resolveAccountSettingsScopeKey(credentials)),
         mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 0, diagnostics: [],
           catalog: { v: 1 as const, servers: [], bindings: [] } } };
       const operationContext = runWithServerHttpBaseUrl(endpoint, () => createInvocationSavedSecretOperationContextV1({ credentials, snapshot,

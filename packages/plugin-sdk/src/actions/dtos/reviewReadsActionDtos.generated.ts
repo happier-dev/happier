@@ -4,7 +4,7 @@
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
 import type { ScmComparisonSource } from '../../scm/comparisonSource.js';
-import type { ActionDtoShape_0a8aac78932a078d, ActionDtoShape_1130a70707132d3e, ActionDtoShape_2f9394d7bd8ade4f, ActionDtoShape_352404a0da56eeca, ActionDtoShape_35743730220635d7, ActionDtoShape_4a484e757d89cb30, ActionDtoShape_6337ade90f105c16, ActionDtoShape_75d60449a6358807, ActionDtoShape_7e70243f5c6f3470, ActionDtoShape_80cc5cd1e22c26ba, ActionDtoShape_891ebe6247f30588, ActionDtoShape_97bcbe20dfb506da, ActionDtoShape_9e6789bc090fd334, ActionDtoShape_a99382ec81d21442, ActionDtoShape_b1b0c6d1aad5db01, ActionDtoShape_b5243c8c4dd0ce0a, ActionDtoShape_b5be75b8cfad0859, ActionDtoShape_bc31415efdbb8fe2, ActionDtoShape_bd6bf58fc96728d3, ActionDtoShape_c7a57fb6d1994dd4, ActionDtoShape_c9deafdeb0d6f7d9, ActionDtoShape_d95bf4eeed0c4027, ActionDtoShape_e6bfb1e0d8289160, ActionDtoShape_fe8dc90784b66ff3 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0a8aac78932a078d, ActionDtoShape_1130a70707132d3e, ActionDtoShape_2f9394d7bd8ade4f, ActionDtoShape_33b08c4c809a581b, ActionDtoShape_352404a0da56eeca, ActionDtoShape_35743730220635d7, ActionDtoShape_3906d657f1241c6a, ActionDtoShape_4a484e757d89cb30, ActionDtoShape_75d60449a6358807, ActionDtoShape_76dc332f6b1ba4cd, ActionDtoShape_785fb54b325c4375, ActionDtoShape_7e70243f5c6f3470, ActionDtoShape_80cc5cd1e22c26ba, ActionDtoShape_97bcbe20dfb506da, ActionDtoShape_9cdba00146d9098d, ActionDtoShape_9e6789bc090fd334, ActionDtoShape_a99382ec81d21442, ActionDtoShape_b2a8395e2919f74f, ActionDtoShape_b43fa7ef89d45798, ActionDtoShape_b5243c8c4dd0ce0a, ActionDtoShape_b5be75b8cfad0859, ActionDtoShape_bc31415efdbb8fe2, ActionDtoShape_bd6bf58fc96728d3, ActionDtoShape_c7a57fb6d1994dd4, ActionDtoShape_c9deafdeb0d6f7d9, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_d429b7c14527a312, ActionDtoShape_d95bf4eeed0c4027, ActionDtoShape_e625706f13f9b0d1, ActionDtoShape_fbef616166e42341, ActionDtoShape_fc4c60fe1ce83594, ActionDtoShape_fe8dc90784b66ff3 } from './pluginActionDtoShapes.generated.js';
 import type { JSONType } from './pluginActionDtoSupport.generated.js';
 
 export type ReviewReadsActionInputById = {
@@ -29,9 +29,15 @@ export type ReviewReadsActionInputById = {
         originRunId?: string | undefined;
         updated?: ActionDtoShape_1130a70707132d3e;
     };
+    readonly "review.tryIt.compare.get": {
+        reviewId: string;
+        roundOrdinal: number;
+        reviewerId: string;
+    };
     readonly "review.get": {
         reviewId: string;
         roundOrdinal?: number | undefined;
+        includeRoundEvidence?: true | undefined;
         includeContentArtifact?: true | undefined;
         includeHeaderArtifact?: true | undefined;
         knownContentArtifactTag?: string | undefined;
@@ -59,34 +65,74 @@ export type ReviewReadsActionInputById = {
 export type ReviewReadsActionResultById = {
     readonly "reviews.list": {
         items: {
-            needsYou: ActionDtoShape_891ebe6247f30588;
+            needsYou: ActionDtoShape_785fb54b325c4375;
             reviewId: string;
             createdAt: number;
             updatedAt: number;
             counts: ActionDtoShape_a99382ec81d21442;
+            currentRoundOrdinal: number;
             projectSourceId: null | string;
             workflowId: null | string;
             subjectKind: 'comparison' | 'document' | 'pull_request' | 'repository';
             sourceKind: 'direct' | 'workflow';
             state: 'cancelled' | 'completed' | 'failed' | 'partial' | 'running';
-            currentRoundOrdinal: number;
             startedAt: number;
             finishedAt: null | number;
             currentRoundWorkflowRunId?: string | undefined;
             roundEvidence?: undefined | {
-                rounds: {
-                    roundOrdinal: number;
-                    requiredRepliesSettled: boolean;
-                    changesRequested: boolean;
-                    hasOpenFinding: boolean | null;
-                }[];
+                rounds: ActionDtoShape_d429b7c14527a312[];
                 contentArtifact?: ActionDtoShape_4a484e757d89cb30;
             };
+            handover?: ActionDtoShape_3906d657f1241c6a;
+            owningTask?: ActionDtoShape_fbef616166e42341;
+            owningTaskRefusal?: 'task_content_unavailable' | 'task_not_found' | 'team_authentication_required' | undefined;
             workflowRunId?: null | string | undefined;
             sourceSessionId?: null | string | undefined;
             sourceSessionSeq?: null | number | undefined;
         }[];
         cursor: null | string;
+    };
+    readonly "review.tryIt.compare.get": {
+        base: {
+            kind: 'unavailable';
+            reason: 'run_not_found';
+        } | {
+            url: string;
+            revision: null | string;
+            run: {
+                id: string;
+                state: 'cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review';
+            };
+        };
+        steps: {
+            address: {
+                occurrence: number;
+                targetId: string;
+                attempt: number;
+                stepId: string;
+                scenarioId: string;
+                row?: string | undefined;
+            };
+            before: ActionDtoShape_b2a8395e2919f74f | {
+                startMs: number;
+                atMs: number;
+                kind: 'workflow_film';
+                invocationId: string;
+                download: ActionDtoShape_cefc2e8b4aea04a0;
+            };
+            after: ActionDtoShape_b2a8395e2919f74f | {
+                startMs: number;
+                atMs: number;
+                kind: 'session_recording';
+                sessionId: string;
+                recordingId: string;
+                mediaRef: ActionDtoShape_9cdba00146d9098d;
+            };
+            beforeCheck?: undefined | {
+                met: boolean;
+                observed: string;
+            };
+        }[];
     };
     readonly "review.get": {
         review: {
@@ -94,14 +140,17 @@ export type ReviewReadsActionResultById = {
             createdAt: number;
             updatedAt: number;
             counts: ActionDtoShape_a99382ec81d21442;
+            currentRoundOrdinal: number;
             projectSourceId: null | string;
             workflowId: null | string;
             subjectKind: 'comparison' | 'document' | 'pull_request' | 'repository';
             sourceKind: 'direct' | 'workflow';
             state: 'cancelled' | 'completed' | 'failed' | 'partial' | 'running';
-            currentRoundOrdinal: number;
             startedAt: number;
             finishedAt: null | number;
+            handover?: ActionDtoShape_3906d657f1241c6a;
+            owningTask?: ActionDtoShape_fbef616166e42341;
+            owningTaskRefusal?: 'task_content_unavailable' | 'task_not_found' | 'team_authentication_required' | undefined;
             workflowRunId?: null | string | undefined;
             sourceSessionId?: null | string | undefined;
             sourceSessionSeq?: null | number | undefined;
@@ -109,7 +158,7 @@ export type ReviewReadsActionResultById = {
         human: {
             reviewId: string;
             roundOrdinal: number;
-            requests: ActionDtoShape_b1b0c6d1aad5db01[];
+            requests: ActionDtoShape_fc4c60fe1ce83594[];
             verdicts: {
                 accountId: string;
                 roundOrdinal: number;
@@ -118,8 +167,9 @@ export type ReviewReadsActionResultById = {
                 revision: number;
                 content?: ActionDtoShape_2f9394d7bd8ade4f;
             }[];
-            needsYou: ActionDtoShape_891ebe6247f30588;
+            needsYou: ActionDtoShape_785fb54b325c4375;
         };
+        roundFacts?: undefined | ActionDtoShape_d429b7c14527a312;
         contentArtifact?: ActionDtoShape_4a484e757d89cb30;
         contentArtifactUnchanged?: true | undefined;
         reviewHeader?: null | undefined | {
@@ -161,11 +211,19 @@ export type ReviewReadsActionResultById = {
                     };
                 };
                 reviewedHead?: string | undefined;
+                taskReturn?: undefined | {
+                    task: ActionDtoShape_76dc332f6b1ba4cd;
+                    version: number;
+                };
                 subjectCoverage?: undefined | {
                     filesRead: number;
-                    totalFiles: number;
                     scope: 'partial' | 'whole';
                     independent: boolean;
+                    totalFiles: number;
+                    lineChanges?: ActionDtoShape_b43fa7ef89d45798;
+                } | {
+                    totalFiles: number;
+                    lineChanges?: ActionDtoShape_b43fa7ef89d45798;
                 };
                 partialTranscriptReviewerIds?: string[] | undefined;
                 tryItReviewerIds?: string[] | undefined;
@@ -220,6 +278,7 @@ export type ReviewReadsActionResultById = {
                         scenarios: {
                             scenarioId: string;
                             title: string;
+                            reason?: string | undefined;
                         }[];
                         steps: {
                             title: string;
@@ -230,7 +289,10 @@ export type ReviewReadsActionResultById = {
                                 status: 'canceled' | 'failed' | 'succeeded';
                                 input?: JsonValue | undefined;
                                 withheldOperand?: undefined | {
-                                    protection: 'protected' | 'unobserved';
+                                    protection: 'protected';
+                                    locator?: string | undefined;
+                                } | {
+                                    protection: 'unobserved';
                                 };
                                 errorCode?: string | undefined;
                             }[];
@@ -243,22 +305,44 @@ export type ReviewReadsActionResultById = {
                             targetId: string;
                             occurrence: number;
                             attempt: number;
+                            pageUrl?: string | undefined;
                             verification?: 'checked' | 'self_reported' | 'unavailable' | undefined;
                             expected?: string | undefined;
                             observed?: string | undefined;
                             reason?: string | undefined;
+                            carriedFrom?: undefined | {
+                                scenarioId: string;
+                                stepId: string;
+                                targetId: string;
+                                occurrence: number;
+                                attempt: number;
+                                reviewId: string;
+                                roundOrdinal: number;
+                                reviewerId: string;
+                                row?: string | undefined;
+                            };
                             row?: string | undefined;
                         }[];
                         recordings: {
                             recordingId: string;
                             targetId: string;
                             coverage: 'complete' | 'partial' | 'unavailable';
-                            chapters: ActionDtoShape_e6bfb1e0d8289160[];
+                            chapters: ActionDtoShape_e625706f13f9b0d1[];
+                            outcomeReason?: 'capture_failed' | 'capture_unavailable' | 'expired' | 'logout' | 'media_persistence_failed' | 'permission_denied' | 'policy_revoked' | 'retention_limit' | 'session_closed' | 'unsupported' | 'user_canceled' | 'user_discarded' | 'user_stopped' | undefined;
                             sessionId?: string | undefined;
                             mediaRef?: ActionDtoShape_d95bf4eeed0c4027;
                             durationMs?: number | undefined;
                         }[];
                         notCovered: string[];
+                        howToTry?: string | undefined;
+                        appName?: string | undefined;
+                        signInName?: string | undefined;
+                        machineName?: string | undefined;
+                        comparison?: undefined | {
+                            runId: string;
+                            baseUrl: string;
+                        };
+                        appOrigin?: string | undefined;
                         sourceTurn?: undefined | {
                             sessionId: string;
                             invocationRecordId: string;
@@ -293,7 +377,7 @@ export type ReviewReadsActionResultById = {
                 summary?: string | undefined;
             }[];
         };
-        reviewFindings?: undefined | ActionDtoShape_6337ade90f105c16[];
+        reviewFindings?: undefined | ActionDtoShape_33b08c4c809a581b[];
     };
     readonly "review.publication.preview": {
         status: 'current';
@@ -352,5 +436,6 @@ export type ReviewReadsActionResultById = {
             accessLevel: 'admin' | 'edit' | 'view';
             requiredByTeamPolicy: boolean;
         }[];
+        requiredReviewerPolicySources?: ('project' | 'team')[] | undefined;
     };
 };

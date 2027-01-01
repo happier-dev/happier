@@ -1,15 +1,16 @@
-import { classifyInboxSessionCandidate, readInboxSessionTopRequest, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
+import { classifyInboxSessionCandidate, readInboxSessionTopRequest, readInboxStepRun, type InboxSessionAttentionEntry, type InboxSessionPresentation, type InboxStepRun } from '@/activity/presentation/buildInboxSessionPresentation';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { workflowRunPresentedFailureAt } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isWorkflowInvocationInAttentionV1, workflowRunPresentedFailureAt } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
 import { readApprovalArtifactAutomationOrigin, type ListedOpenApproval } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { rankPendingRequest, type PendingOccurrenceOrder } from './rankPendingOccurrences';
 import { compareInboxNeedsYouRanks, inboxNeedsYouGroupOf } from '@/components/inbox/inboxItemSelection';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { triageEntryRowKey, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { shallow } from 'zustand/shallow';
 import { areSessionAppearanceColorsEqual } from '@/sync/domains/session/organization/appearanceColor';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -41,14 +42,82 @@ function readHeldStep(summary: WorkflowRunRow['summary']): Readonly<{ label: str
     const held = summary?.heldStep;
     if (held) return { label: held.label, laneLabel: held.laneLabel ?? null,
         need: held.kind === 'child_session_permission' ? held.kind : 'review' };
-    const approval = summary?.stepProgress?.destinations?.find(destination =>
-        destination.observation?.lifecycle === 'waiting_for_approval' && destination.name);
-    return approval?.name ? { label: approval.name, laneLabel: null, need: 'approval' } : null;
+    const waiting = summary?.stepProgress?.destinations?.filter(destination =>
+        destination.observation?.lifecycle === 'waiting_for_approval' && destination.name) ?? [];
+    // An Agent step can wait on a question, so only the other kinds are called an approval, and they are named first.
+    const approval = waiting.find(destination => destination.observation?.blockKind !== 'step');
+    const label = (approval ?? waiting[0])?.name;
+    return label ? { label, laneLabel: null, need: approval ? 'approval' : 'review' } : null;
 }
 
+/** The Run needs only what its own step Sessions ask, and at least as many of them ask as steps wait: those are the entries. */
+export function isWorkflowRunAskedByItsSteps(summary: WorkflowRunRow['summary'] | undefined, askingStepSessions: number): boolean {
+    if (!summary || summary.failureUnseen || summary.state === 'interrupted' || summary.heldCount) return false;
+    const waiting = (summary.stepProgress?.destinations ?? []).flatMap(({ observation }) =>
+        observation && isWorkflowInvocationInAttentionV1(observation) ? [observation] : []);
+    return waiting.length > 0 && waiting.length <= askingStepSessions
+        && waiting.every(({ lifecycle, blockKind }) => lifecycle === 'waiting_for_approval' && blockKind === 'step');
+}
+
+/** The Runs of one Home that have an Inbox row of their own. */
+export type InboxListedRuns = Readonly<{ serverId: string | null; runIds: readonly string[] }>;
+
+/** A step's unread result is told by its Run while that Run has a row; the list and the count both ask this. */
+export function isStepResultToldByRun(step: InboxStepRun | null, listedRuns: readonly InboxListedRuns[]): boolean {
+    return step !== null && !step.asks && listedRuns.some(({ serverId, runIds }) => serverId !== null
+        && runIds.includes(step.runId) && areServerProfileIdentifiersEquivalent(step.serverId, serverId));
+}
+
+/**
+ * The presentation without a row for each unread step result that a Run row of these groups stands for. Those
+ * Sessions stay targets of "Mark all as read": whoever clears the Run's row has read what it stood for.
+ */
+export function withoutStepResultsToldByRuns(presentation: InboxSessionPresentation, workGroups: readonly InboxWorkGroup[],
+    homes: Readonly<{ workflowServerId: string | null; automationServerId: string | null }>): InboxSessionPresentation {
+    const workflowRunIds: string[] = [];
+    const automationRunIds: string[] = [];
+    for (const group of workGroups) for (const item of group.items) {
+        if (item.kind === 'workflow_run') workflowRunIds.push(item.runId);
+        else if (item.kind === 'automation_run') automationRunIds.push(item.row.id);
+    }
+    const listedRuns = [{ serverId: homes.workflowServerId, runIds: workflowRunIds }, { serverId: homes.automationServerId, runIds: automationRunIds }];
+    const readySessions = presentation.readySessions.filter(candidate => !isStepResultToldByRun(
+        readInboxStepRun(candidate, candidate.address?.serverId ?? candidate.serverId), listedRuns));
+    return readySessions.length === presentation.readySessions.length ? presentation : { ...presentation, readySessions };
+}
+
+export type InboxTaskReturn = Readonly<{
+    serverId: string;
+    issue: TriageEntryRefV1;
+    task: TriageEntryRefV1;
+    title: string;
+    /** Present for shared Tasks, even when the owner has no display name. */
+    owner?: string | null;
+    /** The Session that brought it back. */
+    worker: string;
+    /** What it says it did. */
+    report?: string;
+    /** The job it belongs to, when this person can see that job. */
+    job?: string;
+    at?: number;
+    needsReview: boolean;
+    /** What the review asks for is the merge of its pull request, not an Accept. */
+    merges?: true;
+}>;
+export type InboxTaskReturnsWorkItem = Readonly<{
+    kind: 'task_return';
+    key: string;
+    serverId: string;
+    returns: readonly [InboxTaskReturn, ...InboxTaskReturn[]];
+    /** Undefined for Updates, null for a review with no known waiting time. */
+    reviewAt: number | null | undefined;
+}>;
+
 export type InboxWorkItem =
+    | InboxTaskReturnsWorkItem
     /** A session that needs the person (permission, question, failure, …); `foldedUnderRunId` for a step session. */
-    | Readonly<{ kind: 'session'; key: string; entry: InboxSessionAttentionEntry; foldedUnderRunId: string | null; failureRepresentedByRunKey?: string; failureSeenInRun?: true }>
+    | Readonly<{ kind: 'session'; key: string; entry: InboxSessionAttentionEntry; foldedUnderRunId: string | null; failureRepresentedByRunKey?: string; failureSeenInRun?: true;
+        /** The Run has no row of its own: this Session's request is all it needs. */ standsForRun?: true }>
     /** A workflow run in 03's attention window (a hold, an approval, an interrupted run). */
     | Readonly<{ kind: 'workflow_run'; key: string; runId: string; row: WorkflowRunRow;
         heldStepLabel: string | null; heldStepLaneLabel: string | null; heldStepNeed: InboxHeldStepNeed | null }>
@@ -94,6 +163,7 @@ export type InboxWorkGroupsInput = Readonly<{
     openApprovals: readonly InboxApprovalListing[];
     stalledSessions: readonly Session[];
     landings: readonly Readonly<{ session: SessionPresentationRecord; link: InboxPullRequestLink }>[];
+    taskReturns?: readonly InboxTaskReturn[];
     snoozed: readonly Readonly<{ session: Session; remindAt: number }>[];
     /**
      * Store lookup used to walk `manager`; an unknown id stops the walk. A candidate's Home is passed so a
@@ -112,6 +182,7 @@ const ITEM_RANK: Readonly<Record<InboxWorkItem['kind'], number>> = {
     approval: 0,
     stalled: 2,
     landing: 3,
+    task_return: 3,
     snoozed: 4,
 };
 
@@ -173,7 +244,8 @@ export function isInboxSessionFailureWithoutRequest(entry: InboxSessionAttention
  *
  * - A session under a lead, or a lead itself, groups under the lead's work root.
  * - A workflow run groups under the work root of its origin session, else under itself.
- * - A step Session's request groups under its Workflow Run when the attention window lists it.
+ * - A step Session's request groups under its Workflow Run when the attention window lists it. A Run that
+ *   needs nothing else has no row of its own.
  * - A step failure that the Run already represents stays available as an item under that Run.
  * - Automation runs and their V2-origin approvals share an Automation root; other approvals go
  *   to "Other sessions", always last.
@@ -315,10 +387,13 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
     for (const row of input.workflowRuns) {
         const held = readHeldStep(row.summary);
         const key = `run:${row.id}`;
-        const runItems: InboxWorkItem[] = [
+        const steps = stepsByRunKey.get(key) ?? [];
+        const asking = steps.filter(item => item.kind === 'session' && hasPendingRequest(item.entry));
+        const runItems: InboxWorkItem[] = isWorkflowRunAskedByItsSteps(row.summary, asking.length)
+            ? steps.map(item => item === asking[0] && item.kind === 'session' ? { ...item, standsForRun: true } : item) : [
             { kind: 'workflow_run', key, runId: row.id, row,
                 heldStepLabel: held?.label ?? null, heldStepLaneLabel: held?.laneLabel ?? null, heldStepNeed: held?.need ?? null },
-            ...(stepsByRunKey.get(key) ?? []),
+            ...steps,
         ];
         const origin = row.summary?.origin;
         const originSessionId = normalizeId(origin?.kind === 'direct' ? origin.originSessionId : null);
@@ -370,6 +445,22 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
         placeOnce(landing.session, { kind: 'landing', key: `landing:${qualifiedSessionKey(landing.session.id, landing.session.serverId)}`, ...landing });
     }
 
+    const returnsByIssue = new Map<string, [InboxTaskReturn, ...InboxTaskReturn[]]>();
+    for (const row of input.taskReturns ?? []) {
+        const key = `task-return:${JSON.stringify([row.serverId, triageEntryRowKey(row.issue)])}`;
+        const returns = returnsByIssue.get(key);
+        if (returns) returns.push(row);
+        else returnsByIssue.set(key, [row]);
+    }
+    for (const [key, returns] of returnsByIssue) {
+        let reviewAt: number | null | undefined;
+        for (const { needsReview, at } of returns) {
+            if (!needsReview) continue;
+            reviewAt = at === undefined ? reviewAt ?? null : Math.min(reviewAt ?? at, at);
+        }
+        other.push({ kind: 'task_return', key, serverId: returns[0].serverId, returns, reviewAt });
+    }
+
     const ordered: InboxWorkGroup[] = [];
     for (const [key, group] of groups) {
         ordered.push({ key, root: group.root, items: orderWorkItems(group.items, input.order, input.accountServerId) });
@@ -390,9 +481,12 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
 }
 
 function areInboxWorkItemsEqual(a: InboxWorkItem, b: InboxWorkItem): boolean {
+    if (a.kind === 'task_return' && b.kind === 'task_return') {
+        return a.key === b.key && a.reviewAt === b.reviewAt && shallow(a.returns, b.returns);
+    }
     if (a.kind !== 'session' || b.kind !== 'session') return shallow(a, b);
     if (a.foldedUnderRunId !== b.foldedUnderRunId || a.failureRepresentedByRunKey !== b.failureRepresentedByRunKey
-        || a.failureSeenInRun !== b.failureSeenInRun
+        || a.failureSeenInRun !== b.failureSeenInRun || a.standsForRun !== b.standsForRun
         || a.entry.candidate.session !== b.entry.candidate.session) return false;
     if (!areSessionAppearanceColorsEqual(a.entry.appearanceColor, b.entry.appearanceColor)) return false;
     const candidate = a.entry.candidate;
@@ -414,7 +508,8 @@ function orderWorkItems(items: InboxWorkItem[], order: PendingOccurrenceOrder | 
         .map((item, index) => ({
             item,
             index,
-            rank: item.kind === 'session' && hasPendingRequest(item.entry) ? 0 : ITEM_RANK[item.kind],
+            rank: (item.kind === 'session' && hasPendingRequest(item.entry)) || (item.kind === 'task_return' && item.reviewAt !== undefined)
+                ? 0 : ITEM_RANK[item.kind],
         }))
         .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
         .map(({ item }) => item);
@@ -428,6 +523,10 @@ function orderWorkItems(items: InboxWorkItem[], order: PendingOccurrenceOrder | 
             return [{ item, index, rank: { kind: 'approval' as const, group: 'approval' as const,
                 createdAt: item.artifact.createdAt, requestId: item.artifact.id,
                 serverId, sessionId: session?.sessionId ?? '' } }];
+        }
+        if (item.kind === 'task_return' && item.reviewAt !== undefined) {
+            return [{ item, index, rank: { kind: 'other', group: 'decision', createdAt: item.reviewAt,
+                requestId: item.key, serverId: item.serverId, sessionId: '' } }];
         }
         if (item.kind !== 'session') return [];
         const request = readInboxSessionTopRequest(item.entry);

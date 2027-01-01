@@ -1,13 +1,16 @@
-import { TriageEntrySessionTakeV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
+import { TriageEntrySessionTakeV1Schema, TriageTaskClaimReceiptV1Schema, type TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
 import {
+    ProtocolComposerAttachmentAuthorValueV1Schema,
     defineProtocolLiteral,
     defineProtocolObject,
     defineProtocolString,
     defineProtocolUnion,
+    type ProtocolComposableSchema,
 } from '@happier-dev/plugin-sdk/protocol';
 import { SessionIdSchema, SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import {
     MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
+    TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
     TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
     TriageEntryLocatorV1Schema,
     TriageEntryRefV1Schema,
@@ -74,7 +77,17 @@ export const TriageLinkEntryToSessionInputV1Schema = defineProtocolUnion([
 export type TriageLinkEntryToSessionInputV1 =
     ReturnType<typeof TriageLinkEntryToSessionInputV1Schema.parse>;
 
-export const TriageLinkEntryToSessionActionResultV1Schema = defineProtocolObject({
+export type TriageLinkEntryToSessionActionResultV1 = Readonly<{
+    v: 1;
+    status: 'linked' | 'failed';
+    taskClaim?: TriageTaskClaimReceiptV1;
+    firstMessageAttachment?: Readonly<{
+        attachmentLocalId: typeof TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.localId;
+        value: ReturnType<typeof ProtocolComposerAttachmentAuthorValueV1Schema.parse>;
+    }>;
+}>;
+
+export const TriageLinkEntryToSessionActionResultV1Schema: ProtocolComposableSchema<TriageLinkEntryToSessionActionResultV1> = defineProtocolObject({
     v: defineProtocolLiteral(1),
     /**
      * `linked` covers a fresh write and a repeat of the same relationship
@@ -87,14 +100,14 @@ export const TriageLinkEntryToSessionActionResultV1Schema = defineProtocolObject
         defineProtocolLiteral('failed'),
     ]),
     taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
+    firstMessageAttachment: defineProtocolObject({
+        attachmentLocalId: defineProtocolLiteral(TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.localId),
+        value: ProtocolComposerAttachmentAuthorValueV1Schema,
+    }, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });
-export type TriageLinkEntryToSessionActionResultV1 =
-    ReturnType<typeof TriageLinkEntryToSessionActionResultV1Schema.parse>;
-
-/** The durable link write. One Action, one canonical writer beneath it. */
-export const TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 = 'sessions/link-entry-v1';
 
 export {
+    TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1,
     TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1,
     TriageReadSourceSessionLinksInputV1Schema, TriageSourceSessionLinksLaneV1Schema,
     TriageReadSourceSessionLinksResultV1Schema, TriageReadSourceSessionLinksActionResultV1Schema,

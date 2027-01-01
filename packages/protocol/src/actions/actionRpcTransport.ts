@@ -3,6 +3,8 @@ import { z } from '../zodRuntimePolicy.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
 import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { DiscussionParticipantLaunchReservationV1Schema,
+  type DiscussionReservedParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 
 import {
@@ -30,6 +32,8 @@ export const TargetedActionRpcRequestV1Schema = lazyZodSchema(() => z.strictObje
   })),
   /** The caller's invoking Session (host context `defaultSessionId`), e.g. a Run's origin. */
   defaultSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  /** The sender and receiver consume this sideband inside the encrypted Machine RPC. */
+  reservedDiscussionParticipantLaunch: z.optional(DiscussionParticipantLaunchReservationV1Schema),
 }).check(z.superRefine((value, context) => {
   if (!Object.prototype.hasOwnProperty.call(value, 'input')) {
     context.addIssue({
@@ -37,6 +41,9 @@ export const TargetedActionRpcRequestV1Schema = lazyZodSchema(() => z.strictObje
       path: ['input'],
       message: 'input is required',
     });
+  }
+  if (value.reservedDiscussionParticipantLaunch && value.target.kind !== 'machine') {
+    context.addIssue({ code: 'custom', path: ['reservedDiscussionParticipantLaunch'], message: 'A launch reservation requires a Machine target' });
   }
   if (value.pluginCaller && value.target.kind !== 'session') {
     context.addIssue({ code: 'custom', path: ['pluginCaller'], message: 'Plugin attribution requires a Session target' });
@@ -68,8 +75,12 @@ export function createTargetedActionRpcRequestV1(
   context: Readonly<{
     defaultSessionId?: string | null;
     pluginCaller?: TargetedActionRpcRequestV1['pluginCaller'];
+    /** The caller may hold the opened launch; only a sealed reservation crosses this request. */
+    reservedDiscussionParticipantLaunch?: TargetedActionRpcRequestV1['reservedDiscussionParticipantLaunch']
+      | DiscussionReservedParticipantLaunchV1;
   }> = {},
 ): TargetedActionRpcRequestV1 {
+  const launch = context.reservedDiscussionParticipantLaunch;
   return TargetedActionRpcRequestV1Schema.parse({
     v: 1,
     kind: 'targeted_action_rpc',
@@ -77,5 +88,6 @@ export function createTargetedActionRpcRequestV1(
     target,
     ...(context.defaultSessionId ? { defaultSessionId: context.defaultSessionId } : {}),
     ...(context.pluginCaller ? { pluginCaller: context.pluginCaller } : {}),
+    ...(launch && 'reserved' in launch ? { reservedDiscussionParticipantLaunch: launch } : {}),
   });
 }

@@ -1,4 +1,4 @@
-import { decodeClaudeShellOutput, readClaudeShellOutputText, readClaudeShellRow } from '@happier-dev/protocol/agents/claude';
+import { decodeClaudeShellOutput, readClaudeShellOutputText, readClaudeShellRow, readClaudeTextBlockRun } from '@happier-dev/plugin-sdk/agents';
 import { normalizeNativeAskUserQuestionAnswers } from '../permissions/askUserQuestion.js';
 import { readTranscriptPeerSenderV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isAsyncSubagentLaunchToolResult } from '@happier-dev/plugin-sdk/sessions/subagents';
@@ -63,6 +63,8 @@ export type ClaudeNativeTranscriptContentPart =
   | Readonly<{
       kind: 'unsupported';
       source: 'content' | 'image' | 'thinking' | 'tool_result' | 'tool_use';
+      /** Claude's own name for a block type we don't know. */
+      type?: string;
     }>;
 
 export type ClaudeNativeTranscriptLifecycleMeaning =
@@ -262,6 +264,14 @@ export function readClaudeToolResultText(value: unknown): string | null {
   if (!Array.isArray(value) || value.length === 0) return null;
   if (!value.every(part => isRecord(part) && part.type === 'text' && typeof part.text === 'string'
     && Object.keys(part).every(key => key === 'type' || key === 'text'))) return null;
+  // MCP puts separate JSON records (such as an Action result and a permission
+  // notice) in separate text blocks. Joining them destroys both records.
+  if (value.length > 1 && value.every(part => {
+    const text = part.text.trimStart();
+    if (!text.startsWith('{') && !text.startsWith('[')) return false;
+    const parsed = parseJsonlLineValue(text);
+    return isRecord(parsed) || Array.isArray(parsed);
+  })) return null;
   return value.map(part => part.text).join('');
 }
 
@@ -299,32 +309,20 @@ function readMessageContentParts(value: unknown, row: RawJSONLines, scriptResult
   if (!Array.isArray(value)) return [{ kind: 'unsupported', source: 'content' }];
 
   const parts: ClaudeNativeTranscriptContentPart[] = [];
-  const textParts: string[] = [];
-  const flushText = () => {
-    if (textParts.length === 0) return;
-    parts.push({ kind: 'text', text: textParts.join('') });
-    textParts.length = 0;
-  };
+  for (let index = 0; index < value.length;) {
+    const run = readClaudeTextBlockRun(value, index);
+    if (run) {
+      parts.push({ kind: 'text', text: run.text });
+      index = run.next;
+      continue;
+    }
 
-  for (const valuePart of value) {
+    const valuePart: unknown = value[index++];
     if (!isRecord(valuePart)) {
-      flushText();
       parts.push({ kind: 'unsupported', source: 'content' });
       continue;
     }
-    const type = typeof valuePart.type === 'string' ? valuePart.type : null;
-    if (type === 'text') {
-      const text = readTextContent(valuePart.text);
-      if (text !== null) {
-        textParts.push(text);
-        continue;
-      }
-      flushText();
-      parts.push({ kind: 'unsupported', source: 'content' });
-      continue;
-    }
-
-    flushText();
+    const type = valuePart.type;
     if (type === 'thinking') {
       const text = typeof valuePart.thinking === 'string' ? valuePart.thinking : null;
       parts.push(text === null
@@ -351,26 +349,32 @@ function readMessageContentParts(value: unknown, row: RawJSONLines, scriptResult
     if (type === 'tool_result') {
       const result = readClaudeNativeToolResultBlock(valuePart);
       const output = result ? withClaudeNativeToolResultMetadata(result.content, row) : undefined;
-      // Claude keeps the actual AskUserQuestion answers in the native tool metadata.
-      // Keep that metadata and expose the normalized answers on the existing result.
-      const native = row.toolUseResult ?? row.tool_use_result;
-      const answers = result && !result.isError && isRecord(native) && Array.isArray(native.questions)
-        ? normalizeNativeAskUserQuestionAnswers(native.questions, native.answers) : null;
       parts.push(result === null
         ? { kind: 'unsupported', source: 'tool_result' }
         : {
             kind: 'tool_result', callId: result.callId,
             output: result.callId === scriptResultId ? { output }
-              : answers && isRecord(output) ? { ...output, answers } : output,
+              : result.isError ? output : withClaudeNativeQuestionAnswers(output, row),
             ...(result.isError === undefined ? {} : { isError: result.isError }),
             ...(sidechainId ? { sidechainId } : {}),
           });
       continue;
     }
-    parts.push({ kind: 'unsupported', source: type === 'image' ? 'image' : 'content' });
+    parts.push(type === 'image' ? { kind: 'unsupported', source: 'image' }
+      : { kind: 'unsupported', source: 'content', ...(typeof type === 'string' ? { type } : {}) });
   }
-  flushText();
   return parts;
+}
+
+/**
+ * Claude keeps the actual AskUserQuestion answers in the native tool metadata. Keep that metadata and expose the
+ * normalized answers on the existing result, for the live stream and the saved transcript alike.
+ */
+export function withClaudeNativeQuestionAnswers(output: unknown, row: Readonly<Record<string, unknown>>): unknown {
+  const native = row.toolUseResult ?? row.tool_use_result;
+  if (!isRecord(output) || !isRecord(native) || !Array.isArray(native.questions)) return output;
+  const answers = normalizeNativeAskUserQuestionAnswers(native.questions, native.answers);
+  return answers ? { ...output, answers } : output;
 }
 
 function readSingleTextContentBlock(value: unknown): string | null {

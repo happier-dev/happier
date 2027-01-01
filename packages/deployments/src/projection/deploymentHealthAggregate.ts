@@ -63,6 +63,9 @@ export function readPrimaryDeploymentSavedCheckV1(checks: readonly DeploymentSav
 }
 export const DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 = 'running_unverified';
 
+/** The computer answered that none of the service's containers run, so no container is left to report its health. */
+export const DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 = 'not_running';
+
 /** Current native liveness with no reported readiness check. */
 export function isDeploymentServiceRunningWithoutCheckV1(status: DeploymentHealthStatusV1 | undefined, reason: string | null | undefined): boolean {
     return status === 'unknown' && reason === DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1;
@@ -98,7 +101,9 @@ function sameEvidence(a: DeploymentHealthRoleEvidenceV1, b: DeploymentHealthRole
         && a.reason === b.reason && a.expectedOperationId === b.expectedOperationId && a.expectedDown === b.expectedDown;
 }
 
-type ServiceCause = Readonly<{ kind: 'service'; machineId: string; serviceId: string; name: string; state: 'stopped' | 'unhealthy' }>;
+type ServiceCause = Readonly<{ kind: 'service'; machineId: string; serviceId: string; name: string;
+    /** `stopped`: its container is there and can be started. `notRunning`: only a deploy brings it back. */
+    state: 'stopped' | 'notRunning' | 'unhealthy' }>;
 export type DeploymentHealthLeadingCauseV1 = ServiceCause
     | Readonly<{ kind: 'savedCheck'; checks: readonly DeploymentFailingSavedCheckV1[] }>;
 
@@ -109,6 +114,7 @@ export function deploymentHealthServiceCauseV1(machineId: string, service: Reado
 }>): ServiceCause | undefined {
     const { status, reason, expectedDown } = service;
     const state = status === 'down' && (expectedDown === 'stop' || reason === 'stopped') ? 'stopped'
+        : !expectedDown && status === 'down' && reason === DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 ? 'notRunning'
         : !expectedDown && (status === 'down' || status === 'degraded') ? 'unhealthy' : null;
     return state ? { kind: 'service', state, machineId, serviceId: service.serviceId, name: service.name ?? service.serviceId } : undefined;
 }

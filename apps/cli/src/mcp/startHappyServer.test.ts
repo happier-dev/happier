@@ -740,7 +740,6 @@ describe('startHappyServer notification stream', () => {
     });
 
     it('refreshes the admitted inventory on policy, feature and contributor occurrence changes', async () => {
-        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
         // Board reads also serve transcript visuals. Layout is the Action
         // whose canonical availability actually depends on sessions.board.
         const boardLayoutAction = 'session.board.layout.update' as const;

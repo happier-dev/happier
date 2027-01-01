@@ -25,12 +25,13 @@ const mountWebView = vi.hoisted(() => vi.fn((_props: NativeFrameProps) => null))
 vi.mock('react-native-webview', () => ({ WebView: mountWebView }));
 
 describe('connected editor on a phone', () => {
-    it.each(['android', 'ios'] as const)('uses the cookie policy for %s and reports only failures', async os => {
+    it.each(['android', 'ios'] as const)('uses the cookie policy for %s and reports failures and the first page shown', async os => {
         device.os = os;
         const origin = 'https://office.example.test';
         const launch = { editorUrl: `${origin}/edit`, form: { access_token: 'fixture', access_token_ttl: '0', ui_defaults: 'TextSidebar=false' } };
         const onEvent = vi.fn();
-        const screen = await renderScreen(<ConnectedEditorFrame testID="connected-editor-frame" launch={launch} title="Editor" onClose={() => {}} onEvent={onEvent} />);
+        const onShown = vi.fn();
+        const screen = await renderScreen(<ConnectedEditorFrame testID="connected-editor-frame" launch={launch} title="Editor" onShown={onShown} onClose={() => {}} onEvent={onEvent} />);
         try {
             const frame = mountWebView.mock.lastCall?.[0];
             expect(frame?.incognito).toBe(os === 'ios');
@@ -41,6 +42,7 @@ describe('connected editor on a phone', () => {
                 frame?.onLoadEnd?.(load);
             });
             expect(onEvent).not.toHaveBeenCalled();
+            expect(onShown).toHaveBeenCalledOnce();
 
             await act(async () => {
                 frame?.onError?.(failed);

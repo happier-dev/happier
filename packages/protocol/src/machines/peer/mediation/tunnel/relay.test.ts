@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '../../../../crypto/mlDsa65.js';
+import { verifyPeerTcpTunnelRelayAuthorizationV2 } from './authorization.js';
 import * as tunnelRelayModule from './index.js';
 
 type TunnelRelayModule = typeof import('./index');
@@ -152,7 +153,7 @@ describe('peer TCP tunnel relay protocol', () => {
       },
       signature: {
         keyId: 'relay_key_1',
-        alg: 'Ed25519',
+        alg: 'ml-dsa-65',
         valueBase64Url: 'AbCdEf012_-',
       },
     } as const;
@@ -202,10 +203,9 @@ describe('peer TCP tunnel relay protocol', () => {
 
   it('strictly verifies V2 relay authorizations with the relay socket id inside the signature', async () => {
     const mod = await loadTunnelRelayModule();
-    expect(mod?.verifyPeerTcpTunnelRelayAuthorizationV2).toBeTypeOf('function');
-    if (!mod?.verifyPeerTcpTunnelRelayAuthorizationV2) return;
+    if (!mod) throw new Error('Expected the tunnel relay module');
 
-    const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+    const keyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(12)), secretKey: new Uint8Array(32).fill(12) };
     const payload = {
       v: 2,
       grantId: 'relay_grant_v2_1',
@@ -226,8 +226,8 @@ describe('peer TCP tunnel relay protocol', () => {
       payload,
       signature: {
         keyId: 'relay_key_1',
-        alg: 'Ed25519',
-        valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+        alg: 'ml-dsa-65',
+        valueBase64Url: Buffer.from(signMlDsa65(
           new TextEncoder().encode(mod.createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload)),
           keyPair.secretKey,
         )).toString('base64url'),
@@ -235,20 +235,20 @@ describe('peer TCP tunnel relay protocol', () => {
     } as const;
     const trustRoots = [{
       keyId: 'relay_key_1',
-      publicKeyBase64Url: Buffer.from(keyPair.publicKey).toString('base64url'),
+      publicKey: Buffer.from(keyPair.publicKey).toString('base64url'),
     }];
 
-    expect(mod.verifyPeerTcpTunnelRelayAuthorizationV2({
+    expect(verifyPeerTcpTunnelRelayAuthorizationV2({
       authorization,
       nowMs: 2_000,
       trustRoots,
     })).toEqual({ valid: true, payload });
-    expect(mod.verifyPeerTcpTunnelRelayAuthorizationV2({
+    expect(verifyPeerTcpTunnelRelayAuthorizationV2({
       authorization,
       nowMs: 2_000,
       trustRoots: [{ ...trustRoots[0], expiresAt: 2_000 }],
     })).toEqual({ valid: false, reasonCode: 'unknown_key' });
-    expect(mod.verifyPeerTcpTunnelRelayAuthorizationV2({
+    expect(verifyPeerTcpTunnelRelayAuthorizationV2({
       authorization: {
         ...authorization,
         payload: { ...payload, relaySocketId: 'relay_socket_b' },
@@ -268,7 +268,7 @@ describe('peer TCP tunnel relay protocol', () => {
       ...authorization,
       payload: { ...payload, relaySocketId: 's'.repeat(mod.PEER_TCP_TUNNEL_RELAY_SOCKET_ID_MAX_LENGTH + 1) },
     }).success).toBe(false);
-    expect(mod.verifyPeerTcpTunnelRelayAuthorizationV2({
+    expect(verifyPeerTcpTunnelRelayAuthorizationV2({
       authorization: {
         ...authorization,
         payload: { ...payload, v: 1 },
@@ -321,7 +321,7 @@ describe('peer TCP tunnel relay protocol', () => {
             },
             signature: {
               keyId: 'relay_key_1',
-              alg: 'Ed25519',
+              alg: 'ml-dsa-65',
               valueBase64Url: 'AbCdEf012_-',
             },
           },

@@ -236,7 +236,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
         id: `session:${candidate.selection.session.sessionId}`,
         testID: `discussion-invite-session-${candidate.selection.session.sessionId}`,
         label: candidate.label ?? t('session.collaboration.discussion.participants.session'),
-        // Who it is, then how recently it worked (lab dpRev `two`: "Pi on NLDW4 · 2 m ago").
+        // Who it is, then how recently it worked (lab dpRev `two`: "Pi on NODE4 · 2 m ago").
         subtitle: readinessSubtitle(candidate.readiness, [candidate.contextLabel, candidate.lastActivityAt == null ? null
           : formatRelativeTimeShort(candidate.lastActivityAt, Date.now())].filter(Boolean).join(' · ')),
         icon: sessionMark(candidate.agentId, candidate.machineId),
@@ -408,8 +408,10 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
     };
     return {
       kind: 'dynamic', id: 'people', title: people.title,
-      resolverKey: JSON.stringify(['people', candidates.people.resolverKey ?? 'account', busy, people.fixed === true, chosenPeople, people.rightAccessoryKey]),
-      resultFiltering: 'provider', resultTransition: 'none', loadingSkeletonRows: 1,
+      resolverKey: JSON.stringify(['people', candidates.people.resolverKey ?? 'account', people.fixed === true, people.rightAccessoryKey]),
+      // A choice reads the list again behind the rows in sight, so no row leaves and comes back under the pointer.
+      refreshKey: JSON.stringify([busy, candidates.people.rosterKey, chosenPeople]),
+      resultFiltering: 'provider', resultTransition: 'none', loadingSkeletonRows: 1, retryLabel: t('common.retry'),
       resolve: async (query, signal) => {
         const found = (await resolvePeople(query, signal)).map(candidate => candidate.principal);
         if (query.trim()) return { options: found.flatMap(toOption) };
@@ -417,7 +419,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
         return { options: [...chosenPeople, ...found.filter(principal => !chosenKeys.has(principal.key))].flatMap(toOption) };
       },
     };
-  }, [busy, candidates.people.resolverKey, chosenPeople, input.enabled, people, rememberChosen, resolvePeople, viewerAccountId]);
+  }, [busy, candidates.people.resolverKey, candidates.people.rosterKey, chosenPeople, input.enabled, people, rememberChosen, resolvePeople, viewerAccountId]);
   // Add an agent (lab dpRev `add`) opens its recipe where a new participant starts.
   const consumerSessionId = input.consumerSessionId ?? null;
   const preferredMachineId = input.preferredMachineId ?? null;

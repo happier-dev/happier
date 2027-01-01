@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { randomBytes, randomUUID } from 'node:crypto';
 import fastify from 'fastify';
 import { describe, expect, it, onTestFinished } from 'vitest';
@@ -39,7 +40,7 @@ it('starts an installed Restricted Machine from its own encrypted detail and ins
       const payload = { sub: accountId, sid: 'installed-sign-in', restrictedMachine: scope,
         provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } };
       const token = `header.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.signature`;
-      const expected = { ...scope, accountId, installationEd25519Pk: installation.publicKey,
+      const expected = { ...scope, accountId, installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation),
         installationXWingPk: await readInstallationXWingPublicKey(installation) };
       const recoverySecret = randomBytes(32);
       const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
@@ -68,7 +69,7 @@ it('starts an installed Restricted Machine from its own encrypted detail and ins
       });
       app.get(detailPath, async () => ({ machine: {
         id: scope.machineId, managedMachineRef: null, installationId: installation.installationId,
-        installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'), storageMode: 'e2ee',
+        installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation), storageMode: 'e2ee',
         access: { custodian: { accountId, displayName: 'Account' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
         metadata: encodeBase64(encrypt(dataKey, 'dataKey', metadata)), metadataVersion: 1,
         daemonState: encodeBase64(encrypt(dataKey, 'dataKey', daemonState)), daemonStateVersion: 1,
@@ -119,10 +120,10 @@ describe("the key of a Restricted Machine's row", () => {
       const running = await f.start();
       const other = await f.publishOtherKey();
       await running.reload();
-      expect(await running.call(other)).toMatchObject({ errorCode: 're_link_required' });
+      expect(await running.call(other)).toMatchObject({ errorCode: 'machine_key_unconfirmed' });
 
       const restarted = await f.start();
-      expect(await restarted.call(other)).toMatchObject({ errorCode: 're_link_required' });
+      expect(await restarted.call(other)).toMatchObject({ errorCode: 'machine_key_unconfirmed' });
     });
   });
 });
@@ -143,7 +144,7 @@ async function withRestrictedRow(enrolled: 'direct' | 'hosted', run: (row: Restr
       provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } })).toString('base64url')}.signature`;
     const { homeId, machineId } = scope;
     const installed = { homeId, machineId, installationId: cli.installationId, accountId,
-      installationEd25519Pk: cli.installationEd25519Pk, installationXWingPk: cli.installationXWingPk };
+      installationMlDsa65Pk: cli.installationMlDsa65Pk, installationXWingPk: cli.installationXWingPk };
     const expected = { v: 1 as const, ...installed };
     const recoverySecret = randomBytes(32);
     const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
@@ -175,7 +176,7 @@ async function withRestrictedRow(enrolled: 'direct' | 'hosted', run: (row: Restr
       if (!sealed) throw new Error('Expected the installation envelope');
       envelope = encodeBase64(sealed);
       row = { id: machineId, managedMachineRef: null, installationId: cli.installationId,
-        installationPublicKey: Buffer.from(cli.installationEd25519Pk, 'base64url').toString('base64'), storageMode: 'e2ee',
+        installationMlDsa65PublicKey: cli.installationMlDsa65Pk, storageMode: 'e2ee',
         access: { custodian: { accountId, displayName: 'Account' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
         metadata: encodeBase64(encrypt(key, 'dataKey', metadata)), metadataVersion: version,
         daemonState: null, daemonStateVersion: version, dataEncryptionKey: null };

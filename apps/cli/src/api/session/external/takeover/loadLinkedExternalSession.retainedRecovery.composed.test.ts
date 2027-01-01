@@ -97,7 +97,8 @@ it('reopens the exact retained native link after re-pairing with a replacement r
     paired.home.state.historyStatus = 200;
 
     paired.home.state.servedHome = 'srv_00000000000000000000000000000000';
-    await expect(reopen('retained')).resolves.toEqual({ ok: false, errorCode: 'agent_unavailable', error: 'session_metadata_unavailable' });
+    // The advertised Home cannot provide predecessor history for this retained Session.
+    await expect(reopen('retained')).resolves.toEqual({ ok: false, errorCode: 'agent_unavailable', error: 'session_load_unavailable' });
     expect(paired.home.state.unexpected).toEqual([]);
   });
 });

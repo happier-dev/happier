@@ -46,6 +46,8 @@ export type WorkflowSaveConflict = Readonly<{
     currentDraft: WorkflowEditorDraft | null;
     currentDescription?: string | undefined;
     currentRevision: WorkflowArtifactRevisionV1 | null;
+    /** Puts the person's own changes on the newer version, where a copy has no place (a running Run). */
+    onKeepMine?: () => void;
 } & Pick<WorkflowDefinitionGetResultV1, 'savedBy' | 'savedAt'>>;
 
 /**
@@ -64,7 +66,9 @@ export type WorkflowSaveStatusState =
     /** `discarded`: the saved version is back because edits were just discarded, and Undo can restore them. */
     | Readonly<{ kind: 'saved'; savedAtMs: number | null; savedBy?: WorkflowDefinitionGetResultV1['savedBy']; byAgent?: boolean; discarded?: boolean;
         agentComparison?: Omit<WorkflowSaveComparisonProps, 'testID' | 'nowMs' | 'basis'> }>
-    | Readonly<{ kind: 'failed'; reason: string | null; recovery?: Readonly<{ label: string; onPress: () => void }> }>
+    /** `choices`: only the person can settle it. They take Try again's place, because saving again would only ask again. */
+    | Readonly<{ kind: 'failed'; reason: string | null; recovery?: Readonly<{ label: string; onPress: () => void }>;
+        choices?: readonly Readonly<{ id: string; label: string; onPress: () => void }>[] }>
     | Readonly<{ kind: 'conflict'; conflict: WorkflowSaveConflict }>;
 
 const MINUTE_MS = 60_000;
@@ -374,7 +378,8 @@ function WorkflowDraftComparisonContent(props: WorkflowSaveComparisonProps): Rea
     const same = rows.length === 0 && !differences.members?.length && !differences.automations?.length;
     const lead = attribution ?? (proposal ? (same ? t('files.noChanges') : null)
         : savedRevisions ? t('workflows.page.saveStatus.compareSavedRevisions')
-        : t(same ? 'workflows.page.saveStatus.compareSame' : 'workflows.page.saveStatus.compareIntro'));
+        : t(same ? 'workflows.page.saveStatus.compareSame'
+            : props.basis === 'storeCopy' ? 'workflows.page.saveStatus.compareStoreCopy' : 'workflows.page.saveStatus.compareIntro'));
     return (
         <HappierDraftComparison testID={props.testID} style={styles.comparison}>
             {props.sourceChangedSinceRun ? <Text style={styles.comparisonLead}>{t('workflows.run.stepIo.editedSinceRun')}</Text> : null}
@@ -382,7 +387,7 @@ function WorkflowDraftComparisonContent(props: WorkflowSaveComparisonProps): Rea
             <WorkflowComparisonSection localDraft={localDraft} currentDraft={currentDraft} rows={rows}
                 differences={differences} testID={props.testID} leftLabel={leftLabel} savedRevisions={savedRevisions}
                 proposalLabels={proposalLabels}
-                showMap={props.basis === 'storeCopy'} />
+                storeCopy={props.basis === 'storeCopy'} />
             {differences.members?.map(member => {
                 const content = props.bundle?.members.find(candidate => candidate.key === member.key);
                 if (!content) return null;
@@ -416,7 +421,7 @@ function WorkflowMemberComparison(props: Readonly<{
     return <>
         {props.member.kind === 'changed' ? null : <Text style={styles.status}>{t(DIFFERENCE_WORD[props.member.kind])}</Text>}
         <WorkflowComparisonSection {...props} localDraft={localDraft} currentDraft={currentDraft} rows={rows}
-            differences={differences} wholeKind={props.member.kind} showMap />
+            differences={differences} wholeKind={props.member.kind} storeCopy />
     </>;
 }
 
@@ -424,19 +429,20 @@ function WorkflowMemberComparison(props: Readonly<{
 function WorkflowComparisonSection(props: Readonly<{
     localDraft: WorkflowEditorDraft; currentDraft: WorkflowEditorDraft; rows: readonly ComparisonRow[];
     differences: WorkflowDraftDifferences; testID: string; leftLabel: string; savedRevisions: boolean;
-    showMap: boolean;
+    /** Compared with the Store's newer version: the map stands above the rows, and that side is never called saved. */
+    storeCopy: boolean;
     proposalLabels?: Readonly<{ yours: string; saved: string }>;
     wholeKind?: 'changed' | 'onlyLocal' | 'onlyCurrent';
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const [selectedBlockId, setSelectedBlockId] = React.useState<string | null>(null);
     const projection = React.useMemo(() => {
-        if (!props.showMap) return null;
+        if (!props.storeCopy) return null;
         const local = projectWorkflowFlow(buildWorkflowDefinitionCandidate(props.localDraft));
         const current = projectWorkflowFlow(buildWorkflowDefinitionCandidate(props.currentDraft));
         return buildHappierWorkMap({ relationships: 'authored', nodes: [...current.nodes,
             ...local.nodes.filter(node => !current.nodesById.has(node.nodeId))] });
-    }, [props.localDraft, props.currentDraft, props.showMap]);
+    }, [props.localDraft, props.currentDraft, props.storeCopy]);
     const status = React.useMemo(() => new Map(props.differences.blocks.map(block => [block.blockId,
         { label: t(DIFFERENCE_WORD[block.kind]) }])), [props.differences.blocks]);
     const automations = props.differences.automations ?? [];
@@ -459,12 +465,12 @@ function WorkflowComparisonSection(props: Readonly<{
                         testID={`${props.testID}-${row.key}-${side}`} style={styles.status}>
                         {props.proposalLabels ? `${props.proposalLabels[side]} · ${row.values![side]}`
                             : props.savedRevisions && side === 'yours' ? `${props.leftLabel} · ${row.values![side]}`
-                            : row.storePrompt && side === 'saved' ? `${t('workflows.page.saveStatus.newerVersion')} · ${row.values!.saved}`
+                            : props.storeCopy && side === 'saved' ? `${t('workflows.page.saveStatus.newerVersion')} · ${row.values!.saved}`
                             : t(side === 'yours' ? 'workflows.page.saveStatus.compareYours' : 'workflows.page.saveStatus.compareSaved',
                                 { value: row.values![side] })}
                     </Text>) : <Text style={styles.status}>{row.word}</Text>}
                 </>;
-                return !props.showMap || row.blockId === undefined ? <View key={row.key} testID={`${props.testID}-${row.key}`}
+                return !props.storeCopy || row.blockId === undefined ? <View key={row.key} testID={`${props.testID}-${row.key}`}
                     style={row.values ? styles.renamed : styles.difference}>{content}</View>
                     : <HappierPressable key={row.key} testID={`${props.testID}-${row.key}`} accessibilityRole="button"
                         accessibilityLabel={row.label} selected={selectedBlockId === row.blockId}
@@ -624,11 +630,15 @@ export function WorkflowSaveStatus(props: Readonly<{
                     <Text style={styles.status}>{t('workflows.save.conflictTitle')}</Text>
                     <Text style={styles.status}>{t('workflows.save.conflictBody')}</Text>
                     {compareAction}
-                    <StatusAction
+                    {state.conflict.onKeepMine !== undefined ? <StatusAction
+                        testID={`${testIDPrefix}-keep-mine`}
+                        label={t('workflows.run.stepsEdit.keepMine')}
+                        onPress={state.conflict.onKeepMine}
+                    /> : <StatusAction
                         testID={`${testIDPrefix}-save-as-copy`}
                         label={t('workflows.save.saveAsCopy')}
                         onPress={props.onSaveAsCopy}
-                    />
+                    />}
                 </StatusLine>
             </View>
         );
@@ -702,7 +712,10 @@ export function WorkflowSaveStatus(props: Readonly<{
                     <StatusAction testID={`${testIDPrefix}-use-current-turn`} label={state.recovery.label}
                         onPress={state.recovery.onPress} />
                 ) : null}
-                {state.kind === 'failed' && props.onSave !== undefined ? (
+                {state.kind === 'failed' ? state.choices?.map(choice => (
+                    <StatusAction key={choice.id} testID={`${testIDPrefix}-${choice.id}`} label={choice.label} onPress={choice.onPress} />
+                )) : null}
+                {state.kind === 'failed' && state.choices === undefined && props.onSave !== undefined ? (
                     <StatusAction
                         testID={`${testIDPrefix}-save-retry`}
                         label={t('workflows.retry')}

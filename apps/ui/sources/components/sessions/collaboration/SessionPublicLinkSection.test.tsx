@@ -1,18 +1,21 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { collectNodeText } from '@/dev/testkit/harness/toolViewTestHelpers';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import type { SessionPublicLinkSettingsV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { ExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
 import { notifySessionPublicLinkInvalidated } from '@/sync/domains/social/sessionPublicLinkInvalidation';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { SessionAccessApiError } from '@/sync/api/session/sessionAccessApi';
+import * as sessionAccessApi from '@/sync/api/session/sessionAccessApi';
 import { SessionPublicLinkSection, useSessionCollaborationPublicLink } from './SessionPublicLinkSection';
 import type { RenderScreenResult } from '@/dev/testkit/render/renderScreen';
 
@@ -21,14 +24,18 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock();
 });
 
-const publication = vi.hoisted(() => ({
-    getPublicLink: vi.fn(),
-    createPublicLink: vi.fn(),
-    removePublicLink: vi.fn(),
-    clientOptions: [] as unknown[],
+const { SessionAccessApiError, createSessionAccessClient } = sessionAccessApi;
+type SessionAccessClient = ReturnType<typeof createSessionAccessClient>;
+
+const publication = {
+    getPublicLink: vi.fn<SessionAccessClient['getPublicLink']>(),
+    createPublicLink: vi.fn<SessionAccessClient['createPublicLink']>(),
+    updatePublicLinkSettings: vi.fn<SessionAccessClient['updatePublicLinkSettings']>(),
+    removePublicLink: vi.fn<SessionAccessClient['removePublicLink']>(),
+    clientOptions: [] as Parameters<typeof createSessionAccessClient>[0][],
     /** Every bearer the transport generated, in request order. */
     issuedTokens: [] as string[],
-}));
+};
 const modal = vi.hoisted(() => ({ update: vi.fn(), hide: vi.fn(), alert: vi.fn(), confirm: vi.fn(async () => true) }));
 const serverProfile = vi.hoisted(() => ({
     get: vi.fn(() => ({
@@ -39,39 +46,6 @@ const serverProfile = vi.hoisted(() => ({
     })),
 }));
 
-// The canonical Session-access Action client is the replaced boundary; the
-// mounted controller, its reconciliation, and its presentation stay real.
-vi.mock('@/sync/api/session/sessionAccessApi', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/api/session/sessionAccessApi')>();
-    return {
-        ...actual,
-        createSessionAccessClient: (options: Parameters<typeof actual.createSessionAccessClient>[0]) => {
-            publication.clientOptions.push(options);
-            const withFormat = (settings: Record<string, unknown> | null) => settings === null ? null : {
-                ...settings, keyDerivation: 'fragment_v1', viewerOrigin: 'https://public-viewer.example.test',
-            };
-            return {
-                // Keep the new transcript/policy owner real even in this
-                // incumbent publication reconciliation harness.
-                readPublicVisualNetworkConsequence: actual.createSessionAccessClient(options).readPublicVisualNetworkConsequence,
-                getPublicLink: async () => withFormat(await publication.getPublicLink()),
-                createPublicLink: async (input: unknown) => {
-                    const issue = (options as { onPublicLinkIssued?: (material: { lookupId: string; secret: string }) => void })
-                        .onPublicLinkIssued;
-                    // The real leaf reports the bearer it generated before it
-                    // dispatches, so recovery evidence survives a lost response.
-                    // Each request mints its own bearer, which is what makes a
-                    // falsely promoted one observable.
-                    const issued = `generated-by-transport-${publication.issuedTokens.length + 1}`;
-                    publication.issuedTokens.push(issued);
-                    issue?.({ lookupId: issued, secret: `fragment-${issued}` });
-                    return withFormat(await publication.createPublicLink(input));
-                },
-                removePublicLink: publication.removePublicLink,
-            };
-        },
-    };
-});
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
     runWithServerRequestAuthorityForServerAccountScope: async (
         options: { scope: unknown },
@@ -158,6 +132,11 @@ function PublicLink(props: Readonly<{
 }
 
 const status = (screen: RenderScreenResult, testID = 'session-public-link-status') => screen.findByTestId(testID)?.props.children;
+/** The words of one limit's control: its value now, then its choices. */
+const shownLimit = (screen: RenderScreenResult, limit: 'expiry' | 'uses') => collectNodeText(screen.findHostByTestId(`session-public-link-${limit}`)!.findAllByType('Text')[0]!)[0];
+const shownLimits = (screen: RenderScreenResult) => [shownLimit(screen, 'expiry'), shownLimit(screen, 'uses')];
+const chosen = (screen: RenderScreenResult, limit: 'expiry' | 'uses', choices: readonly string[]) => choices.filter(choice =>
+    screen.findHostByTestId(`session-public-link-${limit}:${choice}`)?.props.accessibilityState?.checked === true);
 const shownUrl = (screen: RenderScreenResult) => screen.findByTestId('session-public-link-url')?.props.children as string | undefined;
 
 /** Make a link through the card: Create public link (or New link…), then Create in the options. */
@@ -165,6 +144,10 @@ async function makeLink(screen: RenderScreenResult): Promise<void> {
     await screen.pressByTestIdAsync(screen.findByTestId('session-public-link-create') ? 'session-public-link-create' : 'session-public-link-new');
     await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options-create')?.props.accessibilityState).toMatchObject({ disabled: false }));
     await screen.pressByTestIdAsync('session-public-link-options-create');
+}
+
+function withViewerFormat(settings: SessionPublicLinkSettingsV1): SessionPublicLinkSettingsV1 {
+    return { ...settings, keyDerivation: 'fragment_v1', viewerOrigin: 'https://public-viewer.example.test' };
 }
 
 describe('SessionPublicLinkSection', () => {
@@ -178,7 +161,40 @@ describe('SessionPublicLinkSection', () => {
         // would decide the next case's first read instead of its own fixture.
         publication.getPublicLink.mockReset();
         publication.createPublicLink.mockReset();
+        publication.updatePublicLinkSettings.mockReset();
         publication.removePublicLink.mockReset();
+        // The hoisted partial mock loaded the controller with the real
+        // client. Attach the scripted replies to its resolved module binding.
+        const clientSpy = vi.spyOn(sessionAccessApi, 'createSessionAccessClient').mockImplementation((options) => {
+            publication.clientOptions.push(options);
+            return {
+                ...createSessionAccessClient(options),
+                getPublicLink: async () => {
+                    const settings = await publication.getPublicLink();
+                    return settings === null ? null : withViewerFormat(settings);
+                },
+                createPublicLink: async (input) => {
+                    // The incumbent controller fixture models a distinct issued
+                    // bearer for each request, including a lost response.
+                    const issued = 'generated-by-transport-' + (publication.issuedTokens.length + 1);
+                    publication.issuedTokens.push(issued);
+                    const settings = withViewerFormat(await publication.createPublicLink(input));
+                    const secret = 'fragment-' + issued;
+                    await options.onPublicLinkIssued?.({
+                        lookupId: issued,
+                        secret,
+                        shareId: settings.id,
+                        url: `${settings.viewerOrigin}/s/${issued}#k=${secret}`,
+                        audience: 'anonymous',
+                        subject: 'session',
+                    });
+                    return settings;
+                },
+                updatePublicLinkSettings: async (settings) => withViewerFormat(await publication.updatePublicLinkSettings(settings)),
+                removePublicLink: publication.removePublicLink,
+            };
+        });
+        onTestFinished(() => { clientSpy.mockRestore(); });
         modal.alert.mockReset();
         modal.confirm.mockReset().mockResolvedValue(true);
         resetServerFeaturesClientForTests();
@@ -220,10 +236,10 @@ describe('SessionPublicLinkSection', () => {
     it('opens a Share sheet Link tab on the setup itself, with the primary create and nothing to cancel', async () => {
         publication.getPublicLink.mockResolvedValue(null);
         publication.createPublicLink.mockResolvedValue({ id: 'p1', expiresAt: null, useCount: 0, maxUses: null, isConsentRequired: true, updatedAt: 1 });
-        publication.removePublicLink.mockResolvedValue(undefined);
+        publication.removePublicLink.mockResolvedValue({ changed: true });
         const screen = await renderScreen(<PublicLink presentation="inline" />);
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options')).not.toBeNull());
-        expect(screen.findByTestId('session-public-link-consent')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-consent')?.props.value).toBe(false);
         expect(screen.findByTestId('session-public-link-network-off')).not.toBeNull();
         expect(screen.findByTestId('session-public-link-create')).toBeNull();
         expect(screen.findByTestId('session-public-link-options-cancel')).toBeNull();
@@ -233,6 +249,7 @@ describe('SessionPublicLinkSection', () => {
 
         await screen.pressByTestIdAsync('session-public-link-options-create');
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-url')).not.toBeNull());
+        expect(publication.createPublicLink.mock.lastCall).toContainEqual(expect.objectContaining({ isConsentRequired: false }));
         expect(screen.findByTestId('session-public-link-options')).toBeNull();
 
         // Turning the link off returns the tab to its setup.
@@ -252,7 +269,7 @@ describe('SessionPublicLinkSection', () => {
         await vi.waitFor(() => expect(shownUrl(screen)).toBe(`public-viewer.example.test/s/${publication.issuedTokens[0]}#k=•••••`));
         expect(status(screen)).toBe('On');
         // What it grants, in plain words, then its limits.
-        expect(String(screen.findByTestId('session-public-link-detail')?.props.children)).toContain('0/10');
+        expect(shownLimits(screen)).toEqual([t('session.collaboration.pane.linkNeverExpires'), t('shareSheet.publicLink.usesOfMax', { used: 0, max: 10 })]);
         await screen.pressByTestIdAsync('session-public-link-qr');
         expect(screen.findByTestId('session-public-link-qr-code')).not.toBeNull();
     });
@@ -273,7 +290,7 @@ describe('SessionPublicLinkSection', () => {
     });
 
     it('admits one publication request while a create is in flight', async () => {
-        const deferred = createDeferred<Record<string, unknown>>();
+        const deferred = createDeferred<SessionPublicLinkSettingsV1>();
         publication.getPublicLink.mockResolvedValue(null);
         publication.createPublicLink.mockImplementation(() => deferred.promise);
         const screen = await renderScreen(<PublicLink />);
@@ -290,7 +307,7 @@ describe('SessionPublicLinkSection', () => {
     });
 
     it('delegates turning the link off to the Action client once for rapid activations', async () => {
-        const deferred = createDeferred<void>();
+        const deferred = createDeferred<{ changed: boolean }>();
         publication.getPublicLink.mockResolvedValueOnce({ id: 'p1', expiresAt: null, useCount: 3, maxUses: null, isConsentRequired: false, updatedAt: 1 }).mockResolvedValue(null);
         publication.removePublicLink.mockImplementation(() => deferred.promise);
         const screen = await renderScreen(<PublicLink />);
@@ -299,7 +316,7 @@ describe('SessionPublicLinkSection', () => {
         await act(async () => { screen.pressByTestId('session-public-link-turn-off'); });
         expect(modal.confirm).not.toHaveBeenCalled();
         expect(publication.removePublicLink).toHaveBeenCalledTimes(1);
-        await act(async () => { deferred.resolve(); });
+        await act(async () => { deferred.resolve({ changed: true }); });
         await vi.waitFor(() => expect(status(screen)).toBe('Off'));
         expect(publication.removePublicLink).toHaveBeenCalledTimes(1);
     });
@@ -413,15 +430,16 @@ describe('SessionPublicLinkSection', () => {
         expect(status(screen)).toBe('Off');
     });
 
-    it('retains a bearer only for identical settings as the Home reports changes', async () => {
+    it('retains a bearer across visits and clears it after an address rotation', async () => {
         const created = {
             id: 'p-current', expiresAt: null, useCount: 0, maxUses: null,
-            isConsentRequired: true, updatedAt: 7,
+            isConsentRequired: true, updatedAt: 7, addressRevision: 'initial-address',
         };
-        const rotated = { ...created, useCount: 2, updatedAt: 8 };
+        const visited = { ...created, useCount: 2, updatedAt: 8 };
+        const rotated = { ...visited, addressRevision: 'rotated-address' };
         publication.getPublicLink
             .mockResolvedValueOnce(null)
-            .mockResolvedValueOnce(created)
+            .mockResolvedValueOnce(visited)
             .mockResolvedValueOnce(rotated)
             .mockResolvedValueOnce(null);
         publication.createPublicLink.mockResolvedValue(created);
@@ -434,7 +452,6 @@ describe('SessionPublicLinkSection', () => {
         await vi.waitFor(() => expect(publication.getPublicLink).toHaveBeenCalledTimes(2));
         expect(shownUrl(screen)).toContain(publication.issuedTokens[0]!);
 
-        // Changed settings are a different link state: the old bearer is not claimed for it.
         await act(async () => { notifySessionPublicLinkInvalidated({ serverId: scope.serverId, sessionId: 'session-1' }); });
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-hidden')).not.toBeNull());
         expect(shownUrl(screen)).toBeUndefined();
@@ -560,16 +577,17 @@ describe('SessionPublicLinkSection', () => {
         );
         await vi.waitFor(() => expect(publication.getPublicLink).toHaveBeenCalledTimes(3));
         publication.getPublicLink.mockClear();
+        publication.clientOptions.length = 0;
 
         notifySessionPublicLinkInvalidated({ serverId: 'home-one', sessionId: 'session-1' });
 
         await vi.waitFor(() => expect(publication.getPublicLink).toHaveBeenCalledTimes(2));
         // Every refreshed read is bound to the exact qualified Home/Account and
         // Session, never to whichever Home happens to be active.
-        expect(publication.clientOptions.every((options) => {
-            const bound = options as { scope: unknown; sessionId: string };
-            return JSON.stringify(bound.scope) === JSON.stringify(scope) || JSON.stringify(bound.scope) === JSON.stringify(otherScope);
-        })).toBe(true);
+        expect(publication.clientOptions.map(({ scope, sessionId }) => ({ scope, sessionId }))).toEqual([
+            { scope, sessionId: 'session-1' },
+            { scope, sessionId: 'session-1' },
+        ]);
     });
 
     it('keeps the last good publication visible when an invalidation refresh is offline', async () => {
@@ -635,7 +653,7 @@ describe('SessionPublicLinkSection', () => {
         });
         await vi.waitFor(() => {
             expect(publication.getPublicLink).toHaveBeenCalledTimes(3);
-            expect(String(screen.findByTestId('session-public-link-detail')?.props.children)).toContain('5');
+            expect(shownLimits(screen)[1]).toBe(t('shareSheet.publicLink.usesOfMax', { used: 0, max: 5 }));
         });
 
         await act(async () => {
@@ -643,7 +661,7 @@ describe('SessionPublicLinkSection', () => {
         });
         await vi.waitFor(() => {
             expect(publication.getPublicLink).toHaveBeenCalledTimes(4);
-            expect(String(screen.findByTestId('session-public-link-detail')?.props.children)).not.toContain('5');
+            expect(shownLimits(screen)[1]).toBe(t('session.sharing.usageCountUnlimited', { used: 0 }));
         });
 
         await act(async () => {
@@ -671,9 +689,73 @@ describe('SessionPublicLinkSection', () => {
         expect(shownUrl(screen)).toContain(publication.issuedTokens[0]!);
         expect(screen.findHostByTestId('session-public-link-turn-off')?.props.accessibilityState).toMatchObject({ disabled: true });
         expect(screen.findHostByTestId('session-public-link-new')?.props.accessibilityState).toMatchObject({ disabled: true });
+        expect(screen.findHostByTestId('session-public-link-expiry:7')?.props.accessibilityState).toMatchObject({ disabled: true });
+        expect(screen.findHostByTestId('session-public-link-uses:10')?.props.accessibilityState).toMatchObject({ disabled: true });
         await screen.pressByTestIdAsync('session-public-link-turn-off');
         expect(modal.confirm).not.toHaveBeenCalled();
         expect(publication.removePublicLink).not.toHaveBeenCalled();
+    });
+
+    it.each(['card', 'inline'] as const)('changes the expiry and uses of a link in its %s, keeping its address and a value that is not a choice until then', async (presentation) => {
+        const expiresAt = Date.now() + 12 * 24 * 60 * 60 * 1000;
+        let stored: SessionPublicLinkSettingsV1 = { id: 'p1', expiresAt, useCount: 3, maxUses: 25, isConsentRequired: false,
+            updatedAt: 1, addressRevision: 'address-1' };
+        publication.getPublicLink.mockResolvedValue(null);
+        publication.createPublicLink.mockResolvedValue(stored);
+        publication.updatePublicLinkSettings.mockImplementation(async (settings) => stored = { ...stored, ...settings, updatedAt: stored.updatedAt + 1 });
+        const screen = await renderScreen(<PublicLink presentation={presentation} />);
+        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-create')
+            ?? screen.findByTestId('session-public-link-options-create')).not.toBeNull());
+        if (presentation === 'card') await makeLink(screen);
+        else {
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options-create')?.props.accessibilityState).toMatchObject({ disabled: false }));
+            await screen.pressByTestIdAsync('session-public-link-options-create');
+        }
+        await vi.waitFor(() => expect(shownUrl(screen)).toBeDefined());
+        const address = shownUrl(screen);
+
+        expect(shownLimits(screen)).toEqual([
+            t('session.collaboration.pane.linkExpires', { date: formatCalendarDate(expiresAt) }),
+            t('shareSheet.publicLink.usesOfMax', { used: 3, max: 25 }),
+        ]);
+        expect(chosen(screen, 'expiry', ['7', '30', 'never'])).toEqual([]);
+        expect(chosen(screen, 'uses', ['unlimited', '10', '50'])).toEqual([]);
+        expect(publication.updatePublicLinkSettings).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync('session-public-link-uses:50');
+        await vi.waitFor(() => expect(shownLimits(screen)[1]).toBe(t('shareSheet.publicLink.usesOfMax', { used: 3, max: 50 })));
+        expect(publication.updatePublicLinkSettings).toHaveBeenLastCalledWith({ maxUses: 50 });
+        expect(chosen(screen, 'uses', ['unlimited', '10', '50'])).toEqual(['50']);
+        expect(stored.expiresAt).toBe(expiresAt);
+
+        await screen.pressByTestIdAsync('session-public-link-expiry:never');
+        await vi.waitFor(() => expect(shownLimits(screen)[0]).toBe(t('session.collaboration.pane.linkNeverExpires')));
+        expect(publication.updatePublicLinkSettings).toHaveBeenLastCalledWith({ expiresAt: null });
+        expect(shownUrl(screen)).toBe(address);
+
+        // Choosing what the link already has is no change.
+        await screen.pressByTestIdAsync('session-public-link-expiry:never');
+        await screen.pressByTestIdAsync('session-public-link-uses:50');
+        expect(publication.updatePublicLinkSettings).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the old value while a change is saved and after it is refused, and says why', async () => {
+        const reply = createDeferred<SessionPublicLinkSettingsV1>();
+        publication.getPublicLink.mockResolvedValue({ id: 'p1', expiresAt: null, useCount: 1, maxUses: 10, isConsentRequired: false, updatedAt: 1 });
+        publication.updatePublicLinkSettings.mockImplementationOnce(() => reply.promise);
+        const screen = await renderScreen(<PublicLink presentation="inline" />);
+        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-uses')).not.toBeNull());
+        const before = shownLimits(screen);
+        await screen.pressByTestIdAsync('session-public-link-uses:unlimited');
+        expect(shownLimits(screen)).toEqual(before);
+        expect(screen.findHostByTestId('session-public-link-uses:50')?.props.accessibilityState).toMatchObject({ disabled: true });
+
+        await act(async () => { reply.reject(new SessionAccessApiError('session_access_forbidden')); });
+        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-mutation-error')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('session.access.ownerOrAdminOnly'));
+        expect(shownLimits(screen)).toEqual(before);
+        expect(chosen(screen, 'uses', ['unlimited', '10', '50'])).toEqual(['10']);
+        expect(screen.findHostByTestId('session-public-link-uses:50')?.props.accessibilityState).toMatchObject({ disabled: false });
     });
 
     // The approval-routed publication journey runs on the real approval

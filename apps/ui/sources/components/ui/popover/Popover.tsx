@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { PaneHeaderScrollIsolation } from '@/components/appShell/panes/paneHeaderScroll';
 import { BackHandler, Keyboard, Platform, StyleSheet as RNStyleSheet, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
-import { usePopoverBoundary, usePopoverPaneRef } from './PopoverBoundary';
+import { PopoverBoundaryProvider, usePopoverBoundary, usePopoverPaneRef } from './PopoverBoundary';
 import { ItemCompactAccessoryContext } from '@/components/ui/lists/itemCompactAccessory';
 import { usePopoverScrollSourceRef } from './PopoverScrollSource';
 import { requireRadixDismissableLayer } from '@/utils/web/radixCjs';
@@ -548,13 +548,19 @@ function PopoverPresentation(requested: PopoverProps & Readonly<{ onPresentation
     // the phone breakpoint changes the shell, never the content (typed text, a picked source, an open step).
     const children = requested.children;
     // Floating content is not part of the row it opens from: a button in a menu never declares that row compact.
-    const renderRetainedBody = React.useCallback((args: PopoverBodyArgs) => <ItemCompactAccessoryContext.Provider value={null}>
-        {Platform.OS === 'web'
+    // A popover that left its surroundings' boundary for the window takes the menus opened inside it along.
+    const surroundingBoundary = usePopoverBoundary();
+    const leavesBoundary = requested.boundaryRef === null && surroundingBoundary?.axis === 'both';
+    const renderRetainedBody = React.useCallback((args: PopoverBodyArgs) => {
+        const body = Platform.OS === 'web'
             ? <div style={BODY_HOST_STYLE} {...(args.isolation === 'portal' ? PORTAL_ISOLATION : args.isolation === 'dialog' ? DIALOG_ISOLATION : NO_ISOLATION)}>
                 {children(args.renderProps)}
             </div>
-            : children(args.renderProps)}
-    </ItemCompactAccessoryContext.Provider>, [children]);
+            : children(args.renderProps);
+        return <ItemCompactAccessoryContext.Provider value={null}>
+            {leavesBoundary ? <PopoverBoundaryProvider boundaryRef={null}>{body}</PopoverBoundaryProvider> : body}
+        </ItemCompactAccessoryContext.Provider>;
+    }, [children, leavesBoundary]);
     // A closed popover's body retires with its last shell, so it opens fresh next time.
     const retained = useRetainedPlacement(renderRetainedBody, requested.open ? RETAIN_WITHOUT_SHELL : RETIRE_WITHOUT_SHELL);
     // On web the outgoing shell can remain in a transition after its opener closes. Its actual slot,

@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { MachineServiceControlResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
@@ -120,7 +121,7 @@ export function readLocalServiceActionOutcome(result: unknown): LocalServiceActi
         return { kind: 'failed', reasonCode: null };
     }
     if (result instanceof Error) return readLocalServiceFailureOutcome(result);
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result);
     if (approval.success) return { kind: 'approval_pending', artifactId: approval.data.artifactId, actionId: approval.data.actionId };
     const control = MachineServiceControlResultV1Schema.safeParse(result);
     if (control.success) {

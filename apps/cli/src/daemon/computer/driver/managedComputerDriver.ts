@@ -31,6 +31,8 @@ export type ManagedComputerDriver = Readonly<{
     Promise<Readonly<{ capture: ComputerDriverCapture; binding: ComputerDriverCaptureBinding }>>;
   bindCapture(binding: ComputerDriverCaptureBinding): void;
   captureFrame(target: ComputerTargetV1, options?: Readonly<{ maxImageDimension: number }>): Promise<ComputerDriverFrame>;
+  /** Verify an exact selected window through its native observation path without returning pixels. */
+  probeWindow(target: WindowTarget): Promise<void>;
   /** Only host-admitted viewer keys/text omit capture grounding; pointer input always requires it. */
   input(target: ComputerTargetV1, captureId: string | null, operation: ComputerInputOperationV1, context?: Readonly<{ signal?: AbortSignal }>): Promise<ComputerDriverInputResult>;
   clipboard?(target: ComputerTargetV1, operation: ComputerClipboardOperationV1, context?: Readonly<{ signal?: AbortSignal }>): Promise<ComputerClipboardResultV1>;
@@ -47,6 +49,10 @@ const nativeStateSchema = z.object({ pid: z.number().check(z.int(), z.positive()
   elements: z.optional(z.array(z.object({ element_index: z.number().check(z.int(), z.nonnegative()), role: z.string().check(z.minLength(1)),
     element_token: z.optional(z.string().check(z.regex(/^s[0-9a-f]{8}:[0-9]+$/))),
     label: z.optional(z.string()), value: z.optional(z.string()), frame: z.optional(z.object({ x: finite, y: finite, w: finite, h: finite })) }))),
+  observations: z.optional(z.array(z.object({
+    role: z.string().check(z.minLength(1)), label: z.optional(z.string()), value: z.optional(z.string()),
+  }))),
+  observations_truncated: z.optional(z.boolean()),
 });
 type WindowTarget = Extract<ComputerTargetV1, { kind: 'window' }>;
 const screenSizeSchema = z.object({ width: z.number().check(z.int(), z.positive()), height: z.number().check(z.int(), z.positive()), scale_factor: finite.check(z.positive()) });
@@ -155,7 +161,10 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
   };
   type NativeCapture = ComputerDriverCapture & Readonly<{ elementTokens: Record<string, string>; nativeScale?: number }>;
   const decodeCapture = (result: NativeToolResult, window: WindowTarget): NativeCapture => {
-    if (result.isError) throw new ComputerDriverError(nativeRefusalCode(result));
+    if (result.isError) {
+      const code = nativeRefusalCode(result);
+      throw new ComputerDriverError(code === 'window_not_found' || code === 'window_id_not_found' ? 'target_not_found' : code);
+    }
     const state = nativeStateSchema.safeParse(result.structuredContent);
     if (!state.success) throw new ComputerDriverError('driver_result_invalid');
     if (state.data.pid !== window.pid || state.data.window_id !== window.windowId) throw new ComputerDriverError('target_mismatch');
@@ -168,12 +177,21 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     const nodes = (state.data.elements ?? []).map(element => ComputerAccessibilityNodeV1Schema.parse({ id: String(element.element_index), role: element.role,
       ...(element.label !== undefined ? { name: element.label } : {}), ...(element.value !== undefined ? { value: element.value } : {}),
       ...(element.frame && element.frame.w > 0 && element.frame.h > 0 ? { bounds: { x: element.frame.x, y: element.frame.y, width: element.frame.w, height: element.frame.h } } : {}) }));
+    // Passive descriptions do not participate in click-target annotation or token binding.
+    for (const [index, observation] of (state.data.observations ?? []).entries()) {
+      nodes.push(ComputerAccessibilityNodeV1Schema.parse({
+        id: `observation:${index}`, role: observation.role,
+        ...(observation.label !== undefined ? { name: observation.label } : {}),
+        ...(observation.value !== undefined ? { value: observation.value } : {}),
+      }));
+    }
     const elementTokens = Object.fromEntries((state.data.elements ?? []).flatMap(element => element.element_token
       ? [[String(element.element_index), element.element_token] as const] : []));
     const scaleFactor = state.data.screenshot_scale;
     return { png, captureId, geometry, elementTokens,
       ...(scaleFactor === undefined ? {} : { nativeGeometry: { kind: 'window', bounds, scaleFactor } as const }),
-      accessibility: { nodes, complete: state.data.elements_complete === true && state.data.truncated !== true,
+      accessibility: { nodes, complete: state.data.elements_complete === true && state.data.truncated !== true
+        && state.data.observations_truncated !== true,
       ...(state.data.degraded_reason || state.data.truncation_reason ? { degradedReason: state.data.degraded_reason ?? state.data.truncation_reason } : {}) } };
   };
   const decodeDesktopCapture = (result: NativeToolResult): NativeCapture => {
@@ -253,6 +271,12 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     if (observation) captureBinding = undefined;
     const nativeTarget = target.kind === 'display' ? { target: { kind: 'desktop', display_id: 'primary' } }
       : { pid: target.pid, window_id: target.windowId };
+    let lastStep: Extract<ComputerDriverInputResult, { status: 'verified' | 'dispatched' }> | undefined;
+    const unknownSettlement = (code?: string): ComputerDriverInputResult => {
+      native.quarantine();
+      return { status: 'interrupted', completion: 'unknown', ...(code !== undefined ? { code } : {}),
+        ...(lastStep ? { inputResult: lastStep } : {}) };
+    };
     let admitted = false;
     try {
       if (process.platform === 'darwin' || target.kind === 'display') {
@@ -340,7 +364,6 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
           : { ...nativeTarget, ...call.args, delivery_mode: deliveryMode });
       };
       let result: NativeToolResult = { structuredContent: { effect: 'unverifiable' } };
-      let completedTextPiece = false;
       let stoppedBeforeNextCall = false;
       for (const call of calls) {
         if (context?.signal?.aborted) {
@@ -370,11 +393,12 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
           result = await deliver({ ...call, args });
         }
         if (result.isError || result.structuredContent?.effect === 'refused') break;
-        if (operation.kind === 'type') {
-          const effect = result.structuredContent?.effect;
-          if (effect !== 'confirmed' && effect !== 'unverifiable' && effect !== 'suspected_noop') break;
-          completedTextPiece = true;
-        }
+        const effect = result.structuredContent?.effect;
+        if (effect !== 'confirmed' && effect !== 'unverifiable' && effect !== 'suspected_noop') return unknownSettlement();
+        const evidence = effect === 'confirmed' ? inputEvidenceSchema.safeParse(result.structuredContent?.evidence).data?.[0] : undefined;
+        // A single call with an invalid confirmation still has unknown settlement.
+        if (effect === 'confirmed' && !evidence && calls.length === 1) return unknownSettlement();
+        lastStep = evidence ? { status: 'verified', property: evidence.kind } : { status: 'dispatched' };
       }
       if (result.isError || result.structuredContent?.effect === 'refused') {
         const code = nativeRefusalCode(result);
@@ -397,26 +421,16 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
         if ((operation.kind === 'click' && (code === 'capture_action_refused' || code === 'capture_id_invalid' || code === 'capture_not_found'
           || code === 'capture_target_mismatch' || code === 'point_outside_window' || code === 'capture_expired'
           || code === 'capture_generation_mismatch' || code === 'capture_frame_mismatch' || code === 'capture_coordinate_invalid'))
-          || (operation.kind === 'type' && !completedTextPiece && code === 'browser_field_needs_keystrokes')
-          || (refusedBackgroundClass && !completedTextPiece)) return { status: 'failed', code };
-        native.quarantine();
-        return { status: 'interrupted', completion: 'unknown', code };
+          || (operation.kind === 'type' && !lastStep && code === 'browser_field_needs_keystrokes')
+          || (refusedBackgroundClass && !lastStep)) return { status: 'failed', code };
+        return unknownSettlement(code);
       }
-      const effect = result.structuredContent?.effect;
-      const evidence = effect === 'confirmed' && (calls.length === 1 || stoppedBeforeNextCall)
-        ? inputEvidenceSchema.safeParse(result.structuredContent?.evidence).data?.[0] : undefined;
-      if (evidence || (effect === 'confirmed' && calls.length > 1) || effect === 'unverifiable' || effect === 'suspected_noop') {
-        const settlement = evidence ? { status: 'verified', property: evidence.kind } as const : { status: 'dispatched' } as const;
-        if (stoppedBeforeNextCall) return { status: 'interrupted', completion: 'known', inputResult: settlement,
-          ...(completedTextPiece ? { code: 'text_partially_typed' } : {}) };
-        return settlement;
-      }
-      native.quarantine();
-      return { status: 'interrupted', completion: 'unknown' };
+      if (stoppedBeforeNextCall) return { status: 'interrupted', completion: 'known', inputResult: lastStep,
+        ...(operation.kind === 'type' && lastStep ? { code: 'text_partially_typed' } : {}) };
+      return calls.length === 1 && lastStep ? lastStep : { status: 'dispatched' };
     } catch (error) {
       if (!admitted) return { status: 'failed', code: error instanceof ComputerDriverError ? error.code : 'driver_unavailable' };
-      native.quarantine();
-      return { status: 'interrupted', completion: 'unknown' };
+      return unknownSettlement();
     }
   };
   const captureFrame: ManagedComputerDriver['captureFrame'] = async (target, options) => {
@@ -473,6 +487,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     prepareCapture,
     bindCapture,
     captureFrame,
+    async probeWindow(target) { await captureFrame(target); },
     input(target, captureId, operation, context) {
       return trackInput(performInput(target, captureId, operation, context));
     },

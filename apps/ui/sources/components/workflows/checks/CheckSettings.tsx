@@ -18,7 +18,7 @@ import { buildTriggerDefinition } from '@/components/workflows/triggers/sessionT
 import { BesideSelect, ScheduleRows } from '@/components/workflows/triggers/TriggerPopover';
 import { t } from '@/text';
 
-import { formatCheckNumber, readTypedLimit } from './checkFormat';
+import { formatCheckNumber, readTypedLimit, sayWithComputer } from './checkFormat';
 import { isSecondLimitFurther, type CheckCare, type CheckSchedule, type CheckSide, type CheckUnit } from './viewCheck';
 
 type CheckSettingsProps = Readonly<{
@@ -37,6 +37,9 @@ type CheckSettingsProps = Readonly<{
     side: CheckSide;
     limit: number | null;
     unit: CheckUnit;
+    /** It also tells when no number comes. */
+    noNumber: boolean;
+    onNoNumberChange: (noNumber: boolean) => void;
     /** Where a second limit starts; null while there is no first one to go further than. */
     secondStart: number | null;
     /** Null for a check that isn't saved yet. */
@@ -54,6 +57,7 @@ export function CheckSettings(props: CheckSettingsProps) {
             <CheckLooksLine {...props} />
             {props.counted || props.care.atLeast !== null ? <CheckAtLeastLine {...props} /> : null}
             <CheckAgainLine {...props} />
+            <CheckNoNumberLine {...props} />
         </ItemGroup>
     </View>;
 }
@@ -61,20 +65,27 @@ export function CheckSettings(props: CheckSettingsProps) {
 /** "Every day at 8:00 AM UTC · your Home looks". Who looks goes to the next line as a whole. */
 export function checkLooksText(when: CheckSchedule, home: boolean, computer: string | null): string | null {
     const trigger = buildTriggerDefinition({ when, enabled: true, sessionId: null });
-    return joinHappierFacts(trigger ? [
+    const schedule = trigger?.kind === 'schedule' ? trigger.schedule : null;
+    return sayWithComputer(computer ?? '', name => joinHappierFacts(schedule ? [
         // A time stays in one piece: "9:00 AM UTC" never breaks inside.
-        formatTriggerSummary(trigger).replace(/(\d) /gu, '$1\u00a0'), ...(home && when.everyMs === undefined ? [when.timezone] : [])].join('\u00a0') : null,
-        home ? t('viewChecks.homeLooks').replaceAll(' ', '\u00a0') : computer ? t('viewChecks.computerLooks', { computer }) : null);
+        formatTriggerSummary({ kind: 'schedule', schedule }).replace(/(\d) /gu, '$1\u00a0'), ...(home && when.everyMs === undefined ? [when.timezone] : [])].join('\u00a0') : null,
+        home ? t('viewChecks.homeLooks').replaceAll(' ', '\u00a0') : name ? t('viewChecks.computerLooks', { computer: name }) : null));
 }
 
 type LineProps = Partial<Pick<React.ComponentProps<typeof SettingLine>, 'testID' | 'open' | 'onOpenChange' | 'showDivider' | 'flush'>>;
 
+/** Whether it looks at all. */
+export function CheckOnLine({ enabled, onEnabledChange }: Readonly<{ enabled: boolean; onEnabledChange: (enabled: boolean) => void }>) {
+    return <Item testID="view-check.on" title={t(enabled ? 'viewChecks.on' : 'viewChecks.paused')} showChevron={false}
+        rightElement={<Switch testID="view-check.on.switch" value={enabled} onValueChange={onEnabledChange} />} />;
+}
+
 /** When it looks, and who does. */
-export function CheckLooksLine(props: LineProps & Pick<CheckSettingsProps, 'when' | 'looks' | 'onWhenChange' | 'home' | 'tooOften' | 'instead' | 'enabled' | 'onEnabledChange' | 'cost'>) {
+export function CheckLooksLine(props: LineProps & Pick<CheckSettingsProps, 'when' | 'looks' | 'onWhenChange' | 'home' | 'tooOften' | 'instead' | 'enabled' | 'onEnabledChange' | 'cost'>
+    & Readonly<{ /** The choice between several computers. */ who?: React.ReactNode }>) {
     const styles = stylesheet;
     return <SettingLine testID={props.testID ?? 'view-check.when'} open={props.open} onOpenChange={props.onOpenChange} showDivider={props.showDivider} flush={props.flush} title={t('viewChecks.looks')} value={props.enabled === false ? joinHappierFacts(t('viewChecks.paused'), props.looks) : props.looks} held={props.tooOften}>
-        {props.enabled === null ? null : <Item testID="view-check.on" title={t(props.enabled ? 'viewChecks.on' : 'viewChecks.paused')} showChevron={false}
-            rightElement={<Switch testID="view-check.on.switch" value={props.enabled} onValueChange={props.onEnabledChange} />} />}
+        {props.enabled === null ? null : <CheckOnLine enabled={props.enabled} onEnabledChange={props.onEnabledChange} />}
         <ScheduleRows testID="view-check.schedule" when={props.when} recurringOnly recurringTimezoneFixed={props.home}
             onChange={next => { if (next.kind === 'schedule') props.onWhenChange(next); }} />
         {props.tooOften ? <Text testID="view-check.too-often" variant="meta" accessibilityLiveRegion="polite" style={[styles.wrong, props.flush ? styles.edge : null]}>
@@ -83,6 +94,7 @@ export function CheckLooksLine(props: LineProps & Pick<CheckSettingsProps, 'when
             items={[{ id: 'home', title: t('viewChecks.yourHome'), subtitle: t('viewChecks.homeEven') },
                 { id: 'computer', title: props.instead.computer, subtitle: t('viewChecks.computerWhile') }]}
             onSelect={id => props.instead?.onChange(id === 'home')} /> : null}
+        {props.who}
         {/* Its row brings its own list, which would hang out over the fields. */}
         {props.cost ? <View style={styles.cost}>{props.cost}</View> : null}
     </SettingLine>;
@@ -120,6 +132,13 @@ export function CheckAgainLine(props: LineProps & Pick<CheckSettingsProps, 'care
                 row: care.readings > 1 ? t('viewChecks.rowWords', { count: care.readings, unit: props.unit }) : null })}</Text>
         </>}
     </SettingLine>;
+}
+
+/** A number that doesn't come is news of its own, which only some people want. */
+export function CheckNoNumberLine(props: Pick<LineProps, 'testID' | 'showDivider'> & Pick<CheckSettingsProps, 'noNumber' | 'onNoNumberChange'>) {
+    const testID = props.testID ?? 'view-check.no-number';
+    return <Item testID={testID} title={t('viewChecks.noNumber')} subtitle={t('viewChecks.noNumberLine')} showChevron={false} showDivider={props.showDivider}
+        rightElement={<Switch testID={`${testID}.switch`} value={props.noNumber} onValueChange={props.onNoNumberChange} />} />;
 }
 
 /** One answer in a row that opens on its fields. It keeps for itself whether it is open unless its page says so. */

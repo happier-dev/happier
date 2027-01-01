@@ -15,14 +15,14 @@ import { describeRecordedAnswers, isRecord } from '@/components/tools/renderers/
 import { readAddressedSessionInputs, type DeliveredQuestionCorrectionInput } from '@/sync/api/session/sessionMessageInvocationApi';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readSessionPresentationTranscriptPage } from '@/sync/ops/sessionPendingNavigationDetails';
 import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type {
     QuestionCorrection, QuestionCorrectionDelivery, QuestionCorrectionDraft, QuestionCorrectionEligibility,
-    QuestionCorrectionFailureReason, QuestionCorrectionsResult, SendQuestionCorrection, UseLatestQuestionCorrection,
+    QuestionCorrectionFailureReason, QuestionCorrectionsResult, QuestionCorrectionTarget, RetainedSentenceCorrection, UseLatestQuestionCorrection,
 } from './questionCorrectionTypes';
 
 const EMPTY: readonly QuestionCorrection[] = [];
@@ -65,11 +65,12 @@ const keyFor = (row: Pick<DecisionHistoryRow, 'occurrence'>) => pendingRequestOc
 const digest = (value: string) => bytesToHex(sha256(utf8ToBytes(value)));
 const prefixFor = (key: string) => `${QUESTION_CORRECTION_LOCAL_ID_PREFIX_V1}${digest(key)}-`;
 
-export function questionCorrectionLocalId(row: Pick<DecisionHistoryRow, 'occurrence'>, draft: QuestionCorrectionDraft): string {
-    return prefixFor(keyFor(row)) + digest(stableJsonStringify(draft));
+export function questionCorrectionLocalId(row: Pick<DecisionHistoryRow, 'occurrence'>, draft: QuestionCorrectionDraft,
+    retainedSentence?: RetainedSentenceCorrection): string {
+    return prefixFor(keyFor(row)) + digest(stableJsonStringify(retainedSentence ? { draft, factId: retainedSentence.factId } : draft));
 }
 
-export function canCorrect(row: DecisionHistoryRow): QuestionCorrectionEligibility {
+export function canCorrect(row: QuestionCorrectionTarget): QuestionCorrectionEligibility {
     if (row.workflowReview) return { ok: false, reason: 'work_over' };
     const { askingSession, occurrence } = row;
     // A correction is an ordinary message; a secret must not be typed into one.
@@ -88,7 +89,7 @@ export function canCorrect(row: DecisionHistoryRow): QuestionCorrectionEligibili
 type CorrectionMessage = Readonly<{ question: string; first: string; next: string }>;
 
 export function describeQuestionCorrection(
-    row: DecisionHistoryRow, draft: QuestionCorrectionDraft, previous?: QuestionCorrectionDraft,
+    row: QuestionCorrectionTarget, draft: QuestionCorrectionDraft, previous?: QuestionCorrectionDraft,
 ): readonly CorrectionMessage[] {
     const questions = row.questions ?? [];
     const first = describeRecordedAnswers(questions, { answers: row.answer?.values ?? {}, answerDetails: row.answer?.details });
@@ -160,9 +161,10 @@ function lastMatchingCorrection(corrections: readonly QuestionCorrection[], matc
     }
 }
 
-export const send: SendQuestionCorrection = async (row, draft) => {
+export const send = async (row: QuestionCorrectionTarget, draft: QuestionCorrectionDraft, retainedSentence?: RetainedSentenceCorrection,
+    execute?: (...args: Parameters<FrontDoorActionExecute>) => ReturnType<FrontDoorActionExecute>): Promise<QuestionCorrectionDelivery> => {
     const eligibility = canCorrect(row);
-    const localId = questionCorrectionLocalId(row, draft);
+    const localId = questionCorrectionLocalId(row, draft, retainedSentence);
     const failure = (reason: QuestionCorrectionFailureReason): QuestionCorrectionDelivery => ({ status: 'failed', localId, reason });
     if (!eligibility.ok) return failure({ kind: 'refusal', code: eligibility.reason });
     const key = keyFor(row);
@@ -175,16 +177,17 @@ export const send: SendQuestionCorrection = async (row, draft) => {
     if (same && (same.status === 'sending' || same.status === 'waiting_for_computer' || same.status === 'arrived')) return same;
     const previous = laterCorrection(lastMatchingCorrection(corrections,
         entry => entry.status === 'arrived' || entry.status === 'waiting_for_computer'), row.currentCorrection);
-    const messages = describeQuestionCorrection(row, draft, previous?.draft);
+    const messages = describeQuestionCorrection(row, draft, previous?.draft)
+        .map(params => t('inbox.work.history.correctionMessage', params));
+    if (retainedSentence?.text) messages.push(retainedSentence.text);
     if (messages.length === 0) return failure({ kind: 'unchanged', code: 'answer_unchanged' });
-    const message = messages.map(params => t('inbox.work.history.correctionMessage', params)).join('\n\n');
+    const message = messages.join('\n\n');
     const at = same?.at ?? Date.now();
     const entry: QuestionCorrection = { status: 'sending', localId, draft, at };
     publish(key, home, [entry]);
     let delivery: QuestionCorrectionDelivery;
     try {
-        const execute = createFrontDoorActionExecute();
-        const result = await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+        const result = await (execute ?? createFrontDoorActionExecute())(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
             sessionId, localId, message, reply: 'none',
             messageMeta: questionCorrectionMessageMeta(row, draft),
             requestedAction: { v: 1, kind: 'send_now' },

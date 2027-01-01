@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 import axios from 'axios';
@@ -20,7 +22,7 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
@@ -328,7 +330,7 @@ describe('registered configured ACP replay fork to a native child', () => {
                 && 'method' in body && body.method === `machine:${RPC_METHODS.SESSION_FORK}` && 'context' in body && 'proof' in body) {
                 const context = SocketRpcMachineAdmissionContextV1Schema.parse(body.context);
                 const proof = MachineInstallationProofV1Schema.parse(body.proof);
-                const valid = verifyMachineInstallationProof({ publicKey: h.f.installation.publicKey, proof,
+                const valid = verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(h.f.installation), proof,
                     payload: { version: 1, accountId: 'requester', machineId: 'machine', installationId: h.f.installation.installationId,
                         rpcAdmission: { context, method: String(body.method) } } });
                 admissionChecks++;

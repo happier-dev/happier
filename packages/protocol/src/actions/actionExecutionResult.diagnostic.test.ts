@@ -98,6 +98,12 @@ describe('Action failure cause projection', () => {
       .toMatchObject({ phase: 'roles.change', errorCode: 'role_read_only', httpStatus: null });
   });
 
+  it('reads the error itself when its cause has the Session runtime\'s own shape', () => {
+    expect(projectActionFailureCauseV1(Object.assign(new Error('private'), { code: 'ECONNREFUSED',
+      failureCause: { phase: 'client_start', code: 'ECONNREFUSED', failureReason: 'unknown' } }), 'foreground.admission'))
+      .toEqual({ phase: 'foreground.admission', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null });
+  });
+
   it.each(['route_conflict', 'invalid_provider_output', 'deployment_unavailable', 'provider_request_failed',
     'enrollment_retired', 'workspace_sync_child_unavailable'])('retains the closed diagnostic code %s', code => {
     expect(projectActionFailureCauseV1({ code, status: 503 }, 'dispatch'))

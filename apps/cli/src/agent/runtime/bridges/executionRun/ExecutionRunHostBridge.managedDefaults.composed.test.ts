@@ -13,6 +13,7 @@ vi.mock('node:fs', async (importOriginal) => {
 import { configuration } from '@/configuration';
 import { runRequesterAttributionCase } from './testkit/admittedSessionRun.composed';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { ASK_ME_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 it('consumes the detached Account-default choice while retaining its materialized native bindings', async () => {
@@ -75,6 +76,33 @@ it('retains the organization-locked model and clears the authored Team credentia
         providerConnectionId: null, modelId: 'organization-model' });
       expect(retained?.state.launch?.teamCredentialModel).toBeUndefined();
       await fixture.bridge!.stop(started.runId);
+    } finally {
+      Object.defineProperty(configuration, 'organizationPolicy', descriptor);
+    }
+  } });
+});
+
+it('keeps the organization-locked Ask me above a detached Run that names its own approval profile', async () => {
+  await runRequesterAttributionCase('protected child', false, { directOwner: true, run: async fixture => {
+    const startWith = async (approvalProfileId: string | null) => {
+      const started = await fixture.start({ sessionId: null, intent: 'task', approvalProfileId,
+        requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 });
+      const state = (await readRetainedExecutionRunRecord(started.runId))?.state;
+      await fixture.bridge!.stop(started.runId);
+      return [state?.approvalProfileId ?? null, state?.approvalProfileTeamOrGroupDerived === true];
+    };
+    // Control: without a policy the person's own choice stays their own.
+    expect(await startWith(ASK_ME_APPROVAL_PROFILE_ID)).toEqual([ASK_ME_APPROVAL_PROFILE_ID, false]);
+    const descriptor = Object.getOwnPropertyDescriptor(configuration, 'organizationPolicy')!;
+    Object.defineProperty(configuration, 'organizationPolicy', { ...descriptor, value: {
+      status: 'loaded',
+      policy: { schemaVersion: 2, organization: 'Example',
+        sessionDefaults: { locked: true, values: { settings: { approvalInvolvement: 'ask' } } } },
+    } });
+    try {
+      for (const chosen of [null, ASK_ME_APPROVAL_PROFILE_ID]) {
+        expect(await startWith(chosen)).toEqual([ASK_ME_APPROVAL_PROFILE_ID, true]);
+      }
     } finally {
       Object.defineProperty(configuration, 'organizationPolicy', descriptor);
     }

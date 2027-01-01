@@ -3,10 +3,12 @@ import { createDeferred } from '@/dev/testkit';
 import type { ServerFetch } from '@/sync/http/client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createArtifact, fetchArtifactReadBatch, prepareArtifactReadBatch } from './apiArtifacts';
+import { fetchAndApplyArtifactChanges } from '@/sync/engine/artifacts/syncArtifacts';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 
 const runtimeFetch = vi.hoisted(() => vi.fn());
 vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => {
@@ -47,7 +49,7 @@ describe('Artifact read acquisition', () => {
     it('separates concurrent header and full demands while sharing each exact header set', async () => {
         const issued: unknown[] = [];
         const release = createDeferred<void>();
-        const artifact = { id: ids[0]!, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+        const artifact = { id: ids[0]!, ownerAccountId: 'owner', owner: { kind: 'account', accountId: 'owner', future: true }, access: 'owner', encryptionMode: 'plain',
             publicAudience: 'none', sharedWithOthers: false, header: encodePlainArtifactStoredContent({ title: 'Header' }),
             headerVersion: 1, bodyVersion: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             seq: 1, createdAt: 1, updatedAt: 1 };
@@ -61,9 +63,9 @@ describe('Artifact read acquisition', () => {
             issued.push(input);
             await release.promise;
             return input.projection === 'headers'
-                ? Response.json({ projection: 'headers', items: [{ artifactId: artifact.id, ok: true, artifact }] })
-                : Response.json({ items: [{ artifactId: artifact.id, ok: true,
-                    artifact: { ...artifact, body: encodePlainArtifactStoredContent({ body: 'Full' }) }, recipientCensus: null }] });
+                ? Response.json({ future: true, projection: 'headers', items: [{ future: true, artifactId: artifact.id, ok: true, artifact: { ...artifact, future: true } }] })
+                : Response.json({ future: true, items: [{ future: true, artifactId: artifact.id, ok: true,
+                    artifact: { ...artifact, future: true, body: encodePlainArtifactStoredContent({ body: 'Full' }) }, recipientCensus: null }] });
         });
         let admittedItems = 0;
         const observeInput = (value: unknown) => {
@@ -90,6 +92,11 @@ describe('Artifact read acquisition', () => {
             expect(issued).toHaveLength(2);
             expect(issued).toEqual(expect.arrayContaining([{ artifactIds: [artifact.id], projection: 'headers' }, { artifactIds: [artifact.id] }]));
             expect(headerItems).toEqual(duplicateItems);
+            for (const [item] of [headerItems, fullItems]) {
+                expect(item).not.toHaveProperty('future');
+                expect(item).not.toHaveProperty('artifact.future');
+                expect(item).toHaveProperty('artifact.owner', { kind: 'account', accountId: 'owner' });
+            }
             expect(headerItems[0]).not.toHaveProperty('recipientCensus');
             expect(headerItems[0]).not.toHaveProperty('artifact.body');
             expect(fullItems[0]).toHaveProperty('artifact.body');
@@ -98,6 +105,66 @@ describe('Artifact read acquisition', () => {
             // Each public caller is admitted; owned partitions do not re-admit IDs.
             expect(admittedItems).toBe(3);
         } finally { entry.mockRestore(); partition.mockRestore(); }
+    });
+
+    it('refuses a full read with an incompatible projection', async () => {
+        const [artifactId] = ids;
+        const readTransport = capturedRead(async () => Response.json({
+            projection: 'headers',
+            items: [{ artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false }],
+        }));
+        await expect(fetchArtifactReadBatch({ token: 'same-authority' }, [artifactId!], { readTransport }))
+            .rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+    });
+
+    it('keeps acceptance-demanding header refresh separate from an in-flight header read without it', async () => {
+        const started = createDeferred<void>();
+        const release = createDeferred<void>();
+        const requests: { input: unknown; accept: string | null }[] = [];
+        const artifact = { id: ids[0]!, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+            publicAudience: 'none', header: encodePlainArtifactStoredContent({ title: 'Header' }),
+            headerVersion: 1, bodyVersion: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            seq: 1, createdAt: 1, updatedAt: 1 };
+        const acceptedVersions = [{ bodyVersion: 1, acceptedAt: 2, actor: { kind: 'person' } }];
+        const applyArtifacts = vi.fn();
+        const request = async (_path: string, init?: RequestInit) => {
+            const input = JSON.parse(String(init?.body));
+            const accept = new Headers(init?.headers).get('Accept');
+            requests.push({ input, accept });
+            if (!accept) {
+                started.resolve();
+                await release.promise;
+            }
+            const row = accept === ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 ? { ...artifact, acceptedVersions } : artifact;
+            return Response.json({ projection: 'headers', items: [{ artifactId: artifact.id, ok: true, artifact: row }] });
+        };
+        const readTransport = capturedRead(request);
+        const ordinary = fetchArtifactReadBatch({ token: 'same-authority' }, [artifact.id], { readTransport, projection: 'headers' });
+        await started.promise;
+        const demanding = fetchAndApplyArtifactChanges({
+            credentials: { token: 'same-authority' },
+            artifactIds: [artifact.id],
+            readTransport,
+            includeAcceptedVersions: true,
+            encryption: null,
+            artifactDataKeys: new Map(),
+            getCurrentArtifacts: () => ({}),
+            applyArtifacts,
+            deleteArtifact: vi.fn(),
+        });
+        try {
+            await vi.waitFor(() => expect(applyArtifacts).toHaveBeenCalledWith([
+                expect.objectContaining({ id: artifact.id, acceptedVersions }),
+            ]));
+        } finally {
+            release.resolve();
+            await Promise.all([ordinary, demanding]);
+        }
+        expect(requests.map(request => request.input)).toEqual([
+            { artifactIds: [artifact.id], projection: 'headers' },
+            { artifactIds: [artifact.id], projection: 'headers' },
+        ]);
+        expect(requests.map(request => request.accept)).toEqual([null, ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1]);
     });
 
     it.each([200, 409, 400])('does not lend pre-write or in-write observations after mutation settlement (%s)', async status => {

@@ -1,3 +1,6 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { RunBrowserSecretFillRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { SecretFillRefusalCodeV1Schema } from '@happier-dev/protocol/computer/v1';
 import { isApprovalRequestV2TerminalStatus } from '@happier-dev/protocol/approvals/approvalRequestStatus';
 import { PrivateSecretContinuationV1Schema, PrivateActionInputContinuationV1Schema, type PrivateSecretContinuationV1,
   type PrivateActionInputContinuationV1, type PrivateConfidentialContinuationV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
@@ -58,7 +61,8 @@ async function answerSecretOnAnotherPersonsMachine(account: Awaited<ReturnType<t
         if (!secret.sendable) return refused('saved_secret_forbidden');
         value = secret.value;
       }
-      const carried = await carriedAskForeignCustodyInput(account, artifactId, input)(signal);
+      const carried = await carriedAskForeignCustodyInput(account, artifactId, input,
+        { actionId: continuation.actionId, input: continuation.request })(signal);
       return carried && 'ok' in carried ? carried : { ...(carried ?? { input }), secretAnswer: { value } };
     } });
 }
@@ -106,6 +110,39 @@ async function dispatchConfidentialContinuation(continuation: PrivateConfidentia
         ? { kind: 'canceled' } : { kind: 'refused', code: 'target_unavailable' };
     }
     try {
+      const runFill = !('kind' in continuation) && continuation.actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1
+        ? RunBrowserSecretFillRequestV1Schema.safeParse(continuation.request).data : undefined;
+      if (runFill && !('kind' in continuation)) {
+        const { artifactId, requestId, choice } = continuation;
+        if (choice.kind !== 'saved') return { kind: 'received', result: { status: 'refused', code: 'saved_secret_forbidden' } };
+        const decision = { artifactId, decision: 'approve', serverIdentityId: runFill.serverId };
+        const refused = (code: string) => ({ ok: false as const, errorCode: code, error: code, effectAttempted: false });
+        const decidingAccount = account;
+        const result = await executeOriginalAccountMachineAction({
+          account, machineId: runFill.machineId, actionId: 'approval.request.decide', requestId: randomUUID(),
+          input: decision, authority: 'present_user',
+          invocation: { caller: { kind: 'host' }, authority: 'present_user', surface: 'ui' },
+          ...(input.signal ? { signal: input.signal } : {}),
+          onTransportIssued: () => { dispatched = true; },
+          foreignCustodyInput: carriedAskForeignCustodyInput(account, artifactId, decision,
+            { actionId: continuation.actionId, input: continuation.request }),
+          browserFillAnswer: { request: runFill, artifactId, requestId, async readValue(custodianAccountId) {
+            if (!input.isCurrent()) return refused('approval_changed');
+            const computer = createSavedSecretComputerInContext(decidingAccount, custodianAccountId, input.signal);
+            const secret = (await readSavedSecretValuesInContext(decidingAccount, [choice.ref], computer, input.signal,
+              choice.revision === null ? undefined : new Map([[choice.ref, choice.revision]]))).get(choice.ref);
+            if (!secret) return refused('saved_secret_unavailable');
+            return secret.sendable ? secret.value : refused('saved_secret_forbidden');
+          } },
+        });
+        if (result.ok) return { kind: 'received', result: result.result };
+        if (result.errorCode === 'cancelled') return { kind: 'canceled' };
+        const code = SecretFillRefusalCodeV1Schema.safeParse(result.errorCode);
+        return { kind: 'received', result: { status: 'refused',
+          code: code.success ? code.data : result.errorCode === 'invalid_parameters' || result.errorCode === 'unsupported_action'
+            ? 'field_verification_unsupported' : result.errorCode === 'approval_stale' || result.errorCode === 'approval_not_open'
+              ? 'approval_changed' : 'target_unavailable' } };
+      }
       const answered = 'kind' in continuation && continuation.actionId === SECRET_REQUEST_ACTION_ID_V1
         ? await answerSecretOnAnotherPersonsMachine(account, continuation, input.signal, () => { dispatched = true; }) : null;
       if (answered) {

@@ -3183,7 +3183,7 @@ describe('Account plugin Data storage host', () => {
     it('observes an exact Collection row with the requester Session Account instead of the installed Account', async () => {
         const { AccountSettingsSchema } = await import('@happier-dev/protocol');
         const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
-        const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+        const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
         const channel = await createRequesterCurrentnessSocketHarness();
         const accountId = 'collection-requester';
         const credentials = { ...plainCredentials,
@@ -3198,7 +3198,7 @@ describe('Account plugin Data storage host', () => {
         const sessionAccount = createInvocationSavedSecretOperationContextV1({
             credentials, serverHttpBaseUrl: channel.serverUrl, isCurrent: async () => true,
             snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
-                loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [] },
+                loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] },
         });
         const bind = (id: string) => host.bind({ pluginId: PLUGIN_ID, occurrenceId: '1',
             signal: lifetime.signal, isOccurrenceCurrent: () => true,
@@ -3242,7 +3242,7 @@ describe('Account plugin Data storage host', () => {
     it.each(['first', 'renewed'] as const)('names the missing key when an encrypted person with a %s key uses somebody else\'s computer', async key => {
         const { AccountSettingsSchema } = await import('@happier-dev/protocol');
         const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
-        const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+        const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
         const accountId = 'encrypted-guest';
         // Their sign-in may be used on this computer; their encryption key never reaches it.
         const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
@@ -3261,7 +3261,7 @@ describe('Account plugin Data storage host', () => {
             requester: { accountId, sessionAccount: createInvocationSavedSecretOperationContextV1({
                 credentials, serverHttpBaseUrl: 'https://data.example.test', isCurrent: async () => true,
                 snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
-                    scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [] },
+                    scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] },
             }) },
         });
         if (!account) throw new Error('Expected Account Data host binding');

@@ -119,7 +119,7 @@ describe('SelectionList filters', () => {
     // its "⋯" clipped the placeholder ("Search Codex s"). The field keeps its readable width: the scope chip leads the
     // chip row beneath, and the band's own controls stay at the end of the field's row. A short scope chip stays.
     it('moves the scope chip to the head of the chip row when it would squeeze a narrow field, keeping the band controls beside it', async () => {
-        const machine: SelectionListFilter = { id: 'machine', label: 'Machine', valueLabel: 'NLDW4-5-40-40',
+        const machine: SelectionListFilter = { id: 'machine', label: 'Machine', valueLabel: 'NODE4-5-40-40',
             pairsWithSearch: true, testID: 'filter.machine' };
         const screen = await renderScreen(<SelectionList {...props({ filters: [machine, agentFilter()],
             inputSuffix: <></> })} />);

@@ -24,7 +24,6 @@ import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryResultV1
 import { TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '../../../plugins/triage/src/actions/tasksProtocol';
 import {
   GITLAB_CONNECTED_ACCOUNT_ID,
-  GITLAB_CONNECTED_ACCOUNT_PURPOSE,
   GITLAB_PLUGIN_ID,
   GITLAB_TRIAGE_ACTION_IDS,
   GITLAB_TRIAGE_CONTRIBUTION_LOCAL_ID,
@@ -237,11 +236,6 @@ it('QB-66 preserves concurrent siblings across all six configured GitLab deltas 
   if (connected.status !== 'connected') throw new Error(`GitLab credential settled ${connected.status}`);
   // The chooser consumes the active Account profile published after Connect.
   await client!.waitForConnectedAccountProfile(connected.account);
-  expect(await action('connectedServices.purposes.default.set', {
-    purpose: { consumer: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_ACTION_IDS.listInstances },
-      purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE },
-    target: { kind: 'account', account: connected.account },
-  })).toMatchObject({ applied: true });
   const discovered = TriageListInstancesResultV1Schema.parse(await invoke(GITLAB_PLUGIN_ID, GITLAB_TRIAGE_ACTION_IDS.listInstances, { v: 1 }));
   expect(discovered).toMatchObject({ kind: 'complete', failures: [] });
   if (discovered.kind !== 'complete') throw new Error('GitLab discovery did not list its connected deployment');

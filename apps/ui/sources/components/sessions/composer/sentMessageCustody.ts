@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import { isRecoveredHistoryTranscriptObservation } from '@happier-dev/session-core/messages';
 
 import { readAttachmentDraftSourceId } from '@/components/sessions/attachments/attachmentDraftModel';
 import {
@@ -13,65 +12,19 @@ import {
 } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import { hasSessionMessageAtHome } from '@/sync/api/session/sessionMessageInvocationApi';
-import { clearLocalOutboundUserMessage, projectLocalOutboundUserMessage } from '@/sync/domains/messages/outgoingUserMessage';
+import { showSentMessage, settleSentMessageRow as settleOutgoingRow, type SentMessageAddress } from '@/sync/domains/messages/sentMessageRow';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ArmedAgentContinuationInputCustody } from '@/sync/domains/session/input/continueSessionWithArmedAgent';
 import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
-import type { PendingMessage } from '@/sync/domains/state/storageTypes';
+import { selectCanonicalOutboundHandoffForLocalId } from '@/sync/store/domains/pending';
 import type { StorageState } from '@/sync/store/types';
 import { clearSessionDraftCurrentnessLocal, clearSessionMessagingDraftMutationAttempt, clearUndeliveredFirstMessage, flushSessionDraft, flushSessionDraftLocally, readSessionMessagingDraftMutationAttempt, restoreSubmittedComposerDraft, subscribeSessionDraft, takeAbandonedSubmittedComposerDrafts } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-export type SentMessageAddress = Readonly<{
-    lifetime: ServerAccountScopeLifetime;
-    sessionId: string;
-    localId: string;
-    recipient?: PendingMessage['recipient'];
-}>;
-
-/**
- * Where one submitted localId has got to, canonically — the single reader for
- * both questions the transition asks about it: whether it was admitted at all,
- * and whether anything has carried it yet.
- *
- * They are answered together because they come from the same two store slices,
- * and because a queued-input signal that cannot see `delivered` outlives the
- * message it describes: the armed outcome stays on screen for the life of the
- * Session, so a Session that answers and later idles out would otherwise be
- * reported as one whose message never went.
- */
-export function selectCanonicalOutboundHandoffForLocalId(
-    state: StorageState,
-    sessionId: string,
-    localId: string | null,
-): ArmedAgentContinuationInputCustody {
-    if (!localId) return 'absent';
-
-    const sessionMessages = state.sessionMessages[sessionId];
-    const messagesById = sessionMessages?.messagesById ?? sessionMessages?.messagesMap;
-    // The transcript is checked FIRST: a materialized row is the stronger fact,
-    // and a pending row can briefly survive its own materialization.
-    const isDelivered = messagesById !== undefined && Object.values(messagesById).some((message) => (
-        message.kind === 'user-text'
-        && message.localId === localId
-        && !isRecoveredHistoryTranscriptObservation(message)
-    ));
-    if (isDelivered) return 'delivered';
-
-    const pending = state.sessionPending[sessionId];
-    // `discarded` still proves admission, but nothing is waiting on a runtime
-    // for it, so it does not count as queued.
-    const isQueued = (pending?.messages ?? []).some((message) => (
-        message.source === 'server_pending' && message.localId === localId
-    ));
-    if (isQueued) return 'queued';
-    return (pending?.discarded ?? []).some((message) => (
-        message.source === 'server_pending' && message.localId === localId
-    )) ? 'delivered' : 'absent';
-}
+export { selectCanonicalOutboundHandoffForLocalId };
 
 /** An exact acceptance retires only the device-local sources sent under this identity. */
 export async function clearAcceptedSessionMessageDraftAttempt({ lifetime, sessionId, localId, recipient }: SentMessageAddress): Promise<void> {
@@ -127,37 +80,16 @@ export function alertUntilSentMessageAtHome(message: SentMessageAddress, ...[tit
     void Modal.alertAsync(title, body, buttons, { signal: arrived.signal }).finally(stopObserving);
 }
 
-/** The message stands in the conversation from Send on, as its ordinary outgoing row. */
-export function showSentMessage({ lifetime, sessionId, localId, recipient }: SentMessageAddress, message: Readonly<{
-    text: string; displayText?: string; metaOverrides?: Record<string, unknown>;
-}>): void {
-    if (storage.getState().sessionPending[sessionId]?.messages.some((row) => row.localId === localId)) return;
-    const { text, displayText, metaOverrides } = message;
-    projectLocalOutboundUserMessage({ sessionId, localId, text, displayText, recipient, authorScope: lifetime.scope, deliveryStatus: 'queued',
-        rawRecord: { role: 'user', content: { type: 'text', text },
-            meta: { ...metaOverrides, ...(displayText === undefined ? {} : { displayText }) } } });
-}
+export { showSentMessage };
+export type { SentMessageAddress };
 
-/** Keep the outgoing row until Home replaces it or the draft returns to the composer. */
 export function settleSentMessageRow(message: SentMessageAddress, outcome: boolean | 'unconfirmed'): void {
-    const { lifetime, sessionId, localId, recipient } = message;
-    const rows = (storage.getState().sessionPending[sessionId]?.messages ?? []).filter((row) => row.localId === localId);
-    const shown = rows.find((row) => row.id === localId && row.source === 'local_outbound'
-        && !row.pendingOutboxScope && !row.pendingOutboxOperation && !row.pendingLaunch);
-    if (!shown) return;
-    if (outcome === false || rows.length > 1) {
-        clearLocalOutboundUserMessage({ sessionId, localId });
-        return;
+    // The Run's own row replaces the outgoing projection, even if the person left the page.
+    const { lifetime, sessionId, recipient } = message;
+    if (settleOutgoingRow(message, outcome) && recipient) {
+        fireAndForget(sync.fetchPendingMessages(sessionId, lifetime.scope, recipient, { accountLifetime: readServerAccountScopeOwnerLifetime(lifetime) }),
+            { tag: 'composer.settleRunMessageRow' });
     }
-    if (outcome === 'unconfirmed') {
-        storage.getState().upsertPendingMessage(sessionId, { ...shown, sendState: 'unconfirmed' });
-        return;
-    }
-    storage.getState().upsertPendingMessage(sessionId, { ...shown, deliveryStatus: 'accepted', sendState: undefined });
-    // The read of the Run's queue puts the Home's own row in its place, or takes it away once the Run has it,
-    // also when the person has left the page by then.
-    if (recipient) fireAndForget(sync.fetchPendingMessages(sessionId, lifetime.scope, recipient, { accountLifetime: readServerAccountScopeOwnerLifetime(lifetime) }),
-        { tag: 'composer.settleRunMessageRow' });
 }
 
 /** Still waiting there, or already in the conversation. The queue is read first: a message moves from it to the conversation. */

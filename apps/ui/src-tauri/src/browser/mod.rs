@@ -90,6 +90,10 @@ pub(crate) trait DesktopBrowserWebViewHandle {
 }
 
 pub(crate) trait DesktopBrowserWebViewHost: Send + Sync {
+    fn owner_window_label(&self) -> &str {
+        "main"
+    }
+
     fn create_webview(
         &self,
         view_id: &str,
@@ -111,6 +115,7 @@ pub(crate) struct DesktopBrowserViewKey {
 
 #[derive(Debug)]
 struct DesktopBrowserViewState {
+    owner_window_label: String,
     profile_id: String,
     last_bounds: Option<types::DesktopBrowserBoundsRect>,
     visible: bool,
@@ -402,6 +407,7 @@ impl DesktopBrowserState {
             inner.views.insert(
                 key.clone(),
                 DesktopBrowserViewState {
+                    owner_window_label: host.owner_window_label().to_string(),
                     profile_id: request.profile_id,
                     last_bounds: None,
                     visible: false,
@@ -896,6 +902,30 @@ impl DesktopBrowserState {
         inner.event_senders.remove(&key);
         remove_native_handle(&key);
         self.success_result()
+    }
+
+    /// Disposes every browser view and native child WebView owned by a destroyed window,
+    /// leaving other windows' views and profiles untouched.
+    pub(crate) fn close_window(&self, window_label: &str) {
+        let keys: Vec<DesktopBrowserViewKey> = {
+            let mut inner = self.inner.lock().expect("browser state lock poisoned");
+            let keys: Vec<DesktopBrowserViewKey> = inner
+                .views
+                .iter()
+                .filter(|(_, view)| view.owner_window_label == window_label)
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in &keys {
+                remove_view_from_state(&mut inner, key);
+                inner.event_senders.remove(key);
+            }
+            keys
+        };
+        // Drop native handles after releasing `self.inner` so synchronous Wry teardown callbacks
+        // cannot re-enter `self.inner` under the same mutex.
+        for key in &keys {
+            remove_native_handle(key);
+        }
     }
 
     fn open_view_devtools(
@@ -1607,9 +1637,8 @@ fn replace_native_handle(key: DesktopBrowserViewKey, handle: Box<dyn DesktopBrow
 }
 
 fn remove_native_handle(key: &DesktopBrowserViewKey) {
-    NATIVE_WEBVIEWS.with(|views| {
-        views.borrow_mut().remove(key);
-    });
+    let removed = NATIVE_WEBVIEWS.with(|views| views.borrow_mut().remove(key));
+    drop(removed);
 }
 
 fn native_capture_source(
@@ -1704,6 +1733,10 @@ impl<R: Runtime> TauriWryWebViewHost<R> {
 }
 
 impl<R: Runtime> DesktopBrowserWebViewHost for TauriWryWebViewHost<R> {
+    fn owner_window_label(&self) -> &str {
+        self.window.label()
+    }
+
     fn create_webview(
         &self,
         view_id: &str,

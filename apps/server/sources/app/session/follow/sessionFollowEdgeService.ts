@@ -100,7 +100,7 @@ import { observeDiscussionFollowSourcesInTx } from './discussionFollowSource';
 import { observeAccountDiscussionFollowOccurrenceInTx, type DiscussionFollowOccurrenceUnavailableCode } from './discussionFollowSource';
 import { SessionFollowRunOccurrenceRoutesRequestV1Schema, type SessionFollowSourceOccurrenceRoutesRequestV1,
     type SessionFollowSourceOccurrenceRoutesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
-import { withdrawUnroutedSessionFollowPendingInputsInTx } from '@/app/session/pending/pendingMessageService';
+import { retireCancelledTurnFollowPendingInputsInTx, withdrawUnroutedSessionFollowPendingInputsInTx } from '@/app/session/pending/pendingMessageService';
 import { readExactCurrentPublisherAuthorityInTx } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import { readStalledSessionFollowRulesInTx, acknowledgeStalledSessionFollowRulesInTx } from './sessionFollowStalledRule';
 import { isSessionFollowStalledOccurrenceCurrentV1, type SessionFollowStalledOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
@@ -362,7 +362,7 @@ export async function projectSessionFollowSourceForRunnerInTx(
     const sourceTurn = custody && 'sourceTurn' in custody.delivery.original ? custody.delivery.original.sourceTurn : null;
     const turn = sourceTurn ? await tx.sessionTurn.findUnique({ where: { sessionId_turnId: {
         sessionId: source.id, turnId: sourceTurn.id,
-    } }, select: { turnId: true, status: true, startedAt: true, updatedAt: true,
+    } }, select: { turnId: true, status: true, startedAt: true, updatedAt: true, terminalAt: true,
         transcriptAnchorsJson: true, lastRuntimeIssueJson: true } }) : null;
     if (sourceTurn && (!turn || turn.status !== sourceTurn.status || !isExternalShareableSessionTurnVisible({ row: turn, publication: source }))) return null;
     const finalAssistantMessageSeq = turn ? parseStoredSessionTurnTranscriptAnchors(turn.transcriptAnchorsJson)?.finalAssistantMessageSeq : null;
@@ -434,6 +434,7 @@ export async function projectSessionFollowSourceForRunnerInTx(
             accountActor: accountActors[index] ?? null,
         })),
         hasMore,
+        ...(turn?.terminalAt == null ? {} : { terminalTurnFinishedAt: Number(turn.terminalAt) }),
         ...(admission.guestSourceKey ? { guestSourceKey: admission.guestSourceKey } : {}),
     });
 }
@@ -799,10 +800,20 @@ async function readSessionFollowCurrentAccountFactsInTx(tx: Tx, input: Readonly<
 /** Durable destination invalidation and socket hints share the commit boundary. */
 export async function invalidateSessionFollowDestinationsForSourceChangeInTx(
     tx: Tx,
-    input: Readonly<{ sourceSessionId: string; recipientsBySession?: ReadonlyMap<string, readonly string[]> }>,
+    input: Readonly<{
+        sourceSessionId: string;
+        recipientsBySession: ReadonlyMap<string, readonly string[]>;
+        startedTurn?: Readonly<{ id: string; accountId: string }>;
+    }>,
 ): Promise<void> {
-    const recipients = input.recipientsBySession ?? await resolveSessionFollowSourceChangeRecipientsInTx(tx, input);
-    await invalidateSessionFollowDestinationsInTx(tx, recipients.keys(), recipients);
+    const { sourceSessionId, recipientsBySession, startedTurn } = input;
+    await invalidateSessionFollowDestinationsInTx(tx, recipientsBySession.keys(), recipientsBySession);
+    if (startedTurn && recipientsBySession.size > 0) {
+        await retireCancelledTurnFollowPendingInputsInTx(tx, {
+            sourceSessionId, destinationSessionIds: [...recipientsBySession.keys()],
+            startedTurnId: startedTurn.id, changedByAccountId: startedTurn.accountId,
+        });
+    }
 }
 
 /** Run source changes invalidate configured receivers; their daemon reads the original owner. */
@@ -1433,8 +1444,8 @@ async function admitSessionFollowGuestSourceKeyInTx(tx: Tx, input: GuestSourceKe
         return { ok: false, error: 'session_follow_source_unavailable' } as const;
     }
     const machine = await tx.machine.findUnique({ where: { id: target.machineId },
-        select: { kind: true, installationId: true, installationPublicKey: operation === 'read', accessClass: operation === 'read',
-            installationXWingPublicKey: operation === 'read', installationXWingKeySignature: operation === 'read',
+        select: { kind: true, installationId: true, installationMlDsa65PublicKey: operation === 'read', accessClass: operation === 'read',
+            installationXWingPublicKey: operation === 'read',
             installationBinding: operation === 'read' } });
     if (machine?.kind !== 'persistent' || machine.installationId !== target.installationId) {
         return { ok: false, error: 'session_follow_source_unavailable' } as const;
@@ -1458,10 +1469,10 @@ export async function readSessionFollowGuestSourceKeyRecipient(input: GuestSourc
             return { ok: true, value: { v: 1, outcome: 'installed' } };
         }
         const keys = projectMachineInstallationRecipient(machine);
-        if (!keys || !machine.installationPublicKey) return { ok: false, error: 'session_follow_source_unavailable' };
+        if (!keys || !machine.installationMlDsa65PublicKey) return { ok: false, error: 'session_follow_source_unavailable' };
         const currentCustodian = (await readCurrentAccountResourceRecipientsInTx(tx, [custodianAccountId])).get(custodianAccountId);
         const installationRecipient = { installationId: target.installationId,
-            installationPublicKey: Buffer.from(machine.installationPublicKey).toString('base64url'), accessClass: machine.accessClass,
+            installationMlDsa65PublicKey: Buffer.from(machine.installationMlDsa65PublicKey).toString('base64url'), accessClass: machine.accessClass,
             ...keys, ...(currentCustodian ? { custodianRecipient: {
                 signedXWingRecipient: currentCustodian.signedXWingRecipient,
                 recipientEd25519Pk: currentCustodian.recipientEd25519Pk,

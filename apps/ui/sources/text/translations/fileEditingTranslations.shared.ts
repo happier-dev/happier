@@ -3,6 +3,7 @@ import { fileAiSuggestionsTranslations, fileAiSuggestionControls, fileNextEditTr
 type Agent = { agent: string };
 type Machine = { machine: string };
 type Count = { count: number };
+type FileName = { file: string | null };
 
 const en = {
   aiSuggestions: { ...fileAiSuggestionsTranslations.en, ...fileAiSuggestionControls.en, ...fileNextEditTranslations.en },
@@ -23,6 +24,26 @@ const en = {
     `${machine} is back. Your edits are ready to save.`,
   awaitingApproval: 'Waiting for approval to save. Your edits are kept.',
   saveFailed: 'Couldn’t save. Your edits are kept.',
+  // An Agent asks to save, settle or drop the edits: the approval page, its cards and the editor's line.
+  approval: {
+    saveTitle: ({ file }: FileName) => file ? `Save your edits to ${file}` : 'Save your edits',
+    saveSummary: 'Your edits replace the file on disk.',
+    savedSummary: 'Your edits replaced the file on disk.',
+    useMineTitle: ({ file }: FileName) => file ? `Use your version of ${file}` : 'Use your version',
+    useMineSummary: 'The file changed on disk too. Your edits replace that version.',
+    useTheirsTitle: ({ file }: FileName) => file ? `Use ${file} from disk` : 'Use the version on disk',
+    useTheirsSummary: 'The version on disk replaces your unsaved edits in the editor.',
+    discardTitle: ({ file }: FileName) => file ? `Discard your edits to ${file}` : 'Discard your edits',
+    discardSummary: 'Your unsaved edits are lost. The file on disk stays as it is.',
+    discardedSummary: 'Your unsaved edits were discarded. The file on disk stayed as it was.',
+    changesOnDisk: 'What changes on disk',
+    changesInEditor: 'What changes in your editor',
+    diskToEdits: 'From the file on disk to your edits',
+    editsToDisk: 'From your edits to the file on disk',
+    changedSince: 'This file or your edits changed after the Agent asked. If you still want this, ask the Agent to try again.',
+    notOpenHere: 'Your edits to this file aren’t open here. Open the file where you made them to see the change and decide.',
+    refusedChangedSince: 'This file or your edits changed after the Agent asked, so nothing was done. Your edits are kept.',
+  },
   draftNotStored: 'Your edits aren’t stored on this device. Save to keep them.',
   lineEndings: ({ ending }: { ending: string }) =>
     `Line endings will be saved as ${ending}.`,

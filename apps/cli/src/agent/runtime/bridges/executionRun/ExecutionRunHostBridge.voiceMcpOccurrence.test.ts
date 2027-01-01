@@ -23,7 +23,7 @@ import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClien
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { McpRequestAuthPort } from '@/mcp/runtime/mcpRequestAuth';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
@@ -118,7 +118,7 @@ describe('Voice Run MCP provisioning occurrence', () => {
       } },
     });
     const snapshot = { source: 'network' as const, settings, rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
-      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(fixtureCredentials.token),
+      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: fixtureCredentials.token }),
       mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, diagnostics: [], catalog: { v: 1 as const,
         servers: [{ id: 'voice-oauth', name: 'voice-oauth', transport: 'http' as const,
           remote: { url: resource, headers: {}, auth: { kind: 'oauth' as const } }, env: {}, createdAt: 1, updatedAt: 1 }],

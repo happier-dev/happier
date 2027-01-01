@@ -25,6 +25,8 @@ export type AgentInputSelectionListPopoverProps = Readonly<{
     anchorRef: React.RefObject<any>;
     boundaryRef?: React.RefObject<any> | null;
     rootStep: SelectionListStep;
+    /** The step the list opens at, with the way back to `rootStep`. */
+    openAt?: SelectionListStep;
     onActiveStepChange?: (step: SelectionListStep) => void;
     onChangeInputValue?: (next: string) => void;
     selectedOptionId?: string | null;
@@ -71,6 +73,8 @@ export function AgentInputSelectionListPopover(props: AgentInputSelectionListPop
     return (
         <AgentInputSelectionPopover
             open={props.open}
+            // A list without a search takes the keyboard on its rows; left on the chip, Tab would close it unread.
+            autoFocusOnOpen
             anchorRef={props.anchorRef}
             boundaryRef={props.boundaryRef}
             onRequestClose={props.onRequestClose}
@@ -92,6 +96,7 @@ export function AgentInputSelectionListPopover(props: AgentInputSelectionListPop
                         currentUiContextCommandScope={props.currentUiContextCommandScope}
                         currentUiContextForegroundOverlay
                         rootStep={props.rootStep}
+                        syncActiveStep={props.openAt}
                         onActiveStepChange={props.onActiveStepChange}
                         onChangeInputValue={props.onChangeInputValue}
                         {...(props.selection ? { selection: props.selection } : { selectedOptionId: props.selectedOptionId })}
@@ -102,8 +107,9 @@ export function AgentInputSelectionListPopover(props: AgentInputSelectionListPop
                             // the still-valid synthetic event.
                             const result = context || invocation ? props.onSelect(id, context, invocation) : props.onSelect(id);
                             if (result === false) return;
-                            // A multiple choice toggles in place; only a single choice is terminal.
-                            if (props.selection?.kind === 'multiple') return;
+                            // A multiple choice toggles in place; only a single choice is terminal, or a row whose
+                            // caller answers `true` because it leads elsewhere.
+                            if (props.selection?.kind === 'multiple' && result !== true) return;
                             // FR3-B (FR3-3): on web, closing a portaled popover
                             // synchronously from an option click can allow the
                             // click event to "fall through" to the underlying

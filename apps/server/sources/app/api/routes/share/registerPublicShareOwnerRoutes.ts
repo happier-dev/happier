@@ -1,11 +1,12 @@
 import { type Fastify } from "../../types";
 import { db } from "@/storage/db";
 import { z } from "zod/mini";
+import { SESSION_PUBLIC_LINK_OWNER_PATH_V1, SessionPublicLinkSettingsUpdateRequestV1Schema } from "@happier-dev/protocol/sessions/access/sessionAccessActionsV1";
 import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { createSessionMetadataPrivacyUpgradeRequiredResponse } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
-import { writeSessionPublicShare, deleteSessionPublicShare } from "@/app/share/storedContentPublicShare";
+import { writeSessionPublicShare, deleteSessionPublicShare, projectPublicShareAddressRevision } from "@/app/share/storedContentPublicShare";
 import { resolveStoredContentPublicShareOrigin } from "@/app/share/storedContentPublicShareOrigin";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
@@ -15,7 +16,7 @@ export function registerPublicShareOwnerRoutes(app: Fastify): void {
      * An exact retry returns the stored state without resetting usage,
      * advancing timestamps, or publishing duplicate invalidations.
      */
-    app.post('/v1/sessions/:sessionId/public-share', {
+    app.post(SESSION_PUBLIC_LINK_OWNER_PATH_V1, {
         preHandler: app.authenticate,
         config: {
             apiTokenSessionAction: 'session.public_link.create',
@@ -26,7 +27,7 @@ export function registerPublicShareOwnerRoutes(app: Fastify): void {
             params: z.object({
                 sessionId: z.string()
             }),
-            body: z.strictObject({
+            body: z.union([SessionPublicLinkSettingsUpdateRequestV1Schema, z.strictObject({
                 lookupId: z.optional(z.string().check(z.minLength(1))), // fragment-link lookup capability (required when creating or rotating)
                 keyDerivation: z.optional(z.literal("fragment_v1")),
                 encryptedDataKey: z.optional(z.string()), // base64 encoded (required when creating or rotating)
@@ -34,18 +35,18 @@ export function registerPublicShareOwnerRoutes(app: Fastify): void {
                 maxUses: z.optional(z.number().check(z.int(), z.positive())),
                 isConsentRequired: z.optional(z.boolean()), // require consent for detailed logging
                 networkOff: z.optional(z.boolean()),
-            })
+            })]),
         }
     }, async (request, reply) => {
         const userId = request.userId;
         const { sessionId } = request.params;
         const authentication = readSessionAccessAuthenticationFromRequest(request);
-        const { lookupId, encryptedDataKey, expiresAt, maxUses, isConsentRequired, networkOff } = request.body;
+        const input = 'updateSettings' in request.body ? { updateSettings: request.body.updateSettings } : request.body;
 
         // Authorization is enforced once by writeSessionPublicShare; avoid repeating
         // resolveSessionAccessForOperation here before delegating to the canonical owner.
         const configEnv = await readRequestHomeEnv(request);
-        const result = await writeSessionPublicShare({ userId, sessionId, authentication, lookupId, encryptedDataKey, expiresAt, maxUses, isConsentRequired, networkOff, configEnv });
+        const result = await writeSessionPublicShare({ ...input, userId, sessionId, authentication, configEnv });
 
         if (result.type === "forbidden") {
             return reply.code(403).send({ error: "session_access_forbidden" });
@@ -77,11 +78,13 @@ export function registerPublicShareOwnerRoutes(app: Fastify): void {
         const publicShare = result.publicShare;
 
         return reply.send({
+            ...('updateSettings' in input ? { updated: true } : {}),
             ...(publicShare.keyDerivation === "fragment_v1" ? { viewerOrigin: resolveStoredContentPublicShareOrigin(publicShare.id, configEnv) } : {}),
             publicShare: {
                 id: publicShare.id,
                 keyDerivation: publicShare.keyDerivation,
-                token: lookupId ?? null,
+                addressRevision: projectPublicShareAddressRevision(publicShare),
+                token: 'lookupId' in input ? input.lookupId ?? null : null,
                 expiresAt: publicShare.expiresAt?.getTime() ?? null,
                 maxUses: publicShare.maxUses,
                 useCount: publicShare.useCount,
@@ -96,7 +99,7 @@ export function registerPublicShareOwnerRoutes(app: Fastify): void {
     /**
      * Get public share info for a session
      */
-    app.get('/v1/sessions/:sessionId/public-share', {
+    app.get(SESSION_PUBLIC_LINK_OWNER_PATH_V1, {
         preHandler: app.authenticate,
         config: { apiTokenSessionAction: 'session.public_link.get',
             restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },
@@ -126,6 +129,7 @@ export function registerPublicShareOwnerRoutes(app: Fastify): void {
             select: {
                 id: true,
                 keyDerivation: true,
+                tokenHash: true,
                 expiresAt: true,
                 maxUses: true,
                 useCount: true,
@@ -146,6 +150,7 @@ export function registerPublicShareOwnerRoutes(app: Fastify): void {
             publicShare: {
                 id: publicShare.id,
                 keyDerivation: publicShare.keyDerivation,
+                addressRevision: projectPublicShareAddressRevision(publicShare),
                 token: null,
                 expiresAt: publicShare.expiresAt?.getTime() ?? null,
                 maxUses: publicShare.maxUses,
@@ -161,7 +166,7 @@ export function registerPublicShareOwnerRoutes(app: Fastify): void {
     /**
      * Delete public share (disable public link)
      */
-    app.delete('/v1/sessions/:sessionId/public-share', {
+    app.delete(SESSION_PUBLIC_LINK_OWNER_PATH_V1, {
         preHandler: app.authenticate,
         config: { apiTokenSessionAction: 'session.public_link.remove',
             restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },

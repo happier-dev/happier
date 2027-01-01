@@ -1,8 +1,11 @@
+import { InternalTaskBaseUnavailableV1Schema, InternalTaskStartAdmissionV1Schema } from '../todos/todoStartV1.js';
+import { MachinePoolWorkerStartV1Schema } from "../machines/pools/capacityV1.js";
 import { WORKSPACE_FILE_UNSUPPORTED } from '../workspaces/manifestSchema.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
+import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { WorkflowAuthoredProducerRefSchema, WorkflowAuthoredResultReferenceSchema } from './workflowReferenceV1.js';
 import { MachinePoolSelectionOriginV1Schema } from '../machines/pools/selectionOriginV1.js';
@@ -53,6 +56,8 @@ export const WorkflowWorkspaceSelectionSchema = lazyZodSchema(() => z.discrimina
     baseRef: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
     /** An absent optional result uses the ordinary configured base. A present result must be a committed revision. */
     baseRevision: z.optional(WorkflowAuthoredResultReferenceSchema),
+    /** The native Task read or Job list that admitted this work. */
+    taskStart: z.optional(WorkflowAuthoredProducerRefSchema),
   }),
 ]));
 export type WorkflowWorkspaceSelection = z.infer<typeof WorkflowWorkspaceSelectionSchema>;
@@ -60,6 +65,16 @@ export type WorkflowWorkspaceSelection = z.infer<typeof WorkflowWorkspaceSelecti
 const WorkflowWorkspacePathSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 /** A terminal Workflow result may publish the committed revision for a replay on another computer. */
 export const WORKFLOW_CONTINUATION_REVISION_RESULT_V1 = 'continuationRevision';
+/** An authored terminal Action can carry its report alongside its typed result. Settlement replaces the report with display text. */
+export const WORKFLOW_FINAL_REPORT_RESULT_V1 = 'returnedReport';
+
+/** Text shown for legacy results and for the report inside a settled JSON result. */
+export function readWorkflowReturnedResultTextV1(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const report: unknown = Object.getOwnPropertyDescriptor(value, WORKFLOW_FINAL_REPORT_RESULT_V1)?.value;
+  return typeof report === 'string' ? report : null;
+}
 
 export const WorkflowCommittedRevisionV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{40,64}$/)));
 
@@ -123,10 +138,17 @@ export const WorkflowPoolPlacementV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type WorkflowPoolPlacementV1 = z.infer<typeof WorkflowPoolPlacementV1Schema>;
 
+/** A start-time choice for fresh Sessions. The Run itself keeps its own workspace. */
+export const WorkflowNewSessionPlacementV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('pool'), homeId: WorkflowPoolPlacementV1Schema.shape.homeId,
+    poolId: WorkflowPoolPlacementV1Schema.shape.poolId }),
+]));
+export type WorkflowNewSessionPlacementV1 = z.infer<typeof WorkflowNewSessionPlacementV1Schema>;
+
 /**
  * What a person picks for "Runs on", for a Run now or for a trigger set: a Machine, a saved cloud computer, or a Machine Pool that the existing Pool
  * placement owner (`machines.pools.resolve`) resolves once, when the Run starts, to one computer or a new one.
- * Every step then runs on that Run's computer.
+ * This is the Run's default workspace. Fresh Session placement is a separate choice.
  */
 export const WorkflowRunsOnTargetV1Schema = lazyZodSchema(() => z.union([
   WorkflowTriggerProjectV1Schema,
@@ -168,6 +190,7 @@ export type WorkflowWorkspaceDescriptorV1 = z.infer<typeof WorkflowWorkspaceDesc
 /** Immutable machine-local workspace facts sealed into the accepted Run. */
 export const WorkflowAcceptedWorkspaceTargetV1Schema = lazyZodSchema(() => z.strictObject({
   project: WorkflowWorkspaceDescriptorV1Schema,
+  newSessionPlacement: z.optional(WorkflowNewSessionPlacementV1Schema),
   sessionPlacement: z.optional(SessionPlacementSelectionV1Schema),
   /** Effective authored override or trusted private preset default, frozen at admission. */
   projectFiles: z.optional(SessionProjectFilesV1Schema),
@@ -176,22 +199,17 @@ export const WorkflowAcceptedWorkspaceTargetV1Schema = lazyZodSchema(() => z.str
   expectedHeadSha: z.optional(WorkflowCommittedRevisionV1Schema),
 }));
 export type WorkflowAcceptedWorkspaceTargetV1 = z.infer<typeof WorkflowAcceptedWorkspaceTargetV1Schema>;
-export const WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 = 'project_files_copy_unavailable';
-export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 = 'project_files_copy_source_offline';
-export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1 = 'project_files_copy_source_unreadable';
+export const WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1 = 'workflow_encrypted_remote_session_requires_own_lead';
+export const WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1 = 'workflow_api_token_remote_session_requires_lead';
 
-export const WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1 = [
+import type { WorkflowProjectFilesCopyRefusalV1 } from './workflowCopyV1.js';
+export {
   WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1,
   WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1,
   WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1,
-  'machines_unreachable',
-  'machines_unreachable_no_relay',
-] as const;
-type WorkflowProjectFilesCopyRefusalV1 = typeof WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1[number];
-
-export function isWorkflowProjectFilesCopyRefusalV1(code: string | undefined): code is WorkflowProjectFilesCopyRefusalV1 {
-  return WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1.some(refusal => refusal === code);
-}
+  WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1,
+  isWorkflowProjectFilesCopyRefusalV1,
+} from './workflowCopyV1.js';
 
 export type WorkflowAcceptedWorkspaceTargetPreparation =
   | Readonly<{ ok: true; workspaceTarget: WorkflowAcceptedWorkspaceTargetV1 }>
@@ -205,19 +223,42 @@ export const WorkflowWorkspaceCreationIntentV1Schema = lazyZodSchema(() => z.str
   baseRef: z.string().check(z.trim(), z.minLength(1)),
   displayName: z.string().check(z.minLength(1)),
   branchMode: z.literal('new'),
+  taskStart: z.optional(InternalTaskStartAdmissionV1Schema),
 }));
 export type WorkflowWorkspaceCreationIntentV1 = z.infer<typeof WorkflowWorkspaceCreationIntentV1Schema>;
 
-/** Private row-local correspondence persisted before and after the SCM effect. */
+/** Ordinary Session creation tag shared by Workflow startup and recovery. */
+export function readWorkflowStepSessionCreationKey(runId: string, invocationRecordId: string): string {
+  return `workflow:${runId}:${invocationRecordId}`;
+}
+
+/** Private row-local workspace and fresh Session correspondence. */
 export const WorkflowWorkspaceProgressV1Schema = lazyZodSchema(() => z.strictObject({
   creationIntent: z.optional(WorkflowWorkspaceCreationIntentV1Schema),
   descriptor: z.optional(WorkflowWorkspaceDescriptorV1Schema),
-}).check(z.refine((value) => value.creationIntent !== undefined || value.descriptor !== undefined, {
+  sessionCreationKey: z.optional(z.string().check(z.minLength(1))),
+  poolWorkerStart: z.optional(MachinePoolWorkerStartV1Schema),
+}).check(z.refine((value) => (value.descriptor !== undefined || (value.creationIntent !== undefined && value.sessionCreationKey === undefined))
+  && (value.poolWorkerStart === undefined || value.sessionCreationKey !== undefined), {
   message: 'Workspace progress requires creation intent or a resolved descriptor',
 })));
 export type WorkflowWorkspaceProgressV1 = z.infer<typeof WorkflowWorkspaceProgressV1Schema>;
 
-export const WorkflowWorkspaceResolutionV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+/** Keep the admitted folder while clearing its capacity restriction and rekeying a remote replacement. */
+export function prepareWorkflowReplacementWorkspaceV1(
+  workspace: WorkflowWorkspaceProgressV1 | undefined,
+  leadMachineId: string | undefined,
+  runId: string,
+  recordId: string,
+): WorkflowWorkspaceProgressV1 | undefined {
+  if (!workspace) return undefined;
+  const { poolWorkerStart: _previousPoolPlacement, ...retained } = workspace;
+  if (!retained.sessionCreationKey || !retained.descriptor || !leadMachineId
+    || retained.descriptor.machineId === leadMachineId) return retained;
+  return { ...retained, sessionCreationKey: readWorkflowStepSessionCreationKey(runId, recordId) };
+}
+
+export const WorkflowWorkspaceResolutionV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), workspace: WorkflowWorkspaceDescriptorV1Schema }),
   z.strictObject({
     ok: z.literal(false),
@@ -225,7 +266,20 @@ export const WorkflowWorkspaceResolutionV1Schema = lazyZodSchema(() => z.discrim
       'conversation_workspace_mismatch', 'source_workspace_unavailable',
       'committed_revision_unavailable', 'workspace_unavailable',
       'workspace_conflict', 'scm_unavailable',
+      'git_selection_unavailable', 'unsupported',
+      SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED, SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND,
+      SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, SCM_OPERATION_ERROR_CODES.COMMAND_TIMEOUT,
+      SCM_OPERATION_ERROR_CODES.COMMAND_OUTPUT_LIMIT_EXCEEDED, SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN,
     ]),
+  }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: z.literal('task_base_unavailable'),
+    refusal: z.strictObject({
+      status: z.literal('refused'),
+      reason: z.literal('task_base_unavailable'),
+      baseUnavailable: InternalTaskBaseUnavailableV1Schema,
+    }),
   }),
 ]));
 export type WorkflowWorkspaceResolutionV1 = z.infer<typeof WorkflowWorkspaceResolutionV1Schema>;

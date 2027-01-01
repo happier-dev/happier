@@ -20,6 +20,10 @@ import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from 
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { xWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingDraft11Kem';
+import {
+  openArtifactPrivateRevisionMetadata,
+  sealArtifactPrivateRevisionMetadata,
+} from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { sealArtifactHeaderForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, CanvasEditAcceptTransportInputV1Schema,
   DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -124,6 +128,7 @@ async function pairedHome(home: string) {
 describe('accountArtifactStore writes to an Artifact encrypted before a recovery-key replacement', () => {
   const header = { kind: 'prompt_doc.v2', title: 'Before' };
   const savedBy = { kind: 'person' as const, accountId };
+  const agentAuthor = { kind: 'agent' as const, accountId, sessionId: 'original-agent' };
 
   /** Created by the original key's own store, then opened by a terminal that only has the current key. */
   async function retained(home: string, ownHeader: Readonly<Record<string, unknown>> & { kind: string } = header) {
@@ -133,7 +138,7 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
     f.boundary.artifacts = artifacts;
     f.boundary.currentness = f.account.originalCurrentness;
     const create = async (title: string) =>
-      (await f.originalStore.create({ header: { ...ownHeader, title }, body: title, savedBy })).artifactId;
+      (await f.originalStore.create({ header: { ...ownHeader, title }, body: title, savedBy: agentAuthor })).artifactId;
     const artifactId = await create('Before');
     const otherId = await create('Other');
     f.boundary.currentness = f.account.currentness;
@@ -256,7 +261,7 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       await expect(reader.readKeyholdingContent(f.artifactId)).resolves.toMatchObject({ body: 'Before' });
       f.boundary.historyReads = 0;
       await expect(reader.openAdmittedContent(f.artifacts.rows.get(f.otherId))).resolves.toMatchObject({
-        body: 'Other', provenance: { savedBy },
+        body: 'Other', provenance: { savedBy: { kind: 'agent', accountId: savedBy.accountId } },
       });
       expect(f.boundary.historyReads).toBe(1);
       expect(f.artifacts.writes).toEqual([]);
@@ -289,11 +294,11 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       const { hydrateSavedSecretCatalog } = await import('@/settings/secrets/savedSecretCatalogRead');
       const { createSavedSecretMaterializerFromSnapshotV1 } = await import('@/settings/secrets/savedSecretCatalog');
       const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
-      const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+      const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
       const context = createInvocationSavedSecretOperationContextV1({
         credentials, serverHttpBaseUrl: origin, isCurrent: async () => true,
         snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
-          loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) },
+          loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
       });
       const current = deriveSavedSecretOwnerKeyV1(fixture.account.contentRoot);
       const original = deriveSavedSecretOwnerKeyV1(deriveAccountContentRootV2(fixture.account.original));
@@ -382,7 +387,7 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
         (await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose, dataKey, randomBytes })).encryptedDataKey;
       const ownerAccountId = 'document-owner';
       const revision = { headerVersion: 2, bodyVersion: 3 };
-      const stored = { ownerAccountId, access: 'edit', encryptionMode: 'e2ee', ...revision,
+      const stored = { ownerAccountId, access: 'admin', canManageGrants: true, encryptionMode: 'e2ee', ...revision,
         seq: 1, createdAt: 1, updatedAt: 1, body: seal({ body: 'Current' }), publicAudience: 'none',
         dataEncryptionKey: await wrap(key, 'artifact'), provenanceDataEncryptionKey: await wrap(provenanceKey, 'artifact-provenance') };
       const row = (id: string, kind: string) => ({ ...stored, id,
@@ -396,7 +401,8 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       const source = { sessionId: 'source', runId: 'run', machineId: 'machine', path: '/note', sha: 'a'.repeat(64) };
       const restoredFromBodyVersion = 1;
       const selected = { bodyVersion: restoredFromBodyVersion, body: seal({ body: 'Prior' }), createdAt: 1, sizeBytes: 16,
-        provenance: seal({ v: 1, artifactId: doc.id, bodyVersion: restoredFromBodyVersion, provenance: { savedBy, source } }, provenanceKey) };
+        provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: doc.id, bodyVersion: restoredFromBodyVersion,
+          provenance: { savedBy, source }, sealReaders: seal, sealManagers: value => seal(value, provenanceKey) }) };
       const restoredRevision = { headerVersion: 3, bodyVersion: 4 };
       vi.mocked(axios.get).mockImplementation(async (url, config) => {
         switch (new URL(url).pathname) {
@@ -413,8 +419,9 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
             if (!body || typeof body !== 'object' || !('provenance' in body) || typeof body.provenance !== 'string') {
               throw new Error('Expected the sealed provenance in the restore request');
             }
-            expect(open(body.provenance, provenanceKey)).toMatchObject({ artifactId: doc.id, bodyVersion: restoredRevision.bodyVersion,
-              provenance: { savedBy, source, restoredFromBodyVersion } });
+            expect(await openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: doc.id, bodyVersion: restoredRevision.bodyVersion,
+              provenance: body.provenance, openReaders: open, openManagers: value => open(value, provenanceKey) }))
+              .toEqual({ savedBy, source, restoredFromBodyVersion });
             return { status: 200, data: { success: true, ...restoredRevision } };
           case DOC_EDIT_PROPOSAL_HTTP_PATHS_V1.accept:
             expect(open(DocEditAcceptTransportInputV1Schema.parse(body).preparation!.body)).toEqual({ body: 'Approved document' });
@@ -456,10 +463,10 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       const before = f.artifacts.rows.get(f.artifactId)!;
       expect(before.provenanceDataEncryptionKey).toEqual(expect.any(String));
       const read = await f.pairedStore.read(f.artifactId);
-      expect(read).toMatchObject({ body: 'Before' });
+      expect(read).toMatchObject({ body: 'Before', provenance: { savedBy: agentAuthor } });
       expect(f.artifacts.writes).toEqual([]);
 
-      expect(await f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: read!.revision, header, body: 'After', savedBy }))
+      expect(await f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: read!.revision, header, body: 'After', savedBy: agentAuthor }))
         .toMatchObject({ ok: true });
       const after = f.artifacts.rows.get(f.artifactId)!;
       for (const [field, purpose] of [['dataEncryptionKey', libraryPurpose],
@@ -468,10 +475,9 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
         expect(key).not.toBeNull();
         expect(key).toEqual(await f.openAs(f.original, before[field], purpose));
       }
-      if (header.kind === 'prompt_doc.v2') {
-        expect(await f.pairedStore.read(f.artifactId))
-          .toMatchObject({ body: 'After', authoredBy: 'account' });
-      }
+      const reopened = await f.pairedStore.read(f.artifactId);
+      expect(reopened).toMatchObject({ body: 'After', provenance: { savedBy: agentAuthor } });
+      if (header.kind === 'prompt_doc.v2') expect(reopened?.authoredBy).toBe('account');
       expect(f.artifacts.keyCommits.map(commit => commit.map(envelope => envelope.recipientAccountId))).toEqual([[accountId]]);
 
       await expect(f.pairedStore.accessGrants.set({ artifactId: f.artifactId, principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' }))
@@ -544,6 +550,32 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
         else expect(reopened).toMatchObject({ authoredBy: 'account' });
         await expect(readComment()).resolves.toMatchObject({ dataKey: discussionKey });
       }
+    });
+  });
+
+  it('renews a changed own prompt as an ID-bound copy after recovery-key replacement', async () => {
+    await withTempDir('artifact-kind-change-renewal-', async home => {
+      const f = await retained(home);
+      f.boundary.currentness = f.account.originalCurrentness;
+      const previous = await f.originalStore.read(f.artifactId);
+      if (!previous) throw new Error('Expected the retained prompt');
+      const changedHeader = { ...header, kind: 'markdown' };
+      await expect(f.originalStore.update({ artifactId: f.artifactId, expectedRevision: previous.revision,
+        header: changedHeader, body: 'Changed', savedBy })).resolves.toMatchObject({ ok: true });
+
+      f.boundary.currentness = f.account.currentness;
+      const current = await f.pairedStore.read(f.artifactId);
+      if (!current) throw new Error('Expected the changed prompt');
+      await expect(f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: current.revision,
+        header: changedHeader, body: 'Edited after recovery', savedBy })).resolves.toMatchObject({ ok: true });
+
+      const row = f.artifacts.rows.get(f.artifactId)!;
+      await expect(f.openAs(f.restored, row.dataEncryptionKey, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1, f.artifactId))
+        .resolves.not.toBeNull();
+      await expect(f.openAs(f.restored, row.dataEncryptionKey, 'artifact', f.artifactId)).resolves.toBeNull();
+      const secondDevice = f.store(f.withoutOriginal);
+      await expect(secondDevice.read(f.artifactId, { prepareRecipients: false }))
+        .resolves.toMatchObject({ body: 'Edited after recovery' });
     });
   });
 

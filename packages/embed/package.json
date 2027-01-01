@@ -75,6 +75,8 @@
     }
   },
   "devDependencies": {
+    "@happier-dev/plugin-sdk": "0.0.0",
+    "@happier-dev/sdk": "0.0.0",
     "@types/react": "~19.3.0",
     "@types/react-dom": "~19.3.0",
     "jsdom": "^31.0.1",

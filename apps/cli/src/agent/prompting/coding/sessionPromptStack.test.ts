@@ -144,3 +144,45 @@ it('keeps unavailable Account inventory pending, then admits observed empty and 
   } })).toBe(true);
   expect((await prepareSessionPromptStackInputs(input)).accountEntries).toEqual(entries);
 });
+
+it.each(['unreachable', 'fresh', 'unread', 'settled', 'wrong-profile', 'unauthorized'] as const)(
+  'uses the admitted coding rows only while the matching birth is pending and Home is away (%s)',
+  async scenario => runWithServerHttpBaseUrl('https://prompt-birth.test', async () => {
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'prompt-birth' })).toString('base64url')}.signature`, encryption: null };
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
+    setActiveAccountSettingsSnapshot({ scopeKey, source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+    const admitted = { profileId: scenario === 'wrong-profile' ? 'another-profile' : null,
+      accountEntries: [], profileEntries: [] };
+    const entries = [{ id: 'fresh', ref: { kind: 'doc', artifactId: 'published-document' }, enabled: true,
+      placement: 'system_append' }] satisfies PromptStackEntryV1[];
+    let pending = scenario !== 'unread';
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1,
+          signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      }
+      if (path === '/v1/account/entity-rows/prompt-library') {
+        if (scenario === 'settled') pending = false;
+        if (scenario === 'unauthorized') return { status: 401, data: { error: 'unauthorized' } };
+        if (scenario !== 'fresh') throw Object.assign(new Error('Home is away'), { code: 'ECONNREFUSED' });
+        return { status: 200, data: { status: 'listed', rows: [{ key: 'coding', revision: 1,
+          content: { t: 'plain', v: { key: 'coding', value: { v: 1, scope: { kind: 'coding' }, entries } } },
+        }] } };
+      }
+      throw new Error(`Unexpected Home boundary: ${path}`);
+    });
+    const prepared = prepareSessionPromptStackInputs({
+      credentials, metadata: null, machineId: 'prompt-machine', projectEntries: [],
+      readPendingBirthCodingSources: () => pending ? admitted : undefined,
+    });
+    if (scenario === 'unreachable' || scenario === 'fresh') {
+      await expect(prepared).resolves.toMatchObject({ accountEntries: scenario === 'fresh' ? entries : [], profileEntries: [] });
+    } else {
+      await expect(prepared).rejects.toMatchObject({ code: 'context_source_unavailable', contextSource: 'account_prompt_inventory',
+        reason: scenario === 'unauthorized' ? 'unauthorized' : 'unreachable' });
+    }
+  }),
+);

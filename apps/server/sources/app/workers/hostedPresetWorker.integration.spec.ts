@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
@@ -6,7 +8,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import tweetnacl from 'tweetnacl';
 import { Server } from 'socket.io';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -16,7 +17,6 @@ import { serializeManagedInputRuntime } from '@/app/machines/machineSerializatio
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
-import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -39,6 +39,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { readManagedAdmissionState, ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { isManagedHomeOwnedControlV1, redactManagedMachineCredentialReferences } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
@@ -174,10 +175,10 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
         enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
     expect(await db.machine.count()).toBe(0);
     const requests: unknown[] = [];
-    const sandboxKeys = tweetnacl.sign.keyPair();
+    const sandboxKeys = installationKeyPairFixture();
     const provisionSandbox: HostedPresetSandboxProvisioner = async ({ job, managed }) => {
         requests.push({ homeId: job.homeId, presetId: job.presetId, requestId: job.requestId, managedId: managed.id });
-        return { nativeResource: { vmId: randomUUID() }, installationPublicKey: sandboxKeys.publicKey };
+        return { nativeResource: { vmId: randomUUID() }, installationMlDsa65PublicKey: sandboxKeys.publicKey };
     };
     const worker = startHostedPresetWorker({ redisEnabled: false, provisionSandbox });
     try {
@@ -208,7 +209,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
             nativeCredentialBindingRead: { requestBodyDigest: 'a'.repeat(43) } };
         const proof = signMachineInstallationProof({ payload, privateKey: sandboxKeys.secretKey });
         expect(verifyMachineInstallationProof({ payload, proof,
-            publicKey: enrolled.installationPublicKey! })).toBe(true);
+            publicKey: enrolled.installationMlDsa65PublicKey! })).toBe(true);
         const connection = Object.assign(new EventEmitter(), {
             status: 'ready', subscribe: vi.fn(async () => 1), disconnect: vi.fn(),
         });
@@ -254,7 +255,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
             provisionSandbox: async ({ job }) => {
                 await db.automationRun.update({ where: { id: job.requestId }, data: { state: 'cancelled' } });
                 return { nativeResource: { vmId: 'orphaned-sandbox' },
-                    installationPublicKey: sandboxKeys.publicKey };
+                    installationMlDsa65PublicKey: sandboxKeys.publicKey };
             } });
         try {
             await bindFailureWorker.settled();
@@ -300,7 +301,7 @@ it.each([['no hint', []], ['its Stop before its start', ['run-stopped', 'run']],
             firstStarted.resolve();
             await releaseFirst.promise;
         }
-        return { nativeResource: { vmId: job.requestId }, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
+        return { nativeResource: { vmId: job.requestId }, installationMlDsa65PublicKey: installationKeyPairFixture().publicKey };
     } });
     try {
         await firstStarted.promise;
@@ -395,7 +396,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
         requested.push(job.requestId);
         if (job.requestId !== eligible.run.id) throw new ManagedMachineNativeRefusal('credential_unavailable');
         expect(job.presetId).toBe(presetId);
-        return { nativeResource: { vmId: 'drained' }, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
+        return { nativeResource: { vmId: 'drained' }, installationMlDsa65PublicKey: installationKeyPairFixture().publicKey };
     } });
     try {
         await worker.settled();
@@ -422,7 +423,8 @@ it.each([
     { lifetime: 'finite Run', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' }, stopWhenQuiet: undefined, autoStopInterval: 60 },
     { lifetime: 'persistent Machine', retention: { kind: 'until-delete' }, stopWhenQuiet: undefined, autoStopInterval: 0 },
     { lifetime: 'never quiet-stop Machine', retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, stopWhenQuiet: false, autoStopInterval: 0 },
-] as const)('Daytona lifetime: preserves the admitted $lifetime in the native create request', async ({ retention, stopWhenQuiet, autoStopInterval }) => {
+    { lifetime: 'Keep ready computer', retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, stopWhenQuiet: undefined, autoStopInterval: 0 },
+] as const)('Daytona lifetime: applies the native auto-stop policy for a $lifetime', async ({ lifetime, retention, stopWhenQuiet, autoStopInterval }) => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const resourceId = randomUUID();
     const presetId = randomUUID();
@@ -454,60 +456,107 @@ it.each([
             } });
         expect(saved.statusCode, saved.body).toBe(200);
     } finally { await app.close(); }
-    const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
-        v: 2, templateVersion: 2, triggerEvidence: null,
-        workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
-            inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
-                actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Run' } } }] } } },
-        presetTarget: { homeId, presetId },
-    });
-    if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
-    const automation = await db.automation.create({ data: { accountId: account.id, name: 'Daytona Run',
-        enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
-    const now = new Date();
-    const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
-        automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
-        manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
-    }));
-    expect(admitted.kind).toBe('admitted');
-    if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
-    const job = await transactions.inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
-        homeId, requesterAccountId: account.id, requestId: admitted.run.id, presetId,
-    }));
-    const opened = await admitHostedPresetSandbox({ job });
-    expect(opened.machine.retention).toEqual(autoStopInterval === 0 ? { kind: 'until-delete' } : retention);
+    if (lifetime === 'Keep ready computer') {
+        const pool = await db.machinePool.create({ data: { id: randomUUID(), accountId: account.id, name: 'Ready pool' } });
+        await db.machinePoolPresetMember.create({ data: {
+            poolId: pool.id, presetId, priorityTier: 0, sessionsPerMachine: 1, maximumMachines: 1, keepReadyMachines: 1,
+        } });
+        const requestId = randomUUID();
+        await admitManagedAcquire({
+            requesterAccountId: account.id, custodianAccountId: account.id, requestEnvelopeDigest: requestId,
+            homeCreation: { required: true, keepReady: true },
+            input: { requestId, continuationPresent: false,
+                input: { keepReady: true, selection: { kind: 'preset', homeId, id: presetId, poolId: pool.id } } },
+        });
+    } else {
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            v: 2, templateVersion: 2, triggerEvidence: null,
+            workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+                    actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Run' } } }] } } },
+            presetTarget: { homeId, presetId },
+        });
+        if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
+        const automation = await db.automation.create({ data: { accountId: account.id, name: 'Daytona Run',
+            enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
+        const now = new Date();
+        const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
+            automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
+            manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
+        }));
+        expect(admitted.kind).toBe('admitted');
+        if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
+    }
     const guest = createHostedPlainGuest(homeId);
     const creates: unknown[] = [];
+    let native: Record<string, unknown> | undefined;
+    let input = '';
+    let activityWrites = 0;
+    const unexpected: string[] = [];
     // Only the third-party HTTP boundary is stubbed; admission, hosted dispatch,
     // credential materialization and the Daytona adapter all execute normally.
     const request = vi.fn<typeof fetch>(async (url, init) => {
         const location = new URL(String(url));
         expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${secret}`);
         if (location.origin === 'https://app.daytona.io' && location.pathname === '/api/sandbox' && init?.method === 'POST') {
-            creates.push(JSON.parse(new TextDecoder().decode(init.body as Uint8Array)));
-            return Response.json({ id: 'daytona-owned', name: `happier-${opened.machine.id}`, state: 'started',
-                organizationId: 'org-owned', toolboxProxyUrl: 'https://proxy.app.daytona.io/toolbox',
-                labels: { 'happier-managed-id': opened.machine.id }, autoDeleteInterval: -1 });
+            const create = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+            creates.push(create);
+            native = { id: 'daytona-owned', name: create.name, state: 'started', labels: create.labels,
+                organizationId: 'org-owned', toolboxProxyUrl: 'https://proxy.app.daytona.io/toolbox', autoDeleteInterval: -1 };
+            if (lifetime === 'finite Run') return new Response(null, { status: 502 });
+            return Response.json(native);
+        }
+        if (location.origin === 'https://app.daytona.io' && location.pathname === '/api/sandbox/daytona-owned/last-activity') {
+            activityWrites++;
+            return new Response(null, { status: 204 });
+        }
+        if (location.origin === 'https://app.daytona.io' && init?.method === 'GET'
+            && native && (location.pathname === `/api/sandbox/${native.name}` || location.pathname === '/api/sandbox/daytona-owned')) {
+            return Response.json(native);
+        }
+        if (location.pathname === '/toolbox/daytona-owned/files/upload-v2') {
+            input = new TextDecoder().decode(init?.body as Uint8Array);
+            return new Response(null, { status: 204 });
         }
         if (location.origin === 'https://proxy.app.daytona.io'
             && location.pathname === '/toolbox/daytona-owned/process/execute') {
+            const { command } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+            const stdout = command.includes('&& : >"$d/in"') ? '/tmp/input-stage'
+                : command.includes('happier-put-file') ? ''
+                : await guest.run(command, input);
             return Response.json({ exitCode: 0, result: JSON.stringify({ exitCode: 0,
-                stdoutBase64: encodeBase64(new TextEncoder().encode(answerPlatformProbe(
-                    JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)).command) ?? JSON.stringify(guest.facts)), 'base64'),
-                stderrBase64: '',
+                stdoutBase64: encodeBase64(new TextEncoder().encode(stdout), 'base64'), stderrBase64: '',
             }) });
         }
+        unexpected.push(`${init?.method} ${location.href}`);
         throw new Error(`Unexpected Daytona request: ${location.href}`);
     });
-    const provision = createHostedPresetSandboxProvisioner({ env: {}, fetch: request });
-    await expect(provision({ job, managed: opened.machine,
-        ...('presetContent' in opened ? { presetContent: opened.presetContent } : {}),
-        signal: new AbortController().signal,
-    })).resolves.toMatchObject({ nativeResource: { sandboxId: 'daytona-owned' }, hostedInstallation: guest.facts });
-    expect(creates).toEqual([expect.objectContaining({
-        autoStopInterval, autoPauseInterval: 0, autoDeleteInterval: -1,
-    })]);
-    expect(creates[0]).not.toHaveProperty('ttlMinutes');
+    const onError = vi.fn();
+    const worker = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: request, onError });
+    try {
+        await worker.settled();
+        expect(unexpected).toEqual([]);
+        expect(onError.mock.calls.flat()).toEqual([]);
+        expect(guest.registration()).toBeDefined();
+        expect(creates).toEqual([expect.objectContaining({
+            autoStopInterval, autoPauseInterval: 0, autoDeleteInterval: -1,
+        })]);
+        expect(creates[0]).not.toHaveProperty('ttlMinutes');
+        const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+        expect(row.retention).toEqual(stopWhenQuiet === false ? { kind: 'until-delete' } : retention);
+        if (autoStopInterval) expect(activityWrites).toBe(1);
+
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 60_000 });
+        const machineId = guest.registration()!.machineId;
+        await db.machine.update({ where: { id: machineId }, data: { lastActiveAt: new Date() } });
+        emitHostedPresetWake({ kind: 'machine', machineId });
+        await worker.settled();
+        if (autoStopInterval) expect(activityWrites).toBe(2);
+        expect(creates).toHaveLength(1);
+    } finally {
+        await worker.stop();
+        vi.useRealTimers();
+    }
 });
 
 it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadline', 'provider-paused', 'deleted-while-away', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'scheduled-cancelled-during-install', 'cancelled-after-enrollment-with-rejection', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(
@@ -620,7 +669,7 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadli
             expect((await submitManagedAcquire({ homeId, requestId: job.requestId, managedId: opened.machine.id,
                 expectedIntentRevision: opened.machine.intentRevision })).submitted).toBe(true);
         }
-        const sandboxKeys = tweetnacl.sign.keyPair();
+        const sandboxKeys = installationKeyPairFixture();
         const guestHome = scenario === 'interrupted'
             ? await mkdtemp(join(tmpdir(), 'hosted-preset-guest-')) : undefined;
         const guestEnvironment = {
@@ -637,7 +686,7 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadli
             "import { readOrCreateInstallationIdentity } from './apps/cli/src/daemon/identity/store.ts'; process.stdout.write(JSON.stringify(await readOrCreateInstallationIdentity()));",
         )).stdout);
         const guest = guestHome ? createHostedPlainGuest(homeId,
-            tweetnacl.sign.keyPair.fromSecretKey(Buffer.from((await readGuestIdentity()).privateKey, 'base64url')),
+            installationKeyPairFixture(Uint8Array.from(Buffer.from((await readGuestIdentity()).privateKey, 'base64url').subarray(0, 32))),
             JSON.parse((await runGuestNode('./apps/cli/src/index.ts', 'machine', 'installation-public-key', '--format=installation')).stdout))
             : createHostedPlainGuest(homeId, sandboxKeys);
         const calls: string[] = [];
@@ -1071,7 +1120,7 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadli
                 const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
                 const { publicKey: restartedKey } = await readGuestIdentity();
                 expect({ cliReused: restartedKey === originalKey,
-                    keysMatch: encodeBase64(enrolled.installationPublicKey!, 'base64url') === restartedKey,
+                    keysMatch: encodeBase64(enrolled.installationMlDsa65PublicKey!, 'base64url') === guest.facts.installationMlDsa65Pk,
                 }).toEqual({ cliReused: true, keysMatch: true });
                 return;
             }
@@ -1147,7 +1196,7 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadli
             const payload = { version: 1 as const, machineId: enrolled.id, installationId: enrolled.installationId!,
                 accountId: account.id, nativeCredentialBindingRead: { requestBodyDigest: 'a'.repeat(43) } };
             const proof = signMachineInstallationProof({ payload, privateKey: sandboxKeys.secretKey });
-            expect(verifyMachineInstallationProof({ payload, proof, publicKey: enrolled.installationPublicKey! })).toBe(true);
+            expect(verifyMachineInstallationProof({ payload, proof, publicKey: enrolled.installationMlDsa65PublicKey! })).toBe(true);
             const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
             expect(readStoredOpaquePresetLaunch(row.launch).content).toMatchObject({
                 t: 'plain', v: { nativeResult: { kind: 'bound', resource: { value: { sandboxId: 'sandbox-1' } } } },
@@ -1674,7 +1723,7 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
         manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
         }));
     expect(admitted.kind).toBe('admitted');
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const guest = createHostedPlainGuest(homeId, keys);
     let command: string[] = [], stdin = '';
     const calls: string[] = [];
@@ -1742,7 +1791,7 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
         const payload = { version: 1 as const, machineId: enrolled.id, installationId: enrolled.installationId!,
             accountId: account.id, nativeCredentialBindingRead: { requestBodyDigest: 'a'.repeat(43) } };
         const proof = signMachineInstallationProof({ payload, privateKey: keys.secretKey });
-        expect(verifyMachineInstallationProof({ payload, proof, publicKey: enrolled.installationPublicKey! })).toBe(true);
+        expect(verifyMachineInstallationProof({ payload, proof, publicKey: enrolled.installationMlDsa65PublicKey! })).toBe(true);
         const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
         expect(readStoredOpaquePresetLaunch(row.launch).content).toMatchObject({
             t: 'plain', v: { nativeResult: { kind: 'bound', resource: {
@@ -2025,7 +2074,7 @@ it('admits and binds a hosted preset saved without wakeOnAcceptedMessage', async
         onError,
         provisionSandbox: async ({ job }) => ({
             nativeResource: { vmId: job.requestId },
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         }),
     });
     try {

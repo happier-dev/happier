@@ -36,7 +36,7 @@ function message(id: string, text: string, createdAt: number): Message {
 }
 
 describe('History through the default Action composition', () => {
-  it.each(['active', 'archived'] as const)('discovers and reopens the %s realtime transcript-history carrier after a cold refresh without a Voice attempt', async page => {
+  it('hydrates Home history after Voice projects a continuation row before the page opens', async () => {
     const account = await createVoiceSettingsAccountTestHarness(settingsParse({}));
     onTestFinished(account.dispose);
     const { storage } = await import('@/sync/domains/state/storage');
@@ -45,8 +45,68 @@ describe('History through the default Action composition', () => {
     await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
     await sync.refreshSessions();
     const serverId = account.scope.serverId;
-    const session = createSessionFixture({ id: 'finished-eleven-history', serverId, active: false,
+    const session = createSessionFixture({ id: 'continued-voice-home-history', serverId, active: false,
       metadata: { ...createSessionFixture().metadata!, ...buildVoiceTranscriptHistorySessionMetadata() } });
+    const row = await createVoiceHistoryListRowFixture(session, { credentials: account.credentials });
+    const request = account.request.getMockImplementation()!;
+    let bodyReads = 0;
+    account.request.mockImplementation(createSessionReadBatchFetchBoundary(async (input, init) => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if (path === '/v2/sessions') return Response.json({ sessions: [row], nextCursor: null, hasNext: false });
+      if (path === '/v2/sessions/archived') return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+      if (path === `/v2/sessions/${session.id}` && (init?.method ?? 'GET') === 'GET') {
+        const detail = createPlainSessionByIdResponseFixture(session);
+        return Response.json({ ...detail, session: { ...detail.session, displayProjectionV1: row.displayProjectionV1 } });
+      }
+      if (path.endsWith('/messages')) {
+        bodyReads += 1;
+        return Response.json({ messages: [{ id: 'home-earlier', seq: 1, localId: null, sidechainId: null,
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'earlier Home message' } } },
+          createdAt: 1, updatedAt: 1 }], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+      }
+      return request(input, init);
+    }));
+    const executor = createDefaultActionExecutor({ openRoute: async () => undefined });
+    const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+      serverId, expectedAccountId: account.scope.accountId };
+    await executor.execute('ui.voice_global.conversations.list', {}, context);
+    const { createVoiceTranscriptProjector } = await import('@/voice/transcript/VoiceTranscriptProjector');
+    createVoiceTranscriptProjector({ getState: storage.getState, nowMs: () => 2 }).projectUserText({
+      conversationSessionId: session.id, text: 'new Voice continuation row',
+      turn: { epoch: 1, role: 'user', voiceAgentId: 'voice', ts: 2 },
+    });
+    expect(storage.getState().sessionMessages[session.id]?.isLoaded).not.toBe(true);
+    expect(sync.getSessionOlderMessagesAvailability(session.id)).toBeNull();
+    const result = await sync.ensureSessionVisibleForMessageRoute(session.id, {
+      serverId, awaitMessageHydration: true,
+    });
+    expect(result.kind).toBe('available');
+    expect(bodyReads).toBe(1);
+    expect(Object.values(storage.getState().sessionMessages[session.id]?.messagesById ?? {}).some(message => message.realID === 'home-earlier')).toBe(true);
+    expect(sync.getSessionOlderMessagesAvailability(session.id)).toBe(false);
+  });
+  it.each([
+    { page: 'active', providerId: undefined, canContinue: true, code: 'voice_start_unavailable' },
+    { page: 'archived', providerId: 'local_conversation', canContinue: true, code: 'voice_start_unavailable' },
+    { page: 'active', providerId: 'happier.agent.codex/realtime-codex', canContinue: false,
+      code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' },
+  ] as const)('discovers and reopens $page history on $providerId', async ({ page, providerId, canContinue, code }) => {
+    const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId } }));
+    onTestFinished(account.dispose);
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { sync } = await import('@/sync/sync');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+    await sync.refreshSessions();
+    const serverId = account.scope.serverId;
+    const isTranscript = providerId !== 'happier.agent.codex/realtime-codex';
+    const metadata = isTranscript ? buildVoiceTranscriptHistorySessionMetadata() : {
+      ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }),
+      machineId: 'history-native-machine',
+      voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+    };
+    const session = createSessionFixture({ id: 'finished-voice-history', serverId, active: false,
+      metadata: { ...createSessionFixture().metadata!, ...metadata } });
     const row = await createVoiceHistoryListRowFixture(session, { credentials: account.credentials });
     const request = account.request.getMockImplementation()!;
     let bodyReads = 0;
@@ -70,29 +130,29 @@ describe('History through the default Action composition', () => {
       serverId, expectedAccountId: account.scope.accountId };
     const listed = await executor.execute('ui.voice_global.conversations.list', {}, context);
     expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { conversations: [{
-      address: { serverId, sessionId: session.id }, canContinue: false,
+      address: { serverId, sessionId: session.id }, canContinue,
     }] } });
-    expect(isVoiceTranscriptHistorySession(storage.getState().sessions[session.id])).toBe(true);
+    expect(isVoiceTranscriptHistorySession(storage.getState().sessions[session.id])).toBe(isTranscript);
     expect(metadataReads).toBe(1);
     expect(bodyReads).toBe(0);
     const opened = await executor.execute('ui.voice_global.conversations.open', {
       conversationSessionAddress: { serverId, sessionId: session.id },
     }, context);
-    expect(isVoiceTranscriptHistorySession(storage.getState().sessions[session.id])).toBe(true);
+    expect(isVoiceTranscriptHistorySession(storage.getState().sessions[session.id])).toBe(isTranscript);
     expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, result: { status: 'completed' } });
     expect(navigations).toEqual([`/session/${session.id}?serverId=${serverId}`]);
     expect(await executor.execute('ui.voice_global.conversations.list', {
       conversationSessionAddress: { serverId, sessionId: session.id },
     }, context)).toMatchObject({ ok: true, result: { conversations: [{
-      address: { serverId, sessionId: session.id }, canContinue: false,
+      address: { serverId, sessionId: session.id }, canContinue,
     }] } });
     expect(bodyReads).toBe(0);
     expect(metadataReads).toBe(1);
-    // Read-only history admission must not make the shared carrier a resumable call.
+    // Continue still needs a configured, ready service.
     const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
     expect(await executeVoiceConversationAction('ui.voice_global.continue_conversation', {
       conversationSessionAddress: { serverId, sessionId: session.id }, expectedAttempt: null,
-    }, { navigate: async () => undefined })).toMatchObject({ status: 'unavailable', code: 'session_unavailable' });
+    }, { navigate: async () => undefined })).toMatchObject({ status: 'unavailable', code });
     expect(navigations).toHaveLength(1);
   });
   it('settles the initial search while its owner read is pending and publishes a failed read', async () => {

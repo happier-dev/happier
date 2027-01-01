@@ -4,6 +4,7 @@ import { t } from '@/text';
 import type { Metadata } from '@happier-dev/session-core/state';
 
 import { describeEffectivePermissionMode } from './describeEffectivePermissionMode';
+import { getPermissionModeLabelForAgentType } from './permissionModeOptions';
 import { mapToClaudePermissionMode } from '../../../../../../packages/plugins/claude/src/agent/runtime/permissionMode';
 
 function reasonCodes(res: ReturnType<typeof describeEffectivePermissionMode>): string[] {
@@ -260,6 +261,22 @@ describe('describeEffectivePermissionMode', () => {
         });
 
         expect(reasonCodes(res)).toContain('applies_on_next_message');
+    });
+
+    it.each([
+        ['a tighter mode chosen', 'read-only', null],
+        ['Plan mode chosen under Full access', 'yolo', { overrides: { sessionModeOverrideV1: { v: 1, updatedAt: 1, modeId: 'plan' } } }],
+    ] as const)('keeps the running answer’s own mode beside the one that applies next (%s)', (_case, selectedMode, plan) => {
+        const metadata = buildMetadata({ flavor: 'codex', ...(plan ? { sessionModeOverrideV1: plan.overrides.sessionModeOverrideV1 } : {}) });
+        const current = describeEffectivePermissionMode({ agentType: 'codex', selectedMode, metadata, applyTiming: 'immediate' });
+        const res = describeEffectivePermissionMode({ agentType: 'codex', selectedMode, runningMode: 'yolo', metadata, applyTiming: 'immediate' });
+        expect(res.effectiveMode).toBe('yolo');
+        expect(res.nextPromptMode).toBe(current.effectiveMode);
+        expect(res.nextPromptMode).not.toBe('yolo');
+        expect(res.nativeModeLabel).toBeUndefined();
+        expect(res.notes).toEqual([t('agentInput.permissionMode.fromNextMessage', {
+            mode: getPermissionModeLabelForAgentType('codex', current.effectiveMode),
+        })]);
     });
 
     it('emits codex-like approval behavior reason for safe-yolo', () => {

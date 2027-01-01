@@ -1,19 +1,31 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginUiNewSessionSeedV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import {
+    INTERNAL_TASK_SOURCE_INSTANCE_ID_V1,
+    INTERNAL_TASK_SOURCE_V1,
+    internalTaskLocalRefV1,
+    TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+    TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+} from '@happier-dev/triage-protocol/v1';
 import { ComposerAttachmentAuthorValueV1Schema, MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import {
+    clearNewSessionComposerAttachmentSeedsFromRepository,
     readNewSessionDraftFromRepository,
     writeNewSessionAuthoringDraftToRepository,
 } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import {
+    deleteSessionDraft,
+    flushSessionDraftLocally,
     getSessionDraftSnapshot,
+    listNewSessionDraftProjections,
+    prepareLocalSessionDraftScope,
     resetSessionDraftRepositoryForTests,
     writeNewSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
+import { peekTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import { t } from '@/text';
 import { readPluginNewSessionSeedV1, seedAndOpenNewSession } from './newSessionSeedComposer';
 import { clearAllNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
@@ -27,6 +39,27 @@ import { composerReferencesFromStructuredMentions } from '@/components/sessions/
 
 const scope = Object.freeze({ serverId: 'server-a', accountId: 'account-a' });
 const draftId = '00000000-0000-4000-8000-000000000042';
+const triageLinkAction = { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'sessions/link-entry-v1' } as const;
+
+function taskComposerSeed(taskId: string, ownerAccountId?: string) {
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, ownerAccountId) };
+    return {
+        sessionName: 'Check deployment',
+        postCreateAction: { action: triageLinkAction, input: { v: 1, entryRef }, sessionIdPath: 'sessionId' },
+        attachments: [{
+            attachmentLocalId: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.localId,
+            value: {
+                key: taskId,
+                value: {
+                    v: 1,
+                    entryRef,
+                    sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 },
+                },
+                presentation: { label: 'Check deployment' },
+            },
+        }],
+    };
+}
 
 afterEach(() => { resetSessionDraftRepositoryForTests(); clearAllNewSessionAttachmentDrafts(); resetRuntimeFetch(); });
 
@@ -80,6 +113,144 @@ describe('seedAndOpenNewSession', () => {
         }
     });
 
+    it('reopens the latest unsent draft for the same Task, Home, and Account after a reload', async () => {
+        const task = taskComposerSeed('deployment');
+        const otherDraftId = '00000000-0000-4000-8000-000000000043';
+        const newDraftId = '00000000-0000-4000-8000-000000000044';
+        const handoff = {
+            pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, scope,
+            isCurrent: () => true, navigateToNewSession: vi.fn(),
+        };
+        expect(seedAndOpenNewSession({ ...handoff,
+            seed: { ...task, taskComposer: 'instructions', prompt: 'Earlier draft' },
+            createDraftId: () => draftId,
+        })).toMatchObject({ kind: 'opened', draftId });
+        const latest = '00000000-0000-4000-8000-000000000045';
+        const otherTask = taskComposerSeed('other-deployment');
+        const sharedTask = taskComposerSeed('deployment', 'different-owner');
+        const earlierUpdate = readNewSessionDraftFromRepository({ scope, draftId })!.updatedAt;
+        await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(earlierUpdate));
+        const latestSeed = taskComposerSeed('deployment', scope.accountId);
+        expect(seedAndOpenNewSession({ ...handoff,
+            seed: { ...latestSeed, prompt: 'Inspect the old container.', profileId: 'incident-profile' },
+            createDraftId: () => latest,
+        })).toMatchObject({ kind: 'opened', draftId: latest });
+        const owner = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: latest } });
+        const pending = readNewSessionDraftFromRepository({ scope, draftId: latest })!.composerAttachmentSeeds![0]!;
+        owner.replaceDocument({
+            ...owner.read().document,
+            text: 'Keep my edited instructions.',
+            composerAttachments: [
+                { v: 1, instanceId: pending.instanceId, attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+                    ...pending.value, presentation: { ...pending.value.presentation, typeLabel: 'Task' } },
+                { v: 1, instanceId: '00000000-0000-4000-8000-000000000046', attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+                    ...otherTask.attachments[0]!.value, presentation: { ...otherTask.attachments[0]!.value.presentation, typeLabel: 'Task' } },
+            ],
+        });
+        // The mounted Composer has consumed the seed and now owns the admitted chip.
+        clearNewSessionComposerAttachmentSeedsFromRepository({ scope, draftId: latest, seeds: [pending] });
+        const latestUpdate = readNewSessionDraftFromRepository({ scope, draftId: latest })!.updatedAt;
+        await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(latestUpdate));
+        for (const [otherScope, seed] of [
+            [scope, sharedTask],
+            [{ ...scope, serverId: 'server-b' }, task],
+            [{ ...scope, accountId: 'account-b' }, task],
+        ] as const) {
+            seedAndOpenNewSession({ ...handoff, scope: otherScope,
+                seed: { ...seed, taskComposer: 'instructions', prompt: 'Other draft' },
+                createDraftId: () => otherDraftId,
+            });
+        }
+
+        await flushSessionDraftLocally({ scope });
+        resetSessionDraftRepositoryForTests();
+        await prepareLocalSessionDraftScope(scope);
+        for (const taskComposer of ['instructions', 'question'] as const) {
+            expect(seedAndOpenNewSession({ ...handoff,
+                seed: { ...task, taskComposer, profileId: 'different-default', checkoutIntent: 'ask',
+                    placement: { kind: 'exactTarget', serverId: scope.serverId, machineId: 'new-default' } },
+                createDraftId: () => newDraftId,
+            })).toMatchObject({ kind: 'opened', draftId: latest });
+            expect(handoff.navigateToNewSession).toHaveBeenLastCalledWith({ dataId: null, draftId: latest });
+            expect(readNewSessionDraftFromRepository({ scope, draftId: latest })).toMatchObject({
+                input: 'Keep my edited instructions.', selectedProfileId: 'incident-profile',
+                composerAttachments: expect.arrayContaining([expect.objectContaining({ instanceId: pending.instanceId })]),
+            });
+        }
+        expect(listNewSessionDraftProjections(scope).map(draft => draft.draftId)).not.toContain(newDraftId);
+        expect(seedAndOpenNewSession({ ...handoff, seed: { ...otherTask, taskComposer: 'question' },
+            createDraftId: () => newDraftId,
+        })).toMatchObject({ kind: 'opened', draftId: newDraftId });
+        expect(readNewSessionDraftFromRepository({ scope, draftId: newDraftId })?.input).toBe('');
+    });
+
+    it('reopens the existing Task draft with its Review handover association', async () => {
+        const task = taskComposerSeed('deployment');
+        const handoff = {
+            pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, scope,
+            isCurrent: () => true, navigateToNewSession: vi.fn(),
+        };
+        const beforeReload = seedAndOpenNewSession({
+            ...handoff,
+            seed: { ...task, taskComposer: 'instructions', prompt: 'Keep my edited instructions.' },
+            createDraftId: () => draftId,
+        });
+        expect(beforeReload).toMatchObject({ kind: 'opened', draftId });
+        await flushSessionDraftLocally({ scope });
+        resetSessionDraftRepositoryForTests();
+        await prepareLocalSessionDraftScope(scope);
+
+        const otherDraftId = '00000000-0000-4000-8000-000000000043';
+        const record = { kind: 'reviewHandover', id: 'deployment-review:1' } as const;
+        const reopen = {
+            ...handoff,
+            seed: {
+                ...task,
+                taskComposer: 'question',
+                checkoutIntent: 'ask',
+                placement: { kind: 'exactTarget', serverId: scope.serverId, machineId: 'new-default' },
+            } as const,
+            recordAssociation: record,
+            createDraftId: () => otherDraftId,
+        };
+        const result = seedAndOpenNewSession(reopen);
+        expect(result).toMatchObject({ kind: 'opened', draftId });
+        expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toBe('Keep my edited instructions.');
+        expect(listNewSessionDraftProjections(scope).map(draft => draft.draftId)).not.toContain(otherDraftId);
+        if (result.kind !== 'opened') throw new Error('Expected the existing Task draft to reopen');
+        expect(handoff.navigateToNewSession).toHaveBeenLastCalledWith({ dataId: result.dataId, draftId });
+        expect(result.dataId && peekTempData<NewSessionData>(result.dataId)).toMatchObject({
+            recordAssociation: { draftId, scope, record },
+        });
+    });
+
+    it('keeps caller-authored text in its own draft and skips discarded Task drafts', () => {
+        const task = taskComposerSeed('discard-test');
+        const handoff = {
+            pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, scope,
+            isCurrent: () => true, navigateToNewSession: () => {},
+        };
+        const authoredDraftId = '00000000-0000-4000-8000-000000000043';
+        expect(seedAndOpenNewSession({ ...handoff, seed: { ...task, taskComposer: 'instructions' },
+            createDraftId: () => draftId,
+        })).toMatchObject({ kind: 'opened', draftId });
+        expect(seedAndOpenNewSession({ ...handoff, seed: { ...task, taskComposer: 'instructions', prompt: 'Check the cache first.' },
+            createDraftId: () => authoredDraftId,
+        })).toMatchObject({ kind: 'opened', draftId: authoredDraftId });
+        expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toBe(t('newSession.taskInstructionsDefault'));
+        expect(readNewSessionDraftFromRepository({ scope, draftId: authoredDraftId })?.input).toBe('Check the cache first.');
+        deleteSessionDraft({ scope, address: { kind: 'newSession', draftId: authoredDraftId } });
+
+        const nextId = '00000000-0000-4000-8000-000000000044';
+        expect(seedAndOpenNewSession({ ...handoff, seed: { ...task, taskComposer: 'question' },
+            createDraftId: () => nextId,
+        })).toMatchObject({ kind: 'opened', draftId });
+        deleteSessionDraft({ scope, address: { kind: 'newSession', draftId } });
+        expect(seedAndOpenNewSession({ ...handoff, seed: { ...task, taskComposer: 'question' },
+            createDraftId: () => nextId,
+        })).toMatchObject({ kind: 'opened', draftId: nextId });
+    });
+
     it('gives the Session the calling plugin’s own skills before the draft opens', () => {
         let atNavigation: ReturnType<typeof readNewSessionDraftFromRepository> = null;
         const handoff = { seed: { prompt: 'Fix this finding', skills: ['site-audit'] }, scope, isCurrent: () => true,
@@ -114,7 +285,7 @@ describe('seedAndOpenNewSession', () => {
     });
     it('carries the Triage link intent with the seeded draft through authoring edits', () => {
         const postCreateAction = {
-            action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'sessions/link-entry-v1' },
+            action: triageLinkAction,
             input: { v: 1, entryRef: { kind: 'issue', id: 'entry-a' } },
             sessionIdPath: 'sessionId',
         };

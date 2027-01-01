@@ -137,7 +137,7 @@ it.each(['plain', 'e2ee'] as const)('brings the others over and names the one it
         expect(screen.findByTestId('saved-secret-older-unreadable:lost')).not.toBeNull();
     });
     expect(screen.getTextContent()).toContain(LOST_SECRET.name);
-    expect(screen.getTextContent()).toContain('secrets.catalog.status.resource_corrupt');
+    expect(screen.getTextContent()).toContain('secrets.catalog.olderNotMoved');
     expect(home.resources).toHaveLength(2);
     expect(home.persistedRawSettings).toMatchObject({ secrets: [LOST_SECRET] });
 

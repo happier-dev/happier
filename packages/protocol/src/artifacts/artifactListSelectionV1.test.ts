@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { artifactActionListSelectionV1, listArtifactHeadersV1 } from './artifactListSelectionV1.js';
-import { ArtifactListInputV1Schema } from './artifactActionsV1.js';
+import { ArtifactActionOutputSchemasV1, ArtifactListInputV1Schema, projectArtifactListItemV1 } from './artifactActionsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '../activity/accountNoticeArtifactKindsV1.js';
 import { createRoleSourceReaderV1 } from '../prompts/roles/accountRoleActions.js';
@@ -59,31 +59,66 @@ describe('Artifact coarse selection', () => {
     expect((await list({})).items).toEqual([prompt]);
   });
 
-  it('fills one Project Work page through other project headers without exposing the Project key to transport', async () => {
+  it('fills one Project Work page from details without exposing the Project key or return Session to transport', async () => {
     const rows = ['first', 'second', 'third', 'linked'].map((artifactId, index) => ({
-      artifactId, header: { kind: 'design_work.v1', projectKey: index === 3 ? 'selected' : 'other' },
+      artifactId, header: { kind: 'design_work.v1' },
+      provenance: { projectKey: index >= 2 ? 'selected' : 'other',
+        returned: { v: 1 as const, by: { kind: 'session' as const, id: index === 2 ? 'other-session' : 'selected-session' }, at: 2 } },
       createdAt: 1, updatedAt: 4 - index,
     }));
     const transportPages: unknown[] = [];
-    async function readPage(page?: PageOptions) {
+    async function readPage(page?: PageOptions & { includeProvenance?: true }) {
       transportPages.push(page);
       const index = rows.findIndex(row => row.artifactId === page?.cursor) + 1;
       const row = rows[index]!;
-      return { items: [row], nextCursor: index < rows.length - 1 ? row.artifactId : undefined, kindCoverage: completeKindCoverage };
+      return { items: [{ ...row, provenance: page?.includeProvenance ? row.provenance : undefined }], nextCursor: index < rows.length - 1 ? row.artifactId : undefined, kindCoverage: completeKindCoverage };
     }
 
     const unscoped = ArtifactListInputV1Schema.parse({ kind: 'design_work.v1', limit: 1 });
     const baseline = await listArtifactHeadersV1({ options: artifactActionListSelectionV1(unscoped), encodeCursor, readPage });
-    expect(baseline.items.filter(row => row.header.projectKey === 'selected')).toEqual([]);
+    expect(baseline.items.map(row => row.artifactId)).toEqual(['first']);
+    expect(transportPages).toEqual([expect.not.objectContaining({ includeProvenance: true })]);
     expect(baseline.nextCursor).toBe('first');
     transportPages.length = 0;
 
-    const scoped = ArtifactListInputV1Schema.parse({ ...unscoped, projectKey: 'selected' });
+    const scoped = ArtifactListInputV1Schema.parse({ ...unscoped, projectKey: 'selected', returned: { sessionIds: ['selected-session'], since: 2 } });
     const result = await listArtifactHeadersV1({ options: artifactActionListSelectionV1(scoped), encodeCursor, readPage });
     expect(result.items.map(row => row.artifactId)).toEqual(['linked']);
     expect(result.nextCursor).toBeUndefined();
     expect(transportPages).toHaveLength(4);
-    for (const page of transportPages) expect(page).not.toHaveProperty('projectKey');
+    for (const page of transportPages) {
+      expect(page).toHaveProperty('includeProvenance', true);
+      expect(page).not.toHaveProperty('projectKey');
+      expect(page).not.toHaveProperty('returned');
+    }
+  });
+
+  it.each([
+    ['its owner', { access: 'owner', provenance: { projectKey: 'web', projectSourceId: 'source' } }, { projectKey: 'web', projectSourceId: 'source' }],
+    ['an editor who was given it', { access: 'edit', provenance: { projectKey: 'web' } }, { projectKey: 'web' }],
+    ['a viewer', { access: 'view', provenance: { projectKey: 'web' } }, undefined],
+    ['the owner of an unfiled document', { access: 'owner', provenance: {}, detailsOpened: true }, {}],
+    ['the owner of a document without details', { access: 'owner', detailsOpened: true }, {}],
+    ['the owner of a document whose details did not all open', { access: 'owner', provenance: {} }, undefined],
+    ['an owner whose list did not open the details', { access: 'owner' }, undefined],
+    ['an editor who was given no Project', { access: 'edit', provenance: {}, detailsOpened: true }, undefined],
+    ['a Team editor without the managers’ part', { access: 'edit', owner: { kind: 'team', teamId: 'team' }, canManageGrants: false, detailsOpened: true }, undefined],
+    ['the owner of a locked document', { access: 'owner', detailsOpened: true, availability: { kind: 'locked', reason: 'encryption_material_unavailable' } }, undefined],
+  ] as const)('says where a listed document is filed to %s', (_reader, row, filing) => {
+    const listed = { artifactId: 'design', header: {}, publicAudience: 'none', headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      ...('owner' in row ? {} : { ownerAccountId: 'owner' }), ...row };
+    const item = projectArtifactListItemV1(listed);
+    expect(ArtifactActionOutputSchemasV1['artifact.list'].parse({ items: [item] }).items[0]?.filing).toEqual(filing);
+    expect(item).not.toHaveProperty('provenance');
+  });
+
+  it('opens the details of a page only for a list that asks where its documents are filed', async () => {
+    const pages: unknown[] = [];
+    const readPage = async (page?: object) => { pages.push(page); return { items: [prompt], kindCoverage: completeKindCoverage }; };
+    for (const input of [{}, { includeFiling: true }]) {
+      await listArtifactHeadersV1({ options: artifactActionListSelectionV1(ArtifactListInputV1Schema.parse(input)), encodeCursor, readPage });
+    }
+    expect(pages).toEqual([expect.not.objectContaining({ includeProvenance: true }), expect.objectContaining({ includeProvenance: true })]);
   });
 
   it.each(['library', 'received'] as const)('orders the %s Action list by stored bytes before paging', async scope => {
@@ -435,6 +470,16 @@ describe('Artifact coarse selection', () => {
     expect(await list(['crew.v1'])).toEqual({ requests: [{ limit: 500, kinds: ['crew.v1'] }], coverage: 'complete', ids: ['crew'] });
     expect(await list(['crew.v1', 'role.v1'])).toEqual({ requests: [{ limit: 500, kinds: ['crew.v1', 'role.v1'] }, { limit: 500, unclassified: true }],
       coverage: 'complete', ids: ['crew', 'legacy-role'] });
+  });
+
+  it('never takes a row without a stored kind for what the person chose for a Session, whatever its header says', async () => {
+    const claimed = { artifactId: 'claimed', header: { kind: 'approval_session_consents.v1', sessionId: 's1' }, createdAt: 1, updatedAt: 2 };
+    const request = { artifactId: 'request', header: { kind: 'approval_request.v1', approvalStatus: 'open', sessionId: 's1' }, createdAt: 1, updatedAt: 1 };
+    const kindCoverage = { status: 'partial', unclassifiedCount: 2, reason: 'unclassified_legacy_rows' } as const;
+    const list = async (options: Parameters<typeof listArtifactHeadersV1>[0]['options']) => (await listArtifactHeadersV1({ options, encodeCursor,
+      readPage: async page => ({ items: page?.unclassified ? [claimed, request] : [], hasUnclassified: true, kindCoverage }) })).items.map(row => row.artifactId);
+    expect(await list({ kinds: ['approval_session_consents.v1'] })).toEqual([]);
+    expect(await list({ approvalSessionIds: ['s1'] })).toEqual(['request']);
   });
 
   it('does not confuse complete kind classification with readable content coverage', async () => {

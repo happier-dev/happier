@@ -6,9 +6,27 @@ import { failure, request, type DeploymentContext } from './deploymentHttp.js';
 import type { CloudflareRoleInput, PagesSelection } from './targetSelection.js';
 
 type PagesObservation = Pick<CloudflareRoleInput<DeploymentTargetObserveInputV1, PagesSelection>,
-  'providerIdentity' | 'providerEnvironment' | 'preparedNative' | 'providerDeploymentId'>;
+  'providerIdentity' | 'providerEnvironment' | 'preparedNative' | 'providerDeploymentId' | 'operation'>
+  & Partial<Pick<DeploymentTargetObserveInputV1, 'actionOperationId'>>;
 type PagesFindPreviewInput = Pick<CloudflareRoleInput<DeploymentTargetFindPreviewInputV1, PagesSelection>,
   'providerIdentity' | 'preparedNative' | 'headBranch' | 'headSha' | 'pullRequests'>;
+
+/** A compact, reserved message for direct uploads, independent of the source commit. */
+export async function pagesUploadOperationMessage(actionOperationId: string): Promise<string> {
+  // The Account runtime loads this file too, and it has no Node modules.
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(actionOperationId)));
+  return `Happier deploy ${Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+
+function nextPagesDeploymentPage(info: unknown, page: number, entryCount: number): number | null | undefined {
+  if (info == null) return null;
+  if (!isObject(info)) return undefined;
+  const { page: currentPage, total_pages: totalPages } = info;
+  if (currentPage === undefined && totalPages === undefined) return null;
+  if (currentPage !== page || typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages) || totalPages < 0) return undefined;
+  if (page >= totalPages) return null;
+  return entryCount === 0 ? undefined : page + 1;
+}
 
 function pagesDeploymentState(value: Record<string, unknown>): DeploymentTargetRoleResultV1['state'] | undefined {
   if (!isObject(value.latest_stage)) return undefined;
@@ -98,18 +116,10 @@ export async function findPagesPreviewDeployment(input: PagesFindPreviewInput, c
 
     if (eligible.every(target => target.matches.length > 1)) break;
 
-    if (reply.resultInfo === undefined || reply.resultInfo === null) break;
-    if (!isObject(reply.resultInfo)) { failedClosed = true; break; }
-    const currentPage = reply.resultInfo.page;
-    const totalPages = reply.resultInfo.total_pages;
-    if (currentPage === undefined && totalPages === undefined) break;
-    if (typeof currentPage !== 'number' || currentPage !== page
-      || typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages) || totalPages < 0) {
-      failedClosed = true;
-      break;
-    }
-    if (currentPage >= totalPages || reply.value.length === 0) break;
-    page = currentPage + 1;
+    const next = nextPagesDeploymentPage(reply.resultInfo, page, reply.value.length);
+    if (next === undefined) { failedClosed = true; break; }
+    if (next === null) break;
+    page = next;
   }
 
   if (!isBatch) {
@@ -127,19 +137,50 @@ export async function findPagesPreviewDeployment(input: PagesFindPreviewInput, c
   };
 }
 
-/** A finite retained-ID read. No native cancel, upload replay or project-config projection.
+/** Pages lists the direct upload's commit_message verbatim in deployment_trigger.metadata. */
+async function recoverPagesDeployment(input: PagesObservation & { actionOperationId: string }, path: string, context: DeploymentContext)
+  : Promise<DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1> {
+  const message = await pagesUploadOperationMessage(input.actionOperationId);
+  let page = 1;
+  let match: (Record<string, unknown> & { id: string }) | undefined;
+  for (;;) {
+    const reply = await request(context, input.providerIdentity.providerAccountId, page === 1 ? path : `${path}?page=${page}`, 'observe');
+    if ('code' in reply) return reply;
+    if (!Array.isArray(reply.value)) return failure('provider_response_invalid', 'observe');
+    for (const value of reply.value) {
+      if (!isObject(value) || value.project_id !== input.providerIdentity.providerResourceId
+        || value.environment !== input.providerEnvironment.selection.kind
+        || !isObject(value.deployment_trigger) || !isObject(value.deployment_trigger.metadata)
+        || value.deployment_trigger.metadata.commit_message !== message) continue;
+      if (typeof value.id !== 'string' || (match && match.id !== value.id)) return failure('outcome_unknown', 'observe');
+      match = { ...value, id: value.id };
+    }
+    const next = nextPagesDeploymentPage(reply.resultInfo, page, reply.value.length);
+    if (next === undefined) return failure('outcome_unknown', 'observe');
+    if (next === null) return match ? pagesDeploymentResult(match, { ...input, providerDeploymentId: match.id }, context, 'observe')
+      : failure('outcome_unknown', 'observe');
+    page = next;
+  }
+}
+
+/** Observe by retained ID or recover a direct upload from its exact create marker.
  * https://developers.cloudflare.com/api/resources/pages/subresources/projects/subresources/deployments/methods/get/
  */
 export async function observePagesDeployment(input: PagesObservation, context: DeploymentContext): Promise<DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1> {
-  if (!input.providerDeploymentId) return failure('outcome_unknown', 'observe');
   if (!input.preparedNative) return failure('deployment_content_unavailable', 'observe');
+  const path = `/pages/projects/${encodeURIComponent(input.preparedNative.projectName)}/deployments`;
+  if (!input.providerDeploymentId) {
+    return input.operation === 'deploy' && input.actionOperationId
+      ? recoverPagesDeployment({ ...input, actionOperationId: input.actionOperationId }, path, context)
+      : failure('outcome_unknown', 'observe');
+  }
   const reply = await request(context, input.providerIdentity.providerAccountId,
-    `/pages/projects/${encodeURIComponent(input.preparedNative.projectName)}/deployments/${encodeURIComponent(input.providerDeploymentId)}`, 'observe');
+    `${path}/${encodeURIComponent(input.providerDeploymentId)}`, 'observe');
   if ('code' in reply) return reply;
   return pagesDeploymentResult(reply.value, input, context, 'observe');
 }
 
-export function pagesDeploymentResult(value: unknown, input: PagesObservation, context: DeploymentContext,
+export function pagesDeploymentResult(value: unknown, input: Omit<PagesObservation, 'actionOperationId' | 'operation'>, context: DeploymentContext,
   phase: DeploymentTargetRoleFailureV1['phase']): DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1 {
   const environment = input.providerEnvironment.selection;
   if (!isObject(value) || value.id !== input.providerDeploymentId || value.environment !== environment.kind
@@ -154,6 +195,10 @@ export function pagesDeploymentResult(value: unknown, input: PagesObservation, c
     ? value.deployment_trigger.metadata : undefined;
   const result = DeploymentTargetRoleResultV1ProtocolSchema.safeParse({ v: 1, state,
     providerDeploymentId: input.providerDeploymentId, observedAtMs: context.now(),
+    ...(state === 'failed' ? { failureCause: { phase: `deployment.cloudflare.${phase}`, errorClass: 'Error',
+      errorCode: 'deployment_failed', httpStatus: null,
+      ...(typeof value.latest_stage.name === 'string' ? { nativeErrorCode: value.latest_stage.name } : {}),
+    } } : {}),
     ...(typeof metadata?.commit_hash === 'string' && metadata.commit_hash ? { builtSha: metadata.commit_hash } : {}),
     ...(typeof value.url === 'string' ? { urls: [value.url] } : {}) });
   return result.success ? result.data : failure('provider_response_invalid', phase);

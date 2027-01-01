@@ -1,9 +1,12 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { BuildSessionMessagesPathParams, SessionMessagesPageV1 } from '@happier-dev/protocol';
 import { throwIfAborted } from '../abortSignal.js';
 
+const sessionMessagesPageAnswer = answerReader(SessionMessagesPageV1Schema);
+
 export function parseSessionMessagesPage(json: unknown): SessionMessagesPageV1 {
-  const parsed = SessionMessagesPageV1Schema.safeParse(json);
+  const parsed = sessionMessagesPageAnswer.safeParse(json);
   if (!parsed.success) throw new Error(`Invalid /messages response: ${parsed.error.message}`);
   return parsed.data;
 }

@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { computeSha256HexDigest, isRecord, PluginError } from '@happier-dev/plugin-sdk';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { DesignBuildAddressV1Schema } from './designBuildManifestV1.js';

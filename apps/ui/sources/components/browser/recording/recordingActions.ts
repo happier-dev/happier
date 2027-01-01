@@ -1,7 +1,8 @@
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import * as React from 'react';
 import type { RecordingAutomaticFailureV1 } from '@happier-dev/protocol/browser/recording/v1';
 
-import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, isRpcMachineAdmissionUnavailable } from '@happier-dev/protocol/rpcErrors';
 import { isHomeUnreachableFailureCode, isMachineUnreachableFailureCode, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -65,7 +66,7 @@ export function presentRecordingStopOutcome(answer: unknown): void {
             ? t('browserRecording.failure.notSavedInFiles')
             : t('browserRecording.failure.notSavedBody'),
         code,
-        failureCause: ActionFailureCauseV1Schema.safeParse((answer as { failureCause?: unknown }).failureCause).data,
+        failureCause: ActionFailureCauseV1AnswerSchema.safeParse((answer as { failureCause?: unknown }).failureCause).data,
         requestId: typeof (answer as { requestId?: unknown }).requestId === 'string'
             ? (answer as { requestId: string }).requestId : undefined,
         // Each fact once: the title already says it failed, and a reason that is the code is not a second fact.

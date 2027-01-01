@@ -1,6 +1,7 @@
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { describe, expect, it } from 'vitest';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
+import { SESSION_MESSAGE_COLLECT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -234,6 +235,34 @@ describe('UI Session authoring preparation', () => {
         expect(fresh.defaults.context.memberDefaults?.approvalProfileId).toBe('cloud-controller-approval');
         expect(fresh.input.configuration?.providerEnvironment).toEqual({ selection: { savedEnvironmentId: 'environment-5' } });
         expect(retained.defaults.context.memberDefaults?.approvalProfileId).toBeUndefined();
+    });
+
+    it.each([
+        { start: 'provider', afterMinutes: null },
+        { start: 'replay', afterMinutes: 7 },
+    ] as const)('uses the admitted Account Collect choice without rereading settings for a $start start', async ({ start, afterMinutes }) => {
+        const unexpectedRead = async (): Promise<never> => { throw new Error('retained start must use its captured data'); };
+        const prepare = createUiPrepareSessionSpawnNewInput({
+            readSettings: unexpectedRead,
+            readRawSettings: unexpectedRead,
+            createLoader: () => ({ readSource: unexpectedRead }),
+            capturedRawSettings: { [SESSION_MESSAGE_COLLECT_SETTING_ID]: { afterMinutes } },
+        });
+        const retained = start === 'provider'
+            ? { configuration: {
+                mode: { value: null, updatedAtMs: 0 },
+                model: { value: null, updatedAtMs: 0 },
+                permissionIntent: { value: null, updatedAtMs: 0 },
+                options: {},
+                providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'thread-8' } as const,
+            } }
+            : { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'source', forkPoint: { type: 'latest' } } as const };
+        const prepared = await prepare({
+            executionTarget, agentTarget: authoredAgent, directory: { kind: 'path', path: '/repo' }, ...retained,
+        }, { surface: 'ui' });
+        expect(prepared.defaults.sessionMessageCollect).toMatchObject({
+            source: 'member', value: { afterMinutes },
+        });
     });
 
     it('uses native Account Agent preference for a Preset without querying its hidden controller inventory', async () => {

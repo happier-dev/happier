@@ -43,7 +43,7 @@ import { projectColumn } from '../projections.js';
 import { CellText, presentCell, previewCellText } from './cells.js';
 import { InspectedValue } from './InspectedValue.js';
 import { RowsExportChooser, useRowsExportController } from './RowsExport.js';
-import { ConsoleParameters } from './ConsoleParameters.js';
+import { ConsoleParameters, ConsoleParametersLead } from './ConsoleParameters.js';
 import { ExplainResult } from './ExplainResult.js';
 import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
@@ -408,10 +408,12 @@ function DatabaseConsoleParameterFields(props: Readonly<{ targetKey: string; mod
   const sql = useDatabaseConsoleParameters(props.targetKey, props.mode);
   return (
     <>
-      {sql.parameterSlots.map(({ slots, statementIndex }) => (
+      {sql.parameterSlots.length > 1 ? <ContentInset><ConsoleParametersLead /></ContentInset> : null}
+      {sql.parameterSlots.map(({ slots, statementIndex, place }) => (
         <ConsoleParameters
           key={statementIndex}
           slots={slots}
+          statement={place}
           inputs={sql.readStatementInputs(statementIndex, slots)}
           onChange={(inputs) => sql.setStatementInputs(statementIndex, inputs)}
         />
@@ -440,9 +442,9 @@ export function DatabaseConsole({ targetKey, oneTimeOrigin, databaseActions, acc
   if (flow && (flow.targetKey !== targetKey || flow.queryKey !== queryKey)) {
     setFlow(null);
   } else if (flow?.kind === 'save') {
-    return <SaveQueryFlow targetKey={targetKey} savedQuery={savedQuery} onClose={close} onSaved={(query, sql, retryTeam) => {
+    return <SaveQueryFlow targetKey={targetKey} savedQuery={savedQuery} onClose={close} onSaved={(query, sql, from, retryTeam) => {
+      if (!savedQuery.adoptSaved(query, sql, from)) return;
       setFlow(retryTeam ? { kind: 'share', targetKey, queryKey: savedQueryRowKey(query), retryTeam } : null);
-      savedQuery.adoptSaved(query, sql);
     }} />;
   } else if (flow?.kind === 'share' && saved) {
     return <ShareSavedQuery query={saved} team={flow.retryTeam} step={flow.retryTeam !== undefined} onDone={close} onCancel={close} />;
@@ -489,6 +491,9 @@ function DatabaseConsoleBody(props: Readonly<{
   const recoverWriteAccess = error?.sentAsWrite === true && isDatabaseWritePolicyRefusal(error.code);
   const access = useDatabaseAccess(props.targetKey,
     recoverWriteAccess && 'environment' in descriptor.target && Boolean(host?.renderEnvironmentAccessSettings));
+  // An edited statement's missing value is found here, a saved question's by the Action that holds its defaults.
+  const valueMissing = error?.code === 'database_saved_query_parameter_missing'
+    || error?.code === 'invalid_parameters' && error.message === 'missing_parameter_value';
   const errorMessage = readModeRefusal
     ? error?.sentAsAnalyze
       ? translate('plugins.database.console.analyzeReadOnly', 'Analyze runs read-only.')
@@ -499,10 +504,10 @@ function DatabaseConsoleBody(props: Readonly<{
       ? translate('plugins.database.console.ownTransaction', 'The Console runs every statement in a transaction of its own, so this one can’t run here.')
     : refusedReason === 'incomplete_sql_input'
       ? translate('plugins.database.console.incompleteSql', 'This SQL isn’t complete. Look for an open quote or comment.')
+    : valueMissing
+      ? translate('plugins.database.console.parameterMissing', 'Fill in every value first, or choose NULL for an empty one.')
     : error?.code === 'invalid_parameters'
-      ? error.message === 'missing_parameter_value'
-        ? translate('plugins.database.console.parameterMissing', 'Fill in every value first, or choose NULL for an empty one.')
-        : translate('plugins.database.console.parameterMismatch', 'A value doesn’t fit the type chosen for it.')
+      ? translate('plugins.database.console.parameterMismatch', 'A value doesn’t fit the type chosen for it.')
     // The answer was lost: a read changed nothing, a write may have. The cause itself stays in the details.
     : error?.outcomeUnknown ? error.sentAsWrite
       ? translate('plugins.database.failure.database_outcome_unknown',
@@ -685,9 +690,11 @@ function DatabaseConsoleBody(props: Readonly<{
           {stacked ? (props.accessStatus ? (
             <Row gap="small" align="center" wrap>{modeControl}{props.accessStatus}</Row>
           ) : modeControl) : null}
-          {folded ? <>{stacked ? null : history}{savedQueryMenu.body}</> : null}
+          {folded && !stacked ? history : null}
         </ContentInset>
       ) : null}
+      {/* The View form keeps its place when the navigation bar takes the header actions. */}
+      {savedQueryMenu.body}
       {/* A blur can publish pending SQL during a Run press. Keep parameter changes inside the editor pane so they cannot move the toolbar under the pointer. */}
       <Stack gap="medium" style={EDITOR_PANE_STYLE}>
         <DatabaseConsoleEditor targetKey={props.targetKey} error={sql.error} />
@@ -729,7 +736,7 @@ function DatabaseConsoleBody(props: Readonly<{
                 : translate('plugins.database.console.stopped', 'Stopped.')}
             />
           </ContentInset>
-        ) : writeSetup ?? readRecovery.render({ size: 'pane', retryLabel: translate('plugins.database.console.dismiss', 'Dismiss') }) ?? (sql.error?.refusal ? (
+        ) : writeSetup ?? readRecovery.render({ size: 'pane', retryLabel: translate('plugins.database.console.dismiss', 'Dismiss') }) ?? (sql.error?.refusal && !valueMissing ? (
           <Stack gap="xsmall">
             <Action.Failure execution={sql.error.refusal} />
             <ContentInset><Text tone="secondary" value={translate('plugins.database.console.nothingChanged', 'Nothing was changed.')} /></ContentInset>

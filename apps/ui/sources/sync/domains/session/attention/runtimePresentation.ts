@@ -40,6 +40,7 @@ export type UiSessionManagedWakeFacts = Readonly<{
 export function readUiSessionAwarenessWorkStatus(input: Readonly<{
     awareness: SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts;
     settled?: boolean;
+    describeArchivedStop?: boolean;
 }>): ReturnType<typeof readSessionAwarenessWorkStatusV1> {
     const status = readSessionAwarenessWorkStatusV1(input);
     const wake = input.awareness.managedWakeProjection;
@@ -213,8 +214,7 @@ export function toAwarenessRuntimeInput(input: SessionRuntimePresentationInput) 
  * that has no other closing path — nothing else can ever write the result of a call whose process
  * exited.
  *
- * One owner, because "gone since when" is the precondition of every such retirement and the
- * instant itself is the bound: a consumer must not retire evidence that is newer than it.
+ * What this means for the work the runtime owned is decided by `readSessionOwnWorkEnd`.
  */
 export function readSessionRuntimeLostSinceMs(
     input: Pick<SessionRuntimePresentationInput, 'active' | 'presence' | 'archivedAt' | 'activeAt'>,
@@ -225,8 +225,6 @@ export function readSessionRuntimeLostSinceMs(
         nowMs,
     }).lostSinceMs;
 }
-
-export { isSessionOwnedActivityUnobserved } from '@happier-dev/session-core/transcript';
 
 export function projectUiSessionRuntimeAwareness(
     input: SessionRuntimePresentationInput,

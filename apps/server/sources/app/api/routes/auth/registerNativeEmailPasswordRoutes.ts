@@ -1,4 +1,5 @@
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
+import { readRequestedKeyChallengeAudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { createNativeEmailProvisionContinuationV1, NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NativeEmailPasswordPreloginRequestV1Schema, NativeEmailPasswordPreloginResponseV1Schema, NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, NativeEmailPasswordLoginRequestV1Schema, NativeEmailPasswordLoginResponseV1Schema, NativeEmailPasswordErrorResponseV1Schema, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1, NativeEmailPasswordUnlockRequestV1Schema, NativeEmailPasswordUnlockResponseV1Schema, NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NativeEmailPasswordProvisionRequestV1Schema, NativeEmailPasswordProvisionResponseV1Schema, NativeEmailPasswordProvisionErrorResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { decodePasswordCredentialFieldV1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import type { Fastify } from "../../types";
@@ -418,6 +419,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
         try {
             const result = await unlockNativeE2eePassword({
                 email: request.body.email, authKey: decodePasswordCredentialFieldV1(request.body.authKey), env: requestHomeEnv,
+                requestedAudienceOrigin: readRequestedKeyChallengeAudienceOrigin(request.query),
                 credentialTarget,
                 admitInTx: async (tx) => await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
                     env: requestHomeEnv,

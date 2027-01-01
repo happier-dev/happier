@@ -13,6 +13,58 @@ import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { prepareCanvasEditCandidate } from './designProposalActions.js';
 
 describe('inline Design scene', () => {
+
+    it('accepts a path-like Source ID when someone files a Design from the UI', async () => {
+        const { designActions } = await import('./designActions.js');
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const written: unknown[] = [];
+        const context = { services: { actions: { execute: async (id: string, input: unknown) => {
+            if (id !== 'artifact.create') throw new Error(`Unexpected Action: ${id}`);
+            written.push(input);
+            return { artifactId: 'new-design', revision };
+        } } } };
+        const action = designActions[DESIGN_ACTION_IDS.create];
+        const input = {
+            title: 'Filed design', projectKey: 'existing-project', projectSourceId: '/private/owner/project',
+        };
+        await action.run(input, context as unknown as import('@happier-dev/plugin-sdk').PluginAccountActionContext);
+
+        expect(written).toEqual([expect.objectContaining({
+            header: { title: 'Filed design', kind: 'design_work.v1' },
+            filing: { projectKey: 'existing-project', projectSourceId: '/private/owner/project' },
+        })]);
+    });
+
+    it('duplicates a retained Design into its Project without putting the Project into the copy\'s header', async () => {
+        const { designActions } = await import('./designActions.js');
+        const { ArtifactActionInputSchemasV1 } = await import('@happier-dev/plugin-sdk/resources');
+        const artifactId = 'filed-design';
+        const revision = { headerVersion: 1, bodyVersion: 2 };
+        const work = DesignWorkV1Schema.parse({
+            v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [],
+        });
+        let copied: ReturnType<typeof ArtifactActionInputSchemasV1['artifact.create']['parse']> | undefined;
+        const context = {
+            signal: new AbortController().signal,
+            accountScope: { serverId: 'home', accountId: 'owner' },
+            services: { actions: { async execute(action: string, input: unknown) {
+                if (action === 'artifact.get') {
+                    expect(input).toMatchObject({ artifactId, revision: { bodyVersion: 2 } });
+                    return { artifact: { artifactId, access: 'owner', revision, body: JSON.stringify(work),
+                        header: { kind: work.kind }, provenance: { projectKey: 'private-project', projectSourceId: 'private-source' } } };
+                }
+                if (action === 'projects.sources.read') return { ok: true, source: { id: 'private-source' } };
+                if (action !== 'artifact.create') throw new Error(`Unexpected Action: ${action}`);
+                copied = ArtifactActionInputSchemasV1['artifact.create'].parse(input);
+                return { artifactId: 'copy' };
+            } } },
+        };
+        await designActions[DESIGN_ACTION_IDS.duplicate].run({ ref: { serverId: 'home', artifactId }, title: 'Copy', revision },
+            context as unknown as import('@happier-dev/plugin-sdk').PluginAccountActionContext);
+        expect(copied?.header).toEqual({ kind: work.kind, title: 'Copy' });
+        expect(copied).toMatchObject({ body: JSON.stringify(work), filing: { projectKey: 'private-project', projectSourceId: 'private-source' } });
+    });
+
     it.each([
         DESIGN_ACTION_IDS.restore, DESIGN_ACTION_IDS.attach, DESIGN_ACTION_IDS.previewPublish, DESIGN_ACTION_IDS.mixApply,
         DESIGN_ACTION_IDS.mixHandoff, DESIGN_ACTION_IDS.builtPrepareRepo,
@@ -217,6 +269,7 @@ export function testDesignActionsOnFreshHome(fixture: {
         };
         expect(initial).toMatchObject({ artifactId: expect.any(String), revision: { bodyVersion: 1 } });
         const ref = { serverId, artifactId: initial.artifactId };
+        expect(await call(ids.list, {})).toMatchObject({ items: [{ artifactId: initial.artifactId, filing: { projectKey } }] });
         expect(await call(ids.read, { ref })).toMatchObject({ breakpoints: [1440, 390] });
         expect(await call(ids.updateSettings, { breakpoints: [1072, 448] })).toMatchObject({ preferences: { breakpoints: [1072, 448] } });
         expect(await call(ids.read, { ref })).toMatchObject({ breakpoints: [1072, 448] });

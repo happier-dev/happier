@@ -858,6 +858,22 @@ describe('Claude menu ownership', () => {
     expect(state.visibleDialogSelection?.options[0]?.label).toBe('Resume from summary (recommended)');
   });
 
+  it('retains the focused permission choice when a wrapped scope label exceeds one terminal row', () => {
+    const firstLine = 'Yes, and always allow access to /repo/project';
+    const continuation = '9b-953f-6dd6020347ba/scratchpad/xterm-work/permission/project from this project';
+    const state = parseClaudeScreenState([
+      '────────────────────', ' Bash command', ' Do you want to proceed?',
+      ' ❯ 1. Yes', `   2. ${firstLine}`, `      ${continuation}`,
+      '   3. Yes, and switch to auto mode · auto mode handles these prompts for you', '   4. No',
+      '', ' Esc to cancel · Tab to amend',
+    ].join('\n'), { cursor: { x: 1, y: 3 } });
+
+    expect(state.permissionPromptVisible).toBe(true);
+    expect(state.visibleDialogSelection?.options.find(({ focused }) => focused)?.shortcut).toBe('1');
+    expect(state.visibleDialogSelection?.options[1]?.label).toBe(`${firstLine} ${continuation}`);
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
+  });
+
   it.each([undefined, { x: 2, y: 7 }, { x: 9, y: 8 }])('ignores a full transcript quote above the active composer (cursor %j)', (cursor) => {
     const rows = [
       '● Claude showed this menu:', '  Switch model?', '  ❯ 1. Yes, switch', '    2. No, go back',

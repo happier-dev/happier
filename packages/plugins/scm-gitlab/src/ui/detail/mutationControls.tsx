@@ -133,8 +133,9 @@ const ACTION_BY_WRITE = Object.freeze({
 type SettledWriteV1 = Readonly<{ tone: TextTone; title: string; detail?: string }>;
 
 function describeWriteFailure(failure: TriageSourceFailureV1, title: string, text: PluginTranslate): string {
-  return [describeTriageSourceFailureV1(failure, title, text),
-    `${text('plugins.gitlab.ui.mutations.failure.code', 'Code')}: ${failure.code}`,
+  const reason = describeTriageSourceFailureV1(failure, title, text);
+  // The code is the only reason left when no sentence names one; beside a sentence it helps nobody.
+  return [reason === title ? `${text('plugins.gitlab.ui.mutations.failure.code', 'Code')}: ${failure.code}` : reason,
     ...(failure.detail === undefined ? [] : [failure.detail])].join('\n');
 }
 
@@ -372,6 +373,15 @@ function projectSettledWrite(
   }
 }
 
+type GitlabWriteControlProps = Readonly<{
+  write: GitlabWriteIdV1;
+  input: GitlabWriteInputV1 | null;
+  label: string;
+  labelKey?: string;
+  variant: 'primary' | 'secondary';
+  onDiscussionConfirmed?: (discussion: GitlabConfirmedDiscussionV1) => void;
+}>;
+
 function SettledWriteBanner({
   settled,
 }: Readonly<{ settled: SettledWriteV1 | null }>): React.ReactElement | null {
@@ -386,7 +396,10 @@ function SettledWriteBanner({
 }
 
 /**
- * One write control: a button, and the fact its last press settled on.
+ * One write: its button, and the fact its last press settled on.
+ *
+ * The two are handed out apart because buttons may share a line and a notice may not: beside a
+ * button it keeps its one-line width and runs, with the next button, past a phone's edge.
  *
  * It takes a payload that already exists. A write whose input cannot be built is
  * not mounted as a dead button here — the panel withholds it and says why —
@@ -395,21 +408,14 @@ function SettledWriteBanner({
  * Each write is its own component, so mounting one conditionally changes no other
  * control's hook order.
  */
-function GitlabWriteControl({
+function useGitlabWriteControl({
   write,
   input,
   label,
   labelKey,
   variant,
   onDiscussionConfirmed,
-}: Readonly<{
-  write: GitlabWriteIdV1;
-  input: GitlabWriteInputV1 | null;
-  label: string;
-  labelKey?: string;
-  variant: 'primary' | 'secondary';
-  onDiscussionConfirmed?: (discussion: GitlabConfirmedDiscussionV1) => void;
-}>): React.ReactElement {
+}: GitlabWriteControlProps): Readonly<{ control: React.ReactElement; feedback: React.ReactElement }> {
   const text = usePluginTranslation();
   const [controllerExecution, setControllerExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
   const completePostMutation = useTriagePostMutationCompletion();
@@ -432,21 +438,30 @@ function GitlabWriteControl({
 
   const outcome = projectGitlabWriteOutcomeV1(write, controllerExecution);
 
+  return {
+    control: (
+      <Action.Control
+        title={label}
+        {...(labelKey === undefined ? {} : { titleKey: labelKey })}
+        variant={variant}
+        disabled={input === null}
+        action={ACTION_BY_WRITE[write]}
+        controller={run}
+      />
+    ),
+    feedback: outcome?.kind === 'rejected'
+      ? <Action.Failure execution={outcome.execution} />
+      : <SettledWriteBanner settled={projectSettledWrite(write, outcome, text)} />,
+  };
+}
+
+/** One write on its own line, its notice beneath it. */
+function GitlabWriteControl(props: GitlabWriteControlProps): React.ReactElement {
+  const { control, feedback } = useGitlabWriteControl(props);
   return (
     <Stack gap="small">
-      <Row gap="small">
-        <Action.Control
-          title={label}
-          {...(labelKey === undefined ? {} : { titleKey: labelKey })}
-          variant={variant}
-          disabled={input === null}
-          action={ACTION_BY_WRITE[write]}
-          controller={run}
-        />
-      </Row>
-      {outcome?.kind === 'rejected'
-        ? <Action.Failure execution={outcome.execution} />
-        : <SettledWriteBanner settled={projectSettledWrite(write, outcome, text)} />}
+      <Row gap="small">{control}</Row>
+      {feedback}
     </Stack>
   );
 }
@@ -511,6 +526,10 @@ function NamedDeltaControls({ input, kind }: Readonly<{
     ? 'reviewerChange'
     : kind === 'assignees' ? 'issueAssign' : 'issueLabel';
   const vocabulary = DELTA_CONTROL_VOCABULARY[kind];
+  const add = useGitlabWriteControl({ write, input: build('add'), variant: 'secondary',
+    label: text(vocabulary.addKey, vocabulary.addLabel), labelKey: vocabulary.addKey });
+  const remove = useGitlabWriteControl({ write, input: build('remove'), variant: 'secondary',
+    label: text(vocabulary.removeKey, vocabulary.removeLabel), labelKey: vocabulary.removeKey });
   return (
     <Stack gap="small">
       <TextField
@@ -518,23 +537,12 @@ function NamedDeltaControls({ input, kind }: Readonly<{
         value={value}
         onChange={setValue}
       />
-      <Row gap="small">
-        {(['add', 'remove'] as const).map((operation) => {
-          const built = build(operation);
-          return (
-            <GitlabWriteControl
-              key={operation}
-              write={write}
-              input={built}
-              label={operation === 'add'
-                ? text(vocabulary.addKey, vocabulary.addLabel)
-                : text(vocabulary.removeKey, vocabulary.removeLabel)}
-              labelKey={operation === 'add' ? vocabulary.addKey : vocabulary.removeKey}
-              variant="secondary"
-            />
-          );
-        })}
+      <Row gap="small" wrap>
+        {add.control}
+        {remove.control}
       </Row>
+      {add.feedback}
+      {remove.feedback}
     </Stack>
   );
 }

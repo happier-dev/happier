@@ -154,8 +154,7 @@ describe('createLocalVoiceAdapter', () => {
     await adapter.interrupt({ sessionId: 's1' });
     expect(localVoiceSpeechOutputBoundary.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
     await adapter.bargeIn?.({ sessionId: 's1' });
-    expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening' });
-    await adapter.stop({ sessionId: 's1' });
     expect(adapter.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+    expect(localVoiceSpeechOutputBoundary.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
   });
 });

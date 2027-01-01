@@ -83,6 +83,8 @@ test('Gate integration shell derives selected scripts from manifests and preserv
   // Use the real workspace discovery and package-label owners; pnpm is the process boundary.
   fs.cpSync(path.join(repoRoot, 'scripts'), path.join(workspace, 'scripts'), { recursive: true, filter: (source) => !source.includes('node_modules') });
   fs.cpSync(path.join(repoRoot, 'apps/stack/scripts/utils'), path.join(workspace, 'apps/stack/scripts/utils'), { recursive: true });
+  const releaseRingCatalog = 'packages/release-runtime/releaseRings.cjs';
+  write(workspace, releaseRingCatalog, fs.readFileSync(path.join(repoRoot, releaseRingCatalog)));
   write(workspace, 'package.json', '{}');
   write(workspace, 'pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n');
   for (const name of ['server', 'cli', 'ui', 'stack']) {
@@ -394,6 +396,12 @@ test('a failed workspace build still publishes source inputs for unit gates', (t
   const restored = runShellStep(restore, consumer, runnerTemp, { RESTORE_STARTED_SECONDS: '0' });
   assert.equal(restored.status, 0, restored.stderr);
   assert.equal(fs.readFileSync(path.join(consumer, 'packages/iroh-native/native/iroh.node'), 'utf8'), 'native-output');
+});
+
+test('Stack installs CLI and UI tooling before its suites prepare their own build inputs', () => {
+  const workflow = yaml.load(fs.readFileSync(path.join(workflowsDir, 'tests.yml'), 'utf8'));
+  const install = workflow.jobs.stack.steps.find((step) => step.uses === './.github/actions/install-pnpm-dependencies');
+  assert.equal(install?.env?.HAPPIER_INSTALL_SCOPE, 'cli,ui');
 });
 
 test('the Gate reuses package outputs only inside one build epoch and saves them on a branch key miss', (t) => {

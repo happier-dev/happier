@@ -235,7 +235,9 @@ export function resolveActionSettingsTargetPolicyInput(params: ApplyActionSettin
         // Ask first stays too where the default question can be dropped: by a button of the App, a step of the person's own Workflow, or a key with Approve.
         const keepsAskFirst = value === 'ask_first' && (surface === 'ui' || surface === 'agent' || surface === 'plugin'
             || surface === 'api' || surface === 'mcp');
-        if (!keepsAskFirst && inheritedPolicy.spokenDefault === undefined && (value === 'ask_first') === inheritedPolicy.approvalRequiredByPolicy
+        // Allowed stays for a Session's Agent: it answers the question a person's own Ask me would put, which the inherited answer doesn't.
+        const keepsAllowed = value === 'allowed' && surface === 'agent' && !profilePreview;
+        if (!keepsAskFirst && !keepsAllowed && inheritedPolicy.spokenDefault === undefined && (value === 'ask_first') === inheritedPolicy.approvalRequiredByPolicy
             && inheritedPolicy.approvalAskedForInput !== true) value = 'default';
     }
     const target = resolveActionSettingsTargetDefinition(params);

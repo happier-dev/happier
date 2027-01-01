@@ -1,4 +1,11 @@
+import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { AdmittedAgentAccountSettingsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { UsageLimitRecoveryAdmissionV1Schema } from '@happier-dev/protocol/teams/managedDefaults';
 import { z } from 'zod/mini';
+import { ActionRequiredAuthoritySchema } from '@happier-dev/protocol/actions/metadata';
+import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/agentStartSessionCallerV1';
+import { TaskResourceAddressV1Schema } from '@happier-dev/protocol/todos/taskResourceAddressV1';
+import { HeldExecutionRunAgentSchema } from '@/subprocess/supervision/sessionHolder';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SessionUpdatePostInputV1Schema, type WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { AgentIsolationMemberNativeIdentitySchema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
@@ -9,13 +16,16 @@ import { BackendTargetRefSchema } from '@happier-dev/protocol/backends/targets/b
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ExecutionRunClassSchema, ExecutionRunIntentSchema, ExecutionRunIoModeSchema, ExecutionRunRetentionPolicySchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { ExecutionRunDisplaySchema, ExecutionRunHostLaunchOriginSchema, ExecutionRunResumeHandleSchema, ExecutionRunVoiceAgentIntentInputV1Schema, readExecutionRunStartedByV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ExecutionRunStatusSchema, ExecutionRunInputTurnV1Schema, ExecutionRunErrorSchema, ExecutionRunPermissionAttentionSchema, ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStatusSchema, ExecutionRunInputTurnV1Schema, ExecutionRunErrorSchema, ExecutionRunPermissionAttentionSchema, ExecutionRunPublicStateSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
+import { LaunchProfileRevisionV1Schema } from '@happier-dev/protocol/profiles/launchProfileRevisionSchemaV1';
 import { RunSecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { SessionFollowSourceTurnV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import type { ExecutionRunState } from './executionRunTypes';
 import { hasRestingExecutionRunInputTurn } from './publicState';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
@@ -42,6 +52,18 @@ export function readRetainedExecutionRunStarter(run: ExecutionRunState | undefin
     });
 }
 
+const SavedDelegatedRunTaskAdmissionSchema = z.strictObject({
+  taskId: TaskResourceAddressV1Schema.shape.taskId,
+  actionCaller: asHostProtocolZod(AgentStartSessionCallerV1Schema),
+  actionRequestAttributionV1: ActionRequestAttributionV1Schema,
+  surface: z.enum(['agent', 'mcp']),
+  authority: z.optional(ActionRequiredAuthoritySchema),
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
+  causalPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
+});
+export type SavedDelegatedRunTaskAdmission = z.infer<typeof SavedDelegatedRunTaskAdmissionSchema>;
+
 /** Private lifecycle custody, independent of the daemon's disposable visibility marker. */
 const RetainedRunStateSchema = z.strictObject({
   promoted: z.optional(z.boolean()),
@@ -54,16 +76,18 @@ const RetainedRunStateSchema = z.strictObject({
   admittedAccountId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   admittedWithoutAccount: z.optional(z.literal('session_receipt')),
   installedReviewCustody: z.optional(z.literal('refused')),
+  attachedReviewUsesRunSignIns: z.optional(z.boolean()),
   sessionId: z.nullable(z.string().check(z.minLength(1))), depth: z.number().check(z.int(), z.nonnegative()),
   nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)),
   intent: ExecutionRunIntentSchema, roleId: z.optional(z.string()), launchProfileId: z.optional(z.string()),
+  launchProfileRevision: z.optional(LaunchProfileRevisionV1Schema),
   profileId: z.optional(z.nullable(z.string())), profileSourceCustody: z.optional(z.nullable(PluginSourceCustodyV1Schema)),
   backendTarget: BackendTargetRefSchema, backendId: z.string().check(z.minLength(1)), instructions: z.string(),
   authoredInstructions: z.optional(z.string()),
   authoredWorkingFolder: z.optional(z.literal(true)),
   authoredConnectedServiceIds: z.optional(z.array(z.string())),
   intentInput: z.optional(z.unknown()), display: z.optional(ExecutionRunDisplaySchema),
-  permissionMode: z.string().check(z.minLength(1)), workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  permissionMode: z.string().check(z.minLength(1)), workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   retentionPolicy: ExecutionRunRetentionPolicySchema, runClass: ExecutionRunClassSchema, ioMode: ExecutionRunIoModeSchema,
@@ -72,12 +96,14 @@ const RetainedRunStateSchema = z.strictObject({
   effectiveEngine: z.optional(z.strictObject({ agentId: z.string().check(z.minLength(1)), modelId: z.optional(z.string()) })),
   effortOptionId: z.optional(z.string().check(z.minLength(1))),
   launch: z.optional(z.strictObject({
+    agentAccountSettings: z.optional(AdmittedAgentAccountSettingsV1Schema),
     projectRef: z.optional(QualifiedProjectKeyV1Schema),
     projectSourceRef: z.optional(ProjectSourcesReadInputV1Schema),
     runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
     reviewOutputSelection: z.optional(z.nullable(ReviewOutputSelectionSchema)),
     codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
     nativeSandbox: SessionOwnerCompatibilityViewV1Schema.shape.nativeSandbox,
+    usageLimitRecoveryPreference: z.optional(UsageLimitRecoveryAdmissionV1Schema),
     ...AgentSessionToolPolicyShapeV1,
     selectionSource: z.optional(z.enum(['explicit', 'inherited', 'independent', 'retained'])),
     modelSelectionSource: z.optional(AgentSessionModelSelectionSourceV1Schema),
@@ -85,8 +111,10 @@ const RetainedRunStateSchema = z.strictObject({
     cwd: z.optional(z.string()), capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema), acpSessionModeId: z.optional(z.string()),
     runtimeDescriptorV1: z.optional(PortableRuntimeDescriptorV1Schema), launchOrigin: z.optional(ExecutionRunHostLaunchOriginSchema),
     tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
+    quietReport: ExecutionRunStartResponseSchema.shape.quietReport,
     actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
     workPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
+    workLimitedBySender: z.optional(z.literal(true)),
     modelId: z.optional(z.string()), modelSelection: z.optional(PersonalSessionModelRefSchema),
     teamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
     sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),
@@ -102,6 +130,7 @@ const RetainedRunStateSchema = z.strictObject({
   reviewWorkPreparedCwd: z.optional(z.string().check(z.minLength(1))),
   reviewWorkMember: z.optional(AgentIsolationMemberNativeIdentitySchema),
   terminalOccurrenceId: z.optional(z.string().check(z.minLength(1))),
+  savedTaskAdmission: z.optional(SavedDelegatedRunTaskAdmissionSchema),
   ownedVendorSessionId: z.optional(z.string().check(z.minLength(1))),
   attention: z.optional(ExecutionRunPermissionAttentionSchema),
   turnInFlight: ExecutionRunPublicStateSchema.shape.turnInFlight,
@@ -137,16 +166,32 @@ const RetainedRunStateSchema = z.strictObject({
   })),
 });
 
+const RetainedStartedSessionSchema = z.strictObject({
+  initialInputLocalId: z.optional(asHostProtocolZod(PendingLocalIdSchema)),
+  sessionId: z.string().check(z.minLength(1)),
+  requestLocalId: z.optional(asHostProtocolZod(PendingLocalIdSchema)),
+  actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  causalPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
+  sourceTurn: z.optional(asHostProtocolZod(SessionFollowSourceTurnV1Schema)),
+  delivered: z.optional(z.literal(true)),
+});
+export type RetainedStartedSession = z.infer<typeof RetainedStartedSessionSchema>;
+
 export const RetainedExecutionRunRecordSchema = z.strictObject({
+  /** A child that this computer started on behalf of this Run. Kept only in sealed local state. */
+  startedSessions: z.optional(z.array(RetainedStartedSessionSchema)),
   /** Home identity owning the attached Session in this installation-wide store. */
   sessionHomeId: z.optional(z.string().check(z.minLength(1))),
   // A retired host leaves its resting checkpoint without a process owner.
   ownerPid: z.nullable(z.number().check(z.int(), z.positive())), ownerProcessStartTimeMs: z.optional(z.number().check(z.int(), z.nonnegative())),
+  heldAgents: z.optional(z.array(HeldExecutionRunAgentSchema)),
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionV1Schema),
   /** Original signed admission for requester hints after host loss; sealed with the private record. */
   executionAuthorizationToken: z.optional(z.string().check(z.minLength(1))),
   guestWorkKey: z.optional(z.string().check(z.base64())),
   state: RetainedRunStateSchema,
+  resultRecipientSessionId: z.optional(z.string().check(z.minLength(1))),
+  resultReturnedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Stable identity for redelivery if recovery is interrupted after the loss commit. */
   terminalEventId: z.optional(z.string().check(z.minLength(1))),
 });
@@ -155,10 +200,12 @@ export type RetainedExecutionRunRecord = z.infer<typeof RetainedExecutionRunReco
 export function projectRetainedExecutionRunState(run: ExecutionRunState): RetainedExecutionRunRecord['state'] {
   // Materialized auth, transient registrations, Account settings and turn authority
   // are deliberately not restart inputs. Resume re-resolves current material.
+  // Keep the admitted Task context. Each host binds its own settlement callback.
   const { runtimeSettings: _settings, requesterWorkAttributionV1: _attribution, projectSetup: _setup,
-    executionAuthorization: _authorization, guestWorkKey: _guestWorkKey, scmComparisonOperations: _comparisonOperations,
+    executionAuthorization: _authorization, retainedExecutionAuthorizationToken: _retainedAuthorization,
+    guestWorkKey: _guestWorkKey, scmComparisonOperations: _comparisonOperations,
     actionInvocation: _invocation, requesterReviewPorts: _reviewPorts, workflowUsage: _workflowUsage,
-    broughtStartContent, launch, ...state } = run;
+    settleSavedTask: _settleTask, broughtStartContent, launch, ...state } = run;
   const { connectedServicesRegistration: _registration, connectedServicesSelectionAgent: _agent, ...selection } = launch ?? {};
   // Keep the omission notice for a resume on a host that lacks the opened content.
   const omissions = new Set(state.startContentOmissions);

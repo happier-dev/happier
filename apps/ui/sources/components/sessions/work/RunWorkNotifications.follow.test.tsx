@@ -50,12 +50,13 @@ async function setup(source: Extract<OtherFollowSourceRefV1, { kind: 'execution_
     const writes: unknown[] = [];
     let once: PersonalRunFollowOnceV1[] = [];
     let onceDeliveries: PersonalRunFollowOnceOccurrenceV1[] = [];
+    let policy: OtherAccountFollowV1['policy'] = { preset: 'quiet' };
     let persistent = true;
     let additionalFollows: readonly OtherAccountFollowV1[] = [];
     let failWrite = false;
     let writeGate: Promise<void> | undefined;
     const follow = () => OtherAccountFollowV1Schema.parse({ source, following: true, persistent,
-        policy: { preset: 'quiet' }, once, onceDeliveries });
+        policy, once, onceDeliveries });
     const listPath = new URL(resolveSessionFollowActionRequest('follow.list', { receiver: { kind: 'account' }, direction: 'following' }).path,
         home.serverUrl).pathname;
     network.setHttpResponder(async (input, init) => {
@@ -70,7 +71,10 @@ async function setup(source: Extract<OtherFollowSourceRefV1, { kind: 'execution_
             if (failWrite) return Response.json({ error: 'source_unavailable' }, { status: 503 });
             const cleared = !!body && typeof body === 'object' && 'clearOnceDeliveries' in body && body.clearOnceDeliveries === true;
             const chosen = !!body && typeof body === 'object' && 'once' in body && Array.isArray(body.once) ? body.once : undefined;
-            if (!chosen && !cleared) throw new Error('Expected one-shot-only mutation');
+            if (body && typeof body === 'object' && 'policy' in body) {
+                policy = OtherAccountFollowV1Schema.parse({ ...follow(), policy: body.policy }).policy;
+            }
+            if (!chosen && !cleared) throw new Error('Expected a one-shot or receipt mutation');
             if (chosen) once = OtherAccountFollowV1Schema.parse({ source, following: true, persistent: true,
                 policy: { preset: 'quiet' }, once: chosen }).once ?? [];
             if (cleared) onceDeliveries = [];
@@ -134,9 +138,23 @@ describe('Run Notify me through personal Follow', () => {
                 && !(request.method === 'GET' && request.path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1))).toEqual([]);
     });
 
+    it('can cancel a previously armed one-time detached needs-you notice', async () => {
+        const source = { kind: 'execution_run', machineId: 'machine-one', runId: 'legacy-needs-you' } as const;
+        const owner = await setup(source);
+        owner.oneShotOnly();
+        owner.setOnce([{ kind: 'first_needs_you' }, { kind: 'run_settled' }]);
+        const screen = await renderScreen(<RunWorkNotifications source={source} serverId={owner.home.id} />);
+        const attention = 'notify-run-needs_attention-switch:legacy-needs-you';
+        await vi.waitFor(() => expect(screen.findByTestId(attention)?.props.value).toBe(true));
+        await setNotification(screen, source.runId, false, 'needs_attention');
+        expect(owner.follow().once).toEqual([{ kind: 'run_settled' }]);
+        expect(owner.follow().persistent).toBe(false);
+        expect(screen.findByTestId('notify-run-terminal-switch:legacy-needs-you')?.props.value).toBe(true);
+    });
+
     it.each([
         { kind: 'workflow_run', runId: 'independent' },
-        { kind: 'execution_run', machineId: 'machine-one', runId: 'independent' },
+        { kind: 'execution_run', sessionId: 'source-session', runId: 'independent' },
     ] as const)('keeps $kind terminal and needs-you intents independent', async source => {
         const owner = await setup(source);
         const screen = await renderScreen(<RunWorkNotifications source={source} serverId={owner.home.id} />);

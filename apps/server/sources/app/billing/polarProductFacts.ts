@@ -1,5 +1,6 @@
 import type { AccountPlanRenewalTargetV1, PlanIntervalV1, PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
-import { BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
+import { BACKUP_VAULT_TIER_IDS, readBackupVaultConfig, resolveBackupVaultTierByProductId, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
+import type { VoicePacksConfigRead } from '@/app/voice/voicePacksConfig';
 import { isMonthlyBillingPeriod, isPolarAccountPlanInterval, LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarOrder, PolarSubscription } from './polarClient';
 
@@ -43,6 +44,45 @@ export function listMappedPolarAccountPlanProducts(config: PlansConfigV1 | null)
         }
     }
     return [...products.values()];
+}
+
+export type PolarPlanRefusal = Readonly<{ status: 'none' }>
+    | Readonly<{ status: 'ambiguous' }>
+    | Readonly<{ status: 'unrecognized' }>;
+
+export function selectPolarAccountPlanSubscription(
+    subscriptions: readonly PolarSubscription[],
+    config: PlansConfigV1,
+    env: NodeJS.ProcessEnv,
+    voice: VoicePacksConfigRead,
+    status?: 'canceled',
+): PolarPlanRefusal | Readonly<{ status: 'single'; subscription: PolarSubscription }> {
+    const planProducts = new Set(listMappedPolarAccountPlanProducts(config).map(({ productId }) => productId));
+    const vault = readBackupVaultConfig(env);
+    const otherProducts = new Set([
+        config.teams?.polarProductId,
+        config.supporter?.polarProductIds?.once,
+        config.supporter?.polarProductIds?.monthly,
+        config.alwaysOn?.managedServers.polarProductId,
+        config.alwaysOn?.serverMonitors.polarProductId,
+        ...(voice.ok ? voice.config?.packs.map(pack => pack.polarProductId) ?? [] : []),
+        ...(vault.ok ? vault.config?.tiers.flatMap(tier => [tier.polarProductId, ...(tier.legacyPolarProductIds ?? [])]) ?? [] : []),
+    ]);
+    const matches: PolarSubscription[] = [];
+    for (const subscription of subscriptions) {
+        if (status ? subscription.status !== status : !LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) continue;
+        const productId = subscription.product_id;
+        if (!productId) return { status: 'unrecognized' };
+        if (planProducts.has(productId) || (!otherProducts.has(productId)
+            && readPolarAccountPlanFacts(subscription, config.plans)?.interval === 'year')) {
+            matches.push(subscription);
+        } else if (!otherProducts.has(productId)) {
+            return { status: 'unrecognized' };
+        }
+    }
+    const [match, duplicate] = matches;
+    if (duplicate) return { status: 'ambiguous' };
+    return match ? { status: 'single', subscription: match } : { status: 'none' };
 }
 
 export function isPolarTeamProduct(product: PolarSubscription['product']): boolean {

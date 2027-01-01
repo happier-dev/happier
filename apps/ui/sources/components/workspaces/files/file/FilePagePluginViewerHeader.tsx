@@ -46,6 +46,8 @@ export function FilePagePluginViewerHeader(
     workspaceRefId?: string | null;
     targetKind?: 'session' | 'project';
     activityFact?: React.ReactNode;
+    /** One line under the header. */
+    notice?: React.ReactNode;
     viewerChoiceMenu?: PluginDetailsViewerChoiceModel;
     head?: PluginSurfaceHostedFileHead;
     /** Text files: leave the viewer for the built-in editor. */
@@ -53,6 +55,7 @@ export function FilePagePluginViewerHeader(
     onRevealInFilesTree?: (path: string) => void;
     readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
     watchOpenedEdition?: (listener: () => void) => () => void;
+    inspectDeckForSave?: boolean;
     onOpenLatest?: () => void;
     renderPage?: (chrome: Readonly<{
       header: (editors: readonly FilePageConnectedEditorReview[], savedInEditorAt?: number | null) => React.ReactNode;
@@ -63,6 +66,8 @@ export function FilePagePluginViewerHeader(
 ) {
   const hasCachedContent = React.useSyncExternalStore(props.watchOpenedEdition ?? watchNothing,
     () => props.readOpenedEdition?.() != null, () => false);
+  const pictureMayRemain = React.useSyncExternalStore(props.watchOpenedEdition ?? watchNothing,
+    () => props.readOpenedEdition?.()?.previousPictureMayRemain === true, () => false);
   const reachability = useCheckoutReachability(props.scope);
   const accountScope = useActiveServerAccountScope(
     props.scope.serverId ?? null,
@@ -115,6 +120,7 @@ export function FilePagePluginViewerHeader(
     machineReachable,
     unavailableReason,
     readOpenedEdition: props.readOpenedEdition,
+    watchOpenedEdition: props.inspectDeckForSave ? props.watchOpenedEdition : undefined,
     onOpenLatest: props.onOpenLatest,
     sourceFacts: typeof sizeBytes === 'number' ? formatFilePageBytes(sizeBytes) : '',
   });
@@ -126,7 +132,7 @@ export function FilePagePluginViewerHeader(
   const header = (connectedEditors: readonly FilePageConnectedEditorReview[], savedInEditorAt: number | null = null) => <FilePagePluginHeaderChrome
     machineMenuAction={machineMenuAction}
     {...props} sizeBytes={sizeBytes} connectedEditors={connectedEditors} savedInEditorAt={savedInEditorAt} share={share} edit={requestEdit} size={size}
-    machineReachable={machineReachable} unavailableReason={unavailableReason} hasCachedContent={hasCachedContent} fileDetails={fileDetails} />;
+    machineReachable={machineReachable} unavailableReason={unavailableReason} hasCachedContent={hasCachedContent} fileDetails={fileDetails} pictureMayRemain={pictureMayRemain} />;
   return props.renderPage
     ? <PluginMachineExecutionChipFitContext.Provider value={machineChipFit}>
         {props.renderPage({ header, download: () => { void share.download?.(); }, readCopyToChange: share.readCopyToChange })}
@@ -145,6 +151,7 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
   unavailableReason: string;
   hasCachedContent: boolean;
   fileDetails: ReturnType<typeof useFilePageDetailsActions>;
+  pictureMayRemain: boolean;
 }>) {
   const { share, size, machineReachable, unavailableReason, fileDetails } = props;
   const head = React.useSyncExternalStore(props.head?.subscribe ?? watchNothing, props.head?.read ?? readNoHead, readNoHead);
@@ -179,7 +186,8 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
       originalFile: share.originalFile,
     },
     size === 'phone' ? 'phone' : 'page',
-    { details: fileDetails, downloadBusy: share.busy, hostedHead, connectedEditors: props.connectedEditors },
+    { details: fileDetails, downloadBusy: share.busy, hostedHead, connectedEditors: props.connectedEditors,
+      ...(props.pictureMayRemain ? { takeAwayNote: t('files.pane.page.previousPictureMayRemain') } : {}) },
   ), ...viewerMenu]);
   const fileName = props.filePath.split('/').pop() ?? props.filePath;
   const attribution = useFilePageAttribution({
@@ -195,6 +203,7 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
       breadcrumbRoot={props.breadcrumbRoot}
       onOpenFolder={props.onOpenFolder ?? props.onRevealInFilesTree}
       activityFact={props.activityFact}
+      notice={props.notice}
       summaryFacts={
         typeof props.sizeBytes === 'number'
           ? [formatFilePageBytes(props.sizeBytes)]

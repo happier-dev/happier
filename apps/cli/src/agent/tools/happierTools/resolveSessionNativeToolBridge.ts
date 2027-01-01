@@ -1,5 +1,5 @@
 import { MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS } from '@happier-dev/protocol/prompts/isMemoryRecallGuidanceSupported';
-import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+import { normalizeActionsSettingsV1, isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveEffectiveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/effectiveCodingPromptBehaviorV1';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { SESSION_TASKS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -13,7 +13,6 @@ import { z } from 'zod/mini';
 import { bindContextualActionToolInput, projectSessionBoundActionToolInputSchema } from './actionToolContext';
 import { isBuiltInHappierToolAdmitted, listBuiltInHappierTools } from './listBuiltInHappierTools';
 import { createSessionActionSettingsView, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveActionsSettingsWithEnvironmentOverride } from '@/settings/actionsSettings';
 import { projectMcpToolInputJsonSchema } from '@/mcp/server/projectMcpToolInputJsonSchema';
 import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from '@/mcp/server/projectComputeToolExposure';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
@@ -118,7 +117,7 @@ export function isSessionAgentToolAvailable(params: Readonly<{
 }>): boolean {
   return isSessionAgentToolAvailableWithSettings({
     ...params,
-    actionsSettings: resolveActionsSettingsWithEnvironmentOverride(params.accountSettings),
+    actionsSettings: normalizeActionsSettingsV1(params.accountSettings.actionsSettingsV1),
   });
 }
 
@@ -148,7 +147,7 @@ export function resolveSessionNativeToolDescriptors(params: Readonly<{
   /** Exact external Action tools admitted by the daemon catalog owner. */
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>): readonly AgentSessionNativeToolDescriptor[] {
-  const provider = params.actionsSettingsProvider ?? { getActionsSettings: () => resolveActionsSettingsWithEnvironmentOverride(params.accountSettings) };
+  const provider = params.actionsSettingsProvider ?? { getActionsSettings: () => normalizeActionsSettingsV1(params.accountSettings.actionsSettingsV1) };
   const behavior = params.codingPromptBehavior === undefined ? resolveEffectiveCodingPromptBehaviorV1({
     settings: params.accountSettings,
     profileId: params.profileId ?? null,

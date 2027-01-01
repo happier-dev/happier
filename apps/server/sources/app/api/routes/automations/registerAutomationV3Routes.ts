@@ -1,8 +1,17 @@
+import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
+import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import {
+    START_HOME_VIEW_CHECK_RESPONSE_HTTP_PATH_V1, StartHomeViewCheckResponseInputV1Schema, StartHomeViewCheckResponseResultV1Schema,
+} from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { startHomeViewCheckResponse } from '@/app/automations/automationEventAdmissionService';
+import { registerSharedChartCheckConsentRoutes } from './registerSharedChartCheckConsentRoutes';
 import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { removeUnusedManagedRepositoryWebhook, type DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { admitManagedRepositoryWebhookSaves, settleManagedWebhookSaves } from "@/app/plugins/webhooks/settleManagedRepositoryWebhookSaves";
 import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
+import { AUTOMATION_SHARED_CHART_CHECKS_PATH_V1, AutomationSharedChartChecksRequestV1Schema,
+    AutomationSharedChartChecksResponseV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH, AutomationV3MissedIssueEvidenceResponseSchema, AutomationV3RunMoveRequestSchema, AutomationV3RunUndoSkipRequestSchema,
     AutomationRunNowBodyV1Schema, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { hasActiveDeploymentControllerAssignment } from '@/app/deployments/deploymentControllerService';
@@ -13,22 +22,42 @@ import { AUTOMATION_PREFERRED_SLOT_PATH_V1, AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2
 import { previewAutomationSchedule, previewPreferredAutomationSlot } from '@/app/automations/automationSchedulePreview';
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import {
+    AUTOMATION_V3_SCHEDULE_SPENDING_USAGE_PATH, AutomationV3ScheduleSpendingUsageNotFoundSchema,
+    AutomationV3ScheduleSpendingUsageParamsSchema, AutomationV3ScheduleSpendingUsageQuerySchema,
+} from '@happier-dev/protocol/automations/automationApiV3';
+import {
+    readWorkSpendingLimitMeasuredTotalV1, resolveMonthlyWorkSpendingLimitPeriodV1,
+    WorkflowScheduleSpendingAmountV1Schema, workSpendingLimitMeasureV1,
+} from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, AutomationTriggerWithdrawalResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY, AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER, AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER, AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationExecutionRunLifecycleReportRequestSchema, AutomationExecutionRunLifecycleSourcesResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema, AutomationTriggerSuccessorRequestSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type Fastify } from "../../types";
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { runHostedDataViewCheckNow } from '@/app/automations/runHostedDataViewCheckNow';
+import { createRequestAbortSignal } from "../../utils/createRequestAbortSignal";
 import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
-import { failUninitializedWorkflowRunForPrivateRefusal, getWorkflowRun, readAutomationLastRunAtById } from '@/app/workflows/workflowRunService';
+import { failUninitializedWorkflowRunForPrivateRefusal, getWorkflowRun, readAutomationLastRunAtById, readStandaloneWorkflowSpendingUsageInTx } from '@/app/workflows/workflowRunService';
 import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { loadAutomationScheduleOccurrences } from '@/app/automations/automationScheduleOccurrenceProjection';
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
 import { db } from "@/storage/db";
+import {
+    AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED,
+    AUTOMATION_SHARED_CHART_CHECK_NOTICE_HTTP_PATH,
+    AutomationV3WorkerSharedChartCheckNoticeRequestSchema,
+    automationSharedChartCheckNoticeHttpPath,
+} from '@happier-dev/protocol/automations/automationApiV3';
+import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { readAdmittedChartCheckArtifactId } from '@/app/automations/automationRunPresetPlacement';
+import { tellSharedChartCheckRecipients } from '@/app/automations/sharedChartCheckNotices';
+import { workflowRunHeldByMachineWhere } from '@/app/workflows/workflowRunHeldByMachine';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { automationRunV3ListItemSelect } from '@/app/automations/automationPersistenceSelect';
 import { isAutomationCauseRow } from '@/app/automations/automationRunCauseCodec';
@@ -58,7 +87,9 @@ import {
     hasPendingAutomationBackfill,
     listAutomationRuns,
     listAutomationDefinitionsPage,
+    hasVisibleWorkflowSpendingTriggerInTx,
     reconcileAutomationDefinition,
+    resolveAutomationTriggerSuccessor,
     runAutomationNow,
     setAutomationEnabled,
     updateAutomation,
@@ -96,7 +127,7 @@ import { loadAutomationEventStatusProjections } from "@/app/automations/automati
 import { listAutomationTriggerDispositionsInSnapshot, readAutomationMissedIssueEvidence } from "@/app/automations/automationTriggerDispositionStore";
 import { loadAutomationSessionLifecycleStatusProjections } from "@/app/automations/automationSessionLifecycleStatusProjection";
 import { AutomationStoredContentReadError } from "@/app/automations/automationStoredContentRead";
-import { readSharedWorkflowTriggerSummaries, readWorkflowTriggerSummaries } from '@/app/automations/automationSharedWorkflowSummaries';
+import { readSharedChartCheckSummaries, readSharedWorkflowTriggerSummaries, readWorkflowTriggerSummaries } from '@/app/automations/automationSharedWorkflowSummaries';
 import { AutomationEventWatcherCurrentnessError, AutomationValidationError } from "@/app/automations/automationValidation";
 import { AutomationEventCurrentnessError } from "@/app/automations/automationEventCurrentness";
 import { AutomationSessionLifecycleRegistrationValidationError } from "@/app/automations/automationSessionLifecycleRegistration";
@@ -112,7 +143,7 @@ import {
     retryBlockedAutomationReplyHandoff,
 } from "@/app/automations/automationReplyHandoffService";
 import type { AutomationListItem, AutomationPatchInput, AutomationRunItem } from "@/app/automations/automationTypes";
-import { isVerifiedPresentPersonRequest, requireNonMachinePresentUserSignIn, requirePresentUser } from "../../utils/requirePresentUser";
+import { PRESENT_USER_REQUIRED_ERROR, isVerifiedPresentPersonRequest, requireNonMachinePresentUserSignIn, requirePresentUser } from "../../utils/requirePresentUser";
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
@@ -263,7 +294,7 @@ const hostedWorkflowSiteQuery = { [AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY]: z.
 
 const AutomationDefinitionQueryRequestSchema = z.union([
     AutomationDefinitionListRequestSchema, AutomationDefinitionDetailsRequestSchema, AutomationSchedulePreviewRequestSchema,
-    AutomationTriggerEventDeclarationsRequestSchema, AutomationSavedHealthWatchersRequestV1Schema,
+    AutomationTriggerSuccessorRequestSchema, AutomationTriggerEventDeclarationsRequestSchema, AutomationSavedHealthWatchersRequestV1Schema,
 ]);
 
 const PROVISION_BROKER_UNAVAILABLE = 'automation_broker_unavailable' satisfies WorkflowOperationErrorCodeV1;
@@ -322,6 +353,14 @@ export function registerAutomationV3Routes(
     workerPublisherDependencies: AutomationWorkerPublisherDependencies = DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
     runApp: Fastify = app,
 ): void {
+    app.get(AUTOMATION_SHARED_CHART_CHECKS_PATH_V1, {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: { querystring: AutomationSharedChartChecksRequestV1Schema, response: { 200: AutomationSharedChartChecksResponseV1Schema } },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        return readSharedChartCheckSummaries({ accountId: request.userId, artifactId: request.query.artifactId,
+            authentication: sessionAccessAuthenticationFromTeamOperation(readTeamOperationAuthenticationFromRequest(request)) });
+    });
     registerHostedDataViewInvalidationRoute(app);
     registerHostedDataViewRemovalRoute(app);
     // The Home only passes it on. A person's App keeps the first one it saw, because this answer could name another reader.
@@ -355,6 +394,9 @@ export function registerAutomationV3Routes(
             }
             if ('proposedSchedule' in query) {
                 return previewAutomationSchedule(query.proposedSchedule, new Date(), undefined, includeUpcomingOccurrences);
+            }
+            if ('successorTriggerId' in query) {
+                return { triggerId: await resolveAutomationTriggerSuccessor(accountId, query.successorTriggerId) };
             }
             if ('triggerEventDeclarations' in query) return await readAutomationTriggerEventDeclarations(accountId, query);
             if (!('details' in query) && query.workflowSummaries === true) {
@@ -773,6 +815,19 @@ export function registerAutomationV3Routes(
         }
     });
 
+    registerSharedChartCheckConsentRoutes(app);
+
+    app.post(START_HOME_VIEW_CHECK_RESPONSE_HTTP_PATH_V1, {
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+        schema: { params: AutomationTriggerReferenceV1Schema, body: StartHomeViewCheckResponseInputV1Schema,
+            response: { 200: StartHomeViewCheckResponseResultV1Schema, 403: AccountRouteAuthenticationForbiddenResponseSchema,
+                404: z.strictObject({ error: z.literal('check_response_not_found') }) } },
+    }, async (request, reply) => {
+        if (request.authOtherComputer) return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        const result = await startHomeViewCheckResponse({ accountId: request.userId, trigger: request.params, input: request.body });
+        return result === null ? reply.code(404).send({ error: 'check_response_not_found' }) : reply.code(200).send(result);
+    });
+
     app.post("/v3/automations/:id/triggers", {
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
@@ -1032,7 +1087,18 @@ export function registerAutomationV3Routes(
         },
     }, async (request, reply) => {
         try {
-            const rental = request.body?.brokerRental;
+            const body = request.body;
+            if (body?.hostedCheckPress && body.checkTriggerId !== undefined) {
+                if (!isVerifiedPresentPersonRequest(request)) return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+                const result = await runHostedDataViewCheckNow({
+                    accountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request),
+                    automationId: request.params.id, checkTriggerId: body.checkTriggerId,
+                    job: body.hostedCheckPress, signal: createRequestAbortSignal(reply),
+                });
+                if (!result.ok) return reply.code(result.status).send({ error: result.errorCode });
+                return reply.send({ run: toAutomationRunV3ListApiDto(result.run) } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
+            }
+            const rental = body?.brokerRental;
             if (rental) {
                 if (!isVerifiedPresentPersonRequest(request)) return reply.code(409).send({ error: 'automation_rearm_required' });
                 // The pressed Workflow admission already consumed the signed rental. Read its exact receipt.
@@ -1313,6 +1379,49 @@ export function registerAutomationV3Routes(
         return claim;
     });
 
+    runApp.post(AUTOMATION_SHARED_CHART_CHECK_NOTICE_HTTP_PATH, {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ runId: z.string().check(z.minLength(1)) }),
+            body: AutomationV3WorkerSharedChartCheckNoticeRequestSchema,
+        },
+    }, async (request, reply) => {
+        const { runId } = request.params;
+        const { attempt, machineId, kind } = request.body;
+        const publisher = await resolveWorkflowAutomationWorkerPublisher({
+            dependencies: workerPublisherDependencies,
+            accountId: request.userId, request, runId, machineId,
+            path: automationSharedChartCheckNoticeHttpPath(runId),
+            purpose: 'shared_chart_notice',
+        });
+        if (!publisher) return reply.code(401).send(null);
+
+        const run = await db.automationRun.findFirst({
+            where: {
+                ...workflowRunHeldByMachineWhere(publisher.machineId),
+                id: runId, accountId: request.userId, attempt, causeKind: 'trigger',
+                workflowCustodyState: 'pending', NOT: { state: 'claimed' },
+            },
+            select: { id: true, automationId: true, triggerId: true, causeScheduledFor: true,
+                causeOccurredAt: true, admittedPresetPlacement: true },
+        });
+        const expectedChartArtifactId = readAdmittedChartCheckArtifactId(run?.admittedPresetPlacement);
+        const occurredAt = run?.causeScheduledFor ?? run?.causeOccurredAt;
+        if (!run?.automationId || !run.triggerId || !expectedChartArtifactId || !occurredAt) {
+            return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
+        }
+        try {
+            await tellSharedChartCheckRecipients({
+                automationId: run.automationId, triggerId: run.triggerId, occurrenceId: run.id,
+                occurredAtMs: occurredAt.getTime(), expectedChartArtifactId, kind,
+            });
+            return { ok: true };
+        } catch {
+            request.log.warn({ runId, code: AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED }, 'Shared Chart Check notice failed');
+            return reply.code(503).send({ error: AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED });
+        }
+    });
+
     runApp.post("/v3/automations/runs/:runId/heartbeat", {
         preHandler: app.authenticate,
         schema: {
@@ -1453,14 +1562,14 @@ export function registerAutomationV3Routes(
         const body = request.body;
         const admission = request.restrictedMachineRunAdmission;
         const restricted = admission?.publisher;
-        if (restricted && body.errorCode) {
+        if (restricted && body.errorCode && body.spendingLimitPausedUntil === undefined) {
             const settled = await failUninitializedWorkflowRunForPrivateRefusal({ restrictedMachine: true, errorCode: body.errorCode, terminalState: body.terminalState,
                 ...(admission?.pressedRun?.kind === 'kept_start' ? { keptStart: true } : {}),
                 accountId: request.userId, runId: request.params.runId, machineId: restricted.machineId,
                 installationId: restricted.machineInstallationId, attempt: body.attempt, accountCurrentness: body.accountCurrentness });
             return settled ? reply.code(204).send() : reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
         }
-        const publisher = await resolveAutomationRunWorkerPublisher({
+        const publisher = restricted ?? await resolveAutomationRunWorkerPublisher({
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
             request,
@@ -1489,8 +1598,12 @@ export function registerAutomationV3Routes(
                 errorCode: body.errorCode ?? null,
                 errorDetailEnvelope: body.errorDetailEnvelope ?? null,
                 ...(body.terminalState !== undefined ? { terminalState: body.terminalState } : {}),
+                ...(body.spendingLimitPausedUntil === undefined ? {} : { spendingLimitDisposition: {
+                    pausedUntil: body.spendingLimitPausedUntil, installationId: publisher.machineInstallationId,
+                } }),
             });
             if (!run) return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
+            if (restricted) return reply.code(204).send();
             return reply.send({
                 run: await toCurrentAutomationRunListDto(request.userId, run),
             } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
@@ -1535,8 +1648,11 @@ export function registerAutomationV3Routes(
                 case "machine_reach_denied":
                     return reply.code(403).send({ error: result.error, details: result.details });
                 case "target_unavailable":
-                    return reply.code(422).send({ error: result.error, ...("details" in result ? {
-                        details: result.details, message: "This computer does not have a checkout for this Project. Choose another computer or add the checkout and try again.",
+                    return reply.code(422).send({ error: result.error, ...("details" in result && result.details ? {
+                        details: result.details,
+                        ...(result.details.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 ? {
+                            message: "This computer does not have a checkout for this Project. Choose another computer or add the checkout and try again.",
+                        } : {}),
                     } : {}) });
                 default:
                     return reply.code(409).send({ error: result.error });
@@ -1623,6 +1739,28 @@ export function registerAutomationV3Routes(
             return await readAutomationKeptConversationRecipientInTx(tx, target);
         });
         return context ?? reply.code(404).send({ error: "automation_trigger_recipient_unavailable" });
+    });
+
+    app.get(AUTOMATION_V3_SCHEDULE_SPENDING_USAGE_PATH, {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: {
+            params: AutomationV3ScheduleSpendingUsageParamsSchema,
+            querystring: AutomationV3ScheduleSpendingUsageQuerySchema,
+            response: {
+                200: WorkflowScheduleSpendingAmountV1Schema,
+                404: AutomationV3ScheduleSpendingUsageNotFoundSchema,
+            },
+        },
+    }, async (request, reply) => {
+        const scope = { accountId: request.userId, automationId: request.params.id, triggerId: request.params.triggerId };
+        const { basis, timeZoneOffsetMinutes } = request.query;
+        const dateRange = resolveMonthlyWorkSpendingLimitPeriodV1(timeZoneOffsetMinutes, Date.now());
+        const usage = await inReadSnapshot(async tx => {
+            if (!await hasVisibleWorkflowSpendingTriggerInTx(tx, scope)) return null;
+            return readStandaloneWorkflowSpendingUsageInTx(tx, { ...scope, dateRange });
+        }, { transactionClass: "workflow-scheduled-spending-usage" });
+        if (!usage) return reply.code(404).send({ error: "automation_schedule_not_found" });
+        return reply.header("Cache-Control", "no-store").send(readWorkSpendingLimitMeasuredTotalV1(usage, workSpendingLimitMeasureV1(basis)));
     });
 
     app.get("/v3/automations/:id", {

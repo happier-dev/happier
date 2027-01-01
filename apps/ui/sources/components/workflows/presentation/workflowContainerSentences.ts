@@ -5,6 +5,7 @@ import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflow
 import { t } from '@/text';
 
 import { formatWorkflowConditionSentence, resolveWorkflowConditionHeadline } from './workflowConditionPresentation';
+import { isWorkflowRoundCountUnlimited } from './workflowRunProgress';
 import { formatWorkflowFieldLabel, formatWorkflowValueReference } from './workflowValuePresentation';
 
 type LoopBlock = Extract<WorkflowBlock, Readonly<{ kind: 'loop' }>>;
@@ -44,16 +45,16 @@ export function formatWorkflowLoopSentence(draft: LoopContext, block: LoopBlock)
 /**
  * The round guard as a reader says it: a number, or the run input that supplies it, read by its
  * default when it has one ("At most 4 rounds") and otherwise by its title. A cleared field says
- * nothing while the validator asks for a number.
+ * nothing while the validator asks for a number, and neither does a loop without a limit.
  */
 export function formatWorkflowRoundLimit(draft: LoopContext, maxIterations: WorkflowMaxIterationsV1): string | null {
     if (typeof maxIterations !== 'number') {
         const input = draft.inputs?.find((candidate) => candidate.name === maxIterations.name);
-        if (typeof input?.default === 'number' && Number.isFinite(input.default)) return t('workflows.loop.atMostRounds', { count: input.default });
+        if (typeof input?.default === 'number' && Number.isFinite(input.default)) return isWorkflowRoundCountUnlimited(input.default) ? null : t('workflows.loop.atMostRounds', { count: input.default });
         const name = input === undefined ? maxIterations.name : formatWorkflowFieldLabel(input.name, workflowInputToFieldHint(input).title);
         return t('workflows.loop.atMostRoundsInput', { name });
     }
-    return Number.isFinite(maxIterations) ? t('workflows.loop.atMostRounds', { count: maxIterations }) : null;
+    return Number.isFinite(maxIterations) && !isWorkflowRoundCountUnlimited(maxIterations) ? t('workflows.loop.atMostRounds', { count: maxIterations }) : null;
 }
 
 /**

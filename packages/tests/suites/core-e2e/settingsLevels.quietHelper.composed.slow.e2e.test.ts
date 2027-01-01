@@ -51,14 +51,15 @@ async function act(execute: Execute, action: ActionId, input: unknown, sessionId
   return success(await execute(action, input, sessionId ? { defaultSessionId: sessionId } : undefined), action);
 }
 
-async function authorChoices(home: ProjectDaemonFixture, account: Account) {
+async function authorChoices(home: ProjectDaemonFixture, account: Account, homeOwner: Account = account) {
   const accountId = readAccountIdFromToken(account.credentials.token);
   if (!accountId) throw new Error('The Team owner Account has no identity');
-  expect((await home.claimHomeOwner(account)).result.status).toBe('claimed');
-  const scope = await account.withPersonActionClient(async execute => {
-    const { id: teamId } = TeamSummaryV1Schema.parse(await act(execute, TEAM_CREATE_ACTION_ID_V1, {
+  expect((await home.claimHomeOwner(homeOwner)).result.status).toBe('claimed');
+  const { id: teamId } = await homeOwner.withPersonActionClient(async execute =>
+    TeamSummaryV1Schema.parse(await act(execute, TEAM_CREATE_ACTION_ID_V1, {
       v: 1, name: 'Quiet helper Team', requestKey: randomUUID(), initialOwnerAccountId: accountId,
-    }));
+    })));
+  const scope = await account.withPersonActionClient(async execute => {
     expect(await act(execute, 'settings.set', {
       anchor, target: { kind: 'team', serverId: home.serverId, teamId }, value: { afterMinutes: 3 },
     })).toMatchObject({ value: { afterMinutes: 3 }, effective: { source: 'team' } });
@@ -397,6 +398,63 @@ it('uses the Team fixed quiet choice at real helper start and restores the membe
       ]);
       await finishHelper(execute, releasePath, firstSessionId, firstRunId, 'fixed');
       await finishHelper(execute, releasePath, secondSessionId, secondRunId, 'freed');
+    });
+  } finally {
+    await home.stop();
+  }
+});
+
+it('lets a Session Agent change Collect for a Team it manages and refuses the same change for a member', async () => {
+  const testDir = run.testDir('agent-collect-team-permission');
+  const home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction' });
+  try {
+    const homeOwner = await home.createAccount('agent-collect-home-owner');
+    const owner = await home.createAccount('agent-collect-owner');
+    const otherOwner = await home.createAccount('agent-collect-other-owner');
+    const ownerId = readAccountIdFromToken(owner.credentials.token);
+    const otherOwnerId = readAccountIdFromToken(otherOwner.credentials.token);
+    if (!ownerId || !otherOwnerId) throw new Error('The Team fixture Accounts have no identity');
+    const { projectContext, source } = await authorChoices(home, owner, homeOwner);
+    if (source.owner.kind !== 'team') throw new Error('The Project does not have a Team owner');
+    const teamId = source.owner.teamId;
+    const { id: memberTeam } = await homeOwner.withPersonActionClient(async execute =>
+      TeamSummaryV1Schema.parse(await act(execute, TEAM_CREATE_ACTION_ID_V1, {
+        v: 1, name: 'Team the requester cannot manage', requestKey: randomUUID(), initialOwnerAccountId: otherOwnerId,
+      })));
+    await otherOwner.withPersonActionClient(execute => act(execute, TEAM_MEMBER_ADD_ACTION_ID_V1, {
+      v: 1, teamId: memberTeam, accountId: ownerId, role: 'member', historyAccess: 'all_existing',
+    }));
+    const native = await createIsolatedFakeClaudeControlShim({
+      testDir, captureEnvironmentKeys: [], logFullStdin: true, scenario: 'settings-quiet-helper',
+    });
+    const machine = await home.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+    await owner.withPersonActionClient(async (execute, compose) => {
+      await act(execute, 'actions.policy.set', { actionId: 'settings.set', audience: 'agent', mode: 'allowed' });
+      await act(execute, 'actions.policy.set', { actionId: TEAM_POLICY_SET_ACTION_ID_V1, audience: 'agent', mode: 'allowed' });
+      const sessionId = await launchSession(execute, machine, { projectContext });
+      const set = (setting: string, teamId: string, afterMinutes: number | null) =>
+        runNativeSessionAction(compose, native.logPath, sessionId, 'settings.set', {
+          anchor: setting, target: { kind: 'team', serverId: home.serverId, teamId }, value: { afterMinutes },
+        });
+      const assertWrite = (response: Awaited<ReturnType<typeof set>>, afterMinutes: number | null) => {
+        if (!response.ok) {
+          const { errorCode, error, details } = response;
+          throw new Error(`Session Agent Team settings.set failure: ${JSON.stringify({ errorCode, error, details: details ?? null })}`);
+        }
+        expect(response.result).toMatchObject({ value: { afterMinutes } });
+      };
+      assertWrite(await set(anchor, teamId, 6), 6);
+      expect(await set(anchor, memberTeam, 5)).toMatchObject({ ok: false, errorCode: 'team_forbidden' });
+
+      const collect = 'coordination.sessionMessageCollect';
+      assertWrite(await set(collect, teamId, null), null);
+      expect(await set(collect, memberTeam, 5)).toMatchObject({ ok: false, errorCode: 'team_forbidden' });
+      expect(await execute('settings.get', { anchor: collect, target: { kind: 'team', serverId: home.serverId, teamId } }))
+        .toMatchObject({ ok: true, result: { value: { afterMinutes: null }, effective: { source: 'team' } } });
+
+      const target = { kind: 'home', serverId: home.serverId };
+      expect(await runNativeSessionAction(compose, native.logPath, sessionId, 'settings.get', { anchor: collect, target }))
+        .toMatchObject({ ok: true, result: { unset: true } });
     });
   } finally {
     await home.stop();

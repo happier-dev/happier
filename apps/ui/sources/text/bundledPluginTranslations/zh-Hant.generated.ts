@@ -122,6 +122,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "discord.automation.messageSource.setup.title": "監看 Discord 頻道",
   "forgeCi.annotations.more": "載入更多註解",
   "forgeCi.artifacts.more": "載入更多成品",
+  "forgeCi.failure.handoffNote": "代理程式會收到此摘要、步驟記錄和註解。",
   "forgeCi.jobs.more": "載入更多作業",
   "forgeCi.log.copyLoaded": "複製已載入的日誌",
   "forgeCi.log.jumpLoadedEnd": "跳至已載入日誌的結尾",
@@ -138,6 +139,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "forgeCi.state.refusedAs.machineLogin": "Happier 使用了這台電腦上的 {forge} CLI 登入：{login}。",
   "forgeCi.state.retry": "重試",
   "forgeCi.state.tryAgain": "再試一次",
+  "forgeCi.status.waiting": "等待中",
+  "forgeCi.status.waitingForYou": "等待你處理",
   "machineBoat.presentation.compute": "執行中的運算",
   "machineBoat.presentation.description": "託管於歐盟的沙盒",
   "machineBoat.presentation.kind": "沙盒",
@@ -639,6 +642,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analytics-views.actions.read-series": "查看資料檢視的資料數列",
   "plugins.analytics-views.actions.update": "更新資料檢視",
   "plugins.analytics-views.widget.description": "已儲存查詢在所選期間內的結果。",
+  "plugins.analyticsViews.category.direct": "直接造訪",
   "plugins.analyticsViews.page.asOf": "截至 {time}",
   "plugins.analyticsViews.page.askAgent": "詢問代理程式",
   "plugins.analyticsViews.page.askPrompt": "幫我看懂這個資料檢視。",
@@ -647,7 +651,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.choose": "從看板選擇資料檢視",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector 在另一台電腦上。",
   "plugins.analyticsViews.page.databaseQuery": "資料庫查詢",
-  "plugins.analyticsViews.page.databaseUnavailable": "此資料庫無法使用。請檢查其連線和所在機器，然後重試。",
   "plugins.analyticsViews.page.deprecatedQuery": "已淘汰的查詢",
   "plugins.analyticsViews.page.draftQuery": "草稿查詢",
   "plugins.analyticsViews.page.editChart": "編輯圖表",
@@ -1337,7 +1340,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.prWatch.mode.notifyDescription": "你會收到通知；不會喚醒代理。",
   "plugins.channels.prWatch.mode.off": "關閉",
   "plugins.channels.prWatch.mode.offDescription": "PR 保持連結；不關注任何內容。",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "同時封存工作階段",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "PR 合併後封存工作階段",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "僅在閒置且沒有事情等你處理時。封存可以復原。",
   "plugins.channels.prWatch.settings.defaultMode": "預設模式",
   "plugins.channels.prWatch.settings.defaultModeDescription": "被關注的 PR 變化時代理可以做什麼。每個工作階段都可以變更。分析、處理和自動修復可以恢復已封存的工作階段。",
@@ -2127,6 +2130,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.channelFile": "頻道檔案",
   "plugins.channels.text.channels": "頻道",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "提示重新讀取權威供應商連線清單的通知（不含內容）。",
+  "plugins.channels.text.conversationAnswerText": "回覆",
   "plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis": "在此電腦上接收訊息並傳送回覆。",
   "plugins.channels.text.createBinding": "連結對話",
   "plugins.channels.text.createChallenge": "建立配對碼",
@@ -2177,6 +2181,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.retryThisConversationPollQuestion": "重試此對話輪詢？",
   "plugins.channels.text.saveBindingState": "儲存",
   "plugins.channels.text.send": "傳送",
+  "plugins.channels.text.sendConversationAnswer": "向對話傳送回覆",
   "plugins.channels.text.setConversationBindingEnabledState": "開啟或關閉連結的對話",
   "plugins.channels.text.startConversation": "開始對話",
   "plugins.channels.text.startThisConversationQuestion": "開始此對話？",
@@ -2307,6 +2312,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.actions.connections.save-for-team": "為團隊儲存連線",
   "plugins.database.actions.connections.share-read-only": "以唯讀方式向團隊共用連線",
   "plugins.database.actions.connections.unshare": "停止向團隊共用連線",
+  "plugins.database.actions.queries.connection-placement": "查看已儲存查詢的連線所在的電腦",
   "plugins.database.actions.queries.delete": "刪除已儲存的查詢",
   "plugins.database.actions.queries.deprecate": "淘汰查詢修訂版本",
   "plugins.database.actions.queries.list": "列出已儲存的資料庫查詢",
@@ -2575,6 +2581,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.parameterType": "{placeholder} 的型別",
   "plugins.database.console.parameterValue": "{placeholder} 的值",
   "plugins.database.console.parametersLead": "參數 · 與陳述式分開傳送，不會貼入陳述式",
+  "plugins.database.console.parametersLine": "第 {line} 行",
   "plugins.database.console.partial": "顯示前 {count} 筆資料列",
   "plugins.database.console.read": "讀取",
   "plugins.database.console.readModeChooseWrite": "此陳述式會變更資料庫。選擇「寫入」即可執行。",
@@ -2632,6 +2639,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_connection_share_grant_unfinished": "連線已連結到儲存的密鑰。團隊存取權尚未設定完成。請再次分享以繼續。",
   "plugins.database.failure.database_connection_share_link_unfinished": "密鑰已儲存，但尚未連結到連線。請再次分享以繼續。",
   "plugins.database.failure.database_connection_unavailable": "資料庫連線無法使用，請確認資料庫正在執行且可存取後再試。",
+  "plugins.database.failure.database_connection_wrong_installation": "此連線儲存在這台電腦上的另一個 Happier CLI 安裝中。請使用原來的安裝，或重新儲存此連線。",
+  "plugins.database.failure.database_connection_wrong_machine": "此連線儲存在另一台電腦上。請選擇儲存此連線時使用的電腦。",
   "plugins.database.failure.database_editing_off": "此資料庫已關閉編輯，因此未做任何變更。",
   "plugins.database.failure.database_not_an_editor": "只有此資料庫的編輯者可以進行變更，因此未做任何變更。",
   "plugins.database.failure.database_outcome_unknown": "Workbench 無法確認結果，請檢查資料庫有哪些變更後再試。",
@@ -2981,6 +2990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.deprecate": "淘汰修訂版本 {revision}",
   "plugins.database.savedQuery.deprecated": "已淘汰",
   "plugins.database.savedQuery.draft": "草稿",
+  "plugins.database.savedQuery.earlierRevisions": "先前的修訂版本",
   "plugins.database.savedQuery.editDefaults": "編輯參數預設值",
   "plugins.database.savedQuery.editViewChart": "編輯圖表",
   "plugins.database.savedQuery.edited": "已編輯，尚未儲存",
@@ -3400,6 +3410,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.failure.design_preview_source_unavailable": "此預覽對應的設計已無法使用。",
   "plugins.design.failure.design_renderer_unavailable": "此機器無法轉譯設計。",
   "plugins.design.failure.design_repo_file_invalid": "無法讀取存放庫中的此設計檔案。",
+  "plugins.design.failure.design_repo_folder_taken": "此資料夾中已有設計。請選擇其他名稱。",
   "plugins.design.failure.design_source_approval_required": "請核准此要求以繼續。",
   "plugins.design.failure.design_source_unavailable": "所選圖片或資料夾在此機器上無法使用。",
   "plugins.design.failure.design_template_invalid_values": "這些列中有一個值無法使用。",
@@ -3532,6 +3543,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.1Page": "1 個頁面",
   "plugins.design.ui.1ParameterEveryFormatUpdates": "1 個參數 · 所有格式即時更新",
   "plugins.design.ui.1Person": "1 人",
+  "plugins.design.ui.1Picture": "1 張圖片",
   "plugins.design.ui.1PlacementInThisDesign": "此設計中有 1 處放置不是最新版本",
   "plugins.design.ui.1Reaction": "1 個回應",
   "plugins.design.ui.1Reference": "1 個參考",
@@ -3560,6 +3572,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.aUrlAnImageOr": "URL、圖片或應用程式視窗。你設定的工作階段會將其重建為可編輯的畫框。",
   "plugins.design.ui.aUrlImageOrApp": "將 URL、圖片或應用程式視窗重建為畫框",
   "plugins.design.ui.aaLarge": "AA 大字",
+  "plugins.design.ui.aboutTheOneTicked": "{name}，關於勾選的 1 張",
+  "plugins.design.ui.aboutThePhotos": "{name}，關於這些照片",
+  "plugins.design.ui.aboutTheTicked": "{name}，關於勾選的 {number} 張",
   "plugins.design.ui.accept": "接受",
   "plugins.design.ui.acceptTheModelLicenseIn": "移除背景前，請在「本機模型」中接受模型授權條款。",
   "plugins.design.ui.acceptingSavesRevision": "接受後將儲存版本 {value}",
@@ -3717,6 +3732,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.askTheAgentToAdd": "可以請代理新增，或連結設計系統。",
   "plugins.design.ui.askTheAgentToAdjust": "請代理調整周圍的版面配置，或解鎖 {name} 以進行變更。",
   "plugins.design.ui.askToUpdateIt": "請 {proposer} 更新",
+  "plugins.design.ui.asksYou": "{name} 問你",
   "plugins.design.ui.assetRoles": "素材角色",
   "plugins.design.ui.assets": "素材",
   "plugins.design.ui.attachedExpressions": "附加的貼圖和 GIF",
@@ -3877,7 +3893,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.commentByOn": "{someone} 對 {where} 的留言",
   "plugins.design.ui.commentModeChanged": "此項目的加密設定已變更。請重新開啟並新增留言，已輸入的文字會保留。",
   "plugins.design.ui.commentOnDesign": "對設計留言",
-  "plugins.design.ui.commentPostingNotConfirmed": "無法確認是否已發布。請再次點選「傳送」。你的訊息不會重複發布。",
+  "plugins.design.ui.commentPostingNotConfirmed": "無法確認是否已發布。請再次點選「{button}」。你的訊息不會重複發布。",
   "plugins.design.ui.commentShort": "留言",
   "plugins.design.ui.commentThread": "留言串",
   "plugins.design.ui.comments": "留言",
@@ -4068,6 +4084,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.editAltText": "編輯替代文字",
   "plugins.design.ui.editCss": "編輯 CSS",
   "plugins.design.ui.editFilters": "編輯濾鏡",
+  "plugins.design.ui.editPhotos": "編輯",
   "plugins.design.ui.editRow": "編輯第 {value} 列",
   "plugins.design.ui.editStrippedPreview": "編輯精簡預覽",
   "plugins.design.ui.editStrippedPreviewFor": "編輯 {file} 的精簡預覽",
@@ -4202,6 +4219,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.gifUnavailable": " · GIF 無法使用",
   "plugins.design.ui.giveAgentsInASense": "讓 {name} 中的代理更有品味",
   "plugins.design.ui.goesOntoThePage": "直接出現在你的頁面上。無需發布。",
+  "plugins.design.ui.goesToAgentInThisSession": "傳送給此工作階段中的 {agent} 以及共用它的所有人。不會要求新設計。",
   "plugins.design.ui.goesToThisSessionAnd": "傳送到此工作階段以及共用它的所有人。不會要求新設計。",
   "plugins.design.ui.goesWithNextRelease": "隨你的下一次發布上線。",
   "plugins.design.ui.googleFontsByName": "依名稱使用 Google Fonts",
@@ -4393,6 +4411,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.lines": "線條",
   "plugins.design.ui.linkADesignSystemTo": "連結設計系統即可用其色彩權杖填滿。",
   "plugins.design.ui.linkCards": "連結卡片",
+  "plugins.design.ui.linkHasYourQuestion": "有連結的人能看到你的問題。回答會出現在這裡的照片上。",
   "plugins.design.ui.linkedDesignWorks": "連結的設計作品",
   "plugins.design.ui.linkedFromTheImageStays": "連結自 {name}。圖片保留在 {name2} 上，作者標示會隨圖片一起顯示。",
   "plugins.design.ui.linkedTo": "已連結到 {title} · {name} {width}",
@@ -4464,6 +4483,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.moreRowsNeedAFix": "還有 {count} 列需要修正。",
   "plugins.design.ui.moreSpacious": "更寬鬆",
   "plugins.design.ui.moreVariants": "更多變體",
+  "plugins.design.ui.moreWaysToStart": "更多開始方式",
   "plugins.design.ui.moreWorkIsAvailable": "還有更多作品。",
   "plugins.design.ui.moveDown": "下移",
   "plugins.design.ui.moveToAnotherProject": "移到其他專案或取消連結",
@@ -4574,6 +4594,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.onExtract": "擷取時讀取",
   "plugins.design.ui.onThisHome": "此 Home 上的",
   "plugins.design.ui.oneFrameShownAtDesktop": "一個畫框，以桌面和手機寬度顯示",
+  "plugins.design.ui.onePhotoIsGone": "有 1 張照片已不在這裡",
   "plugins.design.ui.oneReferenceNeedsYou": "有一個參考需要你處理",
   "plugins.design.ui.oneResponsiveFrameReadyTo": "一個響應式畫框，可立即開始繪製",
   "plugins.design.ui.oneSlide": "一張投影片",
@@ -4662,13 +4683,21 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.pdfIsRenderedOnA": "PDF 會在具有受管理 Chromium 的已連線機器上轉譯。",
   "plugins.design.ui.pencil": "鉛筆",
   "plugins.design.ui.people": "{count} 人",
+  "plugins.design.ui.peopleHaveYourQuestion": "{name} 已收到你的問題。回答會出現在這裡的照片上。",
+  "plugins.design.ui.personHasThePhotos": "{name} 現在可以查看照片。回答會出現在這裡的照片上。",
+  "plugins.design.ui.personHasYourQuestion": "{name} 已收到你的問題。回答會出現在這裡的照片上。",
   "plugins.design.ui.phone": "手機",
+  "plugins.design.ui.photoTicked": "{title}，已勾選",
   "plugins.design.ui.photos": "相片",
   "plugins.design.ui.photos2": "相片",
+  "plugins.design.ui.photosAreGone": "有 {count} 張照片已不在這裡",
+  "plugins.design.ui.photosAreShared": "有連結的人現在可以查看照片。他們寫的內容會出現在這裡。",
+  "plugins.design.ui.photosNumberWords": "2,3,4,5,6,7,8,9,10",
   "plugins.design.ui.pickOneDesignSystemTo": "請選擇一個要新增的設計系統。",
   "plugins.design.ui.pickOneWindowToRead": "請選擇一個要讀取的視窗。",
   "plugins.design.ui.pickPartsFromAtLeast": "請從至少兩個變體中選擇部分進行混合。",
   "plugins.design.ui.pickingAGoogleFamilyAdds": "選擇 Google 字型系列會將其加入此設計。",
+  "plugins.design.ui.pictures": "{count} 張圖片",
   "plugins.design.ui.pinToLeftRail": "釘選到左側欄",
   "plugins.design.ui.pinToRightRail": "釘選到右側欄",
   "plugins.design.ui.placedComponentsStayLinkedTo": "放置的元件會保持與其資料庫的連結。",
@@ -4947,6 +4976,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.selectionColors": "選取範圍的色彩",
   "plugins.design.ui.send": "傳送",
   "plugins.design.ui.sendThisThreadToThe": "將此留言串傳送給代理",
+  "plugins.design.ui.sendTo": "傳送給 {name}",
   "plugins.design.ui.sendToSocial": "傳送到 Social",
   "plugins.design.ui.sending": "正在傳送…",
   "plugins.design.ui.sendingToThisSession": "正在傳送到此工作階段…",
@@ -4988,8 +5018,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.showToGuests": "向訪客顯示",
   "plugins.design.ui.showTokensAs": "權杖顯示方式",
   "plugins.design.ui.showWhen": "顯示條件",
+  "plugins.design.ui.showWholePhoto": "顯示整張照片：{title}",
+  "plugins.design.ui.showsYou": "{name} 給你看",
   "plugins.design.ui.sideBySide": "並排",
   "plugins.design.ui.signInToAHome": "登入 Home 以使用 Design。",
+  "plugins.design.ui.signedInAnswer": "你已以 {reader} 的身分登入。你的回答會留在這些照片上，{name} 可以轉給別人。",
   "plugins.design.ui.single": "單一",
   "plugins.design.ui.singleOrBulk": "單一或批次",
   "plugins.design.ui.size": "大小",
@@ -5286,6 +5319,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.thisProjectCouldNotBe": "無法連線到此專案。請在其 Home 可用時再試一次。",
   "plugins.design.ui.thisProjectIsUnavailable": "此專案無法使用。",
   "plugins.design.ui.thisProjectsFiles": "此專案的檔案",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "此專案的團隊要求使用其登入方式登入。請在此裝置上登入後重新開啟。",
   "plugins.design.ui.thisReferenceCannotBeRead": "此處無法讀取此參考。",
   "plugins.design.ui.thisReferenceCouldNotBe": "無法讀取此參考。",
   "plugins.design.ui.thisRegistryCouldNotBe": "無法連線到此登錄庫。",
@@ -5317,6 +5351,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.token": "{name}權杖",
   "plugins.design.ui.token2": "權杖",
   "plugins.design.ui.tokenName": "權杖名稱",
+  "plugins.design.ui.tokenNameInUse": "此名稱已在使用中。",
   "plugins.design.ui.tokenUnused": "還沒有圖層使用它。",
   "plugins.design.ui.tokenUsedBy": "用於 {frames}中的 {layers}。變更後會重新上色。",
   "plugins.design.ui.tokenValue": "{name} 的值",
@@ -5431,8 +5466,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.window": "視窗",
   "plugins.design.ui.windowSeen": "已查看視窗",
   "plugins.design.ui.with": "{design}，含{parts}。",
+  "plugins.design.ui.withYourFillValues": "使用你填寫的值",
   "plugins.design.ui.work": "設計",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "來自你參與的所有專案和團隊的設計與設計系統。",
   "plugins.design.ui.wrap": "換行",
+  "plugins.design.ui.writeAboutThem": "寫點關於它們的內容",
   "plugins.design.ui.you": "你",
   "plugins.design.ui.youCanStillDecideOn": "你仍可以對此處列出的變更做決定。",
   "plugins.design.ui.youDoNotHaveEdit": "你沒有此設計作品的編輯權限。",
@@ -5442,6 +5480,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.youRefined": "你調整了 {title}",
   "plugins.design.ui.youStartedKeepImproving": "你開始了「持續改進」",
   "plugins.design.ui.youStoppedKeepImprovingDuring": "你在第 {value} 輪停止了「持續改進」",
+  "plugins.design.ui.yourAnswer": "你的回答",
   "plugins.design.ui.yourDesignIsUnchanged": "你的設計沒有變更。",
   "plugins.design.ui.yourDesignPreferencesCouldNot": "無法儲存你的 Design 偏好設定。",
   "plugins.design.ui.yourDesignSystemsCouldNot": "無法列出你的設計系統。",
@@ -5560,34 +5599,58 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.emptyDocument": "沒有可預覽的內容",
   "plugins.documentPreviews.epub": "EPUB",
   "plugins.documentPreviews.expand": "展開{name}",
+  "plugins.documentPreviews.find.close": "關閉尋找",
+  "plugins.documentPreviews.find.count": "第 {index} 個，共 {total} 個",
+  "plugins.documentPreviews.find.first": "顯示前 {total} 個相符項目",
+  "plugins.documentPreviews.find.matchCase": "區分大小寫",
+  "plugins.documentPreviews.find.matches": "{total} 個相符項目",
+  "plugins.documentPreviews.find.next": "下一個相符項目",
+  "plugins.documentPreviews.find.noMatches": "沒有相符項目",
+  "plugins.documentPreviews.find.options": "尋找選項",
+  "plugins.documentPreviews.find.previous": "上一個相符項目",
+  "plugins.documentPreviews.find.searching": "目前",
+  "plugins.documentPreviews.find.unavailable": "無法尋找",
+  "plugins.documentPreviews.find.workbook": "在活頁簿中尋找",
   "plugins.documentPreviews.handoff": "請使用檔案選單下載原始檔案。",
   "plugins.documentPreviews.limit": "已達到預覽上限",
   "plugins.documentPreviews.noChapters": "沒有章節",
   "plugins.documentPreviews.office.approvalCell": "儲存格",
   "plugins.documentPreviews.office.approvalDescription": "圖片說明",
   "plugins.documentPreviews.office.approvalFile": "檔案",
+  "plugins.documentPreviews.office.approvalHeading": "所在標題",
+  "plugins.documentPreviews.office.approvalKeptFile": "保存在 Happier 中的檔案",
   "plugins.documentPreviews.office.approvalNow": "目前的值",
+  "plugins.documentPreviews.office.approvalParagraph": "段落",
   "plugins.documentPreviews.office.approvalPicture": "新圖片",
-  "plugins.documentPreviews.office.approvalPlace": "位置",
+  "plugins.documentPreviews.office.approvalPictureNow": "投影片上的圖片",
+  "plugins.documentPreviews.office.approvalPictureSent": "隨此請求傳送的圖片",
+  "plugins.documentPreviews.office.approvalPlace": "位置說明",
   "plugins.documentPreviews.office.approvalReplaces": "取代",
+  "plugins.documentPreviews.office.approvalSheet": "工作表",
+  "plugins.documentPreviews.office.approvalSlide": "投影片",
   "plugins.documentPreviews.office.approvalText": "新文字",
   "plugins.documentPreviews.office.approvalValue": "新值",
   "plugins.documentPreviews.office.confirmEdit": "要在檔案中進行這項變更嗎？",
   "plugins.documentPreviews.office.edit": "變更 Office 檔案",
+  "plugins.documentPreviews.office.editHelp": "請提供檔案中的位置、每個新值或新文字，以及目前的內容：儲存格用「was」提供儲存的值，或「=」加公式；段落或投影片文字用位置的「text」提供。每次呼叫只變更一個工作表。操作中的段落和投影片從 1 開始計數。對於段落、投影片文字或圖片，請先讀取該位置，並將傳回的「operationPlace」原樣作為操作的位置。如果檔案已變更，請先重新讀取該位置。若要復原或重做先前的變更，請傳送位置和應有的值。保留、復原和重新套用由檢視檔案的人操作。",
   "plugins.documentPreviews.office.inspect": "讀取 Office 檔案",
   "plugins.documentPreviews.officePage.addToMessage": "加入訊息",
   "plugins.documentPreviews.officePage.allChanges": "{count} 處變更",
+  "plugins.documentPreviews.officePage.anotherPicture": "換一張圖片",
   "plugins.documentPreviews.officePage.answerFirst": "請先保留或復原上一次變更",
   "plugins.documentPreviews.officePage.applyAgain": "重新套用",
   "plugins.documentPreviews.officePage.before": "之前",
   "plugins.documentPreviews.officePage.cell": "{sheet}，{cell}",
   "plugins.documentPreviews.officePage.cells": "{sheet}，{from} 至 {to}",
   "plugins.documentPreviews.officePage.change": "變更",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "這次編輯之後，檔案又有變更。你看到的是它現在的樣子。",
   "plugins.documentPreviews.officePage.checkAgain": "重新檢查",
   "plugins.documentPreviews.officePage.clearSelection": "清除選取",
   "plugins.documentPreviews.officePage.copied": "已複製",
   "plugins.documentPreviews.officePage.copy": "複製",
   "plugins.documentPreviews.officePage.couldNotCheck": "無法確認變更是否在檔案中。",
+  "plugins.documentPreviews.officePage.croppedSame": "已裁切到相同位置。",
+  "plugins.documentPreviews.officePage.effectsGone": "先前圖片的效果不在這張圖片上。",
   "plugins.documentPreviews.officePage.empty": "空白",
   "plugins.documentPreviews.officePage.follows": "{name}現在是 {after}，原本是 {before}。",
   "plugins.documentPreviews.officePage.font": "這部電腦上沒有 {font}，因此以其他字型代替。",
@@ -5595,6 +5658,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fonts": "這部電腦上沒有 {fonts}，因此以其他字型代替。",
   "plugins.documentPreviews.officePage.fromBefore": "來自先前的圖片",
   "plugins.documentPreviews.officePage.fromDevice": "從此裝置",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "會開啟單獨的圖片視窗",
   "plugins.documentPreviews.officePage.fromFiles": "從「檔案」",
   "plugins.documentPreviews.officePage.isChanged": "此後有人變更了這個檔案，無法從這裡復原這項變更。",
   "plugins.documentPreviews.officePage.isOriginal": "檔案維持原樣，其中沒有這項變更。",
@@ -5603,31 +5667,46 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.keepAll": "全部保留",
   "plugins.documentPreviews.officePage.kept": "已保留",
   "plugins.documentPreviews.officePage.leaveIt": "維持原樣",
+  "plugins.documentPreviews.officePage.mayRemain": "先前的圖片可能仍在此檔案中。",
   "plugins.documentPreviews.officePage.moreRows": "還有 {count} 列",
+  "plugins.documentPreviews.officePage.newText": "投影片 {number} 上的新文字",
   "plugins.documentPreviews.officePage.newWords": "此段落的新文字",
+  "plugins.documentPreviews.officePage.newerNotShown": "無法顯示此檔案的最新版本。這是上一個版本。",
   "plugins.documentPreviews.officePage.next": "下一處變更",
+  "plugins.documentPreviews.officePage.noAnswer": "這台電腦沒有回應。",
   "plugins.documentPreviews.officePage.noMessage": "請先開啟工作階段，再將其加入訊息。",
   "plugins.documentPreviews.officePage.notAdded": "無法將其加入訊息。",
+  "plugins.documentPreviews.officePage.notCopied": "無法在此處複製。",
+  "plugins.documentPreviews.officePage.notSentYet": "變更暫時無法傳送。",
   "plugins.documentPreviews.officePage.notUndone": "沒有成功。檔案就是您在這裡看到的樣子。",
   "plugins.documentPreviews.officePage.ofChanges": "第 {number} 處，共 {count} 處變更",
   "plugins.documentPreviews.officePage.ok": "好",
   "plugins.documentPreviews.officePage.onSlide": "{slide}，「{text}」",
   "plugins.documentPreviews.officePage.ordinals": "一|二|三|四|五|六|七|八|九|十",
+  "plugins.documentPreviews.officePage.otherSlidesAsWere": "其他投影片保持原樣。",
   "plugins.documentPreviews.officePage.paragraph": "這一段",
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph}是新的",
   "plugins.documentPreviews.officePage.paragraphNth": "第{nth}段",
   "plugins.documentPreviews.officePage.paragraphNthUnder": "「{heading}」下的第{nth}段",
   "plugins.documentPreviews.officePage.paragraphUnder": "「{heading}」下的這一段",
   "plugins.documentPreviews.officePage.password": "此檔案有密碼",
+  "plugins.documentPreviews.officePage.pictureBefore": "先前的圖片",
+  "plugins.documentPreviews.officePage.pictureKind": "請選擇 PNG、JPEG 或 GIF 圖片。",
+  "plugins.documentPreviews.officePage.pictureNotTaken": "無法使用這張圖片。投影片保持原樣。",
+  "plugins.documentPreviews.officePage.pictureShows": "圖片內容說明",
+  "plugins.documentPreviews.officePage.pictureWaits": "{reason}你的圖片還在這裡。",
   "plugins.documentPreviews.officePage.previous": "上一處變更",
   "plugins.documentPreviews.officePage.quickView": "這是簡易檢視，無法在此選取位置。",
   "plugins.documentPreviews.officePage.quote": "「{text}」",
   "plugins.documentPreviews.officePage.restAsWas": "其他內容保持原樣。",
   "plugins.documentPreviews.officePage.selection": "所選位置",
   "plugins.documentPreviews.officePage.slideNamed": "投影片 {number}，{name}",
+  "plugins.documentPreviews.officePage.textIsNew": "文字已更新",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}，標誌",
   "plugins.documentPreviews.officePage.thePicture": "{slide}，圖片",
   "plugins.documentPreviews.officePage.undo": "復原",
   "plugins.documentPreviews.officePage.undoAll": "全部復原",
+  "plugins.documentPreviews.officePage.undone": "已恢復原樣",
   "plugins.documentPreviews.officePage.viewerSlow": "檢視器載入時間過長。這是簡易檢視。",
   "plugins.documentPreviews.officePage.was": "原為 {value}",
   "plugins.documentPreviews.officePage.wordsNotSaved": "這些文字還沒有寫入檔案。",
@@ -5663,13 +5742,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.kept": "你輸入的內容已保留。",
   "plugins.documentPreviews.typing.leaveIt": "保持原樣",
   "plugins.documentPreviews.typing.makeIt": "改為 {value}",
+  "plugins.documentPreviews.typing.notKept": "關閉此頁面後，你最後輸入的內容將會遺失。",
   "plugins.documentPreviews.typing.notSaved": "你的變更未儲存",
   "plugins.documentPreviews.typing.nowOriginal": "檔案保持原樣，其中沒有你的變更。",
   "plugins.documentPreviews.typing.nowUnknown": "無法確認你的變更是否已儲存。",
+  "plugins.documentPreviews.typing.readOnly": "未儲存：這台電腦不允許在此處變更",
   "plugins.documentPreviews.typing.save": "儲存",
   "plugins.documentPreviews.typing.saveCopy": "儲存副本",
   "plugins.documentPreviews.typing.savedBy": "{name} 儲存的內容",
   "plugins.documentPreviews.typing.savedCopy": "已儲存為 {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "已儲存為專案最上層資料夾中的 {name}",
   "plugins.documentPreviews.typing.somebodySaved": "別人儲存的內容",
   "plugins.documentPreviews.typing.tapPlace": "點一下你想變更的內容。",
   "plugins.documentPreviews.typing.totalBecomes": "總計將變為 {value}。",
@@ -5691,6 +5773,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.unavailable": "無法預覽",
   "plugins.documentPreviews.unsupported": "不支援此文件",
   "plugins.documentPreviews.word": "Word 文件",
+  "plugins.documentPreviews.word.comments": "註解",
   "plugins.documentPreviews.word.contents": "用 Word 開啟時會更新頁碼。",
   "plugins.documentPreviews.word.copy": "含追蹤修訂的副本",
   "plugins.documentPreviews.word.copyFailed": "無法製作副本。此檔案保持原樣。",
@@ -5705,6 +5788,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.word.letterChanged": "製作此副本後，您的信件已變更，因此未儲存任何內容。副本仍在這裡。",
   "plugins.documentPreviews.word.noUndo": "無法復原：先前的版本已不再保留。",
   "plugins.documentPreviews.word.olderMarks": "在 Word 中，「接受所有變更」也會接受較早的修訂；「拒絕所有變更」也會撤回先前插入的內容。",
+  "plugins.documentPreviews.word.placeless": "在內文中沒有對應位置",
+  "plugins.documentPreviews.word.resolved": "已解決",
   "plugins.documentPreviews.workbook": "活頁簿",
   "plugins.droid.text.factoryApiKey": "Factory API 金鑰",
   "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount": "使用你自己的 ElevenLabs 帳戶",
@@ -5881,7 +5966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.invalid.description": "請從通知或 Actions 頁面的執行中重新開啟審核。",
   "plugins.github.deploymentReview.loading": "正在開啟審核…",
   "plugins.github.deploymentReview.notEligible": "你無法核准此環境",
-  "plugins.github.deploymentReview.notEligible.description": "GitHub 只允許指定的審核者回應。",
+  "plugins.github.deploymentReview.notEligibleReviewers": "GitHub 不允許此帳號核准。審查者：{reviewers}",
   "plugins.github.deploymentReview.note": "由 GitHub 決定誰可以核准。只要有一位審核者核准，執行就會繼續。",
   "plugins.github.deploymentReview.page.description": "核准或拒絕正在等你的部署。",
   "plugins.github.deploymentReview.page.title": "部署審核",
@@ -5890,7 +5975,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.resolved": "此部署不再等待審核",
   "plugins.github.deploymentReview.resolved.description": "已有人回覆，或執行已繼續。",
   "plugins.github.deploymentReview.retry": "重試",
-  "plugins.github.deploymentReview.reviewers": "誰可以核准",
+  "plugins.github.deploymentReview.reviewers": "審查者",
   "plugins.github.deploymentReview.stale": "更新的嘗試已取代此執行",
   "plugins.github.deploymentReview.stale.description": "請從 GitHub 上的執行或 Actions 頁面審核目前的嘗試。",
   "plugins.github.deploymentReview.subject": "此部署",
@@ -5900,6 +5985,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.unreadable.description": "沒有核准或拒絕任何內容。",
   "plugins.github.deploymentReview.viewRun": "在 GitHub 上查看執行",
   "plugins.github.deploymentReview.waitUntil": "等待至",
+  "plugins.github.deploymentReview.waitingFor": "正在等待部署到 {environments}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} 可以核准",
   "plugins.github.hosting.repository.create.description": "使用選定的擁有者、名稱和可見性，在 GitHub 上建立儲存庫。",
   "plugins.github.hosting.repository.create.title": "建立 GitHub 儲存庫",
@@ -8937,7 +9023,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.selection.selected": "所選事件",
   "plugins.sentry.ui.selectionIdentity": "這是{selection}。",
   "plugins.sentry.ui.selectionIdentityRecorded": "這是{selection}，記錄於 {when}。",
-  "plugins.sentry.ui.sensitiveRetained.description": "此處顯示了 {count} 個敏感值，例如事件使用者欄位與標籤值。",
+  "plugins.sentry.ui.sensitiveRetained": "部分值可能是敏感資訊",
+  "plugins.sentry.ui.sensitiveRetained.description": "訊息、檔案名稱、程式碼、標籤和使用者資料均依 Sentry 傳送的原樣顯示。分享此事件前請先檢查。",
   "plugins.sentry.ui.sentryNow": "現在",
   "plugins.sentry.ui.shortened": "部分詳細資料已縮短",
   "plugins.sentry.ui.shortened.description": "請在 Sentry 中開啟此問題以閱讀完整內容。",
@@ -8977,9 +9064,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.tagsUnreadable": "無法讀取此問題的 {count} 個標籤。",
   "plugins.sentry.ui.unknownFile": "不明檔案",
   "plugins.sentry.ui.valuesRedacted": "Sentry 隱去了部分值",
-  "plugins.sentry.ui.valuesRedacted.description": "此組織的 Sentry 規則已隱去 {count} 個值。",
+  "plugins.sentry.ui.valuesRedacted.description": "此組織的 Sentry 規則已隱去：{count} 個值。",
   "plugins.sentry.ui.valuesWithheld": "部分值已保留不顯示",
-  "plugins.sentry.ui.valuesWithheld.description": "Happier 保留了 {count} 個值，其中包括每個框架的區域變數。",
+  "plugins.sentry.ui.valuesWithheld.description": "Happier 未顯示：{count} 個值。區域變數和裝置詳細資料一律不顯示。",
   "plugins.sentry.ui.walkStoppedShort": "Sentry 提供的下一頁格式為此版本不會跟進的形式，因此清單到此為止。",
   "plugins.sentry.ui.write.archive": "封存",
   "plugins.sentry.ui.write.archived": "已在 Sentry 中永久封存",
@@ -9480,6 +9567,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.lookUpMetrics": "查詢指標",
   "plugins.seo.ui.low": "低",
   "plugins.seo.ui.manyImpressionsCtrWellUnder": "曝光次數很多，但 CTR 遠低於你的 {siteCtr}。需要改進標題和摘要。",
+  "plugins.seo.ui.manyImpressionsFewClicks": "曝光次數很多，但點擊很少。需要改進標題和摘要。",
   "plugins.seo.ui.marketExample": "例如，美國英文填寫 2840 和 en。",
   "plugins.seo.ui.measureAiMentions": "衡量 AI 提及",
   "plugins.seo.ui.measuresOnePageTheSame": "每次都以相同方式測量一個頁面。",
@@ -9633,6 +9721,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.position3": "排名 {value}",
   "plugins.seo.ui.positionsAndClicksFromGoogle": "連接 Search Console 後，會顯示來自 Google 的排名和點擊次數。",
   "plugins.seo.ui.positionsClicksAndTargetPages": "排名、點擊次數和目標頁面屬於各個網站，絕不屬於清單。",
+  "plugins.seo.ui.post": "貼文",
   "plugins.seo.ui.present": "存在",
   "plugins.seo.ui.previewTheCardOf": "預覽 {path} 的卡片",
   "plugins.seo.ui.priorPeriodNotObserved": "之前 28 天內未出現",
@@ -9646,6 +9735,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.queue": "佇列",
   "plugins.seo.ui.quoteYourPagesInAi": "在 AI 回答中引用你的頁面並附上連結。",
   "plugins.seo.ui.rankedByTheTimeEach": "依各項節省的時間排序。",
+  "plugins.seo.ui.rate": "轉換率",
   "plugins.seo.ui.readFromThe1PageAlready": "讀取自已爬取的 1 個頁面。檢查連結不會產生新的要求。",
   "plugins.seo.ui.readFromThePagesAlready": "讀取自已爬取的 {count} 個頁面。檢查連結不會產生新的要求。",
   "plugins.seo.ui.readingBotVisits": "正在讀取機器人造訪",
@@ -9827,6 +9917,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.visits2": "造訪",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "從你的某則貼文開始的造訪和轉換。",
   "plugins.seo.ui.visitsByPostAppearOnce": "Social 與 Analytics 分享發布連結後，會顯示依貼文劃分的造訪。",
+  "plugins.seo.ui.visitsColumn": "造訪",
   "plugins.seo.ui.visitsFromAiAnswersAnd": "來自 AI 回答和助理的造訪",
   "plugins.seo.ui.visitsFromPostsAndProfiles": "來自貼文和個人檔案的造訪",
   "plugins.seo.ui.volume": "搜尋量",
@@ -9924,6 +10015,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaigns.empty": "尚無行銷活動",
   "plugins.social.campaigns.empty.description": "撰寫貼文時為它加上行銷活動標籤。所有以相同標籤標記的內容都會顯示在這裡，並附上它為網站帶來的成果。",
   "plugins.social.cancel.cleanup": "貼文已取消。無法在自動化中停用排程。",
+  "plugins.social.cancel.cleanupApproval": "貼文已取消，不會發佈。停用空的排程正等待你核准。",
   "plugins.social.column.campaign": "行銷活動",
   "plugins.social.column.post": "貼文",
   "plugins.social.column.reply": "回覆",
@@ -10045,12 +10137,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.when.now": "立即發佈",
   "plugins.social.compose.when.schedule": "排程",
   "plugins.social.description": "你的代理程式發佈了什麼、何時發出，以及獲得哪些回應。",
+  "plugins.social.detail.failed.accessReplaced": "為這則貼文核准的存取權已被取代或移除，因此沒有傳送任何內容。選擇「重新排程…」，用該帳號目前的存取權傳送。",
   "plugins.social.detail.failed.reason": "選擇「立即發佈」重試，或取消這則貼文。",
   "plugins.social.detail.partial": "已發出",
   "plugins.social.detail.partial.description": "這些已經發出。準備好後再發佈其餘部分；不會重複傳送。",
   "plugins.social.detail.partial.part": "第 {index} 則貼文",
   "plugins.social.detail.performance": "成效",
   "plugins.social.detail.post.subtitle": "單則貼文。",
+  "plugins.social.detail.previewOn": "{network} 預覽",
   "plugins.social.detail.replies": "回覆",
   "plugins.social.detail.replies.allAnswered": "你已回覆所有留言。",
   "plugins.social.detail.replies.none": "尚無回覆。",
@@ -10059,6 +10153,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.detail.sender": "由 {machine} 傳送；若它已關機，貼文會等你處理。",
   "plugins.social.detail.thread": "串文",
   "plugins.social.detail.thread.subtitle": "包含 {count} 則貼文的串文。",
+  "plugins.social.detail.when": "{date}，{timeZone}。",
   "plugins.social.drafts": "草稿",
   "plugins.social.drafts.delete": "刪除草稿：{title}",
   "plugins.social.drafts.deleted": "已刪除草稿。",
@@ -10094,6 +10189,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.filter.state.scheduled": "已排程",
   "plugins.social.loading": "正在讀取 Social 貼文",
   "plugins.social.loadingAccounts": "正在讀取已連結的帳戶",
+  "plugins.social.media.missing": "{file}，檔案遺失",
   "plugins.social.metric.bookmarks": "書籤數",
   "plugins.social.metric.conversions": "轉換次數",
   "plugins.social.metric.impressions": "曝光次數",
@@ -10135,16 +10231,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.posted.scheduledOne": "已排程 1 則貼文。",
   "plugins.social.posted.view": "查看貼文",
   "plugins.social.posted.viewQueue": "查看佇列",
+  "plugins.social.publish.changedMeanwhile": "這則貼文在此期間已被修改，因此這次沒有送出任何內容。請查看後再次點按「{action}」。",
   "plugins.social.publish.unconfirmed": "網路平台未確認這則貼文。請先檢查個人檔案，再重試。",
   "plugins.social.published": "已發佈",
   "plugins.social.published.empty": "尚未發佈任何內容",
   "plugins.social.published.empty.description": "你的代理程式發出的貼文會連同數據與回覆一起顯示在這裡。",
   "plugins.social.published.likes": "{count} 個讚",
   "plugins.social.published.likesOne": "1 個讚",
+  "plugins.social.published.post": "已發佈",
   "plugins.social.published.replies": "{count} 則回覆",
   "plugins.social.published.repliesNew": "{count} 則回覆，其中 {waiting} 則為新回覆",
   "plugins.social.published.repliesNewOne": "1 則新回覆",
   "plugins.social.published.repliesOne": "1 則回覆",
+  "plugins.social.published.thread": "已發佈包含 {count} 則貼文的串文",
+  "plugins.social.published.viewOn": "在 {network} 上查看",
   "plugins.social.published.views": "{count} 次觀看",
   "plugins.social.published.viewsOne": "1 次觀看",
   "plugins.social.queue": "佇列",
@@ -10247,6 +10347,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.state.mediaMissing.reason.bare": "{file} 已被移動或刪除",
   "plugins.social.state.missed": "已錯過",
   "plugins.social.state.missed.reason": "{machine} 在 {time} 時處於離線狀態",
+  "plugins.social.state.missed.reason.unnamed": "電腦在 {time} 時處於離線狀態",
   "plugins.social.state.notConfirmed": "未確認",
   "plugins.social.state.notConfirmed.claim": "已開始傳送。請到網路平台確認這則貼文。",
   "plugins.social.state.notConfirmed.reason": "{network} 未在時限內回應",
@@ -10264,7 +10365,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.calendarDateRangeDescription": "依排程日期顯示佇列中的貼文，依發布日期顯示已發布的貼文。傳遞下一個游標時請使用相同的範圍。",
   "plugins.social.text.calendarRange": "行事曆範圍",
   "plugins.social.text.cancelAScheduledSocialPost": "取消已排程的社群貼文",
-  "plugins.social.text.cancelTheScheduledPostQuestion": "取消已排程的貼文？",
+  "plugins.social.text.cancelTheScheduledPostConsequence": "它不會發布。",
+  "plugins.social.text.cancelTheScheduledPostQuestion": "要將這則貼文移出發布排程嗎？",
   "plugins.social.text.confirmTheOriginalSendHasStoppedBefore": "在記錄已驗證的結果之前，請確認原始傳送已經停止。",
   "plugins.social.text.deleteASocialDraft": "刪除社群草稿",
   "plugins.social.text.deleteThisDraftQuestion": "要刪除此草稿嗎？",
@@ -10297,6 +10399,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.readWhatNextPostsCanBuildOn": "讀取下週社群貼文可參考的內容",
   "plugins.social.text.reconcileAScheduledSocialPost": "核對已排程的社群貼文",
   "plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion": "記錄已驗證的發布結果？",
+  "plugins.social.text.removeScheduledPost": "移除貼文",
   "plugins.social.text.reply": "回覆",
   "plugins.social.text.replyToASocialPost": "回覆社群貼文",
   "plugins.social.text.result": "結果",
@@ -10333,6 +10436,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.actions.exceptions.get-v1": "查看單個 Happier 例外",
   "plugins.telemetry.actions.exceptions.list-instances-v1": "發現 Happier 例外",
   "plugins.telemetry.actions.exceptions.scan-v1": "查看 Happier 例外清單",
+  "plugins.telemetry.actions.funnel.read": "查看漏斗",
   "plugins.telemetry.actions.funnel.set": "儲存產品轉換漏斗",
   "plugins.telemetry.capture.costNotReported": "未回報成本",
   "plugins.telemetry.capture.endpoints": "端點",
@@ -10598,8 +10702,45 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.approval.configured.single": "一個項目",
   "plugins.triage.approval.configured.start": "啟動新工作階段",
   "plugins.triage.approval.configured.title": "執行此分流操作？",
+  "plugins.triage.cameBack.answer": "答覆",
+  "plugins.triage.cameBack.comment": "給該議題的評論",
+  "plugins.triage.cameBack.commentLine": "不會自動發佈。複製後可隨意修改，再到那裡發佈。",
   "plugins.triage.cameBack.earlierCode": "程式碼的較早狀態",
   "plugins.triage.cameBack.title": "交回的結果",
+  "plugins.triage.closing.afterAll": "還是關閉它",
+  "plugins.triage.closing.answer": "沒有需要修復的。傳送這個回答嗎？",
+  "plugins.triage.closing.answerGoes": "將以你的名義發佈到 {issue}：",
+  "plugins.triage.closing.answerTo": "沒有需要修復的。傳送給 {name} 嗎？",
+  "plugins.triage.closing.arrived": "你的留言已送達",
+  "plugins.triage.closing.canChange": "你可以修改",
+  "plugins.triage.closing.closeUnknown": "尚不清楚 {issue} 是否已關閉。「再試一次」會先查看。",
+  "plugins.triage.closing.closing": "正在關閉…",
+  "plugins.triage.closing.commentAndClose": "留言並關閉 {issue}",
+  "plugins.triage.closing.commentAndCloseIt": "留言並關閉",
+  "plugins.triage.closing.commentAndMove": "留言並移至 {status}",
+  "plugins.triage.closing.commentRefused": "{source} 沒有接受你的留言",
+  "plugins.triage.closing.commentThere": "你的留言已在那裡。",
+  "plugins.triage.closing.commentUnknown": "你的留言可能已在那裡，也可能沒有。「再試一次」會先查看，不會重複發佈。",
+  "plugins.triage.closing.ifYouComment": "如果你新增留言，它會以你的名義在那裡發佈。",
+  "plugins.triage.closing.inYourName": "將以你的名義在那裡發佈：",
+  "plugins.triage.closing.leaveForNow": "暫時不管",
+  "plugins.triage.closing.leaveOpen": "保持開啟",
+  "plugins.triage.closing.left": "你讓 {issue} 保持開啟",
+  "plugins.triage.closing.look": "正在查看…",
+  "plugins.triage.closing.lookAt": "查看 {issue}",
+  "plugins.triage.closing.looking": "正在查看 {issue}",
+  "plugins.triage.closing.lookingClosed": "它關閉了嗎？",
+  "plugins.triage.closing.lookingFor": "你的留言在嗎？它關閉了嗎？",
+  "plugins.triage.closing.maybeOpen": "{issue} 可能仍處於開啟狀態",
+  "plugins.triage.closing.maybeThere": "尚不清楚你的留言是否在那裡。",
+  "plugins.triage.closing.moving": "正在移動…",
+  "plugins.triage.closing.notKnown": "尚不清楚",
+  "plugins.triage.closing.onlyClosing": "只差關閉這一步，現在正在進行。",
+  "plugins.triage.closing.posted": "已發佈",
+  "plugins.triage.closing.posting": "正在發佈…",
+  "plugins.triage.closing.thisIssue": "這個議題",
+  "plugins.triage.closing.tryAgain": "再試一次",
+  "plugins.triage.closing.unanswered": "{source} 沒有回應，所以我們還不知道",
   "plugins.triage.comparison.choose": "選擇比較",
   "plugins.triage.comparison.empty": "沒有可比較的拉取請求",
   "plugins.triage.comparison.search": "搜尋拉取請求",
@@ -10904,6 +11045,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.result.commentsMany": "已在 {forge} 發佈 {count} 則留言。",
   "plugins.triage.publication.result.commentsOne": "已在 {forge} 發佈 1 則留言。",
   "plugins.triage.publication.result.failed": "未發布的留言：{count} 則。",
+  "plugins.triage.publication.result.none": "審查未發布",
   "plugins.triage.publication.result.partial": "審查已部分發布",
   "plugins.triage.publication.result.published": "審查已發布",
   "plugins.triage.publication.result.summaryPublished": "審查摘要已發布。",
@@ -11031,7 +11173,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceFailure.collectionUpdateRequired": "此連線需要更新。",
   "plugins.triage.sourceFailure.connectedAccounts": "已連線的帳號",
   "plugins.triage.sourceFailure.effectAttempted": "已嘗試執行",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub 找不到此項目。",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub 不允許核准自己的拉取請求或對其要求變更。請發表評論，或請其他帳戶審查。",
+  "plugins.triage.sourceFailure.github_server_error": "無法讀取 GitHub。",
   "plugins.triage.sourceFailure.phase": "階段",
   "plugins.triage.sourceFailure.posthog/not-found": "來源中找不到此項目。",
   "plugins.triage.sourceFailure.reason": "原因",
@@ -11146,23 +11290,35 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceWrite.uncertain.description": "請先在那裡確認，再重試。",
   "plugins.triage.stands.accept": "接受",
   "plugins.triage.stands.accepted": "已接受",
+  "plugins.triage.stands.alertClosed": "警示已關閉",
+  "plugins.triage.stands.alertOpen": "警示未關閉",
   "plugins.triage.stands.and": "{first}，{second}",
   "plugins.triage.stands.by": "由 {name}",
   "plugins.triage.stands.byYou": "由你",
   "plugins.triage.stands.changesRequested": "已要求變更",
+  "plugins.triage.stands.closeAlert": "關閉警示",
   "plugins.triage.stands.closeIssue": "關閉議題",
+  "plugins.triage.stands.closeNamed": "關閉 {issue}",
   "plugins.triage.stands.deploy": "部署",
   "plugins.triage.stands.deployFailed": "部署失敗",
   "plugins.triage.stands.deployed": "已部署",
   "plugins.triage.stands.deploying": "正在部署",
+  "plugins.triage.stands.doneLeftOpen": "相關工作已完成。",
+  "plugins.triage.stands.fixedIn": "已在 {url} 中修正。",
   "plugins.triage.stands.issueClosed": "議題已關閉",
+  "plugins.triage.stands.issueOpen": "議題未關閉",
+  "plugins.triage.stands.issueStillOpen": "該議題仍未關閉",
   "plugins.triage.stands.label": "目前進展",
   "plugins.triage.stands.merge": "合併",
+  "plugins.triage.stands.mergeLeftOpen": "合併沒有關閉它。",
   "plugins.triage.stands.merged": "已合併",
   "plugins.triage.stands.merging": "等待合併",
+  "plugins.triage.stands.moveNamed": "將 {issue} 移至「{status}」",
+  "plugins.triage.stands.namedStillOpen": "{issue} 仍未關閉",
   "plugins.triage.stands.notMerged": "未合併即關閉",
   "plugins.triage.stands.review": "審查",
   "plugins.triage.stands.reviewed": "已審查",
+  "plugins.triage.stands.stillOpen": "仍未關閉",
   "plugins.triage.stands.takenBack": "已在 {reference} 中撤回",
   "plugins.triage.stands.waitsFor": "正在等待 {name}",
   "plugins.triage.status.abandoned": "已放棄",
@@ -11263,6 +11419,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.blocker.instruction": "請先選擇提示詞庫項目，此操作才能開始工作。",
   "plugins.triage.surface.actions.blocker.label": "請為這個操作命名。",
   "plugins.triage.surface.actions.cancel": "取消",
+  "plugins.triage.surface.actions.changesDefaults": "請求修改時的開頭內容。每次仍可修改。",
   "plugins.triage.surface.actions.close": "完成",
   "plugins.triage.surface.actions.configure": "設定操作",
   "plugins.triage.surface.actions.conflict": "你的操作在別處已變更，因此這裡沒有任何改動。請再試一次。",
@@ -11289,11 +11446,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptMissing": "該提示詞已不在你的提示詞庫中",
   "plugins.triage.surface.actions.field.promptNone": "不使用提示詞",
   "plugins.triage.surface.actions.field.promptRequiresSession": "需要已有的工作階段",
+  "plugins.triage.surface.actions.field.takesTask": "接手任務",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "議題會顯示誰在處理，其他人不會再開始。關閉時，工作階段只會被連結。",
   "plugins.triage.surface.actions.field.workspaceMode": "需要",
   "plugins.triage.surface.actions.findSession": "尋找工作階段…",
   "plugins.triage.surface.actions.fixDeploy": "修正此次部署",
   "plugins.triage.surface.actions.form.create": "新增操作",
   "plugins.triage.surface.actions.form.update": "編輯操作",
+  "plugins.triage.surface.actions.handoverDefaults": "下一個代理最先得知的內容。每次仍可修改。",
   "plugins.triage.surface.actions.investigateRun": "調查此執行",
   "plugins.triage.surface.actions.linkOnly": "僅連結…",
   "plugins.triage.surface.actions.linkTask": "連結到任務…",
@@ -11325,15 +11485,19 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "操作已更新",
   "plugins.triage.surface.actions.severalTasks": "未啟動任何內容：你有多個任務與此有關。請開啟要完成的任務並在那裡啟動。",
   "plugins.triage.surface.actions.start": "開始",
+  "plugins.triage.surface.actions.startByItself": "自動開始…",
+  "plugins.triage.surface.actions.startByItselfWhen": "當有議題指派給你時",
   "plugins.triage.surface.actions.startNeedsTask": "此動作未指定任務，因此會開啟編輯器。",
   "plugins.triage.surface.actions.startUnavailable": "Happier 暫時無法存取你的帳戶，因此此動作無法開始。請稍後再試。",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "環境",
   "plugins.triage.surface.actions.subject.deploymentReceipt": "部署",
   "plugins.triage.surface.actions.subject.errorIssue": "錯誤群組",
+  "plugins.triage.surface.actions.subject.everything": "全部",
   "plugins.triage.surface.actions.subject.issue": "議題",
   "plugins.triage.surface.actions.subject.other": "其他所有",
   "plugins.triage.surface.actions.subject.pullRequest": "拉取請求",
   "plugins.triage.surface.actions.subject.workflowRun": "工作流程執行",
+  "plugins.triage.surface.actions.takesTaskOnTasks": "在議題和任務上接手任務",
   "plugins.triage.surface.actions.title": "操作",
   "plugins.triage.surface.actions.unavailable": "Happier 目前無法存取你的帳戶，因此無法變更操作。",
   "plugins.triage.surface.actions.unknown": "該操作已不存在。顯示你現在擁有的操作。",
@@ -11347,10 +11511,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automate": "自動化",
   "plugins.triage.surface.automateUnavailable": "無法開啟此拉取請求的自動化。",
   "plugins.triage.surface.bulk.action": "操作",
+  "plugins.triage.surface.bulk.alreadyTaken": "已被接手",
   "plugins.triage.surface.bulk.cancel": "停止",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "此操作需要新的工作副本。請使用「附加到新工作階段」來選擇建立位置。",
+  "plugins.triage.surface.bulk.card.oneSession": "一個智慧代理，逐一處理",
+  "plugins.triage.surface.bulk.card.organiseWithAgent": "它會把相關的內容歸在一起",
+  "plugins.triage.surface.bulk.card.sessionPerEntry": "{count} 個聊天，並行進行",
+  "plugins.triage.surface.bulk.chosen": "已選擇 {count} 項。",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "此操作需要在傳送前檢閱。請使用「附加到新工作階段」，以便在啟動前準備好提示和項目。",
   "plugins.triage.surface.bulk.dispatch": "未啟動任何內容：此畫面無法連線到所請求的工作階段。",
+  "plugins.triage.surface.bulk.folderUnavailable": "無法建立工作階段資料夾。",
+  "plugins.triage.surface.bulk.giveBackFailed": "無法交還此任務。",
   "plugins.triage.surface.bulk.instructionMissing": "此操作需要指令才能開始工作。請在「設定操作」中選擇提示詞庫項目。",
   "plugins.triage.surface.bulk.label": "批次操作",
   "plugins.triage.surface.bulk.newSession": "附加到新工作階段",
@@ -11359,6 +11529,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.noApplicableActions": "所選項目無法執行你設定的任何操作。",
   "plugins.triage.surface.bulk.noEntriesAvailable": "目前無法啟動所選的任何項目，因此未啟動任何內容。",
   "plugins.triage.surface.bulk.oneSession": "全部合併為一個工作階段",
+  "plugins.triage.surface.bulk.organiseWithAgent": "讓智慧代理來組織",
   "plugins.triage.surface.bulk.pin": "釘選所選項目",
   "plugins.triage.surface.bulk.preparedWorkspaceUnsupported": "此操作需要由來源準備的審閱工作區，因此未啟動任何內容。",
   "plugins.triage.surface.bulk.profileMissing": "此動作的預設已不存在，因此未啟動任何內容。請在「設定動作」中另選一個。",
@@ -11366,6 +11537,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.promptInvalid": "此動作的提示詞沒有內容，因此未啟動任何內容。請先編輯提示詞再重試。",
   "plugins.triage.surface.bulk.promptMissing": "此動作的提示詞已不在提示詞庫中，因此未啟動任何內容。請在「設定動作」中另選一個。",
   "plugins.triage.surface.bulk.promptUnavailable": "Happier 無法讀取此動作的提示詞，因此未啟動任何內容。請稍後再試。",
+  "plugins.triage.surface.bulk.question": "交給誰處理？",
   "plugins.triage.surface.bulk.resolving": "正在準備…",
   "plugins.triage.surface.bulk.retry": "重試",
   "plugins.triage.surface.bulk.reviewStartUnsupported": "此處無法批次啟動正式程式碼審查，因此未啟動任何內容。",
@@ -11383,8 +11555,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} 個無法使用",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "每個拉取請求都需要自己的審查工作區。",
   "plugins.triage.surface.bulk.starting": "正在啟動第 {started} / {total} 個…",
+  "plugins.triage.surface.bulk.takenBy": "已由 {session} 接手",
   "plugins.triage.surface.bulk.unpin": "取消釘選所選項目",
   "plugins.triage.surface.bulk.updatingPins": "正在更新釘選項目…",
+  "plugins.triage.surface.checkFix.agent": "代理",
+  "plugins.triage.surface.checkFix.another": "使用其他代理修復…",
+  "plugins.triage.surface.checkFix.archived": "此變更所屬的工作階段已封存。",
+  "plugins.triage.surface.checkFix.atWork": "{agent} 會在完成目前工作後修正未通過的檢查。",
+  "plugins.triage.surface.checkFix.choose": "請選擇由誰修復。",
+  "plugins.triage.surface.checkFix.chooseBecause": "{cause}請選擇由誰修復。",
+  "plugins.triage.surface.checkFix.gone": "無法連線至此變更所屬的工作階段。",
+  "plugins.triage.surface.checkFix.noAction": "沒有為 pull request 啟用修復動作。",
+  "plugins.triage.surface.checkFix.notOpened": "無法開啟修復者選擇。請重試。",
+  "plugins.triage.surface.checkFix.notShared": "此變更所屬的電腦未與你共用。",
+  "plugins.triage.surface.checkFix.notStarted": "{agent} 已收到，但沒有啟動。請開啟它的工作階段繼續。",
+  "plugins.triage.surface.checkFix.notYours": "你無法在此變更所屬的工作階段中寫入。",
+  "plugins.triage.surface.checkFix.refusedAgain": "{cause}先前的嘗試可能已送達，因此沒有再交給其他人。",
+  "plugins.triage.surface.checkFix.sending": "正在交接失敗的內容…",
+  "plugins.triage.surface.checkFix.sent": "{agent} 正在修正未通過的檢查。之後會重新執行檢查。",
+  "plugins.triage.surface.checkFix.unknown": "不確定 {agent} 是否已收到。重試不會重複傳送。",
+  "plugins.triage.surface.checkFix.unread": "無法確定是誰做了此變更。",
   "plugins.triage.surface.close": "關閉",
   "plugins.triage.surface.column.age": "時長",
   "plugins.triage.surface.column.agent": "代理",
@@ -11412,6 +11602,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.activity.sessionWorked": "處理了 {title}",
   "plugins.triage.surface.detail.agent.action": "需要你的注意",
   "plugins.triage.surface.detail.agent.archived": "已封存",
+  "plugins.triage.surface.detail.agent.asksYou": "在問你",
   "plugins.triage.surface.detail.agent.failed": "失敗",
   "plugins.triage.surface.detail.agent.findings.one": "{count} 項發現",
   "plugins.triage.surface.detail.agent.findings.other": "{count} 項發現",
@@ -11421,12 +11612,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.agent.permission": "需要你的許可",
   "plugins.triage.surface.detail.agent.reading": "正在讀取代理的工作",
   "plugins.triage.surface.detail.agent.ready": "已完成",
+  "plugins.triage.surface.detail.agent.returned": "可以查看了",
   "plugins.triage.surface.detail.agent.seeAll": "查看全部",
   "plugins.triage.surface.detail.agent.start": "開始工作階段",
   "plugins.triage.surface.detail.agent.tookOn": "你已在 Happier 中接手。在 {source} 中還沒有人負責。",
   "plugins.triage.surface.detail.agent.work": "{agent} 的工作",
   "plugins.triage.surface.detail.agent.workUnnamed": "代理的工作",
   "plugins.triage.surface.detail.agent.working": "工作中",
+  "plugins.triage.surface.detail.chooseJob": "選擇工作",
   "plugins.triage.surface.detail.connection": "連接",
   "plugins.triage.surface.detail.entryAbsent": "此項目已不再於源處。",
   "plugins.triage.surface.detail.entryIdentity": "項目詳細資料",
@@ -11471,6 +11664,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "沒有可連結的任務",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "無法讀取連結的任務。",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "無法取消連結 {task}。請再試一次。",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier 無法連線到任何電腦來讀取此內容。電腦恢復連線後，頁面會自動重新讀取。",
   "plugins.triage.surface.detail.moreActions": "更多動作",
   "plugins.triage.surface.detail.mountError.description": "Happier 無法開啟來源本身的此項目檢視。上方摘要是此清單已知的全部內容。",
   "plugins.triage.surface.detail.mountError.title": "此來源的細節視窗無法使用",
@@ -11524,6 +11718,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.tab.session": "工作階段",
   "plugins.triage.surface.detail.tabs": "項目詳情",
   "plugins.triage.surface.detail.taskDeleted": "你無法開啟此任務。它可能已被刪除，或未與你共享。",
+  "plugins.triage.surface.detail.trackerUnavailable": "你無法在 {source} 中開啟此項",
+  "plugins.triage.surface.detail.trackerUnavailableUnnamed": "你無法在其問題追蹤器中開啟此項",
   "plugins.triage.surface.detail.type": "類型",
   "plugins.triage.surface.detail.via": "透過 {name}",
   "plugins.triage.surface.drop.linkSession": "連結工作階段",
@@ -11676,9 +11872,12 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.blocked": "被 {source} 阻擋",
   "plugins.triage.surface.merge.row.blocked.detail": "{source} 回報暫時無法合併，但沒有說明原因",
   "plugins.triage.surface.merge.row.checks": "必要檢查",
-  "plugins.triage.surface.merge.row.checks.allPassed.one": "{count} 項全部通過",
-  "plugins.triage.surface.merge.row.checks.allPassed.other": "{count} 項全部通過",
+  "plugins.triage.surface.merge.row.checks.allPassed.one": "{count} 項檢查全部通過",
+  "plugins.triage.surface.merge.row.checks.allPassed.other": "{count} 項檢查全部通過",
+  "plugins.triage.surface.merge.row.checks.failedName": "「{name}」未通過",
   "plugins.triage.surface.merge.row.checks.failedNames": "{names} 未通過",
+  "plugins.triage.surface.merge.row.checks.othersPassed.one": "其餘 {count} 項檢查已通過",
+  "plugins.triage.surface.merge.row.checks.othersPassed.other": "其餘 {count} 項檢查已通過",
   "plugins.triage.surface.merge.row.checks.passedOf": "{total} 項中已通過 {passed} 項",
   "plugins.triage.surface.merge.row.checks.running.one": "{count} 項執行中",
   "plugins.triage.surface.merge.row.checks.running.other": "{count} 項執行中",
@@ -11694,15 +11893,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.review.approvedBy": "{names} 已核准",
   "plugins.triage.surface.merge.row.review.changes": "已要求變更 · 等待新的審查",
   "plugins.triage.surface.merge.row.review.changesBy": "{names} 要求變更 · 等待新的審查",
+  "plugins.triage.surface.merge.row.review.notNeeded": "無需核准",
   "plugins.triage.surface.merge.row.review.unknown": "{source} 沒有回報審查結論",
   "plugins.triage.surface.merge.row.review.waiting": "等待核准的審查",
   "plugins.triage.surface.merge.row.reviewRequired": "需要審查",
   "plugins.triage.surface.merge.row.upToDate": "已與 {base} 保持同步",
-  "plugins.triage.surface.merge.row.upToDate.detail": "{source} 回報分支是最新的",
   "plugins.triage.surface.merge.sourceFallback": "來源",
   "plugins.triage.surface.merge.sub.behind": "{source} 沒有說明這在此處是否會阻擋合併，因此不會顯示為阻擋。合併會顯示 {source} 的回覆。",
-  "plugins.triage.surface.merge.sub.blocked.one": "完成之前，合併會被拒絕。",
-  "plugins.triage.surface.merge.sub.blocked.other": "完成之前，合併會被拒絕。",
   "plugins.triage.surface.merge.sub.checking": "推送之後，{source} 會重新判斷能否合併。",
   "plugins.triage.surface.merge.sub.conflicts": "衝突解決之前，{source} 無法合併。",
   "plugins.triage.surface.merge.sub.draft": "不會邀請審查者，在你將其標記為可以審查之前也無法合併。",
@@ -11754,6 +11951,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.readingList": "閱讀PRs & 問題",
   "plugins.triage.surface.refresh": "重新整理",
   "plugins.triage.surface.refreshing": "整理中",
+  "plugins.triage.surface.reviewChooser.checkoutBehind": "目前簽出的不是此提取要求的最新提交。",
+  "plugins.triage.surface.reviewChooser.checkoutHasChanges": "工作區有尚未提交的變更。",
   "plugins.triage.surface.reviewChooser.empty": "此工作階段沒有可用的審查引擎。",
   "plugins.triage.surface.reviewChooser.engines": "審查引擎",
   "plugins.triage.surface.reviewChooser.findingsOnly": "僅審查結果",
@@ -11767,6 +11966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.partial": "你選擇的部分審查引擎沒有啟動。再試一次只會啟動這些引擎，已在執行的審查不受影響。",
   "plugins.triage.surface.reviewChooser.preparing": "正在準備拉取請求的程式碼和工作階段。可能需要一分鐘。",
   "plugins.triage.surface.reviewChooser.refused": "拉取請求已變更，或無法開始審查。已關聯的工作階段仍可使用。",
+  "plugins.triage.surface.reviewChooser.refusedBeforeStart": "{reason} 未啟動任何操作。",
   "plugins.triage.surface.reviewChooser.required": "開始前請至少選擇一個審查引擎。",
   "plugins.triage.surface.reviewChooser.starting": "正在開始審查…",
   "plugins.triage.surface.reviewChooser.unknown": "Happier 無法確認審查是否已開始，因此不會再次啟動。",
@@ -11841,6 +12041,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "此動作的提示詞沒有內容，因此未啟動任何內容。請先編輯提示詞再重試。",
   "plugins.triage.surface.session.promptMissing": "此動作的提示詞已不在提示詞庫中，因此未啟動任何內容。請在「設定動作」中另選一個。",
   "plugins.triage.surface.session.promptUnavailable": "Happier 無法讀取此動作的提示詞，因此未啟動任何內容。請稍後再試。",
+  "plugins.triage.surface.session.pullRequestMoved": "此拉取請求有新的提交，因此未啟動任何內容。請再次開始審查以審查這些提交。",
   "plugins.triage.surface.session.refusedArchived": "未傳送任何內容：此工作階段已封存。請選擇其他工作階段或開始新的工作階段。",
   "plugins.triage.surface.session.refusedMessage": "未傳送任何內容：工作階段未接受你的訊息。請按按鈕重試。",
   "plugins.triage.surface.session.refusedNoAccess": "未傳送任何內容：你無法在此工作階段中傳送訊息。請在自己的電腦上開始新的工作階段。",
@@ -11856,6 +12057,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "在你為儲存庫存取選擇帳號之前，Happier 找不到此儲存庫的簽出。請選擇一個帳號，然後重新開始。",
   "plugins.triage.surface.session.resumeFailedIn": "無法送達 {session}：它未能恢復。待它執行後再傳送一次。",
   "plugins.triage.surface.session.review": "審查",
+  "plugins.triage.surface.session.reviewFolderMismatch": "此資料夾不是該拉取請求所屬儲存庫的副本，因此未啟動任何內容。請選擇其他資料夾。",
   "plugins.triage.surface.session.reviewLinkPending": "拉取請求連結尚未附加。再次點選審查動作即可附加。",
   "plugins.triage.surface.session.reviewStartUnsupported": "正式的程式碼審查需要從此拉取請求準備的工作區，而沒有任何已設定的來源能夠準備，因此未啟動任何項目。",
   "plugins.triage.surface.session.selectedSessionName": "所選工作階段",
@@ -11957,6 +12159,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.assignees.readFailed": "無法讀取人員清單",
   "plugins.triage.tasks.assignees.unlisted": "無法在此列出此來源的人員",
   "plugins.triage.tasks.assignees.unnamed": "某人",
+  "plugins.triage.tasks.assignment.cannotOpen": "此人還無法開啟這項任務。",
+  "plugins.triage.tasks.assignment.granted": "{name} 現在可以編輯此任務。",
+  "plugins.triage.tasks.assignment.grantedNotAssigned": "{name} 現在可以編輯此任務，但任務尚未指派給此人。",
+  "plugins.triage.tasks.assignment.notAssigned": "此任務未指派給 {name}。",
   "plugins.triage.tasks.audience": "顯示任務",
   "plugins.triage.tasks.backlog": "待規劃",
   "plugins.triage.tasks.body": "備註",
@@ -11970,15 +12176,19 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "任務",
   "plugins.triage.tasks.complete": "標記為已完成",
   "plugins.triage.tasks.completed": "已完成",
+  "plugins.triage.tasks.copyJob": "將工作複製到議題追蹤器",
+  "plugins.triage.tasks.copyJob.homeAccess": "此 Happier 主站可以讀取複製到該處的私人內容。",
   "plugins.triage.tasks.create": "建立任務",
   "plugins.triage.tasks.createAndAsk": "建立並詢問",
   "plugins.triage.tasks.createAndStart": "建立並開始",
   "plugins.triage.tasks.description": "你的工作，以及與你協作的代理。",
+  "plugins.triage.tasks.draft.fieldsNotSaved": "現有任務保留了以下欄位：{fields}。",
   "plugins.triage.tasks.draft.fromSession": "來自 {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "不包含{author}的訊息",
   "plugins.triage.tasks.draft.leftOut.one": "已排除 {count} 則訊息",
   "plugins.triage.tasks.draft.leftOut.other": "已排除 {count} 則訊息",
   "plugins.triage.tasks.draft.linkSession": "連結此工作階段",
+  "plugins.triage.tasks.draft.notesNotSaved": "現有任務保留了原有筆記。此草稿中的筆記未新增。",
   "plugins.triage.tasks.draft.notesPlaceholder": "新增備註，或輸入 / 插入區塊…",
   "plugins.triage.tasks.draft.putBack": "復原",
   "plugins.triage.tasks.draft.repository": "工作階段存放庫：{repository}",
@@ -11991,7 +12201,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.draftUnavailable": "此任務草稿已無法使用。請從訊息或操作中重新開啟。",
   "plugins.triage.tasks.due.overdue": "已逾期 · {date}",
   "plugins.triage.tasks.due.today": "今天",
+  "plugins.triage.tasks.earlier.pullRequest": "開啟提取要求",
+  "plugins.triage.tasks.earlier.session": "開啟其工作階段",
+  "plugins.triage.tasks.earlier.title": "先前的結果",
   "plugins.triage.tasks.edit": "編輯任務",
+  "plugins.triage.tasks.editHowTested": "編輯如何測試",
   "plugins.triage.tasks.editNotes": "編輯備註",
   "plugins.triage.tasks.editShort": "編輯",
   "plugins.triage.tasks.editText": "編輯標題和備註",
@@ -12009,6 +12223,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.fields.discussion": "討論",
   "plugins.triage.tasks.fields.dueDate": "截止日期",
   "plugins.triage.tasks.fields.estimate": "估算",
+  "plugins.triage.tasks.fields.howTested": "如何測試",
   "plugins.triage.tasks.fields.labelIds": "標籤",
   "plugins.triage.tasks.fields.parent": "父任務",
   "plugins.triage.tasks.fields.priority": "優先順序",
@@ -12024,25 +12239,60 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.firstRun.trackers.title": "從追蹤器帶入任務",
   "plugins.triage.tasks.firstRun.trustLive": "追蹤器會即時讀取。",
   "plugins.triage.tasks.fromDiscussion": "來自{discussion}",
+  "plugins.triage.tasks.give.base.choose": "選擇分支…",
+  "plugins.triage.tasks.give.base.none": "「{name}」沒有可作為基礎的分支。未傳送任何內容。",
+  "plugins.triage.tasks.give.base.noneUnnamed": "前一項任務沒有可作為基礎的分支。未傳送任何內容。",
+  "plugins.triage.tasks.give.base.notHere": "此任務所依據的分支不在那台電腦上。未傳送任何內容。",
+  "plugins.triage.tasks.give.base.useProject": "從專案的分支開始",
+  "plugins.triage.tasks.give.given": "已交給 {session}。",
+  "plugins.triage.tasks.give.handedOver": "已移交給 {session}。",
+  "plugins.triage.tasks.give.openUnused": "開啟未使用的工作階段",
+  "plugins.triage.tasks.give.refused.changed": "此任務期間已變更。未傳送任何內容。請查看後重試。",
+  "plugins.triage.tasks.give.refused.claimed": "此任務已被他人先接手。未傳送任何內容。",
+  "plugins.triage.tasks.give.refused.other": "無法指派此任務。未傳送任何內容。",
+  "plugins.triage.tasks.give.refused.paused": "此任務已暫停新工作。未傳送任何內容。",
+  "plugins.triage.tasks.give.refused.waiting": "此任務仍在等待另一項任務。未傳送任何內容。",
+  "plugins.triage.tasks.give.started": "{session} 已開始處理。",
+  "plugins.triage.tasks.give.undo": "復原",
+  "plugins.triage.tasks.give.undoFailed": "無法確認已復原。請再試一次。",
+  "plugins.triage.tasks.give.undoTooLate": "工作已有進展，無法再復原。",
+  "plugins.triage.tasks.give.undone": "已復原。任務重新可用。",
+  "plugins.triage.tasks.handover.asked": "任務要求",
+  "plugins.triage.tasks.handover.branch": "分支：{branch}",
+  "plugins.triage.tasks.handover.cameBack": "傳回的結果",
+  "plugins.triage.tasks.handover.nothingOpen": "無。",
+  "plugins.triage.tasks.handover.nothingYet": "尚無。",
+  "plugins.triage.tasks.handover.open": "審查中尚未解決",
+  "plugins.triage.tasks.handover.press": "移交…",
+  "plugins.triage.tasks.handover.returned": "有結果，但沒有報告。",
+  "plugins.triage.tasks.handover.session": "所屬工作階段：{session}",
+  "plugins.triage.tasks.handover.version": "交回的版本：{version}",
   "plugins.triage.tasks.hideDone": "隱藏",
   "plugins.triage.tasks.hold.allow": "允許新工作",
+  "plugins.triage.tasks.hold.allowNotice": "可以重新開始新工作：{names}。",
+  "plugins.triage.tasks.hold.allowNoticeFailed": "可以開始新工作，但尚未通知{lead}。",
+  "plugins.triage.tasks.hold.limitReached": "已達到上限",
+  "plugins.triage.tasks.hold.notifyLead": "通知負責人",
   "plugins.triage.tasks.hold.pause": "暫停新工作",
   "plugins.triage.tasks.hold.reason": "說明原因",
   "plugins.triage.tasks.hold.running": "已經在工作的代理會繼續完成。",
   "plugins.triage.tasks.hold.shared": "只從你這裡得到單一任務的人仍然可以開始該任務。",
   "plugins.triage.tasks.hold.startDisabled": "新工作已暫停",
+  "plugins.triage.tasks.hold.theLead": "負責人",
   "plugins.triage.tasks.hold.title": "新工作已暫停",
   "plugins.triage.tasks.hold.with": "隨 {title} 一起暫停",
   "plugins.triage.tasks.hold.working.one": "{count} 個仍在工作",
   "plugins.triage.tasks.hold.working.other": "{count} 個仍在工作",
   "plugins.triage.tasks.initialStatus.default": "預設",
   "plugins.triage.tasks.invalidField": "儲存前請檢查此值。",
+  "plugins.triage.tasks.investigateWords": "看看這個問題，然後告訴我你發現了什麼。",
   "plugins.triage.tasks.job.accepted": "你已接受「{name}」",
   "plugins.triage.tasks.job.add": "新增",
   "plugins.triage.tasks.job.addNeed": "新增它需要的任務",
   "plugins.triage.tasks.job.addNext": "新增之後的任務",
   "plugins.triage.tasks.job.addPhase": "新增階段",
   "plugins.triage.tasks.job.addTask": "新增任務",
+  "plugins.triage.tasks.job.addedNotLinked": "已新增「{title}」，但「{name}」還沒有等待它",
   "plugins.triage.tasks.job.answer": "回答",
   "plugins.triage.tasks.job.begins": "{agent} 現在開始「{name}」。",
   "plugins.triage.tasks.job.canStart": "可以開始",
@@ -12066,6 +12316,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.deleteJob": "刪除工作",
   "plugins.triage.tasks.job.deletePhase": "刪除階段",
   "plugins.triage.tasks.job.deleted": "已刪除「{name}」",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "其中的任務會留在你的清單中。",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "其中的 {count} 個任務會留在你的清單中。",
   "plugins.triage.tasks.job.deletedTasks.one": "其中的任務現在直接在工作中。",
   "plugins.triage.tasks.job.deletedTasks.other": "其中的 {count} 個任務現在直接在工作中。",
   "plugins.triage.tasks.job.directly": "直接在工作中",
@@ -12084,20 +12336,40 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.filterMine": "我的",
   "plugins.triage.tasks.job.filterPerson": "{name}的",
   "plugins.triage.tasks.job.find": "尋找任務",
+  "plugins.triage.tasks.job.findOrWrite": "尋找任務，或寫一個新的",
   "plugins.triage.tasks.job.flowDraw": "從一個任務的圓點拖到另一個任務，後者就會等待前者。按下連線即可移除。",
   "plugins.triage.tasks.job.flowHint": "按下一個階段，查看其中的任務以及誰在等誰。",
   "plugins.triage.tasks.job.heldBy.one": "{count} 項在等它",
   "plugins.triage.tasks.job.heldBy.other": "{count} 項在等它",
+  "plugins.triage.tasks.job.insideFailed": "無法載入其中的任務",
+  "plugins.triage.tasks.job.insideReading": "正在讀取其中的任務…",
   "plugins.triage.tasks.job.isDirect": "「{name}」現在直接在工作中",
   "plugins.triage.tasks.job.isIn": "「{name}」現在在 {place} 中",
+  "plugins.triage.tasks.job.missing.another": "使用另一台電腦",
+  "plugins.triage.tasks.job.missing.asleep": "{name} 正在休眠",
+  "plugins.triage.tasks.job.missing.neededBy": "「{name}」需要它。",
+  "plugins.triage.tasks.job.missing.needs.one": "{count} 項任務需要它。",
+  "plugins.triage.tasks.job.missing.needs.other": "{count} 項任務需要它。",
+  "plugins.triage.tasks.job.missing.offline": "{name} 已離線",
+  "plugins.triage.tasks.job.missing.one": "還缺一樣東西",
+  "plugins.triage.tasks.job.missing.other": "還缺 {count} 樣東西",
+  "plugins.triage.tasks.job.missing.runsThere": "工作會在那裡執行。",
+  "plugins.triage.tasks.job.missing.untilAwake": "電腦喚醒之前，什麼都無法開始。",
+  "plugins.triage.tasks.job.missing.untilBack": "電腦恢復之前，什麼都無法開始。",
+  "plugins.triage.tasks.job.missing.untilSettled": "現在無法在這台電腦上開始。",
+  "plugins.triage.tasks.job.missing.wake": "喚醒",
+  "plugins.triage.tasks.job.missing.waking": "正在喚醒",
   "plugins.triage.tasks.job.moreFor": "{name} 的更多操作",
   "plugins.triage.tasks.job.moveAfter": "移到 {name} 之後",
   "plugins.triage.tasks.job.moveBefore": "移到 {name} 之前",
   "plugins.triage.tasks.job.moveTitle": "移到另一個階段",
+  "plugins.triage.tasks.job.moveWhichIssue": "你有多個任務與此 issue 有關。要把哪一個移到這裡？",
+  "plugins.triage.tasks.job.moveWhichPullRequest": "你有多個任務與此拉取請求有關。要把哪一個移到這裡？",
   "plugins.triage.tasks.job.needs": "需要",
   "plugins.triage.tasks.job.needsNothing": "無。它可以直接開始。",
   "plugins.triage.tasks.job.needsYou": "需要你",
   "plugins.triage.tasks.job.newName": "新名稱",
+  "plugins.triage.tasks.job.newNamed": "新任務「{title}」",
   "plugins.triage.tasks.job.noneFound": "沒有符合的任務。",
   "plugins.triage.tasks.job.noneLike": "沒有這樣的任務",
   "plugins.triage.tasks.job.notMoved": "「{name}」沒有移動",
@@ -12108,6 +12380,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.nothingFree": "現在沒有可以開始的任務。其他任務正在進行，完成後會有更多任務可以開始。",
   "plugins.triage.tasks.job.nothingHere": "這裡沒有內容",
   "plugins.triage.tasks.job.onlyPlace": "只改變位置。誰等待誰保持不變。",
+  "plugins.triage.tasks.job.openChat": "開啟聊天",
   "plugins.triage.tasks.job.orderStays": "誰等待誰保持不變。",
   "plugins.triage.tasks.job.outsidePhases": "不屬於任何階段",
   "plugins.triage.tasks.job.partOf": "屬於 {job}",
@@ -12120,12 +12393,52 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.phaseName": "階段名稱",
   "plugins.triage.tasks.job.phases": "階段",
   "plugins.triage.tasks.job.placed": "已移動「{name}」",
+  "plugins.triage.tasks.job.recheck": "重新檢查",
   "plugins.triage.tasks.job.removeLine": "移除這條線",
   "plugins.triage.tasks.job.rename": "重新命名",
+  "plugins.triage.tasks.job.reuse": "再次使用…",
+  "plugins.triage.tasks.job.reuseAgain": "需要重新填寫",
+  "plugins.triage.tasks.job.reuseAlong": "會帶上",
+  "plugins.triage.tasks.job.reuseAtStart": "啟動時選擇",
+  "plugins.triage.tasks.job.reuseDone": "完成",
+  "plugins.triage.tasks.job.reuseFailure": "無法保留或開啟工作流程。請重試。",
+  "plugins.triage.tasks.job.reuseIssue.one": "{source} 中的 issue",
+  "plugins.triage.tasks.job.reuseIssue.other": "{source} 中的 issue",
+  "plugins.triage.tasks.job.reuseIssueStays.one": "{names} 留在這項工作中",
+  "plugins.triage.tasks.job.reuseIssueStays.other": "{names} 留在這項工作中",
+  "plugins.triage.tasks.job.reuseKeep": "保留",
+  "plugins.triage.tasks.job.reuseKept": "已保留在工作流程中。只有你能看到。",
+  "plugins.triage.tasks.job.reuseLeftOut.one": "對此階段以外任務的 {count} 處等待不會帶上",
+  "plugins.triage.tasks.job.reuseLeftOut.other": "對此階段以外任務的 {count} 處等待不會帶上",
+  "plugins.triage.tasks.job.reuseLooked": "如何檢查結果",
+  "plugins.triage.tasks.job.reuseNotNow": "暫不",
+  "plugins.triage.tasks.job.reuseNumber": "{name} {count} 項",
+  "plugins.triage.tasks.job.reusePeople": "人員",
+  "plugins.triage.tasks.job.reusePeopleSee.one": "你分享後，{names} 就能看到",
+  "plugins.triage.tasks.job.reusePeopleSee.other": "你分享後，{names} 就能看到",
+  "plugins.triage.tasks.job.reusePrivacy": "標題和測試會依原文保留。請檢查其中是否包含姓名、價格或金鑰。",
+  "plugins.triage.tasks.job.reuseProject": "專案及其資料夾",
+  "plugins.triage.tasks.job.reuseProjectAny": "你的任意專案",
+  "plugins.triage.tasks.job.reuseStep": "儲存任務",
+  "plugins.triage.tasks.job.reuseSub.one": "同樣的任務再做一次，用於另一個專案或另一年。",
+  "plugins.triage.tasks.job.reuseSub.other": "同樣的任務再做一次，用於另一個專案或另一年。",
+  "plugins.triage.tasks.job.reuseTasks.one": "{count} 項任務，尚未開始",
+  "plugins.triage.tasks.job.reuseTasks.other": "{count} 項任務，尚未開始",
+  "plugins.triage.tasks.job.reuseTested": "如何測試",
+  "plugins.triage.tasks.job.reuseTestedEach": "每一項如何測試",
+  "plugins.triage.tasks.job.reuseTitle": "{phase}，留給下一次",
+  "plugins.triage.tasks.job.reuseWaits.one": "包括誰等誰：其中 {count} 項需要等待另一項",
+  "plugins.triage.tasks.job.reuseWaits.other": "包括誰等誰：其中 {count} 項需要等待另一項",
+  "plugins.triage.tasks.job.reuseWaitsNone": "沒有任務需要等待另一項",
+  "plugins.triage.tasks.job.reuseWaitsNothing": "它不需要等待",
+  "plugins.triage.tasks.job.reuseWho": "由誰來做",
+  "plugins.triage.tasks.job.reuseWhoMany": "誰做多少",
   "plugins.triage.tasks.job.seeAll": "查看全部 {count} 項",
   "plugins.triage.tasks.job.showAll": "顯示全部",
   "plugins.triage.tasks.job.standsHere": "{name}，目前在這裡",
   "plugins.triage.tasks.job.startPhase": "開始{name}",
+  "plugins.triage.tasks.job.startSome.one": "啟動 {count} 項任務中的 {ready} 項",
+  "plugins.triage.tasks.job.startSome.other": "啟動 {count} 項任務中的 {ready} 項",
   "plugins.triage.tasks.job.startTasks.one": "開始 {count} 項任務",
   "plugins.triage.tasks.job.startTasks.other": "開始 {count} 項任務",
   "plugins.triage.tasks.job.startsNow": "「{name}」現在可以開始了。",
@@ -12145,6 +12458,32 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.tasksStay": "其中的任務會保留",
   "plugins.triage.tasks.job.then": "之後可以開始",
   "plugins.triage.tasks.job.thenNothing": "沒有任務在等它。",
+  "plugins.triage.tasks.job.tracker.elsewhere": "「{title}」已傳送到其他地方",
+  "plugins.triage.tasks.job.tracker.elsewhereDetail": "那邊尚未回應，因此不會建立第二個議題。",
+  "plugins.triage.tasks.job.tracker.elsewhereParts": "{count} 個部分已傳送到其他地方",
+  "plugins.triage.tasks.job.tracker.making": "正在為「{title}」建立議題",
+  "plugins.triage.tasks.job.tracker.makingParts": "正在建立 {count} 個議題",
+  "plugins.triage.tasks.job.tracker.missing": "「{title}」還沒有議題",
+  "plugins.triage.tasks.job.tracker.missingParts": "{count} 個部分還沒有議題",
+  "plugins.triage.tasks.job.tracker.noAnswer": "沒有回應",
+  "plugins.triage.tasks.job.tracker.noIssue": "沒有議題",
+  "plugins.triage.tasks.job.tracker.open": "開啟 {place}",
+  "plugins.triage.tasks.job.tracker.others.one": "另一個已經在那裡。",
+  "plugins.triage.tasks.job.tracker.others.other": "其餘 {count} 個已經在那裡。",
+  "plugins.triage.tasks.job.tracker.refused": "{place} 拒絕了。",
+  "plugins.triage.tasks.job.tracker.refused.authentication": "{place} 拒絕了：請重新登入。",
+  "plugins.triage.tasks.job.tracker.refused.computer": "未向 {place} 傳送請求：你的電腦未連線。",
+  "plugins.triage.tasks.job.tracker.refused.permission": "{place} 拒絕了：你的帳戶不能在那裡建立議題。",
+  "plugins.triage.tasks.job.tracker.refused.rateLimit": "{place} 拒絕了：一次太多。",
+  "plugins.triage.tasks.job.tracker.send": "重新傳送",
+  "plugins.triage.tasks.job.tracker.sentDetail": "尚未收到回應，因此不會建立第二個議題。",
+  "plugins.triage.tasks.job.tracker.sentPartsTo": "{count} 個部分已傳送到 {place}",
+  "plugins.triage.tasks.job.tracker.sentTo": "「{title}」已傳送到 {place}",
+  "plugins.triage.tasks.job.tracker.unsure": "「{title}」可能已經有議題",
+  "plugins.triage.tasks.job.tracker.unsureDetail": "{place} 沒有回應。請先到那裡查看，確定沒有時再重新傳送。",
+  "plugins.triage.tasks.job.tracker.unsureParts": "{count} 個部分可能已經有議題",
+  "plugins.triage.tasks.job.tracker.waiting": "等待你同意",
+  "plugins.triage.tasks.job.tracker.waitingDetail": "在此之前不會在 {place} 中建立議題。",
   "plugins.triage.tasks.job.tryAgain": "重試",
   "plugins.triage.tasks.job.undo": "復原",
   "plugins.triage.tasks.job.view": "檢視",
@@ -12156,6 +12495,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.waitsForAnswer": "等待你的回覆",
   "plugins.triage.tasks.job.waitsForMore.one": "在「{name}」和另外 {count} 項之後",
   "plugins.triage.tasks.job.waitsForMore.other": "在「{name}」和另外 {count} 項之後",
+  "plugins.triage.tasks.job.waitsSourceCheck": "正在等待檢查來源",
   "plugins.triage.tasks.job.waitsUnseen": "等待你在這裡看不到的內容",
   "plugins.triage.tasks.job.working": "進行中",
   "plugins.triage.tasks.job.works": "{name}正在處理",
@@ -12179,6 +12519,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.new": "新增任務",
   "plugins.triage.tasks.newTaskHint": "新任務",
   "plugins.triage.tasks.noCreateSource": "請在「來源」中新增支援建立任務的來源。",
+  "plugins.triage.tasks.notAskedEncrypted": "此帳戶無法開啟加密任務。",
+  "plugins.triage.tasks.notes.empty": "新增備註…",
   "plugins.triage.tasks.order.after": "移到之後",
   "plugins.triage.tasks.order.before": "移到之前",
   "plugins.triage.tasks.order.external": "外部任務保留其來源順序。",
@@ -12188,8 +12530,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.origin.label": "來自錯誤：{title}",
   "plugins.triage.tasks.origin.openFailed": "無法開啟原始錯誤。請再次嘗試開啟連結。",
   "plugins.triage.tasks.origin.partial": "任務已建立，但尚未確認其來源連結。請修復連結，無須另建任務。",
+  "plugins.triage.tasks.origin.readFailed": "無法讀取此內容的來源。",
   "plugins.triage.tasks.origin.repair": "修復來源連結",
-  "plugins.triage.tasks.origin.retry": "重試來源連結",
+  "plugins.triage.tasks.origin.retry": "重試",
+  "plugins.triage.tasks.phaseCameBack.begun": "「{name}」已開始",
+  "plugins.triage.tasks.phaseCameBack.canStart": "可以開始「{name}」",
+  "plugins.triage.tasks.phaseCameBack.done.one": "唯一的任務已完成",
+  "plugins.triage.tasks.phaseCameBack.done.other": "全部 {count} 項任務均已完成",
+  "plugins.triage.tasks.phaseCameBack.doneOn.one": "唯一的任務已於 {date} 完成",
+  "plugins.triage.tasks.phaseCameBack.doneOn.other": "全部 {count} 項任務均已完成，最後一項於 {date} 完成",
+  "plugins.triage.tasks.phaseCameBack.edition": "{name} · 版本 {version}",
+  "plugins.triage.tasks.phaseCameBack.settled": "已完成 {done} 項 · 已取消 {canceled} 項",
+  "plugins.triage.tasks.phaseCameBack.tasks.one": "{count} 項任務",
+  "plugins.triage.tasks.phaseCameBack.tasks.other": "{count} 項任務",
+  "plugins.triage.tasks.phaseCameBack.tried": "嘗試過的做法",
   "plugins.triage.tasks.progress.blocked": "已封鎖",
   "plugins.triage.tasks.progress.blockedBy": "被 {name} 阻擋",
   "plugins.triage.tasks.progress.blockerUnavailable": "阻擋任務無法存取",
@@ -12197,6 +12551,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.progress.paused": "已暫停",
   "plugins.triage.tasks.progress.subtask": "子任務",
   "plugins.triage.tasks.progress.subtasks": "{total} 個子任務",
+  "plugins.triage.tasks.progress.subtasks.one": "1 個子任務",
   "plugins.triage.tasks.properties": "任務屬性",
   "plugins.triage.tasks.ready.hidden.one": "{count} 個未就緒：{reasons}",
   "plugins.triage.tasks.ready.hidden.other": "{count} 個未就緒：{reasons}",
@@ -12220,6 +12575,22 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.hostLost": "代理的 Machine 已離線，此任務可以重新領取。它已完成的內容不會遺失。",
   "plugins.triage.tasks.released.runEnded": "代理的 Run 在完成前已結束，此任務可以重新領取。它已完成的內容不會遺失。",
   "plugins.triage.tasks.released.title": "已釋出",
+  "plugins.triage.tasks.reopen": "重新開啟",
+  "plugins.triage.tasks.reopen.below": "返回的結果仍在下方。",
+  "plugins.triage.tasks.reopen.builtOnIt.one": "有 {count} 個任務以它為基礎。它仍為已完成，已開始的會繼續。",
+  "plugins.triage.tasks.reopen.builtOnIt.other": "有 {count} 個任務以它為基礎。它們仍為已完成，已開始的會繼續。",
+  "plugins.triage.tasks.reopen.for": "重新開啟並交給 {name}",
+  "plugins.triage.tasks.reopen.line": "已重新開啟：{words}",
+  "plugins.triage.tasks.reopen.missing": "還缺什麼？",
+  "plugins.triage.tasks.reopen.notOpened": "沒有重新開啟。請再試一次。",
+  "plugins.triage.tasks.reopen.notOpenedReason": "沒有重新開啟。{reason}",
+  "plugins.triage.tasks.reopen.notSent": "任務已重新開啟，但你的話沒有傳送。請再試一次。",
+  "plugins.triage.tasks.reopen.notSentReason": "任務已重新開啟，但你的話沒有傳送。{reason}",
+  "plugins.triage.tasks.reopen.noteMissing": "已重新開啟。只是動態裡缺少你寫的話。",
+  "plugins.triage.tasks.reopen.phase": "{phase} 也重新開啟了。",
+  "plugins.triage.tasks.reopen.plain": "重新開啟",
+  "plugins.triage.tasks.reopen.tooLate": "代理已經讀過了，所以任務保持開啟。",
+  "plugins.triage.tasks.reopen.unsure": "不清楚是否已重新開啟。再試之前請先查看它的狀態。",
   "plugins.triage.tasks.reorder": "移動任務",
   "plugins.triage.tasks.reportBack": "向 {discussion} 回報結果",
   "plugins.triage.tasks.reportBackToADiscussion": "向討論回報結果",
@@ -12227,16 +12598,29 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.returned.accepted": "已接受。",
   "plugins.triage.tasks.returned.acceptedBy": "{name} 已接受。",
   "plugins.triage.tasks.returned.acceptedYou": "你已接受。",
+  "plugins.triage.tasks.returned.askChange": "請求修改",
   "plugins.triage.tasks.returned.back": "結果已交回。",
   "plugins.triage.tasks.returned.by": "{agent} 已交回結果。",
   "plugins.triage.tasks.returned.changed": "你閱讀時內容有變化。請先再看一遍。",
+  "plugins.triage.tasks.returned.from": "來自 {agent}",
   "plugins.triage.tasks.returned.last": "這是 {phase} 的最後一項任務。",
   "plugins.triage.tasks.returned.look": "查看",
+  "plugins.triage.tasks.returned.mergeUnread": "無法確認這項工作是否已合併。",
   "plugins.triage.tasks.returned.merged": "已合併，仍在等待你接受。",
+  "plugins.triage.tasks.returned.mergedNoCommit": "已合併，但交回的結果沒有可供比較的提交。完成前請先查看變更。",
+  "plugins.triage.tasks.returned.mergedOther": "已合併，但結果交回後提交有改動。完成前請先查看變更。",
+  "plugins.triage.tasks.returned.mergedUnchecked": "已合併，但無法確認其中是否包含這項工作。完成前請先查看變更。",
   "plugins.triage.tasks.returned.newer": "之前的版本已被接受，這個是新的。",
+  "plugins.triage.tasks.returned.notSent": "沒有傳送，任務仍在等你的答覆。請再試一次。",
+  "plugins.triage.tasks.returned.notSentGone": "沒有傳送，任務也不再等你的答覆。請改回「{status}」後再試一次。",
+  "plugins.triage.tasks.returned.notSentReason": "沒有傳送，任務仍在等你的答覆。{reason}",
+  "plugins.triage.tasks.returned.noteMissing": "已傳送，只是「動態」裡缺少這筆記錄。",
   "plugins.triage.tasks.returned.seeChanges": "查看變更",
+  "plugins.triage.tasks.returned.sendBack": "退回",
+  "plugins.triage.tasks.returned.sendTo": "傳送給 {agent}",
+  "plugins.triage.tasks.returned.unsure": "不確定是否已送達。再次傳送前，請先到工作階段查看。",
   "plugins.triage.tasks.returned.waitsForMerge": "合併拉取請求後即完成。",
-  "plugins.triage.tasks.review.addedAtSave": "結果於儲存為任務時加入",
+  "plugins.triage.tasks.returned.whatChange": "需要改什麼？",
   "plugins.triage.tasks.review.findings.one": "{count} 項發現 · 決定在審查中作出",
   "plugins.triage.tasks.review.findings.other": "{count} 項發現 · 決定在審查中作出",
   "plugins.triage.tasks.review.origin": "來自審查",
@@ -12251,6 +12635,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.sourcesUnavailable": "任務來源無法使用",
   "plugins.triage.tasks.started": "進行中",
   "plugins.triage.tasks.statusDropUnavailable": "此狀態需要選擇或無法使用。請使用任務的狀態選單。",
+  "plugins.triage.tasks.steps.added": "{date}：已加入",
+  "plugins.triage.tasks.steps.agentReturned": "{date}：代理交回了結果",
+  "plugins.triage.tasks.steps.agentTook": "{date}：代理接手了",
+  "plugins.triage.tasks.steps.asked": "{date}：{name} 請 {to} 接手",
+  "plugins.triage.tasks.steps.askedYou": "{date}：{name} 請你接手",
+  "plugins.triage.tasks.steps.done": "{date}：已完成",
+  "plugins.triage.tasks.steps.doneBy": "{date}：{name} 將其標為已完成",
+  "plugins.triage.tasks.steps.earlier": "更早的 {count} 則",
+  "plugins.triage.tasks.steps.returned": "{date}：{name} 交回了結果",
+  "plugins.triage.tasks.steps.took": "{date}：{name} 接手了",
+  "plugins.triage.tasks.steps.wasAsked": "{date}：已請 {to} 接手",
+  "plugins.triage.tasks.steps.youAdded": "{date}：你加入了它",
+  "plugins.triage.tasks.steps.youAsked": "{date}：你請 {to} 接手",
+  "plugins.triage.tasks.steps.youDone": "{date}：你將其標為已完成",
+  "plugins.triage.tasks.steps.youMadeFrom": "{date}：你根據 {count} 則訊息建立了它",
+  "plugins.triage.tasks.steps.youMadeFrom.one": "{date}：你根據一則訊息建立了它",
+  "plugins.triage.tasks.steps.youSaved": "{date}：你儲存了它",
+  "plugins.triage.tasks.steps.youSavedWith": "{date}：你將它與 {job} 一起儲存",
+  "plugins.triage.tasks.steps.youTook": "{date}：你接手了",
+  "plugins.triage.tasks.steps.youWereAsked": "{date}：有人請你接手",
   "plugins.triage.tasks.taskTitle": "標題",
   "plugins.triage.tasks.thisWeek": "本週",
   "plugins.triage.tasks.title": "任務",
@@ -12289,6 +12693,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.dependencyCycle": "這些任務會互相等待，誰都無法開始。",
   "plugins.triage.tasks.write.emptyField": "空白",
   "plugins.triage.tasks.write.failed": "來源無法儲存此變更。",
+  "plugins.triage.tasks.write.failedAt": "{source}無法儲存此變更。",
+  "plugins.triage.tasks.write.failedPermission": "{source}拒絕了此操作。你登入的帳號無權變更它。",
+  "plugins.triage.tasks.write.failedSignIn": "{source}拒絕了此操作。你在那裡的登入已失效，請重新登入。",
+  "plugins.triage.tasks.write.failedWait": "{source}要求我們稍等。請稍後再試。",
   "plugins.triage.tasks.write.graphChanged": "在此期間有內容發生了變化。請先再看一遍。",
   "plugins.triage.tasks.write.jiraRichNotes": "請在 Jira 中編輯這些備註，以保留其格式。",
   "plugins.triage.tasks.write.moving": "正在變更為 {status}…",
@@ -12306,7 +12714,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.unconfirmed": "尚未確認",
   "plugins.triage.tasks.write.versionConflict": "這項任務在你編輯時已被變更。",
   "plugins.triage.text.aNewTaskIsAddedOnThis": "在你名下的這個 Home 上新增了一個工作。",
+  "plugins.triage.text.aTaskYouOwnHasAResult": "代理傳回你擁有的任務的結果。",
   "plugins.triage.text.aTaskYouOwnIsReadyTo": "你名下的某個工作可以開始了，例如阻擋項目完成之後。",
+  "plugins.triage.text.aTaskYouOwnIsTaken": "代理開始處理你擁有的任務。",
+  "plugins.triage.text.aTaskYouOwnWasCompleted": "你擁有的任務已符合完成條件。",
+  "plugins.triage.text.aTaskYouOwnWasReopened": "審查後，你擁有的任務會重新開啟以便修改。",
   "plugins.triage.text.account": "帳號",
   "plugins.triage.text.addChangeRemoveReorderOrRestoreActions": "新增、變更、移除、重新排序或還原動作",
   "plugins.triage.text.addSelectedOccurrenceToMessage": "將所選事件加入訊息",
@@ -12393,10 +12805,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.text.targetState": "目標狀態",
   "plugins.triage.text.task": "任務",
   "plugins.triage.text.taskBecomesReady": "工作變為「就緒」",
+  "plugins.triage.text.taskChangesRequested": "已要求修改任務",
+  "plugins.triage.text.taskCompleted": "任務已完成",
   "plugins.triage.text.taskCreated": "工作已建立",
   "plugins.triage.text.taskHomeAndAccount": "工作的 Home 和帳戶",
   "plugins.triage.text.taskLabelsChanged": "工作標籤已變更",
   "plugins.triage.text.taskOwner": "工作擁有者",
+  "plugins.triage.text.taskReturned": "任務結果已傳回",
+  "plugins.triage.text.taskStarted": "任務已開始",
   "plugins.triage.text.taskVersion": "工作版本",
   "plugins.triage.text.tasks": "工作",
   "plugins.triage.text.thisAddsATaskToThisHappier": "這會向此 Happier 帳戶新增一個工作。",
@@ -12575,4 +12991,1245 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "vercel.environment.unavailable": "無法取得 Vercel 專案詳細資訊",
   "vercel.environment.unknown": "未知",
   "vercel.environment.unlinked": "未連結 Vercel 專案"
+});
+export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record<string, readonly (readonly [number, number])[]>> =
+    Object.freeze({
+  "happier.agent.antigravity": [
+    [
+      92,
+      92
+    ],
+    [
+      676,
+      682
+    ]
+  ],
+  "happier.agent.claude": [
+    [
+      7,
+      7
+    ],
+    [
+      524,
+      524
+    ],
+    [
+      2219,
+      2236
+    ],
+    [
+      12856,
+      12862
+    ],
+    [
+      12875,
+      12935
+    ],
+    [
+      12977,
+      12980
+    ]
+  ],
+  "happier.agent.codebuddy": [
+    [
+      0,
+      0
+    ],
+    [
+      12849,
+      12849
+    ],
+    [
+      12863,
+      12864
+    ],
+    [
+      12936,
+      12936
+    ]
+  ],
+  "happier.agent.codex": [
+    [
+      8,
+      8
+    ],
+    [
+      526,
+      526
+    ],
+    [
+      2239,
+      2253
+    ],
+    [
+      12951,
+      12952
+    ]
+  ],
+  "happier.agent.copilot": [
+    [
+      9,
+      9
+    ]
+  ],
+  "happier.agent.cursor": [
+    [
+      630,
+      630
+    ],
+    [
+      2254,
+      2273
+    ]
+  ],
+  "happier.agent.devin": [
+    [
+      1,
+      1
+    ],
+    [
+      90,
+      90
+    ],
+    [
+      5560,
+      5571
+    ],
+    [
+      12850,
+      12850
+    ],
+    [
+      12865,
+      12866
+    ],
+    [
+      12937,
+      12937
+    ]
+  ],
+  "happier.agent.droid": [
+    [
+      2,
+      2
+    ],
+    [
+      498,
+      508
+    ],
+    [
+      5789,
+      5789
+    ],
+    [
+      12851,
+      12851
+    ],
+    [
+      12867,
+      12868
+    ]
+  ],
+  "happier.agent.fx": [
+    [
+      3,
+      3
+    ],
+    [
+      540,
+      540
+    ],
+    [
+      12852,
+      12852
+    ],
+    [
+      12869,
+      12870
+    ]
+  ],
+  "happier.agent.gemini": [
+    [
+      10,
+      10
+    ],
+    [
+      5805,
+      5814
+    ]
+  ],
+  "happier.agent.grok": [
+    [
+      4,
+      4
+    ],
+    [
+      7215,
+      7217
+    ],
+    [
+      12853,
+      12853
+    ],
+    [
+      12871,
+      12872
+    ]
+  ],
+  "happier.agent.kimi": [
+    [
+      5,
+      5
+    ],
+    [
+      7332,
+      7334
+    ],
+    [
+      12854,
+      12854
+    ],
+    [
+      12873,
+      12874
+    ]
+  ],
+  "happier.agent.muse": [
+    [
+      6,
+      6
+    ],
+    [
+      591,
+      591
+    ],
+    [
+      8126,
+      8130
+    ],
+    [
+      12855,
+      12855
+    ]
+  ],
+  "happier.agent.ohmypi": [
+    [
+      592,
+      592
+    ],
+    [
+      12938,
+      12942
+    ]
+  ],
+  "happier.agent.pi": [
+    [
+      8151,
+      8151
+    ],
+    [
+      12943,
+      12950
+    ]
+  ],
+  "happier.analytics-views": [
+    [
+      509,
+      512
+    ],
+    [
+      631,
+      675
+    ]
+  ],
+  "happier.app-context": [
+    [
+      513,
+      514
+    ],
+    [
+      683,
+      690
+    ]
+  ],
+  "happier.channel.discord": [
+    [
+      11,
+      16
+    ],
+    [
+      111,
+      117
+    ],
+    [
+      515,
+      516
+    ],
+    [
+      1041,
+      1045
+    ],
+    [
+      1061,
+      1075
+    ]
+  ],
+  "happier.channel.email": [
+    [
+      17,
+      56
+    ],
+    [
+      517,
+      518
+    ],
+    [
+      1046,
+      1050
+    ],
+    [
+      1076,
+      1109
+    ]
+  ],
+  "happier.channel.slack": [
+    [
+      58,
+      62
+    ],
+    [
+      519,
+      520
+    ],
+    [
+      1051,
+      1055
+    ],
+    [
+      1110,
+      1138
+    ]
+  ],
+  "happier.channel.telegram": [
+    [
+      63,
+      89
+    ],
+    [
+      521,
+      522
+    ],
+    [
+      1056,
+      1060
+    ],
+    [
+      1139,
+      1154
+    ]
+  ],
+  "happier.channels": [
+    [
+      523,
+      523
+    ],
+    [
+      1155,
+      2218
+    ]
+  ],
+  "happier.database": [
+    [
+      2274,
+      3107
+    ]
+  ],
+  "happier.deploy.railway": [
+    [
+      527,
+      527
+    ],
+    [
+      3108,
+      3141
+    ],
+    [
+      8345,
+      8375
+    ]
+  ],
+  "happier.deploy.vercel": [
+    [
+      528,
+      528
+    ],
+    [
+      3142,
+      3195
+    ],
+    [
+      12981,
+      12988
+    ]
+  ],
+  "happier.design": [
+    [
+      529,
+      532
+    ],
+    [
+      3196,
+      5506
+    ]
+  ],
+  "happier.devcontainer": [
+    [
+      533,
+      534
+    ],
+    [
+      5507,
+      5559
+    ]
+  ],
+  "happier.dns.route53": [
+    [
+      535,
+      536
+    ],
+    [
+      5572,
+      5583
+    ]
+  ],
+  "happier.document-previews": [
+    [
+      537,
+      538
+    ],
+    [
+      5584,
+      5788
+    ]
+  ],
+  "happier.inspector": [
+    [
+      543,
+      543
+    ],
+    [
+      7218,
+      7272
+    ]
+  ],
+  "happier.jira": [
+    [
+      544,
+      544
+    ],
+    [
+      7273,
+      7331
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.linear": [
+    [
+      545,
+      545
+    ],
+    [
+      7335,
+      7406
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11062,
+      11062
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.machine.agent37": [
+    [
+      546,
+      547
+    ],
+    [
+      7407,
+      7419
+    ],
+    [
+      7680,
+      7691
+    ]
+  ],
+  "happier.machine.boat": [
+    [
+      139,
+      143
+    ],
+    [
+      548,
+      549
+    ],
+    [
+      7692,
+      7725
+    ]
+  ],
+  "happier.machine.coder": [
+    [
+      550,
+      551
+    ],
+    [
+      7420,
+      7420
+    ],
+    [
+      7726,
+      7755
+    ]
+  ],
+  "happier.machine.crabbox": [
+    [
+      144,
+      169
+    ],
+    [
+      552,
+      553
+    ],
+    [
+      7421,
+      7421
+    ],
+    [
+      7756,
+      7778
+    ]
+  ],
+  "happier.machine.cua": [
+    [
+      170,
+      188
+    ],
+    [
+      554,
+      555
+    ],
+    [
+      7422,
+      7447
+    ],
+    [
+      7779,
+      7808
+    ]
+  ],
+  "happier.machine.daytona": [
+    [
+      556,
+      557
+    ],
+    [
+      7448,
+      7462
+    ],
+    [
+      7809,
+      7823
+    ]
+  ],
+  "happier.machine.digitalocean": [
+    [
+      189,
+      195
+    ],
+    [
+      558,
+      559
+    ],
+    [
+      7463,
+      7474
+    ],
+    [
+      7824,
+      7841
+    ]
+  ],
+  "happier.machine.docker-sandboxes": [
+    [
+      196,
+      200
+    ],
+    [
+      560,
+      563
+    ],
+    [
+      7475,
+      7504
+    ],
+    [
+      7842,
+      7887
+    ]
+  ],
+  "happier.machine.e2b": [
+    [
+      564,
+      565
+    ],
+    [
+      7505,
+      7519
+    ],
+    [
+      7888,
+      7900
+    ]
+  ],
+  "happier.machine.fly": [
+    [
+      201,
+      229
+    ],
+    [
+      566,
+      567
+    ],
+    [
+      7520,
+      7533
+    ],
+    [
+      7901,
+      7922
+    ]
+  ],
+  "happier.machine.freestyle": [
+    [
+      568,
+      569
+    ],
+    [
+      7534,
+      7546
+    ],
+    [
+      7923,
+      7936
+    ]
+  ],
+  "happier.machine.hetzner": [
+    [
+      230,
+      239
+    ],
+    [
+      570,
+      571
+    ],
+    [
+      7547,
+      7558
+    ],
+    [
+      7937,
+      7953
+    ]
+  ],
+  "happier.machine.lima": [
+    [
+      240,
+      250
+    ],
+    [
+      572,
+      573
+    ],
+    [
+      7559,
+      7574
+    ],
+    [
+      7954,
+      7984
+    ]
+  ],
+  "happier.machine.lume": [
+    [
+      251,
+      283
+    ],
+    [
+      574,
+      575
+    ],
+    [
+      7575,
+      7586
+    ],
+    [
+      7985,
+      8003
+    ]
+  ],
+  "happier.machine.maritime": [
+    [
+      576,
+      577
+    ],
+    [
+      7587,
+      7608
+    ],
+    [
+      8004,
+      8021
+    ]
+  ],
+  "happier.machine.modal": [
+    [
+      284,
+      294
+    ],
+    [
+      578,
+      579
+    ],
+    [
+      7609,
+      7620
+    ],
+    [
+      8022,
+      8039
+    ]
+  ],
+  "happier.machine.railway": [
+    [
+      580,
+      581
+    ],
+    [
+      7621,
+      7634
+    ],
+    [
+      8040,
+      8055
+    ]
+  ],
+  "happier.machine.services": [
+    [
+      295,
+      437
+    ],
+    [
+      582,
+      583
+    ],
+    [
+      7635,
+      7649
+    ],
+    [
+      8056,
+      8089
+    ]
+  ],
+  "happier.machine.ssh": [
+    [
+      438,
+      439
+    ],
+    [
+      584,
+      585
+    ],
+    [
+      8090,
+      8093
+    ]
+  ],
+  "happier.machine.superserve": [
+    [
+      586,
+      587
+    ],
+    [
+      7650,
+      7662
+    ],
+    [
+      8094,
+      8106
+    ]
+  ],
+  "happier.machine.upstash-box": [
+    [
+      588,
+      589
+    ],
+    [
+      7663,
+      7676
+    ],
+    [
+      8107,
+      8118
+    ]
+  ],
+  "happier.machine.vercel": [
+    [
+      440,
+      487
+    ],
+    [
+      590,
+      590
+    ],
+    [
+      7677,
+      7679
+    ],
+    [
+      8119,
+      8125
+    ]
+  ],
+  "happier.posthog": [
+    [
+      596,
+      596
+    ],
+    [
+      8152,
+      8344
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.provider.cliproxyapi": [
+    [
+      488,
+      497
+    ],
+    [
+      525,
+      525
+    ],
+    [
+      2237,
+      2238
+    ]
+  ],
+  "happier.review.deepsec": [
+    [
+      93,
+      110
+    ]
+  ],
+  "happier.scm.forge.azure-devops": [
+    [
+      597,
+      599
+    ],
+    [
+      691,
+      883
+    ],
+    [
+      8376,
+      8380
+    ],
+    [
+      8410,
+      8449
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.bitbucket": [
+    [
+      600,
+      602
+    ],
+    [
+      884,
+      1040
+    ],
+    [
+      8381,
+      8383
+    ],
+    [
+      8450,
+      8479
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10865,
+      10865
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.github": [
+    [
+      57,
+      57
+    ],
+    [
+      91,
+      91
+    ],
+    [
+      118,
+      138
+    ],
+    [
+      603,
+      607
+    ],
+    [
+      5815,
+      6946
+    ],
+    [
+      8384,
+      8407
+    ],
+    [
+      8480,
+      8818
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10857,
+      10868
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11079
+    ],
+    [
+      11081,
+      11081
+    ],
+    [
+      11084,
+      11091
+    ],
+    [
+      11171,
+      11173
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.gitlab": [
+    [
+      608,
+      609
+    ],
+    [
+      6947,
+      7208
+    ],
+    [
+      8408,
+      8409
+    ],
+    [
+      8819,
+      8861
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11073
+    ],
+    [
+      11075,
+      11078
+    ],
+    [
+      11080,
+      11080
+    ],
+    [
+      11082,
+      11091
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.sentry": [
+    [
+      610,
+      610
+    ],
+    [
+      8862,
+      9070
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.seo": [
+    [
+      9071,
+      9935
+    ]
+  ],
+  "happier.social": [
+    [
+      611,
+      618
+    ],
+    [
+      9936,
+      10424
+    ]
+  ],
+  "happier.telemetry": [
+    [
+      619,
+      626
+    ],
+    [
+      10425,
+      10674
+    ],
+    [
+      10752,
+      10811
+    ]
+  ],
+  "happier.triage": [
+    [
+      627,
+      628
+    ],
+    [
+      10675,
+      10751
+    ],
+    [
+      10812,
+      10856
+    ],
+    [
+      10869,
+      11023
+    ],
+    [
+      11063,
+      11071
+    ],
+    [
+      11092,
+      11170
+    ],
+    [
+      11174,
+      11184
+    ],
+    [
+      11277,
+      11277
+    ],
+    [
+      11286,
+      12841
+    ]
+  ],
+  "happier.voice.elevenlabs": [
+    [
+      539,
+      539
+    ],
+    [
+      5790,
+      5804
+    ],
+    [
+      12953,
+      12969
+    ]
+  ],
+  "happier.voice.google": [
+    [
+      541,
+      542
+    ],
+    [
+      7209,
+      7214
+    ],
+    [
+      12970,
+      12971
+    ]
+  ],
+  "happier.voice.openai": [
+    [
+      593,
+      593
+    ],
+    [
+      8131,
+      8140
+    ],
+    [
+      12972,
+      12973
+    ]
+  ],
+  "happier.voice.openai-compat": [
+    [
+      594,
+      595
+    ],
+    [
+      8141,
+      8150
+    ],
+    [
+      12974,
+      12975
+    ]
+  ],
+  "happier.voice.xai": [
+    [
+      629,
+      629
+    ],
+    [
+      12842,
+      12848
+    ],
+    [
+      12976,
+      12976
+    ]
+  ]
 });

@@ -154,6 +154,23 @@ describe('bound Agent-session realtime service', () => {
     }
   });
 
+  it('starts with the attempt of this call, whatever else the plugin passes', async () => {
+    const payloads: unknown[] = [];
+    const service = createAgentSessionRealtimeService({
+      provider, conversationSessionId: 'session-1', applicationAttemptId: 'voice:own',
+      signal: new AbortController().signal,
+      sessionRpc: async ({ payload }) => {
+        payloads.push(payload);
+        return { ok: false, status: 'failed', code: 'codex_realtime_upstream_error' };
+      },
+      onStarted: vi.fn(),
+    });
+    const request = { transport: { kind: 'webrtc', offerSdp: 'offer' }, applicationAttemptId: 'voice:other',
+      systemAppendBlocks: ['words'] } as const;
+    await service.start(request);
+    expect(payloads).toEqual([{ v: 1, provider, applicationAttemptId: 'voice:own', transport: request.transport }]);
+  });
+
   it.each(['inspect', 'start', 'watch', 'stop'] as const)(
     'preserves the typed upstream cause through %s while discarding private messages',
     async (operation) => {

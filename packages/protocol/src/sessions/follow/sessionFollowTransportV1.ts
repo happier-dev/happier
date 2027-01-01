@@ -1,3 +1,4 @@
+import { answerReader } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -226,6 +227,7 @@ export const SessionFollowSourceOccurrenceRoutesResponseV1Schema = lazyZodSchema
   SessionFollowRunOccurrenceRoutesResponseV1Schema,
   z.strictObject({ ok: z.literal(true), v: z.literal(1), discussion: SessionFollowDiscussionOccurrenceV1Schema }),
 ]));
+export const sessionFollowSourceOccurrenceRoutesAnswer = answerReader(SessionFollowSourceOccurrenceRoutesResponseV1Schema);
 export type SessionFollowSourceOccurrenceRoutesResponseV1 = z.infer<typeof SessionFollowSourceOccurrenceRoutesResponseV1Schema>;
 
 export const SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1 = SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1;
@@ -308,6 +310,7 @@ export const SessionFollowObserveSourceRoutesResponseV1Schema = lazyZodSchema(()
   })),
   SourceRoutesRefusalV1Schema,
 ]));
+export const sessionFollowObserveSourceRoutesAnswer = answerReader(SessionFollowObserveSourceRoutesResponseV1Schema);
 export type SessionFollowObserveSourceRoutesResponseV1 = z.infer<typeof SessionFollowObserveSourceRoutesResponseV1Schema>;
 
 /** The committed question, not a caller-authored attention hint or a fabricated Session source. */
@@ -448,6 +451,7 @@ export const SessionFollowObserveInactiveResponseV1Schema = lazyZodSchema(() => 
     error: z.enum(['invalid_request', 'forbidden', 'unsupported', 'internal']),
   }),
 ]));
+export const sessionFollowObserveInactiveAnswer = answerReader(SessionFollowObserveInactiveResponseV1Schema);
 export type SessionFollowObserveInactiveResponseV1 = z.infer<typeof SessionFollowObserveInactiveResponseV1Schema>;
 
 const SessionFollowEdgeAcknowledgeRequestV1Schema = lazyZodSchema(() => noOriginalRouteSchema({

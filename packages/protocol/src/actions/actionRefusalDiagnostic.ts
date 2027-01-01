@@ -38,15 +38,16 @@ export const EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1 = {
 } as const satisfies ActionExecuteResult;
 
 const EXECUTION_RUN_SEND_REFUSALS = {
+  finished: 'Send this again with resume: true to go on with this finished Run.',
   working: 'This Run is still working. Use session.message.send with this Run as its recipient, or wait until it has finished.',
   waiting: 'This Run is ready for its next message. Use session.message.send with this Run as its recipient.',
   closed: 'This Run can\u2019t take another message. Start a new Run for what comes next.',
-  not_continuing: 'To message a Run that is working, use session.message.send with the Run as its recipient. To go on with a finished Run, send this again with resume: true and a localInputId.',
+  not_continuing: 'To go on with a finished Run, send this again with resume: true. To message a Run that is working, use session.message.send with the Run as its recipient.',
 } as const;
 
 /** Why execution.run.send takes no message for this Session's Run, and what works instead. */
 export function refuseExecutionRunSendV1(reason: keyof typeof EXECUTION_RUN_SEND_REFUSALS) {
-  return { ok: false, errorCode: 'session_input_target_update_required', error: EXECUTION_RUN_SEND_REFUSALS[reason] } as const satisfies ActionExecuteResult;
+  return { ok: false, errorCode: 'session_input_target_update_required', error: `Nothing was sent. ${EXECUTION_RUN_SEND_REFUSALS[reason]}` } as const satisfies ActionExecuteResult;
 }
 
 export function actionTargetUnavailable(reason: ActionRefusalReasonV1) {

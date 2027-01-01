@@ -104,6 +104,13 @@ export function recordedPosts(outcome: Record<string, unknown>): readonly Post[]
     return outcome.posts === undefined ? [] : postRefs.parse(outcome.posts);
 }
 
+export function isReschedulableBrokerCredentialFailure(outcome: unknown): boolean {
+    const failure = asObject(outcome);
+    return failure.status === 'failed'
+        && (failure.code === 'broker_credential_withdrawn' || failure.code === 'broker_credential_replaced')
+        && recordedPosts(failure).length === 0;
+}
+
 export const scheduledPosts = defineAccountCollection({
     id: 'scheduled-posts', schemaVersion: 3, readableSchemaVersions: [1, 2, 3],
     rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
@@ -238,6 +245,14 @@ export function recordedPublicationTime(outcome: unknown): number | undefined {
         ? publishedAt : undefined;
 }
 
+/** Date a receipt with confirmed posts from the earliest already recorded publication. */
+export function publicationTimeFields(outcome: unknown, previous: unknown, observedAt?: number): { publishedAt?: number } {
+    const { posts } = asObject(outcome);
+    if (!Array.isArray(posts) || posts.length === 0) return {};
+    const publishedAt = recordedPublicationTime(previous) ?? recordedPublicationTime(outcome) ?? observedAt;
+    return publishedAt === undefined ? {} : { publishedAt };
+}
+
 export function validatedCalendarDayFilter(range: ScheduledCalendarRange) {
     const { fromDay, throughDay, timeZone, networks } = range;
     const validDay = (day: string) => {
@@ -255,13 +270,15 @@ export function historyError(error: unknown) {
 
 export async function recordPublication(
     outcome: PublishOutcome,
-    publishedAt: number,
-    save: (receipt: PublishOutcome & { publishedAt: number }) => Promise<unknown>,
+    observedAt: number | undefined,
+    save: (receipt: PublishOutcome & { publishedAt?: number }) => Promise<unknown>,
+    previous?: unknown,
 ) {
+    const receipt = { ...outcome, ...publicationTimeFields(outcome, previous, observedAt) };
     try {
-        await save({ ...outcome, publishedAt });
+        await save(receipt);
         return outcome;
     } catch (error) {
-        return { ...outcome, historyError: historyError(error) };
+        return { ...receipt, historyError: historyError(error) };
     }
 }

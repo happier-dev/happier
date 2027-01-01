@@ -2,8 +2,7 @@ import * as React from 'react';
 import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 
 import { buildNewSessionTempDataFromSessionConfiguration } from '@/components/sessions/authoring/draft/sessionConfigurationSeed';
-import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
-import { openSessionAuthoringSeed, type SessionAuthoringSeedInput } from '@/sync/ops/actions/openSessionAuthoringSeed';
+import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -55,12 +54,8 @@ export function useSessionListNavigationActions(
                 ? selectSessionViewShellSessionForRouteState(storage.getState(), seedSessionId, lifetime.scope.serverId)
                 : null;
             const sourceSession = source ? { serverId: lifetime.scope.serverId, sessionId: source.id } : undefined;
-            const navigateToNewSession: SessionAuthoringSeedInput['navigateToNewSession'] = ({ draftId }) => router.push({
-                pathname: '/new',
-                params: buildNewSessionLaunchRouteParams({ draftId, targetServerId: isActiveHome ? undefined : target.serverId }),
-            });
             const placement = { kind: 'exactTarget' as const, serverId: target.serverId, machineId: target.machineId };
-            const presentation = { sourceSession, accountLifetime: lifetime, scope: lifetime.scope, isCurrent: lifetime.isCurrent, navigateToNewSession };
+            const presentation = { sourceSession, accountLifetime: lifetime, scope: lifetime.scope, isCurrent: lifetime.isCurrent };
             if (!('rootPath' in target)) {
                 return openSessionAuthoringSeed({ ...presentation, seed: { placement, directoryIntent: { kind: 'managed' } } });
             }

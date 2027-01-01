@@ -130,7 +130,7 @@ export function buildActivityLocalNotificationContent(params: Readonly<{
         const preview = previewBehavior === 'include_preview'
             ? event.event === 'human_message'
                 ? event.messages?.filter((message) => message.kind === 'user-text')
-                    .map((message) => normalizeActivityPreviewText(prepareTranscriptMessageBody(message).text ?? '')).filter(Boolean).join(' ')
+                    .map((message) => normalizeActivityPreviewText(prepareTranscriptMessageBody(message, { ownerAccountId: params.session?.ownerAccountId }).text ?? '')).filter(Boolean).join(' ')
                 : buildActivityPreviewText({ messages: event.messages })
             : null;
         const fallback = event.event === 'failed' ? t('session.follow.notificationBody.failed')
@@ -147,12 +147,16 @@ export function buildActivityLocalNotificationContent(params: Readonly<{
 
     const includeRequestText = (previewBehavior === undefined || previewBehavior === 'include_preview')
         && params.includeRequestMessageText !== false;
-    const question = params.event.requestKind === 'user_action' && params.event.turnId && params.accountId && includeRequestText && params.event.toolName
-        ? projectNotificationQuestion(buildAgentRequestSemanticSummary({ kind: params.event.requestKind,
-            toolName: params.event.toolName, toolInput: params.event.toolArgs })) : null;
+    const semantic = params.event.requestKind === 'user_action' && params.event.toolName
+        ? buildAgentRequestSemanticSummary({ kind: params.event.requestKind, toolName: params.event.toolName,
+            toolInput: params.event.toolArgs, questionV1: params.event.questionV1 }) : null;
+    const question = semantic && params.event.turnId && params.accountId && includeRequestText
+        ? projectNotificationQuestion(semantic) : null;
+    const proposalHeadline = includeRequestText && semantic?.questionCount === 0 ? semantic.firstQuestionText : null;
     return {
         title,
-        body: question?.body ?? summarizeAgentRequestBody(params.event.requestKind, params.event.toolName, params.event.toolArgs, includeRequestText),
+        body: question?.body ?? proposalHeadline
+            ?? summarizeAgentRequestBody(params.event.requestKind, params.event.toolName, params.event.toolArgs, includeRequestText),
         data: {
             ...baseData,
             kind: params.event.requestKind,

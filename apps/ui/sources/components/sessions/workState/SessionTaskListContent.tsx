@@ -8,7 +8,7 @@ import { TodoChecklist } from '@/components/todos/TodoChecklist';
 import { Text } from '@/components/ui/text/Text';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { isSessionPlanItem } from '@/sync/domains/session/workState/selectSessionPlanItems';
+import { isSessionPlanItem, selectSessionPlanItems } from '@/sync/domains/session/workState/selectSessionPlanItems';
 import type { SessionWorkStateItem, SessionWorkStateSnapshot } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
@@ -54,20 +54,21 @@ export function SessionTaskListContent(props: Readonly<{
     session?: Readonly<{ sessionId: string; serverId: string | null }>;
 }>) {
     const sessionId = props.session?.sessionId;
+    const { snapshot } = props;
     const scope = useActiveServerAccountScope(props.session?.serverId ?? null, sessionId !== undefined);
     const open = useOpenAppSection();
     const [making, setMaking] = React.useState<ReadonlySet<string>>(() => new Set());
     const onMakeTask = React.useCallback((step: SessionWorkStateItem) => {
-        if (!scope || sessionId === undefined) return;
+        if (!scope || sessionId === undefined || snapshot === null) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope)) return;
         const execute = createFrontDoorUiActionExecutor(undefined, { serverId: scope.serverId, expectedAccountId: scope.accountId });
         setMaking((steps) => new Set([...steps, step.id]));
-        void makeSessionStepTask({ scope, sessionId, step, execute, open, isCurrent: lifetime.isCurrent })
+        void makeSessionStepTask({ scope, sessionId, step, plan: selectSessionPlanItems(snapshot), execute, open, isCurrent: lifetime.isCurrent })
             .finally(() => setMaking((steps) => new Set([...steps].filter((id) => id !== step.id))));
-    }, [open, scope, sessionId]);
+    }, [open, scope, sessionId, snapshot]);
     const groupProps = { primaryItemId: props.primaryItemId, ...(scope ? { onMakeTask, making } : {}) };
-    const groups = groupSessionWorkStateItems(props.snapshot);
+    const groups = groupSessionWorkStateItems(snapshot);
     return (
         <View style={styles.root}>
             <WorkStateGroup title={t('session.workState.group.active')} items={groups.active} {...groupProps} testID="session-work-state-group-active" />

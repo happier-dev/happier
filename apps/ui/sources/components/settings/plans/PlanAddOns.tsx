@@ -4,7 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { backupVaultNotice, backupVaultSizes, formatBackupVaultSubscription, formatMinorAmount } from '@/components/plans/planSurfaceCopy';
+import { backupVaultNotice, backupVaultSizes, formatBackupVaultStanding, formatMinorAmount, plannedBackupVaultBytes } from '@/components/plans/planSurfaceCopy';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -62,6 +62,7 @@ export function PlanAddOns(props: Readonly<{
     const vaultNotice = backupVaultNotice(props.backupVaultReplacement);
     const vaultFrom = backupVaultSizes(props.backupVault)[0];
     const subscription = props.backupVaultSubscription;
+    const vaultPlanned = plannedBackupVaultBytes(subscription) !== undefined;
     const rows: AddOnRow[] = [
         ...(props.showSupporter ? [{
             id: 'supporter',
@@ -78,9 +79,9 @@ export function PlanAddOns(props: Readonly<{
         ...(web ? [{
             id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'),
             subtitle: subscription
-                ? [formatBackupVaultSubscription(subscription), vaultNotice].filter(Boolean).join(' · ')
+                ? [formatBackupVaultStanding(subscription), vaultNotice].filter(Boolean).join(vaultPlanned ? ' ' : ' · ')
                 : props.backupVaultWaiting ? t('planSurface.vaultSheet.confirming') : vaultNotice ?? t('planSurface.addOnVaultBody'),
-            wrapSubtitle: vaultNotice !== null,
+            wrapSubtitle: vaultNotice !== null || vaultPlanned,
             ...(!subscription && !props.backupVaultWaiting && vaultFrom ? { detail: t('planSurface.fromAmountShort', {
                 amount: `${formatMinorAmount(vaultFrom.amountMinor, vaultFrom.currency)}${t('planSurface.perMonthShort')}`,
             }) } : {}),

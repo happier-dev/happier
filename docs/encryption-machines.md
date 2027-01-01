@@ -53,6 +53,8 @@ the current root. If history cannot open the record, removal still reaches
 Home and the next grant starts a fresh record for the selected recipient.
 An older 0.3 development grant can be issued again by the owner on the original
 Share controls.
+When the record is missing or names another installation, preparing the key answers
+`machine_owner_share_required`, and the owner's share row says to choose Share again.
 
 Somebody with Manage who doesn't own the computer can't seal the record. Their
 App or CLI saves the change at Home, then sends the same change to the computer
@@ -238,6 +240,17 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   computer saves the schedule again when one changes (`readKeptAccountsStateV1`).
   They are kept with the Run key, and each step Session gets only its own as a
   sealed grant.
+- **A plain guest's background start on another person's Machine.** The guest's App or
+  CLI seals the sign-ins and start content of a scoped Run, Review or Workflow to the
+  installation keys the Home names (`readBackgroundStartRecipientV1`). The Machine's
+  owner needs no published installation binding for this. When the owner has a current
+  Account key, a binding must match before the start can be sent. An owner who turned
+  encryption off has no such key, so an earlier binding doesn't stop the start. A Run,
+  Review or Workflow
+  that names one of the guest's connected accounts needs the Home to name the
+  receiving installation before the account can be lent. The provider's lending
+  policy still applies. For example, a Claude setup token can only be used on the
+  guest's own Machine.
 - **That Run's step Sessions.** The Machine starts them as scoped Sessions of
   the guest, without the sign-in in the Session's process. Session key and
   owner-metadata key derive from the Run key and Session id
@@ -266,7 +279,7 @@ duplicate delivery under their existing identifiers.
 
 The Machine's daemon publishes an optional `installationKeySelfBindingV1` during
 registration. It contains a SELF-sealed, versioned digest of the Home, Account,
-Machine, installation, Ed25519 public key and X-Wing public key, under a dedicated wrapping purpose.
+Machine, installation, ML-DSA-65 public key and X-Wing public key, under a dedicated wrapping purpose.
 The computer that creates a Restricted one seals this binding for it with a
 digest word of its own (`restricted`). Such a binding confirms the keys of the
 person's own computer (`readOwnMachineRecipientV1`), and never one that may
@@ -355,47 +368,37 @@ root passes through the existing admission boundary.
 
 Home delivers the executor's installation keys with the admission, in one
 answer for every kind of request (`installationRecipient`). Before
-sealing, the sealing owner compares the Ed25519 key with the expected fingerprint.
-It uses `installation_key_mismatch` and `installation_key_unbound` for pin
-failures.
+sealing, the sealing owner compares both keys, ML-DSA-65 and X-Wing, with the
+fingerprints in the pin (`InstallationKeyPinV1`). Another key of either kind is
+refused with `installation_key_mismatch`. A computer whose record names only one
+key or none is refused with `installation_key_unbound`.
 
 **One format.** Actions, requester Session starts, Handoffs, Workflow triggers,
 kept schedules, and Workspace Sync requests sent between computers seal their
 installation packets to the recipient computer's X-Wing key. They share the
-installation key check and box opener. The pin names the Ed25519 key, so the
-X-Wing key beside it needs its own proof (`assertXWingKeyNamedV1`):
+installation key check and box opener. A pin comes from one of these records:
 
-- A pin from the Account's own binding names both keys. Another X-Wing key is
-  refused.
-- For every other pin the computer signs its X-Wing key with its Ed25519 key,
-  under a purpose of its own (`signMachineInstallationXWingKeyV1`). It sends the
-  signature at each registration, Home stores it beside the keys and hands it out
-  with them, and the sender checks it against the pinned Ed25519 key. Home hands
-  it only to somebody who may send that computer work: beside a request it
-  admitted, or in the read of that one computer by its id. A list has neither.
+- the Account's own binding for its own computer;
+- the computer's encrypted content, where its daemon writes the fingerprints of its
+  ML-DSA-65 key and its X-Wing key at every start;
+- an Environment's private content or its runtime Link, for a collector or a
+  health watcher;
+- a Session's encrypted owner metadata.
+
+Home hands out the X-Wing key only to somebody who may send that computer work:
+beside a request it admitted, or in the read of that one computer by its id. A
+list leaves it out.
 
 Workspace Sync sends work only after the recipient key passes this check. A
 refusal tells the person how to recover and sends no sync request. The request
 carries one random symmetric reply key because the X-Wing box already delivers
 it privately, and only that call's replies need it.
 
-A Full computer sends that signature at every daemon start. A Restricted
-computer sends it once, when it enrolls. For a hosted one Home made the row
-before the computer existed, so the confirmation of that enrollment stores it,
-after checking it against both keys in the confirmed binding
-(`confirmHostedRestrictedEnrollmentInTx` and its route). A Restricted computer
-enrolled without it cannot add it later and has to be made again.
-
 Without a pin the sender uses the delivered keys, as described at the end of
 this section. Where the answer carries the custodian Account's signed
-installation binding, that signature must match the keys. It never replaces a
-missing computer signature behind a pin: Home names that Account in the same
-answer and could have invented it. A Machine that has not registered an X-Wing
-key yet gets no sealed request; it registers one at its daemon's next start.
-
-Limit: the pin and that signature are Ed25519. Recorded traffic stays closed to
-a later quantum computer. Somebody who can forge an Ed25519 signature while the
-request is sent, and controls the Home, is not stopped by it.
+installation binding, that signature must match both keys. A Machine that has
+not registered an X-Wing key yet gets no sealed request; it registers one at its
+daemon's next start.
 
 For the Account's own Machine, requester sign-ins, managed codecs, finite wakes,
 prepared Session starts and workspace steps take the pin from `installationKeySelfBindingV1`, which the
@@ -417,25 +420,25 @@ limit: before an Account has the new keys, the device takes the Home's word for
 that.
 
 Where the pin still reads the Machine's E2EE content, it detects a Home
-that changes only the delivered key, since Home cannot write content under
+that changes only a delivered key, since Home cannot write content under
 the existing Machine data key. Under the accepted 2026-09-23 residual (in
 "Machine metadata + daemon state"), a Home can replace an OTHER-wrapped data
 key and the metadata together. A reader that can open the substituted
-envelope can then read the substituted installation key.
+envelope can then read the substituted installation keys.
 
 - **Environment collector reads.** When the telemetry writer installs or moves
   the collector, it pins `telemetryCollector` (the collector Machine id and a
-  domain-separated SHA-256 fingerprint of the installation key the collector
-  publishes in its own E2EE Machine metadata) in the Environment's private
-  content. A collector whose E2EE content publishes no key refuses setup with
+  domain-separated SHA-256 fingerprints of the two installation keys the collector
+  names in its own E2EE Machine metadata) in the Environment's private
+  content. A collector whose E2EE content doesn't name both keys refuses setup with
   `installation_key_unbound`. Plain collector content falls back to the Machine
-  row key. Turning telemetry off removes the
+  row keys. Turning telemetry off removes the
   pin. An E2EE reader opens each admitted Environment's content with its own
   Artifact opener. A missing pin refuses with recovery `telemetry_setup`: run
   telemetry setup again, which writes the pin.
 - **Environment saved health reads.** When a manager saves a check in the app,
-  the app pins the check's watcher Machine, installation and installation-key
-  fingerprint in the Environment's private content. An encrypted reader opens
+  the app pins the check's watcher Machine, installation and the fingerprints of
+  its two installation keys in the Environment's private content. An encrypted reader opens
   that content and checks the pin before sealing the invocation. A missing or
   mismatched pin leaves the result unavailable. The manager can save the check
   again or retry a failed pin write. The watcher returns the admitted checks'
@@ -447,13 +450,13 @@ envelope can then read the substituted installation key.
   owner's share record decides every other call (see "Owner authorization for a
   shared Machine").
 - **Every installation seal (executor pin).** The daemon publishes its own
-  installation public key in its E2EE Machine metadata on every metadata
-  refresh. The one installation sealer (`sealInstallationContext`) checks the
+  installation public key and the fingerprint of its X-Wing key in its E2EE
+  Machine metadata on every metadata refresh. The one installation sealer (`sealInstallationContext`) checks the
   recipient Machine's pin for every purpose of an E2EE Account: requester
   credentials, managed controller and creation codecs, finite wakes and
   retained checkout teardown. The sealer reads the pin from the Account's own
   binding or from that Machine's content, as described above. Content that
-  publishes no key refuses with recovery `restart_daemon`. Callers that pass a pin today: requester
+  doesn't name both keys refuses with recovery `restart_daemon`. Callers that pass a pin today: requester
   operation reads; app dispatch of requester credentials, controller codecs
   and finite wakes to a Machine whose content the app has opened; and CLI
   dispatch of requester credentials, codecs and finite wakes to an own-Account
@@ -676,7 +679,7 @@ and app preparation reuse that admission while sealing; later local checks
 observe cancellation/release rather than repeat the preparation POST.
 
 The private `secret-launch-admission` deployment transport authenticates the
-installed receiver with its existing Ed25519 identity and an exact request-body
+installed receiver with its ML-DSA-65 key and an exact request-body
 signature. A new review or binding preparation uses its existing current
 Environment authority. Own Server Deploy preparation carries the signed Action
 requester's authority to Home for the admitted candidate and installed receiver.
@@ -999,26 +1002,14 @@ the existing content envelope. The relationship selects a candidate; the opened
 recipe remains the authority for the Action and its effect.
 
 An omitted field means unknown, while explicit `null` means known unrelated.
-An authorised client's one-shot Account startup pass selects only unknown rows
-and reseals readable current recipes through the same definition CAS. UI startup
-first consumes its existing feature-admitted Automation page: disabled, missing
-or unavailable Automation support makes no migration request, and a complete
-all-known page proves no work remains. An incomplete or unknown page permits
-the existing exact unknown selector, not an inventory traversal. The daemon's
-existing feature-admitted worker startup remains a separate host adapter to the
-same codec and CAS owner. Committed
-rows are excluded on the next pass, including after a lost acknowledgement or
-crash. Conflicts and locked content remain unknown without a hot retry. Renders,
-subscriptions and polling do not start this backfill. Older recipe writers that
-omit the field preserve the stored relationship ids and mark the index unknown;
-a current seal restores its meaning.
+Older recipe writers that omit the field preserve the stored relationship ids
+and mark the index unknown. An authorised edit with the current seal restores
+its meaning. The App and daemon perform no startup repair.
 
-Machine rule reads select the exact target and temporarily include unknown rows
-for the existing private recognizer. Known unrelated definitions are never
-opened. This fallback is removable once no supported writer can omit the field
-and retained readable definitions have been indexed; locked or conflicting rows
-remain unresolved until an authorised startup can backfill them. This does not
-change the independent Session/Run birth relationship or its no-scan contract.
+Machine rule reads select the exact target and include unknown rows for the
+private recognizer. They open only candidates in that selection. An unreadable
+candidate yields `source_unavailable`. The independent Session/Run birth
+relationship keeps its no-scan contract.
 
 ## Machine-local Agent native-resume records
 
@@ -1061,19 +1052,45 @@ and dev's combined metadata store are a file-layout difference only: both use th
 path/strict stored shape and byte-compatible record. The record never crosses the wire, so a return
 on a different machine still starts fresh with full bounded context.
 
+## The computer's signing key (unreleased 0.3)
+
+A computer signs with ML-DSA-65: its registration and socket sign-in, every proof of an
+admitted request, the approval inputs it signs, the binding for a Restricted computer it
+creates and its published network endpoint. The 32-byte seed comes from the whole stored
+secret in `installation-identity.json` (`deriveMachineInstallationMlDsa65Seed`), so nothing
+new is stored. The command line signs with the runtime's own ML-DSA
+(`apps/cli/src/api/encryption/native25519.ts`) and uses the library where the runtime has none.
+
+`installationMlDsa65PublicKey` (1,952 bytes) is the key every check, pin and binding names. It
+never travels in an HTTP header. `installationPublicKey`, the Ed25519 key, stays as the name
+of a computer from 0.2. It signs two things: the registration that adds the ML-DSA-65 key to a
+row without one (`verifyMachineInstallationPredecessorProof`) and the one-time content-root
+upgrade. A registration payload names both keys or neither.
+
+The Home stores the key in `Machine.installationMlDsa65PublicKey`, and that row decides which
+proof counts, never the request (`validateMachineInstallationProof`). A row without the key takes
+the Ed25519 proof once, stores the key the proof names and drops a stored binding of the earlier
+form; the computer keeps its installation and Machine ids. From then on only a proof under the
+stored key counts. A socket, a request or a published manifest of a row without the key is
+refused, so a computer from 0.2 registers before it connects.
+
+Files that check or sign load the ML-DSA library at once: `installationSignature.ts`,
+`installationProof.ts`, `externalActionMachineSignature.ts` and `managedPolicySignature.ts`.
+The App imports them late, so its start doesn't load the library.
+
 ## Machine installation binding (unreleased 0.3)
 
 `machines/identity/machineInstallationBindingV1.ts` owns one Account-signed fact per
 Machine installation: `{v:1, homeId, accountId, machineId, installationId,
-installationEd25519Pk, installationXWingPk}`, signed with the Account ML-DSA-65 key
+installationMlDsa65Pk, installationXWingPk}`, signed with the Account ML-DSA-65 key
 over `J({domain:"happier:machine-installation-binding:v1",binding})`. It extends the
 Runner's creator-signed binding to persistent Machines, so a Home that substitutes its
 own receiving key cannot pass a sealer's check.
 
 For a newly acquired hosted guest, native bootstrap can read the same persistent public
 installation facts with `happier machine installation-public-key --format=installation`.
-The response contains the installation ID and the Ed25519 and X-Wing public keys.
-Restricted bootstrap rejects a guest that returns only its Ed25519 key. The Home gets
+The response contains the installation ID and the ML-DSA-65 and X-Wing public keys.
+Restricted bootstrap rejects a guest that doesn't return both. The Home gets
 these facts from the exact resource admitted by the provider. Account authorization
 still requires a verified Account-signed installation binding.
 
@@ -1130,11 +1147,10 @@ Account has enrolled its post-quantum keys.
 
 An ordinary own-Account E2EE Machine also publishes an Account-root SELF binding on
 registration. The current binding authenticates a length-delimited digest of the
-version, Home, Account, Machine, installation, Ed25519 public key and canonical
-X-Wing public key. An identity-only reader accepts the earlier Ed25519-only digest
-or the current digest with its matching published X-Wing key. To seal to the
-recipient, a reader needs the current binding for the exact published key or a
-verified Account-signed pairing binding.
+version, Home, Account, Machine, installation, ML-DSA-65 public key and canonical
+X-Wing public key, and is accepted only for both published keys. To seal to the
+recipient, a reader needs that binding or a verified Account-signed pairing
+binding.
 
 Home includes the stored recipient in the exact own-Machine detail and the own
 Action bootstrap projection. If the recipient or proof is unavailable, update and
@@ -1274,11 +1290,14 @@ or changed resource revision requires a new arm.
 
 A trigger can also be held by one of the person's own computers. The authoring
 device seals the Workflow definition, launch facts and Run recipient projection to
-that installation's verified X-Wing key. The installation attests its per-arm
-delegate key with its enrolled Ed25519 key. The Account signs the exact delegation,
-including a digest of the sealed content. The scoped Account client checks the arm's
-Home, Account, Automation revision, resources and expiry, then verifies the
-attestation against that arm's admitted installation before signing. The Account
+that installation's verified X-Wing key. The installation names its per-arm
+delegate key in an answer proved with the Account's content root
+(`createRequesterAccountKeyProofV1`). A computer that holds no root or an older one
+can't answer, and the App asks the person to pair it again. The Account signs the
+exact delegation, including a digest of the sealed content. The scoped Account client checks the arm's
+Home, Account, Automation revision, resources and admitted installation, then
+verifies the proof before signing. The proof isn't stored: a saved arm doesn't
+depend on it. The Account
 signing callback stays on the authoring client. A computer of another Account never
 receives such a start: a Workflow on somebody else's computer runs as a guest Run,
 with the sign-in the guest left there. When the person's own computer makes a cloud
@@ -1717,7 +1736,7 @@ receive an Account ML-DSA-65 public key inside the sealed terminal provisioning 
 The terminal keeps that pin only with the matching Account-signed installation binding.
 A Restricted Machine uses the pin to verify the Account's X-Wing recipient proof before
 refreshing a connected service. The write-back signs the Home, Account, Session grant
-subject, recipient fingerprint, and sealed payload with the installation's Ed25519 key.
+subject, recipient fingerprint, and sealed payload with the installation's ML-DSA-65 key.
 The Account authorizes refresh at issuance with a separate ML-DSA-65 signature over the
 exact Home, Account, Session, Machine, installation, service, connected Account, authentication
 mode and credential revision. The Machine carries the authorization through re-seal and
@@ -1797,8 +1816,9 @@ signed spawn. Home uses that tag and the requester Account to bind the
 Home-assigned Session ID to the invocation. The birth transaction commits that
 installation as the Session's runtime placement using the publisher's placement
 writer. A replay returns the same active Session. The trusted requester then
-writes the AccessKey and issues any selected grants. The enrolled installation
-can then read only that Session's placement
+writes the AccessKey and issues any selected grants. For a scoped Agent start
+from its own CLI Machine sign-in, Home binds grant publication to that sign-in
+in the signed spawn. The enrolled installation can then read only that Session's placement
 key envelope or selected grants. The grant read also proves the exact request
 body under the installation key. The Home checks current placement for both
 reads. The installed transport exposes neither the Account's AccessKey data
@@ -2038,10 +2058,13 @@ set before replacing content or key envelopes. Retained envelopes remain
 readable under the released custody rules.
 
 Account notices and plugin webhook deliveries use
-`readAccountSealRecipientInTx` to select plain content, LEGACY to the classical binding before
-the Account write switch (refused if a recovery rotation proof exists without
-the switch), or OTHER to the current signed X-Wing binding once
-`accountScopedWriteV2At` is set. Account notices wrap their key with purpose
+`readAccountSealRecipientInTx` to select plain content, LEGACY to the classical
+binding while the Account hasn't enrolled (refused if a recovery rotation proof
+exists without the write switch), or OTHER to the current signed X-Wing binding
+from enrollment on, also while an older computer still waits for the new key.
+Plugin webhook deliveries and a Collection's first row are the exception: a
+computer consumes them, so they stay LEGACY until every computer has the new key
+(`accountScopedWriteV2At`). Account notices wrap their key with purpose
 `account-notice` under the Account content fence. Only the Home notice writer
 may use an OTHER owner key for `account_notice.v1`, and the Inbox opens it
 with that purpose. Plugin webhook
@@ -2066,9 +2089,9 @@ registration is available for genuinely unenrolled E2EE Accounts. A pending
 Account settings and KV write switch still allows enrolled Machine registration.
 
 At the unreleased 0.3 cutover, a legacy Home bearer can reconnect an existing
-Machine with its stored installation identity. It cannot register a Machine,
-attach or replace an installation key, or retire a different Machine through
-registration. Ordinary contemporary registration installs or changes a key
+Machine with its stored installation identity and add the ML-DSA-65 key to that row
+once. It cannot register a Machine, replace an installation key, or retire a
+different Machine through registration. Ordinary contemporary registration installs or changes a key
 with its verified current sign-in bound in the same transaction. An offline
 0.2 E2EE Machine with an unchanged registered key can enter the predecessor
 cohort. The migration records predecessor installation provenance once.
@@ -2136,6 +2159,7 @@ without an installation key requires re-pairing.
   terminal sign-in. A Machine-bound terminal needs current Full custody on the
   authenticated Account. The v2 content-key wrapper requires direct execution.
   PQ enrollment preparation (`prepare_pq_enrollment`), PQ enrollment (`enroll_pq`),
+  a Plain Account's signing key enrollment (`enroll_signing_key`),
   and Account-scoped reseal completion (`reseal/complete`) instead accept any
   person-class credential (CLI and daemon included), because the incumbent-key
   enrollment proof and server-verified reseal state are the barrier; mode changes
@@ -2146,7 +2170,7 @@ without an installation key requires re-pairing.
   Machines. With the PQC writer active, eligible first-person daemon acquisitions
   read the preference during enrollment. A
   Restricted Machine never holds the Account key. Its runs use scoped grants. For Restricted enrollment, the Full controller signs the
-  new guest's Ed25519 and X-Wing keys from the pinned bootstrap with its own
+  new guest's ML-DSA-65 and X-Wing keys from the pinned bootstrap with its own
   installation key. No recovery key is needed. The signed form
   (`MachineInstallationBindingV3`) carries the controller's own Account-signed
   binding, and Home accepts it only while that is the binding it holds for the
@@ -2539,11 +2563,27 @@ without an installation key requires re-pairing.
   That key is in the claim, which the activation key signs, so the Home can't name
   another one. The box context is the whole claim payload and the step, so neither packet
   opens for another activation, installation or step. There is no classical form.
+- The activation key is an ML-DSA-65 key. The package and the creator's device each keep
+  only its 32-byte seed: the package in its activation file, the device in the App's
+  protected device storage. The activation binding names the public key. The activation key
+  signs three things: the claim, and for an E2EE Account the creator's
+  content-key binding and recipient proof. The claim also carries the installation's own
+  proof. The Runner clears its copy of the activation key after signing the claim. The
+  claimed installation alone signs everything later with its own ML-DSA-65 key: endpoint facts,
+  consent, readiness, the Broker request, projection reads, decline and progress. Every one
+  of these names its activation in the signed bytes, and each reader checks it with the
+  `mlDsa65PublicKey` from the stored claim. The claim's Ed25519 `publicKey` only names the
+  installation; no statement is checked with it. The App loads
+  `packages/protocol/src/ephemeralRunner/runnerStatements.ts` when it first needs to sign or
+  check one. `resolvePublishedMachineDataEncryptionKeyV1` does the same, so a start that
+  reads only persistent Machines never loads the signing library.
 - Runner endpoint facts are sealed to the creating Account's signed current X-Wing
-  recipient when available. The immutable activation binding selects the tagged
-  X-Wing box or the retained classical bundle. The X-Wing context is the exact
-  activation binding. Home admits the recipient from the same Account census used
-  for resource envelopes. A rotated Account cannot create a classical activation.
+  recipient, which the immutable activation binding names. There is no classical
+  form. The X-Wing context is the exact activation binding. Home admits the
+  recipient from the same Account census used for resource envelopes. For an
+  Account without a signed current key, `GET /v1/ephemeral-runners/creator-recipient`
+  answers `encryption_setup_required`, and the App says so before it creates an
+  activation. A waiting activation closes when the Account's recipient changes.
 - The protected Runner birth writes both the Session owner envelope and the Machine
   envelope to that Account's current signed recipient. The creator signs the two
   exact envelopes and reserved identities with the activation key. Home verifies
@@ -2799,13 +2839,16 @@ That response carries the Home Account ID independently of the ciphertext.
 The `qr-token` envelope contains the raw UTF-8 token and binds the Home,
 Account, pair ID and Home-to-requester direction.
 
-The Account Service signs the requester's full key in its Home login assertion.
+The Account Service signs the requester's full key in its Home login assertion
+with ML-DSA-65. Its key comes from the Home's master secret; linked Homes pin the
+public key from `/v1/features` and need a new link when it changes. A Home that is
+its own Account Service replaces the pin of its own former key at the next sign-in.
 The destination Home returns the linked Home Account ID with the approval
 receipt and redemption result. A resumed requester checks that both agree.
 The `home-directory-approval` envelope contains only the JSON `{ token }`
 payload and binds the Home, Account and direction to the approval ID. An
-exchange that the Home admits without interactive approval binds the signed
-assertion signature as its exchange ID. QR `tokenEncrypted` uses padded base64.
+exchange that the Home admits without interactive approval binds a SHA-256 digest
+of the signed statement as its exchange ID. QR `tokenEncrypted` uses padded base64.
 Directory `sealedHomeTokenBase64Url` uses unpadded base64url. The pairing row
 stores the full requester key, and MySQL widens that field to `TEXT`. The
 Account auth request lookup keeps its 64-character index width by indexing the

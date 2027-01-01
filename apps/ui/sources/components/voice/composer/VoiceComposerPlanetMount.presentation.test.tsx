@@ -65,7 +65,6 @@ describe('VoiceComposerPlanetMount retained presentation', () => {
             expect(planet.props.tooltip.includes('\n')).toBe(showsHint);
             expect(planet.props.beginHoldToTalk).toBeUndefined();
             expect(planet.props.onPress).toBeTypeOf('function');
-            expect(screen.findByTestId('session-composer-voice-gesture')).toBeNull();
         } finally { await screen.unmount(); }
     });
 
@@ -99,6 +98,35 @@ describe('VoiceComposerPlanetMount retained presentation', () => {
         } finally {
             await screen.unmount();
             writer.close();
+        }
+    });
+
+    it('skips composer planet commits on unrelated voice.visual edits when hold-to-talk is off', async () => {
+        setVoiceSessionSnapshot({ adapterId: null, sessionId: null,
+            status: 'disconnected', mode: 'idle', canStop: false, micMuted: false });
+        const screen = await renderScreen(scene(true));
+        try {
+            const commitsBefore = composerCommits;
+            for (let i = 0; i < 3; i += 1) {
+                await act(async () => {
+                    getStorage().setState((state) => ({
+                        settings: {
+                            ...state.settings,
+                            voice: {
+                                ...state.settings.voice,
+                                visual: {
+                                    ...state.settings.voice.visual,
+                                    // Unrelated visual setting mutation must not re-render VoiceComposerPlanetRuntime.
+                                    defaultAccess: state.settings.voice.visual?.defaultAccess === 'use' ? 'see' : 'use',
+                                },
+                            },
+                        },
+                    }));
+                });
+            }
+            expect(composerCommits).toBe(commitsBefore);
+        } finally {
+            await screen.unmount();
         }
     });
 });

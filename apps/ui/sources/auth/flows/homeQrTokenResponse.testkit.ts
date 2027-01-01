@@ -1,6 +1,5 @@
 import tweetnacl from 'tweetnacl';
 import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES } from '@happier-dev/protocol/auth/accountDirectory';
-import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { sealHomeQrProvisioningResponseV2, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
@@ -15,20 +14,17 @@ export async function sealHomeQrTokenForTest(
 ) {
     const recipient = readHomeEnrollmentTokenRecipient(requesterPublicKey);
     if (!recipient) throw new Error('Invalid QR test requester key');
-    const { publicKey, profile } = recipient;
     const plaintext = new TextEncoder().encode(token);
-    const envelope = profile === 'xwing-other'
-        ? await sealHomeEnrollmentTokenOther({
-            purpose: 'qr-token',
-            admission: { homeId, accountId: homeAccountId, admissionId: pairId },
-            maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES,
-            plaintext,
-            recipientPublicKey: publicKey,
-            randomBytes: tweetnacl.randomBytes,
-        })
-        : sealBoxBundle({ plaintext, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes });
+    const envelope = await sealHomeEnrollmentTokenOther({
+        purpose: 'qr-token',
+        admission: { homeId, accountId: homeAccountId, admissionId: pairId },
+        maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES,
+        plaintext,
+        recipientPublicKey: recipient.publicKey,
+        randomBytes: tweetnacl.randomBytes,
+    });
     return {
-        ...(profile === 'xwing-other' ? { homeAccountId } : {}),
+        homeAccountId,
         tokenEncrypted: encodeBase64(envelope),
     };
 }

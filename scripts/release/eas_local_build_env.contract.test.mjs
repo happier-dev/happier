@@ -147,3 +147,17 @@ test('EAS local Android builds preserve explicit worker, parallel and cache sett
   assert.match(env.GRADLE_OPTS, /-Dorg\.gradle\.caching=false/);
   assert.doesNotMatch(env.GRADLE_OPTS, /-Dorg\.gradle\.(?:parallel|caching)=true/);
 });
+
+for (const platform of ['android', 'ios']) {
+  test(`local ${platform} builds raise the Node heap floor without dropping inherited options`, () => {
+    const buildEnv = (baseEnv) => createEasLocalBuildEnv({ baseEnv, platform });
+    const defaultOptions = buildEnv({}).NODE_OPTIONS;
+    assert.equal(defaultOptions, '--max-old-space-size=9216');
+    assert.equal(buildEnv({ NODE_OPTIONS: '--trace-warnings' }).NODE_OPTIONS,
+      `--trace-warnings ${defaultOptions}`);
+    assert.equal(buildEnv({ NODE_OPTIONS: '--trace-warnings --max-old-space-size 4096' }).NODE_OPTIONS,
+      `--trace-warnings ${defaultOptions}`);
+    const larger = '--trace-warnings --max-old-space-size=12288';
+    assert.equal(buildEnv({ NODE_OPTIONS: larger }).NODE_OPTIONS, larger);
+  });
+}

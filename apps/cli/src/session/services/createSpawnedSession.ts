@@ -21,6 +21,7 @@ import { supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/proto
 import type { BackendTargetRefV2, MachinePoolSelectionOriginV1, SessionCreationCorrespondenceV1, SessionCreationTagV1, SessionSpawnNewInitialInputDispositionV1, SessionSpawnSourceContextV1, SessionOrganizationPlacementV1, SpawnSessionNonceResolution, PluginSessionInputAttachmentV1, RawIngressStructuredInputV1, SessionForkFilesNotCopiedV1 } from '@happier-dev/protocol';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
 import type { SessionCreationHostContinuationV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -32,7 +33,8 @@ import { settleCommittedSessionLaunchFailure } from './settleCommittedSessionLau
 import os from 'node:os';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { applyInitialSessionCreationFactsToMetadata, buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
-import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
+import { resolveAvailableAccountSettingsSnapshot } from '@/settings/accountSettings/resolveAvailableAccountSettings';
+import { readForkSessionBirthSettings, type ForkBirthReadContext } from '@/session/creation/readForkSessionBirthSettings';
 
 import { createAuthenticationHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { validateStoredAuthTokenAgainstActiveServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
@@ -41,6 +43,7 @@ import {
   SpawnDaemonSessionRequestSchema,
   type SpawnDaemonSessionRequest,
 } from '@/rpc/handlers/spawnSessionOptionsContract';
+import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -133,6 +136,7 @@ type SeededSessionCreationV1 = Omit<ReplaySeededSessionCreationV1, 'flavor' | 's
   & Partial<Pick<ReplaySeededSessionCreationV1, 'flavor' | 'sourceRecipe'>>;
 
 export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol').SessionCreateOriginFieldsV1 & {
+  poolWorkerStart?: import('@happier-dev/protocol/machines/pools/v1').MachinePoolWorkerStartV1;
   credentials: StoredCredentials;
   /** Private Account custody established by the receiving Action owner for this bearer and Home. */
   admittedAccount?: Pick<RequesterAccountActionTransportContext, 'credentials' | 'serverHttpBaseUrl' | 'isCurrent'>;
@@ -185,7 +189,9 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   placementOrigin?: MachinePoolSelectionOriginV1;
   /** Run the Agent inside one of the person's managed targets (admitted by the Action approval owner). */
   managedTargetPlacement?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionManagedTargetPlacementV1;
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
   startProvenance?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartProvenanceV1;
+  startSettingsApplied?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartSettingsV1;
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
   organizationPlacement?: SessionOrganizationPlacementV1;
   initialAccess?: import('@happier-dev/protocol').SessionInitialAccessDraftV1;
@@ -196,6 +202,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   manager?: import('@happier-dev/protocol').SessionManagerV1;
   /** Projects the Action owner's choice only when the creation is fresh. */
   readAdmittedHelperQuietInterval?: () => number | null;
+  readAdmittedSessionMessageCollect?: () => SessionMessageCollectBirthV1;
   /** Canonical Action host's resolved snapshot; never accepted from raw public Action input. */
   initialSessionRolesV1?: import('@happier-dev/protocol').SessionRolesV1;
   primaryTeamId?: string | null;
@@ -228,6 +235,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
     text?: string;
     attachments?: readonly PluginSessionInputAttachmentV1[];
     structuredInput?: RawIngressStructuredInputV1;
+    workStartPreferencesV1?: SessionSpawnNewInitialInputV1['workStartPreferencesV1'];
     reviewComments?: SessionSpawnNewInitialInputV1['reviewComments'];
   }>;
   buildInitialInputHandoff?: (localId: string) => Readonly<{
@@ -253,6 +261,8 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
    * birth owner; other ordinary authoring lets runner bootstrap create the row.
    */
   replaySeededCreation?: ReplaySeededSessionCreationV1;
+  /** A local replay fork or continuation owns this fresh choice at row creation. */
+  replayForkBirth?: ForkBirthReadContext;
   /** The fork's lazy history lease, for a Replay source written before a recovery-key replacement; never the child. */
   history?: ResourceDataKeyHistory;
   /**
@@ -279,6 +289,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   | 'allowedTools'
   | 'unlistedTools'
   | 'workspaceWrites'
+  | 'workflowTriggerAsk'
   | 'nativeSandbox'
   | 'creationAuthorization'
   | 'callerInputConstraints'
@@ -433,6 +444,10 @@ function logRequesterSessionSettlement(
   disposition: 'created' | 'rejoined',
 ): void {
   startSessionLaunchPhase('spawn_requester_session_settlement', correlation)('completed', { path, disposition });
+}
+
+function isDefiniteRunnerStartRefusal(detail: ReturnType<typeof normalizeSpawnSessionErrorDetail>): boolean {
+  return detail?.kind === 'launch_error' || detail?.kind === 'waiting_for_capacity';
 }
 
 function isTransientSpawnFailure(spawnResponse: unknown): boolean {
@@ -678,12 +693,15 @@ async function dispatchCommittedSpawn(args: Readonly<{
   const {
     placementOrigin: _creationOwnedPlacementOrigin,
     startProvenance: _creationOwnedStartProvenance,
+    startSettingsApplied: _creationOwnedStartSettingsApplied,
     authoringOrigin: _creationOwnedAuthoringOrigin,
     initialAccess: _creationOwnedInitialAccess,
     initialTriggers: _creationOwnedInitialTriggers,
     preparedFinalSessionId: _creationOwnedFinalSessionId,
     manager: _creationOwnedManager,
     tellLeadWhenQuietAfterMs: _creationOwnedQuietInterval,
+    sessionMessageCollect: _creationOwnedMessageCollect,
+    initialWorkCapacityLimit: _creationOwnedWorkCapacity,
     initialSessionRolesV1: _creationOwnedRoles,
     identity: _creationOwnedIdentity,
     memoryEnabled: _creationOwnedMemoryEnabled,
@@ -712,10 +730,11 @@ async function dispatchCommittedSpawn(args: Readonly<{
       ...(args.signal ? { signal: args.signal } : {}),
     });
     if (settled.type === 'error' && isDefiniteSpawnPreAdmissionRejection(settled.errorCode)) {
-      await settleCommittedSessionLaunchFailure({ token: args.token, sessionId: args.sessionId, failure: settled,
+      const waitsForConnectedAccount = await settleCommittedSessionLaunchFailure({ token: args.token, sessionId: args.sessionId, failure: settled, lentSignIn: !!args.authorizeRequest,
         ...(args.authorizeRequest ? { authorizeRequest: args.authorizeRequest } : {}),
       });
-      if (args.createdHere && !waitsForAgentSignIn(settled.errorCode, args.initialSessionRolesV1)) {
+      if (args.createdHere && !(_creationOwnedManager && waitsForConnectedAccount)
+        && !waitsForAgentSignIn(settled.errorCode, args.initialSessionRolesV1)) {
         await archiveSessionOnceInactive({ token: args.token, sessionId: args.sessionId,
           ...(args.authorizeRequest ? { resolveAuthorizationHeaders: args.authorizeRequest } : {}),
         }).catch(() => undefined);
@@ -745,7 +764,7 @@ async function dispatchCommittedSpawn(args: Readonly<{
  * `seededCreation.tag`; this owner never invents or rewrites one.
  */
 async function createSeededSpawnedSession(args: Readonly<{
-  params: CreateSpawnedSessionParams;
+  params: CreateSpawnedSessionParams & Pick<SpawnSessionOptions, 'sessionMessageCollect'>;
   seededCreation: SeededSessionCreationV1;
   spawnRequestInput: Readonly<Record<string, unknown>>;
   dispatchSpawnRequest: (request: SpawnDaemonSessionRequest) => Promise<unknown>;
@@ -761,6 +780,7 @@ async function createSeededSpawnedSession(args: Readonly<{
   initialInput: SessionSpawnNewInitialInputDispositionV1;
   session?: SessionSummary;
   filesNotCopied?: SessionForkFilesNotCopiedV1;
+  retainedCopy?: SessionRetainedCopyFactV1;
   attestedContext?: SessionAttestedContextV1;
 }>> {
   const { params, seededCreation } = args;
@@ -782,13 +802,16 @@ async function createSeededSpawnedSession(args: Readonly<{
       { tag },
     );
   }
-  const [accountEncryptionCurrentness, accountSettings] = await Promise.all([
+  const forkBirthAccount = {
+    credentials: params.credentials, signal: params.signal, birthContext: params.replayForkBirth,
+  };
+  const settingsRead = params.accountSettings !== undefined
+    ? Promise.resolve({ settings: params.accountSettings, rawSettings: params.accountSettings })
+    : resolveAvailableAccountSettingsSnapshot({ credentials: params.credentials, publication: 'invocation', signal: params.signal });
+  const [accountEncryptionCurrentness, accountSettings, forkBirthSettings] = await Promise.all([
     readKnownSessionAccountEncryptionCurrentness(params, undefined, { forWrite: true }),
-    params.accountSettings !== undefined
-      ? Promise.resolve(params.accountSettings)
-      : resolveAvailableAccountSettings({
-          credentials: params.credentials, publication: 'invocation', signal: params.signal,
-        }),
+    settingsRead,
+    params.replayForkBirth ? readForkSessionBirthSettings(forkBirthAccount, () => settingsRead) : undefined,
   ]);
   let connectedServiceChildLaunch = params.connectedServiceChildLaunch
     ?? createConnectedServiceChildLaunchContext({
@@ -803,6 +826,7 @@ async function createSeededSpawnedSession(args: Readonly<{
   // Workers use their own Profile, including an explicit or implicit no-Profile choice.
   if (isWorker) delete replayMetadata.profileId;
   let filesNotCopied = readForkFilesNotCopied(seededCreation.metadata);
+  let retainedCopy: SessionRetainedCopyFactV1 | undefined;
   let organizationPlacement: SessionOrganizationPlacementV1 = params.organizationPlacement
     ?? { folderId: null, tagIds: [] };
   const { birth, initialInput } = await commitPreparedSessionBirthV1({
@@ -832,7 +856,7 @@ async function createSeededSpawnedSession(args: Readonly<{
               .filter(([key]) => key !== 'promptStack' && key !== 'disabledInheritedEntryIds')),
             ...(params.initialSessionRolesV1 ? { sessionRolesV1: SessionRolesV1Schema.parse(params.initialSessionRolesV1) } : {}),
           } } : {}),
-        }, { ...params, accountSettings: accountSettings ?? undefined,
+        }, { ...params, ...forkBirthSettings, accountSettings: accountSettings?.settings,
           initialToolCalls: params.sessionCreationCorrespondence?.recipe.initialToolCalls }),
         agentState: null,
         ...(params.initialAccess !== undefined ? { initialAccess: params.initialAccess } : {}),
@@ -973,6 +997,7 @@ async function createSeededSpawnedSession(args: Readonly<{
           { sessionId, spawnResponse },
         );
       }
+      retainedCopy = spawnResponse.retainedCopy;
     },
     submitInitialInput: async ({ sessionId, value: { created } }) => {
       const correlation = { sessionId, operationId: params.launchOperationId };
@@ -1033,6 +1058,7 @@ async function createSeededSpawnedSession(args: Readonly<{
     organizationPlacement,
     initialInput,
     ...(filesNotCopied ? { filesNotCopied } : {}),
+    ...(retainedCopy ? { retainedCopy } : {}),
     ...(accountEncryptionCurrentness
       ? {
         session: summarizeSessionRecord({
@@ -1054,6 +1080,7 @@ export async function createSpawnedSession(
   initialInput: SessionSpawnNewInitialInputDispositionV1;
   session?: SessionSummary;
   filesNotCopied?: SessionForkFilesNotCopiedV1;
+  retainedCopy?: SessionRetainedCopyFactV1;
   attestedContext?: SessionAttestedContextV1;
 }>> {
   return await withSharedMachineRpcTransport(() => createSpawnedSessionInTransportScope(params));
@@ -1068,6 +1095,7 @@ async function createSpawnedSessionInTransportScope(
   initialInput: SessionSpawnNewInitialInputDispositionV1;
   session?: SessionSummary;
   filesNotCopied?: SessionForkFilesNotCopiedV1;
+  retainedCopy?: SessionRetainedCopyFactV1;
   attestedContext?: SessionAttestedContextV1;
 }>> {
   const exactMachineId = typeof params.machineId === 'string'
@@ -1137,8 +1165,14 @@ async function createSpawnedSessionInTransportScope(
       ...(params.signal ? { signal: params.signal } : {}),
     });
   };
+  const { coordinationWorkAtOnce: _capacity, ...nonCapacitySettings } = params.startSettingsApplied ?? {};
+  const startSettingsApplied = params.resume || params.replaySeededCreation || params.sourceContext || params.manager
+    ? nonCapacitySettings
+    : params.startSettingsApplied;
   let spawnRequestInput = {
     ...pickSessionCreateOriginFields(params),
+    ...(params.poolWorkerStart ? { poolWorkerStart: params.poolWorkerStart } : {}),
+    ...(initialInputRequested ? { workerHasInitialInput: true as const } : {}),
     directory: params.directory,
     ...(params.directoryKind ? { directoryKind: params.directoryKind } : {}),
     ...(params.managedDirectorySeed ? { managedDirectorySeed: params.managedDirectorySeed } : {}),
@@ -1148,6 +1182,7 @@ async function createSpawnedSessionInTransportScope(
     ...(params.manager !== undefined ? { manager: params.manager } : {}),
     ...(params.initialSessionRolesV1 !== undefined ? { initialSessionRolesV1: params.initialSessionRolesV1 } : {}),
     ...(params.resumeOnly !== true && params.startProvenance ? { startProvenance: params.startProvenance } : {}),
+    ...(params.resumeOnly !== true && params.startSettingsApplied ? { startSettingsApplied } : {}),
     ...(params.authoringOrigin !== undefined ? { authoringOrigin: params.authoringOrigin } : {}),
     ...(params.primaryTeamId !== undefined ? { primaryTeamId: params.primaryTeamId } : {}),
     ...(params.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.teamCredentialBindings } : {}),
@@ -1175,6 +1210,7 @@ async function createSpawnedSessionInTransportScope(
     ...(params.allowedTools !== undefined ? { allowedTools: [...params.allowedTools] } : {}),
     ...(params.unlistedTools !== undefined ? { unlistedTools: params.unlistedTools } : {}),
     ...(params.workspaceWrites !== undefined ? { workspaceWrites: params.workspaceWrites } : {}),
+    ...(params.workflowTriggerAsk ? { workflowTriggerAsk: params.workflowTriggerAsk } : {}),
     ...(params.nativeSandbox !== undefined ? { nativeSandbox: params.nativeSandbox } : {}),
     ...(typeof params.permissionModeUpdatedAt === 'number' && Number.isFinite(params.permissionModeUpdatedAt)
       ? { permissionModeUpdatedAt: params.permissionModeUpdatedAt }
@@ -1407,6 +1443,7 @@ async function createSpawnedSessionInTransportScope(
       await prepareCommittedSessionContent(params, {
         sessionId: existing.id, disposition: 'rejoined', metadataRevision: existing.metadataVersion,
       });
+      let retainedCopy: SessionRetainedCopyFactV1 | undefined;
       if (needsInitialRunner && params.resumeOnly !== true && !params.deferLaunch) {
         if (!params.beforeLaunch) {
           await ensureSessionMachineAccessKeyBinding({
@@ -1436,6 +1473,7 @@ async function createSpawnedSessionInTransportScope(
           throw createCodedError('Session retry changed its committed Session', 'creation_conflict',
             { sessionId: existing.id });
         }
+        retainedCopy = settled.retainedCopy;
         const current = await fetchSessionById({ reason: 'session-control', token: params.credentials.token, sessionId: existing.id,
           ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
           ...(params.signal ? { signal: params.signal } : {}) });
@@ -1508,6 +1546,7 @@ async function createSpawnedSessionInTransportScope(
         organizationPlacement,
         initialInput,
         ...(filesNotCopied ? { filesNotCopied } : {}),
+        ...(retainedCopy ? { retainedCopy } : {}),
         session: summarizeSessionRecord({
           credentials: params.credentials,
           accountEncryptionMode: accountEncryptionCurrentness.mode,
@@ -1534,6 +1573,7 @@ async function createSpawnedSessionInTransportScope(
   const existingCreation = await rejoinExistingCreation();
   if (existingCreation) return existingCreation;
   const tellLeadWhenQuietAfterMs = params.resumeOnly === true ? undefined : params.readAdmittedHelperQuietInterval?.();
+  const sessionMessageCollect = params.resumeOnly === true ? undefined : params.readAdmittedSessionMessageCollect?.();
   if (params.resumeOnly !== true && params.prepareSessionIsolation) applyIsolation(await params.prepareSessionIsolation());
   // Rejoined and nonce-resumed Sessions retain their birth context. Only a
   // genuinely fresh worker captures its lead's current memory attachments.
@@ -1576,6 +1616,7 @@ async function createSpawnedSessionInTransportScope(
       : params.admittedCrewLeadMemoryEnabled === undefined ? {}
       : { memoryEnabled: params.admittedCrewLeadMemoryEnabled }),
     ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),
+    ...(sessionMessageCollect === undefined ? {} : { sessionMessageCollect }),
   };
   const hasSessionToolPolicy = params.allowedTools !== undefined || params.unlistedTools !== undefined
     || params.workspaceWrites !== undefined;
@@ -1632,6 +1673,7 @@ async function createSpawnedSessionInTransportScope(
     }
   }
   const birthSpawnRequestInput = { ...spawnRequestInput, ...birthContext,
+    ...(params.agentAccountSettings ? { agentAccountSettings: params.agentAccountSettings } : {}),
     ...(preparedFinalSessionId ? { preparedFinalSessionId } : {}),
     ...(preparedInitialTriggers !== undefined ? { initialTriggers: preparedInitialTriggers } : {}) };
   const birthSpawnRequest = params.deferLaunch ? birthSpawnRequestInput : parseDaemonSpawnRequest(birthSpawnRequestInput);
@@ -1709,7 +1751,9 @@ async function createSpawnedSessionInTransportScope(
   }
 
   let seededCreation: SeededSessionCreationV1 | undefined = params.replaySeededCreation;
-  if ((params.deferLaunch || params.attestedContext || params.discussionParticipant || params.beforeLaunch) && !seededCreation) {
+  // The computer commits a scoped start itself, with the place its person's device reserved in the Discussion.
+  const seedsDiscussionBirth = params.discussionParticipant && params.accountEncryptionCurrentness !== null;
+  if ((params.deferLaunch || params.attestedContext || seedsDiscussionBirth || params.beforeLaunch) && !seededCreation) {
     const tag = params.sessionCreationTag;
     if (!tag) throw createCodedError('Session birth provenance requires its canonical creation tag', SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST);
     seededCreation = { tag, metadata: buildCommittedLaunchMetadata({
@@ -1795,6 +1839,16 @@ async function createSpawnedSessionInTransportScope(
   const directSessionId = typeof spawnResponseRecord?.sessionId === 'string'
     ? spawnResponseRecord.sessionId.trim()
     : '';
+  if (spawnResponseRecord?.type === 'error'
+    && spawnResponseRecord.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT && directSessionId) {
+    // The launcher has already confirmed birth and the ready wait has ended.
+    // First input belongs to this caller and has not been submitted yet.
+    const settled = await awaitSpawnedSessionId({ result: spawnResponse, spawnNonce, resolveSpawnSessionByNonce });
+    if (settled.type === 'error') {
+      throw createCodedError(settled.errorMessage, settled.errorCode,
+        { sessionId: directSessionId, spawnResponse: settled });
+    }
+  }
   const acceptedWithoutSessionId = isAcceptedPendingSpawn(spawnResponse)
     || isTransientSpawnFailure(spawnResponse)
     || (spawnResponseRecord?.type === 'success' && !directSessionId);
@@ -1807,7 +1861,7 @@ async function createSpawnedSessionInTransportScope(
     // and committed row succeeded before native startup failed.
     if (spawnResponseRecord?.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED) {
       await archiveCancelledCreation(directSessionId);
-    } else if (normalizeSpawnSessionErrorDetail(spawnResponseRecord?.errorDetail)?.kind !== 'launch_error') {
+    } else if (!isDefiniteRunnerStartRefusal(normalizeSpawnSessionErrorDetail(spawnResponseRecord?.errorDetail))) {
       const existingCreation = await rejoinExistingCreation(true);
       if (existingCreation) return existingCreation;
     }
@@ -1834,7 +1888,7 @@ async function createSpawnedSessionInTransportScope(
   }
   const settledSpawn = await awaitSpawnedSessionId({
     result: acceptedWithoutSessionId
-      ? { type: 'success', spawnNonce, sessionIdStatus: 'pending' }
+      ? { type: 'success', spawnNonce, sessionIdStatus: 'pending', retainedCopy: spawnResponseRecord?.retainedCopy }
       : spawnResponse,
     spawnNonce,
     resolveSpawnSessionByNonce,
@@ -1843,7 +1897,7 @@ async function createSpawnedSessionInTransportScope(
   if (settledSpawn.type === 'error') {
     if (settledSpawn.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED) {
       await archiveCancelledCreation(settledSpawn.sessionId);
-    } else if (settledSpawn.errorDetail?.kind !== 'launch_error') {
+    } else if (!isDefiniteRunnerStartRefusal(settledSpawn.errorDetail)) {
       const existingCreation = await rejoinExistingCreation(true);
       if (existingCreation) return existingCreation;
     }
@@ -1922,6 +1976,7 @@ async function createSpawnedSessionInTransportScope(
   if (params.accountEncryptionCurrentness === null) {
     return { disposition: sessionCreationOutcome.disposition, sessionId,
       organizationPlacement: sessionCreationOutcome.organizationPlacement,
+      ...(settledSpawn.retainedCopy ? { retainedCopy: settledSpawn.retainedCopy } : {}),
       initialInput: await submitInitialInput(undefined, sessionCreationOutcome.disposition) };
   }
   const fetchTimeoutMs = resolvePositiveIntFromEnv('HAPPIER_SESSION_SPAWN_FETCH_TIMEOUT_MS', DEFAULT_SPAWNED_SESSION_FETCH_TIMEOUT_MS);
@@ -1961,6 +2016,7 @@ async function createSpawnedSessionInTransportScope(
       disposition: sessionCreationOutcome.disposition,
       sessionId,
       organizationPlacement: sessionCreationOutcome.organizationPlacement,
+      ...(settledSpawn.retainedCopy ? { retainedCopy: settledSpawn.retainedCopy } : {}),
       initialInput,
     };
   }
@@ -2035,6 +2091,7 @@ async function createSpawnedSessionInTransportScope(
     sessionId,
     ...(attestedContext.success ? { attestedContext: attestedContext.data } : {}),
     organizationPlacement: sessionCreationOutcome.organizationPlacement,
+    ...(settledSpawn.retainedCopy ? { retainedCopy: settledSpawn.retainedCopy } : {}),
     initialInput,
     ...(filesNotCopied ? { filesNotCopied } : {}),
     ...(metadataViews

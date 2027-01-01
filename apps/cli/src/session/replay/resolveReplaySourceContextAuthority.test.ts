@@ -50,7 +50,7 @@ describe('resolveReplaySourceContextAuthority', () => {
     fetchSessionByIdCompat.mockResolvedValue(createSessionRecordFixture({
       id: 'owned-source',
       encryptionMode: 'plain',
-      metadata: JSON.stringify({ machineId: 'machine-1' }),
+      metadata: JSON.stringify({ machineId: 'machine-1', workCapacityV1: { v: 1, limit: 0 } }),
       machineId: 'machine-1',
       effectiveAccess: {
         v: 1,
@@ -64,14 +64,14 @@ describe('resolveReplaySourceContextAuthority', () => {
     await expect(resolveReplaySourceContextAuthority({
       credentials,
       sourceSessionId: 'owned-source',
-    })).resolves.toEqual({ status: 'owned', sourceMachineId: 'machine-1' });
+    })).resolves.toEqual({ status: 'owned', sourceMachineId: 'machine-1', workCapacityLimit: 0 });
   });
 
   it('rejects current collective access even if a stale released owner marker is present', async () => {
     fetchSessionByIdCompat.mockResolvedValue(createSessionRecordFixture({
       id: 'team-source',
       encryptionMode: 'plain',
-      metadata: JSON.stringify({ machineId: 'machine-1' }),
+      metadata: JSON.stringify({ machineId: 'machine-1', workCapacityV1: { v: 1, limit: 2 } }),
       machineId: 'machine-1',
       share: null,
       effectiveAccess: {

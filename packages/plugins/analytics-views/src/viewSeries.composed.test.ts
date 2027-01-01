@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SAVED_DATABASE_QUERY_READ_ACTION_V1 } from '@happier-dev/database-protocol/v1';
+import { SAVED_DATABASE_QUERY_READ_ACTION_V1, SAVED_DATABASE_QUERY_READ_ADMISSION_ACTION_V1 } from '@happier-dev/database-protocol/v1';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
@@ -55,6 +55,10 @@ async function seriesFixture({ mode = 'complete' }: {
                 publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
         }
         calls.push({ action, input });
+        if (action.localId === SAVED_DATABASE_QUERY_READ_ADMISSION_ACTION_V1.localId) {
+            if (mode === 'refused') return { kind: 'view-only', refusal: 'database_connection_unavailable' };
+            return { kind: 'runnable', requesterAccountId: requesterAccount.accountId };
+        }
         if (mode !== 'refused') expect(action).toEqual(statement);
         if (mode === 'refused') throw new PluginError({ code: 'collection_unavailable' });
         return { ok: true, operation: 'statement.run', results: [source] };
@@ -81,11 +85,25 @@ async function seriesFixture({ mode = 'complete' }: {
         observe: (invalidate: Parameters<typeof kit.observeAction>[2]) =>
             kit.observeAction(ANALYTICS_VIEW_ACTION_IDS.readSeries, { viewRef, range }, invalidate, invocation),
         changeQuery: (rowId: string) => publishQueryChange(rowId),
+        admit: () => kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.readAdmission, { viewRef, range }, invocation),
         databaseCalls: () => calls,
     };
 }
 
 describe('declared analytics view series Action', () => {
+    it.each(['complete', 'refused'] as const)('reports exact source admission without executing for %s', async (mode) => {
+        const fixture = await seriesFixture({ mode });
+        try {
+            await expect(fixture.admit()).resolves.toMatchObject(mode === 'complete'
+                ? { kind: 'runnable', requesterAccountId: requesterAccount.accountId }
+                : { kind: 'view-only', refusal: 'database_connection_unavailable' });
+            expect(fixture.databaseCalls()).toMatchObject([{
+                action: SAVED_DATABASE_QUERY_READ_ADMISSION_ACTION_V1,
+                input: { savedQuery: queryRef, operation: 'statement.run', mode: 'read', parameters, range: { ...range, binding: 'if-declared' } },
+            }]);
+        } finally { await fixture.kit.dispose(); }
+    });
+
     it('runs the series only when the observed query revision invalidates', async () => {
         const fixture = await seriesFixture();
         const rereads: Promise<unknown>[] = [];

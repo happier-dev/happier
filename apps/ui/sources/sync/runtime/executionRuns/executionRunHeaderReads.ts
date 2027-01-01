@@ -1,4 +1,4 @@
-import { ExecutionRunGetResponseSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { OtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
@@ -61,7 +61,7 @@ function refresh(header: Header, lifetime: ServerAccountScopeLifetime): void {
                     input: { runId: source.runId, sessionId: 'sessionId' in source ? source.sessionId : null,
                         includeStructured: false, includeLatestToolResult: false },
                     context: 'machineId' in source ? { executionRunTargetMachineId: source.machineId } : undefined,
-                    accountLifetime: lifetime, signal: controller.signal, parseResult: value => ExecutionRunGetResponseSchema.parse(value) });
+                    accountLifetime: lifetime, signal: controller.signal, parseResult: value => ExecutionRunGetResponseAnswerSchema.parse(value) });
                 if (!current()) return;
                 if (response.run.runId !== source.runId) throw new Error('execution_run_source_mismatch');
                 publish(header, { run: response.run, loading: false, failed: false });

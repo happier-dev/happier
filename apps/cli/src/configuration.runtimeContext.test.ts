@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,7 +6,9 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { HAPPIER_RUNTIME_CONTEXT_ENV_KEYS } from '@/utils/env/resolveHappierRuntimeContextEnv';
 
-const envScope = createEnvKeyScope(HAPPIER_RUNTIME_CONTEXT_ENV_KEYS);
+const envScope = createEnvKeyScope([
+  ...HAPPIER_RUNTIME_CONTEXT_ENV_KEYS, 'HOME', 'USERPROFILE', 'HAPPIER_PUBLIC_RELEASE_CHANNEL', 'HAPPIER_SESSION_ID',
+]);
 const originalArgv = process.argv;
 
 afterEach(() => {
@@ -146,5 +148,55 @@ describe('configuration runtime-context bootstrap', () => {
       expect(String(failure)).not.toContain('private-sentinel-value');
       expect(existsSync(untouchedHome)).toBe(false);
     });
+  });
+});
+
+it('selects alpha Home and daemon scope together after rejecting a 0.2 folder', async () => {
+  await withTempDir('happier-alpha-old-home-', async (tempDir) => {
+    const oldHome = join(tempDir, '.happier');
+    const alphaHome = join(tempDir, '.happier-alpha');
+    mkdirSync(oldHome);
+    writeFileSync(join(oldHome, 'settings.json'), '{"machineIdByServerId":{"old-home":"old-machine"}}');
+    envScope.patch({
+      HOME: tempDir,
+      USERPROFILE: tempDir,
+      HAPPIER_HOME_DIR: oldHome,
+      HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+      HAPPIER_SERVER_URL: 'http://127.0.0.1:43101',
+      HAPPIER_LOCAL_SERVER_URL: 'http://127.0.0.1:43101',
+      HAPPIER_PUBLIC_SERVER_URL: 'https://old-home.example.test',
+      HAPPIER_ACTIVE_SERVER_ID: 'old-home',
+      HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: 'old-daemon',
+      HAPPIER_WEBAPP_URL: 'https://old-web.example.test',
+      HAPPIER_SESSION_ID: 'old-session',
+    });
+    process.argv = ['node', join(tempDir, 'cli-alpha', 'current', 'index.mjs')];
+    const { configuration } = await import('./configuration');
+    expect.soft(configuration.happyHomeDir).toBe(alphaHome);
+    expect.soft(configuration.serverUrl).not.toBe('https://old-home.example.test');
+    expect.soft(configuration.apiServerUrl).not.toBe('http://127.0.0.1:43101');
+    expect.soft(configuration.webappUrl).not.toBe('https://old-web.example.test');
+    expect.soft(configuration.activeServerId).not.toBe('old-home');
+    expect.soft(configuration.daemonStateFile).not.toContain('old-daemon');
+    expect(process.env.HAPPIER_SESSION_ID).toBeUndefined();
+  });
+});
+
+it('keeps an explicit alpha data folder and its server context', async () => {
+  await withTempDir('happier-alpha-custom-home-', async (tempDir) => {
+    const chosen = join(tempDir, 'chosen');
+    envScope.patch({
+      HOME: tempDir, USERPROFILE: tempDir, HAPPIER_HOME_DIR: chosen,
+      HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha',
+      HAPPIER_SERVER_URL: 'https://alpha-home.example.test',
+      HAPPIER_ACTIVE_SERVER_ID: 'alpha-home',
+      HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: 'alpha-daemon',
+    });
+    process.argv = ['node', join(tempDir, 'cli-alpha', 'current', 'index.mjs')];
+    const { configuration } = await import('./configuration');
+    expect(configuration.happyHomeDir).toBe(chosen);
+    expect(configuration.serverUrl).toBe('https://alpha-home.example.test');
+    expect(configuration.activeServerId).toBe('alpha-home');
+    expect(configuration.daemonStateFile).toContain(join('servers', 'alpha-daemon'));
   });
 });

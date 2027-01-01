@@ -1,4 +1,4 @@
-import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
+import type { ConnectedAccountServiceKey, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
 
 import { parseConnectedServiceBindingSelections } from '../../parseConnectedServicesBindings';
 import {
@@ -11,7 +11,7 @@ import type {
   ConnectedServiceAuthGroupGenerationConsumer,
   ConnectedServiceAuthGroupGenerationConsumptionOutcome,
 } from './ConnectedServiceAuthGroupGenerationConsumer';
-import type { ConnectedServiceProjectedCredentialPresence } from './connectedServiceProjectionSnapshot';
+import { projectQualifiedConnectedServiceAuthGroup, type ConnectedServiceProjectedCredentialPresence } from './connectedServiceProjectionSnapshot';
 
 export type ConnectedServiceGenerationRuntimeTarget = Readonly<{
   sessionId: string | null;
@@ -212,9 +212,10 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
   providerAdoptedTargets?: readonly ConnectedServiceProviderAdoptedGenerationTarget[];
   consumer: ConnectedServiceAuthGroupGenerationConsumer;
   holdCommittedGeneration?: (target: Pick<ConnectedServiceProjectedAuthGroup, 'serviceId' | 'groupId' | 'generation'>
-    & Readonly<{ profileId: string }>) => Promise<boolean>;
+    & Readonly<{ profileId: string }>, requiresRestart?: boolean) => Promise<boolean>;
   listCurrentGroups: (serviceId: ConnectedAccountServiceKey) => Promise<readonly ConnectedServiceProjectedAuthGroup[]>;
-  readCurrentGroup?: (serviceId: ConnectedAccountServiceKey, groupId: string) => Promise<ConnectedServiceProjectedAuthGroup | null> | undefined;
+  readQualifiedGroup?: (serviceId: ConnectedAccountServiceKey, groupId: string) => Promise<QualifiedConnectedAccountGroupV4 | null> | undefined;
+  reconcileLaunchAccount?: (group: QualifiedConnectedAccountGroupV4) => Promise<boolean>;
   signal?: AbortSignal;
   resolveCredentialRevision: (serviceId: ConnectedAccountServiceKey, profileId: string) => string | null;
   resolveCredentialPresence: (
@@ -222,6 +223,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     profileId: string,
   ) => ConnectedServiceProjectedCredentialPresence;
   executionAuthority: ConnectedServiceGenerationExecutionAuthority;
+  onGroupUnavailable?: (reason: 'group_missing' | 'group_unavailable') => never;
 }>) {
   const sessionId = readNonEmptyString(params.target.sessionId);
   if (!sessionId) {
@@ -242,8 +244,6 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
   }));
   const groupsByService = new Map<ConnectedAccountServiceKey, Promise<Map<string, ConnectedServiceProjectedAuthGroup>>>();
   const loadGroup = async (serviceId: ConnectedAccountServiceKey, groupId: string) => {
-    const qualifiedGroup = params.readCurrentGroup?.(serviceId, groupId);
-    if (qualifiedGroup) return await qualifiedGroup;
     let groups = groupsByService.get(serviceId);
     if (!groups) {
       groups = params.listCurrentGroups(serviceId).then((projectedGroups) => {
@@ -259,6 +259,22 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     return (await groups).get(groupId);
   };
 
+  const settleAdoptedTarget = async (
+    providerAdoptedTarget: ConnectedServiceProviderAdoptedGenerationTarget,
+    supersededReason: 'adopted_target_settlement_superseded' | 'registered_materialization_settlement_superseded',
+  ) => {
+    const settlement = await params.consumer.settleExactRecipientApplication(
+      { sessionId, providerAdoptedTarget },
+      () => !params.signal?.aborted && params.target.isCurrent?.() !== false,
+    );
+    if (settlement?.status === 'failed') {
+      throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('retryable_not_acknowledged', settlement.errorCode);
+    }
+    if (settlement?.status === 'superseded') {
+      throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError(supersededReason);
+    }
+  };
+
   let reconciledGroupCount = 0;
   let sessionDispositionCount = 0;
   const failures: PromiseRejectedResult[] = [];
@@ -266,21 +282,29 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     params.signal?.throwIfAborted();
     if (params.target.isCurrent?.() === false) break;
     try {
-      const group = await loadGroup(scope.serviceId, scope.groupId);
+      const qualifiedRead = params.readQualifiedGroup?.(scope.serviceId, scope.groupId);
+      const qualifiedGroup = await qualifiedRead;
+      const group = qualifiedRead
+        ? qualifiedGroup && projectQualifiedConnectedServiceAuthGroup(qualifiedGroup)
+        : await loadGroup(scope.serviceId, scope.groupId);
       params.signal?.throwIfAborted();
       if (params.target.isCurrent?.() === false) break;
-      // Team credentials are opened by the launch owner at a start or reopen.
+      if (qualifiedGroup && await params.reconcileLaunchAccount?.(qualifiedGroup)) continue;
+      // Shared credentials are opened only by the launch owner.
       if (group?.activeTeamCredentialMemberKey) continue;
       const activeProfileId = readNonEmptyString(group?.activeProfileId);
       if (!group || !activeProfileId) {
+        const reason = group ? 'group_unavailable' : 'group_missing';
         const result = await params.consumer.consumeUnavailable({
           serviceId: scope.serviceId,
           groupId: scope.groupId,
+          reason,
           sessions: [{ sessionId, activity: 'live' }],
           ...(params.signal ? { signal: params.signal } : {}),
         });
         if (!result.acknowledgeable) throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('group_unavailable_admission_failed');
         sessionDispositionCount += result.recordedSessionCount;
+        params.onGroupUnavailable?.(reason);
         continue;
       }
       const credentialRevision = params.resolveCredentialRevision(group.serviceId, activeProfileId);
@@ -298,13 +322,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
           ? adopted
           : null;
       if (exactAdoptedTarget) {
-        const settlement = await params.consumer.settleExactRecipientApplication({
-          sessionId,
-          providerAdoptedTarget: exactAdoptedTarget,
-        });
-        if (settlement?.status === 'superseded') {
-          throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('adopted_target_settlement_superseded');
-        }
+        await settleAdoptedTarget(exactAdoptedTarget, 'adopted_target_settlement_superseded');
         continue;
       }
       const decisionCommittedTarget = {
@@ -318,17 +336,23 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
         ? readRegisteredMaterializationAdoption(params.target, decisionCommittedTarget)
         : null;
       if (materializedAdoption) {
-        const settlement = await params.consumer.settleExactRecipientApplication({
-          sessionId, providerAdoptedTarget: materializedAdoption,
-        });
-        if (settlement?.status === 'superseded') throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('registered_materialization_settlement_superseded');
+        await settleAdoptedTarget(materializedAdoption, 'registered_materialization_settlement_superseded');
         continue;
       }
       const terminalPoolAccountKnown = params.target.terminalRunner === true && appliedBinding !== null;
       // A terminal runner keeps its account until the user resumes it. A generation
       // or credential revision alone cannot require resuming it or hold its input.
       if ((terminalPoolAccountKnown || params.executionAuthority === 'runtime_recovery')
-        && matchesMaterializedPoolGeneration(group, appliedBinding, terminalPoolAccountKnown ? 'account' : 'generation')) continue;
+        && matchesMaterializedPoolGeneration(group, appliedBinding, terminalPoolAccountKnown ? 'account' : 'generation')) {
+        if (terminalPoolAccountKnown && credentialPresence.status === 'present' && appliedBinding.generation === group.generation) {
+          // A renewal leaves the existing hold tied to the revision this runner adopted.
+          const runningAdoption = readRegisteredMaterializationAdoption(params.target, {
+            ...decisionCommittedTarget, credentialRevision: appliedBinding.credentialRevision ?? null,
+          });
+          if (runningAdoption) await settleAdoptedTarget(runningAdoption, 'registered_materialization_settlement_superseded');
+        }
+        continue;
+      }
       if (await params.holdCommittedGeneration?.(decisionCommittedTarget)) continue;
       const committedGeneration = buildConnectedServiceAuthGroupCommittedGenerationFact({
         decisionId: buildConnectedServiceAuthGroupTargetEpochIdentity(decisionCommittedTarget),

@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { createServer, connect, Socket } from 'node:net';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createDirectRouteGrantSigningInputV2, type DirectRouteGrantRequestV2 } from '@happier-dev/protocol';
@@ -41,7 +41,7 @@ describe('Machine service export forward', () => {
         composeService: 'database', serviceId: 'instance-1/database' },
       destination: { host: '127.0.0.1', port: address.port },
     };
-    const key = tweetnacl.sign.keyPair();
+    const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
     const trustRoots = [{ keyId: 'home-key', publicKey: Buffer.from(key.publicKey).toString('base64url') }];
     const startTarget = () => startPeerMediationLoopbackServer({ nowMs: () => 2000, endpointExpiresAt: 300000,
       expected: { accountId, machineId: targetId, flowKind: 'tcp_tunnel', routeKind: 'loopback_direct', endpointFingerprint: 'listener' },
@@ -72,8 +72,8 @@ describe('Machine service export forward', () => {
         }
         const payload = { ...rest, grantId: `grant-${grants}`, accountId: grantAccountId, iat: 1000, exp: 300000,
           aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-        return { payload, signature: { keyId: 'home-key', alg: 'Ed25519',
-          valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
+        return { payload, signature: { keyId: 'home-key', alg: 'ml-dsa-65',
+          valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
       } });
     let forward: Awaited<ReturnType<typeof acquire>> | undefined;
     try {

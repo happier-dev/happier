@@ -15,6 +15,8 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { readInboxSessionTopRequest } from '@/activity/presentation/buildInboxSessionPresentation';
+import { isRequestHeldByPerson } from '@/activity/presentation/questionSummary';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { buildInboxWorkflowReasonFacts } from '@/components/inbox/workGroups/inboxWorkflowReason';
 import { formatAutomationRunCauseLabel, formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
 import { automationRunTone } from '@/components/automations/home/latestAutomationRuns';
@@ -49,6 +51,16 @@ export type VoiceBriefItem = Readonly<{
 function freshnessFacts(source: WorkflowAttentionSource) {
     const { available, phase, refreshFailed, knownAt, hasMore, loadingMore, loadMoreFailed } = source;
     return { available, phase, refreshFailed, knownAt, hasMore, loadingMore, loadMoreFailed };
+}
+
+type AttentionEntry = VoiceBriefSource['sessionPresentation']['sessionsNeedingAttention'][number];
+/** What the Brief says and draws of a Session's requests: only those that wait for the person, not one their lead still holds. */
+function withRequestsHeldByPerson(entry: AttentionEntry, serverId: string): AttentionEntry {
+    const accountId = readCurrentServerCredentialAccountScopeLifetime(serverId)?.scope.accountId ?? '';
+    const own = (requests: AttentionEntry['pendingPermissions']) => requests.filter(request => isRequestHeldByPerson(request, accountId));
+    const { requestDetails: details } = entry;
+    return { ...entry, pendingPermissions: own(entry.pendingPermissions), pendingUserActions: own(entry.pendingUserActions),
+        ...(details ? { requestDetails: { permissions: own(details.permissions), userActions: own(details.userActions) } } : {}) };
 }
 
 /** Presentation of already-authorized Inbox membership, bounded by its existing source windows. */
@@ -88,7 +100,7 @@ export function buildVoiceBrief(input: Readonly<{ inbox: VoiceBriefSource; setti
         const request = readInboxSessionTopRequest(entry, 'readable');
         if (!request) return null;
         const { kind } = request;
-        const semantic = buildAgentRequestSemanticSummary({ kind, toolName: request.tool, toolInput: request.arguments });
+        const semantic = buildAgentRequestSemanticSummary({ kind, toolName: request.tool, toolInput: request.arguments, questionV1: request.questionV1 });
         if (kind === 'user_action') return semantic.firstQuestionText;
         if (semantic.permissionTitle && semantic.permissionAction === 'use_tool') return semantic.permissionTitle;
         const action = semantic.shellCommand ? t('voiceMoments.briefRunCommand', { command: semantic.shellCommand })
@@ -129,11 +141,12 @@ export function buildVoiceBrief(input: Readonly<{ inbox: VoiceBriefSource; setti
             ...(prefs.voiceSharePermissionRequests ? { requests: requests.map(([kind, id, tool, args]) => summarizeAgentRequestForVoiceHuman(kind, id, tool, args, prefs, label ?? undefined, undefined, 'model')).filter((value): value is string => Boolean(value)) } : {}),
         });
     };
-    for (const entry of inbox.sessionPresentation.sessionsNeedingAttention) {
-        const candidate = entry.candidate;
+    for (const attention of inbox.sessionPresentation.sessionsNeedingAttention) {
+        const candidate = attention.candidate;
         const address = normalizeSessionAddress(candidate.address?.serverId ?? candidate.serverId, candidate.sessionId);
         const title = sessionTitle(candidate);
         if (!address || !title) continue;
+        const entry = withRequestsHeldByPerson(attention, address.serverId);
         const requiresPerson = needsYou('session', address.serverId, address.sessionId);
         if (!requiresPerson && !candidate.personalAttention.reasons.includes('failed')) continue;
         add({ key: sessionAddressKey(address), category: requiresPerson ? 'needs_you' : 'failed',

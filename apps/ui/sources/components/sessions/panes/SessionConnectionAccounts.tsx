@@ -9,6 +9,7 @@ import { SessionModelSourceUsage } from '@/components/sessions/modelPicker/Sessi
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import { presentConnectedAccountSignedOut } from '@/components/settings/connectedServices/account/connectedAccountCredentialStatusLabel';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { providerConnectionDetailRoute, providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -18,9 +19,10 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { useConnectedServiceQuotaSummaries } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
-import { useProjectedQualifiedConnectedAccountTargetPresentations, type ProjectedQualifiedConnectedAccountTarget } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
+import { useProjectedQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
 import { useProviderConnectionUsageForSource } from '@/providers/hooks/useProviderConnectionUsageForSource';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
+import { readConnectedBindingTargets } from '@/sync/domains/connectedServices/resolveSessionUsageAccount';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -42,6 +44,8 @@ export type SessionConnectionAccountRow = Readonly<{
     usage?: React.ReactNode;
     onOpen?: () => void;
     onSignIn?: () => void;
+    /** The step's words when it isn't the ordinary sign-in. */
+    signInLabel?: string;
 }>;
 
 export function SessionConnectionAccountsContent(props: Readonly<{ accounts: readonly SessionConnectionAccountRow[]; loading?: boolean }>) {
@@ -56,7 +60,7 @@ export function SessionConnectionAccountsContent(props: Readonly<{ accounts: rea
             bottomElement={account.usage} bottomElementOutsidePressable
             rightElementOutsidePressable rightElement={account.onSignIn
                 ? <RoundButton testID={`session-connections.sign-in:${account.key}`} size="small" display="secondary"
-                    title={t('sessionWork.connections.signIn')} onPress={account.onSignIn} />
+                    title={account.signInLabel ?? t('sessionWork.connections.signIn')} onPress={account.onSignIn} />
                 : undefined} />)}
     </ItemGroup>;
 }
@@ -77,16 +81,8 @@ export function SessionConnectionAccounts(props: Readonly<{ address: SessionAddr
     const session = useSessionViewShellSession(address.sessionId, address.serverId);
     const metadata = session ? readSessionOwnerMetadataView(session) : null;
     const agentId = session ? readSessionPresentationAgentId(session) : null;
-    const targets = React.useMemo(() => {
-        const sessionBindings = readSessionConnectedServiceBindings({ metadata, agentId: agentId ?? '' });
-        return Object.entries(sessionBindings?.bindingsByServiceId ?? {}).flatMap(([key, selection]): ProjectedQualifiedConnectedAccountTarget[] => {
-            const service = parseQualifiedPluginContributionKey(key);
-            if (!service || selection.source !== 'connected') return [];
-            return [{ key, target: selection.selection === 'group'
-                ? { kind: 'group', service, groupId: selection.groupId }
-                : { kind: 'account', account: { service, accountId: selection.profileId } } }];
-        });
-    }, [agentId, metadata]);
+    const targets = React.useMemo(() => readConnectedBindingTargets(
+        readSessionConnectedServiceBindings({ metadata, agentId: agentId ?? '' })), [agentId, metadata]);
     const { presentationsByKey, serviceTitleByKey, loading } = useProjectedQualifiedConnectedAccountTargetPresentations(address.serverId, targets);
     const { binding } = useServerCredentialAccountScopeBinding(address.serverId);
     const activeScope = useActiveServerAccountScope();
@@ -98,6 +94,7 @@ export function SessionConnectionAccounts(props: Readonly<{ address: SessionAddr
         const account = target.kind === 'account' ? target.account : null;
         const signIn = sameAccount && account ? quotas.accountsNeedingSignIn.find(row => row.accountId === account.accountId
             && row.ref.service.pluginId === account.service.pluginId && row.ref.service.localId === account.service.localId) : undefined;
+        const signedOut = signIn ? presentConnectedAccountSignedOut(signIn) : undefined;
         const quota = sameAccount && account ? quotas.summaries.find(row => row.accountId === account.accountId
             && row.service.pluginId === account.service.pluginId && row.service.localId === account.service.localId) : undefined;
         const meter = quota?.primaryMeter;
@@ -108,9 +105,10 @@ export function SessionConnectionAccounts(props: Readonly<{ address: SessionAddr
             qualifier: presentation?.primaryLabel === title ? null : presentation?.primaryLabel,
             attention: Boolean(signIn),
             subtitle: joinHappierFacts(presentation?.summaryLabel,
-                signIn ? t('sessionWork.connections.signInRequired') : presentation?.unavailableReason,
+                signedOut ? signedOut.retired ? signedOut.state : t('sessionWork.connections.signInRequired') : presentation?.unavailableReason,
                 meter?.utilizationPct != null ? t('sessionWork.connections.usage', { meter: meter.label, percent: meter.utilizationPct }) : null),
             onOpen: () => router.pushRetainingCurrent(SETTINGS_ROUTES.connectedServices as never),
+            ...(signedOut?.retired ? { signInLabel: signedOut.action } : {}),
             onSignIn: signIn && account && binding ? () => {
                 if (binding.isCurrent()) void presentConnectSheet({ intent: 'reconnect', account, scope: binding.scope });
             } : undefined,

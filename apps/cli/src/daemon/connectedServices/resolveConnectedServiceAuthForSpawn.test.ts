@@ -2006,7 +2006,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     if (state === 'empty') {
       const refusal = await launch.catch(projectConnectedAccountPoolSpawnRefusal);
       expect(refusal).toMatchObject({ errorDetail: { code: 'no_eligible_member',
-        message: 'No connected account in the selected pool is available.' } });
+        message: 'This pool has no account that can be used. Add or reconnect an account in it, then try again.' } });
     }
   });
 

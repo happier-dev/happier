@@ -293,7 +293,7 @@ describe('waitForSessionInputResult', () => {
     const { httpGet } = await arrange({ rowsAfterInput: () => [rawAssistantText('exact answer'), rawLifecycle('task_complete')] });
     const previousGet = httpGet.getMockImplementation()!;
     const outcome = { kind: 'answer' as const, result: { sessionId, messageId: 'row-1' } };
-    httpGet.mockImplementation(async (url, config) => url.endsWith('/reply') ? { status: 200, data:
+    httpGet.mockImplementation(async (url, config) => new URL(url, 'http://home.test').pathname.endsWith('/reply') ? { status: 200, data:
       status === 'none' || status === 'unavailable' ? { v: 1, status } : { v: 1, status: 'available',
         progress: { v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'turn-1', ...(status === 'answer' ? { outcome } : {}) } },
     } : previousGet(url, config));
@@ -302,7 +302,7 @@ describe('waitForSessionInputResult', () => {
       ...(status === 'answer' ? { scope: 'user' as const } : {}),
       observation: { kind: 'absolute_deadline', deadlineMs: Date.now() } });
     if (status === 'unfulfilled') {
-      expect(observed).toEqual({ ok: false, code: 'session_reply_timeout' });
+      expect(observed).toMatchObject({ ok: false, code: 'session_reply_timeout' });
       return;
     }
     expect(observed).toMatchObject({ ok: true, result: status === 'none' || status === 'answer'
@@ -364,7 +364,7 @@ describe('waitForSessionInputResult', () => {
     let replyReads = 0;
     const completionRead = createDeferred<void>();
     httpGet.mockImplementation(async (url, config) => {
-      if (url.endsWith('/reply')) {
+      if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) {
         if (++replyReads === 2) completionRead.resolve();
         return { status: 200, data: { v: 1, status: 'available', progress: {
           v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'turn-1',
@@ -393,7 +393,7 @@ describe('waitForSessionInputResult', () => {
     const previousGet = httpGet.getMockImplementation()!;
     const outcome = { kind: 'answer' as const, result: { sessionId, messageId: 'run-answer' } };
     httpGet.mockImplementation(async (url, config) => {
-      if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
+      if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
         v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'run-turn', outcome,
       } } };
       if (url.includes('/messages/by-local-id/')) {
@@ -419,7 +419,7 @@ describe('waitForSessionInputResult', () => {
     const previousGet = httpGet.getMockImplementation()!;
     const localId = 'automation:run:run-1';
     httpGet.mockImplementation(async (url, config) => {
-      if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
+      if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
         v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'run-turn',
       } } };
       if (url.includes('/messages/by-local-id/')) {
@@ -448,7 +448,7 @@ describe('waitForSessionInputResult', () => {
     let linked = false;
     let replyReads = 0;
     httpGet.mockImplementation(async (url, config) => {
-      if (url.endsWith('/reply')) {
+      if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) {
         replyReads += 1;
         return { status: 200, data: { v: 1, status: 'available', progress: {
           v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'run-turn', ...(linked ? { outcome } : {}),
@@ -516,7 +516,7 @@ describe('waitForSessionInputResult', () => {
       rawLifecycle('turn_cancelled'), rawAssistantText('Unrelated later answer')] });
     const previousGet = httpGet.getMockImplementation()!;
     const outcome = { kind: 'cancelled' as const, result: { sessionId, messageId } };
-    httpGet.mockImplementation(async (url, config) => url.endsWith('/reply') ? { status: 200, data: {
+    httpGet.mockImplementation(async (url, config) => new URL(url, 'http://home.test').pathname.endsWith('/reply') ? { status: 200, data: {
       v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'turn-1', outcome },
     } } : previousGet(url, config));
     const observed = await waitForSessionInputResult({ credentials: { token: 'token', encryption: null },

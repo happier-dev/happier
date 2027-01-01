@@ -1,3 +1,4 @@
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { VoiceProviderConversationReference, VoiceProviderConversationState } from '@/voice/persistence/voiceProviderConversationMetadata';
 import type {
   ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -61,6 +62,7 @@ export type BundledVoiceMicSession = Readonly<{
   teardown(): Promise<void>;
   getStream(): MediaStream | null;
   getAudioContext?(): AudioContext | null;
+  ensurePlaybackContext?(): AudioContext | null;
 }>;
 
 export type BundledVoicePcmCaptureError =
@@ -76,6 +78,7 @@ export type BundledVoicePcmCaptureError =
 
 export type BundledVoicePcmMediaController = Readonly<{
   pcm: VoicePcmConnectionMedia;
+  startInput?(): Promise<void>;
   enqueueOutput(base64Pcm16Le: string): boolean;
   clearOutput(): void;
   waitForOutputDrain(signal: AbortSignal): Promise<import('@happier-dev/plugin-sdk/voice/client').VoiceOutputDrainResult | void>;
@@ -215,6 +218,7 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
     output: Readonly<{ sampleRate: number }>;
     onInputChunk(base64Pcm16Le: string): void;
     onInputError?(code: BundledVoicePcmCaptureError): void;
+    onInputReady?(): void;
     onOutputLevel(level: number): void;
   }>): BundledVoicePcmMediaController;
   createWebSocketPcmConnection(input: Readonly<{
@@ -250,10 +254,10 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
     drain: BundledRetiringDirectMediaTranscriptDrain,
   ): void;
   resolveConversationSessionId(controlSessionId: string, adapterId: string): string | null;
-  canPersistProviderConversationState?(input: Readonly<{
+  resolveProviderConversationAccountLifetime(input: Readonly<{
     providerId: string;
     conversationSessionId: string;
-  }>): boolean;
+  }>): ServerAccountScopeLifetime | null;
   resolveAgentRealtimeVoiceConversationBinding?(input: Readonly<{
     conversationSelection?: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection;
     onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void;
@@ -268,10 +272,12 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
   readProviderConversationState?(input: Readonly<{
     providerId: string;
     conversationSessionId: string;
+    accountLifetime: ServerAccountScopeLifetime;
   }>): Promise<VoiceProviderConversationState | null>;
   writeProviderConversationState?(input: Readonly<{
     providerId: string;
     conversationSessionId: string;
+    accountLifetime: ServerAccountScopeLifetime;
     state: VoiceProviderConversationReference | null;
   }>): Promise<void>;
   forgetProviderConversationState?(input: Readonly<{
@@ -412,7 +418,8 @@ type BundledRealtimeProviderRuntimeConfigBase = Readonly<{
   encodePostCancelControls?: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['encodePostCancelControls'];
   encodePostBargeInControls?(): readonly VoiceRealtimeJsonValue[];
   runtimeActions?: Readonly<Record<string, () => Promise<void>>>;
-  encodeContextUpdate(text: string): readonly VoiceRealtimeJsonValue[];
+  encodeContextUpdate: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['encodeContextUpdate'];
+  encodeClearSharedImage?: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['encodeClearSharedImage'];
   /** Element zero accepts input; remaining controls continue the response. */
   encodeTextTurn: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['encodeTextTurn'];
   readImageTurnDestination?: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['readImageTurnDestination'];

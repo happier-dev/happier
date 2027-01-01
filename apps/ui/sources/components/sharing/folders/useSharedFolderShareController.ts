@@ -26,6 +26,7 @@ import {
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
+import { sharedFolderGrantLevel } from '../resourceGrantLevels';
 import { useShareViewerProfile } from '../useShareViewerProfile';
 import type {
   ShareGrantRowModel,
@@ -122,6 +123,12 @@ export function presentSharedFolderFailure(
   }
 }
 
+/** The folders to choose from couldn't be read: nothing was changed, so an unknown failure speaks of loading. */
+export function presentSharedFolderListFailure(code: ArtifactSharedFolderFailureCode): ShareUiError {
+  const failure = presentSharedFolderFailure(code);
+  return failure.code === 'failed' ? { ...failure, message: t('shareSheet.folders.errors.listFailed') } : failure;
+}
+
 const nameSharedFolderPerson = (person: ArtifactSharedFolderPersonV1) => person.displayName?.trim() || person.accountId;
 export const listSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []) =>
   people.map(nameSharedFolderPerson).join(', ');
@@ -129,16 +136,8 @@ export const listSharedFolderPeople = (people: readonly ArtifactSharedFolderPers
 const showSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] = [], detail?: string) =>
   people.map(person => ({ id: person.accountId, name: nameSharedFolderPerson(person), ...(detail ? { detail } : {}) }));
 /** Names the people the Home lists for a folder although the owner hasn't shared it with them. */
-export const explainWaitingPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []): string[] =>
+const explainWaitingPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []): string[] =>
   people.length ? [t('shareSheet.folders.errors.keysWaitingFor', { people: listSharedFolderPeople(people) })] : [];
-
-function accessLevelLabel(access: ResourceAccessLevelV1): string {
-  switch (access) {
-    case 'view': return t('shareSheet.levels.canView');
-    case 'edit': return t('shareSheet.folders.levels.canEdit');
-    case 'admin': return t('shareSheet.folders.levels.admin');
-  }
-}
 
 export function confirmSharedFolderAccessChange(
   previousName: string | undefined,
@@ -151,7 +150,7 @@ export function confirmSharedFolderAccessChange(
       const from = presentArtifactSharedFolderGrantLevelV1(person.fromAccess);
       const to = presentArtifactSharedFolderGrantLevelV1(person.toAccess);
       return from === to ? [] : [
-        { id: person.accountId, name: nameSharedFolderPerson(person), detail: `${accessLevelLabel(from)} → ${accessLevelLabel(to)}` },
+        { id: person.accountId, name: nameSharedFolderPerson(person), detail: `${sharedFolderGrantLevel(from).label} → ${sharedFolderGrantLevel(to).label}` },
       ];
     }),
   ];
@@ -160,7 +159,8 @@ export function confirmSharedFolderAccessChange(
   const retained = preview.accessRetained?.filter(person => !losses.some(loss => loss.id === person.accountId)) ?? [];
   return Modal.confirm(
     previousName ? t('shareSheet.folders.moveOut.title', { name: previousName }) : t('shareSheet.folders.moveOut.titleHidden'),
-    [t('shareSheet.folders.moveOut.message'), ...explainWaitingPeople(preview.accessWaiting)].join(' '),
+    // Who can't open it at the new place yet is said there after the move, where the item can be shared with them.
+    t('shareSheet.folders.moveOut.message'),
     {
       destructive: true,
       confirmText: t('shareSheet.folders.moveOut.confirm'),

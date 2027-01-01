@@ -9,7 +9,9 @@ type Words = Readonly<{
   goOn: string; stop: string; stopKept: string; startAgain: string; stoppedNotice: string; undoFailed: string; stopFailed: string; startFailed: string;
   openFailed: string; pauseFailed: string; readFailed: string; noMatch: string; byOthers: string; emptyNumber: string; unnamed: string;
   needsOne: string; needsMany: string; addNumber: string; addNumberHint: string; addAddress: string; addAddressHint: string; addJob: string; addJobHint: string; pickTitle: string;
-  pickSearch: string; pickEmpty: string; pickFailed: string; change: string; openIt: string; askWhy: string; since: string;
+  pickSearch: string; pickNone: string; pickEmpty: string; pickFailed: string; change: string; openIt: string; askWhy: string; since: string;
+  pickServices: string; eventSentence: string; pickScripts: string; pickScriptOn: string; pickScriptRead: string; scriptFrom: string; scriptRead: string; scriptRuns: string;
+  askedSentence: string; askedChoice: string; askedOpen: string; askedNew: string; askedOpenHint: string; askedNewHint: string; askedForYou: string; askedTitleOpen: string; askedTitleNew: string; askedWords: string; askedNone: string; askedMore: string; askedLately: string; askedStillOpen: string; askedNext: string; askedFailed: string; askedNoComputer: string; askedInRuns: string;
 }>;
 
 /** Numbers in Monitoring: the row of a check that reads a number, its menu, and the page's filter. */
@@ -30,8 +32,12 @@ const words = {
     emptyNumber: 'For a number, open its chart and choose “Tell me when…”.', unnamed: 'Check of a number',
     needsOne: '{count} needs you', needsMany: '{count} need you', addNumber: 'A number or a list…', addNumberHint: 'Tells you when it’s past your limit',
     addAddress: 'An address…', addAddressHint: 'Whether it answers', addJob: 'A nightly job…', addJobHint: 'Whether it was heard from', pickTitle: 'What should I look at?', pickSearch: 'Search your numbers',
-    pickEmpty: 'You have no saved numbers yet. Save one from a chart first.', pickFailed: 'Your numbers couldn’t be read',
+    pickNone: 'Nothing here is called “{query}”.', pickEmpty: 'You have no saved numbers yet. Save one from a chart first.', pickFailed: 'Your numbers couldn’t be read',
     change: 'Change…', openIt: 'Open the chart', askWhy: 'Ask why', since: 'Since {time}',
+    pickServices: 'Connected services', eventSentence: 'Tell me when this happens: {name}',
+    pickScripts: 'A script', pickScriptOn: '{project} on {computer}', pickScriptRead: 'Read {when}', scriptFrom: 'From {script}', scriptRead: 'Read once {when}: {value}. It runs on {computer}', scriptRuns: 'It runs on {computer}',
+    askedSentence: 'Tell me when a question in {name} {change}', askedChoice: 'Which questions', askedOpen: 'has no answer', askedNew: 'is new', askedOpenHint: 'New ones you haven’t answered yet', askedNewHint: 'Every new one, answered or not', askedForYou: 'Questions for you', askedTitleOpen: 'A question waits for your answer', askedTitleNew: 'A new question for you',
+    askedWords: 'In {name}', askedNone: 'No question waits for your answer', askedMore: 'And {count} more.', askedLately: 'Questions for you in the last two weeks: {count}.', askedStillOpen: 'Without an answer: {count}.', askedNext: 'It tells you about new ones from now on.', askedNoComputer: 'No computer is connected', askedFailed: 'The questions couldn’t be read', askedInRuns: 'These runs also contain the questions the check lists.',
   },
   de: {
     group: 'Zahlen und Listen', addresses: 'Adressen und Jobs', kind: 'Art',
@@ -49,8 +55,12 @@ const words = {
     emptyNumber: 'Für eine Zahl öffne ihr Diagramm und wähle „Sag mir, wenn…“.', unnamed: 'Prüfung einer Zahl',
     needsOne: '{count} braucht dich', needsMany: '{count} brauchen dich', addNumber: 'Eine Zahl oder Liste…', addNumberHint: 'Sagt dir, wenn sie deine Grenze überschreitet',
     addAddress: 'Eine Adresse…', addAddressHint: 'Ob sie antwortet', addJob: 'Ein nächtlicher Job…', addJobHint: 'Ob er sich gemeldet hat', pickTitle: 'Was soll ich prüfen?', pickSearch: 'Deine Zahlen durchsuchen',
-    pickEmpty: 'Du hast noch keine gespeicherten Zahlen. Speichere zuerst eine aus einem Diagramm.', pickFailed: 'Deine Zahlen konnten nicht gelesen werden',
+    pickNone: 'Hier heißt nichts „{query}“.', pickEmpty: 'Du hast noch keine gespeicherten Zahlen. Speichere zuerst eine aus einem Diagramm.', pickFailed: 'Deine Zahlen konnten nicht gelesen werden',
     change: 'Ändern…', openIt: 'Diagramm öffnen', askWhy: 'Nach dem Grund fragen', since: 'Seit {time}',
+    pickServices: 'Verbundene Dienste', eventSentence: 'Sag mir, wenn das passiert: {name}',
+    pickScripts: 'Ein Skript', pickScriptOn: '{project} auf {computer}', pickScriptRead: 'Gelesen {when}', scriptFrom: 'Aus {script}', scriptRead: 'Einmal gelesen {when}: {value}. Es läuft auf {computer}', scriptRuns: 'Es läuft auf {computer}',
+    askedSentence: 'Sag mir, wenn eine Frage in {name} {change}', askedChoice: 'Welche Fragen', askedOpen: 'keine Antwort hat', askedNew: 'neu ist', askedOpenHint: 'Neue, die du noch nicht beantwortet hast', askedNewHint: 'Jede neue, beantwortet oder nicht', askedForYou: 'Fragen an dich', askedTitleOpen: 'Eine Frage wartet auf deine Antwort', askedTitleNew: 'Eine neue Frage an dich',
+    askedWords: 'In {name}', askedNone: 'Keine Frage wartet auf deine Antwort', askedMore: 'Und {count} weitere.', askedLately: 'Fragen an dich in den letzten zwei Wochen: {count}.', askedStillOpen: 'Ohne Antwort: {count}.', askedNext: 'Ab jetzt erfährst du von neuen.', askedNoComputer: 'Kein Computer ist verbunden', askedFailed: 'Die Fragen konnten nicht gelesen werden', askedInRuns: 'Diese Läufe enthalten auch die Fragen, die die Prüfung auflistet.',
   },
   fr: {
     group: 'Nombres et listes', addresses: 'Adresses et tâches', kind: 'Type',
@@ -68,8 +78,12 @@ const words = {
     emptyNumber: 'Pour un nombre, ouvrez son graphique et choisissez « Me prévenir quand… ».', unnamed: 'Vérification d’un nombre',
     needsOne: '{count} a besoin de vous', needsMany: '{count} ont besoin de vous', addNumber: 'Un nombre ou une liste…', addNumberHint: 'Vous prévient quand il dépasse votre limite',
     addAddress: 'Une adresse…', addAddressHint: 'Si elle répond', addJob: 'Une tâche de nuit…', addJobHint: 'Si elle a donné signe de vie', pickTitle: 'Que dois-je vérifier ?', pickSearch: 'Rechercher dans vos nombres',
-    pickEmpty: 'Vous n’avez pas encore de nombre enregistré. Enregistrez-en un depuis un graphique.', pickFailed: 'Vos nombres n’ont pas pu être lus',
+    pickNone: 'Rien ne s’appelle « {query} » ici.', pickEmpty: 'Vous n’avez pas encore de nombre enregistré. Enregistrez-en un depuis un graphique.', pickFailed: 'Vos nombres n’ont pas pu être lus',
     change: 'Modifier…', openIt: 'Ouvrir le graphique', askWhy: 'Demander pourquoi', since: 'Depuis {time}',
+    pickServices: 'Services connectés', eventSentence: 'Me prévenir quand cela arrive : {name}',
+    pickScripts: 'Un script', pickScriptOn: '{project} sur {computer}', pickScriptRead: 'Lu {when}', scriptFrom: 'Depuis {script}', scriptRead: 'Lu une fois {when} : {value}. Il s’exécute sur {computer}', scriptRuns: 'Il s’exécute sur {computer}',
+    askedSentence: 'Me prévenir quand une question dans {name} {change}', askedChoice: 'Quelles questions', askedOpen: 'reste sans réponse', askedNew: 'est nouvelle', askedOpenHint: 'Les nouvelles auxquelles vous n’avez pas encore répondu', askedNewHint: 'Chaque nouvelle, avec ou sans réponse', askedForYou: 'Questions pour vous', askedTitleOpen: 'Une question attend votre réponse', askedTitleNew: 'Une nouvelle question pour vous',
+    askedWords: 'Dans {name}', askedNone: 'Aucune question n’attend votre réponse', askedMore: 'Et {count} de plus.', askedLately: 'Questions pour vous ces deux dernières semaines : {count}.', askedStillOpen: 'Sans réponse : {count}.', askedNext: 'À partir de maintenant, vous serez prévenu des nouvelles.', askedNoComputer: 'Aucun ordinateur n’est connecté', askedFailed: 'Les questions n’ont pas pu être lues', askedInRuns: 'Ces exécutions contiennent aussi les questions que la vérification énumère.',
   },
   es: {
     group: 'Números y listas', addresses: 'Direcciones y tareas', kind: 'Tipo',
@@ -87,8 +101,12 @@ const words = {
     emptyNumber: 'Para un número, abre su gráfico y elige «Avísame cuando…».', unnamed: 'Comprobación de un número',
     needsOne: '{count} te necesita', needsMany: '{count} te necesitan', addNumber: 'Un número o una lista…', addNumberHint: 'Te avisa cuando pasa tu límite',
     addAddress: 'Una dirección…', addAddressHint: 'Si responde', addJob: 'Una tarea nocturna…', addJobHint: 'Si ha dado señales', pickTitle: '¿Qué debo comprobar?', pickSearch: 'Buscar en tus números',
-    pickEmpty: 'Aún no tienes números guardados. Guarda uno desde un gráfico primero.', pickFailed: 'No se han podido leer tus números',
+    pickNone: 'Aquí no hay nada llamado «{query}».', pickEmpty: 'Aún no tienes números guardados. Guarda uno desde un gráfico primero.', pickFailed: 'No se han podido leer tus números',
     change: 'Cambiar…', openIt: 'Abrir el gráfico', askWhy: 'Preguntar por qué', since: 'Desde {time}',
+    pickServices: 'Servicios conectados', eventSentence: 'Avísame cuando ocurra esto: {name}',
+    pickScripts: 'Un script', pickScriptOn: '{project} en {computer}', pickScriptRead: 'Leído {when}', scriptFrom: 'De {script}', scriptRead: 'Leído una vez {when}: {value}. Se ejecuta en {computer}', scriptRuns: 'Se ejecuta en {computer}',
+    askedSentence: 'Avísame cuando una pregunta en {name} {change}', askedChoice: 'Qué preguntas', askedOpen: 'no tenga respuesta', askedNew: 'sea nueva', askedOpenHint: 'Las nuevas que aún no has respondido', askedNewHint: 'Cada una nueva, respondida o no', askedForYou: 'Preguntas para ti', askedTitleOpen: 'Una pregunta espera tu respuesta', askedTitleNew: 'Una pregunta nueva para ti',
+    askedWords: 'En {name}', askedNone: 'Ninguna pregunta espera tu respuesta', askedMore: 'Y {count} más.', askedLately: 'Preguntas para ti en las últimas dos semanas: {count}.', askedStillOpen: 'Sin respuesta: {count}.', askedNext: 'Desde ahora te avisa de las nuevas.', askedNoComputer: 'Ningún ordenador está conectado', askedFailed: 'No se pudieron leer las preguntas', askedInRuns: 'Estas ejecuciones también contienen las preguntas que enumera la comprobación.',
   },
   it: {
     group: 'Numeri ed elenchi', addresses: 'Indirizzi e attività', kind: 'Tipo',
@@ -106,8 +124,12 @@ const words = {
     emptyNumber: 'Per un numero, apri il suo grafico e scegli «Avvisami quando…».', unnamed: 'Controllo di un numero',
     needsOne: '{count} ha bisogno di te', needsMany: '{count} hanno bisogno di te', addNumber: 'Un numero o un elenco…', addNumberHint: 'Ti avvisa quando supera il tuo limite',
     addAddress: 'Un indirizzo…', addAddressHint: 'Se risponde', addJob: 'Un’attività notturna…', addJobHint: 'Se ha dato notizie', pickTitle: 'Che cosa devo controllare?', pickSearch: 'Cerca tra i tuoi numeri',
-    pickEmpty: 'Non hai ancora numeri salvati. Salvane prima uno da un grafico.', pickFailed: 'Impossibile leggere i tuoi numeri',
+    pickNone: 'Qui non c’è niente chiamato “{query}”.', pickEmpty: 'Non hai ancora numeri salvati. Salvane prima uno da un grafico.', pickFailed: 'Impossibile leggere i tuoi numeri',
     change: 'Modifica…', openIt: 'Apri il grafico', askWhy: 'Chiedi perché', since: 'Da {time}',
+    pickServices: 'Servizi collegati', eventSentence: 'Avvisami quando succede questo: {name}',
+    pickScripts: 'Uno script', pickScriptOn: '{project} su {computer}', pickScriptRead: 'Letto {when}', scriptFrom: 'Da {script}', scriptRead: 'Letto una volta {when}: {value}. Viene eseguito su {computer}', scriptRuns: 'Viene eseguito su {computer}',
+    askedSentence: 'Avvisami quando una domanda in {name} {change}', askedChoice: 'Quali domande', askedOpen: 'non ha risposta', askedNew: 'è nuova', askedOpenHint: 'Quelle nuove a cui non hai ancora risposto', askedNewHint: 'Ogni nuova domanda, con o senza risposta', askedForYou: 'Domande per te', askedTitleOpen: 'Una domanda aspetta la tua risposta', askedTitleNew: 'Una nuova domanda per te',
+    askedWords: 'In {name}', askedNone: 'Nessuna domanda aspetta la tua risposta', askedMore: 'E altre {count}.', askedLately: 'Domande per te nelle ultime due settimane: {count}.', askedStillOpen: 'Senza risposta: {count}.', askedNext: 'Da ora ti avvisa di quelle nuove.', askedNoComputer: 'Nessun computer è connesso', askedFailed: 'Impossibile leggere le domande', askedInRuns: 'Queste esecuzioni contengono anche le domande elencate dal controllo.',
   },
   pt: {
     group: 'Números e listas', addresses: 'Endereços e tarefas', kind: 'Tipo',
@@ -125,8 +147,12 @@ const words = {
     emptyNumber: 'Para um número, abra o gráfico e escolha “Avisar-me quando…”.', unnamed: 'Verificação de um número',
     needsOne: '{count} precisa de ti', needsMany: '{count} precisam de ti', addNumber: 'Um número ou uma lista…', addNumberHint: 'Avisa-te quando passa o teu limite',
     addAddress: 'Um endereço…', addAddressHint: 'Se responde', addJob: 'Uma tarefa noturna…', addJobHint: 'Se deu notícias', pickTitle: 'O que devo verificar?', pickSearch: 'Procurar nos teus números',
-    pickEmpty: 'Ainda não tens números guardados. Guarda primeiro um a partir de um gráfico.', pickFailed: 'Não foi possível ler os teus números',
+    pickNone: 'Não há aqui nada chamado “{query}”.', pickEmpty: 'Ainda não tens números guardados. Guarda primeiro um a partir de um gráfico.', pickFailed: 'Não foi possível ler os teus números',
     change: 'Alterar…', openIt: 'Abrir o gráfico', askWhy: 'Perguntar porquê', since: 'Desde {time}',
+    pickServices: 'Serviços ligados', eventSentence: 'Avisa-me quando isto acontecer: {name}',
+    pickScripts: 'Um script', pickScriptOn: '{project} em {computer}', pickScriptRead: 'Lido {when}', scriptFrom: 'De {script}', scriptRead: 'Lido uma vez {when}: {value}. É executado em {computer}', scriptRuns: 'É executado em {computer}',
+    askedSentence: 'Avisa-me quando uma pergunta em {name} {change}', askedChoice: 'Que perguntas', askedOpen: 'não tiver resposta', askedNew: 'for nova', askedOpenHint: 'As novas a que ainda não respondeste', askedNewHint: 'Cada pergunta nova, respondida ou não', askedForYou: 'Perguntas para ti', askedTitleOpen: 'Uma pergunta espera a tua resposta', askedTitleNew: 'Uma pergunta nova para ti',
+    askedWords: 'Em {name}', askedNone: 'Nenhuma pergunta espera a tua resposta', askedMore: 'E mais {count}.', askedLately: 'Perguntas para ti nas últimas duas semanas: {count}.', askedStillOpen: 'Sem resposta: {count}.', askedNext: 'A partir de agora avisa-te das novas.', askedNoComputer: 'Nenhum computador está ligado', askedFailed: 'Não foi possível ler as perguntas', askedInRuns: 'Estas execuções também contêm as perguntas que a verificação lista.',
   },
   ca: {
     group: 'Números i llistes', addresses: 'Adreces i tasques', kind: 'Tipus',
@@ -144,8 +170,12 @@ const words = {
     emptyNumber: 'Per a un número, obre’n el gràfic i tria «Avisa’m quan…».', unnamed: 'Comprovació d’un número',
     needsOne: '{count} et necessita', needsMany: '{count} et necessiten', addNumber: 'Un nombre o una llista…', addNumberHint: 'T’avisa quan passa el teu límit',
     addAddress: 'Una adreça…', addAddressHint: 'Si respon', addJob: 'Una tasca nocturna…', addJobHint: 'Si ha donat senyals', pickTitle: 'Què he de comprovar?', pickSearch: 'Cerca en els teus nombres',
-    pickEmpty: 'Encara no tens nombres desats. Desa’n un des d’un gràfic primer.', pickFailed: 'No s’han pogut llegir els teus nombres',
+    pickNone: 'Aquí no hi ha res que es digui «{query}».', pickEmpty: 'Encara no tens nombres desats. Desa’n un des d’un gràfic primer.', pickFailed: 'No s’han pogut llegir els teus nombres',
     change: 'Canvia…', openIt: 'Obre el gràfic', askWhy: 'Pregunta per què', since: 'Des de {time}',
+    pickServices: 'Serveis connectats', eventSentence: 'Avisa’m quan passi això: {name}',
+    pickScripts: 'Un script', pickScriptOn: '{project} a {computer}', pickScriptRead: 'Llegit {when}', scriptFrom: 'De {script}', scriptRead: 'Llegit una vegada {when}: {value}. S’executa a {computer}', scriptRuns: 'S’executa a {computer}',
+    askedSentence: 'Avisa’m quan una pregunta a {name} {change}', askedChoice: 'Quines preguntes', askedOpen: 'no tingui resposta', askedNew: 'sigui nova', askedOpenHint: 'Les noves que encara no has respost', askedNewHint: 'Cada pregunta nova, resposta o no', askedForYou: 'Preguntes per a tu', askedTitleOpen: 'Una pregunta espera la teva resposta', askedTitleNew: 'Una pregunta nova per a tu',
+    askedWords: 'A {name}', askedNone: 'Cap pregunta espera la teva resposta', askedMore: 'I {count} més.', askedLately: 'Preguntes per a tu en les últimes dues setmanes: {count}.', askedStillOpen: 'Sense resposta: {count}.', askedNext: 'A partir d’ara t’avisa de les noves.', askedNoComputer: 'Cap ordinador està connectat', askedFailed: 'No s’han pogut llegir les preguntes', askedInRuns: 'Aquestes execucions també contenen les preguntes que enumera la comprovació.',
   },
   pl: {
     group: 'Liczby i listy', addresses: 'Adresy i zadania', kind: 'Rodzaj',
@@ -163,8 +193,12 @@ const words = {
     emptyNumber: 'Aby sprawdzać liczbę, otwórz jej wykres i wybierz „Powiadom mnie, gdy…”.', unnamed: 'Sprawdzanie liczby',
     needsOne: 'Czeka na ciebie: {count}', needsMany: 'Czekają na ciebie: {count}', addNumber: 'Liczba lub lista…', addNumberHint: 'Powie ci, gdy przekroczy twój limit',
     addAddress: 'Adres…', addAddressHint: 'Czy odpowiada', addJob: 'Nocne zadanie…', addJobHint: 'Czy dało znak życia', pickTitle: 'Co mam sprawdzać?', pickSearch: 'Szukaj w swoich liczbach',
-    pickEmpty: 'Nie masz jeszcze zapisanych liczb. Najpierw zapisz jedną z wykresu.', pickFailed: 'Nie udało się odczytać twoich liczb',
+    pickNone: 'Nic tutaj nie nazywa się „{query}”.', pickEmpty: 'Nie masz jeszcze zapisanych liczb. Najpierw zapisz jedną z wykresu.', pickFailed: 'Nie udało się odczytać twoich liczb',
     change: 'Zmień…', openIt: 'Otwórz wykres', askWhy: 'Zapytaj dlaczego', since: 'Od {time}',
+    pickServices: 'Połączone usługi', eventSentence: 'Powiadom mnie, gdy to się stanie: {name}',
+    pickScripts: 'Skrypt', pickScriptOn: '{project} na {computer}', pickScriptRead: 'Odczytano {when}', scriptFrom: 'Ze skryptu {script}', scriptRead: 'Odczytano raz {when}: {value}. Działa na {computer}', scriptRuns: 'Działa na {computer}',
+    askedSentence: 'Powiadom mnie, gdy pytanie w {name} {change}', askedChoice: 'Które pytania', askedOpen: 'nie ma odpowiedzi', askedNew: 'jest nowe', askedOpenHint: 'Nowe, na które jeszcze nie ma twojej odpowiedzi', askedNewHint: 'Każde nowe, z odpowiedzią lub bez', askedForYou: 'Pytania do ciebie', askedTitleOpen: 'Pytanie czeka na twoją odpowiedź', askedTitleNew: 'Nowe pytanie do ciebie',
+    askedWords: 'W {name}', askedNone: 'Żadne pytanie nie czeka na twoją odpowiedź', askedMore: 'I jeszcze {count}.', askedLately: 'Pytania do ciebie z ostatnich dwóch tygodni: {count}.', askedStillOpen: 'Bez odpowiedzi: {count}.', askedNext: 'Od teraz powie ci o nowych.', askedNoComputer: 'Żaden komputer nie jest połączony', askedFailed: 'Nie udało się odczytać pytań', askedInRuns: 'Te uruchomienia zawierają też pytania z listy sprawdzenia.',
   },
   ru: {
     group: 'Числа и списки', addresses: 'Адреса и задания', kind: 'Тип',
@@ -182,8 +216,12 @@ const words = {
     emptyNumber: 'Для числа откройте его график и выберите «Сообщить мне, когда…».', unnamed: 'Проверка числа',
     needsOne: 'Ждёт тебя: {count}', needsMany: 'Ждут тебя: {count}', addNumber: 'Число или список…', addNumberHint: 'Скажет, когда выйдет за твой предел',
     addAddress: 'Адрес…', addAddressHint: 'Отвечает ли он', addJob: 'Ночная задача…', addJobHint: 'Дала ли она о себе знать', pickTitle: 'Что мне проверять?', pickSearch: 'Поиск по твоим числам',
-    pickEmpty: 'У тебя пока нет сохранённых чисел. Сначала сохрани одно из графика.', pickFailed: 'Не удалось прочитать твои числа',
+    pickNone: 'Здесь нет ничего с названием «{query}».', pickEmpty: 'У тебя пока нет сохранённых чисел. Сначала сохрани одно из графика.', pickFailed: 'Не удалось прочитать твои числа',
     change: 'Изменить…', openIt: 'Открыть график', askWhy: 'Узнать почему', since: 'С {time}',
+    pickServices: 'Подключённые сервисы', eventSentence: 'Сообщить мне, когда это произойдёт: {name}',
+    pickScripts: 'Скрипт', pickScriptOn: '{project} на {computer}', pickScriptRead: 'Прочитано {when}', scriptFrom: 'Из {script}', scriptRead: 'Прочитано один раз {when}: {value}. Выполняется на {computer}', scriptRuns: 'Выполняется на {computer}',
+    askedSentence: 'Сообщить мне, когда вопрос в {name} {change}', askedChoice: 'Какие вопросы', askedOpen: 'остаётся без ответа', askedNew: 'новый', askedOpenHint: 'Новые, на которые ты ещё не ответил', askedNewHint: 'Каждый новый, с ответом или без', askedForYou: 'Вопросы к тебе', askedTitleOpen: 'Вопрос ждёт твоего ответа', askedTitleNew: 'Новый вопрос к тебе',
+    askedWords: 'В {name}', askedNone: 'Ни один вопрос не ждёт твоего ответа', askedMore: 'И ещё {count}.', askedLately: 'Вопросы к тебе за последние две недели: {count}.', askedStillOpen: 'Без ответа: {count}.', askedNext: 'С этого момента сообщит о новых.', askedNoComputer: 'Ни один компьютер не подключён', askedFailed: 'Не удалось прочитать вопросы', askedInRuns: 'Эти запуски содержат и вопросы, которые перечисляет проверка.',
   },
   ja: {
     group: '数値とリスト', addresses: 'アドレスとジョブ', kind: '種類',
@@ -201,8 +239,12 @@ const words = {
     emptyNumber: '数値はグラフを開いて「知らせる条件…」を選んでください。', unnamed: '数値のチェック',
     needsOne: '{count} 件が対応待ち', needsMany: '{count} 件が対応待ち', addNumber: '数値またはリスト…', addNumberHint: '上限・下限を外れたらお知らせします',
     addAddress: 'アドレス…', addAddressHint: '応答するかどうか', addJob: '夜間ジョブ…', addJobHint: '連絡があったかどうか', pickTitle: '何を確認しますか？', pickSearch: '数値を検索',
-    pickEmpty: '保存した数値はまだありません。まずグラフから保存してください。', pickFailed: '数値を読み込めませんでした',
+    pickNone: '「{query}」という名前のものはありません。', pickEmpty: '保存した数値はまだありません。まずグラフから保存してください。', pickFailed: '数値を読み込めませんでした',
     change: '変更…', openIt: 'グラフを開く', askWhy: '理由を聞く', since: '{time} から',
+    pickServices: '接続済みのサービス', eventSentence: 'これが起きたときに知らせる：{name}',
+    pickScripts: 'スクリプト', pickScriptOn: '{computer} の {project}', pickScriptRead: '{when}に読み取り', scriptFrom: '{script} から', scriptRead: '{when}に一度読み取り: {value}。{computer} で実行されます', scriptRuns: '{computer} で実行されます',
+    askedSentence: '{name} の質問が{change}ときに知らせる', askedChoice: 'どの質問', askedOpen: '未回答の', askedNew: '新しい', askedOpenHint: 'まだ回答していない新しい質問', askedNewHint: '回答の有無を問わず、新しい質問すべて', askedForYou: 'あなたへの質問', askedTitleOpen: '質問があなたの回答を待っています', askedTitleNew: 'あなたへの新しい質問',
+    askedWords: '{name}', askedNone: '回答待ちの質問はありません', askedMore: 'ほか {count} 件。', askedLately: 'この2週間のあなたへの質問: {count} 件。', askedStillOpen: '未回答：{count}件。', askedNext: 'これから届く新しい質問をお知らせします。', askedNoComputer: '接続中のコンピューターがありません', askedFailed: '質問を読み込めませんでした', askedInRuns: 'これらの実行には、チェックが一覧にした質問も含まれます。',
   },
   'zh-Hans': {
     group: '数字和列表', addresses: '地址和任务', kind: '类型',
@@ -220,8 +262,12 @@ const words = {
     emptyNumber: '要检查数字，请打开它的图表并选择“何时告诉我…”。', unnamed: '数字检查',
     needsOne: '{count} 项需要你处理', needsMany: '{count} 项需要你处理', addNumber: '一个数字或列表…', addNumberHint: '超出你的界限时告诉你',
     addAddress: '一个地址…', addAddressHint: '是否有响应', addJob: '一个夜间任务…', addJobHint: '是否收到它的消息', pickTitle: '我该检查什么？', pickSearch: '搜索你的数字',
-    pickEmpty: '你还没有保存的数字。请先从图表中保存一个。', pickFailed: '无法读取你的数字',
+    pickNone: '这里没有名为“{query}”的内容。', pickEmpty: '你还没有保存的数字。请先从图表中保存一个。', pickFailed: '无法读取你的数字',
     change: '更改…', openIt: '打开图表', askWhy: '询问原因', since: '自 {time} 起',
+    pickServices: '已连接的服务', eventSentence: '发生这件事时告诉我：{name}',
+    pickScripts: '脚本', pickScriptOn: '{computer} 上的 {project}', pickScriptRead: '{when}读取', scriptFrom: '来自 {script}', scriptRead: '{when}读取过一次：{value}。它在 {computer} 上运行', scriptRuns: '它在 {computer} 上运行',
+    askedSentence: '当 {name} 中的问题{change}时告诉我', askedChoice: '哪些问题', askedOpen: '没有回答', askedNew: '是新的', askedOpenHint: '你还没有回答的新问题', askedNewHint: '每个新问题，不论是否已回答', askedForYou: '给你的问题', askedTitleOpen: '有一个问题在等你回答', askedTitleNew: '有一个给你的新问题',
+    askedWords: '在 {name} 中', askedNone: '没有问题在等你回答', askedMore: '还有 {count} 个。', askedLately: '最近两周给你的问题：{count} 个。', askedStillOpen: '未回答：{count}。', askedNext: '从现在起，有新问题就会告诉你。', askedNoComputer: '没有已连接的电脑', askedFailed: '无法读取问题', askedInRuns: '这些运行也包含检查列出的问题。',
   },
   'zh-Hant': {
     group: '數字和清單', addresses: '位址和工作', kind: '類型',
@@ -239,8 +285,12 @@ const words = {
     emptyNumber: '要檢查數字，請開啟它的圖表並選擇「何時告訴我…」。', unnamed: '數字檢查',
     needsOne: '{count} 項需要你處理', needsMany: '{count} 項需要你處理', addNumber: '一個數字或清單…', addNumberHint: '超出你的界限時告訴你',
     addAddress: '一個位址…', addAddressHint: '是否有回應', addJob: '一個夜間工作…', addJobHint: '是否收到它的消息', pickTitle: '我該檢查什麼？', pickSearch: '搜尋你的數字',
-    pickEmpty: '你還沒有儲存的數字。請先從圖表儲存一個。', pickFailed: '無法讀取你的數字',
+    pickNone: '這裡沒有名為「{query}」的內容。', pickEmpty: '你還沒有儲存的數字。請先從圖表儲存一個。', pickFailed: '無法讀取你的數字',
     change: '變更…', openIt: '開啟圖表', askWhy: '詢問原因', since: '自 {time} 起',
+    pickServices: '已連接的服務', eventSentence: '發生這件事時告訴我：{name}',
+    pickScripts: '指令碼', pickScriptOn: '{computer} 上的 {project}', pickScriptRead: '{when}讀取', scriptFrom: '來自 {script}', scriptRead: '{when}讀取過一次：{value}。它在 {computer} 上執行', scriptRuns: '它在 {computer} 上執行',
+    askedSentence: '當 {name} 中的問題{change}時告訴我', askedChoice: '哪些問題', askedOpen: '沒有回答', askedNew: '是新的', askedOpenHint: '你還沒有回答的新問題', askedNewHint: '每個新問題，不論是否已回答', askedForYou: '給你的問題', askedTitleOpen: '有一個問題在等你回答', askedTitleNew: '有一個給你的新問題',
+    askedWords: '在 {name} 中', askedNone: '沒有問題在等你回答', askedMore: '還有 {count} 個。', askedLately: '最近兩週給你的問題：{count} 個。', askedStillOpen: '未回答：{count}。', askedNext: '從現在起，有新問題就會告訴你。', askedNoComputer: '沒有已連線的電腦', askedFailed: '無法讀取問題', askedInRuns: '這些執行也包含檢查列出的問題。',
   },
 } satisfies Record<SupportedLanguage, Words>;
 
@@ -259,5 +309,17 @@ export function metricCheckTranslations(language: SupportedLanguage) {
     pausedUntil: fillTranslation<{ time: string }>(w.pausedUntil),
     history: fillTranslation<{ count: number }>(w.history),
     stoppedNotice: fillTranslation<{ name: string }>(w.stoppedNotice),
+    pickScriptOn: fillTranslation<{ project: string; computer: string }>(w.pickScriptOn),
+    pickScriptRead: fillTranslation<{ when: string }>(w.pickScriptRead),
+    pickNone: fillTranslation<{ query: string }>(w.pickNone),
+    eventSentence: fillTranslation<{ name: string }>(w.eventSentence),
+    scriptFrom: fillTranslation<{ script: string }>(w.scriptFrom),
+    scriptRead: fillTranslation<{ when: string; value: string; computer: string }>(w.scriptRead),
+    scriptRuns: fillTranslation<{ computer: string }>(w.scriptRuns),
+    askedSentence: fillTranslation<{ name: string; change: string }>(w.askedSentence),
+    askedWords: fillTranslation<{ name: string }>(w.askedWords),
+    askedMore: fillTranslation<{ count: number }>(w.askedMore),
+    askedLately: fillTranslation<{ count: number }>(w.askedLately),
+    askedStillOpen: fillTranslation<{ count: number }>(w.askedStillOpen),
   } };
 }

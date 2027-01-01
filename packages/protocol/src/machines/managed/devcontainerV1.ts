@@ -39,6 +39,12 @@ export type DevcontainerChildRelationV1 = z.infer<typeof DevcontainerChildRelati
 export type DevcontainerNativeObservationV1 = z.infer<typeof DevcontainerNativeObservationV1Schema>;
 export type DevcontainerChildProjectionV1 = z.infer<typeof DevcontainerChildProjectionV1Schema>;
 
+export function readDevcontainerWorkspaceFolderV1(
+  child: DevcontainerChildProjectionV1 | null | undefined,
+): string | undefined {
+  return child?.observation.workspaceFolder;
+}
+
 /** The retained resource and its physical controller are the sole producers. */
 export function deriveManagedDevcontainerChildProjectionV1(input: Readonly<{
   managedMachineId: string; controllerMachineId?: string; enrolledMachineId?: string;

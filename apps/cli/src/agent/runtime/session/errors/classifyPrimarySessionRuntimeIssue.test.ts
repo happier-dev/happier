@@ -1179,7 +1179,7 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     })).toMatchObject({
       source: 'dependency_failure',
       code: 'dependency_failure',
-      sanitizedPreview: 'Provider dependency failed',
+      sanitizedPreview: 'The agent stopped with an error.',
     });
     expect(classifyPrimarySessionRuntimeIssue({
       provider: 'pi',

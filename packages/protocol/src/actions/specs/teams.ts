@@ -4,6 +4,7 @@ import { TeamComputeGetInputV1Schema, TeamComputeProvidersSetInputV1Schema, Team
   TeamComputeMachinesListInputV1Schema, TeamComputeMachinesListResultV1Schema, TeamComputeMachineStopInputV1Schema,
   TeamComputeMachineDeleteInputV1Schema, HomeComputeMachineStopResultV1Schema } from '../../home/governance/compute.js';
 import { countTeamManagedDefaultsEditsV1 } from '../../teams/team.js';
+import { APPROVAL_INVOLVEMENT_SETTING_ID } from '../approvalProfileIdV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { describeTeamMemberSeatApproval } from './teamMemberApproval.js';
@@ -178,6 +179,7 @@ const TEAM_POLICY_DEFAULTS_TITLES: Readonly<Record<string, string>> = {
 const TEAM_POLICY_REVIEW_FIELDS = [
   ...TEAM_POLICY_INPUT_HINTS.fields.filter(field => !Object.hasOwn(TEAM_POLICY_DEFAULTS_TITLES, field.path)),
   ...Object.entries(TEAM_POLICY_DEFAULTS_TITLES).map(([path, title]) => approvalField(path, title, { widget: 'json' })),
+  approvalField('requiredReviewerAccountIds', 'reviewWalkthrough.requiredPeople.title', { widget: 'json' }),
 ];
 const TEAM_ARCHIVE_INPUT_HINTS = {
   description: 'Waiting invitations are permanently revoked. Restoring the Team does not restore them.',
@@ -387,6 +389,7 @@ function teamCredentialApprovalReferences(actionId: TeamCredentialHomeActionIdV1
           return { kind: 'teamCredentialAudience', id: value, resourceId, audience: 'group' };
         }
       }
+      if (path === 'accountGrants.[].accountId') return { kind: 'account', id: value };
       const operand = path.split('.').at(-1);
       const audience = operand === 'teamGroupId' ? 'group' : operand === 'teamMembershipId' ? 'teamMembership' : null;
       if (!audience) return;
@@ -402,7 +405,12 @@ function teamCredentialApprovalReferences(actionId: TeamCredentialHomeActionIdV1
       'replacement.allMembersAllowedRoutes', 'replacement.requestPolicy', 'replacement.custodian.brokerPlacement',
       'replacement.requestPolicy.allowedProtocolKinds', 'replacement.requestPolicy.allowedModelIds', 'replacement.requestPolicy.reasoningEffort',
     ],
-    technicalInputPaths: ['cursor', 'query.cursor', 'limit.id', 'replacement.usageLimitDelta.upserts.[].id',
+    technicalInputPaths: ['cursor', 'query.cursor', 'limit.id',
+      // Saying whether automations may use one grant leaves the audience itself as it is.
+      ...['team', 'team_group', 'team_member'].map(equals => ({ path: 'allMembersAllowedRoutes', when: { path: 'automationScope.grant.kind', equals } })),
+      // The named Group or Member row already says which kind it is.
+      ...['team_group', 'team_member'].map(equals => ({ path: 'automationScope.grant.kind', when: { path: 'automationScope.grant.kind', equals } })),
+      'replacement.usageLimitDelta.upserts.[].id',
       ...['source', 'replacement.custodian.source'].flatMap(path => [`${path}.kind`, `${path}.poolIncarnation`, `${path}.credentialIncarnation`, `${path}.connectionSecurityFingerprint`]),
       ...(createsResource ? ['resourceId'] : []),
       ...(actionId === TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1 ? ['keyId'] : [])],
@@ -683,6 +691,22 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalChoiceField('replacement.usageLimitDelta.upserts.[].subjectKind', 'Audience', credentialLimitAudienceOptions),
       approvalChoiceField('replacement.usageLimitDelta.upserts.[].period', 'Period', credentialLimitPeriodOptions),
       approvalChoiceField('replacement.usageLimitDelta.upserts.[].metric', 'Usage measure', credentialLimitMetricOptions),
+    ],
+    'teams.credentials.audience.set': [
+      approvalField('resourceId', 'Resource', { required: true }),
+      approvalField('expectedRevision', 'Expected revision', { required: true }),
+      approvalRouteField('allMembersAllowedRoutes', 'Routes for all members'),
+      approvalField('groupGrants', 'Group grants', { widget: 'json' }),
+      approvalRouteField('groupGrants.[].allowedRoutes', 'Delivery policy'),
+      approvalField('memberGrants', 'Member grants', { widget: 'json' }),
+      approvalRouteField('memberGrants.[].allowedRoutes', 'Delivery policy'),
+      // A credential that belongs to no Team goes to single people.
+      approvalField('accountGrants', 'People', { widget: 'json' }),
+      approvalRouteField('accountGrants.[].allowedRoutes', 'Delivery policy'),
+      approvalField('automationScope.allowed', 'Allow Team automations'),
+      { ...approvalRouteField('automationScope.grant.kind', 'Group'), options: [{ value: 'team', label: 'Everyone', labelKey: 'teams.credentials.audience.everyone' }] },
+      approvalField('automationScope.grant.teamGroupId', 'Group'),
+      approvalField('automationScope.grant.teamMembershipId', 'Member'),
     ],
     'teams.credentials.list': [
       TEAM_ID_FIELD,
@@ -1194,12 +1218,16 @@ function createTeamActionSpecs(): TeamActionSpecs {
         value === undefined || key === 'v' || key === 'teamId' || key === 'usageBudgets');
       return budgetOnly ? 'safe' : undefined;
     },
-    // The default approval profile decides what members' later Sessions may do without asking. These saves
-    // replace the stored defaults, so leaving the profile out removes it.
+    // A replacement can change or remove an approval profile or a saved approval involvement level.
+    // The replacement body alone cannot show what an omitted choice removes.
     permissionChangingForInput: input => {
       const patch = readRecord(input);
-      return patch.managedSettings === undefined && patch.managedFixedSetting === undefined
-        && countTeamManagedDefaultsEditsV1(patch) > 0;
+      if (patch.managedFixedSetting !== undefined) return false;
+      if (patch.managedSettings === undefined) return countTeamManagedDefaultsEditsV1(patch) > 0;
+      // One named setting changes only itself; without a name every setting is replaced.
+      const { settingId, settings } = readRecord(patch.managedSettings);
+      return settingId === undefined || settingId === APPROVAL_INVOLVEMENT_SETTING_ID
+        || Object.hasOwn(readRecord(settings), APPROVAL_INVOLVEMENT_SETTING_ID);
     },
     mcp: true,
     voiceClientToolName: 'teams_policy_set',

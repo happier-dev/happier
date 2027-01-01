@@ -1,3 +1,5 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
+
 import { CLAUDE_ASK_FIRST_MODE_ID, CLAUDE_NATIVE_PERMISSION_MODES, type ClaudeProviderPermissionMode } from '../permissionModes.js';
 
 export type { ClaudeProviderPermissionMode } from '../permissionModes.js';
@@ -5,6 +7,7 @@ export type { ClaudeProviderPermissionMode } from '../permissionModes.js';
 export type ClaudePermissionModeInput = Readonly<{
     permissionMode: string;
     agentModeId?: string | null | undefined;
+    workspaceWrites?: RoleWorkspaceWritesV1;
 }>;
 
 
@@ -43,5 +46,7 @@ export function readClaudeSessionPermissionModeOverride(agentModeId: string | nu
 }
 
 export function resolveClaudePermissionModeFromRuntimeMode(mode: ClaudePermissionModeInput): ClaudeProviderPermissionMode {
-    return readClaudeSessionPermissionModeOverride(mode.agentModeId) ?? mapToClaudePermissionMode(mode.permissionMode);
+    const nativeMode = readClaudeSessionPermissionModeOverride(mode.agentModeId) ?? mapToClaudePermissionMode(mode.permissionMode);
+    return mode.workspaceWrites === 'ask' && (nativeMode === 'bypassPermissions' || nativeMode === 'auto' || nativeMode === 'acceptEdits')
+        ? 'default' : nativeMode;
 }

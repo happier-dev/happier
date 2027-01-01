@@ -1,14 +1,16 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes } from 'node:crypto';
 import fastify, { type FastifyRequest } from 'fastify';
-import tweetnacl from 'tweetnacl';
 import {
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     ExternalActionExecutionAuthorizationV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
-    decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
-    verifyExternalActionMachineRequestV1,
+  decodeExternalActionHttpBodyV1,
+  EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
+  EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createRequesterEncryptionResolver, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { describe, expect, it } from 'vitest';
@@ -77,7 +79,7 @@ describe('headless Usage History Account transport', () => {
             }).contentPublicKeyFingerprint) : null;
         const installed = { token: token('machine-custodian'), encryption: null };
         const signed = placement === 'session-signed';
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const target = { kind: 'machine' as const, machineId: 'machine' };
         const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-history', binding: {
             accountId: 'requester', custodianAccountId: 'machine-custodian',

@@ -173,7 +173,7 @@ export async function resolveMachineProtectedActionMaterial(params: Readonly<{
       return { kind: 'unavailable' };
     }
     if (row.access.resourceMode === 'plain') {
-      const resolution = resolvePublishedMachineDataEncryptionKeyV1({
+      const resolution = await resolvePublishedMachineDataEncryptionKeyV1({
         machine: row, openedDataEncryptionKey: null, viewerAccountId: params.accountId,
       });
       if (resolution.status !== 'plain') return { kind: 'unavailable' };
@@ -186,7 +186,7 @@ export async function resolveMachineProtectedActionMaterial(params: Readonly<{
     const openedDataEncryptionKey = typeof row.dataEncryptionKey === 'string'
       ? await openPublishedMachineEnvelope(row.dataEncryptionKey, params.accountMaterial)
       : null;
-    const resolution = resolvePublishedMachineDataEncryptionKeyV1({
+    const resolution = await resolvePublishedMachineDataEncryptionKeyV1({
       machine: row,
       openedDataEncryptionKey,
       expectedAccountMode: 'e2ee',
@@ -200,7 +200,7 @@ export async function resolveMachineProtectedActionMaterial(params: Readonly<{
   const openedDataEncryptionKey = typeof row.dataEncryptionKey === 'string'
     ? await openPublishedMachineEnvelope(row.dataEncryptionKey, params.accountMaterial)
     : null;
-  const resolution = resolvePublishedMachineDataEncryptionKeyV1({
+  const resolution = await resolvePublishedMachineDataEncryptionKeyV1({
     machine: {
       id: row.id,
       kind: row.kind,

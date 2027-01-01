@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { defaultDiscussionTaskTitleV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
@@ -128,6 +130,12 @@ export function useDiscussionRepositorySnapshot(
 const subscribeWithoutRepository = () => () => {};
 const readWithoutRepository = () => null;
 
+/** A Task's comments carry only a general title until somebody renames them: the Task names them, where it is known. */
+export function readDiscussionOwnTitle(discussion: Readonly<{ title?: string | null; anchor?: DiscussionAnchorV1 | null }>): string | null {
+    const { anchor, title } = discussion;
+    return !title || (anchor?.kind === 'task' && title === defaultDiscussionTaskTitleV1(anchor.entry)) ? null : title;
+}
+
 const discussionListTitleIndex = new WeakMap<
     DiscussionRepositoryListSnapshot['items'],
     ReadonlyMap<string, string | null>
@@ -142,7 +150,7 @@ function readTitleFromIndexedList(
     if (!index) {
         const built = new Map<string, string | null>();
         for (const row of items) {
-            if (!built.has(row.id)) built.set(row.id, row.title ?? null);
+            if (!built.has(row.id)) built.set(row.id, readDiscussionOwnTitle(row));
         }
         discussionListTitleIndex.set(items, built);
         index = built;
@@ -156,7 +164,8 @@ function readDiscussionSnapshotTitle(snapshot: DiscussionRepositorySnapshot | un
     if (activeTitle !== undefined) return activeTitle;
     const archivedTitle = readTitleFromIndexedList(snapshot.lists.archived.items, discussionId);
     if (archivedTitle !== undefined) return archivedTitle;
-    return snapshot.threads[discussionId]?.summary?.title ?? null;
+    const summary = snapshot.threads[discussionId]?.summary;
+    return summary ? readDiscussionOwnTitle(summary) : null;
 }
 
 /** A non-fetching snapshot only for the proven active Home/Account; other Homes need a live binding. */

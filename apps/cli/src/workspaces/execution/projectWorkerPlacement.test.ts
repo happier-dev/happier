@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,7 +32,7 @@ import { createProjectWorkerAdmission } from './projectWorkerAdmission';
 import { createProjectWorkerAction } from './projectWorkerAction';
 
 // Home publishes the receiving installation key so original CLI invocation custody can be sealed.
-const installationKey = nacl.sign.keyPair();
+const installationKey = installationKeyPairFixture();
 
 function accountHttpFixture(url: string | undefined) {
   if (url === 'https://home.invalid/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };

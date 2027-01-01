@@ -48,15 +48,25 @@ describe('deriveAgentActivityEntries', () => {
         expect(merged.entries[0]?.status).toBe('succeeded');
     });
 
-    it('reconciles unloaded stale claims while preserving independently owned execution runs and newer child evidence', () => {
+    it.each(['cancelled', 'unknown'] as const)('gives a Session\'s own work the end of the Session (%s), and leaves a Run to its own record', (status) => {
         const merged = deriveAgentActivityEntries({
             headline: headline({ active: [{ entryId: 'workflow_agent:wf_1:old', kind: 'workflow_agent', title: 'Audit', status: 'running', updatedAt: 2_000 }] }),
-            local: [local({ id: 'execution', handle: null, kind: 'execution_run' }), local({ id: 'new-child', handle: null, updatedAtMs: 5_000 })],
-            runtimeLostSinceMs: 4_000,
+            local: [local({ id: 'execution', handle: null, kind: 'execution_run' }), local({ id: 'new-child', handle: null, updatedAtMs: 5_000 }),
+                local({ id: 'done', handle: null, status: 'succeeded' })],
+            ownWorkEnd: { status },
         });
-        expect(merged.entries.find((entry) => entry.id === 'workflow_agent:wf_1:old')?.status).toBe('unknown');
-        expect(merged.entries.find((entry) => entry.id === 'execution')?.status).toBe('running');
-        expect(merged.entries.find((entry) => entry.id === 'new-child')?.status).toBe('running');
+        const statusOf = (id: string) => merged.entries.find((entry) => entry.id === id)?.status;
+        expect([statusOf('workflow_agent:wf_1:old'), statusOf('new-child'), statusOf('execution'), statusOf('done')])
+            .toEqual([status, status, 'running', 'succeeded']);
+    });
+
+    it('keeps newer child evidence of a Session that runs outside Happier', () => {
+        const merged = deriveAgentActivityEntries({
+            headline: null,
+            local: [local({ id: 'old', handle: null }), local({ id: 'new', handle: null, updatedAtMs: 5_000 })],
+            ownWorkEnd: { status: 'unknown', unlessObservedAfterMs: 4_000 },
+        });
+        expect(merged.entries.map((entry) => [entry.id, entry.status])).toEqual([['old', 'unknown'], ['new', 'running']]);
     });
 
     it('joins a local entry to its headline entry on the provider handle, not on the entry id', () => {

@@ -619,6 +619,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
             ...(context?.creationAuthorization ? { creationAuthorization: context.creationAuthorization } : {}),
             ...(context?.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
             ...baseSpawnOptions,
+            ...(context?.agentAccountSettings ? { agentAccountSettings: context.agentAccountSettings } : {}),
             sessionId: normalizedSessionId,
             approvedNewDirectoryCreation: approvedNewDirectoryCreation as SpawnSessionOptions['approvedNewDirectoryCreation'],
         });

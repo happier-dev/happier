@@ -76,8 +76,12 @@ async function loadUsageConversationEvents(tx: Tx, accountId: string, subject: U
             for (let offset = 0; offset < ids.length; offset += pageSize) {
                 if (offset > 0) await setImmediate();
                 signal?.throwIfAborted();
-                const page = await tx.usageEvent.findMany({ where: { accountId, id: { in: ids.slice(offset, offset + pageSize) } },
-                    select: usageEventSelect });
+                // Keep the Account check as a residual filter so SQLite seeks the known IDs
+                // instead of reading the Account's event history for every page.
+                const page = await tx.usageEvent.findMany({
+                    where: { id: { in: ids.slice(offset, offset + pageSize) }, NOT: { accountId: { not: accountId } } },
+                    select: usageEventSelect,
+                });
                 rows.push(...page);
             }
         } else {

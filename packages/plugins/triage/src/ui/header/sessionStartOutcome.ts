@@ -1,9 +1,9 @@
 import { defineProtocolJsonValue, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
-import type { TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
+import { readTaskTakeRefusalCopyV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 
 import { canRetryTriageOutsideTakeV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
-import { TRIAGE_TASK_TAKEN_FIRST_COPY_V1 } from '../list/bulkSessionOutcome.js';
+import { TRIAGE_SEVERAL_TASKS_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, readTriageTaskChoicesV1, wasTriageTaskTakenFirstV1 } from '../list/bulkSessionOutcome.js';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import type { TriageEntrySessionStartPhaseV1 } from '../../sessions/entrySessionStartController.js';
 import type { TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
@@ -14,6 +14,7 @@ export function readTriageCreationResumeV1(result: TriageStartEntrySessionResult
     && (result.preparedReviewWorkspace !== undefined || result.committedSessionId !== undefined))) return undefined;
   return {
     phase: 'creationPending',
+    ...(result.taskStart === undefined ? {} : { taskStart: result.taskStart }),
     ...(result.preparedReviewWorkspace === undefined ? {} : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
   };
 }
@@ -29,6 +30,11 @@ export function resolvesTriageUnknownSessionStartV1(result: TriageStartEntrySess
     || result.type === 'openPending'
     || result.type === 'linked'
     || result.type === 'opened';
+}
+
+/** The source refused because the pull request got new commits after the page read it: the page reads it again. */
+export function isTriageReviewOfMovedPullRequestV1(result: TriageStartEntrySessionResultV1): boolean {
+  return result.type === 'workspacePreparationFailed' && result.failure?.codes[0] === 'observedHeadMoved';
 }
 
 /**
@@ -90,7 +96,17 @@ export function readTriageEntrySessionNoticeSessionV1(
 ): Readonly<{ serverId: string; sessionId: string }> | undefined {
   if (phase.kind !== 'handoffSettled') return undefined;
   const handoff = phase.result.handoff;
-  return handoff.kind === 'sendResult' ? handoff.session : undefined;
+  if (handoff.kind === 'sendResult') return handoff.session;
+  if (handoff.kind === 'composed' && handoff.destination.kind === 'existing') return handoff.destination.session;
+  const start = phase.result.result;
+  return start !== undefined && 'sessionAddress' in start ? start.sessionAddress : undefined;
+}
+
+export function readTriageEntrySessionTaskChoicesV1(phase: TriageEntrySessionStartPhaseV1) {
+  const start = phase.kind === 'settled' ? phase.result : phase.kind === 'handoffSettled' ? phase.result.result : undefined;
+  if (start?.type !== 'linkPending') return null;
+  const choices = readTriageTaskChoicesV1(start);
+  return choices === null ? null : { sessionId: start.sessionId, serverId: start.sessionAddress?.serverId, choices };
 }
 
 function notice(
@@ -218,6 +234,20 @@ function settledNotice(
       };
     }
     case 'workspacePreparationFailed':
+      if (isTriageReviewOfMovedPullRequestV1(result)) {
+        return notice(
+          'warning',
+          'plugins.triage.surface.session.pullRequestMoved',
+          'This pull request has new commits, so nothing was started. Start the review again to review them.',
+        );
+      }
+      if (result.failure?.codes[0] === 'workspaceMismatch') {
+        return notice(
+          'warning',
+          'plugins.triage.surface.session.reviewFolderMismatch',
+          'This folder is not a copy of the pull request’s repository, so nothing was started. Choose another folder.',
+        );
+      }
       // `retryable` asks one question: could this same request, repeated
       // unchanged, succeed later? Saying so is the difference between offering
       // a useful retry and offering one that re-sends known-stale facts.
@@ -298,11 +328,15 @@ function outsideTakeNotice(
   take: NonNullable<Extract<TriageStartEntrySessionResultV1, { type: 'linkPending' }>['outsideTake']>,
 ): TriageEntrySessionNoticeV1 {
   const failureCode = 'reason' in take ? take.reason : take.status;
-  const copy = take.status === 'task_claimed' || failureCode === 'task_version_conflict'
+  const reason = take.status === 'refused' ? readTaskTakeRefusalCopyV1(failureCode) : undefined;
+  if (reason) return Object.freeze({ ...notice('warning', reason.labelKey, reason.label, result.failure), failureCode });
+  const copy = wasTriageTaskTakenFirstV1(result)
     ? TRIAGE_TASK_TAKEN_FIRST_COPY_V1
-    : canRetryTriageOutsideTakeV1(take)
-      ? { key: 'plugins.triage.surface.session.handoffUncertain', fallback: 'Happier could not confirm this action. Press again to resume the same request.' }
-      : { key: 'plugins.triage.surface.session.handoffUnavailable', fallback: 'This action could not be completed.' };
+    : take.status === 'task_choices'
+      ? TRIAGE_SEVERAL_TASKS_COPY_V1
+      : canRetryTriageOutsideTakeV1(take)
+        ? { key: 'plugins.triage.surface.session.handoffUncertain', fallback: 'Happier could not confirm this action. Press again to resume the same request.' }
+        : { key: 'plugins.triage.surface.session.handoffUnavailable', fallback: 'This action could not be completed.' };
   return Object.freeze({ ...notice('warning', copy.key, copy.fallback, result.failure), failureCode });
 }
 

@@ -93,8 +93,8 @@ export function readConnectedServiceSettingsErrorDiagnostic(error: unknown) {
 /** The typed cause behind a refusal whose code several situations share. */
 function readDiagnosticCauseCode(error: unknown): string | null {
     const details = readConnectedServiceSettingsErrorDiagnostic(error)?.details;
-    if (!details || typeof details !== 'object' || !('failureCause' in details)) return null;
-    const cause = ActionFailureCauseV1Schema.safeParse(details.failureCause);
+    const cause = ActionFailureCauseV1Schema.safeParse(details && typeof details === 'object' && 'failureCause' in details
+        ? details.failureCause : asErrorLike(error).failureCause);
     return cause.success ? cause.data.errorCode : null;
 }
 
@@ -165,6 +165,8 @@ export type ConnectedServiceSettingsErrorContext =
     | Readonly<{ phase: 'load'; serviceName: string }>
     /** `usage`: reading or refreshing an account's usage; an unexplained failure says usage couldn't refresh. */
     | Readonly<{ phase: 'usage' }>
+    /** `signIn`: a sign-in the person started; it can be started again. */
+    | Readonly<{ phase: 'signIn' }>
     | Readonly<{ phase: 'oauthCompletion' }>;
 
 export function resolveConnectedServiceSettingsErrorMessage(error: unknown, context?: ConnectedServiceSettingsErrorContext): string {
@@ -185,6 +187,9 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
     }
     const cause = readAuthenticationCauseMessage(errorLike);
     if (cause) return cause;
+    if (code === 'broker_operation_unavailable' && (context?.phase === 'signIn' || context?.phase === 'oauthCompletion')) {
+        return t('connectedServices.errors.signInNotFinished');
+    }
 
     switch (code) {
         case 'client_update_required':
@@ -253,6 +258,7 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case 'connected_account_producer_result_stale':
             return t('connectedServices.errors.accountRuntimeChanged');
         case MACHINE_RPC_UNREACHABLE_ERROR_CODE:
+        case 'target_unavailable':
         case RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE:
             return context?.phase === 'oauthCompletion'
                 ? t('connectedServices.errors.oauthCompletionNotSent')

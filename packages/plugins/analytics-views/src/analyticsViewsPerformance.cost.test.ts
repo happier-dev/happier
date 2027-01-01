@@ -62,7 +62,7 @@ describe('analytics-views performance cost contracts', () => {
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
         try {
-            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, {
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId, range: { from: input.since, to: input.until } }, {
                 requesterAccount: { accountId: 'viewer' },
                 services: { actions: {
                     execute: execute as ActionsService['execute'], observe: unavailable,

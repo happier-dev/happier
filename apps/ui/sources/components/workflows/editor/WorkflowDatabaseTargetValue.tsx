@@ -4,13 +4,13 @@ import type { DatabaseTargetsListInputV1 } from '@happier-dev/plugin-sdk/databas
 import { workbenchTargetKey } from '@happier-dev/plugins-database-workbench/navigation';
 
 import type { DropdownMenuFooterNote } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { readDeploymentDatabaseTargets } from '@/components/projects/deployments/deploymentReadTransport';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-import { FieldSelect } from '../triggers/TriggerPopover';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 
 type SavedConnection = Readonly<{ target: DatabaseConnectionTargetV1; label: string }>;
@@ -43,7 +43,7 @@ async function readCatalogue(lifetime: ServerAccountScopeLifetime, machineId: st
 export function WorkflowDatabaseTargetValue(props: Readonly<{
     value: unknown;
     machineId: string | null;
-    picker?: Readonly<{ testID: string; onChange: (value: DatabaseConnectionTargetV1) => void }>;
+    picker?: Readonly<{ testID: string; label: string; onChange: (value: DatabaseConnectionTargetV1) => void }>;
 }>): React.ReactElement {
     const { machineId } = props;
     const editorLifetime = useWorkflowAccountLifetime();
@@ -78,6 +78,7 @@ function WorkflowDatabaseConnectionPicker(props: Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
     machineId: string | null;
     testID: string;
+    label: string;
     selectedId: string | null;
     selectedTitle: string;
     unavailable: boolean;
@@ -163,7 +164,7 @@ function WorkflowDatabaseConnectionPicker(props: Readonly<{
         : !available || incomplete ? t('common.unavailable') : t('plugins.database.catalogue.empty');
     const footerNote: DropdownMenuFooterNote | undefined = loading ? { icon: 'clock', text: t('common.loading') }
         : incomplete ? { icon: 'warning', text: t('workflows.bi.resultIncomplete') } : undefined;
-    return <FieldSelect testID={props.testID} title={t('common.choose')} search listsNames
+    return <ValueFieldSelect testID={props.testID} label={props.label} fill placeholder={t('common.choose')} searchPlaceholder={t('common.search')}
         selectedId={selectedId} onOpenChange={setOpen} emptyLabel={emptyLabel} invalid={props.unavailable && selectedId !== null}
         footerNote={footerNote}
         keepsOpen={id => id === 'more'}

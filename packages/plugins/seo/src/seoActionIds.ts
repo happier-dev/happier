@@ -1,4 +1,4 @@
-import { SEO_PLUGIN_ID, seoCollectorAnalyticsReadRef, seoRedirectSuggestionsRef, seoSitesListRef } from '@happier-dev/seo-protocol/v1';
+import { SEO_PLUGIN_ID, seoCollectorAnalyticsReadRef, seoCompletedCrawlReadingRef, seoRedirectSuggestionsRef, seoSitesListRef } from '@happier-dev/seo-protocol/v1';
 
 export { SEO_PLUGIN_ID };
 export const GSC_SERVICE = 'gsc';
@@ -21,6 +21,7 @@ export const SEO_ACTION_IDS = {
     siteTriggersRebind: 'sites/triggers-rebind',
     siteRemoveLocal: 'sites/remove-local',
     crawlRun: 'crawls/run', crawlsList: 'crawls/list', crawlDiff: 'crawls/diff',
+    completedCrawlReading: seoCompletedCrawlReadingRef.localId,
     crawlsListLocal: 'crawls/local-list', crawlDiffLocal: 'crawls/local-diff', pagesListLocal: 'pages/local-list',
     audit: 'audit/run', auditLocal: 'audit/local-run', pagesList: 'pages/list', gscSync: 'gsc/sync', gscReport: 'gsc/report', gscReportLocal: 'gsc/local-report',
     cwvSync: 'cwv/sync', cwvCruxSync: 'cwv/crux-sync', cwvRead: 'cwv/read', cwvReadLocal: 'cwv/read-local', cwvLabRun: 'cwv/lab-run',

@@ -44,6 +44,7 @@ export async function createSignedArm(input: Readonly<{
     startsAt?: number;
     funding?: PrivateProvisionBrokerArmV1['funding'];
     maxLeaseSeconds?: number;
+    armingResources?: PrivateProvisionBrokerArmV1['armingDelegation']['resources'];
     /** The saved Workflows the person's device put into the start. */
     workflowCopy?: ArmedWorkflowRunMaterialV1['workflowCopy'];
     change?: Partial<Pick<PrivateProvisionBrokerArmV1, 'funding' | 'maxLeaseSeconds' | 'setupDigest' | 'home'>>;
@@ -58,7 +59,7 @@ export async function createSignedArm(input: Readonly<{
         const delegation = await signRestrictedArmingDelegationV1({
             scope: {
                 v: 1, homeId: input.homeId, accountId: input.accountId, automationId: 'automation-a', templateVersion: 4,
-                armingGrantId: armId, presetId: 'preset-a', resources: [], capability: 'restrictedEnrollmentAndFirstRun',
+                armingGrantId: armId, presetId: 'preset-a', resources: input.armingResources ?? [], capability: 'restrictedEnrollmentAndFirstRun',
                 delegate: { kind: 'home', keyId: armId,
                     mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSeed), 'base64url') },
             },

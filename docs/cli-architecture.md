@@ -806,9 +806,15 @@ switch still succeeds with a warning. A suppressed continuation for an inactive
 Session arms the start of the first queued input that its sender may still start.
 With resume prompts off, the daemon asks for only that start
 (`queued_user_input_only`), which stores no input of its own.
-Queued input that waits for the Session's helpers (`after_runtime_idle`, helpers still active) starts nothing,
-so the daemon then sends the continuation without that condition: the stopped turn goes on and the queue keeps waiting.
-`sendSessionContinuationMessage` decides this once for account switches and resets.
+Queued input that waits for the Session's helpers (`after_runtime_idle`) defers until those helpers finish.
+On the quota recovery path, `sendSessionContinuationMessage` lets the stopped turn go on while its helpers are still active.
+
+After the person repairs a refused connected account, the interrupted Turn goes first.
+If the Agent refused the input before accepting it, the Home releases that exact Pending input
+and can claim it while helpers are still active. The following messages keep the Session's configured
+delivery timing. For a failed Turn the Agent already accepted, the daemon admits its continuation
+ahead of queued input when resume prompts are enabled.
+
 A wait run by a connected account's own recovery is projected the same way; every
 settlement of that recovery wakes the delivery that writes its end to the Home. A
 recovery that its computer no longer has, or that was superseded, ends its wait
@@ -1071,10 +1077,12 @@ explicitly cleared record, takes precedence.
 In 0.3 development, `persistence.ts` owns the local Account changes-feed
 checkpoint in `changes-cursors.json` beneath the CLI home, keyed by server and
 Account. Cursor acknowledgements atomically replace that file only when progress
-changes; they do not rewrite `settings.json`. Machine catch-up advances its
-in-memory cursor per fully materialized page and checkpoints once at operation
-exit, including the last complete page on failure or cancellation. A crash before
-publication resumes from the previous checkpoint and replays those invalidations.
+changes and leave `settings.json` untouched. Machine catch-up advances its cursor
+through complete pages and checkpoints once at operation exit. If Home refuses
+reading an approval or publishing its result, the checkpoint can advance to the
+last row before the earliest such refusal. The existing reconnect scheduler retries from that row’s
+cursor and honors Retry-After. A crash before checkpoint publication replays
+changes from the previous checkpoint.
 Follower and requester recovery cursors stay in memory and do not advance the
 Machine checkpoint. Machine catch-up requests only its consumed change kinds
 through the shared server query owner, retaining Session/share transcript hints,
@@ -3908,7 +3916,8 @@ Machine SCM keeps that typed refusal as the response's `actionErrorCode` beside
 
 In 0.3 development, automatic folder selection consumes the canonical execution
 placement policy. With isolation disabled, shared-Machine Sessions run as the
-daemon user: the most recent folder, or that user's Machine home, is the default.
+daemon user. Automatic placement uses the most recent folder, then an enrolled
+Dev Container's reported workspace when present, then the Machine home intent.
 An unavailable isolation observation does not leave this non-isolated folder
 loading. Member-separated placement instead consumes the requester's projected
 workspace and home; it never substitutes the custodian's history or home.
@@ -6205,12 +6214,17 @@ still has its native home, link and transcript reads use that home. The daemon
 resolves it from owner metadata and the Agent's native-home declaration. A
 managed reader started for that home is released when the read settles.
 
-Previously saved per-Agent automatic cleanup periods have no effect. The daemon
-refuses cleanup writes, and the page hides their controls. Claude retention can be
+For eligible file-backed Agent history, Happier can move old sessions to
+Trash immediately after the reviewed policy change and on later daemon starts.
+Rows and leaving-soon totals use the same deadline as cleanup. Keep protects a
+session from Happier cleanup without changing the Agent's file; Let go releases
+that protection. Cleanup reads the current period before starting each item, so
+turning it off or lengthening it takes effect after the move already underway.
+Claude retention can be
 lengthened at once. A shorter period first has `local_history.status` count the
 logs Claude would remove at its next start, Kept ones included, and then needs the
-person's approval through the `local_history.setRetention` review. Happier deletes
-nothing itself. Each write re-reads Claude's settings under the settings write
+person's approval through the `local_history.setRetention` review. Claude owns
+that native cleanup. Each write re-reads Claude's settings under the settings write
 lock. A shorter period applies only while the current one still equals the one the
 person saw (`expectedCurrentDays`); a longer one removes nothing and always applies. Claude Keep moves the selected log's timestamp
 forward. Happier persists a private reminder and publishes its next due date.
@@ -6621,10 +6635,20 @@ round settlement, including cancellation when the Session exits. On a shared
 Machine, Home verifies the finding signature against the installation in that
 Account's committed Session placement before applying ordinary Review access.
 
-In 0.3 development, a detached Workflow verifier can read durable findings and
-write verdicts through the installed Account's Review ports when Home admitted
-that Account as the Workflow requester. Its child Action carries that admission.
-A guest Workflow needs its own requester-scoped Review access on a shared Machine.
+An attached or detached Run admitted with `review` intent can contribute
+findings, suggestions and evidence on its Review. This includes a Judge launched
+with that intent. Accept, Reject and legacy Dismiss return
+`permission_exceeds_ceiling` through the Run's Actions. When a custom Role
+selects a generic Run intent, Review Start groups its result for display and
+the Run keeps its generic admission. An ordinary Session Agent, including a
+correcting lead or implementer, can decide within the person's existing Review
+access. A command entered directly in a shell uses the person's existing command
+authority.
+
+A signed Workflow verifier can read durable findings, record advice, and report
+that a checked fix still needs work through the Review ports Home admitted for
+the requester. Its child Action carries that admission. A guest Workflow needs
+its own requester-scoped Review access on a shared Machine.
 
 In unreleased 0.3, `readReviewFindingDecisionV1` projects a dismissed comment as Ignore even when a transition retained an older acceptance. UI decisions and Apply selection consume this projection without rewriting the saved status or hiding the finding. Choosing Implement again uses the existing transition to reopen the comment; a pending choice keeps its optimistic presentation. Resolved comments retain their existing status mapping. This correction changes no wire or persisted format; matching development Protocol and UI readers consume the shared projection.
 
@@ -8296,7 +8320,12 @@ Local state lives under `~/.happier` (or `HAPPIER_HOME_DIR`):
 - `settings.json`: onboarding and profile settings (validated/migrated).
 - `access.key`: local key material for encryption/auth.
 - `daemon.state.json`: daemon PID + control port + version.
-- `logs/`: CLI/daemon logs.
+- `logs/`: CLI/daemon logs. In the 0.3 Session host, the process logger assigns
+  each admitted Session launch its own bounded log file before the Session id
+  is known. The owner metadata carries that path for the App log view and
+  selected-Session bug reports. The host writes process-level diagnostics to
+  its own log. Hosted logs use the host PID suffix for the existing retention
+  rules.
 
 In development source, settings reads and updates share the parser, migrations,
 and derived-field normalization in `persistence.ts`. Read-only `readSettings()`
@@ -8610,6 +8639,12 @@ ordinary rules Undo contract rather than retaining the retired binding-specific
 enabled-state reversal receipt.
 
 ### One default channel per Happier home
+
+An alpha CLI keeps its release identity when launched from a stable Session.
+If its inherited `HAPPIER_HOME_DIR` belongs to another installation, alpha uses
+its own Home and drops the server and Session environment associated with the
+rejected folder. An explicit Home that belongs to alpha or is unused retains its
+server context.
 
 In current 0.3 development, an explicit `HAPPIER_FIRST_PARTY_INSTALL_HOME` moves
 this installation state together: payloads, shims, default-channel selection and
@@ -9780,10 +9815,11 @@ Machine Guard’s **Keep a session host ready** setting uses the existing
 choices. Automatic reserves about 224 MiB of RSS only when the Machine’s
 available RAM after that reservation stays above the existing Guard scarcity
 line. A Machine without a current memory reading defaults to Off. The daemon
-uses its normal host launch owner after readiness and requests the
-credential-free runner code preload. Only New Session intent also loads the
-session runtime. The daemon releases the hold
-immediately after the host acknowledges it and the standby remains idle.
+uses its normal host launch owner after readiness and preloads the
+credential-free runner. New Session intent also loads the Session runtime.
+Once someone starts an Agent from a terminal on this Home's service, its
+standby also preloads the Session runtime and typed command code in order.
+The daemon releases the hold as soon as the host acknowledges it.
 The daemon’s usual peer-checked Add is the first point that binds a Session and
 resolves its Account credentials. While Sessions run, they share that host. When
 a used standby is empty, the daemon retires it and can warm a fresh process.
@@ -9808,9 +9844,12 @@ from any shell command. A host that has a Session or a hold is never lent, and a
 lent process never hosts another Session. The command runs in its own process
 when no idle host exists, the daemon runs another version, the shell sets a
 `HAPPIER_*`, `HAPPY_*`, `NODE_*` or `DEBUG` value the host read differently, or the
-standard streams are not one terminal. Windows consoles also use their own process.
-After the first loan the daemon loads the runtime ahead in each next waiting host,
-once the Agent runs.
+standard streams are not a terminal. Windows consoles relay terminal I/O.
+The daemon remembers terminal use in an empty local marker beside its state
+file. It reads the marker once on startup, and creating it on first use
+never delays a terminal launch. The marker survives service stop, restart
+and update. If the read fails, the service warms just the runner until a
+terminal start in the current lifetime.
 
 When Memory Guard is enabled, its existing sustained-scarcity planner can reclaim
 a measured idle host before acting on user resources. The daemon observes
@@ -9921,15 +9960,17 @@ Sessions and applies recorded Stops and Archives, then asks it to hand over
 (`/v1/session-host/handover`). The runner reports its loaded CLI version on startup
 and terminal updates. The daemon keeps that version in the local Session marker,
 so a re-opened conversation can keep its birth version without making a current
-host look stale after another daemon restart. The old host goes on until the live work of all its
-Sessions is settled and none of their Runs is working. Until then messages, Stop
-and approvals keep working there, and new Sessions start in a current host. Each
-Session reports its changes through `bindHostedSessionLiveWork` and
-`bindHostedSessionActiveRuns`; the host reads again on each report and when a
-Session ends, without a deadline. A host whose Sessions are never all settled at
-the same moment, or that holds a Session whose live work stays unknown, therefore
-keeps the older version until that Session ends. Once all are settled, the host stops
-admitting, removes its descriptor, pauses the attached holders and flushes the
+host look stale after another daemon restart. As soon as the host accepts handover,
+it refuses new Sessions using the existing closing response. If a replacement
+daemon selects that host, the refusal sends the start to a fresh host. The old
+host continues serving messages, Stop and approvals until the live work of all
+its Sessions is settled and none of their Runs is working. Each Session reports
+its changes through `bindHostedSessionLiveWork` and `bindHostedSessionActiveRuns`.
+The host reads again on each report and when a Session ends, without a deadline.
+A host whose Sessions are never all settled at the same moment, or that holds a
+Session whose live work stays unknown, therefore keeps the older version until
+that Session ends. Once all are settled, the host removes its descriptor, pauses
+the attached holders and flushes the
 Session transcript writers before closing the channels
 (`handOverSessionHolderClients`). It exits with
 `SESSION_HOST_HANDOVER_EXIT_CODE` (75) and leaves the Agents running. The daemon
@@ -11421,7 +11462,9 @@ device out through the account sign-in logout route, then names the Homes that c
 (`unconfirmedServerIds`) instead of reporting a clean sign-out. `auth logout` asks (or, without a
 terminal and `--yes`, refuses) only when a key file it deletes can't be read, or holds the Account's recovery key and the
 Home reports no enrolled password on an E2EE Account; the Home knows of no other copy, so the text says
-"may be the only copy". `--all` asks in every case, once. Removing the last saved Home stores `activeServerId: ""`: configuration then
+"may be the only copy". Signing out of one Home also removes that Home's local
+Session search index. Replacing the sign-in for the same Account keeps the index.
+`--all` asks in every case, once. Removing the last saved Home stores `activeServerId: ""`: configuration then
 selects no build or policy default Home (a locked policy still wins), while a settings file without that
 record keeps the default. The sign-in service default is separate and unaffected. Normal publication cleanup remains owned by the lifecycle
 holder; persistence owns narrowly scoped departed-publication reclamation for both stop paths.

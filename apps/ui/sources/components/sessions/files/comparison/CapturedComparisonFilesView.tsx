@@ -7,7 +7,7 @@ import { ChangedFilesReview } from '@/components/workspaces/scm/review/ChangedFi
 import { ScmComparisonHeader } from './ScmComparisonHeader';
 import { ScmComparisonHeaderToggle } from './ScmComparisonBar';
 import { buildCapturedComparisonFiles } from './capturedComparisonFiles';
-import { resolveFilesComparisonLabel } from './filesComparison';
+import { describeCapturedInventoryUnavailable, resolveFilesComparisonLabel } from './filesComparison';
 import { scmReviewComparisonOfCaptured } from '@/sync/domains/scm/diffSummary/selection';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -57,6 +57,8 @@ export function CapturedComparisonFilesView(props: Readonly<{
     marks?: ScmReviewedMarks;
     discardEnabled?: boolean;
     onRefresh?: () => void;
+    /** Hosts with a scope picker: the scopes a Session without a saved start can point to. */
+    scopeChoice?: Readonly<{ latestTurnId: string | null }>;
     serverId?: string | null;
     host?: ScmComparisonReadHost;
     comparisonSessionId?: string;
@@ -146,8 +148,14 @@ export function CapturedComparisonFilesView(props: Readonly<{
             : { success: false, errorCode: response.errorCode ?? 'invalid_action_output', error: response.error ?? t('scmComparison.unsupportedReason') };
     }, [readEvidence]);
     const unavailableEmpty = comparison.inventory.state !== 'complete' && comparison.inventory.files.length === 0;
-    const emptyState = unavailableEmpty ? <SurfaceStateCard testID="captured-comparison-unavailable" kind="error"
-        title={comparison.inventory.reasons.join(' · ') || t('hunkReview.noticeUnavailable')}
+    const emptyState = comparison.inventory.unavailableCode === 'session_start_not_saved' ? <SurfaceStateCard
+        testID="captured-comparison-no-session-start" kind="empty" title={t('hunkReview.noSessionStart')}
+        reason={props.scopeChoice ? t('hunkReview.noSessionStartNext', {
+            turn: props.scopeChoice.latestTurnId ? resolveFilesComparisonLabel({ kind: 'turnCheckpoint',
+                turnId: props.scopeChoice.latestTurnId }, props.scopeChoice.latestTurnId) : null,
+            uncommitted: resolveFilesComparisonLabel({ kind: 'workingTree' }, null),
+        }) : null} /> : unavailableEmpty ? <SurfaceStateCard testID="captured-comparison-unavailable" kind="error"
+        title={describeCapturedInventoryUnavailable(comparison.inventory)}
         action={props.onRefresh ? { label: t('common.retry'), onPress: props.onRefresh } : undefined} /> : undefined;
     const renderReview = (hunkReview?: ReviewProps['hunkReview'], viewed?: ViewedControls) => <ChangedFilesReview activeReviewFile={props.activeReviewFile} theme={theme} sessionId={props.sessionId} fileViewedTotal={props.page?.totalFiles}
             {...viewed}
@@ -171,7 +179,7 @@ export function CapturedComparisonFilesView(props: Readonly<{
             action={props.onRefresh ? { label: t('common.retry'), onPress: props.onRefresh } : undefined} /> : null}
         {props.comparison.inventory.state !== 'complete' && !unavailableEmpty ? <AttentionBanner presentation="strip" testID="captured-inventory-incomplete" tone="warning"
             title={t('walkthrough.evidence.unavailable', { reason: props.comparison.inventory.reasons.join(' · ') })} /> : null}
-        {props.comparison.freshness === 'stale' || props.comparison.freshness === 'unknown' ? <SurfaceFreshnessLine testID="captured-comparison-freshness" tone="warning"
+        {!unavailableEmpty && (props.comparison.freshness === 'stale' || props.comparison.freshness === 'unknown') ? <SurfaceFreshnessLine testID="captured-comparison-freshness" tone="warning"
             reason={t(props.comparison.freshness === 'stale' ? 'scmComparison.capturedStale' : 'scmComparison.capturedFreshnessUnknown')} /> : null}
         {resolvingEvidence ? <SurfaceStateCard kind="loading" title={t('common.loading')} />
             : props.workspaceScope ? <CapturedReviewControls key={JSON.stringify([evidenceKey, comparison.endpoints.after])} scope={props.workspaceScope} comparison={comparison}

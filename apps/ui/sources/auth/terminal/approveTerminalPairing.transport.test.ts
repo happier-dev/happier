@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -6,7 +7,6 @@ import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTr
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { deriveRecoveryContentKey } from '@/auth/storage/tokenStorage';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openTerminalProvisioningV3Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
@@ -184,7 +184,7 @@ describe('approveTerminalPairing transport ownership', () => {
         const candidate = tagMachineInstallationPairingCandidateV1({
             candidate: {
                 v: 1, installationId: 'installation-approved', machineId: 'machine-approved',
-                installationEd25519Pk: encodeBase64(deriveEd25519KeyPair(new Uint8Array(32).fill(62)).publicKey, 'base64url'),
+                installationMlDsa65Pk: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(62)).publicKey, 'base64url'),
                 installationXWingPk: encodeBase64(xwing, 'base64url'),
                 ...(supportsAccountSigningKeyPin ? { supportsAccountSigningKeyPin: true as const } : {}),
             },
@@ -238,7 +238,7 @@ describe('approveTerminalPairing transport ownership', () => {
             binding: body.installationBinding, accountMlDsa65Pk,
             expected: {
                 v: 1, homeId: 'srv_binding_home', accountId: 'account-approver', machineId: 'machine-approved',
-                installationId: candidate.installationId, installationEd25519Pk: candidate.installationEd25519Pk,
+                installationId: candidate.installationId, installationMlDsa65Pk: candidate.installationMlDsa65Pk,
                 installationXWingPk: candidate.installationXWingPk,
             },
         })).not.toBeNull();
@@ -256,7 +256,7 @@ describe('approveTerminalPairing transport ownership', () => {
         const { publicKey: xwing } = await createXWingDraft11Recipient(new Uint8Array(32).fill(63));
         const candidate = tagMachineInstallationPairingCandidateV1({
             candidate: { v: 1, installationId: 'team-installation', machineId: 'team-guest',
-                installationEd25519Pk: encodeBase64(deriveEd25519KeyPair(new Uint8Array(32).fill(62)).publicKey, 'base64url'),
+                installationMlDsa65Pk: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(62)).publicKey, 'base64url'),
                 installationXWingPk: encodeBase64(xwing, 'base64url'), supportsAccountSigningKeyPin: true },
             pairingSecret, terminalPublicKey: requester.publicKey,
         });
@@ -300,6 +300,6 @@ describe('approveTerminalPairing transport ownership', () => {
         const accountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url');
         expect(await verifyMachineInstallationBindingV1({ binding: body.installationBinding, accountMlDsa65Pk,
             expected: { v: 1, homeId, accountId: 'member', machineId: 'team-guest', installationId: candidate.installationId,
-                installationEd25519Pk: candidate.installationEd25519Pk, installationXWingPk: candidate.installationXWingPk } })).not.toBeNull();
+                installationMlDsa65Pk: candidate.installationMlDsa65Pk, installationXWingPk: candidate.installationXWingPk } })).not.toBeNull();
     });
 });

@@ -20,6 +20,8 @@ export const WORKFLOW_VALIDATION_ISSUE_CODES = [
   'invalid_condition',
   'invalid_repetition',
   'invalid_max_concurrent',
+  'one_at_a_time_outside_parallel',
+  'provisional_result_with_review',
   'unsupported_persisted_attachment',
   'conversation_workspace_mismatch',
   'target_unavailable',
@@ -50,6 +52,11 @@ export type WorkflowValidationIssue = Readonly<{
   blockId?: string;
   severity: 'error' | 'warning';
 }>;
+
+/** Names the step whose Agent differs from the one that already has the conversation they share. */
+export function isWorkflowConversationAgentIssueV1(issue: Readonly<{ code: string; path: unknown }>): boolean {
+  return issue.code === 'conversation_workspace_mismatch' && typeof issue.path === 'string' && issue.path.endsWith('/execution/agentTarget');
+}
 
 /** Project field names from validation pointers without retaining their values. */
 export function listWorkflowActionInputIssueFieldsV1(pointers: readonly string[], scope: 'workflow' | 'action'): string[] {

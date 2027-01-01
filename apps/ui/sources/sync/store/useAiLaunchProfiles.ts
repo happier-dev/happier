@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { projectAiLaunchProfileForLegacyUi, readUiProfileCatalogSnapshot, readUiVisibleProfileCatalogSnapshot,
-    readUiSelectedProfileCatalogProfile } from '@/sync/domains/profiles/aiLaunchProfileCollection';
+    readUiEnabledProfileCatalogEntry, readUiSelectedProfileCatalogProfile } from '@/sync/domains/profiles/aiLaunchProfileCollection';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { loadAuthoringMemoryProjection } from '@/sync/domains/state/authoringMemoryPersistence';
 import { usePersistedAccountSettingsValues } from './settingsReadHooks';
@@ -11,6 +11,7 @@ import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibil
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import type { ProfileCatalogSnapshot } from './settings/profileCatalogSnapshot';
 
+const NO_PROFILE_SELECTION = Object.freeze({ selectedProfile: null, retainedProfile: null });
 const PROFILE_SELECTION_SETTINGS = ['favoriteProfiles', 'profileEnabledById'] as const;
 const SETTINGS_SCOPE_SUBSCRIPTION = Object.freeze({ settingsScope: true as const });
 const EMPTY_SCOPE_SUBSCRIPTION = Object.freeze({});
@@ -56,10 +57,14 @@ export function useAiLaunchProfilesWithReadState(enabled = true) {
 
 /** A Session preset's name for people, or null while its Home's catalog does not hold it. */
 export function readSessionPresetName(snapshot: ProfileCatalogSnapshot | null, presetId: string): string | null {
-    const builtIn = readBuiltInSessionPreset(presetId);
-    if (builtIn || !snapshot) return builtIn?.name ?? null;
+    return readBuiltInSessionPreset(presetId)?.name ?? readSavedSessionPreset(snapshot, presetId)?.name ?? null;
+}
+
+/** A Preset somebody saved, as it is now. Null for one of Happier's own and for one this Account can't read. */
+export function readSavedSessionPreset(snapshot: ProfileCatalogSnapshot | null, presetId: string) {
+    if (!snapshot || readBuiltInSessionPreset(presetId)) return null;
     return readUiProfileCatalogSnapshot({ catalog: { status: 'loading' }, data: snapshot.data, artifactsById: snapshot.artifactsById,
-        source: snapshot.source, legacyProfiles: snapshot.legacyProfiles }).profiles.find(row => row.id === presetId)?.name ?? null;
+        source: snapshot.source, legacyProfiles: snapshot.legacyProfiles }).profiles.find(row => row.id === presetId) ?? null;
 }
 
 /** Background-Home readers use the same captured mode-aware store, never the focused Account's rows. */
@@ -79,6 +84,10 @@ export function useHomeAiLaunchProfileCatalog(
 ): Readonly<{
     profiles: ReturnType<typeof readUiProfileCatalogSnapshot>['profiles'];
     selectedProfile: ReturnType<typeof readUiSelectedProfileCatalogProfile>;
+    /** Display evidence from complete retained rows during a reread or a temporary outage. */
+    retainedProfile: ReturnType<typeof readUiEnabledProfileCatalogEntry>;
+    /** The catalog can keep showing the current Account's last readable Profile. */
+    canRetainProfile: boolean;
     status: 'loading' | 'ready' | 'partial' | 'unavailable';
     unavailableReason?: Extract<ProfileCatalogSnapshotV1, { status: 'unavailable' }>['reason'];
     source: 'destination' | 'legacy' | null;
@@ -103,16 +112,20 @@ export function useHomeAiLaunchProfileCatalog(
     const profiles = projection.profiles;
     const status = !scope ? 'unavailable' as const : snapshot?.catalog.status ?? 'loading';
     const unavailableReason = snapshot?.catalog.status === 'unavailable' ? snapshot.catalog.reason : undefined;
+    const canRetainProfile = status === 'loading' || unavailableReason === 'unreachable';
     const hasCompleteData = snapshot?.dataComplete === true && projection.unreadableCount === 0;
     const stale = snapshot?.stale ?? true;
-    const selectedProfile = React.useMemo(() => {
-        if (!evidenceScope || !snapshot || !hasCompleteData) return null;
+    const selection = React.useMemo(() => {
+        if (!evidenceScope || !snapshot || !hasCompleteData) return NO_PROFILE_SELECTION;
         const settings = liveEvidence ? { favoriteProfiles: liveEvidence[0], profileEnabledById: liveEvidence[1] }
             : persistedEvidence;
-        if (!settings) return null;
+        if (!settings) return NO_PROFILE_SELECTION;
         const memory = { lastUsedProfile: liveEvidence ? liveEvidence[2] : loadAuthoringMemoryProjection(evidenceScope)?.lastUsedProfile ?? null };
-        return readUiSelectedProfileCatalogProfile(readUiVisibleProfileCatalogSnapshot(snapshot, settings, memory), settings, selectedProfileId);
-    }, [snapshot, evidenceScope?.serverId, evidenceScope?.accountId, liveEvidence, persistedEvidence, hasCompleteData, selectedProfileId]);
-    return React.useMemo(() => ({ profiles, selectedProfile, status, unavailableReason, source: source ?? null, stale, hasCompleteData }),
-        [profiles, selectedProfile, status, unavailableReason, source, stale, hasCompleteData]);
+        const visible = readUiVisibleProfileCatalogSnapshot(snapshot, settings, memory, canRetainProfile);
+        return canRetainProfile
+            ? { selectedProfile: null, retainedProfile: readUiEnabledProfileCatalogEntry(visible, settings, selectedProfileId) }
+            : { selectedProfile: readUiSelectedProfileCatalogProfile(visible, settings, selectedProfileId), retainedProfile: null };
+    }, [snapshot, evidenceScope?.serverId, evidenceScope?.accountId, liveEvidence, persistedEvidence, hasCompleteData, selectedProfileId, canRetainProfile]);
+    return React.useMemo(() => ({ profiles, ...selection, canRetainProfile, status, unavailableReason, source: source ?? null, stale, hasCompleteData }),
+        [profiles, selection, canRetainProfile, status, unavailableReason, source, stale, hasCompleteData]);
 }

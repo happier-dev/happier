@@ -11,6 +11,13 @@ export async function resolvePluginContributes(
     let loadResult = await loadInstalledPlugins({ happyHomeDir: params.happyHomeDir,
         ...(params.agentIdentity ? { pluginIds: [params.agentIdentity.pluginId] } : { pluginIds: params.pluginIds }),
     });
+    // The full reference graph has already been admitted. Even a failed
+    // installation can shadow a bundled source, so keep its diagnostics.
+    if (params.referenceGraph && loadResult.loadedPlugins.length === 0
+        && Object.keys(loadResult.diagnosticsByPluginId).length === 0
+        && Object.keys(loadResult.materializationIdsByPluginId ?? {}).length === 0) {
+        return {};
+    }
     // Installed declarations are dynamic. Keep their reference universe intact,
     // while acquiring only the bundled declarations they actually refer to.
     const providerDomain = params.contributionDomain === 'providers' && !params.agentIdentity;

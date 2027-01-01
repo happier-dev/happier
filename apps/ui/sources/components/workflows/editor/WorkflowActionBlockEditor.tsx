@@ -1,3 +1,5 @@
+import { WorkflowPlanTaskPreview } from './WorkflowPlanTaskPreview';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -8,7 +10,7 @@ import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionI
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectReviewRunnerOptionContextV1, readReviewEngineOptionsV1, ReviewEngineInputSchema, ReviewEngineInputsSchema,
     ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema,
@@ -23,14 +25,18 @@ import type { AuthoringComposerScope } from '@/components/sessions/authoring/Sco
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { DatabaseConnectionTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { isAutoCompletedFixedInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { BoardDigestInputFields, BoardDigestInputText, boardDigestInputField, isBoardDigestCallerInput, readBoardDigestNamedInput } from '@/components/boards/digest/BoardDigestInputs';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { ActionInputFields, formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
 import { findWorkflowActionSpec, type WorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
@@ -57,6 +63,9 @@ import { formatNotificationSendTo, useNotificationSendToChoice } from '../trigge
 import { choosesWorkflowSeriesView, WORKFLOW_SERIES_VIEW_FIELDS, WorkflowSeriesViewField } from './WorkflowSeriesViewField';
 import { WorkflowDataViewValue } from './WorkflowDataViewValue';
 import { WorkflowDatabaseTargetValue } from './WorkflowDatabaseTargetValue';
+import { WorkflowCheckoutField, WorkflowCheckoutValue } from './WorkflowCheckoutValue';
+import { WorkflowProjectScriptValue } from './WorkflowProjectScriptValue';
+import { readProjectScriptName } from '@/components/projects/projectSetup/projectScriptPresentation';
 
 const NO_ROWS: readonly ActionFieldRow[] = Object.freeze([]);
 const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
@@ -97,11 +106,11 @@ function withoutEmptiedFields(value: unknown, path: string, fields: readonly Eff
 const NO_SEND_TO: readonly NotificationSendTo[] = Object.freeze([]);
 
 /**
- * Who a Notify me step sends to, read from both inputs that can hold it, or `null` where that is not one choice here:
+ * Who a Notify me or Board digest step sends to, read from both inputs that can hold it, or `null` where that is not one choice here:
  * another Action, or channels taken from another step.
  */
 function readStepSendTo({ actionId, input: { channels, channelDestinations } }: WorkflowActionLeafV1): readonly NotificationSendTo[] | null {
-    if (actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID || (channels !== undefined && channels.kind !== 'literal')
+    if ((actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID && actionId !== REPORTS_BOARD_DIGEST_ACTION_ID_V1) || (channels !== undefined && channels.kind !== 'literal')
         || (channelDestinations !== undefined && channelDestinations.kind !== 'literal')) return null;
     return readNotificationSendTo({ channels: channels?.value, channelDestinations: channelDestinations?.value });
 }
@@ -292,7 +301,14 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const readsSavedView = spec !== null && block.actionId === readDataViewActionId && block.input.definition === undefined;
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
-        const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input, spec?.inputHints);
+        const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input, spec?.inputHints)
+            .filter(row => !(block.actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1 && block.input.plan !== undefined && row.key === 'fields'))
+            .filter(row => !isBoardDigestCallerInput(block.actionId, row.key, block.input[row.key])).map(row => {
+            const named = readBoardDigestNamedInput(block.actionId, row.key);
+            if (named === null) return row;
+            const hint = boardDigestInputField(named);
+            return { ...row, label: hint.title, hint };
+        });
         const viewRow: ActionFieldRow = { key: 'artifactId', label: t('workflows.triggers.hosted.view'), required: true, hint: null };
         const statementTyped = block.actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
             && block.input.savedQuery === undefined && (block.input.statement ?? block.input.statements) !== undefined;
@@ -376,6 +392,12 @@ export function WorkflowActionBlockEditor(props: Readonly<{
         }
         props.onChangeBlock({ ...block, input: binding === undefined ? rest : { ...rest, [key]: binding } });
     };
+    const literalInput = Object.fromEntries(Object.entries(block.input).flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : []));
+    const patchLiterals = (patch: Record<string, unknown>) => props.onChangeBlock({ ...block, input: Object.fromEntries([
+        ...Object.entries(block.input).filter(([key]) => !(key in patch)),
+        ...Object.entries(patch).flatMap(([key, value]): [string, WorkflowActionFieldBindingV1][] => value === undefined ? []
+            : [[key, { kind: 'literal', value: value as Extract<WorkflowActionFieldBindingV1, { kind: 'literal' }>['value'] }]]),
+    ]) });
     const setGroupOpen = (key: string, open: boolean) => setOpenGroups(current => {
         if (current.has(key) === open) return current;
         const next = new Set(current);
@@ -404,7 +426,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 displayName={displayName}
                 {...(headingCarriesCard && actionSource !== undefined ? { sourceLabel: actionSource } : {})}
                 accessibilityLabel={t('workflows.a11y.stepContext', { block: displayName, position: props.ordinal, total: props.total })}
-                actions={editable ? props.actions : []}
+                actions={props.actions}
                 accessory={props.slots?.state}
                 onSelect={props.onSelect}
                 testID={`${rowPrefix}-label`}
@@ -420,10 +442,11 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 note={spec === null
                     ? catalogReadLabel ?? t('workflows.page.blocks.actionUnavailable', { action: displayName })
                     : props.heading === false ? undefined : t('workflows.page.blocks.actionSub')}
-                footAccessory={props.onOpenOptions === undefined || !editable ? undefined : (
+                footAccessory={props.onOpenOptions === undefined ? undefined : (
                     <WorkflowStepOptionsMore onOpen={props.onOpenOptions} blockLabel={displayName} testID={`${rowPrefix}-options`} />
                 )}
             >
+            <WorkflowPlanTaskPreview block={block} serverId={catalogScope.serverId} />
             {choosesSeriesView ? <WorkflowSeriesViewField testID={`${rowPrefix}-data-view`} input={block.input} editable={editable}
                 issue={WORKFLOW_SERIES_VIEW_FIELDS.map(key => props.fieldIssues?.[key]).find(issue => issue !== undefined)}
                 onChange={bindings => props.onChangeBlock({ ...block, input: { ...block.input, ...bindings } })} /> : null}
@@ -438,8 +461,11 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const optionalGroup = row.required ? undefined : row.nestedFields;
                 const fieldId = `${rowPrefix}-field-${row.key}`;
                 const choosesSavedView = readsSavedView && row.key === 'artifactId';
+                const choosesScript = block.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && row.key === 'selection';
+                const choosesCheckout = spec?.checkoutFields?.has(row.key) === true;
                 const literalOnly = isWorkflowActionLiteralFieldV1(block.actionId, row.key);
                 const databaseTarget = isDatabaseTargetField(row);
+                const digestInput = readBoardDigestNamedInput(block.actionId, row.key);
                 const fixedConnection = databaseTarget && binding?.kind === 'literal'
                     && DatabaseConnectionTargetV1Schema.safeParse(binding.value).success;
                 const choosesConnection = databaseTarget && (binding === undefined || fixedConnection
@@ -450,7 +476,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         && (isPluginAction || spec?.stringTextareaFields?.has(row.key) === true));
                 const holdsSeveral = takesOneValue && binding !== undefined && binding.kind !== 'text' && binding.kind !== 'list'
                     && binding.kind !== 'object' && binding.kind !== 'origin_session_id' && workflowValueHoldsSeveral(props.draft, binding);
-                const unsetLabel = (choosesConnection || choosesSavedView || isSavedQueryField(row.key)) && editable ? t('common.choose') : row.hint?.unsetLabel;
+                const unsetLabel = (choosesConnection || choosesCheckout || choosesSavedView || isSavedQueryField(row.key)) && editable ? t('common.choose') : row.hint?.unsetLabel;
                 // A field with a declared default has nothing to clear to: an emptied choice is the default again.
                 // A switch that can only be on is no longer set once it is off.
                 const bindLiteral = (next: unknown) => choosesSendTo ? chooseSendTo(next) : optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, row.hint?.widget === 'boolean' && next === undefined || unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
@@ -460,11 +486,22 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const literalField = (readsDefault: boolean) => {
                     if (choosesConnection) return (value: unknown, onChange: (next: unknown) => void) => (
                         <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId}
-                            picker={{ testID: `${fieldId}-connection`, onChange }} />
+                            picker={{ testID: `${fieldId}-connection`, label: row.label, onChange }} />
+                    );
+                    if (digestInput !== null) return (value: unknown) => (
+                        <BoardDigestInputFields names={[digestInput]} input={{ ...literalInput, [row.key]: value }} editable={editable} frame="none"
+                            onPatch={patchLiterals} testID={() => `${fieldId}-literal`} />
                     );
                     if (choosesSavedView) return (value: unknown, onChange: (next: unknown) => void) => (
                         <WorkflowDataViewValue artifactId={typeof value === 'string' && value !== '' ? value : null}
-                            picker={{ testID: `${fieldId}-literal`, access: 'readable', onChange }} />
+                            picker={{ testID: `${fieldId}-literal`, rowLabel: row.label, access: 'readable', onChange }} />
+                    );
+                    if (choosesScript) return (value: unknown) => (
+                        <WorkflowProjectScriptValue value={value} checkout={block.input.workspace} composerScope={props.composerScope}
+                            label={row.label} onChange={patchLiterals} testID={fieldId} />
+                    );
+                    if (choosesCheckout) return (value: unknown, onChange: (next: unknown) => void) => (
+                        <WorkflowCheckoutField value={value as JsonValue} label={row.label} onChange={onChange} testID={fieldId} />
                     );
                     const hint = row.hint;
                     const fields = row.nestedFields ?? (hint === null || hint.widget === 'json' ? undefined : [
@@ -473,8 +510,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                                 ? hint : { ...hint, placeholder: t('workflows.condition.literalPlaceholder') },
                     ]);
                     if (!fields) return undefined;
-                    return (value: unknown, onChange: (next: unknown) => void) => (
-                        <ActionInputFields
+                    return (value: unknown, onChange: (next: unknown) => void) => {
+                        const control = <ActionInputFields
                             // An empty value well says what goes in it, like the plain value entry (DESIGN-9 N5): a
                             // typed field asks for a value; a choice keeps its select's own "Choose…" rather than "Type…".
                             fields={fields}
@@ -484,8 +521,12 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                             resolveFieldOptions={resolveRowOptions}
                             onPatch={(patch) => onChange(patch[row.key])}
                             resolveFieldTestID={field => row.nestedFields === undefined ? `${fieldId}-literal` : `${fieldId}-literal:${field.path}`}
-                        />
-                    );
+                        />;
+                        // A recipient's address can be longer than its field: a pointer shows it whole.
+                        return choosesSendTo && hint !== null && sendTo?.some(({ destination }) => destination)
+                            ? <Tooltip label={formatActionInputFieldChoice(hint, value, resolveRowOptions) ?? ''} focusable={false}>{control}</Tooltip>
+                            : control;
+                    };
                 };
                 const defaultLiteral = unsetLabel === undefined ? undefined : literalField(true);
                 const chosenLiteral = literalField(false);
@@ -512,6 +553,9 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         formatLiteral={(value) => {
                             if (fixedConnection) return <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId} />;
                             if (choosesSavedView && typeof value === 'string') return <WorkflowDataViewValue artifactId={value} />;
+                            if (choosesScript) return readProjectScriptName(value);
+                            if (choosesCheckout) return <WorkflowCheckoutValue value={value} />;
+                            if (digestInput !== null) return <BoardDigestInputText name={digestInput} input={literalInput} />;
                             // A declared execution value reads in words even where the spec's
                             // static option label is the wire value (`read_only`).
                             const execution = formatWorkflowExecutionLiteral(value, row.key);

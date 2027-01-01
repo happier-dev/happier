@@ -91,12 +91,13 @@ export function resolveActionFieldPresentationForInput(
     );
 }
 
-/** A declared choice reads by the same options as its picker; unavailable choices never become raw identifiers. */
+/** A number that stands for an empty field reads as its words. A declared choice reads by the same options as its picker; unavailable choices never become raw identifiers. */
 export function formatActionInputFieldChoice(
     field: ActionInputFieldHint,
     value: unknown,
     resolveOptions: ResolveSessionActionFieldOptions,
 ): string | null {
+    if (field.emptyValue !== undefined && value === field.emptyValue.value) return field.emptyValue.label;
     if (field.widget !== 'select' && field.widget !== 'multiselect') return null;
     const selection = readActionInputSelectionForPresentation(field, value);
     const values = field.widget === 'multiselect' && Array.isArray(selection) ? selection
@@ -241,12 +242,13 @@ export function ActionInputFields(props: Readonly<{
                         }),
                     }))
                     : [];
-                // A reader without edit access may only lack the right to list it.
-                const unavailableReading = inputTypePluginId && props.editable && waitingReading === undefined && !field.allowCustomValue
+                // A reader without edit access may only lack the right to list it. A saved item is gone; a choice from a host list
+                // may also just not fit the other answers, so it reads as it does where the form is only read.
+                const unavailableReading = (inputTypePluginId || field.optionsSourceId) && props.editable && waitingReading === undefined && !field.allowCustomValue
                     && optionState?.status === 'ready' && optionState.unlisted !== true && optionState.nextCursor === undefined
                     && selectedValues.some(selected => selected !== null && selected !== ''
                         && !options.some(option => isSameActionInputOptionValue(selected, option.value)))
-                    ? t('agentInput.agent.noLongerAvailable') : undefined;
+                    ? t(inputTypePluginId ? 'agentInput.agent.noLongerAvailable' : 'common.unavailable') : undefined;
                 // An unanswered choice reads its default in the control: the choice that is the default is marked, any
                 // other default is the closed list's words. Only a few-way choice without it says it above the control.
                 const defaultChoice = widget === 'select' && unsetLabel !== undefined
@@ -256,8 +258,14 @@ export function ActionInputFields(props: Readonly<{
                     && resolveHappierChoiceControl(resolveHappierActionFieldPresentation(field, value, selection), options) === 'segmented';
                 const defaultAboveControl = unsetLabel !== undefined && (readsDefaultBesideControl || (defaultChoice === undefined && segmented));
                 const onChange = (next: unknown) => {
-                    if (choiceAction && next === CHOICE_ACTION_VALUE) choiceAction.run();
-                    else props.onPatch(patchHappierActionInputPath(props.input, path, next));
+                    if (choiceAction && next === CHOICE_ACTION_VALUE) {
+                        choiceAction.run();
+                        return;
+                    }
+                    const nextValue = widget === 'text' && field.required !== true && field.unsetLabel !== undefined && next === ''
+                        ? undefined
+                        : next;
+                    props.onPatch(patchHappierActionInputPath(props.input, path, nextValue));
                 };
                 const mark = props.presentMarkedOptions ? props.resolveOptionMark?.(field) : undefined;
                 const markedChoiceLoading = mark !== undefined && optionState?.status === 'loading';

@@ -1,12 +1,13 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { ApiMachineClient } from './apiMachine';
 import type { MachineRpcAdmissionBoundary } from './machine/machineRpcAuthorization';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
-import nacl from 'tweetnacl';
 import * as installationStore from '@/daemon/identity/store';
 import { MachineAdmissionVerifyResponseV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import {
     SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1,
     SessionPendingRequesterBootstrapRequestV1Schema,
@@ -17,10 +18,10 @@ const { socketIo } = vi.hoisted(() => ({ socketIo: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
 
 it('preserves the typed Home receiving admission through the installed ApiMachine callback', async () => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(83));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(83));
     const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
         version: 1, installationId: 'receiver-installation', createdAt: 1,
-        publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+        publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(keys.secretKey).toString('base64url'),
     });
     const context = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: 'owner', custodianAccountId: 'owner',

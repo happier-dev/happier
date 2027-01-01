@@ -16,7 +16,7 @@ import { db, isPrismaErrorCode } from "@/storage/db";
 import { log } from "@/utils/logging/log";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
-import { isMachineCliSignIn, readEndedMachineSignInIdsInTx } from "@/app/auth/accountSignIns";
+import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -39,6 +39,7 @@ import {
     computeContentPublicKeyFingerprint,
     normalizeContentPublicKeyFingerprint,
     validateMachineInstallationProof,
+    matchesMachineInstallationIdentity,
     projectMachineInstallationRecipient,
     projectOwnMachineInstallationKeySelfBinding,
     verifyMachineInstallationBindingForRegistration,
@@ -102,11 +103,11 @@ import { MachineEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/mach
 import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRoutes";
 import { requireMachineEnrollmentInTx, linkMachineEnrollmentInTx } from "@/app/machines/machineEnrollment";
 import { revokeUnboundManagedPairingSignInInTx } from '@/app/machines/managed/managedRead';
-import { requiresLegacyMachineRegistrationRePairInTx } from "@/app/machines/machineContentRootReadiness";
+import { listMachinePairingRequiredIdsInTx, requiresLegacyMachineRegistrationRePairInTx } from "@/app/machines/machineContentRootReadiness";
 import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, readManagedEnrollmentAccountId,
     type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
-import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MachineInstallationMlDsa65PublicKeySchema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { isDeploymentDomainAddActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
@@ -223,10 +224,9 @@ async function readAccessibleMachineProjectionsInTx(
         owned && isPersistentMachine(machine)
         && !machine.managedResource && !machine.deploymentAppDeploymentId && machine.accessClass !== 'restricted'
         && classifyMachineAvailabilityState(machine) === 'available') : [];
-    const endedSignIns = pairingCandidates.length ? await readEndedMachineSignInIdsInTx(tx, input.actorAccountId,
-        pairingCandidates[0]?.machine.account.legacySignInsRevoked === true, pairingCandidates.map(({ machine }) => machine.signInId)) : null;
-    const pairingRequiredIds = new Set(pairingCandidates.flatMap(({ machine }) =>
-        endedSignIns?.has(machine.signInId) ? [machine.id] : []));
+    const pairingRequiredIds = await listMachinePairingRequiredIdsInTx(tx, input.actorAccountId,
+        pairingCandidates.map(({ machine }) => ({ id: machine.id, signInId: machine.signInId,
+            legacySignInsRevoked: machine.account.legacySignInsRevoked })));
     const accessClasses = wantAccessClass
         ? input.admission
             ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)
@@ -263,9 +263,8 @@ async function readAccessibleMachineProjectionsInTx(
         const currentOwnInstallation = ownInstallation && machine.accessClass !== 'restricted'
             && classifyMachineAvailabilityState(machine) === 'available';
         const installationRecipient = (namesRecipient || currentOwnInstallation) && opening.access.accessState === 'ready'
-            && machine.installationId && machine.installationPublicKey ? projectMachineInstallationRecipient({
+            && machine.installationId && machine.installationMlDsa65PublicKey ? projectMachineInstallationRecipient({
                 installationXWingPublicKey: machine.installationXWingPublicKey,
-                installationXWingKeySignature: machine.installationXWingKeySignature,
                 installationBinding: preparedBirth ? machine.installationBinding : undefined,
             }) : undefined;
         const serialized = serializeAccessibleMachineRow(machine, {
@@ -476,9 +475,10 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                 // server to persist the key safely without requiring a full /v1/auth key-proof flow.
                 contentPublicKeySig: z.optional(z.string()),
                 installationId: z.optional(z.string()),
+                /** The Ed25519 key that names a computer from 0.2. It registers the ML-DSA-65 key once and proves nothing else. */
                 installationPublicKey: z.optional(z.string()),
+                installationMlDsa65PublicKey: z.optional(MachineInstallationMlDsa65PublicKeySchema),
                 installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
-                installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
                 installationProof: z.optional(z.unknown()),
                 /** Account-signed binding of these installation keys from pairing (machineInstallationBindingV1). */
                 installationBinding: z.optional(z.unknown()),
@@ -493,7 +493,6 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                 installationId: z.string(),
                 installationBinding: MachineInstallationBindingV2Schema,
                 installationProof: z.unknown(),
-                installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
                 managedEnrollment: ManagedEnrollmentCorrelationV1Schema,
             })])
         }
@@ -514,32 +513,25 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         };
         if (!('metadata' in request.body)) {
             if (pendingManagedEnrollment) return rejectPendingManagedRegistration(403);
-            const { id, installationId, installationBinding, installationProof, installationXWingKeySignature, managedEnrollment } = request.body;
+            const { id, installationId, installationBinding, installationProof, managedEnrollment } = request.body;
             const scope = request.authRestrictedMachine;
             if (!scope || scope.machineId !== id || scope.installationId !== installationId) {
                 return reply.code(403).send({ error: 'credential_scope_denied' });
             }
             const possession = validateMachineInstallationProof({
-                accountId: userId, machineId: id, installationId,
-                installationPublicKey: installationBinding.installationEd25519Pk,
-                installationXWingPublicKey: installationBinding.installationXWingPk, installationXWingKeySignature, installationProof,
+                accountId: userId, machineId: id, machine: null, installationId,
+                installationMlDsa65PublicKey: installationBinding.installationMlDsa65Pk,
+                installationXWingPublicKey: installationBinding.installationXWingPk, installationProof,
                 replacesMachineId: null, replacementReason: null, contentPublicKeyFingerprint: null,
             });
             if (!possession.ok || !possession.identity) return reply.code(403).send({ error: 'credential_scope_denied' });
-            const { installationXWingKeySignature: signature } = possession.identity;
             const result = await inTx(async tx => {
                 // The same Account lock as every registration, so a revoke or replacement comes before or after this.
                 await acquireMachineRegistrationAccountsInTx(tx, { accountId: userId, machineId: id });
-                const confirmation = await confirmHostedRestrictedEnrollmentInTx(tx, {
+                return confirmHostedRestrictedEnrollmentInTx(tx, {
                     accountId: userId, scope, signInId: request.authSignInId, tokenEpoch: request.authTokenEpoch,
                     enrollment: managedEnrollment, binding: installationBinding,
                 });
-                if (confirmation !== 'confirmed' || !signature) return confirmation;
-                const { count } = await tx.machine.updateMany({
-                    where: { accountId: userId, id, installationXWingKeySignature: null }, data: { installationXWingKeySignature: signature },
-                });
-                if (count > 0) await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: id });
-                return confirmation;
             });
             return result === 'confirmed' ? reply.send({ machine: { id } })
                 : reply.code(result === 'credential_scope_denied' ? 403 : 409).send({ error: result });
@@ -554,8 +546,8 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             contentPublicKeySig: contentPublicKeySigB64,
             installationId,
             installationPublicKey,
+            installationMlDsa65PublicKey,
             installationXWingPublicKey,
-            installationXWingKeySignature,
             installationProof,
             installationBinding,
             installationKeySelfBindingV1,
@@ -838,10 +830,11 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         const installationRegistration = validateMachineInstallationProof({
             accountId: userId,
             machineId: id,
+            machine,
             installationId,
-            installationPublicKey,
+            installationPublicKey: installationPublicKey ?? null,
+            installationMlDsa65PublicKey,
             installationXWingPublicKey,
-            installationXWingKeySignature,
             installationProof,
             ...(installationKeySelfBindingV1 && accountMode === 'e2ee'
                 ? { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(installationKeySelfBindingV1, 'base64')) } : {}),
@@ -877,7 +870,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                         machineId: controller.machineId, installationId: controller.installationId },
                     scope: { homeId: bindingHomeId, accountId: userId, machineId: id,
                         installationId: installationBinding.installationId,
-                        installationEd25519Pk: installationBinding.installationEd25519Pk,
+                        installationMlDsa65Pk: installationBinding.installationMlDsa65Pk,
                         installationXWingPk: installationBinding.installationXWingPk,
                         automationId: current.grant.automationId, templateVersion: current.grant.templateVersion,
                         armingGrantId: current.grant.armingGrantId, managedId: managedEnrollment.managedId,
@@ -912,8 +905,8 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         if (!restricted && accountMode === 'e2ee') {
             // This Machine already holds the installation, and its own managed row is checked here. Another row of the same
             // installation needs no question: turning encryption on deletes the Home's own computers first.
-            const holdsInstallation = !!machine?.installationPublicKey && machine.installationId === verifiedInstallationIdentity?.installationId
-                && bytesEqual(machine.installationPublicKey, verifiedInstallationIdentity.installationPublicKey);
+            const holdsInstallation = !!machine && !!verifiedInstallationIdentity
+                && matchesMachineInstallationIdentity(machine, verifiedInstallationIdentity);
             const requiresRestricted = machine?.managedResource && requiresRestrictedHomeComputerEnrollment(machine.managedResource, accountMode)
                 || (managedEnrollment || verifiedInstallationIdentity && !holdsInstallation) && await inReadSnapshot(async tx => {
                     if (managedEnrollment && 'managedId' in managedEnrollment) {
@@ -923,7 +916,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                     }
                     return verifiedInstallationIdentity && await installationRequiresRestrictedHomeComputerEnrollmentInTx(tx, {
                         accountId: userId, accountMode, installationId: verifiedInstallationIdentity.installationId,
-                        installationPublicKey: verifiedInstallationIdentity.installationPublicKey,
+                        installationMlDsa65PublicKey: verifiedInstallationIdentity.installationMlDsa65PublicKey,
                     });
                 });
             if (requiresRestricted) return reply.code(403).send({ error: 'credential_scope_denied' });
@@ -1091,7 +1084,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                     if (!currentInstallationIdentityUpdate.ok) {
                         return { error: 'invalid_installation_identity' as const, reason: currentInstallationIdentityUpdate.reason };
                     }
-                    const requiredSignInId = changesMachineInstallationKey(currentInstallationIdentityUpdate.data)
+                    const requiredSignInId = changesMachineInstallationKey(current, currentInstallationIdentityUpdate.data)
                         ? await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential)
                         : undefined;
                     const reboundSignIn = await bindMachineRegistrationCredentialInTx(tx, current, registrationCredential);
@@ -1136,7 +1129,9 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                 if (error instanceof MachineRegistrationReplacementError) {
                     return reply.code(error.statusCode).send({ error: "invalid-params", reason: error.reason });
                 }
-                if ((managedEnrollment || wantsCredentialBinding || staleInstallationBinding) && (isPrismaErrorCode(error, 'P2028') || isPrismaErrorCode(error, 'P1008'))) {
+                if ((managedEnrollment || wantsCredentialBinding || staleInstallationBinding
+                    // Without its first key stored the computer isn't registered: its socket would be refused.
+                    || installationIdentityUpdate.data.installationMlDsa65PublicKey) && (isPrismaErrorCode(error, 'P2028') || isPrismaErrorCode(error, 'P1008'))) {
                     throw error;
                 }
 
@@ -1286,7 +1281,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                                     const identityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity,
                                         keyReplacementRePairFingerprint, !restricted);
                                     if (!identityUpdate.ok) throw new MachineRegistrationReplacementError(400, identityUpdate.reason);
-                                    const requiredSignInId = changesMachineInstallationKey(identityUpdate.data)
+                                    const requiredSignInId = changesMachineInstallationKey(current, identityUpdate.data)
                                         ? await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential)
                                         : undefined;
                                     if (Object.keys(identityUpdate.data).length > 0) {

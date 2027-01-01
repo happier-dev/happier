@@ -76,9 +76,10 @@ export function defineGithubAccountHttpActions<Results extends ActionResults>(
     });
     const native = Object.fromEntries(Object.entries<HttpAction>(definitions).map(([id, { nativeRun, execution: _execution, ...action }]) => [githubNativeActionId(id), {
         ...action, run: nativeRun ?? action.run, execution: { target: 'daemon' } as const, surfaces: ['plugin'] as const, placementBindings: [],
-        // An internal step of the Account Action, which already asked the person at the command line (owner 2026-11-15).
-        // Nobody could answer a second question there, so the step was refused after Approve. A saved Ask still applies.
-        ...(action.confirmation ? { confirmationWhen: { presentUserUi: true, ...action.confirmationWhen, cli: false } } : {}),
+        // An internal step of the Account Action, which already asked the person, in the App or at the command line
+        // (owner 2026-11-15). A second question repeated the first one in the App, and nobody could answer it at the
+        // command line. A call without the person's press and a saved Ask still ask.
+        ...(action.confirmation ? { confirmationWhen: { ...action.confirmationWhen, presentUserUi: false, cli: false } } : {}),
     }]));
     // Each projection preserves its original contract and has one entry per declared Action.
     return { account: Object.fromEntries(accountEntries) as AccountActions<keyof Results & string>, native: native as NativeActions<Results> };

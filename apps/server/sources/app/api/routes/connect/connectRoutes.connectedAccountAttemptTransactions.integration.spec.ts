@@ -116,6 +116,49 @@ describe("Connected Account attempt transaction routes", () => {
 
     afterAll(async () => await harness.close());
 
+    it.each([
+        { url: "https://own.example.test", cloud: false },
+        { url: "https://api.happier.dev", cloud: true },
+        { url: "https://api-alpha.happier.dev", cloud: true },
+    ])("keeps readable sign-in credentials out of attempt storage on $url", async ({ url, cloud }) => {
+        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: url });
+        const account = await createPlainAccount();
+        const app = createTestApp();
+        const api = createHttpApi(app, account.id);
+        const expiresAtMs = Date.now() + 60_000;
+        const draftScope = { ...oauthScope, phase: "configurationRequired" as const };
+        const empty = { t: "plain" as const, v: null };
+        const draft = { t: "plain" as const, v: {
+            configuration: { revision: "configuration-1", content: { values: { clientId: "public-client" }, secretRefs: {} } },
+        } };
+        const secret = { t: "plain" as const, v: { configuration: { revision: "configuration-2", content: {
+            values: { clientId: "public-client" }, secretRefs: {}, secretValues: { clientSecret: "dummy-client-secret" },
+        } } } };
+        const draftAttempt = { kind: "oauth" as const, attemptId: "draft", scope: draftScope, expiresAtMs };
+        await api.create({ ...draftAttempt, content: empty });
+        const safe = await api.replace({ ...draftAttempt, expectedRevision: 1, content: draft });
+        expect(safe).toMatchObject({ content: draft, revision: 2 });
+        const stage = { kind: "device" as const, attemptId: "tokens", scope: deviceScope, expiresAtMs };
+        const tokens = { t: "plain" as const, v: { version: 2, kind: "device", snapshot: {
+            attemptId: stage.attemptId, createdAtMs: deviceScope.createdAtMs, intent: deviceScope.intent,
+            service: deviceScope.service, modeId: deviceScope.modeId, sourceCustody: { kind: "host" },
+            expectedCredentialRevision: null, expectedCredentialConfigurationRevision: null,
+            expectedConfigurationRevision: "unconfigured", stagedCredentials: { accessToken: "dummy-access-token" },
+            expiresAtMs, pollIntervalMs: 1_000, nextPollAtMs: Date.now(), verificationUri: "https://provider.test/verify",
+        } } };
+        const create = api.create({ ...stage, content: tokens });
+        const replace = api.replace({ ...draftAttempt, expectedRevision: safe.revision, content: secret });
+        if (cloud) {
+            await Promise.all([create, replace].map(async result =>
+                await expect(result).rejects.toMatchObject({ code: "broker_operation_unavailable" })));
+            expect(await api.read({ attemptId: stage.attemptId })).toBeNull();
+            expect(await api.read({ attemptId: draftAttempt.attemptId })).toEqual(safe);
+        } else {
+            await expect(create).resolves.toMatchObject({ content: tokens, revision: 1 });
+            await expect(replace).resolves.toMatchObject({ content: secret, revision: 3 });
+        }
+    });
+
     it("refuses predecessor attempt creates and replacements after the Account write switch", async () => {
         const account = await createE2eeAccount();
         const app = createTestApp();

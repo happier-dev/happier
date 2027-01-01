@@ -736,8 +736,13 @@ async fn stopping_acceptor_joins_an_active_home_stream() {
         .unwrap();
     local.write_all(b"active-before-release").await.unwrap();
     assert!(target_accepted.recv().await.is_some());
+    // Bytes the target answered before the stop may still arrive, so the answer
+    // is read first: any byte after the stop would then be a newly served one.
+    let mut answered = [0u8; b"active-before-release".len()];
+    local.read_exact(&mut answered).await.unwrap();
 
     acceptor.stop_and_wait().await;
+    let _ = local.write_all(b"after-release").await;
     let mut byte = [0u8; 1];
     let closed = tokio::time::timeout(Duration::from_secs(5), local.read(&mut byte))
         .await
@@ -1276,8 +1281,8 @@ async fn unregistered_and_unknown_alpns_get_no_application_access() {
     _target.abort();
 }
 
-/// Incompatible ALPNs must never publish a Home tunnel. With a fragmented
-/// ClientHello, noq #892 can silence the close until the dial's idle timeout.
+/// Incompatible ALPNs must never publish a Home tunnel, and the dialer learns
+/// the reason from the peer's close.
 #[tokio::test]
 async fn home_tunnel_rejects_incompatible_alpn() {
     let server = IrohEndpoint::bind(&direct_endpoint_config()).await.unwrap();
@@ -1301,10 +1306,7 @@ async fn home_tunnel_rejects_incompatible_alpn() {
         .expect("incompatible ALPN cannot publish a Home tunnel");
     client.shutdown().await;
     server.shutdown().await;
-    assert!(matches!(
-        failure,
-        IrohError::UnsupportedAlpn | IrohError::TransportTimeout
-    ));
+    assert!(matches!(failure, IrohError::UnsupportedAlpn), "{failure:?}");
 }
 
 /// Pre-application custody at the endpoint: connections the dispatcher has

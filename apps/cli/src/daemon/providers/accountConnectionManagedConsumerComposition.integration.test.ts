@@ -9,7 +9,7 @@ import { resolveProviderContributionRegistryView } from '@/providers/registry';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { projectProviderRuntimeBindingBasis } from '@/providers/spawn/runtimeBindingBasis';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createDaemonAccountConnectionManagedConsumerOpen } from './accountConnectionManagedConsumerComposition';
 
 it('consumes the admitted Run source without rereading Account selection, and withdraws with its issuing lifetime', async () => {
@@ -83,7 +83,7 @@ it('consumes the admitted Run source without rereading Account selection, and wi
     // Transported credentials may name the same Account without being the
     // daemon's token. The canonical cache scope is token-bound, not Account id.
     const issuedToken = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.issued`;
-    const issuedScope = resolveAccountSettingsScopeKeyForToken(issuedToken);
+    const issuedScope = resolveAccountSettingsScopeKey({ token: issuedToken });
     issuedSnapshot = { ...fixture.snapshot, scopeKey: issuedScope };
     const issuedContext = { ...context, expectedAccountSettingsScopeKey: issuedScope,
       request: { ...context.request, consumer: { kind: 'execution_run' as const, executionRunId: 'issued-run' },

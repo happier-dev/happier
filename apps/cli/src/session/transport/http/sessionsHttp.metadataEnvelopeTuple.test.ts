@@ -177,6 +177,7 @@ describe('patchSessionMetadataEnvelopeTuple', () => {
       data: {
         error: 'Session metadata privacy upgrade required',
         code: 'metadata_privacy_upgrade_required',
+        futureRefusalField: true,
       },
     } as never);
     const migrationRequest = {
@@ -226,15 +227,6 @@ describe('patchSessionMetadataEnvelopeTuple', () => {
   });
 
   it.each([
-    {
-      name: 'privacy refusal with a private extra',
-      status: 409,
-      data: {
-        error: 'Session metadata privacy upgrade required',
-        code: 'metadata_privacy_upgrade_required',
-        privateOwnerField: 'must-not-be-accepted',
-      },
-    },
     {
       name: 'privacy refusal missing its canonical error',
       status: 409,
@@ -435,7 +427,8 @@ describe('patchSessionMetadata', () => {
 
   it.each([
     {
-      name: 'private success field',
+      name: 'success',
+      expected: { success: true, version: 4 },
       data: {
         success: true,
         metadata: {
@@ -445,7 +438,8 @@ describe('patchSessionMetadata', () => {
       },
     },
     {
-      name: 'unknown version-conflict field',
+      name: 'version conflict',
+      expected: { success: false, error: 'version-mismatch', current: { version: 4, value: 'current-owner-ciphertext' } },
       data: {
         success: false,
         error: 'version-mismatch',
@@ -459,7 +453,7 @@ describe('patchSessionMetadata', () => {
         },
       },
     },
-  ])('rejects conditioned responses with a $name', async ({ data }) => {
+  ])('drops fields outside the conditioned $name response', async ({ data, expected }) => {
     vi.spyOn(axios, 'patch').mockResolvedValueOnce({
       status: 200,
       data,
@@ -473,9 +467,7 @@ describe('patchSessionMetadata', () => {
       sessionExpectation: {
         kind: 'inactive_model_intent',
       },
-    })).rejects.toThrow(
-      'conditioned patch response shape',
-    );
+    })).resolves.toEqual(expected);
   });
 
   it('fails closed when a predecessor strips the novel conditioned branch and returns 400', async () => {

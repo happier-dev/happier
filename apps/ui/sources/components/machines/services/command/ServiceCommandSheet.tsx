@@ -5,6 +5,7 @@ import { buildLogIndexV1 } from '@happier-dev/forge-ci/runtime';
 import type { MachineServiceCommandOutcomeV1 } from '@happier-dev/protocol/local/services/serviceExecV1';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { formatElapsedSecondsNumber } from '@/components/machines/durationWords';
 import { NativeLogLines, isNativeLogBlank } from '@/components/machines/services/MachineServiceLogs';
 import { MachineSetupReviewFooter } from '@/components/settings/machines/managed/MachineSetupPlanReview';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -290,7 +291,7 @@ function ServiceCommandResult(
           <Text variant="meta" testID="service-command.status" style={{ color: failedExit ? theme.colors.state.warning.textForeground : theme.colors.text.secondary }}>
             {state.kind === 'finished'
               ? state.stopped ? t('machineServices.state.stopped') : t('machineServices.command.finished', {
-                  seconds: (state.durationMs / 1000).toFixed(1),
+                  seconds: formatElapsedSecondsNumber(state.durationMs),
                   code: String(state.output.exitCode),
                 })
               : t('machineServices.command.running')}

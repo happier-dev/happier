@@ -599,6 +599,31 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     } finally { await live.retire(); }
   });
 
+  it('reaches the host on the kept connection after the calling process was busy for longer than an idle limit', async () => {
+    const registered: string[][] = [];
+    const retire = await registerLocalSessionRpcTarget({
+      sessionId: SESSION, credentialToken: OWNER, rpcCalls: false,
+      handleRequest: async () => ({}), cancelRequest: () => {},
+      readTrustedCaller: async () => { trusted.reads += 1; return trusted.birth; },
+      registerTranscriptSecrets: values => { registered.push([...values]); },
+    });
+    const send = (value: string) => registerLocalSessionTranscriptSecrets({ sessionId: SESSION, values: [value] });
+    try {
+      trusted.reads = 0;
+      await send('before the rest');
+      // The connection returns to the pool and its idle time starts.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      // From here on the next thing the event loop does is run the timers that are due.
+      await new Promise(resolve => setImmediate(resolve));
+      // No timer or socket event runs here, as on a computer under load. Node closes after 5 s plus 1 s.
+      const busyUntil = performance.now() + 6_500;
+      while (performance.now() < busyUntil) { /* busy */ }
+      await send('after the rest');
+      expect(registered).toEqual([['before the rest'], ['after the rest']]);
+      expect(trusted.reads).toBe(1);
+    } finally { await retire(); }
+  }, 30_000);
+
   it('a host adopted by another daemon refuses this process; the call is served through the server instead', async () => {
     const live = await host();
     const remote = createHost();
@@ -1026,7 +1051,11 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       serviceId: 'claude-subscription', profileId, sessionId, refusedCredential: { credentialRevision },
     });
     let oauth = 0;
-    vi.stubGlobal('fetch', vi.fn(async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (new URL(url).pathname.endsWith('/oauth/profile')) return Response.json({
+        account: { uuid: 'work', has_claude_max: true },
+        organization: { uuid: 'stand-in-organization', rate_limit_tier: 'max_5x' },
+      });
       oauth += 1;
       return Response.json({
         access_token: `stand-in-claude-access-${oauth}`, refresh_token: `stand-in-claude-refresh-${oauth}`, expires_in: 3600,
@@ -1121,7 +1150,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         cancelRequest: requestId => created.manager.cancelTransportRequest(requestId),
         readTrustedCaller: async () => trusted.birth,
         readLiveWork: async () => ({ session: 'settled', input: 'active' }),
-        keepStopReason: (...told) => { stopReasons.push(told); },
+        keepStopReason: (told) => { stopReasons.push(told); },
         registerTranscriptSecrets: bindToHostedSessionScope((values: readonly string[]) => {
           for (const value of values) registerSessionTranscriptSecret(value);
         }) });
@@ -1139,7 +1168,12 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       expect(await handOverLocalSessionStopReason({ ...stop, sessionId: 'sess-not-hosted', expectedHostPid: process.pid })).toBe(false);
       expect(await handOverLocalSessionStopReason({ sessionId: SESSION, stoppedByPerson: true, signal: stop.signal, expectedHostPid: process.pid })).toBe(true);
       expect(await handOverLocalSessionStopReason({ sessionId: SESSION, signal: stop.signal, expectedHostPid: process.pid })).toBe(false);
-      expect(stopReasons).toEqual([['machine_access_withdrawn', false], [null, true]]);
+      expect(await handOverLocalSessionStopReason({ sessionId: SESSION, endOpenRuns: true, signal: stop.signal, expectedHostPid: process.pid + 1 })).toBe(false);
+      expect(await handOverLocalSessionStopReason({ sessionId: SESSION, endOpenRuns: true, signal: stop.signal, expectedHostPid: process.pid })).toBe(true);
+      expect(await handOverLocalSessionStopReason({ sessionId: SESSION, hostStopping: true, signal: stop.signal, expectedHostPid: process.pid })).toBe(true);
+      expect(stopReasons).toEqual([
+        { lifecycleStateReason: 'machine_access_withdrawn' }, { stoppedByPerson: true }, { endOpenRuns: true }, { hostStopping: true },
+      ]);
       // Its ordinary Session RPC stays on the server admission.
       await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST);
       expect(relay.calls).toBe(1);

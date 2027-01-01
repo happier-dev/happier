@@ -17,7 +17,7 @@ import { hasPluginKeyboardPlacement } from '@/keyboard/pluginCommands';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
-import { PRESENTED_PLUGIN_SLICE_SECTIONS, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
+import { PRESENTED_PLUGIN_SLICE_SECTIONS, SESSION_COMMAND_PALETTE_PROJECTION_SECTIONS, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { readPluginAccountAvailability, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
@@ -173,7 +173,7 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         accountLifetime,
         machineId,
         serverId,
-        sections: PRESENTED_PLUGIN_SLICE_SECTIONS,
+        sections: SESSION_COMMAND_PALETTE_PROJECTION_SECTIONS,
         enabled: sessionDemanded && activeSessionId !== null && machineId !== null,
         load: sessionDemanded,
     });

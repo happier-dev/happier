@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { AutomationEventSourcesListInputV1Schema, type AutomationEventAdmitDefinitionSelectorV1, type AutomationEventCheckpointRetirementCandidateV1, type AutomationEventSourcesListInputV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
-import { AutomationEventStoredDefinitionProjectionV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, type AutomationEventStoredDefinitionsReadResultV1, type AutomationEventDeclarationReleaseV1 } from '@happier-dev/protocol/automations/event';
+import { readAutomationEventFilterPolicyV1, AutomationEventStoredDefinitionProjectionV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, type AutomationEventStoredDefinitionsReadResultV1, type AutomationEventDeclarationReleaseV1 } from '@happier-dev/protocol/automations/event';
 import { PluginWebhookInvocationReferenceV1Schema, type PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -330,16 +330,16 @@ function shouldRetireCheckpoint(params: Readonly<{
     if (trigger.deletedAt !== null || trigger.automation.deletedAt !== null) {
         return true;
     }
+    const disabled = !trigger.automation.enabled || !trigger.enabled;
+    // Pausing raises the trigger's own revision, so a disabled one is recognized without it.
     const identityMatches = trigger.automationId === candidate.automationId
-        && trigger.revision === candidate.triggerRevision
+        && (disabled || trigger.revision === candidate.triggerRevision)
         && trigger.kind === "pluginEvent"
         && trigger.eventPluginId === params.caller.pluginId
         && trigger.eventLocalId === candidate.eventRef.localId
         && trigger.sourceSelectorId === candidate.sourceSelectorId
         && trigger.sourceContractVersion === candidate.sourceContractVersion;
-    if (!identityMatches) return true;
-    if (!trigger.automation.enabled || !trigger.enabled) return false;
-    return false;
+    return !identityMatches;
 }
 
 async function classifyCheckpointRetirementsTx(params: Readonly<{
@@ -591,12 +591,13 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                 observationTransport: true,
                 webhookEndpointId: true,
                 observationStartsAt: true,
+                checkpointedPullStartsAt: true,
                 watcherMachineId: true,
                 watcherMachineInstallationId: true,
                 watcherPluginId: true,
                 watcherMaterializationId: true,
                 definitionEnvelope: true,
-                automation: { select: { templateCiphertext: true, templateVersion: true,
+                automation: { select: { templateCiphertext: true, templateVersion: true, workflowDefinitionId: true,
                     deploymentEnvironmentId: true, deploymentPreviewRole: true } },
             },
         });
@@ -650,6 +651,8 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             const contribution = contributions.get(row.eventLocalId);
             if (!contribution && skipMissingEvents) return [];
             if (!contribution || !contribution.payloadSchema) fail("event_contribution_not_current");
+            const eventRef = { pluginId: params.caller.pluginId, localId: row.eventLocalId };
+            const filterPolicy = readAutomationEventFilterPolicyV1(row.automation.workflowDefinitionId, eventRef);
             const selectedTransport = finitePreviewRead ? row.observationTransport : input.transport.kind;
             const observationTransport = selectedTransport === "checkpointedPull"
                 ? (() => {
@@ -660,6 +663,8 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                     ) fail("event_contribution_not_current");
                     return {
                         kind: "checkpointedPull" as const,
+                        ...(filterPolicy && row.checkpointedPullStartsAt !== null
+                            ? { observationStartsAt: row.checkpointedPullStartsAt.getTime() } : {}),
                         watcherMaterializationRef: {
                             pluginId: params.caller.pluginId,
                             machineId: row.watcherMachineId,
@@ -733,7 +738,8 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                 automationId: row.automationId,
                 triggerId: row.id,
                 triggerRevision: row.revision,
-                eventRef: { pluginId: params.caller.pluginId, localId: row.eventLocalId },
+                eventRef,
+                ...(filterPolicy ? { filterPolicy } : {}),
                 sourceSelectorId: row.sourceSelectorId,
                 sourceContractVersion: row.sourceContractVersion,
                 observationTransport,

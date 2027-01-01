@@ -3,10 +3,12 @@ import { View, type ViewStyle } from 'react-native';
 import { Button as PluginButton } from '@happier-dev/plugin-ui';
 import type { PluginUiMachineTarget, PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { SavedSecretChoiceListProps } from '@happier-dev/plugin-ui/components';
+import type { HostSessionStartMachine, HostSessionStartSetup } from '@happier-dev/plugin-ui/hostApi';
 
 import { DeploymentWorkbenchAccessObserver, DeploymentWorkbenchAccessSettings } from '@/components/projects/deployments/DeploymentWorkbenchAccess';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
+import { useSessionStartSetupReadiness } from '@/components/sessions/new/useSessionStartSetupReadiness';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { SavedSecretReferenceChoice } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -18,6 +20,7 @@ import { createNativeArtifactCoverPresenter } from '../hostedWeb/NativeArtifactC
 import { ChannelWake } from './ChannelWake';
 import { ChannelEmailConsent } from './ChannelEmailConsent';
 import { PluginInlineActionControl } from './MountedPluginActionControls';
+import { useMountedSessionStartReadiness } from './useMountedSessionStartReadiness';
 import {
     createPluginUiPrivatePresentationHost,
     type PluginUiPresentationBrand,
@@ -52,10 +55,12 @@ function PluginUiPrivateSavedSecretChoice(input: SavedSecretChoiceListProps & Re
  */
 export function createMountedPluginUiPresentationHost(
     brand: PluginUiPresentationBrand | undefined,
-    options?: PluginUiPrivatePresentationHostOptions,
+    options?: PluginUiPrivatePresentationHostOptions & Readonly<{ pageMachineId?: string | null }>,
 ) {
     const host = createPluginUiPrivatePresentationHost(brand, options);
     const automations = options?.automations;
+    const pageActionTarget = automations?.context?.externalActionTarget;
+    const pageMachineId = options?.pageMachineId ?? (pageActionTarget?.kind === 'machine' ? pageActionTarget.machineId : null);
     const actionControls = options?.actionControls;
     const lifetime = automations?.accountLifetime;
     return Object.freeze({
@@ -73,9 +78,16 @@ export function createMountedPluginUiPresentationHost(
             return <PluginUiPrivateSavedSecretChoice {...input} scope={automations?.accountLifetime?.scope ?? null} />;
         },
         useWaitingMachine(machine: PluginUiMachineTarget) {
-            const page = automations?.context?.externalActionTarget;
             return useWaitingMachine(automations?.accountLifetime?.scope.serverId ?? null,
-                machine !== 'page' ? machine : page?.kind === 'machine' ? page.machineId : null);
+                machine === 'page' ? pageMachineId : machine);
+        },
+        useSessionStartReadiness(machine: HostSessionStartMachine) {
+            return useMountedSessionStartReadiness(
+                machine !== null && machine !== 'page' ? machine.serverId : automations?.accountLifetime?.scope.serverId ?? null,
+                machine === 'page' ? pageMachineId : machine?.machineId ?? null);
+        },
+        useSessionStartSetupReadiness(setup: HostSessionStartSetup | null) {
+            return useSessionStartSetupReadiness(automations?.isCurrent() ? lifetime ?? null : null, setup);
         },
         ...(automations ? {
             databaseWorkbench: {
@@ -94,8 +106,8 @@ export function createMountedPluginUiPresentationHost(
             },
         } satisfies Pick<PluginUiPresentationHost, 'databaseWorkbench'> : {}),
         ...(actionControls ? {
-            renderActionControl: ({ control, presentation, reviewedInput }: Parameters<NonNullable<PluginUiPresentationHost['renderActionControl']>>[0]) =>
-                <PluginInlineActionControl controls={actionControls} control={control} presentation={presentation} reviewedInput={reviewedInput} />,
+            renderActionControl: ({ control, presentation, reviewedInput, size }: Parameters<NonNullable<PluginUiPresentationHost['renderActionControl']>>[0]) =>
+                <PluginInlineActionControl controls={actionControls} control={control} presentation={presentation} reviewedInput={reviewedInput} size={size} />,
         } : {}),
     });
 }

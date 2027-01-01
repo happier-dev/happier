@@ -14,6 +14,7 @@ export function projectTargetActionApprovalInput(input: unknown, secretInputPath
   isDeferredValue?: (value: JsonValue) => boolean): Readonly<{
   input: JsonValue;
   confidentialPaths: readonly string[];
+  isConfidential: (path: string) => boolean;
 }> | null {
   const parsed = StrictJsonValueSchema.safeParse(input);
   const parsedSecretPaths = z.safeParse(z.array(InputPathSchema), secretInputPaths);
@@ -52,5 +53,12 @@ export function projectTargetActionApprovalInput(input: unknown, secretInputPath
       }
     }
   }
-  return { input: redacted, confidentialPaths };
+  const isConfidential = (path: string) => {
+    const segments = path.split('.');
+    // A declaration is private even when the operand is absent. Otherwise its presence could select different copy.
+    return secretPaths.some(secret => segments.some((_, index) =>
+      matchesConfidentialInputPath(secret, segments.slice(0, index + 1))))
+      || confidentialPaths.some(concealed => !concealed || path === concealed || path.startsWith(`${concealed}.`));
+  };
+  return { input: redacted, confidentialPaths, isConfidential };
 }

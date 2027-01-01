@@ -734,6 +734,22 @@ settings. Their **External API & SDK** enablement and approval choice is
 enforced just like the corresponding setting for a built-in Action; installing
 an Action does not bypass an **Off** or **Ask first** decision.
 
+On a Home with a private Broker, a token can use the
+[saved credential](/security/api-tokens#let-a-token-use-a-saved-credential) chosen
+when it was created, with no computer of yours online. Pass `hosted: true` to send the
+Action and its input to the Home for this. Your Home can read that input and the result,
+also on an encrypted Account:
+
+```ts
+await happier.actions.execute(
+  'action.invoke',
+  { action: { pluginId: 'acme.reports', localId: 'weekly' }, input: { view: 'team' } },
+  { hosted: true },
+);
+```
+
+Only Actions whose plugin supports hosted execution run this way.
+
 With a limited grant, the API token must name the exact qualified id in
 `grant.actions.ids`. An unrestricted `actions: null` grant also grants contributed
 invocation, subject to Action settings and plugin grants. The daemon resolves
@@ -1011,8 +1027,8 @@ outcomes, not proof that the HTTP transport failed.
 An **Ask first** setting creates an approval request instead of running the
 Action. Raw clients receive that admitted approval result; the SDK surfaces it
 as `HappierActionError` with code `approval_required`. Complete the approval
-from a signed-in app or an approve-enabled token admitted for that request's
-target. An approve-enabled token may decide a request it started itself.
+from a signed-in app or an [approve-enabled token](/security/api-tokens) admitted
+for that request's target.
 
 Transport admission failures have a different shape and status:
 

@@ -84,7 +84,7 @@ describe('a built-in Action\u2019s encrypted Ask on another person\u2019s Machin
             const input = { artifactId, decision: 'approve', serverIdentityId, originServerId: serverIdentityId,
                 triggerConsent: { kind: 'test-consent' }, narrowedInput: { command: 'printf narrowed' } };
 
-            const carried = await carriedAskForeignCustodyInput(account, artifactId, input)(undefined);
+            const carried = await carriedAskForeignCustodyInput(account, artifactId, input, { actionId: request.actionId, input: request.actionArgs })(undefined);
 
             if (!keyOpens && asker === 'this Account') {
                 // Nothing is sent without the key: the person gets the App's typed refusal, not the other Machine's.

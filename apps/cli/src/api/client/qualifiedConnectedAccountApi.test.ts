@@ -90,6 +90,27 @@ describe("qualified Connected Account V4 API", () => {
         expect(getResponse).toHaveBeenCalledTimes(1);
     });
 
+    it('reads the qualified account profile when a newer Home adds fields to its list answer', async () => {
+        const profile = {
+            ref: { service, accountId: 'work' },
+            revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz',
+            status: 'connected',
+            authenticationModeId: 'oauth',
+            configurationReady: true,
+            configurationRevision: null,
+            scopes: [],
+        };
+        getResponse.mockResolvedValueOnce({ status: 200, data: {
+            service: { ...service, zzNewField: true },
+            accounts: [{ ...profile, zzNewField: true }],
+            zzNewField: true,
+        } });
+
+        await expect(listQualifiedConnectedAccountsV4({ token: 'fixture', service }))
+            .resolves.toEqual({ service, accounts: [profile] });
+    });
+
     it('attributes qualified-list reads through the existing request-purpose header', async () => {
         getResponse.mockResolvedValue({ status: 200, data: { service, accounts: [] } });
         await listQualifiedConnectedAccountsV4({ token: 'fixture', service });
@@ -751,8 +772,8 @@ describe("qualified Connected Account V4 API", () => {
             },
         };
         getResponse
-            .mockResolvedValueOnce({ status: 200, data: credential })
-            .mockResolvedValueOnce({ status: 200, data: configuration });
+            .mockResolvedValueOnce({ status: 200, data: { ...credential, zzNewField: true } })
+            .mockResolvedValueOnce({ status: 200, data: { ...configuration, zzNewField: true } });
         patchResponse.mockResolvedValue({
             status: 200,
             data: {

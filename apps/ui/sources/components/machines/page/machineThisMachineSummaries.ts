@@ -49,6 +49,11 @@ export function describeMachineAgentsTile(
     return { value: t('machineDetailPage.setupTiles.agentsReady', { count: ready }), signedOut };
 }
 
+/** The names of the sandboxes on this computer; one whose launch facts didn't arrive has no name to say. */
+export function describeMachineSandboxNames(sandboxes: readonly Readonly<{ launch?: Readonly<{ name: string }> }>[]): string | null {
+    return sandboxes.flatMap((sandbox) => sandbox.launch?.name ?? []).join(' · ') || null;
+}
+
 /** "Checked <time>" from the persisted last Doctor snapshot; a machine never checked has no summary. */
 export function describeMachineDoctorSummary(snapshot: Readonly<{ cachedAt: number }> | null): string | undefined {
     if (!snapshot) return undefined;

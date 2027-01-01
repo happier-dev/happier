@@ -148,7 +148,7 @@ export function triageNewSessionDraftSeedV1(
     const seed = {
         ...(agentId ? { agentId } : {}),
         ...(actionSeed?.profileId === undefined ? {} : { profileId: actionSeed.profileId }),
-        ...(actionSeed === undefined ? {} : { checkoutIntent: actionSeed.checkoutIntent }),
+        ...(actionSeed?.checkoutIntent === undefined ? {} : { checkoutIntent: actionSeed.checkoutIntent }),
         ...(directory ? { directory } : {}),
         ...(pinnedDirectory || resolved?.directoryIntent === undefined ? {} : { directoryIntent: resolved.directoryIntent }),
         ...(executionTarget === undefined ? {} : { executionTarget }),
@@ -210,6 +210,7 @@ export function projectTriageNewSessionDestinationV1(input: Readonly<{
      * prompt — is resolved there, never here.
      */
     profileId?: string;
+    fixCheckout?: 'unattended' | 'pressed';
     /** Initial source recommendation; an explicit settled choice takes precedence. */
     permissionMode?: ReturnType<typeof SessionServerStartSpawnDraftV1Schema.parse>['permissionMode'];
     /** Exact selected-PR facts, supplied only for the pull-request mode. */
@@ -250,6 +251,7 @@ export function projectTriageNewSessionDestinationV1(input: Readonly<{
     const spawn = {
         ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
         ...settledSpawn,
+        ...(input.fixCheckout ? { fixCheckout: input.fixCheckout } : {}),
         ...(settledSpawn.profileId === undefined && input.profileId !== undefined
             ? { profileId: input.profileId }
             : {}),

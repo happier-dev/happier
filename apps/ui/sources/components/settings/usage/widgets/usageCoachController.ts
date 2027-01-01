@@ -1,7 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_COACH_DISMISS_ACTION_ID, USAGE_COACH_SNOOZE_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import {
-  ActionApprovalRequestCreatedResultSchema,
   type ActionApprovalRequestCreatedResult,
   type ActionExecuteFailure,
   type ActionExecuteResult,
@@ -201,7 +201,7 @@ export function createUsageCoachController(
       if (!current()) return failure('action_account_scope_changed');
       if (!operations.has(controller)) return failure('cancelled');
       if (!result.ok) return fail(result);
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(
         result.result,
       );
       if (approval.success) {

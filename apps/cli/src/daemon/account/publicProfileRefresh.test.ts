@@ -21,8 +21,8 @@ describe('native Account public-profile refresh participant', () => {
     vi.useRealTimers();
   });
 
-  async function fixture() {
-    const account = await createNativePublicProfileRefreshFixture();
+  async function fixture(additiveOwnerAnswer = false) {
+    const account = await createNativePublicProfileRefreshFixture({ additiveOwnerAnswer });
     fixtures.push(account);
     let online = true;
     const lifetime = new AbortController();
@@ -38,8 +38,8 @@ describe('native Account public-profile refresh participant', () => {
     return { ...account, scheduler, start, lifetime, setOnline: (value: boolean) => { online = value; } };
   }
 
-  it('refreshes due published facts at startup and daily through the real Usage builder and snapshot HTTP owner', async () => {
-    const f = await fixture();
+  it.each([false, true])('refreshes published facts at startup and daily (additive owner answer: %s)', async (additiveOwnerAnswer) => {
+    const f = await fixture(additiveOwnerAnswer);
     f.setSettings({ v: 1, actions: { 'account.public_profile.get': { enabled: false } } });
     const before = f.readOwner();
     f.start();

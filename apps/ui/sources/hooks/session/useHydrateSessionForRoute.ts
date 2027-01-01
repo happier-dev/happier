@@ -155,11 +155,17 @@ function useSessionHydration(
     }));
     // A reading that settles where it already is (an empty request, a Session already available) keeps
     // its record, so every reader (each Inbox approval row reads its requester here) renders once.
-    const routeStateRecordRef = React.useRef(routeStateRecord);
-    routeStateRecordRef.current = routeStateRecord;
-    const publishRouteState = React.useCallback((next: SessionRouteHydrationStateRecord) => setRouteStateRecord(
-        (current) => current.routeKey === next.routeKey && areSnapshotProjectionsEquivalent(current.state, next.state) ? current : next,
-    ), []);
+    //
+    // It also keeps an available record while the Session is only read again. A waking agent starts a turn and
+    // moves the metadata, so an already-shown Session is briefly behind its observed documents: that is
+    // revalidation, and the route keeps showing the Session whether the read is under way, waits or is retried.
+    // Only an asked-for refresh or a settled absence takes it away.
+    const publishRouteState = React.useCallback((next: SessionRouteHydrationStateRecord) => setRouteStateRecord((current) => {
+        if (current.routeKey !== next.routeKey) return next;
+        const onlyReadAgain = next.state.kind === 'retrying' || (next.state.kind === 'loading' && next.state.reason !== 'refreshing');
+        return (current.state.kind === 'available' && onlyReadAgain)
+            || areSnapshotProjectionsEquivalent(current.state, next.state) ? current : next;
+    }), []);
     const retryCurrent = React.useRef<Readonly<{ routeKey: string; invoke(): void }> | null>(null);
     const retry = React.useCallback(() => {
         if (retryCurrent.current?.routeKey === routeKey) retryCurrent.current.invoke();
@@ -179,20 +185,12 @@ function useSessionHydration(
 
             const needsTurnsProjection = demand === 'turns' && hydrationSnapshot === 'turns-needed';
             const alreadyAvailable = !forceRefresh && hasHydratedSession && !needsTurnsProjection;
-            // An update can leave an already-shown Session briefly behind its observed documents (an owner
-            // view still at the previous metadata revision). Re-reading it is revalidation, not loading:
-            // the route keeps showing the Session, so its surface is not redrawn through `loading` and back.
-            const revalidatingAvailable = !forceRefresh && !needsTurnsProjection
-                && routeStateRecordRef.current.routeKey === routeKey
-                && routeStateRecordRef.current.state.kind === 'available';
-            if (alreadyAvailable) {
-                publishRouteState({ routeKey, state: createAvailableState(normalizedSessionId, routeServerId) });
-            } else if (!revalidatingAvailable) {
-                publishRouteState({
-                    routeKey,
-                    state: createLoadingState(normalizedSessionId, routeServerId, forceRefresh ? 'refreshing' : 'store-miss'),
-                });
-            }
+            publishRouteState({
+                routeKey,
+                state: !forceRefresh && hasHydratedSession
+                    ? createAvailableState(normalizedSessionId, routeServerId)
+                    : createLoadingState(normalizedSessionId, routeServerId, forceRefresh ? 'refreshing' : 'store-miss'),
+            });
 
             const attemptHydration = (refresh = forceRefresh) => {
                 if (canceled || pending) return;

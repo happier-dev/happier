@@ -1,5 +1,7 @@
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
-import { projectActionExecuteFailure, type ActionExecuteResult } from '../../actionExecutionResult.js';
+import { projectActionExecuteFailure, type ActionExecuteFailure, type ActionExecuteResult } from '../../actionExecutionResult.js';
+import { readMachineAvailabilityDiagnosticV1 } from '../../../machines/machineAccessV1.js';
+import type { ActionHomeEquivalence } from '../coreInvocation.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { completeActionResult } from '../resultProjection.js';
 import { resolveActionSessionAddress, resolveActionSessionTargets } from '../sessionTargets.js';
@@ -8,15 +10,27 @@ import { runSessionInputHandoffV1, resolveSessionInputHandoffSelectionV1,
   type SessionInputHandoffEffectV1 } from '../../../sessions/messages/runSessionInputHandoffV1.js';
 import type { SessionInputHandoffInputV1 } from '../../../sessions/messages/sessionInputHandoffV1.js';
 import type { ActionSessionAddressV1 } from '../../sessionAddressV1.js';
+import { createConfirmedSessionSendClaimV1, isPresentUserHostInvocation } from '../../invocationAuthority.js';
 
 /** Host-only handoff intent for the ordinary Send child. */
 export const sessionInputEnqueue = Symbol('sessionInputEnqueue');
+
+/** A handoff can carry an exact pre-effect refusal in its existing Action failure arm. */
+export function isSessionInputHandoffOfflineRefusal(
+  context: ActionExecutorContext | undefined,
+  failure: Pick<ActionExecuteFailure, 'errorCode' | 'details'>,
+): boolean {
+  return context !== undefined && sessionInputEnqueue in context && context[sessionInputEnqueue] === 'handoff'
+    && failure.errorCode === 'target_unavailable'
+    && readMachineAvailabilityDiagnosticV1(failure.details)?.reason === 'machine_offline';
+}
 
 /** The Session owner orchestrates ordinary child Actions; it never inherits their consent. */
 export async function executeSessionInputHandoffV1(args: Readonly<{
   input: SessionInputHandoffInputV1;
   context: ActionExecutorContext;
   deps: ActionExecutorDeps;
+  sameHome: ActionHomeEquivalence;
   executeChild(actionId: ActionId, input: unknown, context: ActionExecutorContext): Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult> {
   const { input, context, deps } = args;
@@ -50,10 +64,22 @@ export async function executeSessionInputHandoffV1(args: Readonly<{
   };
   return completeActionResult(await runSessionInputHandoffV1(input, {
     send: ({ session, input: content, idempotencyKey }) => {
-      const sendContext = { ...childContext, serverId: session.serverId, [sessionInputEnqueue]: true };
+      let sendContext = { ...childContext, serverId: session.serverId, [sessionInputEnqueue]: 'handoff' as const };
+      const replay = context.approvedActionReplay;
+      const pluginCaller = replay?.origin?.caller;
+      if (resolvedSession && content.attachments?.length && replay?.personDecision
+        && pluginCaller?.kind === 'plugin' && isPresentUserHostInvocation(context)) {
+        // The person reviewed the handoff input, which must name one exact Session and Home.
+        const claim = createConfirmedSessionSendClaimV1(resolvedSession, args.sameHome);
+        const presentUserSessionSend = claim(SESSION_INPUT_HANDOFF_ACTION_ID_V1, input, undefined);
+        if (presentUserSessionSend) {
+          sendContext = { ...sendContext, actionCaller: pluginCaller, authority: 'account_automation',
+            surface: 'plugin', presentUserSessionSend };
+        }
+      }
       return child(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
         sessionId: session.sessionId, message: content.text,
-        ...(context.actionCaller?.kind === 'plugin' ? { idempotencyKey } : {}),
+        ...(sendContext.actionCaller?.kind === 'plugin' ? { idempotencyKey } : {}),
         ...(content.attachments?.length ? { attachments: content.attachments } : {}),
         ...(content.forgeEvidence ? { forgeEvidence: content.forgeEvidence } : {}),
       }, sendContext);

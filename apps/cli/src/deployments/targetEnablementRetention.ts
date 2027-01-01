@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { ActionExecuteFailureSchema, ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
@@ -62,7 +63,7 @@ export async function prepareDeploymentTargetEnablementRetention(
                 if (!result.ok) return result;
                 // A child Ask is not an applied allocation edit. Keep its public
                 // approval result instead of silently enabling the target.
-                if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return result;
+                if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return result;
             }
             return prepared?.executeAdmittedAction
                 ? prepared.executeAdmittedAction(execution) : execution.execute(execution.context);

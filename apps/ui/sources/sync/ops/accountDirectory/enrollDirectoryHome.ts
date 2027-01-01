@@ -1,9 +1,9 @@
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { verifyAccountServiceHomeAssertionRequest, type AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import type { OpenedAccountDirectoryHomeEntryV1 as AccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
-import { continueHomeLoginEnrollment, type HomeLoginContinuationResult } from './homeLoginApproval';
+import { continueHomeLoginEnrollment, type HomeLoginContinuationResult, type PrepareEnrolledHomeCredential } from './homeLoginApproval';
 import type { AccountPostAuthInput, AccountPostAuthResult } from './completeAccountServicePostAuth';
 import { Platform } from 'react-native';
 import { resolveServerProfileForPortableIdentity, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
@@ -135,6 +135,7 @@ export async function enrollDirectoryHome(
     options: Readonly<{
         home: AccountDirectoryHomeEntryV1;
         shouldCancel: () => boolean;
+        prepareCredential?: PrepareEnrolledHomeCredential;
         complete: CompleteEnrollment;
         /** Completion after custody has transferred to the service-scoped pending owner. */
         completeRetained: CompleteEnrollment;
@@ -156,7 +157,7 @@ export async function enrollDirectoryHome(
     await cancelPendingDirectoryHomeEnrollmentOwned({ invalidateActiveAttempt: false });
     if (options.shouldCancel() || !attemptCredentialCustodyIsCurrent()) return { kind: 'cancelled' };
     try {
-        const keyPair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), getRandomBytes);
+        const keyPair = await createHomeEnrollmentTokenRecipient(getRandomBytes);
         if (options.shouldCancel() || !attemptCredentialCustodyIsCurrent()) return { kind: 'cancelled' };
         const clientBoxPublicKeyBase64 = encodeBase64(keyPair.publicKey, 'base64');
         const assertion = await session.requestLoginAssertion(options.home.homeServerIdentityId, clientBoxPublicKeyBase64);
@@ -170,6 +171,7 @@ export async function enrollDirectoryHome(
         const result = await continueHomeLoginEnrollment({
             home: options.home, clientSecretKey: keyPair.secretKey, assertion,
             shouldCancel: options.shouldCancel,
+            prepareCredential: options.prepareCredential,
             credentialCustodyIsCurrent: attemptCredentialCustodyIsCurrent,
         });
         if (isResumable(result)) {

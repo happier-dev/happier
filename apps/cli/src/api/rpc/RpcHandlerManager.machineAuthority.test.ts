@@ -1,3 +1,4 @@
+import { signExternalActionMachineRpcRequestV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
 import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -21,8 +22,8 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol';
 import {
-  createDeploymentChildExecutionProofV1, decodeDeploymentChildExecutionV1, signExternalActionMachineRpcRequestV1,
-  verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1,
+  createDeploymentChildExecutionProofV1,
+  decodeDeploymentChildExecutionV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -392,7 +393,7 @@ it.each(['account', 'terminal'] as const)('admits only the closed finite archive
       installationId: 'holder-install', role: 'use' as const, encryptionMode: 'plain' as const },
     workspaceSyncSourceExecution: { method, requestId: 'download-request', params, externalActionExecution: { v: 1 as const,
       authorization: root, effectActionId: 'daemon.filesystem.download' as const, target: root.binding.target,
-      installationId: 'receiver-install', machineSignature: 'a'.repeat(86), deploymentChildExecution: proof } } };
+      installationId: 'receiver-install', machineSignature: 'a'.repeat(4412), deploymentChildExecution: proof } } };
   expect(await rpc.handleRequest(request)).toMatchObject({ rootAccount: 'bob', actorAccount: 'receiver-ann', current: true });
   current = false;
   expect(await rpc.handleRequest(request)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
@@ -428,7 +429,7 @@ it('admits the receiver archive download whose parent proof still carries the re
       installationId: 'holder-install', role: 'use' as const, encryptionMode: 'plain' as const },
     workspaceSyncSourceExecution: { method, requestId: 'download-request', params, externalActionExecution: { v: 1 as const,
       authorization: root, effectActionId: 'daemon.filesystem.download' as const, target: root.binding.target,
-      installationId: 'receiver-install', machineSignature: 'a'.repeat(86), deploymentChildExecution: proof } } };
+      installationId: 'receiver-install', machineSignature: 'a'.repeat(4412), deploymentChildExecution: proof } } };
   expect(await rpc.handleRequest(request)).toMatchObject({ rootAccount: root.binding.accountId });
   // The same sealed parent proof admits no other root, binding, receiver or Account.
   const attempt = async (presented: typeof root, installationId = 'receiver-install') => await rpc.handleRequest({
@@ -641,7 +642,7 @@ it('admits a Backup receiver Setup child only on the Manage receiver its root re
     return { method, requestId: 'receiver-plan', params, originalActionEnvelope: envelope,
       workspaceSyncSourceExecution: { method, requestId: 'receiver-plan', params, originalActionEnvelope: envelope,
         externalActionExecution: { v: 1 as const, authorization: root, effectActionId: 'machines.setup.plan', target,
-          installationId: 'source-installation', reviewedChild: child, machineSignature: 'A'.repeat(86) } },
+          installationId: 'source-installation', reviewedChild: child, machineSignature: 'A'.repeat(4412) } },
       callerInputAuthorization: root, callerAuthority: 'account_automation' as const,
       machineAdmission: { actorAccountId: 'person', custodianAccountId: 'bob', machineId,
         installationId: `${machineId}-installation`, role, encryptionMode: 'plain' as const } };
@@ -660,7 +661,7 @@ it('admits a Backup receiver Setup child only on the Manage receiver its root re
     holderMachineId: 'receiver', holderInstallationId: installed.installationId });
   const setup = request('receiver');
   const params = StrictJsonValueSchema.parse(await socketRpcCodec.encodeParams(createWorkspaceSyncTargetContent({ method: setup.method, routing: image,
-    destination: { machineId: 'receiver', installationId: installed.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(installed.publicKey, 'base64url') }) }),
+    destination: { machineId: 'receiver', installationId: installed.installationId }, recipient: installationRecipientFixture(installed) }),
   plan('receiver'), { method: setup.method, callId: '72'.repeat(16) }));
   expect(await receiver('receiver').handleRequest({ ...setup, params, workspaceSyncSourceExecution: {
     ...setup.workspaceSyncSourceExecution, params, externalActionExecution: {

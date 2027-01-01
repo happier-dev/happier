@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useActiveServerAccountScope, useIsDataReady, useSetting } from '@/sync/domains/state/storage';
+import { storage, useActiveServerAccountScope, useIsDataReady, useSetting } from '@/sync/domains/state/storage';
 import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -9,6 +9,7 @@ import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountE
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { createAccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
 import { subscribeKvPrefixChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS, scheduleDebouncedPendingSettingsFlush } from '@/sync/engine/pending/pendingSettings';
 import { InvalidateSync } from '@/utils/sessions/sync';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -117,6 +118,18 @@ export function useWorkspaceTabSync(input: Readonly<{
             credentials, isCurrent: shouldContinue, accountEncryptionObservation });
         const normalizeRecord = (record: SharedWorkspaceTabs) => normalizeWorkspaceSingletonTabs(record, latest.current.catalog,
             latest.current.local.getState().tabs);
+        let refreshRequest: object | null = {};
+        let pendingRefreshVersion: number | null = null;
+        const publish = (value: WorkspaceTabsSyncSnapshot) => {
+            if (!shouldContinue()) return;
+            // Once the Home read is current, controller pending only means local edits await upload.
+            const caughtUp = value.record !== null && storage.getState().socketStatus === 'connected'
+                && refreshRequest === null && pendingRefreshVersion === null;
+            const status = value.status === 'unavailable' ? value.status : (caughtUp ? 'synced' : 'pending');
+            setPublished(previous => previous.isCurrent === shouldContinue
+                && previous.snapshot.record === value.record && previous.snapshot.status === status
+                ? previous : { binding, credentials, snapshot: { record: value.record, status }, isCurrent: shouldContinue });
+        };
         const controller = createWorkspaceTabsSync({
             transport: createAccountKvJsonTransport({
                 credentials, request, key: 'workspace:tabs:v1', shouldContinue,
@@ -129,24 +142,40 @@ export function useWorkspaceTabSync(input: Readonly<{
             shouldContinue, normalizeRecord,
             destinationIdentity: target => workspaceRestoredResourceKey(target, scope)
                 ?? workspaceDestinationAdmissionIdentity(target, latest.current.catalog),
-            findRestoreAlias: record => {
+            findRestoreAliases: record => {
                 const { initialTab, local, catalog } = latest.current;
-                if (!initialTab) return undefined;
                 const state = local.getState();
-                const current = readWorkspaceColdPreview(state, initialTab.target, initialTab.id, catalog, scope);
-                if (!current || record.tabsById[current.id]) return undefined;
-                const restored = findWorkspaceRestoredTab(current.target,
-                    record.order.map(id => record.tabsById[id]), catalog, scope);
-                return restored && !state.tabs[restored.id] ? { id: current.id, restoredId: restored.id } : undefined;
+                const focused = state.tabs[state.groups[state.focusedGroupId].activeTabId];
+                // An ordinary Session open can mount a preview before the shared slot arrives.
+                const focusedPreview = focused.preview && focused.target.kind === 'session' ? focused
+                    : initialTab && readWorkspaceColdPreview(state, initialTab.target, initialTab.id, catalog, scope);
+                const available = record.order.filter(id => !Object.hasOwn(state.tabs, id));
+                const byResource = new Map<string, string>();
+                for (const id of available) {
+                    const key = workspaceRestoredResourceKey(record.tabsById[id].target, scope);
+                    if (key !== null && !byResource.has(key)) byResource.set(key, id);
+                }
+                const aliases: { id: string; restoredId: string }[] = [];
+                for (const tab of [focused, ...Object.values(state.tabs).filter(tab => tab.id !== focused.id)]) {
+                    if (Object.hasOwn(record.tabsById, tab.id)) continue;
+                    const key = workspaceRestoredResourceKey(tab.target, scope);
+                    const restoredId = tab.preview
+                        ? tab === focusedPreview
+                            ? findWorkspaceRestoredTab(tab.target, available.map(id => record.tabsById[id]), catalog, scope)?.id
+                            : undefined
+                        : key === null ? undefined : byResource.get(key);
+                    if (restoredId === undefined) continue;
+                    aliases.push({ id: tab.id, restoredId });
+                    if (key !== null) byResource.delete(key);
+                }
+                return aliases;
             },
             getLocalRecord: () => projectWorkspaceSharedTabs(latest.current.local.getState()),
             onRecord: (_record, localRecord) => {
                 if (!shouldContinue()) return;
                 latest.current.local.applySharedRecord(localRecord);
             },
-            onStatus: value => {
-                if (shouldContinue()) setPublished({ binding, credentials, snapshot: value, isCurrent: shouldContinue });
-            },
+            onStatus: publish,
             enroll: () => {
                 const local = projectWorkspaceSharedTabs(latest.current.local.getState());
                 return enrollmentIntents(local);
@@ -157,22 +186,28 @@ export function useWorkspaceTabSync(input: Readonly<{
             controller.enqueue(enrollmentIntents(local));
             deliberateEnrollment.current = false;
         }
-        let refreshRequested = true;
-        let pendingRefreshVersion: number | null = null;
         const sharedSync = new InvalidateSync(async () => {
             if (!shouldContinue()) return;
-            const needsRefresh = refreshRequested
-                || (pendingRefreshVersion !== null && pendingRefreshVersion > controller.getVersion());
-            pendingRefreshVersion = null;
-            if (needsRefresh) {
-                refreshRequested = false;
-                try { await controller.refresh(); } catch (error) { refreshRequested = true; throw error; }
+            const request = refreshRequest;
+            const pushedVersion = pendingRefreshVersion;
+            if (request !== null || (pushedVersion !== null && pushedVersion > controller.getVersion())) {
+                try { await controller.refresh(); }
+                catch (error) { refreshRequest ??= {}; throw error; }
+                if (refreshRequest === request) refreshRequest = null;
             }
+            // A successful absence read satisfies its wake even without a returned version.
+            if (pendingRefreshVersion === pushedVersion) pendingRefreshVersion = null;
+            publish(controller.getSnapshot());
             await controller.flush();
         });
         let timer: ReturnType<typeof setTimeout> | null = null;
         let dirty = false;
-        const refresh = () => { if (shouldContinue()) { refreshRequested = true; sharedSync.invalidate(); } };
+        const refresh = () => {
+            if (!shouldContinue()) return;
+            refreshRequest = {};
+            publish(controller.getSnapshot());
+            sharedSync.invalidate();
+        };
         const mounted: Runtime = { retainTabAlias: (id, restoredId) => {
             if (shouldContinue()) controller.retainTabAlias(id, restoredId);
         }, reconcileLocal: () => {
@@ -190,9 +225,24 @@ export function useWorkspaceTabSync(input: Readonly<{
                 delayMs: ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS });
         } };
         runtime.current = mounted;
-        // Socket pushes and the changes catch-up (a write made while away or reconnecting) both arrive
-        // here, so a reconnect that changed nothing reads nothing. Ignore self-write echoes already
-        // committed at or below the controller's observed CAS version (including pushes arriving before HTTP 200).
+        const unsubscribeSocket = storage.subscribe((next, previous) => {
+            if (!shouldContinue() || next.socketStatus === previous.socketStatus) return;
+            if (next.socketStatus === 'connected') {
+                const requestAtConnect = refreshRequest;
+                // An established reconnect publishes its scoped wake during the same socket callback.
+                queueMicrotask(() => {
+                    if (refreshRequest === requestAtConnect && storage.getState().socketStatus === 'connected') refresh();
+                });
+            } else if (previous.socketStatus === 'connected') {
+                refreshRequest = {};
+                publish(controller.getSnapshot());
+            }
+        }, { socketStatus: true });
+        const unsubscribeReconnect = subscribeHomeAccountChange(event => {
+            if (event.source === 'connected') refresh();
+        }, { serverIds: [scope.serverId], reconnect: 'refresh' });
+        // Ignore self-write echoes already committed at or below the controller's
+        // observed CAS version, including pushes arriving before HTTP 200.
         const unsubscribeKv = subscribeKvPrefixChanges('workspace:', changes => {
             if (!shouldContinue()) return;
             let forceRefresh = false;
@@ -211,6 +261,7 @@ export function useWorkspaceTabSync(input: Readonly<{
             }
             if (maxVersion !== null && maxVersion > controller.getVersion()) {
                 pendingRefreshVersion = pendingRefreshVersion === null ? maxVersion : Math.max(pendingRefreshVersion, maxVersion);
+                publish(controller.getSnapshot());
                 sharedSync.invalidate();
             }
         }, { credentials, shouldContinue });
@@ -220,7 +271,7 @@ export function useWorkspaceTabSync(input: Readonly<{
             if (runtime.current === mounted) runtime.current = null;
             if (timer) clearTimeout(timer);
             sharedSync.stop(); controller.stop();
-            unsubscribeKv();
+            unsubscribeKv(); unsubscribeSocket(); unsubscribeReconnect();
         };
     }, [binding, carrier, certificateEndpoint, credentials]);
 

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/runtime';
+import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { describeEngine } from './engineContract';
 import { openSession, startRun } from './host';
 import { withPiEngine } from './pi';
@@ -53,6 +54,128 @@ it('fails a Workflow step when Pi thinks without answering', () => withPiEngine(
     expect(outcome).not.toHaveProperty('result');
   } finally { await run.dispose(); }
 }));
+
+describe.each(['Session', 'kept Run'] as const)('Pi tool selection in a %s', surface => {
+  it.each([
+    ['read-only', 'default'],
+    ['read-only', 'yolo'],
+    ['plan', 'default'],
+    ['plan', 'yolo'],
+  ] as const)('restores tools after switching from %s to %s', (restricted, restored) => withPiEngine(async engine => {
+    const session = surface === 'Session' ? await openSession(engine, 'First message') : undefined;
+    const run = surface === 'kept Run' ? await startRun(engine, 'First message', { permissionMode: 'yolo' }) : undefined;
+    const conversation = (session ?? run)!;
+    const finish = async (count: number) => {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(count), { timeout: 15_000 });
+      await engine.vendor.say('Done.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    };
+    const send = async (text: string, permission: typeof restricted | typeof restored) => {
+      if (session) {
+        await session.choosePermission(permission);
+        await session.send(text, permission);
+      } else {
+        expect(await run!.sendAppRun(text, undefined, undefined, {
+          kind: 'admittedSessionInputV1', admittedPermissionCeiling: executionRunPermissionIntentV1(permission),
+        })).toMatchObject({ ok: true });
+      }
+    };
+    try {
+      await finish(1);
+      await send('Restricted turn', restricted);
+      await finish(2);
+      await send('Turn after lifting the restriction', restored);
+      await finish(3);
+      expect(engine.vendor.prompts.map(prompt => prompt.conversation)).toEqual(
+        Array<string>(3).fill(engine.vendor.prompts[0]!.conversation),
+      );
+      const builtinTools = new Set(['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']);
+      expect(engine.vendor.modelToolLists.map(tools => tools.filter(name => builtinTools.has(name)))).toEqual([
+        ['read', 'bash', 'edit', 'write'],
+        ['read', 'grep', 'find', 'ls'],
+        ['read', 'bash', 'edit', 'write'],
+      ]);
+    } finally { await conversation.dispose(); }
+  }, false, undefined, true));
+});
+
+it('keeps Pi read only for a workspace-restricted Run after a full access input', () => withPiEngine(async engine => {
+  const run = await startRun({ ...engine, workspaceWrites: 'deny' }, 'First message', { permissionMode: 'yolo' });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    await engine.vendor.say('Done.');
+    await engine.vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    expect(await run.sendAppRun('Full access input', undefined, undefined, {
+      kind: 'admittedSessionInputV1', admittedPermissionCeiling: executionRunPermissionIntentV1('yolo'),
+    })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
+    expect(engine.vendor.modelToolLists[1]).toEqual(expect.arrayContaining(['read', 'grep', 'find', 'ls']));
+    for (const tool of ['bash', 'edit', 'write']) expect(engine.vendor.modelToolLists[1]).not.toContain(tool);
+    await engine.vendor.say('Done.');
+    await engine.vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await run.dispose(); }
+}, false, undefined, true));
+
+it('refuses to lift Plan through an input steered into an active Pi Run turn', () => withPiEngine(async engine => {
+  const run = await startRun(engine, 'First message', { permissionMode: 'plan' });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    expect(engine.vendor.modelToolLists[0]).not.toContain('write');
+    const result = await run.sendAppRun('Try to write now', undefined, { delivery: 'steer', localInputId: 'steer-with-full-access' }, {
+      kind: 'admittedSessionInputV1', admittedPermissionCeiling: executionRunPermissionIntentV1('yolo'),
+    });
+    expect(result).toMatchObject({ ok: false });
+    expect(engine.vendor.steers).toHaveLength(0);
+    await engine.vendor.say('Done.');
+    await engine.vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await run.dispose(); }
+}, false, undefined, true));
+
+it.each([
+  { version: '1.0.0', runsStartHook: false },
+  { version: '1.2.0', runsStartHook: true },
+])('enforces a narrowed Run policy for native extension commands on Pi $version', native => withPiEngine(async engine => {
+  const { vendor } = engine;
+  const run = await startRun(engine, 'Full access input', { permissionMode: 'yolo' });
+  const finish = async (count: number) => {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(count), { timeout: 15_000 });
+    await vendor.say('Done.');
+    await vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 15_000 });
+  };
+  const sendRestricted = (text: string) => run.sendAppRun(text, undefined, undefined, {
+    kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only',
+  });
+  try {
+    await finish(1);
+    expect(vendor.modelToolLists[0]).toContain('write');
+    const result = await sendRestricted('/review draft.txt');
+    if (native.runsStartHook) {
+      expect(result).toMatchObject({ ok: true });
+      await finish(2);
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'pi_permission_change_requires_restart' });
+      expect(vendor.prompts).toHaveLength(1);
+      vendor.refuseNextMessage!('Pi refused this input before starting');
+      expect(await sendRestricted('Ordinary input that Pi declines')).toMatchObject({ ok: false });
+      expect(await sendRestricted('/review after a refused input')).toMatchObject({
+        ok: false, errorCode: 'pi_permission_change_requires_restart',
+      });
+      expect(vendor.prompts).toHaveLength(1);
+      expect(await sendRestricted('/unregistered ordinary text')).toMatchObject({ ok: true });
+      await finish(2);
+    }
+    expect(vendor.modelToolLists[1]).not.toContain('write');
+    expect(await sendRestricted('/review already restricted')).toMatchObject({ ok: true });
+    await finish(3);
+    expect(vendor.modelToolLists[2]).not.toContain('write');
+  } finally { await run.dispose(); }
+}, false, undefined, true, { name: 'review', ...native }));
 
 it('keeps the first Pi extension notice and model discovery while the version probe is pending', () => {
   const version = Promise.withResolvers<void>();

@@ -1,6 +1,8 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import type { ScopedWorkProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { matchesAccountKeyProofV1, verifyScopedWorkProofsV1, type ScopedWorkProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createAccountKeyProofRequiredFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -83,6 +85,27 @@ type ScopedWorkIngress = Pick<RpcHandlerContext, 'callerInputAuthorization' | 'm
 
 type ClaimedWorkflowWorkProof = Readonly<{ key: string | undefined }>;
 export type DetachedWorkProof = ScopedWorkProofV1 | ClaimedWorkflowWorkProof;
+
+export function matchesScopedWorkProof(
+    key: string, proof: DetachedWorkProof | null, checkedKeys?: Map<string, boolean>,
+): boolean {
+    if (!proof) return false;
+    if ('key' in proof) return proof.key !== undefined && matchesAccountKeyProofV1(proof.key, key);
+    const checked = checkedKeys?.get(key);
+    if (checked !== undefined) return checked;
+    const bytes = decodeBase64(key);
+    try {
+        const match = verifyScopedWorkProofsV1({ ...proof, key: bytes });
+        checkedKeys?.set(key, match);
+        return match;
+    } finally {
+        bytes.fill(0);
+    }
+}
+
+export function createRunSignInRequiredFailure() {
+    return { ...createAccountKeyProofRequiredFailure(), error: "This Run needs your own sign-in." };
+}
 
 export function readClaimedWorkflowWorkProof(context?: ScopedWorkIngress): ClaimedWorkflowWorkProof | undefined {
     const runId = context?.localActionContext?.executionRunWorkflowRunId ?? context?.executionRunWorkflowRunId;

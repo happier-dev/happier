@@ -33,7 +33,7 @@ async function deploy(input: DeployInput, ctx: VercelAccountIo) {
   return result(await deployVercelCommit({ providerIdentity: input.providerIdentity,
     providerEnvironment: input.providerEnvironment,
     ...(input.repositoryAccess ? { repositoryAccess: input.repositoryAccess } : {}),
-    ...input.preparedNative, environmentId: input.environmentId, sourceIntent: input.sourceIntent,
+    ...input.preparedNative, environmentId: input.environmentId, sourceIntent: input.sourceIntent, actionOperationId: input.actionOperationId,
     ...(input.providerDeploymentId === undefined ? {} : { providerDeploymentId: input.providerDeploymentId }) }, io));
 }
 export const lifecycleActions = {

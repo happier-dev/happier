@@ -11,7 +11,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createHappierMcpServer } from './createHappierMcpServer';
 import { createSessionDaemonAuthorityFixture } from './runtime/sessionDaemonAuthority.testkit';
@@ -57,7 +57,7 @@ describe('createHappierMcpServer goal parity', () => {
   function admitAccountSettings(token: string) {
     const settings = accountSettingsParse({});
     setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1,
         record: PromptLibraryRecordV1Schema.parse({ key: 'role-overrides', value: { v: 1, overrides: {} } }),
       }], tombstones: [], diagnostics: [] },

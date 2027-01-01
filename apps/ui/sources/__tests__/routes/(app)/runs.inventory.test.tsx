@@ -122,3 +122,26 @@ it('reads a retained Runs destination scope instead of another browser destinati
     });
     expect(getRun).toHaveBeenCalledWith(machine.id, 'run-a', 'https://runs-retained.test');
 });
+
+it('opens a Run that belongs to no Session in the Inbox pane as its own page does', async () => {
+    getRun.mockClear();
+    const profileId = await homes.addHome({ name: 'Inbox', serverIdentityId: 'srv_runs_inbox',
+        serverUrl: 'https://runs-inbox.test', accountId: 'runs-account', currentAccount: true });
+    const machine = createMachineFixture({ activeAt: Date.now() });
+    storage.setState({ isDataReady: true, machines: { [machine.id]: machine }, machineListByServerId: {},
+        machineListStatusByServerId: {}, profile: { ...initial.profile, id: 'runs-account' } });
+    await connectInventory(profileId, machine);
+    const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
+    // Expo's module loader is the boundary; the pane, the catalog and the Run view are the product's own.
+    const runs = await import('@/app/(app)/runs');
+    registerWorkspaceRouteContext(Object.assign((key: string) => key === './(app)/runs.tsx' ? runs : undefined, { keys: () => ['./(app)/runs.tsx'] }));
+    await import('@/components/sessions/runs/details/SessionExecutionRunDetailsView');
+    const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
+    const screen = await renderScreen(<InboxItemDetail onClose={() => {}}
+        focus={{ kind: 'execution_run', serverId: 'srv_runs_inbox', machineId: machine.id, id: 'run-a' }} />);
+    await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(screen.findByTestId('session-run-details-gone'), screen.getTextContent()).not.toBeNull();
+    });
+    expect(getRun).toHaveBeenCalledWith(machine.id, 'run-a', 'https://runs-inbox.test');
+});

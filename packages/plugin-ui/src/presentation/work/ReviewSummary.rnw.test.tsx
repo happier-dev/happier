@@ -98,6 +98,13 @@ it('does not call a Review done while a required person still owes an answer', (
   expect(sentence({ state: 'failed' })).toBe(words.failed);
 });
 
+it('says a stopped round was stopped, whatever an earlier round left to decide', () => {
+  const words = { running: 'Running', failed: 'Failed', stopped: 'Stopped', noFindings: 'Nothing to fix', allDecided: 'All decided', waitingForRequiredPerson: 'Waiting',
+    partialNoFindings: 'No findings yet', requestedFromYou: 'Review requested from you', toDecide: (count: number) => `${count} to decide` };
+  const review = { state: 'cancelled', counts: { total: 1, needsDecision: 1 } };
+  expect(authorBarrel.projectHappierReviewGlance({ state: 'cancelled' }, review, words)).toEqual({ sentence: words.stopped, tone: 'quiet', facts: [] });
+});
+
 it('says a new round is reviewing, not that the earlier findings wait', () => {
   const words = { running: 'Reviewing', failed: 'Failed', noFindings: 'Nothing to fix', allDecided: 'All decided', waitingForRequiredPerson: 'Waiting',
     partialNoFindings: 'No findings yet', requestedFromYou: 'Review requested from you', toDecide: (count: number) => `${count} to decide` };

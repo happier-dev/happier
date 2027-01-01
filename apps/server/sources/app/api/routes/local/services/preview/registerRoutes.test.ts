@@ -23,7 +23,6 @@ import type { Fastify } from '@/app/api/types';
 import { enableServeUi } from '@/app/api/utils/enableServeUi';
 import { enableApiCompression } from '@/app/api/utils/enableApiCompression';
 import { FEATURE_ENV_KEYS } from '@/app/features/catalog/featureEnvSchema';
-import { peerMediationGrantSigningEnv } from '@/testkit/env';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { eventRouter } from '@/app/events/connectionEventRouter';
@@ -209,7 +208,7 @@ describe('local service preview routes', () => {
         // Socket.IO acknowledgements and Prisma are the only replaced system boundaries.
         const io = { in: () => room, to: () => room, sockets: { adapter: { rooms: new Map() }, sockets: new Map() } } as unknown as Server;
         eventRouter.setIo(io, { forwardRpc: request => forwardRpcCall({ ...request, io }) });
-        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+        const env = { HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
@@ -310,7 +309,7 @@ describe('local service preview routes', () => {
         // The custodian is only reachable through the cluster census: this process holds no local room members.
         const io = { in: () => room, to: () => room, sockets: { adapter: { rooms: new Map() }, sockets: new Map() } } as unknown as Server;
         eventRouter.setIo(io, { forwardRpc: request => forwardRpcCall({ ...request, io }) });
-        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+        const env = { HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link,people',
@@ -366,7 +365,7 @@ describe('local service preview routes', () => {
                     .toMatchObject({ previewId: resource.previewId, machineId: resource.machineId });
             }
             const accessRequest = { userId: 'viewer_1', params: { previewId: resource.previewId }, body: {
-                v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43),
+                v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603),
             } };
             const readsBeforeAccess = calls.filter(call => (call.params as { kind: string }).kind === 'read').length;
             machineFindUnique.mockClear();
@@ -646,7 +645,7 @@ describe('local service preview routes', () => {
     });
 
     it('retires only a revoked Machine viewer token and stream while another viewer remains admitted', async () => {
-        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+        const env = { HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1', [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '5173' };
         const runtimes = createLocalServiceRouteRuntimes(env);
@@ -688,7 +687,7 @@ describe('local service preview routes', () => {
     });
 
     it('ends a Session preview only for the person who lost the Session, live connection and next read alike', async () => {
-        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+        const env = { HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
             [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1', [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '5173' };
         const runtimes = createLocalServiceRouteRuntimes(env);
@@ -816,7 +815,7 @@ describe('local service preview routes', () => {
         { context: 'HTTP loopback without Fetch Metadata', publicBaseUrl: 'http://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: undefined, sameSite: 'None', secure: true },
     ])('serves independently minted private viewers and a public link through real registration, exchange and access routes ($context)', async ({ publicBaseUrl, hostOriginBaseDomain, destination, sameSite, secure }) => {
         sessionFindUnique.mockResolvedValue(sharedSession);
-        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
+        const env = { HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HAPPIER_PUBLIC_SERVER_URL: publicBaseUrl,
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: hostOriginBaseDomain,
@@ -957,7 +956,7 @@ describe('local service preview routes', () => {
         { kind: 'private', failCleanup: true }, { kind: 'public', failCleanup: true },
         { kind: 'private', failCleanup: false }, { kind: 'public', failCleanup: false },
     ] as const)('contains a failure after the first SSE bytes at the real $kind HTTP ingress (failed cleanup: $failCleanup) and keeps serving', async ({ kind, failCleanup }) => {
-        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
+        const env = { HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
@@ -1043,7 +1042,7 @@ describe('local service preview routes', () => {
     });
 
     it.each(['private', 'public'] as const)('contains a rejected Home read at the real %s upgrade ingress and recovers', async (kind) => {
-        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
+        const env = { HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
@@ -1121,7 +1120,7 @@ describe('local service preview routes', () => {
         { contentType: 'text/event-stream', first: 'data: first\n\n' },
         { contentType: 'application/json', first: '{"rows":[' },
     ])('streams private $contentType bytes and releases the relay tunnel on browser cancellation', async ({ contentType, first }) => {
-        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
+        const env = { HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
@@ -1171,7 +1170,7 @@ describe('local service preview routes', () => {
     }, 15_000);
 
     it.each(['private', 'public'] as const)('admits a slow %s relay WebSocket upgrade beside Socket.IO, keeps Socket.IO and closes an unclaimed upgrade', async (kind) => {
-        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
+        const env = { HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
@@ -1261,7 +1260,7 @@ describe('local service preview routes', () => {
     }, 15_000);
 
     it.each(['private', 'public'] as const)('refuses a %s upgrade carrying the viewer cookie from another resource origin (C51)', async (kind) => {
-        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'test-master-secret',
+        const env = { HANDY_MASTER_SECRET: 'test-master-secret',
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.usercontent.test',
@@ -1451,7 +1450,7 @@ describe('local service preview routes', () => {
                 const reply = createReplyStub();
                 await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({ userId, authAuthority: 'present_user',
                     params: { previewId: resource.previewId }, body: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) },
-                        ephemeralPublicKeyBase64Url: 'c'.repeat(43) } }, reply);
+                        ephemeralPublicKeyBase64Url: 'c'.repeat(2603) } }, reply);
                 return reply;
             };
             for (const userId of ['user_1', 'someone_else']) expect((await openDirectly(userId)).statusCode, userId).toBe(403);
@@ -1501,7 +1500,7 @@ describe('local service preview routes', () => {
         const reply = createReplyStub();
         await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({
             userId: 'viewer_1', authAuthority: 'present_user', params: { previewId: preview.previewId }, body: {
-                v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43),
+                v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603),
             },
         }, reply);
         expect(reply.statusCode).toBe(403);
@@ -1676,7 +1675,7 @@ describe('local service preview routes', () => {
         const reply = createReplyStub();
         await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({
             userId: 'viewer_1', authAuthority: 'present_user', params: { previewId: preview.previewId },
-            body: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43) },
+            body: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603) },
         }, reply);
         expect(reply.statusCode).not.toBe(403);
         expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({
@@ -1695,7 +1694,7 @@ describe('local service preview routes', () => {
         const denied = createReplyStub();
         await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({
             userId: 'viewer_1', authAuthority: 'present_user', params: { previewId: preview.previewId },
-            body: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(43) },
+            body: { v: 1, initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, ephemeralPublicKeyBase64Url: 'c'.repeat(2603) },
         }, denied);
         expect(denied.statusCode).toBe(403);
     });
@@ -1950,7 +1949,7 @@ describe('local service preview routes', () => {
                 if (event === 'upgrade') upgradeHandlers.push(handler);
             } },
         });
-        const env = { ...peerMediationGrantSigningEnv(), HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+        const env = { HANDY_MASTER_SECRET: 'secret', HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: 'true',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link',

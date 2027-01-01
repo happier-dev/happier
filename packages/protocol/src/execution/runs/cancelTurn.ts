@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -8,13 +9,14 @@ export const ExecutionRunCancelTurnRequestSchema = lazyZodSchema(() => z.strictO
 }));
 export type ExecutionRunCancelTurnRequest = z.infer<typeof ExecutionRunCancelTurnRequestSchema>;
 
-export const ExecutionRunCancelTurnResponseSchema = lazyZodSchema(() => z.union([
+export const ExecutionRunCancelTurnResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     ok: z.literal(true),
     status: z.enum(['requested', 'already_requested']),
     runId: z.string().check(z.minLength(1)),
     occurrenceId: z.string().check(z.minLength(1)),
     turnId: z.string().check(z.minLength(1)),
+    queuedPersonMessageCount: z.optional(z.number().check(z.int(), z.positive())),
   }),
   z.strictObject({
     ok: z.literal(false),
@@ -27,5 +29,5 @@ export const ExecutionRunCancelTurnResponseSchema = lazyZodSchema(() => z.union(
       'execution_run_cancel_failed',
     ]),
   }),
-]));
+])));
 export type ExecutionRunCancelTurnResponse = z.infer<typeof ExecutionRunCancelTurnResponseSchema>;

@@ -2,7 +2,25 @@ import { expect, it } from 'vitest';
 
 import type { MetricCheckReading, MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
 
-import { metricCheckListRows } from './metricCheckRows';
+import { metricCheckByline, metricCheckListFacts, metricCheckListRows } from './metricCheckRows';
+
+it.each(['fine', 'crossed'] as const)('shows a retained %s result and its time without displaying the authored limit', (state) => {
+  const unavailable = { kind: 'unavailable' } as const;
+  const check: MetricCheckRow = {
+    key: 'sales', automationId: 'sales-check', triggerId: 'daily', name: 'Sales', projectId: null,
+    sourceKind: 'workflow_metric', destination: { kind: 'workflow_trigger' },
+    lastValue: unavailable, unit: unavailable, limits: { kind: 'available', value: [{ value: 724, direction: 'below' }] },
+    lastReadingAt: null, state: unavailable, canChange: true, setUpBy: null,
+    trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 10 } },
+  };
+  const at = Date.UTC(2026, 11, 30, 22, 54);
+  const readings = new Map([[check.key, [{ runId: 'retained-look', at, value: unavailable, state }]]]);
+  const [row] = metricCheckListRows({ serverId: 'home', accountId: 'viewer' }, [check], readings);
+  const facts = metricCheckListFacts(row!);
+  expect(facts).toMatchObject({ status: state === 'fine' ? 'up' : 'degraded', ruleText: null, valueText: null });
+  expect(facts.recent.bars.at(-1)?.observedAt).toBe(at);
+  expect(metricCheckByline(row!)).not.toContain('724');
+});
 
 it('shows the last available figure after a failed read on engines without Array.findLast', () => {
   const unavailable = { kind: 'unavailable' } as const;

@@ -1,3 +1,4 @@
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { getCACertificates, setDefaultCACertificates, type TLSSocket } from 'node:tls';
@@ -6,7 +7,6 @@ import { dirname, join } from 'node:path';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
-import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import packageJson from '../../package.json';
@@ -25,7 +25,7 @@ function currentRunnerArtifactTarget() {
 }
 
 async function writeActivationFile(path: string, canonicalServerUrl = 'https://home.example.test') {
-  const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
+  const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(73));
   const artifact = {
     product: 'happier-runner' as const,
     version: packageJson.version,

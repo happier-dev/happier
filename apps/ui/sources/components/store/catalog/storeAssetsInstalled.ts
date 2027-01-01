@@ -365,7 +365,7 @@ function usePresentedInstalledAssetRows(enabled: boolean, includePackBodies: boo
     const admitted = useInstalledScope(input);
     const presented = useLayoutPresentationActive() && enabled;
     const demand = React.useMemo<StoreDemand>(() => ({ presented }), [presented]);
-    return { installed: useInstalledAssets(input, demand, admitted, includePackBodies), bodyScope: presented ? admitted.scope : null };
+    return { installed: useInstalledAssets(input, demand, admitted, includePackBodies), presented, bodyScope: presented ? admitted.scope : null };
 }
 
 /**
@@ -373,10 +373,11 @@ function usePresentedInstalledAssetRows(enabled: boolean, includePackBodies: boo
  * A copy someone shared with the Account, even with Admin access, stays in its inventory but is not one it installed
  * or can remove: only an Artifact's owner can delete it.
  */
-export function useInstalledAssetCopies(presented: boolean, scope?: ServerAccountScope | null): readonly InstalledAssetRow[] {
-    const { installed } = usePresentedInstalledAssetRows(presented, false, scope);
-    return React.useMemo(() => installed.rows.filter(row => row.publication !== null
+export function useInstalledAssetCopies(enabled: boolean, scope?: ServerAccountScope | null) {
+    const { installed, presented } = usePresentedInstalledAssetRows(enabled, false, scope);
+    const copies = React.useMemo(() => installed.rows.filter(row => row.publication !== null
         && readArtifactAccessCapabilities(row.artifact).isOwner), [installed.rows]);
+    return { copies, resolving: presented && installed.coverage === 'loading', retry: installed.continuation ?? null };
 }
 
 export type InstalledAssetCopySummary = Pick<InstalledAssetRow, 'publication' | 'itemType' | 'title'>;
@@ -397,9 +398,10 @@ export function matchInstalledAssetCopy<Copy extends InstalledAssetCopySummary>(
     return { copy, exact: false };
 }
 
-export function useInstalledAssetCopy(publishedPackId: string | null, version?: string, scope?: ServerAccountScope | null): InstalledAssetCopyMatch {
-    const copies = useInstalledAssetCopies(publishedPackId !== null, scope);
-    return React.useMemo(() => matchInstalledAssetCopy(copies, publishedPackId, version), [copies, publishedPackId, version]);
+export function useInstalledAssetCopy(publishedPackId: string | null, version?: string, scope?: ServerAccountScope | null) {
+    const { copies, resolving, retry } = useInstalledAssetCopies(publishedPackId !== null, scope);
+    return React.useMemo(() => ({ ...matchInstalledAssetCopy(copies, publishedPackId, version), resolving, retry }),
+        [copies, publishedPackId, version, resolving, retry]);
 }
 
 /** A hosted callout reads the viewer's installed copy even while another Home has the foreground inventory. */

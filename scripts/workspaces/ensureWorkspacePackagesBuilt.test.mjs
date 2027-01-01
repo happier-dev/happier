@@ -79,11 +79,14 @@ function writeUiHostedGuestFixture(t, root) {
   const entryDir = join(root, 'packages/plugin-sdk/src/ui');
   mkdirSync(entryDir, { recursive: true });
   writeFileSync(join(entryDir, 'hostedHtmlGuestEntry.ts'), 'globalThis.hostGuest = true;\n');
+  writeFileSync(join(entryDir, 'hostedHtmlPageClient.ts'), 'export function installHostedHtmlPageClient() {}\n');
   mkdirSync(join(root, 'packages/plugin-ui/src/hostedHtml'), { recursive: true });
   writeFileSync(join(root, 'packages/plugin-ui/src/hostedHtml/hostedHtmlKit.ts'), 'export function installHappierHtmlKit() {}\n');
   mkdirSync(join(root, 'apps/ui/sources/components/plugins/hostedWeb'), { recursive: true });
   mkdirSync(join(root, 'apps/ui/sources/components/stream/renderers/webview'), { recursive: true });
   writeFileSync(join(root, 'apps/ui/sources/components/stream/renderers/webview/entry.tsx'), 'globalThis.stream = true;\n');
+  mkdirSync(join(root, 'apps/ui/sources/sync/domains/browser/pageEdits'), { recursive: true });
+  writeFileSync(join(root, 'apps/ui/sources/sync/domains/browser/pageEdits/previewPage.ts'), 'export const page = true;\n');
   mkdirSync(join(root, 'apps/ui/sources/components/artifacts'));
   mkdirSync(join(root, 'apps/ui/sources/text'), { recursive: true });
   writeFileSync(join(root, 'apps/ui/sources/text/_all.ts'), 'export const SUPPORTED_LANGUAGE_CODES = ["en"] as const;\n');
@@ -883,6 +886,12 @@ test('workspace input identity includes extended config and shipped resource mod
   const extended = join(root, 'tsconfig.tests.json');
   writeFileSync(extended, JSON.stringify({ compilerOptions: { strict: true } }));
   const before = readWorkspacePackageInputFingerprint({ packageDir: root });
+  // A run on a worker gets some files as read-only links.
+  chmodSync(join(root, 'package.json'), 0o644);
+  const writable = readWorkspacePackageInputFingerprint({ packageDir: root });
+  chmodSync(join(root, 'package.json'), 0o444);
+  assert.equal(readWorkspacePackageInputFingerprint({ packageDir: root }), writable);
+  chmodSync(join(root, 'package.json'), 0o644);
   writeFileSync(extended, JSON.stringify({ compilerOptions: { strict: false } }));
   assert.notEqual(readWorkspacePackageInputFingerprint({ packageDir: root }), before);
   if (process.platform !== 'win32') {
@@ -4023,6 +4032,44 @@ test('source declaration consumers in separate checkouts share successful packag
     assert.deepEqual((await prepare(caller, borrowed)).built, []);
     assert.equal(existsSync(join(lender.pkg, 'dist/index.d.ts')), false);
   });
+});
+
+test('a run that only executes tests takes an output made beside another version of its dependency', async t => {
+  const checkout = (name, base) => {
+    const root = join(process.env.HAPPIER_STACK_CANONICAL_HOME_DIR, name);
+    mkdirSync(root, { recursive: true });
+    writePnpmWorkspaceFixture(root, { private: true, workspaces: ['packages/*'] });
+    for (const app of ['ui', 'cli', 'server']) {
+      mkdirSync(join(root, 'apps', app), { recursive: true });
+      writeFileSync(join(root, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
+    }
+    for (const [pkg, source, dependencies] of [['base', base, {}], ['user', 'export const user = 1;\n', { '@fixture/base': 'workspace:*' }]]) {
+      mkdirSync(join(root, 'packages', pkg, 'src'), { recursive: true });
+      writeFileSync(join(root, 'packages', pkg, 'src/index.ts'), source);
+      writeFileSync(join(root, 'packages', pkg, 'package.json'), JSON.stringify({
+        name: `@fixture/${pkg}`, types: './dist/index.d.ts', scripts: { build: 'fixture-build' }, dependencies,
+      }));
+    }
+    return root;
+  };
+  const build = async (root, extra) => (await ensureWorkspacePackagesBuiltByName(root, ['@fixture/user'], {
+    env: { ...process.env, ...extra }, quiet: true, workspaceBuildBoundary: {
+      async prepareEnv(_, env) { return env; },
+      async runPackageBuild(dir, { env }) {
+        await writeFile(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.d.ts'), await readFile(join(dir, 'src/index.ts'), 'utf8'));
+      },
+    },
+  })).built;
+  const tests = { HAPPIER_WORKSPACE_BUILD_FOR_TESTS: '1' };
+  const first = checkout('first', 'export const base = 1;\n');
+  assert.deepEqual(await build(first, tests), ['@fixture/base', '@fixture/user']);
+  const second = checkout('second', 'export const base = "two";\n');
+  assert.deepEqual(await build(second, tests), ['@fixture/base']);
+  assert.match(readFileSync(join(second, 'packages/user/dist/index.d.ts'), 'utf8'), /user = 1/);
+  assert.deepEqual(await build(second, tests), [], 'the taken output counts as current');
+  // Every other build reads the declarations of its dependencies, so it makes its own.
+  assert.deepEqual(await build(second, {}), ['@fixture/base', '@fixture/user']);
+  assert.deepEqual(await build(checkout('third', 'export const base = 3;\n'), {}), ['@fixture/base', '@fixture/user']);
 });
 
 test('concurrent workspace package build waiters reuse the one published result', async (t) => {

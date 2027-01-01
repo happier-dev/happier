@@ -130,7 +130,7 @@ When a tap is required, Voice points you to the request card. Starting Voice aud
 
 When you ask Voice to open or message a Session by name, include its Home to search only that Home. Voice needs to read the relevant Session lists before it can confirm the name identifies one Session. Delivery mute suppresses a sender's future effects for its receiver, whereas the microphone **Mute** control suspends recording. An explicit reply or pass names the original admitted request rather than selecting a fresh destination; pass means the addressee has nothing to add, whereas silence and observation timeouts do not. See [CLI reply modes](/apps/cli-sessions#reply-modes-03-development) and [Matching selection](/extending/happier-tools#session-messaging-03-development).
 
-Voice distinguishes a particular session from global mode: navigating to another session leaves the running conversation's target unchanged, while asking Local Voice to open or select a session changes its working target. A Home call does not inherit an archived target from its previous conversation. **New conversation** is offered only when the selected mode can create a separate executable Voice conversation (Local Voice in Agent mode, or Global Voice for Codex Live). A private per-session voice preference overrides only the selected provider's voice field without changing credentials, model, or speed; see [Session settings](/sessions/session-settings).
+Voice distinguishes a particular session from global mode: navigating to another session leaves the running conversation's target unchanged, while asking Local Voice to open or select a session changes its working target. A Home call does not inherit an archived target from its previous conversation. **New conversation** starts without the earlier words and keeps them in Voice history. It's offered for Local Voice in Agent mode, Happier Voice, OpenAI Realtime, Grok and other services that can start from anywhere in Happier. With Codex Live it's offered outside a session. A private per-session voice preference overrides only the selected provider's voice field without changing credentials, model, or speed; see [Session settings](/sessions/session-settings).
 
 ### Setup, Try and Brief in development
 
@@ -400,6 +400,10 @@ words stay out of cloud calls. Starting a new conversation, forgetting Voice
 memory, clearing History, or turning memory off starts without that context.
 An App note in a populated conversation tells you when the service could not
 use earlier words.
+
+Happier Voice and the other direct voice services keep what you say outside a
+session together in one History conversation. A new conversation there starts
+without the earlier words, and its messages are added to the same entry.
 
 Export reads the owned conversations' history and saves JSON. Clearing History
 permanently deletes the discovered owned Voice conversations through ordinary
@@ -851,7 +855,8 @@ the call. Voice then tells you the answer, or what went wrong. If the connection
 can't confirm the message and asks you to check that session before you send again.
 
 If you choose **Decline**, Voice says that nothing was sent and doesn't ask again by itself. When you close the Voice card, the
-request stays in Inbox and the call goes on. Saying "stop", ending the call or stopping the share takes the request back.
+request stays in Inbox and the call goes on. Saying "stop" or stopping the share takes the request back. Ending the call does
+too, because the share ends with it. Anything else Voice asked you to approve stays open in Inbox and the session after the call.
 
 To hand off a Computer recording from standalone Voice, stop the recording and
 play it back in the Computer viewer. You can review a finished clip after ending

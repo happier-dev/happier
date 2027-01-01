@@ -62,8 +62,11 @@ export class HostTerminalModelSelectionBlockedError extends Error {
     }
 }
 
-/** Home could not be reached; every other bind failure is a refusal or an unusable source. */
+/** Home could not be reached while binding transcript follow. */
 export const TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE = 'plugin_external_follow_home_unavailable';
+export const TERMINAL_FOLLOW_SERVICE_TAKEOVER_FAILED_CODE = 'plugin_external_follow_service_takeover_failed';
+/** The terminal or Session ended while it was waiting for the service to take over. */
+export const TERMINAL_FOLLOW_JOIN_ENDED_CODE = 'plugin_external_follow_join_ended';
 
 type TerminalTranscriptFollowFailureCause = NonNullable<SessionRuntimeIssueV1['failureCause']>;
 
@@ -106,7 +109,12 @@ export class HostTerminalTranscriptFollowAdmissionError extends Error {
      */
     readonly phase: 'bind' | 'active';
 
-    constructor(followCode: string, phase: 'bind' | 'active', readonly retryable = true) {
+    constructor(
+        followCode: string,
+        phase: 'bind' | 'active',
+        readonly retryable = true,
+        readonly foregroundJoinRefused?: true,
+    ) {
         super(
             `Terminal transcript follow admission failed (${phase}): ${followCode}`,
         );
@@ -253,6 +261,8 @@ export type HostTerminalTranscriptFollowBindResult =
         code: string;
         /** The follow owner decides whether unchanged evidence can be retried. */
         retryable?: boolean;
+        /** The local Agent can continue when the service declines its foreground join. */
+        foregroundJoinRefused?: true;
     }>;
 
 export type HostTerminalTranscriptFollowService = Readonly<{

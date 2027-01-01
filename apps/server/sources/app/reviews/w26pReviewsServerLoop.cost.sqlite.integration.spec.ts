@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { listReviewsInTx } from './reviewListService';
 import { readAdmittedReviewGetInTx } from './readRoutes';
@@ -109,14 +110,27 @@ describe('W26-P Server Reviews Full-Loop SQL Cost Contracts (SQLite)', () => {
             });
         }
 
-        const listTelemetry = await captureSqlTelemetry(() =>
-            inReadSnapshot((tx) => listReviewsInTx(tx, { actorAccountId: owner.id, projectSourceId: cleanProjectId, limit: 10 })),
-        );
+        const separateVerdictReads: string[] = [];
+        const stopObserving = observeSqliteRequests({ before: ({ model, action, rawSql }) => {
+            if (model === 'ReviewVerdict'
+                || (rawSql?.includes('FROM "ReviewVerdict"') && !rawSql.includes('AS "openContinuationAccountId"'))) {
+                separateVerdictReads.push(model ?? action);
+            }
+        } });
+        const listTelemetry = await (async () => {
+            try {
+                return await captureSqlTelemetry(() =>
+                    inReadSnapshot((tx) => listReviewsInTx(tx, { actorAccountId: owner.id, projectSourceId: cleanProjectId, limit: 10 })),
+                );
+            } finally {
+                stopObserving();
+            }
+        })();
         expect(listTelemetry.result.items).toHaveLength(4);
         expect(listTelemetry.summary).toBeDefined();
-        // Owned reviews must NOT trigger ArtifactGrant batch access queries or ReviewVerdict queries when no reviewer requests match.
         expect(countTableVerb(listTelemetry.summary!.sqlFingerprints, 'SELECT', 'ArtifactGrant')).toBe(0);
-        expect(countTableVerb(listTelemetry.summary!.sqlFingerprints, 'SELECT', 'ReviewVerdict')).toBe(0);
+        // The list page checks handover in its own SELECT. It needs no separate verdict read.
+        expect(separateVerdictReads).toEqual([]);
 
         // 2. setAdmittedReviewersInTx (mutation + no-op):
         const targetReviewId = reviewIds[0]!;

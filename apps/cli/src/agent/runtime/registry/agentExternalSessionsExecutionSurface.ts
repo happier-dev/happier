@@ -371,6 +371,7 @@ export function createAgentExternalSessionsExecutionSurface(
         async readAfterTranscript(request) {
             const result = unwrap('readAfterTranscript', await contribution.readAfterTranscript({
                 ...sourceAdmission,
+                ...(request.secureRefreshCursor === true ? { secureRefreshCursor: true as const } : {}),
                 ...(request.projection ? { projection: request.projection } : {}),
                 source: toAgentSource(request.source, 'readAfterTranscript'),
                 remoteSessionId: request.remoteSessionId,

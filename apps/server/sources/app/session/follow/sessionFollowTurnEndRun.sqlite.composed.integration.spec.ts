@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { decodeBase64 } from 'privacy-kit';
@@ -83,7 +84,7 @@ describe('Crew lead notice after a member turn-end Run', () => {
             const account = !isGuest ? owner : await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
             const installation = await readOrCreateInstallationIdentity();
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
-                installationId: installation.installationId, installationPublicKey: Uint8Array.from(Buffer.from(installation.publicKey, 'base64url')),
+                installationId: installation.installationId, installationMlDsa65PublicKey: Uint8Array.from(deriveMachineInstallationMlDsa65PublicKey(Buffer.from(installation.privateKey, 'base64url'))),
                 metadata: encodePlainMachineStoredContent({ host: 'crew', platform: process.platform, happyCliVersion: 'test', homeDir, happyHomeDir: homeDir }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
                 operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1, operationProtocolCapabilitiesRevision: 1 } });

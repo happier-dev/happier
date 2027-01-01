@@ -32,6 +32,10 @@ import { PLUGIN_MANIFEST as AZURE_PLUGIN_MANIFEST, azureDevopsOperationsAdapter 
 
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 
+import { runWithAdmittedScmRequesterCredentials } from '@/scm/accountScope';
+import { resolveScmHostingRepositoryAddress } from './resolveAddress';
+import { createGitRepositoryCloneOperation } from '../../../../../packages/plugins/scm-git/src/operations/repositoryCloneOperations';
+import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { runWithHostingProviderExecutionAuthority } from './executionAuthority';
 import { readGithubPullRequestFromRuntime } from './readGithubPullRequestForAdmission';
 import { createHostScmHostingProviderRuntimeServices, runWithGitHubAppCloneToken } from './runtimeServices';
@@ -1269,6 +1273,128 @@ describe('createHostScmHostingProviderRuntimeServices', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('recognizes an unselected configured deployment through the host inventory projection', async () => {
+    const base = 'https://unselected.example.test';
+    const listConfiguredAccounts = vi.fn(async () => ({ bases: [base], status: 'complete' as const }));
+    const listAccounts = vi.fn(async (): Promise<ConfiguredDeploymentListing> => ({
+      status: 'complete',
+      accounts: [],
+    }));
+    const baseInput = createRuntimeInput();
+    const services = createHostScmHostingProviderRuntimeServices({
+      ...baseInput,
+      scmHostingProvidersById: new Map([[
+        GITHUB_SCM_HOSTING_PROVIDER_ID,
+        {
+          pluginId: GITHUB_PLUGIN_MANIFEST.id,
+          occurrenceId: 'test-generation',
+          registration: createConfiguredBaseRoutingRegistration('github', 'github'),
+        },
+      ]]),
+      resolveConnectedAccountPurposeBindingOwner: () => ({
+        getBinding: async () => null,
+        materialize: async () => { throw new Error('not used'); },
+        listAccounts,
+        listConfiguredAccounts,
+      }),
+    });
+
+    const registry = await services.resolveScmHostingProviderRegistry?.();
+
+    expect(registry?.detectRemote({
+      remoteName: 'origin',
+      remoteUrl: `${base}/team/repository.git`,
+    })).toMatchObject({ kind: 'resolved', providerId: GITHUB_SCM_HOSTING_PROVIDER_ID });
+    expect(listConfiguredAccounts).toHaveBeenCalledOnce();
+    await expect(runAsHostingProvider(GITHUB_PLUGIN_MANIFEST.id, 'github', () => services.resolveScmHostingTokenMaterialization!({
+      kind: 'scm_hosting_token', providerId: GITHUB_SCM_HOSTING_PROVIDER_ID,
+      host: 'unselected.example.test', provider: { ...githubProvider, baseUrl: base }, boundAccountOnly: true,
+    }))).resolves.toEqual({ kind: 'missing', reason: 'account_unbound' });
+  });
+
+  it('recognizes a Session-selected deployment outside the personal inventory', async () => {
+    const service = { pluginId: GITHUB_PLUGIN_MANIFEST.id, localId: 'github-account' };
+    const purpose = { consumer: { pluginId: service.pluginId, localId: 'github' }, purpose: 'authentication' };
+    const sessionId = 'hosting-selected-deployment';
+    const base = 'https://session-forge.example.test';
+    const owner = createAuthenticationBindingOwner(
+      async () => { throw new Error('Host recognition must not materialize credentials'); },
+      async ({ target }) => ({
+        status: 'complete',
+        accounts: target.kind === 'account' && target.account.accountId === 'session-selection'
+          ? [createListedDeploymentAccount(service, target.account.accountId, base)] : [],
+      }),
+    );
+    const lease = owner.activateSessionPurposeBindings({ sessionId, purposes: [purpose], bindings: [{
+      purpose, target: { kind: 'account', account: { service, accountId: 'session-selection' } },
+    }] });
+    const input = createRuntimeInput();
+    const registration = input.scmHostingProvidersById.get(GITHUB_SCM_HOSTING_PROVIDER_ID)!;
+    const services = createHostScmHostingProviderRuntimeServices({
+      ...input,
+      scmHostingProvidersById: new Map([[GITHUB_SCM_HOSTING_PROVIDER_ID, {
+        ...registration, registration: createConfiguredBaseRoutingRegistration('github', 'github'),
+      }]]),
+      resolveConnectedAccountPurposeBindingOwner: () => ({
+        ...owner,
+        listConfiguredAccounts: async () => ({ bases: ['https://personal-forge.example.test'], status: 'complete' }),
+      }),
+    });
+    try {
+      await runAddedHostedSession({ environment: process.env, workingDirectory: process.cwd(), end() {} }, async () => {
+        bindHostedSessionId(sessionId);
+        const registry = await services.resolveScmHostingProviderRegistry();
+        expect(registry.detectRemote({ remoteName: 'origin', remoteUrl: `${base}/team/repository.git` }))
+          .toMatchObject({ kind: 'resolved', providerId: GITHUB_SCM_HOSTING_PROVIDER_ID });
+      });
+    } finally { lease.dispose(); }
+  });
+
+  it('keeps the Machine custodian’s configured deployment out of guest repository resolution', async () => {
+    const base = 'https://custodian-forge.example.test';
+    const address = `${base}/team/repository.git`;
+    const listConfiguredAccounts = vi.fn(async () => ({ bases: [base], status: 'complete' as const }));
+    const input = createRuntimeInput();
+    const registration = input.scmHostingProvidersById.get(GITHUB_SCM_HOSTING_PROVIDER_ID)!;
+    const routing = createConfiguredBaseRoutingRegistration('github', 'github');
+    const describeCloneTargets = vi.fn(async () => { throw new Error('Unsupported deployment must not reach the forge'); });
+    const noMaterialization = async () => { throw new Error('Host recognition must not materialize credentials'); };
+    const services = createHostScmHostingProviderRuntimeServices({
+      ...input,
+      scmHostingProvidersById: new Map([[GITHUB_SCM_HOSTING_PROVIDER_ID, {
+        ...registration,
+        registration: { ...routing, adapter: { ...routing.adapter, repositoryClone: { describeCloneTargets } } },
+      }]]),
+      resolveConnectedAccountPurposeBindingOwner: () => ({ materialize: noMaterialization, listConfiguredAccounts }),
+    });
+    await expect(resolveScmHostingRepositoryAddress({ address, registry: await services.resolveScmHostingProviderRegistry() }))
+      .resolves.toMatchObject({ kind: 'resolved' });
+    listConfiguredAccounts.mockClear();
+    const guest = {
+      getBinding: async () => null,
+      listAccounts: async (): Promise<ConfiguredDeploymentListing> => ({ status: 'complete', accounts: [] }),
+      materialize: noMaterialization,
+    };
+    const cwd = await mkdtemp(join(tmpdir(), 'happier-guest-clone-'));
+    try {
+      const result = await runWithAdmittedScmRequesterCredentials(guest, () => runWithRealGitScmRuntime(
+        () => createGitRepositoryCloneOperation().clone({
+          context: { cwd, projectKey: cwd, detection: { isRepo: false, rootPath: null, mode: null } },
+          request: {
+            provider: { ...githubProvider, baseUrl: base },
+            repository: { nameWithOwner: 'team/repository', webUrl: `${base}/team/repository`, cloneUrl: address },
+            destinationParentPath: cwd, destinationDirectoryName: 'repository',
+            protocol: 'https', confirmed: true, authorizationToken: 'clone-repository',
+          },
+        }),
+        { hostingProviderRuntimeServices: services },
+      ));
+      expect(result).toMatchObject({ success: false, remediation: { kind: 'unsupported_provider' } });
+      expect(listConfiguredAccounts).not.toHaveBeenCalled();
+      expect(describeCloneTargets).not.toHaveBeenCalled();
+    } finally { await rm(cwd, { recursive: true, force: true }); }
   });
 
   it('recognizes a configured deployment beyond the old metadata ceiling', async () => {

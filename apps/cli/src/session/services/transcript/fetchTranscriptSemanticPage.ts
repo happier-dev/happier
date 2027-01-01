@@ -1,6 +1,7 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { logger } from '@/ui/logger';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
-import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { createSessionTranscriptStoredContentUnavailableError } from '@/api/session/sessionTranscriptStoredContentUnavailable';
 import { findSessionRollbackRange, type SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { openDetachedSessionToolOutput } from '@/session/transport/encryption/openDetachedSessionToolOutput';
@@ -17,6 +18,8 @@ import type {
   TranscriptRawRow,
   TranscriptScope,
 } from './semanticTranscriptItem';
+
+const sessionMessagesPageAnswer = answerReader(SessionMessagesPageV1Schema);
 
 export type FetchTranscriptRawPageParams = Readonly<{
   token: string;
@@ -218,7 +221,7 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
       ...(params.signal ? { signal: params.signal } : {}),
     });
     throwIfTranscriptReadAborted(params.signal);
-    const parsedPage = SessionMessagesPageV1Schema.safeParse(rawPage);
+    const parsedPage = sessionMessagesPageAnswer.safeParse(rawPage);
     if (!parsedPage.success) throw createSessionTranscriptStoredContentUnavailableError();
     const page = parsedPage.data;
     pagesFetched += 1;

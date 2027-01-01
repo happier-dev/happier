@@ -8,8 +8,9 @@ import { resolveAgentRequestKind } from './requestKind';
 
 /** The request owner's canonical semantic event, shared by publication and current reads. */
 export function readForegroundAgentRequestFollowEvent(request: Readonly<{
-  tool: string; kind?: unknown; source?: string; questionV1?: unknown; currentHandler?: unknown;
+  tool: string; kind?: unknown; source?: string; questionV1?: unknown; currentHandler?: unknown; deferred?: true;
 }>): FollowEventV1 | null {
+  if (request.deferred) return null;
   const question = SessionQuestionContextV1Schema.safeParse(request.questionV1);
   const handler = SessionQuestionHandlerV1Schema.safeParse(request.currentHandler);
   if (request.questionV1 !== undefined && !question.success

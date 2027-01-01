@@ -1,3 +1,4 @@
+import { buildSessionListRowFilterFacts } from '@/sync/domains/session/listing/sessionListWorkFilter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
@@ -386,6 +387,41 @@ describe('board cards', () => {
             body: { kind: 'task', item: { linkedSessions } },
         });
         expect(summarize(members, unclaimed, 0).needYou).toBe(2);
+    });
+
+    it('shows an archived stop for the current worker and drops it when the Task is released', () => {
+        const serverId = 'home-a';
+        const ref = { kind: 'task', qualifiedId: { serverId, id: 'task-stopped' }, pluginId: 'happier.triage' } as const;
+        const stopped = createSessionListRenderableSessionFixture({
+            id: 'stopped-worker', active: false, activeAt: NOW - 2, archivedAt: NOW - 1,
+            metadata: { path: '/repo', host: 'mbp', homeDir: '/u', lifecycleState: 'stopped' },
+        });
+        const task = {
+            title: 'Write the banner words', category: 'started' as const, categoryLabel: 'In progress',
+            linkedSessions: [{ serverId, sessionId: stopped.id }],
+        };
+        const address = { ownerAccountId: 'owner', taskId: ref.qualifiedId.id };
+        const facts: BoardCardFacts = {
+            nowMs: NOW, session: () => stopped, task: () => task,
+            workflowRun: () => null, machine: () => null, workflow: () => null,
+            machineSessionCounts: new Map(), accountScopedHome: () => true,
+        };
+        const project = createBoardCardProjection();
+        const claimed = { ...facts, task: () => ({ ...task, task: { address, claim: { sessionId: stopped.id } } }) };
+        expect(project([member(ref)], claimed)[0]).toMatchObject({
+            status: { state: 'stopped', tone: 'neutral', word: 'sessionWork.states.stopped' },
+            body: { kind: 'task', item: { category: 'started', categoryLabel: 'In progress' } },
+        });
+        expect(project([member(ref)], facts)[0]?.status).toMatchObject({
+            state: 'archived', word: 'session.inactiveArchived',
+        });
+        expect(project([member(ref)], { ...facts, task: () => ({ ...task, linkedSessions: [] }) })[0]?.status.word)
+            .toBe('In progress');
+        const sessionRef = { kind: 'session' as const, qualifiedId: { serverId, id: stopped.id } };
+        expect(project([member(sessionRef)], claimed)[0]?.status)
+            .toMatchObject({ state: 'archived', bucket: 'idle', word: 'session.inactiveArchived' });
+        expect(buildSessionListRowFilterFacts(stopped, serverId, { nowMs: NOW }))
+            .toMatchObject({ status: 'archived', workStatus: { bucket: 'idle', tone: 'neutral' } });
     });
 
     it('keeps a Session manually linked after return in its own Needs you shelf', () => {

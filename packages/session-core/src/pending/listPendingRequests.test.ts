@@ -179,7 +179,8 @@ describe('public status pending request projection', () => {
         const messages = reduceTool('question-row', 2_400,
             { type: 'tool-call', name: 'AskUserQuestion', callId: 'native-question', input: questionInput }, 'tool-call');
         expect(listPendingRequests(facts, messages)).toEqual([
-            expect.objectContaining({ id: 'native-question', turnId: 'native-turn-1', arguments: questionInput, createdAt: null }),
+            expect.objectContaining({ id: 'native-question', turnId: 'native-turn-1', arguments: questionInput,
+                createdAt: 2_400, createdAtIsTranscriptOnly: true }),
         ]);
         expect(listPendingRequests({ ...facts, agentState: { requests: {} } }, messages)).toEqual([]);
         expect(listPendingRequests({ ...facts, archivedAt: 2_500 }, messages)).toEqual([]);
@@ -189,6 +190,25 @@ describe('public status pending request projection', () => {
             { type: 'tool-result', callId: 'native-question', output: { answers: ['Apple'] }, isError: false }, 'tool-result');
         expect(answered).toMatchObject([{ kind: 'tool-call', tool: { state: 'completed' } }]);
         expect(listPendingRequests(facts, answered)).toEqual([]);
+    });
+
+    it('keeps a permission transcript row time for visibility while excluding it from occurrence identity', () => {
+        const facts = createPendingFacts({ active: true,
+            projected: { permissionCount: 1, userActionCount: 0, observedAt: 2_400 } });
+        const state = createReducer();
+        const record = RawRecordSchema.parse({ role: 'agent',
+            content: { type: 'acp', agentId: 'opencode', data: {
+                type: 'tool-call', name: 'Bash', callId: 'native-permission',
+                input: { permissionId: 'native-permission', toolCall: { toolCallId: 'native-permission', status: 'pending', title: 'Run a safe command' } },
+            } },
+            meta: { source: 'runtime', runtimeEventKind: 'tool-call', runtimeTurnId: 'native-turn-1' },
+        });
+        const row = normalizeRawMessage('permission-row', 'permission-row', 2_400, record);
+        if (!row) throw new Error('Expected a readable tool row');
+        const messages = reducer(state, [row], null).messages;
+        expect(listPendingRequests(facts, messages)).toEqual([
+            expect.objectContaining({ id: 'native-permission', kind: 'permission', createdAt: 2_400, createdAtIsTranscriptOnly: true }),
+        ]);
     });
 
     it('keeps the time the Agent asked when the transcript row came later, so the answer names the open question', () => {
@@ -204,7 +224,7 @@ describe('public status pending request projection', () => {
         ]);
         const recipient = { ...facts, agentState: null, projected: { permissionCount: 0, userActionCount: 1, observedAt: 2_400 } };
         expect(listPendingRequests(recipient, [transcript])).toEqual([
-            expect.objectContaining({ id: 'question', turnId: 'turn', createdAt: null }),
+            expect.objectContaining({ id: 'question', turnId: 'turn', createdAt: 2_400, createdAtIsTranscriptOnly: true }),
         ]);
     });
 

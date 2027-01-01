@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash, randomUUID } from 'node:crypto';
-import type { z } from 'zod/v4';
+import type { z } from 'zod';
 import { act } from 'react';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -127,6 +127,9 @@ it.each([
     { judge: 'invalid_with_unreadable', allFailed: false },
     { judge: 'failed', allFailed: false },
     { judge: 'rendered', allFailed: false },
+    { judge: 'comparison_with_an_open_variant', allFailed: false },
+    { judge: 'comparison_without_managed', allFailed: false },
+    { judge: 'comparison_without_renderers', allFailed: false },
     { judge: 'viewer_width_only', allFailed: false },
     { judge: 'signed', allFailed: false },
     { judge: 'signed_replay', allFailed: false },
@@ -143,6 +146,13 @@ it.each([
     { judge: 'improve_stopped_publishing', allFailed: false },
     { judge: 'improve_keeps_first', allFailed: false },
     { judge: 'improve_saves_twice', allFailed: false },
+    { judge: 'improve_browser_page_closed', allFailed: false },
+    { judge: 'improve_browser_page_open', allFailed: false },
+    { judge: 'improve_browser_without_managed', allFailed: false },
+    { judge: 'improve_project_viewport', allFailed: false },
+    { judge: 'improve_project_viewport_matching_head', allFailed: false },
+    { judge: 'improve_project_viewport_conflict_continue', allFailed: false },
+    { judge: 'improve_project_viewport_conflict_done', allFailed: false },
     { judge: 'improve_older_version', allFailed: false },
     { judge: 'improve_structure', allFailed: false },
     { judge: 'improve_oversized_scene', allFailed: false },
@@ -165,7 +175,10 @@ it.each([
     const stoppedPublishingImprovement = judge === 'improve_stopped_publishing';
     const originalWidths = [400, 1100];
     const changedWidths = [500, 1250];
-    let projectWidths = originalWidths;
+    const matchingHeadViewport = judge === 'improve_project_viewport_matching_head';
+    const conflictingHeadViewport = judge === 'improve_project_viewport_conflict_continue' || judge === 'improve_project_viewport_conflict_done';
+    const projectViewport = judge === 'improve_project_viewport' || matchingHeadViewport || conflictingHeadViewport;
+    let projectWidths = projectViewport ? [997] : originalWidths;
     const firstSaved = Promise.withResolvers<void>();
     const signedReplay = judge === 'signed_replay';
     const signedImprovement = judge === 'signed_improve';
@@ -176,9 +189,19 @@ it.each([
     const originSessionId = 'coding-session';
     const accountId = signedHome?.accountId ?? 'requester';
     const viewerWidthOnly = judge === 'viewer_width_only';
-    const preferences = { breakpoints: [viewerWidthOnly ? 511 : 390], alwaysIncludePersonalBreakpoints: true };
+    const projectProvenance = { projectSourceId: 'project-source' };
+    const preferences = { breakpoints: [viewerWidthOnly ? 511 : 390], alwaysIncludePersonalBreakpoints: !projectViewport };
     const largeCapturedCandidates = judge === 'large_captured_candidates';
-    const rendered = judge === 'rendered' || judge === 'partial_notes' || judge === 'activity_notes' || largeCapturedCandidates || viewerWidthOnly || Boolean(signedHome);
+    const openVariant = judge === 'comparison_with_an_open_variant';
+    const withoutManaged = judge === 'comparison_without_managed';
+    const improvementWithoutManaged = judge === 'improve_browser_without_managed';
+    const improvementBrowserComparison = improvementWithoutManaged || judge === 'improve_browser_page_closed'
+        || judge === 'improve_browser_page_open';
+    let initialDesignMounted = improvementBrowserComparison;
+    const withoutRenderers = judge === 'comparison_without_renderers';
+    const managedAttempts: string[] = [];
+    const structuralNotes = judge === 'retained' || withoutRenderers;
+    const rendered = openVariant || withoutManaged || withoutRenderers || judge === 'rendered' || judge === 'partial_notes' || judge === 'activity_notes' || largeCapturedCandidates || viewerWidthOnly || Boolean(signedHome);
     const session = { serverId: 'home', sessionId: originSessionId };
     const target = { ref: { serverId: 'home', artifactId: 'artifact' }, revision: { headerVersion: 1, bodyVersion: signedImprovement ? 1 : 3 },
         frames: [{ frameId: 'hero', frameRevision: 3 }] };
@@ -243,7 +266,7 @@ it.each([
     const draftOnly = judge === 'improve_draft_only';
     const improving = signedImprovement || judge === 'improve' || judge === 'improve_stopped' || stoppedPublishingImprovement || judge === 'improve_save_failed'
         || judge === 'improve_concurrent_edit_after_rejection' || judge === 'improve_capture_denied' || judge === 'improve_note_failed' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice' || judge === 'improve_older_version'
-        || judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused' || structureReview || draftOnly;
+        || judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused' || structureReview || draftOnly || projectViewport || improvementBrowserComparison;
     const oversizedParts = judge === 'parts_oversize';
     const nearLimit = judge === 'parts_near_limit';
     const keepParts = judge === 'absent' || oversizedParts || nearLimit;
@@ -257,10 +280,10 @@ it.each([
         { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-brand': '#f03' } },
         { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-brand': '#09f' } },
     ];
-    seed.viewports = viewerWidthOnly ? [] : [{ id: 'phone', name: 'Phone', width: 390, height: 844 }];
-    if (!viewerWidthOnly) seed.frames.hero!.viewportId = 'phone';
+    seed.viewports = viewerWidthOnly || projectViewport ? [] : [{ id: 'phone', name: 'Phone', width: 390, height: 844 }];
+    if (!viewerWidthOnly && !projectViewport) seed.frames.hero!.viewportId = 'phone';
     seed.frames.hero!.modeId = 'light';
-    if (!changingWidths && !viewerWidthOnly) seed.breakpoints = [1024];
+    if (!changingWidths && !viewerWidthOnly && !projectViewport) seed.breakpoints = [1024];
     seed.designSystem = { serverId: 'home', artifactId: 'brand-system', bodyVersion: 2 };
     if (oversizedScene) expect(Buffer.byteLength(JSON.stringify(seed))).toBeGreaterThan(workflowPromptBudget);
     if (judge === 'improve_structure') {
@@ -318,17 +341,22 @@ it.each([
         batch.active -= 1;
     }
     const captureWorkRevisions: typeof target.revision[] = [];
-    const afterSaveRevision = { ...target.revision, bodyVersion: target.revision.bodyVersion + 1 };
     let updatedWork: typeof seed | undefined;
     const improvementWorks = new Map<number, typeof seed>([[target.revision.bodyVersion, seed]]);
     let improvementHead = target.revision;
-    if (judge === 'improve_older_version') {
+    if (judge === 'improve_older_version' || matchingHeadViewport || conflictingHeadViewport) {
         improvementHead = { headerVersion: target.revision.headerVersion + 5, bodyVersion: target.revision.bodyVersion + 5 };
         const since = structuredClone(seed);
         since.nodes.hero!.title = 'Saved since';
+        if (matchingHeadViewport) since.viewports = [{ id: 'bp-997', name: 'Tablet', width: 997, height: 1024 }];
+        if (conflictingHeadViewport) since.viewports = [
+            { id: 'bp-1440', name: 'Desktop', width: 1440, height: 900 },
+            { id: 'bp-390', name: 'Mobile', width: 390, height: 844 },
+        ];
         improvementWorks.set(improvementHead.bodyVersion, since);
     }
     const improvementHeadAtStart = improvementHead;
+    const afterSaveRevision = { ...improvementHeadAtStart, bodyVersion: improvementHeadAtStart.bodyVersion + 1 };
     const screenshots = new Map<string, Buffer>();
     const rendererFrames = [
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQYGAAAABkACGrnxNvAAAAAElFTkSuQmCC',
@@ -400,9 +428,19 @@ it.each([
                 return invokeAtPluginBoundary(() => runDesignRenderAction(renderActionId, StrictJsonValueSchema.parse(input), {
                     requesterAccountId: accountId,
                     signal: signal ?? context.signal ?? new AbortController().signal,
-                    reverse: async () => judge === 'improve_capture_denied' ? {
-                        v: 1, status: 'refused', reason: 'requester_mismatch',
-                    } : { v: 1, status: 'unavailable', reason: 'mount_unavailable' },
+                    async reverse({ target: exact, operation }) {
+                        if (judge === 'improve_capture_denied') return { v: 1, status: 'refused', reason: 'requester_mismatch' };
+                        const initialMount = initialDesignMounted && exact.ref.artifactId === target.ref.artifactId
+                            && exact.revision.bodyVersion === target.revision.bodyVersion;
+                        const exploreMount = (withoutManaged || (openVariant && exact.ref.artifactId === [...saved.keys()][0]))
+                            && exact.revision.bodyVersion === savedRevision.bodyVersion;
+                        if ((!initialMount && !exploreMount) || operation.kind !== 'screenshot') {
+                            return { v: 1, status: 'unavailable', reason: 'mount_unavailable' };
+                        }
+                        openedFrame = { artifactId: exact.ref.artifactId, frameId: exact.frameId };
+                        return { v: 1, status: 'rendered', target: exact, engine: 'webkit', viewport: { width: 390, height: 844 },
+                            observation: { kind: 'screenshot', pngBase64: rendererFrames[operation.draftScene ? 0 : 2]! } };
+                    },
                     async open({ ref, frameId, revision }) {
                         const artifact = saved.get(ref.artifactId);
                         if (improving && ref.artifactId === target.ref.artifactId) {
@@ -411,7 +449,8 @@ it.each([
                             if (!savedWork) return null;
                             openedFrame = { artifactId: ref.artifactId, frameId };
                             return { artifact: { artifactId: ref.artifactId, revision,
-                                header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, body: JSON.stringify(savedWork) } };
+                                header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, body: JSON.stringify(savedWork),
+                                ...(projectViewport ? { provenance: projectProvenance } : {}) } };
                         }
                         if (!artifact) return null;
                         openedFrame = { artifactId: ref.artifactId, frameId };
@@ -421,11 +460,15 @@ it.each([
                     async openRepo() { throw new Error('Expected the saved design to render'); },
                     readBreakpoints: opened => readOpenedDesignBreakpoints(opened, {
                         readPreferences: async () => preferences,
-                        readProjectBreakpoints: async () => undefined,
+                        readProjectBreakpoints: async sourceId => projectViewport && sourceId === projectProvenance.projectSourceId ? projectWidths : undefined,
                     }),
                     async render(frames) {
-                        expect(frames).toMatchObject([{ viewport: { width: viewerWidthOnly ? 511 : 390, height: 844 }, operation: { kind: 'screenshot' } }]);
-                        if (sandboxUnavailable) return { ok: false, errorCode: 'sandbox_unavailable' };
+                        expect(frames).toMatchObject([{ viewport: { width: projectViewport ? 997 : viewerWidthOnly ? 511 : 390, height: projectViewport ? 1024 : 844 }, operation: { kind: 'screenshot' } }]);
+                        if (withoutManaged || withoutRenderers || improvementWithoutManaged) {
+                            managedAttempts.push(openedFrame!.artifactId);
+                            return { ok: false, errorCode: 'design_renderer_unavailable' };
+                        }
+                        if (sandboxUnavailable || judge === 'improve_capture_denied') return { ok: false, errorCode: 'sandbox_unavailable' };
                         if (structureReview || (draftOnly && !(input && typeof input === 'object' && 'draftScene' in input)) || judge === 'retained' || publicationStopped
                             || (mixedCandidates ? saved.get(openedFrame!.artifactId)?.header.title === `Clearer hero ${unpicturedIndex}` : twoStructuralCandidates)) {
                             return { ok: false, errorCode: 'design_renderer_unavailable' };
@@ -458,7 +501,7 @@ it.each([
                 accountScope: { serverId: context.serverId, accountId: context.expectedAccountId },
                 services: { storage: { account: { kv: { get: async () => ({ value: preferences }) } } }, actions: { async execute(id: string | { pluginId: string; localId: string }, value: unknown) {
                     expect(context.expectedAccountId).toBe(accountId);
-                    if (id === PROJECT_SOURCE_READ_ACTION_ID_V1 && changingWidths) {
+                    if (id === PROJECT_SOURCE_READ_ACTION_ID_V1 && (changingWidths || projectViewport)) {
                         expect(value).toEqual({ serverId: 'home', sourceId: 'project-source' });
                         return { ok: true, source: { id: 'project-source', designBreakpoints: projectWidths } };
                     }
@@ -513,8 +556,8 @@ it.each([
                         const revision = read.revision ?? improvementHead;
                         const work = improvementWorks.get(revision.bodyVersion);
                         return { artifact: work ? { artifactId: read.artifactId, revision,
-                            header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Seed',
-                                ...(changingWidths ? { projectSourceId: 'project-source' } : {}) }, body: JSON.stringify(work) } : null };
+                            header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Seed' },
+                            ...(changingWidths || projectViewport ? { provenance: projectProvenance } : {}), body: JSON.stringify(work) } : null };
                     }
                     candidateReads.push({ id, input: value });
                     if (judge === 'unreadable' || (oneUnreadable && read.artifactId === [...saved.keys()][0])) throw new PluginError({ code: 'artifact_encryption_material_unavailable', message: 'Artifact unavailable' });
@@ -837,6 +880,7 @@ it.each([
                 const round = params.iteration!.position;
                 if (params.step.id === 'improveDraft') {
                     await params.beforeInputAdmission();
+                    if (judge === 'improve_browser_page_closed') initialDesignMounted = false;
                     improvementLaunches.push({ engine: params.execution.modelSelection, values: [...params.input.values],
                         target: params.executionTarget.kind, tools: params.execution.allowedTools, unlisted: params.execution.unlistedTools });
                     if (judge === 'improve_stopped' && round === 2) {
@@ -895,14 +939,14 @@ it.each([
                 const { invocationDetails } = await readInvocations();
                 roundsAtJudgeAdmission.push(projectDesignImprovementRounds({ runId, revision: target.revision,
                     invocations: invocationDetails }));
-                const better = briefBoundary ? true : judge === 'improve_keeps_first' ? round === 1
-                    : judge === 'improve_stopped' || stoppedPublishingImprovement || judge === 'improve_save_failed' || judge === 'improve_saves_twice' || round === 2;
+                const better = briefBoundary ? true : judge === 'improve_keeps_first' || improvementBrowserComparison ? round === 1
+                    : judge === 'improve_stopped' || stoppedPublishingImprovement || judge === 'improve_save_failed' || judge === 'improve_saves_twice' || projectViewport || round === 2;
                 const prepared = invocationDetails.find(({ progress }) => progress.invocationPath.blockId === DESIGN_PANEL_PREPARE_DRAFT_ID
                     && progress.invocationPath.scope[0]?.kind === 'iteration' && progress.invocationPath.scope[0].index === round - 1);
                 const draft = DesignWorkV1Schema.parse((prepared?.progress.result as { draft?: unknown })?.draft);
                 const nodeId = draft.frames.hero!.layerTree.roots[0]!;
                 judgeResult = {
-                    decision: briefBoundary || stoppedPublishingImprovement || round === 2 ? 'done' : 'continue', better,
+                    decision: briefBoundary || stoppedPublishingImprovement || judge === 'improve_project_viewport_conflict_done' || round === 2 ? 'done' : 'continue', better,
                     reason: better ? 'The new hierarchy works.' : 'The original is clearer.',
                     notes: [{ text: `Round ${round} heading`, anchor: { frameId: 'hero', nodeId } },
                         { text: guidanceOverflow ? guidance : 'Consider the overall flow', anchor: { frameId: 'hero', nodeId: 'not-in-the-draft' } }],
@@ -951,6 +995,24 @@ it.each([
                         };
                     }),
                 };
+                if (openVariant || withoutManaged || withoutRenderers) {
+                    expect(params.input.imageInputs ?? []).toHaveLength(withoutRenderers ? 0 : 2);
+                    const { invocationDetails } = await readInvocations();
+                    const captures = invocationDetails.filter(({ progress }) => progress.invocationPath.blockId === 'captureJudge')
+                        .map(({ progress }) => progress.result);
+                    if (withoutManaged || withoutRenderers) {
+                        expect([...managedAttempts].sort()).toEqual([...saved.keys()].sort());
+                    }
+                    if (withoutRenderers) {
+                        expect(captures).toEqual(Array.from({ length: 2 }, () => ({ unavailable: 'design_renderer_unavailable' })));
+                        expect(params.input.values[3]).toMatchObject([...saved.keys()].map(artifactId => ({
+                            candidate: { variant: { artifactId } }, frames: [{ layerTree: expect.any(Object) }],
+                        })));
+                    } else {
+                        const engine = withoutManaged ? 'webkit' : 'chromium';
+                        expect(captures.map(capture => (capture as { engine?: string }).engine).sort()).toEqual([engine, engine]);
+                    }
+                }
                 return detachedJudge(params);
             }
             await params.beforeInputAdmission();
@@ -1428,6 +1490,56 @@ it.each([
             await stoppedCard.close();
             return;
         }
+        if (improvementBrowserComparison) {
+            await expect(outcome).resolves.toMatchObject({ state: 'succeeded' });
+            expect(improvementSaves).toEqual([{ artifactId: target.ref.artifactId, expectedRevision: target.revision }]);
+            const { invocationDetails } = await readInvocations();
+            const images = invocationDetails.filter(({ progress }) =>
+                ['captureBase', 'captureDraft'].includes(progress.invocationPath.blockId));
+            expect(images.map(({ progress }) => progress.result)).toMatchObject(improvementWithoutManaged
+                ? [{ engine: 'webkit' }, { engine: 'webkit' }, { unavailable: 'design_renderer_unavailable' }]
+                : [{ engine: 'chromium' }, { engine: 'chromium' }, { engine: 'chromium' }]);
+            expect(judgeProviderImages).toEqual((improvementWithoutManaged ? [2, 0, 0] : [0, 1, 1, 2])
+                .map(index => ({ type: 'image', data: rendererFrames[index], mimeType: 'image/png' })));
+            return;
+        }
+        if (conflictingHeadViewport) {
+            const settled = await outcome;
+            expect(improvementSaves).toEqual([]);
+            expect(settled).toMatchObject({ state: 'interrupted', reason: 'version_mismatch' });
+            expect(improvementReviews).toEqual([1]);
+            expect(improvementHead).toEqual(improvementHeadAtStart);
+            const { invocationDetails } = await readInvocations();
+            expect(projectDesignImprovementRounds({ runId, revision: target.revision, invocations: invocationDetails })).toMatchObject({
+                bestRevision: target.revision,
+                rounds: [
+                    { round: 0, status: 'saved', revision: target.revision },
+                    { round: 1, status: 'failed', reason: { code: 'version_mismatch' } },
+                ],
+            });
+            expect(invocationDetails.find(({ progress }) => progress.invocationPath.blockId === DESIGN_PANEL_PREPARE_DRAFT_ID)
+                ?.progress.result).toMatchObject({ title: 'Round 1' });
+            return;
+        }
+        if (projectViewport) {
+            const settled = await outcome;
+            const { invocationDetails } = await readInvocations();
+            const captures = invocationDetails.filter(({ progress }) =>
+                ['captureBase', 'captureDraft'].includes(progress.invocationPath.blockId));
+            expect(settled, JSON.stringify(captures.map(({ progress }) => progress.reason))).toMatchObject({ state: 'succeeded' });
+            expect(captures.map(({ progress }) => progress.result)).toMatchObject(rendererFrames.map(() => ({
+                engine: 'chromium', viewport: { width: 997, height: 1024 },
+            })));
+            expect(captureWorkRevisions).toEqual([target.revision, target.revision, afterSaveRevision]);
+            expect(judgeProviderImages.filter(block => (block as { type?: string }).type === 'image'))
+                .toEqual([0, 1, 1, 2].map(index => ({ type: 'image', data: rendererFrames[index], mimeType: 'image/png' })));
+            expect(improvementSaves).toHaveLength(2);
+            expect(improvementWorks.get(target.revision.bodyVersion)).toEqual(seed);
+            expect(improvementWorks.get(improvementHead.bodyVersion)?.viewports)
+                .toEqual(improvementWorks.get(improvementHeadAtStart.bodyVersion)?.viewports);
+            expect(improvementWorks.get(improvementHead.bodyVersion)?.breakpoints).toBeUndefined();
+            return;
+        }
         if (judge === 'improve_saves_twice') {
             const settled = await outcome;
             const { invocationDetails } = await readInvocations();
@@ -1868,7 +1980,7 @@ ${disclosure}` : text;
                         expect.objectContaining({ type: 'image', data: bytes.toString('base64') })));
             }
         } else if (rendered || retained || arriving) {
-            const publishedText = (text: string) => retained ? `${text}
+            const publishedText = (text: string) => structuralNotes ? `${text}
 
 No renderer was available, so it read the markup, not the rendering.` : text;
             expect(summary.critique).toEqual({ status: 'completed', reviews: candidates.map(({ variant, frameIds: [frameId] }) => {
@@ -1887,7 +1999,7 @@ No renderer was available, so it read the markup, not the rendering.` : text;
                     { title: expect.any(String), anchor,
                         firstMessage: { replyTarget, content: { v: 1, parts: [{ t: 'text', text: publishedText('Consider the overall flow') }] } } },
                 ];
-                return { variant, variantIndex, basis: judge === 'retained' ? 'structure' : 'rendered',
+                return { variant, variantIndex, basis: structuralNotes ? 'structure' : 'rendered',
                     notes: notes.map(note => ({ note, variantIndex })) };
             }) });
             const imagesInCandidateOrder = candidates.flatMap(({ variant }) => [...screenshots]
@@ -1911,7 +2023,7 @@ No renderer was available, so it read the markup, not the rendering.` : text;
         expect(noteThreads).toHaveLength(2 * candidates.length);
         const card = await openFinishedPanel(summary);
         await vi.waitFor(() => expect(card.notes().map(note => [note.tagName, note.textContent])).toEqual([
-            ['BUTTON', expect.stringContaining('Clearer contrast')], ['SPAN', retained
+            ['BUTTON', expect.stringContaining('Clearer contrast')], ['SPAN', structuralNotes
                 ? 'Consider the overall flow\n\nNo renderer was available, so it read the markup, not the rendering.' : 'Consider the overall flow'],
         ]));
         expect(card.reads).toEqual([candidates[0]!.variant.artifactId]);

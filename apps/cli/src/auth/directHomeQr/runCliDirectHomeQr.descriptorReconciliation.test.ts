@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES,
   computeHomeQrBindingProofV2,
   createHomeQrReverseInviteV2,
   decodeBase64,
@@ -167,9 +168,9 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
       const accountResponseBodies: unknown[] = [];
       const consumeBodies: unknown[] = [];
       const reverse = options.refuseApprovalAt ? await createHomeQrReverseInviteV2({
-        home: options.inviteHome ?? stored, nowMs: Date.now(), recipientProfile: 'xwing-other',
+        home: options.inviteHome ?? stored, nowMs: Date.now(),
       }) : null;
-      const requesterPublicKey = reverse?.requesterPublicKey ?? new Uint8Array(32).fill(8);
+      const requesterPublicKey = reverse?.requesterPublicKey ?? new Uint8Array(HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES).fill(8);
       let modeFailurePending = options.transientModeFailure === true;
       vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
         const path = new URL(String(url)).pathname;

@@ -1,11 +1,13 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import type { ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { rasterizeMountedDesignMarkup } from '../../render/mountedDesignRender.js';
 import { projectDesignSceneTokenModes, resolveDesignFrameModeId, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
-import { presentDesignHandoff, presentDesignMarkupFailure, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff, type PresentDesignFailure } from '../designMessages.js';
+import { presentDesignHandoff, presentDesignMarkupFailure, readDesignHandoff, readDesignHandoffApproval, type DesignHandoff, type PresentDesignFailure } from '../designMessages.js';
 import { say } from '../designText.js';
 import { designMarkupHandoff, type DesignMarkupImage } from '../designWorkIntents.js';
 import { DEFAULT_DESIGN_MARKUP_STYLE, type DesignMarkupStroke } from './designEditorParts.js';
@@ -47,8 +49,10 @@ export async function observeDesignMarkupApproval(
   host: Parameters<typeof presentDesignHandoff>[0],
   receipt: Parameters<WaitForDesignMarkupApproval>[0],
   signal: AbortSignal,
+  sendSession?: ActionSessionAddressV1,
 ) {
-  const observation = readDesignMarkupApproval(await wait(receipt, signal));
+  const observation = readDesignHandoffApproval(await wait(receipt, signal),
+    receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : sendSession);
   return { ...observation, handoff: await presentDesignHandoff(host, observation.handoff, signal) };
 }
 

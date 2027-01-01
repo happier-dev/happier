@@ -3848,9 +3848,16 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
     const terminalHost = createTerminalHostFixture();
+    const pane = { text: USAGE_LIMIT_DIALOG };
+    const controlPort = createFakeControlPort({ captures: [], hostKind: terminalHost.handle.kind });
+    vi.spyOn(controlPort, 'captureScreen').mockImplementation(async () => ({
+      status: 'captured',
+      capture: { text: pane.text, capturedAtMs: Date.now(), hostKind: terminalHost.handle.kind },
+    }));
+    terminalHost.service.controlPort = vi.fn(async () => controlPort);
     terminalHost.service.captureInputState = vi.fn(async () => ({
       stable: true,
-      currentInput: USAGE_LIMIT_DIALOG,
+      currentInput: pane.text,
       observedAt: Date.now(),
     }));
     const events = createEventsFixture();
@@ -3863,6 +3870,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       launchEnv: {},
       permissionMode: 'default',
       startupReadiness: { pollIntervalMs: 5 },
+      tuiControl: { timings: { commandSettleMs: 0 } },
     }));
     const runtime = envelope.operations;
     const nativeRuntime = envelope.nativeRuntime as unknown as Readonly<{
@@ -3903,13 +3911,10 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       expect(rejected).toEqual([]);
       expect(cleared).toEqual([]);
 
-      terminalHost.service.captureInputState = vi.fn(async () => ({
-        stable: true,
-        currentInput: IDLE_COMPOSER,
-        observedAt: Date.now(),
-      }));
+      pane.text = IDLE_COMPOSER;
 
       await runtime.startProviderSession();
+      await vi.advanceTimersByTimeAsync(0);
 
       expect(cleared).toEqual([]);
       expect(terminalHost.service.injectUserPrompt).toHaveBeenCalledTimes(1);
@@ -4069,6 +4074,115 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
   });
+
+  it.each(['manual', 'escape', 'account', 'draft', 'stop'] as const)(
+    'handles pending prompts after a native usage-limit failure during quota source resolution (%s)', async (recovery) => {
+      vi.useFakeTimers();
+      const terminalHost = createTerminalHostFixture();
+      const writes = vi.mocked(terminalHost.service.injectUserPrompt);
+      let pane = IDLE_COMPOSER;
+      let escapeClosesPanel = recovery === 'escape';
+      const port = createFakeControlPort({
+        captures: [],
+        onSendSpecialKey: key => {
+          if (key === 'Escape' && pane === USAGE_LIMIT_DIALOG && escapeClosesPanel) {
+            pane = IDLE_COMPOSER;
+          }
+        },
+      });
+      port.captureScreen = async () => ({
+        status: 'captured', capture: { text: pane, hostKind: 'zellij', capturedAtMs: Date.now() },
+      });
+      terminalHost.service.controlPort = vi.fn(async () => port);
+      terminalHost.service.captureInputState = vi.fn(async () => ({
+        stable: true, currentInput: pane, observedAt: Date.now(),
+      }));
+      let releaseSource!: () => void;
+      const sourceResolution = new Promise<void>(resolve => { releaseSource = resolve; });
+      const resolveSourceContext = vi.fn(async () => {
+        await sourceResolution;
+        return null;
+      });
+      const recordSnapshot = vi.fn(async () => ({ status: 'recorded' }));
+      const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+        accountUsage: { resolveSourceContext, recordSnapshot },
+      });
+      const runtime = createClaudeUnifiedTerminalTurnOperations({
+        ctx, directory: '/tmp/claude-project', happierSessionId: 'claude-usage-limit-pending',
+        hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+        startupReadiness: { pollIntervalMs: 20 },
+      });
+      const sessionId = 'claude-provider-session-1';
+      const delivered: string[] = [];
+      runtime.setOnPromptAcceptedByProvider(({ localIds }) => { delivered.push(...(localIds ?? [])); });
+      let failureHook: Promise<unknown> | undefined;
+      try {
+        await runtime.startProviderSession();
+        const onSessionHook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0].onSessionHook;
+        if (!onSessionHook) throw new Error('Claude session hooks were not registered');
+        const hook = (payload: Record<string, unknown>) => onSessionHook(sessionId, { session_id: sessionId, ...payload });
+        await hook({ hook_event_name: 'SessionStart', source: 'startup' });
+        runtime.beginTurnLifecycle();
+        await runtime.sendTurnPrompt('Original prompt');
+        await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'Original prompt', prompt_id: 'original' });
+        const failed = vi.fn();
+        const completion = runtime.waitForTurnCompletion().catch(failed);
+        pane = USAGE_LIMIT_DIALOG;
+        failureHook = Promise.resolve(hook({
+          hook_event_name: 'StopFailure', prompt_id: 'original', error: 'rate_limit',
+          last_assistant_message: "You've hit your session limit",
+        }));
+        await vi.waitFor(() => expect(resolveSourceContext).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+        await completion;
+        expect(recordSnapshot).not.toHaveBeenCalled();
+
+        const draft = IDLE_COMPOSER.replace('❯ ', '❯ leave my draft alone');
+        if (recovery === 'draft' || recovery === 'stop') pane = draft;
+        runtime.beginTurnLifecycle();
+        const send = runtime.sendTurnPrompt('Continue', { localId: 'continuation', userMessageSeq: 19 });
+        if (recovery === 'account') {
+          escapeClosesPanel = true;
+          const applied = runtime.connectedServiceApplicationSettled();
+          await vi.advanceTimersByTimeAsync(500);
+          await applied;
+        } else if (recovery !== 'escape') {
+          await vi.advanceTimersByTimeAsync(500);
+          expect(writes.mock.calls.map(([, input]) => input.text)).toEqual(['Original prompt']);
+          if (recovery === 'stop') {
+            await send;
+            await runtime.cancelTurn();
+            pane = IDLE_COMPOSER;
+            await vi.advanceTimersByTimeAsync(500);
+            expect(writes.mock.calls.map(([, input]) => input.text)).toEqual(['Original prompt']);
+            return;
+          }
+          pane = IDLE_COMPOSER;
+        }
+        await vi.advanceTimersByTimeAsync(500);
+        await send;
+        expect(writes.mock.calls.map(([, input]) => input.text)).toEqual(['Original prompt', 'Continue']);
+        await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'Continue', prompt_id: 'continuation' });
+        await hook({ hook_event_name: 'Stop', prompt_id: 'continuation' });
+        await vi.advanceTimersByTimeAsync(500);
+        await runtime.waitForTurnCompletion();
+        runtime.beginTurnLifecycle();
+        const sendFollowUp = runtime.sendTurnPrompt('Follow-up', { localId: 'follow-up', userMessageSeq: 20 });
+        await vi.advanceTimersByTimeAsync(500);
+        await sendFollowUp;
+        expect(writes.mock.calls.map(([, input]) => input.text)).toEqual(['Original prompt', 'Continue', 'Follow-up']);
+        await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'Follow-up', prompt_id: 'follow-up' });
+        expect(delivered).toEqual(['continuation', 'follow-up']);
+        if (recovery === 'escape' || recovery === 'account') expect(port.sentKeys).toEqual(['Escape']);
+        if (recovery === 'draft') expect(port.sentKeys).toEqual([]);
+      } finally {
+        releaseSource();
+        await failureHook;
+        await runtime.resetOrDisposeRuntime();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('does not fail the parent turn on a sidechain-attributed StopFailure (ported R-11 / HF-3)', async () => {
     const terminalHost = createTerminalHostFixture();

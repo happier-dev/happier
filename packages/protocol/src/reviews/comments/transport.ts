@@ -1,3 +1,4 @@
+import { ReviewTaskLinkV1Schema, type ReviewTaskLinkV1 } from '../reviewListV1.js';
 import { parse as parseClassic } from '../../zodRuntimePolicy.js';
 import { readActionErrorCodeV1 } from '../../actions/actionErrorClassV1.js';
 import { ActionExecuteFailureSchema, parseActionExecuteFailure, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
@@ -115,6 +116,7 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
 }> & (Readonly<{
     actionId: Exclude<ReviewCommentActionIdV1, 'reviews.comments.claimPublicationDispatch'>;
     checkedFinding?: ReviewFindingCheckedVersionV1;
+    checkedRoundOrdinal?: number;
     context: ReviewCommentTransportContextV1;
     actor: ReviewCommentActorRefV1;
 }> | Readonly<{
@@ -159,7 +161,7 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
         const { allPages, filePath: _file, folderPath: _folder, severity: _severity, taxonomyIds: _taxonomy, cursor: _cursor, ...publicFilters } = parsed;
         const readPage = async (serverCursor?: string) => {
             params.signal?.throwIfAborted();
-            return parseClassic(z.strictObject({ items: z.array(sourceSchema), cursor: z.nullable(z.string().check(z.minLength(1))) }), await params.request({ method: 'get', path: '/v1/reviews/comments', query: {
+            return parseClassic(z.strictObject({ items: z.array(sourceSchema), cursor: z.nullable(z.string().check(z.minLength(1))), taskLink: z.optional(ReviewTaskLinkV1Schema) }), await params.request({ method: 'get', path: '/v1/reviews/comments', query: {
                     ...publicFilters, limit: allPages ? REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1 : parsed.limit, stored: true,
                     ...(parsed.commentIds !== undefined ? { commentIds: JSON.stringify(parsed.commentIds) } : {}),
                     ...(publicFilters.workspace ? { workspace: JSON.stringify(publicFilters.workspace) } : {}),
@@ -176,9 +178,11 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
         const matches = createReviewCommentListPredicate(parsed);
         let serverCursor = decodeCursor(parsed.cursor, filterKey);
         const items: ReviewCommentV1[] = [];
+        let taskLink: ReviewTaskLinkV1 | undefined;
         do {
             const page = first ?? await readPage(serverCursor);
             first = undefined;
+            taskLink ??= page.taskLink;
             const opened = await Promise.all(page.items.map(async (record) => {
                 const recordContext = await resolveContext(parsed.reviewId ?? record.structural.reviewId);
                 if ('resolveContext' in params) assertInputContext(recordContext, parsed.reviewId ?? record.structural.reviewId);
@@ -191,7 +195,7 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
             serverCursor = page.cursor ?? undefined;
         // Private filters may leave a page empty. Only an explicit all-pages Action asks for more.
         } while (serverCursor && allPages);
-        return { items, cursor: serverCursor ? encodeCursor(filterKey, serverCursor) : null };
+        return { items, cursor: serverCursor ? encodeCursor(filterKey, serverCursor) : null, ...(taskLink ? { taskLink } : {}) };
     }
     const input = ReviewCommentActionInputSchemasV1[params.actionId].parse(params.input);
     assertInputContext(params.context, input.reviewId);
@@ -244,6 +248,7 @@ async function readCommentHoldingRequestedState(params: MutationParams & Readonl
 type MutationParams = Readonly<{
     actionId: ReviewCommentMutationActionIdV1;
     checkedFinding?: ReviewFindingCheckedVersionV1;
+    checkedRoundOrdinal?: number;
     input: Record<string, unknown>;
     context: ReviewCommentTransportContextV1;
     actor: ReviewCommentActorRefV1;
@@ -303,7 +308,8 @@ async function sealPreparedMutation(params: MutationParams, state: ReturnType<ty
             parent = previous;
         if (!record.event)
             return undefined; // Unchanged records keep their existing bound ciphertext.
-        const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input: logicalInput, prepared: record, previous, checkedFinding: params.checkedFinding });
+        const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input: logicalInput, prepared: record, previous,
+            checkedFinding: params.checkedFinding, checkedRoundOrdinal: params.checkedRoundOrdinal });
         const resource = params.context.resource;
         const plainSensitive = resource ? sealReviewCommentSensitiveEnvelopeV1({ structural: record.structural, sensitive, mode: 'plain' }) : null;
         const plainEvent = resource ? buildReviewCommentMutationEventEnvelopeV1({ accountId: params.context.accountId,

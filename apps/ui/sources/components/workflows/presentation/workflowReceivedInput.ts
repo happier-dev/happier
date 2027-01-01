@@ -7,6 +7,9 @@ import type { WorkflowAuthoredInputV1 } from '@happier-dev/protocol/workflows/wo
 
 import type { AgentInputDocumentPreviewReference } from '@/components/sessions/agentInput/components/agentInputDocumentPreviewTypes';
 import { projectAuthoringDocumentPreview } from '@/components/sessions/authoring/authoringDocumentPreview';
+import { t } from '@/text';
+
+import { isEmptyWorkflowSessionContext, readWorkflowSessionContext } from './workflowSessionContextReading';
 
 /** A value that reads under the words: one a chip stands for, or one the words never mention. */
 export type WorkflowReceivedValue = Readonly<{ key: string; label: string | null; reference: WorkflowValueReference; value: JsonValue }>;
@@ -41,6 +44,12 @@ function readReceivedGroups({ document, input, renderedText }: WorkflowAuthoredI
         let value: JsonValue = metadata.incomplete === true ? `…${text}` : text;
         if (!input.includes(text)) {
             try { value = JSON.parse(text) as JsonValue; } catch { /* Shortened or plain text stays as received. */ }
+        }
+        if (parsed.data.kind === 'session_context') {
+            const context = readWorkflowSessionContext(value);
+            // A context that no longer fits arrives as the cut end of a record, which nobody can read.
+            if (metadata.incomplete === true) value = t('workflows.input.sessionContextCut');
+            else if (context !== null && isEmptyWorkflowSessionContext(context)) value = null;
         }
         const key = JSON.stringify(metadata.reference);
         const last = groups.at(-1);

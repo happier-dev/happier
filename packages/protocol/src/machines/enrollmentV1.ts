@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -17,6 +18,7 @@ import { MachineInstallationBindingV1Schema, MachineInstallationBindingV2Schema,
 import { MachinePublishedMetadataV1Schema } from './machinePublishedContentV1.js';
 import { TerminalConnectPairingContextV3Schema } from '../auth/terminalConnectLinkV4.js';
 import { MANAGED_GUEST_MACHINE_ID_PREFIX } from './machineDisplayNames.js';
+import { RentalBrokerPinV1Schema } from './rentalBrokerPinV1.js';
 
 /** Guest-only enrollment input. Home receives these fields in the Machine content envelope. */
 export const ManagedEnrollmentMachineMetadataV1Schema = lazyZodSchema(() => z.pick(MachinePublishedMetadataV1Schema, {
@@ -56,10 +58,10 @@ export function isDeploymentAppEnrollmentCorrelationV1(
   return 'source' in value && value.source === 'deploymentApp';
 }
 
-export const DeploymentAppEnrollmentAdmissionResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const DeploymentAppEnrollmentAdmissionResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   ok: z.literal(true), enrollment: DeploymentAppEnrollmentCorrelationV1Schema,
   enrollmentAccountId: id(), machineId: z.optional(id()),
-}));
+})));
 
 /** The approved Run's ciphertext and recipient proof travel on the existing private enrollment stdin. */
 export const ManagedRestrictedRunDeliveryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -97,7 +99,7 @@ export type ManagedRestrictedEnrollmentRegistrationV1 = z.infer<typeof ManagedRe
 
 /** A plain Account has no signing key for an installation binding: Home issued this sign-in for exactly this computer, ordinary or Restricted. */
 export const ManagedHostedPlainEnrollmentRegistrationV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('hosted-plain'), managedId: id(), machineId: id(), installationId: id(), installationEd25519Pk: id(), token: id(),
+  kind: z.literal('hosted-plain'), managedId: id(), machineId: id(), installationId: id(), installationMlDsa65Pk: id(), token: id(),
 }));
 export type ManagedHostedPlainEnrollmentRegistrationV1 = z.infer<typeof ManagedHostedPlainEnrollmentRegistrationV1Schema>;
 
@@ -114,6 +116,8 @@ export const ManagedSealedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.
 }));
 export type ManagedSealedBootstrapRegistrationV1 = z.infer<typeof ManagedSealedBootstrapRegistrationV1Schema>;
 
+export { InstalledRentalBrokerPinV1Schema, type InstalledRentalBrokerPinV1 } from './rentalBrokerPinV1.js';
+
 /** Only the Broker adds the mode and any renter keys pinned by the admitted Start. */
 const ManagedBrokerSealedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.strictObject({
   ...ManagedSealedBootstrapRegistrationV1Schema.shape,
@@ -124,6 +128,7 @@ const ManagedBrokerSealedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.s
     }),
     z.strictObject({ kind: z.literal('plain') }),
   ]),
+  rentalBroker: z.optional(RentalBrokerPinV1Schema),
 }));
 export type ManagedBrokerSealedBootstrapRegistrationV1 = z.infer<typeof ManagedBrokerSealedBootstrapRegistrationV1Schema>;
 
@@ -149,7 +154,7 @@ type SealedBootstrapFacts = Omit<ManagedSealedBootstrapRegistrationV1, 'kind' | 
 function sealedBootstrapContext(facts: SealedBootstrapFacts): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(['happier:managed-bootstrap-registration:v1',
     facts.homeId, facts.managedId, facts.operationId, facts.installationId, facts.expiresAt,
-    facts.machineId, facts.installationEd25519Pk, facts.installationXWingPk]));
+    facts.machineId, facts.installationMlDsa65Pk, facts.installationXWingPk]));
 }
 
 function matchesSealedBootstrapRegistration(
@@ -158,12 +163,12 @@ function matchesSealedBootstrapRegistration(
 ): boolean {
   if (facts.managedId !== registration.managedId || facts.installationId !== registration.installationId) return false;
   if (registration.kind === 'hosted-plain') {
-    return facts.machineId === registration.machineId && facts.installationEd25519Pk === registration.installationEd25519Pk;
+    return facts.machineId === registration.machineId && facts.installationMlDsa65Pk === registration.installationMlDsa65Pk;
   }
   const { installationBinding } = registration;
   return facts.homeId === installationBinding.homeId && facts.machineId === installationBinding.machineId
     && facts.installationId === installationBinding.installationId
-    && facts.installationEd25519Pk === installationBinding.installationEd25519Pk
+    && facts.installationMlDsa65Pk === installationBinding.installationMlDsa65Pk
     && facts.installationXWingPk === installationBinding.installationXWingPk;
 }
 

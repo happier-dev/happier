@@ -1,7 +1,10 @@
 import {
-  changeQuietReportChoice, describeQuietReportChoice, HELPER_QUIET_REPORT_SETTING_ANCHOR, HELPER_QUIET_REPORT_SETTING_ID,
-  executeLeveledTeamSettingDeclaration, executeQuietReportHomeSetting, executeQuietReportProjectSetting, prepareQuietReportSettingIntent, readQuietReportAccountChoice, readQuietReportHomeContext,
+  changeLeveledSettingChoice, describeLeveledSettingChoice, describeLeveledAccountSettingChoice, executeBotSettingDeclaration, executeLeveledSettingAtTarget, prepareLeveledSettingIntent,
+  type ReadBotSettingsMetadata, readLeveledAccountSettingChoices, readLeveledSettingDeclarationV1, readLeveledSettingHomeContext,
 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { parsePluginSettingsFieldQualifiedId } from '@happier-dev/protocol/plugins/contributions/ui';
+import { LEVELED_SETTING_TARGETS_V1, type LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import type { createUiPluginSettingsAdministrationAction } from './pluginSettingsAdministrationAction';
 import { z } from 'zod/mini';
 import { ActionPolicyInputSchemas, isActionPolicyActionId, readActionAudiencePolicy,
     applyActionPolicyMutation, type ActionPolicyActionId, type ActionPolicySetResult } from '@happier-dev/protocol/actions';
@@ -22,7 +25,7 @@ import type { AutomationV3Settings } from '@happier-dev/protocol/automations/aut
 import { executeAutomationSettingDeclaration } from '@happier-dev/protocol/actions';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, type ActionApprovalRequestCreatedResult, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { loadSettingsPagePresentation } from '@/components/settings/catalog/loadSettingsPagePresentation';
@@ -70,6 +73,7 @@ type SettingsDeclarationOwner = Readonly<{
     serverId?: string;
     /** Captured trusted owner scope, never a caller-supplied settings target. */
     accountScope?: AccountSettingsScope;
+    readBotSettingsMetadata?: ReadBotSettingsMetadata;
     readPageGate: (pageId: string) => SettingsPageGate | undefined;
     isFeatureEnabled: (featureId: FeatureId) => Promise<boolean>;
     canUseRuntimeContributions?: () => boolean;
@@ -77,6 +81,7 @@ type SettingsDeclarationOwner = Readonly<{
     isCurrent?: () => boolean;
     mutationServices?: SettingsMutationServices;
     readAccountSettings: () => Promise<Settings>;
+    openPluginWorkSetting?: ReturnType<typeof createUiPluginSettingsAdministrationAction>['openWorkSetting'];
     /** The Account Artifact transport for a Session's own approval rows ("allow for this Session"). */
     sessionApprovalConsents?: SessionApprovalConsentsStoreV1;
     approvalProfiles?: Readonly<{
@@ -111,7 +116,7 @@ type SettingsDeclarationActionResult = z.output<(typeof SettingsDeclarationActio
     // The Session target's row listing (actions.policy.get { session }).
     | z.output<typeof ActionPolicyOutputSchemas['actions.policy.get']>
     | Readonly<{ profiles: readonly ReadableApprovalProfileV1[] }>
-    | ReturnType<typeof refuse> | ActionApprovalRequestCreatedResult;
+    | ActionExecuteFailure | ActionApprovalRequestCreatedResult;
 class ConditionalSettingConflict extends Error {}
 
 /**
@@ -163,28 +168,75 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
     input: unknown;
     context?: ActionExecutorContext;
 }>) => Promise<SettingsDeclarationActionResult> {
+    function createDescriptorEvalCache(readHome?: () => Promise<HomeSettingsDeclarationRead>) {
+        const featureDecisions = new Map<FeatureId, Promise<boolean>>();
+        const pageUnavailable = new Map<string, Promise<ReturnType<typeof resolveSettingsPageGateUnavailableReason>>>();
+        let localDevMode: boolean | undefined;
+        let homeEntriesByKey: Promise<Map<string, Extract<HomeSettingsDeclarationRead, { ok: true }>['projection']['entries'][number]> | null> | undefined;
+
+        const isFeatureEnabled = (featureId: FeatureId): Promise<boolean> => {
+            let pending = featureDecisions.get(featureId);
+            if (!pending) {
+                pending = owner.isFeatureEnabled(featureId);
+                featureDecisions.set(featureId, pending);
+            }
+            return pending;
+        };
+
+        const readPageUnavailableReason = (pageId: string) => {
+            let pending = pageUnavailable.get(pageId);
+            if (!pending) {
+                pending = (async () => {
+                    const pageGate = owner.readPageGate(pageId);
+                    if (!pageGate) return undefined;
+                    const devModeEnabled = pageGate.requiresDevMode
+                        ? (localDevMode ??= owner.readLocalSettings().devModeEnabled)
+                        : false;
+                    return resolveSettingsPageGateUnavailableReason(pageGate, {
+                        devModeEnabled,
+                        host: owner.host,
+                        features: Object.fromEntries(await Promise.all(readSettingsPageGateFeatureIds(pageGate)
+                            .map(async featureId => [featureId, await isFeatureEnabled(featureId)] as const))),
+                    });
+                })();
+                pageUnavailable.set(pageId, pending);
+            }
+            return pending;
+        };
+
+        const readHomeEntry = async (key: string) => {
+            if (!readHome) return { ok: false as const };
+            homeEntriesByKey ??= readHome().then(result => {
+                if (!result.ok) return null;
+                const entries = new Map<string, Extract<HomeSettingsDeclarationRead, { ok: true }>['projection']['entries'][number]>();
+                for (const entry of result.projection.entries) {
+                    if (!entries.has(entry.key)) entries.set(entry.key, entry);
+                }
+                return entries;
+            });
+            const entries = await homeEntriesByKey;
+            return entries ? { ok: true as const, entry: entries.get(key) } : { ok: false as const };
+        };
+
+        return { isFeatureEnabled, readPageUnavailableReason, readHomeEntry };
+    }
+
     async function descriptor(pageId: string, ref: SettingRef, context?: ActionExecutorContext,
-        readHome?: () => Promise<HomeSettingsDeclarationRead>): Promise<SettingsDeclarationDescriptorV1> {
+        evalCache = createDescriptorEvalCache()): Promise<SettingsDeclarationDescriptorV1> {
         const declaration = readBuiltInSettingDeclarationV1(ref.anchor);
         const sensitive = ref.sensitive === true || ref.storage?.access === 'sensitive';
         const homeBinding = ref.storage?.scope === 'home' && ref.storage.kind === 'homeSettings' ? ref.storage : null;
-        const homeRead = homeBinding && !sensitive && readHome ? await readHome() : null;
-        const homeUnavailable = homeBinding ? !homeRead?.ok ? 'not_bound' as const
-            : homeSettingDeclarationUnavailable(homeBinding.key, homeRead.projection.entries.find(entry => entry.key === homeBinding.key)) : undefined;
+        const homeEntry = homeBinding && !sensitive ? await evalCache.readHomeEntry(homeBinding.key) : null;
+        const homeUnavailable = homeBinding ? !homeEntry?.ok ? 'not_bound' as const
+            : homeSettingDeclarationUnavailable(homeBinding.key, homeEntry.entry) : undefined;
         const domainReadAction = ref.storage?.scope === 'home' ? homeBinding ? 'home.settings.get' : 'follow.preferences.get'
             : ref.storage?.scope === 'team' ? ref.storage.kind === 'teamIdentityConnection' ? 'teams.identity.connections.list' : 'teams.get' : null;
         const ownerSurfaceAllowed = !domainReadAction || !context?.surface
             || getActionSpec(domainReadAction).surfaces[context.surface] === true;
-        const pageGate = owner.readPageGate(pageId);
-        const pageUnavailableReason = pageGate ? resolveSettingsPageGateUnavailableReason(pageGate, {
-            devModeEnabled: pageGate.requiresDevMode ? owner.readLocalSettings().devModeEnabled : false,
-            host: owner.host,
-            features: Object.fromEntries(await Promise.all(readSettingsPageGateFeatureIds(pageGate)
-                .map(async featureId => [featureId, await owner.isFeatureEnabled(featureId)] as const))),
-        }) : undefined;
+        const pageUnavailableReason = await evalCache.readPageUnavailableReason(pageId);
         const unavailableReason = !settingRendersOnHost(ref, owner.host) ? 'unsupported_host'
             : pageUnavailableReason ? pageUnavailableReason
-            : ref.featureId && !await owner.isFeatureEnabled(ref.featureId) ? 'feature_disabled'
+            : ref.featureId && !await evalCache.isFeatureEnabled(ref.featureId) ? 'feature_disabled'
             : ref.contribution && owner.canUseRuntimeContributions?.() !== true ? 'not_bound'
             : declaration?.storage?.prerequisite === 'ui_account_encryption_requirement'
                 && !owner.setClientEncryptionRequirement ? 'not_bound'
@@ -278,6 +330,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         const readHome = () => homeRead ??= owner.mutationServices?.executeSettingsOwnerAction
             ? readHomeSettingsDeclarationOwner(owner.mutationServices.executeSettingsOwnerAction, context ?? {}, currentOwner)
             : Promise.resolve({ ok: false as const, result: refuse('setting_not_bound') });
+        const evalCache = createDescriptorEvalCache(readHome);
         // Static device-local declarations do not acquire Account data or sign-in requirements.
         const localDeclaration = input && typeof input === 'object' && 'anchor' in input
             && readBuiltInSettingDeclarationV1(input.anchor)?.storage?.scope === 'local';
@@ -322,14 +375,73 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             ])(query).map(match => match.item.anchor)) : null;
             const selected = await Promise.all(refs
                 .filter(({ ref }) => !dedicatedAnchors.has(ref.anchor) && (!matchedAnchors || matchedAnchors.has(ref.anchor)))
-                .map(({ pageId, ref }) => descriptor(pageId, ref, context, readHome)));
+                .map(({ pageId, ref }) => descriptor(pageId, ref, context, evalCache)));
             return projectSettingsDeclarationDiscoveryV1(
                 selected.concat(dedicatedMachineBindings.filter(item => !matchedAnchors || matchedAnchors.has(item.anchor))), parsed,
             );
         }
         const parsed = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
-        if (parsed.anchor === HELPER_QUIET_REPORT_SETTING_ANCHOR && actionId !== 'settings.invoke') {
-            const intent = prepareQuietReportSettingIntent(parsed);
+        const setting = readLeveledSettingDeclarationV1(parsed.anchor);
+        if (parsed.target?.kind === 'bot' && !setting) return refuse('setting_target_mismatch');
+        const pluginSettingKey = parsePluginSettingsFieldQualifiedId(parsed.anchor);
+        if (pluginSettingKey?.scope === 'account' && actionId !== 'settings.invoke') {
+            if (!context || !currentOwner() || !owner.accountScope || !owner.openPluginWorkSetting) return refuse('setting_not_bound');
+            if (parsed.target && parsed.target.serverId !== context.serverIdentityId
+                && !areServerProfileIdentifiersEquivalent(owner.accountScope.serverId, parsed.target.serverId)) {
+                return refuse('setting_target_mismatch');
+            }
+            const opened = await owner.openPluginWorkSetting(parsed.anchor, pluginSettingKey, context);
+            const openingFailure = opened.status === 'refused' ? opened.failure : undefined;
+            if (openingFailure && !parsed.target) return openingFailure;
+            if (opened.status === 'ordinary' && !parsed.target) return refuse('setting_not_found');
+            const setting = opened.status === 'available' ? opened.setting : { anchor: parsed.anchor, id: parsed.anchor, targetKinds: LEVELED_SETTING_TARGETS_V1 };
+            const intent = prepareLeveledSettingIntent(setting, parsed, opened.status === 'refused' || opened.status === 'unavailable');
+            if (!intent.ok) return intent;
+            const { target, value, expectedRevision } = intent;
+            if (target?.kind === 'bot') return refuse('setting_target_mismatch');
+            const execute = owner.mutationServices?.executeSettingsOwnerAction;
+            const readMember = async (choice: LeveledSettingChoicesV1 | undefined) => {
+                if (openingFailure) return { failure: ActionExecuteFailureSchema.parse(openingFailure) };
+                if (choice || opened.status !== 'available' || !opened.readReleasedChoice) return { settings: choice };
+                const released = await opened.readReleasedChoice();
+                return released.ok
+                    ? { settings: released.value === undefined ? undefined : { [setting.id]: released.value } }
+                    : { failure: ActionExecuteFailureSchema.parse(released) };
+            };
+            if (target) {
+                if (!execute) return refuse('setting_not_bound');
+                const snapshot = opened.status === 'available' ? await opened.read() : undefined;
+                const member = snapshot?.ok === false ? { failure: ActionExecuteFailureSchema.parse(snapshot) }
+                    : await readMember(snapshot?.value === undefined ? undefined : { [setting.id]: snapshot.value });
+                const { settings: memberSettings, failure: memberReadFailure } = member;
+                const params = { execute, context, actionId, setting, value, memberSettings, memberReadFailure };
+                return executeLeveledSettingAtTarget({ ...params, target, expectedRevision });
+            }
+            if (opened.status === 'unavailable' && opened.reset && actionId === 'settings.reset') {
+                const reset = await opened.reset(expectedRevision);
+                if (!reset.ok) return reset;
+                return describeLeveledSettingChoice(setting, undefined, { revision: reset.revision }, {}, 'member');
+            }
+            if (opened.status !== 'available') return refuse('setting_declaration_unavailable');
+            const describe = async (choices: LeveledSettingChoicesV1 | undefined, revision: number | 'absent') => {
+                const member = await readMember(choices);
+                return describeLeveledSettingChoice(setting, choices, { revision }, {
+                    ...(member.settings || member.failure ? {} : await readLeveledSettingHomeContext(execute, context)),
+                    memberDefaults: { settings: member.settings },
+                    ...(member.failure ? { readFailures: { member: member.failure } } : {}),
+                }, 'member');
+            };
+            if (actionId === 'settings.get') {
+                const snapshot = await opened.read();
+                if (!snapshot.ok) return snapshot;
+                return describe(snapshot.value === undefined ? undefined : { [setting.id]: snapshot.value }, snapshot.revision);
+            }
+            const result = await opened.update(value, expectedRevision);
+            if (!result.ok) return result;
+            return describe(value === undefined ? undefined : { [setting.id]: value }, result.revision);
+        }
+        if (setting && actionId !== 'settings.invoke') {
+            const intent = prepareLeveledSettingIntent(setting, parsed);
             if (!intent.ok) return intent;
             const { target, value, expectedRevision } = intent;
             if (!currentOwner() || target && !owner.accountScope) return refuse('setting_not_bound');
@@ -338,31 +450,25 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 return refuse('setting_target_mismatch');
             }
             const execute = owner.mutationServices?.executeSettingsOwnerAction;
+            if (target?.kind === 'bot') {
+                return executeBotSettingDeclaration({ actionId, setting, target, context: context ?? {}, execute, value,
+                    expectedRevision, readMetadata: owner.readBotSettingsMetadata });
+            }
             if (target) {
                 if (!execute || !owner.readAccountSettingsSnapshot) return refuse('setting_not_bound');
                 const current = await owner.readAccountSettingsSnapshot();
                 if (!currentOwner()) return refuse('setting_not_bound');
-                const memberSettings = readQuietReportAccountChoice(current.raw);
-                if (target.kind === 'home') {
-                    return executeQuietReportHomeSetting({ execute, context: context ?? {}, actionId, value, memberSettings,
-                        expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined });
-                }
-                if (target.kind === 'project') {
-                    return executeQuietReportProjectSetting({ execute, context: context ?? {}, actionId, target, value, expectedRevision, memberSettings });
-                }
-                return executeLeveledTeamSettingDeclaration({ execute, context: context ?? {}, actionId, target, value, memberSettings,
-                    expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined });
+                const memberSettings = readLeveledAccountSettingChoices(current.raw);
+                return executeLeveledSettingAtTarget({ setting, execute, context: context ?? {}, actionId, target, value, memberSettings, expectedRevision });
             }
-            const readHomeContext = () => readQuietReportHomeContext(execute, context ?? {});
-            const describe = async (choices: ReturnType<typeof readQuietReportAccountChoice>, version: number,
-                home?: Awaited<ReturnType<typeof readHomeContext>>) => describeQuietReportChoice(choices, { settingsVersion: version }, {
-                ...(home ?? (choices && Object.hasOwn(choices, HELPER_QUIET_REPORT_SETTING_ID) ? {} : await readHomeContext())),
-                memberDefaults: { settings: choices },
-            });
+            const readHomeContext = () => readLeveledSettingHomeContext(execute, context ?? {});
+            const describe = (choices: ReturnType<typeof readLeveledAccountSettingChoices>, version: number,
+                home?: Awaited<ReturnType<typeof readHomeContext>>) =>
+                describeLeveledAccountSettingChoice(setting, choices, version, readHomeContext, home);
             if (actionId === 'settings.get') {
                 if (!owner.readAccountSettingsSnapshot) return refuse('setting_conditional_mutation_unsupported');
                 const current = await owner.readAccountSettingsSnapshot();
-                return currentOwner() ? describe(readQuietReportAccountChoice(current.raw), current.version) : refuse('setting_not_bound');
+                return currentOwner() ? describe(readLeveledAccountSettingChoices(current.raw), current.version) : refuse('setting_not_bound');
             }
             const expectedSettingsVersion = typeof expectedRevision === 'number' ? expectedRevision : undefined;
             try {
@@ -370,11 +476,11 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 const written = await owner.mutateAccountSettings(raw => {
                     throwIfAborted(context?.signal);
                     if (!currentOwner()) throw new RejectedSettingMutation();
-                    const current = readQuietReportAccountChoice(raw);
-                    if (changeQuietReportChoice(current, value) === current) return { ...raw };
+                    const current = readLeveledAccountSettingChoices(raw);
+                    if (changeLeveledSettingChoice(setting, current, value) === current) return { ...raw };
                     const next = { ...raw };
-                    if (value === undefined) delete next[HELPER_QUIET_REPORT_SETTING_ID];
-                    else next[HELPER_QUIET_REPORT_SETTING_ID] = value;
+                    if (value === undefined) delete next[setting.id];
+                    else next[setting.id] = value;
                     return next;
                 }, { observeOutcome: true, signal: context?.signal,
                     ...(expectedSettingsVersion === undefined ? {} : { expectedSettingsVersion, rebaseOnConflict: false }) });
@@ -382,7 +488,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 if (written.status === 'invalid') return refuse('account_settings_mutation_invalid');
                 if (written.status === 'conflict') return refuse('account_settings_mutation_conflict');
                 if (written.status === 'outcomeUnknown') return refuse('account_settings_mutation_outcome_unknown');
-                return describe(value === undefined ? undefined : { [HELPER_QUIET_REPORT_SETTING_ID]: value }, written.settingsVersion, home);
+                return describe(value === undefined ? undefined : { [setting.id]: value }, written.settingsVersion, home);
             } catch (error) {
                 if (error instanceof RejectedSettingMutation) return refuse(error.errorCode);
                 throw error;
@@ -578,7 +684,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             return { ...refuse('setting_target_mismatch'), details: { targetKinds } };
         }
         if (actionId !== 'settings.invoke' && (ref.storage?.scope === 'team' || ref.storage?.scope === 'project') && !target) return { ...refuse('setting_target_required'), details: { targetKinds } };
-        const access = await descriptor(pageId, ref, context, readHome);
+        const access = await descriptor(pageId, ref, context, evalCache);
         const draft = target?.kind === 'public_profile_draft' ? owner.mutationServices?.publicProfileAtmosphereDraft : undefined;
         const isCurrent = () => !context?.signal?.aborted && owner.isCurrent?.() !== false && context?.isPluginSettingsIntentCurrent?.() !== false
             && (!ref.contribution || owner.canUseRuntimeContributions?.() === true)

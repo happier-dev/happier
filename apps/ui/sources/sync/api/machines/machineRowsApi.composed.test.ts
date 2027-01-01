@@ -42,16 +42,33 @@ describe('Machine rows through captured Home readers', () => {
             expect(path).toBe('/v1/machines/read-batch');
             const batch: string[] = [];
             selected.push(batch);
-            return createMachineReadBatchResponseFixture(init.body, id => {
+            const response = createMachineReadBatchResponseFixture(init.body, id => {
                 batch.push(id);
                 return id === machine.id ? machine : null;
+            });
+            const { results } = await response.json();
+            return Response.json({
+                batchHint: true,
+                results: results.map((result: { machine?: Record<string, unknown> }) => ({
+                    ...result, readHint: true, machine: {
+                        ...result.machine, rowHint: true,
+                        access: { ...machine.access, custodian: { ...machine.access.custodian, displayHint: 'Owner' } },
+                        operationProtocolCapabilities: {
+                            requesterExecutionIsolation: { protocolVersions: [99] },
+                            sessionMessageReply: { protocolVersions: [1] },
+                        },
+                    },
+                })),
             });
         };
         const read = () => readMachineRows({ machineIds: [machine.id], request });
         const results = await Promise.all([read(), read(), read()]);
-        expect(results.map(rows => rows.get(machine.id))).toEqual([machine, machine, machine]);
+        const expected = { ...machine, operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } } };
+        expect(results[0]?.get(machine.id)?.access?.custodian).toEqual(machine.access.custodian);
+        expect(results[0]?.get(machine.id)?.operationProtocolCapabilities?.requesterExecutionIsolation).toBeUndefined();
+        expect(results.map(rows => rows.get(machine.id))).toEqual([expected, expected, expected]);
         expect(selected).toEqual([[machine.id]]);
-        await expect(read()).resolves.toEqual(new Map([[machine.id, machine]]));
+        await expect(read()).resolves.toEqual(new Map([[machine.id, expected]]));
         expect(selected).toEqual([[machine.id], [machine.id]]);
     });
 
@@ -171,6 +188,17 @@ describe('Machine rows through captured Home readers', () => {
             webStorage?.restore();
             installDisconnectedServerSocketBoundary();
         }
+    });
+
+    it('reads one Machine from a newer Home and still refuses a different Machine', async () => {
+        const { readExactPublishedMachineRow } = await import('./machineRowsApi');
+        const deploymentApp = { environmentId: 'environment', deploymentId: 'deployment', targetLinkId: 'target',
+            controller: { machineId: 'controller', installationId: 'installation' } };
+        const row = { ...createPlainMachineRowFixture({ id: 'machine-row', accountId: 'owner' }), futureHint: true,
+            deploymentApp: { ...deploymentApp, controller: { ...deploymentApp.controller, futureHint: true } } };
+        const request = async () => Response.json({ machine: row });
+        await expect(readExactPublishedMachineRow({ request, machineId: row.id })).resolves.toMatchObject({ id: row.id, deploymentApp });
+        await expect(readExactPublishedMachineRow({ request, machineId: 'other-machine' })).rejects.toThrow('Invalid Machine detail response');
     });
 
     it('shares a pending exact row between active finite-policy and scoped transport readers, but re-reads after settlement', async () => {

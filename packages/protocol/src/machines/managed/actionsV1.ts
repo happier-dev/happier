@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { MachineRepairAccessV1Schema, type MachineRepairAccessV1 } from './repairCredentialV1.js';
 import { MachineSecurityInspectResultV1Schema } from '../security/machineSecurityInspectV1.js';
 import { HomeComputerFundingV1Schema } from './homeComputeV1.js';
@@ -13,6 +14,7 @@ export { waitForMachineSetupOperationV1 } from '../setup/waitForMachineSetupOper
 import * as mini from '../../zodRuntimePolicy.js';
 import { CanonicalCiphertextSchema } from './managedMachinePresetContentCarrierV1.js';
 import { MachineSetupV1Schema } from './machineSetupV1.js';
+import { ManagedOneOffSetupContentV1Schema } from './managedOneOffSetupEnvelopeV1.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
@@ -33,12 +35,13 @@ import { WorkflowDirectRunAdmissionIdV1Schema } from '../../workflows/workflowId
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from './nativeResourceIdentityCommitmentV1.js';
 import { isManagedOpaquePresetMachineV1, ManagedControllerV1Schema, ManagedCredentialSelectionsV1Schema, RetainedManagedCredentialSelectionsV1Schema, ManagedMachinePublicFullV1Schema, ManagedMachineV1Schema, ManagedOpaquePresetMachineV1Schema, RetentionV1Schema, ValidatedLaunchSnapshotV1Schema, type ManagedMachineV1 } from './managedMachineV1.js';
 import { ManagedPowerIntentV1Schema, AcquireResultV1Schema, ManagedGuestPlatformV1Schema, ManagedOpaquePresetObservationV1Schema, ManagedRefusalCodeV1Schema, ManagedResourceV1Schema, ProviderObservationV1Schema, MachineProvisionerSizeV1Schema, type AcquireResultV1 } from './providerFactsV1.js';
+import { BrokerJobV1Schema } from '../../broker/brokerJobV1.js';
 import { hasManagedInventoryDeleteTargetV1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_MACHINE_ACTION_IDS_V1, type ManagedMachineActionIdV1 } from './actionIdsV1.js';
 export { MANAGED_CONTROL_ACTION_IDS_V1, type ManagedControlActionIdV1 } from './actionIdsV1.js';
 import { ManagedConfigurationFactsV1Schema, ManagedOneOffSelectionV1Schema, ManagedPresetSelectionV1Schema } from './managedConfigurationV1.js';
 import { ManagedMachinePresetOpenedContentV1Schema } from './managedMachinePresetV1.js';
 import { DevcontainerRebuildIntentV1Schema, ManagedIntentInputSchema, ManagedIntentResultSchema, ManagedActivityReadRequestV1Schema } from './managedIntentV1.js';
-import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '../identity/installationKeySchemas.js';
+import { MachineInstallationProofV1Schema, MachineInstallationMlDsa65PublicKeySchema, MachineInstallationXWingPublicKeySchema } from '../identity/installationKeySchemas.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machineAccessV1.js';
 import { MachineProvisionerDestroyResultV1Schema, MachineProvisionerPowerResultV1Schema, MachineProvisionerRebuildResultV1Schema } from '../../plugins/contributions/machineProvisioners.js';
 import { MachineReferenceCensusV1Schema } from '../machineReferenceCensusV1.js';
@@ -83,6 +86,7 @@ export { isMachineSetupPlanRpcChildV1,
 
 export { isManagedRetainedControlInvocation } from './actionIdsV1.js';
 
+import { ManagedHomeIdV1Schema } from './managedHomeIdV1.js';
 const id = () => mini.string().check(mini.trim(), mini.minLength(1));
 const revision = () => mini.int().check(mini.gte(0));
 const actionOperationSchema = lazyZodSchema(() => actionOperations.ActionOperationGetV1RequestSchema);
@@ -577,9 +581,17 @@ export const MachineSetupCombinedPlanResultV1Schema: z.ZodMiniObject<{
   review: WorkflowCombinedActionHostReviewV1Schema,
 }));
 export type MachineSetupCombinedPlanResultV1 = z.infer<typeof MachineSetupCombinedPlanResultV1Schema>;
-const MachineSetupCreationOriginV1Schema = lazyZodSchema(() => z.strictObject({ managedId: id(),
-  preset: z.strictObject({ id: id(), revision: revision() }),
+const MachineSetupPresetCreationOriginV1Schema = lazyZodSchema(() => z.strictObject({
+  managedId: id(), preset: z.strictObject({ id: id(), revision: revision() }),
 }));
+const MachineSetupCreationOriginV1Schema = lazyZodSchema(() => z.union([
+  MachineSetupPresetCreationOriginV1Schema,
+  z.strictObject({ managedId: id(), requestId: id(), setupContent: z.discriminatedUnion('t', [
+    z.strictObject({ t: z.literal('plain'), v: MachineSetupV1Schema }),
+    z.strictObject({ t: z.literal('encrypted'), c: id() }),
+  ]) }),
+]));
+export type MachineSetupCreationOriginV1 = z.infer<typeof MachineSetupCreationOriginV1Schema>;
 /** Private Home read purpose: origin matching never certifies attachment copies. */
 export const MachineSetupResolveInputV1Schema = lazyZodSchema(() => z.union([
   MachineSetupSourcesApplyInputV1Schema,
@@ -593,7 +605,7 @@ export const MachineSetupResolveInputV1Schema = lazyZodSchema(() => z.union([
 export type MachineSetupResolveInputV1 = z.infer<typeof MachineSetupResolveInputV1Schema>;
 export const MachineSetupResolveResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ sources: MachineSetupResolvedSourceV1Schema, creation: z.optional(MachineSetupCreationOriginV1Schema) }),
-  z.strictObject({ purpose: z.literal('creationOrigin'), creation: z.optional(MachineSetupCreationOriginV1Schema) }),
+  z.strictObject({ purpose: z.literal('creationOrigin'), creation: z.optional(MachineSetupPresetCreationOriginV1Schema) }),
 ]));
 const MachineSetupReportStateV1Schema = z.enum(['running', 'succeeded', 'failed']);
 export const MachineSetupReportInputV1Schema = lazyZodSchema(() => z.union([
@@ -601,6 +613,8 @@ export const MachineSetupReportInputV1Schema = lazyZodSchema(() => z.union([
   managedId: id(), state: MachineSetupReportStateV1Schema,
   operation: z.strictObject({ operationId: id() }), errorCode: z.optional(z.string().check(z.minLength(1))),
   })),
+  z.strictObject({ homeId: id(), machineId: id(), managedId: id(), creationRequestId: id(),
+    state: MachineSetupReportStateV1Schema, operation: z.strictObject({ operationId: id() }), errorCode: z.optional(id()) }),
   z.strictObject({ homeId: id(), managedId: id(), presetId: id(), presetRevision: revision(),
     target: z.strictObject({ kind: z.literal('bound'), controller: ManagedControllerV1Schema, sessionId: z.optional(id()) }),
     state: MachineSetupReportStateV1Schema, operation: z.strictObject({ operationId: id() }),
@@ -639,6 +653,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
         enrollmentIdentity: typeof ManagedMachineEnrollmentIdentityV1Schema;
         agentStart: z.ZodMiniOptional<typeof ManagedAcquireAgentStartV1Schema>;
         reviewedFacts: z.ZodMiniOptional<typeof ManagedConfigurationFactsV1Schema>;
+        oneOffSetupContent: z.ZodMiniOptional<typeof ManagedOneOffSetupContentV1Schema>;
     }, z.core.$strict>,
     z.ZodMiniObject<{
         selection: typeof ManagedPresetSelectionV1Schema;
@@ -656,7 +671,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
     }, z.core.$strict>,
 ]> = lazyZodSchema(() => z.union([
   z.strictObject({ selection: ManagedOneOffSelectionV1Schema, creationScopeRetention: z.optional(ManagedCreationScopeRetentionChoiceV1Schema), enrollmentIdentity: ManagedMachineEnrollmentIdentityV1Schema, agentStart: z.optional(ManagedAcquireAgentStartV1Schema),
-    reviewedFacts: z.optional(ManagedConfigurationFactsV1Schema) }),
+    reviewedFacts: z.optional(ManagedConfigurationFactsV1Schema), oneOffSetupContent: z.optional(ManagedOneOffSetupContentV1Schema) }),
   z.strictObject({ selection: ManagedPresetSelectionV1Schema, creationScopeRetention: z.optional(ManagedCreationScopeRetentionChoiceV1Schema), controller: z.optional(ManagedControllerV1Schema),
     retention: z.optional(RetentionV1Schema), wakeOnAcceptedMessage: mini.optional(mini.boolean()),
     /** Same-DEK private admission delta (including enrollment identity); Home stores only this tagged carrier. */
@@ -709,7 +724,7 @@ export const ManagedAcceptedV1Schema = lazyZodSchema(() => z.strictObject({
   operation: z.optional(actionOperationSchema),
   home: z.optional(ManagedGuestPlatformV1Schema.shape.home),
 }));
-export const ManagedListInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: id(), archived: mini.optional(z.union([mini.boolean(), z.literal('all')])),
+export const ManagedListInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: ManagedHomeIdV1Schema, archived: mini.optional(z.union([mini.boolean(), z.literal('all')])),
   presetId: mini.optional(id()), enrolledMachineId: mini.optional(id()),
   sandboxController: mini.optional(ManagedControllerV1Schema),
 }));
@@ -746,7 +761,7 @@ export function isCurrentManagedSandboxOnControllerV1(machine: ManagedMachineV1,
 export function isManagedOpaquePresetReadV1(value: unknown): value is ManagedOpaquePresetReadV1 {
   return ManagedOpaquePresetReadV1Schema.safeParse(value).success;
 }
-export const ManagedListOutputV1Schema = lazyZodSchema(() => z.strictObject({ machines: mini.array(ManagedMachineReadV1Schema) }));
+export const ManagedListOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ machines: mini.array(ManagedMachineReadV1Schema) })));
 type ManagedReadWithRetainedWorkflowSchema<Schema extends z.ZodMiniObject> = ReturnType<typeof z.safeExtend<
   Schema,
   { retainedWorkflowRoot: z.ZodMiniOptional<typeof ExternalActionRetainedWorkflowRootV1Schema> }
@@ -759,11 +774,11 @@ type ManagedOpaqueReadWithRetainedOperationSchema = ReturnType<typeof z.safeExte
 export const ManagedGetOutputV1Schema: z.ZodMiniUnion<[
   ManagedReadWithRetainedWorkflowSchema<typeof ManagedMachinePublicFullV1Schema>,
   ManagedOpaqueReadWithRetainedOperationSchema,
-]> = lazyZodSchema(() => z.union([
+]> = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.safeExtend(ManagedMachinePublicFullV1Schema, { retainedWorkflowRoot: z.optional(ExternalActionRetainedWorkflowRootV1Schema) }),
   z.safeExtend(ManagedOpaquePresetReadV1Schema, { retainedWorkflowRoot: z.optional(ExternalActionRetainedWorkflowRootV1Schema),
     brokerRental: z.optional(BrokerRentalManagedReadV1Schema) }),
-]));
+])));
 /** The receiving CLI may open the opaque snapshot locally for the requester. */
 type ManagedGetOpenedOpaqueReadSchema = ReturnType<typeof z.safeExtend<
   ManagedOpaqueReadWithRetainedOperationSchema,
@@ -860,13 +875,19 @@ export const ManagedInventoryDeleteInputV1Schema = lazyZodSchema(() => z.strictO
   intent: z.literal('delete'), reviewedDependencies: z.literal(true),
 }));
 export type ManagedInventoryDeleteInputV1 = z.infer<typeof ManagedInventoryDeleteInputV1Schema>;
-export function isManagedInventoryDeleteInputV1(input: unknown): input is ManagedInventoryDeleteInputV1 {
-  return hasManagedInventoryDeleteTargetV1(input) && ManagedInventoryDeleteInputV1Schema.safeParse(input).success;
+export const ManagedInventoryDeleteRequestV1Schema = lazyZodSchema(() => z.extend(ManagedInventoryDeleteInputV1Schema, {
+  brokerJob: z.optional(BrokerJobV1Schema),
+}));
+export type ManagedInventoryDeleteRequestV1 = z.infer<typeof ManagedInventoryDeleteRequestV1Schema>;
+export function isManagedInventoryDeleteInputV1(input: unknown): input is ManagedInventoryDeleteRequestV1 {
+  return hasManagedInventoryDeleteTargetV1(input) && ManagedInventoryDeleteRequestV1Schema.safeParse(input).success;
 }
 export const ManagedInventoryDeleteOutputV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('provider-inventory-deleted') }));
 export const ManagedInventoryDeleteRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
   'inventory_connection_unavailable', 'inventory_resource_missing', 'inventory_ownership_mismatch', 'inventory_resource_recorded',
   'inventory_delete_pending', 'native_delete_blocked',
+  'broker_signer_unavailable', 'broker_credential_withdrawn', 'broker_credential_replaced',
+  'broker_operation_unavailable', 'broker_operation_outcome_uncertain',
 ]));
 export const ManagedDeleteTailnetWarningV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('tailscale_logout_unconfirmed'), node: id(),
@@ -906,9 +927,9 @@ export const ManagedControllerDeclarationRefusalCodeV1Schema = lazyZodSchema(() 
   'provider_declaration_missing', 'provider_schema_mismatch',
 ]));
 export type ManagedControllerDeclarationRefusalCodeV1 = z.infer<typeof ManagedControllerDeclarationRefusalCodeV1Schema>;
-export const ManagedErrorV1Schema = lazyZodSchema(() => z.strictObject({
+export const ManagedErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   code: z.union([ManagedRefusalCodeV1Schema, ManagedControllerDeclarationRefusalCodeV1Schema, ManagedInventoryDeleteRefusalCodeV1Schema]),
-}));
+})));
 export const ManagedControllerCurrentnessV1Schema = lazyZodSchema(() => z.strictObject(current()));
 
 const signInOccurrence = () => ({
@@ -1149,9 +1170,8 @@ export const ManagedControllerContextInputV1Schema = lazyZodSchema(() => z.stric
 }));
 /** The admitted creation's exact enrolled installation, never guest Account content. */
 export const ManagedEnrollmentInstallationV1Schema = lazyZodSchema(() => z.strictObject({
-  machineId: id(), installationId: id(), installationPublicKey: MachineInstallationPublicKeySchema,
+  machineId: id(), installationId: id(), installationMlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
   installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-  installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
 }));
 const managedControllerContextOutputFields = () => ({
   requestId: id(),
@@ -1337,7 +1357,7 @@ export const ManagedMachineActionOutputSchemasV1: {
 /** Action inputs can select an inventory target without entering recorded-machine control. */
 export const ManagedMachineActionInvocationInputSchemasV1 = {
   ...ManagedMachineActionInputSchemasV1,
-  'machines.managed.delete': lazyZodSchema(() => z.union([ManagedDeleteInputV1Schema, ManagedInventoryDeleteInputV1Schema])),
+  'machines.managed.delete': lazyZodSchema(() => z.union([ManagedDeleteInputV1Schema, ManagedInventoryDeleteRequestV1Schema])),
 } as const;
 
 /** The Action host can return receipts beyond recorded-machine transport. */

@@ -644,6 +644,7 @@ export function projectDiscussionSummaryV1(params: Readonly<{
         ownerAccountId: discussion.ownerAccountId,
         encryptionMode: params.context.storageMode,
         anchor,
+        commentedArtifactId: params.context.commentedArtifactId ?? null,
         roundOutcomeV1: round.success ? round.data : null,
         openCommentCount: anchor?.kind === 'doc' ? discussion.archivedAt === null ? discussion.openCommentCount : 0 : null,
         access: params.context.access.level,

@@ -53,7 +53,7 @@ export function buildOpenCodeSessionScopedPermissionRuleset(
   const ownAction = resolveOpenCodeStylePermissions(permissionMode)['*']!;
   // Happier's own Actions keep the ceiling themselves. Only the host knows whether another server's tool writes.
   const serverAction = (originalName?: string) =>
-    toolPolicy?.workspaceWrites === 'deny' && originalName !== 'happier' && ownAction === 'allow' ? 'ask' as const : ownAction;
+    toolPolicy?.workspaceWrites !== 'allow' && toolPolicy?.workspaceWrites !== undefined && originalName !== 'happier' && ownAction === 'allow' ? 'ask' as const : ownAction;
   const rules = [
     // Happier's own tools get their rules below, under the name their server has in this Session.
     ...toRuleset(listedOnly ? restrictOpenCodeStylePermissionsToListedTools(permissions, toolPolicy.allowedTools ?? []) : permissions)

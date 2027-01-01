@@ -1,4 +1,6 @@
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { MENTION_KIND_V1, buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
 import * as React from 'react';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
@@ -6,6 +8,7 @@ import { registerStandardCleanupTarget, unregisterStandardCleanupTarget, standar
 import renderer, { act } from 'react-test-renderer';
 import { Platform } from 'react-native';
 import type { ComposerAttachmentDraftV1} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
 
 import type { PickedAttachment } from '@/components/sessions/attachments/AttachmentFilePicker.types';
@@ -138,10 +141,10 @@ const { createSessionDraftRepository } = await import('@/sync/ops/sessionDrafts/
 
 type HookValue = ReturnType<typeof import('./useNewSessionAttachmentsController').useNewSessionAttachmentsController>;
 
-async function renderHook(
-    useValue: () => HookValue,
-): Promise<{ getCurrent: () => HookValue; rerender: () => Promise<void>; unmount: () => void }> {
-    let current: HookValue | null = null;
+async function renderHook<Value extends object = HookValue>(
+    useValue: () => Value,
+): Promise<{ getCurrent: () => Value; rerender: () => Promise<void>; unmount: () => void }> {
+    let current: Value | null = null;
 
     function Probe() {
         current = useValue();
@@ -409,7 +412,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         await hook.unmount();
     });
 
-    it('aaw-ao-template first Send holds even text-only input for the committed Session and reuses the message id after refusal', async () => {
+    it.each([false, true])('holds the first Send for the committed Session and replays its exact input (with a Task Take: %s)', async (withTaskTake) => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const handleCreateSession = vi.fn();
         const firstTurn = 'First message for the copied Bot';
@@ -438,8 +441,16 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(followUpSpawnedSessionWithServerScopeSpy).not.toHaveBeenCalled();
         followUpSpawnedSessionWithServerScopeSpy.mockRejectedValueOnce(new Error('response lost'));
         const launchAttempt = createLaunchAttempt();
+        const attachment = TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1;
+        const taskValue = { entryRef: { entryKey: 'the-taken-task', scopeKey: 'account-a' } };
         const target = { sessionId: 'copied-bot', sessionTarget: { serverId: 'server-a', accountId: 'account-a', sessionId: 'copied-bot' },
-            effectiveSpawnServerId: 'server-a', launchAttempt };
+            effectiveSpawnServerId: 'server-a', launchAttempt,
+            ...(withTaskTake ? { taskTakeReceipt: {
+                action: { pluginId: attachment.pluginId, localId: TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 },
+                result: { firstMessageAttachment: { attachmentLocalId: attachment.localId,
+                    value: { key: 'the-taken-task', value: taskValue, presentation: { label: 'The exact Task' } } } },
+            } } : {}),
+        };
         await expect(options.afterCreated(target)).rejects.toThrow('response lost');
         expect(promptStore.getPrompt()).toBe(firstTurn);
         await options.afterCreated(target);
@@ -451,6 +462,13 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             options.onAfterCreatedSettled?.({ status: 'accepted', sessionId: 'copied-bot' });
             await flushHookEffects({ cycles: 1, turns: 1 });
         });
+        if (withTaskTake) {
+            const [first, replay] = followUpSpawnedSessionWithServerScopeSpy.mock.calls;
+            expect(first).toEqual(replay);
+            expect(first?.[0]).toMatchObject({ metaOverrides: { happierStructuredInputV1: {
+                composerAttachments: [expect.objectContaining({ attachment, value: taskValue })],
+            } } });
+        }
         expect(clearAcceptedSnapshot).toHaveBeenCalledTimes(1);
         await hook.unmount();
     });
@@ -518,6 +536,72 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         await hook.unmount();
     });
 
+    it('sends a tray-only first-turn file after a synced draft drops an earlier attachment chip', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const promptStore = createNewSessionPromptStore('');
+        const handleCreateSession = vi.fn<(options?: HandleCreateSessionOptions) => void>();
+        const canSubmitRef = { current: true };
+        const hook = await renderHook(() => {
+            const document = useNewSessionComposerDocument({
+                promptStore, persistedAttachments: [], composerAttachmentEntriesById: {},
+                scopeKey: 'server-a/account-a', canSubmitRef, isSubmitting: false,
+            });
+            const controller = useNewSessionAttachmentsController({
+                flowId: 'flow-attachment-replacement', isCreating: false, promptStore,
+                handleCreateSession, targetServerId: 'server-a', selectedMachineId: 'machine-a',
+                selectedProfileId: null, baseActionChips: [], composerDocument: document,
+            });
+            return { document, controller };
+        });
+        uploadAttachmentDraftsToSessionSpy.mockResolvedValue({
+            success: true, path: '.happier/uploads/tray.txt', sizeBytes: 4, sha256: 'a'.repeat(64),
+            attachmentHandle: { v: 1, sessionId: 'session-replacement', id: 'issued-tray' },
+        });
+
+        await act(async () => {
+            const { document, controller } = hook.getCurrent();
+            const [file] = controller.addWebFiles([new File(['old'], 'old.txt')], { inline: true });
+            const ref = buildMentionRefV1('attachment', file!.id);
+            const token = formatInlineReferenceTokenV1({ label: 'old.txt', ref });
+            promptStore.setPrompt(token);
+            document.onStructuredInputMentionsChange([{
+                kind: MENTION_KIND_V1.file, ref, tokenText: token, label: 'old.txt', start: 0, end: token.length,
+            }]);
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        expect(hook.getCurrent().document.captureSubmissionSnapshot()?.references).toHaveLength(1);
+        await act(async () => {
+            promptStore.setPrompt('Use the tray file');
+            hook.getCurrent().document.onStructuredInputMentionsChange([]);
+            hook.getCurrent().controller.addWebFiles([new File(['tray'], 'tray.txt')]);
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+
+        await act(async () => {
+            hook.getCurrent().controller.handleSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        const creation = handleCreateSession.mock.calls[0]?.[0];
+        const afterCreated = creation?.afterCreated;
+        if (!afterCreated || !creation?.onAfterCreatedSettled) throw new Error('expected the first-turn follow-up');
+        await act(async () => {
+            const sessionTarget = { serverId: 'server-a', accountId: 'account-a', sessionId: 'session-replacement' };
+            await afterCreated({ sessionId: sessionTarget.sessionId, sessionTarget, effectiveSpawnServerId: sessionTarget.serverId,
+                launchAttempt: createLaunchAttempt() });
+            creation.onAfterCreatedSettled?.({ status: 'accepted', sessionId: sessionTarget.sessionId });
+        });
+        expect(uploadAttachmentDraftsToSessionSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            file: expect.objectContaining({ kind: 'web', file: expect.objectContaining({ name: 'tray.txt' }) }),
+        }));
+        expect(followUpSpawnedSessionWithServerScopeSpy).toHaveBeenCalledWith(expect.objectContaining({
+            initialMessageText: 'Use the tray file',
+            metaOverrides: { happierStructuredInputV1: { v: 1, sessionAttachments: [
+                { v: 1, sessionId: 'session-replacement', id: 'issued-tray' },
+            ] } },
+        }));
+        await hook.unmount();
+    });
+
     it('retains Temporary Computer settlement when a stale Machine selection remains', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const handleCreateSession = vi.fn();
@@ -558,6 +642,39 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             messageLocalId: 'new-session-first-turn-1',
         }));
         await hook.unmount();
+    });
+
+    it('alerts and keeps the New Session draft before creating a Session when an attachment is missing', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const handleCreateSession = vi.fn();
+        const ref = buildMentionRefV1('attachment', 'missing-upload');
+        const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+        const prose = 'Review ';
+        const text = prose + token;
+        const snapshot = createComposerSnapshot({
+            text, attachments: [],
+            references: [{ kind: MENTION_KIND_V1.file, ref, token, start: prose.length, end: text.length, label: 'missing.png' }],
+        });
+        const { composerDocument, clearAcceptedSnapshot } = createComposerDocument({ attachments: [], snapshot });
+        const promptStore = createNewSessionPromptStore(text);
+        const hook = await renderHook(() => useNewSessionAttachmentsController({
+            flowId: 'flow-missing-upload', isCreating: false, promptStore, handleCreateSession,
+            selectedProfileId: 'profile-work', targetServerId: 'server-a', selectedMachineId: 'machine-a',
+            baseActionChips: [], composerDocument,
+        }));
+        try {
+            await act(async () => {
+                hook.getCurrent().handleSend();
+                await flushHookEffects({ cycles: 1, turns: 1 });
+            });
+            expect(handleCreateSession).not.toHaveBeenCalled();
+            expect(clearAcceptedSnapshot).not.toHaveBeenCalled();
+            expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(
+                'composerReferences.attachmentNotAvailableHere', 'composerReferences.attachmentNotAvailableHereDetail',
+            );
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('admits one detached New Session Composer snapshot before exact document clearing', async () => {
@@ -669,15 +786,21 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         await hook.unmount();
     });
 
-    it('reuses the incumbent first-turn local id when a generic Composer attachment follow-up retries on the created session', async () => {
+    it('carries the submitted issue into the deferred start and retries the same first turn', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } = await import('@happier-dev/triage-protocol/v1');
         const handleCreateSession = vi.fn();
+        const source = { pluginId: 'acme.ledger', localId: 'ledger' };
         const composerAttachment = {
             v: 1,
             instanceId: 'issue-42',
-            attachment: { pluginId: 'acme.issues', localId: 'issue' },
+            attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
             key: '42',
-            value: { issueId: 42 },
+            value: {
+                v: 1,
+                entryRef: { source, kindId: 'ticket', collisionScope: 'acme/ledger', entryId: '42' },
+                sourceInstance: { source, sourceInstanceId: 'b6226e41-f641-4c38-9af0-f08551555070' },
+            },
             presentation: { label: 'Issue #42', typeLabel: 'Issue' },
         } satisfies ComposerAttachmentDraftV1;
         const { composerDocument, clearAcceptedSnapshot } = createComposerDocument({
@@ -704,6 +827,10 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             await flushHookEffects({ cycles: 1, turns: 1 });
         });
         const createOptions = handleCreateSession.mock.calls[0]?.[0] as HandleCreateSessionOptions | undefined;
+        expect(createOptions).toMatchObject({
+            initialMessage: 'skip',
+            deferredIssueReviewerAttachments: [composerAttachment],
+        });
         const afterCreated = createOptions?.afterCreated;
         const onAfterCreatedSettled = createOptions?.onAfterCreatedSettled;
         if (!afterCreated || !onAfterCreatedSettled) {
@@ -1292,7 +1419,11 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         }
     });
 
-    it.each(['Investigate this bug', ''])('uploads and sends the staged file with prompt %j', async (text) => {
+    it.each([
+        { text: 'Investigate this bug' },
+        { text: '' },
+        { text: '/crew read notes.txt', planFirstText: 'read notes.txt' },
+    ])('uploads and sends the staged file with prompt $text', async ({ text, planFirstText }) => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const handleCreateSession = vi.fn();
         uploadAttachmentDraftsToSessionSpy.mockResolvedValue({
@@ -1344,6 +1475,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             await afterCreated({
                 sessionId: 'session-1',
                 effectiveSpawnServerId: 'server-a',
+                planFirstText,
                 sessionTarget: { serverId: 'server-a', accountId: 'account-created', sessionId: 'session-1' },
                 launchAttempt: {
                     attachmentMessageLocalId: 'new-session-attachment-local-1',
@@ -1360,7 +1492,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(followUpSpawnedSessionWithServerScopeSpy).toHaveBeenCalledWith({
             sessionId: 'session-1',
             targetServerId: 'server-a',
-            initialMessageText: text,
+            initialMessageText: planFirstText ?? text,
             displayText: undefined,
             messageLocalId: 'new-session-attachment-local-1',
             profileId: 'profile-work',

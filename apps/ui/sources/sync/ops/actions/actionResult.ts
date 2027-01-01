@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_COMPACT_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionCompactResultV1 } from '@happier-dev/protocol/sessions/control/index';
@@ -13,7 +14,7 @@ export function requireActionSuccess(result: ActionExecuteResult, actionId?: Act
     details: isPluginErrorData(result.details) ? readRecord(result.details).details : result.details,
     failureCause: result.failureCause, cause: result,
     effectAttempted: result.effectAttempted, ...(result.requestId ? { requestId: result.requestId } : {}) });
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+  const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
   if (approval.success) throw new HappyError(approval.data.kind, false, { code: approval.data.kind, details: approval.data });
   // The Action boundary already projects its declared output; this receipt can
   // refuse admission even when the RPC itself completed successfully.

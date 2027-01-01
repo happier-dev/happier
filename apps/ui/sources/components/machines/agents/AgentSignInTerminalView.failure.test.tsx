@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+
 import { renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
 
@@ -70,6 +72,14 @@ function view(layout: 'pane' | 'sheet', failure = 'Machine is unreachable.') {
 }
 
 describe('AgentSignInTerminalView failure', () => {
+    it.each(['pane', 'sheet'] as const)('explains an access refusal in the %s', async layout => {
+        const screen = await renderScreen(view(layout, RPC_ERROR_CODES.FORBIDDEN));
+        try {
+            expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
+            expect(screen.getTextContent()).not.toContain(RPC_ERROR_CODES.FORBIDDEN);
+        } finally { await screen.unmount(); }
+    });
+
     it.each([
         ['agent_login_unsupported', 'pane'],
         ['agent_login_unsupported', 'sheet'],

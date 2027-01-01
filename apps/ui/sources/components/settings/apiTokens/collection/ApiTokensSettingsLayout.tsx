@@ -27,7 +27,7 @@ const selectHasTokens = (state: Readonly<{ tokens: readonly unknown[] }>) => sta
  */
 export const ApiTokensSettingsLayout = React.memo(function ApiTokensSettingsLayout() {
     return (
-        <ApiTokenSettingsScope>
+        <ApiTokenSettingsScope retriesAccessRemoval>
             <ApiTokensCollection />
         </ApiTokenSettingsScope>
     );

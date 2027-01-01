@@ -46,13 +46,20 @@ export type RolesTranslations = Readonly<{
         engineChooseMigrated: string;
         nameTitle: string;
         newRoleName: string;
+        nameRole: string;
+        createRole: string;
+        /** What stands in an empty instructions field. */
+        instructionsExample: string;
         instructionsTitle: string;
         instructionsDescription: string;
+        automationsDescription: string;
+        builtInNote: string;
         resetToDefault: string;
         readOnlyNote: string;
         howItRunsTitle: string;
         engineTitle: string;
         engineDescription: string;
+        engineYourPick: string;
         engineFollowsDefault: string;
         engineUnavailable: string;
         runsAsTitle: string;
@@ -60,8 +67,11 @@ export type RolesTranslations = Readonly<{
         runsAsBackgroundRun: string;
         runsAsSessionDescription: string;
         runsAsBackgroundDescription: string;
-        handsOffTitle: string;
-        handsOffDescription: string;
+        changeFilesTitle: string;
+        changeFilesDescription: string;
+        changeFilesNever: string;
+        changeFilesAsk: string;
+        changeFilesYes: string;
         secondOpinionTitle: string;
         secondOpinionDescription: string;
         secondOpinionOff: string;
@@ -117,6 +127,7 @@ export type RolesTranslations = Readonly<{
         applyToReports: string;
         handsOffTitle: string;
         handsOffDescription: string;
+        asksDescription: string;
         handsOffSessionRestriction: string;
         saveFailed: string;
         sectionTitle: string;
@@ -201,7 +212,7 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
         settings: {
             duplicate: 'Duplicate',
             duplicateName: ({ name }) => `${name} copy`,
-            platformDefault: 'Platform default · follows updates',
+            platformDefault: 'Happier’s version · follows updates',
             runsAsThisSession: 'Runs in the session',
             runsAsOrchestratorDescription: 'A coordinator is the session you switch it on in.',
             readOnly: 'Read-only',
@@ -224,13 +235,19 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} came from your 0.2 sub-agents guidance: its description is now its instructions, and it kept its agent and model.` : `${names.join(', ')} came from your 0.2 sub-agents guidance: each description is now the instructions, and each kept its agent and model.`),
             nameTitle: 'Name',
             newRoleName: 'Untitled role',
+            nameRole: 'Name this role',
+            createRole: 'Create role',
+            instructionsExample: 'Review a change for bugs, risks and missing tests. Don’t edit files…',
             instructionsTitle: 'Instructions',
-            instructionsDescription: 'What it does, when to use it and how to report. Agents read this when they hand out work.',
+            instructionsDescription: 'What it does and how it reports. Agents read this when they hand out work.',
+            automationsDescription: 'Workflows that run in every session this Role runs, in a crew or on its own.',
+            builtInNote: 'Built-in Role: change any field; Reset returns it to Happier’s version.',
             resetToDefault: 'Reset to default',
             readOnlyNote: 'The original role is read-only. Customize your instructions here; Reset restores the original.',
             howItRunsTitle: 'How it runs',
             engineTitle: 'Agent',
-            engineDescription: 'Agent, model and effort.',
+            engineDescription: 'Used when a preset or crew doesn’t pick one',
+            engineYourPick: 'Your pick in New session',
             engineFollowsDefault: 'Follows your default agent.',
             engineUnavailable: 'Unavailable here. Choose an agent.',
             runsAsTitle: 'Runs in',
@@ -238,14 +255,17 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             runsAsBackgroundRun: 'Background run',
             runsAsSessionDescription: 'A session you can open and steer.',
             runsAsBackgroundDescription: 'Runs in the background and reports back; there is no session to steer.',
-            handsOffTitle: 'Hands-off',
-            handsOffDescription: 'Plans and delegates; it doesn’t edit files itself.',
+            changeFilesTitle: 'Can change files',
+            changeFilesDescription: 'The most it may do, whatever starts it',
+            changeFilesNever: 'Never',
+            changeFilesAsk: 'After asking',
+            changeFilesYes: 'Yes',
             secondOpinionTitle: 'Independent check',
             secondOpinionDescription: 'Encouraged asks it to consider a second opinion before a pull request or before calling work done.',
             secondOpinionOff: 'Off',
             secondOpinionEncouraged: 'Encouraged',
-            canDelegateToOtherRolesTitle: 'Can delegate to other roles',
-            canDelegateToOtherRolesDescription: 'Includes available roles and how to start them in its instructions.',
+            canDelegateToOtherRolesTitle: 'Can start other sessions',
+            canDelegateToOtherRolesDescription: 'Needed to lead a crew',
             enabledTitle: 'Available',
             enabledDescription: 'Shown when you choose a role, and offered to roles that delegate.',
             advancedTitle: 'Advanced',
@@ -308,6 +328,7 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             applyToReports: 'Apply roles to sessions under it',
             handsOffTitle: 'Hands-off',
             handsOffDescription: 'Plans and delegates; doesn’t edit files.',
+            asksDescription: 'Asks before it changes files.',
             handsOffSessionRestriction: 'This Session blocks file edits.',
             saveFailed: 'Couldn’t save this change.',
             sectionTitle: 'Roles',

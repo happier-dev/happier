@@ -4,7 +4,10 @@ import type { JsonValue } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-export const WorkflowReadingReportDeclarationV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('reading') }));
+export const WorkflowReadingReportDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('reading'),
+  previousSampleInput: z.optional(z.string().check(z.minLength(1))),
+}));
 export type WorkflowReadingReportDeclarationV1 = z.infer<typeof WorkflowReadingReportDeclarationV1Schema>;
 
 /** The authored step reserves this field only when it asks for a reading. */

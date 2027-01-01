@@ -424,6 +424,24 @@ function withRoutedEndpoint(
         : source;
 }
 
+function projectDraftObservation(
+    transport: AutomationPluginEventDefinitionTrigger['observationTransport'],
+): PluginEventAutomationEditSeedObservation {
+    if (transport.kind !== 'durablePush') {
+        return Object.freeze({
+            kind: transport.kind,
+            watcherMaterializationRef: Object.freeze({ ...transport.watcherMaterializationRef }),
+        });
+    }
+    const { webhookEndpointId, webhookRoutingSourceInstanceId, endpointMaterializationRef } = transport;
+    return Object.freeze({
+        kind: 'durablePush',
+        webhookEndpointId,
+        webhookRoutingSourceInstanceId,
+        ...(endpointMaterializationRef && { endpointMaterializationRef: Object.freeze({ ...endpointMaterializationRef }) }),
+    });
+}
+
 /**
  * Rehydrates the transient composer from the row's current strict value.
  * Persisted identity/revision remain the original CAS witness; only source
@@ -434,17 +452,7 @@ export function pluginEventAutomationEditSeedFromCurrentInput(
     seed: PluginEventAutomationEditSeed,
     value: AutomationPluginEventDefinitionTrigger & Readonly<{ enabled: boolean }>,
 ): PluginEventAutomationEditSeed {
-    const observation: PluginEventAutomationEditSeedObservation = value.observationTransport.kind !== 'durablePush'
-        ? Object.freeze({
-            kind: value.observationTransport.kind,
-            watcherMaterializationRef: Object.freeze({ ...value.observationTransport.watcherMaterializationRef }),
-        })
-        : Object.freeze({
-            kind: 'durablePush' as const,
-            webhookEndpointId: value.observationTransport.webhookEndpointId,
-            webhookRoutingSourceInstanceId: value.observationTransport.webhookRoutingSourceInstanceId,
-            endpointMaterializationRef: Object.freeze({ ...value.observationTransport.endpointMaterializationRef }),
-        });
+    const observation = projectDraftObservation(value.observationTransport);
     return Object.freeze({
         ...seed,
         enabled: value.enabled,
@@ -492,22 +500,7 @@ export function pluginEventAutomationEditSeedFromDraftInput(params: Readonly<{
             sourceConfig: params.value.sourceConfig,
             displayLabel: params.value.displayLabel,
         }),
-        observation: params.value.observationTransport.kind !== 'durablePush'
-            ? Object.freeze({
-                kind: params.value.observationTransport.kind,
-                watcherMaterializationRef: Object.freeze({
-                    ...params.value.observationTransport.watcherMaterializationRef,
-                }),
-            })
-            : Object.freeze({
-                kind: 'durablePush' as const,
-                webhookEndpointId: params.value.observationTransport.webhookEndpointId,
-                webhookRoutingSourceInstanceId:
-                    params.value.observationTransport.webhookRoutingSourceInstanceId,
-                endpointMaterializationRef: Object.freeze({
-                    ...params.value.observationTransport.endpointMaterializationRef,
-                }),
-            }),
+        observation: projectDraftObservation(params.value.observationTransport),
         filter: params.value.filter,
         maximumObservationAgeMs: params.value.maximumObservationAgeMs,
         ...(params.value.defaultApprovalProfileId === undefined

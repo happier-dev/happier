@@ -15,10 +15,14 @@ export type CodexAppServerErrorPayload = Readonly<{
   requestId?: string;
 }>;
 
+export function isCodexModelUnavailableCode(code: unknown): code is 'model_not_found' | 'model_not_supported' {
+  return code === 'model_not_found' || code === 'model_not_supported';
+}
+
 /** Project only closed model and recognized vendor identifiers into turn diagnostics. */
 export function readCodexUpstreamDiagnosticCode(value: unknown): string | undefined {
   const { code } = readProviderErrorDiagnosticFacts({ code: value });
-  if (code === 'model_not_found') return code;
+  if (isCodexModelUnavailableCode(code)) return code;
   const evidence = classifyProviderLimitEvidence({ code }).provenance;
   return evidence.kind === 'structured' ? evidence.providerCode : undefined;
 }

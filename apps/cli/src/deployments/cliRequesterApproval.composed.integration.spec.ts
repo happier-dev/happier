@@ -290,7 +290,7 @@ it.each([
         const checkDaemonOrigin = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials,
             machineId: home.machineId, serverId: home.serverId, serverApiUrl: home.baseUrl, resolveServerFeaturesSnapshot });
         const actionsSettingsProvider = createActionSettingsProvider({
-            getAccountSettings: () => accountSettings, allowEnvironmentOverride: false,
+            getAccountSettings: () => accountSettings,
         });
         const onApprovalRequested: NonNullable<Parameters<typeof createCliActionExecutor>[0]['onApprovalRequested']> = async (artifactId, _signal, decide) => {
             approvals.push(artifactId);

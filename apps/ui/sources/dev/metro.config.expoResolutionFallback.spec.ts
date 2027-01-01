@@ -143,8 +143,8 @@ describe('apps/ui/metro.config.js (Expo resolution fallbacks)', () => {
             );
             const expectedPath = resolveEnrichedMarkdownPackageFile('lib/module/web/streamingReveal.js');
 
-            expect(result).toEqual({ type: 'sourceFile', filePath: expectedPath });
-            expect(fs.existsSync(expectedPath)).toBe(true);
+            expect(result?.type).toBe('sourceFile');
+            expect(fs.realpathSync(String(result?.filePath))).toBe(fs.realpathSync(expectedPath));
             expect(genericResolver).not.toHaveBeenCalled();
         } finally {
             sentryMetro.getSentryExpoConfig = originalGetSentryExpoConfig;

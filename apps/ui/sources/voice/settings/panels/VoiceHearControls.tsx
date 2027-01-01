@@ -17,8 +17,8 @@ type HandsFree = VoiceLocalConversationSettings['handsFree'];
 
 /**
  * The Hear rows after the recognizer: hands-free (with its timing) and interrupting a reply by
- * speaking. Hands-free stays visible for every recognizer; one that hears in batches says why it
- * cannot listen hands-free instead of the row disappearing.
+ * speaking. Both stay visible for every recognizer; one that hears in batches says why it
+ * cannot do them instead of the rows disappearing.
  */
 export function VoiceHearControls(props: Readonly<{
   handsFree: HandsFree;
@@ -85,11 +85,15 @@ export function VoiceHearControls(props: Readonly<{
       ) : searchPrerequisite({ settings: [VOICE_CONVERSATIONS_SETTINGS.settings.silenceMs, VOICE_CONVERSATIONS_SETTINGS.settings.minSpeechMs], reason: t(props.handsFreeSupported ? 'settingsVoice.pages.conversations.handsFreeTimingUnavailable' : 'settingsVoice.pages.conversations.handsFreeUnsupported') })}
       <SettingRow
         setting={VOICE_CONVERSATIONS_SETTINGS.settings.bargeInEnabled}
+        {...(props.handsFreeSupported ? {} : {
+          subtitle: t('settingsVoice.pages.conversations.interruptUnsupported'), subtitleLines: 0, disabled: true,
+        })}
         rightElement={(
           <Switch
             testID={`${props.testIDPrefix}.bargeIn`}
             accessibilityLabel={t('settingsVoice.pages.conversations.interruptTitle')}
-            value={props.bargeInEnabled}
+            value={props.handsFreeSupported && props.bargeInEnabled}
+            disabled={!props.handsFreeSupported}
             onValueChange={props.setBargeInEnabled}
           />
         )}

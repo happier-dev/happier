@@ -8,10 +8,14 @@ import { VoiceCaptureBusyError } from './VoiceCaptureAdmissionController';
 
 export { VoiceCaptureBusyError } from './VoiceCaptureAdmissionController';
 
+type CaptureStopOptions = Readonly<{ preserveRecording?: boolean }>;
+
 type CaptureOwner = Pick<
     LocalVoiceCaptureOwner,
     'startCapture' | 'stopCapture' | 'stopSession'
->;
+> & Readonly<{
+    stopSession(sessionId?: string | null, options?: CaptureStopOptions): Promise<void>;
+}>;
 
 export type VoiceCaptureAdmissionBinding = CaptureOwner & Readonly<{
     releaseAdmission: (sessionId?: string | null) => void;
@@ -61,9 +65,9 @@ export function createVoiceCaptureAdmissionBinding<Start extends { sessionId: st
             }
         },
         stopCapture: (args: Stop) => input.captureOwner.stopCapture(args),
-        stopSession: async (sessionId?: string | null) => {
+        stopSession: async (sessionId?: string | null, options?: CaptureStopOptions) => {
             try {
-                await input.captureOwner.stopSession(sessionId);
+                await input.captureOwner.stopSession(sessionId, ...(options ? [options] : []));
             } finally {
                 releaseAdmission(sessionId);
             }

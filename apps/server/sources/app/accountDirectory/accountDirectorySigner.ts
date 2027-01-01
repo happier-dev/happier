@@ -1,23 +1,19 @@
-import tweetnacl from "tweetnacl";
-import * as privacyKit from "privacy-kit";
-import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS, ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1, createHomeLoginAssertionSigningBytesV1, HomeLoginAssertionV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { createHash, randomBytes } from "node:crypto";
+import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS, ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2, createHomeLoginAssertionSigningBytesV1, HomeLoginAssertionV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { readLegacyServerMasterSecret } from "@/modules/serverKeyring";
-import {
-    createEd25519PublicKeyId,
-    createEd25519SigningKeyPairFromSeed,
-    deriveEd25519SigningSeed,
-} from "@/app/crypto/derivedEd25519SigningKey";
+import { deriveEd25519SigningSeed as deriveSigningSeed } from "@/app/crypto/derivedEd25519SigningKey";
 import type { HomeLoginAssertionV1 } from "./accountDirectorySchemas";
 
-export const ACCOUNT_DIRECTORY_SIGNING_DOMAIN = ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1;
+export const ACCOUNT_DIRECTORY_SIGNING_DOMAIN = ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2;
 const ASSERTION_TTL_MS = 3 * 60_000;
 const SIGNING_KEY_CACHE_MAX_ENTRIES = 4;
 
 type CachedSigningKeyEntry = Readonly<{
-    publicKey: Uint8Array;
-    secretKey: Uint8Array;
+    seed: Uint8Array;
     metadata: Readonly<{
         keyId: string;
         publicKeyBase64Url: string;
@@ -40,13 +36,13 @@ function resolveCachedAccountDirectorySigningKeyEntry(env: NodeJS.ProcessEnv = p
         }
         return cached;
     }
-    const keyPair = createEd25519SigningKeyPairFromSeed(deriveEd25519SigningSeed(masterSecret, ACCOUNT_DIRECTORY_SIGNING_DOMAIN));
+    const seed = deriveSigningSeed(masterSecret, ACCOUNT_DIRECTORY_SIGNING_DOMAIN);
+    const publicKey = deriveMlDsa65PublicKey(seed);
     const entry: CachedSigningKeyEntry = {
-        publicKey: keyPair.publicKey,
-        secretKey: keyPair.secretKey,
+        seed,
         metadata: Object.freeze({
-            keyId: createEd25519PublicKeyId(keyPair.publicKey),
-            publicKeyBase64Url: encodeBase64(keyPair.publicKey, "base64url"),
+            keyId: createHash("sha256").update(publicKey).digest("hex"),
+            publicKeyBase64Url: encodeBase64(publicKey, "base64url"),
         }),
     };
     cachedSigningKeysBySecret.set(masterSecret, entry);
@@ -55,14 +51,6 @@ function resolveCachedAccountDirectorySigningKeyEntry(env: NodeJS.ProcessEnv = p
         if (oldestKey !== undefined) cachedSigningKeysBySecret.delete(oldestKey);
     }
     return entry;
-}
-
-export function resolveAccountDirectorySigningKeyPair(env: NodeJS.ProcessEnv = process.env): tweetnacl.SignKeyPair {
-    const entry = resolveCachedAccountDirectorySigningKeyEntry(env);
-    return {
-        publicKey: new Uint8Array(entry.publicKey),
-        secretKey: new Uint8Array(entry.secretKey),
-    };
 }
 
 export function accountDirectorySigningKeyMetadata(env: NodeJS.ProcessEnv = process.env): Readonly<{
@@ -99,18 +87,18 @@ export async function mintHomeLoginAssertion(params: Readonly<{
         expiresAtMs: nowMs + ASSERTION_TTL_MS,
         keyId: keyEntry.metadata.keyId,
     } satisfies Omit<HomeLoginAssertionV1, "signatureBase64Url">;
-    const signature = tweetnacl.sign.detached(canonicalHomeLoginAssertionBytes(unsigned), keyEntry.secretKey);
+    const signature = await signAccountMlDsa65(canonicalHomeLoginAssertionBytes(unsigned), keyEntry.seed, randomBytes);
     return HomeLoginAssertionV1Schema.parse({
         ...unsigned,
         signatureBase64Url: encodeBase64(signature, "base64url"),
     });
 }
 
-export function verifyHomeLoginAssertionSignature(
+export async function verifyHomeLoginAssertionSignature(
     assertion: HomeLoginAssertionV1,
     publicKey: Uint8Array,
     nowMs = Date.now(),
-): "ok" | "expired" | "clock_skew" | "invalid" {
+): Promise<"ok" | "expired" | "clock_skew" | "invalid"> {
     const parsed = HomeLoginAssertionV1Schema.safeParse(assertion);
     if (!parsed.success) return "invalid";
     const validated = parsed.data;
@@ -119,16 +107,14 @@ export function verifyHomeLoginAssertionSignature(
     // is clock skew, and callers surface different typed errors for each.
     if (validated.expiresAtMs + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS <= nowMs) return "expired";
     if (validated.issuedAtMs > nowMs + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS) return "clock_skew";
-    if (publicKey.length !== tweetnacl.sign.publicKeyLength) return "invalid";
     let signature: Uint8Array;
     try {
         signature = decodeBase64(validated.signatureBase64Url, "base64url");
     } catch {
         return "invalid";
     }
-    if (signature.length !== tweetnacl.sign.signatureLength) return "invalid";
     const { signatureBase64Url: _signature, ...unsigned } = validated;
-    return tweetnacl.sign.detached.verify(canonicalHomeLoginAssertionBytes(unsigned), signature, publicKey)
+    return await verifyAccountMlDsa65(canonicalHomeLoginAssertionBytes(unsigned), signature, publicKey)
         ? "ok"
         : "invalid";
 }

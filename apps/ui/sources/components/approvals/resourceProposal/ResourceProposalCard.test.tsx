@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import {
   renderScreen,
   renderWithSessionTranscriptSource,
@@ -26,7 +28,7 @@ import {
   buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
-  signExternalActionApprovalInputV1} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import {
   ExternalActionRequestEnvelopeV1Schema,
   ExternalActionResponseEnvelopeV1Schema} from '@happier-dev/protocol/actions/externalActionApi';
@@ -42,7 +44,6 @@ import { MachineStorageDeleteNowInputV1Schema } from '@happier-dev/protocol/stor
 import { resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { MachineGuardActivityWatchInputV1Schema, MachineGuardActivityWatchResultV1Schema } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
-import tweetnacl from 'tweetnacl';
 import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/guardViewFixtures';
 
 import {
@@ -119,7 +120,7 @@ const { ApprovalPromptCard } =
   await import('@/components/tools/shell/approvals/ApprovalPromptCard');
 const { storage } = await import('@/sync/domains/state/storage');
 const { useResourceProposalCheck } = await import('./useResourceProposalCheck');
-const { createSessionFixture } =
+const { createSessionFixture, createSessionListRenderableSessionFixture } =
   await import('@/dev/testkit/fixtures/sessionFixtures');
 const initialState = storage.getState();
 
@@ -203,7 +204,7 @@ function signed(request: ApprovalRequestV2, installationId = 'installation-exact
       }),
     },
   };
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(9));
   return ApprovalRequestV2Schema.parse({
     ...request,
     executionOriginV1: {
@@ -248,7 +249,7 @@ function proposal(
     },
     actionId: 'machines.storage.trash.move',
     actionArgs: proposalArgs,
-    summary: 'Find 20 GB to free on leeroy-mbp',
+    summary: 'Find 20 GB to free on studio-mac',
   };
   return overrides.status && overrides.status !== 'open'
     ? ApprovalRequestV2Schema.parse({ ...signed(base), ...overrides })
@@ -2013,6 +2014,18 @@ describe('resource proposal card', () => {
     unavailable = false;
     await screen.pressByTestIdAsync('resource-proposal-check-again');
     await vi.waitFor(() => expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false));
+  });
+
+  it('names the Session a Stop is aimed at, and leaves an unknown amount out', async () => {
+    const { ApprovalReviewFacts } = await import('../ApprovalReviewFacts');
+    const screen = await renderScreen(<ApprovalReviewFacts actionId="machines.processes.stop" preview={undefined} serverId={homeId}
+      testID="review" actionArgs={{ machineId: MACHINE, targets: [{ ref: 'cHJvYzox',
+        expect: { level: 'proven', owner: { kind: 'session', sessionId: 'session-1' } } }] }} />);
+    await act(async () => { storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+      [homeId]: { 'session-1': createSessionListRenderableSessionFixture({ id: 'session-1',
+        metadata: { name: 'Card payment retries', path: '/payments', host: 'host', machineId: MACHINE } }) } } })); });
+    expect(screen.getTextContent()).toContain('Card payment retries');
+    expect(screen.getTextContent()).not.toContain('\u2014');
   });
 
   describe('process rows name the work, never its opaque reference', () => {

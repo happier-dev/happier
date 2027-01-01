@@ -1,4 +1,12 @@
 // V1 is the only public Channels business-protocol epoch.
+export {
+    CHANNELS_PLUGIN_ID,
+    CHANNEL_STATE_INGRESS_SELECTOR_V1,
+    READ_CHANNEL_ANSWER_ROUTE_ACTION_ID,
+    READ_CHANNEL_ANSWER_ROUTE_ACTION_REF,
+    SEND_CHANNEL_ANSWER_ACTION_ID,
+    SEND_CHANNEL_ANSWER_ACTION_REF,
+} from './actionIds.js';
 export * from './bounds.js';
 export * from './ci/index.js';
 export type {
@@ -33,6 +41,7 @@ export type {
     ConversationProviderFailureV1,
 } from './diagnostics.js';
 export * from './text.js';
+export * from './sessionAnswer.js';
 export { normalizeConversationPairingToken, readConversationPairingCommand } from './pairingCode.js';
 export {
     ConversationAuthenticatedObservationShellV1JsonSchema,

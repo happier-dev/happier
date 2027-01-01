@@ -1,3 +1,4 @@
+import { readCarriedActionFailureCause } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { readHttpStatus } from './httpStatusError';
 
 export type ServerEndpointErrorKind =
@@ -17,12 +18,15 @@ export type ServerEndpointErrorClassification = Readonly<{
   retryable: boolean;
   statusCode?: number;
   retryAfterMs?: number;
+  transportCode?: string;
 }>;
 
 type ServerEndpointErrorOptions = Readonly<{
   featureAbsentStatusCodes?: readonly number[];
   /** Disable prose matching when the caller also handles errors from local code. */
   allowMessageHeuristics?: boolean;
+  /** A retry suggestion does not establish a transport failure. */
+  allowRetryableHint?: boolean;
 }>;
 
 export const NETWORK_ERROR_CODES = [
@@ -103,11 +107,20 @@ function readRetryAfterMs(error: unknown): number | undefined {
   if (Number.isFinite(retryAfterMs) && retryAfterMs >= 0) return Math.floor(retryAfterMs);
   const retryAfter = readHeader(response?.headers, 'retry-after');
   const seconds = Number.parseFloat(retryAfter ?? '');
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.floor(seconds * 1000);
+  if (Number.isFinite(seconds * 1000) && seconds >= 0) return Math.floor(seconds * 1000);
   if (!retryAfter) return undefined;
   const dateMs = Date.parse(retryAfter);
   if (!Number.isFinite(dateMs)) return undefined;
   return Math.max(0, dateMs - Date.now());
+}
+
+/** Carry the Home's delay without retaining response headers or request data. */
+export function carryServerRetryAfter<T extends object>(
+  error: T,
+  response: Readonly<{ headers: unknown }>,
+): T {
+  const retryAfterMs = readRetryAfterMs({ response });
+  return retryAfterMs === undefined ? error : Object.assign(error, { retryAfterMs });
 }
 
 function readErrorCode(error: unknown, depth = 0): string {
@@ -163,7 +176,8 @@ function isNetworkMessage(message: string): boolean {
 function readPreservedStatus(error: unknown): number | null {
   const status = readHttpStatus(error);
   if (status !== null) return status;
-  const topLevelStatus = asRecord(error)?.status;
+  const record = asRecord(error);
+  const topLevelStatus = record?.status ?? record?.httpStatus;
   return typeof topLevelStatus === 'number' && Number.isFinite(topLevelStatus)
     ? Math.trunc(topLevelStatus)
     : null;
@@ -185,6 +199,14 @@ export function classifyServerEndpointError(
     current = cause;
   }
   return { kind: 'protocol_error', retryable: false };
+}
+
+/** An admitted Home exchange may repeat after a failed transport or server response. */
+export function shouldRepeatHomeExchange(error: unknown): boolean {
+  const { kind, statusCode } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+  const status = statusCode ?? readCarriedActionFailureCause(error)?.httpStatus;
+  if (status != null) return status >= 500;
+  return kind === 'network' || kind === 'timeout' || kind === 'dependency_unavailable';
 }
 
 function classifyServerEndpointErrorAtCause(
@@ -237,10 +259,10 @@ function classifyServerEndpointErrorAtCause(
     };
   }
   if (code === 'ETIMEDOUT' || code === 'ECONNABORTED') {
-    return { kind: 'timeout', retryable: true, retryAfterMs: readRetryAfterMs(error) };
+    return { kind: 'timeout', retryable: true, retryAfterMs: readRetryAfterMs(error), transportCode: code };
   }
   if (isNetworkConnectionErrorCode(code)) {
-    return { kind: 'network', retryable: true, retryAfterMs: readRetryAfterMs(error) };
+    return { kind: 'network', retryable: true, retryAfterMs: readRetryAfterMs(error), transportCode: code };
   }
   if (options.allowMessageHeuristics !== false) {
     const message = readErrorMessage(error);
@@ -251,7 +273,7 @@ function classifyServerEndpointErrorAtCause(
       return { kind: 'network', retryable: true, retryAfterMs: readRetryAfterMs(error) };
     }
   }
-  if (readRetryableHint(error)) {
+  if (options.allowRetryableHint !== false && readRetryableHint(error)) {
     return { kind: 'network', retryable: true, retryAfterMs: readRetryAfterMs(error) };
   }
 

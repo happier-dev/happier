@@ -2,10 +2,12 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { BrokerEntryHeaderV1, BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { OIDC_BROKER_PLUGIN_ID } from '@happier-dev/protocol/identity/oidcBrokerV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import type { BrokerHostedOperation, HostedBrokerContribution } from '@/app/deployments/privateBroker/privateBrokerJobs';
 import { openServerPluginWebSocket } from '@/app/net/openServerPluginWebSocket';
+import { createBrokerPersonalSessionCredential, type BrokerPersonalSessionCredentialRequest } from '@/app/deployments/privateBroker/privateBrokerPersonalSessionCredential';
 import { warn } from '@/utils/logging/log';
 import { redactServerLogValue } from '@/utils/logging/redactServerLogValue';
 import {
@@ -41,8 +43,16 @@ export type HostedBrokerOperatorOptions = Readonly<{
     openOperatorWebSocket?: HttpService['openWebSocket'];
 }>;
 
+/** What this transport reads of a request. It fits both the platform's fetch and an OpenID client's own fetch type. */
+type HostedBrokerProviderFetch = (url: string | URL | Request, init?: Readonly<{
+    method?: string;
+    headers?: RequestInit['headers'];
+    body?: string | object | null;
+    signal?: AbortSignal | null;
+}>) => Promise<Response>;
+
 /** Adapt the native exchanges to the Broker's shared HTTP transport. */
-export function createHostedBrokerProviderFetch(http: Pick<HttpService, 'request'>, signal: AbortSignal): typeof fetch {
+export function createHostedBrokerProviderFetch(http: Pick<HttpService, 'request'>, signal: AbortSignal): HostedBrokerProviderFetch {
     return async (url, init) => {
         const headers = new Headers(init?.headers);
         const { method, body } = init ?? {};
@@ -63,9 +73,20 @@ export function createHostedBrokerProviderFetch(http: Pick<HttpService, 'request
 type CredentialMode = Pick<BrokerEntryHeaderV1, 'ref' | 'authenticationModeId'>;
 const bundled: Readonly<Record<string, Declaration>> = {
     ...hostedBrokerPluginImports,
+    [OIDC_BROKER_PLUGIN_ID]: {
+        actions: {},
+        oauth: {},
+        load: () => import('@/app/oauth/providers/oidc/oidcHostedBroker'),
+    },
     [GITHUB_MANAGED_APP_BROKER_PLUGIN_ID]: {
-        actions: GITHUB_MANAGED_APP_BROKER_OPERATIONS,
-        oauth: GITHUB_MANAGED_APP_BROKER_OAUTH,
+        actions: {
+            ...hostedBrokerPluginImports[GITHUB_MANAGED_APP_BROKER_PLUGIN_ID].actions,
+            ...GITHUB_MANAGED_APP_BROKER_OPERATIONS,
+        },
+        oauth: {
+            ...hostedBrokerPluginImports[GITHUB_MANAGED_APP_BROKER_PLUGIN_ID].oauth,
+            ...GITHUB_MANAGED_APP_BROKER_OAUTH,
+        },
         load: () => import('@/app/integrations/github/githubScopedApp'),
     },
 };
@@ -179,10 +200,31 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
             return readBundled(owner.pluginId, owner.entry, plugin =>
                 plugin.readOAuth?.(owner.localId, owner.authenticationModeId));
         },
+        async readRepositoryWebhookProjector({ pluginId, localId }: PluginContributionIdentityV1, kind: string) {
+            const read = ({ operations }: BundledHostedBrokerContribution) => operations.find(({ repositoryWebhook }) =>
+                repositoryWebhook?.contributionLocalId === localId
+                && (repositoryWebhook.verifierKind === kind || repositoryWebhook.homeTokenVerifierKind === kind)
+            )?.repositoryWebhook?.projectEvent;
+            const configured = plugins.get(pluginId);
+            if (configured) return read(configured);
+            const entry = readDeclaration(pluginId);
+            if (entry) return readBundled(pluginId, entry, read);
+        },
         async readCredentialLifecycle({ ref, authenticationModeId }: CredentialMode) {
             if (!('service' in ref)) return;
             const { pluginId, localId } = ref.service;
-            const read = (plugin: BundledHostedBrokerContribution) => plugin.readCredentialLifecycle(localId, authenticationModeId);
+            const read = (plugin: BundledHostedBrokerContribution) => plugin.readCredentialLifecycle?.(localId, authenticationModeId);
+            const configured = plugins.get(pluginId);
+            if (configured) return read(configured);
+            const entry = readDeclaration(pluginId);
+            if (entry) return readBundled(pluginId, entry, read);
+        },
+        async readPersonalSessionCredential(input: BrokerPersonalSessionCredentialRequest) {
+            const { ref } = input.row.scope;
+            if (!('service' in ref)) return;
+            const { pluginId } = ref.service;
+            const read = ({ connectedAccounts }: BundledHostedBrokerContribution) =>
+                connectedAccounts && createBrokerPersonalSessionCredential(connectedAccounts, input);
             const configured = plugins.get(pluginId);
             if (configured) return read(configured);
             const entry = readDeclaration(pluginId);

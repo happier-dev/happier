@@ -6,11 +6,7 @@ import { serveStdio, StdioServerTransport } from '@/mcp/sdk/serverStdio';
 import type { ServeStdioOptions, StdioServerHandle } from '@/mcp/sdk/serverStdio';
 
 export type SdkToolSchema = NonNullable<Parameters<McpServer['registerTool']>[1]['inputSchema']>;
-export function isMcpOAuthInvalidClientError(cause: unknown): boolean {
-  if (!(cause instanceof Error)) return false;
-  if (cause.name === 'InvalidClientError') return true;
-  return ('code' in cause && cause.code === 'invalid_client') || ('errorCode' in cause && cause.errorCode === 'invalid_client');
-}
+export { isMcpOAuthInvalidClientError } from './oauthErrors';
 
 /** A domain feed, independent of the SDK's wire subscription and disposable HTTP server. */
 export type McpSubscriptionSource = (

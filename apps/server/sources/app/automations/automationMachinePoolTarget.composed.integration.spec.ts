@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -106,7 +106,7 @@ describe('a schedule that runs on a Machine Pool', () => {
         ({ presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 2, maximumMachines });
     const computer = async (extra: object = {}, accountId = owner) => {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(), active: true,
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), metadata: encodePlainMachineStoredContent({}),
+            installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')), ...extra } });
         online.add(machine.id);
         return machine.id;
@@ -192,7 +192,7 @@ describe('a schedule that runs on a Machine Pool', () => {
         const provisionSandbox: HostedPresetSandboxProvisioner = async ({ managed }) => {
             made.push(managed.id);
             if (broken) throw new Error('The provider did not answer');
-            return { nativeResource: { vmId: randomUUID() }, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
+            return { nativeResource: { vmId: randomUUID() }, installationMlDsa65PublicKey: installationKeyPairFixture().publicKey };
         };
         const interrupted = startHostedPresetWorker({ redisEnabled: false, provisionSandbox, onError: () => undefined });
         await vi.waitFor(() => expect(made.length).toBeGreaterThan(0));
@@ -696,7 +696,7 @@ describe('a schedule that runs on a Machine Pool', () => {
         const otherWorkspaceMachineId = other ? await computer({}, other.id) : undefined;
         if (other) {
             await db.machine.update({ where: { id: machineId }, data: {
-                installationXWingPublicKey: installationXWingPublicKeyFixture(machine.installationPublicKey!),
+                installationXWingPublicKey: installationXWingPublicKeyFixture(machine.installationMlDsa65PublicKey!),
                 metadata: encodePlainMachineStoredContent({ host: 'pool-guest', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             } });

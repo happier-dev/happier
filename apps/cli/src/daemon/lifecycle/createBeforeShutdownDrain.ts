@@ -1,3 +1,4 @@
+import { raceWithTimeout } from '@happier-dev/cli-common/plugins/registration/cleanupTimeout';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
@@ -22,6 +23,7 @@ export type CreateBeforeShutdownDrainParams = Readonly<{
     buildIncompleteRetirementResult?: () => SpawnSessionResult;
     retireFiniteExecution?: () => Promise<void>;
     drainBackgroundServerWork?: () => Promise<void>;
+    releaseMachineConnectivityResources?: () => Promise<void>;
     disposePluginRuntimeRegistry?: () => Promise<void>;
 }>;
 
@@ -34,6 +36,16 @@ async function disposePluginRuntimeRegistryBestEffort(params: CreateBeforeShutdo
     } catch (error) {
         logger.warn('[DAEMON RUN] Plugin runtime registry disposal failed during shutdown (best-effort)', error);
     }
+}
+
+/** A plugin or an unreachable Home can keep a release open; the plugins are retired anyway. */
+async function releaseMachineConnectivityBestEffort(params: CreateBeforeShutdownDrainParams): Promise<void> {
+    if (!params.releaseMachineConnectivityResources) return;
+    // As long as the other best-effort waits before plugin retirement; the shutdown watchdog bounds them together.
+    const outcome = await raceWithTimeout(params.releaseMachineConnectivityResources(), 2_000);
+    if (outcome.type === 'resolved') return;
+    logger.warn('[DAEMON RUN] Machine connectivity release did not finish during shutdown (best-effort)',
+        outcome.type === 'rejected' ? outcome.error : { outcome: outcome.type });
 }
 
 async function drainBackgroundServerWorkBestEffort(params: CreateBeforeShutdownDrainParams): Promise<void> {
@@ -54,6 +66,7 @@ async function drainFinalRuntimeWork(params: CreateBeforeShutdownDrainParams): P
         await params.retireFiniteExecution?.();
     } finally {
         await drainBackgroundServerWorkBestEffort(params);
+        await releaseMachineConnectivityBestEffort(params);
         await disposePluginRuntimeRegistryBestEffort(params);
     }
 }

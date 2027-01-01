@@ -17,7 +17,7 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { sessionRuntimeScheduledWakesEqual, parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
-import { projectAdmittedSessionAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { isSessionAccessOwner, projectAdmittedSessionAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionOwnerDisplayV1Schema } from '@happier-dev/protocol/sessions';
@@ -175,6 +175,7 @@ function areSessionListCacheEntriesEqual(
         && areCacheJsonValuesEqual(nextEntry.workDisplay, previousEntry.workDisplay)
         && areCacheJsonValuesEqual(nextEntry.workflowHeadline, previousEntry.workflowHeadline)
         && areCacheJsonValuesEqual(nextEntry.guardState, previousEntry.guardState)
+        && nextEntry.personExplicitStopAtMs === previousEntry.personExplicitStopAtMs
         && areCacheJsonValuesEqual(nextEntry.forkV1, previousEntry.forkV1)
         && nextEntry.lifecycleState === previousEntry.lifecycleState
         && areSessionListTurnProgressValuesEqual(nextEntry.sessionTurnProgressV1, previousEntry.sessionTurnProgressV1)
@@ -236,6 +237,7 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
         workDisplay: entry.workDisplay,
         workflowHeadline: entry.workflowHeadline,
         guardState: projectSessionListGuardState(entry.guardState),
+        personExplicitStopAtMs: entry.personExplicitStopAtMs,
         forkV1: entry.forkV1,
         projectKey: entry.projectKey,
         ownerAccountId: entry.ownerAccountId,
@@ -491,6 +493,9 @@ export function buildSessionListCacheEntryFromRenderable(
         workDisplay: preserveMetadata ? previousEntry.workDisplay : session.workDisplay,
         workflowHeadline: preserveMetadata ? previousEntry.workflowHeadline : session.workflowHeadline,
         guardState: preserveMetadata ? previousEntry.guardState : session.guardState,
+        personExplicitStopAtMs: isSessionAccessOwner(session.access, session.accessLevel)
+            ? preserveMetadata ? previousEntry.personExplicitStopAtMs : session.personExplicitStopAtMs
+            : undefined,
         ...(fork ? { forkV1: sessionForkDisplayReadSchema.parse(fork) } : {}),
         ...(displayMetadata?.lifecycleState !== undefined ? { lifecycleState: displayMetadata.lifecycleState } : {}),
         ...(displayMetadata?.sessionTurnProgressV1 ? { sessionTurnProgressV1: displayMetadata.sessionTurnProgressV1 } : {}),

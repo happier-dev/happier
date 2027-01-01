@@ -6,6 +6,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { parseApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { resolveAgentSpawnPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -18,7 +19,7 @@ import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/co
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildManagedSessionDefaultsContext, resolveLeveledSettingV1, resolveManagedSessionDefaults, resolveSessionBirthQuietReportV1, type ManagedSessionDefaultsContext, type ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, resolveSessionBirthSettingsV1, resolveManagedSessionDefaults, retainSessionBirthSettingHoldV1, type ManagedSessionDefaultsContext, type ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { tryNormalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -27,6 +28,10 @@ import type { ConnectedServiceBindingsV2, SessionTeamCredentialBindingIntentList
 import { mergeSessionTeamCredentialBindingIntents, readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ConnectedServicesDefaultUnavailableError, materializeSessionSpawnConnectedServicesDefaults, readAgentPurposeDefaults, readOptionalAgentSpawnPurposeKeys, readTeamModelPurposeCatalogWarning, type ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session/services/spawnConnectedServicesDefaults';
 import { readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, resolveSessionSpawnIsolationWorkKind } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { admitAgentAccountSettings, createUnavailableAgentAccountSettingsFailure, type ReadAgentPluginAccountSettings } from './admitAgentAccountSettings';
+import { createRequesterSettingsUnavailableFailure } from '@/settings/secrets/savedSecretOperationContext';
+import type { LeveledSettingNearerLayerV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults';
 
 type SpawnDefaultSelections = Pick<SessionSpawnNewInputV2,
@@ -141,7 +146,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   sessionSource?: 'local' | 'cloud';
   openedMachineMetadata?: unknown;
   startContext?: ActionExecutorContext;
-  admittedInput?: Pick<SessionSpawnNewInputV2, 'approvalProfileId'>;
+  admittedInput?: Pick<SessionSpawnNewInputV2, 'approvalProfileId' | 'startSettings'>;
   admittedWorkflowPlacement?: SessionPlacementSelectionV1;
   machineIsolation?: MachineIsolationV1 | null;
   machineIsolationPolicy?: Readonly<Pick<MachineIsolationPolicyV1, 'agentNativeSandboxEnabled'>> | null;
@@ -153,8 +158,14 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   readPurposeCatalog?: () => Promise<ConnectedAccountCatalogSnapshotV1>;
   organizationPolicy: OrganizationPolicyLoadResult;
   capturedContext?: ManagedSessionDefaultsContext;
-  helperSessionBirth?: boolean;
+  nearerSettings?: readonly LeveledSettingNearerLayerV1[];
+  readPluginAccountSettings?: ReadAgentPluginAccountSettings;
+  requesterSettingsWithheld?: boolean;
+  deferAgentAccountSettings?: boolean;
+  preparedAgentAccountSettings?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['agentAccountSettingsByAgentTargetKey'];
   preparedQuietReport?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport'];
+  preparedSessionMessageCollect?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['sessionMessageCollect'];
+  preparedStartSettingsApplied?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['startSettingsApplied'];
   unavailableDefaults?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
   authoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
   readTeam?: (teamId: string) => Promise<unknown>;
@@ -308,6 +319,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     : !params.authoredChoices || params.authoredChoices.executionTarget
       ? { kind: 'machine' as const, target: params.authoredChoices?.executionTarget ?? input.executionTarget }
       : undefined;
+  const authoredSettings = params.admittedInput?.startSettings;
   const resolved = resolveManagedSessionDefaults({
     ...completedContext,
     machineIsolation: params.machineIsolation,
@@ -319,6 +331,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     agentTargetKey: targetKey,
     explicitChoices: {
       defaultAgentTarget: params.authoredChoices ? params.authoredChoices.agentTarget : input.agentTarget,
+      ...(authoredSettings === undefined ? {} : { settings: authoredSettings }),
       ...(input.approvalProfileId === undefined ? {} : { approvalProfileId: input.approvalProfileId }),
       ...(explicitPlacement ? { placement: explicitPlacement } : {}),
       ...(explicitPermission ? { permissionModeByAgentTargetKey: { [targetKey]: explicitPermission } } : {}),
@@ -373,15 +386,47 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     && params.startContext?.approvalProfileTeamOrGroupDerived === true
     && approvalProfile.source === 'explicit'
     && typeof approvalProfile.value === 'string'
-    && approvalProfile.value === params.startContext.approvalProfileId;
+    && parseApprovalProfileIdV1(approvalProfile.value).profileId === parseApprovalProfileIdV1(params.startContext.approvalProfileId).profileId;
+  const birthSettings = resolveSessionBirthSettingsV1({
+    ...completedContext,
+    ...(authoredSettings ? { nearer: [{ source: 'request', settings: authoredSettings }] } : {}),
+  }, {
+    quietReport: params.preparedQuietReport,
+    sessionMessageCollect: params.preparedSessionMessageCollect,
+  }, { record: { admitted: params.preparedStartSettingsApplied }, receiverPolicy: policy });
+  const unavailableDefaults = retainSessionBirthSettingHoldV1(
+    captured.unavailableDefaults, birthSettings.quietReport, birthSettings.sessionMessageCollect,
+  );
+  const selectedAgent = input.agentTarget.kind === 'agent' ? input.agentTarget.identity : undefined;
+  const prepared = params.preparedAgentAccountSettings;
+  const selectedKey = selectedAgent && buildQualifiedPluginContributionKey(selectedAgent);
+  const entry = selectedKey ? prepared?.[selectedKey] : undefined;
+  const admitted = entry && buildQualifiedPluginContributionKey(entry.agent) === selectedKey ? entry : undefined;
+  const prepareAgentAccountSettings = selectedAgent && (admitted || readSessionSpawnConfigurationSource(input) !== 'retained')
+    ? (nearer: typeof params.nearerSettings = params.nearerSettings) => {
+        if (admitted) return Promise.resolve(admitted);
+        if (prepared) {
+          return admitAgentAccountSettings({ agent: selectedAgent, context: {},
+            admissionFailure: createRequesterSettingsUnavailableFailure('requester_account_settings') });
+        }
+        return admitAgentAccountSettings({
+          agent: selectedAgent, nearer, readPluginAccountSettings: params.readPluginAccountSettings,
+          context: params.requesterSettingsWithheld ? { ...completedContext, readFailures: {
+            ...completedContext.readFailures, member: ActionExecuteFailureSchema.parse(createUnavailableAgentAccountSettingsFailure(true)),
+          } } : completedContext,
+        });
+      }
+    : undefined;
+  const agentAccountSettings = params.deferAgentAccountSettings ? undefined : await prepareAgentAccountSettings?.();
   return {
+    ...(agentAccountSettings ? { agentAccountSettings } : {}),
+    ...(params.deferAgentAccountSettings && prepareAgentAccountSettings ? { prepareAgentAccountSettings } : {}),
     resolveIsolation: () => resolveSessionSpawnIsolation(input, params.openedMachineMetadata, params.startContext, params.admittedWorkflowPlacement),
     placement: resolved.placement,
-    quietReport: params.preparedQuietReport ?? (params.helperSessionBirth
-      ? resolveSessionBirthQuietReportV1(completedContext)
-      : resolveLeveledSettingV1({ ...completedContext, id: 'coordinationHelperQuietReport' })),
+    ...birthSettings,
+    leveledSettingsContext: completedContext,
     ...(connectedServicesDefaultWarning ? { connectedServicesDefaultWarning } : {}),
-    ...(captured.unavailableDefaults ? { unavailableDefaults: captured.unavailableDefaults } : {}),
+    ...(unavailableDefaults ? { unavailableDefaults } : {}),
     primaryTeamId: capturedContext.primaryTeamId,
     approvalProfileId: approvalProfile.value ?? null,
     approvalProfileTeamOrGroupDerived: approvalProfile.teamOrGroupDerived || inheritedTeamOrGroupProfile,

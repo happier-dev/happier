@@ -100,6 +100,7 @@ describe('approved folder visual through native publication and fork', () => {
             await updateMachineRegistration(registration => ({
               ...registration,
               machineId,
+              accountId: account.id,
             }));
             expect(await resolveServerProfileHomeIdentityId(configuration.activeServerId)).toBe(serverIdentityId);
             await runWithServerHttpBaseUrl(url, async () => {

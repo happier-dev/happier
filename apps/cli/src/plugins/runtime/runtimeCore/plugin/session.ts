@@ -82,6 +82,7 @@ import type {
     PluginRuntimePromptDeliveryOutcome,
     SelfStartedTurnLimit,
     TurnTypedInTerminal,
+    OnlyOwnerWorked,
     TurnWithoutCause,
 } from './sessionRuntimeHooks';
 import {
@@ -162,6 +163,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         intent: RuntimeTurnSessionOpenIntent,
         selection: HostSessionRuntimeFactoryParams['replacementPersonalModelSelection'],
         binding: HostSessionRuntimeFactoryParams['replacementConnectedAccountBinding'],
+        requesterProviderConnection: HostSessionRuntimeFactoryParams['replacementRequesterProviderConnection'],
         reason: RuntimeTurnDisposeReason | undefined,
         disposePredecessor: () => Promise<void>,
     ) => Promise<NativeAgentSessionRuntimeCreation>;
@@ -219,6 +221,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     let selfStartedTurnLimit: SelfStartedTurnLimit | null = null;
     let turnTypedInTerminal: TurnTypedInTerminal | undefined;
     let turnWithoutCause: TurnWithoutCause | undefined;
+    let onlyOwnerWorked: OnlyOwnerWorked | undefined;
     // Both native catalogs follow the existing runtime replacement lifetime.
     // Keep their sources stable for host publishers and fence retired callbacks.
     const bindCatalog = <Snapshot,>(readSource: () => Readonly<{
@@ -276,7 +279,10 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         if (runtimeEventHandlers.size === 0) return;
         const bindingEpoch = runtimeBindingEpoch;
         runtimeEventUnsubscribe = currentOperations.subscribeRuntimeEvents((event) => {
-            if (bindingEpoch !== runtimeBindingEpoch || (runtimeClosed && event.kind !== 'turn-cancelled')) return;
+            if (bindingEpoch !== runtimeBindingEpoch) return;
+            // Keep results the native host admitted for work already shown in the Session.
+            if (runtimeClosed && event.kind !== 'turn-cancelled' && event.kind !== 'tool-result'
+                && !(event.kind === 'runtime-activity-snapshot' && event.state !== 'active')) return;
             for (const handler of Array.from(runtimeEventHandlers)) {
                 handler(event);
             }
@@ -300,7 +306,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     const bindProviderInputHandlersToCurrentRuntime = (): void => {
         const bindingEpoch = runtimeBindingEpoch;
         currentOperations.setBeforeToolExecution?.(beforeToolExecutionHandler);
-        currentOperations.setSelfStartedTurnLimit?.(selfStartedTurnLimit, turnTypedInTerminal, turnWithoutCause);
+        currentOperations.setSelfStartedTurnLimit?.(selfStartedTurnLimit, turnTypedInTerminal, turnWithoutCause, onlyOwnerWorked);
         const settleTurnTranscript = settleRollbackTurnTranscript;
         currentOperations.setOnRollbackBoundary?.(
             rollbackBoundaryHandler
@@ -341,7 +347,8 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     ): Promise<boolean> => {
         const nextRuntime = await params.recreateOperations?.(
             intent, replacementLifecycle?.readPersonalModelSelection?.(),
-            replacementLifecycle?.readConnectedAccountBinding?.(), reason, disposePredecessor,
+            replacementLifecycle?.readConnectedAccountBinding?.(), replacementLifecycle?.readRequesterProviderConnection?.(),
+            reason, disposePredecessor,
         );
         if (!nextRuntime) return false;
         const nextOperations = nextRuntime.operations;
@@ -450,6 +457,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         getRuntimeLifetimeSignal: () => currentOperations.getRuntimeLifetimeSignal?.() ?? null,
         readActiveTurnPermissionWitness: () => currentOperations.readActiveTurnPermissionWitness?.() ?? null,
         readActiveTurnInputId: () => currentOperations.readActiveTurnInputId?.() ?? null,
+        hasOtherActiveTurnInputs: () => currentOperations.hasOtherActiveTurnInputs?.() ?? false,
         readTurnStartingInputId: (turnId: string) => currentOperations.readTurnStartingInputId?.(turnId) ?? null,
         readCurrentTurnAuthorityInput: () => currentOperations.readCurrentTurnAuthorityInput?.() ?? null,
         readActiveTurnAdmissionWitness: () => currentOperations.readActiveTurnAdmissionWitness?.() ?? null,
@@ -503,10 +511,12 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
             promptDeliveryOutcomeHandler = handler;
             bindProviderInputHandlersToCurrentRuntime();
         },
-        setSelfStartedTurnLimit(limit: SelfStartedTurnLimit | null, typedInTerminal?: TurnTypedInTerminal, withoutCause?: TurnWithoutCause) {
+        setSelfStartedTurnLimit(limit: SelfStartedTurnLimit | null, typedInTerminal?: TurnTypedInTerminal, withoutCause?: TurnWithoutCause,
+            ownerWorked?: OnlyOwnerWorked) {
             selfStartedTurnLimit = limit;
             turnTypedInTerminal = typedInTerminal;
             turnWithoutCause = withoutCause;
+            onlyOwnerWorked = ownerWorked;
             bindProviderInputHandlersToCurrentRuntime();
         },
         setOnRollbackBoundary(
@@ -787,7 +797,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                 let detachError: unknown;
                 let detachFailed = false;
                 try {
-                    // A final Stop can confirm a cancellation during native disposal.
+                    // A final Stop can confirm cancellation and the end of background work during native disposal.
                     detachRuntimeSources(!nextSessionOpenIntent);
                 } catch (error) {
                     detachError = error;
@@ -856,7 +866,10 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                     && !readSessionRuntimeFailureCause(error)) {
                     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error,
                         startupPhase: 'client_start' });
-                    if (issue.code === 'agent_session_error') {
+                    const unexpected = issue.code === 'agent_session_error';
+                    // The old Agent still runs, so the Session goes on with it.
+                    const predecessorUntouched = !replacementStarted && !predecessorWasClosed;
+                    if (unexpected) {
                         // The person sees the general failure; its place stays in our log, without its text.
                         const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
                         logger.infoFile('[AgentRuntime] Agent replacement failed', {
@@ -864,10 +877,14 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                             errorCode: diagnostic.errorCode,
                             sourceLocations: projectProviderFailureSourceLocations(diagnostic),
                         });
-                        throw new PluginError({ code: 'agent_startup_failed',
+                    }
+                    if (unexpected || predecessorUntouched) {
+                        const code = unexpected ? 'agent_startup_failed' : issue.code;
+                        throw new PluginError({ code,
                             message: issue.failureCause?.providerErrorMessage ?? 'Agent replacement failed',
-                            retryable: false, details: { failureCause: { ...issue.failureCause,
-                                code: 'agent_startup_failed', phase: 'client_start' } } });
+                            retryable: false, ...(predecessorUntouched ? { effectAttempted: false } : {}),
+                            details: { failureCause: { ...issue.failureCause,
+                                code: unexpected ? code : issue.failureCause?.code ?? code, phase: 'client_start' } } });
                     }
                 }
                 throw error;
@@ -1304,13 +1321,17 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                     );
                     const operations = bindReplaceableNativeAgentSessionOperations({
                         initialRuntime,
-                        recreateOperations: async (intent, replacementPersonalModelSelection, replacementConnectedAccountBinding, reason, disposePredecessor) => {
+                        recreateOperations: async (
+                            intent, replacementPersonalModelSelection, replacementConnectedAccountBinding,
+                            replacementRequesterProviderConnection, reason, disposePredecessor,
+                        ) => {
                             const disposeAfterPreparation = params.prepareProviderBeforeReplacementDisposal ? disposePredecessor : undefined;
                             if (!disposeAfterPreparation) await disposePredecessor();
                             return normalizeNativeAgentSessionRuntimeCreation(
                                 await params.createSessionRuntime(
                                     Object.freeze({ ...intent }),
                                     { ...runtimeParams, replacementPersonalModelSelection, replacementConnectedAccountBinding,
+                                        replacementRequesterProviderConnection,
                                         metadata: runtimeParams.readConfigurationMetadata?.()
                                             ?? runtimeParams.session.getMetadataSnapshot() ?? runtimeParams.metadata },
                                     reason, disposeAfterPreparation,

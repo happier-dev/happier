@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { HomeAuditListResultV1Schema } from '../home/governance/audit.js';
@@ -124,7 +125,7 @@ export const CommunityIndexListingWithCreatorProfileV1Schema = lazyZodSchema(() 
   creatorProfile: CommunityIndexCreatorProfileV1Schema,
 }));
 /** The opt-in detail route also accepts the original shape from servers that do not implement the query. */
-export const CommunityIndexListingReadV1Schema = z.union([
+export const CommunityIndexListingReadV1Schema = createAnswerReadSchema(z.union([
   CommunityIndexListingV1Schema,
   CommunityIndexListingWithCreatorProfileV1Schema,
   lazyZodSchema(() => z.strictObject({
@@ -135,12 +136,12 @@ export const CommunityIndexListingReadV1Schema = z.union([
       nodeId: z.string(), parentNodeId: z.nullable(z.string()), label: z.string(),
     }))),
   })),
-]);
+]));
 export const CommunityIndexRestrictedV1Schema = z.strictObject({ status: z.literal('restricted'), reason: z.string() });
 export const CommunityIndexNotFoundV1Schema = z.strictObject({ status: z.literal('not_found') });
 export const CommunityIndexListingUpdatesInputV1Schema = z.strictObject({ slugs: z.array(CommunityIndexSlugV1Schema) });
 export const CommunityIndexListingUpdatesV1Schema = z.strictObject({ listings: z.array(z.discriminatedUnion('status', [
-  z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, status: z.literal('live'), version: CommunityIndexVersionV1Schema }),
+  z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, status: z.literal('live'), kind: RegistryKindV1Schema, version: CommunityIndexVersionV1Schema }),
   z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexRestrictedV1Schema.shape }),
   z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexNotFoundV1Schema.shape }),
 ])) });
@@ -208,7 +209,7 @@ export const CommunityIndexPurgeInputV1Schema = z.strictObject({
   ...CommunityIndexModerateInputV1Schema.shape,
   version: z.optional(CommunityIndexVersionV1Schema),
 });
-export const CommunityIndexReportReceiptV1Schema = z.strictObject({ id: z.string() });
+export const CommunityIndexReportReceiptV1Schema = createAnswerReadSchema(z.strictObject({ id: z.string() }));
 export const CommunityIndexAdoptionReceiptV1Schema = z.strictObject({ recorded: z.boolean() });
 export const CommunityIndexListingUpdateReceiptV1Schema = CommunityIndexSlugParamsV1Schema;
 export const CommunityIndexPublishReceiptV1Schema = CommunityIndexVersionParamsV1Schema;

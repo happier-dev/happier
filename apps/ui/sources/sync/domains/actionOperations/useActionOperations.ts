@@ -5,7 +5,7 @@ import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/worksp
 import { useShallow } from 'zustand/react/shallow';
 
 import { managedMachineReceiptKeys } from './managedMachineReceipts';
-import { actionOperationSelectors, createActionOperationSelectors, readActionOperationSudoPrompt, selectTerminalActionOperationState, type ActionOperationProjection, type DeploymentTargetLinkOperationQuery, type TerminalActionOperationQuery } from './actionOperationSelectors';
+import { actionOperationSelectors, createActionOperationSelectors, readActionOperationSudoPrompt, selectTerminalActionOperationState, type ActionOperationProjection, type DeploymentTargetLinkOperationQuery, type RunsWithOwnNotice, type TerminalActionOperationQuery } from './actionOperationSelectors';
 import { actionOperationStore, isActionOperationTerminal, type ActionOperationReadOwner } from './actionOperationStore';
 import type { ActionOperationAddress, ActionOperationSessionAddress, ActionOperationProjectScriptQuery, ActionOperationProjectWorkspaceQuery, ActionOperationManagedMachineQuery, ActionOperationProjectServicesQuery } from './qualifiedActionOperation';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '../scope/serverAccountScope';
@@ -38,12 +38,8 @@ export function useAllActionOperations() {
     return useActionOperationSelector(readAllActionOperations);
 }
 
-export function readInboxActionOperations() {
-    return actionOperationSelectors.selectInbox(actionOperationStore.getSnapshot());
-}
-
-export function useInboxActionOperations() {
-    return useActionOperationSelector(readInboxActionOperations);
+export function useInboxActionOperations(runsWithOwnNotice: RunsWithOwnNotice) {
+    return useActionOperationSelector(() => actionOperationSelectors.selectInbox(actionOperationStore.getSnapshot(), runsWithOwnNotice));
 }
 
 const NO_ATTEMPTS: ReturnType<typeof actionOperationSelectors.selectFailedAttempts> = Object.freeze([]);
@@ -350,9 +346,9 @@ export function useActionOperationActivitySummary() {
     ));
 }
 
-export function useInboxActionOperationSummary() {
+export function useInboxActionOperationSummary(runsWithOwnNotice: RunsWithOwnNotice) {
     return useActionOperationSelector(() => (
-        actionOperationSelectors.selectInboxSummary(actionOperationStore.getSnapshot())
+        actionOperationSelectors.selectInboxSummary(actionOperationStore.getSnapshot(), runsWithOwnNotice)
     ));
 }
 

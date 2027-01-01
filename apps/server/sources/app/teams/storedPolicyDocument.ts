@@ -1,5 +1,7 @@
+import { getActivePrismaRuntime } from '@/storage/prisma';
 import type { Prisma } from '@prisma/client';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { ReviewRequiredReviewerAccountIdsV1Schema } from '@happier-dev/protocol/reviews/reviewCreationAudienceV1';
 import { ComputePayerSpendLimitsV1Schema, TeamComputeMemberLimitV1Schema, TeamComputeMemberOverridesV1Schema } from '@happier-dev/protocol/home/governance';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { replaceStoredObject } from '@happier-dev/protocol/json/storedReadSchema';
@@ -14,6 +16,7 @@ const StoredTeamPolicyDocumentSchema = z.looseObject({
     usageBudgets: z.optional(z.unknown()),
     computeMemberLimit: z.optional(StrictJsonValueSchema),
     managedDefaultsRevision: z.optional(z.unknown()),
+    requiredReviewerAccountIds: z.optional(z.unknown()),
 });
 const StoredComputeMemberLimitSchema = z.extend(TeamComputeMemberLimitV1Schema, {
     memberOverrides: z.optional(TeamComputeMemberOverridesV1Schema),
@@ -21,19 +24,37 @@ const StoredComputeMemberLimitSchema = z.extend(TeamComputeMemberLimitV1Schema, 
 });
 type StoredComputeMemberLimit = z.infer<typeof StoredComputeMemberLimitSchema>;
 const StoredUsageBudgetsSchema = z.array(TeamUsageBudgetV1Schema);
+const StoredRequiredReviewerAccountIds = z.optional(ReviewRequiredReviewerAccountIdsV1Schema);
+
+export function readStoredTeamRequiredReviewerAccountIds(raw: unknown) {
+    return StoredRequiredReviewerAccountIds.safeParse(isRecord(raw) ? raw.requiredReviewerAccountIds : undefined);
+}
+
+/** Erase only the matching rule entry. Other Team settings retain their exact JSON. */
+export function eraseAccountFromStoredTeamReviewerPolicy(raw: unknown, accountId: string) {
+    // The Team row's JSON column; its reader gives it no type.
+    const document = raw as Prisma.JsonValue | undefined;
+    if (!document || typeof document !== 'object' || Array.isArray(document)) return undefined;
+    const { requiredReviewerAccountIds, ...otherPolicies } = document;
+    const current = StoredRequiredReviewerAccountIds.safeParse(requiredReviewerAccountIds);
+    if (!current.success || !current.data?.includes(accountId)) return undefined;
+    const after = current.data.filter(id => id !== accountId);
+    if (after.length > 0) return { ...otherPolicies, requiredReviewerAccountIds: after };
+    return Object.keys(otherPolicies).length === 0 ? getActivePrismaRuntime().DbNull : otherPolicies;
+}
 
 /** Read the Team policies that share the existing managedDefaults document. */
 export function readStoredTeamPolicyDocument(raw: unknown, options?: Parameters<typeof readManagedDefaultsV1>[1]) {
     const stored = StoredTeamPolicyDocumentSchema.safeParse(raw);
     if (!stored.success) return { managedDefaults: readManagedDefaultsV1(raw, options), managedDefaultsRevision: 0,
-        userBrowserExtension: undefined, usageBudgets: [], computeMemberLimit: undefined };
-    const { userBrowserExtension, usageBudgets, computeMemberLimit, managedDefaultsRevision, ...defaults } = stored.data;
+        userBrowserExtension: undefined, usageBudgets: [], computeMemberLimit: undefined, requiredReviewerAccountIds: undefined };
+    const { userBrowserExtension, usageBudgets, computeMemberLimit, managedDefaultsRevision, requiredReviewerAccountIds, ...defaults } = stored.data;
     const revision = z.optional(TeamManagedDefaultsRevisionV1Schema).safeParse(managedDefaultsRevision);
     const browserPolicy = BrowserUserBrowserExtensionPolicyV1Schema.safeParse(userBrowserExtension);
     const budgets = StoredUsageBudgetsSchema.safeParse(usageBudgets);
     const onlyOtherPolicies = Object.keys(defaults).length === 0
         && (userBrowserExtension !== undefined || usageBudgets !== undefined || computeMemberLimit !== undefined
-            || managedDefaultsRevision !== undefined);
+            || managedDefaultsRevision !== undefined || requiredReviewerAccountIds !== undefined);
     return {
         managedDefaults: revision.success
             ? readManagedDefaultsV1(onlyOtherPolicies ? null : defaults, options)
@@ -43,6 +64,7 @@ export function readStoredTeamPolicyDocument(raw: unknown, options?: Parameters<
         // Amounts only inform, so unreadable ones are as good as not set.
         usageBudgets: budgets.success ? budgets.data : [],
         computeMemberLimit,
+        requiredReviewerAccountIds: StoredRequiredReviewerAccountIds.safeParse(requiredReviewerAccountIds).data,
     };
 }
 
@@ -51,14 +73,17 @@ export function writeStoredTeamPolicyDocument(raw: unknown, defaults: ManagedDef
     usageBudgets: readonly TeamUsageBudgetV1[];
     computeMemberLimit?: JsonValue;
     managedDefaultsRevision: number;
+    requiredReviewerAccountIds?: readonly string[];
 }>): Prisma.InputJsonObject | null {
     const { userBrowserExtension, usageBudgets, computeMemberLimit, managedDefaultsRevision } = others;
     // The Team row's JSON column; its reader gives it no type.
     const document = raw as Prisma.JsonValue | undefined;
     const {
         userBrowserExtension: _browser, usageBudgets: _budgets, computeMemberLimit: _compute,
-        managedDefaultsRevision: _revision, ...prior
+        managedDefaultsRevision: _revision, requiredReviewerAccountIds: previousReviewerAccountIds, ...prior
     } = document && typeof document === 'object' && !Array.isArray(document) ? document : {};
+    const reviewerAccountIds = others.requiredReviewerAccountIds === undefined ? previousReviewerAccountIds
+        : others.requiredReviewerAccountIds.length > 0 ? [...others.requiredReviewerAccountIds] : undefined;
     const previousGroups = prior.groups && typeof prior.groups === 'object' && !Array.isArray(prior.groups) ? prior.groups : {};
     const nextGroups = defaults?.groups ?? {};
     const groupIds = new Set([...Object.keys(previousGroups), ...Object.keys(nextGroups)]);
@@ -94,10 +119,11 @@ export function writeStoredTeamPolicyDocument(raw: unknown, defaults: ManagedDef
     const revision = (defaults !== undefined || restoredFixedChoices) && !sameStrictJsonValue(previousDefaults, retained)
         ? managedDefaultsRevision + 1
         : managedDefaultsRevision;
-    return (userBrowserExtension === undefined && usageBudgets.length === 0 && computeMemberLimit === undefined && revision === 0 ? retained : {
+    return (userBrowserExtension === undefined && usageBudgets.length === 0 && computeMemberLimit === undefined && reviewerAccountIds === undefined && revision === 0 ? retained : {
         ...retained,
         ...(revision === 0 ? {} : { managedDefaultsRevision: revision }),
         ...(computeMemberLimit === undefined ? {} : { computeMemberLimit }),
+        ...(reviewerAccountIds === undefined ? {} : { requiredReviewerAccountIds: reviewerAccountIds }),
         ...(userBrowserExtension === undefined ? {} : { userBrowserExtension }),
         ...(usageBudgets.length === 0 ? {} : { usageBudgets: [...usageBudgets] }),
     }) as Prisma.InputJsonObject | null;

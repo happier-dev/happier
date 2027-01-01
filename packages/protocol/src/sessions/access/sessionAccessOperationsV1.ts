@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { TeamCredentialRouteV1Schema } from '../../teams/credentials/deliveryV1.js';
@@ -37,7 +38,7 @@ export const SessionAccessCandidatesInspectRequestV1Schema = lazyZodSchema(() =>
   subjects: z.array(PrincipalRefV1Schema),
   includeRecipientReadAccess: z.optional(z.boolean()),
 }));
-export const SessionAccessCandidatesInspectResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionAccessCandidatesInspectResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   context: z.nullable(z.strictObject({
     teamId: z.string().check(z.minLength(1)), name: z.string(), archived: z.boolean(),
@@ -52,7 +53,7 @@ export const SessionAccessCandidatesInspectResponseV1Schema = lazyZodSchema(() =
     canReadSessionAfterTeamSignIn: z.optional(z.literal(true)),
     canAnswerQuestion: z.optional(z.boolean()),
   })),
-}));
+})));
 export type SessionAccessCandidatesInspectResponseV1 = z.infer<typeof SessionAccessCandidatesInspectResponseV1Schema>;
 
 export const SessionAccessPrincipalSummaryV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -100,12 +101,12 @@ export const SessionAccessCreationRefusalV1Schema = lazyZodSchema(() => z.strict
 }));
 export type SessionAccessCreationRefusalV1 = z.infer<typeof SessionAccessCreationRefusalV1Schema>;
 
-export const ResolveSessionAccessPrincipalsResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const ResolveSessionAccessPrincipalsResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   principals: z.array(SessionAccessPrincipalSummaryV1Schema),
   creationDecision: z.optional(z.nullable(SessionAccessCreationDecisionV1Schema)),
   creationRefusal: z.optional(SessionAccessCreationRefusalV1Schema),
-}));
+})));
 export type ResolveSessionAccessPrincipalsResponseV1 = z.infer<typeof ResolveSessionAccessPrincipalsResponseV1Schema>;
 
 export const SessionAccessGrantTransitionsV1Schema = lazyZodSchema(() => z.strictObject({
@@ -225,13 +226,6 @@ export const PrepareSessionGrantRecipientResponseV1Schema = lazyZodSchema(() => 
     pqEnrollment: AccountPqCurrentBindingProofSchema,
   }),
   z.strictObject({
-    kind: z.literal('legacy'),
-    recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
-    recipientEd25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
-    contentPublicKey: z.string().check(z.minLength(1)),
-    contentPublicKeySig: z.string().check(z.minLength(1)),
-  }),
-  z.strictObject({
     kind: z.literal('unavailable'),
     recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
     reason: AccountRecipientEnvelopeUnavailableReasonSchema,
@@ -263,10 +257,10 @@ export type SessionTeamCredentialBindingConsequenceV1 = z.infer<typeof SessionTe
 
 const listFields = {
   owner: SessionAccessAccountSummaryV1Schema,
-  effectiveAccess: SessionEffectiveAccessV1Schema,
+  effectiveAccess: exactAnswerPart(SessionEffectiveAccessV1Schema),
   primaryTeamId: z.nullable(z.string().check(z.minLength(1))),
 };
-export const SessionAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('visibility', [
+export const SessionAccessGrantsListResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('visibility', [
   z.strictObject({
     ...listFields,
     visibility: z.literal('complete'),
@@ -282,7 +276,7 @@ export const SessionAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.dis
     credentialBindingConsequences: z.optional(z.array(SessionTeamCredentialBindingConsequenceV1Schema)),
   }),
   z.strictObject({ ...listFields, visibility: z.literal('self'), grants: z.tuple([]) }),
-]));
+])));
 export type SessionAccessGrantsListResponseV1 = z.infer<typeof SessionAccessGrantsListResponseV1Schema>;
 
 /** Admission condition for explicitly consented Run credential visibility. */
@@ -328,9 +322,9 @@ export const RemoveSessionAccessGrantRequestV1Schema = lazyZodSchema(() => z.str
   onlyUnapprovedView: z.optional(z.literal(true)),
 }));
 export type RemoveSessionAccessGrantRequestV1 = z.infer<typeof RemoveSessionAccessGrantRequestV1Schema>;
-export const RemoveSessionAccessGrantResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const RemoveSessionAccessGrantResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   changed: z.boolean(), subject: PrincipalRefV1Schema,
-}));
+})));
 export type RemoveSessionAccessGrantResponseV1 = z.infer<typeof RemoveSessionAccessGrantResponseV1Schema>;
 
 export const SetSessionAccessContextRequestV1Schema = lazyZodSchema(() => z.strictObject({

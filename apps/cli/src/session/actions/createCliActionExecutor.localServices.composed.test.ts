@@ -1,7 +1,9 @@
-import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { decodeBase64 } from '@happier-dev/protocol';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionExecuteFailureSchema, FeaturesResponseSchema, REDACTED_LOCAL_SERVICE_PUBLIC_PREVIEW_URL, type ActionExecutorContext, type ActionId } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -70,9 +72,9 @@ function receivingMachineBoundary(response: unknown, actionId: ActionId = 'local
     });
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
-    const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const signing = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const installation = { version: 1 as const, installationId: '11111111-1111-4111-8111-111111111113', createdAt: 1,
-        publicKey: encodeBase64(signing.publicKey, 'base64url'), privateKey: encodeBase64(signing.secretKey, 'base64url') };
+        publicKey: encodeBase64(signing.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(signing.secretKey, 'base64url') };
     const approvalActions: string[] = [];
     const { executor } = createCliActionExecutorHarness({ credentials, token: credentials.token, mode: 'plain', ctx: null,
         sessionId: 'session-a', serverId: 'home-a', serverIdentityId: 'srv_selected_home', serverHttpBaseUrl: 'https://selected-home.example',
@@ -388,7 +390,7 @@ describe('credentialed CLI Local Services runtime dispatch', () => {
             installationId: installation.installationId, ...machineRowKeysFixture(installation, installation.installationId),
             storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
             metadata: JSON.stringify({ host: 'fixture', platform: 'linux', happyCliVersion: '0.3',
-                homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier', installationPublicKey: installation.publicKey }),
+                homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url')) }),
             metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
         } }));

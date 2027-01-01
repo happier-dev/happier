@@ -1,3 +1,4 @@
+import { localizeContributedApproval } from '@/components/approvals/contributedApprovalCopy';
 import type { ActionExecuteFailure, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { createAccountRoleActionExecutorV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
@@ -9,9 +10,10 @@ import { confirmRemoveSavedHomeCertificate } from '@/sync/ops/home/confirmRemove
 import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId, readGatewayApprovalMachine, readTeamSeatApprovalWithheld } from '@/components/approvals/actionApprovalPresentation';
 import { isMachineAccessApproval, readMachineAccessApprovalPrincipal } from '@/components/approvals/machineAccessApproval';
 import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
-import { accountSecurityProjectionScopeKey, getLastKnownAccountSecurityProjection } from '@/components/settings/account/accountSecurityProjectionStore';
+import { accountSecurityProjectionScopeKey, getCurrentAccountSecurityProjection } from '@/components/settings/account/accountSecurityProjectionStore';
 import { accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
+import { readMachineShareExecution } from '@/components/sharing/machines/machineShareTrust';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -45,12 +47,12 @@ function presentReviewFailure(failure: ActionExecuteFailure) {
 
 /**
  * A sign-in with email and password brings a paired device's key back too, when this Account has a password on this Home
- * and the Home lets people sign in with one. Both are read from what the App already knows; unknown is never promised.
+ * and the Home lets people sign in with one. Both are read from what the App already knows; unknown or outdated is never promised.
  */
 function readKeyRemovedHere({ credentials, accountLifetime: { scope } }: LazyActionAccountContext) {
   const removed = readRemovedAccountKey([credentials]);
   if (removed !== 'device') return removed;
-  const enrolled = getLastKnownAccountSecurityProjection(accountSecurityProjectionScopeKey(scope.serverId, scope.accountId))
+  const enrolled = getCurrentAccountSecurityProjection(accountSecurityProjectionScopeKey(scope.serverId, scope.accountId))
     ?.password.status === 'enrolled';
   const home = enrolled ? getCachedServerFeaturesSnapshot({ serverId: scope.serverId }) : null;
   return home?.status === 'ready' && projectAuthenticationMethodCapabilities(home.features).authenticationActions
@@ -63,11 +65,11 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
   accountRoleAction?: ReturnType<typeof createAccountRoleActionExecutorV1> | null;
 }>): ConfirmationPresenter {
   const accountRoleAction = opts?.accountRoleAction;
-  return async ({ actionId, input, context, preview, nativeConfirmationSubject, reviewRecovery }) => {
+  return async ({ actionId, input, context, preview: carriedPreview, nativeConfirmationSubject, reviewRecovery }) => {
     accountContext.assertCurrent();
     throwIfAborted(context.signal);
     if (opts?.presentUserActionConfirmation) {
-      const confirmed = await opts.presentUserActionConfirmation({ actionId, input, context, ...(preview === undefined ? {} : { preview }),
+      const confirmed = await opts.presentUserActionConfirmation({ actionId, input, context, ...(carriedPreview === undefined ? {} : { preview: carriedPreview }),
         ...(nativeConfirmationSubject === undefined ? {} : { nativeConfirmationSubject }),
         ...(reviewRecovery ? { reviewRecovery } : {}) });
       if (context.signal?.aborted) return false;
@@ -82,6 +84,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       accountContext.assertCurrent();
       return confirmed;
     }
+    const { preview } = localizeContributedApproval({ actionId, actionArgs: input, preview: carriedPreview }, accountContext.accountLifetime?.scope);
     const { Modal } = await import('@/modal');
     // A Board item is named by its title and deleted with the words of its menu, never by its id.
     const boardItem = actionId === 'session.board.item.remove' ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
@@ -160,8 +163,8 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     // A Machine-targeted Action names its paths the way that Machine's home reads them (`~/work/app`).
     const targetMachineId = input && typeof input === 'object' && typeof (input as { machineId?: unknown }).machineId === 'string'
       ? (input as { machineId: string }).machineId : null;
-    const homeDir = targetMachineId
-      ? resolveServerScopedMachine(storage.getState(), accountContext.serverId, targetMachineId)?.metadata?.homeDir?.trim() || null : null;
+    const targetMachine = targetMachineId ? resolveServerScopedMachine(storage.getState(), accountContext.serverId, targetMachineId) : null;
+    const homeDir = targetMachine?.metadata?.homeDir?.trim() || null;
     const formatPath = homeDir ? (path: string) => formatPathRelativeToHome(path, homeDir) : null;
     const removedAccountKey = actionId === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? readKeyRemovedHere(accountContext)
       : actionId === 'account.credentials.forgetAll' ? readRemovedAccountKey(await Promise.all(listServerProfiles().map(profile =>
@@ -181,7 +184,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
       gatewayDestination: machine?.text || null,
       ...(isMachineAccessApproval(actionId) ? { machineAccessNames: { machine: reading.named ? reading.text : null,
-        principal: recipient?.named ? recipient.text : null } } : {}),
+        principal: recipient?.named ? recipient.text : null, execution: readMachineShareExecution(targetMachine) } } : {}),
       preview: reviewPreview, kind: 'confirmation', accountScope: accountContext, removedAccountKey, heldByProvider, providerKeyStays, subject: reading.named && !idInDetails ? reading.text : null, role, formatPath });
     const presentation = present(preview);
     const removalNotices: (string | null)[] = [removedWorkflow?.hasOpenLinkedPublication ? t('approvals.deletePublicLinkConsequence') : null];
@@ -221,8 +224,9 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
           retry: async () => {
             try {
               const retried = await reviewRecovery.retry();
-              return 'ok' in retried ? { ok: false as const, notice: presentReviewFailure(retried) }
-                : { ok: true as const, preview: retried.preview, summary: present(retried.preview).summary };
+              if ('ok' in retried) return { ok: false as const, notice: presentReviewFailure(retried) };
+              const { preview } = localizeContributedApproval({ actionId, actionArgs: input, preview: retried.preview }, accountContext.accountLifetime.scope);
+              return { ok: true as const, preview, summary: present(preview).summary };
             } catch {
               return { ok: false as const, notice: presentReviewFailure(reviewRecovery.failure) };
             }

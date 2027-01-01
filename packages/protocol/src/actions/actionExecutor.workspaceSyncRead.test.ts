@@ -94,15 +94,19 @@ describe('workspace sync read Actions', () => {
     });
   });
 
-  it('rejects a relationships inventory outside the canonical closed output contract', async () => {
-    const executor = createExecutor({
+  it('projects additive relationships inventory fields and rejects invalid membership', async () => {
+    const action = 'workspace.sync.relationships.list';
+    const input = { controllerMachineId: 'machine-a' };
+    const context = { surface: 'agent', authority: 'account_automation', serverId: 'server-1' } as const;
+    const read = createExecutor({
       workspaceSyncRelationshipsList: async () => ({ ...relationshipsResult, unexpected: true }),
     });
-    await expect(executor.execute(
-      'workspace.sync.relationships.list',
-      { controllerMachineId: 'machine-a' },
-      { surface: 'agent', authority: 'account_automation', serverId: 'server-1' },
-    )).resolves.toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+    await expect(read.execute(action, input, context)).resolves.toEqual({ ok: true, result: relationshipsResult });
+    expect(getActionSpec(action).inputSchema.safeParse({ ...input, unexpected: true }).success).toBe(false);
+    const malformed = createExecutor({
+      workspaceSyncRelationshipsList: async () => ({ ...relationshipsResult, membership: { workspaceRefId: 'workspace-a', found: null } }),
+    });
+    await expect(malformed.execute(action, input, context)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });
 
   it('executes conflict.inspect for a set-member path without approval', async () => {

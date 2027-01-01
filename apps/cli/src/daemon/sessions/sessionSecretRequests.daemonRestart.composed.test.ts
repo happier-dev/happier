@@ -21,7 +21,7 @@ import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protoc
 import { configuration } from '@/configuration';
 import { getRandomBytes } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
   type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1,
@@ -196,7 +196,7 @@ async function savedSecretOf(accountId: string, mode: 'plain' | 'e2ee', value: s
       : sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content }),
     recipientEnvelope: dataEncryptionKey ? { encryptedDataKey: dataEncryptionKey, recipientContentPublicKeyFingerprint:
       createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint } : null };
-  const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+  const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     loadedAtMs: 1, settingsVersion: 1, settingsSecretsReadKeys: [], settings: AccountSettingsSchema.parse({}) };
   return { mode, credentials, snapshot, row };
 }
@@ -363,8 +363,8 @@ it.each(['the Session ends', "the guest's access ends"] as const)(
         activeServerDir: configuration.activeServerDir, readSessions: () => adopted.values(), readLiveWorkItems: async () => [{
           category: 'session', state: 'settled', ownerRef: session, attribution: facts.requesterWorkAttributionV1 }],
         subscribeLiveWork: () => () => {}, isRequesterAccessCurrent: async () => false, lifetimeSignal: new AbortController().signal,
-        stopSession: (tracked, lifecycleStateReason) => stop(tracked.happySessionId!,
-          { ...(lifecycleStateReason ? { lifecycleStateReason } : {}), expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
+        stopSession: (tracked, intent) => stop(tracked.happySessionId!,
+          { ...intent, expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
             processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash } }) });
       other.requesterWorkAttributionV1 = { ...facts.requesterWorkAttributionV1, accountId: 'second-guest' };
       const outcome = await end({ requesterAccountId: 'guest', machineId, installationId: 'installation',

@@ -8,7 +8,8 @@ import { buildCustomProviderTemplate, createCustomProviderDraft, type CustomProv
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { CustomProviderAuthoringView } from './CustomProviderAuthoringView';
 import { ProviderErrorItems } from '../ProviderErrorItems';
-import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, providerErrorFromRpcFailure, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 
@@ -99,6 +100,26 @@ describe('custom provider authoring', () => {
         const failure = screen.findAllByType(ProviderErrorItems);
         expect(failure).toHaveLength(1);
         expect(failure[0]!.props.layout).toBe('inline');
+    });
+
+    it('says calmly that only the chosen machine can test the address, and still saves', async () => {
+        const save = vi.fn();
+        const screen = await renderScreen(<Editor initial={{ ...createCustomProviderDraft('openai-chat'), name: 'Local', baseUrl: 'http://127.0.0.1:8000' }}
+            onSave={save} probeError={createProviderErrorV1('provider_machine_unavailable', { machineId: 'machine-a' })} />);
+        expect(screen.getTextContent()).toContain('settingsProviders.detail.testOnSelectedMachine');
+        expect(screen.findAllByType(ProviderErrorItems)).toHaveLength(0);
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        expect(save).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the failure and its recovery when the chosen machine could not be reached', async () => {
+        const unreachable = providerErrorFromRpcFailure(
+            Object.assign(new Error('offline'), { rpcErrorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE }), { machineId: 'machine-a' });
+        expect(unreachable.code).toBe('provider_machine_unavailable');
+        const screen = await renderScreen(<Editor initial={{ ...createCustomProviderDraft('openai-chat'), name: 'Local' }}
+            onSave={() => {}} probeError={unreachable} />);
+        expect(screen.findAllByType(ProviderErrorItems)).toHaveLength(1);
+        expect(screen.getTextContent()).not.toContain('settingsProviders.detail.testOnSelectedMachine');
     });
 
     it('keeps Save and Cancel directly available in phone navigation', async () => {

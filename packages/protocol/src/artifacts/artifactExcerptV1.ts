@@ -1,3 +1,5 @@
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '../activity/accountNoticeArtifactKindsV1.js';
+import { projectAccountNoticeArtifactExcerptBodyV1 } from '../activity/usageNoticeArtifactV1.js';
 import type { ArtifactBodyV1 } from './artifactBinaryV1.js';
 import { getArtifactContentDeliveryPolicyV1 } from './artifactKindV1.js';
 
@@ -20,6 +22,8 @@ export function withArtifactExcerptV1(
 ): Readonly<Record<string, unknown>> {
   const { excerpt: _previous, ...metadata } = header;
   if (!getArtifactContentDeliveryPolicyV1(header.kind).bodyPreviewAllowed) return metadata;
-  const excerpt = deriveArtifactExcerptV1(body);
+  const previewBody = header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 && typeof body === 'string'
+    ? projectAccountNoticeArtifactExcerptBodyV1(body) : body;
+  const excerpt = deriveArtifactExcerptV1(previewBody);
   return excerpt === undefined ? metadata : { ...metadata, excerpt };
 }

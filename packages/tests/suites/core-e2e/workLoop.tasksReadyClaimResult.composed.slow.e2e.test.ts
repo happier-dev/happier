@@ -72,7 +72,7 @@ afterAll(async () => {
   if (failures.length) throw new AggregateError(failures, 'Durable Tasks journey cleanup failed');
 });
 
-it('admits one claimant per revision, rejects an evicted result and leaves unknown blockers out of Ready', async () => {
+it('admits one claimant per revision, rejects an evicted result and leaves unknown blockers out of Ready', async ({ onTestFinished }) => {
   const home = fixture;
   if (!home) throw new Error('Task fixture did not start');
   const account = await home.createAccount('durable-triage-tasks');
@@ -103,7 +103,7 @@ it('admits one claimant per revision, rejects an evicted result and leaves unkno
   const client = await connectUiTriageActionClient({
     ...home.personActionConnection, accountSecret: account.auth.accountSigningSeed, withAccountLifecycle: true,
   });
-  ui = client;
+  onTestFinished(() => client.close());
   await waitFor(() => client.isAccountReady(), { context: 'durable Tasks Account readiness' });
   const execute = (actionId: ActionId, input: unknown) => client.executeConfirmed(actionId, input, {
     surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: client.serverId, serverIdentityId: home.serverId,
@@ -165,18 +165,20 @@ it('admits one claimant per revision, rejects an evicted result and leaves unkno
   if (claimed.status !== 'applied') throw new Error('Claim did not apply');
   const evicted = attempts[winnerIndex]!;
   const current = attempts[1 - winnerIndex]!;
-  expect(claimed.todo).toMatchObject({ attemptBinding: evicted, runLink: evicted });
+  expect(claimed.todo.attemptBinding).toEqual(evicted);
+  expect(claimed.todo.runLink).toBeUndefined();
   const released = InternalTaskMutationOutputSchema.parse(await invoke('tasks.internal.transition', {
     taskId, expectedVersion: claimed.todo.version, state: 'unstarted', claim: { kind: 'release' },
   }));
   if (released.status !== 'applied') throw new Error('Release did not apply');
   expect(released.todo.attemptBinding).toBeUndefined();
-  expect(released.todo.runLink).toEqual(evicted);
+  expect(released.todo.runLink).toBeUndefined();
   const retaken = InternalTaskMutationOutputSchema.parse(await invoke('tasks.internal.transition', {
     ...take(current), expectedVersion: released.todo.version,
   }));
   if (retaken.status !== 'applied') throw new Error('Re-Take did not apply');
   expect(retaken.todo.attemptBinding).toEqual(current);
+  expect(retaken.todo.runLink).toBeUndefined();
   const resultInput = { taskId, expectedVersion: retaken.todo.version, state: 'ready_for_review',
     claim: { kind: 'result', report: 'Verified by the claimant', branch: 'work/claim' } };
   // Test the host-side Action executor with an admitted context. The fixture
@@ -205,7 +207,7 @@ it('admits one claimant per revision, rejects an evicted result and leaves unkno
   // The existing fixture still supplies synthetic Run IDs.
   const replay = createRunActions();
   expect(await settle(current, replay)).toEqual(settled);
-  expect(await settle(evicted, replay)).toMatchObject({ ok: false, errorCode: 'task_version_conflict' });
+  expect(await settle(evicted, replay)).toMatchObject({ ok: false, errorCode: 'task_claim_lost' });
 
   const blocker = await createTask({ title: 'Blocking predecessor' });
   const waiting = await createTask({ title: 'Waiting on predecessor', blockedBy: [blocker.todo.id] });

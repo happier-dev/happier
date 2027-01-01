@@ -7,12 +7,18 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 
 import { useWorkflowEditorRun } from '../useWorkflowEditorRun';
-import { useWorkflowInputProducerReads, type ReadWorkflowInputProducer } from '../useWorkflowTestRunPresentation';
+import {
+  useWorkflowInputProducerReads,
+  useWorkflowInputProducerVersions,
+  workflowInputProducerVersion,
+  type ReadWorkflowInputProducer,
+} from '../useWorkflowTestRunPresentation';
 import type { WorkflowTestStepResultPlan, WorkflowTestStepResultRead } from './workflowStepOccurrence';
 
 type RunRead = Readonly<{ nextIndex: number }> | Readonly<{ output: JsonValue | undefined }>;
-type Search = Readonly<{ key: string; selectedRunId: string | null; reads: ReadonlyMap<string, RunRead> }>;
-const NO_READS: ReadonlyMap<string, RunRead> = new Map();
+type RecordedRead = RunRead & WorkflowTestStepResultRead & Readonly<{ inspectedVersion: string | undefined }>;
+type Search = Readonly<{ key: string; selectedRunId: string | null; reads: ReadonlyMap<string, RecordedRead> }>;
+const NO_READS: Search['reads'] = new Map();
 
 type Plan = (read: (path: WorkflowInvocationPathV1) => JsonValue | undefined) => WorkflowTestStepResultPlan;
 
@@ -22,7 +28,7 @@ type Plan = (read: (path: WorkflowInvocationPathV1) => JsonValue | undefined) =>
  */
 export function useWorkflowTestStepResults(input: Readonly<{
   enabled: boolean;
-  needed?: readonly WorkflowTestStepResultRead[];
+  needed?: WorkflowTestStepResultPlan;
   selection?: Readonly<{ key: string; plan: Plan; pins: readonly WorkflowPinnedOutput[] }>;
   runIds: readonly string[];
   retained: readonly WorkflowPinnedOutput[] | undefined;
@@ -37,12 +43,17 @@ export function useWorkflowTestStepResults(input: Readonly<{
   const searchKey = JSON.stringify([needed, selection?.key, runIds]);
   const [state, setState] = React.useState<Search>({ key: searchKey, selectedRunId: null, reads: NO_READS });
   const search: Search = state.key === searchKey ? state : { key: searchKey, selectedRunId: null, reads: NO_READS };
+  const inspectedVersions = useWorkflowInputProducerVersions(
+    input.enabled ? runIds[0] ?? null : null, lifetime, search.reads,
+  );
   const pins = React.useMemo(() => new Map(selection?.pins.map(pin => [JSON.stringify(pin.occurrencePath), pin])), [selection?.pins]);
   const retainedByPath = React.useMemo(() =>
     new Map(retained?.map(result => [JSON.stringify(result.occurrencePath), result])), [retained]);
   const current = React.useCallback((path: WorkflowInvocationPathV1): RunRead => {
     const key = JSON.stringify(path);
-    const read = search.reads.get(key);
+    const recorded = search.reads.get(key);
+    // A fallback only answers for as long as the inspected occurrence agrees with the original read.
+    const read = recorded?.inspectedVersion === inspectedVersions.get(key) ? recorded : undefined;
     const pin = pins.get(key);
     if (pin) return { output: pin.output };
     if (read && 'output' in read) return read;
@@ -50,11 +61,11 @@ export function useWorkflowTestStepResults(input: Readonly<{
     const previous = retainedByPath.get(key);
     if (previous && (nextIndex > 0 || runIds.length === 0)) return { output: previous.output };
     return { nextIndex };
-  }, [pins, retainedByPath, runIds.length, search.reads]);
+  }, [inspectedVersions, pins, retainedByPath, runIds.length, search.reads]);
   const plan = React.useMemo(() => selection?.plan(path => {
     const result = current(path);
     return 'output' in result ? result.output : undefined;
-  }) ?? { reads: needed ?? [], unresolvedSelectors: [] }, [current, needed, selection]);
+  }) ?? needed ?? { reads: [], missingInputs: [] }, [current, needed, selection]);
   const unresolved = React.useMemo(() => plan.reads.flatMap(read => {
     const result = current(read.occurrencePath);
     return 'nextIndex' in result ? [{ ...read, nextIndex: result.nextIndex }] : [];
@@ -67,7 +78,7 @@ export function useWorkflowTestStepResults(input: Readonly<{
   const visitProducerPaths = React.useCallback((read: ReadWorkflowInputProducer) => {
     for (const { occurrencePath, requireCompletedLoop } of runReads) read(occurrencePath, requireCompletedLoop);
   }, [runReads]);
-  const { progress, lifecycleByPath, opening } = useWorkflowInputProducerReads({ enabled: runId !== null, runId,
+  const { progress, factsByPath, opening } = useWorkflowInputProducerReads({ enabled: runId !== null, runId,
     definition: run.detail?.definition ?? null, history: run.history, lifetime, visitProducerPaths });
   const { pending, failure, retry } = run.history;
   const answered = search.selectedRunId === runId && !pending;
@@ -79,17 +90,19 @@ export function useWorkflowTestStepResults(input: Readonly<{
       setState({ ...search, selectedRunId: runId });
     } else if (settled) {
       const reads = new Map(search.reads);
-      for (const { occurrencePath } of runReads) {
+      for (const { occurrencePath, requireCompletedLoop } of runReads) {
         const key = JSON.stringify(occurrencePath);
-        const lifecycle = lifecycleByPath.get(key);
-        const output = lifecycle === 'completed' ? progress.get(key)?.result : undefined;
+        const fact = factsByPath.get(key);
+        const inspectedVersion = nextIndex === 0 ? workflowInputProducerVersion(fact) : search.reads.get(key)?.inspectedVersion;
+        const output = fact?.lifecycle === 'completed' ? progress.get(key)?.result : undefined;
         // A failed occurrence settles this producer without replacing it with an older success.
-        reads.set(key, lifecycle === 'failed' || output !== undefined ? { output } : { nextIndex: nextIndex + 1 });
+        const result = fact?.lifecycle === 'failed' || output !== undefined ? { output } : { nextIndex: nextIndex + 1 };
+        reads.set(key, { ...result, occurrencePath, ...(requireCompletedLoop ? { requireCompletedLoop } : {}), inspectedVersion });
       }
       setState({ ...search, reads });
     }
-  }, [lifecycleByPath, nextIndex, progress, runId, runReads, search, settled]);
-  const missing = new Set(plan.unresolvedSelectors);
+  }, [factsByPath, nextIndex, progress, runId, runReads, search, settled]);
+  const missing = new Set(plan.missingInputs);
   const results = plan.reads.flatMap(({ occurrencePath, optional }) => {
     const key = JSON.stringify(occurrencePath);
     if (pins.has(key)) return [];

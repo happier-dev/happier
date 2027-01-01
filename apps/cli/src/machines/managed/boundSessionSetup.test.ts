@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import axios from '@/api/client/credentialAxios';
 import { AccountSettingsSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { runMachineSetupEffectInternal } from '../setup/effectInternal';
@@ -94,7 +94,7 @@ it.skipIf(process.platform === 'win32').each([
     const ref = `happier:shared-secret:v1:${resourceId}`;
     const context = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null },
         snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
-            settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+            settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
         serverHttpBaseUrl: 'https://requester-home.example', isCurrent: async () => true });
     onTestFinished(() => context.withdrawCatalog());
     const material = { resourceId, encryptionMode: 'plain', recipientEnvelope: null,
@@ -198,7 +198,7 @@ describe('W42-F bound session setup hill-climb cost contracts', () => {
         settingsVersion: 1,
         loadedAtMs: 1,
         settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+        scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       },
       serverHttpBaseUrl: 'https://requester-home.example',
       isCurrent: async () => true,

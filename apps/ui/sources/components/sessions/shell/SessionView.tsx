@@ -1,6 +1,5 @@
+import { SessionPreparedBotStartNotice } from "@/components/sessions/bots/draft/SessionPreparedBotStartNotice";
 import { SessionWorkspaceStartScope } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionComposerSeatContext, useSessionComposerSeat } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useSessionManagedWakePresentation, type SessionManagedWakePresentation } from '@/components/sessions/pending/useSessionManagedWakePresentation';
 import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
@@ -62,7 +61,7 @@ import { useSessionExecutionRunsSupported } from "@/hooks/server/useSessionExecu
 import { Modal } from "@/modal";
 import { resolveActionExecutionErrorMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
 import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, selectComposerApprovalAttention, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from "@/components/tools/shell/approvals/transcriptSettledApprovalPresentations";
-import { storage, useStorage, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
+import { storage, useStorage, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useSetting, useSyncError } from "@/sync/domains/state/storage";
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { StorageSubscriptionScope } from "@/sync/domains/state/storageSubscriptions";
 import type { StorageState } from "@/sync/store/types";
@@ -72,11 +71,6 @@ import { appendSessionDraftText } from "@/components/sessions/composer/sessionDr
 import { Session } from "@/sync/domains/state/storageTypes";
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from "@/sync/domains/session/readSessionOwnerMetadataView";
 import { resolveAgentUiBehavior } from "@/agents/registry/registryUiBehavior";
-import { presentTranscriptLoadIssue } from '@/components/sessions/shell/transcriptLoadIssuePresentation';
-import { buildExternalSessionsAgentBrowseHref } from '@/components/sessions/external/browse/externalSessionBrowseNavigation';
-import { usePreferredLanguage } from '@/text';
-import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { sync } from "@/sync/sync";
 import { t, type TranslationKey } from "@/text";
 import { useDeviceType, useIsLandscape, useIsTablet } from "@/utils/platform/responsive";
@@ -91,8 +85,7 @@ import { useSessionPendingMessagesRead } from "@/components/sessions/transcript/
 import type { BrowserContextState } from "@/sync/domains/browser/context";
 import { SessionBrowserContextRuntimeProvider, type SessionBrowserContextRuntime, useSessionBrowserContextRuntime } from "@/components/sessions/browser/sessionBrowserContextRuntime";
 import { alertBrowserContextUnavailable } from "@/components/sessions/browser/alertBrowserContextUnavailable";
-import { useSessionAgentActivity } from "@/hooks/session/useSessionAgentActivity";
-import { useAgentCatalogIdentities } from '@/agents/registry/useSessionAgentCatalogIdentity';
+import { useSessionAgentActivity, type SessionAgentActivityState } from "@/hooks/session/useSessionAgentActivity";
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { hasSessionSubagentLaunchCards } from "@/agents/registry/sessionSubagentUiBehavior";
 import { nowServerMs } from "@/sync/runtime/time";
@@ -151,9 +144,9 @@ import { useTerminalJumpShortcut } from "@/components/sessions/terminal/jump/use
 import { useSessionAddressForSessionId, useSessionPluginRuntime, type SessionPluginRuntimeState } from "@/components/sessions/plugins/useSessionPluginRuntime";
 import { createSessionPaneScopeId } from "@/components/sessions/panes/sessionPaneScopeId";
 import { SessionBoardControllerProvider, useMountedSessionBoardController } from "@/components/sessions/board/SessionBoardControllerProvider";
-import { SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal, useSessionTranscriptPresentation } from "./sessionSurfacePresence";
+import { type SessionSurfaceSceneActivity, SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal, useSessionTranscriptPresentation } from "./sessionSurfacePresence";
 import { useSessionSurfaceActivation } from "./view/useSessionSurfaceActivation";
-import { useVisibleSessionTranscriptRefresh } from './view/useVisibleSessionTranscriptRefresh';
+import { ExternalTranscriptLoadIssueBanner } from './view/ExternalTranscriptLoadIssueBanner';
 import { resolveMultiPaneDeviceType } from "@/components/appShell/panes/layout/resolveMultiPaneDeviceType";
 import { buildScopedSessionRouteHref } from "@/hooks/session/sessionRouteServerScope";
 import { SessionResumeProvider } from "@/components/sessions/model/SessionResumeContext";
@@ -223,6 +216,7 @@ import { useSessionMachineControlTarget, useSessionMachineDisplayIdentity } from
 import { resolveSessionAuthSurfaceState, type SessionAuthSurfaceState } from "./sessionAuthSurfaceState";
 import { isSessionWithheldFromViewer, resolveSessionBlockedSurfaceState, type SessionBlockedSurfaceActionIntent } from "./sessionBlockedSurfaceState";
 import { SessionBlockedSurfaceCard } from "./SessionBlockedSurfaceCard";
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { SETTINGS_ROUTES } from "@/components/settings/catalog/routes";
 import { openRouteWithEstablishedHome } from "@/sync/domains/server/selection/openRouteWithEstablishedHome";
 import { useSessionViewLatestTurnStatus, useSessionViewShellSession, useSessionViewShellSessionSeq } from "./sessionViewStableSession";
@@ -260,7 +254,7 @@ type SessionViewProps = Readonly<{
     surfaceFocusedOverride?: boolean | null;
     surfaceVisibleOverride?: boolean | null;
     /** A cockpit scene's own activity, narrowing the destination's focus and visibility. */
-    surfaceSceneActive?: boolean | null;
+    surfaceSceneActive?: SessionSurfaceSceneActivity | null;
     /** `surface`: anchors the route while focused and visible (a hosted classic cockpit tab). */
     routeAnchorOverride?: boolean | 'surface' | null;
     routeHydrationState?: SessionRouteHydrationState | null;
@@ -599,6 +593,7 @@ type SessionTranscriptContentProps = Readonly<{
     jumpToSeqAtOrBefore?: ChatListProps['jumpToSeqAtOrBefore'];
     jumpToMessageId: ChatListProps['jumpToMessageId'];
     followBottomIntentKey: ChatListProps['followBottomIntentKey'];
+    transcriptViewport: ChatListProps['transcriptViewport'];
     onViewportChange: ChatListProps['onViewportChange'];
     onEditPendingMessage: ChatListProps['onEditPendingMessage'];
     routeHydrationPending: ChatListProps['routeHydrationPending'];
@@ -617,6 +612,7 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
     jumpToSeqAtOrBefore,
     jumpToMessageId,
     followBottomIntentKey,
+    transcriptViewport,
     onViewportChange,
     onEditPendingMessage,
     routeHydrationPending,
@@ -719,6 +715,7 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
                     jumpToSeqAtOrBefore={jumpToSeqAtOrBefore}
                     jumpToMessageId={jumpToMessageId}
                     followBottomIntentKey={followBottomIntentKey}
+                    transcriptViewport={transcriptViewport}
                     approvalRequests={approvalRequests}
                     onViewportChange={onViewportChange}
                     onEditPendingMessage={onEditPendingMessage}
@@ -819,99 +816,6 @@ type SessionTranscriptPlaceholderProps = Readonly<{
     onRestoreSecretKeyPress: (() => void) | null;
     activityColor: string;
 }>;
-
-/**
- * Reports one typed transcript-load issue.
- *
- * The same issue means two different things to a reader depending on what is
- * behind the banner. Over a timeline that still shows its last known content,
- * the transcript is readable and only its refresh failed; with no timeline at
- * all, there is nothing safe to read. Saying "unavailable" in both places hides
- * from the reader that the rows in front of them are retained and may be stale.
- */
-const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscriptLoadIssueBanner({
-    sessionId,
-    serverId,
-    machineId,
-    agentId,
-    cloudCopyLeftAt,
-    retainedTranscriptVisible = false,
-}: Readonly<{ sessionId: string; serverId: string | null; machineId: string | null; agentId: string | null; cloudCopyLeftAt?: number; retainedTranscriptVisible?: boolean }>) {
-    const issueScope = React.useMemo<StorageSubscriptionScope>(
-        () => ({
-            sessionTranscriptLoadIssues: [sessionId],
-            sessionCloudTranscriptObservations: [sessionId],
-        }),
-        [sessionId],
-    );
-    const selectIssue = React.useCallback(
-        (state: StorageState) => state.sessionTranscriptLoadIssues[sessionId] ?? state.getSessionCloudTranscriptIssue(sessionId),
-        [sessionId],
-    );
-    const issue = useStorage(selectIssue, issueScope);
-    // The same catalog identity the header mark reads names the Agent in a format failure.
-    const agentEntry = useAgentCatalogIdentities({ agentIds: agentId ? [agentId] : [], machineId, serverId })[0]?.entry;
-    const agentName = agentEntry?.title ?? null;
-    const [retrying, setRetrying] = React.useState(false);
-    const retryInFlightRef = React.useRef(false);
-    // The same where-and-why context the Files pane gives: the Machine or Home the read could not reach.
-    const machineName = useServerScopedMachineLabel(serverId, machineId);
-    const homeProfile = serverId ? getServerProfileById(serverId) : null;
-    // Only a saved Home has a name to give; an unknown profile would read as the product name.
-    const homeLabel = useHomeDisplayLabel(homeProfile);
-    const homeName = homeProfile ? homeLabel || null : null;
-    usePreferredLanguage();
-    const router = useNewSessionEntryRouter();
-    const needsNativeLocation = issue?.kind === 'authority_unavailable'
-        && (issue.reason === 'native_source_not_recorded' || issue.reason === 'native_transcript_missing');
-    const browseAgent = needsNativeLocation ? agentEntry?.identity : null;
-    const browse = browseAgent && agentId && machineId && machineName && !isEmbedWindowContext()
-        ? buildExternalSessionsAgentBrowseHref({ agent: browseAgent, agentId, machineId, serverId })
-        : null;
-    const cloudCopyLeftDate = needsNativeLocation && cloudCopyLeftAt !== undefined
-        ? formatWithCachedDateTimeFormatter(cloudCopyLeftAt, undefined, { year: 'numeric', month: 'long', day: 'numeric' })
-        : null;
-    // What is already on screen stays, and needs no explanation while its Session sleeps.
-    const presented = issue && !(retainedTranscriptVisible && issue.kind === 'authority_unavailable' && issue.reason === 'session_asleep') ? presentTranscriptLoadIssue(issue, {
-        retainedTranscriptVisible, machineName, homeName, agentName, cloudCopyLeftDate,
-    }) : null;
-    const retryable = presented?.retryable ?? false;
-    const refresh = useVisibleSessionTranscriptRefresh(sessionId, serverId);
-    const handleRetry = React.useCallback(async () => {
-        if (!retryable || retryInFlightRef.current) return;
-        retryInFlightRef.current = true;
-        setRetrying(true);
-        try {
-            await refresh();
-        } catch {
-            // Sync records the typed failure at the transcript-loading owner. Keep the
-            // banner mounted with that current outcome instead of creating a second error path.
-        } finally {
-            retryInFlightRef.current = false;
-            setRetrying(false);
-        }
-    }, [refresh, retryable]);
-
-    if (!issue || !presented) return null;
-    const actionLabel = browse ? t('externalSessions.browseOpenExisting')
-        : retryable ? t('status' in issue ? 'common.refresh' : 'common.retry') : undefined;
-
-    const banner = (
-                <WarningActionBanner
-                    testID="session.externalTranscript.loadIssue"
-                    title={presented?.title}
-                    body={presented?.body}
-                    actionLabel={actionLabel}
-                    actionAccessibilityLabel={actionLabel}
-                    actionTestID={browse ? 'session.externalTranscript.loadIssue.browse'
-                        : retryable ? 'session.externalTranscript.loadIssue.retry' : undefined}
-                    onActionPress={browse ? () => router.push(browse) : retryable ? handleRetry : undefined}
-                    actionBusy={retrying}
-                    disabled={retrying}
-                />
-    );
-    return <ComposerAuxiliaryFrame>{banner}</ComposerAuxiliaryFrame>;
-});
 
 const SessionTranscriptPlaceholder = React.memo(function SessionTranscriptPlaceholder({
     sessionId,
@@ -1069,10 +973,10 @@ export const SessionView = React.memo((props: SessionViewProps) => {
             transcriptAddressKey={props.contentOverride == null ? sessionSurfaceKey : undefined}
             focusedOverride={typeof props.surfaceFocusedOverride === 'boolean' ? props.surfaceFocusedOverride : null}
             visibleOverride={typeof props.surfaceVisibleOverride === 'boolean' ? props.surfaceVisibleOverride : null}
-            sceneActive={typeof props.surfaceSceneActive === 'boolean' ? props.surfaceSceneActive : null}
+            sceneActive={props.surfaceSceneActive ?? null}
             routeAnchorOverride={props.routeAnchorOverride ?? null}
             presentedWhileVisible={embeddedPresentation || typeof props.surfaceVisibleOverride === 'boolean'
-                || typeof props.surfaceSceneActive === 'boolean'}
+                || props.surfaceSceneActive != null}
         >
             {embeddedPresentation
                 // The embedded arm's part claims outlive the per-Session surface, so a Session moving between
@@ -1461,6 +1365,9 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         && resolveEmbeddedComposerControls(embedded)?.attachments !== false
         ? resolveAgentUiBehavior(readSessionPresentationAgentId(session)).cloud?.inputPictures?.maxFileBytes
         : undefined;
+    const reportBrowserContextUnavailable = React.useCallback((reason: Parameters<typeof alertBrowserContextUnavailable>[0]) =>
+        alertBrowserContextUnavailable(reason, { serverId: currentSessionRouteServerId, sessionId: acceptedSessionId }),
+    [acceptedSessionId, currentSessionRouteServerId]);
     const sessionBrowserContextRuntime = useSessionBrowserContextRuntime({
         // The runtime only serves this Session's own subtree (its composer and Browser pane); it is not a
         // focus-elected target, so a visible pane keeps it while another pane has focus.
@@ -1470,7 +1377,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         accountScope: sessionAccountBinding?.scope,
         attachmentsUploadsEnabled: attachmentsUploadsAvailable,
         nowMs: nowServerMs,
-        onAttachUnavailable: alertBrowserContextUnavailable,
+        onAttachUnavailable: reportBrowserContextUnavailable,
     });
     // The narrow width: this shell needs the numbers and the recipient list, not the transcript
     // detail the Agents pane pays for. The counts come from the ONE owner, so the header glyph and
@@ -1481,7 +1388,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         session,
         externalSessionRuntime,
     });
-    const { counts: subagentCounts, participantTargets } = sessionAgentActivity;
+    const { counts: subagentCounts, participantTargets, endedRecipients } = sessionAgentActivity;
     // The one owner of this Session's Work sources (ORC R-09): the header strip reads its summary,
     // the Work tab and the Session body read the same sources through context.
     const runningWorkCount = useSessionSelector(acceptedSessionId, expectedRouteServerId ?? session?.serverId, current =>
@@ -1710,16 +1617,20 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         }
     }, [headerWorkspaceDisplay.syncWorkspaceRefId, headerWorkspaceSyncSummaries, pane]);
 
-    // Phase 2.2 — plugin-UI projection + open handler for the session header
-    // action menu (closing finding #11; the header action menu was previously
-    // mounted without a projection so plugin-contributed header actions were
-    // inert). Scoped to the session's reachable machine, matching the right
-    // sidebar's plugin projection scope.
-    const headerPluginProjection = useScopedPluginUiProjection({
-        machineId: headerMachineTarget?.machineId ?? null,
-        serverId: currentSessionRouteServerId,
+    // Reuse the Session's already-admitted SESSION_PLUGIN_UI_SECTIONS runtime
+    // whenever it targets the same machine/server, avoiding a duplicate subscription.
+    const headerMachineId = headerMachineTarget?.machineId ?? null;
+    const reuseSessionPluginRuntime = props.sessionPluginRuntime.machineId === headerMachineId
+        && props.sessionPluginRuntime.serverId === currentSessionRouteServerId;
+    const fallbackHeaderPluginProjection = useScopedPluginUiProjection({
+        machineId: reuseSessionPluginRuntime ? null : headerMachineId,
+        serverId: reuseSessionPluginRuntime ? null : currentSessionRouteServerId,
         sections: SESSION_PLUGIN_UI_SECTIONS,
+        enabled: !reuseSessionPluginRuntime,
     });
+    const headerPluginProjection = reuseSessionPluginRuntime
+        ? props.sessionPluginRuntime
+        : fallbackHeaderPluginProjection;
     const clientExecutableRegistrationRevision = usePluginUiClientExecutableRegistrationRevision();
     const headerAccountLifetime = sessionAccountBinding;
     const headerScopedLaunchFacts = React.useMemo(() => Object.freeze({
@@ -1786,12 +1697,17 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const taskSessionScope = stableSessionForHeader && !blockedSurfaceState ? sessionAccountBinding?.scope : undefined;
     const headerTaskSession = React.useMemo(() => taskSessionScope ? { sessionId, scope: taskSessionScope } : undefined,
         [sessionId, taskSessionScope]);
+    const accountEncrypted = useAccountEncryptionMode({
+        binding: sessionAccountBinding,
+        enabled: session?.encryptionMode === 'plain',
+    }) === 'e2ee';
     // Compute header props based on session state
     const headerProps = React.useMemo(() => resolveSessionViewHeaderProps({
         isDataReady,
         routeHydrationState,
         blockedSurface: headerBlockedSurface,
         session: stableSessionForHeader,
+        accountEncrypted,
         managedWakeProjection: managedWakePresentation.projection,
         currentMachineId: currentSessionMachineId,
         sessionId,
@@ -1848,6 +1764,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             isPhone: deviceType === 'phone',
         } : undefined,
     }), [
+        accountEncrypted,
         managedWakePresentation.projection,
         voiceConversationSubtitle,
         headerMachinePower,
@@ -2222,6 +2139,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                            jumpToSeqAtOrBefore={props.jumpToSeqAtOrBefore}
                            jumpToMessageId={props.jumpToMessageId ?? null}
                            participantTargets={participantTargets}
+                           endedRecipients={endedRecipients}
                            approvalRequests={approvalRequests}
                            transcriptApprovalRequests={transcriptApprovalRequests}
                            initialAttachmentDrafts={props.initialAttachmentDrafts ?? null}
@@ -2388,6 +2306,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     paneScopeId,
     sessionPluginRuntime,
     pendingMessages,
+    discardedMessages,
     pendingMessagesLoaded,
     pendingReadState,
     externalSessionRuntime,
@@ -2465,6 +2384,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     jumpToSeqAtOrBefore?: boolean;
     jumpToMessageId: string | null;
     participantTargets: readonly SessionParticipantTarget[];
+    endedRecipients: SessionAgentActivityState['endedRecipients'];
     approvalRequests: ReadonlyArray<OpenApprovalAttentionArtifactForSession>;
     /** Open approvals plus decided ones whose body keeps a settled presentation (the transcript's list). */
     transcriptApprovalRequests: ReadonlyArray<OpenApprovalArtifactForSession>;
@@ -2509,6 +2429,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
 } & SessionComposerView) {
     const visibleFailure = React.useContext(VisibleSessionStartFailureContext);
     const { theme } = useUnistyles();
+    const pendingMessagesCount = pendingMessages.length + discardedMessages.length;
     const input = hasComposerInput ? <SessionComposerSlot renderComposer={renderComposer} /> : null;
     const presence = useSessionSurfacePresenceSignal();
     // An inactive Chat can still present Companion and Board alongside its transcript.
@@ -2752,8 +2673,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   } }),
                       { tag: 'SessionView.startFailure.reviewConnection' });
               } } : {})}
-              {...(startFailureRetry && openModelPicker && presentSessionRuntimeIssue(startFailureNotice.issue).recoveryAction === 'choose_model'
-                  ? { chooseModel: openModelPicker } : {})}
+              {...(openModelPicker ? { chooseModel: openModelPicker } : {})}
               {...(disabledPluginId ? { managePlugin: () => {
                   const route = buildPluginDetailRoute('settings', disabledPluginId);
                   router.push({ ...route, params: { ...route.params, ...storeMachineRouteParams(
@@ -2772,7 +2692,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
           <>
               <SessionTranscriptLoadIssueNotice sessionId={sessionId} session={session}
                   isEncryptedSessionLocked={isEncryptedSessionLocked} isForkedSessionV1={isForkedSessionV1}
-                  isLocallyAttached={isLocallyAttached} pendingMessagesCount={pendingMessages.length} />
+                  isLocallyAttached={isLocallyAttached} pendingMessagesCount={pendingMessagesCount} />
               {footerYieldsToGuardStop ? null : (
                   <SessionChatFooter
                       sessionId={sessionId}
@@ -2787,6 +2707,9 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
               )}
               {externalTranscriptSnapshotNotice}
               {authRecoveryNotice}{requesterRecoveryBanner}{recoveredHistoryBanner}{startFailureBanner}
+              {!embedded && hasWriteAccess && sessionAccountLifetime && !isEncryptedSessionLocked ? (
+                  <SessionPreparedBotStartNotice sessionId={sessionId} account={sessionAccountLifetime} />
+              ) : null}
               {!embedded && hasWriteAccess && !session.active && !isEncryptedSessionLocked && sessionAccountScope ? (
                   <MissingRegistryAgentNotice
                       backendTarget={resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session }))}
@@ -2806,11 +2729,12 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   isEncryptedSessionLocked={isEncryptedSessionLocked}
                   isForkedSessionV1={isForkedSessionV1}
                   isLocallyAttached={isLocallyAttached}
-                  pendingMessagesCount={pendingMessages.length}
+                  pendingMessagesCount={pendingMessagesCount}
                   jumpToSeq={jumpToSeq}
                   jumpToSeqAtOrBefore={jumpToSeqAtOrBefore}
                   jumpToMessageId={jumpToMessageId}
                   followBottomIntentKey={followBottomIntentSeq}
+                  transcriptViewport={embedded?.transcriptViewport}
                   approvalRequests={transcriptApprovalRequests}
                   onViewportChange={handleTranscriptViewportChange}
                   onEditPendingMessage={handleEditPendingMessage}
@@ -2825,7 +2749,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
             isEncryptedSessionLocked={isEncryptedSessionLocked}
             isForkedSessionV1={isForkedSessionV1}
             isLocallyAttached={isLocallyAttached}
-            pendingMessagesCount={pendingMessages.length}
+            pendingMessagesCount={pendingMessagesCount}
             pendingMessagesSettled={pendingMessagesLoaded || pendingReadState === 'error'}
             restoreSecretKeyColor={theme.colors.text.primary}
             restoreSecretKeyDescriptionColor={theme.colors.text.secondary}
@@ -3005,7 +2929,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                         isEncryptedSessionLocked={isEncryptedSessionLocked}
                         isForkedSessionV1={isForkedSessionV1}
                         isLocallyAttached={isLocallyAttached}
-                        pendingMessagesCount={pendingMessages.length}
+                        pendingMessagesCount={pendingMessagesCount}
                         transcript={content}
                         composer={inputWithTranscriptSelection}
                         placeholder={placeholder}
@@ -3018,7 +2942,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                     isEncryptedSessionLocked={isEncryptedSessionLocked}
                     isForkedSessionV1={isForkedSessionV1}
                     isLocallyAttached={isLocallyAttached}
-                    pendingMessagesCount={pendingMessages.length}
+                    pendingMessagesCount={pendingMessagesCount}
                     content={handOver && deviceType !== 'phone' ? <>{content}{handOverPage}</> : content}
                     input={inputWithTranscriptSelection}
                     placeholder={placeholder}

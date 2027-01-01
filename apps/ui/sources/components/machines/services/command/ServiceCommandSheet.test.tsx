@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
-import sodium from 'libsodium-wrappers';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -54,7 +53,7 @@ const target = {
   expectedGeneration: 'gen-7',
 };
 let serverId: string;
-let installationKey: LibsodiumKeyPair;
+let installationKey: ReturnType<typeof installationKeyPairFixture>;
 
 type Received = Readonly<{
   envelope: ExternalActionRequestEnvelopeV1;
@@ -65,8 +64,7 @@ beforeEach(async () => {
   operationRpc.request.mockReset();
   operationRpc.request.mockImplementation(async request =>
     request.method === ACTION_OPERATION_RPC_METHODS_V2.list ? { items: [], nextCursor: null } : { kind: 'not_found' });
-  await sodium.ready;
-  installationKey = sodium.crypto_sign_seed_keypair(
+  installationKey = installationKeyPairFixture(
     new Uint8Array(32).fill(23),
   );
   await homes.reset();
@@ -104,7 +102,7 @@ function answerExec(
   const row = {
     ...createPlainMachineRowFixture({ id: 'machine', accountId: 'account' }),
     installationId: 'installation',
-    installationPublicKey: encodeBase64(installationKey.publicKey, 'base64'),
+    installationMlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
   };
   homes.answer(serverId, 'POST /v1/machines/read-batch', {
     select: async (body) => ({
@@ -117,7 +115,7 @@ function answerExec(
   ) => ({
     v: 1,
     token: 'service-command-proof',
-    installationRecipient: installationRecipientAnswerFixture({ publicKey: installationKey.privateKey.slice(32), secretKey: installationKey.privateKey }, 'installation'), binding: {
+    installationRecipient: installationRecipientAnswerFixture(installationKey, 'installation'), binding: {
       serverIdentityId: 'srv_service_command',
       accountId: 'account',
       authentication,
@@ -152,7 +150,7 @@ function answerExec(
             machineId: 'machine',
             installationId: 'installation',
             serverIdentityId: 'srv_service_command',
-            installationXWing: installationXWingFixture(installationKey.privateKey),
+            installationXWing: installationXWingFixture(installationKey.secretKey),
             includeInvocation: true,
           })
         : null;

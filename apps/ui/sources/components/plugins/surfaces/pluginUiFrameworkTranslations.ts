@@ -1,7 +1,7 @@
 import { HAPPIER_WORK_STATUS_BUCKET_LABEL_KEYS, HAPPIER_WORK_STATUS_BUCKETS } from '@happier-dev/plugin-ui/presentation';
 
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { PLUGIN_RESOURCE_FAILURE_COPY_KEYS, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 
 /**
@@ -13,6 +13,7 @@ import { t } from '@/text';
 export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, string>> {
     return {
         'happier.triage.operation.mergeWithoutPreview': t('ui.pluginUi.mergeWithoutPreview', { switchLabel: '{switchLabel}' }),
+        'happier.plugin-ui.newSession.taskInstructionsDefault': t('newSession.taskInstructionsDefault'),
         'happier.plugin-ui.capture.notCaptured': t('ui.pluginUi.captureNotCaptured'),
         'happier.plugin-ui.capture.maskedParameters': t('ui.pluginUi.captureMaskedParameters'),
         'happier.plugin-ui.capture.queryError': t('ui.pluginUi.captureQueryError'),
@@ -65,6 +66,7 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.reviewPublication.blocked.reviewMoved': t('ui.pluginUi.reviewPublication.blockedReviewMoved'),
         'happier.plugin-ui.reviewPublication.blocked.reviewHeadUnknown': t('ui.pluginUi.reviewPublication.blockedReviewHeadUnknown'),
         'happier.plugin-ui.reviewPublication.blocked.reviewRoundUnavailable': t('ui.pluginUi.reviewPublication.blockedReviewRoundUnavailable'),
+        'happier.plugin-ui.reviewPublication.blocked.reviewReplaced': t('ui.pluginUi.reviewPublication.blockedReviewReplaced'),
         'happier.plugin-ui.reviewPublication.blocked.selectionUnavailable': t('ui.pluginUi.reviewPublication.blockedSelectionUnavailable'),
         'happier.plugin-ui.reviewPublication.blocked.nothingToPublish': t('ui.pluginUi.reviewPublication.blockedNothingToPublish'),
         'happier.plugin-ui.reviewPublication.blocked.noFindingChecked': t('ui.pluginUi.reviewPublication.blockedNoFindingChecked'),
@@ -292,6 +294,7 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.alwaysOn.token.usedFor.deploy': t('pluginUiFramework.alwaysOnTokenUsedForDeploy'),
         'happier.plugin-ui.alwaysOn.token.usedFor.oneOff': t('pluginUiFramework.alwaysOnTokenUsedForOneOff'),
         'happier.plugin-ui.alwaysOn.token.usedFor.statusNotice': t('pluginUiFramework.alwaysOnTokenUsedForStatusNotice'),
+        'happier.plugin-ui.alwaysOn.token.usedFor.automationResult': t('pluginUiFramework.alwaysOnTokenUsedForAutomationResult'),
         'happier.plugin-ui.alwaysOn.token.readable': t('pluginUiFramework.alwaysOnTokenReadable'),
         'happier.plugin-ui.alwaysOn.token.readable.act': t('pluginUiFramework.alwaysOnTokenReadableAct'),
         'happier.plugin-ui.alwaysOn.token.readable.value': t('pluginUiFramework.alwaysOnTokenReadableValue'),
@@ -354,6 +357,8 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.state.stale': t('pluginSurfaces.state.stale.title'),
         'happier.plugin-ui.state.empty': t('ui.pluginUi.empty'),
         'happier.plugin-ui.state.error': t('ui.pluginUi.error'),
+        ...Object.fromEntries(Object.entries(PLUGIN_RESOURCE_FAILURE_COPY_KEYS)
+            .map(([code, key]) => [`happier.plugin-ui.resource.failure.${code}`, t(key)])),
         'happier.plugin-ui.state.dataViewQueryFailed': resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: 'database_engine_error' }).body,
         'happier.plugin-ui.state.details': t('common.details'),
         'happier.plugin-ui.chart.pointName': t('common.name'),
@@ -396,9 +401,11 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.select.noMatches': t('common.noMatches'),
         'happier.plugin-ui.detailsPane.back': t('common.back'),
         // The public `SessionCard`: a Session's name as Happier says it, before and after it is read.
+        'happier.plugin-ui.sessionCard.open': t('inbox.work.groups.openSession'),
         'happier.plugin-ui.sessionCard.untitled': t('session.untitled'),
         'happier.plugin-ui.sessionCard.reading': t('common.loading'),
         'happier.plugin-ui.sessionCard.missing': t('errors.sessionNotFound'),
+        'happier.plugin-ui.sessionCard.missingReason': t('artifacts.notFoundReason'),
         'happier.plugin-ui.sessionCard.unavailable': t('common.unavailable'),
         // A hosted Review uses the same copy as the app's Review, including its count grammar.
         'happier.plugin-ui.review.heading': t('detailsSurface.review.title'),
@@ -421,6 +428,7 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.review.unavailable': t('reviewWalkthrough.detail.failedTitle'),
         'happier.plugin-ui.review.glance.running': t('reviewWalkthrough.detail.glanceRunning'),
         'happier.plugin-ui.review.glance.failed': t('reviewWalkthrough.detail.glanceFailed'),
+        'happier.plugin-ui.review.glance.stopped': t('reviewWalkthrough.detail.glanceStopped'),
         'happier.plugin-ui.review.glance.noFindings': t('reviewWalkthrough.detail.glanceNoFindings'),
         'happier.plugin-ui.review.glance.partialNoFindings': t('reviewWalkthrough.detail.glancePartialNoFindings'),
         'happier.plugin-ui.review.glance.requestedFromYou': t('reviewWalkthrough.detail.requestedFromYou'),

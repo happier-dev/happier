@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -159,8 +159,8 @@ const { ProjectScriptsBody, ProjectScriptsContent } = await import('./ProjectScr
 const { DetectedRow } = await import('./ProjectDetectedScriptRow');
 const { Modal } = await import('@/modal');
 const showModal = vi.mocked(Modal.show);
-const installationKeys = nacl.sign.keyPair();
-const installationPublicKey = encodeBase64(installationKeys.publicKey);
+const installationKeys = installationKeyPairFixture();
+const installationMlDsa65PublicKey = encodeBase64(installationKeys.publicKey, 'base64url');
 // The host renderer exposes the memo's render function as its instance type.
 const detectedRowElementType: unknown = DetectedRow;
 const detectedRowRenderType = detectedRowElementType && typeof detectedRowElementType === 'object' && 'type' in detectedRowElementType
@@ -450,7 +450,7 @@ async function render(
       // Confirmed Setup carries its private requester invocation to the enrolled Machine.
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
         return createMachineReadBatchResponseFixture(init.body, id => host.worker?.machine.id === id ? host.worker.machine : ({
-          ...createPlainMachineRowFixture({ id, accountId: 'account-1' }), installationPublicKey,
+          ...createPlainMachineRowFixture({ id, accountId: 'account-1' }), installationMlDsa65PublicKey,
         }));
       }
       if (path === '/v1/machines') return Response.json([
@@ -734,7 +734,7 @@ describe('a Goal condition that reads its number from a project script', () => {
       metadata: { machineId: 'm1', path: '/repo', host: 'h' } }) } });
     const screen = await render('rail', 'session-goal-conditions-editor', { surface: <Goal /> });
     const choice = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'session-goal-condition-edit-fast-proof-menu')!;
-    await vi.waitFor(() => expect(choice().props.items.map((item: { id: string }) => item.id)).toEqual(['self', 'person', 'script:bench']));
+    await vi.waitFor(() => expect(choice().props.items.map((item: { id: string }) => item.id)).toEqual(['self', 'person', 'script:bench', 'saved-number']));
 
     await act(async () => { choice().props.onSelect('script:bench'); });
     await vi.waitFor(() => expect(screen.findByTestId('session-goal-script-read')?.props.disabled).toBeFalsy());
@@ -767,6 +767,43 @@ describe('a Goal condition that reads its number from a project script', () => {
     const reopened = await render('rail', 'session-goal-conditions-editor', { surface: <Goal /> });
     await vi.waitFor(() => expect(reopened.getTextContent()).toContain('goalControl.conditions.lastRead'));
     expect(drafts).toEqual([saved]);
+  });
+});
+
+describe('a check of a number that a project script reports', () => {
+  it('lists the reporting scripts without running any, and runs the chosen one once', async () => {
+    isolateManifestDrafts();
+    const { CheckNumberPickSheet } = await import('@/components/workflows/checks/CheckNumberPickSheet');
+    const { useActiveServerAccountScopeLifetime } = await import('@/sync/domains/state/storage');
+    shared.inspection = { definition: presentDefinition({ version: 1, scripts: { ...declared.scripts,
+      kiln: { source: nativeRef('kiln'), report: { kind: 'reading' } } } }), detection, importCandidates: [] };
+    const run = (operationId: string, value?: number): ActionOperationSnapshotV1 => ({
+      ...operation(value === undefined ? 'accepted' : 'succeeded', value === undefined ? 1 : 2), operationId,
+      ...(value === undefined ? {} : { result: { kind: 'success', report: { revision: 'abc', environment: 'linux', runner: 'm1',
+        reading: { kind: 'value', measure: 'temperature', subject: 'kiln', unit: '°C', period: { from: 1, to: 2 }, value, coverage: 'complete' } } } }),
+      domainRef: { kind: 'projectCommand', purpose: 'script', serverId: workspace.serverId, machineId: 'm1', workspaceRefId: 'w1', cwd: '/repo',
+        sourceWorkspace: workspace, script: { name: 'kiln', source: nativeRef('kiln') } } });
+    shared.responses['projects.script.run'] = { operation: run('read-now') };
+    shared.organizations = [{ key: { kind: 'project-organization', serverId: workspace.serverId, projectKey: 'w1' }, revision: 1, value: { label: 'Shop' } }];
+    const picked = vi.fn();
+    function Picker() {
+      const lifetime = useActiveServerAccountScopeLifetime();
+      return lifetime && <CheckNumberPickSheet lifetime={lifetime} onClose={() => {}} onPick={() => {}} onPickScript={picked} onPickDiscussion={() => {}} onPickEvent={() => {}} />;
+    }
+    const screen = await render('page', 'check-number.script.kiln', { surface: <Picker /> });
+    expect(screen.findByTestId('check-number.script.test')).toBeNull();
+    const runs = () => shared.calls.filter(call => call.actionId === 'projects.script.run').map(call => call.input.selection);
+    expect(runs()).toEqual([]);
+
+    await screen.pressByTestIdAsync('check-number.script.kiln');
+    await vi.waitFor(() => expect(runs()).toEqual([{ kind: 'named', name: 'kiln' }]));
+    expect(screen.getTextContent()).toContain('goalControl.conditions.readingNow');
+    expect(picked).not.toHaveBeenCalled();
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [run('read-now', 24)] }));
+    await vi.waitFor(() => expect(picked).toHaveBeenCalledTimes(1));
+    expect(picked.mock.calls[0]).toMatchObject([{ name: 'kiln', workspace: { rootPath: '/repo', machineId: 'm1' },
+      expectedReading: { measure: 'temperature', unit: '°C', subject: 'kiln' } }, { reading: { value: 24 } }]);
+    expect(runs()).toHaveLength(1);
   });
 });
 
@@ -2420,6 +2457,58 @@ describe('ProjectScriptsBody setup row', () => {
       cancellation: 'supported',
     };
   }
+
+  it('replaces an older Setup failure only after Script recovery proves the current inputs completed', async () => {
+    const earlier = { definition: presentDefinition(withSetup), detection, importCandidates: [] };
+    const updated = { ...earlier, definition: presentDefinition({
+      ...withSetup, workspace: { setup: [{ kind: 'command', command: 'yarn install --immutable' }] },
+    }) };
+    const reviewedEffectDigest = 'b'.repeat(64);
+    shared.inspection = { ...earlier, setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'a'.repeat(64) } };
+    const outputScopeId = `project:${encodeURIComponent(workspace.serverId)}:w1`;
+    const screen = await render('page', 'scripts.setup', { outputScopeId });
+    const publish = async (snapshot: unknown) => {
+      await act(async () => actionOperationStore.mergeSnapshots({
+        serverId: workspace.serverId, snapshots: [ActionOperationSnapshotV1Schema.parse(snapshot)],
+      }));
+    };
+    const failed = setupOperation('failed');
+    await publish(failed);
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.failed')).not.toBeNull());
+
+    shared.inspection = { ...updated, setupReadiness: { kind: 'unprepared', reviewedEffectDigest } };
+    await publish({ ...operation('accepted', 1), createdAt: 3_000 });
+    await vi.waitFor(() => expect(screen.findByType(ProjectScriptsContent).props.inspection.setupReadiness)
+      .toMatchObject({ kind: 'unprepared', reviewedEffectDigest }));
+    expect(screen.findByTestId('scripts.setup.failed')).not.toBeNull();
+
+    shared.inspection = { ...updated, setupReadiness: { kind: 'current', reviewedEffectDigest, completedAtMs: 3_200 } };
+    await publish({ ...operation('succeeded', 2), createdAt: 3_000, startedAt: 3_100, settledAt: 3_300 });
+    await vi.waitFor(() => expect(screen.findByType(ProjectScriptsContent).props.inspection.setupReadiness)
+      .toMatchObject({ kind: 'current', reviewedEffectDigest }));
+    expect(screen.findByTestId('scripts.setup.failed')).toBeNull();
+    expect(textOf(screen, 'scripts.setup')).toContain('projects.scripts.setup.readySince');
+    expect(textOf(screen, 'scripts.setup.run')).toContain('projects.scripts.setup.runAgain');
+
+    // The next Script fails inside setup, before its own command starts.
+    shared.inspection = { ...updated, setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'c'.repeat(64) } };
+    await publish({
+      ...failed, actionId: 'projects.script.run', operationId: 'setup-retry', createdAt: 4_000, startedAt: 4_100, settledAt: 4_200,
+      error: { errorCode: 'project_setup_step_failed', error: 'project_setup_step_failed' },
+      domainRef: { ...failed.domainRef, script: { name: 'test', source: nativeRef('test') },
+        terminalId: 't-script-setup', exitCode: 7,
+        steps: [{ index: 0, source: { kind: 'command', command: 'exit 7' }, state: 'failed', terminalId: 't-script-setup', exitCode: 7 }] },
+    });
+    await vi.waitFor(() => expect(screen.findByType(ProjectScriptsContent).props.inspection.setupReadiness)
+      .toMatchObject({ kind: 'unprepared', reviewedEffectDigest: 'c'.repeat(64) }));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.failed')).not.toBeNull());
+    expect(textOf(screen, 'scripts.setup')).toContain('projects.scripts.setup.failed');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.openOutput'); });
+    await vi.waitFor(() => expect(readSessionTerminalWorkspaceForScope(outputScopeId)?.tabs
+      .flatMap(tab => tab.terminals).map(terminal => terminal.target)).toEqual([
+        expect.objectContaining({ kind: 'terminal_view', terminalId: 't-script-setup' }),
+      ]));
+  });
 
   it('swaps Run again for Stop while setup runs and requests the real cancellation', async () => {
     shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [] };

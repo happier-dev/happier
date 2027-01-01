@@ -42,6 +42,7 @@ import { db } from '../../../../server/sources/storage/db';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { applySessionTurnMutation } from '../../../../server/sources/app/session/sessionWriteService';
 import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
+import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ExactSessionTurnEndMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '../../../../server/sources/app/api/utils/enableSchemaValidation';
@@ -57,11 +58,18 @@ import { createSessionActionTarget } from '../../../../ui/sources/components/ses
 import { createSessionFixture } from '../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { commitSessionStoredMessage, fetchSessionByIdCompat, fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
+import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
+import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
+import { createComputerSessionStop } from '../guard/actuators/sessionRunnerStop';
+import { createGuardSessionAccess } from '../guard/sessionAccess';
+import { buildTrackedSessionFromMarker } from './trackedSessionFromMarker';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readProcessIdentityByPid } from '../processIdentity';
 import type { TrackedSession } from '../types';
-import type { ApiMachineClient } from '@/api/apiMachine';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { removeStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
+import { settleRestartedTurn } from './stageObservedExit';
 import { createOnChildExited } from './onChildExited';
 import { createStopSession } from './stopSession';
 import { retireExactTerminalControlServiceability } from './retireTerminalControlServiceability';
@@ -75,6 +83,151 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
     }, 0);
     afterAll(async () => { if (database) await database.close(); });
+
+    it.each(['answering', 'completed', 'idle'] as const)(
+        'settles a reattached %s runner before the old runner can complete on shutdown', async state => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const credentials = { token: await auth.createToken(account.id, undefined, {
+            kind: 'account', authority: 'present_user', signIn: 'new',
+        }), encryption: null };
+        const machineId = randomUUID();
+        const metadata = { machineId, path: database.baseDir };
+        const owner = createSessionOwnerMetadataV1({ metadata });
+        if (!owner.ok) throw new Error('Invalid Session metadata fixture');
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), active: false, encryptionMode: 'plain',
+            metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+            ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata)),
+        } });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const turnId = randomUUID();
+        const startedAt = Date.now() - 3_000;
+        const publishTurn = (action: 'begin' | 'complete', id: string, observedAt: number) => applySessionTurnMutation({
+            actorUserId: account.id, authentication,
+            mutation: { v: 1, sessionId: session.id, mutationId: randomUUID(), action, turnId: id, observedAt },
+        });
+        if (state !== 'idle') {
+            expect(await publishTurn('begin', turnId, startedAt)).toMatchObject({ ok: true, didApply: true });
+        }
+        if (state === 'completed') {
+            expect(await publishTurn('complete', turnId, startedAt + 1_000)).toMatchObject({ ok: true, didApply: true });
+        }
+
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app); enableErrorHandlers(app); enableAuthentication(app);
+        sessionRoutes(app); accountRoutes(app);
+        const serverUrl = new URL(resolveServerHttpBaseUrl()).origin;
+        const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
+        const serverId = configuration.activeServerId;
+        const machine = new ApiMachineClient(credentials.token, {
+            id: machineId, encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        });
+        const child = spawn(process.execPath, ['-e', `
+            process.once('SIGTERM', () => process.send('shutdown'));
+            process.once('message', () => process.exit(0));
+            process.send('ready');
+        `], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+        const exited = once(child, 'exit');
+        try {
+            expect((await once(child, 'message'))[0]).toBe('ready');
+            await writeStoredCredentialsForServerId(serverId, credentials);
+            const publishReply = (message: string) => commitSessionStoredMessage({
+                token: credentials.token, sessionId: session.id, localId: randomUUID(), messageRole: 'agent',
+                content: { t: 'plain', v: buildAcpAgentMessageEnvelope({
+                    provider: 'claude', body: { type: 'message', message },
+                }) },
+            });
+            const reply = state === 'answering' ? await publishReply('A partial answer') : null;
+            const pid = child.pid!;
+            const identity = await readProcessIdentityByPid(pid);
+            if (identity?.processStartTimeMs === undefined) throw new Error('Owned fixture process identity unavailable');
+            const trackingKey = legacyPidSessionTrackingKey(pid);
+            const tracked = buildTrackedSessionFromMarker({
+                marker: { trackingKey, pid, happySessionId: session.id, happyHomeDir: database.baseDir,
+                    startedBy: 'daemon', createdAt: startedAt, updatedAt: startedAt,
+                    ...(state !== 'idle' ? { activeTurnId: turnId } : {}) },
+                startedByFallback: 'reattached', reattachedFromDiskMarker: true,
+                processStartTimeMs: identity.processStartTimeMs,
+            });
+            tracked.agentRuntimeRunnerRestartDisposition = 'runner_authority_unavailable';
+            const shutdown = once(child, 'message').then(async ([message]) => {
+                if (message !== 'shutdown') throw new Error('Unexpected fixture event');
+                // Claude 0.2 translates task_complete from graceful cleanup into this exact completion.
+                try {
+                    return state === 'answering' ? await publishTurn('complete', turnId, Date.now()) : null;
+                } finally {
+                    child.send('exit');
+                }
+            });
+            const stopSession = createStopSession({
+                trackedSessionsByKey: new Map([[trackingKey, tracked]]),
+                readHostAttachmentState: async () => ({ status: 'absent' }),
+                readTerminalAttachmentInfo: async () => null,
+                waitForTrackedRunnersExit: async () => { await exited; return true; },
+            });
+            const { withAccess } = createGuardSessionAccess({
+                readAccess: () => ({ credentials, custodianAccountId: account.id, serverId: 'local', machineId,
+                    serverHttpBaseUrl: serverUrl }),
+                resolveRequesterSessionRuntimeContext: async () => null,
+                releaseRequesterSessionRuntimeContext: async () => undefined,
+                isTrackedCurrent: () => child.exitCode === null && child.signalCode === null,
+            });
+            const retire = createComputerSessionStop({
+                stopSession, withAccess,
+                settleRestartedTurn: mutation => settleRestartedTurn({
+                    mutation,
+                    enqueueExactTurnEnd: end => machine.enqueueDaemonTerminalExactTurnEnd(end, { awaitDelivery: true }),
+                    withFailureTranscript: machine.withObservedExitFailureTranscript,
+                }),
+            });
+            expect(await retire(session.id, tracked)).toEqual({ status: 'stopped' });
+            const completion = await shutdown;
+            const projection = await fetchSessionTurnsProjection({ token: credentials.token, sessionId: session.id });
+            if (state === 'answering') {
+                expect(projection?.turns).toMatchObject([{ turnId, status: 'failed', lastRuntimeIssue: {
+                    code: 'session_host_lost',
+                } }]);
+                expect(completion).toMatchObject({ ok: true, didApply: false, reason: 'terminal-turn' });
+            } else if (state === 'completed') {
+                expect(projection?.turns).toMatchObject([{ turnId, status: 'completed' }]);
+            } else {
+                expect(projection?.turns).toEqual([]);
+            }
+            const nextTurnId = randomUUID();
+            expect(await publishTurn('begin', nextTurnId, Date.now())).toMatchObject({ ok: true, didApply: true });
+            const nextReply = await publishReply('A complete answer to the next question');
+            expect(await publishTurn('complete', nextTurnId, Date.now())).toMatchObject({ ok: true, didApply: true });
+            expect(await fetchSessionTurnsProjection({ token: credentials.token, sessionId: session.id }))
+                .toMatchObject({ latestTurnId: nextTurnId, turns: expect.arrayContaining([
+                    expect.objectContaining({ turnId: nextTurnId, status: 'completed' }),
+                ]) });
+            // A 0.2 transcript has sequence numbers but did not link its rows to the Turn.
+            // After the new answer, the history still needs the old reason below the partial answer.
+            const { messages } = await fetchEncryptedTranscriptMessagesPage({
+                token: credentials.token, sessionId: session.id, afterSeq: 0, limit: 10,
+            });
+            expect(messages.some(row => row.seq === nextReply.seq)).toBe(true);
+            const notice = messages.find(row => row.localId === runtimeFailureDiagnosticLocalId(turnId));
+            if (reply) {
+                expect(messages.some(row => row.seq === reply.seq)).toBe(true);
+                expect(notice?.seq).toBeGreaterThan(reply.seq);
+                expect(notice?.seq).toBeLessThan(nextReply.seq);
+                expect(notice?.content).toMatchObject({
+                    t: 'plain', v: { meta: { source: 'runtime', runtimeIssueV1: { code: 'session_host_lost' } } },
+                });
+            } else {
+                expect(notice).toBeUndefined();
+            }
+        } finally {
+            if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+            await exited;
+            await machine.shutdown();
+            await removeStoredCredentialsForServerId(serverId);
+            restoreHttp();
+            await app.close();
+        }
+    });
 
     it('uses the starter’s Session authority for same-Machine Workflow Stop, send, and title changes', async () => {
         const [owner, guest] = await Promise.all([

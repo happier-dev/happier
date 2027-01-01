@@ -4,6 +4,7 @@ import {
   resolveExecutionRunIntentProfileFromCatalog,
   type ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
+import { DelegateProfile } from '@/agent/executionRuns/profiles/delegate/DelegateProfile';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
@@ -17,6 +18,7 @@ import { ScmDiffSummaryResultErrorCodeSchema, ScmDiffSummaryPublicationReceiptSc
 import { readReviewNarration } from '@/agent/executionRuns/profiles/review/reviewWalkthroughTurn';
 import { readScmDiffSummaryIntent } from './kinds/scmDiffSummary/readScmDiffSummaryIntent';
 import { buildExecutionRunProfileStartParams } from './profileStart';
+import { detachedExecutionRunAnswerId } from './executionRunTranscriptPublisher';
 import { readExecutionRunInputOccurrenceId } from './runOccurrenceWitness';
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
 import { createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
@@ -61,6 +63,10 @@ export async function publishExecutionRunTurn(args: Readonly<{
   const profile = args.profileCatalog
     ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, run.intent, run.profileId, run.profileSourceCustody)
     : resolveExecutionRunIntentProfile(run.intent);
+  // Delegate replies already have a raw or streamed transcript owner. Only a
+  // saved Task needs the composed answer retained as a result of a running turn.
+  const recordsDelegateTaskAnswer = profile === DelegateProfile;
+  if (recordsDelegateTaskAnswer && (!run.settleSavedTask || run.runClass !== 'long_lived')) return false;
   const params = {
     start: { ...run, ...buildExecutionRunProfileStartParams(run), resultContract: args.resultContract },
     turnId: args.turnId,
@@ -126,14 +132,29 @@ export async function publishExecutionRunTurn(args: Readonly<{
   const answerAlreadyCommitted = profile.transcriptMaterialization === 'completion'
     && (completedTurn?.committedResultLocalId !== undefined
       || (args.controller.streamWriter !== null && args.controller.sidechainStreamBuffer.trim().length > 0));
-  if (profile.transcriptMaterialization !== 'none' && completion.transcriptMaterialization !== 'none' && !answerAlreadyCommitted) {
+  const answer = {
+    summary: completion.summary, latestToolResult: completion.toolResultOutput,
+    ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}),
+  };
+  // The answer is readable before transcript materialization finishes.
+  // For a saved Delegate Task, the host records the completed result here and
+  // leaves transcript delivery and exact reply acknowledgement to the caller.
+  const pending = args.runs.get(args.runId);
+  if (!args.started && pending?.status === 'running') args.runs.set(args.runId, { ...pending, ...answer });
+  if (!recordsDelegateTaskAnswer && profile.transcriptMaterialization !== 'none'
+    && completion.transcriptMaterialization !== 'none' && !answerAlreadyCommitted) {
     await args.sendAcp(args.parentProvider, {
       type: 'message', message: completion.summary, sidechainId: run.sidechainId,
-    }, { meta: {
-      ...(!args.started ? { runtimeTurnId: args.turnId } : {}),
-      ...(completion.toolResultMeta ?? {}),
-      ...(completion.structuredMeta ? { happier: completion.structuredMeta } : {}),
-    } });
+    }, {
+      ...(run.sessionId === null && !args.started ? {
+        localId: detachedExecutionRunAnswerId(params.inputIds?.at(-1), readExecutionRunInputOccurrenceId(args.controller), args.turnId),
+      } : {}),
+      meta: {
+        ...(!args.started ? { runtimeTurnId: args.turnId } : {}),
+        ...(completion.toolResultMeta ?? {}),
+        ...(completion.structuredMeta ? { happier: completion.structuredMeta } : {}),
+      },
+    });
   }
   const latest = args.runs.get(args.runId);
   if (!latest || latest.status !== 'running' || !current()) return false;
@@ -151,8 +172,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
       && !diagnostic && ScmDiffSummaryResultErrorCodeSchema.safeParse(latest.error?.code).success));
   const updated = {
     ...latest,
-    summary: completion.summary,
-    latestToolResult: completion.toolResultOutput,
+    ...answer,
     publishedTurn: args.started ? undefined : {
       occurrenceId: readExecutionRunInputOccurrenceId(args.controller),
       turnId: args.turnId,
@@ -160,7 +180,6 @@ export async function publishExecutionRunTurn(args: Readonly<{
     },
     ...(publicationRefusal.success ? { error: { code: publicationRefusal.data, message: completion.summary } } : {}),
     ...(turnError ? { error: turnError } : {}),
-    ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}),
     ...(completion.updatedIntentInput !== undefined ? { intentInput: completion.updatedIntentInput } :
       completion.nextInput ? { intentInput: completion.nextInput.intentInput } : {}),
   };
@@ -209,5 +228,5 @@ export async function publishExecutionRunTurn(args: Readonly<{
       args.onPublicStateUpdated?.(args.runId);
     }
   }
-  return true;
+  return !recordsDelegateTaskAnswer;
 }

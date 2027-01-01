@@ -41,6 +41,8 @@ import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { savedSecretMaterialsPredecessorReadV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
+import { registerRemoteHostCatalogRoutes } from "@/app/account/remoteHosts/registerRemoteHostCatalogRoutes";
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { registerSavedSecretResourceRoutes } from "./registerSavedSecretResourceRoutes";
 import { registerAccountEncryptionRoutes } from "./registerAccountEncryptionRoutes";
 import { registerAccountSettingsRoutes } from "./registerAccountSettingsRoutes";
@@ -94,6 +96,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             () => db.savedSecretAccountGrant.deleteMany(),
             () => db.savedSecretResource.deleteMany(),
             () => db.accountSettingsSnapshot.deleteMany(),
+            () => db.userKVStore.deleteMany(),
             () => db.teamGroupMembership.deleteMany(),
             () => db.teamGroup.deleteMany(),
             () => db.teamMembership.deleteMany(),
@@ -439,8 +442,8 @@ describe("Saved Secret material route (SQLite integration)", () => {
             const { runWithServerHttpBaseUrl } = await importCliTestModule<{
                 runWithServerHttpBaseUrl<T>(baseUrl: string, operation: () => Promise<T>): Promise<T>;
             }>('../../../../../../cli/src/api/client/serverHttpBaseUrl');
-            const { resolveAccountSettingsScopeKeyForToken } = await importCliTestModule<{
-                resolveAccountSettingsScopeKeyForToken(token: string): string;
+            const { resolveAccountSettingsScopeKey } = await importCliTestModule<{
+                resolveAccountSettingsScopeKey(credentials: Readonly<{ token: string }>): string;
             }>('../../../../../../cli/src/settings/accountSettings/accountSettingsScopeKey');
             const { createCliPromptLibraryStore } = await importCliTestModule<{
                 createCliPromptLibraryStore(input: { credentials: { token: string; encryption: null } }): {
@@ -449,7 +452,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             }>('../../../../../../cli/src/settings/prompts/promptLibraryStore');
             await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => {
                 activeSnapshot.setActiveAccountSettingsSnapshot({ source: 'network',
-                    scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsVersion: 0, loadedAtMs: 1,
+                    scopeKey: resolveAccountSettingsScopeKey({ token }), settingsVersion: 0, loadedAtMs: 1,
                     settingsSecretsReadKeys: [], settings: {}, rawSettings: raw });
                 for (let attempt = 0; attempt < 2; attempt++) {
                     const catalog = await createCliPromptLibraryStore({ credentials: { token, encryption: null } }).readPromptLibraryCatalog();
@@ -722,24 +725,104 @@ describe("Saved Secret material route (SQLite integration)", () => {
     });
 
     it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-alpha.happier.dev'])(
-        'admits a Home-managed key only in its supported custody at %s', async url => {
-            harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: url });
-            const owner = await db.account.create({ data: { publicKey: `saved-key-${url}`, encryptionMode: 'plain' } });
-            const resourceId = 'resource_plain_custody';
+        'writes Home-managed credentials only in supported custody at %s', async url => {
+            const localUrl = 'https://home.example.test';
+            const configureHome = (origin: string) => harness.resetEnv({
+                HAPPIER_CANONICAL_SERVER_URL: origin,
+                HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY: undefined,
+                HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: undefined,
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            });
+            configureHome(url);
             const app = createAuthenticatedTestApp();
             registerSavedSecretResourceRoutes(app);
+            registerRemoteHostCatalogRoutes(app);
+            registerQualifiedConnectedAccountCredentialRoutesV4(app);
+            const ownHome = url === localUrl;
+            const refusal = 'broker_operation_unavailable';
+            const ref = {
+                service: { pluginId: 'example.connected-accounts', localId: 'novel-service' },
+                accountId: 'provider/account',
+            };
+            const resource = (writer: string) => ({
+                resourceId: `resource_plain_custody_${writer}`, displayName: 'Test key', kind: 'password', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Test key', kind: 'password', value: 'synthetic-key' } },
+            });
+            const promotion = homeDomainActionPathForMethod('secrets.shared.promote', 'POST');
+            const remoteHosts = '/v1/account/entity-rows/remote-hosts';
+            const writers = [
+                { name: 'create', path: homeDomainActionPathForMethod('secrets.shared.create', 'POST'), payload: resource('create') },
+                { name: 'promote', path: promotion, payload: { ...resource('promote'), expectedSettingsVersion: 0,
+                    nextSettings: null, profileMutations: [],
+                    referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } } } },
+                { name: 'remote', path: remoteHosts, payload: {
+                    savedSecretResources: [resource('remote')], mutation: {
+                        expectedRevision: 'absent', sourceSettingsVersion: 0,
+                        referencedSavedSecretRevisions: [{ resourceId: resource('remote').resourceId, revision: 1 }],
+                        content: { t: 'plain', v: { v: 1, hosts: [{
+                            id: 'host-custody', name: 'Test host', createdAt: 1, updatedAt: 1, lastUsedAt: null,
+                            ssh: { target: 'builder@example.test', authMode: 'agent',
+                                passwordSecretRef: formatSharedSavedSecretRefV1(resource('remote').resourceId) },
+                        }] } },
+                    },
+                } },
+                { name: 'upgrade', path: promotion, payload: { operation: 'settings-upgrade', expectedSettingsVersion: 0,
+                    savedSecrets: [resource('upgrade')], expectedProfileReferenceGuardRevision: 'absent', profileMutations: [],
+                    nextSettings: { t: 'plain', v: { analyticsOptOut: true } } } },
+            ];
             try {
-                const response = await app.inject({ method: 'POST',
-                    url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
-                    headers: { 'x-test-user-id': owner.id },
-                    payload: { resourceId, displayName: 'Test key', kind: 'apiKey', encryptionMode: 'plain',
-                        storedContent: { t: 'plain', v: { v: 1, name: 'Test key', kind: 'apiKey', value: 'synthetic-key' } } },
-                });
-                if (url === 'https://home.example.test') expect(response.statusCode, response.body).toBe(200);
-                else {
-                    expect.soft([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
-                    expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toBeNull();
+                for (const { name, path, payload } of writers) {
+                    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    const headers = { 'x-test-user-id': owner.id };
+                    const response = await app.inject({ method: 'POST', url: path, headers, payload });
+                    if (name === 'remote') {
+                        expect.soft([response.statusCode, response.json()], name).toMatchObject(ownHome
+                            ? [200, { status: 'updated' }] : [200, { status: 'references-invalid', reason: refusal }]);
+                        const catalog = await app.inject({ method: 'GET', url: remoteHosts, headers });
+                        expect.soft(catalog.json(), name).toMatchObject({ status: ownHome ? 'present' : 'absent' });
+                    } else if (ownHome) {
+                        expect.soft(response.statusCode, `${name}: ${response.body}`).toBe(200);
+                    } else {
+                        expect.soft([response.statusCode, response.json()], name).toMatchObject([503, { error: refusal }]);
+                    }
+                    const rows = await db.savedSecretResource.findMany({ where: { ownerAccountId: owner.id }, select: { id: true } });
+                    expect.soft(rows.map(row => row.id), name).toEqual(ownHome ? [resource(name).resourceId] : []);
+                    if (name === 'upgrade') {
+                        const account = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { settingsVersion: true } });
+                        expect.soft(account.settingsVersion, name).toBe(ownHome ? 1 : 0);
+                    }
                 }
+                const connectedOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const headers = { 'x-test-user-id': connectedOwner.id };
+                const connect = () => app.inject({
+                    method: 'POST', url: '/v4/connect/qualified/credential', headers, payload: {
+                        ref, authenticationModeId: 'api-key', expectedCredentialRevision: null,
+                        content: { t: 'plain', v: { token: 'test-credential' } }, metadata: { scopes: [] },
+                    },
+                });
+                let existing = await connect();
+                expect(existing.statusCode, existing.body).toBe(ownHome ? 200 : 503);
+                if (!ownHome) expect(existing.json()).toEqual({ error: refusal });
+                expect(await db.serviceAccountToken.count({ where: { accountId: connectedOwner.id } })).toBe(ownHome ? 1 : 0);
+
+                // Start with a retained credential for the configuration writer.
+                if (!ownHome) {
+                    configureHome(localUrl);
+                    existing = await connect();
+                    expect(existing.statusCode, existing.body).toBe(200);
+                    configureHome(url);
+                }
+                const configured = await app.inject({
+                    method: 'PATCH', url: '/v4/connect/qualified/configuration', headers, payload: {
+                        target: { kind: 'account', ref }, expectedCredentialRevision: existing.json().credentialRevision,
+                        expectedConfigurationRevision: null,
+                        replacementContentEnvelope: { t: 'plain', v: { values: {}, secretRefs: {}, secretValues: { apiKey: 'configuration-key' } } },
+                    },
+                });
+                expect(configured.statusCode, configured.body).toBe(ownHome ? 200 : 503);
+                if (!ownHome) expect(configured.json()).toEqual({ error: refusal });
+                const updated = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: connectedOwner.id } });
+                expect(updated.configurationRevision).toEqual(ownHome ? expect.any(String) : null);
             } finally { await app.close(); }
         },
     );
@@ -779,7 +862,9 @@ describe("Saved Secret material route (SQLite integration)", () => {
             const before = await readColumn();
             const allowed = await save(1, { storedContent: seal(true) });
             if (url !== 'https://home.example.test') {
-                expect.soft([allowed.statusCode, allowed.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+                expect.soft([allowed.statusCode, allowed.json()]).toEqual([503, {
+                    error: 'broker_operation_unavailable', details: { reason: 'saved_secret_requires_encryption' },
+                }]);
                 expect(await readColumn()).toBe(before);
                 expect(await readPin()).toMatchObject({ ok: false });
                 return;
@@ -962,8 +1047,8 @@ describe("Saved Secret material route (SQLite integration)", () => {
         try {
             const address = app.server.address();
             if (!address || typeof address === "string") throw new Error("expected TCP test address");
-            const { resolveAccountSettingsScopeKeyForToken } = await importCliTestModule<{
-                resolveAccountSettingsScopeKeyForToken(token: string): string;
+            const { resolveAccountSettingsScopeKey } = await importCliTestModule<{
+                resolveAccountSettingsScopeKey(credentials: Readonly<{ token: string }>): string;
             }>("../../../../../../cli/src/settings/accountSettings/accountSettingsScopeKey");
             const { runWithServerHttpBaseUrl } = await importCliTestModule<{
                 runWithServerHttpBaseUrl<T>(baseUrl: string, operation: () => Promise<T>): Promise<T>;
@@ -982,7 +1067,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
 
             activeSnapshot.setActiveAccountSettingsSnapshot({
                 source: "network",
-                scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+                scopeKey: resolveAccountSettingsScopeKey({ token }),
                 settingsVersion: 2,
                 loadedAtMs: 1,
                 settingsSecretsReadKeys: [],
@@ -1098,7 +1183,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
                     read(ref: string): Promise<string | null>;
                 }>;
             }>("../../../../../../cli/src/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence");
-            const connectedSecrets = createActiveAccountSettingsConnectedAccountSecrets({ expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+            const connectedSecrets = createActiveAccountSettingsConnectedAccountSecrets({ expectedScopeKey: resolveAccountSettingsScopeKey({ token }) });
             await expect(connectedSecrets.has(sharedRef)).resolves.toBe(true);
             await expect(connectedSecrets.read(sharedRef)).resolves.toBe("shared-provider-secret");
 

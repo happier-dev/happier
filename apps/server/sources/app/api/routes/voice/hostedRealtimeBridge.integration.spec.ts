@@ -1,6 +1,6 @@
 import fastifyRateLimit from "@fastify/rate-limit";
-import { createHmac, randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { on, once } from "node:events";
 import { createConnection, type AddressInfo } from "node:net";
 import jwt from "jsonwebtoken";
 import { expect, it, vi } from "vitest";
@@ -910,6 +910,208 @@ it("sends the signed final-credit cause across the real bridge socket when it ti
         vi.useRealTimers();
         bridge?.close();
         await internal.close();
+        await app.close();
+        await harness.close();
+    }
+});
+
+it.each([
+    { scenario: "late heartbeat", reportAt: 40, moveAt: 50, attested: 30, billed: 30 },
+    { scenario: "partial allowance", reportAt: 25, moveAt: 35, attested: 25, billed: 30 },
+    { scenario: "reconnect", reportAt: 40, moveAt: 50, attested: 35, billed: 35 },
+    { scenario: "reordered heartbeat", reportAt: 40, moveAt: 51, attested: 40, billed: 46 },
+])("settles lost Hosted Voice once after $scenario", async ({
+    scenario, reportAt, moveAt, attested, billed: durationSeconds,
+}) => {
+    const signingSecret = "move-signing-secret";
+    const internalSecret = "move-internal-secret";
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-move-metering-", env: {
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_FREE_MINUTES_PER_MONTH: "30",
+        VOICE_MAX_CONCURRENT_SESSIONS: "1",
+        VOICE_MAX_SESSION_SECONDS: "120",
+        VOICE_BRIDGE_SIGNING_SECRET: signingSecret,
+        VOICE_BRIDGE_INTERNAL_SECRET: internalSecret,
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    const internalUrl = await internalApp.listen({ host: "127.0.0.1", port: 0 });
+    const callbacks = createVoiceLeaseHttpCallbacks(internalUrl, internalSecret);
+    type Heartbeat = Parameters<typeof callbacks.heartbeatLease>[0];
+    const heartbeat = Promise.withResolvers<Heartbeat>();
+    const delayedHeartbeat = Promise.withResolvers<Heartbeat>();
+    let close = Promise.withResolvers<Parameters<typeof callbacks.closeLease>[0]>();
+    const bridge = createVoiceRealtimeBridge({
+        ...callbacks,
+        async heartbeatLease(usage) {
+            if (scenario === "reordered heartbeat" && usage.durationSeconds === 15) {
+                // The bridge times out while the network still has this report in flight.
+                delayedHeartbeat.resolve(usage);
+                throw new Error("Heartbeat request timed out");
+            }
+            const result = await callbacks.heartbeatLease(usage);
+            heartbeat.resolve(usage);
+            return result;
+        },
+        async closeLease(usage) {
+            await callbacks.closeLease(usage);
+            close.resolve(usage);
+        },
+        verifyLease(token) {
+            const claims = jwt.verify(token, signingSecret, { algorithms: ["HS256"] });
+            return typeof claims !== "string" && typeof claims.leaseId === "string" && typeof claims.exp === "number"
+                ? { leaseId: claims.leaseId, exp: claims.exp } : null;
+        },
+        stt() { throw new Error("No audio requested"); },
+        async *llm() { throw new Error("No reply requested"); },
+        async *tts() { throw new Error("No synthesis requested"); },
+    });
+    const sockets: ReturnType<typeof createConnection>[] = [];
+    try {
+        bridge.server.listen(0, "127.0.0.1");
+        await once(bridge.server, "listening");
+        const port = (bridge.server.address() as AddressInfo).port;
+        harness.resetEnv({ VOICE_BRIDGE_WS_URL: `ws://127.0.0.1:${port}/v1/realtime` });
+        vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+        vi.setSystemTime(new Date("2026-12-12T12:00:00Z"));
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const headers = { "x-test-user-id": account.id };
+        const now = new Date();
+        await db.voiceConversation.create({ data: {
+            accountId: account.id, providerId: "elevenlabs_agents", providerConversationId: account.id,
+            startedAt: now, endedAt: now, durationSeconds: 1780, grantedBy: "free",
+            grantPeriodKey: resolveVoiceQuotaWindow(now).periodKey,
+        } });
+        await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{ id: randomUUID(), grantSeconds: 120, refund: null }]));
+        const post = (url: string, payload: object) => app.inject({ method: "POST", url, headers, payload });
+        const mint = async () => {
+            const response = await post("/v1/voice/token", {});
+            expect(response.statusCode, response.body).toBe(200);
+            return z.object({ leaseId: z.string(), token: z.string(), endpointUrl: z.string() }).parse(response.json());
+        };
+        const balance = async () => {
+            const response = await app.inject({ method: "GET", url: "/v1/voice/balance", headers });
+            expect(response.statusCode).toBe(200);
+            return response.json();
+        };
+        const connect = async (token: string) => {
+            // Complete the WebSocket handshake, then read without answering pings or sending a close frame.
+            const socket = createConnection(port, "127.0.0.1");
+            sockets.push(socket);
+            await once(socket, "connect");
+            socket.write([
+                "GET /v1/realtime HTTP/1.1", "Host: localhost", "Connection: Upgrade", "Upgrade: websocket",
+                "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+                `Authorization: Bearer ${token}`, "", "",
+            ].join("\r\n"));
+            const [response] = await once(socket, "data");
+            expect(String(response)).toMatch(/^HTTP\/1\.1 101 Switching Protocols/);
+            return socket;
+        };
+
+        expect(await balance()).toMatchObject({ remainingSeconds: 140, monthlyIncludedSeconds: 1800, packRemainingSeconds: 120 });
+        const lease = await mint();
+        const first = await connect(lease.token);
+        if (scenario === "reconnect") {
+            await vi.advanceTimersByTimeAsync(5_000);
+            first.destroy();
+            const firstLine = await close.promise;
+            expect(firstLine.durationSeconds).toBe(5);
+            close = Promise.withResolvers();
+            await vi.advanceTimersByTimeAsync(10_000);
+            await connect(lease.token);
+        }
+        if (scenario === "reordered heartbeat") {
+            await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
+            vi.setSystemTime(Date.now() + 1_000);
+            // Give the bridge one last App message at t16 before leaving the socket silent.
+            const message = Buffer.from('{"type":"session.update","session":{}}');
+            const mask = randomBytes(4);
+            const frames = on(first, "data");
+            first.write(Buffer.concat([
+                Buffer.from([0x81, 0x80 | message.length]), mask,
+                message.map((byte, index) => byte ^ mask[index % mask.length]!),
+            ]));
+            let received = "";
+            for await (const [frame] of frames) {
+                received += String(frame);
+                if (received.includes('"type":"session.updated"')) break;
+            }
+            vi.setSystemTime(now.getTime() + reportAt * 1_000 - voiceHeartbeatIntervalMs);
+        } else {
+            // The bridge's first report runs late while the App is silent.
+            vi.setSystemTime(Date.now() + reportAt * 1_000 - voiceHeartbeatIntervalMs);
+        }
+        await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
+        const appliedHeartbeat = await heartbeat.promise;
+        const leaseRow = () => db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.leaseId } });
+        expect(await leaseRow()).toMatchObject({
+            lastHeartbeatAt: new Date(), attestedDurationSeconds: attested, endedAt: null,
+        });
+        expect(await balance()).toMatchObject({ remainingSeconds: 20, hasRunningConversation: true });
+
+        const moveTime = Date.now() + (moveAt - reportAt) * 1_000;
+        if (scenario === "reordered heartbeat") {
+            const older = await delayedHeartbeat.promise;
+            expect(older).toMatchObject({ durationSeconds: 15, billableForMs: 15_000 });
+            expect(appliedHeartbeat).toMatchObject({ durationSeconds: 40, billableForMs: 6_000 });
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(await callbacks.heartbeatLease(older)).toBeUndefined();
+        }
+        await vi.advanceTimersByTimeAsync(moveTime - Date.now());
+        expect((await post("/v1/voice/session/release", { endRunning: true })).statusCode).toBe(200);
+        const settled = () => db.voiceConversation.findMany({
+            where: { leaseId: lease.leaseId }, select: { durationSeconds: true, billedUnits: true },
+        });
+        const packDebits = () => db.voicePackCreditEntry.findMany({
+            where: { accountId: account.id, seconds: { lt: 0 } }, orderBy: { seconds: "asc" },
+            select: { key: true, seconds: true },
+        });
+        const expectedCharge = [{ durationSeconds, billedUnits: 20 }];
+        const expectedDebit = [{ key: `voice:lease:${lease.leaseId}`, seconds: 20 - durationSeconds }];
+        expect(await settled()).toEqual(expectedCharge);
+        expect(await packDebits()).toEqual(expectedDebit);
+        expect(await balance()).toMatchObject({ remainingSeconds: 140 - durationSeconds, packRemainingSeconds: 140 - durationSeconds });
+
+        const replacement = await mint();
+        await vi.advanceTimersByTimeAsync(5_000);
+        const lateClose = await close.promise;
+        expect(lateClose.durationSeconds).toBe(durationSeconds);
+        await callbacks.closeLease(lateClose);
+        const replay = await post("/v1/voice/session/complete", {
+            leaseId: lease.leaseId, providerConversationId: lateClose.sessionId,
+        });
+        expect(replay.json()).toMatchObject({ ok: true, durationSeconds, fundingSplit: { monthlySeconds: 20, packSeconds: durationSeconds - 20 } });
+        expect(await settled()).toEqual(expectedCharge);
+        expect(await packDebits()).toEqual(expectedDebit);
+
+        close = Promise.withResolvers();
+        const responsive = new WebSocket(replacement.endpointUrl, ["realtime", `openai-insecure-api-key.${replacement.token}`]);
+        try {
+            await new Promise<void>((resolve, reject) => {
+                responsive.addEventListener("message", () => resolve(), { once: true });
+                responsive.addEventListener("error", reject, { once: true });
+            });
+            await vi.advanceTimersByTimeAsync(8_000);
+            responsive.close();
+            const normalClose = await close.promise;
+            const completed = await post("/v1/voice/session/complete", {
+                leaseId: replacement.leaseId, providerConversationId: normalClose.sessionId,
+            });
+            expect(completed.json()).toMatchObject({ ok: true, durationSeconds: 8, fundingSplit: { monthlySeconds: 0, packSeconds: 8 } });
+            expect(await packDebits()).toEqual([...expectedDebit, { key: `voice:lease:${replacement.leaseId}`, seconds: -8 }]);
+            expect(await balance()).toMatchObject({ remainingSeconds: 132 - durationSeconds, packRemainingSeconds: 132 - durationSeconds });
+        } finally {
+            responsive.close();
+        }
+    } finally {
+        for (const socket of sockets) socket.destroy();
+        bridge.close();
+        vi.useRealTimers();
+        await internalApp.close();
         await app.close();
         await harness.close();
     }

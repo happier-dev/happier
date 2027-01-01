@@ -13,6 +13,7 @@ import type { MachineRetentionPolicyV1 } from '@happier-dev/protocol/account/set
 import { isMachineRetainedWakeEligibleV1, isManagedMachineActiveBoundV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath } from '@happier-dev/protocol/inputs';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -113,7 +114,7 @@ import { buildManagedMachineDeleteInput, describeManagedMachineDeleteEffect, des
 import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE, useManagedProvisionerPresentation } from './useManagedProvisionerPresentation';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { projectManagedMachineApproval, shouldReleaseManagedMachinePendingOnApproval } from './managedMachineDetailPresentation';
-import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
+import { prepareMachineSetupPresetApplyInput, prepareManagedOneOffSetupRetry } from './machineSetupApply';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { isOpenedManagedMachinePresetV1, prepareManagedMachineResizeInputForSnapshot, readManagedMachinePresetImageRevision, readManagedMachineIncludedHours } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { isMachineImageOlderThanPreset, readPresetPreparedSummary } from './presetPreparationPresentation';
@@ -528,18 +529,19 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         };
         let actionInput = input;
         try {
-            const context = { surface: 'ui' as const, serverId: props.serverId,
+            let context: ActionExecutorContext = { surface: 'ui', serverId: props.serverId,
                 expectedAccountId: binding.accountId, signal: interest.signal };
             if (actionId === 'machines.setup.apply') {
-                if (!machine.preset || !machine.machineSetup || !machine.enrolledMachineId) {
+                if (!machine.machineSetup || !machine.enrolledMachineId) {
                     fail('managed_response_invalid');
                     return false;
                 }
-                const prepared = await prepareMachineSetupPresetApplyInput({ executeAction: props.executeAction, context,
-                    homeId: machine.homeId, machineId: machine.enrolledMachineId,
-                    preset: { ...machine.preset, setup: machine.machineSetup.setup },
-                    isCurrent: () => binding.isCurrent() && !interest.signal.aborted,
-                });
+                const isCurrent = () => binding.isCurrent() && !interest.signal.aborted;
+                const prepared = machine.preset
+                    ? await prepareMachineSetupPresetApplyInput({ executeAction: props.executeAction, context,
+                        homeId: machine.homeId, machineId: machine.enrolledMachineId,
+                        preset: { ...machine.preset, setup: machine.machineSetup.setup }, isCurrent })
+                    : await prepareManagedOneOffSetupRetry({ executeAction: props.executeAction, context, machine, isCurrent });
                 if (!binding.isCurrent() || interest.signal.aborted) return false;
                 if (!prepared) return false;
                 if (!prepared.ok) {
@@ -547,6 +549,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     return false;
                 }
                 actionInput = prepared.input;
+                if ('context' in prepared) context = prepared.context;
             }
             const result = await executeAction(actionId, actionInput, context);
             if (!binding.isCurrent() || interest.signal.aborted) return false;
@@ -1005,7 +1008,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         : pending === 'machines.managed.setup.skip' ? 'skip' as const : undefined;
     const setupRecovery = canPresentCreationRecovery && machine.enrolledMachineId ? {
         pending: setupActionPending, disabled: !canRecoverCreation,
-        ...(machine.preset ? { retry: () => fireAndForget(runConfirmed('machines.setup.apply', {
+        ...(machine.preset || machine.creationRequestId ? { retry: () => fireAndForget(runConfirmed('machines.setup.apply', {
             homeId: machine.homeId, machineId: machine.enrolledMachineId!,
         }), { tag: 'ManagedMachineSections.retrySetup' }) } : {}),
         ...(canManage ? { skip: () => fireAndForget(runConfirmed('machines.managed.setup.skip',

@@ -327,6 +327,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             connectionViewers: ['chart-viewer', 'agent-account'],
         }, [{ period: '2026-12-09', total: 4 }, { period: '2026-12-10', total: 2 }], declaresRange);
         const sourceActions: string[] = [];
+        let sourceCut = false;
         const executions = vi.spyOn(Worker.prototype, 'postMessage');
         const executedStatements = () => executions.mock.calls.filter(([message]) => {
             const request = message as SqliteWorkerRequest | undefined;
@@ -340,7 +341,12 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             const execute = async (action: string | PluginContributionRef, input: JsonValue) => {
                 if (typeof action === 'object') {
                     sourceActions.push(action.localId);
-                    return workbench.invoke(action, input, accountId, sessionId);
+                    const result = await workbench.invoke(action, input, accountId, sessionId);
+                    if (!sourceCut || !result || typeof result !== 'object' || !('results' in result) || !Array.isArray(result.results)) return result;
+                    return { ...result, results: result.results.map(statement => {
+                        if (!statement || typeof statement !== 'object' || Array.isArray(statement)) return statement;
+                        return { ...statement, completeness: { complete: false, reason: 'response_envelope' } };
+                    }) };
                 }
                 if (action === 'artifact.create') {
                     saved = input as typeof saved;
@@ -422,6 +428,24 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 expect(sourceActions.slice(actionCount)).toEqual(Array(3).fill(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1)));
             }
             if (declaresRange === true) {
+                sourceCut = true;
+                try {
+                    const reader = bindRequester('chart-viewer');
+                    await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { ...filtered }, reader)).resolves.toMatchObject({
+                        statementCompleteness: { complete: false, reason: 'response_envelope' },
+                    });
+                    const cut = JSON.parse(String(await resource.read(createTestResourceInvocationContext({
+                        context: { kind: 'surface', mountInstanceKey: 'board-orders-chart', launchInput: filtered },
+                        readAction: async (ref, input) => ({
+                            ok: true, result: await kit.invokeAction(ref.localId, input, reader),
+                        }),
+                    }))));
+                    expect(cut.root.children).toEqual(expect.arrayContaining([
+                        expect.objectContaining({ kind: 'text', text: 'Some results are unavailable.' }),
+                    ]));
+                } finally {
+                    sourceCut = false;
+                }
                 const reader = bindRequester('chart-viewer');
                 const parameters = ['50', '90', '100'].map(value => ({ type: 'integer', value }));
                 const count = executedStatements();
@@ -696,6 +720,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         let artifactWrites = 0;
         let savedRevision = revision;
         const artifactWatchers = new Set<() => void>();
+        let refuseRepinnedWatch = false;
         const marketQuery = { ...savedQuery, rowId: 'orders:5', revision: 5 };
         const reorderedQuery = { ...savedQuery, rowId: 'orders:6', revision: 6 };
         const newestQuery = { ...savedQuery, rowId: 'orders:7', revision: 7 };
@@ -773,6 +798,10 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                     async observe(action, input, invalidate) {
                         if (typeof action === 'object') {
                             expect(action).toEqual(definitionRead);
+                            if (refuseRepinnedWatch && input && typeof input === 'object' && 'rowId' in input
+                                && input.rowId === repinnedSource.savedQuery.rowId) {
+                                throw new PluginError({ code: 'target_unavailable', retryable: true });
+                            }
                             return workbench.observeDefinition(input, Object.assign(() => invalidate(), { retire: invalidate }), accountId, sessionId);
                         }
                         expect(action).toBe('artifact.get');
@@ -819,6 +848,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             const binding = resolveConfiguredWidgetInputs({ instance: placement, descriptor, providedContext: {}, viewerValues: {} });
             if (binding.status !== 'ready') throw new Error('The saved-view reference did not bind');
             const viewer = bindRequester('second-viewer');
+            const retired = vi.fn();
             const demand = createTestResourceInvocationContext({
                 context: { kind: 'surface', mountInstanceKey: 'board-orders', launchInput: binding.input },
                 readAction: async (ref, input) => {
@@ -828,12 +858,12 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 observeAction: (ref, input, invalidate) => kit.observeAction(
                     ref.localId,
                     input,
-                    Object.assign(() => invalidate(), { retire: invalidate }),
+                    Object.assign(() => invalidate(), { retire: retired }),
                     viewer,
                 ),
             });
             const invalidated = vi.fn();
-            const subscription = await resource.observe(invalidated, demand);
+            let subscription = await resource.observe(invalidated, demand);
             expect(statementRequests).toEqual([]);
             expect(definitionRequests).toEqual([]);
             const document = () => Promise.resolve(resource.read(demand)).then(bytes => JSON.parse(String(bytes)));
@@ -904,14 +934,19 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             });
             await expect(update({ source: repinnedSource, expectedRevision: revision, parameters: [] }))
                 .rejects.toMatchObject({ code: 'version_mismatch' });
+            refuseRepinnedWatch = true;
             for (const watcher of artifactWatchers) watcher();
-            await vi.waitFor(() => expect(invalidated).toHaveBeenCalledTimes(2));
+            await vi.waitFor(() => expect(retired).toHaveBeenCalledWith(expect.objectContaining({ code: 'target_unavailable', retryable: true })));
+            await subscription.dispose();
+            refuseRepinnedWatch = false;
+            subscription = await resource.observe(invalidated, demand);
+            expect(invalidated).toHaveBeenCalledTimes(1);
             await workbench.deprecate(savedQuery);
-            expect(invalidated).toHaveBeenCalledTimes(2);
+            expect(invalidated).toHaveBeenCalledTimes(1);
             await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, bindRequester('agent-account', 'agent-session'));
             expect(statementRequests.at(-1)?.input).toEqual(statementRequest(repinnedSource.savedQuery, parameters));
             await workbench.deprecate(repinnedSource.savedQuery);
-            expect(invalidated).toHaveBeenCalledTimes(3);
+            expect(invalidated).toHaveBeenCalledTimes(2);
             await consent('deprecated');
             expect(artifactWrites).toBe(5);
             await expect(document()).resolves.toMatchObject({ root: { children: expect.arrayContaining([

@@ -1,5 +1,6 @@
 import type { TeamCredentialShareRecordHost } from '@happier-dev/protocol/actions/executor/teamCredentialShare';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 import { createTeamCredentialShareStoreV1, readTeamCredentialShareStateV1, TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import type { TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -8,6 +9,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { TeamCredentialObservedShareAvailability, TeamCredentialObservedShareState } from '@/sync/domains/teams/teamCredentialShareContract';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { openShareRecordTransport, type ShareRecordAccount } from './shareRecordTransport';
+
+const accountProfileAnswer = answerReader(AccountProfileSchema);
 
 /** The App carries the Action out itself, so it can always record it or say why not. */
 type AppShareRecordHost = Exclude<TeamCredentialShareRecordHost, Readonly<{ mode: 'no_record' }>>;
@@ -51,7 +54,7 @@ export async function readTeamCredentialShareStates(scope: ServerAccountScope, r
             if (host.mode !== 'e2ee') return all({ kind: host.mode });
             const document = await host.store.read();
             const pools = own.some(resource => resource.source?.kind === 'connected_pool')
-                ? AccountProfileSchema.parse(await (await account.request('/v1/account/profile', { signal })).json()).connectedAccountGroupsV4 : [];
+                ? accountProfileAnswer.parse(await (await account.request('/v1/account/profile', { signal })).json()).connectedAccountGroupsV4 : [];
             return new Map(own.map(resource => {
                 const target = resource.source?.kind === 'connected_pool' ? resource.source.target : null;
                 const pool = target && pools.find(({ ref }) => ref.groupId === target.groupId

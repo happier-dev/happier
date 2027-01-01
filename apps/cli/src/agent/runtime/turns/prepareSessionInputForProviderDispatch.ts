@@ -1,10 +1,11 @@
-import { DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { DESIGN_EXPLORE_INTENT, DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { AutomaticFixRoundsDecision } from '@/api/session/sessionClient';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, type RunnerDaemonPluginServicesPreparationCauseV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { HAPPIER_WORKING_WITH_HELPERS_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -16,8 +17,9 @@ import { createPromptCompositionScope, type PromptCompositionScope } from '@/age
 import { logger } from '@/ui/logger';
 import { projectNativeAgentSessionHostServiceError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { renderRunFollowNotice } from '@/agent/runtime/session/follow/sessionFollowNotice';
+import type { SessionFollowPreparedContext } from '@/agent/runtime/session/follow/sessionFollowContextReconciler';
 import { claimedPendingInputOriginal } from '@/api/types';
-import { normalizePermissionModeQueuedPromptLocalIds, type PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
+import { normalizePermissionModeQueuedPromptLocalIds, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { SessionInputDispatchAdmissionError } from '@/api/session/sessionInputDispatchAdmissionError';
 import type { SessionClientInteractionApi } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
@@ -102,13 +104,19 @@ async function attachAutomaticFixRounds(
   readDecision: SessionInputDispatchServices['readAutomaticFixRounds'],
 ): Promise<ComposerAttachmentResolveResultV1> {
   if (buildQualifiedPluginContributionKey(input.attachment) !== designMixAttachmentKey) return result;
-  if (!result.attachments.some(attachment => attachment.status === 'ready' && attachment.instruction)) return result;
+  const exploreInstanceIds = new Set(input.request.attachments
+    .filter(({ value }) => value !== null && typeof value === 'object' && 'intent' in value && value.intent === DESIGN_EXPLORE_INTENT)
+    .map(({ instanceId }) => instanceId));
+  type ResolvedAttachment = ComposerAttachmentResolveResultV1['attachments'][number];
+  const needsRepairSetting = (attachment: ResolvedAttachment): attachment is Extract<ResolvedAttachment, { status: 'ready' }> =>
+    attachment.status === 'ready' && !!attachment.instruction && !exploreInstanceIds.has(attachment.instanceId);
+  if (!result.attachments.some(needsRepairSetting)) return result;
 
   const decision = await readDecision?.();
   const limit = decision?.status === 'available' ? decision.value.maxRounds ?? 'no limit' : "couldn't be read";
   return {
     attachments: result.attachments.map(attachment =>
-      attachment.status === 'ready' && attachment.instruction
+      needsRepairSetting(attachment)
         ? { ...attachment, instruction: `${attachment.instruction}\n\nautomaticFixRounds: ${limit}` }
         : attachment),
   };
@@ -125,6 +133,8 @@ export type SessionInputDispatchServices = Readonly<{
   resolveComposerReference?: StructuredInputComposerReferenceResolver['resolve'];
   resolveComposerAttachmentForDispatch?: ComposerAttachmentDispatchResolver;
   readAutomaticFixRounds?: () => Promise<AutomaticFixRoundsDecision>;
+  /** The current system prompt, when its delivery is witnessed by the caller. */
+  sessionSystemPrompt?: string;
   /** Only exact host-plan fragments actually injected into this dispatch. */
   injectedPromptComponents?: readonly UsagePromptCompositionComponent[];
   retainPromptComposition?: (composition: UsagePromptComposition) => Promise<void>;
@@ -215,15 +225,24 @@ export type SessionInputProviderPromptInput = Readonly<{
   transformedUserText: string;
   providerNativeCommand: boolean;
   resolvedContext: StructuredInputProviderDispatchContext;
+  sessionSystemPrompt?: string;
   inertHappierText?: (text: string) => string;
 }>;
 
 /** The actual required frame, shared by replay fitting and final provider dispatch. */
 export function renderSessionInputProviderPrompt(input: SessionInputProviderPromptInput,
-  optionalContext: Pick<Parameters<typeof renderSessionInputContextPromptV1>[0], 'sessionFollowUpdates' | 'workerUpdates'> & {
+  optionalContext: Pick<Parameters<typeof renderSessionInputContextPromptV1>[0], 'sessionFollowUpdates' | 'workerUpdates' | 'orderHeldReportsByFinish' | 'userTextPlacement'>
+    & Pick<SessionFollowPreparedContext, 'collectedFollowPromptEntries'> & {
     runFollowDeliveries?: PermissionModeQueuedPrompt['followDeliveries'];
   } = {}): string {
   const context = input.resolvedContext;
+  const collectedFollowEntries = optionalContext.collectedFollowPromptEntries ?? [];
+  const collectedInputIds = input.prompt.collectedSessionMessages
+    ? new Set(input.prompt.collectedSessionMessages.map(message => message.localId)) : undefined;
+  const collectedFollowUpdates = collectedFollowEntries.length
+    ? new Set(collectedFollowEntries.map(entry => entry.update)) : undefined;
+  const collectedWorkerUpdates = collectedFollowEntries.length
+    ? new Set(collectedFollowEntries.map(entry => entry.workerUpdate)) : undefined;
   const rendered = renderSessionInputContextPromptV1({
     ...(input.providerNativeCommand ? {} : {
       provenanceBlock: input.prompt.inputContextBlock,
@@ -233,6 +252,12 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
     ...context.promptContext,
     ...(input.prompt.forgeEvidence ? { forgeEvidence: input.prompt.forgeEvidence } : {}),
     ...optionalContext,
+    sessionFollowUpdates: collectedFollowUpdates
+      ? optionalContext.sessionFollowUpdates?.filter(update => !collectedFollowUpdates.has(update))
+      : optionalContext.sessionFollowUpdates,
+    workerUpdates: collectedWorkerUpdates
+      ? optionalContext.workerUpdates?.filter(update => !collectedWorkerUpdates.has(update))
+      : optionalContext.workerUpdates,
     returnedAnswers: [...input.prompt.returnedAnswerContext ?? [],
       ...(input.prompt.returnedAnswer ? [{ reply: input.prompt.returnedAnswer,
         text: projectSessionInputReferencesV1({ text: input.transformedUserText, references: context.promptContext.references }).text }] : [])],
@@ -241,23 +266,59 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
     ...(input.providerNativeCommand ? { userTextPlacement: 'beforeContext' as const }
       : input.prompt.discussionAddressing ? { userTextPlacement: 'alreadyRendered' as const } : {}),
   });
-  const runFollowNotices = (optionalContext.runFollowDeliveries ?? []).map(({ delivery }) => renderRunFollowNotice(delivery)).filter(Boolean);
+  const runFollowNotices = (optionalContext.runFollowDeliveries ?? []).flatMap(({ localInputId, delivery }) =>
+    collectedInputIds?.has(localInputId) ? [] : [renderRunFollowNotice(delivery)]);
   // Keep primary slash/native command grammar untouched in queue custody.
   // Informational review facts join only the final actual provider input.
   const reviewNoteText = input.providerNativeCommand ? ''
     : (input.prompt.fileReviewNoteContext ?? []).map(({ note }) =>
       `<happier_review_note>${JSON.stringify({ text: formatFileReviewNoteV1(note, 'agent') })
         .replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')}</happier_review_note>`).join('\n\n');
+  const collectedSessionMessages = (input.prompt.collectedSessionMessages ?? []).map(message => {
+    if (message.kind === 'message') return renderSessionInputContextPromptV1({
+      provenanceBlock: message.inputContextBlock,
+      inputProvenance: message.inputProvenance,
+      transformedUserText: message.text,
+      inertHappierText: input.inertHappierText,
+    });
+    const fragments = collectedFollowEntries.filter(entry => entry.localInputId === message.localId);
+    const followText = renderSessionInputContextPromptV1({
+      sessionFollowUpdates: fragments.flatMap(entry => entry.update ? [entry.update] : []),
+      workerUpdates: fragments.flatMap(entry => entry.workerUpdate ? [entry.workerUpdate] : []),
+      transformedUserText: '',
+      inertHappierText: input.inertHappierText,
+    });
+    const runNotice = optionalContext.runFollowDeliveries?.find(delivery => delivery.localInputId === message.localId);
+    return [followText, runNotice ? renderRunFollowNotice(runNotice.delivery) : ''].filter(Boolean).join('\n');
+  }).filter(Boolean).join('\n\n');
   const skillInstructions = context.indexedSkillInstructions?.length
     ? ['The user selected these Happier skill instructions for this request.', ...context.indexedSkillInstructions].join('\n\n')
     : '';
-  return [[rendered, input.inertHappierText?.(skillInstructions) ?? skillInstructions, reviewNoteText]
+  const preferences = input.prompt.workStartPreferencesV1;
+  const bigWork = preferences?.bigWork === 'show_plan_first'
+    ? input.sessionSystemPrompt?.includes(HAPPIER_WORKING_WITH_HELPERS_V1)
+      ? 'For big work, the user wants to see the plan first. Do small work yourself as usual.'
+      : 'For big work, enter Plan mode before you start. Show the plan and wait for the person to start it. Do small work yourself as usual.'
+    : '';
+  const saveAsTasks = preferences?.saveAsTasks === 'only_when_i_ask'
+    ? 'Offer or save Tasks only when the person asks.'
+    : preferences?.saveAsTasks === 'always'
+      ? 'When delegating a saved plan step, pass its existing Task ID as taskId to subagents.delegate.start.'
+      : '';
+  const workStart = input.providerNativeCommand || (!bigWork && !saveAsTasks) ? ''
+    : ['Work-start choices for this request:', bigWork, saveAsTasks,
+      'Follow an explicit choice in this request wherever the corresponding setting is not fixed.',
+      ...(preferences?.fixedBigWork ? ['Big work is fixed.'] : []),
+      ...(preferences?.fixedSaveAsTasks ? ['Save as tasks is fixed.'] : []),
+    ].filter(Boolean).join(' ');
+  return [[collectedSessionMessages, rendered, input.inertHappierText?.(skillInstructions) ?? skillInstructions, reviewNoteText, workStart]
     .filter(Boolean).join('\n\n'), ...runFollowNotices].filter(Boolean).join('\n');
 }
 
 /** The shared final host preparation boundary for normal input and in-flight steer. */
 export async function prepareSessionInputForProviderDispatch(input: Readonly<{
   prompt: PermissionModeQueuedPrompt;
+  mode?: Pick<PermissionModeQueuedPromptMode, 'providerPromptAlreadyResolved'>;
   transformedUserText: string;
   providerNativeCommand: boolean;
   signal: AbortSignal;
@@ -273,6 +334,7 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
   const context = input.resolvedContext ?? await resolveSessionInputForProviderDispatch(input);
   const renderBasePrompt = (optionalContext: Parameters<typeof renderSessionInputProviderPrompt>[1] = {}) =>
     renderSessionInputProviderPrompt({ ...input, resolvedContext: context,
+      sessionSystemPrompt: services?.sessionSystemPrompt,
       ...(services?.inertHappierText ? { inertHappierText: services.inertHappierText } : {}) }, optionalContext);
   const requiredPrompt = renderBasePrompt();
   finalPrompt = requiredPrompt;
@@ -308,15 +370,20 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
     }
     catch { logger.debug('[Usage composition] Session detail retention unavailable'); }
   };
+  // The host queues Plan continuation from the running turn's admission. Its
+  // synthetic input ID has no Pending original and its requester is already resolved.
+  const reusesTurnAdmission = input.mode?.providerPromptAlreadyResolved === true && !input.prompt.hostContextOnly;
   return {
-    async assertAdmission(): Promise<boolean> {
+    reusesTurnAdmission,
+    async assertAdmission(selectedLocalIds?: readonly string[]): Promise<string | null> {
       // Context-only input has its own host admission boundary. Every durable
       // protected input must re-enter Pending after arbitrary-duration prompt
       // preparation: materialization into the local queue is custody, not a
       // grant to dispatch an input that has since been discarded.
-      if (input.prompt.hostContextOnly || (!input.prompt.discussionAddressing && !input.prompt.causalPermissionAuthority)) return true;
+      if (reusesTurnAdmission || input.prompt.hostContextOnly
+        || (!input.prompt.discussionAddressing && !input.prompt.causalPermissionAuthority)) return null;
       const reconcile = services?.reconcileSessionInputForProviderDispatch;
-      const localIds = normalizePermissionModeQueuedPromptLocalIds(input.prompt);
+      const localIds = selectedLocalIds ?? normalizePermissionModeQueuedPromptLocalIds(input.prompt);
       if (!reconcile || localIds.length === 0) throw new SessionInputDispatchAdmissionError('outcomeUnknown');
       for (const localId of localIds) {
         let status: Awaited<ReturnType<typeof reconcile>>;
@@ -332,10 +399,10 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
           if (error instanceof SessionInputDispatchAdmissionError || isAbortLikeError(error)) throw error;
           throw new SessionInputDispatchAdmissionError('outcomeUnknown', { cause: error });
         }
-        if (status === 'withdrawn') return false;
-        if (status !== 'admitted') throw new SessionInputDispatchAdmissionError(status);
+        if (status === 'withdrawn') return localId;
+        if (status !== 'admitted') throw new SessionInputDispatchAdmissionError(status, { localId });
       }
-      return true;
+      return null;
     },
     readComposition,
     retainComposition,

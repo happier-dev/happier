@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyFingerprintsFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash } from 'node:crypto';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
@@ -32,7 +32,6 @@ import { DATABASE_CAPTURE_RESOURCE_ID_V1, TELEMETRY_REQUESTS_WINDOW_MS_V1 } from
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { DaemonPluginUiResourceReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createStablePluginStorageService } from '@/plugins/runtime/context/storage';
@@ -47,7 +46,7 @@ import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fu
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
@@ -87,10 +86,10 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
     const databaseTarget = { kind: 'worktree', accountId: requesterId, installationId, projectKey: 'billing-api',
         workspace: { serverId: serverIdentityId, machineId, workspaceId: 'selected-folder', rootPath: '/project' },
         source: { kind: 'service', serviceId: 'postgres', variable: 'DATABASE_URL' } } satisfies DatabaseWorktreeTargetV1;
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     if (view === 'queries') {
         const identity = vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockReturnValue({
-            version: 1, installationId, createdAt: 1, publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+            version: 1, installationId, createdAt: 1, publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(installation.secretKey).toString('base64url'),
         });
         onTestFinished(() => { identity.mockRestore(); });
@@ -110,7 +109,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
     });
     onTestFinished(() => { http.mockRestore(); });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
 
     const lifetime = new AbortController();
     const productEvents = view === 'live' || view === 'trend';
@@ -220,7 +219,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
         }) : kind === 'worktree' ? admitted : sealManagedControllerActionCodecV1({ authorization: admitted, material,
             ...installationRecipientFixture(installation, installationId), randomBytes: nacl.randomBytes,
             collectorKeyPins: environmentIds.map(environmentId => ({ environmentId, collector: { machineId,
-                installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } })) });
+                ...installationKeyFingerprintsFixture(installation.publicKey) } })) });
         const openExecution = (response: Extract<Awaited<ReturnType<typeof executeExternalAction>>, { kind: 'response' }>['response']) =>
             envelope.v === 2 ? openExternalActionResponseV2({ envelope: response, binding, material, request: envelope })
                 : response.v === 1 ? response.execution : null;

@@ -41,7 +41,8 @@ function createTriggerOwner() {
             readTriggerEventDeclarations: async ({ triggerEventDeclarations }) => ({
                 triggerEvents: triggerEventDeclarations.map(({ eventRef }) => ({ event: eventRef, payloadSchema: null })) }),
             async create({ automationId, assignments, triggers: [added], ...input }) {
-                if (added?.trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in added.trigger) throw new Error('Expected a deploy trigger');
+                if (added?.trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in added.trigger
+                    || 'homeViewCheck' in added.trigger) throw new Error('Expected a deploy trigger');
                 const { trigger } = added;
                 const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
                 row = AutomationDefinitionDetailSchema.parse({ id: automationId, name: input.name, description: null, enabled: true,
@@ -70,7 +71,7 @@ function createTriggerOwner() {
 
 /** Home signed exactly this press before it delivered it to the Machine. */
 const homeAdmission = {
-    serverIdentityId: 'srv_home', signExternalActionApprovalInput: () => 'a'.repeat(86),
+    serverIdentityId: 'srv_home', signExternalActionApprovalInput: () => 'a'.repeat(4_412),
     externalActionTarget: { kind: 'machine', machineId },
     externalActionExecutionAuthorization: { v: 1, token: 'home-signed-press', binding: {
         accountId: owner, authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'srv_home', machineId,

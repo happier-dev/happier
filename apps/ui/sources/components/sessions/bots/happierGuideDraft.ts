@@ -45,14 +45,14 @@ export async function openAskHappierDraft(params: Readonly<{
     if (lifetime && !lifetime.isCurrent()) return { kind: 'stale', reason: 'host_retired', guideRef: params.guideRef ?? null };
     // Capture both before the first await: release selection and visible context are seed data,
     // never a later active-Home lookup or a second current-context authority.
-    const release = params.context?.release;
+    const release = params.context?.kind === 'release' ? params.context.release : undefined;
     const releaseText = release ? `Ask Happier about this update: ${release.versionLabel} (${release.date})\n\n${release.markdown}` : '';
     const context = params.currentUiContext ? CurrentUiContextSnapshotV1Schema.parse(params.currentUiContext) : null;
     if (!lifetime) {
         const relayUrl = getActivePendingServerUrl();
         if (!relayUrl) return { kind: 'unavailable', reason: 'client_unavailable', guideRef: null };
-        // Only non-secret authoring intent exists before sign-in. The existing pending owner
-        // adopts it into the first Account on this exact Home; no anonymous draft is created.
+        // The pending owner resumes this authoring request after sign-in to this Home.
+        // The editable draft is created once there is an Account.
         try {
             setPendingSetupIntent({ branch: 'askHappier', phase: 'awaiting_auth', relayUrl,
                 ...(params.context ? { context: params.context } : {}), ...(context ? { currentUiContext: context } : {}) });
@@ -69,7 +69,7 @@ export async function openAskHappierDraft(params: Readonly<{
         return { kind: 'authenticationRequired', guideRef: null };
     }
     if (!params.executeAction) return { kind: 'unavailable', reason: 'client_unavailable', guideRef: params.guideRef ?? null };
-    const prompt = releaseText;
+    const prompt = params.context?.kind === 'words' ? params.context.words : releaseText;
     let guideRef = params.guideRef ? PromptDocArtifactRefV1Schema.parse(params.guideRef) : null;
     const controller = new AbortController();
     const retirement = lifetime.onRetire(() => controller.abort());

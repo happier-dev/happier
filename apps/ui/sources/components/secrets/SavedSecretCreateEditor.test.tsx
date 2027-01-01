@@ -125,6 +125,25 @@ describe('SavedSecretCreateEditor', () => {
         expect(details).not.toContain('synthetic-value');
     });
 
+    it('shows the Home Saved Secret encryption refusal from the real route response', async () => {
+        home!.respondToMutations(() => Response.json({
+            error: 'broker_operation_unavailable', details: { reason: 'saved_secret_requires_encryption' },
+        }, { status: 503 }));
+        const { SavedSecretCreateEditor } = await import('./SavedSecretCreateEditor');
+        const screen = await renderScreen(
+            <SavedSecretCreateEditor scope={scopeA} approvalPending={false}
+                requestApproval={vi.fn()} onCancel={vi.fn()} onCreated={vi.fn()} />,
+        );
+        screen.changeTextByTestId('saved-secret-create-name', 'Cloud token');
+        screen.changeTextByTestId('saved-secret-create-value', 'secret-value');
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('saved-secret-create-submit');
+        await vi.waitFor(() => expect(createWrites()).toHaveLength(1));
+
+        const { t } = await import('@/text');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workflows.triggers.custody.refusals.savedSecretNeedsEncryption')));
+    });
+
     it('says what the chosen people get and shares at the press with Account, Team, and Group grants', async () => {
         const { SavedSecretCreateEditor } = await import('./SavedSecretCreateEditor');
         const screen = await renderScreen(

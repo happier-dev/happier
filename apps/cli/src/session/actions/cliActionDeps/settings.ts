@@ -8,8 +8,9 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 export function createCliSettingsActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'isCredentialCurrent' | 'serverHttpBaseUrl' | 'serverId' | 'savedSecretOperationContext'>,
-  { callMachineAction, renewKeptWorkflowStarts, tellActionChoicesElsewhere }: Readonly<{
+  { callMachineAction, readBotSettingsMetadata, renewKeptWorkflowStarts, tellActionChoicesElsewhere }: Readonly<{
     callMachineAction: CliMachineActionCall;
+    readBotSettingsMetadata?: Parameters<typeof import('../settingsDeclarationAction').createCliSettingsDeclarationAction>[0]['readBotSettingsMetadata'];
     renewKeptWorkflowStarts?: Parameters<typeof import('../settingsDeclarationAction').createCliSettingsDeclarationAction>[0]['renewKeptWorkflowStarts'];
     tellActionChoicesElsewhere?: Parameters<typeof import('../settingsDeclarationAction').createCliSettingsDeclarationAction>[0]['tellActionChoicesElsewhere'];
   }>,
@@ -23,7 +24,7 @@ export function createCliSettingsActionDeps(
           serverId,
           serverHttpBaseUrl: params.serverHttpBaseUrl, isCredentialCurrent: params.isCredentialCurrent,
           savedSecretOperationContext: params.savedSecretOperationContext,
-          renewKeptWorkflowStarts, tellActionChoicesElsewhere,
+          readBotSettingsMetadata, renewKeptWorkflowStarts, tellActionChoicesElsewhere,
           readMachineAgentProjection: async (machineId, context) => {
             const readProjection = async () => {
               let raw: unknown;

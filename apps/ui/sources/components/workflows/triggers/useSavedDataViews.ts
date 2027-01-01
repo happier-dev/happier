@@ -5,18 +5,26 @@ import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts
 
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { WorkflowReadingBindingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 export type HostedDataViewSelection = Readonly<{ artifactId: string; title: string }>;
+/** A View whose number can be read again for any period. */
+export type SavedReading = Readonly<{ title: string; binding: Extract<WorkflowReadingBindingV1, { rangeInput: string }> }>;
+/** Where a saved number is counted: a whole Environment, or one page of it. */
+export type SavedReadingPlace = Readonly<{ environmentId: string; page: string | null }>;
+const DEFINITIONS_AT_ONCE = 10;
 
 /** The Account's saved Data Views, a page at a time; nothing is read before `loadPage`. */
 export function useSavedDataViews(input: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     access?: 'readable' | 'owner';
+    /** Only Views whose number can be read for any period: a list names no source, so each definition is opened. */
+    readings?: boolean;
 }>) {
-    const { access, accountLifetime } = input;
+    const { access, accountLifetime, readings } = input;
     const [page, setPage] = React.useState<Readonly<{
-        items: readonly HostedDataViewSelection[];
+        items: readonly (HostedDataViewSelection & Partial<SavedReading & { place: SavedReadingPlace }>)[];
         nextCursor?: string;
     }> | null>(null);
     const [failed, setFailed] = React.useState(false);
@@ -39,9 +47,10 @@ export function useSavedDataViews(input: Readonly<{
             parseResult: ArtifactActionOutputSchemasV1['artifact.list'].parse,
             accountLifetime: lifetime,
             signal: controller.signal,
-        }).then(result => {
+        }).then(async result => {
+            const listed = projectAnalyticsViewOptionsV1(result, access ?? 'owner').map(({ value, label }) => ({ artifactId: value, title: label }));
+            const items = readings ? await openReadings(listed, { accountLifetime: lifetime, signal: controller.signal }) : listed;
             if (controller.signal.aborted) return;
-            const items = projectAnalyticsViewOptionsV1(result, access ?? 'owner').map(({ value, label }) => ({ artifactId: value, title: label }));
             setPage(previous => ({ items: nextCursor && previous ? [...previous.items, ...items] : items, nextCursor: result.nextCursor }));
         }, () => {
             if (!controller.signal.aborted) setFailed(true);
@@ -50,7 +59,22 @@ export function useSavedDataViews(input: Readonly<{
             activeRead.current = null;
             if (!controller.signal.aborted) setLoading(false);
         });
-    }, [access, accountLifetime]);
+    }, [access, accountLifetime, readings]);
 
     return { views: page?.items ?? null, nextCursor: page?.nextCursor, failed, loading, loadPage };
+}
+
+async function openReadings(views: readonly HostedDataViewSelection[], operation: Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal: AbortSignal }>) {
+    const { readDataViewReading } = await import('@/sync/domains/workflows/hostedDataViewAutomation');
+    const found: (HostedDataViewSelection & SavedReading & { place: SavedReadingPlace })[] = [];
+    for (let start = 0; start < views.length; start += DEFINITIONS_AT_ONCE) {
+        const opened = await Promise.all(views.slice(start, start + DEFINITIONS_AT_ONCE)
+            .map(async view => ({ ...view, reading: await readDataViewReading(view.artifactId, operation) })));
+        found.push(...opened.flatMap(({ reading, ...view }) => {
+            if (!reading) return [];
+            const { binding, ...place } = reading;
+            return [{ ...view, binding, place }];
+        }));
+    }
+    return found;
 }

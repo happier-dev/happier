@@ -4,6 +4,7 @@ import * as React from 'react';
 import type { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Platform } from 'react-native';
 
+import { BotForLaterInHead } from '@/components/sessions/bots/templates/BotForLaterInHead';
 import { SessionWorkUsedInHead } from '@/components/sessions/stayInCharge/SessionWorkUsedInHead';
 import { SessionHeaderActionMenu } from '@/components/sessions/actions/SessionHeaderActionMenu';
 import { resolvePluginSessionHeaderActionPresentations } from '@/components/sessions/actions/pluginHeaderActions';
@@ -130,6 +131,8 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     routeHydrationState?: SessionRouteHydrationState | null;
     blockedSurface?: SessionViewHeaderBlockedSurface | null;
     session: Session | null;
+    /** The viewer's Account is end-to-end encrypted, so a Session its Home can read is the exception to name. */
+    accountEncrypted?: boolean;
     managedWakeProjection?: ManagedWakeProjection | null;
     currentMachineId?: unknown;
     sessionId: string;
@@ -339,17 +342,18 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
             : cloudOffline ? cloud.paused(Boolean(session.latestTurnId && session.latestTurnStatus === 'in_progress'))
                 : undefined;
     // A Session its Home can read says so whole; the place and the run state give way to it.
-    const plainHomeState = session.runtimePlacement?.kind === 'home' && session.encryptionMode === 'plain'
+    const runsAtHome = session.runtimePlacement?.kind === 'home';
+    const plainState = session.encryptionMode === 'plain' && (runsAtHome || input.accountEncrypted)
         ? t('settingsAccount.notEndToEndEncrypted') : undefined;
-    const subtitleState = plainHomeState ?? runState;
-    const subtitle = (plainHomeState && runState ? [...placeParts, runState] : placeParts).join(' · ') || undefined;
+    const subtitleState = plainState ?? runState;
+    const subtitle = (plainState && runState ? [...placeParts, runState] : placeParts).join(' · ') || undefined;
     const subtitleEllipsizeMode = subtitle
         ? voiceConversation || cloudUi || bot ? 'tail' as const : input.workspaceSubtitleEllipsizeMode ?? 'head' as const
         : undefined;
     const liveStatusSource: SessionViewHeaderLiveStatusSource = { session, managedWakeProjection: input.managedWakeProjection };
     const agentId = readSessionPresentationAgentId(session);
     const flavor = agentId;
-    const resolvedStorageBadge = !plainHomeState && externalSessionIdentity.agentId !== null ? externalSessionIdentity.storageLabel : null;
+    const resolvedStorageBadge = !(plainState && runsAtHome) && externalSessionIdentity.agentId !== null ? externalSessionIdentity.storageLabel : null;
     const resolvedProviderBadge = externalSessionIdentity.identityLabel;
 
     if (input.blockedSurface === 'content_blocked') {
@@ -479,6 +483,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         agentId,
         rightElement: (
             <SessionHeaderActionsRow>
+                {bot ? <BotForLaterInHead sessionId={input.sessionId} serverId={session.serverId ?? null} onPress={openSessionInfo} /> : null}
                 <PendingNavigationPill address={normalizeSessionAddress(session.serverId, input.sessionId)} presentation="header" />
                 <SessionHeaderExternalAgentStatus
                     sessionId={input.sessionId}

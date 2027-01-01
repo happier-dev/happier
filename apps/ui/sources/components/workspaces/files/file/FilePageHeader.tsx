@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, StyleSheet as NativeStyleSheet, View } from 'react-native';
+import { Platform, StyleSheet as NativeStyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PluginUiHostedFileHeadV1, PluginUiHostedFileHeadPressV1 } from '@happier-dev/protocol/plugins/ui';
 
@@ -83,6 +83,8 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
     downloadBusy?: boolean;
     connectedEditors?: readonly FilePageConnectedEditorReview[];
     hostedHead?: HostedFileHeadControls;
+    /** Said under what takes the opened file away: Download, Save as Artifact, and Share on Android. */
+    takeAwayNote?: string;
 }> = {}): PageHeaderMenuAction[] {
     const background = extras.details?.background ?? null;
     const items = resolveFileMenuItems(context, surface).flatMap((item): PageHeaderMenuAction[] => {
@@ -94,7 +96,8 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
             category: item.group,
             ...(item.destructive ? { destructive: true } : {}),
             ...(item.id === 'wrap' && extras.wrapChecked !== undefined ? { checked: extras.wrapChecked } : {}),
-            ...(typeof item.state === 'object' ? { disabled: true, subtitle: item.state.disabledReason } : {}),
+            ...(typeof item.state === 'object' ? { disabled: true, subtitle: item.state.disabledReason }
+                : extras.takeAwayNote && ['download', 'shareFile', 'saveAsArtifact'].includes(item.id) ? { subtitle: extras.takeAwayNote } : {}),
             ...(item.id === 'download' && extras.downloadBusy ? { loading: true } : {}),
             ...(item.id === 'copyPath' && surface === 'page' && context.platform !== 'ios' && context.platform !== 'android'
                 ? { alternateTitle: t('files.pane.menu.copyAbsolutePath') } : {}),
@@ -521,9 +524,12 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
     const separated = meta.length > 0 || (breadcrumb !== null && !phoneBand);
     const savedInEditor = props.savedInEditorAt != null
         ? <FilePageAttributionFact agentName={null} requesterName={null} updatedAt={props.savedInEditorAt}
-            savedInEditor separated={separated} testID="file-page-connected-editor-saved" />
+            savedInEditor separated={separated && !phoneBand} testID="file-page-connected-editor-saved" />
         : null;
     const trailingSeparated = separated || savedInEditor !== null;
+    // A phone's one line has room for what happens in the file now, for what was just saved in it, or for where it lies.
+    const activityAlone = phoneBand && Boolean(props.activityFact);
+    const savedAlone = phoneBand && !activityAlone && savedInEditor !== null;
     const attribution = props.deletion ? <FilePageDeletionFact {...props.deletion} separated={trailingSeparated} />
         : props.writing ? <FilePageAttributionFact agentName={props.writing.agentName} requesterName={null} updatedAt={null}
             writing={props.writing} separated={trailingSeparated} />
@@ -536,17 +542,17 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
             <DetailsTabHeader
                 testID="file-details-header"
                 title={props.fileName ?? ''}
-                titleControl={hostedEditing && hosted.head.unsaved ? (title) => (
+                titleControl={hosted?.head.unsaved ? (title) => (
                     <>
                         {title}
                         <StatusPill testID="file-editor-status-pill" variant="neutral" hideDot label={t('files.editing.statusUnsaved')} />
                     </>
                 ) : undefined}
                 leading={props.fileName ? <FileIcon fileName={props.fileName} size={18} appearance="line" /> : undefined}
-                metaLeading={props.activityFact ? <>{breadcrumb}{props.activityFact}</> : breadcrumb ?? undefined}
-                metaLeadingText={breadcrumb && !props.activityFact ? readFilePageCrumbsText(props.filePath!, props.breadcrumbRoot) : undefined}
-                meta={meta}
-                metaTrailing={savedInEditor ? <>{savedInEditor}{attribution}</> : attribution}
+                metaLeading={activityAlone ? props.activityFact : savedAlone ? undefined : props.activityFact ? <>{breadcrumb}{props.activityFact}</> : breadcrumb ?? undefined}
+                metaLeadingText={breadcrumb && !props.activityFact && !savedAlone ? readFilePageCrumbsText(props.filePath!, props.breadcrumbRoot) : undefined}
+                meta={activityAlone || savedAlone ? undefined : meta}
+                metaTrailing={activityAlone ? undefined : savedAlone ? savedInEditor : savedInEditor ? <>{savedInEditor}{attribution}</> : attribution}
                 actions={bandControls}
                 actionsFit={hosted ? 'compact' : undefined}
                 buttons={buttons}
@@ -579,13 +585,14 @@ export function FilePageToolbar(props: Readonly<{
     /** The body under the bar is a picture or document (a PDF's white pages): the bar keeps its ink legible over it. */
     overPicture?: boolean;
     bottomInset: number;
+    onLayout?: (event: LayoutChangeEvent) => void;
 }>) {
     const showModes = props.modes.length > 1 && props.edit?.kind !== 'done' && props.edit?.kind !== 'save';
     // Under the phone's floating tab bar the toolbar floats just above it, never beneath it.
     const chromeClearance = useFloatingChromeClearance();
     if (!showModes && !props.find && !props.edit && !props.accessory) return null;
     return (
-        <View pointerEvents="box-none" style={[styles.toolbarHost, chromeClearance > 0 ? { bottom: chromeClearance } : null]}>
+        <View pointerEvents="box-none" onLayout={props.onLayout} style={[styles.toolbarHost, chromeClearance > 0 ? { bottom: chromeClearance } : null]}>
             <FloatingTabBarSurface testID="file-page-toolbar" bottomInset={chromeClearance > 0 ? 0 : props.bottomInset} stretch overPicture={props.overPicture}>
                 <View style={styles.toolbarRow}>
                     {showModes ? (

@@ -1,3 +1,5 @@
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { PluginError, type JsonValue, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, AdmittedTargetedOperationExecutionHandle, AdmittedTargetedOperationExecutionOptions, ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
@@ -63,6 +65,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     reviewedDatabaseLoginShare?: ReviewedDatabaseLoginShare;
     reviewedDatabaseReadOnlyShare?: ReviewedDatabaseReadOnlyShare;
     socialSchedulePress?: true;
+    presentDesignPicturePress?: true;
     connectedAccountPurposeBinding?: ConnectedAccountInvocationPurposeBinding;
     managedBootstrapCredential?: ManagedBootstrapCredentialInvocationBinding;
     occurrenceId: string;
@@ -70,7 +73,9 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     sourceCustody?: PluginSourceCustodyV1;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal: AbortSignal;
+    taskEditSettlementSignal?: AbortSignal;
     retireReadObservation?(): void;
+    onReadWatchResult?(failure: string | null): void;
     machine?: Readonly<{ machineId: string; serverId?: string | null }>;
     resolveMachine?(): Promise<Readonly<{ machineId: string; serverId?: string | null }> | undefined>;
     isMachineAvailable?(): boolean;
@@ -83,8 +88,11 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         sessionAddress?: ActionExecutionOptions['sessionAddress'];
         machineId?: ActionExecutionOptions['machineId'];
         artifactBinaryTransfer?: ActionExecutionOptions['artifactBinaryTransfer'];
+        captureSessionAutomaticFixRounds?: ActionExecutionOptions['captureSessionAutomaticFixRounds'];
         cloudSocialPost?: ActionExecutionOptions['cloudSocialPost'];
         machineAvailability?: ActionExecutionOptions['machineAvailability'];
+        admittedTaskStart?: ActionExecutionOptions['admittedTaskStart'];
+        sessionStartBaseProvenance?: ActionExecutionOptions['sessionStartBaseProvenance'];
         isCurrent(): boolean;
     }>): Promise<JsonValue>;
 }>): {
@@ -97,7 +105,8 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     const lifecycle = new AbortController();
     const invocation = mergeAbortSignals([input.signal, lifecycle.signal]);
     const availability = readPluginAccountAvailability(input.accountLifetime.scope);
-    const isCurrent = () => !invocation.signal.aborted && input.isCurrent() && input.accountLifetime.isCurrent();
+    const isOccurrenceCurrent = () => input.isCurrent() && input.accountLifetime.isCurrent();
+    const isCurrent = () => !invocation.signal.aborted && isOccurrenceCurrent();
     const assertCurrent = () => {
         if (!isCurrent()) throw new PluginError({ code: 'plugin_action_generation_retired' });
     };
@@ -151,6 +160,16 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     const execute: PluginAccountActionContext['services']['actions']['execute'] = (async (
         action: string | PluginContributionRef, value: JsonValue, options?: ActionExecutionOptions,
     ) => {
+        // Copy can settle a known outcome using the live Account scope after Stop.
+        const taskCopyEdit = action === INTERNAL_TASK_EDIT_ACTION_ID_V1 && input.signal.aborted
+            ? readRecord(readRecord(value).trackerCopy).kind : undefined;
+        const settlementSignal = options?.signal === undefined && (taskCopyEdit === 'refused' || taskCopyEdit === 'bind')
+            ? input.taskEditSettlementSignal : undefined;
+        if (settlementSignal) {
+            const isSettlementCurrent = () => !lifecycle.signal.aborted && !settlementSignal.aborted && isOccurrenceCurrent();
+            if (!isSettlementCurrent()) throw new PluginError({ code: 'plugin_action_generation_retired' });
+            return await input.execute(action, value, { signal: settlementSignal, isCurrent: isSettlementCurrent });
+        }
         assertCurrent();
         const sourceCancellation = new AbortController();
         const sourceRetirement = options?.sessionAddress === undefined ? undefined
@@ -158,9 +177,13 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         const cancellation = mergeAbortSignals([invocation.signal, options?.signal,
             ...(sourceRetirement ? [sourceCancellation.signal] : [])]);
         try { return await input.execute(action, value, { signal: cancellation.signal, isCurrent,
+            admittedTaskStart: options?.admittedTaskStart,
+            sessionStartBaseProvenance: options?.sessionStartBaseProvenance,
             machineAvailability: options?.machineAvailability,
             ...(options?.machineId === undefined ? {} : { machineId: options.machineId }),
             ...(options?.artifactBinaryTransfer ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
+            ...(options?.captureSessionAutomaticFixRounds
+                ? { captureSessionAutomaticFixRounds: options.captureSessionAutomaticFixRounds } : {}),
             ...(options?.cloudSocialPost ? { cloudSocialPost: options.cloudSocialPost } : {}),
             ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }) }); }
         finally { sourceRetirement?.dispose(); cancellation.dispose(); }
@@ -181,12 +204,13 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             const subscription = await observePluginSurfaceActionRead({
                 signal: cancellation.signal, isCurrent, invalidate,
                 ...(input.retireReadObservation ? { retire: input.retireReadObservation } : {}),
+                ...(input.onReadWatchResult ? { watchResult: input.onReadWatchResult } : {}),
                 async invoke(observation, signal) {
                     if (action === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
                         const source = HostedAnalyticsSourceAddressV1Schema.parse(value);
                         observation.accept({ dispose: observeHostedAnalyticsChanges({
                             ...source, lifetime: input.accountLifetime, signal,
-                        }, observation.invalidate) });
+                        }, observation.invalidate, observation.watchResult) });
                         return null;
                     }
                     return input.execute(action, value, {
@@ -435,7 +459,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         },
     };
     const services: PluginAccountActionContext['services'] = {
-        designBuilds: createPluginSurfaceDesignBuildsService(input.accountLifetime.scope, invocation.signal),
+        designBuilds: createPluginSurfaceDesignBuildsService(input.accountLifetime.scope, invocation.signal, input.presentDesignPicturePress),
         homeMedia: createHomeMediaService({
             surface: input.surface,
             readAskBeforeLoadingExternalGifs: () => readHeldAccountSettings(input.accountLifetime.scope)?.askBeforeLoadingExternalGifs,

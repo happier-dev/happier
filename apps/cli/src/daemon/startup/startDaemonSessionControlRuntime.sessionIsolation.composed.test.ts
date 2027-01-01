@@ -1,3 +1,4 @@
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import '../../../../ui/sources/dev/vitestSetup';
@@ -18,7 +19,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV1Schema, projectExternalActionPresetPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -62,6 +63,7 @@ import { executeExternalAction } from '../externalActions/executeExternalAction'
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import * as installationStore from '@/daemon/identity/store';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
@@ -465,7 +467,7 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
             resolveCurrentMachineExecutionOriginContext: resolveOrigin,
             resolveTarget: createDaemonExternalActionTargetResolver({ credentials: accountCredentials }),
             isAccountCurrent: async signal => (await fetchAccountProfile({ token, projection: 'self', signal })).id === 'account',
-            listAccountApiTokens: unavailable, externalActionMachinePublicKey: fixture.installation.publicKey,
+            listAccountApiTokens: unavailable, externalActionMachinePublicKey: readInstallationMlDsa65PublicKey(fixture.installation),
             verifyExternalExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
                 privateKey: fixture.installation!.privateKey, installationId: controller.installationId, serverHttpBaseUrl: serverUrl }),
         });

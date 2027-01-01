@@ -1,6 +1,6 @@
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { computeExternalActionRequestEnvelopeDigestV1, openExternalActionResponseV2, sealExternalActionRequestV2,
   type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -250,7 +250,7 @@ it('reads predecessor backups from both Accounts through Home while inventory us
     const target = { kind: 'machine', machineId: input.machineId } as const;
     vi.spyOn(await import('@/daemon/identity/store'), 'readOrCreateInstallationXWingSeed')
       .mockImplementation(readMachineSecretGrantTestSeedForIdentity);
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(18) };
     const binding = { serverIdentityId: input.serverId, accountId, authentication: principal.authentication,
       actionId: historyAction, requestId: 'reader-history', target } as const;

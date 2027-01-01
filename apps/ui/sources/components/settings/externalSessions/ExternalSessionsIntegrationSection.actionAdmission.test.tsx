@@ -8,6 +8,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { Modal } from '@/modal';
+import { Item } from '@/components/ui/lists/Item';
 
 const rpc = vi.hoisted(() => ({ installed: false, writes: 0, blockNextStatus: false,
     refuseUninstall: false,
@@ -21,7 +22,7 @@ vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 const nativeReview = vi.hoisted(() => ({ hold: false, answer: undefined as undefined | ((value: boolean) => void) }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: {
-    // Install shows its own preview; the other Actions show the shared review. Both ask here.
+    // Install's native hook preview is a plain confirmation.
     confirm: () => nativeReview.hold
         ? new Promise<boolean>(resolve => { nativeReview.answer = resolve; })
         : Promise.resolve(false),
@@ -130,6 +131,20 @@ describe('external hook Actions from the rendered integration controls', () => {
             v: 1, actions: { 'plugins.sessionHooks.install': { disabledSurfaces: ['ui'] } },
         } }) });
         const confirm = vi.spyOn(Modal, 'confirm');
+        const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+            queueMicrotask(() => config.onRequestClose?.());
+            return 'uninstall-review';
+        });
+        function expectUninstallReview(count: number) {
+            expect(show).toHaveBeenCalledTimes(count);
+            expect(show).toHaveBeenLastCalledWith(expect.objectContaining({
+                chrome: expect.objectContaining({ testID: 'actions.confirmation-review.modal' }),
+                props: expect.objectContaining({
+                    actionId: 'plugins.sessionHooks.uninstall',
+                    actionArgs: { agent, installationId: 'installation-one' },
+                }),
+            }));
+        }
         function Screen() {
             const controller = useExternalSessionsIntegrationController({ machineId: 'machine-one', serverId: account.scope.serverId,
                 projectionGeneration: 1, agent: { agent, agentTitle: 'Assistant' } });
@@ -143,14 +158,18 @@ describe('external hook Actions from the rendered integration controls', () => {
                 ? findMenuEntry(screen, 'uninstall')
                 : screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(suffix)
                     && typeof node.props.onValueChange === 'function')[0]?.props.onValueChange;
+            const row = () => screen.findAllByType(Item).find(node => typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('settings-external-sessions-integration-'));
             const click = async (suffix: string) => {
                 await vi.waitFor(() => expect(findControl(suffix)).toBeDefined());
-                await act(async () => { await findControl(suffix)!(true); });
+                await act(async () => { findControl(suffix)!(true); });
+                await vi.waitFor(() => expect(row()?.props.loading).toBe(false));
             };
             await click('-review_install');
             expect(rpc.installed).toBe(false);
             expect(rpc.writes).toBe(0);
             expect(confirm).not.toHaveBeenCalled();
+            expect(show).not.toHaveBeenCalled();
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1 },
             })); });
@@ -160,6 +179,7 @@ describe('external hook Actions from the rendered integration controls', () => {
             const reviewBody = confirm.mock.calls[0]?.[1];
             expect(reviewBody).toContain('/tmp/agent-settings.json');
             expect(reviewBody).toContain('happier hook');
+            expect(show).not.toHaveBeenCalled();
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
                 v: 1, approvalWaivedSurfaces: { 'plugins.sessionHooks.install': ['ui'] },
             } })); });
@@ -167,23 +187,27 @@ describe('external hook Actions from the rendered integration controls', () => {
             expect(rpc.installed).toBe(true);
             expect(rpc.writes).toBe(1);
             expect(confirm).toHaveBeenCalledTimes(1);
+            expect(show).not.toHaveBeenCalled();
             await click('-uninstall');
             expect(rpc.installed).toBe(true);
-            expect(confirm).toHaveBeenCalledTimes(2);
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expectUninstallReview(1);
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
                 v: 1, actions: { 'plugins.sessionHooks.uninstall': { approvalRequiredSurfaces: ['ui'] } },
             } })); });
             await click('-uninstall');
             expect(rpc.installed).toBe(true);
             expect(account.artifacts.list()).toHaveLength(0);
-            expect(confirm).toHaveBeenCalledTimes(3);
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expectUninstallReview(2);
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
                 v: 1, approvalWaivedSurfaces: { 'plugins.sessionHooks.uninstall': ['ui'] },
             } })); });
             await click('-uninstall');
             expect(rpc.installed).toBe(false);
             expect(rpc.writes).toBe(2);
-            expect(confirm).toHaveBeenCalledTimes(3);
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(show).toHaveBeenCalledTimes(2);
         } finally { standardCleanup(); await account.dispose(); }
     });
 

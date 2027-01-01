@@ -13,6 +13,7 @@ import { DaemonVoiceSpeechTranscribeUploadFinalizeResponseSchema, DaemonVoiceSpe
 import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
+import { adaptLocalDictationCapture } from './localDictationCapture.testkit';
 import { createVoiceCaptureAdmissionBinding } from '@/voice/runtime/input/VoiceCaptureAdmissionBinding';
 import { createVoiceCaptureAdmissionController } from '@/voice/runtime/input/VoiceCaptureAdmissionController';
 import { installVoiceWebRtcBrowserBoundary } from '@/dev/testkit/harness/voiceWebRtcHarness';
@@ -106,19 +107,29 @@ function createRealCaptureBoundary(input: Readonly<{
             createNativeFileRecording: () => createVoiceFileRecording(sdk),
             createRecorder: () => {
                 let uri: string | null = null;
+                let requestedStop = false;
                 return { get uri() { return uri; },
                     prepareToRecordAsync: async () => { preparing.resolve(); await input.prepare?.(); }, pause() {}, record() {},
-                    stop: async () => { uri = await finalizeRecording(); } };
+                    // Like the web recorder: teardown's second stop returns while the first still finalizes.
+                    stop: async () => {
+                        if (requestedStop) return;
+                        requestedStop = true;
+                        uri = await finalizeRecording();
+                    } };
             },
         }),
     });
     captures.push({ stopSession: real.stopSession, dispose: native.coordinator.dispose });
+    const capture = adaptLocalDictationCapture(real);
     return {
         coordinator: native.coordinator,
         emitSession: native.emitSession,
-        startCapture: vi.fn(real.startCapture),
-        stopCapture: vi.fn(real.stopCapture),
-        stopSession: vi.fn((...args: Parameters<typeof real.stopSession>) => { stopSessionEntered.resolve(); return real.stopSession(...args); }),
+        startCapture: vi.fn(capture.startCapture),
+        stopCapture: vi.fn(capture.stopCapture),
+        stopSession: vi.fn((...args: Parameters<typeof capture.stopSession>) => {
+            stopSessionEntered.resolve();
+            return capture.stopSession(...args);
+        }),
         preparing: preparing.promise, restoring: restoring.promise,
         stopCaptureEntered: stopCaptureEntered.promise, stopSessionEntered: stopSessionEntered.promise,
     };
@@ -361,17 +372,7 @@ describe('createVoiceDictationController', () => {
             },
         }, { createLiveMicSession: browser.createMicSession, createDeviceSttController });
         const controller = createVoiceDictationController({
-            captureOwner: {
-                startCapture: args => {
-                    if (args.provider === 'hosted') throw new Error('Expected local capture');
-                    return captureOwner.startCapture({ ...args, provider: args.provider });
-                },
-                stopCapture: args => {
-                    if (args.provider === 'hosted') throw new Error('Expected local capture');
-                    return captureOwner.stopCapture({ ...args, provider: args.provider });
-                },
-                stopSession: captureOwner.stopSession,
-            },
+            captureOwner: adaptLocalDictationCapture(captureOwner),
             ...TEST_RECORDED_AUDIO_BOUNDARY,
             getSettings: () => ({ voice: { dictation: { sttBinding: 'explicit', stt: { provider: 'device' } } } }),
             transcribeRecordedAudio: createTranscriptionProbe(),
@@ -1336,6 +1337,7 @@ describe('createVoiceDictationController', () => {
     it.each([
         ['provider_error', 'device_stt_unavailable', 'provider_unavailable'],
         ['provider_error', 'stt_language_unavailable', 'stt_language_unavailable'],
+        ['transport_disconnect', 'daemon_speech_relay_disconnected', 'transcription_transfer_failed'],
         ['mic_ended', 'web_mic_track_ended', 'mic_ended'],
         ['mic_permission_revoked', 'web_mic_track_ended', 'mic_permission_revoked'],
     ] as const)('projects %s from the capture owner separately from silent cancellation', async (kind, reason, expected) => {
@@ -1755,41 +1757,59 @@ describe('createVoiceDictationController', () => {
         expect(resolvedDaemonSpeechPack).toBe(getDefaultModelPackId('stt_sherpa', 'batch'));
     });
 
-    it('sends the same recording in English when Retry follows a change from Arabic', async () => {
-        resolveDaemonLanguage = true;
+    it('names a language the chosen model cannot recognise before the microphone opens, and starts once it can', async () => {
         let language = 'ar';
-        const packId = getDefaultModelPackId('stt_sherpa')!;
-        const captureOwner = createRealCaptureBoundary({ recordedUri: () => 'file:///arabic-retry.m4a' });
-        const transcribeRecordedAudio = createTranscriptionProbe();
+        const captureOwner = createRealCaptureBoundary();
         const controller = createVoiceDictationController({
             captureOwner,
             getSettings: () => ({ voice: { dictation: { sttBinding: 'explicit', language, stt: {
-                provider: 'local_neural', localNeural: { execution: 'daemon', assetId: packId },
+                provider: 'local_neural', localNeural: { execution: 'daemon', assetId: getDefaultModelPackId('stt_sherpa', 'batch') },
+            } } } }),
+            ...TEST_RECORDED_AUDIO_BOUNDARY,
+            transcribeRecordedAudio: createTranscriptionProbe(),
+        });
+        expect(await controller.toggle('session-1')).toEqual({ kind: 'cancelled' });
+        expect(captureOwner.startCapture).not.toHaveBeenCalled();
+        const { failure } = controller.getSnapshot();
+        expect(failure).toMatchObject({ reason: 'stt_language_unavailable' });
+        // Nothing was recorded, so there is nothing to retry or discard.
+        expect(failure).not.toHaveProperty('canRetry');
+        const { presentVoiceDictationFailure, voiceDictationFailureNeedsSetup } = await import('./voiceDictationErrorCopy');
+        expect(presentVoiceDictationFailure(failure!)).toMatch(/^Parakeet v3 doesn’t recognise Arabic\b.* Choose another language or another service\.$/);
+        expect(voiceDictationFailureNeedsSetup(failure!.reason)).toBe(true);
+
+        language = 'en';
+        expect(await controller.toggle('session-1')).toEqual({ kind: 'started' });
+        await controller.cancel('session-1');
+    });
+
+    it('sends the same recording in the language chosen before Retry', async () => {
+        const assetId = getDefaultModelPackId('stt_sherpa', 'batch')!;
+        unavailableSpeechPackId = assetId;
+        let language = 'en';
+        const captureOwner = createRealCaptureBoundary({ recordedUri: () => 'file:///language-retry.m4a' });
+        const transcribeRecordedAudio = createTranscriptionProbe(async () => 'recovered from the same recording');
+        const controller = createVoiceDictationController({
+            captureOwner,
+            getSettings: () => ({ voice: { dictation: { sttBinding: 'explicit', language, stt: {
+                provider: 'local_neural', localNeural: { execution: 'daemon', assetId },
             } } } }),
             ...TEST_RECORDED_AUDIO_BOUNDARY,
             transcribeRecordedAudio,
         });
         expect(await controller.toggle('session-1')).toEqual({ kind: 'started' });
         expect(await controller.toggle('session-1')).toEqual({ kind: 'cancelled' });
-        const failure = controller.getSnapshot().failure;
-        expect(failure).toMatchObject({ reason: 'stt_language_unavailable', canRetry: true });
-        const { resolveVoiceDictationFailureTranslationKey, voiceDictationFailureNeedsSetup } = await import('./voiceDictationErrorCopy');
-        const { t } = await import('@/text');
-        expect(t(resolveVoiceDictationFailureTranslationKey(failure!.reason))).toBe(
-            'No speech model understands this language yet. Choose another language or another service.');
-        expect(voiceDictationFailureNeedsSetup(failure!.reason)).toBe(true);
+        expect(controller.getSnapshot().failure).toMatchObject({ reason: 'transcription_model_not_installed', canRetry: true });
 
-        language = 'en';
+        unavailableSpeechPackId = null;
+        language = 'fr';
         const outcome = await controller.retry('session-1');
         expect(captureOwner.startCapture).toHaveBeenCalledOnce();
         expect(transcribeRecordedAudio.mock.calls.map(([request]) => request.uri))
-            .toEqual(['file:///arabic-retry.m4a', 'file:///arabic-retry.m4a']);
-        const chunks = network.requests.filter(request => request.method.endsWith('upload.chunk')).map(request => request.payload);
-        expect(chunks).toHaveLength(2);
-        expect(chunks[1]).toEqual(chunks[0]);
+            .toEqual(['file:///language-retry.m4a', 'file:///language-retry.m4a']);
         const requestedLanguages = network.requests.filter(request => request.method.endsWith('stt.transcribe'))
             .map(request => (request.payload as { language: string }).language);
-        expect.soft(requestedLanguages).toEqual(['ar', 'en']);
+        expect.soft(requestedLanguages).toEqual(['en', 'fr']);
         expect(outcome).toEqual({ kind: 'completed', text: 'recovered from the same recording' });
     });
 

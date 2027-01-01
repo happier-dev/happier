@@ -1,12 +1,12 @@
-import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, type WorkflowActionIdV1 } from '../actionIds.js';
+import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1, type WorkflowActionIdV1 } from '../actionIds.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 
 type WorkflowInputHints = NonNullable<PreNormalizedActionSpec['inputHints']>;
 type Field = WorkflowInputHints['fields'][number];
 
-export const WORKFLOW_AUTOMATION_REMOVAL_WARNING: string = 'Past runs stay for 30 days or forever according to your history setting, unless your Home has a shorter limit.';
-export const WORKFLOW_MAY_STILL_START_REMOVAL_WARNING = `This Home won’t start this workflow after you delete it. The service that would run it can’t be told, because this device can’t open the workflow any more. ${WORKFLOW_AUTOMATION_REMOVAL_WARNING}`;
+import { WORKFLOW_AUTOMATION_REMOVAL_WARNING } from '../../workflows/workflowCopyV1.js';
+export { WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from '../../workflows/workflowCopyV1.js';
 
 const runRevision = {
   path: 'expectedRevision', title: 'Observed Run revision', widget: 'number', required: true,
@@ -51,9 +51,16 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
   'workflow.validate': [{ ...definition, required: false }, repositoryWorkflow, { path: 'inputs', title: 'Declared Workflow inputs', widget: 'json',
     description: 'Values keyed by declared input names; validation does not save a definition or start a Run.' }],
   'workflow.activity.list': RUN_FILTER_FIELDS,
+  [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: [
+    { path: 'recipientSessionId', title: 'Recipient Session', widget: 'text', required: true,
+      description: 'The Session that receives the result' },
+    { path: 'expectedRecipientSessionId', title: 'Current recipient Session', widget: 'text', required: true,
+      description: 'The Session that receives it now. At first that is the Session that started the Workflow.' },
+  ],
   'workflow.run.list': [
     { path: 'sourceArtifactId', title: 'Saved definition source', widget: 'text', description: 'Filter by the accepted saved definition identity; use workflow.definition.list to discover it.' },
     { path: 'targetSessionId', title: 'Destination Session', widget: 'text', description: 'Filter Runs that write into this Session; this does not change their execution placement.' },
+    { path: 'repositoryWorkflows', title: 'Repository Workflow sources', widget: 'json', description: 'Filter membership history by repository project, branch and Workflow file.' },
     ...RUN_FILTER_FIELDS,
   ],
   'workflow.run.summaries': [

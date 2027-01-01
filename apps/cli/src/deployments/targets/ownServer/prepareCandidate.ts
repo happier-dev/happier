@@ -21,6 +21,7 @@ export async function prepareOwnServerDeploymentCandidate(input: Readonly<{
     sourceIntent?: DeploymentSourceIntentV1;
     services?: string[];
     sha?: string;
+    retainedFolderReceipt?: import('./ownServerDeploymentTarget').OwnServerDeploymentReceipt;
     onFailure?: DeploymentOwnServerContentV1['onFailure'];
     stageContent(sourceIntent: DeploymentSourceIntentV1, sourceRepository?: DeploymentOwnServerContentV1['sourceRepository']): Promise<string>;
     runtime: OwnServerDeploymentRuntime; context: ActionExecutorContext;
@@ -37,7 +38,7 @@ export async function prepareOwnServerDeploymentCandidate(input: Readonly<{
     if (!input.runtime.acquireCandidate) return refuse('unsupported');
     const runtime = await input.runtime.acquireCandidate({ environmentId: environment.environment.id, targetLinkId: input.targetLinkId,
         ...(input.sourceIntent ? { sourceIntent: input.sourceIntent } : {}), ...(input.sha ? { sha: input.sha } : {}),
-        stageContent: input.stageContent, context: input.context, readReferenceEnvironment: input.readReferenceEnvironment,
+        retainedFolderReceipt: input.retainedFolderReceipt, stageContent: input.stageContent, context: input.context, readReferenceEnvironment: input.readReferenceEnvironment,
         readPreviewDomain: input.readPreviewDomain }, environment);
     try {
         const port = createDeploymentSourceMaterializationPort({ admit: async () => ({ ...runtime.source,
@@ -66,7 +67,10 @@ export async function prepareOwnServerDeploymentCandidate(input: Readonly<{
             try {
                 const { images } = await project.prepareImages({ planOnly: true, signal });
                 await runtime.assertCurrent();
+                const folderSnapshot = intent.kind === 'folder' && link.machines.some(machine => machine !== input.machineId)
+                    ? await runtime.publishFolderSnapshot?.(source) : undefined;
                 return DeploymentOwnServerContentV1Schema.parse({ sourceIntent: intent, machines: link.machines,
+                    ...(folderSnapshot ? { folderSnapshot } : {}),
                     ...(input.context.invocationServices?.deploymentPreviewDomain
                         ? { previewDomain: input.context.invocationServices.deploymentPreviewDomain } : {}),
                     ...(input.context.invocationServices?.deploymentDomainUrlFacts

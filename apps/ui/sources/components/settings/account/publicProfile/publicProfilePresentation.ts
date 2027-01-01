@@ -4,7 +4,9 @@ import type { HappierPublicProfileLabels, HappierPublicProfileUsageHost } from '
 import { useUnistyles } from 'react-native-unistyles';
 import { readPublicProfileAgentPopulation, type PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
 import type { PublicProfileContextV1 } from '@happier-dev/protocol/account/publicProfilePublication';
+import { readBuiltinPublicPresentationInstanceV1 } from '@happier-dev/protocol/widgets/builtinWidgetDescriptorV1';
 
+import { describeBuiltinWidgetInstance, readWidgetDescriptor, resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { usagePublicChartLabels } from '@/components/settings/usage/widgets/usageChartLabels';
 import { createUsageAgentSeriesColor } from '@/components/settings/usage/usageAccent';
 import { useUsageChartHost } from '@/components/settings/usage/widgets/usageChartHost';
@@ -36,6 +38,13 @@ export function publicProfilePageLabels(context: PublicProfileContextV1, snapsho
     periodTitle: formatUsageCalendarPeriod({ relative: chosenPeriod }),
     periodDetail: snapshot && period ? t('publicIdentity.page.periodDetail', { range: formatUsageCalendarPeriod(period),
       synced: formatRelativeTime(snapshot.computedAtMs) }) : pendingLine ?? '',
+    // The name Edit's own frame gives the same widget.
+    blockTitle: ({ title, presentation }) => {
+      if (presentation.kind === 'declarative') return title;
+      const instance = { ...readBuiltinPublicPresentationInstanceV1(presentation), displayName: title };
+      const candidate = readWidgetDescriptor(null, instance.definition);
+      return resolveWidgetInstanceTitle(instance, candidate && describeBuiltinWidgetInstance(candidate, instance));
+    },
     emptyLayout: t('publicIdentity.page.empty'), footerNote: t('publicIdentity.page.footerNote'), report: t('publicIdentity.page.report'),
     madeWith: t('publicIdentity.page.madeWith'), inert: { success: t('publicIdentity.page.success'), warning: t('publicIdentity.page.warning'),
       error: t('publicIdentity.page.error'), incomplete: t('publicIdentity.page.incomplete') },

@@ -1,4 +1,7 @@
+import type { SessionTurnHelpersOutV1 } from '@happier-dev/protocol';
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { isAxiosError } from 'axios';
 import { readSessionAccessGrants } from '@/api/sessionAccessGrantEnvelopeHost';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/control/sessionLifecycleStateReason';
@@ -16,7 +19,7 @@ import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/rol
 import { SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { SessionRoleConfigurationV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
-import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
+import { createDiscussionActionDeps, type SignedSessionDiscussions } from '@/discussions/discussionActionDeps';
 import { materializeDiscussionInputAttachments, DiscussionAttachmentPreparationError,
     type DiscussionAttachmentDispatchInput, type DiscussionAttachmentDispatchResult } from '@/discussions/materializeDiscussionInputAttachments';
 import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
@@ -25,7 +28,6 @@ import { resolveSessionTransportContext } from '@/session/services/resolveSessio
 import { readProtectedSessionDataKeyScope } from '../client/openSessionDataEncryptionKey';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveUsageLimitRecoveryEnabled } from '@/features/usageLimitRecoveryFeatureGate';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSessionTurnBeginPublication } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import { SessionTurnPublicationRejectedError } from './client/transport/mutations/deliverSessionTurnMutation';
 import { logger } from '@/ui/logger'
@@ -42,13 +44,13 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { deriveSessionGitIdentityKeyV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { createSessionRpcAuthorization } from './client/sessionRpcAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readLastStoredOtherSender, readLastStoredTypedSender, readRelayedSender, readTypedSender, readWhetherOthersWrote } from '@/session/services/transcript/typedSender';
+import { isPersonStopTranscriptEvent, readLastStoredOtherSender, readLastStoredTypedSender, readWhetherPersonStoppedSinceInput, readRelayedSender, readTypedSender, readWhetherOthersWrote } from '@/session/services/transcript/typedSender';
 import { readActiveForegroundAgentRequests, readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 import type { SessionPersonalFollowCommit, SessionProviderInputConsumer } from './sessionClientPort';
 import type { CommittedTranscriptOriginal } from './transcriptPort';
 import { captureSessionFollowRuleSourceEvidence, captureSemanticSessionFollowRuleSourceEvidence, readSessionFollowSemanticSourceEvent } from '@/agent/runtime/session/follow/sessionFollowRuleSourceEvidence';
-import { completeSessionGoalByPersonV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { completeSessionGoalByPersonV1, completeSessionGoalWithReviewsV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { hasEffectiveSessionGoalChange } from '@/session/goalControls/commitGoalFollowOccurrence';
 import { projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -81,7 +83,7 @@ import { Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, Metadata, ServerToClientEvents, Session, Update, UserMessage } from '../types'
 import { keepSessionStartLimits } from './keepSessionStartLimits';
 import type { OwnConversationAddress } from './readOutsideConversation';
-import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
+import { readReplaySeedV1FromMetadata, type ReplaySeedV1 } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import { PENDING_INPUT_PROTOCOL_VERSION_V6 } from '@happier-dev/protocol/clientCompatibility/primitives';
@@ -98,7 +100,8 @@ import { createSessionTranscriptStoredContentUnavailableError } from './sessionT
 import { TranscriptOpenedAgentStateV1Schema, TranscriptOpenedSharedMetadataV1Schema } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
 import { SessionSharedAgentPresentationV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataPresentationSchemasV1';
-import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { projectSessionSharedMetadataV1, readSessionOwnLeveledSettingV1, readSessionStartLeveledSettingV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { TranscriptOpenedSharedMetadataV1 } from '@happier-dev/protocol';
 import { isExecutionRunActive, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
@@ -123,6 +126,7 @@ import type { ACPMessageData, ACPProvider, SessionEventMessage } from './session
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { commitConnectedServiceAccountSwitchSessionEvent } from '@/daemon/connectedServices/runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
+import { shouldRepeatHomeExchange } from '@/api/client/classifyServerEndpointError';
 import {
     DEFAULT_MANAGED_CONNECTION_POLICY,
     readManagedConnectionFailureError,
@@ -143,7 +147,7 @@ import { observeSessionFollowHumanInputCommit, prepareSessionFollowHumanInputMet
 import type { SendAgentSessionMediaCommittedRequest } from './client/transcript/sessionMediaBridge';
 import type { SessionStructuredInputAdmissionPolicyV1 } from '@/session/services/admitSessionStructuredInputV1';
 import type { EphemeralSendOutcome } from './client/transcript/ephemeralSendOutcome';
-import type { CommittedTranscriptMessageOptions, CommittedTranscriptUserMessageOptions } from './transcriptPort';
+import { SessionTranscriptBirthUncommittedError, type CommittedTranscriptMessageOptions, type CommittedTranscriptUserMessageOptions } from './transcriptPort';
 import type { TurnAssistantTextSnapshotStore } from './turns/assistantTextSnapshot';
 import { createTurnAssistantTextSnapshotStore } from './turns/assistantTextSnapshotStore';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -230,7 +234,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { readCommittedLaunchOwnerProof } from '@/agent/runtime/sessionAttachPayload';
 import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
-import { registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
+import { registerLocalSessionRpcTarget, type SessionHostStopOptions } from '@/session/transport/rpc/localSessionRpcChannel';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { hasStoredSessionCredentialProvenance, readPublishedDaemonProcessBirth } from '@/persistence';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
@@ -269,10 +273,23 @@ import {
     notifyComposerAttachmentsAfterMessageAccepted,
     type ComposerAttachmentMessageAcceptedNotifier,
 } from '@/session/composer/notifyComposerAttachmentsAfterMessageAccepted';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { isProjectSourceAccountChangeEntityIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
-import { projectStoredAccountLeveledSettingsV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import {
+    createLeveledSettingStartErrorV1, readLeveledSettingStartValueV1,
+    projectUsageLimitRecoveryAdmissionV1, resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1,
+    type ManagedSessionDefaultsContext, type UsageLimitRecoveryAdmissionV1,
+} from '@happier-dev/protocol/teams/managedDefaults';
+import {
+    LEVELED_SETTINGS_V1, projectStoredAccountLeveledSettingsV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID,
+    type LeveledSettingChoicesV1, type LeveledSettingIdV1, type LeveledSettingValueV1,
+} from '@happier-dev/protocol/teams/leveledSettingsV1';
+import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
+import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/continuationLocalId';
+import { matchesSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions/references';
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -331,18 +348,22 @@ import { holdSessionNotificationFacts, isNotificationFactsAccountWake,
     type SessionNotificationFactsHold } from '@/notifications/activity/heldSessionNotificationFacts';
 import {
     fetchSessionByIdCompat,
+    type RawSessionRecord,
     fetchSessionTurnsProjection,
     publishSessionRouteModelTransitionDivider,
     readSessionManagerPolicy,
 } from '@/session/transport/http/sessionsHttp';
 import { buildSessionAgentTransitionDividerPayload } from '@/session/agentTransition/sessionAgentTransitionCutoverPayload';
-import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
-import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type {
+    SessionAgentTransitionDividerV1,
+    SessionRouteModelTransitionDividerV2,
+} from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority, type SessionInputWorkflowRunReturnV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveSessionInputActionRequestAttributionV1, isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema,
     SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, SessionMessageReplySourceTurnReleaseV1Schema,
     SessionMessageReplySourceTurnReleaseResultV1Schema,
-    SessionMessageReplyMutationResultV1Schema, SessionMessageExplicitReplyV1Schema, deriveSessionMessageReplyAnswerLocalIdV1,
+    SessionMessageReplyMutationResultV1Reader, SessionMessageExplicitReplyV1Schema, deriveSessionMessageReplyAnswerLocalIdV1,
     type SessionMessageReplyOperationV1, type SessionMessageExplicitReplyV1, type SessionMessageReplyMutationResultV1,
     type SessionMessageReplyOutcomeV1, type SessionMessageReplySourceTurnReleaseResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { readSessionMessageReply, readSessionMessageReplyCapability } from '@/session/services/sessionMessageReply';
@@ -377,6 +398,7 @@ import {
     resolveAcceptedPendingExecutionRunDelivery,
     type PendingQueueV2DeliveryStatusEntry,
 } from './pendingQueueV2Transport';
+import type { MachinePendingEnqueueTransport } from '@/api/machine/enqueueSessionPendingByMachine';
 import { isPreDispatchInputRejectionCodeV1, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { SessionProviderInputConsumerSession } from '@/agent/runtime/session/input/_types';
@@ -395,6 +417,17 @@ import { projectUsageSessionMessageTimingV1, type UsageTimingBoundsV1 } from '@h
 import {
     type PendingQueueRuntimeActivityProjection,
 } from '@/agent/runtime/session/input/pendingQueueDrainPolicy';
+
+const sessionMessageAnswer = answerReader(SessionMessageV1Schema);
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
+const sessionPublisherAuthorityAnswer = answerReader(SessionPublisherAuthorityCheckAckSchema);
+const sessionRuntimeActivityCloseAnswer = answerReader(SessionRuntimeActivityCloseAckSchema);
+const sessionMessageReplySourceTurnReleaseAnswer = answerReader(SessionMessageReplySourceTurnReleaseResultV1Schema);
+const sessionFollowObservePendingAnswer = answerReader(SessionFollowObservePendingResponseV1Schema);
+const sessionFollowAcknowledgeAnswer = answerReader(SessionFollowAcknowledgeResponseV1Schema);
+const accountVoiceFollowObservePendingAnswer = answerReader(AccountVoiceFollowObservePendingResponseV1Schema);
+const accountVoiceFollowAcknowledgeAnswer = answerReader(AccountVoiceFollowAcknowledgeResponseV1Schema);
+const discussionAgentPublisherAnswer = answerReader(DiscussionAgentPublisherResponseV1Schema);
 
 const SESSION_CLIENT_TOOL_CALL_CACHE_MAX_ENTRIES = 1_000;
 const SESSION_CLIENT_TRANSCRIPT_OBSERVATION_LOCAL_ID_MAX_ENTRIES = 1_000;
@@ -451,7 +484,7 @@ export type ExecutionRunPendingInputPort = SessionProviderInputConsumerSession &
     runPendingInputWithAdmission: <T>(signal: AbortSignal, operation: () => Promise<T>, canContinueWhilePaused?: () => boolean) => Promise<T | undefined>;
     /** Lets go of a claimed message the Agent never got. The Home hands it to this Run's next binding first. */
     releaseUndeliveredInput: (localId: string) => void;
-    returnInputForPreparation: (localId: string, claimUpdatedAt: number, signal: AbortSignal) => Promise<void>;
+    returnInputForPreparation: NonNullable<SessionProviderInputConsumerSession['returnInputForPreparation']>;
     dispose: () => void;
 }>;
 
@@ -638,6 +671,8 @@ export type ApiSessionClientOptions = Readonly<{
     runtimePrincipalCredentials?: StoredCredentials;
     /** The person of a start on somebody else's computer whose Agent runs as this process's own user: this Session takes their files itself. */
     startAttachmentRequester?: import('@/rpc/handlers/fileSystem/sessionAttachmentIntake').SessionAttachmentRequester;
+    /** This Session came to another person's computer without its person's sign-in. It reaches Discussions as itself. */
+    signedSession?: SignedSessionDiscussions;
     /** Account already admitted for this Session client’s exact credential and Home. */
     authenticatedAccountId?: string;
     initialProtectedSessionSettings?: ProtectedSessionLiveSettings;
@@ -667,9 +702,9 @@ export type ApiSessionClientOptions = Readonly<{
     getSimulatorPreviewRoutes?: (() => SimulatorPreviewRoutes | null) | null;
     getPeerMediationObservabilityRuntimeActionContext?: (() => DaemonPeerMediationObservabilityRuntimeActionContext | null) | null;
     getServerFeaturesSnapshot?: (() => CliServerFeaturesSnapshot | undefined) | null;
-    /** C3's captured-Account settings reader: undefined inherits; null is unavailable. */
-    autonomousCheckInManagedDefaults?: ManagedSessionDefaultsContext | Promise<ManagedSessionDefaultsContext | null>;
+    /** What this Session's Project, Team and Home choose, read when something needs it. */
     readManagedDefaults?: () => Promise<ManagedSessionDefaultsContext | undefined>;
+    /** `undefined`: the Discussion has no choice of its own; `null`: it can't be read. */
     readDiscussionAutonomousCheckIn?: (origin: DiscussionAddressV1) => Promise<Readonly<{ afterTurns: number | null }> | undefined | null>;
     createCapabilitiesApiClient?: NonNullable<
         Parameters<typeof registerSessionClientRuntimeHandlers>[0]
@@ -681,9 +716,7 @@ export type ApiSessionClientOptions = Readonly<{
     /** Pending custody can settle before native Agent startup completes. */
     pendingMessageComposerAdmissionControls?: Pick<SessionRuntimeControls,
         'acceptPendingMessageComposerAdmission'>;
-    machineAdmissionTransport?: NonNullable<
-        Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']
-    >;
+    machineAdmissionTransport?: MachinePendingEnqueueTransport;
     localMachineId?: string | null;
     initialRegisteredSessionStateFieldMutations?: readonly RegisteredSessionStateFieldMutationV1[];
     durableMutationDeliveryInitiallyActive?: boolean;
@@ -710,7 +743,12 @@ export class ApiSessionClient extends EventEmitter {
     private readonly currentStorageState: Session['currentStorageState'];
     private transcriptKeptOutsideHome: boolean;
     private ownConversationAddress: OwnConversationAddress | null = null;
+    private observedQuestionManagerSessionId: string | null;
     private rolePromptOrganization: Pick<import('@happier-dev/protocol').V2SessionByIdResponse['session'], 'manager' | 'origin'>;
+    private admittedUsageLimitChoice?: Readonly<{
+        localId?: string;
+        preference?: UsageLimitRecoveryAdmissionV1;
+    }>;
     private hostCurrentTurnFacts: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1;
         beginEnqueued?: Promise<void> }> | null = null;
     /** Describes the current turn's own answer. Kept past the turn's end: its last answer row can follow. */
@@ -727,12 +765,14 @@ export class ApiSessionClient extends EventEmitter {
     private readonly metadataAuthorityKind: SessionMetadataAuthority['kind'];
     private readonly runtimePrincipalAccountId: string | null;
     private readonly ownerCredentials: StoredCredentials | null;
-    private readonly autonomousCheckInManagedDefaults: ApiSessionClientOptions['autonomousCheckInManagedDefaults'];
+    private autonomousCheckInDefaults: Promise<ManagedSessionDefaultsContext | null | undefined> | undefined;
     private readonly readManagedDefaults: ApiSessionClientOptions['readManagedDefaults'];
     private readonly readDiscussionAutonomousCheckIn: ApiSessionClientOptions['readDiscussionAutonomousCheckIn'];
     private readonly transport: SessionClientTransport;
     private readonly serverBinding: SessionClientServerBinding;
     private readonly machineAdmissionTransport: ApiSessionClientOptions['machineAdmissionTransport'];
+    private readonly signedSession: SignedSessionDiscussions | undefined;
+    private signedSessionAnswers: Promise<Readonly<{ observe: (input: DiscussionAttachmentDispatchInput) => void; settle: () => Promise<void> }>> | undefined;
     private readonly runtimePrincipalCredentials: ApiSessionClientOptions['runtimePrincipalCredentials'];
     private readonly localMachineId: ApiSessionClientOptions['localMachineId'];
     private readonly sessionBirth: ApiSessionClientOptions['sessionBirth'];
@@ -807,8 +847,7 @@ export class ApiSessionClient extends EventEmitter {
     private presenceStopped = false;
     private closed = false;
     /** Why the daemon is about to stop this runner, as it said just before its signal. */
-    private stopReason: SessionLifecycleStateReason | null = null;
-    private stoppedByPerson = false;
+    private localStop: SessionHostStopOptions = {};
     private localSessionRpcRetirement: Promise<(() => Promise<void>) | null> | null = null;
     /** Secrets the daemon served this Session's Agent (request-auth), held until the Session closes. */
     private readonly servedSecretReleases: Array<() => void> = [];
@@ -866,7 +905,9 @@ export class ApiSessionClient extends EventEmitter {
     private executionRunWorkerUpdateSource: Pick<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge,
         'takeWorkerUpdate' | 'waitForWorkerUpdateChange' | 'prepareWorkerUpdates' | 'setWorkerUpdatePublisher'>
         & Partial<Pick<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge,
-            'restoreRetainedRunWaits' | 'countWorkingDirectExecutionRuns'>> | null = null;
+            'restoreRetainedRunWaits' | 'deliverWorkflowRunReturn' | 'countWorkingDirectExecutionRuns' | 'readHelpersOut'
+            | 'observeSessionReplyWait' | 'stopSessionReplyWaits'
+            | 'captureExclusivelyWaitedRuns'>> | null = null;
     private readonly pendingRequestSettlementAdmissions = new Set<Promise<void>>();
     private readonly pendingSessionTurnMutationUpdates = new Set<Promise<void>>();
     private lastFinishedTurnId: string | null = null;
@@ -1111,7 +1152,7 @@ export class ApiSessionClient extends EventEmitter {
                         const lookup = await this.readCommittedTranscriptMessageByLocalId(source.sourceInputId,
                             { signal: this.terminalPendingSettlementOperationAbortController.signal });
                         if (lookup.type !== 'found') throw new Error('Question original input custody unavailable');
-                        original = SessionMessageV1Schema.parse(lookup.message);
+                        original = sessionMessageAnswer.parse(lookup.message);
                     } else {
                         const projection = await this.readSessionTurnsProjection();
                         const turn = projection?.turns.find(candidate => candidate.turnId === source.sourceTurnId);
@@ -1125,7 +1166,7 @@ export class ApiSessionClient extends EventEmitter {
                         const page = await fetchEncryptedTranscriptMessagesPage({ token: this.token, sessionId: this.sessionId,
                             scope: 'all', afterSeq: seq - 1, limit: 1,
                             signal: this.terminalPendingSettlementOperationAbortController.signal });
-                        const parsed = SessionMessageV1Schema.safeParse(page.messages.find(row => row.seq === seq));
+                        const parsed = sessionMessageAnswer.safeParse(page.messages.find(row => row.seq === seq));
                         if (!parsed.success) throw new Error('Question original input custody unavailable');
                         original = parsed.data;
                     }
@@ -1529,6 +1570,7 @@ export class ApiSessionClient extends EventEmitter {
 	    constructor(token: string, session: Session, options: ApiSessionClientOptions) {
 	        super()
 	        this.token = token;
+            this.signedSession = options.signedSession;
 	        this.transport = options.transport;
             this.releaseSignIn = options.transport.holdSignIn?.() ?? null;
             this.machineAdmissionTransport = options.machineAdmissionTransport;
@@ -1558,6 +1600,7 @@ export class ApiSessionClient extends EventEmitter {
                 token, serverHttpBaseUrl: this.serverBinding.serverUrl, sessionId: this.sessionId,
             });
             this.acceptedTeamCredentialBindingSnapshot = session.acceptedTeamCredentialBinding;
+            this.observedQuestionManagerSessionId = readSessionManagerSessionIdV1(session);
             this.rolePromptOrganization = {
                 ...(session.manager ? { manager: session.manager } : {}),
                 ...(session.origin ? { origin: session.origin } : {}),
@@ -1583,7 +1626,6 @@ export class ApiSessionClient extends EventEmitter {
             this.readInjectedOwnerCredentials = metadataAuthority.kind === 'owner'
                 ? metadataAuthority.readCurrentCredentials ?? null
                 : null;
-            this.autonomousCheckInManagedDefaults = options.autonomousCheckInManagedDefaults;
             this.readManagedDefaults = options.readManagedDefaults;
             this.readDiscussionAutonomousCheckIn = options.readDiscussionAutonomousCheckIn;
             this.getAccountEncryptionCurrentness = options.getAccountEncryptionCurrentness
@@ -1792,6 +1834,7 @@ export class ApiSessionClient extends EventEmitter {
                 };
                 return adaptDurableMutationSocket(this.socket, mutation => {
                     this.materializationRuntime.observeAppliedLocalTerminal(mutation.mutationId, isCurrentReceipt);
+                    void this.signedSessionAnswers?.then(answers => answers.settle());
                 });
             },
             onTranscriptMessageDeliveryAttempt: (mutation) => {
@@ -2283,6 +2326,14 @@ export class ApiSessionClient extends EventEmitter {
             isSignalReady: () => this.isDaemonPluginCatalogSignalReady(),
             getLifetimeSignal: () => this.terminalPendingSettlementOperationAbortController.signal,
         }).read;
+        const readSessionAccountSettings = () => {
+            const admitted = options.actionsSettingsProvider?.getAccountSettings;
+            if (admitted) return admitted();
+            const credentials = this.runtimePrincipalCredentials ?? this.ownerCredentials;
+            if (!credentials) return null;
+            const snapshot = getActiveAccountSettingsSnapshot();
+            return snapshot?.scopeKey === resolveAccountSettingsScopeKey(credentials) ? snapshot.settings : null;
+        };
         this.usageLimitRecoveryRuntime = createSessionUsageLimitRecoveryRuntime({
             sessionId: this.sessionId,
             currentMachineId: options.localMachineId ?? null,
@@ -2306,10 +2357,7 @@ export class ApiSessionClient extends EventEmitter {
             }),
             getAccountSettings: () => this.runSessionRequest(() => {
                 if (!this.hasOwnerMetadataAuthority()) return null;
-                const admitted = options.actionsSettingsProvider?.getAccountSettings;
-                if (admitted) return admitted();
-                const snapshot = getActiveAccountSettingsSnapshot();
-                return snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(this.token) ? snapshot.settings : null;
+                return readSessionAccountSettings();
             }),
             isFeatureEnabled: () => resolveUsageLimitRecoveryEnabled({ serverUrl: this.transport.serverUrl }),
             daemonOwner: {
@@ -2450,7 +2498,7 @@ export class ApiSessionClient extends EventEmitter {
             ...(this.metadataAuthorityKind === 'owner' ? {
                 readContentContext: () => this.closed ? null : this.getStoredContentEncryptionContext(),
             } : {}),
-            keepStopReason: (reason, stoppedByPerson) => { this.stopReason = reason; this.stoppedByPerson = stoppedByPerson; },
+            keepStopReason: (stop) => { this.localStop = stop; },
             publishIdleStopNotice: bindToHostedSessionScope(async notice => {
                 if (this.closed) return false;
                 const result = await this.runSessionRequest(() => this.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GUARD_NOTICE, notice));
@@ -2528,6 +2576,7 @@ export class ApiSessionClient extends EventEmitter {
             applyPendingCustodyDeliveryStatuses: (localIds, statuses) => this.applyPendingProviderInputCustodyStatuses(
                 localIds, new Map(statuses.map(entry => [entry.localId, entry.deliveryStatus]))),
             observePendingCustodyStatusesCurrentAt: (pendingVersion, localIds) => this.observePendingCustodyStatusesCurrentAt(pendingVersion, localIds),
+            observeRetainedPendingContext: (state, localIds) => this.observeRetainedPendingContext(state, localIds),
             readRetainedContextLocalIds: () => this.readUndispatchedRetainedContextLocalIds(),
             readQuietReportLocalIds: () => this.providerInputConsumer?.readQuietReportLocalIds?.() ?? [],
             setProviderInputConsumer: (callback) => {
@@ -2607,9 +2656,7 @@ export class ApiSessionClient extends EventEmitter {
             allowTogetherPendingDrain: () => {
                 const protectedSettings = this.getProtectedSessionSettings();
                 if (protectedSettings !== undefined) return protectedSettings?.sessionPendingQueueDrainMode === 'drain_all';
-                const snapshot = getActiveAccountSettingsSnapshot();
-                return snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(this.token)
-                    && snapshot.settings.sessionPendingQueueDrainMode === 'drain_all';
+                return this.runSessionRequest(() => readSessionAccountSettings()?.sessionPendingQueueDrainMode === 'drain_all');
             },
             resolvePendingClaimDeliveryTiming: (requested) => {
                 if (this.protectedSettingsCarrier === 'observed' && !this.getProtectedSessionSettings()) {
@@ -2683,9 +2730,7 @@ export class ApiSessionClient extends EventEmitter {
                     hasMetadataWaiters: this.interactionApi.hasAccountMetadataWaiters(),
                 }),
             kickUserSocketConnect: () => this.kickUserSocketConnect(),
-            syncChangesOnConnect: async (opts) => {
-                await this.recoveryRuntime.syncChangesOnConnect(opts);
-            },
+            syncChangesOnConnect: (opts) => this.recoveryRuntime.syncChangesOnConnect(opts),
             shouldSyncSessionSnapshotOnConnect: () =>
                 shouldSyncSessionSnapshotOnConnect({ metadataVersion: this.metadataVersion, agentStateVersion: this.agentStateVersion }),
             syncSessionSnapshotFromServer: async (opts) => {
@@ -2792,7 +2837,7 @@ export class ApiSessionClient extends EventEmitter {
                 }
             },
             onSessionFollowInvalidated: options.onSessionFollowInvalidated
-                ? () => options.onSessionFollowInvalidated!(this.sessionId, this.readProtectedSessionSettings ? true : undefined) : undefined,
+                ? (workflowOriginMayHaveChanged) => options.onSessionFollowInvalidated!(this.sessionId, workflowOriginMayHaveChanged) : undefined,
         });
         this.userSocket = userSocket;
         if (userSocket) {
@@ -2859,8 +2904,14 @@ export class ApiSessionClient extends EventEmitter {
         };
         userSocket.on('connect', attach);
         userSocket.on('disconnect', detach);
+        userSocket.on('reconnect', () => this.dropAutonomousCheckInDefaults());
         userSocket.on('update', (data: Update) => {
-            if (isProjectAccountRowsAccountWake(data.body)) this.projectAccountRowsHold?.invalidate();
+            const change = data.body;
+            const projectRowsChanged = isProjectAccountRowsAccountWake(change);
+            if (projectRowsChanged) this.projectAccountRowsHold?.invalidate();
+            if (projectRowsChanged || change.t === 'account-change' && change.entityIds?.some(id =>
+                id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
+                || isProjectSourceAccountChangeEntityIdV1(id))) this.dropAutonomousCheckInDefaults();
         });
         if (userSocket.connected) attach();
     }
@@ -2953,7 +3004,7 @@ export class ApiSessionClient extends EventEmitter {
 
         const revision = ++this.accountSettingsEventRevision;
         const parsedUpdate = isSettingsEnvelope
-            ? AccountSettingsV2GetResponseSchema.safeParse(bodyRecord?.settingsV2)
+            ? accountSettingsV2Answer.safeParse(bodyRecord?.settingsV2)
             : null;
         const parsedSettingsHintVersion = isSettingsHint
             && typeof bodyRecord?.settingsVersion === 'number'
@@ -3284,16 +3335,26 @@ export class ApiSessionClient extends EventEmitter {
         return this.questionWaitTurnId;
     }
 
-    async clearQuestionWaitTurn(sourceTurnIds: readonly string[] = []): Promise<void> {
+    async clearQuestionWaitTurn(
+        sourceTurnIds: readonly string[] = [],
+        action: 'complete' | 'cancel' = 'cancel',
+        cancellationReason: 'user' | 'explicit_stop' = 'explicit_stop',
+    ): Promise<void> {
         const turnIds = new Set(sourceTurnIds);
-        if (this.questionWaitTurnId) turnIds.add(this.questionWaitTurnId);
-        this.questionWaitTurnId = null;
-        // This is called by explicit question withdrawal, never incidental
-        // runtime cleanup. The exact mutation also settles an already ended wait.
+        const waitingTurnId = this.questionWaitTurnId;
+        if (waitingTurnId) {
+            // Stop also withdraws the local wait. A plan answer settles only its source.
+            if (action === 'cancel') turnIds.add(waitingTurnId);
+            if (turnIds.has(waitingTurnId)) this.questionWaitTurnId = null;
+        }
         for (const turnId of turnIds) {
-            await this.enqueueSessionTurnMutation({ v: 1, sessionId: this.sessionId,
-                mutationId: randomUUID(), observedAt: Date.now(), action: 'cancel', turnId,
-                reason: 'explicit_stop' });
+            const mutation = { v: 1 as const, sessionId: this.sessionId,
+                mutationId: randomUUID(), observedAt: Date.now(), turnId };
+            if (action === 'complete') {
+                await this.enqueueWaitingTurnSettlement({ ...mutation, action });
+            } else {
+                await this.enqueueSessionTurnMutation({ ...mutation, action, reason: cancellationReason });
+            }
         }
     }
 
@@ -3390,6 +3451,8 @@ export class ApiSessionClient extends EventEmitter {
                 signal?.throwIfAborted();
                 const result = 'completeByPerson' in request
                     ? completeSessionGoalByPersonV1(metadata, request.expectedRevision, now)
+                    : 'metReviewConditionIds' in request
+                    ? completeSessionGoalWithReviewsV1(metadata, request.expectedRevision, request.metReviewConditionIds, now)
                     : writeSessionGoalConditionFieldsV1(metadata, request, now);
                 reply = result.ok ? { workState: result.workState } : result;
                 return result.ok && result.metadata !== metadata ? { ...metadata, ...result.metadata } : metadata;
@@ -3416,11 +3479,19 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     getStopReason(): SessionLifecycleStateReason | null {
-        return this.stopReason;
+        return this.localStop.lifecycleStateReason ?? null;
     }
 
     wasStoppedByPerson(): boolean {
-        return this.stoppedByPerson;
+        return this.localStop.stoppedByPerson === true;
+    }
+
+    isHostStopping(): boolean {
+        return this.localStop.hostStopping === true;
+    }
+
+    shouldEndOpenRunsOnStop(): boolean {
+        return this.localStop.endOpenRuns === true;
     }
 
     hasOwnerMetadataAuthority(): boolean {
@@ -3503,7 +3574,14 @@ export class ApiSessionClient extends EventEmitter {
             readProtectedChoice: settings => settings.coordinationAutonomousCheckIn
                 ? { [id]: settings.coordinationAutonomousCheckIn } : undefined,
         });
-        return decision?.status === 'available' ? decision.value : null;
+        if (!decision) return null;
+        const start = readLeveledSettingStartValueV1(decision, LEVELED_SETTINGS_V1[id].defaultValue);
+        if (!start.ok) throw createLeveledSettingStartErrorV1(start.issue);
+        if (start.issue) logger.warnLocalFile('[session] Check-in preference unavailable; using ordinary check-in', {
+            source: start.issue.source, status: start.issue.status,
+            ...(start.issue.status === 'unavailable' ? { code: start.issue.failure.errorCode } : {}),
+        });
+        return start.value;
     }
 
     /** Resolve at repair-job admission; the next input sees the next settled Me settings. */
@@ -3522,6 +3600,21 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
+    /** A Team, Home or Project choice changed, or its push may have been missed: the next wake that asks reads again. */
+    private dropAutonomousCheckInDefaults(): void {
+        this.autonomousCheckInDefaults = undefined;
+    }
+
+    /** Read at the first wake that asks and kept until a push names a change; a failed read is tried again at the next. */
+    private readAutonomousCheckInDefaults(): Promise<ManagedSessionDefaultsContext | null | undefined> {
+        if (this.autonomousCheckInDefaults) return this.autonomousCheckInDefaults;
+        const read = this.readCurrentManagedDefaults().catch(() => {
+            if (this.autonomousCheckInDefaults === read) this.autonomousCheckInDefaults = undefined;
+            return null;
+        });
+        return this.autonomousCheckInDefaults = read;
+    }
+
     private async readCurrentSessionLeveledSetting<Id extends LeveledSettingIdV1>(
         id: Id,
         options: Readonly<{
@@ -3531,10 +3624,13 @@ export class ApiSessionClient extends EventEmitter {
         }> = {},
     ): Promise<LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> | null> {
         if (!this.hasOwnerMetadataAuthority()) return null;
-        const defaults = await (options.readDefaults ? options.readDefaults() : this.autonomousCheckInManagedDefaults);
+        const defaults = await (options.readDefaults ? options.readDefaults() : this.readAutonomousCheckInDefaults());
         if (defaults === null || this.closed) return null;
         const choose = (settings: LeveledSettingChoicesV1 | undefined, nearer: readonly LeveledSettingNearerLayerV1[] | undefined) =>
-            resolveLeveledSettingV1({ ...defaults, id, memberDefaults: { ...defaults?.memberDefaults, settings }, nearer });
+            resolveLeveledSettingV1({
+                ...defaults, id, memberDefaults: { ...defaults?.memberDefaults, settings }, nearer,
+                sessionStartSetting: readSessionOwnLeveledSettingV1(this.metadata, id),
+            });
         const protectedSettings = this.getProtectedSessionSettings();
         if (protectedSettings !== undefined) {
             if (this.closed) return null;
@@ -3611,6 +3707,15 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
+    subscribeQuestionManagerChanged(listener: (previousManagerSessionId?: string | null) => Promise<void>): () => void {
+        const onChanged = (previousManagerSessionId?: string | null) => {
+            void listener(previousManagerSessionId).catch(() => logger.debug('[API] Pending question lead change unavailable'));
+        };
+        this.on('question-manager-changed', onChanged);
+        onChanged();
+        return () => { this.off('question-manager-changed', onChanged); };
+    }
+
     subscribeQuestionManagerOffline(listener: (sessionId: string) => Promise<void>): () => void {
         const onOffline = (sessionId: string) => {
             void listener(sessionId).catch(() => logger.debug('[API] Pending question pass-up unavailable'));
@@ -3651,6 +3756,10 @@ export class ApiSessionClient extends EventEmitter {
         } catch (error) {
             logger.debug('[API] Failed to read the Session Finished verdict', { error: serializeAxiosErrorForLog(error) });
         }
+    }
+
+    get workflowOriginStartsAtBirth(): boolean {
+        return this.recoveryRuntime.workflowOriginStartsAtBirth;
     }
 
     private readSessionSnapshotMetadataAuthority(): SessionMetadataAuthority['kind'] {
@@ -3753,6 +3862,7 @@ export class ApiSessionClient extends EventEmitter {
                             this.materializationRuntime.rebasePendingQueueState(state);
                             this.updateRuntime.clearPendingWakeVersions();
                             this.pendingCustodyStatusesCurrentAt = null;
+                            this.retainedPendingContext = null;
                             this.emit('metadata-updated');
                         } else if (this.materializationRuntime.applyPendingQueueState(state)) {
                             this.emit('metadata-updated');
@@ -3783,10 +3893,18 @@ export class ApiSessionClient extends EventEmitter {
         })();
 
         const inFlight = p.then((synced) => {
-            if (synced && readEpoch !== null && readEpoch === this.sessionConnectionEpoch && this.socket?.connected === true) {
-                this.snapshotReadConnectionEpoch = readEpoch;
+            const connectionBaseline = synced && readEpoch !== null && readEpoch === this.sessionConnectionEpoch
+                && this.socket?.connected === true && !this.isSnapshotCurrentOnThisConnection();
+            if (connectionBaseline) this.snapshotReadConnectionEpoch = readEpoch;
+            if (synced && !this.closed) {
+                this.agentStateRequestStore?.replayCompletedResponseTargets();
+                const current = readSessionManagerSessionIdV1(this.rolePromptOrganization);
+                const previous = this.observedQuestionManagerSessionId;
+                this.observedQuestionManagerSessionId = current;
+                if (current !== previous || connectionBaseline) {
+                    this.emit('question-manager-changed', current !== previous ? previous : undefined);
+                }
             }
-            if (synced && !this.closed) this.agentStateRequestStore?.replayCompletedResponseTargets();
             return synced;
         }).finally(() => {
             if (this.snapshotSyncInFlight === inFlight) {
@@ -4069,6 +4187,10 @@ export class ApiSessionClient extends EventEmitter {
             ? this.materializationRuntime.getLatestTurnStatusObservedAt() ?? null : null;
     }
 
+    getLatestTurnObservedAtMs(): number | null {
+        return this.materializationRuntime.getLatestTurnStatusObservedAt() ?? null;
+    }
+
     private readSessionFollowRuleSourceFacts() {
         const ownerAccountId = this.metadataAuthorityKind === 'owner' ? readAccountIdFromToken(this.token) : null;
         if (!ownerAccountId || this.closed) return null;
@@ -4276,6 +4398,28 @@ export class ApiSessionClient extends EventEmitter {
         return result;
     }
 
+    /** Its Agent's Discussion calls run in this process, which has the Session's connection. The daemon has no sign-in of this person. */
+    getSignedSession(): (SignedSessionDiscussions & Readonly<{ token: string }>) | undefined {
+        return this.signedSession && { ...this.signedSession, token: this.token };
+    }
+
+    private async openSignedSessionAnswers(own: SignedSessionDiscussions) {
+        const { createSignedSessionDiscussionAnswers } = await import('@/discussions/signedSessionDiscussionAnswers');
+        const { readOriginalReplyAnswer } = await import('@/session/services/sendSessionMessage');
+        const signal = this.socketAckAbortController.signal;
+        const answers = createSignedSessionDiscussionAnswers({ own, signal,
+            deps: { credentials: { token: this.token, encryption: null }, serverId: this.serverBinding.serverId,
+                serverHttpBaseUrl: this.serverBinding.serverUrl, resolveServerFeaturesSnapshot: () => this.getServerFeaturesSnapshot() },
+            readServerIdentityId: () => readServerIdentityIdFromFeaturesSnapshot(this.getServerFeaturesSnapshot()),
+            readAnswer: async messageId => {
+                const answer = await readOriginalReplyAnswer({ token: this.token, sessionId: this.sessionId,
+                    ctx: this.storedContentCrypto.ctx, signal }, messageId, undefined);
+                return answer.kind === 'completed' ? answer.finalAssistantText : null;
+            },
+            post: async publication => await this.postAgentDiscussionMessage(publication) });
+        return { observe: answers.observe, settle: () => this.runSessionRequest(async () => { await answers.settle(); }) };
+    }
+
     /** Hydrate only the original Discussion cutoff on the Machine actually dispatching this Session. */
     async materializeDiscussionAttachmentsForDispatch(input: DiscussionAttachmentDispatchInput): Promise<DiscussionAttachmentDispatchResult> {
         const isCurrent = async () => {
@@ -4292,12 +4436,14 @@ export class ApiSessionClient extends EventEmitter {
         };
         input.signal.throwIfAborted();
         if (!await isCurrent()) return null;
-        const credentials = await this.readCurrentOwnerCredentials();
+        const own = this.signedSession;
+        if (own) (await (this.signedSessionAnswers ??= this.openSignedSessionAnswers(own))).observe(input);
+        const credentials = own ? { token: this.token, encryption: null } : await this.readCurrentOwnerCredentials();
         if (!credentials) throw new DiscussionAttachmentPreparationError();
         const projected = await this.runSessionFollowSourceRequest({ credentials, request: async () =>
             await materializeDiscussionInputAttachments({ serverId: this.serverBinding.serverId,
                 addressing: input.addressing, signal: input.signal,
-                discussion: createDiscussionActionDeps({ credentials, serverId: this.serverBinding.serverId,
+                discussion: createDiscussionActionDeps({ credentials, ...(own ? { signedSession: own } : {}), serverId: this.serverBinding.serverId,
                     serverHttpBaseUrl: this.serverBinding.serverUrl,
                     resolveServerFeaturesSnapshot: () => this.getServerFeaturesSnapshot() }),
                 target: { sessionId: this.sessionId, messageLocalId: input.localId, rpc: this.rpcHandlerManager,
@@ -4318,13 +4464,33 @@ export class ApiSessionClient extends EventEmitter {
             ...(options?.signal ? { signal: options.signal } : {}) });
     }
 
+    async readCommittedCloudReplySequence(localId: string, signal: AbortSignal = this.socketAckAbortController.signal): Promise<number | undefined> {
+        const lookup = await this.readCommittedTranscriptMessageByLocalId(localId, { signal });
+        if (lookup.type !== 'found') return undefined;
+        const { message } = lookup;
+        return message.messageRole === 'agent' && message.sidechainId === null ? message.seq : undefined;
+    }
+
     /** The last person who typed in this Session, from its stored messages. */
-    async readLastTypedSender(signal?: AbortSignal) {
+    async readLastTypedSender(signal?: AbortSignal): ReturnType<typeof readLastStoredTypedSender> {
         return await this.runSessionRequest(async () => await readLastStoredTypedSender(this.storedSenderQuery(signal)));
     }
 
+    async readWhetherPersonStoppedSinceInput(signal: AbortSignal,
+        scope?: Readonly<{ sidechainId: string; acceptingLocalId?: string }>): Promise<boolean> {
+        if (this.createdHere && !scope) return false;
+        const query = this.storedSenderQuery(signal);
+        // A stopped Run hands its marker to the journal before Home assigns a transcript sequence.
+        if (scope && await this.durableMutationOutbox.hasPendingTranscriptMessage(message =>
+            message.sidechainId === scope.sidechainId && message.messageRole === 'event'
+            && isPersonStopTranscriptEvent(openSessionMessageContent({ ...query,
+                content: typeof message.content === 'string' ? { t: 'encrypted', c: message.content } : message.content }))
+        )) return true;
+        return await this.runSessionRequest(() => readWhetherPersonStoppedSinceInput(query, scope));
+    }
+
     /** Whether anybody but the Session's own Account ever wrote in this Session, from its stored messages. */
-    async didOthersWrite(signal?: AbortSignal) {
+    async didOthersWrite(signal?: AbortSignal): Promise<boolean> {
         return await this.runSessionRequest(async () => await readWhetherOthersWrote(this.storedSenderQuery(signal)));
     }
 
@@ -4357,6 +4523,18 @@ export class ApiSessionClient extends EventEmitter {
         waitForHome?: AbortSignal;
         onWaitingForHome?: () => void;
     }) {
+        if (this.sessionBirth) {
+            // Daemon adoption can finish while the Home create is still in flight.
+            const terminalLifetime = opts?.waitForHome;
+            const callerSignal = opts?.signal;
+            const signal = terminalLifetime && callerSignal
+                ? AbortSignal.any([terminalLifetime, callerSignal]) : terminalLifetime ?? callerSignal;
+            const committed = await raceWithAbort(this.sessionBirth.ready, signal).catch(error => {
+                if (!terminalLifetime?.aborted || callerSignal?.aborted) throw error;
+                return false;
+            });
+            if (!committed) throw new SessionTranscriptBirthUncommittedError();
+        }
         const request = async () => await this.runSessionRequest(async () => fetchCommittedTranscriptLocalIdBaseline({
             token: this.token, sessionId: this.sessionId, ...this.getTranscriptQueryContext(),
             localIds: getSessionCommittedTranscriptLocalIds(this),
@@ -4645,7 +4823,11 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** The guest runner publishes its admitted wait using the Session's shared metadata. */
-    async publishScopedUsageLimitWait(wait: NonNullable<Metadata['usageLimitWaitV1']> | null, attemptId: string): Promise<void> {
+    async publishScopedUsageLimitWait(
+        wait: NonNullable<Metadata['usageLimitWaitV1']> | null,
+        attemptId: string,
+        keepPending = false,
+    ): Promise<void> {
         const update = (metadata: Metadata): Metadata => {
             const previous = metadata.usageLimitWaitV1;
             if (wait) {
@@ -4657,8 +4839,14 @@ export class ApiSessionClient extends EventEmitter {
             delete next.usageLimitWaitV1;
             return next;
         };
-        await (this.canWriteOwnerMetadata()
-            ? this.updateMetadata(update) : this.metadataLock.inLock(() => this.updateSharedMetadataLocked(update)));
+        if (!keepPending || wait !== null) {
+            await (this.canWriteOwnerMetadata()
+                ? this.updateMetadata(update) : this.metadataLock.inLock(() => this.updateSharedMetadataLocked(update)));
+            return;
+        }
+        await this.metadataLock.inLock(() => this.canWriteOwnerMetadata()
+            ? this.updateMetadataLocked(update, undefined, undefined, undefined, attemptId)
+            : this.updateSharedMetadataLocked(update, undefined, undefined, attemptId));
     }
 
     /** Project only the observed model into the exact Session's shared metadata. */
@@ -4674,6 +4862,21 @@ export class ApiSessionClient extends EventEmitter {
             });
             return presentation.success ? { ...metadata, agentPresentation: presentation.data } : metadata;
         }));
+    }
+
+    /** A protected owner keeps its recovery recap with the runner, like a moved Session's recap. */
+    async retainNativeRecoveryReplaySeed(seed: ReplaySeedV1): Promise<void> {
+        if (!this.hasOwnerMetadataAuthority()) {
+            throw new SessionOwnerAuthorityUnavailableError('Session replay seed authority');
+        }
+        if (this.canWriteOwnerMetadata()) {
+            await this.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, replaySeedV1: seed }));
+            return;
+        }
+        await this.metadataLock.inLock(async () => {
+            if (!this.metadata) throw new SessionOwnerAuthorityUnavailableError('Session replay seed metadata');
+            this.metadata = { ...this.metadata, replaySeedV1: seed };
+        });
     }
 
     updateMetadataAsCurrentPublisher(
@@ -4763,6 +4966,7 @@ export class ApiSessionClient extends EventEmitter {
         publisherPrecondition?: SessionMetadataPublisherPreconditionV1,
         expectedMetadataRevision?: number,
         publisherSnapshot?: Awaited<ReturnType<ApiSessionClient['acquireMetadataTupleWriterSnapshot']>>,
+        cancelledScopedWaitAttemptId?: string,
     ): Promise<void> {
         let goalChanged = false;
         let goalTransition: Readonly<{
@@ -4796,7 +5000,7 @@ export class ApiSessionClient extends EventEmitter {
                 updaterStack: new Error('Committed Goal updater').stack,
             } : undefined;
             return updated;
-        }, publisherPrecondition, expectedMetadataRevision, publisherSnapshot);
+        }, publisherPrecondition, expectedMetadataRevision, publisherSnapshot, cancelledScopedWaitAttemptId);
         // Field names only (never values): attributes each committed tuple write to its producer.
         logger.infoFile('[API] Session metadata fields changed', {
             sessionId: this.sessionId, publisher: publisherPrecondition !== undefined, fields: changedFields,
@@ -4820,9 +5024,11 @@ export class ApiSessionClient extends EventEmitter {
         publisherPrecondition?: SessionMetadataPublisherPreconditionV1,
         expectedMetadataRevision?: number,
         publisherSnapshot?: Awaited<ReturnType<ApiSessionClient['acquireMetadataTupleWriterSnapshot']>>,
+        cancelledScopedWaitAttemptId?: string,
     ): Promise<void> {
-        if (this.transport.sessionDetailProof !== undefined && this.metadata) {
-            // Only this runner holds the recap a moved Session started with, so what became of it stays here too.
+        if (this.metadata && (this.transport.sessionDetailProof !== undefined
+            || (this.hasOwnerMetadataAuthority() && !this.canWriteOwnerMetadata()))) {
+            // The Session-key runner holds the recap locally and settles it in the same snapshot.
             const recap = readReplaySeedV1FromMetadata(this.metadata);
             const settled = recap && readReplaySeedV1FromMetadata(handler(this.metadata));
             if (settled && settled !== recap) {
@@ -4841,7 +5047,7 @@ export class ApiSessionClient extends EventEmitter {
             });
         }
         if (!this.hasOwnerMetadataAuthority()) {
-            await this.updateSharedMetadataLocked(handler, publisherPrecondition);
+            await this.updateSharedMetadataLocked(handler, publisherPrecondition, undefined, cancelledScopedWaitAttemptId);
             return;
         }
         const operation = publisherPrecondition ? 'publisher_metadata' : 'metadata';
@@ -4856,6 +5062,7 @@ export class ApiSessionClient extends EventEmitter {
                 },
             );
         }
+        const metadataObservation = this.createMetadataWriteObservation(handler);
         let acquired: Awaited<ReturnType<ApiSessionClient['acquireMetadataTupleWriterSnapshot']>> | null = null;
         await this.withInFlightTupleCommit(async () => {
             const updated = await this.runSessionRequest(async () => {
@@ -4890,7 +5097,8 @@ export class ApiSessionClient extends EventEmitter {
                     mutation: {
                         kind: 'metadata',
                         ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
-                        update: handler,
+                        ...(cancelledScopedWaitAttemptId === undefined ? {} : { cancelledScopedWaitAttemptId }),
+                        update: metadataObservation.update,
                     },
                     ...(publisherPrecondition
                         ? { publisherPrecondition }
@@ -4907,10 +5115,32 @@ export class ApiSessionClient extends EventEmitter {
                 );
             }
             if (updated.metadataLayoutVersion === 1) {
-                this.applyMetadataEnvelopeTupleSnapshot(updated);
+                const announce = metadataObservation.shouldAnnounce();
+                const applied = this.applyMetadataEnvelopeTupleSnapshot(updated);
                 this.retainCommittedOwnerTuple(updated, acquired);
+                if (applied && announce) this.emit('metadata-updated');
             }
         });
+    }
+
+    private createMetadataWriteObservation(
+        handler: (metadata: Metadata, context?: SessionMetadataMutationContext) => Metadata,
+        preserveStartLimits = false,
+    ) {
+        const metadataBeforeWrite = this.metadata;
+        let metadataAtLastAttempt: Metadata | undefined;
+        return {
+            update: (metadata: Metadata, context?: SessionMetadataMutationContext) => {
+                metadataAtLastAttempt = preserveStartLimits ? keepSessionStartLimits(metadataBeforeWrite, metadata) : metadata;
+                return handler(metadata, context);
+            },
+            shouldAnnounce: () => {
+                return metadataBeforeWrite !== null
+                    && metadataAtLastAttempt !== undefined
+                    && !isDeepStrictEqual(metadataBeforeWrite, metadataAtLastAttempt)
+                    && !isDeepStrictEqual(this.metadata, metadataAtLastAttempt);
+            },
+        };
     }
 
     private isTupleInvalidationBeyondLocal(invalidation: MetadataEnvelopeTupleInvalidation): boolean {
@@ -4961,6 +5191,7 @@ export class ApiSessionClient extends EventEmitter {
         handler: (metadata: Metadata) => Metadata,
         publisherPrecondition?: SessionMetadataPublisherPreconditionV1,
         expectedMetadataRevision?: number,
+        cancelledScopedWaitAttemptId?: string,
     ): Promise<void> {
         if (publisherPrecondition) {
             throw new SessionOwnerAuthorityUnavailableError(
@@ -4976,14 +5207,19 @@ export class ApiSessionClient extends EventEmitter {
                 },
             );
         }
+        const metadataObservation = this.createMetadataWriteObservation(handler, true);
         const mutation = {
             kind: 'metadata' as const,
             ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
-            update: handler,
+            ...(cancelledScopedWaitAttemptId === undefined ? {} : { cancelledScopedWaitAttemptId }),
+            update: metadataObservation.update,
         };
         if (this.isSessionKeyRuntime()) {
-            await this.commitSessionKeyRuntimeTuple('metadata', mutation);
+            await this.commitSessionKeyRuntimeTuple('metadata', mutation, metadataObservation.shouldAnnounce);
             return;
+        }
+        if (cancelledScopedWaitAttemptId !== undefined) {
+            throw new SessionOwnerAuthorityUnavailableError('Scoped usage-limit Pending hold');
         }
         await this.withInFlightTupleCommit(async () => {
             const updated = await this.runSessionRequest(async () => updateSessionMetadataEnvelopeTupleWithRetry({
@@ -5004,7 +5240,9 @@ export class ApiSessionClient extends EventEmitter {
                     },
                 );
             }
-            this.applySharedMetadataSnapshot(updated);
+            const announce = metadataObservation.shouldAnnounce();
+            const applied = this.applySharedMetadataSnapshot(updated);
+            if (applied && announce) this.emit('metadata-updated');
         });
     }
 
@@ -5221,7 +5459,19 @@ export class ApiSessionClient extends EventEmitter {
         return this.readServerFeaturesSnapshot();
     }
 
-    getMachineAdmissionTransport(): ApiSessionClientOptions['machineAdmissionTransport'] {
+    async checkWorkflowReturnAcceptance(work: SessionInputWorkflowRunReturnV1, signal: AbortSignal): Promise<'accepted' | 'openable' | 'unavailable'> {
+        if (this.closed || signal.aborted || !this.localMachineId || !this.machineAdmissionTransport) return 'unavailable';
+        const result = await this.machineAdmissionTransport({
+            v: 1, operation: 'check_workflow_return', sessionId: this.sessionId,
+            targetMachineId: this.localMachineId, localId: work.localId, startedWorkReturn: work,
+        }, { signal });
+        if (this.closed || signal.aborted) return 'unavailable';
+        if (result.status === 'alreadyAccepted' && result.localId === work.localId) return 'accepted';
+        return result.status === 'rejected' && result.code === 'session_input_workflow_return_not_accepted'
+            ? 'openable' : 'unavailable';
+    }
+
+    getMachineAdmissionTransport(): MachinePendingEnqueueTransport | undefined {
         return this.machineAdmissionTransport;
     }
 
@@ -5296,6 +5546,53 @@ export class ApiSessionClient extends EventEmitter {
         if (this.snapshotSyncInFlight) await this.snapshotSyncInFlight;
         signal?.throwIfAborted();
         return this.rolePromptOrganization;
+    }
+
+    /** Capture the runner's decision once for this input and its in-process continuation. */
+    async captureUsageLimitRecoveryPreference(input: PermissionModeQueuedPrompt): Promise<void> {
+        if (input.localId && this.admittedUsageLimitChoice?.localId === input.localId) return;
+        if (isContinuationLocalId(input.localId)) return;
+        const retain = (preference?: UsageLimitRecoveryAdmissionV1) => {
+            this.admittedUsageLimitChoice = { localId: input.localId ?? undefined, preference };
+        };
+        if (input.admittedUsageLimitRecoveryPreference !== undefined) {
+            retain(input.admittedUsageLimitRecoveryPreference);
+            return;
+        }
+        const sessionCreationTag = this.ownerMetadata?.system?.sessionCreationCorrespondenceV1?.sessionCreationTag ?? null;
+        // Only the start admission can supply the choice for its first input.
+        if ((input.localId && matchesSessionSpawnInitialInputLocalIdV1({ sessionCreationTag, localId: input.localId }))
+            || input.hostContextOnly?.kind === 'workflow_step' || input.inputProvenance?.kind === 'workflow_invocation'
+            || isFromAnotherPersonV1(input.actionRequestAttributionV1, this.ownAccountId)
+            || this.getProtectedSessionSettings() !== undefined) {
+            retain();
+            return;
+        }
+        const defaults = await this.readAutonomousCheckInDefaults();
+        const credentials = await this.readCurrentOwnerCredentials();
+        const snapshot = getActiveAccountSettingsSnapshot();
+        if (this.closed || !this.hasOwnerMetadataAuthority()) {
+            retain();
+            return;
+        }
+        const accountReadable = credentials?.token === this.token && snapshot && snapshot.source !== 'none'
+            && snapshot.scopeKey === resolveAccountSettingsScopeKey(credentials) && snapshot.rawSettings !== undefined;
+        const started = readSessionStartLeveledSettingV1(this.metadata, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID);
+        const decision = resolveLeveledSettingV1({
+            ...defaults,
+            id: USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID,
+            nearer: [{ source: 'bot', settings: readSessionBotSettingsV1(this.metadata) }],
+            sessionStartSetting: started?.source === 'bot' ? undefined : started,
+            policyDefaults: defaults?.policyDefaults ?? getOrganizationPolicySessionDefaults(configuration.organizationPolicy),
+            ...(accountReadable ? {
+                memberDefaults: { ...defaults?.memberDefaults, settings: projectStoredAccountLeveledSettingsV1(snapshot.rawSettings) },
+            } : {}),
+        });
+        retain(projectUsageLimitRecoveryAdmissionV1(decision));
+    }
+
+    readAdmittedUsageLimitRecoveryPreference(): UsageLimitRecoveryAdmissionV1 | undefined {
+        return this.admittedUsageLimitChoice?.preference;
     }
 
     /** Projection of the host lifecycle's exact begin facts for Action/MCP callers. */
@@ -5375,7 +5672,10 @@ export class ApiSessionClient extends EventEmitter {
     private readUndispatchedRetainedPendingContext(): { localIds: string[] } | undefined {
         if (this.providerInputClosing
             || this.runtimeActivityAcknowledgedConnectionEpoch === this.sessionConnectionEpoch) return undefined;
-        const localIds = this.readUndispatchedProviderInputLocalIds();
+        const localIds = [
+            ...this.readUndispatchedProviderInputLocalIds(),
+            ...this.interactionApi.unstagedPendingClaimLocalIds,
+        ];
         return localIds.length ? { localIds } : undefined;
     }
 
@@ -5620,8 +5920,21 @@ export class ApiSessionClient extends EventEmitter {
         return () => this.executionRunActivityListeners.delete(listener);
     }
 
-    readActiveExecutionRunCount(): number | undefined {
-        return this.executionRunWorkerUpdateSource?.countWorkingDirectExecutionRuns?.(this.sessionId);
+    readActiveExecutionRunCount(stoppingRunIds?: ReadonlySet<string>): number | undefined {
+        return this.executionRunWorkerUpdateSource?.countWorkingDirectExecutionRuns?.(this.sessionId, stoppingRunIds);
+    }
+
+    readHelpersOut(requestLocalId?: string, sourceInputId?: string): SessionTurnHelpersOutV1 | undefined {
+        return this.executionRunWorkerUpdateSource?.readHelpersOut?.(this.sessionId, requestLocalId, sourceInputId);
+    }
+
+    /** Read this Session with its own scoped proof. A Session without one has the ordinary reader. */
+    readRestrictedSessionDetail(signal?: AbortSignal): Promise<RawSessionRecord | null> | undefined {
+        const { sessionDetailProof } = this.transport;
+        if (!sessionDetailProof) return undefined;
+        return this.runSessionRequest(() => fetchSessionByIdCompat({
+            token: this.token, sessionId: this.sessionId, sessionDetailProof, reason: 'session-action', signal,
+        }));
     }
 
     async readWorkingManagedSessionCount(signal?: AbortSignal): Promise<number | null> {
@@ -5641,6 +5954,20 @@ export class ApiSessionClient extends EventEmitter {
         if (!source?.restoreRetainedRunWaits) return;
         const { createAttachedExecutionRunWaitRecovery } = await import('@/daemon/controlClient');
         await source.restoreRetainedRunWaits(createAttachedExecutionRunWaitRecovery(this.sessionId));
+    }
+
+    observeSessionReplyWait(turnId: string, stop: () => void): (() => void) | undefined {
+        return this.executionRunWorkerUpdateSource?.observeSessionReplyWait?.(this.sessionId, turnId, stop);
+    }
+
+    stopSessionReplyWaits(turnId: string): void {
+        this.executionRunWorkerUpdateSource?.stopSessionReplyWaits?.(this.sessionId, turnId);
+    }
+
+    captureExclusivelyWaitedRuns(requestLocalId: string): (() => ReadonlySet<string> | undefined) | undefined {
+        return this.executionRunWorkerUpdateSource?.captureExclusivelyWaitedRuns?.({
+            kind: 'session', sessionId: this.sessionId, requestLocalId,
+        });
     }
 
     setExecutionRunWorkerUpdateSource(source: NonNullable<ApiSessionClient['executionRunWorkerUpdateSource']>): void {
@@ -5667,11 +5994,15 @@ export class ApiSessionClient extends EventEmitter {
         return dispose;
     }
 
-    async takeExecutionRunWorkerUpdate(signal: AbortSignal): Promise<Extract<import('@/agent/runtime/session/contextOnly/hostContextOnlyInput').HostContextOnlySourceInput, { kind: 'worker_update' }> | null> {
-        return await this.executionRunWorkerUpdateSource?.takeWorkerUpdate(this.sessionId, signal) ?? null;
+    async deliverWorkflowRunReturn(...args: Parameters<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge['deliverWorkflowRunReturn']>) {
+        return await this.executionRunWorkerUpdateSource?.deliverWorkflowRunReturn?.(...args) ?? 'unavailable';
     }
 
-    async waitForExecutionRunWorkerUpdateChange(signal: AbortSignal): Promise<boolean> {
+    async takeExecutionRunWorkerUpdate(signal: AbortSignal, allowWake?: (update: WorkerUpdateV1) => boolean): Promise<Extract<import('@/agent/runtime/session/contextOnly/hostContextOnlyInput').HostContextOnlySourceInput, { kind: 'worker_update' }> | null> {
+        return await this.executionRunWorkerUpdateSource?.takeWorkerUpdate(this.sessionId, signal, allowWake) ?? null;
+    }
+
+    async waitForExecutionRunWorkerUpdateChange(signal: AbortSignal, allowWake?: (update: WorkerUpdateV1) => boolean): Promise<boolean> {
         if (signal.aborted) return false;
         if (!this.executionRunWorkerUpdateSource) {
             const installed = await new Promise<boolean>((resolve) => {
@@ -5689,7 +6020,7 @@ export class ApiSessionClient extends EventEmitter {
             });
             if (!installed || signal.aborted) return false;
         }
-        return await this.executionRunWorkerUpdateSource?.waitForWorkerUpdateChange(this.sessionId, signal) ?? false;
+        return await this.executionRunWorkerUpdateSource?.waitForWorkerUpdateChange(this.sessionId, signal, allowWake) ?? false;
     }
 
     async prepareExecutionRunWorkerUpdates(input: Readonly<{ signal: AbortSignal }>): Promise<readonly import('@/agent/runtime/session/contextOnly/hostContextOnlyInput').PreparedWorkerContextItem[]> {
@@ -5917,8 +6248,10 @@ export class ApiSessionClient extends EventEmitter {
                 );
             }
             if (updated.metadataLayoutVersion === 1) {
+                const metadataBefore = this.metadata;
                 this.applyMetadataEnvelopeTupleSnapshot(updated);
                 this.retainCommittedOwnerTuple(updated, acquired);
+                if (!isDeepStrictEqual(this.metadata, metadataBefore)) this.emit('metadata-updated');
             }
             this.agentStateRequestStore?.confirmAppliedCompletions();
         }));
@@ -5977,6 +6310,7 @@ export class ApiSessionClient extends EventEmitter {
     private async commitSessionKeyRuntimeTuple(
         operation: 'agent_state' | 'metadata',
         mutation: Parameters<typeof updateSessionMetadataEnvelopeTupleWithRetry>[0]['mutation'],
+        shouldAnnounceMetadataWrite?: () => boolean,
     ) {
         return await this.withInFlightTupleCommit(async () => {
             const sessionDetailProof = this.transport.sessionDetailProof;
@@ -6027,7 +6361,13 @@ export class ApiSessionClient extends EventEmitter {
                     { code: 'metadata_privacy_upgrade_required', retryable: false },
                 );
             }
-            this.applyMetadataEnvelopeTupleSnapshot(updated);
+            const metadataBefore = this.metadata;
+            const announce = operation === 'metadata' && shouldAnnounceMetadataWrite?.() === true;
+            const applied = this.applyMetadataEnvelopeTupleSnapshot(updated);
+            if (applied && announce) this.emit('metadata-updated');
+            if (operation === 'agent_state' && !isDeepStrictEqual(this.metadata, metadataBefore)) {
+                this.emit('metadata-updated');
+            }
             return updated;
         });
     }
@@ -6080,7 +6420,19 @@ export class ApiSessionClient extends EventEmitter {
         });
     }
 
+    private enqueueWaitingTurnSettlement(mutation: RuntimeSessionTurnMutationV1): Promise<void> {
+        // Home settles this exact wait and publishes the resulting Session state.
+        const update = this.durableMutationOutbox.enqueueSessionTurnMutation(mutation)
+            .then(() => this.durableMutationOutbox.flush('flush'));
+        this.trackPendingUpdate(this.pendingSessionTurnMutationUpdates, update);
+        return update;
+    }
+
     enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1): Promise<void> {
+        if (mutation.action === 'cancel' && mutation.reason === 'question_withdrawn') {
+            return this.enqueueWaitingTurnSettlement(mutation);
+        }
+        const usageLimitRecoveryPreference = mutation.action === 'fail' ? this.readAdmittedUsageLimitRecoveryPreference() : undefined;
         const observed = this.observeSessionTurnMutationForCachedTurnStatus(mutation);
         if (observed.isTerminal) {
             if (mutation.action === 'complete' || mutation.action === 'wait'
@@ -6107,7 +6459,7 @@ export class ApiSessionClient extends EventEmitter {
             ? persistedUpdate.then(async () => {
                 await this.durableMutationOutbox.flush('flush');
                 if (mutation.action === 'fail') {
-                    void this.usageLimitRecoveryRuntime.observeFailure(mutation.issue)
+                    void this.usageLimitRecoveryRuntime.observeFailure(mutation.issue, usageLimitRecoveryPreference)
                         .catch(this.usageLimitRecoveryRuntime.reportError);
                 } else if (mutation.action === 'complete' || mutation.action === 'cancel') {
                     void this.usageLimitRecoveryRuntime.observeSupersession(mutation)
@@ -6453,7 +6805,7 @@ export class ApiSessionClient extends EventEmitter {
             return undefined;
         }
         const acknowledgement =
-            SessionPublisherAuthorityCheckAckSchema.safeParse(raw);
+            sessionPublisherAuthorityAnswer.safeParse(raw);
         const precondition = acknowledgement.success
             && acknowledgement.data.status === 'current'
             && acknowledgement.data.sessionId === this.sessionId
@@ -6485,7 +6837,7 @@ export class ApiSessionClient extends EventEmitter {
 
     async commitRouteModelTransitionDivider(
         submittedLocalId: string,
-        routeModel: SessionRouteModelTransitionDividerV2,
+        change: SessionRouteModelTransitionDividerV2 | (SessionAgentTransitionDividerV1 & { reason: 'native_state_missing' }),
         signal: AbortSignal,
     ): Promise<void> {
         // The divider is a Home transcript row. Native-only turns keep their transcript with the Agent.
@@ -6508,7 +6860,7 @@ export class ApiSessionClient extends EventEmitter {
             ...this.storedContentCrypto,
             sessionId: this.sessionId,
             submittedLocalId,
-            routeModel,
+            ...(change.v === 2 ? { routeModel: change } : { ...change, returningAgentLastSeenSeqInclusive: null }),
         });
         await this.runSessionRequest(() => publishSessionRouteModelTransitionDivider({
             serverUrl: this.transport.serverUrl,
@@ -6615,7 +6967,7 @@ export class ApiSessionClient extends EventEmitter {
             signal,
             payload: SessionMessageReplySourceTurnReleaseV1Schema.parse({ ...input, v: 1, sessionId: this.sessionId }),
         });
-        return SessionMessageReplySourceTurnReleaseResultV1Schema.parse(raw);
+        return sessionMessageReplySourceTurnReleaseAnswer.parse(raw);
     }
 
     /** Mutate only the original input through this authenticated Session publisher. */
@@ -6639,7 +6991,7 @@ export class ApiSessionClient extends EventEmitter {
             signal,
             payload: SessionMessageReplyMutationV1Schema.parse({ ...input, v: 1, sessionId: this.sessionId }),
         });
-        return SessionMessageReplyMutationResultV1Schema.parse(raw);
+        return SessionMessageReplyMutationResultV1Reader.parse(raw);
     }
 
     /** Observe content-free Follow progress for this authenticated destination Session. */
@@ -6678,7 +7030,7 @@ export class ApiSessionClient extends EventEmitter {
                 signal,
                 payload,
             });
-            return SessionFollowObservePendingResponseV1Schema.parse(raw);
+            return sessionFollowObservePendingAnswer.parse(raw);
         };
         let response = await observe(request);
         if (!request.wakeAdmission || !response.ok) return response;
@@ -6735,7 +7087,7 @@ export class ApiSessionClient extends EventEmitter {
             signal: this.socketAckAbortController.signal,
             payload: request,
         });
-        return SessionFollowAcknowledgeResponseV1Schema.parse(raw);
+        return sessionFollowAcknowledgeAnswer.parse(raw);
     }
 
     /** Observe Account Follow sources selected for this bound Voice Session. */
@@ -6754,7 +7106,7 @@ export class ApiSessionClient extends EventEmitter {
                 : this.socketAckAbortController.signal,
             payload: request,
         });
-        return AccountVoiceFollowObservePendingResponseV1Schema.parse(raw);
+        return accountVoiceFollowObservePendingAnswer.parse(raw);
     }
 
     /** Advance one Account Voice frontier after the exact provider input is accepted. */
@@ -6771,7 +7123,7 @@ export class ApiSessionClient extends EventEmitter {
             signal: this.socketAckAbortController.signal,
             payload: request,
         });
-        return AccountVoiceFollowAcknowledgeResponseV1Schema.parse(raw);
+        return accountVoiceFollowAcknowledgeAnswer.parse(raw);
     }
 
     /**
@@ -6799,7 +7151,7 @@ export class ApiSessionClient extends EventEmitter {
                 : this.socketAckAbortController.signal,
         });
         options?.signal?.throwIfAborted();
-        return DiscussionAgentPublisherResponseV1Schema.parse(raw);
+        return discussionAgentPublisherAnswer.parse(raw);
     }
 
     private async closeRegisteredRuntimeActivityPublisher(): Promise<void> {
@@ -6833,7 +7185,7 @@ export class ApiSessionClient extends EventEmitter {
             }
             throw error;
         }
-        const acknowledgement = SessionRuntimeActivityCloseAckSchema.safeParse(raw);
+        const acknowledgement = sessionRuntimeActivityCloseAnswer.safeParse(raw);
         if (!acknowledgement.success
             || ('sessionId' in acknowledgement.data && acknowledgement.data.sessionId !== this.sessionId)) {
             throw new Error('Runtime Activity clean-close acknowledgement is invalid');
@@ -6875,8 +7227,8 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
-    async disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason): Promise<void> {
-        await this.sessionHandlersRegistration.disposeExecutionRuns(reason);
+    async disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason, endOpenRuns?: true): Promise<void> {
+        await this.sessionHandlersRegistration.disposeExecutionRuns(reason, endOpenRuns);
     }
 
     /**
@@ -7005,6 +7357,36 @@ export class ApiSessionClient extends EventEmitter {
 
     getPendingQueueState(): PendingQueueState {
         return this.materializationRuntime.getPendingQueueState();
+    }
+
+    private retainedPendingContext: Readonly<{
+        pendingVersion: number;
+        connectionEpoch: number;
+        localIds: readonly string[];
+    }> | null = null;
+
+    private observeRetainedPendingContext(state: KnownPendingQueueState, localIds: readonly string[]): void {
+        // Home counted exactly the retained IDs it verified. An overtake may also have
+        // offered a held wake, which is not parked next-turn context.
+        if (state.pendingCount !== localIds.length || !this.holdsRetainedPendingContext(localIds)) return;
+        const connectionEpoch = this.sessionConnectionEpoch;
+        const current = this.retainedPendingContext;
+        if (current?.connectionEpoch === connectionEpoch && current.pendingVersion >= state.pendingVersion) return;
+        this.retainedPendingContext = { pendingVersion: state.pendingVersion, connectionEpoch, localIds };
+    }
+
+    private holdsRetainedPendingContext(localIds: readonly string[]): boolean {
+        const retained = this.readUndispatchedRetainedContextLocalIds();
+        return localIds.every(localId => retained.includes(localId));
+    }
+
+    hasOnlyRetainedPendingContext(state: KnownPendingQueueState): boolean {
+        const current = this.retainedPendingContext;
+        return current !== null && this.socket?.connected === true
+            && current.connectionEpoch === this.sessionConnectionEpoch
+            && current.pendingVersion === state.pendingVersion
+            && current.localIds.length === state.pendingCount
+            && this.holdsRetainedPendingContext(current.localIds);
     }
 
     /** An authoritative snapshot was read on the current live connection, whose pushes keep it current. */
@@ -7142,11 +7524,12 @@ export class ApiSessionClient extends EventEmitter {
             returnInputForPreparation: async (localId, claimUpdatedAt, signal) => {
                 try {
                     await waitForHomeConnection(signal);
-                    if (!binding.isCurrent() || !ownsLocalId(localId)) return;
+                    if (!binding.isCurrent() || !ownsLocalId(localId)) return false;
                     await blockPendingExecutionRunDelivery({
                         signal, socket: this.socket, sessionId: this.sessionId, recipient: binding.recipient,
                         localId, reason: 'preparation_pending', claimUpdatedAt,
                     });
+                    return true;
                 } finally {
                     releaseUndeliveredInput(localId);
                 }
@@ -7198,14 +7581,19 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** `cause` is why the Run ended, when that is what keeps it from taking the message. */
-    async blockExecutionRunPendingDelivery(runId: string, localId: string, cause?: SessionRuntimeIssueV1): Promise<boolean> {
+    async blockExecutionRunPendingDelivery(
+        runId: string,
+        localId: string,
+        cause?: SessionRuntimeIssueV1,
+        reason: 'session_input_target_unavailable' | 'delivery_outcome_uncertain' = 'session_input_target_unavailable',
+    ): Promise<boolean> {
         const result = await blockPendingExecutionRunDelivery({
             signal: this.socketAckAbortController.signal,
             socket: this.socket,
             sessionId: this.sessionId,
             recipient: { kind: 'execution_run', runId },
             localId,
-            reason: 'session_input_target_unavailable',
+            reason,
             ...(cause ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(cause) } : {}),
         });
         if (result.pendingQueueState && this.materializationRuntime.applyPendingQueueState(result.pendingQueueState)) {
@@ -7214,21 +7602,45 @@ export class ApiSessionClient extends EventEmitter {
         return result.didUpdate;
     }
 
+    /** Settle the inputs still held by a Run consumer after its explicit Stop. */
+    settleStoppedExecutionRunPendingInput(runId: string): void {
+        for (const [localId, binding] of this.executionRunPendingCustody) {
+            if (binding.recipient.runId !== runId || binding.isCurrent()
+                || this.terminalPendingSettlementLocalIds.has(localId)) continue;
+            const reason = this.dispatchedPendingProviderInputLocalIds.has(localId)
+                ? 'delivery_outcome_uncertain' : 'session_input_target_unavailable';
+            void this.repeatUntilHomeAnswers(`execution-run-stop:${runId}:${localId}`, async () => {
+                await this.blockExecutionRunPendingDelivery(runId, localId, undefined, reason);
+                if (this.executionRunPendingCustody.get(localId) !== binding) return;
+                this.deletePendingProviderInputLocalState(localId);
+                this.executionRunPendingCustody.delete(localId);
+            }).catch(error => logger.debug('[pendingQueue] failed to settle stopped Run input', {
+                sessionId: this.sessionId, runId, localId, error: serializeAxiosErrorForLog(error),
+            }));
+        }
+    }
+
     /** Runs one exchange with the Home in the Session's publication order, again after each lost connection. */
-    async repeatUntilHomeAnswers(id: string, exchange: () => Promise<void>): Promise<void> {
+    async repeatUntilHomeAnswers(id: string, exchange: (signal?: AbortSignal) => Promise<void>,
+        options?: Readonly<{ signal: AbortSignal; shouldRetry: (error: unknown) => boolean }>): Promise<void> {
+        const sessionLifetime = this.terminalPendingSettlementOperationAbortController.signal;
+        const signal = options ? AbortSignal.any([sessionLifetime, options.signal]) : sessionLifetime;
         await this.durableMutationOutbox.enqueueAcceptedPendingSettlement({
             localId: id,
-            signal: this.terminalPendingSettlementOperationAbortController.signal,
+            signal,
             readPrerequisite: () => this.socket.connected ? null : 'connection',
             deliver: async () => {
                 const socket = this.socket;
                 try {
-                    await exchange();
+                    signal.throwIfAborted();
+                    await exchange(signal);
                     return { status: 'finished' };
                 } catch (error) {
-                    const answered = isAxiosError(error) ? (error.response?.status ?? 500) < 500
-                        : socket === this.socket && socket.connected;
-                    if (answered) throw error;
+                    signal.throwIfAborted();
+                    const retry = options ? options.shouldRetry(error)
+                        : isAxiosError(error) ? !error.response || shouldRepeatHomeExchange(error)
+                            : socket !== this.socket || !socket.connected;
+                    if (!retry) throw error;
                     return { status: 'retry', afterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs };
                 }
             },
@@ -7264,6 +7676,24 @@ export class ApiSessionClient extends EventEmitter {
         this.dispatchedPendingProviderInputLocalIds.delete(localId);
         this.nonBlockingArchivedPendingDeliveryLocalIds.delete(localId);
         this.blockedPendingProviderInputLocalIds.delete(localId);
+    }
+
+    /** Return the exact foreground claim without a native effect. */
+    async returnInputForPreparation(localId: string, claimUpdatedAt: number, signal: AbortSignal): Promise<boolean> {
+        if (this.closed || this.providerInputClosing || !this.hasPendingProviderInput(localId)
+            || this.executionRunPendingCustody.has(localId) || this.dispatchedPendingProviderInputLocalIds.has(localId)
+            || this.terminalPendingSettlementLocalIds.has(localId)) return false;
+        const result = await blockPendingExecutionRunDelivery({
+            socket: this.socket, sessionId: this.sessionId, recipient: { kind: 'foreground' },
+            localId, claimUpdatedAt, reason: 'preparation_pending',
+            signal: AbortSignal.any([signal, this.socketAckAbortController.signal]),
+        });
+        this.deletePendingProviderInputLocalState(localId);
+        if (result.pendingQueueState && this.materializationRuntime.applyPendingQueueState(result.pendingQueueState)) {
+            this.emit('metadata-updated');
+        }
+        this.emit('pending-provider-input-retired', localId);
+        return true;
     }
 
     /** Cancel an obsolete, claimed input through the Home before any native effect. */
@@ -7376,7 +7806,12 @@ export class ApiSessionClient extends EventEmitter {
      * only when its statuses have yet to be reconciled at the observed Pending version.
      */
     async reconcilePendingProviderInputCustodyBeforeMaterialization(
-        opts?: Readonly<{ beforeClaim?: boolean; pushedPendingVersion?: number; retainedFollowWakeLocalIds?: readonly string[] }>,
+        opts?: Readonly<{
+            beforeClaim?: boolean;
+            pushedPendingVersion?: number;
+            retainedFollowWakeLocalIds?: readonly string[];
+            collectedSessionMessageLocalIds?: readonly string[];
+        }>,
     ): Promise<boolean> {
         if (this.closed) return false;
         // Rejoin witnessed acceptance before interpreting a Pending snapshot.
@@ -7397,7 +7832,10 @@ export class ApiSessionClient extends EventEmitter {
         }
         if (localIds.length === 0) return true;
         const purpose = opts?.beforeClaim === true ? 'claim' : 'reconcile';
-        if (purpose === 'claim' && !this.hasUnsettledPendingProviderInputCustody(opts?.retainedFollowWakeLocalIds, purpose)) return true;
+        const retainedLocalIds = opts?.collectedSessionMessageLocalIds
+            ? [...opts.retainedFollowWakeLocalIds ?? [], ...opts.collectedSessionMessageLocalIds]
+            : opts?.retainedFollowWakeLocalIds;
+        if (purpose === 'claim' && !this.hasUnsettledPendingProviderInputCustody(retainedLocalIds, purpose)) return true;
         // A live baseline and monotonic Pending pushes stay current during a tuple refresh.
         let observedPendingVersion = opts?.pushedPendingVersion;
         if (opts?.beforeClaim && this.isSnapshotCurrentOnThisConnection()) {
@@ -7409,7 +7847,7 @@ export class ApiSessionClient extends EventEmitter {
         const currentAt = this.pendingCustodyStatusesCurrentAt;
         if (observedPendingVersion !== undefined && currentAt !== null && observedPendingVersion <= currentAt.pendingVersion
             && localIds.every(localId => currentAt.localIds.has(localId))) {
-            return !this.hasUnsettledPendingProviderInputCustody(undefined, purpose);
+            return !this.hasUnsettledPendingProviderInputCustody(retainedLocalIds, purpose);
         }
 
         try {
@@ -7430,7 +7868,7 @@ export class ApiSessionClient extends EventEmitter {
             });
         }
 
-        return !this.hasUnsettledPendingProviderInputCustody(opts?.retainedFollowWakeLocalIds, purpose);
+        return !this.hasUnsettledPendingProviderInputCustody(retainedLocalIds, purpose);
     }
 
     /**
@@ -7509,11 +7947,11 @@ export class ApiSessionClient extends EventEmitter {
      * the provider queues steers natively and the server claim rule decides whether another may follow.
      */
     private hasUnsettledPendingProviderInputCustody(
-        retainedFollowWakeLocalIds?: readonly string[],
+        retainedLocalIds?: readonly string[],
         purpose: 'claim' | 'reconcile' | 'live_work' = 'live_work',
     ): boolean {
         const retainedContextLocalIds = new Set([
-            ...this.providerInputConsumer?.readRetainedContextLocalIds?.() ?? [], ...retainedFollowWakeLocalIds ?? [],
+            ...this.providerInputConsumer?.readRetainedContextLocalIds?.() ?? [], ...retainedLocalIds ?? [],
         ]);
         return [...this.materializationRuntime.pendingQueueMaterializedLocalIds]
             .some((localId) => (
@@ -7534,10 +7972,8 @@ export class ApiSessionClient extends EventEmitter {
      * Persists the host-normalized outcome for one exact claimed Pending row. Provider-specific
      * evidence classification and terminal monotonicity stay in the host normalizer.
      */
-    private ownsExecutionRunPendingSettlement(binding: ExecutionRunPendingInputBinding, localId: string, finalRefusal: boolean): boolean {
-        // A final before-effect refusal settles the old claim even after the
-        // Run stops. The exact local custody must still be held by its binding.
-        return this.executionRunPendingCustody.get(localId) === binding && (finalRefusal || binding.isCurrent());
+    private ownsExecutionRunPendingSettlement(binding: ExecutionRunPendingInputBinding, localId: string, terminalEvidence: boolean): boolean {
+        return this.executionRunPendingCustody.get(localId) === binding && (terminalEvidence || binding.isCurrent());
     }
 
     private isPendingProviderInputSettlementOperationCurrent(
@@ -7545,12 +7981,14 @@ export class ApiSessionClient extends EventEmitter {
         localId: string,
         finalRefusal = false,
     ): boolean {
+        // Evidence already admitted under this exact claim can finish after the consumer stops.
+        const terminal = finalRefusal || this.terminalPendingSettlementLocalIds.get(localId)?.kind === 'accepted';
         return !this.closed
             && !authority.abortSignal.aborted
             && authority.socket === this.socket
             && authority.socket.connected === true
             && authority.sessionConnectionEpoch === this.sessionConnectionEpoch
-            && (!authority.executionRun || this.ownsExecutionRunPendingSettlement(authority.executionRun, localId, finalRefusal))
+            && (!authority.executionRun || this.ownsExecutionRunPendingSettlement(authority.executionRun, localId, terminal))
             && this.materializationRuntime.hasPendingQueueMaterializedLocalId(localId);
     }
 
@@ -7876,6 +8314,20 @@ export class ApiSessionClient extends EventEmitter {
         } else if (outcome.kind === 'rejected_before_effect' && this.hasPendingProviderInput(localId)) {
             this.blockedPendingProviderInputLocalIds.add(localId);
         }
+    }
+
+    /** Attach the recovery owner's final reason to the refused input already held by Home. */
+    async refinePendingCredentialRefusal(
+        outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }> & Readonly<{ occurredAt: number }>,
+        reconnectCode: string,
+        shared: boolean,
+    ): Promise<void> {
+        const issue = projectSessionProviderInputRuntimeIssue(outcome, outcome.occurredAt);
+        if (!issue) return;
+        await this.blockPendingProviderInputDeliveryByReason(outcome.localId, 'provider_rejected_before_acceptance',
+            undefined, this.socketAckAbortController.signal, {
+                ...issue, code: reconnectCode, source: shared ? 'team_credential' : issue.source,
+            });
     }
 
     observeProviderInputSettlement(outcome: SessionProviderInputOutcome): Promise<boolean> {

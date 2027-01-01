@@ -106,6 +106,7 @@ describe('SessionListRow real web gesture', () => {
         };
         function MovementHeader() {
             const getRowMoveActionHandlers = useSessionListRowMoveActionHandlers({
+                readRowLabel: () => item.title,
                 openMoveSheetForTreeRow: async () => {},
                 moveTreeRowToWorkspaceRoot: () => {},
                 readSectionMoveMenuItems: () => null,

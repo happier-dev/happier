@@ -18,6 +18,7 @@ export const pageChanges = createPageChangesTranslations({
     valueBodyReady: "網站已經在取一些值，改一個就行，不用發版。",
     notInApp: "應用程式裡不行。它顯示的是上次發版的內容，從這裡改不了。",
     noAddress: "Happier 還不知道這個網站的位址，在這裡發布一次後就知道了。",
+    noDomain: "Happier 還沒有這個網站的位址，可在「網域」中新增。",
     whichPage: "哪個頁面要變得更好？",
     whichPageEdit: "你想改哪個頁面？",
     searchPage: "搜尋，或輸入位址",

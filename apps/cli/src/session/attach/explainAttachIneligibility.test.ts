@@ -27,8 +27,8 @@ describe('explainAttachIneligibility', () => {
     try {
       expect(explainAttachIneligibility({
         eligibility: ineligibility(),
-        metadata: { host: 'leeroy-mbp' },
-        currentMachineHost: 'leeroy-mbp',
+        metadata: { host: 'studio-mac' },
+        currentMachineHost: 'studio-mac',
         tmuxAvailable: true,
         agentAttachStrategy: 'terminal_host',
       }).nextStepHint).toContain('`halpha daemon start`');
@@ -40,15 +40,15 @@ describe('explainAttachIneligibility', () => {
   it('classifies terminal plan failures separately from provider attach failures', () => {
     const terminal = explainAttachIneligibility({
       eligibility: ineligibility({ reasonCode: 'terminal_not_attachable', reason: 'Session does not include a tmux target.' }),
-      metadata: { terminal: { mode: 'tmux' }, host: 'leeroy-mbp' },
-      currentMachineHost: 'leeroy-mbp',
+      metadata: { terminal: { mode: 'tmux' }, host: 'studio-mac' },
+      currentMachineHost: 'studio-mac',
       tmuxAvailable: true,
       agentAttachStrategy: 'terminal_host',
     });
     const provider = explainAttachIneligibility({
       eligibility: ineligibility({ reasonCode: 'provider_attach_unavailable', reason: 'Provider attach is unavailable.' }),
-      metadata: { host: 'leeroy-mbp' },
-      currentMachineHost: 'leeroy-mbp',
+      metadata: { host: 'studio-mac' },
+      currentMachineHost: 'studio-mac',
       tmuxAvailable: true,
       agentAttachStrategy: 'provider_attach',
     });
@@ -62,8 +62,8 @@ describe('explainAttachIneligibility', () => {
   it('sends the person to the app or to resume when the session was started without a terminal', () => {
     const result = explainAttachIneligibility({
       eligibility: ineligibility({ reasonCode: 'local_control_unsupported', reason: 'This session does not support terminal attach.' }),
-      metadata: { host: 'leeroy-mbp' },
-      currentMachineHost: 'leeroy-mbp',
+      metadata: { host: 'studio-mac' },
+      currentMachineHost: 'studio-mac',
       tmuxAvailable: true,
       agentAttachStrategy: 'provider_attach',
     });
@@ -76,7 +76,7 @@ describe('explainAttachIneligibility', () => {
     const result = explainAttachIneligibility({
       eligibility: ineligibility({ reasonCode: 'not_current_machine' }),
       metadata: { host: 'office-imac.local' },
-      currentMachineHost: 'leeroy-mbp',
+      currentMachineHost: 'studio-mac',
       tmuxAvailable: true,
       agentAttachStrategy: 'terminal_host',
     });

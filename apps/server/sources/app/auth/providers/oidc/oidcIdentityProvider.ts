@@ -1,5 +1,6 @@
 import { claimIdentityEligibilityCheck, prepareIdentityLink, readIdentityEligibilityStatus, unlinkIdentity, refreshIdentity } from "../accountIdentityLifecycle";
 import { evaluateOidcIdentityEligibility } from "./oidcEligibility";
+import { evaluateOidcBrokerIdentityEligibility, readOidcBrokerIdentity } from "./oidcBrokerIdentity";
 import { resolveProviderSignInTokenStorage } from "../providerSignInTokenStorage";
 import type { IdentityProvider } from "@/app/auth/providers/identityProviders/types";
 import type { Context } from "@/context";
@@ -23,6 +24,9 @@ import {
     selectMatchingExternalGroupIds,
 } from "@/app/teams/memberships/identityConnectionGroupRefresh";
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
+
+export type BrokerOidcInstance = Omit<OidcAuthProviderInstanceConfig, "clientSecret" | "storeRefreshToken" | "tokenExchange"> &
+    Readonly<{ storeRefreshToken: false }>;
 
 export type OidcTeamIdentityConnection = Readonly<{
     teamId: string;
@@ -49,7 +53,7 @@ function extractOAuthErrorCode(err: unknown): string | null {
 }
 
 function isEligible(params: {
-    instance: OidcAuthProviderInstanceConfig;
+    instance: Pick<OidcAuthProviderInstanceConfig, "allow">;
     claims: Readonly<NormalizedOidcIdentityClaims>;
     additionalAllow?: OidcAuthProviderInstanceConfig["allow"];
 }): { ok: boolean } {
@@ -63,7 +67,7 @@ function isEligible(params: {
 }
 
 export function createOidcIdentityProvider(
-    instance: OidcAuthProviderInstanceConfig,
+    instance: OidcAuthProviderInstanceConfig | BrokerOidcInstance,
     runtimeFingerprint: string,
     networkPolicy?: OutboundIdentityNetworkPolicy,
     teamConnection?: OidcTeamIdentityConnection,
@@ -72,19 +76,20 @@ export function createOidcIdentityProvider(
 
     const prepareConnect: IdentityProvider["prepareConnect"] = async (params) => {
         const userId = params.ctx.uid;
-        const normalized = normalizeOidcIdentityClaims({
-            idTokenClaims: params.profile,
-            claims: instance.claims,
-        });
-        if (!normalized.ok) throw new Error(normalized.error);
-
-        const eligibility = isEligible({
-            instance,
-            claims: normalized.value,
-            additionalAllow: teamConnection?.allow,
-        });
-        if (!eligibility.ok) {
-            throw new Error("not-eligible");
+        let claims: NormalizedOidcIdentityClaims;
+        if ("clientSecret" in instance) {
+            const normalized = normalizeOidcIdentityClaims({ idTokenClaims: params.profile, claims: instance.claims });
+            if (!normalized.ok) throw new Error(normalized.error);
+            claims = normalized.value;
+            if (!isEligible({ instance, claims, additionalAllow: teamConnection?.allow }).ok) {
+                throw new Error("not-eligible");
+            }
+        } else {
+            const answer = readOidcBrokerIdentity(params.profile);
+            if (evaluateOidcBrokerIdentityEligibility(answer, teamConnection?.allow).status !== "eligible") {
+                throw new Error("not-eligible");
+            }
+            claims = answer.claims;
         }
 
         const canStoreRefreshToken = instance.storeRefreshToken && resolveProviderSignInTokenStorage() === "home";
@@ -94,23 +99,22 @@ export function createOidcIdentityProvider(
                 ? encryptString(["user", userId, providerId, "refresh_token"], refreshToken)
                 : null;
 
-        // No claim means no company Groups: several providers leave it out once the last one is gone, and the
-        // allowed-groups rule reads it the same way. Only an answer marked incomplete changes nothing.
-        const preparedGroups = teamConnection && !normalized.value.groupsIncomplete
+        // An incomplete observation preserves all existing contributions from this connection.
+        const preparedGroups = teamConnection && !claims.groupsIncomplete
             ? await prepareIdentityConnectionGroupRefresh({
                 accountId: userId,
                 teamId: teamConnection.teamId,
                 connectionId: teamConnection.connectionId,
                 observeActiveExternalGroupIds: async (configuredExternalGroupIds) =>
-                    selectMatchingExternalGroupIds(configuredExternalGroupIds, normalized.value.groups ?? []),
+                    selectMatchingExternalGroupIds(configuredExternalGroupIds, claims.groups ?? []),
             })
             : null;
         const preparedIdentity = await prepareIdentityLink({
             accountId: userId,
             provider: providerId,
-            providerUserId: normalized.value.subject,
-            providerLogin: normalized.value.login,
-            profile: createOidcIdentityProfile(normalized.value, instance.claims),
+            providerUserId: claims.subject,
+            providerLogin: claims.login,
+            profile: createOidcIdentityProfile(claims, instance.claims),
             token: tokenToPersist,
             ...(canStoreRefreshToken ? { requireRefreshTokenToRecoverEligibility: true } : {}),
             eligibility: {
@@ -119,12 +123,12 @@ export function createOidcIdentityProvider(
                 eligibilityCheckedAt: new Date(),
                 eligibilityNextCheckAt: null,
             },
-            presentation: { username: params.preferredUsername, name: normalized.value.name },
+            presentation: { username: params.preferredUsername, name: claims.name },
             usernamePolicyEnv: params.usernamePolicyEnv,
             transferFromAccountId: params.transferFromAccountId,
         });
-        const verifiedMailbox = normalized.value.emailVerified && normalized.value.email
-            ? normalizeVerifiedEmail(normalized.value.email)
+        const verifiedMailbox = claims.emailVerified && claims.email
+            ? normalizeVerifiedEmail(claims.email)
             : null;
         return {
             ...(verifiedMailbox ? { verifiedMailbox } : {}),
@@ -191,6 +195,12 @@ export function createOidcIdentityProvider(
                 additionalAllow: teamConnection?.allow,
             });
             if (!currentEligibility.ok) return { ok: false, statusCode: 403, error: "not-eligible" };
+
+            if (!("clientSecret" in instance)) {
+                return identity.eligibilityStatus === "eligible"
+                    ? { ok: true }
+                    : { ok: false, statusCode: 403, error: "not-eligible" };
+            }
 
             const restrictionsConfigured =
                 instance.allow.usersAllowlist.length > 0 ||

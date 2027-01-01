@@ -87,6 +87,19 @@ describe('Session access Action contracts', () => {
       subject: { kind: 'session', id: 's/id' }, maxUses: 3, isConsentRequired: true,
     } });
   });
+  it('edits Session link limits through the owner route with the existing approval policy', () => {
+    const actionId = 'session.public_link.create';
+    const spec = getActionSpec(actionId);
+    const input = { sessionId: 's/id', updateSettings: { expiresAt: null, maxUses: 10 } };
+    const request = bindSessionAccessActionHttpRequestV1(actionId, input);
+    expect(request).toEqual({ method: 'POST', path: '/v1/sessions/s%2Fid/public-share',
+      body: { updateSettings: input.updateSettings }, updatesSessionPublicLink: true });
+    expect(resolveActionApprovalRouting({ actionId, spec, input, context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
+    expect(resolveActionApprovalRouting({ actionId, spec, input, context: { surface: 'ui', authority: 'present_user' } }).required).toBe(false);
+    const result = { id: 'existing', updated: true, keyDerivation: 'fragment_v1' };
+    expect(spec.projectObservationOutput?.({ ...result, url: 'https://guest.example.test/s/lookup#k=secret' })).toEqual(result);
+  });
+
   it('preserves the default publication wire shape and requires confirmation of a requested network-off policy', () => {
     const input = { sessionId: 's/id', isConsentRequired: false };
     expect(bindSessionAccessActionHttpRequestV1('session.public_link.create', { ...input, networkOff: false }))

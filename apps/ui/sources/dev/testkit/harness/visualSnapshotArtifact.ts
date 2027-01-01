@@ -39,11 +39,11 @@ export async function createVisualSnapshotArtifactBoundary(mode: 'plain' | 'e2ee
     const account = {
         accountId, serverId: homeId, credentials, request,
         assertCurrent: () => {},
-        createArtifactDocument: async ({ artifactId, body, header, owner, savedBy, signal }: Parameters<LazyActionAccountContext['createArtifactDocument']>[0]) => {
+        createArtifactDocument: async ({ artifactId, body, header, owner, savedBy, checks, filing, returned, signal }: Parameters<LazyActionAccountContext['createArtifactDocument']>[0]) => {
             if (!artifactId) throw new Error('Expected the prepared Artifact id');
             ids.push(artifactId);
             const { artifact } = await createArtifactWithHeaderResultViaApi({ ...api, artifactId, accountMode: mode,
-                header, body, owner, savedBy, signal, artifactDataKeys: new Map(), addArtifact: () => {} });
+                header, body, owner, savedBy, checks, filing, returned, signal, artifactDataKeys: new Map(), addArtifact: () => {} });
             if (!artifact.isDecrypted || artifact.bodyVersion === undefined) throw new Error('Expected an acknowledged Artifact');
             return { artifactId: artifact.id, revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion }, artifact };
         },

@@ -19,6 +19,7 @@ export type ModalDialogHostProps = Readonly<{
     showBackdrop: boolean;
     modalZIndexBase: number;
     topPlacementDepth: number;
+    shownOnPhone: boolean;
     hideModal: (id: string) => void;
     removeModalNow: (id: string) => void;
 }>;
@@ -41,6 +42,7 @@ export function ModalDialogHost({
     showBackdrop,
     modalZIndexBase,
     topPlacementDepth,
+    shownOnPhone,
     hideModal,
     removeModalNow,
 }: ModalDialogHostProps): React.ReactElement | null {
@@ -119,6 +121,7 @@ export function ModalDialogHost({
                     onExited={() => removeModalNow(modal.id)}
                     zIndexBase={modalZIndexBase}
                     topPlacementDepth={topPlacementDepth}
+                    shownOnPhone={shownOnPhone}
                 />
             </PluginSurfaceFocusEligibilityProvider>
         );

@@ -15,14 +15,16 @@ import { createPublicAcpSession } from './createPublicAcpSession';
 const providerModel = `happier_${'ab'.repeat(16)}/second`;
 
 /** Kilo 7.11.3: a loaded conversation keeps its model, a new one gets Kilo's default (`unknown/unknown` without any). */
-function writeKilo(dir: string, saved: string, offered: readonly string[]): string {
+function writeKilo(dir: string, saved: string, offered: readonly string[], inPlan: boolean): string {
   return writeAcpTestAgentScript({ dir, fileName: 'kilo.mjs', source: String.raw`
     import { appendFileSync } from 'node:fs';
     import { createInterface } from 'node:readline';
     const offered = ${JSON.stringify(offered)};
     const models = { ses_saved: ${JSON.stringify(saved)} };
+    const modes = ${JSON.stringify(inPlan ? { ses_saved: 'plan', ses_new: 'code' } : {})};
     const configOptions = id => [{ id: 'model', name: 'Model', type: 'select', category: 'model', currentValue: models[id],
-      options: offered.map(value => ({ value, name: value })) }];
+      options: offered.map(value => ({ value, name: value })) }, ...(modes[id] ? [{ id: 'mode', name: 'Mode', type: 'select', category: 'mode',
+      currentValue: modes[id], options: ['ask', 'code', 'plan'].map(value => ({ value, name: value })) }] : [])];
     const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
     for await (const line of createInterface({ input: process.stdin })) {
       const { id, method, params } = JSON.parse(line);
@@ -36,8 +38,9 @@ function writeKilo(dir: string, saved: string, offered: readonly string[]): stri
       } else if (method === 'session/load') {
         send({ id, result: { configOptions: configOptions(params.sessionId) } });
       } else if (method === 'session/set_config_option') {
-        if (!offered.includes(params.value)) { send({ id, error: { code: -32602, message: 'Invalid params: model not found: ' + params.value } }); continue; }
-        models[params.sessionId] = params.value;
+        if (params.configId === 'mode') modes[params.sessionId] = params.value;
+        else if (!offered.includes(params.value)) { send({ id, error: { code: -32602, message: 'Invalid params: model not found: ' + params.value } }); continue; }
+        if (params.configId !== 'mode') models[params.sessionId] = params.value;
         send({ id, result: { configOptions: configOptions(params.sessionId) } });
       } else if (method === 'session/close') {
         appendFileSync(${JSON.stringify(join(dir, 'closed'))}, params.sessionId);
@@ -46,15 +49,15 @@ function writeKilo(dir: string, saved: string, offered: readonly string[]): stri
         const model = models[params.sessionId];
         if (!offered.includes(model)) { send({ id, error: { code: -32603, message: 'Internal error: OpenCode service failure' } }); continue; }
         send({ method: 'session/update', params: { sessionId: params.sessionId, update: {
-          sessionUpdate: 'agent_message_chunk', messageId: 'msg_1', content: { type: 'text', text: 'said by ' + model } } } });
+          sessionUpdate: 'agent_message_chunk', messageId: 'msg_1', content: { type: 'text', text: 'said by ' + model + (modes[params.sessionId] ? ' in ' + modes[params.sessionId] : '') } } } });
         send({ id, result: { stopReason: 'end_turn' } });
       } else send({ id, error: { code: -32601, message: method } });
     }
   ` });
 }
 
-async function openSaved(dir: string, saved: string, offered: readonly string[], modelId: string | null = null) {
-  const script = writeKilo(dir, saved, offered);
+async function openSaved(dir: string, saved: string, offered: readonly string[], modelId: string | null = null, leavesPlan = false) {
+  const script = writeKilo(dir, saved, offered, leavesPlan);
   const plugin = KILO_PLUGIN.manifest;
   const agent = PluginAgentContributionV2Schema.parse(plugin.contributes.agents?.find(value => value.id === 'kilo'));
   const signal = new AbortController().signal;
@@ -77,7 +80,7 @@ async function openSaved(dir: string, saved: string, offered: readonly string[],
     } },
   });
   const runtime = await factory.sessions!.open({ kind: 'resume', sessionId: 'session', providerSessionId: 'ses_saved', cwd: dir,
-    configuration: { mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {},
+    configuration: { mode: { value: null, updatedAtMs: leavesPlan ? 1 : 0 }, permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {},
       model: { value: modelId, updatedAtMs: 0, ...(modelId ? { selectionSource: 'explicit' as const } : {}) } } }, host.context)
     .catch(async (error: unknown) => { await host.dispose(); throw error; });
   return {
@@ -110,6 +113,16 @@ it.each([
       expect(await session.ask()).toBe(answer);
       if (asked) expect(readFileSync(join(dir, 'closed'), 'utf8')).toBe('ses_new');
       else expect(() => readFileSync(join(dir, 'closed'))).toThrow();
+    } finally { await session.dispose(); }
+  });
+});
+
+it('asks for the mode and the model Kilo starts with in one conversation', async () => {
+  await withTempDir('happier-kilo-own-model-', async dir => {
+    const session = await openSaved(dir, providerModel, ['kilo/auto', 'mine/first'], null, true);
+    try {
+      expect(await session.ask()).toBe('said by kilo/auto in code');
+      expect(readFileSync(join(dir, 'closed'), 'utf8')).toBe('ses_new');
     } finally { await session.dispose(); }
   });
 });

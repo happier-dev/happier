@@ -1,4 +1,5 @@
-import { machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { machineMetadataKeysFixture, machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -689,7 +690,7 @@ describe('plugin install approval Artifact rejoin', () => {
       publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
       contentRoot: deriveAccountContentRootV2(machineKey),
     } : null;
-    const installationPublicKey = Buffer.from(installation.publicKey, 'base64url');
+    const installationMlDsa65PublicKey = Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url');
     const installationKeys = machineRowKeysFixture(installation, installation.installationId);
     const machineContentKey = new Uint8Array(32).fill(13);
     const machineContent = {
@@ -697,7 +698,7 @@ describe('plugin install approval Artifact rejoin', () => {
         encryptionKey: machineContentKey, encryptionVariant: 'dataKey',
       } : { encryptionMode: 'plain' }).encodeStored({
         host: 'Saved Home receiver', platform: process.platform, happyCliVersion: 'test',
-        homeDir: root, happyHomeDir, installationPublicKey: installation.publicKey,
+        homeDir: root, happyHomeDir, ...machineMetadataKeysFixture(readInstallationMlDsa65PublicKey(installation)),
       }),
       dataEncryptionKey: encryption?.type === 'dataKey' ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({
         purpose: 'machine',
@@ -722,8 +723,7 @@ describe('plugin install approval Artifact rejoin', () => {
       // This command includes the person's --yes decision. The real issuer,
       // rather than a schema-shaped terminal grant, supplies that authority.
       ...(entry === 'cold-dev' ? {} : { authentication: 'present_user' as const }),
-      installationId: installation.installationId, installationPublicKey, machineStoredContent: machineContent,
-      installationXWingKeySignature: installationKeys.installationXWingKeySignature,
+      installationId: installation.installationId, installationMlDsa65PublicKey, machineStoredContent: machineContent,
       dispatch: async (packet, { signal }) => {
         const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
         expect(request.executionAuthorization?.binding.accountEncryptionMode).toBe(accountMode);
@@ -820,7 +820,7 @@ describe('plugin install approval Artifact rejoin', () => {
             externalActionMachineInstallationId: receivingInstallation.installationId,
             isApprovalExecutionOriginCurrent, pluginActionExecutionOwner: 'current_process',
             actionsSettingsProvider: createActionSettingsProvider({
-              getAccountSettings: () => admitted.accountSettingsContext!.settings, allowEnvironmentOverride: false,
+              getAccountSettings: () => admitted.accountSettingsContext!.settings,
             }),
           }),
         });

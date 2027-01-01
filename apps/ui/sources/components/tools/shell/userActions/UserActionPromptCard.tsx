@@ -15,6 +15,7 @@ import { LazyToolInlineBody } from '@/components/tools/shell/views/LazyToolInlin
 import { buildPermissionPromptModel } from '@/components/tools/shell/permissions/presentation/buildPermissionPromptModel';
 import { t } from '@/text';
 import { PresentedQuestionRequest, type QuestionPresentation } from '@/components/tools/renderers/workflow/useQuestionForm';
+import { QuestionStandsAlone } from '@/components/tools/renderers/workflow/QuestionCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { PromptResponseOrigin } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import {
@@ -41,7 +42,7 @@ type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     disabledReason?: TranscriptPermissionDisabledReason;
     chrome?: 'card' | 'inline';
     questionPresentation?: QuestionPresentation;
-    /** Who asks, where the place doesn't say it: the line under "Question" names them. Pressing the name opens their chat. */
+    /** Who asks, where the place doesn't say it: the line under "Question" names them, in a row the line above the question does (a helper). Pressing the name opens their chat. */
     waits?: QuestionWaits;
     /** The foot holds a field for the person's own words; dismissing stands in the "…" (a Project's Overview). */
     answersInFoot?: boolean;
@@ -92,15 +93,22 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
 
     const isQuestion = headerText.normalizedToolName === 'AskUserQuestion';
     // Nothing waits for someone who can't answer: the question's own line says why.
+    // In the conversation the question is the card's own head (lab story 5): the asker is who speaks there.
+    const speaksHere = isQuestion && props.questionPresentation === 'transcript';
     const waits = props.waits ?? (isQuestion && props.canApprovePermissions ? ASKER_UNNAMED : undefined);
+    // A row says that an answer is awaited; a question that goes on says so itself, and then only the helper is named.
+    const rowAwaits = props.request.questionV1?.mode !== 'continue' && props.request.currentHandler?.kind !== 'session';
+    const helperName = props.waits?.askerName;
+    const rowState = rowAwaits && helperName ? t('tools.askUserQuestion.trayAsks', { name: helperName })
+        : rowAwaits && props.request.questionV1?.mode === 'wait' ? t('tools.askUserQuestion.trayWaits') : helperName;
     const title = <Text style={styles.title} numberOfLines={1}>{headerText.title}</Text>;
 
     return (
-        <View testID="user-action-prompt-card" style={[styles.container, chrome === 'inline' ? styles.containerInline : null]}>
-            {props.inRow && isQuestion ? (
+        <View testID="user-action-prompt-card" style={[styles.container, chrome === 'inline' || speaksHere ? styles.containerInline : null, speaksHere && styles.containerSpeaks]}>
+            {speaksHere ? null : props.inRow && isQuestion ? (
                 // The question itself says what it continues with; that an answer is awaited is said here.
-                props.questionPresentation !== 'set' && props.request.questionV1?.mode === 'wait' && props.request.currentHandler?.kind !== 'session' && !answerWaits ? (
-                    <Text testID="user-action-prompt-card.waits.phrase" style={styles.rowState}>{t('tools.askUserQuestion.trayWaits')}</Text>
+                props.questionPresentation !== 'set' && rowState && !answerWaits ? (
+                    <Text testID="user-action-prompt-card.waits.phrase" style={[styles.rowState, rowAwaits ? null : styles.rowStateQuiet]}>{rowState}</Text>
                 ) : null
             ) : <View style={styles.header}>
                 <View style={styles.icon}>
@@ -143,7 +151,8 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
                 {headerActions ? <View style={styles.headerActions}>{headerActions}</View> : null}
             </View>}
 
-            <View style={[styles.preview, chrome === 'card' || props.answersInFoot ? styles.previewCard : null]}>
+            <View style={[styles.preview, chrome === 'card' || props.answersInFoot ? styles.previewCard : null, speaksHere && styles.previewSpeaks]}>
+                <QuestionStandsAlone.Provider value={speaksHere}>
                 <PresentedQuestionRequest.Provider value={presentedQuestion}>
                     <LazyToolInlineBody
                         mode="timeline"
@@ -161,9 +170,10 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
                             permissionDisabledReason: props.disabledReason,
                         }}
                         detailLevel="full"
-                        setHeaderActions={setHeaderActions}
+                        setHeaderActions={speaksHere ? undefined : setHeaderActions}
                     />
                 </PresentedQuestionRequest.Provider>
+                </QuestionStandsAlone.Provider>
             </View>
         </View>
     );
@@ -197,6 +207,14 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: { xs: theme.space.s2, md: theme.space.s6 },
         paddingTop: { xs: 0, md: theme.space.s2 },
     },
+    // The question brings its own card, whose shadow is not cut.
+    containerSpeaks: {
+        overflow: 'visible',
+    },
+    previewSpeaks: {
+        paddingHorizontal: 0,
+        paddingBottom: 0,
+    },
     containerInline: {
         borderRadius: 0,
         borderWidth: 0,
@@ -210,6 +228,9 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.state.attention.foreground,
         paddingHorizontal: theme.space.s12,
         paddingBottom: theme.space.s4,
+    },
+    rowStateQuiet: {
+        color: theme.colors.text.secondary,
     },
     header: {
         flexDirection: 'row',

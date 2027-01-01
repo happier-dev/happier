@@ -1,3 +1,4 @@
+import { assertNonEscalatingPermissionMode } from '../../actions/permissionPrivilege.js';
 import type { RoleArtifactV1, RoleEngineV1 } from './roleArtifactV1.js';
 import type { RoleInstructionsV1 } from './roleInstructionsV1.js';
 import type { PluginRoleContributionV1, RoleInstructionsOverrideV1, RoleOverrideV1, WorkflowRoleV1, ResolvedRoleV1, ResolvedRolesSnapshotV1 } from './rolesV1.js';
@@ -8,6 +9,7 @@ import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../../backends
 import type { RoleSourceInventoryV1 } from './accountRoleActions.js';
 import { listRolesLeftOutV1, type RoleLeftOutV1 } from './roleLeftOutV1.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
+import { RoleWorkspaceWritesV1Schema, resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from './roleWorkspaceWritesV1.js';
 
 export type ResolveRoleSelectionV1Input = Readonly<{
   roleId: string;
@@ -51,7 +53,7 @@ export function readSessionWorkspaceWriteRoleSourceIdV1(metadata: unknown): stri
 export function readSessionWorkspaceWritesV1(
   metadata: unknown,
   layers: Omit<ResolveRoleSelectionV1Input, 'roleId' | 'sessionRoles'> = {},
-): 'allow' | 'deny' | undefined {
+): RoleWorkspaceWritesV1 | undefined {
   const policy = readSessionWorkspaceWritesPolicyV1(metadata, layers);
   return policy === null ? 'deny' : policy;
 }
@@ -60,18 +62,44 @@ export function readSessionWorkspaceWritesV1(
 export function readSessionWorkspaceWritesPolicyV1(
   metadata: unknown,
   layers: Omit<ResolveRoleSelectionV1Input, 'roleId' | 'sessionRoles'> = {},
-): 'allow' | 'deny' | undefined | null {
+): RoleWorkspaceWritesV1 | undefined | null {
   const authored = metadata && typeof metadata === 'object' ? Reflect.get(metadata, 'workspaceWrites') : undefined;
   const sessionRoles = readSessionRolesV1(metadata);
   if (!sessionRoles && metadata && typeof metadata === 'object' && 'work' in metadata
     && metadata.work && typeof metadata.work === 'object' && 'sessionRolesV1' in metadata.work) return null;
-  let workspaceWrites: 'allow' | 'deny' | undefined;
+  let workspaceWrites: RoleWorkspaceWritesV1 | undefined;
   if (sessionRoles?.roleId) {
     const role = resolveRoleSelectionV1({ ...layers, roleId: sessionRoles.roleId, sessionRoles });
     if (!role.ok) return null;
     workspaceWrites = role.selection.workspaceWrites;
   }
-  return authored !== undefined && authored !== 'allow' ? 'deny' : workspaceWrites;
+  if (authored === undefined || authored === 'allow') return workspaceWrites;
+  const parsed = RoleWorkspaceWritesV1Schema.safeParse(authored);
+  return resolveWorkspaceWritesV1(parsed.success ? parsed.data : 'deny', workspaceWrites);
+}
+
+/** The owner's immediate mode choice can replace the Session limit, subject to the current Role. */
+export function ownerPermissionModeReleasesWorkspaceAskV1(metadata: unknown, mode: string): boolean {
+  if (!metadata || typeof metadata !== 'object' || Reflect.get(metadata, 'workspaceWrites') !== 'ask') return false;
+  const decision = assertNonEscalatingPermissionMode({ callerMode: 'default', requestedMode: mode });
+  return !decision.ok && decision.reason === 'permission_escalation_denied';
+}
+
+export function applyOwnerPermissionModeWorkspaceWritesV1<T extends object>(
+  metadata: T,
+  mode: string,
+  loadedRole?: Readonly<{ id: string; layers: Omit<ResolveRoleSelectionV1Input, 'roleId' | 'sessionRoles'> }>,
+): T {
+  if (!ownerPermissionModeReleasesWorkspaceAskV1(metadata, mode)) return metadata;
+  const roleId = readSessionWorkspaceWriteRoleSourceIdV1(metadata);
+  if (roleId && loadedRole?.id !== roleId) return metadata;
+  const withoutSessionLimit = { ...metadata };
+  Reflect.deleteProperty(withoutSessionLimit, 'workspaceWrites');
+  const rolePolicy = readSessionWorkspaceWritesPolicyV1(withoutSessionLimit, loadedRole?.layers);
+  if (rolePolicy === null) return metadata;
+  return rolePolicy === 'ask' || rolePolicy === 'deny'
+    ? { ...withoutSessionLimit, workspaceWrites: rolePolicy }
+    : withoutSessionLimit;
 }
 
 /** Resolve the strict declaration, including disabled Roles that remain editable. */

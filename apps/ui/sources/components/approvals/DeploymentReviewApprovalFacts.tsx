@@ -30,13 +30,14 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachineListForServer, useServerScopedMachine } from '@/sync/store/hooks';
+import { DeploymentReleaseGap } from './DeploymentReleaseGap';
 import { ActionApprovalFieldsCard, type ApprovalFieldExtras, type ApprovalFieldsPresentation } from './ActionApprovalFieldsCard';
 import { t } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 
 /** In the Session's own card the facts take the card's anatomy, and its folding, failure and output lines. */
 export type DeploymentFactsCard = Pick<React.ComponentProps<typeof ActionApprovalFieldsCard>,
-  'collapsed' | 'summary' | 'failureTechnicalDetails' | 'outputText'>;
+  'collapsed' | 'settled' | 'summary' | 'failureTechnicalDetails' | 'outputText'>;
 
 type PlatformReview =
   | Extract<DeploymentApprovalReviewV1, { platformRollback: unknown }>['platformRollback']
@@ -337,8 +338,8 @@ export function describeDeploymentFolderReviewFiles(folder: DeploymentFolderRevi
   ] satisfies ReadonlyArray<Readonly<{ key: string; label: string; value: string; names?: readonly string[]; namesDisclosure?: boolean }>>;
 }
 
-const field = (path: string, title: string, value: string | null | undefined, extras: ApprovalFieldExtras = {}) =>
-  value ? [{ kind: 'value' as const, path, title, value, ...(extras.names?.length ? { names: extras.names } : {}),
+const field = (path: string, title: string, value: string | null | undefined, extras: ApprovalFieldExtras = {}): ApprovalFieldsPresentation['rows'] =>
+  value ? [{ kind: 'value', path, title, value, ...(extras.names?.length ? { names: extras.names } : {}),
     ...(extras.namesDisclosure ? { namesDisclosure: true } : {}),
     ...(extras.note ? { note: extras.note } : {}), ...(extras.singleLine ? { singleLine: true } : {}),
     ...(extras.lead ? { lead: true } : {}) }] : [];
@@ -822,6 +823,7 @@ export const DeploymentReviewApprovalFacts = React.memo(
       approval: DeploymentReviewApproval;
       serverId: string | null;
       testID: string;
+      actionId?: string | null;
       /** The request is decided: the facts stay as a record and stop asking for a check. */
       decided?: boolean;
       /** The request's exact ids, kept one press away under Technical details. */
@@ -857,7 +859,7 @@ export const DeploymentReviewApprovalFacts = React.memo(
         {(names) => (
           <ReviewFields approval={props.approval} machines={machines} names={names} collectorMachineId={collectorMachineId} projectName={projectName}
             soleMachineArch={soleMachineArch} place={place} card={props.card}
-            serverId={props.serverId} testID={props.testID} decided={props.decided === true} technicalRows={props.technicalRows} />
+            actionId={props.actionId ?? null} serverId={props.serverId} testID={props.testID} decided={props.decided === true} technicalRows={props.technicalRows} />
         )}
       </NamedMachines>
     );
@@ -873,6 +875,7 @@ const ReviewFields = React.memo(function ReviewFields(props: Readonly<{
   place: EnvironmentPlace;
   soleMachineArch: string | null;
   card?: DeploymentFactsCard;
+  actionId: string | null;
   serverId: string | null;
   testID: string;
   decided: boolean;
@@ -915,6 +918,8 @@ const ReviewFields = React.memo(function ReviewFields(props: Readonly<{
         title={t('projects.deployments.review.removalKeptTitle')} testID={`${props.testID}.kept`} /> : null}
       {!props.card && isRemoval(props.approval.review) ? <DeploymentVolumeRemovalFact phase="review" volumeRemoval={props.approval.review.volumeRemoval}
         serverId={props.serverId} testID={`${props.testID}.volumeRemoval`} /> : null}
+      {props.actionId && !props.decided && 'environment' in props.approval.review ? <DeploymentReleaseGap actionId={props.actionId}
+        review={props.approval.review} serverId={props.serverId} testID={`${props.testID}.releaseGap`} /> : null}
       {props.machines.map((machine, index) => (
         <MachineRisks key={machine.id ?? 'host'} machine={machine} multiple={multiple} decided={props.decided} serverId={props.serverId}
           name={machine.id ? props.names[machine.id] ?? null : null}

@@ -76,7 +76,7 @@ describe('useStartAsRoleSource', () => {
     const backgroundRole = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
     for (const [home, id, name, template] of [
       [homeA, roleA, 'Focused Reviewer', BUILT_IN_ROLES_V1.builder],
-      [homeB, roleB, 'Target Reviewer', BUILT_IN_ROLES_V1.builder],
+      [homeB, roleB, 'Target Reviewer', { ...BUILT_IN_ROLES_V1.builder, workspaceWrites: 'ask' }],
       [homeB, backgroundRole, 'Background Reviewer', BUILT_IN_ROLES_V1.reviewer],
     ] as const) {
       const role = { ...template, name };
@@ -122,6 +122,11 @@ describe('useStartAsRoleSource', () => {
     await vi.waitFor(() => expect(roleSource()).toMatchObject({ status: 'ready',
       rows: expect.arrayContaining([expect.objectContaining({ id: roleB, title: 'Target Reviewer' })]) }));
     expect(roleSource()?.rows?.some(row => row.id === roleA)).toBe(false);
+    const asking = roleSource()?.rows?.find(row => row.id === roleB);
+    const askingDetails = await renderScreen(<StartAsDetailsBody row={asking!} composerFacts={[]} />);
+    onTestFinished(askingDetails.unmount);
+    expect(askingDetails.getTextContent()).toContain(t('roles.settings.changeFilesTitle'));
+    expect(askingDetails.getTextContent()).toContain('After asking');
     expect(roleSource()?.rows?.map(row => row.id)).not.toContain('reviewer');
     expect(roleSource()?.rows?.map(row => row.id)).not.toContain(backgroundRole);
     await screen.pressByTestIdAsync(`start-as-row:role:${roleB}`);

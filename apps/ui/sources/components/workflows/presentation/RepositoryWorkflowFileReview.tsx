@@ -13,7 +13,10 @@ export function RepositoryWorkflowFileReview(props: Readonly<{
   /** The surface around it already names what this is. */
   untitled?: boolean;
 }>): React.ReactElement {
-  return <ItemGroup {...(props.untitled ? { header: 'none' as const } : { title: t('workflows.destination.repository.title') })}>
+  const waiting = props.files.filter(file => file.consent !== 'trusted').length;
+  return <ItemGroup {...(props.untitled ? { header: 'none' as const } : { title: t('workflows.destination.repository.title'),
+    footer: waiting === 0 ? undefined
+      : t(waiting === 1 ? 'workflows.destination.repository.approveFileNote' : 'workflows.destination.repository.approveFilesNote') })}>
     {props.files.map(file => <React.Fragment key={file.workflow}>
       <Item title={file.path} subtitle={t(`workflows.destination.repository.${file.consent}`)} />
       <SectionContentRow continuesRow>

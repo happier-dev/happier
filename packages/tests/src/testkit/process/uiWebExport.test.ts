@@ -41,7 +41,7 @@ vi.mock('./spawnProcess', () => {
 });
 
 import { __testables as uiWebExportTestables, resolveUiWebExportRootDir, startUiWebExport } from './uiWebExport';
-import { buildUiWebExportCacheKey } from './uiWebExportCacheKey';
+import { buildUiWebExportCacheKey, buildUiWebTransformIdentity } from './uiWebExportCacheKey';
 import { repoRootDir } from '../paths';
 
 function buildLegacyExportCacheKeyForTest(env: NodeJS.ProcessEnv): string {
@@ -90,6 +90,21 @@ function isWorkspacePrebuildInvocation(params?: RunLoggedCommandMockParams): boo
 }
 
 describe('uiWebExport (cache clearing)', () => {
+  it('shares one build between suites that differ only in their time limits or folder', () => {
+    const key = (env: NodeJS.ProcessEnv) => buildUiWebExportCacheKey(env);
+    const plain = key({});
+    expect(key({ HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: '900000', HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: 'one' })).toBe(plain);
+    expect(key({ EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET: '1' })).not.toBe(plain);
+    const translated = buildUiWebTransformIdentity({});
+    vi.stubEnv('HAPPIER_E2E_UI_WEB_SOURCE_FINGERPRINT', 'sources at the start of the run');
+    try {
+      expect(key({})).toContain('sources at the start of the run');
+      // Other sources reuse what was translated; another setting that is built in does not.
+      expect(buildUiWebTransformIdentity({})).toBe(translated);
+      expect(buildUiWebTransformIdentity({ EXPO_PUBLIC_DEBUG: '0' })).not.toBe(translated);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
     let namespace: string;
     let exportedRootDir: string;
 
@@ -126,89 +141,6 @@ describe('uiWebExport (cache clearing)', () => {
 
   afterAll(async () => {
     await rm(testRepository.rootDir, { recursive: true, force: true });
-  });
-
-  it('fails export startup when expo export stalls after Starting Metro Bundler', async () => {
-    runLoggedCommandMock.mockImplementation(async (params?: RunLoggedCommandMockParams) => {
-      if (!params) {
-        throw new Error('missing runLoggedCommand params');
-      }
-      if (isWorkspacePrebuildInvocation(params)) {
-        return;
-      }
-      await writeFile(
-        params.stdoutPath,
-        ['Expo Autolinking module resolution enabled', 'Starting Metro Bundler'].join('\n'),
-        'utf8',
-      );
-      await new Promise<never>((_, reject) => {
-        if (params.abortSignal?.aborted) {
-          const abortReason = params.abortSignal?.reason;
-          reject(abortReason instanceof Error ? abortReason : new Error(String(abortReason ?? 'aborted')));
-          return;
-        }
-        params.abortSignal?.addEventListener('abort', () => {
-          const abortReason = params.abortSignal?.reason;
-          reject(abortReason instanceof Error ? abortReason : new Error(String(abortReason ?? 'aborted')));
-        }, { once: true });
-      });
-    });
-
-    const testDir = mkdtempSync(join(tmpdir(), 'happier-uiwebexport-test-'));
-    await expect(Promise.race([
-      startUiWebExport({
-        testDir,
-        env: {
-          ...process.env,
-          EXPO_PUBLIC_DEBUG: '1',
-          HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `stall-${Date.now()}`,
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS: '100',
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_POLL_MS: '5',
-        },
-      }),
-      new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('startUiWebExport did not reject quickly')), 2_000);
-      }),
-    ])).rejects.toThrow(/classification=startup_stalled_after_metro_startup_no_staging_progress/);
-  });
-
-  it('fails export startup when expo export stalls before Starting Metro Bundler', async () => {
-    runLoggedCommandMock.mockImplementation(async (params?: RunLoggedCommandMockParams) => {
-      if (!params) {
-        throw new Error('missing runLoggedCommand params');
-      }
-      if (isWorkspacePrebuildInvocation(params)) {
-        return;
-      }
-      await new Promise<never>((_, reject) => {
-        if (params.abortSignal?.aborted) {
-          const abortReason = params.abortSignal?.reason;
-          reject(abortReason instanceof Error ? abortReason : new Error(String(abortReason ?? 'aborted')));
-          return;
-        }
-        params.abortSignal?.addEventListener('abort', () => {
-          const abortReason = params.abortSignal?.reason;
-          reject(abortReason instanceof Error ? abortReason : new Error(String(abortReason ?? 'aborted')));
-        }, { once: true });
-      });
-    });
-
-    const testDir = mkdtempSync(join(tmpdir(), 'happier-uiwebexport-test-'));
-    await expect(Promise.race([
-      startUiWebExport({
-        testDir,
-        env: {
-          ...process.env,
-          EXPO_PUBLIC_DEBUG: '1',
-          HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `stall-before-${Date.now()}`,
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS: '100',
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_POLL_MS: '5',
-        },
-      }),
-      new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('startUiWebExport did not reject quickly')), 2_000);
-      }),
-    ])).rejects.toThrow(/classification=startup_stalled_before_metro_startup/);
   });
 
   it('builds apps/ui workspace packages before starting expo export with the admitted worker budget', async () => {
@@ -378,165 +310,6 @@ describe('uiWebExport (cache clearing)', () => {
     await expect(readFile(stderrPath, 'utf8')).resolves.toContain('workspace build preflight');
   });
 
-  it('fails export startup promptly when a stalled exporter ignores the abort signal', async () => {
-    runLoggedCommandMock.mockImplementation(async (params?: RunLoggedCommandMockParams) => {
-      if (!params) {
-        throw new Error('missing runLoggedCommand params');
-      }
-      if (isWorkspacePrebuildInvocation(params)) {
-        return;
-      }
-      await writeFile(
-        params.stdoutPath,
-        ['Expo Autolinking module resolution enabled', 'Starting Metro Bundler'].join('\n'),
-        'utf8',
-      );
-      await new Promise<void>(() => {
-        // Simulate a hung exporter that never settles even after abort.
-      });
-    });
-
-    const testDir = mkdtempSync(join(tmpdir(), 'happier-uiwebexport-test-'));
-    await expect(Promise.race([
-      startUiWebExport({
-        testDir,
-        env: {
-          ...process.env,
-          EXPO_PUBLIC_DEBUG: '1',
-          HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `stall-ignores-abort-${Date.now()}`,
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS: '100',
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_POLL_MS: '5',
-          HAPPIER_E2E_UI_WEB_EXPORT_ABORT_SETTLE_TIMEOUT_MS: '25',
-        },
-      }),
-      new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('startUiWebExport did not reject quickly when exporter ignored abort')), 4_000);
-      }),
-    ])).rejects.toThrow(/classification=startup_stalled_after_metro_startup_no_staging_progress/);
-  }, 10_000);
-
-  it('fails export startup when logs keep moving but the staging dir stays partial', async () => {
-    runLoggedCommandMock.mockImplementation(async (params?: RunLoggedCommandMockParams) => {
-      if (!params?.args) {
-        throw new Error('missing runLoggedCommand args');
-      }
-      if (isWorkspacePrebuildInvocation(params)) {
-        return;
-      }
-      const outputDir = resolveOutputDirFromArgs(params.args);
-      await mkdir(outputDir, { recursive: true });
-      await mkdir(resolve(outputDir, 'monaco'), { recursive: true });
-      await writeFile(resolve(outputDir, 'pierre-diff-worker.1.7.3.js'), 'worker', 'utf8');
-      await writeFile(
-        params.stdoutPath,
-        ['Expo Autolinking module resolution enabled', 'Starting Metro Bundler'].join('\n'),
-        'utf8',
-      );
-
-      let counter = 0;
-      await new Promise<never>((_, reject) => {
-        const interval = setInterval(() => {
-          counter += 1;
-          void appendFile(params.stdoutPath, `\nprogress-heartbeat-${counter}`);
-        }, 10);
-        const cleanup = () => clearInterval(interval);
-        if (params.abortSignal?.aborted) {
-          cleanup();
-          const abortReason = params.abortSignal?.reason;
-          reject(abortReason instanceof Error ? abortReason : new Error(String(abortReason ?? 'aborted')));
-          return;
-        }
-        params.abortSignal?.addEventListener('abort', () => {
-          cleanup();
-          const abortReason = params.abortSignal?.reason;
-          reject(abortReason instanceof Error ? abortReason : new Error(String(abortReason ?? 'aborted')));
-        }, { once: true });
-      });
-    });
-
-    const testDir = mkdtempSync(join(tmpdir(), 'happier-uiwebexport-test-'));
-    await expect(
-      startUiWebExport({
-        testDir,
-        env: {
-          ...process.env,
-          EXPO_PUBLIC_DEBUG: '1',
-          HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `partial-stall-${Date.now()}`,
-          HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: '250',
-          HAPPIER_E2E_UI_WEB_EXPORT_HARD_TIMEOUT_MS: '250',
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS: '200',
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_POLL_MS: '10',
-        },
-      }),
-    ).rejects.toThrow(/classification=startup_stalled_after_metro_startup_no_staging_progress/);
-  }, 10_000);
-
-  it('fails export startup when staging keeps growing without publish-required files', async () => {
-    runLoggedCommandMock.mockImplementation(async (params?: RunLoggedCommandMockParams) => {
-      if (!params?.args) {
-        throw new Error('missing runLoggedCommand args');
-      }
-      if (isWorkspacePrebuildInvocation(params)) {
-        return;
-      }
-      const outputDir = resolveOutputDirFromArgs(params.args);
-      const monacoDir = resolve(outputDir, 'monaco');
-      await mkdir(monacoDir, { recursive: true });
-      await writeFile(
-        params.stdoutPath,
-        ['Expo Autolinking module resolution enabled', 'Starting Metro Bundler'].join('\n'),
-        'utf8',
-      );
-
-      let counter = 0;
-      await new Promise<never>((_, reject) => {
-        let keepRunning = true;
-        const pump = async () => {
-          while (keepRunning) {
-            counter += 1;
-            await writeFile(resolve(monacoDir, `progress-${counter}.js`), `progress-${counter}`, 'utf8');
-            await appendFile(params.stdoutPath, `\nprogress-heartbeat-${counter}`);
-            await new Promise((resolveNext) => setTimeout(resolveNext, 0));
-          }
-        };
-        void pump();
-        const cleanup = () => {
-          keepRunning = false;
-        };
-        if (params.abortSignal?.aborted) {
-          cleanup();
-          const abortReason = params.abortSignal?.reason;
-          reject(abortReason instanceof Error ? abortReason : new Error(String(abortReason ?? 'aborted')));
-          return;
-        }
-        params.abortSignal?.addEventListener('abort', () => {
-          cleanup();
-          const abortReason = params.abortSignal?.reason;
-          reject(abortReason instanceof Error ? abortReason : new Error(String(abortReason ?? 'aborted')));
-        }, { once: true });
-      });
-    });
-
-    const testDir = mkdtempSync(join(tmpdir(), 'happier-uiwebexport-test-'));
-    await expect(Promise.race([
-      startUiWebExport({
-        testDir,
-        env: {
-          ...process.env,
-          EXPO_PUBLIC_DEBUG: '1',
-          HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `growing-partial-${Date.now()}`,
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS: '200',
-          HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: '250',
-          HAPPIER_E2E_UI_WEB_EXPORT_HARD_TIMEOUT_MS: '250',
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_POLL_MS: '5',
-        },
-      }),
-      new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('startUiWebExport did not reject growing partial staging quickly')), 2_000);
-      }),
-    ])).rejects.toThrow(/classification=startup_stalled_after_metro_startup_no_staging_progress/);
-  });
-
   it('times out export startup even when the command runner ignores aborts', async () => {
     runLoggedCommandMock.mockImplementation(async (params?: RunLoggedCommandMockParams) => {
       if (!params?.args) {
@@ -595,8 +368,6 @@ describe('uiWebExport (cache clearing)', () => {
           HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `ignored-abort-${Date.now()}`,
           HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: '25',
           HAPPIER_E2E_UI_WEB_EXPORT_HARD_TIMEOUT_MS: '25',
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS: '200',
-          HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_POLL_MS: '5',
         },
       }),
     ).rejects.toThrow(/classification=timed_out_after_metro_publish_phase_output_present/);
@@ -1098,8 +869,6 @@ describe('uiWebExport (cache clearing)', () => {
         ...process.env,
         EXPO_PUBLIC_DEBUG: '1',
         HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `cache-clear-retry-${Date.now()}`,
-        HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS: '25',
-        HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_POLL_MS: '5',
         EXPO_UPDATES_CHANNEL: `cache-clear-retry-${Date.now()}`,
       },
     });
@@ -1152,8 +921,6 @@ describe('uiWebExport (cache clearing)', () => {
         ...process.env,
         EXPO_PUBLIC_DEBUG: '1',
         HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `cache-clear-enotempty-retry-${Date.now()}`,
-        HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS: '1000',
-        HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_POLL_MS: '5',
         EXPO_UPDATES_CHANNEL: `cache-clear-enotempty-retry-${Date.now()}`,
       },
     });
@@ -1189,120 +956,6 @@ describe('uiWebExport (cache clearing)', () => {
       },
     )).resolves.toBeUndefined();
     expect(removePath).toHaveBeenCalledTimes(2);
-  });
-
-  it('retries expo export with --clear when a corrupted startup attempt never resolves after abort', async () => {
-    runLoggedCommandMock
-      .mockImplementationOnce(async () => {
-        // workspace prebuild
-      })
-      .mockImplementationOnce(async (params?: RunLoggedCommandMockParams) => {
-        if (!params) {
-          throw new Error('missing runLoggedCommand params');
-        }
-        await writeFile(
-          params.stdoutPath,
-          ['Expo Autolinking module resolution enabled', 'Starting Metro Bundler'].join('\n'),
-          'utf8',
-        );
-        if (params.stderrPath) {
-          await writeFile(
-            params.stderrPath,
-            'Error while reading cache, falling back to a full crawl:\n Error: Unable to deserialize cloned data.\n',
-            'utf8',
-          );
-        }
-        await new Promise<void>(() => {
-          // Simulate a hung exporter that ignores the abort signal for completion.
-        });
-      })
-      .mockImplementationOnce(async (params?: RunLoggedCommandMockParams) => {
-        if (!params?.args) {
-          throw new Error('missing runLoggedCommand args');
-        }
-        expect(params.args).toContain('--clear');
-        const outputDir = resolveOutputDirFromArgs(params.args);
-        await mkdir(resolve(outputDir, '_expo/static/js/web'), { recursive: true });
-        await writeFile(
-          resolve(outputDir, 'index.html'),
-          '<!doctype html><html><head><script src="/_expo/static/js/web/index.js"></script></head><body>rebuilt</body></html>',
-          'utf8',
-        );
-        await writeFile(resolve(outputDir, 'metadata.json'), JSON.stringify({ version: 1 }), 'utf8');
-        await writeFile(resolve(outputDir, '_expo/static/js/web/index.js'), 'globalThis.__HAPPIER_E2E__ = true;', 'utf8');
-      });
-
-    const testDir = mkdtempSync(join(tmpdir(), 'happier-uiwebexport-test-'));
-    const ui = await startUiWebExport({
-      testDir,
-      env: {
-        ...process.env,
-        EXPO_PUBLIC_DEBUG: '1',
-        HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `cache-clear-live-retry-${Date.now()}`,
-        HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS: '1000',
-        HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_POLL_MS: '5',
-        EXPO_UPDATES_CHANNEL: `cache-clear-live-retry-${Date.now()}`,
-      },
-    });
-
-    try {
-      // workspace prebuild + 2 export attempts
-      expect(runLoggedCommandMock).toHaveBeenCalledTimes(3);
-    } finally {
-      await ui.stop();
-    }
-  });
-
-  it('does not fail a long export while stdout keeps making forward progress', async () => {
-    runLoggedCommandMock.mockImplementation(async (params?: RunLoggedCommandMockParams) => {
-      if (!params?.args) {
-        throw new Error('missing runLoggedCommand args');
-      }
-      if (isWorkspacePrebuildInvocation(params)) {
-        return;
-      }
-      const outputDir = resolveOutputDirFromArgs(params.args);
-      await mkdir(resolve(outputDir, '_expo/static/js/web'), { recursive: true });
-      await writeFile(
-        params.stdoutPath,
-        ['Expo Autolinking module resolution enabled', 'Starting Metro Bundler'].join('\n'),
-        'utf8',
-      );
-
-      for (let i = 1; i <= 8; i += 1) {
-        await new Promise((resolveNext) => setTimeout(resolveNext, 15));
-        await appendFile(params.stdoutPath, `\nprogress-heartbeat-${i}`);
-      }
-
-      await writeFile(
-        resolve(outputDir, 'index.html'),
-        '<!doctype html><html><head><script src="/_expo/static/js/web/index.js"></script></head><body>rebuilt</body></html>',
-        'utf8',
-      );
-      await writeFile(resolve(outputDir, 'metadata.json'), JSON.stringify({ version: 1 }), 'utf8');
-      await writeFile(resolve(outputDir, '_expo/static/js/web/index.js'), 'globalThis.__HAPPIER_E2E__ = true;', 'utf8');
-    });
-
-    const testDir = mkdtempSync(join(tmpdir(), 'happier-uiwebexport-test-'));
-    const ui = await startUiWebExport({
-      testDir,
-      env: {
-        ...process.env,
-        EXPO_PUBLIC_DEBUG: '1',
-        HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `long-progress-${Date.now()}`,
-        HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: '40',
-        HAPPIER_E2E_UI_WEB_EXPORT_HARD_TIMEOUT_MS: '1000',
-        HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS: '200',
-        HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_POLL_MS: '5',
-      },
-    });
-
-    try {
-      // workspace prebuild + export
-      expect(runLoggedCommandMock).toHaveBeenCalledTimes(2);
-    } finally {
-      await ui.stop();
-    }
   });
 
   it('rebuilds a persisted export when the published dist is missing required files', async () => {

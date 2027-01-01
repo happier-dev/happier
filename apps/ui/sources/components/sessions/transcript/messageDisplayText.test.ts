@@ -35,7 +35,7 @@ describe('resolveTranscriptMessageDisplayText', () => {
         });
         const message = agent({ meta: normalized?.meta, text: `Codex turn failed: ${nativeMessage}` });
         for (const preserveInlineReferences of [false, true]) {
-            expect(resolveTranscriptMessageDisplayText(message, { preserveInlineReferences }).text).toContain(nativeMessage);
+            expect(resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined, preserveInlineReferences }).text).toContain(nativeMessage);
         }
     });
 
@@ -45,9 +45,9 @@ describe('resolveTranscriptMessageDisplayText', () => {
             meta: { source: 'runtime', ...(runtimeRefusedToolV1 ? { runtimeRefusedToolV1 } : {}), runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
                 code: 'execution_run_tool_refused', source: 'agent_session_error', occurredAt: 100, sanitizedPreview: 'Provider session failed' } },
         })?.meta;
-        expect(resolveTranscriptMessageDisplayText(agent({ meta: row({ name: 'Write', readOnly: true }), text: 'raw' })).text)
+        expect(resolveTranscriptMessageDisplayText(agent({ meta: row({ name: 'Write', readOnly: true }), text: 'raw' }), { ownerAccountId: undefined }).text)
             .toBe(t('runs.runDetails.toolRefusedNamed', { tool: 'Write', readOnly: true }));
-        expect(resolveTranscriptMessageDisplayText(agent({ meta: row(), text: 'raw' })).text).toBe(t('runs.runDetails.toolRefused'));
+        expect(resolveTranscriptMessageDisplayText(agent({ meta: row(), text: 'raw' }), { ownerAccountId: undefined }).text).toBe(t('runs.runDetails.toolRefused'));
     });
 
     it('words a startup preparation failure row with the start-failure presenter, not the raw provider line', () => {
@@ -58,7 +58,7 @@ describe('resolveTranscriptMessageDisplayText', () => {
             role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: `codex turn failed: ${preview}` } },
             meta: { source: 'runtime', runtimeIssueV1: issue },
         });
-        const text = resolveTranscriptMessageDisplayText(agent({ meta: normalized?.meta, text: `codex turn failed: ${preview}` })).text;
+        const text = resolveTranscriptMessageDisplayText(agent({ meta: normalized?.meta, text: `codex turn failed: ${preview}` }), { ownerAccountId: undefined }).text;
         expect(text).toBe(formatSessionFailureLine([resolveSessionStartFailureNotice({ issue, sessionActive: false })?.message]));
         expect(text).not.toContain('turn failed');
     });
@@ -68,11 +68,11 @@ describe('resolveTranscriptMessageDisplayText', () => {
         const text = onboarding.initialInput.text;
         const host = user({ text, meta: { ...onboarding.meta, happierProvenanceV1: onboarding.inputAdmission.provenance } });
         for (const preserveInlineReferences of [false, true]) {
-            const display = resolveTranscriptMessageDisplayText(host, { preserveInlineReferences });
+            const display = resolveTranscriptMessageDisplayText(host, { ownerAccountId: undefined, preserveInlineReferences });
             expect(display.text).toContain('Ana');
             expect(display.text).toContain('v1.2.3');
             expect(display.text).not.toContain(text);
-            expect(resolveTranscriptMessageDisplayText(user({ text, meta: onboarding.meta }), { preserveInlineReferences }).text).toBe(text);
+            expect(resolveTranscriptMessageDisplayText(user({ text, meta: onboarding.meta }), { ownerAccountId: undefined, preserveInlineReferences }).text).toBe(text);
         }
     });
     it('shows a decided approval result as a readable receipt, never its payload', () => {
@@ -82,13 +82,13 @@ describe('resolveTranscriptMessageDisplayText', () => {
         const meta = { [SESSION_MESSAGE_PROVENANCE_META_KEY]: buildTrustedHostSessionInputAdmissionV1('mcp').provenance };
         const receipt = user({ text: payload, localId: 'approval-result:approval-1', meta });
         for (const preserveInlineReferences of [false, true]) {
-            const text = resolveTranscriptMessageDisplayText(receipt, { preserveInlineReferences }).text ?? '';
+            const text = resolveTranscriptMessageDisplayText(receipt, { ownerAccountId: undefined, preserveInlineReferences }).text ?? '';
             expect(text).toContain(resolveActionTitle('browser.view.open', null));
             expect(text).not.toContain('artifactId');
             expect(text).not.toContain('{');
         }
         // A person's own message with the same words keeps them.
-        expect(resolveTranscriptMessageDisplayText(user({ text: payload, meta })).text).toBe(payload);
+        expect(resolveTranscriptMessageDisplayText(user({ text: payload, meta }), { ownerAccountId: undefined }).text).toBe(payload);
     });
 
     it('marks direct-session Voice input from its canonical admission provenance while keeping ordinary text unmarked', () => {
@@ -97,7 +97,7 @@ describe('resolveTranscriptMessageDisplayText', () => {
             const admission = buildTrustedHostSessionInputAdmissionV1(surface);
             expect(resolveTranscriptMessageDisplayText(user({ text,
                 meta: { [SESSION_MESSAGE_PROVENANCE_META_KEY]: admission.provenance },
-            }))).toMatchObject({ text, isVoiceAgentTurn: surface === 'voice' });
+            }), { ownerAccountId: undefined })).toMatchObject({ text, isVoiceAgentTurn: surface === 'voice' });
         }
     });
 
@@ -119,9 +119,9 @@ describe('resolveTranscriptMessageDisplayText', () => {
         const message = agent({ meta: { ...normalized?.meta, runtimeIssueV1: runtimeIssue }, text: 'codex turn failed: Codex app-server turn failed.' });
         const guidance = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta)).summary;
         expect(guidance).toBeTruthy();
-        expect(resolveTranscriptMessageDisplayText(message).text).toBe(formatSessionFailureLine([guidance]));
-        expect(resolveTranscriptMessageDisplayText(agent({ text: message.text })).text).toBe(message.text);
-        expect(resolveTranscriptMessageDisplayText(agent({ ...message, isThinking: true })).text).toBe(message.text);
+        expect(resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text).toBe(formatSessionFailureLine([guidance]));
+        expect(resolveTranscriptMessageDisplayText(agent({ text: message.text }), { ownerAccountId: undefined }).text).toBe(message.text);
+        expect(resolveTranscriptMessageDisplayText(agent({ ...message, isThinking: true }), { ownerAccountId: undefined }).text).toBe(message.text);
     });
 
     it.each(['Model', 'Variant'])('shows recovery for an OpenCode %s route refusal', unavailable => {
@@ -138,7 +138,7 @@ describe('resolveTranscriptMessageDisplayText', () => {
         });
         const message = agent({ meta: normalized?.meta, text: raw });
         const issue = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta));
-        const text = resolveTranscriptMessageDisplayText(message).text;
+        const text = resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text;
         expect(issue.recoveryAction).toBe('choose_model');
         expect(issue.details).toContain(raw);
         expect(text).not.toContain(route);
@@ -160,7 +160,7 @@ describe('resolveTranscriptMessageDisplayText', () => {
         });
         const message = agent({ meta: normalized?.meta, text: `Custom ACP Agent turn failed: ${raw}` });
         const issue = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta));
-        const text = resolveTranscriptMessageDisplayText(message).text;
+        const text = resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text;
         expect(text).toBe(issue.message);
         expect(text).not.toContain('native_model_restart_required');
         expect(issue.details).toContain(raw);
@@ -181,14 +181,14 @@ describe('resolveTranscriptMessageDisplayText', () => {
         try {
             const issue = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta));
             expect(issue.reset).toBeTruthy();
-            const text = resolveTranscriptMessageDisplayText(message).text;
+            const text = resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text;
             expect(text).toBe(formatSessionFailureLine([issue.summary, issue.reset]));
             expect(text).not.toContain('codex turn failed');
             expect(text).not.toContain('Try another connected account');
             now.mockReturnValue(resetAtMs);
-            expect(resolveTranscriptMessageDisplayText(message).text).toBe(formatSessionFailureLine([issue.summary]));
+            expect(resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text).toBe(formatSessionFailureLine([issue.summary]));
             const stored = agent({ text: 'Usage limit reached · Resets 11:55 AM.' });
-            expect(resolveTranscriptMessageDisplayText(stored).text).toBe(stored.text);
+            expect(resolveTranscriptMessageDisplayText(stored, { ownerAccountId: undefined }).text).toBe(stored.text);
         } finally {
             now.mockRestore();
         }
@@ -206,7 +206,7 @@ describe('resolveTranscriptMessageDisplayText', () => {
         const presentation = presentSessionTeamCredentialDenial({ issue: readRuntimeIssueMessageMeta(message.meta),
             resolveResourceDisplayName: () => null });
         expect(presentation).not.toBeNull();
-        expect(resolveTranscriptMessageDisplayText(message).text).toBe(formatSessionFailureLine([presentation?.title, presentation?.body]));
+        expect(resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text).toBe(formatSessionFailureLine([presentation?.title, presentation?.body]));
     });
 
     it('shows a native Agent sign-in requirement as its guidance, and a Provider credential issue as the Provider\'s', () => {
@@ -214,9 +214,9 @@ describe('resolveTranscriptMessageDisplayText', () => {
             v: 1, scope: 'primary_session', status: 'failed', code: 'provider_endpoint_auth_required', source,
             occurredAt: 1000, agentId: 'codex' } }) as AgentTextMessage['meta'];
         const providerText = 'codex turn failed: The Provider endpoint requires a credential. Add a Saved Secret to the Provider connection.';
-        expect(resolveTranscriptMessageDisplayText(agent({ meta: issueMeta('auth_error'), text: providerText })).text)
+        expect(resolveTranscriptMessageDisplayText(agent({ meta: issueMeta('auth_error'), text: providerText }), { ownerAccountId: undefined }).text)
             .toMatch(/^Codex .+ · Sign in to Codex or choose an account for Codex\.$/u);
-        expect(resolveTranscriptMessageDisplayText(agent({ meta: issueMeta('agent_session_error'), text: providerText })).text)
+        expect(resolveTranscriptMessageDisplayText(agent({ meta: issueMeta('agent_session_error'), text: providerText }), { ownerAccountId: undefined }).text)
             .toBe(t('session.providerEndpointFailure.authRequired'));
     });
 
@@ -224,7 +224,7 @@ describe('resolveTranscriptMessageDisplayText', () => {
         const text = `codex turn failed: The Provider is off. (${code}) Enable the Provider.`;
         const shown = resolveTranscriptMessageDisplayText(agent({ text, meta: { source: 'runtime', runtimeIssueV1: {
             v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error', occurredAt: 1000, agentId: 'codex',
-            sanitizedPreview: `The Provider is off. (${code}) Enable the Provider.` } } })).text;
+            sanitizedPreview: `The Provider is off. (${code}) Enable the Provider.` } } }), { ownerAccountId: undefined }).text;
         const { titleKey, descriptionKey } = presentProviderError(code);
         expect(shown).toBe(formatSessionFailureLine([t(titleKey), t(descriptionKey)]));
         expect(shown).not.toContain(code);
@@ -236,29 +236,29 @@ describe('resolveTranscriptMessageDisplayText', () => {
             text: `Compare ${token} and [unbound](happier-ref:session:s2)`,
             meta: { happierStructuredInputV1: { v: 1, mentions: [{ kind: 'happier.session', ref: 'session:s1', token, label: 'Auth' }] } },
         });
-        expect(resolveTranscriptMessageDisplayText(message).text).toBe('Compare @Session "Auth" and unbound');
-        expect(resolveTranscriptMessageDisplayText(message, { preserveInlineReferences: true }).text).toBe(message.text);
-        expect(resolveTranscriptMessageDisplayText(agent({ text: message.text })).text).toBe('Compare Auth and unbound');
+        expect(resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text).toBe('Compare @Session "Auth" and unbound');
+        expect(resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined, preserveInlineReferences: true }).text).toBe(message.text);
+        expect(resolveTranscriptMessageDisplayText(agent({ text: message.text }), { ownerAccountId: undefined }).text).toBe('Compare Auth and unbound');
     });
 
     it('prepares the exact source input for Markdown rendering rather than hidden message scaffolding', () => {
-        expect(resolveTranscriptMessageDisplayText(user({ displayText: '**display override**' })).text).toBe('**display override**');
+        expect(resolveTranscriptMessageDisplayText(user({ displayText: '**display override**' }), { ownerAccountId: undefined }).text).toBe('**display override**');
         expect(resolveTranscriptMessageDisplayText(user({
             text: '**visible**\n\nAttachments:\n[attachments]\nprivate suffix\n[/attachments]',
             meta: { happier: { kind: 'attachments.v1', payload: { attachments: [{ name: 'note', path: '/note', sizeBytes: 1 }] } } },
-        })).text).toBe('**visible**');
-        expect(resolveTranscriptMessageDisplayText(agent({ isThinking: true, text: '*Thinking...*\n\n*visible 😀*' })).text).toBe('visible 😀');
+        }), { ownerAccountId: undefined }).text).toBe('**visible**');
+        expect(resolveTranscriptMessageDisplayText(agent({ isThinking: true, text: '*Thinking...*\n\n*visible 😀*' }), { ownerAccountId: undefined }).text).toBe('visible 😀');
         expect(resolveTranscriptMessageDisplayText(user({
             text: 'Context updates since your last voice turn:\nprivate context\n\nUser said:\n**visible**',
             meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 3, role: 'user', voiceAgentId: 'mid', ts: 100 } } },
-        }))).toMatchObject({ text: '**visible**', isVoiceAgentTurn: true });
+        }), { ownerAccountId: undefined })).toMatchObject({ text: '**visible**', isVoiceAgentTurn: true });
     });
 
     it('uses canonical visibility and developer diagnostics for thinking and unsupported content', () => {
-        expect(resolveTranscriptMessageDisplayText(agent({ isThinking: true }), { thinkingDisplayMode: 'hidden' }).text).toBeNull();
+        expect(resolveTranscriptMessageDisplayText(agent({ isThinking: true }), { ownerAccountId: undefined, thinkingDisplayMode: 'hidden' }).text).toBeNull();
         const unsupported = agent({ text: '  diagnostic payload  ', meta: { happierUnsupportedContentV1: 'unsupported-agent-output' } });
-        expect(resolveTranscriptMessageDisplayText(unsupported).text).toBeNull();
-        expect(resolveTranscriptMessageDisplayText(unsupported, { debugInformationEnabled: true })).toMatchObject({
+        expect(resolveTranscriptMessageDisplayText(unsupported, { ownerAccountId: undefined }).text).toBeNull();
+        expect(resolveTranscriptMessageDisplayText(unsupported, { ownerAccountId: undefined, debugInformationEnabled: true })).toMatchObject({
             text: 'diagnostic payload', unsupportedContentText: 'diagnostic payload',
         });
     });
@@ -273,7 +273,7 @@ describe('failure line anatomy', () => {
             meta: { source: 'runtime', runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
                 occurredAt: 1794000000000, agentId: 'codex', ...issue } },
         });
-        return resolveTranscriptMessageDisplayText(agent({ meta: normalized?.meta, text })).text;
+        return resolveTranscriptMessageDisplayText(agent({ meta: normalized?.meta, text }), { ownerAccountId: undefined }).text;
     };
     const rows = {
         modelNotFound: failureRow({ code: 'provider_model_not_found', source: 'agent_session_error',
@@ -329,7 +329,7 @@ describe('native conversation missing from the Agent history', () => {
                 code, source: 'agent_session_error', occurredAt: 100, agentId: 'codex' } },
         });
         const message = agent({ meta: normalized?.meta, text });
-        const shown = resolveTranscriptMessageDisplayText(message).text;
+        const shown = resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text;
         expect(shown).toBe(t('session.resumeConversationUnavailable'));
     });
 });
@@ -342,7 +342,7 @@ describe('rows about what the provider refused', () => {
             runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'agent_startup_transport_failed',
                 source: 'agent_session_error', occurredAt: 100, agentId: 'codex',
                 failureCause: { code: 'agent_startup_transport_failed', phase: 'thread_open', failureReason: 'unknown' } } };
-        expect(resolveTranscriptMessageDisplayText(agent({ meta, text })).text).toContain(reason);
+        expect(resolveTranscriptMessageDisplayText(agent({ meta, text }), { ownerAccountId: undefined }).text).toContain(reason);
     });
 
     it('says how to recover from a provider authentication refusal in a Run transcript', () => {
@@ -352,7 +352,7 @@ describe('rows about what the provider refused', () => {
                 source: 'auth_error', occurredAt: 100, agentId: 'opencode', sanitizedPreview: 'Authentication failed',
                 failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
                     providerErrorMessage: 'Authentication failed' } } };
-        expect(resolveTranscriptMessageDisplayText(agent({ meta, text })).text)
+        expect(resolveTranscriptMessageDisplayText(agent({ meta, text }), { ownerAccountId: undefined }).text)
             .toBe(t('session.providerEndpointFailure.unauthorized'));
     });
     it('keeps the host-projected reason from a Grok hook denial', () => {
@@ -361,7 +361,7 @@ describe('rows about what the provider refused', () => {
         const meta: AgentTextMessage['meta'] = { source: 'runtime', runtimeIssueHasNativeReason: true,
             runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'acp_turn_failed',
                 source: 'agent_session_error', occurredAt: 100, agentId: 'grok', sanitizedPreview: 'Provider session failed' } };
-        expect(resolveTranscriptMessageDisplayText(agent({ meta, text })).text).toContain(reason);
+        expect(resolveTranscriptMessageDisplayText(agent({ meta, text }), { ownerAccountId: undefined }).text).toContain(reason);
     });
 
     it('shows model overload even when the provider supplied no display text', () => {
@@ -370,7 +370,7 @@ describe('rows about what the provider refused', () => {
                 source: 'agent_status_error', occurredAt: 100, agentId: 'claude',
                 usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'provider', recoverability: 'wait',
                     limitCategory: 'capacity', providerLimitId: 'server_overloaded', utilization: null, planType: null } } };
-        expect(resolveTranscriptMessageDisplayText(agent({ meta, text: 'Claude turn failed: claude_server_error' })).text)
+        expect(resolveTranscriptMessageDisplayText(agent({ meta, text: 'Claude turn failed: claude_server_error' }), { ownerAccountId: undefined }).text)
             .toContain(t('session.usageLimitRecovery.overloadTitle'));
     });
 
@@ -386,7 +386,7 @@ describe('rows about what the provider refused', () => {
                     code: 'agent_session_error', source: 'agent_session_error', occurredAt: 100, agentId: 'claude', inputRejected,
                     failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus } } },
         });
-        expect(resolveTranscriptMessageDisplayText(agent({ meta: normalized?.meta, text: reason })).text).toContain(reason);
+        expect(resolveTranscriptMessageDisplayText(agent({ meta: normalized?.meta, text: reason }), { ownerAccountId: undefined }).text).toContain(reason);
     });
 
     it.each([
@@ -402,7 +402,7 @@ describe('rows about what the provider refused', () => {
         const message = agent({ meta: normalized?.meta, text });
         const { summary, unexplained } = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta));
         expect(unexplained).toBe(false);
-        expect(resolveTranscriptMessageDisplayText(message).text).toBe(summary);
+        expect(resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text).toBe(summary);
     });
 });
 
@@ -415,7 +415,7 @@ describe('unexplained runtime failure rows', () => {
                 source: 'agent_session_error', occurredAt: 100, agentId: 'claude', sanitizedPreview: raw } },
         });
         const message = agent({ meta: normalized?.meta, text: `Claude input rejected: ${raw}` });
-        const text = resolveTranscriptMessageDisplayText(message).text;
+        const text = resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text;
         expect(text).toBe(presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta)).summary);
         expect(text).not.toContain('/tmp/');
     });

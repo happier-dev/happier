@@ -14,6 +14,10 @@ function readProjectId(raw: Record<string, unknown>, snakeKey: string, camelKey:
   return readPositiveInt(raw[snakeKey]) ?? readPositiveInt(raw[camelKey]);
 }
 
+export function readGitlabMergeRequestSourceProjectId(raw: unknown): number | null {
+  return isRecord(raw) ? readProjectId(raw, 'source_project_id', 'sourceProjectId') : null;
+}
+
 export function readGitlabMergeRequestDraft(raw: Readonly<Record<string, unknown>>): boolean {
   return typeof raw.draft === 'boolean' ? raw.draft : raw.work_in_progress === true;
 }
@@ -44,7 +48,7 @@ export function mapGitlabMergeRequest(
     ? String(raw.id)
     : undefined;
   const description = options?.includeDescription ? readString(raw.description) : null;
-  const sourceProjectId = readProjectId(raw, 'source_project_id', 'sourceProjectId');
+  const sourceProjectId = readGitlabMergeRequestSourceProjectId(raw);
   const targetProjectId = readProjectId(raw, 'target_project_id', 'targetProjectId');
   const isCrossRepository = sourceProjectId === null || targetProjectId === null
     ? undefined
@@ -52,7 +56,8 @@ export function mapGitlabMergeRequest(
   const headRepositoryNameWithOwner = isCrossRepository === false ? provider.nameWithOwner?.trim() : undefined;
   const diffRefs = isRecord(raw.diff_refs) ? raw.diff_refs : null;
   const baseSha = diffRefs ? readString(diffRefs.base_sha) : null;
-  const headSha = diffRefs ? readString(diffRefs.head_sha) : null;
+  // GitLab prepares diff_refs after it answers a creation; the head commit is on the merge request itself.
+  const headSha = (diffRefs ? readString(diffRefs.head_sha) : null) ?? readString(raw.sha);
   const state = mapGitlabMergeRequestState(raw);
   const mergeCommitSha = state === 'merged'
     ? readString(raw.merge_commit_sha) ?? readString(raw.squash_commit_sha)

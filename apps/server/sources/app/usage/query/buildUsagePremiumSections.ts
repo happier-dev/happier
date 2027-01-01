@@ -91,6 +91,19 @@ export function buildUsageInsights(
     counted: { sessionCount: number; modelChangeCount: number },
     timeZoneOffsetMinutes = 0,
 ): UsageInsights {
+    const steps = buildUsageInsightsSteps(rows, messageCounts, counted, timeZoneOffsetMinutes);
+    let next = steps.next();
+    while (!next.done) next = steps.next();
+    return next.value;
+}
+
+export function* buildUsageInsightsSteps(
+    rows: readonly UsageInsightRow[],
+    messageCounts: UsageMessageCounts,
+    counted: { sessionCount: number; modelChangeCount: number },
+    timeZoneOffsetMinutes = 0,
+    shouldYield?: () => boolean,
+): Generator<void, UsageInsights, void> {
     const dayEvents = new Map<string, number>();
     const models = new Map<string, number | null>();
     const months = new Map<string, number | null>();
@@ -113,6 +126,7 @@ export function buildUsageInsights(
         const hourKey = getLocalBucketKey(observedAtMs, "hour", timeZoneOffsetMinutes);
         hours.set(hourKey, addUsageMeasurements(hours.get(hourKey) ?? null, total));
         cacheSavingsUsd += row.cost.breakdown?.cacheSavingsUsd ?? 0;
+        if (shouldYield?.()) yield;
     }
 
     const daySummary = resolveUsageDayStreaks({ days: [...dayEvents].map(([date, eventCount]) => ({ date, eventCount })),

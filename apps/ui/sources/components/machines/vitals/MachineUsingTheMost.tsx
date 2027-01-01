@@ -28,13 +28,17 @@ import { useDeviceType } from '@/utils/platform/responsive';
 /** Lab `rv` O: the four biggest owners, then the two totals. The tab lists the rest. */
 const USING_THE_MOST_OWNERS = 4;
 const BY_MEMORY: ProcessesSort = { key: 'memory', direction: 'descending' };
+/** The order is the section's meaning, so its header shows it and offers no other. */
+const SHOWN_SORT = { key: BY_MEMORY.key, direction: BY_MEMORY.direction } as const;
 const keyOf = (item: ProcessesItem) => item.key;
+const parentKey = (item: ProcessesItem) => item.parentKey;
 
 /**
  * "Using the most" (VU-7): the Processes tab's own rows, read-only and owners only, biggest by memory, closed by
  * "Happier in total · N in Processes" and "Everything else on <machine>". Data is the Overview's attribution
  * owner (plan 30 owner totals beside this sample); nothing here samples or stores. A row, the count and the
- * section action all open the Processes tab.
+ * section action all open the Processes tab; the chevron opens an owner in place onto its processes, which the
+ * caller reads (the tab's own tree) while one is open.
  */
 export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
   props: Readonly<{
@@ -49,6 +53,9 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
     nativePresenceWord?: string | null;
     sample: MachineVitalsSampleV1;
     cpuCapacityCores: number | null;
+    /** The owners opened in place, and the tab's tree read for them (null until it answers). */
+    branches: Readonly<{ open: ReadonlySet<string>; onOpenChange: (key: string, open: boolean) => void }>;
+    tree: MachineProcessesAnswerV1 | null;
     onOpenProcesses: () => void;
   }>,
 ) {
@@ -57,19 +64,31 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
   const answer =
     props.processes?.state === 'live' ? props.processes : null;
   const titles = useProcessOwnerTitles(answer?.owners, props.serverId);
+  const tree = props.tree?.state === 'live' ? props.tree : null;
+  // The owners answer keeps the order and the figures; the tree only adds what each owner holds.
+  const listed = React.useMemo(() => {
+    if (!answer || !tree) return answer;
+    const members = new Map(tree.owners.map((owner) => [owner.rowId, owner.members]));
+    return { ...answer, owners: answer.owners.map((owner) => ({ ...owner, members: members.get(owner.rowId) ?? owner.members })) };
+  }, [answer, tree]);
+  const history = React.useMemo(
+    () => (tree?.history ? { ...tree.history, ...answer?.history } : answer?.history),
+    [answer?.history, tree?.history],
+  );
   const items = React.useMemo(
     () =>
-      answer
+      listed
         ? buildMachineProcessesView({
-            answer,
+            answer: listed,
             scope: 'happier',
             sort: BY_MEMORY,
             ownersOnly: true,
+            openable: true,
             limit: USING_THE_MOST_OWNERS,
             ownerTitle: (owner) => titles.get(owner.rowId) ?? null,
           }).items
         : [],
-    [answer, titles],
+    [listed, titles],
   );
   const { onOpenProcesses } = props;
   const onOpenChange = React.useCallback(
@@ -81,6 +100,8 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
   const model = useHappierCollection<ProcessesItem>({
     items,
     keyOf,
+    parentKey,
+    branches: props.branches,
     openKey: null,
     onOpenChange,
     expandable: false,
@@ -92,12 +113,14 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
       machineName: props.machineName,
       titles,
       cpuCapacityCores: props.cpuCapacityCores,
+      history,
       compact,
       phoneTable: true,
       readOnly: true,
     }),
     [
       compact,
+      history,
       props.cpuCapacityCores,
       props.machineId,
       props.machineName,
@@ -172,6 +195,7 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
             machine: props.machineName,
           })}
           presentation="table"
+          sort={SHOWN_SORT}
           detail="none"
           scroll="page"
           minListWidth={compact ? PROCESSES_PHONE_TABLE_MIN_WIDTH_PX : PROCESSES_TABLE_MIN_WIDTH_PX}

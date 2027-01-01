@@ -1,6 +1,7 @@
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import type { ActionFailureCauseV1 } from '../../actions/actionFailureCauseV1.js';
 import { ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1 } from '../../machines/managed/managedDependencyV1.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 import { preparePluginContributionPointDeclarationsV1 } from '../contributions/targetedContributions.js';
@@ -13,7 +14,7 @@ export { PluginAccountPluginIntentV1Schema, type PluginAccountPluginIntentV1 } f
 export { normalizePluginProjectScopeV1, resolvePluginProjectScopeRefusalV1, resolveSessionPluginProjectAdmissionV1, type PluginProjectAdmissionRefusalV1, type PluginProjectScopeV1 } from './accountIntentV1.js';
 import { PluginPortableReleaseManifestV1Schema, type PluginPortableReleaseManifestV1 } from './compatibilityProjectionV1.js';
 import { PluginManifestV2LoadSchema } from '../manifest/load.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { answerReader, createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import {
   PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema,
   PluginMachineMaterializationSnapshotV1LoadSchema,
@@ -95,6 +96,16 @@ const TimestampMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonneg
  */
 export const PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE = 200;
 
+/** The Home returned a successful intent list with this plugin's facts unavailable. */
+export const UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1 = Object.freeze({
+  phase: 'plugins.account_census', errorClass: 'Error', errorCode: null, httpStatus: 200,
+} as const satisfies ActionFailureCauseV1);
+
+export function isUnreadableAccountPluginIntentCauseV1(cause: ActionFailureCauseV1 | undefined): boolean {
+  return cause?.phase === UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1.phase
+    && cause.httpStatus === UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1.httpStatus;
+}
+
 export {
   MAX_PLUGIN_RELEASE_VERSION_BYTES,
   PluginReleaseRefV1Schema,
@@ -115,7 +126,7 @@ export const PluginUiReleaseSlotV1Schema = lazyZodSchema(() => z.strictObject({
   artifactDigest: PluginUiArtifactDigestV1Schema,
   hostUiApiRange: z.string().check(z.trim(), z.minLength(1)),
   /** Exact compiler graph for portable activation without a projecting Machine. */
-  artifactGraph: z.optional(PluginUiArtifactsManifestEntryV2Schema),
+  artifactGraph: z.optional(exactAnswerPart(PluginUiArtifactsManifestEntryV2Schema)),
 }).check(z.superRefine((value, context) => {
   if (value.artifactGraph && (value.artifactGraph.artifactId !== value.artifactId
     || value.artifactGraph.tier !== value.tier
@@ -421,7 +432,8 @@ export const PluginMachineMaterializationV1Schema: z.ZodMiniType<PluginMachineMa
   portableRelease: z.boolean(),
   /** Admitted installed declaration for discovery; never an execution grant. */
   declaredManifest: zMini.optional(PluginPortableReleaseManifestV1Schema),
-  declaredUiEntries: zMini.optional(PluginDeclaredUiEntriesV1Schema),
+  // The App compares the complete installed declaration between reads.
+  declaredUiEntries: zMini.optional(exactAnswerPart(PluginDeclaredUiEntriesV1Schema)),
   archiveDigestSha256: zMini.optional(PluginUiArtifactDigestV1Schema),
   uiArtifacts: z.readonly(z.array(PluginMachineUiArtifactV1Schema)),
   enabled: z.boolean(),
@@ -597,19 +609,21 @@ export const PluginAccountAvailabilityIntentReadResponseV1Schema: z.ZodMiniType<
   availabilityCursor: MachineMaterializationRevisionSchema,
   hostingCapability: PluginUiArtifactHostingCapabilityV1Schema,
   intent: z.nullable(PluginAccountPluginIntentV1Schema),
-  release: z.nullable(PluginReleaseFactsV1LoadSchema),
-  currentDeclaration: z.optional(z.nullable(PluginAccountDeclarationIdentityV1Schema)),
-  machineDeclarations: z.optional(z.readonly(z.array(z.strictObject({
+  release: z.nullable(exactAnswerPart(PluginReleaseFactsV1LoadSchema)),
+  currentDeclaration: z.optional(z.nullable(exactAnswerPart(PluginAccountDeclarationIdentityV1Schema))),
+  machineDeclarations: z.optional(z.readonly(z.array(exactAnswerPart(z.strictObject({
     machineId: z.string().check(z.minLength(1)),
     machineInstallationId: z.string().check(z.minLength(1)),
     declaration: PluginAccountDeclarationIdentityV1Schema,
-  })))),
-  declarationBodies: z.optional(z.readonly(z.array(PluginAccountDeclarationBodyV1Schema))),
-  uiArtifacts: z.readonly(z.array(PluginAccountPluginUiArtifactLinkV1Schema)),
-  packageAssets: z.readonly(z.array(PluginAccountPluginPackageAssetLinkV1Schema)),
-  managedResources: z.optional(z.readonly(z.array(ManagedResourceDependencyV1Schema))),
+  }))))),
+  declarationBodies: z.optional(z.readonly(z.array(exactAnswerPart(PluginAccountDeclarationBodyV1Schema)))),
+  uiArtifacts: z.readonly(z.array(exactAnswerPart(PluginAccountPluginUiArtifactLinkV1Schema))),
+  packageAssets: z.readonly(z.array(exactAnswerPart(PluginAccountPluginPackageAssetLinkV1Schema))),
+  managedResources: z.optional(z.readonly(z.array(exactAnswerPart(ManagedResourceDependencyV1Schema)))),
   managedResourcesReviewed: z.optional(z.boolean()),
 }));
+
+export const PluginAccountAvailabilityIntentReadAnswerV1 = answerReader(PluginAccountAvailabilityIntentReadResponseV1Schema);
 
 /**
  * The Account bootstrap batch reuses the exact intent.read projection, including
@@ -659,6 +673,11 @@ export const PluginAccountAvailabilityIntentsListResponseV1Schema: z.ZodMiniType
     }
     accountedPluginIds.add(pluginId);
   }
+  const cursor = value.nextCursor;
+  if (cursor && (!accountedPluginIds.has(cursor) || [...accountedPluginIds].some(pluginId => pluginId > cursor))) {
+    context.addIssue({ code: "custom", path: ['nextCursor'],
+      message: 'A continuation cursor must name the last accounted plugin.' });
+  }
   for (const [index, pluginId] of value.pluginIds.entries()) {
     if (!accountedPluginIds.has(pluginId)) {
       context.addIssue({ code: "custom", path: ['pluginIds', index],
@@ -666,6 +685,29 @@ export const PluginAccountAvailabilityIntentsListResponseV1Schema: z.ZodMiniType
     }
   }
 })));
+
+const intentsListAnswer = answerReader(PluginAccountAvailabilityIntentsListResponseV1Schema);
+const intentListEntries = z.looseObject({
+  intentReads: z.array(z.object({ pluginId: asProtocolZod(PluginIdSchema), response: z.unknown() })),
+  failedPluginIds: z.array(asProtocolZod(PluginIdSchema)),
+});
+
+/** Refuses only the plugin whose exact response is unreadable, while still admitting the page as a whole. */
+export const PluginAccountAvailabilityIntentsListAnswerV1 = {
+  parse(value: unknown): PluginAccountAvailabilityIntentsListResponseV1 {
+    const current = intentsListAnswer.safeParse(value);
+    if (current.success) return current.data;
+    const envelope = intentListEntries.parse(value);
+    const failedPluginIds = [...envelope.failedPluginIds];
+    const intentReads = envelope.intentReads.flatMap(({ pluginId, response }) => {
+      const read = PluginAccountAvailabilityIntentReadAnswerV1.safeParse(response);
+      if (read.success) return [{ pluginId, response: read.data }];
+      failedPluginIds.push(pluginId);
+      return [];
+    });
+    return intentsListAnswer.parse({ ...envelope, intentReads, failedPluginIds });
+  },
+};
 
 /**
  * Reads immutable Account release facts by exact coordinate. Selection intent
@@ -695,7 +737,7 @@ export type PluginAccountAvailabilityMaterializationsReadResponseV1 = Readonly<{
  */
 export const PluginAccountAvailabilityMaterializationsReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityMaterializationsReadResponseV1> = lazyZodSchema(() => z.pipe(
   z.pipe(PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema, z.transform(expandPluginAccountAvailabilitySnapshotsV1)),
-  z.strictObject({
+  createAnswerReadSchema(z.strictObject({
     availabilityCursor: MachineMaterializationRevisionSchema,
     snapshots: z.readonly(z.array(PluginMachineMaterializationSnapshotV1ReadSchema)),
     /** Omitted machine rows are unknown if any complete machine snapshot could not be read. */
@@ -704,8 +746,21 @@ export const PluginAccountAvailabilityMaterializationsReadResponseV1Schema: z.Zo
     releases: z.optional(z.readonly(z.array(PluginReleaseFactsV1LoadSchema))),
     /** Present only for a client that negotiated the cold census with intents. */
     intentCensus: z.optional(PluginAccountAvailabilityIntentsListResponseV1Schema),
-  }),
+  })),
 ));
+
+/** The first intent page can be embedded in the materialization inventory at cold start. */
+export const PluginAccountAvailabilityMaterializationsReadAnswerV1 = {
+  parse(value: unknown): PluginAccountAvailabilityMaterializationsReadResponseV1 {
+    const current = PluginAccountAvailabilityMaterializationsReadResponseV1Schema.safeParse(value);
+    if (current.success) return current.data;
+    if (!value || typeof value !== 'object' || !('intentCensus' in value) || value.intentCensus === undefined) {
+      throw current.error;
+    }
+    const intentCensus = PluginAccountAvailabilityIntentsListAnswerV1.parse(value.intentCensus);
+    return PluginAccountAvailabilityMaterializationsReadResponseV1Schema.parse({ ...value, intentCensus });
+  },
+};
 
 function normalizePluginMachineMaterializationV1(
   materialization: PluginMachineMaterializationV1,

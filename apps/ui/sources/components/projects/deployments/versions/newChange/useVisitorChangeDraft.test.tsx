@@ -6,15 +6,19 @@ import { resolveCurrentUiContextAttachmentSeed } from '@/components/sessions/new
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { listNewSessionDraftProjections, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 import { useVisitorChangeDraft, useVisitorChangeDrafts, type VisitorChangeDraftInput } from './useVisitorChangeDraft';
 
 const scope = { serverId: 'visitor-home', accountId: 'visitor-account' };
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
 const input: VisitorChangeDraftInput = {
     projectSourceId: 'website', environmentId: 'staging', purpose: 'versions',
     page: { address: 'https://staging.example.test/pricing', path: '/pricing', title: 'Pricing' },
@@ -23,7 +27,10 @@ const input: VisitorChangeDraftInput = {
 let home: Awaited<ReturnType<typeof activateStorageAccountScope>> | undefined;
 
 async function setup(activeScope = scope) {
+    const serverUrl = `https://${activeScope.serverId}`;
+    await homes.addHome({ name: 'Visitor authoring', serverUrl, accountId: activeScope.accountId, currentAccount: true });
     home = await activateStorageAccountScope(activeScope);
+    publishAppliedActiveServerSnapshot({ serverId: activeScope.serverId, serverUrl, generation: 1 });
     applyProjectAccountRowsFixture(storage, { workspaceRefs: [
         { id: 'target', serverId: activeScope.serverId, machineId: 'work-computer', rootPath: '/work/site',
             createdAtMs: 1, source: { sourceId: 'website', revision: 1 } },
@@ -39,6 +46,7 @@ afterEach(async () => {
     await standardCleanup();
     home?.dispose();
     resetSessionDraftRepositoryForTests();
+    await homes.reset();
 });
 
 it('reopens the edited Project draft for the same page in the wizard and updates its version instructions', async () => {
@@ -48,6 +56,7 @@ it('reopens the edited Project draft for the same page in the wizard and updates
     const mountComposer = (accountLifetime: ServerAccountScopeLifetime, task: VisitorChangeDraftInput) =>
         renderHook(() => useVisitorChangeDraft(accountLifetime, task, wizard.getCurrent()));
     const hook = await mountComposer(lifetime, input);
+    await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
     const ready = hook.getCurrent();
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready' || typeof ready.params.draftId !== 'string') throw new Error('Expected the seeded draft');
@@ -79,6 +88,7 @@ it('reopens the edited Project draft for the same page in the wizard and updates
     const otherPage = await mountComposer(lifetime, {
         ...input, page: { address: 'https://staging.example.test/about', path: '/about', title: 'About' },
     });
+    await vi.waitFor(() => expect(otherPage.getCurrent().status).toBe('ready'));
     const otherPageDraft = otherPage.getCurrent();
     if (otherPageDraft.status !== 'ready' || typeof otherPageDraft.params.draftId !== 'string') throw new Error('Expected the other page draft');
     expect(otherPageDraft.params.draftId).not.toBe(draftId);
@@ -103,6 +113,7 @@ it('reopens the edited Project draft for the same page in the wizard and updates
 
     await wizard.rerender(otherLifetime);
     const otherAccount = await mountComposer(otherLifetime, input);
+    await vi.waitFor(() => expect(otherAccount.getCurrent().status).toBe('ready'));
     const otherDraft = otherAccount.getCurrent();
     if (otherDraft.status !== 'ready' || typeof otherDraft.params.draftId !== 'string') throw new Error('Expected the other Account draft');
     expect(otherDraft.params.draftId).not.toBe(draftId);
@@ -112,6 +123,7 @@ it('reopens the edited Project draft for the same page in the wizard and updates
 it.each(['flag', 'value'] as const)('seeds a %s task without a page or rollout effect', async (purpose) => {
     const lifetime = await setup();
     const hook = await renderHook(() => useVisitorChangeDraft(lifetime, { ...input, purpose, page: null, versions: null }));
+    await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
     const ready = hook.getCurrent();
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready' || typeof ready.params.draftId !== 'string') throw new Error('Expected the seeded draft');
@@ -135,6 +147,7 @@ it('keeps an untouched page seed and its instructions out of Drafts, then keeps 
     const lifetime = await setup();
     const hook = await renderHook<ReturnType<typeof useVisitorChangeDraft>, VisitorChangeDraftInput | null>(
         next => useVisitorChangeDraft(lifetime, next), { initialProps: input });
+    await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
     const ready = hook.getCurrent();
     if (ready.status !== 'ready' || typeof ready.params.draftId !== 'string') throw new Error('Expected the seeded draft');
     const draftId = ready.params.draftId;
@@ -152,6 +165,7 @@ it('keeps an untouched page seed and its instructions out of Drafts, then keeps 
 it('rewrites the same draft when the visitor delivery choice changes', async () => {
     const lifetime = await setup();
     const hook = await renderHook((next: VisitorChangeDraftInput) => useVisitorChangeDraft(lifetime, next), { initialProps: input });
+    await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
     const ready = hook.getCurrent();
     if (ready.status !== 'ready' || typeof ready.params.draftId !== 'string') throw new Error('Expected the seeded draft');
     const draftId = ready.params.draftId;

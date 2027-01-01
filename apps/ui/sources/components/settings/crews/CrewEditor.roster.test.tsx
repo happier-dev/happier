@@ -1,10 +1,15 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -12,7 +17,13 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
+import { storage } from '@/sync/domains/state/storageStore';
+import { resetAcpCatalogEngineForTests } from '@/sync/engine/settings/acpCatalogEngine';
+import { applyAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatalogSnapshot';
 import { buildRoleCatalog, parseRolesListOutput } from '@/sync/domains/roles/roleCatalog';
+import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { getActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
@@ -20,6 +31,7 @@ import { getActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavig
 import { CrewEditField } from './CrewEditField';
 import { CrewEditor } from './CrewEditor';
 import { CrewRosterRow } from './CrewRosterRow';
+import { useCrewRowEngines } from './useCrewRowEngines';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 const device = vi.hoisted(() => ({ type: 'tablet' as 'phone' | 'tablet' }));
@@ -28,6 +40,7 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
 }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
+beforeEach(() => stubBrowserEventWindowForTests('https://app.happier.test'));
 afterEach(() => { device.type = 'tablet'; standardCleanup(); });
 
 /** Happier's own Roles, as `roles.list` returns them and the catalog owner reads them. */
@@ -216,7 +229,7 @@ it('edits an open row\u2019s name where it stands, once, and closes by its own c
     expect(heading().title).toBe('Builder');
 });
 
-it.each(['phone', 'tablet'] as const)('gives an open row\u2019s name the line on a %s before its Agent', async (type) => {
+it.each(['phone', 'tablet'] as const)('gives an open row\u2019s name the line on a %s and leaves its Agent to the Setup below', async (type) => {
     device.type = type;
     const view = await renderScreen(<CrewEditor api={{ create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() }} roleEntries={ROLES} rolesStatus="ready" depthLimit={4}
         onCreated={() => {}} onClose={() => {}} engineLabelForRow={() => 'QA Scripted Stand-in'}
@@ -224,10 +237,9 @@ it.each(['phone', 'tablet'] as const)('gives an open row\u2019s name the line on
             crew: { ...valid, lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: 'Plan the change' }, members: [] } }} />);
     await view.pressByTestIdAsync('crew.row.lead');
     const heading = view.findAllByType(Item).find(item => item.props.testID === 'crew.row.lead')!.props;
-    // On a phone the Agent reads under the name; a wide row keeps it at the line's end.
-    expect([heading.subtitle, heading.detail]).toEqual(type === 'phone' ? ['QA Scripted Stand-in', undefined] : [undefined, 'QA Scripted Stand-in']);
-    // Without a name of its own the Role's stands there as one line of text, not as a field that can scroll.
-    expect(view.findHostByTestId('crew.row.lead.label-resting')?.props).toMatchObject({ numberOfLines: 1, children: 'Orchestrator' });
+    expect([heading.subtitle, heading.detail, heading.titleMeta]).toEqual([undefined, undefined, undefined]);
+    // Without a name of its own the Role's stands in the empty field.
+    expect(view.findHostByTestId('crew.row.lead.label')?.props).toMatchObject({ placeholder: 'Orchestrator', value: '' });
 });
 
 it('says a refused save in plain words and tries it again', async () => {
@@ -315,16 +327,23 @@ it('lets a reader who may only view read a row, with no fields to type in', asyn
     expect(view.findAll(node => typeof node.props.onChangeText === 'function')).toEqual([]);
 });
 
-it('offers Share beside Start session to the owner, and not in the ⋯ menu', async () => {
+it('offers the owner its copies, Duplicate and Share in the ⋯ menu, Delete last and apart', async () => {
     const onShare = vi.fn();
+    const onCopy = vi.fn();
     const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
     const view = await renderScreen(<CrewEditor api={api} roleEntries={[]} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
-        onStart={() => {}} onShare={onShare}
+        onStart={() => {}} onShare={onShare} onCopy={onCopy}
         initial={{ crew, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
-    await view.pressByTestIdAsync('crew.share');
+    const menu = view.findByType(PageHeader).props.menu as React.ReactElement<{
+        actions: readonly { id: string; category?: string; onSelect: () => void }[] }>;
+    const { actions } = menu.props;
+    // The person's Teams aren't known here, so the copy asks where it goes.
+    expect(actions.map(action => action.id)).toEqual(['copyTo', 'duplicate', 'share', 'delete']);
+    expect(actions[3]!.category).not.toBe(actions[2]!.category);
+    actions[2]!.onSelect();
     expect(onShare).toHaveBeenCalledWith('release', crew);
-    const menu = view.findByType(PageHeader).props.menu as React.ReactElement<{ actions: readonly { id: string }[] }>;
-    expect(menu.props.actions.map(action => action.id)).toEqual(['delete']);
+    actions[1]!.onSelect();
+    expect(onCopy).toHaveBeenCalledWith(crew, { kind: 'owner', owner: undefined });
 });
 
 it('adds a row by who does it, and asks for a name only when that Role is already in the crew', async () => {
@@ -361,6 +380,53 @@ it("says that a row's Role isn't shared when someone else's Crew uses it", async
     expect(view.findAllByType(Item).find(item => item.props.testID === 'crew.row.keeper')!.props.title).toBe(t('crews.session'));
 });
 
+it('says that a member\u2019s own Agent isn\u2019t there for whoever opens the Crew, once their Agents are read', async () => {
+    await loadSyncSingletonForTests();
+    const scope = { serverId: 'crew-reader-home', accountId: 'crew-reader' };
+    const custom = (id: string): CrewArtifactV1['members'][number]['setup'] => ({ kind: 'custom', setup: { ...EMPTY_SESSION_SETUP,
+        preferredAgentTargetKey: buildBackendTargetKeyV2(buildConfiguredAcpAgentSelectionV1(id).agentTarget) } });
+    const definition = { id: 'mine', name: 'mine', title: 'My agent', launch: { kind: 'command' as const, command: 'mine', args: [] }, env: {},
+        capabilities: { supportsLoadSession: false, supportsModes: 'unknown', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'unknown' },
+        createdAt: 1, updatedAt: 1 };
+    const value: CrewArtifactV1 = { name: 'Release crew', lead: { rowId: 'lead', as: 'session', job: '', setup: custom('theirs') }, members: [
+        { rowId: 'builder', as: 'session', label: 'Builder', job: '', setup: custom('theirs') },
+        { rowId: 'writer', as: 'session', label: 'Writer', job: '', setup: custom('mine') },
+    ] };
+    function Opened({ access }: Readonly<{ access: 'owner' | 'view' }>) {
+        const engines = useCrewRowEngines({ scope, roleEntries: [] });
+        return <CrewEditor api={{ create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() }} scope={scope} roleEntries={[]} rolesStatus="ready" depthLimit={4}
+            {...engines} onCreated={() => {}} onClose={() => {}} onStart={() => {}} initial={{ crew: value, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access } }} />;
+    }
+    const previous = storage.getState();
+    const previousServer = getAppliedActiveServerSnapshot();
+    const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+    publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://crew-reader-home.test', generation: 1 });
+    storage.getState().activateProfileScope(scope);
+    storage.setState({ settingsScope: scope });
+    try {
+        const view = await renderScreen(<Opened access="view" />);
+        expect(view.findByTestId('crew.row.builder.setupProblem')).toBeNull();
+        await act(async () => { applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1,
+            record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [definition] }) }, true); });
+        expect(view.findByTestId('crew.row.builder.setupProblem')).not.toBeNull();
+        expect(view.getTextContent()).toContain(t('crews.memberNotShared'));
+        expect(view.findByTestId('crew.row.writer.setupProblem')).toBeNull();
+        // The person chooses another Agent for the lead in the start box, so its row says so and Start stays open.
+        expect(view.findByTestId('crew.row.lead.setupProblem')).not.toBeNull();
+        expect(view.getTextContent()).toContain(t('crews.leadAgentNotShared'));
+        expect(view.getTextContent()).not.toContain(t('crews.leadNotShared'));
+        expect(view.findByTestId('crew.start')!.props.disabled).not.toBe(true);
+        const own = await renderScreen(<Opened access="owner" />);
+        expect(own.getTextContent()).toContain(t('newSession.agentUnavailable'));
+    } finally {
+        resetAcpCatalogEngineForTests();
+        resetAcpCatalogSnapshotsForTests();
+        storage.getState().clearProfileScope();
+        storage.setState(previous, true);
+        publishAppliedActiveServerSnapshot(previousServer, previousAvailable);
+    }
+});
+
 it('says which Role is gone or turned off, and only the lead’s own stops Start', async () => {
     const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
     const render = (value: CrewArtifactV1, roleEntries = ROLES, rolesStatus: 'ready' | 'loading' = 'ready') => renderScreen(<CrewEditor api={api} roleEntries={roleEntries}
@@ -389,7 +455,7 @@ it('says which Role is gone or turned off, and only the lead’s own stops Start
     // Happier's own Role names itself before the list answers; any other says it is loading, not that it is unavailable.
     expect(loading.getTextContent()).toContain('Orchestrator');
     expect(loading.getTextContent()).toContain(t('common.loading'));
-    expect(loading.getTextContent()).not.toContain(t('roles.rail.unavailableRole'));
+    expect(loading.getTextContent()).not.toContain(presentArtifactGone().hint);
 });
 
 it('asks before a new Crew that holds something is left, and never about the one just created', async () => {
@@ -440,4 +506,28 @@ it('offers the first Session of a leadless Crew as a parent without offering the
     const labels = getCurrent().getDestinations(JSON.stringify(['crew-row', editorId, 'branch'])).map(({ label }) => label);
     expect(labels).toContain(t('crews.underRow', { name: 'First' }));
     expect(labels.some(label => label?.includes('Branch') || label?.includes('Child'))).toBe(false);
+});
+
+it('makes a Session a Subagent and back from its menu; the lead and a Crew inside the Crew stay Sessions', async () => {
+    const saved = { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 } };
+    const update = vi.fn(async (_crewId: string, _revision: unknown, _crew: CrewArtifactV1) => ({ ok: true, value: saved }));
+    const api = { create: vi.fn(), update, remove: vi.fn(), get: vi.fn() };
+    const view = await renderScreen(<CrewEditor api={api as never} roleEntries={ROLES} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: { name: 'Release', lead: { rowId: 'lead', as: 'session', label: 'Lead', job: '' }, members: [
+            { rowId: 'builder', as: 'session', label: 'Builder', job: 'Fix blockers' },
+            { rowId: 'inner', as: 'session', label: 'Inner', job: '', setup: { kind: 'crew', crewId: 'web', crewName: 'Web' } },
+        ] }, saved: { ...saved, access: 'owner' } }} />);
+    const row = (rowId: string) => view.findAllByType(CrewRosterRow).find(node => node.props.row.rowId === rowId)!;
+    const menu = (rowId: string) => row(rowId).findAllByType(DropdownMenu).find(node => node.props.items.some((item: { id: string }) => item.id === 'delete'))!;
+    const entry = (rowId: string) => menu(rowId).props.items.find((item: { id: string }) => item.id === 'toggle-as');
+
+    expect(entry('lead')).toBeUndefined();
+    expect(entry('inner')).toBeUndefined();
+    expect(entry('builder')).toMatchObject({ title: t('crews.makeSubagent'), subtitle: t('crews.makeSubagentHint') });
+    await act(async () => { menu('builder').props.onSelect('toggle-as'); });
+    await vi.waitFor(() => expect(row('builder').props.row).toMatchObject({ as: 'subagent', job: 'Fix blockers' }));
+    expect(update.mock.lastCall![2].members[0]).toMatchObject({ rowId: 'builder', as: 'subagent' });
+    expect(entry('builder')).toMatchObject({ title: t('crews.makeSession'), subtitle: t('crews.makeSessionHint') });
+    await act(async () => { menu('builder').props.onSelect('toggle-as'); });
+    await vi.waitFor(() => expect(row('builder').props.row).toMatchObject({ as: 'session' }));
 });

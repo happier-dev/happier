@@ -104,7 +104,7 @@ describe('public approval read schema', () => {
     const executionOriginV1 = {
       v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
       serverId: 'home', actionId: 'session.title.set', requestId: 'request',
-      actionRequestAttributionV1: attribution, externalActionInputSignature: 'a'.repeat(86),
+      actionRequestAttributionV1: attribution, externalActionInputSignature: 'a'.repeat(4412),
     };
     const base = {
       status: 'executed', createdAtMs: 1, updatedAtMs: 3,

@@ -49,7 +49,7 @@ import { beginMachinePageTabIntent } from '@/components/machines/page/machinePag
 
 import type { HubSectionProps } from './hubSectionProps';
 import { useHomeAttention, type HomeAttention } from '@/hooks/inbox/useHomeAttention';
-import { HubQuestionRow } from './HubQuestionRow';
+import { HubQuestionRow, HubWayRow } from './HubQuestionRow';
 
 const MARK_SIZE = 18;
 
@@ -69,9 +69,9 @@ export type AttentionContent = Readonly<{ key: string; content: React.ReactNode 
  * unread Updates wait for nobody. The shared census finishes while the count is visible; an unfinished count
  * stays hidden.
  */
-function useInboxNeedingAttention({ question, otherCount: count }: HomeAttention, review: () => void): (AttentionItem | AttentionContent)[] {
+function useInboxNeedingAttention({ question, way, otherCount: count }: HomeAttention, review: () => void): (AttentionItem | AttentionContent)[] {
     const { theme } = useUnistyles();
-    const asks = question !== null;
+    const asks = question !== null || way !== null;
     const others = React.useMemo(() => count !== null && count > 0 ? [{
         key: 'inbox',
         mark: <Icon name="chat-circle" size={MARK_SIZE} color={theme.colors.text.secondary} />,
@@ -79,7 +79,8 @@ function useInboxNeedingAttention({ question, otherCount: count }: HomeAttention
         actionLabel: t('settingsOverview.review'),
         onAction: review,
     }] : [], [asks, count, review, theme.colors.text.secondary]);
-    return question ? [{ key: 'question', content: <HubQuestionRow question={question} /> }, ...others] : others;
+    return question ? [{ key: 'question', content: <HubQuestionRow question={question} /> }, ...others]
+        : way ? [{ key: 'way', content: <HubWayRow key={way.entry.artifact.id} way={way} /> }, ...others] : others;
 }
 
 /**
@@ -150,14 +151,15 @@ function useConnectedAccountsNeedingSignIn(): AttentionItem[] {
         presentIdentity,
         serviceTitle: (entry) => resolveConnectedServiceRegistryEntryDisplayName(entry, t, localizePluginText),
     }).map(({ need: account, service, account: accountName }) => {
+        const signedOut = presentConnectedAccountSignedOut({ ref: account, authenticationModeId: account.authenticationModeId });
         const brandXml = resolveConnectedServiceBrandIconXml(account.entry.legacyServiceId, theme);
         return {
             key: `service:${account.key}`,
             mark: brandXml
                 ? <SvgXml xml={brandXml} width={MARK_SIZE} height={MARK_SIZE} />
                 : <Icon name="key" size={MARK_SIZE} color={theme.colors.text.secondary} />,
-            title: joinHappierFacts(service, accountName, presentConnectedAccountSignedOut().state),
-            actionLabel: presentConnectedAccountSignedOut().action,
+            title: joinHappierFacts(service, accountName, signedOut.state),
+            actionLabel: signedOut.action,
             onAction: () => {
                 fireAndForget(presentConnectSheet({
                     service: account.service,
@@ -339,6 +341,8 @@ function HubAttentionRow({ item }: Readonly<{ item: AttentionItem }>) {
             // glyph marks are the same size), so it is a leading element, not a wrapped icon.
             leftElement={item.mark}
             showChevron={false}
+            // On a phone the sentence keeps its line; the button goes below it.
+            accessoryLayout="adaptive"
             rightElement={(
                 <RoundButton
                     testID={`settings-overview-attention.${item.key}.action`}

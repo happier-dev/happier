@@ -1,4 +1,6 @@
 import 'fake-indexeddb/auto';
+import * as React from 'react';
+import { View } from 'react-native';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
@@ -8,13 +10,19 @@ import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createTodoItemV1, matchesTodoTakeReplayV1, transitionTodoClaimV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
-import { act, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, pressTestInstanceAsync, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+// The Session's own view is a whole screen with its own tests.
+vi.mock('@/components/sessions/panes/SessionInPane', () => ({ SessionInPane: () => null }));
 
 type ActionRequest = Parameters<FrontDoorActionExecute>;
 const boundary = vi.hoisted(() => ({ execute: vi.fn<(...args: ActionRequest) => ReturnType<FrontDoorActionExecute>>() }));
@@ -415,4 +423,54 @@ it('keeps the second agent when the first preview replies late', async () => {
     if (state.kind !== 'ready') throw new Error('Second Agent did not have a preview');
     expect(state.preview.target).not.toEqual(target);
     expect(spawnRequests).toEqual([]);
+});
+
+it('reads once who can follow for each choice on the page, and then lets the person take it', async () => {
+    const { scope } = await mountJoin();
+    const remote = boundary.execute.getMockImplementation()!;
+    let reads = 0;
+    boundary.execute.mockImplementation(async (id, value, context) => {
+        if (id === 'tasks.internal.grants') reads += 1;
+        return remote(id, value, context);
+    });
+    const { useTaskPersonTop } = await import('./useTaskPersonTop');
+    const { TaskPersonView } = await import('./TaskPersonView');
+    const openSharing = () => {};
+    /** As on the Task's page: a new foot draws the whole page again. */
+    function Page() {
+        const [foot, setFoot] = React.useState<React.ReactNode | null>(null);
+        const { person, agents, agentId, openWork } = useTaskPersonTop({
+            taskRef: { scope, ownerAccountId: accountId, taskId }, title: 'Review the task',
+            ask: { to: accountId, by: 'nora', at: 1 }, version: 4, done: false,
+            canEdit: true, hasAgentClaim: false, onFoot: setFoot,
+            async takeAndDeliver() { return { kind: 'taken' }; },
+        });
+        return <>
+            {person === null ? null : <TaskPersonView person={person} name="Nora" title="Review the task" serverId={scope.serverId}
+                face={() => null} viewerFace={() => null} agents={agents} agentId={agentId} onAnswer={async () => true} onWrite={() => {}}
+                open={openWork} followersOf={() => []} onFoot={setFoot}
+                work={{ worker: { kind: 'closed' }, followers: null, followersUnread: false, sharedWithOthers: false, losesView: [],
+                    onLeave: async () => true, onStopSharing: async () => true, onShareAgain: async () => true, onOpen: () => {}, onSharing: openSharing }} />}
+            <View testID="page-foot">{foot}</View>
+        </>;
+    }
+    const screen = await renderScreen(<Page />);
+    const canTake = () => {
+        const take = screen.findHostByTestId('task-person:take')!.props;
+        return !(take.disabled ?? take['aria-disabled']);
+    };
+    await vi.waitFor(() => expect(screen.findHostByTestId('task-person:manner:open')).toBeTruthy());
+    const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+
+    await pressTestInstanceAsync(screen.findHostByTestId('task-person:manner:open'));
+    await settle();
+    await vi.waitFor(() => expect(canTake()).toBe(true));
+    await settle();
+    expect(reads).toBe(1);
+
+    await pressTestInstanceAsync(screen.findHostByTestId('task-person:manner:own'));
+    await pressTestInstanceAsync(screen.findHostByTestId('task-person:manner:open'));
+    await vi.waitFor(() => expect(canTake()).toBe(true));
+    await settle();
+    expect(reads).toBe(2);
 });

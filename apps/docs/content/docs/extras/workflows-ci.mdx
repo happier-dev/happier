@@ -40,6 +40,7 @@ A **Limited** token needs these Actions, chosen under **Create token** →
 | Every Run | `workflow.run.start`, `workflow.run.wait`, `workflow.run.get`, `workflow.run.invocations.list` |
 | Command steps | `machines.command.run` |
 | Browser steps | `browser.view.open`, `browser.automation.check`, and `browser.requestRules.set` when a test prepares answers |
+| Browser interaction steps | Include the Actions the tests use, such as `browser.automation.tap` (tap), `browser.automation.click` (click), and `browser.automation.select` (select) |
 
 If your settings ask first for one of these Actions and nobody can answer, the
 step ends **Not set up** and names that Action.
@@ -226,8 +227,8 @@ Two settings in a suite's definition decide what follows a result:
 
 | Setting | When you leave it out |
 | --- | --- |
-| `pullRequests` | A suite started for a GitHub pull request sets a status there, and comments when something fails. If no test matches, it never reports success. Use `status: false` or `comment: 'off'` to stop either |
-| `automaticLocatorRepair` | After a red Run, Happier looks for a repair to a control it no longer finds and proposes it for review. Use `false` to stop it. Runs started with an API Token or for a fork never start this search |
+| `pullRequests` | A suite started for a GitHub pull request sets a status there, and comments when something fails. If no test matches, it never reports success. Use `status: false` or `comment: 'off'` to stop either. `pictures: 'failed'` adds a picture of each failed browser test, taken from its film at the moment it failed; `'all'` also adds one of each other browser test, taken at its end. This doesn't keep the films of passed tests. The pictures are uploaded to GitHub with your own GitHub connection, not with a GitHub App. On a public repository everybody can see these pictures, including what a signed-in test page shows |
+| `automaticLocatorRepair` | After a red Run, Happier looks for a repair to a control it no longer finds and proposes it for review. Use `false` to stop it. Runs that a fork's pull request started never start this search. A Run started with an API Token starts it only with a full-access token, because the search starts an Agent with steps of its own |
 
 ## Retry or investigate
 
@@ -276,6 +277,11 @@ The three environment variables carry the names the experiment expects.
 `period` uses milliseconds since 1970. A missing file makes the command fail.
 For a [Project script that answers a Goal](/organize/projects-and-worktrees#project-command-definitions),
 write the reading to the report file instead.
+
+For a Goal with fixed cases, add a `caseValues` object to the reading, such as
+`{"order-1": 1.8, "order-2": 1.9}`. Use each case's exact ID and the same unit
+and period as the reading. Include each case you measured. Keep Going leaves a
+case open when its ID is missing from the report.
 
 ## Related
 

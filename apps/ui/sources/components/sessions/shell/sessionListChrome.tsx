@@ -27,7 +27,7 @@ import type { SessionListLayoutChoice } from '@/sync/domains/session/listing/ses
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { cancelSessionListLayoutFlight, captureSessionListLayoutFlight } from './sessionListLayoutFlight';
 
-import { SESSION_LIST_COLUMN_METRICS, sessionListStyles } from './sessionListStyles';
+import { GROUP_HEADER_ACTION_WIDTH_PX, SESSION_LIST_COLUMN_METRICS, sessionListStyles } from './sessionListStyles';
 import { SESSION_LIST_HEADER_CONTROL } from './sessionListColumnMetrics';
 import { resolveProjectGroupHeaderMenuItems } from './resolveProjectGroupHeaderMenuItems';
 import { useCustomSessionAppearanceColors } from '@/hooks/session/useSessionAppearance';
@@ -44,6 +44,8 @@ import {
     resolveSessionListViewOptionsPresentation,
     type SessionListViewOptionDescriptor,
 } from './sessionListViewOptionsPresentation';
+import { useWorkspaceFocusedRouteSelector, type WorkspaceFocusedRoute } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { buildSessionFolderWorkHref, SESSION_FOLDER_WORK_DESTINATION_ID } from '@/components/sessions/work/sessionFolderWorkRoute';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import type { RegisterSessionFolderDropTarget } from './useSessionListViewState';
@@ -61,7 +63,7 @@ import { resolveSessionSectionIcon } from '@/components/sessions/organization/se
 import { useSessionSectionMenu } from '@/components/sessions/organization/useSessionSectionMenu';
 import { useSessionSectionDraftController } from '@/components/sessions/organization/useSessionSectionDraft';
 import { resolveSessionSectionDisplayTitle } from '@/sync/domains/session/organization/sections';
-import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, resolveHappierHitInsets, useHappierTouchPrimaryPointer, useHappierTouchTargetSize } from '@happier-dev/plugin-ui/environment';
 import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
 import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
 import type { SessionListProjectHeaderMachineDetail } from './sessionListProjectHeaderViewModels';
@@ -694,10 +696,19 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
         ? resolveSessionSectionDisplayTitle(props.item.displayState) : props.title;
     const actionsDisabled = props.disabled || displayLocked;
     const actionReach = groupActionHitReach(theme.space.s4);
+    const touchTarget = useHappierTouchTargetSize();
+    const menuLeftInset = resolveHappierHitInsets({ width: GROUP_HEADER_ACTION_WIDTH_PX, target: touchTarget, reach: actionReach.menu })?.left ?? 0;
     // A Project's folder stands one tree step in per level; a person's section stays on the column's text edge.
     const treeLevel = resolveSessionListTreeLevel(props.item);
     // A folder is any level below the Section edge: it draws the folder glyph and takes the folder's menu (lab fFolders).
     const isFolder = treeLevel > 0;
+    const router = useRouter();
+    const folderServerId = props.item.serverId ?? props.item.workspace?.serverId;
+    const folderId = props.item.folderId;
+    const openWork = isFolder && folderServerId && folderId && !actionsDisabled
+        ? () => router.push(buildSessionFolderWorkHref(folderServerId, folderId)) : undefined;
+    const workOpen = useWorkspaceFocusedRouteSelector(React.useCallback((route: WorkspaceFocusedRoute | null) => isFolder && folderId !== undefined
+        && route?.target.kind === SESSION_FOLDER_WORK_DESTINATION_ID && route.target.params.folderId === folderId, [folderId, isFolder]));
     const sectionIcon = resolveSessionSectionIcon(props.icon, { folder: isFolder });
     const dropTarget = React.useMemo(() => {
         if (!props.item.workspace || !props.item.folderId) return null;
@@ -717,6 +728,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     });
     const { items: menuItems, onSelect: handleMenuSelect } = useSessionSectionMenu({
         kind: isFolder ? 'folder' : 'section',
+        onOpenWork: openWork,
         icon: props.icon, displayLocked, disabled: props.disabled, memberCount: props.memberCount,
         onRename: props.onRename, onChangeIcon: props.onChangeIcon, onRemove: props.onRemove,
         onNewSession: props.onNewSession, onNewFolder: props.onNewFolder, onArchiveAll: props.onArchiveAll,
@@ -750,11 +762,13 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     const headerTestId = `session-folder-header-${sectionKey}`;
     const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
     const treeIndentPx = treeLevel * resolveHappierCollectionTreeChildIndentPx();
+    const hintIndent = treeIndentPx > 0 ? { marginLeft: treeIndentPx } : null;
     return (
-        <View ref={dropRegistration.ref} onLayout={dropRegistration.onLayout} collapsable={false}
-            style={treeIndentPx > 0 ? { paddingLeft: treeIndentPx } : undefined}>
+        <View ref={dropRegistration.ref} onLayout={dropRegistration.onLayout} collapsable={false}>
             <CollectionListGroupLabel
                 testID={headerTestId}
+                indentPx={treeIndentPx}
+                open={workOpen}
                 title={displayTitle}
                 count={props.hasVisibleRun || props.memberCount === 0 ? undefined : props.memberCount}
                 // A folder is one block with its rows; a person's section heads its rows like every section label.
@@ -768,6 +782,9 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                     expanded: !props.collapsed,
                     onToggle: props.onToggleCollapse,
                     alwaysShowChevron: isFolder,
+                    onOpen: openWork,
+                    trailingActionHitReach: Math.max(0, menuLeftInset - theme.space.s4),
+                    toggleAccessibilityLabel: openWork ? t(props.collapsed ? 'common.expand' : 'common.collapse') : undefined,
                     accessibilityActions: sectionAccessibilityActions,
                     onAccessibilityAction: sectionAccessibilityActions.length > 0 ? handleSectionAccessibilityAction : undefined,
                     disabled: actionsDisabled,
@@ -829,7 +846,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                 && !props.collapsed && !displayLocked ? (
                 // Under a finger the place is a destination you move to (Organize, the move sheet); the hint
                 // is a note, not a control, so it keeps the list row's own height.
-                <View style={styles.sectionQuietHint}
+                <View style={[styles.sectionQuietHint, hintIndent]}
                     testID={`${headerTestId}:drop-hint`}>
                     <Text variant="meta" style={styles.sectionDropHintText} numberOfLines={1}>
                         {touchPrimary ? t('sessionsList.sectionDropHintTouch') : t('sessionsList.sectionDropHint')}
@@ -837,7 +854,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                 </View>
             ) : null}
             {props.outsideViewCount != null && !props.collapsed && !displayLocked ? (
-                <View style={styles.sectionQuietHint} testID={`${headerTestId}:outside-view`}>
+                <View style={[styles.sectionQuietHint, hintIndent]} testID={`${headerTestId}:outside-view`}>
                     <Text variant="meta" style={styles.sectionDropHintText} numberOfLines={1}>
                         {t('sessionsList.sectionMembersOutsideView', { count: props.outsideViewCount })}
                     </Text>

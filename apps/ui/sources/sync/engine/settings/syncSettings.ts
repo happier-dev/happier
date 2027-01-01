@@ -850,8 +850,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 throw new Error('Session tag names are not open yet');
             }
             const plan = buildLegacySessionOrganizationImportPlan({ serverId, rawSettings: legacySettings, existingSnapshot });
-            // Everything is brought in one step. Earlier Settings whose tags are on the Home, even one of them, were brought.
-            const alreadyBrought = fromHistory && plan.request.tags.length < initialPlan.request.tags.length;
+            // Everything is brought in one step, so one tag from the earlier Settings proves the rest was brought too.
+            const alreadyBrought = fromHistory && plan.tagsBroughtBefore;
             if (plan.hasImportableLegacyOrganization && !alreadyBrought) {
                 if (openingScope) await refreshWriteMaterial();
                 await importLegacySessionOrganizationOp({
@@ -888,12 +888,12 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         if (applyFirst) applyRawSettingsProjection({ raw: baseline.raw, version: baseline.version,
             remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus, remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
             remainingPendingSettings: loadPendingSettingsForCapturedScope() });
-        const { keySetupSettled } = opening;
+        const { keySetupSettled, releasedGithubAccountId } = opening;
         let result: Awaited<ReturnType<typeof import('./upgradeAccountSettings').upgradeAccountSettings>>;
         try {
             const { upgradeAccountSettings } = await import('./upgradeAccountSettings');
-            result = baseline.raw ? await upgradeAccountSettings({ scope: settingsScope, version: baseline.version,
-                raw: baseline.raw, mode: accountMode, material: writeMaterial.material,
+            result = baseline.raw || releasedGithubAccountId ? await upgradeAccountSettings({ scope: settingsScope, version: baseline.version,
+                raw: baseline.raw ?? {}, releasedGithubAccountId, mode: accountMode, material: writeMaterial.material,
                 encryption, signal: params.signal, settingsSecretsReadKeys,
                 admitWrite: async () => {
                     await refreshWriteMaterial();
@@ -918,7 +918,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             publishAccountSettingsUpgradeFailure(settingsScope, 'changed');
             return baseline;
         }
-        opening.state = 'ready';
+        // The profile may have named the account while this ran; the sync it asked for stores it.
+        if (opening.releasedGithubAccountId === releasedGithubAccountId) opening.state = 'ready';
         publishAccountSettingsUpgradeFailure(settingsScope, null);
         if (result.status !== 'applied') return baseline;
         // Pending preferences may need this newly admitted head on the same sync pass.

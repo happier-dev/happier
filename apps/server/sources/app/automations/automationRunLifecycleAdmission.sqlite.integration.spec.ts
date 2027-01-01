@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -152,7 +153,7 @@ describe('Run lifecycle source admission (retained SQLite owners)', () => {
     const homeId = await getOrCreateServerIdentityId();
     const installationId = randomUUID();
     await db.machine.update({ where: { id: f.machineId }, data: { installationId, active: true,
-      installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+      installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
       metadata: encodePlainMachineStoredContent({ host: 'pool-controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
       dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
@@ -192,7 +193,7 @@ describe('Run lifecycle source admission (retained SQLite owners)', () => {
     const homeId = await getOrCreateServerIdentityId();
     const installationId = randomUUID();
     await db.machine.update({ where: { id: f.machineId }, data: { installationId, active: true,
-      installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+      installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
       metadata: encodePlainMachineStoredContent({ host: 'workflow-pool-controller', platform: 'linux',
         happyCliVersion: 'test', homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
       dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });

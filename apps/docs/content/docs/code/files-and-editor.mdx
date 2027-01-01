@@ -383,6 +383,63 @@ than requiring a full-file preview.
 
 If a file has no textual diff (for example an image or binary blob), Happier avoids crashing the diff renderer and falls back to the correct preview/placeholder path instead.
 
+#### Change a price by pointing at it
+
+In the unreleased 0.3 development build, an agent can change an Excel workbook
+(`.xlsx`) that is open in Files.
+
+1. Open the workbook and select the cells you mean.
+2. Choose **Add to message**. The cells appear above your message with their
+   place in words, such as "Prices, B4 to B9".
+3. Say what should be there, for example "The third price should be €19", and
+   send. If your agent asks before it changes files, the question names the file,
+   the cell, what it holds now and the new value.
+4. The file shows the old and the new value in the cell and names a total that
+   changed because of it. Choose **Keep**, or **Undo** to put the file back.
+
+On a phone the message field opens under the file, so the cells stay in view
+while you write. If somebody else changes the file while a change is waiting,
+the file says so and no longer offers **Undo**, because that would overwrite
+their work. Workbooks with macros open for reading and aren't changed.
+
+#### Change a letter or a slide
+
+In the unreleased 0.3 development build, the same steps work in a Word document
+(`.docx`) and in PowerPoint slides (`.pptx`).
+
+- **Word:** select a word or a paragraph, choose **Add to message** and say what
+  should change. The old and the new words stand side by side in the letter until
+  you choose **Keep** or **Undo**. Comments in the letter stay, and you can open
+  them at their place. After a change, **Copy with tracked changes** in the file
+  menu makes a copy for somebody who works in Word.
+- **PowerPoint text:** select the text on the slide. Only that slide changes.
+- **PowerPoint pictures:** select a picture and choose **Another picture**, then
+  **From this device** or **From Files**. The new picture is cropped to the same
+  place. A PNG, JPEG or GIF picture works. A picture that belongs to the slide's
+  layout stands on other slides too, so it can't be exchanged here. If the
+  previous picture may still be inside the file, Happier tells you before you
+  share it.
+  To use a picture somewhere else, select it on a wide screen and choose the copy
+  button. You get the picture alone, without anything that covers it on the slide.
+
+#### Type it yourself
+
+To change something without an agent, choose **Edit** above the file and then the
+place, or select the place and choose **Type**. Write, then choose **Save**.
+Before you save a cell, Happier shows what the total becomes. If somebody saved
+the file while you were typing, nothing is overwritten. What you typed is kept,
+and Happier asks which one is right.
+
+Protected sheets and cells counted from a formula aren't changed. Happier says
+why.
+
+#### Change a saved document
+
+All of this also works in an Office file you
+[saved as an Artifact](#save-a-file-as-an-artifact-in-03-development). Each change
+makes a new version there, and the earlier ones stay in its history. Pictures for
+slides come from your device there.
+
 #### Use your own document editor
 
 In the unreleased 0.3 development build, you can edit a Word, Excel or
@@ -414,6 +471,16 @@ these environment variables:
 - Add `--o:storage.wopi.alias_groups[@mode]=groups` and
   `--o:security.enable_macros_execution=false` to `extra_params` to use the
   allowlist and turn off macros.
+
+If text you copy in the editor pastes empty, something between your browser and
+Collabora changes the address. Let it through unchanged. With Tailscale, run this
+on the server:
+
+```bash
+tailscale serve --bg --tls-terminated-tcp=443 tcp://127.0.0.1:9980
+```
+
+`tailscale serve --https=443` drops the part that asks for plain text.
 
 If the file changed in the meantime, Happier doesn't overwrite it. It shows your
 version beside the newest one, and you can save yours as a copy.

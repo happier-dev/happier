@@ -3,9 +3,11 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { classifyWorkerUpdateEventV1, type WorkerDeliverableReferenceV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { isTerminalAgentActivityStatus } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import { ConfiguredSessionAgentTitle, isConfiguredAcpRunner, isConfiguredAcpStartSignInFailure } from '@/components/sessions/presentation/ConfiguredSessionAgentTitle';
 import { useSessionDeliveryMute } from '@/components/sessions/follow/useSessionDeliveryMute';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX, HappierWorkUpdateCard, type HappierWorkUpdateCardFact, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -17,11 +19,13 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useTranscriptFileLinks } from '@/components/sessions/transcript/useTranscriptFileLinks';
 import { useCurrentWorkerUpdate } from '@/components/sessions/transcript/source/useCurrentWorkerUpdate';
 import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useArtifactOpener } from '@/components/artifacts/useArtifactOpener';
+import type { UnkeptStepFile } from '@/components/results/returnedResult';
 import { ReturnedResults, type ReturnedResultsItem } from '@/components/results/ReturnedResults';
 import { Icon } from '@/components/ui/icons/Icon';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
@@ -33,11 +37,13 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useWorkflowRun } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useSessionListRowSelector, useSessionWorkspacePath, useWorkflowRun } from '@/sync/domains/state/storage';
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { t } from '@/text';
 import { findKnownModelName } from '@/sync/domains/models/knownModelName';
+import { deriveTranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
@@ -60,17 +66,26 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { createSessionPeekDetailsTab } from './createSessionPeekDetailsTab';
 import { workerUpdateFallbackTitle } from './workerUpdateTitle';
 import { isWorkerResultFailure, readWorkerResult } from './readWorkerResult';
-import { useSessionWorkSources } from './sessionWorkSources';
+import { readWorkReportSessionOutcome, useSessionWorkSources } from './sessionWorkSources';
+import { resolveAgentActivityEntryStatus } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import type { WorkItem } from './workProjection';
 
 const MARK_SIZE = HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX;
 
-function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<{ title?: string; at?: number; canInspect?: boolean; stateWord?: string }> = {}) {
+function usesConfiguredSessionEngine(update: WorkerUpdateV1): boolean {
+    return update.workerKind === 'session' && !update.engine?.modelId && isConfiguredAcpRunner(update.engine?.agentId);
+}
+
+function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<{
+    title?: string; at?: number; canInspect?: boolean; stateWord?: string; configuredAgentTitle?: string; settledQuietNotice?: boolean;
+}> = {}) {
     const age = options.at === undefined ? '' : formatShortRelativeTime(options.at);
     const kind = describeWorkKind(update.workerKind);
     const engine = update.engine;
-    const engineLabel = engine ? resolveAgentCatalogTitle(engine.agentId) : null;
+    // A Session follow report only carries the shared runner identity for configured Agents.
+    const engineLabel = options.configuredAgentTitle
+        ?? (engine && !usesConfiguredSessionEngine(update) ? resolveAgentCatalogTitle(engine.agentId) : null);
     const model = engine?.modelId ? findKnownModelName({ agentId: engine.agentId, agentTargetKey: engine.agentId, modelId: engine.modelId, serverId: null }) ?? engine.modelId : null;
     // A failed worker's result that carries its runtime issue is that failure, not a result: the shared
     // presenter says it once, as one line, and keeps the raw text for Details.
@@ -81,6 +96,7 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     const runtimeIssue = update.runtimeIssueV1 && readableRuntimeIssue(update.runtimeIssueV1);
     const issue = presentSessionRuntimeIssue(runtimeIssue, {
         sessionRestart: update.workerKind === 'session' ? undefined : 'unavailable',
+        configuredAgentTitle: options.configuredAgentTitle,
         ...(resultIsFailure && runtimeIssue === update.runtimeIssueV1 ? { failureText: update.result } : {}),
     });
     // A Run says here what its own page says; a Session worker, the Agent's reason where it carries one.
@@ -100,10 +116,10 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     const title = options.title ?? workerUpdateFallbackTitle(update);
     // What a failed worker left behind can be the raw cause; a visitor reads only that it failed.
     const hidesCause = isEmbedWindowContext() && (runtimeIssue !== undefined || event === 'failed_or_stopped' || workflowProblem !== null);
-    const result = resultIsFailure || workflowProblem || hidesCause ? null : readWorkerResult(update);
+    const result = options.settledQuietNotice || resultIsFailure || workflowProblem || hidesCause ? null : readWorkerResult(update);
     return {
         title,
-        state: describeWorkerUpdateHeadline(update, { title, stateWord: options.stateWord }),
+        state: options.settledQuietNotice && options.stateWord ? options.stateWord : describeWorkerUpdateHeadline(update, { title, stateWord: options.stateWord }),
         // A Run named by its kind does not say the kind again beside the state word.
         kind: joinHappierFacts(title === kind ? null : kind, age),
         result: result?.format === 'plain' ? undefined : result?.text,
@@ -123,6 +139,11 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
 /** What the worker wrote, in its own Markdown; every other field is a plain sentence of ours. */
 const MARKDOWN_FIELDS: ReadonlySet<string> = new Set(['result', 'deviations', 'nextStep']);
 
+/** What the worker wrote beside its result, as `WorkerReportNotes` draws it. */
+export function projectWorkerReportNotesFindText(notes: Pick<WorkerUpdateV1, 'deviations' | 'nextStep'>): readonly StructuredFindTextBlock[] {
+    return (['deviations', 'nextStep'] as const).flatMap(field => notes[field] ? [{ id: `structured-worker-${field}`, text: notes[field], format: 'markdown' as const }] : []);
+}
+
 /** Historical completion rows consume the same human fields as the actual shared worker card. */
 export function projectWorkerUpdateFindText(update: WorkerUpdateV1, options: Readonly<{ title?: string; at?: number; canInspect?: boolean }> = {}): readonly StructuredFindTextBlock[] {
     const content = buildWorkerUpdateDisplayText(update, options);
@@ -131,8 +152,11 @@ export function projectWorkerUpdateFindText(update: WorkerUpdateV1, options: Rea
 }
 
 /** A session worker is named by its own title when this device knows it; a run by the name its Session gave it, else its producer's headline. */
-function useWorkerTitle(update: WorkerUpdateV1, serverId: string | null | undefined, runName?: string): string {
-    const source = useSessionDisplayNameSource(update.workerKind === 'session' ? update.workerId : '', serverId);
+function useWorkerTitle(update: WorkerUpdateV1, serverId: string | null, app: boolean, runName?: string): string {
+    const sessionId = update.workerKind === 'session' ? update.workerId : '';
+    const address = app ? normalizeSessionAddress(serverId, sessionId) : null;
+    useSessionContentDemand(address ? [address] : [], { tag: 'transcript.readWorkerTitle', hydrate: 'unsettled', contentDemand: 'list-display' });
+    const source = useSessionDisplayNameSource(sessionId, serverId);
     return update.workerKind === 'session' && source ? sessionDisplayTitle(source, serverId) : runName || workerUpdateFallbackTitle(update);
 }
 
@@ -163,16 +187,56 @@ async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId
     }
 }
 
-function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliverableReferenceV1[]; serverId: string | null | undefined; enabled: boolean }>) {
+/**
+ * Whether this person may open the worker's Session: they can read it, or the lead is theirs and only this device hasn't
+ * loaded the worker yet. A reader of the lead alone, and a lead that is still loading, offer no way in.
+ */
+export function useCanOpenWorkerSession(sessionId: string | null, leadSessionId: string, serverId: string | null | undefined): boolean {
+    // A Run in the Session being read needs no second right.
+    const elsewhere = sessionId !== null && sessionId !== leadSessionId;
+    const worker = useSessionDisplayNameSource(elsewhere ? sessionId : '', serverId);
+    const lead = useSessionDisplayNameSource(elsewhere ? leadSessionId : '', serverId);
+    return !elsewhere || lead?.access?.level === 'owner'
+        || deriveTranscriptInteraction({ kind: 'session', access: worker?.access }).canOpenFiles === true;
+}
+
+type WorkerFileLinks = Pick<React.ComponentProps<typeof MarkdownView>, 'workspaceFileLinks' | 'onLinkPress'>;
+
+/**
+ * The files a worker names lie on its own Session's computer and in its folder, so they open there, through the
+ * opener its chat uses. Where this person can't open that Session's files, a path stays text.
+ */
+function useWorkerFileLinks(sessionId: string | null, serverId: string | null | undefined): WorkerFileLinks {
+    const session = useSessionDisplayNameSource(sessionId ?? '', serverId);
+    const workspacePath = useSessionWorkspacePath(sessionId, serverId);
+    const { canOpen, onMarkdownLinkPress } = useTranscriptFileLinks({
+        sessionId: sessionId ?? '', serverId, workspacePath, homeDir: session?.metadata?.homeDir ?? undefined,
+        canOpenFiles: workspacePath !== null && deriveTranscriptInteraction({ kind: 'session', access: session?.access }).canOpenFiles === true,
+    });
+    return { workspaceFileLinks: canOpen, onLinkPress: canOpen ? onMarkdownLinkPress : undefined };
+}
+
+/** What the worker wrote beside its result, in its own Markdown. */
+export function WorkerReportNotes({ deviations, nextStep, fileLinks }: Pick<WorkerUpdateV1, 'deviations' | 'nextStep'> & Readonly<{ fileLinks?: WorkerFileLinks }>) {
+    const find = useStructuredFindState();
+    const written = (field: string, text: string) => <MarkdownView testID={`worker-update-${field}`} markdown={text} profile="document" textStyle={styles.result} {...fileLinks}
+        findSourceRanges={find.ranges(`structured-worker-${field}`)} findActive={find.findActive} />;
+    return <>
+        {deviations ? written('deviations', deviations) : null}
+        {nextStep ? written('nextStep', nextStep) : null}
+    </>;
+}
+
+export function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliverableReferenceV1[]; serverId: string | null | undefined; enabled: boolean; stepFile?: UnkeptStepFile; pictures?: false }>) {
     const { navigate, sessionId } = useSessionTranscriptSource();
-    const { deliverables, serverId, enabled } = props;
+    const { deliverables, serverId, enabled, stepFile } = props;
     const openArtifact = useArtifactOpener({ sessionId, serverId: serverId ?? null, navigate });
     const items = React.useMemo(() => deliverables.map((reference, index): ReturnedResultsItem => {
         const opens = enabled && Boolean(serverId) && ('url' in reference || navigate !== null);
-        return { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference,
+        return { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference, stepFile,
             ...(opens && serverId ? { onOpen: () => openDeliverable(reference, serverId, navigate, openArtifact) } : {}) };
-    }), [deliverables, enabled, navigate, openArtifact, serverId]);
-    return <ReturnedResults testID="worker-deliverables" items={items} serverId={serverId} />;
+    }), [deliverables, enabled, navigate, openArtifact, serverId, stepFile]);
+    return <ReturnedResults testID="worker-deliverables" items={items} serverId={serverId} pictures={props.pictures} />;
 }
 
 /**
@@ -335,22 +399,46 @@ type WorkerUpdateCardProps = Readonly<{
 }>;
 
 export function WorkerUpdateCard(props: WorkerUpdateCardProps) {
-    return props.update.workerKind === 'execution_run' && isContentFreeWorkerUpdateHeadline(props.update)
-        ? <NamedRunUpdateCard {...props} /> : <WorkerUpdateCardBody {...props} />;
+    if (usesConfiguredSessionEngine(props.update) || (props.update.workerKind === 'session'
+        && isConfiguredAcpStartSignInFailure(props.update.runtimeIssueV1))) {
+        return <ConfiguredSessionWorkerUpdateCard {...props} />;
+    }
+    return props.update.workerKind === 'execution_run'
+        && (isContentFreeWorkerUpdateHeadline(props.update) || (props.messageId !== undefined && props.update.wake === 'quiet'))
+        ? <RunUpdateCard {...props} /> : <WorkerUpdateCardBody {...props} />;
 }
 
-/** A Run whose update names nobody has the name its Session knows it by. Only such a card follows that Session's work. */
-function NamedRunUpdateCard(props: WorkerUpdateCardProps) {
+function RunUpdateCard(props: WorkerUpdateCardProps) {
     const sources = useSessionWorkSources();
+    const transcript = useSessionTranscriptSource();
+    const serverId = props.serverId ?? transcript.serverId;
     const pointer = props.update.transcriptPointer;
     const sessionId = pointer?.kind === 'execution_run' ? pointer.sessionId : null;
     const runId = pointer?.kind === 'execution_run' ? pointer.runId : props.update.workerId;
-    const runName = sources && (sessionId === null || sources.sessionId === sessionId)
-        ? sources.agentActivity.readExecutionRunEntry(runId)?.title : undefined;
-    return <WorkerUpdateCardBody {...props} runName={runName} />;
+    const run = sources?.serverId && serverId && areServerProfileIdentifiersEquivalent(sources.serverId, serverId)
+        && (sessionId === null || sources.sessionId === sessionId) ? sources.agentActivity.readExecutionRunEntry(runId) : null;
+    const runName = isContentFreeWorkerUpdateHeadline(props.update) ? run?.title : undefined;
+    // The old lead keeps its quiet notice after handover. Show where the Run stands, without
+    // copying the result its new lead received or rewriting the retained transcript event.
+    const settledStatus = props.messageId !== undefined && props.update.wake === 'quiet' && sessionId
+        && run && isTerminalAgentActivityStatus(run.status) ? resolveAgentActivityEntryStatus(run).workStatus : undefined;
+    return <WorkerUpdateCardBody {...props} runName={runName} settledStatus={settledStatus} />;
 }
 
-const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: WorkerUpdateCardProps & Readonly<{ runName?: string }>) {
+function ConfiguredSessionWorkerUpdateCard(props: WorkerUpdateCardProps) {
+    const source = useSessionTranscriptSource();
+    const serverId = props.serverId ?? source.serverId;
+    if (source.kind !== 'app' || !serverId || isEmbedWindowContext()) return <WorkerUpdateCardBody {...props} />;
+    return <ConfiguredSessionAgentTitle serverId={serverId} sessionId={props.update.workerId}>
+        {configuredAgentTitle => <WorkerUpdateCardBody {...props} configuredAgentTitle={configuredAgentTitle} />}
+    </ConfiguredSessionAgentTitle>;
+}
+
+const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: WorkerUpdateCardProps & Readonly<{
+    runName?: string;
+    settledStatus?: ReturnType<typeof resolveWorkStatusTone>;
+    configuredAgentTitle?: string;
+}>) {
     const transcriptSource = useSessionTranscriptSource();
     const workTheme = useWorkTheme();
     const deviceType = useDeviceType();
@@ -360,9 +448,6 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         const ranges = find.ranges(`structured-worker-${field}`);
         return ranges?.length ? <FindHighlightedText text={text} ranges={ranges} /> : text;
     };
-    const written = (field: string, text: string) => <MarkdownView testID={`worker-update-${field}`} markdown={text} profile="document" textStyle={styles.result}
-        findSourceRanges={find.ranges(`structured-worker-${field}`)} findActive={find.findActive} />;
-    const engine = update.engine;
     const pointer = update.transcriptPointer;
     const serverId = props.serverId ?? transcriptSource.serverId;
     // The run's own progress and name, when this device already knows the run in its exact Home (the active
@@ -372,19 +457,29 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         && areServerProfileIdentifiersEquivalent(activeScope.serverId, serverId ?? '');
     const run = useWorkflowRun(runInActiveHome ? update.workerId : null);
     const { canOpen } = useTranscriptWorkflowRunAnswer(pointer?.kind === 'workflow_run' ? pointer.runId : null, run !== null);
-    const canInspect = update.canInspect && props.navigationEnabled !== false && transcriptSource.navigate !== null && pointer !== undefined && canOpen;
+    const canOpenSession = useCanOpenWorkerSession(pointer && pointer.kind !== 'workflow_run' ? pointer.sessionId : null, transcriptSource.sessionId, serverId);
+    const canInspect = update.canInspect && props.navigationEnabled !== false && transcriptSource.navigate !== null && pointer !== undefined && canOpen && canOpenSession;
+    const fileLinks = useWorkerFileLinks(canInspect && pointer?.kind !== 'workflow_run' ? pointer?.sessionId ?? null : null, serverId);
     const experiment = run?.summary?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN ? run.summary : null;
     const progress = run?.summary && experiment === null ? describeWorkflowRunProgress(run.summary.stepProgress) : null;
     // A run is named by its workflow when this device reads it, so the state word says the outcome once.
-    const workerTitle = useWorkerTitle(update, props.serverId, props.runName);
+    const workerTitle = useWorkerTitle(update, serverId, transcriptSource.kind === 'app', props.runName);
     const title = run?.metadata?.kind === 'available' ? run.metadata.value.title : workerTitle;
     // Transcript order owns currentness: a worker's latest notice asks and answers in place; an
     // earlier one keeps its result and says it needed you, in the past tense and neutral.
     const asksInTranscript = update.workerKind === 'session' && props.messageId !== undefined
         && (update.wake === 'needs_you' || update.ownerState === 'needs_input');
     const current = useCurrentWorkerUpdate(update, asksInTranscript ? props.messageId ?? null : null, serverId);
-    const status = resolveWorkStatusTone({ kind: 'worker_update', facts: { update, earlier: asksInTranscript && !current } });
-    const content = buildWorkerUpdateDisplayText(update, { title, at: props.at, canInspect, stateWord: status.word });
+    const quietSessionId = update.workerKind === 'session' && update.wake === 'quiet' && props.messageId !== undefined
+        ? update.workerId : '';
+    const sessionOutcome = useSessionListRowSelector(serverId, quietSessionId, readWorkReportSessionOutcome);
+    const settledStatus = props.settledStatus ?? (sessionOutcome === null ? undefined : resolveWorkStatusTone({
+        kind: 'worker_update', facts: { update: { workerKind: 'session', wake: 'finished', ownerState: sessionOutcome } },
+    }));
+    const status = settledStatus ?? resolveWorkStatusTone({ kind: 'worker_update', facts: { update, earlier: asksInTranscript && !current } });
+    const content = buildWorkerUpdateDisplayText(update, { title, at: props.at, canInspect, stateWord: settledStatus?.state === 'succeeded' ? t('sessionWork.workerUpdate.state.finished') : status.word,
+        settledQuietNotice: settledStatus !== undefined,
+        configuredAgentTitle: props.configuredAgentTitle });
     const needsYou = status.bucket === 'needs_you';
 
     const inspect = () => {
@@ -424,15 +519,14 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
             {review}
             {content.quietResult ? <StructuredFindText blockId="structured-worker-quietResult" testID="worker-update-result"
                 selectable style={styles.result} text={content.quietResult} /> : null}
-            {content.result ? <ClippedMarkdown testID="worker-update-result" markdownTestID="worker-update-result" markdown={content.result} lines={6} selectable textStyle={styles.result}
+            {content.result ? <ClippedMarkdown testID="worker-update-result" markdownTestID="worker-update-result" markdown={content.result} lines={6} selectable textStyle={styles.result} {...fileLinks}
                 showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')}
                 findBlockId="structured-worker-result" /> : null}
         </> : null)
         : props.children;
     const body = resultBody || content.issue || content.deviations || content.nextStep || update.deliverables?.length || answersAddress ? <>
         {resultBody}
-        {content.deviations ? written('deviations', content.deviations) : null}
-        {content.nextStep ? written('nextStep', content.nextStep) : null}
+        <WorkerReportNotes deviations={content.deviations} nextStep={content.nextStep} fileLinks={fileLinks} />
         {content.issue ? <StructuredFindText blockId="structured-worker-issue" testID="worker-update-issue"
             selectable style={styles.issue} text={content.issue} /> : null}
         {content.issue && content.technicalLines.length ? <TechnicalDetailsDisclosure testID="worker-update-details-toggle"
@@ -447,8 +541,8 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     if (progress) facts.push({ id: 'progress', label: progress });
     if (content.reset) facts.push({ id: 'reset', label: <StructuredFindText blockId="structured-worker-reset"
         testID="worker-update-reset" style={styles.fact} text={content.reset} /> });
-    if (engine) {
-        facts.push({ id: 'engine', label: <StructuredFindText blockId="structured-worker-engine" testID="worker-update-engine" numberOfLines={1} style={styles.fact} text={content.engine ?? ''} /> });
+    if (content.engine) {
+        facts.push({ id: 'engine', label: <StructuredFindText blockId="structured-worker-engine" testID="worker-update-engine" numberOfLines={1} style={styles.fact} text={content.engine} /> });
     }
     if (content.truncated) {
         facts.push({ id: 'truncated', label: <StructuredFindText blockId="structured-worker-truncated" testID="worker-update-truncated" numberOfLines={1} style={styles.fact} text={content.truncated} /> });

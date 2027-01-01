@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it, onTestFinished } from 'vitest';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { PluginInvocationContext, PluginServices, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { admitWorkspaceOfficeDocument, readConnectedRecovery } from '../../../../packages/plugins/office-editor/src/workspaceDocument';
 import { configuration } from '@/configuration';
 import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
@@ -76,13 +79,12 @@ it.each(['cancelled', 'closed-store', 'missing-requester'] as const)('releases t
     expect(closes).toBe(1);
 });
 
-it.each(['committed', 'replaced-by-another-writer', 'ordinary-write'] as const)(
+it.each(['acknowledged', 'reply-lost', 'ordinary-write'] as const)(
     'settles a %s write when Stop arrives before the helper reply', async outcome => {
         const root = await mkdtemp(join(tmpdir(), 'worktree-write-outcome-'));
         const path = join(root, 'draft');
         const initial = Buffer.from('initial');
         const edited = Buffer.from('edited');
-        const competing = Buffer.from('new workspace edit');
         const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
         const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
         const host = createWorktreeReadTransferHost(store);
@@ -98,22 +100,27 @@ it.each(['committed', 'replaced-by-another-writer', 'ordinary-write'] as const)(
                 const local = await openLocalWorktreeCheckout({ rootPath: root, signal, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
                 if (!local) throw new Error('Fixture checkout unavailable');
                 return { ...local, async replaceFile(params) {
-                    const result = await local.replaceFile(params);
-                    expect(result.success).toBe(true);
-                    if (outcome === 'replaced-by-another-writer') await writeFile(path, competing);
                     invocation.abort();
-                    throw replyLost;
+                    const result = await local.replaceFile(params);
+                    if (outcome === 'reply-lost') throw replyLost;
+                    return result;
                 } };
             },
         });
         if (!checkout?.replaceFile || !cleanup) throw new Error('Fixture write not available');
         try {
             const write = checkout.replaceFile({ path: 'draft', expectedHash: digest(initial), bytes: edited,
-                ...(outcome === 'ordinary-write' ? {} : { confirmOnError: true as const }) });
-            if (outcome === 'committed') {
-                await expect(write).resolves.toEqual({ success: true, hash: digest(edited) });
+                ...(outcome === 'ordinary-write' ? {} : { finishOnCancel: true as const }) });
+            if (outcome === 'ordinary-write') {
+                await expect(write).rejects.toMatchObject({ name: 'AbortError' });
+                expect(await readFile(path)).toEqual(initial);
             } else {
-                await expect(write).rejects.toBe(replyLost);
+                if (outcome === 'acknowledged') {
+                    await expect(write).resolves.toEqual({ success: true, hash: digest(edited) });
+                } else {
+                    await expect(write).rejects.toBe(replyLost);
+                }
+                expect(await readFile(path)).toEqual(edited);
             }
             await expect(checkout.readFiles(['draft'])).rejects.toMatchObject({ name: 'AbortError' });
         } finally {
@@ -121,3 +128,70 @@ it.each(['committed', 'replaced-by-another-writer', 'ordinary-write'] as const)(
         }
     },
 );
+
+it.each([
+    { bytesOnDisk: 'identical', error: new Error('writer reply lost'), reason: 'office_editor_write_unconfirmed' },
+    { bytesOnDisk: 'different', error: new Error('writer reply lost'), reason: 'office_editor_write_unconfirmed' },
+    { bytesOnDisk: 'identical', error: new PluginError({ code: 'access_denied' }), reason: 'access_denied' },
+])('recovers the Office draft on reopen after $reason with $bytesOnDisk bytes from another writer', async ({ bytesOnDisk, error, reason }) => {
+    const root = await mkdtemp(join(tmpdir(), 'worktree-office-recovery-'));
+    const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
+    onTestFinished(async () => { await store.dispose(); await rm(root, { force: true, recursive: true }); });
+    const host = createWorktreeReadTransferHost(store);
+    const source = { kind: 'workspaceFile' as const, workspaceId: 'ws', machineId: 'machine', path: 'draft.docx' };
+    const path = join(root, source.path);
+    const initial = Buffer.from('opened');
+    const draft = Buffer.from('prepared edit');
+    const independentEdit = bytesOnDisk === 'identical' ? Buffer.from(draft) : Buffer.from('a different edit');
+    const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+    await writeFile(path, initial);
+
+    let attempts = 0;
+    function context() {
+        const { signal } = new AbortController();
+        const services = {
+            logger: { warn() {} },
+            fs: { async getPluginDataDirectory() { return join(root, 'office'); } },
+            worktreeEnvironment: {
+                async admitCheckout({ access }) {
+                    return host.open({
+                        context: { surface: 'ui', authority: 'account_automation', runtimeAccountId: 'requester' },
+                        signal, retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()),
+                        async open(checkoutSignal) {
+                            const local = await openLocalWorktreeCheckout({
+                                rootPath: root, signal: checkoutSignal, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY,
+                            });
+                            if (!local || access === 'read') return local;
+                            return { ...local, async replaceFile() {
+                                attempts++;
+                                // The writer's transport fails while an independent writer publishes this edition.
+                                await writeFile(path, independentEdit);
+                                throw error;
+                            } };
+                        },
+                    });
+                },
+            },
+        } satisfies {
+            fs: Pick<PluginServices['fs'], 'getPluginDataDirectory'>;
+            logger: Pick<PluginServices['logger'], 'warn'>;
+            worktreeEnvironment: Pick<WorktreeEnvironmentServiceV1, 'admitCheckout'>;
+        };
+        return { requesterAccount: { accountId: 'requester' }, surface: 'ui', signal, services } as unknown as PluginInvocationContext; // The Office owner reads only these services.
+    }
+
+    const writer = await admitWorkspaceOfficeDocument(context(), source, digest(initial));
+    const result = await writer.write(draft, writer.opened.head);
+    expect(result).toMatchObject({ ok: false, reason, recovery: { id: expect.any(String) } });
+    expect(attempts).toBe(1);
+
+    const reopened = await admitWorkspaceOfficeDocument(context(), source, digest(independentEdit));
+    expect(reopened.opened.bytes).toEqual(independentEdit);
+    const { revision, sha256 } = reopened.opened.head;
+    expect(await readConnectedRecovery({
+        source, observedRevision: revision, observedSha256: sha256, recovery: {},
+    }, context())).toEqual({
+        kind: 'connected_recovery',
+        recovery: { id: expect.any(String), opened: writer.opened.head, bytesBase64: draft.toString('base64') },
+    });
+});

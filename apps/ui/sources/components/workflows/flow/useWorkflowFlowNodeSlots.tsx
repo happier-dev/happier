@@ -17,7 +17,7 @@ import { formatWorkflowAgentStatusLabel } from '@/components/workflows/presentat
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { formatWorkflowInvocationElapsedLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
-import { describeWorkflowInvocationAttempt, describeWorkflowInvocationLifecycle, workflowLifecycleAwaitsDecision, type WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { describeWorkflowInvocationAttempt, describeWorkflowInvocationLifecycle, describeWorkflowStatusBesideName, workflowLifecycleAwaitsDecision, type WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { resolveWorkflowFlowOccurrenceStatus, type WorkflowFlowLoopItemFilter, type WorkflowFlowLoopView } from './workflowFlowLoopItems';
 import { WorkflowFlowLoopItemSelector } from './WorkflowFlowLoopItemSelector';
@@ -190,11 +190,13 @@ type FlowNodeInputs = Readonly<{
     notStartedLabel: string | undefined;
     /** The Run did not take the If alternative this node is, or sits in (`listWorkflowFlowNotTakenNodeIds`). */
     notTaken: boolean;
+    /** Somebody took this step out of the Run while it went on (`WorkflowDocumentStepSlots.leftOut`). */
+    leftOut?: boolean;
     /** The Run the editor shows on purpose never came here: the card steps back. */
     unreached: boolean;
     /** That Run came here: a failure path or an end card it went through is drawn stronger. */
     reached: boolean;
-    reused: boolean;
+    reused: 'completed' | 'failed' | undefined;
     /** A loop's item selection; the node's occurrences are already scoped to the selected item. */
     loopView: WorkflowFlowLoopView | undefined;
     /** The selector names the item on show, so a step inside it doesn't repeat that name. */
@@ -214,6 +216,8 @@ type FlowNodeInputs = Readonly<{
     renderSubtitle?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
     /** What stops this node's block from running, under its card on the editable Canvas. */
     renderIssue?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** How a step that waits for a person is answered, inside its card; given only to a node that waits. */
+    renderAnswer?: (node: WorkflowFlowNode, waiting: WorkflowFlowNodeRunState, several: boolean) => React.ReactNode;
     /** The card's own ⋯ on the editable Canvas, beside the card's press. */
     renderMenu?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
 }>;
@@ -230,14 +234,20 @@ function createNodeSlots(props: FlowNodeInputs) {
         ? (node.observedStatus === undefined ? null : formatWorkflowAgentStatusLabel(node.observedStatus))
         : runState.statusPresentation?.label ?? describeWorkflowInvocationLifecycle(runState.lifecycle, { ...props.invocationStatusContext, blockKind: node.kind }).label;
 
-    const reusedLabel = runState === undefined && props.reused && !props.notTaken
+    const reusedLabel = runState === undefined && props.reused !== undefined && !props.notTaken
         ? t('workflows.map.reused')
         : null;
+
+    // Only where it took effect: a piece that had begun the step keeps its own state.
+    const leftOutLabel = props.leftOut === true && occurrences.every(state => state.lifecycle === 'skipped')
+        ? t('workflows.run.stepsEdit.leftOut') : null;
 
     return {
         accessibilityLabelForNode: (() => {
             const structure = props.structure;
-            const label = reusedLabel ?? stateLabel;
+            const label = reusedLabel !== null && props.reused === 'failed'
+                ? [describeWorkflowInvocationLifecycle('failed').label, reusedLabel].join(' · ')
+                : leftOutLabel ?? reusedLabel ?? stateLabel;
             return label === null ? structure : t('workflows.a11y.flowNode', { node: structure, state: label });
         })(),
         renderLeading: (() => {
@@ -288,7 +298,7 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         presentNode: ((): HappierWorkMapNodePresentation => {
             const grammar = resolveHappierWorkflowMapNodePresentation(node, MAP_LABELS);
-            const layout = props.notTaken || props.unreached ? { ...grammar, muted: true }
+            const layout: HappierWorkMapNodePresentation = props.notTaken || props.unreached || leftOutLabel !== null ? { ...grammar, muted: true }
                 : props.reached && (grammar.failurePath === true || grammar.afterRun !== undefined) ? { ...grammar, reached: true } : grammar;
             // INT I3: the ring and tint come from the shared status tone, never a local colour rule.
             const toneOf = (state: (typeof occurrences)[number]) => resolveWorkflowFlowOccurrenceStatus(state, node.kind, props.invocationStatusContext).tone;
@@ -321,6 +331,8 @@ function createNodeSlots(props: FlowNodeInputs) {
                         {t('workflows.map.notTaken')}
                     </Text>
                 ) : null
+            ) : leftOutLabel !== null ? (
+                <Text testID={`${testIDPrefix}-node-${node.nodeId}-left-out`} style={styles.meta}>{leftOutLabel}</Text>
             ) : (
                 <>
                     {/* No "no limit" line at rest: an unset limit is the healthy default, so the header stays quiet
@@ -350,7 +362,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                             {node.kind === 'parallel' && (props.hasSlots !== undefined || !PARALLEL_SETTLED_LIFECYCLES.has(runState.lifecycle)) ? null : <WorkflowLifecycleStatus
                                 testID={`${testIDPrefix}-node-${node.nodeId}-state`}
                                 lifecycle={runState.lifecycle}
-                                presentation={runState.statusPresentation}
+                                presentation={describeWorkflowStatusBesideName(runState.statusPresentation)}
                                 blockKind={node.kind}
                                 context={props.invocationStatusContext}
                                 chrome={failedHere ? 'pill' : 'plain'}
@@ -360,7 +372,10 @@ function createNodeSlots(props: FlowNodeInputs) {
                             />}
                         </View>
                     ) : reusedLabel !== null ? (
-                        <Text testID={`${testIDPrefix}-node-${node.nodeId}-reused`} style={styles.meta}>{reusedLabel}</Text>
+                        <View style={styles.statusRow}>
+                            {props.reused === 'failed' && <WorkflowLifecycleStatus lifecycle="failed" chrome="plain" />}
+                            <Text testID={`${testIDPrefix}-node-${node.nodeId}-reused`} style={styles.meta}>{reusedLabel}</Text>
+                        </View>
                     ) : stateLabel === null ? (props.notStartedLabel !== undefined && props.hasRunStates && (FLOW_MARKED_KINDS.has(node.kind) || props.hasSlots !== undefined && CANVAS_BLOCK_FRAMES.has(node.kind)) && !node.observed && occurrences.length === 0
                         ? <Text testID={`${testIDPrefix}-node-${node.nodeId}-not-started`} style={styles.meta}>{props.notStartedLabel}</Text> : null) : (
                         <Text testID={`${testIDPrefix}-node-${node.nodeId}-state`} style={styles.meta}>
@@ -373,6 +388,11 @@ function createNodeSlots(props: FlowNodeInputs) {
                 ? status : <View style={styles.statusRow}>{fact}{status}</View>;
         })(),
         renderControls: props.renderMenu?.(node, props.block) ?? null,
+        renderCardBody: (() => {
+            const waiting = props.renderAnswer === undefined ? undefined
+                : [...(runState === undefined ? [] : [runState]), ...occurrences].find(state => workflowLifecycleAwaitsDecision(state.lifecycle));
+            return waiting === undefined ? null : props.renderAnswer?.(node, waiting, occurrences.length > 1) ?? null;
+        })(),
         renderDetail: (() => {
             const issue = props.renderIssue?.(node) ?? null;
             if (issue !== null) return issue;
@@ -387,6 +407,9 @@ function createNodeSlots(props: FlowNodeInputs) {
                         testIDPrefix={testIDPrefix}
                     />
                 );
+            }
+            if (runState?.statusPresentation?.reason !== undefined) {
+                return <Text testID={`${testIDPrefix}-node-${node.nodeId}-reason`} style={styles.meta}>{runState.statusPresentation.reason}</Text>;
             }
             if (!selectsOccurrence || occurrences.length <= 1) return null;
             const retried = occurrences.some((occurrence) => (occurrence.attempt ?? '0') !== '0');
@@ -477,6 +500,7 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'preview',
     'notStartedLabel',
     'notTaken',
+    'leftOut',
     'unreached',
     'reached',
     'reused',
@@ -492,6 +516,7 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'renderFact',
     'renderSubtitle',
     'renderIssue',
+    'renderAnswer',
     'renderMenu',
 ];
 

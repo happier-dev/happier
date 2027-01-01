@@ -3,6 +3,8 @@ import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRef
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { projectSessionSpawnStartV1 } from './projectSessionSpawnStartV1.js';
 import { readSessionStartCheckoutChoiceV1 } from './resolveSessionStartV1.js';
+import { ManagedAcquireAgentStartV1Schema, projectManagedAgentStartActionInputV1 } from '../../machines/managed/agentStartV1.js';
+import { SessionCreationTargetPreparationRequestV1Schema, needsSessionCreationDirectoryApprovalPreflightV1 } from './sessionCreationTargetPreparationV1.js';
 import { admitSessionSpawnNewActionInputV2 } from './sessionSpawnNewInputV2.js';
 
 const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
@@ -48,10 +50,48 @@ describe('the worktree of a new Session', () => {
     expect(start({ ...folder, checkoutCreationDraft: chosen }, { preset: presetWith('create_worktree') }).checkoutCreationDraft).toEqual(chosen);
   });
 
+  it('uses the checkout admitted for Fix and keeps the ordinary Session start default', () => {
+    const automatic = { ...folder, fixCheckout: 'unattended' as const };
+    const manual = { ...folder, fixCheckout: 'pressed' as const };
+    expect(start(automatic).checkoutCreationDraft).toMatchObject({ kind: 'git_worktree', automatic: true });
+    expect(start(manual).checkoutCreationDraft).toBeUndefined();
+    expect(start(automatic, { projectCheckout: 'reuse_workspace', accountCheckout: 'create_worktree' }).checkoutCreationDraft).toBeUndefined();
+    expect(start(manual, { accountCheckout: 'create_worktree' }).checkoutCreationDraft).toMatchObject({ kind: 'git_worktree', automatic: true });
+    expect(start({ ...automatic, checkoutCreationDraft: null }).checkoutCreationDraft).toBeNull();
+    expect(start(automatic, { preset: presetWith('reuse_workspace'), projectCheckout: null }).checkoutCreationDraft).toBeUndefined();
+  });
+
+  it.each([
+    { documents: { preset: presetWith('ask') }, code: 'session_checkout_choice_required' },
+    { documents: { projectCheckout: null }, code: 'session_checkout_choice_unavailable' },
+  ])('refuses Fix before Session creation with $code', ({ documents, code }) => {
+    const decision = projectSessionSpawnStartV1({ ...folder, fixCheckout: 'unattended' },
+      { documents, managed: {}, routingFor: candidate => candidate === key ? { target, key } : undefined });
+    expect(decision).toMatchObject({ ok: false, refusal: { code } });
+  });
+
   it('is left out where a Session has no folder of its own to branch from', () => {
     const documents = { preset: presetWith('create_worktree') };
     expect(start({ ...folder, directory: { kind: 'managed' } }, documents).checkoutCreationDraft).toBeUndefined();
     expect(start({ ...folder, sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'other', forkPoint: { type: 'latest' } } }, documents)
       .checkoutCreationDraft).toBeUndefined();
+  });
+});
+
+describe('a Start that uses the Dev Container project folder', () => {
+  it('carries the choice from the controller to the receiving preparation without a concrete path or checkout', () => {
+    const acquired = ManagedAcquireAgentStartV1Schema.parse({
+      agentTarget: target, directory: { kind: 'devcontainerWorkspace' },
+    });
+    const input = admitSessionSpawnNewActionInputV2(projectManagedAgentStartActionInputV1(acquired, {
+      executionTarget: folder.executionTarget,
+      managedCreation: { homeId: 'home', managedId: 'container', controller: { machineId: 'controller', installationId: 'controller-installation' } },
+    }));
+    expect(input.directory).toEqual({ kind: 'devcontainerWorkspace' });
+    expect(needsSessionCreationDirectoryApprovalPreflightV1(input)).toBe(false);
+    expect(SessionCreationTargetPreparationRequestV1Schema.safeParse({ directory: input.directory }).success).toBe(true);
+    expect(SessionCreationTargetPreparationRequestV1Schema.safeParse({
+      directory: input.directory, checkoutCreationDraft: { kind: 'git_worktree', displayName: 'mine', baseRef: 'main', branchMode: 'new' },
+    }).success).toBe(false);
   });
 });

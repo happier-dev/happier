@@ -591,12 +591,11 @@ When a Home-run Session has answered and no message waits, the Home commits the
 The ordinary replay writer persists messages by vendor event ID, including
 replies people enter in Devin. Devin marks messages sent through its API with
 `origin: "api"`; the adapter omits those, because Happier already recorded what
-it sent, also after a restart. Status, pull request links and cumulative ACUs
-keep the Devin organization and Session as provenance.
-Devin waits for input after every reply. That ends the Happier turn, so the next
-message continues the same Devin Session. While Devin waits for approval, the
-Session tells the person to respond in Devin and keeps the turn open. While
-Devin works, its changing status and usage aren't stored as messages.
+it sent, also after a restart. Pull request links use a stable transcript
+message ID per URL. Devin waits for input after every reply. That ends the
+Happier turn, so the next message continues the same Devin Session. While Devin
+waits for approval, the Session tells the person to respond in Devin and keeps
+the turn open.
 
 External Sessions Browse pages the hosted inventory in the organization
 admitted for the selected Devin Cloud Connected Account. Link verifies the
@@ -1686,7 +1685,9 @@ composer can name an Account Provider from the Session launch binding confirmed
 current by the requester's binding-status Action. That result supplies presentation
 evidence. Runtime selection and transition decisions continue to use the runner's
 facts. `presentSessionRouteChip` supplies the route label ("Runs through <source>",
-or "Next via <armed source>") when there is a known source or armed choice. A route
+or "Next via <armed source>") when there is a known source or armed choice. An account
+chosen during an answer is "Next via" as well: the daemon's deferral event names it by id
+until the switch settles. A Pool that runs on a lent account keeps the Pool's name. A route
 or model picked while the session runs is armed for
 the next message exactly like an Agent switch (D15): the session's pending model
 selection is the arm, `resolveArmedSubmitPresentation` names it on the send control
@@ -1712,7 +1713,12 @@ provider-binding restart, then sends through the ordinary path. When an admitted
 message switches a retained native Session to an external Account Provider, its
 replacement opens with material prepared by the Machine daemon for that Session's
 Account and the exact selected model. The daemon owns the temporary material for
-the replacement lifetime. A refusal before the native turn leaves the input in
+the replacement lifetime. In an encrypted guest Session, the App seals the
+selected Provider and its API key to the Session's installation. Once the new
+Agent opens, the daemon keeps the Provider choice. A reopen obtains the current
+key from the Session's Saved Secret grant. OAuth subscription sign-in still
+requires the guest's own Machine.
+A refusal before the native turn leaves the input in
 Pending and preserves any typed Provider diagnostic from the failure. A replacement
 runner alone does not arm an unchanged model selection: the disposition owner
 compares intent with coherent applied history while the replacement's metadata
@@ -4724,6 +4730,12 @@ reasoning fields as supplied. Home enforces any configured reasoning effort
 limit. The provider handles Messages thinking budgets. If Home refuses a
 request under the share's policy, the Session receives the broker's reason.
 
+An attached Run on another person's computer can use the brokered share and
+model applied to its Session. The broker uses the Session's admitted requester
+and applies the share's limits. This also works with Restricted computer access,
+without storing the requester's sign-in on that computer. Runs that need the
+requester's own saved sign-in still require it.
+
 For a placed Session, the Team broker projects its controller endpoint through
 the Session's existing guest loopback and preserves the discovered application
 path. The holder passes the admitted late credential overlay to the native
@@ -4893,7 +4905,11 @@ Provider connections and the selected Agent's managed sources in one
 projection. Each section retains its typed result. Saved connections, Connected
 Accounts, and pools can publish their selectable rows while other sources
 are still loading. A source failure keeps its typed reason and leaves rows
-from healthy sources selectable. A saved catalog revision
+from healthy sources selectable. The Machine also names the accounts it is still
+reading (`pendingAccountSources`), and the picker says so until each answers.
+Rows already shown stay while their source is read again, and beside its reason
+when that read fails. Choosing one of the Agent's own models starts no new read.
+A saved catalog revision
 from the Machine satisfies the initial Home arrival only when the revisions
 match. The closed launcher reads the exact saved source required by its
 selected model. Use matching 0.3 App and daemon builds for the combined

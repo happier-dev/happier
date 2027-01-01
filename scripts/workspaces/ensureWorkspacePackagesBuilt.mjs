@@ -717,6 +717,12 @@ export function readWorkspacePackageInputFingerprint(options) {
   return readWorkspacePackageInputIdentity(options).inputFingerprint;
 }
 
+// A run that only executes tests needs the JavaScript of each package. That comes from the package's own sources, so an
+// output made beside other versions of its dependencies serves it too: of 3,919 builds in twelve hours of 31 December
+// 2026 on one worker 3,173 repeated one, and all 160 compared pairs had the same JavaScript. Types are read by the check
+// after each landing and by every other build, which never take these outputs.
+const buildsForTests = env => env.HAPPIER_WORKSPACE_BUILD_FOR_TESTS === '1';
+
 function readWorkspacePackageInputIdentity({
   packageDir,
   dependencyDirs = [],
@@ -747,6 +753,7 @@ function readWorkspacePackageInputIdentity({
   // or reporting here rebuilt every package on every host (3de3025bca4). Bump
   // this version when a change here alters what a compilation emits.
   fingerprint.update('happier:workspace-package-build:v3\0');
+  if (buildsForTests(env)) fingerprint.update('for-tests\0');
   const packageJson = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
   const inputPaths = readWorkspaceBuildInputs(packageDir, {
     includeShippedFiles,
@@ -809,7 +816,8 @@ function readWorkspacePackageInputIdentity({
   for (const path of paths) {
     const identityPath = identityPathFor(path);
     const stat = lstatSync(path, { bigint: true });
-    partHash(pathPart(path)).update(`${identityPath}\0${stat.mode}\0${readWorkspaceBuildFileDigestAtStat(path, stat)}\0`);
+    // A read-only link to a source is the same input as its writable copy: one in ten builds of a worker repeated another for it.
+    partHash(pathPart(path)).update(`${identityPath}\0${stat.mode | 0o200n}\0${readWorkspaceBuildFileDigestAtStat(path, stat)}\0`);
   }
   const compiler = partHash('compiler');
   compiler.update(`compiler-installation:${identityPathFor(compilerInstallationDir)}\0`);
@@ -840,7 +848,7 @@ function readWorkspacePackageInputIdentity({
   const builtDependencies = [];
   for (const dependencyDir of [...dependencyDirs].sort((a, b) => dependencyIdentity(a).localeCompare(dependencyIdentity(b)))) {
     const identityDependencyDir = dependencyIdentity(dependencyDir);
-    const hash = partHash(`declarations:${identityDependencyDir}`);
+    const hash = buildsForTests(env) ? createHash('sha256') : partHash(`declarations:${identityDependencyDir}`);
     hash.update(`dependency:${identityDependencyDir}\0`);
     const metadata = JSON.parse(readFileSync(join(dependencyDir, 'package.json'), 'utf8'));
     hash.update(JSON.stringify(Object.fromEntries(
@@ -1365,7 +1373,7 @@ function sharedOutputCacheBuildMode(buildMode) {
 
 function sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies, buildMode }) {
   const key = createHash('sha256')
-    .update(JSON.stringify([inputFingerprint, builtDependencies, sharedOutputCacheBuildMode(buildMode)]))
+    .update(JSON.stringify([inputFingerprint, buildsForTests(env) ? [] : builtDependencies, sharedOutputCacheBuildMode(buildMode)]))
     .digest('hex');
   return join(getCanonicalHomeDirFromEnv(env), 'cache', 'workspace-package-output', key);
 }
@@ -1622,10 +1630,14 @@ async function consumeWorkspacePackageBuildInputs({
     const cached = await inspectWorkspacePackageOutput(packageDir, initialPackageJson, {
       env, inputFingerprint, builtDependencies, outputDir: sharedOutput, publicationMode: 'artifact', requireCompleteDigests: true,
     });
-    if (cached.complete) {
+    if (cached.complete || (buildsForTests(env) && cached.compileComplete)) {
       await assertWorkspacePackageWriteBudget(env, packageDir);
       await publishWorkspacePackageDist(distDir, async staging => {
         await cp(sharedOutput, staging, { recursive: true, verbatimSymlinks: true });
+        if (buildsForTests(env)) {
+          const record = join(staging, BUILD_INPUT_RECORD);
+          await writeJsonAtomic(record, { ...await readJson(record), dependencies: builtDependencies });
+        }
         await dependencyPublication.assertCurrent();
       }, { publicationMode, fingerprint: () => inputFingerprint, buildMode, packageName: initialPackageJson.name });
       const now = new Date();

@@ -1,10 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
+import { getMachineSocketRoom } from "@/app/api/socketRooms";
+import { ensureOtherComputerSignInInTx } from "@/app/auth/accountSignIns";
+import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
-import { inReadSnapshot } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { countScopedTeamMachinePoolsInTx } from "@/app/machines/pools/machinePoolService";
 import { databaseQueryDurationHistogram } from "@/app/monitoring/metrics/databaseDriverMetrics";
-import { MachinePoolListOutputV1Schema } from "@happier-dev/protocol/machines/pools/v1";
+import { MachinePoolListOutputV1Schema, MachinePoolResolveResultV1Schema } from "@happier-dev/protocol/machines/pools/v1";
 import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 
 const readLabel = (value: string) => ({ kind: "available", label: { content: { t: "plain", v: value }, recipientEnvelope: null } });
@@ -40,8 +43,9 @@ function presenceOf(connectedMachineIds: readonly string[]): MachineDaemonPresen
 async function withPoolRoutes(
     run: (app: ReturnType<typeof createAuthenticatedTestApp>) => Promise<void>,
     io: MachineDaemonPresenceSocketServer = presenceOf([machineId]),
+    authentication: "fixture" | "real" = "fixture",
 ): Promise<void> {
-    const app = createAuthenticatedTestApp();
+    const app = createAuthenticatedTestApp({ authentication });
     registerMachinePoolRoutes(app, { io });
     await app.ready();
     try {
@@ -75,7 +79,7 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-machine-pool-http-", initAuth: false,
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-machine-pool-http-", initAuth: true,
             env: { METRICS_ENABLED: '1' } });
     }, 120_000);
 
@@ -86,9 +90,11 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
         await harness.resetDbTables([
             () => db.accountChange.deleteMany(),
             () => db.machinePoolMember.deleteMany(),
+            () => db.managedMachine.deleteMany(),
             () => db.machinePool.deleteMany(),
             () => db.teamMembership.deleteMany(),
             () => db.team.deleteMany(),
+            () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
@@ -515,6 +521,95 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
             const adapter = presence.in(room);
             return { fetchSockets: async () => { censuses++; return adapter.fetchSockets(); } };
         } });
+    });
+
+    it('intersects Workflow placement with allowed connected Computers that have Session room', async () => {
+        await seedAccounts();
+        await db.account.update({ where: { id: otherAccountId }, data: { encryptionMode: 'e2ee' } });
+        const team = await db.team.create({ data: { name: 'Lead placement' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId, role: 'admin' },
+            { teamId: team.id, accountId: otherAccountId, role: 'member' },
+        ] });
+        await db.machinePool.create({ data: {
+            id: poolId, accountId, teamId: team.id, name: storedPlainPrivateLabel('Build Pool'),
+        } });
+        await db.machinePoolMember.create({ data: { poolId, machineId: fallbackMachineId, priorityTier: 0 } });
+        await db.machineGrant.createMany({ data: [machineId, fallbackMachineId].map(machineId => ({
+            machineId, principalKind: 'team', teamId: team.id, createdByAccountId: accountId,
+            accessLevel: 'view', accessClass: 'restricted',
+        })) });
+
+        const homeId = `srv_${'c'.repeat(32)}`;
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: accountId, name: 'Build preset' } });
+        await db.machinePoolPresetMember.create({ data: {
+            poolId, presetId: preset.id, priorityTier: 1, sessionsPerMachine: 2, maximumMachines: 1,
+        } });
+        await db.managedMachine.create({ data: {
+            homeId, custodianAccountId: accountId, admittedActionRequestId: crypto.randomUUID(),
+            admittedInput: {}, launch: {}, retention: {}, wakeOnAcceptedMessage: false,
+            machinePoolId: poolId, presetId: preset.id, enrolledMachineId: machineId, allocation: 'bound',
+        } });
+        const addActiveSession = async (sessionAccountId: string) => {
+            const id = crypto.randomUUID();
+            await db.session.create({ data: { id, tag: id, accountId: sessionAccountId, metadata: '{}', active: true,
+                runtimeMachineTarget: { accountId: sessionAccountId, machineId, sessionId: id, homeId, installationId: crypto.randomUUID() } } });
+        };
+        await addActiveSession(accountId);
+        await addActiveSession(otherAccountId);
+
+        const signInId = await inTx(tx => ensureOtherComputerSignInInTx(tx, otherAccountId, machineId));
+        const token = await auth.createToken(otherAccountId, { otherComputer: { v: 1, machineId } }, {
+            signIn: { existing: signInId }, kind: 'terminal', authority: 'account_automation',
+        });
+        const connected = new Set([machineId, fallbackMachineId, foreignMachineId]);
+        const observedRooms: string[] = [];
+        const io: MachineDaemonPresenceSocketServer = {
+            in: room => ({
+                fetchSockets: async () => {
+                    const rooms = Array.isArray(room) ? room : [room];
+                    observedRooms.push(...rooms);
+                    return [...connected].filter(id => rooms.includes(getMachineSocketRoom(accountId, id))).map(id => ({
+                        data: { clientType: 'machine-scoped', userId: accountId, machineId: id },
+                    }));
+                },
+            }),
+        };
+        await withPoolRoutes(async app => {
+            const place = async (allowedMachineIds?: string[]) => {
+                const reply = await app.inject({ method: 'POST', url: '/v1/machines/pools/resolve', headers: { authorization: `Bearer ${token}` },
+                    payload: { purpose: 'workflow', poolId, requestKey: 'invocation',
+                        ...(allowedMachineIds ? { allowedMachineIds } : {}) } });
+                expect(reply.statusCode, reply.payload).toBe(200);
+                return MachinePoolResolveResultV1Schema.parse(reply.json());
+            };
+            const lead = { kind: 'resolved', poolId, machineId, priorityTier: 1 };
+            const fallback = { kind: 'resolved', poolId, machineId: fallbackMachineId, priorityTier: 0 };
+            const unavailable = { kind: 'unavailable', poolId, reason: 'no_available_machine' };
+            expect(await place()).toEqual(fallback);
+            observedRooms.length = 0;
+            expect(await place([machineId])).toEqual(lead);
+            expect(observedRooms).toEqual([getMachineSocketRoom(accountId, machineId)]);
+            expect(await place([foreignMachineId, fallbackMachineId, machineId])).toEqual(fallback);
+
+            observedRooms.length = 0;
+            expect(await place([])).toEqual(unavailable);
+            expect(await place([foreignMachineId])).toEqual(unavailable);
+            expect(observedRooms).toEqual([]);
+
+            connected.delete(machineId);
+            expect(await place([machineId])).toEqual(unavailable);
+            connected.add(machineId);
+            await addActiveSession(otherAccountId);
+            // A person's own start goes ahead of a full group and says so; automatic steps wait on their own route.
+            expect(await place([machineId])).toEqual({ ...lead, overfull: true });
+            expect(await place([machineId, fallbackMachineId])).toEqual(fallback);
+            await db.session.updateMany({ where: { accountId: otherAccountId }, data: { active: false } });
+            expect(await place([machineId])).toEqual(lead);
+            await db.machinePoolPresetMember.update({ where: { poolId_presetId: { poolId, presetId: preset.id } },
+                data: { enabled: false } });
+            expect(await place([machineId])).toEqual(unavailable);
+        }, io, "real");
     });
 
     it("creates, lists, gets, resolves, updates and deletes one aggregate through the authenticated contract", async () => {

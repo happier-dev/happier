@@ -14,7 +14,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
     resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { PLUGIN_MANIFEST } from '../../../../packages/plugins/machine-vercel/src/manifest';
@@ -37,7 +37,7 @@ it.each(['custodian', 'viewer', 'stranger'] as const)(
         const policy = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.managed.power.set': ['cli'] } });
         const settings = AccountSettingsSchema.parse({ actionsSettingsV1: policy });
         setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
-            settingsSecretsReadKeys: [], scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(token)) });
+            settingsSecretsReadKeys: [], scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey({ token: token })) });
         const authored = await registerAuthoredAccountActionRelease(app, actorAccountId, { primary: {
             manifest: PLUGIN_MANIFEST, projectRoot: resolve(import.meta.dirname, '../../../../packages/plugins/machine-vercel'),
             entryPath: resolve(import.meta.dirname, '../../../../packages/plugins/machine-vercel/src/manifest.ts'),

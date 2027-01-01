@@ -347,6 +347,8 @@ function MachineAddPane(props: Readonly<{
             onPress: () => router.push(homeAdministrationReachPath(flow.serverId) as never) } : null}
         secondaryAction={pairingCarries && pathId !== 'anotherComputer' ? { label: t('addFlows.useAnotherMachine'),
             testID: `${testID}.homeUnavailable.anotherMachine`, onPress: () => flow.choosePath('anotherComputer') } : null} /> : null;
+    const commandSource = flow.commandInstallsFromHome
+        ? <Text testID={`${testID}.commandInstallsFromHome`} style={styles.note}>{t('addFlows.commandInstallsFromHome')}</Text> : null;
     if (flow.remoteHomeUnavailable && !flow.run && !pairingShown) {
         return <PaneSection onPage={onPage}>
             {commandUnavailable}
@@ -385,7 +387,7 @@ function MachineAddPane(props: Readonly<{
                 return (
                     <PaneSection onPage={onPage}>
                         <MachineAddPaneHeader title={t('addFlows.pathThisComputerTitle')} lead={t('addFlows.thisComputerCommandLead', { home: flow.homeName })} />
-                        {flow.commands ? (
+                        {flow.commands ? <>
                             <OsCommandBlock
                                 testID={`${testID}.command`}
                                 commands={flow.commands}
@@ -395,7 +397,8 @@ function MachineAddPane(props: Readonly<{
                                 detectedOs={flow.detectedOs}
                                 detectedLabel={t('addFlows.detectedOs')}
                             />
-                        ) : null}
+                            {commandSource}
+                        </> : null}
                         {watching}
                         <Text style={styles.hint}>
                             {t('addFlows.desktopAppHint')}{' '}
@@ -502,7 +505,7 @@ function MachineAddPane(props: Readonly<{
                     </PaneSection>
                 );
             }
-            const command = commandShown && flow.commands ? (
+            const command = commandShown && flow.commands ? <>
                 <OsCommandBlock
                     testID={`${testID}.command`}
                     commands={flow.commands}
@@ -512,7 +515,8 @@ function MachineAddPane(props: Readonly<{
                     detectedOs={flow.detectedOs}
                     detectedLabel={t('addFlows.detectedOs')}
                 />
-            ) : null;
+                {commandSource}
+            </> : null;
             return (
                 <>
                 <PaneSection onPage={onPage}>
@@ -644,6 +648,7 @@ function MachineAddPane(props: Readonly<{
                             <Text style={styles.note}>{t('addFlows.anotherLead', { home: flow.homeName })}</Text>
                             <OsCommandBlock testID={`${testID}.command`} commands={flow.commands} unavailableContent={commandUnavailable}
                                 os={flow.os} onOsChange={flow.setOs} />
+                            {commandSource}
                         </> : commandUnavailable
                     )}
                     {watching}

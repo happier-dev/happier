@@ -36,11 +36,11 @@ export const EventRow = React.memo(function EventRow({ event, nowMs, first, phon
     picture?: string;
     /** Its first one came while this list was open. */
     arrivedNow: boolean;
-    onOpenUse?: (use: EventUse) => void;
+    onOpenUse?: (use: EventUse, eventName: string) => void;
     onOpenTests?: () => void;
     onPointAgain?: (event: DeploymentEventView) => void;
     onMakePartOfCode?: (event: DeploymentEventView) => void;
-    onUseInTest?: () => void;
+    onUseInTest?: (eventName: string) => void;
     onTellMe?: (event: DeploymentEventView) => void;
 }>) {
     const { theme } = useUnistyles();
@@ -52,9 +52,9 @@ export const EventRow = React.memo(function EventRow({ event, nowMs, first, phon
         ...(onPointAgain ? [{ key: 'again', icon: 'cursor-click' as const, title: t('visitorVersions.pointAgain'), onPress: () => onPointAgain(event) }] : []),
         ...(onMakePartOfCode ? [{ key: 'code', icon: 'code' as const, title: t('visitorVersions.makePartOfCode'), onPress: () => onMakePartOfCode(event) }] : []),
     ] : [
-        ...event.uses.filter((use) => use.kind !== 'test' || tests.length < 3).map((use): EventLink => ({ key: `${use.kind}.${use.id}`, icon: USE_ICONS[use.kind], title: use.title, ...(onOpenUse ? { onPress: () => onOpenUse(use) } : {}) })),
+        ...event.uses.filter((use) => use.kind !== 'test' || tests.length < 3).map((use): EventLink => ({ key: `${use.kind}.${use.id}`, icon: USE_ICONS[use.kind], title: use.title, ...(onOpenUse ? { onPress: () => onOpenUse(use, event.name) } : {}) })),
         ...(tests.length < 3 ? [] : [{ key: 'tests', icon: USE_ICONS.test, title: t('visitorVersions.testCount', { count: tests.length }), ...(onOpenTests ? { onPress: onOpenTests } : {}) }]),
-        ...(arrivedNow && event.uses.length === 0 && onUseInTest ? [{ key: 'use', icon: USE_ICONS.test, title: t('visitorVersions.useInTest'), onPress: onUseInTest }] : []),
+        ...(arrivedNow && event.uses.length === 0 && onUseInTest ? [{ key: 'use', icon: USE_ICONS.test, title: t('visitorVersions.useInTest'), onPress: () => onUseInTest(event.name) }] : []),
         ...(arrivedNow && event.uses.length === 0 && onTellMe ? [{ key: 'tell', icon: USE_ICONS.check, title: t('visitorVersions.tellMe'), onPress: () => onTellMe(event) }] : []),
     ];
     const quietWeek = event.waitsForFirst || arrivedNow || event.missing;

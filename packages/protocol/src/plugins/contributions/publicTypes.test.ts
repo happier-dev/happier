@@ -24,6 +24,11 @@ describe('localized presentation parameters', () => {
     expect(resolvePluginLocalizedStringV2Text({ key: 'old', fallback: 'Authored' }, 'Traduit')).toBe('Traduit');
   });
 
+  it('falls back to authored text when a translated placeholder has no value', () => {
+    const label = { key: 'design.remaining', fallback: '{things} are left', params: { things: '3' } };
+    expect(resolvePluginLocalizedStringV2Text(label, 'Il reste {count} choses')).toBe('3 are left');
+  });
+
   it('admits only plain scalar values for authored fallback placeholders and preserves older labels', () => {
     const label = { key: 'review.continue', fallback: 'Continue {count} more · {pullRequest}',
       params: { count: 7, pullRequest: 'example/repository#1' } };

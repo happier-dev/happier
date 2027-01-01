@@ -107,10 +107,10 @@ export async function readPresetsManagedByOtherMembersInTx(tx: Tx, input: Readon
  */
 export async function readAutomationComputerChoiceAccountIdsInTx(tx: Tx, input: Readonly<{
     automationIds: readonly string[];
-    /** A definition that this transaction is about to write. */
-    recipe?: object;
+    /** Definitions that this transaction is about to write. */
+    recipes?: readonly object[];
 }>): Promise<string[]> {
-    const recipes: Partial<Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'presetTarget' | 'poolTarget'>>[] = input.recipe ? [input.recipe] : [];
+    const recipes: Partial<Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'presetTarget' | 'poolTarget'>>[] = [...(input.recipes ?? [])];
     for (const ids of portableQueryChunks({ values: [...new Set(input.automationIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
         for (const { templateCiphertext } of await tx.automation.findMany({ where: { id: { in: [...ids] } }, select: { templateCiphertext: true } })) {
             const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(templateCiphertext);
@@ -214,6 +214,8 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
         if (value.kind === 'resolved') return { kind: 'pool_computer', homeId, poolId, machineId: value.machineId };
         if (value.kind === 'unavailable') return unavailable(value.reason === 'maximum_reached' ? 'maximum_reached'
             : value.code ?? 'pool_no_available_machine');
+        // Scheduled Pool resolution uses the ordinary fallback and never waits on placement capacity.
+        if (value.kind !== 'start_preset') return unavailable('pool_no_available_machine');
         const presetId = value.preset.id;
         const controller = await selectController({ homeId, presetId }, requestKey);
         return { kind: 'pool_start', homeId, poolId, presetId, ...(controller ? { controller } : {}) };

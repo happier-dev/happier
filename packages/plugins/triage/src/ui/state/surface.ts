@@ -90,6 +90,8 @@ export type TriageSurfaceSelectionV1 = Readonly<{
   sectionId: string | null;
   entryRef: TriageEntryRefV1;
   sourceInstanceId: TriageSourceInstanceIdV1;
+  /** Ordered alternatives admitted for an instance-free route, until its first present read. */
+  unobservedAlternatives?: readonly TriageSourceInstanceIdV1[];
 }>;
 
 /**
@@ -182,10 +184,7 @@ export type TriageSurfaceActionV1 =
    */
   | Readonly<{
       kind: 'rowActivated';
-      sectionId: string | null;
-      entryRef: TriageEntryRefV1;
-      sourceInstanceId: TriageSourceInstanceIdV1;
-    }>
+    } & TriageSurfaceSelectionV1>
   /** Escape in detail, or generic page Back over a stacked selected detail. */
   | Readonly<{ kind: 'detailDismissed'; visibleOrder: readonly TriageVisibleRowV1[] }>
   | Readonly<{
@@ -352,6 +351,7 @@ export function reduceTriageSurfaceV1(
         sectionId: action.sectionId,
         entryRef: action.entryRef,
         sourceInstanceId: action.sourceInstanceId,
+        ...(action.unobservedAlternatives === undefined ? {} : { unobservedAlternatives: action.unobservedAlternatives }),
       });
     }
 
@@ -461,6 +461,7 @@ function withSelection(
   const unchanged = current !== null
     && current.sectionId === selection.sectionId
     && current.sourceInstanceId === selection.sourceInstanceId
+    && current.unobservedAlternatives === selection.unobservedAlternatives
     && sameTriageEntryRefV1(current.entryRef, selection.entryRef);
   return unchanged ? state : { ...state, selection };
 }

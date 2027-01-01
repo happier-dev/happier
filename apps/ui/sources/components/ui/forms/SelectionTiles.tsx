@@ -1,6 +1,7 @@
 import React from 'react';
 import { Platform, type TextStyle } from 'react-native';
 import {
+    HAPPIER_BALANCED_TEXT_WRAP,
     HappierSelectionTiles,
     resolveHappierSelectionTileText,
     type HappierSelectionTileTextRole,
@@ -124,6 +125,8 @@ type SelectionTilesBaseProps<T extends string> = {
     descriptionPlacement?: 'beside' | 'below';
     /** `center`: a compact card's short values at one fixed height, or a card's words under the picture it leads with. */
     contentAlign?: 'start' | 'center';
+    /** Cards of a glyph and a title alone: `above` stands the glyph over the title. */
+    glyphPlacement?: 'beside' | 'above';
     renderOptionFooter?: SelectionTileFooterRenderer<T>;
     /** Card variant: `trailing` stands the footer at the tile's end, outside the choice (a phone option row's Try). */
     footerPlacement?: 'below' | 'trailing';
@@ -194,6 +197,8 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>) 
             // Tile text wraps at word boundaries and is never auto-hyphenated ("ac-count"); RNW's break-word
             // still splits a single word only when it is wider than the whole text column.
             Platform.OS === 'web' && (role === 'visualLabel' || role === 'visualSublabel') ? WEB_VISUAL_TEXT_WRAPPING : null,
+            // A title on two lines splits evenly instead of leaving one short word alone.
+            role === 'cardTitle' ? HAPPIER_BALANCED_TEXT_WRAP : null,
             centered ? CENTERED_TEXT : null,
             centered && role === 'cardTitle' ? styles.cardTitleUnderPicture : null,
         ]} numberOfLines={numberOfLines} {...(ellipsizeMode ? { ellipsizeMode } : null)}>{text}</Text>

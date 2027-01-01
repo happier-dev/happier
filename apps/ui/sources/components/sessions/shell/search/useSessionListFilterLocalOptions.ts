@@ -1,9 +1,8 @@
 import * as React from 'react';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
-import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
+import { formatQualifiedAgentPickerLabel } from '@/agents/catalog/agentPickerOptions';
 import { buildSessionFolderSelectionListOption } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { useSessionListRowsByServerId, useStorage } from '@/sync/domains/state/storage';
 import { isSessionListHomeOpening } from '@/sync/domains/session/listing/sessionListHomeObservation';
@@ -33,8 +32,7 @@ export function readSessionListFilterAgentLabel(key: string): string {
     try {
         const target = parseBackendTargetKeyV2(key);
         if (target.kind === 'backend') return resolveAgentCatalogTitle(target.backendId);
-        return target.definitionId ?? resolveAgentCatalogTitle(
-            resolveBundledAgentIdFromContributionIdentity(target.identity) ?? buildQualifiedPluginContributionKey(target.identity));
+        return target.definitionId ?? formatQualifiedAgentPickerLabel(target.identity);
     } catch { return key; } // An unavailable retained selection remains visible, never reinterpreted.
 }
 

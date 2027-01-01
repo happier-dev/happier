@@ -16,7 +16,6 @@ import {
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
 import {
     accountDirectorySigningKeyMetadata,
-    resolveAccountDirectorySigningKeyPair,
 } from "@/app/accountDirectory/accountDirectorySigner";
 import { resetHomeConnectionDescriptorRevisionOwnerForTests } from "@/app/features/homeConnectionDescriptorPublication";
 
@@ -148,7 +147,7 @@ describe("key-challenge account_directory same-service bootstrap (integration)",
         expect(links[0]!.issuerSubjectId).toBe(account.id);
         expect(links[0]!.issuerSigningKeyId).toBe(signing.keyId);
         expect(Buffer.from(links[0]!.issuerSigningPublicKey)).toEqual(
-            Buffer.from(resolveAccountDirectorySigningKeyPair(process.env).publicKey),
+            Buffer.from(accountDirectorySigningKeyMetadata(process.env).publicKeyBase64Url, "base64url"),
         );
 
         const persisted = await db.account.findUniqueOrThrow({
@@ -286,7 +285,7 @@ describe("key-challenge account_directory same-service bootstrap (integration)",
                 issuerServerIdentityId: serverIdentityId,
                 issuerSubjectId: "another-subject",
                 issuerSigningKeyId: signing.keyId,
-                issuerSigningPublicKey: Buffer.from(resolveAccountDirectorySigningKeyPair(process.env).publicKey),
+                issuerSigningPublicKey: Buffer.from(accountDirectorySigningKeyMetadata(process.env).publicKeyBase64Url, "base64url"),
             },
         });
         const result = await authenticateWithKey({ app, signingKeyPair, directoryPurpose: true });

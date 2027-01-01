@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { $ZodError } from 'zod/v4/core';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import axios from '@/api/client/credentialAxios';
@@ -29,6 +30,10 @@ import { prepareSavedSecretResourceCreateForOperation, promoteSavedSecretResourc
 import { captureSavedSecretReferencesForOperation } from "@/settings/secrets/savedSecretCatalogRead";
 import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { logger } from '@/ui/logger';
+
+const notificationChannelCatalogAnswer = answerReader(NotificationChannelCatalogReadResponseV1Schema);
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 /** The existing Account transport and publication lifetime admit this row. */
 export function createCliNotificationChannelStore(input: Readonly<{
@@ -70,7 +75,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
     }
     return response.data;
   };
-  const readRow = async () => NotificationChannelCatalogReadResponseV1Schema.parse(await request(NOTIFICATION_CHANNELS_ROUTE_V1));
+  const readRow = async () => notificationChannelCatalogAnswer.parse(await request(NOTIFICATION_CHANNELS_ROUTE_V1));
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await assertCurrent();
     const context = await resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,
@@ -96,7 +101,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
     const storage = await readStorageContext();
     const source = value.preferences || value.expectedRevision === 'absent' ? await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => storage.mode,
-      fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+      fetchSettings: async () => accountSettingsV2Answer.parse(await request('/v2/account/settings')),
     } }) : undefined;
     // A first row written now would replace the 0.2 choices the App still has to convert.
     if (value.expectedRevision === 'absent' && source && hasUnconvertedNotificationChannelSourceV1(source.raw)) {

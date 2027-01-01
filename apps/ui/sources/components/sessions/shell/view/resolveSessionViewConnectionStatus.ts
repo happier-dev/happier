@@ -38,13 +38,15 @@ export type SessionViewConnectionStatus = Pick<SessionInstrumentStripConnectionS
     homeAction?: 'recover';
     /** Recovery for the Machine this Session uses. */
     machineAction?: 'start' | 'pair_again' | 'open';
+    /** The running answer keeps its earlier rights: the line offers the composer's own Stop. */
+    turnAction?: 'stop';
 }>;
 
 export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_online' | 'keep_queued'
     /** The machine's Start waits for the person: open that exact approval. */
     | 'review_start'
     /** A refused account's recoveries (`presentSessionActivationFailure`). */
-    | 'choose_account' | 'sign_in_again' | 'new_session' | 'review_connection' | 'choose_model'
+    | 'choose_account' | 'sign_in_again' | 'new_session' | 'continue_with_history' | 'agent_setup' | 'review_connection' | 'choose_model'
     /** The Session has to open again first: restart it while it runs, or start it with the message it held. */
     | 'restart' | 'deliver_and_resume';
 
@@ -73,6 +75,9 @@ export type SessionViewProviderBindingLine = Readonly<{
     text: string;
     detail?: string;
     wrapText?: boolean;
+    wrapAction?: boolean;
+    /** The text is why the last turn failed, so a failed Session says it instead of only that it failed. */
+    statesFailure?: boolean;
     /** The message under "Not sent" this connection refused, where there is one. */
     rowId?: string;
     /** Null when the viewer cannot take the recovery (view-only, or a turn is running). */
@@ -157,6 +162,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     sessionStatusText: string;
     /** When the turn in progress started (`readSessionTurnStartedAtMs`), the fact every elapsed clock reads. */
     turnStartedAtMs?: number | null;
+    /** The running answer still works with freer rights than the person has chosen since (`activeTurnPermissionV1`). */
+    earlierRights?: Readonly<{ text: string; canStop: boolean }> | null;
     nextRetryAtMs?: number;
     /** Recovery for the Cloud reading refusal shown by the working status. */
     cloudSignInAction?: SessionInstrumentStripLineAction & Readonly<{ detail?: string }>;
@@ -280,6 +287,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             text: binding.text,
             ...(binding.detail ? { detail: binding.detail } : {}),
             ...(binding.wrapText ? { wrapText: true } : {}),
+            ...(binding.wrapAction ? { wrapAction: true } : {}),
             color: binding.color,
             dotColor: binding.color,
             isPulsing: false,
@@ -359,13 +367,14 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     const unheldStop = stopAdmission === 'eligible' ? inactiveStop : null;
     // The owner's message also starts a Session they stopped; only the action differs, since a held one is already kept stopped.
     const wakeOnMessageText = unheldStop || stopAdmission === 'held_by_person' ? inactiveStop?.wakeOnMessageText : null;
+    const failureText = sessionFailed && binding?.statesFailure && !restartActive && !input.sessionStatusResuming ? binding.text : null;
     const statusText = restartPending
         ? input.restartingText
         : input.connectedServicesRestartState?.status === 'failed'
             ? input.switchFailedText
             : input.sessionStatusResuming
                 ? input.sessionStatusText
-                : (wakeOnMessageText || inactiveStatusText || notAnsweringText || input.sessionStatusText);
+                : (failureText || wakeOnMessageText || inactiveStatusText || notAnsweringText || input.sessionStatusText);
     const lastTurnFailureText = input.sessionStatusState === 'background_active' || input.sessionStatusState === 'thinking'
         ? input.lastTurnFailureText : null;
     const retryCountdown = input.nextRetryAtMs !== undefined && !restartActive && !input.sessionStatusResuming
@@ -374,9 +383,11 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     // Only the ordinary working status turns the ring; a restart, a countdown or a missing sign-in keeps its own line.
     const works = input.sessionStatusState === 'thinking' && statusText === input.sessionStatusText && !restartActive
         && !input.sessionStatusResuming && !retryCountdown && !input.cloudSignInAction;
-    const sinceMs = works ? input.turnStartedAtMs ?? null : null;
+    // It takes the ordinary working words' place while it holds, so the line itself never comes or goes.
+    const earlierRights = works ? input.earlierRights ?? null : null;
+    const sinceMs = works && !earlierRights ? input.turnStartedAtMs ?? null : null;
     // "Working…" reads "Working · 1m 12s" once the time follows it.
-    const leadText = sinceMs === null ? statusText : statusText.replace(/\s*(?:…|\.{3})$/u, '');
+    const leadText = earlierRights ? earlierRights.text : sinceMs === null ? statusText : statusText.replace(/\s*(?:…|\.{3})$/u, '');
     return {
         ...(works ? { working: { word: leadText, sinceMs } } : {}),
         // The queue's size rides the ordinary status. A restart or failed switch keeps its own words,
@@ -387,7 +398,9 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             nextRetryAtMs: input.nextRetryAtMs,
             ...(statusDetails.length ? { retryStatusSuffix: ` · ${statusDetails.join(' · ')}` } : {}),
         } : {}),
-        ...((lastTurnFailureText || wakeOnMessageText || peerPayer) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
+        ...(earlierRights?.canStop ? { turnAction: 'stop' as const } : {}),
+        ...((earlierRights || failureText || lastTurnFailureText || wakeOnMessageText || peerPayer) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
+        ...(failureText && binding?.wrapAction ? { wrapAction: true } : {}),
         ...(!restartActive && input.sessionStatusState === 'thinking' && input.cloudSignInAction
             ? { action: input.cloudSignInAction, ...(input.cloudSignInAction.detail ? { detail: input.cloudSignInAction.detail } : {}) }
             : {}),
@@ -395,7 +408,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         // A failed turn keeps its news, with the binding's specific recovery beside it. Generic
         // help eligibility for `failed` must not hide that recovery; offline states still win.
         ...(!restartActive && !input.sessionStatusResuming && (sessionFailed || (input.sessionUnservable !== true && sessionNeedsPersonNow)) && binding?.action
-            ? { providerBindingAction: binding.action, detail: binding.detail ?? binding.text } : {}),
+            ? { providerBindingAction: binding.action, ...(failureText ? {} : { detail: binding.detail ?? binding.text }) } : {}),
         // The usage-limit card owns resuming while it shows; the line offers no second Resume.
         ...(inactiveRecoveryAvailable ? { inactiveAction: unheldStop?.canStop ? 'stop' as const : 'resume' as const } : {}),
         // An answered request's status keeps the attention ink, which this line no longer asks for.

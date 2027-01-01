@@ -19,8 +19,8 @@ import {
   readVersionFromPackageJson,
   resolveRepoRoot,
   resolveTargets,
-  maybeSignFile,
   writeChecksumsFile,
+  signReleaseFile,
 } from './lib/binary-release.mjs';
 
 const { readValidatedWindowsServiceLauncher } = await import('@happier-dev/cli-common/service');
@@ -107,7 +107,7 @@ async function main() {
     artifacts,
     outDir,
   });
-  const signaturePath = await maybeSignFile({
+  const signatures = await signReleaseFile({
     path: checksumsPath,
     trustedComment: `hstack ${version} ${channel}`,
   });
@@ -122,7 +122,7 @@ async function main() {
     outDir,
     artifacts: artifacts.map((artifact) => artifact.name),
     checksums: checksumsPath,
-    signature: signaturePath,
+    ...signatures,
   };
   console.log(JSON.stringify(output, null, 2));
 }

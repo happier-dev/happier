@@ -1,3 +1,7 @@
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { verifyRunnerBrokerReadinessRequestV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import fastify from 'fastify';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -22,11 +26,8 @@ import {
   splitProviderSettingsV1,
 } from '@happier-dev/protocol';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { TeamCredentialResourceSummaryV1Schema, verifyRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
+import { TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams';
 import { admitTeamCredentialSourceModelRowsV1 } from '@happier-dev/protocol/rpc/providers';
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 
 import { bindPluginRuntimeSourceAuthority } from '@/plugins/runtime/sourceAuthority';
@@ -41,7 +42,7 @@ import { resolveProviderContributionRegistryView } from '@/providers/registry/co
 import type { ProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import packageJson from '../../package.json';
 
 import { acquireReviewedRunnerPluginRuntimeLease } from './runnerPluginRuntimeLease';
@@ -50,8 +51,8 @@ import { checkProductionRunnerBrokerReadiness } from './productionRunnerBrokerRe
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
 
 function createReadinessFacts() {
-    const activation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
+    const activation = runnerActivationKeyFixture(new Uint8Array(32).fill(71));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(73));
     const binding = {
       activationId: '00000000-0000-4000-8000-000000000071',
       homeServerIdentityId: 'srv_home',
@@ -73,7 +74,7 @@ function createReadinessFacts() {
         binding,
         installation: {
           installationId: 'installation-1',
-          publicKey: encodeBase64(installation.publicKey, 'base64url'),
+          publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
           installationXWingPublicKey: runnerXWingPublicKey,
           proof: signMachineInstallationProof({
             payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'installation-1', machineId: 'runner-machine', accountId: 'creator' },
@@ -84,12 +85,12 @@ function createReadinessFacts() {
       },
       activationSecretKey: activation.secretKey,
     });
-    return { activation, installation, binding, claim };
+    return { installation, binding, claim };
 }
 
 describe('production Runner broker readiness', () => {
-  it('derives the exact reviewed target and unique Provider protocol, dual-signs the carrier request, signs content-free readiness, and retains broker failure causes', async () => {
-    const { activation, installation, binding, claim } = createReadinessFacts();
+  it('derives the exact reviewed target and unique Provider protocol, signs the carrier request, signs content-free readiness, and retains broker failure causes', async () => {
+    const { installation, binding, claim } = createReadinessFacts();
     const selection = { v: 1 as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', revision: 9,
       application: { agentTargetKey: 'agent:happier.agent.codex/codex', implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'responses', protocol: 'openai-responses' },
       sourceRevision: 'source-revision-9' };
@@ -129,7 +130,6 @@ describe('production Runner broker readiness', () => {
         },
       } as never,
       launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(89), 'base64url'),
-      activationSecretKey: activation.secretKey,
       installationSecretKey: installation.secretKey,
       preparation: {
         managed: { resolution: { source: 'managed', command: '/managed/codex' } },
@@ -338,7 +338,7 @@ describe('production Runner broker readiness', () => {
           storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'fixture-secret', mode: 'plain',
             content: { v: 1, name: 'Fixture', kind: 'apiKey', value: 'fixture-upstream-key' } }) }],
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken('broker-account'),
+        scopeKey: resolveAccountSettingsScopeKey({ token: 'broker-account' }),
       };
       // Account settings, DNS and persisted observation storage are boundaries;
       // catalog assembly, compatibility, registry lookup and eligibility are real.
@@ -385,14 +385,14 @@ describe('production Runner broker readiness', () => {
         resolveEligibility: services.resolveTeamCredentialBrokerEligibility,
       });
       expect(await currentness()).toEqual({ kind: 'available' });
-      const { activation, installation, binding, claim } = createReadinessFacts();
+      const { installation, binding, claim } = createReadinessFacts();
       const checkInput = {
         binding, claim,
         // Unrelated authoring fields have already crossed the sealed-manifest
         // boundary; this fixture exercises the real readiness/registry corridor.
         manifest: { preparedAuthoring: { authoring: { agentTarget } }, credentialSelectionBinding: selection, reviewedProviderModel: { selection: { modelId: row.descriptor.id }, descriptor: row.descriptor } } as never,
         launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(89), 'base64url'),
-        activationSecretKey: activation.secretKey, installationSecretKey: installation.secretKey,
+        installationSecretKey: installation.secretKey,
         preparation: { managed: { resolution: { command: '/managed/codex' } }, pluginRuntime: runner },
         // Home projects the executable application, not the separate source
         // Provider. Team Provider Connections use the canonical broker gateway.

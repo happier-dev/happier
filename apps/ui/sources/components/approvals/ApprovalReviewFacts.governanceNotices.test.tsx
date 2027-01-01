@@ -151,7 +151,7 @@ it('tells an administrator that another person’s deployed apps may stay, witho
     expect(summary).not.toContain('Docker');
 });
 
-it('shows store billing warning and cancellation destination in the erasure review', async () => {
+it('says the store billing warning once, beside its cancellation destinations, in the erasure review', async () => {
     setPreferredLanguageFromSettings('en');
     const actionId = 'account.delete';
     const spec = getActionSpec(actionId);
@@ -161,11 +161,15 @@ it('shows store billing warning and cancellation destination in the erasure revi
         { store: 'play_store', url: 'https://play.google.com/store/account/subscriptions' },
     ] });
     const preview = { summary: buildApprovalPreviewSummary(spec, actionArgs), accountErasure };
-    expect(presentActionApproval({ kind: 'confirmation', actionId, actionArgs, preview }).summary)
-        .toContain(t('settingsAccount.storeCancellationBillingContinues'));
+    // The confirmation places its summary above these facts, so the summary leaves the warning to them.
+    const { summary } = presentActionApproval({ kind: 'confirmation', actionId, actionArgs, preview });
+    expect(summary).toContain(t('settingsAccount.deleteAccountConsequence'));
     const screen = await renderScreen(<ApprovalReviewFacts actionId={actionId} actionArgs={actionArgs}
         preview={preview} serverId={null} testID="governance-review" />);
     try {
+        const warning = t('settingsAccount.storeCancellationBillingContinues');
+        expect(`${summary} ${screen.getTextContent()}`.split(warning)).toHaveLength(2);
+        expect(screen.getTextContent().split(warning)).toHaveLength(2);
         expect(screen.getTextContent()).toContain('App Store');
         expect(screen.getTextContent()).toContain('Google Play');
         expect(screen.getTextContent()).toContain('Cancel');

@@ -1,4 +1,5 @@
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -268,7 +269,8 @@ describe('apiAutomations', () => {
         { status: 400, code: 'invalid-params' },
     ])('preserves the current $code response to a reading-only press', async ({ status, code }) => {
         const request = vi.fn<typeof fetch>(async () => Response.json({ error: code }, { status }));
-        await expect(runAutomationDefinitionNow(credentials, 'auto-1', { request, serverId: 'test' }, { checkTriggerId: 'trigger-1' }))
+        const checkTriggerId = AutomationTriggerIdSchema.parse('trigger-1');
+        await expect(runAutomationDefinitionNow(credentials, 'auto-1', { request, serverId: 'test' }, { checkTriggerId }))
             .rejects.toMatchObject({ code, status });
 
         expect(request).toHaveBeenCalledTimes(1);

@@ -510,6 +510,7 @@ describe("Automation durable-push authoring", () => {
         });
         await expect(db.automationTrigger.findFirst({ where: { automationId: lifecycleId } })).resolves.toMatchObject({
             kind: "pluginEvent", eventPluginId: GITHUB_PLUGIN_ID, eventLocalId: pullRequestLifecycle, watcherMachineId: MACHINE_ID,
+            checkpointedPullStartsAt: expect.any(Date), observationStartsAt: null,
         });
         await expect(db.automation.findUnique({ where: { id: checksId } })).resolves.toBeNull();
     });

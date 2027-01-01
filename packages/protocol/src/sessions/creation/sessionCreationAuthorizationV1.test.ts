@@ -1,18 +1,21 @@
+import { installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../../crypto/accountMlDsa65.js';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '../../auth/accountRecoveryRotation.js';
+import { AccountScopedContentRootRequiredError } from '../../crypto/accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWebCrypto.js';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '../../crypto/keyDerivation.js';
 import { signMachineInstallationBindingV1 } from '../../machines/identity/machineInstallationBindingV1.js';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '../../machines/identity/machineInstallationDataKeyV1.js';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '../../actions/externalActionApi.js';
 import { encodeCanonicalBase64Url } from '../../machines/peer/mediation/strictBase64Url.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { openMachineSessionSecretGrantV1 } from '../../deployments/machineSessionSecretGrantV1.js';
-import { projectConnectedServiceSessionGrantContentV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
+import { projectConnectedServiceSessionGrantContentV1, projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1, readBackgroundStartRecipientV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
   sealRestrictedSpawnSessionDataKeyV1, verifyRestrictedSpawnSessionRecipientV1 } from './sessionCreationAuthorizationV1.js';
 
 const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
@@ -22,7 +25,7 @@ describe('Session start sealed to another person\'s installation', () => {
     const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
     const binding = { actionId: 'session.spawn_new', accountEncryptionMode: 'e2ee' as const, accountId: 'requester',
       custodianAccountId: 'custodian', serverIdentityId: 'srv_sharedHome', machineId: 'machine', installationId: 'installation' };
-    const registered = { installationId: 'installation', installationPublicKey: encodeCanonicalBase64Url(new Uint8Array(32).fill(3)),
+    const registered = { installationId: 'installation', installationMlDsa65PublicKey: encodeCanonicalBase64Url(new Uint8Array(1_952).fill(3)),
       installationXWingPublicKey: encodeCanonicalBase64Url(installationXWing.publicKey) };
     const dataKey = new Uint8Array(32).fill(9);
     const seal = (installation: Parameters<typeof sealRestrictedSpawnSessionDataKeyV1>[0]['installation'], actionId = binding.actionId) =>
@@ -40,11 +43,42 @@ describe('Session start sealed to another person\'s installation', () => {
     const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
       accountMlDsa65Pk: encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))),
       payload: { v: 1, homeId: 'srv_sharedHome', accountId: 'custodian', machineId: 'machine', installationId: 'installation',
-        installationEd25519Pk: registered.installationPublicKey, installationXWingPk: registered.installationXWingPublicKey } });
+        installationMlDsa65Pk: registered.installationMlDsa65PublicKey, installationXWingPk: registered.installationXWingPublicKey } });
     if (!installationBinding) throw new Error('Expected a signed installation');
     await expect(seal({ ...registered, accessClass: 'restricted' })).resolves.toBeNull();
     await expect(seal(registered)).resolves.toBeNull();
     await expect(seal({ ...registered, accessClass: 'restricted', installationBinding })).resolves.toBeNull();
+  });
+
+  it('starts a plain guest\'s work on the computer of an owner who turned encryption off', async () => {
+    const recoverySecret = new Uint8Array(32).fill(1);
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    const accountMlDsa65Pk = encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(signingSeed));
+    const homeId = 'srv_sharedHome';
+    const installationMlDsa65PublicKey = encodeCanonicalBase64Url(installationKeyPairFixture(new Uint8Array(32).fill(3)).publicKey);
+    const xWing = async (value: number) => encodeCanonicalBase64Url((await createXWingDraft11Recipient(new Uint8Array(32).fill(value))).publicKey);
+    const installationXWingPublicKey = await xWing(4);
+    const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes, accountMlDsa65Pk,
+      payload: { v: 1, homeId, accountId: 'custodian', machineId: 'machine', installationId: 'installation',
+        installationMlDsa65Pk: installationMlDsa65PublicKey, installationXWingPk: installationXWingPublicKey } });
+    if (!installationBinding) throw new Error('Expected a signed installation');
+    const bytes = (value: number) => encodeCanonicalBase64Url(new Uint8Array(32).fill(value));
+    const owner = { v: 2 as const, homeId, accountId: 'custodian', ed25519Pk: bytes(2), mlDsa65Pk: accountMlDsa65Pk,
+      xWingDraft11Pk: encodeCanonicalBase64Url(await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret))),
+      previousBindingDigest: bytes(6), historyDigest: bytes(7), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+    const custodianRecipient = { recipientEd25519Pk: owner.ed25519Pk, signedXWingRecipient: { binding: owner,
+      possessionSignature: encodeCanonicalBase64Url(await signAccountMlDsa65(
+        createAccountRecoveryRotationPossessionSigningInputV1(owner), signingSeed, randomBytes)) } };
+    const binding = { actionId: 'review.start', accountEncryptionMode: 'plain', accountId: 'guest', custodianAccountId: 'custodian',
+      serverIdentityId: homeId, machineId: 'machine', installationId: 'installation' } as ExternalActionExecutionAuthorizationBindingV1;
+    const named = { installationId: 'installation', installationMlDsa65PublicKey, installationXWingPublicKey, accessClass: 'restricted' as const };
+    const read = async (installationRecipient: Parameters<typeof readBackgroundStartRecipientV1>[0]['installationRecipient']) =>
+      (await readBackgroundStartRecipientV1({ binding, installationRecipient })).kind;
+
+    // The binding was signed while the owner had encryption on. Their Account has no current key now.
+    await expect(read({ ...named, installationBinding })).resolves.toBe('available');
+    await expect(read({ ...named, installationBinding, custodianRecipient })).resolves.toBe('available');
+    await expect(read({ ...named, installationXWingPublicKey: await xWing(5), installationBinding, custodianRecipient })).resolves.toBe('invalid');
   });
 
   it('seals for the same Account only a step of its enrolled Run or a start on its Restricted computer, and only to keys that Account signed', async () => {
@@ -58,13 +92,13 @@ describe('Session start sealed to another person\'s installation', () => {
     const signedXWingRecipient = { binding: owner, possessionSignature: encodeCanonicalBase64Url(
       await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(owner), signingSeed, randomBytes)) };
     const payload = { v: 1 as const, homeId, accountId: 'person', machineId: 'machine', installationId: 'installation',
-      installationEd25519Pk: bytes(3),
+      installationMlDsa65Pk: encodeCanonicalBase64Url(new Uint8Array(1_952).fill(3)),
       installationXWingPk: encodeCanonicalBase64Url((await createXWingDraft11Recipient(new Uint8Array(32).fill(4))).publicKey) };
     const installationBinding = await signMachineInstallationBindingV1({ payload, recoverySecret, accountMlDsa65Pk: owner.mlDsa65Pk, randomBytes });
     if (!installationBinding) throw new Error('Expected a signed installation');
     const step = { runId: 'run', creationKey: 'step' };
     const custodianRecipient = { recipientEd25519Pk: owner.ed25519Pk, signedXWingRecipient };
-    const complete = { installationId: 'installation', installationPublicKey: payload.installationEd25519Pk,
+    const complete = { installationId: 'installation', installationMlDsa65PublicKey: payload.installationMlDsa65Pk,
       installationXWingPublicKey: payload.installationXWingPk, accessClass: 'full' as const, installationBinding, custodianRecipient };
     const start = { actionId: 'session.spawn_new', accountEncryptionMode: 'e2ee' as const, accountId: 'person', custodianAccountId: 'person',
       serverIdentityId: homeId, machineId: 'machine', installationId: 'installation' };
@@ -175,7 +209,7 @@ describe('credentials a person picks for a start on another person\'s Machine', 
     const installationXWing = await createXWingDraft11Recipient(seed);
     const binding = { actionId: 'session.spawn_new', accountId: 'requester', custodianAccountId: 'custodian',
       serverIdentityId: 'srv_sharedHome', machineId: 'machine', installationId: 'installation' } as Parameters<typeof sealRestrictedSpawnSelectedGrantsV1>[0]['binding'];
-    const installation = { installationId: 'installation', installationPublicKey: encodeCanonicalBase64Url(new Uint8Array(32).fill(3)),
+    const installation = { installationId: 'installation', installationMlDsa65PublicKey: encodeCanonicalBase64Url(new Uint8Array(1_952).fill(3)),
       installationXWingPublicKey: encodeCanonicalBase64Url(installationXWing.publicKey), accessClass: 'full' as const };
     const accountContent = { kind: 'connectedService' as const, authenticationModeId: 'token', credentialRevision: `csr_${'a'.repeat(22)}`,
       payload: { v: 1 as const, values: { token: 'member-token' } } };
@@ -201,19 +235,50 @@ describe('credentials a person picks for a start on another person\'s Machine', 
       sessionId: 'session', selected, randomBytes, sessionCipher: null })).resolves.toBeNull();
   });
 
-  it('keeps the required grant when an optional account cannot be opened', async () => {
+  it.each([
+    ['a grant the Home refuses', { grants: { status: 403, body: { ok: false, error: 'machine_unavailable' } } }, 'machine_unavailable'],
+    ['a Session that is gone', { accessKey: { status: 404, body: { error: 'Session or machine not found' } } }, 'session_unavailable'],
+    ['a pick that can no longer be opened', { open: async () => null }, 'grant_invalid'],
+    ['a device without the current Account key', { open: async () => { throw new AccountScopedContentRootRequiredError(); } }, 're_link_required'],
+    ['an answer lost behind a gateway', { grants: { status: 502, body: { error: 'bad_gateway' } } }, 'outcome_unknown'],
+    ['a failed Home write', { accessKey: { status: 500, body: { error: 'Failed to create access key' } } }, 'outcome_unknown'],
+    ['a dropped connection', { grants: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) }, 'outcome_unknown'],
+  ] as const)('reports the cause when publication ends with %s, and unknown only for a lost answer', async (_name, step, errorCode) => {
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(5));
+    const authorization = { token: 'proof', binding: { actionId: 'session.spawn_new', accountEncryptionMode: 'plain', accountId: 'requester',
+      custodianAccountId: 'custodian', serverIdentityId: 'srv_sharedHome', machineId: 'machine', installationId: 'installation' },
+    } as unknown as Parameters<typeof publishRestrictedSpawnSessionV1>[0]['authorization'];
+    const publication = publishRestrictedSpawnSessionV1({ authorization, sessionId: 'session', dataKey: undefined, randomBytes, checkCurrent: () => {},
+      installation: { installationId: 'installation', accessClass: 'restricted', installationMlDsa65PublicKey: encodeCanonicalBase64Url(new Uint8Array(1_952).fill(3)),
+        installationXWingPublicKey: encodeCanonicalBase64Url(recipient.publicKey) },
+      createSessionCipher: () => { throw new Error('A plain Session has no key'); },
+      selected: [{ credential: savedSecret.credential, open: 'open' in step ? step.open : async () => ({ kind: 'savedSecret', value: 'member-key' }) }],
+      request: async (_method, path) => {
+        const answer = path.startsWith('/v1/access-keys/')
+          ? 'accessKey' in step ? step.accessKey : { status: 200, body: { success: true } }
+          : 'grants' in step ? step.grants : { status: 200, body: { ok: true, grants: [] } };
+        if (answer instanceof Error) throw answer;
+        return { ...answer, ok: answer.status === 200 };
+      } });
+    const failure = await publication.then(() => { throw new Error('Expected a failed publication'); },
+      (error: unknown) => projectRestrictedSpawnPublicationFailureV1(error, 'session'));
+    expect(failure).toMatchObject({ ok: false, errorCode, failureCause: { phase: 'external_action.session_birth.publish' },
+      ...(errorCode === 'outcome_unknown' ? {} : { effectAttempted: true, details: { sessionId: 'session' } }) });
+  });
+
+  it.each(['e2ee', 'plain'] as const)('keeps the required grant when an optional account cannot be opened (%s)', async accountEncryptionMode => {
     const seed = randomBytes(32);
     const recipient = await createXWingDraft11Recipient(seed);
     const key = randomBytes(32);
-    const sessionCipher = {
+    const sessionCipher = accountEncryptionMode === 'plain' ? null : {
       seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
       open: async (sealed: string) => openSessionDataKeyBundleV0(decodeBase64(sealed), key),
     };
-    const binding = { actionId: 'session.spawn_new', accountEncryptionMode: 'e2ee', accountId: 'requester',
+    const binding = { actionId: 'session.spawn_new', accountEncryptionMode, accountId: 'requester',
       custodianAccountId: 'custodian', serverIdentityId: 'srv_sharedHome', machineId: 'machine', installationId: 'installation',
     } as Parameters<typeof sealRestrictedSpawnSelectedGrantsV1>[0]['binding'];
     const installation = { installationId: 'installation', accessClass: 'full' as const,
-      installationPublicKey: encodeCanonicalBase64Url(randomBytes(32)),
+      installationMlDsa65PublicKey: encodeCanonicalBase64Url(randomBytes(1_952)),
       installationXWingPublicKey: encodeCanonicalBase64Url(recipient.publicKey) };
     const available = { ...connected.credential, accountId: 'available' };
     const sealed = await sealRestrictedSpawnSelectedGrantsV1({

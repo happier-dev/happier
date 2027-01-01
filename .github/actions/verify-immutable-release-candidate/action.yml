@@ -1,5 +1,5 @@
 name: Verify immutable release candidate
-description: Verify one published immutable release against its source identity, checksums, and Minisign signature
+description: Verify one published immutable release against its source identity, checksums, and Minisign signatures
 
 inputs:
   repository:
@@ -83,5 +83,4 @@ runs:
         node --conditions=happier-source --import "$control_dir/packages/cli-common/registerSourceRuntime.mjs" "$control_dir/scripts/pipeline/release/verify-artifacts.mjs" \
           --artifacts-dir "$CANDIDATE_DIR" \
           --checksums "$checksums" \
-          --public-key "$control_dir/scripts/release/installers/happier-release.pub" \
           --skip-smoke

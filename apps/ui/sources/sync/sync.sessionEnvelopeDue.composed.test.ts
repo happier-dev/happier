@@ -194,9 +194,9 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     const owned = await createEmbed('73493223-0cea-4f4b-b70e-0725b2b42532', 83);
     const unproven = await createEmbed('73493223-0cea-4f4b-b70e-0725b2b42533', 84);
     const widened = await createEmbed('73493223-0cea-4f4b-b70e-0725b2b42534', 85);
-    const prove = (embed: typeof owned) => signEmbedSessionRecipientBindingV2({ contentRoot, payload: {
+    const prove = (embed: typeof owned) => signEmbedSessionRecipientBindingV2({ contentRoot, randomBytes, payload: {
         v: 2, homeId: serverIdentityId, accountId: ACCOUNT_ID, tokenId: embed.embedTokenId,
-        recipientPublicKey: embed.recipientPublicKey, proofPublicKey: encodeBase64(new Uint8Array(32).fill(8), 'base64url'),
+        recipientPublicKey: embed.recipientPublicKey,
         grant: { ...API_TOKEN_FULL_GRANT_V1, targets, followsApprovalSettings: true }, expiresAt: null, computers: [],
     } });
     const listEmbed = (embed: typeof owned, binding: string, listedTargets: typeof targets | null) =>
@@ -223,7 +223,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
             ...['private', 'shared-with-person', 'withdrawn'].map(sessionId => ({ sessionId, recipient: { kind: 'account', directGrantId: `grant-${sessionId}`,
                 accountId: 'person', currentRecipient: person } })),
         ],
-        embeds: [listEmbed(owned, prove(owned), targets), listEmbed(unproven, prove(owned), targets), listEmbed(widened, prove(widened), null)],
+        embeds: [listEmbed(owned, await prove(owned), targets), listEmbed(unproven, await prove(owned), targets), listEmbed(widened, await prove(widened), null)],
         nextCursor: null,
     };
     const deliveries: Array<Readonly<{ sessionId: string; body: unknown }>> = [];
@@ -300,8 +300,8 @@ it.each([
     const added = await createOwnMachineRowFixture({ ...expected, contentRoot, machineId: 'added-later', fill: 62 });
     const computer = ({ id: machineId, installationId, installationXWingPublicKey }: typeof laptop) => ({ machineId, installationId, installationXWingPublicKey });
     const stated = (grant: typeof storedGrant) => embed ? { ...grant, followsApprovalSettings: true as const } : grant;
-    let stored = { grant: storedGrant, binding: signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, ...expected,
-        recipientPublicKey: publicKey, proofPublicKey: encodeBase64(new Uint8Array(32).fill(9), 'base64url'), grant: stated(storedGrant), expiresAt: null,
+    let stored = { grant: storedGrant, binding: await signEmbedSessionRecipientBindingV2({ contentRoot, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)), payload: { v: 2, ...expected,
+        recipientPublicKey: publicKey, grant: stated(storedGrant), expiresAt: null,
         computers: [computer(laptop)] } }) };
     const writer = await Encryption.create(secret);
     const person = await createReadyPerson(serverIdentityId, 'person');
@@ -418,7 +418,7 @@ it.each([
     expect(await viewer.getSessionEncryption('shared-with-person')!.decryptRaw(metadata)).toMatchObject({ teamShareStatementV1: shareStatement });
     await waitForHomeGovernance(() => expect(updates).toEqual([{ tokenId, embedSessionRecipientBinding: stored.binding }]));
     const read = () => verifyEmbedSessionRecipientBindingV2({ binding: stored.binding, expected, contentRoot });
-    expect(read()).toMatchObject({ grant: stated(storedGrant), computers: [computer(added), computer(laptop)] });
+    expect(await read()).toMatchObject({ grant: stated(storedGrant), computers: [computer(added), computer(laptop)] });
     await flushHookEffects({ cycles: 20, turns: 5 });
     // Another Session on the same computer isn't handed out to a limited token, and unchanged computers write nothing.
     await syncRuntime.resumeSync('socket-reconnect');
@@ -428,7 +428,7 @@ it.each([
 
     const grant = { ...storedGrant, targets: { sessions: [], machines: ['laptop'] }, permissionModes: ['default' as const, 'plan' as const] };
     await expect(updateCurrentAccountApiToken({ tokenId, grant })).resolves.toMatchObject({ apiToken: { tokenId, grant } });
-    expect(read()).toMatchObject({ grant: stated(grant), computers: [computer(laptop)] });
+    expect(await read()).toMatchObject({ grant: stated(grant), computers: [computer(laptop)] });
 });
 
 it('renews the proof for a changed Embed scope, then runs the due pass without waiting for a reconnect', async () => {
@@ -445,8 +445,8 @@ it('renews the proof for a changed Embed scope, then runs the due pass without w
     const grant = buildGrant('selected-session');
     const publicKey = encodeBase64((await createApiTokenEmbedSessionRecipientV1(new Uint8Array(32).fill(86))).publicKey, 'base64url');
     const expected = { homeId: serverIdentityId, accountId: ACCOUNT_ID, tokenId };
-    let stored = { grant: storedGrant, binding: signEmbedSessionRecipientBindingV2({ contentRoot, payload: {
-        v: 2, ...expected, recipientPublicKey: publicKey, proofPublicKey: encodeBase64(new Uint8Array(32).fill(8), 'base64url'),
+    let stored = { grant: storedGrant, binding: await signEmbedSessionRecipientBindingV2({ contentRoot, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)), payload: {
+        v: 2, ...expected, recipientPublicKey: publicKey,
         grant: { ...storedGrant, followsApprovalSettings: true }, expiresAt: null, computers: [],
     } }) };
     const readToken = () => ({
@@ -486,7 +486,7 @@ it('renews the proof for a changed Embed scope, then runs the due pass without w
     await waitForHomeGovernance(() => expect(observed).toEqual(['due']));
 
     await expect(updateCurrentAccountApiToken({ tokenId, grant })).resolves.toMatchObject({ apiToken: { tokenId, grant } });
-    expect(verifyEmbedSessionRecipientBindingV2({ binding: stored.binding, expected, contentRoot }))
+    expect(await verifyEmbedSessionRecipientBindingV2({ binding: stored.binding, expected, contentRoot }))
         .toMatchObject({ grant: { ...grant, followsApprovalSettings: true } });
     await waitForHomeGovernance(() => expect(observed).toEqual(['due', 'refused', 'saved', 'due']));
 });

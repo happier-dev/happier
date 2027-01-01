@@ -3,6 +3,7 @@ import { ReviewCommentEventV1Schema, type ReviewCommentEventV1 } from '@happier-
 import { isAccountScopedBlobCiphertextForKind, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
+import { AccountEncryptionMigrationItemReadError } from '@/sync/ops/account/accountEncryptionMigrationItemReadError';
 
 export type ReviewCommentAccountEncryptionMigrationDirectiveInputV1 =
     | Readonly<{ action: 'assert_empty' }>
@@ -33,9 +34,13 @@ function requireTargetMaterial(
     return material;
 }
 
+function cannotOpen(reason: string): never {
+    throw new AccountEncryptionMigrationItemReadError({ kind: 'reviewComment' }, new Error(reason));
+}
+
 function requireRecord(value: unknown): Record<string, unknown> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        throw new Error('review_comment_migration_event_source_unreadable');
+        cannotOpen('review_comment_migration_event_source_unreadable');
     }
     return value as Record<string, unknown>;
 }
@@ -60,7 +65,7 @@ async function openLegacyEventDetails(params: Readonly<{
             ? await params.openLegacyCiphertext(sensitive.c)
             : null;
     if (raw === null) {
-        throw new Error('review_comment_migration_event_source_locked');
+        cannotOpen('review_comment_migration_event_source_locked');
     }
     const details = requireRecord(raw);
     const reconstructed = ReviewCommentEventV1Schema.parse({
@@ -114,6 +119,7 @@ async function openEventDetails(params: Readonly<{
         if (history) opened = open(history);
     }
     if (opened.status !== 'available') {
+        if (opened.reason !== 'encryption_material_unavailable') cannotOpen(opened.reason);
         throw new Error('review_comment_migration_event_source_locked');
     }
     return {
@@ -165,6 +171,7 @@ export async function buildReviewCommentAccountEncryptionMigrationDirective(
                 if (history) opened = await open(history);
             }
             if (opened.status !== 'available') {
+                if (opened.reason !== 'encryption_material_unavailable') cannotOpen(opened.reason);
                 throw new Error('review_comment_migration_source_locked');
             }
             const sensitive = splitReviewCommentV1(opened.comment).sensitive;

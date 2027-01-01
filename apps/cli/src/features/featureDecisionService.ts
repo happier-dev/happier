@@ -150,6 +150,48 @@ export function resolveCliFeatureDecision(params: {
   return resolveCliFeatureDecisionFromInputs(inputs, params.settings);
 }
 
+/** The single owner of the plugin UI feature ids used by the projection. */
+export const PLUGIN_UI_PROJECTION_FEATURE_IDS = {
+  hostedWeb: 'plugins.ui.hostedWeb',
+  reactNativeBundles: 'plugins.ui.reactNativeBundles',
+} as const satisfies Readonly<Record<'hostedWeb' | 'reactNativeBundles', FeatureId>>;
+
+/** The projection currentness key for the server-backed plugin UI tiers. */
+export function readPluginUiProjectionFeatureDecisionKey(params: Readonly<{
+  env?: ProcessEnvInput;
+  serverSnapshot?: CliServerFeaturesSnapshot;
+}>): string {
+  const hostedWeb = resolveCliFeatureDecision({
+    featureId: PLUGIN_UI_PROJECTION_FEATURE_IDS.hostedWeb,
+    env: params.env,
+    ...(params.serverSnapshot ? { serverSnapshot: params.serverSnapshot } : {}),
+  });
+  const reactNativeBundles = resolveCliFeatureDecision({
+    featureId: PLUGIN_UI_PROJECTION_FEATURE_IDS.reactNativeBundles,
+    env: params.env,
+    ...(params.serverSnapshot ? { serverSnapshot: params.serverSnapshot } : {}),
+  });
+  return `${hostedWeb.state}|${reactNativeBundles.state}`;
+}
+
+type PluginUiFeatureDecisionSubscribe = (
+  listener: (snapshot: CliServerFeaturesSnapshot | undefined) => void,
+) => () => void;
+
+/** Connects the snapshot owner to the existing plugin projection invalidation owner. */
+export function observePluginUiFeatureDecisions(
+  subscribe: PluginUiFeatureDecisionSubscribe,
+  invalidateProjection: () => void,
+): () => void {
+  let previous = readPluginUiProjectionFeatureDecisionKey({});
+  return subscribe(snapshot => {
+    const next = readPluginUiProjectionFeatureDecisionKey({ serverSnapshot: snapshot });
+    if (next === previous) return;
+    previous = next;
+    invalidateProjection();
+  });
+}
+
 export async function resolveCliFeatureDecisionForServer(params: {
   featureId: FeatureId;
   env?: ProcessEnvInput;

@@ -1,4 +1,7 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationRecipientFixture, machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationRecipientFixture, machineRowKeysFixture, machineMetadataKeysFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -105,12 +108,9 @@ import {
   deriveBoxPublicKeyFromSeed,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-  verifyExternalActionMachineRequestV1,
-  verifyExternalActionMachineRpcRequestV1,
   computeRunnerMachineContentKeyFingerprintV1,
   encodeBase64 as encodeProtocolBase64,
   sealRunnerMachineContentKeyVerifierFactV1,
-  signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -152,7 +152,6 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { HappierStorageSummaryV1Schema, MachineStorageCategoryListResultV1Schema, MachineStoragePileResultV1Schema, PileReviewV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MemoryStatusV1Schema } from '@happier-dev/protocol/memory/memoryStatus';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -313,7 +312,7 @@ describe('callMachineRpc', () => {
         items: review.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) };
       const selected = original.items.find(item => item.ref.path === chosenPath)!;
       const narrowed = { ...original, emptyAfter: false, items: [selected] };
-      const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+      const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
       const target = { kind: 'machine' as const, machineId: identity.machineId };
       const authorization = { v: 1 as const, token: 'home-cleanup-proof', installationRecipient: installationRecipientAnswerFixture(keys, identity.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
         authentication: { kind: 'account' as const, tokenEpoch: 1 }, accountEncryptionMode: 'plain' as const,
@@ -689,7 +688,7 @@ describe('callMachineRpc', () => {
         // The sign-in for the target check is sealed for the installation Home names.
         installationId: `${machineId}-installation`, accessClass: 'full',
         access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-        ...machineRowKeysFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)), `${machineId}-installation`) } } };
+        ...machineRowKeysFixture(installationKeyPairFixture(new Uint8Array(32).fill(3)), `${machineId}-installation`) } } };
     });
     const receiver = new RpcHandlerManager({ scopePrefix: 'machine-source', localMachineId: 'machine-source',
       encryptionMode: 'plain', authorizeRequest: async () => ({ ok: true }), logger: () => {} });
@@ -755,7 +754,7 @@ describe('callMachineRpc', () => {
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-consent', tokenEpoch: 4,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
-    const peerKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const peerKeys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     // The deciding terminal runs an unsigned switch itself, so the unsigned case asks for a change the daemon makes.
     const { actionId, actionArgs } = mode === 'unsigned'
       ? { actionId: 'providers.connections.endpoint.set' as const, actionArgs: { action: 'setEndpointOverride', connectionId: 'pc_consent',
@@ -805,8 +804,8 @@ describe('callMachineRpc', () => {
         active: true, kind: 'persistent', installationId: 'consent-installation', storageMode: 'plain',
         access: { custodian: { accountId: 'account-consent', displayName: 'Owner' },
           role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-        installationPublicKey: encodeBase64(mode === 'replaced'
-          ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)).publicKey : peerKeys.publicKey, 'base64'),
+        installationMlDsa65PublicKey: encodeBase64(mode === 'replaced'
+          ? installationKeyPairFixture(new Uint8Array(32).fill(24)).publicKey : peerKeys.publicKey, 'base64url'),
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null } } };
       throw new Error(`Unexpected consent HTTP read: ${url}`);
     });
@@ -828,7 +827,7 @@ describe('callMachineRpc', () => {
       resolveTarget: async () => target, isAccountCurrent: async () => true,
       listAccountApiTokens: async () => { throw new Error('Unexpected PAT lookup'); },
       externalActionMachinePublicKey: mode === 'replaced'
-        ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)).publicKey : peerKeys.publicKey,
+        ? installationKeyPairFixture(new Uint8Array(32).fill(24)).publicKey : peerKeys.publicKey,
       verifyExternalExecutionAuthorization: async () => true });
     socket.emit.mockImplementation(async (event, packet, ack) => {
       expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
@@ -872,7 +871,7 @@ describe('callMachineRpc', () => {
   });
 
   it('seals only the sign-in to the current installation on a Plain Machine', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const callerToken = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     const request = { kind: 'requester_session_bootstrap_v1',
       input: { executionTarget: { serverId: 'home', machineId: 'machine-session' },
@@ -926,7 +925,7 @@ describe('callMachineRpc', () => {
     { name: 'unknown', accessClass: 'future-class' },
     { name: 'malformed', accessClass: { class: 'full' } },
   ])('refuses $name requester custody class with the canonical cause on its own Machine', async ({ accessClass }) => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const callerToken = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     const request = { kind: 'requester_session_bootstrap_v1', input: {
       executionTarget: { serverId: 'home', machineId: 'machine-session' }, directory: { kind: 'path', path: '/workspace' },
@@ -951,7 +950,7 @@ describe('callMachineRpc', () => {
   });
 
   it('delivers an encrypted Account’s sealed schedule to another person’s Full Machine, and no other sign-in', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const machineId = 'shared-machine';
     const callerToken = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     axiosGet.mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
@@ -978,7 +977,7 @@ describe('callMachineRpc', () => {
   });
 
   it('delivers only the named installation’s sealed Workflow Trigger custody through the Machine Use method', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const machineId = 'trigger-machine';
     const installationId = 'installed-current';
     const bootstrap = { kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
@@ -1013,7 +1012,7 @@ describe('callMachineRpc', () => {
   });
 
   it.each(['prepare', 'preflight'] as const)('keeps existing-Session handoff %s custody confidential on the same installed-key Machine carrier', async phase => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const request = { kind: phase === 'prepare' ? 'requester_session_handoff_bootstrap_v1' : 'requester_session_handoff_preflight_bootstrap_v1', input: {
       ...(phase === 'prepare' ? {
       handoffId: 'handoff-bob', operationId: 'prepare-bob', sessionId: 'bob-existing-session',
@@ -1043,20 +1042,20 @@ describe('callMachineRpc', () => {
   });
 
   it.each(['same', 'another signing', 'another X-Wing', 'missing X-Wing'] as const)('sends an own encrypted Machine\'s handoff check only to its checked key (%s)', async named => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const { encryption } = accountDataKeyCredentials(3);
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption };
     const contentKey = new Uint8Array(32).fill(4);
-    const publicKey = named !== 'another signing' ? installation.publicKey : tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).publicKey;
+    const publicKey = named !== 'another signing' ? installation.publicKey : installationKeyPairFixture(new Uint8Array(32).fill(5)).publicKey;
     const codec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: contentKey });
     const machine = { id: 'machine-session', kind: 'persistent', storageMode: 'e2ee', seq: 1, active: true, activeAt: 1, createdAt: 1, updatedAt: 1,
       revokedAt: null, replacedByMachineId: null, accessClass: 'full', daemonState: null, daemonStateVersion: 0, metadataVersion: 1,
-      metadata: codec.encodeStored({ host: 'mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/home', homeDir: '/home', installationPublicKey: Buffer.from(publicKey).toString('base64url') }),
+      metadata: codec.encodeStored({ host: 'mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/home', homeDir: '/home', ...machineMetadataKeysFixture(Buffer.from(publicKey).toString('base64url')) }),
       installationId: 'installed-current', ...machineRowKeysFixture(installation, 'installed-current'),
       ...(named === 'another X-Wing' ? {
-        installationXWingPublicKey: machineRowKeysFixture(tweetnacl.sign.keyPair(), 'installed-current').installationXWingPublicKey,
+        installationXWingPublicKey: machineRowKeysFixture(installationKeyPairFixture(), 'installed-current').installationXWingPublicKey,
       } : {}),
-      ...(named === 'missing X-Wing' ? { installationXWingPublicKey: null, installationXWingKeySignature: null } : {}),
+      ...(named === 'missing X-Wing' ? { installationXWingPublicKey: null } : {}),
       dataEncryptionKey: publishedMachineDataEncryptionKey({ contentKey, recipientPublicKey: encryption.publicKey }),
       access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
     axiosGet.mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
@@ -1079,7 +1078,7 @@ describe('callMachineRpc', () => {
 
   it.each(['confirmed', 'unconfirmed', 'another Account key'] as const)('hands a sign-in to an own encrypted Machine only when the Account key confirmed its installation key (%s)', async proof => {
     const { sealMachineInstallationKeySelfBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const { encryption } = accountDataKeyCredentials(3);
     const contentRoot = new Uint8Array(32).fill(21);
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption: { ...encryption, contentRoot } };
@@ -1089,11 +1088,12 @@ describe('callMachineRpc', () => {
       revokedAt: null, replacedByMachineId: null, accessClass: 'full', daemonState: null, daemonStateVersion: 0, metadataVersion: 1,
       // The content names the published key in every case; only the binding decides.
       metadata: codec.encodeStored({ host: 'mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/home', homeDir: '/home',
-        installationPublicKey: Buffer.from(installation.publicKey).toString('base64url') }),
+        ...machineMetadataKeysFixture(Buffer.from(installation.publicKey).toString('base64url')) }),
       installationId: 'installed-current', ...machineRowKeysFixture(installation, 'installed-current'),
       dataEncryptionKey: publishedMachineDataEncryptionKey({ contentKey, recipientPublicKey: encryption.publicKey }),
       ...(proof === 'unconfirmed' ? {} : { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
-        target: { homeId: 'srv_own', accountId: 'bob', machineId: 'machine-session', installationId: 'installed-current', installationPublicKey: installation.publicKey },
+        target: { homeId: 'srv_own', accountId: 'bob', machineId: 'machine-session', installationId: 'installed-current', installationMlDsa65PublicKey: installation.publicKey,
+          installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey) },
         contentRoot: proof === 'confirmed' ? contentRoot : new Uint8Array(32).fill(22), randomBytes: tweetnacl.randomBytes }) }),
       access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_own' } } })));
@@ -1118,7 +1118,7 @@ describe('callMachineRpc', () => {
   it.each(['full', 'restricted', 'future-class'] as const)('preserves %s custody admission through the existing-state handoff Action result', async accessClass => {
     await withTempDir('handoff-custody-class-', async activeServerDir => {
       const sessionId = `c${'d'.repeat(24)}`;
-      const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+      const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
       const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption: null };
       axiosGet.mockImplementation(async url => {
         if (String(url).endsWith('/v1/machines')) return { status: 200, data: ['source', 'target'].map(id => ({
@@ -1241,9 +1241,12 @@ describe('callMachineRpc', () => {
   });
 
   // A shared Machine receives the requester's sign-in with no consent step (owner ruling 2026-11-23).
-  it.each(['human', 'human-deferred', 'nested-human', 'disabled', 'unbound-agent'] as const)('preserves public CLI requester spawn authority for %s', async (callerKind) => {
+  it.each(['human', 'human-deferred', 'nested-human', 'nested-human-additive', 'nested-human-restricted', 'disabled', 'unbound-agent'] as const)(
+    'preserves public CLI requester spawn authority for %s', async (callerKind) => {
+    const nested = callerKind.startsWith('nested-human');
+    const extraInviteField = callerKind === 'nested-human-additive' || callerKind === 'nested-human-restricted';
     const effects: string[] = [];
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 7,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const input = { executionTarget: { serverId: 'home', machineId: 'machine-session' },
@@ -1255,10 +1258,11 @@ describe('callMachineRpc', () => {
     };
     const nestedInput = { discussionId: 'discussion', participant: { kind: 'model', participantSlotId: input.creationKey,
       launch: { executionTarget: input.executionTarget, directory: input.directory, agentTarget: input.agentTarget } } } as const;
-    const expectedSpawnInput = callerKind === 'nested-human'
+    const expectedSpawnInput = nested
       ? { ...input, discussionParticipant: { discussionId: 'discussion', participantSlotId: input.creationKey }, initialTriggers: [] }
       : input;
     axiosRequest.mockImplementation(async (request: { url: string; method: string }) => {
+      if (request.url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (request.url.endsWith('/v1/home/governance/get')) return { status: 200, data: { homeDefaults: null } };
       if (request.url.endsWith('/v1/discussions/discussion') && request.method === 'GET') return { status: 200, data: { discussion: {
         id: 'discussion', ownerAccountId: 'bob', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true,
@@ -1270,9 +1274,11 @@ describe('callMachineRpc', () => {
           sendToSession: true, manageAccess: true, leave: false },
       } } };
       if (request.url.endsWith('/participants/invite') && request.method === 'POST') return { status: 200, data: {
-        discussionId: 'discussion', ownerAccountId: 'bob', access: 'owner', grants: [], changed: true,
+        discussionId: 'discussion', ownerAccountId: 'bob', grants: [], changed: true,
+        access: callerKind === 'nested-human-restricted' ? 'future_restricted' : 'owner',
         modelParticipant: { participant: { kind: 'model', participantSlotId: input.creationKey }, launch: nestedInput.participant.launch,
-          sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 },
+          sessionId: null, answerPolicy: 'when_addressed', createdAt: 1,
+          ...(extraInviteField ? { displayLabel: 'Reviewer' } : {}) },
       } };
       throw new Error(`Unexpected Discussion HTTP request ${request.method} ${request.url}`);
     });
@@ -1316,10 +1322,12 @@ describe('callMachineRpc', () => {
       if (callerKind === 'human-deferred') return { status: 200, data: { v: 1, actionId: 'session.spawn_new',
         requestId: request.envelope.requestId, execution: { ok: true, result: {
           kind: 'approval_request_created', artifactId: 'deferred-spawn-approval', actionId: 'session.spawn_new',
+          previewAvailable: true,
         } } } };
       return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId,
         execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'bob-session',
-          executionTarget: input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } } } };
+          executionTarget: input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] },
+          initialInput: { status: 'notRequested', displayLabel: 'No first message' } } } } };
     });
     socket.emit.mockImplementation(() => { throw new Error('Raw shared Machine spawn is forbidden'); });
     const executor = createCliActionExecutorFromCredentials({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
@@ -1332,16 +1340,24 @@ describe('callMachineRpc', () => {
         approvalWaivedSurfaces: { 'session.spawn_new': ['cli'], 'discussion.invite': ['cli'] },
       }) },
     });
-    const result = await executor.execute(callerKind === 'nested-human' ? 'discussion.invite' : 'session.spawn_new',
-      callerKind === 'nested-human' ? nestedInput : input, callerKind !== 'unbound-agent'
+    const result = await executor.execute(nested ? 'discussion.invite' : 'session.spawn_new',
+      nested ? nestedInput : input, callerKind !== 'unbound-agent'
       ? { surface: 'cli', authority: 'present_user', ...(callerKind === 'human' ? { sessionCreationDefaults } : {}) } : { surface: 'agent', causalPermissionAuthority: null,
         actionCaller: { kind: 'host' } });
-    if (callerKind === 'human' || callerKind === 'human-deferred' || callerKind === 'nested-human') {
+    if (callerKind === 'nested-human-restricted') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+      expect(effects).toEqual([]);
+      expect(socket.emit).not.toHaveBeenCalled();
+    } else if (callerKind === 'human' || callerKind === 'human-deferred' || nested) {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: callerKind === 'human-deferred'
         ? { kind: 'approval_request_created', artifactId: 'deferred-spawn-approval', actionId: 'session.spawn_new' }
         : callerKind === 'human'
         ? { type: 'success', disposition: 'created', sessionId: 'bob-session' }
         : { modelParticipant: { sessionId: 'bob-session' }, sessionStart: { type: 'success', disposition: 'created', sessionId: 'bob-session' } } });
+      if (nested && result.ok) {
+        expect(result.result).not.toHaveProperty('modelParticipant.displayLabel');
+        expect(result.result).not.toHaveProperty('sessionStart.initialInput.displayLabel');
+      }
       expect(socket.emit).not.toHaveBeenCalled();
       expect(effects).toEqual(['action']);
     } else if (callerKind === 'disabled') {
@@ -1378,7 +1394,7 @@ describe('callMachineRpc', () => {
   });
 
   it('keeps original Session Project authority through the actual CLI Project Open port and exact socket RPC', async () => {
-    const source = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27));
+    const source = installationKeyPairFixture(new Uint8Array(32).fill(27));
     const target = { kind: 'machine' as const, machineId: 'machine-target' };
     const origin = { v: 1 as const, requestId: 'project-root', sourceTurnId: 'turn',
       caller: { kind: 'session' as const, sessionId: 'bob-session', starterDepth: 1, turnDepth: 2 },
@@ -1409,7 +1425,7 @@ describe('callMachineRpc', () => {
   });
 
   it.each(['requester', 'holder'])('delivers reviewed rollout recovery with requester custody to the %s installation', async custodianAccountId => {
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(38));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(38));
     const serverUrl = 'https://rollout.example.test';
     const serverId = 'srv_rollout';
     const accountId = 'requester';
@@ -1439,7 +1455,7 @@ describe('callMachineRpc', () => {
     axiosGet.mockImplementation(async (url: string) => {
       if (url === `${serverUrl}/v1/account/encryption/currentness`) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       expect(url).toBe(`${serverUrl}/v1/machines/${machineId}`);
-      return { data: { machine: { id: machineId, installationId, ...installationKeysAnswerFixture(keys, installationId), installationPublicKey: encodeBase64(keys.publicKey),
+      return { data: { machine: { id: machineId, installationId, ...installationKeysAnswerFixture(keys, installationId), installationPublicKey: encodeBase64(keys.ed25519PublicKey),
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         access: { custodian: { accountId: custodianAccountId, displayName: '' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
     });
@@ -1477,8 +1493,8 @@ describe('callMachineRpc', () => {
     // Every Session Action without a transport of its own goes out wrapped with its target.
     { actionId: 'execution.run.list', method: SESSION_RPC_METHODS.EXECUTION_RUN_LIST, wrapped: true },
   ] as const)('sends the requester sign-in with their Agent\'s $actionId to a Machine with Full access and keeps it back from a Restricted one', async ({ actionId, method, wrapped }) => {
-    const source = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+    const source = installationKeyPairFixture(new Uint8Array(32).fill(41));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(42));
     const serverUrl = 'https://agent-session.example.test';
     const serverIdentityId = 'srv_agent_session';
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 0 })).toString('base64url')}.sig`, encryption: null };
@@ -1503,7 +1519,7 @@ describe('callMachineRpc', () => {
       expect(url).toBe(`${serverUrl}/v1/machines/${machineId}`);
       // Home answers how this Machine starts Sessions only when the sender asks for the access class.
       const asked = options?.headers?.[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1';
-      return { data: { machine: { id: machineId, installationId, ...installationKeysAnswerFixture(receiver, installationId), installationPublicKey: encodeBase64(receiver.publicKey),
+      return { data: { machine: { id: machineId, installationId, ...installationKeysAnswerFixture(receiver, installationId), installationPublicKey: encodeBase64(receiver.ed25519PublicKey),
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, ...(asked ? { accessClass } : {}),
         access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
           ...(asked && sessionStart ? { sessionStart } : {}) } } } };
@@ -1543,8 +1559,8 @@ describe('callMachineRpc', () => {
   });
 
   it('signs a managed selected-controller RPC with the originating installation key and the destination installation tuple', async () => {
-    const source = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27));
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(28));
+    const source = installationKeyPairFixture(new Uint8Array(32).fill(27));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(28));
     const target = { kind: 'machine' as const, machineId: 'machine-target' };
     const actionId = 'machines.provisioners.check';
     const origin = { v: 1 as const, requestId: 'managed-root', sourceTurnId: 'turn',
@@ -1590,8 +1606,8 @@ describe('callMachineRpc', () => {
 
   it('signs an Agent Session spawn on another Machine with the Session source key and the destination installation tuple', async () => {
     // REPLAY-135-CELL 1d: the source signed with its own installation tuple and Home refused machine_signature.
-    const source = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(30));
+    const source = installationKeyPairFixture(new Uint8Array(32).fill(29));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(30));
     const target = { kind: 'machine' as const, machineId: 'machine-target' };
     const actionId = 'session.spawn_new';
     const origin = { v: 1 as const, requestId: 'spawn-root', sourceTurnId: 'turn',
@@ -1630,7 +1646,7 @@ describe('callMachineRpc', () => {
   });
 
   it('carries after-idle guest read and reversible drain through the original signed controller authority', async () => {
-    const controllerKeys = tweetnacl.sign.keyPair();
+    const controllerKeys = installationKeyPairFixture();
     const controller = { machineId: 'controller', installationId: 'controller-installation' };
     const machine = ManagedMachinePublicFullV1Schema.parse({ id: 'managed', homeId: 'srv_home', custodianAccountId: 'owner', controller,
       launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
@@ -1676,8 +1692,8 @@ describe('callMachineRpc', () => {
   });
 
   it('retains the captured source signer for PAT handoff children without borrowing the target key', async () => {
-    const source = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(30));
+    const source = installationKeyPairFixture(new Uint8Array(32).fill(29));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(30));
     const target = { kind: 'machine' as const, machineId: 'machine-target' };
     const authorization = { v: 1 as const, token: 'home-pat-handoff-child', installationRecipient: installationRecipientAnswerFixture(receiver, 'target-installation'), binding: { accountId: 'bob', principalId: 'bob',
       credentialId: '11111111-1111-4111-8111-111111111111', grant: API_TOKEN_FULL_GRANT_V1, serverIdentityId: 'srv_home',
@@ -1714,7 +1730,7 @@ describe('callMachineRpc', () => {
     'session.board.item.upsert',
     'follow.set',
   ] as const)('carries a fresh exact-request Machine signature for external %s socket RPC', async (effectActionId) => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'session-one' };
     const authorization = {
       v: 1 as const,
@@ -2101,7 +2117,7 @@ describe('callMachineRpc', () => {
     it('requires the creator-signed exact Runner Machine tuple before emitting private RPC', async () => {
       const credentials = legacyCredentials(31);
       const scopedMachineKey = new Uint8Array(32).fill(37);
-      const signing = tweetnacl.sign.keyPair.fromSeed(credentials.encryption.secret);
+      const signing = runnerActivationKeyFixture(credentials.encryption.secret);
       const bindingPayload = {
         v: 1 as const,
         purpose: 'happier.ephemeral-runner.machine-content-key' as const,
@@ -2191,7 +2207,7 @@ describe('callMachineRpc', () => {
     it('does not accept a Home-supplied Runner signer for DataKey credentials', async () => {
       const credentials = accountDataKeyCredentials(31);
       const scopedMachineKey = new Uint8Array(32).fill(37);
-      const untrustedSigning = tweetnacl.sign.keyPair();
+      const untrustedSigning = runnerActivationKeyFixture();
       const bindingPayload = {
         v: 1 as const,
         purpose: 'happier.ephemeral-runner.machine-content-key' as const,

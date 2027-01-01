@@ -234,6 +234,22 @@ describe('renderReportSnapshotHtml', () => {
         expect(svg).toContain('sans-serif');
     });
 
+    it('uses the saved category label in the digest and PDF', async () => {
+        const root = { kind: 'chart', label: 'Referrers', style: 'bar', rows: [],
+            data: { kind: 'value', value: [
+                { source: '__direct__', count: 10, categoryLabel: { key: 'plugins.analyticsViews.category.direct', fallback: 'Direct' } },
+                { source: 'example.com', count: 7 },
+            ] },
+            x: { path: ['source'], type: 'string' }, y: { path: ['count'], type: 'number' } };
+        const { markup } = await renderDocument(root);
+        const { pages } = await renderPdf([root]);
+        for (const rendered of [markup, pages.map(page => page.text).join(' ')]) {
+            expect(rendered).toContain('Direct: 10');
+            expect(rendered).toContain('example.com: 7');
+            expect(rendered).not.toContain('__direct__');
+        }
+    });
+
     it('renders one frozen board snapshot as portable HTML with a CID chart PNG', async () => {
         const rendered = await renderReportSnapshotHtml(ReportSnapshotV1Schema.parse(snapshot));
 

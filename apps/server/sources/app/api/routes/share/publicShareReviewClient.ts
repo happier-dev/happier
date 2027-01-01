@@ -9,7 +9,7 @@ import {
     formatExpressionFallbackV1, messageReactionKey, readDiscussionMessageExpressionV1, readRegistryPublishedAssetMemberAddressV1,
     RegistryAssetMediaTypeV1Schema, HAPPIER_COMMUNITY_SOURCE_ID,
     buildDiscussionPublicReviewDisplayV1, readDiscussionPublicReviewPinsV1,
-    type DiscussionPublicReviewPinV1, type MessageReactionV1, type PublicShareReviewOpenV1,
+    type DiscussionPublicReviewPinV1, type MessageReactionV1, type PublicShareReviewCommentInputV1, type PublicShareReviewOpenV1,
 } from '@happier-dev/protocol/sharing/public-viewer';
 
 export const PUBLIC_SHARE_GUEST_SECRET_HEADER = 'x-public-share-guest-secret';
@@ -72,7 +72,7 @@ export type PublicShareGuestComment = Readonly<{
     opened: Readonly<{ name: string; text: string; pins: readonly PublicShareReviewPin[]; parts?: readonly GuestCommentPart[] }> | null;
     reactions: readonly PublicShareGuestCommentReaction[];
 }>;
-export type PublicShareReviewFailure = 'comment_missing' | 'comments_disabled' | 'rate_limited' | 'unavailable' | 'network_error' | 'invalid';
+export type PublicShareReviewFailure = 'consent_required' | 'comment_missing' | 'comments_disabled' | 'rate_limited' | 'unavailable' | 'network_error' | 'invalid';
 export type PublicShareReviewResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; failure: PublicShareReviewFailure }>;
 export type PublicShareReviewPage = Readonly<{
     review: PublicShareReviewOpenV1; comments: readonly PublicShareGuestComment[]; nextBeforeSeq: number | null;
@@ -92,12 +92,17 @@ export type PublicShareReviewClient = Readonly<{
     react(commentId: string, change: PublicShareGuestReactionChange): Promise<PublicShareReviewResult<readonly PublicShareGuestCommentReaction[]>>;
 }>;
 
+type PreparedPost = Readonly<{ key: string; body: Promise<PublicShareReviewCommentInputV1 | null> }>;
+type AdmittedPublicShareReviewClient = PublicShareReviewClient & Readonly<{
+    afterConsent: (review: PublicShareReviewOpenV1, encrypted: boolean) => AdmittedPublicShareReviewClient;
+}>;
+
 /** The guest's comment requests on one admitted link: the same credential-free fetch as the content read, plus the guest secret. */
 export function createPublicShareReviewClient(input: Readonly<{
     origin: string; homeCommunitySourceId?: string; buildCatalogServiceUrl?: string;
     lookupId: string; guestSecret: string; fragmentSecret: string; consent: boolean; encrypted: boolean;
     review: PublicShareReviewOpenV1; fetch: typeof fetch; randomBytes: (length: number) => Uint8Array;
-}>): PublicShareReviewClient {
+}>, preparedPosts = new Map<string | undefined, PreparedPost>()): AdmittedPublicShareReviewClient {
     let review = input.review;
     let guestActorId: string | null = null;
     const key = review.sealedDiscussionKey
@@ -123,6 +128,9 @@ export function createPublicShareReviewClient(input: Readonly<{
         try { raw = await response.json(); } catch { /* An empty or broken body is judged by its status below. */ }
         if (response.ok) return { ok: true as const, raw };
         const code = raw !== null && typeof raw === 'object' && 'error' in raw ? (raw as { error: unknown }).error : null;
+        if (response.status === 403 && code === 'consent_required') {
+            return { ok: false as const, failure: 'consent_required' as const };
+        }
         if (code === 'discussion_not_found' || code === 'discussion_invalid_reply_target') {
             return { ok: false as const, failure: 'comment_missing' as const };
         }
@@ -260,37 +268,37 @@ export function createPublicShareReviewClient(input: Readonly<{
         };
     }
 
-    async function content(text: string, name: string, pins: readonly PublicShareReviewPin[]) {
-        const message = { v: 1, parts: [{ t: 'text', text: text.normalize('NFC') }],
+    function messageFor(text: string, name: string, pins: readonly PublicShareReviewPin[]) {
+        return { v: 1 as const, parts: [{ t: 'text' as const, text: text.normalize('NFC') }],
             publicReview: buildDiscussionPublicReviewDisplayV1(name, pins) };
+    }
+
+    async function content(message: ReturnType<typeof messageFor>) {
         return key ? { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0(message, key)) }
             : { t: 'plain' as const, v: message };
     }
 
-    async function email(value: string | undefined) {
-        const address = value?.trim();
+    async function email(address: string | undefined) {
         if (!address || review.email.mode === 'hidden') return undefined;
         if (review.email.mode === 'plain') return { t: 'plain' as const, v: address };
         return await sealPublicShareReviewEmailV1(address, review.email, input.randomBytes);
     }
 
-    async function preparePost(draft: PublicShareCommentDraft, pins: readonly PublicShareReviewPin[]) {
-        const sealedEmail = draft.replyTo ? undefined : await email(draft.email).catch(() => null);
+    async function preparePost(message: ReturnType<typeof messageFor>, replyTo: string | undefined, address: string | undefined) {
+        const sealedEmail = replyTo ? undefined : await email(address).catch(() => null);
         if (sealedEmail === null) return null;
         return {
             localId: globalThis.crypto.randomUUID(),
-            content: await content(draft.text, draft.name, pins),
-            ...(draft.replyTo ? { replyTo: draft.replyTo } : {}),
+            content: await content(message),
+            ...(replyTo ? { replyTo } : {}),
             ...(sealedEmail ? { email: sealedEmail } : {}),
         };
     }
 
-    // A new comment and each reply keep their exact ID and envelope until Home confirms the write or the guest abandons it.
-    type PreparedPost = Readonly<{ key: string; body: ReturnType<typeof preparePost> }>;
-    const preparedPosts = new Map<string | undefined, PreparedPost>();
-
     return {
         readable,
+        // A new comment and each reply keep their exact ID and envelope until Home confirms the write or the guest abandons it.
+        afterConsent: (review, encrypted) => createPublicShareReviewClient({ ...input, consent: true, review, encrypted }, preparedPosts),
         get canAddReaction() { return guestActorId !== null; },
         async list(beforeSeq) {
             const response = await request('GET', base, beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) });
@@ -306,9 +314,11 @@ export function createPublicShareReviewClient(input: Readonly<{
         async post(draft) {
             if (!readable) return { ok: false, failure: 'invalid' };
             const pins = draft.replyTo ? [] : draft.pins ?? [];
-            const draftKey = JSON.stringify([draft.name, draft.text, draft.replyTo, pins, draft.email?.trim()]);
+            const message = messageFor(draft.text.trim(), draft.name.trim(), pins);
+            const address = draft.email?.trim() || undefined;
+            const draftKey = JSON.stringify([message, draft.replyTo, address]);
             const previous = preparedPosts.get(draft.replyTo);
-            const prepared = previous?.key === draftKey ? previous : { key: draftKey, body: preparePost(draft, pins) };
+            const prepared = previous?.key === draftKey ? previous : { key: draftKey, body: preparePost(message, draft.replyTo, address) };
             preparedPosts.set(draft.replyTo, prepared);
             let releasePrepared = true;
             try {
@@ -331,7 +341,7 @@ export function createPublicShareReviewClient(input: Readonly<{
             if (!readable || !comment.opened) return { ok: false, failure: 'invalid' };
             const text = draftText.normalize('NFC');
             const response = await request('PATCH', `${base}/${encodeURIComponent(comment.id)}`, {},
-                { content: await content(text, comment.opened.name, comment.opened.pins) });
+                { content: await content(messageFor(text, comment.opened.name, comment.opened.pins)) });
             if (!response.ok) return response;
             if (!PublicShareReviewMutationResultV1Schema.safeParse(response.raw).success) return { ok: false, failure: 'invalid' };
             return { ok: true, value: { ...comment, opened: { name: comment.opened.name, pins: comment.opened.pins, text } } };

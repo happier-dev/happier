@@ -275,8 +275,8 @@ describe('shared CI status presentation', () => {
         outcome: null,
         nativeLabel: 'waiting',
         outcomeBucket: 'pending',
-      }).kind,
-    ).toBe('waiting');
+      }),
+    ).toMatchObject({ kind: 'waiting', word: 'Waiting' });
   });
 });
 
@@ -286,6 +286,13 @@ describe('rate-limit read recovery', () => {
       about={{ forgeName: 'GitHub', subject: 'runs' }}
       state={{ kind: 'failure', failure: { class: 'transient', code: 'ci_execution_unavailable' }, stale: false, recovery: 'none' }} />);
     await fixture.getByText('This project’s Machine can’t run GitHub Actions right now. Nothing on GitHub was changed.');
+    expect(await fixture.queryByText('GitHub didn’t answer. Nothing on GitHub was changed.')).toBeUndefined();
+  });
+
+  it('does not blame GitHub when the answer was lost between the computer and the App', async () => {
+    const fixture = await mount(<ForgeCiStateNotice presentation="surface" about={{ forgeName: 'GitHub', subject: 'runs' }}
+      state={{ kind: 'failure', failure: { class: 'transient', code: 'plugin_ui_action_read_failed' }, stale: false, recovery: 'none' }} />);
+    await fixture.getByText('The connection was lost before the answer arrived. Nothing on GitHub was changed.');
     expect(await fixture.queryByText('GitHub didn’t answer. Nothing on GitHub was changed.')).toBeUndefined();
   });
 
@@ -709,14 +716,22 @@ describe('ForgeCiRunDetailView', () => {
 });
 
 describe('live durations', () => {
-  it('opens output GitHub cannot pin to one step under the failed step it may belong to, keeping its uncertainty', async () => {
+  it.each([
     // The captured job (four steps in one whole second) and its real log: every line fits all four steps.
+    { name: 'opens output GitHub cannot pin to one step under the failed step it may belong to, keeping its uncertainty', straddling: false },
+    // The failed step runs on into the next second, so one group starts in the shared second and ends in that step's own.
+    { name: 'shows a group that reaches from shared output into the failed step in both places', straddling: true },
+  ])('$name', async ({ straddling }) => {
     const captured = ForgeCiJobV1Schema.parse(JSON.parse(readFileSync('src/runtime/logs/github-failed-job.fixture.json', 'utf8')));
     // GitHub's step times are whole seconds; the native mapper declares that, as the live job carries it.
     const job = captured.steps.kind === 'available'
-      ? { ...captured, steps: { ...captured.steps, values: captured.steps.values.map((step) => ({ ...step, timestampPrecision: 'second' as const })) } }
+      ? { ...captured, steps: { ...captured.steps, values: captured.steps.values.map((step) => ({ ...step, timestampPrecision: 'second' as const,
+        ...(straddling && step.id === '2' ? { completedAtMs: step.completedAtMs! + 1000 } : {}) })) } }
       : captured;
-    const text = readFileSync('../plugins/scm-github/src/ui/forge/actions/ActionsPage.failed-job.fixture.txt', 'utf8');
+    const text = straddling
+      ? ['19.9000000Z ##[group]Run the tests', '19.9500000Z npm test', '20.1000000Z 1 failed', '20.2000000Z ##[endgroup]', '20.3000000Z ##[error]Process completed with exit code 1.']
+        .map((line) => `2026-10-24T19:38:${line}`).join('\n')
+      : readFileSync('../plugins/scm-github/src/ui/forge/actions/ActionsPage.failed-job.fixture.txt', 'utf8');
     const native = createForgeCiConformanceVectorsV1().github;
     const run = { ...native.run, ref: job.ref.selection.kind === 'attempt' ? job.ref.selection.attempt.run : native.run.ref } as ForgeCiRunV1;
     const actionRefs = Object.fromEntries(Object.keys(ForgeCiActionInputSchemasV1).map((key) => [key, { pluginId: 'fixture.forge', localId: key }])) as Record<ForgeCiOperationIdV1, PluginContributionRef>;
@@ -745,10 +760,11 @@ describe('live durations', () => {
       const failed = names.indexOf('forge-qa matrix test');
       expect(failed, JSON.stringify(names)).toBeGreaterThanOrEqual(0);
       // It sits right under the failed step and still says it is shared, never relabelled as that step's output.
-      const shared = buttons[failed + 1];
+      const shared = straddling ? buttons.find((target) => target.name?.startsWith('Output between')) : buttons[failed + 1];
       expect(shared?.name, JSON.stringify(names)).toBe('Output between Set up job and Complete job');
       // It opens with the log, so the failure's lines are there to read without hunting for them.
       expect(shared?.state?.expanded).toBe(true);
+      if (straddling) expect(names.filter((name) => name === 'Run the tests'), JSON.stringify(names)).toHaveLength(2);
     } finally {
       await act(async () => { view.dispose(); reads.retire(); });
     }

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ExecutionRunGetResponseSchema, type ExecutionRunGetResponse, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, type ExecutionRunGetResponse, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewArtifactV1, ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
 import { describeReviewFollowUpFailure, resolveReviewFollowUpAvailability, reviewFollowUpMachineUnavailable } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
@@ -147,7 +147,7 @@ export function useReviewQuestionRuns(params: Readonly<{
                         const response = await callWorkflowAction({ actionId: 'execution.run.get',
                             input: { sessionId: reference.sessionId ?? null, runId: reference.runId, includeStructured, includeLatestToolResult: false },
                             context: reference.machineId ? { executionRunTargetMachineId: reference.machineId } : {}, accountLifetime: lifetime,
-                            signal: controller.signal, parseResult: value => ExecutionRunGetResponseSchema.parse(value) });
+                            signal: controller.signal, parseResult: value => ExecutionRunGetResponseAnswerSchema.parse(value) });
                         const payload = response.reviewFindings;
                         const normalized = payload ? normalizeReviewFindingsMessagePayload(payload) : null;
                         const member: ReviewRunMember | null = normalized ? {

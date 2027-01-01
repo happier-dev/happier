@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ScmStatusSnapshotRequestSchema, ScmWorkingEntrySchema, ScmWorkspaceWatchRequestSchema, type ScmWorkspaceWatchResponse } from '@happier-dev/protocol/scm';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { renderScreen, flushHookEffects, standardCleanup } from '@/dev/testkit';
@@ -30,6 +31,7 @@ let workspaceSnapshot: ScmWorkingSnapshot;
 let workspaceCommitSelectionPatches: ScmCommitSelectionPatch[];
 let activeFilePath: string;
 let fileText: string;
+let fileReadError: RpcError | null;
 let fileDiff: string | null;
 let fileSize: number;
 let stageFails: boolean;
@@ -72,6 +74,7 @@ async function renderFileScreen(element: React.ReactElement) {
 beforeEach(async () => {
     standardCleanup();
     activeFilePath = 'src/a.txt'; fileText = 'hello'; fileDiff = null; fileSize = 5; stageFails = false; nextDiff = null;
+    fileReadError = null;
     workspaceCommitSelectionPatches = [];
     outsideWrites = null;
     workspaceSnapshot = fileViewSnapshot({ rootPath: '/repo', capabilities: {
@@ -93,7 +96,10 @@ beforeEach(async () => {
             const sinceRevision = watch.sinceRevision;
             return new Promise<ScmWorkspaceWatchResponse>(reply => { network.waiting = { sinceRevision, reply }; });
         }
-        if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE) return { success: true, content: Buffer.from(fileText).toString('base64') };
+        if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE) {
+            if (fileReadError) throw fileReadError;
+            return { success: true, content: Buffer.from(fileText).toString('base64') };
+        }
         if (request.method === RPC_METHODS.STAT_FILE) return { success: true, exists: true, kind: 'file', sizeBytes: fileSize };
         if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
             if (!outsideWrites) return { success: true, snapshot: workspaceSnapshot };
@@ -125,6 +131,20 @@ afterEach(async () => {
 });
 
 describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
+    it('names the unreachable Home in the file preview warning above captured Changes', async () => {
+        fileReadError = new RpcError('server_unreachable', 'server_unreachable');
+        const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
+        const screen = await renderFileScreen(
+            <WorkspaceFileDetailsView scopeId="session:preview-offline" scope={fixture.scope}
+                filePath={activeFilePath} sessionIdForAugmentation="s1" initialView={{ view: 'changes' }} />,
+        );
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('file-preview-unavailable-banner')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.unreachableThisHome');
+        });
+        expect(screen.getTextContent()).not.toContain('server_unreachable');
+    });
+
     it('states that file details are unavailable when the machine scope is missing', async () => {
         const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
         const screen = await renderFileScreen(
@@ -593,8 +613,9 @@ describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
         const { useWorkspaceScmSnapshot } = await import('@/sync/store/scmHooks');
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+        let activityAt = machine.activeAt;
         const publishMachine = async (active: boolean) => {
-            const row = { ...machine, active, daemonStateVersion: active ? 2 : 1,
+            const row = { ...machine, active, activeAt: ++activityAt, daemonStateVersion: active ? 2 : 1,
                 daemonState: active ? { status: 'running' as const, runtimeId: 'replacement-daemon' } : null };
             await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId: 'alice' }, [row]);
         };

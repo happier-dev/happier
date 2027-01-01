@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -190,7 +191,10 @@ await withJsonOwnerFileLock({
   }
 });
 `;
-    const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', source], {
+    const sourceRuntimePreloadPath = fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
+    const child = spawn(process.execPath, [
+      '--conditions=happier-source', '--import', sourceRuntimePreloadPath, '--input-type=module', '-e', source,
+    ], {
       env: {
         ...process.env,
         HAPPIER_TEST_LOCK_PATH: lockPath,

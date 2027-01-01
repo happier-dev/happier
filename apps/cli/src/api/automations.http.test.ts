@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { deleteAutomationDefinition, listAutomationDefinitions, reconcileAutomationDefinition, runAutomationNowReceipt } from './automations';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
@@ -368,7 +369,7 @@ describe('Automation HTTP transport', () => {
     });
     const address = await server.listen({ host: '127.0.0.1', port: 0 });
     try {
-      const press = { checkTriggerId: 'schedule' };
+      const press = { checkTriggerId: AutomationTriggerIdSchema.parse('schedule') };
       await expect(runWithServerHttpBaseUrl(address, () =>
         runAutomationNowReceipt({ token: 'test-token', automationId: 'saved-check', ...press })))
         .rejects.toMatchObject({ response: { status: 400 }, code: 'workflow_http_error', details: { status: 400 } });

@@ -107,6 +107,21 @@ describe('resolveVoiceDictationReadiness', () => {
     daemonPcmCapture: 'available',
   });
 
+  it('names the model and the language it cannot recognise', async () => {
+    const readiness = resolveVoiceDictationReadiness({
+      connectedPurposes: { v: 1, bindings: [] }, registry, platform: 'web', executionMachineId: 'machine-1',
+      localAvailability: { ...daemonReadyAvailability, daemon: { ...daemonReadyAvailability.daemon!, modelState: 'language_unavailable' } },
+      settings: { voice: { dictation: { sttBinding: 'explicit', language: 'ar', stt: {
+        provider: 'local_neural', localNeural: { execution: 'daemon', assetId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8' },
+      } } } },
+    });
+    expect(readiness).toMatchObject({ code: 'language_unavailable', recoveryAction: 'switch_provider' });
+    const { resolveVoiceProviderReadinessPresentation, translateVoiceReadiness } =
+      await import('@/voice/settings/panels/voiceProviderReadinessPresentation');
+    expect(resolveVoiceProviderReadinessPresentation(readiness, translateVoiceReadiness).summary)
+      .toMatch(/^Parakeet v3 doesn’t recognise Arabic\b.* Choose another language or another service\.$/);
+  });
+
   it('consumes the normalized Dictation snapshot without another root Voice parse', () => {
     const parse = vi.spyOn(voiceSettings, 'voiceSettingsParse');
     try {

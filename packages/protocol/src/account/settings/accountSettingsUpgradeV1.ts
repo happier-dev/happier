@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ProfileReferenceGuardRevisionV1Schema, ProfileRowMutationV1Schema } from '../../profiles/profileRecordSchemaV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -40,6 +41,6 @@ export const AccountSettingsUpgradeInputV1Schema = lazyZodSchema(() => z.strictO
 })));
 export type AccountSettingsUpgradeInputV1 = z.infer<typeof AccountSettingsUpgradeInputV1Schema>;
 
-export const AccountSettingsUpgradeOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const AccountSettingsUpgradeOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   settingsVersion: z.number().check(z.int(), z.nonnegative()),
-}));
+})));

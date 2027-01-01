@@ -1,12 +1,13 @@
+import { runnerActivationKeyFixture } from './runnerActivationKey.testkit.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
+import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../crypto/base64.js';
 import { parseHappierRunnerActivationFileV1 } from './activationFile.js';
 
 describe('Happier Runner activation file', () => {
   it('parses the exact adjacent-file contract without accepting runtime secrets or mismatched creator recipient', () => {
-    const secretKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).secretKey;
+    const { secretKey } = runnerActivationKeyFixture(new Uint8Array(32).fill(8));
     const file = {
       v: 1,
       home: {
@@ -37,7 +38,7 @@ describe('Happier Runner activation file', () => {
       { ...file, activation: { ...file.activation, prompt: 'not-a-package-field' } },
       { ...file, activation: { ...file.activation, authoringCommitment: encodeBase64(new Uint8Array(31), 'base64url') } },
       { ...file, activation: { ...file.activation, signingPrivateKeyBase64Url: `${file.activation.signingPrivateKeyBase64Url}=` } },
-      { ...file, activation: { ...file.activation, signingPrivateKeyBase64Url: encodeBase64(new Uint8Array(64), 'base64url') } },
+      { ...file, activation: { ...file.activation, signingPrivateKeyBase64Url: encodeBase64(tweetnacl.sign.keyPair.fromSeed(secretKey).secretKey, 'base64url') } },
       { ...file, activation: { ...file.activation, endpointFactsRecipient: { mode: 'plain', creatorAccountId: 'another-account' } } },
       { ...file, activation: withoutWorkspace },
       { ...file, home: { ...file.home, extra: true } },

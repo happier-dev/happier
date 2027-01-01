@@ -57,6 +57,21 @@ describe('authored Workflow result JSON', () => {
             .toContain('author-id');
     });
 
+    it('says in words why a saved reading has no number, however deep it lies, and never its code', () => {
+        const unavailable = { kind: 'unavailable', reason: 'malformed_report' };
+        const malformed = t('experiments.readingProblems.malformed', { wrote: null });
+        expect(readWorkflowResultRows(unavailable)).toBeNull();
+        expect(readWorkflowValueText(unavailable)).toBe(malformed);
+        expect(readWorkflowResultRows({ reading: unavailable })?.map(row => row.text)).toEqual([malformed]);
+        const nested = readWorkflowResultTechnicalLines({ readings: [{ reading: unavailable, source: { environment: 'test' } }],
+            verdict: { status: 'not_known', conditions: [{ status: 'not_known', reason: 'missing_report' }] } });
+        expect(nested.map(line => line.value)).toEqual(expect.arrayContaining([malformed, t('experiments.readingProblems.missing'), 'test']));
+        expect(JSON.stringify(nested)).not.toMatch(/malformed_report|missing_report/);
+        // A code of a newer computer has no words yet; a reason a person wrote has its own.
+        expect(readWorkflowValueText({ kind: 'unavailable', reason: 'sensor_asleep' })).toBe(t('workflows.input.unreadableAnswer'));
+        expect(readWorkflowValueText({ kind: 'unavailable', reason: 'The shop was closed' })).toContain('The shop was closed');
+    });
+
     it('says that a Fix had nothing accepted to work on', () => {
         expect(readWorkflowResultRows({ status: 'unchanged', commentIds: [] })?.map(row => row.text))
             .toEqual([t('reviewWalkthrough.detail.applyUnchanged')]);

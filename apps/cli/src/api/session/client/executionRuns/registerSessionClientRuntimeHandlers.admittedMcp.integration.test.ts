@@ -178,7 +178,8 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
   const environment = { ...process.env };
   const permissions = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Protected Run fixture]' });
   const registration = hostedSessionScope.run({
-    environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), termination: undefined, sessionId,
+    environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment),
+    startupStop: new AbortController(), termination: undefined, sessionId,
     protectedRequesterLaunch: { projection: { accountId: requester.bootstrap.attribution.accountId,
       serverId: 'home', sessionId, versionFloor: 0 } },
   }, () => registerSessionClientRuntimeHandlers({

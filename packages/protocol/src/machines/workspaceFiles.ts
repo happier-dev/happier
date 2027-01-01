@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -20,13 +21,13 @@ export const DaemonWorkspaceFileExecRequestSchema = lazyZodSchema(() => z.strict
   cwd: z.optional(z.string().check(z.minLength(1))),
 }));
 
-export const DaemonWorkspaceFileExecResultSchema = lazyZodSchema(() => z.strictObject({
+export const DaemonWorkspaceFileExecResultSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   exitCode: z.number().check(z.int()),
   stdout: z.string(),
   stderr: z.string(),
   stdoutTruncated: z.boolean(),
   stderrTruncated: z.boolean(),
-}));
+})));
 export type DaemonWorkspaceFileExecResult = z.infer<typeof DaemonWorkspaceFileExecResultSchema>;
 
 export const DaemonWorkspaceFileListRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -121,7 +122,7 @@ const WorkspaceFileSearchFailureSchema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false), code: DaemonWorkspaceFileSearchErrorCodeSchema,
   message: z.optional(z.string()), details: z.optional(FilesystemEffectFailureDetailsV1Schema),
 }));
-export const DaemonWorkspaceFileSearchResponseSchema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const DaemonWorkspaceFileSearchResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
     files: z.array(WorkspaceFileSearchFileV1Schema),
@@ -137,7 +138,7 @@ export const DaemonWorkspaceFileSearchResponseSchema = lazyZodSchema(() => z.dis
   if (value.ok && value.hasMore && value.coverage === 'complete') {
     context.addIssue({ code: "custom", message: 'An early-stopped search has partial coverage' });
   }
-})));
+}))));
 export type DaemonWorkspaceFileSearchResponse = z.infer<typeof DaemonWorkspaceFileSearchResponseSchema>;
 export type WorkspaceFileSearchFileV1 = z.infer<typeof WorkspaceFileSearchFileV1Schema>;
 
@@ -175,7 +176,7 @@ export const DaemonWorkspaceFileReplacePreviewRequestSchema = lazyZodSchema(() =
   contextLines: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(2))),
   cursor: z.optional(WorkspaceFileReplaceCursorSchema),
 }));
-export const DaemonWorkspaceFileReplacePreviewResponseSchema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const DaemonWorkspaceFileReplacePreviewResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
     files: z.array(z.strictObject({
@@ -198,7 +199,7 @@ export const DaemonWorkspaceFileReplacePreviewResponseSchema = lazyZodSchema(() 
   if (value.ok && value.hasMore && value.coverage === 'complete') {
     context.addIssue({ code: 'custom', message: 'A paged replace preview has partial coverage' });
   }
-})));
+}))));
 /** Semantic edits use LSP's zero-based UTF-16 positions in the original text. */
 export const WorkspaceFileEditPositionSchema = lazyZodSchema(() => z.strictObject({
   line: z.number().check(z.int(), z.nonnegative()), character: z.number().check(z.int(), z.nonnegative()),

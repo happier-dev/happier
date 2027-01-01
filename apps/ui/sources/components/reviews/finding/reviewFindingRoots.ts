@@ -1,14 +1,43 @@
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { readReviewFindingFoundAgainReasonV1, reviewCommentFindingScopeV1, reviewFindingFoundAgainReasonV1, type ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
-import type { ReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+import { projectReviewFindingRoundStatusV1, readReviewFindingFoundAgainReasonV1, reviewCommentFindingScopeV1, reviewFindingFoundAgainReasonV1, type ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
+import { isReviewFindingFixedV1, readReviewFindingDecisionV1, reviewTriageNeedsDecisionV1, wasFixedReviewFindingFoundAgainV1, type ReviewFindingDecisionV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { sortReviewFindingRows } from '@/components/sessions/reviews/findings/reviewFindingsMerge';
 
 export function isOpenReviewFinding(finding: Readonly<{
     appearance?: ReviewFindingRoundStatusV1 | null;
     decision: ReviewFindingDecisionV1 | 'undecided';
     fixed?: boolean;
+    /** `wasFixedReviewFindingFoundAgainV1`: what is marked fixed isn't, so it is open. */
+    foundAgain?: boolean;
 }>): boolean {
-    return finding.appearance !== 'looks_addressed' && finding.decision !== 'reject' && !finding.fixed;
+    return finding.appearance !== 'looks_addressed' && finding.decision !== 'reject' && (!finding.fixed || finding.foundAgain === true);
+}
+
+export function reviewFindingNeedsDecision(finding: Readonly<{
+    decision: ReviewFindingDecisionV1 | 'undecided';
+    fixed?: boolean;
+    foundAgain?: boolean;
+}>): boolean {
+    return reviewTriageNeedsDecisionV1(finding.decision === 'undecided' ? undefined : finding.decision,
+        finding.fixed ? 'resolved' : undefined, false, finding.foundAgain);
+}
+
+/** How many findings are open, and how many of those a round found again although they were marked fixed. */
+export type ReviewOpenCounts = Readonly<{ open: number; foundAgain: number; /** Of the found again: still marked fixed. */ stillFixed: number }>;
+
+export function countOpenReviewFindings(findings: readonly Parameters<typeof isOpenReviewFinding>[0][]): ReviewOpenCounts {
+    const open = findings.filter(isOpenReviewFinding);
+    const foundAgain = open.filter(finding => finding.foundAgain);
+    return { open: open.length, foundAgain: foundAgain.length, stillFixed: foundAgain.filter(finding => finding.fixed).length };
+}
+
+/** Where a saved finding stands after a round, from its stored comment alone. */
+export function readReviewFindingStanding(comment: ReviewCommentV1,
+    round: Parameters<typeof projectReviewFindingRoundStatusV1>[1] & Readonly<{ startedAt: number }>,
+    rounds: Parameters<typeof projectReviewFindingRoundStatusV1>[2], pendingDecision?: ReviewTriageStatus) {
+    const appearance = projectReviewFindingRoundStatusV1(comment, round, rounds);
+    return { appearance, decision: readReviewFindingDecisionV1(comment.reviewTriageStatus, comment.state, pendingDecision),
+        fixed: isReviewFindingFixedV1(comment.state, pendingDecision), foundAgain: wasFixedReviewFindingFoundAgainV1(comment, appearance === 'still_there', round.startedAt) };
 }
 
 export function buildReviewFindingTaskDraft(rows: readonly Readonly<{
@@ -62,10 +91,13 @@ export function projectReviewFindingThreadComments(
 ): readonly ReviewCommentV1[] {
     const laterRoundReasons = new Set(rounds?.flatMap(round =>
         round.ordinal > roundOrdinal ? [reviewFindingFoundAgainReasonV1(round.ordinal)] : []));
-    if (laterRoundReasons.size === 0) return comments;
-    return comments.filter(comment => {
+    const visible = comments.filter(comment => {
         if (!comment.parentCommentId || comment.author.kind === 'user') return true;
         const foundAgain = readReviewFindingFoundAgainReasonV1(comment);
-        return foundAgain === undefined || !laterRoundReasons.has(foundAgain);
+        if (foundAgain === undefined) return true;
+        const testOnly = comment.body === foundAgain
+            && comment.evidence?.some(entry => entry.kind === 'test' && 'expected' in entry);
+        return !testOnly && !laterRoundReasons.has(foundAgain);
     });
+    return visible.length === comments.length ? comments : visible;
 }

@@ -11,7 +11,7 @@ import {
     type PeerTcpTunnelRelayAuthorizationV2,
     type ProviderBrokerRelayApplicationBindingV1,
 } from '@happier-dev/protocol';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { EventEmitter, once } from 'node:events';
 import { createServer, type Socket } from 'node:net';
 import { connectPeerTcpTunnelTcp } from './open';
@@ -68,7 +68,7 @@ type ServerRelayHandler = (
         coordinator: unknown;
         relayAuthorizationTrustRoots?: readonly Readonly<{
             keyId: string;
-            publicKeyBase64Url: string;
+            publicKey: string;
         }>[];
         nowMs?: () => number;
         serverRoutedEnabled?: boolean;
@@ -104,10 +104,10 @@ function createSocket() {
     };
 }
 
-const relayKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+const relayKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(9)), secretKey: new Uint8Array(32).fill(9) };
 const relayAuthorizationTrustRoots = [{
     keyId: 'relay_key_1',
-    publicKeyBase64Url: Buffer.from(relayKeyPair.publicKey).toString('base64url'),
+    publicKey: Buffer.from(relayKeyPair.publicKey).toString('base64url'),
 }] as const;
 
 function createRelayAuthorization(
@@ -181,9 +181,9 @@ function createRelayAuthorization(
         payload,
         signature: {
             keyId: 'relay_key_1',
-            alg: 'Ed25519',
+            alg: 'ml-dsa-65',
             valueBase64Url: overrides?.signatureBase64Url
-                ?? Buffer.from(tweetnacl.sign.detached(
+                ?? Buffer.from(signMlDsa65(
                     new TextEncoder().encode(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload)),
                     relayKeyPair.secretKey,
                 )).toString('base64url'),
@@ -847,7 +847,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
                 open: {
                     ...envelope.frame.open,
                     relayAuthorization: createRelayAuthorization('tun_bad_auth', {
-                        signatureBase64Url: Buffer.from(new Uint8Array(64).fill(1)).toString('base64url'),
+                        signatureBase64Url: Buffer.from(new Uint8Array(3309).fill(1)).toString('base64url'),
                     }),
                 },
             },

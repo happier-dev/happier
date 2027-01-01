@@ -3,7 +3,7 @@ import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { placeDesignBlock } from './designBlocks.js';
 import { importDesignHtml } from './designMarkup.js';
 import { createDesignPackageAssetV1 } from './designPackageV1.js';
-import { applyDesignParameters, planDesignPlacementParameterEdit, planDesignPlacementParameterReset, projectDesignPlacementParameters } from './designParameters.js';
+import { applyDesignParameters, designFillParameters, planDesignPlacementParameterEdit, planDesignPlacementParameterReset, projectDesignPlacementParameters } from './designParameters.js';
 import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
 
 const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
@@ -92,6 +92,14 @@ describe('applyDesignParameters', () => {
                 expect.objectContaining({ assetId: original.assetId, attributes: expect.objectContaining({ alt: 'Original image' }) }),
             ]));
         }
+    });
+
+    it('keeps links within a generated row and clears links to excluded frames', () => {
+        const [{ work, frames }] = applyDesignParameters(template(), media, {
+            frameIds: ['og'], rows: [{ values: { headline: 'Launch' } }],
+        });
+        expect(Object.values(work.frames[frames[0]!.frameId]!.layerTree.nodes))
+            .not.toContainEqual(expect.objectContaining({ attributes: expect.objectContaining({ 'data-design-target': 'portrait' }) }));
     });
 
     it.each(['grid', 'flex', undefined])('restores display %s when a later Fill shows a hidden layer', display => {
@@ -185,6 +193,31 @@ describe('applyDesignParameters', () => {
 
 
 describe('placed Design parameters', () => {
+    it.each([
+        { kind: 'enum' as const, options: ['compact', 'wide'], defaultValue: 'compact', value: 'wide' },
+        { kind: 'range' as const, min: 0, max: 10, defaultValue: 2, value: 5 },
+    ])('shares the binding lock for a tokenless $kind in Fill and Library', ({ value, ...field }) => {
+        for (const lock of ['content', 'full']) {
+            const source = template();
+            const placed = placeDesignBlock({ id: 'badge', title: 'Badge', revision: 1,
+                layerTree: importDesignHtml(`<h2 data-design-param="badge" data-design-lock="${lock}">${field.defaultValue}</h2>`),
+                parameters: [{ key: 'badge', label: 'Badge', ...field }],
+            }, 'library', id => `placed-${id}`);
+            const work = DesignWorkV1Schema.parse({ ...source, parameters: placed.parameters,
+                frames: { ...source.frames, og: { ...source.frames.og, layerTree: placed.layerTree } } });
+            const key = placed.parameters[0]!.key;
+            const root = placed.layerTree.roots[0]!;
+            const canFill = designFillParameters(work, ['og']).some(parameter => parameter.key === key);
+            const canEditInLibrary = projectDesignPlacementParameters(work, 'og', root).some(({ parameter }) => parameter.key === key);
+            expect(canEditInLibrary, lock).toBe(lock === 'content');
+            expect(canFill, lock).toBe(canEditInLibrary);
+            const [filled] = applyDesignParameters(work, media, { frameIds: ['og'], rows: [{ values: { [key]: value } }] });
+            const frame = filled!.work.frames[filled!.frames[0]!.frameId]!;
+            const text = Object.values(frame.layerTree.nodes).find(node => node.kind === 'text');
+            expect(text).toMatchObject({ text: String(canFill ? value : field.defaultValue) });
+        }
+    });
+
     it.each(['flex', 'grid', undefined])('restores the placed display %s after toggling visibility', display => {
         const source = template();
         const layerTree = importDesignHtml(`<section data-design-param="visible"${display ? ` style="display:${display}"` : ''}>Badge</section>`);

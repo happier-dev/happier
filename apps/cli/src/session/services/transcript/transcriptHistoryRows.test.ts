@@ -256,7 +256,7 @@ describe('normalizeTranscriptHistoryResult', () => {
     });
   });
 
-  it('suppresses standalone empty v2 canonical Diff results from action items', () => {
+  it('preserves canonical Diff completion rows when their call was not suppressed', () => {
     const result = normalizeTranscriptHistoryResult({
       sessionId: 'session-1',
       items: [
@@ -293,10 +293,11 @@ describe('normalizeTranscriptHistoryResult', () => {
       includeStructuredPayload: false,
     });
 
-    expect(result).toEqual({
-      sessionId: 'session-1',
-      format: 'compact',
-      messages: [],
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0]).toMatchObject({
+      id: 'result-row',
+      role: 'agent',
+      kind: 'acp',
     });
   });
 

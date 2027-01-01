@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -24,7 +25,7 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientC
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { answerDiscussionThreadForTests, createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { TestWebCryptoWorker } from '@/dev/testkit/harness/webCryptoWorkerBoundary';
@@ -110,7 +111,7 @@ let homeId: string;
 let webLocks: ReturnType<typeof installWebLockManagerMock>;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 const context = () => ({ surface: 'ui' as const, serverId: homeId });
-const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(29));
 const retainedInvocations: { abort: AbortController; settled: Promise<unknown> }[] = [];
 
 async function connectPermissionTransport(): Promise<void> {
@@ -163,7 +164,7 @@ async function invitationApproval(actionId: 'teams.invitations.create' | 'teams.
     };
     const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const machineRow = { ...createPlainMachineRowFixture({ id: target.machineId, accountId: 'account-a' }),
-        installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+        installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
         revokedAt: null, replacedByMachineId: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER };
     homes.answer(homeId, '/v1/machines', { body: [machineRow] });
     // The original Account Machine is read by id (a532f4a1e0): it is the same Home row, installation identity included.
@@ -868,7 +869,16 @@ describe('createDefaultActionExecutor approvals', () => {
         const result = await sendAgain(artifactId);
 
         expect(start, JSON.stringify(result)).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            initialInput: actionArgs.initialInput,
+            initialInput: {
+                ...actionArgs.initialInput,
+                workStartPreferencesV1: {
+                    v: 1,
+                    notices: [
+                        { id: 'coordinationBigWork', source: 'home', status: 'unavailable' },
+                        { id: 'coordinationSaveAsTasks', source: 'home', status: 'unavailable' },
+                    ],
+                },
+            },
             executionTarget: { serverId: 'srv_approval_home', machineId: target.machineId },
             sessionPlacement: { kind: 'machine', target: { serverId: 'srv_approval_home', machineId: target.machineId } },
         }), expect.anything());
@@ -1269,7 +1279,7 @@ describe('createDefaultActionExecutor approvals', () => {
         const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const machineId = 'machine-exact';
         const machineRow = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }),
-            installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+            installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER };
         homes.answer(homeId, '/v1/machines', { body: [machineRow] });
         homes.answer(homeId, '/v1/machines/machine-exact', { body: { machine: {
@@ -1432,7 +1442,7 @@ describe('createDefaultActionExecutor approvals', () => {
         });
         await seedApproval(artifactId, open);
         const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }), kind: 'persistent',
-            installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+            installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER };
         homes.answer(homeId, '/v1/machines', { body: [machine] });
         homes.answer(homeId, '/v1/machines/' + machineId, { body: { machine } });
@@ -1486,7 +1496,7 @@ describe('createDefaultActionExecutor approvals', () => {
 
     /** A finished signed request as settlement leaves it: the inputs are cleared, the recorded result stays. */
     async function seedFinishedSessionAsk(input: Readonly<{ artifactId: string; requesterAccountId?: string; managed?: boolean;
-        online?: boolean; withoutSignIn?: boolean; role?: 'use' | 'manage'; delivery?: unknown; undecided?: boolean; stopped?: boolean;
+        online?: boolean; withoutSignIn?: boolean; role?: 'use' | 'manage'; delivery?: unknown; undecided?: boolean; stopped?: boolean; runId?: string;
         appStart?: typeof SESSION_SPAWN_NEW_ACTION_ID_V1 | typeof WORKFLOW_RUN_START_ACTION_ID_V1 }>): Promise<void> {
         const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
@@ -1526,7 +1536,8 @@ describe('createDefaultActionExecutor approvals', () => {
             createdBy: { surface: 'agent', sessionId: 's1' }, requestedSurface: 'agent',
             approval: { flow: 'deferred', result: 'optional' },
             executionOriginV1: input.appStart ? { ...signedOrigin, actionId, externalActionExecutionAuthorization: undefined,
-                requesterSessionMachineId: undefined, target: { kind: 'machine', machineId: 'machine-exact' } } : signedOrigin,
+                requesterSessionMachineId: undefined, target: { kind: 'machine', machineId: 'machine-exact' } } : { ...signedOrigin,
+                ...(input.runId ? { runId: input.runId, runOccurrenceId: 'asking-occurrence' } : {}) },
             actionId, actionArgs: input.undecided ? { sessionId: 's1', reason: 'Investigating' } : null,
             summary: input.appStart ? 'Start on this computer' : 'Set status',
             ...(input.appStart ? { preview: { requesterCredentialDisclosure: { disposition: 'ordinary_requester',
@@ -1541,7 +1552,7 @@ describe('createDefaultActionExecutor approvals', () => {
     it.each([
         { decision: 'reject', failure: { ok: false, errorCode: 'session_not_running',
             error: 'If the Session has stopped, resume it and answer the Ask again.', effectAttempted: false },
-            reason: /if the Session has stopped, resume it/i },
+            reason: /this Session isn.t running/i },
         { decision: 'approve', failure: { ok: false, errorCode: 'approval_stale',
             error: 'Ask the Agent to make the request again.', effectAttempted: false,
             details: { reason: 'proposal_key_evidence_unavailable' } },
@@ -2096,6 +2107,27 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(homes.requestsFor('/v1/actions/session.status.set_reason')).toEqual([]);
     });
 
+    it('keeps a Run result conflict when the same result text is already in the lead transcript', async () => {
+        const artifactId = 'result-for-run';
+        const runId = 'asking-run';
+        const localId = `approval-result:${artifactId}`;
+        await seedFinishedSessionAsk({ artifactId, runId, delivery: unsureDelivery(artifactId) });
+        let attemptedText = '';
+        const runPath = `/v2/sessions/s1/execution-runs/${runId}/pending`;
+        homes.answer(homeId, runPath, { select: input => {
+            attemptedText = (input as { content: { v: { content: { text: string } } } }).content.v.content.text;
+            return { status: 400, body: { error: 'session_input_idempotency_conflict', code: 'session_input_idempotency_conflict' } };
+        } });
+        homes.answer(homeId, `/v2/sessions/s1/messages/by-local-id/${encodeURIComponent(localId)}`, { select: () => ({ body: { message: {
+            id: 'message-1', seq: 1, localId, createdAt: 3, updatedAt: 3,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: attemptedText } } } } } }) });
+        const result = await sendAgain(artifactId);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed',
+            delivery: { status: 'rejected', code: 'session_input_idempotency_conflict' } } });
+        expect(homes.requestsFor(runPath)).toHaveLength(1);
+        expect(homes.requestsFor('/v2/sessions/s1/pending')).toHaveLength(0);
+    });
+
     it('replays a signed Session client proposal with the approving app authority and no daemon carrier', async () => {
         const { artifactId } = await invitationApproval('ui.voice_global.get', true, true);
         answerApprovalResultDelivery(artifactId);
@@ -2413,7 +2445,7 @@ describe('createDefaultActionExecutor approvals', () => {
         homes.answer(homeId, `POST ${path}`, { select: () => {
             statusAtMutation.push(persistedApproval(artifactId).status);
             return refuse ? { status: 409, body: { v: 1, ok: false, error: 'conflict' } }
-                : { body: { v: 1, ok: true, progress: { v: 1, mode: 'return', discussion: {
+                : { body: { v: 1, ok: true, futureHint: true, progress: { v: 1, mode: 'return', discussion: {
                     discussionId: 'discussion', messageId: 'question', throughSeq: 1, participantSessionId: 's1',
                 }, acceptedTurnId: 'original-turn', disposition: 'released', outcome: { kind: 'declined' } } } };
         } });
@@ -2633,6 +2665,18 @@ describe('createDefaultActionExecutor approvals', () => {
         // Stored origins are read as JSON; admit the authorization through its owner schema before reading it.
         expect(stored.v === 2 && ExternalActionExecutionAuthorizationV1Schema.parse(stored.executionOriginV1.externalActionExecutionAuthorization).binding.actionId)
             .toBe(publicProposal ? 'approval.request.create' : 'account.name.set');
+    });
+
+    it('refuses a proposal the computer signed with another key than the one it registered', async () => {
+        const { artifactId } = await invitationApproval('account.name.set');
+        const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        homes.answer(homeId, '/v1/machines/machine-exact', { body: { machine: {
+            ...createPlainMachineRowFixture({ id: 'machine-exact', accountId: 'account-a' }), kind: 'persistent', installationId: 'installation-1',
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(98)).publicKey, 'base64url') } } });
+        const refused = { ok: false, effectAttempted: false, errorCode: 'approval_stale', details: { reason: 'credential_changed' } };
+        expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context()))
+            .toMatchObject({ ok: true, result: { ok: true, status: 'failed', execution: refused } });
+        expect(homes.requestsFor('/v1/account/profile').filter(request => request.input !== null)).toEqual([]);
     });
 
     it('refuses a self-name proposal borrowing an unrelated read carrier', async () => {
@@ -3113,11 +3157,11 @@ describe('createDefaultActionExecutor approvals', () => {
     it('admits the original Account signed HTTP approval decision at foreign Machine custody', async () => {
         const machineId = 'foreign-controller';
         const installationId = 'foreign-installation';
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
         const credential = homes.findByServerUrl('https://approval-actions.test')?.token;
         if (!credential) throw new Error('missing_original_account_credential');
         const foreignMachine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'foreign-owner' }), kind: 'persistent', active: true, accessClass: 'full',
-            installationId, installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null,
+            installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null,
             replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian: { accountId: 'foreign-owner', displayName: 'Owner' }, role: 'manage',
                 resourceMode: 'plain', accessState: 'ready' } } as const;
@@ -3140,7 +3184,7 @@ describe('createDefaultActionExecutor approvals', () => {
                 v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' }, serverId: homeId,
                 serverIdentityId: 'srv_approval_home', accountId: 'account-a', machineId, target: originalEnvelope.target,
                 actionId, requestId: originalEnvelope.requestId, externalActionExecutionAuthorization: originalRoot,
-                externalActionInputSignature: 's'.repeat(86),
+                externalActionInputSignature: 's'.repeat(4_412),
             } }));
         let decisionRequestId: string | undefined;
         homes.answer(homeId, '/v1/actions/approval.request.decide/execution-authorization', { select: body => {
@@ -3529,6 +3573,31 @@ describe('createDefaultActionExecutor approvals', () => {
             reason: 'approved from UI', updatedPermissions: { allowedTools: ['shell'] },
         } });
     });
+    it('records consent through the App answer Action at the exact occurrence', async () => {
+        publishSessionResponseMachine();
+        await connectPermissionTransport();
+        const { SessionUserActionAnswerRpcParamsV1Schema } = await import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1');
+        const method = 's1:' + RPC_METHODS.SESSION_USER_ACTION_ANSWER;
+        const expected = {
+            id: 'proposal-question', turnId: 'worker-turn', requestCreatedAt: 1_760_000_000_007,
+            approved: true, answerConsentOutcome: 'keep_asking',
+        };
+        rpcResponder = ({ method: incomingMethod, params }) => {
+            const parsed = SessionUserActionAnswerRpcParamsV1Schema.safeParse(params);
+            return incomingMethod === method && parsed.success
+                ? { ok: true }
+                : { ok: false, errorCode: 'invalid_parameters' };
+        };
+
+        await expect(executor.execute('session.user_action.answer', {
+            sessionId: 's1', requestId: expected.id, turnId: expected.turnId, requestCreatedAt: expected.requestCreatedAt,
+            answerConsentOutcome: expected.answerConsentOutcome,
+        }, context())).resolves.toMatchObject({ ok: true });
+        expect(outgoing.filter(request => request.method === method)).toEqual([
+            expect.objectContaining({ params: expect.objectContaining(expected) }),
+        ]);
+    });
+
     it('answers a delegated conversation question on the parent Session with its exact occurrence', async () => {
         publishSessionResponseMachine();
         await connectPermissionTransport();

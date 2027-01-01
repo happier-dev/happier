@@ -24,12 +24,12 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import * as design from '@happier-dev/plugins-design/manifest';
-import { DESIGN_ACTION_IDS } from '@happier-dev/plugins-design';
+import { DESIGN_ACTION_IDS, readHomeDesignPreviewWorkArtifactId } from '@happier-dev/plugins-design';
 import { freezePublishedDesignArtifactV1 } from '@happier-dev/plugins-design/published-content';
 import * as privacyKit from 'privacy-kit';
 import { WorkBoardV1Schema, buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows';
-import { ArtifactPrivateRevisionMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ArtifactActionIdV1Schema, ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { StoredContentPublicShareReadResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
@@ -46,6 +46,10 @@ import { accountRoutes } from '../account/accountRoutes';
 import { registerCommunityIndexRoutes } from '../communityIndex/registerCommunityIndexRoutes';
 import { artifactsRoutes } from './artifactsRoutes';
 import { publicShareRoutes } from '../share/publicShareRoutes';
+import { pluginDataRoutes } from '../plugins/data/pluginDataRoutes';
+import { registerPluginAvailabilityRoutes } from '@/app/plugins/availability/routes';
+import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
+import { inTx } from '@/storage/inTx';
 import { loadPublicShareViewerContent } from '../share/publicShareViewerClient';
 import { db } from '@/storage/db';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -63,6 +67,7 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
     let executor: ReturnType<typeof createActionExecutor>;
     const context = { surface: 'cli', authority: 'present_user', bypassApprovals: true } as const;
     const issuedLinks: string[] = [];
+    let saveDesignPreviewSource: (source: Readonly<{ id: string; workArtifactId: string }>) => Promise<void>;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-int-action-seams-', initAuth: true,
@@ -78,6 +83,27 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
             } });
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         accountId = account.id;
+        const refs = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest: design.manifest }));
+        const ref = refs.find(({ collectionId }) => collectionId === 'preview-sources');
+        if (!ref) throw new Error('Missing Design source collection');
+        const contract = await db.pluginCollectionContract.findFirstOrThrow({ where: ref });
+        await db.accountPluginIntent.create({ data: {
+            accountId, pluginId: ref.pluginId, desiredVersion: design.manifest.version, enabled: true,
+            offlineUiHosting: 'disabled', writableCollections: [ref], revision: BigInt(1),
+        } });
+        await db.accountPluginRelease.create({ data: {
+            accountId, pluginId: ref.pluginId, version: design.manifest.version,
+            archiveDigestSha256: `sha256:${'f'.repeat(64)}`, normalizedManifest: JSON.parse(JSON.stringify(design.manifest)),
+            collectionContracts: [...refs], uiSlots: [],
+        } });
+        saveDesignPreviewSource = async ({ id, workArtifactId }) => {
+            await db.pluginCollectionRow.create({ data: {
+                ...ref, accountId, rowId: id, revision: 1, contractId: contract.id,
+                contentEnvelope: { t: 'plain', v: { workArtifactId } },
+                projections: { create: { accountId, pluginId: ref.pluginId, collectionId: ref.collectionId, rowId: id,
+                    fieldId: 'id', typedEncodedValue: JSON.stringify(id), rowRevision: 1 } },
+            } });
+        };
         token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         app = Fastify().withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
@@ -86,6 +112,8 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         accountRoutes(app);
         artifactsRoutes(app);
         registerCommunityIndexRoutes(app);
+        pluginDataRoutes(app);
+        registerPluginAvailabilityRoutes(app);
         publicShareRoutes(app);
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -215,16 +243,26 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         } finally { await kit.dispose(); }
     });
 
-    it('withdraws only the public preview of a permanently deleted stored Design', async () => {
+    it.each(['App-selected source', 'CLI-selected source'] as const)(
+        'withdraws a direct preview link using the %s when its stored Design is deleted', async source => {
         const execute = (async (id: string, input: unknown) => {
             const result = await executor.execute(ArtifactActionIdV1Schema.parse(id), input, context);
             if (!result.ok) throw new PluginError({ code: 'test_host_action_failed', message: JSON.stringify(result) });
             return result.result;
         }) as ActionsService['execute'];
-        // The plugin owns the private association. Its collection transport is separate from the real
-        // CLI, authenticated HTTP, SQLite, publication and guest-read paths under test.
+        // Persist the source produced by the real Design Action at the collection transport boundary.
+        // The CLI reads that row through Home's authenticated Collection route.
+        const sources = new Map<string, { id: string; workArtifactId: string }>();
         const storage = { account: { kv: { get: async () => null }, collection: () => ({
-            put: async () => ({ revision: 1 }),
+            put: async (value: { id: string; workArtifactId: string }) => {
+                await saveDesignPreviewSource(value);
+                sources.set(value.id, value);
+                return { revision: 1 };
+            },
+            get: async (rowId: string) => {
+                const value = sources.get(rowId);
+                return value ? { rowId, revision: 1, value } : null;
+            },
         }) } } as unknown as StorageService;
         const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions: { execute }, storage } });
         async function publishWork(title: string) {
@@ -245,14 +283,14 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
             const { ref: { artifactId: previewId } } = published as { ref: { artifactId: string } };
             return { artifactId, previewId };
         }
-        async function openPublicLink(work: Awaited<ReturnType<typeof publishWork>>, namesDesign = true) {
+        async function openPublicLink(previewId: string, designSourceArtifactId?: string) {
             const result = await executor.execute('artifact.public_link.create', {
-                artifactId: work.previewId, ...(namesDesign ? { designSourceArtifactId: work.artifactId } : {}),
+                artifactId: previewId, ...(designSourceArtifactId ? { designSourceArtifactId } : {}),
             }, context);
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
             if (!result.ok) throw new Error('Expected a created public link');
             const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(result.result);
-            expect(publicShare.subject).toEqual({ kind: 'artifact', id: work.previewId });
+            expect(publicShare.subject).toEqual({ kind: 'artifact', id: previewId });
             const url = new URL(issuedLinks.at(-1)!);
             const prefix = '/v1/public-shares';
             const guest = (lookupId = url.pathname.split('/').at(-1)) => app.inject({
@@ -264,6 +302,31 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         }
         try {
             const deleted = await publishWork('First Design');
+            if (source === 'CLI-selected source') {
+                const firstLink = await openPublicLink(deleted.previewId);
+                expect(firstLink.open.body).not.toContain(deleted.artifactId);
+                const { headerVersion, bodyVersion } = await readWireArtifact(deleted.artifactId);
+                const result = await executor.execute('artifact.delete', {
+                    artifactId: deleted.artifactId, expectedRevision: { headerVersion, bodyVersion },
+                }, context);
+                expect(result).toMatchObject({ ok: true });
+                expect((await firstLink.guest()).statusCode).toBe(404);
+
+                // The published preview outlives its Design, so it can still get an ordinary link.
+                const afterDeletion = await openPublicLink(deleted.previewId);
+                expect((await afterDeletion.guest()).statusCode).toBe(200);
+
+                // With the plugin off its private association can't be read; the preview can still be shared.
+                const withoutPlugin = await publishWork('Design with the plugin off');
+                const intent = { accountId_pluginId: { accountId, pluginId: design.manifest.id } };
+                await db.accountPluginIntent.update({ where: intent, data: { enabled: false } });
+                try {
+                    await openPublicLink(withoutPlugin.previewId);
+                } finally {
+                    await db.accountPluginIntent.update({ where: intent, data: { enabled: true } });
+                }
+                return;
+            }
             const retained = await publishWork('Second Design');
             const rejected = await executor.execute('artifact.public_link.create', {
                 artifactId: deleted.previewId, designSourceArtifactId: retained.previewId,
@@ -275,28 +338,35 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
                 select: { cursor: true },
             })).cursor;
             const beforePublish = await sourceCursor(deleted.artifactId);
-            const deletedLink = await openPublicLink(deleted);
+            const deletedLink = await openPublicLink(deleted.previewId, deleted.artifactId);
             expect.soft(await sourceCursor(deleted.artifactId)).toBeGreaterThan(beforePublish);
             expect(await readWireArtifact(deleted.artifactId)).toHaveProperty('hasOpenDesignPreviewLink', true);
             expect(await readWireArtifact(retained.artifactId)).not.toHaveProperty('hasOpenDesignPreviewLink');
+            const retainedLink = await openPublicLink(retained.previewId, retained.artifactId);
+            const unknown = await deletedLink.guest(randomUUID());
+            expect(unknown.statusCode).toBe(404);
+            // An in-place replacement inherits the association already stored on the link.
+            const replacementLink = await openPublicLink(deleted.previewId);
+            expect((await deletedLink.guest()).statusCode).toBe(404);
+            expect(await readWireArtifact(deleted.artifactId)).toHaveProperty('hasOpenDesignPreviewLink', true);
+            const beforeWithdrawal = await sourceCursor(deleted.artifactId);
+            const withdrawn = await app.inject({ method: 'DELETE', url: `/v1/public-shares/${replacementLink.shareId}`,
+                headers: { authorization: `Bearer ${token}` } });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect.soft(await sourceCursor(deleted.artifactId)).toBeGreaterThan(beforeWithdrawal);
+            expect(await readWireArtifact(deleted.artifactId)).not.toHaveProperty('hasOpenDesignPreviewLink');
+            expect((await replacementLink.guest()).statusCode).toBe(404);
+
+            // Once the link is gone, the direct preview uses Design's private association by preview ID.
+            const designSourceArtifactId = await readHomeDesignPreviewWorkArtifactId(storage.account!, deleted.previewId);
+            const recreatedLink = await openPublicLink(deleted.previewId, designSourceArtifactId);
+            expect(await readWireArtifact(deleted.artifactId)).toHaveProperty('hasOpenDesignPreviewLink', true);
             const inventory = await app.inject({ url: '/v1/artifacts', headers: { authorization: `Bearer ${token}` } });
             expect(inventory.statusCode, inventory.body).toBe(200);
             expect(inventory.json()).toEqual(expect.arrayContaining([
                 expect.objectContaining({ id: deleted.artifactId, hasOpenDesignPreviewLink: true }),
+                expect.objectContaining({ id: retained.artifactId, hasOpenDesignPreviewLink: true }),
             ]));
-            const retainedLink = await openPublicLink(retained);
-            const beforeWithdrawal = await sourceCursor(retained.artifactId);
-            const withdrawn = await app.inject({ method: 'DELETE', url: `/v1/public-shares/${retainedLink.shareId}`,
-                headers: { authorization: `Bearer ${token}` } });
-            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
-            expect.soft(await sourceCursor(retained.artifactId)).toBeGreaterThan(beforeWithdrawal);
-            expect(await readWireArtifact(retained.artifactId)).not.toHaveProperty('hasOpenDesignPreviewLink');
-            const republishedLink = await openPublicLink(retained);
-            const unknown = await deletedLink.guest(randomUUID());
-            expect(unknown.statusCode).toBe(404);
-            // The preview's own Share sheet doesn't know the Design. Its new link still belongs to it.
-            const replacementLink = await openPublicLink(deleted, false);
-            expect((await deletedLink.guest()).statusCode).toBe(404);
 
             const { headerVersion, bodyVersion } = await readWireArtifact(deleted.artifactId);
             const result = await executor.execute('artifact.delete', {
@@ -305,13 +375,12 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
             expect(await db.artifact.findUnique({ where: { id: deleted.artifactId } })).toBeNull();
             expect(await db.artifact.findUnique({ where: { id: deleted.previewId } })).not.toBeNull();
-            expect(await db.publicSessionShare.findUnique({ where: { id: replacementLink.shareId } })).toBeNull();
-            const removed = await deletedLink.guest();
+            expect(await db.publicSessionShare.findUnique({ where: { id: recreatedLink.shareId } })).toBeNull();
+            const removed = await recreatedLink.guest();
             expect({ status: removed.statusCode, body: removed.json() }).toEqual({ status: 404, body: unknown.json() });
-            expect((await replacementLink.guest()).statusCode).toBe(404);
-            const unaffected = await republishedLink.guest();
+            const unaffected = await retainedLink.guest();
             expect(unaffected.statusCode, unaffected.body).toBe(200);
-            expect(unaffected.json().content).toEqual(republishedLink.open.json().content);
+            expect(unaffected.json().content).toEqual(retainedLink.open.json().content);
         } finally { await kit.dispose(); }
     });
 
@@ -345,9 +414,10 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         const board = WorkBoardV1Schema.parse(JSON.parse(opened.body));
         expect(board).toMatchObject({ id: boardId, source: { picked: [ref] }, positionsByItemRef: { [key]: { x: 24, y: 48 } } });
         expect(await executor.execute('boards.list', {}, context)).toMatchObject({ ok: true, result: { boards: expect.arrayContaining([board]) } });
-        const metadata = wire.provenance && ArtifactPrivateRevisionMetadataV1Schema.parse(decodePlainArtifactStoredContent(wire.provenance));
-        expect(metadata).toMatchObject({ artifactId: boardId, bodyVersion: wire.bodyVersion,
-            provenance: { savedBy: { kind: 'person', accountId } } });
+        const metadata = openPlainArtifactRevisionDetailsV1({
+            artifactId: boardId, bodyVersion: wire.bodyVersion, provenance: wire.provenance,
+        });
+        expect(metadata).toMatchObject({ savedBy: { kind: 'person', accountId } });
         const before = await db.artifact.findUniqueOrThrow({ where: { id: boardId } });
         expect(await executor.execute('boards.apply', { intent: { kind: 'update', boardId,
             patch: { source: { unknown: { sections: ['future'] } } } } }, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });

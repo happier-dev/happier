@@ -178,7 +178,7 @@ export async function gitBranchList(input: {
         cwd: input.context.cwd,
         args: [
             'for-each-ref',
-            '--format=%(refname:short)\t%(HEAD)\t%(upstream:short)',
+            '--format=%(refname:lstrip=2)\t%(HEAD)\t%(upstream:short)',
             'refs/heads',
         ],
         timeoutMs: 15_000,

@@ -19,17 +19,6 @@ function readProtocolExports(): Record<string, PackageExportTarget | null> {
 }
 
 describe('Protocol package runtime contracts', () => {
-    it('keeps external Action response limits under one browser-safe owner', () => {
-        const api = requireFromTest('@happier-dev/protocol/actions/externalActionApi') as typeof import('@happier-dev/protocol/actions/externalActionApi');
-        const limits = requireFromTest('@happier-dev/protocol/actions/externalActionLimits') as typeof import('@happier-dev/protocol/actions/externalActionLimits');
-        expect(api.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES)
-            .toBe(limits.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
-        expect(api.measureExternalActionResultResponseEnvelopeUtf8BytesV1)
-            .toBe(limits.measureExternalActionResultResponseEnvelopeUtf8BytesV1);
-        expect(api.isExternalActionResultWithinResponseEnvelopeLimitV1)
-            .toBe(limits.isExternalActionResultWithinResponseEnvelopeLimitV1);
-    });
-
     it('resolves every published default subpath to its emitted runtime entrypoint', () => {
         const protocolExports = readProtocolExports();
         expect(Object.keys(protocolExports).length).toBeGreaterThan(0);

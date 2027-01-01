@@ -79,7 +79,7 @@ const accountEncryptionModeReadFailures = new Map<string, {
     listeners: Set<(state: AccountEncryptionModeReadinessUnavailable) => void>;
 }>();
 const accountEncryptionIdentityReads = createScopedResolutionSingleFlight<AccountEncryptionCurrentnessResponse>();
-type AccountEncryptionInvalidation = Readonly<{ reason?: 'scope-reset' | 'transport-withdrawal'; serverId?: string | null }>;
+type AccountEncryptionInvalidation = Readonly<{ reason?: 'scope-reset' | 'transport-withdrawal' | 'account-changes'; serverId?: string | null }>;
 type AccountEncryptionHomeBinding = Readonly<{ profileId: string; portableIdentity: string | null }>;
 type AccountEncryptionInvalidationEvent = AccountEncryptionInvalidation & Readonly<{
     home: AccountEncryptionHomeBinding | null;
@@ -150,7 +150,8 @@ function publishAccountEncryptionInvalidation(options: AccountEncryptionInvalida
     accountEncryptionModeCacheRevision += 1;
     const event: AccountEncryptionInvalidationEvent = { ...options, home: readAccountEncryptionHomeBinding(options.serverId), source,
         ...(observation ? { observation } : {}) };
-    if (event.reason === undefined || (event.reason === 'scope-reset' && event.home !== null)) {
+    if (event.reason === undefined || event.reason === 'account-changes'
+        || (event.reason === 'scope-reset' && event.home !== null)) {
         accountEncryptionRealInvalidationRevision += 1;
     }
     if (event.home) {
@@ -439,7 +440,7 @@ export function invalidateAccountEncryptionModeCacheForChanges(
                 && Number.isSafeInteger(value) && value >= 0
         ));
     });
-    if (requiresModeRead) invalidateAccountEncryptionModeCache(target);
+    if (requiresModeRead) invalidateAccountEncryptionModeCache({ ...target, reason: 'account-changes' });
 }
 
 /** Exact-Home disclosures observe only their own withdrawals; omitted scope observes all Homes. */
@@ -456,7 +457,11 @@ export function getAccountEncryptionModeCacheRevision(serverId?: string | null):
 }
 
 /** A finite observation belongs to its captured Home, not the ambient focus. */
-export function captureAccountEncryptionCurrentness(serverId?: string | null, onTransportWithdrawal?: () => void): Readonly<{
+export function captureAccountEncryptionCurrentness(
+    serverId?: string | null,
+    onTransportWithdrawal?: () => void,
+    onAccountChanges?: () => void,
+): Readonly<{
     isCurrent: () => boolean;
     dispose: () => void;
 }> {
@@ -466,6 +471,10 @@ export function captureAccountEncryptionCurrentness(serverId?: string | null, on
         if (!accountEncryptionInvalidationAffectsHome(home, event.home)) return;
         if (event.reason === 'transport-withdrawal') {
             onTransportWithdrawal?.();
+            return;
+        }
+        if (event.reason === 'account-changes' && onAccountChanges) {
+            onAccountChanges();
             return;
         }
         // Unknown or incomparable bindings remain conservative, including a

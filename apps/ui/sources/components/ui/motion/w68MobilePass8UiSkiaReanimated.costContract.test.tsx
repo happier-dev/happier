@@ -187,6 +187,19 @@ vi.mock('@react-native-masked-view/masked-view', () => ({
         React.createElement('MaskedView', props, props.children),
 }));
 
+vi.mock('@/components/stream/renderers/webview/bundle.generated', () => ({
+    requireStreamWebViewBundleAsset: () => 'stream-webview-cost-asset',
+    STREAM_WEBVIEW_BUNDLE_BYTES: 32,
+}));
+vi.mock('expo-asset', () => ({
+    Asset: {
+        fromModule: (asset: string) => ({
+            localUri: `file:///app/assets/${asset}`,
+            downloadAsync: async () => {},
+        }),
+    },
+}));
+
 vi.mock('react-native-webview', async () => {
     const ReactMod = await import('react');
     const WebView = ReactMod.forwardRef((props: Record<string, unknown>, ref) => {
@@ -539,6 +552,10 @@ describe('W68-MOBILE-P8 Skia, Reanimated, WebView, and Animated.Value cost contr
 
     it('Contract 3: AvccWebCodecsRenderer.native and NativeWebViewEngine keep WebView mounted at 1 render with stable bridge props across updates', async () => {
         // 3a. AvccWebCodecsRenderer.native across 8 streaming video frame updates
+        const { File } = await import('expo-file-system');
+        await new File('file:///app/assets/stream-webview-cost-asset').write('window.__streamBundleLoaded = true;');
+        const { clearLoadedStreamWebViewSource } = await import('@/components/stream/renderers/webview/html');
+        clearLoadedStreamWebViewSource();
         const { AvccWebCodecsRenderer } = await import('@/components/stream/renderers/AvccWebCodecsRenderer.native');
         const onDecoded = vi.fn();
         const avccScreen = await renderScreen(

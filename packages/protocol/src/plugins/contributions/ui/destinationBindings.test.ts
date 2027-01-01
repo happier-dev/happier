@@ -545,7 +545,7 @@ describe('plugin UI destination binding normalization', () => {
     })).toBe(false);
   });
 
-  it('admits phone details tabs without widening pane slots or conservative predecessor masks', () => {
+  it('admits phone details tabs and panes without widening conservative predecessor masks', () => {
     const binding = normalizePluginUiDestinationBindingV1({ pluginId: 'acme.viewer', destinationId: 'file', rendererId: 'body',
       container: 'detailsTab', target: { kind: 'project' }, instancePolicy: 'singleton' });
     const sessionBinding = normalizePluginUiDestinationBindingV1({ pluginId: 'acme.viewer', destinationId: 'entry', rendererId: 'body',
@@ -564,7 +564,10 @@ describe('plugin UI destination binding normalization', () => {
     }
     expect(surfaceRegistry.isPluginUiSurfaceBindingAdmittedAtRuntimeV1({ binding, ...runtime, hostPurpose: 'openableContentViewer' })).toBe(true);
     expect(surfaceRegistry.isPluginUiSurfaceBindingAdmittedAtRuntimeV1({ binding, ...runtime, platform: 'ios', hostPurpose: 'openableContentViewer' })).toBe(true);
-    expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: pane, ...runtime, hostPurpose: 'openableContentViewer' })).toBe(false);
+    // A form opened over a page detail is the whole page on a phone; the side and bottom panes have no place there.
+    for (const platform of ['web', 'ios', 'android'] as const) {
+      expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: pane, platform, formFactor: 'phone' })).toBe(true);
+    }
     expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ binding: { ...binding, platforms: ['desktop'] },
       ...runtime, hostPurpose: 'openableContentViewer' })).toBe(false);
     const predecessor = { ...binding, platforms: ['desktop', 'web'] as const };
@@ -581,13 +584,6 @@ describe('plugin UI destination binding normalization', () => {
       destinationId: 'session-review',
       rendererId: 'review-renderer',
       container: 'rightPane',
-      target: { kind: 'session' },
-    });
-    const detailsPane = normalizePluginUiDestinationBindingV1({
-      pluginId: 'acme.review',
-      destinationId: 'session-details',
-      rendererId: 'review-renderer',
-      container: 'detailsPane',
       target: { kind: 'session' },
     });
     const bottomPane = normalizePluginUiDestinationBindingV1({
@@ -631,7 +627,6 @@ describe('plugin UI destination binding normalization', () => {
     }>;
 
     expect(desktopPane).not.toBeNull();
-    expect(detailsPane).not.toBeNull();
     expect(bottomPane).not.toBeNull();
     expect(sessionSidebar).not.toBeNull();
     expect(browser).not.toBeNull();
@@ -642,7 +637,7 @@ describe('plugin UI destination binding normalization', () => {
       .toBeTypeOf('function');
     expect(registryAdmission.isPluginUiDestinationBindingPotentiallySupportedOnPlatformV1?.(desktopPane!, 'ios'))
       .toBe(true);
-    for (const paneBinding of [desktopPane, detailsPane, bottomPane]) {
+    for (const paneBinding of [desktopPane, bottomPane]) {
       if (!paneBinding) continue;
       expect(registryAdmission.isPluginUiDestinationBindingAdmittedAtRuntimeV1?.({
         binding: paneBinding,

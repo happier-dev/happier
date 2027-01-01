@@ -81,10 +81,36 @@ it('keeps one badge as more parts are added, retains the edited mode and preserv
     await expect(composer.write(separateRecovery, { restore: true, note: 'Another request' }))
         .rejects.toMatchObject({ code: 'conflict' });
     expect(snapshot).toEqual(beforeRecovery);
-    await composer.write({ ...draft, mode: 'styles' }, { restore: true, note: 'Original request' });
-    expect(snapshot.text).toBe('Keep my newer draft');
-    expect(DesignExploreAttachmentValueSchema.parse(snapshot.attachments[0]!.value).parts).toEqual([part('Header')]);
-    snapshot = { ...snapshot, revision: snapshot.revision + 1, text: '' };
-    await composer.write(draft, { restore: true, note: 'Original request' });
+    const recovery = { ...draft, previous: { ...previous, recoveryRunId: separateRecovery.previous.recoveryRunId } };
+    const options = { restore: true, note: 'Original request' };
+    await expect.soft(composer.write(recovery, options)).rejects.toMatchObject({ code: 'conflict' });
+    expect.soft(snapshot).toEqual(beforeRecovery);
+
+    snapshot = { ...snapshot, revision: snapshot.revision + 1, text: '', attachments: [] };
+    await composer.write(recovery, options);
     expect(snapshot.text).toBe('Original request');
+    await composer.write(recovery, options);
+    await composer.write({ ...draft, parts: [part('Plans')] });
+    attachment = snapshot.attachments[0]!;
+    snapshot = { ...snapshot, text: 'Keep my newer draft', revision: snapshot.revision + 1,
+        attachments: [{ ...attachment, value: { ...recovery, parts: [part('Plans')] } }] };
+    const editedParts = snapshot;
+    await expect.soft(composer.write(recovery, options)).rejects.toMatchObject({ code: 'conflict' });
+    expect.soft(snapshot).toEqual(editedParts);
+
+    snapshot = { ...editedParts, revision: editedParts.revision + 1,
+        attachments: [{ ...attachment, value: { ...recovery, mode: 'styles' } }] };
+    const editedMode = snapshot;
+    await expect(composer.write(recovery, options)).rejects.toMatchObject({ code: 'conflict' });
+    expect(snapshot).toEqual(editedMode);
+
+    const editBrief = { ...recovery, parts: [], previous: { ...recovery.previous, editBrief: true } };
+    snapshot = { ...snapshot, revision: snapshot.revision + 1, text: '', attachments: [] };
+    await composer.write(editBrief, options);
+    attachment = snapshot.attachments[0]!;
+    snapshot = { ...snapshot, revision: snapshot.revision + 1, text: 'Shorter brief',
+        attachments: [{ ...attachment, value: { ...editBrief, mode: 'styles' } }] };
+    const editedBrief = snapshot;
+    await expect(composer.write(editBrief, options)).rejects.toMatchObject({ code: 'conflict' });
+    expect(snapshot).toEqual(editedBrief);
 });

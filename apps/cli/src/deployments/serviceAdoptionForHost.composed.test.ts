@@ -228,8 +228,7 @@ else process.exit(23);
                 }
                 if (request.method === 'POST' && path.endsWith('/secret-launch-admission')) {
                     const installation = { machineId: 'machine-a', installationId: 'installation-a',
-                        publicKey: Buffer.from(keyPair.publicKey).toString('base64url'),
-                        xWingPublicKey: (await machineSecretGrantTestKeys(keyPair.secretKey)).wire.xWingPublicKey };
+                        ...(await machineSecretGrantTestKeys(keyPair.secretKey)).wire };
                     return { status: 200, data: { ok: true, grants,
                         bindingPreparation: { runtimeInstallations: [installation], buildInstallation: installation } } };
                 }

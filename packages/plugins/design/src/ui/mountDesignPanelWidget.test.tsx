@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { PLUGIN_UI_PRIVATE_HOSTED_WEB_ACCOUNT_DATA_TRANSPORT_KEY } from '../../../../plugin-sdk/src/ui/privateCarrierKeys.js';
-import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/plugin-sdk/ui';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginHostedWebArtifactBinaryOperationV1, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import {
     DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID, DesignPanelCandidateSchema,
     designPanelImproveEvaluationProjection,
 } from '../workflows/designPanelResults.js';
-import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema, type SessionInputHandoffResultV1 } from '@happier-dev/plugin-sdk/sessions';
+import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema, SessionInputHandoffResultV1Schema, type SessionInputHandoffResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import { ComposerTransactionV1Schema, type ComposerSnapshotV1, type PluginUiDeviceStateRequestV1, type PluginUiDeviceStateResultV1 } from '@happier-dev/plugin-sdk/ui';
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
 import { DesignExploreAttachmentValueSchema, designExploreDispatchContext } from '../artifacts/designExplore.js';
@@ -27,6 +28,8 @@ import {
     WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, prepareCanvasDiscussionMutationV1, type PluginAccountActionContext,
 } from '@happier-dev/plugin-sdk/actions';
 import { executeCanvasEditDecisionV1, resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { createPluginDeviceState } from '../../../../../apps/ui/sources/components/plugins/surfaces/pluginDeviceState';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWorkflowContextInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { materializeWorkflowStepInput } from '../../../../../apps/cli/src/daemon/workflows/input.js';
@@ -34,7 +37,7 @@ import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automatio
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { designPanelRegenerationInput, designPanelStartAction } from '../actions/designPanelActions.js';
 import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
-import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { createPricingHeroResult } from '../testkit/designResults.js';
@@ -284,6 +287,12 @@ it.each([undefined, 'page'] as const)('builds a visitor panel with reach=%s afte
     ] });
     const changed = await refine('Another shown delivery design');
     await act(async () => build()!.click());
+    expect(home.messageWrites).toHaveLength(2);
+    expect(handoffs).toHaveLength(3);
+    expect(element.querySelector('.dpc-below[role="alert"]')?.textContent)
+        .toContain('This design changed since you reviewed it');
+    expect(element.textContent).toContain(`version ${changed.revision.bodyVersion}`);
+    await act(async () => build()!.click());
     expect(home.messageWrites).toHaveLength(3);
     expect(home.messageWrites[2]?.idempotencyKey).not.toBe(initial?.idempotencyKey);
     expect(await deliveredFrame(home)).toMatchObject({ versions: [{ selection: changed }, { selection: second }] });
@@ -369,6 +378,8 @@ it.each([
     const improve = { ref: { serverId: session.serverId, artifactId: centered.artifactId }, revision: centered.revision, frameId: 'f1' };
     const improved = { headerVersion: 3, bodyVersion: 5 };
     let accepted: Record<string, unknown> | undefined;
+    const replacement = { ref: { serverId: session.serverId, artifactId: split.artifactId },
+        revision: split.revision, frames: [{ frameId: 'f1', frameRevision: work.frames.f1!.frameRevision }] };
     const context = {
         plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
         sessionTargetsV1: { targets: [session] }, accountScope: { serverId: session.serverId, accountId: 'account-a' },
@@ -431,6 +442,14 @@ it.each([
     // Keep improving a design of that round still follows its note.
     await start({ previous, improve, engines: [engine], judgeEngine: judge });
     expect(accepted).toMatchObject({ request: [expectedBrief, note].filter(Boolean).join('\n\n') });
+
+    const withMissingFrame = { ...originalImprovement, improve: { ...improve, frameId: 'removed-frame' } };
+    accepted = withMissingFrame;
+    await start({ previous, brief: 'A new comparison', target: replacement });
+    expect(accepted).toMatchObject({ request: { brief: 'A new comparison' }, target: replacement,
+        engines: [engine, engine, engine], judgeSelection: [judge] });
+    accepted = withMissingFrame;
+    await expect(start({ previous, brief: 'A new comparison' })).rejects.toMatchObject({ code: 'design_frame_not_found' });
 });
 
 it('carries Styles into the admitted request and retains it when exploring again', async () => {
@@ -639,6 +658,43 @@ describe('mounted Design panel result', () => {
         expect(new Set(starts.map(({ runId }) => runId)).size).toBe(starts.length);
     });
 
+    it('admits one card regeneration while its start is pending', async () => {
+        const engine = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+        const retained = get({ finished: true, inputs: {
+            request: { brief: 'Explain the plans', references: [] }, engines: [engine], judgeSelection: [],
+            target: { ref: { serverId: centered.serverId, artifactId: centered.artifactId }, revision: centered.revision,
+                frames: [{ frameId: 'f1', frameRevision: 3 }] },
+        }, output: { variants: [candidate(0, centered)] } });
+        const release = Promise.withResolvers<{ kind: 'started' }>();
+        const start = vi.fn(() => release.promise);
+        const context = {
+            plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
+            sessionTargetsV1: { targets: [session] },
+            accountScope: { serverId: session.serverId, accountId: 'account-a' },
+            services: { actions: { async execute(id: string) {
+                if (id === 'session.board.get') return { layout: null };
+                expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+                return start();
+            } } },
+        } as unknown as PluginAccountActionContext;
+        const panel = await fixture(async (id, value) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return retained;
+            if (id === 'discussion.list') return { discussions: [], nextCursor: null };
+            expect(id).toBe(DESIGN_ACTION_IDS.panelStart);
+            return designPanelStartAction.run(value, context);
+        });
+        async function regenerate() {
+            if (!panel.button('Regenerate')) await act(async () => panel.button('More').click());
+            await act(async () => panel.button('Regenerate').click());
+        }
+        await regenerate();
+        await regenerate();
+        expect.soft(start).toHaveBeenCalledTimes(1);
+        await act(async () => release.resolve({ kind: 'started' }));
+        await regenerate();
+        expect(start).toHaveBeenCalledTimes(2);
+    });
+
     it.each(['displayed read', 'Details opening', 'Details refusal', 'immediate open'] as const)(
         'keeps the newer pick after %s for another design', async completion => {
         const release = Promise.withResolvers<void>();
@@ -705,8 +761,47 @@ describe('mounted Design panel result', () => {
         readDisplayedRevision.mockClear();
         await act(async () => panel.button('Build this').click());
         expect(readDisplayedRevision).toHaveBeenCalledTimes(1);
-        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: revised } }));
+        expect(panel.onImplement).toHaveBeenCalledOnce();
         expect(panel.tab(1).getAttribute('aria-label')).toContain('Revised pricing');
+        await act(async () => panel.button('Build this').click());
+        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: revised } }));
+    });
+
+    it.each(['older preview first', 'newer preview first'] as const)(
+        'reviews the stored choice before Build when the %s finishes', async order => {
+        const original = centered.revision;
+        const earlier = { headerVersion: original.headerVersion + 1, bodyVersion: original.bodyVersion + 1 };
+        const latest = { headerVersion: earlier.headerVersion + 1, bodyVersion: earlier.bodyVersion + 1 };
+        let chosen = original;
+        let active!: () => void;
+        const earlierPreview = Promise.withResolvers<void>();
+        const latestPreview = Promise.withResolvers<void>();
+        const read = vi.fn(async (ref: DesignPanelVariantRef) => {
+            if (ref.revision.bodyVersion === earlier.bodyVersion) await earlierPreview.promise;
+            if (ref.revision.bodyVersion === latest.bodyVersion) await latestPreview.promise;
+            return { artifactId: ref.artifactId, revision: ref.revision, title: `Pricing ${ref.revision.bodyVersion}`, work: createPricingHeroResult() };
+        });
+        const panel = await fixture(async () => get({ finished: true, output: { variants: [candidate(0, centered)] } }),
+            launchInput, read, undefined, {
+                readDisplayedRevision: async () => ({ revision: chosen }),
+                onActivity: callback => { active = callback; return () => {}; },
+            });
+        chosen = earlier;
+        await act(async () => active());
+        chosen = latest;
+        await act(async () => panel.button('Build this').click());
+        const releases = order === 'older preview first' ? [earlierPreview, latestPreview] : [latestPreview, earlierPreview];
+        for (const release of releases) await act(async () => release.resolve());
+
+        expect(panel.onImplement).not.toHaveBeenCalled();
+        expect(panel.tab(1).getAttribute('aria-label')).toContain(`Pricing ${latest.bodyVersion}`);
+        await act(async () => panel.button('Build this').click());
+        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: latest } }));
+        chosen = original;
+        await act(async () => panel.button('Build this').click());
+        expect(panel.onImplement).toHaveBeenCalledOnce();
+        await act(async () => panel.button('Build this').click());
+        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: centered }));
     });
 
     it('renders retained raster images using a URL admitted by the hosted iframe CSP', async () => {
@@ -761,24 +856,31 @@ describe('mounted Design panel result', () => {
     });
 
     it('says why a design stopped while its Run waits for the person, and follows it when it goes on', async () => {
-        const execute = vi.fn(async (actionId: string) => actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 ? get({ inputs: { engines: [{}] } }) : new Promise<unknown>(() => {}));
+        const execute = vi.fn(async (actionId: string) => actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 ? get({ inputs: { engines: [{}], brief: 'A pricing page' } }) : new Promise<unknown>(() => {}));
         let deliver!: (result: unknown) => void;
         const presentFailure = vi.fn(async (error: unknown) => (error as { code?: string }).code === 'server_unreachable'
             ? 'Your Home did not answer. Check its connection, then try again.' : undefined);
         const panel = await fixture(execute, launchInput, undefined, async (_run, receive) => { deliver = receive; return { dispose() {} }; }, { presentFailure });
-        const show = (lifecycle: string, reason?: object) => act(async () => {
+        const show = (lifecycle: string, reason?: object, blockId = 'draft') => act(async () => {
             deliver(WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails: [{
-                index: { id: 'draft-0', runId, sequence: '1', parentRecordId: null, memberOrdinal: '0', attempt: '0',
+                index: { id: `${blockId}-0`, runId, sequence: '1', parentRecordId: null, memberOrdinal: '0', attempt: '0',
                     contentRevision: '1', lifecycle, createdAt: '2026-12-17T10:01:00Z', updatedAt: '2026-12-17T10:02:00Z' },
                 parentRevision: 1,
-                progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: 'draft-0',
-                    invocationPath: { blockId: 'draft', scope: [{ kind: 'iteration', blockId: 'variants', index: 0 }] }, ...(reason ? { reason } : {}) },
+                progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: `${blockId}-0`,
+                    invocationPath: { blockId, scope: [{ kind: 'iteration', blockId: 'variants', index: 0 }] }, ...(reason ? { reason } : {}) },
             }] }));
         });
         const live = () => panel.element.querySelector('.dpc-live')?.textContent;
         await show('needs_attention', { code: 'provider_session_error', message: 'Usage limit reached' });
         expect(live()).toContain('Usage limit reached');
-        expect(panel.button('Try Variant 1 again')).toBeTruthy();
+        for (const [step, lifecycle] of [['draft', 'needs_attention'], ['variant', 'outcome_uncertain']] as const) {
+            await show(lifecycle, { code: 'interrupted', message: 'Review the Run to continue' }, step);
+            expect(live()).toContain('Review the Run to continue');
+            const tryAgain = panel.button('Try Variant 1 again');
+            if (tryAgain) await act(async () => tryAgain.click());
+            expect(execute.mock.calls.map(([id]) => id)).not.toContain(DESIGN_ACTION_IDS.panelStart);
+            expect(tryAgain).toBeUndefined();
+        }
         await show('running');
         expect(live()).toBe('Drawing…');
         // A code is never shown: the host's words for it, else that the design couldn't be drawn.
@@ -894,6 +996,51 @@ describe('mounted Design panel result', () => {
         expect(reads).toBe(2);
     });
 
+    it.each(['before', 'after'] as const)('scopes a review that arrives %s a revision change to the judged design', async timing => {
+        const updated = { headerVersion: 3, bodyVersion: 3 };
+        let refined = false;
+        const discussions = publishedDiscussions(session.serverId, 'reviewer');
+        const { revision, ...ref } = centered;
+        const frame = createPricingHeroResult().frames.f1!;
+        const input = prepareCanvasDiscussionMutationV1({
+            target: { v: 1, ref, baseRevision: revision, frameId: frame.frameId,
+                frameRevision: frame.frameRevision, nodeId: frame.layerTree.roots[0]! },
+            localId: 'original-review', content: { v: 1, parts: [{ t: 'text', text: 'Tighten the original headline.' }] },
+        }, session.serverId);
+        discussions.create(DiscussionCreateInputV1Schema.parse(input.input), {
+            v: 1, kind: 'workflow', runId, invocationRecordId: 'judge', invocationAttempt: '0',
+            execution: { kind: 'action', actionId: DESIGN_ACTION_IDS.panelSummary }, outcome: 'answer',
+        });
+        const response = Promise.withResolvers<ReturnType<typeof discussions.list>>();
+        if (timing === 'before') response.resolve(discussions.list(centered.artifactId));
+        const judgeRead = vi.fn(() => response.promise);
+        const panel = await fixture(async (id, value) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: {
+                variants: [candidate(0, centered)],
+                critique: { status: 'completed', reviews: [{ variant: centered, basis: 'rendered', variantIndex: 0, notes: [] }] },
+            } });
+            expect(id).toBe('discussion.list');
+            if ((value as { producerRunId?: string }).producerRunId === runId) return judgeRead();
+            return { discussions: [], nextCursor: null };
+        }, launchInput, async candidate => ({ artifactId: candidate.artifactId, revision: candidate.revision,
+            title: candidate.revision.bodyVersion === revision.bodyVersion ? 'Original pricing' : 'Revised pricing',
+            work: createPricingHeroResult() }), undefined, {
+            readDisplayedRevision: async () => ({ revision: refined ? updated : revision }),
+        });
+        const review = () => panel.element.querySelector('[aria-label="Design review"]')?.textContent;
+        expect(judgeRead).toHaveBeenCalledOnce();
+        if (timing === 'before') expect(review()).toContain('Tighten the original headline.');
+        refined = true;
+        await act(async () => panel.button('Build this').click());
+        expect(panel.onImplement).not.toHaveBeenCalled();
+        await act(async () => response.resolve(discussions.list(centered.artifactId)));
+        expect.soft(review()).toBeUndefined();
+
+        refined = false;
+        await act(async () => panel.button('Build this').click());
+        expect(review()).toContain('Tighten the original headline.');
+    });
+
     it('says why the design review did not run, in the host’s words for its typed cause', async () => {
         const presentFailure = vi.fn(async (error: PluginError) => error.code === 'browser_media_unavailable'
             ? 'No browser could draw these designs for the review.' : undefined);
@@ -903,6 +1050,17 @@ describe('mounted Design panel result', () => {
 
         await vi.waitFor(() => expect(panel.element.querySelector('[role=alert]')?.textContent)
             .toBe('No browser could draw these designs for the review.'));
+    });
+
+    it('says why the design review failed in its Workflow step, in the host’s words for that step', async () => {
+        const presentFailure = vi.fn(async (error: PluginError) => error.data.failureCause?.phase === 'workflow.step'
+            && error.data.failureCause.errorCode === 'invalid_output' ? 'The answer could not be read as a result.' : 'Request failed.');
+        const panel = await fixture(async () => get({ finished: true, output: {
+            variants: [candidate(0, centered)], critique: { status: 'failed', reason: 'invalid_output', reviews: [] },
+        } }), launchInput, undefined, undefined, { presentFailure });
+
+        await vi.waitFor(() => expect(panel.element.querySelector('[role=alert]')?.textContent)
+            .toBe('The answer could not be read as a result.'));
     });
 
     it('names the saved design that the Judge could not open', async () => {
@@ -1367,6 +1525,33 @@ describe('mounted Design panel result', () => {
         expect(partial.onImplement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ref: centered }));
     });
 
+    it('offers part recovery alongside different failed variants', async () => {
+        const { revision, ...ref } = centered;
+        const frame = { ref, revision, frameId: 'f1', frameRevision: 3 };
+        const name = { name: 'Header', designName: 'Centered headline' };
+        const request = { brief: 'Describe the plans', references: [{ ...frame, nodeIds: ['headline'] }],
+            partLines: [{ ...name, text: 'Keep Header' }] };
+        const explore = { active: vi.fn(async () => false), open: vi.fn(),
+            restore: vi.fn(async (value: ReturnType<typeof DesignExploreAttachmentValueSchema.parse>) => value) };
+        const reasons = { workflow_input_too_large: 'The selected input is too large.', invalid_edit: 'The edit is invalid.' };
+        const panel = await fixture(async () => get({ finished: true, inputs: { request }, output: {
+            variants: [
+                { index: 0, status: 'failed', reason: 'workflow_input_too_large' },
+                { index: 1, status: 'failed', reason: 'invalid_edit' },
+            ],
+        } }), launchInput, undefined, undefined, { explore,
+            presentFailure: async error => reasons[error.code as keyof typeof reasons],
+        });
+        expect(panel.element.textContent).toContain(reasons.workflow_input_too_large);
+        await act(async () => panel.tab(2).click());
+        expect(panel.element.textContent).toContain(reasons.invalid_edit);
+        expect(panel.button('Change parts')).toBeDefined();
+        await act(async () => panel.button('Change parts').click());
+        expect(explore.restore).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            parts: [{ ...frame, nodeId: 'headline', ...name }],
+        }), '');
+    });
+
     it('restores the generated body after a header-only change and implements the exact saved revision', async () => {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
@@ -1542,7 +1727,7 @@ describe('mounted Design panel result', () => {
             }
             if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants: [candidate(0, centered)] } });
             if (id === 'artifact.get') return { artifact: {
-                artifactId: value.artifactId, header: { kind: retained.kind, title: 'Pinned variant', projectSourceId: sourceId },
+                artifactId: value.artifactId, header: { kind: retained.kind, title: 'Pinned variant' }, provenance: { projectSourceId: sourceId },
                 ownerAccountId: 'account-a', access: 'owner', body: JSON.stringify(retained),
                 revision: centered.revision, seq: 1, createdAt: 1, updatedAt: 2,
             } };
@@ -1675,12 +1860,15 @@ describe('mounted Design panel result', () => {
         expect(started.runId).not.toBe(launchInput.panelRunId);
     });
 
-    it.each(['no B request', 'B first', 'A first'])('keeps Refine latest with its candidate when %s', async (order) => {
+    it.each(['no B request', 'B first', 'A first', 'refused choice'])('keeps Refine latest with its candidate when %s', async (order) => {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
         document.body.append(element);
         const lifetime = new AbortController();
         disposers.push(() => { lifetime.abort(); element.remove(); });
+        const refineOther = order === 'B first' || order === 'A first';
+        let refuseChoice = order === 'refused choice';
+        let storedChoice: Extract<PluginUiDeviceStateRequestV1, { operation: 'write' }>['value'] = null;
         const head = Promise.withResolvers<void>();
         const headB = Promise.withResolvers<void>();
         const variantA = createPricingHeroResult();
@@ -1706,14 +1894,23 @@ describe('mounted Design panel result', () => {
         await act(async () => mountDesignPageFixture({
             surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
                 accountScope: { serverId: session.serverId, accountId: 'account-a' } },
-            launchInput, signal: lifetime.signal, hostApi: { executeAction, openSideChat: async () => {} },
+            launchInput, signal: lifetime.signal, hostApi: { executeAction, openSideChat: async () => {},
+                ...(order === 'refused choice' ? { async deviceState(request: PluginUiDeviceStateRequestV1) {
+                    if (request.operation === 'write') {
+                        if (refuseChoice) return { status: 'unavailable' as const, reason: 'storage_unavailable' as const };
+                        storedChoice = request.value;
+                    }
+                    return { status: 'ready' as const, value: request.operation === 'read'
+                        ? storedChoice : null };
+                } } : {}),
+            },
         }));
         const button = (label: string) => [...element.querySelectorAll('button')]
             .find(item => item.getAttribute('aria-label') === label || item.textContent?.trim() === label);
         await act(async () => button('Refine')!.click());
         expect(executeAction).toHaveBeenCalledWith('artifact.get', { artifactId: centered.artifactId }, expect.anything());
         await act(async () => findVariantTab(element, 2)!.click());
-        if (order !== 'no B request') await act(async () => button('Refine')!.click());
+        if (refineOther) await act(async () => button('Refine')!.click());
         if (order === 'B first') {
             await act(async () => headB.resolve());
             expect(button('Refine latest')).toBeDefined();
@@ -1724,14 +1921,23 @@ describe('mounted Design panel result', () => {
             expect(button('Refine latest')).toBeUndefined();
             await act(async () => headB.resolve());
         }
-        if (order === 'no B request') {
+        if (!refineOther) {
             expect(button('Refine latest')).toBeUndefined();
             await act(async () => findVariantTab(element, 1)!.click());
         }
         expect(button('Refine latest')).toBeDefined();
         await act(async () => button('Refine latest')!.click());
         expect(element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent)
-            .toContain(order === 'no B request' ? 'Design A' : 'Design B');
+            .toContain(refineOther ? 'Design B' : 'Design A');
+        if (order === 'refused choice') {
+            expect(button('Retry')?.hidden).toBe(false);
+            expect(storedChoice).toBeNull();
+            refuseChoice = false;
+            await act(async () => button('Retry')!.click());
+            expect(storedChoice).toMatchObject({ revision: { headerVersion: 5, bodyVersion: 5 } });
+            expect(button('Retry')?.hidden).toBe(true);
+            expect(element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent).toContain('Design A');
+        }
     });
 
     it.each([
@@ -1881,6 +2087,7 @@ describe('mounted Design panel result', () => {
         });
         const deviceState = vi.fn(async (request: PluginUiDeviceStateRequestV1) => {
             if (request.operation === 'write') written.set(request.key, request.value);
+            if (request.operation === 'remove') written.delete(request.key);
             if (request.operation === 'update') {
                 const prior = written.get(request.key);
                 const value = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : request.initial;
@@ -2094,7 +2301,9 @@ describe('mounted Design panel result', () => {
             const started = executeAction.mock.calls.find(([id]) => id === DESIGN_ACTION_IDS.panelStart)?.[1];
             expect(started).toMatchObject({ previous: { runId, round: 1 }, improve: { revision: accepted, frameId } });
             expect(started).not.toHaveProperty('brief');
-            await act(async () => button('Build this')!.click());
+            const build = [...element.querySelectorAll<HTMLButtonElement>('.dce-dfoot button')]
+                .find(item => item.textContent?.trim() === 'Build this');
+            await act(async () => build!.click());
             expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
                 displayedSelection: 'refined', destination: expect.objectContaining({ revision: accepted }),
             }), expect.anything());
@@ -2262,8 +2471,16 @@ describe('mounted Design panel result', () => {
         const wanted = state === 'original retained' ? original : state === 'offline' ? selection : head;
         expect(element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain(
             state === 'original retained' ? 'As drawn' : state === 'offline' ? 'Previous refinement' : 'Latest drawing');
+        if (state === 'original pruned' || state === 'As drawn pruned') {
+            expect.soft(element.textContent).not.toContain('You refined');
+            expect.soft(button('As drawn')).toBeUndefined();
+            expect(current).toEqual({ revision: head });
+        }
         await act(async () => button('Build this')!.click());
         expect(await deliveredFrame(home)).toMatchObject({ destination: { ref, revision: wanted } });
+        const description = home.sends.at(-1)?.input.attachments?.[0]?.value.presentation.description;
+        if (state === 'original retained') expect(description).toContain('As drawn');
+        if (state === 'offline') expect(description).toContain('Your refinement');
     });
 
 
@@ -2654,6 +2871,8 @@ describe('Design Panel journeys from the mounted card', () => {
         detailsInput?: import('@happier-dev/plugin-sdk').JsonValue,
         surfaceFacts?: Partial<import('@happier-dev/plugin-sdk/ui').SurfaceContext>,
         readBinary?: (address: Extract<PluginHostedWebArtifactBinaryOperationV1, { operation: 'artifact.blob.read' }>['arguments'][0]) => Uint8Array | undefined,
+        activity?: { active: boolean },
+        journeySession = targetSession,
     ) {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
@@ -2663,14 +2882,14 @@ describe('Design Panel journeys from the mounted card', () => {
         const close = () => { lifetime.abort(); element.remove(); };
         disposers.push(close);
         const binding = resolveConfiguredWidgetInputs({
-            instance: designPanelPublication(panelRunId, targetSession).source.instance,
+            instance: designPanelPublication(panelRunId, journeySession).source.instance,
             descriptor: { inputs, inputSchema }, providedContext: {}, viewerValues: {},
         });
         if (binding.status !== 'ready') throw new Error('The board item could not open its Panel');
         await act(async () => mountDesignPageFixture({
             surface: { ...surfaceFacts, mount: { kind: 'embedded', role: detailsInput ? 'detailsTab' : 'widget' },
-                target: { kind: 'session', sessionId: targetSession.sessionId }, accountScope: scoped },
-            launchInput: detailsInput ?? binding.input, signal: lifetime.signal, hostApi,
+                target: { kind: 'session', sessionId: journeySession.sessionId }, accountScope: scoped },
+            launchInput: detailsInput ?? binding.input, signal: lifetime.signal, hostApi, activity,
             ...(readBinary ? { [PLUGIN_UI_PRIVATE_HOSTED_WEB_ACCOUNT_DATA_TRANSPORT_KEY]: {
                 kind: 'available',
                 acquireTransport: async () => ({ async request(operation: PluginHostedWebArtifactBinaryOperationV1) {
@@ -2695,6 +2914,186 @@ describe('Design Panel journeys from the mounted card', () => {
         }
         return { element, close, click, pick };
     }
+
+    async function createVisitorBuildFixture() {
+        const home = await createDesignMixFixture({ targetSession });
+        onTestFinished(home.dispose);
+        const first = pinned('first');
+        const result = { variants: [{
+            index: 0, status: 'completed', results: { variant: { variant: { ...first.ref, revision: first.revision }, frameIds: [frameId] } },
+        }] };
+        const visitorTest = { key: 'checkout_delivery', reach: 'page', pageAddress: 'https://storefront.example/checkout',
+            environment: { serverId: targetSession.serverId, projectSourceId: 'storefront', environmentId: 'checkout-production' } };
+        const values = new Map<string, string>();
+        const handleDeviceState = createPluginDeviceState({
+            getString: key => values.get(key),
+            set: (key, value) => { values.set(key, value); },
+            delete: key => { values.delete(key); },
+        }, [scoped.serverId, scoped.accountId, DESIGN_PLUGIN_ID], DESIGN_PANEL_CARD_ID);
+        return { home, result, visitorTest, handleDeviceState };
+    }
+
+    it('shows and sends Release when the Page save is still settling', async () => {
+        const { home, result, visitorTest, handleDeviceState } = await createVisitorBuildFixture();
+        const pageAcknowledgement = Promise.withResolvers<void>();
+        let pageWritePending = false;
+        const hostApi: Parameters<typeof mountJourney>[1] = {
+            async deviceState(request) {
+                const response = handleDeviceState(request);
+                if (request.operation === 'update') {
+                    if (request.set?.visitorReach === 'page') {
+                        pageWritePending = true;
+                        await pageAcknowledgement.promise;
+                        pageWritePending = false;
+                    } else if (request.set?.visitorReach === 'release' && pageWritePending) {
+                        // Hold both replies behind Page so the host acknowledges them in request order.
+                        await pageAcknowledgement.promise;
+                    }
+                }
+                return response;
+            },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: { visitorTest }, output: result });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === DESIGN_ACTION_IDS.mixHandoff) return home.invoke(id, input as Parameters<typeof home.invoke>[1]);
+                return home.executeNative(id, input);
+            }) as NonNullable<Parameters<typeof mountJourney>[1]['executeAction']>,
+        };
+        let panel = await mountJourney(runId, hostApi);
+        const chooseReach = async (choice: 'page' | 'release') => {
+            await panel.click('Change');
+            const radios = panel.element.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]');
+            await act(async () => radios[choice === 'page' ? 0 : 1]!.click());
+        };
+        await chooseReach('page');
+        expect(pageWritePending).toBe(true);
+        await chooseReach('release');
+        expect(pageWritePending).toBe(true);
+        await act(async () => pageAcknowledgement.resolve());
+        await panel.click('Change');
+        const [page, release] = panel.element.querySelectorAll('[role="menuitemradio"]');
+        expect.soft(page?.getAttribute('aria-checked')).toBe('false');
+        expect.soft(release?.getAttribute('aria-checked')).toBe('true');
+
+        await panel.click('Build this');
+        expect(home.messageWrites).toHaveLength(1);
+        expect(await deliveredFrame(home)).toMatchObject({ reach: 'release' });
+        expect.soft(panel.element.querySelector('button[aria-label="Change"]')).toBeNull();
+        await act(async () => panel.close());
+        panel = await mountJourney(runId, hostApi);
+        expect(panel.element.querySelector('button[aria-label="Change"]')).toBeNull();
+    });
+
+    async function createApprovedBuildFixture({ visitor }: { visitor: boolean }) {
+        const { home, result, visitorTest, handleDeviceState } = await createVisitorBuildFixture();
+        const approvals = ['approval-first', 'approval-retry'].map(artifactId => ({
+            receipt: { kind: 'approval_request_created', artifactId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1 },
+            decision: Promise.withResolvers<boolean>(),
+        }));
+        const handoffs: Parameters<typeof home.invoke>[1][] = [];
+        const hostApi: Parameters<typeof mountJourney>[1] = {
+            async deviceState(request) { return handleDeviceState(request); },
+            async readResource(reference) {
+                if (typeof reference !== 'object' || !('hostRead' in reference) || reference.hostRead !== 'approval.result') {
+                    throw new Error('Unexpected Resource in this journey');
+                }
+                const attempt = approvals.findIndex(({ receipt }) => receipt.artifactId === reference.input.artifactId
+                    && receipt.actionId === reference.input.actionId);
+                const approval = approvals[attempt];
+                if (!approval) throw new Error('Unexpected Approval in this journey');
+                const approved = await approval.decision.promise;
+                const approvalResource = (result: unknown) => ({
+                    bytes: new TextEncoder().encode(JSON.stringify({ settled: true, result })),
+                    contentType: 'application/json', digest: 'sha256:fixture',
+                });
+                if (!approved) return approvalResource({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' });
+                const sent = SessionInputHandoffResultV1Schema.parse(await home.invoke(DESIGN_ACTION_IDS.mixHandoff, handoffs[attempt]!));
+                if (sent.kind !== 'sendResult') throw new Error('The approved request must reach the Session');
+                // The native child settles with the message result, while Mix returns the outer handoff.
+                return approvalResource({ ok: true, result: sent.result });
+            },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: visitor ? { visitorTest } : {}, output: result });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === DESIGN_ACTION_IDS.mixHandoff) {
+                    const handoff = input as Parameters<typeof home.invoke>[1];
+                    const approval = approvals[handoffs.length];
+                    handoffs.push(handoff);
+                    if (approval) return { kind: 'approvalPending', phase: 'send', result: approval.receipt };
+                    return home.invoke(id, handoff);
+                }
+                return home.executeNative(id, input);
+            }) as NonNullable<Parameters<typeof mountJourney>[1]['executeAction']>,
+        };
+        return { home, approvals, handoffs, hostApi };
+    }
+
+    it('follows the approval of an ordinary build and offers it again only after the answer', async () => {
+        const { home, approvals, handoffs, hostApi } = await createApprovedBuildFixture({ visitor: false });
+        const panel = await mountJourney(runId, hostApi);
+        const build = () => [...panel.element.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Build this')!;
+
+        await panel.click('Build this');
+        await act(async () => build().click());
+        expect.soft(handoffs).toHaveLength(1);
+        expect.soft(build().disabled).toBe(true);
+        await act(async () => approvals[0]!.decision.resolve(false));
+        expect.soft(panel.element.textContent).toContain('Approval was declined.');
+        expect.soft(build().disabled).toBe(false);
+
+        await panel.click('Build this');
+        expect(handoffs).toHaveLength(2);
+        await act(async () => approvals[1]!.decision.resolve(true));
+        expect(home.messageWrites).toHaveLength(1);
+        expect(panel.element.textContent).toContain('Sent to your Session.');
+        await act(async () => panel.close());
+    });
+
+    it('follows the approval of a Build from the refinement editor', async () => {
+        const { home, approvals, handoffs, hostApi } = await createApprovedBuildFixture({ visitor: false });
+        const panel = await mountJourney(runId, hostApi);
+        await panel.click('Refine');
+        const build = () => [...panel.element.querySelectorAll<HTMLButtonElement>('.dce-dfoot button')]
+            .find(button => /^Build this(?: #\d+)?$/.test(button.textContent?.trim() ?? ''))!;
+
+        await act(async () => build().click());
+        expect.soft(build().disabled).toBe(true);
+        await act(async () => build().click());
+        expect.soft(handoffs).toHaveLength(1);
+        expect(home.messageWrites).toHaveLength(0);
+        await act(async () => approvals[0]!.decision.resolve(true));
+        expect(home.messageWrites).toHaveLength(1);
+        expect(panel.element.textContent).toContain('Sent to your Session.');
+        expect(build().disabled).toBe(false);
+        await act(async () => panel.close());
+    });
+
+    it('can retry a declined visitor build after deduping a press while approval is pending', async () => {
+        const { home, approvals, handoffs, hostApi } = await createApprovedBuildFixture({ visitor: true });
+        let panel = await mountJourney(runId, hostApi);
+        const build = () => [...panel.element.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Build this');
+        const change = () => panel.element.querySelector('button[aria-label="Change"]');
+
+        await panel.click('Build this');
+        expect(handoffs).toHaveLength(1);
+        expect(home.messageWrites).toHaveLength(0);
+        await act(async () => build()?.click());
+        expect.soft(handoffs).toHaveLength(1);
+        await act(async () => approvals[0]!.decision.resolve(false));
+        expect.soft(change()).toBeTruthy();
+
+        await panel.click('Build this');
+        expect.soft(home.messageWrites).toHaveLength(0);
+        expect.soft(change()).toBeTruthy();
+        await act(async () => approvals[1]!.decision.resolve(true));
+        expect(home.messageWrites).toHaveLength(1);
+        expect(await deliveredFrame(home)).toMatchObject({ reach: 'page' });
+        expect.soft(change()).toBeNull();
+        expect(handoffs).toEqual([handoffs[0], handoffs[0]]);
+        await act(async () => panel.close());
+        panel = await mountJourney(runId, hostApi);
+        expect(change()).toBeNull();
+    });
 
     it('retains the original Panel Mix selection across a Details launch and reopen', async () => {
         const native = await createDesignMixFixture({ targetSession });
@@ -2797,6 +3196,192 @@ describe('Design Panel journeys from the mounted card', () => {
     const editorOf = (surface: Journey) => surface.element.querySelector<HTMLElement>('#work');
     /** The person goes to the other pane. */
     const comeBack = () => act(async () => { window.dispatchEvent(new Event('focus')); });
+
+    it.each(['stored', 'empty', 'older'] as const)('builds the saved Mix after a %s displayed choice write', async choice => {
+        const { native, applied, hostApi } = await mixedDesigns();
+        const original = pinned('destination');
+        const options = { signal: new AbortController().signal };
+        if (choice === 'older') {
+            native.advance(original.ref.artifactId, work('Earlier refinement', original));
+            await designDisplayedRevision(hostApi).write(original.ref, native.revisions.get(original.ref.artifactId)!, options);
+        }
+        let refuseChoice = choice !== 'stored';
+        const card = await mountJourney(runId, { ...hostApi, async deviceState(request, options) {
+            if (refuseChoice && request.operation === 'write' && request.key.startsWith('displayedRevision:')) {
+                return { status: 'unavailable', reason: 'storage_unavailable' };
+            }
+            return hostApi.deviceState!(request, options);
+        } });
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await act(async () => findVariantTab(card.element, 2)!.click());
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Mix');
+        await card.click('Apply to Pricing');
+        const saved = native.revisions.get('destination')!;
+        expect(saved.bodyVersion).toBe(choice === 'older' ? 3 : 2);
+
+        await act(async () => findVariantTab(card.element, 2)!.click());
+        await act(async () => findVariantTab(card.element, 1)!.click());
+        expect(card.element.textContent).toContain(`You refined Pricing · version ${saved.bodyVersion}`);
+        if (choice !== 'stored') {
+            await card.click('Build this');
+            expect(native.messageWrites).toHaveLength(0);
+            refuseChoice = false;
+            await card.click('Retry');
+        }
+        expect(card.element.textContent).toContain(`You refined Pricing · version ${saved.bodyVersion}`);
+        await card.click('Build this');
+        expect(applied).toHaveLength(1);
+        expect(native.messageWrites).toHaveLength(1);
+        expect(await deliveredFrame(native)).toMatchObject({ destination: { ref: original.ref, revision: saved } });
+    });
+
+    it.each(['rejected', 'unavailable', 'empty', 'drawn'] as const)('builds the selected revision after a %s device read', async choice => {
+        const { native, hostApi } = await mixedDesigns();
+        const original = pinned('destination');
+        native.advance(original.ref.artifactId, work('Refined pricing', original));
+        const refined = native.revisions.get(original.ref.artifactId)!;
+        const displayed = designDisplayedRevision(hostApi);
+        const options = { signal: new AbortController().signal };
+        await displayed.write(original.ref, refined, options, choice === 'drawn' ? 'drawn' : 'refined');
+        let readingForBuild = false;
+        const card = await mountJourney(runId, { ...hostApi, async deviceState(request) {
+            if (readingForBuild && request.operation === 'read' && request.key.startsWith('displayedRevision:')) {
+                if (choice === 'rejected') throw new Error('Device read failed.');
+                if (choice === 'unavailable') return { status: 'unavailable', reason: 'storage_unavailable' };
+                if (choice === 'empty') return { status: 'ready', value: null };
+            }
+            return hostApi.deviceState!(request, options);
+        } });
+        const preview = () => card.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+        const blocked = choice === 'rejected' || choice === 'unavailable';
+        if (blocked) expect(preview()).toContain('Refined pricing');
+        readingForBuild = true;
+        await card.click('Build this');
+        if (blocked) {
+            expect.soft(native.messageWrites).toHaveLength(0);
+            expect.soft(preview()).toContain('Refined pricing');
+            expect(card.element.querySelector('.dpc-below[role="alert"]')?.textContent).toBeTruthy();
+            readingForBuild = false;
+            await card.click('Build this');
+        }
+        if (choice === 'empty') {
+            expect(native.messageWrites).toHaveLength(0);
+            await card.click('Build this');
+        }
+        expect(native.messageWrites).toHaveLength(1);
+        expect(await deliveredFrame(native)).toMatchObject({
+            destination: { ref: original.ref, revision: blocked ? refined : original.revision },
+        });
+    });
+
+    it.each(['same choice', 'newer choice'] as const)('settles Build through an activity refresh with the %s', async choice => {
+        const { native, hostApi } = await mixedDesigns();
+        const original = pinned('destination');
+        const displayed = designDisplayedRevision(hostApi);
+        const options = { signal: new AbortController().signal };
+        const releasePreview = Promise.withResolvers<void>();
+        const previewRequested = vi.fn();
+        const activity = { active: false };
+        let reportActivity!: (surface: SurfaceContext) => void;
+        native.advance(original.ref.artifactId, work('Refined pricing', original));
+        const refined = native.revisions.get(original.ref.artifactId)!;
+        const surface = createSurfaceContextFixture({ accountScope: scoped });
+        const card = await mountJourney(runId, {
+            ...hostApi,
+            async watchContext(listener) {
+                reportActivity = listener;
+                return { dispose() {} };
+            },
+            async executeAction(id, value, opts) {
+                if (id === 'artifact.get' && ArtifactActionInputSchemasV1['artifact.get'].safeParse(value).data?.revision?.bodyVersion === refined.bodyVersion) {
+                    previewRequested();
+                    await releasePreview.promise;
+                }
+                return hostApi.executeAction!(id, value, opts);
+            },
+        }, undefined, undefined, undefined, activity);
+        await displayed.write(original.ref, refined, options);
+        await card.click('Build this');
+        expect(previewRequested).toHaveBeenCalledOnce();
+        expect(native.messageWrites).toHaveLength(0);
+        let chosen = refined;
+        if (choice === 'newer choice') {
+            native.advance(original.ref.artifactId, work('Newest pricing', original));
+            chosen = native.revisions.get(original.ref.artifactId)!;
+            await displayed.write(original.ref, chosen, options);
+        }
+        activity.active = true;
+        await act(async () => reportActivity(surface));
+        await act(async () => releasePreview.resolve());
+        const preview = card.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+        expect(preview).toContain(choice === 'same choice' ? 'Refined pricing' : 'Newest pricing');
+        expect(native.messageWrites).toHaveLength(0);
+        await card.click('Build this');
+        expect(native.messageWrites).toHaveLength(1);
+        expect(await deliveredFrame(native)).toMatchObject({ destination: { ref: original.ref, revision: chosen } });
+    });
+
+    it('keeps both parts of one design when the selection reads overlap', async () => {
+        const { hostApi, native } = await mixedDesigns();
+        native.rows.get('destination')!.frames[frameId]!.layerTree = importDesignHtml('<main><h1>Title</h1><p>Price</p></main>');
+        const release = Promise.withResolvers<void>();
+        const firstRead = vi.fn();
+        let holdFirst = false;
+        const card = await mountJourney(runId, { ...hostApi, async deviceState(request, options) {
+            const response = await hostApi.deviceState!(request, options);
+            if (holdFirst && request.operation === 'read' && request.key.startsWith('displayedRevision:')) {
+                holdFirst = false;
+                firstRead();
+                await release.promise;
+            }
+            return response;
+        } });
+        await card.click('Select parts');
+        holdFirst = true;
+        await card.pick(['ArrowDown', ' ']);
+        expect(firstRead).toHaveBeenCalledOnce();
+        await card.pick(['ArrowDown', ' ']);
+        await act(async () => release.resolve());
+        expect(selectedIn(card, 1)).toContain('2 selected');
+    });
+
+    it('starts an open improvement setup from the choice saved after opening', async () => {
+        const { native, hostApi } = await mixedDesigns();
+        const address = pinned('destination');
+        const starts: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>[] = [];
+        const execute = async (id: string, value: JsonValue, options = { signal: new AbortController().signal }) => {
+            if (id === 'action.options.resolve') return { options: [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }] };
+            if (id === WORKFLOW_RUN_START_ACTION_ID_V1) {
+                starts.push(WorkflowRunStartRequestV1Schema.parse(value));
+                return { kind: 'started' };
+            }
+            if (id === DESIGN_ACTION_IDS.panelStart) return designPanelStartAction.run(value, {
+                accountScope: scoped, plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: options.signal,
+                sessionTargetsV1: { targets: [targetSession] }, services: { actions: { execute } },
+            } as unknown as PluginAccountActionContext);
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                const loaded = await hostApi.executeAction!(id, value, options) as ReturnType<typeof get>;
+                return { ...loaded, acceptedContext: { ...loaded.acceptedContext, inputs: {
+                    brief: 'Explain pricing', engines: [{ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
+                } } };
+            }
+            return hostApi.executeAction!(id, value, options);
+        };
+        const card = await mountJourney(runId, { ...hostApi, executeAction: execute as NonNullable<typeof hostApi.executeAction> });
+        await card.click('More');
+        const keepImproving = [...card.element.querySelectorAll<HTMLButtonElement>('[role=menuitem]')]
+            .find(item => item.textContent?.startsWith('Keep improving'))!;
+        await act(async () => keepImproving.click());
+        const submit = card.element.querySelector<HTMLButtonElement>('.dce-improve button[type=submit]')!;
+        expect(submit.disabled).toBe(false);
+        native.advance(address.ref.artifactId, work('Refined pricing', address));
+        const refined = native.revisions.get(address.ref.artifactId)!;
+        await designDisplayedRevision(hostApi).write(address.ref, refined, { signal: new AbortController().signal });
+        await act(async () => submit.click());
+        expect(starts).toMatchObject([{ inputs: { improve: { ref: address.ref, revision: refined } } }]);
+    });
 
     it('opens the first variant card in the same frame, dark mode and 390px viewport as Details', async () => {
         const { native, hostApi, openSurface } = await mixedDesigns();
@@ -3730,6 +4315,88 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(executeAction.mock.calls.map(([id]) => id)).toEqual([WORKFLOW_RUN_GET_ACTION_ID_V1]);
     });
 
+    it('draws the fresh Explore assignment after shortening a refused brief', async () => {
+        const seed = createPricingHeroResult();
+        const part = pinned('destination');
+        const target = { ref: part.ref, revision: part.revision,
+            frames: [{ frameId: part.frameId, frameRevision: part.frameRevision }] };
+        const brief = 'Explain the plans';
+        const oversizedNote = 'Rejected wording ' + '"'.repeat(70_000);
+        const runs = new Map<string, Record<string, unknown>>();
+        const first = globalThis.crypto.randomUUID();
+        const rejected = globalThis.crypto.randomUUID();
+        const oversized = globalThis.crypto.randomUUID();
+        const retried = globalThis.crypto.randomUUID();
+        function getRun(requested: string) {
+            const loaded = get({ finished: true, inputs: runs.get(requested) });
+            return requested === oversized
+                ? { ...loaded, run: { ...loaded.run, id: requested, state: 'failed', errorCode: 'workflow_input_too_large' } }
+                : { ...loaded, run: { ...loaded.run, id: requested } };
+        }
+        const context = {
+            plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
+            sessionTargetsV1: { targets: [targetSession] },
+            services: { actions: { async execute(id: string, value: { runId: string; inputs: Record<string, unknown> }) {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return getRun(value.runId);
+                if (id === 'session.board.get') return { layout: null };
+                expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+                runs.set(value.runId, value.inputs);
+                return { kind: 'started' };
+            } } },
+        } as unknown as PluginAccountActionContext;
+        const start = (input: Record<string, unknown>) => designPanelStartAction.run({ sessionId: targetSession.sessionId, ...input }, context);
+        const variants = DESIGN_PANEL_WORKFLOW.definition.blocks.find(block => block.id === 'variants');
+        const draft = variants?.kind === 'loop' ? variants.body.find(block => block.id === 'draft') : undefined;
+        if (draft?.kind !== 'step') throw new Error('Missing drawing step');
+        const task = (id: string) => materializeWorkflowStepInput({
+            document: { text: draft.document.text, references: draft.document.references ?? [], attachments: draft.document.attachments ?? [] },
+            references: draft.input,
+            runtime: {
+                inputs: runs.get(id) as Parameters<typeof materializeWorkflowStepInput>[0]['runtime']['inputs'],
+                item: { index: 0, position: 1, count: 1, value: null },
+                resolveResult: async () => ({ work: JSON.parse(JSON.stringify(seed)) }),
+                resolveWorkspace: async () => { throw new Error('Drawing unexpectedly opened a workspace'); },
+            },
+        });
+        await start({ runId: first, brief, mode: 'approaches', target, engines: ['agent:happier.agent.codex/codex'] });
+        await start({ runId: rejected, previous: { runId: first, round: 1 }, note: '' });
+        const rejectedTask = await task(rejected);
+        const previous = { runId: rejected, round: 2 };
+        await start({ runId: oversized, previous, note: oversizedNote });
+        await expect(task(oversized)).rejects.toMatchObject({ code: 'workflow_input_too_large' });
+
+        const snapshot: ComposerSnapshotV1 = {
+            revision: 1, text: '', ref: { kind: 'session', sessionId: targetSession.sessionId },
+            references: [], attachments: [], layout: 'wrap',
+            capabilities: { text: true, references: true, attachments: true, submit: true },
+            state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+        };
+        let operations: ReturnType<typeof ComposerTransactionV1Schema.parse>['operations'] = [];
+        const mounted = await mountJourney(oversized, {
+            executeAction: async id => {
+                expect(id).toBe(WORKFLOW_RUN_GET_ACTION_ID_V1);
+                return getRun(oversized);
+            },
+            readComposer: async () => ({ status: 'ready', snapshot }),
+            applyComposer: async (_ref, transaction) => {
+                operations = ComposerTransactionV1Schema.parse(transaction).operations;
+                return { status: 'applied', revision: 2 };
+            },
+            focusComposer: async () => ({ status: 'focused' }),
+        });
+        await mounted.click('Edit Brief');
+        const add = operations.find(op => op.kind === 'attachment.add');
+        const badge = designExploreDispatchContext(DesignExploreAttachmentValueSchema.parse(add?.value.value));
+        expect(operations).toContainEqual({ kind: 'text.set', text: `${brief}\n\n${oversizedNote}` });
+        await start({ runId: retried, previous: badge.previous, mode: badge.mode, note: brief });
+        const recoveredTask = await task(retried);
+        expect(recoveredTask.text).not.toContain('Rejected wording');
+        expect(runs.get(retried)).toMatchObject({ previous, previousBoardItemId: rejected, request: { brief } });
+        expect(recoveredTask.text).not.toBe(rejectedTask.text);
+        expect(runs.get(oversized)?.request).toHaveProperty('directions', expect.any(Array));
+        expect(runs.get(retried)?.request).toHaveProperty('directions', (runs.get(oversized)?.request as { directions: string[] }).directions);
+    });
+
     it('resends a Change parts recovery with the failed round’s accepted overrides', async () => {
         const previous = { runId: globalThis.crypto.randomUUID(), round: 1 };
         const pinnedPart = pinned('destination');
@@ -4124,6 +4791,8 @@ describe('Design Panel journeys from the mounted card', () => {
         { width: 1440, scenario: 'replaced while waiting' }, { width: 390, scenario: 'local drawing without storage' },
         { width: 390, scenario: 'drawing read rejects on reopen' }, { width: 1440, scenario: 'drawing read unavailable on reopen with approval' },
         { width: 390, scenario: 'drawing read rejects before send' }, { width: 1440, scenario: 'drawing read unavailable before send' },
+        { width: 1440, scenario: 'clear succeeds' },
+        { width: 1440, scenario: 'clear unavailable' }, { width: 390, scenario: 'clear rejects' },
         { width: 1440, scenario: 'receipt could not be saved' },
         { width: 1440, scenario: 'adopts receipt after redraw' }, { width: 390, scenario: 'matches receipt after redraw' },
         { width: 1440, scenario: 'redraw before direct send' }, { width: 390, scenario: 'redraw before direct refusal' },
@@ -4174,6 +4843,9 @@ describe('Design Panel journeys from the mounted card', () => {
         const secondApprovalId = 'drawing-approval-b';
         const reopenWithReadFailure = scenario.includes('on reopen');
         const preSendReadFailure = scenario.startsWith('drawing read') && scenario.endsWith('before send');
+        const clearsDrawing = scenario.startsWith('clear ');
+        const clearFails = clearsDrawing && scenario !== 'clear succeeds';
+        let failClear = clearFails;
         let unreadableDrawingKey: string | undefined;
         function failDrawingRead() {
             unreadableDrawingKey = [...values.keys()].find(key => key.startsWith('designMarkup:'));
@@ -4194,6 +4866,12 @@ describe('Design Panel journeys from the mounted card', () => {
                 if (request.operation === 'read' && request.key === unreadableDrawingKey) {
                     unreadableDrawingKey = undefined;
                     if (scenario.includes('rejects')) throw new Error('Drawing storage could not be read');
+                    return { status: 'unavailable', reason: 'storage_unavailable' };
+                }
+                if (failClear && request.operation === 'update' && request.key.startsWith('designMarkup:')
+                    && Array.isArray(request.set?.strokes) && request.set.strokes.length === 0) {
+                    failClear = false;
+                    if (scenario === 'clear rejects') throw new Error('Drawing could not be cleared');
                     return { status: 'unavailable', reason: 'storage_unavailable' };
                 }
                 if (scenario === 'receipt could not be saved' && request.operation === 'update' && request.set?.approvalPending) {
@@ -4252,7 +4930,7 @@ describe('Design Panel journeys from the mounted card', () => {
                         }
                         submittedText = request.input.text;
                         if (scenario !== 'unsent' && scenario !== 'local drawing without storage'
-                            && !directAfterRedraw && !(replacesDrawing && pendingRequests === 1)) {
+                            && !clearsDrawing && !directAfterRedraw && !(replacesDrawing && pendingRequests === 1)) {
                             pendingRequests += 1;
                             if (delaysReceipt) await initialReceipt.promise;
                             return { kind: 'approval_request_created',
@@ -4305,6 +4983,38 @@ describe('Design Panel journeys from the mounted card', () => {
             });
         }
         await draw(10, 20, 'Give this more room');
+        if (clearsDrawing) {
+            const countMarks = () => drawing().querySelectorAll('path.mark').length;
+            expect(countMarks()).toBe(1);
+            await details.click('Clear');
+            expect(failClear).toBe(false);
+            expect.soft(countMarks()).toBe(clearFails ? 1 : 0);
+            if (clearFails) expect(details.element.querySelector('#status')?.textContent).toContain('Could not save this drawing');
+
+            await draw(120, 110, 'Move the second label');
+            const shown = countMarks();
+            expect.soft(shown).toBe(clearFails ? 2 : 1);
+            await act(async () => details.close());
+            await card.click('More');
+            await card.click('Feedback');
+            refused = false;
+            await card.click('Send');
+            expect(staged).toEqual([expect.objectContaining({ session: targetSession, content: expect.objectContaining({
+                text: expect.stringContaining('Move the second label'), mediaSource: expect.objectContaining({ pngBase64 }),
+            }) })]);
+            const regions = submittedText?.split('\n').find(line => line.startsWith('Marked areas'));
+            const sentRegions = regions?.match(/\d+,\d+ \d+×\d+/gu);
+            expect.soft(sentRegions).toEqual(clearFails ? ['10,20 70×40', '120,110 70×40'] : ['120,110 70×40']);
+            expect(sentRegions).toHaveLength(shown);
+
+            details = await mountJourney(runId, hostApi, launch, surface);
+            expect(countMarks()).toBe(shown);
+            if (clearFails) {
+                await details.click('Clear');
+                expect(countMarks()).toBe(0);
+            }
+            return;
+        }
         if (scenario === 'local drawing without storage') {
             refused = false;
             await details.click('Tell the agent');
@@ -4733,6 +5443,95 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(started).toEqual([]);
     });
 
+    it.each(['approve', 'reject'] as const)('settles a native Tell approval after reopening in another Session: %s', async decision => {
+        const home = await createDesignMixFixture({ targetSession, requireHandoffApproval: 'child' });
+        onTestFinished(home.dispose);
+        const source = pinned('destination');
+        const variants = [{ index: 0, status: 'completed', results: { variant: {
+            variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+        } } }];
+        const values = new Map<string, string>();
+        const handleDeviceState = createPluginDeviceState({
+            getString: key => values.get(key),
+            set: (key, value) => { values.set(key, value); },
+            delete: key => { values.delete(key); },
+        }, [scoped.serverId, scoped.accountId, DESIGN_PLUGIN_ID], DESIGN_PANEL_CARD_ID);
+        const decided = Promise.withResolvers<void>();
+        const observations: string[] = [];
+        const handoffs: unknown[] = [];
+        const firstNote = 'Make the plan picker easier to reach.';
+        const nextNote = 'Leave more space below the header.';
+        async function open(sessionAddress: typeof targetSession) {
+            const host = {
+                deviceState: async request => handleDeviceState(request),
+                async readResource(reference) {
+                    if (typeof reference !== 'object' || !('hostRead' in reference) || reference.hostRead !== 'approval.result') {
+                        throw new Error('Expected only the handoff approval result');
+                    }
+                    const { actionId, artifactId } = reference.input;
+                    observations.push(actionId);
+                    await decided.promise;
+                    return { contentType: 'application/json', digest: 'receipt',
+                        bytes: new TextEncoder().encode(JSON.stringify(home.readHandoffApproval(artifactId))) };
+                },
+                async watchResource() { return { dispose() {} }; },
+                executeAction: (async (id: string, value: unknown) => {
+                    if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                        return get({ finished: true, sessionId: sessionAddress.sessionId, output: { variants } });
+                    }
+                    if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                    if (id === 'discussion.list') return { v: 1, serverId: targetSession.serverId, nextCursor: null, incomplete: false, discussions: [] };
+                    if (id === SESSION_INPUT_HANDOFF_ACTION_ID_V1) handoffs.push(value);
+                    return home.executeNative(id, value);
+                }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+            } satisfies Parameters<typeof mountJourney>[1];
+            const page = await mountJourney(runId, host, undefined, createSurfaceContextFixture({ reducedMotion: true }),
+                undefined, undefined, sessionAddress);
+            await page.click('More');
+            await page.click('Feedback');
+            const field = () => page.element.querySelector('textarea');
+            return { ...page, field, write: async (note: string) => {
+                await act(async () => {
+                    const element = field()!;
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(element, note);
+                    element.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+            } };
+        }
+        const first = await open(targetSession);
+        await first.write(firstNote);
+        await first.click('Send');
+        expect(first.element.textContent).toContain('Waiting for approval before it is sent.');
+        expect(home.sends).toHaveLength(0);
+        await act(async () => first.close());
+
+        const reopened = await open({ ...targetSession, sessionId: 'different-feedback-session' });
+        expect(reopened.field()).toHaveProperty('value', firstNote);
+        await reopened.write(nextNote);
+        const send = () => reopened.element.querySelector('button[aria-label="Send"]');
+        expect(send()).toHaveProperty('disabled', true);
+        await act(async () => { (send() as HTMLButtonElement).click(); });
+        expect(handoffs).toHaveLength(1);
+        await act(async () => {
+            await home.decideHandoff(decision);
+            decided.resolve();
+        });
+        expect(observations).toContain('session.message.send');
+        expect(reopened.field()).toHaveProperty('value', nextNote);
+        expect(send()).toHaveProperty('disabled', false);
+        if (decision === 'approve') {
+            expect(home.sends).toEqual([expect.objectContaining({ session: targetSession,
+                input: expect.objectContaining({ text: expect.stringContaining(firstNote) }) })]);
+            expect(reopened.element.textContent).toContain('Sent to your Session.');
+            expect(reopened.element.textContent).toContain(firstNote);
+            expect(reopened.element.textContent).not.toContain('Delivered to this session');
+        } else {
+            expect(home.sends).toHaveLength(0);
+            expect(reopened.element.textContent).toContain('Approval was declined.');
+        }
+        expect(home.messageWrites).toHaveLength(decision === 'approve' ? 1 : 0);
+    });
+
     it.each(['replays the sticker', 'removes the refused sticker'] as const)('shows a posted comment on its card and %s', async stickerRecovery => {
         const native = await createDesignMixFixture({ targetSession });
         onTestFinished(native.dispose);
@@ -5039,9 +5838,9 @@ describe('Design Panel journeys from the mounted card', () => {
         await runSessionInputHandoffV1(sent, { async send({ input }) {
             const resolved = (await native.resolveAttachment(input.attachments![0]!)).attachments[0];
             if (!resolved || resolved.status !== 'ready' || !resolved.context) throw new Error('The receiving Agent did not get the Explore badge');
-            const { keep, request, ...badge } = JSON.parse(resolved.context);
-            // Without it an Agent took the badge for a note and edited the project's files.
-            expect(request).toContain('happier.design/actions/panel/start');
+            const { keep, ...badge } = JSON.parse(resolved.context);
+            // Without explicit guidance an Agent took the badge for a note and edited the project's files.
+            expect(resolved.instruction).toContain(designActionName(DESIGN_ACTION_IDS.panelStart));
             const exploration = DesignExploreAttachmentValueSchema.parse(badge);
             expect(exploration.parts).toMatchObject(takeParts ? [{ ...destination, nodeId: 'card' }, { ...other, nodeId: 'copy' }] : []);
             // The dispatch receipt provides the Action input so the Agent doesn't have to reconstruct its pins.
@@ -5288,8 +6087,10 @@ describe('Design Panel journeys from the mounted card', () => {
             requestId: 'refused-implement-send' };
         let refuseSend = false;
         const native = await createDesignMixFixture({ targetSession, sessionSendRefusal: () => refuseSend ? refusal : undefined });
-        const presentActionFailure = vi.fn(async () => ({ reason: 'The receiving Session denied this send.',
-            nextStep: 'Restore Session access, then try again.', technicalDetails: [] }));
+        const presentActionFailure = vi.fn(async ({ errorCode }: { errorCode: string }) => errorCode === 'approval_rejected'
+            ? { reason: 'Approval was declined.', technicalDetails: [] }
+            : { reason: 'The receiving Session denied this send.',
+                nextStep: 'Restore Session access, then try again.', technicalDetails: [] });
         onTestFinished(native.dispose);
         function frameWith(markup: string) {
             const design = work('Default');
@@ -5316,6 +6117,8 @@ describe('Design Panel journeys from the mounted card', () => {
             } } };
         });
         let handoffAttempts = 0;
+        const decision = Promise.withResolvers<void>();
+        const approval = { kind: 'approval_request_created', artifactId: 'send-approval', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1 };
         const displayed = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
         const page = await mountJourney(runId, {
             async deviceState(request) {
@@ -5329,12 +6132,22 @@ describe('Design Panel journeys from the mounted card', () => {
             },
             version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
             presentActionFailure,
+            async readResource(reference) {
+                if (typeof reference !== 'object' || !('hostRead' in reference) || reference.hostRead !== 'approval.result'
+                    || reference.input.actionId !== approval.actionId || reference.input.artifactId !== approval.artifactId) {
+                    throw new Error('Unexpected Resource in this journey');
+                }
+                await decision.promise;
+                return { bytes: new TextEncoder().encode(JSON.stringify({
+                    settled: true, result: { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' },
+                })), contentType: 'application/json', digest: 'sha256:fixture' };
+            },
             executeAction: (async (id: string, input: unknown) => {
                 if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
                 if (id === DESIGN_ACTION_IDS.mixHandoff) {
                     handoffAttempts += 1;
-                    if (handoffAttempts === 1) return { kind: 'approval_request_created', artifactId: 'send-approval', actionId: id };
+                    if (handoffAttempts === 1) return { kind: 'approvalPending', phase: 'send', result: approval };
                     if (handoffAttempts === 2) return { kind: 'cancelled' };
                 }
                 if (id === DESIGN_ACTION_IDS.mixHandoff || id === DESIGN_ACTION_IDS.mixApply) return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
@@ -5373,6 +6186,16 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(statusText).toContain('Waiting for approval before it is sent.');
         expect(page.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Replacement headline');
         expect(native.sends).toHaveLength(0);
+        const mixButton = (label: string) => [...page.element.querySelectorAll<HTMLButtonElement>('.dpc-acts.mix button')]
+            .find(button => button.textContent?.trim() === label)!;
+        const pendingBuild = mixButton('Build this');
+        expect.soft(pendingBuild.disabled).toBe(true);
+        expect.soft(mixButton('Back to parts').disabled).toBe(false);
+        if (!applyFirst) expect.soft(mixButton('Apply to Pricing').disabled).toBe(false);
+        await act(async () => pendingBuild.click());
+        expect.soft(handoffAttempts).toBe(1);
+        await act(async () => decision.resolve());
+        expect(page.element.textContent).toContain('Approval was declined.');
         await page.click('Build this');
         expect(page.element.textContent).toContain('Not sent.');
         expect(drawing.textContent).toContain('Replacement headline');

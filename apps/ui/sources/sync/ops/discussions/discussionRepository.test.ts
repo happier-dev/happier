@@ -1826,7 +1826,7 @@ function draftSubmission(kind: 'newDiscussion' | 'discussion' = 'newDiscussion')
 /** Compose the real resource HTTP/crypto adapter; only its request leaves this process. */
 function httpClient(request: (path: string, init?: RequestInit) => Promise<Response>,
     crypto: Partial<Pick<Parameters<typeof createDiscussionActionAdapter>[0], 'accountMode' | 'encryption' | 'serverIdentityId'>> = {}): DiscussionRepositoryClient {
-    const adapter = { scope, availability: 'available', accountMode: 'plain', encryption: null, request, ...crypto } as const;
+    const adapter = { accountE2eeCustody: 'absent', scope, availability: 'available', accountMode: 'plain', encryption: null, request, ...crypto } as const;
     const execute = createDiscussionActionAdapter(adapter);
     function opened<T>(schema: { parse(value: unknown): T }, value: unknown): DiscussionClientOutcome<T> {
         if (value && typeof value === 'object' && 'errorCode' in value && typeof value.errorCode === 'string') {

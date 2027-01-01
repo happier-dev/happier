@@ -711,7 +711,7 @@ it('saves a WorkOS key through its Home Broker and opens only the portal answer 
         HOME_BROKER_PERMISSIONS_PATH_V1 } = await import('@happier-dev/protocol/broker/brokerPermissionV1');
     const previousPlatform = Platform.OS;
     const browserStorage = installLocalStorageMock();
-    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
     const homeId = 'srv_workos_operator';
     const accountId = 'account-admin';
     const serverUrl = 'https://workos-home.test';
@@ -955,5 +955,83 @@ it('saves a WorkOS key through its Home Broker and opens only the portal answer 
         config.mockRestore();
         browserStorage.restore();
         Object.defineProperty(Platform, 'OS', { configurable: true, value: previousPlatform });
+    }
+});
+
+it.each(['plain', 'e2ee'] as const)('offers Team Start to eligible Plain and E2EE members on the provider Connect press (%s custodian)', async (mode) => {
+    const { Platform } = await import('react-native');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { installLocalStorageMock } = await import('@/auth/storage/tokenStorage.web.testHelpers');
+    const appConfig = await import('@/sync/runtime/appConfig');
+    const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+    const { BrokerJobV1Schema, SignedBrokerEntryV1Schema, computeBrokerEntryDigestV1, verifyBrokerOwnerSignatureV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { BrokerPermissionEnrollmentV1Schema, createBrokerPermissionSigningInputV1 } =
+        await import('@happier-dev/protocol/broker/brokerPermissionV1');
+    const { prepareComputeProviderConnect } = await import('./homeComputeBroker');
+    const { z } = await import('zod/mini');
+    const previousPlatform = Platform.OS;
+    const browserStorage = installLocalStorageMock();
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    const homeId = 'srv_team-compute-consent';
+    const accountId = 'account-admin';
+    const teamId = 'team-1';
+    const serverUrl = 'https://team-compute-consent.test';
+    const brokerId = 'team-compute-broker';
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(59));
+    const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: {
+        v: 1, brokerId, homeId, homeOrigin: serverUrl, callbackUrl: 'https://broker.test/v1/broker/oauth/callback',
+        appCallbackUrl: 'https://app.test/oauth/connected-account/callback', proofLifetimeMs: 55_000,
+        wrappingKey: { keyId: 'fixture-team-compute-wrapping-key', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+    } });
+    try {
+        const credentials = mode === 'e2ee' ? {
+            token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url'),
+        } : undefined;
+        const serverId = await harness.addHome({ name: 'Team Compute Home', serverUrl, accountId, credentials,
+            currentAccount: true, accountEncryptionMode: mode, serverIdentityId: homeId, teamsEnabled: true });
+        if (credentials) harness.answer(serverId, '/v1/account/encryption/currentness', {
+            body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        });
+        const scope = { serverId, accountId };
+        const recipients = await Promise.all(['plain', 'e2ee'].map(async (memberMode, index) => ({
+            accountId: `account-${memberMode}`,
+            signingPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(index + 11)), 'base64url'),
+        })));
+        const preparePath = '/v1/teams/compute/providers/start-permissions/prepare';
+        const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+        const read = { revision: 1, brokerRequired: true as const, isDeploymentLocked: false, providers: [],
+            choices: [{ name: 'E2B', provider, service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' } }],
+            memberLimit: { revision: 1, standardHoursPerMemberPerMonth: null } };
+        harness.answer(serverId, `POST ${preparePath}`, { body: { recipients } });
+        const prepared = await prepareComputeProviderConnect({ scope, read, teamId }, { provider, key: 'provider-key-in-form' });
+        expect(prepared).not.toHaveProperty('kind');
+        if ('kind' in prepared) throw new Error('Expected the App to prepare the Team provider');
+        const job = z.object({ brokerJob: BrokerJobV1Schema }).parse(prepared).brokerJob;
+        const { enrollment, teamStartPermissions } = z.object({ enrollment: z.looseObject(SignedBrokerEntryV1Schema.shape),
+            teamStartPermissions: z.array(BrokerPermissionEnrollmentV1Schema) }).parse(job.input);
+        const entry = enrollment.entry;
+        expect(harness.requestsFor(preparePath).map(({ input }) => input)).toEqual([{ teamId, providerId: entry.entryId, ownerSigningPublicKey: entry.ownerSigningPublicKey }]);
+        expect(teamStartPermissions).toHaveLength(2);
+        for (const [index, grant] of teamStartPermissions.entries()) {
+            expect(grant.permission).toMatchObject({ computerStart: true, ownerAccountId: accountId, brokerId, homeId,
+                subject: { kind: 'person', teamId, resourceId: entry.entryId, ...recipients[index] },
+                entries: [{ entryDigest: computeBrokerEntryDigestV1(entry) }],
+            });
+            expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, grant.signature,
+                createBrokerPermissionSigningInputV1(grant.permission))).toBe(true);
+        }
+        expect(JSON.stringify(prepared)).not.toContain('provider-key-in-form');
+
+        harness.answer(serverId, `POST ${preparePath}`, { status: 403, body: { error: 'team_forbidden' } });
+        const refused = await prepareComputeProviderConnect({ scope, read, teamId }, { provider, key: 'provider-key-in-form' });
+        expect(refused).toMatchObject({ kind: 'failed', failure: { code: 'team_forbidden' } });
+    } finally {
+        config.mockRestore();
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: previousPlatform });
+        browserStorage.restore();
+        recipient.secretKey.fill(0);
     }
 });

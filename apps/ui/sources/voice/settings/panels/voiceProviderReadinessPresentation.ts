@@ -1,5 +1,13 @@
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
-import { t, tLoose } from '@/text';
+import { getLanguageDisplayNameForCode } from '@/constants/Languages';
+import { getPreferredLanguage, t, tLoose } from '@/text';
+import type { UnrecognisedSpeechLanguage } from '@/voice/local/localVoiceSettings';
+
+/** The one sentence for a speech model that can't recognise the chosen language, wherever it is refused. */
+export function presentUnrecognisedSpeechLanguage({ model, language }: UnrecognisedSpeechLanguage): string {
+  return t('voice.readiness.language_unavailable_named', { model,
+    language: getLanguageDisplayNameForCode(language, getPreferredLanguage()) });
+}
 
 export function translateVoiceReadiness(key: string, params?: { service: string; machine?: string }): string {
   if (key === 'voice.readiness.runtime_unknown' && params?.service) {
@@ -60,7 +68,7 @@ export function isVoiceReadinessCouldNotCheck(
 }
 
 export function resolveVoiceProviderReadinessPresentation(
-  readiness: Pick<VoiceRoleReadiness, 'status' | 'code' | 'reasonKey' | 'recoveryAction' | 'selectedAgent'>,
+  readiness: Pick<VoiceRoleReadiness, 'status' | 'code' | 'reasonKey' | 'recoveryAction' | 'selectedAgent' | 'unrecognisedSpeechLanguage'>,
   translate: (key: string, params?: { service: string; machine?: string }) => string,
   service?: string,
   context?: Readonly<{ resolving?: boolean; machineName?: string }>,
@@ -72,6 +80,7 @@ export function resolveVoiceProviderReadinessPresentation(
   const summary = readiness.code === 'agent_signed_out' && readiness.selectedAgent
     ? t('settingsVoice.local.machineErrors.agent_signed_out', { agent: readiness.selectedAgent.title,
       machine: readiness.selectedAgent.machineLabel ?? readiness.selectedAgent.runtimeTarget?.machineId ?? '' })
+    : readiness.unrecognisedSpeechLanguage ? presentUnrecognisedSpeechLanguage(readiness.unrecognisedSpeechLanguage)
     : translate(readiness.reasonKey, {
       service: (readiness.code === 'runtime_unknown' ? readiness.selectedAgent?.title : undefined) ?? service ?? t('voicePresence.title'),
       machine: readiness.selectedAgent?.machineLabel ?? context?.machineName,

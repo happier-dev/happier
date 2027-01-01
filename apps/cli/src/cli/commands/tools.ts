@@ -294,7 +294,8 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
         }, overrides);
       }
 
-      if (source === 'happier' && surface === 'agent' && !result.ok) {
+      const happierAgent = source === 'happier' && surface === 'agent';
+      if (happierAgent && !result.ok) {
         const { projectActionFailureForAgentV1 } = await loadActionExecutionResult();
         result = { ...result, ...projectActionFailureForAgentV1(result) };
       }
@@ -322,19 +323,25 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
           const candidates = 'candidates' in result && Array.isArray(result.candidates)
             ? result.candidates
             : undefined;
+          const resultDetails = 'details' in result ? result.details : undefined;
           const presentation = source === 'happier'
-            ? (await loadActionExecutionResult()).readActionFailurePresentationV1(result.errorCode, 'details' in result ? result.details : undefined)
+            ? (await loadActionExecutionResult()).readActionFailurePresentationV1(result.errorCode, resultDetails)
             : null;
+          const details = presentation ? {
+            ...(happierAgent && typeof resultDetails === 'object' ? resultDetails : {}),
+            message: presentation.message,
+            messageTrust: presentation.messageTrust,
+          } : happierAgent ? resultDetails : undefined;
           await printJsonEnvelope({
             ok: false,
             kind,
             error: {
               code: result.errorCode,
               message: result.error,
-              ...(source === 'happier' && surface === 'agent' && 'requestId' in result && typeof result.requestId === 'string'
+              ...(happierAgent && 'requestId' in result && typeof result.requestId === 'string'
                 ? { requestId: result.requestId } : {}),
               ...(useSessionMcp && 'failureCause' in result && result.failureCause ? { failureCause: result.failureCause } : {}),
-              ...(presentation ? { details: { message: presentation.message, messageTrust: presentation.messageTrust } } : {}),
+              ...(details === undefined ? {} : { details }),
               ...(candidates ? { candidates } : {}),
             },
           }, { exitCode: 1 });

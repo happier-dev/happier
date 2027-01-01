@@ -33,6 +33,8 @@ import { requireExternalActionHeaders } from '../../../../../apps/cli/src/api/ex
 import { createCliMachineInventoryActionDeps } from '../../../../../apps/cli/src/session/actions/cliActionDeps/machineInventory';
 import { createCliActionInventoryDeps } from '../../../../../apps/cli/src/session/actions/cliActionDeps/createCliActionInventoryDeps';
 import { createCliMachineActionTransport, type CliMachineActionCall } from '../../../../../apps/cli/src/session/actions/cliActionDeps/machineTransport';
+import { createProtocolSystemTasksRunnerAdapter } from '../../../../../apps/cli/src/capabilities/registry/toolSystemTasks';
+import * as liveSystemTasksRunner from '../../../../../apps/cli/src/capabilities/systemTasks/liveSystemTasksRunner';
 import * as releaseHttpBoundary from '../../../../../apps/cli/src/capabilities/cliUpdate/githubReleaseLookup';
 import { createNativeOutputRpcManager, nativeOutputTarget } from './nativeOutputFixture';
 
@@ -198,6 +200,25 @@ async function buildInventoryOutputFixture(directory: string, options: Inventory
           context, effectActionId: id });
       }
       if (id === 'machines.agents.install.status') return machineDeps.machineAgentInstallRead!({ ...input as Parameters<NonNullable<typeof machineDeps.machineAgentInstallRead>>[0], context, effectActionId: id });
+      if (id === 'machines.agents.install.list') return machineDeps.machineAgentInstallList!(
+        input as Parameters<NonNullable<typeof machineDeps.machineAgentInstallList>>[0], context);
+      if (id === 'machines.cli.updateRemote') {
+        // The real receiver dispatches to System Tasks. Only the detached OS launcher is substituted.
+        const runner = createProtocolSystemTasksRunnerAdapter({
+          start: async ({ taskId, kind }) => {
+            if (kind !== 'cli.update.v1') throw new Error('Unexpected native System Task');
+            return { taskId };
+          },
+          wait: async ({ taskId }) => ({ protocolVersion: 1, taskId, ok: true, data: { started: true } }),
+          poll: async () => ({ events: [], nextCursor: 0, pendingPrompt: null, result: null }),
+          respond: async () => undefined,
+        });
+        const boundary = vi.spyOn(liveSystemTasksRunner, 'getLiveSystemTasksRunnerAdapter')
+          .mockReturnValue(runner as ReturnType<typeof liveSystemTasksRunner.getLiveSystemTasksRunnerAdapter>);
+        try {
+          return await machineDeps.machinePageAction!({ actionId: id, input, context } as Parameters<NonNullable<typeof machineDeps.machinePageAction>>[0]);
+        } finally { boundary.mockRestore(); }
+      }
       if (id === 'machines.agents.install.cancel') return machineDeps.machineAgentInstallCancel!({ ...input as Parameters<NonNullable<typeof machineDeps.machineAgentInstallCancel>>[0], context, effectActionId: id });
       return machineDeps.machinePageAction!({ actionId: id, input, context } as Parameters<NonNullable<typeof machineDeps.machinePageAction>>[0]);
     };
@@ -228,6 +249,10 @@ async function buildInventoryOutputFixture(directory: string, options: Inventory
 type InventoryCase = Readonly<{ input(fixture: InventoryOutputFixture): unknown | Promise<unknown>;
   execute?(fixture: InventoryOutputFixture, input: unknown): Promise<unknown> }>;
 export const inventoryOutputCases = new Map<ActionId, InventoryCase>([
+  ['machines.security.inspect', { input: f => ({ ...f.target, observation: 'settled' }) }],
+  ['machines.doctor.snapshot', { input: f => f.target }],
+  ['machines.cli.updateRemote', { input: f => f.target }],
+  ['machines.agents.install.list', { input: f => ({ machineId: f.target.machineId }) }],
   ['machines.agents.list', { input: f => ({ machineId: f.target.machineId, agentId: f.loginAgentId }) }],
   ['machines.agents.signIn.start', { input: f => ({ machineId: f.target.machineId, agentId: f.loginAgentId, method: 'native' }) }],
   ['machines.agents.signIn.status', { input: f => ({ machineId: f.target.machineId, agentId: f.loginAgentId }) }],

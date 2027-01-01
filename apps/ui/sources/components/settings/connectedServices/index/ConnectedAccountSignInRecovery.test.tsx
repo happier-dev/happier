@@ -84,7 +84,7 @@ describe('Connected account sign-in recovery', () => {
             const open = vi.fn();
             const entry: ConnectedAccountIndexEntry = {
                 testID: 'account', title: 'Work', identityLabel: null, roles: [],
-                signedOut: { reason: 'Signed out', onSignInAgain: recover },
+                signedOut: { reason: 'Signed out', action: 'Sign in again', onSignInAgain: recover },
                 legacyServiceId: null, accountId: 'work', star: null, onOpen: open,
             };
             const screen = await renderScreen(view === 'row'
@@ -101,11 +101,26 @@ describe('Connected account sign-in recovery', () => {
         });
     }
 
+    it('keeps a long sign-out reason out of the control beside the account on a phone', async () => {
+        const screen = await renderScreen(<ConnectedAccountIndexRowView
+            testID="account" title="Claude subscription" identityLabel={null} roles={[]}
+            signedOut={{ reason: 'Signed out · sign-in no longer accepted', action: 'Sign in again', onSignInAgain: vi.fn() }}
+            legacyServiceId={null} accountId="work" star={null} onOpen={vi.fn()} facts={facts} now={0} compact
+        />);
+        const row = screen.root.findAll((node) => Boolean(node.props.rightElement))[0]!;
+        const beside = await renderScreen(<>{row.props.rightElement}</>);
+        expect(beside.findHostByTestId('account:sign-in-again')).not.toBeNull();
+        expect(beside.getTextContent()).not.toContain('no longer accepted');
+        const text = screen.getTextContent();
+        expect(text).toContain('Signed out · sign-in no longer accepted');
+        expect(text.indexOf('no longer accepted')).toBeLessThan(text.indexOf('Sign in again'));
+    });
+
     it('opens the account explanation when sign-in cannot run, instead of a disabled sign-in', async () => {
         const open = vi.fn();
         const screen = await renderScreen(<ConnectedAccountIndexRowView
             testID="account" title="Work" identityLabel={null} roles={[]}
-            signedOut={{ reason: 'Signed out', onSignInAgain: null }}
+            signedOut={{ reason: 'Signed out', action: 'Sign in again', onSignInAgain: null }}
             legacyServiceId={null} accountId="work" star={null} onOpen={open}
             facts={facts} now={0} compact
         />);

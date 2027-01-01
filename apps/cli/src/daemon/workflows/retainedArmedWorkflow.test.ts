@@ -123,7 +123,7 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     expect(matchesArmedWorkflowRunKeyV1(contentRoot, { ...holder, runId: now.opened.runId },
       decodeBase64(now.runKey))).toBe(true);
     expect(now.held.heldWorkflowRun?.birth.signIns).toEqual({ ...usable, startEnvironments: expect.any(String) });
-    const { runKeySeed: _runKeySeed, ...oldMaterial } = material;
+    const { savedWorkSettings: _savedWorkSettings, ...oldMaterial } = material;
     const oldStart = await sealMachineSecretGrantBoxV1({
       plaintext: new TextEncoder().encode(JSON.stringify(oldMaterial)),
       context: new TextEncoder().encode(`happier:retained-armed-workflow:v1\0${JSON.stringify([
@@ -162,6 +162,6 @@ it.each([true, false])('uses a kept subscription only when the scheduled compute
       happyHomeDir, installationXWingSeed,
       run: async (_opened, held) => held.heldWorkflowRun?.birth.signIns?.accounts,
     });
-    expect(accounts).toEqual(ownMachine ? [entry] : [{ account, content: { refusal: 'connected_account_own_machine_required' } }]);
+    expect(accounts).toEqual(ownMachine ? [entry] : [{ account, content: { refusal: 'connected_account_own_machine_required', label: 'kept-subscription' } }]);
   } finally { await rm(happyHomeDir, { recursive: true, force: true }); }
 });

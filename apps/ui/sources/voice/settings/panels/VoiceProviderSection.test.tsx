@@ -447,6 +447,31 @@ describe('VoiceProviderSection', () => {
         expect(setVoice).toHaveBeenCalledWith({ ...voice, audibleWaitingCue: false });
     });
 
+    it('offers the Voice machine recovery while Your own stack is blocked by its saved machine', async () => {
+        const { VoiceProviderSection } = await import('./VoiceProviderSection');
+        const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        const defaults = readLocalConversationVoiceSettings(accountFixture.settings.voice);
+        accountFixture.replaceVoice(writeLocalConversationVoiceSettings({ ...accountFixture.settings.voice,
+            providerId: 'off', executionMachine: { mode: 'fixed', machineId: 'machine-offline' },
+        }, { ...defaults, stt: { ...defaults.stt, provider: 'local_neural',
+            localNeural: { ...defaults.stt.localNeural, execution: 'daemon' } }, tts: { ...defaults.tts, provider: 'device' } }));
+        const navigate = vi.fn();
+        const screen = await renderScreen(<VoiceProviderSection voice={accountFixture.settings.voice}
+            setVoice={vi.fn()} happierVoiceSupported={true} platformOs="web"
+            executionMachineId={null} executionMachineSelectedId="machine-offline"
+            executionMachineSelectionKind="selected_unreachable" onRecoveryAction={navigate}
+            localAvailability={{ browserSpeech: { support: 'cloud_only' }, nativeDevice: { requested: false }, daemon: { featureEnabled: true, route: 'unavailable', modelState: 'unknown',
+                runtimeState: 'unknown', pcmCapture: 'available' } }} />);
+        const row = findModeRow(screen.tree, 'local');
+        expect(row).toBeTruthy();
+        expect(isChoiceDisabled(row), providerChoiceDetail(row)).toBe(true);
+        const recovery = findAllHostTestInstances(screen.tree.root, node => node.props.testID === 'settings.voice.mode.local.machine-recovery'
+            && typeof node.props.onPress === 'function')[0];
+        expect(recovery).toBeTruthy();
+        await pressTestInstanceAsync(recovery!);
+        expect(navigate).toHaveBeenCalledExactlyOnceWith('select_execution_machine', 'conversation_stt');
+    });
+
     it('explains the missing machine catalog while bundled External Realtime remains selectable', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         accountFixture.replaceVoice({ ...accountFixture.settings.voice, providerId: null,

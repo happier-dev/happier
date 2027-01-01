@@ -49,14 +49,16 @@ export function CrewAddMenu({ onNew }: Readonly<{ onNew: () => void }>) {
         items={add.items} onSelect={add.select} />;
 }
 
+const WIDE = { alignSelf: 'stretch' } as const;
+
 /** The home header's Describe button. The phone bar's "+" opens the same choices from here. */
-export function CrewDescribeAction({ onNew }: Readonly<{ onNew: () => void }>) {
+export function CrewDescribeAction({ onNew, wide }: Readonly<{ onNew: () => void; /** A phone's own line, as wide as the page. */ wide?: boolean }>) {
     const add = useCrewAddOptions(onNew);
     const [open, setOpen] = React.useState(false);
     usePublishPageCreateAction({ label: t('crews.addCrew'), testID: 'settings.crews.page.add', onPress: () => setOpen(true) });
     return <DropdownMenu testID="settings.crews.home.add" open={open} onOpenChange={setOpen} items={add.items}
         onSelect={id => { setOpen(false); add.select(id); }}
         placement="bottom" popoverAnchorAlign="end" matchTriggerWidth={false} showCategoryTitles={false} popoverPortalWebTarget="body"
-        trigger={() => <RoundButton testID="settings.crews.describe" size="small" display="secondary"
+        trigger={() => <RoundButton testID="settings.crews.describe" size={wide ? 'normal' : 'small'} style={wide ? WIDE : undefined} display="secondary"
             title={t('crews.describe')} onPress={add.describe} />} />;
 }

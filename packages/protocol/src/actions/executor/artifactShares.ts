@@ -1,7 +1,7 @@
 import type { ActionId } from '../actionIds.js';
 import { isProjectShareIdV1, projectSourceOwnerShareIdV1 } from '../../artifacts/artifactProjectSourceV1.js';
 import { ArtifactAccessActionInputSchemasV1 } from '../../artifacts/artifactAccessV1.js';
-import { ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1, type ArtifactSharedFolderPersonV1 } from '../../artifacts/artifactSharedFolderV1.js';
+import { ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1, type ArtifactSharedFolderKeyPreparationV1, type ArtifactSharedFolderPersonV1 } from '../../artifacts/artifactSharedFolderV1.js';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 as folderAction } from '../../prompts/library/artifactFolderActionIdsV1.js';
 import type { ArtifactAccessRecipientCensusResponseV1 } from '../../artifacts/artifactAccessV1.js';
 import type { ArtifactSealedForV1 } from '../../artifacts/artifactSealedForV1.js';
@@ -91,16 +91,19 @@ export function readArtifactSharesOfActionV1(actionId: ActionId, input: unknown)
 /**
  * Whom a placement, a folder move or its preview brings along. In the owner's own folders that is whoever their record
  * names, and everybody else the Home lists there waits. A folder of somebody else further up has its own owner, so there
- * the Home's answer stands, as it does where no record is kept.
+ * the Home's answer stands, as it does where no record is kept. After the change, somebody waits only for an item the Home
+ * prepares for them: a person who already had access to every item in a moved folder isn't named, with or without a key.
  */
 export function splitFolderAudienceV1<T extends object>(value: T, input: unknown, shares: ItemSharesV1 | undefined): T & { accessWaiting?: ArtifactSharedFolderPersonV1[] } {
-  const result: T & { insideOthersFolder?: boolean; accessGained?: ArtifactSharedFolderPersonV1[]; accessWaiting?: ArtifactSharedFolderPersonV1[] } = { ...value };
-  const { insideOthersFolder, accessGained } = result;
+  const result: T & { insideOthersFolder?: boolean; prepare?: readonly ArtifactSharedFolderKeyPreparationV1[];
+    accessGained?: ArtifactSharedFolderPersonV1[]; accessWaiting?: ArtifactSharedFolderPersonV1[] } = { ...value };
+  const { insideOthersFolder, accessGained, prepare } = result;
   delete result.insideOthersFolder;
   const { folderId, artifactId } = readFolderPressAddress(input);
   if (!shares || insideOthersFolder || !accessGained || typeof folderId !== 'string') return result;
   const recorded = typeof artifactId === 'string' ? admitItemRecipientsV1(shares, artifactId) : admitSharedFolderRecipientsV1(shares, folderId);
-  const waiting = accessGained.filter(person => !recorded(person.accountId));
+  const waiting = accessGained.filter(person => !recorded(person.accountId)
+    && (!prepare || prepare.some(({ recipientAccountIds }) => recipientAccountIds.includes(person.accountId))));
   result.accessGained = accessGained.filter(person => recorded(person.accountId));
   if (waiting.length) result.accessWaiting = waiting;
   return result;

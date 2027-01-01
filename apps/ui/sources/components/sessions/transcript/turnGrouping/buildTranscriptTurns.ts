@@ -421,6 +421,7 @@ export function buildTranscriptTurnsCached(opts: {
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
     pendingMessages?: readonly PendingMessage[] | null;
+    ownerAccountId?: string;
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     groupToolCalls: boolean;
     toolCallsGroupStrategy: TranscriptTurnToolCallsGroupStrategy;
@@ -434,7 +435,7 @@ export function buildTranscriptTurnsCached(opts: {
 }): TranscriptTurnsBuildCache {
     // Keep user anchors as turn boundaries even when Pending owns their presentation.
     // projectPendingTranscriptItems replaces their visible row after grouping.
-    const visibleMessageIdsOldestFirst = filterVisibleTranscriptMessageIds(opts.messageIdsOldestFirst, opts.messagesById, opts.workflowRunStarts, opts.pendingMessages);
+    const visibleMessageIdsOldestFirst = filterVisibleTranscriptMessageIds(opts.messageIdsOldestFirst, opts.messagesById, opts.workflowRunStarts, opts.pendingMessages, opts.ownerAccountId);
     let forkBoundaryBeforeMessageIds = opts.forkBoundaryBeforeMessageIds;
     if (forkBoundaryBeforeMessageIds?.size && visibleMessageIdsOldestFirst.length < opts.messageIdsOldestFirst.length) {
         // A filtered first child event still separates its origin from the parent.
@@ -692,6 +693,7 @@ export function buildTranscriptTurns(opts: {
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
     pendingMessages?: readonly PendingMessage[] | null;
+    ownerAccountId?: string;
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     groupToolCalls: boolean;
     toolCallsGroupStrategy: TranscriptTurnToolCallsGroupStrategy;
@@ -706,6 +708,7 @@ export function buildTranscriptTurns(opts: {
         messageIdsOldestFirst: opts.messageIdsOldestFirst,
         messagesById: opts.messagesById,
         pendingMessages: opts.pendingMessages,
+        ownerAccountId: opts.ownerAccountId,
         discardedMessages: opts.discardedMessages,
         groupToolCalls: opts.groupToolCalls,
         toolCallsGroupStrategy: opts.toolCallsGroupStrategy,

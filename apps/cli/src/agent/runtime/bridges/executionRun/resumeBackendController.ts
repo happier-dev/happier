@@ -1,7 +1,7 @@
 import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { randomUUID } from 'node:crypto';
-import { readAgentStartupFailureDetails } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readAgentStartupFailureDetails, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { BackendTargetRefV1, ExecutionRunConnectedServicesLaunchV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 
@@ -19,13 +19,13 @@ import {
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { createExecutionRunSidechainStreamText, resolveExecutionRunPageOutput } from './sidechainStreamText';
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
-import { createDetachedExecutionRunTranscriptPublisher, type ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import type { ReadDetachedExecutionRunTranscriptPublisher, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
 import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunEnsureResult } from './ensureExecutionRun';
 import type { ExecutionRunConnectedServicesSelectionReport } from './runtime/create';
-import { projectExecutionRunError } from './errors';
+import { EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError } from './errors';
 import type { finishExecutionRun } from './finishExecutionRun';
 
 export type ExecutionRunResumeMaterializationHooks = Readonly<{
@@ -122,6 +122,7 @@ export function createExecutionRunResumeMaterialization(args: Readonly<{
 export async function resumeBackendControllerForResumableRun(args: Readonly<{
   runId: string;
   run: ExecutionRunState;
+  readDetachedTranscriptPublisher?: ReadDetachedExecutionRunTranscriptPublisher;
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   budgetRegistry: ExecutionBudgetRegistry | null;
@@ -197,21 +198,28 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     const missing = isMissingProviderState(projected);
     const errorCode = missing ? 'execution_run_provider_state_missing' : projected.code;
     const { message } = projected;
+    const published = projected.runtimeIssueV1 || !errorCode.startsWith('connected_service_') ? projected : {
+      ...projected,
+      runtimeIssueV1: {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure',
+        code: errorCode, occurredAt: args.getNowMs(), sanitizedPreview: message,
+      } satisfies SessionRuntimeIssueV1,
+    };
     const details = readAgentStartupFailureDetails(error) ?? projected.details;
     // Only the exact retained occurrence may publish this definitive result.
     // Keep its provider identity for inspection; an unavailable handle never
     // authorizes substitution of a new provider thread.
     if (missing && args.runs.get(args.runId) === retainedRun && !args.controllers.has(args.runId)) {
-      args.runs.set(args.runId, { ...retainedRun, error: { ...projected, code: errorCode } });
+      args.runs.set(args.runId, { ...retainedRun, error: { ...published, code: errorCode } });
       args.onPublicStateUpdated?.(args.runId);
     }
     if (!missing && publishFailure && args.finishRun) {
       const current = args.runs.get(args.runId)!;
       const finishedAtMs = args.getNowMs();
-      await args.finishRun(args.runId, { status: 'failed', summary: message, finishedAtMs, error: projected }, {
+      await args.finishRun(args.runId, { status: 'failed', summary: message, finishedAtMs, error: published }, {
         output: { status: 'failed', summary: message, runId: args.runId, callId: current.callId,
           sidechainId: current.sidechainId, backendTarget: current.backendTarget, intent: current.intent,
-          startedAtMs: current.startedAtMs, finishedAtMs, error: projected },
+          startedAtMs: current.startedAtMs, finishedAtMs, error: published },
         isError: true,
       });
     }
@@ -232,8 +240,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     return resumeFailure(error, projectResumeFailure(error));
   }
   const pageOutput = resolveExecutionRunPageOutput(profile, args.run);
-  const publishDetachedRunTranscript = pageOutput.journalsDetached
-    ? createDetachedExecutionRunTranscriptPublisher(args.runId, args.run.sidechainId) : undefined;
+  const publishDetachedRunTranscript = args.readDetachedTranscriptPublisher?.(args.run, profile, args.projectLaunchContext);
   args.budgetRegistry?.tryAcquireExecutionRun(args.runId, args.run.intent, args.run.requesterWorkAttributionV1);
 
   let backend: ExecutionRunHostRuntime;
@@ -386,25 +393,19 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
     }
     resumeCtrl.runtimeId = loaded.runtimeId;
-    if (resumeCtrl.backend.interaction && args.run.sessionId && args.attachRetainedRunSessionInput) {
-      const attachment = args.attachRetainedRunSessionInput({
-        runId: args.runId,
-        sidechainId: args.run.sidechainId,
-        controller: resumeCtrl,
-      });
-      const releaseOccurrence = resumeCtrl.releaseSessionInputAttachment;
-      resumeCtrl.releaseSessionInputAttachment = async () => {
-        await releaseOccurrence?.();
-        await attachment?.release();
-      };
-    }
     const current = args.runs.get(args.runId)!;
     const preparedRegistration = materialization.readRegistration();
+    const report = current.latestToolResult;
+    // Only the report this Run's own failure stored; an earlier answer stays the latest result.
+    const reportsOldFailure = typeof report === 'object' && report !== null
+      && 'status' in report && report.status === 'failed' && 'runId' in report && report.runId === args.runId;
     args.runs.set(args.runId, {
       ...current,
       status: 'running',
       finishedAtMs: undefined,
       error: undefined,
+      ...(current.error ? { summary: undefined } : {}),
+      ...(reportsOldFailure ? { latestToolResult: undefined } : {}),
       // A resumed controller doesn't report usage, so what came before would be shown as the whole.
       workflowUsage: undefined,
       resumeHandle: providerSessionId
@@ -417,11 +418,24 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     if (!isCurrentResumeOccurrence()) {
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
     }
+    if (resumeCtrl.backend.interaction && args.run.sessionId && args.attachRetainedRunSessionInput) {
+      const attachment = args.attachRetainedRunSessionInput({
+        runId: args.runId,
+        sidechainId: args.run.sidechainId,
+        controller: resumeCtrl,
+      });
+      const releaseOccurrence = resumeCtrl.releaseSessionInputAttachment;
+      resumeCtrl.releaseSessionInputAttachment = async () => {
+        await releaseOccurrence?.();
+        await attachment?.release();
+      };
+    }
     args.onPublicStateUpdated?.(args.runId);
     return { ok: true };
   } catch (error: unknown) {
     const projected = projectResumeFailure(error);
-    if (isMissingProviderState(projected) || projected.code === 'execution_run_protocol_unsupported') {
+    if (isMissingProviderState(projected) || projected.code === 'execution_run_protocol_unsupported'
+      || (projected.code === EXECUTION_RUN_ACCOUNTS_CHANGED && resumeCtrl.runtimeId === null)) {
       rollbackProvisionalResume();
       await retireResumeOccurrence();
       return resumeFailure(error, projected);

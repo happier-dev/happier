@@ -1010,12 +1010,14 @@ export type GithubCommentDeleteResultV1 = ReturnType<typeof GithubCommentDeleteR
  * Post ONE new conversation comment on the admitted issue or pull request, as
  * GitHub's own comment box does. The entry is the admitted one; the Action's read
  * pins its repository id and kind before it posts. A lost response is
- * `uncertain`, never re-posted.
+ * `uncertain`, never re-posted. With `threadId` it answers that review
+ * conversation of the admitted pull request instead of ending the main one.
  */
 const CommentBodySchema = defineProtocolString({ minLength: 1 });
 export const GithubCommentCreateInputV1Schema = defineProtocolObject({
   ...mutationTargetShape,
   body: CommentBodySchema,
+  threadId: NodeIdSchema.optional(),
 }, { policy: 'closed' });
 export type GithubCommentCreateInputV1 = ReturnType<typeof GithubCommentCreateInputV1Schema.parse>;
 
@@ -1060,6 +1062,11 @@ const checkCommentFactShape = {
   body: CommentBodySchema,
   commentId: NodeIdSchema.optional(),
   mode: defineProtocolLiteral('update_only').optional(),
+  /** Shown under the text. An empty set removes pictures; omission preserves them on a same-text retry. */
+  pictures: defineProtocolArray(defineProtocolObject({
+    title: defineProtocolString({ minLength: 1 }),
+    jpegBase64: defineProtocolString({ minLength: 1 }),
+  }, { policy: 'closed' })).optional(),
 };
 export const GithubCheckStatusInputV1Schema = defineProtocolObject({
   ...checkPublicationTargetShape, ...checkStatusFactShape,
@@ -1090,7 +1097,9 @@ const GithubCheckStatusOutcomeV1Schema = defineProtocolUnion([
 export type GithubCheckStatusOutcomeV1 = ReturnType<typeof GithubCheckStatusOutcomeV1Schema.parse>;
 
 export const GithubCheckCommentResultV1Schema = defineProtocolUnion([
-  defineProtocolObject({ kind: appliedFields.kind, effect: appliedFields.effect, commentId: NodeIdSchema }, { policy: 'closed' }),
+  defineProtocolObject({ kind: appliedFields.kind, effect: appliedFields.effect, commentId: NodeIdSchema,
+    /** Why the comment stands without some of its pictures. */
+    pictureFailure: TriageSourceFailureV1Schema.optional() }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('absent') }, { policy: 'closed' }),
   CheckPublicationRefusedArmSchema, UncertainArmSchema, FailedArmSchema,
 ]);

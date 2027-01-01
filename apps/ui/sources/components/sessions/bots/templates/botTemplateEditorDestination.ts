@@ -1,5 +1,5 @@
 import type { BotTemplateOpenInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
-import { BotTemplateDraftRefV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BotTemplateDraftRefV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateAddressV1';
 import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import { t } from '@/text';
 

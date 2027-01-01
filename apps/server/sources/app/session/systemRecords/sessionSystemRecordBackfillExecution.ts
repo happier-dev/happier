@@ -1,10 +1,8 @@
 import type { Prisma } from "@prisma/client";
 
-import {
-    createDbMaintenanceClient,
-    type DbProvider,
-    type PrismaClientType,
-} from "@/storage/db";
+import type { DbProvider } from "@/config/databaseProvider";
+import type { PrismaClientType } from "@/storage/db";
+import { createDbMaintenanceClient } from "@/storage/prismaClientConstruction";
 
 import {
     auditSessionSystemRecordAddressesPage,

@@ -22,7 +22,7 @@ import {
 
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { FloatingChromeClearanceReservedContext } from '@/components/ui/layout/useFloatingChromeClearance';
-import { PhoneComposerDockContext } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
+import { PhoneComposerDockContext, type PhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 
 export const SESSION_COCKPIT_TAB_SCREEN_OPTIONS = {
     headerShown: false,
@@ -44,6 +44,8 @@ export type SessionCockpitRaisedScene = Readonly<{
     routeName: string;
     raised: boolean;
     dockedUnder?: string;
+    /** What the docked scene shows; `hidden` keeps it live but out of sight. The whole composer when left out. */
+    dock?: PhoneComposerDock;
     Frame: React.ComponentType<React.PropsWithChildren<Readonly<{
         raised: boolean;
         docked: boolean;
@@ -75,6 +77,7 @@ function SessionCockpitTabsNavigator({
         && raisedScene.dockedUnder === state.routes[state.index]?.name;
     const raised = hostedKey !== undefined && !focused && !docked && raisedScene?.raised === true;
     const visible = focused || raised || docked;
+    const shown = visible && (!docked || raisedScene?.dock !== 'hidden');
     const [dockedHeight, setDockedHeight] = React.useState(0);
     const chromeReserved = React.useContext(FloatingChromeClearanceReservedContext);
     // Lazy like the tab view's own scenes: mounted once first shown (or preloaded), then kept.
@@ -91,22 +94,22 @@ function SessionCockpitTabsNavigator({
     return (
         <NavigationContent>
             <View style={styles.root}>
-                <View style={[styles.root, docked ? { marginBottom: dockedHeight } : null]}>
+                <View style={[styles.root, docked && shown ? { marginBottom: dockedHeight } : null]}>
                     {/* The docked composer stands on the tab bar, so a page that ends above it has already cleared both. */}
-                    <FloatingChromeClearanceReservedContext.Provider value={chromeReserved || (docked && dockedHeight > 0)}>
+                    <FloatingChromeClearanceReservedContext.Provider value={chromeReserved || (docked && shown && dockedHeight > 0)}>
                         <BottomTabView {...rest} state={state} navigation={navigation} descriptors={tabDescriptors} />
                     </FloatingChromeClearanceReservedContext.Provider>
                 </View>
                 {hosted && Frame && hostedLoaded ? (
                     <View
-                        style={[StyleSheet.absoluteFill, visible ? null : styles.hidden]}
-                        pointerEvents={visible ? 'box-none' : 'none'}
+                        style={[StyleSheet.absoluteFill, shown ? null : styles.hidden]}
+                        pointerEvents={shown ? 'box-none' : 'none'}
                     >
                         <Frame raised={raised} docked={docked} onDockedHeightChange={setDockedHeight}>
                             {/* Withdraws the scene's presentation before freezing it, so what the scene presented (a
                                 sheet portaled out of it) leaves with it instead of staying over the next scene. */}
                             <RetainedPanelSurface isActive={visible} suspendWhenHidden={hosted.options.freezeOnBlur === true}>
-                                <PhoneComposerDockContext.Provider value={docked}>
+                                <PhoneComposerDockContext.Provider value={docked && (raisedScene?.dock ?? 'composer')}>
                                     {hosted.render()}
                                 </PhoneComposerDockContext.Provider>
                             </RetainedPanelSurface>

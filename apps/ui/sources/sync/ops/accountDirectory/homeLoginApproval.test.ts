@@ -13,6 +13,7 @@ import {
     ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
     ACCOUNT_DIRECTORY_MAX_SEALED_TOKEN_BYTES,
     createHomeCredentialDestinationDigestV1,
+    getHomeLoginAdmissionId,
 } from '@happier-dev/protocol/auth/accountDirectory';
 
 const endpointFetchMock = vi.hoisted(() => vi.fn());
@@ -74,6 +75,7 @@ function sealRawCredential(
     plaintext: Uint8Array,
     recipientPublicKey: Uint8Array,
     approvalId?: string,
+    assertion = ASSERTION,
 ): string {
     return encodeBase64(sealXWingBoxV1({
         purpose: 'home-directory-approval',
@@ -81,7 +83,7 @@ function sealRawCredential(
         recipientPublicKey,
         context: new TextEncoder().encode(JSON.stringify({
             accountId: 'home-account',
-            admissionId: approvalId ?? ASSERTION.signatureBase64Url,
+            admissionId: getHomeLoginAdmissionId(assertion, approvalId),
             direction: 'home-to-requester',
             homeId: HOME_B.homeServerIdentityId,
         })),
@@ -90,8 +92,8 @@ function sealRawCredential(
     }), 'base64url');
 }
 
-function sealCredentialPayload(token: string, recipientPublicKey: Uint8Array, approvalId?: string): string {
-    return sealRawCredential(new TextEncoder().encode(JSON.stringify({ token })), recipientPublicKey, approvalId);
+function sealCredentialPayload(token: string, recipientPublicKey: Uint8Array, approvalId?: string, assertion = ASSERTION): string {
+    return sealRawCredential(new TextEncoder().encode(JSON.stringify({ token })), recipientPublicKey, approvalId, assertion);
 }
 
 function sealInvalidCredentialPayload(payload: unknown, recipientPublicKey: Uint8Array): string {
@@ -126,7 +128,7 @@ let ASSERTION: HomeLoginAssertionV1 = {
     issuedAtMs: Date.now() - 1_000,
     expiresAtMs: Date.now() + 120_000,
     keyId: 'a'.repeat(64),
-    signatureBase64Url: 'A'.repeat(86),
+    signatureBase64Url: 'A'.repeat(4412),
 };
 
 function assertionForHome(home: AccountDirectoryHomeEntryV1): HomeLoginAssertionV1 {
@@ -384,6 +386,8 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
             sealedHomeTokenBase64Url: sealCredentialPayload(
                 'home-selected-token',
                 keyPair.publicKey,
+                undefined,
+                assertion,
             ),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
@@ -749,7 +753,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
             v: 1,
             homeServerIdentityId: 'srv_home_b',
             homeAccountId: 'home-account',
-            sealedHomeTokenBase64Url: sealCredentialPayload('home-b-iroh-token', keyPair.publicKey),
+            sealedHomeTokenBase64Url: sealCredentialPayload('home-b-iroh-token', keyPair.publicKey, undefined, assertionForHome(home)),
             issuedAtMs: Date.now() - 500,
             expiresAtMs: Date.now() + 120_000,
         }));

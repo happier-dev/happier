@@ -1,8 +1,11 @@
-import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { machineRowKeysFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import { connect, createServer, type Socket } from 'node:net';
@@ -12,7 +15,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { DIRECT_ROUTE_GRANT_AUDIENCE_V1, IrohMachineHandshakeV1Schema, createDirectRouteGrantSigningInputV2, type DirectRouteGrantPayloadV2 } from '@happier-dev/protocol';
 import { DirectRouteGrantRequestV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { decodeDeploymentChildExecutionV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { decodeDeploymentChildExecutionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -72,21 +75,21 @@ describe('credentialed deployment archive byte transport', () => {
         const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
         const nativeEffect = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: directory,
             accessPolicy: { kind: 'restrictedRoots', roots: [sourceRoot, destinationRoot, join(directory, 'receiver-deployments')] } });
-        const issuer = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
+        const issuer = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(81)), secretKey: new Uint8Array(32).fill(81) };
         const trustRoot = { keyId: 'archive-issuer', publicKey: Buffer.from(issuer.publicKey).toString('base64url') };
         // The Home hands Ann the requester's key copy, which her computer can't open.
         const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(82),
             recipientPublicKey: nacl.box.keyPair.fromSecretKey(fixture.machineKey).publicKey,
             randomBytes: nacl.randomBytes })).toString('base64');
-        const holder = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(83));
+        const holder = installationKeyPairFixture(new Uint8Array(32).fill(83));
         const holderInstallation = { version: 1 as const, createdAt: 1, installationId: 'holder-installation',
-            publicKey: Buffer.from(holder.publicKey).toString('base64url'), privateKey: Buffer.from(holder.secretKey).toString('base64url') };
+            publicKey: Buffer.from(holder.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(holder.secretKey).toString('base64url') };
         // Ann's own computer as her own read shows it.
         if (fixture.receiverEncryption.encryptionMode === 'plain' || fixture.ann.encryption?.type !== 'legacy') throw new Error('Expected encrypted custody');
         const annRow = { id: fixture.job.machineId, installationId: fixture.installed.installationId,
-            installationPublicKey: Buffer.from(fixture.receiver.publicKey).toString('base64'), storageMode: 'e2ee',
+            ...machineRowKeysFixture(fixture.receiver), storageMode: 'e2ee',
             metadata: createMachineContentCodec(fixture.receiverEncryption).encodeStored({ host: 'receiver', platform: 'linux', happyCliVersion: '0.3.0',
-                homeDir: '/home/ann', happyHomeDir: '/home/ann/.happier', installationPublicKey: fixture.installed.publicKey }), metadataVersion: 1,
+                homeDir: '/home/ann', happyHomeDir: '/home/ann/.happier', ...machineMetadataKeysFixture(readInstallationMlDsa65PublicKey(fixture.installed)) }), metadataVersion: 1,
             daemonState: null, daemonStateVersion: 0,
             dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: fixture.receiverEncryption.encryptionKey,
                 recipientPublicKey: nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(fixture.ann.encryption.secret)).publicKey,
@@ -186,10 +189,10 @@ describe('credentialed deployment archive byte transport', () => {
             const payload = { v: 2, grantId: 'finite-archive-grant', accountId: 'ann', machineId: request.machineId,
                 flowKind: request.flowKind, routeKind: request.routeKind, scope: request.scope, iat: now, exp: now + request.ttlMs,
                 aud: DIRECT_ROUTE_GRANT_AUDIENCE_V1, endpointFingerprint: request.endpointFingerprint,
-                iroh: request.iroh, proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url } satisfies DirectRouteGrantPayloadV2;
+                iroh: request.iroh, proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url } satisfies DirectRouteGrantPayloadV2;
             grantActors.push(payload.accountId);
-            return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'Ed25519', keyId: trustRoot.keyId,
-                valueBase64Url: Buffer.from(nacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
+            return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'ml-dsa-65', keyId: trustRoot.keyId,
+                valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
         });
         const openTunnels = new Map<string, () => Promise<void>>();
         let tunnelSequence = 0;
@@ -377,8 +380,6 @@ describe('credentialed deployment archive byte transport', () => {
                 serverHttpBaseUrl: fixture.serverHttpBaseUrl, machineId: fixture.job.machineId,
                 installationId: fixture.installed.installationId, deploymentRoot: receivingRoot });
             const archiveCopyRequest = { archive: { ...transport,
-                image: { service: 'app', platform: 'linux/amd64', configDigest: `sha256:${'a'.repeat(64)}`,
-                    manifestDigest: `sha256:${'b'.repeat(64)}` },
                 holder: { serverId: fixture.homeIdentityId, machineId: 'holder', installationId: 'holder-installation',
                     rootPath: sourceRoot, path: archivePath } },
                 destination: { rootPath: receivingArchiveRoot, path: receivingPath }, context,

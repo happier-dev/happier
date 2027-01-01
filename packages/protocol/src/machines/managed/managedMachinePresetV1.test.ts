@@ -30,6 +30,18 @@ function preset(overrides: Readonly<Record<string, unknown>> = {}) {
 }
 
 describe('managed preset content and structural contracts', () => {
+  it('reads extra preset list fields outside the content carrier and owed census', () => {
+    const row = preset();
+    const expected = { kind: 'listed', presets: [row] };
+    expect(protocol.ManagedMachinePresetListResultV1Schema.parse({
+      ...expected, displayHint: 'available', presets: [{ ...row, displayHint: 'available' }],
+    })).toEqual(expected);
+    expect(protocol.ManagedMachinePresetListResultV1Schema.safeParse({
+      ...expected, presets: [{ ...row, content: { ...row.content, displayHint: 'available' } }],
+    }).success).toBe(false);
+    expect(protocol.ManagedMachinePresetOwedRecipientCensusesV1Schema.safeParse({ items: [], displayHint: 'available' }).success).toBe(false);
+  });
+
   it('carries the optional quiet-stop choice through preset Actions and reads', () => {
     const { revision: _revision, ...create } = preset();
     expect(MachinePresetActionInputSchemasV1['machines.presets.create'].parse(create))

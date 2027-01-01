@@ -123,17 +123,17 @@ it('keeps denied access, transport failure, and invalid payloads distinct from o
 
 it('preserves the direct handler failure as a typed uncertain outcome through the Vitals Action', async () => {
     const method = RPC_METHODS.MACHINES_VITALS_GET;
-    const publicKey = Buffer.from(new Uint8Array(32).fill(1)).toString('base64url');
-    const signature = Buffer.from(new Uint8Array(64).fill(2)).toString('base64url');
+    const publicKey = 'A'.repeat(2603);
+    const signature = 'A'.repeat(4412);
     const route = { kind: 'selected' as const, receipt: 'peer.route.selected' as const,
         endpoint: { url: 'http://127.0.0.1:3000', endpointFingerprint: 'endpoint_1' },
         grant: { payload: { v: 2 as const, grantId: 'grant_1', accountId: 'owner', machineId: key.machineId,
             flowKind: 'machine_rpc' as const, routeKind: 'loopback_direct' as const,
             scope: { kind: 'machine_rpc' as const, rpcScopeId: 'scope_1', allowedMethods: [method], maxIdleMs: 10_000 },
             iat: 1_000, exp: 601_000, aud: 'happier-daemon-route-grant' as const, endpointFingerprint: 'endpoint_1',
-            proofKind: 'ephemeral_ed25519' as const, ephemeralPublicKeyBase64Url: publicKey },
-            signature: { keyId: 'key_1', alg: 'Ed25519' as const, valueBase64Url: signature } },
-        proof: { v: 2 as const, kind: 'ephemeral_ed25519' as const, signedGrantDigestBase64Url: publicKey,
+            proofKind: 'ephemeral_ml_dsa_65' as const, ephemeralPublicKeyBase64Url: publicKey },
+            signature: { keyId: 'key_1', alg: 'ml-dsa-65' as const, valueBase64Url: signature } },
+        proof: { v: 2 as const, kind: 'ephemeral_ml_dsa_65' as const, signedGrantDigestBase64Url: 'A'.repeat(43),
             nonceBase64Url: Buffer.from(new Uint8Array(16).fill(3)).toString('base64url'), signatureBase64Url: signature } };
     const serverFallback = vi.fn(async () => ({}));
     // The existing machine-connection boundary now exercises the real direct route beneath it.

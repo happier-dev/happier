@@ -1,5 +1,6 @@
 import { workflowCheckNumberFormatOptions } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
+import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { getConjunctionListFormat } from '@/utils/text/joinList';
 
@@ -8,6 +9,14 @@ import type { CheckPeriod } from './viewCheck';
 const HOUR = { hour: 'numeric', minute: '2-digit' } as const;
 const DATE = { tick: { day: 'numeric', month: 'short' }, hourTick: HOUR, day: { weekday: 'long', day: 'numeric', month: 'long' },
     since: { day: 'numeric', month: 'long' } } as const;
+
+/** A sentence that names a computer. "Your computer", said while its own name isn't known, has its capital only at the start. */
+export function sayWithComputer(computer: string, say: (computer: string) => string): string {
+    const unnamed = t('viewChecks.thisComputer');
+    if (computer !== unnamed) return say(computer);
+    const said = say(unnamed.charAt(0).toLocaleLowerCase() + unnamed.slice(1));
+    return said.charAt(0).toLocaleUpperCase() + said.slice(1);
+}
 
 export function formatCheckNumber(value: number): string {
     return formatWithCachedNumberFormatter(value, undefined, workflowCheckNumberFormatOptions(value));

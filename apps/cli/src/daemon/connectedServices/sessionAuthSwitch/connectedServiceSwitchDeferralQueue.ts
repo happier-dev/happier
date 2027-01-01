@@ -37,6 +37,13 @@ export type ConnectedServiceTurnLifecycleEvent =
     | 'assistant_message_end'
     | 'turn_cancelled';
 
+/** The account a person chose, as the Session's events name it: ids only. */
+export type AnnouncedConnectedServiceSwitch = Readonly<{
+    serviceId: string;
+    groupId: string | null;
+    toProfileId: string | null;
+}>;
+
 type RunHeldSwitch = Readonly<{
     signal: AbortSignal;
     acknowledge: () => void;
@@ -76,6 +83,7 @@ type ConnectedServiceSwitchRequest = Readonly<{
     requestIdentity: string;
     signal?: AbortSignal;
     announceAccountSwitch?: false;
+    announcedSwitch?: AnnouncedConnectedServiceSwitch;
     runnerHold?: RunnerHeldSwitch;
     waitForRunBoundary?: (signal: AbortSignal) => Promise<void>;
     runSwitch: RunSwitch;
@@ -179,6 +187,12 @@ function shouldReplacePending(input: Readonly<{
     return true;
 }
 
+function createNoticeOccurrenceId(requestIdentity: string, target: ConnectedServiceSwitchTarget): string {
+    return createHash('sha256')
+        .update(JSON.stringify([requestIdentity, target.serviceId, target.groupId, target.profileId, target.generation]))
+        .digest('hex');
+}
+
 function createDeferredPromise(signal: AbortSignal | undefined, matchesTarget: boolean): Readonly<{
     promise: Promise<unknown>;
     request: DeferredRequest;
@@ -276,6 +290,22 @@ export function createConnectedServiceSwitchDeferralQueue(
         });
     };
 
+    const admitCompletedSwitch = (
+        pending: PendingSwitch,
+        reason: ConnectedServiceSwitchDeferralCompletionReason,
+    ): void => {
+        const result = pending.selectedResult;
+        if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
+            if (!('errorCode' in result) || result.errorCode !== 'switch_cancelled') return;
+            reason = 'switch_cancelled';
+        }
+        admitPendingEvent(pending, {
+            type: 'connected_service_account_switch_deferral_completed',
+            policy: pending.policy,
+            reason,
+        });
+    };
+
     const executePendingSwitch = async (
         pending: PendingSwitch,
         reason: ConnectedServiceSwitchDeferralCompletionReason,
@@ -293,11 +323,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             pending.selectedResult = await pending.runSwitch(signal, acknowledgeBoundary, heldAdmission);
             pending.effectApplied = true;
             if (pending.settled) return;
-            admitPendingEvent(pending, {
-                type: 'connected_service_account_switch_deferral_completed',
-                policy: pending.policy,
-                reason,
-            });
+            admitCompletedSwitch(pending, reason);
             await pending.admissionTail;
             settlePending(pending, 'resolve');
         } catch (error) {
@@ -406,10 +432,22 @@ export function createConnectedServiceSwitchDeferralQueue(
                 pending.target = target;
                 pending.runSwitch = input.runSwitch;
                 pending.runnerHold = input.runnerHold;
+                if (pending.noticeOccurrenceId !== null && !('kind' in target)) {
+                    pending.noticeOccurrenceId = createNoticeOccurrenceId(input.requestIdentity, target);
+                    admitPendingEvent(pending, {
+                        type: 'connected_service_account_switch_deferral_superseded',
+                        policy: pending.policy,
+                        ...input.announcedSwitch,
+                    });
+                }
             }
             return await joinPending(pending, input.signal, true);
         }
-        if (pending && isDeepStrictEqual(pending.target, target)) {
+        // A person's runner hold takes over a queued automatic move even for
+        // the same target, so the acknowledgement carries manual input custody.
+        const replacesQueuedAutomatic = pending?.source === 'automatic' && !pending.executing
+            && input.source === 'manual' && input.runnerHold !== undefined;
+        if (pending && isDeepStrictEqual(pending.target, target) && !replacesQueuedAutomatic) {
             return await joinPending(pending, input.signal, true);
         }
         if (pending && !('kind' in pending.target) && !('kind' in target)
@@ -428,9 +466,8 @@ export function createConnectedServiceSwitchDeferralQueue(
             policy: input.policy,
             source: input.source,
             target,
-            noticeOccurrenceId: 'kind' in target || input.announceAccountSwitch === false ? null : createHash('sha256')
-                .update(JSON.stringify([input.requestIdentity, target.serviceId, target.groupId, target.profileId, target.generation]))
-                .digest('hex'),
+            noticeOccurrenceId: 'kind' in target || input.announceAccountSwitch === false ? null
+                : createNoticeOccurrenceId(input.requestIdentity, target),
             runnerHold: input.runnerHold,
             waitingForRunBoundary: input.waitForRunBoundary !== undefined,
             runSwitch: input.runSwitch,
@@ -461,12 +498,14 @@ export function createConnectedServiceSwitchDeferralQueue(
             });
         }
         if (pending) {
+            void rejectSupersededPending(pending).catch((error) => {
+                settlePending(pending, 'reject', error);
+            });
+            // Written after the cancellation: the newest event says which account is waiting now.
             admitPendingEvent(pending, {
                 type: 'connected_service_account_switch_deferral_superseded',
                 policy: input.policy,
-            });
-            void rejectSupersededPending(pending).catch((error) => {
-                settlePending(pending, 'reject', error);
+                ...input.announcedSwitch,
             });
         }
         if (!pending?.noticeOccurrenceId) {
@@ -474,6 +513,7 @@ export function createConnectedServiceSwitchDeferralQueue(
                 type: 'connected_service_account_switch_deferred',
                 policy: input.policy,
                 awaitingBoundary: input.policy === 'defer_until_turn_boundary',
+                ...input.announcedSwitch,
             });
         }
         return await result;
@@ -506,11 +546,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             const acknowledged = pending.selectedResult !== undefined;
             pending.selectedResult = result;
             pending.effectApplied = true;
-            admitPendingEvent(pending, {
-                type: 'connected_service_account_switch_deferral_completed',
-                policy: pending.policy,
-                reason: 'completed_at_boundary',
-            });
+            admitCompletedSwitch(pending, 'completed_at_boundary');
             await pending.admissionTail.catch(() => undefined);
             settlePending(pending, 'resolve');
             if (acknowledged) await pending.runnerHold?.onSettledAfterAcknowledgement(result);

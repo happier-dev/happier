@@ -4,12 +4,15 @@ import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { deriveArtifactStoredKindV1, PROMPT_DOC_ARTIFACT_KIND_V2 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { makeOwnedSavedSecretIdV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { deriveSavedSecretOwnerKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { makeOwnedLibraryArtifactIdV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 
@@ -26,7 +29,7 @@ import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { captureSessionReactionAccountLifetime, clearSessionMessageReactions, publishSessionMessagePageReactions,
     readSessionMessageReactions, readSessionMessageReactionState } from '@/sync/api/session/sessionMessageReactions';
 import { buildNewSessionFromSocketUpdate } from '@/sync/engine/sessions/syncSessions';
-import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { getSavedSecretCatalogSnapshot, resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { decryptArtifactListItems, fetchAndApplyArtifactChanges, fetchAndApplyArtifactsList, resolveArtifactDataKey } from '@/sync/engine/artifacts/syncArtifacts';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -106,13 +109,18 @@ async function catalogFixture(name: string, rotated: boolean) {
     const request = async (path: string, init?: RequestInit): Promise<Response> => {
         const requestUrl = new URL(path, url);
         requests.push(requestUrl.pathname);
+        if (requestUrl.pathname === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.list']) {
+            return Response.json({ resources: secretResources.map(({ entry }) => entry) });
+        }
         if (requestUrl.pathname === SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1) return Response.json({ resources: secretResources });
         if (requestUrl.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee' });
         if (requestUrl.pathname === '/v1/account/encryption/currentness') return Response.json(currentness);
         if (requestUrl.pathname === ACCOUNT_RECOVERY_HISTORY_PATH_V1 && recovery) {
             const historyRead = requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1).length;
             if (name === 'outage' && historyRead === 1) return new Response(null, { status: 503 });
-            if (name === 'outage' && historyRead === 2) throw new TypeError('Network request failed');
+            if ((name === 'outage' && historyRead === 2) || (name === 'saved-secret-detail' && historyRead === 1)) {
+                throw new TypeError('Network request failed');
+            }
             return Response.json(recovery.historyResponse);
         }
         return await artifacts.handle(requestUrl.href, init) ?? new Response(null, { status: 404 });
@@ -261,6 +269,64 @@ it.each([{ name: 'outage', rotated: true }, { name: 'ordinary-secret', rotated: 
         });
     },
 );
+
+it('projects an older encrypted Saved Secret as unavailable in the metadata catalog until history recovers', async () => {
+    await withCatalog('saved-secret-detail', true, async ({ previous, secretResources, home, credentials, url, requests }) => {
+        const encryption = (await resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials }))!;
+        const previousKey = deriveSavedSecretOwnerKeyV1((await previous.copyCurrentAccountContentRoot())!);
+        const currentRoot = (await encryption.copyCurrentAccountContentRoot())!;
+        const currentKey = deriveSavedSecretOwnerKeyV1(currentRoot);
+        const publicKey = await deriveAccountXWingDraft11PublicKey(currentRoot);
+        const recipient = { recipientAccountId: accountId, publicKey, bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) };
+        const row = async (ownerKey: Uint8Array, name: string, marker: number) => {
+            const randomBytes = (length: number) => new Uint8Array(length).fill(marker);
+            const resourceId = makeOwnedSavedSecretIdV1(ownerKey, randomBytes);
+            const ref = formatSharedSavedSecretRefV1(resourceId);
+            const resourceDataKey = new Uint8Array(32).fill(marker);
+            const { encryptedDataKey, recipientContentPublicKeyFingerprint } = await sealAccountRecipientDataKey({
+                recipient: { kind: 'other', recipient }, purpose: 'saved-secret', dataKey: resourceDataKey, randomBytes,
+            });
+            return {
+                resourceId, encryptionMode: 'e2ee', entry: {
+                    ref, source: 'shared_resource', relationship: 'owner', name: null, kind: 'apiKey', encryptionMode: 'e2ee',
+                    owner: null, accessSources: [{ kind: 'account' }], audience: null, ownerAccountId: accountId, revision: 1,
+                    materialStatus: 'ready',
+                    capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true },
+                },
+                recipientEnvelope: { encryptedDataKey, recipientContentPublicKeyFingerprint },
+                storedContent: sealSavedSecretResourceStoredContentV1({
+                    resourceId, mode: 'e2ee', resourceDataKey, ownerKeys: [ownerKey], randomBytes,
+                    content: { v: 1, name, kind: 'apiKey', value: 'fixture-value' },
+                }),
+            } satisfies SavedSecretResourceMaterialV1;
+        };
+        const old = await row(previousKey, 'Earlier saved key', 81);
+        const current = await row(currentKey, 'Current saved key', 83);
+        secretResources.push(old, current);
+
+        const scope = { serverId: home.id, accountId };
+        const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+        const read = (ref: string) => resolveSavedSecretReference(scope, [], ref, { includeMaterial: false });
+        const refresh = () => refreshSavedSecretCatalog(scope, { includeMaterial: false });
+        await refresh();
+
+        expect(read(current.entry.ref)).toMatchObject({ status: 'ready', entry: {
+            name: 'Current saved key', capabilities: { reveal: true, rotate: true },
+        }, secret: null });
+        expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
+        expect(read(old.entry.ref)).toMatchObject({ status: 'temporarily_unavailable', entry: {
+            materialStatus: 'temporarily_unavailable', name: null,
+            capabilities: { use: false, reveal: false, rename: false, rotate: false, delete: true },
+        }, errorCause: { code: 'server_unreachable', retryable: true } });
+
+        await refresh();
+
+        expect(read(old.entry.ref)).toMatchObject({ status: 'ready', entry: {
+            name: 'Earlier saved key', capabilities: { reveal: true, rotate: true },
+        }, errorCause: null, secret: null });
+        expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(2);
+    });
+});
 
 it('loads the earlier approval profile in Actions Settings on first open with the replacement key', async () => {
     await withCatalog('profile', true, async ({ home, requests }) => {

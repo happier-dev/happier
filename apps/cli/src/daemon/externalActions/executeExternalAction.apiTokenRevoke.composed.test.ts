@@ -1,3 +1,6 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
@@ -9,10 +12,10 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORI
   bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
   type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1,
-  verifyExternalActionMachineRequestV1,
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  decodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import {
   ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
@@ -174,7 +177,7 @@ it('uses the guest Account for Session security Actions and refuses a Session sh
     const { requestId } = request.envelope;
     if (!requestId) throw new Error('Missing Session Action request id');
     const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(request.envelope);
-    expect(verifyMachineInstallationProof({ publicKey: h.f.installation.publicKey, proof: installationProof,
+    expect(verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(h.f.installation), proof: installationProof,
       payload: { version: 1, accountId: 'requester', ...source, externalActionOrigin: {
         homeId: home, actionId: effect.actionId, requestId, requestEnvelopeDigest, origin,
       } },
@@ -226,7 +229,7 @@ it('uses the guest Account for Session security Actions and refuses a Session sh
     expect(verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: effect.actionId,
       target, installationId: root.binding.installationId, requestId: root.binding.requestId, method: config.method,
       path: pathname, body: config.data, signature: String(headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]),
-      publicKey: h.f.installation.publicKey,
+      publicKey: readInstallationMlDsa65PublicKey(h.f.installation),
     })).toBe(true);
     expect(config.data).toEqual(effect.input);
     effects.push(effect.actionId);

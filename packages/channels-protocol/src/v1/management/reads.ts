@@ -10,6 +10,7 @@ import { ConversationProviderDiagnosticV1Schema } from '../diagnostics.js';
 import { CONVERSATION_NON_ADMISSION_REASONS_V1, CONVERSATION_PROVIDER_FAILURE_REASONS_V1, CONVERSATION_PROVIDER_READINESS_ATTENTION_CODES_V1 } from '../bounds.js';
 import { ConversationSessionLastDeliveryOutcomeV1Schema } from './sessionConversations.js';
 import { ConversationJsonValueV1ProtocolSchema } from '../json.js';
+import { ConversationSessionReplyModeV1ProtocolSchema } from './targets.js';
 
 function values<const T extends readonly [string, string, ...string[]]>(entries: T) {
     const literal = (entry: T[number]) => defineProtocolLiteral(entry);
@@ -38,6 +39,7 @@ export type ConversationRecommendedRecoveryV1 = ReturnType<typeof ConversationRe
 export const ConversationRecommendedRecoveryV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationRecommendedRecoveryV1Schema.jsonSchema)();
 const recommendedRecovery = ConversationRecommendedRecoveryV1Schema.nullable().optional();
 export const ConversationConnectionListInputV1Schema = defineProtocolObject({ ...pageFields,
+    connectionId: ConversationConnectionIdV1Schema.optional(),
     includeWriterContractRef: defineProtocolLiteral(true).optional(),
 }, closed);
 export const ConversationBindingListInputV1Schema = defineProtocolObject({ ...pageFields,
@@ -64,6 +66,7 @@ const outwardDelivery = defineProtocolObject({ retryDue: boolean, notDelivered: 
 export const ConversationConnectionManagementRowV1Schema = defineProtocolObject({
     connectionId: ConversationConnectionIdV1Schema, revision, providerPluginId: text, selectedMachineId: text,
     selectedTransport: values(['checkpointedPull', 'socket', 'durablePush']), integrationPrincipalLabel: defineProtocolString().optional(),
+    accountName: text.optional(), ownerName: text.optional(),
     sharedEndpointInputModes: defineProtocolArray(values(['directMentionsOnly', 'addressedMessages', 'allAllowedMessages'])).optional(),
     /** A pairing code can link a private chat; `required` when this connection receives nothing else. */
     privateChatPairing: values(['available', 'required']).optional(),
@@ -90,6 +93,7 @@ export const ConversationBindingManagementRowV1Schema = defineProtocolObject({
         sessionId: text.optional(), discussionId: text.optional() }, closed),
     inputMode: values(['directMentionsOnly', 'addressedMessages', 'allAllowedMessages']),
     deliveryMode: values(['repliesOnly', 'mirrorSession', 'finalResult', 'none']),
+    replyMode: ConversationSessionReplyModeV1ProtocolSchema.optional(),
     approval: defineProtocolUnion([
         defineProtocolObject({ kind: defineProtocolLiteral('notApplicable') }, closed),
         defineProtocolObject({ kind: defineProtocolLiteral('off') }, closed),

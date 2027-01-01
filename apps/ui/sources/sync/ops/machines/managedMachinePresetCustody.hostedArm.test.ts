@@ -1,3 +1,4 @@
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationScheduleTriggerInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -9,7 +10,6 @@ import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-
 import { ArmedWorkflowRunMaterialV1Schema } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -264,7 +264,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             expect(hostedWakeCredential).toEqual({ ref, credentialRevision, token });
             expect(launchFacts.projectFilesCopySourceRecipient).toEqual({
                 machineId: sourceMachineId, installationId: sourceRow.installationId,
-                installationPublicKey: encodeBase64(decodeBase64(sourceRow.installationPublicKey!, 'base64'), 'base64url'),
+                installationMlDsa65PublicKey: sourceRow.installationMlDsa65PublicKey!,
                 installationXWingPublicKey: sourceRow.installationXWingPublicKey,
             });
             expect(grant.resources).toEqual([

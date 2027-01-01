@@ -132,7 +132,7 @@ describe('useFilePreviewSource', () => {
             },
         });
         const machine = transferMachine({ id: 'm1', storageMode: 'plain', installationId: boundary.machine.installationId,
-            installationPublicKey: boundary.machine.installationPublicKey, replacedByMachineId: null, access: boundary.machine.access });
+            installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey, replacedByMachineId: null, access: boundary.machine.access });
         const row = { ...boundary.machine, operationProtocolCapabilities: machine.operationProtocolCapabilities,
             operationProtocolCapabilitiesRevision: machine.operationProtocolCapabilitiesRevision,
             daemonState: encodePlainMachineStoredContent(machine.daemonState) };

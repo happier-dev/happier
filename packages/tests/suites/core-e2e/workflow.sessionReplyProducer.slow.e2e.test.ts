@@ -12,6 +12,7 @@ import {
 import { expect, it, onTestFinished } from 'vitest';
 import { startFinJourneyFixture } from '../../src/testkit/finJourney';
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
+import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 
@@ -25,6 +26,9 @@ it('retains the native OpenCode rate limit from the first Session Send in Workfl
   await mkdir(bin, { recursive: true });
   await writeOpenCodeResponsesBoundary(bin, { rateLimitedModelId: modelId });
   const features = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+  // Keep the first turn's repository checkpoint out of the checkout that holds the run logs.
+  const workspace = await createTempDirHandle({ prefix: 'happier-e2e-session-' });
+  onTestFinished(workspace.cleanup);
   const fixture = await startFinJourneyFixture({ testDir, serverEnv: features });
   console.info('[workflow-reply-journey] Home ready');
   let client: Awaited<ReturnType<typeof connectUiPersonActionClient>> | undefined;
@@ -47,7 +51,7 @@ it('retains the native OpenCode rate limit from the first Session Send in Workfl
       surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       serverId: ui.serverId, serverIdentityId: fixture.serverId, actionRequestId: randomUUID(),
       externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
-        project: { machineId: machine.target.machineId, directory: machine.workspaceDir } },
+        project: { machineId: machine.target.machineId, directory: workspace.path } },
     });
     if (!result.ok) throw new Error(`${actionId} refused: ${result.errorCode}`);
     return result.result;
@@ -84,7 +88,7 @@ it('retains the native OpenCode rate limit from the first Session Send in Workfl
   }
   const runtimeIssue = { code: 'provider_endpoint_rate_limited',
     failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 } };
-  expect(reply.reply.progress.outcome).toEqual({ kind: 'failed' });
+  expect(reply.reply.progress.outcome).toMatchObject({ kind: 'failed', runtimeIssueV1: runtimeIssue });
   expect(reply.reply.progress.workflow).toMatchObject({ runId });
   expect(failure?.progress).toMatchObject({ replyOutcome: reply.reply.progress.outcome,
     reason: { code: 'provider_endpoint_rate_limited', runtimeIssueV1: runtimeIssue } });

@@ -1,11 +1,12 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import axios from 'axios';
 import { spawn } from 'node:child_process';
-import nacl from 'tweetnacl';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -145,9 +146,9 @@ describe('Project Service Move to another Machine', () => {
             });
             // The installed host publishes its genuine key so original-Account
             // transport can seal requester custody at the real boundary.
-            const keyPair = nacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             machineInstallationKeys.set(value.machineId, keyPair.secretKey);
-            return { ...machine, installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64') };
+            return { ...machine, installationPublicKey: Buffer.from(keyPair.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keyPair.publicKey).toString('base64url') };
         });
         const sourceHandlers = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
         let sourceListed = true;
@@ -546,7 +547,7 @@ describe('Project Service Move to another Machine', () => {
             actionId: open.actionId, input: open.actionArgs, target: origin.target!,
             ...(open.requesterConfirmation ? { requesterConfirmation: open.requesterConfirmation } : {}),
             signature: origin.externalActionInputSignature!,
-            publicKey: nacl.sign.keyPair.fromSecretKey(f.machineInstallationKeys.get(f.workspace.machineId)!).publicKey }),
+            publicKey: installationKeyPairFixture(f.machineInstallationKeys.get(f.workspace.machineId)!.slice(0, 32)).publicKey }),
         'stored Move signature verifies with original SOURCE installation').toBe(true);
         return { request: ProjectServiceRelocateInputV1Schema.parse(open.actionArgs),
             async execute(executor: ReturnType<typeof createActionExecutor>,

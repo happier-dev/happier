@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const source = dirname(fileURLToPath(import.meta.url));
 const tooling = join(source, '../..');
-const { diagnostics, importersOf, lastChecked, packagesToCheck, render, untried } = await import('./check.mjs');
+const { diagnostics, importersOf, lastChecked, nextCommit, packagesToCheck, render, untried } = await import('./check.mjs');
 const { madeByScript, refusedPlugins, whyFailed } = await import('./generated.mjs');
 const { resolveGeneratorHostProjectionOutPaths } = await import('../../apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs');
 
@@ -96,6 +96,29 @@ test('reads the small packages in one run, and one that ends early loses only wh
 });
 
 // Its packages print what a compiler would.
+test('who builds is told the last commit at which the command line and all packages were clean', () => {
+  const entry = { sha: 'x', failures: {}, packages: Object.fromEntries(['apps/cli', 'apps/ui', 'packages/protocol', 'packages/sdk', 'packages/tests', 'packages/a'].map(folder => [folder, {}])) };
+  const read = (large, newest) => { // one turn of a loop: the commit it takes, and that it was read
+    const sha = nextCommit(entry, large, newest, `v-${newest}`);
+    for (const [folder, one] of Object.entries(entry.packages)) if (large ? folder === large : folder === 'packages/a') Object.assign(one, { sha, tried: sha, read: 1 });
+    return sha;
+  };
+  assert.equal(read('packages/protocol', 'one'), 'one');
+  assert.equal(read('packages/protocol', 'two'), 'two', 'a quick one does not wait for the others');
+  assert.deepEqual(['apps/cli', 'packages/sdk', undefined].map(large => read(large, 'two')), ['one', 'one', 'one']);
+  assert.equal(read('apps/ui', 'three'), 'three', 'an app that nobody builds from here reads its newest');
+  assert.match(lastChecked(entry), /^# last clean of refs\/p03\/generated-current,.*: none yet\n/u);
+  entry.failures.ui = { folder: 'apps/ui', file: 'apps/ui/a.ts' };
+  entry.failures.test = { folder: 'packages/a', file: 'packages/a/src/a.test.ts' };
+  for (const large of ['apps/cli', 'packages/sdk', undefined, 'apps/cli']) read(large, 'four');
+  assert.match(lastChecked(entry), /: one, made of v-one\n/u);
+  assert.equal(read('packages/protocol', 'five'), 'four');
+  entry.failures.a = { folder: 'packages/a', file: 'packages/a/src/a.ts' };
+  entry.packages['packages/sdk'].sha = 'one'; // its reading was interrupted
+  for (const large of ['packages/protocol', 'packages/sdk', undefined, 'apps/cli']) read(large, 'six');
+  assert.match(lastChecked(entry), /: one, made of v-one\. The newest that was read whole is not clean: four, made of v-four, errors in packages\/sdk not read, packages\/a 1\n/u);
+});
+
 test('names new type errors with the commit that made them, and never calls an unfinished check green', async t => {
   const { repo, write, commit, start, types } = repository(t);
   const typecheck = 'cat messages; test ! -s messages';
@@ -170,7 +193,7 @@ if (failed.length) { console.error('WorkspacePackageBuildError: pnpm failed (cod
   start();
   write('.project/tmp/TWO/FROM-P03.md', '- an older word\n');
   const told = () => readFileSync(join(repo, '.project/tmp/TWO/FROM-P03.md'), 'utf8').trim().split('\n').slice(1);
-  const asked = () => { const text = existsSync(join(repo, 'asked')) ? readFileSync(join(repo, 'asked'), 'utf8') : ''; rmSync(join(repo, 'asked'), { force: true }); return [...text.matchAll(/--skip-plugin-publication (.*)/gu)].map(([, names]) => names); };
+  const asked = () => { const text = existsSync(join(repo, 'asked')) ? readFileSync(join(repo, 'asked'), 'utf8') : ''; rmSync(join(repo, 'asked'), { force: true }); assert.ok(!text || text.includes('--large --queue-first '), text); return [...text.matchAll(/--skip-plugin-publication (.*)/gu)].map(([, names]) => names); };
   const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
   const builds = async () => {
     const events = [];
@@ -331,7 +354,7 @@ test('reads each large package in a run of its own, before no other run, and all
   assert.match(lastChecked(first), new RegExp(`^# apps/ui: last checked \\d{4}[^\n]* UTC at ${first.sha.slice(0, 11)}$`, 'mu'));
   assert.deepEqual([first.checked, Object.keys(first.failures).length, first.events], [['apps/ui', 'apps/cli', 'packages/tests', 'packages/a'], 1, []], 'a first reading is where counting starts, not news');
   const asked = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n');
-  assert.ok(!asked.some(line => line.includes('--queue-first ')), 'no reading of the types goes before the runs that others wait for');
+  assert.ok(asked.every(line => line.includes('--queue-first=always ')), 'the readings of the types go before all runs that wait');
   assert.deepEqual(Object.keys(first.notes), ['apps/ui'], 'what did not get to its end has no counts');
   assert.match(first.notes['apps/ui'], new RegExp(`^1 different errors in product code, 0 in tests at ${first.sha.slice(0, 11)}.*LANDED-types\\.txt.*apps/ui/`, 'u'));
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 2;\n");
@@ -340,10 +363,10 @@ test('reads each large package in a run of its own, before no other run, and all
   assert.deepEqual([...second.checked].sort(), ['apps/cli', 'apps/ui', 'packages/a']);
 });
 
-test('Server, App and CLI each have a turn of their own', async t => {
+test('Server, App, CLI, Protocol and the SDK each have a turn of their own', async t => {
   const { repo, write, start, entry } = repository(t);
   const apps = ['apps/server', 'apps/ui', 'apps/cli'];
-  for (const folder of apps) write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
+  for (const folder of [...apps, 'packages/protocol', 'packages/sdk', 'packages/a']) write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
   start();
   const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
@@ -353,7 +376,9 @@ test('Server, App and CLI each have a turn of their own', async t => {
     await check.types({ entry, sha, large, tell: ({ now }) => started.push(...now ?? []) });
     turns.push(started);
   }
-  assert.deepEqual(turns, [...apps.map(folder => [folder]), []]);
+  assert.deepEqual(turns, [...apps.map(folder => [folder]), [], ['packages/protocol'], ['packages/sdk']]);
+  // Before its types it builds two packages at a time, and the two compilers need more than a small run may use.
+  assert.deepEqual(readFileSync(join(repo, 'asked'), 'utf8').split('\n').filter(line => line.includes('--large')).map(line => line.match(/--cwd=(\S+)/u)[1]), ['packages/sdk']);
 });
 
 test('names a regular expression that the setup package refuses, with file, line and Lane, until it is escaped', async t => {
@@ -688,6 +713,9 @@ test('names a failed generator by its error, not by the line of code that threw 
   assert.equal(whyFailed('2 files are stale\ndone\n', null, 1), '2 files are stale');
   assert.equal(whyFailed('FAILED  Bundled plugins: no text for notes\nwrote host-actions.mdx\n', null, 1), 'FAILED  Bundled plugins: no text for notes');
   assert.equal(whyFailed('', 'SIGKILL', null), 'SIGKILL');
+  assert.equal(whyFailed('', null, 1), 'exit 1');
+  assert.equal(whyFailed('Error: reading the routes failed:\nSyntaxError: a is not exported\n  at x\n', null, 1), 'Error: reading the routes failed: SyntaxError: a is not exported');
+  assert.match(whyFailed(`Error: no title for ${'a, '.repeat(900)}`, null, 1), /^Error: no title for a, /u);
 });
 
 test('the types of the small packages do not hold up the ordinary tests', async t => {
@@ -953,10 +981,17 @@ test('a case that needs a built package did not run, and an older failure of it 
   const without = ["ENOENT: no such file or directory, open '/a/dist/index.d.ts'", "ENOENT: no such file or directory, lstat '/a/dist'",
     "example.ts(1,30): error TS2307: Cannot find module '@happier-dev/plugin-sdk' or its type declarations.", 'Could not resolve "@happier-dev/plugin-sdk"',
     'Build failed with 1 error:\n__happier-author-source/src/a.ts:1:7: ERROR: Could not resolve "@happier-dev-canonical-workspace/triage-protocol/v1"', 'Real built SDK closure is missing storage',
-    'this browser ignored minimumFontSize (1px); use a full Chrome via HAPPIER_TEST_CHROMIUM_PATH', 'browserType.launch: Host system is missing dependencies to run browsers.'];
+    'this browser ignored minimumFontSize (1px); use a full Chrome via HAPPIER_TEST_CHROMIUM_PATH', 'browserType.launch: Host system is missing dependencies to run browsers.',
+    'Missing DATABASE_URL for HAPPIER_E2E_DB_PROVIDER=postgres', 'A preinstalled pinned managed browser is required: expected false to be true',
+    'Command failed: docker run x:alpine\ndocker: Error response from daemon: No such image: x:alpine', 'Command failed: git rev-parse HEAD'];
   file('without', without.map((text, at) => `it('lacks ${at}', () => { throw new Error(${JSON.stringify(text)}); });`).join(' '));
   commit('test: read what a worker does not have', 'WITHOUT');
   assert.deepEqual((await tests()).failures, {});
+  file('whole', "import '/a/dist/index.js'; it('is one', () => expect(value).toBe(1));");
+  commit('test: import what a worker does not have', 'WHOLE');
+  const whole = await tests();
+  assert.deepEqual(whole.failures, {});
+  assert.match(whole.page, /needs something that the workers do not have: GitHub runs them[^\n]*\n  - packages\/a: src\/whole\.test\.ts/u);
   // Each case answers for itself: what really fails beside it stays red.
   file('beside', `${imports}${start('/a/dist/index.js')} it('is two', () => expect(value).toBe(2)); it('names a folder', () => { throw new Error('wrote to dist/ twice'); });`);
   commit('test: fail beside the built one', 'BESIDE');
@@ -1034,12 +1069,12 @@ test('a run of Node tests that is cut off keeps the files that had passed', asyn
   const { write, commit, tests } = await repositoryWithTests(t);
   write('packages/cli-common/registerSourceRuntime.mjs', '');
   write('scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs', "import { writeFileSync } from 'node:fs'; writeFileSync('built.txt', process.argv.slice(2).join(' '));");
-  write('scripts/git/a.test.mjs', "import test from 'node:test'; import { readFileSync } from 'node:fs'; test('is good, with its package built', () => { if (readFileSync('built.txt', 'utf8') !== '@happier-dev/release-runtime') throw new Error('not built'); });");
-  write('scripts/git/b.test.mjs', "import test from 'node:test'; test('is good', () => {}); test('is left out', { skip: true }, () => {});");
-  write('scripts/git/c.test.mjs', "import test from 'node:test'; test('ends the run', async () => { await new Promise(done => setTimeout(done, 2_000)); process.kill(process.ppid, 'SIGKILL'); });");
+  write('scripts/release/a.test.mjs', "import test from 'node:test'; import { readFileSync } from 'node:fs'; test('is good, with its package built', () => { if (readFileSync('built.txt', 'utf8') !== '@happier-dev/release-runtime') throw new Error('not built'); });");
+  write('scripts/release/b.test.mjs', "import test from 'node:test'; test('is good', () => {}); test('is left out', { skip: true }, () => {});");
+  write('scripts/release/c.test.mjs', "import test from 'node:test'; test('ends the run', async () => { await new Promise(done => setTimeout(done, 2_000)); process.kill(process.ppid, 'SIGKILL'); });");
   commit('test: add three', 'TWO');
   const { ran, open, sha, page } = await tests();
-  assert.deepEqual([ran, Object.keys(open).sort()], [{ 'scripts/git/a.test.mjs': sha }, ['scripts/git/b.test.mjs', 'scripts/git/c.test.mjs']], page);
+  assert.deepEqual([ran, Object.keys(open).sort()], [{ 'scripts/release/a.test.mjs': sha }, ['scripts/release/b.test.mjs', 'scripts/release/c.test.mjs']], page);
 });
 
 test('a run that lost a part to memory keeps what was known, adds what failed, and says so', async t => {
@@ -1062,7 +1097,6 @@ test('a run that lost a part to memory keeps what was known, adds what failed, a
   write('apps/stack/bin/hstack-exec', launcher);
   commit('test: more memory', 'THREE');
   assert.deepEqual(Object.keys((await tests()).failures), ['packages/a/src/good.test.ts is good']);
-  assert.match(readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1), /--large (?!--queue-first)/u, 'they run again with more memory, and before nobody');
 });
 
 for (const failing of [false, true]) {
@@ -1174,19 +1208,23 @@ test('a round takes the tests of Runs, the last landed files and some of the old
   assert.equal(Object.keys((await tests()).ran).length, 88);
 });
 
-test('ordinary tests that a time limit cut off get a run of their own with more time', async t => {
-  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
-  // Every run that may take the usual 15 minutes needs longer.
+test('ordinary tests whose run lacked time or memory come again in smaller runs, and only one that lacks memory alone gets a large one', async t => {
+  const { repo, entry, write, commit, file, tests } = await repositoryWithTests(t);
+  // A run of several files never ends in time, and one file needs more memory than an ordinary run may use.
   const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
   write('apps/stack/bin/hstack-exec', launcher.replace('unset NODE_TEST_CONTEXT', `unset NODE_TEST_CONTEXT
-printf '#!/bin/sh\\n[ "$3" = 15m ] && exit 124\\nshift 3; exec "$@"\\n' >"$copy/node_modules/.bin/timeout"; chmod +x "$copy/node_modules/.bin/timeout"`));
-  write('packages/cli-common/registerSourceRuntime.mjs', '');
-  write('scripts/git/long.test.mjs', "import test from 'node:test'; test('is long', () => {});");
-  file('long', "it('is long', () => expect(value).toBe(1));");
-  commit('test: add two long ones', 'TWO');
+printf '#!/bin/sh\\ncase "$3 $*" in 15m*.test.*.test.*) exit 124 ;; 15m*heavy*) echo OUT OF MEMORY; exit 137 ;; esac\\nshift 3; exec "$@"\\n' >"$copy/node_modules/.bin/timeout"; chmod +x "$copy/node_modules/.bin/timeout"`));
+  for (const name of ['one', 'two', 'heavy']) file(name, `it('is ${name}', () => expect(value).toBe(1));`);
+  commit('test: add three', 'TWO');
+  const [one, two, heavy] = ['one', 'two', 'heavy'].map(name => `packages/a/src/${name}.test.ts`);
   assert.deepEqual(Object.keys((await tests()).ran), []);
-  const { ran, page } = await tests();
-  assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/long.test.ts', 'scripts/git/long.test.mjs'], page);
+  assert.ok([one, two, heavy].every(file => !entry.open[file].large), 'lack of time is no lack of memory');
+  const second = await tests();
+  assert.deepEqual(Object.keys(second.ran).sort(), [one, two], second.page);
+  assert.equal(entry.open[heavy].large, true);
+  const last = await tests();
+  assert.ok(last.ran[heavy], last.page);
+  assert.match(readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1), /--large --queue-first /u, 'before the runs that wait');
 });
 
 test('ordinary tests have one place in the line, the others wait in the same line, scheduled repeats behind it, and what needs more memory runs again with more', async t => {
@@ -1202,7 +1240,7 @@ test('ordinary tests have one place in the line, the others wait in the same lin
   assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/big.integration.test.ts', 'packages/a/src/one.test.ts'], page);
   const lines = () => readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').map(line => line.split(' -- ')[0]);
   const asked = lines();
-  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-\w+|large)/gu) ?? []).join(' ')).sort(), ['', '', '--large']);
+  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-\w+|large)/gu) ?? []).join(' ')).sort(), ['', '', '--large --queue-first']);
   entry.open['packages/a/src/big.integration.test.ts'] = { reason: 'they run again, as each night or after a change beside them', next: 'round', tried: 1 };
   assert.match((await tests()).page, /^Red now/mu);
   assert.match(lines()[asked.length], / --queue-last/u);
@@ -1444,7 +1482,10 @@ test('runs changed Stack and repository Node tests in the ordinary batch and ret
 });
 
 test('runs core journeys with their own configuration and leaves the slow ones to GitHub', async t => {
-  const { write, commit, tests } = await repositoryWithTests(t);
+  const { repo, write, commit, tests } = await repositoryWithTests(t);
+  // Some of them start a container, and not every worker has Docker.
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  write('apps/stack/bin/hstack-exec', launcher.replace('#!/bin/sh\n', '#!/bin/sh\ncase "$*" in *tools=docker*) ;; *core.fast.config*) echo "spawn docker ENOENT"; exit 1 ;; esac\n'));
   write('packages/tests/package.json', JSON.stringify({ name: '@happier-dev/tests', scripts: {
     'test:core:fast': 'node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.fast.config.ts',
   } }));

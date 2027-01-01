@@ -1,9 +1,11 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { mintExternalActionExecutionAuthorization } from '../../../../cli/src/api/externalActionAuthorizationHttp';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { auth } from '@/app/auth/auth';
 import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { db } from '@/storage/db';
@@ -38,9 +40,9 @@ describe('spawn-owned native credential child', () => {
                 contentPublicKey: new Uint8Array(accountBinding.contentPublicKey),
                 contentPublicKeySig: new Uint8Array(accountBinding.contentPublicKeySig) } : {}) } });
         await db.session.update({ where: { id: f.session.id }, data: { active: true, encryptionMode: mode } });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         for (const machine of [f.guest, f.controller]) await db.machine.update({ where: { id: machine.id }, data: {
-            active: true, installationPublicKey: new Uint8Array(keys.publicKey),
+            active: true, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: mode === 'e2ee' && machine.id === f.guest.id ? 'opaque-owned-machine-metadata'
                 : encodePlainMachineStoredContent({ host: 'native', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/native', happyHomeDir: '/home/native/.happier' }),
@@ -117,7 +119,7 @@ describe('spawn-owned native credential child', () => {
         expect(await verify({ ...execution, effectActionId: otherEffect,
             machineSignature: signExternalActionMachineRpcRequestV1({ ...signed,
                 effectActionId: otherEffect, privateKey: keys.secretKey }) })).toBeNull();
-        expect(await verify({ ...execution, machineSignature: 'A'.repeat(86) })).toBeNull();
+        expect(await verify({ ...execution, machineSignature: 'A'.repeat(4412) })).toBeNull();
         if (envelope.v === 1) {
             const unselectedEnvelope = { ...envelope, requestId: crypto.randomUUID(),
                 input: { ...rootInput, teamCredentialBindings: [] } };
@@ -210,7 +212,7 @@ describe('spawn-owned native credential child', () => {
                 headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: f.controller.id,
                     envelope: childEnvelope, nativeCredentialSpawnChild: packet } });
             const packet = { externalActionExecution: execution, method, requestId, params, originalActionEnvelope: envelope };
-            expect((await issue({ ...packet, externalActionExecution: { ...execution, machineSignature: 'A'.repeat(86) } })).statusCode).toBe(403);
+            expect((await issue({ ...packet, externalActionExecution: { ...execution, machineSignature: 'A'.repeat(4412) } })).statusCode).toBe(403);
             // Production birth is prepared, not pre-stamped. The existing
             // issuer must obtain the actual authenticated custodian response
             // before it can mint any controller effect authorization.

@@ -38,6 +38,7 @@ type Input = Readonly<{
     providerName: string;
     machineName: string;
     machineAccessRemoved: boolean;
+    machine?: Parameters<typeof getInactiveSessionUiState>[0]['machine'];
     /** What the Home's computer list says about this Session's computer (`useSessionMachineListing`). */
     machineListing: MachineListing;
 }>;
@@ -60,6 +61,8 @@ function buildCacheKey(input: Input): string {
         input.session.archivedAt != null ? 1 : 0,
         input.session.lifecycleStateReason ?? null,
         input.machineAccessRemoved,
+        input.machine?.revokedAt ?? null,
+        input.machine?.replacedByMachineId ?? null,
         input.machineListing,
         input.session.metadata?.lifecycleState ?? null,
         isVoiceConversationHistorySessionMetadata(readSessionOwnerMetadataView(input.session)),
@@ -97,6 +100,7 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
     const inactiveUi = getInactiveSessionUiState({
         lifecycleStateReason: input.session.lifecycleStateReason,
         machineAccessRemoved: input.machineAccessRemoved,
+        machine: input.machine,
         isSessionActive: input.isSessionActive,
         lifecycleState: input.session.metadata?.lifecycleState,
         localLaunchStarting: input.localLaunchStarting,

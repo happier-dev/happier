@@ -33,7 +33,7 @@ import { isCurrentAccountDirectoryOAuthTarget } from "./accountDirectoryOAuthTar
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { oauthExternalFinalizeErrorHandler } from "./oauthExternalFinalizeErrorHandler";
+import { ExternalOAuthTeamCapacityRefusalSchema, oauthExternalFinalizeErrorHandler } from "./oauthExternalFinalizeErrorHandler";
 import { refreshLinkedTeamIdentity } from "./refreshLinkedTeamIdentity";
 import {
     isTeamOwnedConnectionAdmission,
@@ -83,7 +83,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                     "terms_acceptance_required",
                 ]) })]),
                 404: z.object({ error: z.literal("unsupported-provider") }),
-                409: z.union([AccountDirectoryRouteErrorResponseV1Schema, z.object({ error: z.enum(["restore-required", "username-taken", "auth_provider_configuration_changed"]) })]),
+                409: z.union([ExternalOAuthTeamCapacityRefusalSchema, AccountDirectoryRouteErrorResponseV1Schema, z.object({ error: z.enum(["restore-required", "username-taken", "auth_provider_configuration_changed"]) })]),
                 503: z.object({ error: z.literal("team_authentication_unavailable") }),
             },
         },

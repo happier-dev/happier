@@ -18,6 +18,7 @@ import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { readAccountProviderDeclaration, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { resolveBundledStaticModelDisplayName } from '@/sync/domains/models/modelOptions';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, readTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import { INTERNAL_TASK_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
@@ -45,7 +46,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readApprovalProfileDescriptor } from '@/sync/engine/settings/approvalProfileCatalog';
-import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { getBuiltInApprovalProfileV1, parseApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { useRunAnsweringEngine } from '@/components/sessions/runs/useRunAnsweringEngine';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -82,6 +83,7 @@ import { describeWorkspaceSyncEndpoint, endpointFor, type WorkspaceSyncRelations
 import { formatWorkspaceSyncRelationshipTitle } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { isActionApprovalRequiredInState } from '@/sync/domains/settings/actionsSettings';
+import { listArtifactSharedFolders } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import { createManagedMachineActionClient } from '@/sync/api/machines/managedMachineActions';
 import { createMachinePresetActionClient } from '@/sync/api/machines/managedMachinePresets';
 import { createMachinePoolActionClient } from '@/sync/api/machines/machinePoolActions';
@@ -94,6 +96,8 @@ import { readConnectedAccountTargetName } from '@/components/settings/connectedS
 import { useProjectedQualifiedConnectedAccountTargetPresentations, type ProjectedQualifiedConnectedAccountTarget } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readApprovalPrincipalName, useApprovalPrincipalName } from './approvalPrincipalReading';
+import { useRoleDisplayName } from '@/components/roles/catalog/useRoleCatalog';
+import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useDiscussionTitleReadings } from '@/components/discussions/useDiscussionTitles';
 import { readDiscussionTitle } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import { useHomeHubLayoutReading } from '@/components/hub/layout/useHomeHubLayout';
@@ -113,14 +117,17 @@ import { createReviewCommentExecutor } from '@/sync/domains/reviews/comments/rev
 import { openAccountApiTokenLabel, readAccountApiTokenLabel } from '@/sync/ops/account/readAccountApiTokenLabel';
 import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plugins/data/activePluginCollectionClient';
 import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
-import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexListingReadV1Schema } from '@happier-dev/protocol/registries';
 import { ReviewCommentGetResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { nameListedAccountSignIn } from '@/components/settings/account/accountSignInPresentation';
 import { isApprovalUsageReference, readApprovalUsageText } from './approvalUsageReading';
-import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+import { builtInApprovalProfileTitle, withAskMeTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+
+async function readApprovalProfileTitle(account: Parameters<typeof readApprovalProfileDescriptor>[0], id: string, signal?: AbortSignal) {
+    const savedId = parseApprovalProfileIdV1(id).profileId;
+    return savedId === null ? null : withAskMeTitle(id, (await readApprovalProfileDescriptor(account, savedId, signal))?.name) ?? null;
+}
 type ApprovalReference = ApprovalActionReference;
 
 export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; resolving?: boolean; /** The account or pool is not on this Home's list. */ targetMissing?: true; subject?: 'managedMachine';
@@ -209,8 +216,11 @@ async function readApprovalTaskName(reference: Extract<ApprovalReference, { kind
     return (await readApprovalTaskSnapshot(reference, account, signal))?.title.trim() || null;
 }
 
-function readTaskReferenceText(name: string | null, literal: string, resolving = false): ApprovalReferenceReading {
-    return name === null ? { text: literal, named: false, ...(resolving ? { resolving: true } : {}) } : { text: name, named: true };
+/** Which Task is what the person decides, so an unread one says why it isn't named. */
+function readTaskReferenceText(name: string | null, resolving = false): ApprovalReferenceReading {
+    if (name !== null) return { text: name, named: true };
+    return resolving ? { text: t('common.loading'), named: false, resolving: true }
+        : { text: t('approvals.referenceNameUnavailable'), named: false, explained: true };
 }
 
 /** An invocation has captured its Account; references are read there, never on the focused Home. */
@@ -218,7 +228,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     account: LazyActionAccountContext, signal?: AbortSignal): Promise<ApprovalReferenceReading> {
     if (!reference) return { text: '', named: false };
     if (reference.kind === 'task') {
-        return readTaskReferenceText(await readApprovalTaskName(reference, account, signal), reference.id);
+        return readTaskReferenceText(await readApprovalTaskName(reference, account, signal));
     }
     const scope = { serverId: account.serverId, accountId: account.accountId };
     if (reference.kind === 'providerConnection' && !reference.displayName) {
@@ -249,6 +259,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         providerCatalogLoading: getProviderCatalogSnapshot(scope)?.status === 'loading',
         savedSecret: reference.kind === 'savedSecret'
             ? readSavedSecretCatalogName(scope, reference.id) : undefined,
+        roleName: reference.kind === 'role' ? findRoleDisplayName(reference.id) : null,
         launchProfileName: reference.kind === 'launchProfile' ? readSessionPresetName(getProfileCatalogSnapshot(scope), reference.id) : null,
         connectedAccount: reference.kind === 'connectedAccount' ? readConnectedAccountTargetName(scope, reference) ?? undefined : undefined,
         workspace: reference.kind === 'workspace' ? readConfirmationWorkspace(reference.id, projects, scope, state) : null,
@@ -263,7 +274,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     if (sources.principalName !== null) account.assertCurrent();
     if (reference.kind === 'approvalProfile' && reference.id !== null && !getBuiltInApprovalProfileV1(reference.id)) {
         try {
-            sources.approvalProfileName = (await readApprovalProfileDescriptor(account, reference.id, signal))?.name;
+            sources.approvalProfileName = await readApprovalProfileTitle(account, reference.id, signal) ?? undefined;
         } catch {
             // Missing display metadata does not change what may be approved.
         }
@@ -348,8 +359,8 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         sources.storeListingName = await readApprovalStoreListingName(reference.id, account, signal);
         account.assertCurrent();
     }
-    if (reference.kind === 'databaseConnection') {
-        sources.databaseConnectionName = await readApprovalDatabaseConnectionName(reference, account, signal);
+    if (isSharedSubjectReference(reference)) {
+        sources.sharedSubjectName = await readApprovalSharedSubjectName(reference, account, signal);
         account.assertCurrent();
     }
     if (reference.kind === 'accountSignIn') {
@@ -430,22 +441,85 @@ async function readApprovalStoreListingName(slug: string, account: LazyActionAcc
     }
 }
 
-/** A saved database connection by its owner's name for it, the reviewer's own or one shared with them; null when it can't be read. */
-async function readApprovalDatabaseConnectionName(reference: Extract<ApprovalReference, { kind: 'databaseConnection' }>,
+/** A Board addresses a Task by its source's entry; only Happier's own Tasks on this Home are read here. */
+function readBoardTaskEntry(reference: Extract<ApprovalReference, { kind: 'boardTask' }>, serverId: string | null | undefined) {
+    const entry = areServerProfileIdentifiersEquivalent(reference.serverId, serverId) ? readTriageEntryRouteSegmentV1(reference.id) : null;
+    return entry && isInternalTaskReferenceV1(entry) ? entry : null;
+}
+
+type SharedSubjectReference = Extract<ApprovalReference, { kind: 'collectionItem' | 'artifactSharedFolder' | 'discussionParticipant' | 'projectSource' | 'boardTask' | 'discussionMessage' | 'discussionFile' }>;
+
+function isSharedSubjectReference(reference: ApprovalReference | undefined): reference is SharedSubjectReference {
+    return reference?.kind === 'collectionItem' || reference?.kind === 'artifactSharedFolder'
+        || reference?.kind === 'discussionParticipant' || reference?.kind === 'projectSource' || reference?.kind === 'boardTask'
+        || reference?.kind === 'discussionMessage' || reference?.kind === 'discussionFile';
+}
+
+/**
+ * A shared folder or a plugin's item by its owner's name for it, a Discussion's agent as its roster shows it, a Project by its name:
+ * the reviewer's own or one shared with them; null when it can't be read.
+ */
+async function readApprovalSharedSubjectName(reference: SharedSubjectReference,
     account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
     try {
         const { accountLifetime } = account;
-        await ensureAddressedPluginAccountAvailability(accountLifetime, DATABASE_PLUGIN_ID_V1);
-        const admission = readPluginAccountAvailability(accountLifetime.scope).readCurrentCollectionContract({
-            pluginId: DATABASE_PLUGIN_ID_V1, collectionId: DATABASE_CONNECTION_COLLECTION_ID_V1 });
+        if (reference.kind === 'boardTask') {
+            const entry = readBoardTaskEntry(reference, account.serverId);
+            const ownerAccountId = entry && internalTaskOwnerAccountIdV1(entry, account.accountId);
+            return ownerAccountId ? await readApprovalTaskName({ kind: 'task', id: entry.entryId, ownerAccountId }, account, signal) : null;
+        }
+        if (reference.kind === 'artifactSharedFolder') {
+            const folders = await listArtifactSharedFolders(accountLifetime.scope, undefined, signal, account);
+            return folders.ok ? folders.value.find(folder => folder.id === reference.id)?.name ?? null : null;
+        }
+        if (reference.kind === 'discussionParticipant') {
+            const [{ createDiscussionClient }, { resolveDiscussionParticipantPresentations }] = await Promise.all([
+                import('@/sync/api/discussions/discussionActions'), import('@/components/discussions/discussionParticipantPresentation')]);
+            const roster = await readConfirmationGetUnlessAskFirst(account, 'discussion.participants.list', () =>
+                createDiscussionClient({ scope: accountLifetime.scope, availability: 'available' }).participants(reference.discussionId, signal));
+            if (roster?.kind !== 'succeeded') return null;
+            const { participants } = roster.value;
+            const at = participants.findIndex(({ participant }) => participant.kind === 'model' && participant.participantSlotId === reference.id);
+            return at < 0 ? null : resolveDiscussionParticipantPresentations(participants, accountLifetime.scope.serverId, [],
+                readSessionRecordingVisibility())[at]!.label;
+        }
+        if (reference.kind === 'discussionMessage' || reference.kind === 'discussionFile') {
+            const [{ createDiscussionClient }, { readDiscussionMessagePreview }, { readDiscussionAttachmentPayloadsV1 }] = await Promise.all([
+                import('@/sync/api/discussions/discussionActions'), import('@/components/discussions/discussionTimelineProjection'),
+                import('@happier-dev/protocol/discussions/content')]);
+            const { discussionId } = reference;
+            const messageId = reference.kind === 'discussionFile' ? reference.messageId : reference.id;
+            const read = await createDiscussionClient({ scope: accountLifetime.scope, availability: 'available' }).exactMessages([{ discussionId, messageId }], signal);
+            const content = read.kind === 'succeeded' ? read.value.discussions[0]?.messages[0]?.content ?? null : null;
+            if (!content) return null;
+            if (reference.kind === 'discussionMessage') return readDiscussionMessagePreview(content)?.trim().split('\n', 1)[0] || null;
+            for (const attachment of readDiscussionAttachmentPayloadsV1(content)) {
+                if (attachment.kind === 'file') { if (attachment.file.blobId === reference.id) return attachment.name; continue; }
+                const entry = attachment.entries.find(({ file }) => file.blobId === reference.id);
+                if (entry) return `${attachment.name}/${entry.relativePath}`;
+            }
+            return null;
+        }
+        if (reference.kind === 'projectSource') {
+            const [{ readProjectSourcesCatalog }, { createFrontDoorActionExecute }] = await Promise.all([
+                import('@/components/projects/sources/projectSourcesCatalog'), import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')]);
+            return (await readConfirmationGetUnlessAskFirst(account, 'projects.sources.read', () =>
+                readProjectSourcesCatalog(accountLifetime, createFrontDoorActionExecute()).readSource(reference.id).settle()))?.name ?? null;
+        }
+        const { pluginId, collectionId, id: rowId, ownerAccountId = account.accountId } = reference;
+        await ensureAddressedPluginAccountAvailability(accountLifetime, pluginId);
+        const admission = readPluginAccountAvailability(accountLifetime.scope).readCurrentCollectionContract({ pluginId, collectionId });
         if (admission.kind !== 'available') return null;
         const collection = await createActivePluginCollectionClientForContractRef({ ref: admission.ref, accountLifetime, signal });
         if (collection.status !== 'ready') return null;
-        const { ownerAccountId, id: rowId } = reference;
         const own = ownerAccountId === account.accountId ? await collection.client.get(rowId, { signal }) : null;
         const value = own ? own.status === 'ready' ? own.row?.value : undefined
             : (await collection.client.sharing.get({ ownerAccountId, rowId }, { signal }))?.value;
-        return typeof value?.label === 'string' ? value.label.trim() || null : null;
+        // A plugin's own rows call their name one of these.
+        const body = value?.body;
+        const name = [value?.title, value?.name, value?.displayName, value?.label,
+            body && typeof body === 'object' && 'label' in body ? body.label : null].find(text => typeof text === 'string' && text.trim());
+        return typeof name === 'string' ? name.trim() : null;
     } catch {
         return null;
     }
@@ -725,7 +799,9 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     if (reference.kind === 'accountApiToken') return { key, read: account => readApprovalApiTokenName(reference.id, account) };
     if (reference.kind === 'reviewComment') return { key, read: account => readApprovalReviewCommentName(reference.id, account) };
     if (reference.kind === 'storeListing') return reference.elsewhere ? null : { key, read: account => readApprovalStoreListingName(reference.id, account) };
-    if (reference.kind === 'databaseConnection') return { key, read: account => readApprovalDatabaseConnectionName(reference, account) };
+    if (isSharedSubjectReference(reference)) {
+        return { key, read: account => readApprovalSharedSubjectName(reference, account) };
+    }
     if (reference.kind === 'signInConnection' || reference.kind === 'signInProvider') {
         return { key, read: account => readApprovalSignInIdentityName(reference, account) };
     }
@@ -739,7 +815,7 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     // No profile, or a built-in one, has its name already.
     const profileId = reference.kind === 'approvalProfile' && !getBuiltInApprovalProfileV1(reference.id) ? reference.id : null;
     return profileId === null ? null : { key: JSON.stringify([reference.kind, profileId]),
-        read: async account => (await readApprovalProfileDescriptor(account, profileId))?.name ?? null };
+        read: account => readApprovalProfileTitle(account, profileId) };
 }
 
 /** That one read. It always settles, named or not, so a review can hold Approve until it has. */
@@ -833,6 +909,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const launchProfileName = useProfileCatalogSelection(launchProfileId !== null && ownHome ? viewer : null,
         React.useCallback((snapshot: ProfileCatalogSnapshot | null) => launchProfileId === null ? null
             : readSessionPresetName(snapshot, launchProfileId) ?? (snapshot?.data ? null : undefined), [launchProfileId]));
+    const roleName = useRoleDisplayName(reference?.kind === 'role' ? reference.id : null, undefined, approvalServerId);
     const credentialAudience = reference?.kind === 'teamCredentialAudience' ? reference : null;
     const credentialKey = reference?.kind === 'teamCredentialExternalKey' ? reference : null;
     const credentialResourceId = credentialAudience?.resourceId ?? credentialKey?.resourceId
@@ -884,9 +961,9 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const workflowRun = useApprovalWorkflowRun(reference?.kind === 'workflowRun' && ownHome ? reference.id : null);
     const homeLayout = useApprovalHomeLayoutItemReading(reference?.kind === 'homeLayoutItem' ? approvalServerId : null, viewer?.serverId);
     const homeLayoutItemName = reference?.kind === 'homeLayoutItem' ? homeLayout.readName(reference.id) : null;
-    if (reference?.kind === 'task') return readTaskReferenceText(lookup.value, literal || reference.id, lookup.resolving);
+    if (reference?.kind === 'task') return readTaskReferenceText(lookup.value, lookup.resolving);
     return signInReading ?? resolveApprovalReferenceReading(reference, literal, approvalServerId, { sessionTagName, serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machineName, connectedAccount, savedSecret,
-        launchProfileName, launchProfileResolving: launchProfileId !== null && ownHome && launchProfileName === undefined,
+        roleName, launchProfileName, launchProfileResolving: launchProfileId !== null && ownHome && launchProfileName === undefined,
         managedMachine, managedEnrolledMachineName, managedMachineLoading, sessionMachineName, mcp, registries, project, projectBaseline, projectCensusComplete, agents,
         providerConnection, providerModelName, providerCatalogLoading, declarations, localizePluginText,
         syncLink, workspace, discussionTitle: discussion.title, discussionTitleResolving: discussion.resolving,
@@ -903,8 +980,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         signInIdentityResolving: signInReference !== null && !signInIdentityName && lookup.resolving,
         storeListingName: reference?.kind === 'storeListing' ? lookup.value : null,
         storeListingResolving: reference?.kind === 'storeListing' && lookup.resolving,
-        databaseConnectionName: reference?.kind === 'databaseConnection' ? lookup.value : null,
-        databaseConnectionResolving: reference?.kind === 'databaseConnection' && lookup.resolving,
+        sharedSubjectName: isSharedSubjectReference(reference) ? lookup.value : null,
+        sharedSubjectResolving: isSharedSubjectReference(reference) && lookup.resolving,
         privateLabelName: privateLabel ? lookup.value : null,
         privateLabelResolving: privateLabel !== null && lookup.resolving,
         teamDomainName: teamReference ? lookup.value : null,
@@ -1080,8 +1157,8 @@ type ApprovalReferenceSources = {
     reviewCommentResolving?: boolean;
     storeListingName?: string | null;
     storeListingResolving?: boolean;
-    databaseConnectionName?: string | null;
-    databaseConnectionResolving?: boolean;
+    sharedSubjectName?: string | null;
+    sharedSubjectResolving?: boolean;
     privateLabelName?: string | null;
     privateLabelResolving?: boolean;
     teamDomainName?: string | null;
@@ -1097,6 +1174,7 @@ type ApprovalReferenceSources = {
     machineCatalogResolving?: boolean;
     connectedAccount?: { accessibilityLabel: string; targetMissing?: true };
     savedSecret?: Readonly<{ name: string | null; resolving: boolean }>;
+    roleName?: string | null;
     launchProfileName?: string | null;
     launchProfileResolving?: boolean;
     sessionReading: Pick<ReturnType<typeof useApprovalSessionReading>, 'name' | 'machineId' | 'status'>;
@@ -1194,11 +1272,12 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         return sources.storeListingResolving ? { label, text: t('common.loading'), named: false, resolving: true }
             : { label, text: sources.storeListingName ?? reference.id, named: true };
     }
-    if (reference?.kind === 'databaseConnection') {
-        if (sources.databaseConnectionName != null) return { text: sources.databaseConnectionName, named: true };
-        if (sources.databaseConnectionResolving) return { text: t('common.loading'), named: false, resolving: true };
-        // Which database is what the person decides, so a folded question says why it can't name it.
-        return { text: t('approvals.referenceNameUnavailable'), named: false, explained: true };
+    if (isSharedSubjectReference(reference)) {
+        if (sources.sharedSubjectName != null) return { text: sources.sharedSubjectName, named: true };
+        if (sources.sharedSubjectResolving) return { text: t('common.loading'), named: false, resolving: true };
+        // Which folder, item, database, agent or Project is what the person decides, so a folded question says why it can't name it.
+        return { text: t(reference.kind === 'boardTask' && !readBoardTaskEntry(reference, approvalServerId)
+            ? 'approvals.referenceNameNotRead' : 'approvals.referenceNameUnavailable'), named: false, explained: true };
     }
     if (reference?.kind === 'privateLabel') {
         return { text: sources.privateLabelName ?? t(sources.privateLabelResolving ? 'common.loading' : 'common.unavailable'),
@@ -1331,10 +1410,12 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
             : { text: t('connectedServices.fallbackName'), named: false, ...(label ? { label } : {}) };
     }
     if (reference?.kind === 'launchProfile') {
-        if (sources.launchProfileName) return { text: sources.launchProfileName, named: true };
+        const name = sources.launchProfileName ?? reference.displayName;
+        if (name) return { text: name, named: true };
         return sources.launchProfileResolving ? { text: t('common.loading'), named: false, resolving: true }
             : { text: reference.id, named: false };
     }
+    if (reference?.kind === 'role') return { text: sources.roleName ?? t('common.unavailable'), named: Boolean(sources.roleName) };
     if (reference?.kind === 'savedSecret') {
         // Its name only, never its value; a secret the catalog no longer lists reads as unavailable, not as its id.
         const saved = sources.savedSecret;

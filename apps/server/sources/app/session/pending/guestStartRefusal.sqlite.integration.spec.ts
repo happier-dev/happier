@@ -198,7 +198,7 @@ describe('a computer says that it cannot start a guest Session', () => {
         const otherSessionId = await stoppedSession(guest.id, place);
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: place.id,
             principal: { kind: 'account', accountId: guest.id }, level: 'view', accessClass }))).toMatchObject({ kind: 'saved' });
-        const first = await send(guest.id, sessionId, place.id);
+        await send(guest.id, sessionId, place.id);
         const second = await send(guest.id, sessionId, place.id);
         const other = await send(guest.id, otherSessionId, place.id);
         const reported = SessionPendingRequesterBootstrapResponseV1Schema.parse(await ask(owner.id, place, waiting));
@@ -208,13 +208,14 @@ describe('a computer says that it cannot start a guest Session', () => {
         expect(await ask(owner.id, place, refuse({ requestId, requestedAt, sessionId: otherSessionId }))).toEqual(refused);
         expect(await state(other)).toEqual(stillWaiting);
         const reportedMissing = await ask(owner.id, place, refuse({ requestId, requestedAt, sessionId }));
-        if (accessClass === 'full') {
-            expect(await state(first)).toEqual(stillWaiting);
-            expect(await state(second)).toEqual(stillWaiting);
-            return;
-        }
-        expect(await state(current)).toEqual({ start: 'failed', message: 'queued', delivery: 'blocked', reason: 'session_input_target_unavailable' });
         expect(reportedMissing).toEqual({ v: 1, ok: true });
+        expect(await state(current)).toEqual({
+            start: 'failed',
+            message: 'queued',
+            delivery: 'blocked',
+            reason: 'session_input_target_unavailable',
+        });
+        expect(await state(second)).toMatchObject({ start: 'failed', message: 'queued' });
         const projection = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
         expect(mapPendingActivationFailureDetails(projection)).toEqual({ reason: 'identity-unavailable' });
         const retained = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId: requestId } } });

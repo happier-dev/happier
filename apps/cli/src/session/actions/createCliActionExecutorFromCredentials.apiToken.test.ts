@@ -192,7 +192,7 @@ function installSignedMachineHomeFixture(params: Readonly<{
   const publication = { id: target.machineId, kind: 'persistent', active: true, installationId: installation.installationId,
     revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
     ...installationKeysAnswerFixture({ publicKey: installation.publicKeyBase64, privateKey: installation.privateKeyBase64 }, installation.installationId),
-    installationPublicKey: Buffer.from(installation.publicKeyBase64, 'base64url').toString('base64'),
+    installationPublicKey: Buffer.from(installation.privateKeyBase64, 'base64url').subarray(32).toString('base64'),
     access: { custodian: { accountId: target.accountId, displayName: 'Owner' },
       role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
   const authorizations = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
@@ -1399,6 +1399,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         accountId: 'account-1',
         principalId: 'principal-1',
         credentialId: 'credential-1',
+        parentTokenId: null,
         grant: API_TOKEN_FULL_GRANT_V1,
         expiresAt: null,
         authority: 'account_automation' as const,
@@ -1825,6 +1826,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       accountId: 'account-1',
       principalId: 'principal-1',
       credentialId: 'credential-1',
+      parentTokenId: null,
       grant: API_TOKEN_FULL_GRANT_V1,
       expiresAt: null,
       authority: 'account_automation' as const,

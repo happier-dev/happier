@@ -9,8 +9,8 @@ import { PEER_TCP_TUNNEL_OPEN_PATH, PeerTcpTunnelOpenResponseV1Schema, type Peer
 import { PEER_TCP_TUNNEL_OPEN_PATH_V2, type PeerTcpTunnelOpenV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/openAuthorizationV2';
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, type PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
 import { PeerTcpTunnelRelayAuthorizationV2Schema, type PeerTcpTunnelRelayAuthorizationV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/authorizationSchemas';
-import { SignedDirectRouteGrantV2Schema, type SignedDirectRouteGrantV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
-import { createEphemeralPeerRouteProofHandleV2, type PeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2, SignedDirectRouteGrantV2Schema, type SignedDirectRouteGrantV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
+import type { EphemeralPeerRouteProofHandleV2, PeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
 import { createVoiceMediaRelayTunnelId, resolveMachineRpcRelayFallbackDecision, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readMachineLiveStreamRelayCaps } from '@happier-dev/protocol/features/payload/capabilities/machineLiveStreamCapabilities';
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
@@ -183,7 +183,7 @@ async function requestTcpTunnelRouteGrantV2(input: Readonly<{
         ...(input.signal ? { signal: input.signal } : {}),
         body: JSON.stringify({
           v: 2,
-          kind: 'ephemeral_ed25519',
+          kind: PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2,
           ephemeralPublicKeyBase64Url: input.ephemeralPublicKeyBase64Url,
           machineId: input.machineId,
           flowKind: 'voice_media',
@@ -293,8 +293,10 @@ async function prepareDirectTunnelRouteV2(params: TunnelAttemptParams & Readonly
   credentials: AuthCredentials;
   endpoint: PeerLoopbackEndpointCandidateV1;
 }>): Promise<PreparedDirectTunnelRoute | null> {
-  const proofHandle = createEphemeralPeerRouteProofHandleV2({ randomBytes: getRandomBytes });
+  let proofHandle: EphemeralPeerRouteProofHandleV2 | undefined;
   try {
+    const { createEphemeralPeerRouteProofHandleV2 } = await import('@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature');
+    proofHandle = createEphemeralPeerRouteProofHandleV2({ randomBytes: getRandomBytes });
     const grant = await requestTcpTunnelRouteGrantV2({
       server: params.server,
       credentials: params.credentials,
@@ -324,7 +326,7 @@ async function prepareDirectTunnelRouteV2(params: TunnelAttemptParams & Readonly
     if (error instanceof CredentialRequestRedirectError) throw error;
     return null;
   } finally {
-    proofHandle.dispose();
+    proofHandle?.dispose();
   }
 }
 

@@ -5,9 +5,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DeploymentVersionKeepInputV1Schema, DeploymentVersionStartInputV1Schema, DeploymentVersionStopInputV1Schema } from '@happier-dev/protocol';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createUnvisitedReading, createVisitorChanges, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import type { CustomModalChromeConfig } from '@/modal/types';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { encodeBase64 } from '@/encryption/base64';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createScopedVisitorReading, createUnvisitedReading, createVisitorChanges, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+
+import { scopedVisitorStartInput, scopedVisitorStartNow } from '../../../../../../../packages/protocol/src/testing/deploymentTestScopeFixtureV1';
 
 import { setShare } from './ShareBoard';
+import { estimateTest } from './testEstimate';
 import { testDayWords, testDaysRun, versionNow } from './testNow';
 import type { DeploymentVersionActions, DeploymentVersionDraftView, DeploymentVersionView } from './deploymentVersionViews';
 import type { TestComparison } from './testReading';
@@ -23,7 +31,7 @@ vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
 const modal = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }));
 vi.mock('@/modal', () => modal.module);
 // The Home answers here; everything up to the Action it is asked for is real.
-const home = vi.hoisted(() => ({ execute: vi.fn(async (..._: unknown[]) => ({ ok: true, result: { environmentId: 'env-production', key: 'basket-button', revision: 2 } })) }));
+const home = vi.hoisted(() => ({ execute: vi.fn(async (..._: unknown[]): Promise<unknown> => ({ ok: true, result: { environmentId: 'env-production', key: 'basket-button', revision: 2 } })) }));
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', () => ({ createFrontDoorActionExecute: () => home.execute, createFrontDoorUiActionExecutor: () => home.execute }));
 vi.mock('../useDeploymentProject', async (importOriginal) => ({
     ...await importOriginal<typeof import('../useDeploymentProject')>(),
@@ -39,7 +47,11 @@ const { openTestStart } = await import('./openTestStart');
 const { openChangeShares } = await import('./openChangeShares');
 const { planTestAnew } = await import('./testAnew');
 const { TestStartPlan } = await import('./TestStartPlan');
+const { versionPaneTitle } = await import('./TestVersionPane');
+const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/PageHeader');
+const { RouteRemovalStepConsumer } = await import('@/utils/navigation/RouteRemovalStepConsumer');
 const { testAnswer } = await import('./testReading');
+const { projectDeploymentVersionReadRow } = await import('./deploymentVersionReadRow');
 const { settleDeploymentVersionActionResult } = await import('./deploymentVersionActionResult');
 const NOT_MADE = { links: [], nextStep: { kind: 'none' } } as const;
 
@@ -64,6 +76,9 @@ const SETTLED: NonNullable<DeploymentVersionView['countedRounds']>[number]['comp
     gaps: [], versions: [], arrival: [], display: [], goals: [], limits: [], cohorts: [],
 };
 
+/** Two weeks, in the menu of how long a test runs. */
+const WEEKS_ROW = 'dropdown-option-2';
+
 /** A menu shows its rows one frame after its button. */
 async function offers(screen: Awaited<ReturnType<typeof renderScreen>>, trigger: string, row: string) {
     await screen.pressByTestIdAsync(trigger);
@@ -73,6 +88,8 @@ async function offers(screen: Awaited<ReturnType<typeof renderScreen>>, trigger:
 async function choose(screen: Awaited<ReturnType<typeof renderScreen>>, trigger: string, row: string) {
     await offers(screen, trigger, row);
     await screen.pressByTestIdAsync(row);
+    // The menu closes first and applies the choice in the next frame.
+    for (let frame = 0; frame < 2; frame += 1) await act(async () => { await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); }); });
 }
 
 it('lets a clean draft follow the Home, then preserves both edits when a stale save conflicts', async () => {
@@ -222,6 +239,95 @@ describe('a test with visitors', () => {
         expect(await beside(1000)).not.toContain(first);
     });
 
+    it('opens a version on a phone as a page with one Back, in the app bar beside its name', async () => {
+        const onTitle = vi.fn(), onBack = vi.fn();
+        function Phone() {
+            const [back, setBack] = React.useState<React.ReactNode>(null);
+            const publisher = React.useMemo(() => ({ setBack, setTitle: onTitle }), []);
+            return <>{back}<NavigationTitleChromeProvider showsTitle showsBack={false} publisher={publisher}>
+                <DeploymentTestView change={change} version={running} actions={createVisitorVersionActions()} counted reading={createVisitorReading('collecting')}
+                    nowMs={VISITOR_VERSIONS_NOW} onBack={onBack} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />
+            </NavigationTitleChromeProvider></>;
+        }
+        const screen = await renderScreen(<Phone />);
+        const layout = screen.tree.findAllByType(HappierListDetailLayout)[0]!;
+        await act(async () => { layout.findAll((candidate) => typeof candidate.props.onLayout === 'function')[0]!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 780 } } }); });
+        const place = running.choices.findIndex((choice) => choice.id === 'b');
+        const open = () => screen.pressByTestIdAsync('visitor-test.version.b.open');
+        await open();
+        expect(onTitle).toHaveBeenLastCalledWith(versionPaneTitle(running.choices[place]!, place));
+        expect(screen.findByTestId('visitor-test.back')).toBeNull();
+        expect(screen.findByTestId('visitor-test.version-pane')!.findAll((node) => node.props.testID === 'visitor-test.version.close')).toEqual([]);
+        await screen.pressByTestIdAsync('visitor-test.version.close');
+        expect(screen.findByTestId('visitor-test.version-pane')).toBeNull();
+        expect(screen.findByTestId('visitor-test.back')).not.toBeNull();
+
+        // The device's and the browser's Back take the same step.
+        await open();
+        await act(async () => { expect(screen.tree.findAllByType(RouteRemovalStepConsumer)[0]!.props.consume()).toBe(true); });
+        expect(screen.findByTestId('visitor-test.version-pane')).toBeNull();
+        expect(onBack).not.toHaveBeenCalled();
+    });
+
+    it('shows the weekly rate already counted for the test audience', async () => {
+        const version = { ...running, test: { ...running.test!, participation: 10, groupIds: ['trade'], groups: [{ id: 'trade', name: 'Trade customers' }] } };
+        const screen = await renderScreen(<DeploymentTestView change={change} version={version} actions={createVisitorVersionActions()} counted
+            reading={createScopedVisitorReading()} nowMs={VISITOR_VERSIONS_NOW}
+            onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+        expect(screen.getTextContent()).toContain(t('visitorVersions.visitorsPerWeek', { count: '67' }));
+    });
+
+    it('says on the reopened test who takes part, and names the page Back leads to', async () => {
+        const { id, startedAtMs, newVisitorsUntilMs, resultOnMs, shares } = running.test!;
+        const reopened = (scope: Readonly<{ participation?: number; groupIds?: string[] }>, testGroups?: { id: string; name: string }[]) => {
+            const { environmentId, environmentName, production, key, revision, changedAtMs } = running;
+            const serving = { ...running.serving, test: { id, ruleId: 'original', round: 1, allocationRevision: 1, state: 'running' as const, startedAtMs: startedAtMs!,
+                newVisitorsUntilMs, resultOnMs, endedAtMs: null, keptVersionId: null, shares: [...shares], ...scope } };
+            return projectDeploymentVersionReadRow({ environmentId, environmentName, production, key, revision, changedAtMs, mayChange: true, serving, content: null, lastAskedOnDay: null,
+                ...(testGroups ? { testGroups } : {}) }, serving, null).environment;
+        };
+        const page = async (version: DeploymentVersionView, fromEvent = false) => {
+            const screen = await renderScreen(<DeploymentTestView change={change} version={version} actions={createVisitorVersionActions()} counted nowMs={VISITOR_VERSIONS_NOW}
+                fromEvent={fromEvent} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+            const said = screen.getTextContent();
+            standardCleanup();
+            return said;
+        };
+        const group = 'Trade customers', trade = [{ id: 'trade', name: group }];
+        const both = await page(reopened({ participation: 10, groupIds: ['trade'] }, trade), true);
+        expect(both).toContain(t('visitorVersions.takePartGroupOfHundred', { group, count: 10 }));
+        expect(both).toContain(t('visitorVersions.events'));
+        expect(await page(reopened({ participation: 10 }))).toContain(t('visitorVersions.takePartOfHundred', { count: 10 }));
+        expect(await page(reopened({ groupIds: ['trade'] }, trade))).toContain(t('visitorVersions.takePartGroup', { group }));
+        // A group without a name is never shown by its id.
+        const unnamed = await page(reopened({ groupIds: ['trade'] }, []));
+        expect(unnamed).toContain(t('visitorVersions.takePartGroup', { group: t('visitorVersions.whyGroups') }));
+        expect(unnamed).not.toContain('trade');
+        const everybody = await page(reopened({}));
+        expect(everybody).not.toContain('take part');
+        // Each version's share is of those who take part, never of all new visitors, here and in the list.
+        const list = async (version: DeploymentVersionView) => {
+            const screen = await renderScreen(<DeploymentTestsView entries={[{ change, version }]} nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} />);
+            const said = screen.getTextContent();
+            standardCleanup();
+            return said;
+        };
+        const ofAll = t('visitorVersions.share', { percent: '25%' }), ofThose = t('visitorVersions.shareTakingPart', { percent: '25%' });
+        const onRules = (...rules: DeploymentVersionView['serving']['rules']) => { const version = reopened({}); return { ...version, serving: { ...version.serving, rules } }; };
+        const all = { id: 'original', kind: 'everyone' as const, versionId: 'original', off: false };
+        const narrowed = [reopened({ participation: 10 }), reopened({ groupIds: ['trade'] }, trade), onRules({ ...all, kind: 'share', percent: 20 }),
+            onRules({ ...all, kind: 'group', groupIds: ['trade'] }), onRules({ ...all, kind: 'person', personIds: ['nora'] }), onRules({ ...all, id: 'some', kind: 'share', percent: 20 }, all)];
+        for (const version of narrowed) for (const said of [await page(version), await list(version)]) {
+            expect(said).toContain(ofThose);
+            expect(said).not.toContain(ofAll);
+        }
+        for (const said of [everybody, await list(reopened({})), await page(onRules({ ...all, id: 'team', kind: 'team', versionId: 'a' }, all))]) {
+            expect(said).toContain(ofAll);
+            expect(said).not.toContain(ofThose);
+        }
+        expect(everybody).toContain(t('visitorVersions.tests'));
+    });
+
     it('names the better version and keeps exactly that one', async () => {
         const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
         const screen = await show(over, 'one-winner', { keep });
@@ -323,13 +429,178 @@ describe('a test with visitors', () => {
             { versionId: 'a', percent: 25 }, { versionId: 'c', percent: 25 }]);
     });
 
+    it('asks a flag’s test only for its start, from who has the flag now, and says when there is an answer', async () => {
+        const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
+        const numbers = { ...createVisitorStartNumbers(), loadTraffic: async () => ({ visitorsPerWeek: 7400, goalRate: 3, keepsDays: 180 }) };
+        const test = createVisitorVersion({ environmentId: 'env-test', environmentName: 'Test', production: false });
+        const open = async (version: DeploymentVersionView, more: Partial<Parameters<typeof openTestStart>[0]> = {}) => {
+            // A window nobody closed would still stand in the next page.
+            modal.spies.hideAll();
+            const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+            await act(async () => { void openTestStart({ change, version, fromFlag: [test], actions: { start }, counted: true, numbers, ...more }); });
+            return sheet;
+        };
+        const audience = { us: true, people: [], groups: [], share: 10 };
+        const sheet = await open(createVisitorVersion({ audience }));
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.sameAsNow'));
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.tryUsToo'));
+        expect(sheet.findByTestId('visitor-start.who.open')).toBeNull();
+        await sheet.pressByTestIdAsync('visitor-start.start');
+        const [input] = start.mock.calls[0]!;
+        expect(input.shares).toEqual([{ versionId: 'original', percent: 90 }, { versionId: 'a', percent: 10 }]);
+        const weeks = (input.newVisitorsUntilMs! - Date.now()) / (7 * 86_400_000);
+        expect(input.counted?.plan.comparison.versions).toHaveLength(2);
+        expect(input.resultOnMs).toBeGreaterThan(input.newVisitorsUntilMs!);
+        standardCleanup();
+
+        // Another round keeps who took part in the last one, and says so.
+        const before = createVisitorVersion({ audience });
+        const again = await open({ ...before, serving: { ...before.serving, test: { id: 'test-1', ruleId: 'share', round: 1, allocationRevision: 1, state: 'stopped', startedAtMs: 1, newVisitorsUntilMs: null, resultOnMs: null,
+            endedAtMs: 2, keptVersionId: null, shares: [...input.shares], participation: 10 } } });
+        expect(again.getTextContent()).toContain(t('visitorVersions.takePartOfHundred', { count: 10 }));
+        standardCleanup();
+
+        // Nobody knows here how many of all visitors a group is, so its number stands beside its name.
+        const trade = await open({ ...before, serving: { ...before.serving, rules: [{ id: 'all', kind: 'everyone', versionId: 'original', off: false }],
+            test: { id: 'test-1', ruleId: 'all', round: 1, allocationRevision: 1, state: 'stopped', startedAtMs: 1, newVisitorsUntilMs: null, resultOnMs: null,
+                endedAtMs: 2, keptVersionId: null, shares: [...input.shares], groupIds: ['trade'] } } },
+        { numbers: { ...numbers, groups: [{ id: 'trade', name: 'Trade customers' }] } });
+        expect(trade.getTextContent()).toContain('Trade customers: ' + t('visitorVersions.ofHundred', { count: 10 }));
+        standardCleanup();
+
+        const half = await open(createVisitorVersion({ audience }));
+        await half.pressByTestIdAsync('visitor-start.half');
+        await half.pressByTestIdAsync('visitor-start.start');
+        const [faster] = start.mock.calls[1]!;
+        expect(faster.shares).toEqual([{ versionId: 'original', percent: 50 }, { versionId: 'a', percent: 50 }]);
+        expect((faster.newVisitorsUntilMs! - Date.now()) / (7 * 86_400_000)).toBeLessThan(weeks);
+        standardCleanup();
+
+        // Chosen people are too few for an answer, so visitors have to be let in first.
+        const few = await open(createVisitorVersion({ audience: { us: true, people: [], groups: [{ id: 'trade', name: 'Trade customers' }], share: 0 } }));
+        expect(few.findByTestId('visitor-start.start')?.props.disabled).toBe(true);
+        await few.pressByTestIdAsync('visitor-start.half');
+        expect(few.findByTestId('visitor-start.start')?.props.disabled).toBe(false);
+        standardCleanup();
+
+        const onTurnOnInsights = vi.fn();
+        const uncounted = await open(createVisitorVersion({ audience }), { counted: false, onTurnOnInsights });
+        expect(uncounted.findByTestId('visitor-start.start')).toBeNull();
+        await uncounted.pressByTestIdAsync('visitor-start.insights');
+        expect(onTurnOnInsights).toHaveBeenCalledOnce();
+
+        // Nothing arrived yet to work the end out from: the whole window asks how long it runs.
+        const unknown = await open(createVisitorVersion({ audience }), { numbers: { ...numbers, loadTraffic: async () => null } });
+        expect(unknown.findByTestId('visitor-start.try')).toBeNull();
+        await unknown.pressByTestIdAsync('visitor-start.toLength');
+        await choose(unknown, 'visitor-start.weeks', WEEKS_ROW);
+        // It doesn't turn into the short window: the length can still be changed.
+        await vi.waitFor(async () => { await act(async () => {}); expect(unknown.findByTestId('visitor-start.start')?.props.disabled).toBe(false); });
+        expect(unknown.findByTestId('visitor-start.weeks')).not.toBeNull();
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it('says who has the change now and who gets it while it runs, wherever the test is started from', async () => {
+        const original = { id: 'original', kind: 'everyone' as const, versionId: 'original', off: false };
+        const open = async (version: DeploymentVersionView) => {
+            modal.spies.hideAll();
+            const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+            await act(async () => { void openTestStart({ change, version, actions: { start: async () => ({ status: 'done' }) }, counted: true, shares: [{ versionId: 'original', percent: 75 }, { versionId: 'a', percent: 25 }],
+                numbers: { ...createVisitorStartNumbers(), loadTraffic: async () => null } }); });
+            const audience = sheet.findByTestId('visitor-start.audience');
+            return audience && sheet.getTextContent(audience);
+        };
+        // An edited page comes with the original's rule alone; who has the version before the edit stands beside it.
+        const edited = createVisitorVersion({ audience: { us: true, people: [], groups: [], share: 20 } });
+        const said = await open({ ...edited, serving: { ...edited.serving, rules: [original] } });
+        expect(said).toContain(t('visitorVersions.ofHundred', { count: 20 }));
+        expect(said).toContain(t('visitorVersions.ofHundred', { count: 25 }));
+        // We have no rule of our own any more, so nobody is promised to see it anyway.
+        expect(said).not.toContain(t('visitorVersions.chosenKeep'));
+        standardCleanup();
+        expect(await open(edited)).toContain(t('visitorVersions.chosenKeep'));
+        standardCleanup();
+        // Nobody has it yet: there is nothing to compare with.
+        expect(await open(createVisitorVersion())).toBeNull();
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it('says beside Start that a length has to be chosen where nothing tells how long it takes, and leads to it', async () => {
+        const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
+        const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        await act(async () => { void openTestStart({ change, version: { ...four, test: null }, actions: { start }, counted: true, numbers: { ...createVisitorStartNumbers(), loadTraffic: async () => null } }); });
+        expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(true);
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.lengthFirst'));
+        expect(sheet.getTextContent()).not.toContain(t('visitorVersions.stopNote'));
+        expect(sheet.findByTestId('visitor-start.weeks')).toBeNull();
+        await sheet.pressByTestIdAsync('visitor-start.toLength');
+        await choose(sheet, 'visitor-start.weeks', WEEKS_ROW);
+        await vi.waitFor(async () => { await act(async () => {}); expect(sheet.getTextContent()).toContain(t('visitorVersions.stopNote')); });
+        await sheet.pressByTestIdAsync('visitor-start.start');
+        const [input] = start.mock.calls[0]!;
+        expect(Math.round((input.newVisitorsUntilMs! - Date.now()) / (7 * 86_400_000))).toBe(2);
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it.each(['off', 'collector', 'denied', 'unavailable'] as const)('says why a test cannot count here and starts nothing (%s)', async (status) => {
+        const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
+        const retry = vi.fn(), onTurnOnInsights = vi.fn();
+        const words = { off: t('visitorVersions.tryUncountedBody'), collector: t('visitorVersions.tryElsewhere'),
+            denied: t('visitorVersions.startNoRight', { environment: four.environmentName }), unavailable: t('visitorVersions.closeAway') }[status];
+        await act(async () => { void openTestStart({ change, version: { ...four, test: null }, actions: { start }, counted: true, onTurnOnInsights,
+            numbers: status === 'unavailable' ? { status, retry } : { status } }); });
+        // The reason stands in the window's head, which the host draws.
+        const { component: Sheet, props } = modal.spies.show.mock.lastCall![0];
+        const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
+        const body = await renderScreen(<Sheet {...props} onClose={() => {}} setChrome={setChrome} />);
+        const chrome = setChrome.mock.lastCall?.[0];
+        if (chrome?.kind !== 'card') throw new Error('Expected the start window');
+        expect(`${chrome.title} ${chrome.subtitle}`).toContain(words);
+        expect(body.getTextContent()).toContain(t('visitorVersions.startNothing'));
+        const sheet = await renderScreen(<>{chrome.footer}</>);
+        expect(sheet.findByTestId('visitor-start.start')).toBeNull();
+        expect(sheet.findByTestId('visitor-start.insights') !== null).toBe(status === 'off');
+        expect(sheet.findByTestId('visitor-start.retry') !== null).toBe(status === 'unavailable');
+        if (status === 'unavailable') await sheet.pressByTestIdAsync('visitor-start.retry');
+        if (status === 'off') await sheet.pressByTestIdAsync('visitor-start.insights');
+        expect(retry).toHaveBeenCalledTimes(status === 'unavailable' ? 1 : 0);
+        expect(onTurnOnInsights).toHaveBeenCalledTimes(status === 'off' ? 1 : 0);
+        expect(start).not.toHaveBeenCalled();
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it('asks for an event where none has arrived, and takes one that was added as the goal', async () => {
+        const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
+        const onAddEvent = vi.fn();
+        const nothing = { ...createVisitorStartNumbers(), events: [], limitChoices: [], loadTraffic: async () => null };
+        const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        const open = (numbers: typeof nothing) => act(async () => { void openTestStart({ change, version: { ...four, test: null }, actions: { start }, counted: true, numbers, onAddEvent }); });
+        await open(nothing);
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.eventsEmptyTitle'));
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.goalFirst'));
+        expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(true);
+        await sheet.pressByTestIdAsync('visitor-versions.note.noEvent.action');
+        expect(onAddEvent).toHaveBeenCalledOnce();
+
+        await open({ ...nothing, announced: [{ name: 'field_pressed', title: 'Pressed the field', meaning: null, perWeek: 0, conditions: [] }] } as typeof nothing);
+        expect(sheet.getTextContent()).toContain('Pressed the field');
+        expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(true);
+        await sheet.pressByTestIdAsync('visitor-start.toLength');
+        await choose(sheet, 'visitor-start.weeks', WEEKS_ROW);
+        await vi.waitFor(async () => { await act(async () => {}); expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false); });
+        await sheet.pressByTestIdAsync('visitor-start.start');
+        expect(start.mock.calls[0]![0].counted?.plan.comparison.goal.step).toEqual({ event: 'field_pressed' });
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
     it('starts with the shares that were chosen before the window opened', async () => {
         const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
         const draft = createVisitorVersion({ test: null });
         const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
         const [original, changed] = draft.choices;
         const shares = [{ versionId: original!.id, percent: 80 }, { versionId: changed!.id, percent: 20 }];
-        await act(async () => { void openTestStart({ change, version: draft, actions: { start }, counted: false, shares }); });
+        await act(async () => { void openTestStart({ change, version: draft, actions: { start }, counted: true, shares,
+            numbers: { ...createVisitorStartNumbers(), loadTraffic: async () => ({ visitorsPerWeek: 7400, goalRate: 3, keepsDays: 180 }) } }); });
         await sheet.pressByTestIdAsync('visitor-start.start');
         expect(start.mock.calls[0]![0].shares).toEqual(shares);
     });
@@ -372,18 +643,103 @@ describe('a test with visitors', () => {
         const { createDeploymentVersionActions } = await import('./deploymentVersionActionDispatch');
         const actions = createDeploymentVersionActions({ scope: { serverId: 'home', accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }, 'project');
         const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
-        await act(async () => { void openTestStart({ change, version: draft, actions, counted: false }); });
-        expect(sheet.getTextContent()).toContain('55 of 100');
+        // Only a test somebody chose not to count goes without its goal.
+        const start = vi.fn(actions.start).mockResolvedValueOnce(await settleDeploymentVersionActionResult(
+            { ok: false, error: 'counted_filter_requires_plaintext', errorCode: 'counted_filter_requires_plaintext' }, async () => {}));
+        await act(async () => { void openTestStart({ change, version: draft, actions: { start }, counted: true, numbers: createVisitorStartNumbers() }); });
+        expect(sheet.getTextContent()).toContain('50 of 100');
         await choose(sheet, 'visitor-start.rule', 'visitor-start.rule.group');
         await vi.waitFor(async () => {
             await act(async () => {});
             expect(sheet.findByTestId('visitor-start.rule')?.props.accessibilityLabel).toMatch(/Trade customers$/);
         });
+        const startPlan = () => sheet.tree.findAllByType(TestStartPlan)[0]!.props as React.ComponentProps<typeof TestStartPlan>;
+        await act(async () => { const { plan, onChange } = startPlan(); onChange({ ...plan, weeks: 2, goal: { ...plan.goal, condition: { key: 'tier', value: 'priority', title: 'Priority tier' } } }); });
+        await vi.waitFor(async () => { await act(async () => {}); expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false); });
+        await sheet.pressByTestIdAsync('visitor-start.start');
+        expect(home.execute).not.toHaveBeenCalled();
+        await sheet.pressByTestIdAsync('visitor-start.filter.byHand');
         await sheet.pressByTestIdAsync('visitor-start.start');
         const [id, input] = home.execute.mock.calls[0]!;
         expect(id).toBe('deployment.version.start');
         expect(DeploymentVersionStartInputV1Schema.parse(input)).toEqual({ serverId: 'home', environmentId: 'env-production', key: 'basket-button', expectedRevision: 1, ruleId: 'group',
-            shares: [{ versionId: 'original', percent: 50 }, { versionId: 'a', percent: 50 }], newVisitorsUntilMs: null, resultOnMs: null });
+            shares: [{ versionId: 'original', percent: 50 }, { versionId: 'a', percent: 50 }], newVisitorsUntilMs: expect.any(Number), resultOnMs: expect.any(Number) });
+    });
+
+    it.each(['now', 'later'] as const)('sends the chosen visitor scope and start (%s) to the Home, including by hand', async when => {
+        const { serverId: serverIdentityId, environmentId, shares } = scopedVisitorStartInput;
+        const accountId = 'owner';
+        const projectSourceId = 'project';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const { serverId } = await addSealingAccountHomeForTests(homes, {
+            name: 'Scope Home', serverUrl: 'https://scope-start.test', serverIdentityId, accountId,
+            credentials: { token, secret: encodeBase64(new Uint8Array(32).fill(11), 'base64url') },
+        });
+        homes.answer(serverId, `/v1/deployments/environments/${environmentId}`, { body: { ok: true, targetLinks: [],
+            environment: createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: serverIdentityId, projectSourceId,
+                owner: { kind: 'account', accountId } }) } });
+        const accountLifetime = { isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        home.execute.mockImplementationOnce(async () => ({ ok: true, result: { ok: true, canManage: true,
+            source: { id: 'project', revision: 1, name: 'Trade checkout', owner: { kind: 'account', accountId: 'owner' },
+                audience: [], createdByAccountId: 'owner' } } }))
+            .mockImplementationOnce(async () => ({ ok: false, error: 'counted_filter_requires_plaintext', errorCode: 'counted_filter_requires_plaintext' }));
+        const { createDeploymentVersionActions } = await import('./deploymentVersionActionDispatch');
+        const dispatched = createDeploymentVersionActions({ ...accountLifetime, scope: { serverId: serverIdentityId, accountId } }, projectSourceId);
+        const actions = { start: vi.fn(dispatched.start) };
+        const filter = { key: 'tier', value: 'priority', title: 'Priority tier' };
+        const fixture = createVisitorStartNumbers();
+        const numbers = { ...fixture, limitChoices: [], estimate: estimateTest,
+            events: fixture.events.slice(0, 1).map(event => ({ ...event, conditions: [filter] })),
+            loadTraffic: async () => ({ visitorsPerWeek: 7400, goalRate: 3, keepsDays: 180 }),
+        };
+        const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        const day = new Date(scopedVisitorStartNow);
+        day.setHours(0, 0, 0, 0);
+        day.setDate(day.getDate() + 1);
+        const startsAtMs = day.getTime();
+        const delay = startsAtMs - scopedVisitorStartNow;
+        const expected = when === 'later' ? { ...scopedVisitorStartInput, startsAtMs,
+            newVisitorsUntilMs: scopedVisitorStartInput.newVisitorsUntilMs + delay,
+            resultOnMs: scopedVisitorStartInput.resultOnMs + delay,
+        } : scopedVisitorStartInput;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(scopedVisitorStartNow);
+        try {
+            await act(async () => { void openTestStart({ change, version: createVisitorVersion(), actions, counted: true, numbers, shares }); });
+            clock.mockRestore();
+            await sheet.pressByTestIdAsync('visitor-start.who.open');
+            await choose(sheet, 'visitor-start.part', 'dropdown-option-10');
+            await choose(sheet, 'visitor-start.group', 'dropdown-option-trade');
+            await sheet.pressByTestIdAsync('visitor-start.length.open');
+            await choose(sheet, 'visitor-start.weeks', 'dropdown-option-2');
+            if (when === 'later') await choose(sheet, 'visitor-start.when', `dropdown-option-${startsAtMs}`);
+            // A filtered test can be retried by hand if the Home refuses to count it.
+            await choose(sheet, 'visitor-start.condition', 'dropdown-option-tier_priority');
+            await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false));
+            await sheet.pressByTestIdAsync('visitor-start.start');
+            const started = await actions.start.mock.results[0]?.value;
+            const counted = home.execute.mock.calls.find(([id]) => id === 'deployment.version.start')?.[1];
+            expect(started, JSON.stringify(started)).toMatchObject({ status: 'refused', reason: 'countedFilterRequiresPlaintext' });
+            expect(counted).toMatchObject(expected);
+            if (when === 'now') expect(counted).not.toHaveProperty('startsAtMs');
+            const admitted = DeploymentVersionStartInputV1Schema.parse(counted).counted;
+            if (admitted?.kind !== 'hosted') throw new Error('Expected a test the Home counts');
+            expect(admitted.comparison.versions.map(row => row.needed)).toEqual([null, null]);
+            await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.filter.byHand')).not.toBeNull());
+            await sheet.pressByTestIdAsync('visitor-start.filter.byHand');
+            await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false));
+            // The line about who takes part is gone here, so a sentence says it.
+            expect(sheet.getTextContent()).toContain(t('visitorVersions.takePartGroupOfHundred', { group: 'Trade customers', count: 10 }));
+            await sheet.pressByTestIdAsync('visitor-start.start');
+            expect(home.execute.mock.lastCall?.slice(0, 2)).toEqual(['deployment.version.start', expected]);
+        } finally {
+            clock.mockRestore();
+            await homes.reset();
+            home.execute.mockReset();
+            home.execute.mockImplementation(async () => ({ ok: true, result: { environmentId: 'env-production', key: 'basket-button', revision: 2 } }));
+            await sheet.unmount();
+        }
     });
 
     it.each([
@@ -423,13 +779,15 @@ describe('a test with visitors', () => {
         const failure = { ok: false as const, error: 'counted_filter_requires_plaintext', errorCode: 'counted_filter_requires_plaintext' };
         const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
         start.mockImplementationOnce(async () => settleDeploymentVersionActionResult(failure, async () => {}));
-        const numbers = createVisitorStartNumbers();
         const filter = { key: 'tier', value: 'priority', title: 'Priority tier' };
+        const fixture = createVisitorStartNumbers();
+        const numbers = { ...fixture, events: fixture.events.map(event => ({ ...event, conditions: [filter] })) };
         const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
         try {
             await act(async () => { void openTestStart({ change, version: { ...four, test: null }, actions: { start }, counted: true, numbers }); });
             const startPlan = () => sheet.tree.findAllByType(TestStartPlan)[0]!.props as React.ComponentProps<typeof TestStartPlan>;
-            await act(async () => { const { plan, onChange } = startPlan(); onChange({ ...plan, weeks: 2, goal: { ...plan.goal, condition: filter } }); });
+            await act(async () => { const { plan, onChange } = startPlan(); onChange({ ...plan, weeks: 2 }); });
+            await choose(sheet, 'visitor-start.condition', 'dropdown-option-tier_priority');
             const pressStart = async () => {
                 await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false));
                 await sheet.pressByTestIdAsync('visitor-start.start');
@@ -437,7 +795,7 @@ describe('a test with visitors', () => {
             await pressStart();
             expect(start).toHaveBeenCalledTimes(1);
             expect(start.mock.calls[0]?.[0].counted?.plan.comparison.goal.step).toMatchObject({ propertyFilter: { key: filter.key, value: filter.value } });
-            expect(startPlan().filterRecovery?.refusal.failure).toEqual(failure);
+            await vi.waitFor(() => expect(startPlan().filterRecovery?.refusal.failure).toEqual(failure));
             expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(true);
             await act(async () => { startPlan().filterRecovery?.[recover](); });
             expect(start).toHaveBeenCalledTimes(1);
@@ -525,7 +883,7 @@ describe('a test with visitors', () => {
         const stopped: DeploymentVersionView = { ...running, test: { ...running.test!, state: 'stopped', endedAtMs: newVisitorsUntilMs! - 86_400_000 } };
         const kept = await show(stopped, 'stopped');
         expect(kept.findByTestId('visitor-test.numbers')).not.toBeNull();
-        const words = t('visitorVersions.stoppedAfter', testDaysRun(stopped.test!)!);
+        const words = t('visitorVersions.stoppedAfter', { ...testDaysRun(stopped.test!)!, version: t('visitorVersions.backToday') });
         expect(kept.getTextContent()).toContain(words);
         // Nothing was compared, so no version is said to be close, and its steps are done.
         expect(kept.getTextContent()).not.toContain(t('visitorVersions.resClose'));
@@ -550,15 +908,15 @@ describe('a test with visitors', () => {
 
     it('says that whoever has a version keeps it until the whole experiment ends', async () => {
         const endsAtMs = VISITOR_VERSIONS_NOW + 5 * 86_400_000;
-        const keeps = t('visitorVersions.overKeepsVersions', { end: testDayWords(endsAtMs) });
+        const keeps = t('visitorVersions.overKeepsVersions', { end: testDayWords(endsAtMs), version: t('visitorVersions.backToday') });
         const between = await show({ ...over, test: { ...over.test!, endsAtMs } }, 'one-winner');
         expect(between.getTextContent()).toContain(keeps);
-        expect(between.getTextContent()).not.toContain(t('visitorVersions.overUntilYouChoose'));
+        expect(between.getTextContent()).not.toContain(t('visitorVersions.overUntilYouChoose', { version: t('visitorVersions.backToday') }));
         await between.unmount();
         // With nobody to ask, the end alone counts.
         const reader = await renderScreen(<DeploymentTestView change={change} version={{ ...over, test: { ...over.test!, endsAtMs } }} actions={createVisitorVersionActions()} counted readOnly reading={createVisitorReading('one-winner')}
             nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
-        expect(reader.getTextContent()).toContain(t('visitorVersions.overKeepsToEnd', { end: testDayWords(endsAtMs) }));
+        expect(reader.getTextContent()).toContain(t('visitorVersions.overKeepsToEnd', { end: testDayWords(endsAtMs), version: t('visitorVersions.backToday') }));
         await reader.unmount();
         // While it runs, the end stands under its days, apart from the result.
         const end = running.test!.resultOnMs! + 14 * 86_400_000, whole = t('visitorVersions.wholeEnds', { end: testDayWords(end) });
@@ -567,7 +925,81 @@ describe('a test with visitors', () => {
         expect(round.getTextContent()).toContain(whole);
         await round.unmount();
         const ended = await show({ ...over, test: { ...over.test!, endsAtMs: VISITOR_VERSIONS_NOW - 1 } }, 'one-winner');
-        expect(ended.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose'));
+        expect(ended.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose', { version: t('visitorVersions.backToday') }));
+    });
+
+    describe.each([
+        { before: 'the original', versionId: 'original', kept: false, later: 'backOriginal', today: 'backToday', everybody: 'original' },
+        { before: 'a version somebody kept', versionId: 'b', kept: true, later: 'backKept', today: 'backToday', everybody: 'b' },
+        { before: 'a published version nobody kept', versionId: 'b', kept: false, later: 'backOriginal', today: 'backOriginal', everybody: 'original' },
+    ] as const)('after $before', ({ versionId, kept, later, today, everybody }) => {
+        const back = { version: t(`visitorVersions.${later}`) }, now = { version: t(`visitorVersions.${today}`) };
+        const at = (version: DeploymentVersionView): DeploymentVersionView => {
+            const { id, shares, startedAtMs, newVisitorsUntilMs, resultOnMs, endedAtMs, state } = version.test!;
+            return { ...version, serving: { ...version.serving,
+                rules: [{ id: 'everyone', kind: 'everyone', versionId, off: state === 'stopped' && !kept && versionId !== 'original' }],
+                test: { id, ruleId: 'everyone', shares: [...shares], allocationRevision: 1, round: 1, startedAtMs: startedAtMs ?? 1, newVisitorsUntilMs, resultOnMs, endedAtMs, keptVersionId: null,
+                    state: state === 'stopped' ? 'stopped' : state === 'decide' ? 'finished' : 'running', ...(kept ? { fallbackVersionId: versionId } : {}) } } };
+        };
+        const page = (version: DeploymentVersionView, actions: Partial<DeploymentVersionActions> = {}) => renderScreen(<DeploymentTestView change={change} version={versionNow(at(version), VISITOR_VERSIONS_NOW)}
+            actions={{ ...createVisitorVersionActions(), ...actions }} counted={false} nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+
+        it('names what new visitors get after the last day, and what Stop brings back', async () => {
+            const screen = await page(running);
+            expect(screen.getTextContent()).toContain(t('visitorVersions.afterLastDay', { last: testDayWords(running.test!.newVisitorsUntilMs!), ...back }));
+            expect(screen.getTextContent()).toContain(back.version);
+            modal.spies.confirm.mockResolvedValueOnce(false);
+            await choose(screen, 'visitor-test.menu.trigger', 'visitor-test.stop');
+            await vi.waitFor(() => expect(modal.spies.confirm).toHaveBeenLastCalledWith(t('visitorVersions.stopTitle'), t('visitorVersions.stopBody', now), expect.anything()));
+            expect(modal.spies.confirm.mock.lastCall?.[1]).toContain(now.version);
+            await screen.unmount();
+            const last = VISITOR_VERSIONS_NOW - 3_600_000, result = VISITOR_VERSIONS_NOW + 5 * 86_400_000;
+            const closing = await page({ ...running, test: { ...running.test!, newVisitorsUntilMs: last, resultOnMs: result } });
+            expect(closing.getTextContent()).toContain(t('visitorVersions.lastVisitorsLine', { last: testDayWords(last), result: testDayWords(result), ...back }));
+            expect(closing.getTextContent()).toContain(t('visitorVersions.newGetToday', now));
+        });
+
+        it('says before its first day when it starts, and offers only to stop it', async () => {
+            const day = 86_400_000, startedAtMs = VISITOR_VERSIONS_NOW + 5 * day, last = startedAtMs + 14 * day, result = startedAtMs + 21 * day;
+            const screen = await page({ ...running, test: { ...running.test!, startedAtMs, newVisitorsUntilMs: last, resultOnMs: result } });
+            const words = screen.getTextContent();
+            expect(words).toContain([t('visitorVersions.startsOn', { day: testDayWords(startedAtMs) }), t('visitorVersions.untilStart'),
+                t('visitorVersions.runningUntil', { last: testDayWords(last), result: testDayWords(result) })].join(' '));
+            expect(words).not.toContain(t('visitorVersions.justStarted'));
+            expect(words).not.toContain(t('visitorVersions.firstVisitors'));
+            expect(screen.findByTestId('visitor-test.start')).toBeNull();
+            // Until then everybody has what they had, also a version nobody kept.
+            for (const { id } of four.choices) expect(screen.findByTestId(`visitor-test.version.${id}`)?.props.accessibilityLabel.includes(t('visitorVersions.everybody'))).toBe(id === versionId);
+            modal.spies.confirm.mockResolvedValueOnce(false);
+            await choose(screen, 'visitor-test.menu.trigger', 'visitor-test.stop');
+            await vi.waitFor(() => expect(modal.spies.confirm).toHaveBeenLastCalledWith(t('visitorVersions.stopTitle'), undefined, expect.anything()));
+        });
+
+        it('shows everybody on that version once the test is over', async () => {
+            const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
+            const stopped = await page({ ...running, test: { ...running.test!, state: 'stopped', endedAtMs: VISITOR_VERSIONS_NOW } });
+            for (const { id } of four.choices) expect(stopped.findByTestId(`visitor-test.version.${id}`)?.props.accessibilityLabel.includes(t('visitorVersions.everybody'))).toBe(id === everybody);
+            await stopped.unmount();
+            const screen = await page(over, { keep });
+            expect(screen.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose', now));
+            for (const { id } of four.choices) expect(screen.findByTestId(`visitor-test.version.${id}`)?.props.accessibilityLabel.includes(t('visitorVersions.everybody'))).toBe(id === everybody);
+            // "Stay with today's version" keeps what people had before this test.
+            await screen.pressByTestIdAsync('visitor-test.stay');
+            expect(keep).toHaveBeenLastCalledWith(expect.objectContaining({ versionId }));
+        });
+
+        it('says before the start what comes back', async () => {
+            const { serving } = at(running);
+            const before = kept ? { ...serving.test!, state: 'kept' as const, keptVersionId: versionId, fallbackVersionId: undefined } : null;
+            const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+            const numbers = { ...createVisitorStartNumbers(), loadTraffic: async () => ({ visitorsPerWeek: 7400, goalRate: 3, keepsDays: 180 }) };
+            await act(async () => { void openTestStart({ change, version: { ...four, test: null, serving: { ...serving, test: before } }, actions: createVisitorVersionActions(), counted: true, numbers }); });
+            await sheet.pressByTestIdAsync('visitor-start.know.open');
+            expect(sheet.getTextContent()).toContain(t('visitorVersions.knowEnd', now));
+            expect(t('visitorVersions.knowEnd', now)).toContain(now.version);
+            await sheet.pressByTestIdAsync('visitor-start.end.open');
+            expect(sheet.getTextContent()).toContain(t('visitorVersions.youChooseBody', now));
+        });
     });
 
     it('gives the least number of visitors when the shares are unequal', async () => {
@@ -594,7 +1026,7 @@ describe('a test with visitors', () => {
         const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
         const props = { change, actions: { ...createVisitorVersionActions(), keep }, counted: false, nowMs: VISITOR_VERSIONS_NOW, onBack: () => {}, onStart: () => {}, onTurnOnInsights: () => {}, onOpenApproval: () => {} };
         const past = await renderScreen(<DeploymentTestView {...props} version={over} />);
-        expect(past.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose'));
+        expect(past.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose', { version: t('visitorVersions.backToday') }));
         expect(past.findByTestId('visitor-test.menu.trigger')).toBeNull();
         await past.pressByTestIdAsync('visitor-test.keep.b');
         expect(keep).toHaveBeenLastCalledWith(expect.objectContaining({ versionId: 'b' }));
@@ -629,17 +1061,28 @@ describe('other shares while a test runs', () => {
         const DAY = 86_400_000, after = two.test!.resultOnMs! - two.test!.newVisitorsUntilMs!;
         const shares = [{ versionId: 'original', percent: 90 }, { versionId: 'b', percent: 10 }];
         // 4,000 visitors in four weeks; a tenth needs 2.8 times as many.
-        expect(planTestAnew(two, null, shares, 0)).toMatchObject({ dates: { newVisitorsUntilMs: 12 * 7 * DAY, resultOnMs: 12 * 7 * DAY + after },
+        const start = two.test!.startedAtMs!;
+        expect(planTestAnew(two, null, shares, start)).toMatchObject({ dates: { newVisitorsUntilMs: start + 12 * 7 * DAY, resultOnMs: start + 12 * 7 * DAY + after },
             counted: { comparison: { versions: [{ version: 'original', share: 9000, needed: 10_000 }, { version: 'b', share: 1000, needed: 1112 }] } } });
-        expect(planTestAnew({ ...two, testReading: undefined }, null, shares, 0)).toEqual({ dates: { newVisitorsUntilMs: 4 * 7 * DAY, resultOnMs: 4 * 7 * DAY + after }, tooLate: false, counted: null });
+        expect(planTestAnew({ ...two, testReading: undefined }, null, shares, start)).toEqual({ dates: { newVisitorsUntilMs: start + 4 * 7 * DAY, resultOnMs: start + 4 * 7 * DAY + after }, tooLate: false, counted: null });
+    });
+
+    it('keeps the planned first day when the shares change before anyone enters', () => {
+        const DAY = 86_400_000;
+        const { startedAtMs, newVisitorsUntilMs, resultOnMs } = two.test!;
+        const shares = [{ versionId: 'original', percent: 90 }, { versionId: 'b', percent: 10 }];
+        expect(planTestAnew({ ...two, testReading: undefined }, null, shares, startedAtMs! - DAY).dates)
+            .toEqual({ newVisitorsUntilMs, resultOnMs });
     });
 
     it('never moves the result past the end of the whole experiment, and says when no time is left', async () => {
         const DAY = 86_400_000, after = two.test!.resultOnMs! - two.test!.newVisitorsUntilMs!;
         const shares = [{ versionId: 'original', percent: 90 }, { versionId: 'b', percent: 10 }];
         const until = (endsAtMs: number) => ({ ...two, test: { ...two.test!, endsAtMs } });
-        expect(planTestAnew(until(40 * DAY), null, shares, 0).dates).toEqual({ newVisitorsUntilMs: 40 * DAY - after, resultOnMs: 40 * DAY });
-        expect(planTestAnew(until(after), null, shares, 0)).toMatchObject({ dates: null, tooLate: true });
+        const start = two.test!.startedAtMs!;
+        const outerEnd = start + 40 * DAY;
+        expect(planTestAnew(until(outerEnd), null, shares, start).dates).toEqual({ newVisitorsUntilMs: outerEnd - after, resultOnMs: outerEnd });
+        expect(planTestAnew(until(start + after), null, shares, start)).toMatchObject({ dates: null, tooLate: true });
         const endsAtMs = Date.now() + after - DAY;
         const screen = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
         await act(async () => { openChangeShares({ change, version: until(endsAtMs), reading: null, actions: { start: async () => ({ status: 'done' }) }, onOpenApproval: () => {} }); });

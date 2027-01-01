@@ -5,6 +5,7 @@ import { MAX_COMPOSER_ATTACHMENT_VALUE_JSON_BYTES_V1 } from '@happier-dev/protoc
 import { createBrowserContextAttachService } from '../context/attach';
 import { createBrowserContextItemStore } from '../context/store';
 import type { CreateExtensionBridgeActionHandlerInput } from './extensionBridgeActionHandler';
+import { ExtensionBridgeTransportError } from './extensionCdpControlTransport';
 
 type Capture = Parameters<NonNullable<CreateExtensionBridgeActionHandlerInput['onCaptureAccepted']>>[0];
 type CaptureFacts = Record<string, unknown>;
@@ -19,7 +20,10 @@ function text(value: unknown): string {
 }
 
 /** Project the native bridge's redacted, user-selected capture as composer context. */
-export function captureBrowserContext(capture: Capture): BrowserContextMessagePayloadV1 {
+export function captureBrowserContext(
+  capture: Capture,
+  options?: Readonly<{ includeTabHandoffReference: true }>,
+): BrowserContextMessagePayloadV1 {
   const facts = factsOf(capture.payload);
   const sourceViewId = randomUUID();
   const fields: Array<{ value: string; set: (value: string, truncated: boolean) => void }> = [];
@@ -86,7 +90,11 @@ export function captureBrowserContext(capture: Capture): BrowserContextMessagePa
           return text(error.text) || text(error.message);
         }).filter(Boolean)
         : [];
-      summary('browserConsoleSummary', lines.join('\n') || text(facts.text), facts.errorsTruncated === true);
+      const consoleText = lines.join('\n') || text(facts.text);
+      if (!consoleText) {
+        throw new ExtensionBridgeTransportError('capture_console_empty', 'Happier saw no console errors on this page.');
+      }
+      summary('browserConsoleSummary', consoleText, facts.errorsTruncated === true);
       break;
     }
   }
@@ -119,6 +127,10 @@ export function captureBrowserContext(capture: Capture): BrowserContextMessagePa
       else high = middle - 1;
     }
     set(points.slice(0, low).join('').trimEnd(), true);
+  }
+  // A tab handoff carries the tab identity separately, even before page metadata is available.
+  if (!options?.includeTabHandoffReference && contexts.length === 1 && !page.url && !page.title) {
+    throw new ExtensionBridgeTransportError('capture_page_unavailable', 'Happier cannot capture this page.');
   }
   return result;
 }

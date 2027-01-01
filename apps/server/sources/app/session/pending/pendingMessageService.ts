@@ -1,9 +1,10 @@
+import { isTerminalWorkflowReturnForOriginInTx } from '@/app/workflows/workflowRunService';
 import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { randomUUID } from 'node:crypto';
 
 import { HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY, HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
-import { buildSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
+import { matchesSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
 import { isApprovalResultLocalIdV1 } from "@happier-dev/protocol/approvals/approvalRequestV1";
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/spawnSession';
 import { restoreRestrictedSessionSignInInTx } from '@/app/auth/accountSignIns';
@@ -21,7 +22,8 @@ import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import { admitPendingResetWitness, canPendingResetEndOnMachine, pendingResetStartActionWhere, queuedPrimaryPendingWhere } from './pendingResetCustody';
 import { normalizeSessionMessageContentForStorage, stripUnboundHomePictureCustody } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
-import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readPlacedWorkflowInputInvocation, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
+import { isFollowDeliveryMutedV1, readPersistedFollowDeliveryMutesV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readCurrentCommittedSessionInputMachineTargetForSessionInTx, readPlacedWorkflowInputInvocation, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import type { AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
@@ -34,6 +36,22 @@ import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
 import { readRetainedHomeCloudAction } from '../cloud/readRetainedHomeCloudAction';
 import { matchesHomeCloudPendingWorkflowInvocation, readHomeCloudPendingRequester, storeHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
+import {
+    isCancelledPreparedFirstInput,
+    isPristinePreparedBirth,
+    projectWaitingPreparedFirstInput,
+    readOwnPreparedFirstInputReceipt,
+    readPreparedFirstInputLocalId,
+    readPreparedFirstInputReceipt,
+    readPreparedFirstResendReason,
+    readPreparedFirstResendRequired,
+    readWaitingPreparedFirstInputTarget,
+} from './preparedFirstPendingInput';
+import type { SessionPendingPreparedFirstResendRequiredV1, SessionPendingPreparedFirstWaitingV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { publishSessionArchiveTransition } from '@/app/session/archive/publishSessionArchiveTransition';
+import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
+import { withdrawRetainedPendingNativeAnswerInTx } from "./retainedPendingNativeAnswer";
+import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } from './retainedPendingContext';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
@@ -43,7 +61,7 @@ import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/rec
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
 import { buildVisiblePendingDiscardedWhere, ordinaryPendingMessageWhere, pendingQueueCountChange, readPendingQueueCountsInTx, visibleMainPendingMessageWhere } from './pendingQueueVisibility';
 import { readAdmittedHomeSessionMessagePicture } from '@/app/session/inputPictures/readCommittedHomeSessionInputPicture';
-import { mapPendingMessageRow, projectPendingDeliveryRecovery, readEndedPersonalWait } from "@/app/session/pending/mapPendingMessageRow";
+import { isPendingReplyRestoreBlocked, mapPendingMessageRow, projectPendingDeliveryRecovery, readEndedPersonalWait } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type MachineDriveCaller, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
 import {
@@ -65,9 +83,11 @@ import type { PendingResetStartBindingV1, PendingResetStartReleaseRequestV1, Pen
 import { ApiTokenGrantV1Schema, type CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { projectPendingDeliveryFailureRuntimeIssueV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { isSessionCredentialRefusal } from "@/app/session/turns/decideSessionTurnMutation";
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
 import { projectSessionMessageAccountActors, resolveSessionMessageAccountActor, SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { db, getActivePrismaRuntime } from "@/storage/db";
+import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 import { afterTx, inReadSnapshot, inTx, isTransactionConflictExhaustedError, isTransactionAcquisitionUnavailableError, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
@@ -90,7 +110,8 @@ import { readRunningRestrictedMachineSessionInTx } from '@/app/api/utils/apiToke
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
-import { assertSessionInputStartedWorkReturnV1, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { assertSessionInputStartedWorkReturnV1, deriveStartedExecutionRunHandoverLocalIdV1, deriveStartedWorkflowReturnLocalIdV1, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1, type SessionInputExecutionRunHandoverV1, type SessionInputWorkflowRunReturnV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionPendingRunHandoverCheckByMachineRequestV1, SessionPendingWorkflowReturnCheckByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
@@ -127,7 +148,8 @@ import {
 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from "@/app/session/encryptionRejectionCodes";
 import { inPendingQueuePositionTx, peekNextPendingQueuePosition, reserveNextPendingQueuePosition } from "@/app/session/pending/reserveNextPendingQueuePosition";
-import { parseStoredSessionRuntimeIssue, parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
+import { endSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
+import { parseStoredSessionRuntimeIssue, parseStoredSessionTurnTranscriptAnchors, readStoredSessionTurnAuthorityInput } from '@/app/session/turns/parseSessionTurnState';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { parseSessionMessageRole, readSuppliedMessageRole, resolveSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
 import { hasExactCurrentPublisherAuthorityInTx, readExactCurrentPublisherSessionInTx, type HomeSessionPublisherAuthority } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
@@ -169,7 +191,7 @@ import {
     readWaitingGuestStartsInTx,
     type ProvenMachineInstallation,
 } from "@/app/session/pending/pendingActivationAuthorization";
-import { hasFullGuestSignInAccessInTx } from '@/app/session/secretGrants/requesterSignInGrant';
+import { hasFullGuestSignInAccessInTx, readPlacementWaitingForRequesterSignInInTx } from '@/app/session/secretGrants/requesterSignInGrant';
 import { wasFullAccessRestoredForWaitingStartInTx } from '@/app/session/secretGrants/requesterSignInRenewal';
 import { emitPendingChanged, type PendingResetStartWakeTarget } from "@/app/session/pending/publishPendingMutation";
 import { readSessionMachineBindingStateInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
@@ -177,18 +199,19 @@ import { assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/manag
 import { readManagedSessionInputLifecycleInTx } from '@/app/machines/managed/managedWakeBinding';
 import { readManagedWakeForPendingReplayInTx } from '@/app/machines/managed/managedWakePlacement';
 import { ManagedMachineError, readManagedCurrentRequestId } from '@/app/machines/managed/managedRows';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { isPendingActivationTeamModelFailureReasonV1, type PendingActivationAuthorizationV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionMessageReplyAdmissionV1Schema, SessionMessageReplyProgressV1Schema,
-    deriveSessionMessageReplyReturnLocalIdV1, type SessionMessageReplyAdmissionV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+    deriveSessionMessageReplyReturnLocalIdV1, isSessionMessageReplyPublicationLocalIdV1, type SessionMessageReplyAdmissionV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createSessionInputReplyProgressInTx, bindSessionInputReplyAcceptedTurnInTx, projectSessionInputRepliesFromTurnInTx,
-    reopenUnacceptedSessionInputReplyAfterRefusalInTx, settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
+    readAdmittedAccountAgentReturnSource, reopenUnacceptedSessionInputReplyAfterRefusalInTx, settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
 import { admitDiscussionFollowAddressingInTx, acknowledgeDiscussionFollowInputInTx, admitSessionFollowRelationsForInputInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionPendingTemplateOnboardingInputV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { admitSessionFollowRuleOccurrenceInTx, isSessionFollowInputDeliveryAllowed, isSessionFollowReport, readAdmittedSessionFollowInputInTx, readOwnFollowReportMute, readOwnWorkerSourceMute, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, settleSessionFollowInputFromReceiptInTx, type SessionFollowRuleProgressAdmission } from '@/app/session/follow/sessionFollowRuleProgress';
-import { deriveSessionFollowOriginalOccurrenceKeyV1, deriveSessionFollowInputLocalIdV1, isRunFollowOriginalV1, isSessionFollowQuestionHandlerV1, resolveSessionFollowTurnEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { deriveSessionFollowOriginalOccurrenceKeyV1, deriveSessionFollowInputLocalIdV1, deriveStartedSessionTurnReturnLocalIdV1, isRunFollowOriginalV1, isSessionFollowQuestionHandlerV1, resolveSessionFollowTurnEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { markDiscussionReadersChangedInTx } from '@/app/discussions/changes';
 import { resolveDiscussionAudienceInTx } from '@/app/discussions/access';
@@ -556,13 +579,15 @@ function projectPendingInputAccessFailure(status: Exclude<SessionAccessOperation
         : { ok: false, error: projectPendingSessionAccessError(status) } as const;
 }
 
-async function projectPendingMessageRows(reader: Tx, rows: readonly PendingMessageRowRaw[], isOwner: boolean): Promise<PendingMessageRow[]> {
+async function projectPendingMessageRows(
+    reader: Tx, rows: readonly PendingMessageRowRaw[], isOwner: boolean, recipientAccountId?: string,
+): Promise<PendingMessageRow[]> {
     const actors = await projectSessionMessageAccountActors(reader, rows.map((row) => ({
         messageRole: row.messageRole,
         inputAdmissionReceipt: row.inputAdmissionReceipt,
         authorAccountId: row.authorAccountId,
     })));
-    return rows.map((row, index) => mapPendingMessageRow(row, actors[index], isOwner));
+    return rows.map((row, index) => mapPendingMessageRow(row, actors[index], isOwner, recipientAccountId));
 }
 
 /** Only managed wake diagnostics and autonomous check-in roots need more than author profiles. */
@@ -578,14 +603,15 @@ export function needsPendingSessionHydration(rows: readonly PendingMessageRowRaw
 async function projectPendingSessionMessageRows(sessionId: string, actorAccountId: string, rows: readonly PendingMessageRowRaw[],
     authentication: SessionAccessAuthentication, isOwner: boolean): Promise<PendingMessageRow[]> {
     if (rows.length === 0) return [];
+    const recipientAccountId = authentication.sentByEmbedVisitor ? undefined : actorAccountId;
     if (!needsPendingSessionHydration(rows)) {
         // At most one actor per row. Keep a coherent snapshot for multi-batch profile reads.
-        return inReadSnapshot(tx => projectPendingMessageRows(tx, rows, isOwner), {
+        return inReadSnapshot(tx => projectPendingMessageRows(tx, rows, isOwner, recipientAccountId), {
             singleStatementRead: rows.length <= SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE,
         });
     }
     return inReadSnapshot(async tx => {
-        const pending = await projectPendingMessageRows(tx, rows, isOwner);
+        const pending = await projectPendingMessageRows(tx, rows, isOwner, recipientAccountId);
         const holds = await readPendingActivationHoldReasonsInTx(tx, { sessionId, actorAccountId, rows,
             forEmbedVisitor: authentication.sentByEmbedVisitor !== undefined });
         // A shared viewer can inspect Pending without seeing the owning Account's
@@ -622,6 +648,8 @@ async function projectPendingSessionMessageRows(sessionId: string, actorAccountI
 
 export type ListPendingMessagesResult =
     | { ok: true; pending: PendingMessageRow[]; targetPendingState?: TargetPendingState;
+        preparedFirstInput?: true; preparedFirstWithdrawn?: true; waiting?: SessionPendingPreparedFirstWaitingV1;
+        preparedFirstResendRequired?: SessionPendingPreparedFirstResendRequiredV1;
         /** Main-route custody read: the statuses are current at least through this version. */
         pendingVersion?: number }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "internal" };
@@ -786,27 +814,95 @@ export async function listPendingMessages(
         }
         if (decision.access.level !== 'owner') return { ok: false, error: 'forbidden' };
         try {
-            const row = await db.sessionPendingMessage.findUnique({
+            const requestId = params.activationRequestId;
+            const readRow = (reader: Pick<Tx, 'sessionPendingMessage'>) => reader.sessionPendingMessage.findUnique({
                 where: {
-                    sessionId_localId: { sessionId, localId: params.activationRequestId },
-                    session: { pendingActivationStatus: 'waiting', pendingActivationRequestId: params.activationRequestId },
+                    // The request that wakes a Session may also be a message to one of its background Runs.
+                    sessionId_localId: { sessionId, localId: requestId },
                     ...visibility,
                 },
-                select: { ...PENDING_MESSAGE_ROW_SELECT, session: { select: { pendingActivationRequestedAt: true } } },
+                select: { ...PENDING_MESSAGE_ROW_SELECT, session: { select: {
+                    pendingActivationRequestId: true, pendingActivationStatus: true, pendingActivationRequestedAt: true,
+                    active: true, archivedAt: true, publisherGeneration: true, seq: true,
+                } } },
             });
-            const pending = row ? await inReadSnapshot(tx => projectPendingMessageRows(tx, [row], true), { singleStatementRead: true }) : [];
-            const [candidate] = pending;
-            const requestedAt = row?.session.pendingActivationRequestedAt;
-            if (candidate && requestedAt && hasPresentOwnerStartRequest(row?.inputAdmissionReceipt)) {
-                return { ok: true, pending: [{ ...candidate, personMessageAt: requestedAt.getTime() }] };
+            type ExactRow = NonNullable<Awaited<ReturnType<typeof readRow>>>;
+            const readResendReason = async (reader: Pick<Tx, 'machine' | 'account'>, row: ExactRow | null) => {
+                if (!row || row.session.pendingActivationStatus !== 'waiting'
+                    || row.session.pendingActivationRequestId !== requestId || !row.session.pendingActivationRequestedAt
+                    || !isPristinePreparedBirth(row.session) || row.session.archivedAt) return undefined;
+                const target = readWaitingPreparedFirstInputTarget(row, actorUserId);
+                if (target?.sessionId !== sessionId || target.accountId !== actorUserId) return undefined;
+                return readPreparedFirstResendReason(reader, target, row.createdAt);
+            };
+            let row = await readRow(db);
+            if (await readResendReason(db, row)) {
+                const settled = await inTx(async tx => {
+                    await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
+                    const current = await readRow(tx);
+                    const reason = await readResendReason(tx, current);
+                    if (!current || !reason) return { row: current };
+                    await tx.sessionPendingMessage.update({
+                        where: {
+                            sessionId_localId: { sessionId, localId: requestId }, targetExecutionRunId: null,
+                            status: 'queued', deliveryState: null, providerAction: null,
+                        },
+                        data: {
+                            ...pendingDeliveryStatusToPersistence({ status: 'discarded', reason }),
+                            discardedAt: new Date(),
+                        },
+                        select: { id: true },
+                    });
+                    await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId });
+                    const state = await applyPendingSessionStateChange({
+                        tx, sessionId, ...pendingQueueCountChange(null, readPendingDeliveryStatus(current), { status: 'discarded', reason }),
+                    });
+                    afterTx(tx, () => {
+                        void emitPendingChanged({
+                            sessionId, changedByAccountId: actorUserId,
+                            ...state, recipientCursors: resolveSessionAccountChangePublications(state.recipientCursors),
+                        });
+                    });
+                    return { reason };
+                });
+                if (settled.reason) {
+                    return { ok: true, pending: [], preparedFirstInput: true,
+                        ...(params.authentication.verifiedPresentAccountCredential ? { preparedFirstResendRequired: settled.reason } : {}) };
+                }
+                row = settled.row ?? null;
             }
-            return { ok: true, pending };
+            // Normal publication moves the immutable receipt into the exact transcript row.
+            const receiptRow = row ?? await db.sessionMessage.findUnique({
+                where: { sessionId_localId: { sessionId, localId: requestId },
+                    targetExecutionRunId: null, sidechainId: null, messageRole: 'user' },
+                select: { inputAdmissionReceipt: true, authorAccountId: true },
+            });
+            const prepared: Readonly<{ preparedFirstInput?: true; preparedFirstWithdrawn?: true }> = receiptRow && readOwnPreparedFirstInputReceipt(receiptRow, actorUserId)
+                ? { preparedFirstInput: true as const,
+                    ...(isCancelledPreparedFirstInput(row) ? { preparedFirstWithdrawn: true as const } : {}) }
+                : {};
+            const resend = params.authentication.verifiedPresentAccountCredential && prepared.preparedFirstInput
+                ? readPreparedFirstResendRequired(row) : undefined;
+            if (resend) return { ok: true, pending: [], ...prepared, preparedFirstResendRequired: resend };
+            const requestedAt = row?.session.pendingActivationRequestedAt;
+            if (!row || row.session.pendingActivationStatus !== 'waiting'
+                || row.session.pendingActivationRequestId !== params.activationRequestId) {
+                return { ok: true, pending: [], ...prepared };
+            }
+            const pending = await inReadSnapshot(tx => projectPendingMessageRows(tx, [row], true), { singleStatementRead: true });
+            const [candidate] = pending;
+            if (candidate && requestedAt && hasPresentOwnerStartRequest(row.inputAdmissionReceipt)) {
+                return { ok: true, pending: [{ ...candidate, personMessageAt: requestedAt.getTime() }], ...prepared };
+            }
+            const waiting = requestedAt && !row.session.active && row.session.archivedAt === null
+                ? projectWaitingPreparedFirstInput(row, actorUserId) : undefined;
+            return { ok: true, pending, ...prepared, ...(waiting ? { waiting } : {}) };
         } catch {
             return { ok: false, error: 'internal' };
         }
     }
     const queuedWhere = { sessionId, targetExecutionRunId, status: "queued" as const, ...visibility };
-    const discardedWhere = { ...buildVisiblePendingDiscardedWhere(sessionId, targetExecutionRunId), ...visibility };
+    const discardedWhere = { ...buildVisiblePendingDiscardedWhere(sessionId, targetExecutionRunId, params.includeNativeAnswers), ...visibility };
 
     try {
         if (targetExecutionRunId !== null) {
@@ -841,7 +937,8 @@ export async function listPendingMessages(
                 }
                 return {
                     ok: true,
-                    pending: await projectPendingMessageRows(tx, [...queued, ...discarded] as PendingMessageRowRaw[], decision.access.level === 'owner'),
+                    pending: await projectPendingMessageRows(tx, [...queued, ...discarded] as PendingMessageRowRaw[], decision.access.level === 'owner',
+                        params.authentication.sentByEmbedVisitor ? undefined : actorUserId),
                     targetPendingState,
                 } as const;
             });
@@ -917,6 +1014,7 @@ export type EnqueuePendingMessageResult =
         resetStartWakeTarget?: PendingResetStartWakeTarget;
         managedActivationLocalId?: string;
         pendingActivationAuthorization?: PendingActivationAuthorizationV1;
+        preparedFirstWaiting?: SessionPendingPreparedFirstWaitingV1;
       }
     | {
         ok: true;
@@ -964,6 +1062,7 @@ export type PendingMessageDriveReach = Readonly<{
 }>;
 
 type PendingMessageInput = {
+    mayWait?: SessionPendingEnqueueByMachineRequestV1['mayWait'];
     usageTimingV1?: UsageTimingBoundsV1 | null;
     nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote'];
     executionRunFrontier?: ExecutionRunFollowFrontierWitness;
@@ -1004,7 +1103,8 @@ type PendingMessageAdmissionContext =
         | Readonly<{ access: EffectiveSessionAccess; requireOwner?: never;
             sessionActionOrigin?: HomeCloudRequester['sessionActionOrigin'] }>
         | Readonly<{ access?: never; requireOwner: true;
-            requesterBootstrap?: SessionPendingTemplateOnboardingInputV1['requesterBootstrap'] }>
+            requesterBootstrap?: SessionPendingTemplateOnboardingInputV1['requesterBootstrap'];
+            preparedFirstMessage?: true }>
       ))
     | Readonly<{
         kind: "machine";
@@ -1015,6 +1115,8 @@ type PendingMessageAdmissionContext =
         onlyForGuestRun?: boolean;
         targetMachineId: string;
         verifiedSignedSenderAccountId?: string;
+        collectionAccountId: string;
+        verifiedSessionSpawnFirstInput?: true;
         restrictedQuotaContinuation?: RestrictedQuotaContinuation;
         scopedSessionFollowInput?: ScopedSessionFollowInput;
         inputAdmissionReceipt: Extract<SessionInputAdmissionReceiptV1, { issuer: "authenticatedMachine" }>;
@@ -1030,7 +1132,7 @@ async function withEmbedVisitorSenderInTx(tx: Tx, input: Readonly<{
 }>): Promise<SessionInputAdmissionReceiptV1> {
     const { receipt } = input;
     // Only a start with a creation tag records the token it came with.
-    if (input.localId !== buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: input.sessionTag })) return receipt;
+    if (!matchesSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: input.sessionTag, localId: input.localId })) return receipt;
     const token = await tx.accountApiToken.findUnique({ where: { id: input.createdByApiTokenId },
         select: { parentTokenId: true, accessGrant: true, parent: { select: { embedConfig: true } } } });
     const sentByEmbedVisitor = token ? readEmbedVisitorSender({ parentTokenId: token.parentTokenId, embedConfig: token.parent?.embedConfig }) : undefined;
@@ -1327,10 +1429,38 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
     // for that Session. `invalid-params` is the already-understood typed
     // failure — the HTTP adapter answers 400 `invalid-params` and the Machine
     // adapter answers `rejected`/`session_input_invalid`.
-    if (isSessionAgentTransitionDividerLocalId(localId) || (!eventKind && isSessionReactionWakeLocalIdV1(localId))) {
+    const sentByEmbedVisitor = admission.kind === "account"
+        ? admission.authentication.sentByEmbedVisitor : admission.inputAdmissionReceipt.sentByEmbedVisitor;
+    if (isSessionAgentTransitionDividerLocalId(localId) || (!eventKind && isSessionReactionWakeLocalIdV1(localId))
+        || (sentByEmbedVisitor && (isHostSentLocalId(localId) || isApprovalResultLocalIdV1(localId)))) {
         return { ok: false, error: "invalid-params" };
     }
     const continuation = isContinuationLocalId(localId);
+    const preparedFirstAdmission = admission.kind === 'account' && admission.requireOwner && admission.preparedFirstMessage
+        ? admission : undefined;
+    if (preparedFirstAdmission && preparedFirstAdmission.authentication.verifiedPresentAccountCredential !== true) {
+        return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' };
+    }
+    const canReleaseOrdinaryInputHold = targetExecutionRunId === null && deliveryMode === undefined && !eventKind
+        && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active');
+    const collectionRequested = params.mayWait === true && targetExecutionRunId === null
+        && requestedAction.kind === 'enqueue' && !continuation && !eventKind && !recovery && !params.nextTurnNote
+        && !params.reply && !params.followDeliveryV1 && !params.followSources && !params.followRelations
+        && !deliveryMode && !admissionMode && !isSessionMessageReplyPublicationLocalIdV1(localId);
+    const authenticatedSourceSessionId = admission.kind === 'account' && admission.authentication.authority === 'account_automation'
+        && (admission.authentication.sessionRuntimePrincipal || admission.authentication.externalActionExecutionAuthorized === true)
+        ? admission.authentication.contentDisclosureSessionId : undefined;
+    const verifiedPeerSessionId = authenticatedSourceSessionId !== sessionId ? authenticatedSourceSessionId : undefined;
+    const protectedCollectionRequest = collectionRequested && content.t === 'plain'
+        ? readSessionInputRequest(readPlainMessageMeta(content)) : undefined;
+    const canCollect = collectionRequested
+        && (admission.kind === 'machine' ? !admission.verifiedSignedSenderAccountId : verifiedPeerSessionId !== undefined)
+        && (content.t === 'encrypted' || (protectedCollectionRequest?.v === 1
+            && !protectedCollectionRequest.replyIntent && !protectedCollectionRequest.returnedAnswer
+            && !protectedCollectionRequest.followDeliveryV1 && !protectedCollectionRequest.discussionAddressing
+            && !protectedCollectionRequest.sourceSession?.discussionAddressing
+            && (admission.kind === 'account' || Boolean(protectedCollectionRequest.sourceSession
+                && protectedCollectionRequest.sourceSession.sourceSessionId !== sessionId))));
     const noRecipientCursors: SessionAccountChangePublication[] = [];
     return { ok: true, localId, admitInTx: async tx => {
             if (restrictedQuotaContinuation && !await readRunningRestrictedMachineSessionInTx(
@@ -1341,6 +1471,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 select: {
                     tag: true,
                     archivedAt: true,
+                    ...(preparedFirstAdmission ? { publisherGeneration: true, seq: true } as const : {}),
+                    ...(verifiedPeerSessionId ? { deliveryMutes: true } as const : {}),
                     ...(continuation || recovery ? { latestTurnStatus: true } as const : {}),
                     ...(recovery ? { latestTurnId: true, runtimeActivityState: true } as const : {}),
                     encryptionMode: true,
@@ -1349,6 +1481,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     pendingVersion: true,
                     runtimeMachineTarget: true,
                     createdByApiTokenId: true,
+                    ...(canReleaseOrdinaryInputHold ? { usageLimitWait: { select: { armed: true, dueAtMs: true } } } as const : {}),
                     ...PENDING_ACTIVATION_ARMING_SESSION_SELECT,
                 },
             });
@@ -1441,8 +1574,14 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             // custodian, not the Session owner. Only the exact hosting Machine
             // may use that owner's tuple; current AccessKey/C41 admission below
             // still decides whether that tuple can receive input.
-            // Another computer writes for the owner only while it runs that person's Workflow, and only as that Run.
-            const forSessionOwner = admission.kind === "machine" && (admission.sourceMachineId === admission.targetMachineId
+            // A cross-Machine started-work return uses the verified source's owner tuple.
+            const startedWork = admission.kind === 'machine' ? admission.inputAdmissionReceipt.startedWorkReturn : undefined;
+            const runHandover = startedWork?.kind === 'execution_run_handover' ? startedWork : undefined;
+            if (admission.kind === 'machine' && runHandover
+                && !await canAttestExecutionRunHandoverInTx(tx, session.accountId, admission, runHandover)) {
+                return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
+            }
+            const forSessionOwner = admission.kind === "machine" && (runHandover !== undefined || admission.sourceMachineId === admission.targetMachineId
                 || await isWorkflowRunInputForSessionOwnerInTx(tx, { admission, requestAccountId, ownerAccountId: session.accountId, content,
                     ordinaryMessage: requestedAction.v === 1 && requestedAction.kind !== 'reset_start' && targetExecutionRunId === null && !recovery }));
             if (admission.kind === "machine" && admission.onlyForGuestRun && !forSessionOwner) {
@@ -1453,6 +1592,26 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 ? { ok: true, access: admission.access } as const
                 : await assertSessionOwnerInTx({ tx, accountId: actorUserId, sessionId });
             if (!access.ok) return { ok: false, error: projectPendingSessionAccessError(access.reason) } as const;
+            if (preparedFirstAdmission) {
+                if (requestedAction.kind !== 'send_now' || readPreparedFirstInputLocalId(session.tag) !== localId
+                    || !preparedFirstAdmission.requesterBootstrap || session.createdByApiTokenId !== null) {
+                    return { ok: false, error: 'invalid-params' } as const;
+                }
+                const retainedReceipt = readPreparedFirstInputReceipt(retainedReplyRow?.inputAdmissionReceipt);
+                if (retainedReplyRow && (!retainedReceipt || retainedReceipt.actorAccountId !== actorUserId
+                    || retainedReceipt.admittedTarget?.machineId !== params.targetMachineId)) {
+                    return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_idempotency_conflict' } as const;
+                }
+                if (isCancelledPreparedFirstInput(retainedPending)) {
+                    return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_cancelled' } as const;
+                }
+                if (!retainedReplyRow && (!isPristinePreparedBirth(session) || session.pendingCount !== 0
+                    || session.pendingActivationRequestId !== null)) {
+                    return { ok: false, error: 'invalid-params' } as const;
+                }
+            }
+            const recipientAccountId = admission.kind === 'account' && !admission.authentication.sentByEmbedVisitor
+                ? actorUserId : undefined;
             const acknowledgesManagedActivation = admission.kind === 'account'
                 && access.access.level === 'owner' && targetExecutionRunId === null;
             let inputAdmissionReceipt = admission.kind === "account"
@@ -1460,12 +1619,13 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     ...buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: access.access,
                         verifiedPresentUser: readVerifiedPendingSender({
                             authentication: admission.authentication, localId, followDeliveryV1: params.followDeliveryV1, admissionMode,
-                            automatedInput: params.automatedInput,
+                            automatedInput: preparedFirstAdmission ? true : params.automatedInput,
                         })?.verifiedPresentUser,
                         callerInputConstraints: admission.authentication.callerInputConstraints ?? admission.authentication.apiTokenGrant,
                         sentByEmbedVisitor: admission.authentication.sentByEmbedVisitor,
                         ...(params.nextTurnNote ? { nextTurnNote: params.nextTurnNote } : {}) }),
                     ...(eventKind ? { eventKind } : {}),
+                    ...(preparedFirstAdmission ? { preparedFirstMessageState: 'retained' } : {}),
                     ...(params.followSources ? { followSources: params.followSources } : {}),
                     ...(params.followRelations ? { followRelations: params.followRelations } : {}),
                     ...(params.followDeliveryV1 ? { followDeliveryV1: params.followDeliveryV1 } : {}),
@@ -1619,7 +1779,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     });
                 // The released owned, uninstalled tuple predates installation admission.
                 // It retains the old receipt/hint, never a foreign or installed fallback.
-                const legacyOwnedTarget = admission.kind === 'account' && targetExecutionRunId === null
+                const legacyOwnedTarget = !preparedFirstAdmission && admission.kind === 'account' && targetExecutionRunId === null
                     && targetAccess?.machine.accountId === session.accountId
                     && targetAccess.machine.installationId === null
                     && await readSessionMachineBindingStateInTx(tx, { accountId: session.accountId, sessionId,
@@ -1633,12 +1793,16 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 ) {
                     return { ok: false, ...bindingUnavailable } as const;
                 }
+                if (preparedFirstAdmission && (!committedTarget || admittedTarget !== committedTarget
+                    || targetAccess.machine.accountId !== session.accountId)) {
+                    return { ok: false, ...bindingUnavailable } as const;
+                }
                 // This key's presence says only that an updated program registered here, and proves nothing else.
                 // Until that program first says what it can do it is still starting, so the message waits for it.
-                const startingTarget = targetAccess.machine.operationProtocolCapabilitiesRevision === null
+                const startingTarget = !preparedFirstAdmission && targetAccess.machine.operationProtocolCapabilitiesRevision === null
                     && targetAccess.machine.installationXWingPublicKey !== null;
                 if (
-                    !legacyOwnedTarget && !startingTarget && (typeof targetAccess.machine.operationProtocolCapabilitiesRevision !== "number"
+                    !preparedFirstAdmission && !legacyOwnedTarget && !startingTarget && (typeof targetAccess.machine.operationProtocolCapabilitiesRevision !== "number"
                     || targetAccess.machine.operationProtocolCapabilitiesRevision < 1
                     || !supportsMachineSessionInputAdmissionProtocolVersion(
                         targetAccess.machine.operationProtocolCapabilities,
@@ -1658,8 +1822,15 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                             verifiedSignedSenderAccountId: admission.verifiedSignedSenderAccountId,
                             sessionOwnerAccountId: admittedTarget.accountId,
                         }) : undefined;
+                    const firstSpawnInput = admission.kind === 'machine' && targetExecutionRunId === null
+                        && requestedAction.kind === 'send_now'
+                        && (admission.verifiedSessionSpawnFirstInput === true
+                            || (admission.sourceMachineId === admittedTarget.machineId
+                                && admission.sourceInstallationId === admittedTarget.installationId
+                                && matchesSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: session.tag, localId })));
                     inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
                         ...inputAdmissionReceipt, admittedTarget, ...signedSender,
+                        ...(firstSpawnInput ? { sessionSpawnFirstInput: true } : {}),
                     });
                 }
                 transactionAdmittedTarget = admittedTarget;
@@ -1667,6 +1838,16 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     && targetAccess.machine.accountId !== session.accountId;
                 targetIsStarting = startingTarget;
                 validatedTargetMachineId = targetMachineId;
+            }
+            if ((preparedFirstAdmission || runHandover) && !transactionAdmittedTarget) return { ok: false, ...bindingUnavailable } as const;
+            if (messageRole === 'user' && targetExecutionRunId === null
+                && !inputAdmissionReceipt.sentByEmbedVisitor && !inputAdmissionReceipt.verifiedPresentUser) {
+                const mayWait = canCollect && !isApprovalAnswer;
+                const collectionAccountId = admission.kind === 'machine'
+                    ? admission.collectionAccountId : mayWait ? requestAccountId : undefined;
+                if (collectionAccountId) {
+                    inputAdmissionReceipt = { ...inputAdmissionReceipt, collectionAccountId, ...(mayWait ? { mayWait: true as const } : {}) };
+                }
             }
             if (params.driveReach) {
                 const policy = await readEffectiveMachineDriveReachInTx(
@@ -1688,6 +1869,40 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     if (denied) return { ok: false, error: "forbidden", code: denied.code, details: denied.details } as const;
                 }
             }
+            const work = inputAdmissionReceipt.issuer === 'authenticatedMachine' ? inputAdmissionReceipt.startedWorkReturn : undefined;
+            if (retainedReplyRow) {
+                const retainedReceipt = readStoredSessionInputAdmissionReceipt(retainedReplyRow.inputAdmissionReceipt);
+                const retainedWork = retainedReceipt?.issuer === 'authenticatedMachine' ? retainedReceipt.startedWorkReturn : undefined;
+                if ((runHandover || retainedWork?.kind === 'execution_run_handover') && !isDeepStrictEqual(runHandover, retainedWork)) {
+                    return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_idempotency_conflict' } as const;
+                }
+            }
+            if (admission.kind === 'machine' && work?.kind === 'workflow_run') {
+                if (!transactionAdmittedTarget || !await canAttestWorkflowReturnInTx(tx, transactionAdmittedTarget, admission, work)) {
+                    return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
+                }
+                const retainedReceipt = readMatchingWorkflowReturnReceipt(
+                    readStoredSessionInputAdmissionReceipt(retainedReplyRow?.inputAdmissionReceipt), transactionAdmittedTarget, work);
+                if (retainedReplyRow && retainedReceipt) {
+                    // Replay acknowledges the frozen delivery, even if the starter chain has since changed.
+                    return {
+                        ok: true, terminal: true, didWrite: false,
+                        message: {
+                            id: retainedReplyRow.id, seq: retainedTranscript?.seq ?? 0, localId,
+                            sidechainId: retainedTranscript?.sidechainId ?? null,
+                            requestedAction: normalizePendingRequestedActionV1(retainedPending?.requestedAction, 'stored') ?? requestedAction,
+                            inputAdmissionReceipt: retainedReceipt,
+                            authorAccountId: retainedReplyRow.authorAccountId ?? null,
+                            messageRole: parseSessionMessageRole(retainedReplyRow.messageRole),
+                            content: retainedReplyRow.content as PrismaJson.SessionMessageContent,
+                            deliveryResolution: null,
+                            createdAt: retainedReplyRow.createdAt, updatedAt: retainedReplyRow.updatedAt,
+                        },
+                        pendingCount: session.pendingCount ?? 0, pendingBlockedCount: session.pendingBlockedCount ?? 0,
+                        pendingVersion: session.pendingVersion ?? 0, recipientCursors: noRecipientCursors,
+                    } as const;
+                }
+            }
             const requesterBootstrap = admission.kind === 'account' && admission.requireOwner
                 ? admission.requesterBootstrap : undefined;
             if (requesterBootstrap && requesterBootstrap.installationId !== transactionAdmittedTarget?.installationId) {
@@ -1704,6 +1919,15 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 }
             }
 
+            if (scopedSessionFollowInput && (session.accountId !== scopedSessionFollowInput.accountId
+                || ('id' in scopedSessionFollowInput.start ? sessionId !== scopedSessionFollowInput.start.id
+                    : session.tag !== scopedSessionFollowInput.start.tag)
+                || !committedTarget || committedTarget.homeId !== scopedSessionFollowInput.homeId
+                || committedTarget.machineId !== scopedSessionFollowInput.machineId
+                || committedTarget.installationId !== scopedSessionFollowInput.installationId)) {
+                return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
+            }
+
             let followMayActivate = true;
             let suppressedFollow: Pick<Parameters<typeof retainSuppressedSessionFollowInputInTx>[1], 'delivery' | 'progresses' | 'relations'> | undefined;
             const readMuted = createDeliveryMuteReaderInTx(tx, { accountId: session.accountId,
@@ -1711,14 +1935,6 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             if (inputAdmissionReceipt.followSources || inputAdmissionReceipt.followRelations || inputAdmissionReceipt.followDeliveryV1) {
                 const delivery = inputAdmissionReceipt.followDeliveryV1;
                 const questionHandler = delivery !== undefined && isSessionFollowQuestionHandlerV1(delivery, sessionId);
-                if (scopedSessionFollowInput && (session.accountId !== scopedSessionFollowInput.accountId
-                    || ('id' in scopedSessionFollowInput.start ? sessionId !== scopedSessionFollowInput.start.id
-                        : session.tag !== scopedSessionFollowInput.start.tag)
-                    || !committedTarget || committedTarget.homeId !== scopedSessionFollowInput.homeId
-                    || committedTarget.machineId !== scopedSessionFollowInput.machineId
-                    || committedTarget.installationId !== scopedSessionFollowInput.installationId)) {
-                    return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
-                }
                 if (!delivery || !inputAdmissionReceipt.admittedTarget
                     || !scopedSessionFollowInput && requestAccountId !== session.accountId
                     || (!questionHandler && !inputAdmissionReceipt.followSources?.length && !inputAdmissionReceipt.followRelations?.length)) {
@@ -1953,7 +2169,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                                     ?? getActivePrismaRuntime().DbNull },
                         });
                         const state = await applyPendingSessionStateChange({ tx, sessionId });
-                        return { ok: true, didWrite: true, pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner'))[0]!, ...state } as const;
+                        return { ok: true, didWrite: true, pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner', recipientAccountId))[0]!, ...state } as const;
                     }
                 }
                 const existingPlainEqualityEvidence = existing.requestEqualityEvidenceV1 == null
@@ -2029,7 +2245,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                             ...pendingQueueCountChange(targetExecutionRunId, previous, { status: 'queued' }),
                             ...(position === undefined ? {} : { pendingQueueSeq: position }),
                         });
-                        return { ok: true, didWrite: true, pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner'))[0]!, ...state } as const;
+                        return { ok: true, didWrite: true, pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner', recipientAccountId))[0]!, ...state } as const;
                     }
                 }
                 if (existing.status === "discarded") {
@@ -2076,14 +2292,17 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     ? await readManagedWakeForPendingReplayInTx(tx, { ...session, id: sessionId }, existing)
                     : undefined;
                 const origin = managedWakeTargetV1?.origin;
+                const waiting = preparedFirstAdmission && !session.active && session.pendingActivationStatus === 'waiting'
+                    && session.pendingActivationRequestId === localId ? projectWaitingPreparedFirstInput(existing, actorUserId) : undefined;
                 return {
                     ok: true,
                     didWrite: false,
-                    pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner'))[0]!,
+                    pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner', recipientAccountId))[0]!,
                     pendingCount: session.pendingCount ?? 0,
                     pendingBlockedCount: session.pendingBlockedCount ?? 0,
                     pendingVersion: session.pendingVersion ?? 0,
                     recipientCursors: [],
+                    ...(waiting ? { preparedFirstWaiting: waiting } : {}),
                     ...(managedWakeTargetV1 ? { managedActivationLocalId: localId } : {}),
                     ...(managedWakeTargetV1 && origin?.kind === 'session-input' && origin.pendingRequestId === localId
                         ? { pendingActivationAuthorization: { requestId: localId, requestedAt: origin.requestedAt,
@@ -2217,6 +2436,21 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 } as const;
             }
 
+            // Shared Account admission strips the peer from the message. Match the receiver's
+            // policy against verified request context without exposing either the origin or scopes.
+            if (verifiedPeerSessionId && requestAccountId !== session.accountId
+                && messageRole === 'user' && targetExecutionRunId === null && requestedAction.kind === 'enqueue'
+                && !inputAdmissionReceipt.verifiedPresentUser && !inputAdmissionReceipt.sentByEmbedVisitor
+                && !eventKind && !inputAdmissionReceipt.followDeliveryV1 && !deliveryMode && !admissionMode) {
+                const scopes = session.deliveryMutes === undefined ? null : readPersistedFollowDeliveryMutesV1(session.deliveryMutes);
+                if (scopes === null) return { ok: false, error: 'invalid-params',
+                    admissionRejectionCode: 'session_input_target_unavailable' } as const;
+                if (isFollowDeliveryMutedV1(scopes, { senderSessionId: verifiedPeerSessionId,
+                    source: { kind: 'session', sessionId: verifiedPeerSessionId } })) {
+                    return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_muted' } as const;
+                }
+            }
+
             const suppressContinuation = continuation && session.latestTurnStatus === "cancelled";
             const cancelledPriorityContinuation = suppressContinuation && admissionMode === undefined
                 && (!recovery || restrictedQuotaContinuation && recovery.turnId === session.latestTurnId);
@@ -2319,16 +2553,27 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             }
 
             const reply = params.reply === undefined ? undefined : SessionMessageReplyAdmissionV1Schema.safeParse(params.reply);
-            if (reply !== undefined && (!reply.success || admission.kind === 'machine' && reply.data.humanOrigin !== undefined
-                || admission.kind === 'account' && (reply.data.mode !== 'wait' && reply.data.humanOrigin === undefined
-                    || reply.data.sourceSession !== undefined || reply.data.discussion !== undefined || reply.data.workflow !== undefined || reply.data.actionRequestAttributionV1 !== undefined
-                    || reply.data.humanOrigin !== undefined && admission.authentication.authority !== 'present_user'))) return { ok: false, error: 'invalid-params' } as const;
+            if (reply !== undefined) {
+                if (!reply.success) return { ok: false, error: 'invalid-params' } as const;
+                const { mode, sourceSession, humanOrigin, discussion, workflow, actionRequestAttributionV1 } = reply.data;
+                if (admission.kind === 'machine' && humanOrigin !== undefined) return { ok: false, error: 'invalid-params' } as const;
+                if (admission.kind === 'account') {
+                    const agentReturn = mode === 'return' && verifiedPeerSessionId !== undefined
+                        && sourceSession?.sourceSessionId === verifiedPeerSessionId && !sourceSession.discussionAddressing && !humanOrigin;
+                    if (discussion || workflow || actionRequestAttributionV1
+                        || humanOrigin && admission.authentication.authority !== 'present_user'
+                        || !agentReturn && (sourceSession || mode !== 'wait' && !humanOrigin)) {
+                        return { ok: false, error: 'invalid-params' } as const;
+                    }
+                }
+            }
             if (reply?.success && reply.data.discussion?.participantSessionId !== undefined
                 && reply.data.discussion.participantSessionId !== sessionId) return { ok: false, error: 'invalid-params' } as const;
             const foreignDiscussionHold = admission.kind === 'machine' && reply?.success
                 && await isForeignDiscussionCauseHeldInTx(tx, { accountId: actorUserId, reply: reply.data });
             if ((admission.kind === 'machine' || reply?.success && reply.data.humanOrigin) && content.t === 'plain') {
-                const protectedRequest = readSessionInputRequest(readPlainMessageMeta(content));
+                const protectedRequest = protectedCollectionRequest === undefined
+                    ? readSessionInputRequest(readPlainMessageMeta(content)) : protectedCollectionRequest;
                 if (reply?.success && reply.data.humanOrigin && (!protectedRequest
                     || requiresAuthenticatedMachineAdmissionForSessionInput(protectedRequest))) return { ok: false, error: 'invalid-params' } as const;
                 const protectedReply = protectedRequest?.replyIntent
@@ -2425,6 +2670,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     position,
                     authorAccountId: deriveSessionMessageAuthorAccountIdV1({ messageRole, inputAdmissionReceipt }),
                     inputAdmissionReceipt,
+                    // Compare with Account encryption transitions on the Home clock after the Account lock.
+                    ...(preparedFirstAdmission ? { createdAt: new Date() } : {}),
                     ...(retainedRequester ? { requesterBootstrap: retainedRequester } : {}),
                     ...(requestEqualityEvidenceV1 ? { requestEqualityEvidenceV1 } : {}),
                 },
@@ -2449,6 +2696,32 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     requestEqualityEvidenceV1: true,
                 },
             });
+
+            // A new ordinary Send releases these holds after the idempotency check. Pending
+            // keeps the original queue positions so unread messages can drain before this one.
+            let releasedAfterStop = 0;
+            if (canReleaseOrdinaryInputHold && messageRole === 'user' && !foreignDiscussionHold
+                && inputAdmissionReceipt.verifiedPresentUser && !inputAdmissionReceipt.sentByEmbedVisitor
+                && !inputAdmissionReceipt.nextTurnNote && !inputAdmissionReceipt.followDeliveryV1) {
+                if (session.usageLimitWait?.armed && session.usageLimitWait.dueAtMs === null) {
+                    await endSessionUsageLimitWaitInTx(tx, { id: sessionId, accountId: session.accountId }, { undatedOnly: true });
+                }
+                if (session.pendingBlockedCount > 0) {
+                    const released = await tx.sessionPendingMessage.updateMany({
+                        where: {
+                            sessionId, status: 'queued', targetExecutionRunId: null, deliveryState: 'blocked',
+                            deliveryBlockedReason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
+                            AND: [
+                                { deliveryFailure: jsonPathEquals(['code'], INPUT_STOPPED_BEFORE_READ) },
+                                // The exact refused prompt keeps its separate usage-limit hold.
+                                { deliveryFailure: jsonPathEquals(['source'], 'unknown') },
+                            ],
+                        },
+                        data: pendingRequeuedDeliveryData(),
+                    });
+                    releasedAfterStop = released.count;
+                }
+            }
 
             if (replyProgress?.discussion && !replyProgress.workflow) await acknowledgeDiscussionFollowInputInTx(tx, {
                 addressing: replyProgress.discussion, localInputId: localId,
@@ -2487,7 +2760,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 tx,
                 sessionId,
                 pendingCountDelta: targetExecutionRunId === null ? 1 : 0,
-                ...(foreignDiscussionHold ? { pendingBlockedCountDelta: 1 } : {}),
+                pendingBlockedCountDelta: (foreignDiscussionHold ? 1 : 0) - releasedAfterStop,
                 pendingQueueSeq: position,
                 meaningfulActivityAt: created.createdAt,
                 activationTarget,
@@ -2496,13 +2769,15 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             return {
                 ok: true,
                 didWrite: true,
-                pending: (await projectPendingMessageRows(tx, [created], access.access.level === 'owner'))[0]!,
+                pending: (await projectPendingMessageRows(tx, [created], access.access.level === 'owner', recipientAccountId))[0]!,
                 pendingCount,
                 pendingBlockedCount,
                 pendingVersion,
                 recipientCursors,
                 meaningfulActivityAt,
                 ...(activationTarget ? { activationTarget } : {}),
+                ...(preparedFirstAdmission && activationTarget?.authorization.status === 'waiting' && activationTarget.machinePublication
+                    ? { preparedFirstWaiting: { machineId: activationTarget.machinePublication.target.machineId } } : {}),
                 ...(resetStartWakeTarget ? { resetStartWakeTarget } : {}),
                 ...(acknowledgesManagedActivation && activationTarget
                     ? { pendingActivationAuthorization: activationTarget.authorization } : {}),
@@ -2516,7 +2791,105 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
  * Existing authenticated Machine socket admission. Source/target Machine ids
  * are revalidated transactionally; only the admitted exact target is retained in the receipt.
  */
+function matchesWorkflowReturnAddress(work: SessionInputWorkflowRunReturnV1, sessionId: string, localId: string): boolean {
+    return work.sessionId === sessionId && work.localId === localId && deriveStartedWorkflowReturnLocalIdV1(work) === localId;
+}
+
+async function canAttestWorkflowReturnInTx(
+    tx: Tx,
+    target: SessionInputMachineTargetV1,
+    source: Readonly<{ sourceMachineId: string; sourceInstallationId?: string | null }>,
+    work: SessionInputWorkflowRunReturnV1,
+): Promise<boolean> {
+    return target.machineId === source.sourceMachineId && target.installationId === source.sourceInstallationId
+        && await isTerminalWorkflowReturnForOriginInTx(tx, { ...work, accountId: target.accountId });
+}
+
+async function readRetainedStartedWorkReceiptInTx(tx: Tx, sessionId: string, localId: string) {
+    const identity = { where: { sessionId_localId: { sessionId, localId } }, select: { inputAdmissionReceipt: true } } as const;
+    const row = await tx.sessionPendingMessage.findUnique(identity) ?? await tx.sessionMessage.findUnique(identity);
+    const receipt = readStoredSessionInputAdmissionReceipt(row?.inputAdmissionReceipt);
+    return receipt?.issuer === 'authenticatedMachine' ? receipt : undefined;
+}
+
+function readMatchingWorkflowReturnReceipt(
+    receipt: ReturnType<typeof readStoredSessionInputAdmissionReceipt> | undefined,
+    target: SessionInputMachineTargetV1,
+    work: SessionInputWorkflowRunReturnV1,
+) {
+    return receipt?.issuer === 'authenticatedMachine' && isDeepStrictEqual(receipt.admittedTarget, target)
+        && isDeepStrictEqual(receipt.startedWorkReturn, work) ? receipt : undefined;
+}
+
+/** Reads the retained decision without choosing a new Run or reading message content. */
+export async function readAcceptedWorkflowReturnByAuthenticatedMachine(
+    request: SessionPendingWorkflowReturnCheckByMachineRequestV1,
+    source: Readonly<{ sourceMachineId: string; sourceInstallationId: string }>,
+): Promise<SessionInputEnqueueResultV1> {
+    const { sessionId, localId, startedWorkReturn } = request;
+    if (!matchesWorkflowReturnAddress(startedWorkReturn, sessionId, localId)) {
+        return { status: 'rejected', code: 'session_input_invalid' };
+    }
+    return await inReadSnapshot<SessionInputEnqueueResultV1>(async tx => {
+        const session = await tx.session.findUnique({ where: { id: sessionId },
+            select: { accountId: true, archivedAt: true, runtimeMachineTarget: true } });
+        const target = !session || session.archivedAt !== null ? undefined
+            : session.runtimeMachineTarget != null
+                ? await readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx, { ...session, id: sessionId })
+                : await readCurrentSessionInputMachineTargetInTx(tx, {
+                    accountId: session.accountId, sessionId, machineId: request.targetMachineId,
+                });
+        if (!target || target.machineId !== request.targetMachineId
+            || !await canAttestWorkflowReturnInTx(tx, target, source, startedWorkReturn)) {
+            return { status: 'rejected', code: 'session_input_unauthorized' };
+        }
+        const receipt = await readRetainedStartedWorkReceiptInTx(tx, sessionId, localId);
+        return readMatchingWorkflowReturnReceipt(receipt, target, startedWorkReturn)
+            ? { status: 'alreadyAccepted', localId }
+            : { status: 'rejected', code: 'session_input_workflow_return_not_accepted' };
+    });
+}
+
+export async function readAcceptedRunHandoverByAuthenticatedMachine(
+    request: SessionPendingRunHandoverCheckByMachineRequestV1,
+    source: Readonly<{ sourceMachineId: string; sourceInstallationId: string }>,
+): Promise<SessionInputEnqueueResultV1> {
+    const { sessionId, localId, startedWorkReturn } = request;
+    if (startedWorkReturn.sessionId !== sessionId || startedWorkReturn.localId !== localId
+        || deriveStartedExecutionRunHandoverLocalIdV1(startedWorkReturn) !== localId) {
+        return { status: 'rejected', code: 'session_input_invalid' };
+    }
+    return await inReadSnapshot<SessionInputEnqueueResultV1>(async tx => {
+        const session = await tx.session.findUnique({ where: { id: sessionId }, select: { accountId: true } });
+        if (!session || !await canAttestExecutionRunHandoverInTx(tx, session.accountId, source, startedWorkReturn)) {
+            return { status: 'rejected', code: 'session_input_unauthorized' };
+        }
+        const receipt = await readRetainedStartedWorkReceiptInTx(tx, sessionId, localId);
+        return isDeepStrictEqual(receipt?.startedWorkReturn, startedWorkReturn)
+            ? { status: 'alreadyAccepted', localId }
+            : { status: 'rejected', code: 'session_input_run_handover_not_accepted' };
+    });
+}
+
+async function canAttestExecutionRunHandoverInTx(
+    tx: Tx,
+    ownerAccountId: string,
+    source: Readonly<{ sourceMachineId: string; sourceInstallationId?: string | null }>,
+    work: SessionInputExecutionRunHandoverV1,
+): Promise<boolean> {
+    const session = await tx.session.findUnique({ where: { id: work.sourceSessionId },
+        select: { accountId: true, archivedAt: true, runtimeMachineTarget: true } });
+    if (session?.accountId !== ownerAccountId || !source.sourceInstallationId) return false;
+    const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx, { ...session, id: work.sourceSessionId });
+    return target?.machineId === source.sourceMachineId && target.installationId === source.sourceInstallationId;
+}
+
 export async function enqueuePendingMessageByAuthenticatedMachine(params: Readonly<{
+    /** Verified by the Machine ingress, independent of present-person attribution. */
+    collectionAccountId?: string;
+    mayWait?: SessionPendingEnqueueByMachineRequestV1['mayWait'];
+    /** Home verified the signed Machine proof for the original Session spawn input. */
+    verifiedSessionSpawnFirstInput?: true;
     /** Requester from the original Action's verified signed person proof. */
     verifiedSignedSenderAccountId?: string;
     restrictedQuotaContinuation?: RestrictedQuotaContinuation;
@@ -2552,7 +2925,20 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     driveReach?: PendingMessageDriveReach | null;
 }>): Promise<SessionInputAdmissionResultV1> {
     const startedWork = params.startedWorkReturn;
-    if (startedWork && (!params.targetExecutionRunId || startedWork.localId !== params.localId || startedWork.sessionId !== params.sessionId)) {
+    if (startedWork?.kind === 'execution_run_handover'
+        && (startedWork.sourceSessionId === params.sessionId
+            || deriveStartedExecutionRunHandoverLocalIdV1(startedWork) !== params.localId
+            || params.targetExecutionRunId || params.requestedAction.kind !== 'enqueue'
+            || params.onlyForGuestRun || params.callerInputConstraints || params.followSources || params.followRelations
+            || params.followDeliveryV1 || params.reply || params.recovery || params.nextTurnNote || params.sentByEmbedVisitor)) {
+        return { status: 'rejected', code: 'session_input_invalid' };
+    }
+    if (startedWork && (startedWork.kind === 'workflow_run'
+        ? !matchesWorkflowReturnAddress(startedWork, params.sessionId, params.localId)
+        : startedWork.localId !== params.localId || startedWork.sessionId !== params.sessionId
+            || startedWork.kind === 'execution_run' && !params.targetExecutionRunId
+            || startedWork.kind === 'session' && (startedWork.sourceSessionId === params.sessionId
+                || deriveStartedSessionTurnReturnLocalIdV1(startedWork) !== params.localId))) {
         return { status: 'rejected', code: 'session_input_invalid' };
     }
     let executionRunFrontier: ExecutionRunFollowFrontierWitness | undefined;
@@ -2581,6 +2967,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     const result = await enqueuePendingMessageWithAdmission({
         ...(params.nextTurnNote ? { nextTurnNote: params.nextTurnNote } : {}),
         ...(executionRunFrontier ? { executionRunFrontier } : {}),
+        ...(params.mayWait ? { mayWait: params.mayWait } : {}),
         ...(params.reply ? { reply: params.reply } : {}),
         ...(params.recovery ? { recovery: params.recovery } : {}),
         ...(params.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: params.resumeWhenAvailable } : {}),
@@ -2603,6 +2990,8 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
         onlyForGuestRun: params.onlyForGuestRun,
         targetMachineId: params.targetMachineId,
         verifiedSignedSenderAccountId: params.verifiedSignedSenderAccountId,
+        collectionAccountId: params.collectionAccountId ?? params.accountId,
+        verifiedSessionSpawnFirstInput: params.verifiedSessionSpawnFirstInput,
         restrictedQuotaContinuation: params.restrictedQuotaContinuation,
         scopedSessionFollowInput: params.scopedSessionFollowInput,
         inputAdmissionReceipt,
@@ -2617,7 +3006,7 @@ export async function enqueuePendingTemplateOnboarding(params: Readonly<{
     authentication: SessionAccessAuthentication;
     driveReach: PendingMessageDriveReach | null;
     request: SessionPendingTemplateOnboardingInputV1;
-}>): Promise<SessionInputEnqueueResultV1> {
+}>): Promise<SessionInputEnqueueResultV1 & Readonly<{ waiting?: SessionPendingPreparedFirstWaitingV1 }>> {
     const { request } = params;
     const result = await enqueuePendingMessageWithAdmission({ actorUserId: params.accountId,
         sessionId: request.sessionId, targetMachineId: request.targetMachineId, localId: request.localId,
@@ -2626,9 +3015,12 @@ export async function enqueuePendingTemplateOnboarding(params: Readonly<{
         driveReach: params.driveReach,
         ...(request.requestEqualityEvidenceV1 ? { requestEqualityEvidenceV1: request.requestEqualityEvidenceV1 } : {}),
     }, { kind: 'account', requireOwner: true, authentication: params.authentication,
-        ...(request.requesterBootstrap ? { requesterBootstrap: request.requesterBootstrap } : {}) });
-    return await publishPendingInputAdmissionResult({ accountId: params.accountId, sessionId: request.sessionId,
+        ...(request.requesterBootstrap ? { requesterBootstrap: request.requesterBootstrap } : {}),
+        ...(request.preparedFirstMessage ? { preparedFirstMessage: true } : {}) });
+    const admission = await publishPendingInputAdmissionResult({ accountId: params.accountId, sessionId: request.sessionId,
         localId: request.localId }, result);
+    return { ...admission, ...(result.ok && !result.terminal && !result.suppressed && result.preparedFirstWaiting
+        ? { waiting: result.preparedFirstWaiting } : {}) };
 }
 
 /** Machine and finite requester ingress publish and project the same committed Pending result. */
@@ -2719,6 +3111,15 @@ function readPlainMessageMeta(content: SessionStoredMessageContent): Record<stri
         : null;
 }
 
+function hasConflictingPendingRunRecipient(
+    content: SessionStoredMessageContent,
+    targetRunId: string,
+    mode: 'input' | 'stored' = 'input',
+): boolean {
+    const recipient = readParticipantRecipientRoutingIdentityV1(readPlainMessageMeta(content), mode);
+    return recipient !== null && (recipient.kind !== "execution_run" || recipient.runId !== targetRunId);
+}
+
 function isExactPlainRequestToAuthorityReplacement(params: Readonly<{
     requestContent: SessionStoredMessageContent;
     finalContent: SessionStoredMessageContent;
@@ -2785,6 +3186,15 @@ async function isWorkflowRunInputForSessionOwnerInTx(tx: Tx, params: Readonly<{
 }
 
 /** Retry and target settlement must preserve the same original routing facts. */
+// Account Pending retains the private return destination. The receiving host
+// settles the neutral protected request without carrying that destination.
+function matchesSettledReplyAdmission(progress: SessionMessageReplyProgressV1, reply: SessionMessageReplyAdmissionV1 | undefined,
+    receipt: SessionInputAdmissionReceiptV1 | undefined, content: PrismaJson.SessionPendingMessageContent, localId: string): boolean {
+    return reply === undefined && Boolean(readAdmittedAccountAgentReturnSource(progress,
+        receipt?.issuer === 'authenticatedAccount' ? receipt.actorAccountId : null))
+        || matchesOriginalReplyAdmission(progress, reply, content, localId);
+}
+
 function matchesOriginalReplyAdmission(progress: SessionMessageReplyProgressV1, reply: SessionMessageReplyAdmissionV1 | undefined,
     content?: PrismaJson.SessionPendingMessageContent, localId?: string): boolean {
     if (!reply && isContinuationLocalId(localId) && progress.mode === 'wait' && progress.workflow?.purpose === 'invocation') {
@@ -2918,21 +3328,20 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
         });
         if (!source) return { ok: false };
         let sourceTurnInitiator: string | undefined;
+        let sourceTurnAnchors: string | null | undefined;
         if (params.targetExecutionRunId === null && source.accountId === params.accountId) {
             const sourceTurn = await params.tx.sessionTurn.findUnique({ where: { sessionId_turnId: {
                 sessionId: sourceSession.sourceSessionId, turnId: sourceSession.sourceTurnId,
-            } }, select: { initiator: true } });
+            } }, select: { initiator: true, transcriptAnchorsJson: true } });
             if (!sourceTurn) return { ok: false };
             sourceTurnInitiator = sourceTurn.initiator;
+            sourceTurnAnchors = sourceTurn.transcriptAnchorsJson;
         }
-        // A Follow delivery got this fact when it was admitted. The receiver's own reports read it from its receipt.
-        askedByAnotherPerson = params.targetExecutionRunId === null && !followDelivery && (source.accountId !== params.accountId
-            || await isOwnWorkAskedByColleagueInTx(params.tx, { accountId: params.accountId,
-                sourceSessionId: sourceSession.sourceSessionId, turnId: sourceSession.sourceTurnId }));
         // Foreign causes use only the receiving side's existing facts. In
         // particular a private source Run need not manufacture a SessionTurn.
         // Exact Run targets have their own lifecycle and no Session allowance.
         if (params.targetExecutionRunId === null && source.accountId !== params.accountId) {
+            askedByAnotherPerson = !followDelivery;
             exchangeRoot = await readReceiverAutonomousExchangeRootInTx(params.tx, {
                 accountId: params.accountId, sessionId: params.targetSessionId,
             }) ?? { sessionId: params.targetSessionId, localId: params.localId };
@@ -2941,7 +3350,7 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                 ? await params.tx.sessionMessage.findMany({
                     where: { sessionId: sourceSession.sourceSessionId,
                         localId: sourceSession.sourceInputId },
-                    select: AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT,
+                    select: { ...AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, replyProgress: true },
                 })
                 : await params.tx.sessionMessage.findMany({
                     where: { sessionId: sourceSession.sourceSessionId,
@@ -2957,6 +3366,9 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                 sourceSessionId: sourceSession.sourceSessionId,
                 actorAccountId: params.accountId,
                 expectedTurnId: sourceSession.sourceTurnId,
+                ...(sourceSession.sourceInputId ? {
+                    currentAuthorityInput: readStoredSessionTurnAuthorityInput(sourceTurnAnchors),
+                } : {}),
                 sourceInputs,
             });
             if (resolved.status === 'colleague') {
@@ -2971,6 +3383,13 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                     sourceSessionId: sourceSession.sourceSessionId, sourceTurnId: sourceSession.sourceTurnId });
                 return { ok: false, failureCause: projectActionFailureCauseV1(undefined, 'session.input.follow_source_turn_root'), holdReason: 'session_input_target_unavailable' };
             } else exchangeRoot = resolved.root;
+            // A Follow delivery already received this fact at admission.
+            if (!followDelivery) {
+                askedByAnotherPerson = await isOwnWorkAskedByColleagueInTx(params.tx, {
+                    accountId: params.accountId, sourceSessionId: sourceSession.sourceSessionId, turnId: sourceSession.sourceTurnId,
+                    includeClaimedInputs: Boolean(sourceSession.sourceInputId) && sourceInputs[0]?.acceptedTurnId === null,
+                });
+            }
         }
     }
     const returnedAnswer = runDelivery ? undefined : params.validation?.returnedAnswer;
@@ -3217,39 +3636,41 @@ async function rejectQueuedPendingInputInTx(params: Readonly<{
     });
 }
 
-/** Settle pre-dispatch custody after removal of a Session follower edge. */
-export async function withdrawUnroutedSessionFollowPendingInputsInTx(tx: Tx, input: Readonly<{
-    destinationSessionId: string;
-    destinationAccountId: string;
+type QueuedSessionFollowReceipt = NonNullable<ReturnType<typeof readStoredSessionInputAdmissionReceipt>>;
+type QueuedSessionFollowOriginal = NonNullable<QueuedSessionFollowReceipt['followDeliveryV1']>['original'];
+
+async function retireQueuedSessionFollowInputsInTx(tx: Tx, input: Readonly<{
+    destinationSessionIds: readonly string[];
     sourceSessionId: string;
     changedByAccountId: string;
+    shouldRetire: (candidate: Readonly<{
+        localId: string;
+        original: QueuedSessionFollowOriginal;
+        receipt: QueuedSessionFollowReceipt;
+    }>) => boolean | Promise<boolean>;
 }>) {
-    const sessionId = input.destinationSessionId;
-    const queued = await tx.sessionPendingMessage.findMany({
-        where: { sessionId, status: 'queued', AND: ordinaryPendingMessageWhere(), inputAdmissionReceipt: { not: getActivePrismaRuntime().DbNull } },
-        select: { localId: true, targetExecutionRunId: true, status: true, deliveryState: true, deliveryBlockedReason: true,
-            discardedReason: true, content: true, requestedAction: true, inputAdmissionReceipt: true, requestEqualityEvidenceV1: true },
-    });
-    let latestChange: Awaited<ReturnType<typeof rejectQueuedPendingInputInTx>> = null;
-    for (const row of queued) {
-        const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
-        const original = receipt?.followDeliveryV1?.original;
-        if (!original || !('sourceSessionId' in original) || original.sourceSessionId !== input.sourceSessionId
-            || !receipt?.followRelations?.some(relation => relation.relation === 'follower')
-            || isOrdinaryPendingMutationFenced(row)) continue;
-        const custody = await readAdmittedSessionFollowInputInTx(tx, {
-            accountId: input.destinationAccountId, destinationSessionId: sessionId, localInputId: row.localId,
-            sourceSessionId: input.sourceSessionId,
-            authority: { kind: 'account', authentication: backgroundDeliveryAuthentication() },
+    const latestChanges = new Map<string, NonNullable<Awaited<ReturnType<typeof rejectQueuedPendingInputInTx>>>>();
+    for (const chunk of portableQueryChunks({ values: input.destinationSessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const queued = await tx.sessionPendingMessage.findMany({
+            where: { sessionId: { in: [...chunk] }, status: 'queued', AND: ordinaryPendingMessageWhere(),
+                inputAdmissionReceipt: { not: getActivePrismaRuntime().DbNull } },
+            select: { sessionId: true, localId: true, targetExecutionRunId: true, status: true, deliveryState: true,
+                deliveryBlockedReason: true, discardedReason: true, content: true, requestedAction: true,
+                inputAdmissionReceipt: true, requestEqualityEvidenceV1: true },
         });
-        if (custody?.effectiveDelivery) continue;
-        const change = await rejectQueuedPendingInputInTx({
-            tx, sessionId, localId: row.localId, existing: row, code: 'session_input_cancelled',
-        });
-        if (change) latestChange = change;
+        for (const row of queued) {
+            if (isOrdinaryPendingMutationFenced(row)) continue;
+            const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
+            const original = receipt?.followDeliveryV1?.original;
+            if (!receipt || !original || !('sourceSessionId' in original) || original.sourceSessionId !== input.sourceSessionId
+                || !await input.shouldRetire({ localId: row.localId, original, receipt })) continue;
+            const change = await rejectQueuedPendingInputInTx({
+                tx, sessionId: row.sessionId, localId: row.localId, existing: row, code: 'session_input_cancelled',
+            });
+            if (change) latestChanges.set(row.sessionId, change);
+        }
     }
-    if (latestChange) {
-        const state = latestChange;
+    for (const [sessionId, state] of latestChanges) {
         afterTx(tx, () => {
             void emitPendingChanged({
                 sessionId, changedByAccountId: input.changedByAccountId, pendingCount: state.pendingCount,
@@ -3261,6 +3682,43 @@ export async function withdrawUnroutedSessionFollowPendingInputsInTx(tx: Tx, inp
             });
         });
     }
+}
+
+/** Settle pre-dispatch custody after removal of a Session follower edge. */
+export async function withdrawUnroutedSessionFollowPendingInputsInTx(tx: Tx, input: Readonly<{
+    destinationSessionId: string;
+    destinationAccountId: string;
+    sourceSessionId: string;
+    changedByAccountId: string;
+}>) {
+    await retireQueuedSessionFollowInputsInTx(tx, {
+        destinationSessionIds: [input.destinationSessionId],
+        sourceSessionId: input.sourceSessionId,
+        changedByAccountId: input.changedByAccountId,
+        shouldRetire: async ({ localId, receipt }) => {
+            if (!receipt.followRelations?.some(relation => relation.relation === 'follower')) return false;
+            const custody = await readAdmittedSessionFollowInputInTx(tx, {
+                accountId: input.destinationAccountId, destinationSessionId: input.destinationSessionId, localInputId: localId,
+                sourceSessionId: input.sourceSessionId,
+                authority: { kind: 'account', authentication: backgroundDeliveryAuthentication() },
+            });
+            return !custody?.effectiveDelivery;
+        },
+    });
+}
+
+/** The admitted receipt identifies a cancelled turn without opening Session content. */
+export async function retireCancelledTurnFollowPendingInputsInTx(tx: Tx, input: Readonly<{
+    destinationSessionIds: readonly string[];
+    sourceSessionId: string;
+    startedTurnId: string;
+    changedByAccountId: string;
+}>): Promise<void> {
+    await retireQueuedSessionFollowInputsInTx(tx, {
+        ...input,
+        shouldRetire: ({ original }) => 'sourceTurn' in original && original.sourceTurn.status === 'cancelled'
+            && original.sourceTurn.id !== input.startedTurnId,
+    });
 }
 
 /** Retires the exact deterministic queued Session input owned by one Automation Run. */
@@ -3401,7 +3859,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 if (!committed) return { ok: false, error: "not-found" } as const;
                 const receipt = readStoredSessionInputAdmissionReceipt(committed.inputAdmissionReceipt);
                 const progress = committed.replyProgress == null ? null : SessionMessageReplyProgressV1Schema.safeParse(committed.replyProgress);
-                if (progress && (!progress.success || !usesRetainedHomeReply && !matchesOriginalReplyAdmission(progress.data, assertedReply, committed.content, localId))
+                if (progress && (!progress.success || !usesRetainedHomeReply && !matchesSettledReplyAdmission(progress.data, assertedReply, receipt, committed.content, localId))
                     || !progress && assertedReply !== undefined) return { ok: false, error: 'conflict' } as const;
                 // Materialization is custody, not permission for a later provider
                 // effect. Reuse the original destination admission decision here.
@@ -3568,7 +4026,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
             }
             // A current publisher's refusal of the exact claim does not change its original reply intent.
             if (progress && (!progress.success || !usesRetainedHomeReply && (!preDispatchRefusal || assertedReply !== undefined)
-                && !matchesOriginalReplyAdmission(progress.data, assertedReply, existing.content, localId))) {
+                && !matchesSettledReplyAdmission(progress.data, assertedReply, receipt, existing.content, localId))) {
                 return { ok: false, error: 'conflict' } as const;
             }
             const predecessorLocalId = existing.predecessorLocalId !== null
@@ -3711,8 +4169,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     }))
             ) return { ok: false, error: "conflict" } as const;
             if (existing.targetExecutionRunId !== null) {
-                const recipient = finalContent.t === "plain" ? readParticipantRecipientRoutingIdentityV1(readPlainMessageMeta(finalContent)) : null;
-                if (finalContent.t === "plain" && (recipient?.kind !== "execution_run" || recipient.runId !== existing.targetExecutionRunId)) {
+                if (hasConflictingPendingRunRecipient(finalContent, existing.targetExecutionRunId)) {
                     return { ok: false, error: "conflict" } as const;
                 }
                 const equality = requestContent.t === "plain"
@@ -3867,6 +4324,11 @@ export type UpdatePendingRequestedActionResult =
     | { ok: false; error: "transaction-unavailable"; retryAfterMs: number }
     | typeof pendingBrokerSignerUnavailable;
 
+function isPendingReconnectIssue(code: string | undefined): boolean {
+    return code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        || code === TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1;
+}
+
 export async function updatePendingRequestedAction(params: Readonly<{
     actorUserId: string;
     sessionId: string;
@@ -3995,7 +4457,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 deliveryState: existing.deliveryState,
                 deliveryBlockedReason: existing.deliveryBlockedReason,
             })));
-        let matchedQuotaRefusal: SessionRuntimeIssueV1 | undefined;
+        let matchedRefusal: SessionRuntimeIssueV1 | undefined;
         if (params.expectedQuotaRefusalAtMs !== undefined) {
             const issue = SessionRuntimeIssueV1Schema.safeParse(existing.deliveryFailure).data;
             if (existing.authorAccountId !== actorUserId
@@ -4014,13 +4476,20 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 if (!session) return { ok: false, error: "not-found" } as const;
                 return { ok: true, didUpdate: false, requestedAction: currentAction, ...session, recipientCursors: [] } as const;
             }
-            if (!canReplaceBlocked || currentAction.kind !== "enqueue"
+            const matchesRefusal = issue && (issue.source === "usage_limit"
+                ? currentAction.kind === "enqueue"
+                : (currentAction.kind === "enqueue" || currentAction.kind === "send_now")
+                    && isSessionCredentialRefusal(issue)
+                    && (issue.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+                        ? accessDecision?.access.level === "owner" && !asksWithLimitedAccess(params.authentication)
+                        : issue.code !== TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1));
+            if (!canReplaceBlocked || !issue || !matchesRefusal
                 || existing.deliveryBlockedReason !== "provider_rejected_before_acceptance"
-                || issue?.source !== "usage_limit" || issue.code === INPUT_STOPPED_BEFORE_READ
+                || issue.code === INPUT_STOPPED_BEFORE_READ
                 || issue.occurredAt !== params.expectedQuotaRefusalAtMs) {
                 return { ok: false, error: "action-conflict" } as const;
             }
-            matchedQuotaRefusal = issue;
+            matchedRefusal = issue;
         }
         if (!canReplaceQueued && !canReplaceBlocked) {
             return { ok: false, error: "action-conflict" } as const;
@@ -4140,10 +4609,14 @@ export async function updatePendingRequestedAction(params: Readonly<{
                         requestedActionResult.data,
                         nextUpdatedAt,
                         preserveRequestEqualityEvidence,
-                        retry !== undefined || (matchedQuotaRefusal
+                        retry !== undefined || (matchedRefusal
                             ? wasRefusedInputSentAgain(existing.requestedAction)
                             : isRefusedInputSentAgainByPerson(existing, params.authentication)),
                     ),
+                    // A later Send now that already waited can use the retained refusal and
+                    // this release's updatedAt to preserve the interrupted input's queue place.
+                    ...(targetExecutionRunId === null && isSessionCredentialRefusal(matchedRefusal)
+                        ? { deliveryFailure: existing.deliveryFailure ?? getActivePrismaRuntime().DbNull } : {}),
                     ...(retry ? {
                         requesterBootstrap: storeHomeCloudPendingRequester(retry.requester),
                         deliveryFailure: existing.deliveryFailure ?? getActivePrismaRuntime().DbNull,
@@ -4153,7 +4626,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
             if (updatedCount !== 1) {
                 return { ok: false, error: "action-conflict" } as const;
             }
-            if (matchedQuotaRefusal) await reopenUnacceptedSessionInputReplyAfterRefusalInTx(tx, sessionId, localId, matchedQuotaRefusal);
+            if (matchedRefusal) await reopenUnacceptedSessionInputReplyAfterRefusalInTx(tx, sessionId, localId, matchedRefusal);
             const activationTarget = shouldArmActivation && activationAccess
                 ? await armPendingActivationAuthorizationInTx({
                     tx,
@@ -4410,7 +4883,9 @@ export async function updatePendingMessage(params: {
                     recipientCursors: [],
                 } as const;
             }
-            if (existing.replyProgress !== null) return { ok: false, error: 'delivery-settlement-conflict' } as const;
+            if (existing.replyProgress !== null || readPreparedFirstInputReceipt(existing.inputAdmissionReceipt)) {
+                return { ok: false, error: 'delivery-settlement-conflict' } as const;
+            }
             if (isOrdinaryPendingMutationFenced(existing)) {
                 // Exact provider custody (a real claim with providerAction) has
                 // consumed the editable draft: the ordinary editor sees the
@@ -4527,7 +5002,7 @@ export async function updatePendingMessage(params: {
 }
 
 export type DeletePendingMessageResult =
-    | { ok: true; outcome?: PendingMessageWithdrawOutcomeV1; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; meaningfulActivityAt?: Date }
+    | { ok: true; outcome?: PendingMessageWithdrawOutcomeV1; remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; meaningfulActivityAt?: Date }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "delivery-settlement-conflict" | "internal" };
 
 export async function deletePendingMessage(params: {
@@ -4559,9 +5034,18 @@ export async function deletePendingMessage(params: {
 
     try {
         return await inTx(tx => pendingPublicationResult<DeletePendingMessageResult>(async () => {
-            await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
+            const canRetirePreparedBirth = params.withdraw === true && targetExecutionRunId === null
+                && accessDecision.access.level === 'owner' && params.authentication.verifiedPresentAccountCredential === true;
+            const preLockInput = canRetirePreparedBirth ? await tx.sessionPendingMessage.findUnique({
+                where: { sessionId_localId: { sessionId, localId } },
+                select: { inputAdmissionReceipt: true },
+            }) : null;
+            const retirementCandidate = readPreparedFirstInputReceipt(preLockInput?.inputAdmissionReceipt);
+            await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [],
+                retirementCandidate ? { includeLifecyclePublications: true } : undefined);
             return deletePendingMessageInTx(tx, { sessionId, localId, targetExecutionRunId, withdraw: params.withdraw === true,
-                withdrawReason: params.withdrawReason });
+                withdrawReason: params.withdrawReason, nativeAnswerAuthorAccountId: actorUserId,
+                preparedBirthOwnerAccountId: retirementCandidate ? actorUserId : undefined });
         }));
     } catch {
         return { ok: false, error: "internal" };
@@ -4724,19 +5208,28 @@ async function markWithdrawnTranscriptInputInTx(tx: Tx, input: Readonly<{ sessio
     });
 }
 
-async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExecutionRunId, withdraw, withdrawReason, requiredAuthorAccountId }: Readonly<{
+async function deletePendingMessageInTx(tx: Tx, {
+    sessionId, localId, targetExecutionRunId, withdraw, withdrawReason, requiredAuthorAccountId, preparedBirthOwnerAccountId, nativeAnswerAuthorAccountId,
+}: Readonly<{
     sessionId: string;
     localId: string;
     targetExecutionRunId: string | null;
     withdraw: boolean;
     withdrawReason?: SessionPendingWithdrawReasonV1;
     requiredAuthorAccountId?: string;
+    preparedBirthOwnerAccountId?: string;
+    nativeAnswerAuthorAccountId?: string;
 }>): Promise<PendingPublicationFields<DeletePendingMessageResult>> {
     const author = requiredAuthorAccountId === undefined ? {} : { authorAccountId: requiredAuthorAccountId };
     const existing = await tx.sessionPendingMessage.findUnique({
         where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId, ...author },
-        select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, providerAction: true, replyProgress: true, deliveryFailure: true },
+        select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, providerAction: true,
+            replyProgress: true, deliveryFailure: true, inputAdmissionReceipt: true, authorAccountId: true },
     });
+    if (!existing && withdraw && withdrawReason === undefined && targetExecutionRunId === null && nativeAnswerAuthorAccountId !== undefined) {
+        const removedAnswer = await withdrawRetainedPendingNativeAnswerInTx(tx, { sessionId, localId, authorAccountId: nativeAnswerAuthorAccountId });
+        if (removedAnswer) return removedAnswer;
+    }
     if (requiredAuthorAccountId !== undefined && !existing) {
         return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), outcome: 'delivery_unknown' } as const;
     }
@@ -4776,6 +5269,51 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
             recipientCursors: [],
             ...(withdraw ? { outcome: alreadyDelivered ? 'removed' as const : committed ? 'already_delivered' as const : 'delivery_unknown' as const } : {}),
         };
+    }
+    const preparedReceipt = readPreparedFirstInputReceipt(existing.inputAdmissionReceipt);
+    if (preparedReceipt) {
+        if (!withdraw) return { ok: false, error: 'delivery-settlement-conflict' } as const;
+        const current = async (outcome: PendingMessageWithdrawOutcomeV1) =>
+            ({ ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), outcome }) as const;
+        if (preparedBirthOwnerAccountId !== preparedReceipt.actorAccountId
+            || existing.authorAccountId !== preparedBirthOwnerAccountId) return current('delivery_unknown');
+        if (isCancelledPreparedFirstInput(existing)) return current('removed');
+        const resendRequired = readPreparedFirstResendRequired(existing);
+        if (isOrdinaryPendingMutationFenced(existing) || (!resendRequired && existing.status !== 'queued') || alreadyDelivered) {
+            return current('delivery_unknown');
+        }
+        const birth = await tx.session.findUnique({
+            where: { id: sessionId },
+            select: { id: true, accountId: true, tag: true, active: true, archivedAt: true,
+                publisherGeneration: true, seq: true, pendingCount: true },
+        });
+        if (!birth || birth.accountId !== preparedBirthOwnerAccountId || !isPristinePreparedBirth(birth)
+            || birth.pendingCount !== (resendRequired ? 0 : 1) || readPreparedFirstInputLocalId(birth.tag) !== localId) return current('delivery_unknown');
+
+        const archivedAt = birth.archivedAt ?? new Date();
+        const removed = await tx.sessionPendingMessage.updateMany({ where: {
+            sessionId, localId, targetExecutionRunId, status: existing.status, deliveryState: existing.deliveryState,
+            providerAction: existing.providerAction, deliveryBlockedReason: existing.deliveryBlockedReason, discardedReason: existing.discardedReason,
+        }, data: {
+            ...pendingDeliveryStatusToPersistence({ status: 'discarded', reason: 'session_input_cancelled' }),
+            discardedAt: archivedAt, requesterBootstrap: getActivePrismaRuntime().DbNull,
+            inputAdmissionReceipt: { ...preparedReceipt, preparedFirstMessageState: 'withdrawn' },
+        } });
+        if (removed.count !== 1) return current('delivery_unknown');
+        await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
+        const state = await applyPendingSessionStateChange({
+            tx, sessionId,
+            ...pendingQueueCountChange(targetExecutionRunId, readPendingDeliveryStatus(existing), { status: 'discarded', reason: null }),
+        });
+        if (birth.archivedAt === null) {
+            await transitionSessionArchiveStateInTx({ tx, sessionId, accountId: birth.accountId, wasArchived: false, archivedAt });
+            const projection = { archivedAt: archivedAt.getTime() };
+            const recipients = await markSessionProjectionRecipientsChanged({ tx, sessionId, hint: projection });
+            afterTx(tx, () => publishSessionArchiveTransition({
+                sessionId, projection, recipientCursors: resolveSessionAccountChangePublications(recipients),
+            }));
+        }
+        return { ok: true, ...state, outcome: 'removed' } as const;
     }
     if (isOrdinaryPendingMutationFenced(existing)
         || (existing.status === "discarded" && isPendingDeliveryArchivedUncertaintyReasonV1(existing.discardedReason))) {
@@ -4946,24 +5484,37 @@ export async function markPendingActivationFailed(params: Readonly<{
                     const { encryptionMode } = await tx.session.findUniqueOrThrow({
                         where: { id: params.sessionId }, select: { encryptionMode: true },
                     });
-                    // An encrypted renewal can bring a new sign-in. A new Full send can also be starting it.
-                    // A Plain input waiting across this restoration can only use what the computer kept.
-                    retainQueueForManualStart = encryptionMode === 'plain' && await wasFullAccessRestoredForWaitingStartInTx(tx, {
+                    const accessRestored = await wasFullAccessRestoredForWaitingStartInTx(tx, {
                         machineId, installationId, accountId: start.accountId, requestedAt: start.requestedAt,
                     });
-                    if (!retainQueueForManualStart) return { ok: false, error: "session-not-found" } as const;
+                    // Preserve the queue for the person's next start after access returns.
+                    if (encryptionMode === 'e2ee' && accessRestored) return { ok: false, error: "session-not-found" } as const;
+                    retainQueueForManualStart = accessRestored;
                 }
             } else {
                 const authority = await assertSessionOwnerInTx({ tx, accountId: params.actorUserId, sessionId: params.sessionId });
                 if (!authority.ok) return { ok: false, error: "session-not-found" } as const;
             }
-            const runtimeConfigBlocked = params.failureCode === 'runtime_start_failed' && params.failureDetails?.reason === 'spawn-rejected';
             const runtimeReason = params.failureDetails?.runtimeReason;
+            const rpcFailed = params.failureDetails?.reason === 'spawn-rejected' && runtimeReason === 'rpc_failed';
+            const runtimeConfigBlocked = params.failureCode === 'runtime_start_failed'
+                && params.failureDetails?.reason === 'spawn-rejected' && !rpcFailed;
             const issue: SessionRuntimeIssueV1 | undefined = runtimeConfigBlocked && (
                 runtimeReason === TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 || isPendingActivationTeamModelFailureReasonV1(runtimeReason)
             )
                 ? { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code: runtimeReason,
                     occurredAt: Date.now() } : undefined;
+            if (params.scopedReopen && runtimeConfigBlocked && !issue) {
+                const waiting = await tx.session.findUniqueOrThrow({ where: { id: params.sessionId }, select: {
+                    id: true, accountId: true, archivedAt: true, encryptionMode: true, createdAt: true, runtimeMachineTarget: true,
+                    pendingCount: true, pendingBlockedCount: true, pendingVersion: true,
+                } });
+                // Nothing starts there before this person's App brings their sign-in again, and that wakes the waiting message.
+                if (await readPlacementWaitingForRequesterSignInInTx(tx, waiting)) return {
+                    ok: true, didFail: false, pendingCount: waiting.pendingCount, pendingBlockedCount: waiting.pendingBlockedCount,
+                    pendingVersion: waiting.pendingVersion, recipientCursors: [],
+                } as const;
+            }
             const didFail = await markPendingActivationAuthorizationFailedInTx({
                 tx,
                 sessionId: params.sessionId,
@@ -4974,7 +5525,8 @@ export async function markPendingActivationFailed(params: Readonly<{
             });
             const blockedReason = issue ? { reason: 'runtime_config_blocked', issue } as const : runtimeConfigBlocked
                 ? 'runtime_config_blocked' : 'session_input_target_unavailable';
-            if (didFail && !retainQueueForManualStart && params.failureCode === 'runtime_start_failed' && params.failureDetails
+            // A failed probe settles this start attempt. The existing queue can still deliver its input on reopen.
+            if (didFail && !retainQueueForManualStart && !rpcFailed && params.failureCode === 'runtime_start_failed' && params.failureDetails
                 && params.failureDetails.runtimeReason !== 'held_by_person') {
                 const blocked = await blockUnclaimedPendingInputInTx(tx, params.sessionId, params.requestId, blockedReason, 'activation');
                 if (blocked === 'blocked' || blocked === 'blocked-run') {
@@ -5194,21 +5746,29 @@ async function markPendingDeliveryRowsBlocked(
     };
 }
 
-/** Retain unread messages when the exact current quota refusal is explicitly stopped. */
-export async function holdUnreadPendingAfterQuotaStopInTx(tx: Tx, input: Readonly<{
+/** Retain unread messages when the exact current refusal is explicitly stopped. */
+export async function holdUnreadPendingAfterRefusalStopInTx(tx: Tx, input: Readonly<{
     sessionId: string;
+    turnId: string;
     changedByAccountId: string;
     observedAt: number;
 }>): Promise<void> {
     const { sessionId } = input;
     const queued = await tx.sessionPendingMessage.findMany({
         where: {
-            sessionId, status: 'queued', deliveryState: null, providerAction: null, turnStartWitnessId: null,
+            sessionId, status: 'queued', deliveryState: null, providerAction: null,
             targetExecutionRunId: null, messageRole: 'user',
+            OR: [{ turnStartWitnessId: null }, { turnStartWitnessId: input.turnId }],
         },
-        select: { localId: true, status: true, deliveryState: true, requestedAction: true },
+        select: {
+            localId: true, status: true, deliveryState: true, requestedAction: true,
+            turnStartWitnessId: true, deliveryFailure: true,
+        },
     });
     const waiting = queued.filter(row => !isHostSentLocalId(row.localId)
+        // The reopened input can still carry the start witness of this refused Turn.
+        && (row.turnStartWitnessId === null
+            || isSessionCredentialRefusal(SessionRuntimeIssueV1Schema.safeParse(row.deliveryFailure).data))
         && (row.requestedAction === null || PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction).data?.kind === 'enqueue'));
     const blocked = await markPendingDeliveryRowsBlocked(tx, {
         sessionId,
@@ -5598,12 +6158,10 @@ export async function resolveAcceptedPendingDelivery(params: {
                     if (committed.targetExecutionRunId !== targetExecutionRunId) {
                         return { ok: false, error: "transcript-conflict" } as const;
                     }
-                    if (targetExecutionRunId !== null) {
-                        const content = committed.content as PrismaJson.SessionMessageContent;
-                        const recipient = readParticipantRecipientRoutingIdentityV1(readPlainMessageMeta(content), 'stored');
-                        if (content.t === "plain" && (recipient?.kind !== "execution_run" || recipient.runId !== targetExecutionRunId)) {
-                            return { ok: false, error: "transcript-conflict" } as const;
-                        }
+                    if (targetExecutionRunId !== null && hasConflictingPendingRunRecipient(
+                        committed.content as PrismaJson.SessionMessageContent, targetExecutionRunId, 'stored',
+                    )) {
+                        return { ok: false, error: "transcript-conflict" } as const;
                     }
 
                     return {
@@ -5641,10 +6199,8 @@ export async function resolveAcceptedPendingDelivery(params: {
                         return { ok: false, error: "not-materialized" } as const;
                     }
                     const content = existing.content as PrismaJson.SessionPendingMessageContent;
-                    const recipient = readParticipantRecipientRoutingIdentityV1(readPlainMessageMeta(content), 'stored');
                     if (content.t === "plain" && (
-                        recipient?.kind !== "execution_run"
-                        || recipient.runId !== targetExecutionRunId
+                        hasConflictingPendingRunRecipient(content, targetExecutionRunId, 'stored')
                         || readSessionInputRequest(readPlainMessageMeta(content), 'stored') !== null
                     )) return { ok: false, error: "transcript-conflict" } as const;
                 }
@@ -5743,13 +6299,14 @@ export async function blockPendingDelivery(params: {
     const reason = params.reason === 'preparation_pending' ? params.reason : normalizePendingDeliveryBlockedReason(params.reason);
 
     if (!actorUserId || !sessionId || !localId || !reason) return { ok: false, error: "invalid-params" };
-    if (reason === 'preparation_pending' && (targetExecutionRunId === null || params.claimUpdatedAt === undefined)) {
+    if (reason === 'preparation_pending' && params.claimUpdatedAt === undefined) {
         return { ok: false, error: "invalid-params" };
     }
 
     const publisher = params.publisherAuthority;
     const homePublisher = publisher && 'kind' in publisher;
-    const admittedPublisher = targetExecutionRunId !== null || homePublisher ? publisher : undefined;
+    const requiresPublisher = targetExecutionRunId !== null || homePublisher || reason === 'preparation_pending';
+    const admittedPublisher = requiresPublisher ? publisher : undefined;
     if (params.authentication && !admittedPublisher) {
         const decision = await resolveSessionAccessForOperation(db, {
             accountId: actorUserId,
@@ -5768,7 +6325,7 @@ export async function blockPendingDelivery(params: {
         return await inTx(async (tx) => pendingPublicationResult<BlockPendingDeliveryResult>(async () => {
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
             const result: PendingPublicationFields<BlockPendingDeliveryResult> = await (async () => {
-                if ((targetExecutionRunId !== null || homePublisher) && (!admittedPublisher
+                if (requiresPublisher && (!admittedPublisher
                     || !await hasExactCurrentPublisherAuthorityInTx(tx,
                         admittedPublisher, actorUserId, sessionId, undefined, { admittedWork: true }))) {
                     const visible = await resolveStructuralSessionAccess(tx, { accountId: actorUserId, sessionId });
@@ -5869,25 +6426,30 @@ export async function blockPendingDelivery(params: {
                 const exactQuotaStop = reason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
                     && params.runtimeIssueV1?.source === 'usage_limit'
                     && params.runtimeIssueV1.code === INPUT_STOPPED_BEFORE_READ;
-                if (exactQuotaStop) {
+                const exactReconnect = current.status === 'blocked' && current.reason === reason
+                    && reason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
+                    && isPendingReconnectIssue(params.runtimeIssueV1?.code);
+                const refinesRefusal = exactQuotaStop || exactReconnect;
+                if (refinesRefusal) {
                     const previous = SessionRuntimeIssueV1Schema.safeParse(existing.deliveryFailure).data;
                     const accepted = SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress).data?.acceptedTurnId;
                     if (targetExecutionRunId !== null || accepted || current.status !== 'blocked' || current.reason !== reason
-                        || previous?.source !== 'usage_limit' || previous.occurredAt !== params.runtimeIssueV1?.occurredAt) {
+                        || !previous || previous.occurredAt !== params.runtimeIssueV1?.occurredAt
+                        || (exactQuotaStop ? previous.source !== 'usage_limit' : !isSessionCredentialRefusal(previous))) {
                         return { ok: false, error: 'delivery-settlement-conflict' } as const;
                     }
-                    if (previous.code === INPUT_STOPPED_BEFORE_READ) {
+                    if (previous.code === params.runtimeIssueV1?.code) {
                         return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
                     }
                 }
 
                 // A definite refusal ends an automatic input. Typed input keeps its place for the person.
-                const retireAutomaticInput = !exactQuotaStop && isHostSentLocalId(localId)
+                const retireAutomaticInput = !refinesRefusal && isHostSentLocalId(localId)
                     && (reason === "provider_rejected_before_acceptance" || reason === "provider_unavailable_before_acceptance");
                 const target = retireAutomaticInput ? { status: "discarded", reason } as const : { status: "blocked", reason } as const;
                 if (current.status === "discarded"
                     || (retireAutomaticInput && current.status === "blocked" && isPendingDeliveryProviderEffectPossibleV1(current))
-                    || (!exactQuotaStop && !isPendingDeliveryStatusTransitionAllowedV1(current, target))) {
+                    || (!refinesRefusal && !isPendingDeliveryStatusTransitionAllowedV1(current, target))) {
                     return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
                 }
                 if (params.onlyIfUndispatched && (existing.status !== "queued"
@@ -5895,7 +6457,7 @@ export async function blockPendingDelivery(params: {
                         || existing.deliveryState === "blocked" && existing.deliveryBlockedReason === "host_retired_before_dispatch"))) {
                     return { ok: false, error: "delivery-settlement-conflict" } as const;
                 }
-                const alreadyBlocked = !exactQuotaStop && existing.deliveryState === "blocked" && existing.deliveryBlockedReason === reason;
+                const alreadyBlocked = !refinesRefusal && existing.deliveryState === "blocked" && existing.deliveryBlockedReason === reason;
                 if (alreadyBlocked && params.onlyIfUnclaimed) return { ok: false, error: "delivery-settlement-conflict" } as const;
                 if (!alreadyBlocked) {
                     const persisted = pendingDeliveryStatusToPersistence(target);
@@ -5920,7 +6482,7 @@ export async function blockPendingDelivery(params: {
                         },
                         data: {
                             ...persisted,
-                            ...(exactQuotaStop ? { updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) } : {}),
+                            ...(refinesRefusal ? { updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) } : {}),
                             ...(target.status === "discarded" ? { discardedAt: new Date() } : {}),
                             deliveryFailure: params.runtimeIssueV1
                                 ? projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1)
@@ -5931,7 +6493,7 @@ export async function blockPendingDelivery(params: {
                 }
                 const progress = SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress);
                 const definitiveRefusal = reason === 'provider_rejected_before_acceptance' || reason === 'team_access_removed';
-                if (!exactQuotaStop && reason !== 'delivery_outcome_uncertain' && (params.runtimeIssueV1 || definitiveRefusal)
+                if (!refinesRefusal && reason !== 'delivery_outcome_uncertain' && (params.runtimeIssueV1 || definitiveRefusal)
                     && progress.success
                     && (progress.data.workflow
                         ? localId === deriveWorkflowSessionInputLocalIdV2(progress.data.workflow)
@@ -6307,9 +6869,10 @@ export async function discardPendingMessage(params: {
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
-                select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true },
+                select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, inputAdmissionReceipt: true },
             });
             if (!existing) return { ok: false, error: "not-found" } as const;
+            if (readPreparedFirstInputReceipt(existing.inputAdmissionReceipt)) return { ok: false, error: 'delivery-settlement-conflict' } as const;
             // A refused resume cannot retire custody already claimed by a runner.
             if (reason === 'resume_failed' && isOrdinaryPendingMutationFenced(existing)) {
                 return { ok: false, error: 'delivery-settlement-conflict' } as const;
@@ -6393,10 +6956,13 @@ export async function restorePendingMessage(params: {
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, replyProgress: true,
-                    targetExecutionRunId: true, requestedAction: true, deliveryFailure: true },
+                    targetExecutionRunId: true, requestedAction: true, deliveryFailure: true, inputAdmissionReceipt: true },
             });
+            if (isCancelledPreparedFirstInput(existing) || readPreparedFirstResendRequired(existing)) {
+                return { ok: false, error: 'delivery-settlement-conflict' } as const;
+            }
             if (!existing || isPendingDeliveryRetainedResolutionV1(existing)) return { ok: false, error: "not-found" } as const;
-            if (existing.replyProgress !== null && existing.status === 'discarded' && !readEndedPersonalWait(existing.replyProgress)) {
+            if (existing.status === 'discarded' && isPendingReplyRestoreBlocked(existing.replyProgress)) {
                 return { ok: false, error: 'delivery-settlement-conflict' } as const;
             }
             if (existing.status === "discarded" && isPendingDeliveryArchivedUncertaintyReasonV1(existing.discardedReason)) {
@@ -6407,9 +6973,11 @@ export async function restorePendingMessage(params: {
             }
 
             const target = { status: "queued" } as const;
+            const previous = readPendingDeliveryStatus(existing);
             let reservedPosition: number | undefined;
-            if (canTransitionPendingDeliveryStatus(existing, target) && readPendingDeliveryStatus(existing).status === "discarded") {
-                const position = await peekNextPendingQueuePosition(tx, sessionId);
+            if (canTransitionPendingDeliveryStatus(existing, target) && previous.status !== "queued") {
+                // A blocked message never left the queue and keeps its place.
+                const position = previous.status === "discarded" ? await peekNextPendingQueuePosition(tx, sessionId) : undefined;
                 reservedPosition = position;
                 const sentAgain = isRefusedInputSentAgainByPerson(existing, params.authentication);
                 const requestedAction = sentAgain || wasRefusedInputSentAgain(existing.requestedAction)
@@ -6420,7 +6988,7 @@ export async function restorePendingMessage(params: {
                     data: {
                         ...pendingRequeuedDeliveryData(),
                         ...(requestedAction ? { requestedAction: storedRequestedAction(requestedAction, sentAgain) } : {}),
-                        position,
+                        ...(position === undefined ? {} : { position }),
                     },
                 });
             }
@@ -6428,7 +6996,7 @@ export async function restorePendingMessage(params: {
             const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
-                pendingCountDelta: targetExecutionRunId === null && existing.status === "discarded" ? 1 : 0,
+                ...pendingQueueCountChange(targetExecutionRunId, previous, target),
                 ...(reservedPosition !== undefined ? { pendingQueueSeq: reservedPosition } : {}),
             });
             return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, };

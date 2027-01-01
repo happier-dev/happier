@@ -1,6 +1,6 @@
 import axios from '@/api/client/credentialAxios';
 import { Readable } from 'node:stream';
-import { decodeBase64 } from '@/api/encryption';
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -10,7 +10,8 @@ import { openSessionStoredContent } from '@/session/transport/encryption/session
 import type { StoredCredentials } from '@/persistence';
 import { DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionPostResponseV1Schema,
   DiscussionAgentPublisherResponseV1Schema, type DiscussionAgentPublisherPublicationV1 } from '@happier-dev/protocol/discussions/api';
-import { signDiscussionAttachmentAgentUploadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { discussionAttachmentAgentSigningPayloadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { signMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import type { DiscussionAttachmentSourceV1 } from '@happier-dev/protocol/discussions/attachments';
 import { DiscussionMessageContentV1Schema, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
 import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1, DISCUSSION_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
@@ -65,8 +66,8 @@ export async function uploadDiscussionAgentAttachments(input: Readonly<{
     readAttachmentSource: createDiscussionAttachmentFileReader({ references, sources: input.sources }),
     bindAgent: metadata => {
       const agent = { machineId: input.machineId, installationId: installation.installationId, publication: publicationFacts(publication) };
-      const signature = signDiscussionAttachmentAgentUploadV1({ homeId: input.serverIdentityId, accountId,
-        metadata: { ...metadata, agent }, privateKey: decodeBase64(installation.privateKey, 'base64url') });
+      const signature = signMachineInstallationStatement(discussionAttachmentAgentSigningPayloadV1({ homeId: input.serverIdentityId, accountId,
+        metadata: { ...metadata, agent } }), installation.privateKey, signCliMachineInstallationMessage);
       return { ...agent, signature };
     },
   });

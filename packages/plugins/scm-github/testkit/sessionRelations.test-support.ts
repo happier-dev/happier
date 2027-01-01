@@ -1,29 +1,44 @@
 import { PluginHostAccessRequestV2Schema } from '@happier-dev/protocol';
 import { parsePluginManifest, type PluginTestkitManifest } from '@happier-dev/plugin-sdk/manifest';
-import type { JsonValue, PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
+import { SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1 } from '@happier-dev/channels-protocol/v1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
+import type { TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_TEST_ACCOUNT, createStubGithubTransport, githubChecksBatchResponse } from '../src/triage/testkit/githubTriage.test-support.js';
 import { GITHUB_PULL_REQUEST_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../src/triage/__fixtures__/githubResponses.js';
 import { GITHUB_PLUGIN } from '../src/manifest.js';
+import { githubNativeActionId } from '../src/actions/actionIds.js';
+import { GITHUB_TRIAGE_ACTION_IDS_V1 } from '../src/triage/contribution.js';
 import { encodeGithubTriageConfiguration } from '../src/triage/configuration.js';
 import { buildGithubEntryLocator } from '../src/triage/locator.js';
 import { toTriageLocator } from '../src/triage/mapping/protocol.js';
-import { GITHUB_CONNECTED_ACCOUNT_ID } from '../src/observations/githubProviderContracts.js';
+import { GITHUB_CONNECTED_ACCOUNT_ID, GITHUB_CONNECTED_ACCOUNT_SERVICE } from '../src/observations/githubProviderContracts.js';
 import { CHANNELS_PLUGIN } from '../../channels/src/manifest.js';
+import { runConversationCheckpointedPollForInvocation } from '../../channels/src/ingress.js';
 import * as collections from '../../channels/src/collections.js';
 import { MemoryCollection } from '../../channels/src/testkit/memoryCollection.js';
 import { channelsOperationOnlyTargetedContributionsFixture } from '../../channels/src/testkit/operationOnlyTargetedContributionsFixture.js';
 
 /** Real registered GitHub → Channels writes; only HTTP, credentials, host
  * Session reads and Account persistence are supplied at their system boundaries. */
-export async function createGithubSessionRelationTestkit(options: Readonly<{ refuseRepositoryRead?: boolean; sessionWorkspace?: 'none' | 'other-repository' }> = {}) {
-  const transport = createStubGithubTransport({ respond: request => {
+export async function createGithubSessionRelationTestkit(options: Readonly<{
+  refuseRepositoryRead?: boolean;
+  sessionWorkspace?: 'none' | 'other-repository';
+  daemonSource?: 'native' | 'account';
+  setupDefault?: typeof GITHUB_TEST_ACCOUNT;
+  firstPoll?: boolean;
+  guest?: boolean;
+}> = {}) {
+  const transport = createStubGithubTransport({ binding: options.daemonSource
+    ? options.setupDefault ? { purpose: 'github-connected-account', account: options.setupDefault } : null
+    : undefined, respond: request => {
     const path = new URL(request.url).pathname;
     if (path === '/repositories/4210') return options.refuseRepositoryRead
       ? { status: 403, headers: { 'x-github-request-id': 'github-repository-read-403' }, body: { message: 'Forbidden' } }
       : { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
+    if (path === '/repos/octo-org/example-app') return { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
     if (path === '/user') return { status: 200, body: { id: 99, login: 'fixture-user' } };
     if (path === '/search/users') return { status: 200, body: { items: [{ id: 99, login: 'fixture-user', type: 'User' }] } };
     if (path.endsWith('/issues/comments') || path.endsWith('/sub_issues') || path.endsWith('/blocked_by')) return { status: 200, body: [] };
@@ -33,7 +48,22 @@ export async function createGithubSessionRelationTestkit(options: Readonly<{ ref
     if (path.endsWith('/graphql')) return githubChecksBatchResponse(request);
     return undefined;
   } });
-  const providerServices = { http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts };
+  const accounts = transport.context.services.connectedAccounts;
+  const connectedAccounts: PluginServices['connectedAccounts'] = { ...accounts,
+    async materialize(purpose, request, materializeOptions) {
+      if (!options.daemonSource) return accounts.materialize(purpose, request, materializeOptions);
+      const account = materializeOptions?.expectedAccount;
+      if (account) return { kind: 'httpHeaders', headers: { authorization: `Bearer fixture-${account.accountId}` } };
+      if (materializeOptions?.nativeService?.localId !== GITHUB_CONNECTED_ACCOUNT_ID) {
+        throw new PluginError({ code: 'plugin_connected_account_native_unavailable', message: 'No admitted GitHub sign-in' });
+      }
+      if (options.guest) {
+        throw new PluginError({ code: 'plugin_host_access_resource_not_selected', message: 'Machine sign-in requires custody' });
+      }
+      return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-machine' } };
+    },
+  };
+  const providerServices = { http: transport.context.services.http, connectedAccounts };
   const placement = (pluginId: string) => () => options.sessionWorkspace === 'none' ? null
     : { pluginId, machineId: 'relation-machine', materializationId: `${pluginId}-fixture` };
   const provider = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
@@ -75,8 +105,32 @@ export async function createGithubSessionRelationTestkit(options: Readonly<{ ref
         throw new Error(`Unexpected host Action ${actionId}`);
       } } as unknown as PluginServices['actions'],
   };
+  let firstPoll: Awaited<ReturnType<typeof runConversationCheckpointedPollForInvocation>> | undefined;
+  let firstPollRequests: (typeof transport.requests)[number][] = [];
   daemon = await createPluginTestkit({
-    manifest: CHANNELS_PLUGIN.manifest, module: CHANNELS_PLUGIN, targetedContributionContributors: [provider],
+    manifest: CHANNELS_PLUGIN.manifest, module: options.firstPoll ? {
+      ...CHANNELS_PLUGIN,
+      activate: api => CHANNELS_PLUGIN.activate({ ...api, actions: {
+        register(id, handler, registrationOptions) {
+          if (id !== SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1) {
+            api.actions.register(id, handler, registrationOptions);
+            return;
+          }
+          api.actions.register(id, async (input, context) => {
+            const result = await handler(input, context);
+            // Drive the real poll owner using the connection produced by attach.
+            const connection = [...state.rows.values()].find(row => !row.deleted
+              && row.value[collections.CHANNEL_STATE_FIELD.recordKind] === collections.CHANNEL_STATE_RECORD_KIND.connection);
+            if (connection) {
+              const before = transport.requests.length;
+              firstPoll = await runConversationCheckpointedPollForInvocation({ connectionId: connection.rowId, waitMs: 0 }, context);
+              firstPollRequests = transport.requests.slice(before);
+            }
+            return result;
+          }, registrationOptions);
+        },
+      } }),
+    } : CHANNELS_PLUGIN, targetedContributionContributors: [provider],
     resolveCurrentPluginMaterializationRef: placement(CHANNELS_PLUGIN.manifest.id),
     services: coreServices,
   });
@@ -110,7 +164,23 @@ export async function createGithubSessionRelationTestkit(options: Readonly<{ ref
   };
   const nativeCredential = provider.registration('connectedAccountDescriptors', GITHUB_CONNECTED_ACCOUNT_ID);
   if (!nativeCredential) throw new Error('Missing GitHub connected-account fixture registration');
-  const source = await createPluginTestkit({ manifest: accountManifest,
+  const nativeLinkActionId = githubNativeActionId(GITHUB_TRIAGE_ACTION_IDS_V1.linkSession);
+  const nativeLinkHandler = provider.registration('actions', nativeLinkActionId);
+  if (!nativeLinkHandler) throw new Error('Missing GitHub native link fixture registration');
+  const source = options.daemonSource ? await createPluginTestkit({
+    manifest: { ...accountManifest, contributes: {
+      actions: actions.filter(action => action.id === nativeLinkActionId), connectedAccountDescriptors,
+    } },
+    module: { activate(api) {
+      api.connectedAccounts.register(GITHUB_CONNECTED_ACCOUNT_ID, nativeCredential);
+      api.actions.register(nativeLinkActionId, nativeLinkHandler);
+    } },
+    actionTargets: [daemon],
+    resolveCurrentPluginMaterializationRef: placement(GITHUB_PLUGIN.manifest.id),
+    services: { ...providerServices,
+      // The exact native source invocation has its own admitted purpose lease.
+      connectedAccounts: { ...connectedAccounts, getBinding: async () => null } },
+  }) : await createPluginTestkit({ manifest: accountManifest,
     module: { activate(api) { api.connectedAccounts.register(GITHUB_CONNECTED_ACCOUNT_ID, nativeCredential); },
       activateAccount: GITHUB_PLUGIN.activateAccount },
     actionTargets: [core], resolveCurrentPluginMaterializationRef: placement(GITHUB_PLUGIN.manifest.id), services: providerServices });
@@ -120,12 +190,14 @@ export async function createGithubSessionRelationTestkit(options: Readonly<{ ref
   const seed = createTriageSourceV1Fixture().configuredInstance;
   const token = encodeGithubTriageConfiguration({ v: 1, selection: { kind: 'selected', unitIds: ['octo-org/example-app'] } });
   if (token === null) throw new Error('Invalid configured GitHub fixture');
-  const instance = { ...seed, instance: { ...seed.instance, source: { pluginId: GITHUB_PLUGIN.manifest.id, localId: 'github-forge' } },
-    binding: { purpose: 'github-connected-account', account: GITHUB_TEST_ACCOUNT }, localInstanceKey: 'github.com', configuration: { v: 1 as const, token } };
+  const instance: TriageConfiguredSourceInstanceV1 = { ...seed, instance: { ...seed.instance, source: { pluginId: GITHUB_PLUGIN.manifest.id, localId: 'github-forge' } },
+    binding: options.daemonSource === 'native' ? { purpose: 'github-connected-account', source: 'native', service: GITHUB_CONNECTED_ACCOUNT_SERVICE }
+      : { purpose: 'github-connected-account', account: GITHUB_TEST_ACCOUNT }, localInstanceKey: 'github.com', configuration: { v: 1 as const, token } };
   const localRef = { kindId: 'pull-request', collisionScope: 'github:4210', entryId: '1284' };
   const locator = buildGithubEntryLocator({ owner: 'octo-org', name: 'example-app', entryNumber: localRef.entryId,
     webUrl: 'https://github.com/octo-org/example-app/pull/1284' });
   if (locator === null) throw new Error('Invalid GitHub entry fixture');
   return { source, invokeBinding, instance, localRef, locator: toTriageLocator(locator), state, transport,
+    readFirstPoll: () => ({ result: firstPoll, requests: firstPollRequests }),
     async dispose() { await source.dispose(); await core.dispose(); await daemon.dispose(); await provider.dispose(); } };
 }

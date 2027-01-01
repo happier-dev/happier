@@ -29,7 +29,7 @@ it('refuses to resume on an enrolled Restricted Machine with a Session key only 
     const credentials = { token, encryption: null };
     const expected = {
       ...scope, accountId,
-      installationEd25519Pk: installation.installationEd25519Pk,
+      installationMlDsa65Pk: installation.installationMlDsa65Pk,
       installationXWingPk: installation.installationXWingPk,
     };
     const recoverySecret = randomBytes(32);

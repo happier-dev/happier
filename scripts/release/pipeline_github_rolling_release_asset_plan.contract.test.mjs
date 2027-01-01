@@ -17,7 +17,7 @@ for (const [label, versionedName, stableName] of products) {
     const checksumsName = `checksums-product-v${version}.txt`;
     const metadataName = 'latest.json';
     const plan = buildRollingAssetPlan({
-      immutableNames: [versionedName, `${versionedName}.sig`, checksumsName, `${checksumsName}.minisig`, metadataName],
+      immutableNames: [versionedName, `${versionedName}.sig`, checksumsName, `${checksumsName}.minisig`, `${checksumsName}.minisig2`, metadataName],
       payloadNames: [versionedName, `${versionedName}.sig`],
       version,
       rollingTag: 'product-preview',
@@ -51,11 +51,13 @@ test('rolling aliases leave signed metadata canonical', () => {
     `${payloadName}.sig`,
     `checksums-happier-v${version}.txt`,
     `checksums-happier-v${version}.txt.minisig`,
+    `checksums-happier-v${version}.txt.minisig2`,
     'latest.json',
   ];
   const plan = buildRollingAssetPlan({
     immutableNames: [payloadName, ...metadataNames],
-    payloadNames: [payloadName, `${payloadName}.sig`],
+    // Component envelopes are payload of the main envelope, and still keep their names.
+    payloadNames: [payloadName, ...metadataNames],
     version,
     rollingTag: 'cli-stable',
   });

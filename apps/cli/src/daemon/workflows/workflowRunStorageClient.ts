@@ -2,8 +2,9 @@ import { Readable } from 'node:stream';
 import { iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
-import { bindWorkflowRunFilmHttpPathV1, supportsWorkflowRunFilmV1, WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_FILM_CONTENT_TYPE_V1, WorkflowRunFilmUploadV1Schema,
-  type WorkflowRunFilmUploadV1, isWorkflowRunExecutorStorageOperationV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { bindWorkflowRunFilmHttpPathV1, supportsWorkflowRunFilmV1, supportsWorkflowRunOnStopV1, WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_FILM_CONTENT_TYPE_V1, WorkflowRunFilmUploadV1Schema,
+  type WorkflowRunFilmUploadV1, WorkflowRunReportUploadV1Schema, WorkflowRunReportOutcomeV1Reader, type WorkflowRunReportOutcomeV1,
+  type WorkflowRunReportUploadV1, isWorkflowRunExecutorStorageOperationV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowRunHomeOriginResponseV1Schema, type WorkflowRunHomeOriginCancelV1, type WorkflowRunHomeOriginInputV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 export type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -19,6 +20,7 @@ import type { logger } from '@/ui/logger';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { captureServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { observeAccountChanges } from '@/api/observeAccountChanges';
 import {
   createDefaultPluginInstallationPublisherHeader,
@@ -26,6 +28,21 @@ import {
 } from '@/plugins/installations/publisherProof';
 
 export { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+
+/** An exact read can wait without repeating the Action that owns it. */
+export function readWorkflowRunStorageAfterReconnect<T>(home: HomeReadConnection | undefined,
+  signal: AbortSignal | undefined, operation: Readonly<{ operation: string }>, send: () => Promise<T>): Promise<T> {
+  switch (operation.operation) {
+    case 'get':
+    case 'invocations.get':
+    case 'invocations.list':
+    case 'invocations.current':
+    case 'run-key.census':
+      return exchangeAfterHomeReconnect(home, signal, send);
+    default:
+      return send();
+  }
+}
 
 export function createWorkflowHomeOriginInput(storage: Pick<ReturnType<typeof createWorkflowRunStorageClient>, 'execute'>) {
   return async (runId: string, request: Readonly<{ input?: WorkflowRunHomeOriginInputV1; cancel?: WorkflowRunHomeOriginCancelV1 }>,
@@ -220,6 +237,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
   machineId?: string;
   pressedRunId?: string;
   serverHttpBaseUrl?: string;
+  homeReadConnection?: HomeReadConnection;
   createPublisherHeader?: CreatePluginInstallationPublisherHeader;
   resolveAuthorizationHeaders?: (request: Readonly<{ method: 'POST'; path: string; body: unknown }>) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>) {
@@ -228,14 +246,41 @@ export function createWorkflowRunStorageClient(params: Readonly<{
   const createPublisherHeader = params.createPublisherHeader ?? createDefaultPluginInstallationPublisherHeader;
   // A sign-in that belongs to one computer proves that computer on its reads too.
   const restrictedMachineId = readRestrictedMachineCredentialScope(params.token)?.machineId;
-  const supportsTestFilms = async (signal?: AbortSignal): Promise<boolean> => {
+  const readStorageCapabilities = async (baseUrl: string, signal?: AbortSignal): Promise<unknown> => {
     try {
       const capability = await axios.get<unknown>(
-        `${readBaseUrl()}${WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH}`, { timeout: 0, ...(signal ? { signal } : {}) });
-      return supportsWorkflowRunFilmV1(capability.data);
+        `${baseUrl}${WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH}`, { timeout: 0, ...(signal ? { signal } : {}) });
+      return capability.data;
     } catch {
-      return false;
+      return undefined;
     }
+  };
+  const supportsTestFilms = async (signal?: AbortSignal): Promise<boolean> =>
+    supportsWorkflowRunFilmV1(await readStorageCapabilities(readBaseUrl(), signal));
+  type FileTarget = Readonly<{ runId: string; invocationId: string }>;
+  const publisherMachineId = params.machineId ?? restrictedMachineId;
+  const writeInvocationFile = async (target: FileTarget, body: WorkflowRunFilmUploadV1 | WorkflowRunReportUploadV1,
+    bytes?: Uint8Array, signal?: AbortSignal): Promise<unknown> => {
+    const path = bindWorkflowRunFilmHttpPathV1(target.runId, target.invocationId);
+    const [publisherHeader, authorizationHeaders] = await Promise.all([
+      createPublisherHeader({ method: 'POST', path, body }),
+      params.resolveAuthorizationHeaders
+        ? params.resolveAuthorizationHeaders({ method: 'POST', path, body })
+        : { Authorization: `Bearer ${params.token}` },
+    ]);
+    if (!publisherHeader || !authorizationHeaders) throw Object.assign(new Error('storage_unavailable'), { code: 'storage_unavailable' });
+    const frame = Readable.from(iterateBinaryUploadFrameV1(body, bytes ? [{ bytes, storedSizeBytes: bytes.byteLength }] : []));
+    const response = await axios.post<unknown>(`${readBaseUrl()}${path}`, frame, {
+      timeout: 0, ...(signal ? { signal } : {}),
+      headers: {
+        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+        ...authorizationHeaders,
+        'Content-Type': WORKFLOW_RUN_FILM_CONTENT_TYPE_V1,
+        ...(params.pressedRunId === target.runId ? { [PRESSED_WORKFLOW_RUN_HEADER_V1]: target.runId } : {}),
+        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader,
+      },
+    });
+    return response.data;
   };
   const client = {
     supportsTestFilms,
@@ -245,38 +290,30 @@ export function createWorkflowRunStorageClient(params: Readonly<{
       bytes?: Uint8Array,
       signal?: AbortSignal,
     ): Promise<'saved' | 'unsupported' | 'quota_exceeded' | 'storage_unavailable'> {
-      const publisherMachineId = params.machineId ?? restrictedMachineId;
       if (!publisherMachineId) return 'storage_unavailable';
-      const path = bindWorkflowRunFilmHttpPathV1(target.runId, target.invocationId);
-      const url = `${readBaseUrl()}${path}`;
-      const options = { timeout: 0, ...(signal ? { signal } : {}) };
       try {
         if (!await supportsTestFilms(signal)) return 'unsupported';
         const body = WorkflowRunFilmUploadV1Schema.parse({ ...receipt, publisherMachineId });
-        const [publisherHeader, authorizationHeaders] = await Promise.all([
-          createPublisherHeader({ method: 'POST', path, body }),
-          params.resolveAuthorizationHeaders
-            ? params.resolveAuthorizationHeaders({ method: 'POST', path, body })
-            : { Authorization: `Bearer ${params.token}` },
-        ]);
-        if (!publisherHeader || !authorizationHeaders) return 'storage_unavailable';
-        const frame = Readable.from(iterateBinaryUploadFrameV1(body, bytes ? [{ bytes, storedSizeBytes: bytes.byteLength }] : []));
-        const response = await axios.post<{ saved?: unknown }>(url, frame, {
-          ...options,
-          headers: {
-            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-            ...authorizationHeaders,
-            'Content-Type': WORKFLOW_RUN_FILM_CONTENT_TYPE_V1,
-            ...(params.pressedRunId === target.runId ? { [PRESSED_WORKFLOW_RUN_HEADER_V1]: target.runId } : {}),
-            [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader,
-          },
-        });
-        return response.data?.saved === true ? 'saved' : 'storage_unavailable';
+        const response = await writeInvocationFile(target, body, bytes, signal);
+        return typeof response === 'object' && response !== null && 'saved' in response && response.saved === true ? 'saved' : 'storage_unavailable';
       } catch (error) {
         if (readAxiosResponseErrorCode(error) === 'quota_exceeded') return 'quota_exceeded';
         if (typeof error === 'object' && error !== null && 'response' in error
           && (error.response as { status?: number } | undefined)?.status === 404) return 'unsupported';
         return 'storage_unavailable';
+      }
+    },
+    async writeReport(target: FileTarget, parentAttempt: number, bytes: Uint8Array, signal?: AbortSignal):
+      Promise<WorkflowRunReportOutcomeV1> {
+      try {
+        const body = WorkflowRunReportUploadV1Schema.parse({
+          purpose: 'invocation_report', publisherMachineId, parentAttempt, storedSizeBytes: bytes.byteLength,
+        });
+        return WorkflowRunReportOutcomeV1Reader.parse(await writeInvocationFile(target, body, bytes, signal));
+      } catch (error) {
+        signal?.throwIfAborted();
+        const code = readAxiosResponseErrorCode(error) ?? readActionErrorCodeV1(error) ?? 'storage_unavailable';
+        throw Object.assign(new Error(code, { cause: error }), { code });
       }
     },
     observeChanges: (
@@ -325,6 +362,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
                 ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
                 ...authorizationHeaders,
                 'Content-Type': 'application/json',
+                ...(currentOperation.operation === 'cancel' ? { Accept: WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 } : {}),
                 ...(pressedRun ? { [PRESSED_WORKFLOW_RUN_HEADER_V1]: params.pressedRunId } : {}),
                 ...(publisherHeader ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader } : {}),
               },
@@ -345,11 +383,20 @@ export function createWorkflowRunStorageClient(params: Readonly<{
             return await request();
           });
         };
-        const response = await sendOperation(operation).catch(async (error: unknown) => {
+        let wireOperation = operation;
+        // An older Home refuses an address, so no test starts there without a way back. Clearing one is safe to leave out.
+        if (operation.operation === 'invocations.fact' && operation.onStop === null
+          && !supportsWorkflowRunOnStopV1(await readStorageCapabilities(baseUrl, options.signal))) {
+          const { onStop: _onStop, ...legacy } = operation;
+          wireOperation = legacy;
+        }
+        const response = await readWorkflowRunStorageAfterReconnect(params.homeReadConnection, options.signal, operation,
+          () => sendOperation(wireOperation)).catch(async (error: unknown) => {
           if (operation.operation !== 'get' || operation.includeUsage === undefined || !isInvalidParamsHttp400(error)) throw error;
           // An older Home rejects the additive usage-summary flag on exact reads; retry without it.
           const { includeUsage: _includeUsage, ...legacy } = operation;
-          return await sendOperation(legacy);
+          return await readWorkflowRunStorageAfterReconnect(params.homeReadConnection, options.signal, legacy,
+            () => sendOperation(legacy));
         });
         const follow = (() => {
           const data = response.data !== null && typeof response.data === 'object' && !Array.isArray(response.data)

@@ -42,15 +42,19 @@ import type { WorkflowEditorDraft } from './workflowEditorDraft';
 import {
     insertSuiteTestStep,
     readSuiteTestRows,
+    removeSuiteTestRow,
+    restoreSuiteTestRow,
+    type WorkflowSuiteTestRemoval,
     sharedSuiteTestSteps,
     updateSuiteTestRows,
+    updateSuiteBrowserSizeExecution,
     type PerTestMoment,
 } from './workflowSuiteTestGroups';
 import { LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 as STOP } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { createProjectServiceDeclarationTargetIdV1, ProjectServiceDeclarationRefV1Schema, type ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
-export { addSuiteTest, moveSuiteTest, removeSuiteTest } from './workflowSuiteTestGroups';
+export { addSuiteTest, moveSuiteTest } from './workflowSuiteTestGroups';
 
 type Binding = WorkflowActionLeafV1['input'][string];
 
@@ -148,13 +152,15 @@ function containsTest(block: WorkflowBlock): boolean {
 }
 
 function suiteLayout(draft: WorkflowEditorDraft) {
-    const firstTest = draft.blocks.findIndex(containsTest);
+    const testRows = readSuiteTestRows(draft);
+    const sizesLoop = testRows.sizes?.block;
+    const firstTest = draft.blocks.findIndex(block => block === sizesLoop || containsTest(block));
     const before = draft.blocks.slice(0, firstTest < 0 ? draft.blocks.length : firstTest);
     const setup = before.find((block): block is Group => isSetup(block) && block.onlyWhen === undefined);
     const early = placed(before, ROOT).flatMap(entry => isSetup(entry.block) && entry.block.onlyWhen === undefined
         ? placed(entry.block.body, groupBody(entry.block)) : [entry]);
     const testContainers = draft.blocks.filter(containsTest);
-    const loop = testContainers.length === 1 && testContainers[0]?.kind === 'loop' ? testContainers[0] : undefined;
+    const loop = !sizesLoop && testContainers.length === 1 && testContainers[0]?.kind === 'loop' ? testContainers[0] : undefined;
     const repeating = loop?.repetition.kind === 'items' && loop.repetition.execution === 'sequential' && loop.onlyWhen === undefined;
     const container = repeating ? loop.body.filter(containsTest) : [];
     const rowGroup = container.length === 1 && container[0]?.kind === 'group' &&
@@ -169,7 +175,6 @@ function suiteLayout(draft: WorkflowEditorDraft) {
         ? placed(entry.block.body, groupBody(entry.block)) : [entry]) ?? [];
     const eachEnd = row?.rowGroup ? placed(row.rowGroup.always ?? [], { kind: 'groupAlways', groupId: row.rowGroup.id }) : [];
     const end = placed(draft.alwaysAtEnd ?? [], END);
-    const testRows = readSuiteTestRows(draft);
     return { before, early, setup, row, eachSetup, perTest, eachEnd, end, testRows, shared: testRows.plain ? sharedSuiteTestSteps(testRows.rows) : undefined };
 }
 
@@ -218,6 +223,24 @@ function suiteScripts(layout: ReturnType<typeof suiteLayout>, branch: DatabaseSe
         const script = namedScript(entry.block);
         return script !== undefined ? [{ ...entry, action: entry.block, script }] : [];
     });
+}
+
+export function refreshSuiteBrowserSizeExecution(draft: WorkflowEditorDraft): WorkflowEditorDraft {
+    const layout = suiteLayout(draft);
+    if (!layout.testRows.sizes) return draft;
+    const database = readDatabaseSelection(layout);
+    return updateSuiteBrowserSizeExecution(draft, layout.testRows, database !== undefined ||
+        suiteScripts(layout, database).some(script => script.when === 'once'));
+}
+
+export function removeSuiteTest(draft: WorkflowEditorDraft, blockId: string): ReturnType<typeof removeSuiteTestRow> {
+    const removed = removeSuiteTestRow(draft, blockId);
+    return removed.removal ? { ...removed, draft: refreshSuiteBrowserSizeExecution(removed.draft) } : removed;
+}
+
+export function restoreSuiteTest(draft: WorkflowEditorDraft, removal: WorkflowSuiteTestRemoval): WorkflowEditorDraft {
+    const restored = restoreSuiteTestRow(draft, removal);
+    return restored === draft ? draft : refreshSuiteBrowserSizeExecution(restored);
 }
 
 function setupPlace(draft: WorkflowEditorDraft, moment: 'beforeAll' | 'beforeEach'): Readonly<{ draft: WorkflowEditorDraft; list: WorkflowBlockListRef }> | undefined {
@@ -303,6 +326,11 @@ export function setSuiteTestData(draft: WorkflowEditorDraft, choice: SuiteTestDa
 
 /** Use when the caller presents the reason a data choice is unavailable. */
 export function trySetSuiteTestData(draft: WorkflowEditorDraft, choice: SuiteTestData, context?: SuiteStartingStateContext): SuiteTestDataWriteResult {
+    const result = trySetSuiteTestDataInLayout(draft, choice, context);
+    return result.kind === 'updated' ? { ...result, draft: refreshSuiteBrowserSizeExecution(result.draft) } : result;
+}
+
+function trySetSuiteTestDataInLayout(draft: WorkflowEditorDraft, choice: SuiteTestData, context?: SuiteStartingStateContext): SuiteTestDataWriteResult {
     if (choice.kind === 'branch' || choice.kind === 'local') return writeDatabaseSelection(draft, choice, context);
     const next = writeNonBranchData(draft, choice, context);
     if (next === draft && choice.kind === 'script') return { kind: 'unavailable', reason: 'unsupported_data_layout', draft };
@@ -564,6 +592,11 @@ function momentPlace(draft: WorkflowEditorDraft, moment: SuiteMoment, index: num
 }
 
 export function addSuiteMomentStep(draft: WorkflowEditorDraft, moment: SuiteMoment, block: WorkflowBlock, index?: number): WorkflowEditorDraft {
+    const next = addSuiteMomentStepInLayout(draft, moment, block, index);
+    return next === draft ? draft : refreshSuiteBrowserSizeExecution(next);
+}
+
+function addSuiteMomentStepInLayout(draft: WorkflowEditorDraft, moment: SuiteMoment, block: WorkflowBlock, index?: number): WorkflowEditorDraft {
     const ids = collectWorkflowBlockIds(draft);
     if ([...collectWorkflowBlockIds({ ...draft, onRunFailure: [], alwaysAtEnd: [], blocks: [block] })].some(id => ids.has(id))) return draft;
     if (isPerTestMoment(moment)) {
@@ -619,6 +652,11 @@ export function setSuiteCommand(draft: WorkflowEditorDraft, blockId: string, com
 
 /** `index` counts the moment's own steps as `readSuiteStartingState` lists them (for a step of one test, that test's), the moved one included. */
 export function moveSuiteMomentStep(draft: WorkflowEditorDraft, blockId: string, moment: SuiteMoment, index?: number): WorkflowEditorDraft {
+    const next = moveSuiteMomentStepInLayout(draft, blockId, moment, index);
+    return next === draft ? draft : refreshSuiteBrowserSizeExecution(next);
+}
+
+function moveSuiteMomentStepInLayout(draft: WorkflowEditorDraft, blockId: string, moment: SuiteMoment, index?: number): WorkflowEditorDraft {
     const { moments } = readSuiteStartingState(draft);
     const entry = moments.find(({ block }) => block.id === blockId);
     if (!entry || entry.held) return draft;
@@ -646,6 +684,11 @@ export function moveSuiteMomentStep(draft: WorkflowEditorDraft, blockId: string,
 }
 
 export function removeSuiteMomentStep(draft: WorkflowEditorDraft, blockId: string): WorkflowEditorDraft {
+    const next = removeSuiteMomentStepInLayout(draft, blockId);
+    return next === draft ? draft : refreshSuiteBrowserSizeExecution(next);
+}
+
+function removeSuiteMomentStepInLayout(draft: WorkflowEditorDraft, blockId: string): WorkflowEditorDraft {
     return readSuiteStartingState(draft).moments.some(({ block, held }) => block.id === blockId && !held)
         ? editWrappedMoment(draft, blockId) ?? removeMomentBlock(draft, blockId) : draft;
 }

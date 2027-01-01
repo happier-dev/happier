@@ -1,15 +1,28 @@
 import type { ResolvedPluginEnablement, UnavailableAgentPlugin } from '../types';
 import { createActionExecuteFailureError, isActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
-import type { PluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { isUnreadableAccountPluginIntentCauseV1, UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1, type PluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { getOrganizationPolicyPluginRule, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { isDeepStrictEqual } from 'node:util';
 
 import { configuration } from '@/configuration';
+import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { describeHomeCertificateActionFailure } from '@/server/homeClientCertificateFiles';
 
 const ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE = "Couldn't check your plugins with your Home. Make sure it is running and reachable, then try again.";
+const UNREADABLE_ACCOUNT_PLUGIN_INTENT_MESSAGE = "Your Home answered, but this computer couldn't read what it says about this plugin. Update Happier on this computer, then try again.";
 export const ORGANIZATION_BLOCKED_PLUGIN_MESSAGE = 'Your organization blocks this plugin on this computer.';
+
+/** Whether this admission failed at the Home transport, where native recovery can help. */
+export function isPluginCensusHomeUnreachable(
+    plugin: Pick<UnavailableAgentPlugin, 'code' | 'unavailableCause'>,
+): boolean {
+    const cause = plugin.unavailableCause;
+    if (plugin.code !== 'plugin_account_census_failed' || !cause) return false;
+    return cause.httpStatus === null
+        ? isNetworkConnectionErrorCode(cause.errorCode)
+        : cause.httpStatus === 408 || cause.httpStatus >= 500;
+}
 
 /** What a person reads when an Agent's plugin is not in use; each entry point words only the switched-off case. */
 export function describeUnavailableAgentPlugin(
@@ -26,6 +39,7 @@ export function describeUnavailableAgentPlugin(
 
 /** A refused or unusable Home certificate stops this read before any plugin is involved; only its owner's words help. */
 export function describeAccountPluginCensusFailure(cause: ActionFailureCauseV1 | undefined): string {
+    if (isUnreadableAccountPluginIntentCauseV1(cause)) return UNREADABLE_ACCOUNT_PLUGIN_INTENT_MESSAGE;
     return describeHomeCertificateActionFailure(cause, configuration.activeServerId) ?? ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE;
 }
 
@@ -60,7 +74,7 @@ export function resolveBundledPluginEnablement(params: Readonly<{
         return [pluginId, Object.freeze({ accountEnabled, machineEnabled, enabled: accountEnabled === true && machineEnabled,
             ...(accountUnavailable && machineEnabled ? {
                 unavailableCode: 'plugin_account_census_failed' as const,
-                ...(params.accountFailure ? { unavailableCause: params.accountFailure.failureCause } : {}),
+                unavailableCause: params.accountFailure?.failureCause ?? UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1,
                 ...(params.accountFailure?.requestId ? { unavailableRequestId: params.accountFailure.requestId } : {}),
             } : {}),
         })];
@@ -103,12 +117,13 @@ export function createPluginEnablementUnavailableError(
 }
 
 /** Carries the census refusal through the existing Session launch error contract. */
-export function projectAccountPluginCensusLaunchError(error: unknown): SessionSpawnLaunchErrorV1 | null {
+export function projectAccountPluginCensusLaunchError(error: unknown, pluginId?: string): SessionSpawnLaunchErrorV1 | null {
     if (!isActionExecuteFailure(error) || error.errorCode !== 'plugin_account_census_failed') return null;
+    const message = describeAccountPluginCensusFailure(error.failureCause);
     return {
         kind: 'launch_error',
         code: error.errorCode,
-        message: describeAccountPluginCensusFailure(error.failureCause),
+        message: pluginId && !isUnreadableAccountPluginIntentCauseV1(error.failureCause) ? `${pluginId} — ${message}` : message,
         failureCause: {
             phase: 'client_start',
             failureReason: 'unknown',
@@ -116,5 +131,16 @@ export function projectAccountPluginCensusLaunchError(error: unknown): SessionSp
             ...(error.failureCause ? { actionCause: error.failureCause } : {}),
             ...(error.requestId ? { requestId: error.requestId } : {}),
         },
+    };
+}
+
+/** Projects the admitted Agent refusal for a Session resume. */
+export function projectUnavailableAgentResumeLaunchError(
+    plugin: Pick<UnavailableAgentPlugin, 'pluginId' | 'code' | 'unavailableCause' | 'unavailableRequestId'>,
+): SessionSpawnLaunchErrorV1 {
+    return projectAccountPluginCensusLaunchError(createPluginEnablementUnavailableError(plugin), plugin.pluginId) ?? {
+        kind: 'launch_error',
+        code: plugin.code,
+        message: describeUnavailableAgentPlugin(plugin, 'This Agent plugin is disabled. Re-enable it in Plugins to resume this Session.'),
     };
 }

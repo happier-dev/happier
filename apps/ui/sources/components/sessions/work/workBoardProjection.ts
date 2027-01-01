@@ -7,7 +7,8 @@ import type { WorkItem } from './workProjection';
 export function readWorkItemGroupInput(item: WorkItem): PieceGroupInput {
     const { state, bucket, hasCurrentRequest } = item.status;
     if (hasCurrentRequest === true) return { questionWaiting: true };
-    if (isWorkStatusFailure(item.status)) return { lastAttempt: 'failed' };
+    // Its turn ended, but only the person can end what stopped it: a missing sign-in.
+    if (isWorkStatusFailure(item.status)) return { lastAttempt: 'failed', ...(item.cause?.waits ? { questionWaiting: true } : {}) };
     switch (state) {
         // Work that was ended early is "Stopped" wherever it is shown; only a Task is canceled.
         case 'cancelled':

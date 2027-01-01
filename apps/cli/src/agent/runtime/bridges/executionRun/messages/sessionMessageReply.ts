@@ -57,7 +57,7 @@ export async function observeExecutionRunCommittedReply(args: Readonly<{
     // Home links a reply only to an answer it already has.
     if (body.type === 'task_complete' && turn.resultAwaitsHome) return refuseUnlinkedReplies(turn.inputIds);
     const outcome: SessionMessageReplyOutcomeV1 = body.type === 'turn_failed' ? { kind: 'failed' }
-        : { kind: body.type === 'turn_cancelled' ? 'cancelled' : 'terminal_no_result' };
+        : body.type === 'turn_cancelled' ? { kind: 'cancelled' } : { kind: 'terminal_no_result' };
     const localId = body.type === 'task_complete' ? turn.committedResultLocalId
         : body.type === 'turn_cancelled' ? turn.committedPartialResultLocalId : undefined;
     const reply = fulfillExecutionRunInputReply({ session, turnId, inputIds: turn.inputIds, outcome,

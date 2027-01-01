@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS, TokenStorage, type PendingExternalAuth } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -8,8 +8,12 @@ import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import * as cryptoRandom from '@/platform/cryptoRandom';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { Modal } from '@/modal';
+import { installBrowserIrohSharedWorkerBoundary } from '@/dev/testkit/mocks/browserIrohSharedWorker';
+import { resetPackagedBrowserIrohEndpointClientForTests } from '@/sync/runtime/browserIroh/endpointClient';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { adoptHomeProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
-import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { getServerFeaturesSnapshot, primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -46,6 +50,51 @@ afterEach(async () => {
 });
 
 describe('LostAccessView custody', () => {
+    it('starts provider recovery through the saved Iroh Home', async () => {
+        const serverUrl = 'https://recovery-iroh-home.example.test';
+        const serverId = 'srv_recovery_iroh_home';
+        const endpointId = 'a'.repeat(64);
+        const destination = 'https://provider.example.test/recovery';
+        const navigate = vi.fn();
+        const browser = await installBrowserRuntimeForTests({ url: 'https://client.example.test/', onNavigate: navigate });
+        onTestFinished(browser.restore);
+        resetPackagedBrowserIrohEndpointClientForTests();
+        onTestFinished(resetPackagedBrowserIrohEndpointClientForTests);
+        const features = createRootLayoutFeaturesResponse({
+            features: { auth: { recovery: { providerReset: { enabled: true } } } },
+            capabilities: { serverIdentity: { serverIdentityId: serverId }, auth: { recovery: { providerReset: { providers: ['github'] } } } },
+        });
+        const paramsPath = '/v1/auth/external/github/params';
+        const worker = installBrowserIrohSharedWorkerBoundary({
+            respond: request => request.startsWith(`GET ${paramsPath}?`)
+                ? Response.json({ url: destination })
+                : Response.json(features),
+        });
+        const fetchAtOrigin = vi.fn(async (input: RequestInfo | URL) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features') return Response.json(features);
+            if (path === paramsPath) return Response.json({ url: destination });
+            return new Response(null, { status: 404 });
+        });
+        setRuntimeFetch(fetchAtOrigin);
+        const home = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: serverUrl, revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId, relayUrls: ['https://relay.example.test/'] }] },
+            source: 'manual',
+        });
+        await setActiveServerId(home.id, { scope: 'device' });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features, serverIdentityId: serverId } });
+
+        const screen = await renderScreen(<LostAccessView returnTo="/restore" onStartNew={() => {}} />);
+        await vi.waitFor(() => expect(screen.findByTestId('lost-access-provider-github')).not.toBeNull());
+        await screen.pressByTestIdAsync('lost-access-provider-github');
+
+        await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith(destination));
+        expect(fetchAtOrigin.mock.calls.some(([input]) => new URL(String(input)).pathname === paramsPath)).toBe(false);
+        expect(worker.writtenRequests().filter(request => request.startsWith(`GET ${paramsPath}?`))).toHaveLength(1);
+        expect((await TokenStorage.readPendingExternalAuthState()).value).toMatchObject({ provider: 'github', intent: 'reset', serverId });
+    });
+
     it('does not treat the generic lost-access warning as authority to replace marked custody', async () => {
         const features = createRootLayoutFeaturesResponse({
             features: { auth: { recovery: { providerReset: { enabled: true } } } },

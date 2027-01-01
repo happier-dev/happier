@@ -91,7 +91,11 @@ export async function discloseUnconfirmedProvisionedRecoveryKey(
  * on identically; `retired` is the one outcome a host may ignore.
  */
 export async function completeHomeCredentialAuthentication(params: Readonly<{
-    outcome: Readonly<{ credentials: AuthCredentials; recoverySecret?: Uint8Array | null }>;
+    outcome: Readonly<{
+        credentials: AuthCredentials;
+        recoverySecret?: Uint8Array | null;
+        reviewedCredentials?: AuthCredentials | null;
+    }>;
     signInMethodId: string;
     target: HomeCredentialTarget;
     /**
@@ -102,20 +106,23 @@ export async function completeHomeCredentialAuthentication(params: Readonly<{
     signal?: AbortSignal;
     loginWithCredentials: (
         credentials: AuthCredentials,
-        options: Readonly<{ target: HomeCredentialTarget; signInMethodId: string }>,
+        options: Readonly<{ target: HomeCredentialTarget; signInMethodId: string; reviewedCredentials?: AuthCredentials | null }>,
     ) => Promise<AuthCredentialLifecycleResult>;
     onCompleted: () => void | Promise<void>;
 }>): Promise<HomeCredentialAuthenticationCompletion> {
     const reminderTarget: RecoveryKeyReminderTarget = params.reminderTarget ?? params.target;
     // With a password the Home holds this key too, wrapped by it.
     const onlyCopy = params.signInMethodId !== 'email_password';
+    const { reviewedCredentials } = params.outcome;
+    const persistenceOptions = {
+        target: params.target,
+        signInMethodId: params.signInMethodId,
+        ...(reviewedCredentials !== undefined ? { reviewedCredentials } : {}),
+    };
     let persistence: AuthCredentialLifecycleResult;
     let adopted = false;
     try {
-        persistence = await params.loginWithCredentials(params.outcome.credentials, {
-            target: params.target,
-            signInMethodId: params.signInMethodId,
-        });
+        persistence = await params.loginWithCredentials(params.outcome.credentials, persistenceOptions);
         if (persistence.kind === 'finish_encryption_setup') {
             // Keep the exact custody handle and let the existing presenter own
             // Finish/Abandon/Keep. Its retry still enters canonical adoption.
@@ -128,7 +135,7 @@ export async function completeHomeCredentialAuthentication(params: Readonly<{
                         return pending;
                     }
                     if (params.signal?.aborted) return { kind: 'recovery_failed' };
-                    return await params.loginWithCredentials(params.outcome.credentials, { target: params.target, signInMethodId: params.signInMethodId });
+                    return await params.loginWithCredentials(params.outcome.credentials, persistenceOptions);
                 },
                 onCompleted: () => { adopted = true; },
             });

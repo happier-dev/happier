@@ -1,10 +1,18 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { FollowDeliveryProjectionV1Schema, type FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import { SessionMessageRoleSchema, type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { SessionTurnV1Schema, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { readStoredSessionMessageDeliveryResolutionV1, SessionMessageNotDeliveredV1Schema, type SessionMessageDeliveryResolutionV1, type SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { SessionMessageDeliveryResolutionV1Schema, SessionMessageNotDeliveredV1Schema, type SessionMessageDeliveryResolutionV1, type SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionStoredMessageContentSchema as SessionMessageContentSchema, type SessionStoredMessageContent as SessionMessageContent } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+
+const followDeliveryAnswer = answerReader(FollowDeliveryProjectionV1Schema);
+const admissionReceiptAnswer = answerReader(SessionInputAdmissionReceiptV1Schema);
+const deliveryResolutionAnswer = answerReader(SessionMessageDeliveryResolutionV1Schema);
+const notDeliveredAnswer = answerReader(SessionMessageNotDeliveredV1Schema);
+const runtimeIssueAnswer = answerReader(SessionRuntimeIssueV1Schema);
+const turnAnswer = answerReader(SessionTurnV1Schema);
 
 export type TranscriptMessageLookupResult = {
     id: string;
@@ -38,20 +46,20 @@ export function parseTranscriptLookupMessageFromUnknown(found: unknown): Transcr
     const role = record.messageRole == null ? null : SessionMessageRoleSchema.safeParse(record.messageRole);
     if (role && !role.success) return null;
     const receipt = record.inputAdmissionReceipt === undefined ? null
-        : SessionInputAdmissionReceiptV1Schema.safeParse(record.inputAdmissionReceipt);
+        : admissionReceiptAnswer.safeParse(record.inputAdmissionReceipt);
     if (receipt && !receipt.success) return null;
-    const turn = record.turn === undefined ? null : SessionTurnV1Schema.safeParse(record.turn);
+    const turn = record.turn === undefined ? null : turnAnswer.safeParse(record.turn);
     if (turn && !turn.success) return null;
-    const inputDeliveryIssue = record.inputDeliveryIssue === undefined ? null : SessionRuntimeIssueV1Schema.safeParse(record.inputDeliveryIssue);
+    const inputDeliveryIssue = record.inputDeliveryIssue === undefined ? null : runtimeIssueAnswer.safeParse(record.inputDeliveryIssue);
     if (inputDeliveryIssue && !inputDeliveryIssue.success) return null;
     const followDeliveryProjection = record.followDeliveryProjection === undefined
         ? undefined
-        : FollowDeliveryProjectionV1Schema.safeParse(record.followDeliveryProjection);
+        : followDeliveryAnswer.safeParse(record.followDeliveryProjection);
     if (followDeliveryProjection && !followDeliveryProjection.success) return null;
     const deliveryResolution = record.deliveryResolution === undefined ? null
-        : readStoredSessionMessageDeliveryResolutionV1(record.deliveryResolution);
-    if (record.deliveryResolution !== undefined && !deliveryResolution) return null;
-    const notDelivered = record.notDelivered === undefined ? null : SessionMessageNotDeliveredV1Schema.safeParse(record.notDelivered);
+        : deliveryResolutionAnswer.safeParse(record.deliveryResolution);
+    if (deliveryResolution && !deliveryResolution.success) return null;
+    const notDelivered = record.notDelivered === undefined ? null : notDeliveredAnswer.safeParse(record.notDelivered);
     if (notDelivered && !notDelivered.success) return null;
     for (const key of ['acceptedTurnId', 'turnStartWitnessId']) {
         const value = record[key];
@@ -76,7 +84,7 @@ export function parseTranscriptLookupMessageFromUnknown(found: unknown): Transcr
         content: content.data,
         ...(role?.success ? { messageRole: role.data } : {}),
         ...(receipt?.success ? { inputAdmissionReceipt: receipt.data } : {}),
-        ...(deliveryResolution ? { deliveryResolution } : {}),
+        ...(deliveryResolution?.success ? { deliveryResolution: deliveryResolution.data } : {}),
         ...(notDelivered?.success ? { notDelivered: notDelivered.data } : {}),
         ...(typeof record.acceptedTurnId === 'string' ? { acceptedTurnId: record.acceptedTurnId } : {}),
         ...(typeof record.turnStartWitnessId === 'string' ? { turnStartWitnessId: record.turnStartWitnessId } : {}),

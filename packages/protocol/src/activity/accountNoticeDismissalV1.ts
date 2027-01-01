@@ -1,5 +1,5 @@
 import { AccountNoticeDismissInputV1Schema, AccountNoticeDismissResultV1Schema } from './accountNoticeRecoveryV1.js';
-import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, canSetAccountNoticeReminderV1, readOwnedNoticeArtifactV1,
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, canSetAccountNoticeReminderV1, isWorkSuggestionNoticeV1, readOwnedNoticeArtifactV1,
   type AccountNoticeArtifactHeaderV1, type UsageNoticeArtifactHeaderV1 } from './usageNoticeArtifactV1.js';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '../artifacts/artifactRevisionV1.js';
 import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
@@ -14,13 +14,17 @@ type NoticeArtifact = Readonly<{
   header: Readonly<Record<string, unknown>>; body: unknown; revision: ArtifactRevisionV1;
 }>;
 
-export const AccountNoticeDismissActionInputV1Schema = lazyZodSchema(() => z.union([
-  AccountNoticeDismissInputV1Schema,
-  z.strictObject({
-    ...AccountNoticeDismissInputV1Schema.shape,
-    operation: z.enum(['dismiss', 'undo']), expectedRevision: ArtifactRevisionV1Schema,
-  }),
-]));
+export const AccountNoticeDismissActionInputV1Schema = lazyZodSchema(() => {
+  const explicitChoice = { ...AccountNoticeDismissInputV1Schema.shape, expectedRevision: ArtifactRevisionV1Schema };
+  return z.union([
+    AccountNoticeDismissInputV1Schema,
+    z.strictObject({
+      ...explicitChoice, operation: z.literal('dismiss'),
+      reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    }),
+    z.strictObject({ ...explicitChoice, operation: z.literal('undo') }),
+  ]);
+});
 export const AccountNoticeDismissActionResultV1Schema = lazyZodSchema(() => z.union([
   AccountNoticeDismissResultV1Schema,
   z.strictObject({ artifactId: AccountNoticeDismissInputV1Schema.shape.artifactId,
@@ -75,6 +79,11 @@ export async function mutateAccountNoticeArtifactV1(actionId: typeof INBOX_NOTIC
   const undo = operation === 'undo';
   const settleRecovery = notice.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 && notice.healthPhase === 'recovered';
   const reversible = notice.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 && !notice.resolved && !settleRecovery;
+  const workSuggestion = notice.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 && isWorkSuggestionNoticeV1(notice);
+  const reason = 'reason' in request && typeof request.reason === 'string' ? request.reason : undefined;
+  if (reason !== undefined && (!workSuggestion || !reversible)) {
+    return { ok: false as const, errorCode: 'usage_notice_unavailable', error: 'usage_notice_unavailable' };
+  }
   if (undo) {
     if (!reversible || notice.status !== 'dismissed') {
       return { ok: false as const, errorCode: 'usage_notice_unavailable', error: 'usage_notice_unavailable' };
@@ -82,8 +91,13 @@ export async function mutateAccountNoticeArtifactV1(actionId: typeof INBOX_NOTIC
   } else if (notice.status === 'dismissed') {
     return { artifactId: request.artifactId, status: 'unchanged' as const };
   }
+  const header: AccountNoticeArtifactHeaderV1 | UsageNoticeArtifactHeaderV1 = {
+    ...artifact.header, ...notice, status: undo ? 'open' : 'dismissed', ...(settleRecovery ? { resolved: true } : {}),
+  };
+  if (undo && header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1) delete header.dismissalReason;
+  if (reason !== undefined && header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1) header.dismissalReason = reason;
   const result = await port.write({ artifactId: request.artifactId, expectedRevision: artifact.revision,
-    header: { ...artifact.header, ...notice, status: undo ? 'open' : 'dismissed', ...(settleRecovery ? { resolved: true } : {}) },
+    header,
     body: settleRecovery
       ? JSON.stringify({ ...AccountNoticeArtifactBodyV1Schema.parse(JSON.parse(artifact.body)), resolved: true })
       : artifact.body }).catch((error: unknown) => {

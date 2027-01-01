@@ -6,6 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { projectRuntimePackageContents } from '@happier-dev/cli-common/componentArtifacts';
+import { scaffoldLocalPlugin } from '../scaffold/scaffold';
 import { createPluginManifestV2Fixture } from '../testkit/manifestV2Fixture';
 import { ensureManagedJavaScriptRuntimeCommand } from '@/packagedRuntime/js/managedJavaScriptRuntime';
 import { PluginAuthorBundlerUnavailableError } from './bundleDaemonRuntime';
@@ -87,6 +89,83 @@ describe('materializePrepublicationAuthorWorkspacePackages', () => {
       await rm(projectRoot, { recursive: true, force: true });
     }
   });
+
+  it('gives a scaffolded plugin the types an installed CLI carries as one file', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-author-packed-types-')));
+    try {
+      const runtimeModules = join(root, 'cli', 'node_modules');
+      const put = async (path: string, value: unknown) => {
+        await mkdir(dirname(join(runtimeModules, path)), { recursive: true });
+        await writeFile(join(runtimeModules, path), typeof value === 'string' ? value : JSON.stringify(value), 'utf8');
+      };
+      const sdk = '@happier-dev/plugin-sdk', protocol = '@happier-dev/protocol';
+      const entry = (path: string) => ({ types: `./dist/${path}.d.ts`, default: `./dist/${path}.js` });
+      await put(`${sdk}/package.json`, {
+        name: sdk, version: '0.0.0', type: 'module', main: './dist/index.js', types: './dist/index.d.ts',
+        exports: { '.': entry('index'), './protocol': entry('protocol') }, files: ['dist'],
+        dependencies: { [protocol]: '0.0.0' }, bundledDependencies: [protocol],
+        happier: { publicSdkRelease: { posture: 'developer_preview' } },
+      });
+      for (const name of ['index', 'protocol']) await put(`${sdk}/dist/${name}.js`, 'export {};\n');
+      await put(`${sdk}/dist/index.d.ts`, [
+        "import type { Definition } from '@happier-dev/protocol';",
+        'export declare function definePlugin(definition: Definition): Readonly<{ manifest: Definition; activate: () => void }>;',
+        'export declare function defineUiSurfaceDefinition<const T>(surface: T): T;',
+        '',
+      ].join('\n'));
+      await put(`${sdk}/dist/protocol.d.ts`, "export { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol';\n");
+      await put(`${protocol}/package.json`, {
+        name: protocol, version: '0.0.0', type: 'module', main: './dist/index.js', types: './dist/index.d.ts',
+        exports: { '.': entry('index') }, dependencies: { 'schema-kit': '1.2.3' },
+      });
+      await put(`${protocol}/dist/index.js`, 'export {};\n');
+      await put(`${protocol}/dist/index.d.ts`, [
+        "import type { Schema } from 'schema-kit';",
+        'type Actions = Readonly<Record<string, Readonly<Record<string, unknown>> & Readonly<{ run: (input: { note: string }) => unknown }>>>;',
+        'export type Definition = Readonly<{ id: string; version: string; actions?: Actions }> & Readonly<Record<string, unknown>>;',
+        'export declare function defineProtocolObject(...fields: readonly unknown[]): Schema;',
+        'export declare function defineProtocolString(...options: readonly unknown[]): Schema;',
+        '',
+      ].join('\n'));
+      await put('schema-kit/package.json', { name: 'schema-kit', version: '1.2.3', main: 'index.js', types: 'index.d.ts' });
+      await put('schema-kit/index.js', 'module.exports = {};\n');
+      await put('schema-kit/index.d.ts', 'export type Schema = Readonly<{ schema: true }>;\n');
+
+      const scaffold = await scaffoldLocalPlugin({ targetDir: join(root, 'plugin'), pluginId: 'acme.notes', displayName: 'Notes' });
+      if (!scaffold.ok) throw new Error(JSON.stringify(scaffold.diagnostics));
+      const materialize = () => materializePrepublicationAuthorWorkspacePackages({
+        projectRoot: scaffold.targetDir, packageNames: [sdk],
+        bundles: [sdk, protocol].map((packageName) => ({
+          packageName, srcDir: join(runtimeModules, packageName), destDir: join(root, 'unused', packageName),
+        })),
+      });
+      const older = await materialize();
+      const olderRoot = older.packageRootsByName.get(sdk);
+      await older.cleanup();
+
+      await projectRuntimePackageContents(join(root, 'cli'));
+      await expect(lstat(join(runtimeModules, sdk, 'dist/index.d.ts'))).rejects.toMatchObject({ code: 'ENOENT' });
+      const current = await materialize();
+      const sdkRoot = current.packageRootsByName.get(sdk)!;
+      // The folder is named by its contents: the author receives the same files as from a CLI with loose declarations.
+      expect(sdkRoot).toBe(olderRoot);
+
+      const link = join(scaffold.targetDir, 'node_modules', sdk);
+      await mkdir(dirname(link), { recursive: true });
+      await symlink(sdkRoot, link, process.platform === 'win32' ? 'junction' : 'dir');
+      const nodeTypes = join(scaffold.targetDir, 'node_modules/@types/node');
+      await mkdir(nodeTypes, { recursive: true });
+      await writeFile(join(nodeTypes, 'index.d.ts'), 'export {};\n', 'utf8');
+      await promisify(execFile)(process.execPath, [
+        fileURLToPath(new URL('../../../../../scripts/workspaces/runTypeScriptCli.mjs', import.meta.url)), '-p', 'tsconfig.json',
+      ], { cwd: scaffold.targetDir, env: { ...process.env, HAPPIER_DEV_TARGET_EXECUTION: '1' } }).catch((error: { stdout?: string }) => {
+        throw new Error(error.stdout || String(error));
+      });
+      await current.cleanup();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
 
 describe('resolvePluginAuthorToolchainSpawnInvocation', () => {

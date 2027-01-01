@@ -1,8 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet } from 'react-native-unistyles';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 import { DEFAULT_SESSION_PRESET_ID, readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
@@ -20,7 +21,7 @@ import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTe
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { isBuiltInLaunchProfile } from '@/components/profiles/edit/launchProfileSave';
 import { useRoleCatalogEntry } from '@/components/roles/catalog/useRoleCatalog';
-import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
+import { describeRolePurpose, roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import {
     isLaunchProfileSaveConflict,
     promptLaunchProfileUnsavedChanges,
@@ -41,9 +42,12 @@ import { useProfilesListModel } from '@/components/profiles/useProfilesListModel
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import { presentDocumentShareActionFailure } from '@/components/sharing/documents/useDocumentShareController';
 import { PageHeader, PageHeaderActionButton, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
+import { PageNoteBand } from '@/components/ui/layout/PageNoteBand';
+import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
+import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { useNewSessionEntryRouter } from '@/components/sessions/new/navigation/newSessionEntry';
-import { ProfileCompatibilityIcon } from '@/components/sessions/new/components/ProfileCompatibilityIcon';
+import { PresetMark } from '@/components/profiles/PresetMark';
 import { PageHeaderMenu, type PageHeaderMenuAction, type PageHeaderMenuIntent } from '@/components/ui/layout/PageHeaderEntityParts';
 import { Item } from '@/components/ui/lists/Item';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -71,7 +75,6 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
 import { publishLaunchProfileForShare } from './publishLaunchProfileForShare';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -87,6 +90,7 @@ import { openProfileCollectionHref } from './ProfileCollectionList';
 import { newProfileRoute, PROFILES_COLLECTION_ROOT, profileRoute } from './profileCollectionRoutes';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { useProfilesCollection, useSavedPresetOffline, type ProfilesCollection } from './useProfilesCollection';
+import { draftSourceFact, draftSourceHref, type DraftSource } from '@/components/profiles/draftSource';
 import { StaysBehindNotice } from '@/components/profiles/StaysBehindNotice';
 import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/portableStartArtifactsV1';
 import { LaunchProfileSaveNotice } from './LaunchProfileSaveNotice';
@@ -96,7 +100,7 @@ import { createHappierCollectionDraftTitleStore, type HappierCollectionDraftTitl
 export type ProfileDetailTarget =
     | Readonly<{ kind: 'profile'; profileId: string }>
     | Readonly<{ kind: 'draft'; cloneFrom: string | null; fromDraftId?: string | null; fromDraftScope?: ServerAccountScope | null;
-        fromSessionId?: string | null; fromTeam?: TeamAddress | null }>;
+        fromSessionId?: string | null; fromRunId?: string | null; fromTeam?: TeamAddress | null }>;
 
 type MigrationView = 'review' | 'conflict' | null;
 
@@ -145,7 +149,7 @@ async function sendLaunchProfileCopy(artifactId: string, scope: Readonly<{ serve
             serverId: scope.serverId, expectedAccountId: scope.accountId,
         });
         if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return;
-        if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return;
+        if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return;
         if (!result.ok) throw new Error(result.error);
     } catch {
         Modal.alert(t('roles.settings.sendCopyFailed'));
@@ -177,8 +181,9 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     const { target } = props;
     const fromDraftId = target.kind === 'draft' ? target.fromDraftId : null;
     const fromSessionId = target.kind === 'draft' ? target.fromSessionId : null;
+    const fromRunId = target.kind === 'draft' ? target.fromRunId : null;
     const fromTeam = target.kind === 'draft' ? target.fromTeam : null;
-    const addressedDraft = Boolean(fromDraftId || fromSessionId || fromTeam);
+    const addressedDraft = Boolean(fromDraftId || fromSessionId || fromRunId || fromTeam);
     const teamReturnHref = fromTeam ? teamSharedKindPath(fromTeam, 'presets') : undefined;
     const focusedScope = useAccountSettingsScope(!addressedDraft);
     const fromDraftScope = target.kind === 'draft' ? target.fromDraftScope : null;
@@ -187,7 +192,7 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     const credentialLifetime = binding && (fromTeam || areServerAccountScopesEqual(binding.scope, fromDraftScope)) ? binding : null;
     const scope = addressedDraft ? credentialLifetime?.scope ?? null : focusedScope;
     const sourceId = target.kind === 'draft' ? target.cloneFrom : target.profileId;
-    const { draft, discard, retrySession } = useLaunchProfileEditorDraft({ enabled: true, fromDraftId, fromSessionId, scope,
+    const { draft, discard, retrySource } = useLaunchProfileEditorDraft({ enabled: true, fromDraftId, fromSessionId, fromRunId, scope,
         cloneFrom: sourceId, saveAsBuiltin: target.kind === 'profile' });
     const saved = target.kind === 'profile' ? collection.resolveProfile(target.profileId) : null;
     const [dirtyProfile, setDirtyProfile] = React.useState<{ profile: AiLaunchProfile; scope: ServerAccountScope | null } | null>(null);
@@ -225,7 +230,7 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
             copy={reason === 'session-start-unavailable' ? { title: t('profilesPage.readFailedTitle'), body: t('crews.useAgainPresetUnavailable') }
                 : target.kind === 'profile' && reason === 'profile-not-found' ? presentArtifactGone() : undefined}
             backHref={teamReturnHref} onRetry={!scope || reason === 'session-start-unavailable' ? undefined
-                : reason === 'session-unavailable' ? async () => retrySession() : () => refreshProfileCatalog(scope)} />;
+                : reason === 'session-unavailable' ? async () => retrySource() : () => refreshProfileCatalog(scope)} />;
     }
     return <ProfileDetail key={profile.id} profile={profile} isDraft={draft.status === 'ready'}
         isDirty={dirtyProfile?.profile.id === profile.id && areServerAccountScopesEqual(dirtyProfile.scope, scope)}
@@ -234,7 +239,7 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
         folderChanged={draft.status === 'ready' && draft.folderChanged}
         sourcePresetName={draft.status === 'ready' ? draft.sourcePresetName : undefined}
         staysBehind={draft.status === 'ready' ? draft.removed : undefined}
-        fromSession={draft.status === 'ready' ? draft.fromSession : undefined}
+        madeFrom={draft.status === 'ready' ? draft.madeFrom : undefined}
         legacyCloneSource={draft.status === 'ready' ? draft.legacyCloneSource : undefined}
         collection={collection} onDiscardDraft={discard} fromDraftId={fromDraftId} credentialLifetime={credentialLifetime}
         fromTeamId={fromTeam?.teamId} teamReturnHref={teamReturnHref}
@@ -250,16 +255,31 @@ function BuiltInPresetDetail({ profile }: Readonly<{ profile: NonNullable<Return
     return <ItemList>
         <PageHeader testID="settings.profiles.detail.header" alwaysShowTitle
             title={profile.name}
+            meta={[{ key: 'kind', text: t('profilesPage.builtInPreset') }]} markSpan="title"
             description={t(profile.id === DEFAULT_SESSION_PRESET_ID ? 'profilesPage.builtInCodeDescription' : 'profilesPage.builtInWorkDescription')}
-            leading={<PageHeaderMarkSlot><ProfileCompatibilityIcon profile={{ compatibility: {}, compatibilityByTargetKey: profile.compatibilityByTargetKey, isBuiltIn: true }} size={22} /></PageHeaderMarkSlot>}
+            leading={<PageHeaderMarkSlot><PresetMark presetId={profile.id} size={22} /></PageHeaderMarkSlot>}
             primaryAction={{ testID: 'settings.profiles.detail.duplicate', title: t('profiles.actions.duplicateProfile'),
                 onPress: () => openProfileCollectionHref(router, newProfileRoute(profile.id), true, 'ProfileDetail.duplicate') }} />
-        <ItemGroup>
-            {startsAs ? <Item title={t('profilesPage.startsAsSection')} detail={startsAs} showChevron={false} mode="info" /> : null}
-            {profile.placement && typeof profile.placement === 'object' && 'kind' in profile.placement && profile.placement.kind === 'managed'
-                ? <Item title={t('workflows.page.sections.whereTitle')} detail={t('newSession.folder.noFolder')} showChevron={false} mode="info" /> : null}
-            {toolCalls ? <Item title={t('session.toolCallActions.title')} detail={toolCalls.label} showChevron={false} mode="info" /> : null}
+        <PageNoteBand testID="settings.profiles.detail.builtInNote">{t('profilesPage.builtInNote')}</PageNoteBand>
+        {roleId ? <ItemGroup title={t('profilesPage.startsAsSection')}>
+            <Item testID="settings.profiles.detail.startsAs" title={t('crews.role')} subtitle={role ? describeRolePurpose(role) || undefined : undefined} detail={startsAs ?? t('common.loading')}
+                icon={<Icon name={START_AS_ICONS.role} />} showChevron={false} mode="info" />
+        </ItemGroup> : null}
+        {/* A built-in Preset names no Agent: the person's own pick stands, for its Role when it has one. */}
+        <ItemGroup title={t('profilesPage.agentSection')}>
+            <Item testID="settings.profiles.detail.agent" title={startsAs ? t('profilesPage.runsOnForRole', { role: startsAs }) : t('profilesPage.runsOn')}
+                detail={t('roles.settings.engineYourPick')} icon={<Icon name="sparkle" />} showChevron={false} mode="info" />
         </ItemGroup>
+        {profile.placement && typeof profile.placement === 'object' && 'kind' in profile.placement && profile.placement.kind === 'managed'
+            ? <ItemGroup title={t('profilesPage.placeSection')}>
+                <Item testID="settings.profiles.detail.folder" title={t('profiles.launchPlacement.directory')} subtitle={t('profilesPage.managedFolderDescription')}
+                    detail={t('newSession.folder.noFolder')} icon={<Icon name="folder" />} showChevron={false} mode="info" />
+            </ItemGroup> : null}
+        {profile.toolCalls && toolCalls ? <ItemGroup title={t('profilesPage.viewSection')}>
+            <Item testID="settings.profiles.detail.toolCalls" title={t('session.toolCallActions.title')} detail={toolCalls.label}
+                subtitle={profile.toolCalls === 'hidden' ? t('profilesPage.toolCallsHiddenDescription') : undefined}
+                icon={<Icon name="wrench" />} showChevron={false} mode="info" />
+        </ItemGroup> : null}
     </ItemList>;
 }
 
@@ -299,10 +319,10 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     draftSecretBindings?: ProfileRecordV1['secretBindings'];
     folderChanged?: boolean;
     sourcePresetName?: string;
-    /** What a draft made from a Session left with it. */
+    /** What a draft made from a Session or Run left with it. */
     staysBehind?: readonly PortableStartOmissionV1[];
-    /** The Session a draft was made from. */
-    fromSession?: Readonly<{ sessionId: string; name: string }>;
+    /** The Session or Run a draft was made from. */
+    madeFrom?: DraftSource;
     legacyCloneSource?: ProfileLegacyCloneSourceV1;
     collection: ProfilesCollection;
     onDiscardDraft(): void;
@@ -658,9 +678,12 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         <ProfileDetailHeader
             identity={offline || viewOnly ? null : identity}
             sourcePresetName={props.sourcePresetName}
-            fromSession={props.fromSession}
-            onOpenSession={sessionId => router.push(buildScopedSessionRouteHref({ sessionId, serverId: accountScope?.serverId }) as never)}
+            madeFrom={props.madeFrom}
+            onOpenSource={source => router.push(draftSourceHref(source, accountScope?.serverId))}
             onCancel={isDraft ? cancel : undefined}
+            onOwnerChange={isDraft && !props.fromDraftId && isLaunchProfileV2(profile) ? setCreateOwner : undefined}
+            owner={createOwner}
+            serverId={accountScope?.serverId ?? null}
             profile={profile}
             isDraft={isDraft}
             builtIn={builtIn}
@@ -681,10 +704,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         ) : null}
         {removed ? <SurfaceStateCard testID="settings.profiles.detail.notFound" kind="unavailable"
             title={t('profilesPage.notFoundTitle')} reason={t('profilesPage.notFoundDescription')} /> : null}
-        {isDraft && !props.fromDraftId && isLaunchProfileV2(profile) ? <ArtifactCreateOwnerField
-            testID="settings.profiles.draft.owner" serverId={accountScope?.serverId ?? null}
-            owner={createOwner} onChange={setCreateOwner} /> : null}
-        {isDraft && props.staysBehind ? <StaysBehindNotice testID="settings.profiles.draft.staysBehind" removed={props.staysBehind} /> : null}
+        {isDraft && props.staysBehind ? <StaysBehindNotice testID="settings.profiles.draft.staysBehind" from={props.madeFrom} removed={props.staysBehind} /> : null}
         {openApproval ? (
             <ActionApprovalPendingNotice testID="settings.profiles.detail.approval"
                 message={t('secrets.catalog.approvalPending')} onOpenApproval={openApproval} />
@@ -702,6 +722,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             profile={profile}
             sourcePreservingClone={props.legacyCloneSource !== undefined}
             draftSecretBindings={props.draftSecretBindings}
+            isDraft={isDraft}
             folderChanged={props.folderChanged}
             legacyCloneSource={props.legacyCloneSource}
             machineId={null}
@@ -730,10 +751,14 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
     /** The name and description as they are typed; `null` where they are not edited here. */
     identity: PresetIdentityEditor | null;
     isDraft: boolean;
+    /** Choosing who a new preset belongs to; absent where that is settled. */
+    onOwnerChange?: (owner: ArtifactTeamOwner | undefined) => void;
+    owner?: ArtifactTeamOwner;
+    serverId: string | null;
     builtIn: boolean;
     sourcePresetName?: string;
-    fromSession?: Readonly<{ sessionId: string; name: string }>;
-    onOpenSession: (sessionId: string) => void;
+    madeFrom?: DraftSource;
+    onOpenSource: (source: DraftSource) => void;
     nameStore: HappierCollectionDraftTitleStore;
     collection: ProfilesCollection;
     dirty: boolean;
@@ -746,18 +771,21 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
     crewUsage: string | null;
     lastUsed: boolean;
 }>) {
-    const { profile, collection, identity, fromSession } = props;
+    const { profile, collection, identity, madeFrom } = props;
+    const source = madeFrom && draftSourceFact(madeFrom);
     const typedName = props.nameStore.useTitle().trim();
     const legacy = profile as AIBackendProfile;
     const title = typedName
         || (props.isDraft ? t('profilesPage.newProfileTitle') : getProfileDisplayName(legacy));
     const status = props.isDraft ? null : collection.describeStatus(legacy);
     const meta: PageHeaderMetaFact[] = props.isDraft ? [
+        ...(props.onOwnerChange ? [{ key: 'owner', text: t('crews.factYours'), control: <ArtifactCreateOwnerField
+            testID="settings.profiles.draft.owner" presentation="fact" question={t('crews.ownerQuestion.preset')}
+            serverId={props.serverId} owner={props.owner} onChange={props.onOwnerChange} /> }] : []),
         { key: 'draft', text: t('crews.notSavedYet') },
         ...(props.sourcePresetName ? [{ key: 'source', text: t('profilesPage.fromInNewSession', { name: props.sourcePresetName }),
             testID: 'settings.profiles.detail.source' }] : []),
-        ...(fromSession ? [{ key: 'fromSession', text: t('crews.fromNamedSession', { name: fromSession.name }),
-            testID: 'settings.profiles.detail.fromSession', onPress: () => props.onOpenSession(fromSession.sessionId) }] : []),
+        ...(madeFrom && source ? [{ ...source, testID: `settings.profiles.detail.${source.key}`, onPress: () => props.onOpenSource(madeFrom) }] : []),
     ] : [
         { key: 'summary', text: props.profileFacts, testID: 'settings.profiles.detail.summary' },
         ...(status ? [{ key: 'status', text: status }] : []),
@@ -777,19 +805,19 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
             title={title}
             titleEditor={identity ? { testID: 'profile-slim-name', accessibilityLabel: t('common.name'),
                 placeholder: t('profilesPage.namePlaceholder'), value: identity.name, onChangeText: identity.onChangeName } : undefined}
-            // The profile's mark, as its rail row draws it: the agents it runs, or the profile glyph.
+            // The Preset's mark, as its rail row draws it.
             leading={(
                 <PageHeaderMarkSlot>
-                    <ProfileCompatibilityIcon profile={legacy} size={22} />
+                    <PresetMark presetId={legacy.id} size={22} />
                 </PageHeaderMarkSlot>
             )}
             description={identity ? undefined : props.builtIn ? t('profilesPage.builtInDetailDescription') : t('profilesPage.detailDescription')}
             descriptionEditor={identity ? { testID: 'profile-slim-description', accessibilityLabel: t('profilesPage.descriptionTitle'),
-                placeholder: t('profilesPage.descriptionPlaceholder'), value: identity.description, onChangeText: identity.onChangeDescription } : undefined}
+                placeholder: t(props.isDraft ? 'profilesPage.newPresetHint' : 'profilesPage.descriptionPlaceholder'), value: identity.description, onChangeText: identity.onChangeDescription } : undefined}
             meta={meta}
             primaryAction={props.onSave ? {
                 testID: 'settings.profiles.detail.save',
-                title: props.builtIn ? t('common.saveAs') : t('common.save'),
+                title: props.builtIn ? t('common.saveAs') : props.isDraft ? t('profilesPage.createPreset') : t('common.save'),
                 disabled: saveUnavailableReason !== null,
                 ...(saveUnavailableReason ? { disabledReason: saveUnavailableReason } : {}),
                 onPress: props.onSave,

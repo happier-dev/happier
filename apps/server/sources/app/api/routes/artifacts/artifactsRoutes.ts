@@ -43,17 +43,18 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { log, warn } from "@/utils/logging/log";
 import * as privacyKit from "privacy-kit";
 import { createArtifact, deleteArtifact, updateArtifact } from "@/app/artifacts/artifactWriteService";
-import { listArtifactBodyRevisions, listArtifactRevisionHeaders, restoreArtifactBodyRevision, trimArtifactRevisions } from "@/app/artifacts/artifactRevisionService";
+import { acceptArtifactBodyRevision, listArtifactBodyRevisions, listArtifactRevisionHeaders, restoreArtifactBodyRevision, trimArtifactRevisions } from "@/app/artifacts/artifactRevisionService";
 import { ArtifactStorageSizeUnavailableError, InvalidStorageInventoryCursorError, readArtifactStorageUsageInTx, readStorageInventoryInTx } from "@/app/artifacts/artifactStorageService";
 import { readDiscussionStorageInventoryInTx } from "@/app/artifacts/discussionStorageInventory";
 import { resolveDiscussionContextInTx } from '@/app/discussions/access';
 import { readArtifactBlob } from '@/app/artifacts/artifactBlobService';
-import { ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { requireRouteActionAuthority } from '@/app/api/utils/requireRouteActionAuthority';
-import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
+import { PresentUserRequiredResponseSchema, readPersonWriterTokenKind } from '@/app/api/utils/requirePresentUser';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { ArtifactCallerAccessV1Schema, ArtifactAccessGrantSetStorageInputV1Schema, ArtifactAccessGrantRemoveInputV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactStorageUsageV1Schema, ArtifactQuotaExceededV1Schema,
+    ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1, ARTIFACT_REVISION_ACCEPT_TRANSPORT_V1, ArtifactAcceptedVersionsV1Schema, ArtifactRevisionAcceptBodyV1Schema, ArtifactRevisionAcceptanceV1Schema, type ArtifactRevisionAcceptanceV1,
     STORAGE_INVENTORY_PAGE_ACCEPT_V1, StorageInventoryContinuationV1Schema, StorageInventoryHttpRefusalSchemasV1,
     StorageInventoryV1Schema, StorageInventoryKindV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactStoredSizeBytesV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -122,6 +123,7 @@ const artifactListItemSchema = z.object({
     encryptionMode: ArtifactAccessRecipientCensusResponseV1Schema.shape.encryptionMode,
     storedSizeBytes: ArtifactStoredSizeBytesV1Schema,
     hasBinaryBody: ArtifactBinaryBodyPresenceV1Schema,
+    acceptedVersions: z.optional(ArtifactAcceptedVersionsV1Schema),
 });
 
 const artifactInventoryItemSchema = z.union([artifactListItemSchema, ArtifactHttpLockedListItemV1Schema]);
@@ -162,6 +164,7 @@ function formatArtifactMetaEntry(artifact: ArtifactInventoryItemForCaller & { st
     if (!('availability' in artifact)) {
         out += `|${formatArtifactBytesFingerprint(artifact.header)}|${formatArtifactBytesFingerprint(artifact.body)}|${formatArtifactBytesFingerprint(artifact.provenance)}|${formatArtifactBytesFingerprint(artifact.provenanceDataEncryptionKey)}|${formatArtifactBytesFingerprint(artifact.dataEncryptionKey)}`;
         if (artifact.hasBinaryBody) out += '|binary';
+        if (artifact.acceptedVersions !== undefined) out += `|accepted=${JSON.stringify(artifact.acceptedVersions)}`;
     }
     return out;
 }
@@ -200,7 +203,7 @@ function computeArtifactReadEtag(artifact: Parameters<typeof projectArtifactHttp
 
 function computeArtifactRevisionsEtag(
     retentionCount: number,
-    revisions: readonly Readonly<{ bodyVersion: number; body: Uint8Array; provenance: Uint8Array | null; createdAt: Date; sizeBytes: number }>[],
+    revisions: readonly Readonly<{ bodyVersion: number; body: Uint8Array; provenance: Uint8Array | null; createdAt: Date; sizeBytes: number; acceptance?: ArtifactRevisionAcceptanceV1 | null }>[],
     historyWriters?: readonly ArtifactHistoryWriterV1[],
 ): string {
     const hash = createHash('sha256');
@@ -210,6 +213,7 @@ function computeArtifactRevisionsEtag(
         hash.update(`${rev.bodyVersion}:${rev.createdAt.getTime()}:${rev.sizeBytes}|`);
         updateHashBytes(hash, rev.body);
         updateHashBytes(hash, rev.provenance);
+        if (rev.acceptance !== undefined) hash.update(JSON.stringify(rev.acceptance));
     }
     return `"${hash.digest('hex')}"`;
 }
@@ -225,6 +229,7 @@ function projectArtifactReadableListItem(artifact: ArtifactListItemForCaller) {
         encryptionMode: artifact.encryptionMode, header: privacyKit.encodeBase64(artifact.header), headerVersion: artifact.headerVersion,
         ...(artifact.body === undefined ? {} : { body: privacyKit.encodeBase64(artifact.body) }), bodyVersion: artifact.bodyVersion,
         ...(artifact.hasBinaryBody ? { hasBinaryBody: true as const } : {}),
+        ...(artifact.acceptedVersions === undefined ? {} : { acceptedVersions: artifact.acceptedVersions }),
         provenance: artifact.provenance ? privacyKit.encodeBase64(artifact.provenance) : null,
         provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ? privacyKit.encodeBase64(artifact.provenanceDataEncryptionKey) : null,
         dataEncryptionKey: privacyKit.encodeBase64(artifact.dataEncryptionKey), seq: artifact.seq,
@@ -342,6 +347,7 @@ export function artifactsRoutes(app: Fastify) {
 
     const projectRevision = (revision: Readonly<{
         bodyVersion: number; body: Uint8Array; provenance: Uint8Array | null; createdAt: Date; sizeBytes: number;
+        acceptance?: ArtifactRevisionAcceptanceV1 | null;
     }>) => ({
         ...revision, body: privacyKit.encodeBase64(revision.body), createdAt: revision.createdAt.getTime(),
         provenance: revision.provenance ? privacyKit.encodeBase64(revision.provenance) : null,
@@ -386,8 +392,10 @@ export function artifactsRoutes(app: Fastify) {
             503: z.object({ error: z.literal('artifact_content_unavailable') }),
         } },
     }, async (request, reply) => {
+        reply.header('vary', 'Accept');
         const result = await listArtifactBodyRevisions({ actorAccountId: request.userId,
             artifactId: request.params.id, bodyVersion: request.params.bodyVersion,
+            includeAcceptance: request.headers.accept === ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1,
             authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (!result.ok && result.error !== 'artifact_not_found')
             return reply.code(503).send({ error: 'artifact_content_unavailable' });
@@ -396,6 +404,31 @@ export function artifactsRoutes(app: Fastify) {
         const etag = computeArtifactRevisionsEtag(1, [revision]);
         if (applyHttpEntityTagPolicy(request, reply, { etag }).notModified) return reply.code(304).send(undefined);
         return reply.send(projectRevision(revision));
+    });
+
+    app.post(ARTIFACT_REVISION_ACCEPT_TRANSPORT_V1.path, {
+        preHandler: [app.authenticate, requireRouteActionAuthority(ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, 'account')],
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'artifacts') },
+        schema: {
+            params: z.object({ artifactId: revisionParams.shape.id, bodyVersion: revisionParams.shape.bodyVersion }),
+            body: z.nullish(ArtifactRevisionAcceptBodyV1Schema),
+            response: {
+                200: ArtifactRevisionAcceptanceV1Schema,
+                403: z.union([PresentUserRequiredResponseSchema, z.object({ error: z.literal('artifact_access_forbidden') })]),
+                404: z.object({ error: z.literal('Artifact not found') }),
+                503: z.object({ error: z.literal('artifact_content_unavailable') }),
+            },
+        },
+    }, async (request, reply) => {
+        const result = await acceptArtifactBodyRevision({
+            actorAccountId: request.userId, artifactId: request.params.artifactId, bodyVersion: request.params.bodyVersion,
+            actor: request.body?.actor,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+        });
+        if (result.ok) return reply.send(result.acceptance);
+        if (result.error === 'artifact_access_forbidden') return reply.code(403).send({ error: result.error });
+        if (result.error === 'artifact_content_unavailable') return reply.code(503).send({ error: result.error });
+        return reply.code(404).send({ error: 'Artifact not found' });
     });
 
     app.delete('/v1/artifacts/:id/revisions', {
@@ -484,6 +517,7 @@ export function artifactsRoutes(app: Fastify) {
                 includeBody: z.optional(z.literal('true')),
                 includeStoredSize: z.optional(z.literal('true')),
                 includeBinaryBodyPresence: z.optional(z.literal('true')),
+                includeAcceptedVersions: z.optional(z.literal('true')),
                 ownerAccountId: z.optional(z.string()),
                 audience: z.optional(z.literal('received')),
                 sharedWithTeamId: z.optional(z.string().check(z.minLength(1))),
@@ -507,7 +541,7 @@ export function artifactsRoutes(app: Fastify) {
         }
     }, async (request, reply) => {
         const userId = request.userId;
-        const query = request.query as { limit?: number; cursor?: string; includeBody?: 'true'; includeStoredSize?: 'true'; includeBinaryBodyPresence?: 'true'; ownerAccountId?: string; audience?: 'received';
+        const query = request.query as { limit?: number; cursor?: string; includeBody?: 'true'; includeStoredSize?: 'true'; includeBinaryBodyPresence?: 'true'; includeAcceptedVersions?: 'true'; ownerAccountId?: string; audience?: 'received';
             sharedWithTeamId?: string; sharedFolderId?: string; teamResourceKind?: ArtifactTeamResourceKindV1;
             kind?: ArtifactCoarseKindV1; kinds?: string; approvalStates?: string; approvalSessionIds?: string;
             browserListed?: 'true'; unclassified?: 'true' | 'coarse' | 'approval' };
@@ -551,6 +585,7 @@ export function artifactsRoutes(app: Fastify) {
                 ? { authentication: readTeamOperationAuthenticationFromRequest(request) } : {}),
             includeBody: query.includeBody === 'true', includeStoredSize: query.includeStoredSize === 'true',
             includeBinaryBodyPresence: query.includeBinaryBodyPresence === 'true',
+            includeAcceptedVersions: query.includeAcceptedVersions === 'true',
             ownerAccountId: query.ownerAccountId, audience: query.audience, kind: query.kind, kinds,
             approvalStates, approvalSessionIds,
             ...(query.browserListed ? { browserListed: true } : {}),
@@ -594,7 +629,7 @@ export function artifactsRoutes(app: Fastify) {
         } },
     }, async (request, reply) => {
         const result = await updateArtifactHintsBatchHttpMutation(request.userId, request.body,
-            readSessionAccessAuthenticationFromRequest(request), request.authTokenKind);
+            readSessionAccessAuthenticationFromRequest(request), readPersonWriterTokenKind(request));
         return reply.code(result.statusCode).send(result.body);
     });
 
@@ -608,6 +643,8 @@ export function artifactsRoutes(app: Fastify) {
         const { headerName, headerValue } = artifactReadWithoutCurrentCensusV1;
         const captured = await readArtifactBatchForCaller({ actorAccountId: request.userId,
             artifactIds: request.body.artifactIds, projection,
+            ...(projection === 'headers' && request.headers.accept === ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1
+                ? { includeAcceptedVersions: true } : {}),
             includeSharedWithOthers: request.headers['content-type'] === ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1,
             allowHistoricalContentWithoutCensus: request.headers[headerName] === headerValue,
             ...(request.authAuthority ? { authentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });
@@ -627,7 +664,7 @@ export function artifactsRoutes(app: Fastify) {
                     status: artifactAccessHttpFailureStatus(census.error), retryable: true });
                 continue;
             }
-            if ('projection' in response) {
+            if (response.projection === 'headers') {
                 response.items.push({ artifactId, ok: true, artifact: projectArtifactListItem(read.artifact) });
                 continue;
             }
@@ -820,7 +857,7 @@ export function artifactsRoutes(app: Fastify) {
     }, async (request, reply) => {
         const result = await createArtifactHttpMutation(request.userId, request.body,
             readSessionAccessAuthenticationFromRequest(request),
-            candidateMutationGuard(request, request.body.id), request.authTokenKind);
+            candidateMutationGuard(request, request.body.id), readPersonWriterTokenKind(request));
         return reply.code(result.statusCode).send(result.body);
     });
 
@@ -870,7 +907,7 @@ export function artifactsRoutes(app: Fastify) {
     }, async (request, reply) => {
         const result = await updateArtifactHttpMutation(request.userId, request.params.id, request.body,
             readSessionAccessAuthenticationFromRequest(request),
-            candidateMutationGuard(request, request.params.id), request.authTokenKind,
+            candidateMutationGuard(request, request.params.id), readPersonWriterTokenKind(request),
             request.query.approvalProfileRulesChange);
         return reply.code(result.statusCode).send(result.body);
     });
@@ -913,6 +950,7 @@ export function artifactsRoutes(app: Fastify) {
             actorUserId: userId,
             artifactId: id,
             authentication: readSessionAccessAuthenticationFromRequest(request),
+            writerAuthTokenKind: readPersonWriterTokenKind(request),
             ...(request.params.expectedHeaderVersion !== undefined && request.params.expectedBodyVersion !== undefined
                 ? { expectedRevision: { headerVersion: request.params.expectedHeaderVersion, bodyVersion: request.params.expectedBodyVersion } } : {}),
         });

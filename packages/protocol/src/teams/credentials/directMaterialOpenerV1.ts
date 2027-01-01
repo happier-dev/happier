@@ -1,3 +1,4 @@
+import { PairingContentRelinkRequiredError } from '../../crypto/pairingProvisioning.js';
 export { TEAM_AUTHENTICATION_REQUIRED_MESSAGE } from '../errors.js';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
@@ -45,7 +46,6 @@ export class TeamCredentialDirectMaterialOperationError extends Error {
 /** The recipient's own Account material, read on the recipient's device only. */
 export type TeamCredentialDirectMaterialRecipientEncryption =
   | Readonly<{ mode: 'plain' }>
-  | Readonly<{ mode: 'e2ee'; secretKeyOrSeed: Uint8Array }>
   | Readonly<{ mode: 'e2ee'; other: Readonly<{ recipient: XWingDraft11Recipient; kem: XWingDraft11Kem }> }>
   | Readonly<{ mode: 'e2ee_unavailable' }>;
 
@@ -83,10 +83,7 @@ export type TeamCredentialDirectMaterialOpener<TOptions extends object = Record<
  */
 export function createTeamCredentialDirectMaterialClient<TOptions extends object = Record<never, never>>(dependencies: Readonly<{
   fetchCurrent(input: TeamCredentialDirectMaterialOpenInput<TOptions>): Promise<TeamCredentialDirectMaterialCurrentRead>;
-  readRecipientEncryptionMaterial(
-    signal?: AbortSignal,
-    format?: TeamCredentialDirectMaterialStoredV1['t'],
-  ): Promise<TeamCredentialDirectMaterialRecipientEncryption>;
+  readRecipientEncryptionMaterial(signal?: AbortSignal): Promise<TeamCredentialDirectMaterialRecipientEncryption>;
 }>): TeamCredentialDirectMaterialOpener<TOptions> {
   return Object.freeze({
     async open(input: TeamCredentialDirectMaterialOpenInput<TOptions>): Promise<TeamCredentialDirectMaterialOpenResult> {
@@ -101,19 +98,18 @@ export function createTeamCredentialDirectMaterialClient<TOptions extends object
       ) {
         return { ok: false, reason: 'source_changed' };
       }
-      const recipient = await dependencies.readRecipientEncryptionMaterial(input.signal, current.stored.t);
+      const recipient = await dependencies.readRecipientEncryptionMaterial(input.signal);
       const other = 'other' in recipient ? recipient.other : undefined;
       let payload;
       try {
         input.signal?.throwIfAborted();
         if (recipient.mode === 'e2ee_unavailable' || recipient.mode !== current.recipientMode) {
-          return { ok: false, reason: 'recipient_binding_changed' };
+          throw new PairingContentRelinkRequiredError();
         }
         payload = materializeTeamCredentialDirectMaterialV1({
           stored: current.stored,
           recipientMode: recipient.mode,
           expected: current.expected,
-          ...('secretKeyOrSeed' in recipient ? { recipientSecretKeyOrSeed: recipient.secretKeyOrSeed } : {}),
           ...(other ? { other } : {}),
         });
       } finally {

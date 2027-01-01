@@ -5,9 +5,16 @@ export type { SessionInputHandoffInputV1, SessionInputHandoffResultV1, SessionIn
 import type { PluginOperationAvailability } from '../availability.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { JsonValue } from '../identity.js';
+import type { PluginCollectionRow } from '../collections.js';
+import type {
+    ActionApprovalRequestCreatedResult,
+    ActionExecutionOptions,
+    SessionTranscriptGetExternalShareableInputV1,
+    SessionTranscriptGetExternalShareableResultV1,
+} from '../actions/service.js';
 import type { Disposable, PluginCancellationOptions } from '../lifecycle.js';
-import type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1 } from '../sessions/authoring.js';
-export type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1 } from '../sessions/authoring.js';
+import type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1, SessionSpawnManagerV1 } from '../sessions/authoring.js';
+export type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1, SessionSpawnManagerV1 } from '../sessions/authoring.js';
 export type { NativePermissionChoicesV1, NativePermissionChoiceAnswerV1 } from '@happier-dev/agents';
 export { CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type {
@@ -48,6 +55,8 @@ import { SessionUsageLimitRecoveryV1Schema as protocolSessionUsageLimitRecoveryV
 import { SPAWN_SESSION_ERROR_CODES as protocolSpawnSessionErrorCodes } from '@happier-dev/protocol/spawnSession';
 import { SessionAuthoringCheckoutCreationDraftV1Schema as protocolSessionAuthoringCheckoutCreationDraftV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
 import { SessionServerStartSpawnDraftV1Schema as protocolSessionServerStartSpawnDraftV1Schema, SessionSpawnNewInputV2Schema as protocolSessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 as canonicalProjectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnManagerV1Schema as protocolSessionSpawnManagerV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { HappierStructuredInputV1Schema as protocolHappierStructuredInputV1Schema, normalizeSessionAttachmentUploadPath as protocolNormalizeSessionAttachmentUploadPath, readHappierStructuredInputV1FromMeta as protocolReadHappierStructuredInputV1FromMeta, readStructuredInputMentionSourcesV1 as protocolReadStructuredInputMentionSourcesV1, sanitizeHappierStructuredInputV1 as protocolSanitizeHappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { MENTION_KIND_V1 as protocolMentionKindV1, MentionRefV1Schema as protocolMentionRefV1Schema } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { CHANGE_TITLE_TOOL_NAME_ALIASES as protocolChangeTitleToolNameAliases, isChangeTitleToolNameAlias as protocolIsChangeTitleToolNameAlias } from '@happier-dev/protocol/tools/v2/aliases';
@@ -119,6 +128,7 @@ export const ProjectKeyV1Schema: SessionSchema<ProjectKeyV1> = protocolProjectKe
 
 /** Browser-safe Session-create input projected at the SDK author boundary. */
 export const SessionSpawnNewInputV2Schema: SessionSchema<SessionSpawnNewInputV2> = /* @__PURE__ */ projectProtocolValue(protocolSessionSpawnNewInputV2Schema);
+export const SessionSpawnManagerV1Schema: ProtocolComposableSchema<SessionSpawnManagerV1> = /* @__PURE__ */ projectZodProtocolSchema(protocolSessionSpawnManagerV1Schema);
 
 /**
  * SDK-local author declaration for the one Protocol-owned worktree draft.
@@ -132,6 +142,8 @@ export type SessionAuthoringCheckoutCreationDraftV1 = {
     branchMode?: 'new' | 'existing';
     /** Set by New Session when the worktree comes from the person's saved choice. Leave it out when you name a worktree yourself. */
     automatic?: true;
+    /** Set by Fix: without a worktree the Session doesn't start in the folder instead. */
+    required?: true;
 };
 export const SessionAuthoringCheckoutCreationDraftV1Schema:
     SessionSchema<SessionAuthoringCheckoutCreationDraftV1> = protocolSessionAuthoringCheckoutCreationDraftV1Schema;
@@ -721,7 +733,24 @@ export type SessionPage = Readonly<{
     items: readonly SessionSummary[];
     nextCursor?: string;
 }>;
+type ChannelIngressSession = Pick<SessionHandle, 'summary' | 'send'>;
+type ChannelIngressSessionTarget = 'bound' | 'spawned';
+
 export interface SessionsService {
+    /** First-party Channels admission for an exact row read from the installed Account. */
+    forChannelIngress?(
+        row: PluginCollectionRow<Readonly<Record<string, JsonValue>>>,
+        sessionId?: string,
+    ): Promise<Readonly<{
+        get(options?: PluginCancellationOptions, target?: ChannelIngressSessionTarget): Promise<ChannelIngressSession | null>;
+        readLatestTurn(options?: PluginCancellationOptions): Promise<string | null>;
+        spawn(input: PluginActionInputById['session.spawn_new'], options?: ActionExecutionOptions):
+            Promise<PluginActionResultById['session.spawn_new'] | ActionApprovalRequestCreatedResult>;
+        unarchive(options?: ActionExecutionOptions, target?: ChannelIngressSessionTarget):
+            Promise<PluginActionResultById['session.unarchive'] | ActionApprovalRequestCreatedResult>;
+        readSpawnedTranscript(input: Omit<SessionTranscriptGetExternalShareableInputV1, 'sessionId'>, options?: ActionExecutionOptions):
+            Promise<SessionTranscriptGetExternalShareableResultV1 | ActionApprovalRequestCreatedResult>;
+    }>>;
     readonly current: CurrentSessionHandle | null;
     /** Decode an image supplied by the caller without opening a Session or a file. */
     decodeImagePixels?(
@@ -736,5 +765,5 @@ export interface SessionsService {
 }
 
 
-export { projectSessionRuntimeFailureCause, SessionRuntimeFailureCauseV1Schema, readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanitizeSessionRuntimeIssueV1, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, readSessionRuntimeIssueCode, RunnerDaemonPluginServicesPreparationCauseV1Schema, readSessionRuntimeFailureCause, readSessionPreparationFailureCode, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '../sessions/runtimeIssue.js';
+export { projectSessionRuntimeFailureCause, SessionRuntimeFailureCauseV1Schema, readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanitizeSessionRuntimeIssueV1, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, readSessionRuntimeIssueCode, RunnerDaemonPluginServicesPreparationCauseV1Schema, readSessionRuntimeFailureCause, readSessionPreparationFailureCode, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts, buildUsageLimitIssueFingerprint } from '../sessions/runtimeIssue.js';
 export type { AgentStartupFailureDetails } from '../sessions/runtimeIssue.js';

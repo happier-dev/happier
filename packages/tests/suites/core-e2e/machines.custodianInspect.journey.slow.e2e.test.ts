@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -5,14 +7,19 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
-import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
-  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
-  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-  encodeExternalActionResolvedTargetV1, sealExternalActionRequestV2, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import {
+  ExternalActionExecutionAuthorizationV1Schema,
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  encodeExternalActionResolvedTargetV1,
+  sealExternalActionRequestV2,
+} from '@happier-dev/protocol/actions';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ManagedMachineActionOutputSchemasV1, ManagedControllerContextOutputV1Schema,
   unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -136,7 +143,7 @@ it('TH.J4 admits Check now by the current custodian of another creator’s Machi
     const current = await context(key);
     expect(current.status).toBe(200);
     expect(ManagedControllerContextOutputV1Schema.parse(current.data).machine.id).toBe(managedId);
-    const wrongSigner = await context(tweetnacl.sign.keyPair().secretKey);
+    const wrongSigner = await context(installationKeyPairFixture().secretKey);
     expect(wrongSigner.status).toBe(401);
     expect(wrongSigner.data).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'machine_signature' });
     // MR-R2: a failed installer does not erase the acquired native resource.

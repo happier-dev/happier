@@ -1,10 +1,12 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionMachineRpcRequestV1, verifyExternalActionMachineRpcRequestV1 } from './externalActionMachineSignature.js';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as requester from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1,
-  verifyExternalActionMachineRpcRequestV1 } from './externalActionExecutionAuthorization.js';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+} from './externalActionExecutionAuthorization.js';
 import { verifyRequesterAccountKeyProofV1 } from '../crypto/accountKeyProofV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 
@@ -12,7 +14,7 @@ const accountProofKeys = { contentRoot: new Uint8Array(32).fill(5) };
 
 describe('private requester Account context on an external Action', () => {
   it.each(['plain', 'e2ee'] as const)('rejects replacement of the installed-signed %s private invocation with an independently sealed host invocation', mode => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const authorization = { v: 1 as const, token: 'original-plugin-root', binding: {
       accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 3 },
       accountEncryptionMode: mode, serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
@@ -45,7 +47,7 @@ describe('private requester Account context on an external Action', () => {
     expect(verify(undefined)).toBe(false);
   });
   it.each(['plain', 'e2ee'] as const)('preserves private Plugin invocation facts inside the exact %s installed-key carrier', mode => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const authorization = { v: 1 as const, token: 'home-proof', binding: {
       accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 3 },
       accountEncryptionMode: mode, serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
@@ -75,8 +77,8 @@ describe('private requester Account context on an external Action', () => {
     const seal = Reflect.get(requester, 'sealExternalActionRequesterAccountContextV1');
     const open = Reflect.get(requester, 'openExternalActionRequesterAccountContextV1');
     if (typeof seal !== 'function' || typeof open !== 'function') throw new Error('Missing canonical requester context transport');
-    const guest = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(10));
-    const controller = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const guest = installationKeyPairFixture(new Uint8Array(32).fill(10));
+    const controller = installationKeyPairFixture(new Uint8Array(32).fill(11));
     const target = ManagedWakeTargetV1Schema.parse({ homeId: 'home', managedId: 'managed', enrolledMachineId: 'guest',
       expectedIntentRevision: 4, controller: { machineId: 'controller', installationId: 'controller-installation' },
       origin: { kind: 'finite-command', actionRequestId: 'request' }, reason: 'admitted-work' });
@@ -127,7 +129,7 @@ describe('private requester Account context on an external Action', () => {
     const open = Reflect.get(requester, 'openExternalActionRequesterAccountContextV1');
     expect(typeof seal).toBe('function');
     if (typeof seal !== 'function' || typeof open !== 'function') throw new Error('Missing canonical requester context transport');
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(9));
     const authorization = { v: 1, token: 'home-rpc-root', binding: {
       accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 },
       accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
@@ -149,7 +151,7 @@ describe('private requester Account context on an external Action', () => {
     expect(typeof seal).toBe('function');
     expect(typeof open).toBe('function');
     if (typeof seal !== 'function' || typeof open !== 'function') throw new Error('Missing canonical requester context transport');
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const envelope = { v: 1 as const, requestId: 'request', target: { kind: 'machine' as const, machineId: 'machine' },
       input: { homeId: 'home', managedId: 'managed', expectedIntentRevision: 1 } };
     const binding = { serverIdentityId: 'home', accountId: 'bob', accountEncryptionMode: 'plain' as const,
@@ -175,7 +177,7 @@ describe('private requester Account context on an external Action', () => {
     expect(receive(sealed, { ...authorization, binding: { ...authorization.binding, accountId: 'alice' } })).toBeNull();
     expect(receive(sealed, { ...authorization, binding: { ...authorization.binding, serverIdentityId: 'other-home' } })).toBeNull();
     expect(receive(sealed, { ...authorization, binding: { ...authorization.binding, actionId: 'machines.managed.delete' } })).toBeNull();
-    expect(receive(sealed, authorization, tweetnacl.sign.keyPair().secretKey)).toBeNull();
+    expect(receive(sealed, authorization, installationKeyPairFixture().secretKey)).toBeNull();
     expect(receive(sealed, { ...authorization, token: 'another-home-proof' })).toBeNull();
     expect(open({ authorization: sealed, purpose: { kind: 'machine_rpc', method: 'machine:terminal.ensure', params: {} },
       machineId: 'machine', installationId: 'installation', serverIdentityId: 'home', installationXWing: installationXWingFixture(installation.secretKey) })).toBeNull();

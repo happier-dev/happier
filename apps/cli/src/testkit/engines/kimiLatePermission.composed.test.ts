@@ -13,7 +13,7 @@ it.each([
   { label: 'read-only Session', nativeMode: 'default', currentMode: 'read-only' },
   { label: 'Session in Plan', nativeMode: 'plan' },
   { label: 'Session with an independently limited input', nativeMode: 'default', limitedInput: true },
-  { label: 'reopened Session with an earlier independently limited input', nativeMode: 'default', limitedInput: true, reopen: true },
+  { label: 'reopened Session with an earlier independently limited input', answer: 'approved', nativeMode: 'default', limitedInput: true, reopen: true },
   { label: 'Session with a cancelled turn', nativeMode: 'default', cancel: true },
   { label: 'retained Run', nativeMode: 'default', run: true },
 ] as const)('handles Kimi’s unattributed late Bash request in $label', async (testCase) => {

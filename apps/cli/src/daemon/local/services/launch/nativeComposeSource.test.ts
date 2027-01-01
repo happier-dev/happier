@@ -29,6 +29,23 @@ it('names the missing selected Compose file through native preparation and child
     });
 });
 
+it('uses the first implicit Compose filename from the deployed repository root', async () => {
+    await withNativeComposeBuildFixture(async ({ project, requests }) => {
+        await project.prepareImages({ planOnly: true });
+        expect(requests.some(({ args }) => args.some(arg => arg.endsWith('/docker-compose.yml') || arg.endsWith('\\docker-compose.yml')))).toBe(true);
+        expect(requests.some(({ args }) => args.some(arg => arg.endsWith('/compose.yaml') || arg.endsWith('\\compose.yaml')))).toBe(false);
+    }, { sourceKind: 'repository', sourceComposePath: 'docker-compose.yml' });
+});
+
+it('keeps typed absence when a deployed repository has no supported Compose filename', async () => {
+    await withNativeComposeBuildFixture(async ({ project, source }) => {
+        await rm(join(source.rootPath, 'compose.yaml'));
+        const error: unknown = await project.prepareImages({ planOnly: true }).catch((failure: unknown) => failure);
+        expect(error).toMatchObject({ code: 'deployment_source_unavailable',
+            details: { kind: 'deploymentSourceFileUnavailable', path: 'compose.yaml', reason: 'absent' } });
+    }, { sourceKind: 'repository' });
+});
+
 it('keeps that a missing Compose file was a folder’s, so its recovery never asks for a branch or revision', async () => {
     await withNativeComposeBuildFixture(async ({ source }) => {
         const error: unknown = await readNativeComposeSourceBytes(source.rootPath, 'absent.yaml', 'folder').catch((failure: unknown) => failure);

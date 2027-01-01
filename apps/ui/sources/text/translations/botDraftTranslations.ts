@@ -2,7 +2,7 @@ import type { SupportedLanguage } from '../_all';
 import { fillTranslation } from './fillTranslation';
 
 type Words = Readonly<{
-    ownWords: string; ownWordsMade: string; ownWordsKind: string;
+    ownWords: string; ownWordsMade: string; ownWordsLike: string; everyday: string; ownWordsKind: string;
     needsStill: string; needsOptional: string; needsWait: string; needConnect: string; needInstall: string;
     needsChecking: string; needsOffline: string;
     needAccountMissing: string; needSoftwareMissing: string; needSoftwareUnknown: string; needFailed: string;
@@ -12,15 +12,19 @@ type Words = Readonly<{
     templateChanged: string; allBots: string; firstMessageUndelivered: string;
     forExample: string; whatYouWrote: string; nothingRunYet: string; needsWithout: string; needWithout: string; needRemove: string;
     instructionsYours: string; instructionsChange: string; ruleLater: string;
-    byTheClock: string; sourceStarts: string; upkeepWeekly: string; upkeepTidies: string;
+    byTheClock: string; sourceStarts: string; upkeepWeekly: string; upkeepTidies: string; upkeepSkip: string; upkeepSkipped: string;
     tryAsk: string; tryAnother: string; tryRunsOnce: string; triedJustNow: string; triedWith: string; youAsked: string;
+    tryAppClosed: string; tryComputerStopped: string; tryAskAgain: string;
     needGive: string; giveNamed: string; computerOff: string; computerOffStarts: string; useComputer: string; startRefused: string;
     waitingOff: string; waitingFor: string; waitingHere: string; takeBack: string; useInstead: string; needNotGiven: string; giveAndSend: string;
+    /** Save as Bot template, from a Session's Use again. */
+    saveAs: string; saveAsHint: string; saveAsChoose: string; saveAsOnlySetup: string; saveAsStays: string;
+    saveAsFailed: string; saveAsMessageGone: string; askedRulesHint: string; showMessage: string;
 }>;
 
-const draftWords = {
+const draftWords: Record<SupportedLanguage, Words> = {
     en: {
-        ownWords: 'In your words', ownWordsMade: 'Made from your words', ownWordsKind: 'Your own Bot',
+        ownWords: 'In your words', ownWordsMade: 'Made from your words', ownWordsLike: 'Made from your words · like {name}', everyday: 'Everyday', ownWordsKind: 'Your own Bot',
         needsStill: 'Still needs', needsOptional: 'If you like', needsWait: 'Can wait', needConnect: 'Connect', needInstall: 'Install',
         needsChecking: 'Looking at what is on {machine}', needsOffline: 'What is on {machine} can’t be checked while it is off.',
         needAccountMissing: '{name} isn’t connected.', needSoftwareMissing: '{name} isn’t on {machine}.', needSoftwareUnknown: 'Happier can’t tell whether {name} is on {machine}.', needFailed: '{name} didn’t work.',
@@ -33,13 +37,17 @@ const draftWords = {
         allBots: 'All Bots', firstMessageUndelivered: 'This message didn’t arrive. Send tries again.',
         forExample: 'For example', whatYouWrote: 'What you wrote', nothingRunYet: 'Nothing has run yet', needsWithout: 'And without it?', needWithout: 'Without it: {consequence}', needRemove: 'Remove {name}',
         instructionsYours: 'Yours to change', instructionsChange: 'You can change them on the next page, and any time later.', ruleLater: 'What it learns later stands beside this one. You can take it out.',
-        byTheClock: 'By the clock', sourceStarts: '{source} starts it', upkeepWeekly: 'Once a week', upkeepTidies: 'Tidies what it remembers',
+        byTheClock: 'By the clock', sourceStarts: '{source} starts it', upkeepWeekly: 'Once a week', upkeepTidies: 'Tidies what it remembers', upkeepSkip: 'Skip upkeep for this Bot', upkeepSkipped: 'It won’t tidy its memory by itself. You can turn that on later in its Automations.',
         tryAsk: 'Ask it something yourself', tryAnother: 'Another question', tryRunsOnce: 'A question you ask runs once, with {agent}, on your account.', triedJustNow: 'Tried just now', triedWith: 'With {agent}, on your account', youAsked: 'You asked',
-        needGive: 'Give', giveNamed: 'Give {name}', computerOff: '{machine} is off. Your message waits here until it’s on.', computerOffStarts: '{machine} is off. Your message waits, and it starts when the computer is on.', useComputer: 'Use {name}', startRefused: 'It couldn’t start on {machine}.',
+        tryAppClosed: 'The App was closed before it could answer.', tryComputerStopped: 'The computer stopped before it could answer.', tryAskAgain: 'Ask again',
+        needGive: 'Give', giveNamed: 'Give {name}', computerOff: '{machine} is off. Your message stays here, and you send it once the computer is on.', computerOffStarts: '{machine} is off. Your message waits, and it starts when the computer is on.', useComputer: 'Use {name}', startRefused: 'It couldn’t start on {machine}.',
         waitingOff: '{machine} is off.', waitingFor: 'Waiting for {machine}.', waitingHere: 'It starts when that’s on. Your message is here and waits.', takeBack: 'Take it back', useInstead: 'Use {name} instead', needNotGiven: 'It can’t use {name} yet.', giveAndSend: 'Give {name} and send',
+        saveAs: 'Save as Bot template', saveAsHint: 'Its setup, to start new Bots from. Makes no Bot and schedules nothing.',
+        saveAsChoose: 'Choose what you asked that new Bots should always follow. You turn each one on in the editor.', saveAsOnlySetup: 'Only the setup goes in', saveAsStays: 'The conversation, accounts, computer and folder stay with the session.',
+        saveAsFailed: 'The template couldn’t be made. Try again.', saveAsMessageGone: 'One of these messages can’t be read any more. Choose without it.', askedRulesHint: 'Each one starts off. Turn on what every new Bot should follow.', showMessage: 'Show the message',
     },
     fr: {
-        ownWords: 'Avec vos mots', ownWordsMade: 'Créé à partir de vos mots', ownWordsKind: 'Votre propre Bot',
+        ownWords: 'Avec vos mots', ownWordsMade: 'Créé à partir de vos mots', ownWordsLike: 'Créé à partir de vos mots · comme {name}', everyday: 'Tous les jours', ownWordsKind: 'Votre propre Bot',
         needsStill: 'Il manque', needsOptional: 'Si vous voulez', needsWait: 'Peut attendre', needConnect: 'Connecter', needInstall: 'Installer',
         needsChecking: 'Vérification de ce qui se trouve sur {machine}', needsOffline: 'Impossible de vérifier ce qui se trouve sur {machine} tant qu’il est éteint.',
         needAccountMissing: '{name} n’est pas connecté.', needSoftwareMissing: '{name} n’est pas sur {machine}.', needSoftwareUnknown: 'Happier ne sait pas si {name} est sur {machine}.', needFailed: '{name} : échec.',
@@ -52,13 +60,17 @@ const draftWords = {
         allBots: 'Tous les Bots', firstMessageUndelivered: 'Ce message n’est pas arrivé. Envoyer réessaie.',
         forExample: 'Par exemple', whatYouWrote: 'Ce que vous avez écrit', nothingRunYet: 'Rien n’a encore été exécuté', needsWithout: 'Et sans cela ?', needWithout: 'Sans cela : {consequence}', needRemove: 'Retirer {name}',
         instructionsYours: 'À modifier comme vous voulez', instructionsChange: 'Vous pourrez les modifier à la page suivante, et à tout moment ensuite.', ruleLater: 'Ce qu’il apprendra plus tard s’ajoute à cette règle. Vous pouvez la retirer.',
-        byTheClock: 'À heure fixe', sourceStarts: 'Déclenché par {source}', upkeepWeekly: 'Une fois par semaine', upkeepTidies: 'Range ce dont il se souvient',
+        byTheClock: 'À heure fixe', sourceStarts: 'Déclenché par {source}', upkeepWeekly: 'Une fois par semaine', upkeepTidies: 'Range ce dont il se souvient', upkeepSkip: 'Pas d’entretien pour ce Bot', upkeepSkipped: 'Il ne rangera pas sa mémoire tout seul. Vous pourrez l’activer plus tard dans ses automatisations.',
         tryAsk: 'Posez-lui votre propre question', tryAnother: 'Une autre question', tryRunsOnce: 'Votre question est traitée une seule fois, avec {agent}, sur votre compte.', triedJustNow: 'Essayé à l’instant', triedWith: 'Avec {agent}, sur votre compte', youAsked: 'Votre question',
-        needGive: 'Donner', giveNamed: 'Donner {name}', computerOff: '{machine} est éteinte. Votre message attend ici qu’elle soit rallumée.', computerOffStarts: '{machine} est éteinte. Votre message attend et part dès que la machine est allumée.', useComputer: 'Utiliser {name}', startRefused: 'Impossible de démarrer sur {machine}.',
+        tryAppClosed: 'L’app a été fermée avant qu’il puisse répondre.', tryComputerStopped: 'L’ordinateur s’est arrêté avant qu’il puisse répondre.', tryAskAgain: 'Redemander',
+        needGive: 'Donner', giveNamed: 'Donner {name}', computerOff: '{machine} est éteinte. Votre message reste ici, et vous l’envoyez dès que la machine est allumée.', computerOffStarts: '{machine} est éteinte. Votre message attend et part dès que la machine est allumée.', useComputer: 'Utiliser {name}', startRefused: 'Impossible de démarrer sur {machine}.',
         waitingOff: '{machine} est éteinte.', waitingFor: 'En attente de {machine}.', waitingHere: 'Il démarre dès que la machine est allumée. Votre message est ici et attend.', takeBack: 'Le reprendre', useInstead: 'Utiliser plutôt {name}', needNotGiven: 'Il ne peut pas encore utiliser {name}.', giveAndSend: 'Donner {name} et envoyer',
+        saveAs: 'Enregistrer comme modèle de Bot', saveAsHint: 'Sa configuration, pour démarrer de nouveaux Bots. Ne crée aucun Bot et ne planifie rien.',
+        saveAsChoose: 'Choisissez parmi vos demandes ce que les nouveaux Bots doivent toujours suivre. Vous activez chacune dans l’éditeur.', saveAsOnlySetup: 'Seule la configuration est reprise', saveAsStays: 'La conversation, les comptes, l’ordinateur et le dossier restent dans la session.',
+        saveAsFailed: 'Le modèle n’a pas pu être créé. Réessayez.', saveAsMessageGone: 'L’un de ces messages n’est plus lisible. Choisissez sans lui.', askedRulesHint: 'Chacune est désactivée au départ. Activez ce que chaque nouveau Bot doit suivre.', showMessage: 'Afficher le message',
     },
     de: {
-        ownWords: 'In deinen Worten', ownWordsMade: 'Aus deinen Worten gemacht', ownWordsKind: 'Dein eigener Bot',
+        ownWords: 'In deinen Worten', ownWordsMade: 'Aus deinen Worten gemacht', ownWordsLike: 'Aus deinen Worten gemacht · wie {name}', everyday: 'Für jeden Tag', ownWordsKind: 'Dein eigener Bot',
         needsStill: 'Braucht noch', needsOptional: 'Wenn du magst', needsWait: 'Kann warten', needConnect: 'Verbinden', needInstall: 'Installieren',
         needsChecking: 'Prüft, was auf {machine} ist', needsOffline: 'Was auf {machine} ist, lässt sich nicht prüfen, solange der Rechner aus ist.',
         needAccountMissing: '{name} ist nicht verbunden.', needSoftwareMissing: '{name} ist nicht auf {machine}.', needSoftwareUnknown: 'Happier weiß nicht, ob {name} auf {machine} ist.', needFailed: '{name} hat nicht geklappt.',
@@ -71,13 +83,17 @@ const draftWords = {
         allBots: 'Alle Bots', firstMessageUndelivered: 'Diese Nachricht kam nicht an. Senden versucht es erneut.',
         forExample: 'Zum Beispiel', whatYouWrote: 'Was du geschrieben hast', nothingRunYet: 'Bisher lief noch nichts', needsWithout: 'Und ohne das?', needWithout: 'Ohne das: {consequence}', needRemove: '{name} entfernen',
         instructionsYours: 'Von dir änderbar', instructionsChange: 'Du kannst sie auf der nächsten Seite ändern, und auch später jederzeit.', ruleLater: 'Was er später lernt, kommt neben diese Regel. Du kannst sie herausnehmen.',
-        byTheClock: 'Nach der Uhr', sourceStarts: '{source} startet es', upkeepWeekly: 'Einmal pro Woche', upkeepTidies: 'Räumt auf, was er sich merkt',
+        byTheClock: 'Nach der Uhr', sourceStarts: '{source} startet es', upkeepWeekly: 'Einmal pro Woche', upkeepTidies: 'Räumt auf, was er sich merkt', upkeepSkip: 'Pflege bei diesem Bot weglassen', upkeepSkipped: 'Er räumt sein Gedächtnis nicht von selbst auf. Du kannst das später in seinen Automatisierungen einschalten.',
         tryAsk: 'Frag es selbst etwas', tryAnother: 'Andere Frage', tryRunsOnce: 'Deine Frage läuft einmal, mit {agent}, über dein Konto.', triedJustNow: 'Gerade ausprobiert', triedWith: 'Mit {agent}, über dein Konto', youAsked: 'Deine Frage',
-        needGive: 'Geben', giveNamed: '{name} geben', computerOff: '{machine} ist aus. Deine Nachricht wartet hier, bis der Rechner an ist.', computerOffStarts: '{machine} ist aus. Deine Nachricht wartet, und es geht los, sobald der Rechner an ist.', useComputer: '{name} verwenden', startRefused: 'Auf {machine} ging der Start nicht.',
+        tryAppClosed: 'Die App wurde geschlossen, bevor es antworten konnte.', tryComputerStopped: 'Der Computer wurde angehalten, bevor es antworten konnte.', tryAskAgain: 'Noch einmal fragen',
+        needGive: 'Geben', giveNamed: '{name} geben', computerOff: '{machine} ist aus. Deine Nachricht bleibt hier, und du sendest sie, sobald der Rechner an ist.', computerOffStarts: '{machine} ist aus. Deine Nachricht wartet, und es geht los, sobald der Rechner an ist.', useComputer: '{name} verwenden', startRefused: 'Auf {machine} ging der Start nicht.',
         waitingOff: '{machine} ist aus.', waitingFor: 'Wartet auf {machine}.', waitingHere: 'Es geht los, sobald der Rechner an ist. Deine Nachricht ist hier und wartet.', takeBack: 'Zurücknehmen', useInstead: 'Stattdessen {name} verwenden', needNotGiven: 'Er kann {name} noch nicht verwenden.', giveAndSend: '{name} geben und senden',
+        saveAs: 'Als Bot-Vorlage speichern', saveAsHint: 'Die Einrichtung, um neue Bots damit zu starten. Erstellt keinen Bot und plant nichts.',
+        saveAsChoose: 'Wähle aus deinen Aufträgen, was neue Bots immer befolgen sollen. Im Editor schaltest du jeden einzeln ein.', saveAsOnlySetup: 'Nur die Einrichtung kommt mit', saveAsStays: 'Gespräch, Konten, Computer und Ordner bleiben bei der Session.',
+        saveAsFailed: 'Die Vorlage konnte nicht erstellt werden. Versuche es noch einmal.', saveAsMessageGone: 'Eine dieser Nachrichten lässt sich nicht mehr lesen. Wähle ohne sie.', askedRulesHint: 'Jeder ist zunächst aus. Schalte ein, was jeder neue Bot befolgen soll.', showMessage: 'Nachricht zeigen',
     },
     es: {
-        ownWords: 'Con tus palabras', ownWordsMade: 'Hecho con tus palabras', ownWordsKind: 'Tu propio Bot',
+        ownWords: 'Con tus palabras', ownWordsMade: 'Hecho con tus palabras', ownWordsLike: 'Hecho con tus palabras · como {name}', everyday: 'Para cada día', ownWordsKind: 'Tu propio Bot',
         needsStill: 'Aún necesita', needsOptional: 'Si quieres', needsWait: 'Puede esperar', needConnect: 'Conectar', needInstall: 'Instalar',
         needsChecking: 'Mirando qué hay en {machine}', needsOffline: 'No se puede comprobar qué hay en {machine} mientras esté apagada.',
         needAccountMissing: '{name} no está conectado.', needSoftwareMissing: '{name} no está en {machine}.', needSoftwareUnknown: 'Happier no sabe si {name} está en {machine}.', needFailed: '{name} no funcionó.',
@@ -90,13 +106,17 @@ const draftWords = {
         allBots: 'Todos los Bots', firstMessageUndelivered: 'Este mensaje no llegó. Enviar lo intenta de nuevo.',
         forExample: 'Por ejemplo', whatYouWrote: 'Lo que escribiste', nothingRunYet: 'Aún no se ha ejecutado nada', needsWithout: '¿Y sin esto?', needWithout: 'Sin esto: {consequence}', needRemove: 'Quitar {name}',
         instructionsYours: 'Puedes cambiarlas', instructionsChange: 'Puedes cambiarlas en la página siguiente y en cualquier momento.', ruleLater: 'Lo que aprenda después se suma a esta regla. Puedes quitarla.',
-        byTheClock: 'A una hora fija', sourceStarts: 'Lo inicia {source}', upkeepWeekly: 'Una vez por semana', upkeepTidies: 'Ordena lo que recuerda',
+        byTheClock: 'A una hora fija', sourceStarts: 'Lo inicia {source}', upkeepWeekly: 'Una vez por semana', upkeepTidies: 'Ordena lo que recuerda', upkeepSkip: 'Omitir el mantenimiento en este Bot', upkeepSkipped: 'No ordenará su memoria por sí solo. Puedes activarlo más tarde en sus automatizaciones.',
         tryAsk: 'Pregúntale algo tú', tryAnother: 'Otra pregunta', tryRunsOnce: 'Tu pregunta se ejecuta una vez, con {agent}, en tu cuenta.', triedJustNow: 'Probado ahora mismo', triedWith: 'Con {agent}, en tu cuenta', youAsked: 'Tu pregunta',
-        needGive: 'Dar', giveNamed: 'Dar {name}', computerOff: '{machine} está apagada. Tu mensaje espera aquí hasta que se encienda.', computerOffStarts: '{machine} está apagada. Tu mensaje espera y empieza cuando se encienda.', useComputer: 'Usar {name}', startRefused: 'No se pudo iniciar en {machine}.',
+        tryAppClosed: 'La app se cerró antes de que pudiera responder.', tryComputerStopped: 'El ordenador se detuvo antes de que pudiera responder.', tryAskAgain: 'Volver a preguntar',
+        needGive: 'Dar', giveNamed: 'Dar {name}', computerOff: '{machine} está apagada. Tu mensaje se queda aquí y lo envías cuando se encienda.', computerOffStarts: '{machine} está apagada. Tu mensaje espera y empieza cuando se encienda.', useComputer: 'Usar {name}', startRefused: 'No se pudo iniciar en {machine}.',
         waitingOff: '{machine} está apagada.', waitingFor: 'Esperando a {machine}.', waitingHere: 'Empieza cuando se encienda. Tu mensaje está aquí y espera.', takeBack: 'Retirarlo', useInstead: 'Usar {name} en su lugar', needNotGiven: 'Todavía no puede usar {name}.', giveAndSend: 'Dar {name} y enviar',
+        saveAs: 'Guardar como plantilla de Bot', saveAsHint: 'Su configuración, para iniciar nuevos Bots. No crea ningún Bot ni programa nada.',
+        saveAsChoose: 'Elige de lo que pediste lo que los nuevos Bots deben seguir siempre. Activas cada cosa en el editor.', saveAsOnlySetup: 'Solo se incluye la configuración', saveAsStays: 'La conversación, las cuentas, el ordenador y la carpeta se quedan en la sesión.',
+        saveAsFailed: 'No se pudo crear la plantilla. Inténtalo de nuevo.', saveAsMessageGone: 'Uno de estos mensajes ya no se puede leer. Elige sin él.', askedRulesHint: 'Todo empieza desactivado. Activa lo que cada nuevo Bot debe seguir.', showMessage: 'Mostrar el mensaje',
     },
     it: {
-        ownWords: 'Con parole tue', ownWordsMade: 'Creato dalle tue parole', ownWordsKind: 'Il tuo Bot',
+        ownWords: 'Con parole tue', ownWordsMade: 'Creato dalle tue parole', ownWordsLike: 'Creato dalle tue parole · come {name}', everyday: 'Per ogni giorno', ownWordsKind: 'Il tuo Bot',
         needsStill: 'Serve ancora', needsOptional: 'Se vuoi', needsWait: 'Può aspettare', needConnect: 'Connetti', needInstall: 'Installa',
         needsChecking: 'Controllo di cosa c’è su {machine}', needsOffline: 'Non si può controllare cosa c’è su {machine} finché è spento.',
         needAccountMissing: '{name} non è connesso.', needSoftwareMissing: '{name} non è su {machine}.', needSoftwareUnknown: 'Happier non sa se {name} è su {machine}.', needFailed: '{name} non ha funzionato.',
@@ -109,13 +129,17 @@ const draftWords = {
         allBots: 'Tutti i Bot', firstMessageUndelivered: 'Questo messaggio non è arrivato. Invia riprova.',
         forExample: 'Per esempio', whatYouWrote: 'Quello che hai scritto', nothingRunYet: 'Non è ancora partito nulla', needsWithout: 'E senza?', needWithout: 'Senza: {consequence}', needRemove: 'Rimuovi {name}',
         instructionsYours: 'Puoi cambiarle', instructionsChange: 'Puoi cambiarle nella pagina successiva e in qualsiasi momento.', ruleLater: 'Quello che imparerà si aggiunge a questa regola. Puoi toglierla.',
-        byTheClock: 'A un orario fisso', sourceStarts: 'Lo avvia {source}', upkeepWeekly: 'Una volta a settimana', upkeepTidies: 'Riordina ciò che ricorda',
+        byTheClock: 'A un orario fisso', sourceStarts: 'Lo avvia {source}', upkeepWeekly: 'Una volta a settimana', upkeepTidies: 'Riordina ciò che ricorda', upkeepSkip: 'Salta la manutenzione per questo Bot', upkeepSkipped: 'Non riordinerà la memoria da solo. Puoi attivarla più tardi nelle sue automazioni.',
         tryAsk: 'Chiedigli qualcosa tu', tryAnother: 'Un’altra domanda', tryRunsOnce: 'La tua domanda viene eseguita una volta, con {agent}, sul tuo account.', triedJustNow: 'Provato ora', triedWith: 'Con {agent}, sul tuo account', youAsked: 'La tua domanda',
-        needGive: 'Dai', giveNamed: 'Dai {name}', computerOff: '{machine} è spento. Il tuo messaggio aspetta qui finché non si accende.', computerOffStarts: '{machine} è spento. Il tuo messaggio aspetta e parte quando il computer si accende.', useComputer: 'Usa {name}', startRefused: 'Non è stato possibile avviarlo su {machine}.',
+        tryAppClosed: 'L’app è stata chiusa prima che potesse rispondere.', tryComputerStopped: 'Il computer si è fermato prima che potesse rispondere.', tryAskAgain: 'Chiedi di nuovo',
+        needGive: 'Dai', giveNamed: 'Dai {name}', computerOff: '{machine} è spento. Il tuo messaggio resta qui e lo invii quando il computer si accende.', computerOffStarts: '{machine} è spento. Il tuo messaggio aspetta e parte quando il computer si accende.', useComputer: 'Usa {name}', startRefused: 'Non è stato possibile avviarlo su {machine}.',
         waitingOff: '{machine} è spento.', waitingFor: 'In attesa di {machine}.', waitingHere: 'Parte quando il computer si accende. Il tuo messaggio è qui e aspetta.', takeBack: 'Ritiralo', useInstead: 'Usa invece {name}', needNotGiven: 'Non può ancora usare {name}.', giveAndSend: 'Dai {name} e invia',
+        saveAs: 'Salva come modello di Bot', saveAsHint: 'La sua configurazione, per avviare nuovi Bot. Non crea alcun Bot e non pianifica nulla.',
+        saveAsChoose: 'Scegli tra le tue richieste ciò che i nuovi Bot devono sempre seguire. Attivi ciascuna nell’editor.', saveAsOnlySetup: 'Viene inclusa solo la configurazione', saveAsStays: 'La conversazione, gli account, il computer e la cartella restano nella sessione.',
+        saveAsFailed: 'Non è stato possibile creare il modello. Riprova.', saveAsMessageGone: 'Uno di questi messaggi non è più leggibile. Scegli senza.', askedRulesHint: 'All’inizio sono tutte disattivate. Attiva ciò che ogni nuovo Bot deve seguire.', showMessage: 'Mostra il messaggio',
     },
     pt: {
-        ownWords: 'Nas tuas palavras', ownWordsMade: 'Feito com as tuas palavras', ownWordsKind: 'O teu próprio Bot',
+        ownWords: 'Nas tuas palavras', ownWordsMade: 'Feito com as tuas palavras', ownWordsLike: 'Feito com as tuas palavras · como {name}', everyday: 'Para o dia a dia', ownWordsKind: 'O teu próprio Bot',
         needsStill: 'Ainda precisa de', needsOptional: 'Se quiseres', needsWait: 'Pode esperar', needConnect: 'Ligar', needInstall: 'Instalar',
         needsChecking: 'A ver o que há em {machine}', needsOffline: 'Não é possível verificar o que há em {machine} enquanto estiver desligada.',
         needAccountMissing: '{name} não está ligado.', needSoftwareMissing: '{name} não está em {machine}.', needSoftwareUnknown: 'O Happier não sabe se {name} está em {machine}.', needFailed: '{name} não funcionou.',
@@ -128,13 +152,17 @@ const draftWords = {
         allBots: 'Todos os Bots', firstMessageUndelivered: 'Esta mensagem não chegou. Enviar tenta de novo.',
         forExample: 'Por exemplo', whatYouWrote: 'O que você escreveu', nothingRunYet: 'Nada foi executado ainda', needsWithout: 'E sem isso?', needWithout: 'Sem isso: {consequence}', needRemove: 'Remover {name}',
         instructionsYours: 'Você pode alterar', instructionsChange: 'Você pode alterá-las na próxima página e a qualquer momento.', ruleLater: 'O que ele aprender depois fica ao lado desta regra. Você pode tirá-la.',
-        byTheClock: 'Pelo relógio', sourceStarts: '{source} inicia', upkeepWeekly: 'Uma vez por semana', upkeepTidies: 'Organiza o que ele lembra',
+        byTheClock: 'Pelo relógio', sourceStarts: '{source} inicia', upkeepWeekly: 'Uma vez por semana', upkeepTidies: 'Organiza o que ele lembra', upkeepSkip: 'Saltar a manutenção neste Bot', upkeepSkipped: 'Não vai arrumar a memória sozinho. Podes ativar isso mais tarde nas automatizações dele.',
         tryAsk: 'Pergunte-lhe algo', tryAnother: 'Outra pergunta', tryRunsOnce: 'A sua pergunta é executada uma vez, com {agent}, na sua conta.', triedJustNow: 'Experimentado agora', triedWith: 'Com {agent}, na sua conta', youAsked: 'A sua pergunta',
-        needGive: 'Dar', giveNamed: 'Dar {name}', computerOff: '{machine} está desligada. A sua mensagem espera aqui até ser ligada.', computerOffStarts: '{machine} está desligada. A sua mensagem espera e começa quando for ligada.', useComputer: 'Usar {name}', startRefused: 'Não foi possível iniciar em {machine}.',
+        tryAppClosed: 'A app foi fechada antes de poder responder.', tryComputerStopped: 'O computador parou antes de poder responder.', tryAskAgain: 'Perguntar de novo',
+        needGive: 'Dar', giveNamed: 'Dar {name}', computerOff: '{machine} está desligada. A sua mensagem fica aqui e envia-a quando for ligada.', computerOffStarts: '{machine} está desligada. A sua mensagem espera e começa quando for ligada.', useComputer: 'Usar {name}', startRefused: 'Não foi possível iniciar em {machine}.',
         waitingOff: '{machine} está desligada.', waitingFor: 'À espera de {machine}.', waitingHere: 'Começa quando for ligada. A sua mensagem está aqui e espera.', takeBack: 'Retirá-la', useInstead: 'Usar antes {name}', needNotGiven: 'Ainda não pode usar {name}.', giveAndSend: 'Dar {name} e enviar',
+        saveAs: 'Guardar como modelo de Bot', saveAsHint: 'A sua configuração, para iniciar novos Bots. Não cria nenhum Bot nem agenda nada.',
+        saveAsChoose: 'Escolhe, do que pediste, o que os novos Bots devem seguir sempre. Ativas cada pedido no editor.', saveAsOnlySetup: 'Só a configuração é incluída', saveAsStays: 'A conversa, as contas, o computador e a pasta ficam na sessão.',
+        saveAsFailed: 'Não foi possível criar o modelo. Tenta novamente.', saveAsMessageGone: 'Uma destas mensagens já não pode ser lida. Escolhe sem ela.', askedRulesHint: 'Todos começam desativados. Ativa o que cada novo Bot deve seguir.', showMessage: 'Mostrar a mensagem',
     },
     ca: {
-        ownWords: 'Amb les teves paraules', ownWordsMade: 'Fet amb les teves paraules', ownWordsKind: 'El teu propi Bot',
+        ownWords: 'Amb les teves paraules', ownWordsMade: 'Fet amb les teves paraules', ownWordsLike: 'Fet amb les teves paraules · com {name}', everyday: 'Per a cada dia', ownWordsKind: 'El teu propi Bot',
         needsStill: 'Encara necessita', needsOptional: 'Si vols', needsWait: 'Pot esperar', needConnect: 'Connecta', needInstall: 'Instal·la',
         needsChecking: 'Mirant què hi ha a {machine}', needsOffline: 'No es pot comprovar què hi ha a {machine} mentre estigui apagada.',
         needAccountMissing: '{name} no està connectat.', needSoftwareMissing: '{name} no és a {machine}.', needSoftwareUnknown: 'Happier no sap si {name} és a {machine}.', needFailed: '{name} no ha funcionat.',
@@ -147,13 +175,17 @@ const draftWords = {
         allBots: 'Tots els Bots', firstMessageUndelivered: 'Aquest missatge no ha arribat. Envia ho torna a provar.',
         forExample: 'Per exemple', whatYouWrote: 'El que has escrit', nothingRunYet: 'Encara no s’ha executat res', needsWithout: 'I sense això?', needWithout: 'Sense això: {consequence}', needRemove: 'Treu {name}',
         instructionsYours: 'Les pots canviar', instructionsChange: 'Les pots canviar a la pàgina següent i en qualsevol moment.', ruleLater: 'El que aprengui més endavant s’afegeix a aquesta regla. La pots treure.',
-        byTheClock: 'A una hora fixa', sourceStarts: 'Ho inicia {source}', upkeepWeekly: 'Un cop per setmana', upkeepTidies: 'Endreça el que recorda',
+        byTheClock: 'A una hora fixa', sourceStarts: 'Ho inicia {source}', upkeepWeekly: 'Un cop per setmana', upkeepTidies: 'Endreça el que recorda', upkeepSkip: 'Omet el manteniment en aquest Bot', upkeepSkipped: 'No endreçarà la memòria tot sol. Ho pots activar més tard a les seves automatitzacions.',
         tryAsk: 'Pregunta-li alguna cosa', tryAnother: 'Una altra pregunta', tryRunsOnce: 'La teva pregunta s’executa una vegada, amb {agent}, al teu compte.', triedJustNow: 'Provat ara mateix', triedWith: 'Amb {agent}, al teu compte', youAsked: 'La teva pregunta',
-        needGive: 'Dona', giveNamed: 'Dona {name}', computerOff: '{machine} està apagada. El teu missatge espera aquí fins que s’engegui.', computerOffStarts: '{machine} està apagada. El teu missatge espera i comença quan s’engegui.', useComputer: 'Utilitza {name}', startRefused: 'No s’ha pogut iniciar a {machine}.',
+        tryAppClosed: 'L’app es va tancar abans que pogués respondre.', tryComputerStopped: 'L’ordinador es va aturar abans que pogués respondre.', tryAskAgain: 'Torna a preguntar',
+        needGive: 'Dona', giveNamed: 'Dona {name}', computerOff: '{machine} està apagada. El teu missatge es queda aquí i l’envies quan s’engegui.', computerOffStarts: '{machine} està apagada. El teu missatge espera i comença quan s’engegui.', useComputer: 'Utilitza {name}', startRefused: 'No s’ha pogut iniciar a {machine}.',
         waitingOff: '{machine} està apagada.', waitingFor: 'Esperant {machine}.', waitingHere: 'Comença quan s’engegui. El teu missatge és aquí i espera.', takeBack: 'Retira’l', useInstead: 'Utilitza {name} en lloc seu', needNotGiven: 'Encara no pot utilitzar {name}.', giveAndSend: 'Dona {name} i envia',
+        saveAs: 'Desa com a plantilla de Bot', saveAsHint: 'La seva configuració, per iniciar nous Bots. No crea cap Bot ni programa res.',
+        saveAsChoose: 'Tria, del que has demanat, el que els nous Bots han de seguir sempre. Actives cada cosa a l’editor.', saveAsOnlySetup: 'Només s’hi inclou la configuració', saveAsStays: 'La conversa, els comptes, l’ordinador i la carpeta es queden a la sessió.',
+        saveAsFailed: 'No s’ha pogut crear la plantilla. Torna-ho a provar.', saveAsMessageGone: 'Un d’aquests missatges ja no es pot llegir. Tria sense ell.', askedRulesHint: 'Tot comença desactivat. Activa el que cada nou Bot ha de seguir.', showMessage: 'Mostra el missatge',
     },
     ja: {
-        ownWords: 'あなたの言葉で', ownWordsMade: 'あなたの言葉から作成', ownWordsKind: '自分のBot',
+        ownWords: 'あなたの言葉で', ownWordsMade: 'あなたの言葉から作成', ownWordsLike: 'あなたの言葉から作成 · {name}と同じ仕事', everyday: '毎日の用事', ownWordsKind: '自分のBot',
         needsStill: 'まだ必要', needsOptional: 'お好みで', needsWait: '後でも可', needConnect: '接続', needInstall: 'インストール',
         needsChecking: '{machine}にあるものを確認しています', needsOffline: '{machine}の電源が切れている間は、入っているものを確認できません。',
         needAccountMissing: '{name}は接続されていません。', needSoftwareMissing: '{name}は{machine}にありません。', needSoftwareUnknown: '{name}が{machine}にあるかどうか分かりません。', needFailed: '{name}はうまくいきませんでした。',
@@ -166,13 +198,17 @@ const draftWords = {
         allBots: 'すべてのBot', firstMessageUndelivered: 'このメッセージは届きませんでした。送信するともう一度試します。',
         forExample: '例', whatYouWrote: 'あなたが書いた内容', nothingRunYet: 'まだ何も実行していません', needsWithout: 'これがないと？', needWithout: 'ない場合：{consequence}', needRemove: '{name} を外す',
         instructionsYours: '自由に変更できます', instructionsChange: '次のページで、またその後もいつでも変更できます。', ruleLater: '後から覚えることはこのルールに並びます。このルールは外せます。',
-        byTheClock: '決まった時刻に', sourceStarts: '{source} が開始します', upkeepWeekly: '週に 1 回', upkeepTidies: '覚えていることを整理します',
+        byTheClock: '決まった時刻に', sourceStarts: '{source} が開始します', upkeepWeekly: '週に 1 回', upkeepTidies: '覚えていることを整理します', upkeepSkip: 'このBotではメモリー整理をしない', upkeepSkipped: '自動ではメモリーを整理しません。あとで「自動化」からオンにできます。',
         tryAsk: '自分で質問してみる', tryAnother: '別の質問', tryRunsOnce: '質問は{agent}で1回だけ、あなたのアカウントで実行されます。', triedJustNow: '今試した結果', triedWith: '{agent}、あなたのアカウントで', youAsked: 'あなたの質問',
-        needGive: '渡す', giveNamed: '{name}を渡す', computerOff: '{machine}の電源が切れています。電源が入るまで、メッセージはここで待ちます。', computerOffStarts: '{machine}の電源が切れています。メッセージは待機し、電源が入ると始まります。', useComputer: '{name}を使う', startRefused: '{machine}で開始できませんでした。',
+        tryAppClosed: '回答する前にアプリが閉じられました。', tryComputerStopped: '回答する前にコンピューターが停止しました。', tryAskAgain: 'もう一度質問',
+        needGive: '渡す', giveNamed: '{name}を渡す', computerOff: '{machine}の電源が切れています。メッセージはここに残ります。電源が入ったら送信してください。', computerOffStarts: '{machine}の電源が切れています。メッセージは待機し、電源が入ると始まります。', useComputer: '{name}を使う', startRefused: '{machine}で開始できませんでした。',
         waitingOff: '{machine}の電源が切れています。', waitingFor: '{machine}を待っています。', waitingHere: '電源が入ると始まります。メッセージはここで待っています。', takeBack: '取り消す', useInstead: '代わりに{name}を使う', needNotGiven: 'まだ{name}を使えません。', giveAndSend: '{name}を渡して送信',
+        saveAs: 'Botテンプレートとして保存', saveAsHint: '新しいBotを始めるための設定です。Botは作成されず、予定も登録されません。',
+        saveAsChoose: '依頼した内容から、新しいBotが常に守るものを選びます。エディタで1つずつオンにします。', saveAsOnlySetup: '設定だけが入ります', saveAsStays: '会話、アカウント、コンピューター、フォルダーはセッションに残ります。',
+        saveAsFailed: 'テンプレートを作成できませんでした。もう一度お試しください。', saveAsMessageGone: '選んだメッセージのうち1つを読み取れなくなっています。それを外して選んでください。', askedRulesHint: '最初はすべてオフです。新しいBotが守るものをオンにしてください。', showMessage: 'メッセージを表示',
     },
     ru: {
-        ownWords: 'Вашими словами', ownWordsMade: 'Создан из ваших слов', ownWordsKind: 'Ваш собственный бот',
+        ownWords: 'Вашими словами', ownWordsMade: 'Создан из ваших слов', ownWordsLike: 'Создан из ваших слов · как {name}', everyday: 'На каждый день', ownWordsKind: 'Ваш собственный бот',
         needsStill: 'Ещё нужно', needsOptional: 'По желанию', needsWait: 'Может подождать', needConnect: 'Подключить', needInstall: 'Установить',
         needsChecking: 'Проверяем, что есть на {machine}', needsOffline: 'Пока {machine} не в сети, проверить, что там есть, нельзя.',
         needAccountMissing: '{name} не подключён.', needSoftwareMissing: '{name} нет на {machine}.', needSoftwareUnknown: 'Happier не знает, есть ли {name} на {machine}.', needFailed: '{name}: не получилось.',
@@ -185,13 +221,17 @@ const draftWords = {
         allBots: 'Все боты', firstMessageUndelivered: 'Это сообщение не дошло. Отправка повторит попытку.',
         forExample: 'Например', whatYouWrote: 'Что вы написали', nothingRunYet: 'Пока ничего не запускалось', needsWithout: 'А без этого?', needWithout: 'Без этого: {consequence}', needRemove: 'Убрать {name}',
         instructionsYours: 'Можно изменить', instructionsChange: 'Их можно изменить на следующей странице и в любое время позже.', ruleLater: 'То, что он узнает позже, добавится к этому правилу. Его можно убрать.',
-        byTheClock: 'По расписанию', sourceStarts: 'Запускает {source}', upkeepWeekly: 'Раз в неделю', upkeepTidies: 'Приводит в порядок то, что помнит',
+        byTheClock: 'По расписанию', sourceStarts: 'Запускает {source}', upkeepWeekly: 'Раз в неделю', upkeepTidies: 'Приводит в порядок то, что помнит', upkeepSkip: 'Без ухода за памятью для этого Bot', upkeepSkipped: 'Он не будет сам приводить память в порядок. Это можно включить позже в его автоматизациях.',
         tryAsk: 'Спросите сами', tryAnother: 'Другой вопрос', tryRunsOnce: 'Ваш вопрос выполняется один раз, с {agent}, в вашем аккаунте.', triedJustNow: 'Только что проверено', triedWith: 'С {agent}, в вашем аккаунте', youAsked: 'Ваш вопрос',
-        needGive: 'Дать', giveNamed: 'Дать {name}', computerOff: '{machine} не в сети. Сообщение подождёт здесь, пока компьютер не включится.', computerOffStarts: '{machine} не в сети. Сообщение подождёт, и работа начнётся, когда компьютер включится.', useComputer: 'Использовать {name}', startRefused: 'Не удалось запустить на {machine}.',
+        tryAppClosed: 'Приложение закрылось до того, как пришёл ответ.', tryComputerStopped: 'Компьютер остановился до того, как пришёл ответ.', tryAskAgain: 'Спросить снова',
+        needGive: 'Дать', giveNamed: 'Дать {name}', computerOff: '{machine} не в сети. Сообщение останется здесь. Отправьте его, когда компьютер включится.', computerOffStarts: '{machine} не в сети. Сообщение подождёт, и работа начнётся, когда компьютер включится.', useComputer: 'Использовать {name}', startRefused: 'Не удалось запустить на {machine}.',
         waitingOff: '{machine} не в сети.', waitingFor: 'Ожидание: {machine}.', waitingHere: 'Работа начнётся, когда компьютер включится. Сообщение здесь и ждёт.', takeBack: 'Забрать обратно', useInstead: 'Использовать {name} вместо него', needNotGiven: '{name} ему пока недоступен.', giveAndSend: 'Дать {name} и отправить',
+        saveAs: 'Сохранить как шаблон бота', saveAsHint: 'Настройка, с которой начинают новые боты. Бот не создаётся, и ничего не планируется.',
+        saveAsChoose: 'Выберите из своих запросов то, чему новые боты должны следовать всегда. Каждый включается в редакторе.', saveAsOnlySetup: 'Войдёт только настройка', saveAsStays: 'Разговор, аккаунты, компьютер и папка остаются в сеансе.',
+        saveAsFailed: 'Не удалось создать шаблон. Попробуйте ещё раз.', saveAsMessageGone: 'Одно из этих сообщений больше нельзя прочитать. Выберите без него.', askedRulesHint: 'Сначала всё выключено. Включите то, чему должен следовать каждый новый бот.', showMessage: 'Показать сообщение',
     },
     pl: {
-        ownWords: 'Twoimi słowami', ownWordsMade: 'Powstał z twoich słów', ownWordsKind: 'Twój własny bot',
+        ownWords: 'Twoimi słowami', ownWordsMade: 'Powstał z twoich słów', ownWordsLike: 'Powstał z twoich słów · jak {name}', everyday: 'Na co dzień', ownWordsKind: 'Twój własny bot',
         needsStill: 'Wciąż potrzebuje', needsOptional: 'Jeśli chcesz', needsWait: 'Może poczekać', needConnect: 'Połącz', needInstall: 'Zainstaluj',
         needsChecking: 'Sprawdzanie, co jest na {machine}', needsOffline: 'Nie można sprawdzić, co jest na {machine}, gdy jest wyłączony.',
         needAccountMissing: '{name}: brak połączenia.', needSoftwareMissing: '{name}: brak na {machine}.', needSoftwareUnknown: 'Happier nie wie, czy {name} jest na {machine}.', needFailed: '{name}: nie udało się.',
@@ -204,13 +244,17 @@ const draftWords = {
         allBots: 'Wszystkie boty', firstMessageUndelivered: 'Ta wiadomość nie dotarła. Wyślij spróbuje ponownie.',
         forExample: 'Na przykład', whatYouWrote: 'To, co napisano', nothingRunYet: 'Nic jeszcze nie uruchomiono', needsWithout: 'A bez tego?', needWithout: 'Bez tego: {consequence}', needRemove: 'Usuń {name}',
         instructionsYours: 'Możesz je zmienić', instructionsChange: 'Możesz je zmienić na następnej stronie i w dowolnej chwili później.', ruleLater: 'To, czego nauczy się później, stanie obok tej zasady. Możesz ją usunąć.',
-        byTheClock: 'O ustalonej porze', sourceStarts: 'Uruchamia: {source}', upkeepWeekly: 'Raz w tygodniu', upkeepTidies: 'Porządkuje to, co pamięta',
+        byTheClock: 'O ustalonej porze', sourceStarts: 'Uruchamia: {source}', upkeepWeekly: 'Raz w tygodniu', upkeepTidies: 'Porządkuje to, co pamięta', upkeepSkip: 'Pomiń porządkowanie pamięci w tym Bocie', upkeepSkipped: 'Nie będzie sam porządkować pamięci. Możesz to włączyć później w jego automatyzacjach.',
         tryAsk: 'Zapytaj o coś', tryAnother: 'Inne pytanie', tryRunsOnce: 'Twoje pytanie jest wykonywane raz, z {agent}, na Twoim koncie.', triedJustNow: 'Przed chwilą wypróbowano', triedWith: 'Z {agent}, na Twoim koncie', youAsked: 'Twoje pytanie',
-        needGive: 'Daj', giveNamed: 'Daj {name}', computerOff: '{machine} jest wyłączony. Wiadomość czeka tutaj, aż się włączy.', computerOffStarts: '{machine} jest wyłączony. Wiadomość czeka, a praca zacznie się, gdy komputer się włączy.', useComputer: 'Użyj {name}', startRefused: 'Nie udało się uruchomić na {machine}.',
+        tryAppClosed: 'Aplikacja została zamknięta przed odpowiedzią.', tryComputerStopped: 'Komputer zatrzymał się przed odpowiedzią.', tryAskAgain: 'Zapytaj ponownie',
+        needGive: 'Daj', giveNamed: 'Daj {name}', computerOff: '{machine} jest wyłączony. Wiadomość zostaje tutaj, a wyślesz ją, gdy komputer się włączy.', computerOffStarts: '{machine} jest wyłączony. Wiadomość czeka, a praca zacznie się, gdy komputer się włączy.', useComputer: 'Użyj {name}', startRefused: 'Nie udało się uruchomić na {machine}.',
         waitingOff: '{machine} jest wyłączony.', waitingFor: 'Czeka na {machine}.', waitingHere: 'Zacznie, gdy komputer się włączy. Twoja wiadomość jest tutaj i czeka.', takeBack: 'Cofnij', useInstead: 'Użyj zamiast tego {name}', needNotGiven: 'Nie może jeszcze używać {name}.', giveAndSend: 'Daj {name} i wyślij',
+        saveAs: 'Zapisz jako szablon bota', saveAsHint: 'Jego konfiguracja, od której zaczną nowe boty. Nie tworzy bota i niczego nie planuje.',
+        saveAsChoose: 'Wybierz ze swoich poleceń to, czego nowe boty mają zawsze przestrzegać. Każde włączysz w edytorze.', saveAsOnlySetup: 'Trafi tu tylko konfiguracja', saveAsStays: 'Rozmowa, konta, komputer i folder zostają w sesji.',
+        saveAsFailed: 'Nie udało się utworzyć szablonu. Spróbuj ponownie.', saveAsMessageGone: 'Jednej z tych wiadomości nie można już odczytać. Wybierz bez niej.', askedRulesHint: 'Na początku wszystko jest wyłączone. Włącz to, czego ma przestrzegać każdy nowy bot.', showMessage: 'Pokaż wiadomość',
     },
     'zh-Hans': {
-        ownWords: '用你的话', ownWordsMade: '根据你的话创建', ownWordsKind: '你自己的 Bot',
+        ownWords: '用你的话', ownWordsMade: '根据你的话创建', ownWordsLike: '根据你的话创建 · 类似{name}', everyday: '日常', ownWordsKind: '你自己的 Bot',
         needsStill: '还需要', needsOptional: '可选', needsWait: '可以稍后', needConnect: '连接', needInstall: '安装',
         needsChecking: '正在查看{machine}上有什么', needsOffline: '{machine}关机时无法查看上面有什么。',
         needAccountMissing: '{name}未连接。', needSoftwareMissing: '{machine}上没有{name}。', needSoftwareUnknown: '无法确定{machine}上是否有{name}。', needFailed: '{name}未成功。',
@@ -223,13 +267,17 @@ const draftWords = {
         allBots: '所有 Bot', firstMessageUndelivered: '这条消息没有送达。点击发送会重试。',
         forExample: '例如', whatYouWrote: '你写的内容', nothingRunYet: '还没有运行过', needsWithout: '没有它会怎样？', needWithout: '没有它：{consequence}', needRemove: '移除 {name}',
         instructionsYours: '可由你修改', instructionsChange: '你可以在下一页修改，之后也随时可以改。', ruleLater: '它以后学到的内容会与这条并列。你可以去掉这条。',
-        byTheClock: '按时间运行', sourceStarts: '由 {source} 触发', upkeepWeekly: '每周一次', upkeepTidies: '整理它记住的内容',
+        byTheClock: '按时间运行', sourceStarts: '由 {source} 触发', upkeepWeekly: '每周一次', upkeepTidies: '整理它记住的内容', upkeepSkip: '不为这个 Bot 整理记忆', upkeepSkipped: '它不会自己整理记忆。以后可以在它的自动化里打开。',
         tryAsk: '自己问它一个问题', tryAnother: '换一个问题', tryRunsOnce: '你的问题只运行一次，使用{agent}和你的账户。', triedJustNow: '刚刚试过', triedWith: '使用{agent}和你的账户', youAsked: '你的问题',
-        needGive: '提供', giveNamed: '提供{name}', computerOff: '{machine}已关机。你的消息会在这里等到它开机。', computerOffStarts: '{machine}已关机。你的消息会等待，开机后就开始。', useComputer: '使用{name}', startRefused: '无法在{machine}上启动。',
+        tryAppClosed: '应用在它回答之前关闭了。', tryComputerStopped: '计算机在它回答之前停止了。', tryAskAgain: '再问一次',
+        needGive: '提供', giveNamed: '提供{name}', computerOff: '{machine}已关机。你的消息会留在这里，开机后由你发送。', computerOffStarts: '{machine}已关机。你的消息会等待，开机后就开始。', useComputer: '使用{name}', startRefused: '无法在{machine}上启动。',
         waitingOff: '{machine}已关机。', waitingFor: '正在等待{machine}。', waitingHere: '开机后就开始。你的消息在这里等待。', takeBack: '撤回', useInstead: '改用{name}', needNotGiven: '它还不能使用{name}。', giveAndSend: '提供{name}并发送',
+        saveAs: '保存为Bot模板', saveAsHint: '用这套设置来启动新的Bot。不会创建Bot，也不会安排任何计划。',
+        saveAsChoose: '从你提出的要求中，选择新Bot应始终遵守的内容。你可以在编辑器中逐条开启。', saveAsOnlySetup: '只包含设置', saveAsStays: '对话、账户、电脑和文件夹会留在会话中。',
+        saveAsFailed: '无法创建模板。请重试。', saveAsMessageGone: '其中一条消息已无法读取。请去掉它再选择。', askedRulesHint: '每一条默认关闭。开启每个新Bot都应遵守的内容。', showMessage: '显示消息',
     },
     'zh-Hant': {
-        ownWords: '用你的話', ownWordsMade: '根據你的話建立', ownWordsKind: '你自己的 Bot',
+        ownWords: '用你的話', ownWordsMade: '根據你的話建立', ownWordsLike: '根據你的話建立 · 類似{name}', everyday: '日常', ownWordsKind: '你自己的 Bot',
         needsStill: '還需要', needsOptional: '可選', needsWait: '可以稍後', needConnect: '連接', needInstall: '安裝',
         needsChecking: '正在查看{machine}上有什麼', needsOffline: '{machine}關機時無法查看上面有什麼。',
         needAccountMissing: '{name}未連接。', needSoftwareMissing: '{machine}上沒有{name}。', needSoftwareUnknown: '無法確定{machine}上是否有{name}。', needFailed: '{name}未成功。',
@@ -242,12 +290,16 @@ const draftWords = {
         allBots: '所有 Bot', firstMessageUndelivered: '這則訊息沒有送達。按傳送會再試一次。',
         forExample: '例如', whatYouWrote: '你寫的內容', nothingRunYet: '還沒有執行過', needsWithout: '沒有它會怎樣？', needWithout: '沒有它：{consequence}', needRemove: '移除 {name}',
         instructionsYours: '可由你修改', instructionsChange: '你可以在下一頁修改，之後也隨時可以改。', ruleLater: '它以後學到的內容會與這條並列。你可以去掉這條。',
-        byTheClock: '按時間執行', sourceStarts: '由 {source} 觸發', upkeepWeekly: '每週一次', upkeepTidies: '整理它記住的內容',
+        byTheClock: '按時間執行', sourceStarts: '由 {source} 觸發', upkeepWeekly: '每週一次', upkeepTidies: '整理它記住的內容', upkeepSkip: '不為這個 Bot 整理記憶', upkeepSkipped: '它不會自己整理記憶。之後可以在它的自動化裡打開。',
         tryAsk: '自己問它一個問題', tryAnother: '換一個問題', tryRunsOnce: '你的問題只執行一次，使用{agent}和你的帳戶。', triedJustNow: '剛剛試過', triedWith: '使用{agent}和你的帳戶', youAsked: '你的問題',
-        needGive: '提供', giveNamed: '提供{name}', computerOff: '{machine}已關機。你的訊息會在這裡等到它開機。', computerOffStarts: '{machine}已關機。你的訊息會等待，開機後就開始。', useComputer: '使用{name}', startRefused: '無法在{machine}上啟動。',
+        tryAppClosed: '應用程式在它回答之前關閉了。', tryComputerStopped: '電腦在它回答之前停止了。', tryAskAgain: '再問一次',
+        needGive: '提供', giveNamed: '提供{name}', computerOff: '{machine}已關機。你的訊息會留在這裡，開機後由你傳送。', computerOffStarts: '{machine}已關機。你的訊息會等待，開機後就開始。', useComputer: '使用{name}', startRefused: '無法在{machine}上啟動。',
         waitingOff: '{machine}已關機。', waitingFor: '正在等待{machine}。', waitingHere: '開機後就開始。你的訊息在這裡等待。', takeBack: '收回', useInstead: '改用{name}', needNotGiven: '它還不能使用{name}。', giveAndSend: '提供{name}並傳送',
+        saveAs: '儲存為Bot範本', saveAsHint: '用這套設定來啟動新的Bot。不會建立Bot，也不會安排任何排程。',
+        saveAsChoose: '從你提出的要求中，選擇新Bot應始終遵守的內容。你可以在編輯器中逐條開啟。', saveAsOnlySetup: '只包含設定', saveAsStays: '對話、帳戶、電腦和資料夾會留在工作階段中。',
+        saveAsFailed: '無法建立範本。請重試。', saveAsMessageGone: '其中一則訊息已無法讀取。請去掉它再選擇。', askedRulesHint: '每一條預設關閉。開啟每個新Bot都應遵守的內容。', showMessage: '顯示訊息',
     },
-} satisfies Record<SupportedLanguage, Words>;
+};
 
 /** A Bot's draft: its own words in the New bot window, what it still needs, its instructions and its first message. */
 export function botDraftTranslations(language: SupportedLanguage) {
@@ -283,6 +335,7 @@ export function botDraftTranslations(language: SupportedLanguage) {
         useInstead: fillTranslation<{ name: string }>(w.useInstead),
         needNotGiven: fillTranslation<{ name: string }>(w.needNotGiven),
         giveAndSend: fillTranslation<{ name: string }>(w.giveAndSend),
+        ownWordsLike: fillTranslation<{ name: string }>(w.ownWordsLike),
         madeVersion: fillTranslation<{ version: string }>(w.madeVersion),
     };
 }

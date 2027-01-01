@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { randomUUID } from 'node:crypto';
 import type { AgentConversationOpener, AgentLaunchEnvironment, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -50,6 +51,7 @@ import {
     type NativeAgentSessionContextLeaseFactory,
 } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { decideExecutionRunRolePolicy } from '@/agent/runtime/bridges/executionRun/rolePolicy';
+import { bindReviewRunActionAdmission } from '@/agent/runtime/bridges/executionRun/reviewRunActionAdmission';
 import { readSavedReviewDocument } from '@/agent/executionRuns/profiles/review/savedReviewDocument';
 import { createLazyExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/hostRuntime/lazy';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
@@ -104,7 +106,7 @@ export function resolveSessionOwnedRunToolPolicy(params: Readonly<{
         permissionMode: options.permissionMode,
         cwd: options.cwd,
         backendId: params.agentId,
-        workspaceWrites: readSessionWorkspaceWritesV1(params.parentMetadata) === 'deny' ? 'deny' : options.workspaceWrites,
+        workspaceWrites: resolveWorkspaceWritesV1(readSessionWorkspaceWritesV1(params.parentMetadata), options.workspaceWrites),
         allowedTools: options.start?.allowedTools,
         unlistedTools: options.start?.unlistedTools,
         ...(Object.hasOwn(options, 'causalPermissionAuthority') ? { causalPermissionAuthority: options.causalPermissionAuthority } : {}),
@@ -575,7 +577,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             ? runtimeRegistry.createAgentInvocationServices.bind(runtimeRegistry)
                             : params.createNativeAgentInvocationServices;
                         const projectInvocations = new Set<ReturnType<typeof createRunnerAgentProjectLaunchInvocation>>();
-                        const createRunInvocationServices: CreateAgentInvocationServices | undefined = baseCreateRunInvocationServices
+                        const createInvocationServices: CreateAgentInvocationServices | undefined = baseCreateRunInvocationServices
                             ? async input => {
                                 const project = options.projectLaunchContext;
                                 const captured = project?.forRunLifetime?.(input.signal) ?? project;
@@ -637,6 +639,12 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 catch (error) { projectInvocations.delete(invocation); await invocation.disposeProjectAgentLaunch(); throw error; }
                             }
                             : undefined;
+                        // Both attached and detached Review/Judge Runs consume their own Action admission.
+                        const reviewActions = options.start?.intent === 'review' && createInvocationServices
+                            ? bindReviewRunActionAdmission(options.start.intentInput) : undefined;
+                        const createRunInvocationServices: CreateAgentInvocationServices | undefined = reviewActions && createInvocationServices
+                            ? async input => reviewActions(await createInvocationServices(input))
+                            : createInvocationServices;
                         const retainProjectLaunch = (runtime: ExecutionRunHostRuntime) => withExecutionRunHostRuntimeCleanup(runtime, async () => {
                             await Promise.all([...projectInvocations].map(invocation => invocation.disposeProjectAgentLaunch()));
                             projectInvocations.clear();
@@ -875,6 +883,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                                 ...(options.projectContext ? { projectContext: options.projectContext } : {}),
                                                 ...(options.start?.reopeningRetainedRun ? { reopeningRetainedRun: true } : {}),
                                                 runId: runScope.runId,
+                                                ...(runScope.retainStartedSession ? { retainStartedSession: runScope.retainStartedSession } : {}),
                                                 ...(runScope.actionInvocation ? { actionInvocation: runScope.actionInvocation } : {}),
                                                 ...(runScope.requesterAccountId ? { requesterAccountId: runScope.requesterAccountId } : {}),
                                                 agentId: params.agent.id,
@@ -1025,6 +1034,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             isCurrent: nativeIdentity.isCurrent,
                                             services: invocationServices,
                                             executionRunId: runId,
+                                            workflowTriggerAsk: options.workflowTriggerAsk,
                                             sendAgentSessionMediaCommitted: runTranscriptSession?.sendAgentSessionMediaCommitted,
                                             resolveMemberTranscriptFilesystem: readRunnerDaemonMemberTranscriptFilesystem(operationServices),
                                             nativeLaunch,
@@ -1032,13 +1042,10 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             models: publications.services.models,
                                             modes: publications.services.modes,
                                             transformAgentRequest: transformNativeAgentRequest,
+                                            ...(options.scope === 'session_owned'
+                                                ? { attachedRunPermissionMode: options.permissionMode } : {}),
                                             ...(params.resolveNativeAgentAcpHostLaunch
-                                                ? {
-                                                    resolveHostLaunch: params.resolveNativeAgentAcpHostLaunch,
-                                                    ...(options.scope === 'session_owned'
-                                                        ? { attachedRunPermissionMode: options.permissionMode } : {}),
-                                                }
-                                                : {}),
+                                                ? { resolveHostLaunch: params.resolveNativeAgentAcpHostLaunch } : {}),
                                             readOnlyPermissionModeConfigOptionId,
                                             ...(params.nativeAgentAcpRuntimeDefinition
                                                 ? { runtimeDefinition: params.nativeAgentAcpRuntimeDefinition }
@@ -1169,6 +1176,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 readOwnTurnWorkAuthority: options.readOwnTurnWorkAuthority,
                                 permissionMode: options.permissionMode,
                                 workspaceWrites: options.workspaceWrites,
+                                workflowTriggerAsk: options.workflowTriggerAsk,
                                 start: options.start ?? {},
                                 ...(options.reviewVerification ? { reviewVerification: options.reviewVerification } : {}),
                                 ...(options.getPermissionRequestStore

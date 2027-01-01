@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { resolveLeveledSettingV1, type LeveledSettingDecisionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -13,7 +14,7 @@ import { LeveledSettingPlacesContext, type LeveledSettingPlaces } from './levele
 import { LeveledSettingRow } from './LeveledSettingRow';
 
 const id = 'coordinationHelperQuietReport';
-type State = LeveledSettingState<typeof id>;
+type State = LeveledSettingState<LeveledSettingValueV1<typeof id>>;
 type Source = State['candidates'][number]['source'];
 type Counts = LeveledSettingDecisionV1<HelperQuietReportChoice>;
 
@@ -30,7 +31,7 @@ async function renderRow(candidates: State['candidates'], options: Readonly<{ co
         lock: null, groupConflict: false, ...options.counts } as Counts;
     const setFixed = async () => {};
     const screen = await renderScreen(<LeveledSettingPlacesContext.Provider value={options.places ?? {}}>
-        <LeveledSettingRow<typeof id> testID="row" title="Quiet helper" subtitle="Helper" options={HELPER_QUIET_REPORT_OPTIONS} words={helperQuietReportWords} shared={options.shared}
+        <LeveledSettingRow<LeveledSettingValueV1<typeof id>> testID="row" title="Quiet helper" subtitle="Helper" options={HELPER_QUIET_REPORT_OPTIONS} words={helperQuietReportWords} shared={options.shared}
             state={{ status: 'ready', own: options.own ?? { state: 'unset' }, counts, next: options.next ?? shipped, candidates: [...candidates, chose('default', 10)],
                 names: { projectName: 'shop', teamName: 'Little Kiln' }, lock: counts.lock, canEdit: options.canEdit ?? true, binding: options.shared ? { fixed: true, setFixed } : null,
                 saving: false, failure: null, choose: async () => {}, reset: async () => {}, retry: async () => {} }} />
@@ -150,4 +151,28 @@ describe('a Group on its sheet', () => {
         expect(place(screen, 'group-1')).toContain(t('leveledSettings.place.group'));
         expect(place(screen, 'group-1')).not.toContain('Design');
     });
+});
+
+it('claims no lower value while the level that comes first can’t be read', async () => {
+    const screen = await renderRow([{ source: 'project', names: {}, unreadable: true }, chose('member', 20)], {
+        counts: { status: 'unavailable', value: undefined, failure: { ok: false, errorCode: 'network_error', error: 'offline' } } });
+    expect(screen.findByTestId('row')?.props.accessibilityLabel).toContain('Can’t be read here');
+    expect(screen.getTextContent()).not.toContain('20');
+    await openWhy(screen);
+    expect(lying(screen)).toEqual(['project', 'member', 'default']);
+    expect(screen.findByTestId('row.sheets.project')?.props.accessibilityLabel).toContain('Can’t be read here');
+    // It says what went wrong; only a choice this app doesn't understand asks for an update.
+    expect(screen.getTextContent()).toContain(t('server.homes.unavailableDescription'));
+    expect(screen.getTextContent()).not.toContain(t('leveledSettings.why.unreadable'));
+});
+
+it('says one minute as one', async () => {
+    const one = await renderRow([chose('project', 1), chose('member', 20)]);
+    await openWhy(one);
+    expect(one.getTextContent()).toContain('so its 1 minute counts.');
+    await one.unmount();
+
+    const more = await renderRow([chose('project', 10), chose('member', 20)]);
+    await openWhy(more);
+    expect(more.getTextContent()).toContain('so its 10 minutes count.');
 });

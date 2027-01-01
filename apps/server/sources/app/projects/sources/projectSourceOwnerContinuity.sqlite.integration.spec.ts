@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
@@ -69,14 +69,14 @@ describe('readProjectSourceOwnerContinuityInTx query batching (SQLite)', () => {
         const team = await db.team.create({ data: { name: 'Continuity Team' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
 
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({
             data: {
                 id: randomUUID(),
                 accountId: owner.id,
                 metadata: '{}',
                 installationId: randomUUID(),
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             },
         });
         await db.machineGrant.create({

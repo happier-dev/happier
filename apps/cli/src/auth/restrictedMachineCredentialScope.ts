@@ -1,7 +1,7 @@
 import { matchesRestrictedPressedWorkflowRunV1, readAuthTokenProvenance, RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isPlainRestrictedBackgroundStartBindingV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
 
 import { decodeJwtPayload, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -28,14 +28,16 @@ export function matchesInstalledRestrictedSpawnScope(
   scope: RestrictedMachineCredentialScopeV1 | null | undefined,
   authorization: ExternalActionExecutionAuthorizationV1,
 ): boolean {
-  const { binding } = authorization;
+  const { binding, requesterAccountContext } = authorization;
   const workflowStep = readRestrictedSessionWorkflowStep(authorization);
   return matchesInstalledRestrictedSpawnBinding(scope, binding)
     // A step of this computer's enrolled Run starts only from the step loop that holds that Run here.
     && (!binding.enrolledWorkflowRunStep || workflowStep?.runId === binding.enrolledWorkflowRunStep.runId)
-    // E2EE starts carry installation input, unless this computer made it; plain Accounts need no private content.
-    && Boolean(authorization.requesterAccountContext || readRestrictedSessionBirthCarrier(authorization)?.workflowStep)
-      === (binding.accountEncryptionMode !== 'plain')
+    // A plain Restricted Review can carry launch choices to this installation without lending an Account sign-in.
+    && (isPlainRestrictedBackgroundStartBindingV1(binding)
+      ? !requesterAccountContext || requesterAccountContext.installationId === binding.installationId
+      : Boolean(requesterAccountContext || readRestrictedSessionBirthCarrier(authorization)?.workflowStep)
+        === (binding.accountEncryptionMode !== 'plain'))
     && !authorization.managedFiniteWake;
 }
 
@@ -55,8 +57,8 @@ export function matchesInstalledRestrictedWorkflowStartScope(
   return Boolean(restrictedDestination && confirmation
     && (enrollment ? confirmation.brokerRental?.managedId === enrollment.managedId : !confirmation.brokerRental)
     && !binding.sealsRequesterSignIn
-    && (binding.accountEncryptionMode === 'e2ee' ? requesterAccountContext?.installationId === binding.installationId
-      : !requesterAccountContext));
+    && (requesterAccountContext ? requesterAccountContext.installationId === binding.installationId
+      : binding.accountEncryptionMode === 'plain'));
 }
 
 /**

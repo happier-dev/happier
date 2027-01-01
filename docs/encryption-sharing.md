@@ -286,13 +286,17 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
 - **Placing an item or moving a folder in one's own folders** records the link and nobody else.
   The record already names whom the owner shared the folder with. `splitFolderAudienceV1`
   leaves those in `accessGained` and puts everybody else the Home lists into
-  `accessWaiting`: they get no key, and the App, the CLI and Action results name them. A
-  preview reads the record for the same answer and saves nothing. Sharing the item or the
+  `accessWaiting`: they get no key, and the App, the CLI and Action results name them. After
+  a folder move, that is only whoever gains an item there: somebody who already has access to every
+  item through its own share isn't named, also if their key was missing before. The App names them after the move, not in its
+  question before it. A preview reads the record for the same answer and saves nothing. Sharing the item or the
   folder with such a person records them, also when the Home already lists them.
 - **Below somebody else's folder** the press records, besides the link, exactly the people it
   names as new (`shown` in the entry). The Home says so with `insideOthersFolder`, which
   covers parent folders the person can't see. The preview and move result both list the newly
-  eligible people the mover can see in `accessGained`. People who get in only through a
+  eligible people the mover can see in `accessGained`. Whoever may see an item's people, such
+  as its owner, sees all of them when the item moves, also those of a folder they can't open;
+  that folder itself isn't named. When a folder moves, people who get in only through a
   parent folder the mover can't see are not named and not recorded; they get their key when
   somebody who can see them shares the item or folder with them. The App names the listed people
   in its question before a move that takes access away, otherwise in the notice after the
@@ -1034,7 +1038,13 @@ History and Design Undo can use this claim when private provenance is unavailabl
 An editor can forge the claim for that document, so it grants no authority.
 Personal bodies omit it. Native public links require a Personal Artifact.
 Frozen Design previews and file exports use the authored content and omit the
-revision envelope.
+revision envelope. In 0.3 development, the keyholding Action projects eligible
+structured Artifacts into a `public-page.v1` copy with its own identity and data
+key. The existing public share source relationship ties that copy to the
+Personal Artifact and closes the link when the source is deleted. Home uses the
+indexed kind to refuse raw structured Artifact links in encrypted Accounts.
+For plaintext copies, Home also checks the opened header and body against the
+public page schema.
 
 For newly written skill records in 0.3 development, optional
 `ArtifactRevisionProvenanceV1.skillCreator` uses the existing `ArtifactSavedByV1`
@@ -1841,8 +1851,8 @@ Revocation stops future credential access; it cannot erase keys or plaintext
 already disclosed.
 
 For a new chat in the frame, the SDK returns `proof` in place of `sessionKey`: a secret
-sealed to the frame's key, what the Embed signed about this visitor, and the public key
-that checks the owner's statement. The frame seals and signs its start with them. The
+sealed to the frame's key, what the Embed stated about this visitor, and the hash of the
+public key that checks the owner's statement. The frame seals and proves its start with them. The
 computer gives the new Session's key to the Embed, whose backend passes it on when it
 exchanges the credential.
 
@@ -2040,17 +2050,17 @@ Environment.
 Genuine Team-qualified credential operations retain their feature and authentication checks;
 their composed product activation remains unverified. Brokered Team
 credential use does not publish usable credential bytes to the recipient. Direct delivery does:
-an E2EE recipient receives material encrypted to its current verified Account content-key binding,
+an E2EE recipient receives material encrypted to the X-Wing key of its current signed Account binding,
 while a plaintext recipient receives an explicit plain stored-content envelope that the live Home
 can read. A plaintext Account never receives fabricated Account E2EE material. Source, recipient,
 credential revision, configuration revision, authentication mode, and encryption binding are
 rechecked when material is written and read so a stale preparation cannot replace current material.
-An Account that has completed its content-root upgrade remains eligible for Direct
-delivery to its verified classical key until it rotates its recovery key. Recovery
-rotation retires the classical recipient key. The source census omits that key, the
-access census reports `recipient_binding_changed`, and new commits targeting that
-key are refused. Direct delivery to the rotated recipient requires a current X-Wing
-delivery path. Previously delivered material stays readable.
+Direct delivery to an encrypted Account needs its current X-Wing key. Without one, the
+readiness census reports `recipient_binding_changed` and the preparation the source
+computer reads leaves that Account out, so nothing is sealed for it. The producer answers
+`recipient_unavailable` when it can't verify a listed Account's signed key. The Home writes
+and reads material only for the current key: a copy or an upload bound to another key gets
+`recipient_binding_changed`, until the source computer prepares the material again.
 
 In 0.3 development, a signed `session.spawn_new` can page the requester's entitled
 credential catalog for the primary Team bound at mint and the admitted execution
@@ -2345,9 +2355,13 @@ Session reads still open predecessor envelopes stored before enrollment.
 An inconsistent signed binding results in unavailable.
 The clients verify the returned binding before sealing. OTHER verification
 uses the pinned Home, exact Account, and projected locator. Ordinary grant
-inspection and Session reads omit the preparation proof. A dishonest Home can
-cause the client to seal a direct grant classically for an enrolled recipient
-with a valid classical binding, as it can with the Team recipient census.
+inspection and Session reads omit the preparation proof. The Team
+recipient census cannot cause a classical seal: `sealAccountRecipientDataKey`
+seals for another Account only with its verified X-Wing key. What the Home writes
+itself (`sealToAccountRecipient.ts`) also goes to that key once the Account has
+enrolled, and to its classical key before that. Plugin webhook deliveries and a
+Collection's first row stay on the classical key until every computer of the
+Account has the new one.
 
 Grant commit and Session birth use the same recipient selection. For OTHER,
 the grant transaction checks the current binding fingerprint before writing

@@ -66,9 +66,9 @@ it.each(['sqlite', 'postgres'] as const)('reopens the requester’s approved Coa
   const machine = await fixture.enrollDaemon(installed, { env: {
     HAPPIER_CLAUDE_PATH: vendor.executablePath, HAPPIER_CLAUDE_CONFIG_DIR: vendor.configDir,
   } });
-  await act(installed, 'machines.access.grant.set', {
+  expect(await act(installed, 'machines.access.grant.set', {
     ...machine.target, principal: { kind: 'account', accountId: requesterId }, level: 'view', accessClass: 'full',
-  });
+  })).toMatchObject({ kind: 'saved' });
   expect(await act(requester, 'machines.access.grants.list', machine.target))
     .toMatchObject({ access: { accessState: 'ready', resourceMode: 'plain' } });
   // This is the persisted answer to the same first-use prompt the app presents.

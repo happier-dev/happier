@@ -16,7 +16,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 const cases = [
   { agentId: 'codex', environment: { savedEnvironmentId: 'fixture-environment' }, caller: { kind: 'host' } },
@@ -40,6 +40,9 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify(body));
     };
+    if (request.method === 'GET' && path === '/v1/account/plugin-settings/happier.agent.codex') {
+      return json({ status: 'absent' });
+    }
     switch (path) {
       case '/v1/account/profile': return json({ id: custodianAccountId });
       case '/v1/account/encryption/currentness': return json({
@@ -115,7 +118,7 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
       savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
         isCurrent: async () => true,
         snapshot: { settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-          scopeKey: resolveAccountSettingsScopeKeyForToken(token), connectedPurposeCatalog: {
+          scopeKey: resolveAccountSettingsScopeKey({ token: token }), connectedPurposeCatalog: {
             status: 'ready', revision: 1, record: { key: 'purposes',
               value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: savedCloudProfile ? [{
                 purpose: { consumer: { pluginId: 'happier.agent.kilo', localId: 'kilo' }, purpose: 'kilo-cloud' },

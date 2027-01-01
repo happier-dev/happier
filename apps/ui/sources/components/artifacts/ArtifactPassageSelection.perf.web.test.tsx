@@ -103,6 +103,24 @@ afterEach(() => {
 });
 
 describe('ArtifactPassageSelection 50 KB Doc passage & selection cost contracts', () => {
+    it('does no card work for 200 existing findings on an unrelated rerender', async () => {
+        const { markdown, passages } = build50KbDocWithPassages(200);
+        const renderCard = vi.fn((id: string) => <View testID={`card:${id}`} />);
+        const margin = { passages: passages.map(passage => ({ ...passage, inline: true })),
+            focusedId: null, onFocus: vi.fn(), onOpen: vi.fn(), renderCard };
+        const layout = (headerVersion: number) => <ArtifactPassageSelection artifactId="large-doc" markdown={markdown}
+            revision={{ headerVersion, bodyVersion: 1 }} margin={margin} />;
+        const screen = await renderScreen(layout(1), { createNodeMock: () => body });
+        try {
+            expect(screen.findHostByTestId('card:thread-199')).not.toBeNull();
+            expect(renderCard.mock.calls.length).toBeGreaterThanOrEqual(200);
+            renderCard.mockClear();
+            await screen.update(layout(1));
+            expect(screen.findHostByTestId('card:thread-199')).not.toBeNull();
+            expect(renderCard).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
     it('projects Markdown once and walks DOM text nodes once for 50 passage marks on a ~40 KB Doc (50x reduction)', async () => {
         const { markdown, rendered, passages } = build50KbDocWithPassages(50);
         expect(markdown.length).toBeGreaterThan(35_000);

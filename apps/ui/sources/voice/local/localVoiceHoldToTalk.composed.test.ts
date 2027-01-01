@@ -48,16 +48,22 @@ describe('hold to talk through the Local Voice controls', () => {
             } },
             localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true },
         }));
+        let listening = false;
         speechRecStart.mockImplementation(() => {
+            listening = true;
             emitSpeechRecEvent('start');
             emitSpeechRecEvent('audiostart');
         });
         let transcript = 'Discard these words.';
         speechRecStop.mockImplementation(() => {
+            listening = false;
             emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript, confidence: 1 }] });
             emitSpeechRecEvent('end');
         });
-        speechRecAbort.mockImplementation(() => emitSpeechRecEvent('end'));
+        speechRecAbort.mockImplementation(() => {
+            listening = false;
+            emitSpeechRecEvent('end');
+        });
         const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
         const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
         const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
@@ -103,17 +109,21 @@ describe('hold to talk through the Local Voice controls', () => {
             } else {
                 await act(async () => vi.waitFor(() => expect(lifecycle.getSnapshot().inputHeld).toBe(true)));
                 expect(speechRecStart).toHaveBeenCalledTimes(1);
+                expect(listening).toBe(true);
             }
 
+            const lateTouchEnd = screen.findByTestId(`${holdId}-gesture`)!.props.onTouchEnd;
             await act(async () => { reactNativeWebAppState.emit('background'); });
             expect(readHostActivelyFocused()).toBe(false);
-            expect(screen.findByTestId(holdId)).not.toBeNull();
             await act(async () => { permission.resolve(grant); });
-            await act(async () => vi.waitFor(() => expect(lifecycle.getSnapshot().inputHeld).not.toBe(true)));
+            await act(async () => vi.waitFor(() => {
+                expect(lifecycle.getSnapshot().inputHeld).not.toBe(true);
+                expect(lifecycle.getSnapshot().micMuted).toBe(true);
+                expect(listening).toBe(false);
+            }));
             const startedBeforeFocusLoss = phase === 'pending' ? 0 : 1;
             expect(speechRecStart).toHaveBeenCalledTimes(startedBeforeFocusLoss);
-            if (phase === 'capturing') expect(speechRecStop).toHaveBeenCalled();
-            await releaseHold();
+            await act(async () => lateTouchEnd());
             expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
 
             await act(async () => { reactNativeWebAppState.emit('active'); });

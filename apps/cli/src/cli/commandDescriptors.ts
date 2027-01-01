@@ -71,7 +71,7 @@ const handleStatusCliCommand = lazyCommandHandler(async () => (await import('./c
 const handleToolsCliCommand = lazyCommandHandler(async () => (await import('./commands/tools')).handleToolsCliCommand);
 const handleUninstallCliCommand = lazyCommandHandler(async () => (await import('./commands/uninstall')).handleUninstallCliCommand);
 const handleProvidersHelp = lazyCommandHandler(async () => async (context) => (await import('./commands/providers/help')).printProvidersHelp(context.args.includes('--json')));
-const handleAuthHelp = lazyCommandHandler(async () => async (context) => (await import('./commands/auth/help')).printAuthFamilyHelp(context.args));
+const handleAuthHelp = lazyCommandHandler(async () => async (context) => (await import('./commands/auth/familyHelp')).printAuthFamilyHelp(context.args));
 const handleAutomationHelp = lazyCommandHandler(async () => async () => (await import('./commands/automationHelp')).showAutomationHelp());
 const handleProfilesHelp = lazyCommandHandler(async () => async () => (await import('./commands/profiles/help')).showProfilesHelp());
 const handleMachineHelp = lazyCommandHandler(async () => async () => (await import('./commands/machine/help')).showMachineHelp());

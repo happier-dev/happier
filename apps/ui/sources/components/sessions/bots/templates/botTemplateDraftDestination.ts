@@ -16,7 +16,8 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
-import { copyBotTemplateDraft, requestBotTemplateDraft, readSessionTemplateDraftRef } from './openBotTemplate';
+import { copyBotTemplateDraft, requestBotTemplateDraft } from './botTemplateDraftActions';
+import { readSessionTemplateDraftRef } from './openBotTemplate';
 import { prepareBotTemplateCopy } from './prepareBotTemplateCopy';
 
 type Execution = ReturnType<typeof useMountedActionExecution>;

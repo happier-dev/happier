@@ -1,4 +1,4 @@
-import type { SessionMessagePageActivityV1, SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageActivityV1, SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import {
     applySessionTurnLifecycleEvent, detectSessionTurnLifecycleEvent, isBareSessionReadyEvent, isMemoryArtifactDecryptedRow,
     isSessionAgentThreadTextUserMessage, isSessionAgentMessage, isSessionSidechainTranscriptRow,
@@ -101,12 +101,12 @@ export function detectSessionTurnActivityFromProjection(value: unknown): Session
 
 export async function readSessionTranscriptTurnActivity(params: Readonly<{
     readPage: (params: Readonly<{ limit: number; beforeSeq?: number; afterSeq?: number }>) => Promise<{
-        messages: readonly SessionMessageV1[];
+        messages: readonly SessionMessagePageRowV1[];
         hasMore?: boolean;
         nextBeforeSeq?: number | null;
         activity?: SessionMessagePageActivityV1;
     }>;
-    openRow: (row: SessionMessageV1) => unknown | Promise<unknown>;
+    openRow: (row: SessionMessagePageRowV1) => unknown | Promise<unknown>;
     assertReadActive: () => void;
     maxPageSize: number;
     afterSeqExclusive?: number;
@@ -175,7 +175,7 @@ export async function readSessionTranscriptTurnActivity(params: Readonly<{
         }));
         return true;
     };
-    const applyRow = async (row: SessionMessageV1): Promise<boolean> => {
+    const applyRow = async (row: SessionMessagePageRowV1): Promise<boolean> => {
         params.assertReadActive();
         if (row.pendingOwnsTranscript === true) return false;
         if (isSessionSidechainTranscriptRow(null, row.sidechainId)) return false;
@@ -183,7 +183,7 @@ export async function readSessionTranscriptTurnActivity(params: Readonly<{
         return !isSessionSidechainTranscriptRow(decrypted, row.sidechainId) && applyDecryptedRow(decrypted);
     };
     let hasMaterialActivity = false;
-    const initialEligibleRows: SessionMessageV1[] = [];
+    const initialEligibleRows: SessionMessagePageRowV1[] = [];
     for (const row of orderedRows) {
         params.assertReadActive();
         if (row.pendingOwnsTranscript === true || isSessionSidechainTranscriptRow(null, row.sidechainId)) {

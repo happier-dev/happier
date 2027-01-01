@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -39,7 +40,7 @@ export const MachineSessionTerminalCaptureResponseV1Schema = lazyZodSchema(() =>
     v: z.literal(1),
     status: z.literal('captured'),
     sessionId: MachineSessionTerminalSessionIdV1Schema,
-    authority: MachineSessionTerminalAuthorityV1Schema,
+    authority: exactAnswerPart(MachineSessionTerminalAuthorityV1Schema),
   }),
   z.strictObject({
     v: z.literal(1),

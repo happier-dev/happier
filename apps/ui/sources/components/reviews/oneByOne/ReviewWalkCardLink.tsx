@@ -7,11 +7,11 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 
 /** One way from a finding's card to more about it, its mark and words in the columns of how the finding is known. */
-export function ReviewWalkCardLink(props: Readonly<{ testID: string; icon: IconName; label: string; onPress: () => void }>) {
+export function ReviewWalkCardLink(props: Readonly<{ testID: string; icon: IconName | React.ReactElement; label: string; onPress: () => void }>) {
     const { theme } = useUnistyles();
     return <HappierPressable testID={props.testID} accessibilityRole="button" onPress={props.onPress}
         style={({ hovered }: { hovered?: boolean }) => [styles.link, hovered ? styles.hovered : null]}>
-        <View style={styles.mark}><Icon name={props.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /></View>
+        <View style={styles.mark}>{typeof props.icon === 'string' ? <Icon name={props.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : props.icon}</View>
         <Text variant="body" emphasis="medium" style={styles.words}>{props.label}</Text>
     </HappierPressable>;
 }

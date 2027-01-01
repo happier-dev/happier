@@ -29,6 +29,7 @@ import {
   buildConnectedServiceCredentialRecord,
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
   QualifiedConnectedAccountGroupV4Schema,
+  QualifiedConnectedAccountServiceRefSchema,
   QualifiedConnectedAccountGroupActiveAccountV4Schema,
   QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema,
   QualifiedConnectedAccountListResponseV4Schema,
@@ -52,7 +53,9 @@ import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/prot
 import { createCodexAppServerTurnFailure } from '@happier-dev/plugins-codex/agent/runtime/appServer/turns/failure';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
+import { resolveExecutionRunInitialInputLocalId } from '@/agent/runtime/bridges/executionRun/initialInput';
 import type { ApiClient } from '@/api/api';
+import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { logger } from '@/ui/logger';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import {
@@ -86,6 +89,7 @@ import { projectManifestAgentContribution } from '@/plugins/projection/registry/
 import type { NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/registry/engineRegistryTypes';
 import { createExecutionRunRuntime } from '@/agent/runtime/bridges/executionRun/runtime/create';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { RUNNER_REPLACEMENT_RUN_LIST_REQUEST } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
@@ -100,7 +104,9 @@ import {
   createUnavailablePluginServices,
   PLUGIN_SERVICE_UNAVAILABLE_CODE,
 } from '@/plugins/runtime/invocation/services/unavailable';
-import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
+import { createConnectedAccountPurposeBindingOwner, readPurposePoolSelectionMismatch } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createOwnMachineBrokerCredentialOpener } from '../brokerMachineCredential';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { applyConnectedAccountRequestAuthRecovery, type ConnectedAccountRequestAuthRecoveryInput } from '../requestAuth/ConnectedAccountRequestAuthRecovery';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '../requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
@@ -120,7 +126,8 @@ import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from 
 import { createExecutionRunConnectedServicesBridge } from './executionRunMaterialization';
 import { isExecutionRunConnectedServiceGenerationCurrent } from './executionRunGenerationAdmission';
 import { parseConnectedServiceProjectionSnapshot } from '../accountGroups/generation/connectedServiceProjectionSnapshot';
-import type { ConnectedServiceRunMaterializationHandlerResult } from './materializeContract';
+import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES, EXECUTION_RUN_ACCOUNTS_CHANGED,
+  type ConnectedServiceRunMaterializationHandlerResult } from './materializeContract';
 import type { ConnectedServiceDaemonAuthBridgeRegistration } from '../daemonAuthBridgeTypes';
 import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from '../sessionRuntimeAuthRefresh';
 import { ConnectedServiceRuntimeAuthRefreshSelectionSchema } from '../runtimeAuthRefreshAuthorization';
@@ -147,6 +154,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } 
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { connectedAccountProjectionFamily } from '@/plugins/projection/registry/connectedAccounts';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 
 const codexProcessCleanups = new Set<() => Promise<void>>();
@@ -205,6 +213,8 @@ async function createCodexProcessBoundary(
   const controller = new AbortController();
   let socket: Socket | undefined;
   let activeAccountId: string | null = null;
+  let turnNumber = 0;
+  let activeTurnId = 'provider-turn';
   const answer = (method: string, params: unknown): JsonValue => {
     rpcRequests.push({ method, params });
     onRequest?.(method);
@@ -213,7 +223,11 @@ async function createCodexProcessBoundary(
       if (rejectStart) throw new Error(`model '${modelId}' is not enabled in rustponsesapi`);
       return { threadId: codexProcessThreadId };
     }
-    if (method === 'turn/start') return { turnId: 'provider-turn' };
+    if (method === 'turn/start') {
+      turnNumber += 1;
+      activeTurnId = turnNumber === 1 ? 'provider-turn' : `provider-turn-${turnNumber}`;
+      return { turnId: activeTurnId };
+    }
     if (['model/list', 'collaborationMode/list', 'experimentalFeature/list'].includes(method)) return { data: [] };
     if (method === 'account/login/start') {
       if (!params || typeof params !== 'object' || Array.isArray(params)
@@ -296,26 +310,26 @@ async function createCodexProcessBoundary(
     exec,
     exhaustAccount() {
       write({ method: 'turn/completed', params: {
-        threadId: codexProcessThreadId, turn: { id: 'provider-turn', status: 'failed', error: {
+        threadId: codexProcessThreadId, turn: { id: activeTurnId, status: 'failed', error: {
           codexErrorInfo: 'usageLimitExceeded', message: "You've hit your usage limit. Try again at 5:00 PM.",
         } },
       } });
     },
     answer(text: string) {
       write({ method: 'item/agentMessage/delta', params: {
-        threadId: codexProcessThreadId, turnId: 'provider-turn', itemId: 'answer', delta: text,
+        threadId: codexProcessThreadId, turnId: activeTurnId, itemId: `answer-${activeTurnId}`, delta: text,
       } });
       write({ method: 'turn/completed', params: {
-        threadId: codexProcessThreadId, turn: { id: 'provider-turn', status: 'completed' },
+        threadId: codexProcessThreadId, turn: { id: activeTurnId, status: 'completed' },
       } });
     },
     async finish(acceptedFailure: boolean) {
       if (acceptedFailure) write({ method: 'item/agentMessage/delta', params: {
-        threadId: codexProcessThreadId, turnId: 'provider-turn', itemId: 'answer', delta: 'accepted work',
+        threadId: codexProcessThreadId, turnId: activeTurnId, itemId: `answer-${activeTurnId}`, delta: 'accepted work',
       } });
       write({ method: 'turn/completed', params: {
         threadId: codexProcessThreadId, turn: {
-          id: 'provider-turn', status: acceptedFailure ? 'failed' : 'completed',
+          id: activeTurnId, status: acceptedFailure ? 'failed' : 'completed',
           ...(acceptedFailure ? { error: { message: `model '${modelId}' is not enabled in rustponsesapi` } } : {}),
         },
       } });
@@ -514,16 +528,33 @@ async function createScenario() {
       revisionSemantics: 'revisioned',
       credentialRevision: credentialRevisions.get(ref.accountId),
       configurationRevision: null,
-      content: sealQualifiedConnectedAccountContentEnvelope({
-        kind: 'credential',
-        accountMode: 'plain',
-        payload: records.get(ref.accountId),
-        randomBytes: (length) => new Uint8Array(length),
-      }),
+      content: credentialMetadata.get(ref.accountId)?.secretLocation === 'broker'
+        ? { t: 'plain', v: { pointer: 'broker-test' } }
+        : sealQualifiedConnectedAccountContentEnvelope({
+            kind: 'credential',
+            accountMode: 'plain',
+            payload: records.get(ref.accountId),
+            randomBytes: (length) => new Uint8Array(length),
+          }),
       metadata: credentialMetadata.get(ref.accountId),
     });
   };
+  const installedBrokerOrigin = vi.fn(() => 'http://127.0.0.1:0');
+  const openInstalledBroker = createOwnMachineBrokerCredentialOpener({
+    credentials: {
+      ...credentials,
+      token: `header.${Buffer.from(JSON.stringify({ sub: requesterAttribution.accountId })).toString('base64url')}.signature`,
+    },
+    readServerHttpBaseUrl: installedBrokerOrigin,
+  });
+  let checkOwnBroker = false;
   const established = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+    openBrokerCredential: async (request) => {
+      if (checkOwnBroker) return await openInstalledBroker(request);
+      expect(request.snapshot.ref.accountId).toBe('first');
+      return { v: 1, values: { accessToken: 'broker-run-access', providerAccountId: 'broker-run-account',
+        expiresAtMs: '1940000000000' } };
+    },
     reloadController: pluginReloadController,
     credentials,
     getAccountEncryptionMode: async () => 'plain',
@@ -537,6 +568,19 @@ async function createScenario() {
       },
     },
   });
+  let readCommittedPurposeSelection = false;
+  const resolveCommittedPurpose = createPurposeTargetResolver({
+    available: true,
+    async resolveService(ref) {
+      if (ref.pluginId !== service.pluginId || ref.localId !== service.localId) return null;
+      const registry = getResolvedContributionRegistry();
+      const entry = connectedAccountProjectionFamily.project({ generation: 0, registry }).entriesById[serviceId];
+      if (!entry || entry.pluginId !== ref.pluginId) return null;
+      return { service, authentication: entry.authentication };
+    },
+    listAccounts: async () => accounts.accounts,
+    readGroup: async ({ groupId }) => groupId === currentGroup.ref.groupId ? currentGroup : null,
+  });
   const createPurposeOwner = () => createConnectedAccountPurposeBindingOwner({
     store: {
       read: async () => ({ v: 1, bindings: [] }),
@@ -546,7 +590,8 @@ async function createScenario() {
     selectTarget: async () => {
       throw new Error('No interactive selection in a finite Run');
     },
-    resolveTarget: async (target) => ({
+    resolveTarget: async (target, signal, observationOnly, accountInUse, pickPoolAccount) => readCommittedPurposeSelection
+      ? resolveCommittedPurpose(target, signal, observationOnly, accountInUse, pickPoolAccount) : ({
       displayName: 'Fixture account',
       account:
         target.kind === 'account'
@@ -560,11 +605,13 @@ async function createScenario() {
       account,
       request,
       credentialRevisionBasis,
+      delivery,
       signal,
     }) => {
       const receipt = await established.invokeWithReceipt({
         account,
         operation: { kind: 'materialize', request },
+        delivery,
         signal,
       });
       credentialRevisionBasis?.captureCredentialRevision(
@@ -640,6 +687,7 @@ async function createScenario() {
   const authAdapter = await getConnectedServiceRuntimeAuthAdapter('codex');
   if (!authAdapter) throw new Error('Admitted Codex classifier unavailable');
   let quotaProbeUnavailable = false;
+  let invalidRecoveryGroup = false;
   const accountUsageStore = createProviderAccountUsageStore();
   // A real unconfigured quota runtime reports incomplete evidence, not exhaustion.
   const quotas = new ConnectedServiceQuotasCoordinator({
@@ -655,7 +703,10 @@ async function createScenario() {
     token: credentials.token,
     nowMs: () => nowMs,
     api: {
-      readGroup: async () => currentGroup,
+      readGroup: async () => {
+        if (invalidRecoveryGroup) QualifiedConnectedAccountServiceRefSchema.parse("invalid-service");
+        return currentGroup;
+      },
       listAccounts: async () => accounts,
       setActiveAccount: async (input) => {
         const mutation =
@@ -887,6 +938,7 @@ async function createScenario() {
         ? {
             identity: runnerIdentity,
             parentSessionId: runnerParentSessionId,
+            requesterAccountId: requesterAttribution.accountId,
             isCurrent: () => runnerCurrent,
           }
         : null,
@@ -978,6 +1030,10 @@ async function createScenario() {
     bridge,
     coordinator,
     materialize,
+    checkOwnBroker() {
+      checkOwnBroker = true;
+      return installedBrokerOrigin;
+    },
     createRestartedDaemon() {
       const targets = new ConnectedServiceRuntimeRegistry();
       return { bridge: createBridge(targets, createPurposeOwner()), targets };
@@ -1014,6 +1070,7 @@ async function createScenario() {
     readCredential,
     runtimeTargetRegistry,
     purposeOwner,
+    subscriptionPurpose: subscription.purpose,
     resolveDaemonAuthBridge,
     captureSessionAuthority: () => ({
       identity: runnerIdentity,
@@ -1137,6 +1194,9 @@ async function createScenario() {
       runnerCurrent = false;
     },
     parentApplications: () => parentApplications,
+    returnInvalidRecoveryGroup() {
+      invalidRecoveryGroup = true;
+    },
     requireUnavailableQuotaProbe() {
       quotaProbeUnavailable = true;
     },
@@ -1171,17 +1231,24 @@ async function createScenario() {
         })),
       });
     },
-    advanceGroupGeneration(activeConnectedAccountId = currentGroup.activeConnectedAccountId) {
+    useCommittedPurposeSelection() { readCommittedPurposeSelection = true; },
+    advanceGroupGeneration(activeConnectedAccountId = currentGroup.activeConnectedAccountId, removed: readonly string[] = []) {
       currentGroup = QualifiedConnectedAccountGroupV4Schema.parse({
         ...currentGroup,
         activeConnectedAccountId,
         generation: currentGroup.generation + 1,
+        members: currentGroup.members.filter(member => !isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+          || !removed.includes(member.connectedAccountId)),
       });
     },
     reset() {
+      checkOwnBroker = false;
+      installedBrokerOrigin.mockClear();
+      readCommittedPurposeSelection = false;
       savedSignIn = null;
       runnerParentSessionId = null;
       quotaProbeUnavailable = false;
+      invalidRecoveryGroup = false;
       parentApplications = 0;
       credentialGate = null;
       nowMs = 1_000;
@@ -1238,7 +1305,15 @@ describe('composed finite Run model recovery', () => {
   afterAll(async () => {
     await scenario?.close();
   });
-  it('projects a detached Run’s selected account onto its admitted native target', async () => {
+  it('opens the moved sign-in for a detached Run', async () => {
+    scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth', scopes: [] });
+    const materialized = await scenario.materialize('broker-detached-run');
+    const auth = JSON.parse(await readFile(join(materialized.env.CODEX_HOME!, 'auth.json'), 'utf8'));
+    expect(auth.tokens).toMatchObject({ access_token: 'broker-run-access', refresh_token: '' });
+  });
+
+  it.each(['local', 'broker'] as const)('projects a detached Run’s %s account onto its admitted native target', async (location) => {
+    if (location === 'broker') scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth', scopes: [] });
     const home = join(scenario.root, 'member');
     const memberIdentity = { ...deriveAgentIsolationMemberIdentity({
       requester: requesterAttribution, homeServerIdentityId: requesterAttribution.serverId,
@@ -1261,8 +1336,29 @@ describe('composed finite Run model recovery', () => {
     const auth = material.selectedMaterials.find(file => file.relativePath === 'native-home/auth.json');
     expect(auth).toBeDefined();
     expect(JSON.parse(Buffer.from(auth!.contentBase64, 'base64').toString('utf8')).tokens.account_id)
-      .toBe('test-account-first');
+      .toBe(location === 'broker' ? 'broker-run-account' : 'test-account-first');
   });
+  it('refuses the installed Broker sign-in for a Workflow member with another requester', async () => {
+    scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth', scopes: [] });
+    const readInstalledBrokerOrigin = scenario.checkOwnBroker();
+    const requester = { ...requesterAttribution, accountId: 'workflow-requester' };
+    const home = join(scenario.root, 'foreign-member');
+    const memberIdentity = { ...deriveAgentIsolationMemberIdentity({
+      requester, homeServerIdentityId: requester.serverId,
+    }), home, agentUid: 65534, agentGid: 65534 };
+    const receive = vi.fn<Parameters<typeof scenario.bridge.materializeForMember>[1]['receive']>();
+    const refused = await scenario.bridge.materializeForMember({
+      runId, runnerPid, agentId: 'codex', cwd: scenario.root, modelId,
+      connectedServices: { v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool' },
+      } },
+    }, { target: { memberIdentity, runtimeHome: join(home, 'operation') }, receive });
+
+    expect(refused).toMatchObject({ ok: false });
+    expect(receive).not.toHaveBeenCalled();
+    expect(readInstalledBrokerOrigin).not.toHaveBeenCalled();
+  });
+
   it('starts repeated Runs from committed pool authority without applying a generation to the parent Session', async () => {
     scenario.blockActiveModel();
     for (let index = 0; index < 3; index += 1) {
@@ -1285,6 +1381,7 @@ describe('composed finite Run model recovery', () => {
         action: ReturnType<typeof createExecutionRunRpcActionExecutor>;
         processes: Awaited<ReturnType<typeof createCodexProcessBoundary>>[];
         materializations: Materialization[];
+        results: ConnectedServiceRunMaterializationHandlerResult[];
         firstInput: Promise<void>;
         recordInitialRollout(): Promise<void>;
         restartDaemon(): Promise<void>;
@@ -1292,10 +1389,13 @@ describe('composed finite Run model recovery', () => {
     ) => Promise<void>,
     beforeGenerationCheck?: (materializationIndex: number) => void,
     parentProvider: 'claude' | 'codex' = 'codex',
+    parentHost = createParentSessionInteractionHost(leadSessionId, scenario.root),
+    beforeMaterialize?: (completedOpenings: number) => void,
   ) {
     scenario.setRunnerParentSessionId(parentProvider === 'claude' ? leadSessionId : null);
     const processes: Awaited<ReturnType<typeof createCodexProcessBoundary>>[] = [];
     const materializations: Materialization[] = [];
+    const results: ConnectedServiceRunMaterializationHandlerResult[] = [];
     async function recordInitialRollout() {
       const rollout = join(materializations[0].env.CODEX_HOME!, 'sessions', '2026', '09', '07',
         `rollout-2026-09-07T12-00-00-${codexProcessThreadId}.jsonl`);
@@ -1350,7 +1450,9 @@ describe('composed finite Run model recovery', () => {
       verifyRunMaterializeToken: (token) =>
         token === deriveConnectedServiceRunMaterializeToken('ensure-control'),
       materializeConnectedServicesForExecutionRun: async (...args) => {
+        beforeMaterialize?.(results.length);
         const result = await daemon.bridge.materialize(...args);
+        results.push(result);
         if (result.ok) materializations.push(result);
         return result;
       },
@@ -1436,7 +1538,7 @@ describe('composed finite Run model recovery', () => {
       happyHomeDir: scenario.root,
       parentProvider,
       ...(parentProvider === 'claude' ? {
-        sessionInteractionHost: createParentSessionInteractionHost(leadSessionId, scenario.root),
+        sessionInteractionHost: parentHost,
       } : {}),
       sendAcp: async () => {},
       resolveRunReportPolicy: async () => ({ preset: 'important' }),
@@ -1472,7 +1574,7 @@ describe('composed finite Run model recovery', () => {
     });
     try {
       await startDaemon();
-      await run({ owner, action, processes, materializations, firstInput, recordInitialRollout, restartDaemon });
+      await run({ owner, action, processes, materializations, results, firstInput, recordInitialRollout, restartDaemon });
     } finally {
       await owner.dispose();
       await app.close();
@@ -1582,6 +1684,211 @@ describe('composed finite Run model recovery', () => {
       await vi.waitFor(() => expect(owner.get(runId)?.inputTurns?.last)
         .toMatchObject({ state: 'completed', result: { kind: 'text', value: 'Still using the admitted sign-in' } }));
     }, undefined, 'claude');
+  });
+
+  it.each([
+    { title: 'sends waiting messages in order when the pool moves during Codex purpose materialization', race: 'move' },
+    { title: 'keeps waiting messages visible with the fresh refusal when the pool members are removed', race: 'remove' },
+    { title: 'keeps waiting messages queued when the pool moves during both openings and sends them on reconciliation', race: 'move twice' },
+  ] as const)('$title', { timeout: 60_000 }, async ({ race }) => {
+    scenario.saveSignIn('pool');
+    scenario.useCommittedPurposeSelection();
+    const pending: ExecutionRunAdmittedPendingInputV1[] = [];
+    const delivering = new Map<string, ExecutionRunAdmittedPendingInputV1>();
+    const blocked = new Map<string, { row: ExecutionRunAdmittedPendingInputV1; causeCode?: string }>();
+    const accepted: string[] = [];
+    let binding: ExecutionRunPendingInputBinding | undefined;
+    const parent = createParentSessionInteractionHost(leadSessionId, scenario.root);
+    const parentHost: NativeAgentSessionInteractionHostBinding = {
+      ...parent,
+      session: {
+        ...parent.session,
+        enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }),
+        listExecutionRunPendingDeliveryStatuses: async () => pending.map(row => ({
+          localId: row.localId!, status: 'queued', deliveryStatus: { status: 'queued' },
+          requestedAction: row.pendingRequestedAction,
+        })),
+        blockExecutionRunPendingDelivery: async (_runId, localId, cause) => {
+          const index = pending.findIndex(row => row.localId === localId);
+          if (index < 0) return false;
+          blocked.set(localId, { row: pending.splice(index, 1)[0], ...(cause ? { causeCode: cause.code } : {}) });
+          return true;
+        },
+        bindExecutionRunPendingInput: (next) => {
+          binding = next;
+          return {
+            getMetadataSnapshot: parent.session.getMetadataSnapshot,
+            waitForMetadataUpdate: async () => await new Promise<boolean>(() => undefined),
+            shouldAttemptPendingMaterialization: () => pending.length > 0,
+            reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
+            materializeNextPendingMessageSafely: async () => {
+              // The Home keeps enqueue requests queued while a provider turn is active.
+              if (next.foregroundState() !== 'ready') return { type: 'no_pending' };
+              const row = pending.shift();
+              if (!row) return { type: 'no_pending' };
+              delivering.set(row.localId!, row);
+              if (!next.consume(row)) throw new Error('Pending input was refused by the fixture consumer');
+              return { type: 'materialized', localId: row.localId!, seq: null, content: null };
+            },
+            releaseUndeliveredInput: (localId) => {
+              const row = delivering.get(localId);
+              if (!row) return;
+              delivering.delete(localId);
+              pending.unshift(row);
+            },
+            runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
+            returnInputForPreparation: async (localId) => {
+              const row = delivering.get(localId);
+              if (!row) return false;
+              delivering.delete(localId);
+              pending.unshift(row);
+              return true;
+            },
+            observeProviderInputSettlement: async (outcome) => {
+              if (outcome.kind === 'accepted') {
+                delivering.delete(outcome.localId);
+                accepted.push(outcome.localId);
+              }
+              return true;
+            },
+            readHomeConnection: () => 1,
+            waitForHomeConnection: async () => {},
+            readDurableProviderInputAcceptanceV1: async (localId) => accepted.includes(localId) ? 'accepted' : 'unknown',
+            dispose: () => {},
+          };
+        },
+      },
+    };
+    const enqueue = (localId: string, text: string) => {
+      pending.push({
+        role: 'user', content: { type: 'text', text }, localId,
+        authorAccountId: requesterAttribution.accountId, inputAdmissionReceipt: null,
+        pendingProviderAction: 'send', pendingRequestedAction: { v: 1, kind: 'enqueue' },
+      });
+      binding?.wake?.();
+    };
+
+    await withCodexRunOwner(async ({ owner, processes, firstInput, recordInitialRollout, results }) => {
+      const { runId } = await owner.start({
+        requesterWorkAttributionV1: requesterAttribution, sessionId: leadSessionId,
+        intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        initialInput: { kind: 'deferred_session_pending' },
+        childSelection: 'agentDefault', promptCredentials: scenario.promptCredentials,
+        accountSettings: scenario.accountSettings, permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      });
+      await vi.waitFor(() => expect(binding).toBeDefined(), { timeout: 10_000 });
+      const initialId = resolveExecutionRunInitialInputLocalId(runId);
+      enqueue(initialId, 'Question before switching');
+      await waitForHelperInput(owner, runId, firstInput);
+      await recordInitialRollout();
+      processes[0].answer('Answer before switching');
+      await vi.waitFor(() => expect(owner.getPublic(runId)).toMatchObject({
+        turnInFlight: false, inputTurns: { last: { state: 'completed', inputIds: [initialId] } },
+      }));
+
+      scenario.advanceGroupGeneration('second');
+      let activated = false;
+      let moves = 0;
+      const observePhase = vi.spyOn(logger, 'infoFile').mockImplementation((_message, fields) => {
+        if (typeof fields !== 'object' || fields === null || !('phase' in fields) || !('status' in fields)) return;
+        if (fields.phase === 'purpose_activation' && fields.status === 'completed') activated = true;
+        if (fields.phase !== 'materialization_binding_before' || fields.status !== 'started') return;
+        if (moves === 0) {
+          expect(activated).toBe(true);
+          scenario.advanceGroupGeneration('third', race === 'remove' ? ['second'] : []);
+          moves += 1;
+          activated = false;
+        } else if (moves === 1 && race === 'move twice') {
+          expect(activated).toBe(true);
+          scenario.advanceGroupGeneration('first');
+          moves += 1;
+        }
+      });
+      try {
+        enqueue('first-waiting', 'First waiting question');
+        enqueue('second-waiting', 'Second waiting question');
+        const turns = () => processes.flatMap(({ rpcRequests }) =>
+          rpcRequests.filter(({ method }) => method === 'turn/start').map(({ params }) => params));
+        const overtaken = { ok: false, errorCode: EXECUTION_RUN_ACCOUNTS_CHANGED,
+          errorMessage: expect.stringMatching(/account changed.*nothing was started.*start it again/i) };
+        const waitingIds = ['first-waiting', 'second-waiting'];
+        if (race === 'remove') {
+          await vi.waitFor(() => {
+            expect(results.slice(1)).toMatchObject([overtaken, {
+              ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember,
+              failureCause: { code: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember },
+            }]);
+            expect([...blocked.keys()]).toEqual(waitingIds);
+          }, { timeout: 10_000 });
+          expect([...blocked.values()].map(({ row, causeCode }) => ({ content: row.content, causeCode }))).toEqual([
+            { content: { type: 'text', text: 'First waiting question' }, causeCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember },
+            { content: { type: 'text', text: 'Second waiting question' }, causeCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember },
+          ]);
+          expect(delivering.size).toBe(0);
+          expect(accepted).toEqual([initialId]);
+          expect(processes).toHaveLength(1);
+          expect(turns()).toHaveLength(1);
+          return;
+        }
+        if (race === 'move twice') {
+          await vi.waitFor(() => {
+            expect(results.slice(1)).toMatchObject([overtaken, overtaken]);
+            expect(owner.listPublicForRequest(RUNNER_REPLACEMENT_RUN_LIST_REQUEST, leadSessionId,
+              requesterAttribution, undefined, undefined)?.runs).toContainEqual(expect.objectContaining({
+              runId, status: 'running', turnInFlight: false,
+            }));
+          }, { timeout: 10_000 });
+          expect(pending.map(row => row.localId)).toEqual(waitingIds);
+          expect(blocked.size).toBe(0);
+          expect(delivering.size).toBe(0);
+          expect(accepted).toEqual([initialId]);
+          expect(processes).toHaveLength(1);
+          expect(turns()).toHaveLength(1);
+          await owner.reconcilePendingExecutionRunTarget(runId);
+        }
+        const firstWaiting = await Promise.race([
+          vi.waitFor(() => expect(turns()).toHaveLength(2), { timeout: 10_000 }).then(() => 'sent'),
+          owner.waitForTerminal(runId).then(() => owner.get(runId)?.error),
+        ]);
+        expect(moves).toBe(race === 'move twice' ? 2 : 1);
+        expect(firstWaiting).toBe('sent');
+        const newest = processes.at(-1)!;
+        expect(newest.rpcRequests.find(({ method }) => method === 'account/login/start')?.params)
+          .toMatchObject({ chatgptAccountId: race === 'move twice' ? 'test-account-first' : 'test-account-third' });
+        newest.answer('First answer from newest account');
+        await vi.waitFor(() => expect(turns(), JSON.stringify({
+          remaining: pending.map(row => row.localId), accepted, run: owner.getPublic(runId)?.inputTurns,
+        })).toHaveLength(3), { timeout: 10_000 });
+        newest.answer('Second answer from newest account');
+        await vi.waitFor(() => expect(owner.getPublic(runId)).toMatchObject({
+          status: 'running', turnInFlight: false, inputTurns: { last: {
+            state: 'completed', inputIds: ['second-waiting'], result: { kind: 'text', value: 'Second answer from newest account' },
+          } },
+        }));
+        expect(accepted).toEqual([initialId, 'first-waiting', 'second-waiting']);
+        expect(turns()).toMatchObject(['Question before switching', 'First waiting question', 'Second waiting question']
+          .map(text => ({ input: [expect.objectContaining({ text: expect.stringContaining(text) })] })));
+        expect(newest.rpcRequests.filter(({ method }) => method === 'turn/start')).toHaveLength(2);
+      } finally {
+        observePhase.mockRestore();
+      }
+    }, undefined, 'claude', parentHost, (completedOpenings) => {
+      if (race === 'remove' && completedOpenings === 2) scenario.advanceGroupGeneration(null, memberIds);
+    });
+  });
+
+  it('keeps an unselected purpose refusal when an exact account is requested', async () => {
+    const credentialReads = scenario.credentialReads.length;
+    const refusal = await scenario.purposeOwner.materialize({
+      purpose: scenario.subscriptionPurpose, serviceRefs: [service],
+      expectedAccount: { service, accountId: 'second' },
+      request: { kind: 'environment', keys: ['TOKEN'] },
+      signal: new AbortController().signal,
+    }).catch((error: unknown) => error);
+    expect(refusal).toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+    expect(readPurposePoolSelectionMismatch(refusal)).toBeUndefined();
+    expect(scenario.credentialReads).toHaveLength(credentialReads);
   });
 
   it.each([false, true])('admits a detached Run after a pool change (moves again: %s)', async (movesAgain) => {
@@ -2349,6 +2656,20 @@ describe('composed finite Run model recovery', () => {
         : { status: 'continue' });
     },
   );
+
+  it('reports the typed protocol failure when the recovery group response is invalid', async () => {
+    const materialized = await scenario.materialize();
+    scenario.returnInvalidRecoveryGroup();
+
+    expect(await scenario.bridge.recoverRuntimeFailure({
+      runId, runnerPid, activationId: materialized.activationId,
+      nativeResumeId: 'native-partial', interruptedOriginId: 'failed-turn',
+      classification: {
+        ...scenario.classification(materialized),
+        kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: null, resetsAtMs: 20_000,
+      },
+    }, new AbortController().signal)).toEqual({ status: 'failed', reason: 'protocol_validation_failed' });
+  });
 
   it('uses the Run’s exact request-auth refusal at the exhausted pool reset', async () => {
     const materialized = await scenario.materialize();

@@ -9,7 +9,7 @@ import type { ActivityNotificationEvent } from './activityNotificationEvent';
 import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
 export type SessionNotificationContextReader = Readonly<{
-  fetchSessionNotificationContext?: (sessionId: string) => Promise<RawSessionRecord | null>;
+  fetchSessionNotificationContext?: (sessionId: string, finishedPerson?: true) => Promise<RawSessionRecord | null>;
   /** HTTP boundary bound to the sending Account and Home, never the source owner. */
   readAccountSessionDeliveryMutedScopes?: () => Promise<readonly FollowDeliveryMuteScopeV1[] | null>;
 }>;
@@ -36,7 +36,11 @@ export async function resolveSessionActivityNotificationAdmission(params: Readon
   if (event.topic === 'follow_update' && !SessionFollowUpdateNotificationV1Schema.safeParse(event).success) return { eligible: false };
   if (!params.fetchSessionNotificationContext) return { eligible: false };
   if (!('sessionId' in event)) return { eligible: false };
-  const session = await params.fetchSessionNotificationContext(event.sessionId);
+  const settledFinished = params.settledFinished === true || (event.topic === 'follow_update'
+    && 'sourceTurn' in event.follow && event.follow.event.kind === 'finished');
+  const session = settledFinished
+    ? await params.fetchSessionNotificationContext(event.sessionId, true)
+    : await params.fetchSessionNotificationContext(event.sessionId);
   if (!session || session.id !== event.sessionId || !session.viewer || !session.effectiveAccess) return { eligible: false };
   const access = session.effectiveAccess;
   const viewer = session.viewer;
@@ -68,10 +72,9 @@ export async function resolveSessionActivityNotificationAdmission(params: Readon
   });
   const policy = resolveEffectiveAccountFollowPolicyV1({ facts: viewer.follow, isSessionOwner });
   const selectedEvent = followEvent ?? resolveSessionPersonalFollowEventV1(personalEvent);
-  const settledSessionPerson = selectedEvent?.kind === 'finished'
-    && (params.settledFinished || event.topic === 'follow_update' && 'sourceTurn' in event.follow)
-    ? projectSessionFinishedPersonFollowV1({ originKind: session.origin?.kind, isSessionOwner,
-      manager: session.manager ? 'assigned' : undefined })
+  const settledSessionPerson = selectedEvent?.kind === 'finished' && settledFinished
+    ? session.finishedPersonRoute ?? projectSessionFinishedPersonFollowV1({ originKind: session.origin?.kind,
+      isSessionOwner, manager: session.manager ? 'assigned' : undefined })
     : undefined;
   // Fulfilled one-shot custody belongs to Home for this exact original only.
   // Ongoing explicit/rule interest may still select other channels.
@@ -86,7 +89,7 @@ export async function resolveSessionActivityNotificationAdmission(params: Readon
   const homeOwnsPush = matchesOnceEvent && (requestId !== undefined
     ? once?.requestId === requestId : transcriptSeq !== undefined && once?.transcriptSeq === transcriptSeq);
   return { eligible: eligibility.eligible,
-    ...(homeOwnsPush ? { homeOwnsPush: true } : {}),
+    ...(homeOwnsPush || settledSessionPerson === 'offline_manager_pass_up' ? { homeOwnsPush: true } : {}),
     ...(selectedEvent ? { follow: { policies: [...(policy ? [policy] : []), ...(params.admittedRulePolicies ?? [])],
       event: selectedEvent, settledSessionPerson } } : {}),
   };

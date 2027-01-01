@@ -16,7 +16,7 @@ import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/provide
 import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
 import { resolveProviderConnectionForMachine } from '@/providers/registry/resolve';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
@@ -50,7 +50,7 @@ beforeAll(async () => {
   homeDirectory = await mkdtemp(join(tmpdir(), 'happier-native-review-home-'));
   process.env.HAPPIER_HOME_DIR = homeDirectory;
   reloadConfiguration();
-  savedSecretOwner = resolveAccountSettingsScopeKeyForToken('native-review-fixture');
+  savedSecretOwner = resolveAccountSettingsScopeKey({ token: 'native-review-fixture' });
 });
 
 const transport = vi.hoisted(() => ({ materialize: vi.fn(), release: vi.fn() }));

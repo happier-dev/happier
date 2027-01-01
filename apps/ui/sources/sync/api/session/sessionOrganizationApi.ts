@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
     buildHttpConditionalCacheKey,
@@ -65,7 +66,9 @@ async function readJsonBody(response: Response): Promise<unknown> {
     }
 }
 
-function parseJsonBody<T>(raw: unknown, schema: z.ZodMiniType<T>, fallbackMessage: string): T {
+const sessionOrganizationSnapshotAnswer = answerReader(SessionOrganizationSnapshotResponseSchema);
+
+function parseJsonBody<T>(raw: unknown, schema: Pick<z.ZodMiniType<T>, 'safeParse'>, fallbackMessage: string): T {
     const parsed = schema.safeParse(raw);
     if (!parsed.success) {
         throw new HappyError(fallbackMessage, false);
@@ -259,7 +262,7 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
             }
             throw new HappyError(readErrorMessage(raw, 'Failed to fetch session organization snapshot'), false);
         }
-        const parsed = parseJsonBody(raw, SessionOrganizationSnapshotResponseSchema, 'Failed to fetch session organization snapshot');
+        const parsed = parseJsonBody(raw, sessionOrganizationSnapshotAnswer, 'Failed to fetch session organization snapshot');
         const etag = response.headers?.get?.('etag')?.trim();
         if (isCurrent()) {
             writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
@@ -476,7 +479,7 @@ export async function fetchSessionFolderAssignmentsForSessions(params: Readonly<
                 }
                 throw new HappyError(readErrorMessage(raw, 'Failed to fetch session organization snapshot'), false);
             }
-            const parsed = parseJsonBody(raw, SessionOrganizationSnapshotResponseSchema, 'Failed to fetch session organization snapshot');
+            const parsed = parseJsonBody(raw, sessionOrganizationSnapshotAnswer, 'Failed to fetch session organization snapshot');
             const etag = response.headers?.get?.('etag')?.trim();
             if (isCurrent()) {
                 writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);

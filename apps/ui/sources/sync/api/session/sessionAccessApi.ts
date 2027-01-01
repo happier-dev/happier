@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { bindSessionAccessActionHttpRequestV1, isSessionAccessActionIdV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -6,16 +6,16 @@ import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeature
 import { SessionGrantMutationV1Schema, type SessionGrantIntentV1, type SessionGrantMutationV1 } from '@happier-dev/protocol/sessions/access/sessionAccessGrantV1';
 import { sealPreparedSessionGrantRecipientV1, SessionRecipientEnvelopeBindingError } from '@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1';
 import { PrepareSessionGrantRecipientRequestV1Schema, RemoveSessionAccessGrantRequestV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema, type RemoveSessionAccessGrantRequestV1, type SessionAccessPrincipalSummaryV1, type SessionAccessCreationDecisionV1, type SessionAccessCreationRefusalV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { SessionPublicLinkGetActionResultV1Schema, SessionPublicLinkRemoveActionResultV1Schema, SessionPublicLinkCreateActionInputV1Schema, SessionPublicLinkCreateActionResultV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
+import { SessionPublicLinkGetActionResultV1Schema, SessionPublicLinkRemoveActionResultV1Schema, SessionPublicLinkCreateActionInputV1Schema, SessionPublicLinkCreateActionResultV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1, projectSessionPublicLinkUpdateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { SessionAccessAccountSummaryV1 } from '@happier-dev/protocol/sessions/access/sessionAccessPrincipalV1';
-import { generateStoredContentPublicShareMaterialV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { generateStoredContentPublicShareMaterialV1, type PublicShareLimitsUpdateV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
+import type { SessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { createOperationAccountCurrentnessSource } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
@@ -97,7 +97,7 @@ export class SessionAccessApprovalPendingError extends Error {
 /** Preserve the Protocol-owned typed Session-access error at every HTTP consumer. */
 export type SessionAccessRequestOptions = Readonly<{
     scope: ServerAccountScope;
-    availability: SessionCollaborationAvailability;
+    availability: SessionCollaborationAvailabilityState;
     isCurrent?: () => boolean;
     signal?: AbortSignal;
     /** Private delivery removes the capability from the returned Action result. */
@@ -375,7 +375,7 @@ function isSessionPublicLinkActionId(actionId: ActionId): boolean {
 }
 
 function isSessionAccessActionAvailable(
-    availability: SessionCollaborationAvailability,
+    availability: SessionCollaborationAvailabilityState,
     actionId: ActionId,
 ): boolean {
     return isSessionPublicLinkActionId(actionId) || availability === 'available';
@@ -446,7 +446,7 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
             let issuedPublicLink: Readonly<{ lookupId: string; secret: string }> | null = null;
             let missingSessionKey: MissingShareSessionKey | null = null;
             let checkMaterializationCurrentness = check;
-            if (actionId === 'session.public_link.create') {
+            if (actionId === 'session.public_link.create' && !publicBound.updatesSessionPublicLink) {
                 const { sessionId } = publicInput as { sessionId: string };
                 const materialized = await materializePublicLinkCreateMaterial({ authority, check, sessionId, signal });
                 publicLinkMaterial = materialized.encryptedDataKey === undefined
@@ -523,8 +523,7 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                     { onIssued: () => { requestIssued = true; } },
                 );
             } catch (error) {
-                if (actionId === 'session.public_link.create'
-                    && requestIssued
+                if (issuedPublicLink && requestIssued
                     && !signal?.aborted) {
                     try {
                         // The server's public-link owner is value-idempotent.
@@ -568,6 +567,7 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                     }
                     return spec.outputSchema!.parse({ changed: true });
                 }
+                if (publicBound.updatesSessionPublicLink) return projectSessionPublicLinkUpdateActionResultV1(payload);
                 const value = actionId === 'session.public_link.create' && issuedPublicLink
                     ? projectSessionPublicLinkCreateActionResultV1(payload, issuedPublicLink,
                         SessionPublicLinkCreateActionInputV1Schema.parse(publicInput).networkOff === true)
@@ -602,6 +602,11 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
         });
     });
 }
+
+type AccountSessionGrantIntent = Extract<SessionGrantIntentV1, { subject: { kind: 'account' } }>;
+type CollectiveSessionGrantIntent = Exclude<SessionGrantIntentV1, AccountSessionGrantIntent>;
+type SessionAccessSetInput = AccountSessionGrantIntent
+    | (Pick<CollectiveSessionGrantIntent, keyof CollectiveSessionGrantIntent> & { atLeastView?: never });
 
 /**
  * The mounted controller uses the normal Action executor with this exact
@@ -646,7 +651,7 @@ export function createSessionAccessClient(options: SessionAccessRequestOptions &
         // An approval-routed Action answers with the custody result, never with
         // the leaf's own output. Report it as the one typed family outcome so no
         // caller parses approval custody as a committed change.
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (approval.success) {
             throw new SessionAccessApprovalPendingError(approval.data.artifactId, approval.data.actionId);
         }
@@ -656,7 +661,7 @@ export function createSessionAccessClient(options: SessionAccessRequestOptions &
         /** The family's one dispatch entry for callers that own their own typed projection. */
         execute,
         list: async () => SessionAccessGrantsListResponseV1Schema.parse(await execute('session.access.grants.list', { sessionId: options.sessionId })),
-        set: async (input: SessionGrantIntentV1) => SetSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.set', { sessionId: options.sessionId, ...input })),
+        set: async (input: SessionAccessSetInput) => SetSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.set', { sessionId: options.sessionId, ...input })),
         remove: async (subject: PrincipalRefV1, condition?: Pick<RemoveSessionAccessGrantRequestV1, 'onlyUnapprovedView'>) =>
             RemoveSessionAccessGrantResponseV1Schema.parse(await execute('session.access.grant.remove', {
                 sessionId: options.sessionId, subject, ...condition,
@@ -683,6 +688,12 @@ export function createSessionAccessClient(options: SessionAccessRequestOptions &
                 isConsentRequired: input.isConsentRequired,
                 ...(input.networkOff !== undefined ? { networkOff: input.networkOff } : {}),
             })),
+        updatePublicLinkSettings: async (updateSettings: PublicShareLimitsUpdateV1) => {
+            const { updated: _updated, ...settings } = SessionPublicLinkCreateActionResultV1Schema.parse(
+                await execute('session.public_link.create', { sessionId: options.sessionId, updateSettings }),
+            );
+            return settings;
+        },
         removePublicLink: async () => SessionPublicLinkRemoveActionResultV1Schema.parse(
             await execute('session.public_link.remove', { sessionId: options.sessionId }),
         ),

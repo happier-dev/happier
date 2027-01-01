@@ -1,3 +1,4 @@
+import { classifyWorkflowSessionInputResult } from './stepExecution';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
@@ -125,6 +126,58 @@ describe('workflow review pipeline', () => {
     expect(activity).toContain('busy');
     expect(activity.at(-1)).toBe('idle');
     unsubscribe();
+  });
+  it('parks on the admitted date and retains it when the runner reopens', async () => {
+    const runId = 'bound-wait-date';
+    const deadline = '2030-07-14T13:00:00.000Z';
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const createCoordinator = () => createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('A dated Wait must not launch an Agent'); },
+    });
+    const authored = {
+      ...definition([{
+        kind: 'wait', id: 'reading', dateOnly: true,
+        waitEndsAtFrom: { kind: 'input', name: 'readingDate' },
+        document: { text: 'Read results', references: [], attachments: [] },
+      }]),
+      inputs: [{ name: 'readingDate', valueType: 'string' as const, required: true }],
+    };
+    const run = (readingDate: string) => createCoordinator().run({
+      runId, definition: authored, inputs: { readingDate }, executionTarget, authorization,
+    });
+
+    await expect(run(deadline)).resolves.toMatchObject({ state: 'waiting_for_review' });
+    const key = workflowInvocationKey({ runId, blockId: 'reading', scope: [], attempt: 0 });
+    expect(store.records.get(key)?.wait).toEqual({ dateOnly: true, waitEndsAt: deadline });
+    await expect(run('2030-07-15T13:00:00.000Z')).resolves.toMatchObject({ state: 'waiting_for_review' });
+    expect(store.records.get(key)?.wait).toEqual({ dateOnly: true, waitEndsAt: deadline });
+  });
+  it.each([
+    ['sometime next week', 'invalid_input'],
+    [undefined, 'missing_reference'],
+  ] as const)('settles an unresolved bound Wait (%s) and retains its reason on reopen', async (readingDate, reason) => {
+    const runId = 'unresolved-wait-date';
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const authored = {
+      ...definition([{
+        kind: 'wait', id: 'reading', dateOnly: true,
+        waitEndsAtFrom: { kind: 'input', name: 'readingDate' },
+        document: { text: 'Read results', references: [], attachments: [] },
+      }]),
+      inputs: [{ name: 'readingDate', valueType: 'string' as const, required: false }],
+    };
+    const run = (inputs: Record<string, string>) => createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('A dated Wait must not launch an Agent'); },
+    }).run({ runId, definition: authored, inputs, executionTarget, authorization });
+
+    await expect(run(readingDate === undefined ? {} : { readingDate })).resolves.toMatchObject({ state: 'failed', reason });
+    const key = workflowInvocationKey({ runId, blockId: 'reading', scope: [], attempt: 0 });
+    expect(store.records.get(key)).toMatchObject({ lifecycle: 'failed', reason });
+    expect(store.records.get(key)?.wait).toBeUndefined();
+    await expect(run({ readingDate: '2030-07-14T13:00:00.000Z' })).resolves.toMatchObject({ state: 'failed', reason });
+    expect(store.records.get(key)?.wait).toBeUndefined();
   });
   it.each([undefined, null] as const)('preserves fieldless Continue versus an actual JSON null value (%s)', async (value) => {
     const store = createInMemoryWorkflowCoordinatorStore();
@@ -297,6 +350,39 @@ describe('workflow review pipeline', () => {
       expect(publish).toHaveBeenCalledTimes(step.id === 'all-facts' ? 1 : 0);
     });
 
+    it('says a shared reason once and still names every file that was not kept', async () => {
+      const files = [['a.md', 'Prices', 'ENOENT'], ['deep/b.md', undefined, 'ENOENT'], ['c.md', 'Notes', 'artifact_source_forbidden'],
+        ['d.md', undefined, 'other'], ['e.md', 'Plan', 'another']] as const;
+      const settle = createWorkflowStepReportSettlement(async () => ({
+        publish: async ({ path }) => {
+          const errorCode = files.find(file => file[0] === path)![2];
+          return { ok: false as const, errorCode, error: errorCode };
+        },
+        recordReturn: async () => ({ ok: true }),
+      }));
+      const text = await settle({ step: leaf('several'), runId: 'run', recordId: 'record', sessionId: 'session', directory: workspace.directory,
+        result: JSON.stringify({ summary: 'Ready', deliverables: files.map(([path, title]) => ({ ...file, path, ...(title ? { title } : {}) })) }) });
+      expect(text).toBe(['Ready', 'Not kept. The files weren’t there: Prices, b.md', 'Notes: Not kept. It isn’t in this step’s folder.',
+        'Not kept. They are still on that computer: d.md, Plan'].join('\n'));
+    });
+
+    it.each([
+      [1, 'Stopped before File 1 was confirmed. If it was kept, it is under Came back.'],
+      [3, 'Stopped before File 1, File 2 and File 3 were confirmed. Those that were kept are under Came back.'],
+      [24, 'Stopped before 24 files were confirmed. Those that were kept are under Came back.'],
+    ])('says once that Stop came before %i files were confirmed', async (count, expected) => {
+      const stop = new AbortController();
+      let sent = 0;
+      const settle = createWorkflowStepReportSettlement(async () => ({
+        publish: () => { if (++sent === count) stop.abort('workflow_cancel_requested'); return new Promise(() => {}); },
+        recordReturn: async () => ({ ok: true }),
+      }));
+      const text = await settle({ step: leaf('stopped'), runId: 'run', recordId: 'record', sessionId: 'session', directory: workspace.directory,
+        signal: stop.signal, result: JSON.stringify({ summary: 'Ready', deliverables: Array.from({ length: count },
+          (_, index) => ({ ...file, path: `${index + 1}.md`, title: `File ${index + 1}` })) }) });
+      expect(text).toBe(`Ready\n${expected}`);
+    });
+
     it('logs only the code when opening report publication fails', async () => {
       const log = vi.spyOn(logger, 'infoFile');
       try {
@@ -374,7 +460,7 @@ describe('workflow review pipeline', () => {
     claim.abort(new Error('private Stop details'));
     await expect(running).resolves.toMatchObject({ state: 'succeeded' });
     expect(store.list().find(row => row.blockId === 'report')?.result)
-      .toBe('Ready\nreport.md: Not kept. It is still on that computer.');
+      .toBe('Ready\nStopped before report.md was confirmed. If it was kept, it is under Came back.');
   });
   it('supplies exact draft publication context without changing authored inputs', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
@@ -392,7 +478,7 @@ describe('workflow review pipeline', () => {
       inputs: {}, executionTarget, authorization })).state).toBe('waiting_for_review');
     expect([...store.records.values()].find((row) => row.blockId === 'held')?.input?.document.text).toBe('held');
   });
-  it.each(['completed', 'failed', 'cancelled', 'stop_pending'] as const)('consumes one generation intent through a same-conversation replacement (%s)', async (terminal) => {
+  it.each(['completed', 'failed', 'cancelled', 'person_stopped', 'stop_pending'] as const)('consumes one generation intent through a same-conversation replacement (%s)', async (terminal) => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const key = workflowInvocationKey({ runId: 'generate', blockId: 'held', scope: [], attempt: 0 });
     await store.ensureIntent({ key, recordId: 'held-row', runId: 'generate', blockKind: 'step', blockId: 'held', memberOrdinal: '0',
@@ -409,9 +495,14 @@ describe('workflow review pipeline', () => {
         expect(params.input.text).not.toContain('STALE_ORIGINAL_RENDERED_INPUT');
         expect(params.recoveryPreviousExecution).toMatchObject({ sessionId: 'session', localInputId: 'prior-input' });
         expect(params.invocation.review).toBeUndefined();
-        if (terminal !== 'cancelled') expect(params.invocation.observationDeadline).toBeUndefined();
+        if (terminal !== 'cancelled' && terminal !== 'person_stopped') expect(params.invocation.observationDeadline).toBeUndefined();
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'generated-input' }, 1000);
+        if (terminal === 'person_stopped') {
+          const outcome = classifyWorkflowSessionInputResult({ kind: 'cancelled', message: 'Stopped' }, { kind: 'cancelled', stoppedByPerson: true });
+          if (outcome.kind !== 'cancelled') throw new Error('Expected the Session reply to cancel the replacement');
+          return outcome;
+        }
         return terminal === 'completed' ? { kind: 'completed', result: 'generated' }
           : terminal === 'failed' ? { kind: 'failed', code: 'provider_failed' }
           : terminal === 'stop_pending' ? { kind: 'needs_attention', code: 'session_input_result_read_failed' }

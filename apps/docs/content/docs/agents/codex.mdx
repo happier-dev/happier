@@ -163,6 +163,10 @@ To stop the whole Happier session, open its action menu and choose **Stop sessio
 
 If a particular command must stop, verify its exit on the machine running it. Detached processes or work submitted to another service may need separate termination. Neither control undoes effects a command has already completed.
 
+A Codex subagent can finish while a command it started keeps running. The command
+keeps its own row, and the session can look idle. Stop the session to end the
+command, or press Stop during a later answer.
+
 ## Resume inactive Codex sessions
 
 Codex resume in Happier normally uses the default App Server path. ACP resume still works when you explicitly choose ACP.
@@ -221,12 +225,15 @@ Codex enforcement combines **Happier tool-approval gating** (what Happier auto-a
 - **Read-only** is enforced by Happier by denying write-like actions (edits, patches, exec) when Happier is the approver.
 - In 0.3 development, Codex App Server Read-only uses a native read-only sandbox unless the native sandbox is off. With the sandbox off, command and write requests go through Happier’s approval owner. This also applies to read-only ceilings imposed by a source Session, workflow, or channel sender. Happier reapplies the policy when starting or resuming a Session and before each prompt.
 - In 0.3 development, **Default** and **Auto** keep the extra writable folders and network access you set in Codex under `sandbox_workspace_write`. Read-only ignores both.
+- In 0.3 development, **Default** on Codex App Server lets a Session owner read and write inside the native workspace sandbox without asking. Codex asks the person when a command needs permission to leave that sandbox. With the native sandbox off, commands still require approval.
 - In 0.3 development, when an action requires approval in **Default**, **Plan**, or **Read-only**, Codex App Server asks you. In **Auto**, Codex reviews them when its runtime and managed policy allow it. Otherwise, you review them. **YOLO** skips approval prompts.
 - Codex runtimes may have sandbox policies **fixed at session start**. Changing permission mode mid-session updates Happier’s approval behavior, but may not change Codex’s internal sandbox until you start a new session.
 
 ### Plan mode
 
 Plan is a **session mode**, not a normal permission mode. It is shown only when the current Codex runtime and session advertise a compatible session mode; otherwise Happier hides the Mode control.
+
+Plan isn't available in a Codex conversation you began outside Happier and took over as a linked Session, because it stays in Codex's own background server. Choose **Import and take over** instead, or start a new Session in Plan. If you already chose Plan there, choose Default to continue in that conversation.
 
 ### Switching and permission persistence
 
@@ -250,6 +257,10 @@ Idle compaction appears as one quiet conversation row without marking the Sessio
 ## Reasoning summaries (unreleased 0.3 development)
 
 **Reasoning summaries** in the Codex settings controls whether Codex writes summaries of its reasoning. **Default** follows your own Codex configuration or the model's default, **On** requests summaries when the model supports them, and **Off** asks for none. The choice applies when a Session or Run starts or resumes, with App Server and with ACP. It does not hide or show anything in the transcript.
+
+You can also choose it for a project in its [Session defaults](/organize/projects-and-worktrees#session-defaults-03-development), and for a Team, a Group or a Home under [**Defaults for members**](/accounts/teams#managed-session-preferences-03-development). A Team can fix it. Look for the section **For the agent Codex**.
+
+A preset that runs on Codex offers it under [**Add a setting**](/agents/profiles#what-the-preset-editor-sets-unreleased-03-development). For one start, choose Codex in New Session, press **+**, then **Options**. **Started with** in the session's **Info** shows what counted and where it came from.
 
 ## Troubleshooting
 

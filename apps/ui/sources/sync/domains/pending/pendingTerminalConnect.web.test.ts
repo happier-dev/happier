@@ -51,8 +51,8 @@ async function importFreshWeb(options: Readonly<{ restart?: boolean }> = {}) {
     return await import('./pendingTerminalConnect.web');
 }
 
-async function activateServerAccount(serverUrl: string, accountId: string) {
-    const connection = await restoreServerAccountForTest({ serverUrl, accountId });
+async function activateServerAccount(serverUrl: string, accountId: string, serverIdentityId?: string) {
+    const connection = await restoreServerAccountForTest({ serverUrl, accountId, serverIdentityId });
     accountConnections.push(connection);
     const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
     expect(getActiveServerAccountScope()).toEqual({ serverId: connection.serverId, accountId });
@@ -74,7 +74,7 @@ describe('pendingTerminalConnect.web', () => {
 
     it('round-trips a pending terminal connect payload on web', async () => {
         const { setPendingTerminalConnect, getPendingTerminalConnect } = await importFreshWeb();
-        await activateServerAccount('https://stack.example.test', 'account-a');
+        await activateServerAccount('https://stack.example.test', 'account-a', 'srv_stack');
         setPendingTerminalConnect({
             publicKeyB64Url: 'abcDEF_123-zzz',
             serverUrl: 'https://stack.example.test',
@@ -126,7 +126,7 @@ describe('pendingTerminalConnect.web', () => {
                 expiresAtMs: now + 60 * 60 * 1000,
             },
         });
-        await activateServerAccount('https://stack.example.test', 'account-a');
+        await activateServerAccount('https://stack.example.test', 'account-a', 'srv_stack');
         vi.spyOn(Date, 'now').mockReturnValue(now + 9 * 60 * 1000);
         expect(getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: 'pre-auth-key' });
 
@@ -142,14 +142,30 @@ describe('pendingTerminalConnect.web', () => {
             serverUrl: 'https://server-b.example.test',
             serverIdentityId: 'srv_b',
         });
-        await activateServerAccount('https://server-a.example.test', 'account-a');
+        await activateServerAccount('https://server-a.example.test', 'account-a', 'srv_a');
         expect(getPendingTerminalConnect()).toBeNull();
 
-        await activateServerAccount('https://server-b.example.test', 'account-a');
+        await activateServerAccount('https://server-b.example.test', 'account-a', 'srv_b');
         expect(getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: 'target-bound-key' });
 
-        await activateServerAccount('https://server-b.example.test', 'account-b');
+        await activateServerAccount('https://server-b.example.test', 'account-b', 'srv_b');
         expect(getPendingTerminalConnect()).toBeNull();
+    });
+
+    it.each([
+        { serverIdentityId: undefined, expected: { publicKeyB64Url: 'original-home-key' } },
+        { serverIdentityId: 'srv_replacement_home', expected: null },
+    ])('resumes at a reused address with identity $serverIdentityId only when it matches by identity or address', async ({ serverIdentityId, expected }) => {
+        const { setPendingTerminalConnect, getPendingTerminalConnect } = await importFreshWeb();
+        const serverUrl = 'https://reused-address.example.test';
+        setPendingTerminalConnect({
+            publicKeyB64Url: 'original-home-key',
+            serverUrl,
+            serverIdentityId: 'srv_original_home',
+        });
+
+        await activateServerAccount(serverUrl, 'account-a', serverIdentityId);
+        expect(getPendingTerminalConnect()).toEqual(expected && expect.objectContaining(expected));
     });
 
     it('keeps a failed promotion claimed to its first account across a module reload', async () => {
@@ -160,11 +176,10 @@ describe('pendingTerminalConnect.web', () => {
             serverUrl: 'https://claimed.example.test',
             serverIdentityId: 'srv_claimed',
         });
-        await activateServerAccount('https://claimed.example.test', 'account-a');
+        await activateServerAccount('https://claimed.example.test', 'account-a', 'srv_claimed');
         expect(first.getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: 'claimed-key' });
 
-        await activateServerAccount('https://claimed.example.test', 'account-b');
-        first.retargetPendingTerminalConnectToServerUrl('https://claimed.example.test');
+        await activateServerAccount('https://claimed.example.test', 'account-b', 'srv_claimed');
         const reloaded = await importFreshWeb({ restart: true });
         expect(reloaded.getPendingTerminalConnect()).toBeNull();
     });
@@ -180,11 +195,11 @@ describe('pendingTerminalConnect.web', () => {
             serverUrl: 'https://claim-write-failed.example.test',
             serverIdentityId: 'srv_claim_write_failed',
         });
-        await activateServerAccount('https://claim-write-failed.example.test', 'account-a');
+        await activateServerAccount('https://claim-write-failed.example.test', 'account-a', 'srv_claim_write_failed');
         expect(first.getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: 'claim-write-failed-key' });
 
         const reloaded = await importFreshWeb({ restart: true });
-        await activateServerAccount('https://claim-write-failed.example.test', 'account-b');
+        await activateServerAccount('https://claim-write-failed.example.test', 'account-b', 'srv_claim_write_failed');
         expect(reloaded.getPendingTerminalConnect()).toBeNull();
     });
 
@@ -198,7 +213,7 @@ describe('pendingTerminalConnect.web', () => {
             serverUrl: 'https://memory-expiry.example.test',
             serverIdentityId: 'srv_memory_expiry',
         });
-        await activateServerAccount('https://memory-expiry.example.test', 'account-a');
+        await activateServerAccount('https://memory-expiry.example.test', 'account-a', 'srv_memory_expiry');
         expect(pending.getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: 'memory-expiry-key' });
 
         vi.spyOn(Date, 'now').mockReturnValue(now + 11 * 60 * 1000);
@@ -221,14 +236,14 @@ describe('pendingTerminalConnect.web', () => {
             serverUrl: 'https://freshness.example.test',
             serverIdentityId: 'srv_freshness',
         });
-        await activateServerAccount('https://freshness.example.test', 'account-a');
+        await activateServerAccount('https://freshness.example.test', 'account-a', 'srv_freshness');
         expect(firstTab.getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: 'older-claimed-key' });
 
         vi.spyOn(Date, 'now').mockReturnValue(now + 1_000);
         failScopedWrites = false;
         vi.stubGlobal('sessionStorage', createLocalStorage());
         const secondTab = await importFreshWeb({ restart: true });
-        await activateServerAccount('https://freshness.example.test', 'account-a');
+        await activateServerAccount('https://freshness.example.test', 'account-a', 'srv_freshness');
         secondTab.setPendingTerminalConnect({
             publicKeyB64Url: 'newer-scoped-key',
             serverUrl: 'https://freshness.example.test',
@@ -239,22 +254,21 @@ describe('pendingTerminalConnect.web', () => {
         expect(firstTab.getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: 'newer-scoped-key' });
     });
 
-    it('retargets only an unclaimed pre-auth intent and preserves its original deadline', async () => {
+    it('keeps the captured address and original deadline on the same Home at another address', async () => {
         const now = 1_800_000_000_000;
         vi.spyOn(Date, 'now').mockReturnValue(now);
         const pending = await importFreshWeb();
         pending.setPendingTerminalConnect({
-            publicKeyB64Url: 'retarget-key',
+            publicKeyB64Url: 'captured-address-key',
             serverUrl: 'https://old-target.example.test',
             serverIdentityId: 'srv_target',
         });
 
-        await activateServerAccount('https://new-target.example.test', 'account-a');
+        await activateServerAccount('https://new-target.example.test', 'account-a', 'srv_target');
         vi.spyOn(Date, 'now').mockReturnValue(now + 9 * 60 * 1000);
-        pending.retargetPendingTerminalConnectToServerUrl('https://new-target.example.test');
         expect(pending.getPendingTerminalConnect()).toMatchObject({
-            publicKeyB64Url: 'retarget-key',
-            serverUrl: 'https://new-target.example.test',
+            publicKeyB64Url: 'captured-address-key',
+            serverUrl: 'https://old-target.example.test',
         });
 
         vi.spyOn(Date, 'now').mockReturnValue(now + 11 * 60 * 1000);
@@ -292,7 +306,7 @@ describe('pendingTerminalConnect.web', () => {
     it('tombstones an account-scoped approval when deletion fails', async () => {
         vi.stubGlobal('localStorage', createLocalStorage({ failRemove: isScopedRecordKey }));
         const first = await importFreshWeb();
-        await activateServerAccount('https://scoped-clear.example.test', 'account-a');
+        await activateServerAccount('https://scoped-clear.example.test', 'account-a', 'srv_scoped_clear');
         first.setPendingTerminalConnect({
             publicKeyB64Url: 'scoped-clear-key',
             serverUrl: 'https://scoped-clear.example.test',
@@ -327,7 +341,7 @@ describe('pendingTerminalConnect.web', () => {
         const now = 1_700_000_000_000;
         vi.spyOn(Date, 'now').mockReturnValue(now);
         const { setPendingTerminalConnect, getPendingTerminalConnect } = await importFreshWeb();
-        await activateServerAccount('https://stack.example.test', 'account-a');
+        await activateServerAccount('https://stack.example.test', 'account-a', 'srv_stack');
         setPendingTerminalConnect({
             publicKeyB64Url: 'abcDEF_123-zzz',
             serverUrl: 'https://stack.example.test',
@@ -341,7 +355,7 @@ describe('pendingTerminalConnect.web', () => {
     it('keeps terminal connect payloads isolated by active account on web', async () => {
         const { setPendingTerminalConnect, getPendingTerminalConnect, clearPendingTerminalConnect } = await importFreshWeb();
 
-        await activateServerAccount('https://shared.example.test', 'account-a');
+        await activateServerAccount('https://shared.example.test', 'account-a', 'srv_shared');
         clearPendingTerminalConnect();
         setPendingTerminalConnect({
             publicKeyB64Url: 'key-a',
@@ -349,7 +363,7 @@ describe('pendingTerminalConnect.web', () => {
             serverIdentityId: 'srv_shared',
         });
 
-        await activateServerAccount('https://shared.example.test', 'account-b');
+        await activateServerAccount('https://shared.example.test', 'account-b', 'srv_shared');
         clearPendingTerminalConnect();
         expect(getPendingTerminalConnect()).toBeNull();
         setPendingTerminalConnect({
@@ -364,7 +378,7 @@ describe('pendingTerminalConnect.web', () => {
             serverIdentityId: 'srv_shared',
         });
 
-        await activateServerAccount('https://shared.example.test', 'account-a');
+        await activateServerAccount('https://shared.example.test', 'account-a', 'srv_shared');
         expect(getPendingTerminalConnect()).toEqual({
             publicKeyB64Url: 'key-a',
             serverUrl: 'https://shared.example.test',

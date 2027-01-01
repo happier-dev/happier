@@ -78,7 +78,7 @@ export async function ensureCleanBinaryArtifactsDir(repoRoot, productSpec, opts)
  *     artifacts: ReadonlyArray<Readonly<{ name: string; path: string; os: string; arch: string }>>;
  *     outDir: string;
  *   }) => Promise<string>;
- *   signFile?: (params: { path: string; trustedComment?: string }) => Promise<string | null>;
+ *   signFile?: (params: { path: string; trustedComment?: string }) => Promise<null | { signaturePath: string; signature2Path: string }>;
  * }} params
  */
 export async function finalizePreparedBinaryArtifacts(params) {
@@ -106,7 +106,7 @@ export async function finalizePreparedBinaryArtifacts(params) {
         ? runnerPackaging.resolveRunnerPublicationEligibleBinaryTargets(binaryRelease.CLI_STACK_TARGETS)
         : binaryRelease.CLI_STACK_TARGETS;
     writeChecksums ??= binaryRelease.writeChecksumsFile;
-    signFile ??= binaryRelease.maybeSignFile;
+    signFile ??= binaryRelease.signReleaseFile;
   }
   // Generated channel manifests join the signed envelope: candidate inspection rejects any unsigned asset.
   const expectedManifestNames = params.manifestsDir
@@ -114,7 +114,7 @@ export async function finalizePreparedBinaryArtifacts(params) {
     : [];
   if (params.manifestsDir) {
     const mainChecksumsPath = path.join(artifactsDir, `checksums-${params.productSpec.manifestProduct}-v${version}.txt`);
-    await Promise.all([rm(mainChecksumsPath, { force: true }), rm(`${mainChecksumsPath}.minisig`, { force: true })]);
+    await Promise.all(['', '.minisig', '.minisig2'].map((suffix) => rm(`${mainChecksumsPath}${suffix}`, { force: true })));
     const manifestsDir = path.resolve(params.manifestsDir);
     const manifestNames = (await readdir(manifestsDir)).sort();
     if (manifestNames.length !== expectedManifestNames.length
@@ -214,11 +214,11 @@ export async function finalizePreparedBinaryArtifacts(params) {
       artifacts: artifacts.filter((artifact) => artifact.name.startsWith(`${product}-v`)
         || artifact.name.endsWith(`.${product}.json`)),
     });
-    const componentSignaturePath = await signFile({
+    const componentSignatures = await signFile({
       path: componentChecksumsPath, trustedComment: `${product} ${version} ${channel}`,
     });
-    if (!componentSignaturePath) throw new Error(`prepared ${product} artifacts require a minisign signature`);
-    for (const assetPath of [componentChecksumsPath, componentSignaturePath]) {
+    if (!componentSignatures) throw new Error(`prepared ${product} artifacts require minisign signatures`);
+    for (const assetPath of [componentChecksumsPath, ...Object.values(componentSignatures)]) {
       artifacts.push({ name: path.basename(assetPath), path: assetPath, os: 'manifest', arch: product });
     }
   }
@@ -228,17 +228,17 @@ export async function finalizePreparedBinaryArtifacts(params) {
     artifacts,
     outDir: artifactsDir,
   });
-  const signaturePath = await signFile({
+  const signatures = await signFile({
     path: checksumsPath,
     trustedComment: `${params.productSpec.manifestProduct} ${version} ${channel}`,
   });
-  if (!signaturePath) {
-    throw new Error(`prepared ${params.productSpec.id} artifacts require a minisign signature`);
+  if (!signatures) {
+    throw new Error(`prepared ${params.productSpec.id} artifacts require minisign signatures`);
   }
   return {
     artifacts,
     checksumsPath,
-    signaturePath,
+    ...signatures,
   };
 }
 

@@ -22,7 +22,8 @@ describe('member setup refusal remedies', () => {
     const navigate = vi.fn();
     const alert = vi.fn();
     expect(presentSessionSpawnNewAgentIsolationFailure(result, navigate, alert)).toBe(true);
-    const [, message, buttons] = alert.mock.calls[0]!;
+    const [title, message, buttons] = alert.mock.calls[0]!;
+    expect(title).toBe(t('session.startFailure.title'));
     expect(message).toBe(t(kind === 'ask_machine_manager'
       ? 'errors.pluginCodeUnreadableAskManager' : 'errors.pluginCodeUnreadableOpenSecurity'));
     if (kind === 'ask_machine_manager') {
@@ -43,7 +44,8 @@ describe('member setup refusal remedies', () => {
     const navigate = vi.fn();
     const alert = vi.fn();
     expect(presentSessionSpawnNewAgentIsolationFailure(result, navigate, alert)).toBe(true);
-    const [, message, buttons] = alert.mock.calls[0]!;
+    const [title, message, buttons] = alert.mock.calls[0]!;
+    expect(title).toBe(t('session.startFailure.title'));
     expect(message).toContain(t(kind === 'ask_machine_manager'
       ? 'errors.agentIsolationMemberSetupAskManager' : 'errors.agentIsolationMemberSetupOpenSecurity'));
     if (kind === 'ask_machine_manager') {

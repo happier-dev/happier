@@ -72,6 +72,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     return;
   }
   respond(true, {});
+  if (key === 'owner-a' && text === 'use this direct key') {
+    const message = { role: 'assistant', content: [], api: 'openai-responses', provider: model.provider,
+      model: model.id, stopReason: 'error', errorMessage: '401 Unauthorized', timestamp: Date.now() };
+    send({ type: 'agent_start' });
+    send({ type: 'message_end', message });
+    send({ type: 'agent_end', messages: [message], willRetry: false });
+    send({ type: 'agent_settled' });
+    return;
+  }
   if (text === 'stop this turn') {
     send({ type: 'agent_start' });
     return;
@@ -133,6 +142,7 @@ async function platformExecutable(dir: string, name: string, script: string): Pr
 }
 
 it.each([
+  { backend: 'pi', role: 'owner', pool: 'direct', queueFollower: false, stop: 'without Stop' },
   { backend: 'pi', role: 'owner', pool: 'replacement', queueFollower: true, stop: 'without Stop' },
   { backend: 'pi', role: 'owner', pool: 'replacement', queueFollower: true, stop: 'with Stop before refusal' },
   { backend: 'pi', role: 'guest', pool: 'replacement', queueFollower: false, stop: 'without Stop' },
@@ -192,11 +202,11 @@ it.each([
     expect(response.status, JSON.stringify(response.data)).toBe(200);
   };
   await saveKey('a', 'owner-a');
-  await saveKey('b', 'owner-b');
+  if (pool !== 'direct') await saveKey('b', 'owner-b');
   const group = {
     serverBaseUrl: fixture.server.baseUrl, authToken: owner.auth.token, legacyServiceId: 'openai', groupId: 'refused-input-pool',
   } as const;
-  await createQualifiedConnectedAccountGroup({
+  if (pool !== 'direct') await createQualifiedConnectedAccountGroup({
     ...group, activeConnectedAccountId: 'a', memberConnectedAccountIds: pool === 'exhausted' ? ['a'] : ['a', 'b'], preTurnProbeMode: 'never',
   });
   const machine = await fixture.enrollDaemon(owner, { env });
@@ -205,7 +215,9 @@ it.each([
         creationKey: randomUUID(), executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
         agentTarget: { kind: 'agent', identity: agent }, terminal: { mode: 'plain' }, permissionMode: 'read-only',
         approvalProfileId: null, connectedServices: { v: 2, bindingsByServiceId: {
-          [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'group', groupId: group.groupId },
+          [buildQualifiedPluginContributionKey(service)]: pool === 'direct'
+            ? { source: 'connected', selection: 'profile', profileId: 'a' }
+            : { source: 'connected', selection: 'group', groupId: group.groupId },
         } }, modelSelection: { v: 1, updatedAt: Date.now(), ref: { agentTargetKey: `agent:${buildQualifiedPluginContributionKey(agent)}`,
           providerConnectionId: null, modelId } },
       }),
@@ -241,7 +253,7 @@ it.each([
         { timeoutMs: 40_000, context: 'the first native turn is running on A' });
     }
     const localId = randomUUID();
-    const text = 'move this input';
+    const text = pool === 'direct' ? 'use this direct key' : 'move this input';
     expect(await settle(execute('session.message.send', { sessionId: started.sessionId, message: text, localId,
       requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' }))).toMatchObject({ status: 'accepted' });
     if (stopBeforeRefusal) {
@@ -250,6 +262,19 @@ it.each([
     }
     await waitFor(async () => (await prompts()).some(row => row.account === 'owner-a' && row.text === text),
       { timeoutMs: 40_000, context: 'the original queued input reaches the native Agent on A' });
+    if (pool === 'direct') {
+      const readSession = () => fetchSessionV2(query.baseUrl, query.token, query.sessionId);
+      await waitFor(async () => (await readSession()).latestTurnStatus === 'failed',
+        { timeoutMs: 40_000, context: 'the Pi sign-in refusal reached Home' });
+      expect((await readSession()).lastRuntimeIssue).toMatchObject({
+        failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 },
+        usageLimit: {
+          limitCategory: 'auth_invalid',
+          connectedService: { serviceId: buildQualifiedPluginContributionKey(service), profileId: 'a', groupId: null },
+        },
+      });
+      return;
+    }
     const follower = { localId: randomUUID(), text: 'queued after it' };
     if (queueFollower) {
       expect(await settle(execute('session.message.send', { sessionId: started.sessionId, message: follower.text,

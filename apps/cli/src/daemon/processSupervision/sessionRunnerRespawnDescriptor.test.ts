@@ -14,6 +14,10 @@ import {
 } from './sessionRunnerRespawnDescriptor';
 import { createSessionRunnerRespawnManager } from './sessionRunnerRespawn';
 import { resolveRespawnSessionOptionsWithRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/respawn';
+import {
+  HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY,
+  serializeConnectedServiceMaterializedEnvKeys,
+} from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
@@ -153,6 +157,42 @@ describe('sessionRunnerRespawnDescriptor', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('respawns Claude with the saved native binding and without the retiring account home', async () => {
+    const serviceId = 'happier.agent.claude/anthropic';
+    const connectedServices = {
+      v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'native' as const },
+      },
+    };
+    const trackedOptions = {
+      directory: '/workspace/project',
+      backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+      connectedServices: {
+        v: 2, bindingsByServiceId: {
+          [serviceId]: { source: 'connected', selection: 'profile', profileId: 'saved-account' },
+        },
+      },
+      environmentVariables: {
+        CLAUDE_CONFIG_DIR: '/provider/materialized',
+        PROJECT_VALUE: 'keep-this',
+        [HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY]:
+          serializeConnectedServiceMaterializedEnvKeys(['CLAUDE_CONFIG_DIR'])!,
+      },
+    } satisfies SpawnSessionOptions;
+    const replacement = await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+      sessionId: 'sess-1', vendorResumeId: 'claude-conversation',
+      spawnOptions: trackedOptions, defaultOptions: trackedOptions,
+      readPersistedSessionMetadata: async () => ({
+        path: trackedOptions.directory, flavor: 'claude', claudeSessionId: 'claude-conversation',
+        connectedServices, connectedServicesUpdatedAt: 2,
+      }),
+    });
+
+    expect(replacement.connectedServices).toEqual(connectedServices);
+    expect(replacement.environmentVariables).toEqual({ PROJECT_VALUE: 'keep-this' });
+    expect(replacement.observedRespawnVendorResumeId?.value).toBe('claude-conversation');
   });
 
   it('preserves rich replacement defaults when Home returns no metadata', async () => {

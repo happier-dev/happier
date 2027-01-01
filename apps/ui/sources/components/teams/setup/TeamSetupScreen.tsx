@@ -1,8 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { ProjectSourceOnboardingTaskSelectionV1 } from '@happier-dev/protocol/projects/sources/projectSourceOnboardingTaskV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -28,8 +29,9 @@ import {
   deliveryModeLabel,
   recipientDeliveryMode,
   resourceSharerLabel,
-  resourceStateLabel,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
+import { teamCredentialStatusPresentation } from '@/components/settings/teams/credentials/credentialStatusPresentation';
+import { resourceCauseLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { TeamSection } from '@/components/settings/teams/TeamSection';
 import { teamPageHeaderMeta, type TeamSectionContext } from '@/components/settings/teams/teamSectionContext';
 import { teamNewMembersPath } from '@/components/settings/teams/teamsRoutes';
@@ -115,7 +117,7 @@ function readTeamSetupRunState(batch: TeamSetupBatch | null): TeamSetupRunState 
   if (batch.running) return { kind: 'running', operationId };
   const failure = machine && !machine.ok ? machine : batch.settlement?.machineSettlement;
   if (failure || !batch.settlement) return { kind: 'stopped', operationId, failure: failure ?? null };
-  const approval = machine?.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(machine.result) : null;
+  const approval = machine?.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(machine.result) : null;
   if (approval?.success) return { kind: 'approval', operationId: null, artifactId: approval.data.artifactId };
   return { kind: 'done', operationId, completed: batch.completed };
 }
@@ -1063,7 +1065,8 @@ export function TeamSetupPageView(
             const mode = recipientDeliveryMode(resource);
             // Without its name, a key says who shared it.
             const sharer = props.keyDisplayNames[resource.id] === null ? resourceSharerLabel(resource) : null;
-            const subtitle = [sharer, mode ? deliveryModeLabel(mode) : null, resourceStateLabel(resource.readiness)]
+            const subtitle = [sharer, mode ? deliveryModeLabel(mode) : null, resourceCauseLabel(resource),
+              teamCredentialStatusPresentation(resource).handoff]
               .filter((part): part is string => Boolean(part)).join(' · ');
             return (
               <Item

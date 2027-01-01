@@ -186,6 +186,7 @@ describe('Claude plugin manifest', () => {
         when: 'disableTodos',
         text: 'Do not create TODO items, TODO lists, or task lists in your output. If you would normally create TODOs, instead proceed with the work directly or ask the user for clarification.',
       }],
+      nativeQuestionTool: 'AskUserQuestion',
     });
   });
 

@@ -14,7 +14,7 @@ import { isHomeManagedStartUnderway, projectManagedMachine, readManagedRentalWak
 import type { StoredManagedMachine } from './managed/managedRows';
 import type { DeploymentAppMachineAssociationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 
-/** Narrow Prisma select covering every field read by `decodeMachineStoredContent`, `withManagedWakeAvailabilityInTx`, and `serializeMachineRow`, omitting unused PQ installation keys, JSON policy blobs, and presence logs. */
+/** Narrow Prisma select covering every field read by `decodeMachineStoredContent`, `withManagedWakeAvailabilityInTx`, and `serializeMachineRow`, omitting the installation's X-Wing key, JSON policy blobs, and presence logs. */
 export const MACHINE_SERIALIZATION_ROW_SELECT = {
     id: true,
     accountId: true,
@@ -29,6 +29,7 @@ export const MACHINE_SERIALIZATION_ROW_SELECT = {
     runnerContentKeyBinding: true,
     installationId: true,
     installationPublicKey: true,
+    installationMlDsa65PublicKey: true,
     contentPublicKeyFingerprint: true,
     operationProtocolCapabilities: true,
     operationProtocolCapabilitiesRevision: true,
@@ -59,6 +60,7 @@ export type MachineSerializationRow = Readonly<{
     runnerContentKeyBinding?: unknown | null;
     installationId?: string | null;
     installationPublicKey?: Uint8Array | null;
+    installationMlDsa65PublicKey?: Uint8Array | null;
     contentPublicKeyFingerprint?: string | null;
     operationProtocolCapabilities?: unknown | null;
     operationProtocolCapabilitiesRevision?: number | null;
@@ -105,6 +107,12 @@ export function serializeManagedRentalWakeOwner(
     const managed = row.managedResource;
     return runtime?.state === 'asleep' && managed && 'admittedInput' in managed
         ? readManagedRentalWakeOwner(managed) ?? null : null;
+}
+
+/** The key a reader checks this computer's proofs with; absent until the updated computer has registered it. */
+export function serializeMachineSigningKey(row: Pick<MachineSerializationRow, 'installationMlDsa65PublicKey'>) {
+    return row.installationMlDsa65PublicKey
+        ? { installationMlDsa65PublicKey: Buffer.from(row.installationMlDsa65PublicKey).toString('base64url') } : {};
 }
 
 /** Publish the owner envelope, never the caller's recipient-specific wrapping. */
@@ -194,6 +202,7 @@ export function serializeMachineRow(
                 : null,
         installationId: row.installationId ?? null,
         installationPublicKey: row.installationPublicKey ? Buffer.from(row.installationPublicKey).toString("base64") : null,
+        ...serializeMachineSigningKey(row),
         contentPublicKeyFingerprint: row.contentPublicKeyFingerprint ?? null,
         operationProtocolCapabilities,
         operationProtocolCapabilitiesRevision:

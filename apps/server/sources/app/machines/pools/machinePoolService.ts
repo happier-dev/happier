@@ -1,7 +1,10 @@
+import { getMachineSocketRoom } from '@/app/api/socketRooms';
+import { subscribeToSocketRoomJoins } from '@/app/api/socket/socketRoomDiscovery';
+import { eventRouter } from '@/app/events/eventRouter';
 import type { Prisma } from "@prisma/client";
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { serializePrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import type { MachinePoolCreateInputV1, MachinePoolDeleteInputV1, MachinePoolDeleteOutputV1, MachinePoolDeleteReviewV1, MachinePoolErrorV1, MachinePoolPrivateViewV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolUpdateInputV1 } from '@happier-dev/protocol/machines/pools/v1';
+import type { MachinePoolCreateInputV1, MachinePoolDeleteInputV1, MachinePoolDeleteOutputV1, MachinePoolDeleteReviewV1, MachinePoolErrorV1, MachinePoolPrivateViewV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolUpdateInputV1, MachinePoolWorkflowPlacementInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { core } from 'zod/mini';
 
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from "@/app/changes/markAccountChanged";
@@ -14,6 +17,7 @@ import { readMachineIdsMadeForOneRunInTx, resolveEffectiveMachineAccessClassesIn
 import { readActiveTeamMembershipsInTx } from '@/app/teams/actorContext';
 import {
     getMachineDaemonPresenceInventory,
+    observeMachinePoolPressure,
     classifyMachineDaemonPresence,
     type MachineDaemonPresenceInventory,
     type MachineDaemonPresenceSocketServer,
@@ -28,7 +32,7 @@ import { acquireTeamCredentialBrokerPoolAdmissionInTx, clearTeamCredentialBroker
 import { acquireMachinePoolMutationFenceInTx } from "./machinePoolMutationFence";
 import { readPoolMemberIneligibility, validateMachinePoolMembersInTx } from './machinePoolMemberAdmission';
 import { takesMachinePoolWork, validateMachinePoolPresetMembersInTx } from './machinePoolPresetMembers';
-import { selectMachinePoolSessionComputerInTx } from './machinePoolSessionPlacement';
+import { readActiveSessionCountsInTx, readWakeablePressMachineIdsInTx, selectMachinePoolSessionComputerInTx, selectMachinePoolSessionComputersInTx } from './machinePoolSessionPlacement';
 import { canReadMachinePoolTeamInTx, canSetMachinePoolAudienceInTx, CUSTODIAN_POOL_ACCESS, TEAM_POOL_ACCESS, machinePoolAudience, readableMachinePoolTeamsInTx,
     readMachinePoolPublicationAudienceInTx, resolveMachinePoolAccessInTx, readScopedMachinePoolRelationInTx, type MachinePoolActor, type MachinePoolIdentity } from './machinePoolAccess';
 import type { MachinePoolAccessV1, MachinePoolListOutputV1 } from '@happier-dev/protocol/machines/pools/v1';
@@ -774,13 +778,53 @@ export async function getMachinePoolCandidateSnapshot(params: Readonly<{
     return { ok: true, value: projectMachinePoolCandidateSnapshot(initial, inventory) };
 }
 
-export async function resolveMachinePool(params: Readonly<{
+type MachinePoolPlacementCaller = Readonly<{
     accountId: string;
     authentication?: MachinePoolActor['authentication'];
+    request?: object;
+}> & MachineDaemonPresenceSource;
+type MachinePoolResolveRequest = MachinePoolPlacementCaller & Readonly<{
     input: MachinePoolResolveInputV1;
     existingOnly?: boolean;
-    request?: object;
-}> & MachineDaemonPresenceSource): Promise<PoolResult<MachinePoolResolveResultV1>> {
+}>;
+
+export async function resolveMachinePool(params: MachinePoolResolveRequest): Promise<PoolResult<MachinePoolResolveResultV1>> {
+    const result = await resolveMachinePoolComputers({ ...params, requestKeys: [params.input.requestKey] });
+    return result.ok ? { ok: true, value: result.value[0]! } : result;
+}
+
+export async function placeWorkflowPoolSessions(params: MachinePoolPlacementCaller & Readonly<{
+    input: MachinePoolWorkflowPlacementInputV1;
+    signal: AbortSignal;
+}>): Promise<PoolResult<{ kind: 'changed' } | { kind: 'server_shutdown' }
+    | { kind: 'selected'; results: MachinePoolResolveResultV1[] }>> {
+    const { input, signal } = params;
+    while (!signal.aborted) {
+        const result = await resolveMachinePoolComputers({
+            ...params,
+            input: { purpose: 'workflow', startOrigin: 'automatic', poolId: input.poolId, requestKey: 'workflow-placement',
+                ...(input.allowedMachineIds !== undefined ? { allowedMachineIds: input.allowedMachineIds } : {}) },
+            existingOnly: true,
+            requestKeys: input.operation === 'select' ? input.requestKeys : [],
+            ...(input.operation === 'wait' ? { wait: { blockers: input.blockers, committed: input.committed, signal } } : {}),
+        });
+        if (!result.ok) {
+            // A committed hold reopens at Home after a Pool/access change, so the lead
+            // never treats removal or a definition edit as room on its recorded computer.
+            if (input.operation === 'wait' && input.committed && result.error.code === 'pool_changed') continue;
+            return result;
+        }
+        return { ok: true, value: input.operation === 'wait'
+            ? { kind: 'changed' } : { kind: 'selected', results: result.value } };
+    }
+    return { ok: true, value: { kind: 'server_shutdown' } };
+}
+
+async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & Readonly<{
+    requestKeys: readonly string[];
+    wait?: Readonly<{ blockers: Extract<MachinePoolWorkflowPlacementInputV1, { operation: 'wait' }>['blockers']; committed?: true; signal: AbortSignal }>;
+}>): Promise<PoolResult<MachinePoolResolveResultV1[]>> {
+    const outcome = (value: MachinePoolResolveResultV1) => ({ ok: true as const, value: [value] });
     // Connected workers need exact target status from the Action caller.
     if (params.input.purpose === 'service-start' || params.input.purpose === 'managed-preset') {
         return { ok: false, error: { code: "unsupported_action", message: "Worker placement requires the Action resolver." } };
@@ -797,20 +841,23 @@ export async function resolveMachinePool(params: Readonly<{
     if (!stored) return { ok: false, error: { code: "pool_not_found" } };
     if ('error' in stored) return { ok: false, error: { code: stored.error } };
     const poolId = stored.id;
-    const existingOnly = params.existingOnly || (pressPurpose !== undefined
+    const allowedMachineIds = 'allowedMachineIds' in params.input ? new Set(params.input.allowedMachineIds) : undefined;
+    const connectedOnly = allowedMachineIds !== undefined;
+    const existingOnly = connectedOnly || params.existingOnly || (pressPurpose !== undefined
         && (pressPurpose !== 'workflow' || stored.accountId !== params.accountId));
     const presets = stored.presetMembers.filter(member => member.enabled);
     const machines = stored.members.filter(member => member.enabled);
-    if (machines.length === 0 && presets.length === 0) {
-        return { ok: true, value: { kind: "unavailable", poolId,
-            reason: pressPurpose ? "no_available_machine" : "empty" } };
+    if (!params.wait && machines.length === 0 && presets.length === 0) {
+        return outcome({ kind: "unavailable", poolId,
+            reason: pressPurpose ? "no_available_machine" : "empty" });
     }
     const computers = [
         ...machines.map(({ machineId, priorityTier, enabled, machine }) => ({ machineId, priorityTier, enabled, machine, deleting: false, presetId: undefined })),
         ...presets.flatMap(({ presetId, priorityTier, enabled }) => startedPoolMachines(stored, presetId)
             .map(started => ({ ...started, presetId, priorityTier, enabled }))),
         // One that serves only the Run it was made for takes no other work. Its place still counts toward the maximum.
-    ].filter(({ machine }) => pressPurpose ? machine.accountId === stored.accountId : takesMachinePoolWork(params.accountId, machine));
+    ].filter(({ machineId, machine }) => (!allowedMachineIds || allowedMachineIds.has(machineId))
+        && (pressPurpose ? machine.accountId === stored.accountId : takesMachinePoolWork(params.accountId, machine)));
     const pressAccess = pressPurpose === undefined ? undefined : await inReadSnapshot(async tx => {
         const ids = computers.filter(({ machine, deleting }) => !deleting && !readPoolMemberIneligibility(machine)).map(member => member.machineId);
         const access = await resolveEffectiveMachineAccessClassesInTx(tx, ids, params.accountId);
@@ -818,32 +865,149 @@ export async function resolveMachinePool(params: Readonly<{
         for (const id of await readMachineIdsMadeForOneRunInTx(tx, [...access.keys()])) access.delete(id);
         return access;
     });
-    const presenceTarget = { accountId: stored.accountId, machineIds: pressAccess ? [...pressAccess.keys()] : computers.map(member => member.machineId) };
-    const inventory: MachineDaemonPresenceInventory = presenceTarget.machineIds.length === 0 ? { state: 'known', machineIds: new Set() }
-        : await ('io' in params ? getMachineDaemonPresenceInventory({ ...presenceTarget, io: params.io }) : params.readMachinePresence(presenceTarget));
     const eligibleComputers = computers.filter(({ machineId, machine }) =>
         pressAccess ? pressAccess.has(machineId) : !readPoolMemberIneligibility(machine));
+    const presenceTarget = {
+        accountId: stored.accountId,
+        machineIds: eligibleComputers.filter(member => !member.deleting).map(member => member.machineId),
+    };
+    const pressureLimits = {
+        ...(stored.maximumCpuBusyPercent === null ? {} : { maximumCpuBusyPercent: stored.maximumCpuBusyPercent }),
+        ...(stored.minimumFreeMemoryPercent === null ? {} : { minimumFreeMemoryPercent: stored.minimumFreeMemoryPercent }),
+    };
+    if (params.wait && 'io' in params) {
+        const { wait, io } = params;
+        const eligibleIds = new Set(presenceTarget.machineIds);
+        // Capacity hints cannot add a computer to the set admitted for this requester.
+        const withdrawn = wait.blockers.filter(blocker => !eligibleIds.has(blocker.machineId));
+        if (withdrawn.length > 0) {
+            return wait.committed
+                ? { ok: false, error: { code: 'member_machine_not_eligible', machineIds: withdrawn.map(blocker => blocker.machineId) } }
+                : { ok: true, value: [] };
+        }
+        const blockerIds = new Set(wait.blockers.map(blocker => blocker.machineId));
+        const otherIds = presenceTarget.machineIds.filter(machineId => !blockerIds.has(machineId));
+        const presetLimits = new Map(presets.map(preset => [preset.presetId, preset.sessionsPerMachine]));
+        const sessionLimits = new Map(eligibleComputers.flatMap(member => {
+            const limit = member.presetId === undefined ? undefined : presetLimits.get(member.presetId);
+            return limit === undefined ? [] : [[member.machineId, limit] as const];
+        }));
+        const sessionBlockers = wait.blockers.filter(blocker => blocker.reason === 'session_target_reached');
+        const pressureIds = wait.blockers.filter(blocker => blocker.reason === 'machine_busy').map(blocker => blocker.machineId);
+        const canReachAny = async (presence: MachineDaemonPresenceInventory, machineIds: readonly string[]) => {
+            if (machineIds.some(machineId => classifyMachineDaemonPresence(presence, machineId) === 'connected')) return true;
+            return pressPurpose !== undefined && machineIds.length > 0 && (await inReadSnapshot(tx =>
+                readWakeablePressMachineIdsInTx(tx, params.accountId, machineIds, pressPurpose))).size > 0;
+        };
+        let recheckEligibility = false;
+        let pendingChange: 'machine' | 'session' | undefined = 'machine';
+        let finished = false;
+        let wake = Promise.withResolvers<void>();
+        const done = () => {
+            finished = true;
+            wake.resolve();
+        };
+        const eligibilityChanged = () => {
+            recheckEligibility = true;
+            done();
+        };
+        const releaseChanges = eventRouter.onAccountChangeDelivery(params.accountId, delivery => {
+            const { body } = delivery.payload;
+            if (delivery.rows?.some(row => row.kind === 'machinePool' && row.entityId === poolId)
+                ?? (Array.isArray(body.changeKinds) && body.changeKinds.includes('machinePool'))) eligibilityChanged();
+            const blockerChanged = delivery.rows?.some(row => row.kind === 'machine' && blockerIds.has(row.entityId))
+                ?? (Array.isArray(body.changeKinds) && body.changeKinds.includes('machine')
+                    && Array.isArray(body.entityIds) && body.entityIds.some(id => blockerIds.has(id)));
+            const sessionChanged = sessionBlockers.length > 0 && (delivery.rows?.some(row => row.kind === 'session')
+                ?? (Array.isArray(body.changeKinds) && body.changeKinds.includes('session')));
+            if (blockerChanged || sessionChanged) {
+                if (blockerChanged) pendingChange = 'machine';
+                else pendingChange ??= 'session';
+                wake.resolve();
+            }
+        });
+        const releaseAccess = eventRouter.onMachineAccessLoss(event => {
+            if ((event.accountId === params.accountId || event.accountId === stored.accountId)
+                && eligibleIds.has(event.machineId)) eligibilityChanged();
+        });
+        const releaseJoins = presenceTarget.machineIds.map(machineId =>
+            subscribeToSocketRoomJoins(io, getMachineSocketRoom(presenceTarget.accountId, machineId), done));
+        wait.signal.addEventListener('abort', done, { once: true });
+        let observation: Awaited<ReturnType<typeof observeMachinePoolPressure>> | undefined;
+        try {
+            if (wait.signal.aborted) return { ok: true, value: [] };
+            if (otherIds.length > 0) {
+                // A computer may have joined between selection and subscribing.
+                const presence = await getMachineDaemonPresenceInventory({ ...presenceTarget, io, machineIds: otherIds });
+                if (presence.state !== 'unavailable' && presence.machineIds.size > 0) done();
+            }
+            while (!finished) {
+                const recheckPressure = pendingChange === 'machine';
+                pendingChange = undefined;
+                if (recheckPressure && pressureIds.length > 0) {
+                    const { presence, fullMachineIds } = observation ? await observation.read()
+                        : (observation = await observeMachinePoolPressure({ ...presenceTarget, machineIds: pressureIds,
+                            io, policy: { poolId, ...pressureLimits }, onRoom: done }));
+                    if (await canReachAny(presence, pressureIds.filter(machineId => !fullMachineIds.has(machineId)))) break;
+                }
+                if (!finished && sessionBlockers.length > 0) {
+                    const counts = await inReadSnapshot(tx => readActiveSessionCountsInTx(tx, params.accountId));
+                    const machineIds = sessionBlockers.flatMap(({ machineId }) => (counts.get(machineId) ?? 0)
+                        < (sessionLimits.get(machineId) ?? Infinity) ? [machineId] : []);
+                    if (machineIds.length > 0) {
+                        const presence = await getMachineDaemonPresenceInventory({ ...presenceTarget, io, machineIds });
+                        if (await canReachAny(presence, machineIds)) break;
+                    }
+                }
+                if (finished) break;
+                if (pendingChange !== undefined) continue;
+                wake = Promise.withResolvers<void>();
+                await wake.promise;
+            }
+        } finally {
+            observation?.release();
+            for (const release of releaseJoins) release();
+            releaseChanges();
+            releaseAccess();
+            wait.signal.removeEventListener('abort', done);
+        }
+        return wait.committed && recheckEligibility
+            ? { ok: false, error: { code: 'pool_changed' } }
+            : { ok: true, value: [] };
+    }
+    const pressure = 'io' in params && !('workspace' in params.input) ? await observeMachinePoolPressure({
+        ...presenceTarget, io: params.io, policy: { poolId, ...pressureLimits },
+    }) : undefined;
+    pressure?.release();
+    const inventory: MachineDaemonPresenceInventory = pressure?.presence
+        ?? (presenceTarget.machineIds.length === 0 ? { state: 'known', machineIds: new Set() }
+            : await ('io' in params ? getMachineDaemonPresenceInventory({ ...presenceTarget, io: params.io }) : params.readMachinePresence(presenceTarget)));
     const availableMachineIds = new Set(eligibleComputers.flatMap(member =>
         !member.deleting && classifyMachineDaemonPresence(inventory, member.machineId) === 'connected' ? [member.machineId] : []));
     if (inventory.state !== 'known' && availableMachineIds.size === 0) {
-        return { ok: true, value: { kind: "unavailable", poolId, reason: "presence_unavailable" } };
+        return outcome({ kind: "unavailable", poolId, reason: "presence_unavailable" });
     }
-    if (availableMachineIds.size === 0 && presets.length === 0 && pressPurpose === undefined) {
-        return { ok: true, value: { kind: "unavailable", poolId, reason: "no_available_machine" } };
+    const disconnectedWorkflowMemberIds = pressPurpose === 'workflow' && params.existingOnly
+        ? new Set(eligibleComputers.flatMap(member => !member.deleting && member.presetId === undefined
+            && classifyMachineDaemonPresence(inventory, member.machineId) === 'disconnected' ? [member.machineId] : []))
+        : undefined;
+    if (availableMachineIds.size === 0 && !disconnectedWorkflowMemberIds?.size
+        && (connectedOnly || (presets.length === 0 && pressPurpose === undefined))) {
+        return outcome({ kind: "unavailable", poolId, reason: "no_available_machine" });
     }
     const placement = {
         accountId: params.accountId, authentication: params.authentication,
         poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
-        computers: eligibleComputers, availableMachineIds, presets, pressPurpose,
+        computers: eligibleComputers, availableMachineIds, presets, pressPurpose, pressureLimits,
     };
     if ('workspace' in params.input) {
         // The finite caller already checked connected workers. If one reconnected, its
         // worker status belongs to that same caller on retry.
         if (availableMachineIds.size > 0) {
-            return { ok: true, value: { kind: 'unavailable', poolId, reason: 'no_available_machine' } };
+            return outcome({ kind: 'unavailable', poolId, reason: 'no_available_machine' });
         }
         const value = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, { ...placement, existingOnly: true, sleepingProjectWorkers: true }));
-        return { ok: true, value };
+        return outcome(value);
     }
     let locality = params.input.localRepositoryMachineIds;
     if (locality === undefined && params.input.repository) {
@@ -859,7 +1023,6 @@ export async function resolveMachinePool(params: Readonly<{
     }
     const localRepositoryMachineIds = locality === undefined ? undefined
         : new Set(locality);
-    const busyMachineIds = params.input.busyMachineIds === undefined ? undefined : new Set(params.input.busyMachineIds);
     const env = presets.length > 0 && !existingOnly ? await readHomeEffectiveEnv({ request: params.request }) : undefined;
     const home = env ? await loadHomeCompute(env, true).catch((error: unknown) => {
         // Invalid provider settings leave the funded start decision to admission. Own computers remain usable.
@@ -867,13 +1030,14 @@ export async function resolveMachinePool(params: Readonly<{
         throw error;
     }) : undefined;
     const homeCompute = home && env ? { env, home } : undefined;
-    const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, {
-        ...placement, repositoryPresentMachineIds: localRepositoryMachineIds, busyMachineIds,
-        existingOnly, homeCompute,
+    const { startOrigin, repository } = params.input;
+    const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputersInTx(tx, {
+        ...placement, requestKeys: params.requestKeys, repositoryPresentMachineIds: localRepositoryMachineIds,
+        startOrigin, fullMachineIds: pressure?.fullMachineIds, disconnectedWorkflowMemberIds,
+        existingOnly, homeCompute, connectedOnly,
     }));
-    if (selected.kind !== 'resolved') return { ok: true, value: selected };
-    return { ok: true, value: { ...selected,
+    return { ok: true, value: selected.map(choice => choice.kind !== 'resolved' ? choice : { ...choice,
         ...(localRepositoryMachineIds !== undefined
-            ? { repositoryLocality: localRepositoryMachineIds.has(selected.machineId) ? 'matched' as const : 'none' as const }
-            : params.input.repository ? { repositoryLocality: 'unavailable' as const } : {}) } };
+            ? { repositoryLocality: localRepositoryMachineIds.has(choice.machineId) ? 'matched' as const : 'none' as const }
+            : repository ? { repositoryLocality: 'unavailable' as const } : {}) }) };
 }

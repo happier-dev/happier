@@ -10,6 +10,7 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessio
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { OLDER_HOME_CODE, OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 
 import {
@@ -27,6 +28,7 @@ describe('happier session history (integration)', () => {
   let server: Server | null = null;
   let happyHomeDir = '';
   let currentnessHttpStatus = 200;
+  let olderHome = false;
   let homeAway = false;
   let gatewayRequests = 0;
   let followOutage: 'typed-target' | 'closed-connection' | 'inactive-session' | null;
@@ -39,6 +41,7 @@ describe('happier session history (integration)', () => {
 
   beforeEach(async () => {
     currentnessHttpStatus = 200;
+    olderHome = false;
     homeAway = false;
     gatewayRequests = 0;
     followOutage = null;
@@ -247,6 +250,12 @@ describe('happier session history (integration)', () => {
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ content: settingsContent, version: 1 }));
         return;
       }
+      if (olderHome && req.method === 'GET' && url.pathname === '/v1/features') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_older_home' } },
+        }));
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/v1/features/authenticated' && teamMember) {
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ features: { sharing: { session: { enabled: true } } }, capabilities: {} }));
@@ -284,6 +293,10 @@ describe('happier session history (integration)', () => {
         return;
       }
       if (req.method === 'GET' && url.pathname === `/v2/sessions/${sessionId}`) {
+        if (olderHome) {
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(sessionRow));
+          return;
+        }
         if (teamMember && url.searchParams.get('accessProjectionVersion') !== '1') {
           res.statusCode = 404;
           res.end();
@@ -426,6 +439,27 @@ describe('happier session history (integration)', () => {
 
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
+  });
+
+  it.each([
+    { command: 'list', args: ['list'] },
+    { command: 'history', args: ['history', sessionId] },
+  ])('shows the shared refusal for an older Home on session $command', async ({ args }) => {
+    olderHome = true;
+    currentnessHttpStatus = 404;
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand([...args, '--json'], {
+        readCredentialsFn: async () => ({ token: 'token_test', encryption: null }),
+      });
+      expect(output.json()).toMatchObject({
+        ok: false,
+        error: { code: OLDER_HOME_CODE, message: OLDER_HOME_MESSAGE },
+      });
+    } finally {
+      output.restore();
+    }
   });
 
   it.each([

@@ -1,4 +1,4 @@
-import { WORKFLOW_AUTOMATION_REMOVAL_WARNING } from '@happier-dev/protocol/actions/specs/workflowInputHints';
+import { WORKFLOW_AUTOMATION_REMOVAL_WARNING } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import type { SessionVisualCopyApprovalSummaryInput } from '@happier-dev/protocol/actions/specs/definition';
 import { actionFieldLabelsEn } from './actionFieldLabels/en';
 
@@ -12,7 +12,11 @@ const englishOptionLabels = {
 
 const en = {
     fieldLabels: actionFieldLabelsEn,
-    approvalSummaries: {} as Readonly<Record<string, ApprovalSummaryTranslation>>,
+    approvalSummaries: {
+        "Commit {files} to {branch}.": "Commit {files} to {branch}.",
+        "This removes {files}.": "This removes {files}.",
+        "Open a pull request for {files} into {branch}.": "Open a pull request for {files} into {branch}.",
+    } as Readonly<Record<string, ApprovalSummaryTranslation>>,
     ...copy({ named: name => `Create a public link for “${name}”?` }, {
         change: ({ name, kind }) => `Change “${name}” (${kind}) for all your work.`,
         reset: ({ name, kind }) => `Remove your changes to “${name}” (${kind}) and use its original settings.`,
@@ -340,6 +344,7 @@ const en = {
         browser_recording_attachToComposer: "Attach browser recording to composer",
         localServices_inventory_list: "List local services",
         localServices_inventory_refresh: "Refresh local services",
+        localServices_databaseFinding_replace: "Update Service database alerts",
         localServices_launcher_snapshot: "Get local service launcher snapshot",
         localServices_launcher_start: "Start a local service",
         localServices_launcher_openPreview: "Open local service launcher preview",
@@ -831,6 +836,8 @@ const en = {
         workflow_run_pause: "Pause workflow Run",
         workflow_run_resume: "Resume workflow Run",
         workflow_run_edit: "Edit Workflow Run",
+        workflow_run_update: "Change steps in this Run",
+        workflow_run_handover: "Hand over a Workflow result",
         workflow_run_cancel: "Cancel workflow Run",
         workflow_run_locator_repair_search: "Find a repair for a test",
         workflow_run_locator_repair_accept: "Accept a repair for a test",
@@ -919,6 +926,8 @@ const en = {
         action_spec_get: "Get action spec",
         action_options_resolve: "Resolve action options",
         action_invoke: "Run a plugin action",
+        plugin_readSelectedAnalyticsSeries: "Read selected Analytics series",
+        plugin_readCompletedSeoCrawlSeries: "Read completed SEO crawl series",
         review_walkthrough: "Walk through review",
         review_explain_findings: "Explain review findings",
         subagents_delegate_start: "Hand off a task",
@@ -1002,6 +1011,7 @@ const en = {
         session_pending_withdraw: "Withdraw queued message",
         session_pending_action_set: "Change when a queued message runs",
         session_pending_resetStart_set: "Start queued work after quota reset",
+        session_plan_offer: "Offer a plan",
         session_pending_resetStart_cancel: "Cancel reset-bound queued work",
         session_update_post: "Post an update",
         session_presentation_apply: "Present in the current Session",
@@ -1153,6 +1163,7 @@ const en = {
         scm_change_include: "Change include",
         scm_change_exclude: "Change exclude",
         scm_commit_create: "Commit create",
+        scm_commit_createForFiles: "Commit files to the current branch",
         scm_commit_resolveOutcome: "Resolve commit outcome",
         scm_commit_backout: "Commit backout",
         scm_history_entries: "Entry history",
@@ -1184,6 +1195,7 @@ const en = {
         scm_stash_drop: "Delete stash",
         scm_pullRequest_list: "List pull requests",
         scm_pullRequest_get: "Get pull request",
+        scm_pullRequest_openForFiles: "Open pull request for files",
         scm_pullRequest_openOrReuse: "Open or reuse pull request",
         scm_pullRequest_openCompose: "Open pull-request compose URL",
         scm_pullRequest_prepareWorktree: "Prepare pull-request worktree",
@@ -1315,7 +1327,7 @@ const en = {
         tasks_internal_labels_setColor: "Set personal task label colour",
         tasks_internal_labels_clearColor: "Clear personal task label colour",
         tasks_internal_read: "Read Happier task",
-        tasks_internal_share: "Share Happier task",
+        tasks_internal_share: "Share Task",
         tasks_internal_unshare: "Revoke Happier task access",
         tasks_internal_grants: "Read Happier task access",
         tasks_internal_prepare: "Prepare Happier task recipient keys",
@@ -1414,6 +1426,7 @@ const en = {
         projects_deploymentDefaults_set: "Set Project deployment defaults",
         projects_sources_moveToTeam: "Move Source to Team",
         projects_sources_setupRequirements: "Read Source setup requirements",
+        artifact_revisions_accept: "Accept document version",
         artifact_revisions_trim: "Clear old document versions",
         artifact_public_link_update: "Update document link",
         artifact_public_link_comments_list: "Read link comments",
@@ -1767,7 +1780,7 @@ const en = {
         artifact_folders_shared_create: "Create shared folder",
         artifact_folders_shared_reparent: "Move shared folder",
         artifact_folders_shared_grants_list: "List shared folder access",
-        artifact_folders_shared_grants_set: "Grant shared folder access",
+        artifact_folders_shared_grants_set: "Share folder",
         artifact_folders_shared_grants_remove: "Remove shared folder access",
         artifact_folders_shared_placement_read: "Read document shared folder",
         artifact_folders_shared_placement_preview: "Preview document folder access",
@@ -1812,6 +1825,8 @@ const en = {
         review_prepare_round: "Prepare Review round",
         review_settle_round: "Finish Review round",
         review_new_round: "New Review round",
+        review_tryIt_compare_start: "Compare a change with the app before it",
+        review_tryIt_compare_get: "Read the comparison with the app before",
         reviews_list: "List Reviews",
         review_get: "Read Review",
         review_history_list: "Read Review history",
@@ -1858,7 +1873,7 @@ const en = {
         discussion_leave: "Leave a discussion",
         discussion_owner_transfer: "Transfer discussion ownership",
         discussion_access_grants_list: "Inspect discussion sharing",
-        discussion_access_grants_set: "Share a discussion",
+        discussion_access_grants_set: "Share Discussion",
         discussion_access_grants_remove: "Remove discussion sharing",
         session_approval_profile_set: "Set Session approval profile",
         session_coordinator_enable: "Make coordinator",

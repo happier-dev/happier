@@ -1,12 +1,17 @@
+import { getActionSpec } from '../actionSpecs.js';
+import { ActionIdSchema } from '../actionIds.js';
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '../actionIdsBrowser.js';
+import { readWorkflowBrowserDefaultFieldsV1 } from '../specs/browser.js';
 import type { WorkflowApprovedOperationV1 } from '../approvedOperationV1.js';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowTriggerContextV1 } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1,
   type WorkflowWorkspaceSelection } from '../../workflows/workflowWorkspaceV1.js';
-import { hasUnresolvedWorkflowValueV1, materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { bindWorkflowActionInputV1, bindWorkflowLeafInputsV1, hasUnresolvedWorkflowValueV1, materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1, readWorkflowEngineChoiceV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { WorkflowMaterializedLeafV1, WorkflowResolvedInputsV1, WorkflowRunExecutionTargetV1 } from '../../workflows/workflowDefinitionV1.js';
+import type { WorkflowProgressEnvelopeV1 } from '../../workflows/workflowProgressV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { WorkflowApprovedOperationStepV1Schema } from '../approvedOperationV1.js';
 import { readDeploymentBackupOccurrenceV1 } from '../../workflows/builtins/backupExamples.js';
@@ -18,6 +23,13 @@ import type { WorkflowActionLeafV1 } from '../../workflows/workflowLeafV1.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+
+export type WorkflowTriggerConsentRepositoryV1 = Readonly<{
+  approvedInputs: ReadonlySet<string>;
+  inputs: WorkflowResolvedInputsV1;
+  browserProfileId?: string;
+  execution: Extract<WorkflowProgressEnvelopeV1['execution'], { kind: 'action' }>;
+}>;
 
 export type WorkflowActorConsentPlacement = Readonly<
   { project: WorkflowProjectTargetV1 } | { project?: undefined; machineId: string }
@@ -76,7 +88,7 @@ export async function readWorkflowTriggerActorConsentSteps(input: Omit<WorkflowT
   const childRevisions: { sourceKey: string; bodyVersion: number }[] = [];
   let completeChildRevisions = true;
   const { materialized, program } = await materializeWorkflowTriggerActionDefinition({ definition: input.definition,
-    inputs: resolveWorkflowRunStartInputsV1(input.definition, input.context.inputs), project: input.project,
+    inputs: resolveWorkflowRunStartInputsV1(input.definition, input.context.inputs, 'trigger'), project: input.project,
     resolveWorkflow: async ref => {
       const child = await input.resolveWorkflow(ref);
       if (child.revision === undefined) completeChildRevisions = false;
@@ -145,12 +157,25 @@ export async function materializeWorkflowTriggerActionDefinition(input: Readonly
   return { materialized, program: { definition: input.definition, children } };
 }
 
+function readTriggerReviewDefinition(
+  definition: WorkflowDefinitionV1,
+  context: WorkflowTriggerContextV1,
+  triggerIds: readonly (string | undefined)[],
+) {
+  const deployment = triggerIds.length > 0
+    && triggerIds.every(id => context.deploymentTriggers?.some(row => row.triggerId === id));
+  return { deployment, definition: deployment ? { ...definition,
+    inputs: definition.inputs.map(field => field.name === 'sha' || field.name === 'requestKey'
+      ? { ...field, required: false } : field) } : definition };
+}
+
 /**
  * The Role step that no unattended Run could start: neither the Role nor anything it falls back to names an Agent.
  * A step only an If reaches stays with the Run, which refuses it when it gets there.
  */
 export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
   definition: WorkflowDefinitionV1; context: WorkflowTriggerContextV1; project: WorkflowProjectTargetV1;
+  triggerIds: readonly string[];
   resolveWorkflow(ref: string): Promise<WorkflowDefinitionV1>;
   readMaterializer(): Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>>;
   useScheduledRoleAgentDefaults?: boolean;
@@ -162,9 +187,11 @@ export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
     const engine = readWorkflowEngineChoiceV1(defaults, block.execution);
     return engine !== undefined && 'roleId' in engine;
   })) return undefined;
-  const { materialized } = await materializeWorkflowTriggerActionDefinition({ definition: input.definition,
+  const { definition } = readTriggerReviewDefinition(input.definition, input.context, input.triggerIds);
+  const { materialized } = await materializeWorkflowTriggerActionDefinition({ definition,
     useScheduledRoleAgentDefaults: input.useScheduledRoleAgentDefaults,
-    inputs: input.context.inputs ?? {}, project: input.project, executionTarget: input.context.executionTarget,
+    inputs: resolveWorkflowRunStartInputsV1(definition, input.context.inputs, 'trigger'),
+    project: input.project, executionTarget: input.context.executionTarget,
     roleOverrides: input.context.roleOverrides, resolveWorkflow: input.resolveWorkflow,
     materializer: await input.readMaterializer(), deferTargetAvailability: true });
   if (materialized.ok || !('reason' in materialized.error) || materialized.error.reason !== 'engine_unavailable') return undefined;
@@ -172,33 +199,38 @@ export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
 }
 
 /** Save and selected-trigger reads derive the same exact authored effects. */
-export async function readWorkflowTriggerActionConsent(input: WorkflowTriggerConsentDefinition) {
-  const deployment = input.context.deploymentTriggers?.some(row => row.triggerId === input.triggerId) === true;
-  const definition = deployment ? { ...input.definition,
-    inputs: input.definition.inputs.map(field => field.name === 'sha' || field.name === 'requestKey'
-      ? { ...field, required: false } : field) } : input.definition;
+export async function readWorkflowTriggerActionConsent(
+  input: Omit<WorkflowTriggerConsentDefinition, 'triggerId'> & Readonly<{ triggerId?: string }>,
+) {
+  const { deployment, definition } = readTriggerReviewDefinition(input.definition, input.context, [input.triggerId]);
   const materializer = input.materializer;
+  const inputs = resolveWorkflowRunStartInputsV1(definition, input.context.inputs, 'trigger');
   const { materialized, program } = await materializeWorkflowTriggerActionDefinition({ definition,
     useScheduledRoleAgentDefaults: input.useScheduledRoleAgentDefaults,
-    inputs: resolveWorkflowRunStartInputsV1(definition, input.context.inputs), project: input.project,
+    inputs, project: input.project,
     workflowRef: input.workflowRef, resolveWorkflow: input.resolveWorkflow, deferTargetAvailability: materializer !== undefined, materializer });
   if (!materialized.ok) throw Object.assign(new Error(materialized.error.code), { code: materialized.error.code, details: materialized.error });
   const materializedLeaves = materialized.materializedLeaves;
-  return { steps: projectWorkflowTriggerConsentSteps({ definition, children: program.children, materializedLeaves, deployment,
+  return { steps: projectWorkflowTriggerConsentSteps({ definition, children: program.children, materializedLeaves, deployment, inputs,
     ...(input.workflowRef === undefined ? {} : { workflowRef: input.workflowRef }) }),
     materializedLeaves };
 }
 
-/** Authoring and Run admission consume the same already materialized effect scope. */
-export function projectWorkflowTriggerConsentSteps(input: Readonly<{
+type WorkflowTriggerConsentProjectionV1 = Readonly<{
   definition: WorkflowDefinitionV1;
   children: Readonly<Record<string, WorkflowDefinitionV1>>;
   materializedLeaves: readonly WorkflowMaterializedLeafV1[];
   deployment: boolean;
+  /** The resolved root inputs frozen by the trigger review. */
+  inputs?: WorkflowResolvedInputsV1;
   workflowRef?: string;
   /** Nobody reviewed the resolved values: a step that reads an earlier result keeps that reference. */
   unreviewedValues?: true;
-}>): WorkflowApprovedOperationV1['steps'] {
+  repository?: WorkflowTriggerConsentRepositoryV1;
+}>;
+
+/** Authoring and Run admission consume the same already materialized effect scope. */
+export function projectWorkflowTriggerConsentSteps(input: WorkflowTriggerConsentProjectionV1): WorkflowApprovedOperationV1['steps'] {
   return projectWorkflowTriggerConsentActionSteps(input).map(row => row.step);
 }
 
@@ -219,8 +251,41 @@ export function projectWorkflowProducerResultApprovalStep(
   return { actionId: concrete.actionId, input, binding: { kind: 'producer_result', references } };
 }
 
+/** A file review covers only authored values and inputs whose provenance Start approved. */
+function projectRepositoryActionStep(authored: WorkflowActionLeafV1, leaf: WorkflowMaterializedLeafV1,
+  repository: WorkflowTriggerConsentRepositoryV1): WorkflowApprovedOperationV1['steps'][number] | undefined {
+  const { actionId, input: executionInput } = repository.execution;
+  if (authored.actionId !== actionId || leaf.actionId !== actionId) return undefined;
+  if (Object.values(authored.input).some(binding => listWorkflowActionFieldReferencesV1(binding).some(reference =>
+    reference.kind !== 'literal' && (reference.kind !== 'input' || !repository.approvedInputs.has(reference.name))))) {
+    return undefined;
+  }
+  const input = { ...leaf.actionInput };
+  // The accepted graph already binds root inputs. Child and text inputs use this occurrence's frame.
+  const instanceFields = Object.fromEntries(Object.entries(authored.input).filter(([, binding]) =>
+    binding.kind === 'text' || (leaf.sourceKey !== '$root'
+      && listWorkflowActionFieldReferencesV1(binding).some(reference => reference.kind === 'input'))));
+  for (const field of Object.keys(instanceFields)) delete input[field];
+  Object.assign(input, bindWorkflowActionInputV1(instanceFields, { inputs: repository.inputs }, authored.id, 'run',
+    undefined, leaf.actionContract?.inputSchema));
+  if (hasUnresolvedWorkflowValueV1(input)) return undefined;
+
+  // The host fills these omitted Browser fields when admitting this occurrence.
+  const browserFields = readWorkflowBrowserDefaultFieldsV1(actionId, authored.input);
+  for (const field of browserFields) {
+    if (Object.hasOwn(executionInput, field)) input[field] = executionInput[field];
+  }
+  if (actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1 && browserFields.includes('browserSessionId')
+    && repository.browserProfileId !== undefined && input.engineOverride !== 'userBrowser'
+    && !Object.hasOwn(authored.input, 'profileId')) {
+    input.profileId = repository.browserProfileId;
+  }
+  const step = WorkflowApprovedOperationStepV1Schema.safeParse({ actionId, input });
+  return step.success ? step.data : undefined;
+}
+
 /** The same binding/filter supplies consent and the authored step's review identity. */
-function projectWorkflowTriggerConsentActionSteps(input: Parameters<typeof projectWorkflowTriggerConsentSteps>[0]):
+function projectWorkflowTriggerConsentActionSteps(input: WorkflowTriggerConsentProjectionV1):
 ReadonlyArray<Readonly<{ ref: Readonly<{ sourceKey: string; blockId: string }>; step: WorkflowApprovedOperationV1['steps'][number] }>> {
   const sources = new Map(([['$root', input.definition] as const, ...Object.entries(input.children)])
     .map(([key, definition]) => {
@@ -232,8 +297,12 @@ ReadonlyArray<Readonly<{ ref: Readonly<{ sourceKey: string; blockId: string }>; 
     if (leaf.kind !== 'action' || !leaf.actionId || !leaf.actionInput) return [];
     const source = sources.get(leaf.sourceKey);
     const authored = source?.blocks.get(leaf.blockId);
-    const occurrence = source && authored?.kind === 'action' ? readDeploymentBackupOccurrenceV1(source.definition, authored) : null;
     const ref = { sourceKey: leaf.sourceKey, blockId: leaf.blockId };
+    if (input.repository) {
+      const step = authored?.kind === 'action' && projectRepositoryActionStep(authored, leaf, input.repository);
+      return step ? [{ ref, step }] : [];
+    }
+    const occurrence = source && authored?.kind === 'action' ? readDeploymentBackupOccurrenceV1(source.definition, authored) : null;
     if (authored?.kind === 'action') {
       if (input.workflowRef !== undefined && leaf.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
         && authored.input.trigger?.kind === 'result') {
@@ -267,7 +336,29 @@ ReadonlyArray<Readonly<{ ref: Readonly<{ sourceKey: string; blockId: string }>; 
     // standing mutation consent to carry through its per-snapshot item binding.
     if (leaf.actionId === DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 && authored?.kind === 'action'
       && authored.input.snapshotId?.kind === 'item') return [];
-    if (!input.deployment || leaf.actionId !== 'deployments.deploy') return [{ ref, step: { actionId: leaf.actionId, input: leaf.actionInput } }];
+    if (!input.deployment || leaf.actionId !== 'deployments.deploy') {
+      const actionId = leaf.actionId;
+      const actionInput = leaf.actionInput;
+      // Use the accepted loop-item binder for fixed trigger choices. Values
+      // produced during the Run keep their existing unresolved scope.
+      const registered = ActionIdSchema.safeParse(actionId);
+      if (input.inputs && leaf.sourceKey === '$root' && authored?.kind === 'action'
+        && registered.success && getActionSpec(registered.data).sideEffectClass === 'read'
+        && hasUnresolvedWorkflowValueV1(actionInput)) {
+        const itemFields = Object.fromEntries(Object.entries(authored.input).filter(([field, binding]) =>
+          hasUnresolvedWorkflowValueV1(actionInput[field])
+          && listWorkflowActionFieldReferencesV1(binding).some(reference => reference.kind === 'item')));
+        if (Object.keys(itemFields).length > 0) {
+          const operands = bindWorkflowLeafInputsV1(input.definition, { id: leaf.blockId, input: itemFields },
+            { inputs: input.inputs }, 'definition', leaf.actionContract?.inputSchema)
+            .map(fields => ({ ...actionInput, ...fields }));
+          if (operands.every(value => !hasUnresolvedWorkflowValueV1(value))) {
+            return operands.map(value => ({ ref, step: { actionId, input: value } }));
+          }
+        }
+      }
+      return [{ ref, step: { actionId, input: actionInput } }];
+    }
     const { sha: _sha, requestKey: _requestKey, ...fixed } = leaf.actionInput;
     return [{ ref, step: WorkflowApprovedOperationStepV1Schema.parse({ actionId: leaf.actionId,
       input: fixed, binding: { kind: 'deployment_sha' } }) }];

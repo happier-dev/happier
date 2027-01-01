@@ -37,10 +37,10 @@ import { SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/me
 import { buildEmbedParentGrantV1, EmbedSessionKeyV1Schema, projectEmbedCredentialV1 } from '@happier-dev/protocol/embed';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveChildApiTokenSecretV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { verifyApiTokenChildStatementV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
-import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { createApiTokenEmbedSessionRecipientV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createSessionEmbedRecipientContextV1, SESSION_DETAIL_EMBED_RECIPIENT_HEADER } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { createSessionContentEncryption } from './live/openSessionDataKey.js';
@@ -222,7 +222,7 @@ describe('SDK embed helpers', () => {
     const token = formatAccountApiTokenCredentialV1({ bearer: TOKEN,
       serverIdentityId: context.serverIdentityId, accountId: context.accountId, contentPublicKey: context.contentPublicKey,
       wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
-      permissionPublicKey: encodeBase64(new Uint8Array(32).fill(5), 'base64url') });
+      permissionKeyHash: encodeBase64(new Uint8Array(32).fill(5), 'base64url') });
     const { publicKey: recipientPublicKey } = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
     const kem = await loadXWingDraft11();
     const dataKey = new Uint8Array(32).fill(29);
@@ -446,18 +446,19 @@ describe('SDK embed helpers', () => {
     const key = (fill: number) => new Uint8Array(32).fill(fill);
     const signing = connect({ endpoint: 'https://happier.example', token: formatAccountApiTokenCredentialV1({ bearer: TOKEN,
       wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), serverIdentityId: 'srv_embed', accountId: self.accountId,
-      contentPublicKey: encodeBase64(key(6), 'base64'), permissionPublicKey: encodeBase64(key(5), 'base64url') }) });
+      contentPublicKey: encodeBase64(key(6), 'base64'), permissionKeyHash: encodeBase64(key(5), 'base64url') }) });
     try {
       const issued = await signing.embed.createCredential({ embedPublicKey: encodeBase64(frame.publicKey, 'base64url'), expiresInSeconds: 900 });
       const { proof, ...rest } = projectEmbedCredentialV1(issued);
       expect(rest).toEqual({ token: issued.token, expiresAt: issued.expiresAt });
-      expect(proof!.permissionPublicKey).toBe(encodeBase64(key(5), 'base64url'));
+      expect(proof!.permissionKeyHash).toBe(encodeBase64(key(5), 'base64url'));
       const secret = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(proof!.secret, 'base64'), purpose: 'session', recipient: frame, kem: await loadXWingDraft11() })!;
       const minted = JSON.parse(String(mint.mock.calls[0]![0].body)) as { grant: unknown; expiresAt: string };
       const stated = verifyApiTokenChildStatementV1({ statement: proof!.statement, tokenId: issued.tokenId, parent: { homeId: 'srv_embed',
-        accountId: self.accountId, tokenId: TOKEN_ID, proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url') } });
+        accountId: self.accountId, tokenId: TOKEN_ID }, makerSecret: wrappingSecret });
       expect(stated).toEqual({ v: 1, homeId: 'srv_embed', accountId: self.accountId, parentTokenId: TOKEN_ID, tokenId: issued.tokenId,
-        proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(secret).publicKey, 'base64url'), grant: minted.grant, expiresAt: minted.expiresAt });
+        grant: minted.grant, expiresAt: minted.expiresAt });
+      expect(secret).toEqual(deriveChildApiTokenSecretV1(wrappingSecret, issued.tokenId));
     } finally { frame.secretKey.fill(0); await signing.close(); }
   });
 
@@ -512,10 +513,10 @@ describe('SDK embed helpers', () => {
     const wrappingSecret = new Uint8Array(32).fill(7);
     const context = { serverIdentityId: 'srv_embed', accountId: self.accountId, tokenId: TOKEN_ID,
       contentPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(accountSeed), 'base64') };
-    const permissionPublicKey = encodeBase64(new Uint8Array(32).fill(5), 'base64url');
+    const permissionKeyHash = encodeBase64(new Uint8Array(32).fill(5), 'base64url');
     const token = formatAccountApiTokenCredentialV1({ bearer: TOKEN,
       serverIdentityId: context.serverIdentityId, accountId: context.accountId, contentPublicKey: context.contentPublicKey,
-      wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), permissionPublicKey });
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), permissionKeyHash });
     const { publicKey: recipientPublicKey } = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
     const encryptionAccess = { v: 3, serverIdentityId: context.serverIdentityId, contentPublicKey: context.contentPublicKey,
       embedSessionRecipientPublicKey: encodeBase64(recipientPublicKey, 'base64url') };
@@ -580,11 +581,10 @@ describe('SDK embed helpers', () => {
         issuedTokenIds.push(issued.tokenId);
         const bridge = projectEmbedCredentialV1(issued);
         expect(Object.keys(bridge).sort()).toEqual(['expiresAt', 'proof', 'sessionKey', 'token']);
-        expect(bridge.proof?.permissionPublicKey).toBe(permissionPublicKey);
+        expect(bridge.proof?.permissionKeyHash).toBe(permissionKeyHash);
         const stated = verifyApiTokenChildStatementV1({
           statement: bridge.proof!.statement, tokenId: issued.tokenId,
-          parent: { homeId: context.serverIdentityId, accountId: context.accountId, tokenId: TOKEN_ID,
-            proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url') },
+          parent: { homeId: context.serverIdentityId, accountId: context.accountId, tokenId: TOKEN_ID }, makerSecret: wrappingSecret,
         });
         expect(stated?.grant).toMatchObject({
           targets: { sessions: [plainSession.id], machines: [] }, create: null, permissionModes: ['default'],

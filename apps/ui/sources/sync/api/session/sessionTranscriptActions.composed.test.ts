@@ -13,6 +13,7 @@ const homes = createHomeGovernanceHarness();
 const httpBoundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.request) };
 installHomeGovernanceBoundaries(httpBoundary);
 installDisconnectedServerSocketBoundary();
+const { readAppFeatureDiscoveries, readAppFeatureUpdate, mergeAppFeatureDiscoveries } = await import('@/components/reviews/tryIt/appMap/appFeatureDiscoveries');
 const { readOwnSessionCaptureRequestsForAuthority, readSessionTranscriptForAction } = await import('./sessionTranscriptActions');
 const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
 const { readSessionSnapshotForAuthority } = await import('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority');
@@ -77,6 +78,59 @@ async function fixture(options: Readonly<{ sidechainId?: string; rowCount?: numb
         hold: (promise: Promise<void>) => { held = promise; }, entered: entered.promise };
 }
 
+it('reopens the discoveries committed before a tester stopped and refuses a second person without Session access', async () => {
+    const serverId = await homes.addHome({ name: 'Owner', serverUrl: 'https://owner.test', accountId: 'owner', currentAccount: true });
+    const sessionId = 'tester-session';
+    const ownerScope = { serverId, accountId: 'owner' };
+    const session = createSessionFixture({ id: sessionId, encryptionMode: 'plain', access: createSessionAccessFixture('view') });
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
+
+    const reports = [
+        { page: { name: 'sale', title: 'Sale', way: ['Find sale'], tests: [] }, evidence: { requestId: 'find', targetId: 'main' } },
+        { page: { name: 'sale', title: 'Corrected sale', way: ['Find open sale'], tests: [] }, evidence: { requestId: 'open', targetId: 'main' } },
+        { page: { name: 'checkout', title: 'Checkout', notReached: 'Manager role required', way: [], tests: [] } },
+    ];
+    const events = reports.map((appFeature, index) => ({ type: 'worker-report', summary: appFeature.page.title, appFeature,
+        by: { kind: 'session', id: sessionId }, eventId: `update-${index + 1}` }));
+    const rows = events.map((data, index) => SessionMessageV1Schema.parse({
+        id: `update-${index + 1}`, seq: index + 1, localId: null, sidechainId: null, messageRole: 'agent', createdAt: index + 1,
+        content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: `update-${index + 1}`, data } } },
+    }));
+    let committed = 1;
+    homes.answer(serverId, `/v1/sessions/${sessionId}/messages`, { select: (_input, request) => {
+        const after = Number(new URL(request.url).searchParams.get('afterSeq'));
+        const page = rows.slice(after, committed).slice(0, 1);
+        const next = page[0]?.seq;
+        const hasMore = next !== undefined && next < committed;
+        return { body: { messages: page, hasMore, nextBeforeSeq: null, nextAfterSeq: hasMore ? next : null } };
+    } });
+
+    const first = await readAppFeatureDiscoveries(ownerScope, { sessionId });
+    expect(first).toEqual({ ok: true, items: [{ seq: 1, discovery: reports[0] }] });
+    if (!first.ok) throw new Error(first.errorCode);
+    committed++;
+    const live = readAppFeatureUpdate(events[1], 2);
+    expect(live).toEqual({ seq: 2, discovery: reports[1] });
+    if (!live) throw new Error('Expected the committed live update');
+    const beforeStop = mergeAppFeatureDiscoveries(first.items, [live]);
+    expect(beforeStop).toEqual([live]);
+    committed++;
+
+    // Nothing publishes a summary after the tester stops. Reopening repeats the committed transcript read.
+    const reopened = await readAppFeatureDiscoveries(ownerScope, { sessionId });
+    expect(reopened).toEqual({ ok: true, items: [live, { seq: 3, discovery: reports[2] }] });
+    expect(await readAppFeatureDiscoveries(ownerScope, { sessionId, afterSeq: 2 }))
+        .toEqual({ ok: true, items: [{ seq: 3, discovery: reports[2] }] });
+    await homes.switchAccount(serverId, 'guest', { currentAccount: true });
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { status: 403, body: { error: 'forbidden' } });
+    const guestStart = homes.requests.length;
+    expect(await readAppFeatureDiscoveries({ serverId, accountId: 'guest' }, { sessionId }))
+        .toMatchObject({ ok: false, errorCode: 'forbidden' });
+    const guestRequests = homes.requests.slice(guestStart);
+    expect(guestRequests.some(request => request.serverId === serverId && request.path === `/v2/sessions/${sessionId}`)).toBe(true);
+    expect(guestRequests.some(request => request.path.includes('/messages'))).toBe(false);
+});
+
 it('reads one old committed message through the exact Home semantic reader without acquiring unrelated bodies', async () => {
     const state = await fixture();
     const input = { context: { surface: 'ui' as const }, sessionId: state.session.id, messageId: state.source.id,
@@ -124,19 +178,29 @@ it.each([
         });
     });
     homes.answer(serverId, `/v1/sessions/${sessionId}/messages`, {
-        body: { messages, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null },
+        select: (_input, request) => {
+            const id = new URL(request.url).searchParams.get('messageId');
+            return { body: { messages: id === null ? messages : messages.filter(row => row.id === id),
+                hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+        },
     });
 
-    const result = await runWithServerRequestAuthorityForServerAccountScope({
+    const readCapture = (messageIds?: readonly string[]) => runWithServerRequestAuthorityForServerAccountScope({
         scope: { serverId, accountId: requesterAccountId },
         activeRequest: async () => { throw new Error('Capture requires the source Home authority'); },
     }, async authority => {
         const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false,
             includeMetadataTupleMutationSnapshot: false, claimUnopenedStepSession: false });
-        return await readOwnSessionCaptureRequestsForAuthority({ authority, session, requesterAccountId, assertCurrent: () => {} });
+        return await readOwnSessionCaptureRequestsForAuthority({ authority, session, requesterAccountId, messageIds, assertCurrent: () => {} });
     });
-    expect(result).toEqual({ kind: 'session_sources', items: [{ id: 'request:guest', kind: 'request', title: 'Request',
-        requestText: 'Request by guest', outcome: 'submitted', order: 1, dependsOnIds: [], ...(actor ? { actor } : {}) }] });
+    const ownRequest = { kind: 'session_sources', items: [{ id: 'request:guest', kind: 'request', title: 'Request',
+        requestText: 'Request by guest', outcome: 'submitted', order: 1, dependsOnIds: [], ...(actor ? { actor } : {}) }] };
+    expect(await readCapture()).toEqual(ownRequest);
+    expect(await readCapture([requesterAccountId])).toEqual(ownRequest);
+    expect(await readCapture([ownerAccountId])).toMatchObject({ ok: false, errorCode: 'session_transcript_content_unavailable' });
+    expect(homes.requests.map(request => new URL(request.path, request.serverUrl))
+        .filter(url => url.pathname.endsWith('/messages')).map(url => url.searchParams.get('messageId')))
+        .toEqual([null, requesterAccountId, ownerAccountId]);
 });
 
 it('retains ordinary transcript pagination when no exact message is requested', async () => {

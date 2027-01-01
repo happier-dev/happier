@@ -1,6 +1,8 @@
 import type { HappierStorageCategoryIdV1, StorageItemV1, StorageReasonV1 } from '@happier-dev/protocol/storage/storageV1';
 import { StorageEvidenceCodeV1Schema, StorageEvidenceV1Schema } from '@happier-dev/protocol/storage/storageV1';
 
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import { joinList } from '@/utils/text/joinList';
 import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { t } from '@/text';
@@ -50,7 +52,21 @@ export function storageEvidenceLabel(code: string): string {
     return t('machineStorage.evidence.unknown');
 }
 
+export function storageWorktreeActivityLabel(reason: StorageReasonV1): string | undefined {
+    const agentIds = reason.runningAgentIds;
+    if (!agentIds?.length) return undefined;
+    const agents = joinList(agentIds.map(agentId => resolveAgentCatalogTitle(agentId)));
+    return t('machineStorage.worktrees.workingAgents', { agents, count: agentIds.length });
+}
+
 export function storageReasonLabel(reason: StorageReasonV1): string {
+    const number = reason.detail?.number;
+    if ((reason.code === 'open_pr' || reason.code === 'merged_clean') && typeof number === 'number' && number > 0) {
+        return t(`machineStorage.reasonsNumbered.${reason.code}`, { number });
+    }
+    if (reason.code === 'in_use') {
+        return storageWorktreeActivityLabel(reason) ?? t('machineStorage.reasons.in_use');
+    }
     if (reason.code === 'merged_clean' && reason.detail?.mergedByPatchId === true) {
         return t('sessionGitBranches.mergedByPatchId');
     }
@@ -75,6 +91,10 @@ export function storageReasonLabel(reason: StorageReasonV1): string {
             && (categoryId === 'sessionFolders' || categoryId === 'modelPacks' || categoryId === 'recordings')) {
             return t('machineStorage.ownerLimitations.wholeItem', { category: storageCategoryTitle(categoryId) });
         }
+    }
+    const count = reason.detail?.count;
+    if ((reason.code === 'changed_files' || reason.code === 'unpushed_commits') && typeof count === 'number' && count > 0) {
+        return t(`machineStorage.reasonsCounted.${reason.code}`, { count });
     }
     return t(`machineStorage.reasons.${reason.code}`);
 }

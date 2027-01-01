@@ -186,6 +186,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
       input.context,
     ),
     activeInput: input.context.session.services.activeInput,
+    readNativeUsageLimitWaiting: input.context.session.services.readNativeUsageLimitWaiting,
     readNativeCommands: createTerminalCatalogReader(input),
     directory: input.request.cwd,
     happierSessionId: input.request.sessionId,

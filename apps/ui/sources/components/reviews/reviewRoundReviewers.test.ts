@@ -2,6 +2,8 @@ import { expect, it } from 'vitest';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createReviewRecordPortV1, projectReviewRoundReviewerOutcomeV1, ReviewArtifactBodyV1Schema, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { projectReviewRunReasonV1, ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
+import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import settledRound from '@/dev/testkit/fixtures/settledReviewRound.json';
 import historicalRound from '@/dev/testkit/fixtures/historicalReviewRound.json';
 import twoStepRound from '@/dev/testkit/fixtures/twoStepPartialReviewRound.json';
@@ -48,6 +50,19 @@ it('shows the Codex HTTP status on both the Run and the settled Review', async (
   expect(reviewer?.reason).toBe(summary);
 });
 
+it('says how a tester’s checks ended when it could check nothing, and only an unread result couldn’t be read', async () => {
+  const { t } = await import('@/text');
+  const round = ReviewArtifactBodyV1Schema.parse(historicalRound).rounds[0]!;
+  const reviewerId = round.reviewerIds[0]!;
+  const reasonOf = (tryIt?: ReviewTryItReportV1) => projectReviewRoundReviewers({ ...round, reviewerOutcomes: [
+    { reviewerId, outcome: 'failed', reason: { run: 'completed', reviewOutcome: 'failed' }, ...(tryIt ? { tryIt } : {}) }] }, undefined)[0]?.reason;
+  const report = buildReviewTryItReportFixture({ story: 'blocked', recording: 'unavailable' });
+  const blocked = { ...report, steps: report.steps.filter(step => step.scenarioId === 'share') };
+  expect(reasonOf(blocked)).toBe(t('reviewWalkthrough.detail.appCheckFact', { results: [t('reviewWalkthrough.detail.tryIt.groupBlocked', { count: 1 })] }));
+  expect(reasonOf({ ...report, steps: [] })).toBe(t('reviewWalkthrough.detail.reasonNoResult'));
+  expect(reasonOf()).toBe(t('reviewWalkthrough.detail.reasonNoResult'));
+});
+
 it('uses the typed Provider key refusal when the Run also carries a generic HTTP status', () => {
   expect(reviewRoundReviewerReasonWords({ run: 'failed', errorCode: 'provider_endpoint_unauthorized',
     error: 'Authentication failed', runtimeIssue: { source: 'agent_session_error', code: 'codex_app_server_turn_failed',
@@ -60,6 +75,78 @@ it('shows the settled reviewer owner refusal rather than a generic launch failur
     error: 'Enable this reviewer on the selected Machine before starting a new round.', requestId: 'settled-refusal',
     details: { reason: 'engine_disabled' }, failureCause: { phase: 'review.start', errorClass: 'HttpStatusError',
       errorCode: 'review_engine_not_available', httpStatus: 409 } })).toBe('Enable this reviewer on the selected Machine before starting a new round.');
+});
+
+it.each([['SOCKET_RPC_ABORTED', 'Socket RPC was aborted by the caller'], ['ECONNRESET', 'read ECONNRESET'], ['action_failed', 'Cannot read properties of undefined']])(
+  'keeps the text beside %s, a code without a cause of its own, for Details', async (errorCode, error) => {
+    const { t } = await import('@/text');
+    const reason = { run: 'failed', errorCode, error } as const;
+    expect(reviewRoundReviewerReasonWords(reason)).toBe(t('runs.runDetails.failedWithoutCause'));
+    expect(reviewRoundReviewerReasonWords({ ...reason, run: 'launch_failed' })).toBe(t('reviewWalkthrough.detail.reasonLaunchFailed'));
+    const round = { ...ReviewArtifactBodyV1Schema.parse(historicalRound).rounds[0]!, state: 'failed' as const };
+    const [reviewer] = projectReviewRoundReviewers({ ...round, reviewerOutcomes: [{ reviewerId: round.reviewerIds[0]!, outcome: 'failed', reason }] }, undefined);
+    expect(reviewer?.failure).toMatchObject({ errorCode, error });
+  });
+
+// Recorded from a reviewer whose program printed this and exited with 1 before it was ready (Review c409200d, round 2).
+const programOutput = 'Error: spawn EACCES at ChildProcess._handle.onexit (node:internal/child_process:285:19)';
+const brokenStart = (error: string, issue: object = {}) => ({ status: 'failed', error: { code: 'claude_sdk_stream_error', message: error,
+  runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 5, code: 'stream_error', source: 'stream_error',
+    sanitizedPreview: 'Provider stream failed', failureCause: { code: 'agent_startup_transport_failed', phase: 'client_start',
+      failureReason: 'unclassified_provider_error', providerErrorCode: 1, providerErrorMessage: error }, ...issue } } });
+const settledReviewer = (run: ReturnType<typeof brokenStart>) => {
+  const round = { ...ReviewArtifactBodyV1Schema.parse(historicalRound).rounds[0]!, state: 'failed' as const };
+  const reviewerId = round.reviewerIds[0]!;
+  const receipt = ReviewReviewerOutcomeV1Schema.parse({ key: reviewerId, outcome: 'failed',
+    ...projectReviewRunReasonV1(ExecutionRunPublicStateSchema.parse({ runId: 'run', callId: 'call', sidechainId: 'side', intent: 'review',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1, finishedAtMs: 5, ...run }), 'failed') });
+  return projectReviewRoundReviewers({ ...round, reviewerOutcomes: [projectReviewRoundReviewerOutcomeV1(reviewerId, round,
+    { outcome: 'failed', reviewerOutcomes: [receipt] })] }, undefined)[0]!;
+};
+
+it('shows the native folder refusal on the settled Review', async () => {
+  const { t } = await import('@/text');
+  const error = {
+    ...brokenStart('Provider stream failed').error,
+    failureCause: { phase: 'project.launch', errorClass: 'Error' as const, errorCode: 'access_denied',
+      nativeErrorReason: 'outside_root', httpStatus: null },
+  };
+  const reviewer = settledReviewer({ status: 'failed', error });
+  expect(reviewer.reason).toBe(t('session.startFailure.cause.workspace_access_denied'));
+  expect(reviewer.failure?.failureCause).toMatchObject(error.failureCause);
+});
+
+it('says that a reviewer whose program broke at its start stopped, and keeps all the program printed for Details', async () => {
+  const { t } = await import('@/text');
+  const reviewer = settledReviewer(brokenStart(programOutput));
+  expect(reviewer.reason).toBe(t('errors.agentStoppedWithError'));
+  expect(reviewer.failure?.error).toBe(programOutput);
+});
+
+it.each([
+  ['a sign-in', 'errors.authenticationFailed', { source: 'auth_error', code: 'claude_authentication_failed',
+    failureCause: { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: 'authentication_failed' } }],
+  ['a usage limit', 'session.usageLimitRecovery.banner.title', { source: 'usage_limit', code: 'usage_limit_reached' }],
+  ['a refused model', 'session.startFailure.modelUnavailable', { source: 'agent_status_error', code: 'provider_model_not_found' }],
+] as const)('keeps %s as the sentence of a reviewer that could not start', async (_cause, words, issue) => {
+  const { t } = await import('@/text');
+  expect(settledReviewer(brokenStart('Raw text of the program', issue)).reason).toBe(t(words));
+});
+
+it('keeps what the Agent itself said when it stopped during its turn', () => {
+  const said = 'This model is not part of your plan. Choose another one.';
+  expect(settledReviewer(brokenStart(said, { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
+    providerErrorMessage: said } })).reason).toBe(said);
+});
+
+it.each([
+  ['execution_run_child_default_unavailable', 'defaultModelUnavailable'], ['review_work_unavailable', 'savedReviewUnavailable'],
+  ['review_import_unsupported', 'reviewImportUnsupported'], ['review_import_invalid', 'reviewImportInvalid'],
+] as const)('says %s in words of the App, not the English sentence the computer recorded', async (errorCode, key) => {
+  const { t } = await import('@/text');
+  const words = t(`runs.runDetails.${key}`);
+  expect(words).not.toBe(`runs.runDetails.${key}`);
+  expect(reviewRoundReviewerReasonWords({ run: 'failed', errorCode, error: 'Recorded on the computer.' })).toBe(words);
 });
 
 it('shows why a reviewer could not recover its Session after startup was interrupted', async () => {

@@ -36,7 +36,6 @@ libc = "0.2"
 flate2 = "1.1"
 tauri = { version = "2.12.1", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-log = "2"
-# The native roots also reach the updater, which shares this reqwest.
 tauri-plugin-http = { version = "=2.5.2", features = ["gzip", "brotli", "rustls-tls-native-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-native-certs = "0.8"
@@ -66,7 +65,7 @@ tokio-tungstenite = { version = "=0.28.0", default-features = false, features = 
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = { version = "=2.4.0", features = ["deep-link"] }
 tauri-plugin-deep-link = "=2.4.9"
-tauri-plugin-updater = "2.9"
+tauri-plugin-updater = "2.14.1"
 tauri-plugin-global-shortcut = "=2.4.1"
 
 [target."cfg(target_os = \"macos\")".dependencies]

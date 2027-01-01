@@ -1,13 +1,16 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createHash } from 'node:crypto';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders, readCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
-import { AccountProfileResponseSchema, AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
+import { AccountSelfProfileV1Schema, AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
 import type { AccountSelfProfileV1 } from '@happier-dev/protocol/account/profile';
 import type { AccountProfileResponse } from '@happier-dev/protocol';
 import { CLIENT_UPGRADE_REQUIRED_HTTP_STATUS } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from './client/httpStatusError';
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
+
+const accountProfileAnswer = answerReader(AccountProfileResponseSchema);
 
 const ACCOUNT_PROFILE_CONNECTED_ACCOUNTS_ACCEPT_V1 = 'application/json;happier-account-profile-projection=connected-accounts-v1';
 
@@ -98,7 +101,7 @@ export async function fetchAccountProfile(opts: AccountProfileReadOptions & { pr
         }
         const parsed = isSelfProjection
             ? AccountSelfProfileV1Schema.parse(response.data)
-            : AccountProfileResponseSchema.parse(response.data);
+            : accountProfileAnswer.parse(response.data);
         if (cacheKey) {
             const etag = readEtagHeader(response.headers);
             if (etag) {

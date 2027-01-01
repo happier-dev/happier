@@ -6,7 +6,6 @@ import { expect, it, vi } from 'vitest';
 import { DesignWorkV1Schema, editDesignWorkLayers } from '../../artifacts/designWorkV1.js';
 import { createDesignPackageAssetV1 } from '../../artifacts/designPackageV1.js';
 import { createFillTemplate, FILL_TEMPLATE_HERO } from '../../testkit/fillTemplate.js';
-import { blockSandboxedFormSubmission } from '../../testkit/sandboxedFormSubmission.js';
 import { DesignCanvasEditor } from './DesignCanvasEditor.js';
 import { createDesignFillDraft } from './DesignFill.js';
 
@@ -67,7 +66,6 @@ it.each(['studio', 'touch'] as const)('declares and renames a selected layer par
     const host = document.createElement('div');
     document.body.append(host);
     const root = createRoot(host);
-    const sandbox = blockSandboxedFormSubmission();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     let latest = original;
     function Editor() {
@@ -112,7 +110,6 @@ it.each(['studio', 'touch'] as const)('declares and renames a selected layer par
         ]));
         expect(latest.parameters!.some(parameter => parameter.key === 'brandName')).toBe(false);
     } finally {
-        sandbox.dispose();
         await act(async () => root.unmount());
         host.remove();
         vi.unstubAllGlobals();
@@ -131,7 +128,6 @@ it.each(['studio', 'touch'] as const)('preserves multiline defaults through labe
     const host = document.createElement('div');
     document.body.append(host);
     const root = createRoot(host);
-    const sandbox = blockSandboxedFormSubmission();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     let latest = original;
     function Editor() {
@@ -178,7 +174,6 @@ it.each(['studio', 'touch'] as const)('preserves multiline defaults through labe
         ]));
         expect(latest.parameters!.some(parameter => parameter.key === 'brandName')).toBe(false);
     } finally {
-        sandbox.dispose();
         await act(async () => root.unmount());
         host.remove();
         vi.unstubAllGlobals();

@@ -11,6 +11,7 @@ import { Text } from '@/components/ui/text/Text';
 import { workTextStyle } from '@/components/work/workTextStyle';
 import type { QuestionAnswerFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import type { RememberQuestionAnswer } from './botQuestionMemory';
 
 /** `waiting`: the Home keeps the answer for the computer. The question itself says so, so no outcome repeats it. */
 export type GroupedQuestionResult = 'sent' | 'waiting' | 'replaced' | 'unconfirmed' | QuestionAnswerFailure;
@@ -22,11 +23,10 @@ type ReadyQuestion = Readonly<{
     sendLabel?: string;
     label: string;
     send: () => Promise<GroupedQuestionResult>;
+    remember?: RememberQuestionAnswer;
     sendDetached?: () => Promise<GroupedQuestionResult>;
     watchWithdrawal?: (withdraw: () => void) => () => void;
     replyFromComposer?: (text: string) => Promise<GroupedQuestionResult>;
-    /** Moves on from its Session as one answer would; the set calls it once, after its whole Send settled. */
-    moveOn?: () => void;
 }>;
 
 /** A question as the group holds it: who asked it travels beside the question, never inside its words. */
@@ -61,7 +61,6 @@ function createReadyQuestionGroup() {
     const listeners = new Set<() => void>();
     const waiting = new Set<object>();
     let state: QuestionGroupState = { ready: [], total: 0, waiting: 0, sendingCount: 0, results: [] };
-    // A newly settled answer can move on once all registered questions are settled.
     const settledIds = new Set<string>();
     function removeDetached(id: string) {
         const unsubscribe = detached.get(id);
@@ -71,16 +70,13 @@ function createReadyQuestionGroup() {
         unsubscribe();
         return true;
     }
-    function settle(ids: readonly string[], moveOn: (() => void) | undefined) {
-        const previousSize = settledIds.size;
+    function settle(ids: readonly string[]) {
         let removed = false;
         for (const id of ids) {
             settledIds.add(id);
             if (removeDetached(id)) removed = true;
         }
         if (removed) publishQuestions();
-        if (settledIds.size === previousSize || [...questions.values()].some(({ question }) => !settledIds.has(question.id))) return;
-        moveOn?.();
     }
     function publish(next: Partial<QuestionGroupState>) {
         state = { ...state, ...next };
@@ -133,10 +129,8 @@ function createReadyQuestionGroup() {
                 }
                 return outcome;
             }));
-            // Its answers held their move while the rest were in flight. A question left to answer or an answer
-            // to fix keeps the person here.
             const answered = sendingNow.filter((_, index) => results[index]?.result === 'sent' || results[index]?.result === 'waiting');
-            settle(answered.map(({ id }) => id), answered[0]?.moveOn);
+            settle(answered.map(({ id }) => id));
             publishQuestions();
             return results;
         } finally {
@@ -180,7 +174,7 @@ function createReadyQuestionGroup() {
                 if (questions.get(id) !== entry) return;
                 if (watchWithdrawal && sendDetached && !settledIds.has(id)) {
                     // Retain only the occurrence and its draft sender after the editor leaves.
-                    questions.set(id, { question: { id, label: question.label, asker: question.asker, send: sendDetached, moveOn: question.moveOn }, ready });
+                    questions.set(id, { question: { id, label: question.label, asker: question.asker, send: sendDetached }, ready });
                     const unsubscribe = watchWithdrawal(() => {
                         questions.delete(id);
                         detached.get(id)?.();
@@ -231,6 +225,11 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     ref.current = question;
     const { id, label, dismissAction, sendLabel } = question;
     const hasComposerReply = question.replyFromComposer !== undefined;
+    const remember = question.remember;
+    const rememberKind = remember?.destination.kind;
+    const rememberRef = remember?.destination.kind === 'attached' ? remember.destination.ref : null;
+    const rememberArtifactId = rememberRef?.artifactId;
+    const rememberHome = rememberRef?.serverId;
     React.useLayoutEffect(() => {
         if (!group) return;
         return group.register({ id, label, asker, dismissAction, sendLabel,
@@ -239,13 +238,22 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
                 ? ref.current.sendDetached?.() ?? Promise.resolve('replaced')
                 : Promise.resolve('replaced'),
             send: () => ref.current.id === id ? ref.current.send() : Promise.resolve('replaced'),
+            ...(rememberKind && (rememberKind === 'new' || rememberArtifactId) ? {
+                remember: {
+                    destination: rememberKind === 'attached' && rememberArtifactId
+                        ? { kind: 'attached', ref: { kind: 'doc', artifactId: rememberArtifactId, serverId: rememberHome } }
+                        : { kind: 'new' },
+                    send: (decision, onSettled) => ref.current.id === id
+                        ? ref.current.remember?.send(decision, onSettled) ?? Promise.resolve('replaced')
+                        : Promise.resolve('replaced'),
+                },
+            } : {}),
             ...(hasComposerReply ? {
                 replyFromComposer: (text: string) => ref.current.id === id
                     ? ref.current.replyFromComposer?.(text) ?? Promise.resolve('replaced')
                     : Promise.resolve('replaced'),
-            } : {}),
-            moveOn: () => ref.current.moveOn?.() }, ready);
-    }, [asker, group, id, label, ready, dismissAction, sendLabel, hasComposerReply, question.watchWithdrawal]);
+            } : {}) }, ready);
+    }, [asker, group, id, label, ready, dismissAction, sendLabel, hasComposerReply, rememberKind, rememberArtifactId, rememberHome, question.watchWithdrawal]);
     return null;
 }
 

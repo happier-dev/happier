@@ -1,4 +1,3 @@
-import { FILE_PREVIEW_MAX_BYTES } from './imagePreviewCache';
 import * as React from 'react';
 import type { ComposerContentHandleV1} from '@happier-dev/protocol/runtime/input/composerContentV1';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
@@ -14,9 +13,10 @@ import {
     createSessionAttachmentPreviewSource,
     type SessionFilePreviewSource,
 } from '@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource';
-import { ImagePreviewCache, resolveImagePreviewCacheKey, type ImagePreviewCacheProgress, type ImagePreviewCacheValue } from './imagePreviewCache';
+import { FILE_PREVIEW_MAX_BYTES, imagePreviewCache, resolveAttachmentPreviewCacheScopeId, resolveImagePreviewCacheKey, type ImagePreviewCacheProgress, type ImagePreviewCacheValue } from './imagePreviewCache';
 import { buildWorkspacePreviewIdentity } from './buildWorkspacePreviewIdentity';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 
 /** `text`: a small preview made of text (first lines, a page standing still). It is held like any other preview. */
@@ -40,7 +40,7 @@ export type ResourceFilePreviewSource = Readonly<{
 export type FilePreviewSource =
     | Readonly<{ kind: 'workspace'; scope: WorkspaceScopeBase; filePath: string }>
     | Readonly<{ kind: 'session'; sessionId: string; serverId?: string | null; filePath: string }>
-    | Readonly<{ kind: 'attachment'; handle: SessionAttachmentHandleV1; fileName: string; lifetime?: ServerAccountScopeLifetime }>
+    | Readonly<{ kind: 'attachment'; handle: SessionAttachmentHandleV1; fileName: string; serverId?: string | null; lifetime?: ServerAccountScopeLifetime }>
     | Readonly<{ kind: 'composerStage'; handle: ComposerContentHandleV1 }>
     | Readonly<{ kind: 'bytes'; bytes: Uint8Array; name: string }>
     | ResourceFilePreviewSource
@@ -69,16 +69,6 @@ export type FilePreviewSourceState =
     | Readonly<{ status: 'loading'; uri: null; error: null; progress?: FilePreviewProgress }>
     | Readonly<{ status: 'loaded'; uri: string; error: null; byteLength?: number; mimeType?: string; text?: string; bytes?: Uint8Array }>
     | Readonly<{ status: 'error'; uri: null; error: string; errorCode: string | null }>;
-
-/** The bytes are the resource; the count only ends very long lists of very small pictures. */
-const PREVIEW_CACHE_LIMITS = { maxEntries: 256, maxTotalBytes: 96 * 1024 * 1024 } as const;
-const imagePreviewCache = new ImagePreviewCache({ ...PREVIEW_CACHE_LIMITS, now: () => Date.now() });
-// Process-global: the test setup empties it before each test, like other module state.
-(globalThis as unknown as { [key: symbol]: Map<string, () => void> | undefined })[Symbol.for('happier.vitest.testResets')]
-    ?.set('filePreviewCache', () => {
-        imagePreviewCache.setLimits({ maxEntries: 0, maxTotalBytes: 0 });
-        imagePreviewCache.setLimits(PREVIEW_CACHE_LIMITS);
-    });
 
 /** Progress re-renders only when what it shows moves: a tenth of a megabyte or half a percent of the bar. */
 function sameShownProgress(previous: FilePreviewProgress, next: FilePreviewProgress): boolean {
@@ -125,6 +115,9 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     const boundLifetime = source.kind === 'resource' || source.kind === 'attachment' ? source.lifetime : undefined;
     const accountLifetime = useActiveServerAccountScopeLifetime(enabled && !boundLifetime && kind !== 'uri');
     const lifetime = boundLifetime ?? accountLifetime;
+    const attachmentLifetime = enabled && source.kind === 'attachment'
+        ? source.lifetime ?? (selectActiveServerAccountScopeForServer(accountLifetime?.scope ?? null, source.serverId ?? null) ? accountLifetime : null)
+        : null;
     const filePath = source.kind === 'workspace' || source.kind === 'session' ? source.filePath
         : source.kind === 'attachment' ? source.fileName
         : source.kind === 'composerStage' ? source.handle.name
@@ -135,8 +128,8 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     const maxBytes = input.maxBytes !== undefined ? input.maxBytes : viewer.kind === 'video' ? null : FILE_PREVIEW_MAX_BYTES;
     const normalizedMaxBytes = maxBytes === null ? null : typeof maxBytes === 'number' && Number.isFinite(maxBytes) ? Math.max(0, maxBytes) : 0;
     const retryCount = input.retryCount ?? 0;
-    const cacheScopeId = !enabled ? '' : input.cacheScopeId?.trim() || (attachment
-        ? JSON.stringify(['session-attachment', source.kind === 'attachment' ? source.lifetime?.scope : null, attachment.sessionId, attachment.id])
+    const cacheScopeId = !enabled ? '' : input.cacheScopeId?.trim() || (source.kind === 'attachment'
+        ? resolveAttachmentPreviewCacheScopeId(source.handle, attachmentLifetime?.scope ?? null, source.serverId)
         : stage ? JSON.stringify(['composer-stage', stage.executionTarget.serverId, stage.executionTarget.machineId, stage.owner.pluginId, stage.owner.localId, stage.id])
         : scope ? buildWorkspacePreviewIdentity(scope, filePath, sizeBytes, null).cacheScopeId
         : source.kind === 'session' ? source.serverId ? JSON.stringify([source.serverId, source.sessionId]) : source.sessionId
@@ -260,7 +253,7 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
                     : current.kind === 'composerStage'
                     ? await createComposerStagedMediaPreviewSource({ handle: current.handle, maxBytes: normalizedMaxBytes, signal })
                     : current.kind === 'attachment'
-                    ? await createSessionAttachmentPreviewSource({ handle: current.handle, lifetime: current.lifetime, fileName: filePath, mimeType, maxBytes: normalizedMaxBytes, expectedSizeBytes: sizeBytes, signal, onProgress })
+                    ? await createSessionAttachmentPreviewSource({ handle: current.handle, lifetime: attachmentLifetime ?? undefined, fileName: filePath, mimeType, maxBytes: normalizedMaxBytes, expectedSizeBytes: sizeBytes, signal, onProgress })
                     : current.kind === 'bytes'
                     ? await createBytesPreviewSource({ bytes: current.bytes, fileName: filePath, mimeType, maxBytes: normalizedMaxBytes, signal })
                     : await createSessionFilePreviewSource({ scope: scope!, filePath, mimeType, maxBytes: normalizedMaxBytes, expectedSizeBytes: sizeBytes, signal, onProgress });
@@ -289,7 +282,7 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
             if (key) imagePreviewCache.release(key);
             else if (uncached?.status === 'loaded') void Promise.resolve(uncached.cleanup?.()).catch(() => undefined);
         };
-    }, [enabled, cacheOnly, identity, kind, cacheScopeId, cacheKey, filePath, mimeType, sizeBytes, normalizedMaxBytes, scope, bytes, viewer.previewable, lifetime]);
+    }, [enabled, cacheOnly, identity, kind, cacheScopeId, cacheKey, filePath, mimeType, sizeBytes, normalizedMaxBytes, scope, bytes, viewer.previewable, lifetime, attachmentLifetime]);
 
     if (!enabled) return { status: 'disabled', uri: null, error: null };
     if (lifetime?.isCurrent() === false) return { status: 'error', uri: null, error: t('files.fileReadFailed'), errorCode: 'resource_unavailable' };

@@ -3,7 +3,7 @@ import { extractShellCommand, stripShellCommandPreludeForDisplay } from './shell
 import { isShellToolNameAlias } from '../tools/v2/aliases.js';
 import { resolveToolMutationClassification } from '../tools/toolMutationClassification.js';
 import { StructuredQuestionSelectionConstraintsV1Schema } from '../tools/structuredQuestionAnswersV1.js';
-import { SessionQuestionContextV1Schema } from '../sessions/permissions/questionV1.js';
+import { QuestionProjectSecretV1Schema, SessionQuestionContextV1Schema, type SessionAnswerConsentProposalV1 } from '../sessions/permissions/questionV1.js';
 import {
   SESSION_PERMISSION_REMOTE_SUMMARY_MAX_CHOICES_PER_QUESTION,
   SESSION_PERMISSION_REMOTE_SUMMARY_MAX_QUESTIONS,
@@ -80,6 +80,8 @@ export type AgentRequestQuestionSummary = Readonly<{
   maxSelections?: number;
   allowNote?: boolean;
   isSecret?: true;
+  /** One of its choices gives the asking Session's Project a key. */
+  givesProjectSecret?: true;
   choices: readonly AgentRequestQuestionChoiceSummary[];
   freeformDescription?: string;
   freeformPlaceholder?: string;
@@ -107,6 +109,8 @@ export type AgentRequestSemanticSummary = Readonly<{
   /** A shell tool was asked for without its command. Withheld or absent details say nothing about that. */
   shellCommandMissing: boolean;
   filePath: string | null;
+  /** The typed answer-consent proposal, when this request has no ordinary question. */
+  proposal: SessionAnswerConsentProposalV1 | null;
   firstQuestionText: string | null;
   questionCount: number;
   questions: readonly AgentRequestQuestionSummary[];
@@ -238,6 +242,7 @@ function extractQuestionSummaries(
 ): readonly AgentRequestQuestionSummary[] {
   const obj = asRecord(toolInput);
   const questions = Array.isArray(obj?.questions) ? obj.questions : [];
+  const givesProjectSecret = QuestionProjectSecretV1Schema.safeParse(obj?.projectSecret).success;
   const summaries: AgentRequestQuestionSummary[] = [];
   for (const question of questions) {
     const record = asRecord(question);
@@ -299,6 +304,7 @@ function extractQuestionSummaries(
       choices: Object.freeze(choices),
       ...constraints.data,
       ...(record?.isSecret === true ? { isSecret: true } : {}),
+      ...(givesProjectSecret ? { givesProjectSecret: true } : {}),
       ...(record?.allowNote === true ? { allowNote: true } : {}),
       ...(firstString(freeform?.description) ? { freeformDescription: firstString(freeform?.description)! } : {}),
       ...(firstString(freeform?.placeholder) ? { freeformPlaceholder: firstString(freeform?.placeholder)! } : {}),
@@ -351,6 +357,8 @@ export function buildAgentRequestSemanticSummary(params: Readonly<{
   const permission = asRecord(obj?.permission);
   const questions = isStructuredAgentQuestion({ ...params, requestKind: params.kind })
     ? extractQuestionSummaries(params.toolInput) : [];
+  const questionContext = SessionQuestionContextV1Schema.safeParse(params.questionV1);
+  const proposal = questionContext.success ? questionContext.data.proposal ?? null : null;
   const mutation = resolveToolMutationClassification(params.toolName, params.toolInput);
   // A file tool's own `command` says how it edits ("strReplace"); it runs nothing.
   const shellCommand = mutation === null || mutation === 'opaque_executor' || mutation === 'container'
@@ -381,7 +389,8 @@ export function buildAgentRequestSemanticSummary(params: Readonly<{
     shellCommand,
     shellCommandMissing,
     filePath,
-    firstQuestionText: questions[0]?.question ?? null,
+    proposal,
+    firstQuestionText: questions[0]?.question ?? proposal?.sentence ?? null,
     questionCount: questions.length,
     questions,
   };
@@ -516,9 +525,14 @@ export function hasSecretAgentRequestQuestion(questions: readonly Readonly<{ isS
   return questions.some(question => question.isSecret === true);
 }
 
+/** Only the App's own card can take the answer: it asks for a secret, or a choice of it takes a key beside the answer. */
+export function isAnsweredOnlyInAppForm(questions: readonly Pick<AgentRequestQuestionSummary, 'isSecret' | 'givesProjectSecret'>[]): boolean {
+  return hasSecretAgentRequestQuestion(questions) || questions.some(question => question.givesProjectSecret === true);
+}
+
 export function requiresFullFormForRemoteUserAction(questions: readonly AgentRequestQuestionSummary[]): boolean {
   return questions.length > SESSION_PERMISSION_REMOTE_SUMMARY_MAX_QUESTIONS
-    || hasSecretAgentRequestQuestion(questions)
+    || isAnsweredOnlyInAppForm(questions)
     || questions.some(question => question.choices.length > SESSION_PERMISSION_REMOTE_SUMMARY_MAX_CHOICES_PER_QUESTION);
 }
 

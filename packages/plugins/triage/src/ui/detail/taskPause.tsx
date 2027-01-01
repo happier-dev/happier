@@ -1,10 +1,12 @@
 import * as React from 'react';
-import { Action, Banner, Form, Icon, Row, Stack, Text, usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Action, Banner, Button, Form, Icon, Row, Stack, Text, usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 
 import { useTriagePluralCount } from '../pluralCount.js';
+import { taskLeadNoticeTitle, type TriageTaskLeadNoticeFailure } from './useTaskLeadNotice.js';
 
 export const TRIAGE_TASK_PAUSE_TEST_ID_V1 = 'triage-task-pause';
+export const TRIAGE_TASK_LEAD_NOTICE_TEST_ID_V1 = 'triage-task-lead-notice';
 
 type PauseControl = Readonly<{
   action: React.ComponentProps<typeof Action.Control>['action'];
@@ -15,6 +17,7 @@ type PauseControl = Readonly<{
 /** A paused Task says so above its story: why, who still works, who paused it, and the way back. */
 export function TriageTaskPauseBanner(props: Readonly<{
   at: number;
+  limitReached?: boolean;
   reason?: string;
   /** Who paused it; absent while no name is known. */
   byName?: string;
@@ -31,7 +34,12 @@ export function TriageTaskPauseBanner(props: Readonly<{
   const count = useTriagePluralCount();
   const { locale } = useSurfaceContext();
   const when = formatTriageTimestampV1(locale, props.at, 'relative', Date.now());
+  const inheritedTitle = props.inheritedFrom == null ? undefined
+    : text('plugins.triage.tasks.hold.with', 'Paused with {title}', { title: props.inheritedFrom });
+  const title = props.limitReached === true ? text('plugins.triage.tasks.hold.limitReached', 'The limit was reached')
+    : inheritedTitle ?? text('plugins.triage.tasks.hold.title', 'New work paused');
   const facts = [
+    props.limitReached === true ? inheritedTitle : undefined,
     props.onSayWhy === undefined ? props.reason?.trim() : undefined,
     props.working === 0 ? undefined
       : count('tasks.hold.working', props.working, { one: '{count} is still working', other: '{count} are still working' }),
@@ -44,7 +52,7 @@ export function TriageTaskPauseBanner(props: Readonly<{
   if (sayWhy !== undefined) return (
     <Stack gap="small" testID={TRIAGE_TASK_PAUSE_TEST_ID_V1}>
       <Row gap="small" align="baseline" wrap>
-        <Text variant="label" value={text('plugins.triage.tasks.hold.title', 'New work paused')} />
+        <Text variant="label" value={title} />
         <Text variant="meta" tone="secondary" value={facts.join(' · ')} />
       </Row>
       <Row gap="small" align="center">
@@ -60,11 +68,24 @@ export function TriageTaskPauseBanner(props: Readonly<{
   );
   return (
     <Banner tone="info" testID={TRIAGE_TASK_PAUSE_TEST_ID_V1}
-      title={props.inheritedFrom == null ? text('plugins.triage.tasks.hold.title', 'New work paused')
-        : text('plugins.triage.tasks.hold.with', 'Paused with {title}', { title: props.inheritedFrom })}
+      title={title}
       description={facts.join(' · ')}
       {...(allow === null ? {} : { action: allow })} />
   );
+}
+
+export function TriageTaskLeadNotice(props: Readonly<{
+  failure: TriageTaskLeadNoticeFailure;
+  /** The lead's chat, when the page has read it. */
+  leadName?: string;
+  busy: boolean;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  return <Banner tone="info" testID={TRIAGE_TASK_LEAD_NOTICE_TEST_ID_V1}
+    title={taskLeadNoticeTitle(text, props.leadName)}
+    {...(props.failure.reason === null ? {} : { description: props.failure.reason })}
+    action={<Button variant="secondary" busy={props.busy} disabled={props.busy}
+      title={text('plugins.triage.tasks.hold.notifyLead', 'Notify lead')} onPress={props.failure.retry} />} />;
 }
 
 /** One line of words, never a page-wide box. */

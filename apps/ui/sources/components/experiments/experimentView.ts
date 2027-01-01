@@ -1,4 +1,7 @@
 import type { ScmRevisionRangeV1 } from '@happier-dev/protocol/scm/comparison';
+import type { WorkflowItemWorkerRef } from '@/components/workflows/run/workflowInvocationStructure';
+import { findExperimentNumber, replaceExperimentNumber } from './experimentUnits';
+import type { ExperimentVisitors } from './experimentVisitorView';
 
 /**
  * What the page of one experiment draws. Every value comes from the Run's own invocations
@@ -8,7 +11,7 @@ export type ExperimentTryOutcome = 'kept' | 'tie' | 'worse' | 'broke' | 'not_con
 
 export type ExperimentReadings = Readonly<{ label: 'before' | 'with' | 'again'; values: readonly number[]; value: number }>;
 
-export type ExperimentMustStay = Readonly<{ id: string; name: string; state: 'held' | 'broke' | 'unknown'; detail?: string }>;
+export type ExperimentMustStay = Readonly<{ id: string; name: string; state: 'held' | 'broke' | 'unknown' | 'unsure'; detail?: string }>;
 
 /** The exact commits that tie a try to a Project comparison and to any Review of it. */
 type ExperimentTryRevision = Readonly<{
@@ -26,11 +29,15 @@ export type ExperimentTry = ExperimentTryRevision & Readonly<{
     lesson?: string;
     /** The best version it was built from and compared with; null is where it started. */
     baseId: string | null;
+    /** The baseline measured alongside this try, when it has its own comparison. */
+    comparisonBase?: number | null;
     /** Null when there is no valid measurement: it then has a reason and no height. */
     value: number | null;
     outcome: ExperimentTryOutcome;
     /** Why it wasn't kept, in a few words. */
     reason?: string;
+    /** What decided it in words of its own, as visitors do in the site's terms: its word, and what it stands on. */
+    verdict?: Readonly<{ word: string; said?: string; /** Too few came to say anything. */ few?: true }>;
     /** One answer for each thing that must stay, in the person's own words. */
     mustStay?: readonly ExperimentMustStay[];
     begunDifferently?: boolean;
@@ -43,7 +50,8 @@ export type ExperimentTry = ExperimentTryRevision & Readonly<{
     revision?: string;
 }>;
 
-export type ExperimentStage = 'queued' | 'needs_you' | 'making' | 'measuring' | 'checking' | 'measuring_again';
+/** `waiting`: made, and another version is being measured. `measured`: it has its number, and its round isn’t judged yet. */
+export type ExperimentStage = 'queued' | 'needs_you' | 'making' | 'waiting' | 'measured' | 'measuring' | 'checking' | 'measuring_again';
 
 export type ExperimentCurrentTry = ExperimentTryRevision & Readonly<{
     id: string;
@@ -55,18 +63,24 @@ export type ExperimentCurrentTry = ExperimentTryRevision & Readonly<{
     stage: ExperimentStage;
     readingsDone: number;
     readingsTotal: number;
+    /** Where its Agent works on it, once that has begun. */
+    builder?: WorkflowItemWorkerRef;
     mustStay?: readonly ExperimentMustStay[];
     readings: readonly ExperimentReadings[];
 }>;
 
-export type ExperimentEnd = 'reached' | 'tries' | 'money' | 'time' | 'stuck' | 'nothing_better' | 'stopped' | 'failed';
+export type ExperimentEnd = 'reached' | 'tries' | 'money' | 'time' | 'stuck' | 'nothing_better' | 'fell_short' | 'stopped' | 'failed';
 
 export type ExperimentMeasure = Readonly<{
     /** True when a smaller number is better. */
     lowerIsBetter: boolean;
     target: number | null;
+    /** What was good enough before, and the last try that was judged by it. */
+    targetBefore?: Readonly<{ value: number; order: number }>;
     /** Whether the target itself counts as good enough: "at most 2" does, "under 2" doesn't. */
     targetIncluded: boolean;
+    /** What is measured is a time: less of it is faster, more of it slower. */
+    isTime?: boolean;
     /** What the person wants it to think about; far away it is written at the edge. */
     aim: number | null;
     format: (value: number) => string;
@@ -78,6 +92,8 @@ export type ExperimentMeasure = Readonly<{
     formatTarget: (value: number) => string;
 }>;
 
+export type ExperimentIdea = Readonly<{ name: string; reason: string | null; group: string | null; /** One of the first that are made, once the list is final. */ goesFirst: boolean }>;
+
 export type ExperimentView = Readonly<{
     /** Versions that stand side by side, each measured against today, instead of a path of tries that build on each other. */
     compared?: boolean;
@@ -88,9 +104,18 @@ export type ExperimentView = Readonly<{
     /** With `problem` today has no number, and says why; nothing can be compared then. */
     before: Readonly<{ value: number | null; readings: readonly number[]; problem?: string }>;
     /** A round on another computer measures there what the round before kept, and compares with that: `before` is that number, `value` too. Null with its `reason` when it couldn't be measured. */
-    moved?: Readonly<{ value: number | null; reason?: string; sameAsToday: boolean }>;
+    moved?: Readonly<{ value: number | null; reason?: string; sameAsToday: boolean; confirmationStatus?: NonNullable<ExperimentView['confirmed']> }>;
     tries: readonly ExperimentTry[];
+    /** The one it is about now; of several versions side by side the one being measured. */
     current: ExperimentCurrentTry | null;
+    /** The other versions of its round, in their order. */
+    beside?: readonly ExperimentCurrentTry[];
+    /** The versions of its round that are still being made, once another one of them is made or over. */
+    waitsFor?: readonly ExperimentCurrentTry[];
+    /** Really different ideas are looked for; no version has begun. */
+    collectsIdeas?: boolean;
+    /** What was found to try: the newest list, whether it is still being written, and the names nobody has tried. */
+    ideas?: Readonly<{ unfinished: boolean; found: readonly ExperimentIdea[]; untried: readonly string[] }>;
     bestId: string | null;
     maxTries: number | null;
     /** The evaluator's word on the best version, never a comparison made on screen. */
@@ -99,8 +124,12 @@ export type ExperimentView = Readonly<{
     end: ExperimentEnd | null;
     /** Why it had to end early, where the Run says so. */
     endReason?: string;
+    /** What the Run itself waits for before anything here can go on: its computer, or the Stop that was asked for. */
+    hold?: string;
     /** This try is settled, and the next one waits until the person says how it goes on. */
     asksAfterId?: string;
+    /** The time for new tries is over; the one that runs is still finished and measured. */
+    lastTry?: boolean;
     /** No further try starts; what is left is measuring the best version again. */
     triesOver?: boolean;
     /** What measuring the best version again said; null when that didn't happen. When it didn't hold, `bestId` is the one before it. */
@@ -108,13 +137,75 @@ export type ExperimentView = Readonly<{
     /** The person's own check answered, not the measurement of the tries once more. */
     confirmedByOwnCheck?: boolean;
     spending?: string;
+    /** Its answer comes from visitors: a try is then a version of a round, and `order` is that round. */
+    visitors?: ExperimentVisitors;
 }>;
 
 export const EXPERIMENT_BEFORE_ID = 'before';
 
-/** What speaks against it carries one sign everywhere: it broke something, or it didn't hold. */
+/** What a try was judged by: a number that changed later doesn't judge what began before. */
+export function readExperimentTryMeasure(measure: ExperimentMeasure, order: number | undefined): ExperimentMeasure {
+    const { targetBefore: before } = measure;
+    return before !== undefined && order !== undefined && order <= before.order ? { ...measure, target: before.value } : measure;
+}
+
+/** What is tried now, in the order of its versions. */
+export function listExperimentOpenTries({ current, beside }: Pick<ExperimentView, 'current' | 'beside'>): readonly ExperimentCurrentTry[] {
+    return current === null ? [] : beside ? [...beside, current].sort((left, right) => left.order - right.order) : [current];
+}
+
+/** The ideas stand where the path will be, until the first versions are being made. */
+export function readExperimentIdeaBoard(view: ExperimentView): ExperimentView['ideas'] {
+    return view.collectsIdeas && view.tries.length === 0 && view.current === null ? view.ideas : undefined;
+}
+
+/** The order of the try that comes next, or null where none does. */
+export function readExperimentNextOrder(view: ExperimentView): number | null {
+    if (view.end !== null || view.compared || view.triesOver || view.lastTry) return null;
+    const done = Math.max(0, ...[...view.tries, ...listExperimentOpenTries(view)].map(({ order }) => order));
+    return view.maxTries !== null && done >= view.maxTries ? null : done + 1;
+}
+
+/** What it is for, with the number that is good enough now where the words name the one before. */
+export function renameExperimentTarget(title: string, { formatBare }: ExperimentMeasure, before: number | null, target: number | null): string {
+    if (before === null || target === null || before === target) return title;
+    const written = [String(before), formatBare(before)].find((number) => findExperimentNumber(title, number) >= 0);
+    return written === undefined ? title : replaceExperimentNumber(title, written, formatBare(target));
+}
+
+/** Good enough as it was changed and nobody was judged by yet: it stands beside the number that still counts. */
+export function withNextExperimentTarget(view: ExperimentView, target: number | null): ExperimentView {
+    const { measure } = view;
+    const next = readExperimentNextOrder(view);
+    return target === null || measure.target === null || target === measure.target || next === null ? view
+        : { ...view, title: renameExperimentTarget(view.title, measure, measure.target, target), measure: { ...measure, target, targetBefore: { value: measure.target, order: next - 1 } } };
+}
+
+/** Something speaks against it, so keeping it is the person's own decision: it broke something, or it didn't hold. */
 export function isExperimentTryRefused(item: ExperimentTry): boolean {
     return item.outcome === 'broke' || item.outcome === 'not_confirmed';
+}
+
+/** What is being tried has a value as soon as it was measured once: the middle of what there is so far. */
+export function readExperimentValueSoFar(item: ExperimentCurrentTry): number | null {
+    return item.readings.find((reading) => reading.label === 'with')?.value ?? null;
+}
+
+/** It helped, and another version of its round helped more. */
+export function isExperimentBetterNotBest(item: ExperimentTry): boolean {
+    return item.outcome === 'worse' && item.improved === true;
+}
+
+/** What broke something carries one red sign everywhere. A number that only didn't hold is quiet. */
+export function isExperimentTryBroken(item: ExperimentTry): boolean {
+    return item.outcome === 'broke' || item.outcome === 'not_confirmed' && item.mustStay?.some((entry) => entry.state === 'broke') === true;
+}
+
+/** What a try measured first and what it measured again, where that alone is why it didn't hold. */
+export function readExperimentNotHeld(item: ExperimentTry): Readonly<{ first: number; again: number }> | null {
+    const read = (label: ExperimentReadings['label']) => item.readings.find((entry) => entry.label === label)?.value;
+    const [first, again] = [read('with'), read('again')];
+    return item.outcome === 'not_confirmed' && item.reason === undefined && first !== undefined && again !== undefined ? { first, again } : null;
 }
 
 export function readExperimentBestValue(view: ExperimentView): number | null {
@@ -123,6 +214,22 @@ export function readExperimentBestValue(view: ExperimentView): number | null {
 
 export function readExperimentBaseValue(view: ExperimentView, baseId: string | null): number | null {
     return baseId === null ? view.before.value : view.tries.find((item) => item.id === baseId)?.value ?? null;
+}
+
+/** What a try was judged against: the best one as it counted then, whatever measuring that one again said later. */
+export function readExperimentTryBase(view: ExperimentView, item: ExperimentTry): number | null {
+    if (item.comparisonBase !== undefined) return item.comparisonBase;
+    return item.readings.find((entry) => entry.label === 'before')?.value ?? readExperimentBaseValue(view, item.baseId);
+}
+
+/** Its number is better than the one it is told against. What is kept beat the start twice, and can still be behind the step below it. */
+export function isExperimentGain(view: Pick<ExperimentView, 'measure'>, from: number | null, to: number | null): boolean {
+    return from !== null && to !== null && (view.measure.lowerIsBetter ? to < from : to > from);
+}
+
+/** Its second measurement is complete; while that one still runs, the number is the first one's alone. */
+export function isExperimentMeasuredTwice(view: Pick<ExperimentView, 'confirmed'>, item: ExperimentTry): boolean {
+    return view.confirmed !== 'not_known' && item.readings.some((entry) => entry.label === 'again');
 }
 
 /** The step a try stands on: what it was built from, or the nearest step below when that one wasn't kept after all. */
@@ -138,5 +245,20 @@ export function resolveExperimentOpenId(view: ExperimentView): string {
 }
 
 export function listExperimentOpenIds(view: ExperimentView): readonly string[] {
-    return [EXPERIMENT_BEFORE_ID, ...view.tries.map((item) => item.id), ...(view.current ? [view.current.id] : [])];
+    return [EXPERIMENT_BEFORE_ID, ...[...view.tries, ...listExperimentOpenTries(view)].sort((left, right) => left.order - right.order).map((item) => item.id)];
+}
+
+/** Versions side by side of which one was better than today, and none was kept: it misses what was asked, nobody could decide it, or it didn't hold. */
+export function hasUnkeptBetterVersion(view: Pick<ExperimentView, 'compared' | 'bestId' | 'tries'>): boolean {
+    return view.compared === true && view.bestId === null && view.tries.some((item) => item.improved === true || item.outcome === 'not_confirmed');
+}
+
+/** It ended before its first try, because what the round before kept couldn't be measured. */
+export function isExperimentStartUnmeasured(view: Pick<ExperimentView, 'moved' | 'end'>): boolean {
+    return view.end === 'failed' && view.moved?.value === null;
+}
+
+/** Nothing is measured yet: the versions of the first round are still being made, and no visitor has seen one. */
+export function isBeforeFirstVisitors(view: ExperimentView): boolean {
+    return view.end === null && view.visitors !== undefined && !view.visitors.rounds.some((round) => round.shown.length > 0);
 }

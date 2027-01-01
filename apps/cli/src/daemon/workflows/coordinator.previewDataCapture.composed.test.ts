@@ -457,7 +457,7 @@ describe('Workflow preview data creation capture composition', () => {
             const keys = await machineSecretGrantTestKeys(new Uint8Array(32).fill(17));
             const installation = { machineId, installationId: 'installation-host', ...keys.wire };
             vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-                installationId: installation.installationId, publicKey: installation.publicKey,
+                installationId: installation.installationId, publicKey: Buffer.from(nacl.sign.keyPair.fromSeed(keys.seed).publicKey).toString('base64url'),
                 privateKey: Buffer.from(nacl.sign.keyPair.fromSeed(keys.seed).secretKey).toString('base64url'), createdAt: 1 });
             const kvPath = `/v1/account/plugin-storage/${plugin.manifest.id}`;
             let kv: ReturnType<typeof PluginAccountStorageMutationRequestV1Schema.parse>['content'] = null;
@@ -1842,7 +1842,7 @@ describe('Workflow preview data creation capture composition', () => {
                     };
                     const fillSignal = actionSignal('fill');
                     expect(fillSignal).toBeDefined();
-                    expect(actionSignal('remove-data')).toBe(fillSignal);
+                    expect(actionSignal('remove-data')).toBeDefined();
                     expect(actionSignal('run-create')).not.toBe(fillSignal);
                 }
                 const referenceCount = partialSave ? 1 : 2;

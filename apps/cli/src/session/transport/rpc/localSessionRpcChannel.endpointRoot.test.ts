@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { lstatSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 /**
@@ -56,10 +56,12 @@ function shape(path: string) {
 }
 
 describe.skipIf(process.platform === 'win32')('owner-only local socket root', () => {
-  const saved = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+  const saved = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
   afterEach(() => {
-    process.env.HOME = saved.HOME;
-    process.env.TMPDIR = saved.TMPDIR;
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     vi.restoreAllMocks();
   });
   afterAll(async () => { await rm(env.root, { recursive: true, force: true }); });
@@ -78,6 +80,18 @@ describe.skipIf(process.platform === 'win32')('owner-only local socket root', ()
     expect([root, shape(root)]).toEqual([join(temp, `happier-${uid}`), { mode: 0o700, ours: true, symlink: false }]);
     // The session holder places its sockets under the same root (one rule, one helper).
     expect(dirname(dirname(createSessionHolderSocketPath()))).toBe(root);
+  });
+
+  it('falls back when XDG_RUNTIME_DIR is an owner-only regular file', async () => {
+    process.env.HOME = env.shortHome;
+    const temp = await freshTemp();
+    const runtimeFile = join(temp, 'runtime-file');
+    await writeFile(runtimeFile, 'not a directory', { mode: 0o600 });
+    process.env.XDG_RUNTIME_DIR = runtimeFile;
+
+    const root = await hostEndpointRoot();
+
+    expect(root).toBe(join(env.shortHome, '.happier-run'));
   });
 
   it('refuses a pre-created per-user temp directory that is loose, a symlink, or not ours', async () => {

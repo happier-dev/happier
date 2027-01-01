@@ -146,18 +146,18 @@ it.each([
 });
 
 it.each([
-    { page: 'their own', own: true, dangerLevel: 'writesLocal', answer: true, asked: 0, ran: 'press' },
-    { page: 'another person’s', own: false, dangerLevel: 'writesLocal', answer: true, asked: 1, ran: 'confirmed' },
-    { page: 'another person’s', own: false, dangerLevel: 'writesLocal', answer: false, asked: 1, ran: null },
+    { page: 'their own', own: true, dangerLevel: 'writesLocal', answer: true, dialog: 'none', ran: 'press' },
+    { page: 'another person’s', own: false, dangerLevel: 'writesLocal', answer: true, dialog: 'mounted review', ran: 'confirmed' },
+    { page: 'another person’s', own: false, dangerLevel: 'writesLocal', answer: false, dialog: 'mounted review', ran: null },
     // Reading changes nothing, so there is nothing to agree to.
-    { page: 'another person’s', own: false, dangerLevel: 'safe', answer: false, asked: 0, ran: 'press' },
+    { page: 'another person’s', own: false, dangerLevel: 'safe', answer: false, dialog: 'none', ran: 'press' },
     // The App's own Actions follow their mark in the catalog: showing a tab needs no yes, deleting an artifact does.
-    { page: 'another person’s', own: false, host: 'workspace.tabs.activate', dangerLevel: 'safe', answer: false, asked: 0, ran: 'press' },
-    { page: 'another person’s', own: false, host: 'artifact.delete', dangerLevel: 'danger', answer: false, asked: 1, ran: null },
-    { page: 'another person’s', own: false, host: 'artifact.delete', dangerLevel: 'danger', answer: true, asked: 1, ran: 'confirmed' },
-    { page: 'their own', own: true, host: 'artifact.delete', dangerLevel: 'danger', answer: true, asked: 0, ran: 'press' },
+    { page: 'another person’s', own: false, host: 'workspace.tabs.activate', dangerLevel: 'safe', answer: false, dialog: 'none', ran: 'press' },
+    { page: 'another person’s', own: false, host: 'artifact.delete', dangerLevel: 'danger', answer: false, dialog: 'plain confirm', ran: null },
+    { page: 'another person’s', own: false, host: 'artifact.delete', dangerLevel: 'danger', answer: true, dialog: 'plain confirm', ran: 'confirmed' },
+    { page: 'their own', own: true, host: 'artifact.delete', dangerLevel: 'danger', answer: true, dialog: 'none', ran: 'press' },
 ] as const satisfies readonly Readonly<{ page: string; own: boolean; host?: PluginInvocableActionId; dangerLevel: string;
-    answer: boolean; asked: number; ran: string | null }>[])('takes a press on the App’s own button of $page page (a $dangerLevel Action, answer $answer) as $ran', async mode => {
+    answer: boolean; dialog: 'none' | 'plain confirm' | 'mounted review'; ran: string | null }>[])('takes a press on the App’s own button of $page page (a $dangerLevel Action, answer $answer) with $dialog and outcome $ran', async mode => {
     installDisconnectedServerSocketBoundary();
     const accountId = 'account-guest';
     const home = createHomeHubArtifactHttpBoundary(accountId);
@@ -168,10 +168,17 @@ it.each([
     if (!lifetime) throw new Error('Expected the mounted Account lifetime');
     const { Modal } = await import('@/modal');
     const ask = vi.spyOn(Modal, 'confirm').mockResolvedValue(mode.answer);
-    onTestFinished(() => { ask.mockRestore(); });
+    const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        const onAnswer: unknown = config.props?.onAnswer;
+        if (typeof onAnswer !== 'function') throw new Error('Expected the review to accept an answer');
+        queueMicrotask(() => onAnswer(mode.answer));
+        return 'action-review';
+    });
+    onTestFinished(() => { ask.mockRestore(); show.mockRestore(); });
     const contributed = { pluginId: 'acme.board', localId: 'save' };
     const action = ('host' in mode ? mode.host : undefined) ?? contributed;
     const surfaceId = 'surfacePlacement:acme.board:page';
+    const machineId = 'computer-board-owner';
     const ran: string[] = [];
     const controls = createPluginSurfaceActionControls({
         pluginId: contributed.pluginId, surfaceId, accountLifetime: lifetime,
@@ -181,10 +188,18 @@ it.each([
             context: { serverId: lifetime.scope.serverId },
         },
         // The declaration lets a person's own press run without a question.
+        readMountedActionMachineId: () => machineId,
         resolveContributedAction: () => PluginProjectedActionV2Schema.parse({
             id: contributed.localId, pluginId: contributed.pluginId, occurrenceId: 'board-occurrence', available: true,
             title: 'Save', scopes: ['global'], surfaces: ['ui'], dangerLevel: mode.dangerLevel === 'safe' ? 'safe' : 'writesLocal',
-            ...(mode.dangerLevel === 'safe' ? {} : { confirmation: { title: 'Save this board?' }, confirmationWhen: { presentUserUi: false } }), execution: { target: 'daemon' },
+            ...(mode.dangerLevel === 'safe' ? {} : {
+                confirmation: {
+                    title: 'Save this board?',
+                    inputFields: [{ path: 'machineId', title: 'Computer', valueLabels: { [machineId]: 'Board Workshop' } }],
+                },
+                confirmationWhen: { presentUserUi: false },
+            }),
+            execution: { target: 'daemon' },
         }),
         signal: new AbortController().signal, isPageFromOwnComputer: () => mode.own,
         isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent,
@@ -201,13 +216,30 @@ it.each([
             events.push(event);
             if (event.kind === 'prepare') void controls.handleRequest(request({
                 kind: 'prepared', subscriptionId: 'save', requestId: event.requestId,
-                preparation: { input: action === 'artifact.delete' ? { artifactId: 'artifact-1' } : {} } }));
+                preparation: { input: action === 'artifact.delete' ? { artifactId: 'artifact-1' } : typeof action === 'object' ? { machineId } : {} } }));
         } },
     });
 
     await controls.press('save');
 
-    expect(ask).toHaveBeenCalledTimes(mode.asked);
+    expect(ask).toHaveBeenCalledTimes(mode.dialog === 'plain confirm' ? 1 : 0);
+    expect(show).toHaveBeenCalledTimes(mode.dialog === 'mounted review' ? 1 : 0);
+    if (mode.dialog === 'mounted review') {
+        const [modal] = show.mock.calls[0]!;
+        expect(modal.chrome).toMatchObject({
+            testID: 'actions.confirmation-review.modal',
+            title: 'Save this board?',
+        });
+        expect(modal.props).toMatchObject({
+            actionId: ACTION_INVOKE_ACTION_ID_V1,
+            actionArgs: { action: contributed, expectedContributorOccurrenceId: 'board-occurrence', input: { machineId } },
+        });
+        const { describeApprovalRequestFields } = await import('@/components/approvals/approvalFieldValues');
+        const fields = describeApprovalRequestFields({
+            actionId: ACTION_INVOKE_ACTION_ID_V1, actionArgs: modal.props?.actionArgs, preview: modal.props?.preview,
+        });
+        expect(fields.rows).toContainEqual(expect.objectContaining({ title: 'Computer', value: 'Board Workshop' }));
+    }
     expect(ran).toEqual(mode.ran === null ? [] : [mode.ran]);
     expect(events.at(-1)).toMatchObject({ kind: 'settled', execution: { ok: mode.ran !== null } });
 });

@@ -1075,6 +1075,11 @@ export async function handleSetupCommand(
             }
             return;
         }
+        if (result.kind === 'invalid_arguments') {
+            console.log(warn(result.message));
+            process.exitCode = 1;
+            return;
+        }
         const targetedServiceFallback = targetedAccountServiceContext !== null
             && result.kind !== 'direct_home_selected'
             && result.kind !== 'home_entered'

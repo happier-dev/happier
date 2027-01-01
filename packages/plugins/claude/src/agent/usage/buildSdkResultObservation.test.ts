@@ -128,6 +128,32 @@ describe('buildClaudeSdkResultUsageObservation', () => {
         });
     });
 
+    it('uses a matching extended-context result for the main assistant without changing whole-call accounting', () => {
+        const observation = buildClaudeSdkResultUsageObservation({
+            modelId: 'claude-sonnet-4-6',
+            result: {
+                type: 'result',
+                subtype: 'success',
+                usage: { iterations: [{ type: 'message', input_tokens: 12, output_tokens: 2 }] },
+                modelUsage: {
+                    'claude-sonnet-4-6[1m]': {
+                        inputTokens: 12, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1_000_000,
+                    },
+                    'claude-haiku-5-5': {
+                        inputTokens: 50, outputTokens: 3, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 2_000_000,
+                    },
+                },
+            },
+        });
+
+        expect(observation).toMatchObject({
+            modelId: null,
+            tokens: { input: 62, output: 5, total: 67 },
+            contextWindowTokens: 1_000_000,
+            contextSnapshot: { modelId: 'claude-sonnet-4-6', usedTokens: 14, windowTokens: 1_000_000 },
+        });
+    });
+
     it('uses active context usage instead of cumulative result token totals', () => {
         const observation = buildClaudeSdkResultUsageObservation({
             modelId: 'claude-opus-4-7',

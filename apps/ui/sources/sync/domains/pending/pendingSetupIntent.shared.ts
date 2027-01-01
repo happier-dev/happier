@@ -97,11 +97,16 @@ function readAskHappierAuthoringContext(value: Readonly<{ context?: unknown; cur
     if (value.context !== undefined) {
         if (!value.context || typeof value.context !== 'object') return null;
         const candidate = value.context as Record<string, unknown>;
-        if (candidate.kind !== 'release' || !candidate.release || typeof candidate.release !== 'object') return null;
-        const release = candidate.release as Record<string, unknown>;
-        if (typeof release.id !== 'string' || typeof release.versionLabel !== 'string'
-            || typeof release.date !== 'string' || typeof release.markdown !== 'string') return null;
-        context = { kind: 'release', release: { id: release.id, versionLabel: release.versionLabel, date: release.date, markdown: release.markdown } };
+        if (candidate.kind === 'words') {
+            if (typeof candidate.words !== 'string') return null;
+            context = { kind: 'words', words: candidate.words };
+        } else {
+            if (candidate.kind !== 'release' || !candidate.release || typeof candidate.release !== 'object') return null;
+            const release = candidate.release as Record<string, unknown>;
+            if (typeof release.id !== 'string' || typeof release.versionLabel !== 'string'
+                || typeof release.date !== 'string' || typeof release.markdown !== 'string') return null;
+            context = { kind: 'release', release: { id: release.id, versionLabel: release.versionLabel, date: release.date, markdown: release.markdown } };
+        }
     }
     const contextSchema = stored ? createStoredReadSchema(CurrentUiContextSnapshotV1Schema) : CurrentUiContextSnapshotV1Schema;
     const currentUiContext = value.currentUiContext === undefined ? undefined : contextSchema.safeParse(value.currentUiContext);
@@ -212,7 +217,9 @@ export function fromSerializedRecord(raw: string): PendingSetupIntent | null {
 import { CurrentUiContextSnapshotV1Schema, type CurrentUiContextSnapshotV1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import type { ChangelogEntry } from '@/changelog';
 
-export type AskHappierContext = Readonly<{ kind: 'release'; release: Readonly<Pick<ChangelogEntry, 'id' | 'versionLabel' | 'date' | 'markdown'>> }>;
+export type AskHappierContext =
+    | Readonly<{ kind: 'release'; release: Readonly<Pick<ChangelogEntry, 'id' | 'versionLabel' | 'date' | 'markdown'>> }>
+    | Readonly<{ kind: 'words'; words: string }>;
 
 type AskHappierAuthoringContext = Readonly<{
     context?: AskHappierContext;

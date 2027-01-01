@@ -1,4 +1,7 @@
+import { classifyWorkflowSessionInputResult } from './stepExecution';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { encodeWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -9,6 +12,7 @@ import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import * as sessionSockets from '@/api/session/sockets';
 import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import * as daemonControl from '@/daemon/controlClient';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import {
@@ -39,7 +43,7 @@ import { stopsWorkflowOwnedWork } from './coordinator';
 import { createWorkflowRunRecoveryReader, createWorkflowInvocationRecoveryFactWriter } from './recovery';
 import { createWorkflowStepReportPreparation, createWorkflowStepReportPublication } from './workflowStepReports';
 import type { ArtifactReturnPublicationV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
-import { createWorkflowInvocationRecoveryObserver } from './daemonRuntime';
+import { createWorkflowInvocationRecoveryObserver, findCommittedWorkflowStartupSession, observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
 import type { AvailableAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
@@ -536,6 +540,7 @@ it.each([
   // A pending stop cannot resolve outcome uncertainty; storage requires definitive terminal evidence.
   { generation: true, kind: 'unresolved', code: 'session_input_pending', lifecycle: 'outcome_uncertain', initialLifecycle: 'outcome_uncertain' },
   { generation: true, kind: 'cancelled', code: 'provider_stopped', lifecycle: 'waiting_for_review' },
+  { generation: true, kind: 'cancelled', code: 'stopped_by_person', lifecycle: 'waiting_for_review' },
   { generation: true, kind: 'failed', code: 'provider_failed', lifecycle: 'waiting_for_review' },
   { generation: true, kind: 'completed', lifecycle: 'completed' },
   { generation: false, kind: 'failed', code: 'provider_failed', lifecycle: 'failed' },
@@ -577,8 +582,15 @@ it.each([
     onReviewEntered: async () => { reviewEntries += 1; } });
   const invocation = await writer.readInvocation(recordId);
   if (!invocation) throw new Error('fixture_invocation_unavailable');
-  await writer.commitObservation(invocation, scenario.kind === 'completed' ? { kind: 'completed', result: 'generated' }
-    : { kind: scenario.kind, code: scenario.code });
+  if (scenario.kind === 'cancelled' && scenario.code === 'stopped_by_person') {
+    const outcome = classifyWorkflowSessionInputResult({ kind: 'cancelled', message: 'Stopped' }, { kind: 'cancelled', stoppedByPerson: true });
+    if (outcome.kind !== 'cancelled') throw new Error('Expected the Session reply to cancel the replacement');
+    await writer.commitObservation(invocation, outcome);
+    expect((await writer.readInvocation(priorId))?.progress.result).toBe('prior');
+  } else {
+    await writer.commitObservation(invocation, scenario.kind === 'completed' ? { kind: 'completed', result: 'generated' }
+      : { kind: scenario.kind, code: scenario.code });
+  }
   expect(kit.rowById(recordId)?.index.lifecycle).toBe(scenario.lifecycle);
   expect(reviewEntries).toBe(scenario.lifecycle === 'waiting_for_review' ? 1 : 0);
   expect((await writer.readInvocation(recordId))?.progress.timing).toMatchObject({ startedAt: now });
@@ -648,7 +660,10 @@ it('reapplies a recovered terminal fact after concurrent publication and enters 
   expect(progress.execution).toEqual({ kind: 'session', sessionId: 'session', localInputId: 'input' });
 });
 
-it.each(['step', 'action'] as const)('reattach decodes the frozen %s JSON contract and settles only the exact row without creating parent custody', async (kind) => {
+it.each([
+  { kind: 'step', revision: undefined }, { kind: 'action', revision: undefined },
+  { kind: 'step', revision: 2 }, { kind: 'action', revision: 2 },
+] as const)('reattach uses the admitted $kind at definition revision $revision to settle only the exact row', async ({ kind, revision }) => {
   const recordId = '2aaf1a39-4c48-4904-83a4-7eae318dfc2c';
   const rootId = '33333333-3333-4333-8333-333333333333';
   const run = WorkflowRunSummaryV1Schema.parse({ sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null, id: runId, origin: { kind: 'direct' }, state: 'interrupted', revision: 2,
@@ -661,6 +676,7 @@ it.each(['step', 'action'] as const)('reattach decodes the frozen %s JSON contra
   const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding,
     progress: { kind: 'happier.workflow-progress.v1', blockKind: kind, invocationPath: { blockId: 'step', scope: [] },
       attempt: '0', logicalInvocationRecordId: recordId, resultContract: { kind: 'text' },
+      ...(revision === undefined ? {} : { definitionRevision: encodeWorkflowRunDefinitionRevisionV1(revision) }),
       execution: kind === 'step' ? { kind: 'session', sessionId: 'session-1', localInputId: 'input-1' }
         : { kind: 'action', actionId: 'session.goal.set', actionRequestId: 'request', localInputId: 'request', input: {} } },
   }));
@@ -668,10 +684,23 @@ it.each(['step', 'action'] as const)('reattach decodes the frozen %s JSON contra
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [kind === 'step' ? { kind: 'step', id: 'step',
     document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'json', schema } }
     : { kind: 'action', id: 'step', actionId: 'session.goal.set', input: {} }] };
-  const materializedLeaves: WorkflowMaterializedLeafV1[] | undefined = kind === 'action' ? [{ authoredWorkspace: { kind: 'inherit' as const },
-    sourceKey: '$root', blockId: 'step', kind: 'action', selection: {}, executionTarget: { kind: 'session' },
-    actionId: 'session.goal.set', actionContract: { inputSchema: {}, outputSchema: schema },
-  }] : undefined;
+  const materializedLeaves: WorkflowMaterializedLeafV1[] = [{ authoredWorkspace: { kind: 'inherit' as const },
+    sourceKey: '$root', blockId: 'step', kind, selection: {}, executionTarget: { kind: 'session' },
+    ...(kind === 'action' ? { actionId: 'session.goal.set', actionContract: { inputSchema: {}, outputSchema: schema } } : {}),
+  }];
+  const storedRevision = (number: number) => {
+    const id = number === 1 ? '44444444-4444-4444-8444-444444444444' : '55555555-5555-4555-8555-555555555555';
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'run_revision', accountId, runId, revision: number, recordId: id },
+      revision: {
+        requestDigest: 'a'.repeat(43),
+        materializedLeaves: kind === 'step' ? [{ sourceKey: '$root', blockId: 'step', selection: { profileId: `profile-${number}` } }] : [],
+        settings: kind === 'step' ? [{ kind, blockId: 'step', instructions: `Edit ${number}`, engine: {}, timeoutMs: 1000 * number }]
+          : [{ kind, blockId: 'step', timeoutMs: 1000 * number }],
+      },
+    }));
+    return { id, revision: number, contentEnvelope };
+  };
   const operations: Readonly<Record<string, unknown>>[] = [];
   const rootIndex = { ...index, id: rootId, sequence: '0', parentRecordId: null, lifecycle: 'completed' };
   const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
@@ -687,12 +716,24 @@ it.each(['step', 'action'] as const)('reattach decodes the frozen %s JSON contra
       if (operation.operation === 'invocations.get') return { invocation: operation.invocationId === rootId
         ? { index: rootIndex, contentEnvelope: rootEnvelope } : { index, contentEnvelope } };
       if (operation.operation === 'get') return { run, acceptedEnvelope: directAcceptedEnvelope({ definition, materializedLeaves }) };
+      if (operation.operation === 'run-revisions.read') {
+        const { afterRevision, throughRevision } = operation.selector as { afterRevision: number; throughRevision: number };
+        return { revisionRecords: Array.from({ length: throughRevision - afterRevision },
+          (_, offset) => storedRevision(afterRevision + offset + 1)) };
+      }
       if (operation.operation === 'invocations.fact') return {};
       throw new Error('unexpected_replacement_or_claim');
     } },
   });
   const invocation = await writer.readInvocation(recordId);
   if (!invocation) throw new Error('fixture_invocation_unavailable');
+  const resolved = await writer.resolveFrozenLeaf(invocation);
+  expect(resolved?.leaf).toMatchObject({
+    kind, id: 'step',
+    ...(kind === 'step' ? { document: { text: revision === undefined ? 'Work' : `Edit ${revision}` } } : {}),
+    ...(revision === undefined ? {} : { timeoutMs: 1000 * revision }),
+  });
+  if (kind === 'step') expect(resolved?.materializedLeaf?.selection.profileId).toBe(revision === undefined ? undefined : `profile-${revision}`);
   expect(await writer.commitObservation(invocation, { kind: 'completed', result: kind === 'step' ? '{"answer":42}' : { answer: 42 } }))
     .toMatchObject({ id: recordId, lifecycle: 'completed' });
   const fact = operations.find((operation) => operation.operation === 'invocations.fact')!;
@@ -702,6 +743,7 @@ it.each(['step', 'action'] as const)('reattach decodes the frozen %s JSON contra
   const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding,
     envelope: parseWorkflowStoredContentEnvelopeV1(fact.contentEnvelope) });
   expect(opened.kind === 'available' ? opened.content.result : undefined).toEqual({ answer: 42 });
+  expect(operations.filter(operation => operation.operation === 'run-revisions.read')).toHaveLength(revision === undefined ? 0 : 1);
   expect(operations.some((operation) => operation.operation === 'invocations.admit' || operation.operation === 'initialize')).toBe(false);
 });
 
@@ -740,7 +782,7 @@ it.each(['undefined', 'unresolved'] as const)('holds an ordinary wait key during
   expect(waits).toBe(1);
 });
 
-it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', 'refused', 'unavailable', 'prose', 'requester', 'other-sign-in', 'other-session', 'revision', 'stop', 'independent-run', 'abort'] as const)(
+it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', 'refused', 'unavailable', 'prose', 'invalid-json', 'prose-before-json', 'requester', 'other-sign-in', 'other-session', 'revision', 'stop', 'independent-run', 'abort'] as const)(
   'settles a recovered Session file report (%s)',
   async scenario => {
     const rootId = '33333333-3333-4333-8333-333333333333';
@@ -781,9 +823,14 @@ it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', '
     if (scenario === 'ended') kit.requestControl('cancelled');
 
     const prose = '  Finished writing.\n';
-    const answer = scenario === 'prose' ? prose : JSON.stringify({
+    const report = JSON.stringify({
       summary: 'Ready', deliverables: [{ kind: 'workspace_file', sessionId: scenario === 'other-session' ? 'foreign-session' : sessionId, path: 'report.md', title: 'Report' }],
     });
+    const textFallback = scenario === 'prose' ? prose
+      : scenario === 'invalid-json' ? report.slice(0, -1)
+      : scenario === 'prose-before-json' ? prose + report
+      : undefined;
+    const answer = textFallback ?? report;
     // Model the Artifact service's idempotent edition lookup at its transport boundary.
     const editions = new Map<string, string>(scenario === 'retained' ? [[eventId, 'kept-before-restart']] : []);
     const gated = scenario === 'revision' || scenario === 'stop' || scenario === 'independent-run' || scenario === 'abort';
@@ -891,10 +938,10 @@ it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', '
     const reopened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(false),
       envelope: parseWorkflowStoredContentEnvelopeV1(row?.contentEnvelope) });
     const unavailable = ['ended', 'unavailable', 'refused', 'other-sign-in', 'other-session'].some(value => value === scenario);
-    const result = scenario === 'prose' ? prose : scenario === 'requester'
-      ? 'Ready\nreport.md: Not kept. Somebody else asked for this.'
-      : unavailable ? 'Ready\nreport.md: Not kept. It is still on that computer.'
-      : `Ready\nReport, version 1 (Artifact ${scenario === 'retained' ? 'kept-before-restart' : 'entry-1'})`;
+    const result = textFallback ?? (scenario === 'requester'
+      ? 'Ready\nReport: Not kept. Somebody else asked for this.'
+      : unavailable ? 'Ready\nReport: Not kept. It is still on that computer.'
+      : `Ready\nReport, version 1 (Artifact ${scenario === 'retained' ? 'kept-before-restart' : 'entry-1'})`);
     expect(reopened).toMatchObject({ kind: 'available', content: { result } });
     if (scenario === 'requester') {
       expect(open).toHaveBeenCalledWith(expect.objectContaining({
@@ -902,7 +949,7 @@ it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', '
       }), expect.any(AbortSignal));
     }
     if (scenario === 'review') expect(reopened).toHaveProperty('content.review.resultSource.kind', 'execution_input');
-    expect(publish).toHaveBeenCalledTimes(scenario === 'revision' ? 2 : scenario === 'prose' || scenario === 'ended' || scenario === 'unavailable' || scenario === 'requester'
+    expect(publish).toHaveBeenCalledTimes(scenario === 'revision' ? 2 : textFallback !== undefined || scenario === 'ended' || scenario === 'unavailable' || scenario === 'requester'
       || scenario === 'other-sign-in' || scenario === 'other-session' ? 0 : 1);
     for (const [file, returned] of publish.mock.calls) {
       expect(file).toEqual({ path: 'report.md', title: 'Report' });
@@ -911,7 +958,7 @@ it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', '
       if (scenario === 'project') expect(returned.returned).not.toHaveProperty('forSessionId');
       else expect(returned.returned.forSessionId).toBe('session-origin');
     }
-    expect(editions.size).toBe(scenario === 'prose' || unavailable || scenario === 'requester' ? 0 : 1);
+    expect(editions.size).toBe(textFallback !== undefined || unavailable || scenario === 'requester' ? 0 : 1);
   },
 );
 
@@ -1197,18 +1244,31 @@ describe('workflow Run startup/reconnect recovery', () => {
   });
 
   it.each(['already_completed', 'late_completion', 'aggregate_publication_lost', 'wrong_birth',
-    'startup_failed', 'startup_failed_expired', 'startup_failed_missing_correspondence', 'startup_failure_wrong_request'] as const)(
+    'remote_completed', 'remote_lost_operation', 'remote_retained_ask', 'remote_lost_receipt', 'remote_operation_unavailable', 'remote_retained_operation_unavailable', 'remote_operation_foreign_account', 'startup_failed', 'startup_failed_expired', 'startup_failed_missing_correspondence', 'startup_failure_wrong_request'] as const)(
     'reconciles an uncertain startup with its exact Session input (%s)', async scenario => {
       const rootId = '33333333-3333-4333-8333-333333333333';
       const childId = '44444444-4444-4444-8444-444444444444';
       const sessionId = 'startup-session';
-      const creationKey = `workflow:${runId}:${childId}`;
+      const retainedAsk = scenario === 'remote_retained_ask';
+      let startupApproved = !retainedAsk;
+      let remoteQuestion: { machineId?: string; artifactId: string } | undefined;
+      let answerQuestion: (() => void) | undefined;
+      const answered = new Promise<void>(resolve => { answerQuestion = resolve; });
+      const unavailableRemoteOperation = scenario === 'remote_operation_unavailable';
+      const noRemoteReceipt = scenario === 'remote_lost_receipt' || unavailableRemoteOperation;
+      const unavailableRetainedOperation = scenario === 'remote_retained_operation_unavailable';
+      const missingReceipt = noRemoteReceipt || scenario === 'startup_failed_missing_correspondence';
+      const remote = scenario.startsWith('remote_');
+      const homeIdentity = 'portable-home';
+      const creationKey = remote ? 'retained-startup' : `workflow:${runId}:${childId}`;
       const localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: childId });
-      const startupFailed = scenario.startsWith('startup_fail');
+      const foreignStartupAccount = scenario === 'remote_operation_foreign_account';
+      const startupFailed = scenario.startsWith('startup_fail') || foreignStartupAccount;
+      const startupMachineId = remote ? 'worker-away' : machineId;
       const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1,
-        sessionCreationTag: deriveWorkflowSessionCreationTag('home', runId,
+        sessionCreationTag: deriveWorkflowSessionCreationTag(remote ? homeIdentity : 'home', runId,
           scenario === 'wrong_birth' ? 'unrelated-startup' : creationKey),
-        recipe: { execution: { machineId, directory: { kind: 'path', path: '/repo' } }, organization: { folderId: null, tagIds: [] },
+        recipe: { execution: { machineId: startupMachineId, directory: { kind: 'path', path: '/repo' } }, organization: { folderId: null, tagIds: [] },
           agentTarget: { kind: 'agent', identity: { pluginId: 'external.agent', localId: 'agent' } },
           modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
           connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
@@ -1216,9 +1276,10 @@ describe('workflow Run startup/reconnect recovery', () => {
       });
       const operation = { version: 1, operationId: 'startup', revision: 3, actionId: 'session.spawn_new',
         requestId: scenario === 'startup_failure_wrong_request' ? 'foreign-startup' : creationKey,
-        scope: { accountId, machineId }, title: 'Create', state: startupFailed ? 'failed' : 'succeeded', cancellation: 'supported',
+        scope: { accountId: foreignStartupAccount ? 'foreign-account' : accountId, machineId: startupMachineId }, title: 'Create', state: startupFailed ? 'failed' : 'succeeded', cancellation: 'supported',
         createdAt: 1, startedAt: 1, settledAt: 2, ...(startupFailed
-          ? { error: { errorCode: 'ECONNABORTED', error: 'timeout of 30000ms exceeded' } } : { result: { sessionId } }) };
+          ? { error: { errorCode: 'ECONNABORTED', error: 'timeout of 30000ms exceeded' } } : { result: retainedAsk
+            ? { kind: 'approval_request_created', artifactId: 'remote-start-ask', actionId: 'session.spawn_new' } : { sessionId } }) };
       const kit = createWorkflowRunStorageTestkit({ runId, machineId, now, origin: { kind: 'direct' },
         acceptedEnvelope: directAcceptedEnvelope() });
       const seal = (id: string, root: boolean) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
@@ -1228,10 +1289,11 @@ describe('workflow Run startup/reconnect recovery', () => {
           invocationPath: { blockId: root ? '$root' : 'step', scope: [] }, attempt: '0', logicalInvocationRecordId: id,
           ...(root ? { stepProgress: { completed: 0, total: 1, destinations: [
             { sourceKey: '$root', blockId: 'step', ordinal: 1, name: 'Original step', sessionIds: [] },
-          ] } } : { workspace: { descriptor: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
-            ...(scenario === 'startup_failed_missing_correspondence' ? {} : { execution: { kind: 'action' as const,
+          ] } } : { workspace: { descriptor: { machineId: startupMachineId, directory: '/repo', checkoutRootPath: '/repo' },
+              ...(remote ? { sessionCreationKey: creationKey } : {}) },
+            ...(missingReceipt ? {} : { execution: { kind: 'action' as const,
               actionId: operation.actionId, actionRequestId: creationKey, localInputId: creationKey,
-              input: { creationKey }, output: { operation }, awaitedOperations: [{ key: 'startup', serverId: 'home', machineId, operationId: operation.operationId }] } }) }) },
+              input: { creationKey }, output: { operation }, awaitedOperations: [{ key: 'startup', serverId: 'home', machineId: startupMachineId, operationId: operation.operationId }] } }) }) },
       }));
       await kit.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: checkpointEnvelope(rootId),
         rootInvocation: { id: rootId, contentEnvelope: seal(rootId, true) } });
@@ -1255,8 +1317,18 @@ describe('workflow Run startup/reconnect recovery', () => {
         if (url.pathname === '/v1/account/encryption/currentness') return reply({ mode: 'plain', version: 1,
           signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
           recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
-        if (url.pathname === `/v2/sessions/${sessionId}`) return reply({ session: createSessionRecordFixture({ id: sessionId,
-          active: true, machineId, encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: '/repo', sessionCreationCorrespondenceV1: correspondence }) }) });
+        const session = createSessionRecordFixture({ id: sessionId, active: true, machineId: startupMachineId, encryptionMode: 'plain',
+          metadata: JSON.stringify({ machineId: startupMachineId, path: '/repo', sessionCreationCorrespondenceV1: correspondence }) });
+        if (url.pathname === '/v2/sessions/lookup-by-tags' && (scenario === 'remote_lost_operation' || noRemoteReceipt || unavailableRetainedOperation || retainedAsk)) {
+          const chunks: Buffer[] = [];
+          request.on('data', chunk => chunks.push(chunk));
+          request.on('end', () => {
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            return reply({ sessions: startupApproved && body.tags?.includes(correspondence.sessionCreationTag) ? [session] : [] });
+          });
+          return;
+        }
+        if (url.pathname === `/v2/sessions/${sessionId}`) return reply({ session });
         if (url.pathname.endsWith('/reply')) return reply({ v: 1, status: 'none' });
         if (url.pathname.startsWith(`/v2/sessions/${sessionId}/messages/by-local-id/`)) { inputReads++; return reply({ message: inputMessage }); }
         if (url.pathname === `/v1/sessions/${sessionId}/messages`) return reply({ messages: terminal ? messages : [inputMessage], hasMore: false });
@@ -1273,12 +1345,36 @@ describe('workflow Run startup/reconnect recovery', () => {
       });
       const controller = new AbortController();
       try {
-        const observe = createWorkflowInvocationRecoveryObserver({ machineId,
-          credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null },
-          actionExecutor: { execute: async () => { throw new Error('Recovery cannot admit work'); } },
-          nativeActionOperations: { get: async () => scenario === 'startup_failed_expired' ? { kind: 'not_found' } : ({ kind: 'found', operation }),
-            findStartup: async () => ({ kind: 'found', operation: ActionOperationSnapshotV1Schema.parse(operation),
-              target: { key: 'startup', serverId: 'home', machineId, operationId: operation.operationId } }),
+        const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+        const findSession = (lookup: Omit<Parameters<typeof findCommittedWorkflowStartupSession>[0], 'credentials' | 'serverId'>) => findCommittedWorkflowStartupSession({ ...lookup, credentials, serverId: 'home' });
+        const getOperation = async (target: { machineId: string }) => {
+          if (unavailableRetainedOperation) throw Object.assign(new Error('Machine RPC unavailable'), { code: 'machine_offline' });
+          return target.machineId !== startupMachineId || scenario === 'startup_failed_expired' || scenario === 'remote_lost_operation' || retainedAsk
+            ? { kind: 'not_found' } : { kind: 'found', operation };
+        };
+        const actionExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), approvalsGet: async ({ artifactId }) => {
+          expect(retainedAsk).toBe(true);
+          expect(artifactId).toBe('remote-start-ask');
+          return ApprovalRequestV2Schema.parse({ v: 2, status: startupApproved ? 'executed' : 'open', createdAtMs: 1, updatedAtMs: startupApproved ? 3 : 1,
+            createdBy: { surface: 'agent' }, requestedSurface: 'agent', summary: 'Start the Session on the selected Machine',
+            actionId: 'session.spawn_new', actionArgs: { machineId: startupMachineId, directory: '/repo' },
+            approval: { flow: 'blocking', result: 'required' },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home',
+              serverIdentityId: homeIdentity, accountId, machineId: startupMachineId, actionId: 'session.spawn_new', requestId: creationKey,
+              caller: { kind: 'workflowRun', runId, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+            ...(startupApproved ? { decision: { kind: 'approve', decidedAtMs: 2 },
+              execution: { executedAtMs: 3, ok: true, effectAttempted: true, result: { sessionId } } } : {}),
+          });
+        } });
+        const observe = createWorkflowInvocationRecoveryObserver({ machineId, credentials, serverIdentityId: homeIdentity,
+          actionExecutor, observeApproval: async question => { remoteQuestion = question; await answered; }, nativeActionOperations: { get: getOperation, findSession,
+            findStartup: async identity => {
+              if (identity.machineId !== startupMachineId || identity.creationKey !== creationKey) throw new Error('Wrong startup discovery target');
+              if (unavailableRemoteOperation) throw Object.assign(new Error('Machine RPC unavailable'), { code: 'machine_offline' });
+              return scenario === 'remote_lost_receipt' ? { kind: 'absent' } :
+                { kind: 'found', operation: ActionOperationSnapshotV1Schema.parse(operation),
+                  target: { key: 'startup', serverId: 'home', machineId: startupMachineId, operationId: operation.operationId } };
+            },
             cancel: async () => { throw new Error('Startup is terminal'); }, wait: async () => { throw new Error('Startup is terminal'); } },
         });
         let rejectRootPublication = scenario === 'aggregate_publication_lost';
@@ -1295,6 +1391,22 @@ describe('workflow Run startup/reconnect recovery', () => {
           reconcileInvocation: observe,
         });
         await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => {
+          if (noRemoteReceipt || unavailableRetainedOperation) {
+            const writer = createWorkflowInvocationRecoveryFactWriter({ accountId, run: kit.run(), expectedRevision: kit.run().revision, storage: kit,
+              encryption: { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } } });
+            const leaf = await writer.readInvocation(childId);
+            expect(leaf).toBeDefined();
+            expect(await observeWorkflowInvocationRecoveryEvidence({ runId, invocationRecordId: childId,
+              credentials, machineId, progress: leaf!.progress, serverIdentityId: homeIdentity,
+              findStartupSession: findSession, getOperation, getRun: async () => { throw new Error('No detached Run was started'); },
+            })).toMatchObject({ activity: 'not_active', canReattach: true });
+            // Home can be away while the Session is looked up: nothing is known then, and the read still answers.
+            expect(await observeWorkflowInvocationRecoveryEvidence({ runId, invocationRecordId: childId,
+              credentials, machineId, progress: { ...leaf!.progress, execution: undefined }, serverIdentityId: homeIdentity,
+              findStartupSession: async () => { throw new Error('Home is unreachable'); },
+              getRun: async () => { throw new Error('No detached Run was started'); },
+            })).toEqual({ activity: 'unknown', canReattach: false, canContinueConversation: false });
+          }
           if (scenario === 'aggregate_publication_lost') {
             await expect(recover('startup', controller.signal)).rejects.toThrow('root_publication_transport_unavailable');
             expect(kit.rowById(childId)?.index.lifecycle).toBe('completed');
@@ -1304,7 +1416,7 @@ describe('workflow Run startup/reconnect recovery', () => {
             const writer = createWorkflowInvocationRecoveryFactWriter({ accountId, run: kit.run(), expectedRevision: kit.run().revision, storage: kit,
               encryption: { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } } });
             const leaf = await writer.readInvocation(childId);
-            if (scenario === 'startup_failure_wrong_request') expect(leaf?.index.lifecycle).toBe('running');
+            if (scenario === 'startup_failure_wrong_request' || foreignStartupAccount) expect(leaf?.index.lifecycle).toBe('running');
             else {
               expect(leaf?.index.lifecycle).toBe('failed');
               expect(leaf?.progress.reason).toEqual({ code: 'ECONNABORTED', message: 'timeout of 30000ms exceeded' });
@@ -1317,6 +1429,12 @@ describe('workflow Run startup/reconnect recovery', () => {
             expect(inputReads).toBe(0);
             expect(kit.rowById(childId)?.index.lifecycle).toBe('outcome_uncertain');
             return;
+          }
+          if (retainedAsk) {
+            await vi.waitFor(() => expect(remoteQuestion).toMatchObject({ machineId: startupMachineId, artifactId: 'remote-start-ask' }));
+            expect(inputReads).toBe(0);
+            startupApproved = true;
+            answerQuestion?.();
           }
           if (scenario === 'late_completion') {
             await vi.waitFor(() => expect(signalCompletion).toBeDefined());
@@ -1355,7 +1473,7 @@ describe('workflow Run startup/reconnect recovery', () => {
       }
     });
 
-  it.each(['cancelled_input', 'discarded_failed_quiet', 'other_input', 'handled_input', 'unknown_launch', 'deleted_session', 'failed_detached', 'failed_quiet', 'cancelled_quiet', 'startup_queued', 'startup_discard_lost', 'startup_wrong_birth',
+  it.each(['cancelled_input', 'discarded_failed_quiet', 'other_input', 'handled_input', 'unknown_launch', 'deleted_session', 'failed_detached', 'failed_quiet', 'cancelled_quiet', 'startup_queued', 'startup_remote_queued', 'startup_remote_unowned', 'startup_discard_lost', 'startup_wrong_birth',
     'missing_text', 'typed_no_result', 'late_typed_no_result', 'terminal_missing_text', 'cancelled_missing_text', 'cancelled_typed_no_result',
     'cancelled_discussion_refused_missing_text', 'cancelled_discussion_unavailable_missing_text',
     'cancelled_discussion_misbound_missing_text', 'cancelled_discussion_pending_missing_text',
@@ -1376,16 +1494,20 @@ describe('workflow Run startup/reconnect recovery', () => {
     const missingResult = scenario.endsWith('missing_text') || scenario.endsWith('typed_no_result');
     const quiet = scenario === 'failed_quiet' || scenario === 'discarded_failed_quiet' || scenario === 'cancelled_quiet' || missingResult;
     const startup = scenario.startsWith('startup_');
+    const unownedOnStop = scenario === 'startup_remote_unowned';
+    const remote = scenario.startsWith('startup_remote_');
+    const homeIdentity = 'portable-home';
+    const sessionMachineId = remote ? 'worker-away' : machineId;
     const workflowInvocation = { runId, invocationRecordId: childId };
     const localId = quiet || startup ? deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', ...workflowInvocation }) : 'exact-workflow-input';
-    const creationKey = `workflow:${runId}:${childId}`;
+    const creationKey = remote ? 'retained-startup' : `workflow:${runId}:${childId}`;
     const startupOperation = { version: 1 as const, operationId: 'startup', revision: 3, actionId: 'session.spawn_new',
-      requestId: creationKey, scope: { accountId, machineId }, title: 'Create', state: 'succeeded' as const,
+      requestId: creationKey, scope: { accountId, machineId: sessionMachineId }, title: 'Create', state: 'succeeded' as const,
       cancellation: 'supported' as const, createdAt: 1, startedAt: 1, settledAt: 2, result: { sessionId } };
     const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1,
-      sessionCreationTag: deriveWorkflowSessionCreationTag('home', runId,
+      sessionCreationTag: deriveWorkflowSessionCreationTag(remote ? homeIdentity : 'home', runId,
         scenario === 'startup_wrong_birth' ? 'unrelated-startup' : creationKey),
-      recipe: { execution: { machineId, directory: { kind: 'path', path: '/repo' } }, organization: { folderId: null, tagIds: [] },
+      recipe: { execution: { machineId: sessionMachineId, directory: { kind: 'path', path: '/repo' } }, organization: { folderId: null, tagIds: [] },
         agentTarget: { kind: 'agent', identity: { pluginId: 'external.agent', localId: 'agent' } },
         modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
         connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
@@ -1400,10 +1522,11 @@ describe('workflow Run startup/reconnect recovery', () => {
         sequence: root ? '0' : '1', parentRecordId: root ? null : rootId, memberOrdinal: '0', attempt: '0' },
       progress: { kind: 'happier.workflow-progress.v1', blockKind: root ? 'root' : 'step',
         invocationPath: { blockId: root ? '$root' : 'step', scope: [] }, attempt: '0', logicalInvocationRecordId: id,
-        ...(!root && scenario !== 'unknown_launch' ? { workspace: { descriptor: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        ...(!root && scenario !== 'unknown_launch' ? { workspace: { descriptor: { machineId: sessionMachineId, directory: '/repo', checkoutRootPath: '/repo' },
+          ...(remote ? { sessionCreationKey: creationKey } : {}) },
           execution: startup ? { kind: 'action' as const, actionId: 'session.spawn_new', actionRequestId: creationKey,
             localInputId: creationKey, input: { creationKey }, output: { operation: startupOperation },
-            awaitedOperations: [{ key: 'startup', serverId: 'home', machineId, operationId: startupOperation.operationId }] } : scenario === 'failed_detached'
+            awaitedOperations: [{ key: 'startup', serverId: 'home', machineId: sessionMachineId, operationId: startupOperation.operationId }] } : scenario === 'failed_detached'
           ? { kind: 'detached_run' as const, runId: 'failed-native-run', localInputId: localId, runtimeSelection: {} }
           : { kind: 'session' as const, sessionId, localInputId: localId } } : {}) },
     }));
@@ -1420,10 +1543,11 @@ describe('workflow Run startup/reconnect recovery', () => {
     let replyAvailable = scenario !== 'late_typed_no_result' && !lateUnavailableDiscussion;
     let discarded = false;
     let rejectDiscard = scenario === 'startup_discard_lost';
-    const stopBoundary = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async request => {
-      if (request.method !== RPC_METHODS.STOP_SESSION || request.machineId !== machineId) throw new Error('Wrong startup stop target');
+    const stopBoundary = startup ? vi.spyOn(machineRpc, remote ? 'callExactMachineRpc' : 'callMachineRpc').mockImplementation(async request => {
+      if (request.method !== RPC_METHODS.STOP_SESSION || request.machineId !== sessionMachineId) throw new Error('Wrong startup stop target');
       return { status: 'not_found' };
-    });
+    }) : undefined;
+    const localStop = unownedOnStop ? vi.spyOn(daemonControl, 'stopDaemonSession').mockResolvedValue({ status: 'not_sent' }) : undefined;
     // Real HTTP readers consume the same tombstone shape as the retained Home.
     // Only the Home/storage and socket transports are substituted.
     const server = createServer((request, response) => {
@@ -1440,10 +1564,13 @@ describe('workflow Run startup/reconnect recovery', () => {
         if (url.pathname === '/v2/sessions' || url.pathname === '/v2/sessions/archived') return reply({ sessions: [], hasNext: false, nextCursor: null });
         if (url.pathname === '/v2/sessions/lookup-by-tags') return reply({ sessions: [] });
       }
-      if (url.pathname === `/v2/sessions/${sessionId}`) return reply({ session: createSessionRecordFixture({
-        id: sessionId, active: false, encryptionMode: 'plain', machineId,
-        metadata: JSON.stringify({ machineId, path: '/repo', ...(startup ? { sessionCreationCorrespondenceV1: correspondence } : {}) }),
-      }) });
+      if (url.pathname === `/v2/sessions/${sessionId}`) {
+        const reportedMachine = unownedOnStop && discarded ? null : sessionMachineId;
+        return reply({ session: createSessionRecordFixture({
+          id: sessionId, active: false, encryptionMode: 'plain', machineId: reportedMachine,
+          metadata: JSON.stringify({ machineId: reportedMachine, path: '/repo', ...(startup ? { sessionCreationCorrespondenceV1: correspondence } : {}) }),
+        }) });
+      }
       if (retryPublication && discussion && url.pathname.endsWith('/reply') && request.method === 'POST') return reply({ v: 1, ok: true,
         progress: { v: 1, mode: 'wait', disposition: 'observing',
           workflow: { purpose: 'invocation', runId, invocationRecordId: childId },
@@ -1509,6 +1636,7 @@ describe('workflow Run startup/reconnect recovery', () => {
     try {
       const observe = createWorkflowInvocationRecoveryObserver({
         credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null }, machineId,
+        serverIdentityId: homeIdentity,
         actionExecutor: { execute: async (actionId) => {
           if (scenario === 'failed_detached' && actionId === 'execution.run.get') return { ok: true, result: {
             run: { runId: 'failed-native-run', callId: 'call', sidechainId: 'side', intent: 'agent',
@@ -1558,9 +1686,12 @@ describe('workflow Run startup/reconnect recovery', () => {
         await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => recover('reconnect', controller.signal));
       }
       if (startup) {
+        const stopUnconfirmed = unownedOnStop || scenario === 'startup_wrong_birth';
         expect(discarded).toBe(scenario !== 'startup_wrong_birth');
-        expect(kit.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: scenario === 'startup_wrong_birth' ? 'pending' : 'settled' });
-        expect(kit.rowById(childId)?.index.lifecycle).toBe(scenario === 'startup_wrong_birth' ? 'cancel_requested' : 'cancelled');
+        expect(stopBoundary?.mock.calls.map(([request]) => request.machineId)).toEqual(stopUnconfirmed ? [] : [sessionMachineId]);
+        if (localStop) expect(localStop).not.toHaveBeenCalled();
+        expect(kit.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: stopUnconfirmed ? 'pending' : 'settled' });
+        expect(kit.rowById(childId)?.index.lifecycle).toBe(stopUnconfirmed ? 'cancel_requested' : 'cancelled');
         return;
       }
       if (scenario === 'discarded_failed_quiet') {
@@ -1627,7 +1758,8 @@ describe('workflow Run startup/reconnect recovery', () => {
     } finally {
       controller.abort();
       socketBoundary.mockRestore();
-      stopBoundary.mockRestore();
+      stopBoundary?.mockRestore();
+      localStop?.mockRestore();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
   });
@@ -2041,6 +2173,36 @@ describe('workflow Run startup/reconnect recovery', () => {
       operation: 'transition', runId, parentAttempt: 3, expectedRevision: 9, state: 'succeeded', custodyState: 'settled',
     }), {});
     expect(execute.mock.calls.some(([operation]) => operation.operation === 'recovery.list' && operation.cursor === 'page-2')).toBe(true);
+  });
+
+  it.each([
+    ['outcome_uncertain', false, true], ['outcome_uncertain', true, false],
+    ['interrupted', false, false], ['paused', false, false], ['waiting_for_review', false, false], ['queued', false, false],
+  ] as const)('recovers local resources for Run state %s with local execution active %s', async (state, active, shouldCleanup) => {
+    const run = { sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null, id: runId, origin: { kind: 'direct' as const },
+      state, attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null,
+      finishedAt: null, revision: 9, machineId, workflowCustodyState: 'pending' as const, originDeliveryAckRevision: null,
+      availability, createdAt: now, updatedAt: now };
+    const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
+      if (operation.operation === 'recovery.list') return { candidates: [{ run, parentAttempt: 3 }] };
+      if (operation.operation === 'run-key.census') return createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
+      if (operation.operation === 'invocations.list') return { invocations: [], parentRevision: 9 };
+      if (operation.operation === 'invocations.get') return { invocation: null, parentRevision: 9 };
+      if (operation.operation === 'get') return { run, acceptedEnvelope: directAcceptedEnvelope(), checkpointEnvelope: checkpointEnvelope() };
+      if (operation.operation === 'transition') return { ...run, workflowCustodyState: 'settled' };
+      throw new Error(`unexpected:${String(operation.operation)}`);
+    });
+    const cleanupTerminalRun = vi.fn(async () => undefined);
+    const recover = createWorkflowRunRecoveryReader({
+      accountId, machineId, storage: { execute }, cleanupTerminalRun,
+      stopExecutingTerminalRun: id => active && id === runId,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      reconcileInvocation: vi.fn(async () => ({ kind: 'unresolved' as const })),
+    });
+
+    await recover('reconnect');
+
+    expect(cleanupTerminalRun).toHaveBeenCalledTimes(shouldCleanup ? 1 : 0);
   });
 
   it('opens only lifecycle-selected invocation rows and never coordinates or starts terminal parents', async () => {

@@ -95,7 +95,7 @@ impl From<iroh::endpoint::ConnectingError> for IrohError {
             AuthenticationError, ConnectingError, ConnectionError, TransportErrorCode,
         };
         // TLS 1.3 alert 120 is no_application_protocol (RFC 8446 §6.2).
-        // Iroh 1.1/noq carries it as QUIC CRYPTO_ERROR, locally or from the
+        // Iroh carries it as QUIC CRYPTO_ERROR, locally or from the
         // peer's CONNECTION_CLOSE. Never classify by diagnostic message text.
         let unsupported_alpn = TransportErrorCode::crypto(120);
         match error {

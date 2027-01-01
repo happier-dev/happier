@@ -2,10 +2,11 @@ import { z } from "zod/mini";
 import * as zMini from "zod/mini";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionPermissionAnsweringClientCategoryV1Schema, NativePermissionChoiceAvailabilityV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAnswerV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
-import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, SessionQuestionKindV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { SessionAnswerConsentOutcomeV1Schema, SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, SessionQuestionKindV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { ResolvedMcpToolIdentityV1Schema } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY, CurrentSessionPresentationStateV1Schema } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
 import { SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1, SessionFollowRuleSourceEvidenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
+import { AGENT_PERMISSION_INTENTS_V1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { SessionNativeCatalogChangesV1Schema } from '@happier-dev/protocol/runtime/catalog/skills';
 import { SessionRuntimeWorkStatusV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { SessionAgentStatusV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
@@ -13,9 +14,19 @@ import { SessionAgentStatusV1Schema } from '@happier-dev/protocol/sessions/metad
 /** A tool may have no input; its missing key must not make the whole Session unreadable. */
 const storedToolInput = z.catch(z.any(), undefined);
 
+import { WaitingSessionPlanOfferV1Schema } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
+
 const AgentStateObjectSchema = z.looseObject({
+    activeTurnPermissionV1: z.catch(z.optional(z.object({
+      turnId: z.string().check(z.trim(), z.minLength(1)),
+      permissionMode: z.enum(AGENT_PERMISSION_INTENTS_V1),
+    })), undefined),
+    collectUntilMs: z.catch(z.optional(z.number().check(z.int(), z.nonnegative())), undefined),
+    waitingSessionPlanOfferV1: z.catch(z.optional(WaitingSessionPlanOfferV1Schema), undefined),
     nativeCatalogChangesV1: z.optional(SessionNativeCatalogChangesV1Schema),
     workStatus: z.catch(z.nullish(SessionRuntimeWorkStatusV1Schema), null),
+    /** Finished helper results that wait for the person's next message after a Stop. */
+    heldContextCount: z.catch(z.optional(z.number().check(z.int(), z.nonnegative())), undefined),
     sessionAgentStatusV1: z.catch(z.optional(SessionAgentStatusV1Schema), undefined),
     // Protocol-owned schemas use Zod Mini, whose composition helpers live on the namespace.
     [CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY]: zMini.optional(CurrentSessionPresentationStateV1Schema),
@@ -42,6 +53,7 @@ const AgentStateObjectSchema = z.looseObject({
         questionV1: z.optional(SessionQuestionContextV1Schema),
         questionKind: z.catch(z.optional(SessionQuestionKindV1Schema), undefined),
         currentHandler: z.optional(SessionQuestionHandlerV1Schema),
+        deferred: z.optional(z.literal(true)),
         [SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1]: z.optional(SessionFollowRuleSourceEvidenceV1Schema),
         replacedRequestCreatedAt: z.optional(z.number()),
         revisesPlanRequestId: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),
@@ -71,6 +83,7 @@ const AgentStateObjectSchema = z.looseObject({
         currentHandler: z.optional(SessionQuestionHandlerV1Schema),
         answeredBy: z.optional(SessionQuestionHandlerV1Schema),
         status: z.enum(['canceled', 'denied', 'approved']),
+        canceledCause: z.catch(z.optional(z.enum(['run_ended', 'run_turn_stopped'])), undefined),
         reason: z.nullish(z.string()),
         mode: z.nullish(z.string()),
         allowedTools: z.nullish(z.array(z.string())),
@@ -80,6 +93,7 @@ const AgentStateObjectSchema = z.looseObject({
         allowTools: z.optional(z.unknown()),
         answers: z.optional(z.unknown()),
         structuredAnswersV1: z.optional(z.unknown()),
+        answerConsentOutcome: z.catch(z.optional(SessionAnswerConsentOutcomeV1Schema), undefined),
         secretAnsweredQuestionIds: z.optional(z.array(z.string())),
         answerDetails: z.optional(z.unknown()),
         answeredByWorkflow: z.optional(z.unknown()),

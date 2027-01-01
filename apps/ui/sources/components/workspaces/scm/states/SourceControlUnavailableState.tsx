@@ -12,7 +12,7 @@ import { useManagedMachineName } from '@/components/approvals/approvalReferenceR
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeConnectionUnavailableFailure, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 function sanitizeDetails(details: string | null): string | null {
     if (!details) return null;
@@ -87,14 +87,14 @@ export function SourceControlUnavailableState(props: {
     const fallback = t(resolveBodyKey(errorCode, trimmedDetails));
     const reason = errorCode === SCM_OPERATION_ERROR_CODES.INVALID_PATH
         ? getScmUserFacingError({ errorCode, fallback })
-        : fallback;
+        : describeConnectionUnavailableFailure(props.failure?.errorCode ?? errorCode, props.failure?.error) ?? fallback;
     return (
         <SurfaceStateCard
             testID={props.testID ?? 'source-control-unavailable'}
             kind="error"
             title={t('errors.sourceControlUnavailableTitle')}
             reason={reason}
-            diagnosticCode={errorCode ?? details}
+            diagnosticCode={errorCode ?? props.failure?.errorCode ?? details}
             diagnosticDetail={props.failure ? formatActionFailureDetails({ code: props.failure.errorCode,
                 context: Object.fromEntries(presentActionExecutionFailure(props.failure).technicalDetails.map(({ key, value }) => [key, value])),
             }) : errorCode ? details : undefined}

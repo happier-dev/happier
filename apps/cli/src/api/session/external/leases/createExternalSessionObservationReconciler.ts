@@ -1384,6 +1384,11 @@ export function createExternalSessionObservationReconciler(
             if (input.link.changeObservation !== undefined || existingLink.identity.changeObservation === undefined) {
                 existingLink.identity = input.link;
             }
+            const passiveStatusJoinedTranscript =
+                existingLink.identity.changeObservation !== undefined
+                && existingLink.demand.transcriptDemand === true
+                && !isStatusEvidenceDemanded(existingLink.demand)
+                && (input.demand.passiveEvent || input.demand.persistedPolicy);
             existingLink.demand = input.demand;
             existingLink.onFacts = input.onFacts;
             let initialRedescription: Promise<void> | null = null;
@@ -1401,6 +1406,18 @@ export function createExternalSessionObservationReconciler(
             }
             if (!internalOptions?.skipObserverReconcile) {
                 await reconcileObserverDemand(existingLink.resource);
+                if (
+                    passiveStatusJoinedTranscript
+                    && isCurrentLink(existingLink)
+                    && isStatusEvidenceDemanded(existingLink.demand)
+                ) {
+                    // Transcript admission already described this observer. Read
+                    // status for the joining link even if its files stay quiet.
+                    void requestResourceReconciliation(
+                        existingLink.resource,
+                        new Set([existingLink.identity.linkKey]),
+                    ).catch(() => undefined);
+                }
             }
             if (input.awaitObserverAdmission && initialRedescription) {
                 await initialRedescription;

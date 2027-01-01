@@ -7,9 +7,11 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createLegacyAccountEncryptionCurrentnessFixture, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionListQuerySourceHarness, type SessionListQuerySourceHarness } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { encodeBase64 } from '@/encryption/base64';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineReadBatchResponseFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -85,9 +87,19 @@ function setSharing(serverId: string, enabled: boolean, workflowHomeId?: string)
 }
 
 async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opinion' | 'discuss'; pane?: boolean; sheet?: boolean; longList?: boolean;
-  sourceText?: string; selectedQuote?: string; selectedQuoteFormat?: 'markdown'; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean; pageCover?: boolean } = {}) {
+  sourceText?: string; selectedQuote?: string; selectedQuoteFormat?: 'markdown'; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean; pageCover?: boolean; encrypted?: boolean } = {}) {
   await setUpBoundary(options.sharedWorkflow ? { secondaryServerIdentityId: workflowHomeId } : undefined);
   const serverId = boundary.serverIds[1]!;
+  if (options.encrypted) {
+    const secret = new Uint8Array(32).fill(7);
+    boundary.http.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+    boundary.http.answer(serverId, '/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 1 } });
+    boundary.http.answer(serverId, '/v2/account/settings', { body: { content: null, version: 0 } });
+    // The new sign-in reads the computers again. That answer must not clear the ones placed below.
+    boundary.http.answer(serverId, '/v1/machines', { status: 503, body: { error: 'unavailable' } });
+    const accountId = boundary.accountId(serverId);
+    await boundary.http.switchAccount(serverId, accountId, { token: createAccountTokenForTests(accountId), secret: encodeBase64(secret, 'base64url') });
+  }
   const sourceText = options.sourceText ?? 'The source answer.';
   setSharing(serverId, options.sharingEnabled ?? true, options.sharedWorkflow ? workflowHomeId : undefined);
   const sessionIds = ['source-session', 'reviewer-session', 'unopened-session', ...(options.longList ? ['extra-reviewer-1', 'extra-reviewer-2', 'extra-reviewer-3', 'extra-reviewer-4', 'extra-reviewer-5'] : [])];
@@ -409,6 +421,81 @@ it('names the person who gets to read the Session, not the reviewer who already 
     const text = screen.getTextContent();
     expect(text).toContain(grantTitle(t('accountDisplay.unnamed')));
     expect(text.split(beforeName).slice(1).filter(rest => rest.includes(afterName))).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+it.each([
+  { account: 'encrypted', place: 'another person\'s', named: true },
+  { account: 'encrypted', place: 'their own', named: false },
+  { account: 'plain', place: 'another person\'s', named: false },
+])('says why a refused new reviewer can\'t be asked ($account Account, $place computer; names the computer: $named), until that reviewer is gone', async ({ account, place, named }) => {
+  const { screen, serverId, previewPath } = await mount({ pane: true, encrypted: account === 'encrypted' });
+  act(() => storage.setState(state => ({ machineListByServerId: { ...state.machineListByServerId,
+    [serverId]: (state.machineListByServerId[serverId] ?? []).map(machine => ({ ...machine, isShared: place !== 'their own' })) } })));
+  const [foreignText, generalText] = [t('errors.pqAccountForeignMachine'), t('session.collaboration.discussion.secondOpinion.disclosure.notAllowed')];
+  const viewer = boundary.accountId(serverId);
+  const source = { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
+  boundary.http.answer(serverId, `POST ${previewPath}`, { select: input => {
+    const request = input as { reviewers: Array<{ selection: { kind: string } }> };
+    return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [viewer],
+      sourceContentReady: true, discussionAudienceAccountIds: [viewer], missingDiscussionSourceAccountIds: [],
+      discussionDisclosure: { ok: true }, canGrantSource: true, reviewers: request.reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read',
+        runtimeAccountId: reviewer.selection.kind === 'session' ? viewer : null, audienceAccountIds: [viewer], missingSourceAccountIds: [], canGrantSource: true,
+        disclosure: reviewer.selection.kind === 'session' ? { ok: true } : { ok: false, reason: 'destination_runtime_not_allowed' } })) }) } };
+  } });
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewers-more')).not.toBeNull());
+    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who-filter:preset')).not.toBeNull());
+    await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
+    const work = 'start-as-row:preset:builtin:work';
+    await vi.waitFor(() => expect(screen.findByTestId(work)).not.toBeNull());
+    await screen.pressByTestIdAsync(work);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(named ? foreignText : generalText));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect(screen.getTextContent()).toContain(named ? foreignText : generalText);
+    expect(screen.getTextContent()).not.toContain(named ? generalText : foreignText);
+    expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
+    await vi.waitFor(() => expect(screen.findByTestId(work)).not.toBeNull());
+    await screen.pressByTestIdAsync(work);
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain(named ? foreignText : generalText));
+    // This fixture's Sessions are plain, so only the plain Account can ask one of them instead.
+    if (account === 'encrypted') return;
+    await screen.pressByTestIdAsync('contextual-start-who-filter:all');
+    await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  } finally { await screen.unmount(); }
+});
+
+it.each([
+  { account: 'encrypted', shared: true, says: 'computer' },
+  { account: 'encrypted', shared: false, says: 'reads' },
+  { account: 'plain', shared: true, says: 'reads' },
+])('says before Post what a new reviewer\'s computer gets ($account Account, another person\'s computer: $shared)', async ({ account, shared, says }) => {
+  const { screen, serverId, previewPath } = await mount({ pane: true, encrypted: account === 'encrypted' });
+  act(() => storage.setState(state => ({ machineListByServerId: { ...state.machineListByServerId,
+    [serverId]: (state.machineListByServerId[serverId] ?? []).map(machine => ({ ...machine, isShared: shared })) } })));
+  const viewer = boundary.accountId(serverId);
+  const source = { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
+  boundary.http.answer(serverId, `POST ${previewPath}`, { select: input => {
+    const request = input as { reviewers: Array<{ selection: { kind: string } }> };
+    return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [viewer],
+      sourceContentReady: true, discussionAudienceAccountIds: [viewer], missingDiscussionSourceAccountIds: [],
+      discussionDisclosure: { ok: true }, canGrantSource: true, reviewers: request.reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read',
+        runtimeAccountId: viewer, audienceAccountIds: [viewer], missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } })) }) } };
+  } });
+  const [computerText] = t('session.collaboration.discussion.participantComputerBody', { name: '|' }).split('|') as [string, string];
+  const reads = t('session.collaboration.discussion.secondOpinion.readsAsYouBody');
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewers-more')).not.toBeNull());
+    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who-filter:preset')).not.toBeNull());
+    await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
+    const work = 'start-as-row:preset:builtin:work';
+    await vi.waitFor(() => expect(screen.findByTestId(work)).not.toBeNull());
+    await screen.pressByTestIdAsync(work);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(says === 'computer' ? computerText : reads));
+    expect(screen.getTextContent()).not.toContain(says === 'computer' ? reads : computerText);
   } finally { await screen.unmount(); }
 });
 
@@ -983,6 +1070,7 @@ it.each([
       .flatMap(request => (request.input as { reviewers: Array<{ selection: { kind: string } }> }).reviewers.map(reviewer => reviewer.selection.kind));
     expect(kinds).not.toContain('agent');
     await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who-filter:preset')).not.toBeNull());
     await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
     await vi.waitFor(() => expect(screen.findByTestId('start-as-row:preset:builtin:work')).not.toBeNull());
     if (Object.values(machines).includes('role-off')) {
@@ -1089,10 +1177,10 @@ it('sends the guest’s Fresh opinions as one Workflow on the selected shared co
     discussionId: 'committed-thread', ownerAccountId: accountId, access: 'owner', grants: [], changed: true,
   } });
   const custodian = { accountId: 'machine-owner', displayName: 'Machine owner' };
-  const access = { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } as const;
+  const access = { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const;
   const machine = { ...createPlainSharedMachineRowFixture({ id: 'review-machine', custodianAccountId: custodian.accountId,
     machine: createMachineFixture({ id: 'review-machine', active: true, activeAt: Date.now(),
-      installationPublicKey: await servedMachineActionRelayInstallationPublicKey() }) }), access, accessClass: 'full' };
+      installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() }) }), access, accessClass: 'full' };
   boundary.http.answer(serverId, '/v1/machines', { body: [machine] });
   boundary.http.answer(serverId, '/v1/machines/review-machine', { body: { machine } });
   boundary.http.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({
@@ -1112,6 +1200,12 @@ it('sends the guest’s Fresh opinions as one Workflow on the selected shared co
     await screen.pressByTestIdAsync(firstReviewer);
   }
   await vi.waitFor(() => expect(boundary.http.requestsFor(previewPath)).toHaveLength(1));
+  // The App reads that computer from the Home, which keeps its list under its own name.
+  await act(async () => {
+    const listed = createMachineFixture({ id: machine.id, active: true, activeAt: Date.now(), isShared: true, access, accessClass: 'full' });
+    storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [workflowHomeId]: [listed] } });
+    publishMachineActivityForTest([listed]);
+  });
   await screen.pressByTestIdAsync('second-opinion.reviewer:unopened-session');
   await vi.waitFor(() => expect(boundary.http.requestsFor(previewPath)).toHaveLength(2));
   const places = screen.findAllByType(WorkflowProjectTargetControl)
@@ -1137,30 +1231,43 @@ it('sends the guest’s Fresh opinions as one Workflow on the selected shared co
   await screen.unmount();
 });
 
-it('keeps Fresh opinions from asking until it knows where to run, and surfaces the typed refusal', async () => {
+it.each(['are still being read', 'include none of their own', 'include their own, which is off', 'include their own, which is Restricted', 'include only a colleague\'s that starts without their sign-in'] as const)(
+  'asks each of several reviewers in the one question when no computer can run Fresh opinions (computers %s)', async place => {
   const { screen, serverId, previewPath } = await mount();
-  storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: [] } });
+  const thread = answerDiscussionThreadForTests(boundary.http, serverId, { accountId: boundary.accountId(serverId), loseCreate: false, loseFirstRejoin: false });
+  boundary.http.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { body: {
+    discussionId: 'committed-thread', ownerAccountId: boundary.accountId(serverId), access: 'owner', grants: [], changed: true } });
+  const colleagues = createMachineFixture({ id: 'colleague-machine', active: true, activeAt: Date.now(), isShared: true, accessClass: 'restricted',
+    access: { custodian: { accountId: 'colleague', displayName: 'Colleague' }, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } });
+  const own = createMachineFixture({ id: 'review-machine', active: false, activeAt: 0 });
+  const ownRestricted = createMachineFixture({ id: 'review-machine', active: true, activeAt: Date.now(),
+    access: { custodian: { accountId: boundary.accountId(serverId), displayName: 'Me' }, role: 'manage', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } });
+  const machines = place === 'are still being read' ? null : place === 'include none of their own' ? []
+    : place === 'include their own, which is off' ? [own] : place === 'include their own, which is Restricted' ? [ownRestricted] : [colleagues];
+  await act(async () => {
+    storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: machines } });
+    if (machines) publishMachineActivityForTest(machines);
+  });
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
   await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
   await vi.waitFor(() => expect(boundary.http.requestsFor(previewPath)).toHaveLength(1));
-  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
   await screen.pressByTestIdAsync('second-opinion.reviewer:unopened-session');
   await vi.waitFor(() => expect(boundary.http.requestsFor(previewPath)).toHaveLength(2));
-  expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
-  expect(screen.findByTestId('second-opinion-machine-row')).not.toBeNull();
-  // The controller boundary: a multi-reviewer Ask with no placement returns the Action's typed refusal.
-  const { createDiscussionSecondOpinionController } = await import('./discussionSecondOpinionController');
-  const controller = createDiscussionSecondOpinionController({ scope: { serverId, accountId: boundary.accountId(serverId) },
-    availability: 'available', source: { kind: 'session', message: { kind: 'session',
-      session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } },
-    draft: { title: 'Second opinion', question: 'Is this right?', reviewers: [
-      { selection: { kind: 'session', session: { serverId, sessionId: 'reviewer-session' } } },
-      { selection: { kind: 'session', session: { serverId, sessionId: 'unopened-session' } } }] } });
-  await controller.preview();
-  const refused = await controller.ask({ project: null });
-  // The owner's typed refusal passes through with the Action's request ID for diagnosis (`discussionClientFailure`).
-  expect(refused).toEqual({ kind: 'failed', errorCode: 'target_unavailable', requestId: expect.any(String) });
-  expect(boundary.http.requestsFor('/v1/discussions')).toHaveLength(0);
+  if (place === 'are still being read') {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion-machine-row')).not.toBeNull());
+    expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
+    await screen.unmount();
+    return;
+  }
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  expect(screen.findByTestId('second-opinion-machine-row')).toBeNull();
+  expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'second-opinion.ask')!.props.title)
+    .toBe(t('session.collaboration.discussion.secondOpinion.ask'));
+  await screen.pressByTestIdAsync('second-opinion.ask');
+  await vi.waitFor(() => expect(thread.messages).toHaveLength(2));
+  expect(thread.messages[1]).toMatchObject({ content: { t: 'plain', v: { parts: expect.arrayContaining([
+    { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer-session' } },
+    { t: 'mention', participant: { kind: 'session', sessionId: 'unopened-session' } }]) } } });
   await screen.unmount();
 });
 
@@ -1224,6 +1331,28 @@ it('says beside its button why the ask stopped, and asks another reviewer in the
 });
 
 it.each([
+  ['access_denied', 'gone', () => t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') })],
+  ['machine_unavailable', 'gone', () => t('session.startFailure.cause.machine_revoked_or_replaced')],
+  ['machine_unavailable', 'listed', () => t('errors.daemonUnavailableBody')],
+  ['content_unpublished', 'locked', () => t('machine.lockedReason.unpublished')],
+  // The answer to review can't be opened here; the computer itself is fine.
+  ['encryption_material_unavailable', 'listed', () => t('errors.encryptionKeyNotOnDevice')],
+] as const)('says in the computer\'s own words why a new reviewer cannot start there (%s, %s)', async (errorCode, place, words) => {
+  await setUpBoundary();
+  const { SecondOpinionNotice } = await import('./DiscussionSecondOpinionSheet');
+  const serverId = boundary.serverIds[1]!;
+  const listed = createMachineFixture({ id: 'review-machine',
+    ...(place === 'locked' ? { metadata: null, availability: { kind: 'locked', reason: 'content_unpublished' } } : {}) });
+  storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: place === 'gone' ? [] : [listed] } });
+  const screen = await renderScreen(<SecondOpinionNotice serverId={serverId} working={false}
+    result={{ operation: 'second_opinion', outcome: { kind: 'failed', errorCode } }}
+    reviewers={[{ kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:work', presetName: 'Code' },
+      placement: { executionTarget: { serverId, machineId: 'review-machine' }, directory: { kind: 'managed' } } }]} />);
+  expect(screen.findByType(SurfaceStateCard).props.title).toBe(words());
+  await screen.unmount();
+});
+
+it.each([
   ['agent_signed_out', { ok: false, errorCode: 'agent_signed_out', error: 'agent_signed_out',
     details: { type: 'error', code: 'agent_signed_out', retryable: false, agentId: 'claude' } },
     () => `${t('machineAgents.spawnSignedOut', { agent: 'Claude', machine: 'Review computer' })} ${t('machineAgents.signInOrSwitchMachine', { agent: 'Claude' })}`, true],
@@ -1231,14 +1360,24 @@ it.each([
     details: { reason: 'machine_installation_missing', requiredFact: 'machine_installation', remedy: 'register_machine' } }, null, false],
   ['session_access_external_sharing_disabled', undefined,
     () => `${t('teams.settings.externalSharingSection')}: ${t('teams.policy.externalSharingDisabled')}`, false],
+  // Its Session was made and refused: the same place can't start again.
+  ['grant_invalid', { ok: false, errorCode: 'grant_invalid', error: 'grant_invalid',
+    failureCause: { phase: 'external_action.session_birth.publish', errorClass: 'Error', errorCode: 'grant_invalid', httpStatus: 409 } },
+    () => `${t('session.startFailure.sessionCreated')} ${t('session.startFailure.reviewerChooseAgain')}`, false],
+  ['team_credential_access_removed', { ok: false, errorCode: 'team_credential_access_removed', error: 'team_credential_access_removed',
+    failureCause: { phase: 'external_action.session_birth.publish', errorClass: 'Error', errorCode: 'team_credential_access_removed', httpStatus: null } },
+    () => [t('session.startFailure.teamCredentialSessionCreated'), t('session.startFailure.teamCredentialBinding.access_removed'),
+      t('session.startFailure.reviewerChooseAgain')].join(' '), false],
 ] as const)('words the refusal of a reviewer that could not start (%s) and leads to its repair', async (errorCode, failure, words, signIn) => {
   await setUpBoundary();
   const { SecondOpinionNotice } = await import('./DiscussionSecondOpinionSheet');
   const serverId = boundary.serverIds[1]!;
   storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: [createMachineFixture({ id: 'review-machine',
     metadata: { ...createMachineFixture().metadata!, displayName: 'Review computer' } })] } });
-  const outcome = { kind: 'succeeded' as const, value: { status: 'pending' as const, stage: 'invite' as const, errorCode, ...(failure ? { failure } : {}), grantedAccountIds: [] } };
-  const screen = await renderScreen(<SecondOpinionNotice serverId={serverId} working={false} result={{ operation: 'second_opinion', outcome }}
+  const screen = await renderScreen(<SecondOpinionNotice serverId={serverId} working={false} result={{
+    operation: 'second_opinion',
+    outcome: { kind: 'succeeded', value: { status: 'pending', stage: 'invite', errorCode, ...(failure ? { failure } : {}), grantedAccountIds: [] } },
+  }}
     reviewers={[{ kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:work', presetName: 'Code' },
       placement: { executionTarget: { serverId, machineId: 'review-machine' }, directory: { kind: 'managed' } } }]} />);
   const card = screen.findByType(SurfaceStateCard).props;

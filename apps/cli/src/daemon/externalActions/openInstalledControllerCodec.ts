@@ -6,6 +6,7 @@ import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
   type InstallationRecipientV1, type InstallationXWingOpenerV1, type ManagedControllerOpenedActionCodec } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 
@@ -38,8 +39,8 @@ export async function withInstallationXWingSeed<T>(loadSeed: () => Promise<Uint8
 
 /** This computer as the recipient of its own box. It reads both keys itself, so nobody has to name them. */
 export async function readOwnInstallationRecipient(
-  installation: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'>): Promise<InstallationRecipientV1> {
-  return await loadInstallationKeysV1({ installationPublicKey: installation.publicKey,
+  installation: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'> & Readonly<{ privateKey: string | Uint8Array }>): Promise<InstallationRecipientV1> {
+  return await loadInstallationKeysV1({ installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
     installationXWingPublicKey: await readInstallationXWingPublicKey(installation) });
 }
 

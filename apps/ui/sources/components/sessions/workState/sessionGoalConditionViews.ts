@@ -3,10 +3,13 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/sameStrictJsonVa
 import type { ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { areSessionGoalConditionsMetV1, hasRemovedSessionGoalCasesV1, readCurrentSessionGoalConditionAnswersV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import type { SessionGoalCheckAnswerV1, SessionGoalConditionAnswerV1, SessionGoalConditionHistoryEntryV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
-import type { WorkflowGoalConditionV1, WorkflowGoalEvidenceReasonV1, WorkflowGoalMeasurementSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import { atWorkflowDecimalPrecision, formatWorkflowDecimal, parseWorkflowMeasurementDecimal, type WorkflowExactDecimal } from '@happier-dev/protocol/workflows/workflowDecimalV1';
+import { readWorkflowGoalReviewSourceV1, type WorkflowGoalConditionV1, type WorkflowGoalConditionVerdictV1, type WorkflowGoalEvidenceReasonV1, type WorkflowGoalMeasurementSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import type { TranslationKeyNoParams } from '@/text/i18n';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 import { resolveGoalStatusLabelKey } from './goalActionVisibility';
@@ -41,17 +44,63 @@ export function describeGoalComparison(comparator: GoalComparator, value = ''): 
     return t(TARGET_WORDS[comparator], { value }).trim();
 }
 
+/** A count needs no word beside it and a share is read in percent. Every other unit is the source's own word. */
+const SHOWN_UNITS: ReadonlyMap<string, Readonly<{ sign: string; places: number }>> = new Map([
+    ['count', { sign: '', places: 0 }], ['ratio', { sign: '%', places: 2 }],
+]);
+
+function movePoint({ units, scale }: WorkflowExactDecimal, places: number): WorkflowExactDecimal {
+    const moved = scale - places;
+    return moved < 0 ? { units: units * 10n ** BigInt(-moved), scale: 0 } : { units, scale: moved };
+}
+
+export function describeGoalUnit(unit: string): string {
+    return SHOWN_UNITS.get(unit)?.sign ?? unit;
+}
+
+/** A number as people read it, with its unit: "412", "5%", "3.4 s". */
+export function writeGoalAmount(number: string, unit: string): string {
+    const shown = SHOWN_UNITS.get(unit);
+    return shown ? `${number}${shown.sign}` : `${number} ${unit}`;
+}
+
+/** The stored number as people read it, and back: 0.05 of a ratio is 5. */
+function shownGoalNumber(number: string, unit: string): string {
+    const places = SHOWN_UNITS.get(unit)?.places;
+    return places ? formatWorkflowDecimal(movePoint(parseWorkflowMeasurementDecimal(number), places)) : number;
+}
+function storedGoalNumber(number: string, unit: string): string {
+    const places = SHOWN_UNITS.get(unit)?.places;
+    return places ? formatWorkflowDecimal(movePoint(parseWorkflowMeasurementDecimal(number), -places)) : number;
+}
+
+/** What was read or measured, a share to two places. */
+export function describeGoalNumber(value: number, unit: string): string {
+    const places = SHOWN_UNITS.get(unit)?.places;
+    return writeGoalAmount(places
+        ? formatWorkflowDecimal(atWorkflowDecimalPrecision(movePoint(parseWorkflowMeasurementDecimal(String(value)), places), 2)) : String(value), unit);
+}
+
 /** What a condition should be, as the line shows it and as the person edits it. */
 export function describeGoalConditionTarget(condition: ConditionWords): string {
     return condition.kind === 'qualitative'
         ? condition.words
-        : describeGoalComparison(condition.comparator, `${condition.target} ${condition.unit}`);
+        : describeGoalComparison(condition.comparator, writeGoalAmount(shownGoalNumber(condition.target, condition.unit), condition.unit));
 }
+
+const MEASURE_WORDS: ReadonlyMap<string, TranslationKeyNoParams> = new Map([
+    ['events', 'deploymentTelemetry.product.cards.events'], ['uniqueActors', 'deploymentTelemetry.product.metrics.visitors'],
+    ['visits', 'deploymentTelemetry.product.metrics.visits'], ['bounceRate', 'deploymentTelemetry.product.metrics.bounceRate'],
+    ['conversionFromStart', 'deploymentTelemetry.product.metrics.conversionRate'],
+]);
 
 /** The script, the command, or what the connected service measures. */
 export function describeGoalSourceName(source: WorkflowGoalMeasurementSourceV1): string {
     if (source.kind === 'command') return source.input.command;
-    if (source.kind === 'reading') return source.binding.measure;
+    if (source.kind === 'reading') {
+        const words = MEASURE_WORDS.get(source.binding.measure);
+        return words ? t(words) : source.binding.measure;
+    }
     return source.input.selection.kind === 'named' ? source.input.selection.name : source.input.selection.source.target;
 }
 
@@ -88,9 +137,11 @@ function readMeasuredTarget(before: MeasuredCondition, target: string): Measured
         const words = target.toLocaleLowerCase();
         if (!words.startsWith(prefix.toLocaleLowerCase()) || !words.endsWith(suffix.toLocaleLowerCase())) continue;
         const value = target.slice(prefix.length, target.length - suffix.length).trim();
-        if (!value.endsWith(before.unit)) continue;
-        const number = value.slice(0, value.length - before.unit.length).trim();
-        if (!DECIMAL.test(number)) continue;
+        const unit = describeGoalUnit(before.unit);
+        if (!value.endsWith(unit)) continue;
+        const written = value.slice(0, value.length - unit.length).trim();
+        if (!DECIMAL.test(written)) continue;
+        const number = storedGoalNumber(written, before.unit);
         return { ...before, comparator, target: number, precision: Math.max(before.precision, number.split('.')[1]?.length ?? 0) };
     }
     return null;
@@ -105,14 +156,16 @@ function describeAnswer(
     answer: SessionGoalCheckAnswerV1 | undefined,
     kind: ConditionWords['kind'],
     proof: WorkflowGoalConditionV1['proof'] | undefined,
+    readsSource: boolean,
 ): string | undefined {
     if (answer?.coverage) return t('goalControl.conditions.covered', { passed: answer.coverage.passed, total: answer.coverage.total });
-    if (answer?.value) return `${answer.value.value} ${answer.value.unit}`;
+    if (answer?.value) return describeGoalNumber(answer.value.value, answer.value.unit);
     if (answer?.verdict === 'met' && (proof === 'independent' || proof === 'person')) return undefined;
     if (answer?.evidenceReason === 'opinion_disagreed') return t('goalControl.standing.secondOpinion');
     if (answer === undefined || answer.verdict === 'not_known') {
         if (kind === 'measure') return describeGoalReadingProblem(answer?.evidenceReason, answer?.sourceFailure?.code)
-            ?? t('goalControl.conditions.noMeasurement');
+            // Where a number comes from is known; only the first check reads it for the Goal.
+            ?? t(answer === undefined && readsSource ? 'goalControl.conditions.notReadYet' : 'goalControl.conditions.noMeasurement');
         if (proof === 'person') return t('goalControl.conditions.needsPerson');
         if (proof === 'independent' && answer) return t('goalControl.conditions.needsSecondAgent');
     }
@@ -125,6 +178,7 @@ function answerState(
     people: ConditionPeople,
     proof?: WorkflowGoalConditionV1['proof'],
     fewerCases = false,
+    readsSource = false,
 ): GoalConditionLineState {
     if (answer && isGoalPersonAnswer(answer)) {
         const { accountId, answer: said, answeredAt } = answer.person;
@@ -139,7 +193,7 @@ function answerState(
     const state = answer?.verdict === 'met' ? { kind: 'met', label: t('goalControl.conditions.met') } as const
         : answer?.verdict === 'not_met' ? { kind: 'notMet', label: t('goalControl.conditions.notMet') } as const
         : { kind: 'notKnown', label: t('goalControl.conditions.notKnown') } as const;
-    const found = describeAnswer(answer, kind, proof);
+    const found = describeAnswer(answer, kind, proof, readsSource);
     // 33 of 33 after a case was taken out isn't the 34 the Goal once asked for.
     const detail = found && fewerCases && answer?.coverage ? t('goalControl.conditions.revisedScope', { covered: found }) : found;
     return {
@@ -147,6 +201,23 @@ function answerState(
         ...(detail === undefined ? {} : { detail }),
         ...(state.kind === 'notKnown' && proof === 'person' ? { needsYou: true } : {}),
     };
+}
+
+const REVIEW_OPEN_WORDS: Partial<Record<WorkflowGoalEvidenceReasonV1, TranslationKeyNoParams>> = {
+    proof_missing: 'goalControl.conditions.reviewUnclear', source_changed: 'goalControl.conditions.reviewOutdated',
+    review_requested_changes: 'goalControl.conditions.reviewAsksChanges', check_failed: 'goalControl.conditions.reviewOpenFinding',
+};
+
+/** What the Goal's named Reviews say: the last known answers, and the conditions that are read for the first time. */
+export type GoalReviewReads = Readonly<{ verdicts: readonly WorkflowGoalConditionVerdictV1[]; reading: readonly string[] }>;
+
+/** What the named Review says and why; one that couldn't be read isn't known, with its owner's reason. */
+function reviewState({ status, reason, detail }: Pick<WorkflowGoalConditionVerdictV1, 'status' | 'reason' | 'detail'>): GoalConditionLineState {
+    if (status === 'met') return { kind: 'met', label: t('goalControl.conditions.met') };
+    const words = reason && REVIEW_OPEN_WORDS[reason];
+    const why = words ? t(words) : detail && resolveActionExecutionFailureMessage({ ok: false, errorCode: detail, error: detail }, t('common.requestFailed'));
+    return { ...(status === 'not_met' ? { kind: 'notMet', label: t('goalControl.conditions.notMet') } as const
+        : { kind: 'notKnown', label: t('goalControl.conditions.notKnown') } as const), ...(why ? { detail: why } : {}) };
 }
 
 /** Who answered, as the reader knows them, and the moment the ages are told from. */
@@ -189,17 +260,19 @@ export function readGoalConditionPeople(goal: SessionWorkStateItem | null): read
 
 /**
  * The Goal's conditions as lines. Only an answer to the Goal as it reads now counts; what an earlier wording was
- * told stands below, newest first.
+ * told stands below, newest first. `reviews` is what the named Reviews say now: only that settles their conditions.
  */
 export function buildSessionGoalConditionViews(
     goal: SessionWorkStateItem,
     openInvocation: (invocation: WorkflowAcceptedInvocationAddressV1) => void,
     people: ConditionPeople = { nameOf: () => null, now: Date.now() },
     openReview?: (round: ReviewRoundBindingV1) => void,
+    { verdicts: reviews, reading }: GoalReviewReads = { verdicts: [], reading: [] },
 ): Readonly<{ items: readonly SessionGoalConditionView[]; past: readonly SessionGoalPastAnswerView[] }> {
     const currentAnswers = readCurrentSessionGoalConditionAnswersV1(goal) ?? [];
     const earlier: readonly SessionGoalConditionHistoryEntryV1[] = goal.conditionHistory ?? [];
-    const reached = areSessionGoalConditionsMetV1(goal);
+    const metReviews = reviews.filter(review => review.status === 'met').map(review => review.conditionId);
+    const reached = areSessionGoalConditionsMetV1(goal, metReviews);
     const items = (goal.conditions ?? []).map((condition): SessionGoalConditionView => {
         const answers = currentAnswers.filter(candidate => candidate.conditionId === condition.id);
         const check = answers.find(isGoalCheckAnswer);
@@ -215,20 +288,26 @@ export function buildSessionGoalConditionViews(
             const scope = entry.answer === undefined ? entry.condition : entry.answer.condition;
             return id === condition.id && entry.reason && hasRemovedSessionGoalCasesV1(scope.caseIds, condition.caseIds);
         });
-        const state = answerState(answer, condition.kind, people, condition.proof, fewerCases);
-        const open = areSessionGoalConditionsMetV1({ ...goal, conditions: [condition] }) ? undefined
+        const reviewSource = readWorkflowGoalReviewSourceV1(condition);
+        const review = reviews.find(candidate => candidate.conditionId === condition.id);
+        const verdict = review?.status ?? answer?.verdict;
+        // Nothing true can be said before the first read ends, unless a check has said it.
+        const loading = reviewSource !== undefined && reading.includes(condition.id) && (answer?.verdict ?? 'not_known') === 'not_known';
+        const state: GoalConditionLineState = loading ? { kind: 'notKnown', label: t('common.loading'), loading } : reviewSource ? reviewState(review ?? { status: verdict ?? 'not_known' })
+            : answerState(answer, condition.kind, people, condition.proof, fewerCases, condition.kind === 'measure' && condition.source !== undefined);
+        const open = loading || areSessionGoalConditionsMetV1({ ...goal, conditions: [condition] }, metReviews) ? undefined
             : state.kind === 'met' && condition.proof !== 'person' ? 'checkedAgain' as const : 'missing' as const;
         return {
             id: condition.id, name: condition.name, target: describeGoalConditionTarget(condition),
             state: state.kind === 'met' && open === 'missing' && !said ? { ...state, needsYou: true } : state,
             ...(open ? { open } : {}),
-            ...(answer ? {} : { unanswered: true as const }),
+            ...(answer || review ? {} : { unanswered: true as const }),
             ...(condition.caseIds?.length ? { needsReason: true as const } : {}),
-            ...goalAnswerLink(answer, openInvocation, openReview),
+            ...(reviewSource && openReview ? { onOpen: () => openReview(reviewSource.round) } : goalAnswerLink(answer, openInvocation, openReview)),
             // A reached Goal has nothing left to confirm, but a yes too many can still be taken back.
             ...(condition.proof === 'person' && (goal.status !== 'complete' || reached) ? { personAnswer: said?.person.answer ?? null } : {}),
             // Asked and not answered: by a person who hasn't looked, or by a check that couldn't tell.
-            ...(answer?.verdict === 'not_known' || (condition.proof === 'person' && said?.person.answer !== 'yes') ? { stuck: true as const } : {}),
+            ...((verdict === 'not_known' && !loading) || (condition.proof === 'person' && said?.person.answer !== 'yes') ? { stuck: true as const } : {}),
         };
     });
     const current = new Set((goal.conditions ?? []).map(condition => condition.id));
@@ -263,8 +342,9 @@ export function buildSessionGoalConditionViews(
 export function goalConditionDrafts(goal: SessionWorkStateItem | null): readonly SessionGoalConditionDraft[] {
     return (goal?.conditions ?? []).map(condition => ({
         id: condition.id, name: condition.name, proof: condition.proof,
+        ...(condition.kind === 'qualitative' && 'source' in condition ? { review: condition.source.round } : {}),
         ...(condition.kind === 'measure' && condition.source ? {
-            target: condition.target,
+            target: condition.source.kind === 'reading' ? shownGoalNumber(condition.target, condition.unit) : condition.target,
             source: { from: condition.source, comparator: condition.comparator, unit: condition.unit,
                 measures: condition.measure && condition.subject ? { measure: condition.measure, subject: condition.subject } : null },
         } : { target: describeGoalConditionTarget(condition) }),
@@ -288,8 +368,11 @@ export function goalConditionsFromDrafts(
         if (draft.source) {
             const { from, comparator, measures } = draft.source;
             const unit = draft.source.unit.trim();
-            const number = readGoalTargetNumber(target);
-            if (!unit || number === null) return before ? [before] : [];
+            const written = readGoalTargetNumber(target);
+            if (!unit || written === null) return before ? [before] : [];
+            // The same number keeps the digits it was saved with.
+            const number = from.kind !== 'reading' ? written
+                : before?.kind === 'measure' && before.unit === unit && shownGoalNumber(before.target, unit) === written ? before.target : storedGoalNumber(written, unit);
             const called = name || measures?.measure || describeGoalSourceName(from);
             const criterion = {
                 id: draft.id, name: called, kind: 'measure' as const, mustStay: before?.mustStay ?? false, proof: draft.proof,
@@ -303,7 +386,14 @@ export function goalConditionsFromDrafts(
                 : { ...criterion, ...measures, source: from };
             return [before && sameStrictJsonValue(before, next) ? before : next];
         }
-        const sourceTaken = before?.kind === 'measure' && before.source !== undefined;
+        if (draft.review) {
+            if (!name && !target) return [];
+            const next: WorkflowGoalConditionV1 = { id: draft.id, name: name || target, kind: 'qualitative', words: target || name,
+                mustStay: before?.mustStay ?? false, proof: 'independent', ...(before?.caseIds ? { caseIds: before.caseIds } : {}),
+                source: { kind: 'review', round: draft.review } };
+            return [before && sameStrictJsonValue(before, next) ? before : next];
+        }
+        const sourceTaken = before !== undefined && 'source' in before && before.source !== undefined;
         if (before && !sourceTaken && before.name === name && describeGoalConditionTarget(before) === target) {
             return [before.proof === draft.proof ? before : { ...before, proof: draft.proof }];
         }

@@ -113,7 +113,7 @@ describe('admitted Channels checkpoint supervisor caller provenance', () => {
                 runtimeOptions: {
                     scopedActionRuntime: {
                         credentials: { token: 'fixture-account-token', encryption: null },
-                        actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null, allowEnvironmentOverride: false }),
+                        actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null }),
                     },
                     resolveCurrentMachineId: () => home.machineId,
                     resolveCurrentMachineExecutionOriginContext: async () => kind === 'missing-origin' ? null

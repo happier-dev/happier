@@ -29,11 +29,13 @@ import { buildBackupVaultUsageRow } from '../planQuotaRows';
 import {
   backupVaultNotice,
   backupVaultSizes,
+  formatBackupVaultStanding,
   formatBackupVaultSubscription,
   formatMinorAmount,
   formatPlanCheckoutActionError,
   formatStorageBytes,
   HOSTED_CHECKOUT_SELLER,
+  plannedBackupVaultBytes,
 } from '../planSurfaceCopy';
 import { checkCheckoutReceipt } from './checkCheckoutReceipt';
 import { PurchaseLegalFinePrint } from './PurchaseLegalFinePrint';
@@ -101,9 +103,10 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
     message: props.initialError,
     resolvedBy: props.returnedCheckout ? 'activation' : undefined,
   } : null);
+  const planned = plannedBackupVaultBytes(subscription);
   const resolvedBy = error?.resolvedBy;
   if (subscription && resolvedBy && (resolvedBy === 'activation' || (
-    subscription.storageBytes === resolvedBy.storageBytes
+    (planned ?? subscription.storageBytes) === resolvedBy.storageBytes
     && (!resolvedBy.subscriptionId || subscription.subscriptionId === resolvedBy.subscriptionId)
     && (!resolvedBy.mustRenew || subscription.renews === true)
   ))) {
@@ -118,10 +121,14 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
   }, [onClose, scope]);
 
   const heldOffer = subscription ? offers.find((offer) => offer.storageBytes === subscription.storageBytes) : undefined;
-  const offer = offers.find((candidate) => candidate.offerId === chosenId) ?? (subscription ? heldOffer : offers[0]);
+  const plannedOffer = offers.find((offer) => offer.storageBytes === planned);
+  // The size this Vault goes on with: the planned one, else the one it has.
+  const nextOffer = planned === undefined ? heldOffer : plannedOffer;
+  const offer = offers.find((candidate) => candidate.offerId === chosenId) ?? (subscription ? nextOffer : offers[0]);
+  const keeps = offer !== undefined && offer === heldOffer && planned !== undefined;
   const screen = pending && (pending.subscribedAtOpen || !subscription) ? 'pending' : subscription ? 'active' : 'offer';
-  // The size someone has is nothing to press for, unless its subscription ends and choosing it renews it.
-  const changes = Boolean(subscription && offer && (offer !== heldOffer || subscription.renews === false));
+  // That size is nothing to press for, unless its subscription ends and choosing it renews it.
+  const changes = Boolean(subscription && offer && (offer !== nextOffer || subscription.renews === false));
 
   const pickSize = React.useCallback((id: string) => {
     setChosenId(id);
@@ -135,26 +142,28 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
     setBusy('pay');
     setError(null);
     try {
-      const checkout = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId, interval: 'month' }, context);
-      if (!scope.isCurrent()) return;
-      if (checkout.ok) {
-        const { checkoutId } = BillingCheckoutOpenResultV1Schema.parse(checkout.result);
-        setPending({ ...(checkoutId ? { checkoutId } : {}), subscribedAtOpen: subscription !== undefined });
-        return;
+      if (!keeps) {
+        const checkout = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId, interval: 'month' }, context);
+        if (!scope.isCurrent()) return;
+        if (checkout.ok) {
+          const { checkoutId } = BillingCheckoutOpenResultV1Schema.parse(checkout.result);
+          setPending({ ...(checkoutId ? { checkoutId } : {}), subscribedAtOpen: subscription !== undefined });
+          return;
+        }
+        if (checkout.errorCode !== 'polar_subscription_active') {
+          setError({ message: formatPlanCheckoutActionError(checkout.errorCode) });
+          return;
+        }
       }
-      if (checkout.errorCode !== 'polar_subscription_active') {
-        setError({ message: formatPlanCheckoutActionError(checkout.errorCode) });
-        return;
-      }
-      const plan = await readCurrentAccountPlan();
+      const plan = keeps ? undefined : await readCurrentAccountPlan();
       if (!scope.isCurrent()) return;
-      const current = plan?.backupVaultSubscription;
-      const next = plan?.offers?.backupVault?.find((item) => item.offerId === offerId);
+      const current = keeps ? subscription : plan?.backupVaultSubscription;
+      const next = keeps ? offer : plan?.offers?.backupVault?.find((item) => item.offerId === offerId);
       if (!current || !next) {
         setError({ message: t('planSurface.checkFailed') });
         return;
       }
-      const confirmed = await Modal.confirm(
+      const confirmed = keeps || await Modal.confirm(
         t('planSurface.addOnVaultTitle'),
         [
           t('planSurface.nowColumn', { plan: formatBackupVaultSubscription(current) }),
@@ -166,10 +175,11 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
       // The note above says that a subscription set to end renews again.
       const vaultSubscriptionId = current.subscriptionId;
       const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
-        offerId, renewalShown: true, ...(vaultSubscriptionId && { vaultSubscriptionId }),
+        offerId, ...(keeps ? { intervalChange: 'keep' } : { renewalShown: true }), ...(vaultSubscriptionId && { vaultSubscriptionId }),
       }, context);
       if (!scope.isCurrent()) return;
       if (!result.ok) {
+        if (keeps && result.errorCode === 'plan_changed') setChosenId(null);
         setError({
           message: formatPlanCheckoutActionError(result.errorCode),
           resolvedBy: result.errorCode === 'plan_change_unconfirmed'
@@ -179,10 +189,14 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
         return;
       }
       const change = BillingPlanChangeResultV1Schema.parse(result.result);
+      // The Keep action has already refreshed the plan.
+      if (!keeps) await readCurrentAccountPlan();
+      if (!scope.isCurrent()) return;
+      setChosenId(null);
+      if (keeps) return;
       const message = change.vaultChange === 'resumed' ? 'vaultChangeResumed'
         : change.vaultChange === 'scheduled' ? 'vaultChangeScheduled'
         : change.status === 'unchanged' ? 'vaultChangeUnchanged' : 'vaultChangeChanged';
-      setChosenId(null);
       Modal.alert(t('planSurface.addOnVaultTitle'), t(`planSurface.${message}`));
     } catch {
       if (scope.isCurrent()) setError({ message: t('planSurface.checkoutOpenFailed') });
@@ -226,11 +240,12 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
   const title = screen === 'pending' ? returned ? t('planSurface.vaultSheet.confirming') : t('planSurface.checkoutPendingTitle')
     : screen === 'active' ? vaultTitle : t('planSurface.vaultSheet.title');
   const subtitle = screen === 'pending' ? returned ? t('planSurface.vaultSheet.confirmingLead') : t('planSurface.checkoutPendingLead', { plan: vaultTitle })
-    : screen === 'active' && subscription ? formatBackupVaultSubscription(subscription) : t('planSurface.vaultSheet.lead');
+    : screen === 'active' && subscription ? formatBackupVaultStanding(subscription) : t('planSurface.vaultSheet.lead');
   const price = offer ? monthlyPrice(offer) : '';
   const primaryTitle = !offer ? ''
     : screen === 'offer' ? t('planSurface.vaultSheet.get', { price })
-      : offer === heldOffer ? t('planSurface.vaultSheet.renew', { price })
+      : offer === heldOffer ? keeps ? t('planSurface.vaultSheet.keepSize', { size: formatStorageBytes(offer.storageBytes) })
+        : t('planSurface.vaultSheet.renew', { price })
         : t('planSurface.vaultSheet.changeTo', { size: formatStorageBytes(offer.storageBytes), price });
 
   React.useEffect(() => {
@@ -295,7 +310,11 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
   const sizes = offers.length > 1 ? (
     <SegmentedTabBar
       testIDPrefix="backup-vault-size"
-      tabs={offers.map((candidate) => ({ id: candidate.offerId, label: formatStorageBytes(candidate.storageBytes) }))}
+      tabs={offers.map((candidate) => ({
+        id: candidate.offerId,
+        label: formatStorageBytes(candidate.storageBytes),
+        ...(candidate === plannedOffer ? { badge: t('planSurface.vaultSheet.planned') } : {}),
+      }))}
       activeTabId={offer?.offerId ?? ''}
       onSelectTab={pickSize}
     />

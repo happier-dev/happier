@@ -3,13 +3,14 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/c
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { TRIAGE_LIST_NO_FILTERS_V1, type SurfaceFilterSelectionV1, type TriageListWindowV1 } from '../../projection/listWindow.js';
-import { UNREADABLE_IN_THIS_PASS_V1, type TriageListWindowErrorV1, type TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
+import { UNREADABLE_IN_THIS_PASS_V1, type TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
 import { TRIAGE_ALL_SOURCES_VIEW_INVENTORY_V1, TRIAGE_PR_VIEW_INVENTORY_V1, type TriageListViewInventoryV1 } from '../list/viewInventory.js';
 import { planTriageViewSourceSelectionV1 } from '../filters/plan.js';
 import { presentTriageSourceConnectionFailure } from '../configuration/sourceConnectionFailure.js';
 import { createTriageNameListFormatter } from './nameList.js';
 import type { TriageSourceDescriptorReaderV1 } from '../detail/sourceSurface.js';
 import {
+  isTriageSourceMachineOutage,
   projectTriageFailedSourceHealth,
   projectTriageUnreadableSourceHealth,
   readTriageSourceDisplayName,
@@ -47,6 +48,10 @@ const SOURCE_FAILURE_COPY_V1: Readonly<Record<TriageSourceFailureV1['class'], st
   unsupportedContract: 'Answered with something Happier could not read.',
 });
 
+function readMachineOutageReason(text: TriageTextResolverV1): string {
+  return text('plugins.triage.surface.sourcesUnreachable.reason', 'Happier could not reach a machine for these sources.');
+}
+
 const LIST_READ_TIMEOUT_COPY_V1 = 'The list read did not answer in time. Try again to read it.';
 
 /** This operation reads a list; the host's generic unknown-write copy does not describe its recovery. */
@@ -63,9 +68,14 @@ const SOURCE_FAILURE_TRANSLATION_KEYS_V1: Readonly<Record<TriageSourceFailureV1[
   unsupportedContract: 'plugins.triage.surface.failure.unsupportedContract',
 });
 
-function isMachineUnreachable(error: Partial<Pick<TriageListWindowErrorV1, 'code' | 'diagnostics'>>): boolean {
+export function isMachineUnreachable(error: Readonly<{
+  code?: string;
+  diagnostics?: readonly (string | Readonly<{ code: string }>)[] | undefined;
+}>): boolean {
   const machineRequired = 'plugin_action_machine_required';
-  return error.code === machineRequired || error.diagnostics?.includes(machineRequired) === true;
+  const matches = (code: string | undefined) => isTriageSourceMachineOutage(code) || code === machineRequired;
+  return matches(error.code) || error.diagnostics?.some(diagnostic =>
+    matches(typeof diagnostic === 'string' ? diagnostic : diagnostic.code)) === true;
 }
 
 /** One configured connection that could not be read, named. */
@@ -201,6 +211,7 @@ export function projectTriageSourceHealthFailureV1(entry: TriageSourceHealthV1):
     sourceInstanceId: entry.sourceInstance.sourceInstanceId, displayName: entry.displayName,
     reason: listReadFailureMessage(failure.code, failure.detail ?? SOURCE_FAILURE_COPY_V1[failure.class]),
     code: failure.code,
+    ...(isMachineUnreachable(failure) ? { machineUnreachable: true as const } : {}),
     ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
     ...(failure.class === 'rateLimit' ? { rateLimited: true as const } : {}),
     ...(failure.retryNotBeforeMs === undefined ? {} : { retryNotBeforeMs: failure.retryNotBeforeMs }),
@@ -242,7 +253,8 @@ function readShellFailure(snapshot: TriageListWindowSnapshotV1): TriageListShell
       ...(entry.code === undefined ? {} : { code: entry.code }),
       ...(entry.requestId === undefined ? {} : { requestId: entry.requestId }),
       ...(entry.retryable === undefined ? {} : { retryable: entry.retryable }),
-      ...(isMachineUnreachable(entry) ? { machineUnreachable: true as const } : {}),
+      ...(isMachineUnreachable(entry)
+        ? { machineUnreachable: true as const } : {}),
       sharedCauseKey: `${entry.code ?? ''}\n${entry.retryable ?? ''}\n${reason}`,
       needsConnectionChange: entry.retryable === false && entry.code !== 'timeout',
     }));
@@ -437,7 +449,8 @@ export function readTriageSourceFailureRowV1(
     // The row's reason stands beside its ⋯, so it names Details rather than pointing below.
     reason: connectionFailure?.title ?? (permanent && lineReason === SOURCE_FAILURE_COPY_V1.transient
       ? text('plugins.triage.surface.sources.permanent', 'Trying again won’t fix this. Details has what support needs.')
-      : withRetryAt(resolveSourceFailureReason(text, lineReason), source, text, locale)),
+      : withRetryAt(isTriageSourceMachineOutage(source.code) && lineReason === SOURCE_FAILURE_COPY_V1.transient
+        ? readMachineOutageReason(text) : resolveSourceFailureReason(text, lineReason), source, text, locale)),
     fix: source.needsConnectionChange === true ? 'connection'
       : permanent || evaluateRefreshEligibility({
           nowMs: Date.now(), retryNotBeforeMs: source.retryNotBeforeMs ?? null,
@@ -504,7 +517,7 @@ function readUnpacedListFailureLine(
     const machineReason = machineUnreachable
       ? first.reason !== SOURCE_FAILURE_COPY_V1.transient && failure.sources.every((source) => source.sharedCauseKey === first.sharedCauseKey)
         ? first.reason
-        : text('plugins.triage.surface.sourcesUnreachable.reason', 'Happier could not reach a machine for these sources.')
+        : readMachineOutageReason(text)
       : null;
     const retained = failure.retainedRows === true
       ? `${text('plugins.triage.surface.lastKnown', 'Showing the last known list')}.`
@@ -558,15 +571,11 @@ export function readTriageListReadFailureNotice(
   });
 }
 
-/**
- * Reachability state 5 (`core/SURFACE.md` §6.2) in the page's words: nothing has been read on this mount and no
- * machine can be reached for the sources. Said by the list-read failure and by a cold mount under the host's outage
- * band, so the two cannot describe one state two ways.
- */
+/** Reachability state 5 (`core/SURFACE.md` §6.2): no machine could be reached for the list read. */
 export function readTriageMachineUnreachableNoticeV1(text: TriageTextResolverV1 = ENGLISH_TEXT): TriageListFailureNoticeV1 {
   return Object.freeze({
     title: text('plugins.triage.surface.sourcesUnreachable.title', 'Your sources could not be reached'),
-    description: text('plugins.triage.surface.sourcesUnreachable.description', 'Happier could not reach a machine for these sources, so nothing has been read yet. Your pins are still here, and Refresh tries again.'),
+    description: readMachineOutageReason(text),
   });
 }
 
@@ -635,20 +644,10 @@ export function readTriageRefreshPacingNotice(
   });
 }
 
-/**
- * Whether the host already speaks for this mount's outage: while its Run on Machine cannot answer, the host's band
- * (offline, source unavailable, or Connecting) is the one voice for that cause. Every Triage surface (the page, the
- * Home glances) reads this one rule and steps its own failure line, Refreshing and loading rows aside instead of
- * repeating the cause a second way.
- */
-export function readTriageHostOutageV1(context: Readonly<{ machineExecutionReady?: boolean; machineConnectionPending?: boolean }>): Readonly<{
-  /** The host's band names the cause; the surface's own failure words step aside. */
-  speaks: boolean;
-  /** Nothing will load until the Machine answers and the host is not connecting to it: no loading rows promise it. */
-  settled: boolean;
-}> {
-  const speaks = context.machineExecutionReady === false;
-  return { speaks, settled: speaks && context.machineConnectionPending !== true };
+/** Readiness for this mount's Machine execution. Account and client reads can settle independently. */
+export function readTriageHostMachineReadinessV1(context: Readonly<{ machineExecutionReady?: boolean; machineConnectionPending?: boolean }>) {
+  const unready = context.machineExecutionReady === false;
+  return { unready, settled: unready && context.machineConnectionPending !== true };
 }
 
 export function resolveTriageListShellState(
@@ -683,8 +682,16 @@ export function resolveTriageListShellState(
   const includesSource = planTriageViewSourceSelectionV1(options.filters ?? TRIAGE_LIST_NO_FILTERS_V1,
     options.inventory ?? (options.tasks === true
       ? TRIAGE_ALL_SOURCES_VIEW_INVENTORY_V1 : TRIAGE_PR_VIEW_INVENTORY_V1));
+  const wholeScanFailure = window === undefined ? null : readShellFailure(snapshot);
+  const viewHealth = window === undefined ? undefined
+    : projectTriageViewSourceHealthV1(snapshot, includesSource, wholeScanFailure?.sources ?? []);
+  // A selected source's own read result takes precedence over the mount's Machine readiness.
   const sourceMachineUnavailable = snapshot.sourceMachineUnavailable === true
-    && snapshot.configuredSources.some(source => includesSource(source) && personConfigured(source));
+    && snapshot.configuredSources.some(source => includesSource(source) && personConfigured(source))
+    && (snapshot.error === undefined || isMachineUnreachable(snapshot.error))
+    && !viewHealth?.selectedFailures.some(source => source.code !== undefined && source.machineUnreachable !== true)
+    && (Boolean(window?.rows.length)
+      || !viewHealth?.body.lanes.some(lane => lane.health.kind !== 'unavailable' && lane.health.kind !== 'failed'));
   if (sourceMachineUnavailable && (options.durableStateReachable !== true || !window?.rows.length)) {
     const error = snapshot.error;
     return Object.freeze({
@@ -694,15 +701,13 @@ export function resolveTriageListShellState(
       ...(error?.detail === undefined ? {} : { detail: error.detail }),
     });
   }
-  if (window !== undefined) {
+  if (window !== undefined && viewHealth !== undefined) {
     if (!snapshot.configuredSources.some(source => options.tasks === true
       || TRIAGE_PR_VIEW_INVENTORY_V1.includesSource(source.source) && (personConfigured(source)
         || window.rows.some(row => TRIAGE_PR_VIEW_INVENTORY_V1.includesSource(row.entryRef.source))))) {
       return Object.freeze({ kind: 'configureSources' });
     }
     const stale = snapshot.freshness !== 'fresh' || sourceMachineUnavailable;
-    const wholeScanFailure = readShellFailure(snapshot);
-    const viewHealth = projectTriageViewSourceHealthV1(snapshot, includesSource, wholeScanFailure?.sources ?? []);
     const readingSources = viewHealth.body.coverage === 'partial'
       && (snapshot.pending !== 'idle' || snapshot.sourceAdmissionPending === true);
     // Machine refusals and provider pacing are actionable while sibling reads are pending.

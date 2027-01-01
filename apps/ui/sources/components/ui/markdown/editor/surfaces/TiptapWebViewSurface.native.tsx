@@ -20,8 +20,12 @@ import type {
     MenuTriggerKeyDownEvent,
     MenuTriggerState,
 } from '../markdownEditorTypes';
-import { resolveMarkdownEditorTheme, resolveMarkdownRichProseLayout } from '../markdownEditorTheme';
+import { resolveMarkdownEditorFrame, resolveMarkdownEditorTheme, resolveMarkdownRichProseLayout } from '../markdownEditorTheme';
 import { buildTiptapWebViewHtml } from '../bridge/tiptapWebViewHtml';
+import {
+    loadTiptapWebViewRuntime,
+    readLoadedTiptapWebViewRuntime,
+} from '../bridge/tiptapWebViewRuntime';
 import { resolveNativeOpenableMarkdownHref } from '../core/tiptap/markdownLinkOpening';
 import type { CodeEditorCommand, CodeEditorFindSnapshot, CodeEditorHistory } from '@/components/ui/code/editor/codeEditorTypes';
 import type { MarkdownEditorFindHandle, MarkdownFindMatch } from '../markdownEditorTypes';
@@ -320,7 +324,6 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         const maxChunkBytes =
             typeof props.bridgeMaxChunkBytes === 'number' ? props.bridgeMaxChunkBytes : DEFAULT_MAX_CHUNK_BYTES;
 
-        const canvas = props.presentation === 'canvas';
         const proseLayout = resolveMarkdownRichProseLayout(props.presentation);
         const webViewTheme = React.useMemo(
             () => resolveMarkdownEditorTheme(theme, props.presentation),
@@ -409,20 +412,40 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         const sharedHistory = Boolean(props.history);
         const proseVertical = proseLayout.prose.vertical;
         const proseHorizontal = proseLayout.prose.horizontal;
+        const [runtime, setRuntime] = React.useState<string | null | undefined>(() => readLoadedTiptapWebViewRuntime());
+        React.useEffect(() => {
+            if (runtime !== undefined) return;
+            let active = true;
+            void loadTiptapWebViewRuntime().then(
+                (script) => {
+                    if (active) setRuntime(script);
+                },
+                () => {
+                    if (!active) return;
+                    setRuntime(null);
+                    onUnavailableRef.current?.(lastDocRef.current);
+                },
+            );
+            return () => { active = false; };
+        }, [runtime]);
+
         const html = React.useMemo(
             () =>
-                buildTiptapWebViewHtml({
-                    theme: webViewTheme,
-                    proseInset: { vertical: proseVertical, horizontal: proseHorizontal },
-                    // Not a dependency: a change reaches the living page through `init`.
-                    readOnly: latestReadOnlyRef.current,
-                    sharedHistory,
-                    changeDebounceMs,
-                    maxChunkBytes,
-                    uiFontScale,
-                    osFontScale: typeof PixelRatio.getFontScale === 'function' ? PixelRatio.getFontScale() : 1,
-                }),
-            [webViewTheme, proseVertical, proseHorizontal, changeDebounceMs, maxChunkBytes, uiFontScale, sharedHistory],
+                runtime === undefined || runtime === null
+                    ? ''
+                    : buildTiptapWebViewHtml({
+                        theme: webViewTheme,
+                        proseInset: { vertical: proseVertical, horizontal: proseHorizontal },
+                        // Not a dependency: a change reaches the living page through `init`.
+                        readOnly: latestReadOnlyRef.current,
+                        sharedHistory,
+                        changeDebounceMs,
+                        maxChunkBytes,
+                        uiFontScale,
+                        osFontScale: typeof PixelRatio.getFontScale === 'function' ? PixelRatio.getFontScale() : 1,
+                        embeddedBundle: runtime,
+                    }),
+            [webViewTheme, proseVertical, proseHorizontal, changeDebounceMs, maxChunkBytes, uiFontScale, sharedHistory, runtime],
         );
 
         // Forward ref to `handleEnvelope` (defined below). The messenger reads its
@@ -778,6 +801,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             lastDocRef.current = props.value;
             retryingRef.current = false;
             setReloadNonce(nonce => nonce ?? 0);
+            setRuntime(current => (current === null ? readLoadedTiptapWebViewRuntime() : current));
             retirePage();
         }, [props.resetKey, retirePage]);
 
@@ -832,7 +856,10 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         const shownHtml = useWebViewHtmlAfterSnapshot(html, readyRef, requestDocumentSnapshot);
         const webViewSource = React.useMemo(() => ({ html: shownHtml }), [shownHtml]);
         // Other HTML reloads the page, which is not ready again until it says so.
-        React.useEffect(() => retirePage, [shownHtml, retirePage]);
+        React.useEffect(() => {
+            if (!shownHtml) return;
+            return retirePage;
+        }, [shownHtml, retirePage]);
 
         // Re-send init when readOnly toggles after ready. Init replaces the page's
         // document, so typed text the page hasn't reported yet is read first.
@@ -979,13 +1006,10 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         const containerStyle = React.useMemo(
             () => ({
                 flex: 1,
-                borderWidth: proseLayout.frameWidth,
-                borderColor: webViewTheme.dividerColor,
-                borderRadius: canvas ? 0 : 10,
+                ...resolveMarkdownEditorFrame(theme, props.presentation),
                 overflow: 'hidden' as const,
-                backgroundColor: webViewTheme.backgroundColor,
             }),
-            [canvas, proseLayout.frameWidth, webViewTheme.backgroundColor, webViewTheme.dividerColor],
+            [props.presentation, theme],
         );
 
         return (
@@ -995,7 +1019,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                 onLayout={handleViewLayout}
                 style={containerStyle}
             >
-                {reloadNonce !== null && (
+                {reloadNonce !== null && shownHtml.length > 0 && (
                     <MemoizedWebView
                         key={`${props.resetKey}:${reloadNonce}`}
                         ref={messenger.webViewRef}

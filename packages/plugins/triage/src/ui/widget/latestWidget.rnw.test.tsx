@@ -191,7 +191,7 @@ async function mountWidget(
         drag?: Pick<PluginUiTestkitHostHandlers, 'updateEntityDragDrop' | 'watchEntityDragDrop'>;
         onOpen?: PluginUiTestkitHostHandlers['openSurface'];
         textScale?: number;
-        /** The host's own facts about this mount's Run on Machine (its offline band speaks when it cannot answer). */
+        /** The host's readiness facts for this mount's Run on Machine. */
         machine?: Readonly<{ machineExecutionReady: boolean; machineConnectionPending?: boolean }> }> = {},
 ): Promise<PluginUiTestkit> {
     let fixture!: PluginUiTestkit;
@@ -423,7 +423,7 @@ describe('the New for you widget', () => {
         await vi.waitFor(() => second.getByText('Example forge · example/repository could not be read'));
         await expect(second.getByText(TITLE)).resolves.toBeDefined();
     });
-    it('leaves the outage to the host\'s line while its Machine cannot answer: the last rows, no second cause line', async () => {
+    it('keeps retained rows and names the source’s own failure while the Machine cannot answer', async () => {
         const scope = createTriageEphemeralSharedScopeOriginFixture();
         const failing = { now: false };
         const harness = createListHarness(false, {}, false, failing);
@@ -432,9 +432,8 @@ describe('the New for you widget', () => {
         await first.dispose();
         mounted.splice(mounted.indexOf(first), 1);
         failing.now = true;
-        let settled = 0;
         let published: unknown;
-        const second = await mountWidget(scope, async input => { try { return await harness.executeAction(input); } finally { settled += 1; } },
+        const second = await mountWidget(scope, input => harness.executeAction(input),
             enrichment => { published = enrichment; }, { machine: { machineExecutionReady: false } });
         await vi.waitFor(() => second.getByText(TITLE));
         const mountId = (published as { detail?: { mountedAction?: { mountId?: string } } })?.detail?.mountedAction?.mountId;
@@ -442,25 +441,18 @@ describe('the New for you widget', () => {
         await act(async () => {
             await invokeTriageMountedUiAction(scope.forExecutionOrigin('fixture'), mountId, { kind: 'refresh' }, new AbortController().signal);
         });
-        // Same read failure as the test above, but the host already says its Machine is out: one voice for one cause.
-        await vi.waitFor(() => expect(settled).toBeGreaterThan(0));
-        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-        await expect(second.queryByText('Example forge · example/repository could not be read')).resolves.toBeUndefined();
+        await vi.waitFor(() => second.getByText('Example forge · example/repository could not be read'));
+        await expect(second.getByText(TITLE)).resolves.toBeDefined();
         await expect(second.queryByText('Some sources could not be read')).resolves.toBeUndefined();
     });
-    it('says no second failure under the host\'s outage line when no rows could be read', async () => {
+    it.each([false, true])('names the failed source with no rows and an unready Machine (connecting=%s)', async machineConnectionPending => {
         const harness = createListHarness(false, {}, false, { now: true });
-        let settled = 0;
-        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(),
-            async input => { try { return await harness.executeAction(input); } finally { settled += 1; } },
-            undefined, { machine: { machineExecutionReady: false } });
-        await vi.waitFor(() => expect(settled).toBeGreaterThan(0));
-        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
-        await expect(widget.queryByText('Example forge · example/repository could not be read')).resolves.toBeUndefined();
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input),
+            undefined, { targetedContributions: harness.targetedContributions,
+                machine: { machineExecutionReady: false, machineConnectionPending } });
+        await vi.waitFor(() => widget.getByText('Example forge · example/repository could not be read'));
         await expect(widget.queryByText('Nothing new right now')).resolves.toBeUndefined();
-        // Nothing is cached for this card: its one line is a failure state, which claims the host's offline
-        // sentence and Retry where the host offers them (here, no host notice: its own words).
-        await expect(widget.getByText('The latest entries could not be read')).resolves.toBeDefined();
+        await expect(widget.queryByText('The latest entries could not be read')).resolves.toBeUndefined();
     });
     it('draws no loading rows under the host\'s outage line when nothing loaded, but keeps them while it connects', async () => {
         const never = new Promise<never>(() => {});
@@ -473,9 +465,8 @@ describe('the New for you widget', () => {
             { machine: { machineExecutionReady: false, machineConnectionPending: true } });
         await vi.waitFor(() => connecting.getByRole('progressbar', { name: 'Loading the latest entries' }));
     });
-    it.each(['no source set up', 'a failed read'] as const)('says neither a failure nor a first step while the host is still connecting (%s)', async fixture => {
-        const harness = fixture === 'a failed read' ? createListHarness(false, {}, false, { now: true })
-            : createListHarness(false, {}, false, { now: false }, 0, {}, true);
+    it('keeps the first step deferred while the host is still connecting and no source is set up', async () => {
+        const harness = createListHarness(false, {}, false, { now: false }, 0, {}, true);
         let settled = 0;
         const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(),
             async input => { try { return await harness.executeAction(input); } finally { settled += 1; } }, undefined,

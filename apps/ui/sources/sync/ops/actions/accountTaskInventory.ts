@@ -32,6 +32,7 @@ function mergeRefresh(previous: Refresh | undefined, change: Refresh): Refresh {
 
 function createReader(lifetime: ServerAccountScopeLifetime) {
     const listeners = new Set<() => void>();
+    /** Told what the list says, without being a reason to read it. */
     const controller = new AbortController();
     const execute = scopedHomeActionExecutor(lifetime.scope);
     let snapshot: InventoryRead = LOADING;
@@ -129,6 +130,10 @@ function createReader(lifetime: ServerAccountScopeLifetime) {
 
     return {
         getSnapshot: () => snapshot,
+        retry() {
+            pending = null;
+            void refresh();
+        },
         subscribe(listener: () => void) {
             listeners.add(listener);
             if (snapshot.status === 'unavailable' && !reading) pending = null;
@@ -139,6 +144,11 @@ function createReader(lifetime: ServerAccountScopeLifetime) {
 }
 
 const readers = new WeakMap<ServerAccountScopeLifetime, ReturnType<typeof createReader>>();
+
+/** Somebody pressed Retry beside a list that couldn't be read. */
+export function retryAccountTaskInventory(binding: ServerAccountScopeLifetime): void {
+    readers.get(readServerAccountScopeOwnerLifetime(binding))?.retry();
+}
 
 export function useAccountTaskInventory(binding: ServerAccountScopeLifetime | null): InventoryRead {
     const lifetime = binding && readServerAccountScopeOwnerLifetime(binding);

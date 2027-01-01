@@ -5,8 +5,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HostCollection as Collection, useHappierCollection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import { WORKFLOW_REPOSITORY_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { useIsPresented, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
-import { seedAndOpenProjectDraft } from '@/components/projects/activation/projectOpenDraftSeed';
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -15,9 +13,9 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
-import { isWorkflowProjectTarget, resolveWorkflowProjectWorkspaceRefId, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
@@ -30,13 +28,13 @@ const selectMachineHomeDir = (machine: Machine | null): string | undefined => ma
 import { useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { createProjectSuiteRoute } from '../workflowsRoutes';
 import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
 import { repositoryWorkflowStatus } from '../presentation/repositoryWorkflowPresentation';
 import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
 import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { useWorkflowCheckoutProject, WorkflowCheckoutNeedsProject } from './WorkflowCheckoutProject';
 import { useRepositoryWorkflowCatalog, type RepositoryWorkflowCatalogRow } from './useRepositoryWorkflowCatalog';
 import { repositoryWorkflowSummaryId, useRepositoryWorkflowSummaries, type RepositoryWorkflowTestSummary } from './useWorkflowLibrarySummaries';
 import { readPressedStartAnchor, useWorkflowPressedStart } from '../run/useWorkflowPressedStart';
@@ -143,21 +141,7 @@ export function WorkflowRepositorySection(props: Readonly<{
     const target = selection?.lifetime === props.lifetime && props.lifetime?.isCurrent() ? selection?.target ?? null : null;
     const checkout = target && isWorkflowProjectTarget(target) && target.directory ? target : null;
     const scope = props.lifetime?.scope;
-    // Which files are trusted is recorded on the Project, so only a Project's folder can be read here. Its id is read
-    // from the Account's Projects as they stand now: adding the folder as one is enough to list its files.
-    const workspaceRefId = useProjectAccountRows(rows => {
-        if (!checkout || checkout.workspaceRefId || !scope || !rows || !areServerAccountScopesEqual(rows.scope, scope)) return checkout?.workspaceRefId;
-        return resolveWorkflowProjectWorkspaceRefId({ ...checkout, serverId: scope.serverId, workspaceRefs: rows.workspaceRefs }) ?? null;
-    }, presented && checkout !== null);
-    const needsProject = checkout !== null && workspaceRefId === null;
-    const project = React.useMemo(() => checkout && workspaceRefId ? { ...checkout, workspaceRefId } : null, [checkout, workspaceRefId]);
-    const navigateToProjectOpen = useNavigateToProjectOpen();
-    const addProject = () => {
-        if (!checkout || !props.lifetime?.isCurrent()) return;
-        fireAndForget(seedAndOpenProjectDraft({ lifetime: props.lifetime, navigate: navigateToProjectOpen, selection: {
-            serverId: props.lifetime.scope.serverId, machineId: checkout.machineId,
-            source: { kind: 'folder', path: checkout.directory }, materialization: { kind: 'attach' } } }), { tag: 'workflows.repository.addProject' });
-    };
+    const { project, needsProject } = useWorkflowCheckoutProject(checkout, scope, presented);
     const catalog = useRepositoryWorkflowCatalog(project, props.lifetime, presented);
     // A file's Runs are remembered by its Project, branch and name, so each row shows what this checkout's branch last did.
     const projectIdentity = useProjectAccountRows(rows => {
@@ -216,10 +200,8 @@ export function WorkflowRepositorySection(props: Readonly<{
         {/* The checkout leads the section as its chip row; what it holds (a state, the files) follows on the sheet. */}
         <WorkflowRepositoryTarget testID="workflow-repository:choose" presentation="chips" target={target} lifetime={props.lifetime}
             onChange={target => setSelection({ lifetime: props.lifetime, target })} />
-        {needsProject ? <SectionContentRow>
-            <SurfaceStateCard testID="workflow-repository:needs-project" size="line" kind="empty"
-                title={t('projects.scripts.editor.target.personalUnavailable')}
-                action={{ label: t('projects.actions.addProject'), testID: 'workflow-repository:needs-project:action', onPress: addProject }} />
+        {checkout && needsProject ? <SectionContentRow>
+            <WorkflowCheckoutNeedsProject testID="workflow-repository:needs-project" checkout={checkout} lifetime={props.lifetime} />
         </SectionContentRow> : null}
         {problem || empty ? <SectionContentRow>
             {problem ? <SurfaceStateCard size="line" kind="error" title={problem.title} reason={problem.message}

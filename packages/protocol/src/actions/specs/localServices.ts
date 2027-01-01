@@ -55,6 +55,27 @@ import type { RuntimeActionSpecFamily } from './common.js';
 import { ProjectServiceRelocateInputV1Schema, ProjectServiceRelocateResultV1Schema } from '../../workspaces/projectServiceRelocationV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION, LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '../../local/services/actionIdsV1.js';
+import { LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1 } from '../../local/services/actionIdsV1.js';
+import { LocalServiceDatabaseFindingReplaceInputV1Schema } from '../../local/services/launcher/v1.js';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import type { PreNormalizedActionSpec } from './definition.js';
+
+const localServiceDatabaseFindingReplaceResult = lazyZodSchema(() => z.strictObject({}));
+
+export const LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1 = lazyActionSpecArray(() => [{
+  id: LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1,
+  title: 'Update Service database finding alerts',
+  description: 'Deliver the starter’s updated finding context to an exact running Service launch.',
+  approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'write', returnsContent: 'none',
+  // The admitted requester refreshes the finding context of their live Service launch.
+  changesAccount: false,
+  requiredAuthority: 'account_automation', executionPlacement: 'machine',
+  originalExecution: { daemonIngressSurfaces: ['ui'], machineAdmission: 'requester_use', requesterCredentials: 'none' },
+  placements: [], surfaces: { ui: false, cli: false, agent: false, mcp: false, voice: false, rpc: false, api: false },
+  inputSchema: LocalServiceDatabaseFindingReplaceInputV1Schema,
+  outputSchema: localServiceDatabaseFindingReplaceResult,
+} as const satisfies PreNormalizedActionSpec]);
+
 export { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '../../local/services/actionIdsV1.js';
 import { actionCliDerivedDefault, type ActionCliProjection } from '../actionCliProjection.js';
 

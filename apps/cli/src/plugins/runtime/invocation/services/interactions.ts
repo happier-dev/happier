@@ -1,3 +1,4 @@
+import type { UnattributedApproval } from '@happier-dev/agent-session-host/nativeSessionOperationTypes';
 import { createUnavailableInteractions, createUnavailablePresentation, throwUiError } from '@happier-dev/agent-session-host/pluginServices';
 import { randomUUID } from 'node:crypto';
 
@@ -119,7 +120,7 @@ type InvocationPresentationParams = Omit<InvocationInteractionParams, 'isOccurre
 export function readActiveTurnPermissionContext(
     params: Pick<InvocationInteractionParams, 'readActiveTurnAdmissionWitness'>,
     readObservedActiveTurnId?: () => string | null,
-    unattributed?: ReturnType<NonNullable<CurrentSessionUiServices['readUnattributedApproval']>>,
+    unattributed?: UnattributedApproval,
 ): Pick<NonNullable<HostSessionInteractionOptions['permissionContext']>,
     'turnId' | 'causalPermissionAuthority' | 'callerPermissionMode' | 'actionRequestAttributionV1'
     | 'requireExplicitApproval' | 'followsSessionPolicy'> | undefined {
@@ -138,7 +139,8 @@ export function readActiveTurnPermissionContext(
             turnId: witness?.turnId ?? readObservedActiveTurnId?.() ?? null,
             causalPermissionAuthority: witness?.causalPermissionAuthority ?? null,
             ...(witness?.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
-            ...(witness?.callerPermissionMode !== undefined ? { callerPermissionMode: witness.callerPermissionMode } : {}),
+            ...(!witness?.followsSessionPolicy && witness?.callerPermissionMode !== undefined
+                ? { callerPermissionMode: witness.callerPermissionMode } : {}),
             ...(witness?.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}),
         });
     } catch {
@@ -153,10 +155,8 @@ export function captureNativeChildPermissionContext(
 ) {
     const permissionContext = readActiveTurnPermissionContext(params);
     if (!permissionContext?.causalPermissionAuthority || permissionContext.turnId !== turnId) return undefined;
-    const { callerPermissionMode, ...admission } = permissionContext;
     return Object.freeze({
-        ...admission, turnId, causalPermissionAuthority: permissionContext.causalPermissionAuthority,
-        ...(permissionContext.followsSessionPolicy || callerPermissionMode === undefined ? {} : { callerPermissionMode }),
+        ...permissionContext, turnId, causalPermissionAuthority: permissionContext.causalPermissionAuthority,
         lifetime: 'occurrence' as const,
     });
 }
@@ -189,9 +189,8 @@ export function createPluginInteractionsService(
     const operationOptions = (
         options?: ApprovalInteractionOptions,
         childPermissionContext?: ReturnType<typeof captureNativeChildPermissionContext>,
-        toolApproval = false,
+        unattributed?: UnattributedApproval,
     ): HostSessionInteractionOptions => {
-        const unattributed = toolApproval && !childPermissionContext ? currentSession?.readUnattributedApproval?.() : null;
         const approvalSignal = unattributed && unattributed !== 'refuse' ? unattributed : null;
         const signal = options?.signal && approvalSignal
             ? AbortSignal.any([options.signal, approvalSignal]) : options?.signal ?? approvalSignal;
@@ -202,12 +201,13 @@ export function createPluginInteractionsService(
             ? true : options?.requireExplicitApproval === true ? 'provider' : undefined;
         const nativeSubagentInheritsPlan = options?.nativeSubagentInheritsPlan === true;
         const permissionContext = params.permissionOwner || activeTurnPermissionContext !== undefined
-            || lifetime !== undefined || options?.toolCallId !== undefined
+            || lifetime !== undefined || options?.toolCallId !== undefined || options?.sidechainId !== undefined
             || requireExplicitApproval || nativeSubagentInheritsPlan
             ? Object.freeze({
                 ...(params.permissionOwner ? { owner: params.permissionOwner } : {}),
                 ...(lifetime ? { lifetime } : {}),
                 ...(options?.toolCallId ? { toolCallId: options.toolCallId } : {}),
+                ...(options?.sidechainId ? { sidechainId: options.sidechainId } : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval } : {}),
                 ...(nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true as const } : {}),
                 ...(activeTurnPermissionContext !== undefined
@@ -237,7 +237,7 @@ export function createPluginInteractionsService(
         request: InteractionTransientApprovalAuthorRequestV1,
         interactionOptions?: ApprovalInteractionOptions,
         childPermissionContext?: ReturnType<typeof captureNativeChildPermissionContext>,
-    ): Promise<InteractionTransientApprovalResultV1> {
+    ): ReturnType<AgentRuntimeContext['services']['interactions']['requestApproval']> {
         const fallbackRequestId = createOperationId();
         if (params.reviewedParent && request.nativeChoices === undefined && interactionOptions?.requireExplicitApproval !== true) {
             if (params.signal.aborted || interactionOptions?.signal?.aborted) {
@@ -250,8 +250,10 @@ export function createPluginInteractionsService(
             return approvalUnavailable(fallbackRequestId);
         }
         try {
+            const read = childPermissionContext ? null : currentSession.readUnattributedApproval?.();
+            const unattributed = read instanceof Promise ? await read : read;
             assertCurrent();
-            const options = operationOptions(interactionOptions, childPermissionContext, true);
+            const options = operationOptions(interactionOptions, childPermissionContext, unattributed);
             const offer = options.permissionContext?.requireExplicitApproval === true && request.allowSessionPersistence
                 ? { ...request, allowSessionPersistence: false }
                 : request;

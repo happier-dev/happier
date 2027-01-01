@@ -67,6 +67,12 @@ loading enabled. The Agent's own instruction settings determine what it loads.
 See [Codex project instructions](https://developers.openai.com/codex/guides/agents-md)
 and [Claude Code project instructions](https://code.claude.com/docs/en/memory).
 
+In 0.3 development, a native reviewer using your sign-in on the Review's
+Machine reads the enabled **Review instructions** document in the checkout's
+Project Context before Focus. Each reviewer reads the current document at
+start, so edits can reach reviewers that start later in the same round.
+Sessions in the Project read the same document.
+
 Setup and unsupported-scope reasons belong to the selected reviewer. Repair its
 setup or choose another reviewer; one marked **Unavailable** doesn't hold back
 the others. A reviewer that names no model runs like its Session. On another
@@ -90,6 +96,13 @@ Under **Then**, choose what follows the review. **Report findings** changes noth
 **Fix confirmed issues and review again** has this session fix what is confirmed and
 starts another round, until nothing is left, a fix changes nothing, or the correction
 limit is reached. It needs at least one reviewer that isn't a person.
+
+In the Session’s start sheet, **How many times at most** starts with the number of
+[**Rounds of repair**](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development)
+that counts for this Session. Enter a number to override it, or clear
+the field for **No limit**. Start and **Save as workflow** both keep the value
+shown in the sheet. You can't change the number if your Team or company fixed it.
+
 At the limit the Review shows what is still open: press **Another round** for one
 more correction and review, or **Hand over** to give the open findings to another agent.
 **Stop** ends the loop at any time.
@@ -414,7 +427,8 @@ stays one finding however they word it, and one you ignored stays ignored. When
 a reviewer words it differently, the finding says so and keeps the new words in
 its conversation. A fix an agent recorded is open again when the finding is
 found again. One you marked fixed yourself stays fixed, says **Still there** and
-offers **Reopen**.
+offers **Reopen**. When you marked it fixed before that round began, the top of the
+Review says that it was found again.
 A finding can say **On lines these changes didn't touch**. That is about its lines
 only: the changes may still have caused it. When a list holds such a finding, the
 ones on changed lines say **On lines these changes touched**. When Happier can't

@@ -153,6 +153,8 @@ export function giveFailureLabel(failure: QuestionHandoverFailure, name: string)
         case 'handover_recipient_ineligible': return t('askSomebody.shareEditLine', { name, level: t('session.access.edit') });
         case 'question_handover_taken_back': return t('askSomebody.changed');
         case 'permission_request_not_found': return t('tools.askUserQuestion.withdrawn');
-        default: return consultationFailureLabel({ kind: 'failed', errorCode: failure.errorCode, signInTeamId: failure.signInTeamId });
+        default: return consultationFailureLabel(failure.failureCause
+            ? { ok: false, errorCode: failure.errorCode, error: failure.errorCode, failureCause: failure.failureCause }
+            : { kind: 'failed', errorCode: failure.errorCode, signInTeamId: failure.signInTeamId });
     }
 }

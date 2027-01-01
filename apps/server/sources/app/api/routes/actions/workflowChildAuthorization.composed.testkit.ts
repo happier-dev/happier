@@ -85,7 +85,7 @@ export function registerWorkflowChildAuthorizationCharacterization(): void {
             const storage = createWorkflowRunStorageClient({ token: f.presentUserToken, machineId: f.machine.id,
                 serverHttpBaseUrl: storageOrigin, createPublisherHeader: (request: Parameters<CreatePluginInstallationPublisherHeader>[0]) => signPluginInstallationPublisherHeader({ ...request,
                     machineId: f.machine.id, identity: { version: 1, installationId: f.machine.installationId!, createdAt: 1,
-                        publicKey: Buffer.from(f.keyPair.publicKey).toString('base64url'),
+                        publicKey: Buffer.from(f.keyPair.secretKey.slice(32)).toString('base64url'),
                         privateKey: Buffer.from(f.keyPair.secretKey).toString('base64url') } }) });
             const currentnessResponse = await f.app.inject({ method: 'GET', url: '/v1/account/encryption/currentness',
                 headers: { authorization: `Bearer ${f.presentUserToken}` } });

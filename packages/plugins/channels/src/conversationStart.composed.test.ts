@@ -13,7 +13,7 @@ import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_COLLECTION } from './colle
 import { isChannelStateJsonRecord } from './accountLocalBindingPolicy.js';
 import { emailPlugin } from '../../channel-email/src/plugin.js';
 import { config as emailConfig, createEmailTransportFixture, mailbox } from '../../channel-email/testkit/emailTransportFixture.js';
-import { createChannelsJourneyFixture } from './testkit/channelsJourney.js';
+import { boundSessionIngressFixture, createChannelsJourneyFixture } from './testkit/channelsJourney.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 
 function response(value: unknown, finalUrl: string) {
@@ -113,6 +113,7 @@ describe('registered native conversation starts', () => {
           admissions.push({ sessionId: id, request }); return { status: 'accepted', localId: 'reply-1' };
         },
       } : null; } } as unknown as PluginServices['sessions'];
+      sessions.forChannelIngress = boundSessionIngressFixture(sessions.get);
       const actions = { async execute(action: string) {
         if (action === 'session.permission.remote.pending.list') return { requests: [], truncated: false, nextCursor: null };
         if (action === 'session.transcript.get') return { ok: true, projection: 'externalShareableV1', sessionId: summary.id,

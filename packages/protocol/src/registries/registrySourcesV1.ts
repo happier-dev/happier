@@ -101,7 +101,7 @@ export const RegistrySourcesReadEnvelopeV1Schema=lazyZodSchema(()=>z.object({v:z
   disabledSourceIds:z.optional(z.array(z.string().check(z.minLength(1))))}));
 
 export { normalizeRegistrySourceUrlV1 } from './registrySourceUrlV1.js';
-export { deriveRegistrySourceIdV1, deriveAcpRegistryDefinitionId, readBuiltInAcpRegistryDefinitionIdV1 } from './registrySourceIdentityV1.js';
+export { deriveRegistrySourceIdV1, deriveAcpRegistryDefinitionId, readAcpDefinitionDisplayIdV1, readBuiltInAcpRegistryDefinitionIdV1 } from './registrySourceIdentityV1.js';
 /** One address holds one source, except that a repository's Design Systems are a source of their own. */
 export function isRegistrySourceAtV1(source: Pick<RegistrySourceV1, 'url' | 'format'>, url: string, design: boolean): boolean {
   return (source.format === 'design-md') === design && (source.url === url

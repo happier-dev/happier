@@ -65,7 +65,9 @@ import { useSessionPluginRuntime } from '@/components/sessions/plugins/useSessio
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { PhoneAskSheetProvider, usePhoneAskSheet, usePhoneAskSheetState } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
 import { PhoneAskSheetFrame } from '@/components/sessions/composer/phoneAsk/PhoneAskSheetFrame';
-import { usePhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
+import { usePhoneComposerDock, type PhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
+import { useFilePlaceInMessage } from '@/components/sessions/composer/phoneAsk/useFilePlaceInMessage';
+import { useSessionAsksPerson } from '@/sync/domains/session/pending/useSessionAsksPerson';
 import { createSessionCockpitTabNavigator, SESSION_COCKPIT_TAB_SCREEN_OPTIONS } from './sessionCockpitTabs';
 import { SessionCockpitNavigationTree } from './SessionCockpitNavigationTree';
 
@@ -247,23 +249,28 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
     // the one Session composer. It hosts the Chat scene itself, so Ask can raise that scene, composer and draft
     // intact, as a bottom sheet over the File scene (web and native alike).
     const phoneAsk = usePhoneAskSheetState(cockpit && deviceType === 'phone');
-    const { scopeState: officeTabActive } = useAppPaneScope(props.scopeId, (scope) => {
-        if (!scope || !cockpit || deviceType !== 'phone') return false;
+    const { scopeState: officeFilePath } = useAppPaneScope(props.scopeId, (scope) => {
+        if (!scope || !cockpit || deviceType !== 'phone') return null;
         const key = readDetailsWorkspaceActiveTabKey(scope.details);
-        if (!key) return false;
+        if (!key) return null;
         const tab = readDetailsTabRehydrationFallbackState(getOwnDetailsWorkspaceRecordEntry(scope.details.tabState, key))
             ?? getOwnDetailsWorkspaceRecordEntry(scope.details.tabsByKey, key);
         const resource = tab?.resource;
         return tab?.kind === 'file' && resource !== null && typeof resource === 'object'
             && 'path' in resource && typeof resource.path === 'string'
-            && resolveFileViewerKind({ path: resource.path }).labelKey === 'files.kind.office';
+            && resolveFileViewerKind({ path: resource.path }).labelKey === 'files.kind.office' ? resource.path : null;
     });
+    const officePlaceInMessage = useFilePlaceInMessage({ sessionId: props.sessionId, serverId: sessionServerId, path: officeFilePath });
+    const asksPerson = useSessionAsksPerson(props.sessionId, sessionServerId, officeFilePath);
+    const officeDock: PhoneComposerDock = officePlaceInMessage ? 'composer' : asksPerson === 'here' ? 'question' : 'hidden';
     const raisedChatScene = React.useMemo(() => ({
         routeName: 'chat',
         raised: phoneAsk?.phase === 'open',
-        ...(officeTabActive ? { dockedUnder: 'tabs' } : {}),
+        // Mounted under the file from the start, so a place can go into its message; shown once one is there or the Session asks,
+        // but not for a question about another file.
+        ...(officeFilePath === null ? {} : { dockedUnder: 'tabs', dock: officeDock }),
         Frame: PhoneAskSheetFrame,
-    }), [officeTabActive, phoneAsk?.phase]);
+    }), [officeDock, officeFilePath, phoneAsk?.phase]);
     const lastCommittedNavigationSurfaceRef = React.useRef<Readonly<{
         sessionId: string;
         serverId: string | null;
@@ -531,8 +538,15 @@ const SessionCockpitSceneActivityBoundary = React.memo((props: Readonly<{
     );
 });
 
+const readMessageAddress = (params: Readonly<Record<string, string | string[] | undefined>>) => {
+    const message = params.jumpSeq ?? params.jumpChildId;
+    return (Array.isArray(message) ? message[0] : message) || null;
+};
+
+/** The page an address asks for. A message stands in the chat, whatever side panes the address still carries. */
 const readExplicitSurfaceHint = (params: Readonly<Record<string, string | string[] | undefined>>) =>
-    normalizeSessionMobileSurface(typeof params.mobileSurface === 'string' ? params.mobileSurface : null);
+    normalizeSessionMobileSurface(typeof params.mobileSurface === 'string' ? params.mobileSurface : null)
+        ?? (readMessageAddress(params) === null ? null : 'chat' as const);
 
 const readRouteServerId = (params: Readonly<Record<string, string | string[] | undefined>>) =>
     (Array.isArray(params.serverId) ? params.serverId[0] : params.serverId)?.trim() || null;
@@ -593,7 +607,22 @@ const SessionCockpitNavigatorInitialSurfaceBridge = React.memo((props: BottomTab
     const routeSurface = resolveSessionCockpitRouteFromPathname(useDestinationPathname())?.surface;
     const presentsDetails = routeSurface === 'tabs';
     const explicitSurfaceHint = useDestinationParamsSelector(readExplicitSurfaceHint);
+    const messageAddress = useDestinationParamsSelector(readMessageAddress);
     useSessionCockpitRouteProjection(props.cockpit, props.sessionId, activeSurface, props.terminalTabAvailable);
+
+    // Another page chosen from a Details page opens at the Session, and this one stays behind in its own tab.
+    // Coming back to it asks for its page again, not for the scene it was left from.
+    const focus = useDestinationFocusSignal();
+    const showDetails = React.useRef<(() => void) | null>(null);
+    showDetails.current = props.cockpit && presentsDetails && activeSurface !== 'tabs' ? () => props.navigation.navigate('tabs') : null;
+    React.useEffect(() => {
+        let focused = focus.get();
+        return focus.subscribe(() => {
+            const returned = !focused && focus.get();
+            focused = focus.get();
+            if (returned) showDetails.current?.();
+        });
+    }, [focus]);
 
     // The navigator is also Chat's stable parent on wide screens. Save its
     // actual phone state (including Back history), temporarily present Chat,
@@ -635,7 +664,7 @@ const SessionCockpitNavigatorInitialSurfaceBridge = React.memo((props: BottomTab
         || (explicitSurfaceHint === null && paneUrlState?.rightTabId === 'terminal'));
     const requestedPaneIntent = terminalRouteIntent ? null
         : presentsDetails ? paneUrlState?.details ?? null : paneUrlState ?? null;
-    const requestedRouteIntent = JSON.stringify([explicitSurfaceHint, terminalRouteIntent,
+    const requestedRouteIntent = JSON.stringify([explicitSurfaceHint, messageAddress, terminalRouteIntent,
         explicitSurfaceHint === null ? props.requestedInitialSurface : null, requestedPaneIntent, presentsDetails]);
     const consumedRouteIntentRef = React.useRef<string | null>(null);
     React.useEffect(() => {

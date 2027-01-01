@@ -1,16 +1,15 @@
+import { runnerActivationKeyFixture } from "../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit";
+import { signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import tweetnacl from "tweetnacl";
-import { AutomationTriggerIdSchema, encodeBase64, serializeAutomationStoredDefinitionExecutionRecipeV1, signMachineInstallationProof } from "@happier-dev/protocol";
+import { AutomationTriggerIdSchema, encodeBase64, serializeAutomationStoredDefinitionExecutionRecipeV1 } from "@happier-dev/protocol";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
 import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes/providerAccountUsage";
 import { ConnectedServiceCredentialRecordV1Schema } from "@happier-dev/protocol/connect/connected-service-schemas";
 import { computeCanonicalDomainSeparatedDigest } from "@happier-dev/protocol/crypto/canonicalDigest";
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/machines/machineStoredContent";
-import { signRunnerClaimV1 } from "@happier-dev/protocol/ephemeralRunner/endpoint";
-import { signRunnerConsentV1 } from "@happier-dev/protocol/ephemeralRunner/consent";
-import { signRunnerReadinessV1 } from "@happier-dev/protocol/ephemeralRunner/readiness";
-import { signRunnerBrokerReadinessRequestV1 } from "@happier-dev/protocol/teams";
 import type { Prisma } from "@prisma/client";
 
 import { db } from "@/storage/db";
@@ -657,8 +656,8 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
         const draftId = `draft-w70-${randomUUID()}`;
         const accessKeyData = "sealed-runner-access-key-w70";
 
-        const activationKey = tweetnacl.sign.keyPair();
-        const installationKey = tweetnacl.sign.keyPair();
+        const activationKey = runnerActivationKeyFixture();
+        const installationKey = installationKeyPairFixture();
         const installationId = randomUUID();
         const authoringCommitment = encodeBase64(new Uint8Array(32).fill(51), "base64url");
         const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(61), "base64url");
@@ -697,7 +696,7 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
                 protocolEpoch: 1,
                 installation: {
                     installationId,
-                    publicKey: encodeBase64(installationKey.publicKey, "base64url"),
+                    publicKey: encodeBase64(installationKey.ed25519PublicKey, "base64url"), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, "base64url"),
                     installationXWingPublicKey: runnerXWingPublicKey,
                     proof: signMachineInstallationProof({
                         payload: {
@@ -720,7 +719,6 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
                 claim: claim.payload,
                 launchManifestCommitment,
             },
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
         const agentTarget = { kind: "agent" as const, identity: { pluginId: "happier.agent.codex", localId: "codex" } };
@@ -770,11 +768,9 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
                         },
                     },
                     claim,
-                    activationSecretKey: activationKey.secretKey,
                     installationSecretKey: installationKey.secretKey,
                 }),
             },
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
 

@@ -105,10 +105,14 @@ describe('Workflow model source readiness', () => {
             update: { supported: false, command: null }, signIn: { status: 'signedOut', loginSupport: 'status_only' },
             platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
         };
-        machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id), {
+        const inventoryKey = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
+        const claudeInventory: MachineAgentInventoryItem = {
+            ...codexInventory, agentId: 'claude', title: 'Claude', signIn: { ...codexInventory.signIn, status: 'signedIn' },
+        };
+        machineAgentInventoryStore.publish(inventoryKey, {
             status: 'ready', lastCheckedAt: Date.now(), items: [
                 codexInventory,
-                { ...codexInventory, agentId: 'claude', title: 'Claude', signIn: { ...codexInventory.signIn, status: 'signedIn' } },
+                claudeInventory,
             ],
         });
         const accepted = await materializeWorkflowAcceptedSnapshotV1({
@@ -121,7 +125,8 @@ describe('Workflow model source readiness', () => {
         });
         if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
         return { enabled: true, machineId: machine.id, definition: accepted.snapshot.definition,
-            materializedLeaves: accepted.snapshot.materializedLeaves, frozenChildren: accepted.snapshot.frozenChildren };
+            materializedLeaves: accepted.snapshot.materializedLeaves, frozenChildren: accepted.snapshot.frozenChildren,
+            inventoryKey, claudeInventory };
     }
 
     it.each(['ready', 'signed-out'] as const)('uses the %s replacement for the accepted step', async availability => {
@@ -143,6 +148,23 @@ describe('Workflow model source readiness', () => {
         const hook = await renderHook(() => useWorkflowRunAgentReadiness({ ...fixture,
             agentOverride: { sourceKey: '$root', blockId: child.blocks[0]!.id, agentTarget: claude } }));
         expect(hook.getCurrent()).toBe(codexSignIn());
+    });
+
+    it('names the child step with a removed Agent only after its inventory is ready', async () => {
+        const base = createWorkflowDefinitionFixture({ defaults: { agentTarget: codex } });
+        const root = { ...base.blocks[0]!, name: 'Root review' };
+        const child = createWorkflowDefinitionFixture({ ...base, blocks: [{ ...root, name: 'Child review' }] });
+        const definition = createWorkflowDefinitionFixture({ ...base,
+            blocks: [root, { kind: 'workflow', id: 'call', workflowRef: 'builtin:child', input: {} }],
+        });
+        const { inventoryKey, claudeInventory, ...fixture } = await repeatFixture('removed-child-agent', definition, child);
+        const agentOverride = { sourceKey: '$root', blockId: root.id, agentTarget: claude };
+        for (const status of ['loading', 'error', 'ready'] as const) {
+            machineAgentInventoryStore.publish(inventoryKey, { status, lastCheckedAt: Date.now(), items: [claudeInventory] });
+            const hook = await renderHook(() => useWorkflowRunAgentReadiness({ ...fixture, agentOverride }));
+            if (status === 'ready') expect(hook.getCurrent()).toContain('Child review');
+            else expect(hook.getCurrent()).toBeNull();
+        }
     });
 
     it.each(['root handler', 'nested handler', 'failure-only call', 'at the end'] as const)(

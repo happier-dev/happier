@@ -200,7 +200,7 @@ describe('Deployment versions with a tested 10% and another audience', () => {
                 const first = ten[0].id;
                 await changed(multiple.write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, 2, { versionId: 'c' }));
                 expect.soft((await multiple.reopen()).rules).toContainEqual({
-                    id: 'rollout', kind: 'share', percent: 10, versionId: 'c', off: false,
+                    id: 'rollout', kind: 'share', percent: 10, versionId: 'c', off: false, kept: true,
                 });
                 await changed(multiple.start(3, 'b', undefined, 'second'));
                 const outsideFirst = await Promise.all(ninety.map(async ({ id }) => ({ id, version: await multiple.answer(id) })));

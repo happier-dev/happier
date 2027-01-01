@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AxiosError } from 'axios';
 import '../../../../ui/sources/dev/vitestSetup';
@@ -26,6 +27,13 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createWorkflowCoordinator } from '@/daemon/workflows/coordinator';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createProductionWorkflowSessionStepExecutor } from '@/daemon/workflows/sessionStepExecutor';
 import { classifyWorkflowSessionInputResult, enqueueWorkflowSessionInput, observeWorkflowSessionInputResult } from '@/daemon/workflows/stepExecution';
 import { handleActionsCommand } from '@/cli/commands/actions';
@@ -133,6 +141,8 @@ beforeEach(() => {
       metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo', claudeSessionId: 'native-1',
         runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, ...receiverMetadata }),
     } } };
+    if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: { id: 'machine-1', kind: 'persistent',
+      active: true, revokedAt: null, replacedByMachineId: null, storageMode: 'plain' } } };
     throw new Error(`Unexpected HTTP request: ${url}`);
   });
   http.post.mockImplementation(async (url: string) => {
@@ -231,7 +241,7 @@ describe('a message send after Stop', () => {
     const tokenBody = Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url');
     const credentials = { token: `header.${tokenBody}.signature`, credentialProvenance: 'stored_session' as const, encryption: null };
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(22));
     const { machineId, installationId, serverId, serverIdentityId, serverHttpBaseUrl } = {
       machineId: 'machine-1', installationId: 'installation-1', serverId: 'profile',
       serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example',
@@ -241,7 +251,7 @@ describe('a message send after Stop', () => {
       if (!url.endsWith('/v1/features') && !url.endsWith('/v1/features/authenticated')) {
         throw new Error(`Unexpected fetch request: ${url}`);
       }
-      return Response.json({ features: { workflows: { enabled: false } }, capabilities: { serverIdentity: { serverIdentityId } } });
+      return Response.json({ features: { workflows: { enabled: false } }, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
     });
     onTestFinished(() => { fetchFeatures.mockRestore(); });
     const target = { kind: 'machine' as const, machineId };
@@ -372,7 +382,7 @@ describe('a message send after Stop', () => {
       })).toString('base64url');
       const credentials = { token: `header.${account}.signature`, credentialProvenance: 'stored_session' as const, encryption: null };
       const serverIdentityId = 'srv_member_home';
-      const key = tweetnacl.sign.keyPair();
+      const key = installationKeyPairFixture();
       const readSession = http.get.getMockImplementation();
       http.get.mockImplementation(async (url: string) => {
         if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
@@ -387,7 +397,7 @@ describe('a message send after Stop', () => {
           metadata: null, metadataVersion: 0,
           daemonState: null, daemonStateVersion: 0, seq: 1, active: reachable, activeAt: Date.now(), createdAt: 1, updatedAt: 1,
           revokedAt: null, replacedByMachineId: null, installationId: 'installation-1',
-          installationPublicKey: Buffer.from(key.publicKey).toString('base64'),
+          installationPublicKey: Buffer.from(key.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(key.publicKey).toString('base64url'),
           storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
           access: { custodian: { accountId: custodianAccountId, displayName: 'Custodian' }, role,
             resourceMode: 'plain', accessState: 'ready' },
@@ -461,7 +471,7 @@ describe('a message send after Stop', () => {
         if (!url.endsWith('/v1/features') && !url.endsWith('/v1/features/authenticated')) {
           throw new Error(`Unexpected fetch request: ${url}`);
         }
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+        return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
       });
       try {
         if (managed) {
@@ -1371,6 +1381,9 @@ it.each([
   { entry: 'service', description: 'retained input through the service' },
   { entry: 'action', description: 'retained input through the Action' },
   { entry: 'continuity-action', description: 'continuity refusal through the Action' },
+  { entry: 'workflow', description: 'requester Session custody refused through the Workflow' },
+  { entry: 'action', description: 'withdrawn shared model through the Action', withdrawnShare: true,
+    startupText: /You no longer have access to this shared model\. Choose another model\./u },
   { entry: 'action', description: 'signed-out Connected Account through the Action', connectedAccountFailure: 'reconnect_required',
     startupText: /signed out.*Sign it in again or choose another account \(connected_service_credential_reconnect_required\)\. Use Re-queue/u },
   { entry: 'action', description: 'signed-out Connected Account with delivery settlement unavailable',
@@ -1389,8 +1402,9 @@ it.each([
   const unsettled = 'unsettled' in row && row.unsettled;
   const settlementFailure = 'settlementReply' in row && row.settlementReply ? pendingHttpRefusal(row.settlementReply) : null;
   const localId = 'failed-start-later-send';
+  let admittedLocalId = localId;
   receiverMetadata = { lifecycleState: 'failed' };
-  const connectedAccountRefusal = 'connectedAccountFailure' in row
+  const connectedAccountRefusal = 'connectedAccountFailure' in row && row.connectedAccountFailure
     ? buildConnectedServiceCredentialRefreshSpawnErrorResult({
       agentId: 'claude',
       error: new ConnectedServiceSpawnCredentialRefreshError({
@@ -1398,12 +1412,17 @@ it.each([
       }),
     })
     : null;
-  const errorDetail = connectedAccountRefusal?.errorDetail ?? (entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
+  const withdrawnShare = 'withdrawnShare' in row;
+  const errorDetail = connectedAccountRefusal?.errorDetail ?? (withdrawnShare ? {
+    kind: 'session_creation_team_credential_refused', code: 'session_team_credential_binding_rejected', reason: 'disabled',
+  } as const : entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
     continuityErrorCode: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity', agentId: 'gemini',
     reason: 'gemini_resume_unreachable', uxDiagnostic: { code: 'provider_session_state_unavailable_for_resume',
       failurePhase: 'continuity', source: 'spawn_resume', agentId: 'gemini', retryable: false,
       suggestedActions: ['start_fresh_under_selected_account', 'resume_current_account', 'open_connected_accounts'],
       diagnostics: { reason: 'gemini_resume_unreachable' } } } as const
+    : entry === 'workflow' ? { kind: 'launch_error', code: 'requester_session_custody_unavailable',
+      message: 'The requester Session credential custody is unavailable.' } as const
     : { kind: 'launch_error', code: 'agent_startup_model_reconciliation_failed',
     message: 'Review the selected model.', failureCause: { code: 'agent_startup_model_reconciliation_failed',
       phase: 'client_start', failureReason: 'model_selection_required', retryable: false },
@@ -1411,10 +1430,12 @@ it.each([
     spawnFailure: { reason: 'too_many_open_files', errno: 'EMFILE', cwd: '/home/alice/private-repo' } } as const);
   // Pending settlement is plaintext on the server: only the typed cause leaves this CLI.
   const settledCause = connectedAccountRefusal ? projectPendingDeliveryFailureCauseV1(errorDetail)
+    : withdrawnShare ? { kind: 'launch_error', code: 'team_credential_access_removed' }
     : entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
     uxDiagnostic: { code: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity',
       source: 'spawn_resume', retryable: false,
       suggestedActions: ['start_fresh_under_selected_account', 'resume_current_account', 'open_connected_accounts'] } }
+    : entry === 'workflow' ? projectPendingDeliveryFailureCauseV1(errorDetail)
     : { kind: 'launch_error', code: 'agent_startup_model_reconciliation_failed',
       failureCause: { code: 'agent_startup_model_reconciliation_failed', phase: 'client_start',
         failureReason: 'model_selection_required', retryable: false },
@@ -1423,7 +1444,7 @@ it.each([
   let handledSettlementRequest = false;
   const readSession = http.get.getMockImplementation();
   http.get.mockImplementation(async (url: string) => {
-    if (url.endsWith(`/messages/by-local-id/${localId}`)) {
+    if (url.endsWith(`/messages/by-local-id/${encodeURIComponent(admittedLocalId)}`)) {
       throw { response: { status: 404, data: { error: 'message_not_found' } } };
     }
     if (url.endsWith(`/pending?includeDiscarded=true`)) return { status: 200, data: { pending: [] } };
@@ -1438,7 +1459,7 @@ it.each([
       retainedInput = body;
       return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
     }
-    if (url.endsWith(`/pending/${localId}/discard`)) {
+    if (url.endsWith(`/pending/${encodeURIComponent(admittedLocalId)}/discard`)) {
       expect(body).toEqual({ reason: 'resume_failed', errorDetail: settledCause });
       expect(JSON.stringify(body)).not.toMatch(/private-repo|cannot open|Review the selected model|gemini_resume_unreachable/u);
       handledSettlementRequest = true;
@@ -1481,37 +1502,79 @@ it.each([
       machineAdmissionTransport: async request => {
         expect(retainedInput).toBeUndefined();
         retainedInput = request;
+        admittedLocalId = request.localId;
         return { status: 'accepted', localId: request.localId };
       } });
-    const outcome = await createActionExecutor(deps).execute('session.message.send', {
-      sessionId, message: 'Keep this prompt for recovery', localId, reply: 'wait', timeoutSeconds: 1,
-      requestedAction: { v: 1, kind: 'enqueue' },
-    }, { surface: 'ui', authority: 'present_user' });
-    expect(outcome.ok).toBe(true);
-    if (!outcome.ok) throw new Error(outcome.error);
-    expect(SessionMessageSendResultV1Schema.parse(outcome.result)).toEqual(
-      unsettled ? { status: 'accepted', localId, startFailure: errorDetail } : expectedFailure,
-    );
-    if ('startupText' in row) {
-      expect(await classifyActionCliResult(SESSION_MESSAGE_SEND_ACTION_ID_V1, outcome.result)).toMatchObject({
-        errorCode: 'resume_failed',
-        errorMessage: expect.stringMatching(row.startupText),
-        details: { errorDetail },
+    const executor = createActionExecutor(deps);
+    if (entry === 'workflow') {
+      const definition: WorkflowDefinitionV1 = { version: 1, defaults: {}, inputs: [], blocks: [
+        { kind: 'action', id: 'message', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: {
+          sessionId: { kind: 'literal', value: sessionId },
+          message: { kind: 'literal', value: 'Keep this prompt for recovery' },
+          localId: { kind: 'literal', value: localId },
+          reply: { kind: 'literal', value: 'wait' }, timeoutSeconds: { kind: 'literal', value: 1 },
+          requestedAction: { kind: 'literal', value: { v: 1, kind: 'enqueue' } },
+        } },
+      ] };
+      const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({
+        definition, context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId,
+          executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+          authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true,
+          resolveSessionTarget: async () => ({ address: { serverId: 'home', sessionId }, machineId: workspace.machineId }),
+          readActionContract: async () => freezeWorkflowActionContractV1(
+            actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1)),
+          ),
+        },
       });
-    }
-    if ('acceptedStartupText' in row) {
-      const command = await findCompiledActionCliCommandAsync(['session', 'send']);
-      const presentation = await loadActionCliPresentation(SESSION_MESSAGE_SEND_ACTION_ID_V1);
-      if (!command || !presentation?.presentSuccess) throw new Error('Session Send presentation unavailable');
-      const output = captureConsoleText();
-      try {
-        expect(await presentation.presentSuccess(outcome.result, { command, json: false, input: { sessionId }, callerInput: {} })).toBe(true);
-        expect(output.text()).toMatch(row.acceptedStartupText);
-      } finally { output.restore(); }
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
+        executeStep: async () => { throw new Error('Message does not start a Workflow Agent'); },
+        action: { executor, buildContext: async params => ({ ...buildWorkflowActionContext(params),
+          surface: 'ui', authority: 'present_user' }),
+          observeRun: async () => { throw new Error('Message does not observe a Run'); } },
+      });
+      const result = await coordinator.run({ ...accepted.snapshot, runId: 'custody-refused' });
+      if (!('code' in errorDetail)) throw new Error('This refusal carries a code');
+      expect(result, JSON.stringify(store.list())).toMatchObject({ state: 'interrupted', reason: errorDetail.code });
+      expect(store.list().find(record => record.blockId === 'message')).toMatchObject({
+        lifecycle: 'failed', reason: errorDetail.code, result: { ...expectedFailure, localId: admittedLocalId,
+          admissionResult: { status: 'accepted', localId: admittedLocalId } },
+      });
+    } else {
+      const outcome = await executor.execute('session.message.send', {
+        sessionId, message: 'Keep this prompt for recovery', localId, reply: 'wait', timeoutSeconds: 1,
+        requestedAction: { v: 1, kind: 'enqueue' },
+      }, { surface: 'ui', authority: 'present_user' });
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) throw new Error(outcome.error);
+      expect(SessionMessageSendResultV1Schema.parse(outcome.result)).toEqual(
+        unsettled ? { status: 'accepted', localId, startFailure: errorDetail } : expectedFailure,
+      );
+      if ('startupText' in row && row.startupText) {
+        expect(await classifyActionCliResult(SESSION_MESSAGE_SEND_ACTION_ID_V1, outcome.result)).toMatchObject({
+          errorCode: 'resume_failed',
+          errorMessage: expect.stringMatching(row.startupText),
+          details: { errorDetail },
+        });
+      }
+      if ('acceptedStartupText' in row && row.acceptedStartupText) {
+        const command = await findCompiledActionCliCommandAsync(['session', 'send']);
+        const presentation = await loadActionCliPresentation(SESSION_MESSAGE_SEND_ACTION_ID_V1);
+        if (!command || !presentation?.presentSuccess) throw new Error('Session Send presentation unavailable');
+        const output = captureConsoleText();
+        try {
+          expect(await presentation.presentSuccess(outcome.result, { command, json: false, input: { sessionId }, callerInput: {} })).toBe(true);
+          expect(output.text()).toMatch(row.acceptedStartupText);
+        } finally { output.restore(); }
+      }
     }
   }
   expect(handledSettlementRequest).toBe(true);
-  expect(retainedInput).toMatchObject({ localId, content: { t: 'plain', v: {
+  expect(retainedInput).toMatchObject({ localId: admittedLocalId, content: { t: 'plain', v: {
     content: { text: 'Keep this prompt for recovery' },
   } } });
 });

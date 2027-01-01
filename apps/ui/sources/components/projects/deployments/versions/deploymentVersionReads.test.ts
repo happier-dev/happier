@@ -19,7 +19,7 @@ function row(environmentId: string, key: string, revision = 1) {
     const environment: DeploymentVersionView = {
         key, environmentId, environmentName: environmentId, production: environmentId === 'production', revision,
         off: false, choices: [], audience: { us: false, people: [], groups: [], share: 100 }, offFor: null, test: null, changedAtMs: revision,
-        lastAskedOnDay: null, mayChange: true, changedByName: null, keptOnPurpose: false, oneVersionId: null, publishedAtMs: null,
+        lastAskedOnDay: null, askedBy: [], mayChange: true, changedByName: null, keptOnPurpose: false, oneVersionId: null, publishedAtMs: null,
         serving: { originalVersionId: 'original', versions: [], rules: [], allowedOrigins: [], test: null },
     };
     return { title: key, sentence: null, environment };

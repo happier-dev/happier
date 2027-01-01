@@ -34,7 +34,7 @@ export async function decideApprovalHere(artifactId: string, answer: InFlightAns
     }
 }
 
-export function readApprovalAnswerInFlight(artifactId: string): InFlightAnswer | undefined {
+function readApprovalAnswerInFlight(artifactId: string): InFlightAnswer | undefined {
     return deciding.get(artifactId)?.answer;
 }
 

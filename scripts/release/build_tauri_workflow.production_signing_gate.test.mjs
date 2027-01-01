@@ -387,13 +387,15 @@ test('build-tauri workflow validates updater pubkey via pipeline script', async 
   const buildSteps = parsed?.jobs?.finalize?.steps;
   assert.ok(Array.isArray(buildSteps), 'build-tauri workflow should define jobs.finalize.steps');
 
-  const step = buildSteps.find((s) => s?.name === 'Validate updater public key (production)');
+  const step = buildSteps.find((s) => s?.name === 'Validate updater public key');
   assert.ok(step, 'workflow should contain updater pubkey validation step');
+  assert.equal(step.if, undefined, 'an alpha carries the same key as a production build');
+  assert.equal(step.env?.RELEASE_ENVIRONMENT, '${{ inputs.environment }}', 'each channel is checked in the config file it is built with');
 
   const runScript = String(step.run ?? '');
   assert.match(
     runScript,
-    /node scripts\/pipeline\/run\.mjs tauri-validate-updater-pubkey/,
+    /node scripts\/pipeline\/run\.mjs tauri-validate-updater-pubkey --environment "\$RELEASE_ENVIRONMENT"/,
     'workflow should delegate updater pubkey validation to the pipeline command (no inline heredoc)',
   );
   assert.doesNotMatch(
@@ -419,6 +421,15 @@ test('Tauri finalization prepares the bundled WebKit without changing the native
   assert.ok(installation.run.indexOf('download-tauri-webkit.mjs') < installation.run.indexOf('sudo cp -a'));
   assert.doesNotMatch(installation.run, /prepare-tauri-webkit.sh/);
 
+});
+
+test('every Linux desktop job installs what the capture code links', async () => {
+  const action = parse(await loadFile('.github/actions/install-tauri-linux-dependencies/action.yml'));
+  const { run } = action.runs.steps.find((step) => step.name === 'Install native and packaging dependencies');
+  const always = run.slice(run.indexOf('tauri_packages=('), run.indexOf('if [ "$BUNDLED_WEBKIT"')).split(/\s+/u);
+  for (const name of ['libgstreamer1.0-dev', 'libgstreamer-plugins-base1.0-dev', 'libx11-dev']) {
+    assert.ok(always.includes(name), `${name} is installed without the bundled WebKit too`);
+  }
 });
 
 test('Tauri Linux jobs populate the CLI-selected linuxdeploy cache entry', async () => {
@@ -481,6 +492,59 @@ test('build-tauri workflow sets Happier Cloud as explicit default server for des
   assert.equal(profile.personalHome.value, 'offer');
 });
 
+test('desktop jobs consume the one exact same-run web export, including on a job rerun', async () => {
+  const { jobs } = parse(await readFile(workflowPath, 'utf8'));
+  const prepare = jobs.prepare_web;
+  const build = jobs.build;
+  assert.ok(prepare, 'desktop candidates require a single web producer');
+  assert.equal(prepare['runs-on'], 'ubuntu-22.04');
+  assert.deepEqual(prepare.permissions, { contents: 'read' });
+  assert.equal(prepare.environment, undefined);
+  assert.doesNotMatch(JSON.stringify(prepare), /secrets\./);
+  assert.deepEqual(prepare.steps.find(step => step.name === 'Checkout candidate source').with,
+    build.steps.find(step => step.name === 'Checkout candidate source').with);
+  assert.ok(prepare.steps.some(step => step.uses === './.github/actions/add-swap'));
+
+  const install = job => job.steps.find(step => step.name === 'Install dependencies').env;
+  assert.equal(install(prepare).HAPPIER_UI_VENDOR_WEB_ASSETS, undefined);
+  assert.equal(install(build).HAPPIER_UI_VENDOR_WEB_ASSETS, '0');
+  assert.equal(install(build).HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY, '1');
+
+  assert.equal(prepare.steps.filter(step => step.run?.includes('--web-only')).length, 1);
+  assert.ok(build.steps.some(step => step.run?.includes('--prepared-web')));
+  assert.doesNotMatch(JSON.stringify(build), /--web-only|expo export|tauri:prepare:build/);
+
+  const upload = prepare.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  const download = build.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
+  assert.ok(download, 'native builds must acquire the export');
+  assert.equal(upload.with['retention-days'], 7);
+  assert.equal(upload.with['if-no-files-found'], 'error');
+  assert.equal(upload.with.path, download.with.path);
+  assert.equal(download.with['github-token'], undefined, 'download stays scoped to the current run');
+  assert.equal(download.with['run-id'], undefined);
+  assert.equal(download.with.repository, undefined);
+
+  const evalExpression = (expr, scope) => Function(...Object.keys(scope),
+    `return ${expr.slice(3, -2)}`)(...Object.values(scope));
+  const resolve_source = { outputs: { source_sha: 'a'.repeat(40), build_version: '1.2.3-alpha.17' } };
+  const needs = { resolve_source, prepare_web: { outputs: { attempt: '1' } } };
+  const inputs = { environment: 'alpha' };
+  const format = (pattern, ...args) => pattern.replace(/\{(\d+)\}/g, (_, i) => args[Number(i)]);
+  const name = (expr, override = {}) => evalExpression(expr, {
+    needs, inputs, format, github: { run_attempt: '2' }, ...override,
+  });
+  assert.equal(prepare.outputs.attempt, '${{ github.run_attempt }}');
+  const uploaded = name(upload.with.name, { github: { run_attempt: '1' } });
+  assert.equal(name(download.with.name), uploaded, 'a failed build uses the successful producer attempt');
+  assert.notEqual(name(download.with.name, { inputs: { environment: 'production' } }), uploaded);
+  for (const [field, value] of [['source_sha', 'b'.repeat(40)], ['build_version', '1.2.3-alpha.18']]) {
+    assert.notEqual(name(download.with.name, {
+      needs: { ...needs, resolve_source: { outputs: { ...resolve_source.outputs, [field]: value } } },
+    }), uploaded);
+  }
+  assert.notEqual(name(download.with.name, { needs: { ...needs, prepare_web: { outputs: { attempt: '' } } } }), uploaded);
+});
+
 test('candidate code is isolated from Tauri and Apple private signing authority', async () => {
   const workflow = await readFile(workflowPath, 'utf8');
   const parsed = parse(workflow);
@@ -514,6 +578,8 @@ test('candidate code is isolated from Tauri and Apple private signing authority'
   const candidateBuild = build.steps.find((step) => step?.name === 'Build desktop candidate binary');
   assert.match(String(candidateBuild?.run ?? ''), /tauri-build-updater-artifacts/);
   assert.match(String(candidateBuild?.run ?? ''), /--no-bundle/);
+  assert.equal(build.steps.some((step) => /\bbuild:packages\b/.test(step.run ?? '')), false,
+    'the candidate preparation owns its workspace builds');
   assert.match(String(candidateBuild?.run ?? ''), /--secrets-source env/);
 
   const candidateUpload = build.steps.find((step) => step?.name === 'Upload desktop candidate');
@@ -522,20 +588,31 @@ test('candidate code is isolated from Tauri and Apple private signing authority'
 
   assert.equal(finalize?.permissions?.contents, 'read');
   assert.equal(finalize?.environment, 'release-shared');
-  assert.deepEqual(finalize?.needs, ['resolve_source', 'build']);
+  assert.deepEqual(finalize?.needs, ['resolve_source', 'prepare_web', 'build']);
   assert.match(finalize.if, /!cancelled\(\)/);
   assert.match(finalize.if, /needs\.resolve_source\.result == 'success'/);
   assert.match(finalize.if, /needs\.build\.result == 'skipped'/);
-  assert.match(build.if, /needs\.resolve_source\.outputs\.build_needed == 'true'/);
+  const prepare = parsed.jobs.prepare_web;
+  assert.deepEqual(build.needs, ['resolve_source', 'prepare_web']);
+  assert.match(prepare.if, /needs\.resolve_source\.outputs\.build_needed == 'true'/);
   assert.equal(build.strategy.matrix, '${{ fromJSON(needs.resolve_source.outputs.build_matrix) }}');
   assert.equal(finalize.strategy.matrix, '${{ fromJSON(needs.resolve_source.outputs.finalize_matrix) }}');
   // These job conditions use the shared JavaScript/Actions boolean-expression subset.
   const admits = (job, needs, cancelled = false, inputs = {}) => Function('needs', 'cancelled', 'inputs', `return ${job.if.slice(3, -2)}`)(needs, () => cancelled, inputs);
   for (const [buildNeeded, buildResult] of [['true', 'success'], ['false', 'skipped']]) {
-    const needs = { resolve_source: { result: 'success', outputs: { build_needed: buildNeeded, finalize_needed: 'true', retry_version: '' } }, build: { result: buildResult } };
+    const needs = {
+      resolve_source: { result: 'success', outputs: { build_needed: buildNeeded, finalize_needed: 'true', retry_version: '' } },
+      prepare_web: { result: buildResult },
+      build: { result: buildResult },
+    };
+    assert.equal(admits(prepare, needs), buildNeeded === 'true');
     assert.equal(admits(build, needs), buildNeeded === 'true');
     assert.equal(admits(finalize, needs), true, 'all reused unsigned candidates still require finalization');
-    assert.equal(admits(build, needs, false, { use_prepared: true }), false, 'same-run unsigned candidates are not rebuilt');
+    assert.equal(admits(prepare, needs, false, { use_prepared: true }), false, 'same-run unsigned candidates are not rebuilt');
+    assert.equal(admits(prepare, needs, false, { publication_only: true }), false);
+    const failedExport = { ...needs, prepare_web: { result: 'failure' }, build: { result: 'skipped' } };
+    assert.equal(admits(build, failedExport), false);
+    assert.equal(admits(finalize, failedExport), false);
     assert.equal(admits(finalize, needs, false, { preparation_only: true }), false, 'early unsigned preparation has no signing phase');
     assert.equal(admits(finalize, needs, false, { publication_only: true }), false, 'publication consumes finalized artifacts without signing again');
     assert.equal(admits(finalize, { ...needs, resolve_source: { result: 'success', outputs: { finalize_needed: 'false', retry_version: '' } } }), false,

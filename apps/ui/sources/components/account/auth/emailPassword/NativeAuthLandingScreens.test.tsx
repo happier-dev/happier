@@ -195,6 +195,7 @@ beforeEach(async () => {
     installPasswordKdfWorkerBoundary();
     restorePortal = installReactDomPortalBoundaryForTests().restore;
     browser.activate();
+    browser.reconfigureUrl('https://device.example.test');
     local = installLocalStorageMock();
     blockFocus = false;
     local.setItemMock.mockImplementation((key, value) => {
@@ -563,6 +564,7 @@ it('says a mail link that arrived cut off no longer works, not that the Home is 
     await mountReset(RESET.slice(0, -5)); await waitForId('native-auth-reset-request-new-link');
 });
 it.each(['the Home', 'another machine'])('asks who answers before a reset sends the new password and its code (%s answers)', async (answers) => {
+    browser.reconfigureUrl('http://device.example.test');
     const identity = 'srv_plain_http_home';
     const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.168.10.20:3005', serverIdentityId: identity, accountId: null, active: false });
     homes.answer(home, RESET_PREVIEW, { body: NativePasswordResetPreviewResponseV1Schema.parse({ v: 1, valid: true }) });
@@ -589,6 +591,7 @@ it.each([
         body: NativeEmailVerifyPreviewResponseV1Schema.parse({ v: 1, valid: true, maskedDestination: MASKED_EMAIL, continuation: 'account_admission' }),
         retry: 'native-auth-verify-retry', ready: 'native-auth-verify-create-account' },
 ])('keeps the code of $link from another machine when the page opens, and uses it after Retry', async ({ open, preview: path, code, body, retry, ready }) => {
+    browser.reconfigureUrl('http://device.example.test');
     const identity = 'srv_plain_http_home';
     const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.168.10.20:3005', serverIdentityId: identity, accountId: null, active: false });
     const answerAs = (serverIdentityId: string) => homes.answer(home, '/v1/features', { body: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }) });

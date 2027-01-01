@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import Animated, { FadeOut } from 'react-native-reanimated';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -15,28 +14,25 @@ import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { withShortcut } from '@/keyboard/withShortcut';
 import { t } from '@/text';
 import { useLocalSetting } from '@/sync/domains/state/storage';
-import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { VoiceGlancePopover } from './VoiceGlancePopover';
-import { VoiceMark, VoiceMarkArt } from './VoiceMark';
+import { VoiceMarkArt } from './VoiceMark';
 import { VoiceStatusLine } from './VoiceStatusLine';
 import { VoiceTransport } from './VoiceTransport';
 import { VoiceTargetIdentity } from './VoiceTargetIdentity';
 import { useVoiceReadAloud, VoiceReadAloudGlyph, VoiceReadAloudStatus, VoiceReadAloudStop, type VoiceReadAloud } from './VoiceReadAloud';
 import { presentsVoiceCallStatus } from './resolveVoicePresenceCaption';
+import { resolveVoiceMarkPose } from './resolveVoiceMarkPose';
 import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
 import { registerVoiceGlancePresentation, revealVoiceCompanionSection, useCloseVoiceGlanceWithCall } from './voiceCompanionSectionReveal';
 import { useVoicePresenceContainer } from './useVoicePresenceContainer';
-import { useVoicePresentedCall, VOICE_PRESENCE_EXIT_MS } from './useVoicePresentedCall';
+import { useVoicePresentedCall } from './useVoicePresentedCall';
 
 import { VoiceTopBarAnatomy, VOICE_TOP_BAR_PILL_HEIGHT as PILL_HEIGHT, VOICE_TOP_BAR_TARGET_MAX_WIDTH } from './voicePresenceAnatomy';
 const MARK_SIZE = 20;
 const executePresentationAction = createFrontDoorUiActionExecutor();
-/** The pill's own room in the title strip, so its frame shrinks with it. */
-const PILL_FRAME_STYLE = { maxWidth: '100%', minWidth: 0, flexShrink: 1 } as const;
 
 /**
  * The resting mic's hit area inside the 40 px title strip: sideways it keeps the strip's own reach, 6 px
@@ -49,7 +45,7 @@ const REST_TARGET_EDGES_PX = { leading: 8, trailing: 8, top: 6, bottom: 4 } as c
  * Voice in the desktop top bar (§4.3, lab R/A/C).
  *
  * At rest it is a quiet dot microphone at the trailing end of the title strip: one tap (or the
- * Voice shortcut) starts the preferred idle scope there. Starting grows the same anchor into the live pill —
+ * Voice shortcut) starts the preferred idle scope there. Starting grows the same mark into the live pill —
  * mark · status · cell · time · Mute · End. Tap the mark to start or end, hold it to talk when
  * enabled, or use the label to open the Voice section anchored under the pill.
  *
@@ -65,11 +61,9 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
     const { readAloud } = props;
     const [open, setOpen] = React.useState(false);
     const voice = useVoicePresentedCall(props.voice, open);
-    const reduced = useReducedMotionPreference();
     const testID = props.testID ?? 'voice-top-bar';
     const shortcutLabel = useKeyboardShortcutLabel('voice.toggle');
     const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
-    const isActivelyFocused = useHostActivelyFocused();
     // A hold from rest starts the call. The mark stays under the finger with the call's status
     // beside it, and only then grows into the pill.
     const [holding, setHolding] = React.useState(false);
@@ -100,122 +94,97 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
         </>;
     }
     if (!available) return null;
-    if (holding || !callPresented) {
-        const holdHint = holdEnabled && voice.canHoldToTalk && voice.surfaceState !== 'connecting' ? t('voicePresence.holdToTalkHint') : null;
-        return <>
-            <View ref={anchorRef} collapsable={false} style={[stylesheet.rest, holding ? stylesheet.restHeld : null]}>
-                {/* It grows away from the strip's trailing end, so the mark stays where the finger is. */}
-                {holding && voice.live ? <VoiceStatusLine voice={voice} size="pill" testID={`${testID}-hold-status`} /> : null}
-                <VoiceHoldButton
-                    testID={`${testID}-rest`}
-                    accessibilityLabel={voice.primaryActionLabel ?? t('voicePresence.talkWithVoice')}
-                    accessibilityHint={[voice.primaryActionHint, holdHint].filter(Boolean).join(' ') || undefined}
-                    // Starts Voice, or — before Voice is set up — opens its setup; the tooltip says which.
-                    tooltip={[voice.primaryAction === 'start'
-                        ? withShortcut(t('voicePresence.talkWithVoice'), shortcutLabel)
-                        : voice.primaryActionLabel ?? t('voicePresence.talkWithVoice'), holdHint].filter(Boolean).join('\n')}
-                    tooltipPlacement="bottom"
-                    variant="plain"
-                    size={PILL_HEIGHT}
-                    interactiveTargetEdgesPx={REST_TARGET_EDGES_PX}
-                    onPress={() => { void voice.onPrimaryAction(); }}
-                    beginHoldToTalk={holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined}
-                    isActivelyFocused={isActivelyFocused}
-                    onHoldChange={setHolding}
-                    icon={holding ? <VoiceMark voice={voice} size={MARK_SIZE} /> : <VoiceMarkArt pose="mic" size={MARK_SIZE} />}
-                />
-            </View>
-            {section}
-        </>;
-    }
+    // One mark for rest, hold and call: it stays mounted while the pill grows around it and goes.
+    const pill = callPresented && !holding;
+    const beginHoldToTalk = holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined;
+    const holdHint = beginHoldToTalk && (pill || voice.surfaceState !== 'connecting') ? t('voicePresence.holdToTalkHint') : null;
+    const markLabel = voice.primaryActionLabel ?? t(pill ? 'voiceAssistant.endVoice' : 'voicePresence.talkWithVoice');
     return <>
-        <Animated.View exiting={reduced ? undefined : FadeOut.duration(VOICE_PRESENCE_EXIT_MS)} style={PILL_FRAME_STYLE}>
-            <VoiceTopBarPill
-                voice={voice}
-                readAloud={readAloud}
-                testID={testID}
-                anchorRef={anchorRef}
-                open={open}
-                beginHoldToTalk={holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined}
-                isActivelyFocused={isActivelyFocused}
-            />
-        </Animated.View>
-        {section}
-    </>;
-});
-
-const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
-    voice: VoiceAttemptControlProjection;
-    readAloud?: VoiceReadAloud;
-    testID: string;
-    anchorRef: React.RefObject<View | null>;
-    open: boolean;
-    beginHoldToTalk?: VoiceAttemptControlProjection['beginHoldToTalk'];
-    isActivelyFocused: boolean;
-}>) {
-    const styles = stylesheet;
-    const { voice, open } = props;
-    const reading = resolveVoicePresenceReadAloud(voice, props.readAloud);
-    // The label shows the Voice section: in the Companion when it is beside the work, otherwise
-    // anchored under the pill. The mark handles the call's primary action and hold.
-    const toggleOpen = React.useCallback(() => {
-        fireAndForget(executePresentationAction(open ? 'ui.voice_global.glance.close' : 'ui.voice_global.glance.open', {}),
-            { tag: 'VoiceTopBar.glance' });
-    }, [open]);
-    return (
-        <VoiceTopBarAnatomy anchorRef={props.anchorRef} testID={props.testID}
+        <VoiceTopBarAnatomy
+            anchorRef={anchorRef}
+            testID={pill ? testID : undefined}
+            style={pill ? null : holding ? stylesheet.held : stylesheet.rest}
+            // It grows away from the strip's trailing end, so the mark stays where the finger is.
+            before={holding && voice.live ? <VoiceStatusLine voice={voice} size="pill" testID={`${testID}-hold-status`} /> : null}
             mark={<VoiceHoldButton
-                testID={`${props.testID}-mark`}
-                accessibilityLabel={voice.primaryActionLabel ?? t('voiceAssistant.endVoice')}
-                accessibilityHint={[
-                    voice.primaryActionHint,
-                    props.beginHoldToTalk ? t('voicePresence.holdToTalkHint') : null,
-                ].filter(Boolean).join(' ') || undefined}
-                onPress={voice.onPrimaryAction}
-                beginHoldToTalk={props.beginHoldToTalk}
-                isActivelyFocused={props.isActivelyFocused}
+                testID={`${testID}-${pill ? 'mark' : 'rest'}`}
+                accessibilityLabel={markLabel}
+                accessibilityHint={[voice.primaryActionHint, holdHint].filter(Boolean).join(' ') || undefined}
+                // Starts Voice, or — before Voice is set up — opens its setup; the tooltip says which.
+                tooltip={[voice.primaryAction === 'start'
+                    ? withShortcut(t('voicePresence.talkWithVoice'), shortcutLabel) : markLabel, holdHint].filter(Boolean).join('\n')}
+                tooltipHidden={pill}
+                tooltipPlacement="bottom"
                 variant="plain"
                 size={PILL_HEIGHT}
-                // The label sits flush beside the mark, so the mark's hit area reaches only above and below it.
-                interactiveTargetGapPx={0}
-                icon={<VoiceMark voice={voice} size={MARK_SIZE} />}
+                // In the pill the label sits flush beside the mark, so its hit area reaches only above and below it.
+                interactiveTargetGapPx={pill ? 0 : undefined}
+                interactiveTargetEdgesPx={pill ? undefined : REST_TARGET_EDGES_PX}
+                onPress={() => { void voice.onPrimaryAction(); }}
+                beginHoldToTalk={beginHoldToTalk}
+                onHoldChange={pill ? undefined : setHolding}
+                icon={<VoiceMarkArt pose={callPresented || holding ? resolveVoiceMarkPose(voice) : 'mic'} event={voice.markEvent}
+                    muted={voice.live && voice.muted} size={MARK_SIZE} />}
             />}
-            label={<HappierPressable
-                testID={`${props.testID}-label`}
-                accessibilityRole="button"
-                accessibilityLabel={t('voicePresence.containerA11y', { status: voice.statusLabel })}
-                accessibilityHint={t('voicePresence.showConversation')}
-                expanded={open}
-                onPress={toggleOpen}
-                style={({ pressed }) => [styles.label, pressed ? styles.labelPressed : null]}
-            >
-                <View style={styles.labelRow}>
-                    {reading
-                        ? <VoiceReadAloudStatus phase={reading.readAloud.phase} size="pill" testID={`${props.testID}-read-aloud-status`} />
-                        : <VoiceStatusLine voice={voice} size="pill" />}
-                    {/* The admitted target stays named through its clean ended moment; global has none.
-                        Its name is bounded so a long Session title never pushes the tab strip aside (lab A). */}
-                    {voice.targetSessionAddress ? (
-                        <View style={styles.target}>
-                            <VoiceTargetIdentity address={voice.targetSessionAddress} size="pill" testID={`${props.testID}-target`} />
-                        </View>
-                    ) : null}
-                </View>
-            </HappierPressable>}
+            label={pill ? <VoiceTopBarLabel voice={voice} reading={reading?.readAloud.phase} testID={testID} open={open} /> : null}
             showDivider={voice.canStop && !voice.recoveryAvailable}
             // While the glance is open it carries a failed attempt's remedies (Retry · Choose a machine · ×) beside
             // their reason, so the pill does not offer a second Retry and Dismiss under the same pointer.
             transport={open && !reading && (voice.recoveryAvailable || voice.canDismissFailedAttempt === true)
                 ? null
-                : <VoiceTransport voice={voice} readAloud={props.readAloud} size="pill" testID={`${props.testID}-transport`} />}
+                : <VoiceTransport voice={voice} readAloud={readAloud} size="pill" testID={`${testID}-transport`} />}
         />
+        {section}
+    </>;
+});
+
+/**
+ * The label shows the Voice section: in the Companion when it is beside the work, otherwise anchored under the
+ * pill. The mark handles the call's primary action and hold.
+ */
+const VoiceTopBarLabel = React.memo(function VoiceTopBarLabel(props: Readonly<{
+    voice: VoiceAttemptControlProjection;
+    /** The reading beside this call, in place of the call's own status. */
+    reading?: React.ComponentProps<typeof VoiceReadAloudStatus>['phase'];
+    testID: string;
+    open: boolean;
+}>) {
+    const styles = stylesheet;
+    const { voice, open, reading } = props;
+    const toggleOpen = React.useCallback(() => {
+        fireAndForget(executePresentationAction(open ? 'ui.voice_global.glance.close' : 'ui.voice_global.glance.open', {}),
+            { tag: 'VoiceTopBar.glance' });
+    }, [open]);
+    return (
+        <HappierPressable
+            testID={`${props.testID}-label`}
+            accessibilityRole="button"
+            accessibilityLabel={t('voicePresence.containerA11y', { status: voice.statusLabel })}
+            accessibilityHint={t('voicePresence.showConversation')}
+            expanded={open}
+            onPress={toggleOpen}
+            style={({ pressed }) => [styles.label, pressed ? styles.labelPressed : null]}
+        >
+            <View style={styles.labelRow}>
+                {reading
+                    ? <VoiceReadAloudStatus phase={reading} size="pill" testID={`${props.testID}-read-aloud-status`} />
+                    : <VoiceStatusLine voice={voice} size="pill" />}
+                {/* The admitted target stays named through its clean ended moment; global has none.
+                    Its name is bounded so a long Session title never pushes the tab strip aside (lab A). */}
+                {voice.targetSessionAddress ? (
+                    <View style={styles.target}>
+                        <VoiceTargetIdentity address={voice.targetSessionAddress} size="pill" testID={`${props.testID}-target`} />
+                    </View>
+                ) : null}
+            </View>
+        </HappierPressable>
     );
 });
 
 const stylesheet = StyleSheet.create((theme) => ({
-    rest: { flexDirection: 'row', alignItems: 'center', minWidth: 0, flexShrink: 1, borderRadius: PILL_HEIGHT / 2 },
+    rest: { paddingRight: 0, backgroundColor: 'transparent' },
     // The live pill's own surface, with its label on the leading side of the mark.
-    restHeld: { gap: theme.space.s2, paddingLeft: theme.space.s8, backgroundColor: theme.colors.surface.selected },
+    held: { gap: theme.space.s2, paddingLeft: theme.space.s8, paddingRight: 0 },
     label: {
         height: PILL_HEIGHT,
         borderRadius: PILL_HEIGHT / 2,

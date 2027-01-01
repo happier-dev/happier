@@ -1,3 +1,4 @@
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { isWidgetSessionBoardRootActionIdV1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import axios from '@/api/client/credentialAxios';
@@ -98,6 +99,12 @@ export function createSessionBoardActionDeps(options: Readonly<{
         ...(args.item.source.requestedCapabilities ? { requestedCapabilities: args.item.source.requestedCapabilities } : {}),
       } } });
     } catch (error) {
+      const failure = readActionFailureEnvelope(error);
+      if (failure?.errorCode === 'filesystem_identity_custody_unavailable' && !signal?.aborted) {
+        return SessionBoardActionFailureV1Schema.parse({
+          ok: false, errorCode: failure.errorCode, error: failure.errorCode, details: failure.details,
+        });
+      }
       return projectSessionBoardAdapterFailureV1(error, signal?.aborted ? 'cancelled' : 'session_board_invalid');
     }
   };

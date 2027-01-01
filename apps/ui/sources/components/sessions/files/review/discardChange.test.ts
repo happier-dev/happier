@@ -593,6 +593,27 @@ describe('comparison Discard and guarded Undo', () => {
     ]));
   });
 
+  it.each([
+    "warning: unable to unlink 'locked/kept.txt': Permission denied\nerror: unable to write file 'locked/kept.txt' mode 100644: Permission denied",
+    "EACCES: permission denied, open '/repo/locked/.kept.txt.tmp'",
+  ])('shows the filesystem refusal returned for a selected change (%s)', async (error) => {
+    const { t } = await import('@/text');
+    rpc.responses.push({ success: true, entries: [{
+      path: 'locked/kept.txt', status: 'refused', errorCode: 'COMMAND_FAILED',
+      error, hashBefore: beforeHash, hashAfter: beforeHash,
+    }] });
+    const params = input();
+    await discardChange({ ...params, entry: { ...params.entry, path: 'locked/kept.txt' } });
+    expect(readPresentationNotice()).toMatchObject({ severity: 'error', message: t('errors.permissionDenied') });
+    expect(readPresentationNotice()?.undo).toBeUndefined();
+  });
+
+  it('keeps the uncertain notice when the daemon could not establish the outcome', async () => {
+    rpc.responses.push({ success: false, errorCode: 'COMMAND_OUTCOME_UNKNOWN', error: 'Result unavailable' });
+    expect(await discardChange(input())).toEqual({ ok: false, reason: 'unknown' });
+    expect(readPresentationNotice()).toMatchObject({ severity: 'error', message: messages.unknown });
+  });
+
   it.each([['FILE_CHANGED', 'moved_on'], ['CHANGE_MOVED_ON', 'moved_on'], ['INVALID_REQUEST', 'update_required']] as const)(
     'surfaces %s and refreshes without another mutation', async (errorCode, reason) => {
       rpc.responses.push({ success: false, errorCode, error: 'refused' });

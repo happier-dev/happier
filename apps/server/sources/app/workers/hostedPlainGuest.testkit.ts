@@ -1,9 +1,10 @@
+import { machineRegistrationKeys } from "../../testkit/machineRegistrationKeys.testkit";
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ManagedBootstrapRegistrationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
@@ -36,9 +37,9 @@ export type HostedGuestRegistrationTransport = (request: Readonly<{
     payload: Record<string, unknown>;
 }>) => Promise<Readonly<{ statusCode: number; body: string }>>;
 
-export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.keyPair(), realFacts?: MachineInstallationPublicFactsV1,
+export function createHostedPlainGuest(homeId: string, keys = installationKeyPairFixture(), realFacts?: MachineInstallationPublicFactsV1,
     sendRegistration?: HostedGuestRegistrationTransport) {
-    const facts = realFacts ?? { installationId: randomUUID(), installationEd25519Pk: encodeBase64(keys.publicKey, 'base64url'),
+    const facts = realFacts ?? { installationId: randomUUID(), installationMlDsa65Pk: encodeBase64(keys.publicKey, 'base64url'),
         installationXWingPk: encodeBase64(new Uint8Array(1216).fill(7), 'base64url') };
     const commands: string[] = [];
     let registered: Readonly<{ machineId: string; token: string }> | undefined;
@@ -66,8 +67,8 @@ export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.key
             id: machineId, metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/root', happyHomeDir: '/root/.happier' }),
             dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: facts.installationId,
-            installationPublicKey: encodeBase64(keys.publicKey, 'base64url'), installationXWingPublicKey: facts.installationXWingPk,
-            installationProof: signMachineInstallationProof({ privateKey: keys.secretKey, payload: { version: 1, accountId, machineId,
+            ...machineRegistrationKeys(keys), installationXWingPublicKey: facts.installationXWingPk,
+            installationProof: signMachineInstallationProof({ privateKey: keys.secretKey, payload: { version: 1, ...machineRegistrationKeys(keys), accountId, machineId,
                 installationId: facts.installationId, installationXWingPublicKey: facts.installationXWingPk } }),
             managedEnrollment: input.managedEnrollment,
         };

@@ -4,6 +4,7 @@ import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory 
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { mayRecognizeOwnedResourceIdV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1, type OwnAccountSealActorV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { lendHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
@@ -35,6 +36,7 @@ import { digest } from '@/platform/digest';
 import { fetchChanges, fetchCurrentChangesCursor } from '@/sync/api/session/apiChanges';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { loadArtifactInventoryWarmCache, saveArtifactInventoryWarmCache, type ArtifactInventoryWarmCache } from '@/sync/domains/state/warmCachePersistence';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { encodeBase64 } from '@/encryption/base64';
 import { log } from '@/log';
@@ -77,6 +79,7 @@ import type {
     ArtifactCreateRequest,
     ArtifactListItem,
     ArtifactLockedReason,
+    ArtifactReadableListItem,
     ArtifactHtmlPreview,
     ArtifactUpdateRequest,
     ArtifactUpdateResponse,
@@ -85,7 +88,7 @@ import type {
 import { projectArtifactOwnerFacts, readArtifactOwnerKey } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { ArtifactHeader } from '@/sync/domains/artifacts/artifactTypes';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, createArtifactBodyEnvelopeV1, readArtifactBodySavedByV1, ArtifactSavedByV1Schema, type ArtifactBodyEnvelopeV1, type ArtifactSavedByV1, type ArtifactWorkspaceSourceV1, ArtifactBlobReferenceV1Schema, type ArtifactBlobReferenceV1, type ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, createArtifactBodyEnvelopeV1, ArtifactSavedByV1Schema, type ArtifactBodyEnvelopeV1, type ArtifactSavedByV1, type ArtifactWorkspaceSourceV1, ArtifactBlobReferenceV1Schema, type ArtifactBlobReferenceV1, type ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { artifactKindRequiresSharedAudienceV1, artifactKindRequiresTextBodyV1, getArtifactUseTargetV1, isAddressedArtifactReadAllowedV1, readArtifactSharedAudienceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { openArtifactForSealing, openSealedArtifactHeader, sealArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { admitArtifactRecipientsV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1, prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
@@ -98,17 +101,25 @@ import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/projects/p
 import { isArtifactHtmlHeaderV1, artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
-import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
+import { openArtifactPrivateRevisionMetadata, openArtifactReadDetails, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
+import { hasArtifactManagerRevisionFactsV1, projectArtifactReaderRevisionFactsV1, writeArtifactVersionLocationV1, type ArtifactVersionLocationWriteV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { writeArtifactVersionPictureFactV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { readArtifactBodyEditionFactsV1, type ArtifactBodyEditionFactsV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { recordArtifactVersionChecksV1, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { ArtifactHttpReadV1Schema, canWriteArtifactRevisionProvenanceV1, type ArtifactAccessRecipientCensusResponseV1, type ArtifactHttpReadV1, type ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { REVIEW_ARTIFACT_KIND_V1, artifactDataKeyOpeningPurposesV1, type ArtifactDataKeyOpeningPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 /** What the stored header says it was sealed for, so a save keeps it. An owner's own save also says whose item it is. */
 async function readStoredSealedFor(codec: ArtifactEncryption, current: DecryptedArtifact, storedHeader: string | undefined, credentials: AuthCredentials) {
     const sealedFor = storedHeader ? (await openSealedArtifactHeader(codec, current.id, storedHeader))?.sealedFor : null;
+    if (sealedFor?.ownerAccountId && current.ownerAccountId && current.owner?.kind !== 'team'
+        && sealedFor.ownerAccountId !== current.ownerAccountId) {
+        throw Object.assign(new Error('Artifact owner key is unavailable'), { code: 'artifact_content_unavailable' });
+    }
     return current.access === 'owner' && !sealedFor?.teamId ? { ownerAccountId: readTokenAccountId(credentials), ...sealedFor } : sealedFor;
 }
 
@@ -420,17 +431,17 @@ export async function resolveArtifactProvenanceDataKey(params: Readonly<{
 }
 
 async function openArtifactProvenance(params: Readonly<{
-    artifact: Pick<Artifact, 'id' | 'provenance' | 'provenanceDataEncryptionKey' | 'bodyVersion'>;
+    artifact: Pick<Artifact, 'id' | 'provenance' | 'provenanceDataEncryptionKey' | 'bodyVersion'> & Partial<Pick<Artifact, 'access' | 'owner'>>;
     mode: 'plain' | 'e2ee'; encryption: Encryption | null; artifactDataKeys: ArtifactDataKeyCache;
     resolvedProvenanceDataKey?: Uint8Array | null;
+    contentDataKey?: Uint8Array | null;
     workClass?: CryptoWorkerWorkClass;
 }>) {
-    const dataKey = params.mode === 'e2ee' ? params.resolvedProvenanceDataKey !== undefined
+    if (params.artifact.bodyVersion === undefined) return { provenance: undefined, detailsOpened: undefined };
+    const dataKey = params.mode === 'e2ee' && params.artifact.provenance != null ? params.resolvedProvenanceDataKey !== undefined
         ? params.resolvedProvenanceDataKey : await resolveArtifactProvenanceDataKey(params) : null;
-    if (params.artifact.provenance == null) return undefined;
-    if (params.artifact.bodyVersion === undefined) throw new Error('Artifact private metadata revision is unavailable');
-    return openArtifactPrivateRevisionMetadata({ mode: params.mode, artifactId: params.artifact.id,
-        bodyVersion: params.artifact.bodyVersion, provenance: params.artifact.provenance, dataKey });
+    return openArtifactReadDetails({ mode: params.mode, artifactId: params.artifact.id, reader: params.artifact,
+        bodyVersion: params.artifact.bodyVersion, provenance: params.artifact.provenance, dataKey, contentDataKey: params.contentDataKey });
 }
 
 async function readArtifactOwnerSealRecipient(params: Readonly<{
@@ -481,6 +492,7 @@ function readRecordedArtifactShares(params: Readonly<{ credentials: AuthCredenti
 
 type ArtifactProvenanceWrite = Readonly<{
     write: Pick<ArtifactUpdateRequest, 'provenance' | 'provenanceDataEncryptionKey' | 'expectedOwnerContentPublicKeyFingerprint'>;
+    opened?: ArtifactRevisionProvenanceV1;
     candidate?: Readonly<{ provenanceEnvelope?: string; provenanceDataKey: Uint8Array }>;
     initializedOwnerEnvelope?: string;
     /** This Account's own copies of the item's keys, made before the save. */
@@ -488,36 +500,52 @@ type ArtifactProvenanceWrite = Readonly<{
 }>;
 
 async function prepareArtifactProvenanceWrite(params: Readonly<{
+    body?: ArtifactBodyInput;
+    restoredEdition?: ArtifactBodyEditionFactsV1;
     artifactId: string; bodyVersion: number; mode: 'plain' | 'e2ee'; provenance?: ArtifactRevisionProvenanceV1;
     encryption: Encryption | null; artifactDataKeys: ArtifactDataKeyCache;
     credentials: AuthCredentials; request?: ArtifactApiOptions['request']; signal?: AbortSignal; serverId?: string;
     accountRecipient?: Awaited<ReturnType<typeof readArtifactOwnerSealRecipient>>;
     existingArtifact?: Pick<DecryptedArtifact, 'access' | 'owner' | 'canManageGrants'>;
+    /** The person moved the document or took it out of its Project with this save. */
+    refiled?: boolean;
     /** The encrypted header the item keeps with this write. */
     storedHeader?: string;
-    /** A new sealed Team item gets its managers' private metadata key even when it states no author. */
-    initializeTeamKey?: true;
 }>): Promise<ArtifactProvenanceWrite> {
-    if (!params.provenance && !params.initializeTeamKey || params.existingArtifact && !canWriteArtifactRevisionProvenanceV1({ mode: params.mode,
-        owner: params.existingArtifact.owner, canManageGrants: params.existingArtifact.canManageGrants })) return { write: {} };
-    if (params.mode === 'plain') return { write: params.provenance ? { provenance: await sealArtifactPrivateRevisionMetadata({ ...params,
-        provenance: params.provenance }), provenanceDataEncryptionKey: null } : {} };
-    const cached = params.artifactDataKeys.get(params.artifactId);
-    if (!cached) throw new Error('Artifact content key is unavailable');
-    if (cached.provenanceEnvelope && !cached.provenanceDataKey)
-        throw new Error('Artifact private metadata key is unavailable');
+    const newEdition = params.restoredEdition ?? (!params.existingArtifact && params.body && typeof params.body === 'object' && 'bytes' in params.body
+        ? params.body : undefined);
+    if (newEdition) params = { ...params, provenance: writeArtifactVersionPictureFactV1(params.provenance, newEdition) };
+    const provenance = params.provenance;
+    if (!provenance) return { write: {} };
+    const writeManagers = !params.existingArtifact || canWriteArtifactRevisionProvenanceV1({ owner: params.existingArtifact.owner, access: params.existingArtifact.access, canManageGrants: params.existingArtifact.canManageGrants });
+    const cached = params.mode === 'e2ee' ? params.artifactDataKeys.get(params.artifactId) : undefined;
+    if (params.mode === 'e2ee' && !cached) throw new Error('Artifact content key is unavailable');
+    const seal = async (dataKey?: Uint8Array, manages = writeManagers) => {
+        const value = await sealArtifactPrivateRevisionMetadata({ ...params, provenance, dataKey,
+            contentDataKey: cached?.dataKey, writeManagers: manages });
+        if (value === null) return { write: {} };
+        return { write: { provenance: value }, opened: manages ? provenance : projectArtifactReaderRevisionFactsV1(provenance) };
+    };
+    if (!cached) return seal();
+    const readersOnly = () => seal(undefined, false);
+    // The Home keeps the current managers' part for a save without one. An empty part takes the document out of its Project.
+    if (!writeManagers || (!hasArtifactManagerRevisionFactsV1(provenance) && !(params.refiled && cached.provenanceDataKey))) return readersOnly();
+    // The Home retains the current manager part in a metadata-only save while key preparation is owed.
+    if (cached.provenanceEnvelope && !cached.provenanceDataKey) return readersOnly();
     const initializeKey = !cached.provenanceEnvelope;
     const dataKey = cached.provenanceDataKey ?? ArtifactEncryption.generateDataEncryptionKey();
     const grantInitialization = initializeKey && params.existingArtifact !== undefined && params.existingArtifact.access !== 'owner';
-    const seal = initializeKey && !grantInitialization
+    const ownerSeal = initializeKey && !grantInitialization
         ? await sealAccountRecipientDataKey({ dataKey, purpose: 'artifact-provenance', randomBytes: getRandomBytes,
             recipient: params.accountRecipient ?? await readArtifactOwnerSealRecipient(params) }) : undefined;
-    const envelope = cached.provenanceEnvelope ?? seal?.encryptedDataKey;
+    const envelope = cached.provenanceEnvelope ?? ownerSeal?.encryptedDataKey;
     let ownerEnvelope = envelope;
-    let ownerFingerprint = seal?.recipientContentPublicKeyFingerprint;
+    let ownerFingerprint = ownerSeal?.recipientContentPublicKeyFingerprint;
     let ownEnvelopes: ArtifactProvenanceWrite['ownEnvelopes'];
     if (grantInitialization) {
         const census = await createArtifactAccessApi(params.credentials, params).readRecipients(params.artifactId, params.signal);
+        // A newly promoted manager can save the body while the owner's existing repair prepares their private copy.
+        if (census.provenanceDataEncryptionKey) return readersOnly();
         const homeId = resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined;
         const actor = readArtifactSealActor(params);
         if (!actor) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
@@ -527,24 +555,35 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
         ownEnvelopes = await sealArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey, provenanceDataKey: dataKey, actor, homeId,
             contentPurpose: resolveArtifactDataKeyPurposeV1(opened?.header.kind),
             admits: accountId => accountId === actor.accountId, recipients: census.recipients, randomBytes: getRandomBytes });
-        if (!ownEnvelopes[0]?.encryptedProvenanceDataKey) return { write: {} };
+        if (!ownEnvelopes[0]?.encryptedProvenanceDataKey) return readersOnly();
         if (census.artifactId !== params.artifactId || census.callerDataEncryptionKey !== cached.envelope
             || census.provenanceDataEncryptionKey)
             throw Object.assign(new Error('Artifact data key changed'), { code: 'artifact_data_key_changed' });
-        // The item itself says whose it is; the key of its private details goes to nobody else the Home names.
-        const namedOwner = opened?.sealedFor?.ownerAccountId;
-        if (namedOwner && namedOwner !== census.ownerAccountId)
-            throw Object.assign(new Error('Artifact owner key is unavailable'), { code: 'artifact_content_unavailable' });
-        const recipients = census.recipients.filter(recipient => recipient.recipientAccountId === census.ownerAccountId);
-        const protectedOwner = (await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients, admits: accountId => accountId === census.ownerAccountId, purpose: 'artifact-provenance',
-                randomBytes: getRandomBytes, replaceExisting: true, homeId, actor }))[0];
-        const prepared = protectedOwner?.encryptedDataKey;
-        if (!prepared)
-            throw Object.assign(new Error('Artifact owner key is unavailable'), { code: 'artifact_content_unavailable' });
-        ownerEnvelope = prepared;
-        ownerFingerprint = protectedOwner?.recipientContentPublicKeyFingerprint;
+        const owner = params.existingArtifact?.owner;
+        if (owner?.kind === 'team') {
+            if (opened?.sealedFor?.teamId !== owner.teamId || census.owner?.kind !== 'team' || census.owner.teamId !== owner.teamId)
+                throw Object.assign(new Error('Artifact Team key is unavailable'), { code: 'artifact_content_unavailable' });
+            ownerEnvelope = ownEnvelopes[0].encryptedProvenanceDataKey;
+            ownerFingerprint = ownEnvelopes[0].recipientContentPublicKeyFingerprint;
+            // The Home saves the Team manager's own wrap together with the version.
+            ownEnvelopes = undefined;
+        } else {
+            // The sealed header names which Account can receive the owner's key.
+            const namedOwner = opened?.sealedFor?.ownerAccountId;
+            if (namedOwner && namedOwner !== census.ownerAccountId)
+                throw Object.assign(new Error('Artifact owner key is unavailable'), { code: 'artifact_content_unavailable' });
+            const recipients = census.recipients.filter(recipient => recipient.recipientAccountId === census.ownerAccountId);
+            const protectedOwner = (await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients, admits: accountId => accountId === census.ownerAccountId, purpose: 'artifact-provenance',
+                    randomBytes: getRandomBytes, replaceExisting: true, homeId, actor }))[0];
+            const prepared = protectedOwner?.encryptedDataKey;
+            if (!prepared)
+                throw Object.assign(new Error('Artifact owner key is unavailable'), { code: 'artifact_content_unavailable' });
+            ownerEnvelope = prepared;
+            ownerFingerprint = protectedOwner?.recipientContentPublicKeyFingerprint;
+        }
     }
-    return { write: { ...(params.provenance ? { provenance: await sealArtifactPrivateRevisionMetadata({ ...params, provenance: params.provenance, dataKey }) } : {}),
+    const sealed = await seal(dataKey);
+    return { ...sealed, write: { ...sealed.write,
         ...(initializeKey ? { provenanceDataEncryptionKey: ownerEnvelope } : {}),
         ...(ownerFingerprint ? { expectedOwnerContentPublicKeyFingerprint: ownerFingerprint } : {}) },
         candidate: { provenanceEnvelope: envelope, provenanceDataKey: dataKey },
@@ -728,7 +767,7 @@ function retainArtifactListProjection(previous: DecryptedArtifact | undefined, n
 }
 
 async function buildDecryptedArtifactListItem(params: {
-    artifact: Artifact;
+    artifact: ArtifactReadableListItem;
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     dataKey: Uint8Array | null;
@@ -738,13 +777,17 @@ async function buildDecryptedArtifactListItem(params: {
 }): Promise<DecryptedArtifact> {
     const { artifact, encryption, dataKey, resolvedProvenanceDataKey } = params;
     const previous = params.previousArtifacts?.[artifact.id];
+    const acceptedVersions = artifact.acceptedVersions === undefined ? undefined
+        : retainDeep(previous?.isDecrypted ? previous.acceptedVersions : undefined, artifact.acceptedVersions);
 
     if (isPlainArtifactDataKeyMarker(artifact.dataEncryptionKey)) {
         try {
             const retainedHeader = readReusableArtifactHeader({ ...params, previous, storageMode: 'plain' });
-            return retainArtifactListProjection(previous, normalizePlainArtifactRow(artifact, {
+            const opened = normalizePlainArtifactRow(artifact, {
                 previous, retainedHeader, includeBody: false, includeProvenance: params.includeProvenance,
-            }));
+            });
+            return retainArtifactListProjection(previous,
+                acceptedVersions === undefined || !opened.isDecrypted ? opened : { ...opened, acceptedVersions });
         } catch {
             return createLockedArtifactView({
                 artifact,
@@ -791,8 +834,9 @@ async function buildDecryptedArtifactListItem(params: {
             sessions: previous?.header === header ? previous.sessions : header.sessions,
             draft: header.draft,
             body: undefined, // Body not loaded in list
-            ...(params.includeProvenance === false ? {} : { provenance: await openArtifactProvenance({ ...params,
-                resolvedProvenanceDataKey, mode: 'e2ee' }) }),
+            ...(acceptedVersions === undefined ? {} : { acceptedVersions }),
+            ...(params.includeProvenance === false ? {} : await openArtifactProvenance({ ...params,
+                resolvedProvenanceDataKey, contentDataKey: dataKey, mode: 'e2ee' })),
             headerVersion: artifact.headerVersion,
             bodyVersion: artifact.bodyVersion,
             seq: artifact.seq,
@@ -883,7 +927,6 @@ export async function decryptArtifactWithBody(params: {
         if (!await encryption.confirmsWorkflowQuestion({ artifactId: artifact.id, header: rawHeader!, body: body?.body, dataKey: decryptedKey })) {
             return createLockedArtifactView({ artifact, reason: 'question_not_confirmed' });
         }
-        const bodySavedBy = readArtifactBodySavedByV1(body, artifact.owner);
         return {
             id: artifact.id,
             header,
@@ -891,8 +934,7 @@ export async function decryptArtifactWithBody(params: {
             sessions: previous?.header === header ? previous.sessions : header.sessions,
             draft: header.draft,
             body: body?.body ?? null,
-            ...(bodySavedBy ? { bodySavedBy } : {}),
-            provenance: await openArtifactProvenance({ ...params, resolvedProvenanceDataKey, mode: 'e2ee' }),
+            ...await openArtifactProvenance({ ...params, resolvedProvenanceDataKey, contentDataKey: decryptedKey, mode: 'e2ee' }),
             rawHeader,
             headerVersion: artifact.headerVersion,
             bodyVersion: artifact.bodyVersion,
@@ -1164,6 +1206,7 @@ export async function fetchAndApplyArtifactsList(params: {
                     const limit = firstPageLimit ?? options?.limit;
                     const page = await fetchArtifactListPage(credentials, { ...options, limit, request: params.request,
                         includeStoredSize: params.browserListed,
+                        includeAcceptedVersions: params.browserListed,
                         readTransport: params.readTransport, signal: params.signal, retry: 'none' });
                     if (!shouldContinue()) return { items: [] };
                     if (page.skippedRows) skippedRows = true;
@@ -1363,6 +1406,7 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
     credentials: AuthCredentials;
     serverId?: string;
     artifactIds: readonly string[];
+    includeAcceptedVersions?: true;
     hasApprovalBodyDemand?: (artifactId: string) => boolean;
     request?: ArtifactApiOptions['request'];
     readTransport?: ArtifactApiOptions['readTransport'];
@@ -1383,6 +1427,7 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
         readTransport: params.readTransport,
         signal: params.signal,
         projection: 'headers',
+        ...(params.includeAcceptedVersions ? { includeAcceptedVersions: true as const } : {}),
     });
     if (!shouldContinue()) return;
     const retryable = reads.find(item => !item.ok && item.retryable);
@@ -1554,6 +1599,8 @@ type ArtifactBodyReadParams = {
     signal?: AbortSignal;
     /** Signed decision preparation may read current content, never repair its audience. */
     prepareRecipientKeys?: boolean;
+    /** A guest with edit access can carry this one Review key from their App to the receiving computer. */
+    allowSharedReview?: true;
     /** Whom the share being made now names. Omitted: the person's own record. */
     readShareAdmissions?: ReadArtifactShareAdmissions;
 };
@@ -1620,10 +1667,16 @@ export async function openArtifactForCarriedAskFromApi(params: ArtifactBodyReadP
         if (error instanceof HappyError && error.status === 404) return null;
         throw error;
     }
-    if (artifact.access !== 'owner' || artifact.encryptionMode !== 'e2ee' || typeof artifact.body !== 'string'
+    const sharedReview = params.allowSharedReview === true && artifact.access !== 'owner'
+        && hasResourceAccessLevelV1(artifact.access, 'edit');
+    if ((artifact.access !== 'owner' && !sharedReview) || artifact.encryptionMode !== 'e2ee' || typeof artifact.body !== 'string'
         || artifact.bodyVersion === undefined) return null;
-    const dataKey = await resolveArtifactDataKey({ artifact, encryption: params.encryption,
-        artifactDataKeys: params.artifactDataKeys, workClass: 'interactive' });
+    const dataKey = params.allowSharedReview
+        ? await params.encryption?.decryptEncryptionKey(artifact.dataEncryptionKey, {
+            dataKeyPurpose: 'review', workClass: 'interactive', signal: params.signal,
+        })
+        : await resolveArtifactDataKey({ artifact, encryption: params.encryption,
+            artifactDataKeys: params.artifactDataKeys, workClass: 'interactive' });
     throwIfAborted(params.signal);
     // This Account's own encrypted Ask exists but its key cannot be opened: refuse here, before anything is sent.
     const keyUnavailable = () => Object.assign(new Error('approval_context_unavailable'), { code: 'approval_context_unavailable' });
@@ -1842,8 +1895,10 @@ export type ArtifactViewRead = Readonly<{
     openedReviewContent?: OpenedArtifactViewContent;
     binaryBytes?: Uint8Array;
     htmlPreview?: ArtifactHtmlPreview;
+    /** Absent on a Home that does not report acceptance. A null value means this version is unaccepted. */
+    acceptance?: ArtifactRevisionAcceptanceV1 | null;
 }>;
-export type ArtifactViewRevision = Readonly<{ latest: DecryptedArtifact; savedAt: number }>;
+export type ArtifactViewRevision = Readonly<{ latest: DecryptedArtifact; savedAt: number }> & Pick<ArtifactViewRead, 'acceptance'>;
 
 function assertArtifactDocumentReadAllowed(artifact: DecryptedArtifact | null): void {
     if (artifact?.isDecrypted && getArtifactUseTargetV1({ artifactId: artifact.id,
@@ -1901,16 +1956,15 @@ async function openRetainedArtifactBody(params: Readonly<{
     mode: Artifact['encryptionMode'];
     codec: ArtifactEncryption | null;
     provenanceDataKey: Uint8Array | null;
-    owner: Artifact['owner'];
+    contentDataKey?: Uint8Array | null;
 }>, revision: ReturnType<typeof ArtifactStoredBodyRevisionV1Schema.parse>) {
     try {
         const opened = params.mode === 'plain'
             ? decodePlainArtifactBody(revision.body) : await params.codec?.decryptBody(revision.body);
         if (!opened) throw new Error('Invalid retained body');
-        const bodySavedBy = readArtifactBodySavedByV1(opened, params.owner);
-        return { ...revision, body: opened.body, ...(bodySavedBy ? { bodySavedBy } : {}), provenance: await openArtifactPrivateRevisionMetadata({
+        return { ...revision, body: opened.body, provenance: await openArtifactPrivateRevisionMetadata({
             mode: params.mode, artifactId: params.artifactId, bodyVersion: revision.bodyVersion,
-            provenance: revision.provenance, dataKey: params.provenanceDataKey }) };
+            provenance: revision.provenance, dataKey: params.provenanceDataKey, contentDataKey: params.contentDataKey }) };
     } catch {
         throw Object.assign(new Error('Artifact revision content is unavailable'), { code: 'content_unavailable' });
     }
@@ -1918,11 +1972,14 @@ async function openRetainedArtifactBody(params: Readonly<{
 
 /** Select a retained body using the header, access and key envelope of the same captured Artifact read. */
 export async function selectOpenedArtifactBodyRevision(params: ArtifactRevisionReadParams, current: DecryptedArtifact,
-    revision: Readonly<{ bodyVersion: number; headerVersion?: number }>): Promise<Readonly<{ artifact: DecryptedArtifact; savedAt: number }>> {
+    revision: Readonly<{ bodyVersion: number; headerVersion?: number }>, readAcceptance?: true):
+    Promise<Pick<ArtifactViewRead, 'artifact' | 'acceptance'> & Pick<ArtifactViewRevision, 'savedAt'>> {
     const unavailable = () => Object.assign(new Error('The exact Artifact revision is unavailable.'), { code: 'artifact_revision_unavailable' });
     if (!isArtifactReadHeaderVersionAvailableV1(current.headerVersion, revision.headerVersion)) throw unavailable();
-    if (current.bodyVersion === revision.bodyVersion) return { artifact: current, savedAt: current.updatedAt };
-    assertArtifactDocumentReadAllowed(current);
+    const isCurrent = current.bodyVersion === revision.bodyVersion;
+    const openedHead = { artifact: current, savedAt: current.updatedAt };
+    if (isCurrent && (!readAcceptance || !current.isDecrypted)) return openedHead;
+    if (!isCurrent) assertArtifactDocumentReadAllowed(current);
     const mode = current.storageMode;
     if (!current.isDecrypted || !mode) throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
     const key = params.artifactDataKeys.get(current.id);
@@ -1930,14 +1987,18 @@ export async function selectOpenedArtifactBodyRevision(params: ArtifactRevisionR
         || (key.provenanceEnvelope ?? null) !== current.storageIdentity?.provenanceKeyEnvelope)) {
         throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
     }
-    const retained = await fetchArtifactBodyRevision(params.credentials, current.id, revision.bodyVersion, params);
+    const retained = await fetchArtifactBodyRevision(params.credentials, current.id, revision.bodyVersion, {
+        ...params, acceptance: readAcceptance ? (isCurrent ? 'current' : 'retained') : undefined,
+    });
+    if (retained === undefined && isCurrent) return openedHead;
     if (!retained) throw unavailable();
-    const selected = await openRetainedArtifactBody({ artifactId: current.id, owner: current.owner, mode,
+    const selected = await openRetainedArtifactBody({ artifactId: current.id, mode,
         codec: mode === 'e2ee' && key ? new ArtifactEncryption(key.dataKey) : null,
-        provenanceDataKey: key?.provenanceDataKey ?? null }, retained);
+        provenanceDataKey: key?.provenanceDataKey ?? null, contentDataKey: key?.dataKey }, retained);
     throwIfAborted(params.signal);
     return { artifact: { ...current, body: selected.body, bodyVersion: selected.bodyVersion,
-        provenance: selected.provenance, bodySavedBy: selected.bodySavedBy }, savedAt: selected.createdAt };
+        provenance: selected.provenance, detailsOpened: undefined }, savedAt: selected.createdAt,
+        ...(retained.acceptance === undefined ? {} : { acceptance: retained.acceptance }) };
 }
 
 async function openRetainedArtifactBodies(params: ArtifactRevisionReadParams, artifact: Artifact) {
@@ -1951,7 +2012,7 @@ async function openRetainedArtifactBodies(params: ArtifactRevisionReadParams, ar
     const codec = key ? new ArtifactEncryption(key) : null;
     const provenanceDataKey = mode === 'e2ee' ? await resolveArtifactProvenanceDataKey({ ...params, artifact }) : null;
     const revisions = await Promise.all(inventory.revisions.map(revision => openRetainedArtifactBody({
-        artifactId: artifact.id, owner: artifact.owner, mode, codec, provenanceDataKey,
+        artifactId: artifact.id, mode, codec, provenanceDataKey, contentDataKey: key,
     }, revision)));
     throwIfAborted(params.signal);
     if (params.retained && opened?.rawHeader) {
@@ -2001,8 +2062,8 @@ export async function restoreArtifactBodyRevisionViaApi(params: ArtifactRevision
     if (mode === 'e2ee' && (!codec || key?.envelope !== current.storageIdentity?.contentKeyEnvelope
         || (key?.provenanceEnvelope ?? null) !== current.storageIdentity?.provenanceKeyEnvelope))
         throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
-    const selected = await openRetainedArtifactBody({ artifactId: current.id, owner: current.owner, mode, codec,
-        provenanceDataKey: key?.provenanceDataKey ?? null }, retained);
+    const selected = await openRetainedArtifactBody({ artifactId: current.id, mode, codec,
+        provenanceDataKey: key?.provenanceDataKey ?? null, contentDataKey: key?.dataKey }, retained);
     const rawHeader = withArtifactExcerptV1(prepareArtifactHeaderForRevisionV1({
         artifactId: current.id, header: current.rawHeader, body: selected.body, expectedRevision: params.expectedRevision,
         nextRevision: { headerVersion: params.expectedRevision.headerVersion + 1, bodyVersion: params.expectedRevision.bodyVersion + 1 },
@@ -2011,16 +2072,17 @@ export async function restoreArtifactBodyRevisionViaApi(params: ArtifactRevision
     requireArtifactBodyKind(rawHeader, selected.body);
     const header = codec ? await sealArtifactHeader(codec, current.id, rawHeader,
         await readStoredSealedFor(codec, current, current.storageIdentity?.header, params.credentials)) : encodePlainArtifactStoredContent(rawHeader);
-    const provenance = preserveSkillCreatorV1({ header: rawHeader, isCreate: false, currentProvenance: current.provenance,
-        provenance: artifactRevisionProvenance(params.credentials, params.savedBy, params.bodyVersion, selected.provenance?.source) });
-    const envelope = createArtifactBodyEnvelopeV1(selected.body, current.owner, provenance?.savedBy);
-    const body = codec ? await codec.encryptBody(envelope) : encodePlainArtifactStoredContent(envelope);
+    const provenance = writeArtifactVersionLocationV1(preserveSkillCreatorV1({
+        header: rawHeader, isCreate: false, currentProvenance: current.provenance,
+        provenance: artifactRevisionProvenance(params.credentials, params.savedBy, params.bodyVersion, selected.provenance?.source),
+    }), current.provenance, {});
     const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, mode, existingArtifact: current, storedHeader: header,
+        restoredEdition: readArtifactBodyEditionFactsV1(selected.provenance),
         bodyVersion: params.expectedRevision.bodyVersion + 1, provenance });
     const kind = tryDeriveArtifactStoredKindV1(rawHeader);
     const { revision, persisted } = await restoreArtifactRevision(params.credentials, { artifactId: current.id,
         ...(kind === undefined ? {} : { kind }),
-        bodyVersion: params.bodyVersion, expectedRevision: params.expectedRevision, header, body, ...privateMetadata.write }, params);
+        bodyVersion: params.bodyVersion, expectedRevision: params.expectedRevision, header, ...privateMetadata.write }, params);
     await acknowledgeArtifactProvenanceWrite({ ...params, storedHeader: header }, privateMetadata);
     throwIfAborted(params.signal);
     if (persisted) {
@@ -2036,8 +2098,7 @@ export async function restoreArtifactBodyRevisionViaApi(params: ArtifactRevision
             sessions: displayed.sessions,
             draft: displayed.draft,
             body: selected.body,
-            bodySavedBy: envelope.savedBy,
-            provenance,
+            provenance: privateMetadata.opened,
             ...(current.storageIdentity ? { storageIdentity: {
                 ...current.storageIdentity,
                 header,
@@ -2086,7 +2147,7 @@ export async function createArtifactViaApi(params: {
     });
 }
 
-export type CreateArtifactWithHeaderParams = {
+export type CreateArtifactWithHeaderParams = ArtifactVersionLocationWriteV1 & {
     creationSource?: string;
     reviewMetadata?: import('@happier-dev/protocol/reviews/reviewArtifactV1').ReviewMetadataWriteV1;
     idScope?: ArtifactIdScopeV1;
@@ -2160,9 +2221,11 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
     requireArtifactBodyKind(header, body);
     await requireArtifactHtmlWriteContent(params);
     const rawHeader = withArtifactExcerptV1(prepareArtifactHeaderForBodyV1(header, body), body);
-    const provenance = preserveSkillCreatorV1({ header: rawHeader, isCreate: true,
-        provenance: artifactRevisionProvenance(credentials, params.savedBy, undefined, params.source, params.checks) });
-    const envelope = createArtifactBodyEnvelopeV1(body, params.owner, provenance?.savedBy);
+    const provenance = writeArtifactVersionLocationV1(preserveSkillCreatorV1({
+        header: rawHeader, isCreate: true,
+        provenance: artifactRevisionProvenance(credentials, params.savedBy, undefined, params.source, params.checks),
+    }), undefined, params);
+    const envelope = createArtifactBodyEnvelopeV1(body);
 
     const active = params.request ? undefined : getActiveServerSnapshot();
     const sourceServerId = params.serverId ?? active?.serverId;
@@ -2256,8 +2319,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
 
     // Create the request
     const sealedTeamKey = params.owner?.kind === 'team' ? artifactDataKeys.get(artifactId) : undefined;
-    const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, artifactId, bodyVersion: 1, mode: accountMode, provenance, accountRecipient,
-        ...(sealedTeamKey ? { initializeTeamKey: true } : {}) });
+    const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, artifactId, bodyVersion: 1, mode: accountMode, provenance, accountRecipient });
     // The Team's current members get their keys with the item, so none of them starts with a locked one.
     const recipientKeyEnvelopes = params.owner?.kind === 'team' && sealedTeamKey ? await sealArtifactRecipientKeyEnvelopesV1({
         // The person creates the item for this Team; the Home owns who is in it.
@@ -2332,8 +2394,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         sessions: normalizedHeader.sessions,
         draft: normalizedHeader.draft,
         body,
-        ...(envelope.savedBy ? { bodySavedBy: envelope.savedBy } : {}),
-        provenance,
+        provenance: privateMetadata.opened,
         headerVersion: artifact.headerVersion,
         bodyVersion: artifact.bodyVersion,
         seq: artifact.seq,
@@ -2363,7 +2424,13 @@ function stableStringifyJsonValue(value: unknown): string {
     return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringifyJsonValue(obj[k])}`).join(',')}}`;
 }
 
-export async function updateArtifactWithHeaderViaApi(params: {
+function artifactUpdateVersionMismatch(writeUncommitted: boolean) {
+    return Object.assign(new Error('Artifact was modified by another client. Please refresh and try again.'), {
+        code: 'version_mismatch', ...(writeUncommitted ? { writeCommitted: false as const } : {}),
+    });
+}
+
+export async function updateArtifactWithHeaderViaApi(params: ArtifactVersionLocationWriteV1 & {
     approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
     authorityCeiling?: 'account_automation';
     reviewMetadata?: import('@happier-dev/protocol/reviews/reviewArtifactV1').ReviewMetadataWriteV1;
@@ -2412,62 +2479,70 @@ export async function updateArtifactWithHeaderViaApi(params: {
     const needsPrivateMetadata = currentArtifact.body === undefined && !Object.hasOwn(currentArtifact, 'provenance');
     let recoveredArtifact: Artifact | undefined;
 
-    // Get the data encryption key from memory for encrypted artifacts only.
-    let dataEncryptionKey = artifactDataKeys.get(artifactId)?.dataKey;
+    const cachedDataKey = artifactDataKeys.get(artifactId);
+    let dataEncryptionKey = cachedDataKey?.envelope === currentArtifact.storageIdentity?.contentKeyEnvelope
+        ? cachedDataKey?.dataKey : undefined;
     let storageMode = currentArtifact.storageMode ?? (dataEncryptionKey ? 'e2ee' : undefined);
-
-    // Determine current versions
-    let headerVersion = params.expectedRevision?.headerVersion ?? currentArtifact.headerVersion;
-    let bodyVersion = params.expectedRevision?.bodyVersion ?? currentArtifact.bodyVersion;
+    // A manager whose key wasn't there when the document was opened reads the filing now, so this save can keep or change it.
+    const needsManagerDetails = storageMode !== 'plain' && !cachedDataKey?.provenanceDataKey
+        && (Boolean(currentArtifact.storageIdentity?.provenanceKeyEnvelope) || params.filing !== undefined)
+        && canWriteArtifactRevisionProvenanceV1({ owner: currentArtifact.owner, access: currentArtifact.access, canManageGrants: currentArtifact.canManageGrants });
+    let headerVersion = currentArtifact.headerVersion;
+    let bodyVersion = currentArtifact.bodyVersion;
+    const matchesExpectedRevision = () => !params.expectedRevision
+        || (headerVersion === params.expectedRevision.headerVersion && bodyVersion === params.expectedRevision.bodyVersion);
 
     if (
         headerVersion === undefined
         || bodyVersion === undefined
+        || !matchesExpectedRevision()
         || storageMode === undefined
         || (storageMode === 'e2ee' && !dataEncryptionKey)
-        || needsPrivateMetadata
+        || needsPrivateMetadata || needsManagerDetails
     ) {
         const fullArtifact = await fetchArtifactApi(credentials, artifactId, { request: params.request,
             readTransport: params.readTransport, signal: params.signal, fresh: true });
         recoveredArtifact = fullArtifact;
-        // Key recovery must never rebase the full CAS token supplied by the caller.
-        if (!params.expectedRevision) {
-            headerVersion = fullArtifact.headerVersion;
-            bodyVersion = fullArtifact.bodyVersion;
+        headerVersion = fullArtifact.headerVersion;
+        bodyVersion = fullArtifact.bodyVersion;
+        if (!matchesExpectedRevision()) {
+            throw artifactUpdateVersionMismatch(true);
         }
         storageMode = isPlainArtifactDataKeyMarker(fullArtifact.dataEncryptionKey) ? 'plain' : 'e2ee';
-
-        if (storageMode === 'plain') {
-            await resolveArtifactDataKey({ artifact: fullArtifact, credentials, encryption, artifactDataKeys,
-                workClass: 'interactive' });
-        }
-        // Decrypt and store the data encryption key if we don't have it
+        dataEncryptionKey = await resolveArtifactDataKey({
+            artifact: fullArtifact, credentials,
+            encryption: storageMode === 'e2ee' ? requireArtifactEncryption(encryption) : encryption,
+            artifactDataKeys, workClass: 'interactive',
+        }) ?? undefined;
         if (storageMode === 'e2ee' && !dataEncryptionKey) {
-            const decryptedKey = await resolveArtifactDataKey({
-                artifact: fullArtifact,
-                encryption: requireArtifactEncryption(encryption),
-                artifactDataKeys,
-                workClass: 'interactive',
-            });
-            if (!decryptedKey) {
-                throw new Error('Failed to decrypt encryption key');
-            }
-            dataEncryptionKey = decryptedKey;
+            throw new Error('Failed to decrypt encryption key');
         }
-        if (needsPrivateMetadata) currentProvenance = await openArtifactProvenance({ ...params,
-            artifact: fullArtifact, mode: storageMode });
+        currentProvenance = (await openArtifactProvenance({ ...params,
+            artifact: fullArtifact, mode: storageMode, contentDataKey: dataEncryptionKey })).provenance;
     }
 
     if (!storageMode) {
         throw new Error('Artifact storage mode is unavailable');
     }
-    const restoredFromBodyVersion = readArtifactUpdateRestoreSourceV1(currentArtifact.rawHeader?.kind, rawHeader.kind, params.restoredFromBodyVersion);
+    // A caller-supplied replacement is authoritative even when an old cache lacks raw metadata.
+    const writesHeader = params.expectedRevision !== undefined || !currentArtifact.rawHeader
+        || stableStringifyJsonValue(rawHeader) !== stableStringifyJsonValue(currentArtifact.rawHeader);
+    const retainedHeader = recoveredArtifact && !writesHeader
+        ? dataEncryptionKey
+            ? await openArtifactListHeader({ artifact: recoveredArtifact, dataKey: dataEncryptionKey, artifactDataKeys })
+            : decodePlainArtifactHeaderRaw(recoveredArtifact.header)
+        : rawHeader;
+    if (!retainedHeader) throw new HappyError('Artifact header is unavailable', false, { code: 'content_unavailable' });
+    const normalizedHeader = projectArtifactHeaderForDisplay(retainedHeader);
+    const restoredFromBodyVersion = readArtifactUpdateRestoreSourceV1(currentArtifact.rawHeader?.kind, retainedHeader.kind, params.restoredFromBodyVersion);
     const written = artifactRevisionProvenance(credentials, params.savedBy, restoredFromBodyVersion, currentProvenance?.source, params.checks);
-    const provenance = preserveSkillCreatorV1({ header: rawHeader, isCreate: false, currentProvenance, provenance: written });
-    // A header save leaves the version as it is; only what its maker checked since is added to its private details.
-    const checkedProvenance = headerOnly && params.checks && currentProvenance && written
-        ? recordArtifactVersionChecksV1(currentProvenance, params.checks, written.savedBy, Date.now()) : undefined;
-    const envelope = createArtifactBodyEnvelopeV1(body, currentArtifact.owner, provenance?.savedBy);
+    const provenance = writeArtifactVersionLocationV1(
+        preserveSkillCreatorV1({ header: retainedHeader, isCreate: false, currentProvenance, provenance: written }),
+        currentProvenance, params);
+    const checkedProvenance = headerOnly && ((params.checks && written?.savedBy) || params.filing !== undefined || params.returned !== undefined)
+        ? writeArtifactVersionLocationV1(recordArtifactVersionChecksV1(currentProvenance ?? {}, params.checks, written?.savedBy, Date.now()),
+            currentProvenance, params) : undefined;
+    const envelope = createArtifactBodyEnvelopeV1(body);
     const currentStorageMode = storageMode;
     if (currentStorageMode === 'plain' && !recoveredArtifact) {
         admitAppArtifactPlainMode({ own: currentArtifact.ownerAccountId !== undefined
@@ -2485,44 +2560,47 @@ export async function updateArtifactWithHeaderViaApi(params: {
     const updateRequest: ArtifactUpdateRequest = {};
     let privateMetadata: Awaited<ReturnType<typeof prepareArtifactProvenanceWrite>> | undefined;
 
-    const normalizedHeader = projectArtifactHeaderForDisplay(rawHeader);
-    // A complete caller-supplied replacement is authoritative even when an old
-    // cache lacks raw metadata. Presentation normalization cannot prove a no-op.
-    const shouldUpdateHeader = !currentArtifact.rawHeader
-        || stableStringifyJsonValue(rawHeader) !== stableStringifyJsonValue(currentArtifact.rawHeader);
-
-    if (params.expectedRevision || shouldUpdateHeader) {
-        updateRequest.header = storageMode === 'plain'
-            ? encodePlainArtifactStoredContent(rawHeader)
-            : await sealArtifactHeader(artifactEncryption!, artifactId, rawHeader, await readStoredSealedFor(artifactEncryption!, currentArtifact,
-                recoveredArtifact?.header ?? currentArtifact.storageIdentity?.header, credentials));
-        if (headerOnly) updateRequest.expectedMetadataRevision = params.expectedRevision;
-        else updateRequest.expectedHeaderVersion = headerVersion;
-        Object.assign(updateRequest, deriveApprovalArtifactQueryHintsV1(rawHeader));
-    }
-
     // Strict refs are schema-cloned on input; equal file metadata is not a body edit.
     const bodyChanged = body !== null && typeof body === 'object'
         ? stableStringifyJsonValue(body) !== stableStringifyJsonValue(currentArtifact.body)
         : body !== currentArtifact.body;
     const bodyWrite = !headerOnly && (params.expectedRevision !== undefined || bodyChanged);
-    const storedProvenance = bodyWrite ? provenance : checkedProvenance;
-    if (bodyWrite || checkedProvenance) {
+    const sealedFor = artifactEncryption && (writesHeader || (bodyWrite && currentArtifact.access === 'edit'))
+        ? await readStoredSealedFor(artifactEncryption, currentArtifact,
+            recoveredArtifact?.header ?? currentArtifact.storageIdentity?.header, credentials)
+        : undefined;
+    if (writesHeader) {
+        updateRequest.header = storageMode === 'plain'
+            ? encodePlainArtifactStoredContent(rawHeader)
+            : await sealArtifactHeader(artifactEncryption!, artifactId, rawHeader, sealedFor);
+        if (headerOnly) updateRequest.expectedMetadataRevision = params.expectedRevision;
+        else updateRequest.expectedHeaderVersion = headerVersion;
+        Object.assign(updateRequest, deriveApprovalArtifactQueryHintsV1(rawHeader));
+    }
+
+    const edition = params.body && typeof params.body === 'object' && 'bytes' in params.body
+        ? params.body : !bodyChanged ? currentProvenance : undefined;
+    const storedProvenance = bodyWrite ? writeArtifactVersionPictureFactV1(provenance, readArtifactBodyEditionFactsV1(edition)) : checkedProvenance;
+    const writeAuthority = recoveredArtifact ?? currentArtifact;
+    if (storedProvenance) {
         // Recover the private custody before a write; legacy rows initialize it in this same CAS.
-        if (storedProvenance && storageMode === 'e2ee' && !artifactDataKeys.get(artifactId)?.provenanceDataKey) {
+        if (storageMode === 'e2ee' && hasArtifactManagerRevisionFactsV1(storedProvenance) && !artifactDataKeys.get(artifactId)?.provenanceDataKey
+            && canWriteArtifactRevisionProvenanceV1({ owner: writeAuthority.owner,
+                access: writeAuthority.access, canManageGrants: writeAuthority.canManageGrants })) {
             const stored = recoveredArtifact ?? await fetchArtifactApi(credentials, artifactId, { request: params.request,
                 readTransport: params.readTransport, signal: params.signal, fresh: true });
             await resolveArtifactProvenanceDataKey({ ...params, artifact: stored });
         }
         const storedHeader = updateRequest.header ?? recoveredArtifact?.header ?? currentArtifact.storageIdentity?.header;
         privateMetadata = await prepareArtifactProvenanceWrite({ ...params, mode: storageMode,
-            existingArtifact: currentArtifact, storedHeader, bodyVersion: bodyWrite ? bodyVersion! + 1 : bodyVersion!, provenance: storedProvenance });
+            existingArtifact: writeAuthority, refiled: params.filing !== undefined, storedHeader, bodyVersion: bodyWrite ? bodyVersion! + 1 : bodyVersion!, provenance: storedProvenance });
         Object.assign(updateRequest, privateMetadata.write);
     }
     if (bodyWrite) {
         updateRequest.body = storageMode === 'plain'
             ? encodePlainArtifactStoredContent(envelope)
             : await artifactEncryption!.encryptBody(envelope);
+        updateRequest.expectedHeaderVersion = headerVersion;
         updateRequest.expectedBodyVersion = bodyVersion;
         if (body !== null && typeof body === 'object') {
             updateRequest.blob = { blobId: body.blobId,
@@ -2547,7 +2625,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
         const publication = readApprovalTranscriptVisualPublicationV1({ artifactId, approval });
         if (publication) updateRequest.transcriptVisualPublication = publication;
     }
-    const kind = tryDeriveArtifactStoredKindV1(rawHeader);
+    const kind = tryDeriveArtifactStoredKindV1(retainedHeader);
     if (kind !== undefined) updateRequest.kind = kind;
     if (params.memoryDecisionSource) updateRequest.memoryDecisionSource = params.memoryDecisionSource;
     throwIfAborted(params.signal);
@@ -2559,9 +2637,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     if (!response.success) {
         // Handle version mismatch
         if (response.error === 'version-mismatch') {
-            throw Object.assign(new Error('Artifact was modified by another client. Please refresh and try again.'), {
-                code: 'version_mismatch', ...(response.writeCommitted === false ? { writeCommitted: false as const } : {}),
-            });
+            throw artifactUpdateVersionMismatch(response.writeCommitted === false);
         }
         throw new Error('Failed to update artifact');
     }
@@ -2572,6 +2648,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     // grant projection can change while the write is in flight.
     const published = getArtifact(artifactId);
     const grantProjection = published?.access === undefined ? currentArtifact : published;
+    const storageIdentity = recoveredArtifact ? artifactStorageIdentity(recoveredArtifact) : currentArtifact.storageIdentity;
     const updatedArtifact: DecryptedArtifact = {
         ...currentArtifact,
         access: grantProjection.access,
@@ -2585,23 +2662,22 @@ export async function updateArtifactWithHeaderViaApi(params: {
         sharedWithOthers: (published ?? currentArtifact).sharedWithOthers,
         hasOpenDesignPreviewLink: grantProjection.hasOpenDesignPreviewLink,
         hasOpenLinkedPublication: grantProjection.hasOpenLinkedPublication,
-        ...deriveArtifactKindV1(rawHeader),
+        ...deriveArtifactKindV1(retainedHeader),
         header: normalizedHeader,
-        rawHeader,
+        rawHeader: retainedHeader,
         title: normalizedHeader.title,
         sessions: normalizedHeader.sessions,
         draft: normalizedHeader.draft,
         body,
-        bodySavedBy: updateRequest.body === undefined ? currentArtifact.bodySavedBy : envelope.savedBy,
-        provenance: updateRequest.body !== undefined ? provenance : updateRequest.provenance ? checkedProvenance : currentArtifact.provenance,
+        provenance: updateRequest.body !== undefined || updateRequest.provenance !== undefined
+            ? privateMetadata?.opened : currentArtifact.provenance,
         headerVersion: response.headerVersion !== undefined ? response.headerVersion : headerVersion,
         bodyVersion: response.bodyVersion !== undefined ? response.bodyVersion : bodyVersion,
         updatedAt: Date.now(),
         isDecrypted: true,
         availability: { kind: 'available' },
         storageMode,
-        ...(updateRequest.header !== undefined && currentArtifact.storageIdentity
-            ? { storageIdentity: { ...currentArtifact.storageIdentity, header: updateRequest.header } } : {}),
+        ...(storageIdentity && { storageIdentity: { ...storageIdentity, header: updateRequest.header ?? storageIdentity.header } }),
     };
 
     updateArtifact(updatedArtifact, response);
@@ -2731,7 +2807,7 @@ export async function decryptSocketNewArtifactUpdate(params: {
             sessions: decryptedHeader.sessions,
             draft: decryptedHeader.draft,
             body: decryptedBody,
-            provenance: await openArtifactProvenance({ ...params, mode: 'e2ee', artifact: provenanceArtifact, resolvedProvenanceDataKey }),
+            ...await openArtifactProvenance({ ...params, mode: 'e2ee', artifact: provenanceArtifact, resolvedProvenanceDataKey, contentDataKey: decryptedKey }),
             headerVersion,
             bodyVersion,
             seq,
@@ -2814,7 +2890,7 @@ export async function applySocketArtifactUpdate(params: {
     };
     const lockedUpdate = (reason: ArtifactLockedReason): DecryptedArtifact => ({
         ...updatedArtifact, isDecrypted: false, storageMode: existingArtifact.storageMode ?? 'e2ee',
-        header: null, rawHeader: null, title: null, sessions: undefined, draft: undefined, body: undefined, provenance: undefined, bodySavedBy: undefined,
+        header: null, rawHeader: null, title: null, sessions: undefined, draft: undefined, body: undefined, provenance: undefined, detailsOpened: undefined,
         availability: { kind: 'locked', reason },
     });
 
@@ -2841,26 +2917,25 @@ export async function applySocketArtifactUpdate(params: {
             : await artifactEncryption!.decryptBody(body.value);
         if (!decryptedBody) return lockedUpdate('decryption_failed');
         updatedArtifact.body = decryptedBody.body;
-        updatedArtifact.bodySavedBy = readArtifactBodySavedByV1(decryptedBody, existingArtifact.owner);
-        // A Team body can have a display author even when this reader has no private key for that version.
-        if (existingArtifact.owner?.kind === 'team') updatedArtifact.provenance = undefined;
-        // What was checked on one version is never said of the next.
-        else if (updatedArtifact.provenance?.checks) {
-            const { checks: _earlier, ...provenance } = updatedArtifact.provenance;
-            updatedArtifact.provenance = provenance;
-        }
+        updatedArtifact.provenance = undefined;
+        updatedArtifact.detailsOpened = undefined;
         if (params.provenance != null) {
             try {
                 updatedArtifact.provenance = await openArtifactPrivateRevisionMetadata({ mode: existingArtifact.storageMode ?? 'e2ee',
-                    artifactId: existingArtifact.id, bodyVersion: body.version, provenance: params.provenance, dataKey: params.provenanceDataKey });
+                    artifactId: existingArtifact.id, bodyVersion: body.version, provenance: params.provenance, dataKey: params.provenanceDataKey, contentDataKey: dataEncryptionKey });
             } catch { return lockedUpdate('decryption_failed'); }
         }
         updatedArtifact.bodyVersion = body.version;
+    } else if (shouldApplyHeader && params.provenance === null) {
+        updatedArtifact.provenance = undefined;
+        updatedArtifact.detailsOpened = undefined;
     } else if (shouldApplyHeader && params.provenance != null && existingArtifact.bodyVersion !== undefined) {
         // A header save can add what was checked on the current version. Details of a version this device hasn't got yet stay out.
-        updatedArtifact.provenance = await openArtifactPrivateRevisionMetadata({ mode: existingArtifact.storageMode ?? 'e2ee',
-            artifactId: existingArtifact.id, bodyVersion: existingArtifact.bodyVersion, provenance: params.provenance, dataKey: params.provenanceDataKey,
-        }).catch(() => existingArtifact.provenance);
+        const details = await openArtifactPrivateRevisionMetadata({ mode: existingArtifact.storageMode ?? 'e2ee',
+            artifactId: existingArtifact.id, bodyVersion: existingArtifact.bodyVersion, provenance: params.provenance, dataKey: params.provenanceDataKey, contentDataKey: dataEncryptionKey,
+        });
+        if (details) updatedArtifact.provenance = details;
+        updatedArtifact.detailsOpened = undefined;
     }
 
     try {

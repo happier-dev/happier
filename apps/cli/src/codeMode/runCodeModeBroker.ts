@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type ScriptToolOperation = 'search' | 'describe' | 'call';
 
@@ -100,7 +101,7 @@ export function createCodeModeBroker(params: Readonly<{
     const request = operation === 'search' && input.limit === undefined ? { ...input, limit: null } : input;
     const answer = await params.connection.execute(operation, request, params.signal);
     const result: ScriptToolResult = operation === 'call' && input.source === 'happier'
-      && answer.ok && ActionApprovalRequestCreatedResultSchema.safeParse(answer.result).success
+      && answer.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(answer.result).success
       ? { ok: false, errorCode: 'approval_required', error: 'This Action is still awaiting approval and may run later.' }
       : answer;
     if (result.ok) {

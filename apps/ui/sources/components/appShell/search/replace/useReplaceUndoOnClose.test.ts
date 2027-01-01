@@ -77,7 +77,7 @@ let account: ServerAccountScopeLifetime = {
   onRetire: () => ({ dispose: () => {} }),
 };
 const unsavedPaths: string[] = [];
-const machineNameById = new Map([['mac', 'NLDW3']]);
+const machineNameById = new Map([['mac', 'NODE3']]);
 let actionRequestId: string | undefined;
 
 function useSurface() {

@@ -1,5 +1,3 @@
-import { buildBotMemoryUpkeepInitialTriggerV1 } from '../../workflows/builtins/examples.js';
-import type { SessionInitialTriggerV1 } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../../actions/actionIdsPetsV1.js';
 import { derivePrivateArtifactSourceIdV1 } from '../../artifacts/idScope.js';
 import { readPetImportOutcomeV1 } from '../../pets/importActionV1.js';
@@ -24,7 +22,7 @@ import { numberSessionPresetName } from '../../profiles/v2/schema.js';
 import { BotTemplateInstantiateInputV1Schema, type BotTemplatePreviewResultV1, type BotTemplatePetOutcomeV1,
   type BotTemplateSavedSetupV1 } from './botTemplateActionsV1.js';
 import type { BotTemplateOperationPortV1 } from './botTemplateOperations.js';
-import { projectBotTemplatePostBirthNeedsV1, prepareBotTemplateSetupV1, applyBotTemplateMcpSetupV1, buildBotTemplateMachineSetupPlanInputV1 } from './templateSetupV1.js';
+import { computeBotTemplateStarterSetupDigestV1, projectBotTemplateInitialTriggersV1, projectBotTemplatePostBirthNeedsV1, prepareBotTemplateSetupV1, applyBotTemplateMcpSetupV1, buildBotTemplateMachineSetupPlanInputV1 } from './templateSetupV1.js';
 import { bestEffortReportBotTemplateAcceptedVersionV1 } from './templateAcceptedVersionsV1.js';
 import type { BotTemplateAcceptedVersionReporterV1 } from './templateAcceptedVersionsV1.js';
 import { MachineSetupPlanResultV1Schema, MachineSetupApplyResultV1Schema, machineSetupApplyTargetFromPlanV1,
@@ -71,6 +69,8 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
     if (resolved.release.version !== input.expectedVersion
       || input.expectedRevision && !sameStrictJsonValue(input.expectedRevision, resolved.revision)) return fail('version_mismatch');
     const { creation } = input;
+    const preparedFirstInput = request.context.botTemplatePreparedFirstInput;
+    if (preparedFirstInput && !input.personWillSendFirstInput) return fail('invalid_request');
     const { executionTarget } = admitSessionSpawnNewTargetedAuthoringInputV2(creation);
     if (!creation.creationKey || creation.environmentVariables !== undefined || creation.initialInput || creation.initialTriggers?.length || creation.sourceContext
       || creation.discussionParticipant || creation.attestedContext
@@ -78,6 +78,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
     const { content } = resolved.release;
     if (content.memoryRules.length && creation.promptStack?.some(entry => entry.id === 'session.memory')) return fail('invalid_request');
     const setup = prepareBotTemplateSetupV1(content.needs, input.setup, input.leaveRequiredNeedsOpen);
+    if (preparedFirstInput && setup.machineSetup) return fail('target_unavailable');
     const serverId = executionTarget.serverId;
     if (!serverId || request.context.serverId && !port.isSameServerId?.(request.context.serverId, serverId)
       && request.context.serverId !== serverId) return fail('server_scope_mismatch');
@@ -130,23 +131,16 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
     const presetAddress = { id: presetInput.profile.id };
     const selectedPet = content.pet && input.setup?.pet !== false ? content.pet : undefined;
     const selectedFace = input.face ?? (content.identity.face ? projectBotTemplateFaceV1(content.identity.face) : undefined);
-    const initialTriggers = (content.pausedWorkflows ?? []).flatMap((workflow): SessionInitialTriggerV1[] => {
-      if (workflow.kind === 'sourceBound') return [];
-      if (workflow.kind === 'memoryUpkeep') return [buildBotMemoryUpkeepInitialTriggerV1(false)];
-      return [{
-        target: { kind: 'inline', definition: workflow.definition },
-        executionTarget: { kind: 'session' },
-        trigger: { ...workflow.trigger, enabled: false },
-      }];
-    });
+    const initialTriggers = projectBotTemplateInitialTriggersV1(content.pausedWorkflows);
     const postBirthNeeds = projectBotTemplatePostBirthNeedsV1(content.needs, content.pausedWorkflows);
     const spawnInput = SessionSpawnNewMachineActionInputV2Schema.parse({ ...creationSelection, profileId: presetInput.profile.id,
-      ...(initialTriggers.length ? { initialTriggers } : {}),
+      ...(!preparedFirstInput && initialTriggers.length ? { initialTriggers } : {}),
       ...(setup.connectedServices ? { connectedServices: { ...setup.connectedServices, bindingsByServiceId: {
         ...creationSelection.connectedServices?.bindingsByServiceId, ...setup.connectedServices.bindingsByServiceId,
       } } } : {}),
       title: input.name ?? content.identity.name,
-      identity: { bot: { kind: 'bot' }, createdAsBot: true, ...(selectedFace ? { botFace: selectedFace } : {}) } });
+      identity: { bot: { kind: 'bot' }, createdAsBot: true, ...(selectedFace ? { botFace: selectedFace } : {}),
+        ...(creation.identity?.skipMemoryUpkeep ? { skipMemoryUpkeep: true } : {}) } });
     // The start names the pet, memory and Skills this Copy makes first; everything else of it is known now.
     const { identity: _identity, promptStack: _promptStack, capabilitySelection: _capabilitySelection, ...knownSpawnInput } = spawnInput;
     const children: HostReviewedChildrenPreparationV1['children'] = [
@@ -318,6 +312,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
             (selection, id) => setSessionCapabilitySelectionItemV1(selection, 'skill', id, 'on'), birthInput.capabilitySelection ?? {}) };
           starting = true;
           const result = await invoke('session.spawn_new', 'create_bot', birthInput, { sessionCreation: {
+            ...(preparedFirstInput ? { preparedFirstInput } : {}),
             ...(!input.personWillSendFirstInput ? {
               hostOnboarding: { ...(spawnInput.title ? { botName: spawnInput.title } : {}), templateName: content.identity.name, templateVersion: resolved.release.version,
                 ...(resolved.presentation?.ownerDisplayName ? { authorDisplayName: resolved.presentation.ownerDisplayName } : {}),
@@ -354,7 +349,11 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
                 acceptedBase: { serverId, artifactId: baseId },
                 installedRole: { id: role.roleId, revision: role.revision },
                 installedPreset: { id: preset.id, revision: preset.revision }, skillIds, mcpServerIds,
-                ...postBirthNeeds, follow: true };
+                ...postBirthNeeds,
+                ...(initialTriggers.length && birth.preparedFirstInputLocalId
+                  ? { starterSetup: { firstInputLocalId: birth.preparedFirstInputLocalId,
+                    initialTriggersDigest: computeBotTemplateStarterSetupDigestV1(initialTriggers) } } : {}),
+                follow: true };
               const instance: BotTemplateInstance = resolved.source.kind === 'registry'
                 ? { v: 2, source: resolved.source, ...instanceFields }
                 : { v: 1, source: resolved.source, ...instanceFields };

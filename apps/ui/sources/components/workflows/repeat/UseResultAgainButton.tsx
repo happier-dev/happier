@@ -12,6 +12,7 @@ import { t } from '@/text';
 import { describeRepeatSchedule } from './RepeatResultButton';
 import { pickRepeatResultSchedule, showRepeatResultSheet, useRepeatResultSchedules } from './RepeatResultSheet';
 import { showResultMonthSheet } from './ResultMonthSheet';
+import { readRepeatResultForm } from './repeatResult';
 import { useRepeatResultRow } from './useRepeatResultRow';
 
 const MENU_MIN_WIDTH = 320;
@@ -37,8 +38,9 @@ function UseAgain(props: ButtonLook & Readonly<{ row: ReturnedResultRow; session
     const items = React.useMemo((): DropdownMenuItem[] => {
         const on = describeRepeatSchedule(schedule);
         const icon = (name: 'arrows-clockwise' | 'calendar') => <Icon name={name} size={18} color={theme.colors.text.secondary} />;
+        const canMakeMonth = schedule === null || readRepeatResultForm(schedule)?.then.kind === 'sendPrompt';
         return [
-            { id: 'month', category: t('repeatResult.again'), testID: 'use-again.month', icon: icon('arrows-clockwise'), title: t('repeatResult.anotherMonth'), subtitle: t('repeatResult.anotherMonthBody') },
+            ...(canMakeMonth ? [{ id: 'month', category: t('repeatResult.again'), testID: 'use-again.month', icon: icon('arrows-clockwise'), title: t('repeatResult.anotherMonth'), subtitle: t('repeatResult.anotherMonthBody') }] : []),
             { id: 'every', category: t('repeatResult.again'), testID: 'use-again.every', icon: icon('calendar'), title: on ? t(`repeatResult.every.${on.word}`) : t('repeatResult.everyMore.month'),
                 subtitle: on ? t('repeatResult.on', { next: on.next ? t('repeatResult.nextLine', { date: on.next.fullDate, month: null }) : '' }).trim() : t('repeatResult.comesByItself') },
         ];

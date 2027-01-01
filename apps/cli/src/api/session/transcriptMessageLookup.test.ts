@@ -60,12 +60,13 @@ describe('waitForTranscriptEncryptedMessageByLocalId', () => {
   it('refuses a different localId before exposing its committed message identity', async () => {
     const { findTranscriptEncryptedMessageByLocalIdV2 } = await import('./transcriptMessageLookup');
     let returnedLocalId = 'another-input';
+    let receiptHint: { displayHint?: string } = {};
     const receipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'bob', sessionRelationship: 'sharedEditor' } as const;
     app = fastify({ logger: false });
     const queries: unknown[] = [];
     app.get('/v2/sessions/:sid/messages/by-local-id/:localId', async request => (queries.push(request.query), { message: {
       id: 'committed-answer', seq: 7, localId: returnedLocalId, createdAt: 1, updatedAt: 1,
-      messageRole: 'user', inputAdmissionReceipt: receipt,
+      messageRole: 'user', inputAdmissionReceipt: { ...receipt, ...receiptHint },
       content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Exact request' } } },
     } }));
     await app.ready();
@@ -76,8 +77,11 @@ describe('waitForTranscriptEncryptedMessageByLocalId', () => {
     returnedLocalId = 'accepted-input';
     expect(await read()).toMatchObject({ type: 'found', message: { id: 'committed-answer', localId: 'accepted-input',
       messageRole: 'user', inputAdmissionReceipt: receipt } });
+    receiptHint = { displayHint: 'Shared editor' };
+    const withHint = await read();
+    expect(withHint.type === 'found' ? withHint.message.inputAdmissionReceipt : withHint).toEqual(receipt);
     // An ordinary read never asks for an answer without a place in the conversation.
-    expect(queries).toEqual([{}, {}]);
+    expect(queries).toEqual([{}, {}, {}]);
   });
 
   it('parks after request errors until an event or reconnect rather than rereading on a cadence', async () => {

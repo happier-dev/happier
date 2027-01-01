@@ -1,4 +1,7 @@
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { signRunnerActivationStatementV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { TextReader, TextWriter, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from '@zip.js/zip.js';
 import { assembleRunnerActivationPackage } from './assembleRunnerActivationPackage';
@@ -7,11 +10,10 @@ import { createRunnerActivationKeyCustody, readRunnerActivationSigningKey, remov
 import { readRunnerActivationExportFile, type RunnerActivationCustody } from '../runnerActivationCustody';
 import { RunnerActivationBindingV1Schema } from '@happier-dev/protocol/ephemeralRunner/activation';
 import type { RunnerArtifactArchiveMetadataV1 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
-import tweetnacl from 'tweetnacl';
-import { signMachineInstallationProof} from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { createMinisignTestSigner } from '../../../../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
 
@@ -93,15 +95,13 @@ async function fixture(
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
     const publicBytes = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32);
     const secretBytes = Buffer.concat([privateKey.export({ type: 'pkcs8', format: 'der' }).subarray(-32), publicBytes]);
-    const keyId = Buffer.alloc(8, 9);
-    const signature = sign(null, Buffer.from(checksumsText), privateKey);
-    const comment = 'fixture';
-    const checksumsSignatureFile = ['untrusted comment: fixture', Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'), `trusted comment: ${comment}`, sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey).toString('base64')].join('\n');
-    const minisignPublicKeyFile = `untrusted comment: fixture\n${Buffer.concat([Buffer.from('Ed'), keyId, publicBytes]).toString('base64')}`;
+    const signer = createMinisignTestSigner({ keyIdByte: 9 });
+    const checksumsSignatureFile = signer.sign(checksumsText);
+    const minisignPublicKeyFile = signer.publicKeyFile.trimEnd();
     const activationFile = {
         v: 1,
         home: { v: 1, homeServerIdentityId: 'srv_fixture_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] } satisfies HomeConnectionDescriptorV1,
-        activation: { id: '00000000-0000-4000-8000-000000000008', signingPrivateKeyBase64Url: secretBytes.toString('base64url'), creatorAccountId: 'creator', creatorTokenEpoch: 0, activationExpiresAt: null, workspace: { kind: 'choose_on_endpoint' as const }, sessionId: 'session', machineId: 'machine', authoringCommitment: AUTHORING_COMMITMENT, artifact: { product: 'happier-runner', version: '0.3.0', target, sha256 }, endpointFactsRecipient: { mode: 'plain', creatorAccountId: 'creator' } },
+        activation: { id: '00000000-0000-4000-8000-000000000008', signingPrivateKeyBase64Url: secretBytes.subarray(0, 32).toString('base64url'), creatorAccountId: 'creator', creatorTokenEpoch: 0, activationExpiresAt: null, workspace: { kind: 'choose_on_endpoint' as const }, sessionId: 'session', machineId: 'machine', authoringCommitment: AUTHORING_COMMITMENT, artifact: { product: 'happier-runner', version: '0.3.0', target, sha256 }, endpointFactsRecipient: { mode: 'plain', creatorAccountId: 'creator' } },
     };
     const chunks: Uint8Array[] = [];
     let closed = false;
@@ -159,12 +159,12 @@ describe('creator-local Runner package assembly', () => {
         try {
             const { custody } = input;
             const secret = await readRunnerActivationSigningKey(custody.scope, custody.key);
-            const installation = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const payload = {
                 v: 1, purpose: 'happier.ephemeral-session-runner.claim', binding: custody.binding,
                 installation: {
                     installationId: 'fixture-installation',
-                    publicKey: encodeBase64(installation.publicKey, 'base64url'),
+                    publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                     installationXWingPublicKey: runnerXWingPublicKey,
                     proof: signMachineInstallationProof({ payload: {
                         version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'fixture-installation', machineId: custody.binding.machineId,
@@ -173,16 +173,18 @@ describe('creator-local Runner package assembly', () => {
                 },
                 protocolEpoch: 1,
             };
-            const claim = { payload, signature: encodeBase64(tweetnacl.sign.detached(
-                new TextEncoder().encode(createCanonicalJsonSigningInput(payload)), decodeBase64(secret, 'base64url'),
-            ), 'base64url') };
+            const claim = { payload, signature: signRunnerActivationStatementV1(new TextEncoder().encode(createCanonicalJsonSigningInput(payload)), decodeBase64(secret, 'base64url')) };
             const invalidClaim = { ...claim, payload: { ...payload,
                 installation: { ...payload.installation,
                     installationXWingPublicKey: encodeBase64(new Uint8Array(1216).fill(70), 'base64url') },
             } };
-            await expect(exportRunnerActivationPackage({ ...input,
-                projection: { ...input.projection, state: 'claimed', claim: invalidClaim },
-            })).rejects.toThrow();
+            const foreignClaim = { payload, signature: signRunnerActivationStatementV1(
+                new TextEncoder().encode(createCanonicalJsonSigningInput(payload)), new Uint8Array(32).fill(71)) };
+            for (const refused of [invalidClaim, foreignClaim]) {
+                await expect(exportRunnerActivationPackage({ ...input,
+                    projection: { ...input.projection, state: 'claimed', claim: refused },
+                })).rejects.toThrow('runner_activation_invalid_claim');
+            }
             expect(await readRunnerActivationSigningKey(custody.scope, custody.key)).toBe(secret);
             for (let retry = 0; retry < 2; retry += 1) {
                 await expect(exportRunnerActivationPackage({ ...input,

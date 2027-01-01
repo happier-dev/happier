@@ -2,16 +2,18 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { buildAgentTargetKeyV2, type AgentExecutionTargetV1 } from '@happier-dev/plugin-sdk/agents';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { expect, it } from 'vitest';
-import { readTriageActionsForSurface } from '../../../actions/actionsCatalog.js';
+import { administerTriageAction, readTriageActionsForSurface } from '../../../actions/actionsCatalog.js';
 import { TriageStartEntrySessionInputV1Schema } from '../../../actions/entrySessionProtocol.js';
 import { internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
 import { testkitTriageActionId } from '../../../sessions/testkit/entrySessionTestkit.test-support.js';
 import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../../settings/actions.js';
 import { createTestkitAccountKv } from '../../../settings/testkit/accountKv.test-support.js';
 import { useTriageActions } from '../../actions/useTriageActions.js';
+import { TriageJobLead, TriageJobStartScope } from './JobStart.js';
 import { buildTriageJob } from './jobModel.js';
 import { useTriageJobStart } from './useTriageJobStart.js';
 
@@ -73,6 +75,158 @@ it('launches only startable pieces using their own versions and reports the conc
     expect(calls).toHaveLength(2);
     expect(Object.values(start!.results).map(result => result.status)).toEqual(expect.arrayContaining(['started', 'takenFirst']));
     expect(start?.retry).toBeNull();
+  } finally {
+    await act(async () => { await fixture.dispose(); });
+  }
+});
+
+it('starts on the other computer the person chose while the page’s own is offline', async () => {
+  const task = { id: 'phase', title: 'Phase', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 } as const;
+  const list: TaskList = { status: 'ok', scope: { accountId: 'owner', serverId: 'server-a' },
+    todos: [{ ...task, group: true }, { ...task, id: 'piece', parentId: task.id, readiness: { ready: true }, version: 3 }],
+    undoneOrder: [], completedOrder: [] };
+  const model = buildTriageJob(list, internalTaskRef(task.id, 'owner', 'owner'));
+  const catalog = createTestkitAccountKv();
+  const seeds: unknown[] = [];
+  let start!: ReturnType<typeof useTriageJobStart>;
+  function Probe() {
+    const configuredActions = useTriageActions();
+    start = useTriageJobStart({ model, sourceInstanceId: '11111111-1111-4111-8111-111111111111', canStart: true, configuredActions });
+    return null;
+  }
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job-start-elsewhere', mountNonce: 'job-start-elsewhere-mount' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(Probe),
+    surfaceContext: createSurfaceContextFixture({ targetedContributions: {
+      target: { pluginId: 'happier.triage', occurrenceId: 'triage-generation',
+        sourceCustody: { kind: 'development', registeredRootId: 'triage-root' } }, points: [],
+    } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ sessionStartReadiness: machine => machine === null ? null
+      : machine === 'page' ? { status: 'offline', machineName: 'Shop computer' } : { status: 'ready', machineName: 'Laptop' } }),
+    handlers: {
+      async executeAction({ action }) {
+        const id = testkitTriageActionId(action);
+        if (id === 'actions/read-v1') return readTriageActionsForSurface({ v: 1 }, { catalog: catalog.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) });
+        return id === 'projects.list' ? { items: [], truncated: false } : list;
+      },
+      async selectActionInput({ request }) {
+        if ('hostAction' in request && request.hostAction.projection === 'machineTarget') {
+          return { kind: 'machineTarget', target: { serverId: 'server-a', machineId: 'laptop' }, machineDisplayName: 'Laptop' };
+        }
+        if ('draft' in request) seeds.push(request.draft);
+        return { kind: 'cancelled' };
+      },
+    },
+  }); });
+  try {
+    expect(start?.computer?.status).toBe('offline');
+    await act(async () => { await start?.chooseComputer?.(); });
+    expect(start?.computer).toBeNull();
+    await act(async () => { start?.start(start.actions.find(action => action.actionId === 'fix')!); });
+    expect(seeds).toEqual([expect.objectContaining({ executionTarget: { serverId: 'server-a', machineId: 'laptop' } })]);
+  } finally {
+    await act(async () => { await fixture.dispose(); });
+  }
+});
+
+it.each([
+  { name: 'the editable Task Project over a fixed Preset', mixed: false, reachable: true },
+  { name: 'separate places for Tasks with different Projects or none', mixed: true, reachable: true },
+  { name: 'the ordinary Start when a saved Project is unreachable', mixed: false, reachable: false },
+])('offers $name from the job Start', async ({ mixed, reachable }) => {
+  const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } };
+  const targetKey = buildAgentTargetKeyV2(agentTarget);
+  const presetTarget = { serverId: 'server-a', machineId: 'machine-a' };
+  const taskTarget = { serverId: 'server-a', machineId: 'machine-b' };
+  const otherTarget = { serverId: 'server-a', machineId: 'machine-c' };
+  const root = { id: 'job', title: 'Build', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 } as const;
+  const piece = { ...root, id: 'piece', parentId: root.id, readiness: { ready: true }, version: 3 } as const;
+  const list: TaskList = { status: 'ok', scope: { accountId: 'owner', serverId: 'server-a' },
+    todos: [{ ...root, group: true }, { ...piece, startWorkspaceRefId: 'project-b' },
+      ...(mixed ? [{ ...piece, id: 'other', startWorkspaceRefId: 'project-c' }, { ...piece, id: 'no-project' }] : [])],
+    undoneOrder: [], completedOrder: [] };
+  const model = buildTriageJob(list, internalTaskRef(root.id, 'owner', 'owner'))!;
+  const catalog = createTestkitAccountKv().catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1);
+  expect(await administerTriageAction({
+    v: 1, kind: 'update', actionId: 'fix', expectedRevision: 'absent', label: 'Work with a preset', enabled: true,
+    appliesTo: ['issue'], profileId: 'fixed', workspaceMode: 'repository', target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
+  }, { catalog, mintActionId: () => 'unused' })).toMatchObject({ status: 'applied' });
+  const starts: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+  const drafts: unknown[] = [];
+  const calls: unknown[] = [];
+  function Surface() {
+    const configuredActions = useTriageActions();
+    return <TriageJobStartScope model={model} sourceInstanceId="11111111-1111-4111-8111-111111111111" canStart
+      configuredActions={{ ...configuredActions, actions: configuredActions.actions.filter(action => action.actionId === 'fix') }}>
+      <TriageJobLead model={model} isPhase={false} />
+    </TriageJobStartScope>;
+  }
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'preset-job-start', mountNonce: 'preset-job-start-mount' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(Surface),
+    surfaceContext: createSurfaceContextFixture({ targetedContributions: {
+      target: { pluginId: 'happier.triage', occurrenceId: 'triage-generation',
+        sourceCustody: { kind: 'development', registeredRootId: 'triage-root' } }, points: [],
+    } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      async executeAction({ action, input }) {
+        const id = testkitTriageActionId(action);
+        calls.push(id === 'sessions/start-entry-v1' ? { id, input } : id);
+        switch (id) {
+          case 'actions/read-v1': return readTriageActionsForSurface({ v: 1 }, { catalog });
+          case 'tasks.internal.list': return list;
+          case 'projects.list': return { items: [
+            { projectKey: { id: 'project-a' }, ...presetTarget, rootPath: '/project-a', reachable: true },
+            { projectKey: { id: 'project-b' }, ...taskTarget, rootPath: '/project-b', reachable },
+            { projectKey: { id: 'project-c' }, ...otherTarget, rootPath: '/project-c', reachable: true },
+          ], truncated: false };
+          case 'sessions.spawn.profiles.list': return { items: [{ id: 'fixed', name: 'Fixed', preferredAgentTargetKey: targetKey,
+            placement: { fixed: presetTarget, directory: '/project-a' }, checkout: 'reuse_workspace' }] };
+          case 'agents.backends.list': return { items: [{ targetKey, agentTarget, enabled: true }] };
+          case 'sessions/start-entry-v1':
+            starts.push(TriageStartEntrySessionInputV1Schema.parse(input));
+            return { v: 1, type: 'linked', sessionId: 'started', disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' };
+          default: throw new Error('Unexpected host Action: ' + testkitTriageActionId(action));
+        }
+      },
+      async selectActionInput({ request }) {
+        if (!('draft' in request)) return { kind: 'cancelled' };
+        expect(starts).toHaveLength(0);
+        drafts.push(request.draft);
+        const directory = request.draft.directory;
+        const executionTarget = directory === '/project-b' ? taskTarget : directory === '/project-c' ? otherTarget : presetTarget;
+        return { kind: 'serverStartDraft', draft: { executionTarget, agentTarget,
+          directory: { kind: 'path', path: directory === '/project-b' ? '/edited' : String(directory) } } };
+      },
+    },
+  }); });
+  try {
+    const name = mixed ? 'Start 3 Tasks' : 'Start 1 Task';
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
+    const firstTarget = reachable ? taskTarget : presetTarget;
+    const draftFor = (executionTarget: typeof taskTarget, directory: string) => expect.objectContaining({ executionTarget, directory });
+    expect(drafts, JSON.stringify(starts)).toHaveLength(mixed ? 2 : 1);
+    expect(drafts).toEqual(expect.arrayContaining([
+      draftFor(firstTarget, reachable ? '/project-b' : '/project-a'),
+      ...(mixed ? [draftFor(otherTarget, '/project-c')] : []),
+    ]));
+    expect(starts, JSON.stringify(calls)).toHaveLength(mixed ? 3 : 1);
+    const startFor = (entryId: string, executionTarget: typeof taskTarget, directory: string) => expect.objectContaining({
+      entryRef: expect.objectContaining({ entryId }),
+      destination: expect.objectContaining({
+        spawn: expect.objectContaining({ executionTarget }),
+        materialization: expect.objectContaining({ directory }),
+      }),
+    });
+    expect(starts).toEqual(expect.arrayContaining([
+      startFor('piece', firstTarget, reachable ? '/edited' : '/project-a'),
+      ...(mixed ? [startFor('other', otherTarget, '/project-c'), startFor('no-project', presetTarget, '/project-a')] : []),
+    ]));
   } finally {
     await act(async () => { await fixture.dispose(); });
   }

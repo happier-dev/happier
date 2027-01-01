@@ -83,6 +83,11 @@ const SQUARE_MARK_CONTROL_SIZE = 28;
 
 export const Avatar = React.memo((props: AvatarProps) => {
     const { flavor, size = 48, imageUrl, thumbhash, hasUnreadMessages, unreadBadgeTestID, testID, accessibilityLabel, monogram, supporter, ...avatarProps } = props;
+    const [picture, setPicture] = React.useState(() => ({ url: imageUrl, failed: false }));
+    if (picture.url !== imageUrl) setPicture({ url: imageUrl, failed: false });
+    const onImageError = React.useCallback(() => {
+        setPicture(current => current.url === imageUrl && !current.failed ? { url: imageUrl, failed: true } : current);
+    }, [imageUrl]);
     const { theme } = useUnistyles();
     const imageLabel = accessibilityLabel || (props.title ? props.id : undefined);
     const imageAccessibility = { accessible: Boolean(imageLabel), accessibilityRole: imageLabel ? 'image' as const : undefined, accessibilityLabel: imageLabel };
@@ -122,10 +127,11 @@ export const Avatar = React.memo((props: AvatarProps) => {
         />
     ) : null;
 
-    // Render custom image if provided
-    if (imageUrl) {
+    if (imageUrl && (picture.url !== imageUrl || !picture.failed)) {
         const imageElement = (
             <SafeExpoImage
+                key={imageUrl}
+                onError={onImageError}
                 source={{ uri: imageUrl, thumbhash: thumbhash || undefined }}
                 placeholder={thumbhash ? { thumbhash: thumbhash } : undefined}
                 contentFit="cover"

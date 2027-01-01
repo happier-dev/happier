@@ -79,6 +79,8 @@ export function HappierDisclosureToggle(props: HappierDisclosureToggleProps) {
       style={(state) => [
         {
           alignSelf: props.align === 'center' ? 'center' : 'flex-start',
+          // A long summary is cut at the end of its line instead of widening the page.
+          maxWidth: '100%',
           // The line's height, declared so the hit area reaches its target before layout measures the row.
           minHeight: HAPPIER_TYPE_SCALE[props.size === 'body' ? 'body' : 'meta'].lineHeight,
           justifyContent: 'center',

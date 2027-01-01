@@ -4,6 +4,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import { HappierReviewFinding } from '@happier-dev/plugin-ui';
+import { BareSectionRowsContext } from '@/components/ui/lists/listPresentation';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -21,7 +24,11 @@ import { t, usePreferredLanguage } from '@/text';
 
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import type { ReviewFindingCheckView } from '@/components/reviews/detail/reviewFindingCheckWords';
 import type { ReviewFindingReviewer } from '@/components/reviews/finding/ReviewFindingBody';
+import { ReviewFindingCheckWord } from '@/components/reviews/finding/ReviewFindingCheck';
+import { presentUnsavedReviewChoice } from '@/components/reviews/finding/reviewFindingsError';
+import type { ReviewUnsavedChoice } from '@/components/reviews/finding/useReviewFindingsModel';
 import {
     ReviewFindingThread,
     ReviewFindingThreadEntries,
@@ -94,6 +101,14 @@ export function ReviewFindingTaskProjectionDemand({ scope }: Readonly<{ scope: S
     return isActiveScope ? <PluginSurfaceProjectionDemand pluginId={TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1} accountScope={scope} sections={mountedPluginUiSections(TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1)} /> : null;
 }
 
+/** A choice on this finding wasn't saved: said where it was pressed. `of` names the finding where another one is shown. */
+export function ReviewFindingUnsavedChoice({ choice, of }: Readonly<{ choice: ReviewUnsavedChoice; of?: string }>) {
+    const line = presentUnsavedReviewChoice(choice);
+    // On the edge of the finding's own words, wherever that finding is drawn.
+    return <BareSectionRowsContext.Provider value={false}><HappierBodyEdgeContext.Provider value><SurfaceStateCard testID="review-findings:choice-not-saved" kind="error" size="line" accessibilitySemantics="alert" {...line}
+        reason={[of, line.reason].filter(Boolean).join(' · ') || undefined} /></HappierBodyEdgeContext.Provider></BareSectionRowsContext.Provider>;
+}
+
 /** One finding: severity, what and where, what changed after a question, your decision, its thread. */
 export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Readonly<{
     /** The row's id within its review: what its controls and callbacks are keyed by. */
@@ -102,6 +117,7 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     currentBodyMarkdown?: string;
     reviewContext?: React.ComponentProps<typeof ReviewFindingBody>['reviewContext'];
     seenBefore?: React.ComponentProps<typeof ReviewFindingBody>['seenBefore'];
+    excerptOf?: React.ComponentProps<typeof ReviewFindingBody>['excerptOf'];
     /** Who found it, when the review has several reviewers ("Sonnet 5", "Both"); `null` for one. */
     attribution: Readonly<{ label: string; backendIds: readonly string[] }> | null;
     /** Every reviewer that reported it, first reporter first: the opened finding's conversation names them. */
@@ -124,6 +140,8 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     /** Who decided it, opening its history; takes the note's place on the Review page. */
     decisionHistory?: React.ReactNode;
     onDecide: (findingId: string, decision: ReviewFindingDecision) => void;
+    /** The person's last choice on it, while that isn't saved. */
+    unsavedChoice?: ReviewUnsavedChoice;
     /** A fixed finding that was found again: opens it again, in the place its decision control had. */
     onReopen?: (rowId: string) => void;
     /** `null` hides Ask about this (a read-only transcript). */
@@ -141,6 +159,8 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     taskScope?: ServerAccountScope | null;
     /** The finding's standing words from their owners (round status, already there), after who found it. */
     facts?: readonly string[];
+    /** How the opened round knows it: a word on its row, and what was tried in its body. */
+    check?: ReviewFindingCheckView | null;
     /** Page rows in bulk selection: the row is the checkbox, its check in the decision glyph's place. */
     selection?: Readonly<{ selected: boolean; onToggle: (rowId: string) => void; disabled?: boolean }>;
 }>) {
@@ -156,7 +176,7 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     const decisionControl = onReopen ? (
         // The opened row's control takes the place of its state word, so it says both.
         <View style={styles.pageControls}>
-            <Text style={styles.note}>{props.resolution}</Text>
+            <Text style={styles.note}>{props.resolution ?? (props.decision === null ? null : reviewFindingDecisionLabel(props.decision))}</Text>
             <TextLinkButton testID={`review-finding-reopen:${rowId}`} label={t('files.reviewComments.durable.reopen')}
                 size="meta" onPress={() => onReopen(rowId)} />
         </View>
@@ -234,8 +254,8 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
                                 {location ? <StructuredFindText blockId={`${props.findBlockPrefix}:location`} text={location} selectable numberOfLines={1} style={styles.location} /> : null}
                                 {props.attribution ? (
                                     <View testID={`review-finding-attribution:${rowId}`} style={styles.attribution}>
-                                        {props.attribution.backendIds.map((backendId) => (hasAgentIconMark(backendId, theme)
-                                            ? <AgentIcon key={backendId} agentId={backendId} size={ICON_SIZE.xs} />
+                                        {props.attribution.backendIds.map((backendId, index) => (hasAgentIconMark(backendId, theme)
+                                            ? <AgentIcon key={`${backendId}:${index}`} agentId={backendId} size={ICON_SIZE.xs} />
                                             : null))}
                                         <Text numberOfLines={1} style={styles.attributionText}>{props.attribution.label}</Text>
                                     </View>
@@ -247,6 +267,7 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
                         {props.resolution ?? reviewFindingDecisionLabel(props.decision)}
                     </Text> : null)}
                 </View>
+                {props.unsavedChoice ? <ReviewFindingUnsavedChoice choice={props.unsavedChoice} /> : null}
                 <ReviewFindingUpdatedNotice rowId={rowId} finding={finding} original={props.original} findBlockPrefix={props.findBlockPrefix} />
                 {props.decision !== null && props.decisionNote ? <StructuredFindText blockId={`${props.findBlockPrefix}:decision-note`} text={props.decisionNote} style={styles.note} /> : null}
                 {threadToggle}
@@ -319,19 +340,20 @@ function ReviewFindingPageRow(props: Readonly<React.ComponentProps<typeof Review
     const { finding, rowId, onToggleExpanded } = props;
     const location = formatReviewFindingLocation(finding);
 
-    return (
+    return (<>
         <HappierReviewFinding
             rowId={rowId}
             finding={finding}
             severityLabel={reviewSeverityLabel(finding.severity)}
             location={location ? <Text selectable numberOfLines={1} style={styles.location}>{location}</Text> : null}
-            attribution={props.attribution ? (
-                <View testID={`review-finding-attribution:${rowId}`} style={styles.attribution}>
-                    {props.attribution.backendIds.map((backendId) => (hasAgentIconMark(backendId, theme)
-                        ? <AgentIcon key={backendId} agentId={backendId} size={ICON_SIZE.xs} /> : null))}
+            attribution={props.attribution || props.check ? <>
+                {props.attribution ? <View testID={`review-finding-attribution:${rowId}`} style={styles.attribution}>
+                    {props.attribution.backendIds.map((backendId, index) => (hasAgentIconMark(backendId, theme)
+                        ? <AgentIcon key={`${backendId}:${index}`} agentId={backendId} size={ICON_SIZE.xs} /> : null))}
                     <Text numberOfLines={1} style={styles.attributionText}>{props.attribution.label}</Text>
-                </View>
-            ) : null}
+                </View> : null}
+                {props.check ? <ReviewFindingCheckWord check={props.check} rowId={rowId} /> : null}
+            </> : null}
             facts={props.facts}
             decision={props.decision === null ? null : { value: props.decision, label: props.resolution ?? reviewFindingDecisionLabel(props.decision) }}
             decisionEditable={props.decisionEditable !== false || props.onReopen !== undefined}
@@ -349,14 +371,15 @@ function ReviewFindingPageRow(props: Readonly<React.ComponentProps<typeof Review
             <ReviewFindingPageBody {...props} />
             {props.taskControl}
         </HappierReviewFinding>
-    );
+        {props.unsavedChoice && !props.expanded ? <View style={styles.unsavedAtRest}><ReviewFindingUnsavedChoice choice={props.unsavedChoice} /></View> : null}
+    </>);
 }
 
 /**
  * The opened finding's body (why, where, verification, history, conversation) for a page whose header already
  * names the finding: the opened page row, and a phone's pushed finding page (lab `detail-finding-390`).
  */
-export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeof ReviewFindingRow> & Pick<React.ComponentProps<typeof ReviewFindingBody>, 'excerptOf' | 'arrange'> & {
+export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeof ReviewFindingRow> & Pick<React.ComponentProps<typeof ReviewFindingBody>, 'arrange'> & {
     ask: (messageMarkdown: string) => Promise<boolean>;
 }>) {
     const { finding, rowId } = props;
@@ -384,7 +407,8 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
         </>
     ) : null;
 
-    return (
+    return (<>
+        {props.unsavedChoice && props.expanded ? <ReviewFindingUnsavedChoice choice={props.unsavedChoice} /> : null}
         <React.Suspense fallback={<Text style={styles.note}>{t('common.loading')}</Text>}><ReviewFindingBody
             rowId={rowId}
             finding={finding}
@@ -392,6 +416,7 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
             reviewContext={props.reviewContext}
             seenBefore={props.seenBefore}
             reviewers={props.reviewers}
+            check={props.check}
             excerptOf={props.excerptOf}
             arrange={props.arrange}
             notice={props.original === null && !props.decisionHistory && !(props.decision !== null && props.decisionNote) ? null : (
@@ -403,7 +428,7 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
             )}
             conversation={conversation}
         /></React.Suspense>
-    );
+    </>);
 }
 
 /** Replies stay readable after a review stops taking questions. */
@@ -538,6 +563,11 @@ const styles = StyleSheet.create((theme) => ({
     note: {
         color: theme.colors.text.tertiary,
         ...Typography.variant('meta'),
+    },
+    // Under the row at rest, on its title's edge.
+    unsavedAtRest: {
+        paddingLeft: HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx,
+        paddingBottom: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx,
     },
     history: {
         gap: theme.space.s10,

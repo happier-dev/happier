@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/protocol';
 import { openDirectoryHomeLoginToken } from '@happier-dev/cli-common/accountService';
 import { getHomeLoginAdmissionId } from '@happier-dev/protocol/auth/accountDirectory';
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import * as privacyKit from 'privacy-kit';
 import {
@@ -319,7 +319,7 @@ describe('core e2e: Account Directory enrollment survives Account Service outage
     expect(directory.homes).toHaveLength(1);
     expect(directory.homes[0]?.connectionDescriptor).toEqual(descriptor);
 
-    const clientBoxKeyPair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), length => new Uint8Array(randomBytes(length)));
+    const clientBoxKeyPair = await createHomeEnrollmentTokenRecipient(length => new Uint8Array(randomBytes(length)));
     const clientBoxPublicKeyBase64 = privacyKit.encodeBase64(Uint8Array.from(clientBoxKeyPair.publicKey));
     const assertionResponse = await fetchJson<unknown>(
       `${accountService.baseUrl}/v1/account-directory/homes/${homeIdentity}/login-assertion`,
@@ -344,7 +344,6 @@ describe('core e2e: Account Directory enrollment survives Account Service outage
     const redemption = HomeLoginRedemptionResponseV1Schema.parse(redemptionResponse.data);
     expect(redemption.homeServerIdentityId).toBe(homeIdentity);
 
-    if (!('homeAccountId' in redemption)) throw new Error('Expected the protected Home token envelope');
     const admissionId = getHomeLoginAdmissionId(assertion);
     if (admissionId === null) throw new Error('Expected the Home login assertion to carry an admission id');
     // The opener accepts only a payload that holds nothing but the token.

@@ -19,19 +19,27 @@ import { t } from '@/text';
 import type { ReviewSubmitResult } from './ReviewSubmitPanel';
 
 const NO_TEAMS: readonly SessionAccessDirectoryTeamContext[] = Object.freeze([]);
+const ACCOUNTS_ONLY = Object.freeze(['account'] as const);
 const NO_OPERATIONS: Readonly<Record<string, SessionAccessGrantOperationModel>> = Object.freeze({});
+
+/** A person of the round; a Team or Project rule holds one it asks for, whatever this round's draft says. */
+export type ReviewPeopleEditorReviewer = ReviewRequestedReviewerInputV1 & Readonly<{ requiredByPolicy?: true }>;
 
 /**
  * Requested people are a round draft; saving never grants access to the Review. It has no heading of its own: it stands
- * under the People heading of the place that opens it.
+ * under the People heading of the place that opens it. A Team's or a Project's rule picks its people here too: only
+ * people, and each of them is required.
  */
 export function ReviewPeopleEditor(props: Readonly<{
     scope: ServerAccountScope;
-    initialReviewers: readonly ReviewRequestedReviewerInputV1[];
+    initialReviewers: readonly ReviewPeopleEditorReviewer[];
+    /** The people of a rule: Accounts only, with no choice between Required and Optional. */
+    rule?: boolean;
     names: ReadonlyMap<string, string> | null;
     onSubmit: (reviewers: readonly ReviewRequestedReviewerInputV1[]) => Promise<ReviewSubmitResult>;
     onCancel: () => void;
 }>): React.ReactElement {
+    const rule = props.rule === true;
     const [draft, setDraft] = React.useState(() => [...props.initialReviewers]);
     const [query, setQuery] = React.useState('');
     const [busy, setBusy] = React.useState(false);
@@ -39,7 +47,7 @@ export function ReviewPeopleEditor(props: Readonly<{
     const [chosen, setChosen] = React.useState<ReadonlyMap<string, SharePrincipalPresentation>>(() => new Map());
     const [dynamicSectionCache] = React.useState(createDefaultDynamicSectionCache);
     const directory = useSessionAccessDirectory({ scope: props.scope, availability: 'available', contextTeams: NO_TEAMS,
-        operations: NO_OPERATIONS, revision: 0, enabled: true });
+        operations: NO_OPERATIONS, revision: 0, enabled: true, principalKinds: rule ? ACCOUNTS_ONLY : undefined });
     const sections = React.useMemo((): readonly SelectionListSectionDescriptor[] => {
         const selected = new Set(draft.map(row => sharePrincipalKey(row.principal)));
         const current: SelectionListOption[] = draft.map(row => {
@@ -47,13 +55,17 @@ export function ReviewPeopleEditor(props: Readonly<{
             const principal = chosen.get(key) ?? presentSharePrincipal({ ref: row.principal, name: props.names?.get(key), viewerAccountId: props.scope.accountId });
             return { id: `selected:${key}`, label: principal.displayName, testID: `review-people:selected:${key}`,
                 icon: () => <SharePrincipalVisual host={SHARE_SHEET_HOST} principal={principal} testID={`review-people:visual:${key}`} />,
+                // The Home keeps the people a rule asks for in the round, so nothing here offers to take them out.
+                ...(row.requiredByPolicy ? { subtitle: t('reviewWalkthrough.requiredPeople.staysInReview') } : {
+                // A name says who it is; only somebody without one needs what tells them apart.
+                subtitle: chosen.has(key) || props.names?.has(key) ? undefined : principal.secondaryLabel,
                 rightAccessoryOutsidePressable: true, rightAccessory: () => <View style={styles.actions}>
-                    <ReviewPersonRequirementControl testID={`review-people:required:${key}`} name={principal.displayName}
+                    {rule ? null : <ReviewPersonRequirementControl testID={`review-people:required:${key}`} name={principal.displayName}
                         required={row.required} disabled={busy}
-                        onChange={required => setDraft(current => current.map(item => sharePrincipalKey(item.principal) === key ? { ...item, required } : item))} />
+                        onChange={required => setDraft(current => current.map(item => sharePrincipalKey(item.principal) === key ? { ...item, required } : item))} />}
                     <TextLinkButton testID={`review-people:remove:${key}`} label={t('common.remove')} disabled={busy}
                         onPress={() => setDraft(current => current.filter(item => sharePrincipalKey(item.principal) !== key))} />
-                </View> };
+                </View> }) };
         });
         const result: SelectionListSectionDescriptor[] = [{ kind: 'static', id: 'requested', options: current }];
         for (const source of directory.sections) {
@@ -84,24 +96,24 @@ export function ReviewPeopleEditor(props: Readonly<{
                 content: <ShareConnectedPeoplePrompt host={SHARE_SHEET_HOST} testID="review-people:nobody" /> }] });
         }
         return result;
-    }, [busy, chosen, directory, draft, props.names, props.scope.accountId, query]);
+    }, [busy, chosen, directory, draft, props.names, props.scope.accountId, query, rule]);
     const submit = async () => {
         setBusy(true);
         setFailure(null);
         try {
-            const result = await props.onSubmit(draft);
+            const result = await props.onSubmit(draft.map(({ principal, required }) => ({ principal, required })));
             if (!result.ok) setFailure(result.message);
         } finally { setBusy(false); }
     };
     return <View testID="review-people">
         <SelectionList testID="review-people:directory" currentUiContextCommandScope="review.people" surface="none"
-            rootStep={{ id: 'review-people', inputPlaceholder: t('shareSheet.addPlaceholder'), disableInputFilter: true, sections,
+            rootStep={{ id: 'review-people', inputPlaceholder: t(rule ? 'friends.peopleSearchPlaceholder' : 'shareSheet.addPlaceholder'), disableInputFilter: true, sections,
                 emptyStateForQuery: typed => ({ label: t('shareSheet.noMatchingPeople', { query: typed }) }) }}
             inputValue={query} onChangeInputValue={setQuery} dynamicSectionCache={dynamicSectionCache}
             onSelect={() => {}} onRequestClose={props.onCancel} />
         {failure ? <SurfaceStateCard kind="error" size="line" title={failure} /> : null}
         <View style={styles.footer}>
-            <TextLinkButton testID="review-people:cancel" label={t('common.cancel')} disabled={busy} onPress={props.onCancel} />
+            <RoundButton testID="review-people:cancel" title={t('common.cancel')} size="small" display="inverted" disabled={busy} onPress={props.onCancel} />
             <RoundButton testID="review-people:save" title={t('common.save')} size="small" loading={busy} disabled={busy}
                 onPress={() => { void submit(); }} />
         </View>

@@ -19,5 +19,13 @@ export const taskDeletion = createTaskDeletionTranslations({
 }, {
     makeTask: 'Zrób z tego zadanie',
     made: 'Z tego kroku powstało zadanie',
+    already: 'Z tego kroku jest już zadanie',
     failed: 'Nie udało się zrobić zadania z tego kroku. Nic nie zapisano.',
+    saveUnsure: 'Nie udało się potwierdzić zapisu. Ponownie wybierz „Zrób z tego zadanie”.',
+    undoUnsure: 'Zadanie może nadal istnieć. Zajrzyj do Zadań.',
+}, {
+    ready: ({ title }) => `„${title}” jest do przeglądu`,
+    accept: 'Zaakceptuj albo napisz, co ma się zmienić',
+    merge: 'Scal albo napisz, co ma się zmienić',
+    several: ({ count }) => count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20) ? `${count} zadania` : `${count} zadań`,
 });

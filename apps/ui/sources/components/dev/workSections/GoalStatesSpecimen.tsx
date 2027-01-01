@@ -6,7 +6,7 @@ import { SessionGoalControlContent } from '@/components/sessions/workState/Sessi
 import { SessionGoalCardView } from '@/components/sessions/workState/SessionGoalInConversation';
 import { SessionGoalNotStartedView } from '@/components/sessions/workState/SessionGoalNotStarted';
 import { KEEP_GOING_DEFAULT_INPUTS } from '@/components/sessions/workState/sessionGoalContinuation';
-import { SessionGoalConditionsEditor, type SessionGoalConditionDraft, type SessionGoalConditionView, type SessionGoalPastAnswerView, type SessionGoalScriptSource } from '@/components/sessions/workState/SessionGoalConditions';
+import { SessionGoalConditionsEditor, type SessionGoalConditionDraft, type SessionGoalConditionView, type SessionGoalPastAnswerView, type SessionGoalReview, type SessionGoalScriptSource } from '@/components/sessions/workState/SessionGoalConditions';
 import { SessionGoalScriptReadingLine, type SessionGoalScriptReadingState } from '@/components/sessions/workState/SessionGoalScriptConditions';
 import type { SessionGoalStanding } from '@/components/sessions/workState/useSessionGoalStanding';
 import type { SessionKeepGoingTrigger } from '@/components/sessions/workState/useSessionKeepGoingTrigger';
@@ -76,12 +76,30 @@ const script = (name: string): SessionGoalScriptSource => ({ kind: 'project_scri
   input: { workspace: { serverId: 'home', workspaceId: 'shop', machineId: 'mac', rootPath: '~/shop' }, selection: { kind: 'named', name } } });
 const measured = (id: string, patch: Partial<SessionGoalConditionDraft>, unit = 's'): SessionGoalConditionDraft => ({
   id, name: 'Checkout page load', target: '2', proof: 'self', source: { from: script('bench'), comparator: 'lte', unit, measures: null }, ...patch });
+const saved = (id: string, name: string, measure: string, unit: string, target: string): SessionGoalConditionDraft => ({
+  id, name, target, proof: 'self', source: { comparator: 'gte', unit, chosen: true, called: name, measures: { measure, subject: 'shop' }, from: { kind: 'reading',
+    binding: { action: { pluginId: 'happier.analytics-views', localId: 'read-analytics-selection' }, inputs: {}, measure, unit, subject: 'shop', granularity: 'week', rangeInput: 'range' } } } });
 const NUMBERS: readonly SessionGoalConditionDraft[] = [
   measured('read', {}), measured('unread', { name: '', target: '' }, ''), measured('busy', { target: '' }),
   measured('failed', {}), measured('asks', {}), { id: 'words', name: 'Offer and dates', target: 'The same everywhere', proof: 'self' },
 ];
+/** Numbers of a saved chart: read, not read yet, and refused in the source's own words. */
+const SAVED_NUMBERS: readonly SessionGoalConditionDraft[] = [
+  saved('signups', 'Signups per week', 'conversionFromStart', 'ratio', '5'), saved('visits', 'Visits to the shop', 'visits', 'count', ''),
+  saved('orders', 'Orders started', 'events', 'count', '120'),
+];
+const REVIEWS: readonly SessionGoalReview[] = [
+  { id: 'checkout', title: 'Checkout on phones', rounds: [{ ordinal: 1, state: 'Finished' }, { ordinal: 2, state: 'Finished' }, { ordinal: 3, state: 'Running' }] },
+  { id: 'copy', title: 'Words of the emails', rounds: [{ ordinal: 1, state: 'Finished' }] },
+];
+const REVIEWED: readonly SessionGoalConditionDraft[] = [
+  { id: 'rounds', name: 'Checkout on phones', target: 'Nothing left to fix', proof: 'independent', review: { reviewId: 'checkout', roundOrdinal: 3 } },
+  { id: 'one', name: 'Words of the emails', target: 'I would send them myself', proof: 'independent', review: { reviewId: 'copy', roundOrdinal: 1 } },
+  { id: 'gone', name: 'Prices', target: 'Fair next to last spring', proof: 'independent', review: { reviewId: 'older', roundOrdinal: 2 } },
+];
 const READINGS: Readonly<Record<string, SessionGoalScriptReadingState>> = {
   read: { kind: 'read', value: '3.4 s', at: Date.now() - 120_000 }, unread: { kind: 'unread', again: false }, busy: { kind: 'reading' },
+  signups: { kind: 'read', value: '4.24% (21 Dec – 27 Dec)', at: Date.now() - 20_000 }, orders: { kind: 'problem', reason: 'You can’t open this Environment.' },
   failed: { kind: 'problem', reason: 'the script didn’t report a number' }, asks: { kind: 'needsPerson' },
 };
 
@@ -103,11 +121,11 @@ function ConversationCard({ card }: Readonly<{ card: (typeof CARDS)[number] }>) 
   return <SessionGoalCardView goal={answered} lines={{ items: card.items, past: card.past ?? [] }} working={card.working} busy={false} onAnswer={noop} onLeaveOut={noop} />;
 }
 
-function NumbersCard() {
-  const [drafts, setDrafts] = React.useState(NUMBERS);
-  return <SessionGoalConditionsEditor drafts={drafts} onChange={setDrafts} scripts={[script('bench'), script('size')]}
-    renderReading={({ conditionId }) => <SessionGoalScriptReadingLine state={READINGS[conditionId] ?? { kind: 'unread', again: false }}
-      disabled={false} onRead={noop} onOpenScripts={noop} />} />;
+function NumbersCard({ initial }: Readonly<{ initial: readonly SessionGoalConditionDraft[] }>) {
+  const [drafts, setDrafts] = React.useState(initial);
+  return <SessionGoalConditionsEditor drafts={drafts} onChange={setDrafts} scripts={[script('bench'), script('size')]} reviews={REVIEWS} pickSavedNumber={noop}
+    renderReading={({ conditionId, source }) => <SessionGoalScriptReadingLine state={READINGS[conditionId] ?? { kind: 'unread', again: false }}
+      disabled={false} onRead={noop} onOpenScripts={source.kind === 'project_script' ? noop : undefined} />} />;
 }
 
 export function GoalStatesSpecimen() {
@@ -118,7 +136,9 @@ export function GoalStatesSpecimen() {
           <GoalCard state={state} />
         </View>
       ))}
-      <View testID="specimen-goal-state-numbers" style={styles.card}><NumbersCard /></View>
+      <View testID="specimen-goal-state-numbers" style={styles.card}><NumbersCard initial={NUMBERS} /></View>
+      <View testID="specimen-goal-state-saved-numbers" style={styles.card}><NumbersCard initial={SAVED_NUMBERS} /></View>
+      <View testID="specimen-goal-state-reviewed" style={styles.card}><NumbersCard initial={REVIEWED} /></View>
       {CARDS.map(card => <View key={card.id} testID={`specimen-goal-card-${card.id}`} style={styles.transcript}><ConversationCard card={card} /></View>)}
       {[goal(), goal({ status: 'paused' }), goal({ title: 'Keep going until every checkout test passes on Safari, Chrome and Firefox, with the page loading in under two seconds on a slow phone and no payment lost' })].map((item, index) => (
         <View key={index} testID={`specimen-goal-empty-${index}`} style={styles.conversation}>

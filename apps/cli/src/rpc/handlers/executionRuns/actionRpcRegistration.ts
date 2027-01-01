@@ -3,6 +3,7 @@ import { isSignedSideQuestionSessionRpc } from '@happier-dev/protocol/rpc/socket
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { isRecord, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionStartFolderMissingDetailsSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import type { RpcActionExecutor } from '../_actionDispatchAdapter';
 import { EXECUTION_RUN_RPC_SCOPES } from '../actionSpecRpcRegistration';
 import { registerActionSpecRpcHandlers } from '../registerActionSpecRpcHandlers';
@@ -41,7 +42,9 @@ export function registerExecutionRunActionRpcHandlers(rpc: RpcHandlerRegistrar, 
           ? { runtimeAccountId: params.runtimeAccountId } : {}),
         sessionListAccess: defaultSessionId && params.runtimeAccountId ? 'current_session' : 'unavailable',
       });
+      // Keep the compatibility code for malformed requests. A missing folder is an admitted start refusal.
       return !result.ok && result.errorCode === 'invalid_parameters'
+        && !SessionStartFolderMissingDetailsSchema.safeParse(result.details).success
         ? { ...result, ...invalidExecutionRunRpcParams() } : result;
     },
   };

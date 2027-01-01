@@ -2,8 +2,8 @@ import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } 
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
-import type { z } from 'zod/v4';
-import { designBlockParameterKey } from '../artifacts/designBlocks.js';
+import type { z } from 'zod';
+import { designBlockParameterKey, designPlacementResetAssetIds } from '../artifacts/designBlocks.js';
 import { projectDesignFrameHandoff } from '../artifacts/designExport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
 
@@ -11,11 +11,11 @@ import {
     createDesignPackageAssetV1, includeDesignWorkAssetIds, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
 } from '../artifacts/designPackageV1.js';
 import {
-    collectDesignFrameAssetIds, computeRepoFrameRevision, createDesignRepoFrameEntries, decodeDesignRepoFrame, decodeDesignRepoManifest, decodeDesignRepoWork,
+    computeRepoFrameRevision, createDesignRepoFrameEntries, decodeDesignRepoFrame, decodeDesignRepoManifest, decodeDesignRepoWork,
     encodeDesignRepoFrame, encodeDesignRepoManifest, type DesignRepoManifest,
 } from '../artifacts/designRepoFormat.js';
 import {
-    collectDesignSceneAssetIds, designLayerEditRemovesToken, designLayerEditUsesMode, DesignWorkV1Schema,
+    collectDesignFrameAssetIds, collectDesignSceneAssetIds, designLayerEditRemovesToken, designLayerEditUsesMode, DesignWorkV1Schema,
     setDesignWorkPages, type DesignFrameV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes } from '../render/resolveDesignRenderScene.js';
@@ -58,6 +58,10 @@ export async function admitDesignRepoCheckout(context: Pick<PluginInvocationCont
 
 function conflict(file: string): never {
     return fail('version_mismatch', 'The Design files changed. Open the latest version to continue.', { file });
+}
+
+function unobserved(file: string): never {
+    return fail('design_invalid_edit', 'Read the repository Work to get its save basis.', { file });
 }
 
 function missing(file: string): never {
@@ -144,7 +148,10 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
             return missing(file);
         }
         const hash = computeSha256HexDigest(value);
-        if (verifyScene && (requireSceneBasis || observedHash !== undefined) && observedHash !== hash) conflict(file);
+        if (verifyScene && (requireSceneBasis || observedHash !== undefined) && observedHash !== hash) {
+            if (observedHash === undefined) unobserved(file);
+            conflict(file);
+        }
         files.set(file, value);
         hashes.set(file, hash);
     };
@@ -164,6 +171,9 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
     let mediaAssets = assets;
     if (includeAssets === 'scene') {
         const demanded = collectDesignSceneAssetIds(work, manifest.fontFaces);
+        for (const { layerTree } of Object.values(work.frames)) {
+            for (const id of designPlacementResetAssetIds(layerTree)) demanded.add(id);
+        }
         mediaAssets = assets.filter(([id]) => demanded.has(id));
         // Manifest hints let the first batch prefetch media. The decoded scene determines what must exist.
         const prefetched = new Map(assetPaths.map((file, index) => [file, bytes[framePaths.length + index]] as const));
@@ -334,11 +344,14 @@ async function stageFile(checkout: DesignRepoCheckout, write: RepoWrite, folder:
     }
 }
 
-export async function copyDesignWorkToRepo(checkout: DesignRepoCheckout, input: CopyInput) {
-    const { ref, title, work, media } = input;
+export async function copyDesignWorkToRepo(checkout: DesignRepoCheckout, input: CopyInput & Readonly<{
+    sourceSystem?: { ref: DesignRepoManifest['designSystemRef']; files: DesignRepoSaveBasis['systemFiles'] };
+}>) {
+    const { ref, title, work, media, sourceSystem } = input;
     const write = writer(checkout);
-    const [existing, designMd, tokensCss] = await checkout.readFiles([ref.path, 'DESIGN.md', 'tokens.css']);
-    if (existing !== undefined) conflict(DESIGN_REPO_MANIFEST);
+    const discoveryPaths = sourceSystem ? [] : ['DESIGN.md', 'tokens.css'];
+    const [existing, designMd, tokensCss] = await checkout.readFiles([ref.path, ...discoveryPaths]);
+    if (existing !== undefined) fail('design_repo_folder_taken', 'This folder already has a design. Choose another name.');
     const folder = folderPath(ref);
     const frames = createDesignRepoFrameEntries(work.frames);
     const { assets, fontFaces, pending } = planAssets(work, media);
@@ -369,19 +382,18 @@ export async function copyDesignWorkToRepo(checkout: DesignRepoCheckout, input: 
     await Promise.all(stagingTasks);
     const designMdHash = designMd === undefined ? null : computeSha256HexDigest(designMd);
     const tokensCssHash = tokensCss === undefined ? null : computeSha256HexDigest(tokensCss);
-    const designSystemRef = designMdHash === null ? undefined : {
+    const designSystemRef = sourceSystem ? sourceSystem.ref : designMdHash === null ? undefined : {
         kind: 'repo' as const, designMdPath: 'DESIGN.md', ...(tokensCssHash === null ? {} : { tokensCssPath: 'tokens.css' }),
+    };
+    const systemFiles = sourceSystem ? sourceSystem.files : designMdHash === null ? undefined : {
+        'DESIGN.md': designMdHash, ...(tokensCssHash === null ? {} : { 'tokens.css': tokensCssHash }),
     };
     const manifest = { ...manifestFields(work), title, frames, assets, fontFaces, ...(designSystemRef ? { designSystemRef } : {}) };
     const operands = {
         ...Object.fromEntries(Object.entries(files).map(([file, hash]) => [folder + file, hash])),
-        'DESIGN.md': designMdHash,
-        'tokens.css': tokensCssHash,
+        ...(sourceSystem ? systemFiles : { 'DESIGN.md': designMdHash, 'tokens.css': tokensCssHash }),
     };
     const manifestHash = await write(ref.path, encodeDesignRepoManifest(manifest), null, operands);
-    const systemFiles = designMdHash === null ? undefined : {
-        'DESIGN.md': designMdHash, ...(tokensCssHash === null ? {} : { 'tokens.css': tokensCssHash }),
-    };
     return { repoSaveBasis: { manifestHash, files, ...(systemFiles ? { systemFiles } : {}) }, frameRevisions,
         workspaceFileWrite: { workspaceId: ref.workspaceId, path: ref.path, hash: manifestHash } };
 }
@@ -522,7 +534,7 @@ export async function updateDesignRepoPages(checkout: DesignRepoCheckout, input:
 }
 
 export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {
-    return writeDesignRepoWork(checkout, { ...input, observeSceneAssets: true });
+    return writeDesignRepoWork(checkout, { ...input, observeSceneAssets: true, confirmDisplacedMarkup: true });
 }
 
 function removedWorkTokenNames(previous: readonly DesignTokenModeV1[], next: readonly DesignTokenModeV1[]) {
@@ -535,7 +547,7 @@ function removedWorkTokenNames(previous: readonly DesignTokenModeV1[], next: rea
 }
 
 async function writeDesignRepoWork(checkout: DesignRepoCheckout,
-    input: SaveInput & { observeSceneAssets?: true },
+    input: SaveInput & { observeSceneAssets?: true; confirmDisplacedMarkup?: true },
     observed?: ObservedManifest, source?: Awaited<ReturnType<typeof openDesignRepoManifest>>): Promise<DesignRepoSaveResult> {
     const { ref, repoSaveBasis, before, work, media } = input;
     const write = writer(checkout);
@@ -562,8 +574,7 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
             pathsToGuard[file] = hash;
         }
     }
-    const guard = (file: string, selectedBytes?: Uint8Array) => {
-        const hash = files[file] ?? (selectedBytes && computeSha256HexDigest(selectedBytes));
+    const guard = (file: string, hash = files[file]) => {
         if (hash === undefined) return conflict(file);
         files[file] = hash;
         pathsToGuard[folder + file] = hash;
@@ -607,7 +618,10 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
     }
     const guardExistingAsset = (assetId: string, selectedBytes?: Uint8Array) => {
         const file = previous.assets[assetId]?.file;
-        if (file) guard(file, selectedBytes);
+        if (!file) return;
+        const hash = files[file] ?? (selectedBytes && computeSha256HexDigest(selectedBytes));
+        if (hash === undefined) unobserved(file);
+        guard(file, hash);
     };
     for (const assetId of Object.keys(previous.assets)) {
         if (!Object.hasOwn(assets, assetId)) guardExistingAsset(assetId);
@@ -632,16 +646,40 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
         // A prefetch hint can lag an external HTML edit. Preserve it until this save changes the bindings.
         let assetIds = entry?.assetIds;
         if (!entry || changedAssets?.size) {
-            const boundAssets = collectDesignFrameAssetIds(next);
+            const boundAssets = collectDesignFrameAssetIds(next).sort();
             assetIds = boundAssets.length ? boundAssets : undefined;
         }
         return { next, old, entry, html, css, meta, assetIds };
     });
-    for (const entry of Object.values(previous.frames)) {
-        if (!Object.hasOwn(work.frames, entry.id)) for (const file of frameFiles(entry)) guard(file);
+    const removed = Object.values(previous.frames).filter(entry => !Object.hasOwn(work.frames, entry.id));
+    for (const entry of removed) for (const file of frameFiles(entry)) guard(file);
+    const displaced = input.confirmDisplacedMarkup ? removed : [];
+    const raw = operands?.files ?? await readOperands(checkout, ref, [
+        ...change.flatMap(({ entry, html, css }) => entry && (html || css) ? frameFiles(entry) : []),
+        ...displaced.flatMap(frameFiles),
+    ]);
+    const decodeGuardedFrame = (entry: FrameEntry, preserveAuthoredText?: boolean) => {
+        const guardedBytes = (file: string) => {
+            const bytes = raw.get(file);
+            const hash = operands?.hashes.get(file) ?? (bytes && computeSha256HexDigest(bytes));
+            if (!bytes || pathsToGuard[folder + file] !== hash) conflict(file);
+            return bytes;
+        };
+        return decodeDesignRepoFrame(entry, guardedBytes(entry.file),
+            entry.stylesheetFile ? guardedBytes(entry.stylesheetFile) : undefined, preserveAuthoredText);
+    };
+    const requireMarkupConfirmation = (diagnostics: ReturnType<typeof decodeDesignRepoFrame>['diagnostics'], affectedFiles: readonly string[]) => {
+        const confirmation = input.confirmUnsupportedMarkup;
+        if (confirmation === true) return;
+        const unconfirmed = diagnostics.filter(({ file }) =>
+            affectedFiles.includes(file) && !(Array.isArray(confirmation) && confirmation.includes(file)));
+        if (unconfirmed.length) {
+            fail('design_repo_markup_confirmation_required', 'Confirm the stripped preview before editing this Design frame.', { diagnostics: unconfirmed });
+        }
+    };
+    for (const entry of displaced) {
+        requireMarkupConfirmation(decodeGuardedFrame(entry).diagnostics, frameFiles(entry));
     }
-    const raw = operands?.files ?? await readOperands(checkout, ref,
-        change.flatMap(({ entry, html, css }) => entry && (html || css) ? frameFiles(entry) : []));
     const frames: DesignRepoManifest['frames'] = {};
     const frameRevisions: Record<string, number> = {};
     const writes: Array<{ frame: FrameEntry; field: 'file' | 'stylesheetFile'; bytes: Uint8Array; replace: boolean }> = [];
@@ -658,14 +696,13 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
         frames[next.frameId] = frame;
         frameRevisions[next.frameId] = old?.frameRevision ?? next.frameRevision;
         if (entry && !html && !css) continue;
-        if (entry) {
-            for (const file of frameFiles(entry)) {
-                const bytes = raw.get(file);
-                const hash = operands?.hashes.get(file) ?? (bytes && computeSha256HexDigest(bytes));
-                if (!bytes || pathsToGuard[folder + file] !== hash) conflict(file);
-            }
+        const decoded = entry ? decodeGuardedFrame(entry, html) : undefined;
+        if (entry && decoded) {
+            requireMarkupConfirmation(decoded.diagnostics, [
+                ...(html ? [entry.file] : []),
+                ...(css && entry.stylesheetFile ? [entry.stylesheetFile] : []),
+            ]);
         }
-        const decoded = entry && oldHtml ? decodeDesignRepoFrame(entry, oldHtml, oldCss, html) : undefined;
         const encoded = encodeDesignRepoFrame(next, decoded?.eol ?? { html: eol, css: eol }, decoded?.layout);
         if (html && !sameBytes(oldHtml, encoded.html)) {
             writes.push({ frame, field: 'file', bytes: encoded.html, replace: entry !== undefined });
@@ -676,13 +713,6 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
                 frame.stylesheetFile ??= immutablePath('frames/frame.css');
                 writes.push({ frame, field: 'stylesheetFile', bytes: encoded.css, replace: entry?.stylesheetFile !== undefined });
             }
-        }
-        const confirmation = input.confirmUnsupportedMarkup;
-        const diagnostics = decoded?.diagnostics.filter(diagnostic => (html && diagnostic.file === entry?.file
-            || css && diagnostic.file === entry?.stylesheetFile)
-            && confirmation !== true && !(Array.isArray(confirmation) && confirmation.includes(diagnostic.file)));
-        if (diagnostics?.length) {
-            return fail('design_repo_markup_confirmation_required', 'Confirm the stripped preview before editing this Design frame.', { diagnostics });
         }
         frameRevisions[next.frameId] = computeRepoFrameRevision(html ? encoded.html : oldHtml!, css ? encoded.css : oldCss);
     }

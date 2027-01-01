@@ -5,7 +5,6 @@ import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
@@ -29,10 +28,6 @@ import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, s
 import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import {
-    PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
-    PrivateBrokerDataViewRunV1Schema,
-} from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { GSC_OAUTH_SCOPE, SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import { BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { BrokerScheduledJobV1Schema, type BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -51,10 +46,11 @@ import { SOCIAL_ACTIONS } from '@happier-dev/plugins-social/action-ids';
 import { scheduledPosts, SOCIAL_BROKER_PUBLISH_ACTION_ID } from '@happier-dev/plugins-social/scheduled-posts';
 import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudScheduledSocialPostRoutes';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { provisionHomeGscConsent } from '@/app/growth/homeGscConsent.testkit';
 import { seoHistoryRowId } from '../../../../../packages/plugins/seo/src/crawlRepository';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { reconcileAutomationDefinition } from '@/app/automations/automationCrudService';
-import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
@@ -69,21 +65,19 @@ import { readConfiguredGrowthWorkerRecipientPublic } from '@/app/growth/growthWo
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { db } from '@/storage/db';
-import { openHostedDataViewRunProjection } from '@/app/dataViews/hostedDataViewRunProjection';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { runAutomationNow } from '@/app/automations/automationCrudService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
-import { claimNextCloudAutomationRun, settleCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
+import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, settleCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
 import { reconcileStoppedCloudSeoCrawlPages, recordCloudSeoCrawlPageProgress,
     reserveCloudGrowthOccurrenceUsage } from '@/app/automations/automationCloudGrowthUsage';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
-import { decryptString, encryptString } from '@/modules/encrypt';
+import { decryptString } from '@/modules/encrypt';
 
 import * as execution from './growthWorker';
 
@@ -897,7 +891,7 @@ describe('Growth worker SQLite execution', () => {
             const requestArtifact = (headers = ownerHeaders) => app.inject({ method: 'GET', url: artifactUrl, headers });
             const first = await requestArtifact();
             expect(first.statusCode, first.body).toBe(200);
-            const { body, bodyVersion, dataEncryptionKey } = first.json();
+            const { body, headerVersion, bodyVersion, dataEncryptionKey } = first.json();
             const artifactKey = rotated ? await openEncryptedDataKeyEnvelopeV1({
                 envelope: decodeBase64(dataEncryptionKey), recipient: rotated.currentRecipient, purpose: 'artifact', kem: await loadXWingDraft11(),
             }) : null;
@@ -962,7 +956,7 @@ describe('Growth worker SQLite execution', () => {
             expect((await requestArtifact(otherHeaders)).statusCode).toBe(404);
             const edit = 'Reviewed takeaways for the next draft.';
             const edited = await app.inject({ method: 'POST', url: artifactUrl, headers: ownerHeaders,
-                payload: { expectedBodyVersion: bodyVersion, body: artifactKey
+                payload: { expectedHeaderVersion: headerVersion, expectedBodyVersion: bodyVersion, body: artifactKey
                     ? encodeBase64(await sealSessionDataKeyBundleV0({ body: edit }, artifactKey))
                     : encodePlainArtifactStoredContent({ body: edit }) },
             });
@@ -1282,8 +1276,13 @@ describe('Growth worker SQLite execution', () => {
         expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 3, settled: 0 });
     });
 
-    it.each(['current', 'cancelled', 'replaced'] as const)('settles only the current Cloud GSC attempt (%s)', async scenario => {
-        if (scenario !== 'current') {
+    it.each(['current', 'cancelled', 'replaced', 'refusal before commit reply', 'refusal after notice commit',
+      'shutdown after commit'] as const)(
+      'settles only the current Cloud GSC attempt (%s)', async scenario => {
+        const staleAttempt = scenario === 'cancelled' || scenario === 'replaced';
+        const refusesRenewal = scenario === 'refusal before commit reply' || scenario === 'refusal after notice commit';
+        const holdCommitReply = refusesRenewal || scenario === 'shutdown after commit';
+        if (staleAttempt) {
             await worker.stop();
             worker = execution.startGrowthWorker({ env: { ...env, HAPPIER_GROWTH_WORKER_CONCURRENCY: '1' } });
         }
@@ -1330,7 +1329,7 @@ describe('Growth worker SQLite execution', () => {
                 dimensions: string[]; startDate: string; endDate: string;
             };
             if (body.dimensions[0] === 'date' && body.startDate === date(-55)) {
-                if (scenario !== 'current') {
+                if (staleAttempt) {
                     reachedProvider.resolve();
                     await releaseProvider.promise;
                 }
@@ -1359,6 +1358,42 @@ describe('Growth worker SQLite execution', () => {
                     scheduledAt: due, nextRunAt: due } },
             } });
         const admitted = await create('Requester GSC', ownedSecret);
+        const committed = deferred<void>();
+        const releaseCommitReply = deferred<void>();
+        const heartbeatReply = deferred<number>();
+        const notices = () => db.artifact.findMany({ where: { accountId: { in: [requester.id, otherAccount.id] } },
+            select: { accountId: true, kind: true } }).then(rows => rows.filter(row =>
+                decodeArtifactKindV1(row.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1).map(row => row.accountId));
+        if (holdCommitReply) {
+            // Hold the real SQLite reply while the worker renews through the ordinary database client.
+            const transaction = db.$transaction;
+            let growthCommitted = false;
+            db.$transaction = (async (input: Parameters<typeof transaction>[0], options?: Parameters<typeof transaction>[1]) => {
+                const result = await transaction(input, options);
+                const reply = typeof result === 'object' && result !== null && 'result' in result ? result.result : undefined;
+                const holdReply = scenario === 'refusal after notice commit'
+                    ? growthCommitted && typeof reply === 'string' && reply !== 'growth_committed'
+                    : reply === 'growth_committed';
+                if (reply === 'growth_committed') growthCommitted = true;
+                if (holdReply) {
+                    committed.resolve();
+                    await releaseCommitReply.promise;
+                }
+                return result;
+            }) as typeof transaction;
+            onTestFinished(() => { db.$transaction = transaction; });
+        }
+        if (refusesRenewal) {
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            const updateMany = db.automationRun.updateMany.bind(db.automationRun);
+            vi.spyOn(db.automationRun, 'updateMany').mockImplementation(input => {
+                const operation = updateMany(input);
+                if (Object.keys(input.data).length === 1 && input.data.leaseExpiresAt instanceof Date) {
+                    void operation.then(result => { heartbeatReply.resolve(result.count); }, heartbeatReply.reject);
+                }
+                return operation;
+            });
+        }
         expect(requester.id).not.toBe(otherAccount.id);
         expect(await db.machine.count({ where: { accountId: requester.id } })).toBe(0);
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
@@ -1366,7 +1401,7 @@ describe('Growth worker SQLite execution', () => {
             select: { id: true, cloudGrowthTarget: true, assignments: { select: { machineId: true } } } });
         expect(run.assignments).toEqual([]);
         expect(run.cloudGrowthTarget).toMatchObject({ secret: ownedSecret });
-        if (scenario !== 'current') {
+        if (staleAttempt) {
             try {
                 await reachedProvider.promise;
                 if (scenario === 'cancelled') {
@@ -1401,6 +1436,28 @@ describe('Growth worker SQLite execution', () => {
             }
             return;
         }
+        if (holdCommitReply) {
+            let shutdown: Promise<void> | undefined;
+            try {
+                await committed.promise;
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({ state: 'succeeded' });
+                expect(await notices()).toEqual(scenario === 'refusal after notice commit' ? [requester.id] : []);
+                if (refusesRenewal) {
+                    await vi.advanceTimersByTimeAsync(CLOUD_AUTOMATION_LEASE_MS / 2);
+                    expect(await heartbeatReply.promise).toBe(0);
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                } else {
+                    shutdown = worker.stop();
+                }
+            } finally {
+                releaseCommitReply.resolve();
+            }
+            if (shutdown) {
+                await shutdown;
+                expect(await notices()).toEqual([]);
+                return;
+            }
+        }
         await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
         expect((await store.readSiteRow(siteId, 'site', 'gsc-sync-state:sc-domain:example.com'))?.value)
@@ -1414,11 +1471,9 @@ describe('Growth worker SQLite execution', () => {
             value: { syncedAt: expect.any(Number) },
         }]);
         expect(await db.accountChange.count({ where: { accountId: requester.id, kind: 'pluginDomain' } })).toBe(1);
-        const notices = () => db.artifact.findMany({ where: { accountId: { in: [requester.id, otherAccount.id] } },
-            select: { accountId: true, kind: true } }).then(rows => rows.filter(row =>
-                decodeArtifactKindV1(row.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1).map(row => row.accountId));
         await vi.waitFor(async () => expect(await notices()).toEqual([requester.id]));
         expect(fetch).toHaveBeenCalledTimes(6);
+        if (holdCommitReply) return;
         const refused = await create('Foreign GSC', foreignSecret);
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
         await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: refused.id },
@@ -1431,27 +1486,13 @@ describe('Growth worker SQLite execution', () => {
         await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: legacyRun.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'reauth_required' }), { timeout: 3_000 });
         expect(fetch).toHaveBeenCalledTimes(6);
-        const ref = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'gsc-one' };
-        const created = await mutateQualifiedConnectedServiceCredential({ accountId: requester.id, ref,
-            expectedCredentialRevision: null, authenticationModeId: 'oauth',
-            content: { t: 'plain', v: { v: 1, values: { oauthClientId: 'gsc-client', refreshToken: 'old-refresh',
-                accessToken: 'expired-token', expiresAtMs: '1' } } },
-            metadata: { scopes: ['https://www.googleapis.com/auth/webmasters.readonly'],
-                providerIdentity: { accountId: ref.accountId } },
-        });
-        expect(created.status).toBe('written');
-        const qualifiedId = randomUUID();
-        await db.savedSecretResource.create({ data: { id: qualifiedId, ownerAccountId: requester.id,
-            displayName: 'Search Console OAuth', kind: 'token', encryptionMode: 'plain', revision: 1,
-            storedContent: encodeSensitiveContentForAtRestStorage({
-                contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', qualifiedId, 'v1'],
-                content: { t: 'plain', v: { v: 3, name: 'Search Console OAuth', kind: 'token',
-                    source: { kind: 'qualified-connected-account', ref },
-                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }] } },
-                contentSchema: SavedSecretResourceStoredContentV1Schema,
-            }),
+        const { ref, secret: homeConsent } = await provisionHomeGscConsent(requester.id);
+        const oauthRun = await create('Qualified GSC OAuth', homeConsent);
+        await worker.stop();
+        worker = execution.startGrowthWorker({ env: {
+            ...env, HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://private-broker.example.test',
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: 'broker-test-submit-token',
         } });
-        const oauthRun = await create('Qualified GSC OAuth', { resourceId: qualifiedId, revision: 1 });
         const tokenRequestsBeforeOauth = fetch.mock.calls.filter(([request]) =>
             String(request).includes('oauth2.googleapis.com/token')).length;
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
@@ -1944,10 +1985,13 @@ describe('Growth worker SQLite execution', () => {
 
     it.each([
         'due', 'due_saved_history_recovery', 'due_staged', 'due_history_write_failure', 'due_history_recovery',
-        'manual', 'manual_partial', 'manual_partial_stop', 'manual_edited_history_write_failure', 'manual_edited_history_recovery',
+        'manual', 'manual_partial', 'manual_partial_stop', 'manual_partial_history_write_failure', 'manual_partial_history_recovery',
+        'manual_partial_stop_after_receipt', 'manual_edited_history_write_failure', 'manual_edited_history_recovery',
     ] as const)('publishes a %s Cloud Social post from one sealed row with zero Machine assignments', async mode => {
         const scheduled = mode.startsWith('due');
-        const partial = mode === 'manual_partial' || mode === 'manual_partial_stop';
+        const partial = mode.startsWith('manual_partial');
+        const stopWithReceipt = mode === 'manual_partial_stop_after_receipt';
+        const recoverContinuation = mode === 'manual_partial_history_recovery' || stopWithReceipt;
         const manualEdited = mode === 'manual_edited_history_write_failure' || mode === 'manual_edited_history_recovery';
         const recoverReceipt = mode === 'due_history_recovery' || mode === 'manual_edited_history_recovery';
         const owner = await account('pro');
@@ -2064,7 +2108,13 @@ describe('Growth worker SQLite execution', () => {
         }, { timeout: 3_000 });
         if (partial) {
             await worker.stop();
-            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'partial' });
+            const firstPublication = (await store.readScheduledSocialPost(scheduledPostId))?.value.outcome;
+            expect(firstPublication).toMatchObject({ status: 'partial', publishedAt: expect.any(Number) });
+            const publishedAt = (firstPublication as { publishedAt: number }).publishedAt;
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(publishedAt + 5_000);
+            failSocialHistoryWrite = recoverContinuation || mode === 'manual_partial_history_write_failure';
+            failSocialRepair = recoverContinuation;
             expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { enabled: true } }))
                 .toEqual({ enabled: true });
             worker = execution.startGrowthWorker({ env });
@@ -2073,6 +2123,8 @@ describe('Growth worker SQLite execution', () => {
             expect(continued).toMatchObject({ state: 'queued' });
             if (mode === 'manual_partial_stop') {
                 const signal = await continuation.promise;
+                expect.soft((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
+                    .toMatchObject({ code: 'publish_in_progress', publishedAt, posts: [{ id: 'tweet-1' }] });
                 await withAuthenticatedTestApp(automationRoutes, async app => {
                     const stop = await app.inject({ method: 'POST', url: `/v3/automations/runs/${continued!.id}/cancel`,
                         headers: { 'x-test-user-id': owner.id } });
@@ -2084,8 +2136,27 @@ describe('Growth worker SQLite execution', () => {
                 expect(fetch).toHaveBeenCalledTimes(3);
                 return;
             }
+            if (recoverContinuation) {
+                await vi.waitFor(async () => expect(await db.automationRunEvent.findFirst({ where: {
+                    runId: continued!.id, type: 'social_publication_receipt',
+                } })).not.toBeNull(), { timeout: 3_000 });
+                await worker.stop();
+                if (stopWithReceipt) {
+                    failSocialHistoryWrite = false;
+                    expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
+                        .toMatchObject({ code: 'publish_in_progress', publishedAt, posts: [{ id: 'tweet-1' }] });
+                    await withAuthenticatedTestApp(automationRoutes, async app => {
+                        const stop = await app.inject({ method: 'POST', url: `/v3/automations/runs/${continued!.id}/cancel`,
+                            headers: { 'x-test-user-id': owner.id } });
+                        expect(stop.statusCode, stop.body).toBe(200);
+                    });
+                } else {
+                    await db.automationRun.update({ where: { id: continued!.id }, data: { leaseExpiresAt: new Date(0) } });
+                    expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+                }
+            }
             await vi.waitFor(async () => expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
-                .toMatchObject({ status: 'published', posts: [{ id: 'tweet-1' }, { id: 'tweet-3' }] }),
+                .toMatchObject({ status: 'published', publishedAt, posts: [{ id: 'tweet-1' }, { id: 'tweet-3' }] }),
             { timeout: 3_000 });
             expect(fetch).toHaveBeenCalledTimes(3);
             return;
@@ -2237,14 +2308,21 @@ describe('Growth worker SQLite execution', () => {
         { mode: 'stop-after-manual', behavior: 'does not charge a stopped due Run for a destination sent in an earlier Run' },
         { mode: 'due-after-manual-confirmed', behavior: 'charges the new send after a manual publication' },
         { mode: 'due-after-manual-refused', behavior: 'releases the new reservation when its only send is refused' },
+        { mode: 'due-after-partial-refused', behavior: 'releases the reservation after an earlier partial and a definite refusal', reverse: false },
+        { mode: 'due-after-partial-refused', behavior: 'releases the reservation when the earlier partial is first', reverse: true },
+        { mode: 'due-after-partial-confirmed', behavior: 'charges the new send after an earlier partial', reverse: false },
+        { mode: 'due-after-partial-confirmed', behavior: 'charges the new send when the earlier partial is first', reverse: true },
         { mode: 'due', behavior: 'repairs its first provider receipt' },
         { mode: 'manual', behavior: 'publishes only the chosen target early' },
         { mode: 'cancel-one', behavior: 'cancels only the selected destination' },
         { mode: 'cancel-last', behavior: 'cancels its last destination with no send' },
-    ] as const)('settles an entitled two-target Cloud Social occurrence once and $behavior', async ({ mode }) => {
+    ] as const)('settles an entitled two-target Cloud Social occurrence once and $behavior', async (scenario) => {
+        const { mode } = scenario;
+        const reverse = 'reverse' in scenario && scenario.reverse;
+        const earlierPartial = mode === 'due-after-partial-refused' || mode === 'due-after-partial-confirmed';
         const owner = await account('pro');
         const { store, siteId } = await cloudSite(owner.id);
-        const dueAfterManual = mode === 'due-after-manual-confirmed' || mode === 'due-after-manual-refused';
+        const dueAfterManual = earlierPartial || mode === 'due-after-manual-confirmed' || mode === 'due-after-manual-refused';
         const manualFirst = mode === 'manual' || mode === 'stop-after-manual' || dueAfterManual;
         const stopDuringSend = mode === 'stop' || mode === 'stop-after-receipt' || mode === 'stop-after-manual';
         const due = new Date(Date.now() + (mode === 'manual' ? 60_000 : -1_000));
@@ -2252,8 +2330,8 @@ describe('Growth worker SQLite execution', () => {
         const secondId = randomUUID();
         const rule = await db.automation.create({ data: {
             accountId: owner.id, name: 'Cloud Social cross-post', templateCiphertext: 'opaque-social-definition',
-            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: firstId,
-            cloudGrowthTarget: { additionalScheduledPostIds: [secondId] },
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: reverse ? secondId : firstId,
+            cloudGrowthTarget: { additionalScheduledPostIds: [reverse ? firstId : secondId] },
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once', scheduledAt: due, nextRunAt: due } },
         }, include: { triggers: true } });
         for (const [id, identity, text] of [[firstId, 'alice', 'Approved Alice'], [secondId, 'bob', 'Approved Bob']] as const) {
@@ -2271,7 +2349,8 @@ describe('Growth worker SQLite execution', () => {
             } });
             expect(await store.createScheduledSocialPost({ id, siteId, automationId: rule.id,
                 account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: identity },
-                parts: [{ text }], scheduledAt: due.getTime(), outcome: null,
+                parts: [{ text }, ...(earlierPartial && id === secondId ? [{ text: 'Remaining Bob' }] : [])],
+                scheduledAt: due.getTime(), outcome: null,
                 cloudCredential: { resourceId, revision: 1 },
             })).toMatchObject({ ok: true });
         }
@@ -2286,8 +2365,8 @@ describe('Growth worker SQLite execution', () => {
                     signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
                 });
             }
-            const ok = (mode !== 'due' || text === 'Approved Alice')
-                && (mode !== 'due-after-manual-refused' || text === 'Approved Bob');
+            const ok = text !== 'Remaining Bob' && (mode !== 'due' || text === 'Approved Alice')
+                && ((mode !== 'due-after-manual-refused' && mode !== 'due-after-partial-refused') || text === 'Approved Bob');
             return new Response(JSON.stringify(ok ? { data: { id: text === 'Approved Bob' ? 'bob-post' : 'alice-post' } } : { title: 'Bad Request' }),
                 { status: ok ? 201 : 400 });
         });
@@ -2307,10 +2386,12 @@ describe('Growth worker SQLite execution', () => {
                 const runId = result.json().run.id;
                 expect((await start(secondId)).json().run.id).toBe(runId);
                 expect((await start(firstId)).statusCode).toBe(409);
-                expect(await waitSeoRun(runId)).toMatchObject({ state: 'succeeded' });
+                expect(await waitSeoRun(runId)).toMatchObject(earlierPartial
+                    ? { state: 'outcome_uncertain', errorCode: 'social_partial' } : { state: 'succeeded' });
             });
             expect(provider.mock.calls.map(([, request]) => JSON.parse(String(request?.body))))
-                .toEqual([{ text: 'Approved Bob' }]);
+                .toEqual(earlierPartial ? [{ text: 'Approved Bob' }, { text: 'Remaining Bob', reply: { in_reply_to_tweet_id: 'bob-post' } }]
+                    : [{ text: 'Approved Bob' }]);
             expect((await store.readScheduledSocialPost(firstId))?.value.outcome).toBeNull();
             expect(await db.automation.findUniqueOrThrow({ where: { id: rule.id }, select: { enabled: true } }))
                 .toEqual({ enabled: true });
@@ -2318,13 +2399,13 @@ describe('Growth worker SQLite execution', () => {
         }
         if (dueAfterManual) {
             const previousPublication = (await store.readScheduledSocialPost(secondId))?.value.outcome;
-            expect(previousPublication).toMatchObject({ status: 'published', posts: [{ id: 'bob-post' }] });
+            expect(previousPublication).toMatchObject({ status: earlierPartial ? 'partial' : 'published', posts: [{ id: 'bob-post' }] });
             expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
 
             await runAutomationScheduleWorkerPass({ now: new Date() });
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId: rule.id, causeKind: 'trigger' } });
-            const confirmed = mode === 'due-after-manual-confirmed';
-            expect(await waitSeoRun(run.id)).toMatchObject(confirmed
+            const confirmed = mode === 'due-after-manual-confirmed' || mode === 'due-after-partial-confirmed';
+            expect(await waitSeoRun(run.id)).toMatchObject(confirmed && !earlierPartial
                 ? { state: 'succeeded' }
                 : { state: 'outcome_uncertain', errorCode: 'social_partial' });
             expect((await store.readScheduledSocialPost(firstId))?.value.outcome).toMatchObject(confirmed
@@ -2332,7 +2413,7 @@ describe('Growth worker SQLite execution', () => {
                 : { status: 'failed', code: 'provider_rejected' });
             expect((await store.readScheduledSocialPost(secondId))?.value.outcome).toEqual(previousPublication);
             expect(provider.mock.calls.map(([, request]) => JSON.parse(String(request?.body)).text))
-                .toEqual(['Approved Bob', 'Approved Alice']);
+                .toEqual(earlierPartial ? ['Approved Bob', 'Remaining Bob', 'Approved Alice'] : ['Approved Bob', 'Approved Alice']);
             expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: confirmed ? 2 : 1 });
             return;
         }
@@ -2542,19 +2623,14 @@ describe('Growth worker SQLite execution', () => {
         { encryptionMode: 'plain', teamScoped: false, grouped: true, start: 'due' },
     ] as const)('publishes admitted $encryptionMode Artifact media (Team scope $teamScoped, grouped $grouped, $start)', async ({ encryptionMode, teamScoped, grouped, start }) => {
         await worker.stop();
-        const workerKeys = tweetnacl.box.keyPair();
         const seed = tweetnacl.randomBytes(32);
         const xWingWorker = await createXWingDraft11Recipient(seed);
-        const workerEnv = encryptionMode === 'plain' ? {} : xWingWorker ? {
+        const workerEnv = encryptionMode === 'plain' ? {} : {
             HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY: encodeBase64(xWingWorker.publicKey),
             HAPPIER_GROWTH_WORKER_XWING_SEED: encodeBase64(seed),
-        } : {
-            HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY: encodeBase64(workerKeys.publicKey),
-            HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY: encodeBase64(workerKeys.secretKey),
         };
         if (encryptionMode === 'e2ee') {
-            if (xWingWorker) vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY', encodeBase64(xWingWorker.publicKey));
-            else vi.stubEnv('HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY', encodeBase64(workerKeys.publicKey));
+            vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY', encodeBase64(xWingWorker.publicKey));
         }
         const recipient = encryptionMode === 'e2ee' ? readConfiguredGrowthWorkerRecipientPublic()! : undefined;
         const owner = await db.account.create({ data: { plan: 'pro', encryptionMode,
@@ -2858,85 +2934,5 @@ describe('Growth worker SQLite execution', () => {
                 .toEqual({ state: 'failed', errorCode: 'scheduled_post_not_found' });
         }, { timeout: 3_000 });
         expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 0 });
-    });
-
-    it('runs a native analytics Data View offline and stores one encrypted projection on the Cloud Run', async () => {
-        const brokerOrigin = 'https://private-broker.invalid';
-        const brokerToken = randomUUID();
-        const analyticsEnv = { ...env,
-            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: brokerOrigin,
-            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: brokerToken,
-        };
-        await worker.stop();
-        harness.resetEnv(analyticsEnv);
-        worker = execution.startGrowthWorker({ env: analyticsEnv });
-        const owner = await account('pro');
-        const environmentId = await analyticsEnvironment(owner.id);
-        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id, kind: 'fixture',
-            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(), bodyVersion: 1 } });
-        const viewId = randomUUID();
-        const view = await db.dataView.create({ data: { id: viewId, accountId: owner.id, viewArtifactId: artifact.id,
-            sourceKind: 'analytics_view', sourceRef: { kind: 'analytics_view' }, revision: 1,
-            hostedSourceCiphertext: encryptString(['storage', 'dataViews', owner.id, viewId], JSON.stringify({
-                operation: 'trend', input: { serverId, environmentId,
-                    since: Date.now() - 10 * 60_000, until: Date.now() + 10_000, bucketMs: 60_000 },
-            })), rowLimit: 1000, outputBytesLimit: 65536,
-        } });
-        // The Growth worker reaches the provider through the private Broker HTTP boundary.
-        const submit = vi.fn(async (_url: URL, _init: RequestInit) =>
-            Response.json({ ok: true, result: { kind: 'analytics_view', rowCount: 0,
-                projection: { totalEvents: 7, uniqueActors: null, buckets: [] },
-            } }));
-        vi.stubGlobal('fetch', submit);
-        const due = new Date(Date.now() - 1_000);
-        const automation = await db.automation.create({ data: {
-            accountId: owner.id, name: 'Checkout conversion', templateCiphertext: 'opaque-view-definition',
-            templateVersion: 1, cloudJobKind: 'data_view_run', cloudDataViewId: view.id,
-            cloudDataViewRevision: view.revision,
-            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
-                scheduledAt: due, nextRunAt: due } },
-        } });
-
-        const viewRead = createDeferred<void>();
-        let viewReads = 0;
-        let deliveryReadsWhileViewPending = 0;
-        const stopObserving = observeSqliteRequests({ async before({ model, action, args, transactionId }) {
-            if (model === 'DataView' && action === 'findFirst' && transactionId === undefined && viewReads === 0) {
-                viewReads++;
-                await viewRead.promise;
-            }
-            if (viewReads === 1 && model === 'AutomationRun' && action === 'findFirst'
-                && typeof args === 'object' && args !== null && 'select' in args
-                && typeof args.select === 'object' && args.select !== null && 'dataViewResultCiphertext' in args.select) {
-                deliveryReadsWhileViewPending++;
-            }
-        } });
-        try {
-            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
-            await vi.waitFor(() => expect(deliveryReadsWhileViewPending).toBe(1));
-        } finally {
-            stopObserving();
-            viewRead.resolve();
-        }
-        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
-        await vi.waitFor(async () => {
-            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true, errorCode: true } }))
-                .toEqual({ state: 'succeeded', errorCode: null });
-        }, { timeout: 3_000 });
-        expect(submit).toHaveBeenCalledExactlyOnceWith(new URL(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, brokerOrigin),
-            expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ authorization: `Bearer ${brokerToken}` }) }));
-        expect(PrivateBrokerDataViewRunV1Schema.parse(JSON.parse(String(submit.mock.calls[0]?.[1].body)))).toMatchObject({
-            accountId: owner.id, dataViewId: view.id, dataViewRevision: view.revision,
-            analyticsAddress: { serverId, environmentId },
-        });
-        const settled = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: {
-            dataViewResultCiphertext: true, dataViewResultRowCount: true,
-        } });
-        expect(settled.dataViewResultRowCount).toBe(0);
-        expect(openHostedDataViewRunProjection({ accountId: owner.id, viewId: view.id },
-            new Uint8Array(settled.dataViewResultCiphertext!)))
-            .toEqual({ sourceKind: 'analytics_view', projection: { totalEvents: 7, uniqueActors: null, buckets: [] } });
-        expect(await usage(owner.id, 'hosted_ingress_events')).toMatchObject({ settled: 1 });
-        harness.resetEnv(env);
     });
 });

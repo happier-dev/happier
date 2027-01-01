@@ -317,6 +317,9 @@ pub fn run() {
                     use tauri::Manager;
                     app_handle.state::<home_certificate::HomeCertificates>().close_window(label);
                     app_handle.state::<home_certificate_socket::HomeCertificateSockets>().close_window(label);
+                    app_handle.state::<desktop_http::DesktopHttp>().close_window(label);
+                    app_handle.state::<browser::DesktopBrowserState>().close_window(label);
+                    app_handle.state::<hosted_artifact_desktop::DesktopHostedArtifactState>().close_window(label);
                 }
             }
             #[cfg(desktop)]

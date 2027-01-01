@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { randomUUID } from 'node:crypto';
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { SpawnSessionOptions } from './spawnSessionContract';
@@ -6,9 +7,9 @@ import { buildSessionCreationCorrespondence, type SessionCreationRecipeInputV1 }
 export { buildSessionCreationCorrespondence };
 
 /** A fresh Session owns a snapshot of its admitted Role and write ceiling. */
-export function projectSessionBirthRole(role: ResolvedRoleV1): Pick<SpawnSessionOptions, 'initialSessionRolesV1'> & { workspaceWrites?: 'deny' } {
+export function projectSessionBirthRole(role: ResolvedRoleV1): Pick<SpawnSessionOptions, 'initialSessionRolesV1'> & { workspaceWrites?: RoleWorkspaceWritesV1 } {
   return { initialSessionRolesV1: { roleId: role.roleId, overrides: {}, sessionRoles: { [role.roleId]: role }, notes: '' },
-    ...(role.workspaceWrites === 'deny' ? { workspaceWrites: 'deny' } : {}),
+    ...(role.workspaceWrites !== 'allow' ? { workspaceWrites: role.workspaceWrites } : {}),
   };
 }
 

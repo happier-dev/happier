@@ -103,6 +103,15 @@ export function deriveAccountSigningSeedV2(recoverySecret: Uint8Array): Uint8Arr
   return deriveKey(recoverySecret, ACCOUNT_SIGNING_KEY_USAGE_V2, ['v2']);
 }
 
+/**
+ * The seed of a computer's ML-DSA-65 key, from the whole 64-byte secret it stores. The key signs every statement of that
+ * computer; nothing else derives it, and it is never stored.
+ */
+export function deriveMachineInstallationMlDsa65Seed(installationSecretKey: Uint8Array): Uint8Array {
+  if (installationSecretKey.byteLength !== 64) throw new RangeError('Expected the 64-byte installation secret');
+  return deriveKey(installationSecretKey, 'Happier Computer Signing', ['ml-dsa-65', 'v1']);
+}
+
 function deriveContentRootChild(contentRoot: Uint8Array, label: string): Uint8Array {
   requireKeyBytes(contentRoot);
   return hmacSha512(contentRoot, encodeUtf8(label)).slice(0, 32);
@@ -243,9 +252,47 @@ export function deriveWorkflowQuestionDataKeyV1(runQuestionKey: Uint8Array, ques
   return hkdf(sha256, runQuestionKey, undefined, encodeUtf8(JSON.stringify(['happier:workflow_question:v1', questionId])), 32);
 }
 
-/** Signs what the person lets a limited API token do; see `embedSessionRecipientBindingV2`. */
+/** The ML-DSA-65 seed that signs what the person lets a limited API token do; see `embedSessionRecipientBindingV2`. */
 export function deriveApiTokenPermissionSigningSeedV1(contentRoot: Uint8Array): Uint8Array {
-  return deriveContentRootChild(contentRoot, 'happier:api-token-permission:v1');
+  return deriveContentRootChild(contentRoot, 'happier:api-token-permission:ml-dsa-65:v1');
+}
+
+/**
+ * The secret of a limited API token or an Embed. The person's own computer derives it again from the Account's content
+ * root, so it can check the token's keyed hashes. The secret of a full-access token is random.
+ */
+export function deriveLimitedApiTokenSecretV1(contentRoot: Uint8Array, token: Readonly<{
+  homeId: string; accountId: string; tokenId: string;
+}>): Uint8Array {
+  const root = deriveContentRootChild(contentRoot, 'happier:limited-api-token-secret:v1');
+  try {
+    return deriveKey(root, 'Happier limited API token secret', [token.homeId, token.accountId, token.tokenId]);
+  } finally {
+    root.fill(0);
+  }
+}
+
+/** The secret of a token made by a limited token or an Embed. Its maker and the person's computers can derive it. */
+export function deriveChildApiTokenSecretV1(makerSecret: Uint8Array, tokenId: string): Uint8Array {
+  requireKeyBytes(makerSecret);
+  return hkdf(sha256, makerSecret, undefined, encodeUtf8(`happier:child-api-token-secret:v1\0${tokenId}`), 32);
+}
+
+/** A token's keyed hash over what it says about a token it makes; see `apiTokenChildStatementV1`. */
+export function deriveApiTokenChildStatementKeyV1(tokenSecret: Uint8Array): Uint8Array {
+  requireKeyBytes(tokenSecret);
+  return hkdf(sha256, tokenSecret, undefined, encodeUtf8('happier:api-token-child-statement-key:v1'), 32);
+}
+
+/** A token's keyed hash over each of its calls; see `sealLimitedApiTokenRequestV1`. */
+export function deriveApiTokenCallProofKeyV1(tokenSecret: Uint8Array): Uint8Array {
+  requireKeyBytes(tokenSecret);
+  return hkdf(sha256, tokenSecret, undefined, encodeUtf8('happier:api-token-call-proof-key:v1'), 32);
+}
+
+export function deriveApiTokenBrokerSigningSeedV1(tokenSecret: Uint8Array): Uint8Array {
+  requireKeyBytes(tokenSecret);
+  return hkdf(sha256, tokenSecret, undefined, encodeUtf8('happier:api-token-broker-signing:ml-dsa-65:v1'), 32);
 }
 
 /**

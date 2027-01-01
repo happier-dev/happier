@@ -58,7 +58,7 @@ export const EmbedCredentialV1Schema = lazyZodSchema(() => z.strictObject({
   proof: z.optional(z.strictObject({
     secret: EmbedSessionKeyV1Schema,
     statement: ApiTokenChildStatementStringV1Schema,
-    permissionPublicKey: accountApiTokenCanonicalBytesSchema(32, 'base64url'),
+    permissionKeyHash: accountApiTokenCanonicalBytesSchema(32, 'base64url'),
   })),
 }));
 export type EmbedCredentialV1 = z.infer<typeof EmbedCredentialV1Schema>;

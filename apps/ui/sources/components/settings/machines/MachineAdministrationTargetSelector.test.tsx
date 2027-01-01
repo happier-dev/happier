@@ -270,7 +270,7 @@ describe('MachineAdministrationTargetSelector', () => {
     it('keeps the same-name distinguishing suffix in the selected chip and its machine choices', () => withPopoverWebGlobals(async () => {
         const { MachineAdministrationTargetSelector } = await import('./MachineAdministrationTargetSelector');
         const { selection } = createSelection();
-        const hostname = 'NLDW4-5-40-40';
+        const hostname = 'NODE4-5-40-40';
         const pickerRows = ['2cd4-machine', 'ae13-machine'].map((id) => ({
             ...selection.pickerRows[0]!,
             machine: { ...selection.pickerRows[0]!.machine, id, metadata: { displayName: hostname, host: hostname } },
@@ -297,7 +297,7 @@ describe('MachineAdministrationTargetSelector', () => {
         const { MachineAdministrationTargetSelector } = await import('./MachineAdministrationTargetSelector');
         const { registerMachineNameInventory } = await import('@/utils/sessions/machineDisplayNames');
         const { selection } = createSelection();
-        const hostname = 'NLDW4-5-40-40';
+        const hostname = 'NODE4-5-40-40';
         const rows = ['2cd4-machine', 'ae13-machine'].map((id) => ({
             ...selection.pickerRows[0]!,
             machine: { ...selection.pickerRows[0]!.machine, id, metadata: { displayName: hostname, host: hostname } },

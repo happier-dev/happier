@@ -137,7 +137,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
               renewal, { serverId: options.serverId, serverIdentityId: serverId }, keepStartContent,
               restricted && accountId !== custodian.accountId && snapshot.source !== 'none' ? snapshot.settings.sessionDefaultPermissionModeByTargetKey : undefined);
           }, readSessionKey,
-            restricted ? async workspace => {
+            async workspace => {
               const [{ readKeptWorkflowSavedSettingsV1 }, { createCliManagedSessionDefaultsContextLoader }, { rawSettings }] = await Promise.all([
                 import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1'),
                 import('@/session/creation/cliManagedSessionDefaultsContext'), settingsRead,
@@ -145,7 +145,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
               return readKeptWorkflowSavedSettingsV1(workspace && { ...workspace, serverId },
                 createCliManagedSessionDefaultsContextLoader({ credentials, serverId: options.serverId, serverIdentityId: serverId,
                   serverHttpBaseUrl: serverUrl, signal }), rawSettings);
-            } : undefined),
+            }),
           accountMode === 'e2ee' ? options.readRunKeyCensus?.(signal) : undefined,
           settingsRead,
           accountMode === 'e2ee' ? createCliAutomationEncryptionResolver({ credentials, serverHttpBaseUrl: serverUrl, signal })() : undefined,

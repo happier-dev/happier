@@ -1,3 +1,4 @@
+import { AutomationTriggerReferenceV1Schema } from '../automations/automationTriggerIdentity.js';
 import { NotificationsNotifyMeDataViewV1Schema } from '../account/notifications/notifyMeV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -7,10 +8,11 @@ import { AccountNoticePushDataV1Schema, PluginSessionPushDataV1Schema } from '..
 import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, PUSH_CONTENT_RECIPIENT_BINDING_KEYS_V1 } from './encryptedPushContentSchemaV1.js';
 
 const id = z.string().check(z.minLength(1));
+export const NumberCheckPushCrossingV1Schema = z.optional(z.int().check(z.minimum(0)));
 /** A check the Home runs is failing. The Home names itself, the Account and the check, and nothing the check holds. */
 export const HomeCheckPushDataV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), topic: z.literal('home_check'),
-  serverId: id, accountId: id, automationId: id, triggerId: id,
+  serverId: id, accountId: id, automationId: id, triggerId: id, crossing: NumberCheckPushCrossingV1Schema,
 }));
 
 /**
@@ -38,6 +40,7 @@ const MachineResourcePushRouteDataV1Schema = lazyZodSchema(() => {
 const NotifyMePushRouteDataV1Schema = lazyZodSchema(() => z.object({
   topic: z.literal('notify_me'), sessionId: z.optional(id), runId: z.optional(id),
   dataView: z.optional(NotificationsNotifyMeDataViewV1Schema),
+  numberCheck: z.optional(AutomationTriggerReferenceV1Schema), crossing: NumberCheckPushCrossingV1Schema,
   serverId: z.optional(id), serverUrl: z.optional(id), homeServerIdentityId: z.optional(id), accountId: z.optional(id),
 }));
 
@@ -45,10 +48,9 @@ const NotifyMePushRouteDataV1Schema = lazyZodSchema(() => z.object({
  * The push topics a tap routes from their exact data, and that data's schema.
  *
  * This is the one route table: the tap router parses with it, and the push
- * sender keeps every key these schemas name readable when it encrypts content
- * (`splitPushDataForEncryptionV1`), so a tap opens the right place without
- * decrypting anything. That holds when the device cannot open the content:
- * a status-only preview, a locked phone, or a sender that had no key.
+ * sender uses its readable keys when it encrypts content. A Check's period
+ * may be visible to the Home that runs it. When a computer seals a push,
+ * the period stays in the sealed content and the Check address stays readable.
  */
 const PUSH_TAP_ROUTE_SCHEMAS_V1 = {
   account_notice: AccountNoticePushDataV1Schema,
@@ -81,11 +83,14 @@ function schemaKeys(schema: unknown): string[] {
 const DELIVERY_ONLY_KEYS: ReadonlySet<string> = new Set([ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, ...PUSH_CONTENT_RECIPIENT_BINDING_KEYS_V1]);
 const routeKeysByTopic = new Map<PushTapRouteTopicV1, ReadonlySet<string>>();
 
-/** Keys a tap reads for this topic, derived from its schema; null when the topic is not routed from its data. */
+/** Readable tap keys for a topic that routes from its data. */
 export function readPushTapRouteKeysV1(topic: unknown): ReadonlySet<string> | null {
   if (!isRouteTopic(topic)) return null;
   let keys = routeKeysByTopic.get(topic);
-  if (!keys) routeKeysByTopic.set(topic, keys = new Set(schemaKeys(PUSH_TAP_ROUTE_SCHEMAS_V1[topic])));
+  if (!keys) {
+    keys = new Set(schemaKeys(PUSH_TAP_ROUTE_SCHEMAS_V1[topic]).filter(key => key !== 'crossing'));
+    routeKeysByTopic.set(topic, keys);
+  }
   return keys;
 }
 
@@ -101,7 +106,8 @@ export function readPushTapRouteV1(data: unknown): PushTapRouteV1 | 'malformed' 
   if (!isRouteTopic(topic)) return null;
   const routeKeys = readPushTapRouteKeysV1(topic);
   const routeData = Object.fromEntries(Object.entries(record)
-    .filter(([key]) => !DELIVERY_ONLY_KEYS.has(key) || routeKeys?.has(key)));
+    .filter(([key]) => (!DELIVERY_ONLY_KEYS.has(key) || routeKeys?.has(key))
+      && (key !== 'crossing' || !Object.hasOwn(record, ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1))));
   const parsed = PUSH_TAP_ROUTE_SCHEMAS_V1[topic].safeParse(routeData);
   return parsed.success ? { topic, data: parsed.data } as PushTapRouteV1 : 'malformed';
 }

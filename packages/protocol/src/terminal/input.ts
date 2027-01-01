@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -46,14 +47,14 @@ export const TerminalStreamInputRequestSchema = lazyZodSchema(() => z.strictObje
 }));
 export type TerminalStreamInputRequest = z.infer<typeof TerminalStreamInputRequestSchema>;
 
-export const TerminalStreamInputResponseSchema = lazyZodSchema(() => z.union([
+export const TerminalStreamInputResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true) }),
   z.strictObject({
     ok: z.literal(false),
     code: z.string().check(z.minLength(1), z.maxLength(200)),
     message: z.string().check(z.minLength(1), z.maxLength(2000)),
   }),
-]));
+])));
 export type TerminalStreamInputResponse = z.infer<typeof TerminalStreamInputResponseSchema>;
 
 /**

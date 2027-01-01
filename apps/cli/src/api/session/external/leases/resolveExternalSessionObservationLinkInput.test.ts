@@ -514,6 +514,35 @@ describe('resolveExternalSessionObservationLinkInput', () => {
         }
     });
 
+    it('projects the same observation when a different provider account takes the same connected slot', async () => {
+        installConnectedRuntime();
+        mocks.resolveLinkedIdentity.mockImplementation(async ({ source, remoteSessionId }) => ({
+            ok: true, value: { source, remoteSessionId, linkData: {} },
+        }));
+        mocks.describeResource.mockImplementation(({ remoteSessionId }) => ({
+            resourceKey: remoteSessionId,
+            linkKey: remoteSessionId,
+        }));
+        async function resolveForProvider(providerAccountId: string) {
+            const profile = {
+                connectedServicesV2: [{
+                    serviceId: 'openai-codex',
+                    profiles: [{ profileId: 'work', status: 'connected', providerAccountId }],
+                }],
+            };
+            return await resolveExternalSessionObservationLinkInput({
+                linked: connectedLinked,
+                sessionId: 'session-replacement',
+                accountProjection: profile,
+            });
+        }
+        const original = await resolveForProvider('provider-account-a');
+        const replacement = await resolveForProvider('provider-account-b');
+
+        expect(original).toMatchObject({ link: { sessionId: 'session-replacement' } });
+        expect(replacement).toEqual(original);
+    });
+
     it('rejects a declaration-owned connected profile when the current account projection is disconnected', async () => {
         installConnectedRuntime();
         mocks.resolveLinkedIdentity.mockResolvedValueOnce({

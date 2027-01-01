@@ -8,6 +8,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { useReturnedRunName } from '@/components/results/returnedRunName';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
+import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
@@ -15,12 +17,14 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { ResultPicture, type ResultPictureEntry, type ResultPictureSize } from './ResultPicture';
 import { describeResultChecks, ResultCheckLine } from './ResultChecks';
-import { presentReturnedResult, type ReturnedResultReference } from './returnedResult';
+import { presentReturnedResult, type ReturnedResultReference, type ReturnedReviewReference, type UnkeptStepFile } from './returnedResult';
 
 export type ReturnedResultsItem = Readonly<{
     key: string;
     testID: string;
-    reference: WorkerDeliverableReferenceV1;
+    reference: WorkerDeliverableReferenceV1 | ReturnedReviewReference;
+    /** Files a Workflow step returned: what is known of one without a kept entry. */
+    stepFile?: UnkeptStepFile;
     /** When it came back, and to which conversation where several can be meant: they tell results of one name apart. */
     cameBack?: Readonly<{ at: number; by?: ArtifactReturnedV1['by']; to?: Readonly<{ serverId: string; sessionId: string | null }> }>;
     /** Opens it where it lives. False or a failure: it could not be opened. Absent: this place can't open anything. */
@@ -29,6 +33,9 @@ export type ReturnedResultsItem = Readonly<{
 
 /** `sheet`: the results of one answer, on one sheet (a conversation). `cards`: things that came back by themselves (an Overview). */
 export type ReturnedResultsLayout = 'sheet' | 'cards';
+
+/** What a conversation shows of many results at first, as Came back does; "Show all" has the rest, never just one more. */
+const FOLDED_ROWS = 3;
 
 /**
  * What came back, small: each returned thing with its small picture, what it is and the press that opens it (lab
@@ -41,15 +48,19 @@ export const ReturnedResults = React.memo(function ReturnedResults(props: Readon
     serverId: string | null | undefined;
     layout?: ReturnedResultsLayout;
     /** The narrow pane beside a conversation takes the phone's smaller picture. */
-    pictures?: ResultPictureSize;
+    pictures?: ResultPictureSize | false;
     /** One quiet line under the sheet that is about these results together. */
     footer?: React.ReactNode;
     testID?: string;
 }>) {
     const layout = props.layout ?? 'sheet';
+    const [showsAll, setShowsAll] = React.useState(false);
+    const notifyLayoutMutation = useTranscriptRowLayoutMutation();
+    const testID = props.testID ?? 'returned-results';
     // What can be opened comes first; what was checked stands below it.
     const checks = props.items.flatMap(({ key, testID, reference }) => reference.kind === 'check_outcome' ? [{ key, testID, check: reference }] : []);
     const results = props.items.flatMap(({ reference, ...item }) => reference.kind === 'check_outcome' ? [] : [{ ...item, reference }]);
+    const folded = !showsAll && results.length > FOLDED_ROWS + 1;
     const row = (item: ReturnedItem, index: number) => {
         const shared = { item, serverId: props.serverId, layout, pictures: props.pictures, divided: layout === 'sheet' && index > 0 };
         return item.cameBack ? <DatedResultRow key={item.key} {...shared} cameBack={item.cameBack} /> : <ReturnedResultRow key={item.key} {...shared} />;
@@ -58,7 +69,13 @@ export const ReturnedResults = React.memo(function ReturnedResults(props: Readon
         return <View testID={props.testID} style={styles.cards}>{results.map((item, index) => <ResultSheet key={item.key}>{row(item, index)}</ResultSheet>)}</View>;
     }
     const sheet = <ResultSheet testID={props.testID} spaced>
-        {results.map(row)}
+        {(folded ? foldResults(results) : results).map(row)}
+        {folded ? <View style={[styles.all, styles.divided]}>
+            <TextLinkButton testID={`${testID}-all`} label={t('sessionCompanion.overview.showAll', { count: results.length })} size="body" onPress={() => {
+                notifyLayoutMutation({ reason: 'expand', sourceId: testID });
+                setShowsAll(true);
+            }} />
+        </View> : null}
         {checks.length ? <View style={[styles.checks, results.length ? styles.divided : null]}>
             {checks.map(({ key, testID, check }) => <ResultCheckLine key={key} testID={testID} check={check} />)}
         </View> : null}
@@ -66,8 +83,15 @@ export const ReturnedResults = React.memo(function ReturnedResults(props: Readon
     return props.footer ? <View style={styles.withFooter}>{sheet}{props.footer}</View> : sheet;
 });
 
-type ReturnedItem = ReturnedResultsItem & Readonly<{ reference: ReturnedResultReference }>;
-type ReturnedRowProps = Readonly<{ item: ReturnedItem; serverId: string | null | undefined; divided: boolean; layout: ReturnedResultsLayout; pictures?: ResultPictureSize }>;
+/** The first three in their order; one that could not be kept goes before the others, so the fold never hides it alone. */
+function foldResults(results: readonly ReturnedItem[]): readonly ReturnedItem[] {
+    const problems = results.filter(({ reference, stepFile }) => presentReturnedResult(reference, stepFile).problem !== null);
+    const shown = new Set([...new Set([...problems, ...results])].slice(0, FOLDED_ROWS));
+    return results.filter(item => shown.has(item));
+}
+
+type ReturnedItem = ReturnedResultsItem & Readonly<{ reference: ReturnedResultReference | ReturnedReviewReference }>;
+type ReturnedRowProps = Readonly<{ item: ReturnedItem; serverId: string | null | undefined; divided: boolean; layout: ReturnedResultsLayout; pictures?: ResultPictureSize | false }>;
 
 function DatedResultRow({ cameBack, ...row }: ReturnedRowProps & Readonly<{ cameBack: NonNullable<ReturnedResultsItem['cameBack']> }>) {
     const conversation = useConversationName(cameBack.to?.serverId ?? '', cameBack.to?.sessionId);
@@ -88,7 +112,7 @@ function useReturnedResultAudience(entry: ResultPictureEntry | null): string | n
 function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }: ReturnedRowProps & Readonly<{ origin?: string | null }>) {
     const [unavailable, setUnavailable] = React.useState(false);
     const { reference, onOpen } = item;
-    const { icon, title, fact, open, problem, kept } = presentReturnedResult(reference);
+    const { icon, title, fact, open, problem, kept } = presentReturnedResult(reference, item.stepFile);
     const press = onOpen && open ? async () => {
         setUnavailable(false);
         const opened = await Promise.resolve().then(onOpen).catch(() => false);
@@ -103,7 +127,7 @@ function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }
     const versionInLine = layout === 'cards' && version !== undefined && version > 1 ? t('artifacts.browser.history.version', { n: version }) : null;
     // What its maker checked says more than what kind of thing it is.
     const checked = unavailable || problem ? null : describeResultChecks('checks' in reference ? reference.checks : undefined);
-    return <ResultRow testID={item.testID} icon={icon} entry={entry} plain={!kept && reference.kind !== 'workspace_file'} pictures={pictures} title={title} divided={divided} problem={Boolean(problem)}
+    return <ResultRow testID={item.testID} icon={icon} entry={entry} plain={!kept && reference.kind !== 'workspace_file' && reference.kind !== 'review'} pictures={pictures} title={title} divided={divided} problem={Boolean(problem)}
         version={layout === 'sheet' ? version : undefined}
         checked={checked}
         fact={unavailable ? t('common.unavailable') : problem ?? joinHappierFacts(versionInLine, checked ? null : audience ?? fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;
@@ -124,10 +148,12 @@ export function ResultRow(props: Readonly<{
     icon: IconName;
     /** The kept entry and version its small picture shows. */
     entry?: ResultPictureEntry | null;
+    /** The Home gives this reader none of that entry. Said once its picture was asked for. */
+    onWithheld?: () => void;
     livePage?: React.ComponentProps<typeof ResultPicture>['livePage'];
     /** It has no sheet of its own (a link, a live page): its mark stands alone. */
     plain?: boolean;
-    pictures?: ResultPictureSize;
+    pictures?: ResultPictureSize | false;
     /** Its picture lies there as a print: a snapshot under the page it was taken of. */
     print?: boolean;
     title: string;
@@ -150,8 +176,8 @@ export function ResultRow(props: Readonly<{
     const version = props.version === undefined ? null : t('artifacts.browser.history.version', { n: props.version });
     const versionWords = version ? <Text testID={`${testID}:version`} variant="meta" style={[styles.fact, styles.version]}>{version}</Text> : null;
     const content = <>
-        <ResultPicture icon={problem ? 'warning-circle' : props.icon} entry={props.entry} livePage={props.livePage}
-            size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} print={props.print} problem={problem} />
+        {props.pictures === false ? null : <ResultPicture icon={problem ? 'warning-circle' : props.icon} entry={props.entry} onWithheld={props.onWithheld} livePage={props.livePage}
+            size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} print={props.print} problem={problem} />}
         <View style={styles.words}>
             <Text variant="label" emphasis="semiBold" style={styles.title}>{title}</Text>
             {checked ? <Text testID={`${testID}:checks`} variant="body" numberOfLines={1} style={styles.fact}>
@@ -193,6 +219,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s12,
         paddingHorizontal: theme.space.s14,
     },
+    all: { alignItems: 'flex-start', paddingVertical: theme.space.s10, paddingHorizontal: theme.space.s14 },
     checks: { paddingVertical: theme.space.s4, paddingHorizontal: theme.space.s14 },
     divided: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     hovered: { backgroundColor: theme.colors.surface.pressed },

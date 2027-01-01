@@ -9,6 +9,7 @@ import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWin
 
 import { BROKER_ENTRIES_PATH_V1, createBrokerEntrySealContextV1, computeBrokerSealedSecretDigestV1,
     createBrokerEntrySigningInputV1, computeBrokerEntryDigestV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { GITHUB_APP_BROKER_MODE_V1, GITHUB_APP_BROKER_SERVICE_V1 } from '@happier-dev/protocol/identity/githubApps';
 import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
@@ -123,6 +124,65 @@ it('verifies signed Standard Webhooks against an ordinary entry without writing 
     } finally {
         seed.fill(0);
         secretBytes.fill(0);
+        await broker.close();
+        await storage.close();
+    }
+});
+
+
+it('verifies a shared GitHub App webhook from the Home-owned sealed entry', async () => {
+    const storage = await createBrokerTestDatabase();
+    const token = randomBytes(32).toString('base64url');
+    const otherToken = randomBytes(32).toString('base64url');
+    const seed = randomBytes(32);
+    const homeId = `srv_${'e'.repeat(32)}`;
+    const brokerId = 'private-broker';
+    const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+    const key = { keyId: 'webhook-key', publicKey, privateKey };
+    const broker = await createPrivateDeploymentBroker({
+        databaseUrl: storage.url, brokerId, key, proofLifetimeMs: 60_000,
+        submissionTokens: [{ homeId, token }, { homeId: `srv_${'c'.repeat(32)}`, token: otherToken }],
+    });
+    try {
+        const post = (url: string, payload: object, bearer = token) => broker.app.inject({
+            method: 'POST', url, payload, headers: { authorization: `Bearer ${bearer}` },
+        });
+        const webhookSecret = randomBytes(32).toString('base64url');
+        const ownerSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
+        const writeApp = async (owner: { kind: 'home' } | { kind: 'team'; teamId: string }) => {
+            const header = {
+                v: 1 as const, homeId, brokerId, owner, ownerSigningPublicKey,
+                entryId: randomUUID(), entryVersion: 1,
+                ref: { service: GITHUB_APP_BROKER_SERVICE_V1, accountId: randomUUID() },
+                authenticationModeId: GITHUB_APP_BROKER_MODE_V1, destination: 'https://github.com',
+                settings: { githubAppId: '123' },
+            };
+            const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(header, key.keyId), {
+                credentialValues: { webhookSecret }, configurationValues: {},
+            });
+            const entry = { ...header, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
+            const signature = encodeBase64(await signAccountMlDsa65(createBrokerEntrySigningInputV1(entry), seed, randomBytes), 'base64url');
+            const written = await post(BROKER_ENTRIES_PATH_V1, { entry, signature, sealedSecret });
+            expect(written.statusCode, written.body).toBe(201);
+            return computeBrokerEntryDigestV1(entry);
+        };
+        const entryDigest = await writeApp({ kind: 'home' });
+        const teamEntry = await writeApp({ kind: 'team', teamId: randomUUID() });
+        const body = Buffer.from('{"installation":{"id":123},"repository":{"id":456}}');
+        const signature = `sha256=${createHmac('sha256', webhookSecret).update(body).digest('hex')}`;
+        const submission = {
+            operator: 'github', v: 1, brokerId, homeId, entryDigest,
+            rawBodyBase64: body.toString('base64'), headers: { 'x-hub-signature-256': signature },
+        };
+        const verify = (overrides = {}, bearer = token) => post('/v1/private/webhooks/verify', { ...submission, ...overrides }, bearer);
+        const accepted = await verify();
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        expect(accepted.json()).toEqual({ ok: true, occurrenceId: createHash('sha256').update(body).digest('hex') });
+        expect((await verify({}, otherToken)).statusCode).toBe(403);
+        expect((await verify({ entryDigest: teamEntry })).statusCode).toBe(403);
+        expect((await verify({ rawBodyBase64: Buffer.from('{}').toString('base64') })).statusCode).toBe(403);
+    } finally {
+        seed.fill(0);
         await broker.close();
         await storage.close();
     }

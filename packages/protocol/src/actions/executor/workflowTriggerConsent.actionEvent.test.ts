@@ -7,7 +7,30 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '../../deployments/deploymentActi
 import { WorkflowApprovedOperationStepV1Schema, type WorkflowApprovedOperationStepV1 } from '../approvedOperationV1.js';
 import type { WorkflowMaterializedLeafV1 } from '../../workflows/workflowDefinitionV1.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../workflowTriggerActionIds.js';
+import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { REVIEW_START_ACTION_ID_V1 } from '../actionIds.js';
+
+describe('Repository Start consent', () => {
+  it('requires review for a command produced by an earlier Action after Start approval', () => {
+    const actionId = formatQualifiedPluginActionId({ pluginId: 'example.runner', localId: 'run' });
+    const input = { command: 'pnpm test' };
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [
+      { kind: 'action', id: 'prepare', actionId: 'machines.command.run', input: { command: { kind: 'literal', value: 'select command' } } },
+      { kind: 'action', id: 'apply', actionId, input: {
+        command: { kind: 'result', producer: { blockId: 'prepare', scope: { kind: 'current' } }, path: ['stdout'] },
+      } },
+    ] });
+    const leaf: WorkflowMaterializedLeafV1 = { kind: 'action', sourceKey: '$root', blockId: 'apply', selection: {},
+      authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'detached_run' }, actionId,
+      actionInput: { command: { kind: 'unresolved' } },
+      actionContract: { inputSchema: { type: 'object' }, outputSchema: {} } };
+    const repository = { approvedInputs: new Set<string>(), inputs: {},
+      execution: { kind: 'action' as const, actionId, actionRequestId: 'apply', localInputId: 'local', input } };
+    const projection = { definition, children: {}, materializedLeaves: [leaf], deployment: false,
+      unreviewedValues: true as const, repository };
+    expect(consent.projectWorkflowTriggerConsentSteps(projection)).toEqual([]);
+  });
+});
 
 describe('Automatic Action-event consent', () => {
   it.each(['blocks', 'alwaysAtEnd'] as const)('preserves the implicit Start consent scope for %s', async list => {

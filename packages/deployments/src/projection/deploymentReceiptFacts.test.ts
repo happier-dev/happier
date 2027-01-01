@@ -68,6 +68,100 @@ describe('receipt facts', () => {
         if (expected.kind === 'succeeded') expect(projectDeploymentReceiptFactsV1(receipt).restoration).toEqual({ kind: 'outcome_unknown' });
     });
 
+    describe('a server that could not join', () => {
+        const revision = (letter: string) => ({ kind: 'repository' as const, sha: letter.repeat(40) });
+        const pending = (machineId: string, overrides: object = {}) => ({ machineId, installationId: `install-${machineId}`,
+            steps: [], activation: 'pending' as const, health: 'unknown' as const, ...overrides });
+        const serving = pending('server-a', { currentDeploymentId: 'serving' });
+        const refused = pending('server-b', { restoration: 'failed' });
+        // The receipt a real "Add server" left: the serving server untouched, the new one refused while it fetched the release.
+        const failedJoin = (overrides: Partial<Pick<ReturnType<typeof createDeploymentReceiptDetailV1>['content'],
+            'machineResults' | 'failure' | 'steps'>> & { servingRevision?: string } = {}) => {
+            const { servingRevision = 'a', ...content } = overrides;
+            const base = createDeploymentReceiptDetailV1();
+            return createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ id: 'join', state: 'failed',
+                requestedAtMs: 3000, startedAtMs: 3001, settledAtMs: 3002, predecessorDeploymentId: 'serving' }),
+            content: { ...base.content, machines: ['server-a', 'server-b'], machineResults: [serving, refused],
+                failure: { code: 'action_request_input_conflict', phase: 'restore' }, ...content,
+                ownServer: { approvedInputBasis: {
+                    v: 1 as const, environmentId: base.deployment.environmentId, environmentRevision: 1, targetLinkId: base.deployment.targetLinkId,
+                    targetLinkRevision: 1, sourceIntent: base.content.sourceIntent, manifestFingerprint: 'manifest', configInputDigests: [],
+                    physicalProjectName: 'project', toolVersion: '2.40.1', services: ['app'], profiles: [], bindings: [], images: [],
+                    members: ['server-a', 'server-b'].map(machineId => ({ machineId, installationId: `install-${machineId}` })),
+                    ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true },
+                }, rollbackTarget: { deploymentId: 'serving', revision: revision(servingRevision) } } } });
+        };
+        it.each([
+            { name: 'refused while it fetched the release', overrides: {},
+                expected: { machineIds: ['server-b'], servingMachineIds: ['server-a'], sameRelease: true } },
+            { name: 'unreachable', overrides: { machineResults: [serving, pending('server-b', { restoration: 'unreachable' })] },
+                expected: { machineIds: ['server-b'], servingMachineIds: ['server-a'], sameRelease: true } },
+            { name: 'started but refused its address', overrides: { failure: { code: 'deployment_failed', phase: 'activate' as const },
+                machineResults: [serving, pending('server-b', { restoration: 'succeeded', health: 'healthy' })] },
+                expected: { machineIds: ['server-b'], servingMachineIds: ['server-a'], sameRelease: true } },
+            { name: 'refused ahead of a new release', overrides: { servingRevision: 'b' },
+                expected: { machineIds: ['server-b'], servingMachineIds: ['server-a'], sameRelease: false } },
+            { name: 'refused before any server was touched', overrides: { machineResults: [] },
+                expected: { machineIds: [], servingMachineIds: [], sameRelease: true } },
+            { name: 'refused beside a server that stopped answering', overrides: { machineResults: [{ ...serving, health: 'unhealthy' as const }, refused] },
+                expected: { machineIds: ['server-b'], servingMachineIds: [], sameRelease: true } },
+        ])('is its own fact, never a failed restore ($name)', ({ overrides, expected }) => {
+            const facts = projectDeploymentReceiptFactsV1(failedJoin(overrides));
+            expect(facts.serverJoin).toEqual({ outcome: 'failed', ...expected });
+            expect(facts.restoration).toEqual({ kind: 'not_attempted' });
+        });
+        it.each([
+            { name: 'the running version was stopped and not put back', overrides: { failure: { code: 'deployment_failed', phase: 'activate' as const },
+                machineResults: [serving, pending('server-b', { activation: 'failed', restoration: 'failed' })] } },
+            { name: 'a backup was not restored', overrides: { steps: [{ id: 'own-server-database-restore', label: 'Restore', state: 'failed' as const }],
+                machineResults: [serving, pending('server-b')] } },
+        ])('keeps a real failed restore ($name)', ({ overrides }) => {
+            const facts = projectDeploymentReceiptFactsV1(failedJoin(overrides));
+            expect(facts).not.toHaveProperty('serverJoin');
+            expect(facts.restoration).toEqual({ kind: 'failed' });
+        });
+        it('offers no rollback to the release still serving, nor to the one before it', () => {
+            const release = (id: string, requestedAtMs: number, letter: string) => ({ ...createDeploymentReceiptHeaderV1({ id, requestedAtMs,
+                startedAtMs: requestedAtMs + 1, settledAtMs: requestedAtMs + 2 }), source: revision(letter) });
+            const join = failedJoin();
+            const host = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'serving' });
+            const runtime = { ...host, members: [{ machineId: 'server-a', installationId: 'install-server-a', state: 'active' as const },
+                { machineId: 'server-b', installationId: 'install-server-b', state: 'joining' as const }] };
+            const facts = selectDeploymentReceiptRetainedHistoryV1({ receipt: join.deployment, content: join.content,
+                items: [projectOpenedDeploymentHistoryEntryV1(join, 'Site'), release('serving', 2000, 'a'), release('older', 1000, 'c')],
+                complete: true, runtime, targetLinks: [runtime], retainPreviousDeployments: 2, placement: 'machine' });
+            expect(facts.retainedRollbackTarget).toBeNull();
+            expect(facts).not.toHaveProperty('retainedRollbackContentMissing');
+        });
+        // Live Run c3a9330f: the same release went onto one more server and the first was never touched.
+        const added = (overrides: object = {}) => {
+            const { deployment, content } = failedJoin({ machineResults: [{ ...serving, health: 'healthy' },
+                pending('server-b', { restoration: 'succeeded', health: 'healthy', currentDeploymentId: 'serving', ...overrides })] });
+            const { failure: _failure, ...settled } = content;
+            return createDeploymentReceiptDetailV1({ deployment: { ...deployment, state: 'succeeded' }, content: settled });
+        };
+        it('is a server added to the same release, with no version replaced and none to go back to', () => {
+            const join = added();
+            const host = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'serving' });
+            const runtime = { ...host, members: ['server-a', 'server-b'].map(machineId => ({ machineId,
+                installationId: `install-${machineId}`, state: 'active' as const })) };
+            const facts = projectDeploymentReceiptFactsV1(join, { receipt: join.deployment, complete: true, runtime, targetLinks: [runtime],
+                retainPreviousDeployments: 2, items: [projectOpenedDeploymentHistoryEntryV1(join, 'Site'),
+                    { ...createDeploymentReceiptHeaderV1({ id: 'serving', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }), source: revision('a') }] });
+            expect(facts).toMatchObject({ serverJoin: { outcome: 'succeeded', machineIds: ['server-b'], servingMachineIds: ['server-a'], sameRelease: true },
+                restoration: { kind: 'not_attempted' }, downtime: null, previousVersion: undefined, retainedPreviousCount: null, retainedRollbackTarget: null });
+            expect(facts).not.toHaveProperty('releasePruned');
+        });
+        it('names every server it added, also one without a health check', () => {
+            const join = added();
+            expect(projectDeploymentReceiptFactsV1({ ...join, content: { ...join.content, machineResults: [...join.content.machineResults,
+                pending('server-c', { restoration: 'succeeded', currentDeploymentId: 'serving' })] } }).serverJoin?.machineIds).toEqual(['server-b', 'server-c']);
+        });
+        it('keeps a deploy that also activated a new version on the added server', () => {
+            expect(projectDeploymentReceiptFactsV1(added({ activation: 'succeeded', currentDeploymentId: 'join' }))).not.toHaveProperty('serverJoin');
+        });
+    });
+
     it('projects observed platform addresses and the existing log reference without native stage files', () => {
         const receipt = createDeploymentReceiptDetailV1();
         receipt.content.ownServer = undefined;
@@ -362,7 +456,10 @@ describe('receipt facts', () => {
     });
 
     it('reopens hosted rollback by exact provider deployment when the branch has no captured SHA', () => {
-        const runtime = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'serving' });
+        const former = createDeploymentTargetLinkHeaderV1({ id: 'former-link' });
+        const runtime = createDeploymentTargetLinkHeaderV1({
+            activeDeploymentId: 'serving', predecessorTargetLinkId: former.id,
+        });
         const release = (id: string, requestedAtMs: number, providerDeploymentId: string,
             overrides: Parameters<typeof createDeploymentReceiptHeaderV1>[0] = {}) => {
             const receipt = createDeploymentReceiptDetailV1();
@@ -391,7 +488,7 @@ describe('receipt facts', () => {
         const read = (viewed: typeof prior, history: readonly (typeof prior)[]) =>
             projectDeploymentReceiptFactsV1(viewed, { receipt: viewed.deployment,
                 items: history.map(row => projectOpenedDeploymentHistoryEntryV1(row, 'Site')),
-                complete: true, runtime, targetLinks: [runtime], retainPreviousDeployments: 0 });
+                complete: true, runtime, controllerMachineId: null, targetLinks: [runtime, former], retainPreviousDeployments: 0 });
         const target = { deploymentId: prior.deployment.id, revision: null, hostedPrior: {
             environmentId: prior.deployment.environmentId, deploymentId: prior.deployment.id,
             expectedRevision: prior.deployment.revision, providerDeploymentId: 'dpl_prior',
@@ -412,6 +509,13 @@ describe('receipt facts', () => {
         expect(read(retry, [laterServing, retry, prior]).servingVersion).toMatchObject({
             deploymentId: laterServing.deployment.id, revision: null, requestedAtMs: laterServing.deployment.requestedAtMs,
         });
+        const earlierLink = release('earlier-link', 2500, 'dpl_earlier', { targetLinkId: former.id });
+        earlierLink.content.sourceIntent = { ...earlierLink.content.sourceIntent!, commitSha: 'a'.repeat(40) };
+        expect(read(serving, [serving, earlierLink, prior]).retainedRollbackTarget).toEqual(target);
+        expect(read(serving, [serving, earlierLink])).toMatchObject({
+            previousVersion: { deploymentId: earlierLink.deployment.id }, retainedRollbackTarget: null,
+        });
+        expect(read(earlierLink, [serving, earlierLink, prior]).retainedRollbackTarget).toBeNull();
         expect(read(serving, [serving, release('duplicate', 2000, 'dpl_serving')]).retainedRollbackTarget).toBeNull();
         expect(read(serving, [serving, release('elsewhere', 2000, 'dpl_elsewhere', {
             targetLinkId: 'other-link',

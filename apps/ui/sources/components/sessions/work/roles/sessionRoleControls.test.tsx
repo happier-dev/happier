@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { applySessionRoleEditToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { isRoleActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
@@ -276,6 +277,25 @@ describe('Session Role and notes controls', () => {
         expect(saved).toMatchObject({
             engine: latest.engine, secondOpinion: latest.secondOpinion, workspaceWrites: 'allow',
         });
+    });
+
+    it('goes back to asking, never to free changes, when hands-off ends on a Role that asks', async () => {
+        await act(async () => {
+            setMetadata({ work: { sessionRolesV1: {
+                roleId: 'careful',
+                sessionRoles: { careful: { ...BUILT_IN_ROLES_V1.builder, roleId: 'careful', name: 'Careful builder', workspaceWrites: 'ask' } },
+                overrides: { careful: { roleId: 'careful', workspaceWrites: 'deny' } }, notes: '',
+            } } });
+        });
+        const screen = await renderScreen(<SessionHandsOffRow sessionId="lead" roleId="careful" />);
+        const toggle = screen.findByTestId('session-role.handsOff')!
+            .findAll((node: any) => typeof node.props?.onValueChange === 'function')[0]!;
+        expect(toggle.props.value).toBe(true);
+        await act(async () => { await toggle.props.onValueChange(false); });
+        expect(writes()).toEqual([{
+            actionId: 'session.roles.override.set',
+            input: { sessionId: 'lead', roleId: 'careful', workspaceWrites: 'ask' },
+        }]);
     });
 
     it('clamps the notes to three lines and offers More only when they overflow', async () => {
@@ -647,7 +667,7 @@ describe('Session Role and notes controls', () => {
             onClose={() => {}} setChrome={() => {}} />);
         await vi.waitFor(() => expect(form.findByTestId('session-crew-row.roleProblem')).not.toBeNull());
         // The Role field names the Role, not the row that lost it.
-        expect(declared(form, 'session-crew-row.role', 'selectedLabel')!.props.selectedLabel).toBe('roles.rail.unavailableRole');
+        expect(declared(form, 'session-crew-row.role', 'selectedLabel')!.props.selectedLabel).toBe('roles.rail.title · boards.card.missing');
     });
 
     it('explains how to repair withdrawn Crew setups on pending rows', async () => {

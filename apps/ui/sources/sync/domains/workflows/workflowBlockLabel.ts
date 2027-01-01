@@ -2,10 +2,17 @@ import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroup
 import type { ArmedWorkflowFailingStepV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
 import { projectWorkflowPromptLabelsV1, readWorkflowSetupInstallPackagesV1, workflowStepPromptLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
-import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { readWorkflowBrowserSizeItemV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { formatWorkflowWaitRule } from './workflowWaitDate';
 import { t } from '@/text';
 import { resolveWorkflowActionTitle } from './workflowActionPresentation';
+
+/** A suite's own repetition, one turn for each size under "Runs on". */
+function repeatsForBrowserSizes({ items }: Extract<Extract<WorkflowBlock, { kind: 'loop' }>['repetition'], { kind: 'items' }>): boolean {
+  return items.kind === 'literal' && Array.isArray(items.value) && items.value.length > 0
+    && items.value.every(item => readWorkflowBrowserSizeItemV1(item) !== undefined);
+}
 
 /** Document headings and reference tokens share human names; ids stay in bindings only. */
 export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?: string): string {
@@ -24,13 +31,13 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
       // A Machine setup leaf is named after the software it installs, not the Action's generic title.
       const packages = readWorkflowSetupInstallPackagesV1(block)?.requested;
       if (packages !== undefined) return t('workflows.run.setupInstallStep', { name: packages[0]!, count: packages.length });
-      return resolveWorkflowActionTitle(block.actionId, listActionSpecs().find(spec => spec.id === block.actionId) ?? null);
+      return resolveWorkflowActionTitle(block.actionId, findActionSpec(block.actionId) ?? null);
     }
     case 'workflow': {
       const builtin = getBuiltinWorkflowCatalogV1().find(entry => entry.id === block.workflowRef);
       return builtin === undefined ? t('workflows.page.blocks.menuRun') : t(builtin.titleKey as never);
     }
-    case 'loop': return block.repetition.kind === 'items' ? t('workflows.loop.modeItems')
+    case 'loop': return block.repetition.kind === 'items' ? t(repeatsForBrowserSizes(block.repetition) ? 'workflowSuites.sizes.each' : 'workflows.loop.modeItems')
       : block.repetition.kind === 'until' ? t('workflows.loop.modeUntil') : t('workflows.editor.addLoop');
   }
 }
@@ -81,7 +88,7 @@ export function workflowStepNamesPreview(blocks: readonly WorkflowBlock[]): stri
 /** A step that a saved schedule names without its Workflow: under its own name, its Action's, or its kind's. */
 export function workflowFailingStepName({ name, actionId, kind }: ArmedWorkflowFailingStepV1): string {
   if (name) return name;
-  return actionId ? resolveWorkflowActionTitle(actionId, listActionSpecs().find(spec => spec.id === actionId) ?? null) : workflowBlockKindLabel(kind);
+  return actionId ? resolveWorkflowActionTitle(actionId, findActionSpec(actionId) ?? null) : workflowBlockKindLabel(kind);
 }
 
 /**

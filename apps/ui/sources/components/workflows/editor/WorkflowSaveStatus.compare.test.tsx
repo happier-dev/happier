@@ -146,6 +146,9 @@ describe('WorkflowSaveStatus Compare width', () => {
     expect(screen.findByTestId(`${prefix}-block:notify-field:0`)?.props.accessibilityLabel).toContain('Release Channel');
     expect(screen.findByTestId(`${prefix}-block:notify-field:0-yours`)?.props.children).toContain('Preview');
     expect(screen.findByTestId(`${prefix}-block:notify-field:0-saved`)?.props.children).toContain('Production');
+    // What the Store offers was never saved here, and an untouched copy holds no edits.
+    expect(screen.findByTestId(`${prefix}-block:notify-field:0-saved`)?.props.children).toContain('workflows.page.saveStatus.newerVersion');
+    expect(screen.getTextContent()).toContain('workflows.page.saveStatus.compareStoreCopy');
     await screen.pressByTestIdAsync(`${prefix}-block:review-field:0`);
     // On the web the open map node is announced through `aria-current`; React Native Web drops `accessibilityState`.
     const selected = screen.findAll(node => node.props.testID === `${prefix}-map-node-review` && node.props['aria-current'] === true);

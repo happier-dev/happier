@@ -74,7 +74,7 @@ it('attributes an automation background Action approval to its host Machine thro
         runtimeOptions: { scopedActionRuntime: { credentials,
             actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({ actionsSettingsV1: {
                 v: 1, actions: { 'automation.event.sources.list': { approvalRequiredSurfaces: ['plugin'] } },
-            } }), allowEnvironmentOverride: false }) }, resolveCurrentMachineId: () => machineId,
+            } }) }) }, resolveCurrentMachineId: () => machineId,
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId, machineId }) },
     }));
     try {

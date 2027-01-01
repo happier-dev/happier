@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ExperimentStartSeed } from '@/components/experiments/experimentStartDraft';
 import type { View } from 'react-native';
 import { ActionSessionAddressV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -57,6 +58,8 @@ export function useWorkflowStartReview(params: Readonly<{
     waitForStart?: boolean;
     /** Inputs the opening place already knows; the person can still change them. */
     initialValues?: Readonly<Record<string, JsonValue | undefined>>;
+    offeredVersions?: WorkflowRunComposerModalProps['offeredVersions'];
+    experimentSeed?: ExperimentStartSeed;
     choosingTests?: boolean;
     testIDPrefix: string;
 }>): React.ReactElement | null {
@@ -96,7 +99,9 @@ export function useWorkflowStartReview(params: Readonly<{
     // While a start is unsettled, the review shows the Where it already sent, without a setter.
     const retained = runNow.retainedRequest;
     const admit = async (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[],
-        visibleTeamId?: string, directory?: string, testSelection?: WorkflowTestSelectionRequestV1) => {
+        visibleTeamId?: string, directory?: string, testSelection?: WorkflowTestSelectionRequestV1,
+        workflowStartFormDisclosure?: Parameters<WorkflowRunComposerModalProps['onRun']>[6],
+        settings?: Parameters<WorkflowRunComposerModalProps['onRun']>[7]) => {
         if (!isCurrent() || subject.source === null || runTarget === null || startDisabled) return;
         const project = chooseSession || directory === undefined || isWorkflowPoolProject(runTarget) ? runTarget
             : withWorkflowRunDirectory(runTarget, directory, projectDirectoryContext);
@@ -106,7 +111,8 @@ export function useWorkflowStartReview(params: Readonly<{
             ...(subject.definition === undefined ? {} : { reviewedDefinition: subject.definition }),
             metadata: subject.metadata, ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
             ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }), project,
-            ...(testSelection === undefined ? {} : { testSelection }),
+            ...(settings === undefined ? {} : { settings }),
+            ...(testSelection === undefined ? {} : { testSelection }), workflowStartFormDisclosure,
             ...(selectedSession ? { originSessionId: selectedSession.sessionId } : {}), isInvocationCurrent: isCurrent,
             refusal: 'inline' });
         if (accepted !== null && isCurrent()) {
@@ -119,7 +125,7 @@ export function useWorkflowStartReview(params: Readonly<{
     const reviewedProject = retained?.project ?? runTarget;
     const shownMachineName = useServerScopedMachine(serverId, shownTarget?.machineId ?? null, selectMachineName);
     return useWorkflowRunComposerModal({ open, waitForStart: params.waitForStart, anchorRef: params.anchorRef, props: {
-        inputs: subject.inputs, definition: subject.definition, draftIssue: subject.draftIssue, workflowName: subject.name, choosingTests: params.choosingTests,
+        experimentSeed: params.experimentSeed, inputs: subject.inputs, definition: subject.definition, draftIssue: subject.draftIssue, workflowName: subject.name, choosingTests: params.choosingTests, offeredVersions: params.offeredVersions,
         sourceArtifactId: subject.sourceArtifactId, includesUnsavedEdits: retained === null && subject.includesUnsavedEdits,
         agentControl: subject.agentControl,
         optionsConsumer: { kind: 'workflow', workflow: subject.workflow },
@@ -134,7 +140,9 @@ export function useWorkflowStartReview(params: Readonly<{
             ...(retained?.project ? {} : { onChange: (next: WorkflowAuthoringTarget) => { setRunPool(null); onChangeTarget(next); }, onChangePool: setRunPool }),
             testID: `${testIDPrefix}:run-where`, testIDPrefix: `${testIDPrefix}:run` } }),
         onStartPlacementRecovered: runNow.clearRefusal,
-        onRun: (inputs, overrides, visibleTeamId, directory, testSelection) => { void admit(inputs, overrides, visibleTeamId, directory, testSelection); },
+        onRun: (inputs, overrides, visibleTeamId, directory, testSelection, _resolvedTestStep, workflowStartFormDisclosure, settings) => {
+            void admit(inputs, overrides, visibleTeamId, directory, testSelection, workflowStartFormDisclosure, settings);
+        },
         onCancel: () => { runNow.clearRefusal(); onClose(); },
         pending: runNow.isPending(runNow.pendingRunId ?? ''),
         pendingApproval: runNow.pendingApproval,

@@ -1,17 +1,17 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import axios from 'axios';
 import { createHash } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TeamCredentialProviderModelCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { SessionTeamCredentialBindingIntentV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createTeamCredentialNativeProviderSourceFixture } from '@/providers/broker/teamCredentialNativeProviderSource.testkit';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { createDaemonSessionTeamCredentialNativeOpen } from './sessionTeamCredentialProviderBindingComposition';
 import { materializeSessionTeamCredentialNativeBinding } from '@/providers/broker/sessionTeamCredentialNativeBinding';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -38,7 +38,7 @@ it.each([false, true])('borrows an exact confirmed native binding once through g
     const binding = SessionTeamCredentialBindingIntentV1Schema.parse({ v: 1, slot: { kind: 'provider_model' },
       resourceId: 'team-resource', teamId: 'team', expectedResourceRevision: 2, deliveryMode: 'vendor-native', nativeDelivery: facet });
     if (!binding.resourceId) throw new Error('Expected accepted binding');
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     let prepared = false;
     let reads = 0;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -57,7 +57,7 @@ it.each([false, true])('borrows an exact confirmed native binding once through g
     const memberToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.fixture`;
     const requester = createInvocationSavedSecretOperationContextV1({
       credentials: { token: memberToken, encryption: null }, serverHttpBaseUrl: 'https://home.example',
-      snapshot: { ...source.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(memberToken) },
+      snapshot: { ...source.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: memberToken }) },
       isCurrent: async () => !retiredLocally,
     });
     const open = createDaemonSessionTeamCredentialNativeOpen({ machineId: 'guest', accountId: 'member',

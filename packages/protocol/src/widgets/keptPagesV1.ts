@@ -9,7 +9,7 @@ import { WIDGET_SIZE_POLICY_V1 } from './widgetPresentationV1.js';
 
 const keptPagesOwner = { kind: 'corePage', pageId: 'overview', area: 'kept' } as const;
 
-function isKeptPagesSurfaceV1({ owner }: WidgetSurfaceRefV1): boolean {
+export function isKeptPagesSurfaceV1({ owner }: WidgetSurfaceRefV1): boolean {
     return owner.kind === keptPagesOwner.kind && owner.pageId === keptPagesOwner.pageId && owner.area === keptPagesOwner.area;
 }
 

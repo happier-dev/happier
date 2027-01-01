@@ -196,6 +196,8 @@ function projectSessionListPlacement(params: Readonly<{
     standingPolicy?: SessionAttentionStandingPolicy;
     nowMs: number;
     backgroundWorkAttentionMode?: SessionListBackgroundWorkAttentionMode;
+    /** Unread by a Follow choice this device matches; the Home's row can't carry it. */
+    isUnreadByFollowRules?: (session: SessionListRenderableSession, nowMs: number) => boolean;
 }>): SessionListPlacementProjection {
     const { facts, status } = readSessionListRowWorkStatus(params.session, params.nowMs);
     const liveWorking = status.bucket === 'working';
@@ -214,7 +216,8 @@ function projectSessionListPlacement(params: Readonly<{
     const backgroundAttention = attentionReason === null && status.state === 'background_active' && params.backgroundWorkAttentionMode === 'showUnread'
         ? resolveSessionListBackgroundWorkAttention({
             backgroundActive: true,
-            hasUnreadMessages: facts.viewer?.attention.reasons.some(reason => isUnreadContentAttentionReason(reason) || reason === 'ready_after_read') === true,
+            hasUnreadMessages: facts.viewer?.attention.reasons.some(reason => isUnreadContentAttentionReason(reason) || reason === 'ready_after_read') === true
+                || params.isUnreadByFollowRules?.(params.session, params.nowMs) === true,
             mode: params.backgroundWorkAttentionMode,
         })
         : null;
@@ -236,6 +239,7 @@ export function readSessionListRowPlacementFacts(params: Readonly<{
     standingPolicy?: SessionAttentionStandingPolicy;
     nowMs: number;
     backgroundWorkAttentionMode?: SessionListBackgroundWorkAttentionMode;
+    isUnreadByFollowRules?: (session: SessionListRenderableSession, nowMs: number) => boolean;
 }>): readonly unknown[] {
     const projection = projectSessionListPlacement(params);
     return [projection.attentionReason, projection.standingSource, projection.liveWorking,
@@ -390,6 +394,7 @@ export function buildSessionListGlobalPlacements(params: Readonly<{
     resolveSessionRow: (serverId: string | null | undefined, sessionId: string) => SessionListRenderableSession | null;
     nowMs: number;
     backgroundWorkAttentionMode?: SessionListBackgroundWorkAttentionMode;
+    isUnreadByFollowRules?: (session: SessionListRenderableSession, nowMs: number) => boolean;
 }>): SessionListGlobalPlacementsResult | null {
     if (params.source.length === 0) return null;
     if (params.placement === 'inPlace') return null;
@@ -420,6 +425,7 @@ export function buildSessionListGlobalPlacements(params: Readonly<{
             standingPolicy: attentionEnabled ? params.attentionOptions?.standingPolicy : undefined,
             nowMs: params.nowMs,
             backgroundWorkAttentionMode: params.backgroundWorkAttentionMode,
+            isUnreadByFollowRules: params.isUnreadByFollowRules,
         });
 
         if (

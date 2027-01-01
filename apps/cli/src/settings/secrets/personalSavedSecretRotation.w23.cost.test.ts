@@ -5,7 +5,7 @@ import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import { prepareOwnedSavedSecretCredentialRotationsForOperation } from './personalSavedSecretActionHost';
 
@@ -68,7 +68,7 @@ function createRotationFixture() {
       rawSettings: {},
       settingsVersion: 0,
       loadedAtMs: 1,
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       settingsSecretsReadKeys: [],
     },
   });

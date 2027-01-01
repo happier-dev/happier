@@ -265,7 +265,11 @@ export async function openRestrictedQuotaContinuationSession({ sessionId, token,
     sessionId, binding, authority: signed.authority, token, sessionKeyDigest, signal,
   });
   if (!session) throw new Error('continued_turn_session_unavailable');
-  return { session, binding, signed, home };
+  const readRecoveryMetadata = () => {
+    const { metadata } = readSessionPresentationContentFromMaterial(session);
+    return metadata && { ...metadata, machineId: metadata.machineId ?? binding.machineId };
+  };
+  return { session, binding, signed, home, readRecoveryMetadata };
 }
 
 async function sendRestrictedQuotaContinuation(
@@ -274,20 +278,21 @@ async function sendRestrictedQuotaContinuation(
   beforeAdmission?: (localId: string) => Promise<boolean>,
 ): ReturnType<typeof sendSessionMessage> {
   const { idOrPrefix: sessionId, credentials: { token }, signal, canAdmitPendingInput } = params;
-  const { session, binding, signed, home } = await openRestrictedQuotaContinuationSession({ sessionId, token, signal, scopedRequester });
+  const { session, binding, signed, home, readRecoveryMetadata } = await openRestrictedQuotaContinuationSession({ sessionId, token, signal, scopedRequester });
   try {
     const crypto = resolveSessionTransportContextFromMaterial(session);
     if (!crypto.ok) throw new Error('continued_turn_session_unavailable');
-    const resolveAuthorizationHeaders = (request: Readonly<{ method: 'GET'; path: string }>) =>
-      signed.authority.authorizeRequest(request, signal);
-    const reads = { token, sessionId, signal, resolveAuthorizationHeaders };
+    const { authorizeScopedSessionRuntimeCall } = await import('@/daemon/spawn/scopedSessionHomeCalls');
+    const proof = await authorizeScopedSessionRuntimeCall(signed.authority, sessionId, signal);
+    const reads = { token, sessionId, signal, resolveAuthorizationHeaders: () => proof };
     return await runWithServerHttpBaseUrl(signed.authority.projection.serverHttpBaseUrl, async () => {
       const projection = await fetchSessionTurnsProjection(reads);
       const turn = projection?.turns.find(candidate => candidate.turnId === projection.latestTurnId);
       const seq = turn?.transcriptAnchors?.startUserMessageSeq ?? turn?.transcriptAnchors?.userMessageSeqs?.[0];
       if (!turn || seq === undefined) throw new Error('continued_turn_input_unavailable');
       const page = await fetchEncryptedTranscriptMessagesPage({ ...reads, scope: 'all', afterSeq: seq - 1, limit: 1 });
-      const original = page.messages.find(row => row.seq === seq);
+      // A page row may carry a receipt this version cannot read. Its restrictions are unknown, so nothing goes on.
+      const original = SessionMessageV1Schema.safeParse(page.messages.find(row => row.seq === seq)).data;
       if (original?.messageRole !== 'user' || !original.localId || original.inputAdmissionReceipt?.sentByEmbedVisitor) {
         throw new Error('continued_turn_input_unavailable');
       }
@@ -312,7 +317,7 @@ async function sendRestrictedQuotaContinuation(
         inputAdmission,
         ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}),
         canAdmitPendingInput: async context => (!canAdmitPendingInput || await canAdmitPendingInput({
-          ...context, metadata: readSessionPresentationContentFromMaterial(session).metadata,
+          ...context, metadata: readRecoveryMetadata(),
         })) && (!beforeAdmission || await beforeAdmission(localId)),
       });
       return sent;

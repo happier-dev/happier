@@ -89,7 +89,7 @@ describe('compiled secret input custody', () => {
           const { executor } = createCliActionExecutorHarness({ token: params.credentials.token, credentials: params.credentials,
             sessionId: '', mode: 'plain', ctx: null, serverId: fixture.home.serverId, serverIdentityId: 'srv_fixture', serverHttpBaseUrl: fixture.origin,
             savedSecretOperationContext: fixture.operation,
-            actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => approvalSettings, allowEnvironmentOverride: false }),
+            actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => approvalSettings }),
             onApprovalRequested: params.onApprovalRequested }, {
             // Artifact persistence is the boundary; policy, input and decisions stay real.
             approvalsCreate: async ({ request: value }) => { request = value; return { artifactId: 'passkey-approval' }; },

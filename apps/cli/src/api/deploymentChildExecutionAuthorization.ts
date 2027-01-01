@@ -1,3 +1,4 @@
+import { isDeploymentCandidateFolderChildV1 } from '@happier-dev/protocol/deployments/deploymentChildExecutionProofV1';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import type { ActionExecutorContext, DeploymentChildRpcV1 } from '@happier-dev/protocol';
@@ -9,7 +10,7 @@ import { readReviewedDeploymentDeployInput } from './externalActionExecutionAuth
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { assertReviewedDeploymentSource } from '@/deployments/reviewedSource';
 
-type NativeDeploymentChild = Extract<DeploymentChildRpcV1, { kind: 'build' | 'member' }>;
+type NativeDeploymentChild = Extract<DeploymentChildRpcV1, { kind: 'review' | 'build' | 'member' }>;
 const localDeploymentChild = Symbol('localDeploymentChild');
 type LocalDeploymentChildContext = ActionExecutorContext & {
     [localDeploymentChild]?: Readonly<{ authorization: ExternalActionExecutionAuthorizationV1;
@@ -69,7 +70,7 @@ async function assertReviewedLocalArchiveSource(input: Readonly<{
 }
 
 type ArchiveChildRequest = Readonly<{
-    context: ActionExecutorContext; machineId: string; installationId: string;
+    context: ActionExecutorContext; machineId: string; installationId: string; candidateFolder?: true;
 }>;
 
 export type AdmittedDeploymentArchiveChildForHost = Readonly<{
@@ -86,8 +87,10 @@ export async function admitDeploymentArchiveChildForHost(input: ArchiveChildRequ
     const requester = local ? undefined : readRequesterAccountActionContext(authorization);
     const execution = local?.execution ?? requester?.deploymentChildExecution;
     const job = local?.job ?? requester?.deploymentChild;
-    if (!authorization || !execution || !job || (job.kind !== 'build' && job.kind !== 'member')
-        || job.kind === 'member' && job.phase === 'cleanup'
+    if (!authorization || !execution || !job || job.kind !== 'build' && job.kind !== 'member' && job.kind !== 'review'
+        || (input.candidateFolder
+            ? !isDeploymentCandidateFolderChildV1(job)
+            : job.kind !== 'build' && (job.kind !== 'member' || job.phase === 'cleanup'))
         || job.machineId !== input.machineId || job.installationId !== input.installationId) return refuse();
     if (local) {
         await assertReviewedLocalArchiveSource({ authorization, envelope: execution.originalActionEnvelope,
@@ -100,5 +103,6 @@ export async function admitDeploymentArchiveChildForHost(input: ArchiveChildRequ
         // requester's request can't be opened here again: it carries no Account keys.
     }
     input.context.signal?.throwIfAborted();
-    return { job, execution };
+    if (job.kind === 'review' || job.kind === 'build' || job.kind === 'member') return { job, execution };
+    return refuse();
 }

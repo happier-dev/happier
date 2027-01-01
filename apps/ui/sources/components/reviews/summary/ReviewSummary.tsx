@@ -104,8 +104,8 @@ export function ReviewSummary(props: ReviewSummaryProps): React.ReactElement {
       more={props.more ? (
         <TextLinkButton testID="review-summary:more" size="meta" label={props.more.label} onPress={props.more.onPress} />
       ) : null}
-      reviewerMarks={props.reviewers.map((reviewer) => hasAgentIconMark(reviewer.backendId, theme)
-        ? <AgentIcon key={reviewer.backendId} agentId={reviewer.backendId} size={ICON_SIZE.sm} /> : null)}
+      reviewerMarks={props.reviewers.map((reviewer, index) => hasAgentIconMark(reviewer.backendId, theme)
+        ? <AgentIcon key={`${reviewer.backendId}:${index}`} agentId={reviewer.backendId} size={ICON_SIZE.sm} /> : null)}
       reviewers={props.reviewers.map((reviewer) => reviewer.label).join(t('reviewWalkthrough.and'))}
       actions={(
         <>

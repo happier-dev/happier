@@ -6,7 +6,7 @@ import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePrese
 import { z } from 'zod/mini';
 import { resolvePluginUiHostApiVersionV1, isPluginUiHostMethodSupportedInVersionV1, parsePluginUiOpenResourceRequestV1 } from '@happier-dev/protocol/plugins/ui';
 
-import { PluginUiWidgetAreaRequestV1Schema, PluginUiWidgetAreaResultV1Schema, PluginUiWatchEntityDragDropRequestV1Schema, PluginUiEntityDragDropStateV1Schema, PluginUiReadEntityDragItemRequestV1Schema, PluginUiReadEntityDragItemResultV1Schema, PluginUiUpdateEntityDragDropRequestV1Schema, PluginUiUpdateEntityDragDropResultV1Schema, PluginUiWatchLiveStreamRequestV1Schema, PLUGIN_UI_HOST_API_VERSION_V1, PLUGIN_UI_HOST_API_WIRE_VERSION_V1, PLUGIN_UI_HOST_METHODS_V1, PluginUiAcquireComposerInputLockRequestV1Schema, PluginUiActiveComposerResultV1Schema, PluginUiApplyComposerRequestV1Schema, PluginUiApplyComposerResultV1Schema, PluginUiInspectComposerContentRequestV1Schema, PluginUiInspectComposerContentResultV1Schema, PluginUiExecuteActionRequestV1Schema, PluginUiMountedActionReferenceV1Schema, PluginUiEphemeralInputSettlementV1Schema, PluginUiFocusComposerRequestV1Schema, PluginUiFocusComposerResultV1Schema, PluginUiHostApiDiagnosticV1Schema, PluginUiHostApiOpenExternalLinkRequestV1Schema, PluginUiHostApiWriteClipboardRequestV1Schema, PluginUiHostApiWireEnvelopeV1Schema, PluginUiHostApiWireIdentityV1Schema, PluginUiJsonValueV1Schema, PluginUiOpenNewSessionRequestV1Schema, PluginUiOpenConnectedAccountsRequestV1Schema, PluginUiOpenSurfaceRequestV1Schema, PluginUiReplacePageLocationRequestV1Schema, PluginUiPickComposerMediaRequestV1Schema, PluginUiPickComposerMediaResultV1Schema, PluginUiPublishCurrentUiContextRequestV1Schema, PluginUiReadComposerRequestV1Schema, PluginUiReadComposerResultV1Schema, PluginUiReleaseComposerContentRequestV1Schema, PluginUiSelectActionInputRequestV1Schema, PluginUiSelectActionInputResultV1Schema, PluginUiSetComposerDecorationsRequestV1Schema, PluginUiSetComposerDecorationsResultV1Schema, PluginUiInstanceKeyV1Schema, PluginUiResourceSubscriptionTargetV1Schema, PluginUiSelectedActionInputCarrierV1Schema, pluginUiSelectedActionInputsEqual, pluginUiTargetedContributionOperationKey, PluginUiSubPathV1Schema, PluginUiWatchComposerRequestV1Schema, PluginUiReadSessionRequestV1Schema, PluginUiReadSessionResultV1Schema, PluginUiReadStoredImageRequestV1Schema, PluginUiReadStoredImageResultV1Schema, PluginUiRespondToSessionPermissionRequestV1Schema, PluginUiRespondToSessionPermissionResultV1Schema, PluginUiWatchSessionRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiWidgetAreaRequestV1Schema, PluginUiWidgetAreaResultV1Schema, PluginUiWatchEntityDragDropRequestV1Schema, PluginUiEntityDragDropStateV1Schema, PluginUiReadEntityDragItemRequestV1Schema, PluginUiReadEntityDragItemResultV1Schema, PluginUiUpdateEntityDragDropRequestV1Schema, PluginUiUpdateEntityDragDropResultV1Schema, PluginUiWatchLiveStreamRequestV1Schema, PLUGIN_UI_HOST_API_VERSION_V1, PLUGIN_UI_HOST_API_WIRE_VERSION_V1, PLUGIN_UI_HOST_METHODS_V1, PluginUiAcquireComposerInputLockRequestV1Schema, PluginUiActiveComposerResultV1Schema, PluginUiApplyComposerRequestV1Schema, PluginUiApplyComposerResultV1Schema, PluginUiInspectComposerContentRequestV1Schema, PluginUiInspectComposerContentResultV1Schema, PluginUiExecuteActionRequestV1Schema, PluginUiMountedActionReferenceV1Schema, PluginUiEphemeralInputSettlementV1Schema, PluginUiFocusComposerRequestV1Schema, PluginUiFocusComposerResultV1Schema, PluginUiHostApiDiagnosticV1Schema, PluginUiHostApiOpenExternalLinkRequestV1Schema, PluginUiHostApiWriteClipboardImageRequestV1Schema, PluginUiHostApiWriteClipboardRequestV1Schema, PluginUiHostApiWireEnvelopeV1Schema, PluginUiHostApiWireIdentityV1Schema, PluginUiJsonValueV1Schema, PluginUiOpenNewSessionRequestV1Schema, PluginUiOpenConnectedAccountsRequestV1Schema, PluginUiOpenSurfaceRequestV1Schema, PluginUiReplacePageLocationRequestV1Schema, PluginUiPickComposerMediaRequestV1Schema, PluginUiPickComposerMediaResultV1Schema, PluginUiPublishCurrentUiContextRequestV1Schema, PluginUiReadComposerRequestV1Schema, PluginUiReadComposerResultV1Schema, PluginUiReleaseComposerContentRequestV1Schema, PluginUiSelectActionInputRequestV1Schema, PluginUiSelectActionInputResultV1Schema, PluginUiSetComposerDecorationsRequestV1Schema, PluginUiSetComposerDecorationsResultV1Schema, PluginUiInstanceKeyV1Schema, PluginUiResourceSubscriptionTargetV1Schema, PluginUiSelectedActionInputCarrierV1Schema, pluginUiSelectedActionInputsEqual, pluginUiTargetedContributionOperationKey, PluginUiSubPathV1Schema, PluginUiWatchComposerRequestV1Schema, PluginUiReadSessionRequestV1Schema, PluginUiReadSessionResultV1Schema, PluginUiReadStoredImageRequestV1Schema, PluginUiReadStoredImageResultV1Schema, PluginUiRespondToSessionPermissionRequestV1Schema, PluginUiRespondToSessionPermissionResultV1Schema, PluginUiWatchSessionRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiCurrentUiActionResultV1Schema, type PluginUiCurrentUiActionResultV1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { PluginUiActionControlRequestV1Schema, PluginUiActionControlEventV1Schema, PluginUiActionControlExecutionV1Schema,
@@ -636,6 +636,7 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         signal: AbortSignal;
     }>) => ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['resolveExpression']>>;
     openSideChat?: (input: Readonly<{ request: import('../ui/hostApi.js').OpenSideChatRequest; signal: AbortSignal }>) => void | Promise<void>;
+    openAssignmentStart?: (input: Readonly<{ signal: AbortSignal }>) => void | Promise<void>;
     openAutomationEvent?: (input: Readonly<{ request: import('../ui/hostApi.js').OpenAutomationEventRequest; signal: AbortSignal }>) => void | Promise<void>;
     revealSessionInput?: (input: Readonly<{ request: import('../ui/hostApi.js').RevealSessionInputRequest; signal: AbortSignal }>) => void | Promise<void>;
     openConnectedAccounts?: (
@@ -743,6 +744,7 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     diagnostic?: (input: Readonly<{ data: PluginDiagnosticData; signal: AbortSignal }>) => void | Promise<void>;
     readClipboard?: (input: Readonly<{ signal: AbortSignal }>) => string | Promise<string>;
     writeClipboard?: (input: Readonly<{ value: string; signal: AbortSignal }>) => void | Promise<void>;
+    writeClipboardImage?: (input: Readonly<{ pngBase64: string; signal: AbortSignal }>) => void | Promise<void>;
     openExternalLink?: (input: Readonly<{ url: string; signal: AbortSignal }>) => void | Promise<void>;
 }>;
 
@@ -788,6 +790,7 @@ const hostMethodPolicies = {
     diagnostic: 'diagnostic',
     readClipboard: 'readClipboard',
     writeClipboard: 'writeClipboard',
+    writeClipboardImage: 'writeClipboardImage',
     openExternalLink: 'openExternalLink',
     selectActionInput: 'selectActionInput',
     openNewSession: 'openNewSession',
@@ -800,6 +803,7 @@ const hostMethodPolicies = {
     suggestExpressions: 'suggestExpressions',
     quickReactions: 'quickReactions',
     openSideChat: 'openSideChat',
+    openAssignmentStart: 'openAssignmentStart',
     openAutomationEvent: 'openAutomationEvent',
     settleEphemeralInput: 'settleEphemeralInput',
     activeComposer: 'activeComposer',
@@ -1586,6 +1590,12 @@ async function createPluginUiTestkitInternal<TSurface>(
                 await handlers.openSideChat({ request: payload.data, signal });
                 return null;
             }
+            case 'openAssignmentStart': {
+                if (!handlers.openAssignmentStart) throw fixtureError('unsupported_method', 'openAssignmentStart is not installed.');
+                if (message.payload !== undefined) throw fixtureError('invalid_payload', 'openAssignmentStart does not accept a payload.');
+                await handlers.openAssignmentStart({ signal });
+                return null;
+            }
             case 'openAutomationEvent': {
                 if (!handlers.openAutomationEvent) throw fixtureError('unsupported_method', 'openAutomationEvent is not installed.');
                 const payload = PluginUiOpenAutomationEventRequestV1Schema.safeParse(message.payload);
@@ -1905,6 +1915,13 @@ async function createPluginUiTestkitInternal<TSurface>(
                 const payload = PluginUiHostApiWriteClipboardRequestV1Schema.safeParse(message.payload);
                 if (!payload.success) throw fixtureError('invalid_payload', 'writeClipboard payload is invalid.');
                 await handlers.writeClipboard({ value: payload.data.value, signal });
+                return undefined;
+            }
+            case 'writeClipboardImage': {
+                if (!handlers.writeClipboardImage) throw fixtureError('unsupported_method', 'writeClipboardImage is not installed.');
+                const payload = PluginUiHostApiWriteClipboardImageRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'writeClipboardImage payload is invalid.');
+                await handlers.writeClipboardImage({ pngBase64: payload.data.pngBase64, signal });
                 return undefined;
             }
             case 'pickWorkspaceFile': {

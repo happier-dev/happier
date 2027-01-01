@@ -3,7 +3,7 @@ import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes'
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { ResolvedManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { getAgentCore, resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
-import { normalizePermissionModeForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
+import { getPermissionModeLabelForAgentType, normalizePermissionModeForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import {
     readSessionConfigOptionsState,
     readSessionModelsState,
@@ -88,7 +88,9 @@ function noteForReason(reason: EffectivePermissionModeReason): string {
         case 'mcp_sandbox_restrictions_apply_on_spawn':
             return 'This session uses MCP-style sandboxing: changing permissions mid-session updates approval behavior, but sandbox/environment restrictions apply at session start.';
         case 'applies_on_next_message':
-            return 'Applies to the next message you send.';
+            return reason.params?.mode
+                ? t('agentInput.permissionMode.fromNextMessage', { mode: reason.params.mode })
+                : t('agentInput.model.applyTimingNextMessage');
         default:
             return '';
     }
@@ -98,11 +100,26 @@ export function describeEffectivePermissionMode(_params: {
     agentType: AgentType;
     selectedMode: PermissionMode;
     nextPromptMode?: PermissionMode;
+    /**
+     * What the answer under way still works with, where the Agent keeps it to the end (`activeTurnPermissionV1`).
+     * The Session's current mode, its Plan mode included, holds from the next message.
+     */
+    runningMode?: PermissionMode;
     metadata: Metadata | null;
     applyTiming: 'immediate' | 'next_prompt';
     sessionModeDescriptor?: AgentSessionModeDescriptor | null;
     nativeSandbox?: ResolvedManagedSessionDefaults['agentSandbox'];
 }): EffectivePermissionModeDescription {
+    const appliesOnNextMessage = (mode: PermissionMode | undefined): EffectivePermissionModeReason => ({
+        code: 'applies_on_next_message',
+        ...(mode === undefined ? {} : { params: { mode: getPermissionModeLabelForAgentType(_params.agentType, mode) } }),
+    });
+    if (_params.runningMode !== undefined) {
+        const next = describeEffectivePermissionMode({ ..._params, runningMode: undefined, nextPromptMode: undefined,
+            selectedMode: _params.nextPromptMode ?? _params.selectedMode, applyTiming: 'immediate' });
+        const reasons = [appliesOnNextMessage(next.effectiveMode)];
+        return { effectiveMode: _params.runningMode, nextPromptMode: next.effectiveMode, reasons, notes: reasons.map(noteForReason) };
+    }
     const agentId = resolveAgentIdFromFlavor(_params.agentType);
     const core = agentId ? getAgentCore(agentId) : null;
     const configOptionsState = readSessionConfigOptionsState(_params.metadata);
@@ -126,7 +143,7 @@ export function describeEffectivePermissionMode(_params: {
 
     if (!agentId || !core) {
         if (_params.applyTiming === 'next_prompt') {
-            reasons.push({ code: 'applies_on_next_message' });
+            reasons.push(appliesOnNextMessage(_params.nextPromptMode));
         }
         const notes = reasons.map(noteForReason).filter(Boolean);
         return { effectiveMode, nextPromptMode: _params.nextPromptMode, reasons, notes };
@@ -190,7 +207,7 @@ export function describeEffectivePermissionMode(_params: {
     }
 
     if (_params.applyTiming === 'next_prompt') {
-        reasons.push({ code: 'applies_on_next_message' });
+        reasons.push(appliesOnNextMessage(nextPromptMode));
     }
 
     const notes = reasons.map(noteForReason).filter(Boolean);

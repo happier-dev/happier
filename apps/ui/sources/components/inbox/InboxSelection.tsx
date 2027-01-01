@@ -1,8 +1,8 @@
 import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
-import { Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { createHappierListMultiSelectionStore, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_WORK_PANE_METRICS, createHappierListMultiSelectionStore, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { CollectionRowSelectionContext } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
@@ -54,8 +54,12 @@ export function InboxRowSelectionScope({ item, store, children }: React.PropsWit
     return <InboxRowSelectionContext.Provider value={binding}>{children}</InboxRowSelectionContext.Provider>;
 }
 
-/** Returning from an Inbox split detail brings focus back to its row in the same list. */
-export function InboxSplitDetailFocusReturn({ focus, items }: Readonly<{
+/**
+ * Keeps the keyboard in the list: closing the item open beside it brings focus back to that item's row, and an
+ * answered row that takes the focused control with it hands focus to the row in its place.
+ */
+export function InboxListFocusReturn({ focus, items }: Readonly<{
+    /** The item open beside the list; null where the list is the whole page. */
     focus: InboxItemFocus | null;
     items: readonly Pick<InboxItem, 'key' | 'focus' | 'source'>[];
 }>) {
@@ -71,6 +75,24 @@ export function InboxSplitDetailFocusReturn({ focus, items }: Readonly<{
             binding.requestFocus(closed.rowKey);
         }
     }, [binding, focus, items]);
+    const shown = React.useRef(items);
+    const successor = React.useRef<string | null>(null);
+    // `useInboxSelection`, in the list around this, forgets a row that left in its own layout effect, which runs after this one.
+    React.useLayoutEffect(() => {
+        const before = shown.current;
+        shown.current = items;
+        const focusedKey = binding?.store.getSnapshot().focusedKey ?? null;
+        if (before === items || focusedKey === null || items.some(item => item.key === focusedKey)) return;
+        const at = before.findIndex(item => item.key === focusedKey);
+        if (at < 0) return;
+        const left = new Set(items.map(item => item.key));
+        successor.current = [...before.slice(at + 1), ...before.slice(0, at).reverse()].find(item => left.has(item.key))?.key ?? null;
+    }, [binding, items]);
+    React.useEffect(() => {
+        const key = successor.current;
+        successor.current = null;
+        if (key !== null && Platform.OS === 'web' && document.activeElement === document.body) binding?.requestFocus(key);
+    }, [binding, items]);
     return null;
 }
 
@@ -81,16 +103,24 @@ export function useInboxRowSelection() {
 }
 
 /** While rows are being picked, a row's own controls rest: a press anywhere on the row picks it. */
-export function InboxRowControls({ children, style }: React.PropsWithChildren<{ style?: StyleProp<ViewStyle> }>) {
+export function InboxRowControls({ children, style, trailing }: React.PropsWithChildren<{
+    style?: StyleProp<ViewStyle>;
+    /** Beside the row's text: the controls stand next to each other, as the row shell sets its trailing group. */
+    trailing?: boolean;
+}>) {
     const selection = useInboxRowSelection();
     const picking = selection.isSelectionMode;
-    return <View style={style}>
-        <View style={picking ? styles.resting : null}>{children}</View>
+    // Focus on a row's control is focus on that row, for the list's own keys and `InboxListFocusReturn`.
+    return <View style={style} onFocus={selection.onFocus}>
+        <View style={[trailing ? styles.trailing : null, picking ? styles.resting : null]}>{children}</View>
         {picking ? <Pressable testID="inbox.row.pick" accessible={false} focusable={false} onPress={event => { selection.selectOnPress(event); }} style={StyleSheet.absoluteFill} /> : null}
     </View>;
 }
 
-const styles = StyleSheet.create(() => ({ resting: { opacity: 0.45, pointerEvents: 'none' } }));
+const styles = StyleSheet.create(() => ({
+    trailing: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_WORK_PANE_METRICS.rowPaddingPx },
+    resting: { opacity: 0.45, pointerEvents: 'none' },
+}));
 
 export function InboxSelectionBar({ store, model, questions, placement }: { store: HappierListMultiSelectionStore; model: InboxModel; questions: readonly InboxQuestion[]; placement?: 'inline' | 'pinned' }) {
     const selectedKeys = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().selectedKeys, () => store.getSnapshot().selectedKeys);

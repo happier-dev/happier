@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { McpServerCatalogEntryV1Schema, McpServerRuleV1Schema, McpServerPluginSettingsMapV1Schema,
   McpServerToolSettingsPatchV1Schema, McpServerToolsSnapshotV1Schema, refineMcpServerCatalogV1 } from './settingsV1.js';
@@ -42,7 +42,7 @@ export const McpServerCatalogRowFailureV1Schema = lazyZodSchema(() => z.strictOb
   reason: z.optional(z.string()),
 }));
 export const McpServerCatalogRowReadResponseV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ status: z.literal('present'), revision, content: StoredMcpServerCatalogContentV1Schema }),
+  z.strictObject({ status: z.literal('present'), revision, content: exactAnswerPart(StoredMcpServerCatalogContentV1Schema) }),
   z.strictObject({ status: z.literal('absent') }), z.strictObject({ status: z.literal('deleted'), revision }),
   McpServerCatalogRowFailureV1Schema,
 ]));
@@ -65,6 +65,8 @@ export const McpServerCatalogRowMutationResponseV1Schema = lazyZodSchema(() => z
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.minimum(-1)) }),
   z.strictObject({ status: z.literal('settings-conflict'), revision }), McpServerCatalogRowFailureV1Schema,
 ]));
+export const McpServerCatalogRowMutationResponseV1AnswerSchema: typeof McpServerCatalogRowMutationResponseV1Schema =
+  createAnswerReadSchema(McpServerCatalogRowMutationResponseV1Schema);
 export type McpServerCatalogRowMutationResponseV1 = z.infer<typeof McpServerCatalogRowMutationResponseV1Schema>;
 /** The already-captured Home/Account identity, not a transport endpoint or new id. */
 export const McpServerCatalogScopeV1Schema = lazyZodSchema(() => z.strictObject({

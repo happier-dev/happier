@@ -7,7 +7,7 @@ import { formatAccountApiTokenCredentialV1, parseAccountApiTokenCredentialV1 } f
 import { AccountApiTokenChildCreateRequestV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { createApiTokenEmbedSessionRecipientV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealSessionEmbedRecipientEnvelopeV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -135,7 +135,7 @@ describe('API-token Home operations', () => {
     const client = connect({ endpoint: home, token: formatAccountApiTokenCredentialV1({
       bearer: `hap_v1_${PARENT_ID}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`,
       wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), serverIdentityId, accountId, contentPublicKey,
-      permissionPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url') }) });
+      permissionKeyHash: encodeBase64(new Uint8Array(32).fill(5), 'base64url') }) });
     try {
       const creation = client.apiTokens.createChild({ label: 'Browser', expiresAt: EXPIRES_AT, grant });
       if (expired) {

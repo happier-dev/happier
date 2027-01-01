@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SESSION_DRAFT_PRESENCE_ROUTE, SessionDraftPresenceResponseSchema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { SessionStopRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
@@ -69,7 +70,7 @@ export async function openGuestGuardSession(access: GuardAccess): Promise<GuestG
           headers: { ...headers, Authorization: `Bearer ${token}` }, signal,
           timeout: configuration.sessionControlHttpTimeoutMs, maxRedirects: 0,
         });
-        return SessionDraftPresenceResponseSchema.parse(response.data).present
+        return answerReader(SessionDraftPresenceResponseSchema).parse(response.data).present
           ? { status: 'present' } as const : { status: 'absent' } as const;
       } catch {
         signal?.throwIfAborted();

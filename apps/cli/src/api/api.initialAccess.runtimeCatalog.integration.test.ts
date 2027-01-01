@@ -430,17 +430,17 @@ for (const owner of ['api', 'http'] as const) {
     it('materializes a ready direct E2EE recipient envelope only at the physical create boundary', async () => {
       const callerMachineKey = new Uint8Array(32).fill(7);
       const callerPublicKey = deriveBoxPublicKeyFromSeed(callerMachineKey);
-      const recipientContentKey = tweetnacl.box.keyPair();
-      const recipientSigningKey = tweetnacl.sign.keyPair();
-      const recipientContentKeySignature = signAccountContentKeyBindingV1({
-        accountSigningSecretKey: recipientSigningKey.secretKey,
-        contentPublicKey: recipientContentKey.publicKey,
-      });
+      const homeId = 'srv_home';
+      const accountSecret = new Uint8Array(32).fill(52);
+      const recipient = await createArtifactOwnerRecipientFixture({ homeId, accountId: 'recipient-account', accountSecret });
+      const recipientKey = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)));
       const e2eeCredentials = {
         token: 'token-1',
         encryption: { type: 'dataKey' as const, publicKey: callerPublicKey, machineKey: callerMachineKey },
       };
-      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(features(true, 'required_e2ee')))));
+      const homeFeatures = features(true, 'required_e2ee');
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...homeFeatures,
+        capabilities: { ...homeFeatures.capabilities, serverIdentity: { serverIdentityId: homeId } } })));
       vi.spyOn(axios, 'get').mockImplementation(async (url) => {
         if (String(url).endsWith('/v1/account/encryption/currentness')) {
           return { status: 200, data: {
@@ -452,10 +452,8 @@ for (const owner of ['api', 'http'] as const) {
       });
       vi.mocked(axios.post).mockImplementation(async (url, body) => {
         if (String(url).endsWith('/prepare-initial-recipient')) return { status: 200, data: {
-          kind: 'legacy', recipientAccountId: 'recipient-account',
-          recipientEd25519Pk: Buffer.from(recipientSigningKey.publicKey).toString('base64url'),
-          contentPublicKey: Buffer.from(recipientContentKey.publicKey).toString('base64'),
-          contentPublicKeySig: Buffer.from(recipientContentKeySignature).toString('base64'),
+          kind: 'other', recipientAccountId: 'recipient-account',
+          recipientEd25519Pk: recipient.recipientEd25519Pk, pqEnrollment: recipient.signedXWingRecipient,
         } };
         const payload = body as Record<string, any>;
         return { status: 200, data: { created: true, organizationPlacement: { folderId: null, tagIds: [] }, session: {
@@ -488,7 +486,7 @@ for (const owner of ['api', 'http'] as const) {
       expect(ownerDataKey).not.toBeNull();
       expect(openEncryptedDataKeyEnvelopeV1({
         envelope: decodeBase64(body.initialAccess.grants[0].accountEnvelopeInput.encryptedDataKey),
-        recipientSecretKeyOrSeed: recipientContentKey.secretKey,
+        recipient: recipientKey, kem: await loadXWingDraft11(), purpose: 'session',
       })).toEqual(ownerDataKey);
     });
 
@@ -539,8 +537,8 @@ for (const owner of ['api', 'http'] as const) {
           } }
         : { status: 404, data: {} });
       vi.mocked(axios.post).mockResolvedValue({ status: 200, data: {
-        kind: 'legacy', recipientAccountId: 'recipient-account', recipientEd25519Pk: 'not-base64url',
-        contentPublicKey: 'not-base64', contentPublicKeySig: 'not-base64',
+        kind: 'other', recipientAccountId: 'recipient-account', recipientEd25519Pk: 'not-base64url',
+        pqEnrollment: {},
       } });
       const directAccess: SessionInitialAccessDraftV1 = { grants: [{
         subject: { kind: 'account', accountId: 'recipient-account' }, accessLevel: 'view', canApprovePermissions: false,
@@ -704,13 +702,16 @@ for (const owner of ['api', 'http'] as const) {
       expect(axios.post).toHaveBeenCalledTimes(1);
     });
 
-    it('does not reinterpret a generic bad request as an update requirement', async () => {
+    it('keeps the Home’s generic bad request code in the terminal refusal', async () => {
       const response = { status: 400, data: { error: 'invalid-params' } };
       if (owner === 'api') vi.mocked(axios.post).mockRejectedValueOnce({ isAxiosError: true, response });
       else vi.mocked(axios.post).mockResolvedValueOnce(response);
-      const result = await create({ initialAccess }).catch((error: unknown) => error);
-      expect(result).not.toMatchObject({ kind: 'update_required' });
-      if (owner === 'api') expect(result).toMatchObject({ code: 'home_refused_session_request', response: { status: 400 } });
+      const refusal = await create({ initialAccess }).catch((error: unknown) => error);
+      expect(readSessionCreationTerminalSpawnErrorDetail(refusal)).toMatchObject({
+        kind: 'launch_error',
+        code: 'home_refused_session_request',
+        failureCause: { httpStatus: 400, retryable: false },
+      });
       expect(axios.post).toHaveBeenCalledTimes(1);
     });
 

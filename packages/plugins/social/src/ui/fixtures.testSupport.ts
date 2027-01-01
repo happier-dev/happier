@@ -197,6 +197,7 @@ export const PUBLISHED: readonly SocialPublishedPost[] = [
     account: X_ACCOUNT,
     publishedAt: at(12, 15),
     url: 'https://x.com/lumendev/status/1',
+    postUrls: ['https://x.com/lumendev/status/1', 'https://x.com/lumendev/status/2'],
     metrics: { asOf: at(13, 9), counts: { views: 14_200, likes: 212, reposts: 38 } },
     site: { status: 'measured', siteClicks: 186, signUps: 9, asOf: at(13, 9) },
     parts: [
@@ -238,6 +239,7 @@ export const PUBLISHED: readonly SocialPublishedPost[] = [
     account: LINKEDIN_ACCOUNT,
     publishedAt: at(10, 8, 30),
     url: 'https://www.linkedin.com/feed/update/1',
+    postUrls: ['https://www.linkedin.com/feed/update/1'],
     metrics: { asOf: at(11, 9), counts: { views: 3_100, likes: 88, reposts: 4 } },
     site: { status: 'notMeasured', reason: 'analyticsMissing' },
     parts: [{ text: 'Why we rebuilt our pricing page around one question.' }],

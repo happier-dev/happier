@@ -12,6 +12,8 @@ export type WorkerUpdateCardProps = Readonly<{
   /** The Run whose retained report the card shows, in the mounting surface's Account. */
   run: WorkerUpdateCardRunV1;
   testID?: string;
+  /** A Task's files fallback shows just the workspace files from the Run. */
+  taskResult?: 'files';
   /**
    * Shown while the host has no report for this Run (not finished, not read on this device, or a host without
    * Happier's report card, such as an isolated web frame). Keep your own short account of the work here.

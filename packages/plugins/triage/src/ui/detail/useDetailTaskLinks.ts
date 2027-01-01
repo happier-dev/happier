@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { usePluginHostApi, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginSurfaceVisible, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import type { TriageEntryRefV1, TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -10,6 +10,7 @@ import {
   projectDetailTaskLinks, readPassInternalTaskList, UNREAD_DETAIL_TASKS, type TaskLinkEntry, type TaskList,
 } from '../../internalTasks/source.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
+import { useReturnedTaskMerge } from './useReturnedTaskMerge.js';
 
 type ReadFailure = Exclude<PluginActionResultById['tasks.internal.read'], { status: 'applied' }>;
 type EditFailure = Exclude<PluginActionResultById['tasks.internal.edit'], { status: 'applied' }>;
@@ -20,22 +21,31 @@ export type IssueTaskLinkFailure =
 
 type DetailTaskLinkEntry = TaskLinkEntry & Readonly<{ workflowSubject: TriageSourceWorkflowSubjectV1 | null }>;
 
-/** The detail header supplies the subject and whether a PR already has a linked Session. */
-export function useDetailTaskLinks({ entry, hasLinkedSession = false }: Readonly<{
-  entry: DetailTaskLinkEntry | null;
+export function useDetailTaskLinks({ entry = null, unavailableIssueRef, sessionPullRequest, hasLinkedSession = false, pullRequestMerged = false }: Readonly<{
+  entry?: DetailTaskLinkEntry | null;
+  unavailableIssueRef?: TriageEntryRefV1;
+  sessionPullRequest?: Readonly<{ sessionId: string; bindingId: string; url: string }>;
   hasLinkedSession?: boolean;
+  pullRequestMerged?: boolean;
 }>) {
   const host = usePluginHostApi();
+  const observeMerge = usePluginSurfaceVisible() && pullRequestMerged;
   const data = usePluginUiDataClientOrNull();
   const { accountScope } = useSurfaceContext();
   const accountId = accountScope?.accountId;
   const serverId = accountScope?.serverId;
   const issue = entry !== null && isOutsideTaskSubjectV1(entry.workflowSubject) ? entry : null;
-  const subject = issue ?? (entry?.workflowSubject === 'pullRequest' && hasLinkedSession ? entry : null);
-  const webUrl = subject?.locator.webUrl;
-  const issueRef = issue?.entryRef;
-  const key = subject === null ? null
-    : JSON.stringify([subject.workflowSubject, entryReferenceComponents(subject.entryRef), webUrl]);
+  const pullRequest = entry?.workflowSubject === 'pullRequest' ? entry : null;
+  const subject = issue ?? (hasLinkedSession || observeMerge ? pullRequest : null);
+  const webUrl = subject?.locator.webUrl ?? sessionPullRequest?.url;
+  const issueRef = issue?.entryRef ?? unavailableIssueRef;
+  const pullRequestKey = sessionPullRequest !== undefined
+    ? JSON.stringify([sessionPullRequest.sessionId, sessionPullRequest.bindingId, sessionPullRequest.url])
+    : pullRequest === null ? null : JSON.stringify(entryReferenceComponents(pullRequest.entryRef));
+  const key = subject !== null
+    ? JSON.stringify([subject.workflowSubject, entryReferenceComponents(subject.entryRef), webUrl])
+    : issueRef !== undefined ? JSON.stringify(entryReferenceComponents(issueRef))
+    : sessionPullRequest !== undefined && observeMerge ? pullRequestKey : null;
   const readScope = React.useMemo(() => ({ host, data, key, accountId, serverId }), [host, data, key, accountId, serverId]);
   const [inventory, setInventory] = React.useState<Readonly<{
     scope: typeof readScope; pass: TaskList | null; readFailed: boolean;
@@ -82,9 +92,11 @@ export function useDetailTaskLinks({ entry, hasLinkedSession = false }: Readonly
   const read = inventory?.scope === readScope ? inventory : null;
   const taskPass = read?.pass ?? null;
   const links = React.useMemo(
-    () => projectDetailTaskLinks(taskPass, webUrl, issueRef),
-    [issueRef, taskPass, webUrl],
+    () => projectDetailTaskLinks(taskPass, webUrl, issueRef, unavailableIssueRef !== undefined),
+    [issueRef, taskPass, unavailableIssueRef, webUrl],
   );
+  const { mergeTask, ...displayLinks } = links;
+  const { mergeFailure } = useReturnedTaskMerge(pullRequestKey, observeMerge && read?.readFailed !== true ? mergeTask : null, true);
   const [operation, setOperation] = React.useState<Readonly<{
     host: typeof host; key: string; busy: boolean; failure: IssueTaskLinkFailure | null;
   }> | null>(null);
@@ -128,8 +140,14 @@ export function useDetailTaskLinks({ entry, hasLinkedSession = false }: Readonly
     }
   };
   return {
-    ...links,
+    ...displayLinks,
+    ...(read?.readFailed === true && unavailableIssueRef !== undefined ? { tasks: UNREAD_DETAIL_TASKS.tasks } : {}),
+    work: read?.readFailed === true ? UNREAD_DETAIL_TASKS.work : links.work,
+    mergeFailure,
+    /** The returned Task whose merge was asked about. */
+    mergeTask,
     returns: read?.readFailed === true ? UNREAD_DETAIL_TASKS.returns : links.returns,
+    issueEndings: read?.readFailed === true ? UNREAD_DETAIL_TASKS.issueEndings : links.issueEndings,
     fixBlock: read?.readFailed === true ? null : links.fixBlock,
     /** The person's Tasks have answered at least once, so an empty list means there are none. */
     known: taskPass !== null,

@@ -16,6 +16,7 @@ async function createFixture(
   followFailure?: Promise<Error>,
   source: 'startup' | 'resume' = 'startup',
   createFailure?: PluginError,
+  auth?: Readonly<{ refreshRuntimeAuth: (request: unknown) => Promise<unknown> }>,
 ) {
   const terminal = createTerminalHostFixture();
   let exit: Parameters<NonNullable<typeof terminal.service.subscribeExit>>[1] | undefined;
@@ -23,7 +24,8 @@ async function createFixture(
     exit = listener;
     return { dispose() {} };
   });
-  const fixture = createPluginContextFixture(terminal.service, createEventsFixture().service);
+  const fixture = createPluginContextFixture(terminal.service, createEventsFixture().service,
+    auth ? { sessionAuth: { services: auth } } : undefined);
   const ctx = { ...fixture, agentRuntime: { ...fixture.agentRuntime, awaitTurnPublication } };
   // Native transcript files and terminal process are the external boundaries.
   vi.mocked(ctx.agentRuntime.transcripts.fileFollow.follow).mockResolvedValue({
@@ -36,7 +38,12 @@ async function createFixture(
   }
   const operations = createClaudeUnifiedTerminalTurnOperations({
     ctx, directory: '/tmp/claude-project', happierSessionId: 'terminal-settlement',
-    hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+    hostPreference: 'zellij', launchEnv: auth ? {
+      HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+        kind: 'profile', serviceId: 'claude-subscription', profileId: 'profile-1',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+      }]),
+    } : {}, permissionMode: 'default',
     ...(source === 'resume' ? { launchIntent: { kind: 'resume_native', providerSessionId: 'claude-native' } } : {}),
   });
   const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
@@ -79,6 +86,55 @@ async function createFixture(
 }
 
 describe('Claude terminal native settlement', () => {
+  it.each(['usage_limit', 'auth_error'] as const)('reports a dated native %s on its original turn', async source => {
+    const refreshRuntimeAuth = vi.fn(async (_request: unknown) => ({ status: 'unavailable' as const }));
+    const f = await createFixture(undefined, undefined, 'startup', undefined, { refreshRuntimeAuth });
+    const timestamp = '2026-01-03T03:01:00.000Z';
+    try {
+      await f.send();
+      await f.user();
+      await f.hook('claude-native', { hook_event_name: 'StopFailure', session_id: 'claude-native', timestamp,
+        ...(source === 'usage_limit'
+          ? { error: 'rate_limit', last_assistant_message: "You've hit your session limit" }
+          : { error: 'invalid_grant', last_assistant_message: 'OAuth access token has been revoked.' }),
+      });
+      expect(f.events.filter(event => event.kind === 'turn-start' || event.kind === 'turn-failed' || event.kind === 'turn-complete'))
+        .toMatchObject([
+          { kind: 'turn-start', turnId: 'host-turn' },
+          { kind: 'turn-failed', turnId: 'host-turn', diagnostic: { details: { source, occurredAt: Date.parse(timestamp) } } },
+        ]);
+      if (source === 'auth_error') {
+        expect(refreshRuntimeAuth).toHaveBeenCalledWith(expect.objectContaining({
+          classification: expect.objectContaining({ runtimeIssueFingerprint: expect.stringContaining(String(Date.parse(timestamp))) }),
+        }));
+      }
+    } finally { await f.session.dispose(); }
+  });
+
+  it('reports the clock of a dated helper refusal and leaves undated refusals undated without settling the parent', async () => {
+    const refreshRuntimeAuth = vi.fn(async (_request: unknown) => ({ status: 'unavailable' as const }));
+    const f = await createFixture(undefined, undefined, 'startup', undefined, { refreshRuntimeAuth });
+    const timestamp = '2026-01-03T03:01:00.000Z';
+    try {
+      await f.send();
+      await f.user();
+      for (const date of [{ timestamp }, {}, {}]) {
+        await f.hook('claude-native', { hook_event_name: 'StopFailure', session_id: 'claude-native',
+          agent_id: 'helper', error: 'invalid_grant', last_assistant_message: 'OAuth access token has been revoked.', ...date });
+      }
+      expect(refreshRuntimeAuth.mock.calls.map(([request]) => request)).toMatchObject([
+        { classification: { kind: 'auth_expired', runtimeIssueFingerprint: expect.stringContaining(String(Date.parse(timestamp))) } },
+        { classification: { kind: 'auth_expired' } },
+        { classification: { kind: 'auth_expired' } },
+      ]);
+      for (const [request] of refreshRuntimeAuth.mock.calls.slice(1)) {
+        expect(request).not.toHaveProperty('classification.runtimeIssueFingerprint');
+      }
+      expect(f.events.filter(event => event.kind === 'turn-start' || event.kind === 'turn-failed' || event.kind === 'turn-complete'))
+        .toMatchObject([{ kind: 'turn-start', turnId: 'host-turn' }]);
+    } finally { await f.session.dispose(); }
+  });
+
   it('carries the missing CLI refusal before any prompt was written', async () => {
     const code = SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
     const f = await createFixture(undefined, undefined, 'startup', new PluginError({
@@ -434,12 +490,50 @@ describe('Claude terminal native settlement', () => {
     } finally { await f.session.dispose(); }
   });
 
+  it('releases the recognized usage limit before writing the waiting continuation and respects active compaction', async () => {
+    const f = await createFixture();
+    const read = (name: string) => readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), 'utf8');
+    const idle = read('healthy-92862-idle.ansi');
+    let screen = idle;
+    const port = createFakeControlPort({ captures: [], onSendSpecialKey: key => {
+      if (key === 'Escape') screen = idle;
+    } });
+    vi.mocked(f.terminal.service.controlPort).mockResolvedValue({ ...port,
+      captureScreen: async () => ({ status: 'captured', capture: { text: screen, capturedAtMs: Date.now(), hostKind: 'zellij' } }) });
+    vi.mocked(f.terminal.service.captureInputState).mockImplementation(async () => ({
+      stable: true, currentInput: screen, observedAt: Date.now(),
+    }));
+    const writes = vi.mocked(f.terminal.service.injectUserPrompt);
+    const send = (index: number, text: string) => f.session.send({
+      inputIds: [`input-${index}`], input: { text }, delivery: { kind: 'newTurn', turnId: `turn-${index}` },
+    });
+    try {
+      await f.hook('claude-native', { hook_event_name: 'PreCompact', session_id: 'claude-native', trigger: 'auto' });
+      screen = read('claude-2.1.316-cropped-usage-limit.txt');
+      await send(2, 'Continue');
+      expect(writes).not.toHaveBeenCalled();
+      expect(port.log).toEqual([]);
+      await f.session.connectedServiceApplicationSettled?.();
+      expect(port.log).toEqual([{ type: 'key', key: 'Escape' }]);
+      expect(writes).not.toHaveBeenCalled();
+
+      await f.hook('claude-native', { hook_event_name: 'PostCompact', session_id: 'claude-native', trigger: 'auto' });
+      await vi.waitFor(() => expect(writes.mock.calls.map(([, input]) => input.text)).toEqual(['Continue']));
+      await f.row({ type: 'user', uuid: 'first-continuation', message: { role: 'user', content: 'Continue' } });
+      await f.hook('claude-native', { hook_event_name: 'Stop', session_id: 'claude-native' });
+      await send(3, 'Follow-up');
+      await vi.waitFor(() => expect(writes.mock.calls.map(([, input]) => input.text)).toEqual(['Continue', 'Follow-up']));
+      expect(port.log).toEqual([{ type: 'key', key: 'Escape' }]);
+    } finally { await f.session.dispose(); }
+  });
+
   it.each([
     { message: 'waits before the account changes', sends: 'before' },
     { message: 'continues the Session after the account changed', sends: 'after' },
     { message: 'was refused while Claude was still running', sends: 'steered' },
     { message: 'never comes', sends: 'never' },
-  ] as const)('closes the usage-limit panel of a failed Turn only for a message: it $message', async ({ sends }) => {
+    { message: 'never comes and an unrelated chooser is open', sends: 'unrelated' },
+  ] as const)('releases the usage-limit panel of a failed Turn for an exact account application or before a message: it $message', async ({ sends }) => {
     const f = await createFixture();
     const read = (name: string) => readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), 'utf8');
     let screen = read('healthy-92862-idle.ansi');
@@ -462,7 +556,9 @@ describe('Claude terminal native settlement', () => {
     try {
       await f.send();
       await f.user();
-      screen = read('claude-2.1.316-cropped-usage-limit.txt');
+      screen = sends === 'unrelated'
+        ? ['What do you want to do?', '❯ 1. Stop and wait for the build to finish', '  2. Cancel the build'].join('\n')
+        : read('claude-2.1.316-cropped-usage-limit.txt');
       if (sends === 'steered') {
         await expect(next('steer', 'host-turn')).resolves.not.toMatchObject({ status: 'admitted' });
       }
@@ -472,10 +568,11 @@ describe('Claude terminal native settlement', () => {
       expect(port.log).toEqual([]);
       if (sends === 'before') await next('newTurn', 'next-turn');
       await f.session.connectedServiceApplicationSettled?.();
+      if (sends !== 'before') expect(port.log).toEqual(sends === 'unrelated' ? [] : [{ type: 'key', key: 'Escape' }]);
       if (sends === 'after' || sends === 'steered') await next('newTurn', 'next-turn');
       const idle = read('healthy-92862-idle.ansi');
-      expect(port.log).toEqual(sends === 'never' ? [] : [{ type: 'key', key: 'Escape' }]);
-      expect(screenAtWrite).toEqual(sends === 'never' ? [idle] : [idle, idle]);
+      expect(port.log).toEqual(sends === 'unrelated' ? [] : [{ type: 'key', key: 'Escape' }]);
+      expect(screenAtWrite).toEqual(sends === 'never' || sends === 'unrelated' ? [idle] : [idle, idle]);
     } finally { await f.session.dispose(); }
   });
 });

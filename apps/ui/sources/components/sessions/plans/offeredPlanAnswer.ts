@@ -1,6 +1,4 @@
-import { DECLINED_PLAN_OPENING, isNativePlanRevisionFeedback } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
-import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
-import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { CHANGED_PLAN_OPENING, DECLINED_PLAN_OPENING, isNativePlanRevisionFeedback } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, type SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import type { ToolCall } from '@happier-dev/session-core/messages';
@@ -8,8 +6,14 @@ import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatus
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
+import { isChangedPlan } from './changedPlanText';
 
-const CHANGED_PLAN_OPENING = 'The person changed your plan.';
+export function readPlanChangeOwnerOnly(error: unknown): HappyError | undefined {
+    return error instanceof HappyError && error.code === 'permission_response_invalid'
+        && error.failureCause?.phase === 'rpc.handler.permission.native_choice'
+        && error.failureCause.errorCode === 'policy_denied_field' ? error : undefined;
+}
 
 /**
  * What the Agent reads when the person changed its plan: the plan's own fields after plain words. Providers mark every
@@ -22,21 +26,19 @@ export function changedPlanAnswer(toolName: string, plan: Readonly<Record<string
 }
 
 /** What the Agent reads after "Don't do this". On a bare refusal a real Claude told the person their plan was still waiting for approval. */
-export function declinedPlanAnswer(): string {
+export function declinedPlanAnswer(offer?: Readonly<{ summary: string; key: string }>): string {
     return `${DECLINED_PLAN_OPENING} This is their answer, not an error, and no work has started. `
-        + "Stop here: don't start the work, and don't offer this plan again unless they ask for it. If they want something else, they will write to you.";
+        + "Stop here: don't start the work, and don't offer this plan again unless they ask for it. If they want something else, they will write to you."
+        + (offer ? `\n\nRefused offer: ${offer.key}\nPlan: ${offer.summary}` : '');
+}
+
+export function isDeclinedPlanAnswer(text: string | undefined): boolean {
+    return text?.startsWith(DECLINED_PLAN_OPENING) ?? false;
 }
 
 /** Whether an answer's words were written for the Agent. The call's own row already says what the person answered. */
 export function isPlanAnswerForAgent(answer: string): boolean {
-    return answer.startsWith(DECLINED_PLAN_OPENING) || isChangedPlan(answer);
-}
-
-/** Whether an answer is the person's changed plan. Earlier answers are the plan's fields without words. */
-function isChangedPlan(answer: unknown): boolean {
-    const fields = typeof answer === 'string' && answer.startsWith(CHANGED_PLAN_OPENING) ? answer.slice(answer.indexOf('{')) : answer;
-    const { plan } = readRecord(maybeParseJson(fields));
-    return typeof plan === 'string' && plan.trim().length > 0;
+    return isDeclinedPlanAnswer(answer) || isChangedPlan(answer);
 }
 
 /** Select the foreground plan from the Session's unanswered permissions. */
@@ -56,8 +58,8 @@ export function selectOfferedPlanDecline(choices: readonly SessionPermissionChoi
 }
 
 /**
- * What a kept answer to a plan does once the Agent gets it. An Agent's own choice counts by its id: its `approved` is
- * only there for older computers.
+ * A kept plan answer uses the Agent's choice ID when present. The permission footer's `presentGivenPermissionAnswer`
+ * reads `approved` when it can't match the choice ID to an offered choice.
  */
 export function readWaitingPlanAnswer(given: PendingNativeAnswerContent, start: SessionPermissionChoice | undefined): 'start' | 'change' | 'decline' {
     const choice = given.nativeChoice;

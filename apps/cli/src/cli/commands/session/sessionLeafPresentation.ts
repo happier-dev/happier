@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import { ok } from '@happier-dev/cli-common/output';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { SessionStatusResultSchema, SessionStopResultSchema, SessionWaitResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionStatusResultSchema, SessionStopResultSchema, SessionWaitResultSchema } from '@happier-dev/protocol/sessions/control/commandResults';
 import { SessionRollbackRangePublicationFailureSchema } from '@happier-dev/protocol/sessions/rollback';
 
 import type { ActionCliPresentation } from '@/cli/actions/commandPresentation';
@@ -175,6 +175,8 @@ export const SESSION_STOP_PRESENTATION: ActionCliPresentation = {
     const result = SessionStopResultSchema.safeParse(payload);
     if (!result.success || result.data.stopped || result.data.stopOutcome?.status !== 'physical_stop_unconfirmed') return null;
     const { sessionId, stopOutcome, failureCause, effectAttempted, processFailure, holdFailure, holdRecorded } = result.data;
+    // The computer has the request and the Session is ending; that is not a failed Stop.
+    if (stopOutcome.reason === 'daemon_stop_requested' && !holdFailure) return null;
     const recovery = stopOutcome.reason === 'target_daemon_unavailable'
       ? '. If the computer is gone for good, remove it in the Happier app: Machines → Details → Remove machine.'
       : '';
@@ -224,6 +226,10 @@ export const SESSION_STOP_PRESENTATION: ActionCliPresentation = {
     }
     if (result.stopOutcome?.status === 'stopped_cleanup_incomplete') {
       console.log(chalk.yellow('!'), 'session stopped; local cleanup could not be completed');
+      return true;
+    }
+    if (result.stopOutcome?.status === 'physical_stop_unconfirmed' && result.stopOutcome.reason === 'daemon_stop_requested') {
+      console.log(chalk.yellow('!'), 'session is stopping; it has not ended yet');
       return true;
     }
     console.log(chalk.yellow('!'), 'stop could not be confirmed');

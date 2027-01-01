@@ -10,6 +10,7 @@ import type { FileFindSeed } from '@/components/appShell/panes/fileFindSeedHando
 import type { CodeEditorFindHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { FindBar } from '@/components/ui/find/FindBar';
 import { FindBarPlacement } from '@/components/ui/find/FindBarPlacement';
+import { usePageBodyBottomCover } from '@/components/ui/layout/useFloatingChromeClearance';
 import { useFindSurfaceFocusReturn } from '@/components/ui/find/useFindSurfaceFocusReturn';
 import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useFindSurfaceRegistration } from '@/keyboard/KeyboardShortcutProvider';
@@ -127,8 +128,10 @@ function CodeEditorWithFindImpl(props: CodeEditorWithFindProps) {
             clear();
         }
     }, [clear, eligible, find, sharedOpen]);
+    // The engine owns its scrolling, so it ends above a seated Find bar instead of running beneath it.
+    const findCover = usePageBodyBottomCover(true);
     return (
-        <View ref={localRootRef} style={{ flex: 1 }}>
+        <View ref={localRootRef} style={{ flex: 1, paddingBottom: sharedOpen ? findCover : 0 }}>
             {props.renderEditor ? props.renderEditor(publishEditorHandle) : <CodeEditor
                 ref={publishEditorHandle}
                 resetKey={props.resetKey}

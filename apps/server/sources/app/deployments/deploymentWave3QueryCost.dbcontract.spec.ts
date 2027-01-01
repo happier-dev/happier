@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -83,7 +83,7 @@ async function createPlainArtifact(accountId: string, kind: string, body: unknow
 }
 
 async function createMachine(accountId: string, deploymentAppDeploymentId?: string) {
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({
         data: {
             id: randomUUID(),
@@ -97,7 +97,7 @@ async function createMachine(accountId: string, deploymentAppDeploymentId?: stri
             }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             installationId: randomUUID(),
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             ...(deploymentAppDeploymentId ? { deploymentAppDeploymentId } : {}),
         },
     });

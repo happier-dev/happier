@@ -9,6 +9,7 @@ import type { Server, Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { AutomationTriggerIdSchema, encodePlainMachineStoredContent, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 } from '@happier-dev/protocol';
+import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
@@ -94,7 +95,7 @@ import { connectJourneyApp } from '@/app/sandboxes/homeComputeJourney.composed.t
 
 import { reportManagedAcquire, submitManagedAcquire } from './managedMutations';
 import { createCloudRunPreset } from '@/app/workers/hostedServerProviders.testkit';
-import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
 import { testAccountActionCustody } from '../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
@@ -340,10 +341,10 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         contributionRef: admitted.presetContent.content.v.launch!.provider, schemaVersion: 1, value: nativeResource } } });
                 if (!report) throw new Error('Expected the hosted acquisition report');
                 await reportManagedAcquire({ ...correlation, result: { kind: 'bound' }, presetContent: report.content });
-                const keys = tweetnacl.sign.keyPair();
+                const keys = installationKeyPairFixture();
                 const enrolled = await inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: admitted.machine.id, nativeResource,
-                    installationPublicKey: keys.publicKey, hostedInstallation: { installationId: randomUUID(),
-                        installationEd25519Pk: Buffer.from(keys.publicKey).toString('base64url'),
+                    installationMlDsa65PublicKey: keys.publicKey, hostedInstallation: { installationId: randomUUID(),
+                        installationMlDsa65Pk: Buffer.from(keys.publicKey).toString('base64url'),
                         installationXWingPk: Buffer.alloc(1216, 7).toString('base64url') } }));
                 if (enrolled.nativeRegistration?.kind !== 'hosted-plain') throw new Error('Expected the plain guest sign-in');
                 // The sign-in its Home gave this computer, as the daemon reads it back from its store.
@@ -355,7 +356,6 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                 const recipient = installationRecipientFixture(keys, installationId!);
                 const stored = await db.machine.update({ where: { id: enrolled.enrolledMachineId }, data: { active: true, lastActiveAt: new Date(),
                     installationXWingPublicKey: Uint8Array.from(recipient.installationXWing.publicKey),
-                    installationXWingKeySignature: Uint8Array.from(Buffer.from(recipient.installationXWingKeySignature!, 'base64url')),
                     metadata: encodePlainMachineStoredContent(metadata), operationProtocolCapabilitiesRevision: 1,
                     operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } });
                 const machineId = stored.id;
@@ -365,7 +365,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         enrolledMachineId: machineId, expectedInstallationId: installation.installationId }))).toMatchObject({ bound: true });
                 }
                 const identity = { version: 1 as const, createdAt: 1,
-                    installationId: installation.installationId, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                    installationId: installation.installationId, publicKey: Buffer.from(keys.secretKey.slice(32)).toString('base64url'),
                     privateKey: Buffer.from(keys.secretKey).toString('base64url') };
                 vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
                 vi.spyOn(installationStore, 'readOrCreateInstallationIdentity').mockResolvedValue(identity);
@@ -410,6 +410,8 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         Reflect.set(client, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
                             if (event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1)
                                 return new Promise(resolve => { void getSocketHandler(homeSocket, event)(payload, resolve); });
+                            if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1)
+                                return { v: 1, result: 'success', revision: stored.operationProtocolCapabilitiesRevision ?? 0 };
                             const field = event === 'machine-update-metadata' ? 'metadata' : event === 'machine-update-state' ? 'daemonState' : null;
                             if (!field) return resolveApiSessionSocketDefaultAck(event, payload);
                             if (!payload || typeof payload !== 'object') throw new Error('Invalid Machine write');
@@ -501,7 +503,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                 ended.worked = await readFile(marker, 'utf8').catch(() => 'nothing set up');
                                 return { state: 'succeeded' };
                             },
-                            finishOwnCreationSetup: finishSetup });
+                            finishOwnCreationSetup: (requestId, signal) => finishSetup(requestId, signal).then(({ failure }) => failure) });
                         return ended;
                     };
                     const runNextScheduled = async () => {
@@ -516,7 +518,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         let sessionId: string | undefined;
                         await executeClaimedRun({ machineId, heartbeatMs: 60_000, leaseDurationMs: 120_000, signal: new AbortController().signal,
                             claimed, claimClient, resolveAutomationAccountEncryption: async () => ({ kind: 'available', witness }),
-                            finishOwnCreationSetup: finishSetup,
+                            finishOwnCreationSetup: (requestId, signal) => finishSetup(requestId, signal).then(({ failure }) => failure),
                             // The Agent process is the boundary. Its Session is created through the real Home route.
                             coordinateWorkflowRun: async () => {
                                 expect(await readFile(marker, 'utf8')).toBe('setup\n');

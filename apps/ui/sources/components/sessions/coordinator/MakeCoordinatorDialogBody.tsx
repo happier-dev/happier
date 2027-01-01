@@ -1,8 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { COORDINATOR_KEEP_VALUES } from '@happier-dev/protocol/account/settings/accountSettings';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionCoordinatorEnableResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorActionsV1';
 import { suggestSessionCoordinatorManagerV1, type SessionCoordinatorRuleCensusV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorSetupV1';
 import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
@@ -13,6 +13,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { describeSessionRoleRefusal } from '@/components/roles/session/sessionRole';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
+import { describeUnreadLeveledSettingChoice } from '@/components/settings/levels/leveledSettingWords';
 import { CoordinatorKeepListPreview } from '@/components/settings/coordination/CoordinatorKeepPreviews';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
@@ -48,6 +49,7 @@ import { getSessionName, shouldShowAbortButtonForSessionState, useSessionStatus 
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { MakeCoordinatorRoleHeld } from './MakeCoordinatorRoleHeld';
+import type { ReadyFolderLead } from './adoptSessionFolderUnderLead';
 
 import {
     applyMakeCoordinatorEffectsToDraft,
@@ -61,7 +63,11 @@ import {
     type MakeCoordinatorKeep,
 } from './makeCoordinatorModel';
 
-export type MakeCoordinatorDialogProps = CustomModalInjectedProps & Readonly<{ sessionId: string; serverId: string }>;
+export type MakeCoordinatorDialogProps = CustomModalInjectedProps & Readonly<{
+    sessionId: string;
+    serverId: string;
+    onCoordinatorReady?: (lead: ReadyFolderLead) => void;
+}>;
 type RuleScope = 'project' | 'home';
 type RuleCount = FollowRuleMatchCount;
 type Census = SessionCoordinatorRuleCensusV1 | null | 'loading';
@@ -88,7 +94,8 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
     const { sessionId, serverId } = props;
     const session = useSession(sessionId, serverId);
     const { ownerMetadata, read, projectRead, projectSelection } = useSessionManagedDefaults({ session, serverId });
-    const readyDefaults = read.status === 'ready' ? read.context : null;
+    const readyDefaults = read.status === 'ready' || projectRead.status === 'error'
+        || (read.status === 'unavailable' && read.reason === 'unavailable') ? read.context : null;
     const [previousDefaults, setPreviousDefaults] = React.useState(readyDefaults);
     React.useEffect(() => {
         if (readyDefaults) setPreviousDefaults(readyDefaults);
@@ -105,13 +112,19 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
             return { error };
         }
     }, [serverId, sessionId, projectSelection, managedDefaults, ruleIds]);
-    const failure = setup?.error ?? (projectRead.status === 'error' || projectRead.status === 'unavailable' ? projectRead.error : null);
+    const failure = setup?.error ?? (projectRead.status === 'unavailable' ? projectRead.error : null);
+    const settingsIssue = setup?.draft?.settingsIssue;
+    const unreadChoice = settingsIssue ? describeUnreadLeveledSettingChoice(settingsIssue.source, { projectName: projectRead.data?.source?.name,
+        teamName: projectRead.data?.teamName ?? undefined, organization: managedDefaults?.policyDefaults?.organization }) : null;
     React.useEffect(() => {
-        if (!failure) return;
+        if (!failure && !settingsIssue) return;
         publishPresentationNotice({ key: `session-coordinator:${serverId}:${sessionId}`,
-            severity: 'error', message: t('sessionCoordinator.make.failed') });
-        props.onClose();
-    }, [failure, props.onClose, serverId, sessionId]);
+            severity: failure ? 'error' : 'warning',
+            message: failure ? t('sessionCoordinator.make.failed')
+                : `${unreadChoice} ${t('leveledSettings.unread.coordinator')}`,
+            code: settingsIssue?.status === 'unavailable' ? settingsIssue.failure.errorCode : settingsIssue?.status });
+        if (failure) props.onClose();
+    }, [failure, settingsIssue, unreadChoice, props.onClose, serverId, sessionId]);
     if (!setup?.draft) return null;
     return <MakeCoordinatorAdmittedDialog {...props} preparedDraft={setup.draft} session={session}
         ownerMetadata={ownerMetadata} defaultsReady={readyDefaults !== null} />;
@@ -171,7 +184,7 @@ function MakeCoordinatorAdmittedDialog(props: MakeCoordinatorDialogProps & Reado
         const result = await sessionCoordinatorActions.enable(sessionId, buildMakeCoordinatorEnableInput({ ...draft, managedBySessionId }, { currentManagerSessionId }), { serverId });
         setSubmitting(false);
         if (!result.ok) { setFootnote(t('sessionCoordinator.make.failed')); return; }
-        if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+        if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
             setFootnote(t('sessionCoordinator.make.waitingApproval'));
             return;
         }
@@ -193,6 +206,7 @@ function MakeCoordinatorAdmittedDialog(props: MakeCoordinatorDialogProps & Reado
             return;
         }
         publishMakeCoordinatorNotice({ serverId, sessionId, name, ruleOn: draft.rules.some((rule) => rule.enabled) });
+        props.onCoordinatorReady?.({ serverId, sessionId });
         onClose();
     };
     const submitRef = React.useRef(submit);
@@ -348,7 +362,7 @@ function RoleField(props: Readonly<{ roleId: string; onChange: (roleId: string) 
                 title: t('sessionCoordinator.make.role'),
                 subtitle: t('sessionCoordinator.make.roleDescription'),
                 showSelectedSubtitle: false,
-                detailFormatter: () => selected ? roleDisplayName(selected.role) : (catalog.status === 'ready' ? t('common.unavailable') : t('common.loading')),
+                detailFormatter: () => selected ? roleDisplayName(selected.role) : (catalog.status === 'ready' ? t('leveledSettings.roleGone') : t('common.loading')),
                 field: selected ? { leading: mark(selected.role, 16, selected.roleId) } : undefined,
                 itemProps: { subtitleLines: 0 },
             }}

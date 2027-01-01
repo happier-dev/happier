@@ -6,9 +6,6 @@ import type { ExternalSessionsSource, PluginSourceCustodyV1 } from '@happier-dev
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { configuredExternalSessionSettingsRevision, subscribeConfiguredExternalSessionSettings, type ConfiguredExternalSessionSettings } from './configuredSourceSettings';
 
-import { fetchAccountProfile } from '@/api/accountProfile';
-import { ensureExternalSessionLink } from '@/api/session/external/linking/ensureExternalSessionLink';
-import { loadLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import {
   indexAgentRoutingIdsByContributionIdentity,
   readAgentRoutingIdForContributionIdentity,
@@ -16,7 +13,6 @@ import {
 import type { StoredCredentials } from '@/persistence';
 import type { ExternalSessionMaterializeAccountAdmission } from '@/session/actions/externalSessions/materializeAction';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { captureExternalSessionOperationAccountAdmission } from '@/session/actions/externalSessions/operationRecordStore';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { createExternalSessionSourceKeyOwnerFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
 import {
@@ -482,6 +478,7 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
     const credentials = input.accountAdmission?.credentials ?? await requireCredentials(params);
     const machineId = requireMachineId(params);
     const agentId = ExternalSessionsAgentIdSchema.parse(input.ref.agentId);
+    const { ensureExternalSessionLink } = await import('@/api/session/external/linking/ensureExternalSessionLink');
     const linked = await ensureExternalSessionLink({
       credentials,
       machineId,
@@ -522,7 +519,8 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
       captureAccount: async () => {
         const credentials = await requireCredentials(params);
         const admission = params.activeServerDir
-          ? await captureExternalSessionOperationAccountAdmission(params.activeServerDir, credentials)
+          ? await (await import('@/session/actions/externalSessions/operationRecordStore'))
+            .captureExternalSessionOperationAccountAdmission(params.activeServerDir, credentials)
           : { credentials };
         return admission;
       },
@@ -559,6 +557,7 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
     }) => {
       const credentials = accountAdmission?.credentials ?? await requireCredentials(params);
       const machineId = requireMachineId(params);
+      const { loadLinkedExternalSession } = await import('@/api/session/external/takeover/loadLinkedExternalSession');
       const loaded = await loadLinkedExternalSession({
         credentials,
         sessionId,
@@ -643,6 +642,7 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
     readAccount: async () => {
       if (!readsConnectedProfiles) return Object.freeze({ connectedServicesV2: [] });
       const credentials = await requireCredentials(params);
+      const { fetchAccountProfile } = await import('@/api/accountProfile');
       const { connectedServicesV2 } = await fetchAccountProfile({ token: credentials.token });
       return Object.freeze({ connectedServicesV2, accountScopeKey: resolveAccountSettingsScopeKey(credentials) });
     },

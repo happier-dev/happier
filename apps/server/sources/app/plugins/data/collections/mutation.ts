@@ -2183,7 +2183,7 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             const rowDbId = existing ? existing.id : randomBytes(16).toString('base64url');
             if (firstWriteKey) {
                 const content = operation.content;
-                const recipient = cachedSealRecipient ?? (cachedSealRecipient = await readAccountSealRecipientInTx(input.tx, input.accountId));
+                const recipient = cachedSealRecipient ?? (cachedSealRecipient = await readAccountSealRecipientInTx(input.tx, input.accountId, { untilComputersReady: true }));
                 if (content.t !== 'encrypted' || (recipient.kind !== 'legacy' && recipient.kind !== 'other')
                     || !openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: firstWriteKey },
                         ciphertext: content.c })) {

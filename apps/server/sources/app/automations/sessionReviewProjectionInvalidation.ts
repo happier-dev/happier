@@ -6,11 +6,12 @@ import type { CauseRow } from './automationRunCauseCodec';
 /** Publication acquisition and invalidation consume the changed Run's immutable cause. */
 export function getSessionReviewProjectionIdForRun(run: Pick<CauseRow,
     'causeTriggerKind' | 'causeSessionLifecycleEvent' | 'causeSourceSessionId'>): string | null {
-    return run.causeTriggerKind === 'sessionLifecycle'
-        && (run.causeSessionLifecycleEvent === 'parentTurnCompleted'
-            || run.causeSessionLifecycleEvent === 'parentTurnFailed'
-            || run.causeSessionLifecycleEvent === 'parentTurnCancelled')
+    return run.causeTriggerKind === 'sessionLifecycle' && sessionLifecycleEventInvalidatesReview(run.causeSessionLifecycleEvent)
         ? run.causeSourceSessionId : null;
+}
+
+export function sessionLifecycleEventInvalidatesReview(event: string | null): boolean {
+    return event === 'parentTurnCompleted' || event === 'parentTurnFailed' || event === 'parentTurnCancelled';
 }
 
 /** Run lifecycle changes release the review barrier through incumbent Session hints. */

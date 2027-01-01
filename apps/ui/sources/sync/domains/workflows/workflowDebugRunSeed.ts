@@ -28,6 +28,7 @@ export type WorkflowDebugOccurrence = Readonly<{
 
 export type WorkflowDebugRunSeed = WorkflowDebugOccurrence & Readonly<{
   sourceRunId: string;
+  originSessionId?: string;
   /** The saved workflow the Run came from; the editor shows the debug context only for that workflow. */
   definitionId: string;
   sourceStructure: Readonly<{

@@ -10,6 +10,7 @@ export const en = {
         chooseMachineFirst: 'Choose a machine first',
         addFolder: 'Add folder',
         noFolder: 'No folder',
+        containerProjectFolder: 'The container’s project folder',
         noFolderDescription: 'Happier keeps a private folder for this chat',
         removeFolder: 'Remove folder',
         a11y: {

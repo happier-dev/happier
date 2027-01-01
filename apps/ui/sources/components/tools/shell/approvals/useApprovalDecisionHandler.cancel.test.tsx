@@ -275,7 +275,7 @@ describe('built-in approval decisions through the canonical owner', () => {
             executionOriginV1: { v: 1, authority: 'account_automation', surface: 'api', caller: { kind: 'host' },
                 serverId, serverIdentityId: 'srv_approval-settlement', accountId: 'bob', principalId: 'principal', credentialId: 'credential',
                 machineId: 'machine', sessionId: 'source', target: { kind: 'session', sessionId: 'source' },
-                actionId: 'session.archive', requestId: 'title-request', externalActionInputSignature: 'a'.repeat(86),
+                actionId: 'session.archive', requestId: 'title-request', externalActionInputSignature: 'a'.repeat(4412),
                 externalActionExecutionAuthorization: { v: 1, token: 'synthetic-private-daemon-authorization', binding: {
                     serverIdentityId: 'srv_approval-settlement', accountId: 'bob', principalId: 'principal', credentialId: 'credential',
                     grant: API_TOKEN_FULL_GRANT_V1, machineId: 'machine', custodianAccountId: 'bob', installationId: 'machine-installation',
@@ -421,7 +421,7 @@ describe('built-in approval decisions through the canonical owner', () => {
             executionOriginV1: { v: 1, authority: 'account_automation', surface: 'api', caller: { kind: 'host' },
                 serverId, serverIdentityId: 'srv_approval-settlement', accountId: 'bob', principalId: 'principal', credentialId: 'credential',
                 machineId: 'machine', sessionId: 'source', target: { kind: 'session', sessionId: 'source' },
-                actionId: 'session.archive', requestId: 'title-request', externalActionInputSignature: 'a'.repeat(86),
+                actionId: 'session.archive', requestId: 'title-request', externalActionInputSignature: 'a'.repeat(4412),
                 externalActionExecutionAuthorization: { v: 1, token: 'synthetic-private-daemon-authorization', binding: {
                     serverIdentityId: 'srv_approval-settlement', accountId: 'bob', principalId: 'principal', credentialId: 'credential',
                     grant: API_TOKEN_FULL_GRANT_V1, machineId: 'machine', custodianAccountId: 'bob', installationId: 'machine-installation',

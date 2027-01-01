@@ -27,7 +27,7 @@ import { checkoutPlaceKey, describeManagedCheckoutPlace } from './shell/projectC
  *
  * Leaves open an exact checkout (its ref id). A Project row is the Project: its press opens the Project on
  * its most recently opened checkout, and only its chevron discloses (owner 11-08). A place row only discloses.
- * Every checkout leaf reads like a one-checkout Project row: its label, then where it lives ("NLDW3 · ~/code/x";
+ * Every checkout leaf reads like a one-checkout Project row: its label, then where it lives ("NODE3 · ~/code/x";
  * under a machine row, the path alone).
  */
 export type ProjectsTreeAttention = 'needs-you' | 'working' | null;

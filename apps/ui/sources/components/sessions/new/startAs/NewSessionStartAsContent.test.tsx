@@ -132,7 +132,7 @@ describe('Start as in a new Session', () => {
             folder={folder} permissionLabel="Full access" />);
         await screen.pressByTestIdAsync('start-as-row:preset:builtin:code:details');
         const facts = screen.findByTestId('start-as-details.composer');
-        expect(facts ? screen.getTextContent(facts) : '').toMatch(/laptop[\s\S]*Folder\s*work[\s\S]*Full access/);
+        expect(facts ? screen.getTextContent(facts) : '').toMatch(/Full access[\s\S]*laptop[\s\S]*Folder\s*work/);
         // The path is the name's help text, for a pointer, a keyboard, a long press and a screen reader.
         expect(screen.findAllByProps({ accessibilityLabel: 'work, ~/code/work' })).not.toHaveLength(0);
         const project = WorkspaceRefV1Schema.parse({ id: 'web', serverId, machineId: 'laptop-1', rootPath: '/home/dev/code/work', label: 'Web shop', createdAtMs: 1, lastOpenedAtMs: 1 });

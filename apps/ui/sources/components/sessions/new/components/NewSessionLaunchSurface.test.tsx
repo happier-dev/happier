@@ -1,7 +1,7 @@
+import { runnerActivationKeyFixture } from '../../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import tweetnacl from 'tweetnacl';
 
 import { renderScreen } from '@/dev/testkit';
 import { createRunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
@@ -18,7 +18,7 @@ vi.mock('react-native', async () => {
 describe('NewSessionLaunchSurface', () => {
     it('shows a permanent Home refusal and returns to the same draft', async () => {
         const { launch, controlRef } = activeTemporaryLaunch();
-        const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
+        const signingKey = runnerActivationKeyFixture(new Uint8Array(32).fill(1));
         const client = createRunnerActivationClient(async (_path, init) => init?.method === 'POST'
             ? Response.json({ error: 'forbidden' }, { status: 403 })
             : Response.json({ error: 'not_found' }, { status: 404 }));

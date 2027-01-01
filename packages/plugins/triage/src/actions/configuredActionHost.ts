@@ -9,11 +9,12 @@ import { startTriageEntrySessionInContext } from './entrySession.js';
 
 type HandoffHost = Parameters<typeof runTriageConfiguredHandoffV1>[0];
 
-/** Capability adapter only: configured choice, creation and delivery retain
- * their existing owners. No UI is fabricated for a headless invocation.
- * `bound.signal` replaces each call's own signal (a configured run is cancelled with its invocation). */
-export function createTriageConfiguredActionHost(context: PluginAccountActionContext,
-    bound?: Readonly<{ signal: AbortSignal }>): HandoffHost {
+export function createTriageConfiguredActionExecutor(
+    context: Pick<PluginAccountActionContext, 'ui'> & {
+        services: Pick<PluginAccountActionContext['services'], 'actions'>;
+    },
+    bound?: Readonly<{ signal: AbortSignal }>,
+) {
     const ui = context.ui;
     const executeAction = async (action: string | PluginContributionRef,
         input: JsonValue, callOptions?: ActionExecutionOptions): Promise<unknown> => {
@@ -23,6 +24,16 @@ export function createTriageConfiguredActionHost(context: PluginAccountActionCon
         // validates its actual result; this adapter never calls it a success.
         return await executeInContext(context)(action, input, options);
     };
+    return executeAction;
+}
+
+/** Capability adapter only: configured choice, creation and delivery retain
+ * their existing owners. No UI is fabricated for a headless invocation.
+ * `bound.signal` replaces each call's own signal (a configured run is cancelled with its invocation). */
+export function createTriageConfiguredActionHost(context: PluginAccountActionContext,
+    bound?: Readonly<{ signal: AbortSignal }>): HandoffHost {
+    const ui = context.ui;
+    const executeAction = createTriageConfiguredActionExecutor(context, bound);
     const selectFromUi = ui?.selectActionInput;
     const selectActionInput: PluginClientActionUi['selectActionInput'] = !selectFromUi
         ? () => Promise.reject(new PluginError({ code: 'plugin_action_input_selection_unavailable' }))
@@ -40,7 +51,7 @@ export function createTriageConfiguredActionHost(context: PluginAccountActionCon
         // Domain owners below still parse their results, including approval deferral.
         executeAction: executeAction as HandoffHost['executeAction'],
         selectActionInput,
-        startTaskSession: (input, placement) => startTriageEntrySessionInContext(input, context, undefined, placement),
+        startTaskSession: (input, placement, taskDraft) => startTriageEntrySessionInContext(input, context, undefined, placement, taskDraft),
         ...(ui ? { readSession: ui.readSession } : {
             startEntrySessionWithAdmittedPrepare: (input, operation) => startTriageEntrySessionInContext(input, context, {
                 operation,

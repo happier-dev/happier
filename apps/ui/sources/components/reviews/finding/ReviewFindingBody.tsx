@@ -1,3 +1,4 @@
+import Color from 'color';
 import * as React from 'react';
 import { View, type StyleProp, type TextStyle } from 'react-native';
 import { useWindowHeight } from '@/utils/platform/useWindowHeight';
@@ -7,16 +8,19 @@ import { HappierReviewFindingBody, type HappierReviewFindingBodyProps } from '@h
 import type { HappierWorkHost } from '@happier-dev/plugin-ui/presentation';
 
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewSeenBeforeResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { Link } from '@/components/appShell/workspace/destinationRoute';
+import { Link, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { resolveReviewCommentSnapshot } from '@/components/reviews/content';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { resolveMarkdownEmphasisTextStyle } from '@/components/markdown/markdownEmphasis';
+import type { ReviewFindingCheckView } from '@/components/reviews/detail/reviewFindingCheckWords';
 import { ReviewFindingPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
 import { CodeBlockViewFrame } from '@/components/ui/code/blocks/CodeBlockViewFrame';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
@@ -24,6 +28,7 @@ import { CodeLinesView } from '@/components/ui/code/view/CodeLinesView';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { DiffReviewCommentsViewer } from '@/components/ui/code/diff/reviewComments/DiffReviewCommentsViewer';
 import type { ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
@@ -38,6 +43,8 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
+
+import { ReviewFindingCheck, ReviewFindingCheckPicture } from './ReviewFindingCheck';
 
 /** One reviewer that reported a finding, in the order they reported it. */
 export type ReviewFindingReviewer = Readonly<{
@@ -55,6 +62,8 @@ export type ReviewFindingSeenBefore = Readonly<{
 export type ReviewFindingParts = Parameters<NonNullable<HappierReviewFindingBodyProps['arrange']>>[0] & Readonly<{
   /** The lines it is about, with the proposed change applied, bare on whatever they stand on. */
   code: React.ReactNode;
+  /** What came out when the finding was tried, for the place that leads the page; `verified` then leaves it out. */
+  picture: React.ReactNode;
   /** The proposed change in words. */
   fix: React.ReactNode;
   notice: React.ReactNode;
@@ -75,6 +84,8 @@ export function ReviewFindingBody(
     reviewContext?: Readonly<{ reviewId: string; commentId: string; serverId: string }>;
     seenBefore?: ReviewFindingSeenBefore;
     reviewers: readonly ReviewFindingReviewer[];
+    /** How the opened round knows it (`presentReviewFindingCheck`); absent when nobody said. */
+    check?: ReviewFindingCheckView | null;
     /** The finding's stored comment: the code captured with it stands in for a patch it doesn't propose. */
     excerptOf?: ReviewCommentV1;
     /** A line between the cause and the code ("Updated after your question", why a decision can't be saved). */
@@ -85,9 +96,11 @@ export function ReviewFindingBody(
     arrange?: (parts: ReviewFindingParts) => React.ReactNode;
   }>,
 ) {
-  const { finding, arrange } = props;
+  const { finding, arrange, check } = props;
   const theme = useWorkTheme();
   const code = useFindingCode(finding, props.excerptOf);
+  const picture = check?.kind === 'tried' ? check.picture : null;
+  const passage = props.excerptOf?.anchor.kind === 'doc_passage' ? props.excerptOf.anchor.passage : null;
   return (
     <HappierReviewFindingBody
       rowId={props.rowId}
@@ -100,9 +113,11 @@ export function ReviewFindingBody(
       renderMarkdown={(markdown, role, emphasis) => <MarkdownView markdown={markdown}
         textStyle={arrange ? role === 'verification' ? styles.quietProse : styles.about : resolveMarkdownEmphasisTextStyle(emphasis) ?? styles.prose} />}
       renderWhere={() => <ReviewFindingWhere finding={finding} rowId={props.rowId} code={code} />}
-      arrange={arrange ? parts => arrange({ ...parts, verified: finding.evidence ? <ReviewFindingHow evidence={finding.evidence} /> : null, code: code ? <ReviewFindingCodeLines {...code} /> : null, notice: props.notice ?? null,
+      renderVerified={check ? evidence => <ReviewFindingCheck check={check}
+        picture={picture && !arrange ? <ReviewFindingCheckPicture picture={picture} role="page" /> : null}>{evidence}</ReviewFindingCheck> : undefined}
+      arrange={arrange ? parts => arrange({ ...parts, picture: picture ? <ReviewFindingCheckPicture picture={picture} role="lead" /> : null, verified: check ? parts.verified : finding.evidence ? <ReviewFindingHow evidence={finding.evidence} /> : null, code: code ? <ReviewFindingCodeLines {...code} /> : null, notice: props.notice ?? null,
         fix: finding.suggestion && !finding.patch ? <MarkdownView markdown={finding.suggestion} textStyle={styles.quietProse} /> : null }) : undefined}
-      notice={props.notice}
+      notice={passage ? <><DocumentFindingExcerpt passage={passage} />{props.notice}</> : props.notice}
       reviewers={props.reviewers.length > 0 ? <ReviewFindingReviewers reviewers={props.reviewers} /> : null}
       extensions={props.reviewContext && finding.extensions
         ? <ReviewFindingPluginContent {...props.reviewContext} extensions={finding.extensions} /> : null}
@@ -115,9 +130,13 @@ export function ReviewFindingBody(
 /** A card says how the finding is known in its first line, and under it only what more there is to say. */
 function ReviewFindingHow({ evidence }: Readonly<{ evidence: string }>) {
   const [first, rest] = splitFirstSentence(evidence);
-  return <View>
+  const { theme } = useUnistyles();
+  return <View style={styles.evidence}>
+    <Icon name="eye" size={ICON_SIZE.md} color={theme.colors.text.primary} />
+    <View style={styles.evidenceWords}>
     <View testID="review-finding-how"><MarkdownView markdown={first} textStyle={styles.how} /></View>
     {rest ? <View testID="review-finding-how-more"><MarkdownView markdown={rest} textStyle={styles.quietProse} /></View> : null}
+    </View>
   </View>;
 }
 
@@ -334,14 +353,17 @@ function readFindingExcerpt(comment: ReviewCommentV1): Readonly<{ code: FindingC
 
 /**
  * A finding's lines without the frame, for a card whose upper half they fill: the file's name, then the lines as the
- * code view draws them, on the ground they stand on.
+ * code view draws them, on the ground they stand on. `place` stands at the end of the file's row.
  */
-function ReviewFindingCodeLines(props: FindingCode) {
+export function ReviewFindingCodeLines(props: FindingCode & Readonly<{ place?: string }>) {
   const lines = React.useMemo(() => buildCodeLinesFromUnifiedDiff({ unifiedDiff: props.unifiedDiff, hideFilePrelude: true })
     // Captured lines are the file's own, not a change to it.
     .flatMap(line => line.kind === 'header' ? [] : [props.highlightLineIds ? { ...line, kind: 'file' as const } : line]), [props.highlightLineIds, props.unifiedDiff]);
   return <View style={styles.bareCode}>
-    {props.path ? <Text numberOfLines={1} accessibilityLabel={props.path} style={[styles.filePath, styles.bareFile]}>{props.path.split(/[\\/]/).at(-1)}</Text> : null}
+    {props.path ? <View style={styles.bareFile}>
+      <Text numberOfLines={1} accessibilityLabel={props.path} style={styles.filePath}>{props.path.split(/[\\/]/).at(-1)}</Text>
+      {props.place ? <Text variant="body" style={styles.barePlace}>{props.place}</Text> : null}
+    </View> : null}
     <CodeLinesView lines={lines} wrapLines virtualized={false} showLineNumbers={props.located} singleLineNumber showPrefix={props.highlightLineIds === undefined}
       highlightLineIds={props.highlightLineIds} />
   </View>;
@@ -369,8 +391,29 @@ const CORNER_LINES = 3;
 export function ReviewFindingExcerpt({ comment }: Readonly<{ comment: ReviewCommentV1 }>) {
   const excerpt = React.useMemo(() => readFindingExcerpt(comment), [comment]);
   const comments = React.useMemo(() => [comment], [comment]);
+  if (comment.anchor.kind === 'doc_passage') return <DocumentFindingExcerpt passage={comment.anchor.passage} />;
   if (!excerpt) return null;
   return <ReviewFindingCode {...excerpt.code} reviewComments={comments} reviewCommentSource={excerpt.fromFile ? 'file' : 'diff'} />;
+}
+
+/** What a finding about a Document is about: its sentence as it was read, marked among the words beside it. */
+function DocumentFindingExcerpt({ passage }: Readonly<{ passage: DocPassageRefV1 }>) {
+  const { theme } = useUnistyles();
+  const router = useRouter();
+  const { ref, revision } = passage;
+  return (
+    <View testID="review-finding-passage" style={styles.passage}>
+      <Text style={styles.passageWords}>
+        {passage.prefix}
+        <Text style={{ color: theme.colors.text.primary, backgroundColor: Color(theme.colors.state.warning.border).alpha(0.28).rgb().string() }}>{passage.quote}</Text>
+        {passage.suffix}
+      </Text>
+      <View style={styles.passageLink}>
+        <TextLinkButton testID="review-finding-passage:open" size="meta" label={t('documentReview.see', { version: revision.bodyVersion })}
+          onPress={() => router.push(artifactViewRoute(ref.artifactId, { serverId: ref.serverId, bodyVersion: revision.bodyVersion }) as never)} />
+      </View>
+    </View>
+  );
 }
 
 /**
@@ -416,6 +459,9 @@ function ReviewFindingReviewers(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  passage: { gap: theme.space.s8, marginTop: theme.space.s8, paddingLeft: theme.space.s12, borderLeftWidth: 2, borderLeftColor: theme.colors.border.default },
+  passageWords: { color: theme.colors.text.secondary },
+  passageLink: { alignItems: 'flex-start' },
   cause: {
     color: theme.colors.text.secondary,
     ...Typography.variant('body'),
@@ -434,10 +480,13 @@ const styles = StyleSheet.create((theme) => ({
   about: { ...Typography.variant('heading', 'regular'), color: theme.colors.text.secondary },
   how: { ...Typography.variant('body', 'medium'), color: theme.colors.text.primary },
   quietProse: { ...Typography.variant('body'), color: theme.colors.text.secondary },
+  evidence: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
+  evidenceWords: { flex: 1, minWidth: 0 },
   bareCode: { alignSelf: 'stretch', gap: theme.space.s6, paddingVertical: theme.space.s8 },
   corner: { gap: theme.space.s2, minHeight: 72, justifyContent: 'center', paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s10, backgroundColor: theme.colors.surface.inset },
   cornerLine: { ...Typography.mono(), color: theme.colors.text.primary },
-  bareFile: { paddingHorizontal: theme.space.s12 },
+  bareFile: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8, paddingHorizontal: theme.space.s12 },
+  barePlace: { flexShrink: 0, color: theme.colors.text.secondary },
   code: {
     alignSelf: 'stretch',
   },

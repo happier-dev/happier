@@ -55,6 +55,11 @@ A computer still on 0.2 can go offline as soon as the Home runs 0.3. Update it w
 same computer, with its sessions. If its background service still runs the old
 version afterwards, run `happier service restart`.
 
+If you signed in to Gemini with a Google account in 0.2, that sign-in no longer works
+with Gemini in 0.3. After the update, open **Settings → Connected services → Gemini** and
+connect a Gemini API key or a Google service account, or use the
+[Antigravity Agent](/agents/antigravity) instead. Then remove the old account.
+
 If your Account isn't encrypted, the app asks once whether that is right. If you
 never turned encryption on, just continue.
 
@@ -71,9 +76,18 @@ computer, let that finish too, or start the move again afterwards.
 Update the app on your phone and desktop as well, and reload open browser tabs.
 An app still on 0.2 can call a correct secret key invalid when you sign in.
 
-After the update, open the app once if your Account is encrypted, while your
-computers are on. Scheduled work and messages still waiting from 0.2 wait until
-then, and then go on by themselves.
+After the update, open the app once while your computers are on: on your phone, in the
+browser or on the desktop. That finishes the upgrade and moves your profiles (now called
+Presets), saved keys and MCP servers. Until then, work that uses such a Preset doesn't
+start, and that includes schedules. They run again at their next time.
+
+If your Account is encrypted, all scheduled work and messages still waiting from 0.2
+wait until you have opened the app, and then go on by themselves.
+
+The new encryption is fully in use once every computer you used in the 30 days before
+that has its new key. It gets the key by itself when it is on. Pair a computer you
+hadn't used for longer once when it comes back: run
+`happier auth login --force --keep-machine-id` there. It keeps its sessions.
 
 A computer last updated in April 2026 (0.2.0 to 0.2.2) has to sign in once more:
 run `happier auth login` there. It keeps its sessions and schedules.
@@ -128,7 +142,7 @@ docker compose up -d --force-recreate
   If your Home runs more than one Redis-backed API replica, do not roll the
   replicas one at a time across the Socket.IO Redis adapter `0.2` → `0.3`
   boundary. Drain and stop the complete old API pool, then start the new pool as
-  one generation; roll back the same way. See [Upgrading API replicas](/self-hosting/scaling#upgrading-api-replicas)
+  one generation. See [Upgrading API replicas](/self-hosting/scaling#upgrading-api-replicas)
   for the reason, ACL preflight, and validation steps.
 </Callout>
 
@@ -1068,7 +1082,7 @@ setup](/self-hosting/scaling#same-host-api-replicas).
 
 `happy-redis.yaml` is an optional Redis StatefulSet example, not a prerequisite for this recipe. It assumes a default StorageClass and a private network; it provides no authentication, TLS, or NetworkPolicy. Use your secured Redis service or add those controls before exposing it to other workloads. The examples supply no ingress-specific affinity configuration: configure and verify it for your own controller.
 
-When crossing the Redis Streams adapter `0.2` → `0.3` boundary, drain and stop all old API pods before starting the new generation, including during rollback. Keep `Recreate` for that transition; see [Upgrading API replicas](/self-hosting/scaling#upgrading-api-replicas). The worker is not an API discovery peer.
+When crossing the Redis Streams adapter `0.2` → `0.3` boundary, drain and stop all old API pods before starting the new generation. Going back from Happier 0.3 to 0.2 is not supported. Keep `Recreate` for that transition; see [Upgrading API replicas](/self-hosting/scaling#upgrading-api-replicas). The worker is not an API discovery peer.
 
 Validate your edited manifests against your cluster's API schema before rollout. A schema check cannot prove image pullability, credentials, DNS, storage permissions, migrations, or realtime fanout. After deployment, sign in from the web app, connect a daemon, start a session, and verify live updates and reconnection through your actual ingress. With multiple replicas, verify updates across different API pods and polling affinity too.
 

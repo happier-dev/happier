@@ -168,7 +168,7 @@ it('retains an uncertain move target across remounts until a source reread confi
   const address = { entryRef, sourceInstanceId: observation.sourceInstanceId };
   let write!: ReturnType<typeof useTriageTaskCommit>;
   let show!: React.Dispatch<React.SetStateAction<boolean>>;
-  let confirmed = false;
+  let answer: 'missing' | 'open' | 'moved' = 'missing';
   const target = { presentation: 'active', nativeLabel: 'Review queue' } as const;
   function Task() {
     write = useTriageTaskCommit(async () => undefined, address);
@@ -187,9 +187,12 @@ it('retains an uncertain move target across remounts until a source reread confi
         if (action === 'tasks/check-write-v1') return checkTriageTaskWrite(scope, entryRef, fixture.context.hostApi,
           new AbortController().signal).then(applied => ({ status: applied ? 'applied' : 'unavailable' }));
         if (action === 'entries/reobserve-v1') {
-          if (!confirmed || observation.outcome.kind !== 'present') return { kind: 'unavailable' };
+          if (answer === 'missing' || observation.outcome.kind !== 'present') return { kind: 'unavailable' };
           return { kind: 'observed', entryRef, observation: { ...observation,
-            outcome: { ...observation.outcome, snapshot: { ...observation.outcome.snapshot, state: target } } } };
+            outcome: { ...observation.outcome, snapshot: { ...observation.outcome.snapshot,
+              state: answer === 'moved' ? target : observation.outcome.snapshot.state,
+              taskCapabilities: { transitions: answer === 'moved' ? [] : [{ id: 'review', label: 'Review queue', state: target }] },
+            } } } };
         }
         expect(action).toBe('tasks/transition-v1');
         return { kind: 'uncertain' };
@@ -203,13 +206,18 @@ it('retains an uncertain move target across remounts until a source reread confi
   await act(async () => { show(true); });
   await act(async () => { await write.checkAgain(); });
   expect(write.progress).toBe('Review queue');
-  confirmed = true;
+  expect(write.transitionRead).toBeNull();
+  answer = 'open';
+  await act(async () => { await write.checkAgain(); });
+  expect(write.result?.kind).toBe('uncertain');
+  expect(write.transitionRead?.transitions).toEqual([{ id: 'review', label: 'Review queue', state: target }]);
+  answer = 'moved';
   await act(async () => { await write.checkAgain(); });
   expect(write.result?.kind).toBe('applied');
   expect(write.progress).toBeNull();
 });
 
-it('does not confirm marking a job Done when the write was lost before commit and only its child finished', async () => {
+it.each([7, 8])('confirms marking a job Done only from its own new edition, and otherwise lets the person move it again (edition read: %i)', async jobVersion => {
   const entryRef = testkitEntryRef({ kindId: 'task', collisionScope: 'personal', entryId: 'job' });
   const observation = testkitObservation();
   const scope = createTriageEphemeralSharedScopeOriginFixture().forExecutionOrigin('surface');
@@ -217,7 +225,6 @@ it('does not confirm marking a job Done when the write was lost before commit an
   let write!: ReturnType<typeof useTriageTaskCommit>;
   let show!: React.Dispatch<React.SetStateAction<boolean>>;
   let childFinished = false;
-  let jobVersion = 7;
   const target = { presentation: 'resolved', completionReason: 'completed', nativeLabel: 'Done' } as const;
   function Task() {
     write = useTriageTaskCommit(async () => undefined, address);
@@ -254,12 +261,11 @@ it('does not confirm marking a job Done when the write was lost before commit an
   expect(write.progress).toBe('Done');
   childFinished = true;
   await act(async () => { await write.checkAgain(); });
-  expect(write.result?.kind).toBe('uncertain');
-  expect(write.progress).toBe('Done');
-  jobVersion = 8;
-  await act(async () => { await write.checkAgain(); });
-  expect(write.result?.kind).toBe('applied');
+  expect(write.result?.kind).toBe(jobVersion === 8 ? 'applied' : undefined);
   expect(write.progress).toBeNull();
+  await act(async () => {
+    expect(write.prepare('tasks/transition-v1', { v: 1, ...address, transitionId: 'completed' })).not.toBeNull();
+  });
 });
 
 it.each([false, true])('recovers a lost Accept response from the returned edition, even if merge changed its status (accepted: %s)', async accepted => {

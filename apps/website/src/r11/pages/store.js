@@ -7,7 +7,7 @@ import { createSky } from '../engines/moods.js';
 import { attachDots } from '../engines/dotfield.js';
 import { SCENES } from '../engines/art.js';
 import { STORE_KINDS, storeKindAnchor } from '../storeKinds';
-import { communityStoreItemSlug, createStoreData } from '../storeData.js';
+import { communityStoreItemSlug, createStoreData, isCommunityStoreItemSlug } from '../storeData.js';
 import { renderCommunityListingMarkdown } from '../../../../ui/sources/components/store/catalog/communityListingMarkdown.ts';
 import { ALPHA_MODE } from '../engines/alpha-shim.js';
 
@@ -525,7 +525,8 @@ async function showMore() {
   try { await loadMore(kind, source); failed.delete(key); } catch { failed.add(key); }
   moreBusy = false;
   if (data !== DATA) { refreshRows(); return; }
-  if (state.kind !== kind || state.source !== source || state.q.trim()) return;
+  if (state.q.trim()) return;
+  if (state.kind !== kind || state.source !== source) { refreshRows(); return; }
   render();
   if (hadFocus) (rowsInView()[before] || view.querySelector('[data-more]'))?.focus({ preventScroll: true });
 }
@@ -930,6 +931,12 @@ function showListingRefusal(refusal, slug, page, signal) {
     ? { title: 'This listing is restricted', description: refusal.reason }
     : { title: 'Listing not found', description: 'This listing is no longer available.' }, slug, page, signal);
 }
+// The catalog a listing that couldn't be read comes from; nothing when the index hasn't named it.
+function listingSourceName(slug) {
+  if (isCommunityStoreItemSlug(slug)) return 'Happier Community';
+  const id = BY_SLUG.get(slug)?.sourceId;
+  return DATA?.sources[id] ? sourceName(id) : '';
+}
 // Takes the listing's own place, on its page or in the overlay, so the link stays and Try again can read it again.
 function showListingMessage({ title, description, retryable = false }, slug, page, signal) {
   const retry = retryable ? '<button class="btn btn--ghost" type="button" data-retry-listing>Try again</button>' : '';
@@ -940,7 +947,7 @@ function showListingMessage({ title, description, retryable = false }, slug, pag
   } else {
     showStore();
     sheetSteps.replaceChildren();
-    openSheet(`<div class="empty"><h2 id="sheet-title" tabindex="-1">${title}</h2><p>${esc(description)}</p>${retry}</div>`, 'Happier Community');
+    openSheet(`<div class="empty"><h2 id="sheet-title" tabindex="-1">${title}</h2><p>${esc(description)}</p>${retry}</div>`, listingSourceName(slug));
   }
 }
 

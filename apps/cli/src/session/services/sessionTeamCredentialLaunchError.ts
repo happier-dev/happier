@@ -1,14 +1,16 @@
+import { DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1, DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { describeDirectSharedSignInRefusal, describeTeamCredentialBindingRejection } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import type { TeamCredentialResourceReadinessV1 } from '@happier-dev/protocol/teams/credentials/resourceReadinessV1';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema, type TeamCredentialBrokerApplicationFailureCodeV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
-import { ConnectedServiceUxDiagnosticCodeV1Schema, type ConnectedServiceUxDiagnosticCodeV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, ConnectedServiceUxDiagnosticCodeV1Schema, type ConnectedServiceUxDiagnosticCodeV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { projectSessionRuntimeFailureCause, readSessionPreparationFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, type SessionPreparationFailureCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { isActionOutcomeUnknownErrorCodeV1, UNEXPECTED_ACTION_FAILURE_CODES_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type TeamCredentialLaunchFailureCode = TeamCredentialBrokerApplicationFailureCodeV1
-  | ConnectedServiceUxDiagnosticCodeV1 | SessionPreparationFailureCode;
+  | ConnectedServiceUxDiagnosticCodeV1 | SessionPreparationFailureCode | typeof DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1.preparing;
 
 /** Owner-local diagnostic locations; never launch options or provider content. */
 export type TeamCredentialLaunchFailurePhase = 'binding' | 'agent_requirements' | 'teams_catalog'
@@ -17,6 +19,7 @@ export type TeamCredentialLaunchFailurePhase = 'binding' | 'agent_requirements' 
 
 function readCode(value: unknown): TeamCredentialLaunchFailureCode | null {
   if (typeof value !== 'string') return null;
+  if (value === DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1.preparing) return value;
   if (isActionOutcomeUnknownErrorCodeV1(value)) return UNEXPECTED_ACTION_FAILURE_CODES_V1[1];
   const broker = TeamCredentialBrokerApplicationFailureCodeV1Schema.safeParse(value);
   if (broker.success) return broker.data;
@@ -57,8 +60,10 @@ export class SessionTeamCredentialLaunchUnavailableError extends Error {
   constructor(readonly code: TeamCredentialLaunchFailureCode = 'team_credential_provider_selection_not_current',
     readonly phase: TeamCredentialLaunchFailurePhase = 'binding', cause?: unknown,
     /** The sentence of a caller that knows more than the code, such as the connection's name. */ message?: string) {
-    super(message ?? (code === 'broker_unavailable'
+    super(message ?? describeDirectSharedSignInRefusal(code) ?? (code === 'broker_unavailable'
       ? SESSION_PREPARATION_FAILURE_PREVIEWS.broker_unavailable
+      : code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+      ? describeTeamCredentialBindingRejection(code)
       : code === 'provider_catalog_unavailable' && phase !== 'resource_catalog'
       ? 'Couldn’t list models on this machine.'
       : code === 'provider_secret_unavailable' || code === 'provider_secret_missing'
@@ -92,7 +97,7 @@ export function createDirectCredentialWithdrawalError(scope: 'team' | 'personal'
     actionCause: { phase: 'providers.team_credential.direct', errorClass: 'Error', errorCode: 'access_removed',
       httpStatus: null, nativeErrorReason: scope },
   } satisfies NonNullable<SessionRuntimeIssueV1['failureCause']>;
-  return Object.assign(new Error(scope === 'team' ? 'Team credential access was removed.' : 'Access withdrawn'), {
+  return Object.assign(new Error(describeDirectSharedSignInRefusal(DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1)), {
     code, failureCause, details: { v: 1 as const, source: 'team_credential' as const },
   });
 }

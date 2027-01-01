@@ -14,7 +14,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserAutomationActionRequestV1Schema, BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { VoiceWaitingApprovals } from '@/components/voice/presence/VoiceWaitingApproval';
@@ -47,7 +47,7 @@ const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readV
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
 const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('../agent/voiceAgentGlobalSessionId');
 const { VoiceBrowserWorkCard, resolveVoiceBrowserWorkAnnouncement } = await import('@/components/voice/presence/VoiceBrowserWorkCard');
-const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+const { VoiceSharingTrigger, VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
 const { storage } = await import('@/sync/domains/state/storage');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -77,7 +77,8 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features } });
     storage.setState({ profileScope: scope });
-    const page = await createReviewedFormPage();
+    const snapshotFields: NonNullable<Parameters<typeof createReviewedFormPage>[0]> = [];
+    const page = await createReviewedFormPage(snapshotFields);
     document.body.innerHTML = DRAFT;
     const sent: string[] = [];
     const site = { respond: () => {}, yields: true };
@@ -237,7 +238,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     const tool = async (toolName: string, args: unknown): Promise<Record<string, any>> => // Untyped tool-result JSON.
         (await tools([{ t: toolName, args }]))[0]!;
     return {
-        page, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, tools, said, heard, announcements, announcementSignals,
+        page, snapshotFields, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, tools, said, heard, announcements, announcementSignals,
         modelDelivery: () => delivery,
         /** What the call says in these words after the last tool call, instead of a reply the model writes. */
         asksAloud: () => asksAloud,
@@ -272,6 +273,9 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         interruptReply,
         startSpeaking() {
             setVoiceSessionSnapshot({ ...snapshot, status: 'connected', mode: 'speaking' });
+        },
+        startListening() {
+            setVoiceSessionSnapshot({ ...snapshot, status: 'connected', mode: 'listening' });
         },
         disconnectVoice() {
             setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false });
@@ -313,7 +317,6 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     afterAll(() => vi.restoreAllMocks());
 
     it.each(['Hosted', 'Local'] as const)('delivers Browser row context and disabled controls to the %s model', async engine => {
-        const { BrowserAutomationActionResultV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
         const { BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsBrowser');
         const { VOICE_ACTION_EXECUTE_TOOL_NAME, VOICE_ACTION_FUNCTION_NAME } = await import('@happier-dev/protocol/voice/actions');
         const { encodeOpenAiToolResult } = await import('../../../../../packages/plugins/openai/src/ui/voice/protocol');
@@ -398,6 +401,71 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             ]));
             expect.soft(summary).not.toHaveProperty('interactiveElements');
         }
+    });
+
+    it('tells Voice when a protected field blocks a shared Browser picture', async () => {
+        const { DaemonBrowserContextDispatchRequestV1Schema, DaemonBrowserContextDispatchResponseV1Schema } =
+            await import('@happier-dev/protocol/browser/context/v1');
+        const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        const { createManagedChromiumBrowserAnnotationCaptureProvider } =
+            await import('@/sync/domains/browser/context/managedChromiumAnnotationProvider');
+        const { DaemonVoiceAgentClient } = await import('../agent/daemonVoiceAgentClient');
+        const { createVoiceTurnStreaming } = await import('../runtime/execution/voiceTurnStreaming');
+        const { SHARED_PICTURE_UNAVAILABLE_GUIDANCE } = await import('./sharedPictureUnavailable');
+        const rpc = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async ({ payload }) => {
+            const request = DaemonBrowserContextDispatchRequestV1Schema.parse(payload);
+            const result = await draft.page.browserContext.dispatch(request.actionId, request.input);
+            return DaemonBrowserContextDispatchResponseV1Schema.parse({ protocolVersion: 1, result });
+        });
+        onTestFinished(() => rpc.mockRestore());
+        const client = new DaemonVoiceAgentClient(draft.scope);
+        const pictures: string[] = [];
+        vi.spyOn(client, 'sendTurn').mockImplementation(async ({ userText, picture }) => {
+            expect(picture).toBeUndefined();
+            pictures.push(userText);
+            return { assistantText: 'Reply.' };
+        });
+        vi.spyOn(client, 'startTurnStream').mockImplementation(async ({ userText, images }) => {
+            expect(images).toBeUndefined();
+            pictures.push(userText);
+            return { streamId: 'reply' };
+        });
+        vi.spyOn(client, 'readTurnStream').mockResolvedValue({
+            streamId: 'reply', nextCursor: 1, done: true, events: [{ t: 'done', assistantText: 'Reply.' }],
+        });
+        const { sendTurn } = createVoiceTurnStreaming({
+            getVoiceAgentHandle: async () => ({
+                accountLifetime: { scope: draft.scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                backend: 'daemon', voiceAgentId: 'voice', rpcSessionId: 'voice-session',
+                agentBackendId: null, metadataSessionId: null, transcriptEpoch: 0, voiceImageDestination: 'Voice', client,
+            }),
+            interruptActiveTurn() {}, resetCachedHandle() {},
+            trackActiveTurn: (_, task) => task(undefined),
+            voiceAttemptExplicitContextBySessionId: new Map(),
+            deferredTargetSessionContextBySessionId: new Map(),
+            latestAutomaticUiContextBySessionId: new Map(),
+            voiceAgentTurnAbortControllerBySessionId: new Map(),
+        });
+        expect(draft.shareAgain('see')).toBe(true);
+        draft.snapshotFields.push({ type: 'password', value: 'filled' });
+        const cdpMethods: string[] = [];
+        draft.page.beforeReply(method => { cdpMethods.push(method); return undefined; });
+        const provider = createManagedChromiumBrowserAnnotationCaptureProvider({ machineId: draft.machineId, serverId: draft.scope.serverId });
+        const outcome = await provider.captureViewport({ browserSessionId: draft.page.browserSessionId, viewId: draft.page.viewId,
+            navigationGeneration: draft.page.readGeneration(), adapterKind: 'chromiumSidecar', capturedAtMs: 1 });
+        expect.soft(outcome).toMatchObject({
+            status: 'unavailable', reason: { lifecycleState: 'sensitiveFieldsPresent', reasonCode: 'browser_context_sensitive_fields_present' },
+        });
+        const ask = () => sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'What do you see on this page?', { includeSharedPicture: true });
+        await ask();
+        expect.soft(cdpMethods).toContain('DOMSnapshot.captureSnapshot');
+        expect.soft(cdpMethods).not.toContain('Page.captureScreenshot');
+        expect.soft(pictures[0]).toContain(
+            'This page holds a filled-in password or other protected field, so no picture of it is taken. If the current question needs the picture, tell the person exactly that, and that you can look again once the field is empty or another page is open. Do not describe the page from earlier pictures. This only applies to this turn.',
+        );
+        draft.snapshotFields.length = 0;
+        await ask();
+        expect(pictures[1]).toContain(SHARED_PICTURE_UNAVAILABLE_GUIDANCE);
     });
 
     it('marks the Browser picture sent to Voice', async () => {
@@ -513,8 +581,9 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await act(async () => draft.shows({ title: 'Updated on the same page' }));
         expect(shared.findByTestId('browser-annotator-picture')).toBeTruthy();
         const attachment = await draft.feature.readSharedObservation('Shared tab', 'session_attachment')?.readImage(signal);
-        expect(attachment?.bytes).toEqual(pixels);
-        expect(attachment?.captureId).toBeUndefined();
+        if (!attachment || 'status' in attachment) throw new Error('Expected the Session attachment');
+        expect(attachment.bytes).toEqual(pixels);
+        expect(attachment.captureId).toBeUndefined();
         await shared.pressByTestIdAsync('annotator-undo');
         expect(stage()).toBeNull();
         expect(await draw(first)).toMatchObject({ ok: false });
@@ -959,15 +1028,61 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.heard).toEqual([]);
     }, 20_000);
 
-    it('lists both live Watches after a Browser report and stops only the named Watch', async () => {
+    it('stops a Browser Watch from Glance while its first text is pending', async () => {
         storage.setState({ settingsScope: storage.getState().profileScope });
         expect(draft.shareAgain('see')).toBe(true);
-        document.body.insertAdjacentHTML('beforeend', '<output id="boxes">12</output>');
-        const boxes = document.querySelector('#boxes')!;
+        const selection = draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!;
+        const card = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" />);
+        const stopId = 'voice-glance-browser-stop-watch';
+        expect(card.findByTestId(stopId)).toBeNull();
+        const starting = draft.tool('startVoiceWatch', { target: { kind: 'browser', locator: '#pending-text', mode: 'continuous' } });
+        try {
+            await vi.waitFor(() => expect(draft.feature.browserWatch.isActive(selection)).toBe(true));
+            expect(draft.feature.browserWatch.read(selection)).toBeNull();
+            expect(card.findByTestId(stopId)).toBeTruthy();
+            await card.pressByTestIdAsync(stopId);
+            expect(draft.feature.browserWatch.isActive(selection)).toBe(false);
+            expect(card.findByTestId(stopId)).toBeNull();
+            expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())).toBe(selection);
+        } finally {
+            // Let the real wait settle even if the missing control made the assertion fail.
+            if (draft.feature.browserWatch.isActive(selection)) {
+                document.body.insertAdjacentHTML('beforeend', '<output id="pending-text">Ready</output>');
+                await starting;
+                draft.feature.stopWatching(selection);
+            }
+            await card.unmount();
+        }
+    });
+
+    it('reports the Browser Watch failure on the first read', async () => {
+        storage.setState({ settingsScope: storage.getState().profileScope });
+        expect(draft.shareAgain('see')).toBe(true);
+        document.body.insertAdjacentHTML('beforeend', '<output class="boxes">12</output><output class="boxes">23</output>');
+        const selection = draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!;
+        await draft.tool('startVoiceWatch', { target: { kind: 'browser', locator: '.boxes' } });
+        expect(draft.feature.browserWatch.read(selection)).toMatchObject({ status: 'unavailable', code: 'selector_ambiguous' });
+        await vi.waitFor(() => expect(draft.heard).toContainEqual({
+            text: expect.stringContaining(t('errors.browserSelectorAmbiguous')), continues: false,
+        }));
+        expect(draft.feature.readWatches()).toEqual([]);
+    });
+
+    it('names a Browser tab Watch before its first text and stops only the named Watch', async () => {
+        storage.setState({ settingsScope: storage.getState().profileScope });
+        expect(draft.shareAgain('see')).toBe(true);
         const build = createDeferred<{ status: 'finished'; runStatus: 'succeeded' }>();
         draft.feature.runWatch.start('build', () => build.promise);
         const start = () => draft.tool('startVoiceWatch', { target: { kind: 'browser', locator: '#boxes', mode: 'continuous' } });
-        expect((await start()).output).toMatchObject({ status: 'completed' });
+        const selection = draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!;
+        const starting = start();
+        await vi.waitFor(() => expect(draft.feature.browserWatch.isActive(selection)).toBe(true));
+        expect(draft.feature.browserWatch.read(selection)).toBeNull();
+        expect(draft.feature.readWatches()).toEqual([{ id: 'build', kind: 'run' }, { id: 'browser', kind: 'browser', label: 'Mail' }]);
+        document.body.insertAdjacentHTML('beforeend', '<output id="boxes">12</output>');
+        const boxes = document.querySelector('#boxes')!;
+        expect((await starting).output).toMatchObject({ status: 'completed' });
+        expect(draft.feature.readWatches()).toEqual([{ id: 'build', kind: 'run' }, { id: 'browser', kind: 'browser', label: 'Mail' }]);
         boxes.textContent = '23';
         await vi.waitFor(() => expect(draft.announcements).toContain(t('voicePresence.browser.textChanged', { text: '23' })));
 
@@ -1549,7 +1664,76 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
     });
 
+    it('says over the shared tab who works in it now', async () => {
+        const { work } = draft;
+        const card = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" onStop={() => {}} />);
+        const words = {
+            sees: t('voicePresence.viewing'), acts: t('voicePresence.controlling'), waits: t('sessionCompanion.status.waitingForYou'),
+            paused: t('voicePresence.browserWork.paused'), held: t('browserPresence.youHaveControl'),
+        };
+        // One word at a time: the others are not said beside it.
+        const says = (state: keyof typeof words) => vi.waitFor(() => {
+            const text = card.getTextContent();
+            expect(Object.entries(words).filter(([, word]) => text.includes(word)).map(([key]) => key)).toEqual([state]);
+        });
+        try {
+            await says('sees');
+            await act(async () => { await draft.fill('#to', 'nora@example.test'); });
+            await says('acts');
+            await act(async () => { work.pause(); });
+            await says('paused');
+            await act(async () => { await work.resume(); });
+            await act(async () => { await draft.askToSend(); });
+            await says('waits');
+            await act(async () => { await work.takeOver(); });
+            await says('held');
+            await act(async () => { await work.handBack(); });
+            await says('waits');
+            await act(async () => { work.cancel(); });
+            await says('sees');
+        } finally {
+            await card.unmount();
+        }
+    });
+
+    it('takes control from the Voice card while the Browser pane is closed, and keeps Voice paused when refused', async () => {
+        const { work, controls, machine, page, site } = draft;
+        await draft.fill('#to', 'nora@example.test');
+        draft.closeTab();
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        const waitFor = (assertion: () => void) => act(async () => { await vi.waitFor(assertion); });
+        try {
+            await card.pressByTestIdAsync('voice-browser-work-take');
+            await waitFor(() => expect(work.read()).toMatchObject({ hold: 'taken' }));
+            expect(machine.getStatus(page)).toMatchObject({ controller: 'human' });
+            expect(controls).toEqual(['takeControl']);
+            expect(card.getTextContent()).toContain(t('browserPresence.youHaveControl'));
+
+            await card.pressByTestIdAsync('voice-browser-work-hand-back');
+            await waitFor(() => expect(work.read()).toMatchObject({ hold: null }));
+            expect(controls).toEqual(['takeControl', 'handBack']);
+
+            // A form that waited for the person's answer is read and asked again, also without an open pane.
+            await draft.askToSend();
+            await act(async () => { await work.takeOver(); });
+            await waitFor(() => expect(work.read()).toMatchObject({ phase: 'working', hold: 'taken' }));
+            await card.pressByTestIdAsync('voice-browser-work-hand-back');
+            await waitFor(() => expect(work.read()).toMatchObject({ phase: 'review', hold: null }));
+
+            site.yields = false;
+            await act(async () => { await work.takeOver(); });
+            await waitFor(() => expect(work.read()).toMatchObject({ hold: 'paused', messages: [expect.any(String)] }));
+            const reason = work.read()?.messages[0];
+            expect(reason).toBeTruthy();
+            expect(card.getTextContent()).toContain(reason!);
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('offers a tab of a stopped Session that opens while the person looks at the empty list', async () => {
+        const { Modal } = await import('@/modal');
+        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         const { BrowserSurfaceHost } = await import('@/components/browser/surfaces/BrowserSurfaceHost');
         const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
         const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
@@ -1561,14 +1745,17 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         storage.getState().applySessions([createSessionFixture({ id: sessionId, active: false, serverId: draft.scope.serverId })]);
         draft.stopSharing();
         draft.closeTab();
-        const card = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" onStop={() => {}} />);
+        // The dialog frame is the platform's; the card inside it is the real one.
+        const frame = createModalModuleMock({ renderCustomModals: true });
+        const show = vi.spyOn(Modal, 'show').mockImplementation(frame.spies.show);
+        const card = await renderScreen(<frame.module.ModalProvider>
+            <VoiceSharingTrigger canUseBrowserTools processor="Voice" />
+        </frame.module.ModalProvider>);
         let browser: Awaited<ReturnType<typeof renderScreen>> | null = null;
         try {
-            // What the open list holds; the shared menu draws it, or its empty text.
-            const list = () => card.findAll(node => node.props.testID === 'voice-browser-picker' && Array.isArray(node.props.items))[0]?.props;
-            await vi.waitFor(() => expect(list()).toBeTruthy());
-            await act(async () => { list()!.onOpenChange(true); });
-            expect(list()).toMatchObject({ open: true, items: [], emptyLabel: t('voicePresence.browser.noTabs') });
+            await vi.waitFor(() => expect(card.findByTestId('voice-sharing-trigger')).not.toBeNull());
+            await card.pressByTestIdAsync('voice-sharing-trigger');
+            await vi.waitFor(() => expect(card.findByTestId('voice-show-happier-no-tabs')).not.toBeNull());
 
             const view = { browserSessionId: 'browser-of-stopped', viewId: 'visit', occurredAt: 1 };
             const shown = ([
@@ -1582,13 +1769,15 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             browser = await renderScreen(<BrowserSurfaceHost browserSessionId={view.browserSessionId} platform="web" initialBrowserState={shown}
                 pluginBrowserActionContext={{ machineId: draft.machineId, serverId: draft.serverId, sessionId }}
                 policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false, automationEnabled: true, recordingEnabled: false }} />);
-            await vi.waitFor(() => expect(list()!.items).toEqual([expect.objectContaining({ title: 'visits.example.test' })]));
-            expect(list()!.open).toBe(true);
+            await vi.waitFor(() => expect(card.findByTestId('voice-show-happier-browser-tab')).not.toBeNull());
+            expect(card.getTextContent()).toContain('visits.example.test');
+            expect(card.findByTestId('voice-show-happier-no-tabs')).toBeNull();
             // Asleep all the while: looking at the list or sharing doesn't start the Session.
             expect(storage.getState().sessions[sessionId]?.active).toBe(false);
         } finally {
             await browser?.unmount();
             await card.unmount();
+            show.mockRestore();
             publishAppliedActiveServerRuntimeAvailability(false);
         }
     });
@@ -1596,6 +1785,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     it('waits while paused, stops on Cancel, and reviews again what the person changed after taking over', async () => {
         const { work, sent, site, controls } = draft;
         const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => { void draft.feature.controlSharedWork('stop'); }} />);
+        const handBack = () => card.findByTestId('voice-browser-work-hand-back');
         const press = (name: string) => card.pressByTestIdAsync(`voice-browser-work-${name}`);
         await act(async () => { await draft.fill('#to', 'nora@example.test'); });
         await act(async () => {
@@ -1617,7 +1807,10 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const oldSend = card.findAllByTestId('voice-browser-work-send')
             .find(node => typeof node.props.onPress === 'function')!.props.onPress;
         await press('edit');
-        await vi.waitFor(() => expect(work.read()).toMatchObject({ hold: 'taken', review: null }));
+        await vi.waitFor(() => {
+            expect(work.read()).toMatchObject({ hold: 'taken', review: null });
+            expect(handBack()).not.toBeNull();
+        });
         await press('hand-back');
         await vi.waitFor(() => expect(work.read()).toMatchObject({ phase: 'review', review: { id: asked.artifactId } }));
         site.yields = false;
@@ -1625,7 +1818,10 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await vi.waitFor(() => expect(work.read()).toMatchObject({ hold: 'paused', messages: [expect.any(String)] }));
         site.yields = true;
         await press('take');
-        await vi.waitFor(() => expect(work.read()).toMatchObject({ hold: 'taken', review: null, messages: [] }));
+        await vi.waitFor(() => {
+            expect(work.read()).toMatchObject({ hold: 'taken', review: null, messages: [] });
+            expect(handBack()).not.toBeNull();
+        });
         expect(await work.decide(asked.artifactId, 'approve', 'tap')).toMatchObject({ ok: false });
         document.querySelector<HTMLInputElement>('#to')!.value = 'mine@example.test';
         await press('hand-back');
@@ -1734,6 +1930,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         let taking: Promise<unknown> | undefined;
         try {
             allowSpokenApproval(true);
+            if (lostActivationReply) document.querySelector('form')!.method = 'post';
             await act(async () => { await draft.fill('#to', 'nora@example.test'); });
             let asked!: Awaited<ReturnType<typeof draft.askToSend>>;
             await act(async () => { asked = await draft.askToSend(); });
@@ -1769,7 +1966,19 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                     ...(!lostActivationReply ? { summary: clicked ? `${t('browserTool.clickedPage')}. ${t('voicePresence.browserWork.unconfirmed')}`
                         : `${t('voicePresence.browserWork.notSent')}. ${t('errors.personHadControl')}` } : {}) });
             if (clicked && !lostActivationReply) expect(JSON.stringify(await deciding)).toContain('"interruptionCause":"human_interrupted"');
-            if (lostActivationReply) expect((await deciding)?.summary).not.toContain(t('voicePresence.browserWork.notSent'));
+            if (lostActivationReply) {
+                expect((await deciding)?.summary).not.toContain(t('voicePresence.browserWork.notSent'));
+                const clickCalls = machineEffect.mock.calls.flatMap(([input], index) =>
+                    BrowserAutomationActionRequestV1Schema.parse(input).actionKind === 'click' ? [machineEffect.mock.results[index]!] : []);
+                expect(clickCalls).toHaveLength(1);
+                const machineResult = BrowserAutomationActionResultV1Schema.parse(await clickCalls[0]!.value);
+                expect(machineResult).toMatchObject({
+                    status: 'canceled', errorCode: 'human_interrupted', resultSummary: { completion: 'uncertain' },
+                });
+                expect(await deciding).toMatchObject({
+                    errorDetails: { status: 'unconfirmed', interruptionCause: machineResult.errorCode },
+                });
+            }
             const outcome = t(confirmed ? 'voicePresence.browserWork.pageAnswered'
                 : clicked ? 'voicePresence.browserWork.unconfirmed' : 'voicePresence.browserWork.notSent');
             await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-hand-back')).not.toBeNull());
@@ -1818,6 +2027,60 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await draft.personSpeaks();
         expect(await draft.fill('#subject', 'Kickoff notes')).toMatchObject({ ok: true });
         expect(document.querySelector<HTMLInputElement>('#subject')!.value).toBe('Kickoff notes');
+    });
+
+    it('stops a pending Browser edit from the listening Glance and takes the next request', async () => {
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        const { useVoiceReadAloud } = await import('@/components/voice/presence/VoiceReadAloud');
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const { publishSharedVoiceSayState, readSharedVoiceSayState } = await import('../backends/tts/localVoiceSayStore');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+        const credentials = await TokenStorage.getCredentials();
+        if (!credentials) throw new Error('Expected credentials for the shared Browser Home');
+        await restoreConnectionToActiveServer(credentials);
+        onTestFinished(() => disconnectActiveServerConnection());
+        const action = 'browser.automation.setValue';
+        await home.setActionPolicy(draft.serverId, action, 'voice', 'ask');
+        draft.startListening();
+        function Glance() {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            const readAloud = useVoiceReadAloud();
+            return model ? <VoiceGlance model={model} readAloud={readAloud} presentation="companion" /> : null;
+        }
+        const subject = document.querySelector<HTMLInputElement>('#subject')!;
+        const pageInput = vi.fn();
+        subject.addEventListener('input', pageInput);
+        const glance = await renderScreen(<Glance />);
+        try {
+            await act(async () => {
+                expect(await draft.fill('#subject', 'Stopped draft')).toMatchObject({ ok: true, kind: 'approval_request_created' });
+                publishSharedVoiceSayState('speaking');
+            });
+            const askedStep = 'voice-browser-work-step-asked';
+            await vi.waitFor(() => expect(glance.findByTestId(askedStep)).not.toBeNull());
+            await glance.pressByTestIdAsync('voice-glance-transport-read-aloud-stop');
+            await vi.waitFor(() => expect(readSharedVoiceSayState()).toBe('idle'));
+            expect(glance.findByTestId(askedStep)).not.toBeNull();
+
+            await glance.pressByTestIdAsync('voice-browser-work-cancel');
+            await vi.waitFor(() => expect(draft.work.read()?.phase).toBe('cancelled'));
+            const artifacts = home.artifacts(draft.serverId);
+            await vi.waitFor(() => expect(JSON.parse(artifacts.readPlainBody(artifacts.list()[0]!.id)!).status).toBe('canceled'));
+            expect(subject.value).toBe('');
+            expect(pageInput).not.toHaveBeenCalled();
+
+            await home.setActionPolicy(draft.serverId, action, 'voice', 'allowed');
+            await act(async () => {
+                await draft.personSpeaks();
+                expect(await draft.fill('#subject', 'New draft')).toMatchObject({ ok: true });
+            });
+            expect(subject.value).toBe('New draft');
+            expect(pageInput).toHaveBeenCalled();
+        } finally {
+            await glance.unmount();
+            publishSharedVoiceSayState('idle');
+        }
     });
 
     const value = (id: string) => document.querySelector<HTMLInputElement>(id)!.value;
@@ -2029,6 +2292,32 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             expect(['#to', '#city-a', '#subject'].map(value)).toEqual(['a@example.test', '', '']);
             expect(machineEffect.mock.calls.filter(([input]) =>
                 BrowserAutomationActionRequestV1Schema.parse(input).actionKind === 'setValue')).toHaveLength(2);
+        });
+
+        it('keeps an edit that ran before the field changed meaning and never retries the batch', async () => {
+            document.querySelector('form')!.insertAdjacentHTML('beforeend', `
+                <section><h2>Staging</h2><label>Replicas <input id="stage-count"></label></section>
+                <section><h2>Production</h2><label>Replicas <input id="prod-count" value="4"></label></section>`);
+            const staging = document.querySelector('#stage-count')!;
+            const stageHeading = staging.closest('section')!.querySelector('h2')!;
+            const prodHeading = document.querySelector('#prod-count')!.closest('section')!.querySelector('h2')!;
+            const locator = 'role=textbox[name="Replicas"][context="Staging"]';
+            let changes = 0;
+            staging.addEventListener('change', () => { changes += 1; });
+            staging.addEventListener('input', () => {
+                stageHeading.textContent = 'Production';
+                prodHeading.textContent = 'Staging';
+            }, { once: true });
+            const group = [fill('#to', 'a@example.test'), fill(locator, '7'), fill('#subject', 'Later')]
+                .map((call, index) => ({ ...call, callId: `renamed-field-${index}` }));
+            const expected = [
+                { ok: true }, { ok: false, errorCode: 'selector_not_found' }, { ok: false, errorCode: 'tool_cancelled' },
+            ];
+            expect(await answer(...group)).toMatchObject(expected);
+            expect(['#to', '#stage-count', '#prod-count', '#subject'].map(value)).toEqual(['a@example.test', '7', '4', '']);
+            expect(changes).toBe(0);
+            expect(await answer(...group)).toMatchObject(expected);
+            expect(['#to', '#stage-count', '#prod-count', '#subject'].map(value)).toEqual(['a@example.test', '7', '4', '']);
         });
 
         it('reads the rebuilt form before choosing a dependent field', async () => {
@@ -2252,16 +2541,17 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     ] as const)('shows the form that the first of two clicks uncovers, for a tap %s', async (_name, mode) => {
         if (mode === 'ask') await home.setActionPolicy(draft.serverId, 'browser.automation.tap', 'voice', 'ask');
         await draft.fill('#to', 'nora@example.test');
-        const send = document.querySelector('#send')!;
-        const next = document.createElement('button');
-        next.id = 'next';
-        next.type = 'button';
-        next.addEventListener('click', () => { next.replaceWith(send); });
-        send.replaceWith(next);
+        const send = document.querySelector<HTMLButtonElement>('#send')!;
+        send.type = 'button';
+        send.textContent = 'Next';
+        send.addEventListener('click', () => queueMicrotask(() => {
+            send.type = 'submit';
+            send.textContent = 'Send';
+        }), { once: true });
         draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
         const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
         try {
-            const step = draft.call('browser.automation.tap', { payload: { locator: '#next', clickCount: 2 }, timeoutMs: 2_000 });
+            const step = draft.call('browser.automation.tap', { payload: { locator: '#send', clickCount: 2 }, timeoutMs: 2_000 });
             if (mode === 'ask') {
                 await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
                 await card.pressByTestIdAsync('voice-browser-work-approval-approve');
@@ -2285,19 +2575,20 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         ['a tap on Send', 'tap', { locator: '#send' }, false],
         ['Enter in a field', 'press', { locator: '#to', key: 'Enter' }, false],
         ['a tap on Send that is asked about itself', 'tap', { locator: '#send' }, true],
-        ['an approved double click that uncovers Send', 'tap', { locator: '#next', clickCount: 2 }, true],
+        ['an approved double click that uncovers Send', 'tap', { locator: '#send', clickCount: 2 }, true],
     ] as const)('asks about the form for %s, also when reading the page is on Ask', async (_name, kind, payload, asked) => {
         await draft.fill('#to', 'nora@example.test');
         await home.setActionPolicy(draft.serverId, 'browser.automation.queryElements', 'voice', 'ask');
         if (asked) await home.setActionPolicy(draft.serverId, `browser.automation.${kind}`, 'voice', 'ask');
-        const covered = payload.locator === '#next';
+        const covered = 'clickCount' in payload;
         if (covered) {
-            const send = document.querySelector('#send')!;
-            const next = document.createElement('button');
-            next.id = 'next';
-            next.type = 'button';
-            next.addEventListener('click', () => { next.replaceWith(send); });
-            send.replaceWith(next);
+            const send = document.querySelector<HTMLButtonElement>('#send')!;
+            send.type = 'button';
+            send.textContent = 'Next';
+            send.addEventListener('click', () => queueMicrotask(() => {
+                send.type = 'submit';
+                send.textContent = 'Send';
+            }), { once: true });
         }
         draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
         const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);

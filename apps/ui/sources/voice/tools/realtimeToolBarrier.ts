@@ -1,3 +1,4 @@
+import { readSessionReplyTimeoutFailureDetailsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { VOICE_REALTIME_AWAITING_SESSION_REPLY, VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolDelivery, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
@@ -53,6 +54,7 @@ type RetainedToolResult = Readonly<{
   permitsNextEffect?: false;
   awaitingApproval?: true;
   redactedFailure?: unknown;
+  replyTimeoutLocalId?: string;
   redactionContext?: unknown;
   fresh?: boolean;
 }>;
@@ -71,7 +73,7 @@ export type RealtimeToolContinuation = (
   hostText?: string, continueAfterReadout?: true, awaitingSessionReply?: boolean,
 ) => Promise<void>;
 
-export type BeginSessionReply = (target: SessionAddress) => ((result: VoiceRealtimeToolResultV1) => void) | undefined;
+export type BeginSessionReply = (target: SessionAddress) => ((result: VoiceRealtimeToolResultV1, replyTimeoutLocalId?: string) => void) | undefined;
 export type QueueSessionReply = (readResult: () => VoiceRealtimeToolResultV1 | null) => void;
 
 type RealtimeToolBarrierDeps = Readonly<{
@@ -79,7 +81,7 @@ type RealtimeToolBarrierDeps = Readonly<{
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
   canSubmitImage?: () => boolean;
   executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, responseSignal: AbortSignal,
-    personTurnSeq?: number, attachImage?: AttachImage, stopSignal?: AbortSignal, stopFurtherEffects?: () => void, endInReply?: boolean, onSessionReplyAwaited?: (target: SessionAddress) => void) => Promise<unknown>;
+    personTurnSeq?: number, attachImage?: AttachImage, stopSignal?: AbortSignal, stopFurtherEffects?: () => void, endInReply?: boolean, onSessionReplyAwaited?: (target: SessionAddress) => void, deferredReplyStopSignal?: AbortSignal) => Promise<unknown>;
   /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
   readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
@@ -356,6 +358,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     stopSignal?: AbortSignal,
     endInReply?: boolean,
     onSessionReplyAwaited?: (target: SessionAddress) => void,
+    deferredReplyStopSignal?: AbortSignal,
   ): Promise<RetainedToolResult> => {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -365,12 +368,14 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
         try {
           let allowsEffects = true;
           const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin, responseSignal,
-            personTurnSeq, attachImage, stopSignal, () => { allowsEffects = false; }, endInReply, onSessionReplyAwaited);
+            personTurnSeq, attachImage, stopSignal, () => { allowsEffects = false; }, endInReply, onSessionReplyAwaited, deferredReplyStopSignal);
           try {
             if (rawResult !== null && typeof rawResult === 'object' && Reflect.get(rawResult, 'ok') === false) {
               const errorCode: unknown = Reflect.get(rawResult, 'errorCode');
-              return redactFailure(admittedCall, 'error', { ...rawResult,
+              const failure = redactFailure(admittedCall, 'error', { ...rawResult,
                 errorCode: typeof errorCode === 'string' && errorCode ? errorCode : 'tool_failed' });
+              const receipt = readSessionReplyTimeoutFailureDetailsV1(rawResult);
+              return receipt ? { ...failure, replyTimeoutLocalId: receipt.admission.localId } : failure;
             }
             const result = projectSuccess(admittedCall, rawResult);
             const settled = isVoiceActionApprovalPending(rawResult) ? { ...result, awaitingApproval: true as const } : result;
@@ -441,6 +446,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     responseId: string,
     calls: readonly VoiceRealtimeToolCallV1[],
     record: ResponseRecord,
+    deferredReplyStopSignal?: AbortSignal,
   ): Promise<RetainedBarrierResult> => {
     const controller = record.controller;
     const cancelledResults = (): readonly RetainedToolResult[] => Object.freeze(
@@ -483,8 +489,8 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
           const execution = executeOne(call, prepared.admittedCall, prepared.effectClass, fingerprint, priorOutcome, controller.signal, record.turnOrigin, record.personTurnSeq,
             images && ((image, sourceSignal, isCurrent) => {
               if (!controller.signal.aborted) images.set(call.callId, { image, sourceSignal, isCurrent });
-            }), record.stopSignal, endInReply, markAwaited ?? onSessionReplyAwaited).then(settled => {
-              settleAwaited?.(settled.result);
+            }), record.stopSignal, endInReply, markAwaited ?? onSessionReplyAwaited, deferredReplyStopSignal).then(settled => {
+              settleAwaited?.(settled.result, settled.replyTimeoutLocalId);
               return settled;
             });
           const result = awaiting ? await Promise.race([execution, awaiting]) : await execution;
@@ -542,7 +548,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       input.signal?.removeEventListener('abort', abort);
     };
     try {
-      const result = await executeResponse(responseId, calls, record);
+      const result = await executeResponse(responseId, calls, record, input.deferredReplyStopSignal);
       if (result.status === 'submitted' && record.deferredSessionReply && deps.queueSessionReply) {
         const queueReply = deps.queueSessionReply;
         fireAndForget(record.deferredSessionReply.then(settled => {

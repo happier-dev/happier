@@ -1,4 +1,5 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertextWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { stripLocalOnlyAccountSettings } from '@/sync/domains/settings/localOnlyAccountSettings';
@@ -6,7 +7,6 @@ import type { Settings } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsServerDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { ConnectedServiceCredentialRecordV1Schema, type ConnectedServiceCredentialRecordV1, type ConnectedServiceCredentialRevisionBoundaryV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/protocol/connect/connectedServiceCredentialBinding';
-import { openConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -63,7 +63,7 @@ export async function buildAccountEncryptionMigrateToPlainRequest(params: Readon
   settings: Settings;
   rawSettings: Readonly<Record<string, unknown>> | null;
   settingsHistory?: readonly AccountEncryptionSettingsHistoryMigrationCandidate[];
-  connectedServiceProfiles: ReadonlyArray<Readonly<{ serviceId: ConnectedServiceId; profileId: string }>>;
+  connectedServiceProfiles: ReadonlyArray<Readonly<{ serviceId: ConnectedServiceId; profileId: string; displayName?: string }>>;
   qualifiedConnectedAccounts?: readonly QualifiedConnectedAccountProfileV4[];
   automations: ReadonlyArray<Readonly<{ id: string; templateVersion: number; templateCiphertext: string }>>;
   sessionDrafts?: readonly AccountEncryptionSessionDraftMigrationCandidate[];
@@ -138,13 +138,16 @@ export async function buildAccountEncryptionMigrateToPlainRequest(params: Readon
           `Connected service credential revision is unavailable (${profile.serviceId}/${profile.profileId})`,
         );
       }
-      const opened = openConnectedServiceCredentialCiphertext({ material, ciphertext: fetched.sealed.ciphertext });
+      const opened = await openAccountScopedBlobCiphertextWithHistory({
+        kind: 'connected_service_credential', material, ciphertext: fetched.sealed.ciphertext,
+        readPredecessorHistory: params.sourceStorage.readPredecessorHistory,
+      });
       if (!opened) {
-        throw new Error(`Failed to open connected service credential (${profile.serviceId}/${profile.profileId})`);
+        throw new AccountEncryptionMigrationItemReadError({ kind: 'connectedAccount', title: profile.displayName });
       }
       const recordParsed = ConnectedServiceCredentialRecordV1Schema.safeParse(opened.value);
       if (!recordParsed.success) {
-        throw new Error(`Failed to open connected service credential (${profile.serviceId}/${profile.profileId})`);
+        throw new AccountEncryptionMigrationItemReadError({ kind: 'connectedAccount', title: profile.displayName });
       }
       const record: ConnectedServiceCredentialRecordV1 = assertConnectedServiceCredentialRecordBinding({
         binding: profile,

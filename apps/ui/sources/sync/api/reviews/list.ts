@@ -1,6 +1,7 @@
-import { projectReviewResultEvidenceV1, reviewRoundEvidenceKeyV1, REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, ReviewListResponseV1Schema, type ReviewResultEvidenceV1, type ReviewRoundEvidenceAddressV1, type ReviewListRequestV1, type ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { projectReviewResultEvidenceV1, reviewRoundEvidenceKeyV1, REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, ReviewListResponseV1Schema, type ReviewResultEvidenceV1, type ReviewRoundEvidenceAddressV1, type ReviewRoundEvidenceFactsV1, type ReviewListRequestV1, type ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readReviewRoundRangeV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
@@ -10,24 +11,34 @@ import { supportsReviewOriginRun } from './originRun';
 
 export type OpenedReviewListRow = Omit<ReviewListResponseV1['items'][number], 'roundEvidence'> & {
     evidence?: ReviewResultEvidenceV1;
+    /** Facts for explicitly requested rounds whose Review body opened on this device. */
+    addressedRoundFacts?: readonly ReviewRoundEvidenceFactsV1[];
     /** Opened evidence for the current edition. SCM observations can change without reopening the Artifact. */
     evidenceInput?: Pick<Parameters<typeof projectReviewResultEvidenceV1>[0], 'address' | 'record' | 'facts'>;
     openedTitle?: string;
+    /** Who asked for the Review and who reviews its current round, from the opened record. */
+    requestedBy?: ReviewArtifactV1['requestedBy'];
+    openedRound?: Pick<ReviewArtifactV1['rounds'][number], 'reviewerIds' | 'reviewerDisplayNames'
+        | 'reviewerAgentIds' | 'reviewerEngineIds' | 'tryItReviewerIds'>;
     roundComparisons?: readonly Readonly<{
         roundOrdinal: number;
         comparison: NonNullable<ReturnType<typeof readReviewRoundRangeV1>>;
     }>[];
     comparisonSubjectKind?: ReviewArtifactV1['comparisonSubjectKind'];
+    /** How each round of the opened Review ended, and the Document edition it read. */
+    rounds?: readonly Pick<ReviewArtifactV1['rounds'][number], 'ordinal' | 'state' | 'finishedAt' | 'subject'>[];
 };
 export type OpenedReviewListPage = Omit<ReviewListResponseV1, 'items'> & {
     items: OpenedReviewListRow[];
     evidenceByRound?: ReadonlyMap<string, ReviewResultEvidenceV1>;
 };
 
+type OpenedListedReview = Readonly<{ record: ReviewArtifactV1; artifact: DecryptedArtifact }>;
+
 async function openListedReviewRecords(scope: ServerAccountScope, page: ReviewListResponseV1,
-    signal: AbortSignal): Promise<ReadonlyMap<string, ReviewArtifactV1>> {
+    signal: AbortSignal): Promise<ReadonlyMap<string, OpenedListedReview>> {
     const envelopes = page.items.flatMap(row => row.roundEvidence?.contentArtifact ? [row.roundEvidence.contentArtifact] : []);
-    const records = new Map<string, ReviewArtifactV1>();
+    const records = new Map<string, OpenedListedReview>();
     if (!envelopes.length) return records;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { openReviewArtifactV1 } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
@@ -39,7 +50,7 @@ async function openListedReviewRecords(scope: ServerAccountScope, page: ReviewLi
             if (result.status !== 'fulfilled' || !result.value) continue;
             try {
                 const record = openReviewArtifactV1(result.value);
-                if (record.reviewId === envelopes[index]?.id) records.set(record.reviewId, record);
+                if (record.reviewId === envelopes[index]?.id) records.set(record.reviewId, { record, artifact: result.value.artifact });
             } catch { /* An unavailable Review does not supply evidence. */ }
         }
         return records;
@@ -53,8 +64,10 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
     const evidenceByRound = new Map<string, ReviewResultEvidenceV1>();
     const items = page.items.map(({ roundEvidence, ...row }) => {
         if (!roundEvidence) return row;
-        const record = records.get(row.reviewId);
+        const record = records.get(row.reviewId)?.record;
+        const currentRound = record?.rounds.find(({ ordinal }) => ordinal === row.currentRoundOrdinal);
         let evidenceInput: OpenedReviewListRow['evidenceInput'];
+        const addressedRoundFacts: ReviewRoundEvidenceFactsV1[] = [];
         for (const facts of roundEvidence.rounds) {
             const address = { reviewId: row.reviewId, roundOrdinal: facts.roundOrdinal };
             const current = record?.rounds.find(({ ordinal }) => ordinal === facts.roundOrdinal);
@@ -66,16 +79,24 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
             const basis = { address, facts, record: openedRound ? { reviewId: row.reviewId, rounds: [openedRound] } : null };
             evidenceByRound.set(reviewRoundEvidenceKeyV1(address),
                 projectReviewResultEvidenceV1({ ...basis, admitted: true }));
+            if (demand !== true && current) addressedRoundFacts.push(facts);
             if (facts.roundOrdinal === row.currentRoundOrdinal) evidenceInput = basis;
         }
         const evidence = evidenceInput && evidenceByRound.get(reviewRoundEvidenceKeyV1(evidenceInput.address));
         return {
             ...row,
             evidence,
+            ...(addressedRoundFacts.length ? { addressedRoundFacts } : {}),
             ...(evidenceInput?.record?.rounds[0]?.comparisonCapture?.input.source.kind === 'pullRequest' ? { evidenceInput } : {}),
             ...(record
-                ? { openedTitle: record.title, comparisonSubjectKind: record.comparisonSubjectKind }
+                ? { openedTitle: record.title, comparisonSubjectKind: record.comparisonSubjectKind, requestedBy: record.requestedBy,
+                    rounds: record.rounds.map(({ ordinal, state, finishedAt, subject }) => ({ ordinal, state, finishedAt, subject })) }
                 : {}),
+            ...(currentRound ? { openedRound: {
+                reviewerIds: currentRound.reviewerIds, reviewerDisplayNames: currentRound.reviewerDisplayNames,
+                reviewerAgentIds: currentRound.reviewerAgentIds, reviewerEngineIds: currentRound.reviewerEngineIds,
+                tryItReviewerIds: currentRound.tryItReviewerIds,
+            } } : {}),
             ...(includeRoundComparisons && record ? {
                 roundComparisons: record.rounds.flatMap(round => {
                     const comparison = readReviewRoundRangeV1(round);
@@ -90,7 +111,12 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
 type ReviewListResult<T> = Readonly<{ kind: 'completed'; value: T }>
     | Readonly<{ kind: 'failed'; failure: HomeActionFailure }>;
 export type ReviewListReadResult = ReviewListResult<OpenedReviewListPage>;
-type DocumentReviewRound = ReviewRoundEvidenceAddressV1 & Readonly<{ bodyVersion: number }>;
+export type DocumentReviewRound = ReviewRoundEvidenceAddressV1 & Readonly<{ bodyVersion: number;
+    owningTask?: import('@happier-dev/protocol/todos/taskResourceAddressV1').TaskResourceAddressV1;
+    /** The opened round: who read, when, and how it ended. */
+    round: ReviewArtifactV1['rounds'][number];
+    openedArtifact: DecryptedArtifact;
+}>;
 export type DocumentReviewListReadResult = ReviewListResult<Readonly<{
     rounds: readonly DocumentReviewRound[];
     /** False if an admitted Review could not be opened or a round's Document was unknown. */
@@ -136,16 +162,17 @@ async function readDocumentReviewList(scope: ServerAccountScope, documentArtifac
         }, signal, async response => {
             const records = await openListedReviewRecords(scope, response, signal);
             signal.throwIfAborted();
-            for (const { reviewId } of response.items) {
-                const record = records.get(reviewId);
-                if (!record) {
+            for (const { reviewId, owningTask } of response.items) {
+                const opened = records.get(reviewId);
+                if (!opened) {
                     complete = false;
                     continue;
                 }
-                for (const { ordinal, subject } of record.rounds) {
+                for (const round of opened.record.rounds) {
+                    const { ordinal, subject } = round;
                     if (!subject) complete = false;
                     else if (subject.artifactId === documentArtifactId) {
-                        rounds.push({ reviewId, roundOrdinal: ordinal, bodyVersion: subject.bodyVersion });
+                        rounds.push({ reviewId, roundOrdinal: ordinal, bodyVersion: subject.bodyVersion, round, openedArtifact: opened.artifact, ...(owningTask ? { owningTask } : {}) });
                     }
                 }
             }

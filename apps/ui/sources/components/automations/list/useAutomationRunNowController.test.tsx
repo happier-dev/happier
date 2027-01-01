@@ -272,7 +272,7 @@ describe('useAutomationRunNowController', () => {
         ['invalid_token', 'errors.authenticationFailed'],
         ['approval_stale', 'workflows.run.approvalWantedBody'],
         ['workflow_requester_confirmation_required', 'workflows.run.approvalWantedBody'],
-        ['present_user_required', 'settingsActions.reasons.presentUserRequired'],
+        ['present_user_required', 'askSomebody.needsPerson.action'],
         ['future_refusal', 'automations.detail.runFailed errors.tryAgain'],
     ])('presents the failure for a refused Run now with %s', async (errorCode, message) => {
         activeAccountLifetime.value = accountLifetime({ serverId: 'server-a', accountId: 'account-a' });

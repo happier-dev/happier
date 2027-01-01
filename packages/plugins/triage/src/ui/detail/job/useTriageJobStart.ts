@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { usePluginTranslation } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { useHostSessionStartReadiness, useHostSessionStartSetupReadiness, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { buildTriageEntryAttachmentPresentation } from '../../../composer/mutationPlan.js';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../../internalTasks/contribution.js';
 import { projectInternalTaskSessionDisplayV1 } from '../../../internalTasks/source.js';
@@ -7,6 +8,7 @@ import { projectTriageEntrySessionLinkDisplay } from '../../../sessions/entrySes
 import type { TriageActionV1 } from '../../../settings/actions.js';
 import type { TriageMountedActionsV1 } from '../../actions/useTriageActions.js';
 import { describeTriageEntrySessionPhaseV1 } from '../../header/sessionStartOutcome.js';
+import { presentTriageMountedUiActionFailure } from '../../mountedActions.js';
 import { planTriageBulkOfferedActionsV1, useTriageBulkCounts } from '../../list/BulkActionBar.js';
 import {
   isTriageBulkEntryOutcomeIncompleteV1, TRIAGE_BULK_UNAVAILABLE_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1,
@@ -17,7 +19,7 @@ import {
   runTriageConfiguredBulkStartV1, useTriageBulkEntrySessions, type TriageBulkSessionsRequestV1,
 } from '../../list/useBulkEntrySessions.js';
 import { projectTriageSourceWorkflowSubjectV1 } from '../sourceSurface.js';
-import type { TriageJobModel } from './jobModel.js';
+import type { TriageJobModel, TriageJobPiece } from './jobModel.js';
 
 type JobStartResult = Readonly<{
   status: 'started' | 'takenFirst' | 'unconfirmed' | 'notStarted' | 'incomplete';
@@ -28,43 +30,45 @@ type JobStartPress = Readonly<{
   rootKey: string;
   configuration?: 'preparing' | 'unavailable' | 'missing';
 }>;
+type JobStartMachine = NonNullable<TriageBulkSessionsRequestV1['selectedMachine']>;
 const DESTINATION = 'oneSessionPerEntry';
+const NO_READY_TASKS: ReadonlySet<string> = new Set();
 
 export function useTriageJobStart(input: Readonly<{
   model: TriageJobModel | null;
+  isPhase?: boolean;
   sourceInstanceId: string;
   canStart: boolean;
   disabledReason?: string | undefined;
+  settleDeletion?: () => Promise<unknown> | undefined;
+  refreshStartModel?: (() => Promise<TriageJobModel | null>) | undefined;
   configuredActions: Pick<TriageMountedActionsV1, 'actions' | 'resolveForExecution'>;
 }>) {
-  const { model, sourceInstanceId, canStart, configuredActions, disabledReason } = input;
+  const { model, sourceInstanceId, canStart, configuredActions, disabledReason, settleDeletion, refreshStartModel } = input;
+  const canRefresh = refreshStartModel !== undefined;
+  const host = usePluginHostApi();
   const bulk = useTriageBulkEntrySessions();
   const text = usePluginTranslation();
   const counts = useTriageBulkCounts();
   const [press, setPress] = React.useState<JobStartPress | null>(null);
+  const [choice, setChoice] = React.useState<Readonly<{ rootKey: string; machine: JobStartMachine }> | null>(null);
   const configuring = React.useRef<JobStartPress | null>(null);
   const entries = React.useMemo<TriageBulkSessionsRequestV1['entries']>(() => {
     if (!canStart || model === null || disabledReason !== undefined) return [];
-    return model.pieces.flatMap(piece => {
-      if (piece.group !== 'can_start' || piece.version === undefined || piece.access === 'view') return [];
-      const { ref, title, version } = piece;
-      const display = projectInternalTaskSessionDisplayV1(ref.entryId, title);
-      return [{
-        key: piece.key,
-        entryRef: ref,
-        sourceInstance: { source: ref.source, sourceInstanceId },
-        display: projectTriageEntrySessionLinkDisplay(display),
-        presentation: buildTriageEntryAttachmentPresentation({ ...display.snapshot, entryRef: ref }),
-        lastKnownLocator: display.locator,
-        workflowSubject: projectTriageSourceWorkflowSubjectV1(INTERNAL_TASK_DESCRIPTOR_V1, ref.kindId),
-        take: { expectedVersion: version },
-      }];
-    });
-  }, [canStart, model, sourceInstanceId, disabledReason]);
+    return buildStartEntries(model, sourceInstanceId, canRefresh);
+  }, [canStart, model, sourceInstanceId, disabledReason, canRefresh]);
+  const entryKeys = React.useMemo(() => new Set(entries.map(entry => entry.key)), [entries]);
   const actions = React.useMemo(() => entries.length === 0 ? []
     : planTriageBulkOfferedActionsV1(configuredActions.actions, readTriageBulkWorkflowSubjectsV1(entries))
       .filter(action => readTriageBulkDestinationUnavailableReasonV1({ action, destination: DESTINATION, entries }) === null),
   [configuredActions.actions, entries]);
+  const chosen = choice !== null && choice.rootKey === model?.root.key ? choice.machine : null;
+  const profileId = actions[0]?.profileId;
+  const startsHere = input.isPhase === true || model?.phases.every(({ task }) => task === null);
+  const computer = useHostSessionStartReadiness(profileId === null ? chosen ?? 'page' : null);
+  // A job Start shares the action and placement across every eligible internal Task.
+  const { active } = usePluginSurfaceActivity();
+  const blockers = useHostSessionStartSetupReadiness(active && startsHere && profileId != null ? { profileId, machine: chosen } : null);
   if (!canStart || model === null) return null;
 
   const { phase } = bulk;
@@ -114,22 +118,63 @@ export function useTriageJobStart(input: Readonly<{
     }
   }
 
+  /** What the default Action still lacks, as settled by the App's Start owner. */
+  const missingSetup = running === null && blockers.length > 0
+    ? { blockers, tasks: entries.map(entry => ({ key: entry.key, title: entry.presentation.label })) } : undefined;
+  const keyBlock = missingSetup?.blockers.find(({ code, inlineRepair, repair }) =>
+    (inlineRepair !== undefined || repair !== undefined)
+    && (code === 'secret_requirement_unsatisfied' || code === 'saved_secret_selection_unavailable'));
+  const readActionBlock = keyBlock === undefined ? undefined
+    : (action: TriageActionV1) => action.profileId === profileId ? keyBlock.reason : undefined;
+  const readyKeys = keyBlock === undefined ? entryKeys : NO_READY_TASKS;
   return {
     actions,
+    ...(startsHere && actions.length > 0 ? { readyKeys } : {}),
+    ...(readActionBlock === undefined ? {} : { readActionBlock }),
+    ...(keyBlock === undefined ? {} : { heldCount: entries.length }),
+    ...(missingSetup === undefined ? {} : { missingSetup }),
     disabledReason,
+    /** The computer the work would run on, while the start window would refuse it. */
+    computer: computer === null || computer.status === 'ready' || computer.status === 'unknown' || running !== null ? null : computer,
+    /** The host's own computer picker; its choice is the one every start from here uses. */
+    chooseComputer: !host.version().methods.includes('selectActionInput') ? null : async () => {
+      try {
+        const selected = await host.selectActionInput({ hostAction: { action: 'externalActionTarget', projection: 'machineTarget' } });
+        if (selected.kind === 'machineTarget') setChoice({ rootKey: model.root.key, machine: selected.target });
+      } catch (error) {
+        await presentTriageMountedUiActionFailure(host, error, text);
+      }
+    },
     /** What this person can start now. */
-    count: entries.length,
+    count: readyKeys.size,
     start(action: TriageActionV1) {
       if (configuring.current !== null || isTriageBulkSessionsPhaseRunningV1(phase)
-        || !actions.some(offered => offered.actionId === action.actionId)) return;
+        || readActionBlock?.(action) !== undefined || !actions.some(offered => offered.actionId === action.actionId)) return;
       const submitted = { rootKey: model.root.key, entries, configuration: 'preparing' } as const;
       configuring.current = submitted;
       setPress(submitted);
-      void runTriageConfiguredBulkStartV1({
-        configuredActions, bulk, action, destination: DESTINATION,
-        subjects: readTriageBulkWorkflowSubjectsV1(entries),
-        readSelection: () => configuring.current === submitted ? { entries } : null,
-      }).then(status => {
+      const run = async () => {
+        await settleDeletion?.();
+        if (configuring.current !== submitted) return 'cancelled';
+        let selected = entries;
+        if (entries.some(entry => entry.take === undefined)) {
+          const fresh = await refreshStartModel?.();
+          if (configuring.current !== submitted) return 'cancelled';
+          const refreshed = new Map(buildStartEntries(fresh ?? null, sourceInstanceId, false).map(entry => [entry.key, entry]));
+          selected = entries.flatMap(entry => {
+            const ready = entry.take === undefined ? refreshed.get(entry.key) : entry;
+            return ready === undefined ? [] : [ready];
+          });
+          if (selected.length === 0) return 'unavailable';
+        }
+        return runTriageConfiguredBulkStartV1({
+          configuredActions, bulk, action, destination: DESTINATION,
+          subjects: readTriageBulkWorkflowSubjectsV1(selected),
+          readSelection: () => configuring.current === submitted
+            ? { entries: selected, ...(chosen === null ? {} : { selectedMachine: chosen }) } : null,
+        });
+      };
+      void run().then(status => {
         if (configuring.current !== submitted || status === 'cancelled') return;
         configuring.current = null;
         setPress(status === 'resolved' ? { rootKey: submitted.rootKey, entries } : { ...submitted, configuration: status });
@@ -146,4 +191,29 @@ export function useTriageJobStart(input: Readonly<{
       return bulk.cancel();
     },
   };
+}
+
+export function presentTriageJobStartPiece(piece: TriageJobPiece, readyKeys?: ReadonlySet<string>): TriageJobPiece {
+  return piece.group === 'can_start' && readyKeys !== undefined && !readyKeys.has(piece.key)
+    ? { ...piece, group: 'waiting' } : piece;
+}
+
+// A projected Task can still be offered while its deletion rewrite is waiting for a new version.
+function buildStartEntries(model: TriageJobModel | null, sourceInstanceId: string, allowRewritten: boolean): TriageBulkSessionsRequestV1['entries'] {
+  return model?.pieces.flatMap(piece => {
+    if (piece.group !== 'can_start' || piece.access === 'view' || (piece.version === undefined && !allowRewritten)) return [];
+    const { ref, title, version, startWorkspaceRefId } = piece;
+    const display = projectInternalTaskSessionDisplayV1(ref.entryId, title);
+    return [{
+      key: piece.key,
+      entryRef: ref,
+      sourceInstance: { source: ref.source, sourceInstanceId },
+      display: projectTriageEntrySessionLinkDisplay(display),
+      presentation: buildTriageEntryAttachmentPresentation({ ...display.snapshot, entryRef: ref }),
+      lastKnownLocator: display.locator,
+      workflowSubject: projectTriageSourceWorkflowSubjectV1(INTERNAL_TASK_DESCRIPTOR_V1, ref.kindId),
+      ...(version === undefined ? {} : { take: { expectedVersion: version } }),
+      ...(startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId }),
+    }];
+  }) ?? [];
 }

@@ -1,4 +1,4 @@
-import type { SessionMessageV1, SessionMessagesPageV1 } from '@happier-dev/protocol';
+import type { SessionMessagePageRowV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { throwIfAborted } from '../abortSignal.js';
 
 export class SessionMessageGapError extends Error {
@@ -11,7 +11,7 @@ export class SessionMessageGapError extends Error {
 export async function drainSessionMessagesAfter(params: Readonly<{
   fetchPage: (afterSeq: number, signal: AbortSignal) => Promise<SessionMessagesPageV1>;
   afterSeq: number; signal: AbortSignal;
-  onPage: (messages: readonly SessionMessageV1[]) => Promise<void> | void;
+  onPage: (messages: readonly SessionMessagePageRowV1[]) => Promise<void> | void;
 }>): Promise<Readonly<{ lastSeq: number }>> {
   let lastSeq = params.afterSeq;
   while (true) {
@@ -30,18 +30,18 @@ export async function drainSessionMessagesAfter(params: Readonly<{
         break;
       }
     }
-    let ordered: readonly SessionMessageV1[];
+    let ordered: readonly SessionMessagePageRowV1[];
     if (inStrictOrder) {
       ordered = rawMessages;
     } else {
-      const eligible: SessionMessageV1[] = [];
+      const eligible: SessionMessagePageRowV1[] = [];
       for (let i = 0; i < rawMessages.length; i += 1) {
         const message = rawMessages[i]!;
         if (message.seq > lastSeq) eligible.push(message);
       }
       eligible.sort((left, right) => left.seq - right.seq);
       through = lastSeq;
-      const deduped: SessionMessageV1[] = [];
+      const deduped: SessionMessagePageRowV1[] = [];
       for (let i = 0; i < eligible.length; i += 1) {
         const message = eligible[i]!;
         if (message.seq === through) continue;

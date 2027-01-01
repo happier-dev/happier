@@ -5,7 +5,7 @@ import {
     type SessionToolOutputBodyV1,
 } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
 import type { MessageReactionV1, ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
-import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { readStoredSessionMessageDeliveryResolutionV1, SessionMessageAcceptedDeliveryFactsV1StoredSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { deriveSessionMutationEqualityTagV1, SESSION_DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1, SESSION_INPUT_EQUALITY_HKDF_LABEL_V1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
 import { projectSessionMetadataForWire } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
@@ -23,7 +23,7 @@ import { syncPerformanceTelemetry } from '../runtime/syncPerformanceTelemetry';
 import { decryptBase64Payloads } from './decryptBase64Payloads';
 import { openReactionWithContentContext, sealReactionWithContentContext } from './messageReactionContent';
 
-type EncryptedApiMessage = SessionMessageV1 & { content: { t: 'encrypted'; c: string } };
+type EncryptedApiMessage = SessionMessagePageRowV1 & { content: { t: 'encrypted'; c: string } };
 
 export type SessionToolOutputOpenResult =
     | Readonly<{ status: 'available'; body: SessionToolOutputBodyV1 }>
@@ -31,10 +31,10 @@ export type SessionToolOutputOpenResult =
     | Readonly<{ status: 'inline' | 'unavailable' | 'corrupt' }>;
 
 
-export type OnOpenedToolOutput = (row: SessionMessageV1, shell: unknown, output: SessionToolOutputOpenResult) => void;
+export type OnOpenedToolOutput = (row: SessionMessagePageRowV1, shell: unknown, output: SessionToolOutputOpenResult) => void;
 
 function readEncryptedToolOutputBinding(
-    sessionId: string, message: SessionMessageV1, shell: unknown,
+    sessionId: string, message: SessionMessagePageRowV1, shell: unknown,
 ): SessionToolOutputOpenResult | Readonly<{ status: 'bound'; ciphertext: string }> {
     const availability = message.toolOutputAvailability;
     const binding = readSessionToolOutputBindingV1(shell);
@@ -60,7 +60,7 @@ export type AgentStateOpenResult =
     | Readonly<{ status: 'available'; value: AgentState | null }>
     | Readonly<{ status: 'unavailable' }>;
 
-function isEncryptedApiMessage(message: SessionMessageV1): message is EncryptedApiMessage {
+function isEncryptedApiMessage(message: SessionMessagePageRowV1): message is EncryptedApiMessage {
     const content: any = (message as any)?.content;
     return Boolean(content && content.t === 'encrypted' && typeof content.c === 'string');
 }
@@ -198,7 +198,7 @@ export class SessionEncryption {
      * Batch-first API for decrypting messages
      */
     async decryptMessages(
-        messages: SessionMessageV1[], options: DecryptOptions = {}, onOpenedToolOutput?: OnOpenedToolOutput,
+        messages: SessionMessagePageRowV1[], options: DecryptOptions = {}, onOpenedToolOutput?: OnOpenedToolOutput,
     ): Promise<(DecryptedMessage | null)[]> {
         if (!this.isCurrent()) return messages.map(() => null);
 
@@ -394,13 +394,13 @@ export class SessionEncryption {
     /**
      * Single message convenience method
      */
-    decryptMessage(message: SessionMessageV1 | null | undefined): Promise<DecryptedMessage | null>;
+    decryptMessage(message: SessionMessagePageRowV1 | null | undefined): Promise<DecryptedMessage | null>;
     decryptMessage(
-        message: SessionMessageV1 | null | undefined,
+        message: SessionMessagePageRowV1 | null | undefined,
         options: Readonly<{ toolOutput: true; signal?: AbortSignal }>,
     ): Promise<(DecryptedMessage & { toolOutput: SessionToolOutputOpenResult }) | null>;
     async decryptMessage(
-        message: SessionMessageV1 | null | undefined,
+        message: SessionMessagePageRowV1 | null | undefined,
         options?: Readonly<{ toolOutput: true; signal?: AbortSignal }>,
     ): Promise<(DecryptedMessage & { toolOutput?: SessionToolOutputOpenResult }) | null> {
         if (!message) return null;

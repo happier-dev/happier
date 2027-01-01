@@ -1,8 +1,5 @@
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createBackupFreshnessObserver } from '@/deployments/backups/freshnessObserver';
-import { randomBytes } from 'node:crypto';
-import { backfillAutomationManagedTargetsV1 } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
-import { listAutomationDefinitionDetails, updateAutomationDefinition } from '@/api/automations';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { createAutomationAssignmentCache } from './automationAssignmentCache';
 import { createAutomationRunLifecycleObservers } from './automationRunLifecycleObservers';
@@ -34,10 +31,13 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { invalidateActiveAutomationRun } from './automationRunInvalidation';
+import { createWorkflowCleanupStop, type WorkflowCleanupStop } from '../workflows/workflowCleanupStop';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { RetainedArmedWorkflowCustody } from '../workflows/retainedArmedWorkflow';
 import { bindHeldRunKey } from '../workflows/restrictedWorkflowRunClaimPlaintext';
 import type { createProductionWorkflowRunCoordinator, WorkflowClaimFollowUps } from '@/daemon/workflows/production';
+import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowRunRevisionDispatchV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowStepActivity } from '@/daemon/workflows/worker';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import type { LiveWorkItemV1, LiveWorkListenerV1, LiveWorkProducerV1 } from '../lifecycle/managedActivity';
@@ -59,6 +59,7 @@ type AutomationMachineAdmissionTransport = NonNullable<
 
 type WorkflowCoordinatorClaim = Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]
   & Readonly<{ machineAdmission?: SocketRpcMachineAdmissionContextV1 }>;
+type WorkflowRunRevisionReceiver = Parameters<NonNullable<WorkflowCoordinatorClaim['registerRunRevisionSubmission']>>[0];
 type WorkflowRecoveryRequester = Readonly<{ credentials: StoredCredentials; attribution: RequesterWorkAttributionV1;
   machineAdmission?: SocketRpcMachineAdmissionContextV1 }>;
 
@@ -69,6 +70,8 @@ export type AutomationRunCredentials = Readonly<{ kind: 'installed'; credentials
 
 export type AutomationWorkerHandle = Readonly<{
   liveWorkProducer: LiveWorkProducerV1;
+  stopExecutingTerminalRun?: (runId: string, parentAttempt: number) => boolean;
+  submitWorkflowRunRevision?: (request: WorkflowRunRevisionDispatchV1) => Promise<WorkflowRunUpdateResultV1>;
   stop: () => void | Promise<void>;
   refreshAssignments: () => Promise<void>;
   /** Rejoin queued work after connection, or for Runs named by the durable feed. */
@@ -161,7 +164,6 @@ export function startAutomationWorker(params: {
     // An interrupted read supplies no evidence that the requester custody is missing.
     if (!workerCancellation.signal.aborted) await claimClient.reportRequesterCustodyUnavailable({ machineId: params.machineId, runId });
   };
-  const managedTargetBackfillCancellation = new AbortController();
   // Until the first Machine connection resumes it. That one read covers every change from before.
   let paused = true;
   // These values govern only the one claim request loop. A per-Run executor
@@ -198,6 +200,8 @@ export function startAutomationWorker(params: {
     attempt: number;
     controller: AbortController;
     refreshReviewHolds?: () => void;
+    cleanupStop?: WorkflowCleanupStop;
+    submitRunRevision?: WorkflowRunRevisionReceiver;
     materialWorkReleased?: boolean;
     /** Present while the Run waits for a person: it counts nowhere until it goes on. */
     waitsForPerson?: Readonly<{ heldStartCapacity: boolean }>;
@@ -287,7 +291,11 @@ export function startAutomationWorker(params: {
     installedAccountActionSignal: workerCancellation.signal,
   });
   let maxActiveRunsPerMachine = DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE;
-  const freshnessHome = { serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
+  const freshnessHome = {
+    serverId: configuration.activeServerId,
+    homeServerIdentityId: params.requesterHomeServerIdentityId,
+    serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+  };
   const freshnessAccountScope = resolveAccountSettingsScopeKey(params.credentials);
   const backupFreshnessAutomationIds = new Set<string>();
   const knownFreshnessRecipeVersions = new Map<string, 2 | null | undefined>();
@@ -574,7 +582,6 @@ export function startAutomationWorker(params: {
       stopped = true;
       cancelAssignmentRead();
       workerCancellation.abort();
-      managedTargetBackfillCancellation.abort();
       unsubscribeAdmission?.();
       sourceObservers.clear();
       requesterCustodyObservation?.dispose();
@@ -588,6 +595,7 @@ export function startAutomationWorker(params: {
       });
     }
     await Promise.allSettled(executionUnwinds);
+    await Promise.allSettled(liveFollowUps.keys());
     await waitForWorkflowRequesterCredentialWrites();
   };
 
@@ -654,49 +662,6 @@ export function startAutomationWorker(params: {
     })().catch(error => logCustodyRecoveryFailure(error, runId));
   };
 
-  let managedTargetBackfillDecided = false;
-  // This retained-row migration belongs to this admitted startup, never to
-  // subsequent assignment refreshes, socket catch-up or the worker's claim/retry loop.
-  const assertBackfillAccountCurrent = async () => {
-    managedTargetBackfillCancellation.signal.throwIfAborted();
-    const current = await readStoredCredentials();
-    managedTargetBackfillCancellation.signal.throwIfAborted();
-    if (!sameStoredCredentials(params.credentials, current)) {
-      managedTargetBackfillCancellation.abort();
-      managedTargetBackfillCancellation.signal.throwIfAborted();
-    }
-  };
-  const startManagedTargetBackfillOnce = () => {
-    if (managedTargetBackfillDecided || stopped || managedTargetBackfillCancellation.signal.aborted) return;
-    managedTargetBackfillDecided = true;
-    void backfillAutomationManagedTargetsV1({
-      signal: managedTargetBackfillCancellation.signal,
-      isCurrent: () => !stopped,
-      randomBytes,
-      resolveEncryption: async () => {
-        await assertBackfillAccountCurrent();
-        const current = await resolveAutomationWorkerAccountEncryption({ token: params.token,
-          credentials: params.credentials, signal: managedTargetBackfillCancellation.signal });
-        await assertBackfillAccountCurrent();
-        if (current.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-        return current;
-      },
-      automations: {
-        listDetails: async input => { await assertBackfillAccountCurrent(); return await listAutomationDefinitionDetails({ ...input, token: params.token,
-          signal: managedTargetBackfillCancellation.signal }); },
-        patch: async (automationId, input, beforeWrite) => {
-          await beforeWrite?.();
-          await assertBackfillAccountCurrent();
-          return await updateAutomationDefinition({ token: params.token, automationId, input,
-            signal: managedTargetBackfillCancellation.signal });
-        },
-      },
-    }).catch(error => {
-      if (!managedTargetBackfillCancellation.signal.aborted) logAutomationWarn('Automation managed target startup backfill unavailable', error,
-        { machineId: params.machineId });
-    });
-  };
-
   function cancelAssignmentRead() {
     assignmentReadCancellation?.abort();
     assignmentReadCancellation = null;
@@ -760,18 +725,8 @@ export function startAutomationWorker(params: {
               fullRead = assignmentRefreshPending;
               continue;
             }
-            const response = await claimClient.fetchAssignments(params.machineId, {
-              signal: cancellation.signal,
-              includeLegacyBackfillPending: !managedTargetBackfillDecided,
-            });
+            const response = await claimClient.fetchAssignments(params.machineId, { signal: cancellation.signal });
             if (cancellation.signal.aborted || stopped || paused) return;
-            if (!managedTargetBackfillDecided) {
-              if (response.legacyBackfillPending === false) {
-                managedTargetBackfillDecided = true;
-              } else {
-                startManagedTargetBackfillOnce();
-              }
-            }
             maxActiveRunsPerMachine = response.settings.maxActiveRunsPerMachine;
             wakeCapacityWaiters();
             assignments.replace(response.assignments, response.hasAdditionalAssignmentResidency);
@@ -1037,9 +992,15 @@ export function startAutomationWorker(params: {
             leaseDurationMs: scheduler.leaseDurationMs,
             ...(params.coordinateWorkflowRun
               ? { coordinateWorkflowRun: async (claim: Parameters<NonNullable<typeof params.coordinateWorkflowRun>>[0]) => {
-                const result = await params.coordinateWorkflowRun!({ ...claim,
+                const execution = activeExecutions.get(claimed.run.id);
+                const active = execution?.controller === executionController ? execution : undefined;
+                const cleanupStop = createWorkflowCleanupStop();
+                if (active) active.cleanupStop = cleanupStop;
+                const result = await params.coordinateWorkflowRun!({ ...claim, cleanupStop,
+                  signal: claim.signal ? AbortSignal.any([claim.signal, cleanupStop.signal]) : cleanupStop.signal,
+                  registerRunRevisionSubmission: submit => { if (active) active.submitRunRevision = submit; },
                   machineAdmission: claimed.run.machineAdmission,
-                  storageSignal: workerCancellation.signal,
+                  storageSignal: AbortSignal.any([workerCancellation.signal, cleanupStop.signal]),
                   onStepActivity: activity => observeStepActivity(claimed.run.id, executionController, activity),
                   registerLiveWorkProducer: producer => {
                     const active = activeExecutions.get(claimed.run.id);
@@ -1054,7 +1015,8 @@ export function startAutomationWorker(params: {
                       publishActivity();
                     };
                   },
-                }, runCredentials, claimed.pressedWorkflowStart || claimed.keptStart ? claimed : undefined);
+                }, runCredentials, claimed.pressedWorkflowStart || claimed.keptStart ? claimed : undefined)
+                  .finally(() => { if (active) active.submitRunRevision = undefined; });
                 followUps = result.followUps;
                 observeFollowUps(claimed.run.id, followUps);
                 return result;
@@ -1320,6 +1282,20 @@ export function startAutomationWorker(params: {
 
   return {
     liveWorkProducer,
+    stopExecutingTerminalRun: (runId, parentAttempt) => {
+      const active = activeExecutions.get(runId);
+      if (!active) return false;
+      if (parentAttempt >= active.attempt) active.cleanupStop?.end();
+      return true;
+    },
+    submitWorkflowRunRevision: async ({ target, attempt, ...submission }) => {
+      const active = activeExecutions.get(submission.runId);
+      if (target.machineId !== params.machineId || !active?.submitRunRevision || active.attempt !== attempt
+          || active.controller.signal.aborted || active.materialWorkReleased) {
+        return { kind: 'coordinator_unavailable' };
+      }
+      return active.submitRunRevision(submission);
+    },
     stop: () => stopWorker('manual'),
     refreshAssignments: async () => {
       await refreshAssignments('manual-refresh');
@@ -1366,6 +1342,8 @@ export function startAutomationWorker(params: {
       }
 
       invalidateActiveExecution(update);
+      // A follow-up Stop is only for a live claim, even if the wake arrives after it ends.
+      if (body.t === 'automation-run-updated' && body.stopAgain === true) return;
       let requesterScope: RequesterScope | undefined;
       if (body.t === 'automation-run-updated' && body.targetMachineId === params.machineId) {
         if (body.requesterScope?.kind === 'workflow_trigger' && typeof body.requesterScope.id === 'string') {

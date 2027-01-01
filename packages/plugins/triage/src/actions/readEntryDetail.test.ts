@@ -303,6 +303,23 @@ describe('the entry detail read', () => {
         expect(visibleAgain.kind === 'ready' ? visibleAgain.input.admittedReview : 'unread').toEqual(admittedReview);
     });
 
+    it('admits only the marked Review round for the returned head', async () => {
+        const { collections } = await seedTwoConnections();
+        const head = 'a'.repeat(40);
+        const admittedReview = { reviewId: 'review-admitted', roundOrdinal: 3 };
+        await setAdmittedReview({ collections, entryRef: ENTRY_REF, admittedReview,
+            displayAtMark: { title: 'example/repository#17', scopeLabel: 'example/repository' }, nowMs: 2_000 });
+        const read = (rounds: readonly { ordinal: number; reviewedHead: string }[]) => {
+            const readReview = async () => ({ reviewContent: { rounds } });
+            const request = { ...detailInput(INSTANCE_A), returnedReviewHead: head };
+            return createTriageReadEntryDetailActionHandler()(request, createContext({ collections, readReview }));
+        };
+        expect(await read([{ ordinal: 3, reviewedHead: head }])).toMatchObject({ kind: 'read', admittedReview });
+        expect(await read([{ ordinal: 2, reviewedHead: head }, { ordinal: 3, reviewedHead: 'b'.repeat(40) }]))
+            .not.toHaveProperty('admittedReview');
+        expect(await read([])).not.toHaveProperty('admittedReview');
+    });
+
     it('carries the entry\'s skipped Review only while it judged the observed head', async () => {
         const { collections } = await seedTwoConnections();
         const head = 'a'.repeat(40);

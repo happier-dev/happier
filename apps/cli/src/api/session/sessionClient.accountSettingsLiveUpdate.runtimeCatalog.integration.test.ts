@@ -1,3 +1,4 @@
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
@@ -13,10 +14,14 @@ import { prepareActivePromptLibraryRecord } from '@/settings/prompts/hydrateProm
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { configuration } from '@/configuration';
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/actions/actionSettings';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
+import { DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS, readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { projectSessionMessageCollectBirthV1, resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { writeSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { buildCommittedLaunchMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { ApiSessionClientOptions } from './sessionClient';
 import type { ObserveProtectedSessionLiveSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { buildPromptLibraryPhysicalKeyV1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -436,26 +441,158 @@ describe('ApiSessionClient live account settings convergence', () => {
         else process.env.HAPPY_ENABLE_V2_CHANGES = previousEnableV2Changes;
     });
 
-    function createClient(options: Partial<ApiSessionClientOptions> = {}, sessionId?: string) {
+    function createClient(options: Partial<ApiSessionClientOptions> = {}, sessionId?: string, token = 'fake-token',
+        metadata?: ReturnType<typeof buildCommittedLaunchMetadata>) {
         const sessionSocket = createApiSessionSocketStub({ connected: true });
         const userSocket = createApiSessionSocketStub({ connected: true });
         // The managed Account stream opens its underlying socket on demand.
         // Bind the two transport fixtures by role, independent of connection order.
         bindApiSessionSocketMock(mockIo, sessionSocket);
-        const accountTransport = createAccountSessionClientTransport('fake-token');
-        const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', createMockSession({
+        const accountTransport = createAccountSessionClientTransport(token);
+        const client = createTestApiSessionClient(ApiSessionClient, token, createMockSession({
             ...(sessionId ? { id: sessionId } : {}),
+            ...(metadata ? { metadata } : {}),
             pendingCount: 1,
             pendingVersion: 3,
             latestTurnStatus: 'in_progress',
         }), { localMachineId: 'machine', transport: { ...accountTransport,
             createAccountUpdatesSocket: () => userSocket,
             createSessionSocketTransport: binding => createSessionSocketTransport({ ...binding,
-                token: 'fake-token', serverUrl: accountTransport.serverUrl, accessKeyBinding: 'preestablished' }),
+                token, serverUrl: accountTransport.serverUrl, accessKeyBinding: 'preestablished' }),
         }, ...options });
         clients.add(client);
         return { client, sessionSocket, userSocket };
     }
+
+    it('retains the admitted quota choice for a retried input and reads a new choice on the next Send', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        const { client } = createClient();
+        const publish = (mode: 'ask' | 'auto_wait', version: number) => {
+            const rawSettings = { usageLimitRecoverySettingsV1: { v: 1, mode } };
+            setActiveAccountSettingsSnapshot({
+                source: 'network', rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: version,
+                loadedAtMs: version, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+            });
+        };
+        const input = { localId: 'original', text: 'Work' };
+        const http = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: {} });
+        publish('auto_wait', 1);
+        await client.captureUsageLimitRecoveryPreference?.(input);
+        expect(client.readAdmittedUsageLimitRecoveryPreference?.()).toBe('legacy_auto_wait');
+
+        publish('ask', 2);
+        await client.captureUsageLimitRecoveryPreference?.(input);
+        expect(client.readAdmittedUsageLimitRecoveryPreference?.()).toBe('legacy_auto_wait');
+        await client.captureUsageLimitRecoveryPreference?.({ ...input, localId: 'new-send' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference?.()).toBe('legacy_ask');
+
+        const rawSettings = { usageLimitRecoveryPreference: 'unreadable', usageLimitRecoverySettingsV1: { mode: 'auto_wait' } };
+        setActiveAccountSettingsSnapshot({
+            source: 'network', rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: 3,
+            loadedAtMs: 3, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        });
+        await client.captureUsageLimitRecoveryPreference?.({ ...input, localId: 'unreadable-send' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference?.()).toEqual({ status: 'repair_required', source: 'member' });
+        expect(http.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v2/account/settings')).toBe(false);
+    });
+
+    it.each([
+        { choice: undefined, expected: 'inherit' },
+        { choice: 'wait', expected: 'wait' },
+    ])('admits $expected from the warm Session Account settings without refreshing them', async ({ choice, expected }) => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        const rawSettings = choice === undefined ? {} : { usageLimitRecoveryPreference: choice };
+        setActiveAccountSettingsSnapshot({
+            source: 'cache', rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        });
+        const http = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: {} });
+        const { client } = createClient();
+        await client.captureUsageLimitRecoveryPreference({ localId: 'warm-send', text: 'Work' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe(expected);
+        expect(http.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v2/account/settings')).toBe(false);
+    });
+
+    it('admits the automatic move when the warm Session has no Account settings or managed defaults to read', async () => {
+        const { client } = createClient({ readManagedDefaults: async () => { throw new Error('Home unreachable'); } });
+        await client.captureUsageLimitRecoveryPreference({ localId: 'warm-send', text: 'Work' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe('inherit');
+    });
+
+    it('retains the refusal of an unreadable fixed Team quota choice over a cached Wait choice', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        const rawSettings = { usageLimitRecoveryPreference: 'wait' };
+        setActiveAccountSettingsSnapshot({
+            source: 'cache', rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        });
+        const { client } = createClient({ readManagedDefaults: async () => ({ teamName: 'Engineering',
+            teamDefaults: { team: { fixedSettings: { usageLimitRecoveryPreference: 'unreadable' } }, groups: {} },
+        }) });
+        await client.captureUsageLimitRecoveryPreference({ localId: 'warm-send', text: 'Work' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toEqual({ status: 'repair_required', source: 'team' });
+    });
+
+    it('applies Bot quota changes on the next Send and honors a fixed Team choice', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        const rawSettings = { usageLimitRecoveryPreference: 'ask' };
+        setActiveAccountSettingsSnapshot({
+            source: 'network', rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        });
+        const session = createMockSession();
+        const bot = { ...session.metadata, work: { ...session.metadata.work, bot: { kind: 'bot' as const } } };
+        const { client, userSocket } = createClient({ readManagedDefaults: async () => ({}) }, session.id, credentials.token, bot);
+        const first = { localId: 'original', text: 'Work' };
+        await client.captureUsageLimitRecoveryPreference(first);
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe('ask');
+
+        const edited = writeSessionBotSettingsV1(bot, { settings: { usageLimitRecoveryPreference: 'wait' } });
+        userSocket.trigger('update', update({ t: 'update-session', id: session.id, metadata: {
+            version: 1, value: encodeBase64(encrypt(session.encryptionKey, session.encryptionVariant, edited)),
+        } }, 'bot-setting'));
+        await client.captureUsageLimitRecoveryPreference(first);
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe('ask');
+        await client.captureUsageLimitRecoveryPreference({ ...first, localId: 'next-send' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe('wait');
+
+        const { client: teamBot } = createClient({
+            readManagedDefaults: async () => ({ teamName: 'Engineering',
+                teamDefaults: { team: { fixedSettings: { usageLimitRecoveryPreference: 'switch_then_wait' } }, groups: {} },
+            }),
+        }, 'team-bot', credentials.token, edited);
+        await teamBot.captureUsageLimitRecoveryPreference({ localId: 'team-send', text: 'Work' });
+        expect(teamBot.readAdmittedUsageLimitRecoveryPreference()).toBe('switch_then_wait');
+    });
+
+    it("uses the Project quota choice ahead of the member choice on the next Send", async () => {
+        const credentials = { token: "fake-token", encryption: null } as const;
+        const rawSettings = { usageLimitRecoveryPreference: "ask" };
+        setActiveAccountSettingsSnapshot({
+            source: "network", rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        });
+        const { client } = createClient({
+            readManagedDefaults: async () => ({ projectDefaults: { settings: { usageLimitRecoveryPreference: "wait" } } }),
+        });
+        await client.captureUsageLimitRecoveryPreference({ localId: "project-send", text: "Work" });
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe("wait");
+    });
+
+    it('honors the installed company quota lock when the Session settings read fails', async () => {
+        const previousPolicy = configuration.organizationPolicy;
+        Object.defineProperty(configuration, 'organizationPolicy', { configurable: true, value: {
+            status: 'loaded', policy: { schemaVersion: 2, organization: 'Example',
+                sessionDefaults: { locked: true, values: { settings: { usageLimitRecoveryPreference: 'wait' } } } },
+        } });
+        try {
+            const { client } = createClient({ readManagedDefaults: async () => { throw new Error('Home unreachable'); } });
+            await client.captureUsageLimitRecoveryPreference?.({ localId: 'company-send', text: 'Work' });
+            expect(client.readAdmittedUsageLimitRecoveryPreference?.()).toBe('wait');
+        } finally {
+            Object.defineProperty(configuration, 'organizationPolicy', { configurable: true, value: previousPolicy });
+        }
+    });
 
     it('reads the originating Discussion check-in choice under current Account authority', async () => {
         const credentials = { token: 'fake-token', encryption: null } as const;
@@ -486,7 +623,7 @@ describe('ApiSessionClient live account settings convergence', () => {
         const credentials = { token: 'fake-token', encryption: null } as const;
         readStoredCredentialsMock.mockResolvedValue(credentials);
         const accountScope = resolveAccountSettingsScopeKey(credentials);
-        const installedScope = resolveAccountSettingsScopeKey({ token: 'installed-token', encryption: null });
+        const installedScope = resolveAccountSettingsScopeKey({ token: 'installed-token' });
         let version = 0;
         function publish(rawSettings: Record<string, unknown>, scopeKey = accountScope) {
             setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
@@ -494,13 +631,12 @@ describe('ApiSessionClient live account settings convergence', () => {
         }
 
         const { client: receiving } = createClient({
-            autonomousCheckInManagedDefaults: { teamDefaults: {
+            readManagedDefaults: async () => ({ teamDefaults: {
                 team: { settings: { automaticFixRounds: { maxRounds: 6 } } }, groups: {},
-            } },
+            } }),
         }, 'repair-receiver');
         let projectMaxRounds = 2;
         const { client: otherProject } = createClient({
-            autonomousCheckInManagedDefaults: { projectDefaults: { settings: { automaticFixRounds: { maxRounds: 2 } } } },
             readManagedDefaults: async () => ({ projectDefaults: { settings: { automaticFixRounds: { maxRounds: projectMaxRounds } } } }),
         }, 'repair-project');
         const { client: noChoices } = createClient({}, 'repair-default');
@@ -514,47 +650,122 @@ describe('ApiSessionClient live account settings convergence', () => {
         projectMaxRounds = 4;
         expect(await otherProject.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'project', value: { maxRounds: 4 } });
         publish({ automaticFixRounds: { maxRounds: 0 } });
+        expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'member', value: { maxRounds: 0 } });
+        publish({ automaticFixRounds: { maxRounds: -1 } });
         expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'repair_required', source: 'member' });
 
         publish({ automaticFixRounds: { maxRounds: 42 } }, installedScope);
         expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'unavailable' });
     });
 
-    it('uses the admitted Project check-in at a Follow wake, then the Member and Team as nearer choices are cleared', async () => {
+    it('uses the Project check-in, read once at the first Follow wake, then the Member and Team as nearer choices are cleared', async () => {
         const credentials = { token: 'fake-token', encryption: null } as const;
         readStoredCredentialsMock.mockResolvedValue(credentials);
-        for (const [index, [personalProjectDefaults, memberChoice, expected]] of ([
-            [{ settings: { coordinationAutonomousCheckIn: { afterTurns: null } } }, true, { afterTurns: null }],
+        for (const [index, [defaults, memberChoice, expected]] of ([
+            [{ personalProjectDefaults: { settings: { coordinationAutonomousCheckIn: { afterTurns: null } } } }, true, { afterTurns: null }],
+            [{ projectDefaults: { settings: { coordinationAutonomousCheckIn: { afterTurns: 4 } } } }, true, { afterTurns: 4 }],
+            [{ projectDefaults: { settings: { coordinationAutonomousCheckIn: { afterTurns: null } } },
+                teamDefaults: { team: { fixedSettings: { coordinationAutonomousCheckIn: { afterTurns: 1 } } }, groups: {} } }, true, { afterTurns: 1 }],
+            [{ projectDefaults: { settings: { coordinationAutonomousCheckIn: { afterTurns: 0 } } } }, true, { afterTurns: DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS }],
             [{}, true, { afterTurns: 2 }],
             [{}, false, { afterTurns: 7 }],
         ] as const).entries()) {
             const rawSettings = memberChoice ? { coordinationAutonomousCheckIn: { afterTurns: 2 } } : {};
             setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
                 settingsVersion: index + 1, loadedAtMs: index + 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+            const readManagedDefaults = vi.fn(async () => ({
+                teamDefaults: { team: { settings: { coordinationAutonomousCheckIn: { afterTurns: 7 } } }, groups: {} },
+                ...defaults,
+            })).mockRejectedValueOnce(new Error('Home unreachable'));
             const { client, sessionSocket } = createClient({
-                autonomousCheckInManagedDefaults: {
-                    personalProjectDefaults,
-                    teamDefaults: { team: { settings: { coordinationAutonomousCheckIn: { afterTurns: 7 } } }, groups: {} },
-                },
+                readManagedDefaults,
                 getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
                     features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } }, capabilities: {},
                 }) }),
             });
+            let wakes = 0;
             sessionSocket.emitWithAck.mockImplementation(async (event: string, payload: unknown) => {
                 if (event !== SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1) throw new Error(`Unexpected event ${event}`);
                 const request = SessionFollowObservePendingRequestV1Schema.parse(payload);
-                expect(request.wakeAdmission?.autonomousCheckIn).toEqual(expected);
+                expect(request.wakeAdmission?.autonomousCheckIn).toEqual(wakes === 0 ? undefined : expected);
                 return { ok: true, v: 1, sessionId: request.sessionId, publisherGeneration: '1',
                     currentSourceSessionIds: ['source'], observations: [],
                     wakeAdmission: { status: 'allowed', originatingDiscussion: null } };
             });
             const frontier = { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null };
-            expect(await client.observePendingSessionFollow({ wakeAdmission: {
-                eventLocalId: 'session-follow-wake:project',
-                observations: [{ sourceSessionId: 'source', relation: 'follower', policy: { preset: 'everything' },
-                    expected: frontier, consumed: { ...frontier, transcriptSeq: 1 } }],
-            } })).toMatchObject({ wakeAdmission: { status: 'allowed' } });
+            expect(readManagedDefaults).not.toHaveBeenCalled();
+            // A failed read holds only its own wake; a successful one serves every later wake.
+            for (; wakes < 3; wakes++) {
+                expect(await client.observePendingSessionFollow({ wakeAdmission: {
+                    eventLocalId: `session-follow-wake:project-${wakes}`,
+                    observations: [{ sourceSessionId: 'source', relation: 'follower', policy: { preset: 'everything' },
+                        expected: frontier, consumed: { ...frontier, transcriptSeq: 1 } }],
+                } })).toMatchObject({ wakeAdmission: { status: 'allowed' } });
+            }
+            expect(readManagedDefaults).toHaveBeenCalledTimes(2);
         }
+    });
+
+    it.each([
+        { source: undefined, expected: [null, null, 4] },
+        { source: 'preset', expected: [10, 10, 10] },
+        { source: 'bot', expected: [10, 10, 10] },
+        { source: 'request', expected: [10, 10, 10] },
+        { source: 'bot settings', expected: [6, 6, 6] },
+    ] as const)('uses the admitted $source choice or the next Project check-in after a settings push', async ({ source, expected }) => {
+        const token = ['e30', Buffer.from(JSON.stringify({ sub: 'check-in-owner' })).toString('base64url'), 'fixture'].join('.');
+        const credentials = { token, encryption: null } as const;
+        readStoredCredentialsMock.mockResolvedValue(credentials);
+        const rawSettings = { coordinationAutonomousCheckIn: { afterTurns: 2 } };
+        setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
+            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        let afterTurns: number | null = null;
+        const readManagedDefaults = vi.fn(async () => ({
+            projectDefaults: { settings: { coordinationAutonomousCheckIn: { afterTurns } } },
+            teamDefaults: { team: { settings: { coordinationAutonomousCheckIn: { afterTurns: 7 } } }, groups: {} },
+        }));
+        const birth = source && resolveSessionBirthSettingsV1({
+            nearer: [{ source: source === 'bot settings' ? 'preset' : source, settings: { coordinationAutonomousCheckIn: { afterTurns: 10 } } }],
+            projectDefaults: { settings: { coordinationAutonomousCheckIn: { afterTurns: 4 } } },
+            memberDefaults: { settings: rawSettings },
+        }, {}, { record: {} });
+        const launched = birth && JSON.parse(JSON.stringify(buildCommittedLaunchMetadata({
+            options: { ...birth, sessionMessageCollect: projectSessionMessageCollectBirthV1(birth.sessionMessageCollect) },
+        })));
+        // What the person set on this Bot after it started.
+        const metadata = source !== 'bot settings' ? launched
+            : writeSessionBotSettingsV1({ ...launched, work: { ...launched.work, bot: { kind: 'bot' } } }, { settings: { coordinationAutonomousCheckIn: { afterTurns: 6 } } });
+        const { client, userSocket, sessionSocket } = createClient({
+            readManagedDefaults,
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } }, capabilities: {},
+            }) }),
+        }, 'managed-check-in', token, metadata);
+        const admitted: Array<number | null | undefined> = [];
+        sessionSocket.emitWithAck.mockImplementation(async (event: string, payload: unknown) => {
+            if (event !== SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1) throw new Error(`Unexpected event ${event}`);
+            const request = SessionFollowObservePendingRequestV1Schema.parse(payload);
+            if (request.wakeAdmission) admitted.push(request.wakeAdmission.autonomousCheckIn?.afterTurns);
+            return { ok: true, v: 1, sessionId: request.sessionId, publisherGeneration: '1',
+                currentSourceSessionIds: ['source'], observations: [],
+                wakeAdmission: { status: 'allowed', originatingDiscussion: null } };
+        });
+        const frontier = { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null };
+        const observe = (id: string) => client.observePendingSessionFollow({ wakeAdmission: {
+            eventLocalId: `session-follow-wake:${id}`,
+            observations: [{ sourceSessionId: 'source', relation: 'follower', policy: { preset: 'everything' },
+                expected: frontier, consumed: { ...frontier, transcriptSeq: 1 } }],
+        } });
+        await client.observePendingSessionFollow({ inputLocalIds: ['ordinary-message'] });
+        expect(readManagedDefaults).toHaveBeenCalledTimes(0);
+        await observe('first');
+        afterTurns = 4;
+        userSocket.trigger('update', update({ t: 'account-change', entityIds: ['unrelated'] }, 'unrelated'));
+        await observe('unrelated');
+        userSocket.trigger('update', update({ t: 'account-change', entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1] }, 'managed-settings'));
+        await observe('next');
+        expect(admitted).toEqual(expected);
+        expect(readManagedDefaults).toHaveBeenCalledTimes(2);
     });
 
     // The live #1060 runner read a disk cache its daemon had just written, so Home
@@ -639,7 +850,15 @@ describe('ApiSessionClient live account settings convergence', () => {
         const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({ credentials,
             serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://discussion-wake.test',
             resolveServerFeaturesSnapshot: features });
-        const { client, sessionSocket } = createClient({ readDiscussionAutonomousCheckIn, getServerFeaturesSnapshot: features });
+        const birth = resolveSessionBirthSettingsV1({
+            nearer: [{ source: 'preset', settings: { coordinationAutonomousCheckIn: { afterTurns: 10 } } }],
+        }, {}, { record: {} });
+        const metadata = JSON.parse(JSON.stringify(buildCommittedLaunchMetadata({
+            options: { startSettingsApplied: birth.startSettingsApplied },
+        })));
+        const { client, sessionSocket } = createClient({
+            readDiscussionAutonomousCheckIn, getServerFeaturesSnapshot: features,
+        }, 'discussion-check-in', credentials.token, metadata);
         setActiveAccountSettingsSnapshot({ source, rawSettings: {}, settings: accountSettingsParse({}),
             settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
         // The receiver may start from disk before its first network read. The

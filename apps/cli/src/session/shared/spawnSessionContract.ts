@@ -1,10 +1,14 @@
+import type { AcpCatalogUnavailableError } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { LaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
+import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { z } from 'zod/mini';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SessionIdSchema, TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionRetainedCopyFactV1Schema, type SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
 import { SPAWN_SESSION_ERROR_CODES, SpawnSessionErrorCodeSchema, normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { SessionRuntimeFailureCauseV1Schema, type SessionWorkspaceFailureCodeV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -132,15 +136,20 @@ export function deserializeNativeForkSourceV1(value: string): NativeForkSource {
  */
 export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   /** Birth-only private provenance; never an existing Session mutation. */
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
   startProvenance?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartProvenanceV1;
+  startSettingsApplied?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartSettingsV1;
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
   /** Authored Session ceiling, committed before the native runner opens. */
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
+  workflowTriggerAsk?: true;
   nativeSandbox?: 'on' | 'off';
   /** Original cold-start operation, retained only until native Session open. Never serialized. */
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
   allowedTools?: readonly string[];
   unlistedTools?: 'ask' | 'deny';
+  /** The running Workflow's Home for repeatable pre-launch reads. Never serialized. */
+  workflowHomeReadConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
   /** Invocation-only verified credential/policy owner; excluded from durable spawn state. */
   requesterSessionBootstrap?: AdmittedRequesterSessionBootstrap;
   /** Existing invocation runtime passed by recovery; adopted by the ordinary tracked Session only. */
@@ -163,6 +172,7 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   /** Host-only: another person's stopped Session, run again on its signed start. Its launch creates no Session. */
   scopedSessionReopen?: Readonly<{ sessionId: string; waitingMessageId: string; requestedAt: number; localPersonStopAt?: number;
     requester: import('@/daemon/spawn/scopedSessionLaunch').ScopedSessionRequester;
+    retainedConversationTranscript?: import('@/daemon/sessionRegistry').StoppedScopedSession['retainedConversationTranscript'];
     followedApprovalProfile?: import('@happier-dev/protocol/actions/approvalProfileActionRowV1').SessionApprovalProfilePolicyV1 | null;
     /** Asks the Home for the person's role on this Machine now; undefined when it doesn't say. */
     readMachineRole?: () => Promise<import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessRoleV1 | undefined> }>;
@@ -201,6 +211,9 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   sessionCreationCorrespondence?: import('@happier-dev/protocol').SessionCreationCorrespondenceV1;
   /** Informational creation origin; never an execution target or runtime authority. */
   placementOrigin?: MachinePoolSelectionOriginV1;
+  poolWorkerStart?: import('@happier-dev/protocol/machines/pools/v1').MachinePoolWorkerStartV1;
+  /** The creator will hand this new worker its first input after the runner is ready. */
+  workerHasInitialInput?: true;
   /** Mutable presentation state committed inside the fresh Session create transaction. */
   initialTitle?: string;
   /** Ordinary Session birth facts; never reapplied on attach or resume. */
@@ -216,6 +229,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   manager?: SessionManagerV1;
   /** Retained on the helper at birth. Null disables quiet reports. */
   tellLeadWhenQuietAfterMs?: number | null;
+  sessionMessageCollect?: SessionMessageCollectBirthV1;
+  initialWorkCapacityLimit?: number | null;
   /** Host-resolved role selection and complete lead snapshot, seeded in fresh owner metadata only. */
   initialSessionRolesV1?: SessionRolesV1;
   /** Requester-admitted, secret-free definition written to protected owner metadata at birth. */
@@ -309,6 +324,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   environmentVariables?: Record<string, string>;
   /** Secret-free bindings resolved and materialized by the daemon. */
   connectedServices?: unknown;
+  /** Host-only Workflow conversation metadata from the prepared Start or its kept Session. */
+  workflowConnectedServices?: import('@happier-dev/protocol/connect/connectedServiceBindings').ConnectedServiceBindingsV2;
   connectedServicesUpdatedAt?: number;
   connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1;
   capabilitySelection?: SessionCapabilitySelectionV1;
@@ -323,6 +340,7 @@ export type SpawnSessionResult =
       sessionIdStatus?: 'pending' | 'available';
       /** Host-only result of adopting a runner whose controls already serve this Session. */
       adoptedExistingRunner?: true;
+      retainedCopy?: SessionRetainedCopyFactV1;
       /** Exact immediate `POST /v1/sessions` transaction fact, when observed. */
       sessionCreationOutcome?: SessionCreationOutcome;
     }
@@ -366,6 +384,11 @@ export function projectSpawnValidationFailure(
     errorMessage: errorDetail.message,
     errorDetail,
   };
+}
+
+export function projectAcpCatalogSpawnFailure(error: AcpCatalogUnavailableError) {
+  return projectSpawnValidationFailure({ kind: 'launch_error', code: error.code,
+    message: 'The selected Custom ACP definition is unavailable.', failureCause: error.failureCause });
 }
 
 export function projectDaemonSpawnUnavailable(
@@ -445,6 +468,7 @@ export const SpawnSessionNonceControlResponseSchema = z.object({
   status: z.enum(['success', 'error', 'pending', 'not_found']),
   sessionId: z.optional(z.string()),
   sessionCreationOutcome: z.optional(SessionCreationOutcomeSchema),
+  retainedCopy: z.optional(asHostProtocolZod(SessionRetainedCopyFactV1Schema)),
   errorCode: z.optional(SpawnSessionErrorCodeSchema),
   errorMessage: z.optional(z.string()),
   agentId: z.optional(z.string()),

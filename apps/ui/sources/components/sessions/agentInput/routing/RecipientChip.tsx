@@ -7,10 +7,11 @@ import type { AgentInputExtraActionChipRenderContext } from '@/components/sessio
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import type { SelectionListStep } from '@/components/ui/selectionList';
+import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { buildRecipientMultiSelectRootStep, buildRecipientRootStep } from '../definitions/createRecipientActionChip';
+import { RECIPIENT_EVERYONE_LIST_WIDTH, buildRecipientMultiSelectRootStep, buildRecipientRootStep } from '../definitions/createRecipientActionChip';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
 import {
@@ -18,7 +19,7 @@ import {
     resolveRecipientLabel,
     resolveRecipientPopoverSelectedOptionId,
 } from './recipientOptions';
-import type { RecipientMultiSelectModel } from './recipientMultiSelectModel';
+import { RECIPIENT_INVITE_ID, readRecipientCheckedIds, type RecipientMultiSelectModel } from './recipientMultiSelectModel';
 
 const stylesheet = StyleSheet.create((theme) => ({
     // A recipient's name is the caller's text and can be long: the chip never outgrows the rail it sits in,
@@ -38,6 +39,15 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     label: {
         flexShrink: 1,
+    },
+    // Each quiet fact after the names stands behind a thin line (lab story 11, To).
+    fact: {
+        flexShrink: 1,
+        minWidth: 0,
+        marginLeft: theme.space.s2,
+        paddingLeft: theme.space.s8,
+        borderLeftWidth: 1,
+        borderLeftColor: theme.colors.border.default,
     },
 }));
 
@@ -89,7 +99,9 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
     const label = resolveRecipientMultiSelectLabel(multi);
     const facts = [multi.summaryAudience, multi.summaryDetail].filter(fact => fact !== undefined && fact !== '');
     const accessibilityLabel = [label, ...facts].join(' · ');
-    const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set(multi.checkedIds ?? multi.selectedIds) }), [multi.checkedIds, multi.selectedIds]);
+    // A phone's one line keeps the last fact, who answers (lab story 11); the label still says both.
+    const shownFacts = useSurfaceStateSize() === 'phone' ? facts.slice(-1) : facts;
+    const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: readRecipientCheckedIds(multi) }), [multi]);
     const rootStep = React.useMemo(() => buildRecipientMultiSelectRootStep(multi), [multi]);
     return (
         <>
@@ -100,8 +112,9 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
                         if (!open) props.onIntent?.();
                         setOpen(!open);
                     }}
-                    style={({ pressed }) => props.ctx.chipStyle(Boolean(pressed))}
+                    style={({ pressed }) => [props.ctx.chipStyle(Boolean(pressed)), open ? { backgroundColor: theme.colors.surface.selected } : null]}
                     accessibilityRole="button"
+                    accessibilityState={{ expanded: open }}
                     accessibilityLabel={accessibilityLabel}
                 >
                     <View style={stylesheet.chipRow}>
@@ -110,11 +123,13 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
                         {props.ctx.showLabel ? (
                             <Text numberOfLines={multi.summaryWraps ? undefined : 1} style={[props.ctx.textStyle, stylesheet.label, { color: theme.colors.text.primary }]}>
                                 {label}
-                                {facts.length > 0 ? (
-                                    <Text style={{ color: theme.colors.text.tertiary }}>{` · ${facts.join(' · ')}`}</Text>
-                                ) : null}
                             </Text>
                         ) : null}
+                        {props.ctx.showLabel ? shownFacts.map(fact => (
+                            <View key={fact} style={stylesheet.fact}>
+                                <Text numberOfLines={multi.summaryWraps ? undefined : 1} style={[props.ctx.textStyle, { color: theme.colors.text.tertiary }]}>{fact}</Text>
+                            </View>
+                        )) : null}
                     </View>
                 </Pressable>
             </View>
@@ -124,10 +139,11 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
                 anchorRef={anchorRef}
                 rootStep={rootStep}
                 selection={selection}
-                // Rows toggle through their own onSelect; a multiple choice never closes the picker.
-                onSelect={() => {}}
+                // Rows toggle through their own onSelect and keep the list open; the invitation takes its place.
+                onSelect={(id) => id === RECIPIENT_INVITE_ID}
                 onRequestClose={() => setOpen(false)}
                 maxHeightCap={360}
+                maxWidthCap={multi.everyone ? RECIPIENT_EVERYONE_LIST_WIDTH : undefined}
             />
         </>
     );

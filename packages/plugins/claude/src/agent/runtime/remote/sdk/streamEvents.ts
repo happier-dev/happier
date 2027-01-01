@@ -1,6 +1,6 @@
 import { isClaudeSidechainRuntimeEvidence } from '../../../hooks/sidechain.js';
 import type { SDKMessage } from '../../../sdk/types.js';
-import { readClaudeNativeToolResultBlock, readClaudeToolResultText, withClaudeNativeToolResultMetadata } from '../../../transcripts/nativeSemanticProjection.js';
+import { readClaudeNativeToolResultBlock, readClaudeToolResultText, withClaudeNativeQuestionAnswers, withClaudeNativeToolResultMetadata } from '../../../transcripts/nativeSemanticProjection.js';
 import { redactBugReportSensitiveText, trimBugReportTextToMaxBytes } from '@happier-dev/plugin-sdk';
 import {
     createClaudeConnectedServiceRuntimeAuthAdapter,
@@ -85,9 +85,10 @@ export function shouldSurfaceClaudeAgentSdkRuntimeFailure(message: unknown): boo
     return true;
 }
 
-export function hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence(message: unknown): boolean {
-    return isClaudeSidechainRuntimeEvidence(message)
-        && readClaudeSignInFailure(message, false, true)?.source === 'auth_error';
+export function readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence(message: unknown) {
+    if (!isClaudeSidechainRuntimeEvidence(message)) return null;
+    const refusal = readClaudeSignInFailure(message, false, true);
+    return refusal?.source === 'auth_error' ? refusal : null;
 }
 
 export function hasClaudeAgentSdkRuntimeAuthFailureEvidence(message: unknown): boolean {
@@ -226,9 +227,10 @@ export function extractToolResultBlocksFromSdkMessage(message: unknown): ClaudeS
     for (const item of content) {
         const block = readClaudeNativeToolResultBlock(item);
         if (!block) continue;
+        const output = withClaudeNativeToolResultMetadata(readClaudeToolResultText(block.content) ?? block.content ?? '', record);
         blocks.push({
             toolUseId: block.callId,
-            output: withClaudeNativeToolResultMetadata(readClaudeToolResultText(block.content) ?? block.content ?? '', record),
+            output: block.isError ? output : withClaudeNativeQuestionAnswers(output, record),
             ...(block.isError === undefined ? {} : { isError: block.isError }),
         });
     }

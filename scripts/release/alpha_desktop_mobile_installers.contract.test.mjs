@@ -19,7 +19,7 @@ test('alpha desktop selects its own executable, deep link and updater feed', () 
   assert.equal(config.mainBinaryName, 'happier-desktop-alpha');
   assert.equal(config.identifier, 'dev.happier.app.alpha');
   assert.deepEqual(config.plugins['deep-link'].desktop.schemes, ['happier-alpha']);
-  assert.match(config.plugins.updater.endpoints[0], /\/ui-desktop-alpha\/latest\.json$/);
+  assert.match(config.plugins.updater.endpoints[0], /\/ui-desktop-alpha\/latest-v2\.json$/);
   const output = execFileSync(process.execPath, [
     'scripts/pipeline/tauri/prepare-publish-assets.mjs',
     '--environment', 'alpha', '--ui-version', '0.3.4',

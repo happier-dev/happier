@@ -33,6 +33,11 @@ Actions. Session roles start conversations; background-run roles start runs.
 Review and Plan have their own launch controls, and **Second opinion** starts
 the read-only role. Existing sessions can join the tree through **Put under**.
 
+In unreleased 0.3 development, you can choose how many helpers work at the same
+time, when the lead hears that a helper went quiet, and how long messages from
+other sessions wait for each other. See
+[How agents work and how work starts](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development).
+
 Workers copy the lead's resolved roles and notes when they start. Later edits
 reach existing reporting sessions through `session.roles.apply_to_reports`,
 and only for sessions owned by the same account. Ordinary birth and Apply
@@ -49,15 +54,19 @@ assignments beneath it, so a worker can delegate part of its own job.
 ## Orchestrate an issue
 
 In **PRs & Issues**, open an issue's menu and choose **Orchestrate this**.
-Review the default prompt, which includes the issue as a labelled brief. You
-can edit or replace that prompt before starting; the issue stays attached
-to the new session either way.
+New Session opens with the issue attached. In **Start as**, choose a way of
+working such as **Fix a bug**, or write your own request. Edit the request
+and check your setup before you press **Send**.
 
-Starting creates a session with the **Orchestrator** role and starts **Plan
-with a panel** on it. The panel receives your final prompt as its request.
-Its plan returns to the originating conversation as a **Worker update**, so
-the lead can use the plan to coordinate the work. This journey describes
-unreleased development source; live end-to-end validation is still pending.
+To get more than one view of the plan, choose **Reviewers** at the end of
+**Start as** and pick saved [roles](/agents/roles) or [presets](/agents/profiles).
+Each one drafts a plan from the issue in parallel, and the drafts are then
+combined into one. Nobody is added by itself: without a choice, the lead plans
+alone. If you take the issue out of your message, Send asks you to add it
+again or to take the reviewers off.
+
+This draft flow describes unreleased development source. Live end-to-end
+validation is still pending.
 
 ## Receive worker outcomes
 

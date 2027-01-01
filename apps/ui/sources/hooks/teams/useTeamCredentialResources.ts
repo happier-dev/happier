@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { useSavedSecretCatalogEntries } from '@/components/secrets/useSavedSecretCatalog';
 import type {
     TeamCredentialResourceListFilterV1,
     TeamCredentialResourceActivityEventV1,
@@ -400,21 +402,33 @@ export function useTeamCredentialSourceCandidates(params: Readonly<{
         return () => { requestEpoch.current += 1; request.current?.abort(); };
     }, [load]);
 
-    return React.useMemo(() => Object.freeze({
-        candidates: composeTeamCredentialProviderSourceOffer(
-            result?.candidates ?? NO_CANDIDATES,
-            result?.supportedKinds.includes('provider_connection')
-                ? params.providerSourceOffers ?? []
-                : [],
-        ),
-        supportedKinds: result?.supportedKinds ?? NO_KINDS,
-        brokerPresentation: result?.brokerPresentation ?? NO_BROKER_PRESENTATION,
-        unencryptedMembers: result?.unencryptedMembers ?? NO_UNENCRYPTED_MEMBERS,
-        hasObservation: result != null,
-        status,
-        error,
-        reload: load,
-    }), [error, load, params.providerSourceOffers, result, status]);
+    const savedRefs = React.useMemo(() => result?.candidates.flatMap(({ source }) => source.kind === 'saved_secret'
+        ? [formatSharedSavedSecretRefV1(source.resourceId)] : []) ?? [], [result]);
+    const savedEntries = useSavedSecretCatalogEntries({ scope: savedRefs.length ? scope : null, refs: savedRefs });
+    return React.useMemo(() => {
+        const byRef = new Map(savedEntries.filter(entry => entry.relationship === 'owner').map(entry => [entry.ref, entry]));
+        const candidates = result?.candidates.flatMap(candidate => {
+            const { source } = candidate;
+            if (source.kind !== 'saved_secret') return [candidate];
+            const entry = byRef.get(formatSharedSavedSecretRefV1(source.resourceId));
+            return entry?.name && entry.revision === source.resourceRevision ? [{ ...candidate, label: entry.name }] : [];
+        }) ?? NO_CANDIDATES;
+        return Object.freeze({
+            candidates: composeTeamCredentialProviderSourceOffer(
+                candidates,
+                result?.supportedKinds.includes('provider_connection')
+                    ? params.providerSourceOffers ?? []
+                    : [],
+            ),
+            supportedKinds: result?.supportedKinds ?? NO_KINDS,
+            brokerPresentation: result?.brokerPresentation ?? NO_BROKER_PRESENTATION,
+            unencryptedMembers: result?.unencryptedMembers ?? NO_UNENCRYPTED_MEMBERS,
+            hasObservation: result != null,
+            status,
+            error,
+            reload: load,
+        });
+    }, [error, load, params.providerSourceOffers, result, savedEntries, status]);
 }
 
 export type TeamCredentialRequestPolicySupportProjection = Readonly<{

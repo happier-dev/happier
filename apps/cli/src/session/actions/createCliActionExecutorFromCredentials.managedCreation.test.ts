@@ -3,10 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
@@ -25,7 +27,7 @@ const input = { enrollmentIdentity: { kind: 'existingUser', role: 'personal' },
     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } } as const;
 
 function publishPreference(token: string, enabled: boolean) {
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ managedMachineCreationEnabled: enabled }),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
     return createActionSettingsProvider({ scopeKey });
@@ -64,7 +66,7 @@ describe('managed creation preference at CLI Action origination', () => {
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', provenance: {
             v: 1, kind: 'account', authority: 'present_user',
         } })).toString('base64url')}.signature`;
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+        const scopeKey = resolveAccountSettingsScopeKey({ token: token });
         setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ actionsSettingsV1: {
             v: 1, actions: { 'action.invoke': { approvalRequiredSurfaces: ['cli'] } },
         } }), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
@@ -160,16 +162,18 @@ describe('managed creation preference at CLI Action origination', () => {
 
     it('uses only the originating credential scope and refuses reception without an Automation admission owner', async () => {
         const originToken = 'origin-account-token';
-        publishPreference('different-account-token', false);
+        const home = { serverId: configuration.activeServerId, serverApiUrl: resolveServerHttpBaseUrl() };
+        runWithServerHttpBaseUrl(home, () => publishPreference('different-account-token', false));
         const outputs: string[] = [];
-        const harness = createCliActionExecutorHarness({ token: originToken, sessionId: '', mode: 'plain', ctx: null }, {
+        const harness = createCliActionExecutorHarness({ token: originToken, credentials: { token: originToken, encryption: null },
+            serverId: home.serverId, serverHttpBaseUrl: home.serverApiUrl, sessionId: '', mode: 'plain', ctx: null }, {
             // Durable Machine admission is the substituted transport boundary.
             managedMachineAction: async ({ actionId }) => { outputs.push(actionId); return { managedId: 'managed' }; },
         });
         const confirmation = { actionId: 'machines.managed.acquire' as const };
         expect(await harness.executor.execute('machines.managed.acquire', input,
             { surface: 'cli', authority: 'present_user', presentUserConfirmation: confirmation })).toMatchObject({ ok: true });
-        publishPreference(originToken, false);
+        runWithServerHttpBaseUrl(home, () => publishPreference(originToken, false));
         expect(await harness.executor.execute('machines.managed.acquire', input,
             { surface: 'cli', authority: 'present_user', presentUserConfirmation: confirmation }))
             .toMatchObject({ ok: false, errorCode: 'creation_disabled' });

@@ -66,7 +66,8 @@ import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { hasWebLatencyDriverStatements, recordWebLatencyPhase, timeWebLatencyPhase, withWebLatencyDriverStatements } from "@/utils/webLatencyTrace";
-import { storageSql } from "@/storage/storageSql";
+import { normalizeSqliteDateTimeText } from "@/storage/sqliteDriverAdapter";
+import { sqlTextSetSubquery, storageSql } from "@/storage/storageSql";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from "@/utils/logging/log";
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -1349,37 +1350,59 @@ function readInventoryStatement<T>(
         : read();
 }
 
-// Transport identical JSONB slot sets once through the PostgreSQL driver. Every
-// Machine still has its exact scalar row, with the original database ordering.
-async function readPackedPostgresMaterializationRows(
+// Transport each stored slot set once. All consumers of the unpacked slots
+// only read them, so the scalar rows can share their group's decoded value.
+async function readPackedMaterializationRows(
     tx: Tx,
     accountId: string,
     machineIds: readonly string[],
+    pluginIds?: readonly string[],
 ): Promise<StoredMaterializationRow[]> {
-    const { sql, identifier } = storageSql();
+    const { sql, identifier, dialect } = storageSql();
+    const sqlite = dialect === "sqlite";
     const columns = Object.keys(storedMaterializationRowSelect);
     const facts = columns.filter(field => field !== "uiArtifacts" && field !== "observedAt");
-    type RowFacts = Omit<StoredMaterializationRow, "uiArtifacts" | "observedAt"> & { ordinal: number; observedAt: string };
-    const groups = await readInventoryStatement("packed-installations", () => tx.$queryRaw<{ facts: string; uiArtifacts: unknown }[]>(sql.sql`
-        SELECT m."uiArtifacts", json_agg(row_to_json(facts))::text AS facts
-        FROM (
-            SELECT ${sql.join(columns.map(field => identifier(field)))},
-                row_number() OVER (ORDER BY "pluginId", "materializationId") AS ordinal
-            FROM "PluginMachineMaterialization"
-            WHERE "accountId" = ${accountId} AND "machineId" = ANY(${machineIds})
-        ) AS m
-        CROSS JOIN LATERAL (
-            SELECT ${sql.join(facts.map(field => sql.sql`m.${identifier(field)}`))},
-                m.ordinal, m."observedAt" AT TIME ZONE 'UTC' AS "observedAt"
-        ) AS facts
+    const machines = sqlite
+        ? sql.sql`"machineId" IN (${sqlTextSetSubquery(dialect, machineIds, "binary")})`
+        : sql.sql`"machineId" = ANY(${machineIds})`;
+    const plugins = pluginIds
+        ? sql.sql`AND "pluginId" IN (${sqlTextSetSubquery(dialect, pluginIds, "binary")})`
+        : sql.empty;
+    const source = sql.sql`
+        SELECT ${sql.join(columns.map(field => identifier(field)))},
+            row_number() OVER (ORDER BY "pluginId", "materializationId") AS ordinal
+        FROM "PluginMachineMaterialization"
+        WHERE "accountId" = ${accountId} AND ${machines} ${plugins}
+    `;
+    const dateFact = sqlite ? sql.sql`m."observedAt"` : sql.sql`m."observedAt" AT TIME ZONE 'UTC'`;
+    const factPairs = facts.map(field => sql.sql`${sql.raw("'" + field + "'")}, m.${identifier(field)}`);
+    const factArgs = sql.join([...factPairs, sql.sql`'ordinal', m.ordinal, 'observedAt', ${dateFact}`]);
+    const packedFacts = sqlite
+        ? sql.sql`json_group_array(json_object(${factArgs}))`
+        : sql.sql`json_agg(json_build_object(${factArgs}))::text`;
+    const artifacts = sqlite ? sql.sql`CAST(m."uiArtifacts" AS TEXT)` : sql.sql`m."uiArtifacts"`;
+    const statement = sql.sql`
+        SELECT ${artifacts} AS "uiArtifacts", ${packedFacts} AS facts
+        FROM (${source}) AS m
         GROUP BY m."uiArtifacts"
-    `), groups => groups.length);
+    `;
+    type RowFacts = Omit<StoredMaterializationRow, "uiArtifacts" | "observedAt"> & {
+        ordinal: number; observedAt: string | number;
+    };
+    const groups = await readInventoryStatement("packed-installations",
+        () => tx.$queryRaw<{ facts: string; uiArtifacts: unknown }[]>(statement), groups => groups.length);
     const unpackStarted = hasWebLatencyDriverStatements() ? performance.now() : undefined;
     const rows: StoredMaterializationRow[] = [];
     for (const group of groups) {
+        const uiArtifacts = sqlite ? JSON.parse(group.uiArtifacts as string) : group.uiArtifacts;
         const entries: RowFacts[] = JSON.parse(group.facts);
         for (const { ordinal, observedAt, ...facts } of entries) {
-            rows[ordinal - 1] = { ...facts, uiArtifacts: group.uiArtifacts, observedAt: new Date(observedAt) };
+            if (sqlite) {
+                facts.enabled = Boolean(facts.enabled);
+                facts.portableRelease = Boolean(facts.portableRelease);
+            }
+            const date = sqlite && typeof observedAt === "string" ? normalizeSqliteDateTimeText(observedAt) : observedAt;
+            rows[ordinal - 1] = { ...facts, uiArtifacts, observedAt: new Date(date) };
         }
     }
     if (unpackStarted !== undefined) recordWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.unpack`,
@@ -1854,8 +1877,9 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             const machineIds = currentMachines.map(machine => machine.id);
             let materializationRows: readonly StoredMaterializationRow[] = [];
             if (machineIds.length > 0) {
-                materializationRows = !input.pluginIds && getDbProviderFromEnv(process.env, "postgres") === "postgres"
-                    ? await readPackedPostgresMaterializationRows(tx, params.accountId, machineIds)
+                const provider = getDbProviderFromEnv(process.env, "postgres");
+                materializationRows = provider === "postgres" || provider === "sqlite"
+                    ? await readPackedMaterializationRows(tx, params.accountId, machineIds, input.pluginIds)
                     : await readInventoryStatement("installations", () => tx.pluginMachineMaterialization.findMany({
                         where: { accountId: params.accountId, machineId: { in: machineIds }, ...pluginFilter },
                         select: storedMaterializationRowSelect,

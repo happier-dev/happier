@@ -2,8 +2,10 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { CodexAppServerPolicy } from '../../../runtime/appServer/runtime.js';
+import { readCodexAppServerToolRestrictionFailureCode } from '../../../runtime/appServer/turns/failure.js';
 import { readThreadId } from '../../../runtime/appServer/wire/fields.js';
 import { isCodexAppServerApplicationRejectionForMethod } from '../../../runtime/appServer/compatibility.js';
+import { isCodexNativeHelperConfigRefusal, requestWithPermissionFallback } from '../../../runtime/appServer/threadOpen.js';
 import { readExactCodexProviderSessionId } from '../../../../protocol/runtimeDescriptorV1.js';
 
 export const CODEX_APP_SERVER_NATIVE_FORK_METHODS = ['thread/fork', 'conversation/fork'] as const;
@@ -11,6 +13,7 @@ export const CODEX_APP_SERVER_NATIVE_FORK_METHODS = ['thread/fork', 'conversatio
 export type CodexAppServerNativeForkMethod = typeof CODEX_APP_SERVER_NATIVE_FORK_METHODS[number];
 
 export type CodexAppServerNativeForkClient = Readonly<{
+  launchFeatures?: Readonly<{ nativeVersion?: string }>;
   request(
     method: CodexAppServerNativeForkMethod,
     params: Readonly<{
@@ -97,7 +100,7 @@ async function attemptCodexNativeAppServerConversationFork(params: Readonly<{
     params.onEvent?.({ type: 'methodAttempt', method });
     let response: unknown;
     try {
-      response = await params.client.request(method, {
+      const openParams: Parameters<CodexAppServerNativeForkClient['request']>[1] = {
         threadId: parentCodexSessionId,
         ...(params.lastTurnId === undefined ? {} : { lastTurnId: params.lastTurnId }),
         persistExtendedHistory: true,
@@ -106,10 +109,10 @@ async function attemptCodexNativeAppServerConversationFork(params: Readonly<{
           ...(params.approvalsReviewer ? { approvalsReviewer: params.approvalsReviewer } : {}),
         } : {}),
         ...(params.config && Object.keys(params.config).length > 0 ? { config: params.config } : {}),
-      }, {
-        ...NATIVE_FORK_REQUEST_OPTIONS,
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
+      };
+      response = await requestWithPermissionFallback(method, openParams, effectiveParams => params.client.request(
+        method, effectiveParams, { ...NATIVE_FORK_REQUEST_OPTIONS, ...(params.signal ? { signal: params.signal } : {}) },
+      ), { nativeVersion: params.client.launchFeatures?.nativeVersion });
     } catch (error) {
       if (
         params.signal?.aborted === true
@@ -123,6 +126,7 @@ async function attemptCodexNativeAppServerConversationFork(params: Readonly<{
         continue;
       }
       params.onEvent?.({ type: 'methodFailed', method, error });
+      if (isCodexNativeHelperConfigRefusal(error, method) || readCodexAppServerToolRestrictionFailureCode(error)) throw error;
       return { kind: 'indeterminate_after_dispatch', cause: error };
     }
 

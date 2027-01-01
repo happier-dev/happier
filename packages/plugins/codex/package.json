@@ -5,7 +5,11 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "happier": {
+    "hostedBroker": { "pluginId": "happier.agent.codex", "entry": "./hosted-broker" }
+  },
   "exports": {
+    "./hosted-broker": { "happier-source": "./src/hostedBroker.ts", "types": "./dist/hostedBroker.d.ts", "default": "./dist/hostedBroker.js" },
     "./connected-account-service": {
       "happier-source": "./src/connectedAccounts/service.ts",
       "types": "./dist/connectedAccounts/service.d.ts",

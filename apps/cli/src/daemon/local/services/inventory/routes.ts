@@ -181,16 +181,21 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
             if (request.includePrograms && !request.held) await input.ensureFreshSnapshot?.();
             let previousPrograms: ReturnType<typeof input.registry.getSnapshot>['backgroundPrograms'];
             let previousFailures: ReturnType<typeof input.registry.getSnapshot>['recordedProgramFailures'];
+            let previousRefreshUnavailable: boolean | undefined;
             let previousEntries: ReturnType<typeof input.registry.getSnapshot>['entries'] | undefined;
             let summary: LocalServiceSessionProgramSummaryV1 = {
                 runningCount: 0, ports: [], ...(request.includePrograms ? { programs: [] } : {}),
             };
             const isNewer = () => {
-                const { backgroundPrograms: programs, recordedProgramFailures, entries: inventoryEntries } = input.registry.getSnapshot();
+                const { backgroundPrograms: programs, recordedProgramFailures, entries: inventoryEntries,
+                    refreshState } = input.registry.getSnapshot();
+                const refreshUnavailable = refreshState === 'error';
                 const failures = guest ? undefined : recordedProgramFailures;
                 // A guest opens ports from the launcher list, so only the ports listed there count for them.
                 const entries = guest ? inventoryEntries : undefined;
-                if (programs !== previousPrograms || failures !== previousFailures || entries !== previousEntries) {
+                if (programs !== previousPrograms || failures !== previousFailures || entries !== previousEntries
+                    || refreshUnavailable !== previousRefreshUnavailable) {
+                    previousRefreshUnavailable = refreshUnavailable;
                     previousPrograms = programs;
                     previousFailures = failures;
                     previousEntries = entries;
@@ -207,7 +212,8 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                         const programPorts = listedIds ? program.ports.filter(port => listedIds.has(port.inventoryId)) : program.ports;
                         hasUnlistedProgram ||= programPorts.length === 0;
                         for (const port of programPorts) ports.add(port.port);
-                        projectedPrograms?.push({ id: program.id, label: program.label, pid: program.pid,
+                        projectedPrograms?.push({ id: program.id, label: program.label,
+                            ...(program.pid === undefined ? {} : { pid: program.pid }),
                             ports: programPorts.map(({ inventoryId, port }) => ({ inventoryId, port })),
                         });
                     }
@@ -218,6 +224,7 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                         // The guest notice compares this count with the Session's visible ports.
                         runningCount: guest ? ports.size + Number(hasUnlistedProgram) : runningCount,
                         ...(exitedCount > 0 ? { exitedCount } : {}),
+                        ...(refreshUnavailable ? { refreshUnavailable: true } : {}),
                         ports: [...ports].sort((a, b) => a - b),
                         ...(projectedPrograms ? { programs: projectedPrograms.sort((a, b) => a.id.localeCompare(b.id)) } : {}),
                     };

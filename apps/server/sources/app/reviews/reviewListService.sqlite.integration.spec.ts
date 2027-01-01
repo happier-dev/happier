@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { encodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -18,6 +18,15 @@ import { listReviewsInTx, readReviewHistoryInTx, readAdmittedReviewDetailInTx } 
 import { createReviewCommentOperations } from './comments/operations';
 import { createSqlReviewCommentStore } from './comments/store';
 import { registerReviewReadRoutes } from './readRoutes';
+import { registerReviewCommentRoutes } from './comments/routes';
+import { writeReviewRoundState } from './reviewRecordService';
+import { executeReviewCommentTransportV1, type ReviewCommentTransportContextV1 } from '@happier-dev/protocol/reviews/comments/transport';
+import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeCanonicalDomainSeparatedKeyedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 } from '@happier-dev/protocol/reviews/comments/content';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 
 type ExplainNode = Readonly<{
     'Relation Name'?: string;
@@ -38,7 +47,7 @@ describe('Review metadata demand', () => {
     let candidateStatements: DriverStatement[] | undefined;
     beforeAll(async () => {
         harness = await createDatabaseIntegrationHarness({
-            tempDirPrefix: 'happier-review-list-', initAuth: true,
+            tempDirPrefix: 'happier-review-list-', initAuth: true, initEncrypt: true,
             env: { HAPPIER_SQL_TELEMETRY: '1' },
             onPostgresStatement: statement => {
                 if (statement.query.includes('"Artifact"') && /ORDER BY[\s\S]+"updatedAt"[\s\S]+LIMIT\b/i.test(statement.query)) {
@@ -48,6 +57,99 @@ describe('Review metadata demand', () => {
         });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    it.each(['plain', 'e2ee'] as const)('counts a fixed finding reported again by a later %s Review round', async mode => {
+        const owner = await db.account.create({
+            data: { encryptionMode: mode, ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) },
+        });
+        const artifact = await db.artifact.create({ data: {
+            id: randomUUID(), accountId: owner.id, kind: encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 }),
+            header: mode === 'plain' ? Buffer.from(encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1 }), 'base64') : randomBytes(40),
+            body: mode === 'plain' ? Buffer.from(encodePlainArtifactStoredContent({}), 'base64') : randomBytes(40),
+            dataEncryptionKey: mode === 'plain' ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') : randomBytes(80),
+        } });
+        const reviewId = artifact.id;
+        const actor = { kind: 'user', userId: owner.id } as const;
+        const material = { type: 'dataKey', machineKey: randomBytes(32) } as const;
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+        const context: ReviewCommentTransportContextV1 = { accountId: owner.id, mode, material: null,
+            resource: { reviewId, mode,
+                open: async envelope => envelope.t === 'plain' ? envelope.v
+                    : openAccountScopedBlobCiphertext({ kind: 'review_comment_sensitive', material, ciphertext: envelope.c })?.value,
+                seal: async value => mode === 'plain' ? { t: 'plain', v: value }
+                    : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'review_comment_sensitive', material,
+                        payload: value, writePolicy, randomBytes }) },
+                commitment: (purpose, input) => computeCanonicalDomainSeparatedKeyedDigest(material.machineKey,
+                    REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [reviewId, purpose, input]),
+            },
+        };
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerReviewReadRoutes(app);
+        registerReviewCommentRoutes(app);
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${token}` };
+        const writeRound = (currentRoundOrdinal: number, startedAt: number) => inTx(tx => writeReviewRoundState(tx, {
+            ...(currentRoundOrdinal === 1 ? { isCreate: true as const } : {}),
+            reviewId, actorAccountId: owner.id, metadata: { subjectKind: 'comparison', sourceKind: 'direct',
+                state: 'completed', currentRoundOrdinal, startedAt, finishedAt: startedAt },
+        }));
+        const mutate = async (actionId: 'reviews.comments.create' | 'reviews.comments.transition', input: Record<string, unknown>) => {
+            const result = await executeReviewCommentTransportV1({
+                actionId, input: { ...input, reviewId, clientMutationId: randomUUID() }, actor, context, randomBytes,
+                request: async request => {
+                    const response = await app.inject({ method: request.method === 'get' ? 'GET' : 'POST',
+                        url: request.path, headers, payload: request.body });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                },
+            });
+            return ReviewCommentV1Schema.parse((result as { comment: unknown }).comment);
+        };
+        const report = (roundOrdinal: number) => mutate('reviews.comments.create', {
+            roundOrdinal, findingIdentity: 'a'.repeat(64), findingSeverity: 'blocker', anchor: { kind: 'file', filePath: 'a.ts' },
+            snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the input.', authorIntent: 'open',
+            appearance: { roundOrdinal, runId: `run-${roundOrdinal}`, reviewerId: 'codex' },
+        });
+        const transition = (comment: ReturnType<typeof ReviewCommentV1Schema.parse>, toState: 'open' | 'resolved') =>
+            mutate('reviews.comments.transition', { commentId: comment.id, expectedState: comment.state,
+                expectedServerRevision: comment.serverRevision, toState, reviewTriageStatus: 'accept',
+                ...(toState === 'resolved' ? { reason: 'Repair landed.' } : {}) });
+        const list = async (filters: object = {}) => {
+            const response = await app.inject({ method: 'POST', url: '/v1/reviews/list', headers, payload: { reviewIds: [reviewId], ...filters } });
+            expect(response.statusCode, response.body).toBe(200);
+            return ReviewListResponseV1Schema.parse(response.json()).items;
+        };
+        const standing = async (needsDecision: number) => {
+            const [item] = await list();
+            expect(item?.counts).toMatchObject({ total: 1, needsDecision, blockingCount: needsDecision });
+            expect(item?.needsYou).toMatchObject({ pendingDecisions: needsDecision > 0, needsYou: needsDecision > 0 });
+            expect((await list({ scope: 'needsYou' })).map(row => row.reviewId)).toEqual(needsDecision ? [reviewId] : []);
+            expect((await list({ needsDecision: true })).map(row => row.reviewId)).toEqual(needsDecision ? [reviewId] : []);
+            expect((await list({ needsDecision: false })).map(row => row.reviewId)).toEqual(needsDecision ? [] : [reviewId]);
+        };
+
+        try {
+            await writeRound(1, Date.now());
+            const fixed = await transition(await report(1), 'resolved');
+            const startedAt = fixed.transitions.at(-1)!.transitionedAt;
+            await writeRound(2, startedAt);
+            await standing(0);
+
+            const repeated = await report(2);
+            expect(repeated).toMatchObject({ id: fixed.id, state: 'resolved' });
+            expect(await createSqlReviewCommentStore().listAppearances({ reviewId })).toEqual(expect.arrayContaining([
+                expect.objectContaining({ commentId: fixed.id, roundOrdinal: 1 }),
+                expect.objectContaining({ commentId: fixed.id, roundOrdinal: 2 }),
+            ]));
+            await standing(1);
+
+            const fixedAgain = await transition(await transition(repeated, 'open'), 'resolved');
+            expect(fixedAgain.transitions.at(-1)!.transitionedAt).toBeGreaterThan(startedAt);
+            await standing(0);
+        } finally { await app.close(); }
+    });
 
     it('pages admitted grants and earlier finding links without loading unrelated Reviews', async () => {
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -114,7 +216,8 @@ describe('Review metadata demand', () => {
                 const stop = observePrismaRequests(db, { after: ({ model, action, args, rawSql }, result) => {
                     if (!Array.isArray(result)) return;
                     if ((model === 'Artifact' && action === 'findMany' && args && typeof args === 'object' && 'orderBy' in args)
-                        || (rawSql?.includes('ReviewMetadata') && /ORDER BY[\s\S]+LIMIT/i.test(rawSql))) candidateRequests.push(result.length);
+                        || (rawSql && /FROM\s+["`]Artifact["`]\s+a\s+JOIN\s+["`]ReviewMetadata["`]\s+m\b/i.test(rawSql)
+                            && /ORDER BY[\s\S]+LIMIT/i.test(rawSql))) candidateRequests.push(result.length);
                     if (rawSql && /SELECT\s+a\."id"\s+FROM\s+"Artifact"\s+a\s+WHERE\s+a\."id"\s+IN/i.test(rawSql)) exactIdReads.push(result.length);
                 } });
                 try {

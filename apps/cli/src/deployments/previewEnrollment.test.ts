@@ -217,8 +217,13 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
             },
             async create(request) {
                 const selected = request.triggers[0];
-                if (!selected || selected.trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in selected.trigger) {
-                    throw new Error('Expected a plain Account receipt Event');
+                if (
+                    !selected
+                    || selected.trigger.kind !== 'pluginEvent'
+                    || 'triggerDefinitionEnvelope' in selected.trigger
+                    || 'homeViewCheck' in selected.trigger
+                ) {
+                    throw new Error('Expected a plain Account receipt Event from a Machine');
                 }
                 const trigger = selected.trigger;
                 const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
@@ -451,7 +456,9 @@ it.each([false, null])('detaches the managed hook, retains the terminal listener
 /** Saves the enrollment the Previews settings write, then claims the pull request event it was saved for. */
 function savedPreviewTrigger(request: AutomationDefinitionCreateRequest) {
     const selected = request.triggers[0];
-    if (selected?.trigger.kind !== 'pluginEvent') throw new Error('Expected the pull request Event');
+    if (selected?.trigger.kind !== 'pluginEvent' || 'homeViewCheck' in selected.trigger) {
+        throw new Error('Expected the pull request Event');
+    }
     const { trigger } = selected;
     const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
     const envelope = 'triggerDefinitionEnvelope' in trigger ? trigger.triggerDefinitionEnvelope : JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({

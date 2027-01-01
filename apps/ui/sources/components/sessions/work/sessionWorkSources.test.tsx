@@ -47,6 +47,85 @@ const { subscribeMountedWorkReadOwners } = await import('@/sync/ops/actions/moun
 afterEach(() => { standardCleanup(); actionOperationStore.reset(); });
 
 describe('the Session Work operation source', () => {
+    it('shows a stopped Session holding a saved piece outside the job in its own name and state', async () => {
+        const { bindTodoClaimV1, readTodoClaimedSessionIdV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
+        const { buildSessionStopHoldV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1');
+        const { groupWorkForBoard } = await import('./workBoardEntries');
+        const { projectWork } = await import('./workProjection');
+        const { projectSessionWorkTaskPiece } = await import('./sessionWorkTaskItems');
+
+        const now = 100;
+        const worker = createSessionFixture({ id: 'outside', metadata: { name: 'Voucher desk', path: '/work', host: 'runner' },
+            active: true, activeAt: now, latestTurnStatus: 'in_progress' });
+        const saved = bindTodoClaimV1({ id: 'old-vouchers', title: 'Bring the old vouchers', done: false, createdAt: 1, updatedAt: 1 },
+            { sessionId: worker.id }, now);
+        const sessionId = readTodoClaimedSessionIdV1(saved);
+        if (!sessionId) throw new Error('Taking the Task must name its worker');
+        const piece = projectSessionWorkTaskPiece({ address: { ownerAccountId: 'account', taskId: saved.id },
+            title: saved.title, state: saved.state, claim: { sessionId } }, 'lead', 'account');
+        const helper = createSessionFixture({ id: 'helper', manager: { sessionId: 'lead' },
+            active: true, activeAt: now, latestTurnStatus: 'in_progress' });
+        const input = {
+            sessionId: 'lead', reportSessions: [toWorkReportSessionSource(helper, now)],
+            pieceSessions: [toWorkReportSessionSource(worker, now)],
+            pieceSources: [piece], agentEntries: [], managedRuns: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set<string>(),
+            describeAgentStatus: () => '', describeProgress: () => '',
+        };
+        const before = projectWork(input);
+        expect(before.pieces[0]?.group).toBe('working');
+
+        const hold = buildSessionStopHoldV1({ rawSession: { id: worker.id }, executionAuthority: 'present_user',
+            stopIntent: 'explicit_stop', requestId: 'stop-outside', requestedAtMs: now + 1 });
+        if (hold.kind !== 'hold') throw new Error('Stopping the worker must publish its hold');
+        const stopped = { ...worker, active: false, latestTurnStatus: 'cancelled' as const,
+            metadata: { ...worker.metadata!, sessionExplicitStopV1: hold.stop } };
+        const after = projectWork({ ...input,
+            pieceSessions: [toWorkReportSessionSource(stopped, now + 1)] }, before);
+
+        const entry = groupWorkForBoard(after).find(entry => entry.piece);
+        if (!entry?.piece) throw new Error('Expected the work piece on the board');
+        expect.soft(entry.workers).toMatchObject([
+            { title: 'Voucher desk', status: { state: 'stopped' } },
+        ]);
+        expect.soft(after.pieces[0]).toMatchObject({ group: 'stopped', workerKeys: ['session:outside'] });
+        expect.soft(after.sessions.map(item => item.key)).toEqual(['session:helper']);
+    });
+
+    it('does not offer a Run-started Session as a handover helper', async () => {
+        const { buildSessionSpawnNewArgs } = await import('@happier-dev/protocol/actions/executor/sessionSpawn');
+        const { SessionAwarenessOriginV1Schema } = await import('@happier-dev/protocol/sessions/awareness/projectionV1');
+        const { deriveSessionCreationTagV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1');
+        const { readHandOverHelpers } = await import('@/components/sessions/stayInCharge/handOverFacts');
+        const { projectWork } = await import('./workProjection');
+
+        const sessionId = 'lead';
+        const now = Date.now();
+        const report = (id: string, runId?: string) => {
+            const start = buildSessionSpawnNewArgs({ creationKey: id, manager: { sessionId } }, {
+                surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account',
+                actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                defaultSessionId: sessionId, agentStartWorkDepth: 1,
+                ...(runId ? { runtimeRunId: runId, sessionStartRunNamespace: deriveSessionCreationTagV1({
+                    callerCreationNamespace: 'execution-run', creationKey: runId,
+                }) } : {}),
+            });
+            if (!start.ok) throw new Error('Session start was refused');
+            // The Home publishes the stamped origin and manager of the new Session.
+            const origin = SessionAwarenessOriginV1Schema.parse({ kind: start.args.originKind });
+            return toWorkReportSessionSource(createSessionFixture({
+                id, active: true, activeAt: now, manager: start.args.manager, origin,
+            }), now);
+        };
+        const projection = projectWork({
+            sessionId, reportSessions: [report('ordinary-helper'), report('run-child', 'parent-run')],
+            agentEntries: [], managedRuns: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set(),
+            describeAgentStatus: ({ status }) => status, describeProgress: () => '',
+        });
+
+        expect(projection.sessions.map(({ key }) => key)).toEqual(['session:ordinary-helper', 'session:run-child']);
+        expect(readHandOverHelpers(projection).map(({ key }) => key)).toEqual(['ordinary-helper']);
+    });
+
     it('refreshes same-ref Instructions from an Allow-mode Agent write without an approval and ignores unrelated Artifact wakes', async () => {
         const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
         const { withUiPromptLibraryArtifactStore } = await import('@/sync/ops/promptLibrary/promptLibraryArtifactStore');
@@ -241,8 +320,9 @@ describe('the Session Work operation source', () => {
             return buildSessionListRenderableFromSession({ ...session, viewer: createSessionOwnerViewerFixture(session) });
         };
         const source = { serverId, serverIdentityId: null, sessionId: 'builder' };
-        const listed = { approval: { artifact: { id: 'approval', createdAt: 5, sourceServerId: serverId, header: { sessionId: 'builder' } },
-            admitted: null, source, discussionAttention: null } } as unknown as ReturnType<typeof storage.getState>['artifactListedOpenApprovals'];
+        const header = { sessionId: 'builder' };
+        const listed = { approval: { artifact: { id: 'approval', createdAt: 5, sourceServerId: serverId, header },
+            header, admitted: null, source, discussionAttention: null } } as unknown as ReturnType<typeof storage.getState>['artifactListedOpenApprovals'];
         storage.setState({ sessionListRowsByServerId: { [serverId]: { lead: row('lead'), builder: row('builder', 'lead') } } });
         try {
             const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'lead', serverId, ownerMetadata: null,
@@ -287,9 +367,12 @@ describe('the Session Work operation source', () => {
         } finally { storage.setState(initial, true); await connection.dispose(); }
     });
 
-    it('reads who stopped each helper of a stopped lead before any panel opens, so Go on with all reaches everyone', async () => {
+    it('projects stopped helpers from compact displays without opening them when the lead stops', async () => {
         const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { buildSessionStopHoldV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1');
+        const { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+        const { projectSessionDisplayV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1');
         const read: string[] = [];
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://crew-stopped.test', serverIdentityId: 'srv_crew_stopped', accountId: 'account',
@@ -306,8 +389,17 @@ describe('the Session Work operation source', () => {
         const session = (id: string, facts: Partial<Parameters<typeof createSessionFixture>[0]>) => createSessionFixture({ id, serverId, encryptionMode: 'plain',
             active: false, lastViewedSessionSeq: 1, viewer: createSessionViewerFixture({ attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' } }), metadata: { path: '/work', host: 'runner', lifecycleState: 'stopped' }, ...(id === 'lead' ? {} : { manager: { sessionId: 'lead' } }), ...facts });
         const lead = session('lead', { latestTurnId: 'turn-lead', latestTurnStatus: 'cancelled' });
-        const rows = [lead, session('page', { latestTurnId: 'turn-page', latestTurnStatus: 'cancelled' }), session('codes', { latestTurnId: 'turn-codes', latestTurnStatus: 'completed' })]
-            .map(entry => buildSessionListRenderableFromSession(entry));
+        const page = session('page', { latestTurnId: 'turn-page', latestTurnStatus: 'completed' });
+        const codes = session('codes', { latestTurnId: 'turn-codes', latestTurnStatus: 'completed' });
+        const stop = buildSessionStopHoldV1({ rawSession: { id: page.id }, executionAuthority: 'present_user',
+            stopIntent: 'explicit_stop', requestId: 'stop', requestedAtMs: 42 });
+        if (stop.kind !== 'hold') throw new Error('Expected the person’s Stop to hold');
+        const owner = createSessionOwnerMetadataV1({ metadata: { ...page.metadata!, sessionExplicitStopV1: stop.stop } });
+        if (!owner.ok) throw new Error('Expected valid owner metadata');
+        const shared = projectSessionSharedMetadataV1({ metadata: page.metadata });
+        const stoppedPage = buildSessionListRenderableFromSession({ ...page, metadata: { ...page.metadata!, ...shared }, metadataLayoutVersion: 1 },
+            undefined, undefined, undefined, projectSessionDisplayV1({ sharedMetadata: shared, ownerMetadata: owner.ownerMetadata }));
+        const rows = [buildSessionListRenderableFromSession(lead), stoppedPage, buildSessionListRenderableFromSession(codes)];
         const working = { ...lead, active: true, activeAt: Date.now(), latestTurnStatus: 'in_progress' as const };
         storage.setState({ sessions: { lead: working }, sessionListRowsByServerId: { [serverId]: Object.fromEntries(rows.map(row => [row.id, row])) } });
         try {
@@ -318,14 +410,17 @@ describe('the Session Work operation source', () => {
                 expect(read).toEqual([]);
                 await act(async () => { storage.setState({ sessions: { lead } }); });
                 expect(hook.getCurrent().leadStatus?.state).toBe('stopped');
-                await vi.waitFor(() => expect([...new Set(read)]).toEqual(['page']));
+                expect(hook.getCurrent().projection.sessions).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ key: 'session:page', personExplicitStopAtMs: 42, status: expect.objectContaining({ state: 'stopped' }) }),
+                    expect.objectContaining({ key: 'session:codes', personExplicitStopAtMs: undefined, status: expect.objectContaining({ state: 'ready' }) }),
+                ]));
+                expect(read).toEqual([]);
 
                 // It had just finished its turn, so only the person's Stop kept in its record tells that it stands still.
                 const ready = { ...lead, latestTurnStatus: 'completed' as const, latestTurnStatusObservedAt: Date.now(), meaningfulActivityAt: lead.createdAt };
                 await act(async () => { storage.setState({ sessions: { lead: ready } }); });
                 expect(hook.getCurrent().leadStatus).toMatchObject({ state: 'ready' });
-                const stop = { v: 1 as const, cause: 'explicit_stop' as const, requestId: 'stop', requestedAtMs: 1 };
-                const held = { ...ready, metadata: { ...lead.metadata!, sessionExplicitStopV1: stop } };
+                const held = { ...ready, metadata: { ...lead.metadata!, sessionExplicitStopV1: stop.stop } };
                 await act(async () => { storage.setState({ sessions: { lead: held } }); });
                 expect(hook.getCurrent().leadStatus).toMatchObject({ state: 'stopped', tone: 'neutral' });
                 // What was sent to it meanwhile and couldn't be delivered goes out once it goes on, so it asks nothing.
@@ -356,7 +451,7 @@ describe('the Session Work operation source', () => {
     });
     it('groups failures of the same Team credential and retains a different credential and a superseded issue as separate pieces', async () => {
         const { projectWork } = await import('./workProjection');
-        const { groupPiecesByFailure } = await import('./workPieces');
+        const { groupPiecesByCause } = await import('./workPieces');
         const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
         const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const now = Date.now();
@@ -366,13 +461,20 @@ describe('the Session Work operation source', () => {
             viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
             lastRuntimeIssue: {
                 v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential', occurredAt: now,
-                agentTurnId: index === 3 ? 'superseded' : id, code: 'team_credential',
+                agentTurnId: 'native-' + id, code: 'team_credential',
                 teamCredential: { v: 1, reasonCode: 'source_unavailable', resourceId: index === 2 ? 'other-key' : 'shared-key' },
             },
         }));
+        const sources = reports.map((report, index) => {
+            if (index % 2 === 0) return toWorkReportSessionSource(report, now);
+            const record = buildSessionListRenderableFromSession(report, undefined, []);
+            const baseSession = report.id === 'stale' ? {
+                ...report, latestTurnId: 'newer-home-turn', latestTurnStatusObservedAt: now + 1, lastRuntimeIssue: null,
+            } : undefined;
+            return toWorkReportSessionSource({ record, baseSession, serverId: report.serverId }, now + 1);
+        });
         const projection = projectWork({
-            sessionId: 'lead', reportSessions: reports.map((report, index) => toWorkReportSessionSource(index % 2 === 0 ? report
-                : { record: buildSessionListRenderableFromSession(report, undefined, []), serverId: report.serverId }, now)),
+            sessionId: 'lead', reportSessions: sources,
             agentEntries: [], managedRuns: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set(),
             describeAgentStatus: entry => entry.status, describeProgress: () => '',
             pieceSources: reports.map(({ id }) => ({
@@ -382,7 +484,7 @@ describe('the Session Work operation source', () => {
         });
         expect(projection.pieces[2]?.cause?.key).toBeTruthy();
         expect(projection.pieces[3]?.cause).toBeUndefined();
-        expect(groupPiecesByFailure(projection.pieces).map(({ pieces }) => pieces)).toEqual([projection.pieces.slice(0, 2)]);
+        expect(groupPiecesByCause(projection).map(({ pieces }) => pieces)).toEqual([projection.pieces.slice(0, 2)]);
     });
 
     it('uses the admitted failed-turn reason once for matching reports and keeps other failures separate', async () => {
@@ -477,6 +579,40 @@ describe('the Session Work operation source', () => {
         expect(activity('Finished its turn')).toBe('The page is ready.');
         expect(activity('Two of three drafts fit')).toBe('Two of three drafts fit');
     });
+    it('keeps a failed helper at the time it failed when something reaches its chat later', async () => {
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const now = Date.now();
+        const failedAt = now - 3_000_000;
+        const failed = createSessionFixture({ id: 'report', manager: { sessionId: 'lead' }, active: false, activeAt: now,
+            createdAt: failedAt - 1_000, meaningfulActivityAt: now, latestTurnId: 'turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: failedAt,
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: failedAt, code: 'acp_turn_failed' } });
+        expect(toWorkReportSessionSource(failed, now).atMs).toBe(failedAt);
+        expect(toWorkReportSessionSource(buildSessionListRenderableFromSession(failed), now).atMs).toBe(failedAt);
+        // Once it works again its time is its own activity.
+        expect(toWorkReportSessionSource({ ...failed, active: true, latestTurnId: 'next', latestTurnStatus: 'in_progress' }, now).atMs).toBe(now);
+    });
+    it('says since when a helper at work gave no word, until something comes from it again', async () => {
+        const { projectWork } = await import('./workProjection');
+        const now = Date.now();
+        const read = (activityAt: number, turn: 'in_progress' | 'completed' = 'in_progress') => {
+            const report = createSessionFixture({ id: 'report', manager: { sessionId: 'lead' }, active: true, activeAt: now,
+                createdAt: now - 3_600_000, meaningfulActivityAt: activityAt, latestTurnStatus: turn, latestTurnStatusObservedAt: now });
+            return projectWork({
+                sessionId: 'lead', agentEntries: [], managedRuns: [], workflowHeadlineRuns: [],
+                reportSessions: [toWorkReportSessionSource(report, now, { lastWord: 'I copy the prices over.', workerUpdate: {
+                    workerKind: 'session', workerId: report.id, ownerState: 'running', wake: 'quiet', headline: 'Helper is quiet',
+                    messageId: 'quiet', createdAt: now - 300_000, quietV1: { elapsedMs: 600_000 },
+                } })],
+                ownTriggerRunIds: new Set(), describeAgentStatus: entry => entry.status, describeProgress: () => '',
+            }).sessions[0]!;
+        };
+        expect(read(now - 900_000).quietSinceMs).toBe(now - 900_000);
+        const back = read(now - 60_000);
+        expect(back.quietSinceMs).toBeUndefined();
+        expect(back.doing).toBe('I copy the prices over.');
+        expect(read(now - 900_000, 'completed').quietSinceMs).toBeUndefined();
+    });
+
     it('keeps a managed Session failure reported to its lead on the Work item', async () => {
         const { projectWork } = await import('./workProjection');
         const { isWorkStatusFailure } = await import('@/components/work/status/resolveWorkStatusTone');
@@ -773,7 +909,8 @@ describe('the Session Work operation source', () => {
                 return overview.rerender();
             };
             const delivered = await deliverUpdate(4, 'failed');
-            expect(delivered.didntWork).toMatchObject([{ key: 'session:fallback', outcomeAtMs: now + 4 }]);
+            // Its lead reading the notice later doesn't move when it failed.
+            expect(delivered.didntWork.map(item => [item.key, item.outcomeAtMs ?? item.atMs])).toEqual([['session:fallback', fallback.createdAt]]);
             expect(delivered.needsYou).toBe(initialGroups.needsYou);
             expect(delivered.ongoing).toBe(initialGroups.ongoing);
             expect(await overview.rerender()).toBe(delivered);

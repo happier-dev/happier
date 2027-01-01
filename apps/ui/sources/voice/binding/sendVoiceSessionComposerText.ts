@@ -374,6 +374,8 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
     let didSendImage: (() => void) | undefined;
     let feature: VoiceVisualFeatureRegistration | null = null;
     const observation = params.visualObservation;
+    // After a dropped line the call knows only once it is back whether it takes pictures. The send reports a failed reconnect.
+    if (observation && !visual) await adapter.readSpokenPictureDestination?.(turn.controlSessionId).catch(() => undefined);
     const transport = visual || observation ? adapter.resolveVisualTurn?.(turn.controlSessionId) : null;
     const cancelled = { ok: false, reason: 'visual_turn_refused', errorCode: 'tool_cancelled' } as const;
     const ownsMountedTurn = (accountScope: MountedVoiceVisualTurn['accountScope'], attemptId: string) => {

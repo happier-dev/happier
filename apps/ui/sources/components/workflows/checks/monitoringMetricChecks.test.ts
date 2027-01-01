@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
-import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 import { createWorkflowAutomationDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
@@ -61,13 +61,14 @@ it('lists a persisted numeric View alert alongside source-only Views without tre
 
 it('keeps the Computer and the private Home check for the same View as distinct rows', async () => {
     const artifactId = 'signups-view';
+    const viewRef = { artifactId, revision: { headerVersion: 1, bodyVersion: 2 } };
     const when = defaultCheckSchedule('day');
     const rule = { side: 'below', limit: 50, care: AT_ONCE, when } as const;
     const machine = buildViewCheckWrite(
-        { viewRef: { artifactId, revision: { headerVersion: 1, bodyVersion: 2 } }, granularity: 'day' },
+        { viewRef, granularity: 'day' },
         { ...rule, title: 'Orders per day', message: buildCheckMessage(value => value, 'Orders'), sendTo: [] }, 'machine-1',
     );
-    const home = buildHomeCheckWrite(rule);
+    const home = buildHomeCheckWrite(rule, viewRef);
     if (!machine.ready || !home.ready) throw new Error('Expected two valid checks');
     const triggerId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
     const permission = { permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d', permissionDigest: 'A'.repeat(43) };
@@ -106,6 +107,8 @@ it('keeps the Computer and the private Home check for the same View as distinct 
             destination: { kind: 'data_view', artifactId }, limits: { kind: 'available', value: [{ value: 50, direction: 'below' }] } },
     ]);
     expect(new Set(rows.map(row => row.key)).size).toBe(2);
+    // An encrypted Account's Home check is stored without a name: the stand-in words are not one.
+    expect(projectMonitoringMetricChecks([{ ...set, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 }])).toMatchObject([{ name: null }]);
     expect(findMonitoringMetricCheck(rows, { automationId: 'signups', triggerId })).toBe(rows[1]);
     expect(findMonitoringMetricCheck(rows, { automationId: 'orders', triggerId })).toBeUndefined();
 

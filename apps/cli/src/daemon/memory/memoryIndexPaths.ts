@@ -10,8 +10,8 @@ export type MemoryIndexPaths = Readonly<{
   modelsDir: string;
 }>;
 
-export function resolveMemoryIndexPaths(): MemoryIndexPaths {
-  const memoryDir = join(configuration.activeServerDir, 'memory');
+export function resolveMemoryIndexPaths(serverId = configuration.activeServerId): MemoryIndexPaths {
+  const memoryDir = join(configuration.serversDir, serverId, 'memory');
   return {
     memoryDir,
     tier1DbPath: join(memoryDir, 'memory.sqlite'),

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import * as React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -117,6 +118,17 @@ function flattenInteractionStyle(style: unknown, focused: boolean): Record<strin
         : style);
 }
 
+const CREATED_REVEAL: NonNullable<ApiTokenSettingsState['reveal']> = {
+    token: 'hap_v1_secret',
+    apiToken: {
+        tokenId: '11111111-1111-4111-8111-111111111111', label: 'CI', displayPrefix: 'hap_v1_11111111',
+        createdAt: '2026-08-22T12:00:00.000Z', lastUsedAt: null, expiresAt: null,
+        hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant: API_TOKEN_FULL_GRANT_V1,
+        parentTokenId: null, activeChildCount: 0, embedConfig: null,
+    },
+    acknowledged: false,
+};
+
 function createState(reveal: ApiTokenSettingsState['reveal']): ApiTokenSettingsState {
     return {
         phase: 'ready',
@@ -165,14 +177,30 @@ function createController(state: ApiTokenSettingsState): ApiTokenSettingsControl
     };
 }
 
+/** A saved credential the private service keeps (`secretLocation: 'broker'`), or one kept in the Account as usual. */
+function savedCredentialRow(accountId: string, displayName: string, kept: 'privately' | 'inAccount' = 'privately'): QualifiedConnectedAccountProfileV4 {
+    return {
+        ref: { service: { pluginId: 'happier.github', localId: 'github' }, accountId }, revisionSemantics: 'revisioned', credentialRevision: 'revision-1',
+        status: 'connected', kind: 'token', authenticationModeId: 'token', configurationReady: true, configurationRevision: null, scopes: [], displayName,
+        ...(kept === 'privately' ? { secretLocation: 'broker' as const } : {}),
+    };
+}
+
+async function saveCredentials(rows: readonly QualifiedConnectedAccountProfileV4[]) {
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    const store = getStorage();
+    await act(async () => store.setState({ profile: { ...store.getState().profile, connectedAccountsV4: [...rows] } }));
+}
+
 beforeEach(() => {
     installBrowserClipboardBoundary(async (value) => {
         await runtime.setClipboardStringSafe(value);
     });
 });
 
-afterEach(() => {
+afterEach(async () => {
     standardCleanup();
+    await saveCredentials([]);
     focusTarget?.remove();
     focusTarget = null;
     runtime.platform = 'web';
@@ -299,6 +327,83 @@ describe('ApiTokenCreateModal', () => {
         const choice = screen.findByTestId('settings-api-tokens-unattended-team-access');
         await act(async () => choice!.props.onValueChange(true));
         expect(update).toHaveBeenCalledWith({ ...state.createDraft, authorizeUnattendedTeamAccess: true });
+    });
+
+    it('gives a new token the one saved credential chosen for it, and says when that could not be done', async () => {
+        const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        await saveCredentials([savedCredentialRow('work', 'Work'), savedCredentialRow('bot', 'Release bot'), savedCredentialRow('home', 'Home', 'inAccount')]);
+        let state: ApiTokenSettingsState = { ...createState(null), createDraft: { label: 'CI', expiryPreset: 'none' } };
+        const listeners = new Set<() => void>();
+        const createToken = vi.fn<ApiTokenSettingsController['createToken']>(async () => {
+            state = { ...state, createError: 'present_user_required', reveal: CREATED_REVEAL };
+            for (const listener of listeners) listener();
+        });
+        const controller: ApiTokenSettingsController = {
+            ...createController(state), createToken, getState: () => state,
+            subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        };
+        const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
+        const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={setChrome} />);
+        const field = () => screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'settings-api-tokens-saved-credential');
+
+        // Nothing is chosen at rest; only credentials the private service keeps are offered, by service and account name.
+        expect(field()?.props.selectedId).toBe('none');
+        expect(field()?.props.items.map((item: { title: string }) => item.title)).toEqual([
+            'apiTokenActions.savedCredentialNone', expect.stringMatching(/ · Work$/), expect.stringMatching(/ · Release bot$/)]);
+
+        await act(async () => { field()!.props.onSelect(field()!.props.items[2].id); });
+        const footer = await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
+        await footer.pressByTestIdAsync('settings-api-tokens-create-submit');
+
+        expect(createToken).toHaveBeenCalledExactlyOnceWith({
+            draft: state.createDraft, expiresAt: null, privateCredential: { service: { pluginId: 'happier.github', localId: 'github' }, accountId: 'bot' } });
+        expect(screen.findByTestId('settings-api-tokens-reveal-secret')).toBeTruthy();
+        expect(screen.findByTestId('settings-api-tokens-credential-not-connected')).toBeTruthy();
+    });
+
+    it('says nothing about a credential that was picked and then left out by Read only', async () => {
+        const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        await saveCredentials([savedCredentialRow('work', 'Work')]);
+        let state: ApiTokenSettingsState = { ...createState(null), createDraft: { label: 'CI', expiryPreset: 'none' } };
+        const listeners = new Set<() => void>();
+        const publish = (next: ApiTokenSettingsState) => { state = next; for (const listener of listeners) listener(); };
+        const createToken = vi.fn<ApiTokenSettingsController['createToken']>(async () => publish({
+            ...state, createError: 'present_user_required', reveal: CREATED_REVEAL }));
+        const controller: ApiTokenSettingsController = {
+            ...createController(state), createToken, getState: () => state,
+            subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        };
+        const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
+        const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={setChrome} />);
+        const field = () => screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'settings-api-tokens-saved-credential');
+        await act(async () => { field()!.props.onSelect(field()!.props.items[1].id); });
+        await act(async () => publish({ ...state, createDraft: { ...state.createDraft, access: 'limited', grant: API_TOKEN_READ_ONLY_GRANT_V1 } }));
+        expect(field()).toBeUndefined();
+
+        const footer = await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
+        await footer.pressByTestIdAsync('settings-api-tokens-create-submit');
+
+        expect(createToken).toHaveBeenCalledExactlyOnceWith(undefined);
+        expect(screen.findByTestId('settings-api-tokens-reveal-secret')).toBeTruthy();
+        expect(screen.findByTestId('settings-api-tokens-credential-not-connected')).toBeNull();
+    });
+
+    it('offers no saved credential to a token that can run nothing with it, or to an Account without one', async () => {
+        const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
+        const offered = async (draft: Partial<ApiTokenSettingsState['createDraft']>) => {
+            const state = { ...createState(null), createDraft: { label: 'CI', expiryPreset: '90d' as const, ...draft } };
+            const screen = await renderScreen(<ApiTokenCreateModal controller={createController(state)} onClose={vi.fn()} setChrome={vi.fn()} />);
+            return screen.findByTestId('settings-api-tokens-saved-credential.trigger') !== null;
+        };
+        expect(await offered({})).toBe(false);
+        await saveCredentials([savedCredentialRow('home', 'Home', 'inAccount')]);
+        expect(await offered({})).toBe(false);
+        await saveCredentials([savedCredentialRow('work', 'Work')]);
+        expect(await offered({})).toBe(true);
+        expect(await offered({ access: 'limited', grant: API_TOKEN_READ_ONLY_GRANT_V1 })).toBe(false);
+        expect(await offered({ access: 'limited', grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } } })).toBe(false);
     });
 
     it('sets the expiry from its field', async () => {

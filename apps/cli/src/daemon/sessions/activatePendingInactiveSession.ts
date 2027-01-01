@@ -7,12 +7,14 @@ import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/sessio
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readPendingQueueV2ActivationEligibilityFromServer, readPendingQueueV2ActivationCandidateFromServer, updatePendingQueueV2RequestedAction } from '@/api/session/pendingQueueV2Transport';
 import { readSessionAccessGrants, SessionAccessGrantEnvelopeHostError } from '@/api/sessionAccessGrantEnvelopeHost';
-import { SessionTeamShareStatementV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionTeamShareStatementV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { PersistedProviderResumeBindingError } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { refreshOwnSessionOwnerMetadata } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { hasRetiredSessionOwnerMetadata, openSessionForRead, openSessionMessageContent, SessionMessageContentError,
   tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -27,10 +29,10 @@ import type { AdmittedSessionOwnerRead } from '../agentIsolation/agentIsolationA
 import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { buildPendingSessionWakeBindingV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
-import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
-import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { isSpawnSessionWebhookTimeout } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
-import { readSessionAutoResumeRefusalV1, resolveGuestSessionAutoResumeAdmissionV1, resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { readSessionAutoResumeRefusalV1, readSessionStopHoldCauseV1, resolveGuestSessionAutoResumeAdmissionV1, resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
@@ -210,7 +212,7 @@ async function activateAtAdmittedHome(
       failureDetails,
     });
     if (!report.didFail) return { status: 'not-needed', reason: 'authorization-stale' };
-    if (await isCurrent()) await params.onActivationRejected?.({ sessionId: params.sessionId, reason, failureDetails,
+    if (runtimeReason !== 'held_by_person' && await isCurrent()) await params.onActivationRejected?.({ sessionId: params.sessionId, reason, failureDetails,
       ...(params.requester ? { requester: params.requester.attribution } : {}), ...(failure ? { failure } : {}) });
     return { status: 'rejected', reason, failureDetails };
   };
@@ -333,8 +335,17 @@ async function activateAtAdmittedHome(
       credentials: params.credentials, rawSession: finalSnapshot.finalRawSession, accountEncryptionMode: activationMode,
     }))) {
     // An own Session from before a recovery-key replacement: its write owner refreshes the envelopes for current custody.
-    await resolveSessionTransportContext({ reason: 'manual-recovery', credentials: params.credentials,
-      idOrPrefix: params.sessionId, exact: true, session: finalSnapshot.finalRawSession });
+    const { finalRawSession: rawSession, openedSession } = finalSnapshot;
+    const cryptoContext = openedSession?.crypto;
+    if (cryptoContext?.mode === 'plain') {
+      const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness(accountModeRead);
+      await withCliReadRecoveryHistory({ credentials: params.credentials, admittedCurrentness: accountEncryptionCurrentness,
+        signal: params.signal }, history => refreshOwnSessionOwnerMetadata({ credentials: params.credentials,
+        sessionId: params.sessionId, rawSession, accountEncryptionCurrentness, cryptoContext, history, signal: params.signal }));
+    } else {
+      await resolveSessionTransportContext({ reason: 'manual-recovery', credentials: params.credentials,
+        idOrPrefix: params.sessionId, exact: true, session: rawSession });
+    }
     if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
     finalSnapshot = await readAuthorizedActivationSnapshot(activationMode);
   }
@@ -346,10 +357,10 @@ async function activateAtAdmittedHome(
     return await rejectTerminal('identity-unavailable', undefined, undefined, 'encryption_material_unavailable');
   };
   /** The message stays queued and asks for no start any more. */
-  const holdWithoutStart = async (): Promise<PendingInactiveSessionActivationResult> => {
+  const holdWithoutStart = async (runtimeReason?: 'held_by_person'): Promise<PendingInactiveSessionActivationResult> => {
     if (await params.isSessionStartedHere?.(params.sessionId)) return { status: 'not-needed', reason: 'already-running' };
     if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
-    if (pendingCandidate.targetsExecutionRun) return await rejectTerminal('ineligible');
+    if (pendingCandidate.targetsExecutionRun || runtimeReason) return await rejectTerminal('ineligible', undefined, undefined, runtimeReason);
     await updatePendingQueueV2RequestedAction({ token: params.credentials.token, sessionId: params.sessionId, localId: params.requestId,
       requestedAction: pendingCandidate.requestedAction, resumeWhenAvailable: false,
       resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${params.credentials.token}` }) });
@@ -365,10 +376,32 @@ async function activateAtAdmittedHome(
   const guestAccountId = pendingCandidate.authorAccountId !== ownerAccountId ? pendingCandidate.authorAccountId : null;
   // The owner's message or press ends a Stop. A message of a guest, an Embed's visitor or a token with its own models or
   // permission modes doesn't: it stays queued and asks for no start any more.
-  if (!pendingCandidate.startAskedByOwner && (guestAccountId ? resolveGuestSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true,
-      managedWakeAdmitted: finalAuthorization.managedWakeTargetV1 !== undefined }) !== 'eligible'
-    : pendingCandidate.sentWithLimitedAccess && !isSessionFreeOfStop(metadata))) {
-    return await holdWithoutStart();
+  if (!pendingCandidate.startAskedByOwner) {
+    if (guestAccountId) {
+      const admission = resolveGuestSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true,
+        managedWakeAdmitted: finalAuthorization.managedWakeTargetV1 !== undefined });
+      if (admission !== 'eligible') {
+        // Only the private owner metadata proves a manual Stop. Normal messages keep their existing queued hold.
+        if (admission === 'held_by_person'
+          && finalRawSession.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
+          && readSessionStopHoldCauseV1(metadata) === 'held_by_person'
+          && pendingCandidate.content) {
+          const crypto = openedSession?.crypto ?? (finalRawSession.encryptionMode === 'plain' ? { mode: 'plain' as const, ctx: null } : null);
+          if (crypto) {
+            let message: unknown;
+            try {
+              message = openSessionMessageContent({ ...crypto, content: pendingCandidate.content });
+            } catch (error) {
+              if (!(error instanceof SessionMessageContentError)) throw error;
+            }
+            if (isSessionOpenRequestV1(message)) return await holdWithoutStart(admission);
+          }
+        }
+        return await holdWithoutStart();
+      }
+    } else if (pendingCandidate.sentWithLimitedAccess && !isSessionFreeOfStop(metadata)) {
+      return await holdWithoutStart();
+    }
   }
   let admittedPendingSessionAttach: SpawnSessionOptions['admittedPendingSessionAttach'];
   let nativeResume: OwnSessionLocalConversation | undefined;
@@ -524,8 +557,6 @@ export function classifyPendingActivationSpawnResult(result: SpawnSessionResult,
   const credentialCause = result.type === 'error' ? readConnectedServiceUxDiagnosticFromError(result)?.code : undefined;
   // The refusal's own typed cause, whichever detail carries it; the wire's closed list decides what may be told.
   const runtimeReason = [
-    errorDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED
-      ? teamCredentialRefusalCodeV1(errorDetail.reason) : undefined,
     errorDetail?.kind === 'connected_service_resume_unreachable' ? errorDetail.reason : undefined,
     readSpawnSessionRefusalCode(errorDetail ?? undefined),
     credentialCause,

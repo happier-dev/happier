@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TeamIdentityConnectionV1 } from '@happier-dev/protocol/teams';
+import { HOME_BROKER_ENTRIES_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { HomeIdentityConnectionV1Schema, HomeIdentityConnectionListResultV1Schema } from '@happier-dev/protocol/home';
 import { TeamIdentityConnectionListResultV1Schema, TeamGroupsPageV1Schema } from '@happier-dev/protocol/teams';
 import { homeDomainActionTransportV1, homeDomainActionOutputSchemaV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -9,6 +10,7 @@ import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes
 import { findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
+import { managedIdentityProviderFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { teamCapabilitiesFixture, teamSummaryFixture, teamIdentityConnectionFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -131,6 +133,70 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(screen.findByTestId('identity-connection-sign-in')).toBeNull();
     });
 
+    it('keeps edited Team rules on secret prompt cancellation and when the device cannot sign', async () => {
+        const owner = { kind: 'team' as const, teamId: 'team-1' };
+        const fixture = managedIdentityProviderFixture({ owner });
+        if (fixture.kind !== 'oidc') throw new Error('Expected the Team OpenID fixture');
+        const allow = {
+            usersAllowlist: ['member'], emailDomains: ['example.test'], groupsAny: ['platform'], groupsAll: ['employees'],
+        };
+        connection = teamIdentityConnectionFixture({
+            provider: { id: fixture.id, kind: 'oidc', displayName: fixture.displayName },
+            allowedActions: ['teams.identity.connections.settings.update'],
+            settings: { v: 1, kind: 'oidc', allowedUsers: [], allowedEmailDomains: ['legacy.test'], groupsAny: [], groupsAll: [] },
+        });
+        serveConnection();
+        const digest = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+        const provider = {
+            ...fixture, revision: 6, config: { ...fixture.config, allow },
+            brokerCredential: {
+                v: 1 as const, homeId: 'home-id', brokerId: 'private-id', owner, entryDigest: digest,
+                permission: { permissionId: '2ea589ea-5c45-47c7-ab55-22107e42d441', permissionDigest: digest },
+                callbackUrl: 'https://private.example/v1/broker/oauth/callback',
+                returnUrl: 'https://identity-home.example/oauth/' + fixture.id + '/callback',
+            },
+        };
+        answer('identity.providers.list', { items: [provider], unreadableCount: 0 });
+        const providerUpdate = path('identity.providers.update');
+        const secret = 'issuer-fixture-reentered-secret';
+        vi.mocked(Modal.prompt).mockReset().mockResolvedValueOnce(null).mockResolvedValueOnce(secret);
+        try {
+            const screen = await renderDetail();
+            await waitForHomeGovernance(() => expect(screen.findByTestId('identity-settings-allowed-domains')?.props.value).toBe('example.test'));
+            expect(screen.findByTestId('identity-settings-allowed-users')?.props.value).toBe('member');
+            expect(screen.findByTestId('identity-settings-groups-any')?.props.value).toBe('platform');
+            expect(screen.findByTestId('identity-settings-groups-all')?.props.value).toBe('employees');
+            await act(async () => screen.changeTextByTestId('identity-settings-allowed-domains', 'other.test'));
+            await screen.pressByTestIdAsync('identity-settings-save');
+            expect(Modal.prompt).toHaveBeenCalledWith(t('identityAdministration.clientSecret'),
+                expect.stringContaining(provider.config.issuer), expect.objectContaining({ inputType: 'secure-text' }));
+            expect(vi.mocked(Modal.prompt).mock.calls[0]?.[1]).toContain(provider.config.clientId);
+            expect(vi.mocked(Modal.prompt).mock.calls[0]?.[1]).toContain(t('identityAdministration.oidcSecretAgainForRules'));
+            expect(harness.requestsFor(providerUpdate)).toHaveLength(0);
+            expect(harness.requestsFor(HOME_BROKER_ENTRIES_PATH_V1)).toHaveLength(0);
+            expect(screen.findByTestId('identity-settings-allowed-domains')?.props.value).toBe('other.test');
+            expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(false);
+
+            await harness.requireUiApproval(serverId, 'identity.providers.update');
+            vi.mocked(Modal.confirm).mockClear();
+            await screen.pressByTestIdAsync('identity-settings-save');
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('identity-connection-failure')).not.toBeNull();
+                expect(screen.getTextContent()).toContain(t('identityAdministration.errorKeysOtherDevice'));
+            });
+            expect(Modal.confirm).toHaveBeenCalledOnce();
+            expect(harness.artifacts(serverId).list()).toHaveLength(0);
+            expect(screen.findByTestId('identity-provider-withdrawal-warning')).toBeNull();
+            expect(screen.findByTestId('identity-settings-allowed-domains')?.props.value).toBe('other.test');
+            expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(false);
+            expect(harness.requestsFor(updatePath)).toHaveLength(0);
+            expect(harness.requestsFor(providerUpdate)).toHaveLength(0);
+            expect(harness.requestsFor(HOME_BROKER_ENTRIES_PATH_V1)).toHaveLength(0);
+        } finally {
+            vi.mocked(Modal.prompt).mockReset();
+        }
+    });
+
     it('keeps both saved OIDC group lists when editing an allowed user', async () => {
         const action = 'teams.identity.connections.settings.update';
         const groupsAny = ['Platform, Infra, Core', 'Product'];
@@ -180,6 +246,18 @@ describe('IdentityConnectionDetailScreen test return', () => {
         await screen.pressByTestIdAsync('identity-group-native-retry');
         await waitForHomeGovernance(() => expect(screen.findByTestId('identity-group-native-empty')).not.toBeNull());
         expect(harness.requestsFor(groupsPath)).toHaveLength(reads + 1);
+    });
+
+    it('asks for the connection to be enabled before a Group can be mapped', async () => {
+        connection = teamIdentityConnectionFixture({ enabled: false, firstEnabledAt: null, state: 'disabled' });
+        const screen = await renderDetail();
+        expect(screen.findByTestId('identity-group-map-existing')?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain(t('identityAdministration.mapAfterEnable'));
+
+        connection = teamIdentityConnectionFixture({ revision: 2 });
+        await publishConnection();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-group-map-existing')?.props.disabled).toBe(false));
+        expect(screen.getTextContent()).not.toContain(t('identityAdministration.mapAfterEnable'));
     });
 
     it('gives every Team identity restriction field its translated accessible name', async () => {
@@ -647,6 +725,19 @@ describe('IdentityConnectionDetailScreen test return', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('team-identity-provider-edit')).not.toBeNull());
         await screen.pressByTestIdAsync('team-identity-provider-edit');
         expect(routerPushMock).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/authentication/connection-1/edit?providerId=provider-1`);
+    });
+
+    it.each([
+        { enabled: false, state: 'unavailable', says: true },
+        { enabled: true, state: 'unavailable', says: false },
+        { enabled: true, state: 'connected', says: false },
+    ] as const)('says the next steps beside Unavailable only while the Team-owned provider was never validated ($enabled, $state)', async ({ enabled, state, says }) => {
+        const provider = (await import('@/dev/testkit/fixtures/homeGovernanceFixtures')).managedIdentityProviderFixture({ owner: { kind: 'team', teamId: 'team-1' }, id: 'provider-1', enabled });
+        answer('identity.providers.list', { items: [provider], unreadableCount: 0 });
+        connection = teamIdentityConnectionFixture({ state });
+        const screen = await renderDetail();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-identity-provider-edit')).not.toBeNull());
+        expect(screen.getTextContent().includes(t('identityAdministration.oidcValidateNext'))).toBe(says);
     });
 
     it('puts the only setup action on the current WorkOS step and keeps later steps inert', async () => {

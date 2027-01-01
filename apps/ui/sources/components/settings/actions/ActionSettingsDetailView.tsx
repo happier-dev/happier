@@ -10,7 +10,7 @@ import { isSessionAttentionResponseActionId } from '@happier-dev/protocol/action
 import type { ApprovalProfileSessionAttentionBoundsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { FollowNeedsYouTypeV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { PluginActionPlacementV2Schema, type PluginActionPlacementV2 } from '@happier-dev/protocol/plugins/actions/v2';
-import { findActionSpec, getActionSpec, isActionEffectHookableV1, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { findActionSpec, getActionSpec, isActionEffectHookableV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { AutomationTriggerActionIdV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
 import { SubjectTriggersSectionContent } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { useActionAutomationsSection } from '@/components/workflows/triggers/useResourceAutomationsSection';
@@ -98,7 +98,7 @@ function decodeActionIdParam(value: string | string[] | undefined): ActionSettin
     }
 
     const decoded = decodeURIComponent(raw);
-    const spec = listActionSpecs().find((candidate) => candidate.id === decoded);
+    const spec = findActionSpec(decoded);
     if (spec && listActionSettingsTargetDefinitions(spec).length > 0) {
         return spec.id;
     }

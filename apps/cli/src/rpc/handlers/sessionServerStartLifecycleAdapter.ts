@@ -106,10 +106,10 @@ export function createMachineSessionDirectTargetTransport(
 
 /** The admitted receiving Action supplies native placement before predicting its cwd. */
 export function createMachineSessionTargetPreparation(options: Pick<MachineSessionDirectTargetTransportOptions,
-    'requesterContext' | 'readRequesterWorkspaceScope'>): SessionSpawnDirectTargetTransport['prepare'] {
+    'requesterContext' | 'readRequesterWorkspaceScope' | 'readMachineMetadataSnapshot'>): SessionSpawnDirectTargetTransport['prepare'] {
     return async (request, prepareOptions) => {
         let managedWorkspaceRoot: string | undefined;
-        if (request.directory.kind === 'managed' && options.requesterContext) {
+        if (request.directory.kind !== 'path' && options.requesterContext) {
             const scope = await options.readRequesterWorkspaceScope?.(options.requesterContext);
             if (!scope || scope.kind === 'unavailable') {
                 const code = scope?.kind === 'unavailable' ? scope.reason : 'agent_isolation_unavailable';
@@ -120,6 +120,7 @@ export function createMachineSessionTargetPreparation(options: Pick<MachineSessi
         return await prepareSessionCreationTarget({
             request,
             ...(managedWorkspaceRoot ? { managedWorkspaceRoot } : {}),
+            ...(options.readMachineMetadataSnapshot ? { readMachineMetadataSnapshot: options.readMachineMetadataSnapshot } : {}),
             ...(prepareOptions?.signal ? { signal: prepareOptions.signal } : {}),
         });
     };

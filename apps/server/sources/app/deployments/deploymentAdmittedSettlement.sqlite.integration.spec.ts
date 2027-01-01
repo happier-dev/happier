@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -13,7 +15,6 @@ import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, s
 import { DeploymentPlatformContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
@@ -61,13 +62,13 @@ describe('admitted deployment settlement', () => {
             requestKey: crypto.randomUUID(), name: 'Admitted settlement',
             audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }] }));
         if (!source.ok) throw new Error(source.error);
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineId = crypto.randomUUID(), installationId = crypto.randomUUID();
         const machineMetadata = { host: 'Settlement', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/settlement', happyHomeDir: '/home/settlement/.happier' };
         const machineKey = contentKeys && ownMachine ? randomBytes(32) : null;
         await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey), ...(ownMachine ? { pluginMaterializationRevision: 1n } : {}),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), ...(ownMachine ? { pluginMaterializationRevision: 1n } : {}),
             ...(machineKey && contentKeys ? {
                 metadata: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(machineMetadata, machineKey)),
                 dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',

@@ -130,6 +130,9 @@ export function useTeamSignInHome(params: Readonly<{
 const TEAM_SIGN_IN_PAGE_PARAMS = ['serverId', 'right'] as const;
 const TEAM_SIGN_IN_DRAFT_PARAMS = ['draftId', 'draftServerId', 'draftAccountId', 'spawnServerId', 'teamSignInIntentId'] as const;
 const TEAM_SIGN_IN_SHARE_PARAMS = ['serverId', 'shareDirectory'] as const;
+// A Project page names its Source, Environment, receipt and tab in the query.
+const TEAM_SIGN_IN_PROJECT_PARAMS = ['serverId', 'source', 'deploymentEnvironment', 'deployment', 'deploymentTab',
+    'deploymentSection', 'deploymentService'] as const;
 
 export type TeamSignInOriginAddress = Readonly<{ pathname: string; search: string }>;
 
@@ -140,6 +143,7 @@ export function teamSignInOrigin(address: TeamSignInOriginAddress | null): strin
     const kept = new URLSearchParams();
     const names = address.pathname === '/new' ? TEAM_SIGN_IN_DRAFT_PARAMS
         : /^\/session\/[^/]+\/sharing$/.test(address.pathname) ? TEAM_SIGN_IN_SHARE_PARAMS
+        : /^\/(?:deployments|projects)\//.test(address.pathname) ? TEAM_SIGN_IN_PROJECT_PARAMS
         : TEAM_SIGN_IN_PAGE_PARAMS;
     for (const name of names) {
         const value = current.get(name);

@@ -3,7 +3,7 @@ import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sess
 import nacl from 'tweetnacl';
 import { createSessionDataKeyCipher, openGuestFollowFixtureGrant } from '@/app/session/follow/sessionFollowGuestSourceKey.testkit';
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
-import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
@@ -66,7 +66,7 @@ async function createPublishedMachine(accountId: string) {
         }), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
 }
 
-async function buildApp(accountId: string, forwardRpcForUser?: AppFastify['forwardRpcForUser'], custodianAccountId?: string, runtime?: RestrictedMachineSessionPlacement) {
+async function buildApp(accountId: string, forwardRpcForUser?: AppFastify['forwardRpcForUser'], custodianAccountId?: string, runtime?: RestrictedMachineSessionPlacement & Readonly<{ sessionId: string }>) {
     const app = createAuthenticatedTestApp();
     if (forwardRpcForUser) app.decorate('forwardRpcForUser', forwardRpcForUser);
     app.addHook('onRequest', async (request: FastifyRequest) => { request.headers['x-test-user-id'] = accountId;
@@ -212,7 +212,7 @@ describe('Session Follow source routes', () => {
             const route = observed.routes.find(row => row.destinationSessionId === sessionId);
             if (!route) throw new Error('Missing authorized Run route');
             const delivery = SessionFollowInputV1Schema.parse({ v: 1, original: observed.original, event: observed.event,
-                delivery: kind === 'permission' ? 'wake' : 'next_turn' });
+                delivery: 'next_turn' });
             const input = { sessionId, followSourceApp: app,
                 localId: deriveSessionFollowInputLocalIdV1({ destinationSessionId: sessionId, original: delivery.original }),
                 content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Followed Run' } } },
@@ -1314,12 +1314,11 @@ describe('Session Follow source routes', () => {
                 dataEncryptionKey: Uint8Array.from(ownerEnvelope),
             } });
         }
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const recipient = installationRecipientAnswerFixture(keys, machine.installationId);
         await db.machine.update({ where: { id: machine.id }, data: {
-            installationPublicKey: Uint8Array.from(keys.publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey),
             installationXWingPublicKey: decodeBase64(recipient.installationXWingPublicKey, 'base64url'),
-            installationXWingKeySignature: decodeBase64(recipient.installationXWingKeySignature!, 'base64url'),
         } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
             principal: { kind: 'account', accountId: owner.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
@@ -1342,7 +1341,7 @@ describe('Session Follow source routes', () => {
         const stepApp = await buildApp(owner.id, undefined, custodian.id);
         const runtimeApp = await buildApp(owner.id, undefined, custodian.id, {
             accountId: owner.id, homeId, machineId: machine.id, installationId: recipient.installationId,
-            start: { id: destination.id },
+            sessionId: destination.id, start: { id: destination.id },
         });
         const path = `/v2/sessions/${destination.id}/follows/${source.id}/guest-source-key`;
         const url = relation === 'manager' ? `${path}?relation=manager` : path;
@@ -1398,7 +1397,7 @@ describe('Session Follow source routes', () => {
             expect(await openGuestFollowFixtureGrant({
                 grant: guestSourceKey, homeId, accountId: owner.id, machineId: machine.id,
                 installationId: recipient.installationId, sessionId: destination.id,
-                installationPublicKey: keys.publicKey, destinationDataKey,
+                installationMlDsa65PublicKey: keys.publicKey, destinationDataKey,
             })).toEqual(sourceDataKey);
             const forbidden = await custodianApp.inject({ method: 'GET', url });
             expect(forbidden.statusCode, forbidden.body).toBe(403);

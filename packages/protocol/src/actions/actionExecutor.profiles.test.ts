@@ -115,6 +115,14 @@ describe('Profile entity Actions', () => {
     // Leaving the person's choice out would loosen every other start.
     expect(await save(undefined)).toMatchObject({ asked: true });
     expect((await save(own, context)).result).toMatchObject({ ok: true, result: { status: 'updated' } });
+
+    const saveLevel = (approvalInvolvement: 'imp' | 'own', caller: ActionExecutorContext) => asked(executor.execute('launch_profiles.save', {
+      id: 'plain', expectedRevision: store.rows.get('plain')!.revision,
+      profile: { ...authored, id: 'plain', settings: { approvalInvolvement } },
+    }, caller));
+    expect(await saveLevel('imp', context)).toMatchObject({ asked: false, result: { ok: true, result: { status: 'updated' } } });
+    expect(await saveLevel('own', agent)).toMatchObject({ asked: true });
+    expect(await saveLevel('imp', agent)).toMatchObject({ asked: false, result: { ok: true, result: { status: 'updated' } } });
   });
 
   it('creates and reads an inline Profile with its exact brokered Team model source', async () => {

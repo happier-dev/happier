@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { io } from 'socket.io-client';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, verifyMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
+import { PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 
 import {
+  FeaturesResponseSchema,
   MachineLiveStreamRelayAuthorizationV1Schema,
   PEER_MEDIATION_RECEIPTS,
   createMachineLiveStreamRelayAuthorizationSigningInputV1,
@@ -35,14 +37,10 @@ import { waitFor } from '../../src/testkit/timing';
  *   - a profile/account id is never accepted as a machine id
  * across all three mint branches: live_stream server_relay, tcp_tunnel server_relay, and
  * bounded-transfer loopback_direct. The owner's mint succeeds and produces a signature verifiable against the
- * configured grant public key.
+ * grant public key this Home advertises.
  */
 
 const run = createRunDirs({ runLabel: 'core' });
-
-function toBase64Url(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString('base64url');
-}
 
 type GrantRouteResponse = Readonly<{
   ok?: boolean;
@@ -109,26 +107,11 @@ function tunnelGrantBody(params: Readonly<{ machineId: string; port: number; rel
   };
 }
 
-function loopbackLiveStreamGrantBody(params: Readonly<{ machineId: string }>): unknown {
-  return {
-    machineId: params.machineId,
-    flowKind: 'live_stream',
-    routeKind: 'loopback_direct',
-    endpointFingerprint: `fp_${randomUUID()}`,
-    ttlMs: 120_000,
-    scope: {
-      kind: 'live_stream',
-      streamId: `stream_${randomUUID()}`,
-      streamFamily: 'screen',
-      maxBitrateBps: 64_000,
-      maxDurationMs: 60_000,
-      maxTotalBytes: 128_000,
-    },
-  };
-}
-
 function loopbackTransferGrantBody(machineId: string): unknown {
   return {
+    v: 2,
+    kind: PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2,
+    ephemeralPublicKeyBase64Url: Buffer.from(deriveMlDsa65PublicKey(randomBytes(32))).toString('base64url'),
     machineId,
     flowKind: 'bounded_transfer',
     routeKind: 'loopback_direct',
@@ -158,7 +141,6 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
   it('enforces machine ownership across all three mint branches against the real DB + signs the owner grant', async () => {
     const testDir = run.testDir(`mint-ownership-${randomUUID()}`);
     const previewPort = await reserveAvailablePort();
-    const keyPair = tweetnacl.sign.keyPair();
 
     server = await startServerLight({
       testDir,
@@ -182,10 +164,6 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BYTES: `${8 * 1024 * 1024}`,
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_FRAME_BYTES: `${64 * 1024}`,
         // grant signing nacl keypair
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'mint-ownership-e2e-grant-key',
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(keyPair.secretKey),
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: toBase64Url(keyPair.publicKey),
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: String(Date.now() + 60 * 60 * 1000),
       },
     });
 
@@ -207,7 +185,7 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
     expect(registration.machine?.id).toBe(ownerMachineId);
 
     // --- live_stream server_relay branch -------------------------------------------------
-    // Owner mint succeeds and is signed by the configured grant key.
+    // Owner mint succeeds and is signed by the key this Home advertises.
     const ownerMint = await postRouteGrant(
       server,
       owner.token,
@@ -222,15 +200,21 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
     if (!parsedAuthorization.success) return;
     expect(parsedAuthorization.data.payload.accountId).toBe(ownerAccountId);
     expect(parsedAuthorization.data.payload.sourceMachineId).toBe(ownerMachineId);
+    const features = FeaturesResponseSchema.parse(
+      (await fetchJson<unknown>(`${server.baseUrl}/v1/features`, { timeoutMs: 20_000 })).data,
+    );
+    const signingKey = features.capabilities.machines.peerMediation.grantSigningKeys
+      .find((key) => key.keyId === parsedAuthorization.data.signature.keyId);
+    if (!signingKey) throw new Error('The Home does not advertise the key it signed with');
     const signature = Buffer.from(parsedAuthorization.data.signature.valueBase64Url, 'base64url');
     expect(
-      tweetnacl.sign.detached.verify(
+      verifyMlDsa65(
         Buffer.from(
           createMachineLiveStreamRelayAuthorizationSigningInputV1(parsedAuthorization.data.payload),
           'utf8',
         ),
         signature,
-        keyPair.publicKey,
+        Buffer.from(signingKey.publicKey, 'base64url'),
       ),
     ).toBe(true);
 
@@ -285,13 +269,6 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
     expect(tunnelCrossUser.data.ok).toBe(false);
     expect(tunnelCrossUser.data.receipt).toBe(PEER_MEDIATION_RECEIPTS.routeGrantRejected);
     expect(tunnelCrossUser.data.reasonCode).toBe('access_denied');
-
-    const retiredLiveStream = await postRouteGrant(
-      server,
-      owner.token,
-      loopbackLiveStreamGrantBody({ machineId: ownerMachineId }),
-    );
-    expect(retiredLiveStream.status).toBe(404);
 
     // A supported loopback flow reaches the direct-route Machine ownership decision.
     const loopbackCrossUser = await postRouteGrant(

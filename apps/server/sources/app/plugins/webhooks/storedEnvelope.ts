@@ -64,7 +64,7 @@ export function validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1(
     return { ok: true, envelope: parsed.data };
 }
 
-/** Seal one delivery to the recipient the Account's write policy admits (`readAccountSealRecipientInTx`). */
+/** Seal one delivery to the recipient that every computer of the Account can open (`readAccountSealRecipientInTx`, `untilComputersReady`). */
 export async function createPluginWebhookStoredEnvelopeV1(params: Readonly<{
     recipient: AccountSealRecipient;
     content: PluginWebhookDeliveryContentV1 | PluginWebhookBrokerSealedContentV2;

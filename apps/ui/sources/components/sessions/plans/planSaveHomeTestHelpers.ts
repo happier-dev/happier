@@ -1,14 +1,31 @@
-import { TaskPlanBatchRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { TaskAccessGrantSetRequestV1Schema, TaskPlanBatchRequestV1Schema, TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
+import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
+import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
+import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
 import { onTestFinished } from 'vitest';
 
 import { renderHook } from '@/dev/testkit';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installRealActionExecutorModuleLoader, serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import type { KvItem } from '@/sync/api/account/apiKv';
+import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { createPluginReactNativeBundleCache } from '@/components/plugins/reactNative/bundleCache';
+import { getInstalledPluginUiClientExecutableComposition } from '@/components/plugins/reactNative/clientExecutableContributions';
+import { createPluginUiProjectedActionResolver, EMPTY_PLUGIN_UI_PROJECTION, resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { clearPluginAccountAvailabilityProjection, ensureBundledPluginUiDeclarationsLoaded, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { publishActivePluginCollectionChanges } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
 import { planSyncActionsFromChanges } from '@/sync/runtime/orchestration/changesPlanner';
 
+import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '../../../../../../packages/plugins/triage/src/manifest';
 import { usePlanTaskSave } from './usePlanTaskSave';
 
 type Offer = Parameters<typeof usePlanTaskSave>[0];
@@ -21,8 +38,58 @@ function readPlain(row: KvItem): { t: 'plain'; v: Record<string, unknown> } {
     return JSON.parse(Buffer.from(row.value!, 'base64').toString('utf8'));
 }
 
+/**
+ * The App ships Triage and runs its Account Actions itself. As on a chat page, no plugin page is open.
+ * Only the packaged code is replaced: `copyJob` answers the tracker copy.
+ */
+export async function installShippedTriage(copyJob: (input: PluginJsonValueV2, context: PluginAccountActionContext) => Promise<unknown>) {
+    const admitted = ingestPluginManifestV2(TRIAGE_MANIFEST);
+    if (!admitted.ok) throw new Error('Expected the Triage manifest');
+    const { manifest } = admitted;
+    const declared = manifest.contributes.actions.find(({ id }) => id === TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1.localId);
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (declared?.execution.target !== 'account' || !accountLifetime) throw new Error('Expected the tracker copy on this Account');
+    const { account } = declared.execution;
+    const platform = resolvePluginUiClientExecutablePlatform();
+    const bytes = new TextEncoder().encode('// authored fixture');
+    const entry = `react-native/${account.artifactId}/entry.cjs.bundle`;
+    const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: account.artifactId, tier: 'reactNative', entry,
+        digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entry, bytes }]),
+        files: [{ relativePath: entry, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.byteLength }],
+        builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: [account.exportName] }, hostUiApiRange: '^1.0.0' });
+    onTestFinished(installBundledPluginUiDeclarationsForTests([{
+        pluginId: manifest.id, pluginVersion: manifest.version, packageName: '@happier-dev/plugins-triage',
+        displayName: 'Triage', normalizedManifest: manifest, artifactGraphs: [graph], entriesById: {},
+    }]));
+    await ensureBundledPluginUiDeclarationsLoaded();
+    replacePluginAccountAvailabilityProjection({ scope: accountLifetime.scope,
+        snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    const readProjection = () => readPluginAccountAvailability(accountLifetime.scope).readAccountUiProjection() ?? EMPTY_PLUGIN_UI_PROJECTION;
+    const action = createPluginUiProjectedActionResolver(readProjection().actionsById)(TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1);
+    if (!action?.occurrenceId) throw new Error('Expected the App to offer the tracker copy');
+    const composition = getInstalledPluginUiClientExecutableComposition();
+    const identity = { pluginId: manifest.id, contributionId: declared.id, artifactId: account.artifactId, artifactDigest: graph.digest, platform };
+    const cache = createPluginReactNativeBundleCache();
+    cache.putInstalledArtifact({ identity, format: 'plainJs', bytes });
+    const activate = (api: PluginAccountApi) => api.actions.register(declared.id, copyJob as Parameters<PluginAccountApi['actions']['register']>[1]);
+    const [registered] = await composition.reconcile([{
+        pluginId: manifest.id, pluginVersion: manifest.version, contributes: PluginContributesV2Schema.parse({ actions: [declared] }),
+        target: { realm: 'account', ...account, platform }, occurrenceId: action.occurrenceId, executionOrigin: null, hostUiApiRange: '^1.0.0',
+        accountLifetime, cache, identity, moduleReference: { exportName: account.exportName },
+        backend: { backendId: 'commonJs', available: true, loadInstalledBundle: async () => activate },
+        authority: { kind: 'account', ...accountLifetime.scope, custodyId: action.occurrenceId }, isCurrent: accountLifetime.isCurrent,
+    }]);
+    if (!registered?.result.ok) throw new Error(`Expected the tracker copy to register: ${JSON.stringify(registered)}`);
+    onTestFinished(() => composition.unload());
+    onTestFinished(publishCommittedAppShellPluginUiProjection(readProjection));
+}
+
 /** A Home that keeps Tasks as the real one does, with the App's real Task Actions in front of it. */
-export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = false } = {}) {
+export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = false, readSession, readMessages, route }: {
+    route?: (request: ServedHomeRequest) => Promise<Response | undefined>;
+    versioned?: boolean; rejectChatWrite?: boolean; readSession?: () => Promise<Response>; readMessages?: () => Promise<Response>;
+} = {}) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const rows = new Map<string, KvItem>();
     const kv = createAccountKvHttpFixture({ rows });
@@ -35,9 +102,16 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
     let writes = 0;
     let titleReads = 0;
     const batches: ReturnType<typeof TaskPlanBatchRequestV1Schema.parse>[] = [];
+    const grants = new Map<string, Set<string>>();
+    const asks: string[] = [];
+    let refuseGrant = false;
+    let loseAskReply = false;
+    let loseTakeReply = false;
+    let unreadableTakeId: string | undefined;
+    let viewOnly = false;
     let discussionTaskId: string | undefined;
     let unavailableTaskId: string | undefined;
-    const taskResource = (row: KvItem) => ({ ownerAccountId: 'owner', taskId: row.key.slice('todo.'.length), access: 'owner',
+    const taskResource = (row: KvItem) => ({ ownerAccountId: 'owner', taskId: row.key.slice('todo.'.length), access: viewOnly ? 'view' : 'owner',
         encryptionMode: 'plain', encryptedDataKey: null, version: row.version, content: readPlain(row) });
     const routeWrite = async (response: Response | null) => {
         if (!response) throw new Error('KV write fixture did not respond');
@@ -47,11 +121,15 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
         return deliver ? await deliver(response) : response;
     };
     const served = await serveActionHomes({
-        homes: [{ key: 'home', serverUrl: 'https://plan-save.test', accountId: 'owner', currentAccount: true }],
-        async route({ url, method, path, body }) {
+        homes: [{ key: 'home', serverUrl: 'https://plan-save.test', accountId: 'owner', ...(route ? { serverIdentityId: 'srv_plan_save' } : {}), currentAccount: true }],
+        async route(request) {
+            const other = await route?.(request);
+            if (other) return other;
+            const { url, method, path, body } = request;
             if (url.pathname === '/v2/sessions/lead') {
-                return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'lead' })));
+                return readSession ? readSession() : Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'lead' })));
             }
+            if (method === 'GET' && url.pathname === '/v1/sessions/lead/messages' && readMessages) return readMessages();
             const transcriptPath = '/v2/sessions/lead/messages';
             if (method === 'GET' && url.pathname.startsWith(`${transcriptPath}/by-local-id/`)) {
                 const localId = decodeURIComponent(url.pathname.slice(`${transcriptPath}/by-local-id/`.length));
@@ -92,7 +170,46 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
             }
             const exact = versioned && /^\/v1\/tasks\/owner\/([^/]+)$/.exec(path);
             const exactRow = exact && rows.get(`todo.${decodeURIComponent(exact[1]!)}`);
-            if (exactRow) return Response.json(taskResource(exactRow));
+            const grantPath = versioned && /^\/v1\/tasks\/owner\/([^/]+)\/grants$/.exec(path);
+            if (method === 'PUT' && grantPath) {
+                if (viewOnly || refuseGrant) return Response.json({ error: 'task_access_forbidden' }, { status: 403 });
+                const { principal, accessLevel } = TaskAccessGrantSetRequestV1Schema.parse(body);
+                if (principal.kind !== 'account' || accessLevel !== 'edit') throw new Error('Expected a direct edit grant');
+                const taskId = decodeURIComponent(grantPath[1]!);
+                const recipients = grants.get(taskId) ?? new Set<string>();
+                const changed = !recipients.has(principal.accountId);
+                recipients.add(principal.accountId);
+                grants.set(taskId, recipients);
+                return Response.json({ changed });
+            }
+            if (exactRow && method === 'PUT') {
+                const { ask, content, expectedVersion } = TaskResourceMutateRequestV1Schema.parse(body);
+                if (viewOnly) return Response.json({ error: 'task_access_forbidden' }, { status: 403 });
+                if (expectedVersion !== exactRow.version) return Response.json({ error: 'task_version_conflict' }, { status: 409 });
+                const taskId = exactRow.key.slice(5);
+                if (ask?.kind === 'asked' && !grants.get(taskId)?.has(ask.accountId)) {
+                    return Response.json({ error: 'task_share_required' }, { status: 409 });
+                }
+                const row = { ...exactRow, version: exactRow.version + 1, value: encodePlain(content) };
+                rows.set(row.key, row);
+                if (loseTakeReply && content.t === 'plain' && readRecord(content.v).state === 'started') {
+                    loseTakeReply = false;
+                    unreadableTakeId = taskId;
+                    throw new TypeError('Connection lost after the take committed');
+                }
+                if (ask?.kind === 'asked') {
+                    asks.push(taskId);
+                    if (loseAskReply) {
+                        loseAskReply = false;
+                        throw new TypeError('Connection lost after the Ask committed');
+                    }
+                }
+                return Response.json(taskResource(row));
+            }
+            if (exactRow) {
+                if (exactRow.key === `todo.${unreadableTakeId}`) throw new TypeError('Connection still unavailable for this Task');
+                return Response.json(taskResource(exactRow));
+            }
             if (path === '/v1/tasks') {
                 if (versioned) {
                     const selection = url.searchParams.get('selection');
@@ -125,7 +242,8 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
             if (response && method === 'POST' && path === '/v1/kv') {
                 return routeWrite(response);
             }
-            return response ?? undefined;
+            return response ?? (route ? createEmptyAccountBootstrapHttpResponse(url.pathname + url.search,
+                { method, body: body === undefined ? undefined : JSON.stringify(body) }) : undefined) ?? undefined;
         },
     });
     onTestFinished(served.dispose);
@@ -136,17 +254,54 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
     };
     return {
         offer,
+        taskStore: {
+            read: async (key: string) => {
+                const row = rows.get(key);
+                return row ? { key, version: row.version, value: readPlain(row).v } : { key, value: null, version: -1 };
+            },
+            list: async () => [...rows.values()].map(row => ({ key: row.key, version: row.version, value: readPlain(row).v })),
+            mutate: async (mutations: readonly { key: string; version: number; value: unknown }[]) => {
+                const response = await served.fetch(new URL('/v1/kv', 'https://plan-save.test'), {
+                    method: 'POST', body: JSON.stringify({ mutations: mutations.map(({ key, version, value }) =>
+                        ({ key, version, value: value === null ? null : encodePlain({ t: 'plain', v: value }) })) }),
+                });
+                return response.json();
+            },
+        },
         mount: (initialProps = offer) => renderHook(usePlanTaskSave, { initialProps }),
         get lookups() { return lookups; },
         get writes() { return writes; },
         get titleReads() { return titleReads; },
-        batches, chatWrites, chatRows, chatLookups,
+        batches, chatWrites, chatRows, chatLookups, asks, grants,
+        refuseGrant: (value: boolean) => { refuseGrant = value; },
+        loseNextAskReply: () => { loseAskReply = true; },
+        loseNextTakeReply: () => { loseTakeReply = true; },
+        restoreTakeRead: () => { unreadableTakeId = undefined; },
+        reclaim: (taskId: string) => {
+            const row = rows.get(`todo.${taskId}`)!;
+            const envelope = readPlain(row);
+            delete envelope.v.ask;
+            delete envelope.v.owner;
+            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain(envelope) });
+        },
+        setViewOnly: () => { viewOnly = true; },
+        task: (taskId: string) => readPlain(rows.get(`todo.${taskId}`)!).v,
         discuss: (id: string) => { discussionTaskId = id; },
         /** Somebody starts it somewhere else. */
-        begin: (id: string) => {
+        begin: (id: string, sessionId?: string) => {
             const row = rows.get(`todo.${id}`)!;
             const envelope = readPlain(row);
-            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain({ ...envelope, v: { ...envelope.v, state: 'started' } }) });
+            const claim = sessionId === undefined ? {} : { claimedAt: 2, attemptBinding: { sessionId } };
+            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain({ ...envelope,
+                v: { ...envelope.v, state: 'started', ...claim },
+            }) });
+        },
+        finish: (id: string) => {
+            const row = rows.get(`todo.${id}`)!;
+            const envelope = readPlain(row);
+            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain({ ...envelope,
+                v: { ...envelope.v, state: 'completed', done: true },
+            }) });
         },
         editTitle: (id: string, title: string) => {
             const row = rows.get(`todo.${id}`)!;

@@ -1,6 +1,9 @@
+import { APPROVAL_INVOLVEMENT_SETTING_ID } from '../approvalProfileIdV1.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue, StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import type { ActionInputFieldHint } from '../actionInputHints.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { ProjectSessionDefaultsV1Schema } from '../../projects/projectSessionDefaultsV1.js';
+import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '../../projects/projectSessionDefaultsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { ApprovalActionReference, ApprovalProfileUnsetReading } from '../actionApprovalPresentation.js';
 
@@ -13,14 +16,50 @@ export function readDefaultsProfileApprovalReference(value: unknown, leftOut: Ap
   return value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'eachAccountSettings' } : undefined;
 }
 
+const ProjectDefaultsPermissionChoicesSchema = lazyZodSchema(() => {
+  const shape = ProjectSessionDefaultsV1Schema.shape;
+  return z.object({
+    permissionModeByAgentTargetKey: shape.permissionModeByAgentTargetKey,
+    startAsPresetId: shape.startAsPresetId,
+    settings: z.optional(z.object({ [APPROVAL_INVOLVEMENT_SETTING_ID]: z.optional(StrictJsonValueSchema) })),
+  });
+});
+
+export function sameProjectDefaultsPermissionChoices(
+  next: ProjectSessionDefaultsV1 | null | undefined, previous: ProjectSessionDefaultsV1 | null | undefined,
+): boolean {
+  const choices = (defaults: ProjectSessionDefaultsV1 | null | undefined) => projectNativeJsonValueForTransport(
+    ProjectDefaultsPermissionChoicesSchema.parse({
+      ...defaults, permissionModeByAgentTargetKey: defaults?.permissionModeByAgentTargetKey ?? {}, settings: defaults?.settings ?? {},
+    }));
+  return sameStrictJsonValue(choices(next), choices(previous));
+}
+
+export function projectDefaultsReviewFields(path: string): ActionInputFieldHint[] {
+  return [
+    { path: `${path}.startAsPresetId`, title: 'newSession.wizardSection.startAs', widget: 'text' },
+    { path: `${path}.preferredLocalCheckout`, title: 'approvals.projectFields.checkout', widget: 'text' },
+    { path: `${path}.settings.${APPROVAL_INVOLVEMENT_SETTING_ID}`, title: 'Approval involvement', widget: 'text' },
+  ];
+}
+
+export function readProjectDefaultsApprovalReference(
+  path: string, value: unknown, defaultsPath: string, nullProfile: ApprovalProfileUnsetReading,
+): ApprovalActionReference | undefined {
+  if (path === `${defaultsPath}.startAsPresetId` && typeof value === 'string') return { kind: 'launchProfile', id: value };
+  if (path !== `${defaultsPath}.approvalProfileId`) return undefined;
+  if (value === undefined) return { kind: 'approvalProfile', id: null, unset: 'notSet' };
+  return value === null || typeof value === 'string' && value.trim()
+    ? { kind: 'approvalProfile', id: value, unset: nullProfile } : undefined;
+}
+
 /** The private history keeps reviewed references and typed choices from either kind of Project defaults. */
 export const ProjectDefaultsApprovalHistorySchema = lazyZodSchema(() => {
   const shape = ProjectSessionDefaultsV1Schema.shape;
   return z.object({
     defaults: z.nullable(z.object({
       defaultAgentTarget: shape.defaultAgentTarget,
-      permissionModeByAgentTargetKey: shape.permissionModeByAgentTargetKey,
-      startAsPresetId: shape.startAsPresetId,
+      ...ProjectDefaultsPermissionChoicesSchema.shape,
       preferredLocalCheckout: shape.preferredLocalCheckout,
       approvalProfileId: shape.approvalProfileId,
     })),

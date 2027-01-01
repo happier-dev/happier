@@ -3,7 +3,7 @@ import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protoc
 import axios from 'axios';
 import { logger } from '@/ui/logger';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/codebuddy/src/agent/providerBinding/adapter';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
@@ -487,7 +487,7 @@ describe('provider spawn authorization lifecycle', () => {
     });
     const snapshot: ActiveAccountSettingsSnapshot = {
       source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken('spawn-count-token'),
+      scopeKey: resolveAccountSettingsScopeKey({ token: 'spawn-count-token' }),
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(granted).catalog },
     };
     // Home answers the key's row: Fetch reads the features, Axios the row.

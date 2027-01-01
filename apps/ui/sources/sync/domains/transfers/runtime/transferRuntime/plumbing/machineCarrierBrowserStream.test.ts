@@ -61,14 +61,14 @@ function grantedResponse(request: ReturnType<typeof DirectRouteGrantRequestV2Sch
                 exp: 301_000,
                 aud: 'happier-daemon-route-grant',
                 endpointFingerprint: request.endpointFingerprint,
-                proofKind: 'ephemeral_ed25519',
+                proofKind: 'ephemeral_ml_dsa_65',
                 ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url,
                 iroh: request.iroh,
             },
             signature: {
                 keyId: 'key-1',
-                alg: 'Ed25519',
-                valueBase64Url: Buffer.from(new Uint8Array(64).fill(4)).toString('base64url'),
+                alg: 'ml-dsa-65',
+                valueBase64Url: Buffer.from(new Uint8Array(3309).fill(4)).toString('base64url'),
             },
         }),
     };

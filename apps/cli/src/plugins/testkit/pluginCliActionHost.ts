@@ -1,9 +1,8 @@
 import fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
 import type { ActionExecutorContext, PluginDevLoopActionIdV1 } from '@happier-dev/protocol';
 import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -80,7 +79,7 @@ export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir
   app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: rawSettings } }));
   const machines = new Map(['machine-1', 'machine-2'].map(id => {
     const installationId = `${id}-installation`;
-    const installationRecipient = installationRecipientAnswerFixture(tweetnacl.sign.keyPair(), installationId);
+    const installationRecipient = installationRecipientAnswerFixture(installationKeyPairFixture(), installationId);
     const bootstrap = ExternalActionMachineBootstrapV1Schema.parse({
       id, installationId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
       dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
@@ -93,8 +92,7 @@ export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir
   app.get<{ Params: { id: string } }>('/v1/machines/:id', async ({ params }, reply) => {
     const machine = machines.get(params.id);
     if (!machine) return reply.code(404).send({ error: 'not_found' });
-    return { machine: { ...machine.bootstrap, ...machine.installationRecipient,
-      installationPublicKey: Buffer.from(machine.installationRecipient.installationPublicKey, 'base64url').toString('base64') } };
+    return { machine: { ...machine.bootstrap, ...machine.installationRecipient } };
   });
   app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
     rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,

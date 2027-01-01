@@ -4,6 +4,11 @@ import { getActionSpec } from '../actions/actionSpecs.js';
 import { buildAppendSystemPromptBaseV1 } from './buildAppendSystemPromptBaseV1.js';
 
 describe('buildAppendSystemPromptBaseV1', () => {
+  it('uses the tested Plan-first guidance in the shared helper block', () => {
+    expect(buildAppendSystemPromptBaseV1({ settings: {} })).toContain(
+      'If the user wants to see the plan first, switch this Session to Plan with session.mode.set before you start anything. Then show the plan and wait until they start it.',
+    );
+  });
   it('places fresh-Bot first-message guidance in the canonical coding base', () => {
     const text = buildAppendSystemPromptBaseV1({ settings: {}, createdAsBot: true });
     expect(text).toMatch(/task or remit[\s\S]*proceed[\s\S]*without asking/i);

@@ -10,7 +10,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-  directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch,
+  directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceDaemonLaunch, prepareDirectSourceServerDatabase,
+  resolveDirectSourceRuntimeLaunch,
 } from './directSourceRuntime.mjs';
 import { resolveCliRuntimeLaunchSpec } from './resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
@@ -139,6 +140,8 @@ test('a direct daemon gets plugin manifests of its own while the stored ones do 
     writeFileSync(root + '/findings', '[]');
     ${after}`);
   await generator('');
+  await mkdir(fixture.path('apps/cli/assets/bundled-plugin-manifests'), { recursive: true });
+  await write('apps/cli/assets/bundled-plugin-manifests/design.json', '{}');
   const env = { HAPPIER_STACK_RUNTIME_MODE: 'direct', HAPPIER_DB_PROVIDER: 'sqlite', RUN_MIGRATIONS: '0' };
   const said = [];
   const logger = { log: line => said.push(line), warn: line => said.push(line) };
@@ -162,6 +165,12 @@ test('a direct daemon gets plugin manifests of its own while the stored ones do 
   await writeFile(join(own, 'findings'), '["another field"]');
   assert.equal(await root(), own);
   assert.equal(await made(), 'xx');
+
+  await write('apps/cli/assets/bundled-plugin-manifests/design.json', '{"one":"more Action"}');
+  assert.equal(await root(), own);
+  assert.equal(await made(), 'xxx', 'an older copy that loads lacks what the checkout got since');
+  assert.equal(await root(), own);
+  assert.equal(await made(), 'xxx');
 
   await writeFile(join(own, 'findings'), '["another field"]');
   await generator("throw new Error('cannot generate');");
@@ -214,14 +223,13 @@ test('stack daemon start in direct mode launches the checkout CLI instead of a s
   assert.equal(context.cliLaunchSpec.entrypoint, join(fixture.root, 'apps/cli/src/index.ts'));
   assert.equal(context.sourceRuntimeLaunchUpdate.launch.entrypoint, join(fixture.root, 'apps/cli/src/index.ts'));
   const loadedFiles = context.cliLaunchSpec.env.HAPPIER_SOURCE_RUNTIME_LOADED_FILES;
-  assert.ok(loadedFiles, 'a direct Stack computer must record the files it loads for seat refresh');
+  assert.ok(loadedFiles, 'a direct Stack computer must record the files it loads');
   assert.equal(loadedFiles, context.sourceRuntimeLaunchUpdate.launch.loadedSource.path);
 });
 
 test('direct daemon launch publishes screens, admits screen-only refreshes and survives a broken screen', async t => {
   const { renderIndexedBundledDeclaration } = await import(
     '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
-  const { computerReloadFilter } = await import('../../qa/app-seat-computers.mjs');
   const fixture = await createCheckout(t, 'hstack-direct-daemon-screens-');
   const write = async (path, content) => {
     await mkdir(fixture.path(path, '..'), { recursive: true });
@@ -265,13 +273,16 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
   const start = () => resolveStackRuntimeLaunchContext({ env, purpose: 'daemon-start' });
   const first = await start();
   assert.match(await readFile(fixture.path(output), 'utf8'), /screen-first/);
-  const loaded = first.sourceRuntimeLaunchUpdate.launch.loadedSource.path;
+  const { launch } = first.sourceRuntimeLaunchUpdate;
+  const loaded = launch.loadedSource.path;
   await writeFile(loaded, fixture.path('apps/cli/src/index.ts') + '\n');
   const stackBaseDir = fixture.path('stacks', 'direct-screens');
-  for (const changed of [current, neighbor]) {
-    assert.equal((await computerReloadFilter({ repoDir: fixture.root, stackBaseDir, changed: [changed] }))?.(), true, changed);
+  const reaches = changed => directSourceEditsReach(launch, async () => [fixture.path(changed)], fixture.root);
+  for (const changed of [current, neighbor, 'apps/cli/native/processcustody/main.go',
+    'packages/iroh-native/rust/happier-session-holder/src/main.rs']) {
+    assert.equal(await reaches(changed), true, changed);
   }
-  assert.equal(await computerReloadFilter({ repoDir: fixture.root, stackBaseDir, changed: ['docs/testing.md'] }), null);
+  assert.equal(await reaches('apps/server/sources/main.light.ts'), false);
 
   const inventory = fixture.path('.project/tmp/source-cli-plugin-ui/inventory.js');
   const firstInode = (await stat(fixture.path(output))).ino;
@@ -419,18 +430,23 @@ else fs.copyFileSync('main.go', args[args.indexOf('-o') + 1]);
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
+const target = args[args.indexOf('--target') + 1];
+if (target.endsWith('-linux-musl') && process.env.FAKE_MUSL_UNAVAILABLE) {
+  console.error('fixture musl toolchain unavailable');
+  process.exit(1);
+}
 if (process.env.FAKE_CARGO_FAIL) {
   console.error('fixture compiler refused source');
   process.exit(1);
 }
-const output = path.join(process.env.CARGO_TARGET_DIR, args[args.indexOf('--target') + 1], 'release');
+const output = path.join(process.env.CARGO_TARGET_DIR, target, 'release');
 fs.mkdirSync(output, { recursive: true });
 if (args.some(arg => arg.includes('happier-iroh-node'))) fs.copyFileSync('rust/happier-iroh-node/src/lib.rs', path.join(output, 'libhappier_iroh_node.so'));
 else fs.copyFileSync('rust/happier-session-holder/src/main.rs', path.join(output, 'happier-session-holder'));
 `, { mode: 0o755 });
   const env = { ...process.env, PATH: [fixture.path('bin'), process.env.PATH].join(delimiter),
     HAPPIER_STACK_STACK: 'direct-native', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
-    HAPPIER_STACK_REPO_DIR: fixture.root, HAPPIER_STACK_RUNTIME_MODE: 'direct' };
+    HAPPIER_STACK_REPO_DIR: fixture.root, HAPPIER_STACK_RUNTIME_MODE: 'direct', HAPPIER_DEV_GUEST_CLI_EXPORT: undefined };
   const prepare = overrides => resolveStackRuntimeLaunchContext({ env: { ...env, ...overrides }, purpose: 'daemon-start' });
   const custody = fixture.path('apps/cli/tools/unpacked/happier-process-custody');
   const holder = fixture.path(`packages/iroh-native/native/happier-session-holder.linux-${process.arch}`);
@@ -460,6 +476,42 @@ else fs.copyFileSync('rust/happier-session-holder/src/main.rs', path.join(output
   assert.ok(diagnostics.mock.calls.some(call => /iroh-node-addon.*fixture compiler refused source/i.test(call.arguments.join(' '))));
   await prepare();
   assert.equal(await readFile(addon, 'utf8'), 'addon-v2');
+
+  const arches = ['x64', 'arm64'];
+  const targets = arches.map(arch =>
+    fixture.path(`packages/iroh-native/native/targets/happier-session-holder.linux-${arch}-musl`));
+  const targetHelpers = arches.map(arch =>
+    fixture.path(`apps/cli/tools/unpacked/targets/happier-process-custody.linux-${arch}`));
+  await prepare({ HAPPIER_DEV_GUEST_CLI_EXPORT: 'true' });
+  for (const target of [...targets, ...targetHelpers]) await assert.rejects(stat(target), { code: 'ENOENT' });
+
+  const withGuestExport = { HAPPIER_DEV_GUEST_CLI_EXPORT: '1' };
+  await t.test('missing musl tools are logged without refusing the daemon start', async () => {
+    diagnostics.mock.resetCalls();
+    const context = await prepare({ ...withGuestExport, FAKE_MUSL_UNAVAILABLE: '1' });
+    assert.equal(context.cliLaunchSpec.entrypoint, fixture.path('apps/cli/src/index.ts'));
+    assert.ok(diagnostics.mock.calls.some(call =>
+      /session-holder target linux-.*-musl.*fixture musl toolchain unavailable/i.test(call.arguments.join(' '))),
+    'the optional target failure is logged with the compiler diagnostic');
+  });
+
+  await t.test('guest export prepares both Session target holders', async () => {
+    await prepare(withGuestExport);
+    for (const target of targets) assert.equal(await readFile(target, 'utf8'), 'rust-v2');
+  });
+
+  await t.test('guest export prepares both Session target custody helpers', async () => {
+    await prepare(withGuestExport);
+    for (const helper of targetHelpers) assert.equal(await readFile(helper, 'utf8'), 'go-v2');
+  });
+
+  await t.test('an aborted start still refuses launch with current native artifacts', async () => {
+    const reason = new Error('test daemon start aborted');
+    await assert.rejects(prepareDirectSourceDaemonLaunch({
+      repoDir: fixture.root, stackBaseDir: fixture.path('stacks/direct-native'),
+      env: { ...env, ...withGuestExport }, signal: AbortSignal.abort(reason),
+    }), error => error === reason);
+  });
 });
 
 test('direct commands select the checkout even when the previous daemon came from a retained selection', async t => {
@@ -522,6 +574,15 @@ test('a direct Home start deploys committed SQLite migrations and refreshes the 
   assert.equal(deployed.length, 1, 'an unchanged migration set and schema need no deploy on restart');
   assert.equal(generated.length, 1);
 
+  // Observed 2026-12-31 on main-live: the client of an open schema edit asked for a column the database lacked.
+  await writeFile(fixture.path('apps/server/prisma/schema.prisma'), 'model A { id String @id }\nmodel Open { id String @id }\n');
+  await assert.rejects(prepare(), error => error.code === 'direct_source_schema_uncommitted'
+    && error.message.includes('apps/server/prisma/schema.prisma') && error.message.includes('+model Open { id String @id }'));
+  assert.deepEqual([deployed.length, generated.length], [1, 1], 'nothing is made from the open schema');
+  await writeFile(fixture.path('apps/server/prisma/schema.prisma'), 'model A { id String @id }\n');
+  await prepare();
+  assert.equal(generated.length, 2, 'the client is refreshed once the edit is gone');
+
   await mkdir(fixture.path(`${catalog}/20260103000000_pools`), { recursive: true });
   await writeFile(fixture.path(`${catalog}/20260103000000_pools/migration.sql`), 'CREATE TABLE "C" ("id" TEXT);\n');
   await writeFile(fixture.path('apps/server/prisma/schema.prisma'), 'model A { id String @id }\nmodel C { id String @id }\n');
@@ -529,7 +590,7 @@ test('a direct Home start deploys committed SQLite migrations and refreshes the 
   git('commit', '-qm', 'pools');
   await prepare();
   assert.deepEqual(deployed.at(-1), ['20260101000000_base', '20260103000000_pools', 'migration_lock.toml']);
-  assert.equal(generated.length, 2);
+  assert.equal(generated.length, 3);
 });
 
 test('only an edit to a file the running process loaded, or to a file no loader names, reaches it', async t => {
@@ -548,6 +609,43 @@ test('only an edit to a file the running process loaded, or to a file no loader 
   assert.equal(await reaches(other, loaded), true);
   assert.equal(await reaches(fixture.path('packages/shared/manifest.json')), true, 'read through the file system, so not in the list');
   assert.equal(await directSourceEditsReach(launch, async () => null), true, 'unknown changes restart');
+});
+
+// Observed three times on 2026-12-31 on main-live: an open edit lost an import, and saving failed for everybody.
+test('a serving direct Home is not replaced by source that uses a name nobody defines', async t => {
+  const fixture = await createCheckout(t, 'hstack-direct-undefined-');
+  const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
+  await fs.symlink(join(checkout, 'node_modules'), fixture.path('node_modules'));
+  await fs.copyFile(join(checkout, 'apps/server/undefinedNames.oxlintrc.json'), fixture.path('apps/server/undefinedNames.oxlintrc.json'));
+  await mkdir(fixture.path('apps/server/sources/app/api/routes/share'), { recursive: true });
+  await writeFile(fixture.path('apps/server/sources/app/api/routes/share/publicShareViewer.ts'), 'export const here = () => location.href;\n');
+  await writeFile(fixture.path('apps/server/sources/app/page.test.ts'), 'document.title;\n');
+  const edited = fixture.path('apps/server/sources/app/save.ts');
+  const note = fixture.path('NOTE.md');
+  await writeFile(note, '# Note\n- a line of somebody else\n');
+  const serverProcRef = { current: { pid: process.pid, exitCode: null } };
+  let preflights = 0;
+  const home = createDevServerReloadExecutor({ enabled: true, stackMode: true, serverComponentName: 'happier-server-light',
+    serverDir: fixture.path('apps/server'), serverPort: 4101, stackName: 'shared', children: [], serverProcRef,
+    serverEnv: { HAPPIER_STACK_RUNTIME_MODE: 'direct', HAPPIER_STACK_NOTE: 'NOTE.md' }, isShuttingDown: () => false,
+    sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir: fixture.path('stack') } }, {
+    preflightDevServerRestartImpl: async () => { preflights += 1; return {}; }, logger: { log() {}, warn() {}, error() {} } });
+  const build = () => home.build({ generation: 1, forced: true, changedDescriptors: [] });
+
+  await writeFile(edited, 'export const save = () => encodeRow(1);\n');
+  await assert.rejects(build(), error => error.code === 'direct_source_undefined_names'
+    && /apps\/server\/sources\/app\/save\.ts:1:\d+: 'encodeRow' is not defined/u.test(error.message));
+  assert.equal(preflights, 0, 'the running Home stays');
+  assert.match(await readFile(note, 'utf8'), /shared \(writes this line itself\):.*save\.ts:1:\d+: 'encodeRow' is not defined/u);
+
+  serverProcRef.current = { pid: process.pid, exitCode: 1 };
+  assert.equal((await build()).ok, true, 'a stopped Home starts all the same');
+  serverProcRef.current = { pid: process.pid, exitCode: null };
+
+  await writeFile(edited, "import { encodeRow } from './rows';\nexport const save = () => encodeRow(1);\n");
+  assert.equal((await build()).ok, true);
+  assert.equal(preflights, 2);
+  assert.equal(await readFile(note, 'utf8'), '# Note\n- a line of somebody else\n');
 });
 
 test('a direct reload leaves the Home and the daemon alone when neither runs the edited file', async t => {

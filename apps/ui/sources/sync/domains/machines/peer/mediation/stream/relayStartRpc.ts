@@ -12,7 +12,7 @@ export type MachineLiveStreamRelayStartRpcResult = DaemonMachineLiveStreamRelayS
 /**
  * Deliver the server-minted, signed live-stream startRequest to the capture daemon over the
  * canonical machine-RPC channel (SIM-P0-1). The daemon's relay terminator starts capture and
- * echoes the start on its own machine-scoped socket, where the server verifies the Ed25519
+ * echoes the start on its own machine-scoped socket, where the server verifies the
  * relay authorization and creates the per-viewer relay state.
  */
 export async function startMachineLiveStreamRelayViaMachineRpc(input: Readonly<{

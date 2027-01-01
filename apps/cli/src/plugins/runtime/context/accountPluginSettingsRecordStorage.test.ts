@@ -11,7 +11,17 @@ import {
     type AccountScopedCryptoMaterial,
 } from '@happier-dev/protocol';
 
-import type { StoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
+import axios from '@/api/client/credentialAxios';
+import { resolveActiveHomeHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
+import {
+    notePluginAccountSettingsChangeFeedRunning,
+    publishPluginAccountSettingsWatchInvalidation,
+} from './pluginAccountSettingsChangeBroker';
+import { projectRunnerDaemonPluginServiceOperationFailure } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { projectExecutionRunError, sanitizeExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import {
     clearActiveAccountSettingsSnapshot,
@@ -31,6 +41,11 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountXWingSeedV1, deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+
+vi.mock('@/persistence', async original => ({
+    ...await original<typeof import('@/persistence')>(),
+    readStoredCredentials: vi.fn(),
+}));
 
 const model = {
     identity: { pluginId: 'example.tasks', qualifiedId: 'example.tasks/settings/account' },
@@ -67,6 +82,58 @@ const settingsModel = createStablePluginSettingsModel({ pluginId: 'example.tasks
 
 describe('Account plugin Settings record storage', () => {
     afterEach(() => clearActiveAccountSettingsSnapshot());
+
+    it('names the unread Account settings when the Session process cannot connect to its Home', async () => {
+        const store = createAccountSettingsBackedSettingsRecordStore(createAccountPluginSettingsRecordStorage({
+            readCredentials: async () => plainCredentials,
+            isCurrentAccount: () => true,
+            resolveBaseUrl: () => 'https://server.example',
+            http: {
+                get: async () => {
+                    throw Object.assign(new Error('PRIVATE_REQUEST_CONTENT'), { code: 'ECONNREFUSED' });
+                },
+                post: vi.fn(),
+            },
+        }));
+        const error: unknown = await store.read(settingsModel).catch((failure: unknown) => failure);
+        const failure = projectRunnerDaemonPluginServiceOperationFailure(error, {
+            requestId: 'snapshot-request', invocationId: 'session-invocation',
+            kind: 'plugin_settings.snapshot_v1', scope: 'account',
+        }, settingsModel.identity.pluginId);
+        expect(failure.cause).toMatchObject({ stage: 'dispatch', code: 'ECONNREFUSED' });
+        expect(failure.message).toMatch(/Account settings.*example\.tasks.*Home/i);
+        expect(JSON.stringify(failure)).not.toContain('PRIVATE_REQUEST_CONTENT');
+    });
+
+    it('uses the installed Account record observed before the daemon change feed starts', async () => {
+        vi.mocked(readStoredCredentials).mockResolvedValue(plainCredentials);
+        setActiveAccountSettingsSnapshot({
+            source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
+            settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(plainCredentials),
+        });
+        let online = true;
+        const get = vi.fn(async (url: string) => {
+            if (!online) throw Object.assign(new Error('Home unreachable'), { code: 'ECONNREFUSED' });
+            return url.endsWith('/encryption')
+                ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
+                : { status: 200, data: { status: 'present', revision: 4,
+                    content: { t: 'plain', v: { v: 1, values: { theme: 'dark' } } } } };
+        });
+        const store = createAccountSettingsBackedSettingsRecordStore(createAccountPluginSettingsRecordStorage({
+            resolveBaseUrl: () => 'https://server.example', http: { get, post: vi.fn() },
+        }));
+        try {
+            await expect(store.read(settingsModel)).resolves.toMatchObject({ values: { theme: 'dark' } });
+            notePluginAccountSettingsChangeFeedRunning();
+            online = false;
+            await expect(store.read(settingsModel)).resolves.toMatchObject({ values: { theme: 'dark' } });
+            publishPluginAccountSettingsWatchInvalidation({ kind: 'record', pluginId: settingsModel.identity.pluginId, revision: 5 });
+            await expect(store.read(settingsModel)).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+        } finally {
+            publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
+            vi.mocked(readStoredCredentials).mockReset();
+        }
+    });
 
     it('updates and reads back the reserved record after rotating a recovery key', async () => {
         const secret = new Uint8Array(32).fill(28);

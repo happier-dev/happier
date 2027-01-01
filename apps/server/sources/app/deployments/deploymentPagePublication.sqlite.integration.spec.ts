@@ -18,6 +18,7 @@ import {
     ArtifactHttpReadV1Schema,
     openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME } from '@happier-dev/protocol/browser/automation/locators';
@@ -26,7 +27,7 @@ import { sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0 } from '@happier
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deploymentPageFileAddress, prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import { readDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { type DeploymentVersionDraftV1, DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, DeploymentVersionOnlyUsOpenResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { type DeploymentVersionDraftV1, DeploymentVersionDraftV1Schema, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionStartResultV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, DeploymentVersionOnlyUsOpenResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { enablePublicFiles } from '@/app/api/utils/enablePublicFiles';
 import { redactHttpRequestUrlForLog } from '@/utils/logging/redactHttpRequestUrlForLog';
 import { redactSentryEvent } from '@/app/monitoring/sentryLogRedaction';
@@ -70,7 +71,12 @@ describe('Deployment page publication', () => {
     let database: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
         database = await createDatabaseIntegrationHarness({ tempDirPrefix: 'deployment-page-', initEncrypt: true, initAuth: true,
-            env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
+            env: {
+                HAPPIER_SERVER_IDENTITY_ID: serverId,
+                AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+                HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CATALOG_V1.config),
+                HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: 'http://clickhouse.test:8123',
+            } });
     }, 180_000);
     afterAll(async () => { if (database) await database.close(); });
 
@@ -255,6 +261,15 @@ describe('Deployment page publication', () => {
             const forbidden = await publish(draft, 1, outsiderToken);
             expect(forbidden.statusCode).toBe(403);
             expect(forbidden.body).not.toContain(preview.address);
+            delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+            try {
+                const withoutPublicAddress = await publish(draft, 1);
+                expect.soft(withoutPublicAddress.statusCode).toBe(400);
+                expect.soft(withoutPublicAddress.json()).toMatchObject({ error: 'public_origin_unavailable' });
+                expect.soft((await answer(false)).json()).toEqual({ versions: [] });
+            } finally {
+                process.env.HAPPIER_PUBLIC_SERVER_URL = homeUrl;
+            }
             const withoutStorage = await publish(draft, 1);
             expect.soft(withoutStorage.statusCode, withoutStorage.body).toBe(503);
             expect.soft(withoutStorage.json()).toEqual({ error: 'private_storage_unavailable', reason: 'backend_unavailable' });
@@ -611,21 +626,31 @@ describe('Deployment page publication', () => {
             const replay = await copy(fallbackInput);
             expect.soft(replay.json()).toMatchObject({ environmentId: fallbackId, replayed: true, pageFilesKeptFromSource: true });
 
+            await db.account.update({ where: { id: owner.id }, data: { plan: HAPPIER_CLOUD_PLANS_CATALOG_V1.alwaysOnPlanId } });
+            await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { telemetryEventsEnabled: true } });
             const comparisonKey = 'page-editor-comparison';
-            const comparisonDraft = preparePageEditorPage({ ...scope, versionId: 'a',
-                draft: { name: null, pageAddress: visitOrigin + '/', where: 'thisPage', versions: [{ id: 'a', entries: [] }] },
+            const comparisonPage = (text: string) => {
+                const page = preparePageEditorPage({ ...scope, versionId: 'b',
+                    draft: { name: null, pageAddress: visitOrigin + '/', where: 'thisPage', versions: [{ id: 'b', entries: [{
+                        id: 'heading', by: { kind: 'person' }, device: 'both', hidden: false, partKind: 'heading', partName: null,
+                        payload: { kind: 'text', target: { kind: 'id', id: 'heading', matchCount: 1 }, text },
+                    }] }] },
+                });
+                if (!page) throw new Error('Expected the comparison page');
+                return page;
+            };
+            const oldPage = comparisonPage('Live B');
+            const edited = comparisonPage('Edited B');
+            const beforeServing = preparePageEditorServing({
+                pages: [oldPage], versionId: 'b', domainId, current: null,
+                audience: 'everybody', share: null, compareWithToday: false,
             });
-            if (!comparisonDraft) throw new Error('Expected the comparison page');
-            const preparation = {
-                pages: [comparisonDraft], versionId: 'a', domainId,
-                current: null, audience: 'share', share: 40, compareWithToday: true,
-            } satisfies Parameters<typeof preparePageEditorServing>[0];
-            const comparison = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
-                environmentId: environment.id, key: comparisonKey, expectedRevision: null,
-                content: await storeEncrypted(DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, encoded),
-                ...preparePageEditorServing(preparation),
+            const published = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                environmentId: environment.id, key: comparisonKey, expectedRevision: null, ...beforeServing,
             });
-            expect(comparison.statusCode, comparison.body).toBe(200);
+            expect(published.statusCode, published.body).toBe(200);
+            const whereComparison = { environmentId_key: { environmentId: environment.id, key: comparisonKey } };
+            const readComparison = () => db.deploymentVersion.findUniqueOrThrow({ where: whereComparison });
             const askComparison = async (visitorId: string) => {
                 const response = await app.inject({
                     method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/answer`,
@@ -636,18 +661,113 @@ describe('Deployment page publication', () => {
             };
             const visitors = Array.from({ length: 32 }, (_, index) => `comparison-visitor-${index}`);
             const beforeStart = await Promise.all(visitors.map(askComparison));
-            expect(new Set(beforeStart.map(answer => answer?.versionId))).toEqual(new Set(['today']));
-            const started = await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
-                environmentId: environment.id, key: comparisonKey, expectedRevision: 1,
-                shares: [{ versionId: 'today', percent: 60 }, { versionId: 'a', percent: 40 }],
-                newVisitorsUntilMs: null, resultOnMs: null,
+            expect(beforeStart).toEqual(visitors.map(() => expect.objectContaining({
+                versionId: 'b', value: { kind: 'page', address: oldPage.prepared.address },
+            })));
+            const live = await readComparison();
+            const history = () => db.deploymentVersionHistory.findMany({ where: { versionId: live.id }, orderBy: { revision: 'asc' } });
+            const beforeHistory = await history();
+            const oldFiles = await Promise.all(oldPage.prepared.files.map(async file => (await get(file.address)).rawPayload));
+            const comparisonPublication = (expectedRevision: number | null, current: Parameters<typeof preparePageEditorServing>[0]['current']) => ({
+                expectedRevision, ...preparePageEditorServing({
+                    pages: [edited], versionId: 'b', domainId, current,
+                    audience: 'share', share: 40, compareWithToday: true,
+                }),
             });
+            const revision = live.revision + 2;
+            const enrollmentEndsAt = Date.now() + 60_000;
+            const evidenceEndsAt = enrollmentEndsAt + 60_000;
+            const shares = [{ versionId: 'today', percent: 75 }, { versionId: 'b', percent: 25 }];
+            const versionOperands = shares.map(({ versionId, percent }) => ({ version: versionId, share: percent * 100, needed: 50 }));
+            const comparison = {
+                versions: versionOperands,
+                goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000, step: { event: 'signed_up' } },
+                furtherGoals: [], limits: [],
+            } as const;
+            const stageCountedContent = () => storeEncrypted(DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, {
+                header: { ...encoded.header, title: 'Private comparison' },
+                body: JSON.stringify({ title: 'Private comparison', sentence: null, choices: [], pages: edited.pageFiles,
+                    testReading: { decision: 'manual', comparison, measures: { goal: { title: 'Sign-ups', kind: 'rate' } }, allocationRevision: revision } }),
+            });
+            const countedContent = await stageCountedContent();
+            const counted = { kind: 'hosted', decision: 'manual', content: countedContent, comparison } as const;
+            const startComparison = (key: string, expectedRevision: number, publication: ReturnType<typeof comparisonPublication>,
+                plan?: object) =>
+                action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+                    environmentId: environment.id, key, expectedRevision, shares, publication,
+                    newVisitorsUntilMs: plan ? enrollmentEndsAt : null, resultOnMs: plan ? evidenceEndsAt : null,
+                    ...(plan ? { counted: plan } : {}),
+                });
+            const edit = comparisonPublication(live.revision, DeploymentVersionServingV1Schema.parse(live.serving));
+            const wrongRevision = await startComparison(comparisonKey, live.revision + 2, edit, counted);
+            expect(wrongRevision.json()).toMatchObject({ error: 'deployment_invalid' });
+            // The plan is schema-valid, but Start must refuse it because the edited page is not the baseline.
+            const refused = await startComparison(comparisonKey, live.revision + 1, edit, {
+                ...counted, comparison: { ...comparison, versions: [...versionOperands].reverse() },
+            });
+            expect(refused.statusCode, refused.body).toBe(400);
+            expect(refused.json()).toMatchObject({ error: 'deployment_invalid' });
+            expect(await readComparison()).toEqual(live);
+            expect(await history()).toEqual(beforeHistory);
+            expect(await Promise.all(oldPage.prepared.files.map(async file => (await get(file.address)).rawPayload))).toEqual(oldFiles);
+            expect((await get(edited.prepared.address)).statusCode).toBe(404);
+            expect(await Promise.all(visitors.map(askComparison))).toEqual(beforeStart);
+
+            const started = await startComparison(comparisonKey, live.revision + 1, edit, counted);
             expect(started.statusCode, started.body).toBe(200);
-            const afterStart = await Promise.all(visitors.map(askComparison));
-            expect(new Set(afterStart.map(answer => answer?.versionId))).toEqual(new Set(['today', 'a']));
-            expect(afterStart.find(answer => answer?.versionId === 'a')).toMatchObject({
-                value: { kind: 'page', address: comparisonDraft.prepared.address },
+            const runningComparison = await readComparison();
+            expect(runningComparison).toMatchObject({ revision, contentArtifactId: countedContent.artifactId,
+                contentHeaderVersion: countedContent.headerVersion, contentBodyVersion: countedContent.bodyVersion,
+                serving: { test: { round: 1, state: 'running', allocationRevision: revision, shares } } });
+            const comparisonTest = DeploymentVersionServingV1Schema.parse(runningComparison.serving).test!;
+            // The answer was lost and the same request comes again: it is told about the test it started.
+            const startedHistory = await history();
+            const repeated = await startComparison(comparisonKey, live.revision + 1, edit, { ...counted, content: await stageCountedContent() });
+            expect.soft(repeated.statusCode, repeated.body).toBe(200);
+            expect.soft(DeploymentVersionStartResultV1Schema.safeParse(repeated.json())).toMatchObject({
+                success: true, data: DeploymentVersionStartResultV1Schema.parse(started.json()),
             });
+            const otherGoal = await startComparison(comparisonKey, live.revision + 1, edit, {
+                ...counted, content: await stageCountedContent(),
+                comparison: { ...comparison, goal: { ...comparison.goal, step: { event: 'paid' } } },
+            });
+            expect(otherGoal.statusCode, otherGoal.body).toBe(409);
+            expect(otherGoal.json()).toMatchObject({ error: 'deployment_conflict' });
+            expect(await readComparison()).toEqual(runningComparison);
+            expect(await history()).toEqual(startedHistory);
+            expect(DeploymentVersionHostedCountedPlanV1Schema.parse(runningComparison.countedPlan)).toMatchObject({
+                decision: 'manual',
+                comparison: { ...comparison, testId: comparisonTest.id, round: 1, allocationRevision: revision,
+                    state: 'running', enrollmentEndsAt, evidenceEndsAt },
+            });
+            expect((await history()).map(entry => entry.revision)).toEqual([...beforeHistory.map(entry => entry.revision), live.revision + 1, live.revision + 2]);
+            const afterStart = await Promise.all(visitors.map(askComparison));
+            expect(new Set(afterStart.map(answer => answer?.versionId))).toEqual(new Set(['today', 'b']));
+            expect(afterStart.find(answer => answer?.versionId === 'b')).toMatchObject({
+                value: { kind: 'page', address: edited.prepared.address },
+            });
+            for (const file of edited.prepared.files) {
+                const delivered = await get(file.address);
+                expect(delivered.statusCode, delivered.body).toBe(200);
+                expect(delivered.rawPayload).toEqual(Buffer.from(decodeBase64(file.bytesBase64)));
+            }
+
+            // Somebody else published one revision meanwhile: their change is not put into a test.
+            const elsewhere = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                environmentId: environment.id, key: 'published-meanwhile', expectedRevision: null, ...beforeServing,
+            });
+            expect(elsewhere.statusCode, elsewhere.body).toBe(200);
+            const overtaken = await startComparison('published-meanwhile', 1, comparisonPublication(null, null));
+            expect(overtaken.statusCode, overtaken.body).toBe(409);
+            expect(await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: {
+                environmentId: environment.id, key: 'published-meanwhile',
+            } } })).toMatchObject({ revision: 1, serving: { test: null } });
+
+            const first = await startComparison('first-comparison', 1, comparisonPublication(null, null));
+            expect(first.statusCode, first.body).toBe(200);
+            expect(await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: {
+                environmentId: environment.id, key: 'first-comparison',
+            } } })).toMatchObject({ revision: 2, serving: { test: { round: 1, state: 'running' } } });
 
             const removed = await action(DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1, {
                 environmentId: environment.id, requestKey: randomUUID(), expectedRevision: environment.revision,

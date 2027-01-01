@@ -1,9 +1,10 @@
+import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
-import { signRunnerClaimV1 } from '@happier-dev/protocol';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { auth } from '@/app/auth/auth';
@@ -47,8 +48,8 @@ describe('GET /v1/machines ephemeralRunnerActivation chunking (SQLite integratio
                 lastActiveAt: new Date(runnerIds.length - index),
             })),
         });
-        const activationSigning = tweetnacl.sign.keyPair();
-        const installationSigning = tweetnacl.sign.keyPair();
+        const activationSigning = runnerActivationKeyFixture();
+        const installationSigning = installationKeyPairFixture();
         const claims = new Map<string, ReturnType<typeof signRunnerClaimV1>>();
         for (const machineId of [runnerIds[0]!, runnerIds[chunkSize]!]) {
             const activationId = randomUUID();
@@ -67,7 +68,7 @@ describe('GET /v1/machines ephemeralRunnerActivation chunking (SQLite integratio
                 activationSecretKey: activationSigning.secretKey,
                 payload: {
                     v: 1, purpose: 'happier.ephemeral-session-runner.claim', binding, protocolEpoch: 1,
-                    installation: { installationId, publicKey: encodeBase64(installationSigning.publicKey, 'base64url'), installationXWingPublicKey: runnerXWingPublicKey,
+                    installation: { installationId, publicKey: encodeBase64(installationSigning.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationSigning.publicKey, 'base64url'), installationXWingPublicKey: runnerXWingPublicKey,
                         proof: signMachineInstallationProof({ payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId, machineId, accountId: userId },
                             privateKey: installationSigning.secretKey }) },
                 },

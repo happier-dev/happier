@@ -25,6 +25,13 @@ export function readSessionActionInputAuthorSurfaceV1(
     ? 'agent' : context.surface;
 }
 
+/** An approved start keeps the asking Session for return delivery. */
+export function readApprovalReplayAskingSessionV1(context: ActionExecutorContext, sessionId: string | undefined) {
+  const origin = context.approvedActionReplay?.origin;
+  return origin?.surface === 'agent' && origin.authority !== 'present_user'
+    && origin.caller.kind === 'session' && origin.caller.sessionId === sessionId ? origin.caller : undefined;
+}
+
 /** Read the author's surface carried by an App host in its existing private Machine invocation. */
 export function isAppApprovedAgentSessionInputInvocationV1(
   actionId: string,
@@ -53,6 +60,18 @@ export function shouldSendBoardWriteAutomationCeiling(
 export function isSignedSessionSpawnWithoutRequesterTeam(ctx: Pick<ActionExecutorContext, 'externalActionExecutionAuthorization'>): boolean {
   const binding = ctx.externalActionExecutionAuthorization?.binding;
   return binding?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.projectSessionDefaultsAdmission?.primaryTeamId == null;
+}
+
+/** A private Account Workflow without a Session origin, started by a person or a scheduled or manually run Automation. */
+export function isOriginlessPrivateAccountWorkflowInvocationV1(ctx: ActionExecutorContext): boolean {
+  const caller = ctx.actionCaller;
+  if (ctx.surface !== 'agent' || ctx.authority !== 'account_automation' || ctx.defaultSessionId != null
+    || caller?.kind !== 'workflowRun' || caller.visibleTeamId !== null || caller.authorization.principal.kind !== 'host') return false;
+  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  if (binding?.sessionActionOrigin || binding?.sessionActionSource) return false;
+  const cause = caller.automation?.cause;
+  if (cause) return cause.kind === 'manual' || cause.kind === 'trigger' && cause.triggerKind === 'schedule';
+  return caller.authenticatedStarterPolicySurface === 'ui' || caller.authenticatedStarterPolicySurface === 'cli';
 }
 
 /** Nested Plugin Actions retain the original host-stamped initiating caller. */

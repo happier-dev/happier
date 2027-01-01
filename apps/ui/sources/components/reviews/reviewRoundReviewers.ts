@@ -13,13 +13,16 @@ import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-de
 
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
+import { isWorkflowQuestionHold } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { createSessionAgentSignInRoute, presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
-import { isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isUnexplainedProgramStartFailure, isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProjectLaunchWorkspaceRefusal, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isUncausedFailureCode, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { reviewStateLabel } from './list/reviewStateLabel';
+import { projectTryItExpectations, testersOf } from './tryIt/tryItReport';
+import { tryItFact } from './tryIt/tryItWords';
 
 type ReviewRound = ReviewArtifactV1['rounds'][number];
 
@@ -125,8 +128,8 @@ export type ReviewRoundReviewer = Readonly<{
   findingsCount: number | null;
   /** Its run as its Machine last answered (Agent and model), when read. */
   run: ExecutionRunPublicState | null;
-  /** Its step in the running round's Workflow run waits for a person's approval. */
-  waitsForApproval?: true;
+  /** What it waits for from a person while it runs, as its own Run says, else its step in the round's Workflow run. */
+  waitsFor?: NonNullable<ReturnType<typeof projectExecutionRunAttentionKinds>>;
   /** How far its own tool says it is, while it runs. */
   progress?: ReviewerProgress;
 }>;
@@ -143,14 +146,14 @@ export function reviewRoundReviewerOutcomeLabel(outcome: ReviewRoundReviewerOutc
   return reviewStateLabel(outcome);
 }
 
-/** What a running reviewer waits for a person to do ("Needs approval"), from its own Run or Workflow step; null while it works. */
-export function reviewRoundReviewerWaitingLabel(
-  reviewer: Pick<ReviewRoundReviewer, 'outcome'> & Partial<Pick<ReviewRoundReviewer, 'run' | 'waitsForApproval'>>,
-): string | null {
-  const attention = reviewer.outcome === 'running' ? reviewer.run?.attention : undefined;
-  if (!attention) return reviewer.outcome === 'running' && reviewer.waitsForApproval
-    ? resolveSessionAgentActivityAttention(['permission'])?.label ?? null : null;
-  return resolveSessionAgentActivityAttention(projectExecutionRunAttentionKinds(attention) ?? [])?.label ?? null;
+/** What a running reviewer waits for a person to do ("Needs approval"); null while it works. */
+export function reviewRoundReviewerWaitingLabel(reviewer: Partial<Pick<ReviewRoundReviewer, 'waitsFor'>>): string | null {
+  return resolveSessionAgentActivityAttention(reviewer.waitsFor ?? [])?.label ?? null;
+}
+
+/** The button that leads to where a waiting reviewer is answered, in the words of the same fact. */
+export function reviewRoundReviewerAnswerLabel(reviewer: Pick<ReviewRoundReviewer, 'waitsFor'>): string {
+  return t(reviewer.waitsFor?.includes('permission') ? 'inbox.work.detail.openApproval' : 'session.reviewFindings.actions.answerQuestion');
 }
 
 /** Where the running reviewers' own tools are ("Part 3 of 12"), each by name once more than one reviews. */
@@ -160,7 +163,7 @@ export function reviewerProgressFacts(reviewers: readonly Readonly<{ name: strin
 }
 
 /** A failed reviewer's typed cause is its status; a waiting one says what it needs; a partial result keeps its coverage label. */
-export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'run' | 'waitsForApproval' | 'progress'>>): string | null {
+export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'waitsFor' | 'progress'>>): string | null {
   return reviewRoundReviewerWaitingLabel(reviewer) ?? (reviewer.outcome === 'failed' && reviewer.reason ? reviewer.reason
     : reviewer.outcome ? joinHappierFacts(reviewRoundReviewerOutcomeLabel(reviewer.outcome), ...reviewerProgressFacts([{ name: null, progress: reviewer.progress }])) : null);
 }
@@ -185,12 +188,15 @@ function readReviewerRuntimeIssue(reason: ReviewerReason | undefined, agentId?: 
 /**
  * Why a reviewer didn't finish, in words, from its settled reason (P02 887367bc64d): the runtime issue or run error
  * through the run-failure owner's words ("Usage limit reached"), else how its run or its publishing ended. One map for
- * the notice and the Runs row, so a person can tell whether Retry will help.
+ * the notice and the Runs row, so a person can tell whether Retry will help. A tester whose report was read and that
+ * could check nothing says how its checks ended (`tried`), never that its result couldn't be read.
  */
-export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefined, agentId?: AgentId | null): string | null {
+export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefined, agentId?: AgentId | null, tried?: string | null): string | null {
   if (!reason) return null;
   // Stopping a round withdraws its reviewers' own work, so the code saved beside it is how, not a cause.
   if (reason.run === 'cancelled') return t('reviewWalkthrough.detail.reasonStopped');
+  const workspaceRefusal = presentProjectLaunchWorkspaceRefusal(reason.errorCode, reason.failureCause);
+  if (workspaceRefusal) return workspaceRefusal;
   const issue = readReviewerRuntimeIssue(reason, agentId);
   const signedOut = presentSessionAgentAuthRequired(issue);
   if (signedOut) return signedOut.title;
@@ -203,7 +209,8 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   // A runtime issue the run-failure owner names is the reviewer's own cause ("This model isn't available."). Without
   // one, the action owner's words for the code lead ("Choose another model…"), unless they are only the producer's
   // composed text, which carries the code inline and its CLI recovery (J5 N2): then a code the run-failure owner names
-  // takes its words ("Provider is rate limited"). The code stays in Details.
+  // takes its words ("Provider is rate limited"). A code nobody has words for keeps the sentence it came with, unless it
+  // names no cause: then that text is an exception's, and the general sentence speaks. Code and text stay in Details.
   const named = (code: string | undefined) => code
     && (isUsageLimitedRuntimeIssue(issue) || presentSessionStartupFailureCause(code, issue) !== null)
     ? presentExecutionRunFailureSummary({ code, ...(issue ? { runtimeIssueV1: issue } : {}) }).summary : null;
@@ -214,14 +221,16 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   if (message && message !== reason.error?.trim()) return message;
   const codeWords = named(reason.errorCode) ?? presentProviderRuntimeRefusal(issue);
   if (codeWords) return codeWords;
-  if (message) return message;
-  const failure = issue || reason.errorCode ? presentExecutionRunFailureSummary({ code: reason.errorCode ?? issue!.code,
+  const uncaused = isUnexplainedProgramStartFailure(issue) || (reason.errorCode ? isUncausedFailureCode(reason.errorCode) : false);
+  if (message && !uncaused) return message;
+  if (uncaused && !issue && reason.run === 'launch_failed') return t('reviewWalkthrough.detail.reasonLaunchFailed');
+  const failure = issue || reason.errorCode ? presentExecutionRunFailureSummary({ code: uncaused ? 'execution_run_failed' : reason.errorCode ?? issue!.code,
     ...(issue ? { runtimeIssueV1: issue } : {}) }) : null;
   if (failure?.summary) return failure.summary;
   if (reason.run === 'launch_failed') return t('reviewWalkthrough.detail.reasonLaunchFailed');
   if (reason.materialization) return t('reviewWalkthrough.detail.reasonFindingsNotSaved');
   if (reason.reviewOutcome === 'partial') return t('reviewWalkthrough.detail.reasonStoppedEarly');
-  if (reason.reviewOutcome === 'failed' || reason.reviewOutcome === 'unavailable') return t('reviewWalkthrough.detail.reasonNoResult');
+  if (reason.reviewOutcome === 'failed' || reason.reviewOutcome === 'unavailable') return tried ?? t('reviewWalkthrough.detail.reasonNoResult');
   return null;
 }
 
@@ -436,11 +445,11 @@ export function reviewCommentEngineName(engineId: string, index: number): string
   return agentId ? resolveAgentCatalogTitle(agentId) : t('reviewWalkthrough.detail.reviewerRun', { count: index + 1 });
 }
 
-/** How a running round's reviewer stands in its Workflow run: its result once it ended, or that it waits for approval. */
-export type ReviewRoundReviewerStep = ReviewRoundReviewerOutcomeV1 | 'waiting_for_approval';
+/** How a running round's reviewer stands in its Workflow run: its result once it ended, or what it waits for from a person. */
+export type ReviewRoundReviewerStep = ReviewRoundReviewerOutcomeV1 | 'permission' | 'user_action';
 
 /**
- * The reviewers of a running round that already ended or wait for approval. A running round stores only its Workflow run, so this reads that
+ * The reviewers of a running round that already ended or wait for a person. A running round stores only its Workflow run, so this reads that
  * run's own steps: the composed Review names each reviewer's step by its reviewer id (`buildReviewStepsWorkflowV1`), and
  * the step's receipts say how it ended through the owners the round settles with. A reviewer that works is absent.
  */
@@ -452,7 +461,8 @@ export function projectRoundReviewerSteps(
     // A retried step leaves its earlier attempts superseded; the remaining one speaks for the reviewer.
     const step = invocations.find(invocation => invocation.progress.invocationPath.blockId === reviewerId
       && invocation.index.lifecycle !== 'superseded');
-    if (step?.index.lifecycle === 'waiting_for_approval') steps.set(reviewerId, 'waiting_for_approval');
+    if (step?.index.lifecycle === 'waiting_for_approval') steps.set(reviewerId,
+      isWorkflowQuestionHold(step.index.lifecycle, step.progress) ? 'user_action' : 'permission');
     if (!step || step.index.lifecycle === 'skipped' || !isTerminalWorkflowInvocationLifecycleV1(step.index.lifecycle)) continue;
     const { result, execution } = step.progress;
     steps.set(reviewerId, projectReviewRoundReviewerOutcomeV1(reviewerId, round, {
@@ -485,7 +495,8 @@ function endedReviewer(reviewer: ReviewRoundReviewerOutcomeV1, identity: ReturnT
   return {
     reviewerId: reviewer.reviewerId, ...identity,
     // A stopped reviewer's outcome already says so; it has no further cause and no failure.
-    outcome: reviewer.outcome, reason: reviewer.outcome === 'cancelled' ? null : reviewRoundReviewerReasonWords(reviewer.reason, identity.agentId),
+    outcome: reviewer.outcome, reason: reviewer.outcome === 'cancelled' ? null : reviewRoundReviewerReasonWords(reviewer.reason, identity.agentId,
+      tryItFact(projectTryItExpectations(testersOf([reviewer])))),
     ...(issue && presentSessionAgentAuthRequired(issue) ? { signInIssue: issue } : {}),
     ...(reviewer.outcome !== 'completed' && reviewerEngineStopped(reviewer.reason) ? { engineStopped: true as const } : {}),
     // The outer refusal keeps the Agent's own typed cause beside it, for the row's Details, unless it names the same code.
@@ -521,8 +532,8 @@ export function projectReviewRoundReviewers(
   roster?: NamedRound,
   /** The running round's reviewers that ended or wait, from its Workflow run (`projectRoundReviewerSteps`). */
   steps?: ReadonlyMap<string, ReviewRoundReviewerStep>,
-  /** Where the running reviewers' own tools are, when their runs are named by the Workflow run alone. */
-  progress?: ReadonlyMap<string, ReviewerProgress>,
+  /** The running reviewers' own runs, when they are named by the Workflow run alone. */
+  live?: ReadonlyMap<string, ExecutionRunPublicState>,
 ): readonly ReviewRoundReviewer[] {
   if (round.state !== 'running') {
     if (round.reviewerOutcomes === undefined) return round.reviewerIds.map(reviewerId => ({
@@ -539,17 +550,20 @@ export function projectReviewRoundReviewers(
   const executions = round.runs.filter(run => run.kind === 'execution');
   return round.reviewerIds.map((reviewerId, index) => {
     const own = steps?.get(reviewerId);
-    if (own && own !== 'waiting_for_approval') return endedReviewer(own, reviewRoundReviewerIdentity(round, reviewerId, roster));
+    if (typeof own === 'object') return endedReviewer(own, reviewRoundReviewerIdentity(round, reviewerId, roster));
     const reference = executions[index];
     const read = reference?.kind === 'execution' ? reads?.get(reference.runId) ?? null : null;
     const status = read?.run?.status ?? null;
     const settled: ReviewRoundReviewerOutcome | null = status === null || status === 'running' ? null
       : status === 'succeeded' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed';
-    const position = settled === null ? read?.run?.reviewProgress ?? progress?.get(reviewerId) : undefined;
+    const working = settled === null ? read?.run ?? live?.get(reviewerId) : undefined;
+    const position = working?.reviewProgress;
+    // A step that waits for its reviewer's run knows only that it waits; the run says for what.
+    const waitsFor = projectExecutionRunAttentionKinds(working?.attention) ?? (settled === null && own ? [own] : undefined);
     return { reviewerId, ...reviewRoundReviewerIdentity(round, reviewerId, roster), outcome: settled ?? 'running', reason: null,
       runId: reference?.runId, startedAt: read?.run?.startedAtMs, finishedAt: read?.run?.finishedAtMs,
       findingsCount: read?.findingsCount ?? null, run: read?.run ?? null,
-      ...(position ? { progress: position } : {}), ...(own ? { waitsForApproval: true as const } : {}) };
+      ...(position ? { progress: position } : {}), ...(waitsFor ? { waitsFor } : {}) };
   });
 }
 

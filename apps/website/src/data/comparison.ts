@@ -292,7 +292,7 @@ export const RC_SECTION = {
             when: 'You are under Zero Data Retention or similar rules.',
             rc: 'Anthropic’s docs say organizations with compliance requirements such as Zero Data Retention can’t enable Remote Control, and that while it is connected the session transcript is stored on Anthropic servers.',
             happier:
-                'Happier accounts are end-to-end encrypted by default — the sync server holds ciphertext it cannot read. With a Personal Home, the transcript stays on hardware you control.',
+                'Happier accounts are end-to-end encrypted by default — the sync server holds ciphertext it cannot read. With a Personal Home, the transcript is stored unencrypted on hardware you control.',
         },
         {
             id: 'otherAgents',
@@ -327,7 +327,7 @@ export const COMPARISON_ROWS: ReadonlyArray<ComparisonRow> = [
         id: 'agents',
         capability: 'Agents supported',
         rc: 'Claude Code',
-        happier: `${NAMED_AGENTS.length} agents + any ACP CLI`,
+        happier: `${NAMED_AGENTS.length} built in, 40+ with the ACP Registry, or any ACP CLI`,
     },
     {
         id: 'auth',

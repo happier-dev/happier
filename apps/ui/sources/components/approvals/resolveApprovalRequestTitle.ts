@@ -1,3 +1,4 @@
+import { readContributedApprovalReview } from './contributedApprovalCopy';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isPluginDevLoopActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -25,7 +26,7 @@ import {
   readDeploymentReviewApproval,
 } from './DeploymentReviewApprovalFacts';
 
-export type ApprovalRequestTitleInput = Pick<ActionApprovalPresentationInput, 'execution' | 'executionOriginV1' | 'incomingDiscussionNames' | 'serverId'> & Readonly<{
+export type ApprovalRequestTitleInput = Pick<ActionApprovalPresentationInput, 'execution' | 'executionOriginV1' | 'incomingDiscussionNames' | 'serverId' | 'settledReceiptV1'> & Readonly<{
     storedTitle: string | null | undefined;
     /** The request's own generated summary: a first line that only restates it is not a title the person chose. */
     previewSummary?: string | null;
@@ -93,7 +94,9 @@ export function resolveApprovalRequestTitle(
     })
       || (firstLine !== '' && firstLine === input.previewSummary?.trim());
   } catch { /* Authored/plugin requests retain their copy. */ }
-  const generated = isRawId || isSpecCopy || repeatsPreview || firstLine === '';
+  const contributed = readContributedApprovalReview({ ...input, actionId });
+  const generated = isRawId || isSpecCopy || repeatsPreview || firstLine === ''
+    || firstLine === contributed?.title || firstLine === contributed?.confirmation?.title;
   // A generated install title names what it installs: the reviewed plugin, else its own source until a review lands.
   // Every other plugin Action names the plugin it acts on, so "Uninstall plugin" says which one.
   const subjectName = actionId === 'plugins.install'
@@ -153,12 +156,14 @@ export function readApprovalArtifactTitleInput(
   const actionId = String(parsed.request.actionId);
   return {
     storedTitle,
-    previewSummary: readApprovalPreviewSummary(parsed.request.preview, parsed.request),
+    previewSummary: readContributedApprovalReview(parsed.request) ? readCarriedApprovalSummary(parsed.request.preview)
+      : readApprovalPreviewSummary(parsed.request.preview, parsed.request),
     actionId,
     actionArgs: parsed.request.actionArgs,
     status: parsed.request.status,
     execution: parsed.request.execution,
     preview: parsed.request.preview,
+    settledReceiptV1: parsed.request.v === 2 ? parsed.request.settledReceiptV1 : undefined,
     executionOriginV1: parsed.request.v === 2 ? parsed.request.executionOriginV1 : undefined,
     sessionIds,
   };

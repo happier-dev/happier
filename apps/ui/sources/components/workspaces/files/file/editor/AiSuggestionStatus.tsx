@@ -37,9 +37,11 @@ export function AiSuggestionStatus(props: Readonly<{ state: AiSuggestionFooterSt
     if (Platform.OS === 'web' && !compact) {
         return <PagePinnedBar appearance="embedded" style={styles.footer}>{action}</PagePinnedBar>;
     }
-    return <View style={styles.footer}>{action}</View>;
+    return <View style={[styles.footer, styles.phoneFooter]}>{action}</View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
     footer: { alignItems: 'flex-start', paddingHorizontal: theme.space.s16 },
+    // At the head of the phone's key row, under that row's hairline.
+    phoneFooter: { paddingTop: theme.space.s8 },
 }));

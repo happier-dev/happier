@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -29,7 +30,7 @@ it('admits exact Stop targets without opening Session content and preserves rece
       // Original CLI invocation derives the owning Machine from the exact Session's
       // Home record and Account currentness; it never reads Session content.
       if (request.url === '/v1/features/authenticated') {
-        response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_stop_home_identity' } } }));
+        response.end(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_stop_home_identity' } } }));
         return;
       }
       if (request.url === '/v1/account/encryption/currentness') {

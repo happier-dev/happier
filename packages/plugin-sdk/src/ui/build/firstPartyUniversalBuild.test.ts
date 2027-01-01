@@ -8,6 +8,7 @@ import { evaluatePortableCommonJs } from '../../test-support/evaluatePortableCom
 import { discoverExecutablePluginUiArtifacts, discoverHostedStaticPluginUiArtifacts } from './manifestArtifactDiscovery.js';
 
 import { buildUniversalPluginUiArtifacts } from './buildUniversalUiArtifacts.js';
+import { compileUniversalPluginUiCommonJs } from './universalCommonJsCompiler.js';
 
 const firstPartyArtifactCounts = Object.freeze({
     channels: 2,
@@ -158,4 +159,28 @@ describe('first-party universal Plugin UI artifacts', () => {
             }
         }
     }, 120_000);
+
+    it('externalizes host-provided zod in Design React Native bundles instead of inlining Zod v4', async () => {
+        const repositoryRoot = resolve(import.meta.dirname, '../../../../..');
+        const designRoot = resolve(repositoryRoot, 'packages/plugins/design');
+        const entries = [
+            { artifactId: 'design-explore-native', entry: 'src/ui/native/DesignExploreSurface.tsx', exports: ['renderSurface'] },
+            { artifactId: 'design-settings-native', entry: 'src/ui/native/DesignSettingsSurface.tsx', exports: ['renderSurface'] },
+            { artifactId: 'design-home-native', entry: 'src/ui/native/DesignHomeSurface.tsx', exports: ['renderSurface'] },
+            { artifactId: 'project-design-native', entry: 'src/ui/native/ProjectDesignSurface.tsx', exports: ['renderSurface'] },
+            { artifactId: 'account-runtime', entry: 'src/manifest.ts', exports: ['activate'] },
+        ] as const;
+        for (const declaration of entries) {
+            const compiled = await compileUniversalPluginUiCommonJs({
+                projectRoot: designRoot,
+                entryPath: resolve(designRoot, declaration.entry),
+                artifactId: declaration.artifactId,
+                requestedExports: [...declaration.exports],
+                exportConditions: ['happier-source'],
+            });
+            const zodInputs = Object.keys(compiled.metafile.inputs).filter(file => file.includes('node_modules/zod/'));
+            expect(compiled.externalSpecifiers, `${declaration.artifactId} externalizes zod`).toContain('zod');
+            expect(zodInputs, `${declaration.artifactId} must not inline node_modules/zod`).toEqual([]);
+        }
+    }, 60_000);
 });

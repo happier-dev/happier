@@ -63,7 +63,7 @@ type SessionHolderBuilder = Readonly<{
   SESSION_TARGET_HOLDER_RUST_TARGETS: Readonly<Record<SessionTargetHolderArch, string>>
   resolveSessionTargetHolderArtifactName(arch: SessionTargetHolderArch): string
   readSessionTargetHolderInputIdentity(options: Readonly<{ packageDir: string; arch: SessionTargetHolderArch }>): string
-  buildSessionTargetHolders(options: Readonly<{ packageDir: string; arches: readonly SessionTargetHolderArch[]; runCommand: RunCommand;
+  buildSessionTargetHolders(options: Readonly<{ packageDir: string; arches: readonly SessionTargetHolderArch[]; runCommand: RunCommand; env: NodeJS.ProcessEnv;
     prepareTargetToolchain(): void }>): Promise<string[]>
 }>
 
@@ -106,28 +106,27 @@ async function staleSessionTargetHolders(projectRoot: string, builder: SessionHo
   return stale
 }
 
-async function processCustodyTargetPublications(projectRoot: string) {
+async function processCustodyTargetPublications(projectRoot: string, env: NodeJS.ProcessEnv) {
   const repoRoot = resolveRepoRoot(projectRoot)
   return await Promise.all(PROCESS_CUSTODY_TARGET_ARCHES.map(async arch => ({
     executablePath: join(projectRoot, resolveProcessCustodyTargetExecutableRelativePath(arch)),
     identityPath: join(projectRoot, '.project', 'tmp', `process-custody-target-${arch}-publication.json`),
     inputIdentity: await readProcessCustodyRuntimeInputIdentity(repoRoot,
-      resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS, platform: 'linux', arch })),
+      resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS, platform: 'linux', arch }), env),
   })))
 }
 
-async function staleProcessCustodyTargets(projectRoot: string) {
+async function staleProcessCustodyTargets(projectRoot: string, env = process.env) {
   const stale = []
-  for (const publication of await processCustodyTargetPublications(projectRoot)) {
+  for (const publication of await processCustodyTargetPublications(projectRoot, env)) {
     if (!await isPublishedNativeArtifactCurrent({ ...publication, executable: true })) stale.push(publication)
   }
   return stale
 }
 
 /**
- * Session target artifacts (the musl holders and the target custody helpers) are
- * read only by placed-Session (container) tests; a preparation for a selection
- * without them prepares this Machine's own artifacts only.
+ * A placed-Session test needs both the musl holders and the target custody helpers.
+ * Source daemon launches can prepare both target artifacts separately for SSH Sessions.
  */
 export type NativeCustodyPreparationOptions = Readonly<{
   sessionTargets?: boolean
@@ -172,22 +171,7 @@ export async function prepareNativeCustody(projectRoot: string, runCommand: RunC
     await prepareProcessCustodyRuntime({ repoRoot, payloadDir: projectRoot, target, runCommand, env })
     return true
   })
-  if (sessionTargets) {
-    await prepareLoggedArtifact(`process-custody targets ${PROCESS_CUSTODY_TARGET_ARCHES.map(arch => `linux-${arch}`).join(',')}`, log, async () => {
-      if (!(await staleProcessCustodyTargets(projectRoot)).length) return false
-      const publications = await processCustodyTargetPublications(projectRoot)
-      await stageProcessCustodyTargetRuntimes({ repoRoot, payloadDir: projectRoot, runCommand })
-      const currentInputs = await processCustodyTargetPublications(projectRoot)
-      for (const [index, publication] of publications.entries()) {
-        if (currentInputs[index]?.inputIdentity !== publication.inputIdentity) {
-          throw new Error('[native-custody] process custody sources changed during build; prepare again')
-        }
-        await recordPublishedNativeArtifact({ identityPath: publication.identityPath, inputIdentity: publication.inputIdentity,
-          sha256: createHash('sha256').update(await readFile(publication.executablePath)).digest('hex') })
-      }
-      return true
-    })
-  }
+  if (sessionTargets) await prepareProcessCustodyTargets(projectRoot, runCommand, env, log)
   const builder = await loadSessionHolderBuilder()
   const { identityPath, packageDir } = sessionHolderPublication(projectRoot)
   await prepareLoggedArtifact(`session-holder ${process.platform}-${process.arch}`, log, () => withNativeArtifactPublication(identityPath, async () => {
@@ -201,13 +185,44 @@ export async function prepareNativeCustody(projectRoot: string, runCommand: RunC
       sha256: createHash('sha256').update(await readFile(artifact)).digest('hex') })
     return true
   }))
-  if (!sessionTargets) return
+  if (sessionTargets) await prepareSessionTargetHolders(projectRoot, runCommand, env, log)
+}
+
+/** Prepare both native files that the guest bootstrap delivers for a Linux Session target. */
+export async function prepareSessionTargetCustody(projectRoot: string, runCommand: RunCommand,
+  { env = process.env, log = logNativeCustodyLine }: Pick<NativeCustodyPreparationOptions, 'env' | 'log'> = {}): Promise<void> {
+  await prepareProcessCustodyTargets(projectRoot, runCommand, env, log)
+  await prepareSessionTargetHolders(projectRoot, runCommand, env, log)
+}
+
+async function prepareProcessCustodyTargets(projectRoot: string, runCommand: RunCommand,
+  env: NodeJS.ProcessEnv, log: (line: string) => void): Promise<void> {
+  await prepareLoggedArtifact(`process-custody targets ${PROCESS_CUSTODY_TARGET_ARCHES.map(arch => `linux-${arch}`).join(',')}`, log, async () => {
+    if (!(await staleProcessCustodyTargets(projectRoot, env)).length) return false
+    const publications = await processCustodyTargetPublications(projectRoot, env)
+    await stageProcessCustodyTargetRuntimes({ repoRoot: resolveRepoRoot(projectRoot), payloadDir: projectRoot, runCommand, env })
+    const currentInputs = await processCustodyTargetPublications(projectRoot, env)
+    for (const [index, publication] of publications.entries()) {
+      if (currentInputs[index]?.inputIdentity !== publication.inputIdentity) {
+        throw new Error('[native-custody] process custody sources changed during build; prepare again')
+      }
+      await recordPublishedNativeArtifact({ identityPath: publication.identityPath, inputIdentity: publication.inputIdentity,
+        sha256: createHash('sha256').update(await readFile(publication.executablePath)).digest('hex') })
+    }
+    return true
+  })
+}
+
+async function prepareSessionTargetHolders(projectRoot: string, runCommand: RunCommand,
+  env: NodeJS.ProcessEnv, log: (line: string) => void): Promise<void> {
+  const builder = await loadSessionHolderBuilder()
+  const { packageDir } = sessionHolderPublication(projectRoot)
   for (const publication of sessionTargetHolderPublications(projectRoot, builder)) {
     await prepareLoggedArtifact(`session-holder target linux-${publication.arch}-musl`, log, () => withNativeArtifactPublication(publication.identityPath, async () => {
       const current = sessionTargetHolderPublications(projectRoot, builder).find(candidate => candidate.arch === publication.arch)!
       if (await isPublishedNativeArtifactCurrent({ ...current, executable: true })) return false
       // The target musl standard libraries are the Rust toolchain owner's (the preparation worker installs them).
-      await builder.buildSessionTargetHolders({ packageDir, arches: [current.arch], runCommand,
+      await builder.buildSessionTargetHolders({ packageDir, arches: [current.arch], runCommand, env,
         prepareTargetToolchain: () => undefined })
       if (builder.readSessionTargetHolderInputIdentity({ packageDir, arch: current.arch }) !== current.inputIdentity) {
         throw new Error('[native-custody] Session holder sources changed during build; prepare again')

@@ -5,6 +5,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import type { QuestionSetEntry } from '@/components/tools/renderers/workflow/questionSet';
+import { KeptAnswerWait } from '@/components/tools/shell/permissions/KeptAnswerWait';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -21,7 +22,7 @@ export type SettledQuestionActions = Readonly<{
     onLook: (key: string) => void;
 }>;
 
-type Outcome = Readonly<{ line: string; icon: IconName; tone?: 'attention' | 'danger'; detail?: string }>;
+type Outcome = Readonly<{ line: React.ReactNode; icon: IconName; tone?: 'attention' | 'danger'; detail?: string }>;
 
 /** An answer that is on its way or has its result; everything else is still a question. */
 export const isSettledQuestion = (entry: QuestionSetEntry) => entry.sending || entry.outcome !== null;
@@ -32,7 +33,7 @@ function readOutcome({ outcome, member }: QuestionSetEntry): Outcome | null {
         detail: [outcome.failure, t('answerTogether.stillHere')].filter(Boolean).join('\n') };
     switch (outcome) {
         case 'sent': return { line: t('answerTogether.youAnswered'), icon: 'check-circle' };
-        case 'waiting': return { line: t('answerTogether.waiting'), icon: 'clock' };
+        case 'waiting': return { line: <KeptAnswerWait address={member.address} />, icon: 'clock' };
         case 'replaced': return { line: t('answerTogether.replaced'), icon: 'warning-circle', tone: 'attention' };
         case 'unconfirmed': return { line: t('answerTogether.notConfirmed'), icon: 'warning-circle', tone: 'attention',
             detail: t('answerTogether.lookFirst', { name: member.sessionTitle }) };

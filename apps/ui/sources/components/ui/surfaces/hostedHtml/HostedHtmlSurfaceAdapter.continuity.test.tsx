@@ -5,6 +5,7 @@ import { Linking } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel, type PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPluginUiHostSupport';
@@ -247,6 +248,41 @@ it('materializes one caller document, retains it across equal inputs, and replac
     await screen.update(render());
     await vi.waitFor(() => expect(observations.frames.at(-1)!.html).toContain('replacement document'));
     expect(materializationCount()).toBe(2);
+});
+
+it('starts a page of a Document anew when the tab that suspended it is shown again', async () => {
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        admittedHostMethods: ['context'],
+        createRequestController: () => ({ handleRequest: async () => null, dispose: () => undefined }),
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+    };
+    const source = artifactHtmlBundleFromBodyV1('<main>checklist</main>');
+    const render = (shown: boolean) => <RetainedPanelSurface isActive={shown} suspendWhenHidden>
+        <HostedHtmlSurfaceAdapter title="checklist" recordRevision="revision-a" approvalSubject="checklist"
+            source={source} target={{ kind: 'app' }} runtime={runtime} testID="suspended-html" />
+    </RetainedPanelSurface>;
+    const screen = await renderScreen(render(true));
+    /** What the page on screen gets when it asks the App what it can do. */
+    const ask = async () => {
+        const frame = await waitForCallerFrame();
+        const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+        if (!encoded) throw new Error('expected_inline_frame_bootstrap');
+        const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
+        const transport = frame.webMessageBridge as Readonly<{
+            onMessage: (event: MessageEvent, receipt: { consumeTransientActivation(): boolean }) => unknown;
+        }>;
+        const send = (sequence: number, kind: string, payload: unknown) => transport.onMessage(
+            { data: { version: 1, identity, sequence, kind, payload }, origin: 'null' } as MessageEvent,
+            { consumeTransientActivation: () => false },
+        );
+        await act(async () => { await send(1, 'ready', { ready: true }); });
+        return send(2, 'hostApi', { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' });
+    };
+    expect(await ask()).toMatchObject({ payload: { kind: 'negotiated' } });
+    await screen.update(render(false));
+    await screen.update(render(true));
+    expect(await ask()).toMatchObject({ payload: { kind: 'negotiated' } });
 });
 
 it('gives a page that changed while it is open the same host environment as the first one', async () => {

@@ -9,6 +9,8 @@ import {
   Checkbox,
   ContentInset,
   ErrorState,
+  HappierDisclosureCaret,
+  HappierDisclosureToggle,
   Heading,
   HostedConnectedAccountCredential,
   type HostedConnectedAccountCredentialPin,
@@ -47,7 +49,8 @@ import type { StoredAttachment } from '../../postRecords.js';
 import { hasPostContent } from '../../providers/partRequirements.js';
 import { readCampaignKeywordLists, useSocialRead, type SocialDraftEntry } from '../surfaceData.js';
 import { useDraftAutosave, type SocialDraftContent, type SocialDraftSlot, type SocialDraftStore } from './draftAutosave.js';
-import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
+import { ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
+import { imageKey, imageReceipt, mediaFileName, PostImage, type ImageReceipt, type ReadPostImage } from './postImages.js';
 import { SocialScheduleTime, useSocialScheduleTime, type ReadSocialSlot } from './SocialScheduleTime.js';
 import {
   accountTitle,
@@ -102,17 +105,6 @@ export type SocialComposerSubmission = Readonly<{
   handoff?: 'session';
 }>;
 
-type ImageReceipt = { artifactId: string; revision: NonNullable<StoredAttachment['artifactRevision']> };
-
-function imageReceipt(media: StoredAttachment): ImageReceipt | undefined {
-  return media.artifactId && media.artifactRevision && (media.mimeType === 'image/png' || media.mimeType === 'image/jpeg')
-    ? { artifactId: media.artifactId, revision: media.artifactRevision } : undefined;
-}
-
-function imageKey({ artifactId, revision }: ImageReceipt): string {
-  return JSON.stringify([artifactId, revision.bodyVersion, revision.headerVersion]);
-}
-
 export type SocialComposerIntents = Readonly<{
   /** Submit through the Social Actions under the person's Approval settings. */
   submit: (draft: SocialComposerDraft, tracked?: PublishComposeInput) => Promise<SocialComposerSubmission>;
@@ -130,7 +122,7 @@ export type SocialComposerIntents = Readonly<{
   draftStore?: SocialDraftStore;
   /** Verify a project file through `media/prepare`; `null` when it was refused (the owner says why). */
   prepareMedia?: (source: SocialMediaSource) => Promise<StoredAttachment | null>;
-  previewImage?: (receipt: ImageReceipt, signal: AbortSignal) => Promise<string | null>;
+  previewImage?: ReadPostImage;
   /** Leave the Composer; `posted` names what a fully settled submission sent. */
   close: (posted?: SocialComposerPosted) => void;
 }>;
@@ -171,6 +163,7 @@ export type SocialComposerProps = Readonly<{
   notices?: ReactNode;
   /** Why the last thing asked of this draft failed, beside its send button; the page's other notices stay on top. */
   submitFailure?: ReactNode;
+  scheduleApprovalPending?: boolean;
   design: SocialOptionalPlugin;
   /** Whether Happier SEO is present, so the composer can offer to track links for one of its Sites. */
   seo: SocialOptionalPlugin;
@@ -363,11 +356,11 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const initialDraft = props.initialDraft?.draft;
   const [slot] = useState<SocialDraftSlot>(() => props.initialDraft?.slot ?? props.slot ?? { id: globalThis.crypto.randomUUID() });
   const [text, setText] = useState(initialDraft?.text ?? props.initialText ?? '');
+  // An account that connects later does not make an untouched post a draft.
+  const [defaultAudience] = useState(() => props.accounts.filter(account => !account.reconnectRequired).map(targetKey));
   const [selected, setSelected] = useState<readonly string[]>(() =>
     initialDraft ? initialDraft.accounts.map(({ accountId, service }) => accountKey(accountId, service.localId, service.pluginId))
-    : props.accounts
-      .filter((account) => !account.reconnectRequired)
-      .map(targetKey),
+      : defaultAudience,
   );
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [images, setImages] = useState<ReadonlyMap<string, string>>(new Map());
@@ -394,6 +387,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     network: overrideFields(initialDraft?.overridesByNetwork),
     account: overrideFields(initialDraft?.overridesByAccount),
   }));
+  const [overridesAsked, setOverridesAsked] = useState<boolean | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [sendFrom, setSendFrom] = useState<'machine' | 'cloud'>('machine');
   const projects = (when === 'schedule' && sendFrom === 'cloud' && props.intents.addProject
@@ -501,7 +495,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   };
   const accountRefs = new Map([...initialDraft?.accounts ?? [], ...props.accounts.map(targetAccount)].map(ref =>
     [accountKey(ref.accountId, ref.service.localId, ref.service.pluginId), ref] as const));
-  const written = text.trim() !== '' || tag !== '' || media.length > 0 || Object.keys(overrides).length > 0;
+  const audienceChanged = selected.length !== defaultAudience.length || defaultAudience.some(key => !selected.includes(key));
+  const written = audienceChanged || text.trim() !== '' || tag !== '' || media.length > 0 || Object.keys(overrides).length > 0;
   // Reopened, the draft addresses only accounts that surely have not got the post, so posting again cannot repeat it.
   const keptFor = (outcomes: SocialComposerSubmission['settled']): SocialDraftContent | null => !written ? null : {
     text,
@@ -617,6 +612,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       count: formatLocalizedNumber(refusedCount, clock.locale),
     });
   const footerNote = refusal ?? hint;
+  const pendingSettlement = props.scheduleApprovalPending ? 'approvalRequested' : undefined;
   const primary =
     when === 'now' && settled.size > 0 && chosen.length === 0
       ? null
@@ -660,8 +656,11 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   });
   /** A picture that came without a name of its own is called by its place. */
   const visualName = (path: string, index: number) => /^attachment\.\w+$/u.test(path)
-    ? t('plugins.social.compose.image', 'Image {number}', { number: index + 1 }) : fileName(path);
+    ? t('plugins.social.compose.image', 'Image {number}', { number: index + 1 }) : mediaFileName(path);
 
+  // One text for every network is the usual post; the fields open for copy that is there or a title that is required.
+  const overridesOpen = overridesAsked ?? (Boolean(initialDraft?.overridesByNetwork || initialDraft?.overridesByAccount)
+    || networks.some(network => nativeProvider(network)?.requiresArticleTitle));
   const columnStyle = props.narrow ? { minWidth: 0 } : { flexBasis: 0, minWidth: 0 };
   const draftColumn = (
     <Stack gap="large" grow={!props.narrow} style={columnStyle}>
@@ -673,6 +672,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             onChange={setText}
             disabled={busy}
             multiline
+            minLines={5}
             testID="social.compose.text"
           />
           <Stack gap="small" testID="social.compose.visuals">
@@ -785,7 +785,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     disabled={busy}
                     onPress={async () => {
                       // The draft has to be there when Design brings the image back.
-                      await autosave.flush();
+                      if (!await autosave.flush()) return;
                       await props.intents.designVisual(project ? { ...draft, project } : draft, kept ? slot.id : undefined);
                     }}
                     testID="social.compose.designVisual"
@@ -956,7 +956,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             selected.includes(key) && canSubmitTarget(lastSettlement) &&
             !target.account.reconnectRequired;
           // The refusal of the last try says nothing about the one running now.
-          const settlement = busy && on ? undefined : lastSettlement;
+          const settlement = busy && on ? pendingSettlement : lastSettlement;
           return (
             <Item
               key={key}
@@ -1022,16 +1022,18 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           ) : null}
           {networks.length > 0 ? (
             <Stack gap="small" testID="social.compose.overrides">
-              <Heading level={3}>{t('plugins.social.compose.overrides', 'Per-network copy')}</Heading>
-              <Text
-                variant="meta"
-                tone="secondary"
-                value={t(
-                  'plugins.social.compose.overrides.description',
-                  'Leave a field empty to post the shared text there.',
-                )}
+              <HappierDisclosureToggle
+                label={t('plugins.social.compose.overrides', 'Per-network copy')}
+                labelEmphasis="strong"
+                size="body"
+                open={overridesOpen}
+                onPress={() => setOverridesAsked(!overridesOpen)}
+                caret={<HappierDisclosureCaret expanded={overridesOpen} density="compact" />}
+                testID="social.compose.overrides.toggle"
               />
-              {networks.flatMap((network) => {
+              {overridesOpen ? <Text tone="secondary" value={t('plugins.social.compose.overrides.description',
+                'Leave a field empty to post the shared text there.')} /> : null}
+              {!overridesOpen ? null : networks.flatMap((network) => {
                 const name = networkName(network, networkLabelForAccounts(network, props.accounts));
                 const peers = chosen.filter(target => target.account.network === network);
                 return [{ scope: 'network' as const, key: network, network, name }, ...peers.flatMap(({ account }) => {
@@ -1263,8 +1265,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 renderMedia={media => {
                   const receipt = imageReceipt(media);
                   const uri = receipt && images.get(imageKey(receipt));
-                  return uri ? <Image source={{ uri }} resizeMode="contain" style={{ width: '100%', height: '100%' }}
-                    accessibilityRole="image" accessibilityLabel={media.altText || fileName(media.path)} /> : undefined;
+                  return uri ? <PostImage media={media} uri={uri} fit="contain" /> : undefined;
                 }}
                 parts={trackedPart ?? [
                   {
@@ -1285,7 +1286,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   );
 
   return (
-    <Stack gap="large" grow={props.narrow} style={props.narrow ? { minHeight: 0 } : undefined} testID="social.compose">
+    <Stack gap="large" grow style={{ minHeight: 0 }} testID="social.compose">
       <PageHeader
         title={initialDraft ? t('plugins.social.compose.titleDraft', 'Edit draft') : t('plugins.social.compose.title', 'New post')}
         description={t(
@@ -1303,19 +1304,20 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         }
       />
       {props.notices}
-      {props.narrow ? (
-        <ScrollArea testID="social.compose.body">
+      {/* The title, the state and the send button stay put; only the draft and its preview scroll. */}
+      <ScrollArea testID="social.compose.body">
+        {props.narrow ? (
           <Stack gap="large">
             {draftColumn}
             {previewColumn}
           </Stack>
-        </ScrollArea>
-      ) : (
-        <Row gap="none" align="flex-start">
-          {draftColumn}
-          {previewColumn}
-        </Row>
-      )}
+        ) : (
+          <Row gap="none" align="flex-start">
+            {draftColumn}
+            {previewColumn}
+          </Row>
+        )}
+      </ScrollArea>
       <ContentInset>
         <Stack gap="small">
           {props.submitFailure}

@@ -35,9 +35,12 @@ export function selectDeploymentRetainedPreviousV1<T extends DeploymentReceiptHe
 
 export type DeploymentReceiptRetainedHistoryV1 = Readonly<{
     receipt: DeploymentReceiptHeaderV1;
+    /** The opened content of `receipt`, whose own row can be outside the loaded history. */
+    content?: DeploymentReceiptDetailV1['content'] | null;
     items: DeploymentReceiptHistoryV1['items'];
     complete: boolean;
     runtime: DeploymentTargetLinkHeaderV1;
+    controllerMachineId?: string | null;
     targetLinks: readonly DeploymentTargetLinkHeaderV1[];
     retainPreviousDeployments: number;
     placement: DeploymentReceiptFactsV1['placement'];
@@ -75,7 +78,9 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     // What this release replaced is history: retention decides what can be rolled back to, never what came before.
     const replaced = previous ?? selectDeploymentRetainedPreviousV1(entries, input.runtime.activeDeploymentId, undefined).find(isOlder);
     const released = isDeploymentRollbackSourceEligibleV1(input.receipt.state);
-    const previousVersion = !released ? undefined
+    const join = input.content != null ? projectDeploymentServerJoinV1({ deployment: input.receipt, content: input.content }) : undefined;
+    // Adding a server to the serving release replaced no version.
+    const previousVersion = !released || join ? undefined
         : replaced ? replaced.source ? { deploymentId: replaced.id, revision: replaced.source } : undefined
             : input.complete ? null : undefined;
     const active = entries.find(row => row.id === input.runtime.activeDeploymentId);
@@ -99,16 +104,19 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     // The latest failure can leave the recorded active release displaced or no workload running.
     // A partly failed fleet no longer runs it everywhere either.
     const displaced = latest?.id === input.receipt.id
-        && (activation || versions?.some(member => member.version?.deploymentId !== active?.id))
+        && !join && (activation || versions?.some(member => member.version?.deploymentId !== active?.id))
         && active && active.id === input.receipt.predecessorDeploymentId
         && openedHistoryReceipts.get(latest)?.content.ownServer?.rollbackTarget?.deploymentId === active.id
         && active.operation !== 'teardown' && isDeploymentRollbackSourceEligibleV1(active.state) ? active : undefined;
     // Without a displaced incumbent to restore, retry the same release this rollback attempted.
     const retryId = !displaced && input.receipt.state === 'failed' && input.receipt.operation === 'rollback'
         ? input.receipt.rollbackOfDeploymentId : undefined;
-    const candidate = displaced ?? (retryId !== undefined
-        ? retained.find(row => row.id === retryId)
-        : usesPrevious ? previous : retained.find(row => row.id === input.receipt.id));
+    // Home accepts rollout history from the current runtime Link. Earlier Links still explain what was replaced.
+    const hosted = input.placement === 'platform' && input.controllerMachineId === null;
+    const rollbackRows = hosted ? retained.filter(row => row.targetLinkId === input.runtime.id) : retained;
+    const candidate = (hosted ? undefined : displaced) ?? (retryId !== undefined
+        ? rollbackRows.find(row => row.id === retryId)
+        : join ? undefined : usesPrevious ? rollbackRows.find(isOlder) : rollbackRows.find(row => row.id === input.receipt.id));
     const source = candidate?.source;
     const targetReceipt = candidate && openedHistoryReceipts.get(candidate);
     const providerDeploymentId = targetReceipt?.content.platform?.observation.providerDeploymentId;
@@ -117,14 +125,15 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
         ? providerDeploymentId !== activeProviderDeploymentId
         : areDeploymentSourceLabelsEqualV1(source, active?.source) === false
             || areDeploymentImageSetsDistinctV1(targetReceipt?.content.images, activeReceipt?.content.images);
-    const eligible = candidate && (source || providerDeploymentId)
+    const eligible = candidate && (hosted ? providerDeploymentId : source || providerDeploymentId)
         && (retryId !== undefined || displaced || active && candidate.id !== active.id && distinctVersion) ? candidate : null;
     const available = eligible && hasDeploymentReceiptContentV1(eligible) ? eligible : null;
     const missingContent = retryId !== undefined
-        ? !available && (candidate !== undefined || input.complete && retryId !== input.runtime.activeDeploymentId) ? retryId : undefined
+        ? !available && (candidate !== undefined || input.complete && retryId !== input.runtime.activeDeploymentId
+            && (!hosted || !retained.some(row => row.id === retryId))) ? retryId : undefined
         : eligible && !available ? eligible.id : undefined;
     const completeMachineHistory = input.placement === 'machine' && input.complete;
-    const releasePruned = completeMachineHistory && released && active !== undefined
+    const releasePruned = completeMachineHistory && released && !join && active !== undefined
         && active.id !== input.receipt.id && lineage.has(input.receipt.targetLinkId) && candidate === undefined;
     const recoveryRequestKey = input.placement === 'machine' && input.receipt.operation === 'deploy' && input.receipt.state === 'failed'
         ? `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${input.receipt.id}` : null;
@@ -151,8 +160,8 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
         : null;
     return { needsOlderPages, facts: { previousVersion,
         // A full retention is counted: older pages can't add to it.
-        retainedPreviousCount: completeMachineHistory
-            || input.placement === 'machine' && retained.length >= input.retainPreviousDeployments ? retained.length : null,
+        retainedPreviousCount: !(released && join) && (completeMachineHistory
+            || input.placement === 'machine' && retained.length >= input.retainPreviousDeployments) ? retained.length : null,
         retainedRollbackTarget,
         ...(releasePruned ? { releasePruned: true } : {}),
         ...(servingVersion ? { servingVersion } : {}),
@@ -187,6 +196,16 @@ export function projectDeploymentServingMembersV1(
     }));
 }
 
+/** One more server for the release already serving; the servers that serve it are left alone. */
+export type DeploymentServerJoinV1 = Readonly<{
+    outcome: 'failed' | 'succeeded';
+    machineIds: readonly string[];
+    /** Untouched servers recorded with the release that served before this attempt. */
+    servingMachineIds: readonly string[];
+    /** The attempt asked for the release already serving, so adding the server was all it had to do. */
+    sameRelease: boolean;
+}>;
+
 /** Exact operands for the existing deployments.logs.read stage-log owner. */
 export type DeploymentReceiptLogFactV1 = Readonly<{
     scope: 'operation';
@@ -210,6 +229,11 @@ export type DeploymentReceiptFactsV1 = Readonly<{
     /** Historical restoration evidence, including whether health was verified. */
     restoration: Readonly<{ kind: 'not_attempted' | 'failed' | 'outcome_unknown' }>
         | Readonly<{ kind: 'succeeded'; health: 'healthy' | 'unverified' }>;
+    /**
+     * Another server, added or refused. Nothing changed on the servers already serving, so nothing was put back and
+     * there is nothing to roll back to. `machineIds` is empty when it was refused before any server was touched.
+     */
+    serverJoin?: DeploymentServerJoinV1;
     commitSubject: string | null;
     source: DeploymentReviewRevisionV1 | null;
     /** undefined = not captured; null = admitted first deploy without an incumbent. Display only. */
@@ -275,6 +299,12 @@ export function retainOpenedDeploymentHistoryReceiptV1(incoming: object, retaine
 /** The private receipt an opened History row was projected from; null for a header-only row. */
 export function readOpenedDeploymentHistoryReceiptV1(item: object): DeploymentReceiptDetailV1 | null {
     return openedHistoryReceipts.get(item) ?? null;
+}
+
+/** The same fact for an opened History row, without its step and log trees. */
+export function readDeploymentServerJoinV1(item: object): DeploymentServerJoinV1 | null {
+    const detail = openedHistoryReceipts.get(item);
+    return detail ? projectDeploymentServerJoinV1(detail) ?? null : null;
 }
 
 /** Lazily projects full receipt facts from an already-opened history item without a second Home read. */
@@ -365,7 +395,7 @@ export function projectDeploymentReceiptUrlFactsV1(content: DeploymentReceiptDet
 
 /** Historical evidence comes from the receipt; optional current retention facts share the opened history page. */
 export function projectDeploymentReceiptFactsV1(receipt: DeploymentReceiptDetailV1,
-    retainedHistory?: Omit<DeploymentReceiptRetainedHistoryV1, 'placement'>): DeploymentReceiptFactsV1 {
+    retainedHistory?: Omit<DeploymentReceiptRetainedHistoryV1, 'placement' | 'content'>): DeploymentReceiptFactsV1 {
     const { deployment, content } = receipt;
     const retainedStageLogs = content.platform?.stageLogs ?? content.ownServer?.stageLogs ?? [];
     const logs: DeploymentReceiptLogFactV1[] = retainedStageLogs.map(log => ({
@@ -395,13 +425,15 @@ export function projectDeploymentReceiptFactsV1(receipt: DeploymentReceiptDetail
     const forStep = (step: DeploymentStepV1, machineId?: string) => byStep.get(JSON.stringify([step.streamRef ?? step.id, machineId])) ?? [];
     const rollout = content.ownServer?.approvedInputBasis.ownServer?.rollout;
     const placement = content.platform !== undefined ? 'platform' as const : 'machine' as const;
+    const serverJoin = projectDeploymentServerJoinV1(receipt);
     return {
-        ...(retainedHistory ? selectDeploymentReceiptRetainedHistoryV1({ ...retainedHistory, placement })
+        ...(retainedHistory ? selectDeploymentReceiptRetainedHistoryV1({ ...retainedHistory, content, placement })
             : { previousVersion: undefined, retainedPreviousCount: null, retainedRollbackTarget: null }),
         placement,
         ...(deployment.acceptedExecution ? { controllerMachineId: deployment.acceptedExecution.controller.machineId } : {}),
         failure: content.failure ?? null,
-        restoration: projectRestoration(content),
+        ...(serverJoin ? { serverJoin } : {}),
+        restoration: serverJoin ? { kind: 'not_attempted' } : projectRestoration(content),
         ...projectDeploymentReceiptSourceFactsV1(content), rollbackTarget: content.ownServer?.rollbackTarget,
         logs, stageLogs, steps: [
             ...content.steps.map(step => ({ ...step, logs, stageLogs: forStep(step) })),
@@ -412,7 +444,35 @@ export function projectDeploymentReceiptFactsV1(receipt: DeploymentReceiptDetail
         ],
         ...projectDeploymentReceiptUrlFactsV1(content),
         health: { source: 'receipt', members: content.machineResults },
-        downtime: projectDeploymentDowntimeClassV1(rollout, content.ownServer?.rollbackTarget != null) ?? null,
+        // The servers that already ran it never stopped.
+        downtime: serverJoin ? null : projectDeploymentDowntimeClassV1(rollout, content.ownServer?.rollbackTarget != null) ?? null,
+    };
+}
+
+/**
+ * A joining server first restores the release its siblings serve, so its receipt records `restore` and `restoration`
+ * although no version was ever taken away. A real put-back follows an activation, and a rollback that restores its
+ * backup records that step.
+ */
+export function projectDeploymentServerJoinV1({ deployment, content }: Readonly<{
+    deployment: Pick<DeploymentReceiptHeaderV1, 'state' | 'operation'>; content: DeploymentReceiptDetailV1['content'];
+}>): DeploymentServerJoinV1 | undefined {
+    const rows = content.machineResults;
+    const { state } = deployment;
+    if (state !== 'failed' && state !== 'succeeded' || deployment.operation === 'teardown' || content.platform !== undefined
+        || content.machines.length < 2 || rows.some(row => row.activation !== 'pending')
+        || [...content.steps, ...rows.flatMap(row => row.steps)].some(step => step.id === OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1)) return undefined;
+    const joining = rows.filter(row => row.restoration !== undefined);
+    if ((state === 'succeeded' || content.failure?.phase !== 'restore') && joining.length === 0) return undefined;
+    const refused = state === 'succeeded' ? [] : joining.filter(row => row.restoration !== 'succeeded' || row.health === 'unhealthy' || row.health === 'unknown');
+    const serving = content.ownServer?.rollbackTarget;
+    return {
+        outcome: state,
+        machineIds: (refused.length > 0 ? refused : joining).map(row => row.machineId),
+        servingMachineIds: serving ? rows.filter(row => row.restoration === undefined
+            && row.currentDeploymentId === serving.deploymentId && row.health !== 'unhealthy').map(row => row.machineId) : [],
+        sameRelease: serving != null
+            && areDeploymentSourceLabelsEqualV1(projectDeploymentReviewRevisionV1(content), serving.revision) === true,
     };
 }
 

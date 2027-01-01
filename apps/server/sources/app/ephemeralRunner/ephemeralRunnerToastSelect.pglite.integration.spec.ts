@@ -1,26 +1,23 @@
+import { runnerActivationKeyFixture } from '../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { signRunnerConsentV1, signRunnerEndpointFactsV1, signRunnerEndpointProjectionProofV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
-    MACHINE_PLAIN_DATA_KEY_MARKER,
-    encodeBase64,
-    encodePlainMachineStoredContent,
-    signMachineInstallationProof,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  encodeBase64,
+  encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
-import { signRunnerClaimV1, signRunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
-import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
-import { signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
 
 import { applyPostgresMigrations } from '../../../scripts/prismaMigrations';
 import { openPgliteMigrationSession, type PgliteMigrationSession } from '../../../scripts/pgliteMigrationSession';
@@ -201,8 +198,8 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
         const sessionId = `runner-sess-${randomUUID()}`;
         const machineId = `runner-mach-${randomUUID()}`;
         const draftId = randomUUID();
-        const activationKey = tweetnacl.sign.keyPair();
-        const installationKey = tweetnacl.sign.keyPair();
+        const activationKey = runnerActivationKeyFixture();
+        const installationKey = installationKeyPairFixture();
         const installationId = randomUUID();
         const authoringCommitment = encodeBase64(new Uint8Array(32).fill(51), 'base64url');
         const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(61), 'base64url');
@@ -235,7 +232,7 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                 protocolEpoch: 1,
                 installation: {
                     installationId,
-                    publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+                    publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
                     installationXWingPublicKey: runnerXWingPublicKey,
                     proof: signMachineInstallationProof({
                         payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId, machineId, accountId: owner.id },
@@ -265,7 +262,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                     },
                 },
             },
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
 
@@ -313,7 +309,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
             authoringCommitment,
             launchManifestCommitment,
             endpointFactsProof: {
-                activationSignature: endpointFacts.activationSignature,
                 installationSignature: endpointFacts.installationSignature,
             },
             agentTargetKey: AGENT_TARGET_KEY,
@@ -336,7 +331,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                 claim: claim.payload,
                 launchManifestCommitment,
             },
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
         const brokerReadinessRequest = signRunnerBrokerReadinessRequestV1({
@@ -360,7 +354,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                 },
             },
             claim,
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
         const readiness = signRunnerReadinessV1({
@@ -378,7 +371,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                 },
                 brokerReadinessRequest,
             },
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         });
 
@@ -465,7 +457,7 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                     metadata: encodePlainMachineStoredContent({ v: 1 }),
                     dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
                     installationId,
-                    installationPublicKey: Buffer.from(installationKey.publicKey),
+                    installationPublicKey: Buffer.from(installationKey.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installationKey.publicKey),
                 },
             });
             await db.accessKey.create({
@@ -489,7 +481,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                     launchManifestCommitment: commitment,
                     creatorTokenEpoch: owner.tokenEpoch,
                 },
-                activationSecretKey: activationKey.secretKey,
                 installationSecretKey: installationKey.secretKey,
             });
 

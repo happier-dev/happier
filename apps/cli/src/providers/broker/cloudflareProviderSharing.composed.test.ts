@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { connect } from 'node:net';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { createProviderConnectionBrokerSourceOpen, resolveProviderConnectionBrokerSource, resolveProviderConnectionDirectSourceSnapshot,
   materializeProviderConnectionBrokerSource } from './providerConnectionSource';
@@ -41,7 +41,7 @@ import {
 import type { ProviderSettingsV1 } from '@happier-dev/protocol';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createProviderProbeHttpClient } from '@/providers/probe/client';
@@ -124,7 +124,7 @@ async function sourceFixture(sourceMachineId = machineId, encrypted = false, reg
     ? sealSavedSecretResourceStoredContentV1({ resourceId: 'cloudflare-secret', mode: 'e2ee', resourceDataKey,
       randomBytes: length => new Uint8Array(length).fill(19), content: secretContent })
     : sealSavedSecretResourceStoredContentV1({ resourceId: 'cloudflare-secret', mode: 'plain', content: secretContent });
-  const buildSnapshot = (): ActiveAccountSettingsSnapshot => ({ source: 'cache', scopeKey: resolveAccountSettingsScopeKeyForToken(custodianHomeToken),
+  const buildSnapshot = (): ActiveAccountSettingsSnapshot => ({ source: 'cache', scopeKey: resolveAccountSettingsScopeKey({ token: custodianHomeToken }),
     settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
     providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
     savedSecretCatalogState: 'ready', savedSecretResources: secretPresent ? [{ resourceId: 'cloudflare-secret',
@@ -366,7 +366,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
           flowKind: 'provider_broker', routeKind: 'server_relay', tunnelId: 'test-tunnel', relaySocketId: 'test-relay',
           providerBroker: binding, capProfileId: 'server-relay-v1', maxFrameBytes: 65_536, maxIdleMs: 10_000,
           maxDurationMs: 30_000, iat: 100, exp: 200, aud: 'happier-tcp-tunnel-relay-authorization' },
-        signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'AA' },
+        signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'AA' },
       } }, carrierRequest, request: { method: carrierRequest.method, pathAndQuery: carrierRequest.pathAndQuery,
         headers: carrierRequest.headers, body: Buffer.from(carrierRequest.bodyBase64, 'base64') } });
       return { result, selected };
@@ -493,7 +493,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     })).toMatchObject({ ok: true, didApply: true });
     const catalog = await fixture.catalog(home.team.id, resource.id);
     if (!catalog) throw new Error('Expected Cloudflare source catalog');
-    const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+    const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(43)), secretKey: new Uint8Array(32).fill(43) };
     const brokerPresence = () => ({ state: 'partial' as const, machineIds: new Set([home.broker.id]) });
     const openInput: Parameters<typeof openTeamCredentialProviderBroker>[0] = { actorAccountId: home.creator.id,
       authentication: { ...TEST_AUTHENTICATION, tokenEpoch: 0 },

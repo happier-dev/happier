@@ -115,8 +115,16 @@ async function installProviderPersistence(seeds: readonly Readonly<{
     });
   }
   const factory = getProviderConversationServiceFactory(lease.host, providerId);
+  const captureLifetime = (conversationSessionId: string) => {
+    const lifetime = lease.host.resolveProviderConversationAccountLifetime({ providerId, conversationSessionId });
+    if (!lifetime) throw new Error('Expected conversation Account');
+    return lifetime;
+  };
   return {
-    host: lease.host, factory, attempts, commits,
+    host: lease.host, attempts, commits, captureLifetime,
+    createAttempt(conversationSessionId: string) {
+      return factory.createAttempt(conversationSessionId, captureLifetime(conversationSessionId), attemptOptions);
+    },
     refuseNextClear(sessionId: string) { refuseClearFor = sessionId; },
     beforeNextPatch(barrier: () => Promise<void>) { beforePatch = barrier; },
     read(sessionId: string) {
@@ -133,7 +141,7 @@ describe('provider conversation service', () => {
     const admitted = createDeferred<void>();
     const release = createDeferred<void>();
     fixture.beforeNextPatch(async () => { admitted.resolve(); await release.promise; });
-    const attempt = fixture.factory.createAttempt('session-1', attemptOptions);
+    const attempt = fixture.createAttempt('session-1');
     await expect(attempt.read()).resolves.toBe('conv-old');
     const writing = attempt.write('conv-stale');
     await admitted.promise;
@@ -150,7 +158,7 @@ describe('provider conversation service', () => {
     const admitted = createDeferred<void>();
     const release = createDeferred<void>();
     fixture.beforeNextPatch(async () => { admitted.resolve(); await release.promise; });
-    const attempt = fixture.factory.createAttempt('history-session', attemptOptions);
+    const attempt = fixture.createAttempt('history-session');
     const writing = attempt.write('conv-admitted');
     await admitted.promise;
     const forget = fixture.host.forgetProviderConversationState;
@@ -168,9 +176,9 @@ describe('provider conversation service', () => {
     const fixture = await installProviderPersistence([
       { sessionId: 'session-a', conversationId: 'conv-a' }, { sessionId: 'session-b' },
     ]);
-    const old = fixture.factory.createAttempt('session-a', attemptOptions);
-    const latest = fixture.factory.createAttempt('session-a', attemptOptions);
-    const independent = fixture.factory.createAttempt('session-b', attemptOptions);
+    const old = fixture.createAttempt('session-a');
+    const latest = fixture.createAttempt('session-a');
+    const independent = fixture.createAttempt('session-b');
     await old.write('conv-old-attempt');
     await latest.write('conv-latest');
     await independent.write('conv-independent');
@@ -184,9 +192,9 @@ describe('provider conversation service', () => {
       { sessionId: 'history-session', conversationId: 'conv-retained' }, { sessionId: 'direct-session' },
     ]);
     const projectedFactory = getProviderConversationServiceFactory(Object.freeze({ ...fixture.host }), providerId);
-    const old = projectedFactory.createAttempt('history-session', attemptOptions);
-    const direct = projectedFactory.createAttempt('direct-session', attemptOptions);
-    const forget = fixture.factory.createAttempt('history-session', attemptOptions);
+    const old = projectedFactory.createAttempt('history-session', fixture.captureLifetime('history-session'), attemptOptions);
+    const direct = projectedFactory.createAttempt('direct-session', fixture.captureLifetime('direct-session'), attemptOptions);
+    const forget = fixture.createAttempt('history-session');
     await old.write('conv-late');
     await direct.write('conv-direct-current');
     await forget.forget();
@@ -195,9 +203,24 @@ describe('provider conversation service', () => {
     expect(fixture.read('direct-session')).toBe('conv-direct-current');
   });
 
+  it('finishes a queued clear after the carrier is released', async () => {
+    const fixture = await installProviderPersistence([{ sessionId: 'session-1', conversationId: 'conv-old' }]);
+    const admitted = createDeferred<void>();
+    const release = createDeferred<void>();
+    fixture.beforeNextPatch(async () => { admitted.resolve(); await release.promise; });
+    const attempt = fixture.createAttempt('session-1');
+    const writing = attempt.write('conv-current');
+    await admitted.promise;
+    const clearing = attempt.forget();
+    voiceSessionBindingStore.getState().unbind('session-1');
+    release.resolve();
+    await Promise.all([writing, clearing]);
+    expect(fixture.commits).toEqual([['session-1', 'conv-current'], ['session-1', null]]);
+  });
+
   it('keeps a failed forget invalidated until an explicit retry succeeds', async () => {
     const fixture = await installProviderPersistence([{ sessionId: 'session-1', conversationId: 'conv-old' }]);
-    const attempt = fixture.factory.createAttempt('session-1', attemptOptions);
+    const attempt = fixture.createAttempt('session-1');
     fixture.refuseNextClear('session-1');
     await expect(attempt.forget()).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
     expect(fixture.read('session-1')).toBe('conv-old');
@@ -216,8 +239,8 @@ describe('provider conversation service', () => {
     ]);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
     onTestFinished(() => clock.mockRestore());
-    await expect(fixture.factory.createAttempt('fresh', attemptOptions).read()).resolves.toBe('conv-fresh');
-    await expect(fixture.factory.createAttempt('expired', attemptOptions).read()).resolves.toBeNull();
+    await expect(fixture.createAttempt('fresh').read()).resolves.toBe('conv-fresh');
+    await expect(fixture.createAttempt('expired').read()).resolves.toBeNull();
     expect(fixture.commits).toEqual([['expired', null]]);
     expect(fixture.read('expired')).toBeNull();
   });
@@ -227,10 +250,10 @@ describe('provider conversation service', () => {
     const admitted = createDeferred<void>();
     const release = createDeferred<void>();
     fixture.beforeNextPatch(async () => { admitted.resolve(); await release.promise; });
-    const old = fixture.factory.createAttempt('session-1', attemptOptions);
+    const old = fixture.createAttempt('session-1');
     const forgettingOld = old.forget();
     await admitted.promise;
-    const replacement = fixture.factory.createAttempt('session-1', attemptOptions);
+    const replacement = fixture.createAttempt('session-1');
     const writingReplacement = replacement.write('conv-replacement');
     release.resolve();
     await Promise.all([forgettingOld, writingReplacement]);

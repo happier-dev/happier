@@ -1,6 +1,7 @@
 import type { TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
 import type { TargetActionApprovalTransitionOptions } from '../approvals/targetActionApprovalRequestTransition.js';
-import { isSavedDataApprovalRefusal, projectTargetActionApprovalInvocationV1, TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
+import { isJsonObject, type JsonObject } from '../json/strictJsonValue.js';
+import { isSavedDataApprovalRefusal, isTargetActionApprovalInputEdit, projectTargetActionApprovalInvocationV1, TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
 import { admitApprovalRequesterDecisionV1 } from '../approvals/approvalRequestV1.js';
 import { isApiTokenGrantTargetMemberV1 } from '../auth/apiTokenGrant.js';
 import { withActionAutomationNoticesV1, type ActionExecuteFailure, type ActionExecuteResult } from './actionExecutionResult.js';
@@ -31,7 +32,11 @@ export function createTargetActionAutomaticContinuationV1(deps: Readonly<{
   return createApprovalAutomaticContinuationV1<TargetActionApprovalRequestV1, TargetActionApprovalRequestV1>({
     actionAutomations: deps.actionAutomations,
     parse: input => TargetActionApprovalRequestV1Schema.parse(input),
-    invocation: request => ({ actionId: request.qualifiedActionId, input: request.input }),
+    invocation: request => {
+      const proposed = request.automaticChecks?.humanDecision?.narrowedInput;
+      return { actionId: request.qualifiedActionId, input: isJsonObject(proposed) && isJsonObject(request.input)
+        ? { ...request.input, ...proposed } : request.input };
+    },
     read: artifactId => deps.read(artifactId),
     write: async (artifactId, request, context) => {
       const updated = await deps.update({ artifactId, request, context });
@@ -94,6 +99,8 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
     origin: TargetActionApprovalRequestV1['executionOriginV1'],
   ) => boolean;
   isRequesterSourceCurrent?: (request: TargetActionApprovalRequestV1, signal?: AbortSignal) => Promise<boolean>;
+  prepareApprovalEdit?: (request: TargetActionApprovalRequestV1, input: JsonObject, signal?: AbortSignal) =>
+    Promise<JsonObject | null>;
   executeApproved?: (args: Readonly<{
     artifactId: string;
     request: TargetActionApprovalRequestV1;
@@ -125,7 +132,7 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
 
 function createDecision(deps: Parameters<typeof createTargetActionApprovalDecision>[0],
   settingsRefusal?: ActionExecuteFailure): NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> {
-  return async ({ artifactId: rawArtifactId, decision, cancelIfOpen, triggerConsent, bySettings, initialRead, context: decidingContext, callerGrant, signal }) => {
+  return async ({ artifactId: rawArtifactId, decision, narrowedInput, triggerConsent, bySettings, initialRead, context: decidingContext, callerGrant, signal }) => {
     // Nobody looked at an answer from the settings, so it carries no person's authority.
     const context = bySettings ? { ...decidingContext, authority: 'account_automation' as const } : decidingContext;
     const actionAutomations = deps.actionAutomations ?? context?.actionAutomationPort;
@@ -151,7 +158,7 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
     const originalInvocation = projectTargetActionApprovalInvocationV1(existing);
     if (!originalInvocation) return failure('approval_invalid');
     const requesterAdmission = await admitApprovalRequesterDecisionV1({
-      request: { ...existing, ...originalInvocation }, context: context ?? {},
+      request: { ...existing, ...originalInvocation }, context: context ?? {}, decision,
     });
     if (!requesterAdmission.ok) return requesterAdmission;
     if (existing.requesterConfirmation && !['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(existing.status)) {
@@ -188,7 +195,28 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
         : { kind: 'machine' as const, machineId: executor.machineId } : null);
     if (callerGrant && !isApiTokenGrantTargetMemberV1(callerGrant, decisionTarget,
       origin?.machineId ?? (executor.kind === 'daemon' ? executor.machineId : existing.replayPlacement?.machineId))) return failure('credential_scope_denied');
-    if (cancelIfOpen && existing.status !== 'open') return failure('approval_not_open');
+    if (narrowedInput !== undefined || existing.status === 'open' && decision === 'approve'
+      && existing.inputFields?.some(field => field.editable === true)) {
+      if (callerGrant || resolveHostStampedAuthority(context ?? {}) !== 'present_user'
+        || !decidingAccountId || decidingAccountId !== origin?.accountId) return failure('present_user_required');
+    }
+    let editedInput: JsonObject | null = null;
+    if (narrowedInput !== undefined) {
+      const checks = existing.automaticChecks;
+      if (decision !== 'approve' || executor.kind !== 'daemon' || existing.requesterConfirmation
+        || triggerConsent || !isTargetActionApprovalInputEdit(existing, narrowedInput)) return failure('approval_invalid');
+      if (existing.status === 'open') {
+        if (checks && (checks.phase !== 'consent' || !checks.humanApprovalRequired || checks.humanDecision)) {
+          return failure('approval_invalid');
+        }
+        try {
+          editedInput = await deps.prepareApprovalEdit?.(existing, narrowedInput, signal) ?? null;
+        } catch (error) {
+          return { ok: false, ...normalizeActionExecutorThrownError(error) };
+        }
+        if (!editedInput) return failure('approval_invalid');
+      }
+    }
     if (existing.status === 'outcome_unknown') return failure('approval_execution_outcome_unknown');
     const nextTimestamp = (request: TargetActionApprovalRequestV1) => Math.max((deps.now ?? Date.now)(), request.updatedAtMs);
     const persist = async (request: TargetActionApprovalRequestV1, revalidateDecision = false,
@@ -256,7 +284,8 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
           if ('ok' in answered) return answered;
           nextChecks = answered;
         } else if (checks.humanApprovalRequired && !checks.humanDecision) {
-          nextChecks = { ...checks, humanDecision: { kind: 'approve', decidedAtMs: now, ...decisionAttribution } };
+          nextChecks = { ...checks, humanDecision: { kind: 'approve', decidedAtMs: now, ...decisionAttribution,
+            ...(editedInput ? { narrowedInput: editedInput } : {}) } };
         } else return failure('invalid_parameters');
         const admitted = await automatic.admit(artifactId, { ...existing, updatedAtMs: now, automaticChecks: nextChecks }, executionContext(existing));
         if ('ok' in admitted) return admitted;
@@ -266,7 +295,9 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
       } else if (checks.phase === 'override') {
         if (triggerConsent) return failure('invalid_parameters');
         existing = TargetActionApprovalRequestV1Schema.parse({ ...existing, status: 'approved', updatedAtMs: now,
-          decision: { kind: 'approve', decidedAtMs: now, ...decisionAttribution }, automaticChecks: { ...checks, phase: 'passed' } });
+          decision: { kind: 'approve', decidedAtMs: now, ...decisionAttribution,
+            ...(checks.humanDecision?.narrowedInput === undefined ? {} : { narrowedInput: checks.humanDecision.narrowedInput }) },
+          automaticChecks: { ...checks, phase: 'passed' } });
         const writeFailure = await automatic.write(artifactId, existing, context ?? {});
         if (writeFailure) return writeFailure;
       }
@@ -295,7 +326,8 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
     if (existing.status === 'open') {
       const approvedAtMs = nextTimestamp(existing);
       approved = { ...existing, status: 'approved', updatedAtMs: approvedAtMs,
-        decision: { kind: 'approve', decidedAtMs: approvedAtMs, ...decisionAttribution } };
+        decision: { kind: 'approve', decidedAtMs: approvedAtMs, ...decisionAttribution,
+          ...(editedInput ? { narrowedInput: editedInput } : {}) } };
       const persistenceFailure = await persist(approved, true);
       if (persistenceFailure) {
         // A competing write or lost acknowledgment can leave consent committed.

@@ -8,7 +8,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type { useNewSessionAvailabilityState } from './useNewSessionAvailabilityState';
-import type { NewSessionProfileAvailabilityReason } from '@/components/sessions/new/modules/newSessionAgentSelection';
+import { isSessionCapableBackendEntry, type NewSessionProfileAvailabilityReason } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import type { FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
@@ -45,9 +45,9 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     /** Why this Agent can't run in the sandbox or server folder the draft points at. */
     getBackendEntryPlaceRefusal?: (entry: ResolvedBackendCatalogEntry) => string | null;
     getBackendEntryPlacementAvailability?: ReturnType<typeof useNewSessionAvailabilityState>['getBackendEntryPlacementAvailability'];
-    getEngineSelectionForTargetKey: (targetKey: string) => SessionAgentPickerSelection;
-    selectBackendTarget: (entry: ResolvedBackendCatalogEntry) => void;
-    selectEngineSelection: (entry: ResolvedBackendCatalogEntry, selection: SessionAgentPickerSelection) => void;
+    getEngineSelectionForTargetKey?: (targetKey: string) => SessionAgentPickerSelection;
+    selectBackendTarget?: (entry: ResolvedBackendCatalogEntry) => void;
+    selectEngineSelection?: (entry: ResolvedBackendCatalogEntry, selection: SessionAgentPickerSelection) => void;
     selectedMachineId: string | null;
     /** Set for a saved cloud computer: where its models come from, null being the Account's catalog. */
     modelMachineId?: string | null;
@@ -56,9 +56,10 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     selectedPath: string | null;
     selectedBackendTargetKey: string;
     selectedRuntimeDescriptor?: RuntimeDescriptorV1 | null;
-    allowSelectedAutomaticModel?: boolean;
     selectedModelDiscovery?: NewSessionEngineOptionDetailProps['modelDiscovery'];
-    selectedModelId: string;
+    selectedModelId?: string;
+    /** A step chooses the Agent only. Its setup and model detail belong to New Session. */
+    stepChoice?: true;
     selectedModelSelection?: NewSessionEngineOptionDetailProps['selectedModelSelection'];
     selectedConfigOverrides?: Readonly<Record<string, string>>;
     refreshProbe?: OptionPickerProbeState | null;
@@ -140,6 +141,7 @@ function resolveMachineAgentsPaneStatus(params: Readonly<{
 
 export type NewSessionAgentPickerOptionsState = Readonly<{
     agentPickerOptions?: ReadonlyArray<AgentInputChipPickerOption>;
+    machineAgentsPaneStatus?: MachineAgentsPaneStatus;
     selectableBackendEntries: readonly ResolvedBackendCatalogEntry[];
 }>;
 
@@ -161,7 +163,7 @@ export function buildNewSessionAgentPickerOptions(
 ): NewSessionAgentPickerOptionsState {
     const allowedAgentIds = params.machineAllowedAgentIds && new Set(params.machineAllowedAgentIds.map(normalizeBundledAgentRoutingId));
     const sessionCapableBackendEntries = params.resolvedBackendEntries.filter((entry) => (
-        entry.capabilities?.session?.supported !== false
+        isSessionCapableBackendEntry(entry)
         && (!allowedAgentIds || allowedAgentIds.has(normalizeBundledAgentRoutingId(entry.agentId)))
     ));
     const {
@@ -177,7 +179,7 @@ export function buildNewSessionAgentPickerOptions(
     });
 
     const hasNonBuiltInBackend = sessionCapableBackendEntries.some((entry) => entry.kind !== 'builtInAgent');
-    if (!allowedAgentIds && sessionCapableBackendEntries.length <= 1 && !hasNonBuiltInBackend) {
+    if (!params.stepChoice && !allowedAgentIds && sessionCapableBackendEntries.length <= 1 && !hasNonBuiltInBackend) {
         return {
             selectableBackendEntries,
         };
@@ -201,7 +203,7 @@ export function buildNewSessionAgentPickerOptions(
             compatibleBackendTargetKeys,
             unavailableBackendReasonByKey,
             selectedBackendTargetKey: params.selectedBackendTargetKey,
-            selectedModelId: params.selectedModelId,
+            selectedModelId: params.selectedModelId ?? '',
             selectedModelSelection: params.selectedModelSelection,
             teamModels: params.teamModels,
             selectedConfigOverrides: params.selectedConfigOverrides,
@@ -221,6 +223,7 @@ export function buildNewSessionAgentPickerOptions(
         : null;
 
     return {
+        ...(params.stepChoice && machineAgentsPaneStatus ? { machineAgentsPaneStatus } : {}),
         agentPickerOptions: buildSessionAgentPickerOptions({
             entries: sessionCapableBackendEntries,
             identityScope: {
@@ -268,11 +271,12 @@ export function buildNewSessionAgentPickerOptions(
                 }
                 const setup = resolveMachineAgentSetupOption(params, entry);
                 if (setup) {
-                    return presentMachineAgentSetupRow(setup, {
+                    const row = presentMachineAgentSetupRow(setup, {
                         backendTargetKey: entry.backendTargetKey,
                         installMachineAgent: params.installMachineAgent,
                         canManageMachine: params.canManageMachine,
                     });
+                    return params.stepChoice ? { ...row, disabled: true } : row;
                 }
                 if (group && wasMachineAgentLastSeenAbsent(agent)) {
                     const subtitle = t('machineAgents.lastSeenNotInstalled');
@@ -296,6 +300,7 @@ export function buildNewSessionAgentPickerOptions(
                 },
             } : undefined),
             resolveBehavior: ({ entry, presentation, favorite }) => {
+                if (!params.getEngineSelectionForTargetKey || !params.selectBackendTarget || !params.selectEngineSelection) return {};
                 // Ineligible executables open setup. Credential choice stays in
                 // model/source detail and is admitted separately at Start.
                 const setup = resolveMachineAgentSetupOption(params, entry);
@@ -333,7 +338,6 @@ export function buildNewSessionAgentPickerOptions(
                 includeConfiguredDefaultModel: entry.backendTargetKey === params.selectedBackendTargetKey
                     && params.includeSelectedConfiguredDefaultModel,
                 runtimeDescriptorV1: entry.backendTargetKey === params.selectedBackendTargetKey ? params.selectedRuntimeDescriptor : null,
-                allowAutomaticModel: entry.backendTargetKey === params.selectedBackendTargetKey ? params.allowSelectedAutomaticModel : undefined,
                 modelDiscovery: entry.backendTargetKey === params.selectedBackendTargetKey ? params.selectedModelDiscovery : undefined,
                 ...(entry.backendTargetKey === params.selectedBackendTargetKey && 'selectedConnectedServices' in params
                     ? { connectedServices: params.selectedConnectedServices } : {}),
@@ -353,10 +357,10 @@ export function buildNewSessionAgentPickerOptions(
 
 function resolveMachineAgentSetupOption(
     params: Pick<BuildNewSessionAgentPickerOptionsParams, 'getBackendEntryMachineAgent' | 'getBackendEntryPlaceRefusal' | 'getBackendEntryPlacementAvailability'
-        | 'renderMachineAgentSetup' | 'isBackendEntrySelectable'>,
+        | 'renderMachineAgentSetup' | 'isBackendEntrySelectable' | 'stepChoice'>,
     entry: ResolvedBackendCatalogEntry,
 ): MachineAgentSetupRow | null {
-    if (!params.renderMachineAgentSetup || params.isBackendEntrySelectable(entry) || params.getBackendEntryPlaceRefusal?.(entry)
+    if ((!params.renderMachineAgentSetup && !params.stepChoice) || params.isBackendEntrySelectable(entry) || params.getBackendEntryPlaceRefusal?.(entry)
         || params.getBackendEntryPlacementAvailability?.(entry).hasPresetProgram) return null;
     return resolveMachineAgentSetupRow(params.getBackendEntryMachineAgent?.(entry));
 }

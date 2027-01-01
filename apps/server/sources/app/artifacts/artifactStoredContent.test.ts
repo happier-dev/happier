@@ -4,6 +4,7 @@ import {
 } from "@happier-dev/protocol";
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from "@happier-dev/protocol/activity/accountNoticeArtifactKindsV1";
 import { deriveArtifactStoredKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
+import { buildPlainArtifactRevisionFrameV1 } from "@happier-dev/protocol/artifacts/artifactRevisionDetailsV1";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import * as privacyKit from "privacy-kit";
@@ -66,10 +67,10 @@ describe("stored Artifact readers", () => {
         expect(openArtifactStoredContentBytes({ ...context, mode: "e2ee", field: "header", content: persisted })).toBeNull();
     });
 
-    it("opens additive private metadata without relaxing revision binding or new-write admission", () => {
-        const metadata = { v: 1, artifactId: context.artifactId, bodyVersion: 3,
-            provenance: { savedBy: { kind: "person", accountId: context.accountId, future: true }, future: true }, future: true };
-        const content = contentBytes(metadata);
+    it("opens version details only for the document, version and Account mode they were saved for", () => {
+        const details = buildPlainArtifactRevisionFrameV1({ artifactId: context.artifactId, bodyVersion: 3,
+            provenance: { savedBy: { kind: "person", accountId: context.accountId } } });
+        const content = contentBytes(details);
         const input = { ...context, bodyVersion: 3, provenanceDataEncryptionKey: null, content };
         expect(openArtifactProvenanceBytes(input)).toEqual(content);
         const sealed = storePlainArtifactDbBytes({ ...context, field: "provenance", content })!;
@@ -77,11 +78,13 @@ describe("stored Artifact readers", () => {
         expect(openArtifactProvenanceBytes({ ...input, artifactId: "other" })).toBeNull();
         expect(openArtifactProvenanceBytes({ ...input, bodyVersion: 4 })).toBeNull();
         expect(openArtifactProvenanceBytes({ ...input, mode: "e2ee" })).toBeNull();
-        expect(openArtifactProvenanceBytes({ ...input, content: contentBytes({ ...metadata, bodyVersion: "3" }) })).toBeNull();
-        expect(artifactProvenanceMatchesAccountMode({ ...input, provenance: content })).toBe(false);
-        const canonical = contentBytes({ v: 1, artifactId: context.artifactId, bodyVersion: 3,
+        expect(openArtifactProvenanceBytes({ ...input, content: contentBytes({ ...details, readers: { t: "plain",
+            v: { ...details.readers!.v, bodyVersion: "3" } } }) })).toBeNull();
+        expect(artifactProvenanceMatchesAccountMode({ ...input, provenance: content })).toBe(true);
+        const oldForm = contentBytes({ v: 1, artifactId: context.artifactId, bodyVersion: 3,
             provenance: { savedBy: { kind: "person", accountId: context.accountId } } });
-        expect(artifactProvenanceMatchesAccountMode({ ...input, provenance: canonical })).toBe(true);
+        expect(openArtifactProvenanceBytes({ ...input, content: oldForm })).toBeNull();
+        expect(artifactProvenanceMatchesAccountMode({ ...input, provenance: oldForm })).toBe(false);
     });
 });
 

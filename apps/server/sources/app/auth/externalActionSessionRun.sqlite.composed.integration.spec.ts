@@ -1,4 +1,5 @@
-import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
@@ -9,7 +10,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -58,9 +59,9 @@ describe('signed Account Session Run RPC admission', () => {
 
     async function fixture(actionId: 'execution.run.start' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'scm.diffSummary.generate' | 'review.start' | 'subagents.delegate.start', preflight = false) {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'session-key' } });
@@ -117,7 +118,7 @@ describe('signed Account Session Run RPC admission', () => {
             const foreign = f.packet(randomUUID());
             expect(await verifyExternalActionMachineRpcExecution(foreign.externalActionExecution,
                 { ...foreign, resolveCurrentSessionMachine: f.resolveCurrentSessionMachine })).toBeNull();
-            const forged = f.packet(f.machine.id, nacl.sign.keyPair().secretKey);
+            const forged = f.packet(f.machine.id, installationKeyPairFixture().secretKey);
             expect(await verifyExternalActionMachineRpcExecution(forged.externalActionExecution,
                 { ...forged, resolveCurrentSessionMachine: f.resolveCurrentSessionMachine })).toBeNull();
         });
@@ -127,7 +128,7 @@ describe('signed Account Session Run RPC admission', () => {
         const f = await fixture(actionId);
         const publisherMachine = publisherOnOtherMachine
             ? await db.machine.create({ data: { id: randomUUID(), accountId: f.account.id,
-                installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(nacl.sign.keyPair().publicKey),
+                installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey),
                 metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } })
             : f.machine;
         if (publisherOnOtherMachine) await db.accessKey.create({ data: {
@@ -262,7 +263,7 @@ describe('signed Account Session Run RPC admission', () => {
         await triggerSocketHandler(f.caller, SOCKET_RPC_EVENTS.CALL, f.packet, ack);
         expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
         expect(f.forwarded).toEqual([]);
-        const forged = f.makePacket(f.session.id, nacl.sign.keyPair().secretKey);
+        const forged = f.makePacket(f.session.id, installationKeyPairFixture().secretKey);
         expect(await verifyExternalActionMachineRpcExecution(forged.externalActionExecution, forged)).toBeNull();
         const other = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const otherSession = await db.session.create({ data: { accountId: other.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
@@ -353,7 +354,7 @@ describe('signed Account Session Run RPC admission', () => {
 
     it('refuses an installation signature substitution', async () => {
         const f = await fixture('execution.run.start');
-        const packet = f.packet(f.session.id, nacl.sign.keyPair().secretKey);
+        const packet = f.packet(f.session.id, installationKeyPairFixture().secretKey);
         expect(await verifyExternalActionMachineRpcExecution(packet.externalActionExecution,
             { ...packet, resolveCurrentSessionMachine: f.resolveCurrentSessionMachine })).toBeNull();
     });

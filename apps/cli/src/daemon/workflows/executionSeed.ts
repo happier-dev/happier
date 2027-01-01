@@ -9,6 +9,7 @@ import { compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1
   projectWorkflowSeedInvocationBindingV1, resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
   type WorkflowAuthoredOccurrenceV1, type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { projectWorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
 import type { WorkflowJsonValue } from './input';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
@@ -213,8 +214,11 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     for (const fact of source.facts) {
       const { index, progress } = fact;
       if (index.lifecycle === 'superseded' || progress.invocationPath.blockId === rootPath.blockId) continue;
-      const old = sourceOccurrences(progress.invocationPath);
-      if (!old || index.attempt !== progress.attempt) return invalidCut();
+      const original = sourceOccurrences(progress.invocationPath);
+      if (!original || index.attempt !== progress.attempt) return invalidCut();
+      const old = progress.stepSettings === undefined ? original : {
+        ...original, block: projectWorkflowRunStepSettingsV1(original.block, progress.stepSettings),
+      };
       const position = positionOf(progress.invocationPath, old, sourceCut, sourceOccurrences);
       if (position !== 'before' && position !== 'enclosing') continue;
       const next = targetOccurrences(progress.invocationPath);
@@ -224,10 +228,19 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       const retainedBranchId = position === 'before' && progress.frame?.source.kind === 'branch'
         ? progress.frame.source.branchId : undefined;
       const compareStructure = position === 'enclosing' || retainedBranchId !== undefined;
+      const reusesLoopRounds = seed.kind === 'replay'
+        && (position === 'enclosing' || progress.frame?.source.kind === 'iteration');
+      const comparableBlock = (block: WorkflowBlock) => {
+        if (reusesLoopRounds && block.kind === 'loop' && block.repetition.kind === 'until') {
+          // The destination may set other limits for rounds it will admit.
+          const { maxIterations: _count, maxElapsedMs: _elapsed, ...repetition } = block.repetition;
+          return { ...block, body: compareStructure ? [] : block.body, repetition };
+        }
+        return compareStructure ? enclosingSpec(block, retainedBranchId) : block;
+      };
       if (!next || compareWorkflowAuthoredOccurrencesV1(next, old) !== 'selected'
         || !overridden && (!sameAuthoredValue(old.definition.defaults, next.definition.defaults)
-        || !sameAuthoredValue(compareStructure ? enclosingSpec(old.block, retainedBranchId) : old.block,
-          compareStructure ? enclosingSpec(next.block, retainedBranchId) : next.block))) return invalidCut();
+        || !sameAuthoredValue(comparableBlock(old.block), comparableBlock(next.block)))) return invalidCut();
       if (!overridden && position === 'before' && old.block.kind === 'workflow') {
         // A reused call keeps its answer only while the Workflow it called does the same work and returns the same part.
         const { workflowRef } = old.block;
@@ -280,7 +293,8 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
         acceptedAtMs: Date.parse(index.createdAt), blockKind, result, reading, frame, container, wait, reason: reason?.code,
         ...(reason?.message === undefined ? {} : { reasonMessage: reason.message }),
         ...(progress.judgedGoalRevision === undefined ? {} : { judgedGoalRevision: progress.judgedGoalRevision }),
-        ...(container && index.lifecycle === 'completed'
+        // A completed Group has a result selector even without a progress container.
+        ...((container || blockKind === 'group') && index.lifecycle === 'completed'
           ? { containerResult: { kind: 'container' as const, containerRecordId: index.id } } : {}),
       } satisfies WorkflowCoordinatorInvocation;
       add(index, row, parentPathKey);
@@ -333,10 +347,10 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
         case 'readByLogicalInvocation':
           return async (id: string) => seededRows.get(id)?.row ?? await base.readByLogicalInvocation(id);
         case 'listCurrentMembers':
-          return async (parentKey: string) => {
+          return async (parentKey: string, openContent?: boolean) => {
             const parent = await resolveParent(parentKey);
             const seeded = membersByParent.get(parent);
-            const actual = rowsByKey.has(parentKey) ? [] : await base.listCurrentMembers(parentKey);
+            const actual = rowsByKey.has(parentKey) ? [] : await base.listCurrentMembers(parentKey, openContent);
             if (!seeded) return actual;
             const combined = new Map([...seeded].map(([ordinal, id]) => [ordinal, seededRows.get(id)!.index]));
             for (const member of actual) combined.set(member.memberOrdinal, member);

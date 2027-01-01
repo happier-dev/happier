@@ -51,6 +51,8 @@ beforeAll(async () => {
   console.info('[mtls-qa] starting strict gateway and both source Homes');
   const startup = await Promise.allSettled([
     createStrictHomeGatewayFixture({
+      // The other certificate journeys use the fixture's P-256 and RSA keys.
+      keys: 'P-384',
       protectedPort,
       homeUrl: `http://127.0.0.1:${homePort}`,
       ordinaryHomeUrl: `http://127.0.0.1:${controlPort}`,

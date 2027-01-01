@@ -8,16 +8,18 @@ const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
 import { requiresLiveApprovalInput } from '../actions/specs/definition.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
 import { PROJECT_PREPARE_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
+import { isFileEditorMutationActionId } from '../actions/scopeActionIdsV1.js';
+import { readFileEditorApprovalReview } from '../actions/scopeActionFamily.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1, settleApprovalExecutionOriginReplayInputsV1, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
-import { RPC_ERROR_CODES } from '../rpc/errors.js';
+import { isRpcMachineAdmissionUnavailableCause, RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import { SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1, type SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
 import { actionAutomationTriggerKeyV1, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
-import { isRequesterAppSessionAccessV1, resolveApprovalExecutor } from './resolveApprovalExecutor.js';
+import { isRequesterAppSecondOpinionV1, isRequesterAppSessionAccessV1, resolveApprovalExecutor } from './resolveApprovalExecutor.js';
 import { projectApprovalArtifactReceiptFactsV1 } from './approvalArtifactHeaderV1.js';
 import { readPluginPublicationApprovalSubject } from './creation.js';
 import { developmentPluginInstallApprovalIdentityV1, digestApprovalTranscriptToolInputV1, digestMachineTerminalMemberV1,
@@ -67,10 +69,10 @@ export function isApprovalResultRouteUnavailableV1(code: string | null | undefin
     || isMachineRequestReachabilityFailureV1({ rpcErrorCode: code });
 }
 
-/** Nothing was sent, because the route was away: a host may send the result again without a person. */
+/** Nothing was sent: the route was away, or the Home refused before forwarding (computer offline, revoked, replaced or missing). A host may send the result again without a person; delivery checks admission again. */
 export function canReplayApprovalResultDeliveryV1(delivery: SessionInputAdmissionResultV1): boolean {
   const cause = delivery.status === 'rejected' ? delivery.failureCause : undefined;
-  if (cause?.phase === SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1) return true;
+  if (cause?.phase === SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1 || isRpcMachineAdmissionUnavailableCause(cause)) return true;
   return Boolean(cause && 'errorCode' in cause && cause.phase === 'approval.result.delivery'
     && isApprovalResultRouteUnavailableV1(cause.errorCode));
 }
@@ -184,7 +186,8 @@ export function settleApprovalRequestReplayInputs(request: ApprovalRequest, exec
   const executionOriginV1 = settleApprovalExecutionOriginReplayInputsV1(request.executionOriginV1);
   const automaticChecks = request.automaticChecks;
   const humanDecision = automaticChecks?.humanDecision;
-  const { admittedSessionRolesV1: _sessionRoles, startedCrewRunRow: _crewRow, startedCrewRunRole: _crewRole, ...receiptSubject } = settled;
+  const { admittedSessionRolesV1: _sessionRoles, startedCrewRunRow: _crewRow, startedCrewRunRole: _crewRole,
+    admittedSessionBirthSettings: _birthSettings, ...receiptSubject } = settled;
   return { ...receiptSubject, requestInputDigest, executionOriginV1,
     ...(request.launchProfile ? { launchProfile: projectApprovedLaunchProfileReceiptV1(request.launchProfile) } : {}),
     ...(Object.keys(settledReceiptV1).length ? { settledReceiptV1 } : {}),
@@ -209,6 +212,7 @@ function projectApprovalReceiptFacts(request: ApprovalRequestV2, execution: Appr
   const service = request.actionId === 'localServices.launcher.start'
     ? DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(request.actionArgs) : null;
   const serviceName = service?.success ? readLocalServiceDeclarationName(service.data.declaration) : null;
+  const fileEdit = isFileEditorMutationActionId(request.actionId) ? readFileEditorApprovalReview(request.preview) : undefined;
   const pluginObligationKey = readPluginPublicationApprovalSubject(request)?.localId;
   const pending = request.actionId === 'plugins.install' ? readPluginInstallApprovalPendingReview(request.preview) : null;
   const development = pending ? developmentPluginInstallApprovalIdentityV1(pending, request.executionOriginV1) : null;
@@ -224,6 +228,7 @@ function projectApprovalReceiptFacts(request: ApprovalRequestV2, execution: Appr
     ...(terminal?.success ? { terminalMemberDigest: digestMachineTerminalMemberV1(terminal.data as Record<string, unknown>) } : {}),
     ...(service?.success ? { serviceStart: { machineId: service.data.machineId, targetId: service.data.targetId,
       ...(serviceName ? { name: serviceName } : {}) } } : {}),
+    ...(fileEdit ? { fileEdit: { path: fileEdit.path, ...(fileEdit.resolution ? { resolution: fileEdit.resolution } : {}) } } : {}),
     ...(pluginObligationKey ? { pluginObligationKey } : {}),
     ...(pending ? { pluginInstall: { pendingChangeId: pending.pendingChangeId, reviewDigest: digestPluginInstallApprovalReviewV1(pending),
       ...(development ? { developmentIdentityDigest: digestPluginInstallDevelopmentIdentityV1(development) } : {}) } } : {}),
@@ -598,6 +603,10 @@ export function decideApprovalRequestTransition(
     // Cancellation owns only unclaimed custody. The writer may have re-read
     // an execution claim after the canceling caller read `approved`.
     && !(next.execution.errorCode === 'approval_canceled' && next.execution.effectAttempted === false);
+  const isSecondOpinionPublicationRetry = existing.v === 2 && next.v === 2
+    && existing.status === 'executing' && options?.expectedStatus === 'executing' && next.status === 'approved'
+    && isRequesterAppSecondOpinionV1(existing) && isApprovalRequestExecutionApproved(next)
+    && next.execution === undefined && isNextUpdateValid();
   // Read-back may settle the original admitted worker link, but can never
   // grant another effect claim or rewrite its subject, decision or start time.
   const isWorkspaceLinkReadBack = existing.v === 2 && next.v === 2
@@ -617,6 +626,7 @@ export function decideApprovalRequestTransition(
       && !isApprovedPreExecutionFailure
       && !isLegacyApprovedStaleFailure
       && !isExecutingTerminal
+      && !isSecondOpinionPublicationRetry
       && !isWorkspaceLinkReadBack
       && !isStorageRetryReceipt
       && !isDeliveryReceipt

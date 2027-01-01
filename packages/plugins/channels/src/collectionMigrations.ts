@@ -3,7 +3,7 @@ import type { PluginAccountCollectionMigration } from '@happier-dev/plugin-sdk/c
 import { PluginMachineExecutionOriginV1Schema, getPluginMachineExecutionRouting } from '@happier-dev/plugin-sdk/actions';
 import { arePluginMachineExecutionOriginsEqual } from '@happier-dev/plugin-sdk';
 import { CHANNEL_DELIVERIES_COLLECTION_ID, CHANNEL_STATE_COLLECTION_ID } from '@happier-dev/plugin-sdk/protocol';
-import { ConversationProviderConnectionStopInputV1Schema, conversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
+import { CHANNEL_STATE_INGRESS_SELECTOR_V1, ConversationProviderConnectionStopInputV1Schema, conversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
 
 export { CHANNEL_DELIVERIES_COLLECTION_ID, CHANNEL_STATE_COLLECTION_ID };
 
@@ -12,7 +12,7 @@ export const CHANNEL_STATE_MIGRATIONS_ARTIFACT_ID = 'channel-state-migrations';
 
 export const CHANNEL_STATE_FIELD = {
   id: 'id',
-  recordKind: 'record-kind',
+  recordKind: CHANNEL_STATE_INGRESS_SELECTOR_V1.recordKindField,
   version: 'v',
   connectionId: 'connection-id',
   bindingId: 'binding-id',
@@ -29,11 +29,11 @@ export const CHANNEL_STATE_FIELD = {
 
 export const CHANNEL_STATE_RECORD_KIND = {
   connection: 'connection',
-  binding: 'binding',
+  binding: CHANNEL_STATE_INGRESS_SELECTOR_V1.bindingRecordKind,
   pullRequestRelation: 'pull-request-relation',
   connectionIdentityKey: 'connection-identity-key',
   connectionReservation: 'connection-reservation',
-  ingressObligation: 'ingress-obligation',
+  ingressObligation: CHANNEL_STATE_INGRESS_SELECTOR_V1.obligationRecordKind,
   ingressCensus: 'ingress-census',
   checkpoint: 'checkpoint',
   projectionFrontier: 'projection-frontier',
@@ -526,6 +526,18 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
     toSchemaVersion: 39,
     // Every retained start failure is also valid without the copied reason lists.
     migrate: (value) => value,
+  }, {
+    id: 'channel-state-v39-to-v40',
+    fromSchemaVersion: 39,
+    toSchemaVersion: 40,
+    // Existing bindings retain automatic replies by omitting the new policy field.
+    migrate: (value) => value,
+  }, {
+    id: 'channel-state-v40-to-v41',
+    fromSchemaVersion: 40,
+    toSchemaVersion: 41,
+    // Existing Watches inherit their Session's admitted rounds.
+    migrate: (value) => value,
   }],
   [CHANNEL_DELIVERIES_COLLECTION_ID]: [{
     id: 'channel-deliveries-v1-to-v2',
@@ -569,6 +581,11 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
     fromSchemaVersion: 7,
     toSchemaVersion: 8,
     // Adopt the owner/update-time index without rewriting delivery custody.
+    migrate: (value) => value,
+  }, {
+    id: 'channel-deliveries-v8-to-v9',
+    fromSchemaVersion: 8,
+    toSchemaVersion: 9,
     migrate: (value) => value,
   }],
 } satisfies Readonly<Record<string, readonly PluginAccountCollectionMigration[]>>;

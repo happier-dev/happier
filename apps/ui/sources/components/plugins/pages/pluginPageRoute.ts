@@ -1,8 +1,10 @@
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { normalizePluginUiSubPathV1, PluginUiDestinationReferenceV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readTriageEntryRouteSegmentV1, TRIAGE_APP_PAGE_DESTINATION_V1 } from '@happier-dev/triage-protocol/v1';
+import { isInternalTaskReferenceV1, sameTriageEntryReference } from '@happier-dev/protocol/tasks/entryRefV1';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
 import { getSavedHomeConnectionAddress, type ServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -73,6 +75,15 @@ export function pluginAppPageRouteSelectsEntry(pluginId: string, subPath: string
         && (readPluginAppPageLocation(subPath)?.subPath.split('/').some(isTriageEntrySegment) ?? false);
 }
 
+/** Whether two locations of a page show the same entry: an address keeps what belongs to its entry only then. */
+export function pluginAppPagePathsShowSameEntry(left: string, right: string): boolean {
+    const [from, to] = [left, right].map(path => path.split('/').map(readTriageEntryRouteSegmentV1).find(entry => entry !== null));
+    if (!from || !to) return false;
+    // A Task's owner reaches it under the owner's Account or as personal: the page writes the second over the first.
+    return sameTriageEntryReference(from, to)
+        || (from.entryId === to.entryId && isInternalTaskReferenceV1(from) && isInternalTaskReferenceV1(to));
+}
+
 function isTriageEntrySegment(segment: string): boolean {
     return readTriageEntryRouteSegmentV1(segment) !== null;
 }
@@ -109,7 +120,7 @@ export function parsePluginAppPageRoutePath(href: string): Readonly<{
     } catch { return null; }
 }
 
-export type PluginPageTarget = Readonly<{ kind: 'app'; context?: Readonly<{ kind: 'review'; reviewId: string; serverId?: string | null }> }> | Readonly<{
+export type PluginPageTarget = Readonly<{ kind: 'app'; context?: Readonly<{ kind: 'review'; reviewId: string; serverId?: string | null; task?: TaskResourceAddressV1 }> }> | Readonly<{
     kind: 'project';
     workspaceRefId: string;
     serverId?: string | null;
@@ -123,7 +134,7 @@ export function pluginPageTargetKey(target: PluginPageTarget): string {
     if (target.kind === 'deploymentEnvironment') {
         return JSON.stringify([target.kind, target.serverId, target.projectSourceId, target.environmentId]);
     }
-    return target.kind === 'app' ? target.context ? JSON.stringify(['app', 'review', target.context.serverId ?? null, target.context.reviewId]) : 'app' : JSON.stringify([
+    return target.kind === 'app' ? target.context ? JSON.stringify(['app', 'review', target.context.serverId ?? null, target.context.reviewId, target.context.task?.ownerAccountId ?? null, target.context.task?.taskId ?? null]) : 'app' : JSON.stringify([
         'project', target.serverId ?? null, target.workspaceRefId,
         target.rawWorktreeId ?? null, target.rawActiveRootPath ?? null,
     ]);
@@ -153,7 +164,7 @@ export function buildPluginPageRoutePath(input: PluginPageTarget & Readonly<{
             const query = new URLSearchParams({ pluginId: input.pluginId, localId: input.localId });
             if (subPath) query.set('pluginPath', subPath);
             if (input.view != null && input.view !== input.localId) query.set('view', input.view);
-            const path = reviewViewRoute(input.context.reviewId, { serverId: input.context.serverId ?? undefined });
+            const path = reviewViewRoute(input.context.reviewId, { serverId: input.context.serverId ?? undefined, task: input.context.task });
             return `${path}${input.context.serverId == null ? '?' : '&'}${query}`;
         }
         case 'project': return buildPluginProjectPageRoutePath(input);

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AcpCatalogRecordV1Schema, AcpCatalogRowMutationV1Schema } from './catalogSchemasV1.js';
@@ -246,7 +247,7 @@ export const AcpCatalogCleanupV1Schema = lazyZodSchema(() => z.discriminatedUnio
 ]));
 export type AcpCatalogCleanupV1 = z.infer<typeof AcpCatalogCleanupV1Schema>;
 
-export const AgentsAcpBackendsUpsertOutputV1Schema = lazyZodSchema(() => z.union([z.strictObject({
+export const AgentsAcpBackendsUpsertOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([z.strictObject({
   backend: AcpBackendDefinitionV1Schema,
   revision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
   cleanup: z.optional(AcpCatalogCleanupV1Schema),
@@ -255,7 +256,7 @@ export const AgentsAcpBackendsUpsertOutputV1Schema = lazyZodSchema(() => z.union
   backend: AcpBackendDefinitionV1Schema,
   machines: z.array(z.strictObject({ machineId: z.string().check(z.minLength(1)), fit: AcpPlatformFitV1Schema,
     commandFound: z.nullable(z.boolean()), preparation: MachineAgentInventoryItemSchema.shape.preparation })),
-})]));
+})])));
 
 /** `agents.acp.backends.delete`: remove one custom ACP agent from the Account catalog. */
 export const AgentsAcpBackendsDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -263,8 +264,8 @@ export const AgentsAcpBackendsDeleteInputV1Schema = lazyZodSchema(() => z.strict
   ...capturedRevisionFields(),
 }).check(z.superRefine(validateCapturedRevision)));
 export type AgentsAcpBackendsDeleteInputV1 = z.infer<typeof AgentsAcpBackendsDeleteInputV1Schema>;
-export const AgentsAcpBackendsDeleteOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const AgentsAcpBackendsDeleteOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   backendId: z.string(),
   deleted: z.literal(true),
   cleanup: z.optional(AcpCatalogCleanupV1Schema),
-}));
+})));

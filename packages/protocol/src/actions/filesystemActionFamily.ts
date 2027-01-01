@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { FILESYSTEM_ACTION_IDS, FILESYSTEM_MUTATION_ACTION_IDS, FILESYSTEM_TRANSFER_ACTION_IDS } from './filesystemActionIdsV1.js';
 export { FILESYSTEM_ACTION_IDS, FILESYSTEM_EFFECT_ACTION_IDS, FILESYSTEM_MUTATION_ACTION_IDS, FILESYSTEM_TRANSFER_ACTION_IDS, FILESYSTEM_BROWSER_ACTION_IDS_V1 } from './filesystemActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -246,7 +247,7 @@ export const FilesystemUploadOutputSchema = lazyZodSchema(() => z.union([
     sha256: z.string().check(z.regex(/^[a-f0-9]{64}$/i)) }),
   FilesystemTransferFailureSchema,
 ]));
-export const FilesystemDownloadOutputSchema = lazyZodSchema(() => z.union([
+export const FilesystemDownloadOutputSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ success: z.literal(true), status: z.literal('accepted'), operationId: z.string().check(z.minLength(1)),
     destinationId: z.string().check(z.minLength(1)), prepared: FilesystemPreparedExportSchema, entryTree: FilesystemEntryTreeDescriptorSchema }),
   z.strictObject({ success: z.literal(true), status: z.literal('accepted'), operationId: z.string().check(z.minLength(1)),
@@ -255,7 +256,7 @@ export const FilesystemDownloadOutputSchema = lazyZodSchema(() => z.union([
     destinationId: z.string().check(z.minLength(1)), name: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()),
     sha256: z.string().check(z.regex(/^[a-f0-9]{64}$/i)) }),
   FilesystemTransferFailureSchema,
-]));
+])));
 export const FileDownloadResultV1ProtocolSchema = projectZodProtocolSchema(FilesystemDownloadOutputSchema);
 export type FileDownloadResultV1 = z.infer<typeof FilesystemDownloadOutputSchema>;
 export const FilesystemTransferCancelOutputSchema = lazyZodSchema(() => z.union([

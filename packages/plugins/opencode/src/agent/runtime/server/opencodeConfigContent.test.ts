@@ -16,12 +16,11 @@ describe('OpenCode config composition', () => {
     const rootPath = '/fixture/opencode-config';
     const authPart = buildOpenCodeV2ConnectedAuthConfigPart({
       configHome: rootPath,
-      directApiKeys: { openai: 'selected-key' },
       requestAuthProviders: ['anthropic'],
     });
     const spec = buildOpenCodeManagedServerSpawnSpec({
       id: 'opencode-server', dialect: 'v2', systemToolId: 'opencode2',
-      configParts: [authPart],
+      configParts: [{ providers: { openai: { settings: { apiKey: 'selected-key' } } } }, authPart],
       env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({
         providers: { openai: { settings: { baseURL: 'https://model.example/v1' } } },
         plugins: ['provider-plugin'],

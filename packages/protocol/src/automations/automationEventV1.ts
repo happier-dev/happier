@@ -11,8 +11,10 @@ import { AutomationOverlapPolicyV1Schema } from './automationTriggerDefinition.j
 import { AUTOMATION_EVENT_DECIMAL_V1_PATTERN, readAutomationJsonPointerArrayIndexV1 } from './automationEventFilterV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { AutomationObservationOnlyIntentV1Schema, PluginEventAutomationSetupResultV1Schema } from './automationEventSetupResultV1.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { SCM_HOSTING_PULL_REQUEST_ACTIVE_ACTIONS_V1 } from '../scm/pullRequestLifecycleActionsV1.js';
+import { isRepositoryWorkflowBindingV1 } from '../workflows/workflowDefinitionRefV1.js';
+import { AutomationObservationOnlyIntentV1Schema, PluginEventAutomationSetupResultV1Schema, readManagedGithubRepositoryEventV1 } from './automationEventSetupResultV1.js';
+import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../json/storedReadSchema.js';
 
 import {
   AutomationReplyHandoffStateV1Schema,
@@ -259,6 +261,7 @@ export {
   AutomationObservationTransportKindV1Schema,
   AutomationQualifiedPluginContributionRefV1Schema,
   PluginEventAutomationDeclarationV1Schema,
+  readScmPullRequestReviewSetupSourceV1,
 } from './automationEventDeclarationV1.js';
 export type {
   AutomationObservationTransportKindV1,
@@ -699,6 +702,8 @@ export const AutomationEventTriggerDefinitionStoredPayloadV1Schema = lazyZodSche
   maximumObservationAgeMs: zMini.nullable(NONNEGATIVE_SAFE_INTEGER_SCHEMA),
   defaultApprovalProfileId: zMini.optional(zMini.nullable(ApprovalProfileIdV1Schema)),
   strangersCanWrite: PluginEventAutomationSetupResultV1Schema.shape.strangersCanWrite,
+  /** App-owned verifier for an SEP-3415 subscription on a Home with private verification. Encrypted definitions only. */
+  sep3415WebhookSigningSecret: z.optional(z.string().check(z.minLength(1))),
   /** Preview Environment chosen for this Event. The Home's readable copy must name the same one. */
   deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
 }));
@@ -754,15 +759,29 @@ function compareAutomationEventDecimals(left: string, right: string): number {
   return (aDigits === bDigits ? 0 : aDigits < bDigits ? -1 : 1) * direction;
 }
 
+/** Repository workflow starts impose their own lifecycle constraint in addition to saved filters. */
+export function readAutomationEventFilterPolicyV1(workflowBinding: unknown,
+  eventRef: Readonly<{ pluginId: string; localId: string }>): 'activePullRequest' | undefined {
+  return isRepositoryWorkflowBindingV1(workflowBinding) && readManagedGithubRepositoryEventV1(eventRef) === 'pull_request'
+    ? 'activePullRequest' : undefined;
+}
+
 /** A total, coercion-free runtime evaluator; authoring validates schema leaf types separately. */
 export function evaluateAutomationEventFilterResultV1(
   filter: AutomationEventFilterV1 | null,
   payload: unknown,
+  policy?: 'activePullRequest',
 ): Readonly<{ matched: true }> | Readonly<{ matched: false; filterRuleIndex?: number }> {
+  if (filter === null && policy === undefined) return { matched: true };
+  const parsedPayload = PluginJsonValueV2Schema.safeParse(payload);
+  if (!parsedPayload.success) return { matched: false };
+  if (policy === 'activePullRequest') {
+    const action = resolveJsonPointer(parsedPayload.data, '/pullRequest/action');
+    if (!SCM_HOSTING_PULL_REQUEST_ACTIVE_ACTIONS_V1.some(active => active === action)) return { matched: false };
+  }
   if (filter === null) return { matched: true };
   const parsedFilter = AutomationEventFilterV1Schema.safeParse(filter);
-  const parsedPayload = PluginJsonValueV2Schema.safeParse(payload);
-  if (!parsedFilter.success || !parsedPayload.success) return { matched: false };
+  if (!parsedFilter.success) return { matched: false };
   const matches = (clause: AutomationEventFilterClauseV1): boolean => {
     const candidate = resolveJsonPointer(parsedPayload.data, clause.field);
     if (clause.op === 'eq') return sameAutomationJsonScalar(candidate, clause.value);
@@ -790,8 +809,9 @@ export function evaluateAutomationEventFilterResultV1(
 export function evaluateAutomationEventFilterV1(
   filter: AutomationEventFilterV1 | null,
   payload: unknown,
+  policy?: 'activePullRequest',
 ): boolean {
-  return evaluateAutomationEventFilterResultV1(filter, payload).matched;
+  return evaluateAutomationEventFilterResultV1(filter, payload, policy).matched;
 }
 
 /**
@@ -866,14 +886,15 @@ export const AutomationEventStoredDefinitionProjectionV1Schema = lazyZodSchema((
   automationId: asProtocolZod(AutomationIdV1Schema),
   triggerId: AutomationTriggerIdSchema,
   triggerRevision: AutomationTriggerRevisionSchema,
-  eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
+  eventRef: exactAnswerPart(asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema)),
   sourceSelectorId: AutomationSourceSelectorIdV1Schema,
   sourceContractVersion: POSITIVE_SAFE_INTEGER_SCHEMA,
-  observationTransport: AutomationEventSourceObservationTransportV1Schema,
-  storedDefinitionEnvelope: AutomationStoredContentEnvelopeV1Schema,
+  observationTransport: exactAnswerPart(AutomationEventSourceObservationTransportV1Schema),
+  storedDefinitionEnvelope: exactAnswerPart(AutomationStoredContentEnvelopeV1Schema),
+  filterPolicy: z.optional(z.literal('activePullRequest')),
   /** For the private host opening a sealed definition originally saved as polling. */
   managedRepositoryHook: z.optional(z.literal(true)),
-  payloadSchema: PluginJsonSchemaV2Schema,
+  payloadSchema: exactAnswerPart(PluginJsonSchemaV2Schema),
   subjectServerId: z.optional(MachineTargetV1Schema.shape.serverId),
   subjectProjections: z.optional(z.array(PluginSubjectProjectionV1Schema)),
   subjectKinds: z.optional(z.array(PluginSubjectKindContributionV1Schema)),
@@ -891,7 +912,7 @@ export const AutomationEventStoredDefinitionsReadResultV1Schema = lazyZodSchema(
   z.strictObject({
     kind: z.literal('page'),
     revision: UNSIGNED_DECIMAL_BIGINT_SCHEMA,
-    eventDeclarationRelease: AutomationEventDeclarationReleaseV1Schema,
+    eventDeclarationRelease: exactAnswerPart(AutomationEventDeclarationReleaseV1Schema),
     // Opaque host-private scope evidence. The public source-list Action never
     // exposes it; the adopted-definition owner uses it to invalidate a local
     // cursor when the generic endpoint target changes without a catalog edit.
@@ -902,7 +923,7 @@ export const AutomationEventStoredDefinitionsReadResultV1Schema = lazyZodSchema(
   z.strictObject({
     kind: z.literal('unchanged'),
     revision: UNSIGNED_DECIMAL_BIGINT_SCHEMA,
-    eventDeclarationRelease: AutomationEventDeclarationReleaseV1Schema,
+    eventDeclarationRelease: exactAnswerPart(AutomationEventDeclarationReleaseV1Schema),
     scope: z.optional(PRIVATE_STORED_DEFINITION_SCOPE_SCHEMA),
     checkpointRetirements: zMini.optional(AutomationEventCheckpointRetirementsV1Schema),
   }),

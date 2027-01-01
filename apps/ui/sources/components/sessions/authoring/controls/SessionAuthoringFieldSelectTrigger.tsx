@@ -8,6 +8,7 @@ import {
 
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import type { AgentInputExtraActionChip, AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 
 /**
@@ -85,8 +86,11 @@ export function SessionAuthoringFieldSelectTrigger(
   );
 }
 
-/** `select`: a bordered select sized to its value; `field`: the same select at the width its settings row gives fields. */
-export type SessionAuthoringChipHostTrigger = 'chip' | 'select' | 'field';
+/**
+ * `select`: a bordered select sized to its value; `field`: the same select at the width its settings row gives fields;
+ * `value`: the value alone, for somebody who can only read it.
+ */
+export type SessionAuthoringChipHostTrigger = 'chip' | 'select' | 'field' | 'value';
 
 /**
  * A composer chip descriptor (Connected Services, MCP servers) in either trigger: its own chip, or the
@@ -110,11 +114,13 @@ export function SessionAuthoringChipDescriptorTrigger(props: Readonly<{
     // A descriptor with a value of its own reads as field and value ("Runs through: ChatGPT · Work"), so a row of
     // selects keeps each one short (WF-ACCEPT-1118B item 5: the How card's Who runs it holds one line at 1440).
     const fieldValue = popover?.fieldValue;
+    const label = props.unsetLabel ?? fieldValue ?? popover?.label ?? title;
+    if (props.trigger === 'value') return <FieldValueText testID={`${props.testID}-select`}>{label}</FieldValueText>;
     return (
         <SessionAuthoringFieldSelectTrigger
             anchorRef={props.anchorRef}
             title={fieldValue === undefined ? title : props.chip.placement?.title ?? title}
-            label={props.unsetLabel ?? fieldValue ?? popover?.label ?? title}
+            label={label}
             span={props.trigger === 'field' ? 'field' : 'content'}
             quiet={props.unsetLabel !== undefined}
             leading={popover?.icon?.(theme.colors.text.secondary)}

@@ -32,6 +32,7 @@ import type {
     ForkLifecycleResult,
 } from './forkLifecycleTypes';
 import type { SessionLifecycleMachineDeps } from '../sessionLifecycleTypes';
+import { readForkSessionBirthSettings, type ForkBirthReadContext } from '@/session/creation/readForkSessionBirthSettings';
 import { prepareForkSessionBirth } from './prepareForkSessionBirth';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
@@ -85,6 +86,7 @@ function describeNativeForkRequestMismatch(
 
 export async function attemptNativeForkOpen(params: Readonly<{
     credentials: ForkLifecycleCredentials;
+    birthContext?: ForkBirthReadContext;
     parentSessionId: string;
     parentMetadata: ForkLifecycleMetadata;
     directory: string;
@@ -172,6 +174,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
     }).inherited;
     const runtimeDescriptorV1 =
         readRuntimeDescriptorV1FromMetadata(params.parentMetadata) ?? undefined;
+    const birthSettings = await readForkSessionBirthSettings(params);
     const result = await params.spawnSession({
         directory: params.directory,
         backendTarget: params.forkBackendResolution.backendTargetV2,
@@ -182,6 +185,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
         ...inheritedForkOverrides.spawn,
         ...launchProfile,
         ...birth,
+        ...birthSettings,
     } satisfies SpawnSessionOptions);
 
     if (result.type === 'error') {

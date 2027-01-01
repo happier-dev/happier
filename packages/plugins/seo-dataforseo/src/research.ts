@@ -179,6 +179,8 @@ export async function saveMentions(result: Awaited<ReturnType<typeof measureMent
     const body = `# AI mentions · ${researchMarkdown(domain)}
 
 Measured ${documentTime(invokedAtMs)} on ${platform === 'google' ? 'Google' : 'ChatGPT'} · ${documentMarket(locationCode, languageCode)}
+Period covered: point-in-time snapshot at ${documentTime(invokedAtMs)}.
+Source: DataForSEO AI Optimization LLM Mentions Search Mentions.
 
 ${mentionRate === null ? 'No question could be measured.'
         : `${researchMarkdown(domain)} was mentioned for ${Math.round(mentionRate * successfulRuns)} of ${successfulRuns} measured questions (${Math.round(mentionRate * 100)}%).`}

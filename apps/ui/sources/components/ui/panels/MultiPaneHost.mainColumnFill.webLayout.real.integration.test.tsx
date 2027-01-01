@@ -96,3 +96,39 @@ describe('the Session column, as a browser lays it out', () => {
     expect(content.right).toBeCloseTo(hostRect.right, 0);
   });
 });
+
+describe('the docked details pane, as a browser lays it out', () => {
+  it.each([
+    { hostWidthPx: 390, expectedWidthPx: 390 },
+    { hostWidthPx: 1072, expectedWidthPx: 652 },
+  ])('is $expectedWidthPx px wide in a $hostWidthPx px host while its measured dock width is 652 px', async ({ hostWidthPx, expectedWidthPx }) => {
+    const { MultiPaneHost } = await import('./MultiPaneHost');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="host" style={{ width: hostWidthPx, height: 600, flexDirection: 'row' }}>
+          <MultiPaneHost
+            main={<View testID="list" style={{ flex: 1, minHeight: 0 }} />}
+            rightPane={null}
+            detailsPane={<View testID="detail-content" style={{ flex: 1, minHeight: 0 }} />}
+            layout={{ main: 'docked', kind: 'twoPane', right: 'hidden', details: 'docked' }}
+            mainDockWidthPx={420}
+            rightDockWidthPx={360}
+            detailsDockWidthPx={652}
+            onCloseRight={() => {}}
+            onCloseDetails={() => {}}
+            onCommitRightDockWidthPx={() => {}}
+            onCommitDetailsDockWidthPx={() => {}}
+          />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, { viewport: { width: Math.max(hostWidthPx, 400), height: 700 } });
+    const content = layout.rect('detail-content');
+    expect(content.right).toBeCloseTo(layout.rect('host').right, 0);
+    // The pane's own leading hairline stands inside its width.
+    expect(Math.abs(content.width - expectedWidthPx)).toBeLessThanOrEqual(1);
+  });
+});

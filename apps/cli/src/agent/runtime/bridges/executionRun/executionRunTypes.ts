@@ -1,6 +1,9 @@
+import type { projectWorkerTaskReturnV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { SharedRunWorkspaceDraft } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 import type { NativeSessionDirectoryResult } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import type {
@@ -28,6 +31,7 @@ import type {
   ReviewCommentPrincipalHeaderV1,
 } from '@happier-dev/protocol';
 import type { ExecutionRunHostLaunchOrigin } from '@happier-dev/protocol/execution/runs/startRequest';
+import type { ExecutionRunStartResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { PermissionIntent } from '@happier-dev/agents';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { DurableProviderInputAcceptanceV1 } from '@happier-dev/agent-session-host/providerInputOutcome';
@@ -50,6 +54,10 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
 }>, signal?: AbortSignal) => Promise<AgentProbeModel | undefined>;
 
 export type ExecutionRunManagerStartParams = Readonly<{
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
+  prepareAgentAccountSettings?: (nearer?: readonly import('@happier-dev/protocol/teams/managedDefaults').LeveledSettingNearerLayerV1[])
+    => Promise<ExecutionRunManagerStartParams['agentAccountSettings']>;
+  poolWorkerStart?: import('@happier-dev/protocol/machines/pools/v1').MachinePoolWorkerStartV1;
   prepareSharedWorkspace?: (
     runId: string, prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget,
   ) => Promise<Readonly<{ cwd: string; workspace: WorkspaceAddressV2 }>>;
@@ -80,6 +88,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   /** Start admission refused this Review Run the installed Account's Review ports. */
   installedReviewCustody?: 'refused';
+  /** Whether this attached Review was admitted with Run-only sign-ins. */
+  attachedReviewUsesRunSignIns?: boolean;
   /** Private ports already bound by Review admission, when a new round supplies them. */
   requesterReviewPorts?: import('@/agent/executionRuns/profiles/review/reviewComments').RequesterReviewRunPorts;
   /** Session association is explicit; `null` is a daemon-owned detached run. */
@@ -108,6 +118,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
   intent: ExecutionRunIntent;
   roleId?: string;
   launchProfileId?: string;
+  launchProfileRevision?: import('@happier-dev/protocol/profiles/launchProfileRevisionV1').LaunchProfileRevisionV1;
   /** Host-resolved prompt choices. An empty object means the Preset supplied no overrides. */
   admittedRunPromptBehaviorOverrides?: import('@happier-dev/protocol/prompts/codingPromptBehaviorV1').CodingPromptBehaviorOverridesV1;
   /** Assignment projected by the existing Crew start admission. */
@@ -205,13 +216,17 @@ export type ExecutionRunManagerStartParams = Readonly<{
   approvalProfileTeamOrGroupDerived?: boolean;
   /** Host-captured creation choice, retained independently of later defaults. */
   nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];
-  workspaceWrites?: 'allow' | 'deny';
+  usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
+  workspaceWrites?: RoleWorkspaceWritesV1;
+  workflowTriggerAsk?: true;
   retentionPolicy: 'ephemeral' | 'resumable';
   runClass: 'bounded' | 'long_lived';
   ioMode: 'request_response' | 'streaming';
   notifyParentOnCompletion?: boolean;
   /** Admitted start value for a Run with a lead. */
   tellLeadWhenQuietAfterMs?: number | null;
+  /** The host's managed quiet-report choice for the start receipt. */
+  quietReport?: ExecutionRunStartResponse['quietReport'];
   /** Captured at creation by the owning Account host; never accepted from Run request input. */
   runReportPolicy?: FollowPolicyV1;
   profileId?: string | null;
@@ -257,7 +272,8 @@ export type ExecutionRunStartResult = Readonly<{
   resolvedSelection?: import('@happier-dev/protocol/execution/runs/requestedConfiguration').ExecutionRunResolvedSelection;
   preparedInstructionsFor?: import('@/agent/voice/agent/voiceAgentTypes').VoicePromptPreparation['preparedInstructionsFor'];
   voiceImageDestination?: string;
-  voiceReady?: import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunStartResponse['voiceReady'];
+  voiceReady?: ExecutionRunStartResponse['voiceReady'];
+  quietReport?: ExecutionRunStartResponse['quietReport'];
 }>;
 
 export type ExecutionRunRuntimeSettings = Readonly<{
@@ -271,7 +287,19 @@ export type InterruptedExecutionRunInput = Readonly<{
   reachedAgent: boolean;
 }>;
 
+/** Settles the saved Task of this Run. Without an answer, releases its take. */
+export type SettleDelegatedRunTask = (
+  outcome?: 'failed' | ReturnType<typeof projectWorkerTaskReturnV1>,
+) => Promise<void>;
+
+export type SavedDelegatedRunTask = Readonly<{
+  settleSavedTask: SettleDelegatedRunTask;
+  savedTaskAdmission?: import('./retainedState').SavedDelegatedRunTaskAdmission;
+}>;
+
 export type ExecutionRunState = Readonly<{
+  settleSavedTask?: SettleDelegatedRunTask;
+  savedTaskAdmission?: SavedDelegatedRunTask['savedTaskAdmission'];
   guestWorkKey?: string;
   /** Private input saved only while the scheduler owns the Run's quota wait. */
   interruptedInput?: InterruptedExecutionRunInput;
@@ -282,6 +310,8 @@ export type ExecutionRunState = Readonly<{
   promoted?: boolean;
   /** Live original admission; public state excludes it and private retention stores only its token. */
   executionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
+  /** Retention recovered the original token without its owner-vs-scoped admission facts. */
+  retainedExecutionAuthorizationToken?: string;
   /** Private native identity held with this live Run. */
   nativeRequester?: ExecutionRunManagerStartParams['nativeRequester'];
   /** The accepted occurrence's invocation, never reconstructed from authored input or persisted. */
@@ -294,6 +324,8 @@ export type ExecutionRunState = Readonly<{
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   /** Start admission refused this Review Run the installed Account's Review ports. */
   installedReviewCustody?: 'refused';
+  /** Whether this attached Review was admitted with Run-only sign-ins. */
+  attachedReviewUsesRunSignIns?: boolean;
   /** Live requester ports. Never persisted or included in public state. */
   requesterReviewPorts?: ExecutionRunManagerStartParams['requesterReviewPorts'];
   /** Resolved host runtime engine, rather than a requested launch preference. */
@@ -321,6 +353,7 @@ export type ExecutionRunState = Readonly<{
   intent: ExecutionRunManagerStartParams['intent'];
   roleId?: string;
   launchProfileId?: string;
+  launchProfileRevision?: ExecutionRunManagerStartParams['launchProfileRevision'];
   profileId?: string | null;
   profileSourceCustody?: import('@happier-dev/protocol').PluginSourceCustodyV1 | null;
   backendTarget: BackendTargetRefV1;
@@ -335,7 +368,7 @@ export type ExecutionRunState = Readonly<{
   permissionMode: string;
   approvalProfileId?: string | null;
   approvalProfileTeamOrGroupDerived?: boolean;
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   retentionPolicy: ExecutionRunManagerStartParams['retentionPolicy'];
   runClass: ExecutionRunManagerStartParams['runClass'];
   ioMode: ExecutionRunManagerStartParams['ioMode'];
@@ -355,11 +388,13 @@ export type ExecutionRunState = Readonly<{
    * env values, or closures. Dev materializes the selection daemon-side (fail-closed) at resume.
    */
   launch?: Readonly<{
+    agentAccountSettings?: ExecutionRunManagerStartParams['agentAccountSettings'];
     projectRef?: ProjectSessionDefaultsContextSelectionV1['projectRef'];
     projectSourceRef?: NonNullable<ExecutionRunManagerStartParams['projectContext']>['sourceRef'];
     reviewOutputSelection?: ExecutionRunManagerStartParams['reviewOutputSelection'];
     codingPromptBehaviorOverrides?: ExecutionRunManagerStartParams['admittedRunPromptBehaviorOverrides'];
     nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
     selectionSource?: 'explicit' | 'inherited' | 'independent' | 'retained';
     modelSelectionSource?: AgentSessionConfigurationSnapshotV1['model']['selectionSource'];
     cwd?: string;
@@ -371,8 +406,11 @@ export type ExecutionRunState = Readonly<{
     runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
     launchOrigin?: ExecutionRunHostLaunchOrigin;
     tellLeadWhenQuietAfterMs?: number | null;
+    quietReport?: ExecutionRunStartResponse['quietReport'];
     /** What whoever last gave this Run work may do at most. The host's own next turns and the finished update keep to it. */
     workPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    /** An API token or a share limits what the sender of this work may choose. Stays on this computer. */
+    workLimitedBySender?: true;
     /** Whoever last gave this Run work; its finished update returns under their name. */
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     modelId?: string;
@@ -491,7 +529,8 @@ export type ExecutionRunActionResult = Readonly<Partial<Omit<ActionExecuteFailur
 }>;
 
 export type ExecutionRunReviewRoundCustody = Pick<ExecutionRunState,
-  'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount'>;
+  'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount'>
+  & Pick<ExecutionRunManagerStartParams, 'requesterExecutionAuthorization' | 'guestWorkKey'>;
 
 export type PrepareExecutionRunWorkspaceTarget = (
   draft: SharedRunWorkspaceDraft, signal?: AbortSignal,

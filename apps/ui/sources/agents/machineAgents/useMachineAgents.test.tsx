@@ -430,7 +430,7 @@ describe('machine inventory lifecycle boundary', () => {
         });
         vi.useFakeTimers();
         const hook = await renderHook(({ open }: { open: boolean }) => useMachineAgents({
-            serverId: server.id, machineId: machine.id, load: open,
+            serverId: server.id, machineId: machine.id, loadIfMissing: open,
         }), { initialProps: { open: false } });
         const detects = () => network.requests.filter(request => request.method === 'capabilities.detect').length;
         const idle = async () => {

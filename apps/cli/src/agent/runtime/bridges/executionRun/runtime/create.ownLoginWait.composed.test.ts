@@ -23,13 +23,18 @@ import { createExecutionRunRuntime } from './create';
 
 it.each([
     { mode: 'auto_wait', failure: 'dated', action: 'resume' },
+    { mode: 'auto_wait', preference: 'ask', failure: 'dated', action: 'fail' },
+    { mode: 'ask', preference: 'wait', failure: 'dated', action: 'resume' },
     { mode: 'auto_wait', failure: 'dated', action: 'repeat' },
     { mode: 'auto_wait', failure: 'dated', action: 'stop' },
+    { mode: 'auto_wait', failure: 'dated', action: 'dispose' },
     { mode: 'ask', failure: 'dated', action: 'fail' },
     { mode: 'auto_wait', failure: 'untimed', action: 'fail' },
     { mode: 'auto_wait', failure: 'wallet', action: 'fail' },
     { mode: 'auto_wait', failure: 'signed out', action: 'fail' },
-] as const)('handles an own-sign-in Run with $mode and $failure ($action)', async ({ mode, failure, action }) => {
+] as const)('handles an own-sign-in Run with $mode and $failure ($action)', async test => {
+    const { mode, failure, action } = test;
+    const preference = 'preference' in test ? test.preference : undefined;
     const directory = await mkdtemp(join(tmpdir(), 'happier-run-own-sign-in-'));
     vi.stubEnv('HAPPIER_HOME_DIR', directory);
     vi.stubEnv('HAPPIER_LOG_LEVEL', 'silent');
@@ -104,6 +109,7 @@ it.each([
         launchAuthority: 'installed_account', cwd: directory, scope: 'detached', runId, backendId: agentId,
         permissionMode: 'read_only', start: { intent: 'agent', runClass: 'long_lived', retentionPolicy: 'resumable' },
         accountSettings: { usageLimitRecoverySettingsV1: { v: 1, mode } },
+        ...(preference ? { usageLimitRecoveryPreference: preference } : {}),
         engineRegistry: { resolveForBackendId: async () => resolution,
             contributions: { agentDefinitionsById: new Map(), providersByContributionKey: new Map() },
         } as unknown as ResolvedCliEngineRegistry,
@@ -136,6 +142,7 @@ it.each([
                     ? { details: { failureCause: { failureReason: 'authentication_required' } } }
                     : { message: expect.stringContaining(message) } });
             expect(prompts).toEqual(['Start work once']);
+            expect(events.some(event => event.kind === 'recovery-waiting')).toBe(false);
             return;
         }
         expect(await Promise.race([waiting.promise, settled])).toMatchObject({ kind: 'recovery-waiting', reason: 'usage_limit', recovery: {
@@ -151,6 +158,11 @@ it.each([
             expect(events.some(event => event.kind === 'recovery-released')).toBe(false);
             expect(opens).toHaveLength(1);
             expect(prompts).toEqual(['Start work once']);
+            return;
+        }
+        if (action === 'dispose') {
+            await host.dispose();
+            expect(hasPersistedExecutionRunRecoveryWait(runId, true)).toBe(true);
             return;
         }
         if (action === 'repeat') {

@@ -7,6 +7,8 @@ export type SessionQuestionProps = Readonly<{
     sessionId: string;
     /** Omit to use the first pending question in this Session. */
     requestId?: string;
+    /** Only a question the Agent asked about exactly this Task; omit to take any question. */
+    task?: Readonly<{ taskId: string; ownerAccountId: string }>;
     /** Drawn only beside this candidate's visible question. */
     detail?: ReactNode;
   }>[];

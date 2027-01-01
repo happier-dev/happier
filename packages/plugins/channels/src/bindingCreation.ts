@@ -1,8 +1,21 @@
+import type { ConversationBindingTargetV1 } from '@happier-dev/channels-protocol/v1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 
 type Collection = ReturnType<PluginAccountStorageScope['collection']>;
 type Mutation = Parameters<Collection['batch']>[0][number];
+
+type SessionBindingPolicy = Extract<ConversationBindingTargetV1, { kind: 'session' }>['policy'];
+
+/** Decide the omitted reply mode once when a new Session binding is admitted. */
+export async function resolveNewSessionBindingPolicy(input: Readonly<{
+  policy: SessionBindingPolicy;
+  externalAudience: boolean;
+  readVerifiedBot: () => boolean | Promise<boolean>;
+}>): Promise<SessionBindingPolicy> {
+  if (input.policy.replyMode !== undefined || !input.externalAudience || !await input.readVerifiedBot()) return input.policy;
+  return { ...input.policy, replyMode: 'ask_first' };
+}
 
 /** Reuses deleted binding/artifact identities through Data's exact tombstone CAS. */
 export async function persistConversationBindingCreation(input: Readonly<{

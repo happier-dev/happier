@@ -12,21 +12,27 @@ import type { CollectionAnatomy, CollectionProps } from './Collection.js';
 import { activateListItem, type ListMultiSelectionStore } from './ListMultiSelection.js';
 
 type MapOptions = Pick<HappierWorkMapViewProps<HappierWorkMapNode>,
-  'edges' | 'openGroupIds' | 'renderLooseNote' | 'onToggleGroup' | 'onConnect' | 'onDisconnect' | 'refuse' | 'removeLabel'>;
+  'graphFit' | 'edges' | 'openGroupIds' | 'renderLooseNote' | 'onToggleGroup' | 'onConnect' | 'onDisconnect' | 'refuse' | 'removeLabel'>;
 
 export type CollectionFlowOptions<Item> = MapOptions & Readonly<{
   /** Declare placement by Collection item key. Groups disclose their children in place. */
-  nodeForItem?: (item: Item) => Partial<Pick<HappierWorkMapNode, 'column' | 'loose' | 'parentNodeId' | 'group' | 'foot'>>;
+  nodeForItem?: (item: Item) => Partial<Pick<HappierWorkMapNode, 'column' | 'loose' | 'parentNodeId' | 'group' | 'foot' | 'insideHeight'>>;
   /** The edge of an item that needs the reader or failed; everything else keeps the ordinary one. */
   toneOf?: (item: Item) => HappierWorkStatusTone;
   /** The one item the view is about, those next to it, and those that step back meanwhile. */
   emphasisOf?: (item: Item) => HappierWorkMapNodePresentation['emphasis'];
   /** Names in softer ink, for what has not begun or is over. */
   isQuiet?: (item: Item) => boolean;
+  /** What lies on the quiet ground beside the raised cards the view is about. */
+  isInset?: (item: Item) => boolean;
   /** The quiet note below a phase header or a task's waiting reason at narrow widths. */
   renderSubtitle?: (item: Item) => ReactNode;
   /** The line under a closed group that declares a `foot`, such as what in it needs the reader. */
   renderDetail?: (item: Item) => ReactNode;
+  /** At the end of a card that opens in place (it declares an `insideHeight`), such as how much it holds. */
+  renderEnd?: (item: Item) => ReactNode;
+  /** What such a card holds while it is open. */
+  renderInside?: (item: Item) => ReactNode;
 }>;
 
 const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
@@ -112,13 +118,16 @@ export function CollectionFlow<Item>(props: Readonly<{
   }, [title, useRowItem]);
   const accessibilityLabelForNode = useCallback((node: FlowNode<Item>) => accessibilityLabel(node.item), [accessibilityLabel]);
   const isNodeDisabled = useCallback((node: FlowNode<Item>) => !props.navigationKeyIndexByKey.has(node.nodeId), [props.navigationKeyIndexByKey]);
-  const renderLeading = useCallback((node: FlowNode<Item>) => glyph(node.item), [glyph]);
+  const renderLeading = useCallback((node: FlowNode<Item>, narrow?: boolean) =>
+    glyph(node.item, narrow === undefined ? undefined : { fieldColumns: false, narrow }), [glyph]);
   const renderStatus = useCallback((node: FlowNode<Item>) => titleMeta?.(node.item) ?? signal?.(node.item), [signal, titleMeta]);
-  const { emphasisOf, isQuiet, toneOf } = options ?? {};
-  const presentNode = useMemo(() => toneOf === undefined && emphasisOf === undefined && isQuiet === undefined ? undefined
-    : (node: FlowNode<Item>) => ({ tone: toneOf?.(node.item), emphasis: emphasisOf?.(node.item), quiet: isQuiet?.(node.item) }), [emphasisOf, isQuiet, toneOf]);
+  const { emphasisOf, isInset, isQuiet, toneOf } = options ?? {};
+  const presentNode = useMemo(() => toneOf === undefined && emphasisOf === undefined && isQuiet === undefined && isInset === undefined ? undefined
+    : (node: FlowNode<Item>) => ({ tone: toneOf?.(node.item), emphasis: emphasisOf?.(node.item), quiet: isQuiet?.(node.item), inset: isInset?.(node.item) }), [emphasisOf, isInset, isQuiet, toneOf]);
   const renderSubtitle = useCallback((node: FlowNode<Item>) => options?.renderSubtitle?.(node.item), [options?.renderSubtitle]);
   const renderDetail = useCallback((node: FlowNode<Item>) => options?.renderDetail?.(node.item), [options?.renderDetail]);
+  const renderEnd = useCallback((node: FlowNode<Item>) => options?.renderEnd?.(node.item), [options?.renderEnd]);
+  const renderInside = useCallback((node: FlowNode<Item>) => options?.renderInside?.(node.item), [options?.renderInside]);
 
   if (map.nodes.length === 0) return <>{props.empty}</>;
   return (
@@ -143,6 +152,9 @@ export function CollectionFlow<Item>(props: Readonly<{
       renderStatus={renderStatus}
       renderSubtitle={renderSubtitle}
       renderDetail={renderDetail}
+      renderEnd={renderEnd}
+      renderInside={renderInside}
+      graphFit={options?.graphFit}
       edges={options?.edges}
       openGroupIds={options?.openGroupIds}
       renderLooseNote={options?.renderLooseNote}

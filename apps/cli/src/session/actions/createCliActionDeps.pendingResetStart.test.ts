@@ -1,11 +1,16 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomBytes } from 'node:crypto';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { PendingResetStartSetInputV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
-  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  decodeExternalActionHttpBodyV1,
+  EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
+  EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
@@ -61,6 +66,28 @@ describe('CLI reset start admission', () => {
     expect(post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/session%2Fone${recipient}/pending/input%2Fone/restore`), {},
       expect.objectContaining({ signal: controller.signal, headers: expect.objectContaining({ Authorization: 'Bearer account-token' }) }));
   });
+
+  it.each([
+    [409, 'delivery-settlement-conflict', { errorCode: 'delivery-settlement-conflict', error: expect.stringContaining('may already have received it') }],
+    [404, 'not-found', { errorCode: 'not-found', error: expect.stringContaining('no longer waiting') }],
+    // The status alone says nothing about this message.
+    [409, 'another-conflict', { errorCode: 'action_failed' }],
+  ])('answers a requeue by the reason Home names (%i %s)', async (status, homeReason, failure) => {
+      const { deps } = fixture();
+      const origin = 'http://pending-requeue-refusal.home.test';
+      const app = fastify();
+      app.post('/v2/sessions/*', async (_request, reply) => reply.code(status).send({ error: homeReason }));
+      const restore = installAxiosFastifyAdapter({ app, origin });
+      try {
+        expect(await runWithServerHttpBaseUrl(origin, () => createActionExecutor(deps).execute('session.pending.requeue',
+          { sessionId: 'session', localId: 'one-input' },
+          { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'session.pending.requeue' } })))
+          .toMatchObject({ ok: false, ...failure });
+      } finally {
+        restore();
+        await app.close();
+      }
+    });
 
   it.each([false, undefined])('preserves the explicit inactive-resume choice (%s) through the pending Action', async resumeWhenAvailable => {
     const { deps } = fixture();
@@ -192,7 +219,7 @@ describe('CLI reset start admission', () => {
     const home = 'home';
     const origin = 'http://pending-reset.home.test';
     const machine = { machineId: 'machine', installationId: 'installation' };
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const accountId = 'agent-session-account';
     const custodianAccountId = 'installed-account';
     const token = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.fixture`;
@@ -300,7 +327,7 @@ describe('CLI reset start admission', () => {
     const deps = createCliActionDeps({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
       sessionId: input.sessionId, mode: 'plain', ctx: null, serverId: home, serverIdentityId: home,
       serverHttpBaseUrl: 'http://pending-reset.home.test', externalActionMachineInstallationId: 'installation',
-      externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
     expect(await deps.sessionPendingResetStartSet!({ ...input, context: { surface: 'api', authority: 'account_automation',
       externalActionTarget: target, externalActionCredential: identity, externalActionExecutionAuthorization: authorization } }))

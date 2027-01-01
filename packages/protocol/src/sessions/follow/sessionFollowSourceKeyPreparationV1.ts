@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { answerReader } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 
@@ -84,6 +85,7 @@ export const SessionFollowSourceKeyPrepareResponseV1Schema = lazyZodSchema(() =>
   v: z.literal(1),
   outcome: z.literal('installed'),
 }));
+export const sessionFollowSourceKeyPrepareAnswer = answerReader(SessionFollowSourceKeyPrepareResponseV1Schema);
 export type SessionFollowSourceKeyPrepareResponseV1 = z.infer<typeof SessionFollowSourceKeyPrepareResponseV1Schema>;
 
 export const SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_REASONS_V1 = Object.freeze([
@@ -328,7 +330,7 @@ export async function prepareSessionFollowGuestSourceKeyV1(input: Readonly<{
   })();
   if (!grant) return GUEST_SOURCE_KEY_UNAVAILABLE;
   const written = await input.request({ method: 'PUT', path, body: { ...grant, credential } });
-  return SessionFollowSourceKeyPrepareResponseV1Schema.safeParse(written).success
+  return sessionFollowSourceKeyPrepareAnswer.safeParse(written).success
     ? { kind: 'prepared' }
     : readGuestSourceKeyPreparationFailure(written);
 }

@@ -236,9 +236,9 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
       plan.source === 'polar' && plan.subscriptionId === reviewedChange.subscriptionId;
     const payer = data.plan && matchesPayer(data.plan) ? data.plan : data.personalSubscriptions?.find(matchesPayer);
     if (!payer || (unconfirmed.renews && !payer.renews)) return false;
-    return (payer.id === target.id && ((payer.interval ?? 'month') === unconfirmed.interval
-      || ('nextInterval' in payer && payer.nextInterval === unconfirmed.interval)))
-      || (payer.nextPlan?.planId === target.id && payer.nextPlan.interval === unconfirmed.interval);
+    if (payer.id === target.id && (payer.interval ?? 'month') === unconfirmed.interval) return true;
+    return payer.renews && ((payer.id === target.id && payer.nextInterval === unconfirmed.interval)
+      || (payer.nextPlan?.planId === target.id && payer.nextPlan.interval === unconfirmed.interval));
   }, [reviewedChange, target.id, unconfirmed]));
   const closeWithPlanNotice = React.useCallback((result: 'plan_ending' | 'plan_changed') => {
     onClose();

@@ -6,7 +6,7 @@ import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../../../apps/server/sources/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext,
@@ -88,8 +88,17 @@ describe('Account transition Automation recovery', () => {
             encryptionMode: 'plain' as const, visibleTeamId: null, ownerAccountCurrentness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null },
             dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] },
             acceptedSnapshotEnvelope, checkpointEnvelope: null, invocations: [] };
+        const reportRecipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            v: 2, templateVersion: 4, reportOnly: true, triggerEvidence: null,
+            workflow: { t: 'plain', v: {
+                workspace: { directory: '/chosen-project' }, executionTarget: { kind: 'session' },
+                scopeSessionId: 'origin-chat', reportOnly: true,
+            } },
+        });
+        if (reportRecipe.kind !== 'available') throw new Error('Expected report-only schedule recipe');
         const inventory: AccountEncryptionMigrateAutomationsInventoryResponse = {
-            templates: [{ ...row(AUTOMATION_TEMPLATE_V02_MCP_PLAIN), triggerDefinitionEnvelopes: [] }],
+            templates: [{ ...row(AUTOMATION_TEMPLATE_V02_MCP_PLAIN), triggerDefinitionEnvelopes: [] },
+                { ...row(reportRecipe.serialized), automationId: 'automation-report', triggerDefinitionEnvelopes: [] }],
             runs: [scheduled, { ...retainedRun, workflow }],
         };
         const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 });
@@ -102,6 +111,19 @@ describe('Account transition Automation recovery', () => {
         expect(parseAutomationRunExecutionRecipeV1(on.runs[0]!.executionInputEnvelope!)).toMatchObject({ kind: 'available', recipe: { template: { t: 'encrypted' } } });
         const encryptedRun = on.runs[1]!.workflow!;
         const encryptedKey = encryptedRun.recipientKeyEnvelopes[0]!.encryptedDataKey;
+        const closedKeyBytes = Buffer.from(encryptedKey, 'base64');
+        closedKeyBytes[closedKeyBytes.length - 1]! ^= 1;
+        const closedKey = closedKeyBytes.toString('base64');
+        const turnOffClosedRun = (readPredecessorHistory: () => Promise<null>) => buildAccountEncryptionMigrationAutomations({
+            accountId, fromMode: 'e2ee', toMode: 'plain',
+            inventory: { templates: [], runs: [{ ...retainedRun, workflow: { ...workflow, acceptedSnapshotEnvelope: encryptedRun.acceptedSnapshotEnvelope,
+                keyCensus: { ...workflow.keyCensus, encryptionMode: 'e2ee', dataEncryptionKey: closedKey, callerDataEncryptionKey: closedKey,
+                    ownerAccountCurrentness: { mode: 'e2ee', version: 2, contentKeyFingerprint } } } }] },
+            sourceStorage: { mode: 'e2ee', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, true), writePolicy, readPredecessorHistory },
+            sourceCredentials: credentials, sourceContentKeyFingerprint: contentKeyFingerprint, targetCredentials: null });
+        await expect(turnOffClosedRun(async () => null)).rejects.toMatchObject({ item: { kind: 'workflowRun' } });
+        const lostConnection = new TypeError('Failed to fetch');
+        await expect(turnOffClosedRun(async () => { throw lostConnection; })).rejects.toBe(lostConnection);
         const off = await buildAccountEncryptionMigrationAutomations({ accountId, fromMode: 'e2ee', toMode: 'plain',
             inventory: {
                 templates: on.templates.map(template => ({ ...template, expectedTemplateVersion: template.expectedTemplateVersion + 1 })),
@@ -120,6 +142,13 @@ describe('Account transition Automation recovery', () => {
         expect(off.runs[0]!.occurrenceEvidenceEqualityTag).toBeNull();
         expect(JSON.parse(off.runs[0]!.executionInputEnvelope!)).toEqual(JSON.parse(recipe.serialized));
         expect(off.runs[1]!.workflow?.acceptedSnapshotEnvelope).toBe(acceptedSnapshotEnvelope);
+        expect([on, off].map(switchResult => {
+            const report = switchResult.templates.find(template => template.automationId === 'automation-report');
+            return parseAutomationStoredWorkflowDefinitionRecipeV2(report?.templateCiphertext);
+        })).toMatchObject([
+            { kind: 'available', recipe: { reportOnly: true, workflow: { t: 'encrypted' } } },
+            { kind: 'available', recipe: { reportOnly: true, workflow: { t: 'plain', v: { reportOnly: true, scopeSessionId: 'origin-chat' } } } },
+        ]);
     });
 
     it('keeps retained public Home monitor occurrences public through both mode changes', async () => {
@@ -379,6 +408,24 @@ describe('Account transition Automation recovery', () => {
         expect(on.runs[0]!.executionInputEnvelope).not.toContain('Review the release');
     });
 
+    it('names an Automation or Run whose 0.2 template no key opens, but not while the earlier keys can’t be asked for', async () => {
+        const otherCredentials = { token: 'account', secret: Buffer.from(new Uint8Array(32).fill(8)).toString('base64url') };
+        const turnOff = (inventory: Partial<AccountEncryptionMigrateAutomationsInventoryResponse>, readPredecessorHistory: () => Promise<null>) =>
+            buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'e2ee', toMode: 'plain',
+                inventory: { templates: [], runs: [], ...inventory }, targetCredentials: null,
+                sourceStorage: { ...createE2eeAccountScopedStorageFixture(otherCredentials), readPredecessorHistory },
+                readAutomationTitle: async () => 'Nightly cleanup' });
+        const templates = [{ ...row(AUTOMATION_TEMPLATE_V02_ENCRYPTED), triggerDefinitionEnvelopes: [] }];
+        const runs = [{ ...retainedRun, executionInputEnvelope: JSON.stringify({ kind: 'happier_automation_run_execution_input_v1',
+            targetType: 'new_session', templateVersion: 4, templateCiphertext: AUTOMATION_TEMPLATE_V02_ENCRYPTED,
+            origin: { kind: 'scheduled', scheduledFor: 1234 } }) }];
+        await expect(turnOff({ templates }, async () => null)).rejects.toMatchObject({ item: { kind: 'automation', title: 'Nightly cleanup' } });
+        await expect(turnOff({ runs }, async () => null)).rejects.toMatchObject({ item: { kind: 'workflowRun' } });
+        const unreachable = async () => { throw new TypeError('Failed to fetch'); };
+        await expect(turnOff({ templates }, unreachable)).rejects.toMatchObject({ name: 'AutomationTemplateEncryptionMaterialUnavailableError' });
+        await expect(turnOff({ runs }, unreachable)).rejects.toMatchObject({ name: 'AutomationTemplateEncryptionMaterialUnavailableError' });
+    });
+
     it.each([
         { fromMode: 'plain', toMode: 'e2ee', templateCiphertext: AUTOMATION_TEMPLATE_V02_MCP_PLAIN },
         { fromMode: 'e2ee', toMode: 'plain', templateCiphertext: AUTOMATION_TEMPLATE_V02_MCP_ENCRYPTED },
@@ -455,6 +502,28 @@ describe('Account transition Automation recovery', () => {
         expect(other.stored).not.toHaveProperty('definition.deploymentPreview');
     });
 
+    it('names the trigger that only works with encryption instead of asking to delete its Workflow', async () => {
+        const credentials = { token: 'account', secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url') };
+        const turnOff = (definition: Record<string, unknown>) => {
+            const envelope = sealAccountScopedBlobCiphertext({ kind: 'automation_trigger_definition', randomBytes: size => new Uint8Array(size).fill(3),
+                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(7)) },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
+                payload: { v: 1, binding: { v: 1, automationId: 'automation-old', triggerId: 'trigger-mcp', triggerRevision: 1,
+                    triggerKind: 'pluginEvent', eventRef: { pluginId: 'com.example.events', localId: 'changed' },
+                    sourceSelectorId: '11111111-1111-4111-8111-111111111111' }, definition } });
+            return buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'e2ee', toMode: 'plain',
+                inventory: { templates: [{ ...row(AUTOMATION_TEMPLATE_V02_ENCRYPTED), triggerDefinitionEnvelopes: [{
+                    triggerId: AutomationTriggerIdSchema.parse('trigger-mcp'), triggerRevision: 1,
+                    envelope: JSON.stringify({ t: 'encrypted', c: envelope }) }] }], runs: [] },
+                targetCredentials: null, sourceStorage: createE2eeAccountScopedStorageFixture(credentials),
+                readAutomationTitle: async () => 'Nightly cleanup' });
+        };
+        const definition = { v: 1, sourceInstanceId: 'mcp:issues', displayLabel: 'Issue opened', sourceConfig: {}, filter: null, maximumObservationAgeMs: 60_000 };
+        await expect(turnOff({ ...definition, sep3415WebhookSigningSecret: 'whsec_fixture' }))
+            .rejects.toMatchObject({ item: { kind: 'privateTrigger', title: 'Nightly cleanup · Issue opened' } });
+        await expect(turnOff(definition)).resolves.toMatchObject({ action: 'migrate' });
+    });
+
     it.each([AUTOMATION_TEMPLATE_V02_ENCRYPTED, AUTOMATION_TEMPLATE_V02_RAW_ENCRYPTED,
         AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_EXISTING_RAW_ENCRYPTED])
         ('recovers exact predecessor bytes to canonical plain content and is idempotent', async (templateCiphertext) => {
@@ -498,6 +567,20 @@ describe('Account transition Automation recovery', () => {
         })).toEqual([{ automationId: 'automation-old', status: 'recovered' }]);
         expect(JSON.parse(committed!)).toMatchObject({ kind: 'happier_automation_template_plain_v1',
             payload: { directory: '/repo', prompt: 'Review the release' } });
+    });
+
+    it('preserves a transport failure resolving an Automation’s retained Session', async () => {
+        const failure = new TypeError('Network request failed');
+        const resolveSession = vi.fn(async () => { throw failure; });
+        await expect(buildAccountEncryptionMigrationAutomations({
+            accountId: 'owner', fromMode: 'e2ee', toMode: 'plain', targetCredentials: null,
+            sourceStorage: { mode: 'e2ee', material: historicalMaterial,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                readPredecessorHistory: async () => null },
+            inventory: { templates: [{ ...row(AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED), triggerDefinitionEnvelopes: [] }], runs: [] },
+            resolveSession,
+        })).rejects.toBe(failure);
+        expect(resolveSession).toHaveBeenCalledWith('session-old');
     });
 
     it('uses authoritative Session mode rather than a stale embedded key when recovering', async () => {

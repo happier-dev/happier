@@ -6,6 +6,7 @@ import { writeManagedComputerNoticeInTx } from '@/app/activity/writeManagedCompu
 import { markAccountChanged, acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { lockMachinePresenceInTx, type MachinePresenceRow } from '@/app/presence/persistMachinePresence';
 import { cancelLocalAutomaticRestartDeadline, isMachinePresenceFresh, scheduleLocalAutomaticRestartDeadline } from '@/app/presence/timeout';
+import { readManagedRepairCapacityFailureInTx } from '@/app/plans/accountPlanEntitlement';
 import { db } from '@/storage/db';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -34,7 +35,7 @@ export type ManagedRepairInstallation = Pick<AutomaticRestartReceipt, 'machineId
 type MaintenanceRefusal = Extract<MachineMaintenanceAdmissionV1, { admitted: false }>['reason'];
 export type ManagedRepairAdmission = Readonly<{ ok: true; receipt: AutomaticRestartReceipt }> | Readonly<{
     ok: false;
-    error: MaintenanceRefusal | 'machine_unavailable' | 'daemon_online' | 'repair_unavailable' | 'repair_in_progress' | 'service_failure_required';
+    error: MaintenanceRefusal | 'machine_unavailable' | 'daemon_online' | 'repair_unavailable' | 'management_off' | 'repair_in_progress' | 'service_failure_required';
 }>;
 type RepairAdmissionInput = Readonly<{
     source: ManagedRepairInstallation; setupId: string; atMs: number; automatic: boolean; signal: AbortSignal;
@@ -287,6 +288,10 @@ async function admitManagedRepair(input: RepairAdmissionInput, kind: 'service' |
             || machine.repairCredential.setupId !== setupId || !machine.repairCredential.hostKey || machine.repairCredential.trustFailure !== null) {
             return { ok: false, error: 'repair_unavailable' };
         }
+        if (!automatic) {
+            const failure = await readManagedRepairCapacityFailureInTx(tx, source.accountId, new Date(atMs));
+            if (failure) return { ok: false, error: failure };
+        }
         const pending = await readPendingInTx(tx, source);
         const pendingRepair = pending?.repair;
         if (pending && (!pendingRepair || isManagedRepairRunning(pendingRepair))) {
@@ -334,7 +339,10 @@ function missedBeforeDelivery(result: ManagedRepairSshResult) {
         || result.outcome === 'ssh_unavailable' || result.outcome === 'custody_unavailable';
 }
 
-export async function recordManagedServiceRestartOutcome(receipt: AutomaticRestartReceipt, result: ManagedRepairSshResult | null, atMs: number): Promise<void> {
+export async function recordManagedServiceRestartOutcome(
+    receipt: AutomaticRestartReceipt, result: ManagedRepairSshResult | null, atMs: number,
+    options: Readonly<{ definitivelyRefused?: boolean }> = {},
+): Promise<void> {
     await inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [receipt.accountId], { intent: 'exclusive' });
         if (!await currentInstallationInTx(tx, receipt)) return;
@@ -344,7 +352,11 @@ export async function recordManagedServiceRestartOutcome(receipt: AutomaticResta
         if (pending.repair.readyWhileRunning || !sent) {
             await deleteReceiptInTx(tx, pending);
             if (sent) await tellAccountAboutAutomaticRepairReturnInTx(tx, pending);
-            await markRestartMachineChangedInTx(tx, pending);
+            if (options.definitivelyRefused && !pending.repair.explicit && !pending.repair.readyWhileRunning) {
+                await settleMissedRestartInTx(tx, pending, true);
+            } else {
+                await markRestartMachineChangedInTx(tx, pending);
+            }
             return;
         }
         const restartOutcome = result.outcome === 'service_active' || result.outcome === 'service_failed' ? result.outcome : 'uncertain';

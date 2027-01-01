@@ -1,14 +1,14 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createStoredReadSchema, createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { AIBackendProfileSchema, AIBackendProfileActionSchema } from './backendProfileSchema.js';
 import { getBuiltInBackendProfile } from './builtInBackendProfiles.js';
 import { isHistoricalBuiltInAiLaunchProfileIdV1 } from './historicalCompatibilityV1.js';
 import { LaunchProfileV2Schema, StoredLaunchProfileV2Schema, StoredLaunchProfileActionBodyV1Schema } from './v2/schema.js';
 import { ProfileRecordIdV1Schema, LaunchProfileIdV2Schema } from './v2/profileId.js';
 export { ProfileRecordIdV1Schema } from './v2/profileId.js';
-import { ProfileRowRevisionV1Schema } from './launchProfileRevisionV1.js';
-export { ProfileRowRevisionV1Schema } from './launchProfileRevisionV1.js';
+import { ProfileRowRevisionV1Schema } from './launchProfileRevisionSchemaV1.js';
+export { ProfileRowRevisionV1Schema } from './launchProfileRevisionSchemaV1.js';
 import { SessionPresetStartsAsV1Schema, SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
 import { PromptStackEntryV1Schema } from '../prompts/library/promptStacksV1.js';
 import { AccountSettingsCleanupV1Schema, AccountSettingsStoredContentEnvelopeSchema } from '../account/settings/accountSettingsStoredContentEnvelope.js';
@@ -234,14 +234,14 @@ export const ProfileRowStorageFailureV1Schema = lazyZodSchema(() => z.strictObje
   reason: z.optional(z.string()),
 }));
 export const ProfileRowReadResponseV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ status: z.literal('present'), revision: ProfileRowRevisionV1Schema, content: ProfileRecordContentV1Schema }),
+  z.strictObject({ status: z.literal('present'), revision: ProfileRowRevisionV1Schema, content: exactAnswerPart(ProfileRecordContentV1Schema) }),
   z.strictObject({ status: z.literal('absent') }),
   z.strictObject({ status: z.literal('deleted'), revision: ProfileRowRevisionV1Schema }),
   ProfileRowStorageFailureV1Schema,
 ]));
-export const ProfileRowReadWithTransferV1Schema = lazyZodSchema(() => z.strictObject({
-  row: ProfileRowReadResponseV1Schema, transferControl: ProfileTransferRowReadResponseV1Schema,
-}));
+export const ProfileRowReadWithTransferV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  row: ProfileRowReadResponseV1Schema, transferControl: exactAnswerPart(ProfileTransferRowReadResponseV1Schema),
+})));
 export type ProfileRowReadWithTransferV1 = z.infer<typeof ProfileRowReadWithTransferV1Schema>;
 export const ProfileRowsListResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({

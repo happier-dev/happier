@@ -36,7 +36,7 @@ import type { MachineAgent } from './machineAgentTypes';
 import { ensureMachineAgentInstallJobs, subscribeAgentInstallJob, subscribeMachineAgentInstallJobs } from './installJobs/installJobStore';
 
 export type { MachineAgentsSnapshot } from './machineAgentInventoryStore';
-export type MachineAgentsTarget = Readonly<{ serverId?: string | null; machineId: string | null | undefined; agentId?: string; definitionId?: string; enabled?: boolean; load?: boolean }>;
+export type MachineAgentsTarget = Readonly<{ serverId?: string | null; machineId: string | null | undefined; agentId?: string; definitionId?: string; enabled?: boolean; load?: boolean; loadIfMissing?: boolean }>;
 
 // Retain the previous CLI-detection owner's five-minute auth-probe freshness budget.
 const AUTH_PROBE_STALE_MS = 5 * 60_000;
@@ -177,7 +177,7 @@ function observe(input: Readonly<{ lifetime: ServerAccountScopeLifetime; machine
 }
 
 /** Shared inventory/selected-Agent refresh; the credential lifetime, never focused Home, owns transport. */
-export async function refreshMachineAgents(input: Readonly<{ serverId: string; machineId: string; accountLifetime: ServerAccountScopeLifetime; agentId?: string; definitionId?: string; target?: MachineAgentInventoryTargetV1; force?: boolean; signal?: AbortSignal; retryWhileObserved?: AbortSignal; /** Set by a caller that shows no newer version, so it waits for none. */ skipLatestVersion?: true }>): Promise<void> {
+export async function refreshMachineAgents(input: Readonly<{ serverId: string; machineId: string; accountLifetime: ServerAccountScopeLifetime; agentId?: string; definitionId?: string; target?: MachineAgentInventoryTargetV1; force?: boolean; /** Retry the capabilities probe while retaining normal Machine availability and catalog freshness. */ forceProbe?: true; signal?: AbortSignal; retryWhileObserved?: AbortSignal; /** Set by a caller that shows no newer version, so it waits for none. */ skipLatestVersion?: true }>): Promise<void> {
     const lifetime = input.accountLifetime;
     if (input.signal?.aborted || !lifetime.isCurrent() || lifetime.scope.serverId !== input.serverId) return;
     readMachineAgentsForScope(lifetime, input.machineId);
@@ -227,10 +227,11 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
     // Cold definitions acquire jobs only after their actual catalog admission.
     const refreshInstallJobs = () => ensureMachineAgentInstallJobs({ ...lifetime.scope, machineId: input.machineId },
         { signal: input.signal }).catch(() => {});
+    const forceProbe = input.force || input.forceProbe;
     const refreshCapabilities = (request: ReturnType<typeof buildMachineAgentsDetectRequest>) => {
         const args = { machineId: input.machineId, serverId: input.serverId, accountLifetime: lifetime, signal: input.signal,
             retryWhileObserved: input.retryWhileObserved, cacheKeySalt: capabilitySalt(lifetime, revision), request };
-        return input.force ? prefetchMachineCapabilities(args)
+        return forceProbe ? prefetchMachineCapabilities(args)
             : prefetchMachineCapabilitiesIfStale({ ...args, staleMs: AUTH_PROBE_STALE_MS });
     };
     await Promise.all([
@@ -244,7 +245,7 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
                 await refreshCapabilities(buildMachineAgentsDetectRequest({
                     // A selected native Agent's acquisition can serve a concurrent Check again.
                     // The client freshness budget still governs when passive demand starts it.
-                    agents: requestedAgents, refresh: input.force || Boolean(input.target && selectedAgent && !definitionId),
+                    agents: requestedAgents, refresh: forceProbe || Boolean(input.target && selectedAgent && !definitionId),
                     includeLatestVersion: false,
                     ...(admittedDefinitions?.definitions?.length ? admittedDefinitions : {}),
                 }));
@@ -259,7 +260,7 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
             if (lateDefinitions?.definitions?.length && !lateDefinitions.definitionCatalog) {
                 await Promise.all([
                     hasAdmittedInventory ? Promise.resolve() : refreshInstallJobs(),
-                    refreshCapabilities(buildMachineAgentsDetectRequest({ agents: [], refresh: input.force,
+                    refreshCapabilities(buildMachineAgentsDetectRequest({ agents: [], refresh: forceProbe,
                         ...lateDefinitions, includeLatestVersion: false })),
                 ]);
                 if (input.signal?.aborted || !lifetime.isCurrent()
@@ -273,7 +274,7 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
                 const installedKeys = new Set(observed.agents.filter(agent => agent.installed && !agent.stale).map(buildMachineAgentInventoryKey));
                 const updateAgents = requestedAgents.filter(agent => installedKeys.has(buildMachineAgentInventoryKey(agent)));
                 if (updateAgents.length) await refreshCapabilities(buildMachineAgentsDetectRequest({
-                    agents: updateAgents, refresh: input.force, includeLatestVersion: true,
+                    agents: updateAgents, refresh: forceProbe, includeLatestVersion: true,
                 }));
             }
         })(),
@@ -310,19 +311,21 @@ function useInventoryDriver(target: MachineAgentsTarget) {
     const agentId = target.agentId?.trim() || undefined;
     const definitionId = target.definitionId;
     const enabled = target.enabled !== false && Boolean(machineId && requestedServerId);
+    const shouldLoad = target.load !== false && target.loadIfMissing !== false;
+    const loadIfMissing = target.loadIfMissing === true;
     const { binding } = useServerCredentialAccountScopeBinding(requestedServerId);
     const lifetime = binding?.isCurrent() ? binding : null;
     const serverId = lifetime?.scope.serverId ?? requestedServerId;
     const key = enabled && lifetime ? scopeKey(lifetime, machineId) : null;
     React.useEffect(() => {
-        if (!enabled || !lifetime || target.load === false) return;
+        if (!enabled || !lifetime || !shouldLoad) return;
         const scope = { ...lifetime.scope, machineId };
         // Job changes already publish through the inventory store. This only
         // retains demand at the same poll owner while the inventory is visible.
         return followSignal(presentation, (presented) => !presented ? undefined
             : agentId ? subscribeAgentInstallJob({ ...scope, agentId, definitionId }, () => {})
                 : subscribeMachineAgentInstallJobs(scope, () => {}));
-    }, [agentId, definitionId, enabled, lifetime, machineId, presentation, target.load]);
+    }, [agentId, definitionId, enabled, lifetime, machineId, presentation, shouldLoad]);
     const reachabilityRevision = useMachineReachabilityRevision(enabled, lifetime?.scope, machineId);
     const machineIds = React.useMemo(() => enabled ? [machineId] : [], [enabled, machineId]);
     const machineFact = useInventoryMachineFacts(serverId, machineIds, lifetime)[0];
@@ -331,11 +334,11 @@ function useInventoryDriver(target: MachineAgentsTarget) {
     const projectionReaders = useInventoryProjectionReaders(serverId, machineIds);
     const projectionRevisions = useInventoryProjectionRevisions(projectionReaders);
     const revision = enabled ? projectionReaders[0]!.readRevision() : 0;
-    const projection = useDaemonMergedProjectionInputs({ machineId, serverId, sections: INVENTORY_PROJECTION_SECTIONS, enabled, load: enabled && online && target.load !== false });
+    const projection = useDaemonMergedProjectionInputs({ machineId, serverId, sections: INVENTORY_PROJECTION_SECTIONS, enabled, load: enabled && online && shouldLoad });
     const readAcp = React.useCallback(() => lifetime ? getAcpCatalogSnapshot(lifetime.scope) : null, [lifetime]);
     const acpCatalog = React.useSyncExternalStore(subscribeAcpCatalogSnapshots, readAcp, readAcp);
-    React.useEffect(() => enabled && lifetime && target.load !== false && (!agentId || definitionId)
-        ? observeAcpCatalog(lifetime.scope) : undefined, [agentId, definitionId, enabled, lifetime, target.load]);
+    React.useEffect(() => enabled && lifetime && shouldLoad && (!agentId || definitionId)
+        ? observeAcpCatalog(lifetime.scope) : undefined, [agentId, definitionId, enabled, lifetime, shouldLoad]);
     const authentication = useMachineAgentAuthentication({ lifetime, serverId, sourceMachineId: machineId,
         enabled: enabled && Object.values(projection.inputs?.pluginProjectionV2?.agentsById ?? {}).some(agent => agent.connectedAccounts?.length) });
     const publishObservation = React.useRef(() => {});
@@ -348,7 +351,8 @@ function useInventoryDriver(target: MachineAgentsTarget) {
         return unsubscribe;
     }, [acpCatalog, authentication, installedAgentIds, key, lifetime, online, reachabilityRevision, revision, machineId, projection.inputs, projection.phase, projection.failureReason, serverId]);
     React.useEffect(() => {
-        if (!lifetime || !key || !online || target.load === false) return;
+        if (!lifetime || !key || !online || !shouldLoad
+            || loadIfMissing && machineAgentInventoryStore.read(key).status !== 'idle') return;
         return followSignal(presentation, (presented) => {
             if (!presented) return;
             const abort = new AbortController();
@@ -358,6 +362,7 @@ function useInventoryDriver(target: MachineAgentsTarget) {
             // acquisition loaded must not cancel and restart that same demand.
             let release = () => {};
             const acquire = async () => {
+                if (loadIfMissing && (machineAgentInventoryStore.read(key).status !== 'idle' || acquiringInventories.has(key))) return;
                 const releaseThis = release = holdInventoryAcquisition(key);
                 if (machineAgentInventoryStore.read(key).status === 'idle') publishObservation.current();
                 try {
@@ -380,9 +385,9 @@ function useInventoryDriver(target: MachineAgentsTarget) {
             });
             return () => { unsubscribe?.(); release(); abort.abort(); };
         });
-    }, [agentId, definitionId, key, lifetime, online, presentation, projectionRevisions, machineId, serverId, target.load]);
+    }, [agentId, definitionId, key, lifetime, loadIfMissing, online, presentation, projectionRevisions, machineId, serverId, shouldLoad]);
     const refreshAbort = React.useRef<AbortController | null>(null);
-    React.useEffect(() => () => refreshAbort.current?.abort(), [agentId, definitionId, enabled, lifetime, machineId, serverId, target.load]);
+    React.useEffect(() => () => refreshAbort.current?.abort(), [agentId, definitionId, enabled, lifetime, machineId, serverId, shouldLoad]);
     const refresh = React.useCallback(async () => {
         refreshAbort.current?.abort();
         const abort = new AbortController();

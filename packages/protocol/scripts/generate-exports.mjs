@@ -25,6 +25,8 @@ async function readProtocolPublicSources(packageRoot) {
     'plugins/actions/jsonSchemaEngine',
     'plugins/actions/jsonSchemaEngine.browser',
     'plugins/actions/jsonSchemaKeywords',
+    'workflows/workflowActionSpecLookup',
+    'workflows/workflowActionSpecLookup.hostedWeb',
   ]);
   const isPublic = source => !privateSources.has(source) && !privateSuffix.test(source)
     && !/(?:^|\/)(?:test|tests|__tests__|fixtures|__fixtures__)(?:\/|$)/.test(source);

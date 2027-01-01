@@ -164,6 +164,33 @@ it('re-admits equal rosters without loading or publishing unchanged participants
     }
 });
 
+it('reads a failed roster again when the Home is back, and leaves a current one alone', async () => {
+    const f = await fixture();
+    const { publishMountedDiscussionChanges } = await import('@/sync/domains/discussions/discussionChangeWatch');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const discussionId = f.roster().discussionId;
+    const reads = () => homes.requestsFor(`${f.path}/participants`).length;
+    const reconnect = () => act(async () => publishHomeAccountChange(f.serverId, undefined, { source: 'connected', changesCatchUp: true }));
+    try {
+        const current = reads();
+        await reconnect();
+        expect(reads()).toBe(current);
+
+        homes.answer(f.serverId, `${f.path}/participants`, { status: 503, body: { error: 'unavailable' } });
+        await act(async () => publishMountedDiscussionChanges({ serverId: f.serverId, accountId: 'alice',
+            changes: [{ kind: 'discussion', entityId: discussionId, cursor: 1, changedAt: 1, hint: null }] }));
+        await vi.waitFor(() => expect(f.hook.getCurrent().status).toBe('error'));
+
+        f.setOwner('bob');
+        homes.answer(f.serverId, `${f.path}/participants`, { select: () => ({ body: f.roster() }) });
+        await reconnect();
+        await vi.waitFor(() => expect(f.hook.getCurrent().status).toBe('ready'));
+        expect(f.hook.getCurrent().roster?.ownerAccountId).toBe('bob');
+    } finally {
+        await f.hook.unmount();
+    }
+});
+
 it('does not publish Machine inventory updates to a roster that names no model participant', async () => {
     const f = await fixture();
     let publications = 0;
@@ -363,6 +390,33 @@ it('offers one share action for the missing Session reader and completes the ret
             { participant: { kind: 'session', sessionId: 'review-session' } },
         ]);
     } finally { await line.unmount(); await f.hook.unmount(); }
+});
+
+it('shows committed removal and the open Session when the reviewer cannot be stopped', async () => {
+    const f = await fixture();
+    const reviewer = modelParticipant(f.serverId, 'reviewer-slot', 'reviewer-session');
+    f.setParticipants([reviewer]);
+    await act(async () => { await f.hook.getCurrent().refresh(); });
+    const ownedSession = { discussionId: f.roster().discussionId,
+        participantSlotId: reviewer.participant.participantSlotId, sessionId: reviewer.sessionId };
+    homes.answer(f.serverId, `DELETE ${f.path}/participants`, { select: input => {
+        expect(input).toEqual({ participant: reviewer.participant });
+        f.setParticipants([]);
+        return { body: { ...f.mutation(), ownedSession } };
+    } });
+    homes.answer(f.serverId, 'GET /v2/sessions/reviewer-session', { status: 404, body: { error: 'Session not found' } });
+    const { DiscussionParticipantOperationLine } = await import('./DiscussionInviteSheet');
+    try {
+        await act(async () => { await f.hook.getCurrent().remove(reviewer.participant); });
+        const line = await renderScreen(createElement(DiscussionParticipantOperationLine, {
+            management: f.hook.getCurrent(), serverId: f.serverId,
+        }));
+        try {
+            expect(line.getTextContent()).toContain('Removed from this discussion. Its session may still be open.');
+            expect(f.hook.getCurrent().roster?.participants).toEqual([]);
+            expect(line.findByTestId('discussion-participants-retry')).toBeTruthy();
+        } finally { await line.unmount(); }
+    } finally { await f.hook.unmount(); }
 });
 
 it('refreshes an uncertain reserved model and retries its exact row slot without pretending it started', async () => {

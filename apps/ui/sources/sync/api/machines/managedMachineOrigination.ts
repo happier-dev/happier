@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { isManagedMetadataControlActionIdV1, isManagedStartV1, MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1,
     readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema,
@@ -5,7 +6,7 @@ import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, Managed
     type ManagedMachineActionIdV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachinePoolResolveInputV1 } from '@happier-dev/protocol/machines/pools';
 import type { ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -20,7 +21,6 @@ import { actionOperationStore } from '@/sync/domains/actionOperations/actionOper
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import { isManagedHomeOwnedControlV1, type ManagedControllerAccessV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ActionOperationActionInputSchemasV1, ActionOperationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createManagedMachineActionClient, ManagedMachineActionError } from './managedMachineActions';
 import { readManagedMachineActionOutputV1 } from './managedMachineResponse';
 import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, readOriginalAccountActionAuthentication,
@@ -106,7 +106,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     if (homeId !== account.serverIdentityId) return failure('server_target_mismatch');
     const validateExecution = (execution: ActionExecuteResult): ActionExecuteResult => {
         if (!execution.ok) return execution;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
         if (approval.success && approval.data.actionId === actionId) return { ok: true, result: approval.data };
         const output = actionId === 'action.operations.list' || actionId === 'action.operations.get'
             ? ActionOperationActionOutputSchemasV1[actionId].safeParse(execution.result)
@@ -228,6 +228,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         : 'managedMachineId' in input ? input.managedMachineId : undefined);
     let foreignManagedCustody = false;
     let retainedMachine: ManagedMachineV1 | undefined;
+    let retainedBrokerRental = false;
     if (managedId) {
         let read: ManagedMachineActionOutputV1<'machines.managed.get'>;
         try {
@@ -248,6 +249,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         const row = unwrapManagedMachineReadV1(read);
         if (row.id !== managedId || row.homeId !== homeId) return failure('managed_response_invalid');
         retainedMachine = row;
+        retainedBrokerRental = 'brokerRental' in read && read.brokerRental !== undefined;
         foreignManagedCustody = row.custodianAccountId !== account.accountId;
         if (actionId === MANAGED_EXEC_ACTION_ID_V1 && foreignManagedCustody) {
             if (!row.controllerAccess) return failure('controller_unavailable');
@@ -295,8 +297,9 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
                 throw error;
             });
         if ('ok' in canceled) return canceled;
+        const deleteBoundRental = retainedBrokerRental && canceled.machine.allocation === 'bound';
         if (cancel.runId || canceled.machine.controller || canceled.machine.allocation === 'confirmed-absent'
-            || isManagedHomeOwnedControlV1(canceled.machine, actionId, {})) {
+            || (!deleteBoundRental && isManagedHomeOwnedControlV1(canceled.machine, actionId, {}))) {
             return validateExecution({ ok: true, result: canceled });
         }
         const deletion = await executeUiManagedAccountControl(params, { action: 'machines.managed.delete', input: {
@@ -379,7 +382,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     if (accountMode === 'e2ee' || actionId === 'machines.managed.acquire' || foreignManagedCustody || confirmation || provisionerRead) {
         if (scopedControllerAccess) {
             machineCustody = { accountMode, installationId: controller.installationId,
-                installationPublicKey: decodeBase64(scopedControllerAccess.installationPublicKey, 'base64url'),
+                installationMlDsa65PublicKey: scopedControllerAccess.installationMlDsa65PublicKey,
                 custodian: scopedControllerAccess.custodian };
         } else {
             // Read-only provisioner discovery/check on an owned controller reuses the settled
@@ -390,7 +393,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
             const reusableOwnRow = settledOwnRow
                 && settledOwnRow.kind === 'persistent'
                 && settledOwnRow.installationId === controller.installationId
-                && settledOwnRow.installationPublicKey !== null
+                && settledOwnRow.installationMlDsa65PublicKey !== null
                 && settledOwnRow.revokedAt === null
                 && settledOwnRow.replacedByMachineId === null
                 && settledOwnRow.access?.accessState === 'ready'
@@ -400,9 +403,9 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
             const access = row?.access;
             const foreignController = access !== undefined && access.custodian.accountId !== account.accountId;
             if ((foreignController || confirmation || provisionerRead) && row && access) {
-                if (!row.installationId || !row.installationPublicKey) return failure('content_unavailable');
+                if (!row.installationId || !row.installationMlDsa65PublicKey) return failure('content_unavailable');
                 machineCustody = { accountMode, installationId: row.installationId,
-                    installationPublicKey: row.installationPublicKey, custodian: access.custodian };
+                    installationMlDsa65PublicKey: row.installationMlDsa65PublicKey, custodian: access.custodian };
             }
             // Own acquisition still proves controller custody; foreign custody has its own exact private carrier.
             if (actionId === 'machines.managed.acquire' && !foreignController

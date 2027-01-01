@@ -109,6 +109,17 @@ describe('desktop deep-link delivery', () => {
         dispose();
     });
 
+    it('delivers Team connection tests and signed-in team joins to their existing routes', async () => {
+        const navigate = vi.fn();
+        const dispose = installDesktopDeepLinks(navigate);
+        await flush();
+        const teamTest = '/settings/teams/home-1/team-1/authentication/connection-1?flow=connect&purpose=identity_connection_test&resultHandle=test-result';
+        const teamJoin = '/oauth/provider-1?flow=connect&purpose=team_admission&admissionReference=attempt-1&pending=join-result';
+        native.receive?.([`happier://${teamTest}`, `happier://${teamJoin.slice(1)}`]);
+        expect(navigate.mock.calls.map(([href]) => href)).toEqual([teamTest, teamJoin]);
+        dispose();
+    });
+
     it('leaves capture intents to the native operation while routing the rest of a mixed batch', async () => {
         native.invoke.mockResolvedValue(['happier://capture']);
         const navigate = vi.fn();

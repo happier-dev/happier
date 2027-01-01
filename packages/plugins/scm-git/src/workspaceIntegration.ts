@@ -135,6 +135,7 @@ export async function createGitWorkspaceCheckout(
         worktreesRoot: await resolveGitWorktreesRoot(repoRoot),
         displayName: resolveScmWorkspaceIntegrationWorkspaceCheckoutCreationDisplayName(input.workspaceCheckoutCreation),
         preferredDisplayName: input.workspaceCheckoutCreation.preferredDisplayName,
+        namedStartKey: input.workspaceCheckoutCreation.namedStartKey,
         baseRef: resolveScmWorkspaceIntegrationWorkspaceCheckoutCreationBaseRef(input.workspaceCheckoutCreation),
         branchMode: resolveScmWorkspaceIntegrationWorkspaceCheckoutCreationBranchMode(input.workspaceCheckoutCreation),
         assertFilesystemPathAuthorized: input.context.assertFilesystemPathAuthorized,
@@ -183,6 +184,7 @@ export async function prepareGitReviewWorkspaceAtSelectedRoot(input: Readonly<{
         const prepared = await prepareGitReviewWorkspace({
             repoRoot: await resolveGitWorktreesRoot(resolveGitRepoRoot(input.context)),
             sourceTip: input.request.sourceTip,
+            targetRepository: input.request.targetRepository,
             useConnectedAccount: input.request.connectedAccount !== undefined,
             signal: input.signal,
             assertFilesystemPathAuthorized: input.context.assertFilesystemPathAuthorized,
@@ -273,6 +275,7 @@ export async function realizeGitWorkspaceCheckout(
             kind: checkoutKind,
             sourcePath: resolveScmWorkspaceIntegrationWorkspaceCheckoutRealizationSourcePath(input.workspaceCheckoutRealization),
             preferredDisplayName: input.workspaceCheckoutRealization.preferredDisplayName,
+            namedStartKey: input.workspaceCheckoutRealization.namedStartKey,
             displayName: resolveScmWorkspaceIntegrationWorkspaceCheckoutRealizationDisplayName(input.workspaceCheckoutRealization),
             baseRef: resolveScmWorkspaceIntegrationWorkspaceCheckoutRealizationBaseRef(input.workspaceCheckoutRealization),
             branchMode: resolveScmWorkspaceIntegrationWorkspaceCheckoutRealizationBranchMode(input.workspaceCheckoutRealization),

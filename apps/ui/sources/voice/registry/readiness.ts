@@ -5,6 +5,7 @@ import type {
 } from '@happier-dev/protocol/voice/realtime/capabilities';
 
 import { resolveVoiceDeviceSpeechRolePath } from '@/voice/settings/resolveVoiceProviderAvailability';
+import type { UnrecognisedSpeechLanguage } from '@/voice/local/localVoiceSettings';
 import type { VoiceProviderLocalAvailability } from '@/voice/settings/voiceProviderLocalAvailability';
 import type { VoiceAttemptRecoveryRuntimeTarget } from '@/voice/agent/voiceAgentRecoveryTarget';
 import type { VoiceSelectedAgentRuntimeReadiness } from '@/voice/agent/projectVoiceAgentSelection';
@@ -44,6 +45,8 @@ export type VoiceRoleReadinessFacts = Readonly<{
 export type VoiceRoleReadiness = Readonly<{
   /** The same selected Agent and Machine used by Start; observation never acquires its runtime. */
   selectedAgent?: Readonly<{ title: string; needsSignIn: boolean; machineLabel?: string | null; runtimeTarget: VoiceAttemptRecoveryRuntimeTarget | null }>;
+  /** With `language_unavailable`: what the chosen speech model can't recognise. */
+  unrecognisedSpeechLanguage?: UnrecognisedSpeechLanguage;
   role: VoiceReadinessRole;
   providerId: string | null;
   status: 'ready' | 'needs_setup' | 'unavailable' | 'installing' | 'incompatible';
@@ -174,10 +177,12 @@ export function resolveVoiceConversationAdapterMachineReadiness(input: Readonly<
   role: VoiceReadinessRole;
   executionMachine: VoiceReadinessFact | undefined;
   credentialSourceKind?: VoiceProviderCredentialSourceKind | null;
+  modeId?: string | null;
+  settingsRequirements?: readonly VoiceReadinessRequirement[];
 }>): VoiceRoleReadiness | null {
-  // The adapter-only admission path has no selected-mode requirements yet. Placement
-  // still comes from the same owner as the full Settings/readiness projection.
-  if (!input.entry || !projectVoiceProviderRequirements(input.entry, null, input.credentialSourceKind, [])?.includes('execution_machine')) return null;
+  if (!input.entry || !projectVoiceProviderRequirements(
+    input.entry, input.modeId, input.credentialSourceKind, input.settingsRequirements ?? [],
+  )?.includes('execution_machine')) return null;
   return projectVoiceReadinessRequirement(input.role, input.entry.providerId, 'execution_machine', input.executionMachine);
 }
 
@@ -201,6 +206,12 @@ export function projectVoiceProviderRequirements(
     && entry.declaration.credentials?.sources.some(source => source.kind === 'savedSecret'
       && source.operationProjections?.some(operation =>
         operation.kind === 'recipientCredential' && operation.phase === 'prepare'));
+  // A bundled client can use the mode's own connection when its official
+  // credential requirement is inactive. A dormant binding cannot choose placement.
+  const usesModeConnection = entry.source.kind === 'bundled' && entry.kind === 'voice.conversation-provider.v1'
+    && entry.declaration?.credentials?.requirement.kind === 'when_setting_equals'
+    && Boolean(modeId && declaredRequirements && !declaredRequirements.includes('credential'));
+  if (usesModeConnection) return declaredRequirements;
   const requiresMachine = credentialSourceKind === 'connectedAccount'
     || (entry.kind === 'voice.conversation-provider.v1' && entry.source.kind !== 'built_in' && !preparesWithOwnKey);
   if (!requiresMachine && declaredRequirements?.includes('execution_machine') && getBundledDirectSpeech(entry)) {

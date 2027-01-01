@@ -406,6 +406,12 @@ export const TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_RUNTIME: PluginDynamicR
                 scheduleNativeRefresh(state, demand, update.refreshAfterMs);
             }
             return encoded;
+        } catch (error) {
+            // This read published nothing, so the changes it consumed are still owed to the next one.
+            state.metadataDirty = true;
+            state.relationsDirty = true;
+            for (const demand of state.native.values()) demand.dirty = true;
+            throw error;
         } finally {
             // A finite read does not create an observation lifetime to retain.
             if (!state.observer && states.get(options.context) === state) states.delete(options.context);

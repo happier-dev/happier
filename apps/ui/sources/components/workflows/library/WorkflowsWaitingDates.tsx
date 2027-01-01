@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { WorkflowRunItemBody } from '@/components/sessions/shell/row/WorkflowRunItemBody';
@@ -59,7 +60,7 @@ export const WorkflowsWaitingDates = React.memo(function WorkflowsWaitingDates(p
     const scheduleIds = React.useMemo(() => groups.flatMap(([automationId, group]) => group.repeat ? [] : [automationId]), [groups]);
     const sets = useHeldWorkflowTriggerSets(scheduleIds, accountLifetime, demanded);
     if (groups.length === 0 || serverId === null) return null;
-    return <ItemGroup testID="workflows-home:waiting-dates"
+    return <View style={styles.section}><ItemGroup testID="workflows-home:waiting-dates"
         title={t(repeatSchedules.length > 0 ? 'workflows.triggers.section.title' : 'workflows.waiting.sectionTitle')} surface="none">
         {groups.flatMap(([automationId, { repeat, occurrences }]) => [
             repeat
@@ -70,7 +71,7 @@ export const WorkflowsWaitingDates = React.memo(function WorkflowsWaitingDates(p
             ...occurrences.map(row => <WorkflowRunItemBody key={row.id} kind="workflow_run" runId={row.id} serverId={serverId}
                 accountLifetime={accountLifetime} offersWaitingChoices />),
         ])}
-    </ItemGroup>;
+    </ItemGroup></View>;
 });
 
 /** The schedule itself: its next date, and its switch. */
@@ -116,5 +117,7 @@ function ScheduleRow(props: Readonly<{ automationId: string; name: string; set: 
 }
 
 const styles = StyleSheet.create(theme => ({
+    // The library's table follows as the next section; on its own it only leaves the pause after a toolbar.
+    section: { paddingBottom: HAPPIER_PAGE_METRICS.sectionGapPx - HAPPIER_PAGE_METRICS.collectionLineSheetGapPx },
     controls: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
 }));

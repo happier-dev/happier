@@ -621,8 +621,9 @@ describe('the mounted PRs & Issues window is scoped by its host-owned lifetime',
 });
 
 
-it('pushes one external Task transition into both mounted projections with one read', async () => {
-  const scope = createTriageEphemeralSharedScopeFixture();
+it('pushes into both Task projections and defers idle changes until the next live lease', async () => {
+  const lifetime = createTriageEphemeralSharedScopeOriginFixture();
+  const scope = lifetime.forExecutionOrigin('fixture');
   let state: 'started' | 'canceled' = 'started';
   let reads = 0;
   let listener: (() => void) | undefined;
@@ -661,20 +662,29 @@ it('pushes one external Task transition into both mounted projections with one r
       .toMatchObject({ snapshot: { state: { completionReason: 'canceled' } } }));
     expect(readTriageListWindowSnapshot(otherHost, scope)).toBe(readTriageListWindowSnapshot(host, scope));
     expect(reads - before).toBe(1);
-  } finally { first.release(); second.release(); }
+    first.release();
+    second.release();
+    state = 'started';
+    listener?.();
+    expect(reads - before).toBe(1);
+
+    const reopened = acquireTriageListWindow(host, scope, undefined, data);
+    try {
+      await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).window?.rows[0]?.observations[0]?.outcome)
+        .toMatchObject({ snapshot: { state: { stage: 'started' } } }));
+      expect(reads - before).toBe(2);
+    } finally { reopened.release(); }
+  } finally { first.release(); second.release(); lifetime.retire(); }
   expect(listener).toBeUndefined();
 });
 
 
-it('reconciles inherited Task readiness and relations on single remote pushes', async () => {
+const inheritedTask = (id: string, fields: Partial<Parameters<typeof createTodoItemV1>[0]> = {}) =>
+  createTodoItemV1({ id, title: id, ...fields }, 1);
+
+/** The real Tasks window over real stored Tasks; `push` is another device's single change. */
+async function openTaskWindow(records: readonly ReturnType<typeof createTodoItemV1>[]) {
   const scope = createSharedScope();
-  const task = (id: string, fields: Partial<Parameters<typeof createTodoItemV1>[0]> = {}) =>
-    createTodoItemV1({ id, title: id, ...fields }, 1);
-  const records = [
-    task('job', { group: true }), task('phase', { group: true, parentId: 'job' }),
-    task('leaf', { parentId: 'phase' }), task('destination', { group: true }),
-    task('blocker'), task('dependent', { blockedBy: ['blocker'] }), task('unrelated'),
-  ];
   const tasks = await taskFixture(undefined, new Map(records.map(value => [`todo.${value.id}`, { value, version: 1 }])));
   const { collections } = createTestkitCorpusCollections();
   let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
@@ -683,6 +693,7 @@ it('reconciles inherited Task readiness and relations on single remote pushes', 
     return { dispose() {} };
   } };
   const reads: string[] = [];
+  const home = { unreachable: false };
   const host: TriageListWindowHostV1 = { async executeAction(action, input) {
     const context = {
       signal: new AbortController().signal,
@@ -703,6 +714,7 @@ it('reconciles inherited Task readiness and relations on single remote pushes', 
           execute: async (id: string, address: { parent?: unknown }) => {
             if (id === 'tasks.internal.read') reads.push('exact');
             if (id === 'tasks.internal.list') reads.push(address.parent === undefined ? 'whole' : 'children');
+            if (home.unreachable) return { status: 'failed', reason: 'server_unreachable' };
             return tasks.execute(id, address);
           },
         },
@@ -715,12 +727,78 @@ it('reconciles inherited Task readiness and relations on single remote pushes', 
   const lease = acquireTriageListWindow(host, scope, undefined, data);
   setTriageListWindowLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 0 } }, host, scope);
   const row = (id: string) => readTriageListWindowSnapshot(host, scope).window?.rows.find(value => value.entryRef.entryId === id);
+  const push = (taskId: string) => listener?.({ kind: 'internalTasks', accountId: inheritedTaskScope.accountId,
+    tasks: [{ ownerAccountId: inheritedTaskScope.accountId, taskId }] });
+  return { scope, host, lease, tasks, reads, home, row, push };
+}
+
+it('finds a job part past the loaded Tasks page without a new read for each search edit', async () => {
+  const partCount = MAX_TRIAGE_LIST_WINDOW_ROWS_V1 * 2;
+  const records = [
+    inheritedTask('job', { group: true, createdBy: inheritedTaskScope.accountId }),
+    ...Array.from({ length: partCount }, (_, index) => inheritedTask(`part-${index}`, { parentId: 'job' })),
+    inheritedTask('card-payments', { parentId: 'job', title: 'Card payments reconciliation' }),
+  ];
+  const { scope, host, lease, tasks, reads, row } = await openTaskWindow(records);
+  const lens = { ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 0 } };
+  const search = (query: string) => setTriageListWindowLens({ ...lens, query }, host, scope);
+  const snapshot = () => readTriageListWindowSnapshot(host, scope);
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(snapshot().window?.lanes[0]?.health).toMatchObject({ kind: 'partial', reason: 'internalTasksFoldedSuffix' });
+    expect(row('card-payments')).toBeUndefined();
+    expect(reads).toEqual(['whole']);
+
+    search('card');
+    search('card pay');
+    await vi.waitFor(() => {
+      expect(row('card-payments')?.content?.outcome.snapshot).toMatchObject({
+        title: 'Card payments reconciliation', relations: { parent: { entryId: 'job' } },
+      });
+      expect(snapshot().window?.coverage).toBe('complete');
+    });
+    expect(reads).toEqual(['whole', 'whole', 'whole']);
+
+    search('no such part');
+    expect(snapshot().window?.rows).toEqual([]);
+    expect(snapshot().loadMore?.kind).toBe('exhausted');
+    search('reconciliation');
+    expect(row('card-payments')).toBeDefined();
+    expect(reads).toEqual(['whole', 'whole', 'whole']);
+  } finally { lease.release(); await tasks.kit.dispose(); }
+});
+
+it('keeps a listed Task as it was read when the read after a push fails, and takes the next answer', async () => {
+  const { scope, host, lease, tasks, reads, home, row, push } = await openTaskWindow([inheritedTask('jam')]);
+  const outcome = () => row('jam')?.observations[0]?.outcome;
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(outcome()).toMatchObject({ kind: 'present', snapshot: { title: 'jam' } });
+    expect(await tasks.execute('tasks.internal.edit', { taskId: 'jam', fields: { title: 'Tall jars' } })).toMatchObject({ status: 'applied' });
+    reads.length = 0;
+    home.unreachable = true;
+    push('jam');
+    await vi.waitFor(() => expect(reads).toEqual(['exact', 'children']));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(outcome()).toMatchObject({ kind: 'present', snapshot: { title: 'jam' } });
+    home.unreachable = false;
+    push('jam');
+    await vi.waitFor(() => expect(outcome()).toMatchObject({ kind: 'present', snapshot: { title: 'Tall jars' } }));
+  } finally { lease.release(); await tasks.kit.dispose(); }
+});
+
+it('reconciles inherited Task readiness and relations on single remote pushes', async () => {
+  const records = [
+    inheritedTask('job', { group: true }), inheritedTask('phase', { group: true, parentId: 'job' }),
+    inheritedTask('leaf', { parentId: 'phase' }), inheritedTask('destination', { group: true }),
+    inheritedTask('blocker'), inheritedTask('dependent', { blockedBy: ['blocker'] }), inheritedTask('unrelated'),
+  ];
+  const { scope, host, lease, tasks, reads, row, push } = await openTaskWindow(records);
   const snapshot = (id: string) => row(id)?.content?.outcome.snapshot;
   const change = async (id: string, action: string, input: object, check: () => void, expectedReads: string[]) => {
     expect(await tasks.execute(action, { taskId: id, ...input })).toMatchObject({ status: 'applied' });
     reads.length = 0;
-    listener?.({ kind: 'internalTasks', accountId: inheritedTaskScope.accountId,
-      tasks: [{ ownerAccountId: inheritedTaskScope.accountId, taskId: id }] });
+    push(id);
     await vi.waitFor(() => {
       try { check(); } catch (error) {
         throw new Error(`Observed reads: ${reads.join(', ')}`, { cause: error });
@@ -753,8 +831,7 @@ it('reconciles inherited Task readiness and relations on single remote pushes', 
     // The remote device deleted the now-empty phase at the persistence boundary.
     tasks.rows.delete('todo.phase');
     reads.length = 0;
-    listener?.({ kind: 'internalTasks', accountId: inheritedTaskScope.accountId,
-      tasks: [{ ownerAccountId: inheritedTaskScope.accountId, taskId: 'phase' }] });
+    push('phase');
     await vi.waitFor(() => {
       expect(row('phase')).toBeUndefined();
       expect(snapshot('job')?.relations?.children?.total).toBe(0);
@@ -764,6 +841,26 @@ it('reconciles inherited Task readiness and relations on single remote pushes', 
     await change('unrelated', edit, { fields: { title: 'Renamed' } }, () => {
       expect(snapshot('unrelated')?.title).toBe('Renamed');
     }, ['exact', 'children']);
+  } finally { lease.release(); await tasks.kit.dispose(); }
+});
+
+it('keeps every job in the list when a Task inside one of them changes that the list had not loaded', async () => {
+  const pieces = Array.from({ length: 120 }, (_, at) => ({ ...inheritedTask(`piece-${at}`, { parentId: 'job' }), updatedAt: 100 }));
+  const { lease, tasks, reads, scope, host, row, push } = await openTaskWindow([
+    inheritedTask('job', { group: true }), inheritedTask('own'), ...pieces]);
+  const listed = () => readTriageListWindowSnapshot(host, scope).window?.rows.map(value => value.entryRef.entryId).sort();
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    const before = listed();
+    const unloaded = pieces.find(piece => !before?.includes(piece.id))!.id;
+    expect(before).toEqual(expect.arrayContaining(['job', 'own']));
+    expect(await tasks.execute('tasks.internal.transition', { taskId: unloaded, state: 'completed' })).toMatchObject({ status: 'applied' });
+    reads.length = 0;
+    push(unloaded);
+    await vi.waitFor(() => expect(reads).toEqual(['exact', 'children', 'whole']));
+    await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).pending).toBe('idle'));
+    expect(row(unloaded)).toBeUndefined();
+    expect(listed()).toEqual(before);
   } finally { lease.release(); await tasks.kit.dispose(); }
 });
 

@@ -14,6 +14,8 @@ import type {
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
 import { t } from '@/text';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { isConnectedAccountSignInRetired } from './parseDisplayableCredentialHealthStatus';
 import type { ConnectedAccountUiNegotiation } from './resolveConnectedAccountUiNegotiation';
 import type { ConnectedAccountIdentityPresenter } from './maskAccountEmail';
 
@@ -35,11 +37,12 @@ import {
 
 function withEligibilityReason(presentation: QualifiedConnectedAccountTargetPresentation,
   result: ReturnType<typeof describeConnectedAccountPurposeTargetEligibility>,
-  descriptorsLoading: boolean): QualifiedConnectedAccountTargetPresentation {
+  descriptorsLoading: boolean, signInRetired: boolean): QualifiedConnectedAccountTargetPresentation {
   if (result.reason === null) return presentation;
   // A descriptor read still in flight is not a failed check; it says Loading until it settles.
   const reason = result.reason === 'serviceLookupFailed' && descriptorsLoading
     ? t('common.loading')
+    : result.reason === 'accountReconnect' && signInRetired ? t('connectedServicesSettings.signInRetired')
     : t(`connectedServices.purposeTargets.${result.reason}`);
   return { ...presentation,
     unavailableReason: reason,
@@ -286,7 +289,8 @@ function resolvePurposeTargetChoice(input: ConnectedAccountPurposeTargetChoicesI
     resolveAuthentication: input.resolveAuthentication });
   return {
     id: connectedAccountPurposeTargetChoiceId(target), target, teamResource: null,
-    presentation: unresolved ? presentation : withEligibilityReason(presentation, result, input.descriptorsLoading === true),
+    presentation: unresolved ? presentation : withEligibilityReason(presentation, result, input.descriptorsLoading === true,
+      target.kind === 'account' && input.accounts.some(account => sameQualifiedConnectedAccountRef(account.ref, target.account) && isConnectedAccountSignInRetired(account))),
     kind: exists ? target.kind : input.sourceNegotiation === 'indeterminate' ? 'hydrating'
       : input.sourceNegotiation === 'legacy' ? 'legacy' : 'unavailable',
     eligibility: exists ? result.eligibility : 'unusable', selectable: exists && result.eligibility === 'usable', current,

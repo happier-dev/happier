@@ -16,7 +16,7 @@ function readGovernance(value: unknown): unknown {
 
 /** Captured UI transports for the canonical loader, shared by reads and creation. */
 export function createUiManagedSessionDefaultsContextLoader(account: LazyActionAccountContext,
-    homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>, context: ActionExecutorContext = {}): ManagedSessionDefaultsContextLoaderV1 {
+    homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>, context: ActionExecutorContext = {}) {
     const readRows = createUiProjectAccountRowsClient(account);
     return {
         readWorkspaceRefs: async serverId => canUsePrivateProjectAccountAction(account, context)
@@ -42,7 +42,7 @@ export function createUiManagedSessionDefaultsContextLoader(account: LazyActionA
             actionId: 'home.governance.get', input: { projection: 'session_defaults' }, context,
             ...(context.signal ? { signal: context.signal } : {}),
         }))),
-    };
+    } satisfies ManagedSessionDefaultsContextLoaderV1;
 }
 
 /** Exact captured Account transports; the shared loader owns context assembly. */

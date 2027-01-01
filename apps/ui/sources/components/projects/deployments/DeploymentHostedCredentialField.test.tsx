@@ -79,6 +79,42 @@ it('offers only the tokens the person let the Home read to deploy, and picks the
   }
 });
 
+it('links a key already shared with the Team together with that share, and says who can use it', async () => {
+  const appConfig = await import('@/sync/runtime/appConfig');
+  const config = appConfig.loadAppConfig();
+  const pin = vi.spyOn(appConfig, 'loadAppConfig');
+  const { homeDomainActionTransportV1 } = await import('@happier-dev/protocol/actions/homeDomainActionFamily');
+  const teamShares = homeDomainActionTransportV1('teams.credentials.list').path;
+  const key = entry('vercel-token', 'Vercel deploy', { hostedWorkerConsents: [DEPLOY_CONSENT] });
+  home = await createSecretSettingsTestHarness({ mode: 'plain', settings: settingsParse({ secrets: [] }), handleRequest: async path => {
+    if (path === '/v1/account/saved-secrets/resources?includeHostedWorkerConsents=broker') return Response.json({ resources: [key] });
+    if (path === teamShares) return Response.json({ resources: [], viewer: { manageCredentials: false, offerOwnCredential: true }, nextCursor: null,
+      brokerPermissionSources: [{ id: 'team-share', teamId: 'team-a',
+        source: { v: 1, kind: 'saved_secret', resourceId: 'vercel-token', resourceRevision: 2 } }] });
+    return null;
+  } });
+  const context = await captureLazyActionAccountContext(home.scope.serverId);
+  pin.mockReturnValue({ ...config, happierCloudBrokerPin: { v: 1, homeOrigin: new URL(context.endpointUrl!).origin, homeId: context.serverIdentityId!,
+    brokerId: 'private-broker', proofLifetimeMs: 55_000, wrappingKey: { keyId: 'field-fixture', publicKey: 'fixture' },
+    callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback' } });
+  const chosen = vi.fn();
+  const Field = () => {
+    const [value, setValue] = React.useState<React.ComponentProps<typeof DeploymentHostedCredentialField>['value']>(null);
+    return <DeploymentHostedCredentialField lifetime={context.accountLifetime} platform="Vercel" brokerCustody teamId="team-a"
+      value={value} onChange={next => { chosen(next); setValue(next); }} />;
+  };
+  const screen = await renderScreen(<Field />);
+  try {
+    await waitForHomeGovernance(async () => { await act(async () => {});
+      expect(chosen).toHaveBeenCalledWith({ resourceId: 'vercel-token', resourceRevision: 2, teamCredentialResourceId: 'team-share' }); });
+    expect(screen.getTextContent()).toContain('Everyone in the Team who can deploy can use it');
+  } finally {
+    pin.mockRestore();
+    await screen.unmount();
+    context.dispose();
+  }
+});
+
 it('retries first Cloud secret delegation after a specific Terms tick', async () => {
   const requests: Array<{ termsAcceptance?: { version: string } }> = [];
   const view = await open(() => home!.creations.map(created => createdTokenEntry(created)),

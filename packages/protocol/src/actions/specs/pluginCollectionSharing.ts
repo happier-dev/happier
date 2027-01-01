@@ -28,5 +28,6 @@ export const PLUGIN_COLLECTION_SHARING_ACTION_SPECS_V1: readonly PreNormalizedAc
       bindings: { mcpToolName: id.replaceAll('.', '_') },
       cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
       inputSchema: inputs[id], outputSchema: outputs[id], inputHints: { description: copy[id][1], fields: [] },
+      ...(id === ids.put ? { approvalPresentation: { technicalInputPaths: ['value.id'] } } : {}),
     } satisfies PreNormalizedActionSpec;
   }));

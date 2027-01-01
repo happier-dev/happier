@@ -1,5 +1,6 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1 } from './externalActionMachineSignature.js';
 import { expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
 import { deriveActionChildRequestIdV1 } from '../workflows/workflowInvocationIdentityV1.js';
 import type { ActionExecuteResult } from './actionExecutionResult.js';
@@ -7,7 +8,7 @@ import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/ap
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import type { ActionId } from './actionIds.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 import { createDeploymentApprovalScopeResolverV1 } from '../deployments/deploymentApprovalScopeV1.js';
 import { projectDeploymentNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
@@ -139,7 +140,7 @@ function createAskedMaintenance() {
   const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const };
   const actionRequestAttributionV1 = { requestRef: 'owner-input', requester: { serverId: 'server-1', accountId: owner },
     persona: { serverId: 'server-1', sessionId: 's1' }, origin: null };
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(39));
   // The Session's daemon signs every request of the agent by itself, an ordinary child included.
   const agent = (actionId: ActionId, body: unknown, requestId: string,
     target: NonNullable<ActionExecutorContext['externalActionTarget']> = { kind: 'session', sessionId: 's1' }): ActionExecutorContext => ({ surface: 'agent',

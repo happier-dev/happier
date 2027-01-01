@@ -7,6 +7,7 @@ import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/work
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { ApprovalRequestV2Schema, SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol';
 import { compileActionInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -218,7 +219,7 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
   const address = { serverId: 'server-a', sessionId: source.savedInput.sessionId };
   const materialize = async (runId: string, admission: WorkflowMaterializationAdmissionV1, workflow = definition,
     runInputs = inputs, originSessionId?: string, scheduled = false, pluginEvent = false,
-    catalogSource?: Readonly<{ kind: 'catalog'; ref: string; version: number | string }>) => {
+    catalogSource?: Readonly<{ kind: 'catalog'; ref: string; version: number | string }>, triggerAsksBeforeChanges = false) => {
     const scheduledFor = 1_714_000_000_000;
     const cause = pluginEvent ? pluginEventCause : AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'schedule-1', triggerKind: 'schedule',
       triggerRevision: 1, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'schedule-1',
@@ -226,7 +227,10 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: workflow,
       context: { source: catalogSource ?? (scheduled || pluginEvent ? { kind: 'automation', automationId } : { kind: 'inline' }),
         inputs: runInputs, machineId: workspace.machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
-        origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}) },
+        origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
+          ...(triggerAsksBeforeChanges ? { actionPolicy: { authority: 'account_automation' as const,
+            approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, approvalProfileSource: 'trigger' as const,
+          } } : {}) },
         ...(scheduled || pluginEvent ? { actionCaller: { kind: 'automationRun', runId, automationId, cause } } : {}),
         authorization: { principal: { kind: 'host' } } },
       admission,
@@ -243,7 +247,7 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
   const admitted = async (runId: string, authorAssociation: string, headSha = TESTKIT_OBSERVED_REVISION.headSha, number = 17,
     action: typeof SCM_HOSTING_PULL_REQUEST_LIFECYCLE_ACTIONS_V1[number] = 'opened', catalog = false,
     baseSha?: string, automation = false, historical = false,
-    authoredWorkflow?: { definition: typeof definition; inputs: typeof inputs }) => {
+    authoredWorkflow?: { definition: typeof definition; inputs: typeof inputs }, triggerAsksBeforeChanges = false) => {
     // The provider HTTP boundary supplies native facts. Keep its real classifier
     // and normalization on the path into the workflow's author-approval branch.
     const nativeAssociation = authorAssociation === 'internal' ? 'MEMBER'
@@ -278,7 +282,8 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
           repository: reviewTarget.comparisonSource.locator.repository,
         } },
       } } } }, authored, authoredWorkflow?.inputs ?? inputs, undefined, false, automation,
-      automation && catalogSource?.kind === 'catalog' ? { kind: 'catalog', ref: catalogSource.ref, version: catalogSource.version } : undefined);
+      automation && catalogSource?.kind === 'catalog' ? { kind: 'catalog', ref: catalogSource.ref, version: catalogSource.version } : undefined,
+      triggerAsksBeforeChanges);
   };
   const manualPreparation = (runId: string, scheduled = false) => {
     const [lifecycle] = definition.blocks;
@@ -538,14 +543,15 @@ describe('PR review automation through the workflow coordinator', () => {
     }
   });
 
-  it('reopens the persisted plugin Event operand for approved Prepare after the live head moves', async () => {
+  it.each([false, true])('reopens the persisted plugin Event operand for approved Prepare after the live head moves (trigger Ask=%s)', async (triggerAsksBeforeChanges) => {
     const approval = createPrepareApprovalTransport();
     const policy = setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined),
       actionId: `${PLUGIN_MANIFEST.id}/actions/${TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1}`,
       surface: 'agent', approvalRequired: true });
     const h = await createPrWorkflow({ prepareApproval: { ...approval, policy } });
     const first = TESTKIT_OBSERVED_REVISION;
-    const accepted = await h.admitted('approved-event-pr', 'internal', first.headSha, 17, 'opened', false, first.baseSha, true);
+    const accepted = await h.admitted('approved-event-pr', 'internal', first.headSha, 17, 'opened', false,
+      first.baseSha, true, false, undefined, triggerAsksBeforeChanges);
     const durable = createDurablePrWorkflow(accepted, h.action, pluginEventCause);
     const running = durable.claim(0);
     try {
@@ -595,8 +601,12 @@ describe('PR review automation through the workflow coordinator', () => {
       })).toMatchObject({ status: 'refused', reason: 'workflowTriggerWitnessUnavailable' });
       expect(h.source.prepareInputs).toEqual([]);
       h.source.setRevision({ ...first, baseSha: 'b'.repeat(40), headSha: 'e'.repeat(40), nativeRevision: 'e'.repeat(40) });
+      const admittedReplay: ActionExecutorContext = withWorkflowStepAdmissionWitness({
+        ...replayContext, surface: 'plugin', authority: 'account_automation',
+      }, step);
+      expect(admittedReplay.workflowTriggerAsk).toBe(triggerAsksBeforeChanges ? true : undefined);
       const result = await h.createPrepareTarget(input, async () => ({ status: 'approved', fingerprint: held.fingerprint }), policy,
-        { caller, ...projectWorkflowTriggerEventInvocationBinding(withWorkflowStepAdmissionWitness(replayContext, step), caller) })
+        { caller, ...projectWorkflowTriggerEventInvocationBinding(admittedReplay, caller) })
         .execute({ ...invocation.action, input, surface: 'agent', invocationAuthority: 'account_automation' });
       expect(result).toMatchObject({ status: 'executed', value: { status: 'prepared' } });
       if (result.status !== 'executed') throw new Error('Prepare approval did not execute');

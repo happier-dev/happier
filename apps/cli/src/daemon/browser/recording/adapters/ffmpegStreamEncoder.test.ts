@@ -118,6 +118,13 @@ describe('browser recording ffmpeg stream encoder', () => {
         expect(picture.subarray(0, 40).toString('ascii').split('\n').slice(0, 3)).toEqual([
           'P6', `${width - width % 2} ${height - height % 2}`, '255',
         ]);
+        // The real presentation clock must match the capture clock used by seekable action chapters.
+        const presentation = await run(binary, ['-hide_banner', '-copyts', '-i', output.source.path,
+          '-vf', 'showinfo', '-f', 'null', '-']);
+        const frameTimes = [...presentation.stderr.matchAll(/\bn:\s*\d+\s+pts:\s*-?\d+\s+pts_time:(-?[\d.]+)/gu)]
+          .map(match => Number(match[1]));
+        expect(frameTimes[0]).toBe(0);
+        expect(frameTimes[6]).toBe(0.5);
         const decoded = (await run(binary, ['-hide_banner', '-loglevel', 'error', '-i', output.source.path, '-vf', 'scale=16:16', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
           { encoding: 'buffer' })).stdout;
         const frameBytes = 16 * 16 * 3;

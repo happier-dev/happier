@@ -1,9 +1,12 @@
+import { resolveWorkspaceWritesV1 } from '../../../prompts/roles/roleWorkspaceWritesV1.js';
+import { answerReader } from '../../../json/storedReadSchema.js';
 import { isWindowsAbsoluteWorkspacePathV1 } from '../../../workspaces/readWorkspacePathSpellingV1.js';
 import { groupReviewImplementationFindingsV1 } from '../../../workflows/builtins/implementReviewFindings.js';
 import { isActionFamilyId } from '../actionFamilies.js';
 import { evaluateApiTokenGrantV1, isApiTokenGrantRestrictedV1 } from '../../../auth/apiTokenGrant.js';
 import { readApiTokenGrantDenialMessageV1 } from '../../../auth/apiTokenGrantDenialReasonV1.js';
 import { deriveActionRequestActorV1, readAccountChangeRefusalV1 } from '../../actionRequestAttributionV1.js';
+import type { ReviewTaskLinkV1 } from '../../../reviews/reviewListV1.js';
 import { ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
 import { createReviewCommentListPredicate, matchesReviewCommentCheckerShareV1 } from '../../../reviews/comments/queries.js';
 import type { WorkflowSessionScopeV1 } from '../../../workflows/workflowSessionScopeV1.js';
@@ -29,7 +32,7 @@ import { readOtherPersonRecordRefusal } from '../sessionListAccess.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
 import type { ReviewDocumentEditionV1 } from '../../../reviews/reviewKindsV1.js';
-import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1, mergeReviewSessionConfigOptionsV1, readLimitedTokenReviewWorkflowV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, reviewStepsForStartV1, reviewTranscriptReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
+import { deriveAdmittedDetachedReviewIdV1, deriveAdmittedReviewWorkflowRunIdV1, isSealedLimitedTokenReviewBindingV1, mergeReviewSessionConfigOptionsV1, readLimitedTokenReviewWorkflowV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, reviewStepsForStartV1, reviewTranscriptReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } from '../../specs/session/transcript.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
@@ -37,16 +40,19 @@ import { tryNormalizeExecutionBackendOptionValue, readReviewNarratorOptions } fr
 import { resolveReviewNarratorPolicy, reviewScopeForInput } from '../../../reviews/reviewEngines.js';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
-import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '../../actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isReviewNarrationActionIdV1, isReviewTryItComparisonActionIdV1, type ActionId } from '../../actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../../actionIdsReviewHumanV1.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
-import { isOwnWorkflowStepV1, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
+import { isOwnWorkflowStepV1, isPresentUserHostInvocation, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
+import { createLeveledSettingStartErrorV1, projectSessionDefaultsSharedTeamIdsV1 } from '../../../teams/managedDefaults.js';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
-import { captureReviewComparisonV1, dispatchReviewRoundAction, readAdmittedImprovePlacementV1, readImproveCorrectionRoundV1, readReviewDocumentEditionV1, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
+import { dispatchReviewBeforeAfterV1 } from './beforeAfter.js';
+import type { ReviewTryItComparisonAddressV1 } from '../../../reviews/reviewTryItV1.js';
+import { bindReviewTaskReturnV1, captureReviewComparisonV1, dispatchReviewRoundAction, readReviewTaskReturnV1, readReviewTaskV1, saveReviewTaskCorrectionV1, takeReviewTaskReturnV1, readAdmittedImprovePlacementV1, readImproveCorrectionRoundV1, readReviewDocumentEditionV1, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
-import { SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
+import { SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema, hasAnyPendingScmChanges } from '../../../scm/index.js';
 import type { ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import { isEmptyReviewComparisonV1, prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { dispatchReviewPublicationPreviewV1 } from './publicationPreview.js';
@@ -56,30 +62,41 @@ import type { JsonObject } from '../../../json/strictJsonValue.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
 import { readReviewEngineRunSelectionV1 } from './engineRunSelection.js';
+import { readAdmittedAgentStartV1 } from '../agentStartAdmission.js';
 import { takeReviewSessionSetupV1 } from './sessionSetup.js';
 import { readReviewStartEngineInventoryV1, selectReviewEngineItemV1, type ReviewEngineAdmissionV1 } from './engineAdmission.js';
 
-import { isAdmittedReviewStartBindingV1 } from '../../../auth/restrictedMachineCredentialScope.js';
+import { deriveWorkflowReplacementId } from '../../../workflows/workflowInvocationIdentityV1.js';
+import { continueAfterSocketRpcCallerAbort } from '../../../rpc/errorIdentity.js';
 
 export { reviewScopeForInput } from '../../../reviews/reviewEngines.js';
 
+function improveWorkspaceRefusal(
+  reason?: 'checkout_has_changes' | 'checkout_not_at_pull_request_head',
+): Extract<ActionExecuteResult, { ok: false }> {
+  return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false,
+    ...(reason === undefined ? {} : { details: { reason } }) };
+}
+
 export async function readOtherPersonReviewRefusal(result: unknown, ctx: ActionExecutorContext, deps: ActionExecutorDeps) {
-  const review = ReviewGetResponseV1Schema.shape.review.safeParse(readRecord(result).review);
+  const review = answerReader(ReviewGetResponseV1Schema.shape.review).safeParse(readRecord(result).review);
   return readOtherPersonRecordRefusal(review.data?.sourceSessionId, ctx, deps);
 }
 
 type ReviewCommentReadPort = NonNullable<ActionExecutorDeps['reviewCommentAction']>;
-type ReviewCommentListScope = Pick<ReviewCommentListActionRequestV1, 'reviewId' | 'runId' | 'commentIds' | 'includeHistory'>
+type ReviewCommentListScope = Pick<ReviewCommentListActionRequestV1, 'reviewId' | 'runId' | 'commentIds' | 'includeHistory' | 'includeTaskLink'>
   & { sessionId?: SessionTargetV1 };
 
 async function readAllReviewComments(
   read: ReviewCommentReadPort,
   scope: ReviewCommentListScope,
-): Promise<Readonly<{ ok: true; comments: ReviewCommentV1[] }> | Extract<ActionExecuteResult, { ok: false }>> {
+): Promise<Readonly<{ ok: true; comments: ReviewCommentV1[]; taskLink?: ReviewTaskLinkV1 }> | Extract<ActionExecuteResult, { ok: false }>> {
   const result = await read({ actionId: 'reviews.comments.list',
     input: ReviewCommentListActionRequestV1Schema.parse({ ...scope, allPages: true }) });
   const failure = readActionFailureEnvelope(result);
-  return failure ?? { ok: true, comments: ReviewCommentListResponseV1Schema.parse(result).items };
+  if (failure) return failure;
+  const { items, taskLink } = ReviewCommentListResponseV1Schema.parse(result);
+  return { ok: true, comments: items, taskLink };
 }
 
 // Answer a turn another person asked for only from this Session's Reviews.
@@ -89,19 +106,25 @@ async function readOtherPersonReviewCommentRefusal(
   deps: ActionExecutorDeps,
   read: ReviewCommentReadPort,
   listsOwnScope: boolean,
+  onNamedReview?: (review: ReviewTaskLinkV1) => void,
 ) {
   const otherPerson = readAccountChangeRefusalV1(ctx);
   if (!otherPerson) return null;
-  const readReview = async (reviewId: string) => {
+  const readReview = async (reviewId: string, named = false) => {
     if (!deps.homeDomainAction) return otherPerson;
     const result = await deps.homeDomainAction({
       actionId: 'review.get', input: { reviewId }, context: ctx, reviewCommentScope: true,
       ...(ctx.signal ? { signal: ctx.signal } : {}),
     });
-    return readActionFailureEnvelope(result) ?? await readOtherPersonReviewRefusal(result, ctx, deps);
+    const refusal = readActionFailureEnvelope(result) ?? await readOtherPersonReviewRefusal(result, ctx, deps);
+    if (!refusal && named && onNamedReview) {
+      const review = ReviewGetResponseV1Schema.shape.review.safeParse(readRecord(result).review);
+      if (review.success) onNamedReview(review.data);
+    }
+    return refusal;
   };
   // Home restricts supplied comment targets to the named Review.
-  if (typeof input.reviewId === 'string') return readReview(input.reviewId);
+  if (typeof input.reviewId === 'string') return readReview(input.reviewId, true);
 
   const commentIds = [
     ...(Array.isArray(input.commentIds) ? input.commentIds : []),
@@ -179,6 +202,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
   beforeApplyQuestion?: true;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, ctx, parsed, data, executeHostChild, workflowSessionScope } = inv;
+  if (isReviewTryItComparisonActionIdV1(actionId)) {
+    return await dispatchReviewBeforeAfterV1(actionId, parsed.data as ReviewTryItComparisonAddressV1, deps, ctx, executeHostChild);
+  }
   if (actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1) return await dispatchReviewSettlementAction({ deps, ctx, data: parsed.data });
   if (actionId === REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1) {
     return await dispatchReviewPublicationPreviewV1({ deps, ctx, data: parsed.data, executeHostChild });
@@ -288,6 +314,7 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
         }
         const requestContext = {
           ...(checkedFinding ? { checkedFinding } : {}),
+          ...(verification?.roundOrdinal === undefined ? {} : { checkedRoundOrdinal: verification.roundOrdinal }),
           ...(serverId ? { serverId } : {}),
           ...(reviewCommentPrincipal ? { reviewCommentPrincipal } : {}),
           ...(ctx.externalActionCredential ? { context: ctx } : {}),
@@ -297,8 +324,10 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           ctx.signal?.throwIfAborted();
           return reviewCommentAction({ ...request, ...requestContext });
         };
+        let taskLink: ReviewTaskLinkV1 | undefined;
         const refusal = await readOtherPersonReviewCommentRefusal(data, ctx, deps, readComments,
-          actionId === 'reviews.comments.list' && ['agent', 'workflow'].includes(reviewCommentPrincipal?.actor.kind ?? ''));
+          actionId === 'reviews.comments.list' && ['agent', 'workflow'].includes(reviewCommentPrincipal?.actor.kind ?? ''),
+          actionId === 'review.apply' ? review => { taskLink = review; } : undefined);
         if (refusal) return refusal;
         if (actionId === 'review.apply') {
           const apply = parsed.data as AdmittedActionInputById[typeof actionId];
@@ -313,14 +342,17 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const comments: ReviewCommentV1[] = [];
           const scopes = 'reviewId' in apply ? [{ reviewId: apply.reviewId }]
             : [...new Set(apply.reviews.map(review => review.runId))].map(runId => ({ sessionId: apply.sessionId, runId }));
+          const includeTaskLink = 'reviewId' in apply && (!('destination' in apply) || 'text' in apply) && !taskLink;
           const listComments = (scope: Omit<ReviewCommentListScope, 'includeHistory'>) => readAllReviewComments(readComments, {
             ...scope, includeHistory: true,
+            ...(includeTaskLink ? { includeTaskLink: true as const } : {}),
             ...('reviewId' in apply && apply.commentIds !== undefined ? { commentIds: apply.commentIds } : {}),
           });
           const listedScopes = await Promise.all(scopes.map(listComments));
           for (const listed of listedScopes) {
             if (!listed.ok) return listed;
             comments.push(...listed.comments);
+            taskLink ??= listed.taskLink;
           }
           // A materialized finding can reuse an earlier round's canonical comment.
           const listedIds = new Set(comments.map(comment => comment.id));
@@ -358,7 +390,13 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
                 ...(comment.sessionId ? { sessionId: comment.sessionId } : {}),
                 ...(comment.runId ? { runId: comment.runId } : {}) },
             }] })) : apply.reviews;
-          let findings = buildAcceptedReviewFindingsForVerifyV1(reviews, comments, 'reviewId' in apply ? apply.commentIds : undefined);
+          // The Document's Fix press is itself its selection. Standalone Reviews still use saved triage.
+          const explicitSelection = 'text' in apply && apply.roundOrdinal !== undefined && apply.commentIds.length > 0
+            ? await readReviewTaskReturnV1(apply, ctx, deps, executeHostChild, taskLink ?? null) : undefined;
+          if (explicitSelection?.kind === 'blocked') return explicitSelection.outcome;
+          let findings = buildAcceptedReviewFindingsForVerifyV1(reviews, comments, 'reviewId' in apply ? apply.commentIds : undefined,
+            explicitSelection?.task.document ? true : undefined);
+          if ('text' in apply && apply.commentIds.length === 0) return { ok: true, result: { status: 'unchanged', commentIds: [] } };
           if ('text' in apply) {
             // Edited text can name every finding in the original draft. A partial selection cannot safely deliver it.
             const eligibleIds = new Set(findings.flatMap(finding => finding.comment ? [finding.comment.id] : []));
@@ -428,10 +466,30 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
             const refusal = readReviewFixWorkspaceWriteRefusalV1(policy.result);
             if (refusal) return { ok: false, errorCode: refusal.code, error: refusal.message, effectAttempted: false };
           }
+          const prepareCorrection = async (sessionId: SessionTargetV1, text: string) => {
+            if (!('reviewId' in apply)) return null;
+            const linked = explicitSelection === undefined
+              ? await readReviewTaskReturnV1(apply, ctx, deps, executeHostChild, taskLink ?? null) : explicitSelection;
+            if (linked?.kind !== 'linked') return linked;
+            if (typeof sessionId !== 'string') return { kind: 'blocked' as const,
+              outcome: { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' } };
+            const outcome = await takeReviewTaskReturnV1(linked.task, sessionId, ctx, executeHostChild)
+              ?? await saveReviewTaskCorrectionV1(linked.task, text, ctx, executeHostChild);
+            return outcome ? { kind: 'blocked' as const, outcome } : linked;
+          };
           if ('text' in apply) {
+            if (taskLink?.owningTaskRefusal) return { ok: false, errorCode: taskLink.owningTaskRefusal,
+              error: taskLink.owningTaskRefusal, effectAttempted: false };
+            if ('destination' in apply && apply.destination === 'newSession' && taskLink?.owningTask && apply.roundOrdinal === undefined) {
+              return { ok: false, errorCode: 'task_claim_lost', error: 'task_claim_lost', effectAttempted: false };
+            }
             const child = describeEditedReviewApplyChild(apply);
             if (!child || !ctx.hostReviewedChild) {
               return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable', effectAttempted: false };
+            }
+            if ('sessionId' in apply) {
+              const correction = await prepareCorrection(apply.sessionId, apply.text);
+              if (correction?.kind === 'blocked') return correction.outcome;
             }
             const result = await ctx.hostReviewedChild.invoke(child);
             return child.action !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !result.ok || isDeferredApprovalResult(result)
@@ -473,7 +531,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           }
           // Plugin delivery retains the existing host invocation identity; the message owner
           // still owns admission, local-id derivation and idempotency. Never mint a second id.
-          const idempotencyKey = ctx.actionCaller?.kind === 'plugin' ? normalizeId(ctx.actionRequestId) : null;
+          const correction = await prepareCorrection(apply.sessionId, prompt);
+          if (correction?.kind === 'blocked') return correction.outcome;
+          const idempotencyKey = correction || ctx.actionCaller?.kind === 'plugin' ? normalizeId(ctx.actionRequestId) : null;
           return await executeHostChild('session.message.send', { sessionId: apply.sessionId,
             ...(idempotencyKey ? { idempotencyKey } : {}),
             message: prompt }, { ...ctx,
@@ -550,10 +610,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const detached = importInput !== null || readRecord(data.target).kind === 'detached'
           || ctx.actionCaller?.kind === 'workflowRun';
         const signedStart = ctx.externalActionExecutionAuthorization?.binding;
-        // Use the Review ID Home admits for detached, API token, and shared computer starts.
         const signedReviewId = signedStart?.actionId === REVIEW_START_ACTION_ID_V1
-          && (detached || 'credentialId' in signedStart
-            || isAdmittedReviewStartBindingV1(signedStart))
           ? deriveAdmittedDetachedReviewIdV1(signedStart) : undefined;
         const sessionId = detached ? null : resolveSessionIdFromInput(parsed.data, ctx);
         if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
@@ -598,7 +655,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const workflowComposition = requiresReviewWorkflowCompositionV1(reviewInput);
         const improve = workflowComposition && reviewInput.then === 'improve';
         if (improve && (!sourceSessionId || reviewInput.scope === 'repository')) {
-          return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
+          return improveWorkspaceRefusal();
         }
         const reviewers = reviewStepsForStartV1(reviewInput).flatMap(step => step.reviewers);
         const people = reviewers.flatMap(reviewer => reviewer.kind === 'person'
@@ -621,6 +678,9 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected', effectAttempted: false };
         }
         const documentSubject = reviewInput.subject;
+        const owningTask = !reviewInput.reviewRound ? reviewInput.owningTask : undefined;
+        // Pin the return before opening its edition or capturing its comparison.
+        const returnedTask = owningTask ? (await readReviewTaskV1(owningTask, ctx, executeHostChild)).todo : undefined;
         const isDocumentWorkflowReviewer = ctx.actionCaller?.kind === 'workflowRun'
           && reviewInput.reviewRoundSettlement === 'workflow' && Boolean(reviewInput.reviewReviewerId);
         if (documentSubject && reviewInput.reviewRound && !isDocumentWorkflowReviewer) {
@@ -650,8 +710,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const statusReadParent = limitedTokenStart && signedStart.actionId === REVIEW_START_ACTION_ID_V1
           && signedStart.target.kind === 'session' && signedStart.target.sessionId === sourceSessionId
           ? { actionId: REVIEW_START_ACTION_ID_V1, input: parsed.data as JsonObject } : undefined;
+        let sourceRounds: import('../../../sessions/creation/sessionStartProvenanceV1.js').SessionStartSettingsV1[string] | undefined;
+        const sourceStatusContext: ActionExecutorContext = improve ? { ...ctx,
+          captureReviewSessionStartSettings: setting => { sourceRounds = setting; },
+        } : ctx;
         const sourceStatusRead = !documentSubject && !reviewInput.reviewRound && sourceSessionId && deps.sessionStatusGet
-          ? readReviewSessionStatusV1(ctx, sourceSessionId, executeHostChild, true, statusReadParent) : undefined;
+          ? readReviewSessionStatusV1(sourceStatusContext, sourceSessionId, executeHostChild, true, statusReadParent) : undefined;
         // A Workflow's Review of a named Session happens where that Session works. The Run keeps its own folder when it
         // lies in the Session's, for example a worktree.
         let placeSessionId = sessionId;
@@ -666,11 +730,22 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (improve && !comparisonCwd && sourceStatusRead) {
           comparisonCwd = (await sourceStatusRead).session.path ?? undefined;
         }
-        let comparisonSnapshotRead: ReturnType<typeof executeHostChild> | undefined;
-        const readComparisonSnapshot = async (requireRepository = true) => {
-          const response = await (comparisonSnapshotRead ??= executeHostChild('scm.status.snapshot',
-            { ...(placeSessionId ? { sessionId: placeSessionId } : {}),
-              ...(comparisonCwd ? { cwd: comparisonCwd } : {}), detail: 'facts' }, ctx));
+        let comparisonSnapshotRead: {
+          detail: 'facts' | 'summary';
+          response: ReturnType<typeof executeHostChild>;
+        } | undefined;
+        const readComparisonSnapshot = async (requireRepository = true, detail: 'facts' | 'summary' = 'facts') => {
+          if (!comparisonSnapshotRead || (detail === 'summary' && comparisonSnapshotRead.detail === 'facts')) {
+            comparisonSnapshotRead = {
+              detail,
+              response: executeHostChild('scm.status.snapshot', {
+                ...(placeSessionId ? { sessionId: placeSessionId } : {}),
+                ...(comparisonCwd ? { cwd: comparisonCwd } : {}),
+                detail,
+              }, ctx),
+            };
+          }
+          const response = await comparisonSnapshotRead.response;
           if (!response.ok) throw createActionExecuteFailureError(response);
           const status = ScmStatusSnapshotResponseSchema.safeParse(response.result);
           if (!status.success) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
@@ -764,16 +839,26 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           const session = sourceSessionStatus?.session;
           const sessionDirectory = normalizeWorkspaceRootPathV1(session?.path);
           if (!captured?.endpoints.before || !captured.endpoints.after || captured.inventory.state === 'unavailable'
-            || !(captured.source.kind === 'session' || (captured.source.kind === 'workingTree' && captured.source.area !== 'included'))
+            || !(captured.source.kind === 'session' || captured.source.kind === 'pullRequest'
+              || (captured.source.kind === 'workingTree' && captured.source.area !== 'included'))
             || !comparisonTarget || session?.machineId !== comparisonTarget.machineId
             || !comparisonCwd || !sessionDirectory || sessionDirectory !== normalizeWorkspaceRootPathV1(comparisonCwd)) {
-            return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
+            return improveWorkspaceRefusal();
           }
-          if (reviewInput.comparisonId) {
+          const pullRequest = captured.source.kind === 'pullRequest';
+          if (reviewInput.comparisonId || pullRequest) {
             // Linked worktrees share stored comparisons, so check the Session's actual checkout.
-            const checkout = normalizeWorkspaceRootPathV1((await readComparisonSnapshot(false))?.repo.rootPath);
+            const snapshot = await readComparisonSnapshot(false, pullRequest ? 'summary' : 'facts');
+            const checkout = normalizeWorkspaceRootPathV1(snapshot?.repo.rootPath);
             if (!checkout || checkout !== normalizeWorkspaceRootPathV1(captured.repository.rootPath)) {
-              return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
+              return improveWorkspaceRefusal();
+            }
+            if (pullRequest) {
+              if (!snapshot || snapshot.detail === 'facts' || !snapshot.branch.headOid) return improveWorkspaceRefusal();
+              if (snapshot.branch.headOid !== captured.endpoints.after) {
+                return improveWorkspaceRefusal('checkout_not_at_pull_request_head');
+              }
+              if (hasAnyPendingScmChanges(snapshot)) return improveWorkspaceRefusal('checkout_has_changes');
             }
           }
         }
@@ -785,6 +870,27 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (initialComparison) {
           selectedSource = initialComparison.source;
           reviewInput = { ...reviewInput, source: initialComparison.source, comparisonId: initialComparison.id };
+        }
+        if (improve) {
+          const source = sourceSessionStatus?.projectContextSource;
+          const sourceServerId = sourceSessionStatus?.acceptedProject?.serverId ?? ctx.serverIdentityId ?? serverId;
+          const defaults = await deps.readReviewManagedDefaults?.({
+            projectRef: sourceSessionStatus?.acceptedProject,
+            sourceRef: source?.kind === 'source' && sourceServerId ? { serverId: sourceServerId, sourceId: source.sourceId } : undefined,
+            primaryTeamId: sourceSessionStatus?.session.effectiveAccess?.primaryTeamId,
+            sharedTeamIds: projectSessionDefaultsSharedTeamIdsV1(sourceSessionStatus?.session.effectiveAccess),
+          }, ctx);
+          const { REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC, resolveReviewImproveFixRoundsV1 } = await import('../../../workflows/builtins/reviewAndConverge.js');
+          const rounds = resolveReviewImproveFixRoundsV1(defaults ?? {}, reviewInput.automaticFixRounds, sourceRounds);
+          if (!rounds.ok) throw createLeveledSettingStartErrorV1(rounds.issue);
+          if (rounds.issue) {
+            const phase = REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC;
+            try {
+              deps.recordActionOutputDiagnostic?.({ source: phase, phase, issues: [],
+                failureCause: projectActionFailureCauseV1(createLeveledSettingStartErrorV1(rounds.issue), phase) });
+            } catch { /* Diagnostics cannot replace admission. */ }
+          }
+          reviewInput = { ...reviewInput, automaticFixRounds: rounds.rounds };
         }
         const subjectKind = documentSubject ? 'document' : reviewInput.scmPullRequestReviewScope ? 'pull_request'
           : reviewInput.comparisonId ? 'comparison' : 'repository';
@@ -798,6 +904,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             repository: pr.source.locator.repository, number: pr.source.locator.number }, headOid: pr.endpoints.after,
             ...(pr.pullRequest?.url === undefined ? {} : { url: pr.pullRequest.url }) } }
           : {};
+        const taskReturn = owningTask && returnedTask
+          ? bindReviewTaskReturnV1(owningTask, returnedTask, documentSubject, initialComparison) : undefined;
         const workflowReviewRound = reviewInput.reviewRoundSettlement === 'workflow' ? reviewInput.reviewRound : undefined;
         const workflowReviewerId = reviewInput.reviewReviewerId;
         const completedLaunchRefusals = (results: readonly Readonly<{ key: string; ok: boolean; errorCode?: string }>[]) => ({
@@ -863,16 +971,25 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           // Retain admitted ordinary reviewer prompts so Workflow leaves do not reread the source.
           const records = deps.reviewRecords?.(ctx);
           if (!records) return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable' };
+          // The admitted round outlives its caller: settling or linking it below takes no caller signal.
           // Resolve display content once from each selected Session's own Home.
           // Later rounds retain these identities with the admitted roster in the Artifact.
           const sealedStart = isSealedLimitedTokenReviewBindingV1(signedStart) ? signedReviewId : undefined;
-          const composedRunId = readLimitedTokenReviewWorkflowV1(signedStart)?.runId ?? globalThis.crypto.randomUUID();
+          // Starting on an owned Session has a signed request. The App can also compose
+          // a guest Review before submitting its child Workflow to Home.
+          const composedReviewId = signedReviewId ?? (ctx.surface === 'ui' && isPresentUserHostInvocation(ctx)
+            && ctx.serverIdentityId && ctx.runtimeAccountId && ctx.actionRequestId
+            ? deriveWorkflowReplacementId([REVIEW_START_ACTION_ID_V1, 'ui', ctx.serverIdentityId, ctx.runtimeAccountId, ctx.actionRequestId])
+            : globalThis.crypto.randomUUID());
+          const composedRunId = readLimitedTokenReviewWorkflowV1(signedStart)?.runId
+            ?? deriveAdmittedReviewWorkflowRunIdV1(composedReviewId);
           const startedAt = Date.now();
           const executableReviewerIds = reviewReviewerIdsForStartV1(reviewInput);
-          const reviewStart: Omit<ReviewRoundStartV1, 'startedAt' | 'signal' | 'title'> & { title?: string } = { reviewId: signedReviewId ?? globalThis.crypto.randomUUID(),
+          const reviewStart: Omit<ReviewRoundStartV1, 'startedAt' | 'signal' | 'title'> & { title?: string } = { reviewId: composedReviewId,
               ...(requestedBy ? { requestedBy } : {}),
               ...project,
               subjectKind,
+              ...(taskReturn ? { taskReturn } : {}),
               ...(documentSubject && reviewedDocument ? { subject: documentSubject, title: reviewedDocument.title } : {}),
               sourceKind: creatingWorkflowRunId ? 'workflow' : 'direct',
               ...(ctx.actionCaller?.kind === 'workflowRun' ? { workflowId: ctx.actionCaller.workflowId } : {}),
@@ -893,14 +1010,15 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             reviewStart,
           }, { reviewRecords: records, ...(comparisonCwd ? { cwd: comparisonCwd } : {}), startedAt, signal: ctx.signal,
             captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request, ctx, reviewInput) });
+          // A direct Review owns its work once its round is recorded. An enclosing Workflow keeps its Stop signal.
+          const reviewContext = creatingWorkflowRunId ? ctx : { ...ctx, signal: continueAfterSocketRpcCallerAbort(ctx.signal) };
           if (people.length > 0) {
             const requested = await executeHostChild(REVIEW_HUMAN_ACTION_IDS_V1.setReviewers,
-              { ...reviewRound, reviewers: people }, ctx);
+              { ...reviewRound, reviewers: people }, reviewContext);
             if (!requested.ok) {
               try {
-                await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
-                  finishedAt: Date.now(), runs: [], unlaunchedWorkflowRunId: composedRunId, updateHandle,
-                  ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+                await records.settle({ ...reviewRound, outcome: reviewContext.signal?.aborted ? 'cancelled' : 'failed',
+                  finishedAt: Date.now(), runs: [], unlaunchedWorkflowRunId: composedRunId, updateHandle });
               } catch { /* Failure cleanup must preserve the human-request refusal. */ }
               return sealedStart ? { ...requested, details: { ...readRecord(requested.details), reviewRound } } : requested;
             }
@@ -923,7 +1041,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               ? { ...comparisonTarget.project, machineId: comparisonTarget.machineId, directory: comparisonCwd }
               : comparisonTarget.project
             : undefined;
-          const workflowContext = { ...ctx,
+          const workflowContext = { ...reviewContext,
             ...(originSessionId ? { defaultSessionId: originSessionId } : {}),
             ...(workflowScope ? { workflowStartSessionScope: workflowScope } : {}),
             ...(built.correctionStepIds ? { workflowReviewCorrectionStepIds: built.correctionStepIds } : {}),
@@ -945,21 +1063,23 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           if (!started.ok) {
             const { ok: _ok, ...reason } = started;
             try {
-              await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
+              // Cancelled only when nothing began. A Workflow whose start answer was lost may still replace a failed round.
+              const nothingBegan = !workflowLaunchAttempted || started.effectAttempted === false;
+              const cancelled = reviewContext.signal?.aborted && nothingBegan;
+              await records.settle({ ...reviewRound, outcome: cancelled ? 'cancelled' : 'failed',
                 finishedAt: Date.now(), runs: [],
                 reviewerOutcomes: executableReviewerIds.map(key => ({ key, ...reason,
-                  outcome: ctx.signal?.aborted ? 'cancelled' as const : 'launch_failed' as const })),
-                ...(workflowLaunchAttempted && started.effectAttempted !== false ? {} : { unlaunchedWorkflowRunId: composedRunId }),
-                ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+                  outcome: cancelled ? 'cancelled' as const : 'launch_failed' as const })),
+                ...(nothingBegan ? { unlaunchedWorkflowRunId: composedRunId } : {}) });
             } catch { /* Failure cleanup must preserve the Workflow launch refusal. */ }
             return sealedStart ? { ...started, details: { ...readRecord(started.details), reviewRound } } : started;
           }
           try {
             await records.linkWorkflowRun({ ...reviewStart, ...reviewRound,
               workflowRunId: composedRunId, callingWorkflowRunId: creatingWorkflowRunId,
-              startedAt, signal: ctx.signal, updateHandle: updateHandle! });
+              startedAt, updateHandle: updateHandle! });
           } catch (error) {
-            const failure = normalizeActionExecutorThrownError(error, 'action.review.link_workflow_run', ctx.signal?.aborted ? 'cancelled' : 'action_failed');
+            const failure = normalizeActionExecutorThrownError(error, 'action.review.link_workflow_run', reviewContext.signal?.aborted ? 'cancelled' : 'action_failed');
             // The Workflow has already committed. A failed link does not certify the start had no effect.
             return { ok: false, ...failure, effectAttempted: true,
               ...(sealedStart ? { details: { ...readRecord(failure.details), reviewRound } } : {}) };
@@ -969,13 +1089,20 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (!deps.reviewEnginesList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const engineSelections = reviewInput.reviewers.flatMap((selection, index) => selection.kind === 'engine'
           ? [{ selection, index, reviewerId: reviewInput.reviewReviewerId ?? reviewReviewerIdForSelectionV1(index) }] : []);
+        const workflowRoles = ctx.actionCaller?.kind === 'workflowRun'
+          && readAdmittedAgentStartV1(actionId, ctx, readRecord(reviewInput))
+          ? ctx.agentStartContext?.roles : undefined;
         const admittedEngineSelections = [];
         for (const entry of engineSelections) {
           const hostLaunch = ctx.reviewReviewerLaunchInputs?.[entry.index];
           const sessionConfigOptionOverrides = mergeReviewSessionConfigOptionsV1(
             reviewInput.sessionConfigOptionOverrides, entry.selection.sessionConfigOptionOverrides,
           );
-          const engineInput = { ...reviewInput, ...entry.selection, sessionConfigOptionOverrides, ...hostLaunch, intent: hostLaunch?.intent };
+          const roleId = hostLaunch?.roleId ?? entry.selection.roleId ?? reviewInput.roleId;
+          const workflowRoleWrites = typeof roleId === 'string' ? workflowRoles?.[roleId]?.workspaceWrites : undefined;
+          const workspaceWrites = resolveWorkspaceWritesV1(entry.selection.workspaceWrites, hostLaunch?.workspaceWrites, workflowRoleWrites);
+          const engineInput = { ...reviewInput, ...entry.selection, sessionConfigOptionOverrides, ...hostLaunch,
+            intent: hostLaunch?.intent, workspaceWrites };
           const runSelection = readReviewEngineRunSelectionV1(entry.selection.engineId, engineInput);
           if (!runSelection || (engineInput.teamCredentialSessionBindingConsent
             && engineInput.teamCredentialSessionBindingConsent.sessionId !== sessionId)) {
@@ -1098,6 +1225,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             ...(requestedBy ? { requestedBy } : {}),
             ...project,
             subjectKind,
+            ...(taskReturn ? { taskReturn } : {}),
             ...(documentSubject && reviewedDocument ? { subject: documentSubject, title: reviewedDocument.title } : {}),
             sourceKind: creatingWorkflowRunId ? 'workflow' : 'direct',
             ...(ctx.actionCaller?.kind === 'workflowRun' ? { workflowId: ctx.actionCaller.workflowId } : {}),
@@ -1112,15 +1240,22 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         }, { reviewRecords: reviewRecords!, ...(comparisonCwd ? { cwd: comparisonCwd } : {}), startedAt: Date.now(), signal: ctx.signal,
           captureComparison: request => captureReviewComparisonV1({ ctx, executeHostChild }, request, ctx, reviewInput) });
         const reviewRound = reviewInput.reviewRound ?? preparedRound!.reviewRound;
+        const reviewContext = preparedRound && !creatingWorkflowRunId && !importInput
+          ? { ...ctx, signal: continueAfterSocketRpcCallerAbort(ctx.signal) } : ctx;
+        const reviewExecutionOptions = reviewContext === ctx ? executionRunDispatchOpts : {
+          ...executionRunDispatchOpts, signal: reviewContext.signal, runtimeAccountContext: reviewContext,
+          ...(signedReviewId === reviewRound.reviewId && reviewRound.roundOrdinal === 1
+            ? { actionRequestId: signedReviewId } : {}),
+        };
         const reviewGroupId = reviewRound.reviewId;
         const linkHandle = !creatingWorkflowRunId && admittedEngineSelections.length === 1
           && (reviewInput.reviewRoundSettlement ?? 'execution') === 'execution'
           && (admittedEngineSelections[0]?.engineInput.intent ?? 'review') === 'review'
           ? preparedRound?.updateHandle : undefined;
         let runMachineId = detached ? executionRunDispatchOpts?.exactMachineId : undefined;
-        const reviewLaunchOptions = linkHandle ? { ...executionRunDispatchOpts,
+        const reviewLaunchOptions = linkHandle ? { ...reviewExecutionOptions,
           onStartMachine: (machineId: string) => { runMachineId = machineId; },
-        } : executionRunDispatchOpts;
+        } : reviewExecutionOptions;
         const results = await fanoutStarts({
           keys: engineSelections.map(entry => entry.reviewerId),
           recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
@@ -1183,8 +1318,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               },
               {
                 ...reviewLaunchOptions,
-                ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}),
-              }, ctx,
+                workspaceWrites: resolveWorkspaceWritesV1(reviewLaunchOptions?.workspaceWrites, ctx.agentStartWorkspaceWrites,
+                  engineInput.workspaceWrites, ctx.agentStartContext?.callerLimits?.workspaceWrites),
+                ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}),
+              }, reviewContext,
             );
           },
         });
@@ -1194,8 +1331,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (linkHandle && runId && runMachineId) {
           try {
             await reviewRecords!.linkExecutionRun({ ...reviewRound, updateHandle: linkHandle,
-              run: { kind: 'execution', runId, machineId: runMachineId, ...(sessionId ? { sessionId } : {}) },
-              signal: ctx.signal });
+              run: { kind: 'execution', runId, machineId: runMachineId, ...(sessionId ? { sessionId } : {}) } });
           } catch (error) {
             try {
               deps.recordActionOutputDiagnostic?.({ source: 'action.review.link_execution_run', phase: 'action.review.link_execution_run',
@@ -1204,18 +1340,19 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           }
         }
         if (results.length > 0 && results.every(result => !result.ok)) {
-          if (workflowReviewRound && !ctx.signal?.aborted && results.every(result => !result.ok
-            && readExecutionRunStartRunCreation(result.details) === 'noRunCreated')) return completedLaunchRefusals(results);
+          const nothingBegan = results.every(result => !result.ok
+            && readExecutionRunStartRunCreation(result.details) === 'noRunCreated');
+          if (workflowReviewRound && !ctx.signal?.aborted && nothingBegan) return completedLaunchRefusals(results);
+          // The admitted round outlives its caller: settling or linking it takes no caller signal.
           // Whatever refused the start, nobody else ends this round. A Run that began although its answer was lost brings its own result.
           if (!reviewInput.reviewRound) {
             try {
+              const cancelled = reviewContext.signal?.aborted && nothingBegan;
               await reviewRecords!.settle({ ...reviewRound,
-                outcome: ctx.signal?.aborted ? 'cancelled' : 'failed', finishedAt: Date.now(), runs: [],
+                outcome: cancelled ? 'cancelled' : 'failed', finishedAt: Date.now(), runs: [],
                 reviewerOutcomes: collectReviewRoundOutcomes({ reviewRound, reviewerResults: [
                   reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId, results, reviewRound }, []),
-                ] }).map(outcome => ctx.signal?.aborted
-                  ? { ...outcome, outcome: 'cancelled' as const } : outcome),
-                ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+                ] }).map(outcome => cancelled ? { ...outcome, outcome: 'cancelled' as const } : outcome) });
             } catch { /* Failure cleanup must preserve the per-reviewer typed launch refusals. */ }
           }
         }
@@ -1246,7 +1383,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               reviewRunIds, comparisonId: reviewInput.comparisonId, narrator,
               ...(launchFailures.length > 0 ? { launchFailures } : {}),
             }),
-          }, executionRunDispatchOpts);
+          }, reviewExecutionOptions);
           const payload = readReviewRunActionPayload(response);
           const actionRecord = readRecord(payload);
           narration = actionRecord.ok === false ? { state: 'failed', ...actionRecord } : payload;

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { describeDirectSharedSignInRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { isDeepStrictEqual } from 'node:util';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
@@ -13,6 +15,7 @@ import { resolveConnectedServiceMaterializedRootDir } from '../connectedServices
 import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
 import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
 
+import type { BrokerConnectedAccountCredentialDelivery } from '@happier-dev/cli-common/connectedAccounts';
 import type { PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type {
@@ -23,6 +26,7 @@ import { getActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } 
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE, SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 
 import {
     buildSpawnResumeUnreachableErrorResult,
@@ -61,6 +65,7 @@ import {
 } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import {
     sanitizeConnectedServiceDiagnosticError,
+    sanitizeConnectedServiceDiagnosticString,
 } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import {
     CONNECTED_SERVICE_LOCAL_PATH_REDACTION_MARKER,
@@ -146,6 +151,7 @@ type PrepareDaemonConnectedServicesInput = Readonly<{
     requestedSessionId: string;
     effectiveResume: string;
     candidatePersistedSessionFile?: string | null;
+    resumeReachabilityContext?: 'session_open';
     catalogAgentId: CatalogAgentId | null;
     credentials: SpawnCredentials;
     /** Null when no Account's Settings apply to this launch; omitted reads the installed Account. */
@@ -156,6 +162,7 @@ type PrepareDaemonConnectedServicesInput = Readonly<{
     activeServerDir?: string;
     qualifiedConnectedAccountApi?: Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['qualifiedConnectedAccountApi'];
     connectedAccountsOwner?: Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['connectedAccountsOwner'];
+    delivery?: BrokerConnectedAccountCredentialDelivery;
     /** A Restricted birth's own granted connected accounts: they replace the Account owner and admission for this launch. */
     sessionGrantConnectedAccounts?: SessionGrantConnectedAccounts;
     isAccountRuntimeCurrent?: () => Promise<boolean>;
@@ -321,8 +328,17 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
         ...input.options,
         ...(input.managedPurpose || admittedBindings.data ? { connectedServices: admittedBindings.data } : {}),
     };
-    const allowNativeAccountCredentials = input.allowNativeAccountCredentials ?? allowsNativeAccountCredentials(input.options);
+    const allowNativeAccountCredentials = input.allowNativeAccountCredentials
+        ?? allowsNativeAccountCredentials(input.options, { token: input.credentials.token });
     const granted = input.sessionGrantConnectedAccounts;
+    const delivery = !allowNativeAccountCredentials || granted
+        ? { requesterAccountId: null, sessionId: input.normalizedExistingSessionId || undefined }
+        : input.delivery ?? {
+            requesterAccountId: input.options.requesterSessionBootstrap?.attribution.accountId
+                ?? input.options.requesterWorkAttributionV1?.accountId
+                ?? readAccountIdFromToken(input.credentials.token),
+            sessionId: input.normalizedExistingSessionId || undefined,
+        };
     const activatePurposeBindings = granted ? granted.owner.activatePurposeBindings : input.activatePurposeBindings;
     const accountPluginSettingsSource = input.options.requesterSessionBootstrap
         ? createRequesterPluginSettingsSource({ bootstrap: input.options.requesterSessionBootstrap,
@@ -395,6 +411,22 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
             input.catalogAgentId,
         ).stateMode === 'shared';
         try {
+            const retained = options.scopedSessionReopen?.retainedConversationTranscript;
+            const source = retained && areSameAgentRoutingIdentity(retained.agentId, input.catalogAgentId)
+                ? retained.source : undefined;
+            const retainedHome = source
+                ? (await catalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome?.runtimeDescriptorHome
+                : undefined;
+            const descriptor = options.runtimeDescriptorV1;
+            const retainedPath = source && retainedHome ? source[retainedHome.pathField] : undefined;
+            // The materializer checks this attested candidate against the requester's managed
+            // homes before exact-file import. The runner's home label can reflect the daemon Account.
+            const materializationDescriptor = retainedHome && typeof retainedPath === 'string'
+                ? { ...descriptor, v: 1 as const, agentId: input.catalogAgentId, agent: {
+                    ...descriptor?.agent, [retainedHome.scopeField]: retainedHome.scopeValue,
+                    [retainedHome.pathField]: retainedPath,
+                } }
+                : descriptor;
             auth = await resolveConnectedServiceAuthForLaunch({
                 signal: input.signal,
                 ...(agentLaunchTarget ? { agentLaunchTarget } : {}),
@@ -414,6 +446,7 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
                 credentials: input.credentials,
                 ownMachine: input.ownMachine ?? options.requesterSessionBootstrap?.allowNativeAccountCredentials,
                 connectedAccountsOwner: granted ? granted.owner : input.connectedAccountsOwner,
+                delivery,
                 ...(granted ? { grantedCredentialRevisionsByServiceId: granted.credentialRevisionsByServiceId } : {}),
                 allowNativeAccountState: allowNativeAccountCredentials,
                 ...(accountPluginSettingsSource ? { accountPluginSettingsSource } : {}),
@@ -429,10 +462,9 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
                 credentialRefreshService: input.connectedServiceRefreshCoordinator,
                 vendorResumeId: input.effectiveResume || null,
                 candidatePersistedSessionFile: input.candidatePersistedSessionFile,
-                ...(options.runtimeDescriptorV1
-                    ? { runtimeDescriptorV1: options.runtimeDescriptorV1 }
-                    : {}),
+                ...(materializationDescriptor ? { runtimeDescriptorV1: materializationDescriptor } : {}),
                 resumeReachabilityRequired: spawnSharedStateContinuityRequested,
+                ...(input.resumeReachabilityContext ? { resumeReachabilityContext: input.resumeReachabilityContext } : {}),
                 resolveQualifiedPurposeBindingSnapshot: createLaunchPurposeSnapshotResolver(
                     input, options, input.catalogAgentId, catalogEntry),
                 ...(activatePurposeBindings
@@ -513,19 +545,23 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
                     }),
                 };
             }
-            if (isPluginError(error) && error.code.startsWith('plugin_connected_account_direct_')) {
-                return { ok: false, result: projectSpawnValidationFailure(error.code, sanitizeConnectedServiceDiagnosticError(error)) };
+            if (error instanceof PairingContentRelinkRequiredError) {
+                return { ok: false, result: projectSpawnValidationFailure(error.code, describeDirectSharedSignInRefusal(error.code)) };
             }
-            // An unclassified resolution failure is still upstream/plugin text:
-            // it can name a credential or a local path, and it crosses both the
-            // retained daemon log and the spawn result to the requesting client.
+            const pluginFailure = isPluginError(error)
+                ? { code: error.code, message: sanitizeConnectedServiceDiagnosticString(error.message.trim()) }
+                : null;
+            if (pluginFailure?.code.startsWith('plugin_connected_account_direct_')) {
+                return { ok: false, result: projectSpawnValidationFailure(pluginFailure.code, pluginFailure.message) };
+            }
             const safeResolutionFailure = sanitizeConnectedServiceDiagnosticError(error);
             logger.debug('[DAEMON RUN] Connected services resolution failed', {
                 reason: safeResolutionFailure,
             });
             return {
                 ok: false,
-                result: projectSpawnValidationFailure('connected_service_resolution_failed', `Connected services resolution failed: ${safeResolutionFailure}`),
+                result: projectSpawnValidationFailure('connected_service_resolution_failed',
+                    `Connected services resolution failed: ${pluginFailure?.message ?? safeResolutionFailure}`),
             };
         }
         if (missingIdentityRepair) {

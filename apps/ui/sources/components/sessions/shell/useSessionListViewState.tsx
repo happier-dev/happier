@@ -39,8 +39,10 @@ import {
     EMPTY_OLDER_SESSION_INTRINSIC_SCREENING,
     OLDER_SESSION_AGE_MS,
     resolveWorkflowRunParentSessionId,
+    type OlderSessionIntrinsicFact,
+    type OlderSessionIntrinsicScreening,
 } from '@/sync/domains/session/listing/nestSessionListReports';
-import { useWorkspaceRefs, useAccountInventoryDemand, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useWorkspaceRefs, useAccountInventoryDemand, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useSessionListRowProjectionForItems, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { readExactWorkflowRun, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -183,7 +185,10 @@ import { useSessionListFoldCommands, writeSessionListGroupCollapsed } from './us
 import { useSessionListBranches } from './useSessionListBranches';
 import { buildNewSessionInFolderRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import { sessionListDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { readUnreadSessionName } from '@/utils/sessions/sessionUtils';
+import { readWorkflowSessionOccurrence } from './row/useWorkflowSessionOccurrence';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { compareSessionFolderWorkspaceRefs, readSessionListHeaderProjectRef, resolveDurableWorkspaceRefForSessionListHeader } from '@/sync/domains/session/folders/workspaceRefs';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
@@ -601,6 +606,68 @@ function selectSessionListRouteIdentity(pathname: string | null): string | null 
     }
     return '';
 }
+
+const EXCLUDED_OLDER_SESSION_FACT: OlderSessionIntrinsicFact = Object.freeze({ kind: 'excluded' });
+
+function evaluateOlderSessionRowIntrinsicFact(
+    row: SessionListRenderableSession | null,
+    nowMs: number,
+): OlderSessionIntrinsicFact {
+    if (!row || row.active === true || row.managedSessions?.total) return EXCLUDED_OLDER_SESSION_FACT;
+    const settledAt = readSessionTurnCompletedAt(row);
+    if (settledAt === null || !Number.isFinite(settledAt)) return EXCLUDED_OLDER_SESSION_FACT;
+    if (settledAt + OLDER_SESSION_AGE_MS > nowMs) return { kind: 'too_recent', settledAt };
+    const status = readSessionWorkStatusFacts(row, nowMs);
+    if (status.awareness.operational.reasons.includes('working')
+        || status.awareness.operational.reasons.includes('background_activity')
+        || status.attentionType != null) {
+        return EXCLUDED_OLDER_SESSION_FACT;
+    }
+    return { kind: 'eligible', settledAt };
+}
+
+function areOlderSessionIntrinsicFactsEqual(
+    previous: OlderSessionIntrinsicFact,
+    next: OlderSessionIntrinsicFact,
+): boolean {
+    if (previous.kind !== next.kind) return false;
+    return previous.kind === 'excluded' || previous.settledAt === (next as Exclude<OlderSessionIntrinsicFact, { kind: 'excluded' }>).settledAt;
+}
+
+function shouldReevaluateOlderSessionRowFact(fact: OlderSessionIntrinsicFact, nowMs: number): boolean {
+    return fact.kind === 'too_recent' && fact.settledAt + OLDER_SESSION_AGE_MS <= nowMs;
+}
+
+function shouldReevaluateOlderSessionScreeningSnapshot(
+    snapshot: OlderSessionIntrinsicScreening,
+    nowMs: number,
+): boolean {
+    return nowMs >= snapshot.earliestFutureEligibilityMs;
+}
+
+function buildOlderSessionIntrinsicScreeningFromFacts(
+    items: ReadonlyArray<SessionListIndexItem>,
+    factsByKey: ReadonlyMap<string, OlderSessionIntrinsicFact>,
+    nowMs: number,
+): OlderSessionIntrinsicScreening {
+    return buildOlderSessionIntrinsicScreening({
+        items,
+        nowMs,
+        readIntrinsicFacts: (item) => {
+            if (item.groupKind === 'attention') return EXCLUDED_OLDER_SESSION_FACT;
+            return factsByKey.get(resolveSessionListRowStoreScopeKey(item)) ?? EXCLUDED_OLDER_SESSION_FACT;
+        },
+    });
+}
+
+const OLDER_SESSION_INTRINSIC_PROJECTION_OPTIONS = Object.freeze({
+    emptySnapshot: EMPTY_OLDER_SESSION_INTRINSIC_SCREENING,
+    evaluateRow: evaluateOlderSessionRowIntrinsicFact,
+    areRowFactsEqual: areOlderSessionIntrinsicFactsEqual,
+    shouldReevaluateRow: shouldReevaluateOlderSessionRowFact,
+    shouldReevaluateSnapshot: shouldReevaluateOlderSessionScreeningSnapshot,
+    buildSnapshot: buildOlderSessionIntrinsicScreeningFromFacts,
+});
 
 export function useSessionListViewStateFromPaneState(
     storageKind: SessionListStorageFilter,
@@ -1191,6 +1258,9 @@ export function useSessionListViewStateFromPaneState(
     const renderModels = useSessionListRenderModels({
         workspaceColorsByServerId: organizationListViewState.workspaceColorsByServerId,
         projectOrganizations,
+        projectHomeCredentialStates: projectGroupingActive && filterController.viewContext.kind === 'global'
+            ? filterController.homeCredentialStates : undefined,
+        activeProjectScope: draftScope,
         paneState: renderPaneState,
         collapsedGroupKeys: normalizedShellState.collapsedGroupKeys,
         workspaceLabels: normalizedShellState.workspaceLabels,
@@ -1536,32 +1606,13 @@ export function useSessionListViewStateFromPaneState(
     const presentedSelection = useSessionListPresentedSelection(selectedSession, renderedListItems, renderModels.selectionScopeListItems);
     const olderRowCandidates = options.projectOlderRows === true && surfaceOwnership.dataActive && searchQuery.trim() === ''
         ? renderedListItems : null;
-    const olderRowRenderables = useSessionListRowRenderablesForItems(olderRowCandidates);
-    // Screen intrinsic older-row eligibility once per list/row-renderable change,
-    // independent of selectedSessionId and sessionMruOrder, so switching sessions
-    // never re-evaluates readSessionWorkStatusFacts across every listed session.
-    const olderRowIntrinsicScreening = React.useMemo(() => {
-        if (!olderRowCandidates) return EMPTY_OLDER_SESSION_INTRINSIC_SCREENING;
-        return buildOlderSessionIntrinsicScreening({
-            items: olderRowCandidates,
-            nowMs: Date.now(),
-            readIntrinsicFacts: (item, nowMs) => {
-                if (item.groupKind === 'attention') return { kind: 'excluded' };
-                const row = olderRowRenderables.get(resolveSessionListRowStoreScopeKey(item));
-                if (!row || row.active === true || row.managedSessions?.total) return { kind: 'excluded' };
-                const settledAt = readSessionTurnCompletedAt(row);
-                if (settledAt === null || !Number.isFinite(settledAt)) return { kind: 'excluded' };
-                if (settledAt + OLDER_SESSION_AGE_MS > nowMs) return { kind: 'too_recent', settledAt };
-                const status = readSessionWorkStatusFacts(row, nowMs);
-                if (status.awareness.operational.reasons.includes('working')
-                    || status.awareness.operational.reasons.includes('background_activity')
-                    || status.attentionType != null) {
-                    return { kind: 'excluded' };
-                }
-                return { kind: 'eligible', settledAt };
-            },
-        });
-    }, [olderRowCandidates, olderRowRenderables]);
+    // Screen intrinsic older-row eligibility incrementally via the store's canonical
+    // sessionListRenderableDelta so heartbeats on active sessions do O(1) work and
+    // never re-render the list root when no row's older-eligibility fact changes.
+    const {
+        snapshot: olderRowIntrinsicScreening,
+        readCurrentRow: readOlderRowRenderable,
+    } = useSessionListRowProjectionForItems(olderRowCandidates, OLDER_SESSION_INTRINSIC_PROJECTION_OPTIONS);
     const olderRowsInput = React.useMemo(() => {
         if (!olderRowCandidates) return null;
         const nowMs = Date.now();
@@ -1592,7 +1643,7 @@ export function useSessionListViewStateFromPaneState(
                 if (selected || item.groupKind === 'attention') {
                     return { settledAt: null, lastFocusedAt: null, active: false, needsYou: item.groupKind === 'attention', selected };
                 }
-                const row = olderRowRenderables.get(resolveSessionListRowStoreScopeKey(item));
+                const row = readOlderRowRenderable(resolveSessionListRowStoreScopeKey(item));
                 if (!row || row.active === true || row.managedSessions?.total) {
                     return { settledAt: null, lastFocusedAt: null, active: row?.active === true, needsYou: false, selected: false };
                 }
@@ -1615,7 +1666,7 @@ export function useSessionListViewStateFromPaneState(
                 };
             },
         };
-    }, [olderRowCandidates, olderRowIntrinsicScreening, olderRowRenderables, presentedSelection,
+    }, [olderRowCandidates, olderRowIntrinsicScreening, readOlderRowRenderable, presentedSelection,
         sessionListSelectionSnapshot.selectedKeys, sessionMruOrder]);
     const olderRows = useSessionListOlderRows(attentionInteraction, olderRowsInput, surfaceOwnership.dataActive);
     const [expandedOlderGroups, setExpandedOlderGroups] = React.useState<ReadonlySet<string>>(() => new Set());
@@ -1707,11 +1758,11 @@ export function useSessionListViewStateFromPaneState(
         hideInactiveSessions: hideInactiveSessions === true,
         navigate: navigateToSessionTarget,
     });
-    const rowLabelByTreeRowId = React.useMemo(() => {
-        const labels = new Map<string, string>();
+    const rowLabelSourceByTreeRowId = React.useMemo(() => {
+        const labels = new Map<string, string | Extract<SessionListIndexItem, { type: 'session' }>>();
         for (const item of renderedListItems) {
             if (item.type === 'session') {
-                labels.set(resolveTreeRowIdForSessionItem(item), item.sessionId);
+                labels.set(resolveTreeRowIdForSessionItem(item), item);
                 continue;
             }
             if (item.type !== 'header') continue;
@@ -1724,20 +1775,32 @@ export function useSessionListViewStateFromPaneState(
         }
         return labels;
     }, [renderedListItems]);
-
-
+    const readRowLabel = React.useCallback((rowId: string): string | null => {
+        const label = rowLabelSourceByTreeRowId.get(rowId);
+        if (!label || typeof label === 'string') return label ?? null;
+        const state = getStorage().getState();
+        const { sessionId, serverId } = label;
+        const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
+        if (!row) return readUnreadSessionName();
+        const occurrence = readWorkflowSessionOccurrence(state, {
+            sessionId, serverId, origin: row.origin,
+            enabled: (label.reportsDepth ?? 0) > 0 && rowViewport.isSubscribed(resolveSessionListRowStoreScopeKey(label))
+                && isSessionContentReadable(readSessionContentAvailability(row)),
+        });
+        return occurrence?.title ?? sessionListDisplayTitle(row, serverId);
+    }, [rowLabelSourceByTreeRowId, rowViewport]);
 
     const resolveDropResultDestinationLabel = React.useCallback((
         result: Parameters<typeof sessionListA11y.announceDropResult>[0]['result'],
     ) => {
         const instruction = result.instruction;
         if (instruction.kind === 'move-to-root') return t('sessionsList.moveToWorkspaceRoot');
-        if (instruction.kind === 'nest-into') return rowLabelByTreeRowId.get(instruction.targetId) ?? null;
+        if (instruction.kind === 'nest-into') return readRowLabel(instruction.targetId);
         if (instruction.kind === 'reorder-before' || instruction.kind === 'reorder-after') {
-            return rowLabelByTreeRowId.get(instruction.targetId) ?? null;
+            return readRowLabel(instruction.targetId);
         }
         return null;
-    }, [rowLabelByTreeRowId]);
+    }, [readRowLabel]);
 
     // Read at activation only: the sheet names the Session by its title, never its id, without a per-row read.
     const renderedListItemsRef = React.useRef(renderedListItems);
@@ -1757,13 +1820,6 @@ export function useSessionListViewStateFromPaneState(
         })) return requestSectionDraft(serverId, create, parent);
         return (await createSessionFolderWithPrompt(create, parent ? 'folder' : 'section')) ?? false;
     }, [requestSectionDraft]);
-    const resolveSessionTitleForTreeRow = React.useCallback((sourceRowId: string): string | null => {
-        const item = renderedListItemsRef.current.find((candidate) => candidate.type === 'session'
-            && resolveTreeRowIdForSessionItem(candidate) === sourceRowId);
-        if (!item || item.type !== 'session') return null;
-        const row = readSessionListRowForServerId(getStorage().getState().sessionListRowsByServerId, item.serverId ?? null, item.sessionId);
-        return row ? getSessionName(row, item.serverId ?? null) : null;
-    }, []);
     const findSessionItemForTreeRow = React.useCallback((sourceRowId: string) => {
         const item = renderedListItemsRef.current.find((candidate) => candidate.type === 'session'
             && resolveTreeRowIdForSessionItem(candidate) === sourceRowId);
@@ -1877,7 +1933,7 @@ export function useSessionListViewStateFromPaneState(
         const projectKey = readSessionListItemProjectKey(item) ?? folder?.projectKey;
         const folderWorkspace = folder?.project ?? null;
         await openMoveSheet({
-            sourceLabel: resolveSessionTitleForTreeRow(sourceRowId) ?? sourceLabel,
+            sourceLabel,
             runtime,
             prepareSource: () => rowInteractions.prepareTreeRowSource(sourceRowId),
             folderChoices: {
@@ -1902,7 +1958,7 @@ export function useSessionListViewStateFromPaneState(
                 },
             },
         });
-    }, [findSessionItemForTreeRow, moveTreeRowToSection, openMoveSheet, resolveSessionTitleForTreeRow,
+    }, [findSessionItemForTreeRow, moveTreeRowToSection, openMoveSheet,
         rowInteractions.entityDragDrop.runtime, rowInteractions.entityDragDrop.targetId, rowInteractions.prepareTreeRowSource]);
 
     const moveTreeRowByKeyboard = React.useCallback((
@@ -1935,6 +1991,7 @@ export function useSessionListViewStateFromPaneState(
         void virtualizedListRef.current?.scrollToIndex({ index, animated: !reducedMotion, viewPosition: 0 });
     };
     const getRowMoveActionHandlers = useSessionListRowMoveActionHandlers({
+        readRowLabel: rowId => readRowLabel(rowId) ?? readUnreadSessionName(),
         openMoveSheetForTreeRow,
         moveTreeRowToWorkspaceRoot,
         moveTreeRowByKeyboard,
@@ -1951,22 +2008,22 @@ export function useSessionListViewStateFromPaneState(
                 'sessions.row.moveToFolder': () => {
                     const rowId = resolveSessionTreeRowId(activeSessionKey, knownSessionEntries);
                     if (!rowId) return;
-                    void openMoveSheetForTreeRow(rowId, rowLabelByTreeRowId.get(rowId) ?? t('sessionsList.sessionFallbackLabel'));
+                    void openMoveSheetForTreeRow(rowId, readRowLabel(rowId) ?? readUnreadSessionName());
                 },
                 'sessions.row.moveToWorkspaceRoot': () => {
                     const rowId = resolveSessionTreeRowId(activeSessionKey, knownSessionEntries);
                     if (!rowId) return;
-                    moveTreeRowToWorkspaceRoot(rowId, rowLabelByTreeRowId.get(rowId) ?? t('sessionsList.sessionFallbackLabel'));
+                    moveTreeRowToWorkspaceRoot(rowId, readRowLabel(rowId) ?? readUnreadSessionName());
                 },
                 'sessions.row.moveUp': () => {
                     const rowId = resolveSessionTreeRowId(activeSessionKey, knownSessionEntries);
                     if (!rowId) return;
-                    moveTreeRowByKeyboard(rowId, rowLabelByTreeRowId.get(rowId) ?? t('sessionsList.sessionFallbackLabel'), 'up');
+                    moveTreeRowByKeyboard(rowId, readRowLabel(rowId) ?? readUnreadSessionName(), 'up');
                 },
                 'sessions.row.moveDown': () => {
                     const rowId = resolveSessionTreeRowId(activeSessionKey, knownSessionEntries);
                     if (!rowId) return;
-                    moveTreeRowByKeyboard(rowId, rowLabelByTreeRowId.get(rowId) ?? t('sessionsList.sessionFallbackLabel'), 'down');
+                    moveTreeRowByKeyboard(rowId, readRowLabel(rowId) ?? readUnreadSessionName(), 'down');
                 },
             }
             : {}
@@ -1976,7 +2033,7 @@ export function useSessionListViewStateFromPaneState(
         moveTreeRowByKeyboard,
         moveTreeRowToWorkspaceRoot,
         openMoveSheetForTreeRow,
-        rowLabelByTreeRowId,
+        readRowLabel,
         surfaceOwnership.interactive,
     ]));
 
@@ -2340,10 +2397,7 @@ export function useSessionListViewStateFromPaneState(
         item: Extract<SessionListIndexItem, { type: 'session' }>,
     ) => {
         const treeRowIdForItem = resolveTreeRowIdForSessionItem(item);
-        const moveActionHandlers = getRowMoveActionHandlers({
-            sourceRowId: treeRowIdForItem,
-            sourceLabel: rowLabelByTreeRowId.get(treeRowIdForItem) ?? item.sessionId,
-        });
+        const moveActionHandlers = getRowMoveActionHandlers({ sourceRowId: treeRowIdForItem });
         const canUseSessionFolders = resolveSessionListItemOrganizationEligibility(item, {
             foldersFeatureEnabled: isFolderActionsEnabledForServerId(item.serverId),
         }).canUseSessionFolders;
@@ -2444,7 +2498,6 @@ export function useSessionListViewStateFromPaneState(
         shellFlags.showPinnedServerBadge,
         shellFlags.showServerBadge,
         getRowMoveActionHandlers,
-        rowLabelByTreeRowId,
     ]);
 
     const addressedRunWindows = renderPaneState.addressedWorkflowRunWindows;

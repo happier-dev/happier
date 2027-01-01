@@ -292,7 +292,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                 children: [
                     {
                         id: 'profiles',
-                        titleKey: 'settings.profiles',
+                        titleKey: 'profiles.title',
                         subtitleKey: 'settings.profilesSubtitle',
                         route: SETTINGS_ROUTES.profiles,
                         keywordsKey: 'settingsSearchKeywords.profiles',
@@ -304,7 +304,7 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         subtitleKey: 'roles.settings.description',
                         route: SETTINGS_ROUTES.roles,
                         keywordsKey: 'settingsSearchKeywords.roles',
-                        icon: ({ theme }) => <Icon name="flag" size={16} color={theme.colors.text.secondary} />,
+                        icon: ({ theme }) => <Icon name="person" size={16} color={theme.colors.text.secondary} />,
                     },
                     {
                         id: 'crews',

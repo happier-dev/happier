@@ -8,13 +8,30 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import {
+  createAccountEncryptionMigrationContinuationV1, createAccountEncryptionMigrateRequestBindingDigestV1,
+  type AccountEncryptionMigrateUnsignedRequest,
+} from '@happier-dev/protocol/account/encryptionMigrate';
+import {
+  ACCOUNT_RECOVERY_ROTATION_PATH_V1, AccountRecoveryRotationResponseV1Schema, computeAccountRecoveryHistoryDigestV1,
+  createAccountRecoveryRotationContinuationV1, createAccountRecoveryRotationPossessionSigningInputV1, type AccountRecoveryRotationFactsV1,
+} from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { issueKeyChallengeV2 } from '../../../../server/sources/app/auth/keyChallengeV2';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '../../../../server/sources/testkit/accountEncryption';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -41,7 +58,8 @@ describe('turning encryption off reaches the person\'s own computers', () => {
   let homeId: string;
   beforeAll(async () => {
     database = await createLightSqliteHarness({ tempDirPrefix: 'encryption-off-', initAuth: true, initEncrypt: true,
-      env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' } });
+      env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1', HAPPIER_PUBLIC_SERVER_URL: 'https://switch-key.example.test' } });
     app = createAuthenticatedTestApp({ authentication: 'real' });
     featuresRoutes(app);
     machinesRoutes(app);
@@ -68,7 +86,8 @@ describe('turning encryption off reaches the person\'s own computers', () => {
     const secret = new Uint8Array(randomBytes(32));
     const content = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret));
     const signing = deriveEd25519KeyPair(secret);
-    const account = await db.account.create({ data: { ...createSignedAccountContentBinding(content.publicKey, signing), encryptionMode: 'e2ee' } });
+    const account = await db.account.create({ data: { ...createSignedAccountContentBinding(content.publicKey, signing),
+      publicKey: Buffer.from(signing.publicKey).toString('hex').toUpperCase(), encryptionMode: 'e2ee' } });
     const extras = { session: `computer-${account.id}` };
     const token = await auth.createToken(account.id, extras, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
     const appToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
@@ -88,7 +107,7 @@ describe('turning encryption off reaches the person\'s own computers', () => {
     let started = (await persistence.readStoredCredentialsForServerId(serverId))!;
     const restart = async () => { started = (await persistence.readStoredCredentialsForServerId(serverId))!; };
     const custody = async () => persistence.readAccountE2eeCustody((await persistence.readStoredCredentialCustodyForServerId(serverId))!);
-    const readHome = async () => (await fetchAccountEncryptionCurrentnessFromServer({ token, credentials: started, serverBaseUrl: serverUrl })).mode;
+    const readHome = async () => (await fetchAccountEncryptionCurrentnessFromServer({ token: started.token, credentials: started, serverBaseUrl: serverUrl })).mode;
     /** The person's App turned encryption off so many milliseconds after this computer was paired. */
     const statement = (afterPairingMs: number, changed: Partial<{ accountId: string; homeId: string; secret: Uint8Array }> = {}) =>
       sealAccountEncryptionOffStatementV1({
@@ -96,7 +115,164 @@ describe('turning encryption off reaches the person\'s own computers', () => {
         material: { type: 'legacy', secret: changed.secret ?? secret }, randomBytes: length => new Uint8Array(randomBytes(length)),
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       });
+    const request = async (path: string, method: 'GET' | 'POST', payload: object | undefined, credential = appToken) => {
+      const response = await fetch(new URL(path, serverUrl), {
+        method, headers: { 'content-type': 'application/json', Authorization: `Bearer ${credential}` },
+        ...(payload ? { body: JSON.stringify(payload) } : {}),
+      });
+      const body: unknown = await response.json();
+      expect(response.status, JSON.stringify(body)).toBe(200);
+      return body;
+    };
+    const connect = async (machineId: string) => {
+      const { ApiClient } = await import('@/api/api');
+      const api = await ApiClient.create(started);
+      const machine = await api.getMachine(machineId);
+      if (!machine) throw new Error('Registered computer is missing');
+      const client = await api.machineSyncClient(machine);
+      return {
+        check: async (host: string) => {
+          await client['lifecycleDependencies'].loadMachine?.();
+          expect(await client['refreshMachineFromServer']()).toBeUndefined();
+          expect(client.getMachineMetadataSnapshot()).toMatchObject({ status: 'ready', metadata: { host } });
+        },
+        close: () => client.shutdown(),
+      };
+    };
+    let currentSecret = secret;
+    let appCredential = appToken;
+    let recipient: AccountPqCurrentBindingProof;
+    let lastOffAtMs = 0;
+    const currentStatement = async () => {
+      const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: account.id } });
+      const contentRoot = deriveAccountContentRootV2(currentSecret);
+      const material = currentSecret === secret ? { type: 'legacy' as const, secret, contentRoot }
+        : { type: 'contentRoot' as const, contentRoot };
+      lastOffAtMs = Math.max(Date.now() + 1_000, lastOffAtMs + 2);
+      return sealAccountEncryptionOffStatementV1({
+        accountId: account.id, homeId, offAtMs: lastOffAtMs, material, randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+      });
+    };
+    const enroll = async () => { recipient = await enrollE2eeFixtureAccount(account.id, secret); };
+    const rotate = async (machineId: string) => {
+      const ready = AccountRecoveryRotationResponseV1Schema.parse(await request(ACCOUNT_RECOVERY_ROTATION_PATH_V1, 'POST', { operation: 'read' }));
+      if (ready.status !== 'ready') throw new Error(`Recovery rotation preparation: ${ready.status}`);
+      currentSecret = randomBytes(32);
+      const seed = deriveAccountSigningSeedV2(currentSecret);
+      const wire = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+      const history = sealAccountRecoveryHistoryV1({
+        scope: { homeId, accountId: account.id, locator: signing.publicKey },
+        recoverySecret: currentSecret, legacyContentKey: content.secretKey, legacySecretboxKey: secret,
+        predecessorContentRoots: [deriveAccountContentRootV2(secret)], randomBytes,
+      });
+      const binding: AccountRecoveryRotationFactsV1 = {
+        v: 2, homeId, accountId: account.id, ed25519Pk: ready.locator,
+        mlDsa65Pk: wire(await deriveAccountMlDsa65PublicKey(seed)),
+        xWingDraft11Pk: wire(await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(currentSecret))),
+        previousBindingDigest: ready.bindingDigest, historyDigest: computeAccountRecoveryHistoryDigestV1(history),
+        expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+      };
+      const issued = AccountRecoveryRotationResponseV1Schema.parse(await request(
+        ACCOUNT_RECOVERY_ROTATION_PATH_V1, 'POST', { operation: 'challenge', facts: binding },
+      ));
+      if (issued.status !== 'challenge') throw new Error(`Recovery rotation challenge: ${issued.status}`);
+      const operation = createAccountRecoveryRotationContinuationV1(binding);
+      const proof = createKeyChallengeProofSigningInputV3({
+        proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator: signing.publicKey,
+        challenge: { ...issued.challenge, expectedAccountId: account.id }, continuation: operation.digest,
+      });
+      const possessionSignature = wire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding), seed, randomBytes));
+      // The CLI's fresh module graph also serves Home's lazy rotation imports.
+      const storage = await import('../../../../server/sources/storage/prisma');
+      await storage.initDbSqlite();
+      try {
+        expect(await request(ACCOUNT_RECOVERY_ROTATION_PATH_V1, 'POST', {
+          operation: 'commit', binding, possessionSignature, challengeId: issued.challenge.challengeId,
+          historyCapsule: wire(history), passwordEnvelope: null,
+          signature: wire(await signAccountMlDsa65(proof, deriveAccountSigningSeedV2(secret), randomBytes)),
+        })).toMatchObject({ status: 'rotated' });
+      } finally {
+        await storage.shutdownDbClient();
+      }
+      recipient = { binding, possessionSignature };
+
+      // Rotation revokes every sign-in. The incident already had a new terminal sign-in
+      // before enabling encryption. Preserve the installation and model that sign-in here.
+      appCredential = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+      const terminal = await auth.createToken(account.id, extras, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+      const { readCurrentMachineInstallation } = await import('@/daemon/identity/currentMachineInstallation');
+      const { signOwnInstallationBinding } = await import('@/daemon/machineIdentity/pairedInstallationBinding');
+      const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
+      const { upgradeOwnMachineContentRoot } = await import('@/daemon/identity/upgradeMachineContentRoot');
+      const installation = await readCurrentMachineInstallation();
+      if (!installation || installation.machineId !== machineId) throw new Error('Registered computer is missing');
+      const encryption = {
+        type: 'rotatedContent' as const, contentRoot: deriveAccountContentRootV2(currentSecret), recoveryLocator: signing.publicKey,
+        legacyContentKey: content.secretKey,
+      };
+      expect(await signOwnInstallationBinding({ installation: installation.identity, machineId, token: terminal,
+        homeServerIdentityId: homeId, recoverySecret: currentSecret })).toBe(true);
+      await expect(registerMachineWithAuthenticatedHomeRuntime({
+        credentials: { token: terminal, encryption }, runtimeOrigin: serverUrl,
+        rePair: { serverId, accountId: account.id, machineId, installation: installation.identity },
+      })).resolves.toMatchObject({ machineId });
+      await persistence.writeRotatedTerminalCredentials(terminal, encryption);
+      await restart();
+      expect(await upgradeOwnMachineContentRoot({ installation, credentials: started, homeId, serverId,
+        serverHttpBaseUrl: serverUrl, signal: new AbortController().signal,
+        recovery: { secret: currentSecret, locator: signing.publicKey },
+      })).toBe(true);
+    };
+    const enableForComputer = async (machineId: string) => {
+      const { createMachineContentCodec } = await import('@/api/machine/machineStoredContent');
+      const source = await db.account.findUniqueOrThrow({ where: { id: account.id } });
+      const machine = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+      const keys = deriveAccountEncryptionMigrationKeyFingerprints(source);
+      const dataKey = randomBytes(32);
+      const projected = projectVerifiedOtherResourceRecipientV1(recipient.binding);
+      const sealed = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey, randomBytes, recipient: { kind: 'other', recipient: projected } });
+      const codec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: dataKey, encryptionVariant: 'dataKey' });
+      const { initialMachineMetadata } = await import('@/daemon/machine/metadata');
+      const unsigned: AccountEncryptionMigrateUnsignedRequest = {
+        toMode: 'e2ee', expectedAccountVersion: source.seq, expectedSigningKeyFingerprint: keys.signingKeyFingerprint,
+        expectedContentKeyFingerprint: keys.contentKeyFingerprint, expectedSettingsVersion: source.settingsVersion,
+        settingsContent: null, connectedServices: empty, automations: empty, todos: empty, artifacts: empty, sessions: empty,
+        reviewComments: empty, sessionOrganization: empty, pets: empty,
+        machines: { action: 'migrate', items: [{
+          machineId, expectedMetadataVersion: machine.metadataVersion, expectedDaemonStateVersion: machine.daemonStateVersion,
+          expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+          metadata: codec.encodeStored({ ...initialMachineMetadata, host: 'converted' }), daemonState: null,
+          dataEncryptionKey: sealed.encryptedDataKey, contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(projected.publicKey),
+        }] },
+        targetAccountRecipient: recipient,
+        keyProof: {
+          v: 1, publicKey: Buffer.from(signing.publicKey).toString('base64'),
+          contentPublicKey: Buffer.from(source.contentPublicKey!).toString('base64'),
+          contentPublicKeySig: Buffer.from(source.contentPublicKeySig!).toString('base64'),
+        },
+      };
+      const continuation = createAccountEncryptionMigrationContinuationV1(createAccountEncryptionMigrateRequestBindingDigestV1({
+        request: unsigned, accountId: account.id, sourceMode: 'plain',
+      }));
+      const challenge = await issueKeyChallengeV2({ purpose: 'account', expectedAccountId: account.id, continuation, env: process.env });
+      if (!challenge || !unsigned.keyProof) throw new Error('Missing conversion challenge');
+      const input = createKeyChallengeProofSigningInputV3({
+        proofSuite: 'ml-dsa-65', purpose: continuation.kind, credentialKind: 'account', locator: signing.publicKey,
+        challenge: { ...challenge, expectedAccountId: account.id }, continuation: continuation.digest,
+      });
+      await request('/v1/account/encryption/migrate', 'POST', {
+        ...unsigned, keyProof: { ...unsigned.keyProof, proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
+          signature: Buffer.from(await signAccountMlDsa65(input, deriveAccountSigningSeedV2(currentSecret), randomBytes)).toString('base64') },
+      }, appCredential);
+      return async () => {
+        const updated = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+        expect(Buffer.from(updated.dataEncryptionKey!).toString('base64')).not.toBe(sealed.encryptedDataKey);
+        expect((await persistence.readStoredCredentialsForServerId(serverId))?.token === started.token).toBe(true);
+      };
+    };
     return {
+      enroll, rotate, connect, enableForComputer, currentStatement,
       /** A second saved entry whose Home names itself the same. */
       saveSecondEntry: async () => {
         const { setServerProfileEndpointsById } = await import('@/server/serverProfiles');
@@ -169,7 +345,7 @@ describe('turning encryption off reaches the person\'s own computers', () => {
           contentPublicKeyFingerprint: null,
         })) };
         const response = await fetch(`${serverUrl}/v1/account/encryption/migrate`, {
-          method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${appToken}` },
+          method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${appCredential}` },
           body: JSON.stringify({
             toMode: 'plain', expectedAccountVersion: source.seq, expectedSigningKeyFingerprint: keys.signingKeyFingerprint,
             expectedContentKeyFingerprint: keys.contentKeyFingerprint, expectedSettingsVersion: source.settingsVersion,
@@ -191,6 +367,38 @@ describe('turning encryption off reaches the person\'s own computers', () => {
       },
     };
   }
+
+  it.each(['ordinary enable', 'enable again after recovery rotation'] as const)(
+    'opens converted Machine content using its existing sign-in (%s)',
+    async (journey) => await withComputer(async computer => {
+      await computer.enroll();
+      const { machineId } = await computer.register();
+      if (journey !== 'ordinary enable') {
+        // Home only allows recovery rotation while encryption is on.
+        await computer.rotate(machineId);
+        await computer.turnOff(await computer.currentStatement());
+        expect(await computer.readHome()).toBe('plain');
+        await computer.restart();
+      }
+      const running = await computer.connect(machineId);
+      try {
+        if (journey === 'ordinary enable') await computer.turnOff(await computer.currentStatement());
+        await running.check(machineId);
+        const verifyReplacement = await computer.enableForComputer(machineId);
+        await running.check('converted');
+        await verifyReplacement();
+        if (journey === 'ordinary enable') {
+          await computer.turnOff(await computer.currentStatement());
+          await running.check(machineId);
+          const verifySecondReplacement = await computer.enableForComputer(machineId);
+          await running.check('converted');
+          await verifySecondReplacement();
+        }
+      } finally {
+        await running.close();
+      }
+    }),
+  );
 
   it('keeps the same Machine when an offline computer signs in after the App turned encryption off', async () => {
     await withComputer(async computer => {

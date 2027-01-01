@@ -1,5 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -8,7 +9,6 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineRpcExecutionV1Schema,
     bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { auth } from '@/app/auth/auth';
@@ -34,10 +34,10 @@ describe('signed cancellation original Address through the Home relay', () => {
     it('retains the reviewed cancel envelope only for the current requester Account on a shared Machine', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const installationKey = nacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const installationId = randomUUID();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
-            installationId, installationPublicKey: new Uint8Array(installationKey.publicKey),
+            installationId, installationMlDsa65PublicKey: new Uint8Array(installationKey.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'cancel-worker', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/worker', happyHomeDir: '/worker/.happier' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });

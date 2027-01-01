@@ -1,4 +1,5 @@
 import { SessionRuntimeScheduledWakeSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { db } from '@/storage/db';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { AccountSessionFollowV1Schema, OtherAccountFollowV1Schema, EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, projectSessionFollowDefaultPolicyV1, projectSessionFollowDefaultRelationshipsV1, normalizeAccountFollowNotificationChoiceV1, projectAccountFollowNotificationLevelV1, SESSION_AUTO_FOLLOW_TRIGGERS_V1, type SessionAutoFollowPreferencesPatchV1, type AccountFollowRelationV1, type AccountSessionFollowV1, type OtherAccountFollowV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -439,6 +440,8 @@ export async function setOtherAccountFollow(input: Readonly<{
             if (!frontier || !isDeepStrictEqual(frontier.source, input.source)
                 || !await isExecutionRunFollowFrontierWitnessCurrentInTx(tx, frontier))
                 return { ok: false, error: 'source_unavailable' };
+            if (isExecutionRunTerminalStatus(frontier.status) && newlyArmed.some(intent => intent.kind === 'first_needs_you'))
+                return { ok: false, error: 'source_unavailable' };
         }
         const persistentMutation = preferences.policy !== undefined;
         const followPolicy = preferences.policy ? serializeFollowPolicyV1(preferences.policy) : existing?.followPolicy ?? null;
@@ -493,13 +496,16 @@ export async function setOtherAccountFollow(input: Readonly<{
             if (!follow) return { ok: false, error: 'source_unavailable' };
             return { ok: true, value: { changed: false, follow } };
         }
+        // A newly started detached Run can ask before its first personal Follow is saved.
+        // Leave the current request eligible and preserve existing Follow reseeding.
+        const firstDetachedFollow = !existing && input.source.kind === 'execution_run' && 'machineId' in input.source;
         const baseline = !reseed ? {} : input.source.kind === 'discussion'
             ? { deliveredDiscussionSeq: (await tx.discussion.findUniqueOrThrow({ where: { id: input.source.discussionId },
                 select: { messageSeq: true } })).messageSeq }
             : input.source.kind === 'workflow_run'
                 ? { deliveredWorkflowRunRevision: workflowRevision }
                 : { deliveredExecutionRunTerminalEventId: input.executionRunFrontier?.terminalEventId ?? null,
-                    deliveredExecutionRunPermissionKey: runOccurrence && 'permissionRequests' in runOccurrence.original
+                    deliveredExecutionRunPermissionKey: !firstDetachedFollow && runOccurrence && 'permissionRequests' in runOccurrence.original
                         ? deriveSessionFollowOriginalOccurrenceKeyV1(runOccurrence.original) : null };
         const row = await tx.accountSessionFollow.upsert({ where: { accountId_sourceKey: key },
             create: { accountId: input.accountId, sourceKey, ...raw, ...baseline,
@@ -719,9 +725,21 @@ export async function consumeAccountSessionFollowOnceInTx(tx: Tx, input: Readonl
     if (!input.accepted) return false;
     const armed = parsePersistedPersonalFollowOnceV1(input.expectedOnce);
     if (armed?.state !== 'armed' || !matchesPersonalFollowOnceOccurrenceV1({ ...armed, occurrence: input.occurrence })) return false;
+    const { turnId } = input.occurrence;
+    if (armed.once.kind === 'turn_finished' && turnId && turnId !== armed.once.sourceTurnId) {
+        const sourceTurnId = armed.once.sourceTurnId;
+        const turns = await tx.sessionTurn.findMany({
+            where: { sessionId: input.sessionId, turnId: { in: [sourceTurnId, turnId] } },
+            select: { turnId: true, startedAt: true },
+        });
+        const source = turns.find(turn => turn.turnId === sourceTurnId);
+        const occurrence = turns.find(turn => turn.turnId === turnId);
+        if (!source || !occurrence || occurrence.startedAt < source.startedAt) return false;
+    }
+    const { helpersOut: _helpersOut, ...deliveredOccurrence } = input.occurrence;
     const changed = await tx.accountSessionFollow.updateMany({
         where: { accountId: input.accountId, sessionId: input.sessionId, notifyOnce: input.expectedOnce },
-        data: { notifyOnce: JSON.stringify({ ...armed, state: 'fulfilled', occurrence: input.occurrence } satisfies PersistedPersonalFollowOnceV1) },
+        data: { notifyOnce: JSON.stringify({ ...armed, state: 'fulfilled', occurrence: deliveredOccurrence } satisfies PersistedPersonalFollowOnceV1) },
     });
     if (changed.count !== 1) return false;
     await markSessionFollowsChangedInTx(tx, { accountId: input.accountId });

@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { TaskResourceAddressV1Schema } from '../../todos/taskResourceAddressV1.js';
 import { TaskResourceVersionV1Schema } from '../../todos/taskResourceV1.js';
-import { TodoClaimAttemptBindingV1ProtocolSchema, TodoItemV1Schema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../../todos/todoSessionLinkV1.js';
+import { TodoTrackerCopyAttemptV1Schema, TodoClaimAttemptBindingV1ProtocolSchema, TodoItemV1Schema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../../todos/todoSessionLinkV1.js';
 import { PluginNoticePageV1Schema } from '../../activity/accountNoticePageV1.js';
 import { PluginClientExecutionPlatformsV1Schema, PluginClientExecutionReferenceV1Schema } from './clientExecution.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
@@ -29,14 +29,34 @@ export const PluginWorkItemV1Schema = lazyZodSchema(() => z.strictObject({
   parentTitle: z.optional(z.string().check(z.minLength(1))),
   linkedSessions: z.readonly(z.array(z.readonly(z.strictObject({ serverId: ItemId, sessionId: ItemId })))),
   page: z.optional(PluginNoticePageV1Schema),
+  /** A qualified outside Session link identified by this Work Item's id. */
+  source: z.optional(z.readonly(z.strictObject({
+    tracker: ItemId,
+    designation: z.optional(ItemId),
+    url: z.optional(z.string()),
+    unavailable: z.optional(z.literal(true)),
+    reason: z.optional(z.enum(['permission', 'transient', 'disconnected', 'unavailable'])),
+  }))),
   /** Native Task facts from the same authorized read, available independently of manual Session links. */
   task: z.optional(z.readonly(z.strictObject({
     address: TaskResourceAddressV1Schema,
+    /** Qualified outside origin of the independently readable Task. */
+    sourceItemId: z.optional(ItemId),
+    savedPlanJobTaskId: z.optional(ItemId),
+    trackerCopyAttempt: z.optional(TodoTrackerCopyAttemptV1Schema),
+    creationIntent: TodoItemV1Schema.shape.creationIntent,
     /** A phase is named only when its Task is readable in this Account. */
     parent: z.optional(z.readonly(z.strictObject({ itemId: ItemId, title: ItemId }))),
     group: z.optional(z.literal(true)),
     blockedBy: z.optional(z.readonly(z.array(TaskResourceAddressV1Schema))),
+    steps: z.optional(z.readonly(z.strictObject({
+      total: z.number().check(z.int(), z.nonnegative()),
+      completed: z.number().check(z.int(), z.nonnegative()),
+      children: z.readonly(z.array(TaskResourceAddressV1Schema)),
+    }))),
     state: z.optional(TodoStateV1Schema),
+    /** The current return time, or the completion time when the Task has no return. */
+    finishedAtMs: TodoItemV1Schema.shape.completedAt,
     readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
     claim: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
     /** The worker credited in Session Work when there is no active claim. */

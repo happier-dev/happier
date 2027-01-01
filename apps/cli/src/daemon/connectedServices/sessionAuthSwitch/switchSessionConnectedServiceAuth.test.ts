@@ -46,6 +46,7 @@ import { createSessionRunnerRespawnManager } from '@/daemon/processSupervision/s
 import { requestConnectedServiceSessionRestartSignal } from './requestConnectedServiceSessionRestartSignal';
 import { applyConnectedServiceCredentialUpdate } from './credentialApplicationState';
 import { createSessionConnectedServiceAuthHotApply } from './sessionConnectedServiceAuthHotApply';
+import { parseConnectedServiceBindingSelections } from '../parseConnectedServicesBindings';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { ConnectedServiceSessionAuthSwitchLockRegistry, createConnectedServiceSessionAuthSwitchCore } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import { projectConnectedServiceRuntimeAuthTargetInput } from '../runtimeAuth/projectRuntimeAuthTargetInput';
@@ -417,6 +418,214 @@ function expectMaterializationIdentity(value: unknown): ConnectedServiceMaterial
 }
 
 describe('switchSessionConnectedServiceAuth', () => {
+  it.each([
+    { kind: 'auth_expired', arrival: 'before the choice' },
+    { kind: 'auth_expired', arrival: 'during the choice' },
+    { kind: 'usage_limit', arrival: 'during the choice' },
+    { kind: 'auth_expired', arrival: 'after the choice', destination: 'direct' },
+    { kind: 'usage_limit', arrival: 'after the choice', destination: 'direct' },
+    { kind: 'auth_expired', arrival: 'after the choice', destination: 'other pool' },
+    { kind: 'auth_expired', arrival: 'after the choice', destination: 'same pool' },
+    { kind: 'usage_limit', arrival: 'with a separate model pool', destination: 'model unchanged' },
+    { kind: 'usage_limit', arrival: 'with a separate model pool', destination: 'model changed' },
+  ] as const)('handles $kind reported $arrival ($destination)', async (scenario) => {
+    const { kind, arrival } = scenario;
+    const destination = 'destination' in scenario ? scenario.destination : 'direct';
+    const reportedLate = arrival === 'after the choice';
+    const separateModelPool = arrival === 'with a separate model pool';
+    const sessionId = 'claude-choice-during-refusal';
+    const serviceId = 'happier.agent.claude/anthropic';
+    const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+    const groupId = 'pool';
+    const poolBindings = { v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId, profileId: separateModelPool ? 'a' : 'b' },
+    } };
+    const otherGroupId = 'other-pool';
+    const chosen = destination === 'same pool'
+        ? poolBindings
+        : destination === 'other pool'
+            ? { v: 2 as const, bindingsByServiceId: {
+                [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId: otherGroupId },
+            } }
+            : bindings('e');
+    const tracked = trackedSession({ happySessionId: sessionId, spawnOptions: {
+        directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'claude' }, connectedServices: poolBindings,
+    } });
+    const agentSignIn = destination === 'model unchanged' ? bindings('e') : poolBindings;
+    let modelChoice: ConnectedServiceBindingsV2 = poolBindings;
+    if (separateModelPool && tracked.spawnOptions) {
+        tracked.spawnOptions = { ...tracked.spawnOptions, connectedServices: agentSignIn };
+    }
+    const modelSource = separateModelPool ? {
+        readModelSourceSelection: async () => modelChoice.bindingsByServiceId[serviceId] ?? null,
+    } : {};
+    const switchCore = createCore();
+    const enteredChoice = Promise.withResolvers<void>();
+    const finishChoice = Promise.withResolvers<void>();
+    const queuedRecovery = Promise.withResolvers<void>();
+    const run = switchCore.run;
+    vi.spyOn(switchCore, 'run').mockImplementation(input => {
+        const result = run(input);
+        if (input.reason === 'automatic_runtime_failure') queuedRecovery.resolve();
+        return result;
+    });
+    const vendor = (input: string) => {
+        const binding = parseConnectedServiceBindingSelections(tracked.spawnOptions?.connectedServices)[0];
+        const account = binding?.kind === 'profile' ? binding.profileId
+            : binding?.kind === 'group' && binding.groupId === otherGroupId ? 'e' : pool.activeProfileId;
+        return { account, input, status: account === 'e' ? 200 : kind === 'auth_expired' ? 401 : 429 };
+    };
+    let pool: ConnectedServiceAuthGroupSwitchState = { serviceId, groupId, generation: 2,
+        activeProfileId: separateModelPool ? 'a' : 'b', credentialRevision: revision,
+        policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
+        members: ['a', 'b'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+        memberStatesByProfileId: new Map(['a', 'b'].map(profileId => [profileId, {
+            quotaSnapshot: { capturedAtMs: 1_000, staleAfterMs: 60_000, effectiveRemainingPercent: 60 },
+        }])),
+    };
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+        leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => 1_000,
+        loadState: async () => pool,
+        commitSwitch: async ({ toProfileId }) => (pool = { ...pool, activeProfileId: toProfileId, generation: pool.generation + 1 }),
+        applyGeneration: async ({ activeProfileId }) => {
+            if (separateModelPool) return { ok: true, mode: 'hot_apply' };
+            if (!activeProfileId) throw new Error('Expected the pool account');
+            tracked.spawnOptions = { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'claude' }, connectedServices: { v: 2, bindingsByServiceId: {
+                [serviceId]: { source: 'connected', selection: 'group', groupId, profileId: activeProfileId },
+            } } };
+            return { ok: true, mode: 'restart_resume' };
+        },
+    });
+    const readingRefusal = Promise.withResolvers<void>();
+    const returnRefusal = Promise.withResolvers<void>();
+    const reportRefusal = (
+        profileId = 'b',
+        generation = 2,
+        phase: 'early' | 'initial' | 'after_commit' = 'early',
+    ) => handleConnectedServiceRuntimeAuthFailureForSession({
+        sessionId, getChildren: () => [tracked], switchCoordinator: coordinator, switchCore, ...modelSource,
+        resolveRegisteredRuntimeAuthFailureSource: async () => ({ serviceId, groupId, profileId,
+            generation, credentialRevision: revision }),
+        resolveCurrentRuntimeAuthFailureSource: async () => {
+            if (phase === 'early') {
+                readingRefusal.resolve();
+                await returnRefusal.promise;
+            }
+            // After a choice to another sign-in, the provider cannot confirm
+            // this pool's binding while the runner registry still has it.
+            if (phase === 'after_commit' && destination !== 'same pool') return null;
+            return { serviceId, groupId, profileId, generation, credentialRevision: revision };
+        },
+        classification: { kind: phase === 'initial' ? 'auth_expired' : kind, serviceId, profileId, groupId, groupGeneration: generation,
+            ...(kind === 'usage_limit' && phase !== 'initial' ? { quotaScope: 'account' as const, retryAfterMs: 30_000 } : {}),
+            expectedCredentialRevision: revision, source: 'structured_provider_error', resetsAtMs: null,
+            planType: null, rateLimits: null },
+    });
+    const chooseAccount = () => switchSessionConnectedServiceAuth({ core: switchCore, getChildren: () => [tracked],
+            api: {
+                listConnectedServiceProfiles: async () => ({
+                    serviceId,
+                    profiles: ['a', 'b', 'e'].map(profileId => ({ profileId, status: 'connected' as const })),
+                }),
+                getConnectedServiceAuthGroup: async ({ groupId: requestedGroupId }) => {
+                    const profileId = requestedGroupId === otherGroupId ? 'e' : pool.activeProfileId;
+                    if (profileId === null) throw new Error('Expected the pool account');
+                    return group({ groupId: requestedGroupId, activeProfileId: profileId, members: [
+                        { ...group().members[0], groupId: requestedGroupId, profileId },
+                    ] });
+                },
+            },
+            postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+            resolveContinuity: async () => {
+                enteredChoice.resolve();
+                if (destination !== 'same pool') await finishChoice.promise;
+                return { mode: 'hot_apply' };
+            },
+            hotApply: async () => ({ ok: true }),
+            restartSession: async () => {}, registerHotApplyTargets: () => {}, emitSessionEvent: () => {},
+            request: { sessionId, agentId: 'claude', bindings: chosen },
+        });
+    if (separateModelPool) {
+        if (destination === 'model unchanged') {
+            await expect(reportRefusal('a', 2, 'after_commit')).resolves.toMatchObject({
+                status: 'switch_attempted', result: { status: 'switched' },
+            });
+            expect(pool.activeProfileId).toBe('b');
+            expect(tracked.spawnOptions?.connectedServices).toEqual(bindings('e'));
+        } else {
+            const modelChoiceCommitted = switchCore.run({
+                sessionId, reason: 'manual', execute: async () => {
+                    enteredChoice.resolve();
+                    await finishChoice.promise;
+                    modelChoice = bindings('e');
+                    return undefined;
+                },
+            });
+            await enteredChoice.promise;
+            const recovery = reportRefusal('a');
+            try {
+                await readingRefusal.promise;
+                returnRefusal.resolve();
+                await queuedRecovery.promise;
+            } finally {
+                finishChoice.resolve();
+                await modelChoiceCommitted;
+            }
+            await expect(recovery).resolves.toMatchObject({ status: 'recovery_superseded' });
+            expect(pool.activeProfileId).toBe('a');
+        }
+        return;
+    }
+    if (reportedLate) {
+        expect(await reportRefusal('b', 2, 'initial')).toMatchObject({
+            status: 'switch_attempted', result: { status: 'switched' },
+        });
+        expect(pool.activeProfileId).toBe('a');
+        const choice = chooseAccount();
+        if (destination !== 'same pool') await enteredChoice.promise;
+        expect(vendor('2')).toEqual({ account: 'a', input: '2', status: kind === 'auth_expired' ? 401 : 429 });
+        finishChoice.resolve();
+        expect(await choice).toMatchObject({ ok: true });
+        if (destination !== 'same pool') {
+            expect(vendor('3')).toEqual({ account: 'e', input: '3', status: 200 });
+        }
+
+        const result = await reportRefusal('a', 3, 'after_commit');
+        if (destination === 'same pool') {
+            expect(result).toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
+            expect(pool.activeProfileId).toBe('b');
+        } else {
+            expect(result).toMatchObject({ status: 'recovery_superseded' });
+            expect(vendor('4')).toEqual({ account: 'e', input: '4', status: 200 });
+        }
+        return;
+    }
+    expect(vendor('2')).toEqual({ account: 'b', input: '2', status: kind === 'auth_expired' ? 401 : 429 });
+    const earlierRecovery = arrival === 'before the choice' ? reportRefusal() : null;
+    if (earlierRecovery) await readingRefusal.promise;
+    const choice = chooseAccount();
+    await enteredChoice.promise;
+    const recovery = earlierRecovery ?? reportRefusal();
+    try {
+        if (!earlierRecovery) {
+            await readingRefusal.promise;
+            returnRefusal.resolve();
+            await Promise.race([queuedRecovery.promise, recovery.then(result => {
+                throw new Error(`The report settled before queuing for the switch lock: ${JSON.stringify(result)}`);
+            })]);
+            expect(vendor('3 before commit').account).toBe('b');
+        }
+    } finally {
+        finishChoice.resolve();
+        await choice;
+        returnRefusal.resolve();
+    }
+    expect(await choice).toMatchObject({ ok: true, action: 'hot_applied' });
+    await recovery;
+    expect(vendor('4')).toEqual({ account: 'e', input: '4', status: 200 });
+    await expect(recovery).resolves.toMatchObject({ status: 'recovery_superseded' });
+  });
+
   let catalogRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
   beforeAll(async () => {
     catalogRuntime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
@@ -430,6 +639,7 @@ describe('switchSessionConnectedServiceAuth', () => {
     { queued: 3, terminal: 'account_then_model' },
     { queued: 3, terminal: 'daemon_shutdown' },
     { queued: 1, terminal: 'pool_moves' },
+    { queued: 1, terminal: 'isolated_during_restart' },
   ] as const)('holds own next-turn input across an acknowledged account choice ($terminal, $queued waiting)', async ({ queued, terminal }) => {
     const sessionId = 'sess_1';
     const serviceId = 'happier.agent.codex/openai-codex';
@@ -477,7 +687,7 @@ describe('switchSessionConnectedServiceAuth', () => {
     queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
     pending.push(...waiting.slice(0, -1));
     let received: Awaited<ReturnType<typeof switchSessionConnectedServiceAuthImpl>> | undefined;
-    const choice = switchSessionConnectedServiceAuth({
+    const switchInput: SwitchTestInput = {
       core: createCore(), getChildren: () => [tracked], turnDeferral,
       postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
       api: { listConnectedServiceProfiles: async () => ({ serviceId,
@@ -499,7 +709,8 @@ describe('switchSessionConnectedServiceAuth', () => {
       request: { sessionId, agentId: 'codex', bindings: poolChoice ? { v: 2, bindingsByServiceId: {
         [serviceId]: { source: 'connected', selection: 'group', groupId: 'work', profileId: 'pool-a' },
       } } : codexBindings('backup') },
-    }).then(result => { received = result; });
+    };
+    const choice = switchSessionConnectedServiceAuth(switchInput).then(result => { received = result; });
     void choice.catch(() => undefined);
     try {
       await new Promise(resolve => setTimeout(resolve, 1_000));
@@ -507,6 +718,20 @@ describe('switchSessionConnectedServiceAuth', () => {
       await vi.waitFor(() => expect(received).toMatchObject({ ok: true }));
       expect(activeAccount).toBe('original');
       expect(pending).toEqual(waiting);
+      if (terminal === 'isolated_during_restart') {
+        await expect(switchSessionConnectedServiceAuth({
+          ...switchInput,
+          request: { sessionId, agentId: 'codex', bindings: { v: 2, bindingsByServiceId: {
+            [serviceId]: { source: 'native' },
+          } } },
+          resolveContinuity: async () => resolveSharedStateRequiredSwitchContinuity({
+            agentId: 'codex', serviceId,
+            accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+              v: 1, defaults: { configMode: 'linked', stateMode: 'isolated' }, byAgentId: {},
+            } },
+          }),
+        })).resolves.toMatchObject({ ok: false, errorCode: 'provider_state_sharing_required' });
+      }
       if (poolChoice) {
         expect(received).toMatchObject({ normalizedBindings: { bindingsByServiceId: { [serviceId]: { selection: 'group', groupId: 'work' } } } });
         activePoolAccount = 'pool-b';
@@ -567,8 +792,10 @@ describe('switchSessionConnectedServiceAuth', () => {
       } });
       const deferred = Promise.withResolvers<void>();
       const superseded = Promise.withResolvers<void>();
+      const announced: unknown[] = [];
       const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false, emitSessionEvent: (_, event) => {
         if (typeof event !== 'object' || event === null || !('type' in event)) return;
+        if ('serviceId' in event) announced.push(event);
         if (event.type === 'connected_service_account_switch_deferred') deferred.resolve();
         if (event.type === 'connected_service_account_switch_deferral_superseded') superseded.resolve();
       } });
@@ -612,6 +839,7 @@ describe('switchSessionConnectedServiceAuth', () => {
         }
         expect(activeAccount).toBe('original');
         expect(writes).toEqual([]);
+        expect(announced).toMatchObject(profiles.map(toProfileId => ({ serviceId, groupId: null, toProfileId })));
 
         releaseAnswer.resolve();
         expect(await answer).toBe('original');
@@ -6225,9 +6453,9 @@ describe('switchSessionConnectedServiceAuth', () => {
     }));
   });
 
-  it('does not turn a declared hot-apply continuity into restart recovery', async () => {
-    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
-    const serviceKey = 'happier.agent.codex/openai-codex';
+  it.each(['completed', 'failed'])('keeps the selected account when the required restart is %s', async (restartOutcome) => {
+    const service = { pluginId: 'happier.voice.openai', localId: 'openai' } as const;
+    const serviceKey = 'happier.voice.openai/openai';
     const oldBindings: ConnectedServiceBindingsV2 = {
       v: 2,
       bindingsByServiceId: {
@@ -6247,7 +6475,9 @@ describe('switchSessionConnectedServiceAuth', () => {
         connectedServices: oldBindings,
       },
     });
-    const restartSession = vi.fn(async () => {});
+    const restartSession = vi.fn(async () => {
+      if (restartOutcome === 'failed') throw new Error('Runner exit could not be signaled');
+    });
     const persistSessionBindings = vi.fn(async () => {});
     const registerHotApplyTargets = vi.fn();
     const emitSessionEvent = vi.fn();
@@ -6257,7 +6487,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
       getChildren: () => [tracked],
       api: {
-        listConnectedServiceProfiles: async () => ({ serviceId: 'happier.agent.codex/openai-codex', profiles: [] }),
+        listConnectedServiceProfiles: async () => ({ serviceId: serviceKey, profiles: [] }),
       },
       qualifiedConnectedAccountApi: {
         readGroup: async () => null,
@@ -6266,7 +6496,7 @@ describe('switchSessionConnectedServiceAuth', () => {
           accounts: [{
             ref: { service, accountId: 'new-profile' },
             status: 'connected',
-            authenticationModeId: 'oauth',
+            authenticationModeId: 'api-key',
             revisionSemantics: 'revisioned',
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             configurationReady: true,
@@ -6293,27 +6523,22 @@ describe('switchSessionConnectedServiceAuth', () => {
         agentId: 'codex',
         bindings: newBindings,
       },
-    })).resolves.toMatchObject({
-      ok: false,
-      errorCode: 'hot_apply_failed',
-      diagnostics: {
-        failurePhase: 'hot_apply',
-      },
-    });
+    })).resolves.toMatchObject(restartOutcome === 'completed'
+      ? { ok: true, action: 'restart_requested' }
+      : { ok: false, errorCode: 'restart_failed' });
 
-    expect(tracked.spawnOptions?.connectedServices).toEqual(oldBindings);
-    expect(persistSessionBindings).toHaveBeenCalledTimes(2);
-    expect(persistSessionBindings).toHaveBeenNthCalledWith(1, expect.objectContaining({
+    expect(tracked.spawnOptions?.connectedServices).toEqual(restartOutcome === 'completed' ? newBindings : oldBindings);
+    expect(persistSessionBindings.mock.calls).toEqual([[expect.objectContaining({
       sessionId: 'sess_1',
       normalizedBindings: newBindings,
-    }));
-    expect(persistSessionBindings).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      sessionId: 'sess_1',
-      normalizedBindings: oldBindings,
-    }));
-    expect(restartSession).not.toHaveBeenCalled();
+    })]]);
+    expect(restartSession).toHaveBeenCalledOnce();
     expect(registerHotApplyTargets).not.toHaveBeenCalled();
-    expect(emitSessionEvent).toHaveBeenCalled();
+    if (restartOutcome === 'failed') {
+      expect(emitSessionEvent.mock.calls).toEqual([['sess_1', expect.objectContaining({
+        type: 'connected_service_account_switch_attempt', ok: false, errorCode: 'restart_failed',
+      })]]);
+    }
   });
 
   it('threads hot-apply mode into emitted manual switch events', async () => {

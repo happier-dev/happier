@@ -1,11 +1,12 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { createActionExecutor, formatQualifiedPluginActionId, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { StoredApprovalRequestSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -32,7 +33,7 @@ it.each(['approve', 'reject', 'cancel', 'cancel during consent', 'Session ends d
         target: { kind: 'externalUrl' as const, targetId: 'preview', url: 'https://example.com' } };
     const root = { v: 1 as const, requestId: 'capture-root', target: { kind: 'session' as const, sessionId },
         input: { action: { pluginId, localId }, input: { sessionId } } };
-    const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const keyPair = installationKeyPairFixture(new Uint8Array(32).fill(19));
     // This is the authenticated Home boundary's authorization for the contributed root.
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-capture', binding: {
         actionId: 'action.invoke', requestId: root.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(root),

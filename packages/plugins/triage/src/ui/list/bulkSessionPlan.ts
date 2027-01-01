@@ -7,6 +7,7 @@ import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/
 import type { TriageEntrySessionStartRequestV1 } from '../../sessions/entrySessionOrchestrator.js';
 import { isHostCancellation } from '../../hostCancellation.js';
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../header/newSessionSeedCommand.js';
+import { isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import {
     planTriageOfferedActionsV1,
@@ -70,24 +71,11 @@ export type TriageBulkActionRefusalV1<TEntry = TriageBulkEntrySelectionV1> = Rea
     reason: 'workflowSubjectUnavailable' | 'actionInapplicable';
 }>;
 
-/**
- * The three approved destinations of a bulk action (`PLAN.md` §0a A6).
- *
- * Two of them produce Sessions here. The third — attach the whole selection to
- * the host's own New Session screen and open it — produces none, and is not a
- * missing arm: both halves of it now exist. Its NAVIGATION half is
- * `selectActionInput({ action: 'session.spawn_new', projection:
- * 'newSessionSeed' })`, which seeds the host's real New Session draft and opens
- * the screen; its ATTACHMENT half is the seed's declared author-shaped
- * additions, which the New Session composer applies AT ITS OWN MOUNT, where the
- * contribution authority and the host-minted instance id actually resolve
- * (`sessionComposerPresentationTargets.ts#createAttachmentAuthorityResolver`).
- * Nothing here mints an attachment identity, and after the seed the real
- * composer's canonical snapshot owns every edit and the send.
- */
+/** The direct starts and the existing New Session authoring destination. */
 export type TriageBulkSessionDestinationV1 =
     | 'oneSessionForAllEntries'
     | 'oneSessionPerEntry'
+    | 'organiseWithAgent'
     | 'attachAllToNewSession';
 
 /** One Session this press asks for: one creation key, and the entries it carries. */
@@ -114,7 +102,7 @@ export type TriageBulkSessionPlanV1<TEntry = TriageBulkEntrySelectionV1> =
     }>
     | Readonly<{
         status: 'refused';
-        reason: 'emptySelection' | 'noApplicableEntries' | 'creationKeyCollision';
+        reason: 'emptySelection' | 'noApplicableEntries' | 'creationKeyCollision' | 'organiseSelectionUnavailable';
         refusals?: readonly TriageBulkActionRefusalV1<TEntry>[];
     }>;
 
@@ -139,6 +127,18 @@ function distinctInSelectionOrder<TEntry extends TriageBulkEntryIdentityV1>(
     return kept;
 }
 
+export function isTriageBulkOutsideWorkSelectionV1(
+    entries: readonly TriageBulkEntryIdentityV1[],
+    unavailableCount = 0,
+): boolean {
+    return unavailableCount === 0 && isOutsideIssueOrPullRequestBatch(distinctInSelectionOrder(entries));
+}
+
+function isOutsideIssueOrPullRequestBatch(entries: readonly TriageBulkEntryIdentityV1[]): boolean {
+    return entries.length > 1 && entries.every(({ entryRef, workflowSubject }) =>
+        !isInternalTaskReferenceV1(entryRef) && (workflowSubject === 'issue' || workflowSubject === 'pullRequest'));
+}
+
 export function planTriageBulkEntrySessions<
     TEntry extends TriageBulkEntryIdentityV1 = TriageBulkEntrySelectionV1,
 >(input: Readonly<{
@@ -155,6 +155,10 @@ export function planTriageBulkEntrySessions<
     const entries = distinctInSelectionOrder(input.selection);
     if (entries.length === 0) return { status: 'refused', reason: 'emptySelection' };
 
+    const organise = input.destination === 'organiseWithAgent';
+    if (organise && !isOutsideIssueOrPullRequestBatch(entries)) {
+        return { status: 'refused', reason: 'organiseSelectionUnavailable' };
+    }
     const applicable: TEntry[] = [];
     const refusals: TriageBulkActionRefusalV1<TEntry>[] = [];
     for (const entry of entries) {
@@ -162,8 +166,7 @@ export function planTriageBulkEntrySessions<
             refusals.push({ entry, reason: 'workflowSubjectUnavailable' });
             continue;
         }
-        const offered = planTriageOfferedActionsV1([input.action], entry.workflowSubject);
-        if (offered[0] !== input.action) {
+        if (!organise && planTriageOfferedActionsV1([input.action], entry.workflowSubject)[0] !== input.action) {
             refusals.push({ entry, reason: 'actionInapplicable' });
             continue;
         }
@@ -186,9 +189,9 @@ export function planTriageBulkEntrySessions<
     }
 
     const groups: readonly (readonly TEntry[])[] =
-        input.destination === 'oneSessionForAllEntries'
-            ? [applicable]
-            : applicable.map((entry) => [entry]);
+        input.destination === 'oneSessionPerEntry'
+            ? applicable.map((entry) => [entry])
+            : [applicable];
 
     const units: TriageBulkSessionUnitV1<TEntry>[] = [];
     const spent = new Set<string>();

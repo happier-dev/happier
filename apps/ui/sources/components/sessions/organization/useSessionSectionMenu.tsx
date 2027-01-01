@@ -31,6 +31,7 @@ export function useSessionSectionMenu(
     onRename: () => void | Promise<void>;
     onChangeIcon: (icon: IconName) => void | Promise<void>;
     onRemove: () => void | Promise<void>;
+    onOpenWork?: () => void;
     onNewSession?: () => void;
     onNewFolder?: () => void | Promise<void>;
     onArchiveAll?: () => void | Promise<void>;
@@ -55,6 +56,7 @@ export function useSessionSectionMenu(
     ? theme.colors.text.tertiary
     : theme.colors.text.secondary;
   const sectionIcon = resolveSessionSectionIcon(props.icon);
+  const hasOpenWork = Boolean(props.onOpenWork);
   const hasNewSession = Boolean(props.onNewSession);
   const hasNewFolder = Boolean(props.onNewFolder);
   const hasArchiveAll = Boolean(props.onArchiveAll);
@@ -63,6 +65,11 @@ export function useSessionSectionMenu(
   const hasMoveDown = Boolean(props.onMoveDown);
   const items = React.useMemo(
     (): DropdownMenuItem[] => [
+      ...(hasOpenWork ? [{
+        id: 'open-work', title: t('sessionWork.folder.open'),
+        icon: <Icon name="arrow-square-out" size={16} color={iconColor} />,
+        disabled: actionsDisabled, category: 'open',
+      }] : []),
       ...(hasNewSession ? [{
         id: 'new-session', title: t('sessionsList.sectionNewSessionHere'),
         icon: <Icon name="plus" size={16} color={iconColor} />,
@@ -138,6 +145,7 @@ export function useSessionSectionMenu(
       folder,
       hasArchiveAll,
       hasNewSession,
+      hasOpenWork,
       hasNewFolder,
       props.disabled,
       hasMoveUp,
@@ -165,7 +173,9 @@ export function useSessionSectionMenu(
         return;
       }
       if (actionsDisabled) return;
-      if (itemId === 'new-session') {
+      if (itemId === 'open-work') {
+        current.onOpenWork?.();
+      } else if (itemId === 'new-session') {
         current.onNewSession?.();
       } else if (itemId === 'move-to' && canChooseDestination) {
         current.onMove?.();

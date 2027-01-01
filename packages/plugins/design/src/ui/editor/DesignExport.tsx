@@ -44,6 +44,8 @@ export type DesignRenderExports = Readonly<{
   prepare(): Promise<DesignPreparedExports>;
   canSaveImage?: boolean;
   canSendToSocial?: boolean;
+  /** False where the Machine can't draw these pages: a design filled but not created yet. */
+  canExportPdf?: boolean;
 }>;
 
 const DESIGN_CHECKS = {
@@ -198,7 +200,7 @@ function DownloadMenu({ files, download, tone = 'primary' }: {
  * size and revision it was read at. A failed read leaves the Work as it is and offers Try again in place.
  */
 export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewportId, viewportSize, nodeId, scopeName, revision,
-  readCode, presentFailure, download, implement, scope, layout }: {
+  readCode, presentFailure, download, implement, scope, sourceNote, layout }: {
   frameId: string;
   frameTitle?: string;
   modeId?: string;
@@ -214,6 +216,8 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
   /** The button that hands this frame to a Session. */
   implement?: ReactNode;
   scope?: ReactNode;
+  /** What the files are read from, when that is no saved version. */
+  sourceNote?: string;
   /** Places the code and its actions; Export puts the actions in its shared footer. */
   layout?(body: ReactNode, actions: ReactNode): ReactNode;
 }) {
@@ -296,7 +300,7 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
   );
   const actions = (
     <>
-      <span className="dim">{say('plugins.design.ui.eachFileIsReadAt', 'Each file comes from this version')}</span>
+      <span className="dim">{sourceNote ?? say('plugins.design.ui.eachFileIsReadAt', 'Each file comes from this version')}</span>
       <span className="sp" />
       <button type="button" className="dce-btn secondary sm" disabled={code === null} onClick={copy}>{say('plugins.design.ui.copy', 'Copy')}</button>
       {download ? <DownloadMenu files={CODE_DOWNLOADS} download={download} tone={implement ? 'secondary' : 'primary'} /> : null}
@@ -369,8 +373,19 @@ function ChecksStrip({ checks, run, busy }: { checks?: DesignLintChecksV1; run?:
   );
 }
 
+/** The Studio header's Export / Code button and the panel it opens. */
+export function DesignExportMenu({ disabled, children }: Pick<ComponentProps<typeof DesignMenu>, 'disabled' | 'children'>) {
+  return (
+    <DesignMenu label={say('plugins.design.ui.export', 'Export')} triggerLabel={say('plugins.design.ui.exportCode', 'Export / Code')} role="dialog" align="end"
+      triggerClassName="dce-btn primary" menuClassName="dce-exportmenu" disabled={disabled} canStayOpen={!disabled}
+      trigger={<><DesignIcon name="code" />{say('plugins.design.ui.exportCode', 'Export / Code')}</>}>
+      {children}
+    </DesignMenu>
+  );
+}
+
 export function DesignExport({ work, placement, modeForFrame, revision, readCode, presentFailure, rasterMedia, repoTokenModes, resolveAsset, fonts,
-  renderExports, nodeId, implement, onIssue, canFixAlt, onFixAlt, onUndo }: {
+  renderExports, nodeId, implement, olderVersion, filledPreview, sourceNote, onIssue, canFixAlt, onFixAlt, onUndo }: {
   work: DesignWorkV1;
   placement: DesignFramePlacement;
   modeForFrame(savedModeId?: string): string | undefined;
@@ -384,7 +399,12 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
   fonts?: DesignCanvasEditorProps['fonts'];
   renderExports?: DesignRenderExports;
   implement?: ReactNode;
-  onIssue(item: DesignExportIssue): void;
+  /** Set while an older version is shown in History. */
+  olderVersion?: number;
+  filledPreview?: true;
+  /** What the export is made from, when that is no saved version. */
+  sourceNote?: string;
+  onIssue?(item: DesignExportIssue): void;
   canFixAlt?(frameId: string): boolean;
   onFixAlt?(item: DesignExportIssue, alt: string): void;
   onUndo?: DesignCanvasEditorProps['onUndo'];
@@ -407,7 +427,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
   const { frameId, viewport } = placement;
   const modeOf = (id: string) => modeForFrame(work.frames[id]?.modeId);
   const modeId = modeOf(frameId);
-  const pdfAvailable = Boolean(renderExports);
+  const pdfAvailable = Boolean(renderExports) && renderExports?.canExportPdf !== false;
   const imageFormat: ImageFormat = format === 'pdf' && !pdfAvailable ? 'png' : format;
   const transparent = imageFormat === 'png' && transparentChoice;
   const type: RasterType = imageFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
@@ -429,6 +449,8 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
     : JSON.stringify([pane, placement.key, modeId, imageFormat, scale, quality, transparent, imageScope, allPlacements.map(frame => modeOf(frame.frameId))]);
   const current = status?.work === work && status.key === key ? status : undefined;
   const displayedScene = { work, rasterMedia, repoTokenModes };
+  // Fill prepares a separate scene for the same preview. A saved export can adopt a new Work while it waits.
+  const feedbackWork = (scene: ExportScene) => filledPreview ? work : scene.work;
   async function run(label: string, operation: (scene: ExportScene, prepared?: DesignPreparedExports) =>
     Promise<readonly DesignExportIssue[] | void>, success: string, drawnHere = false) {
     let scene: ExportScene = displayedScene;
@@ -443,13 +465,13 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
       });
       scene = prepared ?? displayedScene;
       const result = await operation(scene, prepared);
-      setStatus({ work: scene.work, key, message: success, issues: result || undefined });
+      setStatus({ work: feedbackWork(scene), key, message: success, issues: result || undefined });
     } catch (error) {
       if (isPluginError(error) && error.code === PDF_NEEDS_MACHINE) {
-        setStatus({ work: scene.work, key, failed: true, needsMachine: true, message: '' });
+        setStatus({ work: feedbackWork(scene), key, failed: true, needsMachine: true, message: '' });
         return;
       }
-      setStatus({ work: scene.work, key, failed: true, message: await presentFailure?.(error)
+      setStatus({ work: feedbackWork(scene), key, failed: true, message: await presentFailure?.(error)
         ?? (error instanceof Error ? error.message : say('plugins.design.ui.theDesignActionCouldNot', 'The Design action could not be completed.')) });
     } finally {
       setChecking(false);
@@ -550,7 +572,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
     const results: Awaited<ReturnType<DesignPreparedExports['preflight']>>[] = [];
     for (const target of checkTargets) results.push(await prepared!.preflight(target, checkScale));
     const summary = summarizeChecks(results.map(result => result.checks));
-    if (summary) setPreflight({ work: scene.work, key: checkKey, checks: summary });
+    if (summary) setPreflight({ work: feedbackWork(scene), key: checkKey, checks: summary });
     return results.flatMap(result => result.issues);
   }, say('plugins.design.ui.checksComplete', 'Checks complete.')) : undefined;
 
@@ -577,10 +599,10 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
         const canFix = onFixAlt && canFixAlt?.(issue.frameId) && issue.code === 'missing_alt' && node?.kind === 'element';
         return (
           <li key={JSON.stringify([issue.frameId, viewportId, issue.nodeId, issue.code])}>
-            <button type="button" className="dce-btn ghost sm" onClick={() => onIssue(item)}>{issue.message}</button>
+            <button type="button" className="dce-btn ghost sm" disabled={!onIssue} onClick={() => onIssue?.(item)}>{issue.message}</button>
             {canFix && fix?.item !== item ? (
               <button type="button" className="dce-btn secondary sm" onClick={() => {
-                onIssue(item);
+                onIssue?.(item);
                 setFix({ item, alt: node.attributes.alt ?? '' });
               }}>{say('plugins.design.ui.editAltText', 'Edit alt text')}</button>
             ) : null}
@@ -621,7 +643,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
           <button key={name} type="button" role="radio" aria-checked={pane === name} aria-label={title} className="dce-xfmt"
             onClick={() => setPane(name)}>
             <span className="g"><DesignIcon name={icon} size={16} /></span>
-            <span className="x"><b>{title}</b><span>{detail}</span></span>
+            <span className="x"><b>{title}</b><span>{name === 'Image' && !pdfAvailable ? 'PNG, JPEG' : detail}</span></span>
             {pane === name ? <span className="ck"><DesignIcon name="check" size={14} /></span> : null}
           </button>
         ))}
@@ -634,7 +656,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
     return shell(
       <DesignCodeSection frameId={frameId} frameTitle={placement.title} revision={revision} viewportId={viewport.id}
         viewportSize={`${viewport.width} × ${viewport.height}`} modeId={modeId} modeName={modeName}
-        nodeId={exportNodeId} scopeName={nodeName} readCode={readCode} presentFailure={presentFailure} download={downloadCode} implement={implement}
+        nodeId={exportNodeId} scopeName={nodeName} readCode={readCode} presentFailure={presentFailure} download={downloadCode} implement={implement} sourceNote={sourceNote}
         scope={<Segmented name={say('plugins.design.ui.codeScope', 'Code scope')} value={nodeId ? codeScope : 'frame'} disabled={!nodeId}
           options={[['selection', say('plugins.design.ui.selection', 'Selection')], ['frame', say('plugins.design.ui.frame', 'Frame')]]} onPick={setCodeScope} />}
         layout={(body, actions) => paneBody(<div className="dce-xcode">{body}</div>, actions)} />,
@@ -713,7 +735,8 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
         <ChecksStrip checks={checks} run={runChecks} busy={checking} />
       </>,
       <>
-        <span className="dim">{say('plugins.design.ui.currentRevision', 'Current version')}</span>
+        <span className="dim">{sourceNote ?? (olderVersion === undefined ? say('plugins.design.ui.currentRevision', 'Current version')
+          : say('plugins.design.ui.version', 'Version {version}', { version: olderVersion }))}</span>
         <span className="sp" />
         {renderExports?.canSaveImage ? <button type="button" className="dce-btn secondary sm" disabled={checking}
           onClick={() => void run(say('plugins.design.ui.savingImage', 'Saving image…'), (_scene, prepared) => prepared!.saveImage!(targetOf(frameId, viewport.id)), say('plugins.design.ui.imageSavedToArtifacts', 'Image saved to Artifacts.'))}>{say('plugins.design.ui.saveAsImage', 'Save as image')}</button> : null}

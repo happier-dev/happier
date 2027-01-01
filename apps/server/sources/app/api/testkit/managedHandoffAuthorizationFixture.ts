@@ -37,10 +37,10 @@ vi.mock('../../../storage/db', async importOriginal => {
 /** Run a composed handoff against the real Home issuer and HTTP authentication. */
 export const withManagedHandoffAuthorizationServerFixture:
     typeof import('./managedHandoffAuthorizationFixture.d.mts').withManagedHandoffAuthorizationServerFixture = async (
-        { actionId, requestId, installationPublicKey, createSessionRecord },
+        { actionId, requestId, installationMlDsa65PublicKey, createSessionRecord },
         run,
     ) => {
-    storage.state.publicKey = installationPublicKey;
+    storage.state.publicKey = installationMlDsa65PublicKey;
     await auth.init();
     const { accountId, homeId, machineId, installationId, sessionId } = storage.state;
     const target = { kind: 'machine' as const, machineId };

@@ -3,9 +3,11 @@ import {
   readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { homeAccountCredentialScope, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { invalidateAccountSecurityProjectionAfterEncryptionMigration } from '@/components/settings/account/accountSecurityProjectionStore';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { backoff } from '@/utils/timing/time';
 import { createServerFetchAtEndpoint, createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
 import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
@@ -114,6 +116,14 @@ export function accountEncryptionMigrationResponseError(
     if (err.error === 'migration_too_large') {
       return accountEncryptionMigrationTooLargeError(status, err.reason, requestId);
     }
+    if (err.error === 'quota_exceeded' && err.budget === 'account') {
+      return new HappyError(t('artifacts.browser.quota.accountRefusedBody', {
+        needed: formatAppDataBytes(err.usedBytes, { kind: 'storage' }),
+        limit: formatAppDataBytes(err.limitBytes, { kind: 'storage' }),
+      }), false, {
+        status, requestId, kind: 'server', code: err.error, details: err,
+      });
+    }
     const message = err.error === 'invalid-params' && err.presetWithComputerToDelete !== undefined
       ? t('settingsAccount.encryptionPresetComputerBlocks', { name: err.presetWithComputerToDelete })
       : err.error === 'version-mismatch' ? t('settings.writeContextChanged')
@@ -131,7 +141,9 @@ export function accountEncryptionMigrationResponseError(
     });
   }
 
-  return new HappyError('Failed to update encryption setting', false, { status, kind: 'server', requestId });
+  const responseError = data !== null && typeof data === 'object' && 'error' in data ? data.error : undefined;
+  const code = typeof responseError === 'string' ? responseError : undefined;
+  return new HappyError('Failed to update encryption setting', false, { status, kind: 'server', requestId, code });
 }
 
 export async function migrateAccountEncryptionMode(
@@ -182,6 +194,8 @@ export async function migrateAccountEncryptionMode(
     const success = AccountEncryptionMigrateSuccessResponseSchema.safeParse(data);
     if (response.ok && success.success) {
       invalidateAccountEncryptionModeCache({ serverId: targetServerId });
+      const accountScope = homeAccountCredentialScope(targetServerId ?? null, credentials.token);
+      if (accountScope) invalidateAccountSecurityProjectionAfterEncryptionMigration(accountScope, success.data.mode);
       return success.data;
     }
     if (response.ok) {

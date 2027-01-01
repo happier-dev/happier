@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { omitLaunchScopedSpawnOptions } from '@/daemon/spawn/omitLaunchScopedSpawnOptions';
+
 const { readAgentCatalogSnapshot } = vi.hoisted(() => ({
   readAgentCatalogSnapshot: vi.fn(),
 }));
@@ -15,6 +17,18 @@ import {
 } from './spawnSessionOptionsContract';
 
 describe('SpawnDaemonSessionRequestSchema', () => {
+  it.each([5, null])('carries the receiving Session collection setting %j only at birth', (afterMinutes) => {
+    const request = { directory: '/workspace', sessionMessageCollect: { afterMinutes } };
+    const parsed = SpawnDaemonSessionRequestSchema.parse(request);
+    const admitted = pickDefinedSpawnSessionOptions(parsed);
+    expect(admitted.sessionMessageCollect).toEqual({ afterMinutes });
+    expect(omitLaunchScopedSpawnOptions({ ...admitted, directory: parsed.directory })).not.toHaveProperty('sessionMessageCollect');
+    expect(SpawnDaemonSessionRequestSchema.safeParse({
+      ...request,
+      existingSessionId: 'earlier-session',
+    }).success).toBe(false);
+  });
+
   it('keeps the approved Profile version for the Machine that launches it', () => {
     const request = { directory: '/workspace', profileId: 'work', profileRevision: { record: 4, artifact: { headerVersion: 2, bodyVersion: 5 } } };
     expect(pickDefinedSpawnSessionOptions(SpawnDaemonSessionRequestSchema.parse(request))).toMatchObject(request);

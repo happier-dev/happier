@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { randomBytes } from 'node:crypto';
@@ -21,9 +22,13 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
 import { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { readHomeGatewayPageError } from '@/api/client/httpStatusError';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readWithCommandHomeWait } from '@/api/client/silentHomeWait';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
+
+const connectedAccountCatalogRowReadResponseV1Answer = answerReader(ConnectedAccountCatalogRowReadResponseV1Schema);
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 type CatalogWrite = Readonly<{ record: ConnectedAccountCatalogRecordV1; expectedRevision: number | 'absent';
   selectedSecrets?: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>;
@@ -75,6 +80,10 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     if (body === undefined) { await verifyCurrent(); assertCurrent(); }
     if (response.status < 200 || response.status >= 300 && response.status !== 409) {
       const rollback = readHomeDomainConfirmedRollbackV1(response.status, response.data);
+      if (body === undefined && !rollback) {
+        const gatewayError = readHomeGatewayPageError(response.status, response.data);
+        if (gatewayError) throw gatewayError;
+      }
       throw Object.assign(new Error('Connected Account transport unavailable'), { code:
         rollback?.code ?? (body !== undefined && response.status >= 500 ? 'outcome_unknown'
           : response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
@@ -95,7 +104,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
   const readRow = async (key: ConnectedAccountCatalogKeyV1) => {
     const response = await request(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`);
     assertCurrent();
-    return ConnectedAccountCatalogRowReadResponseV1Schema.parse(response);
+    return connectedAccountCatalogRowReadResponseV1Answer.parse(response);
   };
   const publishSource = async (raw: Readonly<Record<string, unknown>>, version: number,
     catalog?: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>) => {
@@ -113,7 +122,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     const storage = await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(storage),
-      fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+      fetchSettings: async () => accountSettingsV2Answer.parse(await request('/v2/account/settings')),
     } });
     await publishSource(source.raw, source.version);
     assertCurrent();

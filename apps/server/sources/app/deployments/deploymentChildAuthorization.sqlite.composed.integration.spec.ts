@@ -1,4 +1,8 @@
-import { installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionApprovalInputV1, signExternalActionMachineRpcRequestV1, signExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { acquireWorkflowRequesterCredentials, createWorkflowRequesterCustody } from '../../../../cli/src/daemon/workflows/requesterCustody';
 import { createRequesterBoundDeploymentActionDeps } from '../../../../cli/src/daemon/externalActions/deploymentActionDeps';
 import { startAutomationWorker } from '../../../../cli/src/daemon/automation/automationWorker';
@@ -126,6 +130,7 @@ import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverH
 import { symbols, type DestinationStream } from 'pino';
 import { logger } from '@/utils/logging/log';
 import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
 import * as privacyKit from 'privacy-kit';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowMutationResponseV1Schema,
@@ -152,6 +157,7 @@ import { deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/
 import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0,
     openSessionDataKeyBundleV0, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ArtifactBodyEnvelopeV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
@@ -160,16 +166,24 @@ import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accou
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, signExternalActionMachineRpcRequestV1,
-    signExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1, encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1, DEPLOYMENT_TEARDOWN_PREVIEW_CHILD_ROLE_V1,
     selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { PLATFORM_FAILURE_SETUP_ROLE } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { encodeDeploymentChildExecutionV1, decodeDeploymentChildExecutionV1, verifyExternalActionMachineRequestV1, createDeploymentChildExecutionProofV1, projectDeploymentChildExecutionProofV1,
-    encodeReviewedActionChildHttpProofV1, type DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  encodeDeploymentChildExecutionV1,
+  decodeDeploymentChildExecutionV1,
+  createDeploymentChildExecutionProofV1,
+  projectDeploymentChildExecutionProofV1,
+  encodeReviewedActionChildHttpProofV1,
+  type DeploymentChildExecutionProofV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
@@ -179,11 +193,10 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
     createDeploymentEnvironmentContentArtifactIdV1, createDeploymentLinkContentArtifactIdV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1,
     type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareRecipientSealedExternalActionTransportV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import * as machineHttpProof from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import * as machineHttpProof from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createExternalActionDaemonDispatchResponse, prepareExternalActionResponseEnvelopeV1,
     prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
 import type { ExternalActionDaemonDispatchRequest, ExternalActionRequestEnvelope, ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { DeploymentBackupRestoreInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import type { DeploymentBackupConfigureInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import type { DeploymentEnvironmentTelemetrySetInputV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
@@ -393,7 +406,15 @@ describe('deployment children retain their controller Action authority', () => {
             currentArtifactAccount?: Awaited<ReturnType<typeof createRotatedE2eeAccount>>;
             workflowOrigin?: boolean; templateRoot?: boolean; contentMode?: 'plain' | 'e2ee'; platformTarget?: 'vercel' | 'workers';
             persistedR76Placement?: boolean; sourceWithoutRepository?: boolean; confirmedCompactDeploy?: boolean;
-            checkFreshDeployCandidate?: boolean }> = {}) {
+            checkFreshDeployCandidate?: boolean;
+            beforeHolderReceipt?: (fixture: Readonly<{
+                account: Readonly<{ id: string; tokenEpoch: number }>;
+                controller: Readonly<{ id: string; installationId: string; keys: ReturnType<typeof installationKeyPairFixture> }>;
+                builder: Readonly<{ id: string }>;
+                environment: Readonly<{ id: string; revision: number }>;
+                link: Readonly<{ id: string }>;
+                admit: () => Promise<string>;
+            }>) => Promise<void> }> = {}) {
         const contentMode = options.contentMode ?? 'plain';
         const currentArtifactAccount = options.currentArtifactAccount
             ?? (contentMode === 'e2ee' ? await createRotatedE2eeAccount() : undefined);
@@ -422,7 +443,7 @@ describe('deployment children retain their controller Action authority', () => {
             teamId: team.id, accountId: controllerCustodian.id, role: 'member',
         } });
         async function installed(accountId = account.id, id = crypto.randomUUID()) {
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const contentKey = nacl.randomBytes(32);
             const metadata = MachinePublishedMetadataV1Schema.parse({ host: 'Child', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/child', happyHomeDir: '/home/child/.happier' });
@@ -432,7 +453,8 @@ describe('deployment children retain their controller Action authority', () => {
                 dataEncryptionKey: contentMode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
                     : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: contentKey, recipientPublicKey: accountId === account.id
                         ? accountKeys.publicKey : memberContentKeys.publicKey, randomBytes: nacl.randomBytes }),
-                active: true, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+                active: true, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.ed25519PublicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 installationXWingPublicKey: new Uint8Array((await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey) } });
             if (contentMode === 'e2ee' && accountId !== account.id && row.dataEncryptionKey) await db.machineKeyEnvelope.create({ data: {
                 machineId: row.id, recipientAccountId: account.id,
@@ -490,7 +512,9 @@ describe('deployment children retain their controller Action authority', () => {
         const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
             ...(options.persistedR76Placement ? { id: 'cmw424voq00cbmcskx8q38dvv' } : {}),
             createdByAccountId: account.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-            controllerMachineId: controller.id, buildMachineId: builder.id, ...await content('deployment-environment.v1') } });
+            controllerMachineId: controller.id, buildMachineId: builder.id,
+            ...(options.beforeHolderReceipt ? { referencedSavedSecretRevisions: [] } : {}),
+            ...await content('deployment-environment.v1') } });
         const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: account.id,
             ...(options.persistedR76Placement ? { id: 'cmw424vpr00cdmcsk85jcci67' } : {}),
             role: 'runtime', state: 'deployed', ...(options.platformTarget
@@ -498,7 +522,7 @@ describe('deployment children retain their controller Action authority', () => {
                     contributionLocalId: options.platformTarget === 'vercel' ? 'vercel' : 'workers', targetKind: 'platform' }
                 : { sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', machines: { create: [
                     { machineId: member.id, installationId: member.installationId, position: 0, state: 'active' } ] } }),
-            ...await content('deployment-target-link.v1') } });
+            ...await content('deployment-target-link.v1', options.beforeHolderReceipt ? {} : undefined) } });
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
         const requestKey = crypto.randomUUID(), actionOperationId = crypto.randomUUID();
         const compactInput = { serverId, environmentId: environment.id, targetLinkId: link.id };
@@ -619,11 +643,18 @@ describe('deployment children retain their controller Action authority', () => {
             }
             expect(await db.deployment.count({ where: { environmentId: environment.id } })).toBe(0);
         }
-        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
-            const response = await app.inject({ method: 'POST', url: admissionPath, headers: admissionHeaders, payload: admissionInput });
-            expect(response.statusCode, response.body).toBe(200);
-            admissions.push(DeploymentReceiptResultV1Schema.parse(response.json()));
-        }, { authentication: 'real' });
+        const writeHolderReceipt = async () => {
+            await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+                const response = await app.inject({ method: 'POST', url: admissionPath, headers: admissionHeaders, payload: admissionInput });
+                expect(response.statusCode, response.body).toBe(200);
+                admissions.push(DeploymentReceiptResultV1Schema.parse(response.json()));
+            }, { authentication: 'real' });
+            const written = admissions[0];
+            if (!written?.ok || !('deploymentId' in written)) throw new Error('Expected admitted receipt');
+            return written.deploymentId;
+        };
+        await options.beforeHolderReceipt?.({ account, controller, builder, environment, link, admit: writeHolderReceipt });
+        if (admissions.length === 0) await writeHolderReceipt();
         const admittedReceipt = admissions[0];
         if (!admittedReceipt?.ok || !('deploymentId' in admittedReceipt)) throw new Error('Expected admitted receipt');
         const receipt = await db.deployment.findUniqueOrThrow({ where: { id: admittedReceipt.deploymentId } });
@@ -2051,9 +2082,9 @@ describe('deployment children retain their controller Action authority', () => {
         // Test-only: Home's own signer issues the same root with another plan, as a root admitted with
         // different children would carry. Child admission must read the signed plan, not re-derive it.
         const signer = (auth as unknown as { externalActionExecutionAuthorizationTokens: {
-            generator: { new(input: Readonly<{ user: string; extras: unknown }>): Promise<string> } } }).externalActionExecutionAuthorizationTokens;
+            new(input: Readonly<{ user: string; extras: unknown }>): Promise<string> } }).externalActionExecutionAuthorizationTokens;
         const resign = async (binding: ExternalActionExecutionAuthorizationV1['binding']) => ({ v: 1 as const, binding,
-            token: await signer.generator.new({ user: binding.accountId, extras: { externalActionExecutionAuthorizationV1: binding } }) });
+            token: await signer.new({ user: binding.accountId, extras: { externalActionExecutionAuthorizationV1: binding } }) });
         const { deploymentReviewedChildPlan: _plan, ...planless } = f.authorization.binding;
         const servicesOnly = { ...f.authorization.binding, deploymentReviewedChildPlan: [servicesRead] };
         const action = 'deployments.environments.get';
@@ -2297,6 +2328,151 @@ describe('deployment children retain their controller Action authority', () => {
             expect(admitted.statusCode, admitted.body).toBe(200);
         }, { authentication: 'real' });
     });
+
+    it.each(['holder', 'revision', 'read_refused'] as const)(
+        'recovers a remote Deploy preparation refusal after %s using the requester read', async scenario => {
+            await fixture('account', 'account', { readableEnvironment: true, beforeHolderReceipt: async f => {
+                const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+                const target = { kind: 'machine' as const, machineId: f.controller.id };
+                const input = { serverId, environmentId: f.environment.id, targetLinkId: f.link.id, requestKey: crypto.randomUUID() };
+                const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+                const root = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+                    accountId: f.account.id, authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch },
+                    actionId, machineId: f.controller.id, installationId: f.controller.installationId,
+                    custodianAccountId: f.account.id, admittedMachineRole: 'manage', target, requestId: envelope.requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
+                const credentials = { token: await auth.createToken(f.account.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' }), encryption: null };
+                const environmentPath = `/v1/deployments/environments/${f.environment.id}`;
+                const machinePath = `/v1/machines/${f.builder.id}`;
+                const admissionStatuses: number[] = [];
+                const exchanges: Array<{ route: string; status: number }> = [];
+                let holderId: string | undefined;
+                let drifted = false;
+                let rereads = 0;
+                await withAuthenticatedTestApp(app => {
+                    app.addHook('preValidation', async (request, reply) => {
+                        if (request.method !== 'GET') return;
+                        const path = request.url.split('?')[0];
+                        if (scenario !== 'holder' && path === machinePath
+                            && request.headers[EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER] && !drifted) {
+                            drifted = true;
+                            if (scenario === 'revision') {
+                                await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { revision: { increment: 1 } } });
+                            } else {
+                                holderId = await f.admit();
+                            }
+                        } else if (drifted && path === environmentPath) {
+                            rereads += 1;
+                            if (scenario === 'read_refused') await reply.code(403).send({ error: 'credential_scope_denied' });
+                        }
+                    });
+                    app.addHook('onResponse', async (request, reply) => {
+                        exchanges.push({ route: `${request.method} ${request.routeOptions.url}`, status: reply.statusCode });
+                        if (request.headers[EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER]) admissionStatuses.push(reply.statusCode);
+                    });
+                    registerDeploymentRoutes(app); artifactsRoutes(app); machinesRoutes(app); projectSourceRoutes(app);
+                    registerAccountEncryptionRoutes(app); registerAccountProfileRoute(app); registerAccountSettingsRoutes(app);
+                    featuresRoutes(app); changesRoutes(app);
+                }, async app => {
+                    const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+                    await withConfiguredDaemonTestHome({ prefix: 'deploy-admission-race-',
+                        env: { HAPPIER_SERVER_URL: baseUrl, HAPPIER_ACTIVE_SERVER_ID: serverId } }, async () => {
+                        const profile = await addServerProfile({ name: 'deploy-home', serverUrl: baseUrl, webappUrl: baseUrl });
+                        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact',
+                            descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: baseUrl, revision: 1,
+                                endpoints: [{ kind: 'https', url: baseUrl }] } });
+                        const channel = await createRequesterCurrentnessSocketHarness();
+                        const sender = Object.assign(createAuthenticatedFakeSocket({ id: 'deploy-contender', data: {
+                            userId: f.account.id, clientType: 'user-scoped', clientPurpose: 'scoped-rpc', authTokenKind: 'account' } }),
+                            { handshake: { auth: { token: credentials.token } } });
+                        qualifyCurrentAccountStoredContentSocket(sender);
+                        registerSocketRpcHandlers({ userId: f.account.id, socket: sender as unknown as Socket,
+                            io: createSocketRoomDiscoveryHarness(async () => []) });
+                        const rpcRefusals: unknown[] = [];
+                        let rpcFixtureFailure: unknown;
+                        channel.server.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL,
+                            async (packet: unknown, acknowledge: (result: unknown) => void) => {
+                                try {
+                                    if (scenario !== 'holder') throw new Error('Expected the signed Machine read to refuse the child first');
+                                    drifted = true;
+                                    holderId = await f.admit();
+                                    await triggerSocketHandler(sender, SOCKET_RPC_EVENTS.CALL, packet, (result: unknown) => {
+                                        rpcRefusals.push(result);
+                                        acknowledge(result);
+                                    });
+                                } catch (error) {
+                                    rpcFixtureFailure = error;
+                                    acknowledge({ ok: false, errorCode: 'test_fixture_failed', error: 'test_fixture_failed' });
+                                }
+                            }));
+                        const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => ({
+                            version: 1, createdAt: 1, installationId: f.controller.installationId,
+                            publicKey: Buffer.from(f.controller.keys.secretKey.slice(32)).toString('base64url'),
+                            privateKey: Buffer.from(f.controller.keys.secretKey).toString('base64url'),
+                        }));
+                        let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
+                        try {
+                            requester = await admitRequesterAccountActionContext({ authorization: root, credentials,
+                                serverId, serverIdentityId: serverId, serverHttpBaseUrl: baseUrl, isCurrent: async () => true });
+                            if (!requester) throw new Error('Expected the original requester');
+                            const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: requester.authorization,
+                                serverId, serverIdentityId: serverId, serverHttpBaseUrl: baseUrl, target, installationId: f.controller.installationId,
+                                privateKey: f.controller.keys.secretKey, rootAdmitted: true });
+                            if (!authorization) throw new Error('Expected the controller authorization');
+                            const admission = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => serverId,
+                                resolveHostIdentity: async () => ({ machineId: f.controller.id, installationId: f.controller.installationId,
+                                    custodianAccountId: f.account.id }) });
+                            const deps = createDaemonDeploymentActionDeps({ credentials, serverId, serverHttpBaseUrl: baseUrl,
+                                machineId: f.controller.id, runtime: { async acquire() { throw new Error('The contender applies nothing'); } },
+                                async resolveRequesterIdentity(context) {
+                                    const requester = await admission.resolveActionRequester!(context);
+                                    try { return requester.identity; } finally { await requester.dispose(); }
+                                },
+                            });
+                            const result = await runWithServerHttpBaseUrl(baseUrl, () => deps.prepareDeployCandidate({ ...input,
+                                context: { surface: 'cli', authority: 'present_user', runtimeAccountId: f.account.id,
+                                    actionCaller: { kind: 'host' }, actionRequestId: envelope.requestId, originalActionEnvelope: envelope,
+                                    serverId, serverIdentityId: serverId, externalActionExecutionAuthorization: authorization,
+                                    externalActionTarget: target },
+                            }));
+                            const evidence = JSON.stringify({ result, drifted, admissionStatuses, rpcRefusals, holderId, rereads, exchanges });
+                            if (rpcFixtureFailure) throw rpcFixtureFailure;
+                            if (scenario === 'holder') {
+                                expect(admissionStatuses, evidence).toEqual([200]);
+                                expect(rpcRefusals, evidence).toMatchObject([{ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                                    effectAttempted: false, failureCause: { phase: 'rpc.admission.execution',
+                                        nativeErrorReason: 'deployment_child_admission' } }]);
+                            } else {
+                                expect(admissionStatuses, evidence).toEqual([401]);
+                                expect(rpcRefusals, evidence).toEqual([]);
+                            }
+                            if (scenario === 'holder') {
+                                expect(holderId).toBeDefined();
+                                expect(result, evidence).toMatchObject({ ok: false, errorCode: 'deployment_in_progress',
+                                    effectAttempted: false, details: { deploymentId: holderId } });
+                            } else if (scenario === 'revision') {
+                                expect(result, evidence).toMatchObject({ ok: false, errorCode: 'deployment_conflict', effectAttempted: false });
+                            } else {
+                                expect(result, evidence).toMatchObject({ ok: false, errorCode: 'action_forbidden',
+                                    failureCause: { phase: 'home.authorization.deployment_child_admission', httpStatus: 401 } });
+                                expect(holderId).toBeDefined();
+                                expect(JSON.stringify(result)).not.toContain(holderId);
+                            }
+                            expect(rereads, evidence).toBe(1);
+                            expect(await db.deployment.count({ where: { environmentId: f.environment.id } })).toBe(scenario === 'revision' ? 0 : 1);
+                        } finally {
+                            if (scenario === 'revision' && drifted) {
+                                await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { revision: f.environment.revision } });
+                            }
+                            installation.mockRestore();
+                            await requester?.dispose();
+                            await channel.close();
+                        }
+                    });
+                }, { authentication: 'real' });
+            } });
+        });
 
     it('admits the remote edge member saved-reference read before deploy approval', async () => {
         const f = await fixture('account', 'account', { readableEnvironment: true });
@@ -2899,7 +3075,7 @@ describe('deployment children retain their controller Action authority', () => {
                 const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => {
                     const machine = machineScope.getStore() ?? f.controller;
                     return { version: 1, createdAt: 1, installationId: machine.installationId,
-                        publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'), privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
+                        publicKey: Buffer.from(machine.keys.secretKey.slice(32)).toString('base64url'), privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
                 });
                 try {
                     if (!requester) throw new Error('Expected original CLI requester custody');
@@ -4760,7 +4936,7 @@ describe('deployment children retain their controller Action authority', () => {
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(reasonBody,
                 f.artifactKeys.get(f.receipt.contentArtifactId)!)));
         const wire = signTransition({ ...body, contentUpdate: ArtifactJsonUpdateHttpInputV1Schema.parse({
-            expectedBodyVersion: f.receipt.contentBodyVersion, body: storedReason }) });
+            expectedHeaderVersion: f.receipt.contentHeaderVersion, expectedBodyVersion: f.receipt.contentBodyVersion, body: storedReason }) });
         const path = `/v1/deployments/environments/${f.environment.id}/deployments/${f.receipt.id}/transitions`;
         const headers = (path: string, body: unknown, method: 'GET' | 'POST' = 'POST') => ({
             ...currentAccountStoredContentCompatibilityHeaders,
@@ -4828,10 +5004,13 @@ describe('deployment children retain their controller Action authority', () => {
         }, { authentication: 'real' });
     }
 
-    it('admits the compact UI Account rollback through the accepted child read owner', async () => {
+    it.each(['activate', 'restore'] as const)('admits the compact UI Account rollback %s through the accepted child read owner', async phase => {
         const f = await fixture();
         const retained = await db.deployment.create({ data: { ...f.receipt, id: crypto.randomUUID(),
             requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), state: 'succeeded' } });
+        if (phase === 'restore') {
+            await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: retained.id } });
+        }
         const actionId = 'deployments.rollback' as const;
         const target = f.authorization.binding.target;
         const input = { serverId, environmentId: f.environment.id, deploymentId: retained.id, requestKey: crypto.randomUUID() };
@@ -4846,7 +5025,7 @@ describe('deployment children retain their controller Action authority', () => {
         await db.deployment.update({ where: { id: f.receipt.id }, data: { operation: 'rollback',
             rollbackOfDeploymentId: retained.id, requestKey: input.requestKey,
             acceptedRequestEnvelopeDigest: authorization.binding.requestEnvelopeDigest } });
-        const job = DeploymentChildRpcV1Schema.parse({ ...f.job, actionId,
+        const job = DeploymentChildRpcV1Schema.parse({ ...f.job, actionId, phase, selectedDeploymentId: phase === 'restore' ? retained.id : f.receipt.id,
             input: { ...f.input, deploymentId: retained.id, requestKey: input.requestKey } });
         const method = `${f.member.id}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, requestId = crypto.randomUUID();
         const deploymentChildRouting = projectDeploymentChildRoutingV1(job);
@@ -4857,7 +5036,14 @@ describe('deployment children retain their controller Action authority', () => {
                     effectActionId: actionId, target, installationId: f.controller.installationId,
                     method, requestId, params: job, deploymentChildRouting, event: SOCKET_RPC_EVENTS.CALL,
                     privateKey: f.controller.keys.secretKey }) } };
-        expect(await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, packet)).not.toBeNull();
+        const admitted = (await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, packet))?.deploymentChildAdmission;
+        if (!admitted) throw new Error('Expected the admitted rollback member');
+        const origin = { environmentId: f.environment.id, deploymentId: f.receipt.contentArtifactId,
+            holderMachineId: f.builder.id, holderInstallationId: f.builder.installationId, candidateFolder: { sha256: 'a'.repeat(64) } };
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.builder.id, {}, origin))
+            .toMatchObject({ machineId: f.builder.id, installationId: f.builder.installationId, archiveOrigin: origin });
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.member.id, {}, origin))
+            .toMatchObject({ machineId: f.member.id, installationId: f.member.installationId, archiveOrigin: origin });
         const reads = [
             { actionId: 'deployments.receipts.get' as const, value: { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id } },
             { actionId: 'deployments.environments.get' as const, value: { serverId, environmentId: f.environment.id } },
@@ -5436,10 +5622,10 @@ describe('deployment children retain their controller Action authority', () => {
         let sourceLink = f.link;
         let sourceMember = f.member;
         if (reinstall) {
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             sourceMember = { ...f.member, installationId: crypto.randomUUID(), keys };
             await db.machine.update({ where: { id: f.member.id }, data: { installationId: sourceMember.installationId,
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 installationXWingPublicKey: new Uint8Array((await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey) } });
             const linkContent = await f.content('deployment-target-link.v1');
             const relinked = await inTx(tx => linkDeploymentTargetInTx(tx, f.account.id, {
@@ -6645,14 +6831,14 @@ describe('deployment children retain their controller Action authority', () => {
                         targetLinkId: f.link.id, machineId, installationId: selectedInstallationId, kind: 'build' } } } });
             const initial = await mint(installationId);
             expect(initial.statusCode, initial.body).toBe(200);
-            expect(ExternalActionExecutionAuthorizationV1Schema.parse(initial.json()).installationRecipient?.installationPublicKey)
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(initial.json()).installationRecipient?.installationMlDsa65PublicKey)
                 .toBe(Buffer.from(f.controller.keys.publicKey).toString('base64url'));
-            const updated = nacl.sign.keyPair();
+            const updated = installationKeyPairFixture();
             await db.machine.update({ where: { accountId_id: { accountId: f.account.id, id: machineId } },
-                data: { installationPublicKey: Buffer.from(updated.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(updated.publicKey) } });
+                data: { installationMlDsa65PublicKey: Buffer.from(updated.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(updated.publicKey) } });
             const rotated = await mint(installationId);
             expect(rotated.statusCode, rotated.body).toBe(200);
-            expect(ExternalActionExecutionAuthorizationV1Schema.parse(rotated.json()).installationRecipient?.installationPublicKey)
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(rotated.json()).installationRecipient?.installationMlDsa65PublicKey)
                 .toBe(Buffer.from(updated.publicKey).toString('base64url'));
             const rejected = await mint(crypto.randomUUID());
             expect(rejected.statusCode).not.toBe(200);
@@ -6791,6 +6977,7 @@ describe('deployment children retain their controller Action authority', () => {
                     header: prior.header, body: prior.body, dataEncryptionKey: privacyKit.decodeBase64(content.encryptedDataKey),
                     expectedOwnerContentPublicKeyFingerprint: content.recipientContentPublicKeyFingerprint,
                     provenanceDataEncryptionKey: privacyKit.decodeBase64(provenance.encryptedDataKey),
+                    provenance: privacyKit.decodeBase64(encodeArtifactRevisionDetailsFrameV1('e2ee', { managers: { t: 'encrypted', c: Buffer.alloc(64).toString('base64') } })),
                     recipientKeyEnvelopes: [await sealFixtureRecipient(member.id, 'artifact', dataKey)] });
                 if (!created.ok) throw new Error(created.error);
                 await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { contentArtifactId: created.artifact.id } });
@@ -7216,7 +7403,7 @@ describe('deployment children retain their controller Action authority', () => {
                     expect(configuration.activeServerId).toBe(profile.id);
                     await writeFile(configuration.installationIdentityFile, JSON.stringify({
                         version: 1, createdAt: Date.now(), installationId: machine.installationId,
-                        publicKey: encodeBase64(machine.keys.publicKey, 'base64url'),
+                        publicKey: encodeBase64(machine.keys.secretKey.slice(32), 'base64url'),
                         privateKey: encodeBase64(machine.keys.secretKey, 'base64url'),
                     }), { mode: 0o600 });
                     await updateMachineRegistration(() => ({
@@ -8026,7 +8213,7 @@ describe('deployment children retain their controller Action authority', () => {
             const identity = await readOrCreateInstallationIdentity(configuration.installationIdentityFile);
             await db.machine.update({ where: { id: f.controller.id }, data: {
                 installationId: identity.installationId,
-                installationPublicKey: privacyKit.decodeBase64(identity.publicKey, 'base64url'),
+                installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(privacyKit.decodeBase64(identity.privateKey, 'base64url')),
                 installationXWingPublicKey: await xWingPublicKeyFromSeed(await installationStore.readOrCreateInstallationXWingSeed(identity)),
             } });
             const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -8126,10 +8313,10 @@ describe('deployment children retain their controller Action authority', () => {
                     // unchanged bindings again. Nothing is edited; every grant is re-sealed to the new installation.
                     await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'succeeded' } });
                     await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: f.receipt.id, state: 'deployed' } });
-                    const reinstalledKeys = nacl.sign.keyPair();
+                    const reinstalledKeys = installationKeyPairFixture();
                     const currentInstallationId = crypto.randomUUID();
                     await db.machine.update({ where: { id: f.member.id }, data: { installationId: currentInstallationId,
-                        installationPublicKey: new Uint8Array(reinstalledKeys.publicKey),
+                        installationMlDsa65PublicKey: new Uint8Array(reinstalledKeys.publicKey),
                         installationXWingPublicKey: new Uint8Array((await machineSecretGrantTestKeys(reinstalledKeys.secretKey)).xWingPublicKey) } });
                     const linkContent = await f.content('deployment-target-link.v1');
                     const relinked = await inTx(tx => linkDeploymentTargetInTx(tx, f.account.id, { serverId,
@@ -9528,7 +9715,7 @@ describe('deployment children retain their controller Action authority', () => {
             const identity = await readOrCreateInstallationIdentity(configuration.installationIdentityFile);
             await db.machine.update({ where: { id: f.controller.id }, data: {
                 installationId: identity.installationId,
-                installationPublicKey: privacyKit.decodeBase64(identity.publicKey, 'base64url'),
+                installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(privacyKit.decodeBase64(identity.privateKey, 'base64url')),
                 installationXWingPublicKey: await xWingPublicKeyFromSeed(await installationStore.readOrCreateInstallationXWingSeed(identity)),
             } });
             const actionId = 'deployments.environments.telemetry.set';
@@ -11586,9 +11773,9 @@ describe('deployment children retain their controller Action authority', () => {
             : new Uint8Array(await sealSessionDataKeyBundleV0(sharedTunnel, f.artifactKeys.get(environment.contentArtifactId)!));
         const payload = { serverId, environmentId: input.environmentId, domainId: input.domainId,
             expectedDomainRevision: created.domain.revision, actionOperationId, capture,
-            contentUpdate: { body: privacyKit.encodeBase64(bytes), expectedBodyVersion: capture.content.contentBodyVersion },
+            contentUpdate: { body: privacyKit.encodeBase64(bytes), expectedHeaderVersion: capture.content.contentHeaderVersion, expectedBodyVersion: capture.content.contentBodyVersion },
             environmentContentUpdate: { body: privacyKit.encodeBase64(environmentBytes),
-                expectedBodyVersion: environment.contentBodyVersion } };
+                expectedHeaderVersion: environment.contentHeaderVersion, expectedBodyVersion: environment.contentBodyVersion } };
         const path = `/v1/deployments/environments/${input.environmentId}/domains/${input.domainId}/prepared-content`;
         const acquire = async (reference: typeof capture.content) => {
             const read = await readArtifactForCallerInTx(db, { actorAccountId: f.account.id, artifactId: reference.contentArtifactId,
@@ -11896,10 +12083,10 @@ describe('deployment children retain their controller Action authority', () => {
             expect(EnvironmentSecretLaunchAdmissionResultV1Schema.parse(response.json())).toEqual({ ok: true, grants: [],
                 domainAdmission: { actionOperationId,
                     controller: { machineId: f.controller.id, installationId: f.controller.installationId,
-                        publicKey: encodeBase64(f.controller.keys.publicKey, 'base64url'),
+                        mlDsa65PublicKey: encodeBase64(f.controller.keys.publicKey, 'base64url'),
                         xWingPublicKey: encodeBase64((await machineSecretGrantTestKeys(f.controller.keys.secretKey)).xWingPublicKey, 'base64url') },
                     target: { machineId: f.member.id, installationId: f.member.installationId,
-                        publicKey: encodeBase64(f.member.keys.publicKey, 'base64url'),
+                        mlDsa65PublicKey: encodeBase64(f.member.keys.publicKey, 'base64url'),
                         xWingPublicKey: encodeBase64((await machineSecretGrantTestKeys(f.member.keys.secretKey)).xWingPublicKey, 'base64url') } } });
             expect(requests.filter(model => model === 'DeploymentDomain')).toHaveLength(1);
             expect(controllerKeyReads).toBe(1);
@@ -12045,10 +12232,10 @@ describe('deployment children retain their controller Action authority', () => {
             expect.soft(facts.statusCode, facts.body).toBe(200);
             expect.soft(facts.json()).toEqual({ ok: true, grants: [], domainAdmission: { actionOperationId: removalOperationId,
                 controller: { machineId: f.controller.id, installationId: f.controller.installationId,
-                    publicKey: encodeBase64(f.controller.keys.publicKey, 'base64url'),
+                    mlDsa65PublicKey: encodeBase64(f.controller.keys.publicKey, 'base64url'),
                         xWingPublicKey: encodeBase64((await machineSecretGrantTestKeys(f.controller.keys.secretKey)).xWingPublicKey, 'base64url') },
                 target: { machineId: f.member.id, installationId: f.member.installationId,
-                    publicKey: encodeBase64(f.member.keys.publicKey, 'base64url'),
+                    mlDsa65PublicKey: encodeBase64(f.member.keys.publicKey, 'base64url'),
                         xWingPublicKey: encodeBase64((await machineSecretGrantTestKeys(f.member.keys.secretKey)).xWingPublicKey, 'base64url') } } });
             expect(factsControllerKeyReads).toBe(1);
             expect(factsDomainReads).toBe(1);
@@ -13265,8 +13452,8 @@ describe('deployment children retain their controller Action authority', () => {
             const packet = f.rpc();
             const archiveOrigin = { environmentId: f.environment.id, deploymentId: f.receipt.id,
                 holderMachineId: f.builder.id, holderInstallationId: f.builder.installationId };
-            const peerBody = DirectRouteGrantRequestV2Schema.parse({ v: 2, kind: 'ephemeral_ed25519', machineId: f.outsider.id,
-                ephemeralPublicKeyBase64Url: encodeBase64(nacl.sign.keyPair().publicKey, 'base64url'),
+            const peerBody = DirectRouteGrantRequestV2Schema.parse({ v: 2, kind: 'ephemeral_ml_dsa_65', machineId: f.outsider.id,
+                ephemeralPublicKeyBase64Url: encodeBase64(deriveMlDsa65PublicKey(new Uint8Array(32).fill(103)), 'base64url'),
                 flowKind: 'bounded_transfer', routeKind: 'iroh_peer', endpointFingerprint: 'a'.repeat(64),
                 ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier, scope: { kind: 'bounded_transfer', mode: 'carrier' },
                 iroh: { initiator: { kind: 'account_client', endpointId: 'b'.repeat(64) },
@@ -13433,7 +13620,8 @@ describe('deployment children retain their controller Action authority', () => {
             machineId: f.member.id, installationId: f.member.installationId, kind: 'settle' as const, state: 'succeeded' as const,
             contentArtifactId: f.receipt.contentArtifactId, contentHeaderVersion: f.receipt.contentHeaderVersion,
             contentBodyVersion: f.receipt.contentBodyVersion,
-            contentUpdate: ArtifactJsonUpdateHttpInputV1Schema.parse({ expectedBodyVersion: f.receipt.contentBodyVersion,
+            contentUpdate: ArtifactJsonUpdateHttpInputV1Schema.parse({
+                expectedHeaderVersion: f.receipt.contentHeaderVersion, expectedBodyVersion: f.receipt.contentBodyVersion,
                 body: contentMode === 'plain' ? encodePlainArtifactStoredContent(updatedBody)
                     : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(updatedBody,
                         f.artifactKeys.get(f.receipt.contentArtifactId)!))) }) };
@@ -15646,21 +15834,16 @@ describe('deployment children retain their controller Action authority', () => {
         const holderKeys = holderOwner === 'requester' ? f.accountKeys : holderOwner === 'member' ? f.memberContentKeys : nacl.box.keyPair();
         const third = holderOwner === 'third' ? await db.account.create({ data: { encryptionMode: 'e2ee',
             ...createSignedAccountContentBinding(holderKeys.publicKey) } }) : null;
-        const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
-        // A published computer names its installation key in private content and signs its X-Wing key.
+        // A published computer names both its keys in private content.
         for (const [machine, ownerKeys, accountId] of [[f.member, f.memberContentKeys, receiverOwnerId],
             [f.builder, holderKeys, third?.id ?? f.builder.accountId]] as const) {
             const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machine.contentKey,
                 recipientPublicKey: ownerKeys.publicKey, randomBytes: nacl.randomBytes });
-            const installationXWingPublicKey = Buffer.from(machine.installationXWingPublicKey!).toString('base64url');
-            const installationXWingKeySignature = Buffer.from(signMachineInstallationXWingKeyV1({
-                installationId: machine.installationId, installationXWingPublicKey,
-            }, machine.keys.secretKey), 'base64url');
             await db.machine.update({ where: { id: machine.id }, data: { accountId, dataEncryptionKey,
-                installationXWingKeySignature,
                 metadata: privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0({ host: 'Child', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/home/child', happyHomeDir: '/home/child/.happier',
-                    installationPublicKey: Buffer.from(machine.keys.publicKey).toString('base64url') }, machine.contentKey))) } });
+                    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(machine.keys.publicKey),
+                    installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(machine.installationXWingPublicKey!) }, machine.contentKey))) } });
             await db.machineKeyEnvelope.updateMany({ where: { machineId: machine.id },
                 data: { machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(dataEncryptionKey) } });
         }
@@ -15681,7 +15864,7 @@ describe('deployment children retain their controller Action authority', () => {
             let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
             let installed = f.member;
             const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => ({ version: 1,
-                createdAt: 1, installationId: installed.installationId, publicKey: Buffer.from(installed.keys.publicKey).toString('base64url'),
+                createdAt: 1, installationId: installed.installationId, publicKey: Buffer.from(installed.keys.secretKey.slice(32)).toString('base64url'),
                 privateKey: Buffer.from(installed.keys.secretKey).toString('base64url') }));
             try {
                 requester = await admitRequesterAccountActionContext({ authorization: f.authorization,
@@ -15923,12 +16106,9 @@ describe('deployment children retain their controller Action authority', () => {
     // Neither the steering computer nor the requester's sign-in holds an Account key: the live case of a chosen Team member.
     it('runs every deployment step of an encrypted Team member who brought no Account keys on the computers of somebody else', async () => {
         const f = await fixture('team', 'account', { contentMode: 'e2ee', separateMemberCustodian: true, separateBuilderCustodian: true, separateControllerCustodian: true });
-        const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
         for (const machine of [f.member, f.builder]) {
             expect(machine.accountId).not.toBe(f.account.id);
-            const installationXWingPublicKey = Buffer.from((await machineSecretGrantTestKeys(machine.keys.secretKey)).xWingPublicKey).toString('base64url');
-            await db.machine.update({ where: { id: machine.id }, data: { ...machineOperationSupportForTest(), installationXWingKeySignature: Buffer.from(
-                signMachineInstallationXWingKeyV1({ installationId: machine.installationId, installationXWingPublicKey }, machine.keys.secretKey), 'base64url') } });
+            await db.machine.update({ where: { id: machine.id }, data: machineOperationSupportForTest() });
         }
         const serving = await db.deployment.create({ data: { ...f.receipt, id: crypto.randomUUID(),
             requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), state: 'succeeded' } });
@@ -15961,7 +16141,7 @@ describe('deployment children retain their controller Action authority', () => {
             const channel = await createRequesterCurrentnessSocketHarness();
             let installed = f.member;
             const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => ({ version: 1,
-                createdAt: 1, installationId: installed.installationId, publicKey: Buffer.from(installed.keys.publicKey).toString('base64url'),
+                createdAt: 1, installationId: installed.installationId, publicKey: Buffer.from(installed.keys.secretKey.slice(32)).toString('base64url'),
                 privateKey: Buffer.from(installed.keys.secretKey).toString('base64url') }));
             const installationSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             const requesters: Awaited<ReturnType<typeof admitRequesterAccountActionContext>>[] = [];
@@ -16132,19 +16312,15 @@ describe('deployment children retain their controller Action authority', () => {
     // The sending computer makes the owner's proof itself, from the sign-in it admitted.
     it.each(['App', 'CLI'] as const)('runs every deployment step of an encrypted owner on their own computers, started from the %s', async startedFrom => {
         const f = await fixture('account', 'account', { contentMode: 'e2ee' });
-        const { signMachineInstallationXWingKeyV1 } = await import('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1');
         const { sealMachineInstallationKeySelfBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
         if (!f.accountEncryption) throw new Error('Expected the owner\'s Account keys');
         for (const machine of [f.controller, f.member, f.builder]) {
             expect(machine.accountId).toBe(f.account.id);
             const installationXWingPublicKey = (await machineSecretGrantTestKeys(machine.keys.secretKey)).xWingPublicKey;
             // The person's App confirmed this computer's keys.
-            await db.machine.update({ where: { id: machine.id }, data: { installationXWingKeySignature: Buffer.from(
-                signMachineInstallationXWingKeyV1({ installationId: machine.installationId,
-                    installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url') }, machine.keys.secretKey), 'base64url'),
-                installationKeySelfBindingV1: Buffer.from(sealMachineInstallationKeySelfBindingV1({ contentRoot: f.accountEncryption.contentRoot, randomBytes: nacl.randomBytes,
+            await db.machine.update({ where: { id: machine.id }, data: { installationKeySelfBindingV1: Buffer.from(sealMachineInstallationKeySelfBindingV1({ contentRoot: f.accountEncryption.contentRoot, randomBytes: nacl.randomBytes,
                     target: { homeId: serverId, accountId: f.account.id, machineId: machine.id, installationId: machine.installationId,
-                        installationPublicKey: machine.keys.publicKey, installationXWingPublicKey } }), 'base64') } });
+                        installationMlDsa65PublicKey: machine.keys.publicKey, installationXWingPublicKey } }), 'base64') } });
         }
         const signIn = async (kind: 'account' | 'terminal') => ({ token: await auth.createToken(f.account.id, undefined, { signIn: { none: 'readiness' }, kind,
             authority: kind === 'account' ? 'present_user' : 'account_automation' }), encryption: f.accountEncryption });
@@ -16162,7 +16338,7 @@ describe('deployment children retain their controller Action authority', () => {
             const channel = await createRequesterCurrentnessSocketHarness();
             let installed = f.controller;
             const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => ({ version: 1,
-                createdAt: 1, installationId: installed.installationId, publicKey: Buffer.from(installed.keys.publicKey).toString('base64url'),
+                createdAt: 1, installationId: installed.installationId, publicKey: Buffer.from(installed.keys.secretKey.slice(32)).toString('base64url'),
                 privateKey: Buffer.from(installed.keys.secretKey).toString('base64url') }));
             const installationSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             const requesters: NonNullable<Awaited<ReturnType<typeof prepareInstalledRequesterAccountActionContext>>>[] = [];
@@ -16270,6 +16446,57 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await read(archive.id)).not.toBeNull();
     });
 
+    it('restricts candidate folder custody to the admitted Artifact, builder and runtime', async () => {
+        const f = await fixture('team', 'account', { separateBuilderCustodian: true });
+        const verified = await f.verify();
+        const admitted = verified?.deploymentChildAdmission;
+        if (!admitted) throw new Error('Expected the admitted activation child');
+        const origin = { environmentId: f.environment.id, deploymentId: f.input.contentArtifactId,
+            holderMachineId: f.builder.id, holderInstallationId: f.builder.installationId,
+            candidateFolder: { sha256: 'a'.repeat(64) } };
+        const open = (machineId: string, archive = origin) => readDeploymentChildMachineReadInTx(db, admitted, machineId, {}, archive);
+
+        expect(await open(f.builder.id)).toMatchObject({ machineId: f.builder.id, actorAccountId: f.account.id, archiveOrigin: origin });
+        expect(await open(f.member.id)).toMatchObject({ machineId: f.member.id, actorAccountId: f.account.id, archiveOrigin: origin });
+        expect(await open(f.controller.id)).toBeNull();
+        expect(await open(f.controller.id, { ...origin, holderMachineId: f.controller.id,
+            holderInstallationId: f.controller.installationId })).toBeNull();
+        expect(await open(f.builder.id, { ...origin, holderInstallationId: f.controller.installationId })).toBeNull();
+        const different = await f.content('deployment-receipt.v1');
+        expect(await open(f.builder.id, { ...origin, deploymentId: different.contentArtifactId })).toBeNull();
+    });
+
+    it.each(['restore', 'observe'] as const)('admits the candidate folder for the exact %s member', async phase => {
+        const f = await fixture('team', 'account', { separateBuilderCustodian: true });
+        const serving = await db.deployment.create({ data: {
+            environmentId: f.environment.id, targetLinkId: f.link.id, operation: 'deploy', state: 'succeeded',
+            requestKey: crypto.randomUUID(), requestedByAccountId: f.account.id, actionOperationId: crypto.randomUUID(),
+            ...await f.content('deployment-receipt.v1'),
+        } });
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: serving.id } });
+        const job = { ...f.job, phase, selectedDeploymentId: serving.id };
+        const admitted = (await f.verify(job))?.deploymentChildAdmission;
+        if (!admitted) throw new Error('Expected the admitted restore child');
+        const origin = { environmentId: f.environment.id, deploymentId: f.input.contentArtifactId,
+            holderMachineId: f.builder.id, holderInstallationId: f.builder.installationId,
+            candidateFolder: { sha256: 'a'.repeat(64) } };
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.builder.id, {}, origin))
+            .toMatchObject({ machineId: f.builder.id, installationId: f.builder.installationId, archiveOrigin: origin });
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.member.id, {}, origin))
+            .toMatchObject({ machineId: f.member.id, installationId: f.member.installationId, archiveOrigin: origin });
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.builder.id, {}, {
+            ...origin, deploymentId: f.receipt.id,
+        })).toBeNull();
+        expect(await readDeploymentChildMachineReadInTx(db, admitted, f.builder.id, {}, {
+            ...origin, holderMachineId: f.controller.id, holderInstallationId: f.controller.installationId,
+        })).toBeNull();
+        expect(await f.verify({ ...job, installationId: f.controller.installationId })).toBeNull();
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: null } });
+        const cleanup = (await f.verify({ ...f.job, phase: 'cleanup' }))?.deploymentChildAdmission;
+        if (!cleanup) throw new Error('Expected the admitted cleanup child');
+        expect(await readDeploymentChildMachineReadInTx(db, cleanup, f.builder.id, {}, origin)).toBeNull();
+    });
+
     it('opens only the exact initial child codec under the retained controller proof', async () => {
         for (const credential of ['account', 'api'] as const) {
             const f = await fixture('team', credential);
@@ -16368,8 +16595,8 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await f.verify()).not.toBeNull();
         const archiveOrigin = { environmentId: f.environment.id, deploymentId: f.receipt.id,
             holderMachineId: f.builder.id, holderInstallationId: f.builder.installationId };
-        const body = DirectRouteGrantRequestV2Schema.parse({ v: 2, kind: 'ephemeral_ed25519', machineId: f.builder.id,
-            ephemeralPublicKeyBase64Url: encodeBase64(nacl.sign.keyPair().publicKey, 'base64url'),
+        const body = DirectRouteGrantRequestV2Schema.parse({ v: 2, kind: 'ephemeral_ml_dsa_65', machineId: f.builder.id,
+            ephemeralPublicKeyBase64Url: encodeBase64(deriveMlDsa65PublicKey(new Uint8Array(32).fill(102)), 'base64url'),
             flowKind: 'bounded_transfer', routeKind: 'iroh_peer', endpointFingerprint: endpointId,
             ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier, scope: { kind: 'bounded_transfer', mode: 'carrier' },
             iroh: { initiator: { kind: 'account_client', endpointId: 'b'.repeat(64) },
@@ -16413,7 +16640,7 @@ describe('deployment children retain their controller Action authority', () => {
             expect(admitted.json()).toMatchObject({ ok: true, grant: { payload: { accountId: custodian.id,
                 machineId: f.builder.id, flowKind: 'bounded_transfer', scope: { kind: 'bounded_transfer', mode: 'carrier' },
                 iroh: body.iroh } } });
-            expect((await send({ ...body, ephemeralPublicKeyBase64Url: encodeBase64(nacl.sign.keyPair().publicKey, 'base64url') })).statusCode).toBe(401);
+            expect((await send({ ...body, ephemeralPublicKeyBase64Url: encodeBase64(deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), 'base64url') })).statusCode).toBe(401);
             const receiverSignature = (path: string, privateKey = f.member.keys.secretKey) => signExternalActionMachineRequestV1({
                 authorizationToken: f.authorization.token, effectActionId: 'deployments.deploy', target: f.authorization.binding.target,
                 installationId: f.member.installationId, requestId: f.authorization.binding.requestId,
@@ -16551,8 +16778,6 @@ describe('deployment children retain their controller Action authority', () => {
             registerDeploymentRoutes(app);
         }, async app => {
             const origin = await app.listen({ host: '127.0.0.1', port: 0 });
-            const legacy = await fetch(`${origin}${path}`, { headers });
-            expect(legacy.status, await legacy.text()).toBe(200);
             const before = { started, completed };
             const read = await fetch(`${origin}${path}`, { method: 'POST',
                 headers: { 'content-type': 'application/json', 'x-happier-action-body': 'get-v1' }, body: JSON.stringify(frame) });

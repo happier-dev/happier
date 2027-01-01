@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import { AccountSettingsSchema } from '../account/settings/accountSettings.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
@@ -128,10 +129,10 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       runKeyCensus: { ...material.runKeyCensus, runId: 'prospective-run', visibleTeamId: null },
       scopedPreset: material.scopedPreset,
     };
-    const sourceInstallation = deriveEd25519KeyPair(new Uint8Array(32).fill(46));
+    const sourceInstallation = installationKeyPairFixture(new Uint8Array(32).fill(46));
     const sourceXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(47));
     const sourceRecipient = { machineId: 'source-machine', installationId: 'source-installation',
-      installationPublicKey: encodeBase64(sourceInstallation.publicKey, 'base64url'),
+      installationMlDsa65PublicKey: encodeBase64(sourceInstallation.publicKey, 'base64url'),
       installationXWingPublicKey: encodeBase64(sourceXWing.publicKey, 'base64url') };
     const sourcePlacement = { kind: 'preset' as const, homeId: scope.homeId, presetId: scope.presetId,
       projectFiles: { kind: 'copy_once' as const },
@@ -336,11 +337,11 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     expect(openedForSession).toMatchObject({ session, namedSessions });
 
     const controllerAccountMlDsa65Pk = binding.mlDsa65Pk;
-    const installationSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(23));
+    const installationSigner = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const installationSeed = new Uint8Array(32).fill(24);
     const opener = await createXWingDraft11Recipient(installationSeed);
     const installation = { v: 1 as const, homeId: scope.homeId, accountId: scope.accountId, machineId: 'machine-1',
-      installationId: 'installation-1', installationEd25519Pk: encodeBase64(installationSigner.publicKey, 'base64url'),
+      installationId: 'installation-1', installationMlDsa65Pk: encodeBase64(installationSigner.publicKey, 'base64url'),
       installationXWingPk: encodeBase64(opener.publicKey, 'base64url') };
     const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret,
       accountMlDsa65Pk: controllerAccountMlDsa65Pk, randomBytes });
@@ -371,7 +372,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       requesterBinding: { binding, possessionSignature }, requesterXWingPublicKey: recipient.publicKey,
       controllerAccountMlDsa65Pk, signDelegation, randomBytes,
       requestAttestation: async (requested: Parameters<typeof attestTeamControllerArmingKeyV1>[0]['scope']) => ({
-        ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey }),
+        ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey, contentRoot }),
         installation: installationBinding,
       }),
     };
@@ -388,7 +389,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     })).resolves.toBeNull();
     let usedSeed: Uint8Array | undefined;
     const read = { grant: { ...grant, accountId: scope.accountId, tokenEpoch: 0 }, presetId: scope.presetId,
-      installation, installationXWingSeed: installationSeed, installationEd25519SecretKey: installationSigner.secretKey,
+      installation, installationXWingSeed: installationSeed, installationSecretKey: installationSigner.secretKey,
       requesterBinding: seal.requesterBinding,
       use: async ({ material, delegation, delegateSigningSeed }) => {
         usedSeed = delegateSigningSeed;
@@ -398,6 +399,10 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     } satisfies Parameters<typeof openTeamControllerArmedWorkflowGrantV1>[0];
     await expect(openTeamControllerArmedWorkflowGrantV1(read)).resolves.toEqual(deviceMaterial);
     expect(usedSeed).toEqual(new Uint8Array(32));
+    // The saved arm holds no proof under the content root. A replaced Account key needs a new arm.
+    expect(JSON.stringify(grant)).not.toContain('accountKeyProof');
+    await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, requesterBinding: { ...read.requesterBinding, binding: { ...binding,
+      mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(18)), 'base64url') } } })).resolves.toBeNull();
     const substitute = await sealMachineSecretGrantBoxV1({ context: box.context, recipientXWingPublicKey: opener.publicKey,
       randomBytes, plaintext: serializeArmedWorkflowRunMaterialV1({ ...deviceMaterial,
         runKeyCensus: { ...material.runKeyCensus, ownerAccountCurrentness: { ...material.runKeyCensus.ownerAccountCurrentness, version: 3 } } }),
@@ -409,7 +414,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     })).resolves.toBeNull();
     await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, presetId: 'other-preset' })).resolves.toBeNull();
     await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
-      installation: { ...installation, installationEd25519Pk: encodeBase64(locator.publicKey, 'base64url') },
+      installation: { ...installation, installationMlDsa65Pk: encodeBase64(locator.publicKey, 'base64url') },
     })).resolves.toBeNull();
     await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
       installation: { ...installation, installationXWingPk: binding.xWingDraft11Pk },
@@ -417,7 +422,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     // Another person's computer never gets a start sealed to it.
     await expect(prepareAutomationArmingGrantV1({ ...seal, installation: { ...installation, accountId: 'controller-owner' } })).resolves.toBeNull();
     await expect(prepareAutomationArmingGrantV1({ ...seal,
-      installation: { ...installation, installationEd25519Pk: encodeBase64(locator.publicKey, 'base64url') },
+      installation: { ...installation, installationMlDsa65Pk: encodeBase64(locator.publicKey, 'base64url') },
     })).resolves.toBeNull();
     expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, templateVersion: 5 }, recipient)).toBeNull();
     expect(() => serializeArmedWorkflowRunMaterialV1({

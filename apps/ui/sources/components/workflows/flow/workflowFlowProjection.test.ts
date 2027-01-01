@@ -507,6 +507,21 @@ await agent('Check the changes', { label: 'reviewer', phase: 'Investigate' })
     expect(projection.nodesById.get('agent:agent-c')).toMatchObject({ parentNodeId: null, depth: 0 });
   });
 
+  it('uses the same recorded phase ownership as the activity list', () => {
+    const observed = {
+      ...snapshot,
+      phases: snapshot.phases.map((phase) => phase.id === 'phase-1'
+        ? { ...phase, agentIds: [...phase.agentIds, 'agent-b'] }
+        : phase),
+      agents: snapshot.agents.map((agent) => agent.id === 'agent-c' ? { ...agent, phaseIndex: 1 } : agent),
+    };
+
+    const projection = projectObservedWorkflowFlow(observed);
+    expect(projection.nodesById.get('agent:agent-b')?.parentNodeId).toBe('phase:phase-2');
+    expect(projection.nodesById.get('agent:agent-c')?.parentNodeId).toBe('phase:phase-1');
+    expect(projection.nodes.filter((node) => node.kind === 'observedAgent')).toHaveLength(observed.agents.length);
+  });
+
   it('offers no editable target for an observed node', () => {
     const projection = projectObservedWorkflowFlow(snapshot);
     expect(resolveWorkflowFlowEditTarget(projection, 'agent:agent-a')).toBeNull();

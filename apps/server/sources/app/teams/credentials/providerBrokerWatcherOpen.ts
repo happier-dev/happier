@@ -46,7 +46,7 @@ type WatcherOpenInput = WatcherAdmissionInput & Pick<TeamCredentialProviderBroke
 }>;
 type WatcherRefreshInput = WatcherAdmissionInput & Readonly<{
     request: ProviderBrokerWatcherRefreshRequestV1;
-    signingCapability: Parameters<typeof verifyProviderBrokerRouteGrantSignatureV1>[0]['signingCapability'];
+    trustRoots: Parameters<typeof verifyProviderBrokerRouteGrantSignatureV1>[0]['trustRoots'];
 }>;
 
 const forbidden = { ok: false, reasonCode: 'resource_forbidden' } as const;
@@ -90,7 +90,7 @@ async function readCurrentWatcherActivationTx(
 
 /** Renew the same binding while the Event assignment and brokered Team entitlement remain current. */
 export async function refreshTeamCredentialWatcherBroker(input: WatcherRefreshInput): Promise<ProviderBrokerWatcherRefreshResponseV1> {
-    const { request, actorAccountId, authentication, nowMs, signal, signingCapability } = input;
+    const { request, actorAccountId, authentication, nowMs, signal, trustRoots } = input;
     const previous = request.refreshAuthority;
     const payload = previous.payload;
     if (payload.preview || nowMs - payload.expiresAt > PROVIDER_BROKER_ROUTE_GRANT_TTL_MS
@@ -99,7 +99,7 @@ export async function refreshTeamCredentialWatcherBroker(input: WatcherRefreshIn
         || payload.initiator.machineId !== request.initiatorMachineId
         || payload.consumer.occurrenceId !== request.caller.occurrenceId
         || payload.activationBinding !== watcherActivationBinding(input, request)
-        || !verifyProviderBrokerRouteGrantSignatureV1({ authority: previous, signingCapability, nowMs })) return forbidden;
+        || !verifyProviderBrokerRouteGrantSignatureV1({ authority: previous, trustRoots, nowMs })) return forbidden;
 
     signal.throwIfAborted();
     const canRenew = await inTx(async tx => {

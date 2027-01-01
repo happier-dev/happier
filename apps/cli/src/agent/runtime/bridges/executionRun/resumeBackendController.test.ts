@@ -113,6 +113,39 @@ describe('resumeBackendControllerForResumableRun', () => {
     expect(authority.isCurrent()).toBe(false);
   });
 
+  it.each([
+    { name: 'drops the failed report', stored: { status: 'failed', runId: 'run_continued', summary: 'Usage limit reached' }, kept: undefined },
+    { name: 'keeps an earlier answer', stored: 'First answer', kept: 'First answer' },
+    { name: 'keeps an answer that has a failed status of its own', stored: { status: 'failed', tests: 3 }, kept: { status: 'failed', tests: 3 } },
+  ])('$name when a failed Run goes on', async ({ stored, kept }) => {
+    const run: ExecutionRunState = {
+      runId: 'run_continued', callId: 'call', sidechainId: 'sidechain', sessionId: 'parent',
+      depth: 0, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+      instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'long_lived', ioMode: 'request_response', status: 'failed', startedAtMs: 1,
+      error: { code: 'provider_usage_exhausted' }, summary: 'Usage limit reached', latestToolResult: stored,
+      resumeHandle: {
+        kind: 'provider_session.v1',
+        backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+        providerSessionId: 'vendor_session_1',
+      },
+    };
+    const runs = new Map([[run.runId, run]]);
+    expect(await resumeBackendControllerForResumableRun({
+      runId: run.runId, run, runs, controllers: new Map(), budgetRegistry: null,
+      createRuntime: () => createTestExecutionRunHostRuntime({
+        readResumeSupport: async () => true, provisionRuntime: async () => ({ runtimeId: 'runtime_1' }),
+      }).runtime,
+      sendAcp: async () => undefined, parentProvider: 'codex', streamedTranscriptSession: null,
+      writeActivityMarker: async () => undefined, getNowMs: () => 1,
+    })).toEqual({ ok: true });
+    const continued = runs.get(run.runId)!;
+    expect(continued).toMatchObject({ status: 'running' });
+    expect(continued.error).toBeUndefined();
+    expect(continued.summary).toBeUndefined();
+    expect(continued.latestToolResult).toEqual(kept);
+  });
+
   it('refuses a stale profile before opening a resume occurrence', async () => {
     const run: ExecutionRunState = {
       runId: 'run_stale_profile', callId: 'call', sidechainId: 'sidechain', sessionId: 'parent',

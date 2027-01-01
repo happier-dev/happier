@@ -8,6 +8,7 @@ import { ResolvedMcpToolIdentityV1Schema } from '@happier-dev/protocol/mcp/serve
 import type { McpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
 import type { McpServerToolPolicyV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { supportsSessionPermissionPersistence } from '@/sync/ops/sessionPermissionAnswers';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 
 import { readHappierTextHead } from '@happier-dev/plugin-ui/presentation';
 import { MAX_INTERACTION_TRANSIENT_JSON_BYTES_V1 } from '@happier-dev/protocol/plugins/interactions/transientV1Limits';
@@ -85,7 +86,7 @@ export function buildPermissionPromptModel(input: {
         permission: { id: input.request.id, status: 'pending',
             ...(input.request.kind === 'permission' ? { kind: input.request.kind } : {}),
             ...(input.request.turnId ? { turnId: input.request.turnId } : {}),
-            ...(input.request.createdAt == null ? {} : { requestCreatedAt: input.request.createdAt }),
+            ...pendingRequestOccurrenceFacts(input.request),
             ...(input.request.source ? { source: input.request.source } : {}),
             ...(input.request.permissionSuggestions !== undefined ? { suggestions: input.request.permissionSuggestions } : {}),
             ...(input.request.nativeChoices !== undefined ? { nativeChoices: input.request.nativeChoices } : {}),

@@ -72,6 +72,13 @@ export const askSomebody = createAskSomebodyTranslations({
         notYours: 'Nur wem der Chat gehört, kann das weitergeben',
         notKnown: 'Noch unklar, ob sich das weitergeben lässt',
     },
+    needsPerson: {
+        action: 'Das kann nur ein Mensch tun, in Happier.',
+        question: 'Das muss ein Mensch beantworten, in der Session, in der gefragt wurde.',
+        secret: 'Hier wird ein Geheimnis verlangt. Das muss ein Mensch beantworten, in der Session, in der gefragt wurde.',
+        money: 'Hier geht es um Geld. Das muss ein Mensch beantworten, in der Session, in der gefragt wurde.',
+        customers: 'Hier geht es um eine Nachricht an Kunden. Das muss ein Mensch beantworten, in der Session, in der gefragt wurde.',
+    },
     shareEditLine: ({ name, level }) => `${name} kann diese Session lesen, aber nicht darin antworten. Stelle zuerst „${level}“ ein.`,
     changed: 'Diese Frage hat sich inzwischen geändert. Schließe das Fenster und sieh noch einmal nach.',
     failed: "Die Frage konnte nicht gesendet werden.",

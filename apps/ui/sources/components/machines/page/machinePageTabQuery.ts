@@ -71,6 +71,7 @@ export type MachinePageTabBodyProps = Readonly<{
 export type MachinePageTabBarAccessoryProps = Readonly<{
     serverId: string;
     machineId: string;
+    machineName: string;
     online: boolean | null;
     /** The open tab's params, for an accessory that switches the tab's own view (Storage: Happier | Whole disk). */
     params?: MachinePageTabParams;

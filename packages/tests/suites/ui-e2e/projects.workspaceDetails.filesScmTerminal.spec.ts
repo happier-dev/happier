@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import {
+    resolveUiWebBeforeAllTimeoutMs,
     startExistingUiWebExport,
     startUiWeb,
     type StartedUiWeb,
@@ -294,7 +295,7 @@ test.describe('ui e2e: projects (workspaces) details + files/scm/terminal', () =
     let daemon: StartedDaemon | null = null;
 
     test.beforeAll(async () => {
-        test.setTimeout(900_000);
+        test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
         await mkdir(cliHomeDir, { recursive: true });
 
         server = await startServerLight({

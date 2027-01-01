@@ -6,7 +6,7 @@ import { isPlainObject } from './_shared';
 import { readActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { RPC_METHODS, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpc';
-import { isRpcMethodNotFoundError, readMachineRpcFailureReply, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotFoundError, MACHINE_RPC_UNREACHABLE_ERROR_CODE, readMachineRpcFailureReply, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import {
     parseCapabilitiesDescribeResponse,
     parseCapabilitiesDetectResponse,
@@ -23,6 +23,8 @@ import { ScopedRpcSocketConnectionTimeoutError } from '@/sync/runtime/orchestrat
 import { ServerFetchAbortedForServerSwitchError } from '@/sync/http/client';
 import { readRpcRequestDisposition, type RpcRequestDisposition } from '@happier-dev/sync-client';
 import { readCapabilityInvokeFailure, type CapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isMachineStoppedAnsweringError } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
 import { getMachineContributionRegistryProjectionRevision } from './machineContributionRegistryProjectionRevision';
 
 export type {
@@ -77,7 +79,7 @@ function describeCapabilityProbeError(error: unknown): CapabilityProbeError {
 
 export type MachineCapabilitiesDescribeResult =
     | { supported: true; response: CapabilitiesDescribeResponse }
-    | { supported: false; reason: 'not-supported' | 'error' | 'server-switch-abort'; error?: CapabilityProbeError };
+    | { supported: false; reason: 'not-supported' | 'error' | 'server-switch-abort'; error?: CapabilityProbeError; lost?: true };
 
 export async function machineCapabilitiesDescribe(
     machineId: string,
@@ -104,7 +106,11 @@ export async function machineCapabilitiesDescribe(
         if (error instanceof ServerFetchAbortedForServerSwitchError) {
             return { supported: false, reason: 'server-switch-abort' };
         }
-        return { supported: false, reason: 'error', error: describeCapabilityProbeError(error) };
+        const diagnostic = describeCapabilityProbeError(error);
+        const lost = !options?.signal?.aborted && !diagnostic.failureCause?.httpStatus
+            && (isMachineStoppedAnsweringError(error) || readServerUnreachableFetchCode(error)
+                || diagnostic.rpcErrorCode === MACHINE_RPC_UNREACHABLE_ERROR_CODE);
+        return { supported: false, reason: 'error', error: diagnostic, ...(lost ? { lost: true } : {}) };
     }
 }
 

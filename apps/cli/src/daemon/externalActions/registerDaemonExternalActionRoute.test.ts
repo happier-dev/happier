@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { Buffer } from 'node:buffer';
 
 import fastify from 'fastify';
@@ -74,6 +74,7 @@ function verifier(): DaemonPatVerifier {
     credentialId: 'credential-1',
     grant: API_TOKEN_FULL_GRANT_V1,
     expiresAt: null,
+    parentTokenId: null,
     authority: 'account_automation' as const,
   }));
 }
@@ -187,7 +188,7 @@ describe('registerDaemonExternalActionRoute', () => {
     ['credential_scope_denied', 403, { requiredFact: 'verification_purpose' }],
   ] as const)('keeps admitted target %s refusals separate from requester authentication (%i, %j)', async (code, status, details) => {
     const actionId = 'session.title.set';
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(25));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(25));
     const target = { kind: 'machine' as const, machineId: 'machine-local' };
     const envelope = { v: 1 as const, requestId: `direct-target-${code}`, target,
       input: { sessionId: 'session-1', title: 'Private title' } };
@@ -242,7 +243,7 @@ describe('registerDaemonExternalActionRoute', () => {
 
   it('returns the requester profile refusal cause through direct HTTP before opening or executing', async () => {
     const actionId = 'session.title.set';
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(24));
     const target = { kind: 'machine' as const, machineId: 'machine-local' };
     const envelope = { v: 1 as const, requestId: 'direct-profile-refusal', target,
       input: { sessionId: 'session-1', title: 'Private title' } };
@@ -294,7 +295,7 @@ describe('registerDaemonExternalActionRoute', () => {
         actionAutomations: createEmptyActionAutomationPort('account-1') }),
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'daemon-token', encryption: null } }),
       mintExecutionAuthorization: async () => ({ ok: true, authorization }),
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
       resolveInstallationId: () => 'installation-1',
       verifyExecutionAuthorization: async () => current,
     });
@@ -408,6 +409,7 @@ describe('registerDaemonExternalActionRoute', () => {
             accountId: 'account-1',
             principalId: 'principal-1',
             credentialId: 'credential-1',
+            parentTokenId: null,
             grant: API_TOKEN_FULL_GRANT_V1,
           },
         }),

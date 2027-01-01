@@ -152,6 +152,7 @@ function orderedStrings(values: readonly string[] | null): readonly string[] | n
 
 export function teamCredentialDraftSourceKey(source: TeamCredentialSourceBindingV1 | null): string | null {
     if (source === null) return null;
+    if (source.kind === 'saved_secret') return JSON.stringify([source.v, source.kind, source.resourceId, source.resourceRevision]);
     if (source.kind === 'provider_connection') {
         return JSON.stringify([source.v, source.kind, source.connectionId, source.connectionSecurityFingerprint, source.credentialSlotId]);
     }

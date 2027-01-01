@@ -74,8 +74,8 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
         if (!existing || existing.accountId !== row.accountId || existing.deploymentEnvironmentId !== environmentId) {
             throw new Error('Locked Environment Automation changed during controller CAS');
         }
-        const placement = resolveEnvironmentAutomationPlacement(existing);
-        if (placement === 'machine' || placement === 'cloud') continue;
+        const placement = resolveEnvironmentAutomationPlacement(existing).kind;
+        if (placement === 'machine' || placement === 'cloud' || placement === 'hosted') continue;
         const watcherMachines = new Set<string>();
         let nextTriggers = existing.triggers;
         let nextAssignments = existing.assignments;

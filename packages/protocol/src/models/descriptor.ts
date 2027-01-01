@@ -8,6 +8,9 @@ import { ProviderModelIdSchema } from '../providers/ids.js';
 export const AgentModelOptionValueIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 export type AgentModelOptionValueId = string;
 
+/** A model option whose Session choice is cleared when the person changes models. */
+export const MODEL_BOUND_SESSION_CONFIG_OPTION_CATEGORY = 'model-bound';
+
 /**
  * @experimental
  *

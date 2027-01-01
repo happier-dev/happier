@@ -1,10 +1,10 @@
-import { installationRecipientAnswerFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signMachineInstallationProof } from '../machines/identity/installationProof.js';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import * as externalActionApi from './externalActionApi.js';
+import * as externalActionLimits from './externalActionLimits.js';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
-import tweetnacl from 'tweetnacl';
-import { signMachineInstallationProof } from '../machines/identity/installationIdentity.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { isApprovalDecisionReviewerBindingV1, readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { projectActionExecuteFailure, projectUnexpectedActionFailureV1 } from './actionExecutionResult.js';
@@ -14,6 +14,15 @@ import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedAction
 import { DeploymentTeardownInputV1Schema } from '../deployments/deploymentActionsV1.js';
 import { DEPLOYMENT_BACKUP_ACTION_IDS_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
   DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+
+it('keeps external Action response limits under one browser-safe owner', () => {
+  expect(externalActionApi.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES)
+    .toBe(externalActionLimits.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
+  expect(externalActionApi.measureExternalActionResultResponseEnvelopeUtf8BytesV1)
+    .toBe(externalActionLimits.measureExternalActionResultResponseEnvelopeUtf8BytesV1);
+  expect(externalActionApi.isExternalActionResultWithinResponseEnvelopeLimitV1)
+    .toBe(externalActionLimits.isExternalActionResultWithinResponseEnvelopeLimitV1);
+});
 
 it('presents an unadmitted Action without claiming a creation and preserves unknown outcomes', () => {
   const refused = projectUnexpectedActionFailureV1(false, 'managed-delete');
@@ -187,7 +196,7 @@ it('admits an owned Workflow preview teardown through exact approval while retai
   const envelope = externalActionApi.ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: input.requestKey,
     target: { kind: 'machine', machineId: 'controller' }, input });
   const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
+  const signing = installationKeyPairFixture(new Uint8Array(32).fill(39));
   const installationProof = signMachineInstallationProof({ privateKey: signing.secretKey,
     payload: { version: 1, accountId: 'owner', machineId: 'controller', installationId: 'installed',
       externalActionOrigin: { homeId: input.serverId, actionId, requestId: input.requestKey,
@@ -329,15 +338,17 @@ it('preserves producer effect evidence through the closed public refusal envelop
     expect(projectActionExecuteFailure(execution)).toEqual(execution);
     expect(externalActionApi.projectExternalActionExecutionResultV1({ ...execution, bridgePrivate: true })).toEqual(execution);
   }
-  for (const execution of [{ ...failure, effectAttempted: 'false' }, { ...failure, undisclosedTransitFact: true }]) {
-    expect(() => externalActionApi.prepareExternalActionResponseEnvelopeV1({
-      v: 1, actionId: 'session.spawn_new', execution,
-    })).toThrow(TypeError);
-  }
+  expect(() => externalActionApi.prepareExternalActionResponseEnvelopeV1({
+    v: 1, actionId: 'session.spawn_new', execution: { ...failure, effectAttempted: 'false' },
+  })).toThrow(TypeError);
+  const prepared = externalActionApi.prepareExternalActionResponseEnvelopeV1({
+    v: 1, actionId: 'session.spawn_new', execution: { ...failure, undisclosedTransitFact: true },
+  });
+  expect(JSON.parse(prepared.body)).toEqual({ v: 1, actionId: 'session.spawn_new', execution: failure });
 });
 
 it('binds a signed Workflow Role invocation to its genuine Run and exact Session without a source Session', () => {
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(38));
+  const signing = installationKeyPairFixture(new Uint8Array(32).fill(38));
   const workflowActionOrigin = { runId: 'run', requestId: 'role-write', sessionAuthority: {
     authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
     runDepth: 4, runOriginSessionId: 'origin', directory: '/repo', workspaceWrites: 'deny',
@@ -389,8 +400,7 @@ it('carries finite controller custody beside the unchanged guest root and keeps 
     machineId: target.enrolledMachineId, custodianAccountId: 'Alice', installationId: 'guest-installation',
     actionId: 'projects.script.run', requestId: target.origin.actionRequestId, requestEnvelopeDigest: 'a'.repeat(43),
     target: { kind: 'machine', machineId: target.enrolledMachineId } };
-  const { installationId: _named, ...wakeKeys } = installationRecipientAnswerFixture({
-    publicKey: Buffer.from('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', 'hex') });
+  const { installationId: _named, ...wakeKeys } = installationRecipientAnswerFixture({ secretKey: installationKeyPairFixture(new Uint8Array(32).fill(43)).secretKey });
   const authorization = { v: 1, token: 'original-home-root', binding,
     requesterAccountContext: { kind: 'installation_sealed_v1', installationId: binding.installationId, ciphertext: 'guest-box' },
     managedFiniteWake: { target, ...wakeKeys,
@@ -440,7 +450,7 @@ it('carries closed handoff admission through sealed root and exact Home-root con
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.parse(child)).toEqual(child);
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.safeParse({ ...child,
     sessionActionOrigin: origin, sessionActionSource: rootAuthorization.binding.sessionActionSource,
-    installationProof: { version: 1, algorithm: 'ed25519', signature: 'a'.repeat(86) } }).success).toBe(false);
+    installationProof: { version: 1, algorithm: 'ml-dsa-65', signature: 'a'.repeat(4_412) } }).success).toBe(false);
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.safeParse({ ...child,
     envelope: { ...child.envelope, handoffAdmission: { ...admission, sessionId: 'substituted-session' } } }).success).toBe(false);
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.safeParse({ ...child,
@@ -495,14 +505,14 @@ it('retains authenticated Session origin as automation authority and requires it
     requestId: 'different-origin-request' }).success).toBe(false);
   const request = { v: 1, machineId: 'controller', envelope: { v: 1, requestId: 'original-request', target: binding.target, input: {} },
     sessionActionOrigin: origin, sessionActionSource: binding.sessionActionSource,
-    installationProof: { version: 1, algorithm: 'ed25519', signature: 'a'.repeat(86) } };
+    installationProof: { version: 1, algorithm: 'ml-dsa-65', signature: 'a'.repeat(4_412) } };
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.parse(request)).toEqual(request);
   const visualRequest = { ...request, machineId: binding.sessionActionSource.machineId,
     envelope: { ...request.envelope, target: { kind: 'session', sessionId: origin.caller.sessionId } } };
   const visualSchema = externalActionApi.externalActionExecutionAuthorizationRequestSchemaForActionV1('session.board.item.upsert');
   expect(visualSchema.parse(visualRequest)).toEqual(visualRequest);
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(visualRequest).success).toBe(false);
-  expect(externalActionApi.externalActionExecutionAuthorizationRequestSchemaForActionV1('settings.set').safeParse(visualRequest).success).toBe(false);
+  expect(externalActionApi.externalActionExecutionAuthorizationRequestSchemaForActionV1('settings.list').safeParse(visualRequest).success).toBe(false);
   expect(visualSchema.safeParse(request).success).toBe(false);
   expect(visualSchema.safeParse({ ...visualRequest, machineId: 'other-machine' }).success).toBe(false);
   expect(visualSchema.safeParse({ ...visualRequest, envelope: { ...visualRequest.envelope,
@@ -529,7 +539,7 @@ it.each([
     sourceTurnId: 'turn', callerPermissionMode: 'safe-yolo', workspaceWrites: 'deny', requestId });
   const sessionActionSource = { machineId: 'source-machine', installationId: 'source-installation' };
   const machineId = 'receiver-machine';
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+  const signing = installationKeyPairFixture(new Uint8Array(32).fill(41));
   const signedRequest = (target: externalActionApi.ExternalActionTargetV1, routedAction: string = actionId) => {
     const envelope = externalActionApi.ExternalActionRequestEnvelopeSchema.parse({
       v: 1, requestId, target, input: { sessionId: 'affected-session' },
@@ -547,7 +557,7 @@ it.each([
   const routed = externalActionApi.externalActionExecutionAuthorizationRequestSchemaForActionV1;
   const machineRequest = signedRequest({ kind: 'machine', machineId });
   expect(routed(actionId).parse(machineRequest)).toEqual(machineRequest);
-  expect(routed('settings.set').safeParse(signedRequest(addressedSession, 'settings.set')).success).toBe(false);
+  expect(routed('settings.list').safeParse(signedRequest(addressedSession, 'settings.list')).success).toBe(false);
   const stop = signedRequest(addressedSession, 'session.stop');
   expect(routed('session.stop').parse(stop)).toEqual(stop);
   expect(routed(actionId).safeParse({ ...request, installationProof: undefined }).success).toBe(false);
@@ -635,8 +645,10 @@ it('admits only closed transport causes on an uncertain Action acknowledgement',
   expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse(payload).success).toBe(true);
   expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload,
     diagnostic: { reason: 'managed_wake_unconfirmed' } }).success).toBe(true);
-  for (const diagnostic of [{ ...payload.diagnostic, message: 'private' },
-    { ...payload.diagnostic, errorCode: 'private' }, { reason: 'private' }]) {
+  expect(externalActionApi.ExternalActionHttpErrorSchema.parse({
+    ...payload, diagnostic: { ...payload.diagnostic, message: 'private' },
+  })).toEqual(payload);
+  for (const diagnostic of [{ ...payload.diagnostic, errorCode: 'private' }, { reason: 'private' }]) {
     expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload, diagnostic }).success).toBe(false);
   }
   expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload, code: 'target_unavailable' }).success).toBe(false);
@@ -657,12 +669,23 @@ it('preserves only closed Machine availability causes and matching remedies on t
       undefined, undefined, diagnostic)).toEqual({ statusCode: 409, payload });
     expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload,
       managedAdmission: { managedId: 'waiting-row' } }).success).toBe(true);
-    for (const invalid of [{ ...diagnostic, message: 'private' }, { ...diagnostic, machineId: 'private' },
-      { ...diagnostic, requiredFact: 'arbitrary' }, { ...diagnostic, remedy: 'arbitrary' },
+    const machineDiagnostic = { ...diagnostic, machineId: 'selected-machine' };
+    expect(externalActionApi.ExternalActionHttpErrorSchema.parse({
+      ...payload, diagnostic: machineDiagnostic,
+    })).toEqual(diagnostic.reason === 'machine_offline' ? { ...payload, diagnostic: machineDiagnostic } : payload);
+    if (diagnostic.reason === 'machine_offline') {
+      expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({
+        ...payload, diagnostic: { ...diagnostic, machineId: '' },
+      }).success).toBe(false);
+    }
+    expect(externalActionApi.ExternalActionHttpErrorSchema.parse({
+      ...payload, diagnostic: { ...diagnostic, message: 'private' },
+    })).toEqual(payload);
+    for (const invalid of [{ ...diagnostic, requiredFact: 'arbitrary' }, { ...diagnostic, remedy: 'arbitrary' },
       { ...diagnostic, reason: 'arbitrary' }, { ...diagnostic, remedy: 'reconnect_machine', requiredFact: 'current_machine' }]) {
       expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload, diagnostic: invalid }).success).toBe(false);
     }
-    expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload, code: 'invalid_envelope' }).success).toBe(false);
+    expect(externalActionApi.ExternalActionHttpErrorSchema.parse({ ...payload, code: 'invalid_envelope' })).toEqual({ error: 'invalid_request', code: 'invalid_envelope', requestId: 'request' });
     expect(() => externalActionApi.projectExternalActionHttpError('invalid_envelope', 'request', undefined,
       undefined, undefined, diagnostic)).toThrow();
   }
@@ -679,11 +702,16 @@ it('carries an offline admitted row receipt only on target unavailability, never
     statusCode: 409, payload: { error: 'invalid_request', code: 'target_unavailable', requestId: 'request', managedAdmission: receipt },
   });
   for (const payload of [
-    { error: 'invalid_request', code: 'invalid_encrypted_envelope', managedAdmission: receipt },
-    { error: 'invalid_token', managedAdmission: receipt },
     { error: 'invalid_request', code: 'target_unavailable', managedAdmission: { managedId: '' } },
-    { error: 'invalid_request', code: 'target_unavailable', managedAdmission: { ...receipt, operationId: 'fabricated' } },
   ]) expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse(payload).success).toBe(false);
+  expect(externalActionApi.ExternalActionHttpErrorSchema.parse({
+    error: 'invalid_request', code: 'invalid_encrypted_envelope', managedAdmission: receipt,
+  })).toEqual({ error: 'invalid_request', code: 'invalid_encrypted_envelope' });
+  expect(externalActionApi.ExternalActionHttpErrorSchema.parse({ error: 'invalid_token', managedAdmission: receipt }))
+    .toEqual({ error: 'invalid_token' });
+  expect(externalActionApi.ExternalActionHttpErrorSchema.parse({
+    error: 'invalid_request', code: 'target_unavailable', managedAdmission: { ...receipt, operationId: 'fabricated' },
+  })).toEqual({ error: 'invalid_request', code: 'target_unavailable', managedAdmission: receipt });
   expect(() => externalActionApi.projectExternalActionHttpError('invalid_envelope', 'request', receipt)).toThrow();
 });
 
@@ -757,7 +785,7 @@ it('carries Home-issued invocation authority only in the trusted daemon dispatch
   }).success).toBe(false);
 });
 
-import {
+import { isExternalActionProjectSessionDefaultsReadAdmittedV1,
   EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES,
   EXTERNAL_ACTION_RELAY_REQUEST_SOCKET_MIN_BUFFER_BYTES,
   EXTERNAL_ACTION_RELAY_RESPONSE_SOCKET_MIN_BUFFER_BYTES,
@@ -834,7 +862,8 @@ describe('External Action API envelope v1', () => {
       expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...http, phase }).success).toBe(false);
     }
     expect(externalActionApi.parseExternalActionDaemonDispatchResult({ ...relay, errorCode: 'invalid_encrypted_envelope' })).toBeNull();
-    expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...http, code: 'invalid_encrypted_envelope' }).success).toBe(false);
+    expect(externalActionApi.ExternalActionHttpErrorSchema.parse({ ...http, code: 'invalid_encrypted_envelope' }))
+      .toEqual({ error: http.error, code: 'invalid_encrypted_envelope', requestId: http.requestId });
     expect(externalActionApi.parseExternalActionDaemonDispatchResult({ ...relay, input: 'private-input' })).toBeNull();
     expect(parseExternalActionDaemonDispatchResultV1(relay)).toBeNull();
   });
@@ -878,7 +907,7 @@ describe('External Action API envelope v1', () => {
         machineId: 'machine-runner-1',
         installationId: 'installation-1',
         machineContentKeyFingerprint: `runner-machine-content-key-sha256:${'a'.repeat(64)}`,
-        accountSignatureBase64Url: 'A'.repeat(86),
+        accountSignatureBase64Url: 'A'.repeat(4_412),
       },
     };
 
@@ -1104,7 +1133,10 @@ describe('External Action API envelope v1', () => {
           actionHandlerInvocation: 'notStarted',
         },
       })),
-    })).toBeNull();
+    })).toEqual({
+      kind: 'response',
+      prepared: prepareExternalActionResponseEnvelopeV1(response),
+    });
     expect(ExternalActionDaemonDispatchResultV1Schema.safeParse({
       kind: 'invalid_request',
       errorCode: 'request_too_large',
@@ -1173,7 +1205,7 @@ describe('External Action API envelope v1', () => {
     const authority = projectExternalActionHttpError('present_user_required', 'request-not-disclosed');
     expect(authority).toEqual({ statusCode: 403, payload: { error: 'present_user_required' } });
     expect(ExternalActionHttpErrorSchema.parse(authority.payload)).toEqual(authority.payload);
-    expect(ExternalActionHttpErrorSchema.safeParse({ ...authority.payload, authority: 'present_user' }).success).toBe(false);
+    expect(ExternalActionHttpErrorSchema.parse({ ...authority.payload, authority: 'present_user' })).toEqual(authority.payload);
     const scope = projectExternalActionHttpError('credential_scope_denied', 'request-correlated');
     expect(scope).toEqual({ statusCode: 403, payload: { error: 'credential_scope_denied', requestId: 'request-correlated' } });
     expect(ExternalActionHttpErrorSchema.parse(scope.payload)).toEqual(scope.payload);
@@ -1181,7 +1213,9 @@ describe('External Action API envelope v1', () => {
       .toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', requestId: 'request-correlated' });
     expect(externalActionApi.readActionCredentialScopeDeniedHttpFailureV1(403, { ...scope.payload, details: {} }))
       .toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', requestId: 'request-correlated', details: {} });
-    for (const payload of [{ ...scope.payload, unknownTransitFact: true }, { error: 'unknown_denial' }, null, []]) {
+    expect(externalActionApi.readActionCredentialScopeDeniedHttpFailureV1(403, { ...scope.payload, unknownTransitFact: true }))
+      .toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', requestId: 'request-correlated' });
+    for (const payload of [{ error: 'unknown_denial' }, null, []]) {
       expect(externalActionApi.readActionCredentialScopeDeniedHttpFailureV1(403, payload)).toBeNull();
     }
     for (const status of [200, 400, 401, 404, 500]) {
@@ -1194,10 +1228,10 @@ describe('External Action API envelope v1', () => {
       error: 'credential_scope_denied',
       diagnostic: { admissionStage: 'execution_authorization', grantReason: 'create_not_granted' },
     });
-    expect(ExternalActionHttpErrorSchema.safeParse({
+    expect(ExternalActionHttpErrorSchema.parse({
       ...placement.payload,
       details: { target: 'must-not-cross' },
-    }).success).toBe(false);
+    })).toEqual(placement.payload);
   });
 
   it('carries a safe Home authorization cause through the protected Action outer refusal', () => {
@@ -1208,8 +1242,8 @@ describe('External Action API envelope v1', () => {
       error: 'invalid_request', code: 'action_not_admitted', requestId: 'mint-request', failureCause,
     } });
     expect(ExternalActionHttpErrorSchema.parse(projected.payload)).toEqual(projected.payload);
-    expect(ExternalActionHttpErrorSchema.safeParse({ ...projected.payload,
-      failureCause: { ...failureCause, message: 'PRIVATE_MINT_CAUSE' } }).success).toBe(false);
+    expect(ExternalActionHttpErrorSchema.parse({ ...projected.payload,
+      failureCause: { ...failureCause, message: 'PRIVATE_MINT_CAUSE' } })).toEqual(projected.payload);
   });
 
   it('owns separate request and response relay carrier byte ceilings', () => {
@@ -1315,7 +1349,7 @@ describe('External Action API envelope v1', () => {
     expect(serialized.byteLength).toBe(new TextEncoder().encode(serialized.body).byteLength);
   });
 
-  it('keeps the external Action response envelope closed while preserving an admitted domain failure', () => {
+  it('projects additive external Action response fields while preserving an admitted domain failure', () => {
     const response = {
       v: 1,
       actionId: 'session.spawn_new',
@@ -1329,24 +1363,25 @@ describe('External Action API envelope v1', () => {
 
     expect(ExternalActionResponseEnvelopeV1Schema.parse(response)).toEqual(response);
     expect(parseExternalActionResponseEnvelopeV1(response)).toEqual(response);
-    expect(ExternalActionResponseEnvelopeV1Schema.safeParse({
+    expect(parseExternalActionResponseEnvelopeV1({
       ...response,
       daemonOnlyDiagnostic: 'must not cross the public boundary',
-    }).success).toBe(false);
-    expect(ExternalActionResponseEnvelopeV1Schema.safeParse({
+    })).toEqual(response);
+    expect(ExternalActionResponseEnvelopeV1Schema.parse({
       ...response,
       execution: {
         ...response.execution,
         actionHandlerInvocation: 'notStarted',
       },
-    }).success).toBe(false);
+    })).toEqual(response);
     expect(parseExternalActionResponseEnvelopeV1({
       ...response,
       execution: {
         ...response.execution,
         actionHandlerInvocation: 'notStarted',
+        result: { private: true },
       },
-    })).toBeNull();
+    })).toEqual(response);
   });
 
   it('projects daemon-private execution metadata before a response reaches the strict public envelope', () => {
@@ -1362,7 +1397,7 @@ describe('External Action API envelope v1', () => {
       },
     };
 
-    expect(projectExternalActionResponseEnvelopeV1(rawResponse)).toEqual({
+    const publicResponse = {
       v: 1,
       actionId: 'action.invoke',
       execution: {
@@ -1371,11 +1406,12 @@ describe('External Action API envelope v1', () => {
         error: 'Target rejected this request',
         details: { reason: 'policy' },
       },
-    });
+    };
+    expect(projectExternalActionResponseEnvelopeV1(rawResponse)).toEqual(publicResponse);
     expect(projectExternalActionResponseEnvelopeV1({
       ...rawResponse,
       daemonOnlyDiagnostic: 'must not cross the relay envelope',
-    })).toBeNull();
+    })).toEqual(publicResponse);
   });
 
   it('projects internal execution metadata off both external Action result arms', () => {
@@ -1438,4 +1474,26 @@ it('projects a validated V1 outer request ID onto its failure without changing s
   const success = { ok: true as const, result: {} };
   expect(externalActionApi.readExternalActionResponseExecutionV1({ ...parsed, execution: success })).toEqual(success);
   expect(externalActionApi.parseExternalActionResponseEnvelopeV1(envelope)).toEqual(envelope);
+});
+
+describe('a Review start that reads the defaults of its person\'s Team and Home', () => {
+  type Binding = Parameters<typeof isExternalActionProjectSessionDefaultsReadAdmittedV1>[0];
+  const machine = { target: { kind: 'machine', machineId: 'machine' } };
+  const session = { target: { kind: 'session', sessionId: 'session' } };
+  const guest = { custodianAccountId: 'owner' };
+  it.each([
+    ['on the person\'s own computer', machine, true],
+    ['as a guest with Full access', { ...machine, ...guest }, true],
+    ['as a guest with Full access, from a Session', { ...session, ...guest }, true],
+    ['as a guest with Restricted access', { ...machine, ...guest, restrictedTarget: true }, false],
+    ['as a guest with Restricted access, from a Session', { ...session, ...guest, restrictedTarget: true }, false],
+    ['sealed to one Review', { ...machine, ...guest, restrictedReviewStartCodec: true }, false],
+  ] as const)('%s', (_, place, admitted) => {
+    const binding = { actionId: 'review.start', accountId: 'person', custodianAccountId: 'person', machineId: 'machine',
+      authentication: { kind: 'account', tokenEpoch: 1 }, ...place } as unknown as Binding;
+    for (const read of ['teams.get', 'home.governance.get']) {
+      expect(isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, read), read).toBe(admitted);
+    }
+    expect(isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, 'teams.policy.set')).toBe(false);
+  });
 });

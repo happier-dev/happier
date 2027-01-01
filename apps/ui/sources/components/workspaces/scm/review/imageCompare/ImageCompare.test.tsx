@@ -45,6 +45,24 @@ describe('ImageCompare dimension reporting', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('says the caller’s reason for a missing picture beside the one there is, and opens on Swipe once both are there', async () => {
+        const preview = { enabled: true, source: { kind: 'uri' as const, uri: 'blob:image' } };
+        const after = { kind: 'present' as const, uri: 'blob:after', sizeBytes: null };
+        const view = (before: React.ComponentProps<typeof ImageCompare>['before']) => <InjectedAuthProvider credentials={null}>
+            <ImageCompare filePath="Press Enter" kind="image" alphaCapable={false} opensOn="swipe" frame={(_side, content) => typeof content === 'function' ? <>{content({ width: 400, height: 250 })}</> : content} before={before} after={after}
+                beforePreviewInput={preview} afterPreviewInput={preview} sides={{ after: { note: 'All 1,284 transactions' } }} />
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(view({ kind: 'without', state: 'empty', words: 'This step couldn’t be repeated.' }));
+        try {
+            expect(screen.getTextContent()).toContain('This step couldn’t be repeated.');
+            expect(screen.findByTestId('image-compare-after')).not.toBeNull();
+            await act(async () => screen.update(view({ kind: 'present', uri: 'blob:before', sizeBytes: null })));
+            expect(screen.findByTestId('image-compare-after')).toBeNull();
+            expect(screen.findAll(node => node.props.accessibilityRole === 'adjustable')).not.toHaveLength(0);
+            expect(screen.getTextContent()).toContain('All 1,284 transactions');
+        } finally { await screen.unmount(); }
+    });
+
     it('takes keyboard input on the web Swipe divider', async () => {
         const originalPlatform = Platform.OS;
         Object.assign(Platform, { OS: 'web' });

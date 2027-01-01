@@ -86,12 +86,15 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
             ? resolveGitDefaultRef({ remoteHeadRefsOutput: originHead.stdout, remotes: [], upstreamRef: null })
             : null;
           let candidateBaseRefs: string[];
+          // Without every answer, only a positive match is proof.
+          let incomplete = false;
           if (defaultRemoteRef) {
             candidateBaseRefs = [`refs/remotes/${defaultRemoteRef}`];
           } else {
             const originRefs = await command(path, ['for-each-ref', '--format=%(objectname)%09%(refname)', 'refs/remotes/origin']);
             const tips = new Set<string>();
-            if (originRefs.success && !originRefs.outputLimitExceeded) {
+            incomplete = !originRefs.success || originRefs.outputLimitExceeded === true;
+            if (!incomplete) {
               for (const row of originRefs.stdout.trim().split(/\r?\n/u)) {
                 const [tip, ref] = row.split('\t');
                 if (tip && ref && !ref.endsWith('/HEAD')) tips.add(tip);
@@ -107,7 +110,6 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
             }
           }
           let mergedByPatchId = false;
-          let rejectedProbe = false;
           // Each distinct tip is one proof candidate. Exit as soon as one proves publication.
           for (const baseRef of candidateBaseRefs) {
             signal?.throwIfAborted();
@@ -117,11 +119,12 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
                 mergedByPatchId = true;
                 break;
               }
+              if (result.incomplete) incomplete = true;
             } catch {
-              rejectedProbe = true;
+              incomplete = true;
             }
           }
-          if (!mergedByPatchId) return rejectedProbe ? unavailable : retained('unpublished_commits');
+          if (!mergedByPatchId) return incomplete ? unavailable : retained('unpublished_commits');
         }
         verifiedHeadOid = headOid;
         return null;

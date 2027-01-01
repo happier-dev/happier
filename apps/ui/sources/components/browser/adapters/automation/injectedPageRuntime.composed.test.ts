@@ -43,14 +43,19 @@ function mountCollector() {
     };
 }
 
+// jsdom provides the DOM and style cascade, but does not lay it out.
+function mockRenderedFragment(element: Element): void {
+    const rects = [new DOMRect(10, 10, 100, 25)];
+    vi.spyOn(element, 'getClientRects')
+        .mockReturnValue(Object.assign(rects, { item: (index: number) => rects[index] ?? null }));
+}
+
 beforeEach(() => {
     vi.useFakeTimers();
     // jsdom has no canvas/WebGL capability; the collector's platform probe should report that.
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     document.body.innerHTML = '<input id="field" class="field" aria-label="Title" value="before">';
-    // jsdom provides the DOM and style cascade, but the mounted field needs a rendered fragment.
-    vi.spyOn(document.querySelector('#field')!, 'getClientRects')
-        .mockReturnValue(Object.assign([new DOMRect(10, 10, 100, 25)], { item: (i: number) => i === 0 ? new DOMRect(10, 10, 100, 25) : null }));
+    mockRenderedFragment(document.querySelector('#field')!);
 });
 afterEach(() => { runtimeWindow.__happierBrowserRuntime?.teardown(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -201,6 +206,8 @@ describe('mounted browser Action to installed collector', () => {
         const host = mountCollector();
         document.body.insertAdjacentHTML('beforeend', '<output id="boxes">12 https://example.test/boxes?token=private</output>');
         const locator = '#boxes';
+        const boxes = document.querySelector(locator)!;
+        mockRenderedFragment(boxes);
         const baseline = await host.run('waitFor', { locator, condition: { kind: 'text_changed' } });
         expect(baseline).toMatchObject({ status: 'succeeded', resultSummary: { text: '12 https://example.test/boxes', revision: expect.any(Number) } });
         const { revision } = baseline.resultSummary as { revision: number };
@@ -209,7 +216,7 @@ describe('mounted browser Action to installed collector', () => {
         }));
         const changed = host.run('waitFor', { locator, condition: { kind: 'text_changed', since: revision } });
         await vi.advanceTimersByTimeAsync(200);
-        document.querySelector(locator)!.textContent = '12 https://example.test/boxes?token=next';
+        boxes.textContent = '12 https://example.test/boxes?token=next';
         await vi.advanceTimersByTimeAsync(100);
         const result = await changed;
         expect(result).toMatchObject({ status: 'succeeded', resultSummary: { text: '12 https://example.test/boxes', revision: expect.any(Number) } });

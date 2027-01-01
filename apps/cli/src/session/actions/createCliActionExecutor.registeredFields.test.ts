@@ -294,6 +294,48 @@ describe('headless registered Session field Actions', () => {
     expect(boundary.patches).toEqual([]);
   });
 
+  it('lets the Bot owner and their Agent read and change one work choice', async () => {
+    if (!boundary.session) throw new Error('Missing Home fixture');
+    const bot = { kind: 'bot' } as const;
+    const birth = { value: { afterMinutes: 2 }, source: 'team', fixed: true } as const;
+    boundary.session = { ...boundary.session, metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1, bot }),
+      ownerMetadata: sealBotOwner({ v: 1, work: { bot, sessionStartSettingsV1: { coordinationHelperQuietReport: birth },
+        settings: { coordinationHelperQuietReport: { afterMinutes: 7 }, coordinationSaveAsTasks: 'always' } } }) };
+    const executor = createActionExecutor(actionDeps());
+    const owner = { surface: 'cli', authority: 'present_user', serverId: 'home' } as const;
+    const actionCaller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 });
+    const agent = { ...owner, surface: 'agent', authority: 'account_automation', actionCaller,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+        'settings.set': ['agent'], 'settings.reset': ['agent'],
+      } }),
+    } as const;
+    const input = { anchor: 'coordination.helperQuietReport', target: { kind: 'bot', serverId: 'home', sessionId } };
+    expect(await executor.execute('settings.get', input, agent)).toMatchObject({ ok: true, result: {
+      value: { afterMinutes: 7 }, started: birth, effective: { status: 'available', value: birth.value, source: 'team' },
+    } });
+    const changed = await executor.execute('settings.set', { ...input, value: { afterMinutes: 5 } }, agent);
+    expect(changed, JSON.stringify(changed))
+      .toMatchObject({ ok: true, result: { value: { afterMinutes: 5 }, started: birth, effective: { value: birth.value } } });
+    expect(await executor.execute('settings.reset', input, { ...owner, presentUserConfirmation: { actionId: 'settings.reset' } }))
+      .toMatchObject({ ok: true, result: { unset: true, started: birth, effective: { value: birth.value } } });
+    expect(readBotOwner().work?.settings).toEqual({ coordinationSaveAsTasks: 'always' });
+
+    const conflict = await executor.execute('settings.set', { ...input, value: { afterMinutes: 9 }, expectedRevision: 4 }, agent);
+    expect(conflict).toMatchObject({ ok: false, errorCode: 'conflict' });
+    const patches = boundary.patches.length;
+    boundary.session = { ...boundary.session, ownerMetadata: undefined,
+      effectiveAccess: SessionEffectiveAccessV1Schema.parse({ v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'other-person-share' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }] }) }) };
+    for (const [actionId, operation] of [
+      ['settings.get', input], ['settings.set', { ...input, value: { afterMinutes: 9 } }], ['settings.reset', input],
+    ] as const) {
+      const result = await executor.execute(actionId, operation,
+        { ...owner, presentUserConfirmation: { actionId } });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'forbidden', effectAttempted: false });
+    }
+    expect(boundary.patches).toHaveLength(patches);
+  });
+
   it.each(['plain', 'e2ee'] as const)('pauses and resumes an existing Bot through the %s owner tuple without waking it', async mode => {
     if (!boundary.session) throw new Error('Missing Home fixture');
     boundary.accountMode = mode;

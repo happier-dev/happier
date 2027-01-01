@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -10,7 +10,6 @@ import {
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import type { StorageState } from '@/sync/store/types';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -43,9 +42,9 @@ async function addHome(accountEncryptionMode: 'plain' | 'e2ee' = 'plain') {
         access: { custodian: { accountId: 'account-a', displayName: 'Account A' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [machine]);
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(5));
     const publishedMachine = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine }),
-        installationId: 'notification-installation', installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null,
+        installationId: 'notification-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null,
         replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null };
     harness.answer(serverId, '/v1/machines', { body: [publishedMachine] });
     // Requester custody uses the canonical exact read, not the ordinary census.
@@ -177,7 +176,7 @@ describe('default Action notification daemon transport', () => {
         await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [shared]);
         harness.answer(serverId, '/v1/machines/machine-owner', { body: { machine: { ...createPlainMachineRowFixture({
             id: shared.id, accountId: 'account-owner', machine: shared }), installationId: 'owner-installation',
-            installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6)).publicKey), revokedAt: null,
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(6)).publicKey, 'base64url'), revokedAt: null,
             replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null } } });
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
         const result = await createDefaultActionExecutor().execute('action.options.resolve', {

@@ -17,17 +17,18 @@ import {
  * pending (loading/in_flight/retrying), after it terminally failed (not_ready/error), and once a
  * finished tool's sidechain loaded empty. That last page cannot say whether the messages expired
  * or were never saved, so the line says both. A running tool's empty sidechain is just starting;
- * `idle` (not requested) shows nothing.
+ * `idle` (not requested) shows nothing. A Script may have made no calls, so its empty page shows nothing either.
  */
 export function shouldShowSidechainHydrationInlineStatus(params: Readonly<{
     messageCount: number;
     sidechainId: string | null;
     status: SidechainHydrationStatus;
     toolFinished: boolean;
+    normalizedToolName?: string;
 }>): boolean {
     if (!params.sidechainId) return false;
     if (params.messageCount > 0) return false;
-    if (params.status === 'loaded') return params.toolFinished;
+    if (params.status === 'loaded') return params.toolFinished && params.normalizedToolName !== 'Script';
     return params.status !== 'idle';
 }
 

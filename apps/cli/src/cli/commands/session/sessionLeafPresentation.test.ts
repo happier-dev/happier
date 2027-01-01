@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { listActionCliCommandDeclarations } from '@happier-dev/protocol/actions/actionSpecs';
-import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/commandResults';
 import { listPendingRequests, projectSessionStatusPendingRequestsV1 } from '@happier-dev/session-core/pending';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -67,6 +67,22 @@ describe('Session stop presentation', () => {
       await SESSION_STOP_PRESENTATION.presentSuccess!(payload, { command: command(), json: false, input: { sessionId: 'session' }, callerInput: {} });
       expect(output.text()).toContain('Could not save the Stop hold until Resume.');
       expect(output.text()).toContain('stop could not be confirmed');
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('treats an accepted Stop as stopping, but keeps a failed hold an error', async () => {
+    const stopOutcome = { status: 'physical_stop_unconfirmed', reason: 'daemon_stop_requested' };
+    const accepted = { sessionId: 'session', stopped: false, stopOutcome };
+    expect(SESSION_STOP_PRESENTATION.classifyResult!(accepted, { actionId: 'session.stop' })).toBeNull();
+    expect(SESSION_STOP_PRESENTATION.classifyResult!({ ...payload, stopOutcome }, { actionId: 'session.stop' }))
+      .toMatchObject({ errorCode: 'session_stop_unconfirmed', details: { holdFailure: 'metadata_tuple_conflict' } });
+    const output = captureConsoleText();
+    try {
+      await SESSION_STOP_PRESENTATION.presentSuccess!(accepted, { command: command(), json: false, input: { sessionId: 'session' }, callerInput: {} });
+      expect(output.text()).toContain('session is stopping');
+      expect(output.text()).not.toContain('could not be confirmed');
     } finally {
       output.restore();
     }

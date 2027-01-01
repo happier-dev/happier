@@ -1,5 +1,5 @@
-import { createAcpAgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { prepareOpenedGrokTranscriptSource } from '../externalSessions/agentHostStore.js';
 
@@ -23,30 +23,54 @@ function buildGrokSkillArgs(skills: AgentSessionSkillDelivery | undefined): stri
 
 // Grok's own `permission_mode` or `yolo` answers for the person in Ask. A limit chosen for this Session or Run is
 // narrower, and only this option, before `agent`, wins over that setting. YOLO is Grok's own answer too.
-function withGrokPermission(args: string[], configuration: AgentSessionOpenRequest['configuration']): string[] {
-  const permission = configuration?.permissionIntent.value;
+function readGrokPermissionFlag(
+  configuration: AgentSessionOpenRequest['configuration'],
+  permission = configuration?.permissionIntent.value,
+): string | null {
   const limited = permission === 'read-only' || permission === 'plan'
     || (configuration?.unlistedTools === 'deny' && Boolean(configuration.allowedTools?.length));
-  const own = limited ? 'default' : permission === 'yolo' ? 'bypassPermissions' : null;
-  if (!own) return args;
-  const agentAt = args.indexOf('agent');
-  return [...args.slice(0, agentAt), '--permission-mode', own, ...args.slice(agentAt)];
+  return limited ? 'default' : permission === 'yolo' ? 'bypassPermissions' : null;
 }
 
-export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
-  createAcpAgentRuntime((context, request) => {
+function withGrokPermission(args: string[], permissionFlag: string | null): string[] {
+  if (!permissionFlag) return args;
+  const agentAt = args.indexOf('agent');
+  return [...args.slice(0, agentAt), '--permission-mode', permissionFlag, ...args.slice(agentAt)];
+}
+
+export const createGrokAgentRuntime: AgentRuntimeFactory = () => Object.freeze({
+  sessions: Object.freeze({ open: createAcpConversationOpener((request, context) => {
     // The open's own notice that the conversation's model is gone, for the model the host picks next.
     const reopened = { modelGone: false };
+    const permissionFlag = readGrokPermissionFlag(request.configuration);
     return {
-      transport: {
-        kind: 'stdio',
-        executable: { kind: 'systemTool', id: GROK_ACP_COMMAND.toolId },
-        args: withGrokPermission(buildGrokSkillArgs(request.skills), request.configuration),
+      options: {
+        transport: {
+          kind: 'stdio',
+          executable: { kind: 'systemTool', id: GROK_ACP_COMMAND.toolId },
+          args: withGrokPermission(buildGrokSkillArgs(request.skills), permissionFlag),
+        },
+        skillsPluginDirectoryFlag: SKILLS_PLUGIN_DIRECTORY_FLAG,
+        prepareExternalTranscriptSource: ({ environment }) => prepareOpenedGrokTranscriptSource(environment),
+        definition: buildGrokAcpRuntimeDefinition(request.launchEnvironment?.values ?? {}, request.providerBinding, reopened),
+        sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
+        extensions: createGrokAcpRuntimeExtensions(context, reopened),
       },
-      skillsPluginDirectoryFlag: SKILLS_PLUGIN_DIRECTORY_FLAG,
-      prepareExternalTranscriptSource: ({ environment }) => prepareOpenedGrokTranscriptSource(environment),
-      definition: buildGrokAcpRuntimeDefinition(request.launchEnvironment?.values ?? {}, request.providerBinding, reopened),
-      sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
-      extensions: createGrokAcpRuntimeExtensions(context, reopened),
+      ...(!('runId' in request) && request.configuration && request.configuration.permissionIntent.value !== 'default'
+        && permissionFlag === readGrokPermissionFlag(request.configuration, 'default') ? {
+        // Safe Yolo and Default keep the same Grok launch setting. The existing provider approval handler still applies.
+        overrides(conversation) {
+          // This override is installed only for a Session open.
+          const session = conversation as AgentSessionRuntime;
+          return {
+            send(input, options) {
+              if (options?.permissionIntent !== 'default') return session.send(input, options);
+              const { permissionIntent: _launchPermission, ...sendOptions } = options;
+              return session.send(input, sendOptions);
+            },
+          } satisfies Pick<AgentSessionRuntime, 'send'>;
+        },
+      } : {}),
     };
-  });
+  }) }),
+});

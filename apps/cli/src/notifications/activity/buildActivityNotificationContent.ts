@@ -264,6 +264,8 @@ export function buildActivityNotificationContent(
         ...(event.open?.kind === 'workflow_run' ? { runId: event.open.runId } : {}),
         ...(event.open?.kind === 'data_view'
           ? { dataView: { artifactId: event.open.artifactId, revision: event.open.revision } } : {}),
+        ...(event.numberCheck ? { numberCheck: event.numberCheck } : {}),
+        ...(event.crossing === undefined ? {} : { crossing: event.crossing }),
       },
     };
   }
@@ -379,7 +381,7 @@ export function buildActivityNotificationContent(
         data: {
           topic: event.topic,
           ...(automaticReset ? { recoveryReason: 'automatic_quota_reset' } : {}),
-          sessionId: event.sessionId,
+          ...(event.sessionId === undefined ? {} : { sessionId: event.sessionId }),
           serviceId: event.serviceId,
           issueFingerprint: event.issueFingerprint,
           groupId: event.groupId ?? null,
@@ -396,7 +398,7 @@ export function buildActivityNotificationContent(
       data: {
         topic: event.topic,
         ...(automaticReset ? { recoveryReason: 'automatic_quota_reset' } : {}),
-        sessionId: event.sessionId,
+        ...(event.sessionId === undefined ? {} : { sessionId: event.sessionId }),
         serviceId: event.serviceId,
         serviceDisplayName,
         issueFingerprint: event.issueFingerprint,
@@ -420,7 +422,7 @@ export function buildActivityNotificationContent(
         body: reconnectRequired ? 'A provider account needs to be reconnected.' : 'A provider account could not be refreshed. Happier will retry automatically.',
         data: {
           topic: event.topic,
-          sessionId: event.sessionId,
+          ...(event.sessionId === undefined ? {} : { sessionId: event.sessionId }),
           serviceId: event.serviceId,
           profileId: event.profileId,
           status: event.status,
@@ -442,7 +444,7 @@ export function buildActivityNotificationContent(
       body,
       data: {
         topic: event.topic,
-        sessionId: event.sessionId,
+        ...(event.sessionId === undefined ? {} : { sessionId: event.sessionId }),
         serviceId: event.serviceId,
         serviceDisplayName,
         profileId: event.profileId,
@@ -468,6 +470,7 @@ export function buildActivityNotificationContent(
       requestCreatedAt: event.liveActivityRequest && 'sinceMs' in event.liveActivityRequest ? event.liveActivityRequest.sinceMs : undefined,
       toolName: event.toolName,
       toolInput: event.toolInput,
+      questionV1: event.questionV1,
       toolLabel: resolveRequestToolLabel(event.toolName, event.toolInput),
       includeMessageText: includePreview && options.requestIncludeMessageText !== false,
       toolDetails: event.toolDetails,

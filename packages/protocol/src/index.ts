@@ -389,7 +389,7 @@ export {
   ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS,
   ACCOUNT_DIRECTORY_ASSERTION_MAX_LIFETIME_MS,
   ACCOUNT_DIRECTORY_ASSERTION_MIN_LIFETIME_MS,
-  ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1,
+  ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2,
   ACCOUNT_DIRECTORY_ERROR_CODES_V1,
   ACCOUNT_DIRECTORY_HOME_HTTP_PATH_V1,
   ACCOUNT_DIRECTORY_HOME_LOGIN_ASSERTION_HTTP_PATH_V1,
@@ -4385,6 +4385,7 @@ export {
   SessionControlErrorSchema,
   SessionTurnLifecycleStatusV1Schema,
   SessionTurnInitiatorV1Schema,
+  SessionTurnHelpersOutV1Schema,
   SessionTurnWorkflowInvocationV1Schema,
   SessionTurnFactsV1Schema,
   ExactSessionTurnEndMutationV1Schema,
@@ -4506,6 +4507,7 @@ export {
   type SessionExternalIdentityClaimResponseV1,
   type SessionExternalIdentityClaimConflictV1,
   type SessionTurnLifecycleStatusV1,
+  type SessionTurnHelpersOutV1,
   type SessionTurnFactsV1,
   type ExactSessionTurnEndMutationV1,
   type ExactSessionTurnMutationPositiveReceiptV1,
@@ -7377,6 +7379,9 @@ export {
   ReviewCommentEventV1Schema,
   ReviewCommentEventKindV1Schema,
   ReviewCommentEvidenceV1Schema,
+  matchesReviewFindingCheckedComparisonV1,
+  readReviewFindingChecksV1,
+  type ReviewFindingCheckV1,
   ReviewCommentFingerprintV1Schema,
   ReviewCommentLinkedRefV1Schema,
   ReviewCommentLinkedIssueIdentityV1Schema,
@@ -7531,6 +7536,15 @@ export {
   type PlanOutputSectionV1,
   type PlanOutputMilestoneV1,
 } from './messages/structured/planOutputV1.js';
+export {
+  SessionPlanOfferInputV1Schema,
+  SessionPlanOfferOutputV1Schema,
+  SessionPlanOfferV1Schema,
+  WaitingSessionPlanOfferV1Schema,
+  type SessionPlanOfferInputV1,
+  type SessionPlanOfferV1,
+  type WaitingSessionPlanOfferV1,
+} from './messages/structured/sessionPlanOfferV1.js';
 
 export {
   DelegateOutputV1Schema,
@@ -7749,6 +7763,8 @@ export {
   settleApprovalRequestActionArgs,
   type ApprovalRequestTransitionDecision,
 } from './approvals/approvalRequestTransition.js';
+export { needsMachineApprovalResultPublicationV1 } from './actions/executor/approvalResults.js';
+export { isApprovalResultPublicationStatusV1 } from './approvals/approvalRequestStatus.js';
 export {
   approvalRequestArtifactHeaderMatches,
   approvalArtifactBodyMatchesHeaderV1,
@@ -9866,6 +9882,7 @@ export {
 export * from './reviews/reviewPublicationEvidence.js';
 export { REVIEW_IMPROVE_STOP_REASON_V1, readReviewImproveStopReasonV1, type ReviewImproveStopReasonV1 } from './reviews/reviewApplyV1.js';
 export * from './reviews/reviewTryItV1.js';
+export * from './reviews/reviewBeforeAfterV1.js';
 export * from './projects/openProjectV1.js';
 export * from './projects/openProjectDraftV1.js';
 export {

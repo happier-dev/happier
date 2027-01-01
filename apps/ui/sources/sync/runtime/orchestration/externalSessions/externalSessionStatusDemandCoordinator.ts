@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1,
     type ExternalSessionStatusDemandEntryV1,
@@ -5,6 +6,8 @@ import {
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 
 import { createExternalSessionStatusDemandBatcher } from './createExternalSessionStatusDemandBatcher';
+
+const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 export type ExternalSessionStatusDemandViewportEntry = ExternalSessionStatusDemandEntryV1 & Readonly<{
     serverId: string;
@@ -114,7 +117,7 @@ export function registerExternalSessionStatusDemandTransport(
             ) {
                 return;
             }
-            const parsed = EphemeralUpdateSchema.safeParse(update);
+            const parsed = ephemeralReader.safeParse(update);
             if (!parsed.success || parsed.data.type !== 'machine-activity') return;
             const machineId = parsed.data.id;
             const wasActive = machineActiveById.get(machineId) === true;

@@ -17,6 +17,27 @@ type Step = Readonly<{ turnId: string; inputs?: readonly (ActionRequestAttributi
 
 afterEach(() => vi.unstubAllEnvs());
 
+it('accepts a runtime cancellation with no turn ID or matching Stop request', async () => {
+  const base = createLifecycleParams({ policyAgentId: 'codex' });
+  let publish: RuntimeTurnMessageHandler | undefined;
+  const runtime = { ...base.runtime,
+    subscribeRuntimeEvents: (handler: RuntimeTurnMessageHandler) => { publish = handler; return () => undefined; },
+  } as unknown as SessionLoopLifecycleParams['runtime'] & SessionLoopLifecycleParams['hookRuntime'];
+  let reported = false;
+  await runSessionLoopLifecycle({ ...base, runtime, hookRuntime: runtime, deps: { ...base.deps,
+    runPermissionModePromptLoopFn: vi.fn(async () => {
+      if (!publish) throw new Error('Runtime events were not subscribed');
+      // A runtime event arriving without the typed turn ID must not match an absent Stop.
+      const legacyReport: unknown = {
+        kind: 'turn-cancelled', cause: 'user', sessionId: 'session-1', emittedAtMs: 1, sequence: 1,
+      };
+      publish(legacyReport as AgentSessionRuntimeEvent);
+      reported = true;
+    }),
+  } });
+  expect(reported).toBe(true);
+});
+
 /** Runs the turns, fails the last one, and answers what the row that closes it says about its person. */
 async function readFailedTurnRequester(steps: readonly Step[], requiresDurableTurnCompletionMarker: boolean,
   homeKnown: 'throughout' | 'only when the row is written' | 'only before the turn fails' = 'throughout'): Promise<unknown> {

@@ -245,6 +245,7 @@ export type UpdateEvent = {
     dataEncryptionKey: string | null;
     installationId?: string | null;
     installationPublicKey?: string | null;
+    installationMlDsa65PublicKey?: string;
     contentPublicKeyFingerprint?: string | null;
     replacedByMachineId?: string | null;
     replacedAt?: number | null;
@@ -445,6 +446,7 @@ export type EphemeralEvent = Extract<EphemeralUpdate, { type: 'local-service-pub
 // === EVENT PAYLOAD TYPES ===
 
 export interface UpdatePayload {
+    connectedAccountSignIns?: UpdateContainer['connectedAccountSignIns'];
     discussionSettingsChangedIds?: UpdateContainer['discussionSettingsChangedIds'];
     discussionAppend?: UpdateContainer['discussionAppend'];
     teamSharedResourcesAffect?: UpdateContainer['teamSharedResourcesAffect'];

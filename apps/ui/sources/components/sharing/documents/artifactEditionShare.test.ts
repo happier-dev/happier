@@ -10,6 +10,8 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 const sourceId = 'retained-report';
 const accountId = 'artifact-account';
 const header = { title: 'Release notes', kind: 'markdown', mime: 'text/markdown' };
+const privateFiling = { projectKey: 'private-project', projectSourceId: 'private-source',
+    returned: { v: 1, at: 2, by: { kind: 'session', id: 'private-session' }, bodyVersion: 2 } };
 const copyId = '4c0b9f1e-6d2a-4c57-9f3e-1f1d5a6b7c80';
 const secondRecipient = { kind: 'account', accountId: 'second-reader' } as const;
 const recipient = { kind: 'account', accountId: 'reader' } as const;
@@ -33,11 +35,11 @@ it('copies the version once, under the title that was shown, and only gives the 
     } });
     home.boundary.replaceStoredRow({ id: sourceId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
         header: encodePlainArtifactStoredContent({ ...header, title: 'Renamed while the window was open', sourcePath: '/private/report.md',
-            sessionId: 'private-session', projectKey: 'private-project', returned: { projectId: 'private-project' }, sharing: { existing: 'private' } }),
+            sessionId: 'private-session', ...privateFiling, sharing: { existing: 'private' } }),
         headerVersion: 1, body: encodePlainArtifactStoredContent({ body: 'Edition three' }), bodyVersion: 3,
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 3, createdAt: 1, updatedAt: 3 });
     const scope = { serverId: home.home.id, accountId };
-    const share = createArtifactEditionShare({ artifactId: sourceId, bodyVersion: 2, shown: { title: header.title, header }, copyId, scope });
+    const share = createArtifactEditionShare({ artifactId: sourceId, bodyVersion: 2, shown: { title: header.title, header: { ...header, ...privateFiling } }, copyId, scope });
     expect(home.boundary.list().map(row => row.id)).toEqual([sourceId]);
 
     const intent = { recipients: [recipient, secondRecipient], signedInLink: false };

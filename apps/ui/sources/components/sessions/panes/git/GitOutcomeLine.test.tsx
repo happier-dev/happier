@@ -124,6 +124,41 @@ describe('GitOutcomeLine (Git lab C/S/SX)', () => {
         expect(screen.root.findAll((node) => node.props.testID === 'session-git-outcome-succeeded')).toHaveLength(0);
     });
 
+    it('keeps what the pane knew when a push started for its result, through the real mutation log', async () => {
+        projectManager.clear();
+        projectManager.addSession(createSessionFixture({ id: 'push-session', metadata: { machineId: 'm1', path: '/repo', host: 'host' } }));
+        const read = () => selectScmWriteOperation({
+            inFlight: projectManager.getSessionProjectScmInFlightOperation('push-session'),
+            log: projectManager.getSessionProjectScmOperationLog('push-session'), machineReachable: true,
+        });
+        let finish!: () => void;
+        const pushed = new Promise<{ success: true }>((resolve) => { finish = () => resolve({ success: true }); });
+        const push = runSessionScmMutation({ sessionId: 'push-session', operation: 'push', cwd: '/repo', fallbackError: 'failed',
+            state: {
+                beginSessionProjectScmOperation: (sessionId, operation) => projectManager.beginSessionProjectScmOperation(sessionId, operation),
+                finishSessionProjectScmOperation: (sessionId, operationId) => projectManager.finishSessionProjectScmOperation(sessionId, operationId),
+                updateSessionProjectScmOperationProgress: (sessionId, operationId, progressText) => projectManager.updateSessionProjectScmOperationProgress(sessionId, operationId, progressText),
+                appendSessionProjectScmOperation: (sessionId, entry) => { projectManager.appendSessionProjectScmOperation(sessionId, entry); },
+            },
+            run: async ({ onDispatched }) => { onDispatched(); return pushed; },
+        });
+        await vi.waitFor(() => expect(read()?.phase).toBe('running'));
+        const running = read();
+        const screen = await render({ operation: running });
+        await act(async () => { finish(); await push; });
+        await act(async () => { screen.setProps({ operation: read(), facts: { ...FACTS, ahead: 0 } }); });
+        expect(allText(screen)).toContain('sessionGitPane.flow.done.pushCommits:{"count":3');
+        expect(allText(screen)).toContain('origin/v0.3');
+    });
+
+    it('names the fork a finished push went to, also when the pane did not see the push start', async () => {
+        const screen = await render({
+            operation: { phase: 'succeeded', action: 'push', id: 'fork', at: 2, message: '',
+                outcome: { v: 1, kind: 'succeeded', effect: { kind: 'remote', remote: 'ada', branch: 'main' }, nextActions: [] } },
+        });
+        expect(allText(screen)).toContain('sessionGitPane.flow.done.upToDate:{"target":"ada/main"}');
+    });
+
     it('names a rejected push and offers Fetch as its one recovery, and can be put away', async () => {
         const fetch = vi.fn();
         const screen = await render({

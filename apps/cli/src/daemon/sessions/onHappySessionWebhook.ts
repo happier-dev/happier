@@ -8,6 +8,8 @@ import {
 } from '@/session/shared/spawnSessionContract';
 import type { SessionCreationTerminalSpawnErrorDetail } from '@happier-dev/protocol';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectTeamCredentialBorrowerRefusalV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { describeTeamCredentialBindingRejection } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import { logger } from '@/ui/logger';
 import { readStoredCredentials } from '@/persistence';
@@ -283,9 +285,13 @@ export function buildSessionCreationTerminalSpawnErrorResult(
     return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
       errorMessage: 'The shared sandbox already has a Session', errorDetail };
   }
+  if (errorDetail.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGER_REFUSED) {
+    return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorMessage: errorDetail.refusal.error, errorDetail };
+  }
   if (errorDetail.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED) {
     return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-      errorMessage: 'Team credential binding refused during Session creation', errorDetail };
+      errorMessage: describeTeamCredentialBindingRejection(projectTeamCredentialBorrowerRefusalV1(errorDetail.reason)), errorDetail };
   }
   return {
     type: 'error',

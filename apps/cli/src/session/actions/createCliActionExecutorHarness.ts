@@ -1,3 +1,4 @@
+import { readClientActionApprovalOwner } from './clientActionReverseDispatch';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
@@ -37,7 +38,7 @@ import { readControllerDeploymentDispatch, relaysWorkflowDeploymentBackup } from
 import { createActionExecutionHookDeps } from './createActionExecutionHookDeps';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { consumeDeferredCliApprovalResult, subscribeCliApprovalChanges, type CliApprovalRequestedHandler } from './approvals/deferredResult';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { createLiveCliApprovalOrigin } from './approvals/liveOrigin';
@@ -80,6 +81,8 @@ export type RecordedApprovalExecutionObservationArgs = Readonly<{
   artifactId: string;
   expectedOrigin: Readonly<{ actionId: string; requestId: string; accountId: string; serverIdentityId: string; machineId: string }>;
   signal: AbortSignal;
+  /** Observes an affirmative decision on the exact deferred request before it settles. */
+  onApproved?(): Promise<void>;
   /** The caller already observed settlement and needs only the exact private result. */
   terminalReceipt?: true;
   /** Exact contributed Action hold being reclaimed by its Workflow coordinator. */
@@ -138,10 +141,10 @@ export function createCliActionExecutorHarness(
     } = baseDeps;
     return scopedDeps;
   })();
-  const actionSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider();
-  const originationSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({
-    scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
-  });
+  const actionSettingsProvider = params.actionsSettingsProvider ?? runWithServerHttpBaseUrl(
+    params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+    () => createActionSettingsProvider({ scopeKey: params.credentials ? resolveAccountSettingsScopeKey(params.credentials) : null }),
+  );
   // While this computer doesn't know an encrypted person's choices, stand-ins switch off what an Agent does by itself.
   // Their sealed decision already admitted a Workflow step's own Agent, so its start and its later messages use the
   // defaults. Choices their App has sent apply here as on their own computer.
@@ -169,7 +172,7 @@ export function createCliActionExecutorHarness(
   // Original CLI finite admission defers Ask to the receiving signed Machine root; projectAction
   // refuses a host-only Ask that the Account cannot preserve before anything is sent.
   const readApprovalOwner: NonNullable<ActionExecutorDeps['readApprovalOwner']> = (id, ctx, input) =>
-    requiresOriginalCliFiniteAdmission(id, ctx, input) ? 'receiver' : 'local';
+    readClientActionApprovalOwner(id) ?? (requiresOriginalCliFiniteAdmission(id, ctx, input) ? 'receiver' : 'local');
   const rawDeps: MutableActionExecutorDeps = {
     ...baseDepsForRuntime,
     ...(params.onApprovalRequested?.presentPreparedWorkflowStart ? {
@@ -178,7 +181,7 @@ export function createCliActionExecutorHarness(
     projectAction: async args => {
       if (requiresOriginalCliFiniteAdmission(args.actionId, args.context, args.input)
         && isUnpreservableOriginalCliApproval(args.actionId, args.input, args.context,
-          readHostActionsSettings(args.context), originationSettingsProvider)) {
+          readHostActionsSettings(args.context), actionSettingsProvider)) {
         return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
       }
       return await baseDepsForRuntime.projectAction!(args);
@@ -461,7 +464,7 @@ export function createCliActionExecutorHarness(
       && (request.status === 'approved' || request.status === 'rejected' || request.status === 'canceled'
         || (request.status === 'failed'
           && request.v === 2 && request.execution?.ok === false
-          && request.execution.effectAttempted === false
+          && request.execution.effectAttempted !== true
           && args.context?.authority === 'present_user'
           && request.execution.errorCode === 'approval_canceled')
         || isPreClaimRevokedPatStale);
@@ -556,7 +559,7 @@ export function createCliActionExecutorHarness(
   const resolveContext = (context: (ActionExecutorContext & Pick<RpcActionExecutorContext, 'machineAdmission'>) | undefined,
     actionId?: string) => {
     const accountSettings = !context?.externalActionExecutionAuthorization && context?.surface !== 'rpc'
-      ? originationSettingsProvider.getAccountSettings?.() : null;
+      ? actionSettingsProvider.getAccountSettings?.() : null;
     const receivingRequesterDecision = actionId === 'approval.request.decide' && context?.requesterApprovalDecision;
     return {
       ...(context ?? {}),
@@ -626,7 +629,7 @@ export function createCliActionExecutorHarness(
           sessionMemoryEnabled: params.sessionMemoryEnabled }).available)
           return { ok: false, errorCode: 'action_disabled', error: 'action_disabled' };
         if (surface === 'cli' && isUnpreservableOriginalCliApproval(dispatch.actionId, parsed.result.data, context,
-          readHostActionsSettings(context), originationSettingsProvider))
+          readHostActionsSettings(context), actionSettingsProvider))
           return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
       }
       const dispatchContext = context.actionRequestId ? context : { ...context, actionRequestId: randomUUID() };
@@ -795,6 +798,7 @@ export function createCliActionExecutorHarness(
             if (request.v === 2 ? request.approval?.flow !== 'deferred'
               : !isTargetApproval(request) || request.approvalInputCustody === 'live_only')
               return failure('approval_context_unavailable');
+            if (request.status === 'approved' || request.status === 'executing') await args.onApproved?.();
             // Ordinary approval changes invalidate the durable read. The exact
             // Session retirement above can also settle its local waiter.
             if (generation === readGeneration && !args.signal.aborted) {

@@ -122,6 +122,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "discord.automation.messageSource.setup.title": "监视 Discord 频道",
   "forgeCi.annotations.more": "加载更多注释",
   "forgeCi.artifacts.more": "加载更多构件",
+  "forgeCi.failure.handoffNote": "智能体会收到此摘要、步骤日志和注释。",
   "forgeCi.jobs.more": "加载更多作业",
   "forgeCi.log.copyLoaded": "复制已加载的日志",
   "forgeCi.log.jumpLoadedEnd": "跳到已加载日志的末尾",
@@ -138,6 +139,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "forgeCi.state.refusedAs.machineLogin": "Happier 使用了此计算机上的 {forge} CLI 登录：{login}。",
   "forgeCi.state.retry": "重试",
   "forgeCi.state.tryAgain": "再试一次",
+  "forgeCi.status.waiting": "等待中",
+  "forgeCi.status.waitingForYou": "等待你处理",
   "machineBoat.presentation.compute": "运行中的计算",
   "machineBoat.presentation.description": "托管在欧盟的沙盒",
   "machineBoat.presentation.kind": "沙盒",
@@ -639,6 +642,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analytics-views.actions.read-series": "查看数据视图的数据序列",
   "plugins.analytics-views.actions.update": "更新数据视图",
   "plugins.analytics-views.widget.description": "已保存查询在所选时间段内的结果。",
+  "plugins.analyticsViews.category.direct": "直接访问",
   "plugins.analyticsViews.page.asOf": "截至 {time}",
   "plugins.analyticsViews.page.askAgent": "询问智能体",
   "plugins.analyticsViews.page.askPrompt": "帮我看懂这个数据视图。",
@@ -647,7 +651,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.choose": "从看板中选择数据视图",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector 在另一台电脑上。",
   "plugins.analyticsViews.page.databaseQuery": "数据库查询",
-  "plugins.analyticsViews.page.databaseUnavailable": "此数据库不可用。请检查其连接和所在机器，然后重试。",
   "plugins.analyticsViews.page.deprecatedQuery": "已弃用的查询",
   "plugins.analyticsViews.page.draftQuery": "草稿查询",
   "plugins.analyticsViews.page.editChart": "编辑图表",
@@ -1337,7 +1340,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.prWatch.mode.notifyDescription": "你会收到通知；不会唤醒代理。",
   "plugins.channels.prWatch.mode.off": "关闭",
   "plugins.channels.prWatch.mode.offDescription": "PR 保持关联；不关注任何内容。",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "同时归档会话",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "PR 合并后归档会话",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "仅在空闲且没有事情等你处理时。归档可以撤销。",
   "plugins.channels.prWatch.settings.defaultMode": "默认模式",
   "plugins.channels.prWatch.settings.defaultModeDescription": "被关注的 PR 变化时代理可以做什么。每个会话都可以更改。分析、处理和自动修复可以恢复已归档的会话。",
@@ -2127,6 +2130,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.channelFile": "频道文件",
   "plugins.channels.text.channels": "渠道",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "提示重新读取权威提供方连接清单的通知（不含内容）。",
+  "plugins.channels.text.conversationAnswerText": "回复",
   "plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis": "在此电脑上接收消息并发送回复。",
   "plugins.channels.text.createBinding": "关联对话",
   "plugins.channels.text.createChallenge": "创建配对码",
@@ -2177,6 +2181,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.retryThisConversationPollQuestion": "重试此对话轮询？",
   "plugins.channels.text.saveBindingState": "保存",
   "plugins.channels.text.send": "发送",
+  "plugins.channels.text.sendConversationAnswer": "向对话发送回复",
   "plugins.channels.text.setConversationBindingEnabledState": "开启或关闭关联的对话",
   "plugins.channels.text.startConversation": "开始对话",
   "plugins.channels.text.startThisConversationQuestion": "开始此对话？",
@@ -2307,6 +2312,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.actions.connections.save-for-team": "为团队保存连接",
   "plugins.database.actions.connections.share-read-only": "以只读方式向团队共享连接",
   "plugins.database.actions.connections.unshare": "停止向团队共享连接",
+  "plugins.database.actions.queries.connection-placement": "查看已保存查询的连接所在的计算机",
   "plugins.database.actions.queries.delete": "删除已保存的查询",
   "plugins.database.actions.queries.deprecate": "弃用查询修订版",
   "plugins.database.actions.queries.list": "列出已保存的数据库查询",
@@ -2575,6 +2581,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.parameterType": "{placeholder} 的类型",
   "plugins.database.console.parameterValue": "{placeholder} 的值",
   "plugins.database.console.parametersLead": "参数 · 与语句分开发送，不会拼接到语句中",
+  "plugins.database.console.parametersLine": "第 {line} 行",
   "plugins.database.console.partial": "显示前 {count} 行",
   "plugins.database.console.read": "读取",
   "plugins.database.console.readModeChooseWrite": "此语句会更改数据库。选择“写入”即可运行。",
@@ -2632,6 +2639,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_connection_share_grant_unfinished": "连接已关联到保存的密钥。团队访问权限尚未设置完毕。请再次共享以继续。",
   "plugins.database.failure.database_connection_share_link_unfinished": "密钥已保存，但尚未关联到连接。请再次共享以继续。",
   "plugins.database.failure.database_connection_unavailable": "数据库连接不可用，请确认数据库正在运行且可以访问后再试。",
+  "plugins.database.failure.database_connection_wrong_installation": "此连接保存在这台电脑上的另一个 Happier CLI 安装中。请使用原来的安装，或重新保存此连接。",
+  "plugins.database.failure.database_connection_wrong_machine": "此连接保存在另一台电脑上。请选择保存此连接时使用的电脑。",
   "plugins.database.failure.database_editing_off": "此数据库已关闭编辑，因此未做任何更改。",
   "plugins.database.failure.database_not_an_editor": "只有此数据库的编辑者可以进行更改，因此未做任何更改。",
   "plugins.database.failure.database_outcome_unknown": "Workbench 无法确认结果，请先检查数据库发生了哪些变化再试。",
@@ -2981,6 +2990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.deprecate": "弃用修订版 {revision}",
   "plugins.database.savedQuery.deprecated": "已弃用",
   "plugins.database.savedQuery.draft": "草稿",
+  "plugins.database.savedQuery.earlierRevisions": "早期修订版",
   "plugins.database.savedQuery.editDefaults": "编辑参数默认值",
   "plugins.database.savedQuery.editViewChart": "编辑图表",
   "plugins.database.savedQuery.edited": "已编辑，未保存",
@@ -3400,6 +3410,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.failure.design_preview_source_unavailable": "此预览对应的设计已不可用。",
   "plugins.design.failure.design_renderer_unavailable": "此机器无法渲染设计。",
   "plugins.design.failure.design_repo_file_invalid": "无法读取仓库中的此设计文件。",
+  "plugins.design.failure.design_repo_folder_taken": "此文件夹中已有设计。请选择其他名称。",
   "plugins.design.failure.design_source_approval_required": "请批准此请求以继续。",
   "plugins.design.failure.design_source_unavailable": "所选图片或文件夹在此机器上不可用。",
   "plugins.design.failure.design_template_invalid_values": "这些行中有一个值无法使用。",
@@ -3532,6 +3543,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.1Page": "1 个页面",
   "plugins.design.ui.1ParameterEveryFormatUpdates": "1 个参数 · 所有格式实时更新",
   "plugins.design.ui.1Person": "1 人",
+  "plugins.design.ui.1Picture": "1 张图片",
   "plugins.design.ui.1PlacementInThisDesign": "此设计中有 1 处放置不是最新版本",
   "plugins.design.ui.1Reaction": "1 个回应",
   "plugins.design.ui.1Reference": "1 个参考",
@@ -3560,6 +3572,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.aUrlAnImageOr": "URL、图片或应用窗口。你配置的会话会将其重建为可编辑的画框。",
   "plugins.design.ui.aUrlImageOrApp": "将 URL、图片或应用窗口重建为画框",
   "plugins.design.ui.aaLarge": "AA 大字",
+  "plugins.design.ui.aboutTheOneTicked": "{name}，关于勾选的 1 张",
+  "plugins.design.ui.aboutThePhotos": "{name}，关于这些照片",
+  "plugins.design.ui.aboutTheTicked": "{name}，关于勾选的 {number} 张",
   "plugins.design.ui.accept": "接受",
   "plugins.design.ui.acceptTheModelLicenseIn": "移除背景前，请在“本地模型”中接受模型许可证。",
   "plugins.design.ui.acceptingSavesRevision": "接受后将保存版本 {value}",
@@ -3717,6 +3732,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.askTheAgentToAdd": "可以让智能体添加，或链接一个设计系统。",
   "plugins.design.ui.askTheAgentToAdjust": "让智能体调整周围的布局，或解锁 {name} 以进行更改。",
   "plugins.design.ui.askToUpdateIt": "请 {proposer} 更新",
+  "plugins.design.ui.asksYou": "{name} 问你",
   "plugins.design.ui.assetRoles": "素材角色",
   "plugins.design.ui.assets": "素材",
   "plugins.design.ui.attachedExpressions": "附加的贴纸和 GIF",
@@ -3877,7 +3893,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.commentByOn": "{someone} 对 {where} 的评论",
   "plugins.design.ui.commentModeChanged": "此项目的加密设置已更改。请重新打开并新建评论，已输入的文字会保留。",
   "plugins.design.ui.commentOnDesign": "评论设计",
-  "plugins.design.ui.commentPostingNotConfirmed": "未能确认发布。请再次点击“发送”。你的消息不会重复发布。",
+  "plugins.design.ui.commentPostingNotConfirmed": "未能确认发布。请再次点击“{button}”。你的消息不会重复发布。",
   "plugins.design.ui.commentShort": "评论",
   "plugins.design.ui.commentThread": "评论串",
   "plugins.design.ui.comments": "评论",
@@ -4068,6 +4084,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.editAltText": "编辑替代文本",
   "plugins.design.ui.editCss": "编辑 CSS",
   "plugins.design.ui.editFilters": "编辑滤镜",
+  "plugins.design.ui.editPhotos": "编辑",
   "plugins.design.ui.editRow": "编辑第 {value} 行",
   "plugins.design.ui.editStrippedPreview": "编辑精简预览",
   "plugins.design.ui.editStrippedPreviewFor": "编辑 {file} 的精简预览",
@@ -4202,6 +4219,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.gifUnavailable": " · GIF 不可用",
   "plugins.design.ui.giveAgentsInASense": "让 {name} 中的智能体更有品味",
   "plugins.design.ui.goesOntoThePage": "直接出现在你的页面上。无需发布。",
+  "plugins.design.ui.goesToAgentInThisSession": "发送给此会话中的 {agent} 以及共享该会话的所有人。不会请求新设计。",
   "plugins.design.ui.goesToThisSessionAnd": "发送到此会话以及共享该会话的所有人。不会请求新设计。",
   "plugins.design.ui.goesWithNextRelease": "随你的下一次发布上线。",
   "plugins.design.ui.googleFontsByName": "按名称使用 Google Fonts",
@@ -4393,6 +4411,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.lines": "线条",
   "plugins.design.ui.linkADesignSystemTo": "链接设计系统即可用其颜色令牌填充。",
   "plugins.design.ui.linkCards": "链接卡片",
+  "plugins.design.ui.linkHasYourQuestion": "有链接的人能看到你的问题。回答会出现在这里的照片上。",
   "plugins.design.ui.linkedDesignWorks": "关联的设计作品",
   "plugins.design.ui.linkedFromTheImageStays": "链接自 {name}。图片保留在 {name2} 上，署名会随图片一起显示。",
   "plugins.design.ui.linkedTo": "已链接到 {title} · {name} {width}",
@@ -4464,6 +4483,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.moreRowsNeedAFix": "还有 {count} 行需要修正。",
   "plugins.design.ui.moreSpacious": "更宽松",
   "plugins.design.ui.moreVariants": "更多变体",
+  "plugins.design.ui.moreWaysToStart": "更多开始方式",
   "plugins.design.ui.moreWorkIsAvailable": "还有更多作品。",
   "plugins.design.ui.moveDown": "下移",
   "plugins.design.ui.moveToAnotherProject": "移到其他项目或取消链接",
@@ -4574,6 +4594,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.onExtract": "提取时读取",
   "plugins.design.ui.onThisHome": "此 Home 上的",
   "plugins.design.ui.oneFrameShownAtDesktop": "一个画框，以桌面和手机宽度显示",
+  "plugins.design.ui.onePhotoIsGone": "有 1 张照片已不在这里",
   "plugins.design.ui.oneReferenceNeedsYou": "有一个参考需要你处理",
   "plugins.design.ui.oneResponsiveFrameReadyTo": "一个响应式画框，可立即开始绘制",
   "plugins.design.ui.oneSlide": "一张幻灯片",
@@ -4662,13 +4683,21 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.pdfIsRenderedOnA": "PDF 会在带有托管 Chromium 的已连接机器上渲染。",
   "plugins.design.ui.pencil": "铅笔",
   "plugins.design.ui.people": "{count} 人",
+  "plugins.design.ui.peopleHaveYourQuestion": "{name} 已收到你的问题。回答会出现在这里的照片上。",
+  "plugins.design.ui.personHasThePhotos": "{name} 现在可以查看照片。回答会出现在这里的照片上。",
+  "plugins.design.ui.personHasYourQuestion": "{name} 已收到你的问题。回答会出现在这里的照片上。",
   "plugins.design.ui.phone": "手机",
+  "plugins.design.ui.photoTicked": "{title}，已勾选",
   "plugins.design.ui.photos": "照片",
   "plugins.design.ui.photos2": "照片",
+  "plugins.design.ui.photosAreGone": "有 {count} 张照片已不在这里",
+  "plugins.design.ui.photosAreShared": "有链接的人现在可以查看照片。他们写的内容会出现在这里。",
+  "plugins.design.ui.photosNumberWords": "2,3,4,5,6,7,8,9,10",
   "plugins.design.ui.pickOneDesignSystemTo": "请选择一个要添加的设计系统。",
   "plugins.design.ui.pickOneWindowToRead": "请选择一个要读取的窗口。",
   "plugins.design.ui.pickPartsFromAtLeast": "请从至少两个变体中选择部分进行混合。",
   "plugins.design.ui.pickingAGoogleFamilyAdds": "选择 Google 字体系列会将其添加到此设计。",
+  "plugins.design.ui.pictures": "{count} 张图片",
   "plugins.design.ui.pinToLeftRail": "固定到左侧栏",
   "plugins.design.ui.pinToRightRail": "固定到右侧栏",
   "plugins.design.ui.placedComponentsStayLinkedTo": "放置的组件会保持与其库的链接。",
@@ -4947,6 +4976,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.selectionColors": "选区颜色",
   "plugins.design.ui.send": "发送",
   "plugins.design.ui.sendThisThreadToThe": "将此评论串发送给智能体",
+  "plugins.design.ui.sendTo": "发送给 {name}",
   "plugins.design.ui.sendToSocial": "发送到 Social",
   "plugins.design.ui.sending": "正在发送…",
   "plugins.design.ui.sendingToThisSession": "正在发送到此会话…",
@@ -4988,8 +5018,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.showToGuests": "向访客显示",
   "plugins.design.ui.showTokensAs": "令牌显示方式",
   "plugins.design.ui.showWhen": "显示条件",
+  "plugins.design.ui.showWholePhoto": "显示整张照片：{title}",
+  "plugins.design.ui.showsYou": "{name} 给你看",
   "plugins.design.ui.sideBySide": "并排",
   "plugins.design.ui.signInToAHome": "登录 Home 以使用 Design。",
+  "plugins.design.ui.signedInAnswer": "你已以 {reader} 的身份登录。你的回答会留在这些照片上，{name} 可以转给别人。",
   "plugins.design.ui.single": "单个",
   "plugins.design.ui.singleOrBulk": "单个或批量",
   "plugins.design.ui.size": "大小",
@@ -5286,6 +5319,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.thisProjectCouldNotBe": "无法连接到此项目。请在其 Home 可用时重试。",
   "plugins.design.ui.thisProjectIsUnavailable": "此项目不可用。",
   "plugins.design.ui.thisProjectsFiles": "此项目的文件",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "此项目的团队要求使用其登录方式登录。请在此设备上登录后重新打开。",
   "plugins.design.ui.thisReferenceCannotBeRead": "此处无法读取此参考。",
   "plugins.design.ui.thisReferenceCouldNotBe": "无法读取此参考。",
   "plugins.design.ui.thisRegistryCouldNotBe": "无法连接到此注册表。",
@@ -5317,6 +5351,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.token": "{name}令牌",
   "plugins.design.ui.token2": "令牌",
   "plugins.design.ui.tokenName": "令牌名称",
+  "plugins.design.ui.tokenNameInUse": "此名称已被使用。",
   "plugins.design.ui.tokenUnused": "还没有图层使用它。",
   "plugins.design.ui.tokenUsedBy": "用于 {frames}中的 {layers}。更改后会重新着色。",
   "plugins.design.ui.tokenValue": "{name} 的值",
@@ -5431,8 +5466,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.window": "窗口",
   "plugins.design.ui.windowSeen": "已查看窗口",
   "plugins.design.ui.with": "{design}，含{parts}。",
+  "plugins.design.ui.withYourFillValues": "使用你填写的值",
   "plugins.design.ui.work": "设计",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "来自你参与的所有项目和团队的设计与设计系统。",
   "plugins.design.ui.wrap": "换行",
+  "plugins.design.ui.writeAboutThem": "写点关于它们的内容",
   "plugins.design.ui.you": "你",
   "plugins.design.ui.youCanStillDecideOn": "你仍可以对此处列出的更改做决定。",
   "plugins.design.ui.youDoNotHaveEdit": "你没有此设计作品的编辑权限。",
@@ -5442,6 +5480,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.youRefined": "你优化了 {title}",
   "plugins.design.ui.youStartedKeepImproving": "你开始了“持续改进”",
   "plugins.design.ui.youStoppedKeepImprovingDuring": "你在第 {value} 轮停止了“持续改进”",
+  "plugins.design.ui.yourAnswer": "你的回答",
   "plugins.design.ui.yourDesignIsUnchanged": "你的设计没有变化。",
   "plugins.design.ui.yourDesignPreferencesCouldNot": "无法保存你的 Design 偏好设置。",
   "plugins.design.ui.yourDesignSystemsCouldNot": "无法列出你的设计系统。",
@@ -5560,34 +5599,58 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.emptyDocument": "没有可预览的内容",
   "plugins.documentPreviews.epub": "EPUB",
   "plugins.documentPreviews.expand": "展开{name}",
+  "plugins.documentPreviews.find.close": "关闭查找",
+  "plugins.documentPreviews.find.count": "第 {index} 个，共 {total} 个",
+  "plugins.documentPreviews.find.first": "显示前 {total} 个匹配项",
+  "plugins.documentPreviews.find.matchCase": "区分大小写",
+  "plugins.documentPreviews.find.matches": "{total} 个匹配项",
+  "plugins.documentPreviews.find.next": "下一个匹配项",
+  "plugins.documentPreviews.find.noMatches": "没有匹配项",
+  "plugins.documentPreviews.find.options": "查找选项",
+  "plugins.documentPreviews.find.previous": "上一个匹配项",
+  "plugins.documentPreviews.find.searching": "目前",
+  "plugins.documentPreviews.find.unavailable": "无法查找",
+  "plugins.documentPreviews.find.workbook": "在工作簿中查找",
   "plugins.documentPreviews.handoff": "请使用文件菜单下载原件。",
   "plugins.documentPreviews.limit": "已达到预览上限",
   "plugins.documentPreviews.noChapters": "没有章节",
   "plugins.documentPreviews.office.approvalCell": "单元格",
   "plugins.documentPreviews.office.approvalDescription": "图片说明",
   "plugins.documentPreviews.office.approvalFile": "文件",
+  "plugins.documentPreviews.office.approvalHeading": "所在标题",
+  "plugins.documentPreviews.office.approvalKeptFile": "保存在 Happier 中的文件",
   "plugins.documentPreviews.office.approvalNow": "当前值",
+  "plugins.documentPreviews.office.approvalParagraph": "段落",
   "plugins.documentPreviews.office.approvalPicture": "新图片",
-  "plugins.documentPreviews.office.approvalPlace": "位置",
+  "plugins.documentPreviews.office.approvalPictureNow": "幻灯片上的图片",
+  "plugins.documentPreviews.office.approvalPictureSent": "随此请求发送的图片",
+  "plugins.documentPreviews.office.approvalPlace": "位置说明",
   "plugins.documentPreviews.office.approvalReplaces": "替换",
+  "plugins.documentPreviews.office.approvalSheet": "工作表",
+  "plugins.documentPreviews.office.approvalSlide": "幻灯片",
   "plugins.documentPreviews.office.approvalText": "新文字",
   "plugins.documentPreviews.office.approvalValue": "新值",
   "plugins.documentPreviews.office.confirmEdit": "要在文件中进行这项更改吗？",
   "plugins.documentPreviews.office.edit": "更改 Office 文件",
+  "plugins.documentPreviews.office.editHelp": "请给出文件中的位置、每个新值或新文字，以及现在的内容：单元格用“was”给出存储的值，或“=”加公式；段落或幻灯片文字用位置的“text”给出。每次调用只更改一个工作表。操作中的段落和幻灯片从 1 开始计数。对于段落、幻灯片文字或图片，请先读取该位置，并将返回的“operationPlace”原样作为操作的位置。如果文件已更改，请先重新读取该位置。要撤回或重做之前的更改，请发送位置和应有的值。保留、撤销和重新应用由查看文件的人操作。",
   "plugins.documentPreviews.office.inspect": "读取 Office 文件",
   "plugins.documentPreviews.officePage.addToMessage": "添加到消息",
   "plugins.documentPreviews.officePage.allChanges": "{count} 处更改",
+  "plugins.documentPreviews.officePage.anotherPicture": "换一张图片",
   "plugins.documentPreviews.officePage.answerFirst": "请先保留或撤销上一次更改",
   "plugins.documentPreviews.officePage.applyAgain": "重新应用",
   "plugins.documentPreviews.officePage.before": "之前",
   "plugins.documentPreviews.officePage.cell": "{sheet}，{cell}",
   "plugins.documentPreviews.officePage.cells": "{sheet}，{from} 至 {to}",
   "plugins.documentPreviews.officePage.change": "更改",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "这次编辑之后，文件又有更改。你看到的是它现在的样子。",
   "plugins.documentPreviews.officePage.checkAgain": "重新检查",
   "plugins.documentPreviews.officePage.clearSelection": "清除所选内容",
   "plugins.documentPreviews.officePage.copied": "已复制",
   "plugins.documentPreviews.officePage.copy": "复制",
   "plugins.documentPreviews.officePage.couldNotCheck": "无法确认更改是否在文件中。",
+  "plugins.documentPreviews.officePage.croppedSame": "已裁剪到相同位置。",
+  "plugins.documentPreviews.officePage.effectsGone": "之前图片的效果不在这张图片上。",
   "plugins.documentPreviews.officePage.empty": "空",
   "plugins.documentPreviews.officePage.follows": "{name}现在是 {after}，原来是 {before}。",
   "plugins.documentPreviews.officePage.font": "这台电脑上没有 {font}，因此用其他字体代替。",
@@ -5595,6 +5658,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fonts": "这台电脑上没有 {fonts}，因此用其他字体代替。",
   "plugins.documentPreviews.officePage.fromBefore": "来自之前的图片",
   "plugins.documentPreviews.officePage.fromDevice": "从此设备",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "将打开单独的图片窗口",
   "plugins.documentPreviews.officePage.fromFiles": "从“文件”",
   "plugins.documentPreviews.officePage.isChanged": "此后有人更改了这个文件，无法从这里撤销这项更改。",
   "plugins.documentPreviews.officePage.isOriginal": "文件保持原样，其中没有这项更改。",
@@ -5603,31 +5667,46 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.keepAll": "全部保留",
   "plugins.documentPreviews.officePage.kept": "已保留",
   "plugins.documentPreviews.officePage.leaveIt": "保持原样",
+  "plugins.documentPreviews.officePage.mayRemain": "之前的图片可能仍在此文件中。",
   "plugins.documentPreviews.officePage.moreRows": "还有 {count} 行",
+  "plugins.documentPreviews.officePage.newText": "幻灯片 {number} 上的新文字",
   "plugins.documentPreviews.officePage.newWords": "此段落的新文字",
+  "plugins.documentPreviews.officePage.newerNotShown": "无法显示此文件的最新版本。这是上一个版本。",
   "plugins.documentPreviews.officePage.next": "下一处更改",
+  "plugins.documentPreviews.officePage.noAnswer": "这台电脑没有响应。",
   "plugins.documentPreviews.officePage.noMessage": "请先打开一个会话，再将其添加到消息。",
   "plugins.documentPreviews.officePage.notAdded": "无法将其添加到消息。",
+  "plugins.documentPreviews.officePage.notCopied": "无法在此处复制。",
+  "plugins.documentPreviews.officePage.notSentYet": "更改暂时无法发送。",
   "plugins.documentPreviews.officePage.notUndone": "没有成功。文件就是您在这里看到的样子。",
   "plugins.documentPreviews.officePage.ofChanges": "第 {number} 处，共 {count} 处更改",
   "plugins.documentPreviews.officePage.ok": "好",
   "plugins.documentPreviews.officePage.onSlide": "{slide}，“{text}”",
   "plugins.documentPreviews.officePage.ordinals": "一|二|三|四|五|六|七|八|九|十",
+  "plugins.documentPreviews.officePage.otherSlidesAsWere": "其他幻灯片保持原样。",
   "plugins.documentPreviews.officePage.paragraph": "这一段",
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph}是新的",
   "plugins.documentPreviews.officePage.paragraphNth": "第{nth}段",
   "plugins.documentPreviews.officePage.paragraphNthUnder": "“{heading}”下的第{nth}段",
   "plugins.documentPreviews.officePage.paragraphUnder": "“{heading}”下的这一段",
   "plugins.documentPreviews.officePage.password": "此文件有密码",
+  "plugins.documentPreviews.officePage.pictureBefore": "之前的图片",
+  "plugins.documentPreviews.officePage.pictureKind": "请选择 PNG、JPEG 或 GIF 图片。",
+  "plugins.documentPreviews.officePage.pictureNotTaken": "无法使用这张图片。幻灯片保持原样。",
+  "plugins.documentPreviews.officePage.pictureShows": "图片内容说明",
+  "plugins.documentPreviews.officePage.pictureWaits": "{reason}你的图片还在这里。",
   "plugins.documentPreviews.officePage.previous": "上一处更改",
   "plugins.documentPreviews.officePage.quickView": "这是简易视图，无法在此选择位置。",
   "plugins.documentPreviews.officePage.quote": "“{text}”",
   "plugins.documentPreviews.officePage.restAsWas": "其他内容保持原样。",
   "plugins.documentPreviews.officePage.selection": "所选位置",
   "plugins.documentPreviews.officePage.slideNamed": "幻灯片 {number}，{name}",
+  "plugins.documentPreviews.officePage.textIsNew": "文字已更新",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}，标志",
   "plugins.documentPreviews.officePage.thePicture": "{slide}，图片",
   "plugins.documentPreviews.officePage.undo": "撤销",
   "plugins.documentPreviews.officePage.undoAll": "全部撤销",
+  "plugins.documentPreviews.officePage.undone": "已恢复原样",
   "plugins.documentPreviews.officePage.viewerSlow": "查看器加载时间过长。这是简易视图。",
   "plugins.documentPreviews.officePage.was": "原为 {value}",
   "plugins.documentPreviews.officePage.wordsNotSaved": "这些文字还没有写入文件。",
@@ -5663,13 +5742,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.kept": "你输入的内容已保留。",
   "plugins.documentPreviews.typing.leaveIt": "保持原样",
   "plugins.documentPreviews.typing.makeIt": "改为 {value}",
+  "plugins.documentPreviews.typing.notKept": "关闭此页面后，你最后输入的内容将会丢失。",
   "plugins.documentPreviews.typing.notSaved": "你的更改未保存",
   "plugins.documentPreviews.typing.nowOriginal": "文件保持原样，其中没有你的更改。",
   "plugins.documentPreviews.typing.nowUnknown": "无法确认你的更改是否已保存。",
+  "plugins.documentPreviews.typing.readOnly": "未保存：这台电脑不允许在此处更改",
   "plugins.documentPreviews.typing.save": "保存",
   "plugins.documentPreviews.typing.saveCopy": "保存副本",
   "plugins.documentPreviews.typing.savedBy": "{name} 保存的内容",
   "plugins.documentPreviews.typing.savedCopy": "已保存为 {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "已保存为项目顶层文件夹中的 {name}",
   "plugins.documentPreviews.typing.somebodySaved": "别人保存的内容",
   "plugins.documentPreviews.typing.tapPlace": "点按你想更改的内容。",
   "plugins.documentPreviews.typing.totalBecomes": "总计将变为 {value}。",
@@ -5691,6 +5773,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.unavailable": "无法预览",
   "plugins.documentPreviews.unsupported": "不支持此文档",
   "plugins.documentPreviews.word": "Word 文档",
+  "plugins.documentPreviews.word.comments": "批注",
   "plugins.documentPreviews.word.contents": "用 Word 打开时会更新页码。",
   "plugins.documentPreviews.word.copy": "带修订标记的副本",
   "plugins.documentPreviews.word.copyFailed": "无法制作副本。此文件保持原样。",
@@ -5705,6 +5788,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.word.letterChanged": "制作此副本后，您的信件已更改，因此未保存任何内容。副本仍在这里。",
   "plugins.documentPreviews.word.noUndo": "无法撤销：之前的版本已不再保留。",
   "plugins.documentPreviews.word.olderMarks": "在 Word 中，“接受所有修订”也会接受较早的修订；“拒绝所有修订”也会撤回之前插入的内容。",
+  "plugins.documentPreviews.word.placeless": "在正文中没有对应位置",
+  "plugins.documentPreviews.word.resolved": "已解决",
   "plugins.documentPreviews.workbook": "工作簿",
   "plugins.droid.text.factoryApiKey": "Factory API 密钥",
   "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount": "使用你自己的 ElevenLabs 账户",
@@ -5881,7 +5966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.invalid.description": "请从通知或 Actions 页面的运行中重新打开审核。",
   "plugins.github.deploymentReview.loading": "正在打开审核…",
   "plugins.github.deploymentReview.notEligible": "你无法批准此环境",
-  "plugins.github.deploymentReview.notEligible.description": "GitHub 只允许指定的审核者作答。",
+  "plugins.github.deploymentReview.notEligibleReviewers": "GitHub 不允许此账号批准。审核者：{reviewers}",
   "plugins.github.deploymentReview.note": "由 GitHub 决定谁可以批准。只要有一位审核者批准，运行就会继续。",
   "plugins.github.deploymentReview.page.description": "批准或拒绝正在等你的部署。",
   "plugins.github.deploymentReview.page.title": "部署审核",
@@ -5890,7 +5975,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.resolved": "此部署不再等待审核",
   "plugins.github.deploymentReview.resolved.description": "已有人答复，或运行已继续。",
   "plugins.github.deploymentReview.retry": "重试",
-  "plugins.github.deploymentReview.reviewers": "谁可以批准",
+  "plugins.github.deploymentReview.reviewers": "审核者",
   "plugins.github.deploymentReview.stale": "更新的尝试已取代此运行",
   "plugins.github.deploymentReview.stale.description": "请从 GitHub 上的运行或 Actions 页面审核当前尝试。",
   "plugins.github.deploymentReview.subject": "此部署",
@@ -5900,6 +5985,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.unreadable.description": "没有批准或拒绝任何内容。",
   "plugins.github.deploymentReview.viewRun": "在 GitHub 上查看运行",
   "plugins.github.deploymentReview.waitUntil": "等待至",
+  "plugins.github.deploymentReview.waitingFor": "正在等待部署到 {environments}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} 可以批准",
   "plugins.github.hosting.repository.create.description": "使用所选的所有者、名称和可见性在 GitHub 上创建仓库。",
   "plugins.github.hosting.repository.create.title": "创建 GitHub 仓库",
@@ -8937,7 +9023,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.selection.selected": "所选事件",
   "plugins.sentry.ui.selectionIdentity": "这是{selection}。",
   "plugins.sentry.ui.selectionIdentityRecorded": "这是{selection}，记录于 {when}。",
-  "plugins.sentry.ui.sensitiveRetained.description": "此处显示了 {count} 个敏感值，例如事件用户字段和标签值。",
+  "plugins.sentry.ui.sensitiveRetained": "部分值可能是敏感信息",
+  "plugins.sentry.ui.sensitiveRetained.description": "消息、文件名、代码、标签和用户信息均按 Sentry 发送的原样显示。分享此事件前请先检查。",
   "plugins.sentry.ui.sentryNow": "现在Sentry",
   "plugins.sentry.ui.shortened": "一些细节被缩短",
   "plugins.sentry.ui.shortened.description": "在Sentry中打开问题以阅读完整文本。",
@@ -8977,9 +9064,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.tagsUnreadable": "无法读取此问题的 {count} 个标签。",
   "plugins.sentry.ui.unknownFile": "未知文件",
   "plugins.sentry.ui.valuesRedacted": "Sentry 隐去了部分值",
-  "plugins.sentry.ui.valuesRedacted.description": "此组织的 Sentry 规则已隐去 {count} 个值。",
+  "plugins.sentry.ui.valuesRedacted.description": "此组织的 Sentry 规则已隐去：{count} 个值。",
   "plugins.sentry.ui.valuesWithheld": "部分值已被保留不显示",
-  "plugins.sentry.ui.valuesWithheld.description": "Happier 保留了 {count} 个值，其中包括每个帧的局部变量。",
+  "plugins.sentry.ui.valuesWithheld.description": "Happier 未显示：{count} 个值。局部变量和设备详情从不显示。",
   "plugins.sentry.ui.walkStoppedShort": "Sentry 给出的下一页格式为此版本不会跟进的形式，因此列表到此为止。",
   "plugins.sentry.ui.write.archive": "归档",
   "plugins.sentry.ui.write.archived": "已在 Sentry 中永久归档",
@@ -9480,6 +9567,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.lookUpMetrics": "查询指标",
   "plugins.seo.ui.low": "低",
   "plugins.seo.ui.manyImpressionsCtrWellUnder": "展示次数很多，但 CTR 远低于你的 {siteCtr}。需要改进标题和摘要。",
+  "plugins.seo.ui.manyImpressionsFewClicks": "展示次数很多，但点击很少。需要改进标题和摘要。",
   "plugins.seo.ui.marketExample": "例如，美国英语填写 2840 和 en。",
   "plugins.seo.ui.measureAiMentions": "衡量 AI 提及",
   "plugins.seo.ui.measuresOnePageTheSame": "每次都以相同方式测量一个页面。",
@@ -9633,6 +9721,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.position3": "排名 {value}",
   "plugins.seo.ui.positionsAndClicksFromGoogle": "连接 Search Console 后，会显示来自 Google 的排名和点击次数。",
   "plugins.seo.ui.positionsClicksAndTargetPages": "排名、点击次数和目标页面属于各个站点，绝不属于列表。",
+  "plugins.seo.ui.post": "帖子",
   "plugins.seo.ui.present": "存在",
   "plugins.seo.ui.previewTheCardOf": "预览 {path} 的卡片",
   "plugins.seo.ui.priorPeriodNotObserved": "之前 28 天内未出现",
@@ -9646,6 +9735,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.queue": "队列",
   "plugins.seo.ui.quoteYourPagesInAi": "在 AI 回答中引用你的页面并附上链接。",
   "plugins.seo.ui.rankedByTheTimeEach": "按各项节省的时间排序。",
+  "plugins.seo.ui.rate": "转化率",
   "plugins.seo.ui.readFromThe1PageAlready": "读取自已抓取的 1 个页面。检查链接不会产生新请求。",
   "plugins.seo.ui.readFromThePagesAlready": "读取自已抓取的 {count} 个页面。检查链接不会产生新请求。",
   "plugins.seo.ui.readingBotVisits": "正在读取机器人访问",
@@ -9827,6 +9917,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.visits2": "访问",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "从你的某条帖子开始的访问和转化。",
   "plugins.seo.ui.visitsByPostAppearOnce": "Social 与 Analytics 共享发布链接后，会显示按帖子划分的访问。",
+  "plugins.seo.ui.visitsColumn": "访问量",
   "plugins.seo.ui.visitsFromAiAnswersAnd": "来自 AI 回答和助手的访问",
   "plugins.seo.ui.visitsFromPostsAndProfiles": "来自帖子和个人资料的访问",
   "plugins.seo.ui.volume": "搜索量",
@@ -9924,6 +10015,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaigns.empty": "还没有活动",
   "plugins.social.campaigns.empty.description": "撰写帖子时为其添加活动标记。所有带相同标记的内容会显示在这里，并附上它们为站点带来的效果。",
   "plugins.social.cancel.cleanup": "帖子已取消。无法在自动化中停用该定时任务。",
+  "plugins.social.cancel.cleanupApproval": "帖子已取消，不会发布。停用空的定时任务正等待你批准。",
   "plugins.social.column.campaign": "活动",
   "plugins.social.column.post": "帖子",
   "plugins.social.column.reply": "回复",
@@ -10045,12 +10137,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.when.now": "立即发布",
   "plugins.social.compose.when.schedule": "定时",
   "plugins.social.description": "你的代理发布了什么、何时发出，以及收到了什么反馈。",
+  "plugins.social.detail.failed.accessReplaced": "为这条帖子批准的访问权限已被替换或移除，因此没有发送任何内容。选择「重新安排时间…」，用该账号当前的访问权限发送。",
   "plugins.social.detail.failed.reason": "选择「立即发布」重试，或取消这条帖子。",
   "plugins.social.detail.partial": "已发出的部分",
   "plugins.social.detail.partial.description": "这些已经发出。准备好后再发布其余部分；不会重复发送。",
   "plugins.social.detail.partial.part": "帖子 {index}",
   "plugins.social.detail.performance": "表现",
   "plugins.social.detail.post.subtitle": "单条帖子。",
+  "plugins.social.detail.previewOn": "{network} 预览",
   "plugins.social.detail.replies": "回复",
   "plugins.social.detail.replies.allAnswered": "你已回复所有回复。",
   "plugins.social.detail.replies.none": "暂无回复。",
@@ -10059,6 +10153,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.detail.sender": "由 {machine} 发送；如果它已关机，帖子会等你处理。",
   "plugins.social.detail.thread": "串帖",
   "plugins.social.detail.thread.subtitle": "包含 {count} 条帖子的串帖。",
+  "plugins.social.detail.when": "{date}，{timeZone}。",
   "plugins.social.drafts": "草稿",
   "plugins.social.drafts.delete": "删除草稿：{title}",
   "plugins.social.drafts.deleted": "草稿已删除。",
@@ -10094,6 +10189,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.filter.state.scheduled": "已定时",
   "plugins.social.loading": "正在读取 Social 帖子",
   "plugins.social.loadingAccounts": "正在读取已连接的账户",
+  "plugins.social.media.missing": "{file}，文件缺失",
   "plugins.social.metric.bookmarks": "收藏",
   "plugins.social.metric.conversions": "转化次数",
   "plugins.social.metric.impressions": "曝光量",
@@ -10135,16 +10231,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.posted.scheduledOne": "已安排 1 条帖子。",
   "plugins.social.posted.view": "查看帖子",
   "plugins.social.posted.viewQueue": "查看队列",
+  "plugins.social.publish.changedMeanwhile": "该帖子在此期间已被修改，因此这次没有发送任何内容。请查看后再次点按“{action}”。",
   "plugins.social.publish.unconfirmed": "平台未确认该帖子。请先检查个人主页，再重试。",
   "plugins.social.published": "已发布",
   "plugins.social.published.empty": "还没有已发布的内容",
   "plugins.social.published.empty.description": "你的代理发出的帖子会显示在这里，并附带数据和回复。",
   "plugins.social.published.likes": "{count} 个赞",
   "plugins.social.published.likesOne": "1 个赞",
+  "plugins.social.published.post": "已发布",
   "plugins.social.published.replies": "{count} 条回复",
   "plugins.social.published.repliesNew": "{count} 条回复，{waiting} 条新回复",
   "plugins.social.published.repliesNewOne": "1 条新回复",
   "plugins.social.published.repliesOne": "1 条回复",
+  "plugins.social.published.thread": "已发布包含 {count} 条帖子的串帖",
+  "plugins.social.published.viewOn": "在 {network} 上查看",
   "plugins.social.published.views": "{count} 次浏览",
   "plugins.social.published.viewsOne": "1 次浏览",
   "plugins.social.queue": "队列",
@@ -10247,6 +10347,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.state.mediaMissing.reason.bare": "{file} 已被移动或删除",
   "plugins.social.state.missed": "已错过",
   "plugins.social.state.missed.reason": "{time} 时 {machine} 处于离线状态",
+  "plugins.social.state.missed.reason.unnamed": "{time} 时计算机处于离线状态",
   "plugins.social.state.notConfirmed": "未确认",
   "plugins.social.state.notConfirmed.claim": "已开始发送。请在平台上查看此帖子。",
   "plugins.social.state.notConfirmed.reason": "{network} 未及时响应",
@@ -10264,7 +10365,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.calendarDateRangeDescription": "按计划日期显示排队中的帖子，按发布日期显示已发布的帖子。传递下一个游标时请使用相同的范围。",
   "plugins.social.text.calendarRange": "日历范围",
   "plugins.social.text.cancelAScheduledSocialPost": "取消已安排的社交帖子",
-  "plugins.social.text.cancelTheScheduledPostQuestion": "取消已安排的帖子？",
+  "plugins.social.text.cancelTheScheduledPostConsequence": "它不会发布。",
+  "plugins.social.text.cancelTheScheduledPostQuestion": "将这条帖子移出发布计划？",
   "plugins.social.text.confirmTheOriginalSendHasStoppedBefore": "在记录已验证的结果之前，请确认原始发送已经停止。",
   "plugins.social.text.deleteASocialDraft": "删除社交草稿",
   "plugins.social.text.deleteThisDraftQuestion": "删除此草稿？",
@@ -10297,6 +10399,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.readWhatNextPostsCanBuildOn": "读取下周社交帖子可参考的内容",
   "plugins.social.text.reconcileAScheduledSocialPost": "核对已安排的社交帖子",
   "plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion": "记录已验证的发布结果？",
+  "plugins.social.text.removeScheduledPost": "移除帖子",
   "plugins.social.text.reply": "回复",
   "plugins.social.text.replyToASocialPost": "回复社交帖子",
   "plugins.social.text.result": "结果",
@@ -10333,6 +10436,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.actions.exceptions.get-v1": "查看单个 Happier 异常",
   "plugins.telemetry.actions.exceptions.list-instances-v1": "发现 Happier 异常",
   "plugins.telemetry.actions.exceptions.scan-v1": "查看 Happier 异常列表",
+  "plugins.telemetry.actions.funnel.read": "查看漏斗",
   "plugins.telemetry.actions.funnel.set": "保存产品转化漏斗",
   "plugins.telemetry.capture.costNotReported": "未报告费用",
   "plugins.telemetry.capture.endpoints": "端点",
@@ -10598,8 +10702,45 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.approval.configured.single": "一个条目",
   "plugins.triage.approval.configured.start": "启动新会话",
   "plugins.triage.approval.configured.title": "运行此分流操作？",
+  "plugins.triage.cameBack.answer": "答复",
+  "plugins.triage.cameBack.comment": "给该议题的评论",
+  "plugins.triage.cameBack.commentLine": "不会自动发布。复制后可随意修改，再到那里发布。",
   "plugins.triage.cameBack.earlierCode": "代码的较早状态",
   "plugins.triage.cameBack.title": "交回的结果",
+  "plugins.triage.closing.afterAll": "还是关闭它",
+  "plugins.triage.closing.answer": "没有需要修复的。发送这个回答吗？",
+  "plugins.triage.closing.answerGoes": "将以你的名义发布到 {issue}：",
+  "plugins.triage.closing.answerTo": "没有需要修复的。发送给 {name} 吗？",
+  "plugins.triage.closing.arrived": "你的评论已送达",
+  "plugins.triage.closing.canChange": "你可以修改",
+  "plugins.triage.closing.closeUnknown": "尚不清楚 {issue} 是否已关闭。“重试”会先查看。",
+  "plugins.triage.closing.closing": "正在关闭…",
+  "plugins.triage.closing.commentAndClose": "评论并关闭 {issue}",
+  "plugins.triage.closing.commentAndCloseIt": "评论并关闭",
+  "plugins.triage.closing.commentAndMove": "评论并移至 {status}",
+  "plugins.triage.closing.commentRefused": "{source} 没有接受你的评论",
+  "plugins.triage.closing.commentThere": "你的评论已在那里。",
+  "plugins.triage.closing.commentUnknown": "你的评论可能已在那里，也可能没有。“重试”会先查看，不会重复发布。",
+  "plugins.triage.closing.ifYouComment": "如果你添加评论，它会以你的名义在那里发布。",
+  "plugins.triage.closing.inYourName": "将以你的名义在那里发布：",
+  "plugins.triage.closing.leaveForNow": "暂时不管",
+  "plugins.triage.closing.leaveOpen": "保持打开",
+  "plugins.triage.closing.left": "你让 {issue} 保持打开",
+  "plugins.triage.closing.look": "正在查看…",
+  "plugins.triage.closing.lookAt": "查看 {issue}",
+  "plugins.triage.closing.looking": "正在查看 {issue}",
+  "plugins.triage.closing.lookingClosed": "它关闭了吗？",
+  "plugins.triage.closing.lookingFor": "你的评论在吗？它关闭了吗？",
+  "plugins.triage.closing.maybeOpen": "{issue} 可能仍处于打开状态",
+  "plugins.triage.closing.maybeThere": "尚不清楚你的评论是否在那里。",
+  "plugins.triage.closing.moving": "正在移动…",
+  "plugins.triage.closing.notKnown": "尚不清楚",
+  "plugins.triage.closing.onlyClosing": "只差关闭这一步，现在正在进行。",
+  "plugins.triage.closing.posted": "已发布",
+  "plugins.triage.closing.posting": "正在发布…",
+  "plugins.triage.closing.thisIssue": "这个议题",
+  "plugins.triage.closing.tryAgain": "重试",
+  "plugins.triage.closing.unanswered": "{source} 没有回应，所以我们还不知道",
   "plugins.triage.comparison.choose": "选择比较",
   "plugins.triage.comparison.empty": "没有可比较的拉取请求",
   "plugins.triage.comparison.search": "搜索拉取请求",
@@ -10904,6 +11045,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.result.commentsMany": "已向 {forge} 发布 {count} 条评论。",
   "plugins.triage.publication.result.commentsOne": "已向 {forge} 发布 1 条评论。",
   "plugins.triage.publication.result.failed": "未发布的评论：{count} 条。",
+  "plugins.triage.publication.result.none": "评审未发布",
   "plugins.triage.publication.result.partial": "评审已部分发布",
   "plugins.triage.publication.result.published": "评审已发布",
   "plugins.triage.publication.result.summaryPublished": "评审摘要已发布。",
@@ -11031,7 +11173,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceFailure.collectionUpdateRequired": "此连接需要更新。",
   "plugins.triage.sourceFailure.connectedAccounts": "已连接的账号",
   "plugins.triage.sourceFailure.effectAttempted": "已尝试执行",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub 未找到此项目。",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub 不允许批准自己的拉取请求或对其请求更改。请发表评论，或请其他账户评审。",
+  "plugins.triage.sourceFailure.github_server_error": "无法读取 GitHub。",
   "plugins.triage.sourceFailure.phase": "阶段",
   "plugins.triage.sourceFailure.posthog/not-found": "来源中找不到此条目。",
   "plugins.triage.sourceFailure.reason": "原因",
@@ -11146,23 +11290,35 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceWrite.uncertain.description": "请先在那里检查，再重试。",
   "plugins.triage.stands.accept": "接受",
   "plugins.triage.stands.accepted": "已接受",
+  "plugins.triage.stands.alertClosed": "警报已关闭",
+  "plugins.triage.stands.alertOpen": "警报未关闭",
   "plugins.triage.stands.and": "{first}，{second}",
   "plugins.triage.stands.by": "由 {name}",
   "plugins.triage.stands.byYou": "由你",
   "plugins.triage.stands.changesRequested": "已请求更改",
+  "plugins.triage.stands.closeAlert": "关闭警报",
   "plugins.triage.stands.closeIssue": "关闭议题",
+  "plugins.triage.stands.closeNamed": "关闭 {issue}",
   "plugins.triage.stands.deploy": "部署",
   "plugins.triage.stands.deployFailed": "部署失败",
   "plugins.triage.stands.deployed": "已部署",
   "plugins.triage.stands.deploying": "正在部署",
+  "plugins.triage.stands.doneLeftOpen": "相关工作已完成。",
+  "plugins.triage.stands.fixedIn": "已在 {url} 中修复。",
   "plugins.triage.stands.issueClosed": "议题已关闭",
+  "plugins.triage.stands.issueOpen": "议题未关闭",
+  "plugins.triage.stands.issueStillOpen": "该议题仍未关闭",
   "plugins.triage.stands.label": "当前进展",
   "plugins.triage.stands.merge": "合并",
+  "plugins.triage.stands.mergeLeftOpen": "合并没有关闭它。",
   "plugins.triage.stands.merged": "已合并",
   "plugins.triage.stands.merging": "等待合并",
+  "plugins.triage.stands.moveNamed": "将 {issue} 移至“{status}”",
+  "plugins.triage.stands.namedStillOpen": "{issue} 仍未关闭",
   "plugins.triage.stands.notMerged": "未合并即关闭",
   "plugins.triage.stands.review": "审查",
   "plugins.triage.stands.reviewed": "已审查",
+  "plugins.triage.stands.stillOpen": "仍未关闭",
   "plugins.triage.stands.takenBack": "已在 {reference} 中撤回",
   "plugins.triage.stands.waitsFor": "正在等待 {name}",
   "plugins.triage.status.abandoned": "已放弃",
@@ -11263,6 +11419,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.blocker.instruction": "请先选择提示词库条目，此操作才能开始工作。",
   "plugins.triage.surface.actions.blocker.label": "给这个操作起个名字。",
   "plugins.triage.surface.actions.cancel": "取消",
+  "plugins.triage.surface.actions.changesDefaults": "请求修改时的开头内容。每次仍可修改。",
   "plugins.triage.surface.actions.close": "完成",
   "plugins.triage.surface.actions.configure": "配置操作",
   "plugins.triage.surface.actions.conflict": "你的操作在别处发生了变化，因此这里没有任何改动。请重试。",
@@ -11289,11 +11446,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptMissing": "该提示词已不在你的提示词库中",
   "plugins.triage.surface.actions.field.promptNone": "不使用提示词",
   "plugins.triage.surface.actions.field.promptRequiresSession": "需要已有的会话",
+  "plugins.triage.surface.actions.field.takesTask": "接手任务",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "议题会显示谁在处理，其他人不会再开始。关闭时，会话只会被关联。",
   "plugins.triage.surface.actions.field.workspaceMode": "需要",
   "plugins.triage.surface.actions.findSession": "查找会话…",
   "plugins.triage.surface.actions.fixDeploy": "修复此次部署",
   "plugins.triage.surface.actions.form.create": "新建操作",
   "plugins.triage.surface.actions.form.update": "编辑操作",
+  "plugins.triage.surface.actions.handoverDefaults": "下一个智能体最先得知的内容。每次仍可修改。",
   "plugins.triage.surface.actions.investigateRun": "调查此运行",
   "plugins.triage.surface.actions.linkOnly": "仅关联…",
   "plugins.triage.surface.actions.linkTask": "关联到任务…",
@@ -11325,15 +11485,19 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "操作已更新",
   "plugins.triage.surface.actions.severalTasks": "未启动任何内容：你有多个任务与此有关。请打开要完成的任务并在那里启动。",
   "plugins.triage.surface.actions.start": "开始",
+  "plugins.triage.surface.actions.startByItself": "自动开始…",
+  "plugins.triage.surface.actions.startByItselfWhen": "当有议题分配给你时",
   "plugins.triage.surface.actions.startNeedsTask": "此操作未指定任务，因此会打开编辑器。",
   "plugins.triage.surface.actions.startUnavailable": "Happier 暂时无法访问你的账户，因此此操作无法开始。请稍后再试。",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "环境",
   "plugins.triage.surface.actions.subject.deploymentReceipt": "部署",
   "plugins.triage.surface.actions.subject.errorIssue": "错误分组",
+  "plugins.triage.surface.actions.subject.everything": "全部",
   "plugins.triage.surface.actions.subject.issue": "议题",
   "plugins.triage.surface.actions.subject.other": "其他所有",
   "plugins.triage.surface.actions.subject.pullRequest": "拉取请求",
   "plugins.triage.surface.actions.subject.workflowRun": "工作流运行",
+  "plugins.triage.surface.actions.takesTaskOnTasks": "在议题和任务上接手任务",
   "plugins.triage.surface.actions.title": "操作",
   "plugins.triage.surface.actions.unavailable": "Happier 现在无法访问你的账户，因此无法更改操作。",
   "plugins.triage.surface.actions.unknown": "该操作已不存在。显示你现在拥有的操作。",
@@ -11347,10 +11511,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automate": "自动化",
   "plugins.triage.surface.automateUnavailable": "无法打开此拉取请求的自动化。",
   "plugins.triage.surface.bulk.action": "操作",
+  "plugins.triage.surface.bulk.alreadyTaken": "已被接手",
   "plugins.triage.surface.bulk.cancel": "停止",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "此操作需要新的工作副本。请使用“附加到新会话”来选择创建位置。",
+  "plugins.triage.surface.bulk.card.oneSession": "一个智能体，逐个处理",
+  "plugins.triage.surface.bulk.card.organiseWithAgent": "它会把相关的内容归到一起",
+  "plugins.triage.surface.bulk.card.sessionPerEntry": "{count} 个聊天，并行进行",
+  "plugins.triage.surface.bulk.chosen": "已选择 {count} 项。",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "此操作需要在发送前审阅。请使用“附加到新会话”，以便在启动前准备好提示和条目。",
   "plugins.triage.surface.bulk.dispatch": "未启动任何内容：此界面无法连接到所请求的会话。",
+  "plugins.triage.surface.bulk.folderUnavailable": "无法创建会话文件夹。",
+  "plugins.triage.surface.bulk.giveBackFailed": "无法交还此任务。",
   "plugins.triage.surface.bulk.instructionMissing": "此操作需要指令才能开始工作。请在“配置操作”中选择提示词库条目。",
   "plugins.triage.surface.bulk.label": "批量操作",
   "plugins.triage.surface.bulk.newSession": "附加到新会话",
@@ -11359,6 +11529,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.noApplicableActions": "所选条目无法执行你配置的任何操作。",
   "plugins.triage.surface.bulk.noEntriesAvailable": "当前无法启动所选的任何条目，因此未启动任何内容。",
   "plugins.triage.surface.bulk.oneSession": "全部合并为一个会话",
+  "plugins.triage.surface.bulk.organiseWithAgent": "让智能体来组织",
   "plugins.triage.surface.bulk.pin": "置顶所选项",
   "plugins.triage.surface.bulk.preparedWorkspaceUnsupported": "此操作需要由来源准备的审阅工作区，因此未启动任何内容。",
   "plugins.triage.surface.bulk.profileMissing": "此操作的预设已不存在，因此未启动任何内容。请在“配置操作”中另选一个。",
@@ -11366,6 +11537,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.promptInvalid": "此操作的提示词没有内容，因此未启动任何内容。请先编辑提示词再重试。",
   "plugins.triage.surface.bulk.promptMissing": "此操作的提示词已不在提示词库中，因此未启动任何内容。请在“配置操作”中另选一个。",
   "plugins.triage.surface.bulk.promptUnavailable": "Happier 无法读取此操作的提示词，因此未启动任何内容。请稍后重试。",
+  "plugins.triage.surface.bulk.question": "交给谁处理？",
   "plugins.triage.surface.bulk.resolving": "正在准备…",
   "plugins.triage.surface.bulk.retry": "重试",
   "plugins.triage.surface.bulk.reviewStartUnsupported": "此处无法批量启动正式代码审查，因此未启动任何内容。",
@@ -11383,8 +11555,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} 个无法使用",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "每个拉取请求都需要自己的审查工作区。",
   "plugins.triage.surface.bulk.starting": "正在启动第 {started} / {total} 个…",
+  "plugins.triage.surface.bulk.takenBy": "已由 {session} 接手",
   "plugins.triage.surface.bulk.unpin": "取消置顶所选项",
   "plugins.triage.surface.bulk.updatingPins": "正在更新置顶项…",
+  "plugins.triage.surface.checkFix.agent": "智能体",
+  "plugins.triage.surface.checkFix.another": "使用其他智能体修复…",
+  "plugins.triage.surface.checkFix.archived": "此更改所属的会话已归档。",
+  "plugins.triage.surface.checkFix.atWork": "{agent} 会在完成当前工作后修复未通过的检查。",
+  "plugins.triage.surface.checkFix.choose": "请选择由谁修复。",
+  "plugins.triage.surface.checkFix.chooseBecause": "{cause}请选择由谁修复。",
+  "plugins.triage.surface.checkFix.gone": "无法连接此更改所属的会话。",
+  "plugins.triage.surface.checkFix.noAction": "没有为 pull request 启用修复操作。",
+  "plugins.triage.surface.checkFix.notOpened": "无法打开修复者选择。请重试。",
+  "plugins.triage.surface.checkFix.notShared": "此更改所属的电脑未与你共享。",
+  "plugins.triage.surface.checkFix.notStarted": "{agent} 已收到，但没有启动。请打开它的会话继续。",
+  "plugins.triage.surface.checkFix.notYours": "你无法在此更改所属的会话中写入。",
+  "plugins.triage.surface.checkFix.refusedAgain": "{cause}之前的尝试可能已送达，因此没有再交给其他人。",
+  "plugins.triage.surface.checkFix.sending": "正在交接失败的内容…",
+  "plugins.triage.surface.checkFix.sent": "{agent} 正在修复未通过的检查。之后会重新运行检查。",
+  "plugins.triage.surface.checkFix.unknown": "不确定 {agent} 是否已收到。重试不会重复发送。",
+  "plugins.triage.surface.checkFix.unread": "无法确定是谁做了此更改。",
   "plugins.triage.surface.close": "关闭",
   "plugins.triage.surface.column.age": "时长",
   "plugins.triage.surface.column.agent": "智能体",
@@ -11412,6 +11602,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.activity.sessionWorked": "处理了 {title}",
   "plugins.triage.surface.detail.agent.action": "需要你的关注",
   "plugins.triage.surface.detail.agent.archived": "已归档",
+  "plugins.triage.surface.detail.agent.asksYou": "在问你",
   "plugins.triage.surface.detail.agent.failed": "失败",
   "plugins.triage.surface.detail.agent.findings.one": "{count} 条发现",
   "plugins.triage.surface.detail.agent.findings.other": "{count} 条发现",
@@ -11421,12 +11612,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.agent.permission": "需要你的许可",
   "plugins.triage.surface.detail.agent.reading": "正在读取代理的工作",
   "plugins.triage.surface.detail.agent.ready": "已完成",
+  "plugins.triage.surface.detail.agent.returned": "可以查看了",
   "plugins.triage.surface.detail.agent.seeAll": "查看全部",
   "plugins.triage.surface.detail.agent.start": "开始会话",
   "plugins.triage.surface.detail.agent.tookOn": "你已在 Happier 中接手。在 {source} 中还没有人负责。",
   "plugins.triage.surface.detail.agent.work": "{agent} 的工作",
   "plugins.triage.surface.detail.agent.workUnnamed": "智能体的工作",
   "plugins.triage.surface.detail.agent.working": "工作中",
+  "plugins.triage.surface.detail.chooseJob": "选择作业",
   "plugins.triage.surface.detail.connection": "连接",
   "plugins.triage.surface.detail.entryAbsent": "这个条目不再在源处。",
   "plugins.triage.surface.detail.entryIdentity": "条目详情",
@@ -11471,6 +11664,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "没有可关联的任务",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "无法读取关联的任务。",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "无法取消关联 {task}。请重试。",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier 无法连接到任何电脑来读取此内容。电脑恢复连接后，页面会自动重新读取。",
   "plugins.triage.surface.detail.moreActions": "更多操作",
   "plugins.triage.surface.detail.mountError.description": "Happier 无法打开来源自己的此条目视图。上方摘要是此列表已知的全部内容。",
   "plugins.triage.surface.detail.mountError.title": "此源的详情视图不可用",
@@ -11524,6 +11718,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.tab.session": "会话",
   "plugins.triage.surface.detail.tabs": "条目详情",
   "plugins.triage.surface.detail.taskDeleted": "你无法打开此任务。它可能已被删除，或未与你共享。",
+  "plugins.triage.surface.detail.trackerUnavailable": "你无法在 {source} 中打开此项",
+  "plugins.triage.surface.detail.trackerUnavailableUnnamed": "你无法在其问题跟踪器中打开此项",
   "plugins.triage.surface.detail.type": "类型",
   "plugins.triage.surface.detail.via": "通过 {name}",
   "plugins.triage.surface.drop.linkSession": "关联会话",
@@ -11676,9 +11872,12 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.blocked": "被 {source} 阻止",
   "plugins.triage.surface.merge.row.blocked.detail": "{source} 报告暂时无法合并，但没有说明原因",
   "plugins.triage.surface.merge.row.checks": "必需检查",
-  "plugins.triage.surface.merge.row.checks.allPassed.one": "{count} 项全部通过",
-  "plugins.triage.surface.merge.row.checks.allPassed.other": "{count} 项全部通过",
+  "plugins.triage.surface.merge.row.checks.allPassed.one": "{count} 项检查全部通过",
+  "plugins.triage.surface.merge.row.checks.allPassed.other": "{count} 项检查全部通过",
+  "plugins.triage.surface.merge.row.checks.failedName": "“{name}”未通过",
   "plugins.triage.surface.merge.row.checks.failedNames": "{names} 未通过",
+  "plugins.triage.surface.merge.row.checks.othersPassed.one": "其余 {count} 项检查已通过",
+  "plugins.triage.surface.merge.row.checks.othersPassed.other": "其余 {count} 项检查已通过",
   "plugins.triage.surface.merge.row.checks.passedOf": "{total} 项中已通过 {passed} 项",
   "plugins.triage.surface.merge.row.checks.running.one": "{count} 项运行中",
   "plugins.triage.surface.merge.row.checks.running.other": "{count} 项运行中",
@@ -11694,15 +11893,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.review.approvedBy": "{names} 已批准",
   "plugins.triage.surface.merge.row.review.changes": "已要求更改 · 等待新的评审",
   "plugins.triage.surface.merge.row.review.changesBy": "{names} 要求更改 · 等待新的评审",
+  "plugins.triage.surface.merge.row.review.notNeeded": "无需批准",
   "plugins.triage.surface.merge.row.review.unknown": "{source} 没有报告评审结论",
   "plugins.triage.surface.merge.row.review.waiting": "等待批准的评审",
   "plugins.triage.surface.merge.row.reviewRequired": "需要评审",
   "plugins.triage.surface.merge.row.upToDate": "已与 {base} 保持同步",
-  "plugins.triage.surface.merge.row.upToDate.detail": "{source} 报告分支是最新的",
   "plugins.triage.surface.merge.sourceFallback": "来源",
   "plugins.triage.surface.merge.sub.behind": "{source} 没有说明这在此处是否会阻止合并，因此不会显示为阻止。合并会显示 {source} 的答复。",
-  "plugins.triage.surface.merge.sub.blocked.one": "完成之前，合并会被拒绝。",
-  "plugins.triage.surface.merge.sub.blocked.other": "完成之前，合并会被拒绝。",
   "plugins.triage.surface.merge.sub.checking": "推送之后，{source} 会重新判断能否合并。",
   "plugins.triage.surface.merge.sub.conflicts": "冲突解决之前，{source} 无法合并。",
   "plugins.triage.surface.merge.sub.draft": "不会邀请评审者，在你将其标记为可以评审之前也无法合并。",
@@ -11754,6 +11951,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.readingList": "阅读 PRs & Issues",
   "plugins.triage.surface.refresh": "刷新",
   "plugins.triage.surface.refreshing": "正在刷新",
+  "plugins.triage.surface.reviewChooser.checkoutBehind": "当前检出的不是此拉取请求的最新提交。",
+  "plugins.triage.surface.reviewChooser.checkoutHasChanges": "工作区有未提交的更改。",
   "plugins.triage.surface.reviewChooser.empty": "此会话没有可用的审查引擎。",
   "plugins.triage.surface.reviewChooser.engines": "审查引擎",
   "plugins.triage.surface.reviewChooser.findingsOnly": "仅审查结果",
@@ -11767,6 +11966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.partial": "你选择的部分审查引擎没有启动。再次尝试只会启动这些引擎，已在运行的审查不受影响。",
   "plugins.triage.surface.reviewChooser.preparing": "正在准备拉取请求的代码和会话。可能需要一分钟。",
   "plugins.triage.surface.reviewChooser.refused": "拉取请求已更改，或无法开始审查。已关联的会话仍然可用。",
+  "plugins.triage.surface.reviewChooser.refusedBeforeStart": "{reason} 未启动任何操作。",
   "plugins.triage.surface.reviewChooser.required": "开始前请至少选择一个审查引擎。",
   "plugins.triage.surface.reviewChooser.starting": "正在开始审查…",
   "plugins.triage.surface.reviewChooser.unknown": "Happier 无法确认审查是否已开始，因此不会再次启动。",
@@ -11841,6 +12041,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "此操作的提示词没有内容，因此未启动任何内容。请先编辑提示词再重试。",
   "plugins.triage.surface.session.promptMissing": "此操作的提示词已不在提示词库中，因此未启动任何内容。请在“配置操作”中另选一个。",
   "plugins.triage.surface.session.promptUnavailable": "Happier 无法读取此操作的提示词，因此未启动任何内容。请稍后重试。",
+  "plugins.triage.surface.session.pullRequestMoved": "此拉取请求有新的提交，因此未启动任何内容。请再次开始评审以评审这些提交。",
   "plugins.triage.surface.session.refusedArchived": "未发送任何内容：此会话已归档。请选择其他会话或开始新会话。",
   "plugins.triage.surface.session.refusedMessage": "未发送任何内容：会话未接受你的消息。请按按钮重试。",
   "plugins.triage.surface.session.refusedNoAccess": "未发送任何内容：你无法在此会话中发送消息。请在自己的计算机上开始新会话。",
@@ -11856,6 +12057,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "在你为仓库访问选择账号之前，Happier 找不到此仓库的检出。请选择一个账号，然后重新开始。",
   "plugins.triage.surface.session.resumeFailedIn": "无法送达 {session}：它未能恢复。待它运行后再发送一次。",
   "plugins.triage.surface.session.review": "评审",
+  "plugins.triage.surface.session.reviewFolderMismatch": "此文件夹不是该拉取请求所属仓库的副本，因此未启动任何内容。请选择其他文件夹。",
   "plugins.triage.surface.session.reviewLinkPending": "拉取请求链接尚未附加。再次点击审查操作即可附加。",
   "plugins.triage.surface.session.reviewStartUnsupported": "正式的代码审查需要从此拉取请求准备的工作区，而没有任何已配置的来源能够准备，因此未启动任何内容。",
   "plugins.triage.surface.session.selectedSessionName": "所选会话",
@@ -11957,6 +12159,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.assignees.readFailed": "无法读取人员列表",
   "plugins.triage.tasks.assignees.unlisted": "无法在此列出此来源的人员",
   "plugins.triage.tasks.assignees.unnamed": "某人",
+  "plugins.triage.tasks.assignment.cannotOpen": "此人还无法打开这项任务。",
+  "plugins.triage.tasks.assignment.granted": "{name} 现在可以编辑此任务。",
+  "plugins.triage.tasks.assignment.grantedNotAssigned": "{name} 现在可以编辑此任务，但任务尚未分配给此人。",
+  "plugins.triage.tasks.assignment.notAssigned": "此任务未分配给 {name}。",
   "plugins.triage.tasks.audience": "显示任务",
   "plugins.triage.tasks.backlog": "待规划",
   "plugins.triage.tasks.body": "备注",
@@ -11970,15 +12176,19 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "任务",
   "plugins.triage.tasks.complete": "标记为已完成",
   "plugins.triage.tasks.completed": "已完成",
+  "plugins.triage.tasks.copyJob": "将作业复制到事项跟踪器",
+  "plugins.triage.tasks.copyJob.homeAccess": "此 Happier 主站可以读取复制到该处的私密内容。",
   "plugins.triage.tasks.create": "创建任务",
   "plugins.triage.tasks.createAndAsk": "创建并询问",
   "plugins.triage.tasks.createAndStart": "创建并开始",
   "plugins.triage.tasks.description": "你的工作，以及与你协作的代理。",
+  "plugins.triage.tasks.draft.fieldsNotSaved": "现有任务保留了以下字段：{fields}。",
   "plugins.triage.tasks.draft.fromSession": "来自 {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "不包含{author}的消息",
   "plugins.triage.tasks.draft.leftOut.one": "已排除 {count} 条消息",
   "plugins.triage.tasks.draft.leftOut.other": "已排除 {count} 条消息",
   "plugins.triage.tasks.draft.linkSession": "关联此会话",
+  "plugins.triage.tasks.draft.notesNotSaved": "现有任务保留了原有笔记。此草稿中的笔记未添加。",
   "plugins.triage.tasks.draft.notesPlaceholder": "添加备注，或输入 / 插入块…",
   "plugins.triage.tasks.draft.putBack": "恢复",
   "plugins.triage.tasks.draft.repository": "会话仓库：{repository}",
@@ -11991,7 +12201,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.draftUnavailable": "此任务草稿已不可用。请从消息或操作中重新打开。",
   "plugins.triage.tasks.due.overdue": "已逾期 · {date}",
   "plugins.triage.tasks.due.today": "今天",
+  "plugins.triage.tasks.earlier.pullRequest": "打开拉取请求",
+  "plugins.triage.tasks.earlier.session": "打开其会话",
+  "plugins.triage.tasks.earlier.title": "先前的结果",
   "plugins.triage.tasks.edit": "编辑任务",
+  "plugins.triage.tasks.editHowTested": "编辑如何测试",
   "plugins.triage.tasks.editNotes": "编辑备注",
   "plugins.triage.tasks.editShort": "编辑",
   "plugins.triage.tasks.editText": "编辑标题和备注",
@@ -12009,6 +12223,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.fields.discussion": "讨论",
   "plugins.triage.tasks.fields.dueDate": "截止日期",
   "plugins.triage.tasks.fields.estimate": "估算",
+  "plugins.triage.tasks.fields.howTested": "如何测试",
   "plugins.triage.tasks.fields.labelIds": "标签",
   "plugins.triage.tasks.fields.parent": "父任务",
   "plugins.triage.tasks.fields.priority": "优先级",
@@ -12024,25 +12239,60 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.firstRun.trackers.title": "从跟踪器引入任务",
   "plugins.triage.tasks.firstRun.trustLive": "跟踪器会实时读取。",
   "plugins.triage.tasks.fromDiscussion": "来自{discussion}",
+  "plugins.triage.tasks.give.base.choose": "选择分支…",
+  "plugins.triage.tasks.give.base.none": "“{name}”没有可作为基础的分支。未发送任何内容。",
+  "plugins.triage.tasks.give.base.noneUnnamed": "前一项任务没有可作为基础的分支。未发送任何内容。",
+  "plugins.triage.tasks.give.base.notHere": "此任务所基于的分支不在那台电脑上。未发送任何内容。",
+  "plugins.triage.tasks.give.base.useProject": "从项目的分支开始",
+  "plugins.triage.tasks.give.given": "已交给 {session}。",
+  "plugins.triage.tasks.give.handedOver": "已移交给 {session}。",
+  "plugins.triage.tasks.give.openUnused": "打开未使用的会话",
+  "plugins.triage.tasks.give.refused.changed": "此任务期间已更改。未发送任何内容。请查看后重试。",
+  "plugins.triage.tasks.give.refused.claimed": "此任务已被他人先接手。未发送任何内容。",
+  "plugins.triage.tasks.give.refused.other": "无法分配此任务。未发送任何内容。",
+  "plugins.triage.tasks.give.refused.paused": "此任务已暂停新工作。未发送任何内容。",
+  "plugins.triage.tasks.give.refused.waiting": "此任务仍在等待另一项任务。未发送任何内容。",
+  "plugins.triage.tasks.give.started": "{session} 已开始处理。",
+  "plugins.triage.tasks.give.undo": "撤销",
+  "plugins.triage.tasks.give.undoFailed": "无法确认已撤销。请重试。",
+  "plugins.triage.tasks.give.undoTooLate": "工作已有进展，无法再撤销。",
+  "plugins.triage.tasks.give.undone": "已撤销。任务重新可用。",
+  "plugins.triage.tasks.handover.asked": "任务要求",
+  "plugins.triage.tasks.handover.branch": "分支：{branch}",
+  "plugins.triage.tasks.handover.cameBack": "返回的结果",
+  "plugins.triage.tasks.handover.nothingOpen": "无。",
+  "plugins.triage.tasks.handover.nothingYet": "暂无。",
+  "plugins.triage.tasks.handover.open": "评审中尚未解决",
+  "plugins.triage.tasks.handover.press": "移交…",
+  "plugins.triage.tasks.handover.returned": "有结果，但没有报告。",
+  "plugins.triage.tasks.handover.session": "所属会话：{session}",
+  "plugins.triage.tasks.handover.version": "返回的版本：{version}",
   "plugins.triage.tasks.hideDone": "隐藏",
   "plugins.triage.tasks.hold.allow": "允许新工作",
+  "plugins.triage.tasks.hold.allowNotice": "可以重新开始新工作：{names}。",
+  "plugins.triage.tasks.hold.allowNoticeFailed": "可以开始新工作，但尚未通知{lead}。",
+  "plugins.triage.tasks.hold.limitReached": "已达到上限",
+  "plugins.triage.tasks.hold.notifyLead": "通知负责人",
   "plugins.triage.tasks.hold.pause": "暂停新工作",
   "plugins.triage.tasks.hold.reason": "说明原因",
   "plugins.triage.tasks.hold.running": "已经在工作的智能体会继续完成。",
   "plugins.triage.tasks.hold.shared": "只从你这里得到单个任务的人仍然可以开始该任务。",
   "plugins.triage.tasks.hold.startDisabled": "新工作已暂停",
+  "plugins.triage.tasks.hold.theLead": "负责人",
   "plugins.triage.tasks.hold.title": "新工作已暂停",
   "plugins.triage.tasks.hold.with": "随 {title} 一起暂停",
   "plugins.triage.tasks.hold.working.one": "{count} 个仍在工作",
   "plugins.triage.tasks.hold.working.other": "{count} 个仍在工作",
   "plugins.triage.tasks.initialStatus.default": "默认",
   "plugins.triage.tasks.invalidField": "保存前请检查此值。",
+  "plugins.triage.tasks.investigateWords": "看看这个问题，然后告诉我你发现了什么。",
   "plugins.triage.tasks.job.accepted": "你已接受“{name}”",
   "plugins.triage.tasks.job.add": "添加",
   "plugins.triage.tasks.job.addNeed": "添加它需要的任务",
   "plugins.triage.tasks.job.addNext": "添加之后的任务",
   "plugins.triage.tasks.job.addPhase": "添加阶段",
   "plugins.triage.tasks.job.addTask": "添加任务",
+  "plugins.triage.tasks.job.addedNotLinked": "已添加“{title}”，但“{name}”还没有等待它",
   "plugins.triage.tasks.job.answer": "回答",
   "plugins.triage.tasks.job.begins": "{agent} 现在开始“{name}”。",
   "plugins.triage.tasks.job.canStart": "可以开始",
@@ -12066,6 +12316,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.deleteJob": "删除工作",
   "plugins.triage.tasks.job.deletePhase": "删除阶段",
   "plugins.triage.tasks.job.deleted": "已删除“{name}”",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "其中的任务会留在你的列表中。",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "其中的 {count} 个任务会留在你的列表中。",
   "plugins.triage.tasks.job.deletedTasks.one": "其中的任务现在直接在工作中。",
   "plugins.triage.tasks.job.deletedTasks.other": "其中的 {count} 个任务现在直接在工作中。",
   "plugins.triage.tasks.job.directly": "直接在工作中",
@@ -12084,20 +12336,40 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.filterMine": "我的",
   "plugins.triage.tasks.job.filterPerson": "{name}的",
   "plugins.triage.tasks.job.find": "查找任务",
+  "plugins.triage.tasks.job.findOrWrite": "查找任务，或写一个新的",
   "plugins.triage.tasks.job.flowDraw": "从一个任务的圆点拖到另一个任务，后者就会等待前者。按下连线即可移除。",
   "plugins.triage.tasks.job.flowHint": "按下一个阶段，查看其中的任务以及谁在等谁。",
   "plugins.triage.tasks.job.heldBy.one": "{count} 项在等它",
   "plugins.triage.tasks.job.heldBy.other": "{count} 项在等它",
+  "plugins.triage.tasks.job.insideFailed": "无法加载其中的任务",
+  "plugins.triage.tasks.job.insideReading": "正在读取其中的任务…",
   "plugins.triage.tasks.job.isDirect": "“{name}”现在直接在工作中",
   "plugins.triage.tasks.job.isIn": "“{name}”现在在 {place} 中",
+  "plugins.triage.tasks.job.missing.another": "使用另一台电脑",
+  "plugins.triage.tasks.job.missing.asleep": "{name} 正在休眠",
+  "plugins.triage.tasks.job.missing.neededBy": "“{name}”需要它。",
+  "plugins.triage.tasks.job.missing.needs.one": "{count} 项任务需要它。",
+  "plugins.triage.tasks.job.missing.needs.other": "{count} 项任务需要它。",
+  "plugins.triage.tasks.job.missing.offline": "{name} 已离线",
+  "plugins.triage.tasks.job.missing.one": "还缺一样东西",
+  "plugins.triage.tasks.job.missing.other": "还缺 {count} 样东西",
+  "plugins.triage.tasks.job.missing.runsThere": "工作会在那里运行。",
+  "plugins.triage.tasks.job.missing.untilAwake": "电脑唤醒之前，什么都无法开始。",
+  "plugins.triage.tasks.job.missing.untilBack": "电脑恢复之前，什么都无法开始。",
+  "plugins.triage.tasks.job.missing.untilSettled": "现在无法在这台电脑上开始。",
+  "plugins.triage.tasks.job.missing.wake": "唤醒",
+  "plugins.triage.tasks.job.missing.waking": "正在唤醒",
   "plugins.triage.tasks.job.moreFor": "{name} 的更多操作",
   "plugins.triage.tasks.job.moveAfter": "移到 {name} 之后",
   "plugins.triage.tasks.job.moveBefore": "移到 {name} 之前",
   "plugins.triage.tasks.job.moveTitle": "移到另一个阶段",
+  "plugins.triage.tasks.job.moveWhichIssue": "你有多个任务与此 issue 有关。要把哪一个移到这里？",
+  "plugins.triage.tasks.job.moveWhichPullRequest": "你有多个任务与此拉取请求有关。要把哪一个移到这里？",
   "plugins.triage.tasks.job.needs": "需要",
   "plugins.triage.tasks.job.needsNothing": "无。它可以直接开始。",
   "plugins.triage.tasks.job.needsYou": "需要你",
   "plugins.triage.tasks.job.newName": "新名称",
+  "plugins.triage.tasks.job.newNamed": "新任务“{title}”",
   "plugins.triage.tasks.job.noneFound": "没有符合的任务。",
   "plugins.triage.tasks.job.noneLike": "没有这样的任务",
   "plugins.triage.tasks.job.notMoved": "“{name}”没有移动",
@@ -12108,6 +12380,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.nothingFree": "现在没有可以开始的任务。其他任务正在进行，完成后会有更多任务可以开始。",
   "plugins.triage.tasks.job.nothingHere": "这里没有内容",
   "plugins.triage.tasks.job.onlyPlace": "只改变位置。谁等待谁保持不变。",
+  "plugins.triage.tasks.job.openChat": "打开聊天",
   "plugins.triage.tasks.job.orderStays": "谁等待谁保持不变。",
   "plugins.triage.tasks.job.outsidePhases": "不属于任何阶段",
   "plugins.triage.tasks.job.partOf": "属于 {job}",
@@ -12120,12 +12393,52 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.phaseName": "阶段名称",
   "plugins.triage.tasks.job.phases": "阶段",
   "plugins.triage.tasks.job.placed": "已移动“{name}”",
+  "plugins.triage.tasks.job.recheck": "重新检查",
   "plugins.triage.tasks.job.removeLine": "移除这条线",
   "plugins.triage.tasks.job.rename": "重命名",
+  "plugins.triage.tasks.job.reuse": "再次使用…",
+  "plugins.triage.tasks.job.reuseAgain": "需要重新填写",
+  "plugins.triage.tasks.job.reuseAlong": "会带上",
+  "plugins.triage.tasks.job.reuseAtStart": "启动时选择",
+  "plugins.triage.tasks.job.reuseDone": "完成",
+  "plugins.triage.tasks.job.reuseFailure": "无法保留或打开工作流。请重试。",
+  "plugins.triage.tasks.job.reuseIssue.one": "{source} 中的 issue",
+  "plugins.triage.tasks.job.reuseIssue.other": "{source} 中的 issue",
+  "plugins.triage.tasks.job.reuseIssueStays.one": "{names} 留在这项工作中",
+  "plugins.triage.tasks.job.reuseIssueStays.other": "{names} 留在这项工作中",
+  "plugins.triage.tasks.job.reuseKeep": "保留",
+  "plugins.triage.tasks.job.reuseKept": "已保留在工作流中。只有你能看到。",
+  "plugins.triage.tasks.job.reuseLeftOut.one": "对此阶段以外任务的 {count} 处等待不会带上",
+  "plugins.triage.tasks.job.reuseLeftOut.other": "对此阶段以外任务的 {count} 处等待不会带上",
+  "plugins.triage.tasks.job.reuseLooked": "如何检查结果",
+  "plugins.triage.tasks.job.reuseNotNow": "暂不",
+  "plugins.triage.tasks.job.reuseNumber": "{name} {count} 项",
+  "plugins.triage.tasks.job.reusePeople": "人员",
+  "plugins.triage.tasks.job.reusePeopleSee.one": "你分享后，{names} 就能看到",
+  "plugins.triage.tasks.job.reusePeopleSee.other": "你分享后，{names} 就能看到",
+  "plugins.triage.tasks.job.reusePrivacy": "标题和测试会按原文保留。请检查其中是否包含姓名、价格或密钥。",
+  "plugins.triage.tasks.job.reuseProject": "项目及其文件夹",
+  "plugins.triage.tasks.job.reuseProjectAny": "你的任意项目",
+  "plugins.triage.tasks.job.reuseStep": "保存任务",
+  "plugins.triage.tasks.job.reuseSub.one": "同样的任务再做一次，用于另一个项目或另一年。",
+  "plugins.triage.tasks.job.reuseSub.other": "同样的任务再做一次，用于另一个项目或另一年。",
+  "plugins.triage.tasks.job.reuseTasks.one": "{count} 项任务，尚未开始",
+  "plugins.triage.tasks.job.reuseTasks.other": "{count} 项任务，尚未开始",
+  "plugins.triage.tasks.job.reuseTested": "如何测试",
+  "plugins.triage.tasks.job.reuseTestedEach": "每一项如何测试",
+  "plugins.triage.tasks.job.reuseTitle": "{phase}，留给下一次",
+  "plugins.triage.tasks.job.reuseWaits.one": "包括谁等谁：其中 {count} 项需要等待另一项",
+  "plugins.triage.tasks.job.reuseWaits.other": "包括谁等谁：其中 {count} 项需要等待另一项",
+  "plugins.triage.tasks.job.reuseWaitsNone": "没有任务需要等待另一项",
+  "plugins.triage.tasks.job.reuseWaitsNothing": "它不需要等待",
+  "plugins.triage.tasks.job.reuseWho": "由谁来做",
+  "plugins.triage.tasks.job.reuseWhoMany": "谁做多少",
   "plugins.triage.tasks.job.seeAll": "查看全部 {count} 项",
   "plugins.triage.tasks.job.showAll": "显示全部",
   "plugins.triage.tasks.job.standsHere": "{name}，目前在这里",
   "plugins.triage.tasks.job.startPhase": "开始{name}",
+  "plugins.triage.tasks.job.startSome.one": "启动 {count} 项任务中的 {ready} 项",
+  "plugins.triage.tasks.job.startSome.other": "启动 {count} 项任务中的 {ready} 项",
   "plugins.triage.tasks.job.startTasks.one": "开始 {count} 项任务",
   "plugins.triage.tasks.job.startTasks.other": "开始 {count} 项任务",
   "plugins.triage.tasks.job.startsNow": "“{name}”现在可以开始了。",
@@ -12145,6 +12458,32 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.tasksStay": "其中的任务会保留",
   "plugins.triage.tasks.job.then": "之后可以开始",
   "plugins.triage.tasks.job.thenNothing": "没有任务在等它。",
+  "plugins.triage.tasks.job.tracker.elsewhere": "“{title}”已发送到其他地方",
+  "plugins.triage.tasks.job.tracker.elsewhereDetail": "那边尚未回应，因此不会创建第二个议题。",
+  "plugins.triage.tasks.job.tracker.elsewhereParts": "{count} 个部分已发送到其他地方",
+  "plugins.triage.tasks.job.tracker.making": "正在为“{title}”创建议题",
+  "plugins.triage.tasks.job.tracker.makingParts": "正在创建 {count} 个议题",
+  "plugins.triage.tasks.job.tracker.missing": "“{title}”还没有议题",
+  "plugins.triage.tasks.job.tracker.missingParts": "{count} 个部分还没有议题",
+  "plugins.triage.tasks.job.tracker.noAnswer": "没有回应",
+  "plugins.triage.tasks.job.tracker.noIssue": "没有议题",
+  "plugins.triage.tasks.job.tracker.open": "打开 {place}",
+  "plugins.triage.tasks.job.tracker.others.one": "另一个已经在那里。",
+  "plugins.triage.tasks.job.tracker.others.other": "其余 {count} 个已经在那里。",
+  "plugins.triage.tasks.job.tracker.refused": "{place} 拒绝了。",
+  "plugins.triage.tasks.job.tracker.refused.authentication": "{place} 拒绝了：请重新登录。",
+  "plugins.triage.tasks.job.tracker.refused.computer": "未向 {place} 发送请求：你的电脑未连接。",
+  "plugins.triage.tasks.job.tracker.refused.permission": "{place} 拒绝了：你的账户不能在那里创建议题。",
+  "plugins.triage.tasks.job.tracker.refused.rateLimit": "{place} 拒绝了：一次太多。",
+  "plugins.triage.tasks.job.tracker.send": "重新发送",
+  "plugins.triage.tasks.job.tracker.sentDetail": "尚未收到回应，因此不会创建第二个议题。",
+  "plugins.triage.tasks.job.tracker.sentPartsTo": "{count} 个部分已发送到 {place}",
+  "plugins.triage.tasks.job.tracker.sentTo": "“{title}”已发送到 {place}",
+  "plugins.triage.tasks.job.tracker.unsure": "“{title}”可能已经有议题",
+  "plugins.triage.tasks.job.tracker.unsureDetail": "{place} 没有回应。请先去那里查看，确实没有时再重新发送。",
+  "plugins.triage.tasks.job.tracker.unsureParts": "{count} 个部分可能已经有议题",
+  "plugins.triage.tasks.job.tracker.waiting": "等待你同意",
+  "plugins.triage.tasks.job.tracker.waitingDetail": "在此之前不会在 {place} 中创建议题。",
   "plugins.triage.tasks.job.tryAgain": "重试",
   "plugins.triage.tasks.job.undo": "撤销",
   "plugins.triage.tasks.job.view": "视图",
@@ -12156,6 +12495,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.waitsForAnswer": "等待你的答复",
   "plugins.triage.tasks.job.waitsForMore.one": "在“{name}”和另外 {count} 项之后",
   "plugins.triage.tasks.job.waitsForMore.other": "在“{name}”和另外 {count} 项之后",
+  "plugins.triage.tasks.job.waitsSourceCheck": "正在等待检查来源",
   "plugins.triage.tasks.job.waitsUnseen": "等待你在这里看不到的内容",
   "plugins.triage.tasks.job.working": "进行中",
   "plugins.triage.tasks.job.works": "{name}正在处理",
@@ -12179,6 +12519,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.new": "新建任务",
   "plugins.triage.tasks.newTaskHint": "新任务",
   "plugins.triage.tasks.noCreateSource": "请在“来源”中添加支持创建任务的来源。",
+  "plugins.triage.tasks.notAskedEncrypted": "此账户无法打开加密任务。",
+  "plugins.triage.tasks.notes.empty": "添加备注…",
   "plugins.triage.tasks.order.after": "移到之后",
   "plugins.triage.tasks.order.before": "移到之前",
   "plugins.triage.tasks.order.external": "外部任务保留其来源顺序。",
@@ -12188,8 +12530,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.origin.label": "来自错误：{title}",
   "plugins.triage.tasks.origin.openFailed": "无法打开原始错误。请再次尝试打开链接。",
   "plugins.triage.tasks.origin.partial": "任务已创建，但尚未确认其来源链接。请修复链接，无需另建任务。",
+  "plugins.triage.tasks.origin.readFailed": "无法读取此内容的来源。",
   "plugins.triage.tasks.origin.repair": "修复来源链接",
-  "plugins.triage.tasks.origin.retry": "重试来源链接",
+  "plugins.triage.tasks.origin.retry": "重试",
+  "plugins.triage.tasks.phaseCameBack.begun": "「{name}」已开始",
+  "plugins.triage.tasks.phaseCameBack.canStart": "可以开始「{name}」",
+  "plugins.triage.tasks.phaseCameBack.done.one": "唯一的任务已完成",
+  "plugins.triage.tasks.phaseCameBack.done.other": "全部 {count} 项任务均已完成",
+  "plugins.triage.tasks.phaseCameBack.doneOn.one": "唯一的任务已于 {date} 完成",
+  "plugins.triage.tasks.phaseCameBack.doneOn.other": "全部 {count} 项任务均已完成，最后一项于 {date} 完成",
+  "plugins.triage.tasks.phaseCameBack.edition": "{name} · 版本 {version}",
+  "plugins.triage.tasks.phaseCameBack.settled": "已完成 {done} 项 · 已取消 {canceled} 项",
+  "plugins.triage.tasks.phaseCameBack.tasks.one": "{count} 项任务",
+  "plugins.triage.tasks.phaseCameBack.tasks.other": "{count} 项任务",
+  "plugins.triage.tasks.phaseCameBack.tried": "尝试过的做法",
   "plugins.triage.tasks.progress.blocked": "已阻塞",
   "plugins.triage.tasks.progress.blockedBy": "被 {name} 阻塞",
   "plugins.triage.tasks.progress.blockerUnavailable": "阻塞任务不可用",
@@ -12197,6 +12551,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.progress.paused": "已暂停",
   "plugins.triage.tasks.progress.subtask": "子任务",
   "plugins.triage.tasks.progress.subtasks": "{total} 个子任务",
+  "plugins.triage.tasks.progress.subtasks.one": "1 个子任务",
   "plugins.triage.tasks.properties": "任务属性",
   "plugins.triage.tasks.ready.hidden.one": "{count} 个未就绪：{reasons}",
   "plugins.triage.tasks.ready.hidden.other": "{count} 个未就绪：{reasons}",
@@ -12220,6 +12575,22 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.hostLost": "代理的 Machine 已离线，此任务可以重新领取。它已完成的内容不会丢失。",
   "plugins.triage.tasks.released.runEnded": "代理的 Run 在完成前已结束，此任务可以重新领取。它已完成的内容不会丢失。",
   "plugins.triage.tasks.released.title": "已释放",
+  "plugins.triage.tasks.reopen": "重新打开",
+  "plugins.triage.tasks.reopen.below": "返回的结果仍在下方。",
+  "plugins.triage.tasks.reopen.builtOnIt.one": "有 {count} 个任务以它为基础。它仍为已完成，已开始的会继续。",
+  "plugins.triage.tasks.reopen.builtOnIt.other": "有 {count} 个任务以它为基础。它们仍为已完成，已开始的会继续。",
+  "plugins.triage.tasks.reopen.for": "重新打开并交给 {name}",
+  "plugins.triage.tasks.reopen.line": "已重新打开：{words}",
+  "plugins.triage.tasks.reopen.missing": "还缺什么？",
+  "plugins.triage.tasks.reopen.notOpened": "没有重新打开。请再试一次。",
+  "plugins.triage.tasks.reopen.notOpenedReason": "没有重新打开。{reason}",
+  "plugins.triage.tasks.reopen.notSent": "任务已重新打开，但你的话没有发送。请再试一次。",
+  "plugins.triage.tasks.reopen.notSentReason": "任务已重新打开，但你的话没有发送。{reason}",
+  "plugins.triage.tasks.reopen.noteMissing": "已重新打开。只是动态里缺少你写的话。",
+  "plugins.triage.tasks.reopen.phase": "{phase} 也重新打开了。",
+  "plugins.triage.tasks.reopen.plain": "重新打开",
+  "plugins.triage.tasks.reopen.tooLate": "代理已经读过了，所以任务保持打开。",
+  "plugins.triage.tasks.reopen.unsure": "不清楚是否已重新打开。再试之前请先查看它的状态。",
   "plugins.triage.tasks.reorder": "移动任务",
   "plugins.triage.tasks.reportBack": "向 {discussion} 汇报结果",
   "plugins.triage.tasks.reportBackToADiscussion": "向讨论汇报结果",
@@ -12227,16 +12598,29 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.returned.accepted": "已接受。",
   "plugins.triage.tasks.returned.acceptedBy": "{name} 已接受。",
   "plugins.triage.tasks.returned.acceptedYou": "你已接受。",
+  "plugins.triage.tasks.returned.askChange": "请求修改",
   "plugins.triage.tasks.returned.back": "结果已交回。",
   "plugins.triage.tasks.returned.by": "{agent} 已交回结果。",
   "plugins.triage.tasks.returned.changed": "你阅读时内容有变化。请先再看一遍。",
+  "plugins.triage.tasks.returned.from": "来自 {agent}",
   "plugins.triage.tasks.returned.last": "这是 {phase} 的最后一项任务。",
   "plugins.triage.tasks.returned.look": "查看",
+  "plugins.triage.tasks.returned.mergeUnread": "无法确认这项工作是否已合并。",
   "plugins.triage.tasks.returned.merged": "已合并，仍在等待你接受。",
+  "plugins.triage.tasks.returned.mergedNoCommit": "已合并，但交回的结果没有可供比较的提交。完成前请先查看更改。",
+  "plugins.triage.tasks.returned.mergedOther": "已合并，但结果交回后提交有改动。完成前请先查看更改。",
+  "plugins.triage.tasks.returned.mergedUnchecked": "已合并，但无法确认其中是否包含这项工作。完成前请先查看更改。",
   "plugins.triage.tasks.returned.newer": "之前的版本已被接受，这个是新的。",
+  "plugins.triage.tasks.returned.notSent": "没有发送，任务仍在等你的答复。请重试。",
+  "plugins.triage.tasks.returned.notSentGone": "没有发送，任务也不再等你的答复。请改回“{status}”后重试。",
+  "plugins.triage.tasks.returned.notSentReason": "没有发送，任务仍在等你的答复。{reason}",
+  "plugins.triage.tasks.returned.noteMissing": "已发送，只是“动态”里缺少这条记录。",
   "plugins.triage.tasks.returned.seeChanges": "查看更改",
+  "plugins.triage.tasks.returned.sendBack": "退回",
+  "plugins.triage.tasks.returned.sendTo": "发送给 {agent}",
+  "plugins.triage.tasks.returned.unsure": "不确定是否已送达。再次发送前，请先到会话中查看。",
   "plugins.triage.tasks.returned.waitsForMerge": "合并拉取请求后即完成。",
-  "plugins.triage.tasks.review.addedAtSave": "结果在保存为任务时添加",
+  "plugins.triage.tasks.returned.whatChange": "需要改什么？",
   "plugins.triage.tasks.review.findings.one": "{count} 条发现 · 决定在审查中作出",
   "plugins.triage.tasks.review.findings.other": "{count} 条发现 · 决定在审查中作出",
   "plugins.triage.tasks.review.origin": "来自审查",
@@ -12251,6 +12635,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.sourcesUnavailable": "任务来源不可用",
   "plugins.triage.tasks.started": "进行中",
   "plugins.triage.tasks.statusDropUnavailable": "此状态需要选择或不可用。请使用任务的状态菜单。",
+  "plugins.triage.tasks.steps.added": "{date}：已添加",
+  "plugins.triage.tasks.steps.agentReturned": "{date}：代理交回了结果",
+  "plugins.triage.tasks.steps.agentTook": "{date}：代理接手了",
+  "plugins.triage.tasks.steps.asked": "{date}：{name} 请 {to} 接手",
+  "plugins.triage.tasks.steps.askedYou": "{date}：{name} 请你接手",
+  "plugins.triage.tasks.steps.done": "{date}：已完成",
+  "plugins.triage.tasks.steps.doneBy": "{date}：{name} 将其标为已完成",
+  "plugins.triage.tasks.steps.earlier": "更早的 {count} 条",
+  "plugins.triage.tasks.steps.returned": "{date}：{name} 交回了结果",
+  "plugins.triage.tasks.steps.took": "{date}：{name} 接手了",
+  "plugins.triage.tasks.steps.wasAsked": "{date}：已请 {to} 接手",
+  "plugins.triage.tasks.steps.youAdded": "{date}：你添加了它",
+  "plugins.triage.tasks.steps.youAsked": "{date}：你请 {to} 接手",
+  "plugins.triage.tasks.steps.youDone": "{date}：你将其标为已完成",
+  "plugins.triage.tasks.steps.youMadeFrom": "{date}：你根据 {count} 条消息创建了它",
+  "plugins.triage.tasks.steps.youMadeFrom.one": "{date}：你根据一条消息创建了它",
+  "plugins.triage.tasks.steps.youSaved": "{date}：你保存了它",
+  "plugins.triage.tasks.steps.youSavedWith": "{date}：你将它与 {job} 一起保存",
+  "plugins.triage.tasks.steps.youTook": "{date}：你接手了",
+  "plugins.triage.tasks.steps.youWereAsked": "{date}：有人请你接手",
   "plugins.triage.tasks.taskTitle": "标题",
   "plugins.triage.tasks.thisWeek": "本周",
   "plugins.triage.tasks.title": "任务",
@@ -12289,6 +12693,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.dependencyCycle": "这些任务会互相等待，谁都无法开始。",
   "plugins.triage.tasks.write.emptyField": "空白",
   "plugins.triage.tasks.write.failed": "来源无法保存此更改。",
+  "plugins.triage.tasks.write.failedAt": "{source}无法保存此更改。",
+  "plugins.triage.tasks.write.failedPermission": "{source}拒绝了此操作。你登录的账号无权更改它。",
+  "plugins.triage.tasks.write.failedSignIn": "{source}拒绝了此操作。你在那里的登录已失效，请重新登录。",
+  "plugins.triage.tasks.write.failedWait": "{source}要求我们稍等。请稍后再试。",
   "plugins.triage.tasks.write.graphChanged": "在此期间有内容发生了变化。请先再看一遍。",
   "plugins.triage.tasks.write.jiraRichNotes": "请在 Jira 中编辑这些备注，以保留其格式。",
   "plugins.triage.tasks.write.moving": "正在更改为 {status}…",
@@ -12306,7 +12714,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.unconfirmed": "尚未确认",
   "plugins.triage.tasks.write.versionConflict": "此任务在你编辑时已被更改。",
   "plugins.triage.text.aNewTaskIsAddedOnThis": "在你名下的这个 Home 上新增了一个任务。",
+  "plugins.triage.text.aTaskYouOwnHasAResult": "智能体返回你拥有的任务的结果。",
   "plugins.triage.text.aTaskYouOwnIsReadyTo": "你名下的某个任务可以开始了，例如阻塞项完成之后。",
+  "plugins.triage.text.aTaskYouOwnIsTaken": "智能体开始处理你拥有的任务。",
+  "plugins.triage.text.aTaskYouOwnWasCompleted": "你拥有的任务已满足完成条件。",
+  "plugins.triage.text.aTaskYouOwnWasReopened": "审核后，你拥有的任务会重新打开以便修改。",
   "plugins.triage.text.account": "账户",
   "plugins.triage.text.addChangeRemoveReorderOrRestoreActions": "添加、更改、移除、重新排序或恢复操作",
   "plugins.triage.text.addSelectedOccurrenceToMessage": "将所选事件添加到消息",
@@ -12393,10 +12805,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.text.targetState": "目标状态",
   "plugins.triage.text.task": "任务",
   "plugins.triage.text.taskBecomesReady": "任务变为“就绪”",
+  "plugins.triage.text.taskChangesRequested": "已请求修改任务",
+  "plugins.triage.text.taskCompleted": "任务已完成",
   "plugins.triage.text.taskCreated": "任务已创建",
   "plugins.triage.text.taskHomeAndAccount": "任务的 Home 和账户",
   "plugins.triage.text.taskLabelsChanged": "任务标签已更改",
   "plugins.triage.text.taskOwner": "任务所有者",
+  "plugins.triage.text.taskReturned": "任务结果已返回",
+  "plugins.triage.text.taskStarted": "任务已开始",
   "plugins.triage.text.taskVersion": "任务版本",
   "plugins.triage.text.tasks": "任务",
   "plugins.triage.text.thisAddsATaskToThisHappier": "这会向此 Happier 账户添加一个任务。",
@@ -12575,4 +12991,1245 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "vercel.environment.unavailable": "Vercel 项目详情不可用",
   "vercel.environment.unknown": "未知",
   "vercel.environment.unlinked": "未关联 Vercel 项目"
+});
+export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record<string, readonly (readonly [number, number])[]>> =
+    Object.freeze({
+  "happier.agent.antigravity": [
+    [
+      92,
+      92
+    ],
+    [
+      676,
+      682
+    ]
+  ],
+  "happier.agent.claude": [
+    [
+      7,
+      7
+    ],
+    [
+      524,
+      524
+    ],
+    [
+      2219,
+      2236
+    ],
+    [
+      12856,
+      12862
+    ],
+    [
+      12875,
+      12935
+    ],
+    [
+      12977,
+      12980
+    ]
+  ],
+  "happier.agent.codebuddy": [
+    [
+      0,
+      0
+    ],
+    [
+      12849,
+      12849
+    ],
+    [
+      12863,
+      12864
+    ],
+    [
+      12936,
+      12936
+    ]
+  ],
+  "happier.agent.codex": [
+    [
+      8,
+      8
+    ],
+    [
+      526,
+      526
+    ],
+    [
+      2239,
+      2253
+    ],
+    [
+      12951,
+      12952
+    ]
+  ],
+  "happier.agent.copilot": [
+    [
+      9,
+      9
+    ]
+  ],
+  "happier.agent.cursor": [
+    [
+      630,
+      630
+    ],
+    [
+      2254,
+      2273
+    ]
+  ],
+  "happier.agent.devin": [
+    [
+      1,
+      1
+    ],
+    [
+      90,
+      90
+    ],
+    [
+      5560,
+      5571
+    ],
+    [
+      12850,
+      12850
+    ],
+    [
+      12865,
+      12866
+    ],
+    [
+      12937,
+      12937
+    ]
+  ],
+  "happier.agent.droid": [
+    [
+      2,
+      2
+    ],
+    [
+      498,
+      508
+    ],
+    [
+      5789,
+      5789
+    ],
+    [
+      12851,
+      12851
+    ],
+    [
+      12867,
+      12868
+    ]
+  ],
+  "happier.agent.fx": [
+    [
+      3,
+      3
+    ],
+    [
+      540,
+      540
+    ],
+    [
+      12852,
+      12852
+    ],
+    [
+      12869,
+      12870
+    ]
+  ],
+  "happier.agent.gemini": [
+    [
+      10,
+      10
+    ],
+    [
+      5805,
+      5814
+    ]
+  ],
+  "happier.agent.grok": [
+    [
+      4,
+      4
+    ],
+    [
+      7215,
+      7217
+    ],
+    [
+      12853,
+      12853
+    ],
+    [
+      12871,
+      12872
+    ]
+  ],
+  "happier.agent.kimi": [
+    [
+      5,
+      5
+    ],
+    [
+      7332,
+      7334
+    ],
+    [
+      12854,
+      12854
+    ],
+    [
+      12873,
+      12874
+    ]
+  ],
+  "happier.agent.muse": [
+    [
+      6,
+      6
+    ],
+    [
+      591,
+      591
+    ],
+    [
+      8126,
+      8130
+    ],
+    [
+      12855,
+      12855
+    ]
+  ],
+  "happier.agent.ohmypi": [
+    [
+      592,
+      592
+    ],
+    [
+      12938,
+      12942
+    ]
+  ],
+  "happier.agent.pi": [
+    [
+      8151,
+      8151
+    ],
+    [
+      12943,
+      12950
+    ]
+  ],
+  "happier.analytics-views": [
+    [
+      509,
+      512
+    ],
+    [
+      631,
+      675
+    ]
+  ],
+  "happier.app-context": [
+    [
+      513,
+      514
+    ],
+    [
+      683,
+      690
+    ]
+  ],
+  "happier.channel.discord": [
+    [
+      11,
+      16
+    ],
+    [
+      111,
+      117
+    ],
+    [
+      515,
+      516
+    ],
+    [
+      1041,
+      1045
+    ],
+    [
+      1061,
+      1075
+    ]
+  ],
+  "happier.channel.email": [
+    [
+      17,
+      56
+    ],
+    [
+      517,
+      518
+    ],
+    [
+      1046,
+      1050
+    ],
+    [
+      1076,
+      1109
+    ]
+  ],
+  "happier.channel.slack": [
+    [
+      58,
+      62
+    ],
+    [
+      519,
+      520
+    ],
+    [
+      1051,
+      1055
+    ],
+    [
+      1110,
+      1138
+    ]
+  ],
+  "happier.channel.telegram": [
+    [
+      63,
+      89
+    ],
+    [
+      521,
+      522
+    ],
+    [
+      1056,
+      1060
+    ],
+    [
+      1139,
+      1154
+    ]
+  ],
+  "happier.channels": [
+    [
+      523,
+      523
+    ],
+    [
+      1155,
+      2218
+    ]
+  ],
+  "happier.database": [
+    [
+      2274,
+      3107
+    ]
+  ],
+  "happier.deploy.railway": [
+    [
+      527,
+      527
+    ],
+    [
+      3108,
+      3141
+    ],
+    [
+      8345,
+      8375
+    ]
+  ],
+  "happier.deploy.vercel": [
+    [
+      528,
+      528
+    ],
+    [
+      3142,
+      3195
+    ],
+    [
+      12981,
+      12988
+    ]
+  ],
+  "happier.design": [
+    [
+      529,
+      532
+    ],
+    [
+      3196,
+      5506
+    ]
+  ],
+  "happier.devcontainer": [
+    [
+      533,
+      534
+    ],
+    [
+      5507,
+      5559
+    ]
+  ],
+  "happier.dns.route53": [
+    [
+      535,
+      536
+    ],
+    [
+      5572,
+      5583
+    ]
+  ],
+  "happier.document-previews": [
+    [
+      537,
+      538
+    ],
+    [
+      5584,
+      5788
+    ]
+  ],
+  "happier.inspector": [
+    [
+      543,
+      543
+    ],
+    [
+      7218,
+      7272
+    ]
+  ],
+  "happier.jira": [
+    [
+      544,
+      544
+    ],
+    [
+      7273,
+      7331
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.linear": [
+    [
+      545,
+      545
+    ],
+    [
+      7335,
+      7406
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11062,
+      11062
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.machine.agent37": [
+    [
+      546,
+      547
+    ],
+    [
+      7407,
+      7419
+    ],
+    [
+      7680,
+      7691
+    ]
+  ],
+  "happier.machine.boat": [
+    [
+      139,
+      143
+    ],
+    [
+      548,
+      549
+    ],
+    [
+      7692,
+      7725
+    ]
+  ],
+  "happier.machine.coder": [
+    [
+      550,
+      551
+    ],
+    [
+      7420,
+      7420
+    ],
+    [
+      7726,
+      7755
+    ]
+  ],
+  "happier.machine.crabbox": [
+    [
+      144,
+      169
+    ],
+    [
+      552,
+      553
+    ],
+    [
+      7421,
+      7421
+    ],
+    [
+      7756,
+      7778
+    ]
+  ],
+  "happier.machine.cua": [
+    [
+      170,
+      188
+    ],
+    [
+      554,
+      555
+    ],
+    [
+      7422,
+      7447
+    ],
+    [
+      7779,
+      7808
+    ]
+  ],
+  "happier.machine.daytona": [
+    [
+      556,
+      557
+    ],
+    [
+      7448,
+      7462
+    ],
+    [
+      7809,
+      7823
+    ]
+  ],
+  "happier.machine.digitalocean": [
+    [
+      189,
+      195
+    ],
+    [
+      558,
+      559
+    ],
+    [
+      7463,
+      7474
+    ],
+    [
+      7824,
+      7841
+    ]
+  ],
+  "happier.machine.docker-sandboxes": [
+    [
+      196,
+      200
+    ],
+    [
+      560,
+      563
+    ],
+    [
+      7475,
+      7504
+    ],
+    [
+      7842,
+      7887
+    ]
+  ],
+  "happier.machine.e2b": [
+    [
+      564,
+      565
+    ],
+    [
+      7505,
+      7519
+    ],
+    [
+      7888,
+      7900
+    ]
+  ],
+  "happier.machine.fly": [
+    [
+      201,
+      229
+    ],
+    [
+      566,
+      567
+    ],
+    [
+      7520,
+      7533
+    ],
+    [
+      7901,
+      7922
+    ]
+  ],
+  "happier.machine.freestyle": [
+    [
+      568,
+      569
+    ],
+    [
+      7534,
+      7546
+    ],
+    [
+      7923,
+      7936
+    ]
+  ],
+  "happier.machine.hetzner": [
+    [
+      230,
+      239
+    ],
+    [
+      570,
+      571
+    ],
+    [
+      7547,
+      7558
+    ],
+    [
+      7937,
+      7953
+    ]
+  ],
+  "happier.machine.lima": [
+    [
+      240,
+      250
+    ],
+    [
+      572,
+      573
+    ],
+    [
+      7559,
+      7574
+    ],
+    [
+      7954,
+      7984
+    ]
+  ],
+  "happier.machine.lume": [
+    [
+      251,
+      283
+    ],
+    [
+      574,
+      575
+    ],
+    [
+      7575,
+      7586
+    ],
+    [
+      7985,
+      8003
+    ]
+  ],
+  "happier.machine.maritime": [
+    [
+      576,
+      577
+    ],
+    [
+      7587,
+      7608
+    ],
+    [
+      8004,
+      8021
+    ]
+  ],
+  "happier.machine.modal": [
+    [
+      284,
+      294
+    ],
+    [
+      578,
+      579
+    ],
+    [
+      7609,
+      7620
+    ],
+    [
+      8022,
+      8039
+    ]
+  ],
+  "happier.machine.railway": [
+    [
+      580,
+      581
+    ],
+    [
+      7621,
+      7634
+    ],
+    [
+      8040,
+      8055
+    ]
+  ],
+  "happier.machine.services": [
+    [
+      295,
+      437
+    ],
+    [
+      582,
+      583
+    ],
+    [
+      7635,
+      7649
+    ],
+    [
+      8056,
+      8089
+    ]
+  ],
+  "happier.machine.ssh": [
+    [
+      438,
+      439
+    ],
+    [
+      584,
+      585
+    ],
+    [
+      8090,
+      8093
+    ]
+  ],
+  "happier.machine.superserve": [
+    [
+      586,
+      587
+    ],
+    [
+      7650,
+      7662
+    ],
+    [
+      8094,
+      8106
+    ]
+  ],
+  "happier.machine.upstash-box": [
+    [
+      588,
+      589
+    ],
+    [
+      7663,
+      7676
+    ],
+    [
+      8107,
+      8118
+    ]
+  ],
+  "happier.machine.vercel": [
+    [
+      440,
+      487
+    ],
+    [
+      590,
+      590
+    ],
+    [
+      7677,
+      7679
+    ],
+    [
+      8119,
+      8125
+    ]
+  ],
+  "happier.posthog": [
+    [
+      596,
+      596
+    ],
+    [
+      8152,
+      8344
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.provider.cliproxyapi": [
+    [
+      488,
+      497
+    ],
+    [
+      525,
+      525
+    ],
+    [
+      2237,
+      2238
+    ]
+  ],
+  "happier.review.deepsec": [
+    [
+      93,
+      110
+    ]
+  ],
+  "happier.scm.forge.azure-devops": [
+    [
+      597,
+      599
+    ],
+    [
+      691,
+      883
+    ],
+    [
+      8376,
+      8380
+    ],
+    [
+      8410,
+      8449
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.bitbucket": [
+    [
+      600,
+      602
+    ],
+    [
+      884,
+      1040
+    ],
+    [
+      8381,
+      8383
+    ],
+    [
+      8450,
+      8479
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10865,
+      10865
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.github": [
+    [
+      57,
+      57
+    ],
+    [
+      91,
+      91
+    ],
+    [
+      118,
+      138
+    ],
+    [
+      603,
+      607
+    ],
+    [
+      5815,
+      6946
+    ],
+    [
+      8384,
+      8407
+    ],
+    [
+      8480,
+      8818
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10857,
+      10868
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11079
+    ],
+    [
+      11081,
+      11081
+    ],
+    [
+      11084,
+      11091
+    ],
+    [
+      11171,
+      11173
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.gitlab": [
+    [
+      608,
+      609
+    ],
+    [
+      6947,
+      7208
+    ],
+    [
+      8408,
+      8409
+    ],
+    [
+      8819,
+      8861
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11073
+    ],
+    [
+      11075,
+      11078
+    ],
+    [
+      11080,
+      11080
+    ],
+    [
+      11082,
+      11091
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.sentry": [
+    [
+      610,
+      610
+    ],
+    [
+      8862,
+      9070
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.seo": [
+    [
+      9071,
+      9935
+    ]
+  ],
+  "happier.social": [
+    [
+      611,
+      618
+    ],
+    [
+      9936,
+      10424
+    ]
+  ],
+  "happier.telemetry": [
+    [
+      619,
+      626
+    ],
+    [
+      10425,
+      10674
+    ],
+    [
+      10752,
+      10811
+    ]
+  ],
+  "happier.triage": [
+    [
+      627,
+      628
+    ],
+    [
+      10675,
+      10751
+    ],
+    [
+      10812,
+      10856
+    ],
+    [
+      10869,
+      11023
+    ],
+    [
+      11063,
+      11071
+    ],
+    [
+      11092,
+      11170
+    ],
+    [
+      11174,
+      11184
+    ],
+    [
+      11277,
+      11277
+    ],
+    [
+      11286,
+      12841
+    ]
+  ],
+  "happier.voice.elevenlabs": [
+    [
+      539,
+      539
+    ],
+    [
+      5790,
+      5804
+    ],
+    [
+      12953,
+      12969
+    ]
+  ],
+  "happier.voice.google": [
+    [
+      541,
+      542
+    ],
+    [
+      7209,
+      7214
+    ],
+    [
+      12970,
+      12971
+    ]
+  ],
+  "happier.voice.openai": [
+    [
+      593,
+      593
+    ],
+    [
+      8131,
+      8140
+    ],
+    [
+      12972,
+      12973
+    ]
+  ],
+  "happier.voice.openai-compat": [
+    [
+      594,
+      595
+    ],
+    [
+      8141,
+      8150
+    ],
+    [
+      12974,
+      12975
+    ]
+  ],
+  "happier.voice.xai": [
+    [
+      629,
+      629
+    ],
+    [
+      12842,
+      12848
+    ],
+    [
+      12976,
+      12976
+    ]
+  ]
 });

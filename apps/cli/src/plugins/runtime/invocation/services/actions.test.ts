@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { logger } from '@/ui/logger';
@@ -28,7 +28,8 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
-import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AUTHORITY_CEILING_HEADER_V1, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import {
@@ -187,6 +188,52 @@ function withHostActionsSettings(executor: ReturnType<typeof createActionExecuto
 }
 
 describe('plugin invocation ActionsService', () => {
+    it('carries a mounted parent press to the default workflow trigger switch-off child', async () => {
+        const pluginId = 'happier.social';
+        const parentAction = { pluginId, localId: 'scheduled-cancel' };
+        const writes: unknown[] = [];
+        const reviewedChildren: unknown[] = [];
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'mounted-parent-proof', binding: {
+                serverIdentityId: 'home', accountId: 'owner', custodianAccountId: 'owner',
+                authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+                machineId: 'social-machine', installationId: 'social-installation', actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId: 'mounted-parent-request', requestEnvelopeDigest: 'a'.repeat(43),
+                target: { kind: 'machine', machineId: 'social-machine' },
+            },
+        });
+        const context: ActionExecutorContext = {
+            surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home',
+            actionRequestId: 'mounted-parent-request', externalActionTarget: authorization.binding.target,
+            actionAutomationPort: createEmptyActionAutomationPort('owner'),
+            mountedHostedUiEffect: true,
+            externalActionExecutionAuthorization: authorization,
+            actionCaller: { kind: 'plugin', pluginId, occurrenceId: 'social-occurrence', contributionLocalId: parentAction.localId, originSurface: 'ui' },
+        };
+        const service = createPluginInvocationActionsService({
+            seed: {
+                plugin: { id: pluginId, version: '1.0.0' },
+                contribution: { id: parentAction.localId, qualifiedId: formatQualifiedPluginActionId(parentAction) },
+                occurrenceId: 'social-occurrence', surface: 'ui',
+                sourceCustody: { kind: 'development', registeredRootId: 'social-root' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                approvalContext: context, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+            },
+            actionExecutor: { async execute(actionId, input, actionContext) {
+                writes.push({ actionId, input });
+                reviewedChildren.push(readHostAdmittedReviewedChildV1(actionContext));
+                return { ok: true, result: { set: { automationId: 'automation', revision: 2, enabled: false, health: 'available', triggers: [] }, triggerId: 'trigger' } };
+            } },
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
+        });
+        await expect(service.execute(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, {
+            automationId: 'automation', triggerId: 'trigger', expectedRevision: 1, patch: { enabled: false },
+        })).resolves.toMatchObject({ set: { enabled: false } });
+        expect(writes).toHaveLength(1);
+        expect(reviewedChildren).toHaveLength(1);
+        expect(reviewedChildren[0]).toBeTruthy();
+    });
+
     it('preserves the mounted-Window refusal for existing plugins without dispatching', async () => {
         const pluginId = 'example.current-window';
         const service = createPluginInvocationActionsService({
@@ -254,7 +301,7 @@ describe('plugin invocation ActionsService', () => {
                 input: parentInput, context, reviewAdmitted: true }).parent;
             const home = createAccountServerActionDeps({ token: 'installed-custodian', serverId, serverIdentityId,
                 serverHttpBaseUrl: origin, externalActionMachineInstallationId: installationId,
-                externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey });
+                externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey });
             const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), homeDomainAction: home.homeDomainAction,
                 actionAutomations: createEmptyActionAutomationPort(accountId) });
             const invoke = (runtimeAccountId: string) => createPluginInvocationActionsService({
@@ -373,6 +420,96 @@ describe('plugin invocation ActionsService', () => {
             selection: { ...credentialRef.selection, resourceId: 'other-resource' } } });
         await service.execute(parentAction, root.input);
         expect(seen).toEqual([expect.objectContaining({ actionId: formatQualifiedPluginActionId(childAction), input: root.input }), null, null, null]);
+    });
+
+    it.each(['plugin', 'api', 'profile', 'token profile', undefined] as const)(
+        'keeps a %s Ask on the host Action of a token Workflow reviewed plugin child',
+        async ask => {
+            const pluginId = 'happier.deploy-cloudflare';
+            const parentAction = { pluginId, localId: 'domains/add' };
+            const actionId = 'connectedServices.accounts.list';
+            const grant = ask === 'token profile' ? ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                actionPolicy: { [actionId]: { approvalRequiredSurfaces: ['plugin'] } } }) : API_TOKEN_FULL_GRANT_V1;
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start', binding: {
+                    serverIdentityId: 'home', accountId: 'owner', custodianAccountId: 'owner', principalId: 'owner',
+                    credentialId: 'credential', machineId: 'worker', installationId: 'install', actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+                    requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'worker' },
+                    accountEncryptionMode: 'plain', grant,
+                } });
+            const actionCaller = { kind: 'workflowRun', runId: 'run', startApprovedByOwner: true, stepSavedByOwner: true,
+                    authorization: { principal: { kind: 'api', accountId: 'owner', principalId: 'owner', credentialId: 'credential' },
+                        admittedPermissionCeiling: 'default' } } as const;
+            const context: ActionExecutorContext = {
+                surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'owner', actionCaller,
+                externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target,
+                externalActionCredential: { accountId: 'owner', principalId: 'owner', credentialId: 'credential', grant },
+                actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: ask === 'plugin' || ask === 'api'
+                    ? { [actionId]: { approvalRequiredSurfaces: [ask] } } : {} }),
+                ...(ask === 'profile' ? { approvalProfileId: 'picked', approvalProfile: {
+                    profile: { id: 'picked', name: 'Picked', actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } },
+                    resolution: { status: 'available', requestedId: 'picked' },
+                } } : {}),
+            };
+            const deciders: Array<ActionExecutorContext['approvalDeciderRequirement']> = [];
+            const service = createPluginInvocationActionsService({
+                seed: { plugin: { id: pluginId, version: '1.0.0' }, occurrenceId: 'domain-fixture', surface: 'agent',
+                    contribution: { id: parentAction.localId, qualifiedId: formatQualifiedPluginActionId(parentAction) },
+                    sourceCustody: { kind: 'development', registeredRootId: 'domain-fixture' },
+                    resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                    approvalContext: context, initiatingActionCaller: actionCaller,
+                    reviewedParent: createHostReviewedChildPortV1({ actionId: ACTION_INVOKE_ACTION_ID_V1,
+                        input: { action: parentAction, input: {} }, context, reviewAdmitted: true }).parent,
+                    signal: new AbortController().signal, isOccurrenceCurrent: () => true },
+                actionExecutor: { async execute(_action, _input, executionContext) {
+                    deciders.push(executionContext?.approvalDeciderRequirement);
+                    return { ok: true, result: { accounts: [], pools: [],
+                        source: { completeness: 'complete', observedAtMs: null }, healthBasis: 'credentials' } };
+                } },
+                invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
+            });
+            await service.execute(actionId, {});
+            expect(deciders).toEqual([ask ? 'person' : undefined]);
+        },
+    );
+
+    it.each(['plugin', 'api'] as const)('holds task creation for the token profile’s %s Ask', async surface => {
+        const pluginId = 'example.workflow-step';
+        const actionId = 'tasks.internal.create';
+        const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+            actionPolicy: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start', binding: {
+            serverIdentityId: 'home', accountId: 'owner', custodianAccountId: 'owner', principalId: 'owner',
+            credentialId: 'credential', machineId: 'worker', installationId: 'install', actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+            requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'worker' },
+            accountEncryptionMode: 'plain', grant, patSurface: 'api',
+        } });
+        const actionCaller = { kind: 'workflowRun', runId: 'run', startApprovedByOwner: true, stepSavedByOwner: true,
+            authorization: { principal: { kind: 'api', accountId: 'owner', principalId: 'owner', credentialId: 'credential' },
+                admittedPermissionCeiling: 'default' } } as const;
+        const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['plugin'] } });
+        const taskWrite = vi.fn<NonNullable<ActionExecutorDeps['internalTaskAction']>>(async () => {
+            throw new Error('Task reached storage before approval');
+        });
+        const service = createPluginInvocationActionsService({
+            seed: { plugin: { id: pluginId, version: '1.0.0' }, occurrenceId: 'task-fixture', surface: 'agent',
+                contribution: { id: 'run', qualifiedId: formatQualifiedPluginActionId({ pluginId, localId: 'run' }) },
+                sourceCustody: { kind: 'development', registeredRootId: 'task-fixture' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                approvalContext: { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'owner', actionCaller,
+                    externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target,
+                    externalActionCredential: { accountId: 'owner', principalId: 'owner', credentialId: 'credential', grant } },
+                initiatingActionCaller: actionCaller, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+            },
+            actionExecutor: withHostActionsSettings(createActionExecutor({ ...createUnavailableActionTransportDeps(),
+                actionAutomations: createEmptyActionAutomationPort(),
+                internalTaskAction: taskWrite, approvalsCreate: async () => { throw new Error('Fixture has no approval requester'); },
+            }), settings),
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed Action'); },
+        });
+        await expect(service.execute(actionId, { fields: { title: 'Review the next step' } })).rejects.toMatchObject({
+            code: 'approval_requester_unavailable',
+        });
+        expect(taskWrite).not.toHaveBeenCalled();
     });
 
     it('uses the current Run attachment once per new Action and detaches without inheriting the Session profile', async () => {

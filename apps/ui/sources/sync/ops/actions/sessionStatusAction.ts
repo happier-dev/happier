@@ -3,7 +3,7 @@ import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/proto
 import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { readSystemSessionMetadataFromMetadata } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
-import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionObservedControlsV1, readSessionOwnAutomaticFixRoundsV1, readSessionOwnLeveledSettingV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { composeSessionReadinessV1, isSessionReadinessNativeSelectionV1,
   type SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
@@ -53,7 +53,7 @@ type SessionStatusGet = NonNullable<ActionExecutorDeps['sessionStatusGet']>;
 /** Shared Session Status operation for the Action and an already scoped picker read. */
 export async function readUiSessionStatus(
   account: LazyActionAccountContext | null | undefined,
-  { sessionId, pendingRequest, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, serverId, signal }: Parameters<SessionStatusGet>[0],
+  { sessionId, pendingRequest, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, serverId, signal, context }: Parameters<SessionStatusGet>[0],
   options?: Readonly<{
     refreshReadiness?: boolean;
     readAdmittedInventory?: boolean;
@@ -70,7 +70,7 @@ export async function readUiSessionStatus(
     try {
       ({ session } = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope,
         activeRequest: account.request }, authority => readSessionSnapshotForAuthority({ authority, sessionId,
-          includeTurns: options?.includeTurns, isCurrent: account.accountLifetime.isCurrent, signal })));
+          includeTurns: options?.includeTurns, includeHelpersOut: options?.includeTurns === false ? undefined : true, isCurrent: account.accountLifetime.isCurrent, signal })));
     } catch (error) {
       // The Home answered that this Session does not exist: a definite answer, unlike an unreachable Home.
       if (error instanceof SessionSnapshotReadError && error.httpStatus === 404) return { ok: false, code: 'session_not_found' };
@@ -83,6 +83,13 @@ export async function readUiSessionStatus(
       ...(access.audienceContext !== undefined ? { audienceContext: access.audienceContext } : {}),
       ...(access.primaryTeamId !== undefined ? { primaryTeamId: access.primaryTeamId } : {}) } : null;
     const metadata = readSessionOwnerMetadataView(session);
+    if (invocation?.level === 'owner') {
+      context?.captureReviewSessionStartSettings?.(readSessionOwnLeveledSettingV1(metadata, 'automaticFixRounds'));
+      if (metadata !== null) context?.captureSessionAutomaticFixRounds?.(readSessionOwnAutomaticFixRoundsV1(metadata));
+    } else if (invocation) {
+      // Somebody else's Session: the ordinary rounds, without the owner's private choice.
+      context?.captureSessionAutomaticFixRounds?.(readSessionOwnAutomaticFixRoundsV1(null));
+    }
     const observedControls = invocation?.level === 'owner' ? projectSessionObservedControlsV1(metadata) : undefined;
     const presentationMetadata = metadata ?? session.metadata;
     const system = presentationMetadata ? readSystemSessionMetadataFromMetadata({ metadata: presentationMetadata }) : null;

@@ -76,8 +76,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
   boundedTimeoutMs: number | null;
   finishRun: FinishExecutionRun;
   onPublicStateUpdated?: (runId: string) => void;
+  waitForStateChange?: (signal: AbortSignal) => Promise<void>;
   /** This Run takes further messages: connects it to its Session's queue before the first turn. */
   attachFollowUpInput?: () => void;
+  publishPersonStop?: (turnId: string, finishedAtMs: number) => Promise<void>;
   /** Answers the sender whose input this turn took, once the host knows the turn's own answer. */
   publishInputReply?: (reply: Readonly<{
     turnId: string;
@@ -329,12 +331,17 @@ export async function executeBoundedBackendRun(args: Readonly<{
         ...(stored && !answer.didDeliver ? { awaitsHome: true } : {}) } : undefined;
     }
 
+    function hasOutstandingTurnWait(): boolean {
+      return args.waitForStateChange !== undefined && (backendCtrl.recoveryWait !== undefined
+        || backendCtrl.backend.readPendingPermissionRequests?.().some(request => request.holdsBoundedRun === true) === true);
+    }
+
     /** Puts a finished answer into the Run's record before Home is asked for more, so no end of this host loses it. */
     function keepFinishedAnswer(): void {
       if (backendCtrl.finishedAnswer) return;
       const run = args.runs?.get(runId);
       if (params.intent === 'review' && (!run || !writesOwnReviewResult(run, args.installedAccountId) || readExecutionRunWorkflowReviewContext(backendCtrl).workflowRunId)) return;
-      if (backendCtrl.cancelled || backendCtrl.heldChildJobs?.hasUnfinished()) return;
+      if (backendCtrl.cancelled || backendCtrl.heldChildJobs?.hasUnfinished() || hasOutstandingTurnWait()) return;
       const finishedAtMs = args.getNowMs();
       const completion = completeAnswer(backendCtrl.buffer.trim(), finishedAtMs);
       if (completion.status !== 'succeeded') return;
@@ -399,7 +406,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       };
     }
 
-    async function runTurnWithLiveInterventions(input: AgentSessionInput, managedChildJobWake?: true): Promise<void> {
+    function startTurn(input: AgentSessionInput, managedChildJobWake?: true) {
       dropFinishedAnswer();
       backendCtrl.turnCancelReason = null;
       backendCtrl.turnCancelEpoch = null;
@@ -409,7 +416,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       const actionRequestAttributionV1 = latestWork?.actionRequestAttributionV1 ?? params.actionRequestAttributionV1;
       const causalPermissionAuthority = latestWork?.workPermissionAuthority ?? params.causalPermissionAuthority;
       const senderLimits = continuing ? undefined : args.initialSenderLimits;
-      const sendPromptPromise = sendTurnPrompt(input,
+      return sendTurnPrompt(input,
         causalPermissionAuthority || localInputId || requestLocalId || managedChildJobWake || actionRequestAttributionV1 || senderLimits
           ? { ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(localInputId ? { localId: localInputId } : {}),
@@ -421,6 +428,17 @@ export async function executeBoundedBackendRun(args: Readonly<{
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) }
           : undefined,
         continuing ? undefined : args.initialInputAdmission?.checkpointInputWork);
+    }
+
+    async function drainAttachedInput(drain: () => Promise<void>): Promise<void> {
+      // A Run being ended takes no further messages.
+      await raceExecutionRunControllerFailure(backendCtrl, Promise.race([
+        awaitHomeUntilExecutionRunEnds(backendCtrl, drain()), backendCtrl.terminalPromise,
+      ]));
+    }
+
+    async function runTurnWithLiveInterventions(input?: AgentSessionInput, managedChildJobWake?: true) {
+      const sendPromptPromise = input ? startTurn(input, managedChildJobWake) : undefined;
       continuing = true;
       let turnEpoch = backendCtrl.turnEpoch;
       let completionPromise = waitForTurnComplete(sendPromptPromise);
@@ -428,43 +446,71 @@ export async function executeBoundedBackendRun(args: Readonly<{
       const interventions = backendCtrl.admittedLiveInterventions;
 
       while (true) {
-        if (backendCtrl.cancelled) return;
+        if (backendCtrl.cancelled) return { turnEpoch, held: false };
         const raced = await Promise.race([
           completionPromise.then((notice) => ({ t: 'complete' as const, notice })).catch((e) => ({ t: 'error' as const, e })),
           waitForLiveIntervention(waitingFollowUps).then(() => ({ t: 'external' as const })),
         ]);
 
-        if (backendCtrl.cancelled) return;
+        if (backendCtrl.cancelled) return { turnEpoch, held: false };
         if (raced.t === 'error' && raced.e instanceof ExecutionRunTurnCancelledError && raced.e.outcome !== 'failed') {
-          cancelExecutionRunController(backendCtrl);
-          endExecutionRunHomeDeliveryWait(backendCtrl);
-          backendCtrl.boundedInput = undefined;
+          const canContinue = raced.e.outcome === 'stopped_by_person' && args.runs?.get(runId)?.terminalOccurrenceId !== undefined;
+          if (!canContinue) endExecutionRunHomeDeliveryWait(backendCtrl);
           backendCtrl.turnInFlight = false;
           const inputTurn = backendCtrl.currentInputTurn;
           if (inputTurn) {
-            backendCtrl.lastInputTurn = { ...inputTurn, state: 'cancelled', ...readUnfinishedExecutionRunTurnResult(backendCtrl.buffer) };
+            backendCtrl.lastInputTurn = { ...inputTurn, state: 'cancelled',
+              ...(backendCtrl.personStopTurnId === inputTurn.turnId ? { stoppedByPerson: true as const } : {}),
+              ...readUnfinishedExecutionRunTurnResult(backendCtrl.buffer) };
             backendCtrl.currentInputTurn = undefined;
           }
           const finishedAtMs = args.getNowMs();
           const last = backendCtrl.lastInputTurn;
           if (last?.state === 'cancelled' && last.turnId !== repliedTurnId) {
-            try {
-              await args.publishInputReply?.({ turnId: last.turnId, finishedAtMs, result: { kind: 'cancelled' } });
-            } catch (error) {
+            repliedTurnId = last.turnId;
+            recoveredTurnOpen = false;
+            const reply = args.publishInputReply?.({ turnId: last.turnId, finishedAtMs, result: { kind: 'cancelled' } }).catch(error => {
               logger.debug('[ExecutionRuns] cancelled input reply is unavailable', error);
-            }
+            });
+            if (!canContinue) await reply;
           }
           try {
             await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'cancel' });
           } catch (error) {
             logger.debug('[ExecutionRuns] cancelled Run stream could not be flushed', error);
           }
+          if (canContinue && last && last.turnId === backendCtrl.personStopTurnId && args.publishPersonStop) {
+            await awaitHomeUntilExecutionRunEnds(backendCtrl, args.publishPersonStop(last.turnId, finishedAtMs)).catch(error => {
+              logger.debug('[ExecutionRuns] person Stop could not be recorded', error);
+            });
+          }
+          if (canContinue && backendCtrl.pendingInputAcceptance) {
+            await awaitHomeUntilExecutionRunEnds(backendCtrl, backendCtrl.pendingInputAcceptance);
+            if (backendCtrl.cancelled) return { turnEpoch, held: false };
+          }
+          const drainSessionInput = canContinue ? backendCtrl.boundedInput?.attachment?.drain : undefined;
+          if (drainSessionInput) {
+            await drainAttachedInput(drainSessionInput);
+            if (backendCtrl.cancelled) return { turnEpoch, held: false };
+            if (backendCtrl.turnEpoch !== turnEpoch) {
+              turnEpoch = backendCtrl.turnEpoch;
+              completionPromise = waitForTurnComplete();
+              continue;
+            }
+          }
+          cancelExecutionRunController(backendCtrl);
+          endExecutionRunHomeDeliveryWait(backendCtrl);
+          backendCtrl.boundedInput = undefined;
           const summary = 'Cancelled';
           await args.finishRun(runId, { status: 'cancelled', summary, finishedAtMs }, {
             output: { status: 'cancelled', summary, runId, callId, sidechainId, backendTarget: params.backendTarget,
               intent: params.intent, startedAtMs, finishedAtMs },
           });
-          return;
+          return { turnEpoch, held: false };
+        }
+        if (raced.t === 'complete' && recoveredTurnOpen && backendCtrl.pendingInputAcceptance) {
+          await awaitHomeUntilExecutionRunEnds(backendCtrl, backendCtrl.pendingInputAcceptance);
+          if (backendCtrl.cancelled) return { turnEpoch, held: false };
         }
         const drainSessionInput = backendCtrl.boundedInput?.attachment?.drain;
         const replacingFailedTurn = raced.t === 'error' && !drainSessionInput
@@ -474,31 +520,32 @@ export async function executeBoundedBackendRun(args: Readonly<{
           && !(drainSessionInput && raced.e instanceof ExecutionRunTurnCancelledError)) throw raced.e;
         const completed = raced.t !== 'external' && !replacingFailedTurn;
         if (raced.t === 'complete') {
+          if (backendCtrl.turnEpoch === turnEpoch) backendCtrl.turnInFlight = false;
           completionNotice = raced.notice;
           keepFinishedAnswer();
-        }
-        if (completed && drainSessionInput) {
-          // Ending the visible answer can wait for the Home. The last look for messages comes after it, so
-          // nothing is handed to the Agent between that look and the end of the Run.
-          if (raced.t === 'complete') {
+          // Finish the visible answer before looking for the next message or parking the Run.
+          if (drainSessionInput || hasOutstandingTurnWait()) {
             await raceExecutionRunControllerFailure(backendCtrl, Promise.race([flushEndedTurn(), backendCtrl.terminalPromise]));
           }
-          // A Run that is being ended takes no further message, so its finished answer doesn't wait for this look.
-          await raceExecutionRunControllerFailure(backendCtrl, Promise.race([
-            awaitHomeUntilExecutionRunEnds(backendCtrl, drainSessionInput()), backendCtrl.terminalPromise,
-          ]));
-          if (backendCtrl.cancelled) return;
+        }
+        if (completed && drainSessionInput) {
+          await drainAttachedInput(drainSessionInput);
+          if (backendCtrl.cancelled) return { turnEpoch, held: false };
           if (backendCtrl.turnEpoch !== turnEpoch) {
             turnEpoch = backendCtrl.turnEpoch;
             completionPromise = waitForTurnComplete();
             continue;
           }
         }
+        if (raced.t === 'complete' && hasOutstandingTurnWait()) {
+          if (backendCtrl.turnEpoch === turnEpoch) backendCtrl.turnInFlight = false;
+          return { turnEpoch, held: true };
+        }
         if (raced.t === 'error' && !replacingFailedTurn) throw raced.e;
         const candidate = replacingFailedTurn || (completed
           ? (allowsFollowUp ? interventions[0] : undefined)
           : interventions.find(message => !waitingFollowUps.has(message)));
-        if (backendCtrl.cancelled) return;
+        if (backendCtrl.cancelled) return { turnEpoch, held: false };
         if (!candidate) {
           if (completed) break;
           continue;
@@ -603,7 +650,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
           }, !completed, keepAnswerUntilAdmission);
           if (!isExecutionRunControllerCurrent({ runId, controller: backendCtrl, controllers: args.controllers })) {
             next.reject(createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running'));
-            return;
+            return { turnEpoch, held: false };
           }
 
           if (keepAnswerUntilAdmission) {
@@ -641,6 +688,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
       backendCtrl.turnInFlight = false;
       await flushEndedTurn();
+      return { turnEpoch, held: false };
     }
 
     const occurrenceId = params.localInputId ? (backendCtrl.inputTurnOccurrenceId ??= backendCtrl.controllerOccurrenceId) : null;
@@ -675,10 +723,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
       // The start was told before the Run took messages; a page opened meanwhile gets its message box from this.
       args.onPublicStateUpdated?.(runId);
     }
-    const runPromise = runTurnWithLiveInterventions({
+    const initialPrompt = {
       text: prompt,
       ...(params.structuredInput ? { structuredInput: normalizeStrictJsonValue(params.structuredInput) } : {}),
-    });
+    };
 
     async function probeTurnLiveness(): Promise<unknown> {
       if (!backendCtrl.runtimeId || typeof backendCtrl.backend.probeTurnLiveness !== 'function') {
@@ -692,11 +740,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
     }
 
-    async function waitForRunPromise(runPromise: Promise<void>): Promise<void> {
+    async function waitForRunPromise<T>(runPromise: Promise<T>): Promise<T> {
       const timeoutMs = args.boundedTimeoutMs;
       if (typeof timeoutMs !== 'number') {
-        await runPromise;
-        return;
+        return await runPromise;
       }
       const boundedTimeoutMs = timeoutMs;
 
@@ -725,7 +772,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         ]);
         if (timeout) clearTimeout(timeout);
 
-        if (outcome.type === 'complete') return;
+        if (outcome.type === 'complete') return await runPromise;
         if (outcome.type === 'error') throw outcome.error;
 
         const livenessProbe = await probeTurnLiveness();
@@ -745,7 +792,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         }
 
         const finalOutcome = await readRunPromiseOutcomeIfSettled();
-        if (finalOutcome.type === 'complete') return;
+        if (finalOutcome.type === 'complete') return await runPromise;
         if (finalOutcome.type === 'error') throw finalOutcome.error;
 
         void runPromise.catch(() => {});
@@ -758,19 +805,53 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
     }
 
-    async function consumeHeldChildJobs(): Promise<void> {
-      // The provider inactivity deadline applies to provider turns. Jobs have their own terminal signal.
-      while (backendCtrl.heldChildJobs && !backendCtrl.cancelled) {
+    async function waitForQuestionOrRecovery(endedEpoch: number, held: boolean): Promise<number> {
+      const waitForStateChange = args.waitForStateChange;
+      if (!waitForStateChange || backendCtrl.cancelled) return endedEpoch;
+      if (!held && !hasOutstandingTurnWait() && backendCtrl.turnEpoch === endedEpoch) return endedEpoch;
+
+      const observation = new AbortController();
+      async function waitUntilReady(wait: NonNullable<typeof waitForStateChange>): Promise<void> {
+        // Pending owns the next turn. Observe its existing admission and never send the same input here.
+        while (!backendCtrl.cancelled && backendCtrl.turnEpoch === endedEpoch && hasOutstandingTurnWait()) {
+          await wait(observation.signal);
+        }
+      }
+      try {
+        await raceExecutionRunControllerFailure(backendCtrl, Promise.race([
+          waitUntilReady(waitForStateChange), backendCtrl.terminalPromise,
+        ]));
+      } finally {
+        observation.abort();
+      }
+      if (!backendCtrl.cancelled && backendCtrl.turnEpoch === endedEpoch) {
+        const drain = backendCtrl.boundedInput?.attachment?.drain;
+        // An acknowledged answer is already queued. Let Pending admit it before choosing the final result.
+        if (drain) await drainAttachedInput(drain);
+      }
+      return backendCtrl.turnEpoch;
+    }
+
+    async function settleTurnAndHeldWork(turn: Awaited<ReturnType<typeof runTurnWithLiveInterventions>>): Promise<void> {
+      // Provider inactivity applies only while a provider turn is being awaited.
+      while (!backendCtrl.cancelled) {
+        const nextEpoch = await waitForQuestionOrRecovery(turn.turnEpoch, turn.held);
+        if (backendCtrl.cancelled) return;
+        if (nextEpoch !== turn.turnEpoch) {
+          turn = await waitForRunPromise(runTurnWithLiveInterventions());
+          continue;
+        }
+        if (hasOutstandingTurnWait()) continue;
+        if (!backendCtrl.heldChildJobs) return;
         const job = await readExecutionRunControllerHeldChildTerminal(backendCtrl);
         if (!job || !isExecutionRunControllerCurrent({ runId, controller: backendCtrl, controllers: args.controllers })) return;
-        await waitForRunPromise(runTurnWithLiveInterventions({
+        turn = await waitForRunPromise(runTurnWithLiveInterventions({
           text: `Managed child job ${job.id} finished with status ${job.status}. Log: ${job.log}`,
         }, true));
       }
     }
 
-    await waitForRunPromise(runPromise);
-    await consumeHeldChildJobs();
+    await settleTurnAndHeldWork(await waitForRunPromise(runTurnWithLiveInterventions(initialPrompt)));
 
     if (backendCtrl.cancelled) {
       return;
@@ -804,8 +885,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendCtrl.sidechainStreamKey = '';
       backendCtrl.turnInFlight = false;
 
-      await runTurnWithLiveInterventions({ text: repairPrompt });
-      await consumeHeldChildJobs();
+      await settleTurnAndHeldWork(await runTurnWithLiveInterventions({ text: repairPrompt }));
       if (backendCtrl.cancelled) return;
 
       resultText = backendCtrl.buffer.trim();

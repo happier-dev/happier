@@ -1,5 +1,7 @@
 import {
     ScmBranchListResponseSchema,
+    ScmBranchWorkIdentitySchema,
+    hasAnyPendingScmChanges,
     ScmPullRequestListResponseSchema,
     type ScmBranchListResponse,
     type ScmBranchListRequest,
@@ -15,7 +17,7 @@ import { SCM_OPERATION_ERROR_CODES, ScmNativeOperationRefusalSchema } from '@hap
 
 import { resolveCwd } from '@/scm/runtime';
 import { resolveFilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
-import { joinRepositoryCheckpointPullRequestEvidence, readRepositoryCheckpointBranchEvidence } from '../checkpoints/sessionEvidence';
+import { joinRepositoryCheckpointPullRequestEvidence, readRepositoryCheckpointBranchWork } from '../checkpoints/sessionEvidence';
 import { notRepositoryResponse, runScmRoute } from '../rpc/dispatch';
 import { executeScmActionOperation, type ExecuteScmActionOperationParams } from './executeScmActionOperation';
 import { projectScmLegacyRpcResponse } from './scmRpcCompatibility';
@@ -25,6 +27,8 @@ type SourceResult = Readonly<{
     evidence?: ScmPullRequestWorkEvidence[];
     allPullRequestsEvaluated?: boolean;
     branchEvidence?: ScmBranchWorkEvidence[];
+    changedTurnIds?: string[];
+    pendingBranch?: ScmWorkEvidenceSessionResult['pendingBranch'];
     errorCode?: string;
     executionRefused?: true;
 }>;
@@ -72,12 +76,15 @@ export function combineScmWorkEvidenceSession(input: Readonly<{
     }
     if (sources.length > 0 && sources.every(source => source.status === 'error')) return { sessionId, status: 'error', errorCode };
     const turns = new Set(input.turnIds);
+    const changedTurnIds = input.branchSource.changedTurnIds?.filter(turnId => turns.has(turnId));
     return {
         sessionId,
         status: sources.some(source => source.status === 'partial') ? 'partial'
             : sources.some(source => source.status === 'error') ? 'error' : 'unsupported',
         evidence: sources.flatMap(source => source.evidence ?? []).filter(witness => witness.sessionId === sessionId && turns.has(witness.turnId)),
         branchEvidence: sources.flatMap(source => source.branchEvidence ?? []).filter(witness => witness.sessionId === sessionId && turns.has(witness.turnId)),
+        ...(changedTurnIds?.length ? { changedTurnIds } : {}),
+        ...(input.branchSource.pendingBranch ? { pendingBranch: input.branchSource.pendingBranch } : {}),
         ...(input.prSources.length > 0 && input.prSources.every(source => source.allPullRequestsEvaluated === true)
             ? { pullRequestsRead: true } : {}),
         ...(errorCode ? { errorCode } : {}),
@@ -98,8 +105,9 @@ export async function readScmWorkEvidence(input: Readonly<{
         let git = false;
         const request = { cwd, ...(input.request.backendPreference ? { backendPreference: input.request.backendPreference } : {}) };
         const states = ['open', 'closed', 'merged'] as const;
-        const { prStateReplies, ...branchReply } = await runScmRoute<ScmBranchListRequest, ScmBranchListResponse & {
+        const { prStateReplies, pendingBranch, ...branchReply } = await runScmRoute<ScmBranchListRequest, ScmBranchListResponse & {
             prStateReplies?: readonly ScmPullRequestListResponse[];
+            pendingBranch?: NonNullable<ScmWorkEvidenceSessionResult['pendingBranch']>['branch'];
         }>({
             ...route, request, onNonRepository: () => notRepositoryResponse<ScmBranchListResponse>(),
             runWithBackend: async ({ context, selection: { backend } }) => {
@@ -116,11 +124,20 @@ export async function readScmWorkEvidence(input: Readonly<{
                             return states.map(() => failure);
                         })
                     : Promise.resolve(undefined);
-                const [branch, replies] = await Promise.all([branchPromise, prPromise]);
-                if (!replies || (!branch.success && branch.errorCode === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY)) {
-                    return branch;
-                }
-                return { ...branch, prStateReplies: replies };
+                const pending = git
+                    ? backend.statusSnapshot({ context, request: { cwd, detail: 'summary' } }).then(reply => {
+                        const snapshot = reply.success ? reply.snapshot : undefined;
+                        if (!snapshot?.branch.head || snapshot.branch.detached || !hasAnyPendingScmChanges(snapshot)) return undefined;
+                        const branch = ScmBranchWorkIdentitySchema.safeParse({
+                            ref: `refs/heads/${snapshot.branch.head}`, headSha: snapshot.branch.headOid,
+                        });
+                        return branch.success ? branch.data : undefined;
+                    }).catch(() => undefined)
+                    : undefined;
+                const [branch, replies, dirty] = await Promise.all([branchPromise, prPromise, pending]);
+                if (!branch.success && branch.errorCode === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY) return branch;
+                if (!replies) return { ...branch, pendingBranch: dirty };
+                return { ...branch, prStateReplies: replies, pendingBranch: dirty };
             },
         });
         const branch = parseWorkReply(ScmBranchListResponseSchema, branchReply);
@@ -136,7 +153,7 @@ export async function readScmWorkEvidence(input: Readonly<{
                 : await executeScmActionOperation({ ...route, actionId, input: stateRequest });
             return parseWorkReply(ScmPullRequestListResponseSchema, response);
         }));
-        return { branch, pullRequests, git };
+        return { branch, pullRequests, git, pendingBranch };
     };
     // This request owns discovery sharing; no retained cache or freshness policy.
     const repositories = new Map<string, ReturnType<typeof discover>>();
@@ -154,7 +171,7 @@ export async function readScmWorkEvidence(input: Readonly<{
                 repository = discover(resolved.cwd);
                 repositories.set(resolved.cwd, repository);
             }
-            const { branch, pullRequests, git } = await repository;
+            const { branch, pullRequests, git, pendingBranch } = await repository;
             if ('data' in branch && !branch.data.success && branch.data.errorCode === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY) {
                 return { sessionId, status: 'unsupported', evidence: [], branchEvidence: [] };
             }
@@ -162,14 +179,18 @@ export async function readScmWorkEvidence(input: Readonly<{
             const branchSource: SourceResult = 'failure' in branch ? branch.failure
                 : !branch.data.success ? failedSource(branch.data.errorCode)
                 : !git ? { status: 'unsupported' }
-                : await readRepositoryCheckpointBranchEvidence(scope)
-                    .then(branchEvidence => ({ status: 'partial' as const, branchEvidence }))
+                : await readRepositoryCheckpointBranchWork(scope)
+                    .then(({ repositoryKey, branchEvidence, changedTurnIds, checkpointMatchedCheckout }) => ({
+                        status: 'partial' as const, branchEvidence,
+                        changedTurnIds,
+                        ...(checkpointMatchedCheckout && pendingBranch ? { pendingBranch: { repositoryKey, branch: pendingBranch } } : {}),
+                    }))
                     .catch(() => ({ status: 'unsupported' as const }));
             const prSources = await Promise.all(pullRequests.map(async (response): Promise<SourceResult> => {
                 if ('failure' in response) return response.failure;
                 if (!response.data.success) return failedSource(response.data.errorCode);
                 if (!response.data.pullRequests) return { status: 'unsupported' };
-                return joinRepositoryCheckpointPullRequestEvidence({ ...scope, pullRequests: response.data.pullRequests })
+                return joinRepositoryCheckpointPullRequestEvidence({ ...scope, pullRequests: response.data.pullRequests }, true)
                     .then(({ evidence, allEvaluated }) => ({
                         status: 'partial' as const, evidence, allPullRequestsEvaluated: allEvaluated,
                     }))

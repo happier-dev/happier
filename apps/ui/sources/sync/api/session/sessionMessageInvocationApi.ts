@@ -1,3 +1,5 @@
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { SessionQuestionCorrectionInputV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import {
@@ -8,7 +10,9 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { readSessionMessageByLocalId } from './readSessionMessageByLocalId';
 import { pendingQueuePath } from './pendingQueuePath';
-import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { readParticipantRecipientRoutingIdentityV1, type ParticipantExecutionRunRecipientRoutingIdentityV1,
+    type ParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { persistSessionTranscriptMessage } from '@happier-dev/session-core/messages';
 import type { AgentEvent } from '@happier-dev/session-core/raw';
 import { SessionMessageInvocationV1Schema, deriveSessionMessageInvocationLocalIdV1,
@@ -25,20 +29,23 @@ import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happie
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
+const sessionMessageAnswer = answerReader(SessionMessageV1Schema);
+
 type SourceTranscriptScope = Readonly<{ scope: ServerAccountScope; sessionId: string; isCurrent: () => boolean; signal?: AbortSignal }>;
 type SourceTranscriptContext = Readonly<{
     authority: ServerAccountRequestAuthority; guard: ServerAccountScopeRequestGuard;
     session: Awaited<ReturnType<typeof readSessionSnapshotForAuthority>>['session'];
     mode: 'plain' | 'e2ee'; encryption: ReturnType<Encryption['getSessionEncryption']>;
 }>;
-export async function withSourceTranscript<TResult>(input: SourceTranscriptScope, operation: (context: SourceTranscriptContext) => Promise<TResult>): Promise<TResult> {
+export async function withSourceTranscript<TResult>(input: SourceTranscriptScope, operation: (context: SourceTranscriptContext) => Promise<TResult>, passive = false): Promise<TResult> {
     return runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Composer submission retired') }, async guard =>
         runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
             activeRequest: async () => { throw new Error('Source transcript requires captured Account authority'); },
         }, async authority => {
             guard.check();
             const { session } = await readSessionSnapshotForAuthority({ authority, sessionId: input.sessionId,
-                includeTurns: false, signal: guard.signal, isCurrent: guard.isCurrent });
+                includeTurns: false, signal: guard.signal, isCurrent: guard.isCurrent,
+                ...(passive ? { includeMetadataTupleMutationSnapshot: false, claimUnopenedStepSession: false } : {}) });
             guard.check();
             const encryption = authority.context.encryption?.getSessionEncryption(input.sessionId) ?? null;
             if (session.encryptionMode !== 'plain' && !encryption) throw new Error('Source transcript key unavailable');
@@ -54,13 +61,22 @@ export async function readSourceRow(context: SourceTranscriptContext, sessionId:
     if (!response.ok) throw new Error('Source invocation unavailable');
     const payload: unknown = await response.json();
     const wire = payload && typeof payload === 'object' && 'message' in payload ? payload.message : undefined;
-    const row = SessionMessageV1Schema.safeParse(wire);
+    const row = sessionMessageAnswer.safeParse(wire);
     if (!row.success || row.data.localId !== localId) throw new Error('Source invocation identity unavailable');
     const opened = await readStoredSessionMessage({ message: row.data, sessionEncryptionMode: mode,
         ...(encryption ? { decryptMessage: (message: typeof row.data) => encryption.decryptMessage(message) } : {}) });
     guard.check();
     return { raw: opened?.content, receipt: row.data.inputAdmissionReceipt, messageRole: row.data.messageRole,
         message: row.data, acceptedDelivery: opened?.acceptedDelivery, wire };
+}
+
+export function readCommittedSessionInputText(input: SourceTranscriptScope & Readonly<{ localId: string }>) {
+    return withSourceTranscript(input, async context => {
+        const row = await readSourceRow(context, input.sessionId, input.localId);
+        if (!row || row.message.pendingOwnsTranscript || row.message.notDelivered) return undefined;
+        if (row.raw?.role !== 'user' || row.raw.content.type !== 'text') throw new Error('Committed Session input text unavailable');
+        return row.raw.content.text;
+    }, true);
 }
 
 type AddressedInputReadScope = SourceTranscriptScope & Readonly<{
@@ -96,6 +112,13 @@ function readSettledInputDelivery(
     if ((typeof witness === 'string' && witness.length > 0) || acceptedDelivery) return { status: 'arrived' as const };
 }
 
+function readSourceRowDelivery({ message, acceptedDelivery, wire }: NonNullable<Awaited<ReturnType<typeof readSourceRow>>>) {
+    const issue = wire && typeof wire === 'object' && 'inputDeliveryIssue' in wire
+        ? SessionRuntimeIssueV1Schema.safeParse(wire.inputDeliveryIssue).data : undefined;
+    const witness = wire && typeof wire === 'object' && 'turnStartWitnessId' in wire ? wire.turnStartWitnessId : undefined;
+    return readSettledInputDelivery(message, acceptedDelivery, witness, issue);
+}
+
 export type DeliveredQuestionCorrectionInput = Readonly<{ localId: string; meta: unknown; at: number }>;
 
 export async function openDeliveredQuestionCorrectionInputs(
@@ -126,12 +149,9 @@ export async function readAddressedSessionInputs(input: AddressedInputReadScope)
         return (await Promise.all([...ids].map(async localId => {
             const row = await readSourceRow(context, input.sessionId, localId, true);
             if (!row) return null;
-            const { raw, message, wire, acceptedDelivery } = row;
+            const { raw, message } = row;
             if (raw?.role !== 'user' || raw.content.type !== 'text') return null;
-            const issue = wire && typeof wire === 'object' && 'inputDeliveryIssue' in wire
-                ? SessionRuntimeIssueV1Schema.safeParse(wire.inputDeliveryIssue).data : undefined;
-            const witness = wire && typeof wire === 'object' && 'turnStartWitnessId' in wire ? wire.turnStartWitnessId : undefined;
-            const delivery = readSettledInputDelivery(message, acceptedDelivery, witness, issue)
+            const delivery = readSourceRowDelivery(row)
                 ?? projectPendingInputArrival(pendingById.get(localId) ?? null, message.pendingOwnsTranscript === true);
             return { localId, meta: raw.meta, at: message.createdAt, delivery };
         }))).filter(row => row !== null);
@@ -141,19 +161,26 @@ export async function readAddressedSessionInputs(input: AddressedInputReadScope)
 async function readRetainedSessionInputRows(
     authority: ServerAccountRequestAuthority, guard: ServerAccountScopeRequestGuard, sessionId: string,
     recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1,
+    requireConfirmedAbsence = false,
 ): Promise<readonly RetainedSessionInput[]> {
     const response = await authority.request(
         `${pendingQueuePath(sessionId, recipient)}?includeDiscarded=1`,
         { method: 'GET', signal: guard.signal }, { retry: 'none' });
     guard.check();
-    if (response.status === 404) return [];
+    if (response.status === 404 && !requireConfirmedAbsence) return [];
     if (!response.ok) throw new Error('Session Pending input unavailable');
     const payload: unknown = await response.json();
     guard.check();
     const pending = payload && typeof payload === 'object' && 'pending' in payload ? payload.pending : null;
     if (!Array.isArray(pending)) throw new Error('Session Pending input lookup returned an invalid response');
     return pending.flatMap((row: unknown) => {
-        if (!row || typeof row !== 'object' || !('localId' in row) || typeof row.localId !== 'string') return [];
+        if (!isRecord(row) || typeof row.localId !== 'string') {
+            if (requireConfirmedAbsence) throw new Error('Session Pending input lookup returned an incomplete response');
+            return [];
+        }
+        if (requireConfirmedAbsence && readPendingLocalId(row.localId) === null) {
+            throw new Error('Session Pending input lookup returned an incomplete response');
+        }
         const delivery = parsePendingDeliveryStatusV1('deliveryStatus' in row ? row.deliveryStatus : undefined)
             ?? ('status' in row && (row.status === 'queued' || row.status === 'discarded')
                 ? normalizePendingDeliveryStatusV1(row) : null);
@@ -163,18 +190,27 @@ async function readRetainedSessionInputRows(
 
 /** A matching message can already be waiting at Home or be stored under a different envelope. */
 export async function readConflictingSessionMessageArrival(
-    { message, expectedHomePictureUploadIds, ...source }: SourceTranscriptScope & Readonly<{
+    { message, expectedHomePictureUploadIds, requireDelivered, recipient, ...source }: SourceTranscriptScope & Readonly<{
         localId: string;
         message: string;
         expectedHomePictureUploadIds?: readonly string[];
+        requireDelivered?: boolean;
+        /** The conversation the message was sent to; null is the main one. Left out, it isn't compared. */
+        recipient?: ParticipantRecipientRoutingIdentityV1 | null;
+        includeRetainedInput?: boolean;
     }>,
 ): Promise<'arrived' | 'absent' | 'different'> {
     return withSourceTranscript(source, async context => {
         const includesPictures = expectedHomePictureUploadIds !== undefined;
-        const row = await readSourceRow(context, source.sessionId, source.localId, includesPictures);
+        const row = await readSourceRow(context, source.sessionId, source.localId, includesPictures || source.includeRetainedInput === true);
         const raw = row?.raw;
-        if (raw?.role !== 'user' || raw.content.type !== 'text') return 'absent';
+        if (!row || raw?.role !== 'user' || raw.content.type !== 'text') return 'absent';
         if (raw.content.text !== message) return 'different';
+        if (recipient !== undefined) {
+            const stored = readParticipantRecipientRoutingIdentityV1(raw.meta, 'stored');
+            if (!sameStrictJsonValue(stored, recipient) || !recipient && row.message.sidechainId) return 'different';
+        }
+        if (requireDelivered && readSourceRowDelivery(row)?.status !== 'arrived') return 'absent';
         if (!includesPictures) return 'arrived';
 
         if (context.mode !== 'plain' || row?.messageRole !== 'user'
@@ -187,31 +223,82 @@ export async function readConflictingSessionMessageArrival(
 }
 
 /** Whether the Home has a conversation message under this exact id; its content stays unread. */
-export async function hasSessionMessageAtHome({ localId, ...input }: SourceTranscriptScope & Readonly<{ localId: string }>): Promise<boolean> {
+export async function hasSessionMessageAtHome({
+    localId, requireConfirmedAbsence, requireTurnStartWitness, ...input
+}: SourceTranscriptScope & Readonly<{
+    localId: string; requireConfirmedAbsence?: boolean; requireTurnStartWitness?: true;
+}>): Promise<boolean> {
     return runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Composer submission retired') }, async guard =>
         runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
             activeRequest: async () => { throw new Error('Source transcript requires captured Account authority'); },
         }, async authority => {
-            const response = await readSessionMessageByLocalId(authority.request, input.sessionId, localId, guard.signal);
+            // A runner can take the input even when Home retains only its Pending turn witness.
+            const response = await readSessionMessageByLocalId(authority.request, input.sessionId, localId, guard.signal,
+                requireTurnStartWitness);
             guard.check();
-            if (!response.ok && response.status !== 404) throw new Error('Session message unavailable');
-            return response.ok;
+            if (response.ok) {
+                if (!requireTurnStartWitness) return true;
+                const answer: unknown = await response.json();
+                guard.check();
+                const row = isRecord(answer) && isRecord(answer.message) ? answer.message : null;
+                if (!row || row.localId !== localId) throw new Error('Session message identity unavailable');
+                return row.messageRole === 'user' && !row.sidechainId && !row.notDelivered && !row.inputDeliveryIssue
+                    && typeof row.turnStartWitnessId === 'string' && row.turnStartWitnessId.length > 0;
+            }
+            if (response.status === 404) {
+                if (!requireConfirmedAbsence) return false;
+                const absence: unknown = await response.json().catch(() => undefined);
+                guard.check();
+                // The Home also conceals inaccessible Sessions with a 404.
+                if (isRecord(absence) && absence.error === 'Message not found') return false;
+            }
+            throw new Error('Session message unavailable');
         }));
 }
 
-/** Whether Home accepted this input id. Check Pending first because an input can move from there to the transcript. */
-export async function hasSessionInputAtHome(
-    input: Pick<SourceTranscriptScope, 'scope' | 'sessionId'> & Readonly<{ localId: string }>,
-): Promise<boolean> {
-    const waiting = await runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Session input lookup retired') }, async guard =>
+type SessionInputLookup = Pick<SourceTranscriptScope, 'scope' | 'sessionId'> & Readonly<{
+    localId: string;
+    recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
+    isCurrent?: () => boolean;
+}>;
+
+/** Fresh Home check before a caller sends or takes work for the same input identity. */
+export function hasQueuedSessionInputAtHome(input: SessionInputLookup) {
+    return readSessionInputRowsAtHome(input, true).then(rows =>
+        rows.some(row => row.localId === input.localId && row.delivery?.status !== 'discarded'));
+}
+
+function readSessionInputRowsAtHome(input: SessionInputLookup, requireConfirmedAbsence?: boolean) {
+    return runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Session input lookup retired') }, async guard =>
         runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
             activeRequest: async () => { throw new Error('Session input lookup requires captured Account authority'); },
         }, async authority => {
             guard.check();
-            const pending = await readRetainedSessionInputRows(authority, guard, input.sessionId);
-            return pending.some(row => row.localId === input.localId);
+            return readRetainedSessionInputRows(
+                authority, guard, input.sessionId, input.recipient, requireConfirmedAbsence,
+            );
         }));
-    return waiting || await hasSessionMessageAtHome({ ...input, isCurrent: () => true });
+}
+
+/** Check Pending first because an input can move from there to the transcript. */
+export function hasSessionInputAtHome(
+    input: SessionInputLookup & { requireConfirmedAbsence: true },
+): Promise<boolean | 'pending'>;
+export function hasSessionInputAtHome(
+    input: SessionInputLookup & { requireConfirmedAbsence?: false },
+): Promise<boolean>;
+export async function hasSessionInputAtHome(
+    input: SessionInputLookup & { requireConfirmedAbsence?: boolean },
+): Promise<boolean | 'pending'> {
+    const waiting = (await readSessionInputRowsAtHome(input, input.requireConfirmedAbsence)).some(row => row.localId === input.localId);
+    if (waiting) return input.requireConfirmedAbsence ? 'pending' : true;
+    return await hasSessionMessageAtHome({
+        scope: input.scope,
+        sessionId: input.sessionId,
+        localId: input.localId,
+        isCurrent: input.isCurrent ?? (() => true),
+        requireConfirmedAbsence: input.requireConfirmedAbsence,
+    });
 }
 
 /** Existing presentation history only. Never supplies executable target operands. */

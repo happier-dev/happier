@@ -1,4 +1,4 @@
-import nacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, expect, it } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -62,7 +62,7 @@ it.each([
     ['execute', 'answers'], ['prepare', 'answers'], ['execute', 'fails'], ['prepare', 'fails'],
 ] as const)('deletes a computer that somebody else\'s machine manages from its list row, whose details name no way to that machine (%s, the read %s)', async (entry, read) => {
     const homeId = `srv_member_delete_${entry}_${read}`;
-    const installationPublicKey = Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey).toString('base64url');
+    const installationMlDsa65PublicKey = Buffer.from(installationKeyPairFixture(new Uint8Array(32).fill(7)).publicKey).toString('base64url');
     let gets = 0;
     const admitted: unknown[] = [];
     // The computer runs under this person's Account; the Team owner's machine made and manages it.
@@ -79,7 +79,7 @@ it.each([
             gets++;
             if (read === 'fails') throw new TypeError('Managed row temporarily unavailable');
             return Response.json({ ...listed, machine: { ...listed.machine, controllerAccess: {
-                custodian: { accountId: 'owner' }, installationPublicKey } } });
+                custodian: { accountId: 'owner' }, installationMlDsa65PublicKey } } });
         }
         if (request.path.startsWith('/v1/actions/machines.managed.delete')) {
             admitted.push(request.body);

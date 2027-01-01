@@ -5,7 +5,7 @@ import { accountSettingsParse, AutomationDefinitionDetailSchema, AutomationDefin
   type ActionExecutorContext } from '@happier-dev/protocol';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createAccountEncryptionCurrentnessFixture, createSessionReadBatchResponseFixture,
@@ -86,7 +86,7 @@ it.each(['list', 'remove'] as const)('admits a led child trigger %s through real
   });
   const rawSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'workflow.trigger.remove': ['agent'] } } };
   const settings = accountSettingsParse(rawSettings);
-  const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(token));
+  const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey({ token: token }));
   setActiveAccountSettingsSnapshot({ scopeKey, source: 'network', settings, rawSettings,
     settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1,
     promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });

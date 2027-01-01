@@ -572,7 +572,12 @@ describe('/oauth/[provider] (connect flow)', () => {
         }
     });
 
-    it('presents a typed Team refusal from the exact Home instead of a generic failure', async () => {
+    it.each([
+        { status: 403, body: { error: 'team_authentication_required' },
+            title: t('teams.entry.notProvisionedTitle'), detail: t('teams.entry.notProvisionedBody') },
+        { status: 409, body: { error: 'team_seats_required', details: { current: 5, free: 5 } },
+            title: t('teams.seats.joinCapacity'), detail: t('teams.denied.askUnnamed') },
+    ])('presents the typed Team refusal $body.error from the exact Home instead of a generic failure', async ({ status, body, title, detail }) => {
         setAuthenticated();
         replaceSpy.mockReset();
         setStoredCredentialsState({ token: createAccountTokenForTests('home-b-token') }, { serverId: 'srv_server-b', serverUrl: 'https://home-b.example.test' });
@@ -591,7 +596,7 @@ describe('/oauth/[provider] (connect flow)', () => {
         });
         stubFetch(async (url) => {
             if (url === 'https://home-b.example.test/v1/connect/external/github/finalize') {
-                return { ok: false, status: 403, body: { error: 'team_authentication_required' } };
+                return { ok: false, status, body };
             }
             throw new Error(`Unexpected fetch: ${url}`);
         });
@@ -601,7 +606,9 @@ describe('/oauth/[provider] (connect flow)', () => {
             await flushOAuthEffects();
             expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('t'), secret: OAUTH_SECRET });
             expect(alertSpy).not.toHaveBeenCalled();
-            expect(JSON.stringify(screen.toJSON())).toContain(t('teams.entry.notProvisionedTitle'));
+            const rendered = JSON.stringify(screen.toJSON());
+            expect(rendered).toContain(title);
+            expect(rendered).toContain(detail);
         });
 
     });

@@ -116,7 +116,7 @@ export function useWorkspaceState(input: Readonly<{
     }, [isReady, update, scopeKey, persist]);
     const persistDraftPreview = React.useCallback((tabId: string) => {
         const current = stateRef.current;
-        if (current.tabs[tabId]?.preview) persist(current);
+        if (current.tabs[tabId]) persist(current);
     }, [persist]);
     const restoreAction = React.useCallback((action: WorkspaceAction) => {
         update(reduceWorkspaceState(stateRef.current, action));

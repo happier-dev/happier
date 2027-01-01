@@ -22,7 +22,7 @@ import { addProviderConnectionV1, bindProviderConnectionSecretV1,
   addOrUpdateProviderManualModelsV1, removeProviderManualModelV1, deleteProviderConnectionV1,
   setProviderModelVisibilityV1, setProviderModelsVisibilityV1, resetProviderModelVisibilityV1, setProviderModelPickerVisibilityV1,
   removeProviderMachineGrantV1, resolveProviderAccountGrantV1, readSavedSecretSlotBindingIdAtScopeV1, resolveSavedSecretSlotBindingIdV1 } from '../settings/operationsV1.js';
-import type { ProviderSettingsV1, SavedSecretSlotBindingsV1 } from '../settings/v1.js';
+import { DEFAULT_PROVIDER_SETTINGS_V1, type ProviderSettingsV1, type SavedSecretSlotBindingsV1 } from '../settings/v1.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from './v1.js';
 import { prepareProviderConnectionCreationV1 } from './creationV1.js';
 import { projectProviderConnectionTombstoneV1 } from './tombstoneV1.js';
@@ -193,12 +193,16 @@ function machineGrantCovers(connection: ProviderConnectionV1, source: NonNullabl
     !isProviderDestinationGrantFingerprintV2(grant.connectionSecurityFingerprint));
 }
 
-/** Another person's Machine that can't be asked, with the cause of the refusal that decided it. */
-export type ProviderMachineNotAskedV1 = Readonly<{ machineId: string; cause: NonNullable<ActionExecuteFailure['failureCause']> }>;
+type ProviderMachineRefusalCause = NonNullable<ActionExecuteFailure['failureCause']>;
+
+/** The Account can answer for its own Restricted Machine, or after a foreign Machine's typed refusal. */
+export type ProviderMachineNotAskedV1 =
+  | Readonly<{ machineId: string; ownRestricted: true; cause?: never }>
+  | Readonly<{ machineId: string; cause: ProviderMachineRefusalCause }>;
 
 /** What the person said about this connection for one Machine. The Machine itself still decides at the start. */
 function readMachineGrantState(settings: Pick<ProviderSettingsV1, 'machineGrants'>, connection: ProviderConnectionV1,
-  source: ReturnType<typeof sourceFor>, { machineId, cause }: Readonly<{ machineId: string; cause?: ProviderMachineNotAskedV1['cause'] }>) {
+  source: ReturnType<typeof sourceFor>, { machineId, cause }: Readonly<{ machineId: string; cause?: ProviderMachineRefusalCause }>) {
   // A gateway runs on the person's connected accounts. Without their sign-in there it can't start, so the refusal stands.
   if (connection.deployment.kind === 'managedLocal') {
     return { state: 'absent', error: createProviderErrorV1(cause ? 'agent_error' : 'provider_not_enabled_on_machine',
@@ -519,7 +523,8 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
     const declarationKeys = readAccountProviderDeclarationDemandV1(request, captured.catalog);
     const definitions = declarationKeys?.length === 0 ? [] : await host.readDefinitions(declarationKeys); host.assertCurrent();
     const now = host.now();
-    const notAsked = machineGrant && 'cause' in machineGrant ? machineGrant : undefined;
+    const returnedGrant = machineGrant && 'connectionId' in machineGrant ? machineGrant : undefined;
+    const notAsked = machineGrant && !('connectionId' in machineGrant) ? machineGrant : undefined;
     const find = (id: string) => settings.connections.find(connection => connection.id === id) ?? refuse('provider_connection_not_found', id);
     const requireSource = (connection: ProviderConnectionV1) => sourceFor(connection, definitions) ?? refuse('provider_contribution_unavailable', connection.id);
     const readingInApp = context.surface === 'ui' && context.authority === 'present_user' && context.actionCaller?.kind === 'host';
@@ -527,23 +532,31 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       applyProviderCatalogRefreshV1({ snapshot: null, staleProbeModels: [] },
         { status: 'success', observedAt: host.now(), models: observation.models });
     const observeConnectionCatalog = async (connection: ProviderConnectionV1, source: ReturnType<typeof requireSource>,
-      intent: 'list' | 'picker' | 'refresh'): Promise<DaemonProviderProbeResponseV1> => {
+      intent: 'list' | 'picker' | 'refresh' | Readonly<{ machineId: string; slots: SavedSecretSlotBindingsV1 | undefined }>,
+    ): Promise<DaemonProviderProbeResponseV1> => {
+      const draft = typeof intent === 'string' ? undefined : intent;
       const { probe } = host;
       if (!probe || connection.deployment.kind !== 'external') return { status: 'not_supported' };
       const contributionKey = connection.source.kind === 'contribution' ? connection.source.contributionKey : null;
       const probes = readProviderConnectionSourceFactsV1(source.definition).catalogProbes;
       if (probes.length === 0) return { status: 'not_supported' };
       const candidates = accountCatalogProbeCandidates(probes, accountEndpoints(connection, source));
-      if (intent !== 'refresh' && !candidates.some(({ probe }) => !probe.supplemental)) return { status: 'not_supported' };
-      const authorization = resolveAccountConnectionGrant(connection, source,
-        settings.accountGrants.find(candidate => candidate.connectionId === connection.id));
-      if (!authorization.authorized) {
-        if (intent === 'picker' || (intent === 'list' && readAccountProviderConnectionCatalogV1({
-          catalog: captured.catalog, connection, source: source.definition,
-        }).rows.length > 0)) return { status: 'not_supported' };
-        refuse(authorization.errorCode, connection.id);
+      if (intent !== 'refresh' && !candidates.some(({ probe }) => !probe.supplemental)) {
+        return draft ? { status: 'error', error: createProviderErrorV1('provider_machine_unavailable', {
+          connectionId: connection.id, machineId: draft.machineId,
+        }) } : { status: 'not_supported' };
       }
-      const slots = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
+      if (!draft) {
+        const authorization = resolveAccountConnectionGrant(connection, source,
+          settings.accountGrants.find(candidate => candidate.connectionId === connection.id));
+        if (!authorization.authorized) {
+          if (intent === 'picker' || (intent === 'list' && readAccountProviderConnectionCatalogV1({
+            catalog: captured.catalog, connection, source: source.definition,
+          }).rows.length > 0)) return { status: 'not_supported' };
+          refuse(authorization.errorCode, connection.id);
+        }
+      }
+      const slots = draft ? draft.slots : readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
       let lastFailure: Extract<DaemonProviderProbeResponseV1, { status: 'error' }> | undefined;
       let firstCandidateRefusal: ProviderErrorV1 | undefined;
       for (const candidate of candidates) {
@@ -728,6 +741,15 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
         case 'providers.models.refresh':
         case 'providers.probe': {
           mutation = false;
+          if (request.actionId === 'providers.probe' && 'draftConnectionId' in request.input) {
+            const { draftConnectionId, machineId, template, savedSecretId } = request.input;
+            const draft = prepareProviderConnectionCreationV1({ settings: DEFAULT_PROVIDER_SETTINGS_V1,
+              connectionId: draftConnectionId, source: { kind: 'custom', template }, savedSecretId, now });
+            output = await observeConnectionCatalog(draft.connection, requireSource(draft.connection), {
+              machineId, slots: readOwnRecordValue(draft.settings.secretBindingsByConnectionId, draftConnectionId),
+            });
+            break;
+          }
           const listing = request.actionId === 'providers.models.list';
           if (!('connectionId' in request.input) || (!listing && (!host.probe || !('scope' in request.input) || request.input.scope !== 'account'))) return {
             ok: false, errorCode: 'provider_account_action_unavailable', error: 'provider_account_action_unavailable',
@@ -1012,7 +1034,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             if (source && !accountEndpoints(connection, source, machineId).some(endpoint => endpoint.ready)) {
               refuse('provider_connection_invalid', connection.id);
             }
-            const grant = source ? machineGrantFor(connection, source, machineId, now) : machineGrant && 'cause' in machineGrant ? undefined : machineGrant;
+            const grant = source ? machineGrantFor(connection, source, machineId, now) : returnedGrant;
             if (grant && (grant.connectionId !== connection.id || grant.machineId !== machineId)) refuse('provider_connection_invalid', connection.id);
             const next = grant ? { ...removed, machineGrants: [...removed.machineGrants, grant] } : removed;
             mutation = next !== settings;

@@ -77,8 +77,9 @@ it.each([
   // Home HTTP is the only external boundary. No live runner, provider or control server is installed.
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const path = new URL(String(url)).pathname;
-    // The shared encryption read has a lifetime of its own.
-    if (path !== '/v1/account/encryption/currentness') expect(config?.signal).toBe(signal);
+    // Coalesced Session and encryption reads own their transport cancellation.
+    if (path === `/v2/sessions/${sessionId}`) expect(config?.signal).toBeInstanceOf(AbortSignal);
+    else if (path !== '/v1/account/encryption/currentness') expect(config?.signal).toBe(signal);
     if (path === '/v1/account/profile') return { status: 200, data: { id: accountId,
       connectedAccountsV4: [
         { ref: { service, accountId: 'subscription' }, status: 'connected', kind: 'oauth', displayName: 'Subscription', authenticationModeId: 'device',
@@ -269,6 +270,12 @@ it('projects eligible Team legs under one requester defaults read and shared gro
   });
   vi.spyOn(axios, 'request').mockImplementation(async config => {
     const path = new URL(String(config.url)).pathname;
+    if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+      expect(config.headers?.Authorization).toBe(requesterAuthorization);
+      expect(config.data).toMatchObject({ teamIds: [team.id], executionMachineId: machineId });
+      teamResourceReads++;
+      return { status: 200, data: TeamCredentialResourceDiscoveryPageV1Schema.parse({ ...resources, failures: [] }) };
+    }
     if (path === '/v1/teams/list' || path === '/v1/teams/credential-resources/entitled/list') {
       expect(config.headers?.Authorization).toBe(requesterAuthorization);
       if (path.endsWith('entitled/list')) teamResourceReads++;

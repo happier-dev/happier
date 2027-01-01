@@ -8,13 +8,15 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { inspectWorkspaceLocationOutcome } from '@/scm/workspace/workspaceLocationInspection';
-import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
+import { classifyHomeReadPreparationError, HomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
 
 export type SessionProjectPromptStackInput = Readonly<{
   credentials: StoredCredentials; metadata: unknown; signal?: AbortSignal; machineId: string; directory?: string; serverId?: string;
   operationContext?: SavedSecretOperationContextV1;
   /** Home's accepted Session association. Undefined still needs classification. */
   admittedProjectKey?: string | null;
+  /** A pending foreground birth can spend its complete placement only during a Home outage. */
+  readPendingBirthProjectPlacement?: () => SessionBirthProjectPlacement | undefined;
 }>;
 export type SessionProjectKeyResolution = Readonly<{ kind: 'none' }>
   | Readonly<{ kind: 'resolved'; projectKey: string; workspaceRef: WorkspaceRefV1 }>
@@ -66,7 +68,18 @@ export async function resolveSessionProjectKey(input: SessionProjectPromptStackI
     // A failed Home read says nothing about the association. Keep the shared
     // preparation disposition so startup respawn and pre-turn custody can recover.
     const preparationError = classifyHomeReadPreparationError(error);
-    if (preparationError !== error) throw preparationError;
+    if (preparationError !== error) {
+      const homeFailure = preparationError instanceof Error && preparationError.cause instanceof HomeReadPreparationError
+        ? preparationError.cause.classification.kind : undefined;
+      if (homeFailure === 'network' || homeFailure === 'timeout') {
+        const placement = input.readPendingBirthProjectPlacement?.();
+        if (placement?.projectKey === null) return { kind: 'none' };
+        if (placement && preparationError instanceof Error) {
+          preparationError.message = projectBirthContextUnavailableMessage(placement.projectKey);
+        }
+      }
+      throw preparationError;
+    }
     return pending;
   }
   input.signal?.throwIfAborted();
@@ -88,6 +101,42 @@ export async function resolveSessionProjectKey(input: SessionProjectPromptStackI
 export type SessionBirthProjectPlacement =
   | Readonly<{ projectKey: null }>
   | Readonly<{ projectKey: string; workspaceId: string; projectSourceId?: string }>;
+
+export function projectBirthContextUnavailableMessage(projectKey: string): string {
+  return `Your Home is away, so the setup for Project "${projectKey}" is unavailable.`;
+}
+
+/** Project placement uses the complete admitted checkout census and the placed Git identity. */
+export async function resolveSessionBirthProjectPlacement(input: Readonly<{
+  directory: string;
+  homeId: string;
+  machineId: string;
+  workspaceRefs: readonly WorkspaceRefV1[];
+  serverId?: string;
+  signal?: AbortSignal;
+}>, inspect = inspectWorkspaceLocationOutcome): Promise<SessionBirthProjectPlacement | undefined> {
+  const { directory, homeId, machineId, workspaceRefs, serverId, signal } = input;
+  const context = serverId && serverId !== homeId
+    ? { normalizeServerId: (id: string) => id === serverId ? homeId : id } : undefined;
+  const association = resolveSessionProjectKeyV1({ path: directory, machineId }, homeId, workspaceRefs, context);
+  if (association.kind !== 'resolved' && association.kind !== 'none') return undefined;
+  // Without any checkout the folder's repository cannot name a Project.
+  if (workspaceRefs.length === 0) return { projectKey: null };
+  const scm = await inspect({ candidatePath: directory, includeRepositoryIdentity: true, signal });
+  if (scm.kind === 'not_a_repository') return association.kind === 'none'
+    ? { projectKey: null }
+    : association.ref ? { projectKey: association.projectKey.projectKey, workspaceId: association.ref.id,
+      projectSourceId: association.ref.source?.sourceId } : undefined;
+  if (scm.kind !== 'inspected') return undefined;
+  const { inspection, repositoryIdentity } = scm.location;
+  const resolved = resolveWorkspaceRefV1(workspaceRefs, { serverId: homeId, machineId, rootPath: inspection.rootPath }, context);
+  if (resolved.kind === 'missing' && association.kind === 'none') return { projectKey: null };
+  if (resolved.kind !== 'resolved' || (association.kind === 'resolved' && association.ref !== resolved.ref)) return undefined;
+  const { projectKey } = projectWorkspaceRefV1(resolved.ref);
+  // Registration owns any enrichment that would change the accepted Project.
+  if (enrichWorkspaceRefV1(resolved.ref, { repositoryIdentity }, workspaceRefs).projectKey !== projectKey) return undefined;
+  return { projectKey, workspaceId: resolved.ref.id, projectSourceId: resolved.ref.source?.sourceId };
+}
 
 /** Plugin admission and birth consume the same exact checkout observation per launch path. */
 export function createSessionBirthProjectLookup(input: Pick<SessionProjectPromptStackInput,
@@ -135,22 +184,11 @@ export function createSessionBirthProjectLookup(input: Pick<SessionProjectPrompt
         || input.serverId && !await isServerProfileHomeIdentity(scope.serverId, input.serverId)
         || !await operationContext.isCurrent(signal)) return undefined;
       const { association, observation, homeId } = await observed;
-      if (!observation || association.kind === 'pending') return undefined;
-      const scm = await inspect({ candidatePath: directory, includeRepositoryIdentity: true, signal });
-      if (scm.kind === 'undetermined' || !await observation.isCurrent()) return undefined;
-      if (scm.kind === 'not_a_repository') return association.kind === 'none'
-        ? { projectKey: null } : { projectKey: association.projectKey, workspaceId: association.workspaceRef.id,
-          projectSourceId: association.workspaceRef.source?.sourceId };
-      if (scm.kind !== 'inspected' || !homeId) return undefined;
-      const workspaceRefs = observation.snapshot.workspaceRefs;
-      const { inspection, repositoryIdentity } = scm.location;
-      const resolved = resolveWorkspaceRefV1(workspaceRefs, { serverId: homeId, machineId, rootPath: inspection.rootPath });
-      if (resolved.kind === 'missing' && association.kind === 'none') return { projectKey: null };
-      if (resolved.kind !== 'resolved' || (association.kind === 'resolved' && association.workspaceRef !== resolved.ref)) return undefined;
-      const { projectKey } = projectWorkspaceRefV1(resolved.ref);
-      // Registration owns any enrichment that would change the accepted Project.
-      if (enrichWorkspaceRefV1(resolved.ref, { repositoryIdentity }, workspaceRefs).projectKey !== projectKey) return undefined;
-      return { projectKey, workspaceId: resolved.ref.id, projectSourceId: resolved.ref.source?.sourceId };
+      if (!observation || !homeId || association.kind === 'pending') return undefined;
+      const placement = await resolveSessionBirthProjectPlacement({
+        directory, homeId, machineId, workspaceRefs: observation.snapshot.workspaceRefs, signal,
+      }, inspect);
+      return placement && await observation.isCurrent() ? placement : undefined;
     },
   };
 }

@@ -1,4 +1,5 @@
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import {
   computeMachineRepairSetupReceiptDigestV1, MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairCompleteResponseV1Schema,
   MachineRepairPrepareResponseV1Schema, type MachineRepairAccessV1, type MachineRepairNativeInputV1,
@@ -77,7 +78,7 @@ export async function applyManagedMachineRepair(input: Readonly<{
     const proof = signMachineInstallationProof({ privateKey: input.installation.privateKey, payload: {
       version: 1, installationId: body.installationId, machineId, accountId: body.accountId,
       machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(body) },
-    } });
+    } }, signCliMachineInstallationMessage);
     const completed = MachineRepairCompleteResponseV1Schema.parse(await input.request(
       MACHINE_REPAIR_SETUP_PATH_V1, { ...operation, phase: 'complete', receipt: { body, proof } }, signal,
     ));

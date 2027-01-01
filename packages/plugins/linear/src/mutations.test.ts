@@ -4,9 +4,29 @@ import { activate as activateAccount } from './accountRuntime.js';
 import { LINEAR_PLUGIN } from './manifest.js';
 import { LINEAR_ACTIONS } from './contracts.js';
 import { createLinearIssue, editLinearIssue, transitionLinearIssue, commentLinearIssue } from './mutations.js';
-import { host, instance, issue, localRef, page } from './fixtures.test-support.js';
+import { host, hostGraphql, inaccessibleIssueError, instance, issue, localRef, page } from './fixtures.test-support.js';
 
 describe('Linear native writes', () => {
+  it('finds only the requested UUID when the create response is lost', async () => {
+    const requestedId = 'e1cdeaf4-6ab1-48f1-af3c-7029ec7a2539';
+    const writes: unknown[] = [];
+    const reads: unknown[] = [];
+    const h = host(({ operationName, variables }) => {
+      if (operationName === 'LinearTeam') return { team: { id: 'team-1' } };
+      if (operationName === 'LinearViewer') return { viewer: { id: 'viewer-1' } };
+      if (operationName === 'LinearCreate') {
+        writes.push(variables.input);
+        throw new Error('answer lost');
+      }
+      reads.push(variables.id);
+      return { issue: { ...issue, id: requestedId, title: 'Copied task' } };
+    });
+    expect(await createLinearIssue({ v: 1, instance, kindId: 'issue', requestedId, fields: { title: 'Copied task' } }, h.context))
+      .toMatchObject({ kind: 'applied', observation: { localRef: { entryId: requestedId } } });
+    expect(writes).toEqual([{ id: requestedId, teamId: 'team-1', title: 'Copied task' }]);
+    expect(reads).toEqual([requestedId]);
+  });
+
   it('requires a team for workspace creation and authorizes the selected team before dispatch', async () => {
     const scoped = (teams: unknown) => ({ ...instance, localInstanceKey: 'linear',
       configuration: { v: 1 as const, token: JSON.stringify({ v: 1, teams, involvement: 'mine' }) } });
@@ -65,6 +85,16 @@ describe('Linear native writes', () => {
         .toMatchObject({ kind: 'failed', failure: { class: 'authentication' } });
       expect(h.request).not.toHaveBeenCalled();
     } finally { await kit.dispose(); }
+  });
+
+  it('keeps an inaccessible issue edit preflight rejected', async () => {
+    const h = hostGraphql(({ operationName }) => {
+      if (operationName === 'LinearViewer') return { data: { viewer: { id: 'viewer-1' } } };
+      if (operationName === 'LinearIssue') return { data: null, errors: [inaccessibleIssueError] };
+      throw new Error('Unexpected request after a rejected preflight');
+    });
+    expect(await editLinearIssue({ v: 1, instance, localRef, fields: { title: 'Changed title' } }, h.context))
+      .toMatchObject({ kind: 'failed', failure: { class: 'unsupportedContract', code: 'linear/queryRejected' } });
   });
 
   it('keeps an Account Linear edit cancelled after dispatch uncertain without replay', async () => {
@@ -189,14 +219,25 @@ describe('Linear native writes', () => {
 
   it('confirms the exact created comment and never substitutes an unrelated comment', async () => {
     let wrongIssue = false;
+    let failIssueRefresh = false;
+    let dispatched = false;
     const h = host(({ operationName }) => {
       if (operationName === 'LinearViewer') return { viewer: { id: 'viewer-1' } };
-      if (operationName === 'LinearComment') return { commentCreate: { success: true, comment: { id: 'comment-1' } } };
-      if (operationName === 'LinearCommentRead') return { comment: { id: 'comment-1', body: 'Public update', issue: { id: wrongIssue ? 'other-issue' : issue.id } } };
+      if (operationName === 'LinearComment') {
+        dispatched = true;
+        return { commentCreate: { success: true, comment: { id: 'comment-1' } } };
+      }
+      if (operationName === 'LinearCommentRead') return { comment: { id: 'comment-1', body: 'Public update as shown by Linear', issue: { id: wrongIssue ? 'other-issue' : issue.id } } };
+      if (dispatched && failIssueRefresh) throw new Error('Issue refresh unavailable');
       return { issue };
     });
     const input = { v: 1, instance, localRef, body: 'Public update' };
     expect(await commentLinearIssue(input, h.context)).toMatchObject({ kind: 'applied' });
+    dispatched = false;
+    failIssueRefresh = true;
+    expect(await commentLinearIssue(input, h.context)).toMatchObject({ kind: 'applied', observation: { localRef } });
+    dispatched = false;
+    failIssueRefresh = false;
     wrongIssue = true;
     expect(await commentLinearIssue(input, h.context)).toMatchObject({ kind: 'uncertain' });
   });

@@ -24,6 +24,11 @@ it('shows several things in one look when they stand close, and else the whole p
     expect([near.look?.x, near.look?.width, near.shape]).toEqual([0, 1, 1.05]);
     expect(near.look!.y).toBeLessThan(0.5 * 840 / 390);
     expect(designBuiltPairPicture({ views, observations: [seen('mug', 'phone', 0.05), seen('line', 'phone', 0.9)] })).toMatchObject({ viewId: 'phone', shape: 0.8 });
-    expect(designBuiltPairPicture({ views })).toEqual({ viewId: 'desk', design: { width: 1440, height: 900 }, built: { width: 1440, height: 900 }, shape: 0.8 });
+    const { blobId, sha256, mime, sizeBytes } = stored;
+    const reference = { blobId, sha256, mime, sizeBytes };
+    expect(designBuiltPairPicture({ views })).toEqual({
+        viewId: 'desk', design: { width: 1440, height: 900 }, built: { width: 1440, height: 900 },
+        references: { reference, built: reference }, shape: 0.8,
+    });
     expect(designBuiltPairPicture({ views: [{ ...phone, built: undefined }] })).toBeNull();
 });

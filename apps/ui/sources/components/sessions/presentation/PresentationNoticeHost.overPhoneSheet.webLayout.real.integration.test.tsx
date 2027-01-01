@@ -46,6 +46,8 @@ const { SHARE_SHEET_HOST } = await import('@/components/sharing/shareSheetHost')
 const { presentShareSheet } = await import('@/components/sharing/presentShareSheet');
 const { createDocumentShareAdapter } = await import('@/components/sharing/documents/documentShareAdapter');
 const { PresentationNoticeHost } = await import('./PresentationNoticeHost');
+const { SessionCockpitChromeRegistryProvider, useReportSessionCockpitComposerChromeHeight } =
+    await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { publishPresentationNotice, retirePresentationNotice } = await import('./presentationNotices');
 
 afterEach(() => {
@@ -100,6 +102,39 @@ it('keeps a phone sheet footer clear of the notice and pressable', async () => {
     }
 });
 
+/** The page behind a sheet keeps its composer: nobody can use it there, so it doesn't lift the notice over the sheet's head. */
+it.each([{ footer: true }, { footer: false }])('keeps the notice low on a phone sheet over a page with a composer (footer: $footer)', async ({ footer }) => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    function Composer() {
+        const report = useReportSessionCockpitComposerChromeHeight(true);
+        React.useLayoutEffect(() => { report(260, 280); }, [report]);
+        return null;
+    }
+    try {
+        await act(async () => root.render(<SessionCockpitChromeRegistryProvider><ModalProvider><Composer /><PresentationNoticeHost /></ModalProvider></SessionCockpitChromeRegistryProvider>));
+        await showNotice();
+        const before = (await measureWebLayout(document.body, options)).rect('current-session-presentation-notice');
+        expect(844 - before.bottom, 'above the composer').toBeGreaterThanOrEqual(280);
+        await act(async () => {
+            Modal.show({ component: Body, closeOnBackdrop: true, chrome: {
+                kind: 'card', title: 'Connect an account', testID: 'sheet', phonePresentation: 'sheet',
+                ...(footer ? { footer: <View style={{ height: 44 }} /> } : {}),
+            } });
+        });
+        const layout = await measureWebLayout(document.body, options);
+        const notice = layout.rect('current-session-presentation-notice');
+        const edge = footer ? layout.rect('modal-card-footer').top : 844 - 34;
+        expect(notice.height, 'the notice stays on screen').toBeGreaterThan(0);
+        expect(notice.bottom, 'clear of the footer or the window edge').toBeLessThanOrEqual(edge);
+        expect(edge - notice.bottom, 'and right above it, not where the composer pushed it').toBeLessThanOrEqual(24);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 /** A dialog in the middle of a wide window can reach down to where the notice docks: its actions stay clear too. */
 it.each([{ body: 700, footer: 'where the notice docks' }, { body: 160, footer: 'above it' }])('keeps a centred dialog\'s actions clear of the notice when they stand $footer', async ({ body }) => {
     const viewport = { width: 1440, height: 900 };
@@ -125,6 +160,50 @@ it.each([{ body: 700, footer: 'where the notice docks' }, { body: 160, footer: '
         expect(notice.bottom <= footer.top || notice.top >= footer.bottom, 'the notice and the actions stand apart').toBe(true);
         if (body === 160) expect(notice.top, 'a notice nobody is in the way of stays docked').toBe(docked.top);
         expect(layout.rect('start').receivesPointer).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+/** A question is read before it is answered: its title, its words and its choices stay clear of a notice of any length. */
+it.each([{ width: 390, height: 844 }, { width: 1440, height: 900 }])('keeps a question readable beside a long notice over a page with a composer at $width', async (viewport) => {
+    Object.assign(windowSize, viewport);
+    const at = { ...options, viewport };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    function Composer() {
+        const report = useReportSessionCockpitComposerChromeHeight(true);
+        React.useLayoutEffect(() => { report(260, 280); }, [report]);
+        return null;
+    }
+    try {
+        await act(async () => root.render(<SessionCockpitChromeRegistryProvider><ModalProvider><Composer /><PresentationNoticeHost /></ModalProvider></SessionCockpitChromeRegistryProvider>));
+        await act(async () => {
+            publishPresentationNotice({ key: 'sign-in', severity: 'info', sticky: true, emphasis: 'Runs on Alice’s studio',
+                message: 'Runs on Alice’s studio\nYour Happier sign-in is stored on this machine while you work on it. Anyone with terminal or agent access could use your account and see your sessions’ files there.' });
+        });
+        const before = (await measureWebLayout(document.body, at)).rect('current-session-presentation-notice');
+        expect(viewport.height - before.bottom, 'above the composer').toBeGreaterThanOrEqual(280);
+        await act(async () => { Modal.alert('Codex needs an account or key for Alice’s studio', 'Your message is kept. Choose what this Session uses there.',
+            [{ text: 'Cancel', style: 'cancel' }, { text: 'Choose account or key' }]); });
+        document.querySelector('[data-testid="web-modal-button-0"]')!.closest('[data-happy-modal-card-boundary="true"]')!.setAttribute('data-testid', 'question');
+        const layout = await measureWebLayout(document.body, at);
+        const notice = layout.rect('current-session-presentation-notice');
+        const question = layout.rect('question');
+        expect(notice.height, 'the notice stays on screen').toBeGreaterThan(0);
+        expect(question.height, 'the question is on screen').toBeGreaterThan(0);
+        expect(notice.top >= question.bottom || notice.bottom <= question.top, 'the notice and the question stand apart').toBe(true);
+        expect(notice.top, 'inside the window').toBeGreaterThanOrEqual(0);
+        expect(notice.bottom).toBeLessThanOrEqual(viewport.height);
+        expect(layout.rect('web-modal-button-0').receivesPointer).toBe(true);
+        expect(layout.rect('web-modal-button-1').receivesPointer).toBe(true);
+        await act(async () => { document.querySelector<HTMLElement>('[data-testid="web-modal-button-0"]')!.click(); });
+        await vi.waitFor(async () => {
+            const after = (await measureWebLayout(document.body, at)).rect('current-session-presentation-notice');
+            expect(after.bottom, 'back above the composer, still there to read').toBe(before.bottom);
+        });
     } finally {
         await act(async () => root.unmount());
         host.remove();

@@ -7,6 +7,7 @@ import {
     DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
     DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { deploymentVersionOriginalRuleV1, type DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -116,7 +117,7 @@ function wake(environmentId = address.environmentId) {
     const { entityId } = buildDeploymentAccountChangeV1({ ...address, environmentId, deploymentId: running.id, revision: 2 });
     publishHomeAccountChange(harness.serverId, [entityId], { changeKinds: ['account'], source: 'socket' });
 }
-type Props = { address: typeof address; draft: typeof draft; demand: typeof shown };
+type Props = { address: typeof address; draft: typeof draft & { serving?: DeploymentVersionServingV1 }; demand: typeof shown };
 
 async function mount(initialProps: Props = { address, draft, demand: shown }, onStart?: () => void) {
     const signedIn = await resolveServerCredentialAccountScope(harness.serverId);
@@ -198,11 +199,12 @@ describe('the next step of a visitor test', () => {
             harness.network.setRpcResponder(async () => success('merged'));
         });
 
-        it('opens the Environment deploy flow when the merge has no deployment', async () => {
-            const hook = await mount();
+        it('opens the Environment deploy flow and offers no start when the merge has no deployment', async () => {
+            const hook = await mount(undefined, vi.fn());
             await vi.waitFor(() => expect(hook.getCurrent().kind).toBe('not_deployed'));
             const step = hook.getCurrent();
             if (step.kind !== 'not_deployed') throw new Error('Expected no deployment');
+            expect(step).not.toHaveProperty('start');
             step.openDeployment();
             expectDeploymentDestination({ deploymentTab: 'overview' });
         });
@@ -237,6 +239,34 @@ describe('the next step of a visitor test', () => {
             expectDeploymentDestination({ deployment: live.id });
             expect(step.start).toBeTypeOf('function');
             step.start?.();
+            expect(onStart).toHaveBeenCalledOnce();
+        });
+
+        it.each([1000, 3000])('uses a merge after the previous test began (%s)', async (mergedAtMs) => {
+            const onStart = vi.fn();
+            const previousStart = 2000;
+            const serving: DeploymentVersionServingV1 = {
+                originalVersionId: 'original',
+                versions: ['original', 'first-design', 'new-design'].map(id => ({ id, value: { kind: 'branch', name: id } })),
+                rules: [deploymentVersionOriginalRuleV1('original')],
+                allowedOrigins: [],
+                test: {
+                    id: 'earlier-test', ruleId: 'original', shares: [{ versionId: 'original', percent: 50 }, { versionId: 'first-design', percent: 50 }],
+                    allocationRevision: 1, round: 1, startedAtMs: previousStart, newVisitorsUntilMs: null, resultOnMs: null,
+                    state: 'kept', endedAtMs: 2500, keptVersionId: 'first-design',
+                },
+            };
+            harness.network.setRpcResponder(async () => ({
+                success: true,
+                pullRequest: { ...pullRequest, state: 'merged', mergeCommitSha, mergedAtMs },
+            }));
+            executeAction.mockImplementation(deploymentReplies({ latest: live, serving: live }));
+            const hook = await mount({ address, draft: { ...draft, serving }, demand: shown }, onStart);
+            const expected = mergedAtMs > previousStart ? 'deployed' : 'unknown';
+            await vi.waitFor(() => expect(hook.getCurrent().kind).toBe(expected));
+            // The earlier pull request says nothing about the new code; the page says so beside Start.
+            if (expected === 'unknown') expect(executeAction).not.toHaveBeenCalled();
+            hook.getCurrent().start?.();
             expect(onStart).toHaveBeenCalledOnce();
         });
 

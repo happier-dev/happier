@@ -6,13 +6,16 @@ import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { warn } from "@/utils/logging/log";
 
-import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
+import { isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
 import { isPolarTeamProduct } from "./polarProductFacts";
 import { writeSubscriberTermsInTx } from "./subscriberIntake";
 import { createPolarClient, PolarRequestError, readPolarConfig, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 
 type CancellationClient = Pick<PolarTeamClient, "listSubscriptionsForTeam" | "revokeSubscription" | "cancelSubscriptionAtPeriodEnd">;
-type CancellationOutcome = "cancelled" | "scheduled" | "pending";
+type ScheduledSubscription = Readonly<{ subscription: PolarUnitSubscription; endsAt: Date }>;
+type CancellationOutcome =
+    | Readonly<{ status: "cancelled" | "pending" }>
+    | Readonly<{ status: "scheduled"; completedAt: Date; subscriptions?: ReadonlyMap<string, ScheduledSubscription> }>;
 
 /** Match provider-owned product kind and Team metadata, including legacy checkout customers. */
 export function isLivePolarTeamSubscription(subscription: PolarUnitSubscription, teamId: string): boolean {
@@ -88,21 +91,34 @@ export async function processTeamBillingCancellation(
     const current = await db.teamBillingCancellation.findUniqueOrThrow({
         where: { id: intent.id }, select: { immediate: true, completedAt: true, providerOutcome: true },
     });
-    if (current.completedAt !== null) return current.providerOutcome === "scheduled" ? "scheduled" : "cancelled";
+    if (current.completedAt !== null) {
+        return current.providerOutcome === "scheduled"
+            ? { status: "scheduled", completedAt: current.completedAt }
+            : { status: "cancelled" };
+    }
     const pending = { id: intent.id, completedAt: null, immediate: current.immediate };
     let providerOutcome: "revoked" | "scheduled" | "no_live_subscription";
+    const scheduled = new Map<string, ScheduledSubscription>();
     try {
         const subscriptions = await readLivePolarTeamSubscriptions(polar, intent.teamId);
         if (!await db.teamBillingCancellation.findFirst({
             where: pending, select: { id: true },
-        })) return "pending";
+        })) return { status: "pending" };
         const byId = new Map(subscriptions.map(subscription => [subscription.id, subscription]));
-        const providerOps: Promise<unknown>[] = [];
-        for (const subscription of byId.values()) {
-            if (current.immediate) providerOps.push(polar.revokeSubscription(subscription.id));
-            else if (!subscription.cancel_at_period_end) providerOps.push(polar.cancelSubscriptionAtPeriodEnd(subscription.id));
-        }
-        if (providerOps.length > 0) await Promise.all(providerOps);
+        await Promise.all(Array.from(byId.values(), async subscription => {
+            if (current.immediate) return await polar.revokeSubscription(subscription.id);
+            const acknowledged = subscription.cancel_at_period_end
+                ? subscription : await polar.cancelSubscriptionAtPeriodEnd(subscription.id);
+            const endsAt = new Date(acknowledged?.current_period_end ?? "");
+            if (acknowledged?.id !== subscription.id || acknowledged.cancel_at_period_end !== true
+                || !LIVE_SUBSCRIPTION_STATUSES.has(acknowledged.status) || !Number.isFinite(endsAt.getTime())) {
+                throw new PolarRequestError("Invalid Polar Team cancellation response", null);
+            }
+            // The listing proves which Team and product own the subscription. The acknowledgement carries the current terms.
+            scheduled.set(subscription.id, { endsAt, subscription: {
+                ...acknowledged, product_id: subscription.product_id, product: subscription.product, metadata: subscription.metadata,
+            } });
+        }));
         providerOutcome = subscriptions.length === 0 ? "no_live_subscription" : current.immediate ? "revoked" : "scheduled";
     } catch (error) {
         if (!(error instanceof PolarRequestError)) throw error;
@@ -110,7 +126,7 @@ export async function processTeamBillingCancellation(
             where: pending,
             data: { lastProviderFailure: error.status === null ? "request_unconfirmed" : `http_${error.status}` },
         });
-        return "pending";
+        return { status: "pending" };
     }
 
     return await inTx<CancellationOutcome>(async tx => {
@@ -122,16 +138,23 @@ export async function processTeamBillingCancellation(
             where: pending,
             data: { completedAt: now, providerOutcome, lastProviderFailure: null },
         });
-        if (completed.count === 0) return "pending";
+        if (completed.count === 0) return { status: "pending" };
         if (providerOutcome === "scheduled") {
-            const team = await tx.team.findUnique({ where: { id: intent.teamId }, select: {
-                paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true,
-            } });
-            if (team) await writeTeamPlanStateInTx(tx, intent.teamId, { ...team, planCancellationScheduled: true });
-            return "scheduled";
+            const team = await readTeamPlanStateInTx(tx, intent.teamId);
+            // A Team from before the binding existed is funded by its only subscription.
+            const funding = team?.planSubscriptionId ? scheduled.get(team.planSubscriptionId)
+                : scheduled.size === 1 ? scheduled.values().next().value : undefined;
+            if (team && funding) {
+                await writeTeamPlanStateInTx(tx, intent.teamId, {
+                    planEndsAt: funding.endsAt,
+                    planVoiceBillingBlocked: isPolarSubscriptionPastDue(funding.subscription),
+                    planCancellationScheduled: true,
+                }, { current: team });
+            }
+            return { status: "scheduled", completedAt: now, subscriptions: scheduled };
         }
         await endTeamPlanInTx(tx, intent.teamId, now);
-        return "cancelled";
+        return { status: "cancelled" };
     }, { transactionClass: "billing.team-cancellation.settle", isolationLevel: "ReadCommitted" });
 }
 
@@ -148,7 +171,7 @@ export async function drainTeamBillingCancellationOutbox(polar: CancellationClie
         if (shouldStop()) break;
         examined++;
         try {
-            if (await processTeamBillingCancellation(intent, polar) !== "pending") completed++;
+            if ((await processTeamBillingCancellation(intent, polar)).status !== "pending") completed++;
         } catch {
             warn({ module: "billing", reason: "team_cancellation_settlement_failed" }, "Team billing cancellation remains pending");
         }

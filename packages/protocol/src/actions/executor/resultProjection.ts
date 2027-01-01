@@ -1,3 +1,4 @@
+import { answerReader } from '../../json/storedReadSchema.js';
 import type { core } from '../../zodRuntimePolicy.js';
 import { readRecord, hasOwn, isRecord } from '../../inputs/inputRecords.js';
 import { ActionOperationAcceptedResultSchema, readActionAutomationNoticesV1, withActionAutomationNoticesV1,
@@ -62,10 +63,11 @@ function completeUnknownProjectOpenResult(details?: unknown): ActionExecuteResul
 /**
  * The one terminal Action boundary: public failures lose bridge-private
  * metadata and successful built-in Actions project through their declared
- * output schema. Approval admission is deliberately not an action output.
+ * output schema. Clients use the answer reader for received results. Approval
+ * admission is deliberately not an action output.
  */
 export function settleActionOutput(actionId: ActionId, result: ActionExecuteResult, requestId?: string,
-  publicOutputSchema?: Readonly<{ safeParse(value: unknown):
+  publicOutputSchema?: 'answer' | Readonly<{ safeParse(value: unknown):
     Readonly<{ success: true; data: unknown }> | Readonly<{ success: false; error?: core.$ZodError }> }>,
   recordDiagnostic?: (diagnostic: ActionOutputDiagnostic) => void,
 ): ActionExecuteResult {
@@ -96,7 +98,9 @@ export function settleActionOutput(actionId: ActionId, result: ActionExecuteResu
     const accepted = ActionOperationAcceptedResultSchema.safeParse(result.result);
     if (accepted.success) return withCredentialUses({ ok: true, result: accepted.data });
   }
-  const outputSchema = publicOutputSchema ?? spec.outputSchema;
+  const outputSchema = publicOutputSchema === 'answer'
+    ? spec.outputSchema && answerReader(spec.outputSchema)
+    : publicOutputSchema ?? spec.outputSchema;
   if (!outputSchema) return result;
   const invalidOutput = (error?: core.$ZodError, thrown?: unknown): ActionExecuteResult =>
     invalidActionOutputFailure(error, `action.output:${actionId}`, thrown);

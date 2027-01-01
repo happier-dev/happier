@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyDefinition } from '../lazyZodSchema.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { SecretStringV1Schema, listSecretStringCarrierPathsV1 } from '../crypto/settingsSecretStringSchemasV1.js';
 import { listSavedSecretReferenceCarrierPathsV1, parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 
@@ -67,10 +67,10 @@ export const RemoteHostCatalogRowFailureV1Schema = lazyDefinition(() => z.strict
     status: z.enum(['account-not-found', 'account-inconsistent', 'account-mode-mismatch', 'invalid-stored-content', 'references-invalid', 'references-conflict']),
     reason: z.optional(z.string()),
 }));
-export const RemoteHostCatalogRowReadResponseV1Schema = lazyDefinition(() => z.union([
+export const RemoteHostCatalogRowReadResponseV1Schema = createAnswerReadSchema(lazyDefinition(() => z.union([
     z.strictObject({ status: z.literal('present'), revision, content: StoredRemoteHostCatalogContentV1Schema }),
     z.strictObject({ status: z.literal('absent') }), z.strictObject({ status: z.literal('deleted'), revision }), RemoteHostCatalogRowFailureV1Schema,
-]));
+])));
 export type RemoteHostCatalogRowReadResponseV1 = z.infer<typeof RemoteHostCatalogRowReadResponseV1Schema>;
 export const RemoteHostCatalogRowMutationV1Schema = lazyDefinition(() => z.strictObject({
     expectedRevision: z.union([revision, z.literal('absent')]), content: RemoteHostCatalogContentV1Schema,
@@ -85,11 +85,11 @@ export const RemoteHostCatalogRowMutationV1Schema = lazyDefinition(() => z.stric
     if (new Set(ids).size !== ids.length) context.addIssue({ code: 'custom', path: ['referencedSavedSecretRevisions'], message: 'Resource revisions must be unique' });
 })));
 export type RemoteHostCatalogRowMutationV1 = z.infer<typeof RemoteHostCatalogRowMutationV1Schema>;
-export const RemoteHostCatalogRowMutationResponseV1Schema = lazyDefinition(() => z.union([
+export const RemoteHostCatalogRowMutationResponseV1Schema = createAnswerReadSchema(lazyDefinition(() => z.union([
     z.strictObject({ status: z.literal('updated'), revision, cursor: revision }),
     z.strictObject({ status: z.literal('conflict'), revision: z.int().check(z.minimum(-1)) }),
     z.strictObject({ status: z.literal('settings-conflict'), revision }), RemoteHostCatalogRowFailureV1Schema,
-]));
+])));
 export type RemoteHostCatalogRowMutationResponseV1 = z.infer<typeof RemoteHostCatalogRowMutationResponseV1Schema>;
 export const AccountEncryptionMigrateRemoteHostsDirectiveV1Schema = lazyDefinition(() => z.strictObject({ expectedRevision: revision,
     content: z.nullable(RemoteHostCatalogContentV1Schema) }));

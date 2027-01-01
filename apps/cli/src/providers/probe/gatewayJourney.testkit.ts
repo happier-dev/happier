@@ -5,7 +5,7 @@ import { connect } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { expect, vi } from 'vitest';
 import type { AgentSessionRuntimeEventV1, ProviderRuntimeBindingBasisV1 } from '@happier-dev/protocol';
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
@@ -490,15 +490,15 @@ export async function exerciseGatewayStreamJourney(input: Readonly<{
     const native = createJourneyCodex(sessionId, endpoint); natives.push(native);
     return { access, endpoint, native };
   };
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+  const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(17)), secretKey: new Uint8Array(32).fill(17) };
   const roots = [{ keyId: 'home', publicKey: Buffer.from(key.publicKey).toString('base64url') }];
   const payload: SignedProviderBrokerRouteGrantV2['payload'] = { v: 2, grantId: 'journey-peer', aud: 'happier-provider-broker-route-v2',
     issuedAt: 100, expiresAt: 200, homeId: 'home', accountId: 'account', initiatorTokenEpoch: 0,
     source, application, consumer: { kind: 'session', sessionId: 'peer-session' },
     initiator: { accountId: 'account', machineId: peerId, endpointId: 'a'.repeat(64) },
     target: { custodianAccountId: 'account', machineId: fixture.machineId, endpointId: 'b'.repeat(64) } };
-  const authority: SignedProviderBrokerRouteGrantV2 = { payload, signature: { alg: 'Ed25519', keyId: 'home',
-    valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
+  const authority: SignedProviderBrokerRouteGrantV2 = { payload, signature: { alg: 'ml-dsa-65', keyId: 'home',
+    valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
   const broker = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: fixture.machineId, resolveTrustRoots: () => roots, nowMs: () => 150,
     createRequestId: () => 'journey-request', resolveRequestPolicy: async () => null,
     admitRequest: async () => ({ ok: false, reasonCode: 'resource_forbidden' }), authorizeModelCatalog: async () => ({ ok: false, reasonCode: 'resource_forbidden' }),

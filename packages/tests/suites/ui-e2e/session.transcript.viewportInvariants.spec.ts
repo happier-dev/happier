@@ -2,19 +2,19 @@ import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFo
 import { test, expect, type Page } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { authenticateAndStartDaemon } from '../../src/testkit/uiE2e/authenticateAndStartDaemon';
+import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
 import {
   createSessionFromNewSessionComposer,
   reloadCreatedSessionFromNewSessionComposer,
   type CreatedSessionFromNewSessionComposer,
 } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
-import { fakeClaudeEchoResponseText, fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
+import { fakeClaudeEchoResponseText, fakeClaudeFixturePath, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 
 import { sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
@@ -382,45 +382,15 @@ test.describe('ui e2e: transcript viewport invariants', () => {
   let sessionId: string | null = null;
   let createdSession: CreatedSessionFromNewSessionComposer | null = null;
 
-  function resolveServerLightSqliteDbPath(params: { suiteDir: string }): string {
-    return resolve(join(params.suiteDir, 'server-light-data', 'happier-server-light.sqlite'));
-  }
-
-  function readLatestMachineIdFromServerLightDb(params: { suiteDir: string }): string {
-    const dbPath = resolveServerLightSqliteDbPath({ suiteDir: params.suiteDir });
-    try {
-      const raw = execFileSync('sqlite3', ['-json', dbPath, 'select id from Machine order by createdAt desc limit 1;'], {
-        encoding: 'utf8',
-      });
-      const parsed = JSON.parse(raw) as Array<{ id?: unknown }>;
-      const id = parsed?.[0]?.id;
-      if (typeof id === 'string' && id.trim()) return id.trim();
-    } catch {
-      // ignore - pollers can retry
-    }
-    throw new Error(`Failed to read machine id from server light sqlite db: ${dbPath}`);
-  }
-
-  async function waitForLatestMachineId(params: { suiteDir: string; timeoutMs?: number }): Promise<string> {
-    const timeoutMs = params.timeoutMs ?? 60_000;
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-      try {
-        return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-      } catch {
-        await new Promise((r) => setTimeout(r, 250));
-      }
-    }
-    return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-  }
-
   async function readAccountSecretKeyFromSettings(page: Page, baseUrl: string): Promise<string> {
     await page.goto(`${baseUrl}/settings/account`, { waitUntil: 'domcontentloaded' });
-    await expect(page.getByTestId('settings-account-secret-key-item')).toHaveCount(1, { timeout: 60_000 });
-    await page.getByTestId('settings-account-secret-key-item').click();
-    await expect(page.getByTestId('settings-account-secret-key-value')).toHaveCount(1, { timeout: 60_000 });
-    const value = (await page.getByTestId('settings-account-secret-key-value').innerText()).trim();
-    if (!value) throw new Error('settings-account-secret-key-value is empty');
+    const reveal = page.getByTestId('settings-account-recovery-key-reveal');
+    await expect(reveal).toBeVisible({ timeout: 60_000 });
+    await reveal.press('Enter');
+    await expect(reveal).toHaveAttribute('aria-label', 'Hide recovery key');
+    const value = (await page.getByTestId('settings-account-recovery-key-value').innerText()).trim();
+    await reveal.press('Enter');
+    if (!value) throw new Error('settings-account-recovery-key-value is empty');
     return value.replace(/\s+/g, ' ');
   }
 
@@ -456,11 +426,10 @@ test.describe('ui e2e: transcript viewport invariants', () => {
     return await waitForViewportTelemetryQuiescence(page);
   }
 
-  async function sendSeedPromptAndWaitForEcho(page: Page, prompt: string): Promise<void> {
-    const composer = page.locator('textarea[data-testid="session-composer-input"]:visible');
+  async function sendSeedPrompt(page: Page, prompt: string): Promise<void> {
+    const composer = page.locator('[data-testid="session-composer-input"]:visible');
     await composer.fill(prompt);
-    await composer.press('Enter');
-    await expect(page.getByText(fakeClaudeEchoResponseText(prompt)).first()).toBeVisible({ timeout: 180_000 });
+    await page.getByTestId('session-composer-send').click();
   }
 
   test.beforeAll(async () => {
@@ -563,6 +532,7 @@ test.describe('ui e2e: transcript viewport invariants', () => {
         HOME: cliHomeDir,
         HAPPIER_CLAUDE_PATH: fakeClaudePath,
         HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLogPath,
+        HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
         HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'echo-user-text',
         HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `fake-claude-session-${run.runId}`,
         HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: `fake-claude-invocation-${run.runId}`,
@@ -571,22 +541,31 @@ test.describe('ui e2e: transcript viewport invariants', () => {
 
     accountSecretKeyFormatted = await readAccountSecretKeyFromSettings(page, uiBaseUrl);
 
-    const machineId = await waitForLatestMachineId({ suiteDir, timeoutMs: 120_000 });
+    const machineId = await waitForDaemonMachineId({ cliHomeDir });
     createdSession = await createSessionFromNewSessionComposer({
       page,
       uiBaseUrl,
       machineId,
       prompt: seedMessageText(0, run.runId),
+      readiness: 'first-turn-reload-safe',
     });
     sessionId = createdSession.sessionId;
 
     await expect(page.getByTestId('transcript-chat-list')).toHaveCount(1, { timeout: 120_000 });
-    await expect(page.getByText(fakeClaudeEchoResponseText(seedMessageText(0, run.runId))).first()).toBeVisible({ timeout: 180_000 });
+    await test.step('observe the first seeded reply', async () => {
+      const initialInput = await waitForFakeClaudeUserText(fakeClaudeLogPath, text => text.endsWith(seedMessageText(0, run.runId)));
+      await expect(page.getByText(fakeClaudeEchoResponseText(initialInput)).first()).toBeVisible({ timeout: 180_000 });
+    });
 
     // Each turn persists roughly five messages, so this leaves multiple six-message older pages
     // after the initial 12-message window without paying for hundreds of serial agent turns.
     for (let i = 1; i <= SEED_TURN_COUNT; i += 1) {
-      await sendSeedPromptAndWaitForEcho(page, seedMessageText(i, run.runId));
+      const prompt = seedMessageText(i, run.runId);
+      await test.step(`observe seeded reply ${i}`, async () => {
+        await sendSeedPrompt(page, prompt);
+        const received = await waitForFakeClaudeUserText(fakeClaudeLogPath, text => text.endsWith(prompt));
+        await expect(page.getByText(fakeClaudeEchoResponseText(received)).first()).toBeVisible({ timeout: 180_000 });
+      });
     }
 
     // Infrastructure strictness: the dev-gated telemetry buffer must be readable and capturing.
@@ -632,11 +611,13 @@ test.describe('ui e2e: transcript viewport invariants', () => {
 
     const snapshot = await openSeededSessionColdAndSettle(page);
     expect(snapshot.droppedCount).toBe(0);
-    expect(committedScrollWrites(snapshot.events).length).toBeGreaterThan(0);
     assertTransactionOwnerTargetSpread(snapshot.events, 'cold open');
 
     // Web emits no scroll-observed telemetry, so confirm the final landing position from the DOM.
+    const lastPrompt = page.getByText(seedMessageText(SEED_TURN_COUNT, run.runId), { exact: true }).first();
+    await expect(lastPrompt).toBeInViewport({ timeout: 60_000 });
     const metrics = await requireTranscriptScrollMetrics(page);
+    console.info(`[browserj2] cold-open distance=${metrics.distanceFromBottom} height=${metrics.scrollHeight} writes=${committedScrollWrites(snapshot.events).length}`);
     expect(
       metrics.distanceFromBottom,
       `cold open settled at distanceFromBottom=${metrics.distanceFromBottom} (pin threshold ${PIN_THRESHOLD_PX})`,

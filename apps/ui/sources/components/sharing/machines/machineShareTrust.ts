@@ -1,5 +1,23 @@
-import type { MachineAuthorityPresentationV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
+import { presentMachineAuthorityV1, type MachineAuthorityPresentationV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
+
+/** What a sharing request's words need to know about how other people's work runs on the Machine. */
+export type MachineShareExecution = Readonly<{
+    placement: MachineAuthorityPresentationV1['separateUsers']['placement'];
+    isolation: MachineAuthorityPresentationV1['isolation'];
+    recipient: boolean;
+    hostsHome: boolean;
+}>;
+
+/** Those facts from the Machine this device already holds; null while it holds none. */
+export function readMachineShareExecution(machine: Machine | null): MachineShareExecution | null {
+    if (!machine) return null;
+    const { separateUsers, isolation } = presentMachineAuthorityV1({ platform: machine.metadata?.platform,
+        isolationPolicy: machine.metadata?.agentIsolation, isolation: machine.daemonState?.agentIsolation });
+    const recipient = machine.isShared === true;
+    return { placement: separateUsers.placement, isolation, recipient, hostsHome: !recipient && machine.metadata?.hostsHome === true };
+}
 
 /**
  * Format the placement owner's result for the sheet and its grant confirmation. `isolation` is the same readiness

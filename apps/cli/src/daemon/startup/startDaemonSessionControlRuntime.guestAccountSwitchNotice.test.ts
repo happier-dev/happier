@@ -8,7 +8,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import type { handleConnectedServiceRuntimeAuthFailureForSession } from '../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -45,7 +45,7 @@ async function switchAccount(session: "guest's" | "encrypted guest's"): Promise<
   const credentials = { token: 'guest', encryption: null };
   const withheld = session === "encrypted guest's";
   const snapshot = withheld ? createWithheldRequesterAccountSettings(credentials, 1)
-    : createNotificationAccountSnapshotFixture({ scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), channels: [channel('guest')] });
+    : createNotificationAccountSnapshotFixture({ scopeKey: resolveAccountSettingsScopeKey(credentials), channels: [channel('guest')] });
   const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
   const trackingKey = legacyPidSessionTrackingKey(7811);
   const staged: unknown[] = [];

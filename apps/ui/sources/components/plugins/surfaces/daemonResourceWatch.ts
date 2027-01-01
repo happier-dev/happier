@@ -1,9 +1,10 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
 import { readDatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { PluginUiMachineServiceReadReferenceV1Schema, projectTelemetryCaptureTrendDemandV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import { PluginUiArtifactDigestV1Schema, type PluginUiResourceSubscriptionEventV1, type PluginUiHostApiErrorPayloadV1 } from '@happier-dev/protocol/plugins/ui';
 import { classifyMachinePluginUiResourceRefusal, mapMachinePluginUiResourceTransportFailure, machinePluginUiHostResourceFollow, machinePluginUiResourceWatchClose, machinePluginUiResourceWatchNext, machinePluginUiResourceWatchOpen, projectDeclaredHostResource, type MachinePluginUiSelectedResourceInvocation } from '@/sync/ops/machineContributionRegistryProjection';
-import { bindPluginSurfaceResourceInput, readPluginResourceStoreSnapshot, type PluginContextualResourceBinding } from './pluginSurfaceResourceRead';
+import { bindPluginSurfaceResourceInput, readExactAccountResourceStore, readPluginResourceStoreSnapshot, type PluginContextualResourceBinding } from './pluginSurfaceResourceRead';
 import { readPluginSurfaceHostApiFailureMetadata } from './createPluginSurfaceHostApi';
 import type { PluginUiHostReadReferenceV1, PluginUiReadAuthorityReferenceV1, PluginUiResourceContentV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { DaemonPluginStructuredMessageActionExecuteRequest } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
@@ -554,10 +555,20 @@ export function createContextualResourceWatchOwner(input: Readonly<{
             // client never runs two pumps for one Resource subscription.
             retire(params.subscriptionId);
             const allowOrdinaryResource = params.allowOrdinaryResource !== false;
-            if (allowOrdinaryResource && input.resource.store && params.input === undefined
+            // Account Resources can be opened without a daemon caller binding. Keep
+            // pluginBinding lazy so ordinary Machine resources retain their existing
+            // admission and reconnect path.
+            const accountReference = input.pluginId ? { pluginId: input.pluginId, localId: params.resourceId } : undefined;
+            const accountStore = accountReference ? readExactAccountResourceStore(input.resource, accountReference) : undefined;
+            const store = accountStore ?? input.resource.store;
+            const parameterizedAccount = params.input !== undefined && !!accountStore;
+            if (allowOrdinaryResource && store && (params.input === undefined || accountStore)
                 && !params.readAuthority && !params.actionRead && !params.hostResource) {
                 let entry;
-                try { entry = input.resource.store.getEntry({ pluginId: pluginBinding().callerPluginId, localId: params.resourceId }); }
+                try {
+                    const reference = accountReference ?? { pluginId: pluginBinding().callerPluginId, localId: params.resourceId };
+                    entry = store.getEntry(reference, params.input);
+                }
                 catch (error) {
                     return { ok: false, terminal: true, reason: error && typeof error === 'object'
                         && 'code' in error && typeof error.code === 'string' ? error.code : 'plugin_resource_unavailable' };
@@ -568,9 +579,17 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                 const changed = (): void => {
                     if (!established || watch.closed || !isCurrent()) return;
                     const snapshot = entry.getSnapshot();
+                    if (parameterizedAccount && snapshot.error?.code === 'expired_resource') {
+                        watch.deliver(terminalEvent(watch.subscriptionId, 'expired_resource', ...(snapshot.error.diagnostics ?? [])));
+                        retire(watch.subscriptionId);
+                        return;
+                    }
                     if (snapshot.pending !== 'idle') return;
                     if (snapshot.error) {
-                        watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', snapshot.error.code ?? 'plugin_resource_unavailable'));
+                        if (parameterizedAccount && (snapshot.subscription === 'live' || snapshot.subscription === 'reconnecting')
+                            && !isPluginUiResourceReadAuthorityLost(snapshot)) return;
+                        watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', snapshot.error.code ?? 'plugin_resource_unavailable',
+                            ...(parameterizedAccount ? snapshot.error.diagnostics ?? [] : [])));
                         retire(watch.subscriptionId);
                     } else {
                         // The generic store admits opaque digests; this strict Protocol crossing does not.

@@ -842,6 +842,11 @@ test('a checkout that names workers gets its guest payload from one, open change
   await git('init', '-q'); await git('add', '-A'); await git('commit', '-qm', 'one');
   await git('config', 'happier.workerConfig', '/workers.json');
   const revision = (await git('rev-parse', 'HEAD')).trim();
+  // The checkout still has the launcher of an earlier commit; the tree that is served has that of its own.
+  const launcher = 'apps/stack/bin/hstack-exec';
+  await mkdir(dirname(join(repoDir, launcher)), { recursive: true });
+  await writeFile(join(repoDir, launcher), files[launcher], { mode: 0o755 });
+  await writeFile(join(sourceRepoDir, launcher), '#!/bin/sh\necho earlier launcher >&2; exit 1\n');
   const retained = fixture.path('trees/base');
   const build = async text => {
     await writeFile(join(repoDir, input), text);

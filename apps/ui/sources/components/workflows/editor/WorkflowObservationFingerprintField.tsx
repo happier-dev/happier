@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -23,7 +24,6 @@ const sameReferenceDraft = (left: WorkflowEditorDraft, right: WorkflowEditorDraf
 const styles = StyleSheet.create((theme) => ({
     field: { gap: theme.space.s4 },
     note: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
-    value: { ...Typography.variant('label'), color: theme.colors.text.primary },
 }));
 
 /** Mounted only while More settings is expanded; definition edits remain the editor draft owner's. */
@@ -38,8 +38,8 @@ export function WorkflowObservationFingerprintField(props: Readonly<{
     const label = t('workflows.page.sections.observationFingerprint');
     return renderWorkflowCardFieldRow('observation', label,
         <View style={styles.field}>
-            {!props.editable ? <Text style={styles.value}>{reference === null
-                ? t('workflows.page.blocks.notSet') : formatWorkflowValueReference(draft, reference)}</Text>
+            {!props.editable ? <FieldValueText>{reference === null
+                ? t('workflows.page.blocks.notSet') : formatWorkflowValueReference(draft, reference)}</FieldValueText>
                 : <WorkflowValuePicker draft={draft} consumerBlockId={OBSERVATION_CONSUMER} reference={reference}
                     label={label} testID={props.testID} pathTestID={`${props.testID}-path`}
                     onChange={next => props.onChange({ ...props.draftStore.get(), observationFingerprint: next })} />}

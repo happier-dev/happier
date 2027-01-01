@@ -896,9 +896,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                             qrSecret,
                             issuedAtMs: link.invite.issuedAtMs,
                             expiresAtMs: link.invite.expiresAtMs,
-                            ...('requesterKeyCommitmentBase64Url' in link.invite
-                                ? { expectedRequesterKeyCommitment: decodeBase64(link.invite.requesterKeyCommitmentBase64Url, 'base64url') }
-                                : { expectedRequesterPublicKey: decodeBase64(link.invite.requesterPublicKeyBase64Url, 'base64url') }),
+                            expectedRequesterKeyCommitment: decodeBase64(link.invite.requesterKeyCommitmentBase64Url, 'base64url'),
                             adapters: {
                                 ...createTrustedHomeQrCompletionAdapters({
                                     target: approvalTarget,

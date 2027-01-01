@@ -67,7 +67,7 @@ it('captured Account socket and reconnect row changes update Session and Run pol
     expect(handler.getImmediateDecision('before', 'mcp__docs__write', {})).toMatchObject({ decision: 'approved' });
     expect(run.getImmediateDecision('before', 'mcp__docs__write', {})).toMatchObject({ decision: 'approved' });
     const focused = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 99, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKey({ token: token('different-home-owner'), encryption: null }) };
+      scopeKey: resolveAccountSettingsScopeKey({ token: token('different-home-owner') }) };
     setActiveAccountSettingsSnapshot(focused);
     const incumbent = getActiveAccountSettingsSnapshot();
     let lastRefresh: Promise<void> | undefined;

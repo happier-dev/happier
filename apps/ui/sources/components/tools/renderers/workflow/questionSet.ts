@@ -5,6 +5,7 @@ import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/pr
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 
+import { isRequestHeldByPerson } from '@/activity/presentation/questionSummary';
 import { markSessionPendingAnswer } from '@/activity/source/pendingNavigationRuntime';
 import { createAppSessionTranscriptActions } from '@/components/sessions/transcript/source/appSessionTranscriptActions';
 import {
@@ -86,7 +87,7 @@ function classifyQuestion(request: PendingPermissionRequest):
     if (!isAskUserQuestionToolName(request.tool)) return { exclusion: 'unsupported' };
     const input = normalizeAskUserQuestionInput(request.arguments);
     if (!input) return { exclusion: 'unsupported' };
-    if (input.questions.some(question => question.isSecret)) return { exclusion: 'secret' };
+    if (input.projectSecret || input.questions.some(question => question.isSecret)) return { exclusion: 'secret' };
     if (isRecord(input.happierDialog)) {
         if (input.happierDialog.mode === 'notice' && input.happierDialog.notice !== 'provider') return { exclusion: 'terminal' };
         if (input.questions.some(question => question.options.some(option => option.settingMutation !== undefined))) {
@@ -286,8 +287,7 @@ async function sendRow(set: OpenSet, row: Row): Promise<void> {
             payload: buildQuestionFormAnswers(row.questions, form),
             requestKey: answerKey(set, member),
             onAccepted: () => {
-                if (set.lifetime.isCurrent()) markSessionPendingAnswer(member.address, member.request.id, undefined,
-                    { ...occurrenceFor(set, member), moveOn: false });
+                if (set.lifetime.isCurrent()) markSessionPendingAnswer(member.address, member.request.id, occurrenceFor(set, member));
             },
         });
         if (outcome === 'sent' && set.lifetime.isCurrent()) markFormAnswered(row);
@@ -352,9 +352,18 @@ export const questionSet: QuestionSet = {
                 recordOutcome(set, row, 'replaced');
             }
         }
-        const arrivals = set.arrivals.filter(member => open.has(member.key) || isHeldByAwaySession(set, member));
+        const isHeldByPerson = (member: QuestionSetMember) => isRequestHeldByPerson(member.request, set.lifetime.scope.accountId);
+        const arrivals = set.arrivals.filter(member => {
+            const current = open.get(member.key);
+            if (!current) return isHeldByAwaySession(set, member);
+            if (isHeldByPerson(current)) return true;
+            // Given to somebody else before the person took it in: it arrives anew once it is passed on.
+            set.seen.delete(member.key);
+            return false;
+        });
         for (const member of open.values()) {
-            if (set.seen.has(member.key)) continue;
+            // One that somebody else answers now joins only once it is passed on to the person.
+            if (set.seen.has(member.key) || !isHeldByPerson(member)) continue;
             set.seen.add(member.key);
             if (set.hasOpenList && questionSetExclusion(member.request) === null) arrivals.push(member);
         }

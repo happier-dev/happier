@@ -3,8 +3,9 @@ import '../../../../ui/sources/dev/vitestSetup';
 import * as React from 'react';
 import axios from 'axios';
 import Fastify from 'fastify';
-import nacl from 'tweetnacl';
-import * as privacyKit from 'privacy-kit';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createPersistentToken } from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
@@ -129,7 +130,7 @@ it.each(['legacy', 'legacy-terminal', 'current', 'malformed'] as const)('routes 
   }));
   // A released paired credential has no structured provenance marker. It may
   // propose only through the authenticated Home and installed Session proof.
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
   const target = { kind: 'machine' as const, machineId: machine.id };
   Object.assign(issuerStorage.state, { accountId, machineId: machine.id, sessionId: 'driver-session',
     installationId: 'installation', homeId: 'srv_workflow', bound: true, publisherBound: true,
@@ -140,7 +141,8 @@ it.each(['legacy', 'legacy-terminal', 'current', 'malformed'] as const)('routes 
   vi.stubEnv('AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS', '0');
   const { auth } = await import('../../../../server/sources/app/auth/auth');
   await auth.init();
-  const generator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: 'workflow-client-real-issuer-secret' });
+  const signer = { service: 'handy', seed: 'workflow-client-real-issuer-secret' };
+  const generator = await (kind === 'malformed' ? createPersistentToken(signer) : createReleasedTokenGenerator(signer));
   const token = kind === 'current' ? await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })
     : await generator.new({ user: accountId, ...(kind === 'legacy-terminal' ? { extras: { session: 'paired-request' } }
       : kind === 'malformed' ? { extras: { provenance: { v: 1, kind: 'account', authority: 'account_automation' } } } : {}) });

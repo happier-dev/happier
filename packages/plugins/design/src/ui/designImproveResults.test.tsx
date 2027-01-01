@@ -13,7 +13,7 @@ import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
 import type { DesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
-import { DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID } from '../workflows/designPanelResults.js';
+import { DESIGN_PANEL_IMPROVE_DRAFT_ID, DESIGN_PANEL_IMPROVE_JUDGE_ID, DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID } from '../workflows/designPanelResults.js';
 import { resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { designDisplayedRevision } from './designDisplayedRevision.js';
@@ -122,12 +122,16 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     visitorTest?: DesignPanelVisitorTest;
     onBuildVersions?: Parameters<typeof mountDesignPanelWidget>[0]['onBuildVersions'];
     onRestoreTurn?: Parameters<typeof mountDesignPanelWidget>[0]['onRestoreTurn'];
+    onShowDrawn?: Parameters<typeof mountDesignPanelWidget>[0]['onShowDrawn'];
     prepareMix?: Parameters<typeof mountDesignPanelWidget>[0]['prepareMix'];
     openedWorks?: Map<number, ReturnType<typeof work>>;
+    onActivity?: Parameters<typeof mountDesignPanelWidget>[0]['onActivity'];
+    waitForPreview?: (revision: ReturnType<typeof pinned>['revision']) => Promise<void> | undefined;
     /** Round 2 fails with this typed cause after round 1 is rejected. */
     failedRound?: Readonly<{ code: string; message?: string; judge?: true }>;
     /** The Run waits for attention instead of finishing. */
     interrupted?: boolean;
+    pausedRound?: 'needs_attention' | 'outcome_uncertain';
     captureFailed?: boolean;
     noteFailure?: boolean;
     /** The person stopped the Run. */
@@ -157,6 +161,14 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
             ...row, index: rows[1]!.index, progress: { ...row.progress, logicalInvocationRecordId: rows[1]!.index.id },
         }))];
     };
+    const paused = options.pausedRound;
+    const pendingRound = paused ? roundRows(2, [
+        { blockId: DESIGN_PANEL_IMPROVE_DRAFT_ID, result: undefined },
+        { blockId: paused === 'needs_attention' ? DESIGN_PANEL_IMPROVE_JUDGE_ID : DESIGN_PANEL_KEEP_BEST_ID, result: undefined },
+    ]).map((row, at) => at === 0 ? row : {
+        ...row, index: { ...row.index, lifecycle: paused },
+        progress: { ...row.progress, reason: { code: paused, message: 'This step needs attention.' } },
+    }) : [];
     const rows = WorkflowInvocationListResultV1Schema.parse({
         invocations: [], parentRevision: 1,
         invocationDetails: options.captureFailed ? roundRows(1, [{ blockId: 'captureBase', result: undefined }]).map(row => ({
@@ -177,12 +189,14 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
                     },
                 }),
         ] : [
-            ...(await Promise.all(headlines.map((headline, at) => rejected(at + 1, headline, !options.failedRound && at === headlines.length - 1)))).flat(),
+            ...(await Promise.all(headlines.map((headline, at) => rejected(at + 1, headline, !options.failedRound && !paused && at === headlines.length - 1)))).flat(),
+            ...pendingRound,
             ...(options.failedRound ? roundRows(2, [{ blockId: options.failedRound.judge ? 'improveJudge' : DESIGN_PANEL_PREPARE_DRAFT_ID, result: undefined }]).map(row => ({
                 ...row, index: { ...row.index, lifecycle: 'failed' }, progress: { ...row.progress,
                     reason: { code: options.failedRound!.code, ...(options.failedRound!.message ? { message: options.failedRound!.message } : {}) } } })) : []),
         ],
     });
+    let publishInvocations: ((value: unknown) => void) | undefined;
     let modelReads = 0;
     const element = document.createElement('div');
     document.body.append(element);
@@ -217,8 +231,13 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
             },
             readInvocations: async () => rows,
             // An unfinished Run is followed through its live rows.
-            ...(options.interrupted ? { observeInvocations: async (_runId, listener) => { listener(rows); return { dispose() {} }; } } : {}),
+            ...(options.interrupted ? { observeInvocations: async (_runId, listener) => {
+                publishInvocations = listener;
+                listener(rows);
+                return { dispose() {} };
+            } } : {}),
             async readCandidate(target) {
+                await options.waitForPreview?.(target.revision);
                 const retainedWork = options.openedWorks?.get(target.revision.bodyVersion);
                 if (retainedWork) {
                     return { artifactId: target.artifactId, revision: target.revision, title: 'Pricing hero', work: retainedWork };
@@ -231,7 +250,9 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
             },
             onOpenInDetails: vi.fn(), onImplement, onPreviewDraft, onRefine, onBuildVersions: options.onBuildVersions,
             readDisplayedRevision: options.readDisplayedRevision,
+            onActivity: options.onActivity,
             onRestoreTurn: options.onRestoreTurn,
+            onShowDrawn: options.onShowDrawn,
             prepareMix: options.prepareMix,
             ...(options.displayedRound ? { displayedRound: options.displayedRound } : {}),
             ...(options.presentFailure ? { presentFailure: options.presentFailure } : {}),
@@ -241,8 +262,28 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     const tabs = () => [...element.querySelectorAll<HTMLButtonElement>('[role=tab]')];
     const button = (name: string) => [...element.querySelectorAll('button')].find(node => node.textContent?.trim() === name);
     await vi.waitFor(() => expect(tabs().map(tab => tab.getAttribute('aria-label'))).toEqual(['As drawn', ...headlines.map((_, at) => `Round ${at + 1}`),
-        ...(options.failedRound ? [expect.stringMatching(/^Round \d+, couldn’t be (drawn|reviewed)$/)] : [])]));
+        ...(options.failedRound ? [expect.stringMatching(/^Round \d+, couldn’t be (drawn|reviewed)$/)] : []),
+        ...(paused ? [expect.stringMatching(/^Round 2/)] : [])]));
     return { home, ref, revision, later, media, breakpointProjection, element, tabs, button, onImplement, onRefine, onPreviewDraft, saves, starts, close: disposers.at(-1)!,
+        async resumeRound() {
+            if (!publishInvocations || !pendingRound.length) throw new Error('Expected to be following a paused round');
+            const pending = pendingRound[1]!;
+            const draft = work('The resumed drawing', pinned('destination'));
+            const value = await home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+                source: improve, bestRef: ref, bestRevision: revision, draft, title: 'Reviewed',
+                decision: { consumedImageCount: 0, value: { decision: 'done', better: true, reason: 'Easier to scan.', notes: [] } },
+            });
+            const resumed = { ...pending, index: { ...pending.index, lifecycle: 'completed', contentRevision: '2' },
+                progress: { ...pending.progress, reason: undefined, result: value } };
+            const evaluated = resumed.progress.invocationPath.blockId === DESIGN_PANEL_KEEP_BEST_ID ? [resumed] : [
+                resumed, roundRows(2, [
+                    { blockId: DESIGN_PANEL_IMPROVE_DRAFT_ID, result: undefined },
+                    { blockId: DESIGN_PANEL_IMPROVE_JUDGE_ID, result: undefined },
+                    { blockId: DESIGN_PANEL_KEEP_BEST_ID, result: value },
+                ])[2]!,
+            ];
+            await act(async () => publishInvocations?.({ ...rows, invocationDetails: evaluated }));
+        },
         modelReads: () => modelReads };
 }
 
@@ -294,6 +335,40 @@ it('builds only the selected saved improvement for a visitor test', async () => 
     expect(onImplement).not.toHaveBeenCalled();
 });
 
+it('builds the selected round when an earlier preview finishes first', async () => {
+    const earlier = { headerVersion: 10, bodyVersion: 10 };
+    const latest = { headerVersion: 11, bodyVersion: 11 };
+    const openedWorks = new Map([
+        [earlier.bodyVersion, work('Earlier edit', pinned('destination'))],
+        [latest.bodyVersion, work('Latest edit', pinned('destination'))],
+    ]);
+    const waiting = new Map([[earlier.bodyVersion, Promise.withResolvers<void>()], [latest.bodyVersion, Promise.withResolvers<void>()]]);
+    let active!: () => void;
+    let chosen: typeof earlier | undefined;
+    const panel = await mountImprovement([], {
+        laterBest: true,
+        openedWorks,
+        readDisplayedRevision: async (target, options) => ({
+            revision: options.round?.round === 2 ? chosen ?? target.revision : target.revision,
+        }),
+        onActivity: callback => { active = callback; return () => {}; },
+        waitForPreview: revision => waiting.get(revision.bodyVersion)?.promise,
+    });
+    await act(async () => panel.tabs()[2]!.click());
+    chosen = earlier;
+    await act(async () => active());
+    chosen = latest;
+    await act(async () => panel.button('Build this')!.click());
+    for (const preview of waiting.values()) await act(async () => preview.resolve());
+    // The latest version wasn't shown yet when Build was pressed, so the person sees it first.
+    expect(panel.onImplement).not.toHaveBeenCalled();
+    expect(panel.element.textContent).toContain('This design changed since you reviewed it');
+    await act(async () => panel.button('Build this')!.click());
+    expect(panel.onImplement).toHaveBeenCalledOnce();
+    expect(panel.onImplement.mock.calls[0]![0]).toMatchObject({ ref: { revision: latest }, round: { runId, round: 2 } });
+    expect(panel.onImplement.mock.calls[0]![0].opened.work.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Latest edit' });
+});
+
 it('shows a capture failure before the first round and keeps the original design', async () => {
     const { element, tabs } = await mountImprovement([], { captureFailed: true, interrupted: true });
     expect(tabs()).toHaveLength(1);
@@ -329,6 +404,23 @@ it('says Keep improving stopped once a round failed, also while its Run still wa
     await act(async () => tabs().at(-1)!.click());
     await vi.waitFor(() => expect(element.textContent).toContain('The selected model does not accept image attachments.'));
     expect(element.textContent).not.toMatch(/Round \d of 3 · Improving/);
+});
+
+it.each(['needs_attention', 'outcome_uncertain'] as const)('keeps the same improving run while a round is %s', async pausedRound => {
+    const { element, tabs, starts, resumeRound } = await mountImprovement([], { interrupted: true, pausedRound });
+    await act(async () => tabs()[2]!.click());
+    expect.soft(element.textContent).toContain('This step needs attention.');
+    expect.soft(element.textContent).not.toContain('Keep improving stopped');
+    expect.soft(tabs()[2]!.getAttribute('aria-label')).toBe('Round 2');
+    expect.soft(element.textContent).not.toContain('Keep improving from round 1');
+    await act(async () => tabs()[1]!.click());
+    expect.soft(element.querySelector('button.keep')).toBeNull();
+
+    await resumeRound();
+    await act(async () => tabs()[2]!.click());
+    await vi.waitFor(() => expect(element.querySelector('[aria-label="Design review"]')?.textContent).toContain('Easier to scan.'));
+    expect(tabs()).toHaveLength(3);
+    expect(starts).toEqual([]);
 });
 
 it('still says a round failed after the person puts its waiting Run away', async () => {
@@ -387,12 +479,6 @@ it('only a committed action saves a rejected round: Details shows its draft and 
     // Start is the commitment: the round is saved once and the next run goes on from what that save returned.
     await act(async () => keep()!.click());
     await vi.waitFor(() => expect(button('Start 3 rounds')?.disabled).toBe(false));
-    // Hosted frames disallow native form submission before the event reaches React.
-    // The person's button press still has to start the real mounted Improve action.
-    dialog()!.addEventListener('submit', event => {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-    }, { capture: true });
     await act(async () => button('Start 3 rounds')!.click());
     await vi.waitFor(() => expect(starts).toHaveLength(1));
     expect(saves).toHaveLength(1);
@@ -501,11 +587,14 @@ it('shows a rejected round in the media and widths of the revision it was drawn 
     expect(saves).toEqual([]);
 });
 
-function improvementDeviceState() {
+function improvementDeviceState(readUnavailable = () => false) {
     const values = new Map<string, JsonValue>();
     const reads: string[] = [];
     const deviceState: NonNullable<PluginUiHostApi['deviceState']> = async request => {
-        if (request.operation === 'read') reads.push(request.key);
+        if (request.operation === 'read') {
+            reads.push(request.key);
+            if (readUnavailable()) return { status: 'unavailable', reason: 'storage_unavailable' };
+        }
         if (request.operation === 'write') values.set(request.key, request.value);
         if (request.operation === 'update') {
             const previous = values.get(request.key);
@@ -538,7 +627,8 @@ it('reopens the selected round and its notes with one device-state read for the 
 });
 
 it('reopens the committed Work for a retained round and uses its displayed revision for Implement and Restore', async () => {
-    const { displayedRound } = improvementDeviceState();
+    let unavailable = false;
+    const { displayedRound } = improvementDeviceState(() => unavailable);
     const openedWorks = new Map<number, ReturnType<typeof work>>();
     const restored = { headerVersion: 20, bodyVersion: 20 };
     const onRestoreTurn = vi.fn(async (candidate: DesignPanelCandidateSelection) => {
@@ -550,6 +640,12 @@ it('reopens the committed Work for a retained round and uses its displayed revis
         return restored;
     });
     const options = { displayedRound, openedWorks, onRestoreTurn,
+        async onShowDrawn(candidate: DesignPanelCandidateSelection, drawn: boolean) {
+            const readOptions = { signal: new AbortController().signal, round: candidate.round };
+            await displayedRound.write(candidate.ref, candidate.refinement!.revision, readOptions,
+                drawn ? 'drawn' : 'refined', candidate.original);
+            return displayedRound.read(candidate.ref, candidate.original!, readOptions);
+        },
         readDisplayedRevision: (ref: { serverId: string; artifactId: string; revision: typeof restored }, options: { signal: AbortSignal }) =>
             displayedRound.read(ref, ref.revision, options) };
     const first = await mountImprovement([], options);
@@ -564,6 +660,24 @@ it('reopens the committed Work for a retained round and uses its displayed revis
     }, 'refined', original);
     await act(async () => first.close());
     const reopened = await mountImprovement([], options);
+    const review = () => reopened.element.querySelector('[aria-label="Design review"]');
+    const toggle = () => reopened.element.querySelector<HTMLButtonElement>('.dpc-below button.dpc-link.end');
+    await vi.waitFor(() => expect(toggle()?.textContent).toBe('As drawn'));
+    expect.soft(review()).toBeNull();
+    await act(async () => toggle()!.click());
+    await vi.waitFor(() => expect(toggle()?.textContent).toBe('Your refinement'));
+    expect(review()?.textContent).toContain('The first version still reads more clearly.');
+    expect(review()?.querySelector('button.pin')?.getAttribute('aria-label')).toContain('The new headline wraps to three lines.');
+    await act(async () => toggle()!.click());
+    await vi.waitFor(() => expect(toggle()?.textContent).toBe('As drawn'));
+    const preview = () => reopened.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+    expect(preview()).toContain('Accepted edit');
+    unavailable = true;
+    await act(async () => reopened.button('Build this')!.click());
+    expect.soft(reopened.onImplement).not.toHaveBeenCalled();
+    expect.soft(preview()).toContain('Accepted edit');
+    expect(reopened.element.querySelector('.dpc-below[role="alert"]')?.textContent).toBeTruthy();
+    unavailable = false;
     await act(async () => reopened.button('Build this')!.click());
     await vi.waitFor(() => expect(reopened.onImplement).toHaveBeenCalledOnce());
     expect(reopened.onImplement.mock.calls[0]![0].ref.revision).toEqual(refined);

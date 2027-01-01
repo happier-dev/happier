@@ -1,9 +1,9 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { BrokerMachineRepairRestartSuccessV1Schema, type BrokerMachineRepairScopeV1, type BrokerMachineRepairRestartV1 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
 
 import { createManagedBootstrapSshKeyPair } from '@happier-dev/cli-common/machines/managed';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import {
     computeMachineRepairSetupReceiptDigestV1,
     MachineRepairSetupReceiptV1Schema,
@@ -13,13 +13,15 @@ import {
 import { settleMachineRepairTrustEpisodeInTx } from '@/app/activity/managedComputerNoticeEpisodes';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from '@/app/changes/markAccountChanged';
 import { isMonitorHostRefused } from '@/app/net/outboundIdentityFetch';
-import { refreshManagedRepairHomeMonitorInTx } from '@/app/workers/homeMonitorPlacement';
+import { refreshManagedRepairHomeMonitorInTx, retireManagedRepairHomeMonitorsInTx } from '@/app/workers/homeMonitorPlacement';
 import { db } from '@/storage/db';
 import { isPrivateDeploymentBrokerConfigured } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { lockMachinePublicationInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
+import { clearBrokerRepairPermissionInTx } from '@/app/machines/machineMaintenancePolicy';
 import { eraseManagedRepairReturnInTx } from '@/app/machines/machineAutomaticRestart';
 import { lockAlwaysOnCapacityInTx } from '@/app/plans/accountPlanAddOns';
-import { managedServerEnrollmentKey } from '@/app/plans/accountPlanEntitlement';
+import { managedServerEnrollmentKey, readManagedRepairCapacityFailureInTx } from '@/app/plans/accountPlanEntitlement';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -32,7 +34,7 @@ export type SetupBinding = Omit<MachineRepairSetupBodyV1, 'hostKey'>;
 export type RepairOwner = Readonly<{ machineId: string; actorAccountId: string }>;
 export type RepairFailure = Readonly<{ ok: false; error:
     | 'broker_unavailable' | 'ssh_unavailable' | 'target_invalid' | 'machine_unavailable' | 'machine_access_denied'
-    | 'repair_off' | 'host_key_changed' | 'management_off' | 'foreign_home' | 'setup_stale' | 'setup_proof_invalid' | 'custody_unavailable' }>;
+    | 'repair_off' | 'repair_unavailable' | 'host_key_changed' | 'management_off' | 'foreign_home' | 'setup_stale' | 'setup_proof_invalid' | 'custody_unavailable' }>;
 
 const refusal = (error: RepairFailure['error']): RepairFailure => ({ ok: false, error });
 
@@ -42,14 +44,15 @@ function sealPath(binding: SetupBinding, hostKey?: string): string[] {
         ...(hostKey ? [hostKey] : [])];
 }
 
-export function managedRepairHasPrivateBroker(): boolean {
-    return isPrivateDeploymentBrokerConfigured();
+export function managedRepairHasPrivateBroker(repair?: { sealedKey: string } | null): boolean {
+    if (repair?.sealedKey === BROKER_REPAIR_CUSTODY || isHappierCloudCredentialDeployment()) return true;
+    return !repair && isPrivateDeploymentBrokerConfigured();
 }
 
 async function readManagedRepairMachineInTx(tx: Tx, machineId: string) {
     return tx.machine.findFirst({
         where: { id: machineId, kind: 'persistent', revokedAt: null, replacedByMachineId: null },
-        select: { accountId: true, installationId: true, installationPublicKey: true },
+        select: { accountId: true, installationId: true, installationMlDsa65PublicKey: true },
     });
 }
 
@@ -70,7 +73,7 @@ export async function beginManagedRepairSetup(input: RepairOwner & Readonly<{
         await acquireAccountChangePublicationLocksInTx(tx, [owner.accountId], { intent: 'exclusive' });
         await lockMachinePublicationInTx(tx, input.machineId);
         const machine = await readManagedRepairMachineInTx(tx, input.machineId);
-        if (machine?.accountId !== owner.accountId || !machine.installationId || !machine.installationPublicKey) {
+        if (machine?.accountId !== owner.accountId || !machine.installationId || !machine.installationMlDsa65PublicKey) {
             return refusal('machine_unavailable');
         }
         if (await resolveEffectiveMachineRoleInTx(tx, input) !== 'manage') return refusal('machine_access_denied');
@@ -120,11 +123,11 @@ export async function finishManagedRepairSetup(input: RepairOwner & Readonly<{ r
     const admitted = await inTx(async tx => {
         const machine = await readManagedRepairMachineInTx(tx, input.machineId);
         if (machine?.installationId !== body.installationId || machine.accountId !== body.accountId
-            || !machine.installationPublicKey) return refusal('setup_stale');
+            || !machine.installationMlDsa65PublicKey) return refusal('setup_stale');
 
         if (await resolveEffectiveMachineRoleInTx(tx, input) !== 'manage') return refusal('machine_access_denied');
         if (!verifyMachineInstallationProof({
-            proof, publicKey: machine.installationPublicKey,
+            proof, publicKey: machine.installationMlDsa65PublicKey,
             payload: {
                 version: 1, installationId: body.installationId, machineId: body.machineId, accountId: body.accountId,
                 machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(body) },
@@ -149,6 +152,8 @@ export async function finishManagedRepairSetup(input: RepairOwner & Readonly<{ r
     const activated = await inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [body.accountId], { intent: 'exclusive' });
         await lockMachinePublicationInTx(tx, body.machineId);
+        const failure = await readManagedRepairCapacityFailureInTx(tx, body.accountId, new Date());
+        if (failure) return refusal(failure);
         const result = await tx.machineRepairCredential.updateMany({
             where: { ...identity, hostKey: null }, data: { hostKey: body.hostKey, trustFailure: null, sealedKey },
         });
@@ -158,10 +163,10 @@ export async function finishManagedRepairSetup(input: RepairOwner & Readonly<{ r
                 enabled: true, machineId: body.machineId, accountId: body.accountId, now: new Date(),
             });
         }
-        return result;
+        return result.count === 1 ? { ok: true as const } : refusal('setup_stale');
     }, { signal: input.signal });
-    return activated.count === 1 ? { ok: true as const, result }
-        : { ...refusal('setup_stale'), ...(result.cleanupWarning ? { cleanupWarning: true as const } : {}) };
+    return activated.ok ? { ok: true as const, result }
+        : { ...activated, ...(result.cleanupWarning ? { cleanupWarning: true as const } : {}) };
 }
 
 function sealKey(binding: SetupBinding, privateKey: string, hostKey?: string) {
@@ -183,12 +188,14 @@ const repairSelection = {
     machine: { select: { accountId: true, installationId: true } },
 } as const;
 
-export async function readManagedRepairCredentialsForMachines(machineIds: readonly string[]) {
-    if (machineIds.length === 0 || managedRepairHasPrivateBroker()) return [];
+export async function readManagedRepairCredentialsForMachines(machineIds: readonly string[], includeBroker = false) {
+    const exclusiveBroker = isHappierCloudCredentialDeployment();
+    if (machineIds.length === 0 || (!includeBroker && exclusiveBroker)) return [];
     const homeId = await getOrCreateServerIdentityId();
     const rows = await db.machineRepairCredential.findMany({
         where: {
-            machineId: { in: [...machineIds] }, homeId, sealedKey: { not: BROKER_REPAIR_CUSTODY }, hostKey: { not: null }, trustFailure: null,
+            machineId: { in: [...machineIds] }, homeId, hostKey: { not: null }, trustFailure: null,
+            ...(!includeBroker ? { sealedKey: { not: BROKER_REPAIR_CUSTODY } } : exclusiveBroker ? { sealedKey: BROKER_REPAIR_CUSTODY } : {}),
             machine: { kind: 'persistent', revokedAt: null, replacedByMachineId: null },
         },
         select: repairSelection,
@@ -202,6 +209,25 @@ export async function readManagedRepairCredentialsForMachines(machineIds: readon
 export type AdmittedManagedRepairCredential =
     Awaited<ReturnType<typeof readManagedRepairCredentialsForMachines>>[number];
 
+export function isManagedRepairTrustFailure(outcome: string | null | undefined): outcome is 'host_key_changed' | 'authentication_failed' {
+    return outcome === 'host_key_changed' || outcome === 'authentication_failed';
+}
+
+async function recordManagedRepairTrustFailureInTx(
+    tx: Tx,
+    credential: Pick<SetupBinding, 'accountId' | 'machineId' | 'installationId' | 'setupId'> & { hostKey: string },
+    trustFailure: 'host_key_changed' | 'authentication_failed',
+): Promise<void> {
+    const { accountId, machineId, setupId, installationId, hostKey } = credential;
+    const changed = await tx.machineRepairCredential.updateMany({
+        where: { machineId, setupId, installationId, hostKey, trustFailure: null },
+        data: { trustFailure },
+    });
+    if (changed.count === 0) return;
+    if (trustFailure === 'host_key_changed') await settleMachineRepairTrustEpisodeInTx(tx, accountId, machineId, 'open');
+    await markAccountChanged(tx, { accountId, kind: 'machine', entityId: machineId });
+}
+
 export async function runAdmittedManagedRepairSsh(input: Readonly<{
     credential: AdmittedManagedRepairCredential; command: ManagedRepairCommand; signal: AbortSignal;
 }>): Promise<ManagedRepairSshResult> {
@@ -209,25 +235,19 @@ export async function runAdmittedManagedRepairSsh(input: Readonly<{
     const privateKey = openKey(credential, credential.sealedKey, credential.hostKey);
     if (!privateKey) return { outcome: 'custody_unavailable' };
     const result = await runManagedRepairSsh({ ...credential, privateKey, command, signal });
+    return projectManagedRepairTrust(credential, result);
+}
+
+export async function projectManagedRepairTrust(
+    credential: AdmittedManagedRepairCredential, result: ManagedRepairSshResult,
+): Promise<ManagedRepairSshResult> {
     const trustFailure = result.outcome;
-    if (trustFailure === 'host_key_changed' || trustFailure === 'authentication_failed') {
+    if (isManagedRepairTrustFailure(trustFailure)) {
         try {
             await inTx(async tx => {
                 await acquireAccountChangePublicationLocksInTx(tx, [credential.accountId], { intent: 'exclusive' });
                 await lockMachinePublicationInTx(tx, credential.machineId);
-                const changed = await tx.machineRepairCredential.updateMany({
-                    where: {
-                        machineId: credential.machineId, setupId: credential.setupId,
-                        installationId: credential.installationId, hostKey: credential.hostKey, trustFailure: null,
-                    },
-                    data: { trustFailure },
-                });
-                if (changed.count === 1) {
-                    if (trustFailure === 'host_key_changed') {
-                        await settleMachineRepairTrustEpisodeInTx(tx, credential.accountId, credential.machineId, 'open');
-                    }
-                    await markAccountChanged(tx, { accountId: credential.accountId, kind: 'machine', entityId: credential.machineId });
-                }
+                await recordManagedRepairTrustFailureInTx(tx, credential, trustFailure);
             }, { isolationLevel: 'Serializable', transactionClass: 'artifact-create' });
         } catch {
             return { ...result, cleanupWarning: true };
@@ -242,9 +262,9 @@ export async function readPersonalBrokerRepairEnrolmentInTx(tx: Tx, scope: Pick<
             id: scope.machineId, accountId: scope.accountId, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
             managedResource: { is: null },
         },
-        select: { installationId: true, installationPublicKey: true },
+        select: { installationId: true, installationMlDsa65PublicKey: true },
     });
-    if (!machine?.installationId || !machine.installationPublicKey) return null;
+    if (!machine?.installationId || !machine.installationMlDsa65PublicKey) return null;
     const enrolment = await tx.simpleCache.findUnique({
         where: { key: managedServerEnrollmentKey(scope.accountId, scope.machineId) },
         select: { key: true },
@@ -258,7 +278,10 @@ export async function projectPersonalBrokerRepairRestart(
 ) {
     if (response.status !== 200) return response;
     const answer = BrokerMachineRepairRestartSuccessV1Schema.safeParse(response.body);
-    if (!answer.success || !['service_active', 'service_failed', 'service_inactive'].includes(answer.data.result.outcome)) return response;
+    if (!answer.success) return response;
+    const { outcome } = answer.data.result;
+    if (!isManagedRepairTrustFailure(outcome) && outcome !== 'service_active' && outcome !== 'service_failed'
+        && outcome !== 'service_inactive') return response;
     try {
         await inTx(async tx => {
             await acquireAccountChangePublicationLocksInTx(tx, [press.accountId], { intent: 'exclusive' });
@@ -267,12 +290,17 @@ export async function projectPersonalBrokerRepairRestart(
             const prior = await tx.machineRepairCredential.findUnique({
                 where: { machineId: press.machineId },
                 select: { homeId: true, setupId: true, installationId: true, address: true, port: true,
-                    hostKey: true, repairPublicKey: true, sealedKey: true },
+                    hostKey: true, repairPublicKey: true, sealedKey: true, trustFailure: true },
             });
             if (prior && prior.homeId !== press.homeId) return;
             const { address, port, hostKey, publicKey } = press.target;
-            if (prior?.sealedKey === BROKER_REPAIR_CUSTODY && prior.installationId === press.installationId
-                && prior.address === address && prior.port === port && prior.hostKey === hostKey && prior.repairPublicKey === publicKey) return;
+            const matchesBrokerTarget = prior?.sealedKey === BROKER_REPAIR_CUSTODY && prior.installationId === press.installationId
+                && prior.address === address && prior.port === port && prior.hostKey === hostKey && prior.repairPublicKey === publicKey;
+            if (isManagedRepairTrustFailure(outcome)) {
+                if (matchesBrokerTarget) await recordManagedRepairTrustFailureInTx(tx, { ...press, setupId: prior.setupId, hostKey }, outcome);
+                return;
+            }
+            if (matchesBrokerTarget && prior.trustFailure === null) return;
             const material = { homeId: press.homeId, installationId: press.installationId,
                 setupId: press.operationId, address, port, hostKey, repairPublicKey: publicKey, sealedKey: BROKER_REPAIR_CUSTODY };
             await tx.machineRepairCredential.upsert({
@@ -280,9 +308,13 @@ export async function projectPersonalBrokerRepairRestart(
                 create: { machineId: press.machineId, ...material },
                 update: { ...material, trustFailure: null },
             });
-            if (prior) await eraseManagedRepairReturnInTx(tx, {
-                accountId: press.accountId, machineId: press.machineId, installationId: prior.installationId,
-            });
+            if (prior && !matchesBrokerTarget) {
+                if (prior.sealedKey === BROKER_REPAIR_CUSTODY) await clearBrokerRepairPermissionInTx(tx, press.machineId);
+                await eraseManagedRepairReturnInTx(tx, {
+                    accountId: press.accountId, machineId: press.machineId, installationId: prior.installationId,
+                });
+                await retireManagedRepairHomeMonitorsInTx(tx, press.accountId, [press.machineId]);
+            }
             await settleMachineRepairTrustEpisodeInTx(tx, press.accountId, press.machineId, 'recovered');
             await markAccountChanged(tx, { accountId: press.accountId, kind: 'machine', entityId: press.machineId });
         }, { isolationLevel: 'Serializable', transactionClass: 'artifact-create' });

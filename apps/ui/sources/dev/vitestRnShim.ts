@@ -5,6 +5,7 @@ import { createNativeScreensMock } from './testkit/mocks/nativeScreens';
 import * as expoNotificationsStub from './expoNotificationsStub';
 import * as expoTaskManagerStub from './expoTaskManagerStub';
 import * as posthogReactNativeStub from './posthogReactNativeStub';
+import * as reactNativeGestureHandlerStub from './reactNativeGestureHandlerStub';
 import * as reactNativeRootStub from './reactNativeStub';
 import * as safeAreaContextStub from './reactNativeSafeAreaContextStub';
 import reactNativeInternalProxy from './reactNativeInternalStub';
@@ -229,6 +230,7 @@ export function installVitestRnShim(options: VitestRnShimOptions = {}): void {
                 if (request === 'expo') return expoStub;
                 if (request === 'react-native-screens' || request === 'react-native-screens/experimental') return nativeScreens;
                 if (request === 'react-native-safe-area-context') return safeAreaContextStub;
+                if (request === 'react-native-gesture-handler') return reactNativeGestureHandlerStub;
                 if (request.startsWith('react-native/')) return reactNativeInternalProxy;
                 if (request === 'expo-constants' || request.startsWith('expo-constants/')) return expoConstantsStub;
                 if (request === 'expo-modules-core' || request.startsWith('expo-modules-core/')) return expoModulesCoreStub;

@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
 import { waitFor } from '../timing';
 import { renderCaddyFixture, renderNginxFixture, renderTraefikFixture } from './renderStrictHomeGateway';
-import { createStrictHomeGatewayPki } from './strictHomeGatewayPki';
+import { createStrictHomeGatewayPki, type FixtureKeys } from './strictHomeGatewayPki';
 
 const execute = promisify(execFile);
 const gatewayImages = {
@@ -39,6 +39,8 @@ export async function createStrictHomeGatewayFixture(input: Readonly<{
   protectedPort?: number;
   nginxForwardedFormat?: 'legacy_headers' | 'nginx_escaped_pem';
   includeMappingCollisionIdentity?: boolean;
+  keys?: FixtureKeys;
+  ordinaryHomeBrowserHandoff?: boolean;
 }>) {
   const kind = input.kind ?? 'nginx';
   const address = input.listenAddress ?? '127.0.0.1';
@@ -99,11 +101,12 @@ export async function createStrictHomeGatewayFixture(input: Readonly<{
   }
 
   try {
-    const pki = await createStrictHomeGatewayPki(directory, host, input.includeMappingCollisionIdentity);
+    const pki = await createStrictHomeGatewayPki(directory, host, input.includeMappingCollisionIdentity, input.keys);
     const { gatewayDirectory } = pki;
     const nginx = await start('nginx', gatewayDirectory, 'nginx.conf', renderNginxFixture({
       address, protectedPort: kind === 'nginx' ? protectedPort : undefined,
       optionalPort, ordinaryPort, nginxForwardedFormat: input.nginxForwardedFormat, target, ordinary,
+      ordinaryHomeBrowserHandoff: input.ordinaryHomeBrowserHandoff,
     }), ['nginx', '-g', 'daemon off;', '-c', '/fixture/nginx.conf'],
     kind === 'nginx' ? [protectedPort, optionalPort, ordinaryPort] : [optionalPort, ordinaryPort]);
     if (kind === 'caddy') {

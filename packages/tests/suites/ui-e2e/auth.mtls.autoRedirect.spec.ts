@@ -1,7 +1,6 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -11,6 +10,7 @@ import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailable
 import { legacyCertificateGatewayHomeEnv, startLegacyCertificateGateway } from '../../src/testkit/uiE2e/legacyCertificateGateway';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
+import { queryServerLightDb } from '../../src/testkit/serverLightDb';
 
 let gateway: Awaited<ReturnType<typeof startLegacyCertificateGateway>> | null = null;
 const test = base.extend<{ certificatePage: Page }>({
@@ -42,10 +42,6 @@ test.describe('ui e2e: mTLS auto-redirect', () => {
     EXPO_PUBLIC_HAPPY_SERVER_URL: '',
     EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
     HAPPIER_E2E_UI_WEB_MODE: process.env.HAPPIER_E2E_UI_WEB_MODE ?? 'metro',
-    HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS ?? '900000',
-    HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS:
-      process.env.HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS ?? '600000',
-    HAPPIER_E2E_UI_WEB_EXPORT_FALLBACK_TO_METRO: '0',
     HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS ?? '480000',
   };
 
@@ -128,13 +124,6 @@ test.describe('ui e2e: mTLS auto-redirect', () => {
     await expect.poll(() => new URL(page.url()).pathname, { timeout: 120_000 }).toBe('/');
 
     const dbPath = resolveServerLightSqliteDbPath({ server });
-    const raw = execFileSync(
-      'sqlite3',
-      ['-json', dbPath, "select count(1) as n from AccountIdentity where provider = 'mtls';"],
-      { encoding: 'utf8' },
-    );
-    const parsed = JSON.parse(raw) as Array<{ n?: unknown }>;
-    const n = parsed?.[0]?.n;
-    expect(n === 1 || n === '1').toBe(true);
+    expect(queryServerLightDb(dbPath, "select count(1) as n from AccountIdentity where provider = 'mtls';")).toEqual([{ n: 1 }]);
   });
 });

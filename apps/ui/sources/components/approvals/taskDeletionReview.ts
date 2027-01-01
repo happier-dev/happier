@@ -47,10 +47,12 @@ export function readTaskDeletionConsequence(preview: TaskDeletionPreview, heldWi
 
 export function readTaskDeletionQuestion(preview: TaskDeletionPreview, task: Readonly<{ text: string; named: boolean }>, heldWithUndo = false) {
   const consequence = readTaskDeletionConsequence(preview, heldWithUndo);
+  const title = readTaskDeletionTitle(preview, task.named ? task.text : null);
   return {
-    title: readTaskDeletionTitle(preview, task.named ? task.text : null),
-    message: !task.named && task.text
-      ? [consequence, `${t('taskDeletion.taskLabel')}: ${task.text}`].filter(Boolean).join('\n\n') : consequence,
+    title,
+    // A question needs words. With no consequence to tell, the title says it all, and the App shows it once.
+    message: (!task.named && task.text
+      ? [consequence, `${t('taskDeletion.taskLabel')}: ${task.text}`].filter(Boolean).join('\n\n') : consequence) || title,
     confirmLabel: preview.group !== true ? t('taskDeletion.confirmTask')
       : preview.parent === undefined ? t('taskDeletion.confirmJob') : t('taskDeletion.confirmPhase'),
     // A phase or job only held its Tasks together, and they stay; an ordinary Task's own notes are gone.

@@ -3,7 +3,7 @@ import { ArtifactActionInputSchemasV1, ArtifactSignedInLinkCreateRequestV1Schema
     ArtifactSignedInLinkJoinCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isArtifactPublicLinkReviewActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import {
-    decodeArtifactKindV1, WORKFLOW_PUBLICATION_INDEXED_KIND_V1,
+    decodeArtifactKindV1, isArtifactPublicCopyKindV1,
 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactJsonCreateHttpInputV1Schema, ArtifactJsonUpdateHttpInputV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
@@ -155,15 +155,13 @@ export function readSignedInArtifactLinkAdmission(actionId: string, input: unkno
     return parsed.success && parsed.data.audience === 'signed_in' ? true : undefined;
 }
 
-function isWorkflowPublicationKind(kind: string | null): boolean {
-    return kind !== null && decodeArtifactKindV1(kind).kindHint === WORKFLOW_PUBLICATION_INDEXED_KIND_V1;
-}
-
-function writesWorkflowPublication(input: Readonly<{ header: string; kind?: string }>, dataKey: Uint8Array): boolean {
+function readPublicCopyWriteKind(input: Readonly<{ header: string; kind?: string }>, dataKey: Uint8Array): string | null {
     try {
         const write = artifactWriteKind(privacyKit.decodeBase64(input.header), isPlainArtifactDataKeyBytes(dataKey), input.kind);
-        return write !== null && isWorkflowPublicationKind(write.kind) && write.approvalState === null && write.approvalSessionId === null;
-    } catch { return false; }
+        if (!write || write.approvalState !== null || write.approvalSessionId !== null) return null;
+        const kind = decodeArtifactKindV1(write.kind).kindHint;
+        return isArtifactPublicCopyKindV1(kind) ? kind : null;
+    } catch { return null; }
 }
 
 /** An installed Action host signs derived operands. Resource admission stays with the existing routes. */
@@ -197,7 +195,7 @@ export async function readExternalActionArtifactPublicLinkPurpose(input: Readonl
             if (create.owner && (create.owner.kind !== 'account' || create.owner.accountId !== input.accountId)
                 || create.recipientKeyEnvelopes !== undefined) return false;
             try {
-                return writesWorkflowPublication(create, privacyKit.decodeBase64(create.dataEncryptionKey)) && 'workflow_copy_write';
+                return readPublicCopyWriteKind(create, privacyKit.decodeBase64(create.dataEncryptionKey)) !== null && 'workflow_copy_write';
             } catch { return false; }
         }
         const mutation = actionId === 'artifact.public_link.update' ? input.readOrdinaryArtifactUpdate() : null;
@@ -209,8 +207,9 @@ export async function readExternalActionArtifactPublicLinkPurpose(input: Readonl
                 where: { id: artifactId, accountId: input.accountId, ...artifactVisibleWhere },
                 select: { kind: true, dataEncryptionKey: true },
             });
-            if (!artifact || !isWorkflowPublicationKind(artifact.kind)
-                || !writesWorkflowPublication({ header: update.header, kind: update.kind }, artifact.dataEncryptionKey)) return false;
+            if (!artifact) return false;
+            const kind = readPublicCopyWriteKind({ header: update.header, kind: update.kind }, artifact.dataEncryptionKey);
+            if (kind === null || kind !== decodeArtifactKindV1(artifact.kind).kindHint) return false;
             return 'workflow_copy_write';
         }
     }

@@ -104,6 +104,16 @@ const STATUS_WORD_KEYS: ReadonlyMap<string, string> = new Map([
     ['auto_dismissed', 'plugins.triage.status.autoDismissed'],
 ]);
 
+/** The status word of a Task in each of its states, as every Task list says it (through `presentTriageStatusWordV1`). */
+export const TRIAGE_TASK_STATE_WORDS_V1 = Object.freeze({
+    backlog: 'Backlog',
+    unstarted: 'To do',
+    started: 'In progress',
+    ready_for_review: 'Ready for review',
+    completed: 'Done',
+    canceled: 'Canceled',
+} as const);
+
 const FAILING_COUNT = /^(\d+) failing$/u;
 
 export function presentTriageStatusWordV1(

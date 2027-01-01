@@ -41,6 +41,8 @@ export type VoiceAdapterSurfaceCapabilities = Readonly<{
   /** Omission is treated as unsupported by the host projection. */
   cancelResponse?: 'unsupported' | 'immediate';
   interruptionPolicy?: VoiceInterruptionPolicy;
+  /** False while a reply plays into a closed microphone: only a button stops it, talking over it is not heard. */
+  hearsWhileSpeaking?: false;
   /** One held turn can start a conversation: the runtime opens muted and gates its own microphone. */
   holdToTalk?: boolean;
   /** The service can answer in text alone, so the Spoken replies preference applies to it. */
@@ -70,6 +72,8 @@ export function readVoiceHostText(text: string | VoiceHostTextNow): ReturnType<V
   return typeof text === 'string' ? { text, continuesPersonTurn: false } : text();
 }
 
+export type VoiceSessionAnswerAnnouncement = Readonly<{ address: SessionAddress; localId: string }>;
+
 export type VoiceAdapterContextChannel = Readonly<{
   /** Which host-authored context this provider's execution kind authorizes. */
   hostAuthoredContext: VoiceHostAuthoredContextScope;
@@ -79,7 +83,7 @@ export type VoiceAdapterContextChannel = Readonly<{
    * moment: `admit` runs when they really go out, and false drops them.
    */
   sendTextMessage(text: string | VoiceHostTextNow, context?: string, admit?: () => boolean): void;
-  announceAssistantText?(text: string, admit?: () => boolean): void;
+  announceAssistantText?(text: string, admit?: () => boolean, answer?: VoiceSessionAnswerAnnouncement): void;
 }>;
 
 export type VoiceAdapterRuntimeActionResult =

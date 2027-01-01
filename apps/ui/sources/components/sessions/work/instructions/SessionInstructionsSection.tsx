@@ -1,12 +1,13 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import {
   happierPageTextMetrics,
   HAPPIER_WORK_PANE_METRICS,
 } from '@happier-dev/plugin-ui/presentation';
 import {
-  ActionApprovalRequestCreatedResultSchema,
   type ActionExecuteResult,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
+import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import * as React from 'react';
 import { type LayoutChangeEvent, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -22,6 +23,8 @@ import { normalizeActionsSettings } from '@/components/settings/actions/normaliz
 import { promptCollectionItemHref } from '@/components/settings/prompts/collection/promptCollectionModel';
 import { isStaleSessionIntent, SessionIntentConflictLine } from '@/components/sessions/work/SessionIntentConflictLine';
 import { WorkSection, WorkSectionBlock, WorkSectionEmptyLine } from '@/components/sessions/work/WorkSection';
+import { useSessionApprovalConsents } from '@/hooks/approvals/useSessionApprovalConsents';
+import { readAnswerConsentInstruction } from '@/components/sessions/channelAnswers/channelAnswerModel';
 import { Icon } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -97,7 +100,7 @@ function readOutcome(result: ActionExecuteResult): Outcome {
     if (isStaleSessionIntent(result)) return 'conflict';
     return PERMISSION_REFUSALS.has(result.errorCode) ? 'refused' : 'failed';
   }
-  return ActionApprovalRequestCreatedResultSchema.safeParse(result.result)
+  return ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result)
     .success
     ? 'pending'
     : 'applied';
@@ -121,6 +124,9 @@ export const SessionInstructionsSection = React.memo(
   ) {
     const { session, serverId } = props;
     const access = resolveSessionInstructionsAccess(session);
+    const isBot = readSessionBotV1(session.metadata?.bot)?.kind === 'bot';
+    const consent = useSessionApprovalConsents(isBot && access === 'readable' ? { sessionId: session.id, serverId } : null);
+    const answerConsentInstruction = consent.state.status === 'ready' ? readAnswerConsentInstruction(consent.state.rows) : null;
     const ownerMetadata = React.useMemo(
       () => readSessionOwnerMetadataView(session),
       [session],
@@ -137,6 +143,7 @@ export const SessionInstructionsSection = React.memo(
         session={session}
         serverId={serverId}
         source={source}
+        answerConsentInstruction={answerConsentInstruction}
       />
     );
   },
@@ -147,6 +154,7 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
     session: Session;
     serverId: string;
     source: SessionInstructionsSource;
+    answerConsentInstruction?: string | null;
   }>,
 ) {
   const styles = stylesheet;
@@ -265,6 +273,15 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
     );
   }, [execution.execute, held, settle, target]);
 
+  // A Bot's Instructions are what it does, together with what the person let it answer without asking.
+  const isBot = readSessionBotV1(session.metadata?.bot)?.kind === 'bot';
+  const title = t(isBot ? 'channelAnswer.whatItDoes' : 'sessionInstructions.title');
+  const answersSentence = isBot ? props.answerConsentInstruction : null;
+  const answers = answersSentence ? (
+    <WorkSectionBlock>
+      <Text testID="session-work-instructions.answers" variant="reading" style={styles.answersSentence}>{answersSentence}</Text>
+    </WorkSectionBlock>
+  ) : null;
   const status = source.status;
   const repairable =
     status === 'not_found' || status === 'wrong_kind' || status === 'malformed';
@@ -277,13 +294,13 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
     <WorkSection
       testID="session-work-instructions"
       anatomy="page"
-      title={t('sessionInstructions.title')}
+      title={title}
       count=""
       icon="book-open"
-      summary={document?.title ?? (status === 'none' ? t('common.add') : undefined)}
+      summary={document?.title ?? (status === 'none' && !answersSentence ? t('common.add') : undefined)}
       nativeID="instructions"
       // Nothing to read yet: a closed "Add" row; it opens on Create · Attach existing.
-      setupDefaultExpanded={status === 'none' ? false : undefined}
+      setupDefaultExpanded={status === 'none' && !answersSentence ? false : undefined}
       loading={status === 'loading' || status === 'inactive'}
     >
       {saveState === 'pending' ? (
@@ -295,7 +312,7 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
       ) : held ? (
         <SessionIntentConflictLine
           testID="session-work-instructions.conflict"
-          subject={t('sessionInstructions.title')}
+          subject={title}
           current={document?.title}
           onApply={applyHeld}
           onKeep={() => setHeld(null)}
@@ -334,6 +351,7 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
           }}
         />
       ) : null}
+      {document ? null : answers}
       {document ? (
         <>
           {document.markdown.trim().length > 0 ? (
@@ -345,6 +363,7 @@ export const SessionInstructionsBody = React.memo(function SessionInstructionsBo
               onPress={edit}
             />
           )}
+          {answers}
           {/* The footer: where it lives with its two quiet operations (lab csinfo I2), then what happened to it. */}
           <View style={styles.footer}>
             <WorkSectionBlock style={styles.sourceLine}>
@@ -746,6 +765,15 @@ const stylesheet = StyleSheet.create((theme) => ({
     ...Typography.default(),
     ...happierPageTextMetrics('sectionDescription'),
     color: theme.colors.text.secondary,
+  },
+  answersSentence: {
+    marginBottom: theme.space.s12,
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s12,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: theme.colors.surface.inset,
+    color: theme.colors.text.primary,
   },
   repair: {
     gap: theme.space.s6,

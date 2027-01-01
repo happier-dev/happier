@@ -1,14 +1,11 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
 
 import * as privacyKit from "privacy-kit";
-import tweetnacl from "tweetnacl";
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 
-import {
-    signMachineInstallationProof,
-    type MachineInstallationProofV1,
-} from "@happier-dev/protocol/machines/identity/installationIdentity";
+import type { MachineInstallationProofV1 } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
 
 import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
@@ -51,8 +48,8 @@ export async function createMaterializedEphemeralRunnerFixture(
     const sessionId = `runner-session-${randomUUID()}`;
     const machineId = `runner-machine-${randomUUID()}`;
     const installationId = `runner-installation-${randomUUID()}`;
-    const installation = tweetnacl.sign.keyPair();
-    const installationPublicKey = encodeKey(installation.publicKey);
+    const installation = installationKeyPairFixture();
+    const installationPublicKey = encodeKey(installation.ed25519PublicKey);
     const installationPrivateKey = encodeKey(installation.secretKey);
 
     await db.session.create({
@@ -75,7 +72,8 @@ export async function createMaterializedEphemeralRunnerFixture(
             metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             installationId,
-            installationPublicKey: Buffer.from(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey),
+            installationPublicKey: Buffer.from(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey),
         },
     });
     await db.accessKey.create({

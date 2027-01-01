@@ -1,3 +1,5 @@
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { expect, it } from 'vitest';
 
 import type { DecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
@@ -5,7 +7,8 @@ import { projectDecisionHistory } from '@/activity/history/projectDecisionHistor
 import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { canCorrect } from '@/sync/ops/questionCorrection/questionCorrection';
-import { describeDecisionAnswer, describeReplacingAnswer, describeWholeDecision, readDecisionPicture } from './decisionPresentation';
+import { t } from '@/text';
+import { describeDecisionAnswer, describeDecisionSubject, describeReplacingAnswer, describeWholeDecision, readDecisionPicture } from './decisionPresentation';
 
 it('remembers a decision with its answer, the corrected one once there is one', () => {
     const scope = { serverId: 'home', accountId: 'person' };
@@ -23,6 +26,28 @@ it('remembers a decision with its answer, the corrected one once there is one', 
     const corrected = (answer: string) => ({ status: 'arrived' as const, localId: 'correction', at: 1, draft: { answers: { [key]: [answer] } } });
     expect(describeReplacingAnswer(row, corrected('Tuesday'))).toBe('Tuesday');
     expect(describeReplacingAnswer(row, corrected('Thursday'))).toBeNull();
+});
+
+it.each(['allowed', 'keep_asking'] as const)('reads the recorded %s proposal choice from Inbox history after reload', answerConsentOutcome => {
+    const sentence = 'Answers about delivery can go out without asking.';
+    const scope = { serverId: 'home', accountId: 'person' };
+    const agentState = AgentStateSchema.parse(JSON.parse(JSON.stringify({
+        completedRequests: { proposal: {
+            tool: 'AskUserQuestion', kind: 'user_action', status: 'approved', createdAt: 10, completedAt: 20,
+            turnId: 'turn', arguments: { questions: [] }, questionV1: { mode: 'wait', lasting: true, type: 'decision', proposal: {
+                actionRef: SEND_CHANNEL_ANSWER_ACTION_REF, sentence, accountName: null, ownerName: null, people: null,
+                scope: { kind: 'plugin_target', targetKey: 'thread' } } },
+            answerConsentOutcome,
+        } },
+    })));
+    const session = createSessionFixture({ id: 'session', agentState });
+    const rows = projectDecisionHistory([{ scope, sessionId: session.id, session }]);
+    expect(describeDecisionSubject(rows[0]!)).toBe(sentence);
+    expect(describeDecisionAnswer(rows[0]!)).toBe(t(answerConsentOutcome === 'allowed' ? 'channelAnswer.allow' : 'channelAnswer.keepAsking'));
+    expect(rows).toMatchObject([{
+        kind: 'question', occurrence: { requestId: 'proposal', requestCreatedAt: 10, turnId: 'turn' },
+        answer: { answerConsentOutcome },
+    }]);
 });
 
 it('never shows, remembers or corrects an answer that was a secret, not even one an older record kept', () => {

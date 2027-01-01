@@ -1,5 +1,4 @@
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionMachineRpcExecutionV1 } from '../externalActionApi.js';
-import { verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendingExecutionRunEnqueueByMachineRequestV2Schema } from '../../sessions/messages/sessionPendingExecutionRunMachineAdmissionV2.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -12,7 +11,8 @@ export function readScmRefineRootActionIdV1(actionId: string): RootActionId | un
   return rootActionIds.find(id => id === actionId);
 }
 
-function savedSessionSigningInput(authorization: ExternalActionExecutionAuthorizationV1, sessionId: string, actionId: RootActionId) {
+/** What the host signs of a saved result's Session; `verifyScmRefineSavedSessionV1` checks it. */
+export function readScmRefineSavedSessionStatementV1(authorization: ExternalActionExecutionAuthorizationV1, sessionId: string, actionId: RootActionId) {
   return { actionId, authorization, target: { kind: 'session' as const, sessionId },
     input: { purpose: 'scm.refine.saved-session.v1', machineId: authorization.binding.machineId,
       requestId: authorization.binding.requestId, requestEnvelopeDigest: authorization.binding.requestEnvelopeDigest } };
@@ -23,7 +23,7 @@ export function isScmRefineSavedSessionScopeV1(authorization: ExternalActionExec
   signing: Readonly<{ actionId: string; target: ExternalActionExecutionAuthorizationV1['binding']['target']; input: unknown }>): boolean {
   const actionId = readScmRefineRootActionIdV1(authorization.binding.actionId);
   if (!actionId || actionId !== signing.actionId || signing.target.kind !== 'session') return false;
-  return sameStrictJsonValue(signing.input, savedSessionSigningInput(authorization, signing.target.sessionId, actionId).input);
+  return sameStrictJsonValue(signing.input, readScmRefineSavedSessionStatementV1(authorization, signing.target.sessionId, actionId).input);
 }
 
 /** Called only after the SCM host has admitted the saved result's protected scope. */
@@ -42,18 +42,8 @@ export function bindScmRefineSavedSessionV1(input: Readonly<{
   const bound: ExternalActionExecutionAuthorizationV1 = Object.create(Object.getPrototypeOf(authorization),
     Object.getOwnPropertyDescriptors(authorization));
   Object.defineProperty(bound, 'scmRefineSession', { enumerable: true,
-    value: { sessionId, signature: input.sign(savedSessionSigningInput(authorization, sessionId, actionId)) } });
+    value: { sessionId, signature: input.sign(readScmRefineSavedSessionStatementV1(authorization, sessionId, actionId)) } });
   return bound;
-}
-
-/** The host's original saved-scope signature is independent of later packet signatures. */
-export function verifyScmRefineSavedSessionV1(authorization: ExternalActionExecutionAuthorizationV1, publicKey: string | Uint8Array): boolean {
-  const saved = authorization.scmRefineSession;
-  const actionId = readScmRefineRootActionIdV1(authorization.binding.actionId);
-  if (!actionId || !saved) return false;
-  const signed = savedSessionSigningInput(authorization, saved.sessionId, actionId);
-  return verifyExternalActionApprovalInputV1({ authorizationToken: authorization.token,
-    actionId: signed.actionId, target: signed.target, input: signed.input, publicKey, signature: saved.signature });
 }
 
 /** One declaration for both host-child grant spending and Home's Pending purpose. */

@@ -24,6 +24,9 @@ import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploy
 import { DeploymentMissingRequiredSecretsV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 
+import { MachineAccessRefusalCodeV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { isMachineAccessApproval, type MachineAccessApprovalNames } from '@/components/approvals/machineAccessApproval';
+import { presentMachineShareFailure } from '@/components/sharing/machines/machineShareFailure';
 import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { describeMissingMachinePrograms } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
@@ -41,7 +44,7 @@ import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage 
 import { resolveLocalServiceOutput, type LocalServiceOutputRecovery } from '@/sync/domains/local/services/serviceFailure';
 import { registerDeclineReasonPresenter } from '@/components/sessions/transcript/userMessageDisplayText';
 import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
-import { isApprovalDecisionStale, presentApprovalFailure, presentRecordedApprovalFailure } from './approvalFailurePresentation';
+import { isApprovalDecisionStale, presentApprovalFailure, presentRecordedApprovalFailure, readSecondOpinionComputerRefusal } from './approvalFailurePresentation';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from '@/components/approvals/confidentialSecretApprovalModel';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 
@@ -406,25 +409,24 @@ function readUnwordedFailureReason(failure: ActionExecuteFailure, message: strin
 }
 
 /** Why a failed request failed, for a list row; undefined when no worded reason was recorded. */
-export function readFailedApprovalReason(parsed: ParsedApprovalArtifactBodyV1): string | undefined {
+export function readFailedApprovalReason(parsed: ParsedApprovalArtifactBodyV1, share?: MachineAccessApprovalNames): string | undefined {
     const failure = readApprovalExecutionFailure(parsed.request);
     if (!failure) return undefined;
-    if (parsed.family === 'built_in') return presentApprovalFailureOutcome(parsed.request, failure).reason ?? undefined;
+    if (parsed.family === 'built_in') return presentApprovalFailureOutcome(parsed.request, failure, null, share).reason ?? undefined;
     const { reason } = presentRecordedApprovalFailure(failure);
     return reason === t('approvals.failureNoReason') ? undefined : reason;
 }
 
 /** The reviewer's computer that was off when an approved second opinion ran. */
 export function readApprovalOfflineMachineId(failure: ActionExecuteFailure | null): string | null {
-    if (failure?.errorCode !== 'machine_offline') return null;
-    const machineId = asDetailsRecord(asDetailsRecord(asDetailsRecord(failure.details)?.failure)?.details)?.machineId;
-    return typeof machineId === 'string' ? machineId : null;
+    return failure ? readSecondOpinionComputerRefusal(failure.errorCode, failure.details)?.machineId ?? null : null;
 }
 
 /** This request is finished, so posting it again is no way out: the Agent asks again, and what exists already is used again. */
 function readSecondOpinionRecovery(approval: ApprovalRequest, failure: ActionExecuteFailure, machineName?: string | null): string | null {
     if (approval.actionId !== DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1) return null;
-    const cause = failure.errorCode === 'machine_offline' ? resolveMachineAvailabilityReasonCopy(failure.errorCode, machineName)
+    const computer = readSecondOpinionComputerRefusal(failure.errorCode, failure.details);
+    const cause = computer ? resolveMachineAvailabilityReasonCopy(computer.reason, machineName ?? computer.machineName)
         : failure.errorCode === 'session_not_running' ? t('errors.sessionNotRunning') : null;
     return cause && `${cause} ${t('approvals.askAgentToRequestAgain')}`;
 }
@@ -433,7 +435,9 @@ function readSecondOpinionRecovery(approval: ApprovalRequest, failure: ActionExe
  * What a settled approval whose effect failed says to a person: a plain headline for the outcome, a readable
  * reason when the failure has one, and the executor's own words and code for the Details disclosure.
  */
-export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure: ActionExecuteFailure, machineName?: string | null): Readonly<{
+export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure: ActionExecuteFailure, machineName?: string | null,
+    /** Who and what a sharing request is about, where the surface has read it. */
+    share?: MachineAccessApprovalNames): Readonly<{
     headline: string;
     /** Readable failure copy or the typed projector's recovery; null when neither is recorded. */
     reason: string | null;
@@ -449,6 +453,12 @@ export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure
         requestId: failure.requestId ?? (approval.v === 2 ? approval.executionOriginV1.requestId : undefined),
     }, isDeploymentActionIdV1(approval.actionId) ? 'deployment' : undefined);
     const serviceStartFailure = readServiceStartFailure(approval, failure);
+    const machineAccessRefusal = isMachineAccessApproval(approval.actionId)
+        ? MachineAccessRefusalCodeV1Schema.safeParse(failure.errorCode).data : undefined;
+    const machineShareReason = machineAccessRefusal
+        ? presentMachineShareFailure(machineAccessRefusal, share?.machine ?? machineName ?? t('machines.sharing.approval.unnamed.machine'),
+            share?.principal ?? undefined, undefined, approval.actionId).message
+        : null;
     // A refused or unconfirmed confidential entry is named by what became of it, not as a failed Action.
     const fill = readConfidentialFillSettlement(approval);
     const fillOutcome = fill && fill.status !== 'filled' ? resolveConfidentialFillOutcome(fill) : null;
@@ -463,7 +473,8 @@ export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure
                 // Sign-in rules share this code, so only the friend request says what it means here.
                 : approval.actionId === 'friends.add' && failure.errorCode === 'provider-required' ? t('friends.bothMustHaveGithub')
                 // The Home refused the signed request before any effect: its cause, said once.
-                : readSecondOpinionRecovery(approval, failure, machineName) ?? presented.reason ?? readUnwordedFailureReason(failure, presented.message),
+                : machineShareReason ?? readSecondOpinionRecovery(approval, failure, machineName)
+                    ?? presented.reason ?? readUnwordedFailureReason(failure, presented.message),
         message: presented.message,
         code: presented.code,
         technicalDetails,

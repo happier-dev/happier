@@ -1,6 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { MachineServiceWatchResultV1Schema, MachineServicesDiscoveryResultV1Schema, type MachineServiceDiscoveryCandidateV1, type MachineServicesDiscoveryResultV1 } from '@happier-dev/protocol/actions/specs/machine/services';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -67,7 +68,7 @@ export function useMachineServiceWatch({ serverId, machineId, active }: Readonly
       serverId, machineId, selection: choices.map(choice => ({ candidateId: choice.candidateId, expectedRevision: choice.revision })),
       lifecyclePurpose: 'development',
     }, { serverId, surface: 'ui', expectedAccountId: lifetime.scope.accountId }), 'machines.services.watch');
-    const approval = result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success;
+    const approval = result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success;
     const parsed = result.ok ? MachineServiceWatchResultV1Schema.safeParse(result.result) : null;
     const outcomes = parsed?.success && parsed.data.kind === 'selection'
       && parsed.data.outcomes.length === choices.length

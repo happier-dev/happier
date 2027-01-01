@@ -1,9 +1,11 @@
 import { MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1 } from './providersActionIdsV1.js';
 export { MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1 } from './providersActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { OidcBrokerCredentialV1Schema } from './oidcBrokerCredentialV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { IdentityConnectionTestDiagnosticsV1Schema } from './testDiagnostics.js';
+import { BrokerOAuthStartErrorCodeV1Schema } from '../broker/brokerOAuthV1.js';
 
 const ProviderIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const NonEmptyStringSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
@@ -111,6 +113,7 @@ export const ManagedOidcIdentityProviderV1Schema = lazyZodSchema(() => z.strictO
   ...ManagedIdentityProviderCommonFieldsV1,
   kind: z.literal('oidc'),
   config: ManagedOidcProviderConfigV1Schema,
+  brokerCredential: z.optional(OidcBrokerCredentialV1Schema),
   secret: z.strictObject({
     configured: z.boolean(),
     health: z.enum(['configured', 'missing', 'unreadable']),
@@ -137,12 +140,35 @@ export const ManagedIdentityProvidersListResultV1Schema = lazyZodSchema(() => z.
   unreadableCount: z.number().check(z.int(), z.minimum(0)),
 }));
 
-export const ManagedIdentityProviderCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
+/** Comparison keys only: never use this normalization for the opaque OIDC subject. */
+export function normalizeOidcAllowRules(allow: Readonly<{ [K in keyof ManagedOidcProviderConfigV1['allow']]: readonly string[] }>) {
+    const normalizeIds = (values: readonly string[]) => values.map((value) => value.trim().toLowerCase()).filter(Boolean);
+    return {
+        usersAllowlist: normalizeIds(allow.usersAllowlist),
+        emailDomains: normalizeIds(allow.emailDomains)
+            .map((value) => value.startsWith("@") ? value.slice(1) : value)
+            .filter(Boolean),
+        groupsAny: normalizeIds(allow.groupsAny),
+        groupsAll: normalizeIds(allow.groupsAll),
+    };
+}
+
+export const ManagedIdentityProviderCreateReviewInputV1Schema = lazyZodSchema(() => z.strictObject({
   owner: ManagedIdentityProviderOwnerInputV1Schema,
   displayName: ProviderDisplayNameSchema,
   config: ManagedOidcProviderCreateConfigV1Schema,
-  clientSecret: z.string().check(z.minLength(1)),
+  id: z.optional(z.uuid()),
+  brokerCredential: z.optional(OidcBrokerCredentialV1Schema),
 }));
+/** Exactly one credential. Each form names its missing field, so a missing secret can still be asked for privately. */
+export const ManagedIdentityProviderCreateInputV1Schema = lazyZodSchema(() => z.union([
+  z.extend(ManagedIdentityProviderCreateReviewInputV1Schema, {
+    clientSecret: z.string().check(z.minLength(1)), id: z.optional(z.never()), brokerCredential: z.optional(z.never()),
+  }),
+  z.extend(ManagedIdentityProviderCreateReviewInputV1Schema, {
+    clientSecret: z.optional(z.never()), id: z.uuid(), brokerCredential: OidcBrokerCredentialV1Schema,
+  }),
+]));
 
 export const ManagedIdentityProviderUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
   owner: ManagedIdentityProviderOwnerInputV1Schema,
@@ -150,14 +176,31 @@ export const ManagedIdentityProviderUpdateInputV1Schema = lazyZodSchema(() => z.
   expectedRevision: z.number().check(z.int(), z.positive()),
   displayName: z.optional(ProviderDisplayNameSchema),
   config: z.optional(ManagedOidcProviderConfigV1Schema),
-}).check(z.refine((value) => value.displayName !== undefined || value.config !== undefined, 'A provider update must change displayName or config')));
+  brokerCredential: z.optional(OidcBrokerCredentialV1Schema),
+}).check(
+  z.refine(value => value.displayName !== undefined || value.config !== undefined, 'A provider update must change displayName or config'),
+  z.refine(value => value.brokerCredential === undefined || value.config !== undefined, 'A replacement Broker credential requires provider config'),
+));
 
-export const ManagedIdentityProviderSecretReplaceInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const ManagedIdentityProviderUpdateResultV1Schema = lazyZodSchema(() => z.extend(
+  ManagedOidcIdentityProviderV1Schema,
+  { previousCredentialWithdrawal: z.optional(z.literal('unconfirmed')) },
+));
+
+export const ManagedIdentityProviderSecretReplaceReviewInputV1Schema = lazyZodSchema(() => z.strictObject({
   owner: ManagedIdentityProviderOwnerInputV1Schema,
   id: ProviderIdSchema,
   expectedRevision: z.number().check(z.int(), z.positive()),
-  clientSecret: z.string().check(z.minLength(1)),
+  brokerCredential: z.optional(OidcBrokerCredentialV1Schema),
 }));
+export const ManagedIdentityProviderSecretReplaceInputV1Schema = lazyZodSchema(() => z.union([
+  z.extend(ManagedIdentityProviderSecretReplaceReviewInputV1Schema, {
+    clientSecret: z.string().check(z.minLength(1)), brokerCredential: z.optional(z.never()),
+  }),
+  z.extend(ManagedIdentityProviderSecretReplaceReviewInputV1Schema, {
+    clientSecret: z.optional(z.never()), brokerCredential: OidcBrokerCredentialV1Schema,
+  }),
+]));
 
 export const ManagedIdentityProviderLifecycleInputV1Schema = lazyZodSchema(() => z.strictObject({
   owner: ManagedIdentityProviderOwnerInputV1Schema,
@@ -212,11 +255,13 @@ export const ManagedIdentityProviderErrorCodeV1Schema = lazyZodSchema(() => z.en
   'identity_provider_invalid',
   'identity_provider_revision_conflict',
   'identity_provider_issuer_immutable',
+  'identity_provider_credential_required',
   'identity_provider_in_use',
   'identity_provider_disabled',
   'oidc_discovery_failed',
   'oidc_issuer_mismatch',
   'oidc_endpoint_forbidden',
+  ...BrokerOAuthStartErrorCodeV1Schema.options,
 ]));
 export type ManagedIdentityProviderErrorCodeV1 = z.infer<typeof ManagedIdentityProviderErrorCodeV1Schema>;
 
@@ -262,7 +307,7 @@ export const MANAGED_IDENTITY_PROVIDER_ACTION_INPUT_SCHEMAS_V1 = Object.freeze({
 export const MANAGED_IDENTITY_PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = Object.freeze({
   'identity.providers.list': ManagedIdentityProvidersListResultV1Schema,
   'identity.providers.create': ManagedOidcIdentityProviderV1Schema,
-  'identity.providers.update': ManagedOidcIdentityProviderV1Schema,
+  'identity.providers.update': ManagedIdentityProviderUpdateResultV1Schema,
   'identity.providers.secret.replace': ManagedOidcIdentityProviderV1Schema,
   'identity.providers.validate': ManagedOidcIdentityProviderV1Schema,
   'identity.providers.test.start': ManagedIdentityProviderTestStartResultV1Schema,

@@ -23,12 +23,13 @@ export type SessionAgentAuthRequiredPresentation = Readonly<{
  */
 export function presentSessionAgentAuthRequired(
     issue: Pick<SessionRuntimeIssueV1, 'code' | 'source' | 'agentId' | 'teamCredential'> | null | undefined,
+    configuredAgentTitle?: string,
 ): SessionAgentAuthRequiredPresentation | null {
     // The person who shared the account signs it in; the shared credential's presenter says so.
     if (issue?.teamCredential) return null;
     const agentId = readSessionRuntimeIssueNativeAuthAgentId(issue);
     if (!agentId) return null;
-    const agent = resolveAgentCatalogTitle(agentId);
+    const agent = configuredAgentTitle ?? resolveAgentCatalogTitle(agentId);
     return {
         agentId,
         title: t('session.agentAuthRequired.title', { agent }),

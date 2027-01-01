@@ -696,6 +696,12 @@ describe('headless prepared filesystem client', () => {
         await response.body?.cancel();
         throw new TypeError('Connection lost after committed finalize');
       }
+      if (response.ok && /\/(?:chunks\/\d+|finalize|complete)$/.test(String(args[0]))
+        && ['PUT', 'POST'].includes(args[1]?.method ?? '')) {
+        const body = await response.json() as { finalized?: object };
+        if (String(args[0]).endsWith('/finalize')) body.finalized = { ...body.finalized, futureFileField: true };
+        return Response.json({ ...body, futureReceiptField: true }, { status: response.status });
+      }
       return response;
     });
     try {

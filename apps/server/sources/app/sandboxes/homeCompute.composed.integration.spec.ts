@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
@@ -7,7 +8,7 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { computeBrokerEntryDigestV1, createBrokerEntrySigningInputV1, createBrokerPressSigningInputV1,
+import { BrokerJobV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySigningInputV1, createBrokerPressSigningInputV1,
     type BrokerEntryV1, type BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { sealBrokerRentalOperandV1, type BrokerRentalStartV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol';
@@ -15,12 +16,13 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/homeConnectionDescriptorV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { deriveManagedRestrictedMachineIdV1, ManagedBrokerRentalEnrollmentCredentialV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { sealMachineInstallationKeySelfBindingV1, signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { openManagedMachinePresetRecipientProjectionWithDataKeyV1, sealManagedMachinePresetContentV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { managedMachineActionEndpointPathV1, ManagedForegroundPairingV1Schema, type ManagedAcquireInputV1, type ManagedForegroundPairingV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, CLOUD_COMPUTER_OFFER_PATH_V1, type CloudComputerOfferV1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, CLOUD_COMPUTER_OFFER_PATH_V1, CloudComputerOfferV1Schema, type CloudComputerOfferV1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { hydrateManagedOpaquePresetMachineV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
@@ -44,6 +46,7 @@ import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryp
 import { linkManagedEnrollmentInTx } from '@/app/machines/managed/managedMutations';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { routeHomeBrokerRentalHold } from '@/app/deployments/privateBroker/admitHomeBrokerRental';
+import { recordHomeBrokerRentalLease } from '@/app/deployments/privateBroker/homeBrokerRentalLifecycle';
 import { brokerFailure } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
 import { getPlanQuotaSnapshot } from '@/app/plans/planQuotaSnapshot';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
@@ -51,7 +54,7 @@ import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageServi
 import { migrateAccountManagedMachinePresetsForModeInTx, readAccountManagedMachinePresetEncryptionMigrationInventoryInTx } from '@/app/machines/managed/machinePresetService';
 import { readHomeProviderRefusalInTx } from './homeComputeProviders';
 import { sealTeamComputeProviderKey } from './homeComputeProviderStorage';
-import { readHomeProviderUsageInTx, recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from './sandboxLedger';
+import { extendHostedSandboxLeaseInTx, readHomeProviderUsageInTx, recordSandboxCreditEntryInTx, reserveHostedSandboxLease, settleHostedSandboxLeaseInTx } from './sandboxLedger';
 import { db } from '@/storage/db';
 import { expectHostedForegroundPairingRefusals } from './hostedForegroundPairing.testkit';
 import { inTx } from '@/storage/inTx';
@@ -298,9 +301,9 @@ it.each(['e2ee', 'plain'] as const)('reissues one restricted sign-in for the sam
         } });
         const installationId = randomUUID();
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
-        const installationPublicKey = tweetnacl.sign.keyPair().publicKey;
+        const installationMlDsa65PublicKey = installationKeyPairFixture().publicKey;
         const scope = { homeId, accountId, machineId, installationId };
-        const installation = { installationId, installationEd25519Pk: Buffer.from(installationPublicKey).toString('base64url'),
+        const installation = { installationId, installationMlDsa65Pk: Buffer.from(installationMlDsa65PublicKey).toString('base64url'),
             installationXWingPk: Buffer.from(guest.publicKey).toString('base64url') };
         const installationBinding = current ? await signMachineInstallationBindingV1({
             payload: { v: 1, ...scope, ...installation },
@@ -310,7 +313,7 @@ it.each(['e2ee', 'plain'] as const)('reissues one restricted sign-in for the sam
         const issuance = encryptedAccount ? {
             kind: 'issue', installationBinding,
             installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
-                target: { ...scope, installationPublicKey, installationXWingPublicKey: guest.publicKey },
+                target: { ...scope, installationMlDsa65PublicKey, installationXWingPublicKey: guest.publicKey },
                 contentRoot: encryptedAccount.rotatedRoot, restricted: true, randomBytes,
             }),
         } : issuePlain;
@@ -351,7 +354,7 @@ it.each(['e2ee', 'plain'] as const)('reissues one restricted sign-in for the sam
         expect(secondAuth.credential).toMatchObject({ userId: accountId, restrictedMachine: {
             homeId, machineId, installationId, managedEnrollment: { managedId, requestId: operationId },
         } });
-        await db.machine.create({ data: { id: machineId, accountId, installationId, installationPublicKey: Buffer.from(installationPublicKey),
+        await db.machine.create({ data: { id: machineId, accountId, installationId, installationMlDsa65PublicKey: Buffer.from(installationMlDsa65PublicKey),
             ...(installationBinding ? { installationBinding } : {}),
             installationXWingPublicKey: Buffer.from(guest.publicKey), accessClass: 'restricted', metadata: '', metadataVersion: 1 } });
         const link = (signInId: string) => inTx(tx => linkManagedEnrollmentInTx(tx, correlation, accountId, machineId, undefined, signInId));
@@ -1171,13 +1174,13 @@ it('offers exact provider sizes and admits an ordinary Home Start using only a d
     }
 }, 60_000);
 
-it('offers a Broker-held Team provider and reserves only the seated member’s Team funding', async () => {
+it.each(['e2ee', 'plain'] as const)('offers a Broker-held Team provider and reserves only the %s member’s Team funding', async (encryptionMode) => {
     process.env.HAPPIER_PLANS__CONFIG = 'cloud';
     const team = await db.team.create({ data: { name: 'Renting Team', paidSeats: 2 } });
     const owner = await db.account.create({ data: { encryptionMode: 'e2ee' } });
-    const { account: member, offer } = await openHome([], undefined, {}, { teamId: team.id });
+    const { account: member, offer, press, lease, token } = await openHome([], undefined, {}, { teamId: team.id });
     await worker.stop();
-    await db.account.update({ where: { id: member.id }, data: { plan: 'pro', planSource: 'admin', encryptionMode: 'e2ee' } });
+    await db.account.update({ where: { id: member.id }, data: { plan: 'pro', planSource: 'admin', encryptionMode } });
     await db.teamMembership.createMany({ data: [
         { teamId: team.id, accountId: owner.id, role: 'owner' },
         { teamId: team.id, accountId: member.id, role: 'member' },
@@ -1199,35 +1202,211 @@ it('offers a Broker-held Team provider and reserves only the seated member’s T
             entry: { ...offered, broker: { entryDigest, signedEntry: { entry: terms, signature } } },
             encryptedSecrets: new Uint8Array() } });
 
-        const advertised = await offer(BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1);
+        const advertised = CloudComputerOfferV1Schema.parse(await offer(BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1));
         expect(advertised).toMatchObject({
             encryptedStartReady: true,
             sources: expect.arrayContaining([expect.objectContaining({ team: { id: team.id, name: team.name }, directTeamProviderSizes: ['small'] })]),
             providers: [{ providerId: offered.id, entryDigest, sizes: ['small'] }],
         });
         expect(await offer()).not.toHaveProperty('providers');
+        if (encryptionMode === 'plain') {
+            const { installVitestRnShim } = await import('../../../../ui/sources/dev/vitestRnShim');
+            installVitestRnShim();
+            const native = await import('react-native');
+            if (!('Platform' in native) || !native.Platform || typeof native.Platform !== 'object') {
+                throw new Error('Expected the App platform boundary');
+            }
+            const { Platform } = native;
+            const { createDesktopSecureStorageBoundary } = await import('../../../../ui/sources/dev/testkit/mocks/desktopSecureStorage');
+            const { withInstalledBrokerJobSigningSeed } = await import('../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming');
+            const { prepareInstalledUiBrokerRentalStart } = await import('../../../../ui/sources/sync/api/machines/brokerRentalAccountStart');
+            const platform = Object.getOwnPropertyDescriptor(Platform, 'OS');
+            Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+            vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+            vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+            const brokerOrigin = 'https://broker.example.test';
+            process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN = brokerOrigin;
+            process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN = 'fixture-token';
+            try {
+                const actor = { homeId, accountId: member.id, credentials: { token }, encryptionMode: 'plain' as const, isCurrent: () => true };
+                await withInstalledBrokerJobSigningSeed(actor, true, async () => {});
+                const homeOrigin = 'https://home.example.test';
+                const home = HomeConnectionDescriptorV1Schema.parse({ v: 1, revision: 1, homeServerIdentityId: homeId,
+                    canonicalServerUrl: homeOrigin, endpoints: [{ kind: 'https', url: homeOrigin }] });
+                const recipient = await createXWingDraft11Recipient(randomBytes(32));
+                const pin = { homeId, homeOrigin, brokerId: terms.brokerId, proofLifetimeMs: 55_000,
+                    rentalReceiptPublicKey: terms.ownerSigningPublicKey,
+                    wrappingKey: { keyId: 'fixture-key', publicKey: Buffer.from(recipient.publicKey).toString('base64url') } };
+                const operationId = randomUUID();
+                const funding = { kind: 'home', teamId: team.id, size: 'small' } as const;
+                const brokerRental = await prepareInstalledUiBrokerRentalStart(actor, {
+                    pin, home, providers: advertised.providers ?? [], funding, operationId,
+                });
+                if (!brokerRental) throw new Error('Expected the App to sign the advertised Team provider');
+                const routed: Array<{ managedId: string; entryDigest: string }> = [];
+                vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+                    if (new URL(url).origin !== brokerOrigin) throw new Error('Unexpected request');
+                    const job = BrokerJobV1Schema.parse(JSON.parse(String(init?.body)));
+                    if (!job.rentalRouting) throw new Error('Missing Home hold');
+                    routed.push(job.rentalRouting);
+                    return Response.json({ ok: true, result: { managedId: job.rentalRouting.managedId, endsAt: null, sealedAnswer: 'fixture-receipt' } });
+                });
+                const outcome = await press({ homeFunding: funding, brokerRental }, operationId);
+                expect(outcome.status, JSON.stringify(outcome.body)).toBe(200);
+                expect(routed).toEqual([expect.objectContaining({ entryDigest })]);
+                expect(await lease(routed[0]!.managedId)).toMatchObject({
+                    accountId: member.id, teamId: team.id, provider: offered.id, status: 'running', reservedCredits: 0,
+                });
+                const ssh = { ...offered, provider: { pluginId: 'happier.machine.digitalocean', localId: 'digitalocean' } };
+                const sshTerms = { ...terms, entryVersion: 2, ref: { ...terms.ref, service: { ...terms.ref.service, pluginId: ssh.provider.pluginId } },
+                    settings: { ...terms.settings, rental: { authority: 'team', provider: ssh } } } satisfies BrokerEntryV1;
+                const sshSignature = Buffer.from(await signAccountMlDsa65(createBrokerEntrySigningInputV1(sshTerms), seed, randomBytes)).toString('base64url');
+                await db.teamComputeProvider.update({ where: { id: offered.id }, data: { revision: 2, entry: {
+                    ...ssh, broker: { entryDigest: computeBrokerEntryDigestV1(sshTerms), signedEntry: { entry: sshTerms, signature: sshSignature } },
+                } } });
+                expect(await offer(BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1)).toMatchObject({
+                    encryptedStartReady: false, sizes: [], sources: [],
+                });
+            } finally {
+                vi.unstubAllGlobals();
+                if (platform) Object.defineProperty(Platform, 'OS', platform);
+            }
+            return;
+        }
         const routedIds: string[] = [];
-        const run = () => routeHomeBrokerRentalHold({ homeId, accountId: member.id, operationId: randomUUID(),
-            entries: [{ providerId: offered.id, entryDigest }], funding: { kind: 'home', teamId: team.id, size: 'small' },
+        const run = (digest = entryDigest) => routeHomeBrokerRentalHold({ homeId, accountId: member.id, operationId: randomUUID(),
+            entries: [{ providerId: offered.id, entryDigest: digest }], funding: { kind: 'home', teamId: team.id, size: 'small' },
             retention: { kind: 'run', endsAt: Date.now() + 120_000 },
         }, new AbortController().signal, {
             admitInTx: async () => {},
             submit: async ({ managedId }) => { routedIds.push(managedId); return { status: 200, body: {} }; },
             onDefiniteAbsenceInTx: async () => {},
         });
-        await expect(run()).resolves.toMatchObject({ hold: { accountId: member.id, teamId: team.id, provider: offered.id } });
+        const started = await run();
+        expect(started).toMatchObject({ hold: { accountId: member.id, teamId: team.id, provider: offered.id } });
+        if (!started.hold) throw new Error('Expected the Team rental to have a hold');
+        const { hold } = started;
+        await recordHomeBrokerRentalLease(homeId, hold, true);
+
+        const successor = { ...terms, entryVersion: 2, sealedSecretDigest: randomBytes(32).toString('base64url') };
+        const successorDigest = computeBrokerEntryDigestV1(successor);
+        const successorSignature = Buffer.from(await signAccountMlDsa65(createBrokerEntrySigningInputV1(successor), seed, randomBytes)).toString('base64url');
+        const replacement = { ...offered, broker: { entryDigest: successorDigest, signedEntry: { entry: successor, signature: successorSignature } } };
+        await db.teamComputeProvider.update({ where: { id: offered.id }, data: { entry: replacement, revision: 2 } });
+
+        const nextPaidEnd = hold.expiresAt.getTime() + 60_000;
+        const renew = (ifExpiresAt: Date, latestEndAt: number) => inTx(tx => extendHostedSandboxLeaseInTx(tx, {
+            managedMachineId: hold.managedMachineId, now: hold.expiresAt, ifExpiresAt, latestEndAt,
+        }));
+        await expect(renew(hold.expiresAt, nextPaidEnd)).resolves.toEqual({ expiresAt: new Date(nextPaidEnd) });
+        await expect(renew(hold.expiresAt, nextPaidEnd + 60_000)).resolves.toEqual({ expiresAt: new Date(nextPaidEnd) });
+        expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: hold.id } })).toMatchObject({
+            status: 'running', expiresAt: new Date(nextPaidEnd), resource: { entryDigest },
+        });
+        await expect(run()).rejects.toMatchObject({ code: 'broker_rental_entry_changed' });
+        await expect(run(successorDigest)).resolves.toMatchObject({ provider: { entryDigest: successorDigest } });
+
+        await db.teamComputeProvider.update({ where: { id: offered.id }, data: {
+            entry: { ...replacement, broker: { ...replacement.broker, withdrawn: true } }, revision: 3,
+        } });
+        await expect(renew(new Date(nextPaidEnd), nextPaidEnd + 60_000)).rejects.toMatchObject({ code: 'lease_unavailable' });
+        await db.teamComputeProvider.update({ where: { id: offered.id }, data: { entry: replacement, revision: 4 } });
         await db.team.update({ where: { id: team.id }, data: {
             managedDefaults: { computeMemberLimit: { revision: 1, standardHoursPerMemberPerMonth: null, payerSpendLimits: { dailySpendUsd: 0 } } },
         } });
-        await expect(run()).rejects.toMatchObject({ code: 'spend_limit_reached' });
+        await expect(run(successorDigest)).rejects.toMatchObject({ code: 'spend_limit_reached' });
         await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: member.id } });
-        await expect(run()).rejects.toMatchObject({ code: 'insufficient_credits' });
-        expect(routedIds).toHaveLength(1);
-        expect(await db.hostedSandboxLease.count()).toBe(1);
+        await expect(run(successorDigest)).rejects.toMatchObject({ code: 'insufficient_credits' });
+        expect(routedIds).toHaveLength(2);
+        expect(await db.hostedSandboxLease.count()).toBe(2);
     } finally {
         seed.fill(0);
     }
 }, 60_000);
+
+it.each(['full', 'paused', 'second-refuses', 'unknown'] as const)(
+    'routes a signed order with %s outcomes through at most one fallback', async scenario => {
+        const first = entry('first', { allowedSizes: ['small'], standardHourUsd: 1 });
+        const skipped = entry('skipped', { allowedSizes: ['small'], standardHourUsd: 1, machinesAtOnce: 1 });
+        const last = entry('last', { allowedSizes: ['small'], standardHourUsd: 1 });
+        const extra = entry('extra', { allowedSizes: ['small'], standardHourUsd: 1 });
+        const { account, configure, lease } = await openHome([first, skipped, last, extra]);
+        await worker.stop();
+        const seed = deriveAccountSigningSeedV2(randomBytes(32));
+        try {
+            const ownerSigningPublicKey = Buffer.from(await deriveAccountMlDsa65PublicKey(seed)).toString('base64url');
+            const providers = await Promise.all([first, skipped, last, extra].map(async provider => {
+                const terms = {
+                    v: 1, brokerId: 'broker-test', homeId, accountId: account.id, entryId: randomUUID(), entryVersion: 1,
+                    ref: { service: { pluginId: provider.provider.pluginId, localId: 'rental-account' }, accountId: account.id },
+                    authenticationModeId: 'token', destination: null, ownerSigningPublicKey,
+                    sealedSecretDigest: randomBytes(32).toString('base64url'), settings: { rental: { authority: 'operator', provider } },
+                } satisfies BrokerEntryV1;
+                const signature = Buffer.from(await signAccountMlDsa65(createBrokerEntrySigningInputV1(terms), seed, randomBytes)).toString('base64url');
+                return { ...provider, broker: { entryDigest: computeBrokerEntryDigestV1(terms), signedEntry: { entry: terms, signature } } };
+            }));
+            configure(providers.map(p => p.id === skipped.id && scenario !== 'full' ? { ...p, state: 'paused' } : p));
+            if (scenario === 'full') {
+                const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+                await reserveHostedSandboxLease({ accountId: other.id, managedMachineId: randomUUID(), provider: skipped.id,
+                    resourceTier: 'standard_2vcpu_4gb', now: new Date() });
+            }
+            const operationId = randomUUID();
+            const routes: typeof providers[number]['id'][] = [];
+            const managedIds: string[] = [];
+            const firstRefusal = { ...brokerFailure('provider_unavailable'), details: { canTryNextEntry: true } };
+            const lastRefusal = { ...brokerFailure('billing_required'), details: { canTryNextEntry: true } };
+            const endsAt = Date.now() + 120_000;
+            const run = () => routeHomeBrokerRentalHold({ homeId, accountId: account.id, operationId,
+                entries: providers.map(({ id: providerId, broker: { entryDigest } }) => ({ providerId, entryDigest })),
+                funding: { kind: 'home', size: 'small' }, retention: { kind: 'run', endsAt },
+            }, new AbortController().signal, {
+                admitInTx: async () => {},
+                submit: async ({ entryDigest, managedId }) => {
+                    const chosen = providers.find(p => p.broker.entryDigest === entryDigest)!.id;
+                    routes.push(chosen);
+                    managedIds.push(managedId);
+                    if (chosen === first.id) return scenario === 'unknown'
+                        ? { status: 503, body: brokerFailure('broker_operation_unavailable') }
+                        : { status: 409, body: firstRefusal };
+                    if (chosen === last.id && scenario === 'second-refuses') return { status: 409, body: lastRefusal };
+                    return { status: 200, body: { managedId, endsAt } };
+                },
+                onDefiniteAbsenceInTx: async () => {},
+            });
+            const outcome = await run();
+            expect(routes).toEqual(scenario === 'unknown' ? [first.id] : [first.id, last.id]);
+            expect(await lease(managedIds[0]!)).toMatchObject(scenario === 'unknown'
+                ? { status: 'reserved', endedAt: null, startedAt: null }
+                : { status: 'failed', endedAt: expect.any(Date), startedAt: null, settledCredits: 0 });
+            if (scenario === 'unknown') {
+                expect(outcome.response.status).toBe(503);
+            } else if (scenario === 'second-refuses') {
+                expect(outcome.response).toEqual({ status: 409, body: lastRefusal });
+                expect((await run()).response).toEqual(outcome.response);
+                expect(routes).toEqual([first.id, last.id]);
+                expect(await lease(managedIds[1]!)).toMatchObject({ status: 'failed', endedAt: expect.any(Date), startedAt: null });
+            } else {
+                expect(outcome.response).toEqual({ status: 200, body: { managedId: managedIds[1], endsAt } });
+                if (!outcome.hold) throw new Error('Expected the fallback hold');
+                await recordHomeBrokerRentalLease(homeId, outcome.hold, true);
+                const running = await lease(managedIds[1]!);
+                expect(running).toMatchObject({ status: 'running', startedAt: expect.any(Date), endedAt: null });
+                const endedAt = new Date(running.startedAt!.getTime() + 60_000);
+                const settled = await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
+                    leaseId: running.id, fenceToken: running.fenceToken, endedAt, status: 'settled',
+                }));
+                expect(settled.endedAt).toEqual(endedAt);
+                expect(settled.settledCredits).toBeGreaterThan(0);
+                const spend = await db.sandboxCreditEntry.findMany({ where: {
+                    accountId: account.id, bucket: { in: providers.map(({ id }) => id) },
+                }, select: { bucket: true } });
+                expect(spend).toEqual([{ bucket: last.id }]);
+            }
+        } finally {
+            seed.fill(0);
+        }
+    }, 60_000);
 
 it('releases the Home hold on a definitive old guest refusal without trying another provider', async () => {
     const { account, configure, lease } = await openHome([]);

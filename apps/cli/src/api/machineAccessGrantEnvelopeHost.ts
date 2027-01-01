@@ -11,6 +11,10 @@ import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import type { Machine } from '@/api/types';
+import { carryServerRetryAfter } from '@/api/client/classifyServerEndpointError';
+import { createHttpStatusError, readHomeGatewayPageError, readServerRefusalCode } from '@/api/client/httpStatusError';
+
+type MachineKeyRequest = Readonly<{ method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown }>;
 
 export type PrepareMachineAccessKeyEnvelopesParams = Readonly<{
   credentials: StoredCredentials | undefined;
@@ -23,7 +27,10 @@ export type PrepareMachineAccessKeyEnvelopesParams = Readonly<{
   settleOnEmptyFirstPage?: true;
   /** A current row read by this pass using the same Home and holder credential. */
   initialMachineRow?: MachinePublishedRowV1;
-  requestHeaders?: (request: Readonly<{ method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown }>) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
+  beforeRequest?: () => void;
+  /** Feed consumption needs the transport cause even when content-key preparation maps it to a domain refusal. */
+  onRequestFailure?: (error: unknown) => boolean;
+  requestHeaders?: (request: MachineKeyRequest) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
   /** The canonical Machine lifecycle supplies proven transferable material; never an Action input. */
   resolveTransferableMachineDataKey?: (page: MachineAccessRecipientCensusResponseV1) => Promise<Uint8Array | null>;
 }>;
@@ -41,7 +48,7 @@ export async function prepareMachineAccessKeyEnvelopes(
     if (!current) throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
   };
   const path = `/v1/machines/${encodeURIComponent(params.machineId)}/data-key-envelopes`;
-  const options = async (request: Readonly<{ method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown }>) => {
+  const options = async (request: MachineKeyRequest) => {
     await assertCurrent();
     const authorityHeaders = params.requestHeaders
       ? await params.requestHeaders(request)
@@ -51,6 +58,28 @@ export async function prepareMachineAccessKeyEnvelopes(
     }
     return { headers: { 'Content-Type': 'application/json', ...authorityHeaders },
       timeout: configuration.sessionControlHttpTimeoutMs, signal: params.signal, validateStatus: () => true };
+  };
+  const send = async (request: MachineKeyRequest, signal = params.signal) => {
+    const requestOptions = { ...await options(request), signal };
+    const url = `${params.serverHttpBaseUrl}${request.path}`;
+    let response;
+    try {
+      params.beforeRequest?.();
+      response = request.method === 'GET' ? await axios.get<unknown>(url, requestOptions)
+        : request.method === 'POST' ? await axios.post<unknown>(url, request.body, requestOptions)
+          : await axios.patch<unknown>(url, request.body, requestOptions);
+    } catch (error) {
+      params.onRequestFailure?.(error);
+      throw error;
+    }
+    if (params.onRequestFailure) {
+      const gateway = readHomeGatewayPageError(response.status, response.data);
+      const error = gateway ?? (response.status === 429 || response.status === 503
+        ? createHttpStatusError(response.status, 'Machine recipient key request refused', readServerRefusalCode(response.data) ?? undefined)
+        : undefined);
+      if (error && params.onRequestFailure(carryServerRetryAfter(error, response))) throw error;
+    }
+    return response;
   };
   const readResponse = async (response: Readonly<{ status: number; data: unknown }>) => {
     await assertCurrent();
@@ -72,7 +101,7 @@ export async function prepareMachineAccessKeyEnvelopes(
           await assertCurrent();
           if (observedMachine) return observedMachine;
           const machinePath = `/v1/machines/${encodeURIComponent(params.machineId)}`;
-          const payload = await readResponse(await axios.get<unknown>(`${params.serverHttpBaseUrl}${machinePath}`, await options({ method: 'GET', path: machinePath })));
+          const payload = await readResponse(await send({ method: 'GET', path: machinePath }));
           if (!payload || typeof payload !== 'object' || !('machine' in payload)) throw new MachineDataKeyPreparationErrorV1('machine_unavailable');
           observedMachine = MachinePublishedRowV1Schema.parse(payload.machine);
           return observedMachine;
@@ -87,10 +116,7 @@ export async function prepareMachineAccessKeyEnvelopes(
             initialMachineRow: observedMachine,
             signal: params.signal, isCurrent: async () => { await assertCurrent(); return current; },
             request: async request => {
-              const requestOptions = { ...await options(request), signal: request.signal };
-              const response = request.method === 'GET'
-                ? await axios.get<unknown>(`${params.serverHttpBaseUrl}${request.path}`, requestOptions)
-                : await axios.post<unknown>(`${params.serverHttpBaseUrl}${request.path}`, request.body, requestOptions);
+              const response = await send(request, request.signal);
               await assertCurrent();
               return response;
             },
@@ -103,12 +129,12 @@ export async function prepareMachineAccessKeyEnvelopes(
         const query = new URLSearchParams({ state: 'action_required' });
         if (cursor) query.set('cursor', cursor);
         const pagePath = `${path}?${query.toString()}`;
-        const response = await axios.get<unknown>(`${params.serverHttpBaseUrl}${pagePath}`, await options({ method: 'GET', path: pagePath }));
+        const response = await send({ method: 'GET', path: pagePath });
         return MachineAccessRecipientCensusResponseV1Schema.parse(await readResponse(response));
       },
       patchPage: async request => {
         const { machineId: _machineId, ...body } = MachineRecipientKeyEnvelopeCommitInputV1Schema.parse(request);
-        const response = await axios.patch<unknown>(`${params.serverHttpBaseUrl}${path}`, body, await options({ method: 'PATCH', path, body }));
+        const response = await send({ method: 'PATCH', path, body });
         return MachineRecipientKeyEnvelopeCommitResponseV1Schema.parse(await readResponse(response));
       },
     },

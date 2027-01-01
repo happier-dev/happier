@@ -25,16 +25,15 @@ function TaskShareModal(props: TaskShareModalProps): React.ReactElement {
 export function showTaskShareSheet(
   params: Omit<TaskShareSheetProps, 'onRequestClose' | 'presentation'> &
     Readonly<{
-      title: string;
       anchor?: ShareSheetAnchor;
     }>,
 ): void {
-  const { title, anchor, ...sheet } = params;
+  const { anchor, ...sheet } = params;
   presentShareSheet({
     component: TaskShareModal,
     props: sheet,
     testID: 'task-share-modal',
-    title: t('shareSheet.tasks.shareTitle', { name: title }),
+    title: t('shareSheet.tasks.title'),
     ...(anchor ? { anchor } : {}),
   });
 }

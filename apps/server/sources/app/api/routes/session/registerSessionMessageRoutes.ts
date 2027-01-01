@@ -108,6 +108,9 @@ import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessi
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionTranscriptObservationProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isSessionReactionWakeLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
 import {
     importHistoricalSessionTranscript,
@@ -499,7 +502,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                         reactionWithdrawn: z.optional(z.literal(true)),
                         notDelivered: z.optional(SessionMessageNotDeliveredV1Schema),
                         followDeliveryProjection: z.optional(FollowDeliveryProjectionV1Schema),
-                        content: SessionStoredMessageContentSchema,
+                        content: z.optional(SessionStoredMessageContentSchema),
                         createdAt: z.number().check(z.int(), z.minimum(0)),
                         updatedAt: z.number().check(z.int(), z.minimum(0)),
                         sourceCreatedAt: z.optional(z.number().check(z.int(), z.minimum(0))),
@@ -835,7 +838,11 @@ export function registerSessionMessageRoutes(app: Fastify) {
         // The Agent-transition divider local-ID namespace is reserved. Only the
         // owner-only transition service may pass one to `createSessionMessage`;
         // a generic client ingress must never mint or overwrite a divider row.
-        if (isSessionAgentTransitionDividerLocalId(effectiveLocalId)) {
+        const authentication = readSessionAccessAuthenticationFromRequest(request);
+        if (isSessionAgentTransitionDividerLocalId(effectiveLocalId)
+            || (authentication.sentByEmbedVisitor && effectiveLocalId !== null
+                && (isHostSentLocalId(effectiveLocalId) || isApprovalResultLocalIdV1(effectiveLocalId)
+                    || isSessionReactionWakeLocalIdV1(effectiveLocalId)))) {
             return reply.code(400).send({
                 error: "Invalid parameters",
                 code: "session_message_reserved_local_id",
@@ -848,7 +855,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
         const driveCaller = readRequestMachineDriveCaller(request);
         const inputAdmission = {
             inputAdmission: "authenticatedAccount" as const,
-            authentication: readSessionAccessAuthenticationFromRequest(request),
+            authentication,
             ...(driveCaller
                 ? {
                     driveReach: {

@@ -54,6 +54,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     roleSelection?: NewSessionWizardProfilesProps['roleSelection'];
     crewSelection?: NewSessionWizardProfilesProps['crewSelection'];
     onUseRequest?: NewSessionWizardProfilesProps['onUseRequest'];
+    issueReviewers?: NewSessionWizardProfilesProps['issueReviewers'];
     useOwnAccountForThisStart?: NewSessionWizardProfilesProps['useOwnAccountForThisStart'];
     openStartAs?: NewSessionWizardProfilesProps['openStartAs'];
     closeStartAs?: NewSessionWizardProfilesProps['closeStartAs'];
@@ -141,6 +142,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     providerModelProjectionResolving?: boolean;
     providerModelProjectionError?: NewSessionWizardAgentProps['providerModelProjectionError'];
     providerModelProjectionFailures?: NewSessionWizardAgentProps['providerModelProjectionFailures'];
+    pendingProviderAccountSources?: NewSessionWizardAgentProps['pendingProviderAccountSources'];
     providerCombinedProjection?: NewSessionWizardAgentProps['providerCombinedProjection'];
     providerCombinedProjectionRequested?: NewSessionWizardAgentProps['providerCombinedProjectionRequested'];
     retryProviderModelProjection?: NewSessionWizardAgentProps['retryProviderModelProjection'];
@@ -154,6 +156,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     permissionModeLock?: NewSessionWizardAgentProps['permissionModeLock'];
     allowedPermissionModes?: NewSessionWizardAgentProps['allowedPermissionModes'];
     permissionModeAttribution?: NewSessionWizardAgentProps['permissionModeAttribution'];
+    approvalInvolvement?: NewSessionWizardAgentProps['approvalInvolvement'];
     handlePermissionModeChange: (mode: PermissionMode) => void;
 
     // Machine section
@@ -318,6 +321,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             roleSelection: params.roleSelection,
             crewSelection: params.crewSelection,
             onUseRequest: params.onUseRequest,
+            issueReviewers: params.issueReviewers,
             useOwnAccountForThisStart: params.useOwnAccountForThisStart,
             openStartAs: params.openStartAs,
             closeStartAs: params.closeStartAs,
@@ -365,6 +369,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.roleSelection,
         params.crewSelection,
         params.onUseRequest,
+        params.issueReviewers,
         params.useOwnAccountForThisStart,
         params.openStartAs,
         params.closeStartAs,
@@ -488,6 +493,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             providerModelProjectionResolving: params.providerModelProjectionResolving,
             providerModelProjectionError: params.providerModelProjectionError,
             providerModelProjectionFailures: params.providerModelProjectionFailures,
+            pendingProviderAccountSources: params.pendingProviderAccountSources,
             providerCombinedProjection: params.providerCombinedProjection,
             providerCombinedProjectionRequested: params.providerCombinedProjectionRequested,
             retryProviderModelProjection: params.retryProviderModelProjection,
@@ -501,6 +507,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             permissionModeLock: params.permissionModeLock,
             allowedPermissionModes: params.allowedPermissionModes,
             permissionModeAttribution: params.permissionModeAttribution,
+            approvalInvolvement: params.approvalInvolvement,
             handlePermissionModeChange: params.handlePermissionModeChange,
             installableDepInstallers,
         };
@@ -525,6 +532,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.providerModelProjectionResolving,
         params.providerModelProjectionError,
         params.providerModelProjectionFailures,
+        params.pendingProviderAccountSources,
         params.providerCombinedProjection,
         params.providerCombinedProjectionRequested,
         params.retryProviderModelProjection,
@@ -551,6 +559,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.permissionModeLock,
         params.allowedPermissionModes,
         params.permissionModeAttribution,
+        params.approvalInvolvement,
         params.profileMap,
         params.selectedIndicatorColor,
         params.onAgentPickerSelect,

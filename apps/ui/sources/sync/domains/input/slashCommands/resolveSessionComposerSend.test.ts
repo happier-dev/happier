@@ -3,6 +3,38 @@ import { describe, expect, it } from 'vitest';
 import { resolveSessionComposerSend, sendsSessionComposerMessage } from './resolveSessionComposerSend';
 
 describe('resolveSessionComposerSend', () => {
+    it('recognizes Plan-first text without taking over escaping, longer words or existing commands', () => {
+        const resolve = (input: string) => resolveSessionComposerSend({ input, executionRunsEnabled: true, goalControlsAvailable: true });
+        expect(resolve('/swarm prepare the winter sale')).toEqual({ kind: 'planFirst', text: 'prepare the winter sale' });
+        expect(resolve('  /crew\tplan the rest  ')).toEqual({ kind: 'planFirst', text: 'plan the rest' });
+        expect(resolve('/swarm  ')).toEqual({ kind: 'noop' });
+        expect(resolve('//crew x')).toEqual({ kind: 'send', text: '/crew x' });
+        expect(resolve('/crewmate x')).toEqual({ kind: 'send', text: '/crewmate x' });
+        expect(resolve('/goal')).toEqual({ kind: 'goal', command: 'open' });
+    });
+
+    it('preserves both declared and advertised Agent commands', () => {
+        expect(resolveSessionComposerSend({ input: '/swarm native', executionRunsEnabled: false, agentId: 'antigravity' }))
+            .toEqual({ kind: 'send', text: '/swarm native' });
+        expect(resolveSessionComposerSend({ input: '/crew native', executionRunsEnabled: false, agentCommands: [{ command: 'crew' }] }))
+            .toEqual({ kind: 'send', text: '/crew native' });
+    });
+
+    it('leaves a same-name saved prompt in charge of its token', () => {
+        expect(resolveSessionComposerSend({
+            input: '/crew notes',
+            executionRunsEnabled: true,
+            promptInvocationsV1: {
+                v: 1,
+                entries: [{
+                    id: 'crew-template', token: '/crew', title: 'Crew notes',
+                    target: { kind: 'doc', artifactId: 'crew-doc' },
+                    behavior: 'insert', allowArgs: true, availableIn: 'global',
+                }],
+            },
+        })).toMatchObject({ kind: 'template', invocationId: 'crew-template', rest: 'notes' });
+    });
+
     it('combines approval redirection only with input that sends to the main conversation', () => {
         const promptInvocationsV1 = { v: 1 as const, entries: [{
             id: 'template', token: '/draft', title: 'Draft', target: { kind: 'doc' as const, artifactId: 'draft' },

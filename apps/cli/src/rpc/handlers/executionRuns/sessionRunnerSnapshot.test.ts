@@ -21,7 +21,7 @@ import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/librar
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ExecutionRunStartResponseSchema, ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStartResponseSchema, ExecutionRunStartFailureDetailsV1Schema, VOICE_RUNTIME_START_REFUSAL_PHASE } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
 import { ConnectedAccountSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/v2';
@@ -739,7 +739,11 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
           expect(ownedVoice && composition.manager?.get(ownedVoice.runId)?.sessionId).toBe(sessionId);
         }, { timeout: 10_000 });
       } else {
-        expect(voice).toMatchObject({ ok: true });
+        expect(voice).toMatchObject({
+          ok: false,
+          errorCode: 'agent_isolation_unavailable',
+          failureCause: { phase: VOICE_RUNTIME_START_REFUSAL_PHASE },
+        });
         await vi.waitFor(() => expect(composition.manager?.listPublic().find(run => run.intent === 'voice_agent'))
           .toMatchObject({ status: 'failed' }), { timeout: 10_000 });
         expect(await readFile(join(home, 'native-opens.jsonl'), 'utf8').catch(() => null)).toBeNull();
@@ -759,7 +763,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       }
       return;
     }
-    let inherited: unknown;
+    let retainedReviewId: string | undefined;
     if (retirement === 'session_close') {
       const snapshotDiagnostics = vi.spyOn(logger, 'warnLocalFile');
       const preview = await createRunnerExecutionRunSnapshotResolver({ sessionId, machineId: 'snapshot-machine' })(backendTarget);
@@ -823,7 +827,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       installRuntimeControls({ readPermissionHandler: () => permissions, readAppliedChildSelection: async () => ({ status: 'applied', backendTarget,
         modelId: 'parent-applied-model', connectedServices: null }) });
       finishInstallation(true);
-      inherited = await pendingInherited;
+      const inherited = await pendingInherited;
       expect(inherited, JSON.stringify(inherited)).toMatchObject({ runId: expect.any(String) });
       await vi.waitFor(async () => {
         const inputs = (await readFile(join(home, 'native-inputs.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
@@ -1068,10 +1072,11 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
           retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' }),
       });
       expect(retainedReview, JSON.stringify(retainedReview)).toMatchObject({ runId: expect.any(String) });
-      const retainedReviewId = ExecutionRunStartResponseSchema.parse(retainedReview).runId;
+      retainedReviewId = ExecutionRunStartResponseSchema.parse(retainedReview).runId;
+      const admittedReviewId = retainedReviewId;
       await vi.waitFor(() => {
-        expect(composition.manager?.getStructuredMeta(retainedReviewId)).toMatchObject({ kind: 'review_findings.v2' });
-        expect(composition.manager?.getPublic(retainedReviewId)).toMatchObject({ status: 'running', turnInFlight: false });
+        expect(composition.manager?.getStructuredMeta(admittedReviewId)).toMatchObject({ kind: 'review_findings.v2' });
+        expect(composition.manager?.getPublic(admittedReviewId)).toMatchObject({ status: 'running', turnInFlight: false });
       });
       const continuedReview = await rpc.handleRequest({
         method: sessionId + ':' + SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, callerAuthority: 'present_user',
@@ -1254,8 +1259,10 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     // Executable custody survives reload, but cannot authorize a present write.
     // Control of the incumbent Run must use its admitted profile, not attempt
     // a new executable acquisition from the replacement's empty catalog.
+    if (!retainedReviewId) throw new Error('Missing admitted retained Review Run');
+    expect(composition.manager?.getPublic(retainedReviewId)).toMatchObject({ status: 'running' });
     const incumbentAction = await composition.manager?.applyAction(
-      ExecutionRunStartResponseSchema.parse(inherited).runId, { actionId: 'snapshot.unsupported', input: {} }, { requestedBy: 'not_named' },
+      retainedReviewId, { actionId: 'snapshot.unsupported', input: {} }, { requestedBy: 'not_named' },
     ).catch(error => ({ ok: false, errorCode: error.code }));
     expect(incumbentAction).toMatchObject({ ok: false, errorCode: 'execution_run_action_not_supported' });
     const parentSnapshot = [...snapshots].reverse().find(snapshot => snapshot.agent?.binding.agentId === parentBinding.agentId);

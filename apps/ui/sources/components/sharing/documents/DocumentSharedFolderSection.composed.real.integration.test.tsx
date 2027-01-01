@@ -24,8 +24,8 @@ const modal = vi.hoisted(() => ({ confirm: true, facts: '' }));
 vi.mock('@/modal', async () =>
   (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
     renderCustomModals: true,
-    spies: { confirm: async (_title: string, _message?: string, options?: { facts?: unknown }) => {
-      modal.facts = JSON.stringify(options?.facts ?? []);
+    spies: { confirm: async (_title: string, _message?: string, options?: { people?: unknown }) => {
+      modal.facts = JSON.stringify(options?.people ?? []);
       return modal.confirm;
     } },
   }).module,
@@ -313,14 +313,14 @@ describe('Document shared-folder Actions through the real folder route and SQLit
         expect(response.statusCode).toBe(200);
         return response.json().access;
       };
-      expect(await readPatAccess()).toBe('comment');
+      expect(await readPatAccess()).toBe('view');
       const parentSheet = await renderScreen(
         <SharedFolderShareSheet scope={{ serverId: home.homes.owner!.id, accountId: owner.id }} folderId={parent.id} />,
       );
       try {
         const role = `shared-folder-share:shared-folder-share-level:account:${pat.id}`;
         await vi.waitFor(() => expect(parentSheet.findByTestId(role)?.props.accessibilityLabel).toContain('Can view'));
-        expect(await readPatAccess()).toBe('comment');
+        expect(await readPatAccess()).toBe('view');
       } finally {
         await parentSheet.unmount();
       }

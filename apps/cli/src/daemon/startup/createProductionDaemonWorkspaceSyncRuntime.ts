@@ -195,7 +195,7 @@ import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/works
 
 import { readWebLatencyTracePoint, timeWebLatencyPhase, withWebLatencyTrace } from '@/daemon/externalActions/webLatencyTrace';
 import { createPrivateWorkspaceSyncSourceSeedPreparation, preparePrivateWorkspaceSyncExecution } from './workspaceSyncPrivateExecution';
-import { isHostRequesterUnrestrictedOwner } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { OpenProjectResultV1Schema, type OpenProjectInputV1, type OpenProjectResultV1, type ProjectOpenSyncMaterializationResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 
@@ -3224,7 +3224,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             const open = input.createRequesterMachineCarrierTunnel?.({ credentials,
               accountId: retained.execution.accountRowsCustody.accountId });
             if (!open) throw compositionError('machine_carrier_unavailable', 'Requester Workspace Sync carrier is unavailable');
-            return open(request);
+            const expectedTargetEndpointId = request.targetMachineId === retained.input.targetMachineId
+              ? retained.execution.readPreparedTargetEndpointId?.() : undefined;
+            return open(expectedTargetEndpointId ? { ...request, expectedTargetEndpointId } : request);
           }
           if (!input.openMachineCarrierTunnel) throw compositionError('machine_carrier_unavailable', 'Workspace Sync carrier is unavailable');
           return input.openMachineCarrierTunnel(request);
@@ -3355,8 +3357,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     if (identity.kind === 'unknown') return { kind: 'unavailable', reason: 'requester_authority_unavailable' };
     const memberRequester = resolveHostRequesterAgentExecutionIdentity(identity);
     if (context.machineAdmission && requiresRequesterWorkspaceCapture(context.machineAdmission)) {
+      const snapshot = input.agentIsolation?.read();
+      if (isRequesterOwnWorkPlacedOnDaemonForHost(identity, () => snapshot)) {
+        return { kind: 'available', homeDir: resolveMachineRpcWorkingDirectory(), workspaceRoot: null };
+      }
       if (memberRequester.kind !== 'isolated' || !input.agentIsolation?.readMember || resolveHostRequesterAgentPlacementForHost({
-        identity: memberRequester, snapshot: input.agentIsolation.read() }) !== 'member') return { kind: 'unavailable', reason: 'agent_isolation_unavailable' };
+        identity: memberRequester, snapshot }) !== 'member') return { kind: 'unavailable', reason: 'agent_isolation_unavailable' };
       try {
         const member = await readAgentIsolationMemberDirectories(input.agentIsolation, { requesterIdentity: { ...memberRequester,
           homeServerIdentityId: semanticServerId }, rpcContext: context, signal: context.signal });
@@ -3404,7 +3410,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     signal: AbortSignal,
     admittedSnapshot?: ActiveProjectAccountRowsSnapshot | null,
   ) => {
-    const deviceRows = selectWorkspaceSyncRequesterRows(context.callerInputAuthorization).kind === 'device';
+    const selectedRows = selectWorkspaceSyncRequesterRows(context.callerInputAuthorization);
+    const deviceRows = selectedRows.kind === 'device';
     // After a restart the link is known by its own id only; the same request must find it again.
     const existingCapture = executionRegistry()?.getByOperationId(request.operationId) ?? (deviceRows
       ? readRequesterPrivateExecution(deriveWorkspaceSyncRelationshipId(request.operationId), context) : null);
@@ -3436,6 +3443,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     let captured = false;
     let targetPhaseContext = context;
     let ownTarget = false;
+    let preparedTargetEndpointId = deviceRows ? selectedRows.rows.targetEndpointId : undefined;
     try {
       let snapshot = admittedSnapshot ?? await refreshRows({ credentials: requester.credentials, sessionCustody: accountRowsCustody,
         serverId: semanticServerId, signal });
@@ -3538,6 +3546,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         credentials: requester.credentials, accountRowsCustody,
         getSnapshot: () => snapshot,
         replaceSnapshot: async next => { snapshot = next; },
+        ...(preparedTargetEndpointId ? { readPreparedTargetEndpointId: () => preparedTargetEndpointId } : {}),
         ...(deviceRows ? { deviceRows: createWorkspaceSyncDeviceRowsCustody({ happyHomeDir: input.happyHomeDir,
           sessionId: relationshipId, scope: 'workspace_sync_relationship', ...(member ? { attribution: executionIdentity.requester }
             : { endpointRole: 'source' as const, attribution: { ...executionIdentity.requester, serverId: localProfileId } }) }) } : {}),
@@ -3603,6 +3612,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         resolveWorkspaceRef: id => resolveWorkspaceRefById(capture.execution.getSnapshot?.()?.workspaceRefs ?? [], id, semanticServerId),
         relationshipOwner: createCanonicalRelationshipOwner({ retained: capture }), ...(targetWorkspaceRefId ? { targetWorkspaceRefId } : {}) }, request, signal);
     } finally {
+      preparedTargetEndpointId = undefined;
       const id = retainedRelationshipId;
       if (id !== undefined) {
         // Create's target preparation and settlement use its ingress admission.

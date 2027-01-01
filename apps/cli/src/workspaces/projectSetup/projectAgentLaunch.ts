@@ -1,8 +1,17 @@
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocation/services/exec';
+import { validatePath } from '@/rpc/handlers/pathSecurity';
+import { filesystemPathComparisonKey } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
+import type { AgentLaunchGitIdentity } from '@/scm/gitIdentity';
 import type { MachineWorkspaceRefV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import type { ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { configuration } from '@/configuration';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { projectBirthContextUnavailableMessage, resolveSessionBirthProjectPlacement, type SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
 import { prepareProjectSetup, readProjectSetupNamespaceRefusal, type ProjectSetupPreparationInput, type ProjectSetupPreparationOutcome, type ProjectSetupReviewPresentation } from './projectSetupPreparation';
-import { resolveProjectSetupAcceptedWorkspace } from './projectSetupAcceptedWorkspace';
+import { resolveProjectSetupAcceptedWorkspace, type ProjectSetupAcceptedAssociation } from './projectSetupAcceptedWorkspace';
 import { projectNativeSystemIo } from './projectNativeSystemIo';
 import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
 import { resolveProjectRequesterSecretBindings, selectProjectRequesterSecretBindings } from './projectSetupRequesterInputs';
@@ -22,6 +31,7 @@ export type ProjectAgentLaunchPreparationInput = Readonly<{
     account: ProjectAccountRowsInput;
     requesterIdentity?: ProjectSetupPreparationInput['requesterIdentity'];
     workspaceId?: string;
+    readAdmittedProjectPlacement?(): SessionBirthProjectPlacement | undefined;
     nativeIo?: ProjectSetupPreparationInput['nativeIo'];
     plugins?: ProjectSetupPreparationInput['plugins'];
     secretEnvironment?: ProjectSetupPreparationInput['secretEnvironment'];
@@ -44,32 +54,70 @@ export type ProjectAgentLaunchPreparationInput = Readonly<{
     allowMissingProjectInputsForAgent?: true;
     platform?: ProjectSetupPreparationInput['platform'];
     signal?: AbortSignal;
+    homeConnection?: HomeReadConnection;
 }>;
 
 export type ProjectAgentLaunchPreparation = Readonly<{ kind: 'notAssociated' }>
-    | Readonly<{ kind: 'refused'; code: string; retryable?: true }>
+    | Readonly<{ kind: 'refused'; code: string; retryable?: true; failureCause?: ActionFailureCauseV1 }>
     | Readonly<{ kind: 'prepared'; preparation: ProjectSetupPreparationInput;
         outcome: Exclude<ProjectSetupPreparationOutcome, { kind: 'refused' }> }>;
 
+type ProjectAgentLaunchPreflightInput = Pick<ProjectAgentLaunchPreparationInput,
+    'cwd' | 'machineId' | 'serverId' | 'serverHttpBaseUrl' | 'account' | 'workspaceId' | 'signal'>;
+
+function resolveProjectAgentLaunchPreflightAssociation(
+    input: ProjectAgentLaunchPreflightInput,
+    receiveWorkspaceRows?: (workspaceRefs: readonly WorkspaceRefV1[], homeServerId: string) => void,
+) {
+    return resolveProjectSetupAcceptedWorkspace({ ...input.account,
+        serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
+        address: { serverId: input.serverId, machineId: input.machineId, rootPath: input.cwd,
+            ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}) },
+        allowUnassociated: true, useInstalledWorkspaceFacts: true, receiveWorkspaceRows, ...(input.signal ? { signal: input.signal } : {}) });
+}
+
+function readProjectAgentLaunchPreflightRefusalCode(error: unknown, signal?: AbortSignal): string {
+    return signal?.aborted ? 'cancelled'
+        : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'project_workspace_unavailable';
+}
+
+export const sessionBirthProjectPlacementRefusal = { kind: 'refused', code: 'project_association_unavailable',
+    message: "We couldn't check which Project this folder belongs to." } as const;
+
 /** Namespace preflight intentionally needs no materialized child-process launch values. */
-export async function preflightProjectAgentLaunch(input: Pick<ProjectAgentLaunchPreparationInput,
-    'cwd' | 'machineId' | 'serverId' | 'serverHttpBaseUrl' | 'account' | 'workspaceId' | 'signal'>): Promise<
-    Readonly<{ kind: 'notAssociated' | 'ready' }> | Readonly<{ kind: 'refused'; code: string }>> {
+export async function preflightProjectAgentLaunch(input: ProjectAgentLaunchPreflightInput
+    & Readonly<{ requireBirthPlacement?: true }>): Promise<
+    Readonly<{ kind: 'notAssociated'; projectPlacement?: SessionBirthProjectPlacement }>
+    | Readonly<{ kind: 'ready'; association: ProjectSetupAcceptedAssociation; projectPlacement?: SessionBirthProjectPlacement }>
+    | Readonly<{ kind: 'refused'; code: string; message?: string }>> {
+    const observation: { rows?: Readonly<{ workspaceRefs: readonly WorkspaceRefV1[]; homeId: string }> } = {};
+    let projectKey: string | null | undefined;
     try {
-        const association = await resolveProjectSetupAcceptedWorkspace({ ...input.account,
-            serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
-            address: { serverId: input.serverId, machineId: input.machineId, rootPath: input.cwd,
-                ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}) },
-            allowUnassociated: true, useInstalledWorkspaceFacts: true, ...(input.signal ? { signal: input.signal } : {}) });
-        if (!association) return { kind: 'notAssociated' };
+        const association = await resolveProjectAgentLaunchPreflightAssociation(input, input.requireBirthPlacement
+            ? (workspaceRefs, homeId) => { observation.rows = { workspaceRefs, homeId }; }
+            : undefined);
+        const projectPlacement = observation.rows ? await resolveSessionBirthProjectPlacement({
+            ...observation.rows, directory: input.cwd, machineId: input.machineId, serverId: input.serverId, signal: input.signal,
+        }) : undefined;
+        if (input.requireBirthPlacement && !projectPlacement) return sessionBirthProjectPlacementRefusal;
+        projectKey = projectPlacement?.projectKey ?? association?.project.projectId;
+        const placement = projectPlacement ? { projectPlacement } : {};
+        if (!association) return { kind: 'notAssociated', ...placement };
         const definition = await readProjectEffectiveDefinition({ root: association.workspace.rootPath,
             account: input.account, project: association.project, serverHttpBaseUrl: input.serverHttpBaseUrl, signal: input.signal });
         return await readProjectSetupNamespaceRefusal({ workspace: association.workspace,
             requester: { ...input.account, serverHttpBaseUrl: input.serverHttpBaseUrl }, signal: input.signal },
-        definition.effectiveDefinition.effectiveManifest) ?? { kind: 'ready' };
+        definition.effectiveDefinition.effectiveManifest) ?? { kind: 'ready', association, ...placement };
     } catch (error) {
-        return { kind: 'refused', code: input.signal?.aborted ? 'cancelled'
-            : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'project_workspace_unavailable' };
+        const code = readProjectAgentLaunchPreflightRefusalCode(error, input.signal);
+        if (input.requireBirthPlacement && code !== 'cancelled') {
+            const { kind } = classifyServerEndpointError(error);
+            if (kind === 'network' || kind === 'timeout') return projectKey
+                ? { kind: 'refused', code: 'project_association_unavailable', message: projectBirthContextUnavailableMessage(projectKey) }
+                : sessionBirthProjectPlacementRefusal;
+            if (code === 'project_workspace_ambiguous') return sessionBirthProjectPlacementRefusal;
+        }
+        return { kind: 'refused', code };
     }
 }
 
@@ -82,12 +130,13 @@ export async function prepareProjectAgentLaunch(input: ProjectAgentLaunchPrepara
         input.signal?.throwIfAborted();
         input.onPhase?.('association');
         const associationStartedAt = performance.now();
-        const association = await resolveProjectSetupAcceptedWorkspace({
+        const association = await readAfterHomeReconnect(input.homeConnection, input.signal, () => resolveProjectSetupAcceptedWorkspace({
             ...input.account, serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
             address: { serverId: input.serverId, machineId: input.machineId, rootPath: input.cwd,
                 ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}) },
-            allowUnassociated: true, ...(input.signal ? { signal: input.signal } : {}),
-        });
+            allowUnassociated: true, readAdmittedProjectPlacement: input.readAdmittedProjectPlacement,
+            ...(input.signal ? { signal: input.signal } : {}),
+        }));
         logger.debug('[ProjectSetup] launch phase', { phase: 'association', durationMs: Math.round(performance.now() - associationStartedAt) });
         if (!association) return { kind: 'notAssociated' };
         const prepare = async (): Promise<ProjectAgentLaunchPreparation> => {
@@ -131,8 +180,41 @@ export async function prepareProjectAgentLaunch(input: ProjectAgentLaunchPrepara
         return await (input.withProjectWorkspaceSource?.(association.workspace, prepare) ?? prepare());
     } catch (error) {
         if (input.signal?.aborted) return { kind: 'refused', code: 'cancelled' };
-        if (error instanceof ProfileCatalogUnavailableError) return { kind: 'refused', code: error.code, retryable: true };
+        const failureCause = projectActionFailureCauseV1(error);
+        if (error instanceof ProfileCatalogUnavailableError) return { kind: 'refused', code: error.code, retryable: true, failureCause };
         return { kind: 'refused', code: error instanceof SavedSecretOperationAdmissionError ? 'project_environment_binding_unavailable'
-            : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'project_workspace_unavailable' };
+            : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'project_workspace_unavailable', failureCause };
     }
+}
+
+/** The foreground invocation already admitted this Account and an unassociated start directory. */
+export function createUnassociatedProjectAgentNativeLaunch(
+    input: ProjectAgentLaunchPreflightInput,
+    gitIdentity: AgentLaunchGitIdentity,
+): HostAgentNativeLaunchPreparation {
+    const admittedRoot = filesystemPathComparisonKey(input.cwd);
+    return async (launchSignal, cwd) => {
+        const signal = input.signal ? AbortSignal.any([input.signal, launchSignal]) : launchSignal;
+        signal.throwIfAborted();
+        if (cwd && cwd !== input.cwd) {
+            const validation = validatePath(cwd, input.cwd);
+            if (!validation.valid) {
+                throw new PluginError({ code: 'outside_root', message: 'Project native launch preparation failed' });
+            }
+            if (filesystemPathComparisonKey(validation.resolvedPath) !== admittedRoot) {
+                const association = await resolveProjectAgentLaunchPreflightAssociation({ ...input, cwd: validation.resolvedPath, signal })
+                    .catch((error: unknown) => {
+                        signal.throwIfAborted();
+                        throw new PluginError({ code: readProjectAgentLaunchPreflightRefusalCode(error),
+                            message: 'Project native launch preparation failed' }, { cause: error });
+                    });
+                signal.throwIfAborted();
+                if (association) {
+                    throw new PluginError({ code: 'project_finite_execution_unavailable',
+                        message: 'This folder belongs to a Project of its own. Start the Session from inside it to use that Project\'s setup.' });
+                }
+            }
+        }
+        return { gitIdentity };
+    };
 }

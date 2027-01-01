@@ -600,14 +600,16 @@ describe('RuntimeAuthRecoveryScheduler', () => {
   });
 
   it.each([
-    { sessionKind: 'restart', autoSwitch: false, recoveryMode: 'switch_or_wait', outcome: 'usable' },
+    { sessionKind: 'restart', autoSwitch: false, recoveryMode: 'switch_or_wait', outcome: 'usable', terminalEvidence: 'session_turn', members: ['primary'] },
     { sessionKind: 'request_auth', autoSwitch: false, recoveryMode: 'switch_or_wait', outcome: 'still_empty' },
     { sessionKind: 'request_auth', autoSwitch: false, recoveryMode: 'switch_or_wait', outcome: 'no_next_reset' },
     { sessionKind: 'request_auth', autoSwitch: false, recoveryMode: 'switch_or_wait', outcome: 'cancel_wait' },
     { sessionKind: 'request_auth', autoSwitch: false, recoveryMode: 'switch_or_wait', outcome: 'stop' },
-    { sessionKind: 'restart', autoSwitch: true, recoveryMode: 'switch_or_wait', outcome: 'usable' },
+    { sessionKind: 'restart', autoSwitch: true, recoveryMode: 'switch_or_wait', outcome: 'usable', terminalEvidence: 'session_turn' },
     { sessionKind: 'restart', autoSwitch: true, recoveryMode: 'wait_until_reset', outcome: 'usable' },
-  ] as const)('settles a pool reset wait ($sessionKind, autoSwitch=$autoSwitch, $recoveryMode, $outcome)', async ({ sessionKind, autoSwitch, recoveryMode, outcome }) => {
+  ] as const)('settles a pool reset wait ($sessionKind, autoSwitch=$autoSwitch, $recoveryMode, $outcome)', async scenario => {
+    const { sessionKind, autoSwitch, recoveryMode, outcome } = scenario;
+    const members = scenario.members ?? ['primary', 'backup'];
     const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -641,7 +643,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
         recoveryMode,
         autoUseQuotaResetsWhenExhausted: outcome === 'still_empty',
       },
-      members: [profileId, 'backup'].map((id, priority) => ({ profileId: id, priority, enabled: true, createdAtMs: 1 })),
+      members: members.map((id, priority) => ({ profileId: id, priority, enabled: true, createdAtMs: 1 })),
       memberStatesByProfileId: memberStates,
     };
     const probes: string[] = [];
@@ -729,12 +731,20 @@ describe('RuntimeAuthRecoveryScheduler', () => {
         })).toEqual([profileId]);
         if (!autoSwitch || recoveryMode === 'wait_until_reset') expect(probes).toEqual([profileId]);
         expect(scheduler.read(sessionId)).toMatchObject({ status: 'resumed_awaiting_proof', nextRetryAtMs: null });
-        const proof = await scheduler.markProviderOutcomeProofByIdentity({ sessionId, serviceId, groupId, profileId,
-          groupGeneration: 1, credentialRevision, observedAtMs: Date.now(), proofKind: 'provider_activity' });
-        expect(proof).toEqual([expect.objectContaining({ status: 'recovered' })]);
-        expect(scheduler.read(sessionId)).toMatchObject({
-          status: 'recovered', terminalReason: 'provider_outcome_proven', nextRetryAtMs: null,
-        });
+        if ('terminalEvidence' in scenario) {
+          expect(await scheduler.settleUsageLimitWaitAfterSessionTurn({ sessionId,
+            observedAtMs: Date.now() + 1, status: 'completed' })).toBe(true);
+          expect(scheduler.read(sessionId)).toMatchObject({
+            status: 'cancelled', terminalReason: 'usage_limit_recovery_superseded', nextRetryAtMs: null,
+          });
+        } else {
+          const proof = await scheduler.markProviderOutcomeProofByIdentity({ sessionId, serviceId, groupId, profileId,
+            groupGeneration: 1, credentialRevision, observedAtMs: Date.now(), proofKind: 'provider_activity' });
+          expect(proof).toEqual([expect.objectContaining({ status: 'recovered' })]);
+          expect(scheduler.read(sessionId)).toMatchObject({
+            status: 'recovered', terminalReason: 'provider_outcome_proven', nextRetryAtMs: null,
+          });
+        }
         await vi.advanceTimersByTimeAsync(nextResetAtMs - Date.now());
         expect(requests).toEqual([profileId]);
       } else {
@@ -769,6 +779,34 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       await scheduler.cancel({ sessionId: 'passive-proof' });
       expect(scheduler.read('passive-proof')).toMatchObject({ status: 'cancelled' });
     } finally { scheduler.dispose(); vi.useRealTimers(); }
+  });
+
+  it('settles a resumed proof wait only after its Home turn is terminal and newer than the arm', async () => {
+    const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 1_000,
+      recover: async () => ({ status: 'credential_refreshed' }) });
+    try {
+      const classification = usageLimitClassification();
+      const begun = await scheduler.beginClassifiedFailure({ sessionId: 'terminal-turn-proof', switchesThisTurn: 0,
+        classification });
+      await scheduler.markAwaitingProviderOutcomeProofByKey({ sessionId: 'terminal-turn-proof',
+        serviceId: classification.serviceId, profileId: classification.profileId, groupId: classification.groupId,
+        expectedAttemptId: begun.attemptId, result: { status: 'credential_refreshed' } });
+      expect(scheduler.read('terminal-turn-proof')).toMatchObject({ status: 'resumed_awaiting_proof' });
+
+      await expect(scheduler.settleUsageLimitWaitAfterSessionTurn({ sessionId: 'terminal-turn-proof',
+        observedAtMs: 1_001, status: 'in_progress' })).resolves.toBe(false);
+      expect(scheduler.read('terminal-turn-proof')).toMatchObject({ status: 'resumed_awaiting_proof' });
+
+      await expect(scheduler.settleUsageLimitWaitAfterSessionTurn({ sessionId: 'terminal-turn-proof',
+        observedAtMs: 1_000, status: 'completed' })).resolves.toBe(false);
+      expect(scheduler.read('terminal-turn-proof')).toMatchObject({ status: 'resumed_awaiting_proof' });
+
+      await expect(scheduler.settleUsageLimitWaitAfterSessionTurn({ sessionId: 'terminal-turn-proof',
+        observedAtMs: 1_001, status: 'cancelled' })).resolves.toBe(true);
+      expect(scheduler.read('terminal-turn-proof')).toMatchObject({ status: 'cancelled',
+        terminalReason: 'usage_limit_recovery_superseded', nextRetryAtMs: null });
+    } finally { scheduler.dispose(); }
   });
   it.each(['provider', 'endpoint'] as const)('keeps %s recovery active beyond the former attempt ceilings until Stop', async (failure) => {
     const { RuntimeAuthRecoveryScheduler } = await loadModule();
@@ -1076,7 +1114,6 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     await scheduler.enqueueHandlerFailure({
       sessionId: 'session-auth-proof-scope',
       switchesThisTurn: 0,
-      resumePromptMode: 'off',
       classification: usageLimitClassification({
         kind: 'auth_expired',
         groupGeneration: 3,

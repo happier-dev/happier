@@ -630,6 +630,7 @@ async function rollbackRelayRuntimeInstallRootMigration(migration: RelayRuntimeI
 async function copyDirectoryContents(params: Readonly<{
     sourceDir: string;
     destDir: string;
+    hardLinkFiles?: boolean;
 }>): Promise<void> {
     // Some payload roots are symlinked (for example `current -> versions/x.y.z`).
     // The staging destination directory is created via `mkdtemp(...)` and already exists, so we must
@@ -638,6 +639,7 @@ async function copyDirectoryContents(params: Readonly<{
     await copyDirectoryTreePreservingSymlinks({
         sourceDir: resolvedSourceDir,
         destinationDir: params.destDir,
+        hardLinkFiles: params.hardLinkFiles,
         shouldSkipRelativePath: (relativePath) => relativePath.split(/[\\/]/u).some((segment) => segment.startsWith('._')),
     });
 }
@@ -801,6 +803,7 @@ async function copyNamedRootEntries(params: Readonly<{
     sourceDir: string;
     destDir: string;
     entryNames: readonly string[];
+    linkWebAssets?: boolean;
 }>): Promise<void> {
     await mkdir(params.destDir, { recursive: true });
     for (const entryName of params.entryNames) {
@@ -815,6 +818,7 @@ async function copyNamedRootEntries(params: Readonly<{
             await copyDirectoryContents({
                 sourceDir: sourcePath,
                 destDir: destPath,
+                hardLinkFiles: params.linkWebAssets && entryName === 'ui-web',
             });
             continue;
         }
@@ -881,6 +885,7 @@ async function installPersistentPayload(params: Readonly<{
     sourceDir: string;
     destDir: string;
     executablePath: string;
+    linkWebAssets?: boolean;
 }>): Promise<void> {
     await mkdir(params.destDir, { recursive: true });
     const existingEntryNames = await listRelayRuntimeManagedRootEntries(params.destDir);
@@ -893,6 +898,7 @@ async function installPersistentPayload(params: Readonly<{
         sourceDir: params.sourceDir,
         destDir: params.destDir,
         entryNames,
+        linkWebAssets: params.linkWebAssets,
     });
     if (!existsSync(params.executablePath)) {
         throw new Error(`[relay-runtime] failed to install server binary (${params.executablePath})`);
@@ -1217,17 +1223,20 @@ async function resolvePayloadUiDeployment(params: Readonly<{
     });
 }
 
-/** Copies the exact payload into the backup root and makes both durable, so a record may select it. */
+/** Stages the exact payload in the backup root and makes both durable, so a record may select it. */
 async function stagePersonalHomeUpdateCandidate(params: Readonly<{
     payloadRoot: string;
     serverBinaryName: string;
     backupRoot: string;
+    linkWebAssets: boolean;
 }>): Promise<Readonly<{ directoryName: 'candidate'; sha256: string }>> {
     const candidateDir = join(params.backupRoot, 'candidate');
     await copyNamedRootEntries({
         sourceDir: params.payloadRoot,
         destDir: candidateDir,
         entryNames: await listRelayRuntimeManagedRootEntries(params.payloadRoot),
+        // Only installer-owned staging may share immutable Web App files with the durable candidate.
+        linkWebAssets: params.linkWebAssets,
     });
     if (!existsSync(join(candidateDir, 'bin', params.serverBinaryName))) {
         throw new Error('[relay-runtime] staged Personal Home update candidate has no server binary');
@@ -1275,7 +1284,12 @@ async function selectNewerInterruptedUpdateCandidate(params: Readonly<{
         if (canGoBack && previous.migrationsBackupDir) {
             await copyDirectoryContents({ sourceDir: previous.migrationsBackupDir, destDir: join(backupRoot, 'migrations') });
         }
-        const payload = await stagePersonalHomeUpdateCandidate({ ...params, payloadRoot: prepared.payloadRoot, backupRoot });
+        const payload = await stagePersonalHomeUpdateCandidate({
+            payloadRoot: prepared.payloadRoot,
+            serverBinaryName: params.serverBinaryName,
+            backupRoot,
+            linkWebAssets: prepared.cleanupPath !== null,
+        });
         const uiDeployment = await resolvePayloadUiDeployment({
             payloadRoot: prepared.payloadRoot, platform: layout.platform, previousStateText: JSON.stringify(record.candidate.state),
         });
@@ -1568,6 +1582,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
                 sourceDir: references.candidatePayloadDir,
                 destDir: params.installRoot,
                 executablePath: serverBinaryPath,
+                linkWebAssets: true,
             });
             await installBinaryShim({ platform: params.layout.platform, sourcePath: serverBinaryPath, destPath: params.shimPath });
             await mkdir(params.layout.configDir, { recursive: true });
@@ -2152,6 +2167,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             selectedPayloadRoot = join(previousInstallState.backupRoot, 'candidate');
             const payload = await stagePersonalHomeUpdateCandidate({
                 payloadRoot, serverBinaryName, backupRoot: previousInstallState.backupRoot,
+                linkWebAssets: preparedPayload.cleanupPath !== null,
             });
             const nextPersonalHomeUpdateRecoveryRecord = Object.freeze({
                 ...pendingPersonalHomeUpdateRecoveryRecord,
@@ -2229,6 +2245,8 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             sourceDir: selectedPayloadRoot,
             destDir: defaults.installRoot,
             executablePath: installServerBinaryPath,
+            linkWebAssets: selectedPayloadRoot !== payloadRoot
+                || (params.purpose?.kind === 'personal-home' && preparedPayload.cleanupPath !== null),
         });
         await installBinaryShim({
             platform,

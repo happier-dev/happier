@@ -467,7 +467,9 @@ globalThis.fetch = (input, init) => external(input) ? originalUndiciFetch(input,
     expect(sentryDiscovery.candidates.map(candidate => candidate.localInstanceKey).sort()).toEqual([
       `https://us.sentry.io${SENTRY_SCOPE_SEPARATOR}7701`, `https://us.sentry.io${SENTRY_SCOPE_SEPARATOR}7701`, `https://de.sentry.io${SENTRY_SCOPE_SEPARATOR}7701`,
     ].sort());
-    expect(new Set(proxy.entries().map(row => row.authorizationFingerprint))).toEqual(new Set([tokens.us, tokens.usSecond, tokens.de].map(fingerprint)));
+    const sentryRequests = proxy.entries().filter(row => row.connectTarget === 'us.sentry.io:443' || row.connectTarget === 'de.sentry.io:443');
+    expect(new Set(sentryRequests.map(row => row.authorizationFingerprint)))
+      .toEqual(new Set([tokens.us, tokens.usSecond, tokens.de].map(fingerprint)));
 
     const configure = async (pluginId: string, sourceId: string, draft: TriageSourceInstanceDraftV1) => {
       const source = { pluginId, localId: sourceId };

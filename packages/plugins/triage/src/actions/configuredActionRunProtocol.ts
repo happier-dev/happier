@@ -1,9 +1,9 @@
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolObject,
-    defineProtocolString, defineProtocolUnion,
+    defineProtocolString, defineProtocolUnion, TodoOutsideTakeFailureV1ProtocolSchema,
     type ProtocolComposableSchema, type ProtocolSchemaInput, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
-import { TriageEntryRefV1Schema, TriageSourceInstanceIdV1Schema, TriageSessionHandoffInputV1Schema, TriageSessionHandoffResultV1Schema, TriageConfiguredEntryExecutionStatusV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TriageEntryRefV1Schema, TriageSourceInstanceIdV1Schema, TriageSessionHandoffInputV1Schema, TriageAddressedEntryHandoffInputV1Schema, TriageSessionHandoffResultV1Schema, TriageConfiguredEntryExecutionStatusV1Schema } from '@happier-dev/triage-protocol/v1';
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import { TriageActionIdV1Schema, TriageActionRecordV1Schema } from '../settings/actions.js';
@@ -26,6 +26,8 @@ const bulkDestination = defineProtocolUnion([
 ]);
 export const TriageBulkEntryOutcomeV1Schema = defineProtocolObject({
     entryRef: TriageEntryRefV1Schema,
+    takeRefusal: TodoOutsideTakeFailureV1ProtocolSchema.optional(),
+    taskReleaseFailure: TriageNewSessionFailureV1Schema.optional(),
     session: defineProtocolUnion([defineProtocolLiteral('notCreated'), defineProtocolLiteral('uncertain'), defineProtocolLiteral('existing'), defineProtocolLiteral('rejoined'), defineProtocolLiteral('created')]),
     attachment: defineProtocolUnion([defineProtocolLiteral('notRequested'), defineProtocolLiteral('refused'), defineProtocolLiteral('uncertain'), defineProtocolLiteral('carried')]),
     link: defineProtocolUnion([defineProtocolLiteral('notAttempted'), defineProtocolLiteral('conflictedOrUnavailable'), defineProtocolLiteral('created')]),
@@ -139,7 +141,7 @@ type ConfiguredActionInputMembers = {
     resumeReview: ReturnType<ConfiguredReviewResumeSchema['optional']>;
 };
 type ConfiguredActionInputSchema = ReturnType<typeof defineProtocolObject<ConfiguredActionInputMembers, { readonly policy: 'closed' }>>;
-export const TriageRunConfiguredActionInputV1Schema: ConfiguredActionInputSchema = defineProtocolObject({
+const configuredActionInputMembers: ConfiguredActionInputMembers = {
     v: defineProtocolLiteral(1), handoff: TriageSessionHandoffInputV1Schema,
     /** Presentation only, for the mounted Send confirmation. */
     recipientStopNotice: recipientStopNotice.optional(),
@@ -157,8 +159,25 @@ export const TriageRunConfiguredActionInputV1Schema: ConfiguredActionInputSchema
         result: TriageStartEntrySessionResultV1Schema,
         instructions: TriagePullRequestReviewInstructionsV1Schema,
     }, { policy: 'closed' }).optional(),
-}, { policy: 'closed' });
+};
+export const TriageRunConfiguredActionInputV1Schema: ConfiguredActionInputSchema =
+    defineProtocolObject(configuredActionInputMembers, { policy: 'closed' });
 export type TriageRunConfiguredActionInputV1 = ReturnType<typeof TriageRunConfiguredActionInputV1Schema.parse>;
+
+type AddressedEntryActionInputMembers = {
+    v: ConfiguredActionInputMembers['v'];
+    handoff: typeof TriageAddressedEntryHandoffInputV1Schema;
+};
+export const TriageRunAddressedEntryActionInputV1Schema: ReturnType<
+    typeof defineProtocolObject<AddressedEntryActionInputMembers, { readonly policy: 'closed' }>
+> = defineProtocolObject({ v: configuredActionInputMembers.v, handoff: TriageAddressedEntryHandoffInputV1Schema }, { policy: 'closed' });
+
+const declaredHandoff = defineProtocolUnion([TriageSessionHandoffInputV1Schema, TriageAddressedEntryHandoffInputV1Schema]);
+type DeclaredActionInputMembers = Omit<ConfiguredActionInputMembers, 'handoff'> & { handoff: typeof declaredHandoff };
+/** What the Action accepts; its handler turns an entry address into {@link TriageRunConfiguredActionInputV1}. */
+export const TriageRunConfiguredActionDeclaredInputV1Schema: ReturnType<
+    typeof defineProtocolObject<DeclaredActionInputMembers, { readonly policy: 'closed' }>
+> = defineProtocolObject({ ...configuredActionInputMembers, handoff: declaredHandoff }, { policy: 'closed' });
 
 type ConfiguredEntryResultMembers = {
     reason: ReturnType<typeof text.optional>;

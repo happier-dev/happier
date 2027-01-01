@@ -14,6 +14,7 @@ import { useHostDatabaseWorkbench, usePluginHostApi, usePluginSurfaceActivity } 
 import { createDatabaseCompletionSource } from './completions.js';
 import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';
 import type { ConsoleExecution } from './console.js';
+import { consoleStatementPlace, type ConsoleStatementPlace } from './consoleSelection.js';
 import { savedQueryBadge } from './savedQueries.js';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from './surface/pageSize.js';
 
@@ -414,7 +415,8 @@ export function useDatabaseConsoleParameters(targetKey: string, mode: ConsoleExe
         let lastText: string | undefined;
         let lastSelection: ReturnType<typeof controller.selection.get> | undefined;
         let lastSaved: ReturnType<typeof controller.saved.get> | undefined;
-        let groups: ReturnType<typeof controller.selectedStatements> = [];
+        type Statement = ReturnType<typeof controller.selectedStatements>[number];
+        let groups: readonly (Statement & Readonly<{ place?: ConsoleStatementPlace }>)[] = [];
         return () => {
             const text = controller.text.get().sql;
             const selection = controller.selection.get('selection');
@@ -423,13 +425,18 @@ export function useDatabaseConsoleParameters(targetKey: string, mode: ConsoleExe
             lastText = text;
             lastSelection = selection;
             lastSaved = saved;
-            const next = controller.selectedStatements(mode);
-            if (next.length !== groups.length || next.some(({ statementIndex, slots, savedQuery }, at) => {
+            const bound = controller.selectedStatements(mode).filter(({ slots }) => slots.length > 0);
+            // Only several statements with values need telling apart.
+            const next: typeof groups = bound.length > 1
+                ? bound.map(statement => ({ ...statement, place: consoleStatementPlace(text, statement) })) : bound;
+            if (next.length !== groups.length || next.some(({ statementIndex, slots, savedQuery, place }, at) => {
                 const previous = groups[at]!;
                 return statementIndex !== previous.statementIndex || savedQuery !== previous.savedQuery
+                    || place?.line !== previous.place?.line || place?.beginning !== previous.place?.beginning
                     || slots.length !== previous.slots.length
                     || slots.some((slot, index) => slot.index !== previous.slots[index]!.index
-                        || slot.placeholder !== previous.slots[index]!.placeholder);
+                        || slot.placeholder !== previous.slots[index]!.placeholder
+                        || slot.savedDefault !== previous.slots[index]!.savedDefault);
             })) groups = next;
             return groups;
         };

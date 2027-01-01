@@ -7,6 +7,7 @@ import {
   PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
   PLUGIN_COLLECTION_REVISION_MAX,
   type PluginAccountCollectionForDefinition,
+  type PluginCollectionRow,
 } from '@happier-dev/plugin-sdk/collections';
 import {
   CONVERSATION_BINDING_INPUT_MODES_V1,
@@ -25,6 +26,7 @@ import {
   type ConversationBindingTargetV1,
   type ConversationBindingV1,
   type ConversationRecommendedRecoveryV1,
+  type ConversationSessionBindingTargetV1,
 } from '@happier-dev/channels-protocol/v1';
 import { createProtocolStoredReadSchema, pluginJsonValuesEqual, type ProtocolCollectionContractRefV1 } from '@happier-dev/plugin-sdk/protocol';
 
@@ -71,11 +73,7 @@ export type ChannelStateJsonRecord = Readonly<Record<string, JsonValue>>;
 type ConversationConnectionWriteValue = ChannelStateJsonRecord & Readonly<{
   payload: ChannelStateJsonRecord & Readonly<{ configurationRevision: number }>;
 }>;
-export type ChannelStateRow = Readonly<{
-  rowId: string;
-  revision: number;
-  value: ChannelStateJsonRecord;
-}>;
+export type ChannelStateRow = PluginCollectionRow<ChannelStateJsonRecord>;
 export type ChannelStateBindingCollection = Pick<
   PluginAccountCollectionForDefinition<typeof CHANNEL_STATE_COLLECTION>,
   'get' | 'query' | 'batch'
@@ -125,6 +123,7 @@ export type ConversationBindingManagementRow = Readonly<{
   }>;
   inputMode: 'directMentionsOnly' | 'addressedMessages' | 'allAllowedMessages';
   deliveryMode: 'repliesOnly' | 'mirrorSession' | 'finalResult' | 'none';
+  replyMode?: ConversationSessionBindingTargetV1['policy']['replyMode'];
   /**
    * The owner-configured chat-approval policy. `enabled` is the only control:
    * an enabled binding admits `/allow` and `/deny` from its admitted approver
@@ -167,6 +166,8 @@ export type ConversationConnectionManagementRow = Readonly<{
   webhookEndpointId?: string;
   cloudEmail?: ConversationCloudEmailConnectionV1;
   integrationPrincipalLabel?: string;
+  accountName?: string;
+  ownerName?: string;
   /**
    * The input modes this connection's provider proved it can deliver on a
    * shared endpoint. Absent means the provider declared no restriction.
@@ -245,19 +246,15 @@ export function isChannelStateJsonRecord(value: unknown): value is ChannelStateJ
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/**
- * Narrows one host-validated Channel-state Collection row without restating a
- * record-kind decoder. Individual row-family owners still validate identity
- * and payload semantics after this shared no-throw envelope boundary.
- */
-export function asChannelStateRow(row: Readonly<{
-  rowId: string;
-  revision: number;
-  value: JsonValue;
-}> | null | undefined): ChannelStateRow | undefined {
-  return row !== null && row !== undefined && isChannelStateJsonRecord(row.value)
-    ? { rowId: row.rowId, revision: row.revision, value: row.value }
-    : undefined;
+type ChannelStateRowCandidate = Readonly<{ rowId: string; revision: number; value: JsonValue }>;
+
+function isChannelStateRow(row: ChannelStateRowCandidate): row is ChannelStateRow {
+  return isChannelStateJsonRecord(row.value);
+}
+
+/** Preserve the host-issued row while narrowing the envelope; each record owner validates its value. */
+export function asChannelStateRow(row: ChannelStateRowCandidate | null | undefined): ChannelStateRow | undefined {
+  return row != null && isChannelStateRow(row) ? row : undefined;
 }
 
 export function ownChannelStateValue(
@@ -584,6 +581,16 @@ export function projectConversationCloudEmail(
     ? { cloudEmail: projection.data } : {};
 }
 
+/** Display names from the connection and the Account whose storage admitted it. */
+export function readConversationConnectionSenderNames(
+  connection: Pick<ConversationConnectionManagementRow, 'integrationPrincipalLabel'>,
+  requesterDisplayName?: string | null,
+): Readonly<Pick<ConversationConnectionManagementRow, 'accountName' | 'ownerName'>> {
+  const accountName = connection.integrationPrincipalLabel?.trim();
+  const ownerName = requesterDisplayName?.trim();
+  return { ...(accountName ? { accountName } : {}), ...(ownerName ? { ownerName } : {}) };
+}
+
 export function projectConversationConnectionManagementRow(
   row: ChannelStateRow,
   includeEmailConsentEndpoint?: true,
@@ -645,7 +652,7 @@ export function projectConversationConnectionManagementRow(
     selectedTransport,
     ...(typeof webhookEndpointId === 'string' ? { webhookEndpointId } : {}),
     ...(includeEmailConsentEndpoint ? projectConversationCloudEmail(current.payload) : {}),
-    ...(integrationPrincipalLabel === undefined ? {} : { integrationPrincipalLabel }),
+    ...(integrationPrincipalLabel === undefined || row.keyCopyNotAccountMade === true ? {} : { integrationPrincipalLabel }),
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
     // The provider's own link into a private chat carries the code; its webhook admits only that chat.
     ...(ownChannelStateValue(current.payload, 'pairingDeepLinkTemplate') === undefined
@@ -702,6 +709,7 @@ export async function readConversationConnectionManagementPage(input: Readonly<{
   limit?: number;
   includeWriterContractRef?: true;
   includeEmailConsentEndpoint?: true;
+  senderNames?: { requesterDisplayName?: string | null };
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }>): Promise<Readonly<{
@@ -730,7 +738,11 @@ export async function readConversationConnectionManagementPage(input: Readonly<{
       ...(input.includeWriterContractRef ? { includeWriterContractRef: true } : {}),
     }, input.signal === undefined ? undefined : { signal: input.signal });
     assertCurrent(input, 'channels_connection_update');
-    const projected = page.rows.map(row => projectConversationConnectionManagementRow(row, input.includeEmailConsentEndpoint));
+    const projected = page.rows.map(row => {
+      const connection = projectConversationConnectionManagementRow(row, input.includeEmailConsentEndpoint);
+      if (row.keyCopyNotAccountMade === true || input.senderNames === undefined) return connection;
+      return { ...connection, ...readConversationConnectionSenderNames(connection, input.senderNames.requesterDisplayName) };
+    });
     return { connections: projected,
       ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
       ...(input.includeWriterContractRef && page.writerContractRef ? { writerContractRef: page.writerContractRef } : {}),
@@ -1009,6 +1021,8 @@ export function projectConversationBindingManagementRow(
     },
     inputMode: binding.inputMode,
     deliveryMode,
+    ...(binding.target.kind === 'session' && binding.target.policy.replyMode !== undefined
+      ? { replyMode: binding.target.policy.replyMode } : {}),
     approval,
     enabled: binding.enabled,
     deletionState: binding.deletionState,
@@ -1028,7 +1042,7 @@ export async function readConversationDiscussionBindingDestination(input: Readon
   if (binding.target.kind !== 'discussion' || binding.target.discussionId !== input.discussionId) return null;
   const connectionRow = asChannelStateRow(await input.collection.get(binding.connectionId, { signal: input.signal }));
   const connection = connectionRow ? projectConversationConnectionManagementRow(connectionRow) : null;
-  return { connectionName: connection?.integrationPrincipalLabel?.trim() || null,
+  return { connectionName: connection ? readConversationConnectionSenderNames(connection).accountName ?? null : null,
     conversationName: readConversationBindingEndpointName(binding.endpoint) };
 }
 

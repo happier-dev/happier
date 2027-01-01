@@ -341,3 +341,13 @@
   .ed--projects .ct .ct__a { --x: -236px !important; --y: 222px !important; } .ed--projects .ct .ct__b { --x: 236px !important; --y: 222px !important; } .ed--projects .ct .pj-b span { max-width: 214px; }
   .ed--projects .kt .kt__n { top: 416px; }
 }
+
+/* Shoes off: other houses, other rules (sh) */
+.ed--projects .sh { --sky: #cfe6f2; --hill: #a9cba0; --path: #d9c7a8; } :root[data-theme="dark"] .ed--projects .sh { --sky: #1c2a3a; --hill: #2b4638; --path: #4a4034; }
+.ed--projects .sh :is(p, ul) { margin: 0; max-width: none; } .ed--projects .sh b { font-weight: 500; } .ed--projects .sh__s { --h: 460px; }
+.ed--projects .sh__n, .ed--projects .sh__m { position: absolute; left: var(--x); width: max-content; translate: -50% 0; line-height: 1.25; text-align: center; } .ed--projects .sh__n { top: 132px; padding: calc(5px * var(--u)) calc(12px * var(--u)); border-radius: 8px; font-size: calc(17px * var(--u)); font-weight: 500; color: #2b1f1a; background: #fff8e8; }
+.ed--projects .sh__m { top: 384px; padding: 9px 20px; border-radius: 5px; font-size: calc(16px * var(--u)); color: #fff3dc; background: #6b4a34; box-shadow: inset 0 0 0 3px #8a6448; }
+.ed--projects .sh__g { position: absolute; left: -52px; top: 176px; z-index: 4; width: 104px; } .ed--projects .sh__g svg { display: block; width: 100%; overflow: visible; }
+.ed--projects .sh [data-f] { display: none; } .ed--projects .sh[data-feet="boots"] [data-f="boots"], .ed--projects .sh[data-feet="socks"] [data-f="socks"], .ed--projects .sh[data-feet="covers"] [data-f="covers"] { display: inline; }
+.ed--projects .sh-mud { transform-origin: 164px 420px; transition: transform .1s; } .ed--projects .sh[data-splash] .sh-mud { transform: scale(1.14, 1.3); } .ed--projects .sh__b { opacity: 0; } .ed--projects .sh__b[data-on] { opacity: 1; }
+.ed--projects .sh__a { display: grid; width: min(620px, 100% - 2 * var(--gutter)); margin: 26px auto 0; } .ed--projects .sh__a > div { grid-area: 1 / 1; opacity: 0; visibility: hidden; transition: opacity .2s; } .ed--projects .sh__a > [data-on] { opacity: 1; visibility: visible; }

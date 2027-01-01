@@ -70,14 +70,15 @@ export function parseCursorKey(cursor: string | null | undefined): CursorKey | n
 export function toRoleAndText(
   message: Message,
   prefs: Readonly<{ shareToolNames: boolean; shareToolArgs?: boolean; shareFilePaths?: boolean }>,
+  ownerAccountId: string | undefined,
 ): { role: 'assistant' | 'user' | 'tool' | null; text: string | null } {
   if (message.kind === 'agent-text') {
-    const readable = prepareTranscriptMessageBody(message).text ?? '';
+    const readable = prepareTranscriptMessageBody(message, { ownerAccountId }).text ?? '';
     const text = prefs.shareFilePaths === false ? redactVoicePathLikeString(readable) : readable;
     return { role: 'assistant', text };
   }
   if (message.kind === 'user-text') {
-    const readable = prepareTranscriptMessageBody(message).text ?? '';
+    const readable = prepareTranscriptMessageBody(message, { ownerAccountId }).text ?? '';
     const text = prefs.shareFilePaths === false ? redactVoicePathLikeString(readable) : readable;
     return { role: 'user', text };
   }

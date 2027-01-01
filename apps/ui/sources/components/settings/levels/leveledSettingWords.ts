@@ -1,5 +1,7 @@
-import type { LeveledSettingDecisionV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { LEVELED_SETTINGS_V1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import type { LeveledSettingDecisionV1, LeveledSettingStartIssueV1 } from '@happier-dev/protocol/teams/managedDefaults';
 
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 type Source = LeveledSettingDecisionV1<unknown>['source'];
@@ -18,7 +20,12 @@ export type LeveledSettingWords<Value> = Readonly<{
     waits?: (value: Value) => string | null;
     /** The end of the sentence a start begins with the setting's lead ("tell the lead after 30 minutes"). */
     say?: (value: Value) => string;
+    /** The whole choice in a step's chip, which has no title beside it. */
+    chip?: (value: Value) => string;
 }>;
+
+/** Words that follow others in one sentence. Only the first letter changes, so names and "I" inside them stay. */
+export const insideSentence = (words: string): string => words.charAt(0).toLocaleLowerCase() + words.slice(1);
 
 /** Your own choice, wherever you made it. */
 export const isOwnLeveledSettingSource = (source: Source): boolean => source === 'member' || source === 'personal-project';
@@ -70,6 +77,27 @@ export function describeLeveledSettingSource(counts: LeveledSettingDecisionV1<un
     }
 }
 
+/** What a start says when it couldn't read somebody's choice. The caller adds what counts now. */
+export function describeUnreadLeveledSettingChoice(source: Source | null, names: LeveledSettingNames): string {
+    if (source && isOwnLeveledSettingSource(source)) return t('leveledSettings.unread.mine');
+    const name = source === 'project' ? names.projectName : source === 'team' ? names.teamName : source === 'group' ? names.groupName
+        : source === 'policy' ? names.organization : undefined;
+    return name ? t('leveledSettings.unread.from', { name }) : t('leveledSettings.unread.somewhere');
+}
+
+/** The review Action says only that a choice couldn't be read, not whose. Happier's own rounds count then. */
+export function describeUnreadReviewRounds(): string {
+    const { maxRounds } = LEVELED_SETTINGS_V1.automaticFixRounds.defaultValue;
+    return `${t('leveledSettings.unread.somewhere')} ${maxRounds === null
+        ? t('leveledSettings.rounds.noLimit') : t('leveledSettings.unread.reviewRounds', { count: maxRounds })}`;
+}
+
+/** A Fixed number of rounds that can't be read: the review can't start, and what helps. */
+export function describeUnreadFixedReviewRounds(issue: LeveledSettingStartIssueV1): string {
+    return [t('leveledSettings.unread.fixedRounds', { name: issue.lock?.organization ?? t('leveledSettings.place.company') }),
+        t(issue.status === 'unavailable' ? 'leveledSettings.unread.reach' : 'leveledSettings.unread.update')].join(' ');
+}
+
 /** The way back names what returns. `value` is already short. */
 export function describeLeveledSettingReturn(source: Source, value: string, names: LeveledSettingNames): string {
     const said = /^\d/.test(value) ? value : t('leveledSettings.quoted', { value });
@@ -102,10 +130,14 @@ export function describeWhyLeveledSettingCounts(input: Readonly<{
     const mineWaits = sources.some(isOwnLeveledSettingSource);
     const name = counts.lock?.organization ?? ownerName(counts.source, names);
     if (counts.lock) {
+        // Your own choice changes nothing about that wait, so it isn't mentioned.
+        if (counts.status !== 'available') return [t(counts.source === 'team' ? 'leveledSettings.why.fixed' : 'leveledSettings.why.fixedByCompany', { name }),
+            t('leveledSettings.why.waits'), ...(counts.status === 'repair_required' ? [t('leveledSettings.unread.update')] : [])].join(' ');
         if (counts.source === 'team') return t(mineWaits ? 'leveledSettings.why.fixedMineWaits' : 'leveledSettings.why.fixed', { name });
         if (sources.includes('team')) return t('leveledSettings.why.fixedByCompanyTeam', { name, team: ownerName('team', names) });
         return t(mineWaits ? 'leveledSettings.why.fixedByCompanyMineWaits' : 'leveledSettings.why.fixedByCompany', { name });
     }
+    if (counts.status === 'unavailable') return resolveActionExecutionErrorMessage(counts.failure, t('leveledSettings.source.unreadable'), { closedCodesOnly: true });
     if (counts.status !== 'available') return t('leveledSettings.why.unreadable');
     if (isStartSetup(counts.source)) {
         const said = value && /^\d/.test(value) ? value : null;

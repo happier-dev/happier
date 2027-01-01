@@ -75,12 +75,12 @@ export type ApprovalPresentationContext = Readonly<{
   formatFieldChoice?: (key: string, value: unknown, agentId?: string) => Readonly<{ label: string; note?: string }> | null;
   /** Localize a closed choice's display label, leaving its exact value intact. */
   localizeFieldChoice?: (label: string) => string | undefined;
-  /** Resolve the localized copy authored for a plugin confirmation. */
-  resolvePluginConfirmationText?: (text: import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2['title']) => string;
   /** Visible field hints and choice labels from an admitted target Action declaration. */
   targetActionFieldPresentation?: Readonly<{
     fields: readonly import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2[];
     formatValue: (path: string, value: unknown) => string | null;
+    localizeField?: (field: import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2)
+      => import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2;
   }>;
   /** The presenting host's catalog supplies declaration labels and units, never mutation policy. */
   readSettingDeclaration?: (anchor: string) => PortableSettingDeclarationV1 | null;
@@ -368,6 +368,9 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     ExecutionRunCompletionDeclarationSchema,
     z.strictObject({
       awaits: z.literal('action_operations'),
+      terminalFailure: z.optional(z.custom<NonNullable<Extract<ActionCompletionDeclaration, { awaits: 'action_operations' }>['terminalFailure']>>(
+        (value) => typeof value === 'function',
+      )),
       immediateResultSchema: z.optional(ZodSchemaLike),
       terminalOutputSchema: ZodSchemaLike,
       launched: z.custom<Extract<ActionCompletionDeclaration, { awaits: 'action_operations' }>['launched']>(
@@ -413,6 +416,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
      * from the complete review input; other variants retain their ordinary reading.
      */
     technicalInputPaths: z.optional(z.readonly(z.array(ApprovalTechnicalInputPathSchema))),
+    /** Exact technical member paths for recursive input, resolved from the reviewed content. */
+    technicalInputPathsForInput: z.optional(z.custom<(input: unknown) => readonly string[]>((value) => typeof value === 'function')),
     /** The result's own fields that say how it was carried out (its engine, its timing, its counters) and never what came of it. */
     technicalResultPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** The question names the repository as it is when it is asked. A spoken push or publish also gets its exact target from there, a spoken commit the number of its files. */
@@ -494,6 +499,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   returnsContent: z.optional(ActionReturnsContentV1Schema),
   /** A definitive transient failure can be retried without repeating an effect. */
   retrySafe: z.optional(z.boolean()),
+  /** Literal fields editable after a Workflow starts. Never list a computer, folder, path, account, credential, command, or script. */
+  workflowRunEditableLiteralInputs: z.optional(z.readonly(z.array(z.string()))),
   /** This Action mutates workspace files or repository state. Coordination writes do not. */
   workspaceWrite: z.optional(z.literal(true)),
   examples: z.optional(z.looseObject({
@@ -823,6 +830,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   sideEffectClass?: ParsedActionSpec['sideEffectClass'];
   returnsContent?: ParsedActionSpec['returnsContent'];
   retrySafe?: ParsedActionSpec['retrySafe'];
+  workflowRunEditableLiteralInputs?: ParsedActionSpec['workflowRunEditableLiteralInputs'];
   workspaceWrite?: ParsedActionSpec['workspaceWrite'];
   examples?: ParsedActionSpec['examples'];
   prompting?: ParsedActionSpec['prompting'];

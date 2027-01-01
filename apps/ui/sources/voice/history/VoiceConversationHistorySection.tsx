@@ -32,6 +32,9 @@ export type VoiceHistoryPageRow = Readonly<{
   render: () => React.ReactElement;
 }>;
 
+/** The line an action left on the row it was asked from. */
+export const VOICE_HISTORY_ACTION_MESSAGE_TEST_ID = 'voice-history-action-message';
+
 type VoiceConversation = ReturnType<
   typeof useVoiceConversationHistory
 >['conversations'][number];
@@ -125,6 +128,8 @@ const VoiceConversationRow = React.memo(function VoiceConversationRow(
   props: Readonly<{
     conversation: VoiceConversation;
     continueAvailable: boolean;
+    /** Why this conversation could not be opened or continued just now. */
+    message: string | null;
     onContinue: (address: SessionAddress) => void;
     onOpen: (address: SessionAddress) => void;
   }>,
@@ -140,7 +145,7 @@ const VoiceConversationRow = React.memo(function VoiceConversationRow(
   // Unknown eligibility (null) is not a refusal: Continue resolves that exact conversation.
   const retired = conversation.canContinue === false;
   // The time sits in the meta column; the description speaks only when the row needs something said.
-  const subtitle = conversation.hasBlockedInputs
+  const subtitle = props.message ? props.message : conversation.hasBlockedInputs
     ? t('workStatus.buckets.needs_you')
     : retired
       ? t('settingsVoice.history.conversationReadOnly')
@@ -151,11 +156,12 @@ const VoiceConversationRow = React.memo(function VoiceConversationRow(
       title={conversation.title}
       titleLines={1}
       subtitle={subtitle}
+      subtitleTestID={props.message ? VOICE_HISTORY_ACTION_MESSAGE_TEST_ID : undefined}
       detail={when}
       // With a fine pointer the time owns the trailing edge and steps aside for Continue.
       detailStyle={besideMeta ? undefined : continueRevealed && !retired ? detailYielded : detailAtEdge}
       subtitleStyle={
-        conversation.hasBlockedInputs
+        conversation.hasBlockedInputs && !props.message
           ? { color: theme.colors.state.attention.textForeground }
           : undefined
       }
@@ -196,8 +202,11 @@ export function useVoiceConversationHistoryRows(
     query?: string;
     onContinue: (address: SessionAddress) => void;
     onOpen: (address: SessionAddress) => void;
+    /** The conversation an action message belongs to, by Session address key. */
+    messageKey?: string | null;
+    message?: string | null;
   }>,
-): readonly VoiceHistoryPageRow[] {
+): Readonly<{ rows: readonly VoiceHistoryPageRow[]; empty: boolean; messagePlaced: boolean }> {
   const history = useVoiceConversationHistory(props.query);
   const voiceIdle = React.useSyncExternalStore(
     subscribeToVoiceSessionSnapshot,
@@ -206,7 +215,7 @@ export function useVoiceConversationHistoryRows(
   );
   const state = resolveListState(history);
   const { conversations, loadNext, retry } = history;
-  const { onContinue, onOpen } = props;
+  const { onContinue, onOpen, messageKey, message = null } = props;
   const [loadingMore, setLoadingMore] = React.useState(false);
   const loadMore = React.useCallback(() => {
     setLoadingMore(true);
@@ -217,7 +226,11 @@ export function useVoiceConversationHistoryRows(
   }, [retry]);
   const loadMoreBusy = loadingMore || (state.busy && !state.pending);
 
-  return React.useMemo((): readonly VoiceHistoryPageRow[] => {
+  // Only a settled list that is known to be whole is empty; anything else may hold more.
+  const empty = conversations.length === 0 && !state.failed && !state.pending
+    && history.coverageComplete && !state.hasMore;
+
+  const rows = React.useMemo((): readonly VoiceHistoryPageRow[] => {
     // The page header already says what History is for; the section is named, not described again.
     const title = t('settingsVoice.history.conversationsTitle');
     const sectionState = (
@@ -267,8 +280,7 @@ export function useVoiceConversationHistoryRows(
           ),
         ];
       }
-      // Only a settled list that is known to be whole is empty; anything else may hold more.
-      if (history.coverageComplete && !state.hasMore) {
+      if (empty) {
         return [
           {
             key: 'conversations:empty',
@@ -358,6 +370,7 @@ export function useVoiceConversationHistoryRows(
                 key={sessionAddressKey(conversation.address)}
                 conversation={conversation}
                 continueAvailable={voiceIdle}
+                message={sessionAddressKey(conversation.address) === messageKey ? message : null}
                 onContinue={onContinue}
                 onOpen={onOpen}
               />
@@ -392,9 +405,11 @@ export function useVoiceConversationHistoryRows(
     return rows;
   }, [
     conversations,
-    history.coverageComplete,
+    empty,
     loadMore,
     loadMoreBusy,
+    message,
+    messageKey,
     onContinue,
     onOpen,
     retryList,
@@ -406,4 +421,7 @@ export function useVoiceConversationHistoryRows(
     state.pending,
     voiceIdle,
   ]);
+  // Opening can find that a conversation is gone, which takes its row away too.
+  const messagePlaced = conversations.some(({ address }) => sessionAddressKey(address) === messageKey);
+  return { rows, empty, messagePlaced };
 }

@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtemp, mkdir, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,19 +6,21 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   buildConnectedServiceCredentialRecord,
+  QualifiedConnectedAccountGroupV4Schema,
   QualifiedConnectedAccountListResponseV4Schema,
   sealAccountScopedBlobCiphertext,
 } from '@happier-dev/protocol';
 import type { Credentials } from '@/persistence';
 import type { ApiClient } from '@/api/api';
 import { formatPiSessionDirectoryForCwd } from '@happier-dev/plugins-pi/agent/sessionFiles';
-import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from './requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { bindSpawnPurposeSelections, resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from './requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { createClaudeForegroundConnectedAccountFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.codexConnectedServices.testkit';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -55,7 +58,7 @@ let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => {
   runtime = await createAdmittedPluginRuntimeFixture({
     controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.pi', 'happier.agent.opencode', 'happier.voice.openai'] },
+    runtimeOptions: { pluginIds: ['happier.agent.pi', 'happier.agent.opencode', 'happier.voice.openai', 'happier.agent.claude'] },
   });
 });
 afterAll(async () => { await runtime?.dispose(); });
@@ -411,4 +414,75 @@ describe('resolveConnectedServiceAuthForSpawn §2 resume-reachability gate', () 
     expect(gateError.failurePhase).toBe('continuity');
     expect(gateError.reason).toBe('pi_session_file_not_found');
   });
+});
+
+it.each(['profile', 'pool'] as const)('admits a Session open after Claude proves its conversation is gone and keeps strict reuse closed (%s)', async (selection) => {
+  const account = await createClaudeForegroundConnectedAccountFixture();
+  const cwd = await makeTempDir('happier-claude-gate-project-');
+  const nativeHome = await makeTempDir('happier-claude-gate-native-');
+  await account.dependenciesFor(runtime.registry, cwd);
+  try {
+    const group = selection === 'pool' ? QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: { service: account.service, groupId: 'work-pool' }, incarnation: 'claude-pool',
+      displayName: 'Work pool', policy: { strategy: 'manual', autoSwitch: false },
+      activeConnectedAccountId: 'work', generation: 1, runtimeStateRevision: 0, state: {},
+      createdAt: 1, updatedAt: 2,
+      members: [{ v: 1, connectedAccountId: 'work', priority: 0, enabled: true, state: {}, createdAt: 1, updatedAt: 2 }],
+    }) : null;
+    const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({
+      service: account.service,
+      accounts: [{
+        ref: { service: account.service, accountId: 'work' }, status: 'connected', authenticationModeId: 'oauth',
+        revisionSemantics: 'revisioned', credentialRevision: account.revision,
+        configurationReady: true, configurationRevision: 'configuration-1', scopes: [],
+      }],
+    });
+    const params = {
+      agentId: 'claude',
+      connectedServicesBindingsRaw: group ? {
+        v: 2, bindingsByServiceId: {
+          'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'group', groupId: group.ref.groupId },
+        },
+      } : account.connectedServices,
+      ...(group ? { qualifiedConnectedAccountApi: {
+        readGroup: async () => group, listAccounts: async () => accounts,
+      } } : {}),
+      materializationKey: 'claude-gate-session',
+      activeServerDir: await makeTempDir('happier-claude-gate-server-'),
+      baseDir: await makeTempDir('happier-claude-gate-materialized-'),
+      sessionDirectory: cwd,
+      credentials: account.credentials,
+      api: account.api,
+      connectedAccountsOwner: account.owner,
+      activateQualifiedPurposeBindings: (snapshot, selections) => account.owner.activateSessionPurposeBindings({
+        sessionId: 'claude-gate-session', purposes: snapshot.purposes,
+        bindings: bindSpawnPurposeSelections(snapshot.bindings, selections),
+      }),
+      accountSettings: {
+        connectedServicesProviderStateSharingSettingsV1: {
+          v: 1, defaults: { configMode: 'linked', stateMode: 'shared' },
+          byAgentId: {}, acknowledgedRisksByAgentId: {},
+        },
+      },
+      processEnv: { HOME: nativeHome, USERPROFILE: nativeHome, CLAUDE_CONFIG_DIR: nativeHome },
+      vendorResumeId: '019e461b-0000-7000-8000-000000000001',
+      resumeReachabilityRequired: true,
+      resolveQualifiedPurposeBindingSnapshot: (bindings) =>
+        resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+          agentId: 'claude', bindings, contributions: runtime.registry.contributes,
+        }),
+    } satisfies Parameters<typeof resolveConnectedServiceAuthForSpawn>[0];
+    await expect(resolveConnectedServiceAuthForSpawn(params)).rejects.toMatchObject({
+      name: 'ConnectedServiceSpawnResumeUnreachableError',
+      reason: 'codex_continuation_unreachable',
+      conversationGone: true,
+    });
+    const sessionOpen = { ...params, resumeReachabilityContext: 'session_open' as const };
+    const opened = await resolveConnectedServiceAuthForSpawn(sessionOpen);
+    if (opened) materializationCleanups.push(async () => {
+      try { await opened.cleanupOnExit?.(); }
+      finally { await opened.materializationPurposeLease?.dispose(); }
+    });
+    expect(opened?.env.ANTHROPIC_OAUTH_TOKEN).toBe('work-access');
+  } finally { vi.mocked(axios.get).mockRestore(); }
 });

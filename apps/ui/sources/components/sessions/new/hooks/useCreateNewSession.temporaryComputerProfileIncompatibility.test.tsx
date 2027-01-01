@@ -263,7 +263,7 @@ describe('New Session Send on a Temporary computer with an unresolvable Profile'
 
             expect(hook.getCurrent().status).toBe('failed');
             expect(modalAlertSpy).toHaveBeenCalledTimes(1);
-            expect(settled).toHaveBeenCalledWith({ status: 'rejected' });
+            expect(settled).toHaveBeenCalledWith(expect.objectContaining({ status: 'rejected', personTold: true }));
         } finally {
             await hook.unmount();
         }

@@ -49,12 +49,13 @@ function createAccountClient(params: Readonly<{
         contentPublicKey: Uint8Array | null;
         contentPublicKeySig: Uint8Array | null;
         pqSigningPublicKey?: Uint8Array | null;
+        xWingContentPublicKey?: Uint8Array | null;
     }>;
     updateCounts?: ReadonlyArray<number>;
 }>) {
     const findUnique = vi.fn();
     for (const row of params.rows) {
-        findUnique.mockResolvedValueOnce({ pqSigningPublicKey: null, ...row });
+        findUnique.mockResolvedValueOnce({ pqSigningPublicKey: null, xWingContentPublicKey: null, ...row });
     }
     const updateMany = vi.fn();
     for (const count of params.updateCounts ?? []) {
@@ -277,8 +278,8 @@ describe("accountContentKeyAdmission", () => {
         };
         const client = createAccountClient({
             rows: [
-                { ...account, pqSigningPublicKey: null },
-                { ...account, pqSigningPublicKey: new Uint8Array(1952) },
+                account,
+                { ...account, pqSigningPublicKey: new Uint8Array(1952), xWingContentPublicKey: new Uint8Array(1216) },
                 { ...account, contentPublicKeySig: binding.contentPublicKeySignature },
             ],
             updateCounts: [0],
@@ -299,6 +300,7 @@ describe("accountContentKeyAdmission", () => {
             contentPublicKey: binding.contentPublicKey,
             contentPublicKeySig: binding.contentPublicKeySignature,
             pqSigningPublicKey: new Uint8Array(1952),
+            xWingContentPublicKey: new Uint8Array(1216),
         };
         const client = createAccountClient({ rows: [account, account] });
         const requested = {
@@ -312,6 +314,21 @@ describe("accountContentKeyAdmission", () => {
         await expect(admitAccountContentKey(client.client, { ...requested, contentPublicKey: createBinding().contentPublicKey }))
             .resolves.toEqual({ status: "key_mismatch" });
         expect(client.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("still admits the first content key of an Account that has only its signing key", async () => {
+        const binding = createBinding();
+        const account = { publicKey: binding.accountPublicKeyHex, contentPublicKey: null, contentPublicKeySig: null,
+            pqSigningPublicKey: new Uint8Array(1952) };
+        const client = createAccountClient({ rows: [account, account,
+            // Another sign-in stored the same key first.
+            { ...account, contentPublicKey: binding.contentPublicKey, contentPublicKeySig: binding.contentPublicKeySignature }],
+            updateCounts: [0] });
+        await expect(admitAccountContentKey(client.client, {
+            accountId: "account-1",
+            contentPublicKey: binding.contentPublicKey,
+            contentPublicKeySignature: binding.contentPublicKeySignature,
+        })).resolves.toMatchObject({ status: "unchanged" });
     });
 
     it("reports an e2ee Account missing its signing key as inconsistent", () => {

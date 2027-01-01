@@ -247,7 +247,8 @@ async function planHoldInTx(tx: Tx, input: Readonly<{
         throw new SandboxCreditError('plan_lapsed');
     }
     // A Team the person left pays for nothing more; their other hours don't take over.
-    const source = (await readHomeComputerSourcesInTx(tx, input.accountId, input.env, input.now, plans, input.seatedTeams)).find(({ team }) => (team?.id ?? null) === input.teamId);
+    const sources = await readHomeComputerSourcesInTx(tx, input.accountId, input.env, input.now, plans, input.seatedTeams);
+    const source = findHomeComputerSource(sources, input.teamId);
     if (!source) throw new SandboxCreditError('insufficient_credits');
     const wallet = await readSandboxWalletInTx(tx, input, source.allowance, input.now);
     const available = Math.max(wallet.availableIncluded, 0) + Math.max(wallet.availablePurchased, 0);
@@ -273,6 +274,10 @@ export async function readHomeComputerSourcesInTx(tx: Tx, accountId: string, env
     return [{ team: null, allowance: access.who === 'nobody' ? { kind: 'disabled' }
         : access.standardHoursPerPersonPerMonth === undefined ? { kind: 'unlimited' }
         : { kind: 'limited', value: access.standardHoursPerPersonPerMonth } }];
+}
+
+export function findHomeComputerSource(sources: readonly CloudComputerSource[], teamId: string | null) {
+    return sources.find(({ team }) => (team?.id ?? null) === teamId);
 }
 
 function teamProviderHold(maxSeconds: number = HOLD_SECONDS) {
@@ -450,9 +455,10 @@ export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     const holder = await readComputeLeaseEntryInTx(tx, lease, env);
     const { kind, entry } = holder;
     const rental = readBrokerRentalLeaseResource(lease.resource);
-    if (rental && (!entry || kind === 'team' && (!rental.entryDigest
-        || entry.broker?.signedEntry.entry.settings.rentalTeamId !== lease.teamId
-        || !matchesSignedBrokerRentalTerms(entry, rental.entryDigest)))) throw new SandboxCreditError('lease_unavailable');
+    // The Broker retains the original credential for an allocated computer. The Home checks the live Team offer for funding.
+    if (rental && (!entry || kind === 'team' && (!rental.entryDigest || !entry.broker
+        || entry.broker.signedEntry.entry.settings.rentalTeamId !== lease.teamId
+        || !matchesSignedBrokerRentalTerms(entry, entry.broker.entryDigest)))) throw new SandboxCreditError('lease_unavailable');
     if (input.ifExpiresAt && input.ifExpiresAt.getTime() !== lease.expiresAt.getTime()) return { expiresAt: lease.expiresAt };
     const baseAt = Math.max(lease.expiresAt.getTime(), input.now.getTime());
     const maxSeconds = input.latestEndAt === undefined ? undefined : Math.floor((input.latestEndAt - baseAt) / 1000);
@@ -844,6 +850,7 @@ export type LoadedHostedSandboxLeaseForSettlement = Readonly<{
     startedAt: Date | null;
     hibernatedAt: Date | null;
     providerResourceId: string | null;
+    resource: unknown;
 }>;
 
 type SandboxCreditEntryInsert = {
@@ -877,6 +884,12 @@ export async function settleLoadedHostedSandboxLeaseInTx(
     if (lease.fenceToken !== input.fenceToken || !activeStatuses.includes(lease.status as typeof activeStatuses[number]))
         throw new SandboxCreditError('lease_unavailable');
     if (input.status === 'failed' && lease.status !== 'reserved') throw new SandboxCreditError('lease_unavailable');
+    // An unanswered Broker Start can have ordered a computer even when the Home canceled the row.
+    // Keep the reservation visible to the Broker sweep until it confirms absence or records a stopped resource.
+    if (lease.status === 'reserved' && lease.providerResourceId === null && !input.confirmedAbsent
+        && readBrokerRentalLeaseResource(lease.resource)?.start) {
+        return options?.skipReadback ? undefined : await tx.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });
+    }
     // A failed Wake releases the hold. Confirmed absence also ends retained storage.
     if (input.status === 'failed' && lease.hibernatedAt !== null) {
         const reverted = await tx.hostedSandboxLease.updateMany({

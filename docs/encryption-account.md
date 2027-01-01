@@ -1187,7 +1187,11 @@ preset. An E2EE preset launches in one of these ways:
   starts, seals the selected saved sign-in to that computer.
 - **Prepared Workflow.** A Workflow the person prepared and approved can start a
   computer on schedule with their devices off, through a private Broker or a
-  prepared copy of that exact preset revision.
+  prepared copy of that exact preset revision. Through the private Broker, a
+  signed SEP-3415 event can do the same. The Broker verifies the event itself and
+  seals its content to its own key, so only the Broker and the started computer
+  read it. The Home stores the sealed content, and the app's Run page says that it
+  can't be shown there.
 - **The person's own Machine.** It opens the preset as its keyholding controller.
 
 An agent reads the E2EE presets its person can open in the UI, including Team
@@ -2560,11 +2564,22 @@ keys. A contradictory key or an incompatible retained binding returns
 history rules out returning to the initial recipient even if its proof survives.
 When the cohort changes during the first enrollment, a still-current client
 can prepare and sign the new cohort.
-`enroll_pq` stays refused for Plain Accounts. For an unenrolled Plain Account,
-`prepare_pq_enrollment` replies `ready` with the enrollment facts, and the
-Account's first conversion to E2EE admits the enrollment inside the conversion.
-That admission requires a Plain Account with no PQ enrollment, no recovery
-history and no predecessor reader, and it refuses a candidate that names one.
+`enroll_pq` stays refused for Plain Accounts. A Plain Account that signs in with
+a recovery key enrolls its ML-DSA-65 signing key alone with `enroll_signing_key`:
+the original key and the new key sign one binding of Home, Account, locator and
+new key. Home stores that key and no content key, recipient or write policy, so
+`Account.encryptionMode` and every content decision stay as they were. Currentness
+reports `signingKeyEnrollmentRequired` until then, and the app, the daemon and an
+explicit CLI recovery-key sign-in act on it. A repeat with the same key succeeds;
+another key is refused. Accounts without a recovery key never get the field.
+
+For a Plain Account without a recipient, `prepare_pq_enrollment` replies `ready`
+with the enrollment facts and the signing key it already has, and the
+Account's first conversion to E2EE admits the full enrollment inside the conversion.
+That admission requires no recipient, no recovery history and no predecessor
+reader, and it refuses a candidate that names one or changes the signing key. An
+Account with a signing key signs the conversion with it. Turning encryption off
+keeps the keys, so turning it on again uses the same signing key.
 
 Issued 0.3 Account proofs explicitly name Ed25519 for bootstrap or ML-DSA-65
 for an enrolled Account. The signed input includes the Home audience, locator,
@@ -2623,11 +2638,11 @@ the predecessor enrollment cohort, and the write-switch readiness census.
 Existing Machine rows default to Full. A Restricted row cannot read or update
 an upgrade slot even if an old capsule is still stored.
 
-The installed Ed25519 registration proof also binds the X-Wing public key
+The installed registration proof also binds the X-Wing public key
 derived from the existing per-installation seed. Registration stores the
 recipient independently of the optional upgrade request. Exact prepared birth
 and signed Session spawn admission carry the recipient beside the installation
-ID and Ed25519 key. The ordinary Machine census omits the X-Wing key. This
+ID and ML-DSA-65 key. The ordinary Machine census omits the X-Wing key. This
 prepares installation-addressed delivery in 0.3. Separate Send writers remain
 held until their requester-child reader is verified on the carrying cut.
 
@@ -2856,16 +2871,15 @@ switch until the queue drains.
 
 Account mode changes go through `POST /v1/account/encryption/migrate`.
 The Account encryption PATCH accepts only key enrollment operations.
-In 0.3 development, the Artifact conversion advances the header and body
-versions so existing readers refresh and pre-switch edits conflict. The same
-transaction retains the former head with the converted body, the original
-writer and timestamp, and provenance sealed for that version. This adds a
-history entry and charges its body and provenance bytes to the existing storage
-budget. Both versions use the same converted blob. A switch keeps all available
-versions even at the configured retention count. An ordinary save or trim
-applies the existing retention policy. The mode-switch App producer and Home
-schema ship together so the request includes the former head’s provenance when
-present. The converted Artifact head keeps its last edit time.
+In 0.3 development, a mode switch converts Artifact heads and saved versions
+in place. It advances the header version so readers refresh and pre-switch
+edits conflict. Each body keeps its version number, writer, and edit time.
+Provenance stays bound to its own body version. History and retention are
+unchanged. The existing storage budget applies to the converted bytes, including
+any change from sealing the content.
+Hosted Data View consent is withdrawn by the switch. New consent can publish
+from the same body version. An edit still requires consent for the newer body
+version.
 In 0.3 development, the Account holding a Deployment Version converts its
 stored content even after the author loses deploy access or the Environment is
 deleted. When switching to E2EE, the App requests the Version's current
@@ -2875,7 +2889,9 @@ Ordinary reads and recipient census keep their deploy access rules.
 A mode switch uses the existing pending Deploy cancellation in the same
 transaction for Environments owned by the Account. A waiting intent uses the
 Environment's Artifact content mode, so a new Deploy captures the intent again
-after the switch. Team Environments keep their own custody. The switch also
+after the switch. When the Environment's content head moves, its revision also
+advances so a Hosted Events body prepared under the old key conflicts. Team
+Environments keep their own custody. The switch also
 withdraws the Account's hosted Workflow arms through the existing withdrawal
 owner.
 
@@ -2967,19 +2983,17 @@ left in the old Account mode.
 Approved amendment `PLAINTEXT-ACCOUNTS-2026-07-30.7` adds one request-size-bounded
 `sessions: assert_empty | migrate` directive to the existing Account transition.
 Each migration item covers exactly one active or archived layout-1 Session and
-carries `sessionId`, expected layout `1`, exact metadata and Agent-state versions,
-the exact expected owner envelope, and the exact target owner envelope. The 0.3
-development display extension also accepts optional target `ownerDisplay`, sealed
-under the target Account mode from the already-open full owner document. It uses
-the same owner-display semantic projector and needs no Session key or invented
-shared document. The existing canonical request/signature includes this leaf.
-The server
-uses Account-first lock order and the existing Session tuple CAS/projector, changes
-only the owner envelope and its display leaf plus canonical versions/cursors,
-completes every Session
-rewrite before the final Account mutation, and rolls the whole transition back on
-conflict. It does not re-encrypt Session transcripts or change Session mode, keys,
-sharing, lifecycle, or archive state.
+carries `sessionId`, expected layout `1`, the exact source and target owner
+envelopes, and the source owner display envelope when the inventory exposes it.
+The App seals the optional target `ownerDisplay` from the already-open full owner
+document using the owner-display projector and target Account mode. The canonical
+request binds both display leaves. The Home uses Account-first lock order and
+keeps the exact stored owner metadata and display projection in the rewrite
+condition. It rewrites the owner leaves, publishes the Session change and rolls
+back the Account switch on conflict. Metadata and Agent-state versions can
+advance while the inventory is open. Both the switch and its replay preserve
+shared Session writes and pending questions when the owner leaves still match.
+Session mode, keys, sharing, lifecycle and archive state stay intact.
 
 That same update preserves validated current shared display bytes and outer
 linkage, replacing the owner leaf or removing it when no producer was supplied.

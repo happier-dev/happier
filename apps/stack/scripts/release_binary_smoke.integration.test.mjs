@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -33,7 +34,7 @@ function runWithHardTimeout(command, args, options) {
   const timeoutMs = Number(options.timeout ?? 0);
   if (process.platform === 'linux' && commandExists('timeout') && timeoutMs > 0) {
     const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-    return spawnSync('timeout', ['--signal=KILL', '--kill-after=30s', `${timeoutSeconds}s`, command, ...args], {
+    return spawnSync('timeout', ['--signal=TERM', '--kill-after=30s', `${timeoutSeconds}s`, command, ...args], {
       ...options,
       timeout: undefined,
     });
@@ -107,6 +108,7 @@ test('compiled happier and server binaries execute from isolated cwd', async (t)
   // Load authored workspace exports in release control without preloading them into Expo.
   const buildEnv = { ...process.env, NODE_OPTIONS: '' };
 
+  const cliBuildStartedAt = performance.now();
   const buildCli = runWithHardTimeout(
     process.execPath,
     releaseControlNodeArgs([
@@ -129,6 +131,7 @@ test('compiled happier and server binaries execute from isolated cwd', async (t)
       timeout: 15 * 60 * 1000,
     }
   );
+  t.diagnostic(`CLI build took ${Math.round((performance.now() - cliBuildStartedAt) / 1000)} s`);
   assert.equal(buildCli.status, 0, formatSpawnSyncResult(buildCli));
 
   const cliArtifactPath = join(repoRoot, 'dist', 'release-assets', 'cli', `happier-v${version}-${target}.tar.gz`);
@@ -164,6 +167,19 @@ test('compiled happier and server binaries execute from isolated cwd', async (t)
   );
 
   if (isLinuxTarget(target)) {
+    const uiWebDist = join(repoRoot, 'apps', 'ui', 'dist');
+    if (!existsSync(join(uiWebDist, 'index.html'))) {
+      const { prepareUiWebDist } = await import('../../../scripts/pipeline/release/lib/binary-release.mjs');
+      const { resolveUiWebBuildEnvForChannel } = await import('../../../scripts/pipeline/release/lib/public-release-rings.mjs');
+      await prepareUiWebDist({
+        repoRoot,
+        env: { ...buildEnv, ...resolveUiWebBuildEnvForChannel('preview', buildEnv) },
+      });
+    }
+
+    const { preparePublicRendererAssets } = await import('../../server/scripts/preparePublicRendererAssets.mjs');
+    await preparePublicRendererAssets({ incremental: true });
+    const serverBuildStartedAt = performance.now();
     const buildServer = runWithHardTimeout(
       process.execPath,
       releaseControlNodeArgs([
@@ -171,6 +187,7 @@ test('compiled happier and server binaries execute from isolated cwd', async (t)
         '--channel=preview',
         `--version=${version}`,
         `--targets=${target}`,
+        `--ui-web-dist=${uiWebDist}`,
       ]),
       {
         cwd: repoRoot,
@@ -181,6 +198,7 @@ test('compiled happier and server binaries execute from isolated cwd', async (t)
         timeout: 15 * 60 * 1000,
       }
     );
+    t.diagnostic(`Server build took ${Math.round((performance.now() - serverBuildStartedAt) / 1000)} s`);
     assert.equal(buildServer.status, 0, formatSpawnSyncResult(buildServer));
 
     const serverArtifactPath = join(repoRoot, 'dist', 'release-assets', 'server', `happier-server-v${version}-${target}.tar.gz`);

@@ -12,10 +12,12 @@ import type { AgentMessage } from '../../../../cli/src/agent/core/AgentMessage';
 import { createNativeAgentExecutionRunHostRuntime } from '../../../../cli/src/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { readSavedReviewDocument } from '../../../../cli/src/agent/executionRuns/profiles/review/savedReviewDocument';
 import { computeReviewContentArtifactTagV1, projectReviewResultEvidenceV1, ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { evaluateWorkflowGoalV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
+import { readCliReviewRoundEvidence } from '../../../../cli/src/agent/reviews/readReviewRoundEvidence';
 import { createAccountServerActionDeps } from '../../../../cli/src/api/accountServerActionDeps';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -42,12 +44,18 @@ import { resolveExecutionRunRuntimeBackendTarget, resolveExecutionRunRuntimeBack
 import type { ExecutionRunState } from '../../../../cli/src/agent/runtime/bridges/executionRun/executionRunTypes';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { createCliActionDeps } from '../../../../cli/src/session/actions/createCliActionDeps';
+import { registerMachineSessionGoalRpcHandlers } from '../../../../cli/src/api/machine/rpcHandlers.sessionGoals';
 import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionOrganizationRoutes } from '@/app/api/routes/session/registerSessionOrganizationRoutes';
+import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerReviewHumanRoutes } from './reviewHumanRoutes';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { registerTeamRoutes } from '@/app/teams/registerTeamRoutes';
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { inTx } from '@/storage/inTx';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
@@ -107,6 +115,33 @@ import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automation
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createTrustedMachineInstallation, createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
 import * as machineRpc from '../../../../cli/src/session/transport/rpc/machineRpc';
+import * as machineRegistration from '../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
+import { createWorkflowGoalReviewReader, nameWorkflowGoalAccount } from '../../../../cli/src/daemon/workflows/workflowGoalChecks';
+import { registerSessionControlHandlers } from '../../../../cli/src/rpc/handlers/sessionControls';
+import { createCliActionExecutorFromCredentials } from '../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createActionSettingsProvider } from '../../../../cli/src/settings/actionsSettingsProvider';
+import { createLiveGoalReviewReader } from '../../../../cli/src/session/goalControls/liveGoalReviewReader';
+import type { RpcHandlerContext } from '../../../../cli/src/api/rpc/types';
+import { completeSessionGoalWithReviewsV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, decodeBase64 } from '@happier-dev/protocol';
+import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { Server, type Socket } from 'socket.io';
+import { createSessionRpcAuthorization } from '../../../../cli/src/api/session/client/sessionRpcAuthorization';
+import { RpcHandlerManager } from '../../../../cli/src/api/rpc/RpcHandlerManager';
+import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { buildRpcMethodRoom } from '@/app/api/socket/rpc/rpcMethodRoom';
+import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
+import { resolveSessionScopedSocketBinding } from '@/app/api/socket/sessionScopedBinding';
+import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
+import { createAuthenticatedFakeSocket, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
+import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -145,7 +180,11 @@ describe('Review read Actions through authenticated HTTP', () => {
         artifactsRoutes(app);
         registerAccountEncryptionRoutes(app);
         registerProjectAccountRowRoutes(app);
+        projectSourceRoutes(app);
+        registerTeamRoutes(app);
         registerSessionListingRoutes(app);
+        registerSessionReadBatchRoute(app);
+        registerSessionPatchRoute(app);
         registerSessionOrganizationRoutes(app);
         registerReviewHumanRoutes(app);
         registerWorkflowRunStorageRoutes(app);
@@ -460,25 +499,10 @@ describe('Review read Actions through authenticated HTTP', () => {
             executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
         });
         const reviewersFor = (accountId: string) => [{ kind: 'person' as const, principal: { kind: 'account' as const, accountId }, required: true }];
-        const { buildProjectRouteHref } = await import('../../../../ui/sources/components/projects/detail/projectRouteState');
-        const { parseSessionPaneUrlState } = await import('../../../../ui/sources/components/sessions/panes/url/sessionPaneUrlState');
-        const { createComparisonReviewExecutionRunDraftDetailsTab } = await import('../../../../ui/sources/components/sessions/runs/launcher/executionRunLauncherModel');
-        const { ComparisonReviewDraftInputSchema } = await import('../../../../ui/sources/components/sessions/runs/launcher/useExecutionRunLauncherDraft');
-        const start = (executor: ReturnType<typeof executorFor>, accountId: string, headOid: string, originRunId?: string) => {
-            const comparison = { kind: 'revisionRange', baseOid, headOid } as const;
-            const href = buildProjectRouteHref({ workspaceRefId: 'experiment-project', serverId: origin, segment: 'changes',
-                activeRootPath: harness.baseDir, defaultRootPath: harness.baseDir,
-                details: { kind: 'scmReview', comparison, view: 'files', ...(originRunId === undefined ? {} : { originRunId }) } });
-            const page = parseSessionPaneUrlState(Object.fromEntries(new URL(href, origin).searchParams))?.details;
-            if (page?.kind !== 'scmReview' || page.comparison?.kind !== 'revisionRange') throw new Error('Expected the experiment comparison page');
-            const tab = createComparisonReviewExecutionRunDraftDetailsTab({ cwd: harness.baseDir,
-                comparison: page.comparison, originRunId: page.originRunId, scopeLabel: 'Changes', defaultWalkthrough: false },
-                { machineId, cwd: harness.baseDir });
-            const draft = ComparisonReviewDraftInputSchema.parse(JSON.parse(JSON.stringify(tab.resource)).comparisonReview);
-            return executor.execute('review.start', { target: { kind: 'detached' }, cwd: draft.cwd,
-                source: draft.comparison, instructions: 'Review the experiment.', reviewers: reviewersFor(accountId),
-                ...(draft.originRunId === undefined ? {} : { originRunId: draft.originRunId }) }, { ...context, externalActionTarget: target });
-        };
+        const start = (executor: ReturnType<typeof executorFor>, accountId: string, headOid: string, originRunId?: string) =>
+            executor.execute('review.start', { target: { kind: 'detached' }, cwd: harness.baseDir,
+                source: { kind: 'revisionRange', baseOid, headOid }, instructions: 'Review the experiment.', reviewers: reviewersFor(accountId),
+                ...(originRunId === undefined ? {} : { originRunId }) }, { ...context, externalActionTarget: target });
         const list = async (token: string, limit = 10, cursor?: string) => {
             const response = await app.inject({ method: 'POST', url: '/v1/reviews/list', headers: { authorization: `Bearer ${token}` },
                 payload: { originRunId: run.id, limit, ...(cursor === undefined ? {} : { cursor }) } });
@@ -584,9 +608,23 @@ describe('Review read Actions through authenticated HTTP', () => {
                 attribution: { serverId: origin, accountId: requester.accountId, machineId: randomUUID(), installationId: randomUUID() } } });
             if (!requesterPorts) throw new Error('Expected requester Review ports');
             type Records = typeof requesterPorts.reviewRecords;
+            const oldHead = 'a'.repeat(40), currentHead = 'b'.repeat(40);
+            const machineId = randomUUID();
+            const locator = { providerId: 'github', repository: 'example/repo', number: 17 };
+            const sourceAction = {
+                action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' },
+                input: { owner: 'example', repo: 'repo', pullNumber: 17 },
+            };
             const runRound = async (records: Records, reviewId: string, title: string, round: { newRound?: true }, whileRunning: () => Promise<void>) => {
+                const reviewedHead = round.newRound ? currentHead : oldHead;
+                const comparisonId = reviewedHead.padEnd(64, '0');
                 const { reviewRound, updateHandle } = await records.start({ reviewId, title, subjectKind: 'comparison', sourceKind: 'direct',
-                    sourceSessionId: session.id, reviewerIds: ['reviewer'], startedAt: Date.now(), ...round });
+                    sourceSessionId: session.id, reviewerIds: ['reviewer'], startedAt: Date.now(), ...round,
+                    reviewedHead, comparisonId, comparisonCapture: {
+                        target: { kind: 'machine', machineId },
+                        input: { cwd: harness.baseDir, sessionId: session.id, comparisonId,
+                            source: { kind: 'pullRequest', locator: { ...locator, headOid: reviewedHead, sourceAction } } },
+                    } });
                 const run = { kind: 'execution' as const, runId: randomUUID(), machineId: randomUUID(), sessionId: session.id };
                 await records.linkExecutionRun({ ...reviewRound, run, updateHandle });
                 await whileRunning();
@@ -626,6 +664,60 @@ describe('Review read Actions through authenticated HTTP', () => {
             await expectList(requester, [requested(2)]);
             await expectList(viewer, [requested(2)]);
             await expectList(outsider, []);
+
+            const readCurrentHead = vi.fn(async () => ({
+                success: true as const, observation: { kind: 'pullRequestHead', locator, headOid: currentHead },
+            }));
+            const readRound = (who: typeof owner, roundOrdinal: number) => {
+                const executor = createActionExecutor({
+                    ...createAccountServerActionDeps({
+                        token: who.credentials.token, credentials: who.credentials, serverId: origin, serverHttpBaseUrl: origin,
+                        installedReviewCredentials: owner.credentials,
+                    }),
+                    // The comparison computer is the external boundary in this Home fixture.
+                    scmActionExecute: async ({ actionId, input, context }) => {
+                        expect(actionId).toBe('scm.diffSummary.capture');
+                        expect(context.runtimeAccountId).toBe(who.accountId);
+                        expect(context.externalActionTarget).toEqual({ kind: 'machine', machineId });
+                        expect(input).toMatchObject({ cwd: harness.baseDir, sessionId: session.id, projection: { kind: 'pullRequestHead' },
+                            source: { kind: 'pullRequest', locator: { ...locator, sourceAction } } });
+                        expect(input).not.toHaveProperty('comparisonId');
+                        return readCurrentHead();
+                    },
+                });
+                return readCliReviewRoundEvidence({ reviewId: requestedId, roundOrdinal }, {
+                    credentials: who.credentials,
+                    serverHttpBaseUrl: origin,
+                    context: { surface: 'cli', authority: 'present_user', serverId: origin,
+                        runtimeAccountId: who.accountId, bypassApprovals: true },
+                    execute: (actionId, input, context) => executor.execute(actionId, input, context),
+                });
+            };
+            await db.reviewRequestedReviewer.create({ data: { reviewId: requestedId, roundOrdinal: 2,
+                principalKey: `account:${requester.accountId}`, principal: { kind: 'account', accountId: requester.accountId }, required: true,
+                eligibleAccounts: { create: { accountId: requester.accountId } } } });
+            const old = await readRound(requester, 1);
+            const current = await readRound(requester, 2);
+            expect(old).toMatchObject({ admitted: true, record: { reviewId: requestedId, rounds: [{ ordinal: 1, reviewedHead: oldHead }] },
+                facts: { roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false } });
+            expect(current).toMatchObject({ admitted: true, record: { reviewId: requestedId, rounds: [{ ordinal: 2, reviewedHead: currentHead }] },
+                facts: { roundOrdinal: 2, requiredRepliesSettled: false, changesRequested: false, hasOpenFinding: false },
+                subject: { source: { kind: 'pullRequest', locator: { ...locator, headOid: currentHead } } } });
+            if (!old.admitted || !current.admitted) throw new Error('Review round read failed');
+            expect(projectReviewResultEvidenceV1(old).kind).toBe('changed');
+            expect(projectReviewResultEvidenceV1(current).kind).toBe('checked');
+            readCurrentHead.mockRejectedValueOnce(new Error('Computer disconnected'));
+            const offline = await readRound(requester, 1);
+            expect(offline).toMatchObject({ admitted: true, facts: old.facts });
+            expect(offline).not.toHaveProperty('subject');
+            await expect(readRound(outsider, 1)).resolves.toEqual({
+                address: { reviewId: requestedId, roundOrdinal: 1 }, admitted: false, reason: 'review_not_found',
+            });
+            await expect(readRound(requester, 3)).resolves.toEqual({
+                address: { reviewId: requestedId, roundOrdinal: 3 }, admitted: false, reason: 'review_round_not_admitted',
+            });
+            expect(readCurrentHead).toHaveBeenCalledTimes(3);
+
             await expect(runRound(viewer.records(), requestedId, 'Requested review', { newRound: true }, async () => {})).rejects.toThrow();
 
             for (const receiver of [viewer, owner]) {
@@ -1171,9 +1263,13 @@ describe('Review read Actions through authenticated HTTP', () => {
         });
     });
 
-    it.each((['private_default', 'team_default', 'team_required'] as const).flatMap(reviewCreationPolicy =>
-        (['engine', 'person'] as const).map(reviewerKind => ({ reviewCreationPolicy, reviewerKind }))))(
-        'applies the selected Session Project policy through review.start ($reviewCreationPolicy/$reviewerKind)', async ({ reviewCreationPolicy, reviewerKind }) => {
+    const audiencePolicyCases = (['private_default', 'team_default', 'team_required'] as const).flatMap(reviewCreationPolicy =>
+        (['engine', 'person'] as const).map(reviewerKind => ({ reviewCreationPolicy, reviewerKind, reviewerPolicy: 'none' as const })));
+    it.each([...audiencePolicyCases, ...(['team', 'project'] as const).map(reviewerPolicy => ({
+        reviewCreationPolicy: 'team_required' as const, reviewerKind: 'person' as const, reviewerPolicy,
+    }))])(
+        'applies the selected Session Project policy through review.start ($reviewCreationPolicy/$reviewerKind/$reviewerPolicy)',
+        async ({ reviewCreationPolicy, reviewerKind, reviewerPolicy }) => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             await makeShareEligibleForTest(owner.id, [outsider.id]);
@@ -1228,17 +1324,163 @@ describe('Review read Actions through authenticated HTTP', () => {
                         baseline: { machineId, directory: harness.baseDir }, roles: {}, ledSubtreeSessionIds: [],
                         workDepthLimit: 4, callerPermissionCeiling: 'read-only' },
                 } as const;
-                const result = await executor.execute('review.start', input, context);
-                expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-                if (!result.ok) throw new Error(result.error);
-                const receipt = readReviewStartActionResultV1(result.result, { reviewers });
-                if (receipt.kind !== 'native' || !receipt.reviewRound) throw new Error('Expected the admitted Review');
-                const artifactId = receipt.reviewRound.reviewId;
+                const startReview = async (selected = reviewers) => {
+                    const result = await executor.execute('review.start', { ...input, reviewers: selected }, context);
+                    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+                    if (!result.ok) throw new Error(result.error);
+                    const receipt = readReviewStartActionResultV1(result.result, { reviewers: selected });
+                    if (receipt.kind !== 'native' || !receipt.reviewRound) throw new Error('Expected the admitted Review');
+                    return receipt.reviewRound.reviewId;
+                };
+                const artifactId = await startReview();
                 expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({ projectSourceId: source.source.id });
                 const grants = await db.artifactGrant.findMany({ where: { artifactId } });
                 expect(grants).toMatchObject(reviewCreationPolicy === 'private_default' ? [] : [{ teamId: team.id,
                     accessLevel: 'edit', requiredByTeamPolicy: reviewCreationPolicy === 'team_required' }]);
                 expect(grants).toHaveLength(reviewCreationPolicy === 'private_default' ? 0 : 1);
+                if (reviewerPolicy !== 'none') {
+                    const teammate = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: teammate.id, role: 'member' } });
+                    const teamManager = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: teamManager.id, role: 'admin' } });
+                    const requiredReviewerAccountIds = [owner.id, teammate.id, outsider.id];
+                    let sourceRevision = source.source.revision;
+                    const humanToken = (accountId: string) => auth.createToken(accountId, undefined, {
+                        signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                    });
+                    const teamPolicyPath = homeDomainActionPathForMethod('teams.policy.set', 'POST');
+                    const sourcePath = `/v1/projects/sources/${source.source.id}`;
+                    const headersFor = (readerToken: string) => ({ authorization: `Bearer ${readerToken}` });
+                    const setPolicy = (readerToken: string, ids: string[]) => reviewerPolicy === 'team'
+                        ? app.inject({ method: 'POST', url: teamPolicyPath, headers: headersFor(readerToken),
+                            payload: { v: 1, teamId: team.id, requiredReviewerAccountIds: ids } })
+                        : app.inject({ method: 'PATCH', url: sourcePath, headers: headersFor(readerToken),
+                            payload: { serverId: origin, sourceId: source.source.id, expectedRevision: sourceRevision,
+                                patch: { requiredReviewerAccountIds: ids } } });
+                    const readHuman = (reviewId: string, readerToken: string) => app.inject({
+                        method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headersFor(readerToken),
+                    });
+                    const preview = (readerToken: string) => app.inject({ method: 'POST', headers: headersFor(readerToken),
+                        url: homeDomainActionPathForMethod(REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, 'POST'),
+                        payload: { projectSourceId: source.source.id },
+                    });
+                    const requested = (accountId: string, needsAccess: boolean, roundOrdinal = 1, requiredByPolicy = false) => expect.objectContaining({
+                        roundOrdinal, principal: { kind: 'account', accountId }, required: true, needsAccess,
+                        ...(requiredByPolicy ? { requiredByPolicy: true } : {}),
+                    });
+                    const explicitOnly = [requested(owner.id, false)];
+                    const before = await readHuman(artifactId, token);
+                    expect(before.statusCode, before.body).toBe(200);
+                    expect(before.json().requests).toEqual(explicitOnly);
+                    expect((await preview(token)).json()).not.toHaveProperty('requiredReviewerPolicySources');
+
+                    if (reviewerPolicy === 'project') {
+                        const managerToken = await humanToken(teamManager.id);
+                        const managerTeam = await db.team.create({ data: { name: 'Manager Share Team', externalSharingPolicy: 'allowed' } });
+                        await db.teamMembership.createMany({ data: [
+                            { teamId: managerTeam.id, accountId: owner.id, role: 'owner' },
+                            { teamId: managerTeam.id, accountId: teamManager.id, role: 'admin' },
+                        ] });
+                        const managerSource = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                            serverId: origin, requestKey: randomUUID(), name: 'Owner Source', owner: { kind: 'account', accountId: owner.id }, audience: [],
+                        }));
+                        if (!managerSource.ok) throw new Error(managerSource.error);
+                        await db.projectSource.update({ where: { id: managerSource.source.id }, data: {
+                            audience: [{ principal: { kind: 'team', teamId: managerTeam.id }, level: 'view' }],
+                        } });
+                        const managerAttempt = await app.inject({ method: 'PATCH', url: `/v1/projects/sources/${managerSource.source.id}`,
+                            headers: headersFor(managerToken), payload: { serverId: origin, sourceId: managerSource.source.id,
+                                expectedRevision: managerSource.source.revision, patch: { requiredReviewerAccountIds: [outsider.id] } } });
+                        expect(managerAttempt.statusCode, managerAttempt.body).toBe(403);
+                        expect(managerAttempt.json()).toMatchObject({ ok: false, error: 'source_access_denied' });
+                        expect(await db.projectSource.findUnique({ where: { id: managerSource.source.id }, select: { revision: true } }))
+                            .toMatchObject({ revision: managerSource.source.revision });
+                        const mixed = await app.inject({ method: 'PATCH', url: sourcePath, headers, payload: {
+                            serverId: origin, sourceId: source.source.id, expectedRevision: sourceRevision,
+                            patch: { name: 'Unexpected name', requiredReviewerAccountIds },
+                        } });
+                        expect(mixed.statusCode, mixed.body).toBe(400);
+                        expect(mixed.json()).toMatchObject({ ok: false, error: 'source_invalid' });
+                        expect(await db.projectSource.findUnique({ where: { id: source.source.id } })).toMatchObject({
+                            name: 'Action Project', revision: sourceRevision,
+                        });
+                    }
+                    for (const id of [randomUUID(), teammate.id.toUpperCase(), 'r'.repeat(191), 'invalid\0id']) {
+                        const invalidRule = await setPolicy(token, [id]);
+                        expect(invalidRule.json()).toMatchObject(reviewerPolicy === 'team'
+                            ? { error: 'invalid_team_input' } : { ok: false, error: 'source_invalid' });
+                    }
+                    expect((await preview(token)).json()).not.toHaveProperty('requiredReviewerPolicySources');
+                    const policyWrite = await setPolicy(token, [...requiredReviewerAccountIds, owner.id]);
+                    expect(policyWrite.statusCode, policyWrite.body).toBe(200);
+                    const written = policyWrite.json();
+                    const rule = reviewerPolicy === 'team' ? written.policy.requiredReviewerAccountIds : written.requiredReviewerAccountIds;
+                    expect(rule).toEqual([...requiredReviewerAccountIds].sort());
+                    if (reviewerPolicy === 'project') sourceRevision = written.source.revision;
+                    const teammateToken = await humanToken(teammate.id);
+                    const teammatePreview = await preview(teammateToken);
+                    expect(teammatePreview.statusCode, teammatePreview.body).toBe(200);
+                    expect(teammatePreview.json()).toMatchObject({ requiredReviewerPolicySources: [reviewerPolicy] });
+                    for (const id of requiredReviewerAccountIds) expect(teammatePreview.body).not.toContain(id);
+                    const nextId = await startReview([{ kind: 'person', principal: { kind: 'account', accountId: owner.id }, required: false }]);
+                    const next = await readHuman(nextId, token);
+                    expect(next.statusCode, next.body).toBe(200);
+                    expect(next.json().requests).toHaveLength(3);
+                    expect(next.json().requests).toEqual(expect.arrayContaining([
+                        requested(owner.id, false), requested(teammate.id, false, 1, true), requested(outsider.id, true, 1, true),
+                    ]));
+                    expect((await readHuman(artifactId, token)).json().requests).toEqual(explicitOnly);
+                    expect(await db.artifactGrant.findMany({ where: { artifactId: nextId } })).toMatchObject([{ teamId: team.id,
+                        accessLevel: 'edit', requiredByTeamPolicy: true }]);
+                    expect(await db.artifactGrant.count({ where: { artifactId: nextId } })).toBe(1);
+
+                    const teammateReview = await readHuman(nextId, teammateToken);
+                    expect(teammateReview.statusCode, teammateReview.body).toBe(200);
+                    expect(teammateReview.json().needsYou).toMatchObject({ requestedVerdict: true });
+                    const verdict = await app.inject({ method: 'POST', url: `/v1/reviews/${nextId}/verdicts`,
+                        headers: headersFor(teammateToken), payload: { roundOrdinal: 1, verdict: 'request_changes' } });
+                    expect(verdict.statusCode, verdict.body).toBe(200);
+                    expect(verdict.json().verdicts).toEqual([expect.objectContaining({ accountId: teammate.id, verdict: 'request_changes' })]);
+                    const outsiderReview = await readHuman(nextId, await humanToken(outsider.id));
+                    expect(outsiderReview.statusCode, outsiderReview.body).toBe(404);
+                    expect(outsiderReview.json()).toMatchObject({ error: 'review_not_found' });
+                    const refusedTargetFences: string[] = [];
+                    const stop = observePrismaRequests(db, { before: query => {
+                        if (query.rawSql?.includes('UPDATE "Account" SET "settingsVersion" = "settingsVersion"')
+                            && JSON.stringify(query.args)?.includes(outsider.id)) refusedTargetFences.push(outsider.id);
+                    } });
+                    try {
+                        expect((await setPolicy(teammateToken, [outsider.id])).json()).toMatchObject({
+                            error: reviewerPolicy === 'team' ? 'team_forbidden' : 'source_access_denied',
+                        });
+                    } finally {
+                        stop();
+                    }
+                    expect(refusedTargetFences).toEqual([]);
+                    const clear = await setPolicy(token, []);
+                    expect(clear.statusCode, clear.body).toBe(200);
+                    expect((await preview(token)).json()).not.toHaveProperty('requiredReviewerPolicySources');
+                    const laterId = await startReview();
+                    expect((await readHuman(laterId, token)).json().requests).toEqual(explicitOnly);
+
+                    const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+                        createCredentialedAccountArtifactStore(credentials)));
+                    expect((await records.start({ reviewId: nextId, title: 'Review the repository.', subjectKind: 'repository',
+                        sourceKind: 'direct', reviewerIds: [], startedAt: Date.now(), initialState: 'completed', newRound: true,
+                        projectSourceId: source.source.id, sourceSessionId: session.id })).reviewRound.roundOrdinal).toBe(2);
+                    expect((await readHuman(nextId, token)).json().requests).toEqual(expect.arrayContaining([
+                        requested(owner.id, false, 2), requested(teammate.id, false, 2, true), requested(outsider.id, true, 2, true),
+                    ]));
+                    expect(await deleteAccountForErasure({ accountId: teammate.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+                    expect((await records.start({ reviewId: nextId, title: 'Review the repository.', subjectKind: 'repository',
+                        sourceKind: 'direct', reviewerIds: [], startedAt: Date.now(), initialState: 'completed', newRound: true,
+                        projectSourceId: source.source.id, sourceSessionId: session.id })).reviewRound.roundOrdinal).toBe(3);
+                    expect((await readHuman(nextId, token)).json().requests).not.toContainEqual(requested(teammate.id, true, 3, true));
+                    expect(await executor.execute('review.get', { reviewId: nextId, roundOrdinal: 2 }, context)).toMatchObject({ ok: true, result: { human: { roundOrdinal: 2, requests: expect.arrayContaining([requested(teammate.id, true, 2, true)]) } } });
+                    expect(await executor.execute('review.get', { reviewId: nextId, roundOrdinal: 1 }, context)).toMatchObject({
+                        ok: true, result: { human: { roundOrdinal: 1, requests: expect.arrayContaining([requested(teammate.id, true, 1, true)]) } },
+                    });
+                }
                 const grant = { actorAccountId: owner.id, artifactId, principal: { kind: 'account' as const, accountId: outsider.id }, accessLevel: 'view' as const };
                 expect(await inTx(tx => setArtifactAccessGrantInTx(tx, grant))).toMatchObject({ ok: false, error: 'artifact_access_forbidden' });
                 expect(await db.artifactGrant.findMany({ where: { artifactId } })).toEqual(grants);
@@ -1302,6 +1544,151 @@ describe('Review read Actions through authenticated HTTP', () => {
         expect(await reviewIdsFor(outsiderToken, originalWorkflowRunId)).toEqual([]);
         expect(await reviewIdsFor(outsiderToken, nextWorkflowRunId)).toEqual([]);
         expect(await reviewIdsFor(ownerToken, nextWorkflowRunId)).toEqual([reviewId]);
+    });
+
+    it.each(['own', 'guest'] as const)('admits only the stored Task to an Agent fixing a Review (%s Machine)', async place => {
+        const installed = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { kvRoutes } = await import('../api/routes/kv/kvRoutes');
+        const fixture = await createSignedDiscussionHttpFixture(undefined, [], false, place === 'guest' ? installed.id : undefined, {
+            taskResources: true, artifactReads: true, configureApp: kvRoutes,
+        });
+        onTestFinished(() => fixture.app.close());
+        const serverHttpBaseUrl = await fixture.app.listen({ host: '127.0.0.1', port: 0 });
+        const { account: requester, machine, keyPair } = fixture;
+        const { installationId } = machine;
+        if (!installationId) throw new Error('Expected the installed Machine identity');
+        expect(requester.id === machine.accountId).toBe(place === 'own');
+        const homeId = await getOrCreateServerIdentityId();
+        const session = await db.session.create({ data: { accountId: requester.id, tag: randomUUID(),
+            metadata: JSON.stringify({ t: 'plain', v: {} }), encryptionMode: 'plain' } });
+        await db.accessKey.create({ data: { accountId: requester.id, machineId: machine.id,
+            sessionId: session.id, data: 'opaque-session-key' } });
+        const token = await auth.createToken(requester.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+        });
+        const { bindTaskResourcePathV1 } = await import('@happier-dev/protocol/todos/taskResourceClientV1');
+        const { writeReviewRoundState } = await import('./reviewRecordService');
+        const taskId = randomUUID();
+        for (const accountId of [requester.id, installed.id]) {
+            await db.userKVStore.create({ data: { accountId, key: `todo.${taskId}`, version: 1,
+                value: Buffer.from(JSON.stringify({ t: 'plain', v: { id: taskId, title: accountId, done: false,
+                    createdAt: 1, updatedAt: 1 } })) } });
+        }
+        const owner = createCliActionDeps({ mode: 'plain', ctx: null, sessionId: session.id,
+            serverId: homeId, serverIdentityId: homeId, token, credentials: { token, encryption: null }, serverHttpBaseUrl,
+            externalActionMachineRequestPrivateKey: keyPair.secretKey, externalActionMachineInstallationId: installationId,
+        });
+        const ownerContext = { surface: 'ui' as const, authority: 'account_automation' as const, serverId: homeId };
+        const address = { ownerAccountId: requester.id, taskId };
+        const before = await owner.internalTaskAction!({ context: ownerContext, actionId: 'tasks.internal.read', input: address });
+        if (before.status !== 'applied') throw new Error(JSON.stringify(before));
+        const firstTake = await owner.internalTaskAction!({ context: ownerContext, actionId: 'tasks.internal.transition',
+            input: { ...address, expectedVersion: before.todo.version, state: 'started',
+                claim: { kind: 'take', takeKey: 'work', attemptBinding: { sessionId: session.id } } } });
+        if (firstTake.status !== 'applied' || !('todo' in firstTake)) throw new Error(JSON.stringify(firstTake));
+        const returned = await owner.internalTaskAction!({ context: ownerContext, actionId: 'tasks.internal.transition', claimant: { sessionId: session.id },
+            input: { ...address, expectedVersion: firstTake.todo.version, state: 'ready_for_review',
+                claim: { kind: 'result', results: [{ artifactId: 'guide', bodyVersion: 1 }] } } });
+        if (returned.status !== 'applied' || !('todo' in returned) || !returned.todo.lastReturned) throw new Error(JSON.stringify(returned));
+        const target = { kind: 'machine', machineId: machine.id } as const;
+        const prepare = async (ownerAccountId: string) => {
+            const review = await db.artifact.create({ data: {
+                id: randomUUID(), accountId: ownerAccountId, kind: 'v1:other:review.v1',
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'review.v1' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '' })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            } });
+            await inTx(tx => writeReviewRoundState(tx, { isCreate: true, reviewId: review.id, actorAccountId: ownerAccountId,
+                metadata: { projectSourceId: null, workflowId: null, subjectKind: 'comparison', sourceKind: 'direct',
+                    state: 'running', currentRoundOrdinal: 1, startedAt: 1, finishedAt: null, owningTask: { ownerAccountId, taskId } } }));
+            const requestId = randomUUID();
+            const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+                caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 1 },
+                sourceTurnId: 'review-fix-turn', callerPermissionMode: 'default', requestId,
+                causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
+            const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({
+                actionId: 'review.apply', input: { reviewId: review.id, sessionId: session.id },
+                requestId, target, machineId: machine.id, sourceMachineId: machine.id, sessionActionOrigin,
+                accountId: requester.id, accountEncryptionMode: 'plain', tokenEpochHint: requester.tokenEpoch,
+                token, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl, installationId, privateKey: keyPair.secretKey,
+            });
+            if (!('authorization' in prepared)) throw new Error(`Session Review Fix admission failed: ${JSON.stringify(prepared)}`);
+            const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: prepared.authorization,
+                serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl, target, installationId, privateKey: keyPair.secretKey });
+            if (!authorization?.requesterHttpProjection) throw new Error('Expected signed requester HTTP transport');
+            return { authorization, http: authorization.requesterHttpProjection, reviewId: review.id };
+        };
+        const read = async ({ http }: Awaited<ReturnType<typeof prepare>>, ownerAccountId: string) => {
+            const path = bindTaskResourcePathV1({ ownerAccountId, taskId });
+            const headers = await http.createRequestHeaders({ effectActionId: 'tasks.internal.read', method: 'GET', path });
+            if (!headers) throw new Error('Expected signed Task read headers');
+            return fixture.app.inject({ method: 'GET', url: path, headers });
+        };
+        // A guest's Agent stays refused on another person's Machine, with a Task as without one.
+        if (place === 'guest') {
+            await expect(prepare(requester.id)).rejects.toThrow('Session Review Fix admission failed');
+            return;
+        }
+        const own = await prepare(requester.id);
+        const opened = await read(own, requester.id);
+        expect(opened.statusCode, opened.body).toBe(200);
+        expect(opened.json()).toMatchObject({ ownerAccountId: requester.id, taskId, content: { t: 'plain', v: { title: requester.id } } });
+        expect((await read(own, installed.id)).statusCode).toBe(401);
+        const readArtifact = async (reviewId: string) => {
+            const path = `/v1/artifacts/${encodeURIComponent(reviewId)}`;
+            const headers = await own.http.createRequestHeaders({ effectActionId: 'review.apply', method: 'GET', path });
+            if (!headers) throw new Error('Expected signed Review read headers');
+            return fixture.app.inject({ method: 'GET', url: path, headers });
+        };
+        expect((await readArtifact(own.reviewId)).statusCode).toBe(200);
+        // Somebody else's Review names a Task too; it opens nothing of theirs.
+        const foreign = await prepare(installed.id);
+        for (const ownerAccountId of [installed.id, requester.id]) expect((await read(foreign, ownerAccountId)).statusCode).toBe(401);
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const, serverId: homeId,
+            externalActionExecutionAuthorization: own.authorization, runtimeAccountId: requester.id };
+        const taskRead = await owner.internalTaskAction!({ actionId: 'tasks.internal.read', input: address, context });
+        if (taskRead.status !== 'applied' || !taskRead.todo.lastReturned) throw new Error(JSON.stringify(taskRead));
+        const returnedBy = taskRead.todo.lastReturned;
+        expect(returnedBy).toEqual(returned.todo.lastReturned);
+        const take = await owner.internalTaskAction!({ actionId: 'tasks.internal.transition', context, input: {
+            ...address, expectedVersion: taskRead.todo.version, state: 'started',
+            claim: { kind: 'take', attemptBinding: { sessionId: session.id }, replaceAttempt: returnedBy.by,
+                takeKey: 'review-correction', returnVersion: returnedBy.version },
+        } });
+        expect(take, JSON.stringify(take)).toMatchObject({ status: 'applied', todo: {
+            state: 'started', attemptBinding: { sessionId: session.id }, version: (taskRead.todo.version ?? 0) + 1,
+        } });
+        const { bindDiscussionActionHttpRequestV1 } = await import('@happier-dev/protocol/actions/discussionActionFamily');
+        const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
+        const listDiscussion = async (ownerAccountId: string) => {
+            const { path } = bindDiscussionActionHttpRequestV1('discussion.list', { anchorTask: {
+                source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, ownerAccountId),
+            } });
+            const headers = await own.http.createRequestHeaders({ effectActionId: 'discussion.post', method: 'GET', path });
+            if (!headers) throw new Error('Expected signed Task Discussion headers');
+            return fixture.app.inject({ method: 'GET', url: path, headers });
+        };
+        expect((await listDiscussion(requester.id)).statusCode).toBe(200);
+        expect((await listDiscussion(installed.id)).statusCode).toBe(401);
+        if (take.status !== 'applied' || !('todo' in take)) throw new Error(JSON.stringify(take));
+        const { buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1 } = await import('@happier-dev/protocol/discussions/api');
+        const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Correct the returned guide.' }], taskChangeRequest: true as const };
+        const post = async (ownerAccountId: string) => {
+            const path = DISCUSSION_HTTP_PATHS_V1.collection;
+            const body = buildDiscussionMutationRequestBodyV1({
+                kind: 'create', creationLocalId: randomUUID(),
+                anchor: { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(take.todo.id, ownerAccountId) } },
+                titleContent: { t: 'plain', v: { v: 1, title: 'Task discussion' } },
+                firstMessage: { localId: randomUUID(), content: { t: 'plain', v: content }, authoredContent: content, mentionedAccountIds: [] },
+            });
+            const headers = await own.http.createRequestHeaders({ effectActionId: 'discussion.post', method: 'POST', path, body });
+            if (!headers) throw new Error('Expected signed Task Discussion post headers');
+            return fixture.app.inject({ method: 'POST', url: path, headers, payload: body });
+        };
+        const posted = await post(requester.id);
+        expect(posted.statusCode, posted.body).toBe(200);
+        expect(posted.json()).toMatchObject({ firstMessage: { content: { t: 'plain', v: content } } });
+        expect((await post(installed.id)).statusCode).toBe(401);
     });
 
     it('uses the Agent Session requester to admit a Review origin through signed Home storage', async () => {
@@ -1763,6 +2150,392 @@ describe('Review read Actions through authenticated HTTP', () => {
         expect(artifactReads).toHaveLength(2);
     });
 
+    it('settles an addressed Goal condition from freshly admitted Review round evidence', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const tokenFor = (id: string) => auth.createToken(id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const token = await tokenFor(owner.id);
+        const outsiderToken = await tokenFor(outsider.id);
+        const reviewId = randomUUID();
+        const round = { reviewId, roundOrdinal: 1 };
+        const head = 'c'.repeat(40);
+        const comparisonId = 'a'.repeat(64);
+        const locator = { providerId: 'github', repository: 'example/original', number: 17 };
+        const initial = {
+            reviewId, title: 'Review evidence', subjectKind: 'repository' as const, sourceKind: 'direct' as const,
+            reviewerIds: ['reviewer'], initialState: 'completed' as const, startedAt: 1, reviewedHead: head, comparisonId,
+            comparisonCapture: { target: { kind: 'machine' as const, machineId: 'machine' },
+                input: { cwd: harness.baseDir, comparisonId, source: { kind: 'pullRequest' as const, locator } } },
+        };
+        const start = (input: Parameters<ReturnType<typeof createReviewRecordPortV1>['start']>[0]) =>
+            runWithServerHttpBaseUrl(origin, () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+                createCredentialedAccountArtifactStore({ token, encryption: null }))).start(input));
+        await start(initial);
+        const condition = { kind: 'qualitative', id: 'review', name: 'Review', words: 'Review is clear',
+            mustStay: true, proof: 'independent', source: { kind: 'review', round } } as const;
+        const read = async (readerToken = token, observedHead: string | null = head) => {
+            const response = await app.inject({ method: 'POST', url: '/v1/reviews/list',
+                headers: { authorization: `Bearer ${readerToken}` },
+                payload: { reviewIds: [reviewId], includeRoundEvidence: [round] } });
+            expect(response.statusCode, response.body).toBe(200);
+            const page = ReviewListResponseV1Schema.parse(response.json());
+            const opened = page.items[0]?.roundEvidence;
+            const envelope = opened?.contentArtifact;
+            const body = envelope && decodePlainArtifactStoredContent(envelope.body);
+            const record = envelope && body && typeof body === 'object' && 'body' in body && typeof body.body === 'string'
+                ? openReviewArtifactV1({ artifactId: envelope.id, body: body.body,
+                    header: ReviewArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(envelope.header)) })
+                : null;
+            const subject = observedHead === null ? undefined : {
+                source: { kind: 'pullRequest' as const, locator: { ...locator, headOid: observedHead } },
+            };
+            const reviewRound = !opened ? { admitted: false as const, address: round, reason: 'review_not_found' }
+                : { admitted: true as const, address: round, record, facts: opened.rounds[0], subject };
+            const revision = 'goal-revision';
+            const evidence = [{ conditionId: condition.id, revision, reviewRound }];
+            return evaluateWorkflowGoalV1({ conditions: [condition], evidence,
+                expected: { revision, basis: { revision, environment: 'workspace', runner: 'worker' }, selections: [] },
+            }).conditions[0];
+        };
+        const reference = [{ kind: 'review', round }];
+        expect.soft(await read()).toMatchObject({ status: 'met', evidence: reference });
+        expect.soft(await read(token, 'd'.repeat(40))).toMatchObject({ status: 'not_known', reason: 'source_changed' });
+        expect.soft(await read(token, null)).toMatchObject({ status: 'not_known' });
+        expect.soft(await read(outsiderToken)).toEqual({ conditionId: condition.id, status: 'not_known', reason: 'no_access', detail: 'review_not_found' });
+
+        await db.reviewRequestedReviewer.create({ data: { ...round,
+            principalKey: `account:${owner.id}`, principal: { kind: 'account', accountId: owner.id }, required: true,
+            eligibleAccounts: { create: { accountId: owner.id } } } });
+        expect.soft(await read()).toMatchObject({ status: 'not_known' });
+        await db.reviewVerdict.create({ data: { ...round, accountId: owner.id, verdict: 'request_changes' } });
+        expect.soft(await read()).toMatchObject({ status: 'not_met', reason: 'review_requested_changes' });
+        await db.reviewVerdict.updateMany({ where: round, data: { verdict: 'approve' } });
+
+        const findingId = randomUUID();
+        await db.reviewComment.create({ data: { ...round, id: findingId, threadId: findingId, accountId: owner.id,
+            findingIdentity: 'finding', findingSeverity: 'blocker', state: 'open', reviewTriageStatus: 'accept',
+            flagsJson: '{}', anchorJson: '{}', snapshotEnvelopeJson: '{}', bodyEnvelopeJson: '{}', bodyVersion: 1,
+            authorJson: '{}', editsJson: '[]', dispositionsJson: '{}', transitionsJson: '[]',
+            serverRevision: 1, createdAt: 1n, updatedAt: 1n } });
+        expect.soft(await read()).toMatchObject({ status: 'not_met', evidence: reference });
+        await db.reviewComment.update({ where: { id: findingId }, data: { state: 'resolved' } });
+        expect.soft(await read()).toMatchObject({ status: 'not_known', evidence: reference });
+        await db.reviewComment.update({ where: { id: findingId }, data: { state: 'open' } });
+        expect.soft(await read()).toMatchObject({ status: 'not_met', evidence: reference });
+
+        await db.reviewComment.delete({ where: { id: findingId } });
+        await start({ ...initial, newRound: true, startedAt: 3, initialState: 'running' });
+        expect.soft(await read()).toMatchObject({ status: 'met', evidence: reference });
+    });
+
+    it('finishes a Goal on its Review only for the person who asked, wherever the Goal is finished', async () => {
+        const person = async () => {
+            const { id } = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const token = await auth.createToken(id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            return { id, credentials: { token, encryption: null } };
+        };
+        // The requester's Session runs on a computer that is signed in as somebody else.
+        const [installed, requester, stranger] = [await person(), await person(), await person()];
+        const machineId = randomUUID();
+        const head = 'c'.repeat(40), comparisonId = 'a'.repeat(64);
+        const locator = { providerId: 'github', repository: 'example/original', number: 17 };
+        const round = { reviewId: randomUUID(), roundOrdinal: 1 };
+        const condition = { kind: 'qualitative', id: 'review', name: 'Review', words: 'Review is clear',
+            mustStay: true, proof: 'independent', source: { kind: 'review', round } } as const;
+        const metadata = { path: harness.baseDir, machineId, host: 'fixture', sessionWorkStateV1: { v: 1, backendId: 'happier', updatedAt: 1,
+            items: [{ id: 'goal:happier', kind: 'goal', origin: 'happier', status: 'active', title: 'Ship checkout',
+                updatedAt: 1, revision: 'goal-1', conditions: [condition] }] } };
+        const createSession = async (active: boolean) => {
+            const owned = createSessionOwnerMetadataV1({ metadata });
+            if (!owned.ok) throw new Error('Expected canonical Session owner metadata');
+            return await db.session.create({ data: { accountId: requester.id, tag: randomUUID(), encryptionMode: 'plain', active,
+                metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+                ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(owned.ownerMetadata)) } });
+        };
+        const goalNow = async (sessionId: string) => JSON.stringify(await db.session.findUnique({ where: { id: sessionId },
+            select: { metadata: true, ownerMetadata: true } }));
+        // The computer that reads the pull request, and this computer's own registration, are outside Home.
+        const capture = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) throw new Error(`unexpected_machine_effect:${request.method}`);
+            return { success: true, observation: { kind: 'pullRequestHead', locator, headOid: head } };
+        });
+        const registration = vi.spyOn(machineRegistration, 'readMachineRegistration')
+            .mockResolvedValue({ machineId, accountId: installed.id });
+        onTestFinished(() => { capture.mockRestore(); registration.mockRestore(); });
+
+        const turnOf = (accountId: string, sessionId: string) => ({ requestRef: 'turn', origin: null,
+            requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId } });
+        const unnamed = 'action_account_scope_changed', anotherPerson = 'permission_denied';
+        const said = { [unnamed]: 'it isn\'t clear for whom its Review should be read', [anotherPerson]: 'its Review can\'t be read for the person who asked',
+            review_not_found: 'its Review can\'t be found, or the person who asked can\'t open it' };
+        const refused = (reason: keyof typeof said) => ({ ok: false, errorCode: 'goal_conditions_open', error: `The Goal stays open. "Review": ${said[reason]}.` });
+        const finish = { status: 'complete' as const, expectedRevision: 'goal-1' };
+
+        await runWithServerHttpBaseUrl(origin, async () => {
+            await createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore(requester.credentials)))
+                .start({ reviewId: round.reviewId, title: 'Requested review', subjectKind: 'repository', sourceKind: 'direct',
+                    reviewerIds: ['reviewer'], initialState: 'completed', startedAt: 1, reviewedHead: head, comparisonId,
+                    comparisonCapture: { target: { kind: 'machine', machineId },
+                        input: { cwd: harness.baseDir, comparisonId, source: { kind: 'pullRequest', locator } } } });
+            const executorFor = (who: typeof requester) => createCliActionExecutorFromCredentials({ credentials: who.credentials,
+                serverId: 'home', serverApiUrl: origin });
+
+            // A Workflow check, whose context of an ordinary Run names no Account.
+            const runContext = (cause?: string) => {
+                const runOrigin = { originSessionId: 'origin', ...(cause ? { actionRequestAttributionV1: turnOf(cause, 'origin') } : {}) };
+                return { runOrigin, context: { ...buildWorkflowActionContext({ runId: 'run', origin: runOrigin,
+                    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } }), serverId: 'home' } };
+            };
+            const workflowCheck = (who: typeof requester, cause?: string) => {
+                const { runOrigin, context: runAction } = runContext(cause);
+                const read = createWorkflowGoalReviewReader({ accountId: who.id, token: who.credentials.token, credentials: who.credentials,
+                    origin: runOrigin, serverHttpBaseUrl: origin,
+                    execute: (actionId, input, context) => executorFor(who).execute(actionId, input, context),
+                    buildActionContext: () => runAction });
+                return read(round, { originSessionId: 'origin' } as Parameters<typeof read>[1]);
+            };
+            expect.soft(await workflowCheck(requester)).toMatchObject({ admitted: true, facts: { roundOrdinal: 1 } });
+            expect.soft(await workflowCheck(requester, requester.id)).toMatchObject({ admitted: true });
+            expect.soft(await workflowCheck(requester, stranger.id)).toMatchObject({ admitted: false, reason: unnamed });
+            expect.soft(await workflowCheck(installed)).toMatchObject({ admitted: false, reason: 'review_not_found' });
+
+            // A stopped Session's Goal, finished by an Agent Session.
+            const stopped = await createSession(false), kept = await createSession(false);
+            const stored = await goalNow(stopped.id), keptGoal = await goalNow(kept.id);
+            const agent = { surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home',
+                actionCaller: { kind: 'session' as const, sessionId: stopped.id, starterDepth: 0, turnDepth: 1 } };
+            const finishStopped = (context: Record<string, unknown>, sessionId = stopped.id) => createCliActionDeps({ token: requester.credentials.token,
+                credentials: requester.credentials, sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: origin,
+                stageWorkStateMutation: async () => {},
+            }).sessionGoalSet({ sessionId, ...finish, context: { ...agent, ...context } });
+            expect.soft(await finishStopped({})).toMatchObject(refused(unnamed));
+            expect.soft(await finishStopped({ runtimeAccountId: installed.id })).toMatchObject(refused(unnamed));
+            expect.soft(await finishStopped({ runtimeAccountId: requester.id, actionRequestAttributionV1: turnOf(stranger.id, stopped.id) }))
+                .toMatchObject(refused(anotherPerson));
+            expect.soft(await goalNow(stopped.id)).toBe(stored);
+            expect.soft(await finishStopped({ runtimeAccountId: requester.id, actionRequestAttributionV1: turnOf(requester.id, stopped.id) }))
+                .toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+            expect.soft(await goalNow(stopped.id)).not.toBe(stored);
+
+            // The same Goal, finished by the last step of a Keep going Run.
+            const lastStep = (cause?: string) => nameWorkflowGoalAccount(runContext(cause).context, requester.id);
+            expect.soft(await finishStopped({ ...runContext().context }, kept.id)).toMatchObject(refused(unnamed));
+            expect.soft(await finishStopped(lastStep(stranger.id), kept.id)).toMatchObject(refused(anotherPerson));
+            expect.soft(await goalNow(kept.id)).toBe(keptGoal);
+            expect.soft(await finishStopped(lastStep(requester.id), kept.id)).toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+
+            // A stopped Session on the requester's other computer. Only the delivery between the two is left out.
+            const elsewhere = randomUUID(), farMetadata = { ...metadata, machineId: elsewhere, host: 'elsewhere', homeDir: '/home/elsewhere' };
+            const farSession = async (conditions: readonly unknown[] = [condition]) => {
+                const farGoalMetadata = { ...farMetadata, sessionWorkStateV1: { ...metadata.sessionWorkStateV1,
+                    items: [{ ...metadata.sessionWorkStateV1.items[0]!, conditions }] } };
+                const owned = createSessionOwnerMetadataV1({ metadata: farGoalMetadata });
+                if (!owned.ok) throw new Error('Expected canonical Session owner metadata');
+                return await db.session.create({ data: { accountId: requester.id, tag: randomUUID(), encryptionMode: 'plain', active: false,
+                    metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: farGoalMetadata })),
+                    ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(owned.ownerMetadata)) } });
+            };
+            const farHandlers = new Map<string, (request: unknown, context: unknown) => Promise<unknown>>();
+            registerMachineSessionGoalRpcHandlers({
+                rpcHandlerManager: { registerHandler: (method: string, handler: never) => { farHandlers.set(method, handler); } } as never,
+                deps: { currentMachineId: elsewhere, readStoredCredentials: async () => requester.credentials, stageWorkStateMutation: async () => {},
+                    createCliActionDeps: params => createCliActionDeps({ ...params, serverId: 'home', serverHttpBaseUrl: origin }) },
+            });
+            const relay = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async call => {
+                registration.mockResolvedValue({ machineId: elsewhere, accountId: requester.id });
+                try {
+                    // Home says whose sign-in calls, and that is the requester's for every turn.
+                    return await farHandlers.get(call.method)!(call.request, { signal: new AbortController().signal, callerAuthority: 'account_automation',
+                        machineAdmission: { actorAccountId: requester.id, custodianAccountId: requester.id, machineId: elsewhere,
+                            installationId: 'installation', role: 'manage', encryptionMode: 'plain' } });
+                } finally { registration.mockResolvedValue({ machineId, accountId: installed.id }); }
+            });
+            const far = await farSession(), farGoal = await goalNow(far.id);
+            const finishFar = async (context: Record<string, unknown>) => await createCliActionDeps({ token: requester.credentials.token,
+                credentials: requester.credentials, sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: origin,
+            }).sessionGoalSet({ sessionId: far.id, ...finish, context: { ...agent, ...context } });
+            expect.soft(await finishFar({ runtimeAccountId: requester.id, actionRequestAttributionV1: turnOf(stranger.id, far.id) }))
+                .toMatchObject(refused(anotherPerson));
+            expect.soft(await finishFar({ runtimeAccountId: requester.id })).toMatchObject(refused(unnamed));
+            expect.soft(await finishFar({ actionRequestAttributionV1: turnOf(requester.id, far.id) })).toMatchObject({ ok: false });
+            expect.soft(await finishFar(lastStep(stranger.id))).toMatchObject(refused(anotherPerson));
+            expect.soft(await goalNow(far.id)).toBe(farGoal);
+            expect.soft(await finishFar({ runtimeAccountId: requester.id, actionRequestAttributionV1: turnOf(requester.id, far.id) }))
+                .toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+            const farRun = await farSession();
+            expect.soft(await createCliActionDeps({ token: requester.credentials.token, credentials: requester.credentials, sessionId: '', mode: 'plain',
+                ctx: null, serverId: 'home', serverHttpBaseUrl: origin }).sessionGoalSet({ sessionId: farRun.id, ...finish, context: lastStep(requester.id) }))
+                .toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+            relay.mockRestore();
+
+            // The same computer: the daemon hands the call of an Agent in another Session to its own Goal handler.
+            registration.mockResolvedValue({ machineId: elsewhere, accountId: requester.id });
+            const daemon = new RpcHandlerManager({ scopePrefix: elsewhere, scopeKind: 'machine', localMachineId: elsewhere, encryptionMode: 'plain', logger: () => {} });
+            registerMachineSessionGoalRpcHandlers({ rpcHandlerManager: daemon, deps: { currentMachineId: elsewhere,
+                readStoredCredentials: async () => requester.credentials, stageWorkStateMutation: async () => {} } });
+            const received: unknown[] = [];
+            const daemonActions = createCliActionExecutorFromCredentials({ credentials: requester.credentials, serverId: 'home', serverApiUrl: origin,
+                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+                machineActionDirectTargetTransport: { machineId: elsewhere, invoke: async (method, request, options) => {
+                    received.push(method);
+                    return await daemon.invokeLocal(method, request, options);
+                } } });
+            const asking = await farSession();
+            const finishHere = async (sessionId: string, context: Record<string, unknown>) => {
+                const answer = await daemonActions.execute('session.goal.set', { sessionId, ...finish }, { ...agent, defaultSessionId: asking.id,
+                    actionCaller: { ...agent.actionCaller, sessionId: asking.id }, runtimeAccountId: requester.id, ...context });
+                return answer.ok ? answer.result : answer;
+            };
+            // Another person's turn reaches no other Session of this Account at all.
+            const outOfReach = { ok: false, errorCode: 'permission_denied' };
+            const here = await farSession(), hereGoal = await goalNow(here.id);
+            expect.soft(await finishHere(here.id, { actionRequestAttributionV1: turnOf(stranger.id, asking.id) })).toMatchObject(outOfReach);
+            expect.soft(await finishHere(here.id, {})).toMatchObject(refused(unnamed));
+            expect.soft(received).toEqual([]);
+            // The computer that receives the call decides the same for the person it is made for.
+            const handOver = async (sessionId: string, localActionContext: Record<string, unknown>) => await daemon.invokeLocal(
+                RPC_METHODS.DAEMON_SESSION_GOAL_SET_IF_CURRENT, { sessionId, ...finish }, { localActionContext: { ...agent, ...localActionContext } });
+            expect.soft(await handOver(here.id, {})).toMatchObject(refused(unnamed));
+            expect.soft(await handOver(here.id, { runtimeAccountId: stranger.id })).toMatchObject(refused(unnamed));
+            expect.soft(await handOver(here.id, { runtimeAccountId: requester.id, actionRequestAttributionV1: turnOf(stranger.id, asking.id) }))
+                .toMatchObject(outOfReach);
+            expect.soft(await goalNow(here.id)).toBe(hereGoal);
+            const asked = { actionRequestAttributionV1: turnOf(requester.id, asking.id) };
+            expect.soft(await finishHere(here.id, asked)).toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+            expect.soft(received).toEqual([RPC_METHODS.DAEMON_SESSION_GOAL_SET_IF_CURRENT]);
+
+            // A Review of somebody else stays out of reach.
+            const foreignRound = { reviewId: randomUUID(), roundOrdinal: 1 };
+            await createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore(stranger.credentials)))
+                .start({ reviewId: foreignRound.reviewId, title: 'Another review', subjectKind: 'repository', sourceKind: 'direct',
+                    reviewerIds: ['reviewer'], initialState: 'completed', startedAt: 1, reviewedHead: head, comparisonId });
+            const foreign = await farSession([{ ...condition, source: { kind: 'review', round: foreignRound } }]), foreignGoal = await goalNow(foreign.id);
+            expect.soft(await finishHere(foreign.id, asked)).toMatchObject(refused('review_not_found'));
+            expect.soft(await goalNow(foreign.id)).toBe(foreignGoal);
+            registration.mockResolvedValue({ machineId, accountId: installed.id });
+
+            // A running Session: its own Goal handlers and Review reader, with the write to Home left out.
+            const openRunning = (sessionId: string, initial: Record<string, unknown>, rpc?: RpcHandlerManager) => {
+                let live = initial;
+                const handlers = new Map<string, (request: unknown, context: RpcHandlerContext) => unknown>();
+                const readLive = (accountId: string | undefined) => createLiveGoalReviewReader({ sessionId, accountId,
+                    serverId: 'home', serverHttpBaseUrl: origin, readServerIdentityId: () => undefined,
+                    readAccountCredentials: async () => requester.credentials });
+                registerSessionControlHandlers(rpc ?? { registerHandler: (method: string, handler: never) => { handlers.set(method, handler); } } as never, {
+                    getSessionMetadata: () => live as never,
+                    sessionRuntimeControls: { setGoal: async () => {}, clearGoal: async () => {} },
+                    readGoalReviewRound: readLive(requester.id),
+                    goalConditionWriter: { canWriteOwnerMetadata: () => true, canWriteGoalConditions: () => true,
+                        updateGoalConditions: async request => {
+                            const saved = 'metReviewConditionIds' in request
+                                ? completeSessionGoalWithReviewsV1(live, request.expectedRevision, request.metReviewConditionIds, 2)
+                                : 'conditions' in request ? writeSessionGoalConditionFieldsV1(live, request, 2) : null;
+                            if (!saved) throw new Error('Unexpected Goal write');
+                            if (!saved.ok) return saved;
+                            live = saved.metadata;
+                            return { workState: saved.workState };
+                        } },
+                });
+                return { handlers, readLive, current: () => live };
+            };
+
+            // Its Goal, finished by its own Agent.
+            const running = await createSession(true);
+            const { handlers, readLive, current } = openRunning(running.id, metadata);
+            const finishLive = (context: Partial<RpcHandlerContext>) => handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT)!(finish,
+                { signal: new AbortController().signal, callerAuthority: 'account_automation', ...context } as RpcHandlerContext);
+            const turn = (accountId?: string, sessionId = running.id) => ({ sessionActionOrigin: SessionActionRpcOriginV1Schema.parse({ v: 1,
+                caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 1 }, sourceTurnId: 'turn', callerPermissionMode: 'read-only',
+                requestId: randomUUID(), causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+                ...(accountId ? { actionRequestAttributionV1: turnOf(accountId, sessionId) } : {}) }) });
+            expect.soft(await finishLive({})).toMatchObject(refused(unnamed));
+            expect.soft(await finishLive(turn(undefined, stopped.id))).toMatchObject(refused(unnamed));
+            expect.soft(await finishLive({ actingAccountId: stranger.id })).toMatchObject(refused(unnamed));
+            expect.soft(await finishLive(turn(stranger.id))).toMatchObject(refused(anotherPerson));
+            expect.soft(current()).toBe(metadata);
+            expect.soft(await readLive(undefined)(round, { signal: new AbortController().signal }))
+                .toMatchObject({ admitted: false, reason: 'not_authenticated' });
+            expect.soft(await finishLive(turn(requester.id))).toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+
+            // Another one, reached through Home by its owner and by somebody it is shared with.
+            const shared = await createSession(true);
+            const machine = await db.machine.create({ data: { id: machineId, accountId: installed.id, installationId: randomUUID(), active: true,
+                metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2, 3] } } } });
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: installed.id, machineId,
+                principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+            expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: requester.id, machineId, sessionId: shared.id, data: 'opaque-session-key' })))
+                .toMatchObject({ ok: true });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: shared.id, createdByAccountId: requester.id, accountId: stranger.id, accessLevel: 'edit' } });
+            const rpc = new RpcHandlerManager({ scopePrefix: shared.id, scopeKind: 'session', localMachineId: machineId, encryptionMode: 'plain', logger: () => {},
+                authorizeRequest: createSessionRpcAuthorization({ sessionId: shared.id, localMachineId: machineId, serverUrl: origin,
+                    isClosed: () => false, readHomeServerIdentityId: () => undefined }) });
+            const { conditions: _none, ...plainGoal } = metadata.sessionWorkStateV1.items[0]!;
+            const sharedGoal = openRunning(shared.id, { ...metadata, sessionWorkStateV1: { ...metadata.sessionWorkStateV1, items: [plainGoal] } }, rpc);
+            // Socket.IO's delivery is left out; what Home sends goes to the Session's own receiver.
+            const binding = await resolveSessionScopedSocketBinding({ userId: requester.id, machineId, sessionId: shared.id });
+            if (!binding.ok) throw new Error('Session binding refused');
+            const accountStoredContentCompatibility = evaluateAccountStoredContentSocketCompatibility(
+                buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)).evaluation;
+            const sent: Record<string, unknown>[] = [];
+            const target = createAuthenticatedFakeSocket({ id: randomUUID(), data: { clientType: 'session-scoped', userId: requester.id,
+                accountStoredContentCompatibility, sessionScopedBinding: binding.binding }, timeout: () => ({ emitWithAck: async (_event: string, request: Record<string, unknown>) => {
+                    sent.push(request);
+                    return await rpc.handleRequest(request as never, undefined, 'authenticated_home_socket');
+                } }) });
+            const io = new Server(), presence = createSessionPublisherPresence();
+            onTestFinished(() => { io.sockets.sockets.clear(); });
+            io.sockets.sockets.set(target.id, target as unknown as Socket);
+            io.sockets.adapter.rooms.set(getAccountSessionSocketRoom(requester.id, shared.id), new Set([target.id]));
+            expect(await presence.registerPublisher({ socket: target, binding: { accountId: requester.id, machineId: machine.id, sessionId: shared.id },
+                completeActivitySnapshot: { state: 'unknown', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+            const through = async (who: typeof requester, authority: 'present_user' | 'account_automation') => {
+                const kind = authority === 'present_user' ? 'account' : 'terminal';
+                const token = await auth.createToken(who.id, undefined, { signIn: { none: 'readiness' }, kind, authority });
+                const caller = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: { userId: who.id, clientType: 'user-scoped', authTokenKind: kind,
+                    authAuthority: authority, accountStoredContentCompatibility } }), { handshake: { auth: { token } } });
+                registerSocketRpcHandlers({ userId: who.id, socket: caller as unknown as Socket, io, sessionPublisherPresence: presence });
+                return async (rpcMethod: string, params: Record<string, unknown>) => {
+                    const method = `${shared.id}:${rpcMethod}`;
+                    io.sockets.adapter.rooms.set(buildRpcMethodRoom({ userId: requester.id, method }), new Set([target.id]));
+                    const callback = vi.fn();
+                    const expectedRevision = readSessionWorkStatePrimaryGoalV1(readSessionWorkStateV1FromMetadata(sharedGoal.current()))?.revision;
+                    await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method, params: { ...params, expectedRevision } }, callback);
+                    return callback.mock.calls[0]?.[0] as unknown;
+                };
+            };
+            const save = SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS, end = SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT;
+            const ownerStamp = { kind: 'session.write', sessionId: shared.id, authority: 'sessionOwner' };
+            const saved = (conditions: unknown[]) => ({ ok: true, result: { workState: { items: [{ conditions }] } } });
+            const accountChange = { ok: true, result: { ok: false, errorCode: 'permission_denied' } };
+            const [guest, owner] = [await through(stranger, 'present_user'), await through(requester, 'present_user')];
+            // What the Review says would be read with the owner's sign-in, so only the owner names one.
+            const untouched = sharedGoal.current();
+            expect.soft(await guest(save, { conditions: [condition] })).toMatchObject(accountChange);
+            expect.soft(sent.at(-1)).toMatchObject({ authorization: { kind: 'session.write', sessionId: shared.id } });
+            expect.soft(sent.at(-1)).not.toHaveProperty('authorization.authority');
+            expect.soft(sharedGoal.current()).toBe(untouched);
+            expect.soft(await owner(save, { conditions: [condition] })).toMatchObject(saved([condition]));
+            const otherRound = { ...condition, source: { kind: 'review', round: { ...round, roundOrdinal: 2 } } };
+            expect.soft(await guest(save, { conditions: [otherRound] })).toMatchObject(accountChange);
+            expect.soft(await guest(save, { conditions: [{ ...condition, id: 'copied' }] })).toMatchObject(accountChange);
+            const reworded = { ...condition, words: 'Nothing is open' };
+            expect.soft(await guest(save, { conditions: [reworded] })).toMatchObject(saved([reworded]));
+
+            // Finished by a program: Home says which call is the owner's, and only that one reads the Review.
+            const beforeEnd = sharedGoal.current();
+            expect.soft(await (await through(stranger, 'account_automation'))(end, { status: 'complete' })).toMatchObject({ ok: true, result: refused(unnamed) });
+            expect.soft(sent.at(-1)).not.toHaveProperty('authorization.authority');
+            expect.soft(sharedGoal.current()).toBe(beforeEnd);
+            expect.soft(await (await through(requester, 'account_automation'))(end, { status: 'complete' }))
+                .toMatchObject({ ok: true, result: { workState: { items: [{ status: 'complete' }] } } });
+            expect.soft(sent.at(-1)).toMatchObject({ callerAuthority: 'account_automation', authorization: ownerStamp });
+        });
+    });
+
     it('reads persisted findings beyond one page and only the current requested-person verdict', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reviewId = randomUUID();
@@ -1826,10 +2599,10 @@ describe('Review read Actions through authenticated HTTP', () => {
             { roundOrdinal: 1, hasOpenFinding: null, requiredRepliesSettled: true, changesRequested: false },
             { roundOrdinal: 2, hasOpenFinding: null, requiredRepliesSettled: true, changesRequested: true },
         ]));
-        const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
+        const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: 'home', serverHttpBaseUrl: origin }));
         const read = (roundOrdinal?: number) => executor.execute('review.get',
             { reviewId, ...(roundOrdinal === undefined ? {} : { roundOrdinal }) },
-            { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true });
+            { surface: 'cli', authority: 'present_user', serverId: 'home', bypassApprovals: true });
         const opened = await read();
         expect(opened).toMatchObject({ ok: true, result: {
             review: { state: 'completed', currentRoundOrdinal: 2, counts: {
@@ -1873,8 +2646,8 @@ describe('Review read Actions through authenticated HTTP', () => {
         const current = await make(owner.id, 2);
         const hidden = await make(outsider.id, 3);
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
-        const context = { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true } as const;
+        const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: 'home', serverHttpBaseUrl: origin }));
+        const context = { surface: 'cli', authority: 'present_user', serverId: 'home', bypassApprovals: true } as const;
         const first = await executor.execute('reviews.list', { limit: 1, workflowId }, context);
         expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { items: [{ reviewId: current, counts: { total: 0, needsDecision: 0 } }], cursor: expect.any(String) } });
         if (!first.ok) throw new Error('Expected owner read');

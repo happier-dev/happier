@@ -18,6 +18,10 @@ describe('discussionFailureLabel', () => {
         expect(discussionFailureLabel('discussion_access_forbidden')).toBe(t('errors.permissionDenied'));
     });
 
+    it('says that this device lacks the key when the content can’t be opened here', () => {
+        expect(discussionFailureLabel('encryption_material_unavailable')).toBe(t('machine.lockedReason.missingKey'));
+    });
+
     it.each(['doc_passage_mismatch', 'server_target_mismatch', 'invalid_parameters', 'discussion_invalid_reply_target'])(
         'retains the closed send refusal %s instead of hiding it behind the generic failure', code => {
             expect(discussionFailureLabel(code)).toContain(code);

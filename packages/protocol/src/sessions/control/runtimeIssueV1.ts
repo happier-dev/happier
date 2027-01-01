@@ -16,6 +16,7 @@ import {
   ConnectedServiceProfileIdSchema,
 } from '../../connect/connectedServiceSchemas.js';
 import { ConnectedAccountServiceKeyIngressSchema } from '../../connect/connectedServiceBindings.js';
+import { describePoolWithoutAccountV1 } from '../../connect/connectedServiceAuthGroupMemberRuntimeStatePolicy.js';
 import { ConnectedServiceLimitCategoryV1Schema } from '../../connect/connectedServiceLimitCategory.js';
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
@@ -206,8 +207,8 @@ export const SESSION_PREPARATION_FAILURE_PREVIEWS = {
   ACCOUNT_SETTINGS_SCOPE_CHANGED: 'Account Settings changed during startup. Retry starting the session.',
   connected_service_auth_group_authority_group_missing: 'The pool this Session used was deleted. Choose another account.',
   connected_service_credential_reconnect_required: 'The account this session uses is signed out. Sign it in again or choose another account.',
-  no_eligible_member: 'No eligible Connected Account is available. Review Connected Accounts, then retry the session.',
-  no_eligible_group_member: 'No eligible Connected Account is available. Review Connected Accounts, then retry the session.',
+  no_eligible_member: describePoolWithoutAccountV1(),
+  no_eligible_group_member: describePoolWithoutAccountV1(),
   connected_account_purpose_catalog_unavailable: 'Default Connected Accounts are temporarily unavailable. Retry starting the session.',
   connected_services_default_settings_invalid: 'Default Connected Account settings are invalid. Review Connected Accounts, then retry starting the session.',
   agent_cli_not_runnable: 'This Agent cannot run as this member. Install its Happier-managed runtime.',
@@ -868,10 +869,12 @@ export function projectProviderSessionFailureCause(
 
 /** The source distinguishes native Agent sign-in refusals from Provider endpoint credentials. */
 export function readSessionRuntimeIssueNativeAuthAgentId(
-  issue: Pick<SessionRuntimeIssueV1, 'code' | 'source' | 'agentId'> | null | undefined,
+  issue: Pick<SessionRuntimeIssueV1, 'code' | 'source' | 'agentId' | 'failureCause'> | null | undefined,
 ): string | null {
   return issue?.source === 'auth_error'
-    && (issue.code === 'provider_endpoint_auth_required' || issue.code === 'codex_refresh_free_auth_unsupported')
+    && (issue.code === 'provider_endpoint_auth_required'
+      || issue.code === 'codex_refresh_free_auth_unsupported'
+      || (issue.code === 'acp_turn_failed' && issue.failureCause?.failureReason === 'authentication_required'))
     ? issue.agentId || null : null;
 }
 
@@ -975,3 +978,28 @@ export function sanitizeSessionRuntimeIssueV1(value: unknown): SessionRuntimeIss
     ...(issue.usageLimit ? { usageLimit: sanitizeUsageLimitDetails(issue.usageLimit) } : {}),
   };
 }
+
+export const SessionInputUsageLimitRecoveryRequestV1Schema = lazyZodSchema(() => {
+  const occurrence = {
+    sessionId: z.string().check(z.minLength(1)),
+    inputLocalId: z.string().check(z.minLength(1)),
+    issue: SessionRuntimeIssueV1Schema,
+  };
+  return z.discriminatedUnion('operation', [
+    z.strictObject({ ...occurrence, operation: z.literal('read'), waitingKnown: z.optional(z.literal(true)) }),
+    z.strictObject({ ...occurrence, operation: z.literal('cancel') }),
+  ]);
+});
+
+export const SessionInputUsageLimitRecoveryContinuationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('none') }),
+  z.strictObject({ kind: z.literal('waiting') }),
+  z.strictObject({ kind: z.literal('continued'), localId: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('ended'), reason: z.string().check(z.minLength(1)) }),
+]));
+
+export const SessionInputUsageLimitRecoveryCancelResultV1Schema = lazyZodSchema(() => z.strictObject({
+  cancelled: z.boolean(),
+}));
+export type SessionInputUsageLimitRecoveryContinuationV1 =
+  Readonly<z.infer<typeof SessionInputUsageLimitRecoveryContinuationV1Schema>>;

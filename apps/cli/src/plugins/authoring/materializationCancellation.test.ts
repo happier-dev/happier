@@ -1,10 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import nativeFs, { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { projectRuntimePackageContents } from '@happier-dev/cli-common/componentArtifacts';
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createDaemonPathPluginChangePreparer } from '@/plugins/daemon/pathChangePreparer';
@@ -129,6 +131,55 @@ afterEach(() => {
 });
 
 describe('plugin author prepublication materialization & declaration cancellation', () => {
+  it.each(['a full disk', 'a cancel'] as const)('leaves nothing that counts as ready after %s while it unpacks the types', async (cause) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-author-unpack-'));
+    const scopedTmp = join(root, 'tmp');
+    const projectRoot = join(root, 'author');
+    const packageName = '@happier-dev/plugin-sdk';
+    const srcDir = join(root, 'cli', 'node_modules', packageName);
+    // The filesystem is the system boundary: one of the files in the archive meets the fault, the others unpack.
+    const open = nativeFs.open;
+    const controller = new AbortController();
+    let met = 0;
+    let packed = false;
+    const fault = vi.spyOn(nativeFs, 'open').mockImplementation(async (...args) => {
+      if (packed && String(args[0]).includes('.author-declarations-') && String(args[0]).endsWith('second.d.ts')) {
+        met += 1;
+        if (cause === 'a full disk') throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        controller.abort();
+      }
+      return await open(...args);
+    });
+    // `tar` imports the functions by name.
+    syncBuiltinESMExports();
+    const repair = () => { fault.mockRestore(); syncBuiltinESMExports(); };
+    try {
+      await createMinimalSdkFixture(srcDir);
+      await writeFile(join(srcDir, 'dist', 'second.d.ts'), 'export declare const second: string;\n', 'utf8');
+      await projectRuntimePackageContents(join(root, 'cli'));
+      packed = true;
+      await Promise.all([mkdir(scopedTmp), mkdir(projectRoot)]);
+      vi.stubEnv('TMPDIR', scopedTmp);
+      vi.stubEnv('HAPPIER_CLI_SUBPROCESS_PREFER_TSX', '1');
+      const materialize = (signal?: AbortSignal) => materializePrepublicationAuthorWorkspacePackages({
+        projectRoot, packageNames: [packageName], bundles: [{ packageName, srcDir, destDir: join(root, 'unused') }], ...(signal ? { signal } : {}),
+      });
+
+      await expect(materialize(controller.signal)).rejects.toMatchObject({ code: cause === 'a full disk' ? 'ENOSPC' : 'ABORT_ERR' });
+      expect(met).toBe(1);
+      expect(await readdir(projectRoot)).toEqual([]);
+      expect((await listScopedHappierTempEntries(scopedTmp)).filter((name) => name.includes('plugin-author-packages'))).toEqual([]);
+
+      repair();
+      const installed = await materialize();
+      await expect(readFile(join(installed.packageRootsByName.get(packageName)!, 'dist', 'second.d.ts'), 'utf8')).resolves.toContain('second');
+      await installed.cleanup();
+    } finally {
+      repair();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it('skips child worker, compiler spawn, and temp staging dirs when AbortSignal is already aborted', async () => {
     const root = await mkdtemp(join(tmpdir(), 'p7-preaborted-'));
     const scopedTmp = join(root, 'tmp');

@@ -18,6 +18,8 @@ export class AccountSettingsUpgradeUnreachable extends Error {
 export type AccountSettingsUpgradeOpening = { state: 'pending' | 'awaiting-sign-in' | 'ready' | 'deferred';
     /** This device's Account key setup is over. Until then an encrypted 0.2 Account can't take a new secret, and the opening waits. */
     keySetupSettled?: true;
+    /** The start-up profile named the GitHub account 0.2 used by itself. */
+    releasedGithubAccountId?: string;
     /** Earlier Settings were asked for tags 0.2 dropped; a missing answer waits for the next App start. */
     earlierTagsAsked?: true };
 

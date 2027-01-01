@@ -1,3 +1,5 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountSignIns";
 import { MACHINE_PAIRING_STATUS_QUERY_V1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { MachineReadBatchResponseV1Schema } from "@happier-dev/protocol/machines/machineReadBatchV1";
@@ -21,7 +23,7 @@ import { installAxiosFastifyAdapter } from "../../../../../../cli/src/testkit/ht
 import { registerAutomationV3Routes } from "../automations/registerAutomationV3Routes";
 import { registerWorkflowRunStorageRoutes } from "../automations/registerWorkflowRunStorageRoutes";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { createPersistentTokenGenerator } from "privacy-kit";
+import { createReleasedTokenGenerator } from "../../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
@@ -38,8 +40,8 @@ import {
     computeMachineContentRootRequestIdV1, createMachineContentRootAcknowledgementInputV1,
     createMachineContentRootAccountKeyProofV1, createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1,
 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
-import { MachineInstallationIdentityV1Schema, signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
-import { signMachineInstallationXWingKeyV1 } from "@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1";
+import { MachineInstallationIdentityV1Schema, signMachineInstallationPredecessorProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
 import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 import {
     createPluginInstallationManifestPublisherSigningInputV1,
@@ -55,7 +57,7 @@ import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachi
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import {
     readCurrentMachinePredecessorInstallationInTx,
     readMachinePredecessorInstallationsInTx,
@@ -122,12 +124,17 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             material: { type: "dataKey", machineKey }, payload: opened.value, randomBytes: length => new Uint8Array(randomBytes(length)) }) });
     }
 
+    const installationKeys = (named: ReturnType<typeof installationKeyPairFixture>, held = named) => ({
+        installationPublicKey: Buffer.from(held.ed25519PublicKey).toString("base64url"),
+        installationMlDsa65PublicKey: Buffer.from(named.publicKey).toString("base64url"),
+    });
+
     async function fixture(binding = createSignedAccountContentBinding()) {
         const account = await db.account.create({
             data: { ...binding, encryptionMode: "e2ee" },
         });
         // The 0.2 Terminal issuer passes only { user, extras: { session } } to privacy-kit.
-        const issuer = await createPersistentTokenGenerator({ service: "handy", seed });
+        const issuer = await createReleasedTokenGenerator({ service: "handy", seed });
         const session = randomUUID();
         const legacyBearer = await issuer.new({ user: account.id, extras: { session } });
         const register = (token: string, payload: Record<string, unknown>) => app.inject({
@@ -138,17 +145,26 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         });
         const id = randomUUID();
         const installationId = randomUUID();
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const proposal = (key = installation, machineId = id, newInstallationId = installationId, replacesMachineId?: string) => {
             const replacement = replacesMachineId ? { replacesMachineId, replacementReason: "reauth" as const } : {};
+            const named = { installationId: newInstallationId, ...installationKeys(key), ...replacement };
             return {
                 id: machineId,
                 metadata: "opaque-predecessor-metadata",
-                installationId: newInstallationId,
-                installationPublicKey: Buffer.from(key.publicKey).toString("base64url"),
-                ...replacement,
+                ...named,
                 installationProof: signMachineInstallationProof({
-                    payload: { version: 1, accountId: account.id, machineId, installationId: newInstallationId, ...replacement },
+                    payload: { version: 1, accountId: account.id, machineId, ...named }, privateKey: key.secretKey,
+                }),
+            };
+        };
+        /** What a 0.2 computer sends at its first 0.3 start: its new key, signed with the key its row has. */
+        const firstProposal = (key = installation, machineId = id, namedInstallationId = installationId, named = key) => {
+            const keys = installationKeys(named, key);
+            return {
+                ...proposal(key, machineId, namedInstallationId), ...keys,
+                installationProof: signMachineInstallationPredecessorProof({
+                    payload: { version: 1, accountId: account.id, machineId, installationId: namedInstallationId, ...keys },
                     privateKey: key.secretKey,
                 }),
             };
@@ -160,13 +176,13 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 ...(key ? { installationId, installationPublicKey: new Uint8Array(key) } : {}),
             },
         });
-        return { account, legacyBearer, register, id, installation, proposal, storePredecessor };
+        return { account, issuer, legacyBearer, register, id, installation, proposal, firstProposal, storePredecessor };
     }
 
     it("links an admitted predecessor registration so Remove ends its pairing", async () => {
         const f = await fixture();
-        await f.storePredecessor(f.installation.publicKey);
-        const registered = await f.register(f.legacyBearer, f.proposal());
+        await f.storePredecessor(f.installation.ed25519PublicKey);
+        const registered = await f.register(f.legacyBearer, f.firstProposal());
         expect(registered.statusCode, registered.body).toBe(200);
         expect(await auth.verifyTokenForRoute(f.legacyBearer)).not.toBeNull();
         const person = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
@@ -215,22 +231,22 @@ describe("Machine installation registration at the 0.3 cutover", () => {
 
     it("refuses an ordinary sign-in for an encrypted Account's Home-provided computer", async () => {
         const f = await fixture();
-        await f.storePredecessor(f.installation.publicKey);
+        await f.storePredecessor(f.installation.ed25519PublicKey);
         await db.managedMachine.create({ data: {
             homeId: 'legacy-registration-home', custodianAccountId: f.account.id,
             admittedActionRequestId: randomUUID(), admittedInput: {}, enrolledMachineId: f.id,
             launch: { content: { t: 'plain', v: { funding: { kind: 'home' } } } },
             retention: {}, wakeOnAcceptedMessage: false,
         } });
-        const registered = await f.register(f.legacyBearer, f.proposal());
+        const registered = await f.register(f.legacyBearer, f.firstProposal());
         expect(registered.statusCode, registered.body).toBe(403);
         expect(registered.json()).toMatchObject({ error: 'credential_scope_denied' });
     });
 
     it.each([1, 2])("keeps an upgraded sign-in after %i automatic replacements and old Machine removals", async replacementCount => {
         const f = await fixture();
-        await f.storePredecessor(f.installation.publicKey);
-        const predecessor = await f.register(f.legacyBearer, f.proposal());
+        await f.storePredecessor(f.installation.ed25519PublicKey);
+        const predecessor = await f.register(f.legacyBearer, f.firstProposal());
         expect(predecessor.statusCode, predecessor.body).toBe(200);
         const upgraded = await app.inject({
             method: "POST", url: "/v1/auth/refresh/bootstrap",
@@ -250,7 +266,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         for (let index = 0; index < replacementCount; index++) {
             const previousId = replacementId;
             replacementId = randomUUID();
-            const replaced = await f.register(token, f.proposal(tweetnacl.sign.keyPair(), replacementId, randomUUID(), previousId));
+            const replaced = await f.register(token, f.proposal(installationKeyPairFixture(), replacementId, randomUUID(), previousId));
             expect(replaced.statusCode, replaced.body).toBe(200);
             expect(replaced.json()).toMatchObject({ machineReplacement: { status: "applied" } });
             expect(await db.machine.findUniqueOrThrow({ where: { id: previousId }, select: { signInId: true } }))
@@ -284,7 +300,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
 
     it("projects the persisted Access class through opted-in Machine readers", async () => {
         const f = await fixture();
-        await f.storePredecessor(f.installation.publicKey);
+        await f.storePredecessor(f.installation.ed25519PublicKey);
         const token = await auth.createToken(f.account.id, undefined, {
             signIn: "new", kind: "account", authority: "present_user",
         });
@@ -318,7 +334,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
 
     it("rejects a correctly signed predecessor upgrade request until Account enrollment exists", async () => {
         const f = await fixture();
-        await f.storePredecessor(f.installation.publicKey);
+        await f.storePredecessor(f.installation.ed25519PublicKey);
         const request = {
             v: 1,
             homeId: await getOrCreateServerIdentityId(),
@@ -343,13 +359,15 @@ describe("Machine installation registration at the 0.3 cutover", () => {
 
     it("does not treat a shared legacy bearer or a replayed Q signature as installation proof for GET", async () => {
         const f = await fixture();
-        await f.storePredecessor(f.installation.publicKey);
+        await f.storePredecessor(f.installation.ed25519PublicKey);
+        expect((await f.register(f.legacyBearer, f.firstProposal())).statusCode).toBe(200);
         const other = await fixture();
         const otherId = other.proposal().installationId;
         await db.machine.create({ data: {
             id: other.id, accountId: f.account.id, metadata: "second-predecessor",
             installationKeyIsPredecessor: true, installationId: otherId,
-            installationPublicKey: new Uint8Array(other.installation.publicKey),
+            installationPublicKey: new Uint8Array(other.installation.ed25519PublicKey),
+            installationMlDsa65PublicKey: new Uint8Array(other.installation.publicKey),
         } });
         const path = `/v1/machines/${f.id}/content-root-upgrade`;
         const sameBearer = { authorization: `Bearer ${f.legacyBearer}` };
@@ -360,14 +378,14 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             } });
         }
         const proof = {
-            v: 1 as const, alg: "ed25519-machine-installation-v1" as const,
+            v: 1 as const, alg: "ml-dsa-65-machine-installation-v1" as const,
             machineId: other.id, installationId: otherId, issuedAt: Date.now(), nonce: randomUUID(),
             method: "GET" as const, path,
             bodySha256Base64Url: createHash("sha256").update("null").digest("base64url"),
         };
         const secondInstallationProof = Buffer.from(JSON.stringify({ proof: {
             ...proof,
-            signatureBase64Url: Buffer.from(tweetnacl.sign.detached(
+            signatureBase64Url: Buffer.from(signMachineInstallationMessage(
                 createPluginInstallationManifestPublisherSigningInputV1({ proof }),
                 other.installation.secretKey,
             )).toString("base64url"),
@@ -395,15 +413,16 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 contentPublicKey,
                 contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey }),
             });
-            await f.storePredecessor(f.installation.publicKey);
+            await f.storePredecessor(f.installation.ed25519PublicKey);
+            expect((await f.register(f.legacyBearer, f.firstProposal())).statusCode).toBe(200);
             const offlineMachineId = randomUUID();
             const offlineInstallationId = randomUUID();
-            const offlineInstallation = tweetnacl.sign.keyPair();
+            const offlineInstallation = installationKeyPairFixture();
             if (outcome === "replacement" || outcome === "removal") {
                 await db.machine.create({ data: {
                     id: offlineMachineId, accountId: f.account.id, metadata: "offline-predecessor",
                     active: false, installationKeyIsPredecessor: true,
-                    installationId: offlineInstallationId, installationPublicKey: offlineInstallation.publicKey,
+                    installationId: offlineInstallationId, installationPublicKey: offlineInstallation.ed25519PublicKey,
                 } });
             }
             await getOrCreateServerIdentityId();
@@ -431,7 +450,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             const installationRecipient = await createXWingDraft11Recipient(randomBytes(32));
             const request = {
                 v: 1 as const, homeId, accountId, machineId: f.id, installationId, signInId: null,
-                installationEd25519Pk: encode(f.installation.publicKey), xwingPk: encode(installationRecipient.publicKey),
+                installationEd25519Pk: encode(f.installation.ed25519PublicKey), xwingPk: encode(installationRecipient.publicKey),
             };
             // A request left waiting by an earlier 0.3 build has no key proof. The computer replaces it with one that has.
             const unproven = { op: "request" as const, request,
@@ -447,7 +466,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             }
             const sealed = await sealMachineContentRootDeliveryV1({
                 operation, enrollment: admitted.enrollment, expectedAccount: binding, recoverySecret, randomBytes,
-                installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
+                installed: { machineId: f.id, installationId, publicKey: f.installation.ed25519PublicKey },
             });
             if (!sealed) throw new Error("Expected a sealed daemon root");
             const delivery = await post({ op: "deliver", sealed: { ...sealed, capsule: encode(sealed.capsule) } }, holder);
@@ -456,12 +475,12 @@ describe("Machine installation registration at the 0.3 cutover", () => {
 
             const createReadProof = () => {
                 const proof = {
-                    v: 1 as const, alg: "ed25519-machine-installation-v1" as const,
+                    v: 1 as const, alg: "ml-dsa-65-machine-installation-v1" as const,
                     machineId: f.id, installationId, issuedAt: Date.now(), nonce: randomUUID(), method: "GET" as const, path,
                     bodySha256Base64Url: createHash("sha256").update("null").digest("base64url"),
                 };
                 return encode(Buffer.from(JSON.stringify({ proof: {
-                    ...proof, signatureBase64Url: encode(tweetnacl.sign.detached(
+                    ...proof, signatureBase64Url: encode(signMachineInstallationMessage(
                         createPluginInstallationManifestPublisherSigningInputV1({ proof }), f.installation.secretKey)),
                 } })));
             };
@@ -527,8 +546,9 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                     headers: { authorization: `Bearer ${holder}` } });
                 expect(response.statusCode, response.body).toBe(200);
                 expect(await readSwitch()).toEqual(expect.any(Date));
-                expect((await post(ack)).statusCode).toBe(403);
-                expect((await get(f.legacyBearer, proofHeader)).statusCode).toBe(403);
+                // Its first registration tied the 0.2 sign-in to this computer, so removing the computer ends that sign-in.
+                expect((await post(ack)).statusCode).toBe(401);
+                expect((await get(f.legacyBearer, proofHeader)).statusCode).toBe(401);
                 expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).contentRootUpgradeV1).toBeNull();
                 return;
             }
@@ -579,20 +599,20 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 if (!signInId) throw new Error("Expected current terminal sign-in");
                 const repairProof = {
                     version: 1 as const, accountId, machineId: offlineMachineId,
-                    installationId: offlineInstallationId, rePairSignInId: signInId,
+                    installationId: offlineInstallationId, ...installationKeys(offlineInstallation), rePairSignInId: signInId,
                 };
                 const repaired = await f.register(fresh, {
                     id: offlineMachineId, metadata: "offline-predecessor",
-                    installationId: offlineInstallationId, installationPublicKey: encode(offlineInstallation.publicKey),
+                    installationId: offlineInstallationId, ...installationKeys(offlineInstallation),
                     rePairSignIn: true,
-                    installationProof: signMachineInstallationProof({ payload: repairProof, privateKey: offlineInstallation.secretKey }),
+                    installationProof: signMachineInstallationPredecessorProof({ payload: repairProof, privateKey: offlineInstallation.secretKey }),
                 });
                 expect(repaired.statusCode, repaired.body).toBe(200);
                 expect(repaired.json()).toMatchObject({ machineSignInRePair: true });
 
                 const upgradedRequest = {
                     ...request, machineId: offlineMachineId, installationId: offlineInstallationId,
-                    signInId, installationEd25519Pk: encode(offlineInstallation.publicKey),
+                    signInId, installationEd25519Pk: encode(offlineInstallation.ed25519PublicKey),
                 };
                 const directAck = {
                     v: 1 as const, source: "local-recovery" as const, accountXWingPk: xWingDraft11Pk,
@@ -654,18 +674,19 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             publicKey: Buffer.from(incumbent.publicKey).toString("hex"), contentPublicKey,
             contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey }),
         });
-        await first.storePredecessor(first.installation.publicKey);
+        await first.storePredecessor(first.installation.ed25519PublicKey);
         const accountId = first.account.id;
         const daysAgo = (days: number) => new Date(enrollmentTime - days * dayMs);
-        await db.machine.create({ data: { id: randomUUID(), accountId, metadata: "long unused", active: false,
+        const longUnusedMachineId = randomUUID();
+        await db.machine.create({ data: { id: longUnusedMachineId, accountId, metadata: "long unused", active: false,
             installationKeyIsPredecessor: true, installationId: randomUUID(),
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey, lastActiveAt: daysAgo(45) } });
-        const issuer = await createPersistentTokenGenerator({ service: "handy", seed });
-        const second = { id: randomUUID(), installationId: randomUUID(), installation: tweetnacl.sign.keyPair(),
+            installationPublicKey: installationKeyPairFixture().ed25519PublicKey, lastActiveAt: daysAgo(45) } });
+        const issuer = await createReleasedTokenGenerator({ service: "handy", seed });
+        const second = { id: randomUUID(), installationId: randomUUID(), installation: installationKeyPairFixture(),
             legacyBearer: await issuer.new({ user: accountId, extras: { session: randomUUID() } }) };
         await db.machine.create({ data: { id: second.id, accountId, metadata: "switched-off", active: false, lastActiveAt: daysAgo(10),
             installationKeyIsPredecessor: true, installationId: second.installationId,
-            installationPublicKey: new Uint8Array(second.installation.publicKey) } });
+            installationPublicKey: new Uint8Array(second.installation.ed25519PublicKey) } });
 
         // The App is opened for the first time: it sets the Account up. The second computer is off.
         await getOrCreateServerIdentityId();
@@ -679,8 +700,8 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             where: { id: accountId }, select: { pqEnrollmentPredecessorInstallations: true },
         });
         expect.soft(pqEnrollmentPredecessorInstallations).toEqual([
-            computeAccountPqEnrollmentPredecessorInstallationId(first.id, first.installation.publicKey),
-            computeAccountPqEnrollmentPredecessorInstallationId(second.id, second.installation.publicKey),
+            computeAccountPqEnrollmentPredecessorInstallationId(first.id, first.installation.ed25519PublicKey),
+            computeAccountPqEnrollmentPredecessorInstallationId(second.id, second.installation.ed25519PublicKey),
         ].sort());
         const holder = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const homeId = await getOrCreateServerIdentityId();
@@ -688,10 +709,10 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             url: `/v1/machines/${machineId}/content-root-upgrade`, headers: { authorization: `Bearer ${bearer}` }, payload });
         const machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
         /** One computer's own request, the App's delivery at its next opening, and the computer's confirmation. */
-        const receiveKey = async (computer: Readonly<{ id: string; installationId: string; installation: tweetnacl.SignKeyPair; legacyBearer: string }>) => {
+        const receiveKey = async (computer: Readonly<{ id: string; installationId: string; installation: ReturnType<typeof installationKeyPairFixture>; legacyBearer: string }>) => {
             const seed = randomBytes(32);
             const request = { v: 1 as const, homeId, accountId, machineId: computer.id, installationId: computer.installationId, signInId: null,
-                installationEd25519Pk: encode(computer.installation.publicKey), xwingPk: encode((await createXWingDraft11Recipient(seed)).publicKey) };
+                installationEd25519Pk: encode(computer.installation.ed25519PublicKey), xwingPk: encode((await createXWingDraft11Recipient(seed)).publicKey) };
             const asked = await send(computer.id, computer.legacyBearer, { op: "request", request,
                 installationSignature: signMachineContentRootRequestV1(request, computer.installation.secretKey),
                 accountKeyProof: createMachineContentRootAccountKeyProofV1(request, machineKey) });
@@ -709,15 +730,24 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                     createMachineContentRootAcknowledgementInputV1(delivered.sealed.delivery), computer.installation.secretKey)) });
             expect(confirmed.json(), confirmed.body).toEqual({ phase: "ready" });
         };
-        const connect = (computer: Readonly<{ id: string; installationId: string; installation: tweetnacl.SignKeyPair; legacyBearer: string }>) =>
-            first.register(computer.legacyBearer, first.proposal(computer.installation, computer.id, computer.installationId));
+        const connect = (computer: Readonly<{ id: string; installationId: string; installation: ReturnType<typeof installationKeyPairFixture>; legacyBearer: string }>, proposal = first.proposal) =>
+            first.register(computer.legacyBearer, proposal(computer.installation, computer.id, computer.installationId));
         const readWriteRule = async () => (await db.account.findUniqueOrThrow({ where: { id: accountId } })).accountScopedWriteV2At;
+        const readPairingStatus = async () => {
+            const response = await app.inject({ method: "POST", url: `/v1/machines/read-batch?${MACHINE_PAIRING_STATUS_QUERY_V1}=1`,
+                headers: { authorization: `Bearer ${holder}` }, payload: { machineIds: [longUnusedMachineId] } });
+            expect(response.statusCode, response.body).toBe(200);
+            const [result] = MachineReadBatchResponseV1Schema.parse(response.json()).results;
+            if (!result || result.status !== "found") throw new Error("Expected the long-unused Machine");
+            return result.machine.pairingRequired;
+        };
         const on = { id: first.id, installationId: first.proposal().installationId, installation: first.installation, legacyBearer: first.legacyBearer };
 
         await receiveKey(on);
-        expect((await connect(on)).statusCode).toBe(200);
+        expect((await connect(on, first.firstProposal)).statusCode).toBe(200);
         // Content stays readable for the computer that is off: the Account keeps its older write rule until that one has the key.
         expect(await readWriteRule()).toBeNull();
+        expect(await readPairingStatus()).toBeUndefined();
 
         const readBlockers = () => app.inject({
             method: "POST", url: ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1,
@@ -735,10 +765,11 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(await readWriteRule()).toBeNull();
 
         // The second computer starts with 0.3 and its existing 0.2 sign-in.
-        const late = await connect(second);
+        const late = await connect(second, first.firstProposal);
         expect(late.statusCode, late.body).toBe(200);
         await receiveKey(second);
         expect.soft(await readWriteRule()).toEqual(expect.any(Date));
+        expect(await readPairingStatus()).toBe(true);
         for (const computer of [on, second]) expect((await connect(computer)).statusCode, "both keep their sign-in").toBe(200);
     });
 
@@ -759,7 +790,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({
             suite: "legacy", purpose: "machine", recipientPublicKey: contentPublicKey, dataKey, randomBytes,
         });
-        await f.storePredecessor(f.installation.publicKey);
+        await f.storePredecessor(f.installation.ed25519PublicKey);
         await db.machine.update({ where: { id: f.id }, data: {
             lastActiveAt: new Date(Date.now() - 45 * 24 * 60 * 60 * 1000), dataEncryptionKey,
         } });
@@ -785,15 +816,15 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect.soft(switched.pqEnrollmentPredecessorInstallations).toEqual([]);
         expect.soft(switched.accountScopedWriteV2At).toEqual(expect.any(Date));
 
-        const proposal = { ...f.proposal(), metadata: "new-registration-metadata",
-            dataEncryptionKey: Buffer.from(dataEncryptionKey).toString("base64") };
+        const current = { metadata: "new-registration-metadata", dataEncryptionKey: Buffer.from(dataEncryptionKey).toString("base64") };
+        const proposal = { ...f.firstProposal(), ...current };
         const reconnect = await f.register(f.legacyBearer, proposal);
         expect.soft(reconnect.statusCode).toBe(409);
         expect.soft(reconnect.json().reason).toBe("machine_registration_sign_in_required");
         const upgradeUrl = `/v1/machines/${f.id}/content-root-upgrade`;
         const recipient = await createXWingDraft11Recipient(randomBytes(32));
         const legacyRequest = { v: 1 as const, homeId, accountId, machineId: f.id, installationId, signInId: null,
-            installationEd25519Pk: encode(f.installation.publicKey), xwingPk: encode(recipient.publicKey) };
+            installationEd25519Pk: encode(f.installation.ed25519PublicKey), xwingPk: encode(recipient.publicKey) };
         const legacyDelivery = await app.inject({
             method: "POST", url: upgradeUrl, headers: { authorization: `Bearer ${f.legacyBearer}` }, payload: {
                 op: "request", request: legacyRequest,
@@ -859,7 +890,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         });
         expect(acknowledged.statusCode, acknowledged.body).toBe(200);
         expect(acknowledged.json()).toEqual({ phase: "ready" });
-        const again = await f.register(paired.token, proposal);
+        const again = await f.register(paired.token, { ...f.proposal(), ...current });
         expect(again.statusCode, again.body).toBe(200);
         const machines = await db.machine.findMany({ where: { accountId }, select: {
             id: true, signInId: true, replacedByMachineId: true, metadata: true, dataEncryptionKey: true,
@@ -885,11 +916,12 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const accountContentBinding = createSignedAccountContentBinding(contentPublicKey, signing);
         const f = await fixture(accountContentBinding);
         const offline = await fixture();
-        await f.storePredecessor(f.installation.publicKey);
+        await f.storePredecessor(f.installation.ed25519PublicKey);
+        expect((await f.register(f.legacyBearer, f.firstProposal())).statusCode).toBe(200);
         await db.machine.create({ data: {
             id: offline.id, accountId: f.account.id, metadata: "offline-predecessor", active: false,
             installationKeyIsPredecessor: true, installationId: offline.proposal().installationId,
-            installationPublicKey: new Uint8Array(offline.installation.publicKey),
+            installationPublicKey: new Uint8Array(offline.installation.ed25519PublicKey),
         } });
         const admittedAt = new Date();
         const dueAt = new Date(admittedAt.getTime() - 1_000);
@@ -939,7 +971,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const origin = "https://machine-cutover.test";
         onTestFinished(installAxiosFastifyAdapter({ app, origin }));
         const identity = MachineInstallationIdentityV1Schema.parse({ version: 1, installationId, createdAt: Date.now(),
-            publicKey: encode(f.installation.publicKey), privateKey: encode(f.installation.secretKey) });
+            publicKey: encode(f.installation.ed25519PublicKey), privateKey: encode(f.installation.secretKey) });
         const client = runWithServerHttpBaseUrl(origin, () => createAutomationClaimClient({ token: holder,
             createPublisherHeader: request => signPluginInstallationPublisherHeader({ ...request, identity, machineId: f.id }) }));
         const claim = () => client.claimRun({ machineId: f.id, scope: "execution", leaseDurationMs: 30_000 });
@@ -1000,7 +1032,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         onTestFinished(() => { installationSeed.fill(0); installationRecipient.secretKey.fill(0); });
         const request = {
             v: 1 as const, homeId, accountId, machineId: f.id, installationId, signInId: null,
-            installationEd25519Pk: encode(f.installation.publicKey), xwingPk: encode(installationRecipient.publicKey),
+            installationEd25519Pk: encode(f.installation.ed25519PublicKey), xwingPk: encode(installationRecipient.publicKey),
         };
         const operation = { op: "request" as const, request,
             installationSignature: signMachineContentRootRequestV1(request, f.installation.secretKey),
@@ -1010,7 +1042,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(requested.json()).toEqual({ phase: "pending" });
         const sealed = await sealMachineContentRootDeliveryV1({
             operation, enrollment, expectedAccount: binding, recoverySecret, randomBytes,
-            installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
+            installed: { machineId: f.id, installationId, publicKey: f.installation.ed25519PublicKey },
         });
         if (!sealed) throw new Error("Expected a sealed daemon root");
         const delivery = await post({ op: "deliver", sealed: { ...sealed, capsule: encode(sealed.capsule) } }, holder);
@@ -1063,7 +1095,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             .toEqual({ occurrenceKey });
         const contentRoot = await openMachineContentRootDeliveryV1({
             operation, enrollment, expectedAccount: binding, sealed,
-            installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
+            installed: { machineId: f.id, installationId, publicKey: f.installation.ed25519PublicKey },
             installationXWingSeed: installationSeed, legacySecret: machineKey,
         });
         if (!contentRoot || claimCurrentness.mode !== "e2ee") throw new Error("Expected the acknowledged installed root");
@@ -1138,7 +1170,8 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
         const accountContentBinding = createSignedAccountContentBinding(contentPublicKey, signing);
         const f = await fixture(accountContentBinding);
-        await f.storePredecessor(f.installation.publicKey);
+        await f.storePredecessor(f.installation.ed25519PublicKey);
+        expect((await f.register(f.legacyBearer, f.firstProposal())).statusCode).toBe(200);
         // Restore a definition from the released producer, then invoke the current signed Run Now route.
         const automation = await db.automation.create({ data: {
             accountId: f.account.id, name: "Retained Run Now", enabled: true,
@@ -1162,7 +1195,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         onTestFinished(() => { installationSeed.fill(0); installationRecipient.secretKey.fill(0); });
         const request = {
             v: 1 as const, homeId, accountId, machineId: f.id, installationId, signInId: null,
-            installationEd25519Pk: encode(f.installation.publicKey), xwingPk: encode(installationRecipient.publicKey),
+            installationEd25519Pk: encode(f.installation.ed25519PublicKey), xwingPk: encode(installationRecipient.publicKey),
         };
         const operation = { op: "request" as const, request,
             installationSignature: signMachineContentRootRequestV1(request, f.installation.secretKey),
@@ -1172,7 +1205,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(requested.json()).toEqual({ phase: "pending" });
         const sealed = await sealMachineContentRootDeliveryV1({
             operation, enrollment, expectedAccount: binding, recoverySecret, randomBytes,
-            installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
+            installed: { machineId: f.id, installationId, publicKey: f.installation.ed25519PublicKey },
         });
         if (!sealed) throw new Error("Expected a sealed daemon root");
         const delivery = await post({ op: "deliver", sealed: { ...sealed, capsule: encode(sealed.capsule) } }, holder);
@@ -1197,7 +1230,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const origin = "https://machine-cutover.test";
         onTestFinished(installAxiosFastifyAdapter({ app, origin }));
         const identity = MachineInstallationIdentityV1Schema.parse({ version: 1, installationId, createdAt: Date.now(),
-            publicKey: encode(f.installation.publicKey), privateKey: encode(f.installation.secretKey) });
+            publicKey: encode(f.installation.ed25519PublicKey), privateKey: encode(f.installation.secretKey) });
         const client = runWithServerHttpBaseUrl(origin, () => createAutomationClaimClient({ token: holder,
             createPublisherHeader: request => signPluginInstallationPublisherHeader({ ...request, identity, machineId: f.id }) }));
         const storage = (body: object) => app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH, payload: body,
@@ -1214,7 +1247,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(executionInput.origin).toEqual(manual.cause);
         const contentRoot = await openMachineContentRootDeliveryV1({
             operation, enrollment, expectedAccount: binding, sealed,
-            installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
+            installed: { machineId: f.id, installationId, publicKey: f.installation.ed25519PublicKey },
             installationXWingSeed: installationSeed, legacySecret: machineKey,
         });
         if (!contentRoot || claimCurrentness.mode !== "e2ee") throw new Error("Expected the acknowledged installed root");
@@ -1292,30 +1325,50 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const bind = await f.register(f.legacyBearer, f.proposal());
         expect(bind.statusCode, bind.body).toBe(403);
         expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
-            installationId: null, installationPublicKey: null, signInId: null,
+            installationId: null, installationPublicKey: null, installationMlDsa65PublicKey: null, signInId: null,
         });
     });
 
     it("accepts a legacy incumbent's exact reconnect and refuses a different signing key", async () => {
         const f = await fixture();
-        await f.storePredecessor(f.installation.publicKey);
+        await f.storePredecessor(f.installation.ed25519PublicKey);
+        // Signed for the key the computer had before.
+        await db.machine.update({ where: { id: f.id }, data: { installationBinding: { v: 1, earlier: true } } });
+        const read = () => db.machine.findUniqueOrThrow({ where: { id: f.id } });
+        const stored = { id: f.id, installationId: f.proposal().installationId, signInId: null, installationKeyIsPredecessor: true,
+            installationPublicKey: f.installation.ed25519PublicKey };
+
+        // Only the key in the row can name the new one.
+        const unnamed = await f.register(f.legacyBearer, f.proposal());
+        expect(unnamed.statusCode, unnamed.body).toBe(400);
+        expect(await read()).toMatchObject({ ...stored, installationMlDsa65PublicKey: null });
+
+        const first = await f.register(f.legacyBearer, f.firstProposal());
+        expect(first.statusCode, first.body).toBe(200);
+        const registered = { ...stored, installationMlDsa65PublicKey: f.installation.publicKey, installationBinding: null };
+        expect(await read()).toMatchObject(registered);
+
+        const repeated = await f.register(f.legacyBearer, f.firstProposal());
+        expect(repeated.statusCode, repeated.body).toBe(400);
+        const renamed = await f.register(f.legacyBearer, f.firstProposal(f.installation, f.id, stored.installationId, installationKeyPairFixture()));
+        expect(renamed.statusCode, renamed.body).toBe(400);
         const reconnect = await f.register(f.legacyBearer, f.proposal());
         expect(reconnect.statusCode, reconnect.body).toBe(200);
-        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
-            signInId: null, installationKeyIsPredecessor: true,
-        });
+        expect(await read()).toMatchObject(registered);
 
-        const replace = await f.register(f.legacyBearer, f.proposal(tweetnacl.sign.keyPair()));
-        expect(replace.statusCode, replace.body).toBe(403);
-        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
-            installationPublicKey: f.installation.publicKey, signInId: null,
-        });
+        // Another key, alone or beside the known 0.2 name, is refused.
+        const other = installationKeyPairFixture();
+        for (const key of [other, { ...other, ed25519PublicKey: f.installation.ed25519PublicKey }]) {
+            const replace = await f.register(f.legacyBearer, f.proposal(key));
+            expect([400, 403], replace.body).toContain(replace.statusCode);
+        }
+        expect(await read()).toMatchObject(registered);
     });
 
     it("requires re-pairing when an L-only predecessor is restored after the Account switch", async () => {
         const f = await fixture();
-        await f.storePredecessor(f.installation.publicKey);
-        const before = await f.register(f.legacyBearer, f.proposal());
+        await f.storePredecessor(f.installation.ed25519PublicKey);
+        const before = await f.register(f.legacyBearer, f.firstProposal());
         expect(before.statusCode, before.body).toBe(200);
 
         const replacementId = randomUUID();
@@ -1350,36 +1403,27 @@ describe("Machine installation registration at the 0.3 cutover", () => {
 
     it("admits only an independently signed installation X-Wing key on the incumbent registration", async () => {
         const f = await fixture();
-        await f.storePredecessor(f.installation.publicKey);
+        await f.storePredecessor(f.installation.ed25519PublicKey);
         const firstRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(71));
         const otherRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(72));
         const encodeRecipient = (publicKey: Uint8Array) => Buffer.from(publicKey).toString("base64url");
         const incumbent = f.proposal();
-        const signed = (installationXWingPublicKey: string) => ({
+        const signed = (installationXWingPublicKey: string, sign: typeof signMachineInstallationProof | typeof signMachineInstallationPredecessorProof
+            = signMachineInstallationProof) => ({
             ...incumbent, installationXWingPublicKey,
-            installationProof: signMachineInstallationProof({
+            installationProof: sign({
                 payload: { version: 1, accountId: f.account.id, machineId: f.id,
-                    installationId: incumbent.installationId, ...{ installationXWingPublicKey } },
+                    installationId: incumbent.installationId, ...installationKeys(f.installation), installationXWingPublicKey },
                 privateKey: f.installation.secretKey,
             }),
         });
         const recipient = encodeRecipient(firstRecipient.publicKey);
-        const unsigned = await f.register(f.legacyBearer, { ...incumbent, installationXWingPublicKey: recipient });
+        const unsigned = await f.register(f.legacyBearer, { ...f.firstProposal(), installationXWingPublicKey: recipient });
         expect(unsigned.statusCode, unsigned.body).toBe(400);
-        const first = await f.register(f.legacyBearer, signed(recipient));
+        const first = await f.register(f.legacyBearer, signed(recipient, signMachineInstallationPredecessorProof));
         expect(first.statusCode, first.body).toBe(200);
         const repeat = await f.register(f.legacyBearer, signed(recipient));
         expect(repeat.statusCode, repeat.body).toBe(200);
-        // A computer the Home already knows adds its own signature over that key at its next start; nobody else's is stored.
-        const keySignature = (privateKey: Uint8Array) => signMachineInstallationXWingKeyV1({
-            installationId: incumbent.installationId!, installationXWingPublicKey: recipient }, privateKey);
-        const foreign = await f.register(f.legacyBearer, { ...signed(recipient),
-            installationXWingKeySignature: keySignature(tweetnacl.sign.keyPair().secretKey) });
-        expect(foreign.statusCode, foreign.body).toBe(400);
-        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({ installationXWingKeySignature: null });
-        const ownSignature = keySignature(f.installation.secretKey);
-        const next = await f.register(f.legacyBearer, { ...signed(recipient), installationXWingKeySignature: ownSignature });
-        expect(next.statusCode, next.body).toBe(200);
         const replace = await f.register(f.legacyBearer, signed(encodeRecipient(otherRecipient.publicKey)));
         expect(replace.statusCode, replace.body).toBe(400);
         expect(replace.json()).toMatchObject({ reason: "installation_xwing_recipient_conflict" });
@@ -1387,7 +1431,6 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             installationKeyIsPredecessor: true,
             signInId: null,
             installationXWingPublicKey: firstRecipient.publicKey,
-            installationXWingKeySignature: Uint8Array.from(Buffer.from(ownSignature, "base64url")),
         });
         const bearer = await auth.createToken(f.account.id, undefined, {
             signIn: "new", kind: "account", authority: "present_user",
@@ -1403,23 +1446,22 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const prepared = await selected("application/json;happier-machine-projection=prepared-birth");
         expect(prepared.statusCode, prepared.body).toBe(200);
         expect(prepared.json()).toMatchObject({ results: [{ machineId: f.id, status: "found", machine: {
-            installationId: incumbent.installationId, installationXWingPublicKey: recipient, installationXWingKeySignature: ownSignature,
+            installationId: incumbent.installationId, installationXWingPublicKey: recipient,
             installationKeySelfBindingV1: Buffer.from(selfBinding).toString("base64"),
         } }] });
         const ordinary = await selected("application/json");
         expect(ordinary.statusCode, ordinary.body).toBe(200);
         expect(ordinary.json().results[0].machine).not.toHaveProperty("installationXWingPublicKey");
-        expect(ordinary.json().results[0].machine).not.toHaveProperty("installationXWingKeySignature");
     });
 
     it("classifies only a live same-Account legacy credential and the offline incumbent key", async () => {
         const f = await fixture();
-        const machine = await f.storePredecessor(f.installation.publicKey);
+        const machine = await f.storePredecessor(f.installation.ed25519PublicKey);
         const verified = await auth.verifyTokenForRoute(f.legacyBearer);
         expect(verified?.legacySignIn).toBe(true);
         const installation = {
             installationId: machine.installationId!,
-            installationPublicKey: f.installation.publicKey,
+            installationPublicKey: f.installation.ed25519PublicKey,
         };
         const read = (credential = verified!, key = installation.installationPublicKey) => inTx(tx =>
             readCurrentMachinePredecessorInstallationInTx(tx, {
@@ -1427,12 +1469,12 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                     ...installation, installationPublicKey: new Uint8Array(key),
                 },
             }));
-        const member = { machineId: machine.id, ...installation };
+        const member = { machineId: machine.id, ...installation, installationMlDsa65PublicKey: null };
         expect(await inTx(tx => readMachinePredecessorInstallationsInTx(tx, f.account.id))).toEqual([member]);
         expect(await read()).toEqual(member);
         const foreign = await auth.verifyTokenForRoute((await fixture()).legacyBearer);
         expect(await read(foreign!)).toBeNull();
-        expect(await read(verified!, tweetnacl.sign.keyPair().publicKey)).toBeNull();
+        expect(await read(verified!, installationKeyPairFixture().ed25519PublicKey)).toBeNull();
 
         await db.account.update({ where: { id: f.account.id }, data: { legacySignInsRevoked: true } });
         expect(await read()).toBeNull();
@@ -1449,7 +1491,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         });
         const predecessorCandidate = await f.register(terminal, f.proposal());
         expect(predecessorCandidate.statusCode, predecessorCandidate.body).toBe(200);
-        const replacement = await f.register(terminal, f.proposal(tweetnacl.sign.keyPair(), randomUUID(), randomUUID(), f.id));
+        const replacement = await f.register(terminal, f.proposal(installationKeyPairFixture(), randomUUID(), randomUUID(), f.id));
         expect(replacement.statusCode, replacement.body).toBe(200);
         expect(replacement.json()).toMatchObject({ machineReplacement: { status: "applied" } });
         const undo = await app.inject({
@@ -1463,6 +1505,37 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(await inTx(tx => readMachinePredecessorInstallationsInTx(tx, f.account.id))).toEqual([]);
     });
 
+    it("does not report a 0.2 computer as registered while a busy database keeps its first key out", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.ed25519PublicKey);
+        // A released sign-in that names no pairing asks for no other write than the key.
+        const bearer = await f.issuer.new({ user: f.account.id });
+        const read = () => db.machine.findUniqueOrThrow({ where: { id: f.id }, select: { installationMlDsa65PublicKey: true } });
+        // Simulate SQLite staying busy until Prisma gives up on the transaction that stores the key.
+        const driver: { $transaction<T>(operation: (tx: Tx) => Promise<T>, options?: { timeout?: number; maxWait?: number }): Promise<T> } = db;
+        const transaction = driver.$transaction;
+        let gaveUp = 0;
+        driver.$transaction = (operation, options) => transaction(async (tx: Tx) => {
+            const result = await operation(tx);
+            const row = await tx.machine.findUniqueOrThrow({ where: { id: f.id }, select: { installationMlDsa65PublicKey: true } });
+            if (!row.installationMlDsa65PublicKey) return result;
+            gaveUp += 1;
+            throw Object.assign(new Error("Operations timed out after 10000ms"), { code: "P1008" });
+        }, options);
+        try {
+            const busy = await f.register(bearer, f.firstProposal());
+            expect(gaveUp).toBeGreaterThan(0);
+            expect(busy.statusCode, busy.body).toBeGreaterThanOrEqual(500);
+        } finally {
+            driver.$transaction = transaction;
+        }
+        expect(await read()).toEqual({ installationMlDsa65PublicKey: null });
+
+        const registered = await f.register(bearer, f.firstProposal());
+        expect(registered.statusCode, registered.body).toBe(200);
+        expect(await read()).toEqual({ installationMlDsa65PublicKey: f.installation.publicKey });
+    });
+
     it("binds the actual current sign-in as it installs the first key", async () => {
         const f = await fixture();
         await f.storePredecessor();
@@ -1474,7 +1547,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const bind = await f.register(token, f.proposal());
         expect(bind.statusCode, bind.body).toBe(200);
         expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
-            installationPublicKey: f.installation.publicKey, signInId: verified?.signIn?.id, installationKeyIsPredecessor: false,
+            installationPublicKey: f.installation.ed25519PublicKey, installationMlDsa65PublicKey: f.installation.publicKey, signInId: verified?.signIn?.id, installationKeyIsPredecessor: false,
         });
     });
 
@@ -1493,11 +1566,11 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             signIn: "new", kind: "terminal", authority: "account_automation",
         });
         const recipient = toB64((await createXWingDraft11Recipient(new Uint8Array(32).fill(62))).publicKey);
-        const proposal = (key: { publicKey: Uint8Array; secretKey: Uint8Array }, installationId: string) => ({
+        const proposal = (key: ReturnType<typeof installationKeyPairFixture>, installationId: string) => ({
             id: f.id, metadata: "opaque-metadata", dataEncryptionKey, contentPublicKeyFingerprint, installationId,
-            installationPublicKey: toB64(key.publicKey), installationXWingPublicKey: recipient,
+            ...installationKeys(key), installationXWingPublicKey: recipient,
             installationProof: signMachineInstallationProof({
-                payload: { version: 1, accountId: f.account.id, machineId: f.id, installationId, installationXWingPublicKey: recipient,
+                payload: { version: 1, accountId: f.account.id, machineId: f.id, installationId, ...installationKeys(key), installationXWingPublicKey: recipient,
                     contentPublicKeyFingerprint },
                 privateKey: key.secretKey,
             }),
@@ -1505,7 +1578,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const incumbent = proposal(f.installation, randomUUID());
         const payload = {
             v: 1 as const, homeId: await getOrCreateServerIdentityId(), accountId: f.account.id, machineId: f.id,
-            installationId: incumbent.installationId, installationEd25519Pk: incumbent.installationPublicKey, installationXWingPk: recipient,
+            installationId: incumbent.installationId, installationMlDsa65Pk: incumbent.installationMlDsa65PublicKey, installationXWingPk: recipient,
         };
         const sign = (machineId: string) => signMachineInstallationBindingV1({
             payload: { ...payload, machineId }, recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
@@ -1548,7 +1621,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect((await f.register(terminal, { ...incumbent, installationBinding: binding })).statusCode).toBe(400);
         expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toEqual(rotatedBinding);
 
-        const replaced = await f.register(terminal, proposal(tweetnacl.sign.keyPair(), randomUUID()));
+        const replaced = await f.register(terminal, proposal(installationKeyPairFixture(), randomUUID()));
         expect(replaced.statusCode, replaced.body).toBe(200);
         expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toBeNull();
     });
@@ -1567,17 +1640,17 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const recipient = toB64((await createXWingDraft11Recipient(new Uint8Array(32).fill(72))).publicKey);
         const incumbent = {
             id: f.id, metadata: f.proposal().metadata, installationId: randomUUID(),
-            installationPublicKey: toB64(f.installation.publicKey), installationXWingPublicKey: recipient,
+            ...installationKeys(f.installation), installationXWingPublicKey: recipient,
         };
         const withProof = (body: typeof incumbent) => ({ ...body,
             installationProof: signMachineInstallationProof({
-                payload: { version: 1, accountId: f.account.id, machineId: f.id, installationId: body.installationId, installationXWingPublicKey: recipient },
+                payload: { version: 1, accountId: f.account.id, machineId: f.id, installationId: body.installationId, ...installationKeys(f.installation), installationXWingPublicKey: recipient },
                 privateKey: f.installation.secretKey,
             }),
         });
         const binding = await signMachineInstallationBindingV1({
             payload: { v: 1 as const, homeId: await getOrCreateServerIdentityId(), accountId: f.account.id, machineId: f.id,
-                installationId: incumbent.installationId, installationEd25519Pk: incumbent.installationPublicKey, installationXWingPk: recipient },
+                installationId: incumbent.installationId, installationMlDsa65Pk: incumbent.installationMlDsa65PublicKey, installationXWingPk: recipient },
             recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
         });
         const accepted = await f.register(signIn, { ...withProof(incumbent), installationBinding: binding });

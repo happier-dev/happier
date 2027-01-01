@@ -9,7 +9,7 @@ import { ForgeCiActionResultSchemasV1 } from '@happier-dev/triage-protocol/ci/v1
 import type { TriageSessionHandoffInputV1, TriageSessionHandoffSelectionV1 } from '@happier-dev/triage-protocol/v1';
 import { readTriageSessionHandoffChoicesV1 } from '@happier-dev/triage-sources/runtime';
 import { useGithubTriageButtonChoiceV1, useGithubTriageHandoffHostV1 } from './useGithubTriageButtonChoice.js';
-import { presentGithubTriageHandoffRefusalV1 } from '../releases/useReleaseSessionHelp.js';
+import { presentGithubTriageHandoffV1 } from '../releases/useReleaseSessionHelp.js';
 import { handoffGithubCiFailureV1 } from './failureHandoff.js';
 import { GITHUB_CI_ACTION_REFS_V1 } from './model.js';
 
@@ -75,7 +75,7 @@ export function useGithubCiFixV1(options: Readonly<{
       if (!button) return press(host);
       return handoffHost(JSON.stringify([forgeCiSelectionKeyV1(target.selection), target.job?.jobId, workspace, selected]), press)
         .then(async outcome => {
-          await presentGithubTriageHandoffRefusalV1(host, outcome, signal);
+          await presentGithubTriageHandoffV1(host, outcome, signal);
           return outcome;
         });
     } catch (error) {

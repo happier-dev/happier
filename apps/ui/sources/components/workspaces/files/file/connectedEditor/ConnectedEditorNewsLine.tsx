@@ -3,6 +3,7 @@ import * as React from 'react';
 
 import { SurfaceFreshnessLine, type SurfaceFreshnessAction } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { CONNECTED_ACCOUNTS_SETTINGS_ROUTE } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
+import { resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
@@ -23,6 +24,7 @@ const NOT_OPENED = {
     twice: 'files.pane.page.connectedEditorTwice',
     notEditor: 'files.pane.page.connectedEditorNotEditor',
     otherAddress: 'files.pane.page.connectedEditorOtherAddress',
+    needsManage: 'toolView.actionOutcome.cause.machineManageRequired',
 } as const satisfies Record<ConnectedEditorNotOpened, string>;
 
 /** What the person can do about it, where there is something. */
@@ -34,6 +36,7 @@ const NOT_OPENED_FIX = {
     twice: 'files.pane.page.connectedEditorTwiceFix',
     notEditor: 'files.pane.page.connectedEditorNotEditorFix',
     otherAddress: 'files.pane.page.connectedEditorOtherAddressFix',
+    needsManage: 'files.pane.page.connectedEditorNeedsManageFix',
 } as const satisfies Partial<Record<ConnectedEditorNotOpened, string>>;
 
 const STOPPED = {
@@ -69,14 +72,21 @@ export function ConnectedEditorNewsLine(props: Readonly<{
     };
     const unchanged = t('files.pane.page.connectedEditorUnchanged');
     if (news.kind === 'notOpened') {
-        const what = t(NOT_OPENED[news.why]);
+        const refused = news.refusal && resolveRequesterAccountMaterialCauseCopy(news.refusal.code, news.refusal.cause);
+        const what = refused ?? t(NOT_OPENED[news.why]);
         const fix = news.why in NOT_OPENED_FIX ? ` ${t(NOT_OPENED_FIX[news.why as keyof typeof NOT_OPENED_FIX])}` : '';
-        return <SurfaceFreshnessLine testID={`connected-editor-${news.why}`} tone="warning" emphasis={what} reason={`${what}${fix} ${unchanged}`}
-            actions={notOpenedActions(news.why)} />;
+        return <SurfaceFreshnessLine testID={`connected-editor-${news.why}`} tone="warning" emphasis={what} reason={refused ?? `${what}${fix} ${unchanged}`}
+            actions={refused ? [download] : notOpenedActions(news.why)} />;
     }
     if (news.kind === 'notSaved') {
         const what = t('files.pane.page.connectedEditorRefused');
         return <SurfaceFreshnessLine testID="connected-editor-refused" tone="warning" emphasis={what} reason={what} />;
+    }
+    if (news.kind === 'choiceFailed') {
+        const copyNotWritten = news.reason === 'copyNotWritten';
+        const what = t(copyNotWritten ? 'files.pane.page.connectedEditorCopyFailed' : 'files.pane.page.connectedEditorChoiceFailed');
+        return <SurfaceFreshnessLine testID={copyNotWritten ? 'connected-editor-copy-failed' : 'connected-editor-choice-failed'}
+            tone="warning" emphasis={what} reason={what} />;
     }
     if (news.kind === 'unconfirmed') {
         const what = t('files.pane.page.connectedEditorUnconfirmed');

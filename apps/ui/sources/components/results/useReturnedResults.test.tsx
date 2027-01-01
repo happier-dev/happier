@@ -7,6 +7,7 @@ import {
     initializeArtifactInventoryDemandHarness,
 } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 
 vi.mock('react-native', async () => {
@@ -34,9 +35,9 @@ describe('Returned results from the Artifact browser inventory', () => {
     beforeEach(async () => { fixture = await createArtifactInventoryDemandHarness(); });
     afterEach(async () => { await fixture?.dispose(); });
 
-    function document(index: number, header: Readonly<Record<string, unknown>>, bodyVersion = 1) {
+    function document(index: number, provenance: ArtifactRevisionProvenanceV1, bodyVersion = 1) {
         return createPlainArtifactHttpFixture({
-            id: artifactId(index), rawHeader: { kind: 'markdown', title: `Doc ${index}`, ...header },
+            id: artifactId(index), rawHeader: { kind: 'markdown', title: `Doc ${index}` }, provenance,
             title: `Doc ${index}`, isDecrypted: true, headerVersion: 1, bodyVersion,
             seq: index, createdAt: index, updatedAt: index,
         }, fixture.accountId);
@@ -49,9 +50,9 @@ describe('Returned results from the Artifact browser inventory', () => {
             document(10, { projectKey, returned: returnedToSession }),
             document(52, { projectKey: 'other-project', returned: { ...returnedToSession, at: 45 } }),
             document(53, { projectKey }),
-            document(54, { projectKey, returned: { ...returnedToSession, v: 2 } }),
+            { ...document(54, { projectKey }), provenance: 'unreadable version details' },
             document(55, { returned: { v: 1, at: 40, by: { kind: 'workflow_run', id: 'workflow-id', sessionId } } }),
-            document(56, { projectKey, sessions: [sessionId], returned: { ...returnedToSession, at: 25, forSessionId: 'other-session' } }),
+            document(56, { projectKey, returned: { ...returnedToSession, at: 25, forSessionId: 'other-session' } }),
             document(57, { projectKey, returned: { ...returnedToSession, at: 50 } }),
         ];
         const unreadable = fixture.inventory.at(-1)!;
@@ -67,6 +68,23 @@ describe('Returned results from the Artifact browser inventory', () => {
             expect(session.rows.map(row => row.artifact.id)).toEqual([artifactId(52), artifactId(55), artifactId(10), artifactId(51)]);
             expect(fixture.bodyReads).toEqual([]);
             expect(fixture.exactReads).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('gives a Workflow Run only what that Run gave back', async () => {
+        const serverId = storage.getState().settingsScope!.serverId;
+        fixture.inventory = [
+            document(10, { returned: { v: 1, at: 20, by: { kind: 'workflow_run', id: 'run-a', sessionId } } }),
+            document(11, { returned: { v: 1, at: 30, by: { kind: 'workflow_run', id: 'run-a', sessionId: 'step-session' }, forSessionId: sessionId } }),
+            document(12, { returned: { v: 1, at: 40, by: { kind: 'workflow_run', id: 'run-b', sessionId } } }),
+            document(13, { returned: { v: 1, at: 50, by: { kind: 'execution_run', id: 'run-a', sessionId } } }),
+        ];
+        const hook = await renderHook(({ home }: { home: string }) => useReturnedResults({ kind: 'run', runId: 'run-a', serverId: home }, { enabled: true }),
+            { initialProps: { home: serverId } });
+        try {
+            await fixture.settleInventory();
+            expect(hook.getCurrent().rows.map(row => row.key)).toEqual([artifactId(11), artifactId(10)]);
+            expect((await hook.rerender({ home: 'another-home' })).rows).toEqual([]);
         } finally { await hook.unmount(); }
     });
 
@@ -204,22 +222,30 @@ describe('Returned results from the Artifact browser inventory', () => {
         const serverId = storage.getState().settingsScope!.serverId;
         fixture.inventory = [document(10, { projectKey, returned: returnedToSession }),
             document(11, { projectKey, returned: returnedBySession }), document(12, { projectKey })];
-        const hook = await renderHook(() => useReturnedResults({ kind: 'project', projectKey, serverId }, { enabled: true }));
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            return useReturnedResults({ kind: 'project', projectKey, serverId }, { enabled: true });
+        });
         try {
             await act(async () => { await fixture.settleInventory(); });
             const initial = hook.getCurrent().rows;
             expect(initial).toHaveLength(2);
+            const rendersAfterSettle = renders;
             await act(async () => {
                 const owner = storage.getState();
                 owner.updateArtifact({ ...owner.artifacts[artifactId(12)]!, bodyVersion: 2 });
             });
             expect(hook.getCurrent().rows).toBe(initial);
+            // Unrelated artifact update must not re-render consumers of useReturnedResults.
+            expect(renders).toBe(rendersAfterSettle);
             await act(async () => {
                 const owner = storage.getState();
                 owner.updateArtifact({ ...owner.artifacts[artifactId(10)]!, bodyVersion: 2 });
             });
             const current = hook.getCurrent().rows;
             expect(current).not.toBe(initial);
+            expect(renders).toBe(rendersAfterSettle + 1);
             expect(current[0]).toMatchObject({ returnedVersion: 1, latestVersion: 2 });
             expect(current[1]).toBe(initial[1]);
         } finally { await hook.unmount(); }

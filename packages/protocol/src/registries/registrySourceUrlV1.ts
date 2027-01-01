@@ -1,4 +1,5 @@
 import { isCatalogWebUrlV1 } from '../marketplace/catalogWebUrlV1.js';
+import { z } from '../zodRuntimePolicy.js';
 
 export function normalizeRegistrySourceUrlV1(raw: string): string {
   const url = new URL(raw.trim());
@@ -8,4 +9,24 @@ export function normalizeRegistrySourceUrlV1(raw: string): string {
   if (url.hostname === 'github.com' || url.hostname === 'skills.sh' || /\.git\/+$/.test(url.pathname)) url.pathname = url.pathname.replace(/\/+$/, '');
   if (url.hostname === 'github.com') url.pathname = url.pathname.replace(/\.git$/, '');
   return url.pathname === '/' && !url.search ? url.toString().replace(/\/$/, '') : url.toString();
+}
+
+export type RegistrySourceUrlErrorCodeV1 = 'registry_url_web_required' | 'registry_url_credentials_forbidden';
+export const registryFetchSourceUrlV1=()=>z.string().check(z.url(), z.check<string>(ctx=>{
+  if(ctx.issues.length)return;
+  const url=new URL(ctx.value);
+  const code:RegistrySourceUrlErrorCodeV1|null=url.protocol!=='https:'&&url.protocol!=='http:'?'registry_url_web_required'
+    :url.username||url.password?'registry_url_credentials_forbidden':null;
+  if(code)ctx.issues.push({code:'custom',input:ctx.value,params:{registrySourceUrlErrorCode:code}});
+}));
+
+/** Preserve the URL validator's reason without inferring one from an issue path or message. */
+export function readRegistrySourceUrlErrorCodeV1(error:unknown):RegistrySourceUrlErrorCodeV1|null {
+  if(!(error instanceof z.core.$ZodError))return null;
+  for(const issue of error.issues){
+    if(issue.code!=='custom')continue;
+    const code=issue.params?.registrySourceUrlErrorCode;
+    if(code==='registry_url_web_required'||code==='registry_url_credentials_forbidden')return code;
+  }
+  return null;
 }

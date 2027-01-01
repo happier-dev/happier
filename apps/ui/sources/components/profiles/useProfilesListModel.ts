@@ -1,3 +1,6 @@
+import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
+import { readApprovalInvolvementChoiceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import * as React from 'react';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
@@ -11,18 +14,32 @@ import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { resolveRoleEngineTargetKey } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { useCrewCollection, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
+import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { readProfileEnabledById, type ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { resolveVisibleBuiltInLaunchProfiles } from '@/sync/domains/profiles/visibleBuiltInLaunchProfiles';
 import { useCurrentSecretBindingsByProfileIdMutable, useSetting } from '@/sync/domains/state/storage';
+import { approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
 import { t } from '@/text';
 
 import { resolveProfileBackendTargetKeyForEntry } from './edit/profileBackendEntryStorage';
-import { buildProfilesListGroups, getDefaultProfileListStrings, getProfileFacts, getProfileSubtitle } from './profileListModel';
+import { buildProfilesListGroups, getDefaultProfileListStrings, getProfileFacts, getProfileStartTargetTitle, getProfileSubtitle } from './profileListModel';
 
-type PresentedProfile = AIBackendProfile & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs'>;
+export type PresentedProfile = AIBackendProfile & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs' | 'settings' | 'toolCalls'>;
+
+/** What tells a Preset apart after who does the work: "no folder · new worktree · tool calls hidden" (lab presetEditor:a). */
+function presetPlaceFacts(profile: PresentedProfile): string | undefined {
+    const { placement } = profile;
+    const level = readApprovalInvolvementChoiceV1(profile.settings);
+    return joinHappierFacts(
+        placement && typeof placement === 'object' && 'kind' in placement && placement.kind === 'managed' ? t('profilesPage.factNoFolder') : null,
+        profile.checkout === 'create_worktree' ? t('profilesPage.usedByNewWorktree') : null,
+        profile.toolCalls === 'hidden' ? t('profilesPage.factToolCallsHidden') : null,
+        level ? approvalInvolvementTitle(level) : null) || undefined;
+}
 
 /**
  * The profiles a list shows, grouped (favorites, your profiles, built-in), with what each row says
@@ -86,6 +103,16 @@ export function useProfilesListModel(params: Readonly<{
     const needsRoles = [...params.customProfiles, ...builtInProfiles].some((profile: PresentedProfile) => !profile.preferredAgentTargetKey && profile.startsAs?.kind === 'role');
     const { entries: roles } = useRoleCatalog(params.serverId, params.addressed, needsRoles);
     const rolesById = React.useMemo(() => new Map(roles.map(entry => [entry.roleId, entry.role])), [roles]);
+    const allProfiles = React.useMemo<PresentedProfile[]>(() => [...params.customProfiles, ...builtInProfiles], [builtInProfiles, params.customProfiles]);
+    const needsCrews = allProfiles.some(profile => profile.startsAs?.kind === 'crew');
+    const crewActions = useScopedCrewActions(params.addressed ?? params.serverId, needsCrews);
+    const crewCatalog = useCrewCollection(crewActions.api, needsCrews && crewActions.ready);
+    const crewNamesById = React.useMemo(() => new Map(crewCatalog.items.map(crew => [crew.crewId, crew.name])), [crewCatalog.items]);
+    const machineIds = React.useMemo(() => allProfiles.flatMap(profile => {
+        const placement = profile.placement;
+        return placement && typeof placement === 'object' && 'fixed' in placement ? [placement.fixed.machineId] : [];
+    }), [allProfiles]);
+    const machineNamesById = useMachineDisplayNamesById(machineIds, { serverId: params.serverId ?? undefined });
     const strings = React.useMemo(() => getDefaultProfileListStrings(enabledAgentIds), [enabledAgentIds]);
 
     const groups = React.useMemo(() => buildProfilesListGroups({
@@ -105,11 +132,22 @@ export function useProfilesListModel(params: Readonly<{
         const targetKey = preferred ?? (roleEngine ? resolveRoleEngineTargetKey(roleEngine.agentTargetKey) : undefined);
         const title = targetKey ? resolvedBackendEntries.find(entry => entry.backendTargetKey === targetKey
             || resolveProfileBackendTargetKeyForEntry(entry) === targetKey)?.title : undefined;
+        const startTargetTitle = getProfileStartTargetTitle(profile, {
+            crewNamesById,
+            crewCatalogPending: crewCatalog.pending,
+            machineNamesById,
+            unavailableLabel: t('common.unavailable'),
+            loadingLabel: t('common.loading'),
+        });
         return { profile, enabledAgentIds, backendEntries: resolvedBackendEntries, strings,
             // A Role without its own Agent is named itself: what it starts as is what tells this Preset apart.
-            preferredAgentTitle: title ?? (role ? roleDisplayName(role) : !preferred && profile.startsAs ? t('crews.roleDefault') : null) };
-    }, [enabledAgentIds, resolvedBackendEntries, rolesById, strings]);
-    const describeProfile = React.useCallback((profile: AIBackendProfile) => getProfileSubtitle(describe(profile)), [describe]);
+            // A fixed Machine stands after who does the work; a Crew is that itself.
+            preferredAgentTitle: joinHappierFacts(profile.startsAs?.kind === 'crew' ? null
+                : title || (role ? roleDisplayName(role) : !preferred && profile.startsAs ? t('crews.roleDefault') : null), startTargetTitle) || null };
+    }, [crewCatalog.pending, crewNamesById, enabledAgentIds, machineNamesById, resolvedBackendEntries, rolesById, strings]);
+    const describeProfile = React.useCallback((profile: PresentedProfile) => profile.id === DEFAULT_SESSION_PRESET_ID
+        ? t('profilesPage.builtInCodeDescription')
+        : getProfileSubtitle({ ...describe(profile), alsoSets: presetPlaceFacts(profile) }), [describe]);
     const describeProfileFacts = React.useCallback((profile: AIBackendProfile, preferredAgentTargetKey?: string | null) =>
         getProfileFacts(describe(profile, preferredAgentTargetKey)), [describe]);
 

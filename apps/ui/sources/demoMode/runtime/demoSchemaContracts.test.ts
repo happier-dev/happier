@@ -138,6 +138,7 @@ async function rpc<T>(method: string, payload: unknown, schema: { parse(value: u
 it.each([
     ['artifact.get', { artifactId: story.artifacts[0].id }],
     ['artifact.access.grants.list', { artifactId: definitionId }],
+    ['reviews.list', { sourceSessionIds: [sessionId], limit: 20 }],
     ['prompts.library.list', {}],
     ['prompt_doc.get', { artifactId: 'demo-checkout-prompt' }],
     ['memory.read', { ref: { kind: 'doc', artifactId: 'demo-checkout-memory', serverId: scope.serverId } }],

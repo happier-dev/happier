@@ -161,6 +161,23 @@ function createFinishingRun(sessionId: string, overrides: Partial<ExecutionRunSt
 }
 
 describe('Session-owned Run completion and transcript custody', () => {
+  it('keeps an ended Run’s selected result off the old lead after reopening when Home has not accepted it', async () => {
+    const sessionId = 'parent_session';
+    const fixture = createFinishingRun(sessionId, {
+      admittedAccountId: 'owner', retentionPolicy: 'resumable', notifyParentOnCompletion: true,
+      launch: { launchOrigin: { kind: 'session', sessionId } },
+    });
+    await finishExecutionRun({ ...fixture, toolResult: { output: 'The result belongs to the successor.' }, sendAcp: async () => {} });
+    const registry = await import('@/daemon/executionRunRegistry');
+    await expect(registry.handoverRetainedExecutionRunResult({
+      runId: fixture.runId, sessionId, recipientSessionId: 'successor', expectedRecipientSessionId: sessionId,
+      ownerAccountId: 'owner', claimReturn: () => () => {}, checkPreviousReturn: async () => 'openable',
+    })).resolves.toMatchObject({ ok: true });
+    const restarted = await createBridge();
+    expect(await restarted.takeWorkerUpdate(sessionId, new AbortController().signal)).toBeNull();
+    expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: { workerId: fixture.runId } }]);
+  });
+
   it('records an existing edition even when the Delegate reports no workspace files', async () => {
     const sessionId = 'returned-artifact-session';
     const artifact = { kind: 'artifact', artifactId: 'published-page', bodyVersion: 3 };
@@ -613,6 +630,60 @@ describe('Session-owned Run completion and transcript custody', () => {
 });
 
 describe('execution-run retained WorkerUpdate inbox custody', () => {
+  it.each([true, false])('uses a nested Run’s selected recipient only after its starter ends (%s)', async starterAlive => {
+    const sessionId = 'parent_session';
+    const starter = createFinishingRun(sessionId, { runId: 'starter', callId: 'starter-call', sidechainId: 'starter-sidechain',
+      admittedAccountId: 'owner', retentionPolicy: 'resumable', launch: { launchOrigin: { kind: 'session', sessionId } } });
+    const report = createFinishingRun(sessionId, { runId: 'helper', callId: 'helper-call', sidechainId: 'helper-sidechain',
+      admittedAccountId: 'owner', retentionPolicy: 'resumable', notifyParentOnCompletion: true, parentRunId: starter.runId });
+    const enqueueToStarter = vi.fn(async ({ localId }: { localId?: string }) => {
+      if (!localId) throw new Error('Expected retained input identity');
+      return { status: 'accepted', localId } as const;
+    });
+    const session = createMutableApiSessionClientFixture({ sessionId, overrides: { enqueueSessionUserMessageWithDisposition: enqueueToStarter } });
+    const bridge = new ExecutionRunHostBridge({
+      parentProvider: 'codex', cwd: directory, happyHomeDir: directory, sendAcp: async () => {},
+      sessionInteractionHost: { session, machineId: 'machine',
+        permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Return fixture]' }) },
+    });
+    const runs = Reflect.get(bridge, 'runs') as Map<string, ExecutionRunState>;
+    const controllers = Reflect.get(bridge, 'controllers') as Map<string, ExecutionRunController>;
+    const { runtime } = createTestExecutionRunHostRuntime();
+    const terminal = Promise.withResolvers<void>();
+    const controller: ExecutionRunBackendController = {
+      kind: 'backend', controllerOccurrenceId: 'active-starter', backend: runtime, backendSupportsResume: true,
+      runtimeId: null, buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null,
+      cancelled: false, turnCount: 1, turnEpoch: 1, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+      admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+      terminalPromise: terminal.promise, resolveTerminal: terminal.resolve,
+    };
+    const state = starter.runs.get(starter.runId)!;
+    runs.set(state.runId, starterAlive ? state : { ...state, status: 'succeeded', finishedAtMs: 2 });
+    if (starterAlive) controllers.set(state.runId, controller);
+    else await retainExecutionRunState(runs.get(state.runId)!);
+    const signal = new AbortController().signal;
+    try {
+      await finishExecutionRun({ ...report, toolResult: { output: 'The helper result.' }, sendAcp: async () => {} });
+      const { handoverRetainedExecutionRunResult } = await import('@/daemon/executionRunRegistry');
+      await expect(handoverRetainedExecutionRunResult({ runId: report.runId, sessionId, recipientSessionId: 'successor',
+        expectedRecipientSessionId: sessionId, ownerAccountId: 'owner', claimReturn: () => () => {},
+        checkPreviousReturn: async () => 'openable',
+      })).resolves.toMatchObject({ ok: true });
+      expect(await bridge.takeWorkerUpdate(sessionId, signal)).toBeNull();
+      if (starterAlive) {
+        expect(enqueueToStarter).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          recipient: { kind: 'execution_run', runId: starter.runId }, text: expect.stringContaining('The helper result.'),
+        }));
+        expect(await readPendingExecutionRunWorkerUpdates()).toEqual([]);
+      } else {
+        expect(enqueueToStarter).not.toHaveBeenCalled();
+        expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: { workerId: report.runId } }]);
+      }
+    } finally {
+      terminal.resolve();
+      await bridge.dispose();
+    }
+  });
 
   it.each([
     {
@@ -889,7 +960,7 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
     });
     try {
       expect(await host.takeWorkerUpdate(sessionId, new AbortController().signal)).toBeNull();
-      await expect(host.getForRequest('retained-run', sessionId, undefined, {})).resolves.toMatchObject({
+      await expect(host.getForRequest('retained-run', sessionId, undefined, { scopedWorkProof: undefined })).resolves.toMatchObject({
         status: 'succeeded', latestToolResult: answer,
       });
       expect(returnAdmission).not.toHaveBeenCalled();

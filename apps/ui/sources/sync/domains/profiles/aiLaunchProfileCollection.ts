@@ -10,7 +10,7 @@ import { readProfileEnabledById } from '@/sync/domains/profiles/profileEnablemen
 import { projectCurrentSecretBindingsByProfileId } from '@/sync/domains/settings/secretBindings';
 
 export function projectAiLaunchProfileForLegacyUi(profile: AiLaunchProfile): AIBackendProfile & AiLaunchProfileSourceV1
-    & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs' | 'settings'> {
+    & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs' | 'settings' | 'toolCalls'> {
     if (!isLaunchProfileV2(profile)) return profile;
     const projected = AIBackendProfileSchema.parse({
         id: profile.id,
@@ -33,6 +33,7 @@ export function projectAiLaunchProfileForLegacyUi(profile: AiLaunchProfile): AIB
     return { ...projected, ...(profile.preferredAgentTargetKey ? { preferredAgentTargetKey: profile.preferredAgentTargetKey } : {}),
         ...(profile.startsAs === undefined ? {} : { startsAs: profile.startsAs }),
         ...(profile.settings === undefined ? {} : { settings: profile.settings }),
+        ...(profile.toolCalls === undefined ? {} : { toolCalls: profile.toolCalls }),
         ...(profile.artifactId ? { artifactId: profile.artifactId } : {}),
         ...(profile.secretBindings ? { secretBindings: profile.secretBindings } : {}),
         ...(profile.shared !== undefined ? { shared: profile.shared } : {}),
@@ -77,16 +78,17 @@ export function readUiVisibleProfileCatalogSnapshot(
     snapshot: Parameters<typeof readUiProfileCatalogSnapshot>[0],
     rawSettings: Readonly<Record<string, unknown>>,
     memory: Readonly<{ lastUsedProfile: string | null }>,
+    includeRetainedForDisplay = false,
 ): ReturnType<typeof readUiProfileCatalogSnapshot> {
     const projected = readUiProfileCatalogSnapshot(snapshot);
-    if (!projected.available) return projected;
+    if (!projected.available && !includeRetainedForDisplay) return projected;
     const settings = accountSettingsParse(rawSettings);
     const builtinProfiles = resolveVisibleBuiltInAiLaunchProfilesV1({ evidence: {
         lastUsedProfile: memory.lastUsedProfile,
         favoriteProfileIds: settings.favoriteProfiles,
         profileEnabledById: readProfileEnabledById(settings.profileEnabledById),
         secretBindingsByProfileId: projectCurrentSecretBindingsByProfileId(projected.profiles),
-        persistedProfileIds: snapshot.catalog.status === 'ready' ? snapshot.catalog.records.map(row => row.record.id) : [],
+        persistedProfileIds: (snapshot.data ?? (snapshot.catalog.status === 'ready' ? snapshot.catalog.records : [])).map(row => row.record.id),
     } });
     return { ...projected, profiles: [...new Map([...listBuiltInSessionPresets(), ...builtinProfiles, ...projected.profiles].map(profile => [profile.id, profile])).values()] };
 }
@@ -97,7 +99,16 @@ export function readUiSelectedProfileCatalogProfile(
     rawSettings: Readonly<Record<string, unknown>>,
     profileId: string | null | undefined,
 ): AiLaunchProfile | null {
-    if (!profileId || !snapshot.available || snapshot.unreadableCount > 0) return null;
+    return snapshot.available ? readUiEnabledProfileCatalogEntry(snapshot, rawSettings, profileId) : null;
+}
+
+/** Selects a display entry under the same enablement policy as a current Profile. */
+export function readUiEnabledProfileCatalogEntry(
+    snapshot: UiAiLaunchProfileSnapshot,
+    rawSettings: Readonly<Record<string, unknown>>,
+    profileId: string | null | undefined,
+): AiLaunchProfile | null {
+    if (!profileId || snapshot.unreadableCount > 0) return null;
     const profile = snapshot.profiles.find(candidate => candidate.id === profileId);
     return profile && readAiLaunchProfileEnabledV1(profile, readProfileEnabledById(rawSettings.profileEnabledById)) ? profile : null;
 }

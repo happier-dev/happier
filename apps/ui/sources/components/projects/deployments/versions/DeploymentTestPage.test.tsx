@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { DeploymentVersionDraftDesignLinkV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+
+import type { PluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 
 import { createScmNetworkTestHarness } from '@/hooks/session/sourceControl/scmNetworkTestHarness';
 
@@ -47,6 +50,33 @@ it('opens where a test was made, each design in its own Home, without asking for
     await screen.pressByTestIdAsync('visitor-links.session');
     expect(push.mock.lastCall?.[0]).toContain('/session/s1');
     expect(harness.network.requests.filter((request) => request.method === RPC_METHODS.SCM_PULL_REQUEST_GET)).toEqual([]);
+});
+
+it('opens a saved visitor design Built at the frame chosen for that version', async () => {
+    const signedIn = await resolveServerCredentialAccountScope(harness.serverId);
+    if (signedIn.kind !== 'bound') throw new Error('Expected the signed-in Home');
+    const lifetime = captureServerCredentialAccountScopeLifetime(signedIn);
+    if (!lifetime) throw new Error('Expected the signed-in Home');
+    const change = createVisitorChanges()[1]!;
+    const draft = change.environments[0]!;
+    const candidate = draft.choices.find((choice) => !choice.original)!;
+    const link = DeploymentVersionDraftDesignLinkV1Schema.parse({
+        versionId: candidate.id, ref: { serverId: harness.serverId, artifactId: 'design-offer' },
+        revision: { headerVersion: 2, bodyVersion: 3 }, frameId: 'judged-frame', buildNumber: 8,
+    });
+    const version = { ...draft, links: { designs: [link] } };
+    const openSurface = vi.fn<PluginSurfaceDestinationNavigationBinding['openSurface']>().mockResolvedValue({ ok: true });
+    const binding: PluginSurfaceDestinationNavigationBinding = { targetKind: 'app', openSurface, registerOwner: () => () => {} };
+    const nothing = () => {};
+    const screen = await renderScreen(<PluginSurfaceDestinationNavigationBindingProvider binding={binding}>
+        <DeploymentTestPage lifetime={lifetime} projectSourceId="site-project" demand={{ mounted: true, visible: true, focused: true }}
+            change={change} version={version} actions={createVisitorVersionActions()} counted nowMs={VISITOR_VERSIONS_NOW}
+            onBack={nothing} onStart={nothing} onTurnOnInsights={nothing} onOpenApproval={nothing} />
+    </PluginSurfaceDestinationNavigationBindingProvider>);
+    await screen.pressByTestIdAsync(`visitor-links.design.${candidate.id}`);
+    expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
+        subPath: 'work/design-offer', input: { built: { number: 8, frameId: 'judged-frame' } },
+    }), lifetime.scope, null, undefined);
 });
 
 it('copies a link that opens this very round in its Environment, and says when that failed', async () => {

@@ -16,6 +16,7 @@ import {
 } from '@happier-dev/cli-common/accountService';
 import {
     resolveHomeEnrollmentTransport,
+    type HomeEnrollmentTransport,
     type HomeEnrollmentTransportFailureReason,
 } from '@/auth/enrollment/homeEnrollmentTransport';
 import {
@@ -35,7 +36,7 @@ import {
     reconcileServerProfileHomeConnectionDescriptor,
 } from '@/sync/domains/server/serverProfiles';
 import { adoptDirectoryHome } from './adoptDirectoryHome';
-import { moveCredentialMaterialToSignIn } from '@/auth/storage/tokenStorage';
+import { moveCredentialMaterialToSignIn, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { parseToken } from '@/utils/auth/parseToken';
 import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
 import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
@@ -46,9 +47,15 @@ import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryp
  * and never with Account Service, directory, PAT, or assertion-only credentials.
  */
 
+export type PrepareEnrolledHomeCredential = (input: Readonly<{
+    credentials: AuthCredentials;
+    descriptor: HomeEnrollmentTransport['descriptor'];
+    transport: HomeEnrollmentTransport;
+}>) => Promise<AuthCredentials | null>;
+
 /** Terminal outcomes of an approval continuation; no credential material is exposed. */
 export type HomeLoginContinuationResult =
-    | Readonly<{ kind: 'enrolled'; homeServerIdentityId: string }>
+    | Readonly<{ kind: 'enrolled'; homeServerIdentityId: string; preparedAccountId?: string }>
     | Readonly<{
         kind: 'approval_required';
         homeServerIdentityId: string;
@@ -169,7 +176,7 @@ function createApprovalContinuation(
         cancellationState: HomeLoginCancellationState;
     }>,
     approvalId: string,
-    approvedHomeAccountId: string | undefined,
+    approvedHomeAccountId: string,
     expiresAtMs: number,
 ): HomeLoginApprovalContinuation {
     // The initiating screen's cancellation signal owns only its in-flight
@@ -238,6 +245,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
     approvedHomeAccountId?: string;
     approvalExpiresAtMs?: number;
     shouldCancel?: () => boolean;
+    prepareCredential?: PrepareEnrolledHomeCredential;
     credentialCustodyIsCurrent?: () => boolean;
     cancellationState?: HomeLoginCancellationState;
 }>): Promise<HomeLoginContinuationResult> {
@@ -258,7 +266,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
     const descriptor = input.home.connectionDescriptor;
     const targetIdentity = descriptor.homeServerIdentityId;
     let authenticatedDescriptor: typeof descriptor | null = null;
-    const result: AccountServiceHomeEnrollmentResult<Uint8Array, void> =
+    const result: AccountServiceHomeEnrollmentResult<Uint8Array, string | undefined> =
         await continueAccountServiceHomeEnrollment({
             home: input.home,
             assertion: input.assertion,
@@ -365,7 +373,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                         ));
                     }
                 },
-                commitHomeCredential: async ({ credential }) => {
+                commitHomeCredential: async ({ credential, transport }) => {
                     if (!authenticatedDescriptor) {
                         throw new HomeEnrollmentBoundaryError({ kind: 'failed' });
                     }
@@ -386,16 +394,20 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                         // Preserve same-Account material, including recoverable inconsistent
                         // bytes. The post-auth owner validates it after authoritative Account
                         // mode lookup; material repair must not discard this fresh bearer.
+                        const candidate = existing ? moveCredentialMaterialToSignIn(existing, credential) : { token: credential.token };
+                        const prepared = await input.prepareCredential?.({ credentials: candidate, descriptor: authenticatedDescriptor, transport });
                         adoption = {
                             descriptor: authenticatedDescriptor,
                             source: 'account-directory',
                             preserveUserLabel: true,
                             suggestedName: input.home.label ?? undefined,
                             descriptorAuthority: 'current_connection_observation',
-                            credentials: existing ? moveCredentialMaterialToSignIn(existing, credential) : { token: credential.token },
+                            credentials: prepared ?? candidate,
+                            reviewedCredentials: existing,
                             shouldCancel: () => isCancelled(cancellationState),
                         };
                         await adoptHomeProfileWithCredentials(adoption);
+                        return prepared ? parseToken(prepared.token) : undefined;
                     } catch (error) {
                         if (isHomeProfileAdoptionPartialCommitFailure(error)) {
                             throw new HomeEnrollmentBoundaryError(retainPartialCommit(error, adoption, cancellationState));
@@ -429,7 +441,10 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
             },
         });
 
-    if (result.kind === 'enrolled') return { kind: 'enrolled', homeServerIdentityId: targetIdentity };
+    if (result.kind === 'enrolled') return {
+        kind: 'enrolled', homeServerIdentityId: targetIdentity,
+        ...(result.commit !== undefined ? { preparedAccountId: result.commit } : {}),
+    };
     if (result.kind === 'cancelled') return result;
     if (result.kind === 'approval_required') {
         return createApprovalContinuation(

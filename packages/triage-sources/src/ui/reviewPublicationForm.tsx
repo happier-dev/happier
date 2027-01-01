@@ -27,11 +27,13 @@ import {
 import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 
 import { readTriageReviewPublicationPlacementV1 } from '../projection/reviewPublicationHeadAnchor.js';
+import { useTriageReviewPublicationLaunchV1 } from './detailPanelNavigation.js';
 import type { TriageReviewPublicationOpenChangeV1 } from './detailPanelNavigation.js';
 import type { TriageReviewPublicationActionV1, TriageReviewPublishedV1 } from './reviewPublicationResult.js';
 import { useTriageReviewPublicationDraftV1 } from './sourcePanelActions.js';
 
 const KEY = 'plugins.triage.publication';
+const NO_SELECTED_FINDINGS: readonly string[] = Object.freeze([]);
 const VERDICTS = ['none', 'comment', 'approve', 'requestChanges'] as const;
 type VerdictChoice = (typeof VERDICTS)[number];
 
@@ -130,9 +132,11 @@ export function useTriageReviewPublicationFormV1({
   const text = usePluginTranslation();
   const { proposals } = read;
   const revision = input.observation.snapshot.reviewRevision;
-  const review = input.admittedReview;
-  const [selectedIds, setSelectedIds, uncheck] = useReviewPublicationSelection(proposals);
-  const [requestedVerdict, setVerdict] = React.useState<VerdictChoice>(verdictRequired ? 'comment' : 'none');
+  const { initialCommentIds, initialReviewId, initialRoundOrdinal, initialVerdict } = useTriageReviewPublicationLaunchV1() ?? {};
+  const reviewIdMismatch = initialReviewId !== undefined && initialReviewId !== input.admittedReview?.reviewId;
+  const review = reviewIdMismatch ? undefined : input.admittedReview;
+  const [checkedIds, setSelectedIds, uncheck] = useReviewPublicationSelection(proposals, initialCommentIds);
+  const [requestedVerdict, setVerdict] = React.useState<VerdictChoice>(initialVerdict ?? (verdictRequired ? 'comment' : 'none'));
   const [summary, setSummary] = React.useState('');
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const evidence = useHappierReviewPublicationPreview(
@@ -140,8 +144,11 @@ export function useTriageReviewPublicationFormV1({
     open ? review?.roundOrdinal : undefined,
     revision?.headSha,
     input.observation.locator.webUrl,
-    selectedIds,
+    checkedIds,
   );
+  const publishableRound = evidence.status === 'current' ? evidence.roundOrdinal : review?.roundOrdinal;
+  const reviewMismatch = reviewIdMismatch || (initialRoundOrdinal !== undefined && initialRoundOrdinal !== publishableRound);
+  const selectedIds = reviewMismatch ? NO_SELECTED_FINDINGS : checkedIds;
   const { quality, range, walkthrough, findings, supportedVerdicts } = evidence;
   const verdictOptions = React.useMemo(() => {
     const labels: Record<VerdictChoice, string> = {
@@ -190,8 +197,8 @@ export function useTriageReviewPublicationFormV1({
     [findings, review, selected],
   );
   const body = summary.trim();
-  // A moved or unreadable Review blocks the verdict on it, never comments posted on their own.
-  const reviewBlocked = verdict === 'none' ? undefined : evidence.blockedReason;
+  const reviewBlocked = reviewMismatch ? 'reviewReplaced' as const
+    : verdict === 'none' ? undefined : evidence.blockedReason;
   // The posted review already lists its findings and an approval says itself; anything else needs words.
   const summaryMissing = body === '' && selected.length === 0 && (verdict === 'comment' || verdict === 'requestChanges');
   const preview = React.useMemo(() => {
@@ -212,10 +219,10 @@ export function useTriageReviewPublicationFormV1({
       : { baseRevision: revision.baseSha, headRevision: revision.headSha, proposals: selected, verdict: chosenVerdict };
   const nothingChosen = selected.length === 0 && verdict === 'none';
   const planAccepted = React.useMemo(() => {
-    if (!open || nothingChosen) return false;
+    if (!open || reviewMismatch || nothingChosen) return false;
     const content = contentWith(verdict === 'none' ? null : { kind: verdict, body: 'summary' });
     return content !== null && buildInput(input, content) !== null;
-  }, [buildInput, input, nothingChosen, open, revision, selected, verdict]);
+  }, [buildInput, input, nothingChosen, open, reviewMismatch, revision, selected, verdict]);
   const answers = React.useMemo(() => planAccepted ? selected.filter((proposal) => proposal.parentCommentId !== undefined) : [],
     [planAccepted, selected]);
   const unplaced = React.useMemo(() => !planAccepted || revision === undefined ? [] : selected.filter((proposal) => !answers.includes(proposal) &&
@@ -223,9 +230,9 @@ export function useTriageReviewPublicationFormV1({
   [answers, linesOnly, planAccepted, revision, selected]);
   const singleComment = React.useMemo(() => {
     // On its own, a comment is posted on its line or not at all.
-    const content = open && selected.length === 1 && unplaced.length === 0 && answers.length === 0 ? contentWith(null) : null;
+    const content = open && !reviewMismatch && selected.length === 1 && unplaced.length === 0 && answers.length === 0 ? contentWith(null) : null;
     return content === null ? null : buildSingleComment?.(input, content) ?? null;
-  }, [answers, buildSingleComment, input, open, revision, selected, unplaced]);
+  }, [answers, buildSingleComment, input, open, reviewMismatch, revision, selected, unplaced]);
   const publish = reviewPublicationPublish(text, { entryCount: selected.length });
   const blocked: ReviewPublicationBlockedCause | null = reviewBlocked
     ?? (read.status === 'loading' ? 'proposalsLoading'

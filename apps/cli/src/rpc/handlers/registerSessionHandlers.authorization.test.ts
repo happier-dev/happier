@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { describe, expect, it } from 'vitest';
 
 import { SESSION_RPC_METHODS, resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/rpc';
@@ -19,8 +21,10 @@ import { reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
-import { MachineInstallationProofV1Schema, RequesterSessionCurrentnessPurposeV1Schema,
-  verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import {
+  MachineInstallationProofV1Schema,
+  RequesterSessionCurrentnessPurposeV1Schema,
+} from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 describe('Session RPC registration authorization coverage', () => {
   it('preserves admitted owner person and Account automation while local cancellation closes the actual Session receiver', async () => {
@@ -47,7 +51,7 @@ describe('Session RPC registration authorization coverage', () => {
         verifications++;
         const valid = current && request.url === '/v1/machines/machine/admission/verify'
           && request.headers.authorization === 'Bearer synthetic-owner-token'
-          && purpose.sessionId === 'session-owner' && verifyMachineInstallationProof({ publicKey: installation.publicKey,
+          && purpose.sessionId === 'session-owner' && verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installation),
             proof: MachineInstallationProofV1Schema.parse(body.proof), payload: { version: 1, accountId: 'owner',
               machineId: 'machine', installationId: installation.installationId, rpcAdmission: { context, purpose } } });
         response.writeHead(valid ? 200 : 403, { 'Content-Type': 'application/json' });

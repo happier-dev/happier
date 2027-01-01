@@ -32,6 +32,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import type { Tx } from '@/storage/inTx';
 
 import { ownedArtifactReviewShareWhere } from './ownedArtifactReviewShare';
+import { reviewCommentAuthor } from './publicArtifactReviewSource';
 
 export const OWNED_ARTIFACT_REVIEW_SHARE_SELECT = {
     id: true,
@@ -164,10 +165,6 @@ const reviewMessageSelect = {
     id: true, seq: true, createdAt: true, content: true, replyTargetV1: true,
     publicReviewGuestHash: true,
 } as const;
-
-function reviewCommentAuthor(row: Pick<Prisma.DiscussionMessageGetPayload<{ select: typeof reviewMessageSelect }>, 'publicReviewGuestHash'>): 'guest' | 'owner' {
-    return row.publicReviewGuestHash === null ? 'owner' : 'guest';
-}
 
 function projectReviewComment(row: Prisma.DiscussionMessageGetPayload<{ select: typeof reviewMessageSelect }>, guestHash?: string): PublicShareReviewCommentV1 {
     const reply = row.replyTargetV1 as { kind?: unknown; messageId?: unknown } | null;
@@ -332,7 +329,7 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: OwnedArtifactRe
         return {
             discussionId: share.reviewDiscussionId, nextBeforeSeq: null,
             ...(row ? { matchedLocalId: localId } : {}),
-            comments: row ? [{ ...projectReviewComment(row), hidden: row.publicReviewHidden, author: 'owner' as const }] : [],
+            comments: row ? [{ ...projectReviewComment(row), seq: row.seq, hidden: row.publicReviewHidden, author: 'owner' as const }] : [],
         };
     }
     const rows = share.reviewDiscussionId ? await tx.discussionMessage.findMany({
@@ -358,6 +355,7 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: OwnedArtifactRe
             const guestActorId = row.publicReviewGuestHash ? guestActorIds?.get(row.publicReviewGuestHash) : undefined;
             return {
                 ...comment,
+                seq: row.seq,
                 ...projectPublicShareReviewReactions({
                     accountFacts: accountFactsByTarget.get(comment.id),
                     guestFacts: guestFactsByTarget.get(comment.id),

@@ -737,6 +737,132 @@ describe('createVoiceSessionLifecycleController', () => {
         } finally { cleanup.resolve(); await fixture.dispose(); }
     });
 
+    it('holds manual Start and a subsequent retry until the old provider Stop settles', async () => {
+        const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
+        const { setVoiceSessionSnapshot } = await import('./voiceSessionStore');
+
+        const stopDeferred = createDeferred<void>();
+        const sourceAdapter = createAdapter({
+            id: 'local_direct',
+            snapshot: {
+                adapterId: 'local_direct',
+                sessionId: 'session-1',
+                status: 'connected',
+                mode: 'listening',
+                canStop: true,
+            },
+            stop: async () => {
+                sourceAdapter.setSnapshot({
+                    adapterId: 'local_direct',
+                    sessionId: null,
+                    status: 'disconnected',
+                    mode: 'idle',
+                    canStop: false,
+                });
+                await stopDeferred.promise;
+            },
+        });
+        const targetStartDeferred = createDeferred<void>();
+        const targetAdapter = createAdapter({
+            id: 'local_conversation',
+            snapshot: {
+                adapterId: 'local_conversation',
+                sessionId: null,
+                status: 'disconnected',
+                mode: 'idle',
+                canStop: false,
+            },
+            start: async () => {
+                await targetStartDeferred.promise;
+            },
+        });
+        const registry: VoiceAdapterRegistry = {
+            get: (id) => {
+                if (id === sourceAdapter.controller.id) return sourceAdapter.controller;
+                if (id === targetAdapter.controller.id) return targetAdapter.controller;
+                return null;
+            },
+            list: () => [sourceAdapter.controller, targetAdapter.controller],
+        };
+
+        setVoiceSessionSnapshot({
+            adapterId: 'local_direct',
+            sessionId: 'session-1',
+            status: 'connected',
+            mode: 'listening',
+            canStop: true,
+        });
+
+        const controller = createVoiceSessionLifecycleController({
+            getRegistry: () => registry,
+        });
+
+        controller.setConfiguredProviderId('local_conversation');
+        expect(sourceAdapter.stop).toHaveBeenCalledTimes(1);
+        expect(targetAdapter.start).not.toHaveBeenCalled();
+        expect(controller.getSnapshot()).toMatchObject({
+            adapterId: null,
+            sessionId: null,
+            status: 'disconnected',
+            mode: 'idle',
+            canStop: false,
+        });
+
+        const manualStart = controller.toggle(null);
+        let restarted: Promise<void> | undefined;
+        try {
+            expect(targetAdapter.start).not.toHaveBeenCalled();
+            await controller.toggle(null);
+            expect(controller.getSnapshot().status).toBe('disconnected');
+            restarted = controller.toggle(null);
+            expect(targetAdapter.start).not.toHaveBeenCalled();
+        } finally {
+            stopDeferred.resolve();
+            targetStartDeferred.resolve();
+            await Promise.all([manualStart, restarted]);
+            controller.dispose();
+        }
+        expect(targetAdapter.start).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves the previous Stop refusal across a provider switch and waits for a new Start', async () => {
+        const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
+        const { setVoiceSessionSnapshot } = await import('./voiceSessionStore');
+        const { projectActionFailureCauseV1 } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+        const connected = { adapterId: 'local_direct', sessionId: 'session-1', status: 'connected', mode: 'listening', canStop: true } as const;
+        const unavailable = { adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false } as const;
+        const refusal = Object.assign(new TypeError('Stop failed'), { status: 503 });
+        const failureCause = projectActionFailureCauseV1(refusal, 'voice.stop');
+        const finishing = createDeferred<void>();
+        const source = createAdapter({ id: 'local_direct', snapshot: connected, stop: async () => {
+            source.setSnapshot(unavailable);
+            await finishing.promise;
+        } });
+        const target = createAdapter({ id: 'local_conversation', snapshot: unavailable, start: async () => {
+            target.setSnapshot({ ...connected, adapterId: 'local_conversation' });
+        } });
+        const registry: VoiceAdapterRegistry = { list: () => [source.controller, target.controller],
+            get: id => id === source.controller.id ? source.controller : id === target.controller.id ? target.controller : null };
+        setVoiceSessionSnapshot(connected);
+        const controller = createVoiceSessionLifecycleController({ getRegistry: () => registry });
+        try {
+            controller.setConfiguredProviderId('local_conversation');
+            expect(source.stop).toHaveBeenCalledOnce();
+            finishing.reject(Object.assign(refusal, { failureCause }));
+            // The Stop promise runs through the adapter owner before publishing the replacement.
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(target.start).not.toHaveBeenCalled();
+            expect(controller.getSnapshot()).toMatchObject({
+                status: 'error', errorMessage: 'voice_previous_session_stop_failed', errorFailureCause: failureCause,
+            });
+            await controller.toggle(null);
+            expect(target.start).toHaveBeenCalledOnce();
+        } finally {
+            finishing.resolve();
+            await controller.dispose();
+        }
+    });
+
     it('keeps ownership disconnected while a provider switch is pending and ignores stale source reconnects', async () => {
         const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
         const { getVoiceSessionSnapshot, setVoiceSessionSnapshot } = await import('./voiceSessionStore');
@@ -938,7 +1064,7 @@ describe('createVoiceSessionLifecycleController', () => {
         const fixture = await createActualLifecycle();
         try {
             await fixture.start();
-            expect(fixture.lifecycle.getSnapshot()).toMatchObject({ adapterId: OPENAI_PROVIDER_ID, sessionId: fixture.runtime.historySessionId, status: 'connected', mode: 'idle', canStop: true });
+            expect(fixture.lifecycle.getSnapshot()).toMatchObject({ adapterId: OPENAI_PROVIDER_ID, sessionId: fixture.runtime.historySessionId, status: 'connected', mode: 'listening', canStop: true });
             expect(fixture.lifecycle.getAttemptTargetSessionAddress()).toEqual(fixture.target);
             expect(fixture.browser.micTrack.enabled).toBe(true);
             expect(fixture.browser.peer.channel.sent.map(frame => JSON.parse(frame).type)).toContain('session.update');
@@ -1792,6 +1918,81 @@ describe('createVoiceSessionLifecycleController', () => {
             } finally { await controller.dispose(); }
         });
 
+        it('continues Hosted History as a fresh Local call without sending its earlier words to the Agent', async () => {
+            const state = await getStorage();
+            const { readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+            const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
+            const { acknowledgeVoiceSessionRuntimeReady, setVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
+            const { setVoiceSessionSnapshot } = await import('./voiceSessionStore');
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
+            const { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            const { localVoiceSessionSend, replaceLocalVoiceSessionHttpSeed, setLocalVoiceHttpResponder } = await import('@/voice/local/localVoiceEngine.testHarness');
+            const { selectVoiceTranscriptEntriesForConversationSession } = await import('@/voice/transcript/voiceTranscriptSelectors');
+            const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+            const { Modal } = await import('@/modal');
+            const { t, tLoose } = await import('@/text');
+            const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+            const { resolveVoiceServiceTitle } = await import('@/voice/registry/voiceProviderPresentation');
+            const { createPluginLocalizedTextResolver } = await import('@/sync/domains/plugins/ui/i18n');
+            const settings = state.getState().settings;
+            const config = readLocalConversationVoiceSettings(settings.voice);
+            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation',
+                providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: { ...config,
+                    conversationMode: 'agent', agent: { ...config.agent, stayInVoiceHome: true, prewarmOnConnect: false } } } },
+            } } });
+            await loadLocalVoiceEngineWithCompatState();
+            const controller = createVoiceSessionLifecycleController();
+            controller.setConfiguredProviderId('local_conversation');
+            setVoiceSessionLifecycleController(controller);
+            acknowledgeVoiceSessionRuntimeReady(true);
+            const unsubscribe = controller.subscribe(() => setVoiceSessionSnapshot(controller.getSnapshot()));
+            const modalBoundary = createModalModuleMock({ confirmResult: true });
+            const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(modalBoundary.module.Modal.confirm);
+            const show = vi.spyOn(Modal, 'show').mockImplementation(modalBoundary.module.Modal.show);
+            const hosted = { serverId: localVoiceHomeId, sessionId: 'earlier-hosted-voice' };
+            const earlierWords = 'Only Hosted heard these words';
+            replaceLocalVoiceSessionHttpSeed(hosted.sessionId, createPlainSessionCurrentProjectionRecordFixture({
+                id: hosted.sessionId, active: false, seq: 1, metadata: {
+                    ...createSessionFixture().metadata!,
+                    ...buildVoiceTranscriptHistorySessionMetadata(),
+                },
+            }));
+            setLocalVoiceHttpResponder(request => request.path === `/v1/sessions/${hosted.sessionId}/messages`
+                ? Response.json({ messages: [{ id: 'hosted-words', localId: null, seq: 1, createdAt: 1,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: earlierWords } } } }],
+                    hasMore: false, nextBeforeSeq: null }) : undefined);
+            try {
+                const executor = createDefaultActionExecutor();
+                const outcome = await executor.execute('ui.voice_global.continue_conversation', {
+                    conversationSessionAddress: hosted, expectedAttempt: null,
+                }, { surface: 'ui', serverId: localVoiceHomeId });
+                expect(outcome).toMatchObject({ ok: true, result: { status: 'completed', voice: {
+                    adapterId: 'local_conversation', status: 'connected',
+                    conversationSessionAddress: { serverId: localVoiceHomeId, sessionId: expect.any(String) },
+                } } });
+                const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+                const carrier = voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID)?.conversationSessionId;
+                if (!carrier) throw new Error('Local call has no history carrier');
+                expect(carrier).not.toBe(hosted.sessionId);
+                const service = resolveVoiceServiceTitle(createDefaultVoiceProviderRegistry().get('local_conversation')!,
+                    tLoose, createPluginLocalizedTextResolver({ projection: null }));
+                // The note is shown once the Home has stored it.
+                await vi.waitFor(() => expect(selectVoiceTranscriptEntriesForConversationSession(state.getState(), carrier))
+                    .toContainEqual(expect.objectContaining({ kind: 'note',
+                        text: t('voiceSurface.earlierConversationUnavailable', { service }),
+                    })));
+                expect(JSON.stringify([...machineRpcWithServerScope.mock.calls, ...localVoiceSessionSend.mock.calls])).not.toContain(earlierWords);
+            } finally {
+                setLocalVoiceHttpResponder(null);
+                await controller.dispose();
+                unsubscribe();
+                setVoiceSessionLifecycleController(null);
+                confirm.mockRestore();
+                show.mockRestore();
+            }
+        });
+
         it.each([
             { scenario: 'inactive Home target', stayInVoiceHome: true, archivedAt: null, targetKind: 'global' },
             { scenario: 'archived Home target', stayInVoiceHome: true, archivedAt: 1, targetKind: 'global' },
@@ -2219,7 +2420,12 @@ describe('createVoiceSessionLifecycleController', () => {
             }
         });
 
-        it.each(['acknowledges', 'rejects'] as const)('keeps Local Voice private when the recorder %s mute after private entry', async outcome => {
+        it.each([
+            { capture: 'hands-free', outcome: 'acknowledges' },
+            { capture: 'hands-free', outcome: 'rejects' },
+            { capture: 'Hold', outcome: 'acknowledges' },
+            { capture: 'Hold', outcome: 'rejects' },
+        ] as const)('keeps Local $capture private when the recorder $outcome stop', async ({ capture, outcome }) => {
             const state = await getStorage();
             const settings = state.getState().settings;
             state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
@@ -2228,6 +2434,21 @@ describe('createVoiceSessionLifecycleController', () => {
             const { VoiceSessionRuntime } = await import('./VoiceSessionRuntime');
             const { getVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
             const { ConfidentialSecretApproval } = await import('@/components/approvals/ConfidentialSecretApproval');
+            const recording = localVoiceSpeechOutputBoundary.fileRecording;
+            const liveRecordings = new Set<string>();
+            let nextRecordingId = 0;
+            recording.start.mockImplementation(async () => {
+                const recordingId = `private-entry-${++nextRecordingId}`;
+                liveRecordings.add(recordingId);
+                return { recordingId };
+            });
+            const stopRecording = ({ recordingId }: { recordingId: string }) => {
+                // Native Stop acknowledges a recorder that is already gone.
+                return liveRecordings.delete(recordingId) ? { uri: `file:///${recordingId}.m4a` } : {};
+            };
+            recording.stop.mockImplementation(async input => stopRecording(input));
+            localVoiceSpeechTranscription.mockResolvedValue('Words from the retired recording');
+
             const runtime = await renderScreen(React.createElement(VoiceSessionRuntime));
             try {
                 const controller = getVoiceSessionLifecycleController();
@@ -2237,10 +2458,25 @@ describe('createVoiceSessionLifecycleController', () => {
                 if (!sessionId) throw new Error('Expected the Local Voice control Session');
                 expect(controller.getSnapshot().status).toBe('connected');
                 expect(controller.getSnapshot().micMuted).not.toBe(true);
-                const recording = localVoiceSpeechOutputBoundary.fileRecording;
-                recording.setMuted.mockClear();
-                const mute = createDeferred<void>();
-                recording.setMuted.mockImplementationOnce(() => mute.promise);
+                let releaseHold: (() => Promise<void>) | undefined;
+                if (capture === 'Hold') {
+                    await act(async () => {
+                        const hold = controller.beginHoldToTalk(sessionId);
+                        if (!hold) throw new Error('The active Local call did not admit Hold');
+                        expect(await hold.ready).toBe(true);
+                        releaseHold = () => hold.release();
+                    });
+                }
+
+                expect(liveRecordings.size).toBe(1);
+                const [privateRecording] = liveRecordings;
+                if (!privateRecording) throw new Error('Expected an active recording');
+                const recordingsBeforeEntry = recording.start.mock.calls.length;
+                const closeCapture = createDeferred<void>();
+                recording.stop.mockClear().mockImplementationOnce(async input => {
+                    await closeCapture.promise;
+                    return stopRecording(input);
+                });
                 const form = await renderScreen(React.createElement(ConfidentialSecretApproval, {
                     artifactId: 'secret-approval', serverId: localVoiceHomeId, isOpen: true, isDeciding: false, blocked: null,
                     approval: { kind: 'action_inputs', actionId: 'secrets.request', requestId: 'test-secret', request: {}, machineId: null,
@@ -2248,76 +2484,35 @@ describe('createVoiceSessionLifecycleController', () => {
                     onDecision: async () => {},
                 }));
                 try {
-                    expect(recording.setMuted).toHaveBeenCalledWith(expect.objectContaining({ muted: true }));
+                    // Retirement must start while the field is open, including an admitted Hold.
+                    expect(recording.stop).toHaveBeenCalledWith({ recordingId: privateRecording });
+                    expect(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry);
                 } finally {
                     await form.unmount();
                 }
                 if (outcome === 'rejects') {
-                    await act(async () => { mute.reject(new Error('file_recording_mute_failed')); });
-                    expect.soft(recording.setMuted.mock.calls.map(([input]) => input.muted)).toEqual([true]);
-                    expect(controller.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
-                } else {
-                    await act(async () => { mute.resolve(); });
-                    expect.soft(recording.setMuted.mock.calls.map(([input]) => input.muted)).toEqual([true]);
-                    expect.soft(controller.getSnapshot()).toMatchObject({ micMuted: true });
-                    await act(async () => { await controller.setMuted(sessionId, false); });
-                    expect(recording.setMuted).toHaveBeenLastCalledWith(expect.objectContaining({ muted: false }));
-                    expect(controller.getSnapshot().micMuted).not.toBe(true);
-                }
-            } finally { await runtime.unmount(); }
-        });
-
-        it.each(['acknowledges', 'rejects'] as const)('keeps the Local microphone closed when the recorder %s the held capture cancellation during private entry', async outcome => {
-            const state = await getStorage();
-            const settings = state.getState().settings;
-            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
-            await loadLocalVoiceEngineWithCompatState();
-            const { renderScreen } = await import('@/dev/testkit');
-            const { VoiceSessionRuntime } = await import('./VoiceSessionRuntime');
-            const { getVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
-            const { usePrivateEntry } = await import('@/components/ui/forms/privateEntry');
-            function PrivateEntry() {
-                usePrivateEntry(true);
-                return null;
-            }
-            const runtime = await renderScreen(React.createElement(VoiceSessionRuntime));
-            const closeCapture = createDeferred<void>();
-            try {
-                const controller = getVoiceSessionLifecycleController();
-                if (!controller) throw new Error('Mounted Voice lifecycle unavailable');
-                await act(async () => { await controller.toggle({ serverId: localVoiceHomeId, sessionId: 's1' }); });
-                const sessionId = controller.getSnapshot().sessionId;
-                if (!sessionId) throw new Error('Expected the Local Voice control Session');
-                await act(async () => {
-                    const hold = controller.beginHoldToTalk(sessionId);
-                    if (!hold) throw new Error('The active Local call did not admit Hold');
-                    expect(await hold.ready).toBe(true);
-                });
-                const recording = localVoiceSpeechOutputBoundary.fileRecording;
-                const recordingsBeforeEntry = recording.start.mock.calls.length;
-                recording.setMuted.mockClear().mockImplementationOnce(() => closeCapture.promise);
-                const form = await renderScreen(React.createElement(PrivateEntry));
-                try {
-                    expect(recording.setMuted.mock.calls.map(([input]) => input.muted)).toEqual([true]);
-                } finally {
-                    await form.unmount();
-                }
-                if (outcome === 'rejects') {
-                    await act(async () => { closeCapture.reject(new Error('held_recording_mute_failed')); });
-                    expect.soft(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry);
-                    expect(controller.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+                    await act(async () => { closeCapture.reject(new Error('file_recording_stop_failed')); });
+                    expect.soft(controller.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+                    expect.soft(liveRecordings.size).toBe(0);
+                    expect(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry);
                 } else {
                     await act(async () => { closeCapture.resolve(); });
                     expect(controller.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+                    expect(liveRecordings.size).toBe(0);
                     expect(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry);
+                }
+                await act(async () => { await releaseHold?.(); });
+                expect(localVoiceSpeechTranscription).not.toHaveBeenCalled();
+                expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+
+                if (outcome === 'acknowledges') {
                     await act(async () => { await controller.setMuted(sessionId, false); });
                     expect(controller.getSnapshot().micMuted).not.toBe(true);
                     expect(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry + 1);
+                    expect(liveRecordings.size).toBe(1);
+                    expect(liveRecordings.has(privateRecording)).toBe(false);
                 }
-            } finally {
-                closeCapture.resolve();
-                await runtime.unmount();
-            }
+            } finally { await runtime.unmount(); }
         });
 
         it('keeps the ended local conversation muted with no live microphone controls', async () => {

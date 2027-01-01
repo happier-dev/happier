@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
+import { EXECUTION_RUN_SEND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { t } from '@/text';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
@@ -21,6 +22,37 @@ function actionCall(actionId: string, outcome: unknown): ToolCall {
 }
 
 describe('resolveToolActionFailure', () => {
+    it('says what an Agent can save when its file lies outside the folder', () => {
+        const error = 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.';
+        const tool = actionCall('artifact.publish_from_file', { ok: false, errorCode: 'artifact_source_forbidden', error });
+        expect(resolveToolActionFailure(tool)).toMatchObject({ code: 'artifact_source_forbidden',
+            summary: t('toolView.actionOutcome.cause.fileOutsideSessionFolder') });
+    });
+
+    it.each([
+        ['question_money', 'askSomebody.needsPerson.money'],
+        ['present_user_required', 'askSomebody.needsPerson.action'],
+    ] as const)('tells an Agent’s refused answer apart from a refused caller (%s)', (errorCode, key) => {
+        const tool = actionCall('session.user_action.answer', { ok: false, errorCode: 'present_user_required', error: 'present_user_required',
+            failureCause: { phase: 'rpc.handler.manager_question.policy', errorClass: 'RpcError', errorCode, httpStatus: null } });
+        expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'refused', code: 'present_user_required', summary: t(key) });
+    });
+
+    it.each(['artifact.export', 'artifact.create'])('doesn’t blame the folder when %s is refused for another reason', actionId => {
+        const tool = actionCall(actionId, { ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
+        expect(resolveToolActionFailure(tool)).toMatchObject({ code: 'artifact_source_forbidden', summary: null });
+    });
+
+    it.each([SESSION_MESSAGE_SEND_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1])('reads %s as stopped when the person stopped it while it ran', (actionId) => {
+        const stopped = actionCall(actionId, { ok: false, errorCode: 'cancelled', error: 'cancelled' });
+        expect(resolveToolStatusIndicatorKind(stopped)).toBe('stopped');
+        expect(resolveToolStatusIndicatorKind({ ...stopped, state: 'error' })).toBe('stopped');
+        expect(resolveToolStatusIndicatorKind({ ...stopped, state: 'error', result: JSON.stringify({ errorCode: 'cancelled', error: 'cancelled' }) })).toBe('stopped');
+        expect(resolveToolStatusIndicatorKind(actionCall(actionId, { ok: false, errorCode: 'timeout', error: 'timeout' }))).toBe('error');
+        // Another program's tool may use the same word for something else.
+        expect(resolveToolStatusIndicatorKind({ ...stopped, name: 'mcp__other__run', result: { ok: false, errorCode: 'cancelled', error: 'cancelled' } })).not.toBe('stopped');
+    });
+
     it('explains a Home Workflow switch refusal in the Agent’s tool row', () => {
         const tool = actionCall('workflow.run.start', { ok: false, errorCode: 'feature_disabled',
             error: 'Workflows are off on this Home', details: { featureId: 'workflows' } });
@@ -67,6 +99,20 @@ describe('resolveToolActionFailure', () => {
         expect(failure?.summary).not.toBe(t('organizationPolicy.permissionModeChangeRefused'));
     });
 
+    it('says that the Agent was told another way when its send to an open helper is refused', () => {
+        const refused = resolveToolActionFailure(actionCall(EXECUTION_RUN_SEND_ACTION_ID_V1, refuseExecutionRunSendV1('waiting')));
+        expect(refused).toMatchObject({ outcome: 'failed', code: 'session_input_target_update_required',
+            summary: t('toolView.actionOutcome.cause.agentToldWhatInstead') });
+        expect(refused?.summary).toMatch(/nothing was sent/i);
+        expect(refused?.summary).not.toMatch(/updated/i);
+    });
+
+    it.each([EXECUTION_RUN_SEND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1])('still asks for an update when one is needed (%s)', actionId => {
+        const code = 'session_input_target_update_required';
+        expect(resolveToolActionFailure(actionCall(actionId, { ok: false, errorCode: code, error: code }))?.summary)
+            .toBe(t('session.pendingMessages.admissionRejected.targetUpdateRequired'));
+    });
+
     it('explains the Machine admission owner Manage refusal', () => {
         const tool = actionCall('action.invoke', { ok: false, errorCode: 'credential_scope_denied',
             error: 'credential_scope_denied', failureCause: { phase: 'execution_authorization',
@@ -108,8 +154,8 @@ describe('resolveToolActionFailure', () => {
         expect(resolveToolStatusIndicatorKind(tool)).toBe('error');
     });
 
-    it('shows the existing reason in the row when an OpenCode handoff target cannot answer', () => {
-        const code = 'execution_run_target_unavailable';
+    it.each(['execution_run_target_unavailable', 'execution_run_connected_service_generation_refresh_required'] as const)(
+        'shows the existing reason in the row when an OpenCode handoff cannot start (%s)', code => {
         const outcome = { ok: false, errorCode: code, error: 'Internal runtime detail' };
         const tool: ToolCall = {
             ...actionCall(SUBAGENTS_DELEGATE_START_ACTION_ID_V1, {}),
@@ -117,8 +163,17 @@ describe('resolveToolActionFailure', () => {
             result: { error: { type: 'tool.execution', message: JSON.stringify(outcome) }, metadata: {} },
         };
         expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'failed', code,
-            summary: t('session.startFailure.cause.execution_run_target_unavailable') });
+            summary: t(`session.startFailure.cause.${code}`) });
         expect(resolveToolErrorSummary(tool)).toBe(t('toolView.actionOutcome.failed'));
+    });
+
+    it('explains why a Session could not wait for a reply in the tool row', () => {
+        const code = 'session_reply_source_unavailable';
+        const tool = actionCall(SESSION_MESSAGE_SEND_ACTION_ID_V1, { ok: false, errorCode: code, error: 'PRIVATE' });
+        const failure = resolveToolActionFailure(tool);
+        expect(failure).toMatchObject({ outcome: 'failed', code, summary: expect.any(String) });
+        expect(failure?.summary).toMatch(/session.+wait.+reply/i);
+        expect(failure?.summary).not.toContain('PRIVATE');
     });
 
     it('leaves unknown failures without a cause line', () => {

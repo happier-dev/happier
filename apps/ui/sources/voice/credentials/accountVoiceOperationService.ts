@@ -16,6 +16,7 @@ import {
 
 import { storage } from '@/sync/domains/state/storage';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { sync } from '@/sync/sync';
@@ -217,11 +218,19 @@ function isAuthoritySettled(resolution: AccountCredentialAuthorityResolution): b
   return resolution.state === 'resolved' && resolution.authority.savedSecret?.status !== 'temporarily_unavailable';
 }
 
+export type BoundAccountVoiceSpeechSettings = Readonly<{
+  settings: ReturnType<typeof storage.getState>['settings'];
+  settingsScope: ServerAccountScopeLifetime['scope'];
+  lifetime: ServerAccountScopeLifetime;
+  decrypt: typeof sync.decryptSecretValue;
+}>;
+
 /** Join the catalog producers before capturing an invocation's credential authority. */
 export async function awaitAccountVoiceCredentialResolution(input: Readonly<{
   signal: AbortSignal;
+  admitted?: BoundAccountVoiceSpeechSettings;
 }>): Promise<void> {
-  const scope = storage.getState().settingsScope;
+  const scope = input.admitted ? input.admitted.settingsScope : storage.getState().settingsScope;
   const race = createAbortRacer(input.signal);
   if (!scope) throw operationError(CREDENTIAL_SNAPSHOT_INDETERMINATE_CODE);
   try {
@@ -241,8 +250,9 @@ function captureAccountCredentialAuthority(
   credentialSlotId: string,
   purpose: QualifiedConnectedAccountPurposeV1,
   machineId: string | null,
+  admitted?: BoundAccountVoiceSpeechSettings,
 ): AccountCredentialAuthority {
-  const state = storage.getState();
+  const state = admitted ?? storage.getState();
   const reference = resolveAccountVoiceCredential(
     state.settings,
     contribution,
@@ -285,6 +295,7 @@ function resolveAccountCredentialAuthority(
   credentialSlotId: string,
   purpose: QualifiedConnectedAccountPurposeV1,
   machineId: string | null,
+  admitted?: BoundAccountVoiceSpeechSettings,
 ): AccountCredentialAuthorityResolution {
   try {
     return Object.freeze({
@@ -295,6 +306,7 @@ function resolveAccountCredentialAuthority(
         credentialSlotId,
         purpose,
         machineId,
+        admitted,
       ),
     });
   } catch {
@@ -321,18 +333,20 @@ function createAccountCredentialAuthorityLease(input: Readonly<{
   purpose: QualifiedConnectedAccountPurposeV1;
   machineId: string | null;
   isCurrent(): boolean;
+  admitted?: BoundAccountVoiceSpeechSettings;
 }>): AccountCredentialAuthorityLease {
   // The settings/source comparison identifies the selected credential, but a
   // logout followed by re-entry to the same Account can publish identical
   // settings. Capture the incumbent Account lifetime as the canonical fence
   // for this invocation; no second Account owner or retained watcher is needed.
-  const accountScopeLifetime = captureActiveServerAccountScopeLifetime();
+  const accountScopeLifetime = input.admitted?.lifetime ?? captureActiveServerAccountScopeLifetime();
   const resolution = resolveAccountCredentialAuthority(
     input.contribution,
     input.providerSettingsId,
     input.credentialSlotId,
     input.purpose,
     input.machineId,
+    input.admitted,
   );
   const isAccountCurrent = () => input.isCurrent()
     && (accountScopeLifetime === null || accountScopeLifetime.isCurrent());
@@ -350,6 +364,7 @@ function createAccountCredentialAuthorityLease(input: Readonly<{
         input.credentialSlotId,
         input.purpose,
         input.machineId,
+        input.admitted,
       );
       return current.state === 'resolved'
         && isSameAccountCredentialAuthority(resolution.authority, current.authority);
@@ -425,7 +440,9 @@ export function captureAccountVoiceSpeechCredential(input: Readonly<{
   contribution: PluginContributionIdentityV1;
   declaration: Extract<VoiceProviderContribution, { kind: 'speech' }>;
   isCurrent(): boolean;
+  admitted?: BoundAccountVoiceSpeechSettings;
 }>) {
+  const { admitted } = input;
   const slot = input.declaration.credentials?.slot;
   const captureLease = () => slot ? createAccountCredentialAuthorityLease({
     providerSettingsId: input.providerId,
@@ -434,6 +451,7 @@ export function captureAccountVoiceSpeechCredential(input: Readonly<{
     purpose: { consumer: input.contribution, purpose: slot.purpose },
     machineId: null,
     isCurrent: input.isCurrent,
+    admitted,
   }) : null;
   let lease = captureLease();
   const assertCurrent = (signal: AbortSignal) => {
@@ -443,7 +461,7 @@ export function captureAccountVoiceSpeechCredential(input: Readonly<{
   };
   const readApiKey = async (signal: AbortSignal) => {
     if (lease && !isAuthoritySettled(lease.resolution)) {
-      await awaitAccountVoiceCredentialResolution({ signal });
+      await awaitAccountVoiceCredentialResolution({ signal, admitted });
       lease = captureLease();
     }
     assertCurrent(signal);
@@ -462,7 +480,14 @@ export function captureAccountVoiceSpeechCredential(input: Readonly<{
     if (projectVoiceCredentialAccessReviewRequirement(authority.savedSecret) !== 'linked') {
       throw operationError('machine_unavailable');
     }
-    return await openAccountVoiceSavedSecret({ authority, lease, signal });
+    const reference = authority.savedSecret.ref;
+    return await openAccountVoiceSavedSecret({
+      authority, lease, signal,
+      ...(admitted ? { materializeSecret: () => {
+        const { secret } = resolveSavedSecretReference(admitted.settingsScope, admitted.settings.secrets, reference);
+        return secret ? admitted.decrypt(secret.encryptedValue) : null;
+      } } : {}),
+    });
   };
   return Object.freeze({ readApiKey, assertCurrent });
 }

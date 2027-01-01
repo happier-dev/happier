@@ -122,7 +122,7 @@ type PersistedCliAccountServiceSessionV1 = Readonly<{
 type PendingAuthentication = {
   readonly service: CliAccountServiceSelection;
   readonly credentialCustody: 'selected_service' | 'transient';
-  readonly replaceHiddenSelection: boolean;
+  readonly replaceSelection: boolean;
   readonly controller: AbortController;
   readonly outcome: Promise<CliAccountServiceAuthenticationOutcome>;
   readonly resolve: (outcome: CliAccountServiceAuthenticationOutcome) => void;
@@ -503,7 +503,7 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
       try {
         const credential = requireCredential(credentialInput);
         if (attempt.credentialCustody === 'selected_service') {
-          if (!attempt.replaceHiddenSelection) requireSelectedService(await readStoredRecord(), attempt.service);
+          if (!attempt.replaceSelection) requireSelectedService(await readStoredRecord(), attempt.service);
           await writeStoredRecord({ v: 1, selectedService: selectionAuthority(attempt.service), restrictedCredential: credential });
         }
         pendingAuthentication = null;
@@ -624,15 +624,12 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
       if (signal?.aborted) return { kind: 'cancelled' };
 
       const attempt = await serialize(async (): Promise<PendingAuthentication> => {
-        let replaceHiddenSelection = false;
+        let replaceSelection = false;
         if (credentialCustody === 'selected_service') {
+          assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', service.endpoint);
           const record = await readStoredRecord();
-          replaceHiddenSelection = record !== null && isHiddenByPolicy(record.selectedService);
-          if (replaceHiddenSelection) {
-            assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', service.endpoint);
-          } else {
-            requireSelectedService(record, service);
-          }
+          // A new choice is saved together with its credential after authentication.
+          replaceSelection = !record || !selectionsHaveSameCredentialAuthority(record.selectedService, service);
         }
         cancelPending({ kind: 'cancelled' });
         const controller = new AbortController();
@@ -643,7 +640,7 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
         const next: PendingAuthentication = {
           service,
           credentialCustody,
-          replaceHiddenSelection,
+          replaceSelection,
           controller,
           outcome,
           resolve: resolveOutcome,

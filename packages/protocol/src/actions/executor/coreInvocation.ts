@@ -3,7 +3,7 @@ import type { ActionExecutorContext, ActionPreparedInvocation, ActionPrepareOpti
 import type { ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
 import type { ActionsSettingsV1 } from '../actionSettings.js';
 import { type MemoryWriteAdmissionV1 } from './memoryDocumentActions.js';
-import { type DiscussionReservedParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
+import { type DiscussionStoredParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
 import type { ActionExecutorDeps, MachineSetupApplyPlacement } from './types.js';
 import type { ActionSpec } from '../actionSpecs.js';
 import type { DiscussionAnswerPolicyV1 } from '../../discussions/participants.js';
@@ -35,6 +35,7 @@ export type PreparedCoreAdmission = Readonly<{
     askStored?: true;
     /** The Session's saved Allow answered this invocation's Ask at admission. */
     allowedInSession?: true;
+    receiverApprovalRequired?: true;
     /** Selected native Review profile facts, shared by policy and dispatch. */
     reviewEngineAdmission?: import('./review/engineAdmission.js').ReviewEngineAdmissionV1;
     /** Exact host-derived scope for this admitted Action; never caller context or persisted. */
@@ -83,7 +84,7 @@ export type PreparedCoreAdmission = Readonly<{
     observePendingOperation?: (context: ActionExecutorContext) => Promise<import('../actionExecutionResult.js').ActionExecuteResult>;
     legacyMetadataLabel?: string;
     /** Selected intent, before ordinary Role/Profile/permission resolution. Not authority. */
-    discussionParticipantLaunch?: DiscussionReservedParticipantLaunchV1;
+    discussionParticipantLaunch?: DiscussionStoredParticipantLaunchV1;
     /** The host runner has already admitted this exact effect, including a scope refusal. */
     operationObserved?: true;
   }>;

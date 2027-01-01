@@ -16,6 +16,8 @@ export const english = {
         retryReason: {
             gitlabVersionUnavailable: 'Happier couldn’t read the merge request version from GitLab. It tries again on its own.',
             bitbucketCommitUnavailable: 'Happier couldn’t read the commit from Bitbucket. It tries again on its own.',
+            accountAccessLost: 'The connected account may have lost access to this project. Check its access there. Happier tries again on its own.',
+            accountUnusable: 'Happier couldn’t use the connected account. Check in Credentials whether it needs a new sign-in. Happier tries again on its own.',
             computerOffline: 'The computer for this webhook is offline. Delivery continues once it’s back online.',
             other: 'The last delivery attempt failed. Happier tries again on its own.',
         },
@@ -55,6 +57,8 @@ export const english = {
         endedReason: {
             gitlabVersionUnavailable: 'Happier couldn’t read the merge request version from GitLab and stopped trying.',
             bitbucketCommitUnavailable: 'Happier couldn’t read the commit from Bitbucket and stopped trying.',
+            accountAccessLost: 'The connected account may have lost access to this project, so Happier stopped trying. Check its access there, then replay the delivery.',
+            accountUnusable: 'Happier couldn’t use the connected account and stopped trying. Check in Credentials whether it needs a new sign-in, then replay the delivery.',
             computerOffline: 'The computer for this webhook stayed offline too long, so Happier stopped trying.',
             other: 'This delivery failed and Happier stopped trying.',
         },

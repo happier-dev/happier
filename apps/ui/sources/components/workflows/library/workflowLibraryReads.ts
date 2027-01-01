@@ -832,7 +832,7 @@ function runWindowReader(windowId: WorkflowRunListWindowId, lifetime: ActiveServ
  * with their last reader.
  */
 function observesWhileClosed(windowId: WorkflowRunListWindowId): boolean {
-    return !windowId.startsWith('exact:') && !windowId.startsWith('session-origin:') && !windowId.startsWith('session-destination:')
+    return !windowId.startsWith('exact:') && !windowId.startsWith('session-origin:') && !windowId.startsWith('session-destination:') && !windowId.startsWith('session-work:')
         && !windowId.startsWith('discussion-origin:') && !windowId.startsWith('subject:') && !windowId.startsWith('source:') && !windowId.startsWith('machine:') && !windowId.startsWith('machine-history:');
 }
 

@@ -159,7 +159,6 @@ describe("health-check preview Account settings owner through the executable reg
           credentials,
           actionsSettingsProvider: createActionSettingsProvider({
             getAccountSettings: () => accountSettingsParse({}),
-            allowEnvironmentOverride: false,
           }),
         },
       },

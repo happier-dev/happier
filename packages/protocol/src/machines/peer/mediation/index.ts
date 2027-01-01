@@ -1,16 +1,8 @@
+export { createCanonicalJsonSigningInput } from '../../../crypto/canonicalJson.js';
+export type { DirectRouteGrantTrustRoot, RouteGrantSignatureResult } from './routeGrantSignature.js';
 export {
   DIRECT_ROUTE_GRANT_AUDIENCE_V1,
-  DirectRouteGrantPayloadV1Schema,
-  DirectRouteGrantSignatureV1Schema,
-  SignedDirectRouteGrantV1Schema,
-  createCanonicalJsonSigningInput,
-  createDirectRouteGrantSigningInputV1,
-  type DirectRouteGrantPayloadV1,
-  type DirectRouteGrantSignatureV1,
-  type SignedDirectRouteGrantV1,
-} from './directRouteGrantV1.js';
-export {
-  PEER_ROUTE_EPHEMERAL_ED25519_KIND_V2,
+  PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2,
   IROH_PEER_ROUTE_OPERATION_KINDS_V2,
   IrohPeerRouteOperationKindV2Schema,
   IrohPeerInitiatorV2Schema,
@@ -37,10 +29,8 @@ export {
 export {
   PEER_ROUTE_PROOF_DOMAIN_V2,
   PeerRouteEphemeralProofV2Schema,
-  createEphemeralPeerRouteProofHandleV2,
   createPeerRouteProofSigningInputV2,
   digestSignedDirectRouteGrantV2,
-  verifyPeerRouteEphemeralProofV2,
   type EphemeralPeerRouteProofHandleV2,
   type PeerRouteEphemeralProofV2,
   type PeerRouteEphemeralProofV2VerifyReasonCode,
@@ -73,11 +63,6 @@ export {
   type VoiceMediaApplicationKindV1,
 } from './voiceMediaV1.js';
 export {
-  PeerRouteNonceProofV1Schema,
-  createPeerRouteNonceSigningInputV1,
-  type PeerRouteNonceProofV1,
-} from './directRouteGrantNonceV1.js';
-export {
   DIRECT_ROUTE_GRANT_TTL_MS,
   DirectRouteGrantCachePolicyV1Schema,
   clampDirectRouteGrantTtlMs,
@@ -86,11 +71,9 @@ export {
 export {
   PeerLoopbackEndpointCandidateV1Schema,
   PeerLoopbackProbeFallbackReasonCodeV1Schema,
-  PeerLoopbackProbeRequestV1Schema,
   PeerLoopbackProbeResponseV1Schema,
   type PeerLoopbackEndpointCandidateV1,
   type PeerLoopbackProbeFallbackReasonCodeV1,
-  type PeerLoopbackProbeRequestV1,
   type PeerLoopbackProbeResponseV1,
 } from './loopbackEndpointV1.js';
 export { PeerFlowKindV1Schema, type PeerFlowKindV1 } from './flowKind.js';

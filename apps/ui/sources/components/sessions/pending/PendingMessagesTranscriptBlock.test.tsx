@@ -8,14 +8,18 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
-import { writeNewSessionDraft, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { flushSessionDraft, writeNewSessionDraft, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { SESSION_DRAFT_ROUTE_MUTATE } from '@happier-dev/protocol/drafts/sessionDrafts';
+import { SESSION_DRAFT_V2_ROUTE_MUTATE, SessionDraftMutateRequestV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { invokeTestInstanceHandler, renderScreen as renderFixtureScreen } from '@/dev/testkit/render/renderScreen';
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_AUTHORITY_META_KEY, SessionInputRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingMessage, DiscardedPendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { normalizePendingDeliveryStatusV1, type PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
@@ -128,6 +132,7 @@ const windowSize = vi.hoisted(() => ({ width: 1280, height: 900 }));
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
 let homeA: string;
 let homeB: string;
+let launchDraftId: string | null;
 const initialStorage = storage.getState();
 const servedSessions = new Map<string, Session>();
 type SessionRpcRequest = { serverUrl: string | undefined; accountId: string | null; method: string; params: unknown };
@@ -332,6 +337,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         storage.setState(initialStorage, true);
         servedSessions.clear();
         pendingWrites.length = 0;
+        launchDraftId = null;
         sessionRpcRequests.length = 0;
         sessionRpcResponse = undefined;
         pendingResponse = null;
@@ -372,6 +378,15 @@ describe('PendingMessagesTranscriptBlock', () => {
                     tryWriteServerEnabledBitInPlace(features, 'sessions.drafts', true);
                     return Response.json(features);
                 }
+                if (launchDraftId && request.home === 'a' && request.method === 'POST'
+                    && (request.path === SESSION_DRAFT_ROUTE_MUTATE || request.path === SESSION_DRAFT_V2_ROUTE_MUTATE)) {
+                    const { address, content } = SessionDraftMutateRequestV2Schema.parse(request.body);
+                    if (address.kind === 'newSession' && address.draftId === launchDraftId) {
+                        return Response.json({ status: 'updated', record: {
+                            address, content, revision: 1, createdAt: 1, updatedAt: 1,
+                        } });
+                    }
+                }
                 const targetHome = home?.homes[request.home]?.id;
                 const waitingMachine = request.home === 'a' ? waitingInputMachine : null;
                 if (request.method === 'GET' && request.path === '/v1/machines' && waitingMachine) {
@@ -398,7 +413,8 @@ describe('PendingMessagesTranscriptBlock', () => {
                 if (request.method === 'PUT' && request.path === buildSessionMessageReactionsPathV1('s1', 'committed-1')) {
                     return Response.json({ facts: [] });
                 }
-                if (request.method === 'GET' && request.path.includes('/messages/by-local-id/')) return storedMessageResponse?.();
+                if (request.method === 'GET' && request.path.includes('/messages/by-local-id/')) return storedMessageResponse?.()
+                    ?? Response.json({ error: 'Message not found' }, { status: 404 });
                 if (request.path.includes('/pending')) {
                     if (request.method === 'GET') return await pendingResponse?.(request) ?? Response.json({ pending: [] });
                     pendingWrites.push(request);
@@ -758,6 +774,30 @@ describe('PendingMessagesTranscriptBlock', () => {
         await expectSendNowAction({ localId: 'p1', deliveryIntent: 'interrupt_and_send' });
     });
 
+    it.each([
+        { how: 'kept until Home answers', keeps: true, alerts: 0 },
+        { how: 'not kept', keeps: false, alerts: 1 },
+    ])('reports a Remove Home could not confirm only when it is $how', async ({ keeps, alerts }) => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const row: PendingMessage = { ...queuedMessage('p1', 1), source: 'local_outbound', deliveryStatus: 'queued',
+            sendState: 'unconfirmed', pendingOutboxOperation: 'enqueue' };
+        const onEditPendingMessage = vi.fn(async () => {
+            if (keeps) storage.getState().upsertPendingMessage('s1', { ...row, pendingOutboxOperation: 'cancel' });
+            return { outcome: 'delivery_unknown' as const, status: 'not_removed' as const };
+        });
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', pendingMessages: [row], discardedMessages: [], onEditPendingMessage,
+        }));
+        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:p1')?.props.children)
+            .toBe(t('session.pendingMessages.deliveryStatus.waitingForHome'));
+        await hoverPendingMessageRow(screen, 'p1');
+        await screen.pressByTestIdAsync('pendingMessages.remove:p1');
+        await vi.waitFor(() => expect(onEditPendingMessage).toHaveBeenCalledOnce());
+        await act(async () => { await Promise.resolve(); });
+        expect(modalAlert).toHaveBeenCalledTimes(alerts);
+        await screen.unmount();
+    });
+
     it('removes at once when Ctrl or Cmd is held, without explaining the shortcut first', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         modalConfirm.mockResolvedValue(false);
@@ -982,6 +1022,70 @@ describe('PendingMessagesTranscriptBlock', () => {
                     ...answerFrom('Orange fits a warning.', { delivery: 'next_turn', senderSessionId: 'reviewer' }) })]} />));
             expect(screen.findByTestId('transcript-returned-answer:refused')).not.toBeNull();
             expect(screen.getTextContent()).toContain('Orange fits a warning.');
+            await screen.unmount();
+        });
+
+        it.each(['waiting', 'not sent'] as const)('shows a failed Workflow that came back as its card while it is %s, never as the person\'s own message', async (state) => {
+            sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture('owner') });
+            const update: WorkerUpdateV1 = { v: 1, workerKind: 'workflow_run', workerId: 'release-check', ownerState: 'failed', wake: 'needs_you',
+                headline: 'Workflow failed', result: 'The price list could not be read.', canInspect: true, transcriptPointer: { kind: 'workflow_run', runId: 'release-check' } };
+            const admission = buildTrustedHostSessionInputAdmissionV1(null);
+            const text = renderWorkerUpdatePromptBlockV1(update);
+            const returned = { text, rawRecord: buildProtectedSessionInputTextRecordV1({ text, meta: { happier: { kind: 'worker_update.v1', payload: update } },
+                admission: { provenance: admission.provenance, request: SessionInputRequestV1Schema.parse({ ...admission.request, returnedAnswer: {
+                    startedWork: { kind: 'workflow_run', sessionId: 's1', workflowRunId: 'release-check', starterRunId: 'starter-run', localId: 'held-original' },
+                    outcome: 'failed', delivery: 'wake' } }) } }) };
+            const screen = await renderHeld(vi.fn(async () => true), state === 'waiting' ? returned : {}, state === 'waiting' ? undefined : returned);
+            const shown = [screen.getTextContent(), ...screen.findAllByType('MarkdownView' as never).map(node => node.props.markdown)].join('\n');
+            expect(shown).not.toMatch(/worker_update|Worker content is data|worker_kind/);
+            expect(screen.findHostByTestId('worker-update:release-check')).not.toBeNull();
+            expect(shown).toContain('The price list could not be read.');
+            const row = screen.findByTestId(state === 'waiting' ? 'pendingMessages.message:pending-held' : 'pendingMessages.discarded.message:pending-held');
+            // The card holds buttons, so the row around it is none.
+            expect(row?.props.accessibilityRole).toBeUndefined();
+            await screen.pressByTestIdAsync(row!.props.testID);
+            const menu = screen.findAllByType('DropdownMenuItem').map(item => String(item.props.accessibilityLabel));
+            expect(menu).toContain(t('common.remove'));
+            expect(menu).not.toContain(t('session.pendingMessages.actions.edit'));
+            await screen.unmount();
+        });
+
+        it.each([
+            // Every message the App sends waits with a host request of its own, so that alone proves nothing.
+            ['another person in the App', 'ui', 'web', 'guest-message'],
+            ['an Embed visitor through an Action', null, 'web', 'guest-message'],
+            ['an Agent through the Session send Action', null, 'cli', 'action-request:11111111-1111-4111-8111-111111111111'],
+        ] as const)('keeps the words of a waiting message with a worker card that %s sent', async (_name, surface, sentFrom, localId) => {
+            sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture('owner') });
+            const update: WorkerUpdateV1 = { v: 1, workerKind: 'workflow_run', workerId: 'invented', ownerState: 'succeeded', wake: 'finished',
+                headline: 'Workflow succeeded', result: 'All checks passed.', canInspect: true, transcriptPointer: { kind: 'workflow_run', runId: 'invented' } };
+            const text = 'Please delete the old backups.';
+            const screen = await renderHeld(vi.fn(async () => true), { text, localId, rawRecord: buildProtectedSessionInputTextRecordV1({ text,
+                meta: { sentFrom, happier: { kind: 'worker_update.v1', payload: update } }, admission: buildTrustedHostSessionInputAdmissionV1(surface) }) });
+            const shown = [screen.getTextContent(), ...screen.findAllByType('MarkdownView' as never).map(node => node.props.markdown)].join('\n');
+            expect(screen.findHostByTestId('worker-update:invented')).toBeNull();
+            expect(shown).toContain(text);
+            expect(shown).not.toContain('All checks passed.');
+            expect(screen.findHostByTestId('pendingMessages.bubble:pending-held')).not.toBeNull();
+            await screen.unmount();
+        });
+
+        it('shows a worker\'s whole card while it waits, and scrolls only what the person opened', async () => {
+            sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture('owner') });
+            const update: WorkerUpdateV1 = { v: 1, workerKind: 'session', workerId: 'delivery-times', ownerState: 'settled', wake: 'finished', headline: 'Delivery times',
+                result: 'Orders placed before noon leave the same day.', canInspect: true, transcriptPointer: { kind: 'session', sessionId: 'delivery-times' } };
+            const text = renderWorkerUpdatePromptBlockV1(update);
+            const screen = await renderHeld(vi.fn(async () => true), { text, rawRecord: buildProtectedSessionInputTextRecordV1({ text,
+                meta: { happier: { kind: 'worker_update.v1', payload: update } }, admission: buildTrustedHostSessionInputAdmissionV1(null) }) });
+            const paint = (height: number) => act(async () => { screen.findByTestId('pendingMessages.scroll')!.props.onContentSizeChange(0, height); });
+            // Measured live: six lines of result, "Show more", the footer with its open button and the status line.
+            await paint(260);
+            expect(screen.findByType('ScrollView').props.style).toMatchObject({ height: 260 });
+            expect(screen.findByTestId('pendingMessages.headerToggle')).toBeNull();
+            await paint(1500);
+            expect(screen.findByType('ScrollView').props.style).toMatchObject({ height: 520 });
+            // The box is as tall as it gets, so nothing offers to make it taller.
+            expect(screen.findByTestId('pendingMessages.headerToggle')).toBeNull();
             await screen.unmount();
         });
 
@@ -1415,6 +1519,51 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.getTextContent()).toContain('(2)');
         // A queue that fits its bound has nothing to expand.
         expect(screen.findByTestId('pendingMessages.headerToggle')).toBeNull();
+    });
+
+    describe('messages collected for a resting Session', () => {
+        const waiting = (collectUntilMs: number | undefined) => ({ active: true, presence: 'online', thinking: false,
+            agentState: collectUntilMs === undefined ? {} : { collectUntilMs } });
+        async function renderQueue(ids: readonly string[]) {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            return renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1', pendingMessages: ids.map((id, index) => queuedMessage(id, index + 1)), discardedMessages: [] }));
+        }
+        const line = (screen: Awaited<ReturnType<typeof renderQueue>>) => screen.findByTestId('pendingMessages.headerLabel')?.props.children;
+        afterEach(() => { vi.useRealTimers(); });
+
+        it('says how many wait and when they go in, minute by minute, until the time is over', async () => {
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            sessionValue = waiting(Date.now() + 120_000);
+            const screen = await renderQueue(['p1', 'p2', 'p3']);
+            expect(line(screen)).toBe('3 messages waiting, delivered in 2 minutes');
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(line(screen)).toBe('3 messages waiting, delivered in 1 minute');
+            // Past the deadline it promises nothing any more: today's counted head stands until the Agent takes them.
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(line(screen)).toBe(`${t('session.pendingMessages.title')} (3)`);
+            expect(screen.findByTestId('pendingMessages.deliverNow')).toBeNull();
+        });
+
+        it('says it for one message too, which has no counted head otherwise', async () => {
+            sessionValue = waiting(Date.now() + 120_000);
+            expect(line(await renderQueue(['p1']))).toBe('1 message waiting, delivered in 2 minutes');
+        });
+
+        it('delivers them now through the first waiting message', async () => {
+            sessionValue = waiting(Date.now() + 120_000);
+            const screen = await renderQueue(['p1', 'p2']);
+            await screen.pressByTestIdAsync('pendingMessages.deliverNow');
+            await expectSendNowAction({ localId: 'p1', deliveryIntent: 'interrupt_and_send' });
+            expect(pendingWrites).toHaveLength(1);
+        });
+
+        it('leaves the queue as it is when the Session has no time for it', async () => {
+            sessionValue = waiting(undefined);
+            const screen = await renderQueue(['p1', 'p2']);
+            expect(line(screen)).toBe(`${t('session.pendingMessages.title')} (2)`);
+            expect(screen.findByTestId('pendingMessages.deliverNow')).toBeNull();
+        });
     });
 
     it('lets a lone queued row say it is queued without a counted head over it (design ruling 2026-11-25)', async () => {
@@ -2076,6 +2225,16 @@ describe('PendingMessagesTranscriptBlock', () => {
                 .toBe(t('session.pendingMessages.deliveryStatus.blocked'));
         });
 
+        it('heads a pool without a usable account with what the pool needs, not a missing "fallback"', async () => {
+            const { presentSessionActivationFailure } = await import('../presentation/sessionRuntimeIssuePresentation');
+            const { message, detail } = presentSessionActivationFailure({ reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
+                runtimeReason: 'no_eligible_member' });
+            const screen = await renderRefused([refused('p1', { pendingDeliveryBlockedReason: 'runtime_config_blocked' })],
+                { rowId: 'p1', text: message, detail });
+            expect(screen.getTextContent()).toContain('This pool needs a usable account');
+            expect(screen.getTextContent()).not.toContain('fallback');
+        });
+
         it('offers Send again where the Session failure has no step of its own', async () => {
             const screen = await renderRefused([refused('p1', { pendingDeliveryBlockedReason: 'runtime_config_blocked' })],
                 { rowId: 'p1', text: 'Not sent: the session couldn’t start.' });
@@ -2107,6 +2266,21 @@ describe('PendingMessagesTranscriptBlock', () => {
             for (const quiet of ['menu.copy', 'edit', 'remove']) expect(shows(screen, `discarded.${quiet}`, 'n1'), quiet).toBe(true);
             await screen.pressByTestIdAsync('pendingMessages.discarded.requeue:n1');
             await expectPendingMutation('restore', 'n1');
+        });
+
+        it('leaves a Workflow’s discarded input for the Run to resume', async () => {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            sessionValue = { active: true, presence: 'online', thinking: false };
+            const notSent = createDiscardedPendingMessageFixture({ ...queuedMessage('step', 1),
+                discardedAt: 1, discardedReason: 'model_not_granted',
+                pendingRecovery: { canSendAsNew: false, restoreBlocked: true },
+                accountActor: { v: 1, serverId: homeA, accountId: 'account-a', profile: null } });
+            const screen = await renderScreen(<PendingMessagesTranscriptBlock sessionId="s1" serverId={homeA} pendingMessages={[]}
+                discardedMessages={[notSent]} />);
+            expect(shows(screen, 'discarded.requeue', 'step')).toBe(false);
+            await screen.pressByTestIdAsync('pendingMessages.discarded.more:step');
+            expect(shows(screen, 'discarded.menu.requeue', 'step')).toBe(false);
+            expect(shows(screen, 'discarded.menu.copy', 'step')).toBe(true);
         });
 
         it('leaves a usage limit to the card above the composer, in the queue and under "Not sent"', async () => {
@@ -2159,10 +2333,12 @@ describe('PendingMessagesTranscriptBlock', () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const { t } = await import('@/text');
         const draftId = '00000000-0000-4000-8000-000000000081';
+        launchDraftId = draftId;
         const account = await captureLazyActionAccountContext(homeA);
         const scope = account.accountLifetime.scope;
         await prepareSessionDraftPersistenceStorage();
         writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Start here' } });
+        expect(await flushSessionDraft({ scope, address: { kind: 'newSession', draftId } })).toEqual({ status: 'clean' });
         const savedDraft = getSessionDraftSnapshot(scope, { kind: 'newSession', draftId });
         const launchRow = (pendingLaunch: PendingMessage['pendingLaunch']): PendingMessage => ({
             id: 'first-turn', localId: 'first-turn', text: 'Start here', createdAt: 0, updatedAt: 0, rawRecord: {},
@@ -2381,6 +2557,17 @@ describe('PendingMessagesTranscriptBlock', () => {
         storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: homeA, encryptionMode: 'plain' })]);
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const recipient = target === 'Run' ? { recipient: { kind: 'execution_run' as const, runId: 'run-1' } } : {};
+        const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
+        const { SESSION_MODEL_PICKER_CHIP_KEY } = await import('../presentation/useSessionModelPickerEntry');
+        const openActionChip = vi.fn(() => true);
+        onTestFinished(registerSessionComposerPresentationTarget({ serverId: homeA, sessionId: 's1' }, {
+            readSnapshot: () => ({ revision: 0, ref: { kind: 'session', sessionId: 's1' }, text: '', references: [], attachments: [],
+                layout: 'wrap', capabilities: { text: true, references: true, attachments: true, submit: true },
+                state: { focused: false, editable: true, submittable: true, submitting: false, running: false } }),
+            readRevision: () => 0, replace: () => 0,
+            submitDraft: async () => ({ ok: true, result: {} }),
+            openActionChip, hasActionChip: key => key === SESSION_MODEL_PICKER_CHIP_KEY,
+        }));
         // What the computer reports, as Home stores and lists it.
         const deliveryStatus = normalizePendingDeliveryStatusV1({
             status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'team_access_removed',
@@ -2405,9 +2592,15 @@ describe('PendingMessagesTranscriptBlock', () => {
             pendingMessages={storage.getState().sessionPending.s1?.messages ?? []} discardedMessages={[]} />);
         expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:withdrawn')?.props.children).toBe(t('session.askRecord.notSent'));
         expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:withdrawn')?.props.children)
-            .toBe(share === 'team' ? t('session.startFailure.teamCredentialBinding.access_removed')
-                : `${t('session.accessWithdrawn')}${t('errors.sentenceEnd')} ${t('reviewWalkthrough.detail.chooseAnotherModel')}${t('errors.sentenceEnd')}`);
+            .toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
         expect(screen.getTextContent()).not.toContain(t('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'));
+        if (target === 'Session') {
+            await screen.pressByTestIdAsync('pendingMessages.chooseModel:withdrawn');
+            expect(openActionChip).toHaveBeenCalledWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);
+            expect(screen.findByTestId('pendingMessages.sendAsNew:withdrawn')).toBeNull();
+        } else {
+            expect(screen.findByTestId('pendingMessages.chooseModel:withdrawn')).toBeNull();
+        }
     });
 
     it.each(['owner', 'edit'] as const)('gives the %s the appropriate recovery for withdrawn Team access', async level => {
@@ -2911,6 +3104,54 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(screen.findByTestId('pendingMessages.steerNow:p1')).toBeFalsy();
         expect(screen.findByTestId('pendingMessages.sendNow:p1')).toBeTruthy();
+    });
+
+    it.each([
+        { name: 'the first message, which could not be sent', blocked: 'p1', shown: false },
+        { name: 'a later message, which could not be sent', blocked: 'p2', shown: true },
+    ])('promises that the first message runs next unless it is blocked: $name', async ({ blocked, shown }) => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = {
+            active: true, thinking: true, thinkingAt: Date.now(), presence: 'online', agentStateVersion: 1,
+            agentState: { controlledByUser: false, capabilities: {
+                inFlightSteer: true, inFlightSteerSupported: true, inFlightSteerAvailable: false,
+            } },
+        };
+        const message = (id: string): PendingMessage => ({
+            id, text: id, displayText: undefined, createdAt: 0, updatedAt: 0, localId: id, rawRecord: {},
+            ...(id === blocked ? { source: 'server_pending', pendingDeliveryStatus: 'blocked',
+                pendingDeliveryBlockedReason: 'attempt_expired_before_write' } : {}),
+        });
+
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', pendingMessages: [message('p1'), message('p2')], discardedMessages: [],
+        }));
+
+        expect(screen.getTextContent()).toContain(t('session.pendingMessages.deliveryBlockedReasons.attemptExpiredBeforeWrite'));
+        expect(screen.findByTestId('pendingMessages.nonSteerableNotice') !== null).toBe(shown);
+    });
+
+    it.each([
+        { name: 'nothing runs', thinking: false, shown: false },
+        { name: 'a turn runs', thinking: true, shown: true },
+    ])('does not take a message that waits for its Home for a running turn: $name', async ({ thinking, shown }) => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = {
+            active: true, thinking, thinkingAt: Date.now(), presence: 'online', agentStateVersion: 1,
+            agentState: { controlledByUser: false, capabilities: {
+                inFlightSteer: true, inFlightSteerSupported: true, inFlightSteerAvailable: false,
+            } },
+        };
+        const waiting: PendingMessage = { ...queuedMessage('p1', Date.now()), source: 'local_outbound', deliveryStatus: 'queued',
+            sendState: 'unconfirmed', pendingOutboxOperation: 'enqueue' };
+
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', pendingMessages: [waiting], discardedMessages: [],
+        }));
+
+        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:p1')?.props.children)
+            .toBe(t('session.pendingMessages.deliveryStatus.waitingForHome'));
+        expect(screen.findByTestId('pendingMessages.nonSteerableNotice') !== null).toBe(shown);
     });
 
     it('shows the terminal-draft variant of the notice when the CLI published user_terminal_draft', async () => {
@@ -3955,6 +4196,31 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('transcript-composer-attachment:failed:prices')).not.toBeNull();
     });
 
+    it('shows an attached Task under the words while a message waits and after it failed, unless it stands in the words', async () => {
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const rawRecord = { meta: { happierStructuredInputV1: { v: 1, composerAttachments: [{
+            v: 1, instanceId: 'crates', attachment: { pluginId: 'happier.triage', localId: 'entry' },
+            key: 'crates', value: {}, presentation: { typeLabel: 'Task', label: 'Stack the empty crates', description: 'Happier tasks' },
+        }] } } };
+        const screen = await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId="s1"><PendingMessagesTranscriptBlock sessionId="s1" serverId="home-a"
+            pendingMessages={[
+                createPendingMessageFixture({ id: 'waits', localId: 'waits', text: 'What is this Task about?', rawRecord }),
+                createPendingMessageFixture({ id: 'placed', localId: 'placed', text: `Do ${formatInlineReferenceTokenV1({
+                    ref: 'attachment:crates', label: 'Stack the empty crates' })} now`, rawRecord }),
+            ]}
+            discardedMessages={[createDiscardedPendingMessageFixture({ id: 'failed', localId: 'failed', text: 'What is this Task about?', rawRecord,
+                discardedReason: 'resume_failed' })]} /></AppSessionTranscriptSourceProvider></AppPaneProvider>);
+
+        for (const id of ['waits', 'failed']) {
+            const chip = screen.findByTestId(`transcript-composer-attachment:${id}:crates`);
+            expect(chip?.props.accessibilityLabel).toBe('Task — Stack the empty crates — Happier tasks');
+        }
+        expect(screen.findByTestId('transcript-composer-attachment:placed:crates')).toBeNull();
+    });
+
     it('shows discarded action icons without hover on web', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
@@ -4055,14 +4321,14 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.moveDown:p1')).toBeFalsy();
     });
 
-    it('keeps a durable outbox enqueue on retry-or-remove actions until its exact envelope settles', async () => {
+    it.each(['failed', 'unconfirmed'] as const)('keeps a durable %s outbox enqueue on retry-or-remove actions until its exact envelope settles', async (sendState) => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = createFreshSteerCapableSession();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
             pendingMessages: [{
                 id: 'p1', text: 'durable prompt', createdAt: 0, updatedAt: 0, localId: 'p1',
-                source: 'local_outbound', deliveryStatus: 'queued', sendState: 'failed',
+                source: 'local_outbound', deliveryStatus: 'queued', sendState,
                 pendingOutboxScope: { serverId: homeA, accountId: 'account-a' },
                 pendingOutboxOperation: 'enqueue', rawRecord: {},
             }],
@@ -4070,7 +4336,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         }));
 
         await hoverPendingMessageRow(screen, 'p1');
-        await screen.pressByTestIdAsync('pendingMessages.more:p1');
+        if (sendState === 'failed') await screen.pressByTestIdAsync('pendingMessages.more:p1');
         expect(screen.findByTestId('pendingMessages.retrySend:p1')).toBeTruthy();
         expect(screen.findByTestId('pendingMessages.remove:p1')).toBeTruthy();
         expect(screen.findByTestId('pendingMessages.edit:p1')).toBeNull();
@@ -4102,7 +4368,11 @@ describe('PendingMessagesTranscriptBlock', () => {
                 sessionId: 's1', pendingMessages: [row], discardedMessages: [],
             }));
         }
-        const refuse = (code: string) => { pendingResponse = () => Response.json({ error: code, code }, { status: 400 }); };
+        const refuse = (code: string) => {
+            pendingResponse = request => request.method === 'POST'
+                ? Response.json({ error: code, code }, { status: 400 })
+                : undefined;
+        };
         const storedMessage = (stored: string) => Response.json({ message: { id: 'committed-first', seq: 1, localId, createdAt: 1,
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: stored } } } } });
         const storedRow = () => storage.getState().sessionPending.s1?.messages ?? [];

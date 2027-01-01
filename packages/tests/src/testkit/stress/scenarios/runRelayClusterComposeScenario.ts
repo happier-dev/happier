@@ -14,7 +14,7 @@ import {
   type PeerTcpTunnelRelayEnvelope,
 } from '@happier-dev/protocol';
 import { io, type Socket } from 'socket.io-client';
-import nacl from 'tweetnacl';
+import { signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 
 import type { TestAuth } from '../../auth';
 import { fetchJson } from '../../http';
@@ -88,10 +88,6 @@ export function createRelayClusterEnvelopeFactory(input: Readonly<{
   now?: () => number;
 }>): RelayEnvelopeFactory {
   const signingSeed = Buffer.from(input.signingPrivateKeySeedBase64Url, 'base64url');
-  if (signingSeed.byteLength !== nacl.sign.seedLength) {
-    throw new Error(`Expected a ${nacl.sign.seedLength}-byte relay signing seed`);
-  }
-  const signingKeyPair = nacl.sign.keyPair.fromSeed(signingSeed);
   const now = input.now ?? Date.now;
 
   return {
@@ -140,10 +136,10 @@ export function createRelayClusterEnvelopeFactory(input: Readonly<{
               payload,
               signature: {
                 keyId: input.signingKeyId,
-                alg: 'Ed25519',
-                valueBase64Url: Buffer.from(nacl.sign.detached(
+                alg: 'ml-dsa-65',
+                valueBase64Url: Buffer.from(signMlDsa65(
                   new TextEncoder().encode(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload)),
-                  signingKeyPair.secretKey,
+                  signingSeed,
                 )).toString('base64url'),
               },
             },
@@ -1348,7 +1344,7 @@ function withForgedRelaySignature(envelope: PeerTcpTunnelRelayEnvelope): PeerTcp
           ...authorization,
           signature: {
             ...authorization.signature,
-            valueBase64Url: Buffer.from(new Uint8Array(nacl.sign.signatureLength).fill(7))
+            valueBase64Url: Buffer.from(new Uint8Array(3309).fill(7))
               .toString('base64url'),
           },
         },

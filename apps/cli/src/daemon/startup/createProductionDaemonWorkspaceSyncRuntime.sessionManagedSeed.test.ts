@@ -20,7 +20,9 @@ import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import { createPlainProjectAccountRefRow, createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
+import { prepareSessionTargetWorkspace } from '@/daemon/spawn/prepareSessionTargetPlacement';
 import { readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
@@ -52,7 +54,7 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
   const sourceRootPath = join(directory, 'host-source');
   const home = join(directory, 'guest-home');
   const targetRootPath = sandbox
-    ? join(home, '.happier', 'workspaces', createHash('sha256').update(sourceRootPath).digest('hex'))
+    ? join(home, '.happier', 'workspaces', createHash('sha256').update(JSON.stringify(['owner', sourceRootPath])).digest('hex'))
     : join(directory, 'guest', 'workspace');
   await Promise.all([mkdir(sourceRootPath, { recursive: true }), mkdir(dirname(targetRootPath), { recursive: true }), mkdir(home, { recursive: true })]);
   const binaryPayload = Buffer.from([0, 1, 2, 255, 128, 0, 42, 10]);
@@ -74,17 +76,34 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
 
   const serverUrl = `https://${serverId}.invalid`;
   await seedTestServerProfile({ id: serverId, homeId: serverId, serverUrl });
-  const token = [Buffer.from('{}').toString('base64url'), Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url'), 'signature'].join('.');
-  const credentials = { token, encryption: null };
+  const credentialsFor = (accountId: string) => ({
+    token: [Buffer.from('{}').toString('base64url'), Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url'), 'signature'].join('.'),
+    encryption: null,
+  });
+  const credentials = credentialsFor('owner');
+  const accountRows = new Map<string, ReturnType<typeof createProjectAccountRowsHttpBoundary>>();
   const rows: unknown[] = [];
-  const http = createProjectAccountRowsHttpBoundary(rows);
+  accountRows.set(`Bearer ${credentials.token}`, createProjectAccountRowsHttpBoundary(rows));
+  const giveBothAccountsTheSource = (otherAccount: string) => {
+    const { workspaceRef } = materializeWorkspaceRefForMachineRoot([], { serverId, machineId: 'host',
+      rootPath: sourceRootPath, nowMs: 1, createId: () => 'shared-project-source' });
+    const row = createPlainProjectAccountRefRow(workspaceRef);
+    rows.push(row);
+    const otherCredentials = credentialsFor(otherAccount);
+    accountRows.set(`Bearer ${otherCredentials.token}`, createProjectAccountRowsHttpBoundary([row]));
+    return { otherCredentials, source: { serverId, machineId: 'host', workspaceId: workspaceRef.id, rootPath: sourceRootPath } };
+  };
   const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
     return { status: 200, data: String(url).endsWith('/currentness')
       ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
       : { mode: 'plain', updatedAt: 0 } };
   });
-  const post = vi.spyOn(axios, 'post').mockImplementation(http);
+  const post = vi.spyOn(axios, 'post').mockImplementation((url, body, config) => {
+    const http = accountRows.get(String(config?.headers?.Authorization));
+    if (!http) throw new Error('Unrecognized Account rows request');
+    return http(url, body);
+  });
 
   const boundary = createWorkspaceSyncNativeProcessTestBoundary(nativeCommands);
   const channels: Duplex[] = [];
@@ -272,7 +291,7 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
         const kinds = readCapturedField(body, 'kinds');
         return Array.isArray(kinds) && kinds.includes(kind);
       })).length,
-    buildSessionSpawnContext, openThroughProjectOpen, openThroughProjectOpenRaw,
+    buildSessionSpawnContext, openThroughProjectOpen, openThroughProjectOpenRaw, giveBothAccountsTheSource,
   };
 }
 
@@ -357,6 +376,16 @@ describe('same-Machine managed Session project files with a locally staged Sync 
       credentials: f.credentials, serverId: f.serverId, selection: { kinds: ['workspace-ref', 'relationship-graph'] },
     }));
     expect(snapshot.relationships).toEqual([expect.objectContaining({ mode: 'keep_synced', enabled: true })]);
+    const [relationship] = snapshot.relationships;
+    const repeated = await runWithServerHttpBaseUrl(f.serverUrl, () => f.runtime.prepareManagedProjectFilesSync({
+      sourceRootPath: f.sourceRootPath,
+      targetRootPath: f.targetRootPath,
+      targetManaged: { managedId: 'sandbox', controller: { machineId: 'host', installationId: 'installation' } },
+      requesterAccountId: accountId,
+      credentials: f.credentials,
+      mode: 'keep_synced',
+    }));
+    expect(repeated).toMatchObject({ relationshipId: relationship!.relationshipId, targetWorkspace: { rootPath: f.targetRootPath } });
   });
 
   it.each(['empty', 'git'] as const)('enforces the default Git selection for a %s seed', async sourceKind => {
@@ -506,6 +535,41 @@ describe('same-Machine managed Session project files through reviewed session.sp
       credentials: f.credentials, contentPolicyDigest: seeded.contentPolicyDigest,
     });
     expect(recovered).toEqual(seeded.baseline);
+  });
+
+  it('chooses separate Sync destinations through private Account rows for one shared managed guest', async () => {
+    const f = await setupManagedSessionFixture('srv_pf10_shared_guest_sync');
+    const { otherCredentials, source } = f.giveBothAccountsTheSource('guest');
+    const signal = new AbortController().signal;
+    const stopBeforeOpening = new Error('Stopped at the Project Action transport');
+    const guestUntouched = () => { throw new Error('The placement test must leave the guest untouched'); };
+    const target = { id: 'managed:sandbox', home: f.home, holderPath: f.holderPath!, helperPath: f.helperPath!,
+      platform: { os: 'linux' as const, arch: 'x64' as const, home: f.home },
+      exec: guestUntouched, putFile: guestUntouched, openChannel: guestUntouched };
+    const select = async (requesterAccountId: string, credentials: typeof f.credentials, sessionKey: string) => {
+      const openProjectTarget = vi.fn<NonNullable<Parameters<typeof f.runtime.prepareManagedProjectFilesSync>[0]['openProject']>>(
+        async () => { throw stopBeforeOpening; });
+      const projectFiles = { requesterAccountId, activeServerDir: f.directory, projectFilesSourceWorkspace: source,
+        selection: { kind: 'sync' as const, mode: 'keep_synced' as const },
+        prepareSync: (request: Pick<Parameters<typeof f.runtime.prepareManagedProjectFilesSync>[0],
+          'sourceRootPath' | 'targetRootPath' | 'mode'>) => f.runtime.prepareManagedProjectFilesSync({
+          ...request, requesterAccountId, credentials, sourceWorkspace: source,
+          targetManaged: { managedId: 'sandbox', controller: { machineId: 'host', installationId: 'installation' } },
+          accountRowsCustody: { accountId: requesterAccountId, serverId: f.serverId, serverHttpBaseUrl: f.serverUrl,
+            isCurrent: async () => true },
+          openProject: openProjectTarget,
+        }) };
+      await expect(runWithServerHttpBaseUrl(f.serverUrl, () => prepareSessionTargetWorkspace({ target, sessionKey,
+        workspace: { hostRoot: source.rootPath, targetRoot: '/requested' }, projectFiles }, signal))).rejects.toBe(stopBeforeOpening);
+      const request = openProjectTarget.mock.calls[0]?.[0].materialization;
+      expect(request).toMatchObject({ kind: 'sync', targetManaged: { managedId: 'sandbox' } });
+      if (request?.kind !== 'sync') throw new Error('Expected the managed Sync Project Action');
+      return request.targetPath;
+    };
+    const first = await select('owner', f.credentials, 'first');
+    expect(await select('owner', f.credentials, 'repeat')).toBe(first);
+    expect(await select('guest', otherCredentials, 'other')).not.toBe(first);
+    expect(f.openTarget).not.toHaveBeenCalled();
   });
 
   it('seeds an empty managed target via create_relationship through the reviewed session.spawn_new projects.open child', async () => {

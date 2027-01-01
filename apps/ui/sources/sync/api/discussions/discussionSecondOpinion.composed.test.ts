@@ -1,8 +1,9 @@
 // Initialize declaration-derived policy before the catalog's current approval-request cycle.
 import '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, answerDiscussionThreadForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
@@ -16,8 +17,25 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { SetSessionAccessGrantRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
+// The Machine's RPC transport is the boundary: the reviewer's folder exists there.
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+    const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+    const { createExistingSessionDirectoryPreflightResult } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    return createServerScopedMachineRpcBoundaryMock(async ({ method, payload }) => {
+        if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) return createExistingSessionDirectoryPreflightResult(payload);
+        throw Object.assign(new Error('Unexpected Machine RPC ' + method), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' });
+    });
+});
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
@@ -32,9 +50,10 @@ beforeEach(async () => {
 });
 afterEach(() => { getStorage().setState(initial, true); standardCleanup(); });
 
-async function sourceHome(sharing = false) {
-    const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
-    const features = createRootLayoutFeaturesResponse();
+async function sourceHome(sharing = false, serverIdentityId?: string) {
+    const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true,
+        ...(serverIdentityId ? { serverIdentityId } : {}) });
+    const features = createRootLayoutFeaturesResponse(serverIdentityId ? { capabilities: { serverIdentity: { serverIdentityId } } } : undefined);
     expect(tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', true)).toBe(true);
     if (sharing) expect(tryWriteServerEnabledBitInPlace(features, 'sharing.session', true)).toBe(true);
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -344,7 +363,7 @@ it('retries the same Second-opinion ask after the source grant commits without i
     expect(thread.messages.map(row => row.localId)).toEqual([retry.quoteLocalId, retry.questionLocalId]);
 });
 
-it.each([false, true])('carries selected Workflow placement to multi-reviewer admission and refuses its absence before creation (project=%s)', async withProject => {
+it.each([false, true])('makes the Discussion and invites the first of several reviewers, with and without a place for a Workflow (project=%s)', async withProject => {
     const { serverId, source, preview } = await sourceHome();
     const reviewers = ['a', 'b'].map(sessionId => ({
         selection: { kind: 'session' as const, session: { serverId, sessionId } },
@@ -367,15 +386,12 @@ it.each([false, true])('carries selected Workflow placement to multi-reviewer ad
     expect(controller.getSnapshot().preview?.preview).toEqual(selectedPreview);
     await controller.ask({ project: withProject ? { machineId: 'review-machine', directory: '/selected/review' } : null });
     expect(controller.getSnapshot().result).toMatchObject({ operation: 'second_opinion',
-        outcome: withProject ? { kind: 'succeeded', value: { status: 'pending', stage: 'invite', errorCode: 'discussion_access_forbidden' } }
-            : { kind: 'failed', errorCode: 'target_unavailable' } });
-    expect(homes.requestsFor('/v1/discussions').filter(row => row.input !== null)).toHaveLength(withProject ? 1 : 0);
-    if (withProject) {
-        await controller.retry();
-        expect(controller.getSnapshot().result).toMatchObject({ outcome: { kind: 'succeeded', value: {
-            status: 'pending', stage: 'invite', errorCode: 'discussion_access_forbidden',
-        } } });
-    }
+        outcome: { kind: 'succeeded', value: { status: 'pending', stage: 'invite', errorCode: 'discussion_access_forbidden' } } });
+    expect(homes.requestsFor('/v1/discussions').filter(row => row.input !== null)).toHaveLength(1);
+    await controller.retry();
+    expect(controller.getSnapshot().result).toMatchObject({ outcome: { kind: 'succeeded', value: {
+        status: 'pending', stage: 'invite', errorCode: 'discussion_access_forbidden',
+    } } });
 });
 
 it('lets a reviewer who could not join be exchanged, and still makes one Discussion with one question', async () => {
@@ -407,6 +423,94 @@ it('lets a reviewer who could not join be exchanged, and still makes one Discuss
     expect(new Set(homes.requestsFor('/v1/discussions').filter(row => row.input !== null)
         .map(row => DiscussionCreateRequestV1Schema.parse(row.input).creationLocalId)).size).toBe(1);
     expect(thread.messages).toHaveLength(2);
+});
+
+it.each(['is answered', 'is cut off', 'is followed by a refusal'] as const)('asks a new reviewer on a colleague\'s computer as soon as it accepted the start, and starts it once (the first answer %s)', async first => {
+    const homeId = 'srv_review';
+    await loadSyncSingletonForTests();
+    const { serverId, source, preview } = await sourceHome(false, homeId);
+    const { serverUrl, token } = homes.findByServerUrl('https://review.test')!;
+    const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId: 'alice', credentials: { token: token! },
+        request: createSessionReadBatchFetchBoundary(homes.request) });
+    onTestFinished(() => connection.dispose());
+    const machineId = 'colleagues-computer', installationId = 'colleagues-installation', reviewerSessionId = 'reviewer-session';
+    const access = { custodian: { accountId: 'anna', displayName: 'Anna' }, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } as const;
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(9));
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId, status: 'found', machine: {
+        ...createPlainMachineRowFixture({ id: machineId, accountId: 'anna' }), kind: 'persistent', active: true, accessClass: 'restricted',
+        installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null, replacedByMachineId: null,
+        dataEncryptionKey: null, runnerContentKeyBinding: null, access } }] } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: machineId, accountId: 'anna',
+        machine: { activeAt: Date.now(), presenceProtocolVersion: 1, access } })]);
+    homes.answer(serverId, 'POST /v1/discussions/second-opinion/preview', { select: input => ({ body: { ok: true,
+        value: DiscussionSecondOpinionPreviewV1Schema.parse({ ...preview, reviewers: (input as { reviewers: object[] }).reviewers
+            .map(reviewer => ({ ...reviewer, sourceAccess: 'read', runtimeAccountId: 'alice', audienceAccountIds: ['alice'],
+                missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } })) }) } }) });
+    const thread = answerDiscussionThreadForTests(homes, serverId, { accountId: 'alice', loseCreate: false, loseFirstRejoin: false });
+    homes.answer(serverId, `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, { body: { status: 'absent' } });
+    homes.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+    homes.answer(serverId, `GET /v1/machines/${machineId}/access`, { body: { machineId, custodian: access.custodian, canManage: false, grants: [],
+        ownDirectGrant: false, access: { ...access, effectiveAccessClass: 'restricted' }, ownAccessSources: [] } });
+    // The Home keeps the place, and binds the Session that is created for it.
+    let place: string | null = null;
+    let reserved: unknown;
+    homes.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { select: input => {
+        const { participant } = input as { participant: { participantSlotId: string; launch: unknown } };
+        reserved ??= participant.launch;
+        return { body: { discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', grants: [], changed: !place, modelParticipant: {
+            participant: { kind: 'model', participantSlotId: participant.participantSlotId }, launch: reserved, sessionId: place,
+            answerPolicy: 'when_addressed', createdAt: 1 } } };
+    } });
+    homes.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: raw => {
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'scoped-start', binding: {
+            accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId, machineId, installationId,
+            custodianAccountId: 'anna', accountEncryptionMode: 'plain', actionId: 'session.spawn_new', requestId: envelope.requestId, restrictedTarget: true,
+            target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        }, installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'restricted' } }) };
+    } });
+    homes.answer(serverId, `POST /v1/access-keys/${reviewerSessionId}/${machineId}`, { body: { success: true } });
+    homes.answer(serverId, `POST /v1/sessions/${reviewerSessionId}/machine-secret-grants`, first === 'is followed by a refusal'
+        ? { status: 409, body: { ok: false, error: 'grant_invalid' } } : { body: { ok: true, grants: [] } });
+    const starts: unknown[] = [];
+    homes.answer(serverId, '/v1/actions/session.spawn_new', { select: raw => {
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+        if (envelope.v !== 1) throw new Error('Expected a start without encryption');
+        starts.push(envelope.startValues?.discussionParticipantLaunch);
+        place = reviewerSessionId;
+        if (first === 'is cut off') return { dispatchThenFail: true };
+        // That computer answers when it created the Session. The Session's process starts afterwards.
+        return { body: { v: 1, actionId: 'session.spawn_new', requestId: envelope.requestId, execution: { ok: true, result: { type: 'pending',
+            retryWithSameCreationKey: true, outcome: 'accepted', sessionId: reviewerSessionId,
+            operation: { operationId: 'start-operation', serverId: homeId, machineId } } } } };
+    } });
+    const controller = createDiscussionSecondOpinionController({ scope: { serverId, accountId: 'alice' }, availability: 'available', source,
+        draft: { title: 'Review', question: 'What changes?', reviewers: [] } });
+    controller.toggleReviewer({ kind: 'model', launch: { executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/work' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, permissionMode: 'read-only' } }, 'What changes?');
+    await controller.preview();
+    await controller.ask();
+    if (first === 'is followed by a refusal') {
+        const refused = { outcome: { value: { status: 'pending', stage: 'invite', errorCode: 'grant_invalid' } } };
+        expect(controller.getSnapshot(), JSON.stringify(controller.getSnapshot().result)).toMatchObject({ stopped: true, submitted: false, result: refused });
+        // The Session can't start any more. Pressed again, also with another question, it says so again and asks nobody.
+        await controller.ask();
+        expect(controller.getSnapshot()).toMatchObject({ stopped: true, submitted: false, result: refused });
+        expect(controller.updateDraft({ ...controller.getSnapshot().draft, question: 'What else changes?' })).toBe(true);
+        await controller.ask();
+        expect(controller.getSnapshot()).toMatchObject({ stopped: true, submitted: false, result: refused });
+        expect(starts).toEqual([reserved]);
+        expect(thread.messages).toHaveLength(1);
+        return;
+    }
+    if (first === 'is cut off') {
+        expect(controller.getSnapshot().result).toMatchObject({ outcome: { value: { status: 'pending', stage: 'invite' } } });
+        await controller.ask();
+    }
+    expect(controller.getSnapshot().result, JSON.stringify(controller.getSnapshot().result)).toMatchObject({ outcome: { value: { status: 'asked' } } });
+    expect(starts).toEqual([reserved]);
+    expect(thread.messages).toHaveLength(2);
+    expect(JSON.stringify(thread.messages[1]?.content)).toContain(reviewerSessionId);
 });
 
 it('gives a changed new reviewer its own place in the Discussion, and keeps the place of an unchanged one', async () => {

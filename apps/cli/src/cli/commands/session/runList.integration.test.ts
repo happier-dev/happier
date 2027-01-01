@@ -21,7 +21,7 @@ describe('happier session run list (integration)', () => {
 
   beforeEach(async () => {
     home = await startSessionCommandHome(mockIo, {
-      sessionId, answer: () => ({ error: 'unexpected_session_rpc' }),
+      sessionId, admitPlainMachineAction: true, answer: () => ({ error: 'unexpected_session_rpc' }),
       async answerPlainMachineAction({ actionId, input, token }) {
         if (actionId !== EXECUTION_RUN_LIST_ACTION_ID_V1 || !input || typeof input !== 'object'
           || !('sessionId' in input) || input.sessionId !== sessionId) {

@@ -5,7 +5,7 @@ import type { ActionOperationDomainRefV1 } from '@happier-dev/protocol/actions/o
 import { MachineSudoPasswordPromptV1Schema, type MachineElevationFailureV1, type MachineSudoPasswordPromptV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import { createMachineSetupEffectPlan, createMachineSetupNativeBackend, applyMachineSetupEffectPlans, machineSetupPlansRequireAdministratorV1,
-  runMachineSetupNativeCommand, buildUserManagerGroupRefreshStep,
+  runMachineSetupNativeCommand, buildUserManagerGroupRefreshStep, machineSetupPlansAreSatisfiedV1,
   type MachineSetupApplyResultV1 } from '@happier-dev/cli-common/machineSetup';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { hasUnsupportedMachineSetupScriptCheckV1, mergeMachineSetupsV1, isMachineSetupRecipeItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
@@ -344,7 +344,9 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
     const plans = input.plans.map(plan => ({ plan }));
     const applied: { entries: typeof plans; result: MachineSetupApplyResultV1 }[] = [];
     let daemonRestartRequired = false;
-    const requiresAdministrator = machineSetupPlansRequireAdministratorV1(input.plans);
+    const verificationOnly = !input.boundTarget && input.plans.every(plan => plan.basis.kind === 'setup')
+      && machineSetupPlansAreSatisfiedV1(input.plans);
+    const requiresAdministrator = !verificationOnly && machineSetupPlansRequireAdministratorV1(input.plans);
     const daemonArchivePlans = requiresAdministrator && !input.boundTarget
       ? plans.filter(({ plan }) => plan.steps.every(isDaemonManagedArchive))
       : [];
@@ -418,7 +420,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       if (input.boundTarget && !input.boundTarget.applyPlans) return fail('machine_setup_operation_unavailable');
       const result = input.boundTarget
         ? await input.boundTarget.applyPlans!(input.plans, signal, onProgress)
-        : await applyMachineSetupEffectPlans({ plans: localPlans, signal,
+        : await applyMachineSetupEffectPlans({ plans: localPlans, signal, verificationOnly,
         backend: createMachineSetupNativeBackend({ signal, platform,
           cloudflaredArchive: createCloudflaredArchiveEffects({ signal, platform }),
           chromeForTestingArchive: createChromeForTestingArchiveEffects({ signal, platform }), run: async command => {

@@ -1,4 +1,5 @@
 import type { AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { t } from '@/text';
@@ -10,6 +11,11 @@ export type DeploymentVersionQuestionSubject = Readonly<{ title: string | null; 
 export function readDeploymentVersionQuestion(header: AccountNoticeArtifactHeaderV1) {
     const { page } = header;
     return page && 'kind' in page && page.page === 'deployment_version_question' ? page : null;
+}
+
+export function readDeploymentVersionAnswer(header: AccountNoticeArtifactHeaderV1) {
+    const { page } = header;
+    return page && 'kind' in page && page.page === 'deployment_version_answer' ? page : null;
 }
 
 export function deploymentVersionQuestionSubjectKey(question: Readonly<{ environment: Readonly<{ environmentId: string }>; versionKey: string }>): string {
@@ -27,5 +33,18 @@ export function deploymentVersionQuestionNoticeText(header: AccountNoticeArtifac
     return {
         title: name ? t('visitorVersions.questionNotice', { name, change }) : t('visitorVersions.questionNoticeUnnamed', { change }),
         body: subject?.environmentName ? t('visitorVersions.questionNoticeBody', { environment: subject.environmentName }) : t('visitorVersions.questionNoticeBodyHere'),
+    };
+}
+
+export function deploymentVersionAnswerNoticeText(header: AccountNoticeArtifactHeaderV1, people: ReadonlyMap<string, string> | null | undefined,
+    subjects: ReadonlyMap<string, DeploymentVersionQuestionSubject> | null | undefined): Readonly<{ title: string; body: string }> | null {
+    const answer = readDeploymentVersionAnswer(header);
+    if (!answer) return null;
+    const name = people?.get(sharePrincipalKey({ kind: 'account', accountId: answer.deciderAccountId }));
+    const subject = subjects?.get(deploymentVersionQuestionSubjectKey(answer));
+    const change = subject?.title ?? answer.versionKey;
+    return {
+        title: name ? t('visitorVersions.decidedNotice', { name, change }) : t('visitorVersions.decidedNoticeUnnamed', { change }),
+        body: joinHappierFacts(t('visitorVersions.decidedNoticeBody'), subject?.environmentName),
     };
 }

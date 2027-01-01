@@ -1,3 +1,4 @@
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import { io as connectSocket, type Socket } from 'socket.io-client';
 import { expect } from 'vitest';
@@ -8,7 +9,7 @@ import {
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import {
@@ -19,7 +20,7 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessio
 import { openWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 import { createSessionDataKeyCipher } from '../../../../cli/src/api/encryption';
 import { openResourceDataKeyEnvelope } from '../../../../cli/src/api/encryption/resourceDataKey';
-import { readRestrictedSessionBirthCarrier } from '../../../../cli/src/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readRestrictedSessionBirthCarrier, readRestrictedSessionWorkflowStep } from '../../../../cli/src/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { callSocketRpc } from '@happier-dev/sync-client';
 
 import { accessKeysRoutes } from '@/app/api/routes/accessKeys/accessKeysRoutes';
@@ -43,6 +44,7 @@ export function registerPressedWorkflowStepSessionPlacementRoutes(app: Fastify):
 }
 
 export async function birthPressedWorkflowStepSession(input: Readonly<{
+    observePublication?: (publish: () => Promise<void>) => Promise<void>;
     app: Fastify;
     child: ExternalActionExecutionAuthorizationV1;
     privateKey: Uint8Array;
@@ -96,10 +98,14 @@ export async function birthPressedWorkflowStepSession(input: Readonly<{
     if (carrier && requesterEncryption && openedKey) {
         expect(openWorkflowStepSessionOwnerFactsV1({ ...requesterEncryption, sessionId,
             sessionDataKey: openedKey, ownerMetadata })).toMatchObject({ sessionId });
-        await carrier.workflowStep?.publishKey?.(sessionId);
     }
+    const publish = async () => { await readRestrictedSessionWorkflowStep(child)?.publish?.(sessionId); };
+    if (input.observePublication) await input.observePublication(publish);
+    else await publish();
 
-    const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+    const address = app.server.address();
+    const serverUrl = address && typeof address === 'object'
+        ? `http://127.0.0.1:${address.port}` : await app.listen({ host: '127.0.0.1', port: 0 });
     const detailUrl = `/v2/sessions/${sessionId}`;
     const readDetail = () => app.inject({ method: 'GET', url: detailUrl,
         headers: { authorization: `Bearer ${machineBearer}`, ...signed('GET', detailUrl) } });
@@ -137,6 +143,18 @@ export async function birthPressedWorkflowStepSession(input: Readonly<{
     };
     return {
         sessionId,
+        async whileActive(check: () => Promise<void>) {
+            const socket = await connectSession();
+            try {
+                await expect.poll(async () => {
+                    socket.emit('session-alive', { sid: sessionId, time: Date.now() });
+                    return (await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } })).active;
+                }).toBe(true);
+                await check();
+            } finally {
+                socket.disconnect();
+            }
+        },
         async reconnect() {
             const socket = await connectSession();
             socket.disconnect();

@@ -138,45 +138,63 @@ describe('daemon saved sign-in route', () => {
     return id;
   }
 
-  it.each(['offline', 'different Home'] as const)(
-    'uses the announced route when the named saved route fails with %s',
-    async failure => {
-      const address = saved;
-      const id = await signInAt(address);
-      if (failure === 'offline') {
-        envScope.patch({ HAPPIER_SERVER_URL: address });
-        reloadConfiguration();
-      } else {
-        const { rest } = await applyEphemeralServerSelectionFromPrefixArgs(['--server-url', address, 'daemon', 'start-sync']);
-        expect(rest).toEqual(['daemon', 'start-sync']);
-      }
-      expect(configuration.activeServerId).toBe(id);
-      const credentials = await readStoredCredentials();
-      expect(credentials?.token).toBe(token);
-      const fetchBoundary = vi.fn<typeof fetch>(async url => {
-        if (String(url) === announced + '/v1/features') return features();
-        if (failure === 'different Home') return features('srv_wrong');
-        throw new TypeError('Connection refused');
-      });
-      vi.stubGlobal('fetch', fetchBoundary);
-      axiosGet.mockResolvedValue({ status: 200 });
-      const transport = await prepareDaemonHomeIrohTransport({
-        runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token: credentials?.token,
-      });
-      try {
-        expect(resolveServerHttpBaseUrl()).toBe(announced);
-        expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
-          address + '/v1/features', announced + '/v1/features',
-        ]);
-        expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([announced + '/v1/auth/ping']);
-        const env = buildDaemonOwnedSpawnChildEnv();
-        expect(env.HAPPIER_PUBLIC_SERVER_URL).toBe(profile.serverUrl);
-        expect(env.HAPPIER_LOCAL_SERVER_URL).toBe(announced);
-      } finally {
-        await transport.release();
-      }
-    },
-  );
+  it('uses the announced route when the named saved route is offline', async () => {
+    const id = await signInAt(saved);
+    envScope.patch({ HAPPIER_SERVER_URL: saved });
+    reloadConfiguration();
+
+    expect(configuration.activeServerId).toBe(id);
+    const credentials = await readStoredCredentials();
+    expect(credentials?.token).toBe(token);
+    const fetchBoundary = vi.fn<typeof fetch>(async url => {
+      if (String(url) === announced + '/v1/features') return features();
+      throw new TypeError('Connection refused');
+    });
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const transport = await prepareDaemonHomeIrohTransport({
+      runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token: credentials?.token,
+    });
+    try {
+      expect(resolveServerHttpBaseUrl()).toBe(announced);
+      expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+        saved + '/v1/features', announced + '/v1/features',
+      ]);
+      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([announced + '/v1/auth/ping']);
+      const env = buildDaemonOwnedSpawnChildEnv();
+      expect(env.HAPPIER_PUBLIC_SERVER_URL).toBe(profile.serverUrl);
+      expect(env.HAPPIER_LOCAL_SERVER_URL).toBe(announced);
+    } finally {
+      await transport.release();
+    }
+  });
+
+  it('withholds authentication and fallback when an explicitly named saved address answers for a different Home', async () => {
+    const id = await signInAt(saved);
+    const { rest } = await applyEphemeralServerSelectionFromPrefixArgs(['--server-url', saved, 'daemon', 'start-sync']);
+    expect(rest).toEqual(['daemon', 'start-sync']);
+    expect(configuration.activeServerId).toBe(id);
+    const credentials = await readStoredCredentials();
+    expect(credentials?.token).toBe(token);
+
+    const fetchBoundary = vi.fn<typeof fetch>(async url =>
+      String(url) === announced + '/v1/features' ? features() : features('srv_wrong'));
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const cancellation = new AbortController();
+    const observeUnavailable = vi.fn(() => cancellation.abort());
+    const publishRuntimeOrigin = vi.fn(() => () => {});
+    const startup = prepareDaemonHomeIrohTransport({
+      runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token: credentials?.token,
+      signal: cancellation.signal, observeUnavailable, publishRuntimeOrigin,
+    });
+
+    await expect(startup.then(transport => transport.release())).rejects.toThrow('Home transport is released');
+    expect(observeUnavailable).toHaveBeenCalled();
+    expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([saved + '/v1/features']);
+    expect(axiosGet).not.toHaveBeenCalled();
+    expect(publishRuntimeOrigin).not.toHaveBeenCalled();
+  });
 
   it.each(['environment', 'prefix'] as const)(
     'reports missing files at the named saved route and retries there (%s)',

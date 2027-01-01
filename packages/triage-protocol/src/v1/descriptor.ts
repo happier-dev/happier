@@ -171,6 +171,8 @@ export const TriageSourceDescriptorV1Schema = defineProtocolObject({
      * It opens an unsent local form without executing a job or reading the provider. */
     pullRequestLocalFormActionId: TriageIdentifierV1ProtocolSchema.optional(),
     scopeUnit: TriageSourceScopeUnitDescriptorV1Schema.optional(),
+    /** Local Event id declared by this source for assignments. */
+    assignmentEventId: TriageIdentifierV1ProtocolSchema.optional(),
     /** Declares relationship ownership independently of executable availability.
      * Omitted kindIds retains the source's legacy all-kind relation scope. */
     sessionRelations: defineProtocolObject({

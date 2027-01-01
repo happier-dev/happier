@@ -5,6 +5,8 @@ import {
   PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
   PluginAccountSettingsContentV1Schema,
   PluginAccountSettingsMutationRequestV1Schema,
+  PluginAccountSettingsMutationResponseV1Schema,
+  PluginAccountSettingsStorageUnavailableV1Schema,
   PluginAccountSettingsReadResponseV1Schema,
   PluginAccountSettingsValuesV1Schema,
   PluginAccountSettingsValuesV1StoredSchema,
@@ -17,7 +19,8 @@ describe('Plugin Account Settings V1', () => {
       v: { v: 1, retired: true, values: { nested: { arbitrary: true } } } } };
     expect(PluginAccountSettingsReadResponseV1Schema.parse(retained)).toEqual({ status: 'present', revision: 2,
       content: { t: 'plain', v: { v: 1, values: { nested: { arbitrary: true } } } } });
-    expect(PluginAccountSettingsReadResponseV1Schema.safeParse({ ...retained, extra: true }).success).toBe(false);
+    expect(PluginAccountSettingsReadResponseV1Schema.parse({ ...retained, extra: true }))
+      .toEqual(PluginAccountSettingsReadResponseV1Schema.parse(retained));
     expect(PluginAccountSettingsMutationRequestV1Schema.safeParse({ expectedRevision: 2, content: retained.content }).success).toBe(false);
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(11) };
     const c = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
@@ -30,6 +33,17 @@ describe('Plugin Account Settings V1', () => {
     expect(PluginAccountSettingsValuesV1Schema.safeParse(opened?.value).success).toBe(false);
     expect(PluginAccountSettingsValuesV1StoredSchema.safeParse({ ...retained.content.v, v: 2 }).success).toBe(false);
   });
+  it('retains the response status while ignoring later Home fields', () => {
+    for (const response of [{ status: 'absent' }, { status: 'deleted', revision: 3 }]) {
+      expect(PluginAccountSettingsReadResponseV1Schema.parse({ ...response, later: true })).toEqual(response);
+    }
+    for (const response of [{ status: 'updated', revision: 4 }, { status: 'conflict', revision: 'absent' }]) {
+      expect(PluginAccountSettingsMutationResponseV1Schema.parse({ ...response, later: true })).toEqual(response);
+    }
+    const unavailable = { error: 'plugin_account_settings_storage_unavailable' };
+    expect(PluginAccountSettingsStorageUnavailableV1Schema.parse({ ...unavailable, later: true })).toEqual(unavailable);
+  });
+
   it('keeps the Account values record bounded and independent from its row revision', () => {
     expect(PluginAccountSettingsValuesV1Schema.parse({
       v: 1,

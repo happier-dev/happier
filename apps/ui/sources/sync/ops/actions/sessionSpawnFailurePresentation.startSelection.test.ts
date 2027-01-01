@@ -1,6 +1,7 @@
 import { beforeAll, expect, it, vi } from 'vitest';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpError, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { preloadTranslations, t } from '@/text';
-import { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
+import { describeCrewRowStartRefusal, resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -9,6 +10,25 @@ vi.mock('react-native', async () => {
 
 beforeAll(async () => { await preloadTranslations('en'); });
 
+it('explains why this computer cannot receive an encrypted start', () => {
+    const refusal = projectExternalActionHttpError('computer_owner_encryption_disabled', 'guest-start');
+    const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(refusal.payload));
+    expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details'))
+        .toBe(t('errors.computerOwnerEncryptionDisabled'));
+});
+
+it('names the offline computer from a Home Session start refusal that carries its ID', () => {
+  const machine = 'Office Linux';
+  const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
+    machineId: 'offline-machine' };
+  const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
+    error: 'invalid_request', code: 'target_unavailable', diagnostic,
+  }));
+  expect(failure.details).toEqual(diagnostic);
+  expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details', { displayName: machine }))
+    .toBe(t('errors.machineNotAnsweringNamed', { machine }));
+});
+
 // The refusals a real start returned for a Preset whose Agent, a Preset or a Role that is gone.
 it.each([
   { gone: 'Agent', errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'selection_unavailable' }, key: 'newSession.startAgentUnavailable' },
@@ -16,6 +36,8 @@ it.each([
   { gone: 'Role', errorCode: 'role_target_unavailable', details: undefined, key: 'newSession.startRoleUnavailable' },
   { gone: 'Role of the crew’s lead', errorCode: 'role_target_unavailable', details: { roleId: 'role', crewId: 'crew' }, key: 'crews.leadRoleGone' },
   { gone: 'crew', errorCode: 'crew_not_found', details: undefined, key: 'crews.sessionStartUnavailable' },
+  { gone: 'saved working copy', errorCode: 'session_checkout_choice_unavailable', details: undefined, key: 'profiles.launchCheckout.unreadable' },
+  { gone: 'working copy of a Preset that always asks', errorCode: 'session_checkout_choice_required', details: undefined, key: 'profiles.launchCheckout.askRefused' },
 ] as const)('names the $gone that is no longer available when a start is refused', ({ errorCode, details, key }) => {
   const failure = { ok: false, errorCode, error: errorCode, details, failureCause: { phase: 'session.creation.preparation',
     errorClass: 'Error', errorCode, httpStatus: null } } as const;
@@ -62,6 +84,15 @@ it('names the refused Crew row Preset when a Session start is refused', () => {
   expect(message).toContain(t('crews.chooseSetup'));
 });
 
+it('uses the existing folder-required sentence when a Crew Run starts after its folder was removed', () => {
+  const details = { missing: 'directory', directory: '/repo/crew-worktree' };
+  const expected = `${t('crews.memberFolderRequired')} (${details.directory})`;
+  expect(describeCrewRowStartRefusal('invalid_parameters', details)).toBe(expected);
+  expect(resolveSessionSpawnNewActionFailureMessage({
+    ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', details,
+  }, 'inline', { crewRow: true })).toBe(expected);
+});
+
 it.each([
   { errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'profile_unavailable', name: 'Release Preset' }, name: 'Release Preset' },
   { errorCode: 'role_target_unavailable', details: { roleId: 'role', name: 'Release Role' }, name: 'Release Role' },
@@ -76,4 +107,11 @@ it.each([
 it('keeps the general sentence for a target refusal without a named choice', () => {
   expect(resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, 'details'))
     .toBe(t('newSession.failedToStart'));
+});
+
+it('asks for a model when the active shared Pool account requires a choice', () => {
+  const errorCode = 'team_credential_model_selection_required';
+  const failure = { ok: false, errorCode, error: errorCode, effectAttempted: false } as const;
+  expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details'))
+    .toBe(t('session.startFailure.cause.team_credential_model_selection_required'));
 });

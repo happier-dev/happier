@@ -1,9 +1,10 @@
 import type { ConnectedAccountEstablishedRuntimeRegistry } from '@happier-dev/cli-common/connectedAccounts';
 import { projectQualifiedConnectedAccountQuotaMeters, type QualifiedConnectedAccountQuotaObservation } from '@happier-dev/protocol/connect/qualifiedConnectedAccountQuotaObservation';
-import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { ConnectedServicesBindingsIngressSchema } from '../parseConnectedServicesBindings';
 
 import type { RestrictedDaemonSessionConnectedServiceGrant } from '../../spawn/readRestrictedDaemonSessionEnvironment';
 import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../../spawn/readScopedSessionGrants';
+import { canPickScopedSessionConnectedAccount, readScopedConnectedAccountChoices } from '../../spawn/scopedSessionLaunch';
 import { continueSingleAccountUsageLimitReset } from '../continuation/continueSessionAfterUsageLimitReset';
 import type { ConnectedServiceAccountLimitAnswer } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { isQuotaSignInRefused } from '../quotas/invokeQuota';
@@ -12,32 +13,38 @@ import { createSessionGrantConnectedAccountRuntime } from './sessionGrantConnect
 
 export async function continueSessionGrantUsageLimitReset<
   TRegistry extends ConnectedAccountEstablishedRuntimeRegistry<QualifiedConnectedAccountQuotaObservation>,
->(input: Omit<Parameters<typeof continueSingleAccountUsageLimitReset>[0], 'checkAccount' | 'readAccount'> & Readonly<{
+>(input: Omit<Parameters<typeof continueSingleAccountUsageLimitReset>[0], 'checkAccount' | 'readAccount' | 'isBindingCurrent' | 'readActiveBinding'> & Readonly<{
   home: Omit<Parameters<typeof readScopedSessionGrants>[0], 'token'>;
   reloadController: Parameters<typeof createSessionGrantConnectedAccountRuntime<QualifiedConnectedAccountQuotaObservation, TRegistry>>[1];
   signal: AbortSignal;
 }>) {
   const { intent, home, reloadController, signal, ...continuation } = input;
   const { profileId } = intent;
-  const { readScopedSessionRequester } = await import('../../sessionRegistry');
-  const requester = continuation.scopedRequester ?? await readScopedSessionRequester(intent.sessionId);
+  const { readKeptScopedSession, readKeptScopedSessionConnectedServices } = await import('../../sessionRegistry');
+  const requester = continuation.scopedRequester ?? (await readKeptScopedSession(intent.sessionId))?.scopedSessionRequester;
   if (!profileId || !requester) return { status: 'recovery_superseded' as const };
-  const connectedSelection = readRestrictedSpawnConnectedServiceSelectionV1({
-    connectedServices: { v: 2, bindingsByServiceId: {
-      [intent.serviceId]: { source: 'connected', selection: 'profile', profileId },
-    } },
-  });
-  if (!connectedSelection) return { status: 'recovery_superseded' as const };
 
-  // The account check consumes the same signed grant whose revision the dispatcher just qualified.
+  // Check the loan a reopen would use, including a retained Automatic choice.
   let selectedGrant: RestrictedDaemonSessionConnectedServiceGrant | undefined;
   const readAccount = async () => {
+    selectedGrant = undefined;
+    const kept = await readKeptScopedSession(intent.sessionId);
+    if (!kept) return null;
+    const retained = kept.scopedSessionRequester;
+    const bindings = ConnectedServicesBindingsIngressSchema.safeParse(readKeptScopedSessionConnectedServices(kept));
+    const choices = bindings.success
+      ? readScopedConnectedAccountChoices(bindings.data,
+        canPickScopedSessionConnectedAccount(retained) ? retained.automaticConnectedServices : undefined)
+      : null;
+    if (!choices) return null;
     const signed = await readScopedSessionGrants({ ...home, token: continuation.credentials.token },
-      intent.sessionId, requester, { connectedSelection }, signal);
+      intent.sessionId, retained, choices, signal);
     const refusal = createScopedConnectedAccountGrantRefusal(signed);
     if (refusal) throw refusal;
-    selectedGrant = signed && 'grants' in signed ? signed.grants.connectedServices.get(intent.serviceId) : undefined;
-    return selectedGrant ? { scopedCredentialRevision: selectedGrant.content.credentialRevision } : null;
+    const grant = signed && 'grants' in signed ? signed.grants.connectedServices.get(intent.serviceId) : undefined;
+    if (!grant || grant.account.accountId !== profileId) return null;
+    selectedGrant = grant;
+    return { scopedCredentialRevision: grant.content.credentialRevision };
   };
   const checkAccount = async (): Promise<ConnectedServiceAccountLimitAnswer> => {
     const grant = selectedGrant;

@@ -108,7 +108,7 @@ describe('useTranscriptMarkerInputs performance contracts', () => {
       seq: 10,
       sessionTurns: [{ turnId: 'turn-1' }],
     } as unknown as Session;
-    const turnEnds = [{ turnId: 'turn-1', startSeq: null, promptSeqs: [], nextTurnStartSeq: null, outcome: 'worked', endSeq: 5, durationMs: 1200, endedAtMs: 1200 }] as const;
+    const turnEnds = [{ turnId: 'turn-1', startSeq: null, promptSeqs: [], nextTurnStartSeq: null, outcome: 'worked', endSeq: 5, durationMs: 1200, startedAtMs: 0, endedAtMs: 1200 }] as const;
 
     const hook = await renderHook(
       (props: { session: Session; tick: number }) => {

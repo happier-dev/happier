@@ -45,10 +45,10 @@ export function readTriageOrderOptionsV1(text: TriageTextResolverV1, fields: rea
     label: text(`plugins.triage.surface.sort.${field}.${direction}`, FIELD_ORDER_LABELS[field][index]) };
   }))];
 }
-/** Existing Collection column identities consume the same named-order choices as the toolbar. */
-export function readTriageOrderColumnsV1(options: readonly TriageOrderOptionV1[]): Readonly<Record<string, readonly string[]>> {
+/** Existing Collection column identities consume the same named-order choices as the toolbar. Rows in the person's own order don't follow Newest or Oldest. */
+export function readTriageOrderColumnsV1(options: readonly TriageOrderOptionV1[], ownOrder = false): Readonly<Record<string, readonly string[]>> {
  const columns = { updated: 'age', created: null, status: 'field:status', repository: 'where', due: 'field:due' } satisfies Record<TriageListSortFieldV1, string | null>;
- const result: Record<string, string[]> = { age: ['newest', 'oldest'] };
+ const result: Record<string, string[]> = { age: ownOrder ? [] : ['newest', 'oldest'] };
  for (const option of options) {
   if (option.sort === undefined) continue;
   const column = columns[option.sort.field];
@@ -81,6 +81,8 @@ const SMART_ROW_PREFIX = 'triage-smart:';
 export function readTriageOrderChoicesV1(props: Readonly<{
   order: TriageSurfaceStateV1['order'];
   sort?: TriageListSortV1;
+  /** The rows stand as the person arranged them, so none of the orders is the current one. */
+  ownOrder?: boolean;
   sortFields?: readonly TriageListSortFieldV1[];
   onChangeSort?: (sort: TriageListSortV1) => void;
   smartPolicy: CorpusSmartPolicyV1;
@@ -111,7 +113,7 @@ export function readTriageOrderChoicesV1(props: Readonly<{
   return {
     groups,
     radioGroups: [
-      { id: 'order', accessibilityLabel: orderLabel, selectedId: `${ORDER_ROW_PREFIX}${readTriageOrderSelectionV1(order, sort)}` },
+      { id: 'order', accessibilityLabel: orderLabel, selectedId: props.ownOrder === true ? null : `${ORDER_ROW_PREFIX}${readTriageOrderSelectionV1(order, sort)}` },
       ...(order === 'smart' && sort === undefined
         ? [{ id: 'smart', accessibilityLabel: smartLabel, selectedId: `${SMART_ROW_PREFIX}${smartPolicy.precedence[0]}` }]
         : []),

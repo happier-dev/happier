@@ -89,7 +89,6 @@ describe('W12-L: automationWorker perf cost contracts', () => {
         res.end(JSON.stringify({
           assignments,
           settings: { maxActiveRunsPerMachine: 3 },
-          legacyBackfillPending: false,
         }));
         return;
       }
@@ -210,7 +209,6 @@ describe('W12-L: automationWorker perf cost contracts', () => {
         res.end(JSON.stringify({
           assignments: [],
           settings: { maxActiveRunsPerMachine },
-          legacyBackfillPending: false,
         }));
         return;
       }

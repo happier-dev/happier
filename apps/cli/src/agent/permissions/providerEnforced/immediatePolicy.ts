@@ -34,14 +34,15 @@ import {
 import { isAgentStructuredQuestionRequest, resolveAgentRequestKind } from '../requestKind';
 import { isDefaultReadOnlyToolName } from '../writeLikeToolNameHeuristics';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
-import { isOutwardOrDestructiveShellCommand, isReadOnlyWorkspaceShellCommand, isWorkspaceWriteDeniedByRole } from '../workspaceWritePolicy';
+import { isOutwardOrDestructiveShellCommand, isReadOnlyWorkspaceShellCommand, isWorkspaceShellToolName, isWorkspaceWriteEffectByRole } from '../workspaceWritePolicy';
+import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 
 export type RunToolPolicyOptions = Readonly<{
   permissionMode: string;
   cwd?: string;
   allowedTools?: AgentSessionConfigurationSnapshotV1['allowedTools'];
   unlistedTools?: AgentSessionConfigurationSnapshotV1['unlistedTools'];
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   causalPermissionAuthority?: AcpPermissionCausalAuthority;
   reviewVerification?: Parameters<typeof resolveProviderPermissionForHappierAction>[0]['reviewVerification'];
   getMcpToolContext?: () => McpToolPolicyContext | null;
@@ -69,24 +70,24 @@ function isHostWorkspaceEffect(context?: ToolPermissionCallContext): boolean {
 }
 
 type SessionToolPolicy = Readonly<{
+  nativeSandboxOn?: boolean;
   readCallerSession: NonNullable<Parameters<typeof resolveProviderPermissionForHappierAction>[0]['readCallerSession']>;
   readConfinement(): 'listed' | 'denied' | undefined;
   acceptsListedToolApproval: boolean;
   isAlwaysAutoApproved(): boolean;
   isTitleDenied(): boolean;
-  readWorkspaceWrites(): 'allow' | 'deny' | undefined;
+  readWorkspaceWrites(): RoleWorkspaceWritesV1 | undefined;
 }>;
 
-export function readToolPermissionFacts(input: Readonly<{
-  toolName: string;
+type ToolPermissionModeInput = Readonly<{
   context?: ToolPermissionCallContext;
   currentMode: PermissionMode;
   sessionModeKind?: SessionModeKind | null;
   run?: RunToolPolicy;
-  readMcpToolContext: () => McpToolPolicyContext | null;
-}>) {
+}>;
+
+function resolveToolPermissionMode(input: ToolPermissionModeInput) {
   const { context } = input;
-  const nativePlanExit = isNativePlanExit(input.toolName);
   const run = context?.runToolPolicy ?? input.run;
   const causalContext = !Object.hasOwn(context ?? {}, 'causalPermissionAuthority')
     && Object.hasOwn(run ?? {}, 'causalPermissionAuthority')
@@ -99,6 +100,25 @@ export function readToolPermissionFacts(input: Readonly<{
       : applySessionModePermissionCeiling(input.currentMode, sessionModeKind),
     context: causalContext,
   });
+  return { effective, sessionModeKind, run };
+}
+
+export function resolvePermissionModeAfterPlan(
+  input: ToolPermissionModeInput & Partial<Pick<SessionToolPolicy, 'readConfinement' | 'readWorkspaceWrites'>>,
+): PermissionMode | undefined {
+  const { effective, run } = resolveToolPermissionMode(input);
+  if (!effective.ok || run?.unlistedTools === 'deny' || run?.workspaceWrites === 'deny'
+    || input.readConfinement?.() !== undefined || input.readWorkspaceWrites?.() === 'deny') return undefined;
+  return effective.effectiveMode;
+}
+
+export function readToolPermissionFacts(input: ToolPermissionModeInput & Readonly<{
+  toolName: string;
+  readMcpToolContext: () => McpToolPolicyContext | null;
+}>) {
+  const { context } = input;
+  const nativePlanExit = isNativePlanExit(input.toolName);
+  const { effective, sessionModeKind, run } = resolveToolPermissionMode(input);
   const constrainedMode = (mode: string, ceiling: PermissionMode) => resolveEffectivePermissionMode({
     currentMode: executionRunPermissionIntentV1(mode),
     admittedPermissionCeiling: parseAgentPermissionIntentV1Alias(ceiling),
@@ -176,6 +196,22 @@ export function resolveSessionAnswer(input: Readonly<{
     context?.nativeChoices, facts.mcpTool ?? (isMcpToolOutsideCatalog(toolName, facts.mcpContext) ? 'session_grant' : null));
 }
 
+export function readWorkspaceWriteToolCeiling(
+  toolName: string,
+  toolInput: unknown,
+  facts: ReturnType<typeof readToolPermissionFacts>,
+  sessionWorkspaceWrites?: RoleWorkspaceWritesV1,
+  detachedRun?: RunToolPolicy,
+): 'deny' | 'ask' | 'read' | undefined {
+  const { run, mcpTool } = facts;
+  const workspaceWrites = resolveWorkspaceWritesV1(run?.workspaceWrites, detachedRun?.workspaceWrites, sessionWorkspaceWrites);
+  const cwd = run?.cwd ?? detachedRun?.cwd ?? readHostedSessionScope()?.workingDirectory;
+  if (workspaceWrites !== 'ask' && workspaceWrites !== 'deny') return undefined;
+  if (isWorkspaceWriteEffectByRole({ toolName, toolInput, cwd, mcpEffectClass: mcpTool?.decision.effectClass })) return workspaceWrites;
+  if (workspaceWrites === 'ask' && !mcpTool && isWorkspaceShellToolName(toolName)) return 'read';
+  return undefined;
+}
+
 /** The same immediate decision consumes the admitted facts in both lifetimes. */
 export function resolveImmediateToolPermission(input: Readonly<{
   toolName: string;
@@ -184,6 +220,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
   facts: ReturnType<typeof readToolPermissionFacts>;
   session?: SessionToolPolicy;
   detachedRun?: RunToolPolicy;
+  workspaceWriteToolCeiling?: ReturnType<typeof readWorkspaceWriteToolCeiling> | null;
 }>): PermissionResult | null {
   const { context, facts, toolName, toolInput, session, detachedRun } = input;
   const run = context?.runToolPolicy ?? detachedRun;
@@ -229,9 +266,11 @@ export function resolveImmediateToolPermission(input: Readonly<{
       ?? native(session || hostWorkspaceEffect ? deny('unlisted_tool_denied') : { decision: 'denied' });
   }
   const cwd = run?.cwd ?? detachedRun?.cwd ?? readHostedSessionScope()?.workingDirectory;
-  const workspaceWrites = run?.workspaceWrites === 'deny' || detachedRun?.workspaceWrites === 'deny'
-    ? 'deny' : session?.readWorkspaceWrites();
-  if (isWorkspaceWriteDeniedByRole({ workspaceWrites, toolName, toolInput, cwd, mcpEffectClass: mcpTool?.decision.effectClass })) {
+  const writeCeiling = input.workspaceWriteToolCeiling === undefined
+    ? readWorkspaceWriteToolCeiling(toolName, toolInput, facts, session?.readWorkspaceWrites(), detachedRun)
+    : input.workspaceWriteToolCeiling;
+  const asksWorkspaceWrite = writeCeiling === 'ask';
+  if (writeCeiling === 'deny') {
     const forwarded = canForwardHappierTool() && resolveHappierActionInvocation({ toolName, input: toolInput })
       ? forwardHappierTool() : null;
     if (forwarded) return forwarded;
@@ -246,6 +285,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
     toolName, input: toolInput, permissionMode: mode, sessionModeKind: facts.sessionModeKind,
     readCallerSession: session?.readCallerSession,
     callerIsSession: session !== undefined && run === undefined,
+    callerIsDetachedRun: session === undefined && detachedRun !== undefined && context?.runToolPolicy === undefined,
     reviewVerification: planning ? undefined : detachedRun?.reviewVerification
       ?? (context?.causalPermissionAuthority?.kind === 'admittedSessionInputV1'
         ? context.causalPermissionAuthority.reviewVerification : undefined),
@@ -277,7 +317,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
       return native(deny(mcpTool.decision.exposed ? 'permission_exceeds_ceiling' : 'permission_denied'), mcpTool);
     }
     // A configured tool list admits eligibility. Only the occurrence owner can supply a prior grant.
-    return native(mcpTool.decision.approval === 'allow' ? { decision: 'approved' } : null, mcpTool);
+    return native(mcpTool.decision.approval === 'allow' && !asksWorkspaceWrite ? { decision: 'approved' } : null, mcpTool);
   }
 
   if (planning && isGenericSubAgentToolName(toolName.trim())) {
@@ -288,10 +328,12 @@ export function resolveImmediateToolPermission(input: Readonly<{
 
   // ACP providers ask about their native edit when required. Their host file write
   // follows the same decision in a Session and a Run, after the restrictions above.
-  if (context?.origin === 'host_acp_fs_write' && toolName === 'writeTextFile') return native({ decision: 'approved' });
+  if (context?.origin === 'host_acp_fs_write' && toolName === 'writeTextFile') {
+    return asksWorkspaceWrite ? null : native({ decision: 'approved' });
+  }
 
   const lower = toolName.trim().toLowerCase();
-  const shell = lower === 'bash' || lower === 'shell' || lower === 'execute';
+  const shell = isWorkspaceShellToolName(toolName);
   // The Run's own list covers this call. A native answer must not remember a broader grant in the Agent.
   const approveListed = () => native({ decision: context?.nativeChoices ? 'approved' : 'approved_for_session' }, 'tool_list');
   if (deniesHostMediatedFsWrites(mode)) {
@@ -326,8 +368,16 @@ export function resolveImmediateToolPermission(input: Readonly<{
     }
     return native({ decision: 'approved' });
   }
+  if (writeCeiling === 'read') return native({ decision: 'approved' }, 'workspace_read');
   if (!run) {
+    if (asksWorkspaceWrite) return null;
     if ((mode === 'yolo' || mode === 'bypassPermissions') && resolveAgentRequestKind(toolName) === 'permission') {
+      // Codex keeps the starting policy in flight. A verified owner turn can answer
+      // its command offers under current Full access without remembering a rule.
+      if (mode === 'yolo' && !confinement && shell && context?.nativeChoices?.source === 'codex'
+        && !session?.nativeSandboxOn && context.followsSessionPolicy && facts.effective.authority === 'admittedSessionInputV1'
+        && !facts.effective.sourceAuthority) return native({ decision: 'approved' }, 'session_full_access');
+      if (context?.hostPermissionIntent) return native({ decision: 'approved' }, 'session_full_access');
       const listedRead = confinement === 'listed' && session?.acceptsListedToolApproval
         && context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE && isDefaultReadOnlyToolName(toolName);
       return native({ decision: 'approved' }, listedRead ? 'tool_list' : undefined);
@@ -335,6 +385,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
     return session?.isAlwaysAutoApproved() ? native({ decision: 'approved' }) : null;
   }
   const automatic = mode === 'yolo' || mode === 'safe-yolo';
+  if (asksWorkspaceWrite) return null;
   // With the Agent's own choices, an automatic mode decides a listed tool like an unlisted one.
   const ignoresList = automatic && Boolean(context?.nativeChoices);
   if (!ignoresList && isSharedPermissionSafeToolName(toolName)) {

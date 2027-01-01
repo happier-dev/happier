@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest';
 import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
+import {
+    TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialConnectedPoolSourceBindingV1Schema,
+    TeamCredentialConnectedSourceBindingV1Schema,
+} from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { DaemonProviderModelProjectionRequestV1Schema, type DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
 
 import type { Fastify } from '@/app/api/types';
@@ -17,7 +21,7 @@ const SOURCE_LABEL = projectPrivateLabelForRecipientV1({
 it.each(['share_again_required', 'team_credential_usage_limit'] as const)('projects each pool share independently when a broker returns %s', async reason => {
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const target = { kind: 'group', service, groupId: 'pool' };
-    const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_pool', target, poolIncarnation: 'incarnation' });
+    const source = TeamCredentialConnectedPoolSourceBindingV1Schema.parse({ v: 1, kind: 'connected_pool', target, poolIncarnation: 'incarnation' });
     const application = { agentTargetKey: 'agent:happier.agent.codex/codex',
         implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
         endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' as const };
@@ -58,7 +62,7 @@ it.each(['share_again_required', 'team_credential_usage_limit'] as const)('proje
 
 it.each(['storage_failure', 'application_mismatch', 'saved_provider_purpose'] as const)('preserves the source RPC failure reason (%s)', async failure => {
     const providerPurpose = { consumer: { pluginId: 'example.provider.source', localId: 'source' }, purpose: 'models' };
-    const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_account', credentialIncarnation: 'incarnation',
+    const source = TeamCredentialConnectedAccountSourceBindingV1Schema.parse({ v: 1, kind: 'connected_account', credentialIncarnation: 'incarnation',
         target: { kind: 'account', account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'source' } },
         ...(failure === 'saved_provider_purpose' ? { providerPurpose } : {}) });
     const application = { agentTargetKey: 'agent:happier.agent.codex/codex',
@@ -102,7 +106,7 @@ it.each([
     ['connected_pool', 1],
 ] as const)('keeps Direct and brokered catalog reads separate for %s with %s material references', async (kind, count) => {
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
-    const source = TeamCredentialSourceBindingV1Schema.parse(kind === 'connected_pool'
+    const source = TeamCredentialConnectedSourceBindingV1Schema.parse(kind === 'connected_pool'
         ? { v: 1, kind, poolIncarnation: 'incarnation', target: { kind: 'group', service, groupId: 'pool' } }
         : { v: 1, kind, credentialIncarnation: 'incarnation', target: { kind: 'account', account: { service, accountId: 'source' } } });
     const application = { agentTargetKey: 'agent:happier.agent.codex/codex',
@@ -135,7 +139,6 @@ it.each([
         readiness: count ? { kind: 'available' } : { kind: 'broker_unavailable', reason: 'projection_unavailable' },
     });
     expect(requests).toHaveLength(2);
-    if (source.kind === 'provider_connection') throw new Error('expected connected source fixture');
     const direct = requests.find(request => request.includeDirectMaterialization === true);
     const brokered = requests.find(request => request.includeDirectMaterialization === undefined);
     expect(direct).toMatchObject({ connectedAccountTarget: source.target });
@@ -216,6 +219,7 @@ it.each(['offered', 'key_unavailable', 'key_missing', 'catalog_unavailable'] as 
 it.each(['incompatible', 'offline'] as const)('says a delivered key does not fit this Agent, and keeps it while its computer is away (%s)', async outcome => {
     const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection', connectionId: 'pc-1',
         connectionSecurityFingerprint: `connection-security:v1:${'a'.repeat(43)}`, credentialSlotId: 'apiKey' });
+    if (source.kind !== 'provider_connection') throw new Error('expected Provider Connection source fixture');
     const application = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
         implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'openai-chat', protocol: 'openai-chat' as const };
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource', teamId: 'team', displayName: SOURCE_LABEL,

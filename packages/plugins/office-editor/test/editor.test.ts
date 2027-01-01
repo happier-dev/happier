@@ -1,39 +1,15 @@
-import { createHash, generateKeyPairSync } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
-import { bindAdmittedDocument } from '../src/admittedDocument';
+import { generateKeyPairSync } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { describe, expect, it } from 'vitest';
 import { collaboraLaunch, createCollaboraAdapter } from '../src/collabora';
 import { signWopiRequest } from './signWopiRequest';
 import { readCollaboraDiscovery } from '../src/discovery';
+import { openWorkspaceEditor } from './openWorkspaceEditor';
 
 const encode = (value: string) => new TextEncoder().encode(value);
-const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const original = encode('original');
 const edited = encode('edited');
 const otherEdit = encode('other edit');
-
-function makeDocument() {
-    const initial = { revision: 'opened-edition', sha256: hash(original) };
-    const accepted = { revision: 'new-edition', sha256: hash(edited) };
-    const signal = new AbortController();
-    const write = vi.fn(async (bytes: Uint8Array, expected: typeof initial) =>
-        expected === initial || hash(bytes) === accepted.sha256
-            ? { ok: true as const, head: accepted } : { ok: false as const, reason: 'version_mismatch' });
-    const document = bindAdmittedDocument({
-        openedBytes: original, openedHead: initial, signal: signal.signal, isRequesterCurrent: () => !signal.signal.aborted,
-        write,
-    });
-    return { document, initial, accepted, write, signal };
-}
-
-describe('connected editor save', () => {
-    it('replays the accepted edition and carries the next owner refusal', async () => {
-        const { document, initial, accepted, write } = makeDocument();
-        await expect(document.save(edited)).resolves.toEqual({ ok: true, head: accepted });
-        await expect(document.save(edited.slice())).resolves.toEqual({ ok: true, head: accepted });
-        await expect(document.save(otherEdit)).resolves.toEqual({ ok: false, reason: 'version_mismatch' });
-        expect(write.mock.calls).toEqual([[edited, initial], [edited, accepted], [otherEdit, accepted]]);
-    });
-});
 
 const codecProof = (accessToken: string, requestUrl: string, millis?: number) => signWopiRequest(collaboraKey.privateKey, accessToken, requestUrl, millis);
 
@@ -52,8 +28,10 @@ describe('Collabora boundary', () => {
             ui_defaults: 'TextSidebar=false;SpreadsheetSidebar=false;PresentationSidebar=false' });
     });
 
-    it('serves CheckFileInfo and GetFile, commits PutFile once and returns the conflict result', async () => {
-        const { document, initial, accepted, signal, write } = makeDocument();
+    it('serves CheckFileInfo and GetFile, replays a locked PutFile without a write, and returns a stale replay conflict', async ({ onTestFinished }) => {
+        const disk = await openWorkspaceEditor(original, onTestFinished);
+        const { document, signal } = disk;
+        const initial = document.snapshot().head;
         const source = 'https://owner.example/wopi/files/admitted';
         const accessToken = 'fixture-token';
         const { n, e } = collaboraKey.publicKey.export({ format: 'jwk' });
@@ -88,6 +66,7 @@ describe('Collabora boundary', () => {
         const saved = await handle(put(edited, opened.LastModifiedTime));
         expect(saved.status).toBe(200);
         const changed = await saved.json();
+        const accepted = document.snapshot().head;
         const checkedAgain = await handle(get());
         await expect(checkedAgain.json()).resolves.toMatchObject({ Version: accepted.revision,
             LastModifiedTime: changed.LastModifiedTime, SHA256: Buffer.from(accepted.sha256, 'hex').toString('base64') });
@@ -95,7 +74,15 @@ describe('Collabora boundary', () => {
         const sameBytes = await createCollaboraAdapter(options)(put(edited, changed.LastModifiedTime));
         expect(sameBytes.status).toBe(409);
         expect(sameBytes.headers.get('x-wopi-lock')).toBe('');
-        const refused = await handle(put(otherEdit, changed.LastModifiedTime));
+        const first = await disk.observe();
+        expect(first.replacements).toBe(1);
+        const replay = await handle(put(edited, changed.LastModifiedTime));
+        expect(replay.status).toBe(200);
+        await expect(replay.json()).resolves.toEqual(changed);
+        expect(await disk.observe()).toEqual(first);
+
+        await writeFile(disk.path, otherEdit);
+        const refused = await handle(put(edited, changed.LastModifiedTime));
         expect(refused.status).toBe(409);
         await expect(refused.json()).resolves.toEqual({ COOLStatusCode: 1010 });
         const missingProof = new Request(get('/contents').url, { headers: { authorization: `Bearer ${accessToken}` } });
@@ -106,6 +93,6 @@ describe('Collabora boundary', () => {
         expect((await handle(expiredProof)).status).toBe(500);
         signal.abort();
         expect((await handle(get())).status).toBe(401);
-        expect(write.mock.calls).toEqual([[edited, initial], [otherEdit, accepted]]);
+        expect(await disk.observe()).toMatchObject({ bytes: Buffer.from(otherEdit), replacements: 1 });
     });
 });

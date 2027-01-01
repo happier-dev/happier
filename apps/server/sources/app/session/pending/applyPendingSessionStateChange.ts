@@ -48,7 +48,7 @@ export async function applyPendingSessionStateChange(params: {
     // Queue state bookkeeping adds no audience of its own: reuse an enclosing
     // transaction's held Session scope (e.g. `inPendingQueuePositionTx`) without
     // repeating the multi-table audience census.
-    await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [], { reuseHeldAudience: true });
+    await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [], { reuseHeldAudience: 'projection' });
     const pendingCountDelta = typeof params.pendingCountDelta === "number" && Number.isInteger(params.pendingCountDelta)
         ? params.pendingCountDelta
         : 0;

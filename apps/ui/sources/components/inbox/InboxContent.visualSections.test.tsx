@@ -24,6 +24,9 @@ import { workflowRunRowFromAutomationRun, workflowRunRowFromSummary, type Workfl
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { projectSessionContextPresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import type { PersonalRunFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { RunFollowOccurrenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { SessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
@@ -477,6 +480,22 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         expect(button).not.toBeNull();
         button!.props.onPress();
         expect(retry).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        ['profile_upgrade_required', 'workflows.problem.preExecution.profileUpgradeRequired'],
+        // Its cause is sealed in the Run's detail: the row stays with what the list knows.
+        ['target_unavailable', null],
+    ] as const)('says in Updates why a scheduled Run never started (%s)', async (errorCode, reason) => {
+        const { InboxContent } = await import('./InboxContent');
+        const run = createAutomationRunFixture({ id: 'never-started', state: 'failed', errorCode });
+        const model = { ...createModel({ needsYou: false, automationServerId: 'home-b', automationRunRows: [workflowRunRowFromAutomationRun(run)] }), friendRequests: [],
+            automationAttention: { ...EMPTY_WORKFLOW_ATTENTION_SOURCE, available: true, phase: 'loaded' as const, runIds: [run.id], knownAt: NOW },
+        };
+        const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
+        const label = String(screen.findByTestId(`inbox.automation_run.${run.id}`)?.props.accessibilityLabel);
+        if (reason) expect(label).toContain(reason);
+        else expect(label).not.toContain('workflows.problem');
     });
 
     it('retains a stale Automation row and retries its own source, not Workflows', async () => {
@@ -1035,6 +1054,28 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
         expect(facts('m-2').match(/Release planning/g)).toHaveLength(1);
     });
 
+    it('says on which computer a Run without a Session works, so two of one name can be told apart', async () => {
+        const machine = (id: string, displayName: string) => createHydratedPlainMachineFixture({ id, accountId: 'account-a',
+            machine: { metadata: { ...createMachineFixture().metadata!, displayName } } });
+        storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId,
+            'server-a': [machine('m-studio', 'Studio computer'), machine('m-travel', 'Travel laptop')] } });
+        const { InboxContent } = await import('./InboxContent');
+        const failedReview = (runId: string, machineId: string) => ({ address: { serverId: 'server-a', machineId },
+            run: ExecutionRunPublicStateSchema.parse({ runId, callId: 'call', sidechainId: 'sidechain', intent: 'review',
+                backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+                runClass: 'bounded', ioMode: 'request_response', status: 'failed', startedAtMs: NOW - 60_000, finishedAtMs: NOW - 30_000 }),
+            onceDeliveries: [RunFollowOccurrenceV1Schema.parse({ original: { source: { kind: 'execution_run', machineId, runId },
+                terminalEventId: `end-${runId}` }, event: { kind: 'finished' } })] });
+        const extraItems = buildInboxItems({ workGroups: [], sessionPresentation: { sessionsNeedingAttention: [], readySessions: [] } as never,
+            workflowServerId: 'server-a', accountServerId: 'server-a', notices: [],
+            executionRuns: [failedReview('run-1', 'm-studio'), failedReview('run-2', 'm-travel')] });
+        const screen = await renderScreen(<InboxContent model={createModel({ needsYou: false, extraItems })} view="updates" />, { wrapper: PagePresentation });
+        const label = (runId: string) => screen.findByTestId(`inbox.run.${runId}`)!.props.accessibilityLabel as string;
+        expect(label('run-1')).toContain('Studio computer');
+        expect(label('run-2')).toContain('Travel laptop');
+        expect(screen.findByTestId('inbox.run.run-1.summary:live')).toBeNull();
+    });
+
     it('shows Mentions as their own view, each opening its item, with a calm empty state when none', async () => {
         const { InboxContent } = await import('./InboxContent');
         const onSelectItem = vi.fn();
@@ -1057,9 +1098,8 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
         const authored: InboxItem = { ...mentionItem('m-1'), author: { name: 'Ben', avatar: { id: 'server-a:account-ben', imageUrl: null } } };
         const screen = await renderScreen(<InboxContent model={createModel({ extraItems: [authored, mentionItem('m-2')] })} view="mentions" />, { wrapper: PagePresentation });
         const mark = (id: string) => screen.tree.findAllByType(InboxWorkRow)
-            .find((row) => row.props.testID === `inbox.item.discussion:server-a:disc-1:${id}`)!.props.mark as React.ReactElement<{ id?: string }>;
-        expect(mark('m-1').type).toBe(Avatar);
-        expect(mark('m-1').props.id).toBe('server-a:account-ben');
+            .find((row) => row.props.testID === `inbox.item.discussion:server-a:disc-1:${id}`)!.props.mark as React.ReactElement;
+        expect(screen.tree.findAllByType(Avatar).some((avatar) => avatar.props.id === 'server-a:account-ben')).toBe(true);
         expect(mark('m-2').type).toBe(Icon);
     });
 
@@ -1079,6 +1119,15 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
         const needsYou = await renderScreen(<InboxContent model={model} view="needs_you" />, { wrapper: PagePresentation });
         expect(needsYou.findByTestId('inbox.artifacts_stale')).not.toBeNull();
         expect(needsYou.findByTestId('inbox.artifacts_unavailable')).toBeNull();
+    });
+
+    it('keeps the normal empty Mentions state when live work sources fail', async () => {
+        const { InboxContent } = await import('./InboxContent');
+        const model = { ...createModel(), liveItemsIncomplete: true };
+        const screen = await renderScreen(<InboxContent model={model} view="mentions" />, { wrapper: PagePresentation });
+
+        expect(screen.findByTestId('inbox.artifacts_unavailable')).toBeNull();
+        expect(screen.tree.findByType(EmptyState).props.title).toBe('inbox.work.mentionsEmpty.title');
     });
 
     it('says the list is not whole yet while sources still load under rows already read, and drops it once settled', async () => {
@@ -1226,6 +1275,25 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
         // Live owners keep their own quick actions; a session row gains no notice Dismiss.
         const plain = await renderScreen(<InboxContent model={createModel({ extraItems: [mentionItem('m-2')] })} view="mentions" />, { wrapper: PagePresentation });
         expect(plain.findByTestId('inbox.item.discussion:server-a:disc-1:m-2.dismiss')).toBeNull();
+    });
+
+    it('offers Triage only on the row of a community report', async () => {
+        const { InboxContent } = await import('./InboxContent');
+        const notices = (['report', 'other'] as const).map((id) => {
+            const artifact = createAccountNoticeArtifactFixture({ id: `notice-${id}`, createdAt: NOW - 60_000,
+                header: { type: 'update', page: undefined, title: `Notice ${id}`, body: 'Plain words',
+                    ...(id === 'report' ? { source: { kind: 'host', topic: 'community_index_report' }, communityIndexReportId: 'report-spam' } : {}) } });
+            return { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) };
+        });
+        const base = createModel({ needsYou: false });
+        const sessionPresentation = { ...base.sessionPresentation, readySessions: [], markAllReadTargets: [] };
+        const items = buildInboxItems({ workGroups: [], sessionPresentation: sessionPresentation as never,
+            workflowServerId: 'server-a', accountServerId: 'server-a', notices });
+        const model = { ...base, sessionPresentation, friendRequests: [], items, accountNotices: notices, openAccountNotices: notices } as InboxModel;
+        const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
+        const triage = (id: string) => screen.findByTestId(`inbox.item.${items.find(row => row.source.id === `notice-${id}`)!.key}.triage`);
+        expect(triage('report')).not.toBeNull();
+        expect(triage('other')).toBeNull();
     });
 
     it('lists Updates newest first: finished sessions, what stopped asking, and people', async () => {

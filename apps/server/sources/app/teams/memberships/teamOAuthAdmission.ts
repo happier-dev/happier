@@ -1,3 +1,5 @@
+import type { TeamSeatsRequiredDetailsV1 } from "@happier-dev/protocol/teams/errors";
+
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { acquireTeamMutationAccountAdmissionInTx, readTeamMutationAdmissionAccountIdsInTx } from "./sessionAccessEffects";
 import { acquireAccountSessionOwnerMetadataFencesInTx, type AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
@@ -12,12 +14,14 @@ import { applyReadyDirectorySourceFactsForAccountInTx } from "../directory/direc
 import { isEffectiveTeamMembership } from "./effectiveMembership";
 import { isTeamMembershipAdmissionEnabled } from "./membershipService";
 
+type TeamOAuthCapacityRefusal = Readonly<{ error: "team_seats_required"; details: TeamSeatsRequiredDetailsV1 }>;
+
 export type TeamOAuthAdmissionResult =
     | Readonly<{ status: "qualified_existing_member" }>
     | Readonly<{ status: "admitted"; outcome: "added" | "already_member" }>
     | Readonly<{ status: "seat_pending"; requestId: string }>
     | Readonly<{ status: "invitation_required" }>
-    | Readonly<{ status: "admission_required" }>
+    | Readonly<{ status: "admission_required"; refusal?: TeamOAuthCapacityRefusal }>
     | Readonly<{ status: "unavailable" }>;
 
 /**
@@ -168,6 +172,10 @@ export async function finalizeTeamOAuthAdmissionInTx(
         historyAccess: "from_membership",
     });
     if (admitted.status === "seat_pending") return { status: "seat_pending", requestId: admitted.requestId };
+    if (admitted.status === "admission_refused" && admitted.refusal.error === "team_seats_required") {
+        const { error, details } = admitted.refusal;
+        return { status: "admission_required", refusal: { error, details } };
+    }
     return (admitted.status === "applied" || admitted.status === "unchanged")
         && admitted.teamMembershipId !== null
         ? { status: "admitted", outcome: admitted.status === "applied" ? "added" : "already_member" }
@@ -177,7 +185,7 @@ export async function finalizeTeamOAuthAdmissionInTx(
 export class TeamOAuthAdmissionAbort extends Error {
     readonly code: "team_authentication_required" | "team_authentication_unavailable";
 
-    constructor(code: TeamOAuthAdmissionAbort["code"]) {
+    constructor(code: TeamOAuthAdmissionAbort["code"], readonly refusal?: TeamOAuthCapacityRefusal) {
         super(code);
         this.name = "TeamOAuthAdmissionAbort";
         this.code = code;
@@ -276,7 +284,7 @@ export async function requireTeamOAuthAdmissionInTx(
         source: input.admission,
     });
     if (admission.status === "admission_required") {
-        throw new TeamOAuthAdmissionAbort("team_authentication_required");
+        throw new TeamOAuthAdmissionAbort("team_authentication_required", admission.refusal);
     }
     if (admission.status === "unavailable") {
         throw new TeamOAuthAdmissionAbort("team_authentication_unavailable");

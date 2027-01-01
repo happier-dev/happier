@@ -774,6 +774,42 @@ describe('skill library Actions', () => {
     expect(await h.execute('skills.create', { name: 'incident-postmortem', files: vector.body.entries }, { surface: 'ui' }))
       .toMatchObject({ ok: false, code: 'invalid_skill_name' });
   });
+  it('lists, opens, edits and exports a Skill that released 0.2 saved without a name', async () => {
+    const h = harness();
+    const vector = retainedFrontmatter.cases[0]!;
+    const saved = (text: string) => ({ ...files[0]!, contentBase64: encodeBase64(new TextEncoder().encode(text), 'base64') });
+    const stored = { id: 'unnamed', header: { ...vector.header, title: 'Release notes' }, owned: true, revision: { headerVersion: 1, bodyVersion: 1 },
+      body: JSON.stringify({ ...vector.body, entries: [saved('Write the notes.')] }) };
+    h.artifacts.set('unnamed', stored);
+    const list = async () => SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', {}, { surface: 'ui' }));
+    const item = (await list()).items.find(item => item.skillId === 'unnamed');
+    expect(item).toMatchObject({ name: 'Release notes' });
+    expect(await readSkillInLibrary({ store: h.store, request: { skillId: 'unnamed' } })).toMatchObject({ name: 'Release notes', skillMd: 'Write the notes.' });
+    expect(h.artifacts.get('unnamed')).toBe(stored);
+
+    expect(await h.execute('skills.update', { skillId: 'unnamed', expectedRevision: item!.revision,
+      files: [{ kind: 'upsert', file: saved('Write shorter notes.') }] }, { surface: 'ui' })).toMatchObject({ revision: '2:2' });
+    expect((await list()).items.find(item => item.skillId === 'unnamed')).toMatchObject({ name: 'Release notes' });
+    const exported = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.export'].parse(await h.execute('skills.export', { skillIds: ['unnamed'] }, { surface: 'ui' }));
+    expect(await readSkillZipFilesV1(decodeBase64(exported.bytes, 'base64')))
+      .toMatchObject([{ path: 'release-notes/SKILL.md', contentBase64: saved('---\nname: release-notes\n---\nWrite shorter notes.').contentBase64 }]);
+  });
+  it('keeps a title that released 0.2 stored beside the name when the text is edited', async () => {
+    const h = harness();
+    h.artifacts.set('titled', { id: 'titled', header: { ...retainedFrontmatter.cases[0]!.header, title: 'Notes for a release' }, owned: true,
+      revision: { headerVersion: 1, bodyVersion: 1 }, body: JSON.stringify({ v: 1, entries: files, createdAtMs: 1, updatedAtMs: 1 }) });
+    expect(await h.execute('skills.update', { skillId: 'titled', expectedRevision: '1:1', description: 'Shorter' }, { surface: 'ui' })).toMatchObject({ revision: '2:2' });
+    expect(h.artifacts.get('titled')!.header).toMatchObject({ title: 'Notes for a release' });
+    const listed = async (query?: string) => SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', query ? { query } : {}, { surface: 'ui' }))
+      .items.find(item => item.skillId === 'titled');
+    // People see the title, an Agent and the command line keep the written name.
+    expect(await listed()).toMatchObject({ title: 'Notes for a release', name: 'sample' });
+    expect(await listed('for a rel')).toBeDefined();
+    // A new name replaces the old title.
+    expect(await h.execute('skills.update', { skillId: 'titled', expectedRevision: '2:2', name: 'letters' }, { surface: 'ui' })).toMatchObject({ revision: '3:3' });
+    expect(await listed()).toMatchObject({ name: 'letters' });
+    expect(await listed()).not.toHaveProperty('title');
+  });
   it('lists healthy skills beside malformed stored content while preserving inventory failure', async () => {
     const h = harness();
     const created = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(await h.execute('skills.create', { name: 'sample', files }, { surface: 'ui' }));

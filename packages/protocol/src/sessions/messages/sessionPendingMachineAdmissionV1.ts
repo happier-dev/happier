@@ -1,10 +1,12 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 
 import { SessionIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { PendingMessageRequestedActionV1Schema } from '../pending/pendingRequestedActionV1.js';
+import { SessionPendingPreparedFirstWaitingV1Schema, SessionPendingTargetMachineIdV1Schema } from '../pending/preparedFirstWaitingV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../creation/sessionRequesterBootstrapSchemasV1.js';
 import {
   SessionInputEnqueueResultV1Schema,
@@ -12,18 +14,26 @@ import {
   SessionInputRecoveryV1Schema,
   SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
   SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
+  SESSION_PENDING_COLLECTION_ADMISSION_FIELDS_V1,
   SessionInputMachineTargetV1Schema,
   SessionInputStartedWorkReturnV1Schema,
+  SessionInputWorkflowRunReturnV1Schema,
+  SessionInputExecutionRunHandoverV1Schema,
 } from './sessionInputAdmission.js';
 import { SessionStoredMessageContentSchema } from './sessionStoredMessageContent.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { ExternalActionMachineRpcExecutionV1Schema } from '../../actions/externalActionApi.js';
 import { SessionMessageReplyAdmissionV1Schema } from './sessionMessageReplyV1.js';
 
+export {
+  SessionPendingPreparedFirstResendRequiredV1Schema,
+  SessionPendingPreparedFirstWaitingV1Schema,
+  type SessionPendingPreparedFirstResendRequiredV1,
+  type SessionPendingPreparedFirstWaitingV1,
+} from '../pending/preparedFirstWaitingV1.js';
+
 export const SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 =
   'session-pending-enqueue-by-machine-v1' as const;
-
-const SessionPendingTargetMachineIdV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 
 export const SessionPendingEnqueueByMachineFieldsV1 = {
   v: z.literal(1),
@@ -70,6 +80,7 @@ export function refineSessionPendingMachineEqualityEvidenceV1(
 
 export const SessionPendingEnqueueByMachineRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...SessionPendingEnqueueByMachineFieldsV1,
+  ...SESSION_PENDING_COLLECTION_ADMISSION_FIELDS_V1,
   recovery: z.optional(SessionInputRecoveryV1Schema),
   /** Asks for the Session's start, as in the person's own Pending request; absent, the requested action decides. */
   resumeWhenAvailable: z.optional(z.boolean()),
@@ -77,6 +88,36 @@ export const SessionPendingEnqueueByMachineRequestV1Schema = lazyZodSchema(() =>
 export type SessionPendingEnqueueByMachineRequestV1 = z.infer<
   typeof SessionPendingEnqueueByMachineRequestV1Schema
 >;
+
+/** A bodyless replay asks only for the prior admission of this exact return. */
+export const SessionPendingWorkflowReturnCheckByMachineRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: SessionPendingEnqueueByMachineFieldsV1.v,
+  operation: z.literal('check_workflow_return'),
+  sessionId: SessionPendingEnqueueByMachineFieldsV1.sessionId,
+  targetMachineId: SessionPendingEnqueueByMachineFieldsV1.targetMachineId,
+  localId: SessionPendingEnqueueByMachineFieldsV1.localId,
+  startedWorkReturn: SessionInputWorkflowRunReturnV1Schema,
+}));
+export type SessionPendingWorkflowReturnCheckByMachineRequestV1 = z.infer<
+  typeof SessionPendingWorkflowReturnCheckByMachineRequestV1Schema
+>;
+
+/** Reads the prior receipt by the handed-over occurrence without replaying its body. */
+export const SessionPendingRunHandoverCheckByMachineRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: SessionPendingEnqueueByMachineFieldsV1.v,
+  operation: z.literal('check_run_handover_return'),
+  sessionId: SessionPendingEnqueueByMachineFieldsV1.sessionId,
+  localId: SessionPendingEnqueueByMachineFieldsV1.localId,
+  startedWorkReturn: SessionInputExecutionRunHandoverV1Schema,
+}));
+export type SessionPendingRunHandoverCheckByMachineRequestV1 = z.infer<typeof SessionPendingRunHandoverCheckByMachineRequestV1Schema>;
+
+export const SessionPendingMachineAdmissionRequestV1Schema = lazyZodSchema(() => z.union([
+  SessionPendingEnqueueByMachineRequestV1Schema,
+  SessionPendingWorkflowReturnCheckByMachineRequestV1Schema,
+  SessionPendingRunHandoverCheckByMachineRequestV1Schema,
+]));
+export type SessionPendingMachineAdmissionRequestV1 = z.infer<typeof SessionPendingMachineAdmissionRequestV1Schema>;
 
 /** Private startup custody for the exact installation in the admitted receipt. */
 export const SessionPendingStartupCustodyV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -97,6 +138,8 @@ export const SessionPendingTemplateOnboardingInputV1Schema = lazyZodSchema(() =>
   requestEqualityEvidenceV1: SessionPendingEnqueueByMachineFieldsV1.requestEqualityEvidenceV1,
   /** Private birth custody; excluded from ordinary Pending and Session projections. */
   requesterBootstrap: z.optional(SessionPendingStartupCustodyV1Schema),
+  /** Retains the authored first input of an already prepared birth on its own computer. */
+  preparedFirstMessage: z.optional(z.literal(true)),
 }).check(z.superRefine(refineSessionPendingMachineEqualityEvidenceV1)));
 export type SessionPendingTemplateOnboardingInputV1 = z.infer<typeof SessionPendingTemplateOnboardingInputV1Schema>;
 
@@ -105,7 +148,7 @@ export const SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1 = 'session-pending-req
 export const SessionPendingRequesterBootstrapV1Schema = lazyZodSchema(() => z.strictObject({
   target: SessionInputMachineTargetV1Schema,
   requestId: PendingLocalIdSchema,
-  requesterBootstrap: SessionPendingStartupCustodyV1Schema,
+  requesterBootstrap: exactAnswerPart(SessionPendingStartupCustodyV1Schema),
 }));
 export type SessionPendingRequesterBootstrapV1 = z.infer<typeof SessionPendingRequesterBootstrapV1Schema>;
 /** A start that waits for this computer and belongs to somebody else than its owner. */
@@ -139,10 +182,19 @@ export const SessionPendingTemplateOnboardingRequestV1Schema = lazyZodSchema(() 
   request: SessionPendingTemplateOnboardingInputV1Schema,
 }));
 
-export const SessionPendingEnqueueByMachineResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionPendingEnqueueByMachineResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   result: SessionInputEnqueueResultV1Schema,
-}));
+})));
 export type SessionPendingEnqueueByMachineResponseV1 = z.infer<
   typeof SessionPendingEnqueueByMachineResponseV1Schema
+>;
+
+export const SessionPendingTemplateOnboardingResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  result: SessionInputEnqueueResultV1Schema,
+  waiting: z.optional(SessionPendingPreparedFirstWaitingV1Schema),
+})));
+export type SessionPendingTemplateOnboardingResponseV1 = z.infer<
+  typeof SessionPendingTemplateOnboardingResponseV1Schema
 >;

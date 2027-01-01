@@ -8,7 +8,14 @@ import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 export function ActionFailureDetails({ code, message, details, requestId, detail, phase, effectAttempted, showReason = true, title, reasonBannerFallback, inline }: Readonly<{
   code?: string; message?: string; details?: ProtocolJsonValue; requestId?: string; detail?: string; phase?: string; effectAttempted?: boolean; showReason?: boolean; title?: string; reasonBannerFallback?: string;
   /** `withReason` keeps the caller's own sentence and adds the host's reason to it; without it the reason stands alone. */
-  inline?: Readonly<{ fallback: string; withReason?: (reason: string) => string; diagnostics?: readonly string[]; action?: React.ReactNode }>;
+  inline?: Readonly<{
+    fallback: string;
+    withReason?: (reason: string) => string;
+    diagnostics?: readonly string[];
+    action?: React.ReactNode;
+    retry?: Pick<React.ComponentProps<typeof ErrorState>, 'onRetry' | 'retryLabel'>;
+    state?: Pick<React.ComponentProps<typeof ErrorState>, 'title' | 'layout' | 'testID'>;
+  }>;
 }>) {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
@@ -43,21 +50,29 @@ export function ActionFailureDetails({ code, message, details, requestId, detail
   for (const line of presentation?.technicalDetails ?? []) {
     if (!lines.some(existing => existing.key === line.key)) lines.push(line);
   }
+  const reason = presentation?.reason;
+  const genericReason = text('happier.plugin-ui.state.error', 'Something went wrong');
+  const specific = (value: string | null | undefined) =>
+    value == null || value.trim() === '' || value === code || value === genericReason ? undefined : value;
+  const specificReason = specific(reason);
   if (inline !== undefined) {
-    // A failure without words of its own is presented as its code, which belongs under Details.
-    const reason = presentation?.reason === code ? undefined : presentation?.reason;
-    const title = !showReason || reason == null ? inline.fallback : inline.withReason?.(reason) ?? reason;
-    return <ErrorState layout="line" kind="unavailable" title={title}
+    const summary = !showReason || specificReason === undefined ? inline.fallback : inline.withReason?.(specificReason) ?? specificReason;
+    return <ErrorState layout="line" {...inline.state} {...inline.retry} kind="unavailable" title={inline.state?.title ?? summary}
+      description={inline.state?.title === undefined ? undefined : summary}
       details={[...new Set([
-        ...(!showReason && reason != null ? [reason] : []),
+        ...(!showReason && specificReason !== undefined ? [specificReason] : []),
         ...lines.map(line => line.value), ...(inline.diagnostics ?? []),
       ])].join('\n') || undefined}
       action={inline.action} />;
   }
+  const diagnostic = !showReason && reasonBannerFallback === undefined ? specific(message) : undefined;
+  if (diagnostic !== undefined && !lines.some(line => line.value === diagnostic)) {
+    lines.push({ key: 'message', label: text('plugins.triage.sourceFailure.reason', 'Reason'), value: diagnostic });
+  }
   return <Stack gap="small">
     {reasonBannerFallback !== undefined
-      ? <Banner tone="warning" title={presentation?.reason ?? message ?? reasonBannerFallback} />
-      : !showReason || (message === undefined && presentation === null) ? null : <Text>{presentation?.reason ?? message}</Text>}
+      ? <Banner tone="warning" title={specificReason ?? specific(message) ?? reasonBannerFallback} />
+      : !showReason || (message === undefined && presentation === null) ? null : <Text>{specificReason ?? specific(message) ?? reason ?? message}</Text>}
     {presentation?.nextStep == null ? null : <Text>{presentation.nextStep}</Text>}
     <TechnicalDetailsDisclosure title={title ?? text('plugins.triage.surface.detail.tab.details', 'Details')} lines={lines} />
   </Stack>;

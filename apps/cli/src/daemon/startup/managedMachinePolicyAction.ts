@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionsSettingsV1, createActionExecutor } from '@happier-dev/protocol';
 import { readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { deriveManagedStartApprovalRequestIdV1 } from '@happier-dev/protocol/approvals/creation';
@@ -112,7 +112,7 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
         throw Object.assign(new Error(result.error), { code: result.errorCode, actionFailure: result });
     }
     if (!settledMachine) {
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         const errorCode = approval.success ? 'approval_required' : 'admission_unavailable';
         const failure = { ok: false as const, errorCode, error: errorCode,
             ...(approval.success ? { details: { approval: approval.data } } : {}) };

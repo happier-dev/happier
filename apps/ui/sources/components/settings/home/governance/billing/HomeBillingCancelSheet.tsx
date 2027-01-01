@@ -50,6 +50,8 @@ function refundReason(reason: RefusedReason): string {
       return t('homeGovernance.billing.sheets.refundReasonNoVerifiedOrder');
     case 'already_refunded':
       return t('homeGovernance.billing.sheets.refundReasonAlreadyRefunded');
+    case 'ended_normally':
+      return t('homeGovernance.billing.sheets.refundReasonEndedNormally');
     case 'provider_mismatch':
       return t('homeGovernance.billing.sheets.refundReasonProviderMismatch');
     case 'attempt_already_started':
@@ -265,7 +267,11 @@ export function HomeBillingCancelSheet(
   }
   return (
     <HomeBillingSheetBody gutter={gutter} testID="home-billing-cancel-body">
-      <HomeBillingSheetWho subject={subject} />
+      {/* The refunded subscription has ended; the plan they have today is another one. */}
+      <HomeBillingSheetWho
+        subject={subject}
+        {...(retryRefundForSubscriptionId ? { line: t('homeGovernance.billing.sheets.cancelledTitle') } : {})}
+      />
       {target === 'polar' && !retryRefundForSubscriptionId ? (
         <HappierField
           label={t('homeGovernance.billing.sheets.whenLabel')}

@@ -28,6 +28,7 @@ import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
+import { BROKER_RENTAL_HOME_PATH_V1 } from './privateBrokerRentalWire';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 import { computeProviderSettings, createSignedArm } from './privateProvisionBroker.testFixture';
@@ -117,12 +118,15 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
         const { origin, pathname } = new URL(String(url));
         if (origin !== brokerOrigin) throw new Error(`The Home must ask only the Broker, not ${String(url)}`);
-        requests.push(JSON.parse(String(init?.body)));
+        const request: Record<string, unknown> = JSON.parse(String(init?.body));
+        const standingCensus = pathname === BROKER_RENTAL_HOME_PATH_V1 && request.command === 'due'
+            && Array.isArray(request.managedIds) && request.managedIds.length === 0;
+        // The operation assertions count provisioning and lifecycle commands. The real Broker still answers the census.
+        if (!standingCensus) requests.push(request);
         const send = async () => {
             const response = await ask(pathname, String(init?.body));
             return new Response(response.body, { status: response.statusCode });
         };
-        const request = requests.at(-1);
         if (transport.firstProvision && request?.operation === 'managed.provision' && request.provider === 'first') {
             const intercept = transport.firstProvision;
             delete transport.firstProvision;

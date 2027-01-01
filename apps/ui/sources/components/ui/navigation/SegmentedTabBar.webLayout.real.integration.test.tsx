@@ -90,6 +90,29 @@ it('keeps speech execution locations readable in equal-width stage tabs', async 
     }
 });
 
+it.each([false, true])('keeps a bar (compact: %s) as tall when one of its options gets a badge', async (compact) => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const heightWith = async (badge?: string) => {
+        await act(async () => root.render(
+            <View style={{ width: 420 }}>
+                <SegmentedTabBar role="radiogroup" compact={compact} tabs={[{ id: 'small', label: '100 GB', badge }, { id: 'large', label: '500 GB' }]}
+                    activeTabId="large" onSelectTab={() => {}} testIDPrefix="sizes" />
+            </View>,
+        ));
+        return (await measureWebLayout(host, { viewport: { width: 480, height: 200 } })).rect('sizes:small').height;
+    };
+    try {
+        const plain = await heightWith();
+        expect(plain).toBeGreaterThan(0);
+        expect(await heightWith('Planned')).toBe(plain);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 it('stacks summarized stages into rows on a phone, where the arrows that point at them move the choice', async () => {
     const host = document.createElement('div');
     document.body.append(host);

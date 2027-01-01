@@ -3,7 +3,7 @@ import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurfa
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierBreadcrumb, HappierPressable, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation, type HappierDetailPlaceItem } from '@happier-dev/plugin-ui/presentation';
+import { HappierBreadcrumb, HappierPressable, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation, type HappierBreadcrumbItem } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -67,6 +67,8 @@ const PENDING_FACT_HIDDEN = { accessibilityElementsHidden: true, importantForAcc
 
 /** A phone's large header gives its facts up to two lines; the band keeps one. */
 const LARGE_FACTS_LINES = 2;
+/** Where a folder path takes the first line, what ends the facts (who changed the file) keeps a line of its own to wrap to. */
+const LARGE_PATH_FACTS_LINES = LARGE_FACTS_LINES + 1;
 
 /**
  * The height of one line of facts as the facts' own text lays out. The row clips to whole lines of
@@ -80,7 +82,7 @@ function useFactsLine(large: boolean, probeStyle: StyleProp<TextStyle>): Readonl
     const { metricScale } = useHappierTextPresentation({ textScale: uiFontScale });
     const fontScale = capHostFontScale(usePresentationWindowFontScale(), React.useContext(TextGrowthCapContext));
     const hostScale = Platform.OS === 'web' ? 1 : fontScale;
-    const estimate = (large ? happierPageTextMetrics('pageDescription').lineHeight : HEADER_BAND_SUBTITLE_TEXT.lineHeight) * metricScale * hostScale;
+    const estimate = (large ? happierPageTextMetrics('meta').lineHeight : HEADER_BAND_SUBTITLE_TEXT.lineHeight) * metricScale * hostScale;
     const [measured, setMeasured] = React.useState<number | null>(null);
     // A hidden pane reads 0; keep the last laid-out line.
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -113,7 +115,8 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
     const { theme } = useUnistyles();
     const { line, large } = props;
     const testID = props.testID ?? 'pane-header';
-    const leadingSeparated = line?.leadingSeparated === true && line.segments.length > 0;
+    const leadingIsWords = line?.leadingSeparated === true;
+    const leadingSeparated = leadingIsWords && line.segments.length > 0;
     const hasLink = line?.segments.some(isLinkSegment) === true;
     const subtitleStyle = [styles.subtitle, large ? styles.largeSubtitle : null];
     const factsLine = useFactsLine(large === true, subtitleStyle);
@@ -129,6 +132,10 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
     // Which facts give way when the line runs out of room: the one the line names (a machine's name), else the first.
     const namedShrink = line?.segments.some(isShrinkSegment) === true;
     const holdsWhole = (segment: PaneHeaderLineSegment, index: number) => namedShrink ? !isShrinkSegment(segment) : index !== 0;
+    // What ends the line (who wrote the file) stays whole while the words and facts before it have room left to give.
+    const sharesLineEnd = (index: number) => large === true && Boolean(props.lineEnd) && index === (line?.segments.length ?? 0) - 1;
+    const factRoom = (segment: PaneHeaderLineSegment, index: number) => sharesLineEnd(index)
+        ? styles.beforeLineEnd : holdsWhole(segment, index) ? styles.followingFact : null;
     // One fact, after the `separator` that joins it to the one before (the band's " · ", or none).
     const renderFact = (segment: PaneHeaderLineSegment, index: number, separator: string): React.ReactNode => {
         if (isPendingSegment(segment)) {
@@ -142,13 +149,15 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         if (typeof segment !== 'string' && ('icon' in segment || 'link' in segment)) {
             // A glyph-led or pressable fact stays one item: the separator, its glyph, then its words.
             const onPress = segment.onPress;
+            const prefix = 'link' in segment ? segment.prefix : undefined;
             const fact = (hovered: boolean) => <>
                 {'icon' in segment ? <Icon name={segment.icon} size={ICON_SIZE.xs} color={hovered ? theme.colors.text.primary : theme.colors.text.secondary} /> : null}
-                <Text numberOfLines={1} style={[styles.subtitle, large ? styles.largeSubtitle : null, styles.iconFactText, hovered ? styles.linkHovered : null]}>{segment.text}</Text>
+                <Text numberOfLines={1} style={[styles.subtitle, large ? styles.largeSubtitle : null, 'icon' in segment ? styles.iconFactText : null, prefix ? styles.linkUnderlined : null, hovered ? styles.linkHovered : null]}>{segment.text}</Text>
             </>;
             return (
-                <View key={index} style={[styles.iconFact, holdsWhole(segment, index) ? styles.followingFact : null]}>
+                <View key={index} style={[styles.iconFact, factRoom(segment, index)]}>
                     {separator ? <Text style={[styles.subtitle, large ? styles.largeSubtitle : null]}>{separator}</Text> : null}
+                    {prefix ? <Text style={[styles.subtitle, large ? styles.largeSubtitle : null]}>{`${prefix} `}</Text> : null}
                     {onPress ? (
                         <HappierPressable testID={segment.testID} accessibilityRole="link" accessibilityLabel={segment.accessibilityLabel ?? segment.text}
                             onPress={onPress} style={(state) => [styles.iconFact, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
@@ -163,7 +172,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
             // A failure count that leads to its list ("3 problems" opens Problems).
             const onPress = segment.onPress;
             return (
-                <View key={index} style={[styles.iconFact, holdsWhole(segment, index) ? styles.followingFact : null]}>
+                <View key={index} style={[styles.iconFact, factRoom(segment, index)]}>
                     {separator ? <Text style={[styles.subtitle, large ? styles.largeSubtitle : null]}>{separator}</Text> : null}
                     <HappierPressable testID={segment.testID} accessibilityRole="link" accessibilityLabel={segment.accessibilityLabel ?? segment.text}
                         onPress={onPress} style={(state) => [state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
@@ -179,9 +188,9 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         return (
             <Text
                 key={index}
-                // A large header's fact wraps inside its two lines; the band's stays on its one.
-                numberOfLines={large ? LARGE_FACTS_LINES : 1}
-                style={[styles.subtitle, large ? styles.largeSubtitle : null, holdsWhole(segment, index) ? styles.followingFact : null]}
+                // A large header's fact wraps inside its two lines; the band's, and one that shares its line with what ends it, stay on one.
+                numberOfLines={large && !sharesLineEnd(index) ? LARGE_FACTS_LINES : 1}
+                style={[styles.subtitle, large ? styles.largeSubtitle : null, factRoom(segment, index)]}
             >
                 {separator}
                 {typeof segment === 'string'
@@ -209,7 +218,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         // Items that hold a pending fact's room: their separator stays unseen with them.
         const pendingItems = new Set<number>();
         if (attentionFact) items.push([attentionFact]);
-        if (line.leading) items.push([<View key="leading" style={[styles.lineLeading, leadingSeparated ? null : styles.largeLeading]}>{line.leading}</View>]);
+        if (line.leading) items.push([<View key="leading" style={[styles.lineLeading, leadingIsWords ? styles.leadingWords : styles.largeLeading]}>{line.leading}</View>]);
         line.segments.forEach((segment, index) => {
             const previous = index === 0 ? null : line.segments[index - 1]!;
             // `+4 −2` stays together; a mark's first fact follows it directly.
@@ -225,6 +234,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         // With no fact to join, it wraps on its own rather than being cut off beside the leading words (a folder path).
         if (props.lineEnd && line.segments.length === 0 && line.leadingSeparated === true) items.push([<React.Fragment key="lineEnd">{props.lineEnd}</React.Fragment>]);
         else if (props.lineEnd) items[items.length - 1]!.push(<View key="lineEnd" style={styles.largeLineEnd}>{props.lineEnd}</View>);
+        const visibleLines = leadingSeparated && props.lineEnd ? LARGE_PATH_FACTS_LINES : LARGE_FACTS_LINES;
         const firstVisibleItem = items.findIndex((_, index) => !pendingItems.has(index));
         return (
             <View style={[styles.line, styles.largeLine]}>
@@ -232,7 +242,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                     testID={`${testID}.subtitle`}
                     accessible={!hasLink && !line.leading && !attentionFact}
                     accessibilityLabel={hasLink || line.leading || attentionFact ? undefined : readSpokenLine(line.segments)}
-                    style={[styles.facts, styles.largeFacts, { maxHeight: factsLine.lineHeight * LARGE_FACTS_LINES }]}
+                    style={[styles.facts, styles.largeFacts, { maxHeight: factsLine.lineHeight * visibleLines }]}
                 >
                     <View style={styles.largeFlow}>
                         {items.map((nodes, index) => (
@@ -256,7 +266,8 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         <View testID={props.onLineLayout ? `${testID}.line` : undefined} onLayout={props.onLineLayout} style={styles.line}>
             {attentionFact === null ? null : <View style={styles.leadingSeparated}>{attentionFact}<Text style={subtitleStyle}>·</Text></View>}
             {line?.leading ? (
-                <View style={[styles.lineLeading, line.segments.length === 0 && !props.lineEnd ? styles.leadingOnly : null, leadingSeparated ? styles.leadingWords : styles.leadingGlyph]}>
+                <View style={[styles.lineLeading, line.segments.length === 0 && !props.lineEnd ? styles.leadingOnly : null,
+                    leadingIsWords ? styles.leadingWords : styles.leadingGlyph, leadingIsWords && props.lineEnd ? styles.beforeLineEnd : null]}>
                     {line.leading}
                 </View>
             ) : null}
@@ -269,13 +280,13 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                     accessible={!hasLink}
                     accessibilityLabel={hasLink ? undefined : readSpokenLine(line.segments)}
                     // A line with a fact that gives way stays one row: that fact ellipsizes instead of the rest wrapping out.
-                    style={[styles.facts, leadingSeparated ? styles.factsAfterWords : null, line.segments.some(isShrinkSegment) ? styles.factsOneRow : null, { height: factsLine.lineHeight }]}
+                    style={[styles.facts, leadingSeparated ? props.lineEnd ? styles.factsBeforeLineEnd : styles.factsAfterWords : null, line.segments.some(isShrinkSegment) ? styles.factsOneRow : null, { height: factsLine.lineHeight }]}
                 >
                     {line.segments.map((segment, index) => renderFact(segment, index, bandSeparator(index)))}
                     {factsLine.probe}
                 </View>
             ) : null}
-            {props.lineEnd}
+            {props.lineEnd && leadingIsWords ? <View style={styles.lineEnd}>{props.lineEnd}</View> : props.lineEnd}
             {props.lineTrailing ? <View style={styles.lineTrailing}>{props.lineTrailing}</View> : null}
         </View>
     );
@@ -298,6 +309,8 @@ export type PaneHeaderContent = Readonly<{
      * any of its own width. Band only.
      */
     toolbar?: React.ReactNode;
+    /** Nothing in the toolbar can get narrower: where both don't fit, the name gives up its readable room too. */
+    toolbarKeepsWidth?: boolean;
     /** View controls aligned with the facts rather than with the title actions. */
     lineTrailing?: React.ReactNode;
 }>;
@@ -332,7 +345,9 @@ export type PaneHeaderProps = PaneHeaderContent & Readonly<{
      * A phone screen's navigation band (calm-shell `cshead.H1p`): Back to the previous screen leads it,
      * and with `includeTopInset` the band also clears the status bar.
      */
-    navigation?: Readonly<{ onBack: () => void; includeTopInset?: boolean; backTestID?: string }>;
+    navigation?: Readonly<{ onBack: () => void; includeTopInset?: boolean; backTestID?: string;
+        /** The way back of the page this band stands over, drawn in place of the band's own. */
+        back?: React.ReactNode }>;
     /** A real fact above the title (a reporting Session's leads). */
     overline?: React.ReactNode;
     /**
@@ -351,7 +366,7 @@ export type PaneHeaderProps = PaneHeaderContent & Readonly<{
      * beneath it. Without it, and beside main, the header is its title alone. A page of its own has no main to restore
      * (`mainRestoreChip` unset), and its items are the whole way there.
      */
-    path?: Readonly<{ items: readonly HappierDetailPlaceItem[]; ruled: boolean }>;
+    path?: Readonly<{ items: readonly HappierBreadcrumbItem[]; ruled: boolean }>;
     /**
      * `band` (default): the side pane's header, in the session header's band. `large`: a phone
      * screen's large title over the same live line, below the navigation bar.
@@ -447,7 +462,11 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             </View> : null;
     // A large header is a page header with its mark on the title's row (`PageHeader` `markSpan="title"`): the mark's
     // slot is one title line tall, so the mark centres on the title's first line however the name wraps, and the
-    // facts line runs under both from the mark's left edge, the page header's line gap below the title (polish-1130).
+    // facts line runs under the whole row, controls included, from the mark's left edge, the page header's line gap
+    // below the title (polish-1130): only the name shares its room with the controls, as in the page header's `hang`.
+    // Without a name the line stands alone, beside the controls.
+    const lineAlone = !hasTitle && !path?.ruled;
+    const titleLine = { height: Math.ceil(HAPPIER_PAGE_TEXT.pageTitle.lineHeight * textGrowth) };
     const identity = large ? (
         <View style={styles.largeIdentityColumn}>
             {props.overline ?? null}
@@ -463,14 +482,15 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                     </>}
                     <Text style={styles.pathText}>/</Text>
                 </> : chipVisible ? <PaneMainRestoreChip /> : null}
-                {props.leading ? <View testID={`${testID}.mark`} style={[styles.largeMarkSlot, { height: Math.ceil(HAPPIER_PAGE_TEXT.pageTitle.lineHeight * textGrowth) }]}>{props.leading}</View> : null}
+                {props.leading ? <View testID={`${testID}.mark`} style={[styles.largeMarkSlot, titleLine]}>{props.leading}</View> : null}
                 {/* A host that already names the thing (a breadcrumb ending on it) passes no title: the live line stands alone. */}
-                <View style={path === undefined ? styles.titleBlock : styles.pathTitle}>{titleRow}</View>
+                {/* As tall as the mark's slot, so a shorter title (a crumb) stands on the mark's centre too. */}
+                <View style={path === undefined ? [styles.titleBlock, hasTitle ? { minHeight: titleLine.height } : null] : styles.pathTitle}>{titleRow}</View>
             </View>
-            {path?.ruled ? null : lineView}
+            {lineAlone ? lineView : null}
         </View>
     ) : (
-        <View style={[styles.identity, props.toolbar ? styles.identityBesideToolbar : null]}>
+        <View style={[styles.identity, props.toolbar ? styles.identityBesideToolbar : null, props.toolbarKeepsWidth ? styles.identityYields : null]}>
         {chipVisible ? <PaneMainRestoreChip /> : null}
         {props.leading ? <View style={styles.identityMarkCentered}>{props.leading}</View> : null}
         <View style={styles.titleBlock}>
@@ -484,7 +504,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
     );
     const contents = (
         <>
-            {props.navigation ? (
+            {props.navigation?.back != null ? <View style={styles.pageBack}>{props.navigation.back}</View> : props.navigation ? (
                 // The phone's one Back (`DefaultBackButton`): its ink on the page's text edge, as on every bar.
                 <DefaultBackButton
                     testID={props.navigation.backTestID ?? `${testID}.back`}
@@ -522,7 +542,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                 it cannot (a narrow phone, a large text size) the controls take their own line above it, so the name
                 wraps between words, never inside one. */}
             {large ? <View style={[styles.largeIdentity, { flexBasis: nameRoomPx }]}>{identity}</View> : identity}
-            {large ? <View style={styles.largeTrailing}>
+            {large ? <View style={[styles.largeTrailing, lineAlone ? null : titleLine]}>
             {props.actions ? <View style={styles.actions}>{props.actions}</View> : null}
             {props.onClose ? (
                 <IconButton
@@ -535,8 +555,8 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                 />
             ) : null}
             </View> : <>
-            {props.toolbar ? <View style={styles.toolbar}>{props.toolbar}</View> : null}
-            {props.actions ? <View style={styles.actions}>{props.actions}</View> : null}
+            {props.toolbar ? <View style={[styles.toolbar, props.toolbarKeepsWidth ? styles.toolbarKept : null]}>{props.toolbar}</View> : null}
+            {props.actions ? <View style={props.navigation?.back != null ? [styles.actions, styles.pageActions] : styles.actions}>{props.actions}</View> : null}
             {props.onClose ? (
                 <IconButton
                     testID={`${testID}.close`}
@@ -559,7 +579,8 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             // On the navigation plane (a side panel standing on the canvas) the band takes the plane's paint.
             { backgroundColor: onNavigationPlane ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') }]}>
             {large ? <><View style={styles.largeTop}>{contents}</View>
-                {path?.ruled ? <><View testID={`${testID}.rule`} style={styles.pathRule} />{lineView}</> : null}</> : columnMaxWidthPx === null ? contents : (
+                {path?.ruled ? <View testID={`${testID}.rule`} style={[styles.pathRule, lineView ? null : styles.pathRuleLast]} /> : null}
+                {lineAlone ? null : lineView}</> : columnMaxWidthPx === null ? contents : (
                 <View testID={`${testID}.column`} style={[styles.column, { maxWidth: columnMaxWidthPx }]}>{contents}</View>
             )}
             {props.shade === false ? null : <PaneHeaderShade />}
@@ -614,6 +635,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     bandWithBack: {
         paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX / 2,
     },
+    pageActions: { marginLeft: 'auto' },
+    pageBack: { flexShrink: 1, minWidth: 0 },
     labelledBack: {
         marginRight: theme.space.s12,
     },
@@ -637,12 +660,15 @@ const stylesheet = StyleSheet.create((theme) => ({
         columnGap: theme.space.s8,
         rowGap: theme.space.s4,
     },
+    // One title line tall, so controls taller than the name never push the facts away from it.
     largeTrailing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2, marginLeft: 'auto' },
     identity: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     // So much more than the toolbar's 1 that its share stays under a pixel's fraction: less ends its words with an ellipsis.
     identityBesideToolbar: { flexGrow: 0, flexShrink: 100_000, flexBasis: 'auto', minWidth: HAPPIER_PAGE_METRICS.sectionTextMinWidthPx },
     toolbar: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0, marginLeft: theme.space.s8, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
-    // A large header's identity: the mark and title on one row, the facts beneath at its full width.
+    identityYields: { minWidth: 0 },
+    toolbarKept: { flexShrink: 0 },
+    // A large header's identity: the mark and title on one row.
     largeIdentity: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
     largeIdentityColumn: { minWidth: 0 },
     largeIdentityRow: { minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8 },
@@ -660,6 +686,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginHorizontal: -HAPPIER_PAGE_METRICS.pageTextInsetPx,
         backgroundColor: theme.colors.border.default,
     },
+    // With nothing beneath it the line is the header's own edge.
+    pathRuleLast: { marginBottom: -theme.space.s12 },
     // The mark's slot is one title line tall (height set from the title's line), the mark centred in it.
     largeMarkSlot: { flexShrink: 0, justifyContent: 'center', alignItems: 'center' },
     titleBlock: {
@@ -732,6 +760,20 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     factsAfterWords: {
         flexShrink: 1000,
+    },
+    // So much more than the line end's 1 that its share stays under a pixel's fraction: less ends its words in dots.
+    // With no room left at all, the arrows between folders stay in here rather than run onto the author.
+    beforeLineEnd: {
+        flexShrink: 100_000,
+        minWidth: 0,
+        overflow: 'hidden',
+    },
+    factsBeforeLineEnd: {
+        flexShrink: 100_000_000,
+    },
+    lineEnd: {
+        flexShrink: 1,
+        minWidth: 0,
     },
     factsOneRow: {
         flexWrap: 'nowrap',
@@ -806,11 +848,15 @@ const stylesheet = StyleSheet.create((theme) => ({
     iconFactText: {
         marginLeft: theme.space.s4,
     },
+    linkUnderlined: {
+        textDecorationLine: 'underline',
+    },
     linkHovered: {
         color: theme.colors.text.primary,
     },
     largeSubtitle: {
-        ...happierPageTextMetrics('pageDescription'),
+        // The page header's facts line, so an item reads the same in the pane and as its own page.
+        ...happierPageTextMetrics('meta'),
         marginTop: 0,
     },
     emphasis: {

@@ -1,6 +1,7 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { AxiosError } from 'axios';
-import { SessionFollowObserveInactiveRequestV1Schema, SessionFollowObserveInactiveResponseV1Schema,
+import { SessionFollowObserveInactiveRequestV1Schema, sessionFollowObserveInactiveAnswer,
   SessionFollowPendingReceiversResponseV1Schema, type SessionFollowPendingReceiversResponseV1,
   type SessionFollowObserveInactiveResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
@@ -16,6 +17,8 @@ type FollowObservationUnavailable = Readonly<{
   failure: ServerEndpointErrorClassification;
   diagnostic: Readonly<Record<string, unknown>>;
 }>;
+const pendingSessionFollowReceiversAnswer = answerReader(SessionFollowPendingReceiversResponseV1Schema);
+
 export type InactiveSessionFollowObservationResult = SessionFollowObserveInactiveResponseV1 | null | FollowObservationUnavailable;
 export type PendingSessionFollowReceiversResult = SessionFollowPendingReceiversResponseV1 | null | FollowObservationUnavailable;
 
@@ -33,7 +36,7 @@ export async function fetchInactiveSessionFollowObservations(input: FollowObserv
   authorizeRequest?: FollowObservationRequestProof;
 }>): Promise<InactiveSessionFollowObservationResult> {
   const path = SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.inactiveObservations.replace(':destinationSessionId', encodeURIComponent(input.destinationSessionId));
-  return requestFollowObservation({ ...input, path, responseSchema: SessionFollowObserveInactiveResponseV1Schema,
+  return requestFollowObservation({ ...input, path, responseSchema: sessionFollowObserveInactiveAnswer,
     validate: result => {
       if (result.ok && result.sessionId !== input.destinationSessionId) throw new Error('Inactive Session Follow identity mismatch');
     } });
@@ -42,7 +45,7 @@ export async function fetchInactiveSessionFollowObservations(input: FollowObserv
 /** One Account read selects only receivers whose existing source custody still has work. */
 export async function fetchPendingSessionFollowReceivers(input: FollowObservationScope): Promise<PendingSessionFollowReceiversResult> {
   return requestFollowObservation({ ...input, path: SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.pendingReceivers,
-    responseSchema: SessionFollowPendingReceiversResponseV1Schema });
+    responseSchema: pendingSessionFollowReceiversAnswer });
 }
 
 async function requestFollowObservation<T extends Readonly<{ ok: boolean; error?: string }>>(input: FollowObservationScope & Readonly<{

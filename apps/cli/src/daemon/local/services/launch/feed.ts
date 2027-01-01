@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionOperationSnapshotV1, LocalServiceLauncherSnapshotV1, LocalServiceLaunchTargetV1 } from '@happier-dev/protocol';
 import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { hasUncertainLocalServiceNativeCustodyV1, LocalServiceEstablishmentFailureV1Schema, type DaemonLocalServiceLauncherSnapshotRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { hasUncertainLocalServiceNativeCustodyV1, isLocalServiceStateRunningV1, LocalServiceEstablishmentFailureV1Schema, type DaemonLocalServiceLauncherSnapshotRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 
 import { getHostWorktreePortsOwner, type WorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
 import { canonicalAbsolutePathsEqual, expandHomeDirPath } from '../../../../utils/path/expandHomeDirPath';
@@ -434,15 +434,20 @@ export function createLocalServiceLauncherFeed(
                     ...shownManaged,
                 ].map(target => {
                     const declaration = declarations.get(target.id);
+                    const findingMembers = request?.projection === 'database_finding_sources' && declaration?.databaseFindingMembers
+                        ? { databaseFindingMembers: [...declaration.databaseFindingMembers] } : {};
                     if (target.state !== 'available' || target.serviceState !== 'stopped'
-                        || hasUncertainLocalServiceNativeCustodyV1(target)) return target;
+                        || hasUncertainLocalServiceNativeCustodyV1(target)) {
+                        return target.sourceClass?.kind === 'managed_service' && isLocalServiceStateRunningV1(target.serviceState)
+                            && findingMembers.databaseFindingMembers
+                            ? { ...target, ...findingMembers } : target;
+                    }
                     if (!declaration) return target.declaration
                         ? { ...target, unavailableReason: 'launcher_start_declaration_unavailable' } : target;
                     // Start means review this declaration. The existing Start owner
                     // still admits its current files, placement and execution policy.
                     return { ...target, workspace: declaration.workspace, declaration: declaration.declaration,
-                        ...(request?.projection === 'database_finding_sources' && declaration.databaseFindingMembers
-                            ? { databaseFindingMembers: [...declaration.databaseFindingMembers] } : {}),
+                        ...findingMembers,
                         actions: [...target.actions, 'start' as const] };
                 }), (input.startOperations?.() ?? []).filter(operation => ownSession === undefined || ownSessionId !== undefined && operation.scope.sessionId === ownSessionId),
                     input.machineId, workspaceScopePaths))

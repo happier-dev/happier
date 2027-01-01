@@ -1,10 +1,10 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { z } from "zod/mini";
 import type { RouteShorthandOptions, FastifyRequest } from "fastify";
 import { DIRECT_ROUTE_GRANT_TTL_MS, clampDirectRouteGrantTtlMs } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
-import { DirectRouteGrantScopeV1Schema, VoiceMediaGrantScopeV1Schema, LiveStreamGrantScopeV1Schema, TcpTunnelGrantScopeV1Schema, type DirectRouteGrantScopeV1, type LiveStreamGrantScopeV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
+import { VoiceMediaGrantScopeV1Schema, LiveStreamGrantScopeV1Schema, TcpTunnelGrantScopeV1Schema, type LiveStreamGrantScopeV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
 import { DirectRouteGrantRequestV2Schema, type DirectRouteGrantScopeV2, type IrohPeerRouteBindingV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { MachineLiveStreamCapsV1Schema, MachineLiveStreamSourceAdmissionV1Schema, type MachineLiveStreamCapsV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineLiveStreamCodecIdV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { PeerTcpTunnelDestinationV1Schema } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v1';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
@@ -43,7 +43,6 @@ import {
 } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import {
-    mintDirectRouteGrantV1,
     mintDirectRouteGrantV2,
     isWorkspaceSyncMachineCarrierGrant,
     resolvePeerMediationGrantSigningConfig,
@@ -86,15 +85,6 @@ export type RegisterPeerMediationGrantRoutesOptions = Readonly<{
     readMachineIrohTransportEndpointAuthority?: (params: Readonly<{ machineId: string }>) => Promise<MachineIrohEndpointAuthorityV1 | null>;
     verifyViewerSocketOwnership?: PeerMediationViewerSocketOwnershipVerifier;
 }>;
-
-const LoopbackPeerMediationGrantRequestSchema = z.strictObject({
-    machineId: z.string().check(z.minLength(1)),
-    flowKind: z.enum(["bounded_transfer", "tcp_tunnel", "voice_media", "live_stream", "machine_rpc"]),
-    routeKind: z.literal("loopback_direct"),
-    endpointFingerprint: z.string().check(z.minLength(1)),
-    ttlMs: z.number().check(z.int(), z.positive()),
-    scope: DirectRouteGrantScopeV1Schema,
-});
 
 // Native machine/1 grants use the same signed grant authority as loopback
 // mediation, but are admitted only for the endpoint-bound Iroh route. The
@@ -143,7 +133,6 @@ const VoiceMediaServerRelayAuthorizationRequestSchema = z.strictObject({
 
 const PeerMediationGrantRequestSchema = z.union([
     DirectRouteGrantRequestV2Schema,
-    LoopbackPeerMediationGrantRequestSchema,
     LiveStreamServerRelayAuthorizationRequestSchema,
     TcpTunnelServerRelayAuthorizationRequestSchema,
     VoiceMediaServerRelayAuthorizationRequestSchema,
@@ -193,7 +182,7 @@ function createPeerMediationGrantSigningGatePreHandler(
 
 function resolveRouteGrantTtlMs(input: Readonly<{
     flowKind: PeerFlowKindV1;
-    scope: DirectRouteGrantScopeV1 | DirectRouteGrantScopeV2;
+    scope: DirectRouteGrantScopeV2;
     requestedTtlMs: number;
 }>): number {
     if (input.flowKind === "bounded_transfer") {
@@ -490,8 +479,7 @@ export function registerPeerMediationGrantRoutes(
         // Preview authority belongs to its access owner. Service exports use
         // only the endpoint-bound V2 carrier and B's local export admission.
         if (parsed.data.scope.kind === 'tcp_tunnel' && (parsed.data.scope.preview
-            || parsed.data.scope.serviceExport && !("v" in parsed.data && parsed.data.v === 2
-                && parsed.data.routeKind === 'iroh_peer'))) {
+            || parsed.data.scope.serviceExport && parsed.data.routeKind !== 'iroh_peer')) {
             return { ok: false, reasonCode: 'invalid_scope', receipt: PEER_MEDIATION_RECEIPTS.routeGrantRejected };
         }
 
@@ -625,13 +613,13 @@ export function registerPeerMediationGrantRoutes(
                     || binding.homeServerIdentityId !== await getOrCreateServerIdentityId()) return sourceDenied;
                 const admitted = await inReadSnapshot(async tx => {
                     const machine = await tx.machine.findUnique({ where: { id: sourceAdmission.payload.machineId }, select: {
-                        accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+                        accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true,
                     } });
-                    if (!machine?.installationPublicKey || classifyMachineAvailabilityState(machine) !== 'available'
+                    if (!machine?.installationMlDsa65PublicKey || classifyMachineAvailabilityState(machine) !== 'available'
                         || machine.accountId !== sourceAdmission.payload.accountId
                         || machine.installationId !== sourceAdmission.payload.installationId
                         || !verifyMachineInstallationProof({ payload: sourceAdmission.payload,
-                            proof: sourceAdmission.proof, publicKey: machine.installationPublicKey })) return null;
+                            proof: sourceAdmission.proof, publicKey: machine.installationMlDsa65PublicKey })) return null;
                     if (binding.sessionBrowserSessionId) {
                         if (binding.streamFamily !== 'browser.streamed') return null;
                         const decision = await resolveSessionAccessForOperation(tx, { accountId,
@@ -716,9 +704,7 @@ export function registerPeerMediationGrantRoutes(
             });
         }
 
-        const irohBinding: IrohPeerRouteBindingV2 | undefined = "iroh" in parsed.data
-            ? parsed.data.iroh
-            : undefined;
+        const irohBinding = parsed.data.iroh;
         const childAdmission = request.externalActionDeploymentChildMachineRead;
         const childSigner = request.externalActionDeploymentChildSigner;
         const workspaceCarrier = isWorkspaceSyncMachineCarrierGrant({
@@ -762,7 +748,7 @@ export function registerPeerMediationGrantRoutes(
             validatedTargetEndpoint = directAdmissionResult.targetEndpoint;
         }
 
-        const directGrantInput = {
+        const minted = mintDirectRouteGrantV2({
             accountId: childAdmission && childSigner && !serviceExportCarrier ? childSigner.custodianAccountId : accountId,
             machineId: parsed.data.machineId,
             flowKind: parsed.data.flowKind,
@@ -778,27 +764,14 @@ export function registerPeerMediationGrantRoutes(
             signingKey: {
                 keyId: signing.keyId,
                 secretKey: signing.secretKey,
-                expiresAt: signing.capability.expiresAt,
             },
-        };
-        if ("v" in parsed.data && parsed.data.v === 2) {
-            const minted = mintDirectRouteGrantV2({
-                ...directGrantInput,
-                scope: parsed.data.scope,
-                ...(parsed.data.scope.kind === 'machine_rpc'
-                    ? { callerAuthority: request.authAuthority === 'present_user' ? 'present_user' as const : 'account_automation' as const }
-                    : {}),
-                ...(irohBinding ? { iroh: irohBinding } : {}),
-                ephemeralPublicKeyBase64Url: parsed.data.ephemeralPublicKeyBase64Url,
-            });
-            if (minted.ok && validatedTargetEndpoint) {
-                return { ...minted, targetEndpoint: validatedTargetEndpoint };
-            }
-            return minted;
-        }
-        return mintDirectRouteGrantV1({
-            ...directGrantInput,
-            scope: DirectRouteGrantScopeV1Schema.parse(parsed.data.scope),
+            scope: parsed.data.scope,
+            ...(parsed.data.scope.kind === 'machine_rpc'
+                ? { callerAuthority: request.authAuthority === 'present_user' ? 'present_user' as const : 'account_automation' as const }
+                : {}),
+            ...(irohBinding ? { iroh: irohBinding } : {}),
+            ephemeralPublicKeyBase64Url: parsed.data.ephemeralPublicKeyBase64Url,
         });
+        return minted.ok && validatedTargetEndpoint ? { ...minted, targetEndpoint: validatedTargetEndpoint } : minted;
     });
 }

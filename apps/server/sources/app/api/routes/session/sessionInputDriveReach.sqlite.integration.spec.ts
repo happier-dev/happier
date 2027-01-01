@@ -32,7 +32,7 @@ async function createBoundMachine(params: Readonly<{
             accountId: params.accountId,
             signInId: verified.signIn.id,
             installationId: `inst-${machineId}`,
-            installationPublicKey: randomBytes(32),
+            installationMlDsa65PublicKey: randomBytes(32),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,

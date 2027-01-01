@@ -23,7 +23,7 @@ import { buildExpoDevEnv } from '../../../../apps/stack/scripts/utils/dev/expo_d
 const repoRoot = resolve(import.meta.dirname, '..', '..', '..', '..');
 const NAME = SOURCE_RUNNER_PUBLIC_KEY_EXPO_ENV;
 // A test-only public key line (zero key bytes); builders must never pass any inherited value through.
-const KEY_LINE = Buffer.concat([Buffer.from('Ed'), Buffer.alloc(40, 1)]).toString('base64');
+const KEY_LINE = Buffer.concat([Buffer.from('SL'), Buffer.alloc(40, 1)]).toString('base64');
 const inherited = Object.freeze({ PATH: process.env.PATH ?? '', [NAME]: KEY_LINE });
 
 test('the app reads its source Runner key from the variable the builders own', () => {

@@ -59,7 +59,7 @@ beforeEach(() => {
 async function openArea(context?: () => WidgetSurfaceContext, wrapper?: React.ComponentType<React.PropsWithChildren>) {
   return renderHook(() => {
     const execution = useMountedActionExecution({ serverId: runtime.serverId, accountId: 'account-a' });
-    return { ...usePublicProfileWidgetArea(runtime.serverId, execution, undefined, context?.()), execution };
+    return { ...usePublicProfileWidgetArea(runtime.serverId, execution, context?.()), execution };
   }, { wrapper });
 }
 

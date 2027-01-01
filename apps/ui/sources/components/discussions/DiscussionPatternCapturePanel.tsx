@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import { readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import type {
   WorkflowDefinitionCaptureRequestV1,
   WorkflowDefinitionCaptureResultV1,
@@ -47,6 +49,8 @@ import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 import { DiscussionSheetHeader } from './DiscussionInviteSheet';
+import { splitTaskResultLead } from './DiscussionTaskResult';
+import { readDiscussionMessagePreview } from './discussionTimelineProjection';
 import type { useDiscussionWorkflowCapture } from './useDiscussionWorkflowCapture';
 
 /** A committed message the person can build a pattern from, as the thread shows it. */
@@ -55,6 +59,19 @@ export type DiscussionPatternCaptureMessage = Readonly<{
   author: string;
   text: string;
 }>;
+
+/** A message as one line, as the Discussion's row reads it; a Task's result by the headline its card leads with. */
+export function readPatternCaptureMessageText(
+  message: Pick<DiscussionOpenedMessageV1, 'content' | 'producerV1'>,
+  labels: Parameters<typeof readDiscussionMessagePreview>[1],
+): string {
+  const { content } = message;
+  const words = content && 'parts' in content && readDiscussionReturnedTask(message)
+    ? readDiscussionReturnedTaskWords(content) : null;
+  const lead = words && splitTaskResultLead(words.parts.map((part) => part.t === 'text' ? part.text : '').join('')).lead;
+  return readDiscussionMessagePreview(words && lead ? { ...words, parts: [{ t: 'text', text: lead }] } : words ?? content, labels)
+    ?? t('session.collaboration.discussion.contentUnavailable');
+}
 
 type Capture = ReturnType<typeof useDiscussionWorkflowCapture>;
 type DiscussionDraft = WorkflowDefinitionCaptureResultV1;
@@ -126,16 +143,28 @@ export type WorkflowCaptureChoices = Readonly<{
   state?: Readonly<{ kind: 'loading' }> | Readonly<{ kind: 'failed'; error: unknown; onRetry: () => void }>;
 }>;
 
-type WorkflowCaptureCopy = Readonly<{
+type CaptureChoiceCopy = Readonly<{
   icon: IconName;
   title: string;
   subtitle: string;
   choose: string;
-  empty: string;
+  /** What an empty list says; without its own title there is nothing to save yet. */
+  emptyTitle?: string;
+  empty?: string;
+}>;
+
+type WorkflowCaptureCopy = CaptureChoiceCopy & Readonly<{
   change: string;
   needsReview: string;
   privacy: string;
   roleInput: string;
+}>;
+
+type CapturePanelPlace = Readonly<{
+  open: boolean;
+  anchorRef?: React.RefObject<View | null>;
+  anchor?: PopoverAnchor;
+  onClose: () => void;
 }>;
 
 const PANEL_WIDTH = 440;
@@ -226,6 +255,8 @@ function DiscussionPatternCaptureEditor(
   }, [capture, name, props.discussionTitle]);
 
   const draft = state.draft;
+  // The captured text also carries facts for the Agent, such as an unverified guest; people read the message itself.
+  const messageTexts = new Map(props.messages.map((message) => [message.id, message.text]));
   const blocked = new Set(draft?.unresolved.map((item) => item.messageId)).size;
   const sourceCount =
     draft?.provenance.messages.length ?? state.request?.messageIds.length ?? 0;
@@ -261,7 +292,7 @@ function DiscussionPatternCaptureEditor(
           definition: draft.definition,
           inputs: draft.inputs,
           steps: draft.steps.map(({ messageId, dependsOnMessageIds, ...step }) => ({
-            ...step, id: messageId, usesIds: dependsOnMessageIds })),
+            ...step, text: messageTexts.get(messageId) ?? step.text, id: messageId, usesIds: dependsOnMessageIds })),
         } : null,
         openPoints: draft?.unresolved.map((item) => ({ stepId: item.messageId, blocks: true,
           text: t(`workflows.start.capture.reasons.${item.reason}`) })) ?? [],
@@ -290,11 +321,7 @@ export function toggled(previous: ReadonlySet<string>, id: string): ReadonlySet<
  * Make a Workflow of what happened: choose the pieces, settle what is open, then open the unsaved draft in the
  * editor. A Discussion's messages and a Session's work both come here; each keeps its own reads and handoff.
  */
-export function WorkflowCapturePanel(props: Readonly<{
-  open: boolean;
-  anchorRef?: React.RefObject<View | null>;
-  anchor?: PopoverAnchor;
-  onClose: () => void;
+export function WorkflowCapturePanel(props: CapturePanelPlace & Readonly<{
   copy: WorkflowCaptureCopy;
   name: string;
   onNameChange: (name: string) => void;
@@ -307,6 +334,111 @@ export function WorkflowCapturePanel(props: Readonly<{
   accountLifetime: ServerAccountScopeLifetime;
 }>) {
   const { choices, copy } = props;
+  return (
+    <CapturePanelFrame
+      {...props}
+      action={choices ? (
+        <RoundButton
+          testID="discussion-pattern-capture-review"
+          size="small"
+          title={t('workflows.start.capture.reviewSteps')}
+          disabled={choices.chosen.size === 0 || choices.state !== undefined}
+          onPress={choices.onReview}
+        />
+      ) : (
+        <OpenInEditorButton disabled={!props.canOpenEditor} loading={props.openingEditor} onPress={props.onOpenEditor} />
+      )}
+    >
+      {choices ? (
+        <Choose choices={choices} copy={copy} />
+      ) : (
+        <Review
+          review={props.review}
+          copy={copy}
+          name={props.name}
+          onNameChange={props.onNameChange}
+          accountLifetime={props.accountLifetime}
+        />
+      )}
+    </CapturePanelFrame>
+  );
+}
+
+const NONE_CHOSEN: ReadonlySet<string> = new Set();
+
+/**
+ * Choose from what happened and open an editor with it, when there are no steps to settle first. Choosing nothing is
+ * fine, and so is work that can't be read: what always comes along is enough to start. The choice outlives a refusal.
+ */
+export function CaptureChoicePanel(props: CapturePanelPlace & Readonly<{
+  copy: CaptureChoiceCopy;
+  groups: WorkflowCaptureChoices['groups'];
+  state?: WorkflowCaptureChoices['state'];
+  /** Gets the chosen rows in reading order; answers why the editor didn't open, or `null` once it has. */
+  openEditor: (chosenIds: readonly string[]) => Promise<string | null>;
+}>) {
+  const { groups, onClose, state } = props;
+  const [chosen, setChosen] = React.useState(NONE_CHOSEN);
+  const [opening, setOpening] = React.useState(false);
+  const [problem, setProblem] = React.useState<string | null>(null);
+  // A second press can arrive before the button draws as busy.
+  const running = React.useRef(false);
+  const openEditor = async () => {
+    if (running.current) return;
+    running.current = true;
+    setOpening(true);
+    setProblem(null);
+    try {
+      const refusal = await props.openEditor(groups.flatMap((group) => group.items)
+        .filter((item) => chosen.has(item.id)).map((item) => item.id));
+      if (refusal === null) onClose();
+      else setProblem(refusal);
+    } finally {
+      running.current = false;
+      setOpening(false);
+    }
+  };
+  const choices = { groups, state, chosen, onToggle: (id: string) => {
+    setProblem(null);
+    setChosen((current) => toggled(current, id));
+  } };
+  return (
+    <CapturePanelFrame
+      {...props}
+      action={<OpenInEditorButton disabled={state?.kind === 'loading'} loading={opening} onPress={() => { void openEditor(); }} />}
+    >
+      {problem === null ? null : (
+        <SurfaceStateCard
+          testID="discussion-pattern-capture-problem"
+          size="line"
+          layout="inline"
+          kind="warning"
+          accessibilitySemantics="alert"
+          title={problem}
+        />
+      )}
+      <Choose choices={choices} copy={props.copy} />
+    </CapturePanelFrame>
+  );
+}
+
+function OpenInEditorButton(props: Readonly<{ disabled: boolean; loading: boolean; onPress: () => void }>) {
+  return (
+    <RoundButton
+      testID="discussion-pattern-capture-open-editor"
+      size="small"
+      title={t('workflows.start.capture.openInEditor')}
+      {...props}
+    />
+  );
+}
+
+function CapturePanelFrame(props: CapturePanelPlace & Readonly<{
+  copy: Pick<CaptureChoiceCopy, 'icon' | 'title' | 'subtitle'>;
+  action: React.ReactNode;
+  children: React.ReactNode;
+}>) {
+  const { copy } = props;
   const footer = (
     <RoundButtonSizeScope size="small" presentation="uniform">
       <View style={styles.footer}>
@@ -318,24 +450,7 @@ export function WorkflowCapturePanel(props: Readonly<{
           onPress={props.onClose}
         />
         <View style={styles.footerEnd}>
-          {choices ? (
-            <RoundButton
-              testID="discussion-pattern-capture-review"
-              size="small"
-              title={t('workflows.start.capture.reviewSteps')}
-              disabled={choices.chosen.size === 0 || choices.state !== undefined}
-              onPress={choices.onReview}
-            />
-          ) : (
-            <RoundButton
-              testID="discussion-pattern-capture-open-editor"
-              size="small"
-              title={t('workflows.start.capture.openInEditor')}
-              disabled={!props.canOpenEditor}
-              loading={props.openingEditor}
-              onPress={props.onOpenEditor}
-            />
-          )}
+          {props.action}
         </View>
       </View>
     </RoundButtonSizeScope>
@@ -376,17 +491,7 @@ export function WorkflowCapturePanel(props: Readonly<{
           footer={footer}
         >
           <View testID="discussion-pattern-capture" style={styles.body}>
-            {choices ? (
-              <Choose choices={choices} copy={copy} />
-            ) : (
-              <Review
-                review={props.review}
-                copy={copy}
-                name={props.name}
-                onNameChange={props.onNameChange}
-                accountLifetime={props.accountLifetime}
-              />
-            )}
+            {props.children}
           </View>
         </FloatingOverlay>
       )}
@@ -394,7 +499,7 @@ export function WorkflowCapturePanel(props: Readonly<{
   );
 }
 
-function Choose({ choices, copy }: Readonly<{ choices: WorkflowCaptureChoices; copy: WorkflowCaptureCopy }>) {
+function Choose({ choices, copy }: Readonly<{ choices: Omit<WorkflowCaptureChoices, 'onReview'>; copy: CaptureChoiceCopy }>) {
   const { state } = choices;
   if (state) {
     return state.kind === 'loading' ? (
@@ -430,7 +535,7 @@ function Choose({ choices, copy }: Readonly<{ choices: WorkflowCaptureChoices; c
         size="line"
         layout="inline"
         kind="empty"
-        title={t('workflows.start.capture.emptyTitle')}
+        title={copy.emptyTitle ?? t('workflows.start.capture.emptyTitle')}
         reason={copy.empty}
       />
     );

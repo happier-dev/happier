@@ -22,7 +22,7 @@ const pressed = ManagedAcquireAgentStartV1Schema.parse({
     permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} },
 });
 
-it('starts the Session exactly as the App handed it over, so nothing goes back to the person', async () => {
+it.each([false, true])('starts the Session as the App handed it over (additive Home answer: %s)', async (additive) => {
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'person', tokenEpoch: 1,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
   const settled: unknown[] = [];
@@ -30,6 +30,7 @@ it('starts the Session exactly as the App handed it over, so nothing goes back t
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: {
       id: machineId, installationId: 'installation-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
       access: { custodian: { accountId: 'person', displayName: 'Person' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
@@ -43,8 +44,11 @@ it('starts the Session exactly as the App handed it over, so nothing goes back t
     if (path === '/v1/machines/managed/home-creation') {
       const asked = ManagedHomeCreationInputV1Schema.parse(body);
       if (asked.settled) settled.push(asked.settled);
-      return { status: 200, data: ManagedHomeCreationOutputV1Schema.parse({ creation: asked.settled ? null
-        : { managedId: 'managed-1', requestId: 'press-1', agentStart: pressed } }) };
+      const answer = ManagedHomeCreationOutputV1Schema.parse({ creation: asked.settled ? null
+        : { managedId: 'managed-1', requestId: 'press-1', agentStart: pressed } });
+      return { status: 200, data: additive
+        ? { ...answer, newerAnswer: true, creation: answer.creation && { ...answer.creation, newerCreation: true } }
+        : answer };
     }
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
     if (path === '/v1/actions/session.spawn_new/execution-authorization') {
@@ -65,7 +69,7 @@ it('starts the Session exactly as the App handed it over, so nothing goes back t
   });
 
   await finishHomeCreation({ credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://home.example', homeId, machineId,
-    isCurrent: async () => true, signal: new AbortController().signal, finishSetup: async () => null });
+    isCurrent: async () => true, signal: new AbortController().signal, finishSetup: async () => ({ homeCreation: true, failure: null }) });
 
   expect(settled).toEqual([]);
   expect(starts).toEqual([expect.objectContaining({
@@ -74,7 +78,11 @@ it('starts the Session exactly as the App handed it over, so nothing goes back t
   })]);
 });
 
-it('starts no kept Run when this computer holds the keys of an encrypted Account, whatever the Home says', async () => {
+it.each([
+  { kept: 'Run', mode: 'plain' },
+  { kept: 'Session', mode: 'plain' },
+  { kept: 'Session', mode: 'e2ee' },
+])('starts no kept $kept on the computer of an encrypted Account when the Home says $mode', async ({ kept, mode }) => {
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'person', tokenEpoch: 1,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
   const keptRun = ManagedAcquireRunStartV1Schema.parse({ directory: '/work', workflowRun: { runId: '3f0c5b1e-6a0d-4c3e-9d53-1f0a3a7f2b11', source: { kind: 'inline', definition: {
@@ -82,7 +90,7 @@ it('starts no kept Run when this computer holds the keys of an encrypted Account
   const settled: unknown[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     throw new Error(`Unexpected read: ${path}`);
   });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -91,11 +99,11 @@ it('starts no kept Run when this computer holds the keys of an encrypted Account
     const asked = ManagedHomeCreationInputV1Schema.parse(body);
     if (asked.settled) settled.push(asked.settled);
     return { status: 200, data: ManagedHomeCreationOutputV1Schema.parse({ creation: asked.settled ? null
-      : { managedId: 'managed-1', requestId: 'press-1', agentStart: keptRun } }) };
+      : { managedId: 'managed-1', requestId: 'press-1', agentStart: kept === 'Run' ? keptRun : pressed } }) };
   });
 
   await finishHomeCreation({ credentials: { token, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
-    serverHttpBaseUrl: 'https://home.example', homeId, machineId, isCurrent: async () => true, signal: new AbortController().signal, finishSetup: async () => null });
+    serverHttpBaseUrl: 'https://home.example', homeId, machineId, isCurrent: async () => true, signal: new AbortController().signal, finishSetup: async () => ({ homeCreation: true, failure: null }) });
 
   expect(settled).toEqual([{ requestId: 'press-1', errorCode: 'account_mode_downgrade_unverified' }]);
 });

@@ -76,6 +76,10 @@ export async function runMemberComputerRuntimeInternal(input: Readable, output: 
             request.maxImageDimension === undefined ? undefined : { maxImageDimension: request.maxImageDimension });
           return { ...frame, pngBase64: png.toString('base64') };
         }
+        case 'probeWindow':
+          if (request.target.kind !== 'window') throw memberComputerUnavailable();
+          await driver.probeWindow(request.target);
+          return true;
         case 'input': return await driver.input(request.target, request.captureId, request.operation, { signal: controller!.signal });
         case 'clipboard': return driver.clipboard ? await driver.clipboard(request.target, request.operation, { signal: controller!.signal })
           : { ok: false, code: 'clipboard_not_supported' };

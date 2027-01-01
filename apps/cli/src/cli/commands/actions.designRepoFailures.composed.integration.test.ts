@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { createOtherComputerSignInToken, registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -41,7 +42,7 @@ import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design
 import type { RpcHandler } from '@/api/rpc/types';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -246,7 +247,6 @@ it.each(['yes', 'no', 'headless', 'json'] as const)('presents the Design work cr
 });
 
 it('preserves repo failures and admits retained Explore and Keep best through public Design Actions and CLI JSON', async () => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', undefined);
     onTestFinished(() => {
         vi.unstubAllEnvs();
     });
@@ -335,7 +335,7 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
     const installedCredentials = credentials(installedId);
     const machine = {
         id: machineId, kind: 'persistent', active: true, installationId: installation.installationId,
-        installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'),
+        installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
         revokedAt: null, replacedByMachineId: null,
         access: { custodian: { accountId: installedId, displayName: 'Machine custodian' },
             role: 'manage', resourceMode: 'plain', accessState: 'ready' },
@@ -421,7 +421,7 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
             if (!projected) throw new Error('Requester custody did not project');
             // Their own settings decide which tools their work may use here.
             const snapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-                scopeKey: resolveAccountSettingsScopeKeyForToken(credentials(requesterId).token) };
+                scopeKey: resolveAccountSettingsScopeKey({ token: credentials(requesterId).token }) };
             const authorization = rebindRequesterAccountActionContext(projected, projected, {
                 authorization: projected, credentials: credentials(requesterId), serverHttpBaseUrl: origin, isCurrent,
                 savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: credentials(requesterId), snapshot,
@@ -520,6 +520,17 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
             home: { title: 'Copy Design to Home', surfaces: ['cli'], dangerLevel: 'safe', run: async () => null },
             repo: { title: 'Copy Design to repository', surfaces: ['cli'], dangerLevel: 'safe', run: async () => null },
         } });
+        const callerWork = new AbortController();
+        const callerCredentials = credentials(requesterId);
+        // Keep the requester's operation current while the other Account decides in this process.
+        const callerOperation = createInvocationSavedSecretOperationContextV1({
+            credentials: callerCredentials, serverHttpBaseUrl: origin,
+            snapshot: {
+                source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+                scopeKey: resolveAccountSettingsScopeKey(callerCredentials),
+            },
+            isCurrent: async () => !callerWork.signal.aborted,
+        });
         const callerRuntime = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: caller.manifest,
             files: { 'daemon.mjs': `export function activate(api) {
                 api.actions.register('read', (input, context) => context.services.actions.execute({ pluginId: '${DESIGN_PLUGIN_ID}', localId: '${DESIGN_ACTION_IDS.read}' }, input));
@@ -529,11 +540,11 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
             pluginIds: [DESIGN_PLUGIN_ID, callerId],
             resolveCurrentMachineId: () => machineId,
             externalActionHomeBinding: { serverId, serverIdentityId: serverId },
-            scopedActionRuntime: { credentials: credentials(requesterId),
-                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }) },
+            scopedActionRuntime: { credentials: callerCredentials,
+                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
+                savedSecretOperationContext: callerOperation },
         } });
         onTestFinished(() => callerRuntime.dispose());
-        const callerWork = new AbortController();
         onTestFinished(() => callerWork.abort());
         const pluginInvoke = (localId: string, input: JsonValue) => executeAppliedDaemonPluginActionWithController({
             actionId: buildQualifiedPluginContributionKey({ pluginId: callerId, localId }), input,

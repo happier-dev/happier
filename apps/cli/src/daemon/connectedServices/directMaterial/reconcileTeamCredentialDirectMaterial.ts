@@ -184,7 +184,6 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
       };
       let items: TeamCredentialDirectMaterialUpsertRequestV1['items'] = [];
       let budget = createServerHttpRequestBodyItemBudgetV1({ items });
-      const preparedRecipients = new Map(page.recipients.map(recipient => [recipient.recipientAccountId, recipient]));
       const flush = async (): Promise<TeamCredentialDirectMaterialReconcileResult | null> => {
         if (!items.length) return null;
         // Confirm the capture before reading the current Home bindings.
@@ -204,7 +203,6 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
             const recipient = currentRecipients.get(item.recipientAccountId);
             if (!recipient || recipient.recipientMode !== item.recipientMode
               || recipient.recipientContentPublicKeyFingerprint !== item.recipientContentPublicKeyFingerprint
-              || recipient.recipientContentPublicKey !== preparedRecipients.get(item.recipientAccountId)?.recipientContentPublicKey
               || recipient.expectedStoredSourceVersion !== item.expectedStoredSourceVersion) return await fail('source_changed');
           }
           input.signal?.throwIfAborted();
@@ -269,9 +267,6 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
             recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
             ...(recipient.signedXWingRecipient ? { signedXWingRecipient: recipient.signedXWingRecipient } : {}),
             ...(recipient.recipientEd25519Pk ? { recipientEd25519Pk: recipient.recipientEd25519Pk } : {}),
-            ...(recipient.recipientContentPublicKey
-              ? { recipientContentPublicKey: Buffer.from(recipient.recipientContentPublicKey, 'base64') }
-              : {}),
           },
           homeServerIdentityId: page.homeServerIdentityId,
           teamId: page.teamId,

@@ -82,6 +82,14 @@ describe('client placement delivery after canonical admission', () => {
     expect(parseClientActionDispatchResult('usage.history.read', { v: 1,
       execution: { ...success, automationNotices: [{ code: 'unknown_notice', reason: 'not_found' }] } })).toBeNull();
   });
+  it('reads an additive approval receipt from the answering client', () => {
+    const actionId = WORKFLOW_AUTHORING_ACTION_ID.draftSave;
+    const receipt = { kind: 'approval_request_created', artifactId: 'approval-a', actionId };
+    expect(parseClientActionDispatchResult(actionId, {
+      v: 1,
+      execution: { ok: true, result: { ...receipt, newerHomeField: true } },
+    })).toEqual({ ok: true, result: receipt });
+  });
   it('distinguishes a missing answering view from an unavailable navigation host', async () => {
     expect(clientActionUnavailable('session.pending.next'))
       .toEqual({ ok: true, result: { status: 'unavailable', reason: 'noClient' } });

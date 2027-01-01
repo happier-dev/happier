@@ -23,7 +23,7 @@ import { createRunnerAgentProjectLaunchInvocation } from "@/daemon/agentRuntime/
 import { createRunSetupQuestion } from "@/agent/runtime/bridges/executionRun/executionRunProjectSetup";
 import type { ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import { readRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
-import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from "@happier-dev/protocol/execution/runs/responseSchemas";
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunStopResponseSchema } from "@happier-dev/protocol/execution/runs/responseSchemas";
 import { getActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
 import { SESSION_RPC_METHODS } from "@happier-dev/protocol/rpc/methods";
 import type { RunnerDaemonPluginServicesPreparationCauseV1 } from "@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol";
@@ -41,6 +41,7 @@ import { createProviderCatalogAdmissionError } from "@/providers/settings/read";
 import type { CurrentMachineExecutionOriginContext } from "@/api/machine/resolveCurrentMachineExecutionOriginContext";
 import { createRunnerExecutionRunSnapshots } from "@/daemon/agentRuntime/runnerExecutionRunSnapshots";
 import { createRunnerManagedServicesClient, type RunnerManagedServicesCustodyDispatchV1, type RunnerManagedProviderCustodyScopeV1 } from "@/agent/runtime/session/process/runnerManagedServicesCustody";
+import { withAdmittedAgentAccountSettings } from '@/plugins/runtime/agentPluginSettings';
 import { openRequesterAccountSettings, readSessionRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
 import { deferSessionRpcEncryption } from "@/session/services/resolveSessionTransportContext";
 import { callSessionRpc } from "@/session/transport/rpc/sessionRpc";
@@ -76,7 +77,7 @@ import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { RunnerDaemonProviderTransitionPreparationV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { readScopedSessionLaunchProject } from '../spawn/readScopedSessionStartProject';
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { recordRunningModelBinding, startedOnManagedModel } from './runningModelBinding';
+import { recordRunningModelBinding, startedOnManagedModel, type AdmittedSessionProviderDelivery } from './runningModelBinding';
 
 type RunnerProviderTransitionInput = NonNullable<Parameters<
   Parameters<typeof createRunnerDaemonPluginServicesHost>[0]['createInvocation']
@@ -126,7 +127,10 @@ getApiMachineForSessions: () => ApiMachineClient | null;
     agentId: CatalogAgentId;
     lease: Awaited<ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>>;
     launchResourceScope: ReturnType<typeof createProviderLaunchResourceScope>;
-  }>) => Promise<RunnerDaemonProviderTransitionPreparationV1>;
+  }>) => Promise<Readonly<{
+    preparation: RunnerDaemonProviderTransitionPreparationV1;
+    delivery?: AdmittedSessionProviderDelivery;
+  }>>;
   runnerExecutionRunSnapshots: ReturnType<typeof createRunnerExecutionRunSnapshots>;
   acquireDaemonPluginRuntimeRegistryLease: () => ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>;
   createSessionManagedProviderCustodyDispatch: (scope: RunnerManagedProviderCustodyScopeV1) => Promise<RunnerManagedServicesCustodyDispatchV1>;
@@ -405,11 +409,12 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               bootstrap: providerRequester.bootstrap,
             };
           }
-          const providerTransitionPreparation = providerTransition && providerTransitionScope
+          const preparedProviderTransition = providerTransition && providerTransitionScope
             ? await prepareProviderTransition({
               ...providerTransition, sessionId, tracked, requester: providerRequester,
               agentId: retainedAgent.agentId, lease, launchResourceScope: providerTransitionScope,
             }) : null;
+          const providerTransitionPreparation = preparedProviderTransition?.preparation ?? null;
           preparationStage = 'managed_provider';
           const savedSecretOperationContext = providerRequester?.bootstrap.savedSecretOperationContext;
           const requireRequesterProviderAuthority = () => {
@@ -1697,6 +1702,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   throw new PluginError({ code: 'project_requester_credentials_unavailable', message: 'Run controller custody is unavailable' });
                 }
                 let installedAccountRuntime: Awaited<ReturnType<ApiMachineClient['resolveProjectFiniteRuntime']>> = null;
+                let installedHomeConnection: ApiMachineClient['homeReadConnection'] | undefined;
                 const scoped = tracked.scopedSessionRequester;
                 const callRunControl = async (method: string) => {
                   if (requester && !await requester.isCurrent()) throw new PluginError({
@@ -1723,7 +1729,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   const ended = runSnapshot?.runnerEnded.signal;
                   try {
                     ended?.throwIfAborted();
-                    return ExecutionRunGetResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).run;
+                    return ExecutionRunGetResponseAnswerSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).run;
                   } catch (error) {
                     const kept = ended?.aborted ? await reconcileRetainedExecutionRunRecord(correlationId, { nowMs: Date.now() }) : null;
                     if (!kept || kept === 'unavailable') throw error;
@@ -1742,6 +1748,11 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   // The runner keeps the admitted launch before any process of the Run starts.
                   readRunRequest: async () => (await readRetainedExecutionRunRecord(correlationId))?.state.launch?.actionRequestAttributionV1,
                   } : { followsSessionTurns: true,
+                    readAdmittedProjectPlacement: () => {
+                      const birth = tracked.readPendingForegroundLaunch?.(sessionId);
+                      if (!birth || birth.directory !== invocationContext.cwd) return undefined;
+                      return () => birth.isCurrent() ? birth.projectPlacement : undefined;
+                    },
                     // The operation goes when the Agent opened. From then on, and in a Session that starts again by itself, nobody waits for a question.
                     reopensUnasked: () => !tracked.projectSetupOperation
                       && Boolean(tracked.agentRuntimeDaemonServiceSessionOpenAttestation || tracked.reopensSession) }),
@@ -1767,6 +1778,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                     ...(invocationContext.secretReferenceOverlay ? { secretReferenceOverlay: invocationContext.secretReferenceOverlay } : {}),
                   },
                   isCurrent: () => authorizeOperation(undefined, { recordRefusal: true }),
+                  readInstalledHomeConnection: () => installedHomeConnection,
                   ...(!requester ? { resolveInstalledAccountRuntime: async (requestSignal: AbortSignal) => {
                     const refuse = (reason: 'requester_unknown' | 'requester_separated' | 'machine_client_unavailable'
                       | 'finite_runtime_unavailable' | 'account_mismatch' | 'machine_mismatch'): null => {
@@ -1784,6 +1796,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                     if (runtime.accountId !== identity.requester.accountId) return refuse('account_mismatch');
                     if (runtime.machineId !== identity.requester.machineId) return refuse('machine_mismatch');
                     installedAccountRuntime = { ...runtime, requesterIdentity: identity };
+                    installedHomeConnection = machine.homeReadConnection;
                     return installedAccountRuntime;
                   } } : {}),
                   resolveRuntime: async ingress => {
@@ -1844,7 +1857,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           const handoff = providerTransitionPreparation?.handoff;
           const releaseRunningModelBinding = providerTransition && 'providerConnectionId' in providerTransition.selection
             && handoff?.sessionBindingMetadata
-            ? await recordRunningModelBinding(tracked, providerTransition.selection, handoff.sessionBindingMetadata)
+            ? await recordRunningModelBinding(tracked, providerTransition.selection, handoff.sessionBindingMetadata,
+              preparedProviderTransition?.delivery)
             // Another person's stopped Session starts again from what is kept here.
             : tracked.scopedSessionRequester && handoff?.selection && !startedOnManagedModel(tracked)
               ? await recordRunningModelBinding(tracked, handoff.selection) : undefined;
@@ -1860,14 +1874,20 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           const readsOwnSettings = othersRun ? runAccountId !== ownerAccountId
             : settingsClosed || isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null);
           const machineSettings = invocationProjection.services.settings;
+          const agentSettings = runSnapshot ? undefined : tracked.agentAccountSettings;
           return {
             ...invocationProjection,
-            // This computer's Account settings are its owner's. An Agent another person asked for gets that person's, or the defaults.
-            ...(readsOwnSettings ? { services: { ...invocationProjection.services, settings: {
-              forScope: scope => scope?.kind !== 'account' ? machineSettings.forScope(scope) : openRequesterAccountSettings({
-                registry: lease.registry, pluginId: retainedAgent.pluginId, signal,
-                source: settingsClosed ? null : readSessionRequesterPluginSettingsSource(tracked.requesterSessionRuntimeContext, signal),
-              }),
+            ...(readsOwnSettings || agentSettings ? { services: { ...invocationProjection.services, settings: {
+              forScope: scope => {
+                if (scope.kind !== 'account') return machineSettings.forScope(scope);
+                const own = readsOwnSettings ? openRequesterAccountSettings({
+                  registry: lease.registry, pluginId: retainedAgent.pluginId, signal,
+                  source: settingsClosed ? null : readSessionRequesterPluginSettingsSource(tracked.requesterSessionRuntimeContext, signal),
+                }) : machineSettings.forScope(scope);
+                return withAdmittedAgentAccountSettings(own, {
+                  pluginId: retainedAgent.pluginId, localId: retainedAgent.localAgentId,
+                }, agentSettings);
+              },
             } satisfies typeof machineSettings } } : {}),
             prepareAgentNativeLaunch,
             ...(nativeLaunchOperation || !runSnapshot && tracked.reopensSession ? {

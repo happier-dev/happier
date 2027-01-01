@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { SessionAuthoringOpenResultV1Schema, type PluginUiNewSessionSeedV1, type SessionAuthoringOpenResultV1 } from '@happier-dev/protocol/plugins/ui';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
@@ -87,7 +88,7 @@ export async function openWorkspaceScmAuthoringDraft(input: Readonly<{
         });
         if (!current()) return { kind: 'stale', reason: 'host_retired' };
         if (!response.ok) return { kind: 'unavailable', reason: 'navigation_unavailable' };
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response.result);
         if (approval.success) return approval.data;
         const outcome = SessionAuthoringOpenResultV1Schema.safeParse(response.result);
         return outcome.success ? outcome.data : { kind: 'unavailable', reason: 'navigation_unavailable' };

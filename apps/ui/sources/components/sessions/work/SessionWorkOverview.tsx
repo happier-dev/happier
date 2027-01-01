@@ -3,19 +3,22 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierPressable, PiecePicture, type PiecePictureGroup, type PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
 
-import { formatMachineDuration } from '@/components/machines/durationWords';
+import { formatMachineDuration, formatWorkEstimateDuration } from '@/components/machines/durationWords';
 import { useElapsedMs } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { t } from '@/text';
+import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
-import { canChooseWork, groupWorkForBoard, indexWorkItems, readPieceWorkers, readWorkLeads } from './workBoardEntries';
+import { canChooseWork, groupWorkForBoard, hasWorkOverview, indexWorkItems, readPieceWorkers, readWorkLeads } from './workBoardEntries';
 import { presentWorkItem } from './WorkItemRow';
-import { useOpenWorkPiece } from './WorkPieceRow';
+import { readPieceQuietSince, useOpenWorkPiece } from './WorkPieceRow';
 import { SessionWorkComputersLine } from './SessionWorkComputersLine';
-import { WORK_OVERVIEW_MIN, type WorkPiece } from './workPieces';
+import { readPieceLevel, readWorkMinutesRemaining, readWorkPace, type WorkPiece } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 import { useWorkSelection } from './workSelection';
 import { readWorkPieceNoun } from './WorkShowFilter';
@@ -31,10 +34,16 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     projection: WorkProjection;
     size: 'pane' | 'page';
     /** New work of the whole job is held: said where it otherwise says how many work. */
+    pauseLabel?: string;
+    /** The compact view shows its pause notice elsewhere. */
     paused?: boolean;
+    /** A folder's Sessions: how many work and who leads them, in the page's own words. */
+    workingLabel?: string;
+    /** On a phone: what needs the person, before the picture. */
+    asking?: React.ReactNode;
     onOpenItem: (item: WorkItem) => void;
 }>) {
-    const { onOpenItem, paused, projection } = props;
+    const { onOpenItem, pauseLabel, projection, workingLabel } = props;
     const theme = useWorkTheme();
     const page = props.size === 'page';
     const agents = React.useMemo(() => groupWorkForBoard(projection, 'agents'), [projection]);
@@ -55,7 +64,7 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
                     key, title: own[0]!.phase?.title ?? (byPhase.size > 1 ? t('sessionWork.overview.others') : ''),
                     summary: done === own.length ? describePieceGroup('done') : t('workStatus.items.tally', { done: String(done), total: String(own.length) }),
                     progress: done === own.length ? 'done' : done > 0 || own.some(({ group }) => group !== 'waiting' && group !== 'can_start') ? 'now' : 'later',
-                    marks: own.map(({ key: pieceKey, group }) => ({ key: pieceKey, state: group, step: 0 })),
+                    marks: own.map(piece => ({ key: piece.key, state: piece.group, step: 0, level: readPieceLevel(piece) })),
                 };
             });
         }
@@ -92,14 +101,17 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
         else if (mark && 'item' in mark && mark.item) onOpenItem(mark.item);
     }, [markByKey, onOpenItem, openPiece, projection, several, toggle]);
     const working = agents.filter(({ group }) => group === 'working').length;
-    const said = paused ? t('stepIn.newPaused', { count: working }) : working > 0 ? t('sessionWork.overview.agentsWorking', { count: working }) : '';
-    if (marks.length < WORK_OVERVIEW_MIN) return paused ? <Text variant="body" style={styles.quiet}>{said}</Text> : null;
+    const said = pauseLabel ?? workingLabel ?? (working > 0 ? t('sessionWork.overview.agentsWorking', { count: working }) : '');
+    if (!hasWorkOverview(projection, agents)) return pauseLabel ? <Text variant="body" style={styles.quiet}>{said}</Text> : null;
     const done = String(marks.filter(({ group }) => group === 'done').length);
     const total = String(marks.length);
     const sentence = pieces.length === 0 ? t('sessionWork.overview.ofAgents', { total })
         : t(OF_PIECES[readWorkPieceNoun(pieces)], { total });
-    const workers = said === '' ? null : <Text variant="body" style={[styles.quiet, page ? null : styles.beside]}>{said}</Text>;
-    const computers = <SessionWorkComputersLine projection={projection} size={props.size} />;
+    // A folder's Sessions have no common job: no line about the computers it takes, and no piece it all waits for.
+    const folder = workingLabel !== undefined;
+    const workers = <WorkersAtWork said={said} beside={!page} pieces={pieces} pieceCounts={projection.pieceCounts}
+        paused={folder || pauseLabel !== undefined || props.paused === true} />;
+    const computers = folder ? null : <SessionWorkComputersLine projection={projection} size={props.size} />;
     return (<>
         <View testID="session-work-overview" style={page ? styles.page : styles.pane}>
             <View style={page ? styles.pageNumbers : styles.numbers}>
@@ -111,11 +123,12 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
                     {page ? null : workers}
                 </View>
                 {page ? workers : null}
-                <LongestPiece projection={projection} onOpen={open} />
+                {folder ? null : <LongestPiece projection={projection} onOpen={open} />}
             </View>
             {page ? null : computers}
-            <View style={page ? styles.pagePicture : null}>
-                <PiecePicture accessibilityLabel={t('sessionWork.overview.label')} groups={groups} describe={describe} chosenKeys={chosenKeys} onOpen={open} narrowGroups="blocks"
+            {props.asking}
+            <View style={page ? [styles.pagePicture, folder ? styles.eachPicture : null] : null}>
+                <PiecePicture accessibilityLabel={t('sessionWork.overview.label')} groups={groups} describe={describe} chosenKeys={chosenKeys} onOpen={open} narrowGroups="blocks" each={folder}
                     emptyLabel="" theme={theme} testID="session-work-overview-picture" />
             </View>
         </View>
@@ -123,31 +136,50 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     </>);
 });
 
-/** The piece somebody has been at the longest, once that is long: the one a person may want to look into. */
+/** How many work, and in the same sentence about how long what is left takes them. */
+const WorkersAtWork = React.memo(function WorkersAtWork(
+    { said, beside, pieces, pieceCounts, paused }: Pick<WorkProjection, 'pieces' | 'pieceCounts'> & Readonly<{ said: string; beside: boolean; paused: boolean }>,
+) {
+    const pace = React.useMemo(() => readWorkPace({ pieces, pieceCounts }, paused), [pieces, pieceCounts, paused]);
+    const presented = useLayoutPresentationActive();
+    const viewed = useHostActivelyViewed();
+    const readNextRefresh = React.useCallback((nowMs: number) => (
+        pace && readWorkMinutesRemaining(pace, nowMs) !== undefined ? pace.staleAtMs : null
+    ), [pace]);
+    const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, presented && viewed && pace !== undefined);
+    const minutes = readWorkMinutesRemaining(pace, nowMs);
+    const sentence = minutes === undefined ? said : t('sessionWork.timeToGo', { working: said || null, duration: formatWorkEstimateDuration(minutes) });
+    return sentence === '' ? null : <Text testID="session-work-overview-at-work" variant="body" style={[styles.quiet, beside ? styles.beside : null]}>{sentence}</Text>;
+});
+
+/** The piece a person may want to look into: whose helper gives no word, or else the one somebody has long been at. */
 function LongestPiece(props: Readonly<{ projection: WorkProjection; onOpen: (key: string) => void }>) {
     const longest = React.useMemo(() => {
         const items = indexWorkItems(props.projection);
-        let found: Readonly<{ piece: WorkPiece; startedAtMs: number }> | undefined;
+        let found: Readonly<{ piece: WorkPiece; startedAtMs: number; quiet: boolean }> | undefined;
         for (const piece of props.projection.pieces) {
-            const startedAtMs = piece.group === 'working' ? readPieceWorkers(piece, items)[0]?.timelineStartedAtMs : null;
-            if (startedAtMs != null && (found === undefined || startedAtMs < found.startedAtMs)) found = { piece, startedAtMs };
+            const workers = readPieceWorkers(piece, items);
+            const quietSinceMs = readPieceQuietSince(piece, workers);
+            const startedAtMs = quietSinceMs ?? (piece.group === 'working' ? workers[0]?.timelineStartedAtMs : null);
+            const quiet = quietSinceMs !== null;
+            if (startedAtMs != null && (found === undefined || (quiet === found.quiet ? startedAtMs < found.startedAtMs : quiet))) found = { piece, startedAtMs, quiet };
         }
         return found;
     }, [props.projection]);
     return longest === undefined ? null : <LongestPieceLine {...longest} onOpen={props.onOpen} />;
 }
 
-function LongestPieceLine(props: Readonly<{ piece: WorkPiece; startedAtMs: number; onOpen: (key: string) => void }>) {
+function LongestPieceLine(props: Readonly<{ piece: WorkPiece; startedAtMs: number; quiet: boolean; onOpen: (key: string) => void }>) {
     const elapsedMs = useElapsedMs(props.startedAtMs);
-    if (elapsedMs < LONG_MS) return null;
+    if (!props.quiet && elapsedMs < LONG_MS) return null;
     return (
         <HappierPressable accessibilityRole="button" onPress={() => props.onOpen(props.piece.key)} testID="session-work-overview-longest" style={styles.longest}>
-            <Text variant="body" style={styles.quiet}>{t('sessionWork.overview.longest', { name: props.piece.title, duration: formatMachineDuration(elapsedMs) })}</Text>
+            <Text variant="body" emphasis={props.quiet ? 'medium' : undefined} style={props.quiet ? null : styles.quiet}>{t(props.quiet ? 'stepIn.flow.noWordFrom' : 'sessionWork.overview.longest', { name: props.piece.title, duration: formatMachineDuration(elapsedMs) })}</Text>
         </HappierPressable>
     );
 }
 
-const OF_PIECES = { tasks: 'sessionWork.overview.ofTasks', issues: 'sessionWork.overview.ofIssues', pieces: 'sessionWork.overview.ofPieces' } as const;
+const OF_PIECES = { sessions: 'sessionWork.overview.ofSessions', tasks: 'sessionWork.overview.ofTasks', issues: 'sessionWork.overview.ofIssues', pieces: 'sessionWork.overview.ofPieces' } as const;
 
 const styles = StyleSheet.create((theme) => ({
     pane: { gap: theme.space.s16, paddingHorizontal: theme.space.s16 },
@@ -162,4 +194,5 @@ const styles = StyleSheet.create((theme) => ({
     beside: { flex: 1, textAlign: 'right' },
     longest: { alignSelf: 'flex-start', maxWidth: '100%' },
     pagePicture: { flex: 1, minWidth: 0 },
+    eachPicture: { alignSelf: 'center' },
 }));

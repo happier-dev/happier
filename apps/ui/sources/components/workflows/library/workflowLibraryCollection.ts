@@ -64,7 +64,8 @@ function readWorkflowLibraryDefinitionState(definition: WorkflowLibraryDefinitio
         ?? (definition.triggers.length > 0 && definition.triggers.every(trigger => trigger.enabled === false) ? 'off' : null);
 }
 
-function readStoredHostedViewTitle(name: string | undefined) {
+/** The name a set was given; the words an unnamed one is stored under are none. */
+export function readStoredHostedViewTitle(name: string | undefined) {
     return name === AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 || name === WORKFLOW_TRIGGER_SET_STORAGE_NAME ? undefined : name;
 }
 
@@ -80,9 +81,12 @@ export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1, 
         ...(set.target?.kind !== 'inline' ? {} : { form: 'clause' }),
     });
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
-    const triggerSummary = set.turnOffPending ? joinHappierFacts(t('workflows.triggers.custody.turnOffPending.title'), summary)
+    const startSummary = set.turnOffPending ? joinHappierFacts(t('workflows.triggers.custody.turnOffPending.title'), summary)
         : cloudSchedule ? joinHappierFacts(summary,
         cloudSchedule.schedule.kind === 'cron' ? cloudSchedule.schedule.timezone : null, t('setupOnboarding.relayCloudTitle')) : summary;
+    // Steps of its own say what they are about here (a scheduled post's words); a saved Workflow has its own page for that.
+    const description = set.target?.kind === 'inline' ? set.description?.replace(/\s+/gu, ' ').trim() : undefined;
+    const triggerSummary = joinHappierFacts(startSummary, description);
     // Automatic deployment observers can store their Environment identity as the name.
     const named = set.name === set.automationId || set.name === set.observationOnly?.deploymentEnvironment?.environmentId
         ? undefined : set.name;

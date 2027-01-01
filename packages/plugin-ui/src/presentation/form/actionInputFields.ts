@@ -11,7 +11,11 @@ type InputRecord = Readonly<Record<string, unknown>>;
  * the dependency direction: presentation never imports host/SDK transport.
  */
 export type HappierActionInputField = Pick<InputFieldHint, 'widget'>
-  & Partial<Pick<InputFieldHint, 'multiline' | 'unit' | 'listSeparator' | 'inputType' | 'options' | 'optionsSourceId' | 'connectedAccountOptions' | 'allowCustomValue'>>;
+  & Partial<Pick<InputFieldHint, 'multiline' | 'unit' | 'listSeparator' | 'inputType' | 'options' | 'optionsSourceId' | 'connectedAccountOptions' | 'allowCustomValue'>>
+  & Readonly<{
+    /** The number an emptied number field stores, and the words the empty field reads as while it holds it. */
+    emptyValue?: Readonly<{ value: number; label: string }>;
+  }>;
 
 export function readHappierActionInputPath(input: InputRecord, path: string): unknown {
   return readInputPath(input, path);
@@ -43,6 +47,8 @@ export type HappierActionFieldPresentation<OptionValue = unknown> =
       multiline: boolean;
       keyboardType: 'default' | 'url' | 'numeric';
       unitLabel?: string;
+      /** The words of a held `emptyValue`. */
+      emptyLabel?: string;
       parseText(text: string): unknown;
     }>;
 
@@ -163,9 +169,12 @@ export function resolveHappierActionFieldPresentation<OptionValue = unknown>(
       ? readTextList(value).join(newlineList ? '\n' : ', ')
       : displayScalarDraft(field, value, unit?.scale ?? 1);
 
+  const emptyLabel = field.emptyValue !== undefined && value === field.emptyValue.value ? field.emptyValue.label : undefined;
+
   return {
     kind: 'text',
-    value: display,
+    value: emptyLabel === undefined ? display : '',
+    ...(emptyLabel === undefined ? {} : { emptyLabel }),
     secure: field.widget === 'secret',
     // A secret declared multiline (a pasted document) keeps its custody; only the box changes.
     multiline: field.widget === 'textarea' || isJson || newlineList || field.multiline === true,
@@ -176,6 +185,7 @@ export function resolveHappierActionFieldPresentation<OptionValue = unknown>(
         ? 'numeric'
         : 'default',
     parseText(text: string): unknown {
+      if (field.emptyValue !== undefined && text.trim() === '') return field.emptyValue.value;
       if (unit) return parseScaledIntegerDraft(text, unit);
       if (field.widget === 'number' || field.widget === 'integer') {
         return parseNumericDraft(field.widget, text);

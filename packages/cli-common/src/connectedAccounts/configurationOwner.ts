@@ -1,3 +1,4 @@
+import { ConnectedAccountAttemptTransactionApiError } from './attemptTransactionApi.js';
 import { ConnectedAccountPublicOAuthScopesV1Schema } from '@happier-dev/protocol/features/payload/capabilities/connectedServicesCapabilities';
 import type { ConnectedAccountRuntimeConfiguration as PluginConnectedAccountRuntimeConfiguration } from './authenticationTypes.js';
 import type { PluginContributionRef, JsonValue } from '../plugins/registration/contracts.js';
@@ -238,6 +239,9 @@ export function createConnectedAccountAttemptConfigurationStore(params: Readonly
                 }
                 return unavailable({ phase, errorClass: 'Error', errorCode: 'address_port_unavailable', httpStatus: null });
             } catch (error) {
+                if (error instanceof ConnectedAccountAttemptTransactionApiError && error.code === 'broker_operation_unavailable') {
+                    return { status: 'unavailable' as const, code: error.code };
+                }
                 return unavailable(projectActionFailureCauseV1(error, phase));
             }
         },
@@ -290,6 +294,7 @@ type SnapshotMetadata = Readonly<{
 type ConfigurationCurrentnessFence = Readonly<{
     revision: string;
     controller: AbortController;
+    retainedAttemptSnapshot?: PluginConnectedAccountRuntimeConfiguration;
 }>;
 
 export class ConnectedAccountConfigurationError extends Error {
@@ -568,6 +573,7 @@ export type ConnectedAccountConfigurationOwner = Readonly<{
     /** Host-owned revocation signal for this exact configuration snapshot. */
     currentnessSignal(snapshot: PluginConnectedAccountRuntimeConfiguration): AbortSignal;
     destroyAttempt(attemptId: string): Promise<void>;
+    dispose(): void;
 }>;
 
 export function createConnectedAccountConfigurationOwner(params: Readonly<{
@@ -597,6 +603,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
         sourceCustody: ConnectedAccountSourceCustodyV1;
     }>): Promise<ConfigurationPersistenceReplaceResult>;
     destroyAttempt(attemptId: string): MaybePromise<void>;
+    retainAttemptSecretsInMemory?(modeId: string): boolean;
     secrets: ConnectedAccountCredentialSecretReader & Readonly<{
         has(secretId: string): Promise<boolean>;
     }>;
@@ -661,6 +668,30 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
         return controller.signal;
     }
 
+    function retainsAttemptSecrets(target: ConnectedAccountConfigurationTarget): boolean {
+        return target.kind === 'attempt' && params.retainAttemptSecretsInMemory?.(target.modeId) === true;
+    }
+
+    async function read(target: ConnectedAccountConfigurationTarget): Promise<ConnectedAccountConfigurationRecord | null> {
+        const record = await params.read(target);
+        if (!record || target.kind !== 'attempt') return record;
+        const fence = currentnessFences.get(targetCurrentnessKey(target));
+        return fence?.revision === record.revision && fence.retainedAttemptSnapshot
+            ? { ...record, secretValues: snapshotMetadata.get(fence.retainedAttemptSnapshot)?.secretValues }
+            : record;
+    }
+
+    async function persistReplacement(
+        request: Parameters<typeof params.replace>[0],
+    ): Promise<ConfigurationPersistenceReplaceResult> {
+        if (!retainsAttemptSecrets(request.target)) return params.replace(request);
+        const { secretValues, ...replacement } = request.replacement;
+        const result = await params.replace({ ...request, replacement });
+        return result.status === 'committed'
+            ? { ...result, record: { ...result.record, secretValues } }
+            : result;
+    }
+
     async function assertRuntimeCurrent(
         service: PluginContributionRef,
         runtimeIdentity: RuntimeIdentity,
@@ -680,7 +711,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
         expectedRevision: string | null,
     ): Promise<boolean> {
         await assertRuntimeCurrent(service, runtimeIdentity);
-        const current = await params.read(target);
+        const current = await read(target);
         await assertRuntimeCurrent(service, runtimeIdentity);
         return (current?.revision ?? null) === expectedRevision;
     }
@@ -762,6 +793,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
         unconfigured?: boolean;
         established?: boolean;
         secretReader?: ConnectedAccountCredentialOperationSecretReader;
+        retainForAttempt?: boolean;
         publicOAuthClient?: PublicOAuthClient;
     }>): PluginConnectedAccountRuntimeConfiguration {
         const currentnessSignal = currentnessSignalFor(input.target, input.revision);
@@ -851,6 +883,11 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             unconfigured: input.unconfigured === true,
             established: input.established === true,
         }));
+        if (input.retainForAttempt && retainsAttemptSecrets(input.target) && Object.keys(input.secretValues ?? {}).length > 0) {
+            const key = targetCurrentnessKey(input.target);
+            const fence = currentnessFences.get(key);
+            if (fence) currentnessFences.set(key, { ...fence, retainedAttemptSnapshot: snapshot });
+        }
         return snapshot;
     }
 
@@ -915,7 +952,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             if (!modeConfiguration(input.mode)) {
                 return configurationControlView(await normalize({ target, mode: input.mode, record: null }), input.mode);
             }
-            const record = await params.read(target);
+            const record = await read(target);
             await assertRuntimeCurrent(service, runtimeIdentity);
             const normalized = await normalize({ target, mode: effective.mode, record });
             return configurationControlView(normalized, effective.displayMode);
@@ -943,7 +980,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             });
             await assertRuntimeCurrent(service, runtimeIdentity);
             const effective = await resolveEffectiveMode(input.mode, target);
-            const current = await params.read(target);
+            const current = await read(target);
             await assertRuntimeCurrent(service, runtimeIdentity);
             if ((current?.revision ?? null) !== input.expectedRevision) {
                 return Object.freeze({
@@ -1013,7 +1050,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                     for (const [fieldId, change] of Object.entries(changes)) {
                         if (change === null) delete secretValues[fieldId];
                     }
-                    return params.replace({
+                    return persistReplacement({
                         target,
                         expectedRevision: input.expectedRevision,
                         replacement: Object.freeze({
@@ -1081,6 +1118,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                 values: committed.values,
                 secretRefs: committed.secretRefs,
                 secretValues: committed.secretValues,
+                retainForAttempt: true,
                 publicOAuthClient: effective.publicOAuthClient,
             });
             return Object.freeze({
@@ -1124,7 +1162,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             }
             const effective = await resolveEffectiveMode(input.mode, target);
             const initialAttempt = target.kind === 'attempt' && input.newAttempt === true;
-            const record = input.established ? input.established.record : initialAttempt ? null : await params.read(target);
+            const record = input.established ? input.established.record : initialAttempt ? null : await read(target);
             await assertRuntimeCurrent(input.service, runtimeIdentity);
             // An AccountChange hint is only a wake; a new operation must not use
             // a shared Saved Secret the Home no longer authorizes.
@@ -1199,7 +1237,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                     stagedAccountConfigurationContent: Object.freeze({
                         values: normalized.values,
                         secretRefs: normalized.secretRefs,
-                        ...(Object.keys(normalized.secretValues).length > 0
+                        ...(!retainsAttemptSecrets(target) && Object.keys(normalized.secretValues).length > 0
                             ? { secretValues: normalized.secretValues }
                             : {}),
                     }),
@@ -1248,7 +1286,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                     code: 'connected_account_configuration_changed',
                 });
             }
-            const result = await params.replace({
+            const result = await persistReplacement({
                 target,
                 expectedRevision: input.expectedRevision,
                 replacement: Object.freeze({
@@ -1298,6 +1336,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                 values: committed.values,
                 secretRefs: committed.secretRefs,
                 secretValues: committed.secretValues,
+                retainForAttempt: true,
                 publicOAuthClient: effective.publicOAuthClient,
             });
             return Object.freeze({ status: 'committed' as const, snapshot });
@@ -1316,7 +1355,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                 // existing local replacement signal. A host effect may explicitly
                 // revalidate an independently stored service configuration.
                 if (metadata.established && !options?.revalidate) return !metadata.currentnessSignal.aborted;
-                const record = await params.read(metadata.target);
+                const record = await read(metadata.target);
                 const current = (record?.revision ?? UNCONFIGURED_REVISION) === metadata.revision;
                 if (!current) revokeCurrentnessFence(metadata.target, metadata.revision);
                 return current;
@@ -1338,7 +1377,17 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
 
         async destroyAttempt(attemptId: string): Promise<void> {
             assertBoundedIdentity(attemptId, 'Connected-account attempt id');
+            if (params.retainAttemptSecretsInMemory) {
+                for (const fence of currentnessFences.values()) {
+                    const target = fence.retainedAttemptSnapshot?.target;
+                    if (target?.kind === 'attempt' && target.attemptId === attemptId) revokeCurrentnessFence(target);
+                }
+            }
             await params.destroyAttempt(attemptId);
+        },
+
+        dispose(): void {
+            currentnessFences.clear();
         },
     };
     return Object.freeze(owner);

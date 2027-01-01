@@ -123,7 +123,10 @@ describe('public PropertyList', () => {
       await act(async () => { rows()[0]!.click(); });
       expect(commits).toEqual([kind === 'choice' ? 'team:2' : ['member:3', 'team:2']]);
       if (kind === 'choice') {
-        await act(async () => { typeInto(search()!, ''); });
+        expect(search(), 'one choice is the whole answer').toBeNull();
+        await act(async () => { trigger().click(); });
+        expect(search()?.value, 'the next opening starts with every choice').toBe('');
+        expect(rows()).toHaveLength(3);
         const clear = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="menuitem"]'))
           .find(row => row.textContent === 'Unassigned');
         expect(clear).toBeDefined();
@@ -131,7 +134,7 @@ describe('public PropertyList', () => {
         expect(commits).toEqual(['team:2', null]);
       }
       const settledCommits = [...commits];
-      await act(async () => { trigger().click(); });
+      if (kind === 'choices') await act(async () => { trigger().click(); });
       expect(search()).toBeNull();
       await act(async () => { trigger().click(); });
       expect(search()?.value).toBe('');
@@ -222,7 +225,7 @@ describe('public PropertyList', () => {
     } finally { mount.unmount(); }
   });
 
-  it('retains a search through a pending source write and shows its refused settlement', async () => {
+  it('closes a single-choice picker with the press and still shows its refused settlement', async () => {
     let finish!: (result: unknown) => void;
     let commits = 0;
     function PendingAssignee() {
@@ -246,10 +249,47 @@ describe('public PropertyList', () => {
       await act(async () => { typeInto(mount.container.querySelector<HTMLInputElement>('[data-testid="props.assignee.value.search"]')!, 'Ada'); });
       await act(async () => { mount.container.querySelector<HTMLElement>('[role="menuitemradio"]')!.click(); });
       expect(mount.container.querySelector('[data-testid="props.assignee.value"]')?.getAttribute('aria-disabled')).toBe('true');
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
       await act(async () => { finish({ status: 'refused', reason: 'task_conflict' }); });
-      expect(mount.container.querySelector<HTMLInputElement>('[data-testid="props.assignee.value.search"]')?.value).toBe('Ada');
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
       expect(mount.container.textContent).toContain('not applied');
       expect(commits).toBe(1);
+    } finally { mount.unmount(); }
+  });
+
+  it('closes a single-choice pill before its owner disables it for a pending write', async () => {
+    let finish!: (result: unknown) => void;
+    function PendingAssigneePill() {
+      const [busy, setBusy] = useState(false);
+      return <PluginUi.PropertyList presentation="pills" testID="props" items={[{
+        id: 'assignee', label: 'Assignee', value: 'Grace Hopper', busy,
+        editor: { kind: 'choice', value: 'member:3', searchable: true,
+          choices: [{ id: 'member:1', label: 'Ada Lovelace' }, { id: 'member:3', label: 'Grace Hopper' }],
+          onCommit: async () => {
+            setBusy(true);
+            const result = await new Promise(resolve => { finish = resolve; });
+            setBusy(false);
+            return result;
+          } },
+      }]} />;
+    }
+    const mount = mountWithPopoverHost(<PendingAssigneePill />);
+    try {
+      const pill = () => mount.container.querySelector<HTMLElement>('[data-testid="props.assignee.value"]')!;
+      await act(async () => { pill().click(); });
+      await act(async () => { mount.container.querySelector<HTMLElement>('[role="menuitemradio"]')!.click(); });
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
+      await act(async () => { finish({ status: 'refused', reason: 'task_conflict' }); });
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
+      expect(mount.container.textContent).toContain('not applied');
+      await act(async () => { pill().click(); });
+      const clear = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+        .find(row => row.textContent === 'Clear');
+      expect(clear).toBeDefined();
+      await act(async () => { clear!.click(); });
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
+      await act(async () => { finish({ status: 'refused', reason: 'task_conflict' }); });
+      expect(mount.container.querySelector('[data-testid="props.assignee.value.search"]')).toBeNull();
     } finally { mount.unmount(); }
   });
 
@@ -578,6 +618,96 @@ describe('lazy property choices', () => {
   });
 });
 
+describe('a full pill row beside its verbs', () => {
+  /** The browser's layout (a genuine boundary): the row has `room`, every pill 100, ⋯ 30, the verbs 150. */
+  async function withLayout(room: number, run: () => Promise<void>) {
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function boxOf(this: HTMLElement) {
+      const width = this.dataset.testid === 'pills' ? room
+        : this.querySelector('[data-testid="verbs"]') !== null ? 150
+          : this.querySelector('[data-testid="pills.more"]') !== null ? 30 : 100;
+      return new DOMRect(0, 0, width, 28);
+    };
+    try { await run(); } finally { HTMLElement.prototype.getBoundingClientRect = original; }
+  }
+  const row = (saved: (value: string | null) => void, labels: string | null = null) => <PluginUi.PropertyList presentation="pills" testID="pills"
+    trailing={<PluginUi.Text value="Ask" testID="verbs" />} items={[
+      { id: 'status', label: 'Status', value: 'Done' },
+      { id: 'who', label: 'Who does it', value: 'Nina' },
+      { id: 'due', label: 'Due date', value: null, editor: { kind: 'date', value: null, onCommit: saved } },
+      { id: 'labels', label: 'Labels', value: labels, editor: { kind: 'list', value: labels === null ? [] : [labels], onCommit: () => undefined } },
+    ]} />;
+  const shown = (container: HTMLElement) => ['status', 'who', 'due', 'labels'].filter(id =>
+    container.querySelector(`[data-testid="pills.${id}.value"]`) !== null);
+
+  it('keeps what has a value and moves what has none behind ⋯, where a due date can still be set', async () => {
+    await withLayout(440, async () => {
+      const saved: Array<string | null> = [];
+      const mount = mountWithPopoverHost(row((value) => { saved.push(value); }));
+      try {
+        expect(shown(mount.container)).toEqual(['status', 'who']);
+        await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="pills.more"]')!.click(); });
+        const due = [...mount.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('Due date'));
+        await act(async () => { due!.click(); });
+        await act(async () => { typeInto(mount.container.querySelector<HTMLInputElement>('input')!, '2027-03-02'); });
+        await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="pills.more.due.save"]')!.click(); });
+        expect(saved).toEqual(['2027-03-02']);
+        expect(mount.container.querySelector('input')).toBeNull();
+      } finally { mount.unmount(); }
+    });
+  });
+  it('keeps one line when the pills stop short of fitting by less than a pixel', async () => {
+    // The web's layout event says whole pixels: rounded, 4 pills of 100.3 beside the verbs would fit in 582.9.
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function boxOf(this: HTMLElement) {
+      const width = this.dataset.testid === 'pills' ? 582.9
+        : this.querySelector('[data-testid="verbs"]') !== null ? 150
+          : this.querySelector('[data-testid="pills.more"]') !== null ? 30 : 100.3;
+      return new DOMRect(0, 0, width, 28);
+    };
+    const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+    const observer = Object.getOwnPropertyDescriptor(window, 'ResizeObserver');
+    Object.defineProperty(window, 'ResizeObserver', { configurable: true, value: class {
+      constructor(private readonly report: (entries: ReadonlyArray<Readonly<{ target: Element }>>) => void) {}
+      observe(target: Element) { queueMicrotask(() => { this.report([{ target }]); }); }
+      unobserve() {}
+      disconnect() {}
+    } });
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true,
+      get(this: HTMLElement) { return Math.round(this.getBoundingClientRect().width); } });
+    try {
+      const mount = mountWithPopoverHost(row(() => undefined));
+      try {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        expect(shown(mount.container)).toEqual(['status', 'who', 'due']);
+      } finally { mount.unmount(); }
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = original;
+      if (offset) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', offset);
+      if (observer) Object.defineProperty(window, 'ResizeObserver', observer);
+      else Reflect.deleteProperty(window, 'ResizeObserver');
+    }
+  });
+  it('gives up only what the line lacks room for, and nothing when all of it fits', async () => {
+    await withLayout(560, async () => {
+      const mount = mountWithPopoverHost(row(() => undefined));
+      try {
+        expect(shown(mount.container)).toEqual(['status', 'who', 'due']);
+        // A value always stays on the page: now the due date gives way instead.
+        await mount.rerender(row(() => undefined, 'Shop'));
+        expect(shown(mount.container)).toEqual(['status', 'who', 'labels']);
+      } finally { mount.unmount(); }
+    });
+    await withLayout(620, async () => {
+      const mount = mountWithPopoverHost(row(() => undefined));
+      try {
+        expect(shown(mount.container)).toEqual(['status', 'who', 'due', 'labels']);
+        expect(mount.container.querySelector('[data-testid="pills.more"]')).toBeNull();
+      } finally { mount.unmount(); }
+    });
+  });
+});
+
 // Round-8 P2 #2: a direct searchable pill's rows (choices, checked state, radio group) are built once per unchanged
 // choices and selection; typing in its search only filters them, so the host's projection memo holds.
 describe('direct property picker rows', () => {
@@ -695,8 +825,8 @@ describe('public RelationList', () => {
   });
 
   // Round 2 decision 14: under a fine pointer a row's remove shows only while the row is hovered or holds focus, and it
-  // never leaves the Tab order; the row that stands for blockers this list cannot name has nothing to remove.
-  it('shows a chapter row\'s remove on hover or focus only, keeps it tabbable, and draws no remove on the unseen row', async () => {
+  // never leaves the Tab order; a row without a remove draws none.
+  it('shows a chapter row\'s remove on hover or focus only, keeps it tabbable, and draws none where nothing can be removed', async () => {
     const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
     (globalThis as { matchMedia?: unknown }).matchMedia = (query: string) => ({
       matches: query === '(pointer: fine)' || query === '(hover: hover)',

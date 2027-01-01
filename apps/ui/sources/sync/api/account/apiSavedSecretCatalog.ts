@@ -4,6 +4,9 @@ import {
     type SavedSecretCatalogEntryV1,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { createSavedSecretComputerV1, maySendSavedSecretToComputerV1, type SavedSecretComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
+import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { TeamCredentialResourcePageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type * as z from 'zod/mini';
 import { TEAM_MEMBERS_LIST_HTTP_PATH_V1, TeamMembersPageV1Schema } from '@happier-dev/protocol/teams/membership';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SavedSecretOperationAdmissionFailureReasonV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { buildSavedSecretResourceMaterialReadPartsV1, SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1,
@@ -14,7 +17,11 @@ import { buildSavedSecretResourceMaterialReadPartsV1, SAVED_SECRET_RESOURCE_MATE
 import type { RestrictedStartSecretRevisionsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { requestHomeDomain, type HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import { homeDomainFailure } from '@/sync/api/home/homeDomainHttpFailure';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { HappyError } from '@/utils/errors/errors';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { AccountEncryptionMaterialUnavailableError, createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -36,6 +43,8 @@ export type SavedSecretCatalogReadResult =
     | Readonly<{ ok: true; resources: readonly SavedSecretResourceMaterialV1[] }>
     | Readonly<{ ok: false; failure: HomeDomainFailure }>;
 
+type SavedSecretCatalogMetadataEntries = ReturnType<typeof SharedSavedSecretListOutputV1Schema.parse>['resources'];
+
 /**
  * Catalog presentation requests metadata only; material reads retain their admitted owner below. A Home credential
  * picker selects the owner-only hosted worker consents, so only it asks the Home for them.
@@ -44,7 +53,7 @@ export async function readSavedSecretCatalogMetadataInContext(
     context: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'request' | 'assertCurrent'>,
     signal?: AbortSignal,
     selection?: Pick<SharedSavedSecretListInputV1, 'includeHostedWorkerConsents' | 'automationScopesResourceId' | 'sharedWithTeamId'>,
-): Promise<Readonly<{ ok: true; resources: ReturnType<typeof SharedSavedSecretListOutputV1Schema.parse>['resources'] }>
+): Promise<Readonly<{ ok: true; resources: SavedSecretCatalogMetadataEntries }>
     | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
     const query = new URLSearchParams();
     if (selection?.includeHostedWorkerConsents) query.set('includeHostedWorkerConsents', String(selection.includeHostedWorkerConsents));
@@ -66,25 +75,30 @@ export async function readSavedSecretCatalogLabelsInContext(
     context: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'request' | 'assertCurrent' | 'resolveAccountEncryption'>,
     signal?: AbortSignal,
     selection?: Parameters<typeof readSavedSecretCatalogMetadataInContext>[2],
-): ReturnType<typeof readSavedSecretCatalogMetadataInContext> {
+): Promise<Readonly<{
+    ok: true;
+    resources: SavedSecretCatalogMetadataEntries;
+    materialErrors: Readonly<Record<string, ScopedSnapshotError>>;
+}> | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
     const read = await readSavedSecretCatalogMetadataInContext(context, signal, selection);
     if (!read.ok) return read;
+    const materialErrors: Record<string, ScopedSnapshotError> = {};
     const projectable = read.resources.filter((entry): entry is SavedSecretCatalogEntryV1 =>
         'ref' in entry && entry.encryptionMode === 'e2ee');
-    if (projectable.length === 0) return read;
+    if (projectable.length === 0) return { ...read, materialErrors };
 
     const readableIds = projectable.flatMap(entry => {
         if (entry.materialStatus !== 'ready' || !entry.capabilities.use) return [];
         const ref = parseSavedSecretRefV1(entry.ref);
         return ref.kind === 'shared_resource' ? [ref.resourceId] : [];
     });
-    let names = new Map<string, SavedSecretCatalogEntryV1>();
+    let opened: Awaited<ReturnType<typeof materializeSavedSecretResources>> | undefined;
     if (readableIds.length > 0) {
         const encryption = (await context.resolveAccountEncryption(signal).catch(() => null))?.encryption;
         if (encryption) {
             const material = await readSavedSecretCatalogInContext(context, signal, { resourceIds: readableIds });
             if (material.ok) {
-                const opened = await materializeSavedSecretResources({
+                opened = await materializeSavedSecretResources({
                     resources: material.resources,
                     labelsOnly: true,
                     readOwnerKeys: includeHistory => encryption.readSavedSecretOwnerKeys?.(signal, includeHistory) ?? Promise.resolve([]),
@@ -93,21 +107,54 @@ export async function readSavedSecretCatalogLabelsInContext(
                         serverId: context.serverId, accountId: context.accountId, dataKeyPurpose, workClass: 'interactive', signal,
                     }),
                 });
-                names = new Map(opened.entries.map(entry => [entry.ref, entry]));
             }
         }
         signal?.throwIfAborted();
         context.assertCurrent();
     }
-    return { ok: true, resources: read.resources.map(entry => {
+    const openedEntries = new Map(opened?.entries.map(entry => [entry.ref, entry]));
+    const resources = read.resources.map(entry => {
         if (!('ref' in entry) || entry.encryptionMode !== 'e2ee') return entry;
-        const opened = names.get(entry.ref);
-        return { ...entry, name: opened?.revision === entry.revision ? opened?.name ?? null : null };
-    }) };
+        const openedEntry = openedEntries.get(entry.ref);
+        if (!openedEntry || openedEntry.revision !== entry.revision) return { ...entry, name: null };
+        const materialError = opened?.materialErrors[entry.ref];
+        if (!materialError) return { ...entry, name: openedEntry.name };
+        materialErrors[entry.ref] = materialError;
+        return {
+            ...entry, name: openedEntry.name,
+            materialStatus: openedEntry.materialStatus, capabilities: openedEntry.capabilities,
+        };
+    });
+    return { ok: true, resources, materialErrors };
 }
 
 /** One saved secret the Home may use for a consented purpose, pinned to the revision that consent was read at. */
-export type HostedWorkerSecretChoice = Readonly<{ resourceId: string; revision: number; name: string }>;
+export type HostedWorkerSecretChoice = Readonly<{ resourceId: string; revision: number; name: string;
+    /** The Team's own share of this exact key, when the person let that Team use it. */
+    teamCredentialResourceId?: string }>;
+
+/** The person's own saved keys one Team may already use through the private service, by key and revision. */
+async function readSavedSecretTeamShares(context: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'request' | 'assertCurrent'>,
+    teamId: string, signal?: AbortSignal) {
+    const route = homeDomainActionTransportV1('teams.credentials.list');
+    const shares: Readonly<{ id: string; resourceId: string; resourceRevision: number }>[] = [];
+    let cursor: string | null = null;
+    do {
+        const page: Awaited<ReturnType<typeof requestHomeDomain<z.output<typeof TeamCredentialResourcePageV1Schema>>>> = await requestHomeDomain({
+            scope: { serverId: context.serverId, accountId: context.accountId }, path: route.path, effect: 'read', method: 'POST',
+            input: { scope: 'custodian', projection: 'broker-permissions', ...(cursor ? { cursor } : {}) },
+            schema: TeamCredentialResourcePageV1Schema, signal, requestAuthority: context,
+        });
+        if (!page.ok) return page;
+        for (const { id, teamId: sharedWith, source } of page.value.brokerPermissionSources ?? []) {
+            if (sharedWith === teamId && source.kind === 'saved_secret') {
+                shares.push({ id, resourceId: source.resourceId, resourceRevision: source.resourceRevision });
+            }
+        }
+        cursor = page.value.nextCursor;
+    } while (cursor !== null);
+    return { ok: true as const, shares };
+}
 
 /**
  * The person's own saved secrets consented for one hosted worker purpose. Broker-hosted choices use the
@@ -117,6 +164,7 @@ export async function readHostedWorkerSecretChoices(
     scope: ServerAccountScope,
     consent: HostedWorkerSecretConsentV1,
     signal?: AbortSignal,
+    teamId?: string,
 ): Promise<Readonly<{ ok: true; choices: readonly HostedWorkerSecretChoice[] }> | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const context = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
@@ -129,11 +177,17 @@ export async function readHostedWorkerSecretChoices(
         }
         const read = await readSavedSecretCatalogLabelsInContext(context, signal, { includeHostedWorkerConsents });
         if (!read.ok) return read;
+        // Only the private service deploys with a key for somebody who doesn't hold it.
+        const shared = teamId && includeHostedWorkerConsents === 'broker' ? await readSavedSecretTeamShares(context, teamId, signal) : null;
+        if (shared && !shared.ok) return shared;
         return { ok: true, choices: read.resources.flatMap(entry => {
             if (entry.relationship !== 'owner' || entry.materialStatus !== 'ready' || entry.revision === null || entry.name === null
                 || !entry.hostedWorkerConsents?.some(granted => granted.service === consent.service && granted.purpose === consent.purpose)) return [];
             const ref = parseSavedSecretRefV1(entry.ref);
-            return ref.kind === 'shared_resource' ? [{ resourceId: ref.resourceId, revision: entry.revision, name: entry.name }] : [];
+            if (ref.kind !== 'shared_resource') return [];
+            const share = shared?.shares.find(item => item.resourceId === ref.resourceId && item.resourceRevision === entry.revision);
+            return [{ resourceId: ref.resourceId, revision: entry.revision, name: entry.name,
+                ...(share ? { teamCredentialResourceId: share.id } : {}) }];
         }) };
     } finally {
         context.dispose();
@@ -524,7 +578,9 @@ async function readSavedSecretContents(
         if (signal?.aborted) return { ok: false, reason: 'unavailable' };
         try { assertCurrent(); }
         catch { return { ok: false, reason: 'changed' }; }
-        return { ok: false, reason: 'unavailable',
+        // The Account check beside the read can lose its connection too.
+        const unanswered = readServerUnreachableFetchCode(error) !== null || error instanceof HappyError && (error.status ?? 0) >= 500;
+        return { ok: false, reason: 'unavailable', ...(unanswered ? { failure: homeDomainFailure('unreachable', true).failure } : {}),
             ...(error instanceof AccountEncryptionMaterialUnavailableError ? { diagnosticCode: 'credential_unavailable' } : {}) };
     } finally {
         currentness.dispose();

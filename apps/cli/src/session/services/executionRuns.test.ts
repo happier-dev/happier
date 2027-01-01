@@ -1,3 +1,8 @@
+import { createScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol';
@@ -17,12 +22,13 @@ it('preserves attention selection through the Session client service used by bou
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
         retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1,
         status: 'running', attention: { kind: 'permission_required', requestIds: ['permission'] } } };
-    callSessionRpc.mockResolvedValueOnce({ ok: true, status: 'running', disposition: 'needs_attention', result: snapshot });
+    callSessionRpc.mockResolvedValueOnce({ ok: true, status: 'running', disposition: 'needs_attention',
+        result: { run: { ...snapshot.run, attention: { ...snapshot.run.attention, displayHint: 'tool' } } } });
     const service = createSessionClientExecutionRunService({ token: 'token', sessionId: 'session',
         serverUrl: 'https://home.example.test', getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }) });
-    expect(await service.wait?.({ runId: 'client-wait', condition: 'needs_attention' })).toMatchObject({
-        ok: true, disposition: 'needs_attention', result: snapshot,
-    });
+    const result = await service.wait?.({ runId: 'client-wait', condition: 'needs_attention' });
+    expect(result).toMatchObject({ ok: true, disposition: 'needs_attention', result: snapshot });
+    expect(result).toHaveProperty('result.run.attention', snapshot.run.attention);
 });
 
 const { callSessionRpc, listExecutionRunMarkers, readRawSessionHistoryRows } = vi.hoisted(() => ({
@@ -415,6 +421,75 @@ describe('listExecutionRuns', () => {
         expect(await get('run-requester', runId)).toMatchObject({
             ok: true, data: { run: { runId, lifecycle: { state: 'recoverable' } }, startEnvironmentReceipt: receipt },
         });
+    });
+
+    it('opens a stopped Session’s encrypted Run with its own sign-in', async () => {
+        const { retainExecutionRunState } = await vi.importActual<typeof import('@/daemon/executionRunRegistry')>('@/daemon/executionRunRegistry');
+        const sessionId = 'sess-encrypted-retained';
+        const runId = 'encrypted-retained';
+        const guestWorkKey = new Uint8Array(32).fill(22);
+        const requester = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+        const target = { kind: 'machine', machineId: requester.machineId } as const;
+        const deps = createCliActionDeps({ token: 'token', sessionId: 'cli-global', mode: 'plain', ctx: null });
+
+        for (const id of [runId, 'older-run']) {
+            await retainExecutionRunState({
+                runId: id, callId: 'call', sidechainId: 'side', sessionId, depth: 0, intent: 'agent', backendId: 'codex',
+                backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Work', permissionMode: 'read_only',
+                retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'succeeded',
+                startedAtMs: 1, finishedAtMs: 2,
+                ...(id === runId ? { guestWorkKey: Buffer.from(guestWorkKey).toString('base64') } : {}),
+            }, undefined, requester);
+        }
+        const options = (
+            actionId: 'execution.run.get' | 'execution.run.list' | 'execution.run.wait',
+            key?: Uint8Array,
+            accountEncryptionMode: 'e2ee' | 'plain' = 'e2ee',
+        ) => {
+            const request = { requestId: actionId };
+            const isCurrent = async () => true;
+            const authorization = retainVerifiedExternalActionRequester({
+                authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+                    v: 1, token: 'verified-run-read', binding: {
+                        ...request, accountId: requester.accountId, custodianAccountId: 'owner', admittedMachineRole: 'use',
+                        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode,
+                        serverIdentityId: requester.serverId, machineId: requester.machineId, installationId: requester.installationId,
+                        actionId, requestEnvelopeDigest: 'a'.repeat(43), target,
+                    },
+                }),
+                isCurrent, ...(key ? { scopedWorkProof: { request, proofs: createScopedWorkProofsV1(request, [key]) } } : {}),
+            });
+            const runtimeAccountContext: RpcActionExecutorContext = {
+                surface: 'cli', externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+                verifiedExternalActionRequester: { authorization, isCurrent },
+            };
+            return { runtimeAccountContext };
+        };
+        const needsSignIn = { ok: false, code: 'account_key_proof_required', message: "This Run needs your own sign-in." };
+        for (const key of [undefined, new Uint8Array(32).fill(17), guestWorkKey]) {
+            const get = await deps.executionRunGet!(sessionId, { runId }, options('execution.run.get', key));
+            const list = await deps.executionRunList!(sessionId, {}, options('execution.run.list', key));
+            const wait = await deps.executionRunWait!(sessionId, { runId, condition: 'terminal' }, options('execution.run.wait', key));
+            if (key === guestWorkKey) {
+                expect.soft(get).toMatchObject({ ok: true, data: { run: { runId } } });
+                expect.soft(list).toMatchObject({ ok: true, data: { runs: [expect.objectContaining({ runId })] } });
+                expect.soft(wait).toMatchObject({ ok: true, result: { run: { runId } } });
+            } else {
+                expect.soft(get).toMatchObject(needsSignIn);
+                expect.soft(list).toMatchObject({ ok: true, data: { runs: [] } });
+                expect.soft(wait).toMatchObject(needsSignIn);
+            }
+        }
+        expect(await deps.executionRunGet!(sessionId, { runId: 'older-run' }, options('execution.run.get', guestWorkKey)))
+            .toMatchObject(needsSignIn);
+        expect.soft(await deps.executionRunGet!(sessionId, { runId }, options('execution.run.get', undefined, 'plain')))
+            .toMatchObject(needsSignIn);
+        expect.soft(await deps.executionRunWait!(sessionId, { runId, condition: 'terminal' }, options('execution.run.wait', undefined, 'plain')))
+            .toMatchObject(needsSignIn);
+        expect.soft(await deps.executionRunList!(sessionId, {}, options('execution.run.list', undefined, 'plain')))
+            .toMatchObject({ ok: true, data: { runs: [expect.objectContaining({ runId: 'older-run' })], runsOmittedForProof: 1 } });
+        expect(await deps.executionRunGet!(sessionId, { runId }, options('execution.run.get', guestWorkKey, 'plain')))
+            .toMatchObject({ ok: true, data: { run: { runId } } });
     });
 
     it("reads a guest's idle Run and kept choices only after its Session host is gone", async () => {
@@ -1113,6 +1188,15 @@ describe('listExecutionRuns', () => {
 });
 
 describe('normalizeExecutionRunRpcPayload', () => {
+    it('keeps the Machine offline refusal when a Run RPC adds diagnostic fields', () => {
+        const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error',
+            errorCode: 'machine_unavailable', httpStatus: null };
+        const refusal = { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'Forbidden' };
+        const expected = { ok: false, code: 'execution_run_target_unavailable', message: 'Machine offline', failureCause };
+        expect(normalizeExecutionRunRpcPayload({ ...refusal, failureCause })).toEqual(expected);
+        expect(normalizeExecutionRunRpcPayload({ ...refusal, zzNewField: true,
+            failureCause: { ...failureCause, zzNewField: true } })).toEqual(expected);
+    });
     it('preserves the released 0.2 nested-run start refusal from its Session RPC', () => {
         expect(normalizeExecutionRunRpcPayload({
             ok: false, error: 'Run depth exceeded', errorCode: 'run_depth_exceeded',
@@ -1970,6 +2054,20 @@ describe('waitForExecutionRun', () => {
         expect(callSessionRpc).toHaveBeenCalledOnce();
         expect(listExecutionRunMarkers).not.toHaveBeenCalled();
         expect(readRawSessionHistoryRows).not.toHaveBeenCalled();
+    });
+
+    it('keeps the timeout disposition and refuses an unknown disposition on terminal replies', async () => {
+        const runId = 'run_1';
+        const timeout = { ok: true, status: 'succeeded', disposition: 'observation_timeout',
+            runId, timeoutMs: 10, observedAtMs: 11, deadlineAtMs: 10,
+            result: { run: createRun({ runId, status: 'succeeded', startedAtMs: 1 }) },
+        };
+        const observe = () => waitForExecutionRun({ token: 'token', sessionId: 'sess-1',
+            mode: 'plain', ctx: null, runId, timeoutMs: null });
+        callSessionRpc.mockResolvedValueOnce({ ...timeout, displayHint: 'Completed after the deadline' });
+        await expect(observe()).resolves.toEqual(timeout);
+        callSessionRpc.mockResolvedValueOnce({ ...timeout, disposition: 'reapproval_required' });
+        await expect(observe()).resolves.toMatchObject({ ok: false, code: 'execution_run_wait_result_invalid' });
     });
 
     it('continues rejecting malformed successful observations', async () => {

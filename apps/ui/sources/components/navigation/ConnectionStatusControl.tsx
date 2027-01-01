@@ -26,6 +26,7 @@ import {
 } from '@/sync/domains/server/selection/serverSelectionProfileScopeIds';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { Text } from '@/components/ui/text/Text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { useActiveHomeConnectionHealth } from '@/components/navigation/connectionStatus/useConnectionHealth';
 import { resolveMachineConnectionSummary } from '@/components/navigation/connectionStatus/resolveMachineConnectionSummary';
 import {
@@ -407,10 +408,16 @@ export type ConnectionStatusTriggerState = Readonly<{
 }>;
 
 /** The last sync moves on every sync: only the shown details read it, never the closed trigger. */
-function LastSyncRow() {
+function LastSyncRow(props: Readonly<{ connected: boolean }>) {
     const lastSyncAt = useLastSyncAt();
-    return lastSyncAt ? <SyncedAgoRow atMs={lastSyncAt} /> : (
-        <Item testID="connection-popover-last-sync" mode="info" title={t('connectionStatus.labels.lastSync')} detail="—" />
+    // While the Home is out of reach, name the moment only: "Synced just now" would read as up to date.
+    return lastSyncAt && props.connected ? <SyncedAgoRow atMs={lastSyncAt} /> : (
+        <Item
+            testID="connection-popover-last-sync"
+            mode="info"
+            title={t('connectionStatus.labels.lastSync')}
+            detail={lastSyncAt ? formatMoment(lastSyncAt, Date.now()) : '—'}
+        />
     );
 }
 
@@ -894,7 +901,7 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
     const detailsBody = (
         <>
             <ConnectionDetailsSection menuSection={menuSections}>
-                <LastSyncRow />
+                <LastSyncRow connected={homeSummary.kind === 'connected'} />
                 {nextRetryAt ? (
                     <Item
                         testID="connection-popover-next-retry"

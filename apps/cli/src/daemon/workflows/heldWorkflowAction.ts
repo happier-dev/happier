@@ -1,15 +1,18 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { randomBytes } from 'node:crypto';
 
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createWorkflowActionApprovalSigningInputV1, digestWorkflowActionApprovalInputV1, WorkflowActionApprovalFactsV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionPrepareResult } from '@happier-dev/protocol';
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { doesRestrictedWorkflowStepNeedRequesterAccountV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { ActionIdSchema, isScmActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isReviewRecordStepActionIdV1, isScmActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -34,6 +37,8 @@ export type PressedWorkflowRunAdmission = Readonly<{
   runId: string;
   accountCurrentness: AutomationAccountCurrentnessWitnessV1;
   recipientFingerprint?: string;
+  /** Home's accepted start, projected for the named Review's record. */
+  reviewAuthorization?: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
 }>;
 export type EnrolledRunAdmission = Required<Pick<ActionExecutorContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'>> &
   Readonly<{ pressed?: PressedWorkflowRunAdmission }>;
@@ -52,7 +57,7 @@ export async function prepareEnrolledRunAction(deps: Readonly<{
   machineId: string;
   admission?: EnrolledRunAdmission;
   /** Whether the definition this computer opened for the Run has this Action as the step with this name. */
-  isAcceptedStep: (creationKey: string, actionId: ActionId) => boolean;
+  isAcceptedStep: (creationKey: string, actionId: ActionId) => boolean | Promise<boolean>;
   /** The ordinary Action host, with the choices from the saved start. */
   prepare: (...args: [context: ActionExecutorContext, options?: { resolveWorkflowApproval: true }]) => Promise<ActionPrepareResult>;
   /** Session creation already mints its own child authority for the prepared launch. */
@@ -73,7 +78,7 @@ review?: WorkflowActionStepReview): Promise<ActionPrepareResult | null> {
   const pin = deps.credentials.heldWorkflowRun?.stepApprovalAccountMlDsa65Pk;
   const invoke: Extract<ActionPrepareResult, { kind: 'ready' }>['invocation']['run'] = async () => {
     const recordId = context.workflowSessionInput?.purpose === 'invocation' ? context.workflowSessionInput.invocationRecordId : undefined;
-    if (pressed && (!recordId || !deps.isAcceptedStep(`workflow:${deps.runId}:${recordId}`, actionId))) {
+    if (pressed && (!recordId || !await deps.isAcceptedStep(`workflow:${deps.runId}:${recordId}`, actionId))) {
       return failed('credential_scope_denied');
     }
     const session = deps.prepareScopedSessionStart?.(context);
@@ -83,8 +88,15 @@ review?: WorkflowActionStepReview): Promise<ActionPrepareResult | null> {
     const prepared = await deps.prepare(signed);
     return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
   };
+  // The confidential question is the only confirmation. The admitted invocation opens it after it is recorded.
+  if (actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1) return { kind: 'ready', invocation: { run: invoke } };
+  const reviewAuthorization = isReviewRecordStepActionIdV1(actionId) ? pressed?.reviewAuthorization : undefined;
   const approval = await prepareWorkflowRunActionApproval({
-    runId: deps.runId, actionId, input, context, review, plain, pin, pressed: Boolean(pressed), prepareAction: deps.prepare,
+    runId: deps.runId, actionId, input, context, review, plain, pin, pressed: Boolean(pressed),
+    // Preparation can read the Review before Home issues the recorded invocation's own step proof.
+    prepareAction: reviewAuthorization ? (preparation, options) => deps.prepare({
+      ...preparation, externalActionExecutionAuthorization: reviewAuthorization,
+    }, options) : deps.prepare,
   });
   if (approval.kind === 'settled') return approval;
   context = approval.context;
@@ -144,7 +156,19 @@ export async function prepareWorkflowRunActionApproval({
       }
     }
     if (!valid) return { kind: 'settled', result: failed('approval_rejected') };
-    context = { ...context, bypassApprovals: true };
+    // Keep the signed answer tied to the recorded input. The executor matches the review against its parsed input.
+    const parsedInput = getActionSpec(actionId).inputSchema.safeParse(question.input);
+    const reviewInput = parsedInput.success ? projectNativeJsonValueForTransport(parsedInput.data) : question.input;
+    const admitted = await invokeHostReviewedChildV1({
+      parent: { actionId: 'workflow.run.invocations.complete_review', personDecision: true,
+        input: { runId, invocation: { recordId: answer.recordId } } },
+      child: { action: actionId, role: question.actionRecordId, input: reviewInput },
+      context, invocationServices: context.invocationServices, reviewAdmitted: true,
+      execute: async (_input, reviewedContext) => ({
+        kind: 'ready' as const, context: { ...reviewedContext, bypassApprovals: true },
+      }),
+    });
+    return 'ok' in admitted ? { kind: 'settled', result: admitted } : admitted;
   }
   return { kind: 'ready', context };
 }
@@ -162,7 +186,7 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
   const recordId = context.workflowSessionInput?.purpose === 'invocation' ? context.workflowSessionInput.invocationRecordId : undefined;
   const requestId = `workflow:${runId}:${recordId}`;
   if (!accountId || !scopeMatches || !serverIdentityId || !recordId
-    || (!pressed && !deps.isAcceptedStep(requestId, actionId))) return failed('credential_scope_denied');
+    || (!pressed && !await deps.isAcceptedStep(requestId, actionId))) return failed('credential_scope_denied');
   const target = { kind: 'machine' as const, machineId };
   const seed = !pressed && actionKeySeed ? decodeBase64(actionKeySeed) : undefined;
   const armedActionKey = seed ? deriveArmedActionKeyV1(seed, actionId) : undefined;
@@ -191,7 +215,7 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
       return failed('credential_scope_denied');
     }
     // Command, SCM and Setup effects use this computer's admission for their exact signed step.
-    const admission = actionId === 'machines.command.run' || isPressedMachineSetupStepV1(binding) || isScmActionIdV1(actionId) ? deps.admission : undefined;
+    const admission = actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 || actionId === 'machines.command.run' || isPressedMachineSetupStepV1(binding) || isScmActionIdV1(actionId) ? deps.admission : undefined;
     if (admission && (admission.machineAdmission.actorAccountId !== binding.accountId
       || admission.machineAdmission.machineId !== binding.machineId)) return failed('credential_scope_denied');
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: minted.authorization, serverId: deps.serverId,

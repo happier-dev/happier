@@ -1,4 +1,7 @@
 import { createConnection, createServer } from 'node:net';
+import { createElement } from 'react';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { installBrowserAudioRecorderBoundary, loadExpoWebAudioRecorder } from '@/dev/testkit/harness/browserAudioRecorder';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
@@ -9,6 +12,11 @@ import {
     type DaemonVoiceInferenceSttStreamEvent,
 } from '@happier-dev/protocol/daemon/voiceInference';
 import { ExecutionRunTurnStreamStartRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
+import {
+    DaemonVoiceInferenceSttTranscribeRequestSchema,
+    DaemonVoiceInferenceSttUploadChunkRequestSchema,
+} from '@happier-dev/protocol/daemon/voiceInference';
+import { decodeBase64 } from '@/encryption/base64';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS } from '@/voice/adapters/local/settings';
@@ -24,8 +32,11 @@ import {
     speechRecStart,
     speechRecStop,
     getStorage,
+    fileDelete,
     loadLocalVoiceEngineWithCompatState,
     localVoicePendingEnqueue,
+    localVoiceModelPackFilesystem,
+    localVoiceHomeId,
     machineRpcWithServerScope,
     publishLocalVoiceAssistantMessage,
     publishLocalVoiceSubmittedUserMessage,
@@ -35,6 +46,7 @@ import {
     warmLocalVoiceEngineHarnessGraph,
 } from './localVoiceEngine.testHarness';
 
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/voice/runtime/mic/createLiveMicSession', () => import('@/voice/runtime/mic/createLiveMicSession.web'));
 vi.mock('@/voice/runtime/daemonInference/DaemonSpeechPcmCapture', () => import('@/voice/runtime/daemonInference/DaemonSpeechPcmCapture.web'));
 vi.mock('@/voice/runtime/daemonInference/resolveDaemonSpeechPcmCaptureAvailability',
@@ -42,7 +54,12 @@ vi.mock('@/voice/runtime/daemonInference/resolveDaemonSpeechPcmCaptureAvailabili
 vi.mock('@/voice/runtime/input/WebVadController', () => import('@/voice/runtime/input/WebVadController.web'));
 
 type VadOptions = Parameters<typeof import('@ricky0123/vad-web').MicVAD.new>[0];
-const vad = vi.hoisted(() => ({ options: undefined as VadOptions, stream: undefined as MediaStream | undefined }));
+const vad = vi.hoisted(() => ({
+    options: undefined as VadOptions,
+    stream: undefined as MediaStream | undefined,
+    pendingSpeech: undefined as Float32Array<ArrayBuffer> | undefined,
+    hear: undefined as ((isSpeech: number, frame: Float32Array<ArrayBuffer>) => Promise<void>) | undefined,
+}));
 
 // This substitutes the browser-loaded model. Its callbacks still go through the
 // actual VAD policy, daemon capture, engine and playback ownership.
@@ -50,13 +67,37 @@ vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
     loadWebVad: async () => ({
         assetBaseUrl: '/voice-vad/',
         MicVAD: {
-            new: async (options: VadOptions) => ({
-                start: async () => {
-                    vad.stream = await options?.getStream?.();
-                    vad.options = options;
-                },
-                destroy: async () => {},
-            }),
+            new: async (options: VadOptions) => {
+                // The package's own segmentation decides which utterance is long enough.
+                const { FrameProcessor, Message, getDefaultRealTimeVADOptions } = await import('@ricky0123/vad-web');
+                let isSpeech = 0;
+                const segmentation = new FrameProcessor(async () => ({ isSpeech, notSpeech: 1 - isSpeech }), () => {},
+                    { ...getDefaultRealTimeVADOptions('v5'), positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.25, ...options }, 32);
+                return {
+                    options: { positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.25, ...options },
+                    setOptions: segmentation.setOptions,
+                    start: async () => {
+                        vad.stream = await options?.getStream?.();
+                        vad.options = options;
+                        segmentation.resume();
+                        vad.hear = async (strength, frame) => {
+                            isSpeech = strength;
+                            await segmentation.process(frame, event => {
+                                if (event.msg === Message.FrameProcessed) void options?.onFrameProcessed?.(event.probs, event.frame);
+                                else if (event.msg === Message.SpeechStart) void options?.onSpeechStart?.();
+                                else if (event.msg === Message.SpeechEnd) void options?.onSpeechEnd?.(event.audio);
+                                else if (event.msg === Message.VADMisfire) void options?.onVADMisfire?.();
+                            });
+                        };
+                    },
+                    pause: async () => {
+                        const samples = vad.pendingSpeech;
+                        vad.pendingSpeech = undefined;
+                        if (options?.submitUserSpeechOnPause && samples) options.onSpeechEnd?.(samples);
+                    },
+                    destroy: async () => {},
+                };
+            },
         },
     }),
 }));
@@ -83,9 +124,11 @@ describe('browser playback interrupted by daemon recognition', () => {
         vi.restoreAllMocks();
         vad.options = undefined;
         vad.stream = undefined;
+        vad.pendingSpeech = undefined;
+        vad.hear = undefined;
     });
 
-    async function startReply(handsFree = true, holdFirstReply = false) {
+    async function prepareBrowserLocalVoice(handsFree: boolean, holdFirstReply: boolean, recorded = false, bargeInEnabled = true) {
         setPlatformOs('web');
         const context = Object.assign(new TestVoiceAudioContext(), {
             decodeAudioData: async () => ({ duration: 20 }),
@@ -109,9 +152,12 @@ describe('browser playback interrupted by daemon recognition', () => {
                         conversationMode: 'direct_session',
                         handsFree: { enabled: handsFree, endpointing: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS },
                         stt: { ...config.stt, provider: 'local_neural', localNeural: {
-                            assetId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17', language: 'en', execution: 'daemon',
+                            assetId: recorded
+                                ? 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8'
+                                : 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17',
+                            language: 'en', execution: 'daemon',
                         } },
-                        tts: { ...config.tts, provider: 'local_neural', autoSpeakReplies: true, bargeInEnabled: true,
+                        tts: { ...config.tts, provider: 'local_neural', autoSpeakReplies: true, bargeInEnabled,
                             localNeural: { model: 'kokoro', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm',
                                 voiceId: 'af_heart', speed: 1, execution: 'daemon' } },
                     } },
@@ -177,6 +223,11 @@ describe('browser playback interrupted by daemon recognition', () => {
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(receivedChunks.mock.calls.length).toBeGreaterThan(count);
         };
+        return { context, frame, finishedAt, publishFirstReply, receivedChunks };
+    }
+
+    async function startReply(handsFree = true, holdFirstReply = false) {
+        const { context, frame, finishedAt, publishFirstReply } = await prepareBrowserLocalVoice(handsFree, holdFirstReply);
         const engine = await loadLocalVoiceEngineWithCompatState();
         await engine.toggleLocalVoiceTurn('s1');
         const turn = holdFirstReply
@@ -212,8 +263,425 @@ describe('browser playback interrupted by daemon recognition', () => {
             await vi.advanceTimersByTimeAsync(advanceMs);
         };
         return { engine, turn, source, context, now, setTime, frame, finishedAt, publishFirstReply,
-            sharedStream: browser.micStream, micTrack: browser.micTrack };
+            sharedStream: browser!.micStream, micTrack: browser!.micTrack };
     }
+
+    async function installRecordedBrowserMicrophone(uri = 'file:///tmp/rec.m4a') {
+        const { AudioModule, RecordingPresets } = await import('expo-audio');
+        const webRecorder = await loadExpoWebAudioRecorder();
+        const previousRecorder = Object.getOwnPropertyDescriptor(AudioModule, 'AudioRecorderWeb');
+        const previousPreset = Object.getOwnPropertyDescriptor(RecordingPresets.HIGH_QUALITY, 'web');
+        Object.defineProperty(AudioModule, 'AudioRecorderWeb', { configurable: true, value: webRecorder });
+        Object.defineProperty(RecordingPresets.HIGH_QUALITY, 'web', {
+            configurable: true, value: { mimeType: 'audio/webm' },
+        });
+        const boundary = installBrowserAudioRecorderBoundary({
+            uri,
+            onStop: () => localVoiceModelPackFilesystem.files.set(uri, new Uint8Array([1, 2, 3])),
+        });
+        return () => {
+            if (previousRecorder) Object.defineProperty(AudioModule, 'AudioRecorderWeb', previousRecorder);
+            else Reflect.deleteProperty(AudioModule, 'AudioRecorderWeb');
+            if (previousPreset) Object.defineProperty(RecordingPresets.HIGH_QUALITY, 'web', previousPreset);
+            else Reflect.deleteProperty(RecordingPresets.HIGH_QUALITY, 'web');
+            boundary.restoreObjectURL();
+        };
+    }
+
+    it.each(['recorded', 'streaming'] as const)('releases the Local microphone during private entry with %s recognition', async (recognition) => {
+        const recorded = recognition === 'recorded';
+        const { context, frame, receivedChunks, finishedAt } = await prepareBrowserLocalVoice(true, false, recorded, !recorded);
+        const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+        const { renderScreen } = await import('@/dev/testkit');
+        const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+        const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        await (await import('@/sync/api/capabilities/serverFeaturesClient')).getServerFeaturesSnapshot();
+        registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId('local_conversation');
+
+        const target = { serverId: localVoiceHomeId, sessionId: 's1' };
+        const restoreRecorder = recorded ? await installRecordedBrowserMicrophone() : undefined;
+        const recorderPause = recorded ? vi.spyOn(MediaRecorder.prototype, 'pause') : undefined;
+        const recorderStop = recorded ? vi.spyOn(MediaRecorder.prototype, 'stop') : undefined;
+        try {
+            await lifecycle.toggle(target);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected' });
+            expect(lifecycle.getSnapshot().micMuted).not.toBe(true);
+            expect(browser!.micTrack).toMatchObject({ readyState: 'live', enabled: true });
+            if (!recorded) {
+                await frame(seq => ({ type: 'partial', seq, text: 'Unsubmitted words', isEndpoint: false, confidence: null }));
+            }
+            const publicFrames = receivedChunks.mock.calls.length;
+            const form = await renderScreen(createElement(FieldTextInput, {
+                value: '', onChangeText: () => {}, accessibilityLabel: 'Secret', secureTextEntry: true,
+            }));
+            try {
+                await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true }));
+                if (recorded) {
+                    const methods = machineRpcWithServerScope.mock.calls.map(([request]) => request.method);
+                    expect.soft(methods).not.toContain(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT);
+                    expect.soft(methods).not.toContain(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE);
+                    expect.soft(recorderPause).not.toHaveBeenCalled();
+                    expect.soft(recorderStop).toHaveBeenCalled();
+                } else {
+                    context.emitInput(new Float32Array(481).fill(0.25));
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                    expect.soft(receivedChunks).toHaveBeenCalledTimes(publicFrames);
+                    expect.soft(finishedAt).toHaveLength(0);
+                }
+                expect.soft(localVoicePendingEnqueue).not.toHaveBeenCalled();
+                expect.soft(browser!.micTrack.readyState).toBe('ended');
+            } finally {
+                await form.unmount();
+            }
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+            expect.soft(browser!.micTracks.every(track => track.readyState === 'ended')).toBe(true);
+            await lifecycle.setMuted(lifecycle.getSnapshot().sessionId!, false);
+            expect(browser!.micTrack).toMatchObject({ readyState: 'live', enabled: true });
+            if (!recorded) await frame(undefined);
+        } finally {
+            try {
+                await lifecycle.stop(lifecycle.getSnapshot().sessionId ?? '');
+                await lifecycle.dispose();
+            } finally {
+                restoreRecorder?.();
+            }
+        }
+    });
+
+    it.each(['speech', 'echo', 'cough', 'backchannel', 'end', '8 seconds', 'backchannel then request', 'late backchannel then request', 'two phrases', 'manual', 'muted', 'disabled', 'send', 'short request', 'negation then request', 'negation in first 200 ms', 'negation with cough', 'negation with echo', '480 ms reply', '480 ms protected head', '480 ms reply ends before preview', '480 ms pause', '480 ms stop sharing', 'recorded Hold'] as const)(
+        'handles recorded microphone input over a Local reply (%s)', async (scenario) => {
+            const bargeInEnabled = scenario !== 'disabled';
+            const { context } = await prepareBrowserLocalVoice(scenario !== 'manual', false, true, bargeInEnabled);
+            const { projectLocalVoiceSurfaceCapabilities } = await import('@/voice/registry/voiceProviderSurfaceCapabilities');
+            const capabilities = projectLocalVoiceSurfaceCapabilities('local_conversation', (await getStorage()).getState().settings);
+            expect(capabilities).not.toBeNull();
+            expect(capabilities?.hearsWhileSpeaking).toBe(bargeInEnabled ? undefined : false);
+            const engine = await loadLocalVoiceEngineWithCompatState();
+            const startsWithRecorder = scenario === 'disabled' || scenario === 'manual' || scenario === 'recorded Hold';
+            const restoreRecorder = startsWithRecorder ? await installRecordedBrowserMicrophone() : undefined;
+            let turn: Promise<void> | undefined;
+            try {
+                const transcriptions: string[] = [];
+                const shortInput = scenario === '480 ms pause' ? 'Pause' : scenario === '480 ms stop sharing' ? 'Stop sharing' : 'No';
+                const prefixScenario = scenario.startsWith('negation ');
+                const startsInEchoGuard = scenario === 'negation in first 200 ms';
+                const interruptionInGap = scenario === 'negation with cough' || scenario === 'negation with echo';
+                let chunks: Uint8Array[] = [];
+                let failManualSend = scenario === 'manual';
+                const delayedBackchannel = createDeferred<void>();
+                const fallback = machineRpcWithServerScope.getMockImplementation();
+                machineRpcWithServerScope.mockImplementation(async request => {
+                    switch (request.method) {
+                        case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT:
+                            chunks = [];
+                            return { success: true, uploadId: 'utterance', chunkSizeBytes: 64 * 1024 };
+                        case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK:
+                            chunks.push(decodeBase64(DaemonVoiceInferenceSttUploadChunkRequestSchema.parse(request.payload)
+                                .contentBase64, 'base64'));
+                            return { success: true };
+                        case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE:
+                            return { success: true, uploadId: 'utterance', path: '/tmp/utterance',
+                                sizeBytes: chunks.reduce((bytes, chunk) => bytes + chunk.byteLength, 0), sha256: 'utterance' };
+                        case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE: {
+                            const input = DaemonVoiceInferenceSttTranscribeRequestSchema.parse(request.payload);
+                            expect(input.packId).toBe('sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8');
+                            if (startsWithRecorder && !vad.options) {
+                                if (failManualSend) {
+                                    failManualSend = false;
+                                    return { ok: false, requestId: input.requestId, errorCode: 'model_not_installed', error: 'model not installed' };
+                                }
+                                return { ok: true, requestId: input.requestId, language: 'en', modelPackId: input.packId,
+                                    text: 'What is the forecast?' };
+                            }
+                            const wav = Buffer.concat(chunks);
+                            const pcm = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+                            const received = pcm.getInt16(44, true) === 8192 && pcm.getInt16(46, true) === 16384
+                                ? 'The first words reach the next turn.' : 'The first words are missing.';
+                            const samples = new Set<number>();
+                            for (let offset = 44; offset < wav.length; offset += 2) {
+                                samples.add(pcm.getInt16(offset, true));
+                            }
+                            const text = scenario === 'echo' ? REPLY : scenario === 'backchannel' ? 'mhm' : scenario === 'cough' ? '' : scenario === 'short request' ? 'Open my settings page.'
+                                : prefixScenario ? samples.has(24575)
+                                    ? samples.has(8192) ? 'Do not send it' : 'send it'
+                                    : samples.has(8192) ? 'Do not' : scenario === 'negation with echo' ? REPLY : ''
+                                : scenario.startsWith('480 ms') ? shortInput
+                                : scenario === 'backchannel then request' || scenario === 'late backchannel then request'
+                                    ? samples.has(24575) && !samples.has(8192) ? 'Please make it warmer today.' : 'mhm'
+                                    : scenario === 'two phrases' || scenario === 'manual'
+                                        ? samples.has(8192)
+                                            ? samples.has(24575) ? 'No, wait, add the rest of the sentence.' : 'No, wait'
+                                            : 'The first words are missing.'
+                                        : received;
+                            transcriptions.push(text);
+                            if (scenario === 'late backchannel then request' && text === 'mhm') {
+                                await delayedBackchannel.promise;
+                            }
+                            return { ok: true, requestId: input.requestId, language: 'en', modelPackId: input.packId, text };
+                        }
+                        default:
+                            return fallback?.(request);
+                    }
+                });
+
+                const initialMute = scenario === 'muted' || scenario === 'recorded Hold';
+                await engine.toggleLocalVoiceTurn('s1', undefined, undefined, undefined, undefined, undefined, initialMute);
+                if (scenario === 'recorded Hold') {
+                    const hold = engine.beginLocalVoiceHold('s1');
+                    expect(await hold?.ready).toBe(true);
+                    expect(vad.options).toBeUndefined();
+                    expect(machineRpcWithServerScope.mock.calls.some(([request]) =>
+                        request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT)).toBe(false);
+                    const release = hold!.release();
+                    await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledOnce());
+                    await vi.waitFor(() => expect(engine.getLocalVoiceState().status).toBe('speaking'));
+                    context.sources.find(item => item.start.mock.calls[0]?.length === 2)?.onended?.();
+                    await release;
+                    const uploads = machineRpcWithServerScope.mock.calls
+                        .map(([request]) => request)
+                        .filter(request => request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK);
+                    expect(uploads.map(request => DaemonVoiceInferenceSttUploadChunkRequestSchema.parse(request.payload)
+                        .contentBase64)).toEqual(['AQID']);
+                    return;
+                }
+                if (scenario === 'manual') {
+                    expect(vad.options).toBeUndefined();
+                    await engine.commitLocalVoiceInput('s1');
+                    expect(engine.getLocalVoiceState()).toMatchObject({ status: 'idle', error: 'stt_model_not_installed' });
+                    expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+                    await engine.toggleLocalVoiceTurn('s1');
+                    expect(engine.getLocalVoiceState()).toMatchObject({ status: 'recording', error: null });
+                    expect(vad.options).toBeUndefined();
+                }
+                if (startsInEchoGuard) vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+                if (scenario === 'send') {
+                    const clock = vi.spyOn(Date, 'now');
+                    const now = Date.now();
+                    vad.options?.onSpeechStart?.();
+                    clock.mockReturnValue(now + 2_000);
+                    vad.pendingSpeech = Float32Array.of(0.25, 0.5);
+                    await engine.commitLocalVoiceInput('s1');
+                    clock.mockRestore();
+                } else {
+                    turn = startsWithRecorder
+                        ? engine.commitLocalVoiceInput('s1')
+                        : engine.sendLocalVoiceAgentTextTurn('s1', 'What is the forecast?');
+                }
+                await vi.waitFor(() => expect(engine.getLocalVoiceState().status).toBe('speaking'));
+                const source = context.sources.find(item => item.start.mock.calls[0]?.length === 2)!;
+                if (scenario === 'send') {
+                    expect(transcriptions).toEqual(['The first words reach the next turn.']);
+                    expect(browser!.micTracks).toHaveLength(1);
+                    source.onended?.();
+                    return;
+                }
+                const muted = scenario === 'muted';
+                if (muted || scenario === 'disabled') {
+                    expect(vad.options).toBeUndefined();
+                    expect(browser!.micTracks.filter(track => track.readyState === 'live')).toHaveLength(0);
+                    source.onended?.();
+                    await turn;
+                    return;
+                }
+                expect(vad.options?.onSpeechStart, 'the recording detector still hears while the reply plays').toBeTypeOf('function');
+                expect(vad.stream).toBe(browser!.micStream);
+                expect(browser!.micTracks.filter(track => track.readyState === 'live')).toHaveLength(1);
+                const now = Date.now();
+                const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 1000);
+                context.currentTime = 1;
+                if (scenario !== 'end') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                if (prefixScenario || scenario.startsWith('480 ms')) {
+                    const onset = startsInEchoGuard ? 32 : scenario === '480 ms protected head' || scenario === '480 ms reply ends before preview' ? 320 : 1000;
+                    const requestStarts = interruptionInGap ? 2_876 : 1_980;
+                    for (let elapsed = 32; elapsed <= Math.max(8_100, requestStarts + 960 + 5_064); elapsed += 32) {
+                        clock.mockReturnValue(now + onset + elapsed);
+                        context.currentTime = (onset + elapsed) / 1000;
+                        await vi.advanceTimersByTimeAsync(32);
+                        const sample = elapsed <= 480 ? 0.25
+                            : interruptionInGap && elapsed > 1_184 && elapsed <= 1_376 ? 0.5
+                            : prefixScenario && elapsed > requestStarts && elapsed <= requestStarts + 960 ? 0.75 : 0;
+                        await vad.hear!(sample ? 1 : 0, new Float32Array(512).fill(sample));
+                        await new Promise<void>(resolve => setImmediate(resolve));
+                        if (onset + elapsed < 800) expect(source.stop).not.toHaveBeenCalled();
+                        if (scenario === '480 ms reply ends before preview' && elapsed === 512) {
+                            expect(source.stop).not.toHaveBeenCalled();
+                            source.onended?.();
+                            await turn;
+                        }
+                    }
+                    vi.useRealTimers();
+                    if (interruptionInGap) {
+                        expect(transcriptions.slice(0, 3)).toEqual([
+                            'Do not', scenario === 'negation with echo' ? REPLY : '', 'send it',
+                        ]);
+                    }
+                    if (scenario === '480 ms stop sharing') {
+                        expect(transcriptions).toEqual(['Stop sharing', 'Stop sharing']);
+                        expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+                    } else {
+                        await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2));
+                        expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+                            body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                                content: { type: 'text', text: prefixScenario ? 'Do not send it' : shortInput },
+                            }) } }),
+                        }));
+                    }
+                    return;
+                }
+                if (scenario === 'short request') {
+                    for (let elapsed = 32; elapsed <= 6_016; elapsed += 32) {
+                        clock.mockReturnValue(now + 1000 + elapsed);
+                        context.currentTime = (1000 + elapsed) / 1000;
+                        await vi.advanceTimersByTimeAsync(32);
+                        const speaks = elapsed <= 800;
+                        await vad.hear!(speaks ? 1 : 0, new Float32Array(512).fill(speaks ? 0.25 : 0));
+                        await new Promise<void>(resolve => setImmediate(resolve));
+                    }
+                    expect(transcriptions[0]).toBe('Open my settings page.');
+                    expect(context.sources.at(-1), 'the recognised words stop the reply').toBe(source);
+                    vi.useRealTimers();
+                    await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2));
+                    expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+                        body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                            content: { type: 'text', text: 'Open my settings page.' },
+                        }) } }),
+                    }));
+                    return;
+                }
+                vad.options?.onSpeechStart?.();
+                expect(source.stop).toHaveBeenCalledOnce();
+                if (scenario === 'end') {
+                    await engine.stopLocalVoiceSession();
+                    expect(browser!.micTrack.readyState).toBe('ended');
+                    expect(machineRpcWithServerScope.mock.calls.some(([request]) =>
+                        request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT)).toBe(false);
+                    expect(transcriptions).toEqual([]);
+                    expect(fileDelete).not.toHaveBeenCalled();
+                    return;
+                }
+                let elapsed = 0;
+                const audio: number[] = [];
+                const frames = async (ms: number, strength: number, sample: number) => {
+                    const end = elapsed + ms;
+                    const count = Math.ceil(ms / 32);
+                    for (let i = 0; i < count; i++) {
+                        const next = Math.min(end, elapsed + 32);
+                        clock.mockReturnValue(now + 1000 + next);
+                        context.currentTime = (1000 + next) / 1000;
+                        await vi.advanceTimersByTimeAsync(next - elapsed);
+                        elapsed = next;
+                        const frame = new Float32Array(512).fill(sample);
+                        vad.options?.onFrameProcessed?.({ isSpeech: strength, notSpeech: 1 - strength }, frame);
+                        audio.push(...frame);
+                    }
+                };
+                if (scenario === '8 seconds') {
+                    const pausedSource = context.sources.at(-1);
+                    for (let block = 0; block < 8; block++) {
+                        await frames(1000, 1, 0.25);
+                        expect(context.sources.at(-1), `Parakeet reply restarted by ${elapsed} ms`).toBe(pausedSource);
+                    }
+                    expect(transcriptions).toEqual([]);
+                    expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+                    return;
+                }
+                if (scenario === 'two phrases' || scenario === 'manual') {
+                    expect(vad.options?.redemptionMs).toBe(scenario === 'manual' ? Infinity : 5_000);
+                    await frames(960, 1, 0.25);
+                    await frames(704, 0, 0);
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                    expect(transcriptions).toEqual(['No, wait']);
+                    await turn;
+                    expect(context.sources.at(-1)).toBe(source);
+                    expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+                    await frames(796, 0, 0);
+                    await frames(960, 1, 0.75);
+                    await frames(4_999, 0, 0);
+                    expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+                    expect(transcriptions).toEqual(['No, wait']);
+                    if (scenario === 'manual') {
+                        vad.pendingSpeech = Float32Array.from(audio);
+                        await engine.commitLocalVoiceInput('s1');
+                    } else {
+                        await vi.advanceTimersByTimeAsync(1);
+                        clock.mockReturnValue(now + 1000 + elapsed + 1);
+                        vad.options?.onSpeechEnd?.(Float32Array.from(audio));
+                    }
+                    await vi.waitFor(() => expect(transcriptions).toEqual(['No, wait', 'No, wait, add the rest of the sentence.']));
+                    await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2));
+                    expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+                        body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                            content: { type: 'text', text: 'No, wait, add the rest of the sentence.' },
+                        }) } }),
+                    }));
+                    return;
+                }
+                if (scenario === 'backchannel then request' || scenario === 'late backchannel then request') {
+                    await frames(192, 1, 0.25);
+                    await frames(704, 0, 0);
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                    const priorSource = context.sources.at(-1)!;
+                    if (scenario === 'late backchannel then request') {
+                        expect(priorSource).toBe(source);
+                        await frames(192, 1, 0.75);
+                        delayedBackchannel.resolve();
+                        await new Promise<void>(resolve => setImmediate(resolve));
+                        expect(context.sources.at(-1), 'the earlier backchannel resumed playback over the next phrase').toBe(priorSource);
+                        await frames(768, 1, 0.75);
+                    } else {
+                        expect(priorSource).not.toBe(source);
+                        await frames(960, 1, 0.75);
+                    }
+                    await frames(704, 0, 0);
+                    await turn;
+                    expect(context.sources.at(-1)).toBe(priorSource);
+                    expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+                    await frames(4_296, 0, 0);
+                    vad.options?.onSpeechEnd?.(Float32Array.from(audio));
+                    await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2));
+                    expect(transcriptions).toEqual(['mhm', 'Please make it warmer today.', 'Please make it warmer today.']);
+                    expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+                        body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                            content: { type: 'text', text: 'Please make it warmer today.' },
+                        }) } }),
+                    }));
+                    return;
+                }
+                if (scenario === 'cough' || scenario === 'backchannel' || scenario === 'echo') {
+                    await frames(192, 1, 0.25);
+                    await frames(672, 0, 0);
+                    expect(context.sources.at(-1)).toBe(source);
+                    await frames(32, 0, 0);
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                    expect(elapsed).toBe(896);
+                    const resumed = context.sources.at(-1);
+                    expect(resumed).not.toBe(source);
+                    resumed?.onended?.();
+                    await turn;
+                    expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+                    expect(transcriptions).toEqual([scenario === 'cough' ? '' : scenario === 'echo' ? REPLY : 'mhm']);
+                    return;
+                }
+                clock.mockReturnValue(now + 3000);
+                vad.options?.onSpeechEnd?.(Float32Array.of(0.25, 0.5));
+                await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2));
+                expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+                    body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                        role: 'user', content: { type: 'text', text: 'The first words reach the next turn.' },
+                    }) } }),
+                }));
+                expect(transcriptions).toEqual(['The first words reach the next turn.']);
+                expect(browser!.micTracks).toHaveLength(1);
+            } finally {
+                await engine.stopLocalVoiceSession();
+                await turn;
+                restoreRecorder?.();
+            }
+        }, 15_000,
+    );
 
     it('stops a playing reply for a hold and discards the cancelled input', async () => {
         const reply = await startReply();
@@ -605,13 +1073,46 @@ describe('browser playback interrupted by daemon recognition', () => {
         await reply.turn;
     }, 60_000);
 
-    it('leaves capture with the daemon when browser VAD reports the end of real speech', async () => {
+    it('keeps both streaming segments until the configured acoustic endpoint', async () => {
+        const reply = await startReply();
+        const speechFrame = new Float32Array(512).fill(0.25);
+        await reply.setTime(1_000);
+        vad.options?.onSpeechStart?.();
+        vad.options?.onFrameProcessed?.({ isSpeech: 1, notSpeech: 0 }, speechFrame);
+        await reply.setTime(1_960);
+        await reply.frame(seq => ({ type: 'partial', seq, text: 'No, wait', isEndpoint: false, confidence: null }));
+        await reply.turn;
+        await reply.setTime(2_660);
+        await reply.frame(seq => ({ type: 'endpoint', seq, transcript: 'No, wait', reason: 'vad' }));
+        expect(reply.finishedAt).toEqual([]);
+        await reply.setTime(3_460);
+        vad.options?.onFrameProcessed?.({ isSpeech: 1, notSpeech: 0 }, speechFrame);
+        await reply.setTime(4_420);
+        await reply.frame(seq => ({ type: 'endpoint', seq, transcript: 'add the rest of the sentence.', reason: 'vad' }));
+        await reply.setTime(9_419);
+        expect(reply.finishedAt).toEqual([]);
+        expect(reply.context.sources.at(-1)).toBe(reply.source);
+        expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+        await reply.setTime(9_420);
+        vad.options?.onSpeechEnd?.(speechFrame);
+        await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2));
+        expect(reply.finishedAt.map(at => at - reply.now)).toEqual([9_420]);
+        expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+            body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                content: { type: 'text', text: 'No, wait add the rest of the sentence.' },
+            }) } }),
+        }));
+    }, 60_000);
+
+    it('keeps the reply stopped for the default silence before the daemon endpoint', async () => {
         const reply = await startReply();
         await reply.setTime(1000);
         vad.options?.onSpeechStart?.();
         await reply.setTime(3100);
         await reply.frame(seq => ({ type: 'partial', seq, text: PARTIAL, isEndpoint: false, confidence: null }));
+        expect(VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs).toBe(5_000);
         await reply.setTime(8100);
+        expect(reply.context.sources.at(-1), 'streaming reply restarted during the default 5 s silence').toBe(reply.source);
         vad.options?.onSpeechEnd?.(new Float32Array(0));
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(reply.finishedAt).toEqual([]);

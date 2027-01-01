@@ -168,8 +168,21 @@ the Home measured an empty window. Collector counts and error counts are
 unavailable in this list. The list shows no regression comparison. Reopen
 Insights to refresh the list after new events arrive.
 
+For a visitor test implemented in code, use the answer from
+`createServerDeploymentVersions().load` for the first HTML. Pass the same
+answer as `initialAnswer` to `createDeploymentVersions` in the browser,
+along with your Analytics client as `analytics`. Use `variant(key, original)`
+to read the choice with the original as the fallback.
+
+After browser `load` gives a version, call `reportOutcome(key, 'assigned')`.
+At the render site, report `'shown'` once the version appears or
+`'couldnt_show'` if it fails. Verify that hydration keeps the server-rendered
+version and that Analytics receives the assignment and render result.
+
 A Data View on an open Board updates when the hosted Environment
-stores new events. The View keeps its saved period and filters.
+stores new events. The View keeps its filters and the length of its period, and
+the period always ends now: a View saved from the last 24 hours keeps showing
+the last 24 hours. For fixed dates, choose a **Period** in the widget's settings.
 
 In 0.3 development builds, open **Product** and choose a range up to 30 days.
 Product filters are part of the Environment link. Select the live deployment

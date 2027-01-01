@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import type { MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { expect, vi } from 'vitest';
 
@@ -25,7 +26,7 @@ async function createRestrictedMachineStartupClient() {
   const installation = await readOrCreateInstallationIdentity();
   return {
     installationId: installation.installationId,
-    installationEd25519Pk: installation.publicKey,
+    installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation),
     installationXWingPk: await readInstallationXWingPublicKey(installation),
     async install(input: Readonly<{ binding: MachineInstallationBindingV1; token: string; accountMlDsa65PublicKey: Uint8Array;
       /** The Machine key this computer made and recorded while enrolling. */

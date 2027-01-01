@@ -28,6 +28,7 @@ import {
     shouldReadTranscriptForPendingRequestList,
     readSharedMetadataActionConfirmationState,
     collectTranscriptRequestStates,
+    type PendingQuestionListOptions,
     type PendingRequestFacts,
     type PendingRequestFlags,
     type SessionPendingRequest,
@@ -158,13 +159,14 @@ export function listPendingRequestListsFromSession(
     session: Session,
     messages?: ReadonlyArray<Message>,
     readScopedTranscript?: () => StoredSessionMessagesForRequestStates | null,
+    options?: PendingQuestionListOptions,
 ): SessionPendingRequestLists {
     const facts = readPendingRequestFactsFromSession(session);
     const readTranscript = shouldReadTranscriptForPendingRequestList(facts);
     const states = readTranscript && !messages && readScopedTranscript
         ? readStoredTranscriptRequestStatesCache(readScopedTranscript(), session)
         : readTranscript ? readTranscriptRequestStates(session, messages) : undefined;
-    return listPendingRequestLists(facts, messages, states);
+    return listPendingRequestLists(facts, messages, states, options);
 }
 
 /** Pending prompts published in the owning Session by an exact Execution Run. */

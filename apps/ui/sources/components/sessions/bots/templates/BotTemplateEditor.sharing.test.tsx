@@ -487,8 +487,12 @@ it.each(['cancel', 'embed', 'portable'] as const)('copies a Bot through its exis
         handleRequest: (path, init) => sessions(serverUrl + path, init),
     });
     const serverId = home.home.id;
-    bot = createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'target-bot',
-        metadata: { path: '/garden', host: 'author', bot: { kind: 'bot' } } }));
+    const target = createSessionFixture({ id: 'target-bot', serverId,
+        metadata: { path: '/garden', host: 'author', bot: { kind: 'bot' } } });
+    bot = createPlainSessionByIdResponseFixture(target);
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applySessions([target]);
+    storage.setState({ isDataReady: true });
     const previousSkill = '---\nname: original\ndescription: Private\n---\nOld notes.';
     const currentSkill = '---\nname: replacement\ndescription: Current\n---\nRead the new guide.';
     const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: 'original-bot' },
@@ -517,15 +521,17 @@ it.each(['cancel', 'embed', 'portable'] as const)('copies a Bot through its exis
     await seedSkillsIntoBoundary(home.boundary, [{ id: skillId, text: currentSkill }]);
     const before = home.boundary.list();
     const { ModalProvider } = await import('@/modal');
-    const screen = await renderScreen(<ModalProvider><BotTemplateEditor artifactId={draftId} serverId={serverId} /></ModalProvider>);
-    const chooserId = 'bot-template-source';
+    const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ModalProvider>
+        <BotTemplateEditor artifactId={draftId} serverId={serverId} />
+    </ModalProvider></InjectedAuthProvider>);
     try {
         await vi.waitFor(() => expect(screen.findByTestId('bot-template-editor:more')).not.toBeNull());
         await screen.pressByTestIdAsync('bot-template-editor:more');
         await screen.pressByTestIdAsync('bot-template-editor:copy-to');
-        const chooser = vi.mocked(Modal.show).mock.calls.find(([modal]) => modal.props?.testID === chooserId)?.[0];
-        expect(chooser).toBeTruthy();
-        await act(async () => { await chooser!.props?.onSelectSession({ serverId, sessionId: 'target-bot' }); });
+        const targetRow = 'bot-template-source-option-target-bot';
+        await vi.waitFor(() => expect(screen.findByTestId(targetRow)).not.toBeNull());
+        await screen.pressByTestIdAsync(targetRow);
         const destination = 'artifact-copy-destination';
         await vi.waitFor(() => expect(screen.findByTestId(`${destination}:yours`)).not.toBeNull());
         await screen.pressByTestIdAsync(`${destination}:yours`);

@@ -1,6 +1,27 @@
+import { installationKeyPairFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSetupOutputFixture, setupOutputCases, type SetupOutputFixture } from '../../src/testkit/machines/setupOutputFixture';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@happier-dev/cli-common/ssh', async importOriginal => {
+  const ssh = await importOriginal<typeof import('@happier-dev/cli-common/ssh')>();
+  return { ...ssh,
+    runOpenSshCommand: async (request: Parameters<typeof ssh.runOpenSshCommand>[0]) => {
+      if (request.errorPrefix === 'SSH repair unavailable' && request.command === 'ssh'
+        && request.args.length === 1 && request.args[0] === '-V') return { status: 0, stdout: '', stderr: '' };
+      return ssh.runOpenSshCommand(request);
+    },
+    runOpenSshRemoteCommand: async (request: Parameters<typeof ssh.runOpenSshRemoteCommand>[0]) => {
+      if (request.target === 'happier-repair@repair-output.example') {
+        if (request.remoteCommand.length !== 1 || !['status', 'restart', 'reboot'].includes(request.remoteCommand[0])) {
+          throw new Error('Unexpected native repair command');
+        }
+        return { status: 0, stdout: 'BOOTED_AT=1700000000000\n', stderr: '' };
+      }
+      throw new Error('Unexpected SSH target in the Machines output contract');
+    },
+  };
+});
 import { listActionSpecs, SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -13,22 +34,29 @@ import { createStorageOutputFixture, storageOutputCases, type StorageOutputFixtu
 import { createProcessOutputFixture, processOutputCases, type ProcessOutputFixture } from '../../src/testkit/machines/processOutputFixture';
 import { createManagedControllerOutputFixture, managedControllerOutputCases, type ManagedControllerOutputFixture,
   createManagedHomeOutputFixture, managedHomeOutputCases,
-  createManagedBootstrapResponseOutputFixture } from '../../src/testkit/machines/managedControllerOutputFixture';
+  createManagedBootstrapResponseOutputFixture, limaPreparationOutputLaunch, withLimaPreparationOutputTools, withManagedExecOutputTools } from '../../src/testkit/machines/managedControllerOutputFixture';
 import { readManagedBootstrapResponseOutputInput } from '../../../../apps/ui/sources/dev/testkit/machineClientEnrollmentOutputFixture';
 import { connectOutputReceiver } from '../../src/testkit/machines/connectedOutputReceiver';
 import { createInventoryOutputFixture, inventoryOutputCases, type InventoryOutputFixture } from '../../src/testkit/machines/inventoryOutputFixture';
 import { createServiceOutputFixture, serviceOutputCases, type ServiceOutputFixture } from '../../src/testkit/machines/serviceOutputFixture';
 import { withConfiguredDaemonTestHome } from '../../../../apps/cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { readOrCreateInstallationIdentity } from '../../../../apps/cli/src/daemon/identity/store';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readInstallationXWingPublicKey } from '../../../../apps/cli/src/daemon/identity/readInstallationXWingPublicKey';
 
 const specifications = listActionSpecs().filter(spec => spec.id.startsWith('machines.'));
-type ProducerCase = Readonly<{ input: () => unknown | Promise<unknown>; prepare?: () => Promise<void> }>;
+type ProducerExecution = Awaited<ReturnType<typeof client.executeConfirmed>>;
+type ProducerCase = Readonly<{
+  input: () => unknown | Promise<unknown>;
+  prepare?: () => Promise<void>;
+  withProducer?: (execute: () => Promise<ProducerExecution>) => Promise<ProducerExecution>;
+}>;
 type Home = Readonly<{
   baseUrl: string; homeId: string; ownerAccountId: string; ownerToken: string;
   memberAccountId: string; memberToken: string; installedToken: string;
   createOutputMachine(input: Readonly<{ id: string; active?: boolean; accountId?: string }>): Promise<string>;
-  createOutputManagedMachine(input: Readonly<{id: string; setupGuestId?: string; boundResource?: boolean}>): Promise<Readonly<{managedId: string; intentRevision: number}>>;
+  createOutputManagedMachine(input: Readonly<{id: string; setupGuestId?: string; execGuestId?: string; boundResource?: boolean}>): Promise<Readonly<{managedId: string; intentRevision: number}>>;
+  prepareOutputRepair(): Promise<void>;
   close(): Promise<void>;
 }>;
 const serverTestkitPath = '../../../../apps/server/sources/testkit/browserMachineActionServer.testkit';
@@ -83,20 +111,19 @@ const ensurePool = async () => {
   const response = await fetch(`${home.baseUrl}/v1/machines/pools/get`, { method: 'POST',
     headers: { Authorization: `Bearer ${home.ownerToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ poolId }) });
-  if (response.status === 404) await post('/v1/machines/pools/create', poolDefinition);
+  if (response.status === 404) await post('/v1/machines/pools/create', { ...poolDefinition,
+    name: { content: { t: 'plain', v: poolDefinition.name }, recipients: [] } });
   else if (!response.ok) throw new Error(`Fixture pool lookup failed with HTTP ${response.status}`);
 };
 const presetId = 'output-contract-preset';
-const presetDefinition = () => ({ id: presetId, homeId: home.homeId, name: 'Output contract preset',
-  owner: { kind: 'account', accountId: home.ownerAccountId }, setup: { scripts: [] } });
-const ensurePreset = async () => {
-  const value = await post('/v1/machines/presets/get', { homeId: home.homeId, id: presetId });
-  if (value && typeof value === 'object' && 'kind' in value && value.kind === 'refused') {
-    await post('/v1/machines/presets/create', presetDefinition());
-  }
-};
-async function presetRevision(): Promise<number> {
-  const value = await post('/v1/machines/presets/get', { homeId: home.homeId, id: presetId });
+const preparationPresetId = 'output-contract-preparation';
+const execManagedId = 'output-contract-exec';
+const presetContent = (name: string) => ({ t: 'plain', v: { v: 1, name, setup: { scripts: [] } } });
+const presetDefinition = () => ({ id: presetId, homeId: home.homeId,
+  owner: { kind: 'account', accountId: home.ownerAccountId }, contentEncryptionMode: 'plain',
+  content: presetContent('Output contract preset'), recipients: [] });
+async function presetRevision(id = presetId): Promise<number> {
+  const value = await post('/v1/machines/presets/get', { homeId: home.homeId, id });
   if (value && typeof value === 'object' && 'preset' in value && value.preset && typeof value.preset === 'object'
     && 'revision' in value.preset && typeof value.preset.revision === 'number') return value.preset.revision;
   throw new Error('Actual Home preset projection omitted its revision');
@@ -104,6 +131,28 @@ async function presetRevision(): Promise<number> {
 const accountTarget = () => ({ serverId: home.homeId, machineId });
 const cases = new Map<ActionId, ProducerCase>([
   ['machines.list', { input: () => ({}) }],
+  ['machines.detail', { input: accountTarget }],
+  ['machines.managed.exec', {
+    prepare: async () => {
+      const guest = await home.createOutputMachine({ id: 'output-contract-exec-guest', active: false });
+      await home.createOutputManagedMachine({ id: execManagedId, execGuestId: guest });
+    },
+    input: () => ({ homeId: home.homeId, managedId: execManagedId, argv: ['printf', 'Output contract\\n'] }),
+    withProducer: execute => withManagedExecOutputTools(directory, execManagedId, execute),
+  }],
+  ['machines.alwaysOn.enrollment.set', { input: () => ({ machineId, enabled: false }) }],
+  ['machines.repair.get', { prepare: () => home.prepareOutputRepair(), input: () => ({ machineId }) }],
+  ['machines.repair.restart', { prepare: () => home.prepareOutputRepair(), input: () => ({ machineId }) }],
+  ['machines.repair.reboot', { prepare: () => home.prepareOutputRepair(), input: () => ({ machineId }) }],
+  ['machines.repair.disable', { prepare: () => home.prepareOutputRepair(), input: () => ({ machineId }) }],
+  ['machines.maintenance.get', { input: () => ({ machineId }) }],
+  ['machines.maintenance.set', { input: () => ({ machineId, window: null }) }],
+  ['machines.driveReach.get', { input: () => ({ machineId }) }],
+  ['machines.driveReach.set', { input: () => ({ machineId, rule: null }) }],
+  ['machines.activity.list', { input: () => ({ serverId: client.serverId, kind: 'receipt', limit: 10 }) }],
+  ['machines.resources.outcomes.read', { input: () => ({ serverId: home.homeId }) }],
+  ['machines.isolation.get', { input: accountTarget }],
+  ['machines.homeClientCertificate.set', { input: () => ({ ...accountTarget(), credential: null }) }],
   ['machines.metadata.update', { input: () => ({ ...accountTarget(), patch: { displayName: 'Output contract Machine' } }) }],
   ['machines.managed.list', { input: () => ({ homeId: home.homeId }) }],
   ['machines.presets.list', { input: () => ({ homeId: home.homeId }) }],
@@ -111,11 +160,35 @@ const cases = new Map<ActionId, ProducerCase>([
   // its real DB lookup, rather than a generic pre-dispatch refusal.
   ['machines.presets.get', { input: () => ({ homeId: home.homeId, id: 'absent-preset' }) }],
   ['machines.presets.create', { input: presetDefinition }],
-  ['machines.presets.update', { prepare: ensurePreset, input: async () => ({ homeId: home.homeId, id: presetId,
-    expectedRevision: await presetRevision(), patch: { name: 'Updated output contract preset' } }) }],
-  ['machines.presets.archive', { prepare: ensurePreset, input: async () => ({ homeId: home.homeId, id: presetId,
+  ['machines.presets.prepare', {
+    input: async () => ({ homeId: home.homeId, id: preparationPresetId, machineId,
+      expectedRevision: await presetRevision(preparationPresetId) }),
+    prepare: async () => {
+      await post('/v1/machines/presets/create', { ...presetDefinition(), id: preparationPresetId, content: {
+        t: 'plain', v: { v: 1, name: 'Preparation contract preset', launch: limaPreparationOutputLaunch(directory),
+          preparation: { enabled: true } },
+      } });
+    },
+    withProducer: execute => withLimaPreparationOutputTools(async () => {
+      const execution = await execute();
+      if (execution.ok) {
+        const output = execution.result;
+        if (!receiver || !output || typeof output !== 'object' || !('operationId' in output)
+          || typeof output.operationId !== 'string') throw new Error('Preparation producer did not identify its operation');
+        const settled = await receiver.machine.waitForActionOperationCompletion(
+          { accountId: home.ownerAccountId, machineId }, output.operationId);
+        // Keep the executable boundary in place through native build and publication.
+        expect.soft(settled?.state, 'Preparation operation settlement (' + (settled?.error?.code ?? 'no failure') + ')').toBe('succeeded');
+      }
+      return execution;
+    }),
+  }],
+  // The cases run in the Actions' own order, so these continue with the created preset.
+  ['machines.presets.update', { input: async () => ({ homeId: home.homeId, id: presetId,
+    expectedRevision: await presetRevision(), patch: { content: presetContent('Updated output contract preset') } }) }],
+  ['machines.presets.archive', { input: async () => ({ homeId: home.homeId, id: presetId,
     expectedRevision: await presetRevision() }) }],
-  ['machines.presets.restore', { prepare: ensurePreset, input: async () => ({ homeId: home.homeId, id: presetId,
+  ['machines.presets.restore', { input: async () => ({ homeId: home.homeId, id: presetId,
     expectedRevision: await presetRevision() }) }],
   ['machines.access.grants.list', { input: accountTarget }],
   ['machines.presence.read', { input: accountTarget }],
@@ -227,6 +300,8 @@ describe('Machines real producer output contracts', () => {
           try {
           directory = homeDir;
           installation = await readOrCreateInstallationIdentity();
+          // The key storage fixture finds a computer's keys by its name.
+          installationKeyPairFixture(Buffer.from(installation.privateKey, 'base64url').subarray(0, 32));
       // The package-owned integration loader retains each app's source aliases.
       const server = await import(serverTestkitPath) as Readonly<{
         startBrowserMachineActionServer(input: Readonly<{ machineId: string;
@@ -265,8 +340,11 @@ describe('Machines real producer output contracts', () => {
       await scenario.prepare?.();
       const input = await scenario.input();
       expect(spec.inputSchema.safeParse(input).success, `${spec.id}: fixture input`).toBe(true);
-      const execution = await client.executeConfirmed(spec.id, input, { surface: 'ui', authority: 'present_user', serverId: client.serverId });
-      expect.soft(execution, `${spec.id}: real producer must settle an output`).toMatchObject({ ok: true });
+      const execute = () => spec.id === 'machines.activity.list'
+        ? client.execute(spec.id, input, { surface: 'ui', serverId: client.serverId, expectedAccountId: home.ownerAccountId })
+        : client.executeConfirmed(spec.id, input, { surface: 'ui', authority: 'present_user', serverId: client.serverId });
+      const execution = await (scenario.withProducer ? scenario.withProducer(execute) : execute());
+      expect.soft(execution, `${spec.id}: real producer must settle an output${execution.ok ? '' : ` (${execution.errorCode})`}`).toMatchObject({ ok: true });
       if (!execution.ok) continue;
       assertProducerOutput(spec, execution.result, 'UI to Home');
       } catch (error) {
@@ -278,7 +356,9 @@ describe('Machines real producer output contracts', () => {
         reconnection: false, auth: { token: home.ownerToken, ...buildAccountStoredContentCompatibilitySocketAuthV1(
           CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
       await new Promise<void>((resolve, reject) => { browser!.once('connect', resolve); browser!.once('connect_error', reject); browser!.connect(); });
-      inventory = await createInventoryOutputFixture({ machine: receiver.machine, directory,
+      // The Home's public address leads nowhere here; its plugins are read at the local one.
+      const { machine } = receiver;
+      inventory = await runWithServerHttpBaseUrl(home.baseUrl, () => createInventoryOutputFixture({ machine, directory,
         target: { serverId: home.homeId, machineId, installationId: installation.installationId, custodianAccountId: home.ownerAccountId },
         transport: (method, input) => callSocketRpc({ socket: browser!, target: { kind: 'machine', id: machineId }, method,
           params: input, content: { mode: 'plain' }, timeoutMs: 10_000 }),
@@ -287,7 +367,7 @@ describe('Machines real producer output contracts', () => {
             signal, headers: { Authorization: `Bearer ${home.ownerToken}` } });
           if (!response.ok) throw new Error(`Actual Machine access read failed: HTTP ${response.status}`);
           return response.json();
-        } });
+        } }));
       const managedHome = await createManagedHomeOutputFixture({ ...home, machineId, installationId: installation.installationId });
       try {
         for (const spec of specifications.filter(spec => managedHomeOutputCases.has(spec.id))) {

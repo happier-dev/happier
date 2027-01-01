@@ -119,7 +119,6 @@ describe('installed external plugin Lane 05 Session Action', () => {
         const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: homeUrl });
         let registry: ResolvedExecutablePluginRuntimeRegistry | null = null;
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
-        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', undefined);
         const nativeFetch = globalThis.fetch;
         vi.stubGlobal('fetch', vi.fn(async (resource: Parameters<typeof fetch>[0], init?: RequestInit) => {
             const url = resource instanceof Request ? resource.url : String(resource);

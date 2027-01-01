@@ -55,7 +55,7 @@ describe('resolveApprovalExecutor', () => {
     expect(resolveApprovalExecutor(terminal)).toEqual({ kind: 'app', placement: 'machine' });
     // The same when that computer received the signed request and asked; one the person owns runs it itself.
     const signedFor = (custodianAccountId: string) => ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...origin, authority: 'account_automation',
-      externalActionInputSignature: 'a'.repeat(86), externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
+      externalActionInputSignature: 'a'.repeat(4_412), externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
         accountId: 'account', authentication: { kind: 'terminal', tokenEpoch: 1 }, serverIdentityId: 'home', machineId: 'friend',
         custodianAccountId, installationId: 'installation', actionId, requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43),
         target: origin.target } } } });
@@ -143,7 +143,7 @@ describe('resolveApprovalExecutor', () => {
       context: { ...context, defaultSessionMachineId: target.machineId, externalActionTarget: target } });
     const exact = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: exactOrigin });
     const signedOrigin = buildApprovalExecutionOriginV1({ actionId, input, targetSessionId: 'session',
-      context: { ...context, defaultSessionMachineId: target.machineId, externalActionTarget: target, signExternalActionApprovalInput: () => 'a'.repeat(86),
+      context: { ...context, defaultSessionMachineId: target.machineId, externalActionTarget: target, signExternalActionApprovalInput: () => 'a'.repeat(4_412),
         externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
           accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
           serverIdentityId: 'stable-home', machineId: target.machineId, custodianAccountId: 'host',
@@ -189,7 +189,7 @@ describe('resolveApprovalExecutor', () => {
     expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(projectApprovalRequestForPublicRead(unsigned))))
       .toEqual({ kind: 'app', placement: 'machine' });
     const signedOrigin = buildApprovalExecutionOriginV1({ actionId, input, targetSessionId: null,
-      context: { ...context, signExternalActionApprovalInput: () => 'a'.repeat(86),
+      context: { ...context, signExternalActionApprovalInput: () => 'a'.repeat(4_412),
         externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
           accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
           serverIdentityId: 'stable-home', machineId: 'machine', custodianAccountId: 'host',
@@ -439,7 +439,7 @@ describe('resolveApprovalExecutor', () => {
       // Session MCP ingress is retained as the admitted Agent origin.
       ...(surface === 'mcp' ? { surface: 'agent', caller, callerPermissionMode: null,
         sessionInputSource: { sourceSessionId: 'session', sourceTurnId: 'turn', via: 'action' } } : {}),
-      serverIdentityId: 'stable-home', target, externalActionInputSignature: 'a'.repeat(86),
+      serverIdentityId: 'stable-home', target, externalActionInputSignature: 'a'.repeat(4_412),
       externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
         accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
         serverIdentityId: 'stable-home', machineId: 'machine', custodianAccountId: 'account',
@@ -465,7 +465,7 @@ describe('resolveApprovalExecutor', () => {
     const request = requestFor('launch_profiles.delete', { id: 'profile', expectedRevision: 1 }, 'cli');
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const signed = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...request.executionOriginV1,
-      serverIdentityId: 'stable-home', target, externalActionInputSignature: 'a'.repeat(86),
+      serverIdentityId: 'stable-home', target, externalActionInputSignature: 'a'.repeat(4_412),
       externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
         accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
         serverIdentityId: 'stable-home', machineId: 'machine', custodianAccountId: 'account',
@@ -510,7 +510,7 @@ describe('resolveApprovalExecutor', () => {
       sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'turn', via: 'action' },
     };
     const signed = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: {
-      ...origin, externalActionInputSignature: 'a'.repeat(86),
+      ...origin, externalActionInputSignature: 'a'.repeat(4_412),
       externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
         accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
         serverIdentityId: 'stable-home', machineId: target.machineId, custodianAccountId: 'account',
@@ -520,6 +520,13 @@ describe('resolveApprovalExecutor', () => {
         sessionActionSource: { machineId: 'session-host', installationId: 'source-installation' },
       } },
     } });
+    const check = ApprovalRequestV2Schema.parse({ ...signed, actionArgs: { ...input, checkTriggerId: 'schedule' },
+      preview: { requesterAppHostedCheckNow: true },
+    });
+    expect(resolveApprovalExecutor(check)).toEqual({ kind: 'app', placement: 'account' });
+    expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(projectApprovalRequestForPublicRead(check))))
+      .toEqual({ kind: 'app', placement: 'account' });
+    expect(resolveApprovalExecutor({ ...check, actionArgs: input })).toEqual({ kind: 'daemon', machineId: target.machineId });
     const unsigned = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: origin });
     expect(resolveApprovalExecutor(unsigned)).toEqual({ kind: 'app', placement: 'account' });
     expect(resolveApprovalExecutor(requestFor(actionId, input, 'ui'))).toEqual({ kind: 'app', placement: 'account' });
@@ -530,7 +537,7 @@ describe('resolveApprovalExecutor', () => {
     const request = requestFor('workflow.trigger.run_now', { automationId: 'automation' }, 'api');
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const signed = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...request.executionOriginV1,
-      serverIdentityId: 'stable-home', target, externalActionInputSignature: 'a'.repeat(86),
+      serverIdentityId: 'stable-home', target, externalActionInputSignature: 'a'.repeat(4_412),
       externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
         accountId: 'account', principalId: 'principal', credentialId: 'credential',
         serverIdentityId: 'stable-home', machineId: 'machine', custodianAccountId: 'account',
@@ -548,7 +555,7 @@ describe('resolveApprovalExecutor', () => {
     expect(resolveApprovalExecutor(request)).toEqual({ kind: 'app', placement: 'account' });
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const signed = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...request.executionOriginV1,
-      serverIdentityId: 'stable-home', target, externalActionInputSignature: 'a'.repeat(86),
+      serverIdentityId: 'stable-home', target, externalActionInputSignature: 'a'.repeat(4_412),
       externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
         accountId: 'account', principalId: 'principal', credentialId: 'credential',
         serverIdentityId: 'stable-home', machineId: 'machine', custodianAccountId: 'account',
@@ -571,7 +578,7 @@ describe('resolveApprovalExecutor', () => {
     expect(resolveApprovalExecutor(unplaced)).toEqual({ kind: 'unavailable', reason: 'missing_machine' });
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const signed = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...request.executionOriginV1,
-      serverIdentityId: 'stable-home', target, externalActionInputSignature: 'a'.repeat(86),
+      serverIdentityId: 'stable-home', target, externalActionInputSignature: 'a'.repeat(4_412),
       externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
         accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
         serverIdentityId: 'stable-home', machineId: 'machine', custodianAccountId: 'account',
@@ -609,7 +616,7 @@ describe('resolveApprovalExecutor', () => {
       context: { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
         serverId: 'home', serverIdentityId: 'stable-home', runtimeAccountId: 'account',
         actionRequestId: 'read-role-request', externalActionTarget: target,
-        signExternalActionApprovalInput: () => 'a'.repeat(86),
+        signExternalActionApprovalInput: () => 'a'.repeat(4_412),
         externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
           accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
           serverIdentityId: 'stable-home', machineId: 'controller', custodianAccountId: 'account',
@@ -658,6 +665,20 @@ describe('resolveApprovalExecutor', () => {
       },
     } });
     expect(resolveApprovalExecutor(reservation)).toEqual({ kind: 'daemon', machineId: 'machine' });
+  });
+
+  it('returns an approved Workflow plan save to the computer that admitted the Run', () => {
+    const draft = requestFor('tasks.internal.create', {
+      plan: { kind: 'workflow', title: 'Release checklist', tasks: [{ id: 'check', title: 'Check the logs' }] },
+    }, 'agent');
+    const workflow = ApprovalRequestV2Schema.parse({ ...draft, executionOriginV1: {
+      ...draft.executionOriginV1, caller: { kind: 'workflowRun', runId: 'run', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
+      } },
+    } });
+    expect(resolveApprovalExecutor(workflow)).toEqual({ kind: 'daemon', machineId: 'machine' });
+    expect(resolveApprovalExecutor({ ...workflow, executionOriginV1: { ...workflow.executionOriginV1, machineId: undefined } }))
+      .toEqual({ kind: 'unavailable', reason: 'missing_machine' });
   });
 
   it('uses input-dependent placement and refuses missing daemon placement without inventing a Machine', () => {

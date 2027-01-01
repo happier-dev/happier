@@ -24,6 +24,7 @@ import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { PluginUiHostReadReferenceV1Schema, PluginUiReadAuthorityReferenceV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 
 import {
+    readExactAccountResourceStore,
     readPluginSurfaceResourceReference,
     readPluginResourceStoreSnapshot,
     createPluginSurfaceResourceSnapshotError,
@@ -359,7 +360,7 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                 // update can retire it, never redirect it.
                 const admittedOwner = owner;
                 if (!admittedOwner || (input.isDaemonAvailable?.() === false && (selectedInvocation || readAuthority.success
-                    || (!resource?.usesHomeAdmission && resource?.store?.requiresMachine?.(reference) !== false)))) {
+                    || (!resource?.usesHomeAdmission && !readExactAccountResourceStore(resource, reference))))) {
                     // The Machine binding may still be arriving. Let the host's readiness owner settle
                     // this pre-open refusal before it can consume the caller's one-time input.
                     return createPluginSurfaceHostApiError('plugin_resource_transport_unavailable',

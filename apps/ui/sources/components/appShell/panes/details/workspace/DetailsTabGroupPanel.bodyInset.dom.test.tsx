@@ -69,7 +69,7 @@ describe('Details tab body spacing', () => {
     }
   });
 
-  it('leaves the page top inset between the tab strip and each page, and none above a browser, which starts with its toolbar', async () => {
+  it('leaves the page top inset between the tab strip and each page, and none above a file or a browser, which start with their own band', async () => {
     const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
     const tabs = ['sql', 'file', 'browser-view'].map(kind => ({ key: kind, kind, title: kind, resource: null, isPinned: true, isPreview: false }));
     const container = document.createElement('div');
@@ -81,7 +81,7 @@ describe('Details tab body spacing', () => {
         renderTabContent={tab => <View testID={`body-${tab.key}`} />} /></AppPaneProvider>));
       const panels = container.querySelectorAll<HTMLElement>('[role=tabpanel]');
       const inset = HAPPIER_PAGE_METRICS.pageHeaderPaddingTopPx;
-      expect([...panels].map(panel => Number.parseFloat(getComputedStyle(panel).paddingTop))).toEqual([inset, inset, 0]);
+      expect([...panels].map(panel => Number.parseFloat(getComputedStyle(panel).paddingTop))).toEqual([inset, 0, 0]);
     } finally {
       await act(async () => root.unmount());
       container.remove();

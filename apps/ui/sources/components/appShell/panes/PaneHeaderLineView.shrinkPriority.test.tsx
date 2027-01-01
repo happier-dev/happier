@@ -22,7 +22,7 @@ function givesWay(screen: Awaited<ReturnType<typeof renderScreen>>, text: string
   return flattenTestStyle(node.props?.style)?.flexShrink !== 0;
 }
 
-// DESIGN-ACCEPT-1221 N10: at w300 the Resources line read "L… · NLDW3-5… · 2 processes". A line that names the fact
+// DESIGN-ACCEPT-1221 N10: at w300 the Resources line read "L… · NODE3-5… · 2 processes". A line that names the fact
 // which absorbs truncation keeps every other fact, its first included, whole.
 it('lets only the shrinking fact give way when the line names one', async () => {
   const screen = await renderScreen(<PaneHeaderLineView line={{

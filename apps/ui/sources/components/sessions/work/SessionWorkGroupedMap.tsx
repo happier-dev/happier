@@ -85,13 +85,7 @@ export const SessionWorkGroupedMap = React.memo(function SessionWorkGroupedMap(p
         <View testID={testIDPrefix} onLayout={onLayout}>
             {width === 0 ? null : <>
                 <View style={wide ? styles.leadRow : null}>
-                    <View style={[styles.box, wide ? styles.leadBox : styles.narrowLeadBox]} testID={`${testIDPrefix}-lead`} accessible>
-                        <View style={styles.leadLine}>
-                            <AgentMarkGlyph agentId={props.lead.agentId} size={20} />
-                            <Text variant="heading" numberOfLines={1} style={styles.name}>{props.lead.title}</Text>
-                            <Text variant="label" numberOfLines={1} style={styles.leads}>{t('sessionWork.map.leadsThis')}</Text>
-                        </View>
-                    </View>
+                    <WorkMapLead lead={props.lead} wide={wide} testIDPrefix={testIDPrefix} />
                 </View>
                 <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
                     <Svg width={width} height={wide ? WIRE_PX : NARROW_WIRE_PX}><Path d={wires} fill="none" stroke={theme.colors.border} strokeWidth={1.5} /></Svg>
@@ -133,6 +127,19 @@ export const SessionWorkGroupedMap = React.memo(function SessionWorkGroupedMap(p
         </View>
     );
 });
+
+/** Whoever leads, at the top of the Map. */
+export function WorkMapLead(props: Readonly<{ lead: Readonly<{ title: string; agentId: string | null }>; wide: boolean; testIDPrefix: string }>) {
+    return (
+        <View style={[styles.box, props.wide ? styles.leadBox : styles.narrowLeadBox]} testID={`${props.testIDPrefix}-lead`} accessible>
+            <View style={styles.leadLine}>
+                <AgentMarkGlyph agentId={props.lead.agentId} size={20} />
+                <Text variant="heading" numberOfLines={1} style={styles.name}>{props.lead.title}</Text>
+                <Text variant="label" numberOfLines={1} style={styles.leads}>{t('sessionWork.map.leadsThis')}</Text>
+            </View>
+        </View>
+    );
+}
 
 function describeGroup({ agents, lead }: WorkMapGroup): string {
     const counts = countStates(agents);

@@ -7,10 +7,11 @@ import { isPromptExternalLinkForMachine } from '@happier-dev/protocol/prompts/li
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
-import { resolveAccountSettingsScopeKey, resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { beginActivePromptLibraryCatalogRefresh, commitActivePromptLibraryCatalog, getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken, readActiveAccountRoleOverrides, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { captureSavedSecretOperationContext } from '@/settings/secrets/forwardedSavedSecretOperationContext';
 import type { PromptLibraryCatalogKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { createCliPromptLibraryStore } from './promptLibraryStore';
 
@@ -56,7 +57,8 @@ function catalogReadFailure(error: unknown, aborted: boolean, current: boolean):
 /** One existing-loader demand for a real key in the caller's captured Account lifetime. */
 async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand): Promise<ActivePromptLibraryRecordRead> {
   input.signal?.throwIfAborted();
-  const operation = input.operationContext;
+  // Steps of one Workflow Run share a forwarding context. Each has its own snapshot, so only its own read can fill it.
+  const operation = input.operationContext && captureSavedSecretOperationContext(input.operationContext);
   if (operation) {
     if (operation.credentials.token !== input.credentials.token || !await operation.isCurrent()
       || operation.readSnapshot()?.scopeKey !== input.scopeKey) return { status: 'unavailable', reason: 'scope-retired' };
@@ -93,7 +95,7 @@ async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand)
       })();
       owned.completion = (async () => {
         let catalog: PromptLibraryCatalogSnapshotV1;
-        try { catalog = await createCliPromptLibraryStore(input).readPromptLibraryCatalog(publish, { maintainSource: false }); }
+        try { catalog = await createCliPromptLibraryStore({ ...input, operationContext: operation }).readPromptLibraryCatalog(publish, { maintainSource: false }); }
         catch (error) {
           input.signal?.throwIfAborted();
           const current = await operation.isCurrent() && operation.readSnapshot()?.scopeKey === input.scopeKey;
@@ -282,10 +284,10 @@ export type MachineSkillInstallCatalogDemand = Readonly<{
 
 /** The existing typed receipt reader supplies both Artifact invalidation and catalog demand. */
 export function readActiveMachineSkillInstallArtifactIds(input: Readonly<{
-  token: string; machineInstallDemand: MachineSkillInstallCatalogDemand;
+  scopeKey: string | null; machineInstallDemand: MachineSkillInstallCatalogDemand;
 }>): readonly string[] {
   const active = getActiveAccountSettingsSnapshot();
-  if (!active?.scopeKey || active.scopeKey !== resolveAccountSettingsScopeKeyForToken(input.token)) return [];
+  if (!active?.scopeKey || active.scopeKey !== input.scopeKey) return [];
   const read = active.promptLibraryCatalog
     ? readPromptLibraryCatalogRecordV1({ catalog: active.promptLibraryCatalog, key: 'external-links',
       rawSettings: active.source === 'none' ? undefined : active.rawSettings })
@@ -297,11 +299,11 @@ export function readActiveMachineSkillInstallArtifactIds(input: Readonly<{
 }
 
 export async function refreshDemandedActivePromptLibraryCatalog(input: Readonly<{
-  token: string; signal?: AbortSignal; machineInstallDemand?: MachineSkillInstallCatalogDemand;
+  token: string; scopeKey: string | null; signal?: AbortSignal; machineInstallDemand?: MachineSkillInstallCatalogDemand;
 }>): Promise<PromptLibraryCatalogSnapshotV1 | null> {
   const active = getActiveAccountSettingsSnapshot();
-  if (!active?.scopeKey || (active.promptLibraryCatalog === undefined && (!input.machineInstallDemand
-    || readActiveMachineSkillInstallArtifactIds({ token: input.token, machineInstallDemand: input.machineInstallDemand }).length === 0))) return null;
+  if (!active?.scopeKey || active.scopeKey !== input.scopeKey || (active.promptLibraryCatalog === undefined && (!input.machineInstallDemand
+    || readActiveMachineSkillInstallArtifactIds({ scopeKey: input.scopeKey, machineInstallDemand: input.machineInstallDemand }).length === 0))) return null;
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const credentials = await readStoredCredentials();
   if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return null;

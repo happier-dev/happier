@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACTION_OPERATION_RPC_METHODS_V1, ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { OFFICE_EDITOR_AWAITING_READ_PHASE, OFFICE_EDITOR_HOLDER_READ_PHASE, OFFICE_EDITOR_OPEN } from '@happier-dev/plugins-office-editor';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
@@ -15,6 +16,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -64,9 +66,10 @@ afterEach(async () => {
 
 type GuestOperation = {
     snapshot: ActionOperationSnapshotV1 | null;
-    terminal: Promise<ActionOperationSnapshotV1>;
+    terminal: Promise<ActionOperationSnapshotV1 | null>;
     unavailable?: true;
     refusedRead?: string;
+    accessClass?: 'restricted';
 };
 
 function operationSnapshot(
@@ -102,7 +105,7 @@ async function arrange(value: unknown, guest?: GuestOperation) {
     const admitted = createDeferred<string>();
     const joining = createDeferred<void>();
     const custodian = guest ? { accountId: 'computer-owner', displayName: 'Computer owner' } : undefined;
-    const access = custodian ? { custodian, accessClass: 'full' as const } : {};
+    const access = custodian ? { custodian, accessClass: guest?.accessClass ?? 'full' as const } : {};
     const requests: unknown[] = [];
     let launched: ActionOperationSnapshotV1 | null = null;
     await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId, ...access,
@@ -137,12 +140,13 @@ async function arrange(value: unknown, guest?: GuestOperation) {
             if (guest?.refusedRead) { joining.resolve(); return null; }
             if (!guest) return await new Promise(() => {});
             joining.resolve();
-            return { kind: 'found', operation: await guest.terminal };
+            const operation = await guest.terminal;
+            return operation ? { kind: 'found', operation } : { kind: 'not_found' };
         } });
     await publishMachineInventoryForTest({ serverId, accountId }, [
         createHydratedPlainMachineFixture({ id: machineId, accountId, machine: {
             active: true, activeAt: Date.now(),
-            ...(custodian ? { accessClass: 'full', access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}),
+            ...(custodian ? { accessClass: guest?.accessClass ?? 'full', access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}),
         } }),
     ]);
     // The test Home supplies HTTP answers; publish the applied App runtime the opening view belongs to.
@@ -222,7 +226,32 @@ it.each([
     const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
     try {
         await act(async () => { await hook.getCurrent().open(connection); });
-        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: { kind: 'notOpened', why } });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toMatchObject({ kind: 'viewer', news: { kind: 'notOpened', why } });
+    } finally { fixture.withdraw(); }
+});
+
+it("names the computer owner's permission when the Home refuses a guest before the computer is asked", async () => {
+    const fixture = await arrange(launch, { snapshot: null, terminal: Promise.resolve(null) });
+    homes.answer(fixture.input.serverId, `POST ${bindExternalActionExecutionAuthorizationHttpPathV1('action.invoke')}`, { status: 403, body: {
+        error: 'credential_scope_denied',
+        failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: null },
+    } });
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: { kind: 'notOpened', why: 'needsManage' } });
+        expect(fixture.requests).toEqual([]);
+    } finally { fixture.withdraw(); }
+});
+
+it('keeps the typed reason why a guest with Restricted access sends nothing to the computer', async () => {
+    const fixture = await arrange(launch, { snapshot: null, terminal: Promise.resolve(null), accessClass: 'restricted' });
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toMatchObject({ kind: 'viewer', news: { kind: 'notOpened',
+            refusal: { code: 'requester_account_material_unavailable', cause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } } } });
+        expect(fixture.requests).toEqual([]);
     } finally { fixture.withdraw(); }
 });
 
@@ -267,6 +296,27 @@ it('drops an admitted launch reply when the active Account changes before it arr
     } finally { fixture.withdraw(); }
 });
 
+
+it('goes on with the open editor when its suspended App tab is shown again', async () => {
+    const fixture = await arrange(launch);
+    let shown = true;
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input,
+        wrapper: ({ children }) => <RetainedPanelSurface isActive={shown} suspendWhenHidden>{children}</RetainedPanelSurface> });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        await act(async () => { hook.getCurrent().reportFrameEvent({ kind: 'loaded', origin: 'https://office.example' }); });
+        const requestId = await fixture.admitted.promise;
+        shown = false;
+        await hook.rerender();
+        shown = true;
+        await hook.rerender();
+        expect(hook.getCurrent().state).toEqual({ kind: 'open', launch });
+        await act(async () => { hook.getCurrent().close(); });
+        expect(hook.getCurrent().state).toEqual({ kind: 'closing', review });
+        await act(async () => { fixture.publish(requestId, 'document-operation'); });
+        expect(hook.getCurrent().state).toMatchObject({ kind: 'ended', outcome: { kind: 'saved', edition: savedEdition } });
+    } finally { fixture.withdraw(); }
+});
 
 it.each(['opening', 'open'] as const)('closes before loading while %s through the original operation', async stage => {
     const reply = createDeferred<typeof launch>();
@@ -329,21 +379,31 @@ it.each([
     { os: 'ios', terminalAnswer: 'saved' },
     { os: 'web', terminalAnswer: 'empty List' },
     { os: 'web', terminalAnswer: 'lost reply during closing' },
+    { os: 'web', terminalAnswer: 'terminal push after two lost replies' },
+    { os: 'web', terminalAnswer: 'computer removed during closing' },
 ] as const)('keeps the $os editor open after a lost read and handles a $terminalAnswer close', async ({ os, terminalAnswer }) => {
     platform.os = os;
     const reply = createDeferred<typeof launch>();
-    const terminal = createDeferred<ActionOperationSnapshotV1>();
+    const terminal = createDeferred<ActionOperationSnapshotV1 | null>();
     const guest: GuestOperation = { snapshot: null, terminal: terminal.promise };
     const fixture = await arrange(reply.promise, guest);
     const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
     const disconnect = createDeferred<void>();
-    let loseFirstRead = true;
-    const lostRead = vi.fn(async () => {
-        await disconnect.promise;
-        return new Response(null, { status: 502 });
+    const afterClose = terminalAnswer !== 'saved' && terminalAnswer !== 'empty List';
+    const lostReplies = terminalAnswer === 'terminal push after two lost replies' ? 2 : 1;
+    const secondLost = createDeferred<void>();
+    const get = vi.fn(async (input: Parameters<typeof homes.request>[0], init: Parameters<typeof homes.request>[1]) => {
+        if (get.mock.calls.length > lostReplies) return homes.request(input, init);
+        if (get.mock.calls.length === 2) await secondLost.promise;
+        else await disconnect.promise;
+        return afterClose ? Response.json({
+            error: 'invalid_request',
+            code: 'action_outcome_unknown',
+            diagnostic: { reason: 'daemon_acknowledgement_lost' },
+        }, { status: 502 }) : new Response(null, { status: 502 });
     });
-    setRuntimeFetch((input, init) => loseFirstRead && new URL(String(input)).pathname === '/v1/actions/action.operations.get'
-        ? lostRead() : homes.request(input, init));
+    setRuntimeFetch((input, init) => new URL(String(input)).pathname === '/v1/actions/action.operations.get'
+        ? get(input, init) : homes.request(input, init));
     try {
         await act(async () => {
             const opening = hook.getCurrent().open(connection);
@@ -357,13 +417,12 @@ it.each([
         });
         const open = hook.getCurrent().state;
         expect(open.kind).toBe('open');
-        await waitFor(() => expect(lostRead).toHaveBeenCalledOnce());
+        await waitFor(() => expect(get).toHaveBeenCalledOnce());
         const deliverLostReply = async () => {
-            loseFirstRead = false;
             disconnect.resolve();
-            await lostRead.mock.results[0]?.value;
+            await get.mock.results[0]?.value;
         };
-        if (terminalAnswer !== 'lost reply during closing') {
+        if (!afterClose) {
             await act(deliverLostReply);
             expect(hook.getCurrent().state).toBe(open);
         }
@@ -373,24 +432,44 @@ it.each([
             hook.getCurrent().reportFrameEvent({ kind: 'loaded', origin: 'https://office.example' });
             await hook.getCurrent().close();
         });
-        if (terminalAnswer === 'lost reply during closing') {
-            expect(hook.getCurrent().state).toEqual({ kind: 'closing', review: recordedReview });
-            await act(deliverLostReply);
-        } else if (terminalAnswer === 'saved') {
-            expect(hook.getCurrent().state).toEqual({ kind: 'closing', review: recordedReview });
-            await fixture.joining.promise;
+        if (terminalAnswer !== 'empty List') {
+            const closing = { kind: 'closing', review: recordedReview };
+            expect(hook.getCurrent().state).toEqual(closing);
             const requestId = await fixture.admitted.promise;
-            await act(async () => { terminal.resolve(operationSnapshot(requestId)); });
+            if (afterClose) {
+                if (terminalAnswer === 'computer removed during closing') {
+                    await act(async () => { await publishMachineInventoryForTest(fixture.input, []); });
+                }
+                await act(deliverLostReply);
+                expect(hook.getCurrent().state).toEqual(closing);
+            }
+            if (terminalAnswer === 'terminal push after two lost replies') {
+                await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+                await act(async () => {
+                    secondLost.resolve();
+                    await get.mock.results[1]?.value;
+                });
+                expect(hook.getCurrent().state).toEqual(closing);
+                expect(get).toHaveBeenCalledTimes(2);
+                await act(async () => { fixture.publish(requestId, 'document-operation'); });
+                expect(get).toHaveBeenCalledTimes(2);
+            } else {
+                await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+                await act(async () => {
+                    terminal.resolve(terminalAnswer === 'computer removed during closing' ? null : operationSnapshot(requestId));
+                });
+            }
         }
-        await waitFor(() => expect(hook.getCurrent().state).toEqual(terminalAnswer === 'saved'
-            ? { kind: 'ended', review: recordedReview, outcome: { kind: 'saved', edition: savedEdition } }
-            : { kind: 'unreachable', wasOpen: true }));
-        // Never "your file is unchanged": a save may have arrived.
-        if (terminalAnswer !== 'saved') expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual(
+        const unconfirmed = terminalAnswer === 'empty List' || terminalAnswer === 'computer removed during closing';
+        await waitFor(() => expect(hook.getCurrent().state).toEqual(unconfirmed
+            ? { kind: 'unreachable', wasOpen: true }
+            : { kind: 'ended', review: recordedReview, outcome: { kind: 'saved', edition: savedEdition } }));
+        if (unconfirmed) expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual(
             { kind: 'viewer', news: { kind: 'unconfirmed' } });
         expect(homes.requestsFor('/v1/actions/action.operations.cancel')).toHaveLength(0);
     } finally {
         disconnect.resolve();
+        secondLost.resolve();
         setRuntimeFetch((input, init) => homes.request(input, init));
         fixture.withdraw();
     }
@@ -479,6 +558,40 @@ it('stops the guest operation whose launch arrives after Close during Opening wi
         await act(async () => { terminal.resolve(operationSnapshot(requestId, { state: 'cancelled', result: undefined })); });
         await waitFor(() => expect(hook.getCurrent().state).toMatchObject({ kind: 'ended', outcome: { kind: 'unchanged', edition: openedEdition } }));
     } finally { fixture.withdraw(); }
+});
+
+it('opens again on Retry after the computer went away, and a late first opening leaves the second alone', async () => {
+    const fixture = await arrange(launch, { snapshot: null, terminal: new Promise(() => {}) });
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    let lost = false;
+    setRuntimeFetch(async (input, init) => {
+        const answer = await homes.request(input, init);
+        if (new URL(String(input)).pathname !== '/v1/actions/action.invoke' || lost) return answer;
+        lost = true;
+        return Response.json({
+            error: 'invalid_request',
+            code: 'action_outcome_unknown',
+            diagnostic: { reason: 'daemon_acknowledgement_lost' },
+        }, { status: 502 });
+    });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        const firstRequestId = await fixture.admitted.promise;
+        await waitFor(() => expect(homes.requestsFor('/v1/actions/action.operations.list')).toHaveLength(1));
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual(
+            { kind: 'viewer', news: { kind: 'notOpened', why: 'cannotLoad' } });
+
+        await act(async () => { await hook.getCurrent().open(connection); });
+        expect(hook.getCurrent().state).toEqual({ kind: 'open', launch });
+        for (const late of [{ state: 'running', revision: 1, settledAt: undefined, result: undefined } as const, {}]) {
+            await act(async () => { fixture.publish(firstRequestId, 'late-operation', accountId, late); });
+            expect(hook.getCurrent().state).toEqual({ kind: 'open', launch });
+        }
+        expect(homes.requestsFor('/v1/actions/action.operations.cancel')).toHaveLength(0);
+    } finally {
+        setRuntimeFetch((input, init) => homes.request(input, init));
+        fixture.withdraw();
+    }
 });
 
 it('ends as unchanged after a definite unreachable response to an opening the guest closed', async () => {

@@ -61,8 +61,19 @@ export function revisionFromWorkspaceStat(
     return `workspace-file:${sizeBytes}:${contentHash}`;
 }
 
+export function parseWorkspaceFileRevision(revision: string): Readonly<{ sizeBytes: number; sha256: string }> | undefined {
+    const match = /^workspace-file:(0|[1-9]\d*):([0-9a-f]{64})$/u.exec(revision);
+    if (!match || match[0] !== revision) return undefined;
+    const sizeBytes = Number(match[1]);
+    return Number.isSafeInteger(sizeBytes) ? { sizeBytes, sha256: match[2] } : undefined;
+}
+
 export function artifactOpenableContentRevision(bodyVersion: number, hash: string): string {
     return `artifact:${bodyVersion}:${hash}`;
+}
+
+export function readArtifactOpenableContentBodyVersion(revision: string): string | undefined {
+    return /^artifact:([1-9][0-9]*):[0-9a-f]{64}$/.exec(revision)?.[1];
 }
 
 const OPAQUE_OPENABLE_CONTENT_HANDLE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
@@ -234,6 +245,8 @@ export const OpenableContentSaveResultV1Schema = lazyZodSchema(() => z.discrimin
     status: z.literal('saved'),
     revision: OpenableContentRevisionV1Schema,
     name: z.optional(z.string()),
+    /** The copy lies in the workspace's top folder: the folder of the original can't be written. */
+    topFolder: z.optional(z.literal(true)),
     latest: z.optional(OpenableContentRefV1Schema),
   }),
   z.strictObject({ status: z.literal('changed'), latest: z.optional(OpenableContentRefV1Schema), by: z.optional(z.string()) }),

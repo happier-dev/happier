@@ -80,6 +80,29 @@ export type ProjectGroupDisplay = Readonly<{
 /** Admitted exact-group display only: this does not associate a Session with a private Project. */
 export type SessionListFallbackGroupDisplay = Readonly<{ groupKey: string; title: string }>;
 
+/**
+ * Names folders without an accepted Project as the Project lists name theirs. Only folders of one Machine are
+ * told apart here, since a list already names the Machine; an accepted Project keeps the title it has.
+ */
+export function qualifySessionListFallbackTitles(groups: ReadonlyArray<SessionListFallbackGroupDisplay & Readonly<{
+    machineId: string; accepted: boolean; rootPath: string | undefined;
+}>>): ReadonlyMap<string, SessionListFallbackGroupDisplay> {
+    const byMachine = new Map<string, Map<string, (typeof groups)[number]>>();
+    for (const group of groups) {
+        const facts = byMachine.get(group.machineId) ?? new Map<string, (typeof groups)[number]>();
+        facts.set(group.groupKey, group);
+        byMachine.set(group.machineId, facts);
+    }
+    const result = new Map<string, SessionListFallbackGroupDisplay>();
+    for (const facts of byMachine.values()) {
+        const titles = qualifyCollidingProjectTitlesV1(facts, { compact: true });
+        for (const { groupKey, title, accepted } of facts.values()) {
+            if (!accepted) result.set(groupKey, { groupKey, title: titles.get(groupKey) ?? title });
+        }
+    }
+    return result;
+}
+
 /** Header visibility cannot own the row's name. A published Project key always takes precedence. */
 export function readSessionListProjectDisplay(
     item: Readonly<{ projectKey?: QualifiedProjectKeyV1; fallbackGroupDisplay?: SessionListFallbackGroupDisplay }>,
@@ -150,7 +173,7 @@ export function buildProjectGroupDisplayIndex(
                 machineName: baseline?.machineId === undefined ? undefined : machineNames?.[baseline.machineId],
             });
         }
-        const titles = qualifyCollidingProjectTitlesV1(titleInputs);
+        const titles = qualifyCollidingProjectTitlesV1(titleInputs, { compact: true });
         for (const [key, title] of titles) {
             const display = result.get(key)!;
             if (title !== display.title) result.set(key, { ...display, title });

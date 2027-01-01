@@ -1,7 +1,13 @@
 import React from 'react';
 
+import { useDestinationParams } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { WorkflowsGate } from '@/components/workflows/gating/WorkflowsGate';
 import { WorkflowRunScreen } from '@/components/workflows/screens/WorkflowRunScreen';
+import { readWorkflowRunStepsIntent } from '@/sync/domains/workflows/workflowRunRoute';
+
+const WorkflowRunStepsEditorRoute = React.lazy(async () => ({
+    default: (await import('@/components/workflows/screens/WorkflowRunStepsEditor')).WorkflowRunStepsEditorRoute,
+}));
 
 /**
  * The exact typed Run route: `/workflows/runs/<runId>`.
@@ -11,9 +17,12 @@ import { WorkflowRunScreen } from '@/components/workflows/screens/WorkflowRunScr
  * occurrence reader before I/O; the optional Home qualifier scopes either one.
  */
 export function WorkflowRunDetailRoute() {
+    const changesSteps = readWorkflowRunStepsIntent(useDestinationParams<{ changeSteps?: string | string[] }>());
     return (
         <WorkflowsGate surface="run">
-            {(workflowsEnabled) => <WorkflowRunScreen workflowsEnabled={workflowsEnabled} />}
+            {(workflowsEnabled) => workflowsEnabled && changesSteps
+                ? <React.Suspense fallback={null}><WorkflowRunStepsEditorRoute /></React.Suspense>
+                : <WorkflowRunScreen workflowsEnabled={workflowsEnabled} />}
         </WorkflowsGate>
     );
 }

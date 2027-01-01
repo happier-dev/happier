@@ -17,6 +17,7 @@ import { StorageRestoreRecovery, useRememberedRestoreEntries, useTrackedRestoreR
 import { showStorageReviewSheet } from './StorageReviewSheet';
 import type { StorageSummary } from './storageViewModel';
 import type { StorageReviewMode } from './storageReviewModel';
+import { confirmStorageTrashEffect } from './StorageTrashEmptyButton';
 
 /**
  * The pile, docked on every Storage view of one machine (plan 40 STO-11/12, ruling 4): a thin container
@@ -35,6 +36,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
     readyNote?: string;
     readOnly?: boolean;
     keepAction?: Readonly<{ label: string; onPress: () => void }>;
+    keepOnlySelection?: Readonly<{ count: number; clear: () => void }>;
     /** `card`: the last row of a widget or card instead of floating over the page. */
     placement?: 'page' | 'card';
     /** On the Trash page the page itself says what is in the Trash: the dock keeps only the pile. */
@@ -67,16 +69,19 @@ export const StoragePileDock = React.memo(function StoragePileDock(
   const [lastBatch, setLastBatch] = React.useState<Readonly<{ id: string; entryIds: readonly string[] }> | null>(null);
   if (batch && lastBatch?.id !== batch.batchId) setLastBatch({ id: batch.batchId, entryIds: batch.trashEntryIds ?? [] });
   const refusals = useTrackedRestoreRefusals(cleanup.restoreOutcomes, { scope: lastBatch?.entryIds ?? [], resetKey: lastBatch?.id ?? null });
+  const removalPile = pile.pile ?? props.summary.pile;
   const bar = describeStoragePileBar({
     pile: {
-      ...(pile.pile ?? props.summary.pile),
-      ...(previewFreesBytes === null ? {} : { freesBytes: previewFreesBytes }),
+      ...removalPile,
+      count: removalPile.count + (props.keepOnlySelection?.count ?? 0),
+      ...(removalPile.count > 0 && previewFreesBytes !== null ? { freesBytes: previewFreesBytes } : {}),
     },
+    items: pile.items,
     receipt,
     checking,
     applying,
-    measuring: pile.pending && previewFreesBytes === null,
-    estimateChecked: previewFreesBytes !== null,
+    measuring: removalPile.count > 0 && pile.pending && previewFreesBytes === null,
+    estimateChecked: removalPile.count > 0 && previewFreesBytes !== null,
   });
   const { items, set } = pile;
   const review = React.useCallback(() => {
@@ -133,9 +138,11 @@ export const StoragePileDock = React.memo(function StoragePileDock(
       placement={props.placement}
       keepAction={props.keepAction}
       onClear={() => {
-        void set({ clear: true }).then(showStoragePileWriteFailure);
+        props.keepOnlySelection?.clear();
+        if (removalPile.count > 0) void set({ clear: true }).then(showStoragePileWriteFailure);
       }}
-      onReview={review}
+      onReview={removalPile.count > 0 ? review : undefined}
+      reviewCount={removalPile.count}
       recovery={refusals.ids.length > 0 && !props.omitTrashReceipt ? (
         <DockRestoreRecovery
           serverId={props.serverId}
@@ -144,14 +151,15 @@ export const StoragePileDock = React.memo(function StoragePileDock(
           outcomes={cleanup.restoreOutcomes}
           homeDir={homeDir}
           compact={props.compact}
-          onPutBackBeside={cleanup.putBackBeside}
+          onPutBackBeside={(entryId) => confirmStorageTrashEffect(t('machineStorage.page.putBackBeside'), cleanup.putBackBeside(entryId))}
           onDone={refusals.dismiss}
         />
       ) : undefined}
       onUndo={receipt?.kind === 'applied' && receipt.result.mode === 'trash'
-        && receipt.result.outcomes.some(outcome => outcome.status === 'moved') ? cleanup.undo : undefined}
+        && receipt.result.outcomes.some(outcome => outcome.status === 'moved')
+        ? () => confirmStorageTrashEffect(t('machineStorage.pile.undo'), cleanup.undo()) : undefined}
       onEmptyNow={async () => {
-        if (bar.kind === 'held') await cleanup.emptyNow();
+        if (bar.kind === 'held') await confirmStorageTrashEffect(t('machineStorage.pile.emptyNow'), cleanup.emptyNow());
       }}
       onDone={bar.kind === 'dropped' ? () => {
         void set({ acknowledgeDropped: props.summary.pile.droppedSinceLastView.map((entry) => entry.itemId) });

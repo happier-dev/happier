@@ -49,11 +49,11 @@ import {
 import type { ServerFetch } from '@/sync/http/client';
 import { isAbortError } from '@/sync/http/abortError';
 
-const RunnerActivationCreateResponseV1Schema = z.strictObject({
+const RunnerActivationCreateResponseV1Schema = z.object({
     status: z.literal('created'),
     activation: RunnerActivationProjectionV1Schema,
 });
-const RunnerActivationReviewResponseV1Schema = z.strictObject({
+const RunnerActivationReviewResponseV1Schema = z.object({
     status: z.literal('stored'),
     review: RunnerActivationReviewV1Schema,
 });

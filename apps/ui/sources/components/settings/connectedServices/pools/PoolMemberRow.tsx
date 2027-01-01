@@ -1,7 +1,9 @@
 import * as React from 'react';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -14,7 +16,7 @@ import { resolveQuotaMeterTone } from '@/sync/domains/connectedServices/resolveQ
 import { formatConnectedServiceQuotaReportedAmount } from '@/sync/domains/connectedServices/accountUsage/formatProviderUsageAmount';
 import type { ConnectedAccountIndexMeter } from '../index/projectIndexMeters';
 import { t } from '@/text';
-import { presentConnectedAccountSignedOut } from '../account/connectedAccountCredentialStatusLabel';
+import { presentConnectedAccountSignedOut, type SignedOutAccount } from '../account/connectedAccountCredentialStatusLabel';
 
 import { UsageMeterRow, UsageMeterStack } from '../usage/UsageMeterRow';
 
@@ -26,7 +28,8 @@ export type PoolMemberUsage =
     | Readonly<{ kind: 'meters'; meters: readonly PoolMemberMeter[] }>
     | Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'off' }>
-    | Readonly<{ kind: 'signedOut' }>
+    /** `onSignInAgain` signs the member's own account in; a shared one is signed in by the person who shared it. */
+    | Readonly<{ kind: 'signedOut'; account?: SignedOutAccount; onSignInAgain?: () => void }>
     | Readonly<{ kind: 'none' }>;
 
 /** A quiet line under the identity: why a member is off, or how old its usage is. */
@@ -79,6 +82,8 @@ export const PoolMemberRow = React.memo(function PoolMemberRow(props: Readonly<{
         setInlineUsage((current) => (current === next ? current : next));
     }, []);
 
+    const signedOut = props.usage.kind === 'signedOut' ? presentConnectedAccountSignedOut(props.usage.account) : null;
+    const onSignInAgain = props.usage.kind === 'signedOut' ? props.usage.onSignInAgain : undefined;
     // One line per window, beside the name or under it (lab csvc PL): two windows stand level with the name
     // and its email, so the meters never outgrow the row.
     const usage = props.usage.kind === 'meters' && props.usage.meters.length > 0 ? (
@@ -102,11 +107,15 @@ export const PoolMemberRow = React.memo(function PoolMemberRow(props: Readonly<{
                 <UsageMeterRow key={key} label="" remainingPct={null} resetsAt={null} tone="neutral" size="card" loading />
             ))}
         </UsageMeterStack>
-    ) : props.usage.kind === 'signedOut' ? (
+    ) : signedOut ? (
         // Its last-known limits can't be refreshed, so the row says why instead of showing them as current.
-        <Text testID={`${props.testID}:signed-out`} style={styles.quiet} numberOfLines={2}>
-            {presentConnectedAccountSignedOut().phrase}
-        </Text>
+        <View style={styles.signedOut}>
+            <Text testID={`${props.testID}:signed-out`} style={styles.quiet} numberOfLines={2}>
+                {onSignInAgain ? signedOut.state : signedOut.phrase}
+            </Text>
+            {onSignInAgain ? <TextLinkButton testID={`${props.testID}:sign-in-again`} size="meta" tone="strong"
+                label={signedOut.action} accessibilityLabel={joinHappierFacts(signedOut.action, title)} onPress={onSignInAgain} /> : null}
+        </View>
     ) : props.usage.kind === 'off' ? (
         <Text testID={`${props.testID}:off`} style={styles.quiet} numberOfLines={2}>
             {t('connectedServicesPool.offNotUsed')}
@@ -115,15 +124,22 @@ export const PoolMemberRow = React.memo(function PoolMemberRow(props: Readonly<{
 
     // Making a member active is an occasional decision, so it lives in ⋯ with the other rare actions; the
     // Active pill beside the name says which member is. The row opens the account.
-    const actions = React.useMemo<ItemAction[]>(() => props.onMakeActive === null ? [...props.actions] : [
-        {
+    const signInLabel = signedOut?.action;
+    const actions = React.useMemo<ItemAction[]>(() => [
+        ...(onSignInAgain && signInLabel ? [{
+            id: `${props.testID}:action:sign-in-again`,
+            title: signInLabel,
+            icon: 'sign-in' as const,
+            onPress: onSignInAgain,
+        }] : []),
+        ...(props.onMakeActive === null ? [] : [{
             id: `${props.testID}:action:make-active`,
             title: t('connectedServices.detail.groupActions.makeActive'),
-            icon: 'check-circle',
+            icon: 'check-circle' as const,
             onPress: props.onMakeActive,
-        },
+        }]),
         ...props.actions,
-    ], [props.actions, props.onMakeActive, props.testID]);
+    ], [onSignInAgain, props.actions, props.onMakeActive, props.testID, signInLabel]);
 
     const row = (
         <View testID={`${props.testID}:layout`} onLayout={onLayout}>
@@ -157,6 +173,7 @@ export const PoolMemberRow = React.memo(function PoolMemberRow(props: Readonly<{
                 // The handle is a control of its own, never inside the row's button.
                 leftElementOutsidePressable
                 bottomElement={!inlineUsage ? usage : undefined}
+                bottomElementOutsidePressable={onSignInAgain !== undefined}
                 rightElement={(
                     <View style={styles.right}>
                         {inlineUsage ? <View style={styles.usage}>{usage}</View> : null}
@@ -228,6 +245,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
         flexShrink: 1,
+    },
+    signedOut: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s8,
     },
     quiet: {
         ...Typography.variant('meta'),

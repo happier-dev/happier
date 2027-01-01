@@ -1,19 +1,16 @@
 import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
-import {
-    canonicalHomeLoginAssertionBytes,
-} from "./accountDirectorySigner";
+import { createTestIssuerKey, signTestHomeLoginAssertion } from "./accountDirectorySigner.testkit";
 import {
     createHomeCredentialDestinationDigestV1,
     decodeBase64,
     encodeBase64,
 } from "@happier-dev/protocol";
-import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES } from "@happier-dev/protocol/auth/accountDirectory";
+import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES, getHomeLoginAdmissionId } from "@happier-dev/protocol/auth/accountDirectory";
 import { openHomeEnrollmentTokenOther } from "@happier-dev/protocol/crypto/homeEnrollmentTokenOther";
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
+import { createHomeEnrollmentTokenRecipient } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 import type { HomeConnectionDescriptorV1, HomeLoginAssertionV1 } from "./accountDirectorySchemas";
 import { readAccountDirectoryMe } from "./accountDirectoryService";
 
@@ -148,7 +145,7 @@ function bytesFromHex(hex: string): Uint8Array {
 }
 
 function signingKeyPair(seed: number) {
-    return tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(seed));
+    return createTestIssuerKey(seed);
 }
 
 function linkRowFor(keyPair: ReturnType<typeof signingKeyPair>, overrides: Row = {}): Row {
@@ -174,8 +171,7 @@ function linkPutParams(keyPair: ReturnType<typeof signingKeyPair>, overrides: Ro
     };
 }
 
-const createClientRecipient = (seed: number) => createHomeEnrollmentTokenRecipient(
-    getHomeEnrollmentTokenRecipientProfile(), length => new Uint8Array(length).fill(seed));
+const createClientRecipient = (seed: number) => createHomeEnrollmentTokenRecipient(length => new Uint8Array(length).fill(seed));
 let clientRecipient: Awaited<ReturnType<typeof createClientRecipient>>;
 
 const MINT_ENV = { HANDY_MASTER_SECRET: "test-master-secret" } as unknown as NodeJS.ProcessEnv;
@@ -805,7 +801,7 @@ describe("Account Directory service", () => {
             endpoints: [{ kind: "https" as const, url: "https://home.test" }],
         };
 
-        function signedAssertion(overrides: Partial<Omit<HomeLoginAssertionV1, "signatureBase64Url">> = {}, seed = 4): Row {
+        async function signedAssertion(overrides: Partial<Omit<HomeLoginAssertionV1, "signatureBase64Url">> = {}, seed = 4): Promise<HomeLoginAssertionV1> {
             const keyPair = signingKeyPair(seed);
             const unsigned: Omit<HomeLoginAssertionV1, "signatureBase64Url"> = {
                 v: 1,
@@ -820,8 +816,7 @@ describe("Account Directory service", () => {
                 keyId: sha256Hex(keyPair.publicKey),
                 ...overrides,
             };
-            const signature = tweetnacl.sign.detached(canonicalHomeLoginAssertionBytes(unsigned), keyPair.secretKey);
-            return { ...unsigned, signatureBase64Url: encodeBase64(signature, "base64url") };
+            return signTestHomeLoginAssertion(unsigned, keyPair.seed);
         }
 
         const allowedGate = { evaluate: async () => ({ kind: "allowed" as const }) };
@@ -832,7 +827,7 @@ describe("Account Directory service", () => {
 
             const result = await redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
                 homeApprovalGate: allowedGate,
@@ -849,7 +844,7 @@ describe("Account Directory service", () => {
             const { redeemHomeLoginAssertion } = await import("./accountDirectoryService");
             mocks.readCachedServerIdentityIdForHotPath.mockReturnValue(null);
 
-            await expect(redeemHomeLoginAssertion({ assertion: signedAssertion(), nowMs, homeApprovalGate: allowedGate }))
+            await expect(redeemHomeLoginAssertion({ assertion: await signedAssertion(), nowMs, homeApprovalGate: allowedGate }))
                 .rejects.toMatchObject({ code: "home_redemption_unavailable" });
             expect(mocks.getOrCreateServerIdentityId).not.toHaveBeenCalled();
         });
@@ -862,7 +857,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: async () => ({
                     ...homeDescriptor,
@@ -884,7 +879,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: async () => undefined,
                 homeApprovalGate,
@@ -907,7 +902,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor,
                 homeApprovalGate: allowedGate,
@@ -932,7 +927,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: async () => currentDescriptor,
                 homeApprovalGate: allowedGate,
@@ -976,7 +971,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion({
+                assertion: await signedAssertion({
                     credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(initialDescriptor),
                 }),
                 nowMs,
@@ -1008,7 +1003,7 @@ describe("Account Directory service", () => {
             try {
                 await expect(redeemHomeLoginAssertion({
                     env: MINT_ENV,
-                    assertion: signedAssertion(),
+                    assertion: await signedAssertion(),
                     resolveHomeConnectionDescriptor,
                     homeApprovalGate: {
                         evaluate: async (facts) => ({
@@ -1026,7 +1021,7 @@ describe("Account Directory service", () => {
 
         it("verifies the assertion against the pinned link and returns typed failures", async () => {
             const { redeemHomeLoginAssertion } = await import("./accountDirectoryService");
-            const assertion = signedAssertion();
+            const assertion = await signedAssertion();
 
             // No link for the issuer at all.
             mocks.dbLinkFindUnique.mockResolvedValue(null);
@@ -1052,7 +1047,7 @@ describe("Account Directory service", () => {
             // Wrong audience.
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion({ audienceHomeServerIdentityId: "srv_other" }),
+                assertion: await signedAssertion({ audienceHomeServerIdentityId: "srv_other" }),
                 nowMs,
                 homeApprovalGate: allowedGate,
             })).rejects.toMatchObject({ code: "assertion_wrong_audience" });
@@ -1061,7 +1056,7 @@ describe("Account Directory service", () => {
             // distinct from expiry and from an invalid signature.
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion({
+                assertion: await signedAssertion({
                     issuedAtMs: 1_700_000_031_001,
                     expiresAtMs: 1_700_000_211_001,
                 }),
@@ -1095,7 +1090,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 homeApprovalGate,
                 issueHomeToken,
@@ -1127,7 +1122,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
                 homeApprovalGate: allowedGate,
@@ -1143,7 +1138,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion({ clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(32)) }),
+                assertion: await signedAssertion({ clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(32)) }),
                 nowMs,
                 homeApprovalGate: allowedGate,
                 issueHomeToken,
@@ -1160,7 +1155,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
                 homeApprovalGate: allowedGate,
@@ -1177,7 +1172,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
                 homeApprovalGate: allowedGate,
@@ -1195,7 +1190,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
                 homeApprovalGate: allowedGate,
@@ -1210,7 +1205,7 @@ describe("Account Directory service", () => {
             mocks.dbLinkFindUnique.mockResolvedValue(linkRowFor(signingKeyPair(4)));
             const issueHomeToken = vi.fn(async () => "ordinary-home-local-token");
 
-            const assertion = signedAssertion();
+            const assertion = await signedAssertion();
             const result = await redeemHomeLoginAssertion({
                 env: MINT_ENV,
                 assertion,
@@ -1236,7 +1231,7 @@ describe("Account Directory service", () => {
             const sealed = decodeBase64((result as { sealedHomeTokenBase64Url: string }).sealedHomeTokenBase64Url, "base64url");
             const open = (recipient: typeof clientRecipient) => openHomeEnrollmentTokenOther({
                 purpose: "home-directory-approval", envelope: sealed, recipient,
-                admission: { homeId: "srv_home", accountId: "account-1", admissionId: String(assertion.signatureBase64Url) },
+                admission: { homeId: "srv_home", accountId: "account-1", admissionId: getHomeLoginAdmissionId(assertion) },
                 maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
             });
             const opened = await open(clientRecipient);
@@ -1255,7 +1250,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
                 homeApprovalGate: { evaluate: async () => ({ kind: "rejected" as const }) },
@@ -1271,7 +1266,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
                 homeApprovalGate: { evaluate: async () => ({ kind: "expired" as const }) },
@@ -1287,7 +1282,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
                 homeApprovalGate: { evaluate: async () => ({ kind: "invalid" as const }) },
@@ -1304,7 +1299,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 resolveHomeConnectionDescriptor: resolveStableHomeConnectionDescriptor,
                 homeApprovalGate: {
@@ -1324,7 +1319,7 @@ describe("Account Directory service", () => {
 
             await expect(redeemHomeLoginAssertion({
                 env: MINT_ENV,
-                assertion: signedAssertion(),
+                assertion: await signedAssertion(),
                 nowMs,
                 homeApprovalGate: allowedGate,
                 issueHomeToken: async () => "t".repeat(4_097),

@@ -1,6 +1,6 @@
 import { buildMessageRouteId, isTranscriptPermissionProjection } from "@happier-dev/session-core/messages";
 import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
-import { readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { readHostFollowInput } from '@happier-dev/session-core/messages';
 import { describeFollowInputLine, readFollowInputSourceSessionId } from '../events/followInputWords';
 import { prepareTranscriptMessageBody } from '../messageDisplayText';
 import type { Message } from "@happier-dev/session-core/messages";
@@ -25,13 +25,13 @@ function roleForMessage(message: Message): TranscriptNavigationRole {
     return 'unknown';
 }
 
-function textForMessage(message: Message, sessionRestart: 'unavailable' | undefined): string | null {
+function textForMessage(message: Message, sessionRestart: 'unavailable' | undefined, ownerAccountId: string | undefined): string | null {
     if (message.kind === 'user-text') {
-        return prepareTranscriptMessageBody(message).text;
+        return prepareTranscriptMessageBody(message, { ownerAccountId }).text;
     }
     if (message.kind === 'agent-text') {
         // Thinking is never a reply preview: it is provider reasoning, not what the agent said.
-        return message.isThinking === true ? null : prepareTranscriptMessageBody(message, { sessionRestart }).text;
+        return message.isThinking === true ? null : prepareTranscriptMessageBody(message, { sessionRestart, ownerAccountId: undefined }).text;
     }
     if (message.kind === 'tool-call') {
         return message.tool.description ?? message.tool.name;
@@ -40,8 +40,8 @@ function textForMessage(message: Message, sessionRestart: 'unavailable' | undefi
 }
 
 /** `sessionRestart` is the transcript source's answer, so a failure row's preview reads as the row does. */
-export function readTranscriptNavigationMessagePreview(message: Message, sessionRestart?: 'unavailable'): string | null {
-    return normalizeTranscriptNavigationTextPreview(textForMessage(message, sessionRestart));
+export function readTranscriptNavigationMessagePreview(message: Message, sessionRestart?: 'unavailable', ownerAccountId?: string): string | null {
+    return normalizeTranscriptNavigationTextPreview(textForMessage(message, sessionRestart, ownerAccountId));
 }
 
 function permissionOutcome(message: Message & { kind: 'tool-call' }): TranscriptNavigationToolFacts['permission'] {
@@ -80,6 +80,7 @@ function buildLoadedMessageRow(
     message: Message,
     contextSegment: TranscriptNavigationLoadedMessage['contextSegment'],
     sessionRestart: 'unavailable' | undefined,
+    ownerAccountId: string | undefined,
 ): TranscriptNavigationLoadedMessage {
     const seq = normalizeFiniteInteger(message.seq);
     return {
@@ -90,20 +91,20 @@ function buildLoadedMessageRow(
         ...(seq === null && isTranscriptPermissionProjection(message) ? { unsequencedPermissionProjection: true as const } : {}),
         transcriptBlockIndex: normalizeFiniteInteger(message.transcriptBlockIndex),
         role: roleForMessage(message),
-        text: readTranscriptNavigationMessagePreview(message, sessionRestart),
+        text: readTranscriptNavigationMessagePreview(message, sessionRestart, ownerAccountId),
         createdAtMs: normalizeFiniteInteger(message.createdAt),
         loaded: true,
         ...(contextSegment ? { contextSegment } : {}),
-        ...followFactsForMessage(message),
+        ...followFactsForMessage(message, ownerAccountId),
         tool: toolFactsForMessage(message),
         preNormalized: true,
     };
 }
 
 /** The loaded facts a followed update's name is made from: the input itself, or the report card that shows it. */
-function followFactsForMessage(message: Message): Pick<TranscriptNavigationLoadedMessage, 'followInput' | 'followCard' | 'localId'> {
+function followFactsForMessage(message: Message, ownerAccountId: string | undefined): Pick<TranscriptNavigationLoadedMessage, 'followInput' | 'followCard' | 'localId'> {
     if (message.kind === 'user-text') {
-        const followInput = readHostFollowInputMeta(message.meta);
+        const followInput = readHostFollowInput(message, undefined, ownerAccountId);
         return followInput ? { followInput, ...(message.localId ? { localId: message.localId } : {}) } : {};
     }
     if (message.kind === 'agent-event' && message.event.type === 'worker-update' && message.event.followInputLocalId) {
@@ -215,11 +216,15 @@ type TailTurnAnchor = Readonly<{
 }>;
 
 export type TranscriptNavigationLoadedMessagesCache = {
-    /** Rows carry their preview words, so they hold for one restart answer and are rebuilt when it changes. */
-    rows: Readonly<{ sessionRestart: 'unavailable' | undefined; byMessage: WeakMap<Message, TranscriptNavigationLoadedMessage> }>;
+    rows: Readonly<{
+        sessionRestart: 'unavailable' | undefined;
+        ownerAccountId?: string;
+        byMessage: WeakMap<Message, TranscriptNavigationLoadedMessage>;
+    }>;
     lastBuild: {
         readonly sessionId: string;
         readonly sessionRestart: 'unavailable' | undefined;
+        readonly ownerAccountId?: string;
         readonly messageIdsOldestFirst: readonly string[];
         readonly messagesById: Readonly<Record<string, Message>>;
         readonly forkMetadataByMessageId: ForkAwareMessageDescriptors['metadataByMessageId'] | undefined;
@@ -259,6 +264,7 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
     sessionId: string;
     /** The transcript source's answer: whether its failure rows may advise restarting the Session. */
     sessionRestart?: 'unavailable';
+    ownerAccountId?: string;
     forkMetadataByMessageId?: ForkAwareMessageDescriptors['metadataByMessageId'];
     cache?: TranscriptNavigationLoadedMessagesCache;
 }>): TranscriptNavigationLoadedMessage[] {
@@ -267,6 +273,7 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
         cachedBuild
         && cachedBuild.sessionId === params.sessionId
         && cachedBuild.sessionRestart === params.sessionRestart
+        && cachedBuild.ownerAccountId === params.ownerAccountId
         && cachedBuild.messageIdsOldestFirst === params.messageIdsOldestFirst
         && cachedBuild.messagesById === params.messagesById
         && cachedBuild.forkMetadataByMessageId === params.forkMetadataByMessageId
@@ -274,8 +281,9 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
         return cachedBuild.loadedMessages;
     }
 
-    if (params.cache && params.cache.rows.sessionRestart !== params.sessionRestart) {
-        params.cache.rows = { sessionRestart: params.sessionRestart, byMessage: new WeakMap() };
+    if (params.cache && (params.cache.rows.sessionRestart !== params.sessionRestart
+        || params.cache.rows.ownerAccountId !== params.ownerAccountId)) {
+        params.cache.rows = { sessionRestart: params.sessionRestart, ownerAccountId: params.ownerAccountId, byMessage: new WeakMap() };
     }
     const rowsByMessage = params.cache?.rows.byMessage;
     const previousLoaded = cachedBuild ? cachedBuild.loadedMessages : null;
@@ -297,7 +305,7 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
         ) {
             row = cachedRow;
         } else {
-            row = buildLoadedMessageRow(params.sessionId, message, contextSegment, params.sessionRestart);
+            row = buildLoadedMessageRow(params.sessionId, message, contextSegment, params.sessionRestart, params.ownerAccountId);
             rowsByMessage?.set(message, row);
         }
         const index = loadedMessages.length;
@@ -322,6 +330,7 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
         params.cache.lastBuild = {
             sessionId: params.sessionId,
             sessionRestart: params.sessionRestart,
+            ownerAccountId: params.ownerAccountId,
             messageIdsOldestFirst: params.messageIdsOldestFirst,
             messagesById: params.messagesById,
             forkMetadataByMessageId: params.forkMetadataByMessageId,

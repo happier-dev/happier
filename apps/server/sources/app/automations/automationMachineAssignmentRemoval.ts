@@ -20,7 +20,7 @@ import {
     type AccountEncryptionInconsistencyReason,
 } from "@/app/encryption/accountContentKeyAdmission";
 import { readManagedWakeControllerPublicationAccountIdsInTx } from "@/app/machines/managed/managedWakeAvailability";
-import { readInstalledMachinePublisherAccountIdsInTx } from "@/app/presence/sessionPublisherPresence";
+import { readInstalledMachinePublisherAudienceInTx } from "@/app/presence/sessionPublisherPresence";
 import { cancelWorkflowRunTx, settleEndedWorkflowRunsWithoutMachineTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import { resolveArtifactAudiencesInTx } from "@/app/artifacts/artifactAccessService";
@@ -45,7 +45,7 @@ import { automationListItemSelect, automationRunItemSelect } from "./automationP
 import { projectAutomationPullRequestWatches } from "./automationPullRequestWatch";
 import { isAutomationCauseRow, projectAutomationOriginRun } from "./automationRunCauseCodec";
 import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
-import { automationRunNeedsMachineWhere, readAutomationRunsWithoutMachineInTx } from "./automationRunMachineLoss";
+import { automationRunNeedsMachineWhere, readAutomationRunsNeedingMachinesInTx, readAutomationRunsWithoutMachineInTx } from "./automationRunMachineLoss";
 import { advanceAutomationScheduleCursorsAfterTerminalRunsTx } from "./automationRunQueueService";
 import { markSharedWorkflowTriggerSummariesChangedInTx } from "./automationSharedWorkflowSummaries";
 import {
@@ -86,17 +86,20 @@ export type AutomationMachineAssignmentRemovalParams = Readonly<{
 
 async function machineAssignmentRemovalPublicationScope(tx: Tx,
     params: Readonly<{ accountId: string; machineId: string; endsSessionsOfHomeId?: string }>,
-): Promise<Readonly<{ scope: WorkflowPublicationScope; contentAccountIds: readonly string[] }>> {
+): Promise<Readonly<{ scope: WorkflowPublicationScope; contentAccountIds: readonly string[];
+    accountFenceIntent?: 'exclusive' }>> {
     // Exact assigned definitions and open Runs determine their real content-fence owners.
     const definitions = await tx.automation.findMany({ where: { assignments: { some: { machineId: params.machineId } } },
         select: { id: true, accountId: true } });
-    const runs = await tx.automationRun.findMany({ where: { assignments: { some: { machineId: params.machineId } },
-        ...automationRunNeedsMachineWhere }, select: { id: true, accountId: true } });
+    const runs = await readAutomationRunsNeedingMachinesInTx(tx, [params.machineId]);
+    const publisherAudience = params.endsSessionsOfHomeId === undefined ? undefined
+        : await readInstalledMachinePublisherAudienceInTx(tx,
+            { homeId: params.endsSessionsOfHomeId, machineId: params.machineId, deleted: true, unfinishedOnly: true });
     const additionalAccountIds = [...await readManagedWakeControllerPublicationAccountIdsInTx(tx, [params.machineId]),
-        ...params.endsSessionsOfHomeId === undefined ? [] : await readInstalledMachinePublisherAccountIdsInTx(tx,
-            { homeId: params.endsSessionsOfHomeId, machineId: params.machineId, deleted: true, unfinishedOnly: true })];
+        ...(publisherAudience?.accountIds ?? [])];
     const contentAccountIds = [...new Set([params.accountId, ...definitions.map(row => row.accountId), ...runs.map(row => row.accountId)])].sort();
-    return { contentAccountIds, scope: { accountId: params.accountId, additionalAccountIds,
+    return { contentAccountIds, accountFenceIntent: publisherAudience?.accountFenceIntent,
+        scope: { accountId: params.accountId, additionalAccountIds,
         automationIds: definitions.map(row => row.id), runIds: runs.map(row => row.id),
         machineTargets: contentAccountIds.map(accountId => ({ accountId, machineId: params.machineId })),
         // Permanent machine revocation settles stranded Runs with `cause: "permanent_target_loss"`,
@@ -120,7 +123,7 @@ export async function readAutomationMachinesAssignmentRemovalPublicationAudience
     if (machines.length === 1) return readAutomationMachineAssignmentRemovalPublicationAudienceInTx(tx, machines[0]!);
     const machineIds = [...new Set(machines.map(machine => machine.machineId))];
     const definitions: Array<{ id: string; accountId: string; assignments: Array<{ machineId: string }> }> = [];
-    const runs: Array<{ id: string; accountId: string; assignments: Array<{ machineId: string }> }> = [];
+    const runs: Awaited<ReturnType<typeof readAutomationRunsNeedingMachinesInTx>> = [];
     // `idList` appears in both the outer `assignments.some` filter and the nested `assignments` select.
     for (const ids of automationPortableQueryChunks({ values: machineIds, bindingsPerValue: 2, fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length + 3 })) {
         const idList = [...ids];
@@ -128,12 +131,8 @@ export async function readAutomationMachinesAssignmentRemovalPublicationAudience
             where: { assignments: { some: { machineId: { in: idList } } } },
             select: { id: true, accountId: true, assignments: { where: { machineId: { in: idList } }, select: { machineId: true } } },
         });
-        const chunkRuns = await tx.automationRun.findMany({
-            where: { assignments: { some: { machineId: { in: idList } } }, ...automationRunNeedsMachineWhere },
-            select: { id: true, accountId: true, assignments: { where: { machineId: { in: idList } }, select: { machineId: true } } },
-        });
         definitions.push(...chunkDefs);
-        runs.push(...chunkRuns);
+        runs.push(...await readAutomationRunsNeedingMachinesInTx(tx, idList));
     }
     const additionalAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(tx, machineIds);
     const machineTargets: Array<{ accountId: string; machineId: string }> = [];
@@ -148,9 +147,7 @@ export async function readAutomationMachinesAssignmentRemovalPublicationAudience
     for (const row of definitions) {
         for (const assignment of row.assignments) addTarget(row.accountId, assignment.machineId);
     }
-    for (const row of runs) {
-        for (const assignment of row.assignments) addTarget(row.accountId, assignment.machineId);
-    }
+    for (const run of runs) addTarget(run.accountId, run.machineId);
     const allAdditionalAccountIds = [...new Set([...machines.map(machine => machine.accountId), ...additionalAccountIds])];
     return getWorkflowPublicationAudienceInTx(tx, {
         accountId: machines[0]!.accountId,
@@ -244,7 +241,9 @@ export async function removeAutomationMachineAssignmentsTx(
 ): Promise<AutomationMachineAssignmentRemovalResult> {
     const census = await machineAssignmentRemovalPublicationScope(params.tx, params);
     const publicationScope = census.scope;
-    await acquireWorkflowPublicationLocksInTx(params.tx, publicationScope, { intent: params.accountFenceIntent });
+    await acquireWorkflowPublicationLocksInTx(params.tx, publicationScope, {
+        intent: census.accountFenceIntent ?? params.accountFenceIntent,
+    });
     const admitted = await getWorkflowPublicationAudienceInTx(params.tx, publicationScope);
     const admittedRunIds = new Set(admitted.runIds);
     beforeAccountChangePublication(params.tx, admitted.accountIds, async tx => {
@@ -694,10 +693,7 @@ async function readRunsOfEndedManagedMachineInTx(tx: Tx, input: EndedManagedMach
         const machine = await tx.machine.findUnique({ where: { id: input.machineId }, select: { accessClass: true } });
         if (machine?.accessClass !== "restricted") return [];
     }
-    return tx.automationRun.findMany({
-        where: { assignments: { some: { machineId: input.machineId } }, ...automationRunNeedsMachineWhere },
-        select: { id: true, accountId: true },
-    });
+    return readAutomationRunsNeedingMachinesInTx(tx, [input.machineId]);
 }
 
 function endedManagedMachineRunScope(runs: readonly Readonly<{ id: string; accountId: string }>[]): WorkflowPublicationScope {

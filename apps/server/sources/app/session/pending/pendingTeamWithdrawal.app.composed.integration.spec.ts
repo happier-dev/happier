@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { ProviderBrokerOpenResponseV1Schema, PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -49,19 +48,16 @@ import { createSessionFixture } from '../../../../../ui/sources/dev/testkit/fixt
 import { activateStorageAccountScope } from '../../../../../ui/sources/dev/testkit/runtime/storageRuntime';
 import { fetchAndApplyPendingMessagesV2 } from '../../../../../ui/sources/sync/engine/pending/pendingQueueV2';
 import { storage } from '../../../../../ui/sources/sync/domains/state/storage';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 let harness: LightSqliteHarness;
 beforeAll(async () => {
-    const seed = new Uint8Array(32).fill(44);
-    const keyPair = tweetnacl.sign.keyPair.fromSeed(seed);
     harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-team-withdrawal-', initAuth: true, initEncrypt: true,
         env: {
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'withdrawal-test',
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(seed).toString('base64url'),
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: Buffer.from(keyPair.publicKey).toString('base64url'),
+            ...peerMediationGrantSigningEnv(),
         } });
     await initializeServerIdentityCache();
 }, 120_000);

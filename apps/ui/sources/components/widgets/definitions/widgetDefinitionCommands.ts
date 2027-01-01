@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec, type PublicActionInputById, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext, ActionPrepareResult } from '@happier-dev/protocol/actions/executor/types';
@@ -56,7 +57,7 @@ export function classifyWidgetDefinitionCommandResult<Id extends CommandId>(
 ): WidgetDefinitionCommandOutcome<PublicActionResultById[Id]> {
     if (!result.ok) return { kind: 'refused', errorCode: result.errorCode ?? 'widget_command_failed',
         ...(result.details === undefined ? {} : { details: result.details }) };
-    if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return { kind: 'approvalPending' };
+    if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return { kind: 'approvalPending' };
     const parsed = getActionSpec(actionId).outputSchema?.safeParse(result.result);
     if (!parsed?.success) return { kind: 'refused', errorCode: 'invalid_action_output' };
     return { kind: 'applied', result: parsed.data as PublicActionResultById[Id] };

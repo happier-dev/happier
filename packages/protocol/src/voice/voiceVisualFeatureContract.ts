@@ -158,6 +158,12 @@ type PictureMarks = Readonly<{
 export type VoiceVisualPictureMarksController = Readonly<{
     present(picture: VoiceVisualHeldPicture | null): void;
     read(): PictureMarks | null;
+    /** The picture the person asked for or drew on, also after a live picture took its place. */
+    readChosen(): PictureMarks | null;
+    /** While the person draws, no live picture replaces the one under their hand. */
+    setPersonDrawing(drawing: boolean): void;
+    didSendDrawing(document: ImageMarksDocumentV1): void;
+    shouldReusePicture(mode: 'explicit' | 'automatic' | 'reconnect'): boolean;
     subscribe(listener: () => void): () => void;
     update(picture: VoiceVisualHeldPicture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean;
 }>;
@@ -212,14 +218,21 @@ export type VoiceMediaInput = Readonly<{
     /** Ephemeral parts. The transport encodes these separately from retained text. */
     parts: readonly (ImagePart | AudioPart | DescriptionPart)[];
 }>;
+export type VoiceVisualObservationUnavailable = Readonly<{
+    status: 'refused';
+    code: 'observation_unavailable';
+    reason?: 'sensitiveFieldsPresent';
+}>;
 export type VoiceVisualMediaSource = Readonly<{
     label: string;
     signal: AbortSignal;
-    readImage(signal: AbortSignal): Promise<ImagePart | null>;
+    readImage(signal: AbortSignal): Promise<ImagePart | VoiceVisualObservationUnavailable | null>;
     isCurrent?(): boolean;
 }>;
-type MediaRefusal = 'observation_unavailable' | 'audio_unavailable' | 'tool_cancelled';
-export type VoiceVisualMediaResult<Result> = Readonly<{ status: 'sent'; result: Result }> | Readonly<{ status: 'refused'; code: MediaRefusal }>;
+export type VoiceVisualMediaResult<Result> =
+    | Readonly<{ status: 'sent'; result: Result }>
+    | VoiceVisualObservationUnavailable
+    | Readonly<{ status: 'refused'; code: 'audio_unavailable' | 'tool_cancelled' }>;
 
 export type MountedVoiceVisualTurn = Readonly<{
     turnId: string;
@@ -255,6 +268,9 @@ export type VoiceVisualWatchSource<K extends VoiceVisualWatchKind> = Readonly<{
     signal: AbortSignal;
     continueOnChange?: boolean;
     subscribe(receive: (event: VoiceWatchEvent<K>) => void, signal: AbortSignal): (() => void) | undefined;
+}>;
+export type VoiceVisualComputerWatchSource = VoiceVisualWatchSource<'region'> & Readonly<{
+    area: 'marked_region' | 'whole_picture';
 }>;
 export type VoiceWatchSource = { [K in VoiceVisualWatchKind]: VoiceVisualWatchSource<K> }[VoiceVisualWatchKind];
 export type VoiceVisualWatchState = Readonly<{ kind: VoiceVisualWatchKind }> & (
@@ -390,10 +406,10 @@ export type VoiceVisualFeatureModule = Readonly<{
         binding: VoiceVisualComputerBinding,
         subscribeFrames: VoiceVisualComputerFrameSubscription,
         continueOnChange?: boolean,
-    ): VoiceVisualWatchSource<'region'> | null;
+    ): VoiceVisualComputerWatchSource | null;
     createBrowserWatchSource(
         selection: VoiceVisualSelection,
-        waitForCondition: (selection: VoiceVisualSelection, signal: AbortSignal) => Promise<VoiceVisualBrowserCondition>,
+        waitForCondition: (selection: VoiceVisualSelection, signal: AbortSignal, observing: () => void) => Promise<VoiceVisualBrowserCondition>,
         continueOnChange?: boolean,
     ): VoiceVisualWatchSource<'browser'>;
     showDesktopGuidance(invoke: DesktopOverlayInvoke, source: VoiceVisualGuidanceSource, presentation: VoiceVisualOverlayPresentation):

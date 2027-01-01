@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -17,7 +18,6 @@ import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from 
 import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentActionV1Schema,
   type ManagedBootstrapRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { readOwnMachineExecutorKeyPinV1, readOwnMachineRecipientV1, sealMachineInstallationKeySelfBindingV1, signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { verifyMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { decodePlainMachineStoredContent, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
@@ -98,11 +98,11 @@ const requestId = 'acquire-request-1';
 
 async function computer(seedByte: number, installationId: string) {
   const seed = new Uint8Array(32).fill(seedByte);
-  const signer = deriveEd25519KeyPair(seed);
+  const signer = installationKeyPairFixture(seed);
   const recipient = await createXWingDraft11Recipient(seed);
-  const facts = { installationId, installationEd25519Pk: b64url(signer.publicKey), installationXWingPk: b64url(recipient.publicKey) };
+  const facts = { installationId, installationMlDsa65Pk: b64url(signer.publicKey), installationXWingPk: b64url(recipient.publicKey) };
   recipient.secretKey.fill(0);
-  return { seed, facts, identity: { version: 1 as const, installationId, publicKey: facts.installationEd25519Pk,
+  return { seed, facts, identity: { version: 1 as const, installationId, publicKey: b64url(signer.ed25519PublicKey),
     privateKey: b64url(signer.secretKey), createdAt: 1 } };
 }
 type Computer = Awaited<ReturnType<typeof computer>>;
@@ -152,7 +152,7 @@ async function setup(mode: 'e2ee' | 'plain' = 'e2ee') {
   await updateMachineRegistration(() => ({ machineId: 'controller-1', accountId, ...(signed ? { installationBindingByMachineId: { 'controller-1': pairing } } : {}) }));
   await db.machine.create({ data: { id: 'controller-1', accountId, accessClass: 'full', metadata: '{}', signInId: 'signin-controller-1',
     active: true, installationId: controller.facts.installationId, ...(signed ? { installationBinding: pairing } : {}),
-    installationPublicKey: Buffer.from(controller.facts.installationEd25519Pk, 'base64url'),
+    installationMlDsa65PublicKey: Buffer.from(controller.facts.installationMlDsa65Pk, 'base64url'),
     installationXWingPublicKey: Buffer.from(controller.facts.installationXWingPk, 'base64url') } });
   await db.managedMachine.create({ data: { id: managedId, homeId, custodianAccountId: accountId, controllerMachineId: 'controller-1',
     controllerInstallationId: controller.facts.installationId, admittedActionRequestId: requestId, admittedInput: {}, presetId: 'preset-1', presetRevision: 1,
@@ -189,7 +189,7 @@ async function create(world: Setup, encryption: StoredCredentials['encryption'] 
       });
       registration = restrictedEnrollment.kind === 'issue-machine-plain' ? { kind: 'hosted-plain', managedId, token,
         machineId: deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId: guest.facts.installationId }),
-        installationId: guest.facts.installationId, installationEd25519Pk: guest.facts.installationEd25519Pk,
+        installationId: guest.facts.installationId, installationMlDsa65Pk: guest.facts.installationMlDsa65Pk,
       } : { kind: 'machine', managedId, token, installationId: guest.facts.installationId,
         installationBinding: restrictedEnrollment.installationBinding, accountMlDsa65Pk: binding.mlDsa65Pk, accountXWingPk: binding.xWingDraft11Pk };
       throw Object.assign(new Error('The new computer starts here'), { code: 'test_guest_boundary' });
@@ -282,24 +282,16 @@ async function signInByHand(app: Awaited<ReturnType<typeof openHome>>, { account
       headers: { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() } });
     expect(response.statusCode, response.body).toBe(200);
   };
-  const { payload: _signed, ...rePair } = await resolveMachineRegistrationIdentity({ machineId, token, rePairInstallation: guest.identity });
+  const { payload: _signed, ...rePair } = await resolveMachineRegistrationIdentity({ row: null, machineId, token, rePairInstallation: guest.identity });
   await register({ ...rePair, rePairSignIn: true });
   const paired = await read();
-  const { payload: _again, ...started } = await resolveMachineRegistrationIdentity({ machineId, token });
+  const { payload: _again, ...started } = await resolveMachineRegistrationIdentity({ row: null, machineId, token });
   await register({ ...started, ...(encrypted ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot,
     randomBytes: length => new Uint8Array(randomBytes(length)), target: { homeId, accountId, machineId, installationId: guest.facts.installationId,
-      installationPublicKey: Buffer.from(guest.facts.installationEd25519Pk, 'base64url'),
+      installationMlDsa65PublicKey: Buffer.from(guest.facts.installationMlDsa65Pk, 'base64url'),
       installationXWingPublicKey: Buffer.from(guest.facts.installationXWingPk, 'base64url') } }) } : {}) });
   return { paired, started: await read() };
 }
-
-/** A sender whose pin names only the computer's Ed25519 key needs this before it seals anything there. */
-const expectSignedXWingKey = async (machineId: string, { facts }: Setup['guest']) => {
-  const { installationXWingKeySignature } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
-  expect(verifyMachineInstallationXWingKeyV1({ installationId: facts.installationId, installationXWingPublicKey: facts.installationXWingPk,
-    installationPublicKey: Buffer.from(facts.installationEd25519Pk, 'base64url'),
-    signature: Buffer.from(installationXWingKeySignature ?? []).toString('base64url') })).toBe(true);
-};
 
 const readRefusalCause = (failure: unknown) => {
   const cause = failure && typeof failure === 'object' && 'failureCause' in failure ? ActionFailureCauseV1Schema.safeParse(failure.failureCause) : undefined;
@@ -334,7 +326,6 @@ describe('creating a Restricted computer on an encrypted Account', () => {
     const app = await openHome();
     await expect(registerAndPersistRestrictedBootstrapEnrollment({ verified, runtimeOrigin: 'http://localhost',
       serverId: configuration.activeServerId, timeoutMs: () => 10_000 })).resolves.toEqual({ machineId, encryptionType: 'tokenOnly' });
-    await expectSignedXWingKey(machineId, guest);
     // A restarted computer still finds its signed keys.
     const scope = readRestrictedMachineCredentialScope(registration.token);
     if (!scope) throw new Error('Expected a computer sign-in');
@@ -347,12 +338,12 @@ describe('creating a Restricted computer on an encrypted Account', () => {
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), [MACHINE_ACCESS_CLASS_READ_HEADER_V1]: '1' } })).json();
     expect(machine).toMatchObject({ id: machineId, accessClass: 'restricted' });
     const published = (row: typeof machine) => ({ homeId, accountId, contentRoot, machine: {
-      id: row.id, installationId: row.installationId, installationPublicKey: row.installationPublicKey,
+      id: row.id, installationId: row.installationId, installationMlDsa65PublicKey: row.installationMlDsa65PublicKey,
       installationXWingPublicKey: row.installationXWingPublicKey ?? guest.facts.installationXWingPk,
       installationKeySelfBindingV1: row.installationKeySelfBindingV1 } });
     const recognize = (row: typeof machine) => readOwnMachineRecipientV1(published(row));
     expect(recognize(machine)).toEqual({ machineId, installationId: guest.facts.installationId,
-      installationPublicKey: guest.facts.installationEd25519Pk, installationXWingPublicKey: guest.facts.installationXWingPk });
+      installationMlDsa65PublicKey: guest.facts.installationMlDsa65Pk, installationXWingPublicKey: guest.facts.installationXWingPk });
     expect(recognize({ ...machine, id: 'another-computer' })).toBeNull();
     // Its keys are the person's own, but whatever a Home calls it, it never counts as one for their sign-in.
     expect(readOwnMachineExecutorKeyPinV1(published({ ...machine, accessClass: 'full' }))).toBeNull();
@@ -483,7 +474,7 @@ describe('creating a Restricted computer on a plain Account', () => {
   }
 
   it('needs no signature, starts again after a restart, and gets no keys once the Account is encrypted', async () => {
-    const { accountId, guest, registration, register, start, encryptAccount } = await createPlain();
+    const { accountId, registration, register, start, encryptAccount } = await createPlain();
     const { machineId } = registration;
     for (const wrong of [
       { registration: { ...registration, machineId: 'another-computer' }, enrollment },
@@ -497,7 +488,6 @@ describe('creating a Restricted computer on a plain Account', () => {
     await expect(register()).resolves.toEqual({ machineId, encryptionType: 'tokenOnly' });
     expect(await db.machine.findUniqueOrThrow({ where: { id: machineId } })).toMatchObject({
       accessClass: 'restricted', installationBinding: null, installationDataEncryptionKey: null });
-    await expectSignedXWingKey(machineId, guest);
     const { row, dataKey } = await start();
     expect(dataKey).toBeNull();
     expect(decodePlainMachineStoredContent(row.metadata!)).toMatchObject({ displayName: 'My cloud computer' });

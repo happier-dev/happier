@@ -1,3 +1,4 @@
+import type { MessageQueueBatch } from '@/agent/runtime/modeMessageQueue';
 import type { HostRuntimeActivitySnapshot } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import type {
   MaterializeNextPendingOptions,
@@ -21,12 +22,7 @@ export type SessionInputLiveWork = Readonly<{
   needsHandover?: true;
 }>;
 
-export type MessageBatch<Mode, Message> = {
-  message: Message;
-  mode: Mode;
-  isolate: boolean;
-  hash: string;
-};
+export type MessageBatch<Mode, Message> = MessageQueueBatch<Mode, Message>;
 
 export type PendingMaterializationReconcileWhenEmpty = 'force' | 'throttled' | 'skip';
 
@@ -35,6 +31,7 @@ export type SessionProviderInputConsumerSession = Readonly<{
   getMetadataSnapshot?: () => unknown;
   getPendingMessageEditHoldIds?: () => readonly string[] | null;
   getAgentStateSnapshot?: () => AgentState | null;
+  publishCollectionDeadline?: (collectUntilMs: number | undefined) => void;
   readSubagentLiveWork?: () => Readonly<{ state: 'active' | 'settled' | 'unknown'; activeCount: number }>;
   subscribeSubagentLiveWork?: (listener: () => void) => () => void;
   readNativeRuntimeActivitySnapshot?: () => HostRuntimeActivitySnapshot;
@@ -44,15 +41,19 @@ export type SessionProviderInputConsumerSession = Readonly<{
     abortSignal?: AbortSignal,
   ) => Promise<boolean>;
   materializeNextPendingMessageSafely?: (opts?: MaterializeNextPendingOptions) => Promise<MaterializeNextPendingResult>;
+  returnInputForPreparation?: (localId: string, claimUpdatedAt: number, signal: AbortSignal) => Promise<boolean>;
   /** Compatibility-only surface; the session-input owner never invokes it. */
   popPendingMessage?: () => Promise<boolean>;
   shouldAttemptPendingMaterialization?: () => boolean | Promise<boolean>;
   /** Only claimed messages the Agent never got are held, these among them: ending this process returns them to the Home. */
   holdsOnlyUndispatchedProviderInput?: (localIds: readonly string[]) => boolean;
-  /** Synchronous observed Pending state at the context-only dispatch ordering point. */
-  hasPendingProviderInput?: () => boolean;
+  /**
+   * Synchronous observed Pending state at the context-only dispatch ordering point. Claimed next-turn
+   * context stays counted at the Home until a turn carries it; those retained here aren't waiting input.
+   */
+  hasPendingProviderInput?: (retainedContextLocalIds: readonly string[]) => boolean;
   /** `beforeClaim`: the claim reply carries settled custody's statuses, so no separate list read. */
-  reconcilePendingProviderInputCustodyBeforeMaterialization?: (opts?: Readonly<{ beforeClaim?: boolean; retainedFollowWakeLocalIds?: readonly string[] }>) => Promise<boolean>;
+  reconcilePendingProviderInputCustodyBeforeMaterialization?: (opts?: Readonly<{ beforeClaim?: boolean; retainedFollowWakeLocalIds?: readonly string[]; collectedSessionMessageLocalIds?: readonly string[] }>) => Promise<boolean>;
   reconcilePendingQueueState?: (opts: { force: boolean }) => unknown | Promise<unknown>;
   getCurrentPendingQueueStateForLiveWork?: () => PendingQueueState | undefined;
   readPendingQueueStateForLiveWork?: () => Promise<PendingQueueState>;
@@ -74,6 +75,7 @@ export type DrainPendingStoppedReason =
 
 export type DrainPendingOptions = Readonly<{
   reason?: string;
+  beforeFirstPrompt?: true;
   abortSignal?: AbortSignal;
   togetherWithLocalId?: string;
   shouldContinue?: () => boolean | Promise<boolean>;
@@ -93,7 +95,7 @@ export type ActiveTurnPendingPumpOptions = Omit<DrainPendingOptions, 'abortSigna
 
 export type WaitForNextProviderInputOptions = Readonly<{
   abortSignal: AbortSignal;
-  /** The prompt loop can take user input to settle a refusal while the pool is unavailable. */
+  /** The prompt loop can retain the original input while the selected pool is unavailable. */
   takeInputForGroupRefusal?: boolean;
   beforeCollectQueuedBatch?: (() => void | Promise<void>) | null;
   readQueuedFollowWakeLocalIds?: () => readonly string[];
@@ -125,10 +127,10 @@ export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
     /** Invoked synchronously after the queue's positive check; false means withdrawn. */
     commit: () => Promise<boolean>;
   }>) => Promise<'committed' | 'deferred' | 'withdrawn'>;
-  waitUntilProviderInputAdmitted: (opts: { abortSignal: AbortSignal }) => Promise<boolean>;
+  waitUntilProviderInputAdmitted: (opts: { abortSignal: AbortSignal; hasModelChange?: () => boolean }) => Promise<boolean>;
   runProviderInputDispatch: <Value>(opts: Readonly<{
     abortSignal: AbortSignal;
-    onGroupUnavailable?: () => never;
+    onGroupUnavailable?: (admission: ProviderInputGroupUnavailableDisposition) => never;
     dispatch: () => Promise<Value>;
   }>) => Promise<
     | Readonly<{ status: 'dispatched'; value: Value }>
@@ -157,14 +159,19 @@ export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
     epochId?: string;
   }>) => Promise<Readonly<{ status: 'cleared' | 'not_matched' }>>;
   readProviderInputAdmission: () => ProviderInputAdmissionDisposition;
+  findUnavailableGroup: (
+    applies: (scope: ProviderInputGroupUnavailableDisposition) => boolean,
+  ) => ProviderInputGroupUnavailableDisposition | null;
 }>;
 
-export type ProviderInputActionRequiredDisposition = Readonly<{
+export type ProviderInputGroupUnavailableDisposition = Readonly<{
   kind: 'action_required';
-  reason: 'group_unavailable';
+  reason: 'group_unavailable' | 'group_missing';
   serviceId: string;
   groupId: string;
-}> | Readonly<{
+}>;
+
+export type ProviderInputActionRequiredDisposition = ProviderInputGroupUnavailableDisposition | Readonly<{
   kind: 'action_required';
   reason: 'generation_pending';
   serviceId: string;

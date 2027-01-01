@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -37,7 +37,7 @@ async function createRunningGuestSession(accessClass: 'full' | 'restricted' = 'f
     const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
     const machineId = randomUUID();
     await db.machine.create({ data: { id: machineId, accountId: owner.id, accessClass, active: true, lastActiveAt: new Date(),
-        installationId: randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey,
+        installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),

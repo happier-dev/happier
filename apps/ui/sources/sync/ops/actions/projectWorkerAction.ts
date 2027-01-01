@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { ActionExecuteFailureAnswerSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectWorkerActionInputSchemasV1, ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1, PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -31,9 +32,9 @@ export function createUiProjectWorkerActionV1(account: LazyActionAccountContext)
             const raw = await executeAccountAction({ actionId, input: request, signal, context: {
                 ...context, externalActionTarget: context.externalActionTarget ?? { kind: 'machine', machineId },
             } });
-            const failure = ActionExecuteFailureSchema.safeParse(raw);
+            const failure = ActionExecuteFailureAnswerSchema.safeParse(raw);
             if (failure.success) return failure.data;
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
             if (approval.success && approval.data.actionId === actionId) return approval.data;
             const output = ProjectWorkerActionOutputSchemasV1[actionId].safeParse(raw);
             if (!output.success || ('candidate' in output.data && output.data.eligible

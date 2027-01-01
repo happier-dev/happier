@@ -335,6 +335,7 @@ describe('createDaemonControlApp external Action ingress', () => {
       credentialId: 'credential-1',
       grant: API_TOKEN_FULL_GRANT_V1,
       expiresAt: null,
+      parentTokenId: null,
       authority: 'account_automation' as const,
     }));
     const pending = {

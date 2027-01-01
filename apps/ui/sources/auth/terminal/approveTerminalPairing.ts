@@ -13,6 +13,7 @@ import {
     readVerifiedMachineInstallationPairingCandidateV1,
     sealMachineInstallationKeySelfBindingV1,
     signMachineInstallationBindingV1,
+    type MachineInstallationBindingPayloadV1,
     type MachineInstallationBindingV1,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { isLegacyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -23,6 +24,7 @@ import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTr
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountResourceSealCurrentness } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
+import { isInstalledBrokerOAuthPin, loadAppConfig } from '@/sync/runtime/appConfig';
 import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -54,6 +56,7 @@ function prepareInstallationApproval(params: Readonly<{
     homeId: string;
     pairingSecret: Uint8Array;
     terminalPublicKey: Uint8Array;
+    onVerifiedFull?: (payload: MachineInstallationBindingPayloadV1) => void;
     restricted?: Readonly<{ contentRoot: Uint8Array; accountMlDsa65Pk: string }>;
     expectedInstallation?: Readonly<Pick<ManagedForegroundPairingV1, 'installationId' | 'machineId'>>;
 }>): ((candidate: unknown) => Promise<Readonly<{
@@ -62,7 +65,8 @@ function prepareInstallationApproval(params: Readonly<{
     installationKeySelfBindingV1?: string;
 }> | null>) | undefined {
     const { credentials } = params;
-    if (!isLegacyAuthCredentials(credentials) || readAccountE2eeCustody(credentials) !== 'active') return undefined;
+    const canProvideBinding = isLegacyAuthCredentials(credentials) && readAccountE2eeCustody(credentials) === 'active';
+    if (!canProvideBinding && !params.onVerifiedFull) return undefined;
     return async (candidate) => {
         const payload = readVerifiedMachineInstallationPairingCandidateV1({
             candidate, pairingSecret: params.pairingSecret, terminalPublicKey: params.terminalPublicKey,
@@ -73,6 +77,8 @@ function prepareInstallationApproval(params: Readonly<{
         if (expectedInstallation && (payload.machineId !== expectedInstallation.machineId
             || payload.installationId !== expectedInstallation.installationId
             || MachineInstallationPairingCandidateV1Schema.parse(candidate).supportsRestrictedMachine !== true)) return null;
+        params.onVerifiedFull?.(payload);
+        if (!canProvideBinding) return null;
         const recoverySecret = decodeBase64(credentials.secret, 'base64url');
         const seed = deriveAccountSigningSeedV2(recoverySecret);
         try {
@@ -90,7 +96,7 @@ function prepareInstallationApproval(params: Readonly<{
                     contentRoot: restricted.contentRoot, randomBytes: getRandomBytes, restricted: true,
                     target: { homeId: payload.homeId, accountId: payload.accountId, machineId: payload.machineId,
                         installationId: payload.installationId,
-                        installationPublicKey: decodeBase64(payload.installationEd25519Pk, 'base64url'),
+                        installationMlDsa65PublicKey: decodeBase64(payload.installationMlDsa65Pk, 'base64url'),
                         installationXWingPublicKey: decodeBase64(payload.installationXWingPk, 'base64url') } }) };
             }
             const advertisesPin = MachineInstallationPairingCandidateV1Schema.parse(candidate).supportsAccountSigningKeyPin === true;
@@ -268,6 +274,11 @@ export async function approveTerminalPairing(params: ApproveTerminalPairingParam
                     xWingPublicKey: await deriveAccountXWingDraft11PublicKey(material.contentRoot) } });
             restrictedAccount = signedXWingRecipient.binding;
         }
+        const pin = loadAppConfig().happierCloudBrokerPin;
+        const enrollBrokerPermission = !params.restrictedManagedMachine && !params.admittedManagedMachine
+            && isInstalledBrokerOAuthPin(pin) && pin.homeId === params.target.homeServerIdentityId
+            && new URL(pin.homeOrigin).origin === new URL(params.target.canonicalServerUrl).origin;
+        const verified: { payload?: MachineInstallationBindingPayloadV1 } = {};
         const result = await authApproveWithTransport({
             transport: params.target,
             token: params.targetCredentials.token,
@@ -287,6 +298,7 @@ export async function approveTerminalPairing(params: ApproveTerminalPairingParam
                 homeId: params.target.homeServerIdentityId,
                 pairingSecret: params.pairingContext.secret,
                 terminalPublicKey: params.requesterPublicKey,
+                ...(enrollBrokerPermission ? { onVerifiedFull: payload => { verified.payload = payload; } } : {}),
                 ...(restrictedAccount && material.type !== 'tokenOnly'
                     ? { restricted: { contentRoot: material.contentRoot, accountMlDsa65Pk: restrictedAccount.mlDsa65Pk } } : {}),
             }),
@@ -295,6 +307,16 @@ export async function approveTerminalPairing(params: ApproveTerminalPairingParam
             ...(restrictedManagedMachine || params.admittedManagedMachine
                 ? { admittedManagedMachine: restrictedManagedMachine ?? params.admittedManagedMachine } : {}),
         });
+        if (verified.payload && (result.status === 'approved' || result.status === 'approved_without_team_access')
+            && (!result.machineId || result.machineId === verified.payload.machineId)) {
+            try {
+                const { enrollUiPairedComputerBrokerPermissions } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+                await enrollUiPairedComputerBrokerPermissions(verified.payload, params.signal);
+            } catch {
+                // Pairing succeeded. A later explicit connected-account confirmation can grant permission.
+                console.info('[broker] Connected account permissions unavailable after pairing');
+            }
+        }
         return params.admittedRequest ? result : result.status;
     } finally {
         if (material.type === 'rotatedContent') material.contentRoot.fill(0);

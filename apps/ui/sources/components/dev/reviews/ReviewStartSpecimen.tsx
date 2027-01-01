@@ -5,6 +5,7 @@ import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/re
 
 import { presentReviewImplementationDestination } from '@/components/reviews/detail/ReviewImplementationOptions';
 import { describeReviewTester, ReviewTesterOptions } from '@/components/reviews/start/ReviewTesterOptions';
+import { ReviewStartFeaturePicker } from '@/components/reviews/start/ReviewStartFeaturePicker';
 import { ReviewTryItApp } from '@/components/reviews/start/ReviewTryItApp';
 import {
   createReviewTryItStep,
@@ -15,6 +16,7 @@ import {
   type ReviewDraftStep,
   type ReviewTryItStep,
 } from '@/components/reviews/start/reviewTryItDraft';
+import { ReviewStartVersionField } from '@/components/reviews/start/ReviewStartDocumentVersion';
 import { ReviewStartOptions, type ReviewStartThen } from '@/components/reviews/start/ReviewStartOptions';
 import { ReviewStartSubject, type ReviewStartSubjectValue } from '@/components/reviews/start/ReviewStartSubject';
 import {
@@ -29,6 +31,8 @@ import {
 } from '@/components/sessions/authoring/ContextualStartComposer';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { ExecutionRunProfileOptionFields } from '@/components/sessions/runs/launcher/ExecutionRunLauncherOptions';
+import { ComparisonReviewFailure } from '@/components/sessions/runs/launcher/ComparisonReviewFields';
+import { ReviewStartFooterReason } from '@/components/sessions/runs/launcher/ReviewStartFooterReason';
 import { createReviewStartSheetChrome } from '@/components/sessions/runs/launcher/reviewStartSheetChrome';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -42,9 +46,12 @@ import { resolveReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkt
 import type { SelectionListOption } from '@/components/ui/selectionList';
 import { t } from '@/text';
 
+import { FEATURE_PAGES } from './ReviewTryItSpecimen';
+
 /**
  * Dev-only specimen of the Reviews start sheet (Presets & Crews r16 `review-a`; Reviews lab rounds 8–12 `start-rounds`,
- * `start-deep`): the real sheet chrome, subject, step, option and shared Who-list owners with fixture reviewers. `?scene=rounds` opens three steps, `?scene=deep` adds DeepSec and its file count.
+ * `start-deep`): the real sheet chrome, subject, step, option and shared Who-list owners with fixture reviewers. `?scene=rounds` opens three steps, `?scene=deep` adds DeepSec and its file count,
+ * `?scene=unreachable` keeps Start waiting on reviewers the Home didn't answer for.
  * Fixture names are the lab's illustration, not product copy; nothing is started.
  */
 type Fixture = Readonly<{
@@ -62,6 +69,8 @@ const SPECIMEN_SUBJECT_CHANGES = {
   committed: { files: 3, added: 41, removed: 6 },
   uncommitted: { files: 12, added: 159, removed: 27 },
 } as const;
+
+const SPECIMEN_VERSIONS = [3, 2, 1].map(bodyVersion => ({ bodyVersion, createdAt: Date.now() - (4 - bodyVersion) * 3_600_000 }));
 
 const SPECIMEN_NARRATORS = [
   { engineId: 'claude', label: 'Claude', enabled: true, structuredNarration: true },
@@ -175,12 +184,33 @@ const SPECIMEN_SERVICES = [
 ] as const;
 const SPECIMEN_SIGN_INS = [{ profileId: 'ledger-dev', name: 'ledger-dev' }] as const;
 
+/** Ledger's map, and what a change to its filter was suggested to go through (lab qa-1216 `qmap:change`). */
+const SPECIMEN_FEATURE_PAGES = [
+  { name: 'filter', title: 'Keep a filter' }, { name: 'find', title: 'Find a payment' }, { name: 'export', title: 'Take a month as a file' },
+  { name: 'import', title: 'Bring in your payments', worksWhen: 'The payments of the file are in the list, each once.' },
+  { name: 'split', title: 'Split a payment', worksWhen: 'Half of it goes to the other person.' },
+  { name: 'budget', title: 'Set a budget', worksWhen: 'The category says how much is left of the new amount.' },
+  { name: 'signin', title: 'Sign in', worksWhen: 'You type your email and password, and your payments open.' },
+].map(page => ({ ...page, way: [], tests: [] }));
+const specimenFeatureFace = (name: string) => FEATURE_PAGES.get(name) ?? SPECIMEN_FEATURE_PAGES.find(page => page.name === name) ?? null;
+const SPECIMEN_SUGGESTED = [
+  { name: 'filter', title: 'Keep a filter', reason: 'This change is about it' },
+  { name: 'find', title: 'Find a payment', reason: 'Uses the same list' },
+  { name: 'export', title: 'Take a month as a file', reason: 'Takes what the filter shows' },
+];
+const FEATURE_SCENES: readonly string[] = ['qa-map-change', 'qa-map-change-suggesting', 'qa-map-change-empty'];
+
 const SCENES: Readonly<Record<string, readonly ReviewDraftStep[]>> = {
   'try-it': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }, SPECIMEN_TRY_IT],
   'try-it-offered': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
   'try-it-no-app': [{ kind: 'review', reviewers: pick('claude'), instructions: '' }, { ...createReviewTryItStep(), reviewers: pick('codex') }],
+  ...Object.fromEntries(FEATURE_SCENES.map(scene => [scene, [{ ...createReviewTryItStep(), tryIt: { ...createReviewTryItStep().tryIt, signIn: { profileId: 'ledger-dev' } }, reviewers: pick('claude') }]])),
   'run-qa': [{ ...SPECIMEN_TRY_IT, instructions: 'Renaming a saved filter keeps its results' }],
   improve: [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
+  'improve-no-limit': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
+  'improve-invalid': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
+  'people-only': [{ kind: 'review', reviewers: pick('mika'), instructions: '' }],
+  document: [{ kind: 'review', reviewers: pick('claude'), instructions: '' }],
   sheet: [
     { kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' },
     {
@@ -208,6 +238,7 @@ const SCENES: Readonly<Record<string, readonly ReviewDraftStep[]>> = {
   ],
   'count-stopped': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
   'count-error': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
+  unreachable: [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
   'option-defaults': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
   deep: [
     { kind: 'review', reviewers: pick('claude', 'deepsec'), instructions: '' },
@@ -348,16 +379,23 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
   const [steps, setSteps] = React.useState<readonly ReviewDraftStep[]>(
     SCENES[scene]!,
   );
-  const offersTryIt = scene.startsWith('try-it') || scene === 'run-qa';
+  const offersTryIt = scene.startsWith('try-it') || scene === 'run-qa' || FEATURE_SCENES.includes(scene);
+  const [chosen, setChosen] = React.useState(scene === 'qa-map-change' ? SPECIMEN_SUGGESTED : []);
+  const unreachable = scene === 'unreachable' ? t('settingsPlugins.targetSelection.unreachableThisHome') : null;
   const kind = steps.every(isReviewTryItStep) ? 'qa' : steps.some(isReviewTryItStep) ? 'reviewAndTry' : 'review';
   // The start's footer (lab r16): Cancel, Save as workflow and the one primary; nothing starts here.
-  useModalCardChrome(props.setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(undefined, { kind, machine: 'MacBook Pro' }),
-    footer: <ModalCardFooterActions cancel={{ onPress: props.onClose }}>
-      <View><TextLinkButton size="meta" label={t('workflows.run.saveAsWorkflow')} onPress={noop} /></View>
-      <RoundButton title={kind === 'qa' ? t('reviewWalkthrough.start.tryIt.runQa') : t('runPage.launcher.start.review', { count: 1 })} onPress={noop} />
-    </ModalCardFooterActions> }), [kind, props.onClose]));
-  const [then, setThen] = React.useState<ReviewStartThen>(scene === 'improve' ? 'improve' : 'report');
+  useModalCardChrome(props.setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(undefined, { kind: scene === 'document' ? 'document' : kind, machine: 'MacBook Pro' }),
+    footer: <View style={styles.footer}>
+      {unreachable ? <ReviewStartFooterReason reason={unreachable} onRetry={noop} /> : null}
+      <ModalCardFooterActions cancel={{ onPress: props.onClose }}>
+        {scene === 'document' ? null : <View><TextLinkButton size="meta" label={t('workflows.run.saveAsWorkflow')} onPress={noop} /></View>}
+        <RoundButton title={kind === 'qa' ? t('reviewWalkthrough.start.tryIt.runQa') : t('runPage.launcher.start.review', { count: 1 })} disabled={unreachable !== null} onPress={noop} />
+      </ModalCardFooterActions>
+    </View> }), [kind, props.onClose, scene, unreachable]));
+  const [then, setThen] = React.useState<ReviewStartThen>(scene.startsWith('improve') ? 'improve' : 'report');
+  const [fixRounds, setFixRounds] = React.useState(scene === 'improve' ? '3' : scene === 'improve-invalid' ? '0' : '');
   const [subject, setSubject] = React.useState<ReviewStartSubjectValue>('uncommitted');
+  const [version, setVersion] = React.useState(3);
   const [walkthrough, setWalkthrough] = React.useState(false);
   const [narratorEngineId, setNarratorEngineId] = React.useState<string | null>(null);
   // Two model engines review, so one writes the walkthrough (Advanced › Narrator).
@@ -411,25 +449,33 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
 
   return (
       <View testID="review-start-specimen-body" style={[styles.body, { paddingHorizontal: gutterPx }]}>
-        <ReviewStartSubject onlyTried={kind === 'qa'} options={['uncommitted', 'committed']} value={subject} onChange={setSubject}
-          changes={SPECIMEN_SUBJECT_CHANGES} />
+        <ComparisonReviewFailure error={unreachable} onRetry={noop} />
+        {scene === 'document' ? <ReviewStartVersionField versions={SPECIMEN_VERSIONS} chosen={version} disabled={false} onChange={setVersion} /> : <ReviewStartSubject onlyTried={kind === 'qa'} options={['uncommitted', 'committed']} value={subject} onChange={setSubject}
+          changes={SPECIMEN_SUBJECT_CHANGES} />}
         <ReviewStartSteps
+          readsText={scene === 'document'}
           steps={steps}
           onStepsChange={setSteps}
           presentReviewer={present}
           renderWho={renderWho}
-          renderTryIt={offersTryIt ? (stepIndex, step) => <ReviewTryItApp testID="review-start-try-it" services={services} signIns={SPECIMEN_SIGN_INS}
+          renderTryIt={offersTryIt ? (stepIndex, step) => <><ReviewTryItApp testID="review-start-try-it" services={services} signIns={SPECIMEN_SIGN_INS}
             appUrl={step.tryIt.app?.url ?? services[0]?.url ?? null} signInId={step.tryIt.signIn?.profileId ?? null}
             onAppChange={url => updateTryIt(stepIndex, value => ({ ...value, tryIt: { ...value.tryIt, app: { url } } }))}
             onSignInChange={profileId => updateTryIt(stepIndex, value => {
               const { signIn: _previous, ...tryIt } = value.tryIt;
               return { ...value, tryIt: profileId ? { ...tryIt, signIn: { profileId } } : tryIt };
-            })} /> : undefined}
+            })} />
+            {FEATURE_SCENES.includes(scene) ? <ReviewStartFeaturePicker testID="review-start-features" features={{
+              pages: SPECIMEN_FEATURE_PAGES, chosen, faceOf: specimenFeatureFace, suggesting: scene === 'qa-map-change-suggesting' && chosen.length === 0,
+              add: name => setChosen(before => [...before, { name, title: SPECIMEN_FEATURE_PAGES.find(page => page.name === name)!.title, reason: 'added_by_person' }]),
+              remove: name => setChosen(before => before.filter(feature => feature.name !== name)) }} /> : null}</> : undefined}
           transcriptAvailable
         />
-        {kind === 'qa' ? null : <ReviewStartOptions
+        {kind === 'qa' || scene === 'document' ? null : <ReviewStartOptions
           then={then}
-          improvable
+          improvable={steps.some(step => step.reviewers.some(reviewer => reviewer.kind !== 'person'))}
+          automaticFixRounds={{ text: fixRounds, noLimit: fixRounds.trim() === '',
+            invalid: fixRounds.trim() !== '' && !(Number.isSafeInteger(Number(fixRounds)) && Number(fixRounds) > 0), onChange: setFixRounds }}
           onThenChange={setThen}
           walkthrough={walkthrough}
           onWalkthroughChange={setWalkthrough}
@@ -451,6 +497,7 @@ const specimenCounts: Readonly<Record<string, NonNullable<React.ComponentProps<t
 
 const styles = StyleSheet.create((theme) => ({
   root: { padding: theme.space.s24, alignItems: 'flex-start' },
+  footer: { gap: theme.space.s8 },
   // The start form's own rhythm (SessionInteractiveExecutionRunDraftView `root`).
   body: { gap: theme.space.s12, paddingTop: theme.space.s8, paddingBottom: theme.space.s16 },
 }));

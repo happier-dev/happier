@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Expo, type ExpoPushMessage } from 'expo-server-sdk';
 import { io } from 'socket.io-client';
-import { createPersistentTokenGenerator } from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { deriveExpoPushNotificationChannelFromLegacySettings } from '@happier-dev/protocol/account/settings/notificationChannels';
@@ -51,7 +51,7 @@ let app: ReturnType<typeof createAuthenticatedTestApp>;
 let stopSocket: ReturnType<typeof startSocket>;
 let device: ReturnType<typeof installLocalStorageMock>;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
-let releasedSignIns: Awaited<ReturnType<typeof createPersistentTokenGenerator>>;
+let releasedSignIns: Awaited<ReturnType<typeof createReleasedTokenGenerator>>;
 
 beforeAll(async () => {
     vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync').mockImplementation(async batch => {
@@ -73,7 +73,7 @@ beforeAll(async () => {
     sessionRoutes(app);
     stopSocket = startSocket(app);
     homeUrl = await app.listen({ port: 0, host: '127.0.0.1' });
-    releasedSignIns = await createPersistentTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
+    releasedSignIns = await createReleasedTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
 }, timeout);
 beforeEach(() => { device = installLocalStorageMock(); messages.length = 0; });
 afterEach(async () => {

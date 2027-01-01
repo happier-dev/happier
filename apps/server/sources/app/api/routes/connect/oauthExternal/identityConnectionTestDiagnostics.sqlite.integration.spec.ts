@@ -161,10 +161,12 @@ describe("identity-connection test diagnostics", () => {
 
     const describeTest = async (input: Readonly<{
         instance?: OidcAuthProviderInstanceConfig;
+        connectionAllow?: OidcAuthProviderInstanceConfig["allow"];
         profile: unknown;
         securityBinding: OAuthSecurityBinding;
     }>) => await describeIdentityConnectionTestDiagnostics({
-        provider: createOidcOAuthProvider(input.instance ?? oidcInstance(), "runtime-1"),
+        provider: createOidcOAuthProvider(input.instance ?? oidcInstance(), "runtime-1", undefined,
+            input.connectionAllow ? { teamId, connectionId, allow: input.connectionAllow } : undefined),
         env: process.env,
         profile: input.profile,
         securityBinding: input.securityBinding,
@@ -225,32 +227,42 @@ describe("identity-connection test diagnostics", () => {
         expect(diagnostics?.mappedGroups.map((group) => group.id)).toEqual([engineeringGroupId]);
     });
 
-    it("reports a denied eligibility without mapping anything the observation cannot decide", async () => {
-        const incomplete = await describeTest({
-            instance: oidcInstance({ groupsAll: ["engineering"] }),
-            profile: {
-                sub: "subject-2",
-                _claim_names: { groups: "src1" },
-                _claim_sources: { src1: { endpoint: "https://issuer.example.test/claims" } },
+    it.each([
+        { state: "incomplete", claims: { groups: ["Engineering"], _claim_names: { groups: "src1" } } },
+        { state: "absent", claims: {} },
+    ])("refuses either group rule for $state group evidence and maps no groups", async ({ state, claims }) => {
+        const diagnostics = await describeTest({
+            instance: oidcInstance({ groupsAny: ["engineering"], groupsAll: ["engineering"] }),
+            profile: { sub: "subject-2", ...claims },
+            securityBinding: teamBinding({ teamId, connectionId }),
+        });
+        expect(diagnostics).toMatchObject({
+            groups: { state, count: null },
+            eligibility: {
+                status: "ineligible",
+                rules: [
+                    { kind: "groups_any", matched: false },
+                    { kind: "groups_all", matched: false },
+                ],
             },
-            securityBinding: teamBinding({ teamId, connectionId }),
-        });
-        expect(incomplete).toMatchObject({
-            groups: { state: "incomplete", count: null },
-            eligibility: { status: "ineligible", rules: [{ kind: "groups_all", matched: false }] },
             mappedGroups: [],
         });
+    });
 
-        const absent = await describeTest({
-            instance: oidcInstance({ usersAllowlist: ["someone-else"] }),
-            profile: { sub: "subject-3", preferred_username: "ada" },
+    it.each([
+        { providerGroup: "engineering", connectionGroup: "engineering", status: "eligible", matched: true },
+        { providerGroup: "engineering", connectionGroup: "design", status: "ineligible", matched: false },
+        { providerGroup: "design", connectionGroup: "engineering", status: "ineligible", matched: false },
+    ])("requires both the provider rule ($providerGroup) and connection rule ($connectionGroup)", async ({
+        providerGroup, connectionGroup, status, matched,
+    }) => {
+        const diagnostics = await describeTest({
+            instance: oidcInstance({ groupsAny: [providerGroup] }),
+            connectionAllow: { usersAllowlist: [], emailDomains: [], groupsAny: [connectionGroup], groupsAll: [] },
+            profile: { sub: "subject-eligibility", groups: ["Engineering"] },
             securityBinding: teamBinding({ teamId, connectionId }),
         });
-        expect(absent).toMatchObject({
-            groups: { state: "absent", count: null },
-            eligibility: { status: "ineligible", rules: [{ kind: "users", matched: false }] },
-            mappedGroups: [],
-        });
+        expect(diagnostics?.eligibility).toEqual({ status, rules: [{ kind: "groups_any", matched }] });
     });
 
     it("maps nothing for a Home-owned test and writes no Team facts", async () => {

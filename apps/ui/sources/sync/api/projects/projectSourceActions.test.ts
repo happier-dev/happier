@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createProjectSourceActionDeps } from './projectSourceActions';
+import { readSignInTeamId } from '@/components/teams/entry/teamAuthenticationFailure';
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -19,6 +20,16 @@ let fixture: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefi
 afterEach(async () => { await fixture?.dispose(); fixture = undefined; resetRuntimeFetch(); vi.restoreAllMocks(); });
 
 describe('authenticated Source Action transport', () => {
+
+    it('maps a Home Source authentication refusal with the Team to sign in to', async () => {
+        const deps = createProjectSourceActionDeps({ ...scope, assertCurrent() {}, workflowArtifacts: { read: async () => null },
+            request: async () => Response.json({ ok: false, error: 'team_authentication_required', signInTeamId: 'team-a' }, { status: 403 }),
+        });
+        const result = await deps.projectSourcesRead({ serverId: scope.serverId, sourceId: 'source-a' });
+        expect(result).toMatchObject({ ok: false, error: 'team_authentication_required' });
+        expect(readSignInTeamId(result)).toBe('team-a');
+    });
+
     it('refuses attachment kind mismatches before issuing a Source mutation', async () => {
         let mutated = false;
         const deps = createProjectSourceActionDeps({ ...scope, assertCurrent() {},

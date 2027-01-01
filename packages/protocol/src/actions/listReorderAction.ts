@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -16,12 +17,12 @@ export const PendingReorderInputV1Schema = lazyZodSchema(() => (<T extends z.Zod
   // Main is explicit null; a selected Run never supplies a missing recipient.
   recipient: z.nullable(ParticipantExecutionRunRecipientRoutingIdentityV1Schema),
 })));
-export const ListReorderOutputV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const ListReorderOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('applied') }),
   z.strictObject({ status: z.literal('unavailable') }),
   z.strictObject({ status: z.literal('refused'), reason: id }),
   z.strictObject({ status: z.literal('unknown'), reason: id }),
-]));
+])));
 export type TodoReorderInputV1 = z.infer<typeof TodoReorderInputV1Schema>;
 export type PendingReorderInputV1 = z.infer<typeof PendingReorderInputV1Schema>;
 export type ListReorderOutputV1 = z.infer<typeof ListReorderOutputV1Schema>;

@@ -5,6 +5,7 @@ import type { WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workfl
 import { isReviewSessionStepV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 
+import type { StorageState } from '@/sync/store/types';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { WorkflowRunListRow, WorkflowRunRow, WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -71,15 +72,30 @@ function projectConversationOccurrences(detail: Detail, summary: WorkflowRunList
     return result;
 }
 
-/** A nested Workflow conversation previews the Map's exact occurrence when that evidence is available. */
-export function useWorkflowSessionOccurrence(params: Readonly<{
+type OccurrenceAddress = Readonly<{
     sessionId: string; origin?: SessionAwarenessOriginV1; serverId?: string; enabled: boolean;
-}>): Occurrence | null {
-    const candidateRunId = params.enabled && params.origin?.kind === 'run_step' ? params.origin.runId : null;
-    const scope = useStorage(state => candidateRunId ? state.profileScope : null);
-    const runKey = candidateRunId && scope
-        && (!params.serverId || areServerProfileIdentifiersEquivalent(scope.serverId, params.serverId))
-        ? workflowRunStoreKey(candidateRunId) : null;
+}>;
+
+function occurrenceRunKey(scope: StorageState['profileScope'], address: OccurrenceAddress): string | null {
+    if (!address.enabled || address.origin?.kind !== 'run_step' || !scope
+        || (address.serverId && !areServerProfileIdentifiersEquivalent(scope.serverId, address.serverId))) return null;
+    return workflowRunStoreKey(address.origin.runId);
+}
+
+/** The same held Workflow occurrence the visible row uses, read when naming it in an action. */
+export function readWorkflowSessionOccurrence(state: StorageState, address: OccurrenceAddress): Occurrence | null {
+    const key = occurrenceRunKey(state.profileScope, address);
+    if (!key) return null;
+    const detail = state.workflowRunDetailsById[key];
+    const facts = state.workflowRunInvocationsByRunId[key]?.factsById;
+    if (!detail || !facts) return null;
+    const summary = state.workflowRunsById[key]?.summary ?? null;
+    return projectConversationOccurrences(detail, summary, facts, getPreferredLanguage()).get(address.sessionId) ?? null;
+}
+
+/** A nested Workflow conversation previews the Map's exact occurrence when that evidence is available. */
+export function useWorkflowSessionOccurrence(params: OccurrenceAddress): Occurrence | null {
+    const runKey = useStorage(state => occurrenceRunKey(state.profileScope, params));
     const summary = useStorage(state => runKey ? state.workflowRunsById[runKey]?.summary ?? null : null,
         runKey ? { workflowRunsById: [runKey] } : undefined);
     const detail = useStorage(state => runKey ? state.workflowRunDetailsById[runKey] : undefined,

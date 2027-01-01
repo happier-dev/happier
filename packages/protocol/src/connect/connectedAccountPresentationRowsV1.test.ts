@@ -133,6 +133,21 @@ describe('connected Account presentation and acknowledgement authority', () => {
         ]);
     });
 
+    it('keeps the account name and pool choice 0.2 stored for a service its peers never exchange', () => {
+        const antigravity = { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' };
+        const named = { kind: 'account' as const, account: { service: antigravity, accountId: 'google-work' } };
+        const target = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.antigravity', localId: 'antigravity' } });
+        const raw = { connectedServicesProfileLabelByKey: { 'antigravity/google-work': 'Work Google' },
+            connectedServicesDefaultAuthPoolAdoptionDismissedByKey: { 'agy:antigravity:pool': true } };
+        const stored = { entities: [named, { kind: 'group' as const, service: antigravity, groupId: 'pool' }],
+            agents: [{ agentTargetKey: target, legacyAgentId: 'agy' }] };
+        expect(readLegacyConnectedMetadataV1(raw, stored)).toEqual({ status: 'ready', diagnostics: [],
+            presentation: { v: 1, entries: [{ v: 1, subject: named, label: 'Work Google' }] },
+            acknowledgements: { v: 1, entries: [{ v: 1, acknowledged: true,
+                subject: { kind: 'adoption', agentTargetKey: target, service: antigravity, groupId: 'pool' } }] } });
+        expect(removeLegacyConnectedMetadataSubjectV1({ raw, inventory: stored, subject: named }).raw.connectedServicesProfileLabelByKey).toEqual({});
+    });
+
     it('refuses an ambiguous legacy address instead of splitting punctuation', () => {
         const collision = { kind: 'account' as const, account: { service, accountId: 'folder%2Faccount' } };
         const other = { kind: 'account' as const, account: { service, accountId: 'folder/account' } };

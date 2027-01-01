@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
@@ -213,6 +214,18 @@ describe('PermissionFooter offered native choices', () => {
     // Listed, every lasting grant would stand open and the request would lose its room.
     expect(rowOrder(screen)).toEqual(['opaque:reject', 'standing', 'opaque:once']);
     expect(screen.getTextContent()).not.toContain('Always allow edits');
+  });
+
+  it('keeps the Always… button pressed while its menu is open', async () => {
+    const { screen } = await renderFooter();
+    const trigger = () => screen.findByTestId('permission-footer.standing')!;
+    const closed = StyleSheet.flatten(trigger().props.style);
+    expect(trigger().props.accessibilityState).toMatchObject({ expanded: false });
+    await openAlways(screen);
+    expect(trigger().props.accessibilityState).toMatchObject({ expanded: true });
+    expect(StyleSheet.flatten(trigger().props.style).backgroundColor).not.toBe(closed.backgroundColor);
+    await screen.pressByTestIdAsync('permission-footer.standing');
+    expect(StyleSheet.flatten(trigger().props.style)).toEqual(closed);
   });
 
   it('answers a lasting grant chosen from the Always… menu through the same offered-choice path', async () => {

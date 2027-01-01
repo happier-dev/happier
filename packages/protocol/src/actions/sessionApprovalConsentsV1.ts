@@ -4,6 +4,7 @@ import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approva
 import type { ArtifactListSelectionOptionsV1 } from '../artifacts/artifactListSelectionV1.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import type { ArtifactRevisionV1 } from '../artifacts/artifactRevisionV1.js';
+import { SessionAnswerConsentSentenceV1Schema } from '../sessions/context/sessionInstructionsV1.js';
 import { ActionSurfaceSchema } from './metadata.js';
 import {
   ActionApprovalScopeV1Schema,
@@ -35,7 +36,9 @@ export const SessionApprovalConsentRowV1Schema = lazyZodSchema(() =>
     audience: z.keyof(ActionSurfaceSchema),
     scope: z.optional(ActionApprovalScopeV1Schema),
     mode: SessionApprovalConsentModeV1Schema,
-  }),
+    instruction: z.optional(SessionAnswerConsentSentenceV1Schema),
+  }).check(z.refine(row => row.instruction === undefined
+    || row.mode === 'allowed' && row.scope?.kind === 'plugin_target')),
 );
 export type SessionApprovalConsentRowV1 = z.infer<
   typeof SessionApprovalConsentRowV1Schema
@@ -122,6 +125,7 @@ export type SessionApprovalConsentModeChangeV1 = Readonly<{
   audience: ActionSurfaceKey;
   scope?: ActionApprovalScopeV1;
   mode: 'allowed' | 'ask_first' | 'default';
+  instruction?: string;
 }>;
 
 /** One row edit; `default` removes the row so the Account and profile answer again. */
@@ -130,7 +134,13 @@ export function setSessionApprovalConsentRowV1(
   change: SessionApprovalConsentModeChangeV1,
 ): readonly SessionApprovalConsentRowV1[] {
   const key = rowKey(change);
-  const others = rows.filter((row) => rowKey(row) !== key);
+  const replacesPluginTarget = (change.mode === 'allowed' && change.scope?.kind === 'plugin_target')
+    || (change.mode === 'ask_first' && !change.scope);
+  const others = rows.filter((row) => {
+    if (rowKey(row) === key) return false;
+    return !(replacesPluginTarget && row.scope?.kind === 'plugin_target'
+      && row.actionId === change.actionId && row.audience === change.audience);
+  });
   if (change.mode === 'default') return others;
   return [
     ...others,
@@ -139,6 +149,7 @@ export function setSessionApprovalConsentRowV1(
       audience: change.audience,
       ...(change.scope ? { scope: change.scope } : {}),
       mode: change.mode,
+      ...(change.instruction === undefined ? {} : { instruction: change.instruction }),
     },
   ];
 }
@@ -147,8 +158,24 @@ export function readSessionApprovalConsentModeV1(
   rows: readonly SessionApprovalConsentRowV1[],
   target: Pick<SessionApprovalConsentRowV1, 'actionId' | 'audience' | 'scope'>,
 ): 'allowed' | 'ask_first' | 'default' {
+  return readSessionApprovalConsentRowV1(rows, target)?.mode ?? 'default';
+}
+
+export function readSessionApprovalConsentRowV1(
+  rows: readonly SessionApprovalConsentRowV1[],
+  target: Pick<SessionApprovalConsentRowV1, 'actionId' | 'audience' | 'scope'>,
+): SessionApprovalConsentRowV1 | undefined {
   const key = rowKey(target);
-  return rows.find((row) => rowKey(row) === key)?.mode ?? 'default';
+  return rows.find(row => rowKey(row) === key);
+}
+
+export function readSessionApprovalConsentInstructionV1(
+  rows: readonly SessionApprovalConsentRowV1[],
+  actionId: string,
+  audience: ActionSurfaceKey,
+): string | null {
+  return rows.find(row => row.actionId === actionId && row.audience === audience
+    && row.instruction !== undefined)?.instruction ?? null;
 }
 
 /**

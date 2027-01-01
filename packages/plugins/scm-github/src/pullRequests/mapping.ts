@@ -161,9 +161,11 @@ export function mapGithubPullRequest(
     baseBranch,
     headBranch,
     ...(headRepositoryNameWithOwner ? { headRepositoryNameWithOwner } : {}),
-    ...(headRepositoryNameWithOwner && providerNameWithOwner
-      ? { isCrossRepository: !sameNameWithOwner(headRepositoryNameWithOwner, providerNameWithOwner) }
-      : {}),
+    ...(isRecord(raw.head) && raw.head.repo === null
+      ? { isCrossRepository: true }
+      : headRepositoryNameWithOwner && providerNameWithOwner
+        ? { isCrossRepository: !sameNameWithOwner(headRepositoryNameWithOwner, providerNameWithOwner) }
+        : {}),
     ...(headSha !== null ? { headSha } : {}),
     ...(baseSha !== null ? { baseSha } : {}),
     ...(mergeCommitSha !== null ? { mergeCommitSha } : {}),

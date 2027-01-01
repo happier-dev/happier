@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { createDeferred } from '@/dev/testkit';
+import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { accountDisplayProfileFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
@@ -93,6 +94,9 @@ const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/
 // Cold transformation must finish before a test owns a mounted React act scope.
 const { TeamGroupDetailScreen } = await import('./TeamGroupDetailScreen');
 const groupBannerModule = await import('@/components/ui/lists/AttentionBanner');
+// The first Home read and Ask confirmation resolve these graphs lazily.
+await import('@/sync/ops/actions/defaultActionExecutor');
+await import('@/components/approvals/ActionConfirmationReview');
 
 const TEAM_GET_PATH = '/v1/teams/get';
 const GROUP_GET_PATH = '/v1/teams/groups/get';
@@ -1614,6 +1618,22 @@ describe('TeamGroupDetailScreen defaults for members', () => {
             teamId: 'team-1',
             managedGroupDefaults: { teamGroupId: 'group-1', defaults: { permissionModeByAgentTargetKey: { [key]: 'read-only' } } },
         });
+    });
+
+    it('saves how long this Group\'s new sessions collect messages from other sessions', async () => {
+        const serverId = await addManagedHome();
+        harness.answer(serverId, GROUP_GET_PATH, { body: teamGroupFixture({ capabilities: MANAGED_GROUP_CAPABILITIES }) });
+        harness.answer(serverId, GROUP_MEMBERS_LIST_PATH, { body: { items: [], nextCursor: null } });
+        harness.answer(serverId, TEAM_POLICY_PATH, { body: teamSummaryFixture() });
+
+        const screen = await renderGroupDetail(serverId);
+        const row = 'team-group-member-defaults-collectMessages';
+        await waitForTestId(screen, row);
+        await chooseDropdownMenuItem(screen, row, 'off');
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_POLICY_PATH).map(({ input }) => input)).toEqual([{
+            v: 1, teamId: 'team-1',
+            managedGroupDefaults: { teamGroupId: 'group-1', defaults: { settings: { sessionMessageCollect: { afterMinutes: null } } } },
+        }]));
     });
 
     it('shows a Group\'s defaults read-only, with the reason, to someone who cannot manage that Group', async () => {

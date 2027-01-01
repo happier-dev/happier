@@ -201,12 +201,12 @@ export async function flushAttachmentDraftsForKey(key: string, retryFailedSave =
 }
 
 /** Same-owner occurrence rollover preserves hydrated sources and newer destination intake. */
-export function moveAttachmentDraftsForKey(fromKey: string, toKey: string): Promise<void> {
+export function moveAttachmentDraftsForKey(fromKey: string, toKey: string, project?: (draft: AttachmentDraft) => AttachmentDraft): Promise<void> {
     if (fromKey === toKey) return flushAttachmentDraftsForKey(toKey);
     const releaseSource = retainAttachmentDraftsForKey(fromKey);
     const source = entryFor(fromKey);
     const carried = flushAttachmentDraftsForKey(fromKey).then(() => source.drafts);
-    return preserveAttachmentDraftsForKey(toKey, carried).then(async () => {
+    return preserveAttachmentDraftsForKey(toKey, project ? carried.then(drafts => drafts.map(project)) : carried).then(async () => {
         // Retire only sources accepted by the durable destination.
         settleAttachmentDraftsForKey(fromKey, await carried);
     }).finally(releaseSource);
@@ -258,6 +258,13 @@ export function subscribeAttachmentDraftsForKey(key: string, changed: (event: Dr
 /** Until this device's stored files are read, a missing one is not known to be gone. */
 export function areAttachmentDraftsLoadedForKey(key: string): boolean {
     return attachmentDraftMemoryStore.get(key)?.loaded ?? true;
+}
+
+/** True only when storage is settled with zero drafts and no pending load, save, or load failure. */
+export function isAttachmentDraftKeySettledEmpty(key: string): boolean {
+    const entry = attachmentDraftMemoryStore.get(key);
+    if (!entry) return true;
+    return entry.loaded && !entry.loading && !entry.saving && !entry.loadError && entry.drafts.length === 0;
 }
 
 /** Stable readonly snapshot for the mounted manager; public copy readers retain their API. */

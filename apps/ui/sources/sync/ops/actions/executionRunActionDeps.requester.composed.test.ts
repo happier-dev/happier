@@ -1,10 +1,10 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -24,6 +24,7 @@ import { flushHookEffects, renderHook } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const machineMethods: string[] = [];
+const sessionRunActions: unknown[] = [];
 const guestStartSessionId = 'guest-start-session';
 let guestStartCipher: NonNullable<ReturnType<import('@/sync/encryption/encryption').Encryption['getSessionEncryption']>> | undefined;
 const attachedReadBoundary: { code: string; result?: unknown; beforeReply?: () => Promise<void> } = { code: 'target_unavailable' };
@@ -52,6 +53,13 @@ installDisconnectedServerSocketBoundary(socket => {
             return { ok: true, result: await socketRpcCodec.encodeResponse(
                 content, refuseActionOnSessionWithoutRequesterSignInV1(), request.callId,
             ) };
+        }
+        if (payload.method === `${guestStartSessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ACTION}`) {
+            if (!guestStartCipher) throw new Error('Missing guest Session cipher');
+            const content = { mode: 'e2ee' as const, cipher: guestStartCipher };
+            const request = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
+            sessionRunActions.push(request.params);
+            return { ok: true, result: await socketRpcCodec.encodeResponse(content, { ok: true, result: { runId: 'next-run' } }, request.callId) };
         }
         if (payload.method.startsWith('retained-session:execution.run.')) {
             await attachedReadBoundary.beforeReply?.();
@@ -85,7 +93,7 @@ const { captureLazyActionAccountContext } = await import('./actionAccountContext
 const { createUiExecutionRunActionDeps } = await import('./executionRunActionDeps');
 const { sessionExecutionRunGet, sessionExecutionRunList, sessionExecutionRunWait } = await import('../sessionExecutionRuns');
 
-beforeEach(async () => { await homes.reset(); machineMethods.length = 0;
+beforeEach(async () => { await homes.reset(); machineMethods.length = 0; sessionRunActions.length = 0;
     attachedReadBoundary.code = 'target_unavailable'; attachedReadBoundary.result = undefined; attachedReadBoundary.beforeReply = undefined; });
 afterEach(() => { guestStartCipher = undefined; return standardCleanup(); });
 
@@ -480,9 +488,9 @@ it.each(['accepted', 'refused', 'foreign-root', 'uncertain'] as const)('FIX81 ca
         serverIdentityId: homeId, accountId: 'requester', currentAccount: true });
     const machineId = 'machine';
     const onTransportIssued = vi.fn();
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'requester' }),
-        installationId: 'installation', installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+        installationId: 'installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null, replacedByMachineId: null,
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
         access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     homes.answer(serverId, '/v1/machines', { body: [machine] });
@@ -501,7 +509,8 @@ it.each(['accepted', 'refused', 'foreign-root', 'uncertain'] as const)('FIX81 ca
                 invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
             });
         return { body: { v: 1, actionId: 'execution.run.start', requestId: request.requestId,
-            execution: scenario === 'accepted' ? { ok: true, result: { runId: 'detached-run', callId: 'call', sidechainId: 'sidechain' } }
+            execution: scenario === 'accepted' ? { ok: true, result: { runId: 'detached-run', callId: 'call', sidechainId: 'sidechain',
+                preparedInstructionsFor: { serverId, sessionId: 'session', displayHint: 'background' } } }
                 : { ok: false, errorCode: 'project_requester_credentials_unavailable', error: 'Retired requester',
                     details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } } } };
     } });
@@ -521,7 +530,8 @@ it.each(['accepted', 'refused', 'foreign-root', 'uncertain'] as const)('FIX81 ca
         connectedServices: { v: 2, bindingsByServiceId: {} },
     }, { surface: 'ui', serverId, expectedAccountId: 'requester', executionRunTargetMachineId: machineId, onTransportIssued });
     expect(homes.requestsFor('/v1/actions/execution.run.start'), JSON.stringify(result)).toHaveLength(scenario === 'foreign-root' ? 0 : 1);
-    if (scenario === 'accepted') expect(result).toMatchObject({ ok: true, result: { runId: 'detached-run' } });
+    if (scenario === 'accepted') expect(result).toEqual({ ok: true, result: { runId: 'detached-run', callId: 'call',
+        sidechainId: 'sidechain', preparedInstructionsFor: { serverId, sessionId: 'session' } } });
     else if (scenario === 'foreign-root') expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable',
         details: { executionRunStart: { runCreation: 'noRunCreated' } } });
     else if (scenario === 'uncertain') expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
@@ -583,7 +593,7 @@ it.each((['send', 'ensure'] as const).flatMap(operation =>
     expect(machineMethods).toEqual(['machine:capabilities.describe']);
 });
 
-it.each(['named Provider', 'Session selection'] as const)('starts an attached Run as a Full encrypted guest using %s', async selection => {
+it.each(['named Provider', 'Session selection', 'Crew row', 'Crew launcher delegate', 'Crew launcher background', 'Session-only Crew row', 'Missing Crew row'] as const)('starts an attached Run as a Full encrypted guest using %s', async selection => {
     await loadSyncSingletonForTests();
     const secret = new Uint8Array(32).fill(17);
     const credentials = { token: createAccountTokenForTests('requester', { currentAccount: true }),
@@ -594,7 +604,9 @@ it.each(['named Provider', 'Session selection'] as const)('starts an attached Ru
         accountEncryptionMode: 'e2ee', credentials,
     });
     homes.answer(serverId, '/v1/account/encryption/currentness', {
-        body: { ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), pqEnrollmentAvailable: true },
+        body: { ...await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret, homeId: 'srv_guest_run_start', accountId: 'requester',
+        }), pqEnrollmentAvailable: true },
     });
     const { Encryption } = await import('@/sync/encryption/encryption');
     const encryption = await Encryption.create(secret);
@@ -619,13 +631,68 @@ it.each(['named Provider', 'Session selection'] as const)('starts an attached Ru
     const dataKey = new Uint8Array(32).fill(23);
     await encryption.initializeSessions(new Map([[sessionId, dataKey]]));
     guestStartCipher = encryption.getSessionEncryption(sessionId)!;
-    const metadata = { machineId: 'machine', path: '/repo', host: 'guest-run.test', homeDir: '/home/test' };
-    const { ownerMetadata: _ownerMetadata, ...legacyRow } = createPlainV2SessionRecordFixture({ id: sessionId, active: true, metadata });
-    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: {
-        ...legacyRow, metadataLayoutVersion: 0, encryptionMode: 'e2ee',
-        responsibleAccountId: null, responsibleAccount: null,
-        metadata: await guestStartCipher.encryptRaw(metadata),
-        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })),
+    const background = selection === 'Crew launcher background';
+    const crewLauncher = selection === 'Crew launcher delegate' || background;
+    const crewStart = crewLauncher || selection === 'Crew row' || selection === 'Session-only Crew row' || selection === 'Missing Crew row';
+    const targetKey = crewLauncher ? 'agent:happier.agent.opencode/opencode' : 'agent:happier.agent.codex/codex';
+    const crewModel = crewLauncher ? 'guestbed/fixture' : 'crew-model';
+    const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
+    const context = { surface: 'ui' as const, serverId, expectedAccountId: 'requester', actionCaller: { kind: 'host' as const } };
+    const documentText = 'Check the release notes using your Account’s instructions.';
+    let roleId = background ? 'scout' : 'builder';
+    if (crewLauncher) {
+        const { BUILT_IN_ROLES_V1 } = await import('@happier-dev/protocol/prompts/roles/builtInRolesV1');
+        const { RoleActionOutputSchemasV1 } = await import('@happier-dev/protocol/prompts/roles/roleActionsV1');
+        const document = await execute('prompt_doc.create', { title: 'Release notes', markdown: documentText }, context);
+        if (!document.ok || !document.result || typeof document.result !== 'object'
+            || !('artifactId' in document.result) || typeof document.result.artifactId !== 'string') {
+            throw new Error(`Fixture prompt document could not be created: ${JSON.stringify(document)}`);
+        }
+        const baseline = background ? BUILT_IN_ROLES_V1.scout : BUILT_IN_ROLES_V1.builder;
+        const role = await execute('roles.create', {
+            role: { ...baseline, name: 'Release notes reader', instructions: [
+                ...baseline.instructions,
+                { kind: 'reference', scope: 'user_prompt', id: 'release-notes', enabled: true, required: true,
+                    ref: { kind: 'doc', artifactId: document.result.artifactId } },
+            ] },
+        }, context);
+        if (!role.ok) throw new Error(`Fixture Role could not be created: ${JSON.stringify(role)}`);
+        roleId = RoleActionOutputSchemasV1['roles.create'].parse(role.result).roleId;
+    }
+    const { snapshotSessionRolesAtSpawnV1 } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+    const { SessionSetupBodyV1Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSetupBodyV1');
+    const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+    const { computeSessionKeyDigestV1, createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 }
+        = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    homes.answer(serverId, `GET ${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`, { body: { status: 'absent' } });
+    const metadata = { machineId: 'machine', path: '/repo', host: 'guest-run.test', homeDir: '/home/test', flavor: 'claude',
+        ...(crewStart ? { work: { sessionRolesV1: snapshotSessionRolesAtSpawnV1({ roles: {}, crew: {
+            source: { kind: 'account' },
+            rows: [{
+                rowId: 'builder', roleId, as: selection === 'Session-only Crew row' ? 'session' : 'subagent',
+                label: 'Guest release builder', job: 'Read the release diff', instructions: 'Verify the changelog.',
+                setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({
+                    preferredAgentTargetKey: targetKey,
+                    preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: targetKey, modelId: crewModel } },
+                    defaultPermissionModeByTargetKey: { [targetKey]: 'safe-yolo' },
+                }) },
+            }],
+        } }) } } : {}) };
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error('Expected owner metadata for the guest Session');
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: { session: {
+        ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata }),
+        encryptionMode: 'e2ee',
+        metadata: await guestStartCipher.encryptRaw({ v: 1 }),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session',
+            contentRoot: sealing.material.contentRoot, dataKey, randomBytes: nacl.randomBytes })),
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+            material: { type: 'legacy', secret },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            randomBytes: nacl.randomBytes,
+            ownerMetadata: { ...owner.ownerMetadata, sessionId, sessionKeyDigest: computeSessionKeyDigestV1(sessionId, dataKey) },
+        }),
     } } });
     const execution: { received?: { input: unknown; binding: unknown; invocation: unknown; providerIds?: string[] } } = {};
     const boundary = await answerExternalActionAccountForHome(homes, serverId, {
@@ -650,27 +717,59 @@ it.each(['named Provider', 'Session selection'] as const)('starts an attached Ru
         id: sessionId, serverId, metadata, active: true, encryptionMode: 'e2ee',
     })]);
 
-    const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('execution.run.start', {
-        sessionId, intent: 'delegate', instructions: 'Read only', permissionMode: 'read_only',
+    const result = crewLauncher ? await execute('subagents.delegate.start', {
+        sessionId, crewRowId: 'builder', instructions: 'Read the last change.',
+        ...(background ? { intent: 'task' } : {}),
+    }, context) : await execute('execution.run.start', {
+        sessionId, intent: 'delegate', instructions: 'Read the last change.',
         retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-        ...(selection === 'named Provider'
-            ? { modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_guest', modelId: 'fixture-model' } }
-            : {}),
-    }, { surface: 'ui', serverId, expectedAccountId: 'requester', actionCaller: { kind: 'host' } });
+        ...(crewStart ? { crewRowId: selection === 'Missing Crew row' ? 'unknown' : 'builder' } : {
+            permissionMode: 'read_only', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            ...(selection === 'named Provider'
+                ? { modelSelection: { agentTargetKey: targetKey, providerConnectionId: providerId, modelId: 'fixture-model' } }
+                : {}),
+        }),
+    }, context);
 
     const observedPaths = [`/v2/sessions/${sessionId}`, '/v1/machines/machine', '/v1/account/encryption/currentness',
         '/v2/account/settings', PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, '/v1/actions/execution.run.start/execution-authorization',
         '/v1/actions/execution.run.start'].filter(path => homes.requestsFor(path).length);
-    expect(result, JSON.stringify({ result, machineMethods, observedPaths })).toMatchObject({ ok: true, result: { runId: 'guest-attached-run' } });
+    const diagnostic = JSON.stringify({ result, machineMethods, observedPaths, requests: homes.requests.map(request => request.path) });
+    if (selection === 'Session-only Crew row' || selection === 'Missing Crew row') {
+        expect(result, diagnostic).toMatchObject({ ok: false, effectAttempted: false,
+            errorCode: selection === 'Session-only Crew row' ? 'crew_row_wrong_run_kind' : 'crew_row_unavailable' });
+        expect(homes.requestsFor('/v1/actions/execution.run.start/execution-authorization')).toHaveLength(0);
+        return;
+    }
+    expect(result, diagnostic).toMatchObject({ ok: true, result: crewLauncher
+        ? { results: [{ ok: true, result: { runId: 'guest-attached-run' } }] }
+        : { runId: 'guest-attached-run' } });
     expect(execution.received).toMatchObject({
-        input: { sessionId, intent: 'delegate' },
+        input: { sessionId, intent: background ? 'task' : 'delegate' },
         binding: { accountId: 'requester', custodianAccountId: 'machine-owner', fullRequesterStart: true },
         invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
     });
-    expect((execution.received?.input as { modelSelection?: unknown } | undefined)?.modelSelection).toEqual(selection === 'named Provider'
-        ? { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: providerId, modelId: 'fixture-model' }
-        : undefined);
+    const sent = execution.received?.input as Record<string, unknown> | undefined;
+    if (selection === 'Crew row' || crewLauncher) {
+        expect(sent).toMatchObject({
+            backendTarget: { kind: 'agent', identity: crewLauncher
+                ? { pluginId: 'happier.agent.opencode', localId: 'opencode' }
+                : { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            modelSelection: { agentTargetKey: targetKey, modelId: crewModel },
+            permissionMode: background ? 'read_only' : 'workspace_write',
+            display: { title: 'Guest release builder' },
+        });
+        expect(sent?.instructions).toEqual(expect.stringContaining('Verify the changelog.'));
+        expect(sent?.instructions).toEqual(expect.stringContaining(background ? 'Read and search only.' : 'Implement the brief'));
+        expect(sent?.instructions).toEqual(expect.stringContaining('Read the last change.'));
+        if (crewLauncher) expect(sent?.instructions).toEqual(expect.stringContaining(documentText));
+        expect(sent).not.toHaveProperty('roleId');
+        expect(sent).not.toHaveProperty('crewRowId');
+    } else {
+        expect(sent?.modelSelection).toEqual(selection === 'named Provider'
+            ? { agentTargetKey: targetKey, providerConnectionId: providerId, modelId: 'fixture-model' }
+            : undefined);
+    }
     expect(execution.received?.providerIds).toEqual(selection === 'named Provider' ? [providerId] : undefined);
     expect(machineMethods).not.toContain(`${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1}`);
     expect(homes.requestsFor('/v1/actions/execution.run.start/execution-authorization')).toHaveLength(1);
@@ -744,12 +843,61 @@ it.each(['review.new_round', 'review.follow_up'] as const)('starts %s with the s
     expect(machineMethods).not.toContain('machine:execution.run.action');
 });
 
+it.each(['review.new_round', 'review.follow_up'] as const)('asks for %s of an encrypted guest Review in the Session on a Restricted computer', async reviewActionId => {
+    await loadSyncSingletonForTests();
+    const secret = new Uint8Array(32).fill(19);
+    const serverId = await homes.addHome({
+        name: 'Restricted Review', serverUrl: 'https://restricted-review.test',
+        serverIdentityId: 'srv_restricted_review', accountId: 'requester', currentAccount: true, accountEncryptionMode: 'e2ee',
+        credentials: { token: createAccountTokenForTests('requester', { currentAccount: true }), secret: encodeBase64(secret).replace(/=+$/, '') },
+    });
+    homes.answer(serverId, '/v1/account/encryption/currentness', { body: { ...await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        secret, homeId: 'srv_restricted_review', accountId: 'requester' }), pqEnrollmentAvailable: true } });
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const encryption = await Encryption.create(secret);
+    const sessionId = guestStartSessionId;
+    const dataKey = new Uint8Array(32).fill(29);
+    await encryption.initializeSessions(new Map([[sessionId, dataKey]]));
+    guestStartCipher = encryption.getSessionEncryption(sessionId)!;
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const metadata = { machineId: 'machine', path: '/repo', host: 'restricted-review.test', homeDir: '/home/test', flavor: 'codex' };
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: { session: {
+        ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata }), encryptionMode: 'e2ee',
+        metadata: await guestStartCipher.encryptRaw(metadata),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session',
+            contentRoot: deriveAccountContentRootV2(secret), dataKey, randomBytes: nacl.randomBytes })),
+    } } });
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine', sessionId, actionId: 'execution.run.action', tokenEpoch: 0,
+        custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+        sharedMachineRole: 'use', accessClass: 'restricted', sessionStart: 'scoped', execute: () => ({}),
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const previousStorage = storage.getState();
+    onTestFinished(() => storage.setState(previousStorage, true));
+    storage.getState().applyMachines([createMachineFixture({ id: 'machine', access: boundary.machine.access, accessClass: 'restricted' })],
+        true, { sourceServerId: serverId });
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadata, active: true, encryptionMode: 'e2ee' })]);
+
+    const input = reviewActionId === 'review.new_round' ? { fresh: true } : { messageMarkdown: 'Where is it checked?', findingIds: ['finding'] };
+    const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('execution.run.action', {
+        sessionId, runId: 'finished-review', actionId: reviewActionId, input: { ...input, continuedReviewId: 'review' },
+    }, { surface: 'ui', serverId, expectedAccountId: 'requester', actionCaller: { kind: 'host' } });
+
+    expect(sessionRunActions, JSON.stringify({ result, machineMethods }))
+        .toMatchObject([{ runId: 'finished-review', actionId: reviewActionId, input }]);
+    expect(homes.requestsFor('/v1/actions/execution.run.action/execution-authorization')).toHaveLength(0);
+});
+
 it('refuses non-JSON detached input before issuing an Action and reports no Run created', async () => {
     const serverId = await homes.addHome({ name: 'Invalid detached input', serverUrl: 'https://invalid-detached.test',
         serverIdentityId: 'srv_invalid_detached', accountId: 'requester', currentAccount: true });
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const machine = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'requester' }), installationId: 'installation',
-        installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+        installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null, replacedByMachineId: null,
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
         access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     homes.answer(serverId, '/v1/machines', { body: [machine] });

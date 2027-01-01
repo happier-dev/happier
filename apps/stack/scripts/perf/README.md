@@ -1,5 +1,9 @@
 # PERF-E2E journey capture (development tooling)
 
+**Backend profiles can end the recorded process.** A recording was seen to stop a
+Node process with SIGSEGV. Use `--backend-profile` only on a throwaway QA stack.
+Shared stacks such as `main-live` are refused by name.
+
 Use the existing UI performance audit entry point. Its `journey` and `compare`
 modes delegate cross-process capture to this Stack-owned directory. The older
 UI stress scenarios remain available through that entry point; both modes use

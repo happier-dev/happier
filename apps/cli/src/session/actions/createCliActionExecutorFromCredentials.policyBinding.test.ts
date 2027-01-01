@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema, normalizeActionsSettingsV1, RoleActionOutputSchemasV1, readSessionRoleIdV1, createRoleSourceReaderV1, SessionRolesV1Schema } from '@happier-dev/protocol';
-import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -57,7 +57,6 @@ afterEach(() => {
 describe('credentialed Action policy binding before settings bootstrap', () => {
   it('does not probe Home identity for an Account read that creates no approval origin', async () => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     const base = 'https://account-read-demand.example.invalid';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-read-owner' })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
@@ -93,7 +92,6 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
 
   it('does not retry another Action Home lookup after a deferred Account read on the same factory', async () => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     const base = 'https://account-read-sibling.example.invalid';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-read-sibling' })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
@@ -131,7 +129,6 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
 
   it.each(['ready', 'cancelled', 'cancelled-bound', 'unavailable', 'eager-unavailable'] as const)('resolves authenticated Home identity at the Account read approval demand (%s)', async state => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     const base = 'https://account-approval-demand.example.invalid';
     const accountId = `account-approval-owner-${state}`;
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
@@ -229,12 +226,11 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
   it.each(['api', 'plugin'] as const)('admits a genuine Workflow Run role write through the credentialed cli-global composition (%s source)', async sourceKind => {
     resetInMemoryAccountSettingsContextForTests();
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     const origin = 'c123456789012345678901234';
     const child = 'c123456789012345678901235';
     const homeId = 'workflow-home';
     const base = 'https://workflow-role.example.invalid';
-    const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(38));
+    const signing = installationKeyPairFixture(new Uint8Array(32).fill(38));
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'workflow-role-owner', tokenEpoch: 0 })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
     const pluginId = 'happier.sender-only';
@@ -451,7 +447,6 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
     onTestFinished(() => currentness.close());
     resetInMemoryAccountSettingsContextForTests();
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester-role-owner' })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
     const base = 'https://requester-role-home.example.invalid';
@@ -491,12 +486,12 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
         return snapshot;
       };
       try {
-        const executor = createCliActionExecutorFromCredentials({ credentials, requesterSessionBootstrap: bootstrap,
+        const executor = createCliActionExecutorFromCredentials({ credentials: bootstrap.credentials, requesterSessionBootstrap: bootstrap,
           actionsSettingsProvider: {
             getActionsSettings: () => normalizeActionsSettingsV1(readSnapshot().settings.actionsSettingsV1),
             getAccountSettings: () => readSnapshot().settings,
             getAccountRoleOverrides: () => readAccountRoleOverridesFromSnapshot(readSnapshot()),
-          }, readCredentials: async () => await bootstrap.isCurrent() ? credentials : null,
+          }, readCredentials: async () => await bootstrap.isCurrent() ? bootstrap.credentials : null,
           pluginActionExecutionOwner: 'current_process' });
         const result = await executor.execute('roles.get', { roleId: 'scout' }, { surface: 'cli', authority: 'present_user' });
         expect(result.ok ? { ok: true } : result).toEqual({ ok: true });
@@ -510,7 +505,6 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
   it.each(['execute', 'prepare'] as const)('reads Account Role overrides on a cold %s invocation', async method => {
     resetInMemoryAccountSettingsContextForTests();
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: `cold-role-${method}` })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
     // Home HTTP is the boundary; bootstrap, catalog hydration, role resolution
@@ -586,7 +580,6 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
     { initial: 'empty', kind: 'refreshing', method: 'execute' },
     { initial: 'other_account', kind: 'refreshing', method: 'prepare' },
   ] as const)('awaits $kind credential policy before $method with an initially $initial snapshot', async ({ initial, kind, method }) => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
     resetInMemoryAccountSettingsContextForTests();
     const credentials = {

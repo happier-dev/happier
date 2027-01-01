@@ -179,6 +179,8 @@ export const ScmComparisonSchema = lazyZodSchema(() => z.strictObject({
     /** Immutable Git range coverage, independent of unavailable file bodies or page size. */
     enumerationComplete: z.optional(z.boolean()),
     files: z.array(ScmComparisonFileSchema), reasons: z.array(identity),
+    /** A cause the reader explains itself; every other cause is only in `reasons`. */
+    unavailableCode: z.optional(z.enum(['session_start_not_saved', 'turn_checkpoint_unavailable'])),
   }),
   freshness: z.optional(z.enum(['current', 'stale', 'unknown'])),
   attributionScope: z.optional(z.enum(['shared_worktree', 'unknown', 'no_happier_checkpoint_overlap_observed'])),

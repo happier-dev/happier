@@ -4,18 +4,19 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { ChartDatum, HappierDataRows, HappierDataTable, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { StatusPill, type StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { t } from '@/text';
-import { usageMeterFill, usageSignatureAccent } from '../usageAccent';
+import { fadeThemeColor } from '@/theme/parseThemeColor';
+import { usageAmountBarFill } from '../usageAccent';
 import { useUsageDrill, type UsageDrill } from '../usageDrill';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { usageCostKindPhrase } from '../usageCostPresentation';
-import { formatUsageCost } from '@/utils/format/usageNumbers';
+import { formatUsageCostShort } from '@/utils/format/usageNumbers';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import {
   UsageBodyInsufficient,
@@ -31,14 +32,13 @@ import { UsageWorkFlowBody } from './UsageWorkFlowBody';
 import { USAGE_WORK_FLOW_STYLE_NAME } from './usageRhythmStyle';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { usageWorkProviderIdentities, usageWorkProviderNames } from './UsageWorkProviderMark';
-import { readUsageWorkPullRequestState, usageWorkAmountPer, type UsageWorkPullRequestState } from './usageWorkPresentation';
+import { readUsageWorkPullRequestState, usageWorkAmountPer, usageWorkBranchLinesKept } from './usageWorkPresentation';
 import type {
   UsageWorkBranchRow,
   UsageWorkIdentities,
   UsageWorkProjectRow,
 } from './usageWorkPresentation';
 import {
-  USAGE_WORK_UNALLOCATED_REASONS,
   UsageWorkDisclosure,
   UsageWorkMarks,
   UsageWorkRowLead,
@@ -47,9 +47,14 @@ import {
   UsageWorkUnpriced,
   UsageWorkUnread,
   usageWorkAllocationReasonLabel,
+  usageWorkBranchIdentity,
   usageWorkBranchName,
+  usageWorkNotCommittedTag,
+  usageWorkPullRequestColor,
   usageWorkPullRequestState,
+  usageWorkPullRequestTag,
   usageWorkPullRequestTitle,
+  usageWorkPullRequestTitleParts,
   usageWorkShortCommit,
   usageWorkLinksNotice,
   usageWorkLinksReadAt,
@@ -58,10 +63,11 @@ import {
   useUsageWorkDisclosures,
 } from './UsageWorkParts';
 
-/** A branch's PR state as the lab's pill colours it; merged takes the accent the PR rows already use for it. */
-const PULL_REQUEST_PILL: Readonly<Record<UsageWorkPullRequestState, StatusPillVariant>> = {
-  merged: 'info', open: 'success', draft: 'neutral', closed: 'neutral', unknown: 'neutral',
-};
+/** The ledger tables' bars stand against their amounts (lab d2work). */
+const AMOUNT_BAR = { fromFigure: true } as const;
+
+/** How strongly the danger ink colours the bar of a branch closed without a merge (lab d2work). */
+const CLOSED_BAR_SHARE = 0.55;
 
 /** A card too narrow for columns: a compact footprint, or a measured width under a phone's. */
 const isCompactFootprint = (presentation: ReturnType<typeof useWidgetPresentation>) => presentation?.footprint.width === 'half'
@@ -86,10 +92,11 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
   const presentation = useWidgetPresentation();
   const phone = useDeviceType() === 'phone';
   const rowMetrics = usePageRowMetrics('list');
-  const { summary, format, cell, datum, projectLabel, projectPlace, sessionLabel, navigateSession } = useUsageWork(
+  const { summary, format, formatExact, cell, datum, basisCaption, projectLabel, projectPlace, machinePlace, sessionLabel, navigateSession } = useUsageWork(
     props.slice,
     props.query,
     props.serverId,
+    { captionsBasis: true, shortMoney: true },
   );
   const drill = useUsageDrill(props.query);
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
@@ -114,7 +121,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
     ...(summary?.branches ?? []).map(row => ({ id: `branch:${row.branch.key}`, title: usageWorkBranchName(row.branch.branch.ref) })),
   ]);
   const { period } = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(joinUsageCaption(period, t('usage.board.work.ledgerCaption')));
+  useWidgetFrameBodyCaption(joinUsageCaption(period, t('usage.board.work.ledgerCaption'), basisCaption));
   const compact = isCompactFootprint(presentation);
   // Work links not read whole: still reading, settled with some Sessions unread, or failed (one decision, one wording).
   const linksNotice = usageWorkLinksNotice(props.slice, pageHasDetail);
@@ -142,12 +149,22 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
   const compactBasis = (value: number | null, moneyBasis: UsageWorkProjectRow['moneyBasis']) =>
     value !== null && sameCurrency(moneyBasis) && moneyBasis!.kind !== summary.moneyBasis!.kind ? usageCostKindPhrase(moneyBasis!.kind) : null;
   const compactFormat = (value: number) => props.query.metric === 'cost' && summary.moneyBasis
-    ? formatUsageCost(value, summary.moneyBasis.currency) : format(value);
+    ? formatUsageCostShort(value, summary.moneyBasis.currency) : format(value);
   const metricLabel = props.query.metric === 'cost' ? t('usage.cost') : t('usage.tokens');
+  // Projects end in what the work was worth, Branches in what it cost (lab d2work); tokens keep their own word.
+  const worthLabel = props.query.metric === 'cost' ? t('usage.board.work.worthColumn') : metricLabel;
   // Usage with no Session behind it is said for what it is; "0 sessions" reads as a contradiction beside its amount.
-  const sessionsLine = (count: number) => count === 0 ? t('usage.board.work.noSessionLine') : t('usage.board.work.valueCaption', { count });
+  const sessionsLine = (count: number) => count === 0 ? t('usage.board.work.noSessionLine') : t('usage.board.work.sessionCount', { count });
   // A shared Project name keeps its place on the row's second line; the one-string form serves labels that have no second line.
+  const projectTestID = (row: UsageWorkProjectRow) => `${props.testID}.project.${row.projectKey ?? 'none'}`;
   const projectWhere = (projectKey: string | null) => [projectLabel(projectKey), projectPlace(projectKey)].filter(Boolean).join(' · ');
+  // A table names the computer beside a Project only where two rows would otherwise read the same; the opened row says it always.
+  const repeats = (looks: readonly string[]) => new Set(looks.filter((look, index) => looks.indexOf(look) !== index));
+  const repeatedProjects = repeats(summary.projects.map(row => projectLabel(row.projectKey)));
+  const branchLook = (row: UsageWorkBranchRow) => [usageWorkBranchName(row.branch.branch.ref), ...row.projectKeys.map(projectLabel)].join('\u0000');
+  const repeatedBranches = repeats(summary.branches.map(branchLook));
+  // Dollars name themselves in a column's head ("$ / session"); another currency, a mix of them or tokens is said in words.
+  const dollars = props.query.metric === 'cost' && summary.moneyBasis?.currency === 'USD';
   const caption = {
     fontSize: rowMetrics.subtitle.fontSize,
     lineHeight: rowMetrics.subtitle.lineHeight,
@@ -156,15 +173,10 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
     fontSize: rowMetrics.title.fontSize,
     lineHeight: rowMetrics.title.lineHeight,
   };
-  const reasons = USAGE_WORK_UNALLOCATED_REASONS.filter(
-    (reason) =>
-      summary.unallocatedByReason[reason] === null || (summary.unallocatedByReason[reason] ?? 0) > 0,
-  );
   // The PR qualifier is said once for the band: rows carry PR facts only when some project has one.
   const anyLinked = summary.projects.some((row) => row.outcomes.length > 0);
   const allocationRead = linksNotice.state === 'observed';
   const noneLinked = !anyLinked && summary.allocated === 0 && summary.total !== null && summary.total > 0;
-  const showAllocationParts = allocationRead && !noneLinked;
   // The Usage page owns progress for its shared Work reads. The ledger still owns off-page progress and the settled result.
   const linksStatus = pageHasDetail && linksNotice.state === 'reading' ? null
     : pageState ?? [linksNotice.title, linksNotice.cause, linksReadAt].filter(Boolean).join(' · ');
@@ -175,9 +187,6 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
   // Any total says no state the page header already says ("All projects · Partial" under "As of … · Partial", USAGE 346 D6).
   const stateSaidAbove = allocationStatus !== null && allocationStatus === pageState;
   const totalSaidAbove = summary.projects.length === 1 && stateSaidAbove;
-  // A read set of links still says when it was read, in the total's one quiet line (J-A35).
-  const totalNote = linksReadAt;
-  const totalNoteText = totalNote ? `${totalNote.charAt(0).toLocaleUpperCase()}${totalNote.slice(1)}` : null;
   const lead = leadingUsageRows(summary.projects, showAllProjects);
   const projects = lead.rows;
   const linkedColumns = anyLinked && allocationRead;
@@ -185,7 +194,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
   // it); an unplaced body and every narrower card keep the rows.
   const table = !compact && !phone && presentation?.footprint.width === 'full';
   const ProjectCollection = table ? HappierDataTable : HappierDataRows;
-  // The rows say the part in words on their quiet line; under the table the total's own parts say it once.
+  // The rows say the part in words on their quiet line; in the table the opened project says both parts.
   const notLinkedCell = (row: UsageWorkProjectRow) => row.unallocated === null || row.unallocated > 0
     ? t('usage.board.work.notLinkedPart', { amount: format(row.unallocated, row.unallocatedBasis) }) : '';
   // What one merged PR took of a project, or of the whole (lab d2work "$ / merged PR"): nothing merged has no figure.
@@ -206,9 +215,6 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
   ]);
   const conservationDatum = combineDatums(t('usage.board.work.allProjects'), [
     datum(t('usage.board.work.allProjects'), summary.total),
-    ...(!showAllocationParts ? [] : [datum(t('usage.board.work.linkedToPrs'), summary.allocated, summary.allocatedBasis),
-      datum(t('usage.board.work.notLinked'), summary.unallocated, summary.unallocatedBasis),
-      ...reasons.map(reason => datum(usageWorkAllocationReasonLabel(reason), summary.unallocatedByReason[reason], summary.unallocatedReasonBases[reason]))]),
   ]);
   const withConservationDetail = (visual: React.ReactNode) => conservationDatum
     ? <ChartDatum datum={conservationDatum} testID={`${props.testID}.conservation.detail`}>{visual}</ChartDatum> : visual;
@@ -227,68 +233,77 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
       testID={testID}
     />
   );
-  const branchProjects = (row: UsageWorkBranchRow) => row.projectKeys.map(projectWhere).join(', ');
-  const branchPerSession = (row: UsageWorkBranchRow) => row.perSession === null || row.sessions.length < 2
-    ? '' : t('usage.board.work.perSession', { amount: format(row.perSession, row.moneyBasis) });
+  // Where a branch ran is where its own Sessions did: two checkouts of one Project can hold a branch of the same name.
+  const machinesOf = new Map(summary.sessions.map(session => [session.sessionId, session.machineIds]));
+  const branchWhere = (row: UsageWorkBranchRow) => [row.projectKeys.map(projectLabel).join(', '),
+    machinePlace(row.sessionIds.flatMap(id => machinesOf.get(id) ?? []))].filter(Boolean).join(' · ');
+  const branchProjects = (row: UsageWorkBranchRow) => repeatedBranches.has(branchLook(row)) ? branchWhere(row) : row.projectKeys.map(projectLabel).join(', ');
   const branchHead = (row: UsageWorkBranchRow) =>
     `${t('usage.board.work.commit')} ${usageWorkShortCommit(row.branch.branch.headSha)}`;
   const branchPullRequests = (row: UsageWorkBranchRow) => row.linkedPullRequests.map(usageWorkPullRequestTitle).join(' · ')
     || (allocationRead ? t('usage.board.work.noOutcome') : '');
-  // A narrow card keeps a branch row's session count and diff; where it ran, its cost per session, commit and PRs open with
-  // the row (its detail lists the commits), so the meta never wraps onto two cut lines (USAGE-DESIGN-PASS-57 #9).
-  const branchCells = (row: UsageWorkBranchRow, withProject: boolean) => {
-    const opensDetail = compact && withProject;
-    return [
-      usageWorkBranchName(row.branch.branch.ref),
-      cell(row.amount, row.moneyBasis),
-      withProject && !opensDetail ? branchProjects(row) : '',
-      sessionsLine(row.sessions.length),
-      opensDetail ? '' : branchPerSession(row),
-      opensDetail ? '' : branchHead(row),
-      usageWorkRetainedChangeLine(row.retainedChanges, row.branch.branch.headSha),
-      opensDetail ? '' : branchPullRequests(row),
-    ];
-  };
+  // The branch's name, and what its one pull request calls the work (lab d2work "**relay-retry** Retry on 503").
+  const branchTitle = (row: UsageWorkBranchRow) => ({ strong: usageWorkBranchName(row.branch.branch.ref),
+    ...(row.linkedPullRequests.length === 1 ? { after: row.linkedPullRequests[0]!.title } : {}) });
+  // The numbers alone; the titles open with the row. No link says so only once the links are read.
+  const branchNumbers = (row: UsageWorkBranchRow) => row.linkedPullRequests
+    .map(pullRequest => pullRequest.number ? `#${pullRequest.number}` : pullRequest.title).join(' · ');
+  // Rows (lab d2work-P): project · sessions · what each took · its state. Inside a Project the number stands for the project.
+  // The commit, the change it kept and the full titles open with the branch's own row.
+  const branchCells = (row: UsageWorkBranchRow, inProject: boolean) => [
+    usageWorkBranchName(row.branch.branch.ref),
+    cell(row.amount, row.moneyBasis),
+    inProject ? '' : branchProjects(row),
+    sessionsLine(row.sessions.length),
+    inProject || row.perSession === null || row.sessions.length < 2 ? ''
+      : t('usage.board.work.boughtEach', { count: row.sessions.length, amount: format(row.perSession, row.moneyBasis) }),
+    inProject ? branchNumbers(row) : '',
+  ];
+  const projectTitle = (row: UsageWorkProjectRow) => repeatedProjects.has(projectLabel(row.projectKey)) ? projectWhere(row.projectKey) : projectLabel(row.projectKey);
+  const perSessionLabel = t(dollars ? 'usage.board.work.perSessionMoneyColumn' : 'usage.board.work.perSessionColumn');
   const branchColumns = [
-    { label: t('usage.board.work.branches') },
+    { label: t('usage.board.work.branchColumn') },
     { label: metricLabel, proportion: true },
-    { label: t('usage.board.work.allProjects') },
-    { label: t('usage.board.work.funnelSessions') },
-    { label: metricLabel },
-    { label: t('usage.board.work.commit') },
-    { label: t('usage.board.work.linesKept') },
-    { label: t('usage.board.work.linkedPrs') },
+    { label: t('usage.board.work.projectColumn') },
+    { label: t('usage.board.work.sessionsColumn') },
+    { label: perSessionLabel },
+    { label: t('usage.board.work.prColumn') },
   ];
-  // The table keeps the branch HEAD with the branch name. The witnessed commits open in the row detail.
   const branchTableColumns = [
-    { label: t('usage.board.work.branches') },
+    { label: t('usage.board.work.branchColumn') },
     { label: t('usage.board.work.projectColumn'), priority: 'secondary' as const },
-    { label: t('usage.board.work.agentsUsedColumn'), marks: true },
-    { label: t('usage.board.work.funnelSessions') },
-    { label: t('usage.board.work.perSessionColumn'), trailing: true, priority: 'secondary' as const },
+    { label: t('usage.board.work.agentsColumn'), marks: true },
+    { label: t('usage.board.work.sessionsColumn'), quiet: true },
+    { label: perSessionLabel, trailing: true },
     { label: t('usage.board.work.prColumn'), tag: true, trailing: true },
-    { label: t('usage.board.work.linesKept'), trailing: true },
-    { label: metricLabel, proportion: true },
+    { label: t('usage.board.work.linesKept'), trailing: true, quiet: true },
+    { label: metricLabel, proportion: true, quiet: false },
   ];
+  // The lines a branch added and still has, as one number; its removals and the commits compared open with the row.
+  const branchKept = (row: UsageWorkBranchRow) => {
+    const kept = usageWorkBranchLinesKept(row);
+    if (!kept) return '';
+    return kept.partial ? `${formatWithCachedNumberFormatter(kept.lines)} · ${t('usage.board.work.linesKeptPartial')}` : kept.lines;
+  };
   const branchTableCells = (row: UsageWorkBranchRow) => [
     usageWorkBranchName(row.branch.branch.ref),
     branchProjects(row),
     identityNames(row),
     row.sessions.length,
     row.perSession === null ? '' : format(row.perSession, row.moneyBasis),
-    // The numbers alone; the titles open with the row. No link says so only once the links are read.
-    row.linkedPullRequests.map(pullRequest => pullRequest.number ? `#${pullRequest.number}` : pullRequest.title).join(' · ')
-      || (allocationRead ? '—' : ''),
-    usageWorkRetainedChangeLine(row.retainedChanges, row.branch.branch.headSha),
+    branchNumbers(row) || (allocationRead && !notCommitted(row) ? '—' : ''),
+    branchKept(row),
     cell(row.amount, row.moneyBasis),
   ];
+  // A pull request's state leads. Without one the branch says that its checkout holds changes nobody has committed (lab d2work).
+  const uncommitted = new Set(summary.uncommittedBranches.map(usageWorkBranchIdentity));
+  const notCommitted = (row: UsageWorkBranchRow) => row.linkedPullRequests.length === 0 && uncommitted.has(usageWorkBranchIdentity(row.branch));
   // Several PRs in different states have no one state: their row's detail says each.
   const branchTag = (row: UsageWorkBranchRow) => {
     const first = row.linkedPullRequests[0];
-    if (!first || row.linkedPullRequests.some(pullRequest => readUsageWorkPullRequestState(pullRequest) !== readUsageWorkPullRequestState(first))) return undefined;
-    const words = usageWorkPullRequestState(first);
-    const label = `${words.charAt(0).toLocaleUpperCase()}${words.slice(1)}`;
-    return { label, badge: <StatusPill variant={PULL_REQUEST_PILL[readUsageWorkPullRequestState(first)]} label={label} size="compact" hideDot /> };
+    if (notCommitted(row)) return usageWorkNotCommittedTag();
+    return !first || row.linkedPullRequests.some(pullRequest => readUsageWorkPullRequestState(pullRequest) !== readUsageWorkPullRequestState(first))
+      ? undefined : usageWorkPullRequestTag(first);
   };
   // Details name the full set witnessed for their own row, independently of the fitted strip: one name per identity
   // (identity decides, never the label), the same in the visible line and the spoken label (review J-B31).
@@ -315,15 +330,38 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
       accessibilityLabel: `${label}: ${value} · ${names}`,
     };
   };
+  const projectBranches = (row: UsageWorkProjectRow) =>
+    leadingUsageRows(row.branches, openLists.has(`${projectTestID(row)}.branches`));
+  // What of this project went into PRs, what did not and why (acceptance r224: the parts add back to the row's amount).
+  const linkedParts = (row: UsageWorkProjectRow, testID: string) => !linkedColumns ? null : (
+    <View style={styles.parts} testID={`${testID}.linked`}>
+      {[{ key: 'linked', label: t('usage.board.work.linkedToPrs'), amount: row.allocated, moneyBasis: row.allocatedBasis, reason: false },
+        { key: 'unlinked', label: t('usage.board.work.notLinked'), amount: row.unallocated, moneyBasis: row.unallocatedBasis, reason: false },
+        ...row.unallocatedReasons.map(part => ({ key: part.reason, label: usageWorkAllocationReasonLabel(part.reason),
+          amount: part.amount, moneyBasis: part.moneyBasis, reason: true }))].map(part => (
+        <View key={part.key} style={[styles.line, part.reason ? styles.reason : null]}>
+          <Text style={[part.reason ? styles.reasonLabel : styles.partLabel, caption]}>{part.label}</Text>
+          <Text style={[part.reason ? styles.reasonValue : styles.partValue, caption]}>{formatExact(part.amount, part.moneyBasis)}</Text>
+        </View>
+      ))}
+      {/* The links' own as-of (J-A35): a usage event does not reread them, so they can be older than the amounts. */}
+      {linksReadAt ? <Text style={[styles.reasonLabel, caption]}>{`${linksReadAt.charAt(0).toLocaleUpperCase()}${linksReadAt.slice(1)}`}</Text> : null}
+    </View>
+  );
   const projectDetail = (row: UsageWorkProjectRow, testID: string) => {
     const prs = leadingUsageRows(row.outcomes, openLists.has(`${testID}.prs`));
-    const branches = leadingUsageRows(row.branches, openLists.has(`${testID}.branches`));
+    const branches = projectBranches(row);
     return <>
+      {/* In the table the branches are the rows right above this. */}
+      {table && row.branches.length > 0
+        ? listMore(`${testID}.branches`, t('usage.board.work.branches'), row.branches.length, branches.hidden) : null}
       {row.projectKey !== null && drill.available('projects') ? (
         <UsageProjectFilterButton drill={drill} projectKey={row.projectKey} projectName={projectWhere(row.projectKey)}
           caption={caption} testID={`${testID}.filter`} />
       ) : null}
+      {table && projectPlace(row.projectKey) ? <Text style={[styles.reasonLabel, caption]} testID={`${testID}.place`}>{projectPlace(row.projectKey)}</Text> : null}
       {identityLine(row, testID)}
+      {linkedParts(row, testID)}
       {row.outcomes.length > 0 ? (
         <View style={styles.group}>
           <UsageWorkSectionTitle quiet>{t('usage.board.work.linkedPrs')}</UsageWorkSectionTitle>
@@ -334,15 +372,15 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
             density="compact"
             showProportionShares={false}
             valueFormatter={format}
+            // One form for a pull request's amount everywhere in Work (lab d2work-P "Cost per PR").
+            amountAside
+            proportionColors={prs.rows.map(() => usageAmountBarFill(appTheme))}
             rowIds={prs.rows.map((outcome) => outcome.key)}
+            rowTitles={prs.rows.map((outcome) => usageWorkPullRequestTitleParts(outcome.outcome.pullRequest))}
             rowLeads={prs.rows.map((outcome) => (
               <UsageWorkRowLead
                 icon="git-pull-request"
-                color={
-                  outcome.outcome.pullRequest.state === 'merged'
-                    ? usageSignatureAccent(appTheme)
-                    : undefined
-                }
+                color={usageWorkPullRequestColor(appTheme.colors, outcome.outcome.pullRequest)}
               />
             ))}
             rowTrails={prs.rows.map((outcome) => (
@@ -373,10 +411,9 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
           {listMore(`${testID}.prs`, t('usage.board.work.linkedPrs'), row.outcomes.length, prs.hidden)}
         </View>
       ) : null}
-      {row.branches.length > 0 ? (
+      {row.branches.length > 0 && !table ? (
         <View style={styles.group}>
-          <UsageWorkSectionTitle quiet caption={row.branches.some(branch => branch.retainedChanges.length > 0)
-            ? t('usage.board.work.linesKeptMethod') : undefined}>{t('usage.board.work.branches')}</UsageWorkSectionTitle>
+          <UsageWorkSectionTitle quiet>{t('usage.board.work.branches')}</UsageWorkSectionTitle>
           <HappierDataRows
             theme={theme}
             label={t('usage.board.work.branches')}
@@ -385,6 +422,9 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
             showProportionShares={false}
             valueFormatter={format}
             rowIds={branches.rows.map((branch) => branch.branch.key)}
+            rowTitles={branches.rows.map(row => ({ strong: usageWorkBranchName(row.branch.branch.ref) }))}
+            barless
+            rowTags={branches.rows.map(branchTag)}
             rowLeads={branches.rows.map(() => (
               <UsageWorkRowLead icon="git-branch" />
             ))}
@@ -396,7 +436,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
               />
             ))}
             columns={branchColumns}
-            rows={branches.rows.map((branch) => branchCells(branch, false))}
+            rows={branches.rows.map((branch) => branchCells(branch, true))}
             rowDatums={branches.rows.map(branch =>
               withIdentityDatum(branch, usageWorkBranchName(branch.branch.branch.ref), branchDatum(branch)))}
           />
@@ -406,6 +446,22 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
       {sessionRows(row.sessions, `${testID}.session`)}
     </>;
   };
+  const isOpen = (row: UsageWorkProjectRow) => disclosures.isOpen(`project:${row.projectKey ?? ''}`);
+  // An open project continues the table's own columns with its branches (lab d2work); its other details open under them.
+  const ledgerRows = projects.flatMap((project): readonly Readonly<{ project: UsageWorkProjectRow; branch?: UsageWorkBranchRow; last: boolean }>[] => {
+    const branches = table && isOpen(project) ? projectBranches(project).rows : [];
+    return [{ project, last: branches.length === 0 },
+      ...branches.map((branch, index) => ({ project, branch, last: index === branches.length - 1 }))];
+  });
+  // A branch's PR number stands under Merged PRs and its state under what one merged PR took; without that column both share one.
+  const projectBranchCells = (row: UsageWorkBranchRow) => [
+    usageWorkBranchName(row.branch.branch.ref),
+    identityNames(row),
+    row.sessions.length,
+    ...(anyLinked ? [branchNumbers(row) || (allocationRead && (linkedColumns || !notCommitted(row)) ? '—' : '')] : []),
+    ...(linkedColumns ? [''] : []),
+    cell(row.amount, row.moneyBasis),
+  ];
   return (
     <View style={styles.body} testID={`${props.testID}.ledger`}>
       {/* A wide card is the ledger table (lab d2work): one column per fact, the amount and its bar at the end. A
@@ -418,19 +474,23 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
         density={density}
         valueFormatter={compact ? compactFormat : format}
         showProportionShares={false}
-        rowIds={projects.map((row) => row.projectKey ?? '\u0000none')}
-        proportionColors={projects.map((_row, index) =>
-          usageMeterFill(appTheme, index === 0),
-        )}
+        rowIds={ledgerRows.map(({ project, branch }) => `${project.projectKey ?? '\u0000none'}${branch ? `\u0000${branch.branch.key}` : ''}`)}
+        subRows={ledgerRows.map(({ branch }) => branch !== undefined)}
+        proportionColors={ledgerRows.map(() => usageAmountBarFill(appTheme))}
+        proportionAppearance={AMOUNT_BAR}
+        rowTitles={ledgerRows.map(({ project, branch }) => branch ? branchTitle(branch)
+          : { strong: table ? projectTitle(project) : projectLabel(project.projectKey) })}
+        rowTags={ledgerRows.map(({ branch }) => branch ? branchTag(branch) : undefined)}
         // A narrow card's row is one line, name and who worked on it, then the facts beneath; the row itself opens its
         // detail, so it carries no caret (lab d2work-P). The table keeps the caret beside its name.
-        rowLeads={projects.map((row) => (
+        rowLeads={ledgerRows.map(({ project, branch }) => branch ? <UsageWorkRowLead icon="git-branch" /> : (
           <UsageWorkRowLead
-            expanded={compact ? undefined : disclosures.isOpen(`project:${row.projectKey ?? ''}`)}
+            expanded={compact ? undefined : isOpen(project)}
             icon="folder"
           />
         ))}
-        rowTrails={projects.map((row) => projectMarks(row))}
+        rowTrails={ledgerRows.map(({ project, branch }) => branch ? <UsageWorkMarks fitWidth agentIds={branch.agentIds}
+          providers={branch.providers} serverId={props.serverId} /> : projectMarks(project))}
         columns={!table ? [
           { label: t('usage.board.work.allProjects') },
           { label: metricLabel, proportion: true },
@@ -439,12 +499,12 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
         ] : [
           { label: t('usage.board.work.projectColumn') },
           { label: t('usage.board.work.agentsUsedColumn'), marks: true },
-          { label: t('usage.board.work.funnelSessions') },
-          ...(anyLinked ? [{ label: t('usage.board.page.mergedPrs') }] : []),
-          ...(linkedColumns ? [{ label: t('usage.board.page.perMergedPr'), trailing: true }] : []),
-          { label: metricLabel, proportion: true },
+          { label: t('usage.board.work.sessionsColumn'), quiet: true },
+          ...(anyLinked ? [{ label: t('usage.board.page.mergedPrs'), quiet: true, trailing: true, tag: !linkedColumns }] : []),
+          ...(linkedColumns ? [{ label: t(dollars ? 'usage.board.work.perMergedPrMoneyColumn' : 'usage.board.page.perMergedPr'), trailing: true, quiet: false, tag: true }] : []),
+          { label: worthLabel, proportion: true, quiet: false },
         ]}
-        rows={projects.map((row) => !table ? [
+        rows={ledgerRows.map(({ project: row, branch }) => branch ? projectBranchCells(branch) : !table ? [
           projectLabel(row.projectKey),
           compact ? compactCell(row.amount, row.moneyBasis) : cell(row.amount, row.moneyBasis),
           [(allocationRead && anyLinked) || row.outcomes.length > 0
@@ -455,8 +515,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
           // Unread links leave each row's unlinked part unknown: the total says so once (acceptance 1122 #57).
           ...(linkedColumns ? [notLinkedCell(row)] : []),
         ] : [
-          // A shared Project name keeps its place beside it, as the rows' quiet line does.
-          projectWhere(row.projectKey),
+          projectTitle(row),
           identityNames(row),
           row.sessionIds.length,
           ...(anyLinked ? [allocationRead || row.outcomes.length > 0 ? mergedIn([row]) : '—'] : []),
@@ -472,12 +531,15 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
           ...(linkedColumns ? [perMergedCell(summary.total, summary.moneyBasis ?? null, mergedIn(summary.projects))] : []),
           cell(summary.total, summary.moneyBasis ?? null),
         ] : undefined}
-        rowDatums={projects.map(row => combineDatums(projectWhere(row.projectKey), [
+        rowDatums={ledgerRows.map(({ project: row, branch }) => branch
+          ? withIdentityDatum(branch, usageWorkBranchName(branch.branch.branch.ref), branchDatum(branch)) : combineDatums(projectWhere(row.projectKey), [
           datum(metricLabel, row.amount, row.moneyBasis),
           allocationRead && anyLinked ? datum(t('usage.board.work.notLinked'), row.unallocated, row.unallocatedBasis) : null,
         ]))}
         renderIdentity={(_cells, visual, index, rowLabel) => {
-          const row = projects[index]!;
+          const { project: row, branch } = ledgerRows[index]!;
+          // The branch's own row, with its commit and Sessions, stands in Branches below.
+          if (branch) return visual;
           const id = `project:${row.projectKey ?? ''}`;
           return <HappierPressable accessibilityLabel={rowLabel ?? projectWhere(row.projectKey)} expanded={disclosures.isOpen(id)}
             testID={`${props.testID}.project.${row.projectKey ?? 'none'}.toggle`} onPress={() => disclosures.toggle(id)}>
@@ -485,12 +547,14 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
           </HappierPressable>;
         }}
         renderRow={(_cells, visual, index) => {
-          const row = projects[index]!;
-          const id = `project:${row.projectKey ?? ''}`;
-          const testID = `${props.testID}.project.${row.projectKey ?? 'none'}`;
+          const { project: row, branch, last } = ledgerRows[index]!;
+          if (branch && !last) return visual;
+          const testID = projectTestID(row);
           return (
+            // The project's own row keeps this wrapper while its branches take the detail over, so opening it never remounts
+            // the row under the pointer or the focus.
             <UsageWorkDisclosure
-              expanded={disclosures.isOpen(id)}
+              expanded={last && isOpen(row)}
               testID={testID}
               detail={() => projectDetail(row, testID)}
             >
@@ -507,33 +571,22 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
         onToggle={() => setShowAllProjects((value) => !value)}
         testID={`${props.testID}.projects.more`}
       />
-      {/* Conservation, right under the projects it adds up: the total (the table's last row at full width), then its two
-          exact parts, then every reason the second is not linked. */}
-      {withConservationDetail(<View
-        // The table's own last row is the total, already ruled from the rows: its parts and notes follow it unruled.
-        style={table || totalSaidAbove ? styles.conservationParts : styles.conservation}
+      {/* The total right under the projects it adds up. The table's own last row is that total, so nothing stands under a
+          table; each project opens into its linked and unlinked parts. */}
+      {table ? null : withConservationDetail(<View
+        style={totalSaidAbove ? styles.conservationParts : styles.conservation}
         testID={`${props.testID}.conservation`}
         accessible
         accessibilityLabel={[
           `${t('usage.board.work.allProjects')}: ${format(summary.total)}`,
-          ...(allocationStatus ? [allocationStatus] : showAllocationParts ? [
-            ...(linksReadAt ? [linksReadAt] : []),
-            t('usage.board.work.conservation', {
-              allocated: format(summary.allocated, summary.allocatedBasis),
-              unallocated: format(summary.unallocated, summary.unallocatedBasis),
-            }),
-            ...reasons.map(reason =>
-              `${format(summary.unallocatedByReason[reason], summary.unallocatedReasonBases[reason])} ${usageWorkAllocationReasonLabel(reason)}`),
-          ] : []),
+          ...(allocationStatus ? [allocationStatus] : []),
         ].join(', ')}
       >
-        {/* Nothing linked: every part would repeat the total, so the total is said once with one
-            sentence (and its single reason, when there is one). A single project row already shows it. */}
         {allocationStatus ? (
           <>
-            {/* The status rides the total's own line (78 N11): the table's last row carries it; the rows' total line
-                says it beside "All projects"; a single project row has no total line, so it stands alone. */}
-            {summary.projects.length > 1 && !table ? (
+            {/* The status rides the total's own line (78 N11), beside "All projects"; a single project row has no total
+                line, so it stands alone. */}
+            {summary.projects.length > 1 ? (
               <View style={styles.line}>
                 <Text style={[styles.totalLabel, title, styles.totalLabelWithStatus]} numberOfLines={2}>
                   {t('usage.board.work.allProjects')}
@@ -542,58 +595,41 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
                 <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
               </View>
             ) : null}
-            {summary.projects.length > 1 || table || totalSaidAbove ? null : (
+            {summary.projects.length > 1 || totalSaidAbove ? null : (
               <Text style={[styles.reasonLabel, caption]}>{allocationStatus}</Text>
             )}
           </>
         ) : (
-          <>
-            {table ? null : <View style={styles.line}>
-              <Text style={[styles.totalLabel, title]}>{t('usage.board.work.allProjects')}</Text>
-              <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
-            </View>}
-            {showAllocationParts ? <>
-              {totalNoteText ? <Text style={[styles.reasonLabel, caption]}>{totalNoteText}</Text> : null}
-              <View style={styles.line}>
-                <Text style={[styles.partLabel, caption]}>{t('usage.board.work.linkedToPrs')}</Text>
-                <Text style={[styles.partValue, caption]}>{format(summary.allocated, summary.allocatedBasis)}</Text>
-              </View>
-              <View style={styles.line}>
-                <Text style={[styles.partLabel, caption]}>{t('usage.board.work.notLinked')}</Text>
-                <Text style={[styles.partValue, caption]}>{format(summary.unallocated, summary.unallocatedBasis)}</Text>
-              </View>
-              {reasons.map((reason) => (
-                <View key={reason} style={[styles.line, styles.reason]}>
-                  <Text style={[styles.reasonLabel, caption]}>
-                    {usageWorkAllocationReasonLabel(reason)}
-                  </Text>
-                  <Text style={[styles.reasonValue, caption]}>
-                    {format(summary.unallocatedByReason[reason], summary.unallocatedReasonBases[reason])}
-                  </Text>
-                </View>
-              ))}
-            </> : null}
-          </>
+          <View style={styles.line}>
+            <Text style={[styles.totalLabel, title]}>{t('usage.board.work.allProjects')}</Text>
+            <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
+          </View>
         )}
       </View>)}
       {summary.branches.length > 0 ? (
         <View style={styles.section}>
-          <UsageWorkSectionTitle caption={summary.branches.some(branch => branch.retainedChanges.length > 0)
-            ? t('usage.board.work.linesKeptMethod') : undefined}>{t('usage.board.work.branches')}</UsageWorkSectionTitle>
+          <UsageWorkSectionTitle caption={props.query.metric === 'cost' ? t('usage.board.work.branchesCaption') : undefined}>
+            {t('usage.board.work.branchesTitle')}
+          </UsageWorkSectionTitle>
           <ProjectCollection
             theme={theme}
-            label={t('usage.board.work.branches')}
+            label={t('usage.board.work.branchesTitle')}
             testID={`${props.testID}.branches`}
             density={density}
             showProportionShares={false}
             valueFormatter={format}
             rowIds={summary.branches.map((row) => row.branch.key)}
-            rowLeads={summary.branches.map((row) => (
-              <UsageWorkRowLead
-                expanded={compact ? undefined : disclosures.isOpen(`branch:${row.branch.key}`)}
-                icon="git-branch"
-              />
-            ))}
+            // What went into a branch closed without a merge keeps its amount, on a danger bar (lab d2work).
+            proportionColors={summary.branches.map(row => row.linkedPullRequests.length > 0
+              && row.linkedPullRequests.every(pullRequest => readUsageWorkPullRequestState(pullRequest) === 'closed')
+              ? fadeThemeColor(appTheme.colors.state.danger.foreground, CLOSED_BAR_SHARE) : usageAmountBarFill(appTheme))}
+            proportionAppearance={AMOUNT_BAR}
+            // A phone's one line holds the name and who worked on it (lab d2work-P); what the work is called opens with the row.
+            rowTitles={summary.branches.map(row => table ? branchTitle(row) : { strong: usageWorkBranchName(row.branch.branch.ref) })}
+            barless={!table}
+            rowTags={summary.branches.map(branchTag)}
+            // The row itself opens its detail, so a branch carries no caret (lab d2work).
+            rowLeads={summary.branches.map(() => <UsageWorkRowLead icon="git-branch" />)}
             rowTrails={summary.branches.map((row) => (
               <UsageWorkMarks fitWidth
                 agentIds={row.agentIds}
@@ -602,34 +638,32 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
               />
             ))}
             columns={table ? branchTableColumns : branchColumns}
-            rows={summary.branches.map((row) => table ? branchTableCells(row) : branchCells(row, true))}
-            {...(table ? { rowTags: summary.branches.map(branchTag) } : {})}
+            rows={summary.branches.map((row) => table ? branchTableCells(row) : branchCells(row, false))}
             rowDatums={summary.branches.map(branchDatum)}
             renderIdentity={(_cells, visual, index, rowLabel) => {
               const row = summary.branches[index]!;
               const id = `branch:${row.branch.key}`;
-              const name = rowLabel ?? usageWorkBranchName(row.branch.branch.ref);
-              const head = table ? branchHead(row) : null;
-              return <HappierPressable accessibilityLabel={head ? `${name}, ${head}` : name} expanded={disclosures.isOpen(id)}
+              return <HappierPressable accessibilityLabel={rowLabel ?? usageWorkBranchName(row.branch.branch.ref)} expanded={disclosures.isOpen(id)}
                 testID={`${props.testID}.branch.${row.branch.key}.toggle`} onPress={() => disclosures.toggle(id)}>
                 {visual}
-                {head ? <Text style={[styles.reasonLabel, caption]} numberOfLines={1}>{head}</Text> : null}
               </HappierPressable>;
             }}
             renderRow={(_cells, visual, index) => {
               const row = summary.branches[index]!;
               const id = `branch:${row.branch.key}`;
               const testID = `${props.testID}.branch.${row.branch.key}`;
-              const meta = table ? branchPullRequests(row) : compact
-                ? [branchProjects(row), branchPerSession(row), branchHead(row), branchPullRequests(row)].filter(Boolean).join(' · ')
-                : '';
+              // Everything the one line leaves out: where it ran, its commit, the change it kept and each PR by name.
+              const meta = [branchWhere(row), branchHead(row),
+                usageWorkRetainedChangeLine(row.retainedChanges, row.branch.branch.headSha), branchPullRequests(row)].filter(Boolean).join(' · ');
+              const partlyKept = row.retainedChanges.some(change => change.status === 'partial');
               return (
                 <UsageWorkDisclosure
                   expanded={disclosures.isOpen(id)}
                   testID={testID}
                   detail={() => (
                     <>
-                      {meta ? <Text style={[styles.reasonLabel, caption]} testID={`${testID}.meta`}>{meta}</Text> : null}
+                      <Text style={[styles.reasonLabel, caption]} testID={`${testID}.meta`}>{meta}</Text>
+                      {partlyKept ? <Text style={[styles.reasonLabel, caption]}>{t('usage.board.work.linesKeptMethod')}</Text> : null}
                       {identityLine(row, testID)}
                       {row.commits.length > 0 ? (
                         <View style={styles.group}>
@@ -712,6 +746,7 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border.default,
   },
   conservationParts: { gap: theme.space.s4 },
+  parts: { gap: theme.space.s4, maxWidth: 420 },
   line: {
     flexDirection: 'row',
     alignItems: 'baseline',

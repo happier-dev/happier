@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { answerReader } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 
@@ -92,7 +93,7 @@ const pendingCounts = {
   pendingVersion: z.number().check(z.int(), z.nonnegative()),
 };
 const providerDeliveryState = z.strictObject({ mode: z.literal('provider'), unresolved: z.boolean() });
-const materializedMessage = z.strictObject({
+const materializedMessageFields = {
   id: z.nullable(z.string().check(z.minLength(1))),
   seq: z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
   localId: PendingLocalIdSchema,
@@ -100,17 +101,16 @@ const materializedMessage = z.strictObject({
   content: StrictSessionStoredMessageContentEnvelopeSchema,
   requestedAction: PendingRequestedActionV1Schema,
   providerAction: PendingProviderActionSchema,
-  inputAdmissionReceipt: z.optional(z.nullable(SessionInputAdmissionReceiptV1Schema)),
   createdAt: z.number().check(z.int(), z.nonnegative()),
   updatedAt: z.number().check(z.int(), z.nonnegative()),
-});
+};
 
-export const SessionPendingExecutionRunMaterializeNextResponseV2Schema = lazyZodSchema(() => z.union([
+const materializeNextResponse = <Receipt extends z.ZodMiniType>(receipt: Receipt) => z.union([
   z.strictObject({
     ...targetEchoFields, ...pendingCounts,
     ok: z.literal(true), didMaterialize: z.literal(true), didWrite: z.boolean(),
     authorAccountId: z.nullable(z.string().check(z.minLength(1))),
-    message: materializedMessage,
+    message: z.strictObject({ ...materializedMessageFields, inputAdmissionReceipt: z.optional(receipt) }),
     waitingSendNowLocalIds: z.optional(z.array(PendingLocalIdSchema)),
     deliveryState: providerDeliveryState,
   }),
@@ -130,14 +130,28 @@ export const SessionPendingExecutionRunMaterializeNextResponseV2Schema = lazyZod
     v: z.literal(2), ok: z.literal(false), error: z.literal('transaction-unavailable'),
     retryAfterMs: z.number().check(z.int(), z.nonnegative()),
   }),
-]).check(z.superRefine((value, context) => {
+]);
+export const SessionPendingExecutionRunMaterializeNextResponseV2Schema = lazyZodSchema(() =>
+  materializeNextResponse(z.nullable(SessionInputAdmissionReceiptV1Schema)).check(z.superRefine((value, context) => {
   if (!value.ok || !value.didMaterialize) return;
   const receipt = value.message.inputAdmissionReceipt;
-  if (receipt?.issuer === 'authenticatedAccount' && receipt.actorAccountId !== value.authorAccountId) {
+  if (!materializedExecutionRunAuthorMatchesReceipt(value.authorAccountId, receipt)) {
     context.addIssue({ code: 'custom', path: ['authorAccountId'], message: 'Input author must agree with the authenticated admission receipt' });
   }
 })));
 export type SessionPendingExecutionRunMaterializeNextResponseV2 = z.infer<typeof SessionPendingExecutionRunMaterializeNextResponseV2Schema>;
+
+// The Pending reader must retain the claim identity even when it cannot read the receipt.
+export const sessionPendingExecutionRunMaterializeNextAnswer = answerReader(
+  lazyZodSchema(() => materializeNextResponse(z.unknown())),
+);
+
+export function materializedExecutionRunAuthorMatchesReceipt(
+  authorAccountId: string | null,
+  receipt: z.infer<typeof SessionInputAdmissionReceiptV1Schema> | null | undefined,
+): boolean {
+  return receipt?.issuer !== 'authenticatedAccount' || receipt.actorAccountId === authorAccountId;
+}
 
 /** Reuses the established settlement outcome without widening its V1 envelope. */
 export const SessionPendingExecutionRunAcceptedResponseV2Schema = lazyZodSchema(() => z.strictObject({
@@ -146,22 +160,27 @@ export const SessionPendingExecutionRunAcceptedResponseV2Schema = lazyZodSchema(
 }));
 export type SessionPendingExecutionRunAcceptedResponseV2 = z.infer<typeof SessionPendingExecutionRunAcceptedResponseV2Schema>;
 
+const pendingBlockRecipient = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ParticipantExecutionRunRecipientRoutingIdentityV1Schema,
+  z.strictObject({ kind: z.literal('foreground') }),
+]));
+
 /** The current publisher supplies registry evidence; the existing Pending lifecycle owns the transition. */
 export const SessionPendingExecutionRunBlockRequestV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2),
   sessionId: asProtocolZod(SessionIdSchema),
-  recipient: ParticipantExecutionRunRecipientRoutingIdentityV1Schema,
+  recipient: pendingBlockRecipient,
   localId: PendingLocalIdSchema,
   reason: z.union([PendingDeliveryBlockedReasonSchema, z.literal('preparation_pending')]),
   claimUpdatedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
 }).check(z.refine(request => request.reason === 'preparation_pending'
   ? request.claimUpdatedAt !== undefined && request.runtimeIssueV1 === undefined
-  : request.claimUpdatedAt === undefined)));
+  : request.recipient.kind === 'execution_run' && request.claimUpdatedAt === undefined)));
 export type SessionPendingExecutionRunBlockRequestV2 = z.infer<typeof SessionPendingExecutionRunBlockRequestV2Schema>;
 export const SessionPendingExecutionRunBlockResponseV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2),
-  recipient: ParticipantExecutionRunRecipientRoutingIdentityV1Schema,
+  recipient: pendingBlockRecipient,
   localId: PendingLocalIdSchema,
   result: z.union([
     z.strictObject({ ok: z.literal(true), didUpdate: z.boolean(), ...pendingCounts }),

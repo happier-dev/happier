@@ -29,7 +29,6 @@ describe('Triage prepared New Session authoring', () => {
 
     it('admits the source preparation role from mounted UI before opening the exact prepared workspace', async () => {
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
         const values = createTriageSourceV1Fixture();
         const prepared = values.prepareReviewWorkspaceResult;
         if (prepared.kind !== 'prepared') throw new Error('Expected a prepared workspace fixture');

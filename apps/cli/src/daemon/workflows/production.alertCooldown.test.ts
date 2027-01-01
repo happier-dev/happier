@@ -119,5 +119,7 @@ it.each([
       envelope: parseWorkflowStoredContentEnvelopeV1(initializedRoot?.contentEnvelope),
       binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: initializedRoot!.id,
         sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' } });
-    expect(opened).toMatchObject({ kind: 'available', content: { alertConditionStates: priorState } });
+    expect(opened).toMatchObject({ kind: 'available', content: { alertConditionStates: {
+      notice: { ...priorState.notice, lastObservedPeriodTo: shadowed ? 0 : priorState.notice.lastObservedPeriodTo },
+    } } });
   });

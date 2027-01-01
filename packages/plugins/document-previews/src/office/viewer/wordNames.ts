@@ -13,17 +13,15 @@ function words(content: readonly ParagraphContent[]): string {
 }
 
 /** "The second paragraph" as a reader counts: whole sentences under one heading, not the date, the greeting or the signature. */
-export function wordParagraphName(
-    document: Document, styles: ReturnType<typeof createStyleResolver>, paragraph: number,
+export function nameParagraph(
+    paragraphs: Iterable<Readonly<{ paragraph: number; text: string; heading: boolean }>>, paragraph: number,
 ): OfficeParagraphName | undefined {
     let heading: string | undefined;
     let count = 0;
     let nth: number | undefined;
-    for (const [index, block] of document.package.document.content.entries()) {
-        if (block.type !== 'paragraph') continue;
-        const text = words(block.content).trim();
-        const { outlineLevel } = { ...styles.resolveParagraphStyle(block.formatting?.styleId).paragraphFormatting, ...block.formatting };
-        if (text && outlineLevel !== undefined && outlineLevel < 9) {
+    for (const entry of paragraphs) {
+        const text = entry.text.trim();
+        if (text && entry.heading) {
             if (nth !== undefined) break;
             heading = text;
             count = 0;
@@ -31,7 +29,20 @@ export function wordParagraphName(
         }
         if (!wholeSentence.test(text)) continue;
         count++;
-        if ((block.sourceOrdinal ?? index) === paragraph) nth = count;
+        if (entry.paragraph === paragraph) nth = count;
     }
     return nth === undefined ? undefined : { nth, of: count, ...(heading && { heading }) };
+}
+
+export function wordParagraphName(
+    document: Document, styles: ReturnType<typeof createStyleResolver>, paragraph: number,
+): OfficeParagraphName | undefined {
+    function* paragraphs() {
+        for (const [index, block] of document.package.document.content.entries()) {
+            if (block.type !== 'paragraph') continue;
+            const { outlineLevel } = { ...styles.resolveParagraphStyle(block.formatting?.styleId).paragraphFormatting, ...block.formatting };
+            yield { paragraph: block.sourceOrdinal ?? index, text: words(block.content), heading: outlineLevel !== undefined && outlineLevel < 9 };
+        }
+    }
+    return nameParagraph(paragraphs(), paragraph);
 }

@@ -28,8 +28,13 @@ export {
   PLUGIN_UI_HOST_API_VERSIONS_V1,
   isPluginUiHostMethodSupportedInVersionV1,
   PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1,
+  PLUGIN_UI_HOST_API_COPY_PICTURE_RANGE_V1,
   PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1,
+  PLUGIN_UI_HOST_API_ASSIGNMENT_START_RANGE_V1,
+  PLUGIN_UI_HOST_API_ASSIGNMENT_START_VERSION_V1,
   PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
+  PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_RANGE_V1,
+  PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_VERSION_V1,
   PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1,
   PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1,
   PLUGIN_UI_HOST_API_VERSION_V1,
@@ -107,13 +112,15 @@ export {
   PluginUiHostReadReferenceV1Schema,
   PluginUiReadAuthorityReferenceV1Schema,
   type PluginUiReadAuthorityReferenceV1,
-  PluginUiActionOperationHostReadResultV1Schema,
-  PluginUiActionOperationHostReadResultV1ProtocolSchema,
-  type PluginUiActionOperationHostReadResultV1,
   type PluginUiHostReadReferenceV1,
   type PluginUiDisposeHostResourceRequestV1,
   type PluginUiResourceSubscriptionEventV1,
 } from './subscriptions.js';
+export {
+  PluginUiActionOperationHostReadResultV1Schema,
+  PluginUiActionOperationHostReadResultV1ProtocolSchema,
+  type PluginUiActionOperationHostReadResultV1,
+} from './actionOperationHostRead.js';
 /**
  * Composer values are decoded by a mounted guest at the negotiated Host API
  * boundary. They stay on this browser-safe entry for the same reason as

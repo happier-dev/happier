@@ -104,6 +104,10 @@ action's tooltip and accessible name). When even the glyphs do not fit, it keeps
 the first ones and the primary and folds the rest under ⋯. There is no prop for
 this; a status or a Stop label keeps its words.
 
+When the picked rows need a decision instead of a verb, give the bar a
+`question` and its answers a `card` (a picture and one line). The answers stand
+as cards under the count, and the bar's other actions wait under ⋯.
+
 `isItemSelectable` excludes placeholders, continuation rows, or other
 ineligible records from toggle, range, and select-all while leaving them
 readable. Built-in List search retains chosen rows hidden by that search.
@@ -1542,7 +1546,9 @@ value), the value rows are the body. `formatX` sets the x wording on the axis,
 rows and guides; `formatY` sets the y value's wording with its unit ("0
 merged") in the rows, a point's reading and the readout, where it is then read
 without the y heading; `basis` is said once, as the caption above the plot, and each
-amount is read aloud with it once.
+amount is read aloud with it once. `yTicks` (`value`, `label`) draws the y scale's own
+lines and labels, and `rate` (`yPerX`, `label`) draws one dashed line of equal
+return with its name in the legend.
 
 ### CapacityBar
 
@@ -2709,6 +2715,9 @@ A `Collection` detail is pushed by the Collection itself, so it draws that same
 footer through `DetailsPaneFooter`: when `renderDetail` receives `pushed: true`,
 end the detail's own full-height column with
 `<DetailsPaneFooter>{primary}</DetailsPaneFooter>` after the part that scrolls.
+On a page that is one `ScrollArea` (the list scrolls with its header), end the detail
+the same way: Happier draws the footer at the end of that area, so it stays in reach.
+A `DetailsPane` opened there covers the visible page and scrolls on its own.
 Beside the list or in the host's details pane `pushed` is `false`: draw no footer
 and keep the primary in the details header's `actions`.
 
@@ -3440,9 +3449,9 @@ contract. Do not run a second platform-specific bundler.
 Artifact targets are not a mobile/tablet availability promise. The current host
 registry admits every declared UI binding on web/desktop and native tablet. On
 native phone it admits only `appPage`/`app`, `settingsPage`/`app`, App and
-Session `rightSidebarTab`, `browserPanel`/`browser`, and
-`servicesPanel`/`services`; Project phone and the other pane cells remain
-unavailable. Let the mount result describe the exact outcome rather than
+Session `rightSidebarTab`, Session and Project `detailsTab` and `detailsPane`,
+`browserPanel`/`browser`, and `servicesPanel`/`services`; the other pane cells
+remain unavailable. Let the mount result describe the exact outcome rather than
 inventing a plugin-local fallback. Loaded mobile and tablet host validation is
 separate from source-level admission.
 

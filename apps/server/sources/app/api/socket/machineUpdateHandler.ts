@@ -5,7 +5,7 @@ import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdenti
 import { isDeepStrictEqual } from 'node:util';
 import { ManagedActivityPresenceV1Schema } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { decodeMachineStoredContent, encodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
-import { LOCAL_SERVICE_START_ACTION_ID_V1 } from '@happier-dev/protocol';
+import { isServiceDatabaseFindingStartActionIdV1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { ServiceDatabaseFindingSealedReportV1Schema } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
 import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { CapturedDatabaseFindingV1Schema, SERVICE_DATABASE_FINDING_SOCKET_EVENT,
@@ -41,7 +41,7 @@ import { EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1, type ExternalSessionOperati
 import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, ACTION_OPERATION_SNAPSHOT_PUSH_EVENT_V1, ActionOperationRevisionEphemeralV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { EXTERNAL_SESSION_TRANSCRIPT_INVALIDATION_EVENT_V1, EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1, ExternalSessionTranscriptInvalidationV1Schema, ExternalSessionSourceUnavailableOccurrenceV1Schema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, MachineSessionTerminalCaptureRequestV1Schema, MachineSessionTerminalFinalizeRequestV1Schema, type MachineSessionTerminalCaptureResponseV1, type MachineSessionTerminalFinalizeResponseV1 } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
-import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema,
+import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingMachineAdmissionRequestV1Schema,
     SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, SessionPendingRequesterBootstrapRequestV1Schema,
     type SessionPendingRequesterBootstrapResponseV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendingExecutionRunEnqueueByMachineRequestV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
@@ -53,11 +53,11 @@ import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/ac
 import { areAccountScopedWritesAllowedForFencedRow } from '@/app/encryption/accountScopedWritePolicy';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { enqueuePendingMessageByAuthenticatedMachine, listTimedPendingResetStarts, releasePendingResetStart } from "@/app/session/pending/pendingMessageService";
+import { enqueuePendingMessageByAuthenticatedMachine, readAcceptedRunHandoverByAuthenticatedMachine, readAcceptedWorkflowReturnByAuthenticatedMachine, listTimedPendingResetStarts, releasePendingResetStart } from "@/app/session/pending/pendingMessageService";
 import { accessPendingRequesterBootstrap } from '@/app/session/pending/pendingRequesterBootstrap';
 import { listWaitingGuestStarts, refuseGuestStart } from '@/app/session/pending/guestStartRefusal';
 import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, PendingResetStartReleaseRequestV1Schema, TimedPendingResetStartsReadRequestV1Schema, type PendingResetStartReleaseResponseV1, type TimedPendingResetStartsReadResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { readEmbedVisitorSender, readSessionAccessAuthenticationFromSocket } from '@/app/session/access/sessionAccessAuthentication';
+import { readEmbedVisitorSender, readSessionAccessAuthenticationFromSocket, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { executeExternalSessionHistoricalImportCommand } from "@/app/session/externalSessionHistoricalImportCommand";
 import type { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
@@ -93,7 +93,7 @@ import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMachinePublicationV2Schema, D
 import { postPreparedDiscussionMessageInTx, prepareDiscussionPostMutationAccounts } from '@/app/discussions/mutations';
 import { admitInstalledDiscussionPublisherInTx } from '@/app/discussions/installedPublisherAdmission';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
-import { ExecutionRunMachineActivityV1Schema } from '@happier-dev/protocol/execution/runs/activityV1';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1, ExecutionRunMachineActivityV1Schema } from '@happier-dev/protocol/execution/runs/activityV1';
 import { SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, ScmDiffSummaryMachineResultUpdateSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, LocalServiceTemporaryPreviewStoppedV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import type { LocalServicePreviewRuntime } from '@/app/local/services/preview/runtime';
@@ -172,8 +172,8 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
             publishManagedGuestActivityAvailable({ accountId: userId, machineId, installationId: activityInstallation }),
         ]);
         for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
-        // A Machine that came back already called when its return was stored.
-        if (!presence.wasOffline) emitHostedPresetWake({ kind: 'machine', machineId });
+        // Connect and offline recovery already wake waiting work through the recorder.
+        if (input.continuingBeat && !presence.wasOffline) emitHostedPresetWake({ kind: 'machine', machineId });
     } else {
         await publication;
     }
@@ -212,7 +212,7 @@ export function registerSessionPendingEnqueueHandler(
         request: unknown,
         callback?: (response: unknown) => void,
     ) => {
-        const parsed = (version === 2 ? SessionPendingExecutionRunEnqueueByMachineRequestV2Schema : SessionPendingEnqueueByMachineRequestV1Schema).safeParse(request);
+        const parsed = (version === 2 ? SessionPendingExecutionRunEnqueueByMachineRequestV2Schema : SessionPendingMachineAdmissionRequestV1Schema).safeParse(request);
         const sourceMachineId = readAuthenticatedMachineId(socket);
         if (!parsed.success) {
             callback?.({
@@ -232,14 +232,32 @@ export function registerSessionPendingEnqueueHandler(
                 });
                 return;
             }
-            const { externalAction, ...unsignedRequest } = parsed.data;
-            if (options.runnerPrincipal && (!externalAction
-                || parsed.data.sessionId !== options.runnerPrincipal.sessionId
-                || parsed.data.targetMachineId !== options.runnerPrincipal.machineId
+            const verifiedInstallationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
+            const externalAction = 'operation' in parsed.data ? undefined : parsed.data.externalAction;
+            const targetMachineId = 'targetMachineId' in parsed.data ? parsed.data.targetMachineId : undefined;
+            const scopedWorkflowReturn = parsed.data.startedWorkReturn?.kind === 'workflow_run'
+                && !externalAction && targetMachineId === sourceMachineId && !!verifiedInstallationId;
+            const runHandover = parsed.data.startedWorkReturn?.kind === 'execution_run_handover'
+                ? parsed.data.startedWorkReturn : undefined;
+            const scopedRunHandover = !!runHandover && !externalAction && !!verifiedInstallationId;
+            if (options.runnerPrincipal && ((!externalAction && !scopedWorkflowReturn && !scopedRunHandover)
+                || (scopedRunHandover ? runHandover?.sourceSessionId : parsed.data.sessionId) !== options.runnerPrincipal.sessionId
+                || (scopedRunHandover ? sourceMachineId : targetMachineId) !== options.runnerPrincipal.machineId
                 || !await verifyCurrentMaterializedRunnerPrincipal(options.runnerPrincipal))) {
                 callback?.({ v: version, result: { status: "rejected", code: "session_input_unauthorized" } });
                 return;
             }
+            if ('operation' in parsed.data) {
+                const source = verifiedInstallationId ? { sourceMachineId, sourceInstallationId: verifiedInstallationId } : undefined;
+                const result = source && scopedWorkflowReturn && parsed.data.operation === 'check_workflow_return'
+                    ? await readAcceptedWorkflowReturnByAuthenticatedMachine(parsed.data, source)
+                    : source && scopedRunHandover && parsed.data.operation === 'check_run_handover_return'
+                        ? await readAcceptedRunHandoverByAuthenticatedMachine(parsed.data, source)
+                        : { status: 'rejected', code: 'session_input_unauthorized' } as const;
+                callback?.({ v: version, result });
+                return;
+            }
+            const { externalAction: _externalAction, ...unsignedRequest } = parsed.data;
             let refusalPhase: ExternalActionAuthorizationRefusalPhase | undefined;
             const verifiedInvocation = externalAction
                 ? await verifyExternalActionMachineRpcExecution(externalAction, {
@@ -255,7 +273,7 @@ export function registerSessionPendingEnqueueHandler(
             const proofRefused = options.restrictedInstallationOnly === true
                 && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput !== true
                 && verifiedInvocation?.enrolledWorkflowStepInput !== true
-                && !restrictedQuotaContinuation && !scopedSessionFollowInput
+                && !restrictedQuotaContinuation && !scopedSessionFollowInput && !scopedWorkflowReturn && !scopedRunHandover
                 || externalAction !== undefined && (!verifiedInvocation
                 || verifiedInvocation.principal.accountId !== userId
                     && (verifiedInvocation.binding.custodianAccountId !== userId
@@ -287,10 +305,16 @@ export function registerSessionPendingEnqueueHandler(
                 return;
             }
             const result = await enqueuePendingMessageByAuthenticatedMachine({
+                ...(parsed.data.v === 1 ? {
+                    mayWait: parsed.data.mayWait,
+                    collectionAccountId: verifiedInvocation?.principal.accountId ?? userId,
+                } : {}),
                 ...(parsed.data.startedWorkReturn ? { startedWorkReturn: parsed.data.startedWorkReturn } : {}),
                 ...(restrictedQuotaContinuation ? { restrictedQuotaContinuation } : {}),
                 ...(scopedSessionFollowInput ? { scopedSessionFollowInput } : {}),
                 // The first message of a start by API key comes from the person, but nobody was present for it.
+                ...(!restrictedQuotaContinuation && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput === true
+                    ? { verifiedSessionSpawnFirstInput: true } : {}),
                 ...(!restrictedQuotaContinuation && verifiedInvocation && verifiedInvocation.binding.startedByApiTokenId === undefined
                     && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
                         || verifiedInvocation.verifiedPresentSessionInput === true)
@@ -309,7 +333,7 @@ export function registerSessionPendingEnqueueHandler(
                 ...(parsed.data.nextTurnNote ? { nextTurnNote: parsed.data.nextTurnNote } : {}),
                 accountId: userId,
                 sourceMachineId,
-                sourceInstallationId: readVerifiedMachineSocketInstallationIdFromSocketData(socket.data),
+                sourceInstallationId: verifiedInstallationId,
                 ...(verifiedInvocation && verifiedInvocation.principal.accountId !== userId
                     && parsed.data.targetMachineId !== sourceMachineId ? { onlyForGuestRun: true } : {}),
                 targetMachineId: parsed.data.targetMachineId,
@@ -372,7 +396,9 @@ function registerServiceDatabaseFindingPublication(userId: string, socket: Socke
                 || member.data.workspace.serverId !== await initializeServerIdentityCache()) return { kind: 'rejected' };
             const accountId = await verifyExternalActionMachinePublicationRequester({
                 authorizationToken: raw.authorizationToken, requestId: raw.requestId, custodianAccountId: userId,
-                machineId, installationId, allowsAdmittedAction: actionId => actionId === LOCAL_SERVICE_START_ACTION_ID_V1,
+                machineId, installationId,
+                // Managed Restart launches its reviewed Start child under the signed Restart authorization.
+                allowsAdmittedAction: isServiceDatabaseFindingStartActionIdV1,
             });
             if (!accountId || accountId === userId || accountId !== member.data.accountId
                 || connection.signal.aborted) return { kind: 'rejected' };
@@ -554,7 +580,27 @@ export function machineUpdateHandler(
                 return;
             }
             const reviewedPublication = parsed.data.publication;
-            const append = { actorAccountId: userId, authentication: readSessionAccessAuthenticationFromSocket(socket),
+            let actorAccountId = userId;
+            let authentication = readSessionAccessAuthenticationFromSocket(socket);
+            let requesterApprovalArtifactId: string | undefined;
+            if (parsed.data.operation === 'approved_replay' && parsed.data.requesterAuthorizationToken) {
+                const { draftReview } = parsed.data.publication;
+                let requesterAuthentication: SessionAccessAuthentication | undefined;
+                const requesterAccountId = await verifyExternalActionMachinePublicationRequester({
+                    authorizationToken: parsed.data.requesterAuthorizationToken, custodianAccountId: userId, machineId, installationId,
+                    approvedDiscussionReplayArtifactId: draftReview.artifactId,
+                    onVerifiedRequesterAuthentication: verified => { requesterAuthentication = verified; },
+                });
+                if (!requesterAccountId || !requesterAuthentication || !socket.connected
+                    || draftReview.decidingAccountId !== requesterAccountId) {
+                    respond({ v: 1, ok: false, error: 'discussion_post_denied' });
+                    return;
+                }
+                actorAccountId = requesterAccountId;
+                authentication = { ...requesterAuthentication, externalActionExecutionAuthorized: true };
+                requesterApprovalArtifactId = draftReview.artifactId;
+            }
+            const append = { actorAccountId, authentication, requesterApprovalArtifactId,
                 discussionId: reviewedPublication.discussionId, request: reviewedPublication.request, draftReview: reviewedPublication.draftReview,
                 ...(reviewedPublication.terminalReturn ? { terminalReturn: reviewedPublication.terminalReturn } : {}),
                 ...(reviewedPublication.replyReturn ? { replyReturn: reviewedPublication.replyReturn } : {}),
@@ -563,10 +609,10 @@ export function machineUpdateHandler(
                     ...(reviewedPublication.runId ? { runId: reviewedPublication.runId } : {}),
                     ...(reviewedPublication.toolCallId ? { toolCallId: reviewedPublication.toolCallId } : {}) } };
             const result = await inTx(async tx => {
-                // The installed owner replays a reviewed body or an accepted
-                // Workflow original; neither impersonates a live Session publisher.
-                const admission = await admitInstalledDiscussionPublisherInTx(tx, { accountId: userId, machineId, installationId,
-                    source: { sessionId: reviewedPublication.sessionId, sourceSession: reviewedPublication.sourceSession },
+                const admission = await admitInstalledDiscussionPublisherInTx(tx, {
+                    accountId: actorAccountId, custodianAccountId: userId, machineId, installationId,
+                    source: { sessionId: reviewedPublication.sessionId, sourceSession: reviewedPublication.sourceSession,
+                        workflowRunId: reviewedPublication.replyReturn?.workflow?.runId },
                     lockAuthority: true });
                 if (!admission.ok) return null;
                 return postPreparedDiscussionMessageInTx(tx, append);
@@ -1046,7 +1092,7 @@ export function machineUpdateHandler(
         }
     });
 
-    socket.on('execution-run-updated', async (data: unknown) => {
+    socket.on('execution-run-updated', async (data: unknown, ack?: () => void) => {
         try {
             websocketEventsCounter.inc({ event_type: 'execution-run-updated' });
             const parsed = ExecutionRunMachineActivityV1Schema.safeParse(data);
@@ -1057,11 +1103,14 @@ export function machineUpdateHandler(
                 ? await verifyExternalActionMachinePublicationRequester({ authorizationToken: parsed.data.executionAuthorizationToken,
                     custodianAccountId: userId, machineId, installationId: parsed.data.installationId }) : userId;
             if (!recipientAccountId) return;
-            eventRouter.emitEphemeral({ userId: recipientAccountId, payload: { type: 'execution-run-updated', machineId,
-                runId: parsed.data.runId }, recipientFilter: { type: 'user-scoped-only' } });
+            const type = parsed.data.transcriptChanged ? EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 : 'execution-run-updated';
+            eventRouter.emitEphemeral({ userId: recipientAccountId, payload: { type, machineId, runId: parsed.data.runId },
+                recipientFilter: { type: 'user-scoped-only' } });
         } catch {
             log({ module: 'websocket', level: 'error', event: 'execution-run-updated', errorCode: 'internal_error' },
                 'Machine Run activity handling failed.');
+        } finally {
+            if (typeof ack === 'function') ack();
         }
     });
 

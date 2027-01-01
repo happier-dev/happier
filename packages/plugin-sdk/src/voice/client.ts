@@ -397,7 +397,12 @@ export type VoiceRealtimeCanonicalEvent =
     | Readonly<{ type: 'assistant_output_started'; itemId?: string; responseId?: string }>
     /** `interrupted`: the sound ended before the reply was heard in full. */
     | Readonly<{ type: 'assistant_output_stopped'; responseId?: string; interrupted?: true }>
-    | Readonly<{ type: 'transcript'; event: VoiceTranscriptCanonicalEvent }>
+    | Readonly<{
+        type: 'transcript';
+        event: VoiceTranscriptCanonicalEvent;
+        /** The provider's reply identity when this event carries text output for it. */
+        responseId?: string;
+    }>
     | Readonly<{
         type: 'tool_calls';
         /** Independent response identity; omitted when the vendor exposes only call identities. */
@@ -488,7 +493,8 @@ export type PluginVoiceAgentSessionRealtimeService = Readonly<{
         options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<AgentSessionRealtimeAvailability>;
     start(
-        input: AgentSessionRealtimeStartInput,
+        /** The host prepares the Session's context itself. */
+        input: Pick<AgentSessionRealtimeStartInput, 'transport'>,
         options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<AgentSessionRealtimeStartResult>;
 }>;
@@ -614,18 +620,22 @@ export type RealtimeVoiceProviderRuntime = Readonly<{
     dispose?(): Promise<void> | void;
     encodePostCancelControls?(playback?: Readonly<{ itemId: string; playedMs: number }>): readonly VoiceRealtimeJsonValue[];
     encodePostBargeInControls?(): readonly VoiceRealtimeJsonValue[];
-    encodeContextUpdate(text: string): readonly VoiceRealtimeJsonValue[];
+    /** Turn context applies to the current answer when supported by the provider. */
+    encodeContextUpdate(text: string, scope?: 'turn'): readonly VoiceRealtimeJsonValue[];
+    /** Retire pictures from the previous shared source for future provider requests. */
+    encodeClearSharedImage?(): VoiceRealtimeJsonValue;
     /**
      * Encode one user turn. Element zero is the user-input acceptance
      * control; later elements may continue/start the provider response. The
      * host persists the accepted user row between those two phases.
      * `typedByPerson` is set only for words the person typed; a picture sent with
      * speech and turns the host writes come without it, and are answered aloud.
+     * `continuesPersonTurn` is set for host-authored instructions continuing the current turn.
      */
     encodeTextTurn(
         text: string,
         images?: readonly import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart[],
-        turn?: Readonly<{ typedByPerson?: true }>,
+        turn?: Readonly<{ typedByPerson?: true; continuesPersonTurn?: true }>,
     ): readonly VoiceRealtimeJsonValue[];
     /** Positive capability and disclosure destination of the open provider connection. */
     readImageTurnDestination?(): string | null;

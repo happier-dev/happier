@@ -240,6 +240,25 @@ it('does not disclose unknown Home refusal metadata or classify bearer authentic
     }
 });
 
+it.each([
+    { status: 409, refusal: { ok: false, error: 'deployment_conflict' } },
+    { status: 503, refusal: { ok: false, error: 'broker_operation_unavailable', errorCode: 'broker_operation_unavailable' } },
+])('preserves a typed hosted Rollback admission refusal (HTTP $status)', async ({ status, refusal }) => {
+    const input = { serverId: 'home', environmentId: 'environment', targetLinkId: 'runtime',
+        deploymentId: 'previous-deploy',
+        hostedCredential: { resourceId: 'saved-secret', resourceRevision: 1 }, requestKey: 'restore' };
+    const home = vi.spyOn(axios, 'request').mockResolvedValue({ status, data: refusal });
+    const deps = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: async () => null,
+        resolveRequestHeaders: () => ({}), async dispatchReceipt() { throw new Error('Home did not accept Rollback'); } });
+    await expect(deps.deploymentAction!('deployments.rollback', input, {})).resolves.toMatchObject({
+        ...refusal, effectAttempted: false,
+    });
+    expect(home).toHaveBeenCalledWith(expect.objectContaining({
+        method: 'POST', url: 'https://home.test/v1/deployments/environments/environment/rollback',
+    }));
+    expect(home).toHaveBeenCalledTimes(1);
+});
+
 it('forwards a public recorded backup id and preserves native restore refusal without code-only dispatch', async () => {
     const input = { serverId: 'home', environmentId: 'environment', targetLinkId: 'runtime', expectedRevision: 1,
         expectedTargetLinkRevision: 1, requestKey: 'recovery', contentArtifactId: 'candidate', contentHeaderVersion: 1,
@@ -766,7 +785,7 @@ it('retains the Environment address when reviewed teardown fails before a receip
     expect(await deps.deploymentAction!('deployments.teardown', input, {
         operationAcceptance: { operationId: 'teardown-operation', accept() {} },
         operationOwnerUpdate: { update },
-    })).toEqual({ ok: false, error: 'deployment_conflict' });
+    })).toEqual({ ok: false, error: 'deployment_conflict', effectAttempted: false });
     expect(update).toHaveBeenCalledWith({
         subjectLabel: 'Preview',
         domainRef: reference,

@@ -62,7 +62,8 @@ it.each([
       credentials: { token: 'token' } as never,
       behavior: resolveCodingPromptBehaviorV1({}),
       requester: {}, metadata: null, sessionId: 's1', sessionAgentTargetKey: 'agent:codex',
-      userText: '\n  Fix the   build on Linux\n\nHere is the log: …', signal: new AbortController().signal, isCurrent: () => true,
+      userText: '<happier_input_context v="1">\nsource_kind="host"\n</happier_input_context>\n\nFix the build on Linux',
+      displayText: '\n  Fix the   build on Linux\n\nHere is the log: …', signal: new AbortController().signal, isCurrent: () => true,
       isTranscriptKeptOutsideHome: () => false,
     });
     expect(metadata.summary).toMatchObject({ text: 'Fix the build on Linux', source: 'background_task' });

@@ -90,8 +90,8 @@ it('budgets late reminder and Workspace catalog readers during Cold Home', async
     const completeProjection = buildSessionOrganizationSnapshotQuery(createSessionListOrganizationSnapshotRequest());
     function ColdHome({ catalog, visible }: Readonly<{ catalog: readonly CompactAppDestination[]; visible: boolean }>) {
         const local = useWorkspaceState({ initialTab, windowId: 'cold-home-budget', persistLayout: false });
-        const { tabSyncStatus } = useWorkspaceTabSync({ local, enabled: true, catalog });
-        return React.createElement('ColdHome', { tabSyncStatus, visible });
+        const { sharedTabs, tabSyncStatus } = useWorkspaceTabSync({ local, enabled: true, catalog });
+        return React.createElement('ColdHome', { sharedTabs, tabSyncStatus, visible });
     }
     const mounted: {
         account?: Awaited<ReturnType<typeof serveAccountHomes>>;
@@ -123,7 +123,7 @@ it('budgets late reminder and Workspace catalog readers during Cold Home', async
                         credentials, children: React.createElement(ColdHome, { catalog, visible }),
                     });
                 const screen = mounted.screen = await renderScreen(render([], true));
-                await waitForHomeGovernance(() => expect(screen.root.findByType('ColdHome').props.tabSyncStatus).toBe('synced'));
+                await waitForHomeGovernance(() => expect(screen.root.findByType('ColdHome').props.sharedTabs?.order).toEqual([]));
                 // The runtime and catalog mount after the foreground census is already applied.
                 await expect(refreshSessionAttentionReminderInventory({ serverId: home.id, serverUrl: home.serverUrl }))
                     .resolves.toEqual({ kind: 'loaded' });
@@ -135,7 +135,7 @@ it('budgets late reminder and Workspace catalog readers during Cold Home', async
             leave: async mounted => { await mounted.update(renderHome(catalog, false)); },
             returnTo: async mounted => { await mounted.update(renderHome(catalog, true)); },
             settled: mounted => expect(mounted.root.findByType('ColdHome').props)
-                .toMatchObject({ tabSyncStatus: 'synced', visible: true }),
+                .toMatchObject({ sharedTabs: { order: [] }, tabSyncStatus: 'pending', visible: true }),
             cold: { [organizationPath]: 1, [kvPath]: 1 },
             returning: { [organizationPath]: 0, [kvPath]: 0 },
             checkIdleTimers: false,

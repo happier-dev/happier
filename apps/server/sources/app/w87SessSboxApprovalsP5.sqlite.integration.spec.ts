@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { decodeBase64, encodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import type { MachineSessionSecretGrantV1 } from "@happier-dev/protocol/deployments/machineSecretGrantV1";
@@ -77,7 +77,7 @@ describe("W87 Server Session Create, Sandbox & Approvals P5 cost contracts", () 
 
     it("W4: batches N=12 MachineSecretGrant updates in accessSessionSecretGrantsInTx into 1 SQL UPDATE while preserving untouched sessions and single-row parity", async () => {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" }, select: { id: true } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationXWingSeed = randomBytes(32);
         const installationXWingPublicKey = (await createXWingDraft11Recipient(installationXWingSeed)).publicKey;
         const recoverySecret = randomBytes(32);
@@ -86,7 +86,7 @@ describe("W87 Server Session Create, Sandbox & Approvals P5 cost contracts", () 
             payload: {
                 v: 1, homeId: await getOrCreateServerIdentityId(), accountId: account.id,
                 machineId: "machine-w87-w4", installationId: "installation-w87-w4",
-                installationEd25519Pk: Buffer.from(keys.publicKey).toString("base64url"),
+                installationMlDsa65Pk: Buffer.from(keys.publicKey).toString("base64url"),
                 installationXWingPk: Buffer.from(installationXWingPublicKey).toString("base64url"),
             },
             recoverySecret, accountMlDsa65Pk, randomBytes,
@@ -104,7 +104,7 @@ describe("W87 Server Session Create, Sandbox & Approvals P5 cost contracts", () 
                 operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
                 operationProtocolCapabilitiesRevision: 1,
                 installationId: "installation-w87-w4",
-                installationPublicKey: Buffer.from(keys.publicKey),
+                installationMlDsa65PublicKey: Buffer.from(keys.publicKey),
                 installationBinding,
                 installationXWingPublicKey: Buffer.from(installationXWingPublicKey),
             },

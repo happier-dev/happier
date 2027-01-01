@@ -69,7 +69,7 @@ describe('formatTriggerSummary attention labels', () => {
     ])('says a monthly weekday in %s for %s', async (language, scheduleExpr, words) => {
         await preloadTranslationsForSettings(language);
         setPreferredLanguageFromSettings(language);
-        expect(formatTriggerSummary({ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr, everyMs: null } })).toContain(words);
+        expect(formatTriggerSummary({ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr, everyMs: null, timezone: null } })).toContain(words);
     });
 
     it('says in words that it follows a deploy whose outcome is unknown', () => {

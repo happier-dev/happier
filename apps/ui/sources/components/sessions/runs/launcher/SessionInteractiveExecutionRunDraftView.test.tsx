@@ -11,6 +11,21 @@ import { HappierChoiceField, HappierTextField } from '@happier-dev/plugin-ui/pre
 import { AIBackendProfileSchema} from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { buildBackendTargetKeyV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { ExecutionRunGetResponseSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { OtherAccountFollowV1Schema, matchesPersonalRunFollowOnceOccurrenceV1, type OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { RunFollowOccurrenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
+import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
+import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from '@/hooks/inbox/useInboxExecutionRunSource';
+import { classifyInboxExecutionRunEntry } from '@/components/inbox/inboxItems';
+import { notifyExecutionRunActivityFromUpdate } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { peekServerReachabilityState } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { ExecutionRunPublicStateSchema} from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -29,8 +44,6 @@ import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjec
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { REVIEW_ENGINES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -47,14 +60,16 @@ import type { RoleOverrideRecordV1 } from '@happier-dev/protocol/prompts/roles/r
 import type { NativeComposerInputHandle } from '@/components/ui/forms/nativeComposerInput';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 
+import { ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { changeTextTestInstance, collectNodeText, createDeferred, createMachineFixture, createSessionFixture, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedHomeAccountToken, serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -63,6 +78,7 @@ import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ReviewTryItApp } from '@/components/reviews/start/ReviewTryItApp';
+import { createReviewTryItStep } from '@/components/reviews/start/reviewTryItDraft';
 import { ContextualStartLead } from '@/components/sessions/authoring/ContextualStartLead';
 import { snapshotSessionRolesAtSpawnV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
@@ -129,6 +145,10 @@ import { resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { parseQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENTS_CORE, BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+
+declare module 'vitest' {
+    interface TaskMeta { encryptedAccount?: boolean; restrictedReviewMachine?: boolean }
+}
 
 // Platform, credentials, local persistence, HTTP and RPC are the boundaries. The composer,
 // capture/coordinator, draft repository, launcher options, role catalog, capability/feature
@@ -233,6 +253,8 @@ let sequence = 0;
 let screen: Screen;
 let backends: Record<string, { available: boolean; intents: string[] }>;
 let legacyCostQuestion: ReturnType<typeof ReviewEngineListItemSchema.parse>['costConsent'];
+let improveProjectRounds: number | undefined;
+let improveProjectRead: (() => Promise<Response | undefined> | Response | undefined) | undefined;
 let projectWorkspaceRefs: NonNullable<Parameters<typeof createPlainProjectAccountRowListFixture>[0]>['workspaceRefs'] = [];
 let creationAudienceBoundary: ((projectSourceId: string) => Response | Promise<Response>) | null = null;
 const creationAudienceRequests: string[] = [];
@@ -249,16 +271,21 @@ let admissionGate: Promise<void> | null = null;
 /** Holds the Machine's capability read, or fails it, so a test can stand in the unanswered window. */
 let capabilitiesGate: Promise<void> | null = null;
 let capabilitiesFailure = false;
+/** Stands in the Machine's answer to what it supports: a network that is away loses it. */
+let describeBoundary: (() => Promise<void>) | undefined;
 /** Holds the Roles catalog read the same way. */
 let rolesGate: Promise<void> | null = null;
 let startResults: Array<unknown | Promise<unknown>>;
+let readSuggestionStart: ((input: unknown) => unknown) | undefined;
 let listedRuns: Run[];
 let listResult: Promise<unknown> | null;
 const runPendingPath = '/v2/sessions/session_1/execution-runs/run_1/pending';
 let emittedStarts: Array<Record<string, unknown>>;
+let detachedStartRequestIds: Array<string | undefined>;
 let reviewTranscriptAvailable = false;
 let countedReviews: unknown[];
-let answerCountReview: unknown;
+let answerCountReview: (input: unknown) => unknown;
+let answerAppMap: ((input: unknown) => unknown) | undefined;
 /** Optional real producer behind the Review inventory HTTP boundary. */
 let reviewInventoryBoundary: ((request: ServedHomeRequest) => Promise<Response>) | undefined;
 /** Every Review start the app relayed to the Machine. Its daemon owns the Review record, people, Workflow and Runs. */
@@ -267,6 +294,11 @@ let reviewOriginRunSupported: boolean;
 let answerReviewStart: (input: ReviewStartInput, requestId: string | undefined) => unknown;
 /** The Home lost the daemon's acknowledgement after it dispatched the Review start. */
 let loseReviewStartAcknowledgement = false;
+let refuseReviewStartBeforeDispatch = false;
+let homeUnreachable = false;
+let homeOffline = false;
+let stopHomeChecks: (() => void) | undefined;
+let breakReviewStartReply = false;
 let reviewReply: Promise<void> | undefined;
 /** Every crew row start the app relayed to the Session's Machine, which alone reads the row's Setup. */
 let relayedCrewStarts: Array<Record<string, unknown>>;
@@ -333,7 +365,7 @@ function childChoiceRefusal(agentTargetKey = 'agent:codex', parentModelSelection
     return { ok: false, error: 'Choose a model for this Run', errorCode: 'execution_run_child_choice_required', details: {
         childChoice: projectExecutionRunChildChoiceV1({ agentTargetKey, parentModelSelection }), executionRunStart: { v: 1, runCreation: 'noRunCreated' } } };
 }
-function noRun() { return { ok: false, error: 'not started', details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } }; }
+function noRun() { return { ok: false, errorCode: 'backend_unavailable', error: 'not started', details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } }; }
 /** The round the daemon answers the latest relayed Review start with. */
 function acceptedReviewRound() { return ReviewRoundBindingV1Schema.parse({ reviewId: `review-${relayedReviewStarts.length}`, roundOrdinal: 1 }); }
 function reviewStartResults(request: ReviewStartInput, results: readonly unknown[]) {
@@ -380,12 +412,12 @@ function chip(key: string): Chip {
     return found!;
 }
 function input() {
-    const found = screen.root.findAll((node) => ['session-composer-input', 'new-session-composer-input'].includes(node.props.testID) && typeof node.props.onChangeText === 'function').at(-1);
+    const found = screen.root.findAll((node) => ['session-composer-input', 'new-session-composer-input'].includes(node.props?.testID) && typeof node.props.onChangeText === 'function').at(-1);
     expect(found).toBeDefined();
     return found!;
 }
 function sendButton() {
-    const found = screen.root.findAll((node) => ['session-composer-send', 'new-session-composer-send'].includes(node.props.testID) && typeof node.props.onPress === 'function').at(-1);
+    const found = screen.root.findAll((node) => ['session-composer-send', 'new-session-composer-send'].includes(node.props?.testID) && typeof node.props.onPress === 'function').at(-1);
     expect(found).toBeDefined();
     return found!;
 }
@@ -484,6 +516,12 @@ async function send(text = 'Inspect this', waitForCompletion = true) {
     await settle();
     if (waitForCompletion) await waitFor(() => expect(screen.findByTestId('execution-run-conversation-phase')).toBeNull());
 }
+/** A real network cut: the connection records that its Home is gone and its checks get no answer, so a press is refused before anything is sent. */
+async function cutHomeOff() {
+    homeOffline = true;
+    await act(async () => getStorage().getState().setEndpointConnectivity({ status: 'offline', reason: null, attempt: 0,
+        nextRetryAt: null, lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null }));
+}
 /** Why Start waits, on the line under the box. */
 function startFoot() {
     return screen.findHostByTestId('execution-run-start-foot')?.findAll(node => typeof node.type === 'string')
@@ -546,7 +584,10 @@ function outboundText() {
 
 describe('SessionInteractiveExecutionRunDraftView — real composer and Action path', () => {
     let restorePopoverGlobals: (() => void) | undefined;
-    beforeEach(async () => {
+    let runFollowHttp: ((request: ServedHomeRequest) => Response | undefined) | undefined;
+    let readBackgroundRunHeader: (() => ReturnType<typeof ExecutionRunGetResponseSchema.parse>) | undefined;
+
+    beforeEach(async ({ task }) => {
         restorePopoverGlobals = withPopoverWebGlobals();
         resetTeamsDirectoryEngineForTests();
         resetTeamsSnapshotsForTests();
@@ -558,6 +599,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         resetPromptLibraryCatalogEngineForTests();
         resetPromptLibraryCatalogSnapshotsForTests();
         random.next = 0;
+        runFollowHttp = undefined;
+        readBackgroundRunHeader = undefined;
         protocolSupported = true;
         detachedScopeSupported = true;
         admissionFailure = false;
@@ -571,6 +614,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         roleOverrides = {};
         legacyCostQuestion = undefined;
         projectWorkspaceRefs = [];
+        improveProjectRounds = undefined;
+        improveProjectRead = undefined;
         creationAudienceBoundary = null;
         creationAudienceRequests.length = 0;
         uninstalledAgentId = null;
@@ -581,18 +626,26 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         executionRunProfiles = [];
         backends = { claude: { available: true, intents: ['delegate', 'review', 'plan'] }, codex: { available: true, intents: ['delegate', 'review', 'plan'] } };
         startResults = [];
+        readSuggestionStart = undefined;
         reviewRouterPush.mockClear();
         listedRuns = [];
         listResult = null;
         emittedStarts = [];
+        detachedStartRequestIds = [];
         reviewTranscriptAvailable = false;
         reviewInventoryBoundary = undefined;
+        describeBoundary = undefined;
         countedReviews = [];
-        answerCountReview = { count: 2, unit: 'slices' };
+        answerCountReview = () => ({ count: 2, unit: 'slices' });
+        answerAppMap = undefined;
         relayedReviewStarts = [];
         reviewOriginRunSupported = false;
         answerReviewStart = acceptedReviewStart;
         loseReviewStartAcknowledgement = false;
+        refuseReviewStartBeforeDispatch = false;
+        homeUnreachable = false;
+        homeOffline = false;
+        breakReviewStartReply = false;
         reviewReply = undefined;
         relayedCrewStarts = [];
         crewStartRefusal = null;
@@ -629,6 +682,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             const runProtocol = { ...EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE.capabilities[0]!.protocol,
                 features: { ...EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE.capabilities[0]!.protocol.features,
                     detachedScope: detachedScopeSupported, runScopedAgentBindings: protocolSupported, secretReferenceOverlay: protocolSupported } };
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) await describeBoundary?.();
             if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return {
                 ...EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE,
                 capabilities: EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE.capabilities.map(descriptor => ({ ...descriptor, protocol: runProtocol })),
@@ -673,6 +727,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, active: true } } }));
                 return { type: 'success', sessionId: 'session_1' };
             }
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET && readBackgroundRunHeader) {
+                return readBackgroundRunHeader();
+            }
             if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) return await (listResult ?? { runs: listedRuns });
             if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION && record(request.payload).actionId === 'review.walkthrough') {
                 const input = record(record(request.payload).input);
@@ -697,10 +754,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         // mints the exact authorization, and opens the real sealed requester invocation.
         const detachedStart = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
             accountId: 'account_1', machineId: 'machine_1', actionId: 'execution.run.start', tokenEpoch: 0,
+            failure: readActionFailureEnvelope,
             execute: async (input, context) => {
                 expect(context.target).toEqual({ kind: 'machine', machineId: 'machine_1' });
                 expect(context.invocation).toMatchObject({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' });
                 expect(context.invocation.defaultSessionId).toBeUndefined();
+                const taskInput = record(input).intentInput;
+                if (readSuggestionStart && taskInput && record(taskInput).taskId === 'qa_feature_suggestion') return readSuggestionStart(input);
+                detachedStartRequestIds.push(context.requestId);
                 emittedStarts.push(record(input));
                 return await (startResults.shift() ?? started());
             },
@@ -732,8 +793,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             accountId: 'account_1', machineId: 'machine_1', actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0,
             requesterInvocation: 'none', failure: readActionFailureEnvelope,
             execute: raw => {
-                countedReviews.push(getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(raw));
-                return answerCountReview;
+                const request = getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(raw);
+                if (record(record(request).action).localId === 'app-map/read') {
+                    expect(request).toMatchObject({ action: { pluginId: 'happier.qa', localId: 'app-map/read' }, requiredReadOnly: true });
+                    if (!answerAppMap) throw new Error('Unexpected app-map read');
+                    return answerAppMap(record(request).input);
+                }
+                countedReviews.push(request);
+                return answerCountReview(record(request).input);
             },
         });
         const crewStart = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
@@ -764,10 +831,27 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 surface: 'ui', includeOutputSchema: false,
             }) }),
         });
+        const accountMode = task.meta.encryptedAccount ? 'e2ee' : 'plain';
+        const restrictedReviewMachine = task.meta.restrictedReviewMachine ? createPlainSharedMachineRowFixture({
+            id: 'restricted_machine', custodianAccountId: 'lender',
+            machine: createMachineFixture({ id: 'restricted_machine', activeAt: Date.now(), accessClass: 'restricted',
+                metadata: { ...createMachineFixture().metadata!, displayName: 'Restricted lender', homeDir: '' } }),
+        }) : null;
+        const readRestrictedReviewMachine = (request: ServedHomeRequest) => {
+            if (!restrictedReviewMachine) return null;
+            const { accessClass, ...row } = restrictedReviewMachine;
+            return new Headers(request.headers).has(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) ? { ...row, accessClass } : row;
+        };
         home = await serveActionHomes({
             homes: [{ key: 'home', serverUrl, serverIdentityId,
-                accountId: 'account_1', currentAccount: true }],
+                accountId: 'account_1', currentAccount: true, accountMode,
+                ...(accountMode === 'e2ee' ? { credentials: { token: createServedHomeAccountToken('account_1', true),
+                    secret: Buffer.alloc(32, 17).toString('base64url') } } : {}) }],
             route: createSessionReadBatchHttpBoundary(async (request) => {
+                if (homeUnreachable) throw new TypeError('Failed to fetch');
+                if (homeOffline) throw new ServerReachabilityOfflineError('server_unreachable');
+                const followedRun = runFollowHttp?.(request);
+                if (followedRun) return followedRun;
                 if (teamModelsEnabled && request.path === '/v1/teams/list') return Response.json({ items: [teamSummaryFixture({ id: teamModel.teamId, name: 'Engineering' })], nextCursor: null });
                 if (teamModelsEnabled && request.path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
                     const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(request.body);
@@ -788,6 +872,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     const { application } = TeamCredentialResourceReadInputV1Schema.parse(request.body);
                     return Response.json({ resources: [teamResource(application)], nextCursor: null });
                 }
+                if (restrictedReviewMachine && request.path === '/v1/machines') {
+                    const restricted = readRestrictedReviewMachine(request);
+                    return Response.json([detachedStart.projectMachineRow({ headers: request.headers }), restricted]);
+                }
+                if (restrictedReviewMachine && request.path === '/v1/machines/read-batch') {
+                    return createMachineReadBatchResponseFixture(request.body, id => id === 'machine_1'
+                        ? detachedStart.projectMachineRow({ headers: request.headers })
+                        : id === 'restricted_machine' ? readRestrictedReviewMachine(request) : null);
+                }
                 const detachedResponse = await detachedStart.handle(request.url, { method: request.method,
                     headers: request.headers, signal: request.signal,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
@@ -796,10 +889,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     headers: request.headers, signal: request.signal,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
                 if (detachedSendResponse) return detachedSendResponse;
+                if (refuseReviewStartBeforeDispatch && request.path === '/v1/actions/review.start') {
+                    return Response.json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request', code: 'action_not_admitted',
+                        requestId: record(request.body).requestId }), { status: 502 });
+                }
                 const reviewResponse = await reviewStart.handle(request.url, { method: request.method,
                     headers: request.headers, signal: request.signal,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
                 if (reviewResponse && request.path === '/v1/actions/review.start') await reviewReply;
+                if (reviewResponse && breakReviewStartReply && request.path === '/v1/actions/review.start') throw new TypeError('Failed to fetch');
                 if (reviewResponse && loseReviewStartAcknowledgement && request.path === '/v1/actions/review.start') {
                     return Response.json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request', code: 'action_outcome_unknown',
                         requestId: record(request.body).requestId, diagnostic: { reason: 'daemon_acknowledgement_lost' } }), { status: 502 });
@@ -839,7 +937,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                             createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null } });
                 }
                 if (request.path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({
-                    features: { workflows: { enabled: true, ...(reviewOriginRunSupported ? { reviewOriginRun: { enabled: true } } : {}) }, execution: { runs: { enabled: true } }, teams: { enabled: true, credentialResources: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
+                    features: { ...(restrictedReviewMachine ? { machines: { enabled: true, accessClassRead: { enabled: true } } } : {}), ...(runFollowHttp ? { sessions: { enabled: true, following: { enabled: true } } } : {}), workflows: { enabled: true, ...(reviewOriginRunSupported ? { reviewOriginRun: { enabled: true } } : {}) }, execution: { runs: { enabled: true } }, teams: { enabled: true, credentialResources: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
                     // As the server's connected-services feature advertises them (apps/server connectedServicesFeature.ts).
                     capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
                         session: { pendingInput: { protocolVersion: 3 } }, accountStoredContentCompatibility: { v: 1, currentProtocolVersion: 3, minimumProtocolVersion: 3, declarationTransport: 'http-header-and-socket-auth-v1' } },
@@ -852,7 +950,26 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 if (request.path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
                 if (request.path === '/v1/account/authoring-memory/lastUsedProfile') return Response.json({ status: 'absent' });
                 if (request.path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
-                if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (request.path === '/v1/account/encryption/currentness' && accountMode === 'plain') {
+                    return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                }
+                if (request.path === '/v1/home/governance/get' && record(request.body).projection === 'session_defaults') {
+                    return Response.json({ homeDefaults: null });
+                }
+                if (request.path === '/v1/account/project-rows/read' && (improveProjectRounds !== undefined || improveProjectRead)) {
+                    const { ProjectAccountRowReadRequestV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+                    const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+                    const { key } = ProjectAccountRowReadRequestV1Schema.parse(request.body);
+                    if (key.kind === 'project-session-defaults' && key.projectKey === 'improve-project') {
+                        const reply = await improveProjectRead?.();
+                        if (reply) return reply;
+                        const cipher = createProjectAccountRowCipherV1({ mode: 'plain' });
+                        return Response.json({ status: 'present', row: { key, revision: 1, content: cipher.seal({
+                            key, value: { settings: improveProjectRounds === undefined ? {} : { automaticFixRounds: { maxRounds: improveProjectRounds } } },
+                        }) } });
+                    }
+                    return Response.json({ status: 'absent' });
+                }
                 if (request.path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: projectWorkspaceRefs }));
                 if (request.path === '/v1/reviews/creation-audience' && creationAudienceBoundary) {
                     const projectSourceId = String(record(request.body).projectSourceId);
@@ -917,6 +1034,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         serverId = home.homes.home!.id;
         const credentials = await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl);
         if (!credentials) throw new Error('Fixture credentials unavailable');
+        // The fixture answers this check itself; a Home that is away doesn't.
+        const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+        stopHomeChecks = pushRuntimeFetchOverlay(next => async (url, init) => {
+            if (homeOffline && new URL(String(url)).pathname === '/v1/auth/ping') throw new TypeError('Failed to fetch');
+            return next(url, init);
+        });
         await restoreConnectionToActiveServer(credentials);
         const session = createSessionFixture({ id: 'session_1', serverId, active: true, pendingVersion: 3,
             metadata: { path: '/repo', host: 'tester.local', homeDir: '/Users/tester', machineId: 'machine_1', flavor: 'claude' } });
@@ -927,10 +1050,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         getStorage().setState({ sessions: { session_1: session },
             settings: launcherSettings,
             settingsVersion: 1, settingsScope: { serverId, accountId: 'account_1' }, profileScope: { serverId, accountId: 'account_1' } });
-        await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [machine]);
+        if (!restrictedReviewMachine) await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [machine]);
         await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'account_1' });
     });
-    afterEach(async () => { await disconnectActiveServerConnection(); await standardCleanup(); await home?.dispose(); restorePopoverGlobals?.(); });
+    afterEach(async () => { await disconnectActiveServerConnection(); await standardCleanup(); stopHomeChecks?.(); await home?.dispose(); restorePopoverGlobals?.(); });
 
     it('saves the mounted Review as an editable Hunt through the agent Action executor without starting it', async () => {
         const reviewers = [
@@ -1648,7 +1771,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             detail: () => t('reviewWalkthrough.start.countFailed') },
         { scenario: 'malformed count', answer: { count: 'two', unit: 'slices' }, detail: () => t('reviewWalkthrough.start.countFailed') },
     ])('counts on demand with the reviewer Agent and model addressed by Start ($scenario)', async ({ answer, detail }) => {
-        answerCountReview = answer;
+        answerCountReview = () => answer;
         backends.deepsec = { available: true, intents: ['review'] };
         reviewProfileIds = { deepsec: 'fixture.engine/review' };
         const runnerAgentTarget = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex });
@@ -1677,6 +1800,60 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             input: { cwd: '/repo', options, reviewer: { agentId: 'codex', modelId: 'test-model' } },
         }]));
         await waitFor(() => expect(screen.getTextContent()).toContain(detail()));
+        expect(relayedReviewStarts).toEqual([]);
+    });
+
+    it('retries the DeepSec repository count in the same sheet after clearing an invalid Folder', async () => {
+        const { PLUGIN_MANIFEST: manifest } = await import('../../../../../../../packages/plugins/review-deepsec/src/manifest');
+        const profile = manifest.contributes.executionRunProfiles?.find(item => item.id === 'repository-security-audit');
+        if (!profile?.estimateAction) throw new Error('Expected the DeepSec repository count action');
+        const profileId = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: profile.id });
+        backends.deepsec = { available: true, intents: ['review'] };
+        reviewProfileIds = { deepsec: profileId };
+        executionRunProfiles = [{ ...profile, id: profileId, compatibleAgents: ['deepsec'],
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' }, available: true }];
+
+        const options = { thinkingLevel: 'high' };
+        const badFolder = '../outside';
+        const refusal = {
+            ok: false, errorCode: 'deepsec_invalid_scan_folder',
+            error: 'DeepSec requires a folder path relative to the repository.',
+        };
+        // At the remote Count boundary an omitted Folder is the whole repository. An empty string is invalid too.
+        answerCountReview = input => record(record(input).options).folder === undefined
+            ? { count: 1, unit: 'files' }
+            : refusal;
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            reviewSelectionProjection: 'composition', onLaunchSelection: vi.fn(),
+            sheet: { onFooterChange: vi.fn(), onCancel: vi.fn() },
+            initialActionInput: { cwd: '/repo', scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'deepsec', options }] } });
+        const engine = agentRows().find(option => option.testID === 'contextual-start-agent:deepsec');
+        if (!engine) throw new Error('Expected the DeepSec reviewer');
+        await screen.pressByTestIdAsync(`contextual-start-change:${engine.id}`);
+        await screen.pressByTestIdAsync('review-start-advanced:header');
+        const countId = `review-start-count:${reviewReviewerIdForSelectionV1(0)}`;
+        const fileCount = t('reviewWalkthrough.start.countedFiles', { count: 1 });
+        async function changeFolder(value: string) {
+            const field = screen.findAllByType(HappierTextField).find(node => node.props.label === 'Folder');
+            if (!field) throw new Error('Expected the DeepSec Folder field');
+            await act(async () => field.props.onChangeText(value));
+        }
+
+        await screen.pressByTestIdAsync(countId);
+        await waitFor(() => expect(screen.getTextContent()).toContain(fileCount));
+        await changeFolder(badFolder);
+        await screen.pressByTestIdAsync(countId);
+        await waitFor(() => expect(screen.getTextContent()).toContain(refusal.error));
+        await changeFolder('');
+        await screen.pressByTestIdAsync(countId);
+        await waitFor(() => expect(countedReviews).toHaveLength(3));
+        expect(countedReviews[2]).toMatchObject({
+            action: { pluginId: manifest.id, localId: profile.estimateAction },
+            requiredReadOnly: true, input: { cwd: '/repo' },
+        });
+        expect(record(record(countedReviews[2]).input).options).toEqual(options);
+        await waitFor(() => expect(screen.getTextContent()).toContain(fileCount));
+        expect(screen.getTextContent()).not.toContain(refusal.error);
         expect(relayedReviewStarts).toEqual([]);
     });
 
@@ -2136,6 +2313,20 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(relayedReviewStarts[0]?.source).toBeUndefined();
     });
 
+    it('names the Home that does not answer when Start is pressed, and keeps the draft', async () => {
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            initialActionInput: { changeType: 'uncommitted', reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await type('Keep this review request');
+        await waitFor(() => expect(composer().canSendMessages && !composer().isSendDisabled).toBe(true));
+        homeUnreachable = true;
+        await act(async () => { await sendButton().props.onPress(); });
+        await settle();
+        await waitFor(() => expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.unreachableThisHome')));
+        expect(screen.getTextContent()).not.toContain('Failed to fetch');
+        expect(input().props.value).toBe('Keep this review request');
+        expect(relayedReviewStarts).toEqual([]);
+    });
+
     it('refuses a commit comparison whose commit is left empty, saying which field, and starts nothing', async () => {
         await mount({ intent: 'review', initialActionInput: { changeType: 'uncommitted', reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
         expect(screen.findHostByTestId('review-start-subject-field.trigger')).not.toBeNull();
@@ -2481,56 +2672,231 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.getTextContent()).toContain(t('common.retry'));
     });
 
-    it.each([
-        { provider: 'named Provider on the engine', providerConnectionId: 'guest-provider', kind: 'engine' },
-        { provider: 'named Provider from Add an agent', providerConnectionId: 'guest-provider', kind: 'model' },
-        { provider: 'Machine sign-in', providerConnectionId: null, kind: 'engine' },
-    ])('settles a guest’s detached Review with $provider when the Restricted Machine rejoins', async ({ kind, providerConnectionId }) => {
-        const scope = { serverId, accountId: 'account_1' };
-        const custodianAccountId = 'ada';
-        const machineId = 'machine_1';
-        let activeAt = Date.now();
-        await publishMachineInventoryForTest(scope, [createMachineFixture({
-            id: machineId, activeAt, presenceProtocolVersion: 1, storageMode: 'plain', accessClass: 'restricted', isShared: true,
-            access: { custodian: { accountId: custodianAccountId, displayName: 'Ada' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
-        })]);
-        const report = (active: boolean) => getStorage().getState().applyMachineActivityUpdates(
-            [{ id: machineId, active, activeAt: ++activeAt }], { sourceServerId: serverId, sourceAccountId: scope.accountId });
-        const inventoryRefusal = readRestrictedRequesterAccountRefusalV1({
-            actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, accountId: scope.accountId, custodianAccountId, restrictedTarget: true,
-        }, 'account_credentials');
-        reviewInventoryBoundary = async request => Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
-            v: 1, actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, requestId: record(request.body).requestId, execution: inventoryRefusal,
-        }));
-        const modelSelection = { agentTargetKey: canonicalTargetKey('claude'), providerConnectionId, modelId: 'guest-model' };
-        const reviewer = kind === 'model' ? { kind, launch: {
-            executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/repo' },
-            agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude }, modelSelection: { v: 1, ref: modelSelection, updatedAt: activeAt },
-        } } : { kind, engineId: 'claude', modelSelection };
-        await mount({ sessionId: null, intent: 'review', workspace: { machineId, cwd: '/repo' },
-            initialActionInput: { target: { kind: 'detached' }, reviewers: [reviewer] } });
-        const reads = () => home.requests.filter(request => request.path === `/v1/actions/${REVIEW_ENGINES_LIST_ACTION_ID_V1}`).length;
-        await waitFor(() => expect(reads()).toBeGreaterThan(0));
-        if (providerConnectionId) await waitFor(() => expect(composer().isSendDisabled).toBe(false));
-        await type('Keep these Review instructions');
-        await act(async () => report(false));
-        await waitFor(() => expect(composer().isSendDisabled).toBe(true));
-        const offlineReads = reads();
-        await act(async () => report(true));
-        await waitFor(() => expect(reads()).toBeGreaterThan(offlineReads));
-        if (!providerConnectionId) {
-            await waitFor(() => expect(screen.getTextContent()).toContain(t('common.retry')));
-            expect(composer().isSendDisabled).toBe(true);
-            expect(relayedReviewStarts).toHaveLength(0);
-            return;
-        }
-        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
-        expect(input().props.value).toBe('Keep these Review instructions');
-        if (kind === 'model') return;
-        await send('Keep these Review instructions');
-        expect(relayedReviewStarts.at(-1)).toMatchObject({
-            instructions: 'Keep these Review instructions', reviewers: [{ modelSelection }],
+    /** The start sheet of a Review of a folder, with its footer drawn beside it as its host does. */
+    async function mountReviewSheet(reviewers = [{ kind: 'engine', engineId: 'claude' }]) {
+        let footer: React.ReactNode = null;
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, intent: 'review',
+            sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            initialActionInput: { target: { kind: 'detached' }, reviewers } });
+        const footerScreen = await renderScreen(<>{footer}</>);
+        const start = async () => { await footerScreen.update(<>{footer}</>); return footerScreen.findByTestId('review-start-footer-start'); };
+        return { footerScreen, start };
+    }
+    for (const encryptedAccount of [true, false]) {
+        it(`checks detached Review placement before Start (encrypted guest: ${encryptedAccount})`,
+            { meta: { encryptedAccount } }, async () => {
+                await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [
+                    createMachineFixture({
+                        id: 'machine_1', activeAt: Date.now(), storageMode: 'plain', isShared: true, accessClass: 'restricted',
+                        access: { custodian: { accountId: 'ada', displayName: 'Ada' }, role: 'use',
+                            resourceMode: 'plain', accessState: 'ready' },
+                    }),
+                ]);
+                const { footerScreen, start } = await mountReviewSheet(['claude', 'codex']
+                    .map(engineId => ({ kind: 'engine', engineId })));
+                try {
+                    await vi.waitFor(async () => {
+                        const button = await start();
+                        expect(button?.props.disabled).toBe(encryptedAccount);
+                        const words = screen.getTextContent() + footerScreen.getTextContent();
+                        if (encryptedAccount) expect(words).toContain(t('workflows.problem.reviewWorkflowNeedsOwnMachine'));
+                        else expect(words).not.toContain(t('workflows.problem.reviewWorkflowNeedsOwnMachine'));
+                    });
+                    if (encryptedAccount) {
+                        expect(composer().isSendDisabled).toBe(true);
+                        await footerScreen.pressByTestIdAsync('review-start-footer-start');
+                        expect(relayedReviewStarts).toEqual([]);
+                    }
+                } finally {
+                    await footerScreen.unmount();
+                }
+            });
+    }
+    it('names the encrypted Review restriction after choosing a Restricted computer without a folder',
+        { meta: { encryptedAccount: true, restrictedReviewMachine: true } }, async () => {
+            const { sync } = await import('@/sync/sync');
+            // The first roster can arrive before this Home's features are cached.
+            deleteServerFeaturesSnapshot({ serverId });
+            await sync.refreshMachines({ serverId });
+            let footer: React.ReactNode = null;
+            await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, intent: 'review',
+                sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+                initialActionInput: { target: { kind: 'detached' }, reviewers: [
+                    { kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'codex' },
+                ] } });
+            const footerScreen = await renderScreen(<>{footer}</>);
+            const words = t('workflows.problem.reviewWorkflowNeedsOwnMachine');
+            try {
+                await vi.waitFor(async () => {
+                    await footerScreen.update(<>{footer}</>);
+                    expect(footerScreen.findByTestId('agent-input-machine-chip')).not.toBeNull();
+                });
+                expect(footerScreen.getTextContent()).not.toContain(words);
+                await footerScreen.pressByTestIdAsync('agent-input-machine-chip');
+                const machineRow = () => footerScreen.findAllByType(SelectionList).flatMap(list => list.props.rootStep.sections)
+                    .flatMap((section: SelectionListSectionDescriptor) => section.kind === 'static' ? section.options : [])
+                    .find((option: SelectionListOption) => option.testID === 'run-start-machine-option:restricted_machine');
+                await waitFor(() => expect(machineRow()).toBeDefined());
+                await act(async () => { await machineRow()?.onSelect?.(); });
+                await waitFor(() => expect(composer().workspace).toEqual({ machineId: 'restricted_machine', cwd: '' }));
+                await vi.waitFor(async () => {
+                    await footerScreen.update(<>{footer}</>);
+                    expect(screen.getTextContent() + footerScreen.getTextContent()).toContain(words);
+                });
+                expect(footerScreen.findByTestId('review-start-footer-start')?.props.disabled).toBe(true);
+                expect(relayedReviewStarts).toEqual([]);
+            } finally {
+                await footerScreen.unmount();
+            }
         });
+    it('opened while the network is away, never says the computer offers nothing, and starts by itself once its Home answers', async () => {
+        let asked = 0;
+        let lose!: () => void;
+        const away = new Promise<void>(resolve => { lose = resolve; });
+        describeBoundary = async () => {
+            if (++asked > 1) return;
+            await away;
+            throw new DOMException('Machine did not answer', 'TimeoutError');
+        };
+        const { footerScreen, start } = await mountReviewSheet();
+        const said: string[] = [];
+        try {
+            await act(async () => { lose(); await away; });
+            await vi.waitFor(async () => {
+                const ready = await start();
+                said.push(screen.getTextContent() + footerScreen.getTextContent());
+                expect(ready?.props.disabled).toBe(false);
+            });
+            expect(said.join()).not.toContain(t('runPage.launcher.unavailableReason'));
+            expect(asked).toBe(2);
+        } finally { await footerScreen.unmount(); }
+    });
+    it('recovers the Review sheet after two Home outages interrupt inventory and Describe', async () => {
+        let describes = 0;
+        let inventories = 0;
+        let homeAway = false;
+        const { serverUrl } = home.homes.home!;
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+        if (!credentials) throw new Error('Fixture credentials unavailable');
+        const cuts = [createDeferred<void>(), createDeferred<void>()];
+        const loseDuringCut = async (attempt: number, error: Error) => {
+            const cut = cuts[attempt - 1];
+            if (!cut) return;
+            if (describes >= attempt && inventories >= attempt) {
+                homeAway = true;
+                cut.resolve();
+            }
+            await cut.promise;
+            throw error;
+        };
+        describeBoundary = () => loseDuringCut(++describes, new DOMException('Machine did not answer', 'TimeoutError'));
+        reviewInventoryBoundary = async request => {
+            await loseDuringCut(++inventories, new TypeError('Failed to fetch'));
+            return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+                v: 1, actionId: 'review.engines.list', requestId: record(request.body).requestId,
+                execution: { ok: true, result: { sessionId: null, items: [ReviewEngineListItemSchema.parse({
+                    engineId: 'claude', label: 'Claude', enabled: true, available: true, capabilities: { structuredNarration: true },
+                })] } },
+            }));
+        };
+        const restoreFetch = pushRuntimeFetchOverlay(next => async (url, init) => {
+            const request = new URL(String(url));
+            if (homeAway && request.origin === serverUrl
+                && (request.pathname === '/v1/auth/ping' || request.pathname === '/health')) {
+                throw new TypeError('Failed to fetch');
+            }
+            return next(url, init);
+        });
+        try {
+            const { footerScreen, start } = await mountReviewSheet();
+            try {
+                for (const attempt of [1, 2]) {
+                    await vi.waitFor(() => {
+                        expect(describes).toBe(attempt);
+                        expect(inventories).toBe(attempt);
+                        expect(peekServerReachabilityState(serverUrl, credentials.token)?.phase, `Home outage ${attempt}`).toBe('offline');
+                    }, { timeout: 5000 });
+                    homeAway = false;
+                }
+                await vi.waitFor(async () => expect((await start())?.props.disabled).toBe(false), { timeout: 5000 });
+                expect({ describes, inventories }).toEqual({ describes: 3, inventories: 3 });
+                expect(relayedReviewStarts).toHaveLength(0);
+            } finally { await footerScreen.unmount(); }
+        } finally {
+            cuts.forEach(cut => cut.resolve());
+            restoreFetch();
+        }
+    }, 20_000);
+
+    it.each(['notice', 'footer'] as const)('reads everything again from the %s Retry when the reviewers and the computer both stayed unanswered', async place => {
+        let away = true;
+        describeBoundary = async () => { if (away) throw new DOMException('Machine did not answer', 'TimeoutError'); };
+        reviewInventoryBoundary = async request => {
+            if (away) throw new TypeError('Failed to fetch');
+            return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+                v: 1, actionId: 'review.engines.list', requestId: record(request.body).requestId,
+                execution: { ok: true, result: { sessionId: null, items: [ReviewEngineListItemSchema.parse({
+                    engineId: 'claude', label: 'Claude', enabled: true, available: true, capabilities: { structuredNarration: true },
+                })] } },
+            }));
+        };
+        const { footerScreen, start } = await mountReviewSheet();
+        try {
+            await vi.waitFor(async () => {
+                expect((await start())?.props.disabled).toBe(true);
+                expect(footerScreen.findByTestId('review-start-footer-retry')).not.toBeNull();
+                expect(screen.getTextContent()).toContain(t('common.retry'));
+            });
+            expect(screen.getTextContent() + footerScreen.getTextContent()).not.toContain(t('runPage.launcher.unavailableReason'));
+            // One cause is said once in the sheet.
+            expect(screen.findByTestId('execution-run-start-blocked')).toBeNull();
+            away = false;
+            await act(async () => {
+                const retry = place === 'footer' ? footerScreen.findByTestId('review-start-footer-retry')!
+                    : screen.findAll(node => typeof node.props.onRetry === 'function')[0]!;
+                await (place === 'footer' ? retry.props.onPress() : retry.props.onRetry());
+            });
+            await vi.waitFor(async () => expect((await start())?.props.disabled).toBe(false));
+            expect(footerScreen.findByTestId('review-start-footer-retry')).toBeNull();
+        } finally { await footerScreen.unmount(); }
+    });
+    it('says the computer offers no reviews, without a Retry, only when it answered so', async () => {
+        detachedScopeSupported = false;
+        const { footerScreen, start } = await mountReviewSheet();
+        try {
+            await vi.waitFor(async () => {
+                expect((await start())?.props.disabled).toBe(true);
+                expect(footerScreen.getTextContent()).toContain(t('runPage.launcher.unavailableReason'));
+            });
+            expect(footerScreen.findByTestId('review-start-footer-retry')).toBeNull();
+        } finally { await footerScreen.unmount(); }
+    });
+
+    it('offers the same Retry beside Start when the reviewers could not be read', async () => {
+        let refused = true;
+        reviewInventoryBoundary = async request => Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+            v: 1, actionId: 'review.engines.list', requestId: record(request.body).requestId,
+            execution: refused ? { ok: false, errorCode: 'permission_denied', error: 'permission_denied' }
+                : { ok: true, result: { sessionId: null, items: [ReviewEngineListItemSchema.parse({
+                    engineId: 'claude', label: 'Claude', enabled: true, available: true, capabilities: { structuredNarration: true },
+                })] } },
+        }));
+        let footer: React.ReactNode = null;
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, intent: 'review',
+            sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            initialActionInput: { target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await waitFor(() => expect(screen.getTextContent()).toContain(t('common.retry')));
+        const footerScreen = await renderScreen(<>{footer}</>);
+        try {
+            expect(footerScreen.findByTestId('review-start-footer-start')?.props.disabled).toBe(true);
+            refused = false;
+            await act(async () => { await footerScreen.findByTestId('review-start-footer-retry')!.props.onPress(); });
+            await vi.waitFor(async () => {
+                await footerScreen.update(<>{footer}</>);
+                expect(footerScreen.findByTestId('review-start-footer-start')?.props.disabled).toBe(false);
+            });
+            expect(footerScreen.findByTestId('review-start-footer-retry')).toBeNull();
+        } finally { await footerScreen.unmount(); }
     });
 
     it('A2: retains comparison-bound placement on a detached Start', async () => {
@@ -2767,6 +3133,118 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         });
         expect(detachedInputs).toEqual([]);
         expect(outbound).toEqual([]);
+    });
+
+    function backgroundRunFollowHome(refused = false) {
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features:
+            createRootLayoutFeaturesResponse({ features: { sessions: { following: { enabled: true } } } }) } });
+        const source = { kind: 'execution_run', machineId: 'machine_1', runId: 'run_1' } as const;
+        const urlFor = (action: 'follow.get' | 'follow.list') => new URL(resolveSessionFollowActionRequest(action,
+            action === 'follow.get' ? { receiver: { kind: 'account' }, source }
+                : { receiver: { kind: 'account' }, direction: 'following' }).path, 'https://home.test').pathname;
+        const listPath = urlFor('follow.list');
+        const sourcePath = urlFor('follow.get');
+        let follow: OtherAccountFollowV1 | null = null;
+        let run = ExecutionRunGetResponseSchema.parse({ run: {
+            ...started(), intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
+            ioMode: 'streaming', status: 'running', startedAtMs: 1,
+        } }).run;
+        const announceFollow = () => publishHomeAccountChange(serverId, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] });
+        readBackgroundRunHeader = () => ({ run });
+        runFollowHttp = (request) => {
+            if (request.path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json({ v: 1, rows: [] });
+            if (request.path === listPath) return Response.json({ follows: follow ? [follow] : [] });
+            if (request.path !== sourcePath) return undefined;
+            if (request.method === 'GET') return Response.json({ follow });
+            expect(request.method).toBe('PUT');
+            expect(emittedStarts).toHaveLength(1);
+            expect(JSON.parse(request.url.searchParams.get('sourceRef') ?? 'null')).toEqual(source);
+            if (refused) return Response.json({ error: 'source_unavailable' }, { status: 503 });
+            const { policy, once } = record(request.body);
+            follow = OtherAccountFollowV1Schema.parse({ source, following: true, persistent: policy !== undefined || follow?.persistent === true,
+                policy: policy ?? follow?.policy ?? { preset: 'quiet' }, once: once ?? follow?.once ?? [] });
+            announceFollow();
+            return Response.json({ changed: true, follow });
+        };
+        return {
+            source,
+            sourcePath,
+            async publish(change: Partial<ExecutionRunPublicState>) {
+                run = ExecutionRunGetResponseSchema.parse({ run: { ...run, ...change } }).run;
+                if (run.status === 'succeeded' || run.status === 'failed') {
+                    const occurrence = RunFollowOccurrenceV1Schema.parse({ original: { source, terminalEventId: 'terminal' },
+                        event: { kind: run.status === 'succeeded' ? 'finished' : 'failed_or_stopped' } });
+                    if (follow?.once?.some(once => matchesPersonalRunFollowOnceOccurrenceV1({ once, baseline: { original: null }, occurrence }))) {
+                        follow = { ...follow, once: follow.once.filter(once => once.kind !== 'run_settled'), onceDeliveries: [occurrence] };
+                        await act(async () => announceFollow());
+                    }
+                }
+                await act(async () => notifyExecutionRunActivityFromUpdate(serverId,
+                    { type: 'execution-run-updated', machineId: source.machineId, runId: source.runId }));
+            },
+        };
+    }
+
+    it.each(['succeeded', 'failed'] as const)('background Run notice shows repeated asks and a %s Run in Inbox', async status => {
+        const boundary = backgroundRunFollowHome();
+        let inbox: ReturnType<typeof useInboxExecutionRunSource> | undefined;
+        function Inbox() { inbox = useInboxExecutionRunSource(); return null; }
+        const opened = vi.fn();
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, onRunStarted: opened },
+            child => <InboxExecutionRunSourceBoundary>{child}<Inbox />
+                <RunWorkNotifications source={boundary.source} serverId={serverId} />
+            </InboxExecutionRunSourceBoundary>);
+        await send();
+        expect(opened).toHaveBeenCalledWith(boundary.source.runId, undefined, expect.anything());
+        await waitFor(() => {
+            expect(home.requests.some(request => request.path === boundary.sourcePath && request.method === 'PUT'),
+                JSON.stringify(home.requests.map(({ method, path }) => [method, path]).slice(-25))).toBe(true);
+            expect(screen.findByTestId('notify-run-needs_attention-switch:run_1')?.props.value).toBe(true);
+            expect(screen.findByTestId('notify-run-terminal-switch:run_1')?.props.value).toBe(true);
+        });
+        for (const requestId of ['first', 'second']) {
+            await boundary.publish({ attention: { kind: 'user_action_required', requestIds: [requestId] } });
+            await waitFor(() => {
+                const item = inbox?.entries.find(entry => entry.run.runId === boundary.source.runId);
+                expect(item && classifyInboxExecutionRunEntry(item)).toBe('decision');
+                expect(item?.run.attention?.requestIds).toEqual([requestId]);
+            });
+            if (requestId === 'first') {
+                await boundary.publish({ attention: undefined });
+                await waitFor(() => expect(inbox?.needsYouCount).toBe(0));
+            }
+        }
+        await screen.pressByTestIdAsync('notify-run-needs_attention-cancel:run_1');
+        await waitFor(() => {
+            expect(inbox?.needsYouCount).toBe(0);
+            expect(screen.findByTestId('notify-run-needs_attention-switch:run_1')?.props.value).toBe(false);
+        });
+        expect(screen.findByTestId('notify-run-terminal-switch:run_1')?.props.value).toBe(true);
+        await boundary.publish({ status, finishedAtMs: 2, attention: undefined });
+        await waitFor(() => expect(inbox?.entries.map(item => [item.run.status, classifyInboxExecutionRunEntry(item)]))
+            .toContainEqual([status, 'update']));
+    });
+
+    it('background Run notice leaves a Session launch without a personal Run Follow', async () => {
+        const boundary = backgroundRunFollowHome();
+        await mount();
+        await send();
+        expect(emittedStarts).toHaveLength(1);
+        expect(home.requests.filter(request => request.path === boundary.sourcePath && request.method === 'PUT')).toEqual([]);
+    });
+
+    it('background Run notice leaves Notify me off after a refusal and still opens the Run', async () => {
+        const boundary = backgroundRunFollowHome(true);
+        const opened = vi.fn();
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, onRunStarted: opened },
+            child => <>{child}<RunWorkNotifications source={boundary.source} serverId={serverId} /></>);
+        await send();
+        expect(opened).toHaveBeenCalledWith(boundary.source.runId, undefined, expect.anything());
+        await waitFor(() => expect(home.requests.filter(request => request.path === boundary.sourcePath && request.method === 'PUT'),
+            JSON.stringify(home.requests.map(({ method, path }) => [method, path]).slice(-25))).toHaveLength(1));
+        expect(screen.findByTestId('notify-run-needs_attention-switch:run_1')?.props.value).toBe(false);
+        expect(screen.findByTestId('notify-run-terminal-switch:run_1')?.props.value).toBe(false);
     });
 
     it('keeps bounded Review rich choices unavailable while starting its ordinary text', async () => {
@@ -3890,6 +4368,18 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
         expect(outboundText()).toContain('Keep my draft across access changes');
     });
+    it.each(['view', 'edit'] as const)('says who can start a Review to a colleague who cannot (%s access)', async level => {
+        getStorage().setState((state) => ({ sessions: { session_1: createSessionFixture({
+            ...state.sessions.session_1!, access: createSessionAccessFixture(level),
+        }) } }));
+        let footer: React.ReactNode = null;
+        await mount({ intent: 'review', sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() } });
+        const footerScreen = await renderScreen(<>{footer}</>);
+        await vi.waitFor(async () => {
+            await footerScreen.update(<>{footer}</>);
+            expect(collectNodeText(footerScreen.findByTestId('review-start-footer-status')!).join(' ')).toContain(t('runPage.launcher.ownerOnly'));
+        });
+    });
     it('keeps the actual mounted composer and unsent content across Start another', async () => {
         startResults.push(uncertain());
         await mount();
@@ -3965,6 +4455,32 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send('Explain this race');
         await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', undefined, { title: 'Explain this race' }));
         expect(emittedStarts[0]).toMatchObject({ display: { title: 'Explain this race' } });
+    });
+    it.each(['', ', after a press while the Home was away'])('starts a detached conversation again with its kept request, from the button beside the sentence%s', async away => {
+        startResults.push(uncertain(), started('run_already_admitted'));
+        const onRunStarted = vi.fn();
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, onRunStarted,
+            launchOrigin: { kind: 'discussion', serverId: 'server-a', discussionId: 'discussion_1',
+                messageIds: ['message_1'], draftCorrelationId: 'selection_1' } });
+        await send();
+        expect(detachedStartRequestIds).toHaveLength(1);
+        const said = screen.getTextContent();
+        expect(said).toContain('sessionDrafts.executionRunStart.unconfirmed');
+        expect(said).toContain('sessionDrafts.executionRunStart.startAgain');
+        expect(said).not.toContain('sessionDrafts.startAnother');
+        if (away) {
+            await cutHomeOff();
+            await screen.pressByTestIdAsync('execution-run-conversation-start-again');
+            await settle();
+            expect(detachedStartRequestIds).toHaveLength(1);
+            expect(onRunStarted).not.toHaveBeenCalled();
+            homeOffline = false;
+        }
+        await screen.pressByTestIdAsync('execution-run-conversation-start-again');
+        await waitFor(() => expect(onRunStarted).toHaveBeenCalledWith('run_already_admitted', undefined, expect.anything()));
+        const [first, second] = detachedStartRequestIds;
+        expect(first).toBeTypeOf('string');
+        expect(second).toBe(first);
     });
     it('keeps Discussion provenance after explicit unresolved recovery', async () => {
         startResults.push(uncertain(), started());
@@ -5165,6 +5681,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         // What testers get when the person writes nothing is about trying, not about reading a change.
         expect(composer().emptyInputText).toBe(t('reviewWalkthrough.start.tryIt.defaultInstructions'));
     });
+    it('says in its heading that testers go through the whole app when no change is under test', async () => {
+        await mount({ intent: 'review', initialActionInput: { scope: 'repository', cwd: '/repo', reviewers: [], steps: [createReviewTryItStep()] } });
+        const lead = screen.findByType(ContextualStartLead).props;
+        expect(lead.title).toBe('appMap.startTitle');
+        expect(lead.description).toMatch(/^appMap\.startLine/);
+    });
     it('keeps a Try it step and its app when the draft reopens, and starts what it shows', async () => {
         // A Session keeps its start draft; a Review started without one begins anew.
         await mount({ intent: 'review' });
@@ -5193,6 +5715,248 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             { kind: 'try', reviewers: [{ kind: 'model' }], tryIt: { app: { url: 'http://localhost:5173/' }, targets: [{ targetId: 'laptop', kind: 'browser' }] } },
         ] }]);
     });
+    async function featureSuggestionFixture(empty = false) {
+        const { ReviewStartBody } = await import('./ReviewStartBody');
+        const pages = ['basket', 'receipt', 'export', 'search'].map(name => ({ name, title: name.toUpperCase(), way: [], tests: [],
+            ...(name === 'basket' ? { picture: { file: 'basket.png' } } : {}) }));
+        const inputs: unknown[] = [];
+        const stopped: unknown[] = [];
+        let changedFile = 'src/basket.ts';
+        const pinnedSource = { kind: 'branch', base: 'main', head: 'HEAD' } as const;
+        const pinnedReads: unknown[] = [];
+        let answer = Promise.resolve<unknown>({ features: [
+            { name: 'outside', reason: 'Unknown' }, { name: 'basket', reason: 'Changed basket' },
+            { name: 'basket', reason: 'Duplicate' }, { name: 'receipt', reason: 'Also affected' },
+            { name: 'export', reason: 'Export reaches the change' }, { name: 'search', reason: 'Fourth valid' },
+        ] });
+        let failStart = false;
+        const rpc = transport.call.getMockImplementation()!;
+        const refreshBoundary = async (request: RpcRequest) => {
+            if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) {
+                const input = ScmComparisonCaptureInputSchema.parse(request.payload);
+                pinnedReads.push(input);
+                const cursor = input.projection?.kind === 'index' ? input.projection.cursor : undefined;
+                if (input.comparisonId !== capturedBranchComparisonId || cursor === undefined) return rpc(request);
+                return ScmComparisonCaptureOutputSchema.parse({ success: true,
+                    comparison: {
+                        id: capturedBranchComparisonId, source: pinnedSource, repository: { rootPath: '/repo' }, endpoints: {},
+                        inventory: { state: 'complete', reasons: [], files: [{
+                            path: cursor === 0 ? 'src/pinned.ts' : 'src/second.ts', changeKind: 'modified',
+                            binary: false, generated: false, lockfile: false, occurrences: [],
+                            evidence: { state: 'deferred', reason: 'index' },
+                        }] },
+                    },
+                    metadata: { source: pinnedSource, sourceKey: capturedBranchComparisonId },
+                    page: { totalFiles: 2, nextCursor: cursor === 0 ? 1 : null },
+                });
+            }
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                const response = ScmStatusSnapshotResponseSchema.parse(await rpc(request));
+                return { ...response, snapshot: { ...response.snapshot!, entries: [
+                    { path: changedFile, kind: 'modified', includeStatus: ' ', pendingStatus: 'M', hasPendingDelta: true },
+                ] } };
+            }
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT) {
+                const runId = record(request.payload).runId;
+                return { ok: true, status: 'succeeded', result: { run: { runId, callId: `call_${runId}`, sidechainId: `side_${runId}`,
+                    intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, status: 'succeeded',
+                    permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+                    startedAtMs: 1, finishedAtMs: 2 }, latestToolResult: await answer } };
+            }
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) {
+                stopped.push(request.payload);
+                return { ok: true, status: 'cancelled' };
+            }
+            return rpc(request);
+        };
+        transport.call.mockImplementation(refreshBoundary);
+        readSuggestionStart = input => {
+            inputs.push(input);
+            return failStart ? { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Unknown task' } : started('qa-feature-suggestions');
+        };
+        projectWorkspaceRefs = [{ id: 'qa-checkout', serverId, projectKey: 'qa-project',
+            machineId: 'machine_1', rootPath: '/repo', createdAtMs: 1 }];
+        const readMap = vi.fn(() => ({ state: 'ready', pages: empty ? [] : pages, unreadable: 0 }));
+        answerAppMap = readMap;
+        await loadProjectRows();
+        const open = async (explicitComparison: boolean | 'pinned' = true) => {
+            const comparisonReview = explicitComparison === 'pinned'
+                ? { cwd: '/repo', comparison: pinnedSource, comparisonId: capturedBranchComparisonId,
+                    scopeLabel: 'main → HEAD', defaultWalkthrough: false }
+                : explicitComparison ? { cwd: '/repo', comparison: { kind: 'workingTree' as const },
+                    scopeLabel: 'Working tree', defaultWalkthrough: false } : undefined;
+            await mount({ intent: 'review', workspace: { machineId: 'machine_1', cwd: '/repo' }, comparisonReview });
+            await reviewers(['claude']);
+            await addReviewStep('try');
+        };
+        const selection = () => (screen.findByType(ReviewStartBody).props as React.ComponentProps<typeof ReviewStartBody>).featureSelection!;
+        const close = async () => { await act(async () => screen.unmount()); };
+        const defer = () => {
+            let resolve!: (value: unknown) => void;
+            answer = new Promise(settle => { resolve = settle; });
+            return () => resolve({ features: [{ name: 'basket', reason: 'Changed basket' }] });
+        };
+        return { pages, open, close, selection, inputs, stopped, defer, readMap, pinnedReads,
+            fail: () => { failStart = true; }, changeFile: (value: string) => { changedFile = value; } };
+    }
+
+    it('suggests at most three known features once per changed names and map across reopening', async () => {
+        const fixture = await featureSuggestionFixture();
+        await fixture.open();
+        await waitFor(() => expect(fixture.selection().chosen.map(feature => feature.name)).toEqual(['basket', 'receipt', 'export']));
+        expect(fixture.inputs).toEqual([expect.objectContaining({ permissionMode: 'no_tools', workspaceWrites: 'deny',
+            intentInput: expect.objectContaining({ taskId: 'qa_feature_suggestion',
+                input: { pages: fixture.pages.map(({ name, title }) => ({ name, title })), changedFiles: ['src/basket.ts'] } }),
+        })]);
+        expect(fixture.inputs[0]).not.toHaveProperty('backendTarget');
+        // The page's own picture is read from the chosen project; a page without one has nothing of the kind.
+        expect(fixture.selection().faceOf('basket')).toEqual({ source: { kind: 'workspace', filePath: '.happier/app/basket.png',
+            scope: { serverId, machineId: 'machine_1', rootPath: '/repo' } } });
+        expect(fixture.selection().faceOf('receipt')).toBeNull();
+        await fixture.close();
+        await fixture.open();
+        await waitFor(() => expect(fixture.selection().chosen.map(feature => feature.name)).toEqual(['basket', 'receipt', 'export']));
+        expect(fixture.inputs).toHaveLength(1);
+        await fixture.close();
+        fixture.changeFile('src/receipt.ts');
+        await fixture.open();
+        await waitFor(() => expect(fixture.inputs).toHaveLength(2));
+        expect(fixture.inputs[1]).toMatchObject({ intentInput: { input: { changedFiles: ['src/receipt.ts'] } } });
+        await fixture.close();
+        fixture.pages[0]!.title = 'Shopping basket';
+        await fixture.open();
+        await waitFor(() => expect(fixture.selection().chosen[0]?.title).toBe('Shopping basket'));
+        expect(fixture.inputs).toHaveLength(3);
+        expect(fixture.pinnedReads).toEqual([]);
+    });
+
+    it('reads both pages of a retained comparison for the feature suggestion', async () => {
+        const fixture = await featureSuggestionFixture();
+        await fixture.open('pinned');
+        await waitFor(() => expect(fixture.selection().chosen[0]?.name).toBe('basket'));
+        expect(fixture.inputs).toMatchObject([{ intentInput: { input: { changedFiles: ['src/pinned.ts', 'src/second.ts'] } } }]);
+        expect(fixture.pinnedReads).toEqual([0, 1].map(cursor =>
+            ScmComparisonCaptureInputSchema.parse({ cwd: '/repo', sessionId: 'session_1', comparisonId: capturedBranchComparisonId,
+                projection: { kind: 'index', cursor } })));
+    });
+
+    it('cancels the accepted feature suggestion when Start closes and asks again on reopening', async () => {
+        const fixture = await featureSuggestionFixture();
+        const resolve = fixture.defer();
+        await fixture.open();
+        await waitFor(() => expect(fixture.selection().suggesting).toBe(true));
+        await waitFor(() => expect(transport.call.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT)).toBe(true));
+        await fixture.close();
+        await waitFor(() => expect(fixture.stopped).toEqual([expect.objectContaining({ runId: 'qa-feature-suggestions' })]));
+        resolve();
+        await fixture.open();
+        await waitFor(() => expect(fixture.selection().chosen.map(feature => feature.name)).toEqual(['basket']));
+        expect(fixture.inputs).toHaveLength(2);
+    });
+
+    it.each(['person', 'start'] as const)('leaves choices alone when %s wins before a feature suggestion', async winner => {
+        const fixture = await featureSuggestionFixture();
+        const resolve = fixture.defer();
+        await fixture.open(winner === 'person');
+        await waitFor(() => expect(fixture.inputs).toHaveLength(1));
+        if (winner === 'person') {
+            await act(async () => fixture.selection().add('receipt'));
+        } else {
+            const tester = screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[1]!;
+            const codex = (tester.props.rootStep.sections as readonly SelectionListSectionDescriptor[])
+                .flatMap(section => section.kind === 'static' ? section.options : []).find(row => row.testID === 'contextual-start-agent:codex')!;
+            await act(async () => { codex.onSelect!(); });
+            await act(async () => { screen.findByType(ReviewTryItApp).props.onAppChange('http://localhost:5173/'); });
+            await send('Try what changed', false);
+            await waitFor(() => expect(relayedReviewStarts).toHaveLength(1));
+            expect(relayedReviewStarts[0]?.steps?.find(step => step.kind === 'try')).not.toHaveProperty('tryIt.chosenFeatures');
+        }
+        await act(async () => resolve());
+        if (winner === 'person') {
+            expect(fixture.selection().chosen).toEqual([{ name: 'receipt', title: 'RECEIPT', reason: 'added_by_person' }]);
+        }
+    });
+
+    it('starts with what the person chose while features are still being suggested', async () => {
+        const fixture = await featureSuggestionFixture();
+        const resolve = fixture.defer();
+        await fixture.open(false);
+        await waitFor(() => expect(screen.findByTestId('review-start-features:suggesting')).not.toBeNull());
+        const tester = screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[1]!;
+        const codex = (tester.props.rootStep.sections as readonly SelectionListSectionDescriptor[])
+            .flatMap(section => section.kind === 'static' ? section.options : []).find(row => row.testID === 'contextual-start-agent:codex')!;
+        await act(async () => { codex.onSelect!(); });
+        await act(async () => { screen.findByType(ReviewTryItApp).props.onAppChange('http://localhost:5173/'); });
+        for (const name of ['receipt', 'export']) {
+            await screen.pressByTestIdAsync('review-start-features:more');
+            await screen.pressByTestIdAsync(`review-start-features:add:${name}`);
+        }
+        await screen.pressByTestIdAsync('review-start-features:remove:receipt');
+        await send('Try what changed', false);
+        await waitFor(() => expect(relayedReviewStarts).toHaveLength(1));
+        expect(relayedReviewStarts).toMatchObject([{ steps: [{ kind: 'review' }, { kind: 'try',
+            tryIt: { chosenFeatures: [{ name: 'export', title: 'EXPORT', reason: 'added_by_person' }] } }] }]);
+        await act(async () => resolve());
+    });
+
+    it.each(['empty map', 'unsupported daemon'] as const)('keeps Start quiet with %s', async mode => {
+        const fixture = await featureSuggestionFixture(mode === 'empty map');
+        fixture.fail();
+        await fixture.open();
+        if (mode === 'empty map') {
+            await waitFor(() => expect(fixture.readMap).toHaveBeenCalledTimes(1));
+            expect(fixture.selection().pages).toEqual([]);
+            expect(screen.findHostByTestId('review-start-features')).toBeNull();
+            expect(fixture.inputs).toHaveLength(0);
+        } else {
+            await waitFor(() => expect(fixture.inputs).toHaveLength(1));
+            await waitFor(() => expect(fixture.selection().suggesting).toBe(false));
+            expect(fixture.selection().chosen).toEqual([]);
+            await act(async () => fixture.selection().add('receipt'));
+            expect(fixture.selection().chosen).toEqual([{ name: 'receipt', title: 'RECEIPT', reason: 'added_by_person' }]);
+            await fixture.close();
+            await fixture.open();
+            await waitFor(() => expect(fixture.selection().pages).toEqual(fixture.pages));
+            expect(fixture.inputs).toHaveLength(1);
+        }
+    });
+
+    it('passes features chosen by hand from the checkout map to Review Start', async () => {
+        const { ReviewStartBody } = await import('./ReviewStartBody');
+        const page = (name: string, title: string) => ({ name, title, way: [], tests: [] });
+        const pages = [page('basket', 'Basket'), page('receipt', 'Receipt'), page('export', 'Export'),
+            page('filter', 'Filter'), page('search', 'Search')];
+        projectWorkspaceRefs = [{ id: 'qa-checkout', serverId, projectKey: 'qa-project',
+            machineId: 'machine_1', rootPath: '/repo', createdAtMs: 1 }];
+        answerAppMap = vi.fn(input => {
+            expect(input).toEqual({ workspaceId: 'qa-checkout', machineId: 'machine_1' });
+            return { state: 'ready', pages, unreadable: 0 };
+        });
+        await loadProjectRows();
+        await mount({ intent: 'review', workspace: { machineId: 'machine_1', cwd: '/repo' } });
+        const selection = () => screen.findByType(ReviewStartBody).props.featureSelection;
+        expect(answerAppMap).not.toHaveBeenCalled();
+        await reviewers(['claude']);
+        await addReviewStep('try');
+        await waitFor(() => expect(selection()?.pages).toEqual(pages));
+        const tester = screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[1]!;
+        const codex = (tester.props.rootStep.sections as readonly SelectionListSectionDescriptor[])
+            .flatMap(section => section.kind === 'static' ? section.options : []).find(row => row.testID === 'contextual-start-agent:codex')!;
+        await act(async () => { codex.onSelect!(); });
+        await act(async () => { screen.findByType(ReviewTryItApp).props.onAppChange('http://localhost:5173/'); });
+        await act(async () => {
+            for (const { name } of pages) selection()!.add(name);
+            selection()!.add('not-on-the-map');
+            selection()!.add('basket');
+            selection()!.remove('receipt');
+        });
+        const expected = pages.filter(item => item.name !== 'receipt').map(({ name, title }) => ({ name, title, reason: 'added_by_person' }));
+        expect(selection()).toMatchObject({ chosen: expected, suggesting: false });
+        expect(answerAppMap).toHaveBeenCalledTimes(1);
+        await send('Try what changed');
+        expect(relayedReviewStarts).toMatchObject([{ steps: [{ kind: 'review' }, { kind: 'try', tryIt: { chosenFeatures: expected } }] }]);
+    });
+
     it('authors independent review steps in the live launcher and retains them when folded', async () => {
         await mount({ intent: 'review' });
         await reviewers(['claude']);
@@ -5330,56 +6094,272 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(relayedReviewStarts).toEqual([]);
         expect(screen.getTextContent()).toContain(t('sessionDrafts.executionRunStart.secretReferenceOverlayUpdateRequired'));
     });
-    it('guides an unconfirmed comparison Start to Runs and Session resume without resending', async () => {
-        const onStarted = vi.fn();
-        loseReviewStartAcknowledgement = true;
-        await mount({ intent: 'review', onRunStarted: onStarted, comparisonReview: { cwd: '/repo',
-            comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } });
+    async function openImproveRounds(me: number | null, project?: number) {
+        const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        retainAccountSettingsRawSnapshot({ serverId, accountId: 'account_1' }, 2, { automaticFixRounds: { maxRounds: me } });
+        if (project !== undefined || improveProjectRead) {
+            improveProjectRounds = project;
+            projectWorkspaceRefs = [{ id: 'improve-checkout', serverId, projectKey: 'improve-project',
+                machineId: 'machine_1', rootPath: '/repo', createdAtMs: 1 }];
+            getStorage().setState(state => ({ sessions: { session_1: { ...state.sessions.session_1!, ownerAccountId: 'account_1' } } }));
+        }
+        await loadProjectRows();
+        await mount({ intent: 'review', comparisonReview: { cwd: '/repo', comparison: { kind: 'workingTree' },
+            comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } });
         await reviewers(['claude']);
-        await settle();
+        await screen.pressByTestIdAsync('review-start-then:improve');
+    }
+
+    const improveRoundsField = () => screen.findHostByTestId('review-start-automatic-fix-rounds');
+
+    async function saveRoundsRecipe() {
+        await screen.pressByTestIdAsync('review-start-advanced:header');
+        await screen.pressByTestIdAsync('review-start-save-as-workflow');
+        const entry = reviewRouterPush.mock.calls.at(-1)?.[0];
+        expect(entry, screen.getTextContent()).toMatchObject({ pathname: '/workflows/new' });
+        const seed = readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, { serverId, accountId: 'account_1' });
+        if (!seed?.draft) throw new Error('Expected an editable Workflow draft');
+        const block = validateWorkflowEditorDraft(seed.draft).normalizedDefinition?.blocks[0];
+        if (block?.kind !== 'action') throw new Error('Expected the Review start Action');
+        return block.input;
+    }
+
+    it.each([
+        { name: 'Me', me: 5, project: undefined, typed: undefined, expected: 5 },
+        { name: 'Project', me: 5, project: 8, typed: undefined, expected: 8 },
+        { name: 'typed value', me: 5, project: 8, typed: '2', expected: 2 },
+        { name: 'typed zero', me: 5, project: 8, typed: '0', expected: 0 },
+        { name: 'no limit', me: null, project: undefined, typed: undefined, expected: Number.MAX_SAFE_INTEGER - 1 },
+        { name: 'cleared value', me: 5, project: 8, typed: '', expected: Number.MAX_SAFE_INTEGER - 1 },
+    ])('starts and saves the $name automatic fix rounds from the mounted Improve start', async ({ me, project, typed, expected }) => {
+        await openImproveRounds(me, project);
+        const effective = project ?? me;
+        if (effective !== null) await waitFor(() => expect(improveRoundsField()?.props.value).toBe(String(effective)));
+        if (typed !== undefined) await act(async () => improveRoundsField()!.props.onChangeText(typed));
+        if (expected === Number.MAX_SAFE_INTEGER - 1) {
+            await waitFor(() => expect(improveRoundsField()?.props).toMatchObject({ value: '', placeholder: t('planSurface.noLimit') }));
+        }
+        const recipe = await saveRoundsRecipe();
+        expect(recipe.automaticFixRounds).toEqual({ kind: 'literal', value: expected });
+        await send();
+        expect(relayedReviewStarts).toMatchObject([{ then: 'improve' }]);
+        expect(relayedReviewStarts[0]?.automaticFixRounds).toBe(typed === undefined ? undefined : expected);
+    });
+
+    it.each(['pending', 'failed'] as const)('leaves the deciding rounds to admission when the Project read is %s', async state => {
+        let projectRequested = false;
+        let release = (_response: Response) => {};
+        improveProjectRead = () => {
+            projectRequested = true;
+            return state === 'pending' ? new Promise<Response>(resolve => { release = resolve; })
+                : new Response('Project unavailable', { status: 503 });
+        };
+        try {
+            await openImproveRounds(5);
+            await waitFor(() => expect(projectRequested).toBe(true));
+            await waitFor(() => expect(improveRoundsField()?.props.value).toBe(state === 'pending' ? '5' : '3'));
+            await send();
+            expect(relayedReviewStarts).toMatchObject([{ then: 'improve' }]);
+            expect(relayedReviewStarts[0]?.automaticFixRounds).toBeUndefined();
+        } finally {
+            release(Response.json({ status: 'absent' }));
+        }
+    });
+
+    it('keeps the submitted Improve rounds visible while Start and its child choice are pending', async () => {
+        const projectReply = createDeferred<void>();
+        const startReply = createDeferred<void>();
+        let projectRequested = false;
+        improveProjectRead = async () => {
+            projectRequested = true;
+            await projectReply.promise;
+            return undefined;
+        };
+        reviewReply = startReply.promise;
+        answerReviewStart = request => relayedReviewStarts.length === 1
+            ? reviewStartResults(request, [{ key: reviewReviewerIdForSelectionV1(0), ...childChoiceRefusal('agent:claude') }])
+            : { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+        try {
+            await openImproveRounds(5, 8);
+            await waitFor(() => expect(projectRequested).toBe(true));
+            expect(improveRoundsField()?.props.value).toBe('5');
+            await act(async () => improveRoundsField()!.props.onChangeText('2'));
+            await send('Review with a delayed reply', false);
+            await waitFor(() => expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: 2 }]));
+
+            await act(async () => projectReply.resolve());
+            expect(improveRoundsField()?.props).toMatchObject({ value: '2', editable: false });
+            expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: 2 }]);
+
+            await act(async () => startReply.resolve());
+            await waitFor(() => expect(screen.findByTestId('execution-run-child-choice')).not.toBeNull());
+            expect(improveRoundsField()?.props).toMatchObject({ value: '2', editable: false });
+            await screen.pressByTestIdAsync('execution-run-child-choice.default');
+            await waitFor(() => expect(relayedReviewStarts).toMatchObject([
+                { then: 'improve', automaticFixRounds: 2 }, { then: 'improve', automaticFixRounds: 2 },
+            ]));
+            await waitFor(() => expect(improveRoundsField()?.props).toMatchObject({ value: '2', editable: true }));
+        } finally {
+            projectReply.resolve();
+            startReply.resolve();
+        }
+    });
+
+    it.each([false, true])('uses an arriving Project value only while the person has not edited rounds (edited: %s)', async edited => {
+        let projectRequested = false;
+        let release = () => {};
+        improveProjectRead = async () => {
+            projectRequested = true;
+            await new Promise<void>(resolve => { release = resolve; });
+            improveProjectRead = undefined;
+            return undefined;
+        };
+        try {
+            await openImproveRounds(5, 8);
+            await waitFor(() => expect(projectRequested).toBe(true));
+            expect(improveRoundsField()?.props.value).toBe('5');
+            if (edited) await act(async () => improveRoundsField()!.props.onChangeText('2'));
+            await act(async () => release());
+            await waitFor(() => expect(improveRoundsField()?.props.value).toBe(edited ? '2' : '8'));
+            await send();
+            expect(relayedReviewStarts).toMatchObject([{ then: 'improve' }]);
+            expect(relayedReviewStarts[0]?.automaticFixRounds).toBe(edited ? 2 : undefined);
+        } finally {
+            release();
+        }
+    });
+
+    it('retains the rounds draft across Then changes and omits the invalid value when starting and saving a Report', async () => {
+        await openImproveRounds(5);
+        await act(async () => improveRoundsField()!.props.onChangeText('0'));
+        await screen.pressByTestIdAsync('review-start-then:report');
+        expect(improveRoundsField()).toBeNull();
+        await screen.pressByTestIdAsync('review-start-then:improve');
+        expect(improveRoundsField()?.props.value).toBe('0');
+        await screen.pressByTestIdAsync('review-start-then:report');
+        const recipe = await saveRoundsRecipe();
+        expect(recipe.then).toEqual({ kind: 'literal', value: 'report' });
+        expect(recipe).not.toHaveProperty('automaticFixRounds');
+        await send();
+        expect(relayedReviewStarts).toMatchObject([{ then: 'report' }]);
+        expect(relayedReviewStarts[0]).not.toHaveProperty('automaticFixRounds');
+    });
+
+    it.each([
+        ['session', 'single', 'unchanged'], ['session', 'workflow', 'unchanged'],
+        ['workspace', 'single', 'unchanged'], ['workspace', 'workflow', 'unchanged'],
+        ['session', 'single', 'changed'], ['session', 'single', 'refused'],
+        ['session', 'single', 'preparation interrupted'], ['session', 'single', 'effect not attempted'],
+        ['session', 'single', 'pressed again offline'], ['workspace', 'single', 'pressed again offline'],
+        ['session', 'single', 'broken off after sending'], ['session', 'single', 'another one refused'],
+    ] as const)('replays a %s %s Review only after an unconfirmed, %s Start', async (owner, shape, next) => {
+        const admittedReviews = new Map<string, { receipt: unknown; reviewId: string }>();
+        const requestIds: string[] = [];
+        answerReviewStart = (request, requestId) => {
+            if (!requestId) throw new Error('Expected the Home-admitted request identity');
+            requestIds.push(requestId);
+            if (next === 'refused' && requestIds.length === 1) {
+                return { ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false };
+            }
+            if (next === 'another one refused' && requestId !== requestIds[0]) return noRun();
+            const existing = admittedReviews.get(requestId);
+            if (existing) return existing.receipt;
+            const receipt = acceptedReviewStart(request);
+            admittedReviews.set(requestId, { receipt, reviewId: acceptedReviewRound().reviewId });
+            return receipt;
+        };
+        breakReviewStartReply = next === 'broken off after sending';
+        loseReviewStartAcknowledgement = next !== 'refused' && !breakReviewStartReply;
+        await mount({ intent: 'review', ...(owner === 'workspace'
+            ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
+        await reviewers(shape === 'workflow' ? ['claude', 'codex'] : ['claude']);
+        await send('Inspect the change');
+        expect(requestIds).toHaveLength(1);
+        expect(reviewRouterPush).not.toHaveBeenCalled();
+        loseReviewStartAcknowledgement = false;
+        breakReviewStartReply = false;
+        const reviewPosts = () => home.requests.filter(request => request.path === '/v1/actions/review.start');
+        if (next === 'preparation interrupted') {
+            const setSessionActive = async (active: boolean) => {
+                await act(async () => {
+                    getStorage().setState(state => ({
+                        sessions: { ...state.sessions, session_1: { ...state.sessions.session_1!, active,
+                            metadata: { ...state.sessions.session_1!.metadata!, claudeSessionId: 'native-session-1' } } },
+                    }));
+                });
+            };
+            const baseTransport = transport.call.getMockImplementation()!;
+            const failedResume = vi.fn(() => ({ type: 'error', errorMessage: 'The host did not answer the resume' }));
+            transport.call.mockImplementation(async request =>
+                request.method === RPC_METHODS.SPAWN_HAPPY_SESSION || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE
+                    ? failedResume() : baseTransport(request));
+            await setSessionActive(false);
+            await send('Inspect the change');
+            expect(failedResume).toHaveBeenCalledOnce();
+            expect(reviewPosts()).toHaveLength(1);
+            expect(reviewRouterPush).not.toHaveBeenCalled();
+            await setSessionActive(true);
+        }
+        if (next === 'effect not attempted') {
+            refuseReviewStartBeforeDispatch = true;
+            await send('Inspect the change');
+            expect(reviewPosts()).toHaveLength(2);
+            expect(requestIds).toHaveLength(1);
+            expect(reviewRouterPush).not.toHaveBeenCalled();
+            refuseReviewStartBeforeDispatch = false;
+        }
+        if (next === 'pressed again offline') {
+            await cutHomeOff();
+            await send('Inspect the change');
+            expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.unreachableThisHome'));
+            expect(requestIds).toHaveLength(1);
+            expect(reviewRouterPush).not.toHaveBeenCalled();
+            homeOffline = false;
+        }
+        if (next === 'another one refused') {
+            await send('Inspect something else');
+            expect(requestIds).toHaveLength(2);
+            expect(requestIds[1]).not.toBe(requestIds[0]);
+            requestIds.splice(1);
+        }
+        await send(next === 'changed' ? 'Inspect the revised change' : 'Inspect the change');
+        expect(requestIds).toHaveLength(2);
+        if (next === 'changed' || next === 'refused') expect(requestIds[1]).not.toBe(requestIds[0]);
+        else expect(requestIds[1]).toBe(requestIds[0]);
+        expect(admittedReviews.size).toBe(next === 'changed' ? 2 : 1);
+        expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(
+            reviewViewRoute(admittedReviews.get(requestIds[1]!)!.reviewId, { serverId }));
+    });
+
+    it.each([
+        ['a comparison in a Session', { comparisonReview: true }],
+        ['a comparison without a Session', { comparisonReview: true, sessionId: null }],
+        ['a Session as reviewer', { reviewers: 'session' }],
+        ['only people', { reviewers: 'people' }],
+    ] as const)('says that starting an unconfirmed Review again is safe, and it is: %s', async (_name, start) => {
+        const requestIds: Array<string | undefined> = [];
+        answerReviewStart = (request, requestId) => { requestIds.push(requestId); return acceptedReviewStart(request); };
+        loseReviewStartAcknowledgement = true;
+        const onStarted = vi.fn();
+        await mount({ intent: 'review', onRunStarted: onStarted,
+            ...('sessionId' in start ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}),
+            ...('comparisonReview' in start ? { comparisonReview: { cwd: '/repo', comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId,
+                scopeLabel: 'Pending changes', defaultWalkthrough: false } } : { initialActionInput: { scope: 'repository', reviewers: [
+                start.reviewers === 'session' ? { kind: 'session', session: { serverId, sessionId: 'session_1' } }
+                    : { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true } ] } }) });
+        if ('comparisonReview' in start) { await reviewers(['claude']); await settle(); }
         await send('Keep this review request');
-        await waitFor(() => expect(screen.getTextContent()).toContain('sessionDrafts.executionRunStart.submittedUnknown'));
+        await waitFor(() => expect(screen.getTextContent()).toContain('sessionDrafts.executionRunStart.reviewUnconfirmed'));
         expect(screen.getTextContent()).not.toContain('action_outcome_unknown');
-        expect(relayedReviewStarts).toHaveLength(1);
-        expect(outbound).toEqual([]);
+        expect(requestIds).toHaveLength(1);
         expect(onStarted).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Keep this review request');
-        await settle();
-        expect(relayedReviewStarts).toHaveLength(1);
-    });
-    it.each(['Session reviewer', 'Agent in a later step'] as const)('points an unconfirmed Review that starts a Run to Runs (%s)', async roster => {
-        loseReviewStartAcknowledgement = true;
-        const person = { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true } as const;
-        const session = { kind: 'session', session: { serverId, sessionId: 'session_1' } } as const;
-        await mount({ intent: 'review', initialActionInput: { scope: 'repository', ...(roster === 'Session reviewer' ? { reviewers: [session] }
-            : { reviewers: [person], steps: [{ kind: 'review', reviewers: [person], instructions: '' },
-                { kind: 'verify', reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: '' }] }) } });
+        loseReviewStartAcknowledgement = false;
         await send('Keep this review request');
-        await waitFor(() => expect(screen.getTextContent()).toContain('sessionDrafts.executionRunStart.submittedUnknown'));
-        expect(relayedReviewStarts).toHaveLength(1);
-        expect(input().props.value).toBe('Keep this review request');
-    });
-    it('keeps the shared unconfirmed sentence for a Review asked only of people', async () => {
-        loseReviewStartAcknowledgement = true;
-        await mount({ intent: 'review', initialActionInput: { scope: 'repository', reviewers: [
-            { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true } ] } });
-        await send('Keep this review request');
-        await waitFor(() => expect(screen.getTextContent()).toContain('errors.scmOutcomeUnknown'));
-        expect(screen.getTextContent()).not.toContain('sessionDrafts.executionRunStart.submittedUnknown');
-        expect(relayedReviewStarts).toHaveLength(1);
-        expect(input().props.value).toBe('Keep this review request');
-    });
-    it('keeps the shared unconfirmed sentence for a Start that has no Session to resume', async () => {
-        loseReviewStartAcknowledgement = true;
-        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, comparisonReview: { cwd: '/repo',
-            comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } });
-        await reviewers(['claude']);
-        await settle();
-        await send('Keep this review request');
-        await waitFor(() => expect(screen.getTextContent()).toContain('errors.scmOutcomeUnknown'));
-        expect(screen.getTextContent()).not.toContain('sessionDrafts.executionRunStart.submittedUnknown');
-        expect(relayedReviewStarts).toHaveLength(1);
-        expect(input().props.value).toBe('Keep this review request');
+        await waitFor(() => expect(requestIds).toHaveLength(2));
+        expect(requestIds[0]).toBeTypeOf('string');
+        expect(requestIds[1]).toBe(requestIds[0]);
+        expect(screen.getTextContent()).not.toContain('sessionDrafts.executionRunStart.reviewUnconfirmed');
     });
     it.each([
         { detached: false, findingsOnly: false },

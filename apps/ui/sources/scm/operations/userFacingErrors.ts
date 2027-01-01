@@ -3,7 +3,7 @@ import { classifyScmOperationErrorCode, mapGitScmErrorCode, readGitScmSshFailure
 import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm';
 import { buildSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 import { t } from '@/text';
-import { describeActionExecutionPrerequisite } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeActionExecutionPrerequisite, describeConnectionUnavailableFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 export function describeScmSshFailure(reason: string | undefined, remoteUrl?: string | null): Readonly<{
     title?: string;
@@ -52,6 +52,11 @@ export function getScmUserFacingError(input: {
 }): string {
     const prerequisite = describeActionExecutionPrerequisite(input.actionErrorCode);
     if (prerequisite) return prerequisite.message;
+    if (input.actionErrorCode
+        && (input.errorCode === SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE || input.errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED)) {
+        const availability = describeConnectionUnavailableFailure(input.actionErrorCode);
+        if (availability) return availability;
+    }
     const rawError = input.error?.toLowerCase() ?? '';
     const rawFallback = input.fallback.toLowerCase();
     if (input.remoteUrl !== undefined && (input.errorCode === SCM_OPERATION_ERROR_CODES.COMMAND_FAILED
@@ -78,6 +83,7 @@ export function getScmUserFacingError(input: {
             }
             return 'The source control request is invalid.';
         case SCM_OPERATION_ERROR_CODES.CHANGE_APPLY_FAILED:
+            if (looksLikeFilePermissionRefusal(rawError, rawFallback)) return t('errors.permissionDenied');
             if (looksLikeLockContention(rawError, rawFallback)) {
                 return 'Another source control operation is in progress (working copy lock). Wait for it to finish and try again.';
             }
@@ -121,6 +127,7 @@ export function getScmUserFacingError(input: {
             // The command was dispatched but its reply was lost: say so, never the raw code, and never claim it failed.
             return input.subject === 'message' ? t('errors.scmMessageOutcomeUnknown') : t('errors.scmOutcomeUnknown');
         case SCM_OPERATION_ERROR_CODES.COMMAND_FAILED:
+            if (looksLikeFilePermissionRefusal(rawError, rawFallback)) return t('errors.permissionDenied');
             if (looksLikeLockContention(rawError, rawFallback)) {
                 return 'Another source control operation is in progress (working copy lock). Wait for it to finish and try again.';
             }
@@ -170,6 +177,14 @@ function looksLikeRawScmOutput(value: string | undefined): boolean {
     if (trimmed.includes('\n')) return true;
 
     return /(^|\s)(fatal:|error:|remote:|hint:|usage:|pathspec|did not match any files|cannot lock ref)/i.test(trimmed);
+}
+
+function looksLikeFilePermissionRefusal(error: string, fallback: string): boolean {
+    // Guarded file replacement preserves the system error message.
+    if (/^(?:eacces|eperm|erofs):/.test(error)) return true;
+    // Git reports a refused file write only as text. One line must name both the file step and the refusal:
+    // SSH also says "Permission denied" for a rejected key.
+    return /\b(?:unable to|cannot|could not|failed to) (?:unlink|create|remove|delete|open|write)\b[^\n]*(?:permission denied|operation not permitted|access is denied)/.test(`${error}\n${fallback}`);
 }
 
 function looksLikeLockContention(error: string, fallback: string): boolean {

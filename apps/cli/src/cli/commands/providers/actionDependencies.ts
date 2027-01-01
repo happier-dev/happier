@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import type { ProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import {
@@ -5,7 +6,6 @@ import {
   PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1,
   PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1,
 } from '@happier-dev/protocol/providers/providerActionsV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DaemonProviderConnectionMutationResponseV1Schema, DaemonProviderModelSettingsMutationResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import type { ProviderSavedModelsRpcResult } from '@/providers/probe/rpc';
 import { ProviderCliError, type ProviderCliDependencies, type ProviderCliModelRow } from './types';
@@ -43,7 +43,7 @@ export function createProviderCliActionMethods(execute: ProviderCliActionExecute
     options?: Parameters<ProviderCliActionExecute>[2]) => {
     const result = await execute(id, input, options);
     if (!result.ok) throw new ProviderCliError(result.errorCode, result.error, result.details, result.failureCause);
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) throw new ProviderCliError('approval_required', 'Approval requested', approval.data);
     return result.result;
   };

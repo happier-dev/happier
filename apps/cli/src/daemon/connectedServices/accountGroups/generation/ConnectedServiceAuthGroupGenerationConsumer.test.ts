@@ -68,8 +68,9 @@ describe('ConnectedServiceAuthGroupGenerationConsumer', () => {
     },
   };
 
-  it('awaits actual-revision availability settlement before returning a continuation-ready result', async () => {
+  it('awaits actual-revision availability settlement and wakes with the adopted target', async () => {
     const order: string[] = [];
+    const onRecipientApplied = vi.fn();
     let releaseClear!: () => void;
     let markClearStarted!: () => void;
     const clearStarted = new Promise<void>(resolve => { markClearStarted = resolve; });
@@ -82,6 +83,7 @@ describe('ConnectedServiceAuthGroupGenerationConsumer', () => {
         await clearReleased;
         order.push(`available:${adopted.credentialRevision}`);
       },
+      onRecipientApplied,
     });
     const result = consumer.consume({ committedGeneration: { ...generation,
       decisionCommittedTarget: { ...generation.decisionCommittedTarget, credentialRevision: null } },
@@ -93,6 +95,47 @@ describe('ConnectedServiceAuthGroupGenerationConsumer', () => {
     releaseClear();
     await expect(result).resolves.toMatchObject({ acknowledgeable: true, outcome: 'adopted_current' });
     expect(order).toEqual(['available:csr_2123456789ABCDEFGHJKMNPQRS', 'continuation']);
+    expect(onRecipientApplied).toHaveBeenCalledExactlyOnceWith({ sessionId: 'recipient', target: providerAdoptedTarget });
+  });
+
+  it.each([
+    { status: 'failed', errorCode: 'provider_adoption_clear_failed' },
+    { status: 'superseded' },
+    { status: 'cleared' },
+  ] as const)('wakes only the current, successfully settled recipient when another settles as $status', async settlement => {
+    const onRecipientApplied = vi.fn();
+    let current = true;
+    const consumer = new ConnectedServiceAuthGroupGenerationConsumer({
+      applyCommittedGeneration: async () => ({ reconciliationDisposition: 'failed', errorCode: 'unexpected_per_session_apply' }),
+      applySharedGenerationApplication: async () => ({
+        reconciliationDisposition: 'converged', errorCode: null, providerAdoptedTarget,
+      }),
+      resolveGenerationApplicationScope: async () => ({ status: 'supported', scope: 'shared_group_auth_surface', ownerId: 'claude' }),
+      verifySharedGenerationApplication: async () => null,
+      clearAdoptedGeneration: async ({ sessionId }) => {
+        if (sessionId === 'healthy') return { status: 'cleared' as const };
+        if (settlement.status === 'cleared') current = false;
+        return settlement;
+      },
+      onRecipientApplied,
+    });
+
+    const result = await consumer.consume({
+      committedGeneration: generation,
+      switchReason: 'manual',
+      executionAuthority: 'runtime_recovery',
+      sessions: [
+        { sessionId: 'healthy', activity: 'live' },
+        { sessionId: 'other', activity: 'live', isCurrent: () => current },
+      ],
+    });
+    expect(onRecipientApplied.mock.calls.map(([call]) => call.sessionId)).toEqual(['healthy']);
+    expect(result.resultsBySessionId.healthy).toMatchObject({ reconciliationDisposition: 'converged' });
+    if (settlement.status === 'failed') {
+      expect(result.resultsBySessionId.other).toMatchObject({
+        reconciliationDisposition: 'failed', errorCode: 'provider_adoption_clear_failed', pendingRecorded: true,
+      });
+    }
   });
 
   it.each([
@@ -160,59 +203,68 @@ describe('ConnectedServiceAuthGroupGenerationConsumer', () => {
     expect(result.acknowledgeable).toBe(true);
   });
 
-  it('invokes one shared provider application and records one disposition per Claude group session', async () => {
+  it('releases an independent Claude recipient while the representative is held and reuses the shared effect on redelivery', async () => {
+    const adopted = {
+      ...providerAdoptedTarget,
+      proof: { ...providerAdoptedTarget.proof, sharedAuthSurfaceId: 'team', credentialFingerprint: 'sha256:abcdef12' },
+    };
+    let written = false;
+    let releaseSlow!: () => void;
+    let beginSlow!: () => void;
+    const slowSettlement = new Promise<void>((resolve) => { releaseSlow = resolve; });
+    const slowStarted = new Promise<void>((resolve) => { beginSlow = resolve; });
+    const applied = new Set<string>();
     const applyCommittedGeneration = vi.fn(async () => ({
-      reconciliationDisposition: 'failed' as const,
-      errorCode: 'per_session_runtime_must_not_apply_shared_surface',
+      reconciliationDisposition: 'failed' as const, errorCode: 'unexpected_per_session_apply',
     }));
-    const applySharedGenerationApplication = vi.fn(async () => ({
-      reconciliationDisposition: 'converged' as const,
-      errorCode: null,
-      providerAdoptedTarget: {
-        ...providerAdoptedTarget,
-        proof: {
-          ...providerAdoptedTarget.proof,
-          sharedAuthSurfaceId: 'team',
-          credentialFingerprint: 'sha256:abcdef12',
-        },
-      },
-    }));
-    const clearAdoptedGeneration = vi.fn(async () => {});
+    const applySharedGenerationApplication = vi.fn(async () => {
+      written = true;
+      return { reconciliationDisposition: 'converged' as const, errorCode: null, providerAdoptedTarget: adopted };
+    });
     const consumer = new ConnectedServiceAuthGroupGenerationConsumer({
-      ...perSessionGenerationApplicationDeps,
       applyCommittedGeneration,
       applySharedGenerationApplication,
-      clearAdoptedGeneration,
-      resolveGenerationApplicationScope: vi.fn(async () => ({
-        status: 'supported' as const,
-        scope: 'shared_group_auth_surface' as const,
-        ownerId: 'claude',
-      })),
+      verifySharedGenerationApplication: async () => written ? adopted : null,
+      resolveGenerationApplicationScope: async () => ({
+        status: 'supported', scope: 'shared_group_auth_surface', ownerId: 'claude',
+      }),
+      clearAdoptedGeneration: async ({ sessionId }) => {
+        if (sessionId !== 'slow') return;
+        beginSlow();
+        await slowSettlement;
+      },
+      onRecipientApplied: ({ sessionId }) => { applied.add(sessionId); },
     });
-
-    const result = await consumer.consume({
-      executionAuthority: 'runtime_recovery',
+    const delivery = {
+      executionAuthority: 'runtime_recovery' as const,
       committedGeneration: generation,
-      switchReason: 'automatic_runtime_failure',
-      sessions: ['source', 'sibling-a', 'sibling-b'].map((sessionId) => ({
-        sessionId,
-        activity: 'live' as const,
-      })),
-    });
+      switchReason: 'automatic_runtime_failure' as const,
+      sessions: ['slow', 'sibling'].map((sessionId) => ({ sessionId, activity: 'live' as const })),
+    };
 
-    expect(applyCommittedGeneration).not.toHaveBeenCalled();
-    expect(applySharedGenerationApplication).toHaveBeenCalledOnce();
-    expect(clearAdoptedGeneration).toHaveBeenCalledTimes(3);
-    expect(result).toMatchObject({
-      ok: true,
+    const result = consumer.consume(delivery);
+    await slowStarted;
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect([...applied]).toEqual(['sibling']);
+    } finally {
+      releaseSlow();
+      await result;
+    }
+    await expect(result).resolves.toMatchObject({
       acknowledgeable: true,
-      appliedSessionCount: 3,
+      appliedSessionCount: 2,
       resultsBySessionId: {
-        source: { reconciliationDisposition: 'converged' },
-        'sibling-a': { reconciliationDisposition: 'converged' },
-        'sibling-b': { reconciliationDisposition: 'converged' },
+        slow: { providerAdoptedTarget: adopted },
+        sibling: { providerAdoptedTarget: adopted },
       },
     });
+    expect(applied).toEqual(new Set(['slow', 'sibling']));
+
+    await expect(consumer.consume({ ...delivery, sessions: [delivery.sessions[1]!] }))
+      .resolves.toMatchObject({ acknowledgeable: true, appliedSessionCount: 1 });
+    expect(applySharedGenerationApplication).toHaveBeenCalledOnce();
+    expect(applyCommittedGeneration).not.toHaveBeenCalled();
   });
 
   it('does not mutate a shared provider surface for an entirely offline group', async () => {
@@ -261,7 +313,8 @@ describe('ConnectedServiceAuthGroupGenerationConsumer', () => {
     await consumer.consume({ executionAuthority: 'fresh_user_action', committedGeneration: generation, switchReason: 'manual',
       sessions: [{ sessionId: 'live', activity: 'live' }, { sessionId: 'offline', activity: 'offline' },
         ...(scope === 'per_session_runtime' ? [{ sessionId: 'refused', activity: 'live' as const }] : [])] });
-    expect(onRecipientApplied.mock.calls).toEqual([[{ sessionId: 'live', target: generation.decisionCommittedTarget }]]);
+    const target = scope === 'per_session_runtime' ? providerAdoptedTarget : generation.decisionCommittedTarget;
+    expect(onRecipientApplied.mock.calls).toEqual([[{ sessionId: 'live', target }]]);
   });
 
   it('settles request-time-auth recipients from installed projection without provider apply or restart work', async () => {

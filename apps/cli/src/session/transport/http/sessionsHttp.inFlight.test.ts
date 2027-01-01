@@ -82,14 +82,38 @@ describe('sessionControl.sessionsHttp in-flight session detail coalescing', () =
     const firstResult = expect(first).rejects.toMatchObject({ name: 'AbortError' });
     const second = fetchSessionById(request);
     await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    expect(get.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(get.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
     controller.abort();
     await firstResult;
+    expect(get.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
     response.resolve({
       status: 200,
       data: { session: createSessionRecordFixture({ id: 'sess-1' }) },
     } as Awaited<ReturnType<typeof axios.get>>);
     await expect(second).resolves.toMatchObject({ id: 'sess-1' });
     expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts a fresh GET when the last observer cancels and immediately retries', async () => {
+    process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
+    const { fetchSessionById } = await import('./sessionsHttp');
+    const { createDeferred } = await import('@/testkit/async/deferred');
+    const abandoned = createDeferred<Awaited<ReturnType<typeof axios.get>>>();
+    const request = { reason: 'session-query', token: 'token-1', sessionId: 'sess-1' } as const;
+    const get = vi.spyOn(axios, 'get').mockReturnValueOnce(abandoned.promise).mockResolvedValueOnce({
+      status: 200, data: { session: createSessionRecordFixture({ id: request.sessionId, metadataVersion: 2 }) },
+    });
+    const controller = new AbortController();
+    const cancelled = expect(fetchSessionById({ ...request, signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    controller.abort('superseded');
+    const retry = fetchSessionById(request);
+    await cancelled;
+    // The old HTTP request may finish after the retry has already started.
+    abandoned.resolve({ status: 404, data: {} } as Awaited<ReturnType<typeof axios.get>>);
+    await expect(retry).resolves.toMatchObject({ id: request.sessionId, metadataVersion: 2 });
+    expect(get.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 
   it('never shares a runtime snapshot read with a concurrent full read of the same Session', async () => {

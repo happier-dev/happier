@@ -10,19 +10,20 @@ import { pluginDeclarativeDocumentShowsTextV1 } from '@happier-dev/protocol/plug
 import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 import { getWidgetSizeFootprintV1, resolveWidgetSizeChoicesV1 } from '@happier-dev/protocol/widgets/widgetPresentationV1';
 import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
+import { freezePluginDeclarativeDataNodeV1, PluginDeclarativeChartNodeV1Schema, readPluginDeclarativeDataRowsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { plugin } from './manifest.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './viewArtifact.js';
-import { analyticsViewDocumentResource } from './viewWidget.js';
+import { analyticsViewDetailResource, analyticsViewDocumentResource } from './viewWidget.js';
 
 const HOUR_MS = 3_600_000;
 
 /** The saved View's real Read Action and widget document, from a collector trend or a breakdown by person. */
-async function readProductView(operation: 'trend' | 'breakdown', breakdownKey = 'Ada Lovelace') {
+async function readProductView(operation: 'trend' | 'breakdown', breakdownKey = 'Ada Lovelace', dimension: 'property' | 'referrer' = 'property') {
     const artifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
     const input = { serverId: 'home', environmentId: 'prod', since: 0, until: HOUR_MS };
     const query = operation === 'trend'
         ? { operation, input: { ...input, bucketMs: HOUR_MS } }
-        : { operation, input: { ...input, dimension: { kind: 'property', key: 'customer' }, limit: 10 } };
+        : { operation, input: { ...input, dimension: dimension === 'referrer' ? { kind: 'referrer' } : { kind: 'property', key: 'customer' }, limit: 10 } };
     const execute = async (action: unknown) => {
         if (action === 'artifact.get') return ArtifactActionOutputSchemasV1['artifact.get'].parse({ artifact: {
             artifactId, ownerAccountId: 'viewer', access: 'owner', publicAudience: 'none',
@@ -41,7 +42,7 @@ async function readProductView(operation: 'trend' | 'breakdown', breakdownKey = 
     const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
     try {
-        const result = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, {
+        const result = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId, includeTrust: true }, {
             requesterAccount: { accountId: 'viewer' },
             services: { actions: {
                 execute: execute as ActionsService['execute'], observe: unavailable,
@@ -72,10 +73,37 @@ describe('Analytics View widget documents and the text they show', () => {
         });
     });
 
+    it('keeps the direct source key in the read and labels the chart people see', async () => {
+        const { artifactId, result } = await readProductView('breakdown', '__direct__', 'referrer');
+        expect(result).toMatchObject({ chart: { rows: [{ key: '__direct__' }] } });
+        const context = createTestResourceInvocationContext({
+            context: { kind: 'surface', mountInstanceKey: 'direct-category', launchInput: { artifactId } },
+            readAction: async () => ({ ok: true as const, result }),
+        });
+        const { root } = JSON.parse(String(await analyticsViewDocumentResource.runtime.read(context)));
+        const chart = PluginDeclarativeChartNodeV1Schema.parse(root.children.find((child: { kind: string }) => child.kind === 'chart'));
+        expect(chart.data.kind).toBe('value');
+        if (chart.data.kind !== 'value') throw new Error('Expected chart values');
+        const rows = readPluginDeclarativeDataRowsV1(chart.data.value, chart.rows);
+        expect(rows[0]).toMatchObject({ key: '__direct__', categoryLabel: { key: 'plugins.analyticsViews.category.direct', fallback: 'Direct' } });
+        expect(freezePluginDeclarativeDataNodeV1(chart, chart.data.value).data).toMatchObject({
+            kind: 'value', value: [{ x: '__direct__', categoryLabel: { fallback: 'Direct' } }],
+        });
+    });
+
     it('shows the data directly under its name, so a short Board tile is not filled by its source and controls', async () => {
         const { root } = await renderProductView('trend') as { root: { children: Array<{ kind: string }> } };
         expect(root.children.map(child => child.kind).slice(0, 2)).toEqual(['text', 'chart']);
         expect(root.children.map(child => child.kind)).toContain('action');
+    });
+
+    it.each([['breakdown', false], ['trend', true]] as const)('reports whether the saved %s can be watched', async (operation, watchable) => {
+        const { artifactId, result } = await readProductView(operation);
+        const context = createTestResourceInvocationContext({
+            context: { kind: 'surface', mountInstanceKey: 'check-eligibility', launchInput: { artifactId } },
+            readAction: async () => ({ ok: true as const, result }),
+        });
+        expect(JSON.parse(String(await analyticsViewDetailResource.runtime.read(context))).watchable).toBe(watchable);
     });
 
     it('stands tall enough on a new Board tile to show its whole chart, and can be made lower', () => {

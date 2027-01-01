@@ -4,6 +4,7 @@ import { vi } from 'vitest';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
 import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import type { TrackedSession } from '@/daemon/types';
+import type { createDaemonControlApp } from '@/daemon/controlServer';
 import { configuration } from '@/configuration';
 import * as processIdentity from '@/daemon/processIdentity';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
@@ -27,6 +28,10 @@ import { dispatchPluginHookEvent } from '@/plugins/runtime/hooks/execution/dispa
 
 type ActionOperation = Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>;
 
+/** What the control route adds for a Send that waits for its reply. */
+type ReplySubject = Pick<Parameters<NonNullable<Parameters<typeof createDaemonControlApp>[0]['agentRuntimeDaemonServices']>['dispatch']>[1],
+  'sessionReplyStopSignal' | 'leaveReplyToSource'>;
+
 /** Real capability files, admission parsers and TCP; only OS identity/remote daemon effects are fixtures. */
 export async function createSessionDaemonAuthorityFixture(input: Readonly<{
   sessionId: string;
@@ -34,7 +39,7 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
   /** Source runners must retain the same publication as their Agent binding. */
   runnerRuntimeRoot?: string;
   /** The signal ends when the calling Agent gives the Action up, as on the daemon's own route. */
-  execute(operation: ActionOperation, signal: AbortSignal): Promise<ActionExecuteResult>;
+  execute(operation: ActionOperation, signal: AbortSignal, subject?: ReplySubject): Promise<ActionExecuteResult>;
   /** A typed refusal from the remote daemon service before Action execution. */
   actionServiceFailure?: Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>;
   /** Explicit policy at the remote daemon boundary; absent never means defaults. */
@@ -65,9 +70,9 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
       sessionAgentSpawnPolicyV1: policy.sessionAgentSpawnPolicyV1,
     } } } : { ok: false as const, error: { code: 'requester_agent_start_policy_unavailable', message: 'Fixture policy unavailable' } };
   };
-  const controlRoute = input.controlRoute && await openControlRoute({ ...input.controlRoute, readAgentStartPolicy, execute: async (operation, signal) => {
+  const controlRoute = input.controlRoute && await openControlRoute({ ...input.controlRoute, readAgentStartPolicy, execute: async (operation, signal, subject) => {
     actionRequestCount += 1;
-    return await input.execute(operation, signal);
+    return await input.execute(operation, signal, subject);
   } });
   const server = createServer(async (request, response) => {
     try {
@@ -165,7 +170,7 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
 async function openControlRoute({ ownAccountId, readAgentStartPolicy, execute }: Readonly<{
   ownAccountId: string;
   readAgentStartPolicy(): AgentRuntimeDaemonServiceResponseV1;
-  execute(operation: ActionOperation, signal: AbortSignal): Promise<ActionExecuteResult>;
+  execute(operation: ActionOperation, signal: AbortSignal, subject: ReplySubject): Promise<ActionExecuteResult>;
 }>) {
   const [{ createDaemonControlApp }, { authorizeRunnerAgentTurnAdmission }] = await Promise.all([
     import('@/daemon/controlServer'), import('@/daemon/agentRuntime/runnerAgentTurnAdmission')]);
@@ -176,7 +181,7 @@ async function openControlRoute({ ownAccountId, readAgentStartPolicy, execute }:
     agentRuntimeDaemonServices: { dispatch: async ({ context, operation }, subject) => {
       if (operation.kind === 'action.execute') {
         if (!subject.signal) throw new Error('Expected the daemon request signal');
-        return { ok: true, result: { kind: 'action.execution', requestId: operation.requestId, outcome: await execute(operation, subject.signal) } };
+        return { ok: true, result: { kind: 'action.execution', requestId: operation.requestId, outcome: await execute(operation, subject.signal, subject) } };
       }
       if (operation.kind === 'agent_start.policy.read') return readAgentStartPolicy();
       if (operation.kind !== 'turn.admission.authorize') throw new Error(`Unexpected daemon service: ${operation.kind}`);

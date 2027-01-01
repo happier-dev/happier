@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, answerReader } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -38,6 +39,7 @@ export type SessionFollowErrorCodeV1 = typeof SESSION_FOLLOW_ERROR_CODES_V1[numb
 export const SessionFollowErrorCodeV1Schema = lazyZodSchema(() => z.enum(SESSION_FOLLOW_ERROR_CODES_V1));
 
 export const SessionFollowErrorResponseSchema = lazyZodSchema(() => z.strictObject({ error: SessionFollowErrorCodeV1Schema }));
+export const sessionFollowErrorAnswer = answerReader(SessionFollowErrorResponseSchema);
 export type SessionFollowErrorResponse = z.infer<typeof SessionFollowErrorResponseSchema>;
 
 /**
@@ -50,17 +52,19 @@ export type SessionFollowErrorResponse = z.infer<typeof SessionFollowErrorRespon
  * neither the persisted frontier nor acknowledgement authority; it only lets a
  * refreshed editor stop claiming that the initial current snapshot is pending.
  */
-export const GetSessionFollowResponseSchema = lazyZodSchema(() => z.strictObject({
+export const GetSessionFollowResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     follow: z.nullable(AccountSessionFollowV1Schema),
     isSessionOwner: z.boolean(),
     defaultRulePolicy: z.optional(FollowPolicyV1Schema),
     capabilities: AccountSessionFollowCapabilitiesV1Schema,
     voiceInitialSnapshotPending: z.boolean(),
-  }));
+  })));
 export type GetSessionFollowResponse = z.infer<typeof GetSessionFollowResponseSchema>;
 export const ListAccountSessionFollowsResponseV1Schema = lazyZodSchema(() => z.strictObject({ follows: z.array(AccountFollowRelationV1Schema), ...FollowListPageResultFieldsV1 }));
 export const GetOtherAccountFollowResponseV1Schema = lazyZodSchema(() => z.strictObject({ follow: z.nullable(OtherAccountFollowV1Schema) }));
+export const getOtherAccountFollowAnswer = answerReader(GetOtherAccountFollowResponseV1Schema);
 export const SetOtherAccountFollowResponseV1Schema = lazyZodSchema(() => z.strictObject({ changed: z.boolean(), follow: OtherAccountFollowV1Schema }));
+export const listAccountSessionFollowsAnswer = answerReader(ListAccountSessionFollowsResponseV1Schema);
 export type ListAccountSessionFollowsResponseV1 = z.infer<typeof ListAccountSessionFollowsResponseV1Schema>;
 
 /** A Run convenience edit preserves ongoing policy unless policy is supplied. */
@@ -110,18 +114,19 @@ export const SetSessionFollowRequestSchema = lazyZodSchema(() => z.strictObject(
     { message: 'A persistent policy or one-shot mutation is required' })));
 export type SetSessionFollowRequest = z.infer<typeof SetSessionFollowRequestSchema>;
 
-export const SetSessionFollowResponseSchema = lazyZodSchema(() => z.strictObject({
+export const SetSessionFollowResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     changed: z.boolean(),
     follow: AccountSessionFollowV1Schema,
     voiceInitialSnapshotPending: z.boolean(),
-  }));
+  })));
 export type SetSessionFollowResponse = z.infer<typeof SetSessionFollowResponseSchema>;
 
 /**
  * `DELETE /v2/sessions/:sessionId/follow` records an explicit Unfollow rather
  * than erasing the only evidence that suppresses future automatic following.
  */
-export const RemoveSessionFollowResponseSchema = lazyZodSchema(() => z.strictObject({ changed: z.boolean() }));
+export const RemoveSessionFollowResponseExactSchema = lazyZodSchema(() => z.strictObject({ changed: z.boolean() }));
+export const RemoveSessionFollowResponseSchema = createAnswerReadSchema(RemoveSessionFollowResponseExactSchema);
 export type RemoveSessionFollowResponse = z.infer<typeof RemoveSessionFollowResponseSchema>;
 
 /** Exact-Home replacement of the authenticated Account's Include in Voice set. */
@@ -134,6 +139,7 @@ export const ReplaceSessionVoiceInclusionsResponseSchema = lazyZodSchema(() => z
   changed: z.boolean(),
   sessionIds: z.array(z.string().check(z.minLength(1))),
 }));
+export const replaceSessionVoiceInclusionsAnswer = answerReader(ReplaceSessionVoiceInclusionsResponseSchema);
 export type ReplaceSessionVoiceInclusionsResponse = z.infer<typeof ReplaceSessionVoiceInclusionsResponseSchema>;
 
 /** `GET /v2/account/session-follow-preferences` takes no input. */
@@ -152,6 +158,7 @@ export type SetSessionAutoFollowPreferencesRequest = z.input<
 >;
 
 export const SessionAutoFollowPreferencesResponseSchema = lazyZodSchema(() => SessionAutoFollowPreferencesV1Schema);
+export const sessionAutoFollowPreferencesAnswer = answerReader(SessionAutoFollowPreferencesResponseSchema);
 export type SessionAutoFollowPreferencesResponse = z.infer<
   typeof SessionAutoFollowPreferencesResponseSchema
 >;

@@ -2,9 +2,9 @@ import * as React from 'react';
 import type { DiscussionAnswerPolicyV1, DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantDisplayV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { normalizeDiscussionInviteSelection, type DiscussionInviteSelection } from '@/sync/api/discussions/executableParticipantInvitation';
-import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
+import type { DiscussionOpenedSummaryV1, DiscussionRemoveParticipantResultV1 } from '@happier-dev/protocol/discussions/actions';
 import type { ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { randomUUID } from '@/platform/randomUUID';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -58,7 +58,8 @@ type Outcome = Awaited<ReturnType<DiscussionRepository['inviteExecutableParticip
 export type DiscussionParticipantManagementOperation =
     | Readonly<{ kind: 'idle' }>
     | Readonly<{ kind: 'working'; action: Action }>
-    | Readonly<{ kind: 'succeeded'; action: Action; remainingAccess?: ResourceCallerAccessV1 | null }>
+    | Readonly<{ kind: 'succeeded'; action: Action; remainingAccess?: ResourceCallerAccessV1 | null;
+        sessionCleanupFailure?: DiscussionRemoveParticipantResultV1['sessionCleanupFailure'] }>
     | Readonly<{ kind: 'approval_pending'; action: Action; artifactId: string }>
     | Readonly<{ kind: 'checking'; action: Action; errorCode?: string }>
     | Readonly<{ kind: 'failed'; action: Action; errorCode: string; missingAccountIds?: readonly string[] }>;
@@ -68,7 +69,8 @@ export function projectDiscussionParticipantManagementFailure(action: Action, ou
         : { kind: outcome.errorCode === 'outcome_unknown' ? 'checking' : 'failed', action, errorCode: outcome.errorCode,
             ...(action === 'invite' && outcome.errorCode === 'discussion_access_forbidden' && outcome.missingAccountIds
                 ? { missingAccountIds: outcome.missingAccountIds } : {}) };
-    return { operation, canRetry: !(outcome.kind === 'failed' && outcome.sessionStart?.type === 'error' && outcome.sessionStart.retryable === false) };
+    return { operation, canRetry: !(outcome.kind === 'failed' && (outcome.errorCode === 'discussion_subject_ineligible'
+        || outcome.sessionStart?.type === 'error' && outcome.sessionStart.retryable === false)) };
 }
 const IDLE = Object.freeze({ kind: 'idle' } as const);
 export type DiscussionModelParticipantBirth =
@@ -168,6 +170,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     const readDemandedRoster = React.useCallback(() => {
         if (demand.current > 0 && !latestRead.current) void refresh();
     }, [refresh]);
+    const demandedRosterMissing = React.useCallback(() => demand.current > 0 && !latestRead.current && !admitted.current, []);
     const watchRoster = React.useCallback(() => {
         demand.current += 1;
         if (demand.current === 1) readDemandedRoster();
@@ -188,7 +191,10 @@ export function useDiscussionParticipantManagement(input: Readonly<{
                     latestRead.current = null;
                     setProjection(null);
                 }
-            } });
+            },
+            // A roster whose read failed while the Home was away is read again once it is back.
+            onSnapshotInvalidated: () => { if (demandedRosterMissing()) void refresh(abort.signal); },
+            readNotCurrent: demandedRosterMissing });
         // A retained panel can keep demand while this effect retires its read.
         readDemandedRoster();
         return () => {
@@ -198,7 +204,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             admitted.current = null;
             latestRead.current = null;
         };
-    }, [accountLifetime, discussionId, input.enabled, readDemandedRoster, refresh]);
+    }, [accountLifetime, demandedRosterMissing, discussionId, input.enabled, readDemandedRoster, refresh]);
     const [result, setResult] = React.useState<Readonly<{ accountLifetime: ServerAccountScopeLifetime | null;
         discussionId: string; operation: DiscussionParticipantManagementOperation; modelAttempt?: ModelAttempt }> | null>(null);
     const currentResult = result?.accountLifetime === accountLifetime && result.discussionId === discussionId && live && input.enabled ? result : null;
@@ -215,7 +221,9 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             // durable approval or a possibly committed owner effect.
             if (mounted.current && current.current.accountLifetime === accountLifetime
                 && current.current.discussionId === discussionId && !isModelInvitation(retained.current?.intent)) return;
-            attempt.abort.abort();
+            // Removal can still owe the owned Session's Archive after an issued Stop.
+            // Account retirement owns cancellation of that cleanup.
+            if (retained.current?.intent.kind !== 'remove') attempt.abort.abort();
             if (busy.current === attempt) busy.current = null;
         };
     }, [accountLifetime, discussionId, input.enabled]);
@@ -227,7 +235,9 @@ export function useDiscussionParticipantManagement(input: Readonly<{
         if (discussionId === null || !isCurrent() || !accountLifetime || busy.current?.accountLifetime === accountLifetime && busy.current.discussionId === discussionId) return;
         const attempt = { accountLifetime, discussionId, abort: new AbortController() };
         const signal = attempt.abort.signal;
-        const retirement = accountLifetime.onRetire(() => attempt.abort.abort());
+        // An admitted removal still owes its owned Session cleanup when the view is left.
+        const effectLifetime = intent.kind === 'remove' ? readServerAccountScopeOwnerLifetime(accountLifetime) : accountLifetime;
+        const retirement = effectLifetime.onRetire(() => attempt.abort.abort());
         busy.current = attempt;
         retained.current = { accountLifetime, discussionId, intent };
         let modelAttempt: ModelAttempt | undefined = intent.kind === 'invite' && intent.input.participantSlotId && isModelInvitation(intent)
@@ -274,9 +284,11 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             if (outcome.kind === 'approval_request_created') publish({ kind: 'approval_pending', action, artifactId: outcome.artifactId }, modelAttempt);
             else if (outcome.kind === 'checking' || outcome.kind === 'failed') publish(projectDiscussionParticipantManagementFailure(action, outcome).operation, modelAttempt);
             else {
-                retained.current = null;
+                const sessionCleanupFailure = 'sessionCleanupFailure' in outcome.value ? outcome.value.sessionCleanupFailure : undefined;
+                if (!sessionCleanupFailure) retained.current = null;
                 const access = 'access' in outcome.value ? outcome.value.access : undefined;
-                publish({ kind: 'succeeded', action, ...(action === 'leave' ? { remainingAccess: access } : {}) }, modelAttempt);
+                publish({ kind: 'succeeded', action, ...(action === 'leave' ? { remainingAccess: access } : {}),
+                    ...(sessionCleanupFailure ? { sessionCleanupFailure } : {}) }, modelAttempt);
                 if (action === 'leave' || action === 'archive') setLeaveResolution(null);
                 if (action === 'leave' && access === null) setProjection(null);
                 else if (!modelAttempt) await refresh(signal);
@@ -325,14 +337,17 @@ export function useDiscussionParticipantManagement(input: Readonly<{
         return true;
     }, [unresolvedOwnerEffect]);
     const lastStart = currentResult?.modelAttempt?.sessionStart;
-    const canRetry = !(lastStart?.type === 'error' && lastStart.retryable === false);
+    const canRetry = !(lastStart?.type === 'error' && lastStart.retryable === false)
+        && !(operation.kind === 'failed' && operation.errorCode === 'discussion_subject_ineligible');
     const missingReaders = operation.kind === 'failed' ? operation.missingAccountIds : undefined;
+    const hasRetryableOutcome = operation.kind === 'failed' || operation.kind === 'checking'
+        || (operation.kind === 'succeeded' && operation.sessionCleanupFailure !== undefined);
     const retry = React.useCallback(() => {
         const attempt = retained.current;
-        if ((operation.kind !== 'failed' && operation.kind !== 'checking') || attempt?.accountLifetime !== accountLifetime || attempt.discussionId !== discussionId) return;
+        if (!hasRetryableOutcome || attempt?.accountLifetime !== accountLifetime || attempt.discussionId !== discussionId) return;
         if (!canRetry) return;
         return run(attempt.intent, missingReaders);
-    }, [accountLifetime, canRetry, discussionId, missingReaders, operation.kind, run]);
+    }, [accountLifetime, canRetry, discussionId, hasRetryableOutcome, missingReaders, run]);
     const sessionAddress = React.useCallback((participant: Participant) => {
         if (!accountLifetime?.isCurrent()) return null;
         const sessionId = participant.participant.kind === 'session' ? participant.participant.sessionId

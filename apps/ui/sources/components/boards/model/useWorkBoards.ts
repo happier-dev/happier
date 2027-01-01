@@ -1,7 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { WORK_BOARD_ARTIFACT_KIND_V1, type WorkBoardArtifactTransportV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WorkBoardActionOutputSchemasV1 } from '@happier-dev/protocol/boards/actionsV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkBoardIntentV1, WorkBoardV1, WorkBoardsV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -248,7 +248,7 @@ export function useWorkBoardSaveQueue(context?: Omit<WorkBoardEntityContext, 'sc
                 return { status: 'refused', code: isCurrent() ? 'board_action_unavailable' : 'board_scope_retired' };
             }
             const sizeOutcome = intent.kind === 'widget_size' ? classifyWidgetDefinitionCommandResult('widgets.item.size.set', result) : null;
-            if (sizeOutcome?.kind === 'approvalPending' || !sizeOutcome && result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+            if (sizeOutcome?.kind === 'approvalPending' || !sizeOutcome && result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
                 if (previousFailure) queue.dismissFailure(previousFailure);
                 publishPresentationNotice({ key: intent.kind === 'widget_size' ? `${intent.boardId}:${intent.ref.instanceId}:size` : 'board:approval', severity: 'info',
                     message: t('widgetAdd.areaApprovalPending') });

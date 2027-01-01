@@ -47,7 +47,8 @@ test('a tree cannot reuse clients across schema sync changes or a replacement to
 for (const scope of ['command', 'worker']) test(`a failed ${scope} copy neither refuses RED nor seeds GREEN with partial files`, {
   skip: process.platform !== 'linux' ? 'Linux exact worker scratch' : false,
 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'hstack-seed-'));
+  // The Linux Unix-domain socket path limit applies before any copy can run.
+  const root = await mkdtemp('/tmp/hstack-seed-');
   t.after(() => rm(root, { recursive: true, force: true }));
   const run = (phase, generate) => prepareExactServerClients({
     root, dir: join(root, phase), installIdentity: 'shared', retain: phase === 'RED',

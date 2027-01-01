@@ -162,6 +162,8 @@ it.each(['saved', 'refused'] as const)('keeps paid AI mentions as an Artifact an
         expect(documents).toEqual([{ header: { kind: 'markdown', title: 'AI mentions · example.test' }, body: expect.any(String) }]);
         const { body } = documents[0] as { body: string };
         expect(body).toContain('1 of 2 measured questions (50%)');
+        expect(body).toContain('Period covered: point-in-time snapshot at ');
+        expect(body).toContain('Source: DataForSEO AI Optimization LLM Mentions Search Mentions.');
         expect(body).toContain('- best tool: 0 mentions');
         expect(body).toContain('- which tool: 2 mentions');
         expect(body).toContain('- any tool: not measured: DataForSEO sent an answer that could not be read');

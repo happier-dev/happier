@@ -5,14 +5,14 @@ import { isSuccessfulDeploymentReceiptEventV1, readDeploymentAccountChangeV1 } f
 import { isMachineHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { MachineAccessGrantsListResultV1Schema, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResultV1Reader, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import axios from '@/api/client/credentialAxios';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { WorkflowActionAdmission } from './workflowActionAdmission';
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
-import { copyStoredCredentialWithRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
+import { lendStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { removeProtectedLocalStateAtomicScratchSiblings } from '@/utils/fs/protectedLocalState';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { z } from 'zod/mini';
@@ -23,7 +23,7 @@ import { ChangeKindSchema } from '@happier-dev/protocol/changes';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
-import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRunSummaryV1Reader } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { SessionInitialTriggerAdmissionV1 } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
 import type { WatchedDeploymentChange } from '../automation/requesterHealthChecks';
@@ -183,12 +183,17 @@ export function createWorkflowRequesterCustody(input: Omit<Parameters<typeof ret
         ...input.attribution, scopeId: scope.scopeId, signal: options?.signal });
     },
     readRunCredentials: async runId => {
-      if (input.credentials.heldWorkflowRun) return undefined;
+      const incoming = input.credentials.heldWorkflowRun;
+      if (incoming && incoming.runId !== runId) return undefined;
       const held = await readHeldWorkflowRun({ ...input.attribution, happyHomeDir: input.happyHomeDir,
         homeServerIdentityId: input.homeServerIdentityId, scopeId: runId });
-      return held && bindHeldWorkflowRun(copyStoredCredentialWithRecoveryHistory(input.credentials), {
-        runId, birth: held.birth, requesterAccountId: input.attribution.accountId,
-      });
+      if (!held) return undefined;
+      // A repeated start can carry a fresh birth for an already accepted Run.
+      // Keep the admitted requester's bearer and use the accepted Run's birth.
+      const { heldWorkflowRun: _incoming, ...descriptors } = Object.getOwnPropertyDescriptors(input.credentials);
+      const credentials = lendStoredCredentialRecoveryHistory(input.credentials,
+        Object.defineProperties({ ...input.credentials }, descriptors));
+      return bindHeldWorkflowRun(credentials, { runId, birth: held.birth, requesterAccountId: input.attribution.accountId });
     },
   } satisfies CliWorkflowRequesterCustody;
 }
@@ -330,7 +335,7 @@ export async function retireWorkflowTriggerRequesterCredentials(input: Omit<Scop
   }
 }
 
-const RunPageSchema = z.object({ runs: z.array(WorkflowRunSummaryV1Schema), nextCursor: z.optional(z.string()) });
+const RunPageSchema = z.object({ runs: z.array(z.pipe(z.unknown(), z.transform(WorkflowRunSummaryV1Reader.parse))), nextCursor: z.optional(z.string()) });
 
 /**
  * Reconnect consumes the exact saved schedule; an unknown pending admission is retained.
@@ -698,7 +703,7 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
     );
     input.signal?.throwIfAborted();
     if (response.status !== 200) throw createHttpStatusError(response.status, 'Machine access class unavailable');
-    const access = MachineAccessGrantsListResultV1Schema.safeParse(response.data);
+    const access = MachineAccessGrantsListResultV1Reader.safeParse(response.data);
     if (!access.success || 'kind' in access.data || access.data.machineId !== input.machineId
       || access.data.access.effectiveAccessClass !== 'full'
       || (stored.stored.machineAdmission && access.data.custodian.accountId !== stored.stored.machineAdmission.custodianAccountId)) return null;
@@ -745,6 +750,7 @@ export type AdmittedWorkflowApprovalRequester = Readonly<{
   requestId: string;
   /** A host-principal Run is a host Workflow requester; other principals keep their own source. */
   principal: 'host' | 'requester';
+  admittedWorkflowStepStart?: ActionExecutorContext['admittedWorkflowStepStart'];
   workflowRoleReferences?: ActionExecutorContext['workflowRoleReferences'];
 }>;
 
@@ -752,11 +758,13 @@ export type AdmittedWorkflowApprovalRequester = Readonly<{
 export function readAdmittedWorkflowApprovalRequester(
   origin: ApprovalExecutionOriginV1,
   admission: WorkflowActionAdmission,
+  receivingServerProfileId: string,
 ): AdmittedWorkflowApprovalRequester | null {
   const { run, accepted } = admission;
   if (origin.caller.kind !== 'workflowRun' || origin.caller.runId !== run.id || !origin.accountId || !origin.machineId
     || !origin.serverIdentityId || run.ownerAccountId !== origin.accountId || run.machineId !== origin.machineId) return null;
-  return { serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
+  // The receiving daemon stores this Run under its local profile, independently of the signed Home.
+  return { serverId: receivingServerProfileId, homeServerIdentityId: origin.serverIdentityId,
     accountId: run.ownerAccountId, machineId: run.machineId, runId: run.id, requestId: origin.requestId,
     principal: accepted.authorization.principal.kind === 'host' ? 'host' : 'requester' };
 }
@@ -769,7 +777,8 @@ export function readAdmittedWorkflowApprovalRequester(
 export async function acquireWorkflowApprovalRequester(input: Readonly<{
   requester: AdmittedWorkflowApprovalRequester; happyHomeDir: string; installationId: string; signal?: AbortSignal;
 }> & WorkflowRequesterCredentialBoundary): Promise<Readonly<{ context: Pick<ActionExecutorContext, 'admittedHostWorkflowRequester' | 'verifyMachineAdmissionCurrent'
-  | 'executionRunWorkflowRunId' | 'actionRequestId' | 'machineAdmission' | 'requesterWorkAttributionV1' | 'workflowRoleReferences'>
+  | 'executionRunWorkflowRunId' | 'actionRequestId' | 'machineAdmission' | 'requesterWorkAttributionV1'
+  | 'admittedWorkflowStepStart' | 'workflowRoleReferences'>
   & Readonly<{ requesterSessionBootstrap: AdmittedRequesterSessionBootstrap }>; credentials: StoredCredentials;
   release(): Promise<void> }> | null> {
   const { serverId, machineId, runId, accountId, homeServerIdentityId, requestId, principal } = input.requester;
@@ -796,6 +805,7 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
   const lent = lendRequesterSessionBootstrap(bootstrap, () => retained.release());
   return { credentials: retained.credentials, context: { executionRunWorkflowRunId: runId, actionRequestId: requestId, machineAdmission,
     requesterWorkAttributionV1: retained.attribution, requesterSessionBootstrap: lent.bootstrap,
+    ...(input.requester.admittedWorkflowStepStart ? { admittedWorkflowStepStart: input.requester.admittedWorkflowStepStart } : {}),
     ...(input.requester.workflowRoleReferences ? { workflowRoleReferences: input.requester.workflowRoleReferences } : {}),
     ...(principal === 'host' ? { admittedHostWorkflowRequester: machineAdmission } : {}),
     verifyMachineAdmissionCurrent }, release: lent.release };

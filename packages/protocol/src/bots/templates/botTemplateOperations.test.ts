@@ -31,7 +31,7 @@ function fixture(options?: { grant?: () => Promise<void>; signedInLink?: BotTemp
   const boundary = createWorkBoardArtifactBoundary();
   const events: string[] = [];
   let sourceRef: { serverId: string; artifactId: string } | null = null;
-  const ids = [draftId, releaseId, 'ea7d91e5-2ced-4f4b-9148-cb7165f51a35', 'd62ee0d6-0e91-4c6a-9677-daf5b557cc91'];
+  const ids = [draftId, releaseId, 'ea7d91e5-2ced-4f4b-9148-cb7165f51a35', 'd62ee0d6-0e91-4c6a-9677-daf5b557cc91', '6db991e9-0ccd-4b6c-81b7-332124a17401'];
   const transport = boundary.forAccount('author');
   const projectAccess = (row: NonNullable<Awaited<ReturnType<typeof transport.read>>>) => {
     if (row.owner?.kind !== 'team' || !options?.teamAccess) return row;
@@ -49,7 +49,8 @@ function fixture(options?: { grant?: () => Promise<void>; signedInLink?: BotTemp
         return projectAccess(await transport.create(input));
       } },
     randomId: () => ids.shift()!, nowMs: () => 100,
-    readDraftSource: async () => ({ draftRef: sourceRef, metadata: options?.readSourceMetadata?.() ?? {} }),
+    readDraftSource: async (_source, _context, messageIds) => ({ draftRef: sourceRef, metadata: options?.readSourceMetadata?.() ?? {},
+      ...(messageIds ? { requests: messageIds.map(id => ({ id: `request:${id}`, requestText: `Follow ${id}.` })) } : {}) }),
     writeSourceDraftRef: async (_source, value) => { sourceRef = value; events.push(`ref:${value.artifactId}`); },
     grant: async input => { events.push(`grant:${input.artifactId}:${input.accessLevel}`); await options?.grant?.(); },
     ...(options?.signedInLink ? { signedInLink: options.signedInLink } : {}),
@@ -151,6 +152,25 @@ describe('template Actions through the executor', () => {
     expect(started).toEqual([selected.skillId, alsoSelected.skillId]);
 
     readSelectedSkill = skillsRead;
+    const capture = await f.run('template.draft', { sourceSessionRef, messageIds: ['selection'] });
+    const newId = 'd62ee0d6-0e91-4c6a-9677-daf5b557cc91';
+    expect(capture).toMatchObject({ ok: true, result: { draftArtifactId: newId } });
+    const newRow = await f.boundary.forAccount('author').read(newId);
+    const newDraft = newRow && readBotTemplateArtifactV1(newRow);
+    expect(newDraft).toMatchObject({ state: 'draft', candidates: {
+      memoryRules: [{ selected: false, text: 'Follow selection.', sourceRef: 'request:selection' }],
+      skills: [expect.objectContaining({ title: 'selected', selection: 'private', entries: savedSkill.fileContents }),
+        expect.objectContaining({ title: 'also-selected', selection: 'private', entries: secondSavedSkill.fileContents })],
+    } });
+    if (newDraft?.state !== 'draft' || !newRow) throw new Error('Expected the new private draft');
+    expect(newDraft.content.startsAs.role.workspaceWrites).toBe('allow');
+    expect(newDraft.content.startsAs.role.name).toBe(newDraft.content.identity.name);
+    expect(newDraft.candidates.skills.every(skill => !skill.sourceSkillId)).toBe(true);
+    expect(await f.run('template.draft', { sourceSessionRef, draftArtifactId: newId, expectedRevision: newRow.revision,
+      content: { ...newDraft.content, identity: { name: 'Edited', description: '' } }, candidates: newDraft.candidates })).toMatchObject({ ok: true });
+    expect(await f.boundary.forAccount('author').read(draftId)).toEqual(stored);
+    expect(f.events.filter(event => event.startsWith('ref:'))).toEqual([`ref:${draftId}`]);
+
     await f.boundary.transport.delete(draftId);
     records.delete(alsoSelected.skillId);
     expect(await f.run('template.draft', draftInput)).toMatchObject({ ok: false, errorCode: 'not_found' });

@@ -1,3 +1,6 @@
+import { posix } from 'node:path';
+
+import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import type { AutomationSessionLifecyclePrAction } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
@@ -99,13 +102,20 @@ function readPullRequestAddress(address: string | undefined): string | undefined
     return match ? match[1]!.toLowerCase() + match[2] : undefined;
 }
 
+function readShellExecutable(word: string | undefined): string | undefined {
+    if (!word) return undefined;
+    const executable = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1);
+    return /\.(?:exe|cmd)$/i.test(executable) ? executable.slice(0, -4).toLowerCase() : word;
+}
+
 function readPullRequestCommand(words: readonly string[]): PullRequestObservation | null {
-    if ((words[0] !== 'gh' && words[0] !== 'glab') || isHelp(words)) return null;
+    const executable = readShellExecutable(words[0]);
+    if ((executable !== 'gh' && executable !== 'glab') || isHelp(words)) return null;
     let noun = 1;
     while (words[noun]?.startsWith('-')) {
         noun += words[noun] === '-R' || words[noun] === '--repo' ? 2 : 1;
     }
-    if (words[noun] !== (words[0] === 'gh' ? 'pr' : 'mr')) return null;
+    if (words[noun] !== (executable === 'gh' ? 'pr' : 'mr')) return null;
     const flags = words.slice(noun + 2).map(word => word.split('=', 1)[0]);
     const identity = readPullRequestAddress(words[noun + 2]);
     switch (words[noun + 1]) {
@@ -138,7 +148,7 @@ export function readToolCallPullRequestEvidence(toolName: string, input: unknown
     const tool = /(?:^|_)(create|merge|update)_pull_request$/.exec(toolName)?.[1];
     if (tool) return { onSuccess: [{ action: tool === 'create' ? 'opened' : tool === 'merge' ? 'merged' : 'updated' }] };
     const command = extractShellCommand(input);
-    if (!command || !/\b(?:gh|glab)\b/.test(command)) return null;
+    if (!command || !/\b(?:gh|glab)\b/i.test(command)) return null;
     const parts = readShellCommandParts(command);
     const candidates = parts.map(({ words }) => readPullRequestCommand(words));
     const onSuccess = candidates.slice(firstCommandWithOwnSuccess(parts)).filter(candidate => candidate !== null);
@@ -226,14 +236,27 @@ function afterOptions(
     return index;
 }
 
+function readPackageCommand(words: readonly string[], launcherIndex: number, launcher: string) {
+    let index = afterOptions(words, launcherIndex + 1, launcherOptionsWithValue);
+    if (launcher === 'npx' || launcher === 'bunx') return { index, exec: true };
+    if (launcher === 'yarn' && words[index] === 'workspace') index += 2;
+    if (launcher === 'yarn' && words[index] === 'workspaces' && words[index + 1] === 'foreach') {
+        index = afterOptions(words, index + 2, launcherOptionsWithValue);
+    }
+    if (launcher === 'pnpm' && words[index] === 'recursive') index++;
+    const subcommand = words[index];
+    const exec = subcommand === 'exec' || (subcommand === 'x' && (launcher === 'npm' || launcher === 'bun'))
+        || (subcommand === 'dlx' && (launcher === 'pnpm' || launcher === 'yarn'));
+    return { index: exec ? afterOptions(words, index + 1, launcherOptionsWithValue) : index, exec };
+}
+
 function readTestRunner(words: readonly string[]): string | undefined {
     if (isHelp(words) || words.includes('--version')) return undefined;
     let index = 0;
     while (index < words.length) {
         const word = words[index]!;
         const executable = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1);
-        const windowsLauncher = /\.(?:exe|cmd)$/i.test(executable);
-        const command = windowsLauncher ? executable.slice(0, -4).toLowerCase() : word;
+        const command = readShellExecutable(word);
         switch (command) {
             case 'env': case 'cross-env':
                 index = command === 'env' ? afterOptions(words, index + 1, envOptionsWithValue) : index + 1;
@@ -249,21 +272,12 @@ function readTestRunner(words: readonly string[]): string | undefined {
                 index = afterOptions(words, index + 1, pythonOptionsWithValue, '-m');
                 if (words[index] === '-m') index++;
                 continue;
-            case 'npm': case 'pnpm': case 'yarn': case 'bun': {
-                index = afterOptions(words, index + 1, launcherOptionsWithValue);
-                if (command === 'yarn' && words[index] === 'workspace') index += 2;
-                if (command === 'yarn' && words[index] === 'workspaces' && words[index + 1] === 'foreach') {
-                    index = afterOptions(words, index + 2, launcherOptionsWithValue);
-                }
-                if (command === 'pnpm' && words[index] === 'recursive') index++;
+            case 'npm': case 'pnpm': case 'yarn': case 'bun': case 'npx': case 'bunx': {
+                const target = readPackageCommand(words, index, command);
+                index = target.index;
+                if (target.exec) continue;
                 const subcommand = words[index] ?? '';
                 if (dependencyCommands.has(subcommand)) return undefined;
-                if (subcommand === 'exec'
-                    || (subcommand === 'x' && (command === 'npm' || command === 'bun'))
-                    || (subcommand === 'dlx' && (command === 'pnpm' || command === 'yarn'))) {
-                    index = afterOptions(words, index + 1, launcherOptionsWithValue);
-                    continue;
-                }
                 if (subcommand === 'run' || subcommand === 'run-script') {
                     index = afterOptions(words, index + 1, launcherOptionsWithValue);
                 }
@@ -271,9 +285,6 @@ function readTestRunner(words: readonly string[]): string | undefined {
                 if (command === 'npm' && subcommand !== 'run' && subcommand !== 'run-script') return undefined;
                 continue;
             }
-            case 'npx': case 'bunx':
-                index = afterOptions(words, index + 1, launcherOptionsWithValue);
-                continue;
             case 'uv': case 'poetry': case 'bundle': {
                 index = afterOptions(words, index + 1, launcherOptionsWithValue);
                 if (command === 'uv' && words[index] === 'tool') index++;
@@ -283,7 +294,7 @@ function readTestRunner(words: readonly string[]): string | undefined {
             }
         }
 
-        const runner = windowsLauncher ? command : executable;
+        const runner = command !== word ? command : executable;
         switch (runner) {
             case 'node': {
                 const flag = afterOptions(words, index + 1, nodeOptionsWithValue, '--test');
@@ -314,6 +325,7 @@ type TestRunnerEvidence = Readonly<{
 
 type TestRunCallEvidence = Readonly<{
     command: string;
+    workingDirectory: string | null;
     runners: readonly TestRunnerEvidence[];
     ownsOutput: boolean;
     order?: 'conditional' | 'sequential';
@@ -321,10 +333,54 @@ type TestRunCallEvidence = Readonly<{
 
 type TestRunOutcome = Readonly<{ invocationKey: string; failed: boolean }>;
 
+/** Only exact retries or a whole suite covering positional selectors can clear a prior failure. */
+export function testInvocationCovers(passingKey: string, failedKey: string): boolean {
+    if (passingKey === failedKey) return true;
+    if (passingKey.endsWith('\u0000go test ./...')) {
+        const packagePrefix = passingKey.slice(0, -3);
+        return failedKey.startsWith(packagePrefix)
+            && /^[\w-]+(?:\/[\w-]+)*$/.test(failedKey.slice(packagePrefix.length));
+    }
+    if (!/\u0000(?:vitest run|jest|pytest|(?:npm|pnpm|yarn|bun) (?:run )?test)$/.test(passingKey)
+        || !failedKey.startsWith(`${passingKey} `)) return false;
+    const argumentsText = failedKey.slice(passingKey.length + 1);
+    const selectors = [...maskShellArguments(argumentsText).matchAll(/\S+/g)];
+    return selectors.length > 0 && selectors.every(match => {
+        const masked = match[0].replaceAll('\u0000', '');
+        // The mask preserves the offsets of simple quoted literals containing spaces.
+        const selector = masked === '\u0002'
+            ? argumentsText.slice(match.index + 1, match.index + match[0].length - 1) : masked;
+        // An option can change the suite's configuration, project or root even after a file selector.
+        if (!/^[\w./\\: \u0002][\w./\\: \u0002-]*$/.test(selector)) return false;
+        const path = selector.split('::', 1)[0]!.replaceAll('\\', '/');
+        if (path === '' || path.startsWith('/') || /^[a-z]:/i.test(path)) return false;
+        const relative = posix.normalize(path);
+        return relative !== '..' && !relative.startsWith('../');
+    });
+}
+
+function isTestRunFollowUp(line: string): boolean {
+    return /^git (?:status\b|diff --stat(?:\s|$))/.test(line);
+}
+
+function isConditionalTestRunFollowUp(words: readonly string[]): boolean {
+    const executable = readShellExecutable(words[0]);
+    switch (executable) {
+        case 'npm': case 'pnpm': case 'yarn': case 'bun': case 'npx': case 'bunx': {
+            const target = readPackageCommand(words, 0, executable);
+            return target.exec && readShellExecutable(words[target.index]) === 'tsc';
+        }
+        case 'tsc': return true;
+        case 'git':
+            return isTestRunFollowUp(words.join(' ')) || words[1] === 'push' || words[1] === 'commit'
+                || (words[1] === 'diff' && words[2] === '--check');
+        default: return readPullRequestCommand(words)?.action === 'opened';
+    }
+}
+
 function canShareTestOutput(line: string): boolean {
     // Limit mixed output to routine setup and follow-up. Arbitrary commands can replay old runner summaries.
-    return isPlainShellMessage(line)
-        || /^cd\s|^git (?:status\b|diff --stat(?:\s|$))/.test(line)
+    return isPlainShellMessage(line) || /^cd\s/.test(line) || isTestRunFollowUp(line)
         || /^(?:npm|pnpm|yarn|bun) (?:run )?(?:build|install|lint|typecheck)(?:\s|$)/.test(line);
 }
 
@@ -337,9 +393,19 @@ const runnerSummary = new RegExp(String.raw`^[ \t]*(?:${[
     String.raw`(?<goPackage>ok[ \t]+\S+[ \t]+\d+(?:\.\d+)?s)`,
 ].join('|')})(?=[ \t=]*(?:\r?$|"))`, 'gm');
 
+function readTestWorkingDirectory(input: unknown): string | null {
+    if (typeof input !== 'object' || input === null) return null;
+    if ('cwd' in input && typeof input.cwd === 'string' && input.cwd !== '') return input.cwd;
+    if ('workdir' in input && typeof input.workdir === 'string' && input.workdir !== '') return input.workdir;
+    const toolCall = 'toolCall' in input ? input.toolCall : undefined;
+    return typeof toolCall === 'object' && toolCall !== null && 'rawInput' in toolCall
+        ? readTestWorkingDirectory(toolCall.rawInput) : null;
+}
+
 export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | null {
     const command = extractShellCommand(input);
     if (!command) return null;
+    const workingDirectory = readTestWorkingDirectory(maybeParseJson(input));
     const parts = readShellCommandParts(command);
     const firstWithSuccess = firstCommandWithOwnSuccess(parts);
     const directoryChanges: [string, string | undefined][] = [];
@@ -350,7 +416,7 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
         // Go's verbose flag changes the output, while keeping the same set of tests.
         const invocation = source.replace(/^(go\s+test)\s+-v(?=\s|$)/, '$1');
         return {
-            invocationKey: `${JSON.stringify(directoryChanges)}\u0000${invocation}`,
+            invocationKey: `${JSON.stringify([workingDirectory, directoryChanges])}\u0000${invocation}`,
             status: index < firstWithSuccess ? 'unrelated' : index === parts.length - 1 ? 'runner' : 'success-only',
             reporter: readTestReporter(runner),
         };
@@ -359,19 +425,26 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     if (firstRunner < 0) return null;
     const ownsOutput = (firstWithSuccess === 0 && candidates.every(Boolean))
         || firstRunner === readOutputOwner(parts, /^cd\s/);
+    const lastRunner = candidates.map(candidate => candidate !== undefined).lastIndexOf(true);
     const sharesOutput = parts.every(({ words }, index) => {
         if (parts[index - 1]?.followedBy?.startsWith('|')) {
             return candidates[index - 1] !== undefined && /^tail(?: (?:-n )?-?\d+)?$/.test(words.join(' '));
         }
         return candidates[index] !== undefined || canShareTestOutput(words.join(' '))
+            || (firstWithSuccess === 0 && index > lastRunner && isConditionalTestRunFollowUp(words))
             || (index > firstRunner && /^git commit(?:\s|$)/.test(words.join(' ')));
     });
     if (!ownsOutput && !sharesOutput) return null;
-    const order = firstWithSuccess === 0 && parts.every(({ words }, index) => candidates[index] || words[0] === 'cd')
+    // Once the suffix is admitted, its command names don't affect the order of the runners.
+    const order = firstWithSuccess === 0 && parts.every(({ words }, index) =>
+        candidates[index] || words[0] === 'cd' || index > lastRunner)
         ? 'conditional'
-        : candidates.every(Boolean) && parts.every(({ followedBy }) => followedBy === undefined || /^[;\n]+$/.test(followedBy))
+        : parts.every(({ words, followedBy }, index) => index < firstRunner
+            ? words[0] === 'cd' && followedBy === '&&'
+            : (candidates[index] !== undefined || (index > lastRunner && isTestRunFollowUp(words.join(' '))))
+                && (followedBy === undefined || /^[;\n]+$/.test(followedBy)))
             ? 'sequential' : undefined;
-    return { command, runners: candidates.filter(candidate => candidate !== undefined), ownsOutput, order };
+    return { command, workingDirectory, runners: candidates.filter(candidate => candidate !== undefined), ownsOutput, order };
 }
 
 function readTestReporter(runner: string): TestRunnerEvidence['reporter'] {
@@ -383,6 +456,11 @@ function readTestReporter(runner: string): TestRunnerEvidence['reporter'] {
 }
 
 function readTestOutput(command: string, output: unknown): string {
+    if (typeof output === 'object' && output !== null && 'aggregatedOutput' in output && 'stdout' in output
+        && typeof output.aggregatedOutput === 'string' && output.aggregatedOutput === output.stdout) {
+        const { aggregatedOutput: _duplicate, ...commandOutput } = output;
+        output = commandOutput;
+    }
     return (typeof output === 'string' ? output : (JSON.stringify(output) ?? '')
         .replace(/\\[nr]|":"/g, '\n').replace(/\\t/g, '\t').replace(/\\u001b/gi, '\u001b'))
         .replace(/\u001b\[[\d;]*m/g, '')
@@ -408,7 +486,8 @@ function readOrderedTestResults(
     failed: boolean,
 ): TestRunOutcome[] | undefined {
     if (!order || summaries.length === 0 || summaries.length > runners.length) return undefined;
-    if (order === 'conditional' ? !failed : summaries.length !== runners.length) return undefined;
+    const completeReport = summaries.length === runners.length;
+    if (order === 'conditional' ? !failed : !completeReport) return undefined;
 
     const results: TestRunOutcome[] = [];
     for (const [index, summary] of summaries.entries()) {
@@ -417,9 +496,12 @@ function readOrderedTestResults(
         // Go and Cargo can emit several matching summaries from one invocation.
         if (reporter !== runner.reporter || reporter === 'go' || reporter === 'cargo') return undefined;
         const outcome = resolveTestRunnerResult('unrelated', [summary], false, false, false);
-        if (outcome === undefined || (order === 'conditional' && outcome !== (index === summaries.length - 1))) return undefined;
+        if (outcome === undefined || (order === 'conditional' && outcome && index < summaries.length - 1)) return undefined;
         results.push({ invocationKey: runner.invocationKey, failed: outcome });
     }
+    // A nonzero chain can still report all tests passing if an admitted follow-up ran next.
+    if (order === 'conditional' && results.at(-1)?.failed === false
+        && (!completeReport || runners.at(-1)?.status !== 'success-only')) return undefined;
     return results;
 }
 
@@ -430,7 +512,7 @@ export function resolveTestRunCallResults(
     isError: boolean,
     isRetry: (invocationKey: string) => boolean,
 ): readonly TestRunOutcome[] {
-    const { command, runners, ownsOutput, order } = evidence;
+    const { command, workingDirectory, runners, ownsOutput, order } = evidence;
     const exitCode = readToolExitCode(output);
     const failed = isError || (exitCode !== undefined && exitCode !== 0);
     // Not every Agent reports how a command ended.
@@ -444,7 +526,7 @@ export function resolveTestRunCallResults(
     }
 
     // Reuse the opaque invocation key for a failure that can only be repaired by proving the whole command passed.
-    const joinedKey = `${JSON.stringify(command)}\u0000`;
+    const joinedKey = `${JSON.stringify([workingDirectory, command])}\u0000`;
     if (order === 'conditional' && passed) {
         return [...runners.map(({ invocationKey }) => ({ invocationKey, failed: false })), { invocationKey: joinedKey, failed: false }];
     }

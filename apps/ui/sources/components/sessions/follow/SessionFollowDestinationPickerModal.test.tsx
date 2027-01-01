@@ -1,12 +1,13 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeRunnerMachineContentKeyFingerprintV1, sealRunnerMachineContentKeyVerifierFactV1,
-    signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
+    } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { SetSessionFollowSourceResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
@@ -90,7 +91,7 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
     });
     // A Runner of an encrypted Account opens only with the Machine key its creator signed; any other row stays locked.
     const runnerKey = new Uint8Array(32).fill(11);
-    const activation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const activation = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
     const activationId = '11111111-1111-4111-8111-111111111111';
     const runnerContentKeyBinding = {
         ...signRunnerMachineContentKeyBindingV1({ activationSigningSecretKey: activation.secretKey, payload: {

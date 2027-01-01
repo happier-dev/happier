@@ -20,7 +20,7 @@ import {
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
     resetActiveAccountSettingsSnapshotForTests,
     setActiveAccountSettingsSnapshot,
@@ -89,7 +89,6 @@ describe('installed external plugin Lane 01 Actions', () => {
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
         // Credential-scoped runtimes must ignore this unscoped environment
         // policy and consume the matching Account snapshot below.
-        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {} }));
         setActiveAccountSettingsSnapshot({
             source: 'network',
             settings: accountSettingsParse({
@@ -102,7 +101,7 @@ describe('installed external plugin Lane 01 Actions', () => {
             settingsVersion: 1,
             loadedAtMs: 1,
             settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKeyForToken(ACCOUNT_TOKEN),
+            scopeKey: resolveAccountSettingsScopeKey({ token: ACCOUNT_TOKEN }),
         });
 
         try {
@@ -292,7 +291,7 @@ describe('installed external plugin Lane 01 Actions', () => {
                 settingsVersion: 2,
                 loadedAtMs: 2,
                 settingsSecretsReadKeys: [],
-                scopeKey: resolveAccountSettingsScopeKeyForToken('different-account-token'),
+                scopeKey: resolveAccountSettingsScopeKey({ token: 'different-account-token' }),
             });
 
             await expect(runWithServerHttpBaseUrl(homeUrl, async () => (

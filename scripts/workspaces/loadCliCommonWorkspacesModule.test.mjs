@@ -260,3 +260,12 @@ test('stages every root-level helper the graph entry imports, including ones it 
     fixture.cleanup();
   }
 });
+
+test('the real cli-common workspaces entry needs no file the loader does not stage', () => {
+  const entry = readFileSync(new URL('../../packages/cli-common/src/workspaces/index.ts', import.meta.url), 'utf8');
+  // The loader stages the entry and its `../../*.mjs` helpers; a neighbour gets its own package export.
+  const neighbours = [...entry.matchAll(/(?:from|import)\s*\(?\s*['"](\.\.?\/[^'"]+)['"]/gu)]
+    .map(([, specifier]) => specifier)
+    .filter((specifier) => !/^\.\.\/\.\.\/[A-Za-z0-9._-]+\.[cm]js$/u.test(specifier));
+  assert.deepEqual(neighbours, []);
+});

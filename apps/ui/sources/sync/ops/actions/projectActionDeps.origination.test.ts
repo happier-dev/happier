@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -111,7 +111,7 @@ describe('original Account finite Project admission', () => {
         await upsertServerProfile({ serverUrl, name: 'Requester Home' });
         await setServerProfileIdentityForUrl(serverUrl, homeId);
         expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, { token })).toBe(true);
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
         const input = { workspace: { serverId: homeId, workspaceId: 'checkout', machineId: 'alice-guest', rootPath: '/repo' }, phase: 'setup' };
         let originalEnvelope: unknown;
         const result = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed' };
@@ -126,7 +126,7 @@ describe('original Account finite Project admission', () => {
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
                 id => id === 'alice-guest' ? {
                     ...createPlainSharedMachineRowFixture({ id, custodianAccountId: 'alice' }),
-                    active: false, installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+                    active: false, installationId: 'alice-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 } : null);
             const otherComputerSignIn = answerOtherComputerSignInForTests(url, init, 'bob');
             if (otherComputerSignIn) return otherComputerSignIn;

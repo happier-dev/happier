@@ -1,3 +1,4 @@
+import { classifyGithubResponseFacts } from '../../../scm-github/src/observations/githubResponseFailure.js';
 import { createTaskActionControlTestkit } from './detail/taskActionControl.test-support.js';
 import { useTriagePinnedEntries } from './marks/useTriagePinnedEntries.js';
 import { useTriageConfiguredSources } from './configuration/useTriageConfiguredSources.js';
@@ -223,10 +224,10 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
     mixedFailureScale?: boolean;
     statusSort?: boolean;
     /** Source A answers one complete page that asks nothing of the reader. */
-    quietFirstPage?: boolean; singleSource?: boolean; coldSourceAdmission?: boolean }> = {}) {
+    quietFirstPage?: boolean; singleSource?: boolean; coldSourceAdmission?: boolean; sourceALabel?: string }> = {}) {
     const { collections, control } = createTestkitCorpusCollections();
     if (!options.noExternalSources) control.sourceInstances.seed(toCorpusStoredValue(instanceRow('a', SOURCE_A, INSTANCE_A, 1,
-        options.mixedFailureScale ? 'GitHub workspace' : LABEL_A)));
+        options.sourceALabel ?? (options.mixedFailureScale ? 'GitHub workspace' : LABEL_A))));
     if (!options.singleSource && !options.noExternalSources) control.sourceInstances.seed(toCorpusStoredValue(instanceRow('b', SOURCE_B, INSTANCE_B, 2,
         options.mixedFailureScale ? 'Bitbucket workspace' : LABEL_B)));
     const acmeSource = { pluginId: 'happier.third.acme', localId: 'issues' };
@@ -236,7 +237,7 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
 
     const scans = new Map<object, ScanFn>();
     const scanCalls = { count: 0 };
-    const state = { sourceAFails: false, sourceBFails: false, accountReadsUnavailable: false,
+    const state = { sourceAFails: false, sourceAHttpStatus: null as number | null, sourceBFails: false, accountReadsUnavailable: false,
         sourceARetryNotBeforeMs: null as number | null,
         sessionLinksUnavailable: false, savedViewsUnavailable: false, pinsUnavailable: false,
         fixPullRequestsUnavailable: false, resourceUnavailable: false, entryReadUnavailable: false,
@@ -293,6 +294,11 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
         if (state.sourceARetryNotBeforeMs !== null) {
             return { kind: 'failed', failure: { class: 'rateLimit', code: 'sentry-rate-limited',
                 retryNotBeforeMs: state.sourceARetryNotBeforeMs } };
+        }
+        if (state.sourceAHttpStatus !== null) {
+            return { kind: 'failed', failure: classifyGithubResponseFacts({
+                status: state.sourceAHttpStatus, headers: {}, messages: [],
+            }, Date.now()) };
         }
         if (state.sourceAFails) {
             return { kind: 'failed', failure: { class: 'transient', code: 'provider-busy' } };
@@ -728,6 +734,12 @@ function sourceStatusName(element: Element): string {
     return element.getAttribute('aria-label') ?? element.textContent ?? '';
 }
 
+function everythingElseHeadingText(): string {
+    const heading = document.querySelector('[aria-label="Everything else"]');
+    if (!heading) throw new Error('Missing Everything else group heading');
+    return heading.textContent ?? '';
+}
+
 async function visibleTexts(fixture: PluginUiTestkit, contents: readonly string[]): Promise<void> {
     for (const content of contents) {
         await expect(fixture.getByText(content)).resolves.toEqual({ content });
@@ -824,7 +836,7 @@ describe('the mounted PRs & Issues surface', () => {
     });
 
     it.each(['ui', 'agent'] as const)('opens outside-source Review through source management (%s)', async route => {
-        const harness = createHarness({ sourceBUnavailable: true });
+        const harness = createHarness({ sourceBUnavailable: true, quietFirstPage: true });
         const shell = await mountSurface(renderShellSurface, harness, `outside-review-${route}`);
         await settleWindow('view', shell);
         const command = harness.publishedContexts.at(-1)?.commands?.find(entry => entry.command.kind === 'executeAction');
@@ -838,6 +850,7 @@ describe('the mounted PRs & Issues surface', () => {
         });
         await settleWindow('view', shell);
         const review = await shell.getByRole('button', { name: '1 source needs attention' });
+        expect(everythingElseHeadingText()).toContain('Nobody is waiting on you');
         if (route === 'ui') await act(async () => { await shell.press(review); });
         else await executePublishedPresentationCommand(shell, harness, (operation, title) => operation.kind === 'setSourceManagementOpen' && title === 'Review');
         await expect(shell.getByText('Configured sources')).resolves.toBeDefined();
@@ -1291,6 +1304,31 @@ describe('the mounted PRs & Issues surface', () => {
         await expect(shell.getByText(reason)).resolves.toEqual({ content: reason });
     });
 
+    it('draws the order arrow on Age only while the Tasks stand by their age', async () => {
+        const task = (id: string, updatedAt: number): TaskList['todos'][number] => ({
+            id, title: `Task ${id}`, state: 'unstarted', done: false, createdAt: 1, updatedAt, version: 1, readiness: { ready: true },
+        });
+        const harness = createHarness({ noExternalSources: true, readInternalTasks: async () => ({
+            status: 'ok', scope: { serverId: 'home-a', accountId: 'account-a' }, todos: [task('older', 10), task('newer', 20)],
+            undoneOrder: ['older', 'newer'], completedOrder: [],
+        }) });
+        const shell = await mountSurface(renderShellSurface, harness, 'tasks-own-order', sourceContextFixture(harness), { subPath: 'tasks,everyone' });
+        await settleWindow('view', shell);
+        const stage = document.querySelector('[data-testid="triage-shell-fill:stage"]');
+        const onLayout: unknown = stage === null ? null : Reflect.get(stage, '__reactLayoutHandler');
+        if (typeof onLayout !== 'function') throw new Error('Missing RNW Collection layout boundary');
+        await act(async () => { onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 1000 } } }); });
+        const order = () => [...document.querySelectorAll('[data-testid^="triage-entry-row:"]')].flatMap(row => /Task (older|newer)/u.exec(row.textContent ?? '')?.[1] ?? []);
+        await vi.waitFor(() => expect(order()).toEqual(['older', 'newer']));
+        expect(document.querySelector('[aria-sort="descending"], [aria-sort="ascending"]')).toBeNull();
+
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Age' })); });
+        expect(await shell.queryByRole('menuitemradio', { name: 'Newest' })).toBeUndefined();
+        await act(async () => { await shell.press(await shell.getByRole('menuitemradio', { name: 'Updated: newest first' })); });
+        await vi.waitFor(() => expect(order()).toEqual(['newer', 'older']));
+        expect(document.querySelector('[aria-sort="descending"]')?.textContent).toContain('Age');
+    });
+
     it('reaches assignable status columns through the Tasks page View chooser and returns to its list', async () => {
         const harness = createHarness({ tasks: true });
         const dragDropRequests: PluginUiUpdateEntityDragDropRequestV1[] = [];
@@ -1503,7 +1541,10 @@ describe('the mounted PRs & Issues surface', () => {
         await expect(shell.queryByText('Reading linked Session activity…')).resolves.toBeUndefined();
         await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
         await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
-        expect(harness.state.sessionReads).toBe(initialRead === 'failed' ? 4 : 1);
+        // One read per Session and attempt, and at most one more where its watch opened after that read.
+        const attempts = initialRead === 'failed' ? 4 : 1;
+        expect(harness.state.sessionReads).toBeGreaterThanOrEqual(attempts);
+        expect(harness.state.sessionReads).toBeLessThanOrEqual(attempts * 2);
     });
 
     it('closes a claimed personal task opened from elsewhere back to My tasks', async () => {
@@ -1776,8 +1817,11 @@ describe('the mounted PRs & Issues surface', () => {
         } finally { await client.dispose(); }
     });
     it('opens New task as a draft in the detail\'s place without a second list mount or a provider write', async () => {
-        const harness = createHarness();
-        const shell = await mountSurface(renderShellSurface, harness, 'tasks-create-entry', {}, { subPath: 'tasks,everyone' });
+        const harness = createHarness({ noExternalSources: true, readInternalTasks: async () => ({
+            status: 'ok', scope: { serverId: 'home-a', accountId: 'account-a' }, todos: [], undoneOrder: [], completedOrder: [],
+        }) });
+        const shell = await mountSurface(renderShellSurface, harness, 'tasks-create-entry',
+            sourceContextFixture(harness, { createInternalTasks: true }), { subPath: 'tasks,everyone' });
         await settleWindow('view', shell);
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'New task' })); });
         // The detail frame names the draft; where it goes comes first.
@@ -1793,7 +1837,7 @@ describe('the mounted PRs & Issues surface', () => {
         { host: 'Discussion with a linked Session that should still open', detailsTarget: 'app', refused: false, finalOpen: 'deferred' },
         { host: 'Discussion with a refused open', detailsTarget: 'app', refused: true },
         { host: 'Discussion remounted after the chooser loses its host', detailsTarget: 'app', refused: false, placement: 'unavailable' },
-        { host: 'Discussion with a finished Task start menu', detailsTarget: 'app', refused: false, terminal: true },
+        { host: 'Discussion with a Task finished meanwhile', detailsTarget: 'app', refused: false, terminal: true },
         { host: 'Discussion with uncertain start failure details', detailsTarget: 'app', refused: false, placement: 'diagnostic' },
         { host: 'Discussion with a late confirmed Task start', detailsTarget: 'app', refused: false, placement: 'known', evidence: 'claim' },
         { host: 'Discussion with a later Task result', detailsTarget: 'app', refused: false, placement: 'known', evidence: 'result' },
@@ -1957,7 +2001,7 @@ describe('the mounted PRs & Issues surface', () => {
         await press('Who does it');
         await press('Create and start');
         expect(persisted).toBe(true);
-        const startNotice = 'The session was created, but this entry is not linked to it yet. Press the same action again to finish linking.';
+        const startNotice = 'Someone else took this task first. Nothing was sent.';
         const assertStart = () => expect(starts).toEqual([expect.objectContaining({
             entryRef, take: { expectedVersion: 3 }, destination: expect.objectContaining({ kind: 'crew', crewId: 'deployers' }),
             finalOpen: 'suppressed',
@@ -1982,7 +2026,9 @@ describe('the mounted PRs & Issues surface', () => {
             await expect(saved.queryByRole('button', { name: 'Start with Claude' })).resolves.toBeUndefined();
             await expect(saved.queryByRole('button', { name: 'Start options' })).resolves.toBeUndefined();
             await act(async () => { await saved.press(await saved.getByRole('button', { name: 'More actions' })); });
-            await expect(saved.getByRole('menuitem', { name: 'Start' })).resolves.toBeDefined();
+            // Finished work is opened again first, so not even the menu starts it.
+            await expect(saved.findByRole('menuitem', { name: 'Investigate' })).resolves.toBeDefined();
+            await expect(saved.queryByRole('menuitem', { name: 'Start' })).resolves.toBeUndefined();
             return;
         }
         if (placement !== undefined) {
@@ -2100,8 +2146,7 @@ describe('the mounted PRs & Issues surface', () => {
             { subPath: `tasks,${audience}` });
         await settleWindow('view', shell);
         await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
-        // This linked Session reports its completed turn through the Task row's Agent state.
-        expect(document.body.textContent).toContain('Finished');
+        expect(document.body.textContent).toContain('Stopped');
         const relationReads = harness.actionCalls.filter(action => action === TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1).length;
         if (audience === 'everyone') {
             await expect(shell.getByText('Unlinked maintenance task')).resolves.toBeDefined();
@@ -2110,7 +2155,7 @@ describe('the mounted PRs & Issues surface', () => {
             await settleWindow('view', shell);
         }
         await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
-        expect(document.body.textContent).toContain('Finished');
+        expect(document.body.textContent).toContain('Stopped');
         await expect(shell.queryByText('Unlinked maintenance task')).resolves.toBeUndefined();
         await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
         expect([...document.querySelectorAll('[role="status"]')]
@@ -2192,37 +2237,42 @@ describe('the mounted PRs & Issues surface', () => {
         await expect(shell.queryByRole('button', { name: 'Refresh' })).resolves.toBeUndefined();
     });
 
-    it('releases retained list watches and reads current sources when presented again', async () => {
+    it('releases page watches, defers Task reads, and reads current sources on return', async () => {
         const harness = createHarness();
         let active = true;
         const shell = await mountSurface(context => renderShellSurface({ ...context, activity: { active } }),
             harness, 'retained-list', {}, { directAccountData: true });
         await settleWindow('view', shell);
         const scope = harness.ephemeralSharedScope;
-        const watchCount = () => [...harness.kvObservers.values()].reduce((sum, listeners) => sum + listeners.size, 0);
-        const sourceChanged = () => {
-            const key = JSON.stringify({ kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id });
-            for (const listener of harness.kvObservers.get(key) ?? []) listener();
-        };
-        expect(watchCount()).toBeGreaterThan(0);
+        const activeWatches = () => [...harness.kvObservers].flatMap(([key, listeners]) =>
+            Array.from(listeners, () => key));
+        const sourceWatch = JSON.stringify({ kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id });
+        const taskWatch = JSON.stringify({ kind: 'internalTasks' });
+        expect(activeWatches()).toContain(sourceWatch);
         expect(readTriageListWindowSnapshot(shell.context.hostApi, scope).configuredSources
             .some(row => row.sourceInstanceId === INSTANCE_A)).toBe(true);
 
         active = false;
         await act(async () => { await shell.updateSurface(shell.context.surface); });
-        expect.soft(watchCount()).toBe(0);
-        const reads = harness.collectionReadCounts.get(CORPUS_SOURCE_INSTANCES_COLLECTION.id);
+        expect.soft(activeWatches()).toEqual([taskWatch]);
+        const collectionReads = new Map(harness.collectionReadCounts);
+        const kvReads = harness.kvReadCount.count;
         const actions = harness.actionCalls.length;
         expect(await removeConfiguredSourceInstance({ collections: harness.collections, sourceInstanceId: INSTANCE_A,
             signal: new AbortController().signal })).toMatchObject({ kind: 'removed' });
-        await act(async () => { sourceChanged(); });
-        expect.soft(harness.collectionReadCounts.get(CORPUS_SOURCE_INSTANCES_COLLECTION.id)).toBe(reads);
-        expect.soft(harness.actionCalls.length - actions).toBe(0);
+        await act(async () => {
+            for (const key of [sourceWatch, taskWatch]) {
+                for (const listener of harness.kvObservers.get(key) ?? []) listener();
+            }
+        });
+        expect.soft(harness.collectionReadCounts).toEqual(collectionReads);
+        expect.soft(harness.kvReadCount.count).toBe(kvReads);
+        expect.soft(harness.actionCalls.length).toBe(actions);
 
         active = true;
         await act(async () => { await shell.updateSurface(shell.context.surface); });
         await settleWindow('view', shell);
-        expect(watchCount()).toBeGreaterThan(0);
+        expect(activeWatches()).toContain(sourceWatch);
         expect(readTriageListWindowSnapshot(shell.context.hostApi, scope).configuredSources
             .some(row => row.sourceInstanceId === INSTANCE_A)).toBe(false);
     });
@@ -2447,6 +2497,24 @@ describe('the mounted PRs & Issues surface', () => {
         expect(await picker.getAllByRole('button', { name: 'Attach Middle change' })).toHaveLength(1);
     });
 
+    it('describes Everything else by the selected source failure until it recovers', async () => {
+        const harness = createHarness({ quietFirstPage: true });
+        harness.state.sourceBFails = true;
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-list-unread-group');
+        await settleWindow('view', shell);
+
+        await visibleTexts(shell, ['Everything else', 'Replace the duplicated normalizer']);
+        await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
+        expect.soft(everythingElseHeadingText()).toContain('1 source needs attention');
+        expect.soft(everythingElseHeadingText()).not.toContain('Nobody is waiting on you');
+
+        harness.state.sourceBFails = false;
+        await settleWindow('manual', shell);
+        await visibleTexts(shell, ['Middle change']);
+        expect(everythingElseHeadingText()).toContain('Nobody is waiting on you');
+        expect(everythingElseHeadingText()).not.toContain('1 source needs attention');
+    });
+
     it('keeps the last known list on screen when a source fails to refresh', async () => {
         const harness = createHarness();
         const shell = await mountSurface(renderShellSurface, harness, 'triage-list');
@@ -2516,8 +2584,7 @@ describe('the mounted PRs & Issues surface', () => {
         await expect(shell.queryByText('Refreshing')).resolves.toBeUndefined();
     }, 120_000);
 
-    it('lets the host band speak alone while the Run on Machine cannot answer', async () => {
-        // While the host names the Machine outage, the list's own notice and Refreshing step aside.
+    it('keeps a named source failure beside retained rows while the Run on Machine cannot answer', async () => {
         const harness = createHarness();
         const context = sourceContextFixture(harness);
         const shell = await mountSurface(renderShellSurface, harness, 'triage-list-host-outage', context);
@@ -2527,7 +2594,8 @@ describe('the mounted PRs & Issues surface', () => {
         const attention = { name: '1 source needs attention' };
         await expect(shell.getByRole('button', attention)).resolves.toBeDefined();
         await act(async () => { await shell.updateSurface({ ...context, machineConnectionPending: false, machineExecutionReady: false }); });
-        await expect(shell.queryByRole('button', attention)).resolves.toBeUndefined();
+        await expect(shell.getByRole('button', attention)).resolves.toBeDefined();
+        expect(everythingElseHeadingText()).toContain(attention.name);
         await expect(shell.queryByText('Refreshing')).resolves.toBeUndefined();
         expect(document.body.textContent).toContain('Replace the duplicated normalizer');
     });
@@ -2535,18 +2603,24 @@ describe('the mounted PRs & Issues surface', () => {
     it('keeps the retained rows’ age and geometry while the host band says the source Machine cannot answer', async () => {
         // QB-25(a): retained rows stay, visibly stale, with their real observation time. The host band names the
         // outage; the toolbar keeps the read's age in its usual place, so nothing above the rows comes or goes.
-        const harness = createHarness();
+        const harness = createHarness({ quietFirstPage: true });
         const context = sourceContextFixture(harness);
         const shell = await mountSurface(renderShellSurface, harness, 'triage-list-warm-outage-age', context);
         await settleWindow('view', shell);
         await expect(shell.getByText('Updated just now')).resolves.toBeDefined();
-        const rows = () => [...document.querySelectorAll<HTMLElement>('[role="row"]')];
+        await expect(shell.getByText('Nothing needs you right now.')).resolves.toBeDefined();
+        expect(everythingElseHeadingText()).toContain('Nobody is waiting on you');
+        const rows = () => [...document.querySelectorAll<HTMLElement>('[role="row"]')]
+            .filter(row => row.querySelector('[role="columnheader"]') === null);
         const rowsBefore = rows();
-        expect(rowsBefore.length).toBeGreaterThan(0);
+        expect(rowsBefore).toHaveLength(2);
         await act(async () => { await shell.updateSurface({ ...context, machineConnectionPending: false, machineExecutionReady: false }); });
         await expect(shell.getByText('Updated just now')).resolves.toBeDefined();
         expect(rows()).toEqual(rowsBefore);
         rows().forEach((row, index) => expect(row).toBe(rowsBefore[index]));
+        expect.soft(everythingElseHeadingText()).not.toContain('Nobody is waiting on you');
+        expect(everythingElseHeadingText()).not.toContain('attention');
+        await expect.soft(shell.queryByText('Nothing needs you right now.')).resolves.toBeUndefined();
         // A refresh that fails during the outage keeps the same age, not a second voice for the cause.
         harness.state.sourceBFails = true;
         await settleWindow('manual', shell);
@@ -2555,7 +2629,58 @@ describe('the mounted PRs & Issues surface', () => {
         await visibleTexts(shell, ['Replace the duplicated normalizer']);
     });
 
-    it('says a cold mount cannot reach a machine, in the list’s place, while the host band names the outage', async () => {
+    it.each([1440, 390].flatMap(width => [
+        { width, placement: 'online computer' },
+        { width, placement: 'no computer, browser read' },
+        { width, placement: 'offline computer, browser read' },
+        { width, placement: 'offline computer, computer read' },
+    ]))('names a first-read failure with its own Retry at $width px ($placement)', async ({ width, placement }) => {
+        const needsComputer = placement === 'offline computer, computer read';
+        const harness = createHarness({ singleSource: true, quietFirstPage: true, sourceALabel: 'GitHub' });
+        if (needsComputer) {
+            harness.state.listInvocationFailure = () => new PluginError({ code: 'unavailable', retryable: true,
+                diagnostics: [{ code: 'plugin_action_machine_required', severity: 'error' }] });
+        } else {
+            harness.state.sourceAHttpStatus = 503;
+        }
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-first-read-cause', {
+            ...sourceContextFixture(harness),
+            mount: { kind: 'destination', destination: { pluginId: PLUGIN_MANIFEST.id, localId: 'list' }, container: 'appPage' },
+            target: placement === 'no computer, browser read' ? { kind: 'app' }
+                : { kind: 'machine', machineId: 'developer-computer', serverId: 'home-a' },
+            requesterExecutionReady: true,
+            machineConnectionPending: false,
+            machineExecutionReady: placement === 'online computer',
+        }, { directAccountData: true });
+        await settleWindow('view', shell);
+
+        const stage = document.querySelector('[data-testid="triage-shell-fill:stage"]');
+        const onLayout: unknown = stage === null ? null : Reflect.get(stage, '__reactLayoutHandler');
+        if (typeof onLayout !== 'function') throw new Error('Missing RNW Collection layout boundary');
+        await act(async () => { onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 900 } } }); });
+        const list = document.querySelector(`[data-testid="${TRIAGE_SHELL_LIST_REGION_TEST_ID_V1}"]`);
+        const notice = [...(list?.querySelectorAll('[role="status"]') ?? [])]
+            .find(status => /could not be (reached|read)/u.test(status.textContent ?? ''));
+        const retryButton = notice?.parentElement?.querySelector('[role="button"][aria-label="Retry"]');
+        const refreshVisible = document.querySelector('[role="button"][aria-label="Refresh"]') !== null;
+        console.info('triage first read', JSON.stringify({
+            width, placement, notice: notice?.textContent ?? null, inlineRetry: retryButton != null, refreshVisible,
+        }));
+
+        expect(harness.scanCalls.count).toBe(needsComputer ? 0 : 1);
+        expect(notice?.textContent).toContain(needsComputer ? 'Your sources could not be reached' : 'GitHub could not be read');
+        expect(notice?.textContent).not.toContain('Refresh tries again');
+        expect(retryButton).toBeTruthy();
+
+        if (!needsComputer) {
+            harness.state.sourceAHttpStatus = null;
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Retry' })); });
+            await settleWindow('view', shell);
+            await visibleTexts(shell, ['Replace the duplicated normalizer']);
+        }
+    });
+
+    it('says a cold mount cannot reach a machine and offers Retry in the list’s place', async () => {
         // QB-25(b): nothing materialized on this mount and the Run on Machine cannot answer. The list region says
         // the one reachability line rather than a generic per-connection read failure; durable items stay.
         const harness = createHarness();
@@ -2570,8 +2695,7 @@ describe('the mounted PRs & Issues surface', () => {
         expect(listRegion?.textContent).toContain('Your sources could not be reached');
         const statusLines = [...document.querySelectorAll('[role="status"]')].map(node => node.textContent ?? '');
         expect(statusLines.some(line => line.includes('could not be read') || line.includes('could not be reached.')), JSON.stringify(statusLines)).toBe(false);
-        // The host band carries the outage's one Retry; the page's Refresh stays.
-        expect((await shell.getAllByRole('button')).filter(button => button.name === 'Retry')).toHaveLength(0);
+        expect((await shell.getAllByRole('button')).filter(button => button.name === 'Retry')).toHaveLength(1);
         await expect(shell.getByRole('button', { name: 'Refresh' })).resolves.toBeDefined();
         await expect(shell.queryByText('Nothing needs you')).resolves.toBeUndefined();
     });
@@ -2590,6 +2714,7 @@ describe('the mounted PRs & Issues surface', () => {
 
         await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
         const manage = await shell.getByRole('button', { name: '2 sources need attention' });
+        expect(everythingElseHeadingText()).toContain('2 sources need attention');
         await expect(shell.queryByText('Some sources could not be read')).resolves.toBeUndefined();
         await expect(shell.queryByText('Could not be reached just now.')).resolves.toBeUndefined();
         // The result recovery opens the same source management with the original diagnostics.
@@ -2826,19 +2951,15 @@ describe('the mounted PRs & Issues surface', () => {
         expect(snapshot().window?.rows).toHaveLength(0);
         const failureLines = () => [...document.querySelectorAll<HTMLElement>('[role="status"]')]
             .map(sourceStatusName);
-        if (!initiallyUnavailable) {
-            expect(failureLines()).toEqual([expect.stringContaining('could not be read')]);
-            await expect(shell.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
-        }
+        expect(failureLines()).toEqual([expect.stringContaining('could not be read')]);
+        await expect(shell.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
 
-        // Dropping the only body would leave D20's toolbar and column headers with no answer about the settled
-        // failure. With the Run on Machine unable to answer and nothing read on this mount, that answer is
-        // reachability state 5 (QB-25(b)): no machine can be reached. The host band holds the outage's Retry.
+        // The invocation was refused without a Machine cause. Host readiness cannot change the refusal.
         await act(async () => { await shell.updateSurface({ ...context, machineConnectionPending: false, machineExecutionReady: false }); });
         expect(snapshot().pending).toBe('idle');
         expect(snapshot().window?.rows).toHaveLength(0);
-        expect(failureLines()).toEqual([expect.stringContaining('Your sources could not be reached')]);
-        await expect(shell.getByRole('button', { name: 'Refresh' })).resolves.toBeDefined();
+        expect(failureLines()).toEqual([expect.stringContaining('could not be read')]);
+        await expect(shell.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
     });
 
     it('keeps serving the picker after the page that opened the window unmounts', async () => {

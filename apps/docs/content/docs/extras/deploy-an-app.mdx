@@ -113,7 +113,8 @@ If the catalog has an app with the repository's name, it comes first under
 repository as `owner/name`.
 The deployment provider must have access to the repository. If your private
 repository uses a Happier Broker connection, choose its saved Project Source
-before starting the deployment.
+before starting the deployment. For a hosted Vercel Environment with a
+Broker-held key, see [automatic deploys from GitHub pushes](/extras/automations#schedule-a-service-job-from-an-environment).
 
 ## Move a deployed app to a Team
 
@@ -227,7 +228,9 @@ for `happier.scm.github/overview-target-read` and purpose
 
 If Railway refuses Deploy, check its GitHub app's repository access and confirm
 the reviewed commit is on the connected branch. If Happier couldn't confirm the
-outcome, check Railway's deployment history before trying again.
+outcome, check Railway's deployment history before trying again. In unreleased 0.3,
+open the deployment and choose **Check status** to ask Railway once more. This
+doesn't deploy again.
 
 If the app stops after a good start, Happier shows it as **Down** the next time
 you open its page. To be told while the page is closed, add a check on the app's
@@ -350,8 +353,9 @@ the app shows it before running the deployment.
 
 For a repository-backed Project, open its **Deployments** tab and choose
 **Add environment**. Select the Machine, branch or ref, and Compose file path
-(`compose.yaml` is the initial path). Save and confirm creation, then review
-**Deploy**. The Project must first be saved as a Source; follow the page's prompt
+(`compose.yaml` is the initial path; if the repository has none, Happier uses its
+`compose.yml`, `docker-compose.yml` or `docker-compose.yaml`). Save and confirm
+creation, then review **Deploy**. The Project must first be saved as a Source; follow the page's prompt
 if it is not.
 
 For a repository Compose deployment, `scale` or `deploy.replicas` sets the
@@ -1273,6 +1277,10 @@ use the resulting WorkspaceRef in the Environment Create Action's folder
 definition. Run Deploy and check review for the file count, total size and
 excluded paths, including any listed as unsupported file types. A Git worktree
 includes tracked and nonignored working files.
+For Own server, choose the Machine that holds the folder under **Builds on**.
+If the Environment runs on other Machines, each one receives the reviewed folder
+files that Compose resolves locally, including files used by relative bind mounts.
+Bring the build Machine online if Deploy names it as offline.
 Only the person who added the folder can deploy this app. For others to deploy it too, put it in a repository.
 
 A plain folder follows its `.gitignore` files. To include files beginning with

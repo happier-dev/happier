@@ -158,3 +158,60 @@ describe("'Send to' for somebody who works on another person's computer and has 
         });
     }, 300_000);
 });
+
+it('admits the encrypted Full guest finding replacement from the App', async () => {
+    const { randomUUID } = await import('node:crypto');
+    const { LOCAL_SERVICE_START_ACTION_ID_V1, LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+    const { encodeBase64, decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { installationXWingPublicKeyFixture } = await import('../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
+    const { encryptWithDataKey, decryptWithDataKey } = await import('../../../../../../cli/src/api/encryption');
+    const { startWorkflowSharedMachineServer } = await import('@/testkit/workflowSharedMachineServer.testkit');
+    const server = await startWorkflowSharedMachineServer({ encryptedGuest: true, splitEncryptedOwners: {
+        readInstallationXWingPublicKey: async keys => installationXWingPublicKeyFixture(keys.publicKey),
+        encodeMachine: (key, value) => encodeBase64(encryptWithDataKey(value, key)),
+        decodeMachine: (key, value) => decryptWithDataKey(decodeBase64(value), key),
+    } });
+    let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+    try {
+        const { guest } = server;
+        const { id: machineId, accountId: custodianAccountId, installationId } = server.machines[0]!;
+        await db.machineGrant.updateMany({ where: { machineId, accountId: guest.accountId }, data: { accessClass: 'full' } });
+        const { publicKey, machineKey, contentRoot } = guest.encryption!;
+        let startStatus: number | undefined;
+        let admission: unknown;
+        await loadSyncSingletonForTests();
+        connection = await restoreServerAccountForTest({ serverUrl: server.baseUrl, serverIdentityId: server.homeId, accountId: guest.accountId,
+            credentials: { token: guest.token, encryption: { publicKey: encodeBase64(publicKey), machineKey: encodeBase64(machineKey), contentRoot: encodeBase64(contentRoot) } },
+            request: async (url, init) => {
+                const response = await fetch(url, init);
+                if (String(url).endsWith('/' + LOCAL_SERVICE_START_ACTION_ID_V1 + '/execution-authorization')) startStatus = response.status;
+                if (String(url).endsWith('/' + actionId + '/execution-authorization')) {
+                    const { binding, code, error, failureCause } = await response.clone().json();
+                    admission = response.ok ? { accountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
+                        installationId: binding.installationId, actionId: binding.actionId, mode: binding.accountEncryptionMode } : { status: response.status, code: code ?? error, cause: failureCause?.errorCode, phase: failureCause?.phase };
+                }
+                return response;
+            } });
+        const { captureLazyActionAccountContext } = await import('../../../../../../ui/sources/sync/ops/actions/actionAccountContext');
+        const { executeOriginalAccountMachineAction } = await import('../../../../../../ui/sources/sync/api/externalActionAccountTransport');
+        const account = await captureLazyActionAccountContext(connection.home.id);
+        try {
+            // Start and the later trigger save reach the same Home. Only admission is under test here.
+            const start = await executeOriginalAccountMachineAction({ account, actionId: LOCAL_SERVICE_START_ACTION_ID_V1,
+                requestId: randomUUID(), machineId, input: { machineId, targetId: 'project-service:web',
+                    workspace: { serverId: server.homeId, machineId, workspaceId: 'project', rootPath: '/project' },
+                    declaration: { workspaceRefId: 'project', selection: { kind: 'manifest', name: 'web' } } } });
+            expect(startStatus, start.ok ? undefined : start.errorCode).toBe(200);
+            const result = await executeOriginalAccountMachineAction({ account, actionId, requestId: randomUUID(), machineId,
+                input: { machineId, managedServiceId: 'running-service' }, foreignTargetOnly: true,
+                serviceDatabaseFinding: { publicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot)), triggers: [] } });
+            expect(admission, result && !result.ok ? result.errorCode : undefined).toEqual({ accountId: guest.accountId,
+                custodianAccountId, installationId, actionId, mode: 'e2ee' });
+        } finally { account.dispose(); }
+    } finally {
+        await connection?.dispose();
+        await standardCleanup();
+        await server.close();
+    }
+}, 300_000);

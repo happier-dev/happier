@@ -1,3 +1,5 @@
+import { resolveWorkspaceWritesV1, RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
+import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibility.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import * as z from '../../zodRuntimePolicy.js';
@@ -31,6 +33,7 @@ import { resolveExecutionBackendTargetSelectionForValue } from '../resolveAction
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/resourceV1.js';
 import { findAssignedProviderModelCredentialBinding, readAuthoredSessionModelSelection } from '../../teams/credentials/sessionBindingIntentV1.js';
 import { readRunConnectedServiceSelectionV1, ExecutionRunIntentSchema, type ExecutionRunIntent } from '../../execution/runs/runPrimitives.js';
+import { narrowInheritedExecutionRunPermissionMode } from '../../execution/runs/intentPolicyMatrix.js';
 import { executionRunKindForIntent } from '../../execution/runs/startRequest.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
@@ -39,7 +42,7 @@ import { readRoleEngineSessionModelSelectionV1, readRoleStartKindRefusalV1, role
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { ManagedAcquireAgentStartV1Schema } from '../../machines/managed/agentStartV1.js';
-import { ProfileOwnerReadResultV1Schema, parseProfileActionRequestV1 } from '../../profiles/profileActionsV1.js';
+import { ProfileOwnerReadResultV1Schema, PROFILE_ACTION_INPUT_SCHEMAS_V1 } from '../../profiles/profileActionsV1.js';
 import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
 import { resolveRoleDefinitionV1 } from '../../prompts/roles/resolveRoleSelectionV1.js';
 import { projectAccountRoleActionRefusalV1 } from '../../prompts/roles/accountRoleActions.js';
@@ -55,6 +58,7 @@ export { isAgentStartActionV1 } from '../agentStartActions.js';
 import { ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, reviewReviewerIdsForStartV1, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { resolveExecutionRunScope, resolveSessionControlTarget } from './sessionScope.js';
 import { openCrewStartDocumentsV1, type DefaultSubagentsListV1 } from '../../sessions/crews/openCrewStartDocumentsV1.js';
+import { SESSION_HELPER_RUN_CHOICE_V1 } from '../../sessions/creation/restrictedSessionStartValuesV1.js';
 import type { SessionStartDocumentsV1 } from '../../sessions/creation/projectSessionSpawnStartV1.js';
 import { executeCrewActionV1 } from '../../sessions/crews/executeCrewActionV1.js';
 import { CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
@@ -165,8 +169,14 @@ function isTeamPresetStartOnNewComputerV1(actionId: string, context: ActionExecu
  *   depth of the Session that asked. This computer can't read that Session, and neither does the new computer where
  *   that same start goes on.
  */
+type AgentStartAdmission = NonNullable<import('../../rpc/socketWorkspaceSyncRoutingV1.js').SessionActionRpcOriginV1['agentStartAdmission']>;
+
 export function readAdmittedAgentStartV1(actionId: string, context: ActionExecutorContext,
-    input: Readonly<Record<string, unknown>>): Readonly<{ workDepth: number; workspaceWrites?: 'allow' | 'deny' }> | undefined {
+    input: Readonly<Record<string, unknown>>): AgentStartAdmission | undefined {
+    // The local Run dispatcher accepted this exact choice from the attached Session.
+    if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && context.admittedRestrictedSessionRunStart) {
+        return context.admittedRestrictedSessionRunStart.agentStartAdmission;
+    }
     if (isAgentStartActionV1(actionId) && context.actionCaller?.kind === 'workflowRun'
         && context.executionRunWorkflowRunId === context.actionCaller.runId) {
         // The Run was admitted for the computers its Workflow names, not for one another person brought along.
@@ -189,7 +199,7 @@ export function readAdmittedAgentStartV1(actionId: string, context: ActionExecut
  * requester's own credentials.
  */
 export function readSessionOriginAgentStartAdmissionV1(context: ActionExecutorContext | undefined):
-    Readonly<{ workDepth: number; workspaceWrites?: 'allow' | 'deny' }> | undefined {
+    AgentStartAdmission | undefined {
     const binding = context?.externalActionExecutionAuthorization?.binding;
     const origin = binding && 'authentication' in binding ? binding.sessionActionOrigin : undefined;
     return origin?.agentStartAdmission && context?.actionCaller?.kind === 'session'
@@ -211,13 +221,22 @@ export function isSourceAdmittedForwardedRootV1(actionId: string, context: Actio
         && context.actionCaller?.kind === 'session' && sameStrictJsonValue(context.actionCaller, origin.caller));
 }
 
+function readHeldWorkflowStartPresetV1(context: ActionExecutorContext) {
+    return context.actionCaller?.kind === 'workflowRun' ? context.readHeldWorkflowRunStartPreset : undefined;
+}
+
 export async function readSessionStartPresetV1(id: string,
     deps: Pick<ActionExecutorDeps, 'profileActionExecute'>, context: ActionExecutorContext,
 ): Promise<Readonly<{ ok: true; profile: AiLaunchProfile }> | ActionExecuteFailure> {
+    const readHeldPreset = readHeldWorkflowStartPresetV1(context);
+    if (readHeldPreset) {
+        const profile = readHeldPreset(id);
+        return profile ? { ok: true, profile } : actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
+    }
     if (!deps.profileActionExecute) {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
     }
-    const response = await deps.profileActionExecute(parseProfileActionRequestV1('launch_profiles.read', { id }), context);
+    const response = await deps.profileActionExecute({ actionId: 'launch_profiles.read', input: PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.read'].parse({ id }), forSessionStart: true }, context);
     if (!response.ok) return response;
     const read = ProfileOwnerReadResultV1Schema.safeParse(response.result);
     if (!read.success || read.data.status !== 'present') {
@@ -249,6 +268,14 @@ export async function openSessionStartPresetV1(input: Pick<SessionSpawnNewAction
 
 export async function openStartRoleV1(roleId: string, deps: Pick<ActionExecutorDeps, 'roleActionExecute'>,
     context: ActionExecutorContext) {
+    if (readHeldWorkflowStartPresetV1(context)) {
+        const role = context.agentStartContext?.roles[roleId];
+        if (!role?.enabled) {
+            return { ok: false as const, errorCode: 'role_target_unavailable', error: 'role_target_unavailable',
+                details: { roleId, ...(role ? { name: role.name } : {}) } };
+        }
+        return { ok: true as const, role };
+    }
     try {
         const result = await deps.roleActionExecute?.({ actionId: 'roles.get', input: { roleId }, context, requireOverrides: true });
         const failure = readActionFailureEnvelope(result);
@@ -370,7 +397,7 @@ export async function prepareSessionStartActionInvocationV1(
         }
     };
     let pendingRoster: ReturnType<typeof beginRoster> | undefined;
-    const { input: prepared, defaults } = await prepare(input, context, documents, async managed => {
+    const { input: prepared, defaults: resolvedDefaults } = await prepare(input, context, documents, async managed => {
         if (!input.projectContext || input.profileId || input.roleId || input.crewId || input.crewRowId
             || input.keepRunningAsBot || input.discussionParticipant || documents?.row) return undefined;
         const { value: presetId, source } = resolveManagedSessionDefaults({ ...managed, agentTargetKey: '' }).startAsPresetId;
@@ -388,6 +415,11 @@ export async function prepareSessionStartActionInvocationV1(
     });
     const roster = await pendingRoster;
     if (roster && !roster.ok) throw roster.error;
+    const preset = context.admittedWorkflowSessionPreset;
+    const defaults = preset && preset.profileId === prepared.profileId && resolvedDefaults.startProvenance
+        ? { ...resolvedDefaults, startProvenance: { ...resolvedDefaults.startProvenance,
+            profileId: preset.profileId, profileRevision: preset.revision } }
+        : resolvedDefaults;
     return { input: prepared, defaults, context: { ...openedContext, sessionCreationDefaults: defaults,
         ...(roster ? { admittedSessionRolesV1: roster.snapshot } : {}),
     } };
@@ -452,6 +484,9 @@ export async function openCrewRunStartV1(
     if (!named.ok) return { ...named, effectAttempted: false };
     if (named.presetCrewId) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'selection_unavailable');
     const preset = named.preset && projectSessionStartPresetV1(named.preset);
+    if (context.workflowAgentDefault?.actionId === actionId) {
+        input = resolveWorkflowAgentDefaultV1(input, context.workflowAgentDefault, { preset: named.preset, row: opened.row, role: opened.role });
+    }
     const attachedTarget = AgentExecutionTargetV1Schema.safeParse(agent?.baseline.configuration?.agentTarget ?? personSession?.parent?.agentTarget);
     const attachedRouting = attachedTarget.success
         ? { target: attachedTarget.data, key: buildBackendTargetKeyV2(attachedTarget.data) } : undefined;
@@ -542,6 +577,11 @@ export async function openCrewRunStartV1(
         && model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
     const config = fields.configuration && input.sessionConfigOptionOverrides === undefined && input.configOptions === undefined
         ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : undefined;
+    const requestedWrites = z.optional(RoleWorkspaceWritesV1Schema).safeParse(request.workspaceWrites);
+    if (!requestedWrites.success) return {
+        ...actionInputIssueFailure({ code: 'custom', path: ['workspaceWrites'], message: 'Invalid workspace write limit' }), effectAttempted: false,
+    };
+    const workspaceWrites = resolveWorkspaceWritesV1(requestedWrites.data, selection.workspaceWrites);
     return { ok: true as const, retainedSessionOnly, startedCrewRow: opened.startedCrewRow, machineId, preset: named.preset, rowPreset: opened.rowPreset,
         role: opened.role, input: {
         ...request, sessionId,
@@ -558,7 +598,7 @@ export async function openCrewRunStartV1(
             ? { approvalProfileId: fields.approvalProfileId } : {}),
         ...(credentials === undefined ? {} : { connectedServices: credentials }),
         ...(config ? { sessionConfigOptionOverrides: config } : {}),
-        ...(selection.workspaceWrites ? { workspaceWrites: selection.workspaceWrites } : {}),
+        ...(workspaceWrites ? { workspaceWrites } : {}),
         ...(fields.capabilitySelection ? { capabilitySelection: fields.capabilitySelection } : {}),
         ...(preset && actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? {
             ...(input.codingPromptBehaviorOverrides === undefined && fields.codingPromptBehaviorOverrides
@@ -638,6 +678,10 @@ export async function openPersonAgentStartV1(input: Parameters<typeof openSessio
             return { ok: true as const, documents: { preset, role, row, crewId,
                 parent: source?.parent && { ...source.parent, modelSelection: crew.takesSessionAgent && source.parent.modelSelection } },
                 context: { ...secret.context, admittedSessionRolesV1,
+                    ...(source?.parent?.approvalProfileId && !selectsNewSessionProject(input) ? {
+                        approvalProfileId: source.parent.approvalProfileId,
+                        approvalProfileTeamOrGroupDerived: source.parent.approvalProfileTeamOrGroupDerived,
+                    } : {}),
                     ...(source?.readCrewLeadMemory ? { readCrewLeadMemory: source.readCrewLeadMemory } : {}) } };
         }
         if (input.crewRowId || input.keepRunningAsBot) {
@@ -707,6 +751,33 @@ export function readActionWorkflowTargetInputFieldV1(actionId: string): 'agentTa
         : actionId === 'execution.run.start' ? 'backendTarget'
             : actionId === 'review.start' ? 'reviewers' : 'backendTargetKeys';
 }
+/**
+ * When the Action names a setup and leaves the Agent open, its accepted selection
+ * carries the fallback. The Action input carries only the step's own choices.
+ */
+export function workflowActionAwaitsAgentV1(actionId: string, input: Readonly<Record<string, unknown>>,
+    selection: WorkflowResolvedStepSelectionV1): boolean {
+    const field = readActionWorkflowTargetInputFieldV1(actionId);
+    if (!field || !selection.agentTarget || input[field] !== undefined) return false;
+    const preset = field === 'agentTarget' ? input.profileId : field === 'backendTarget' ? input.presetId : input.launchProfileId;
+    return preset != null || input.roleId != null || input.crewRowId != null;
+}
+
+/** The usual start resolver chooses among the documents. Any such choice takes precedence over the whole default. */
+export function resolveWorkflowAgentDefaultV1<T extends Readonly<Record<string, unknown>>>(
+    input: T, fallback: ActionExecutorContext['workflowAgentDefault'], documents: SessionStartDocumentsV1,
+): T {
+    if (!fallback) return input;
+    const target = (documents.preset && getProfileDefaultBackendTarget(documents.preset))
+        ?? (documents.row && getProfileDefaultBackendTarget(documents.row));
+    const key = target ? buildBackendTargetKeyV2(target) : documents.role?.engine?.agentTargetKey;
+    if (!key) return input;
+    const authored = Object.fromEntries(Object.entries(input).filter(([field]) => !fallback.fields.includes(field))) as T;
+    // A Review needs an engine reviewer even before the native Preset resolver fills its settings.
+    if (fallback.fields.includes('reviewers')) return { ...authored, reviewers: [{ kind: 'engine', engineId: key }] };
+    return authored;
+}
+
 /** Session creation represents native credentials as empty bindings; Runs retain their native null choice. */
 function projectStartConnectedServicesV1<Connected>(value: Connected, kind: 'spawn_new' | 'execution_run') {
     return kind === 'spawn_new' && value === null ? { v: 2 as const, bindingsByServiceId: {} } : value;
@@ -734,7 +805,11 @@ export function projectActionWorkflowSelectionInputV1(
                 ? [{ kind: 'engine', engineId: buildBackendTargetKeyV2(selected.agentTarget) }]
                 : [buildBackendTargetKeyV2(selected.agentTarget)];
     }
-    for (const key of ['permissionMode', 'allowedTools', 'unlistedTools', 'connectedServices', 'capabilitySelection', 'transcriptStorage'] as const) {
+    if (projected.permissionMode === undefined && selected.permissionMode !== undefined) {
+        projected.permissionMode = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || selected.permissionMode === null
+            ? selected.permissionMode : executionRunPermissionModeFromSessionModeV1(selected.permissionMode);
+    }
+    for (const key of ['allowedTools', 'unlistedTools', 'connectedServices', 'capabilitySelection', 'transcriptStorage'] as const) {
         if (projected[key] === undefined && selected[key] !== undefined) projected[key] = key === 'connectedServices'
             ? projectStartConnectedServicesV1(selected.connectedServices, actionId === 'session.spawn_new' ? 'spawn_new' : 'execution_run')
             : selected[key];
@@ -797,6 +872,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     effectiveSelection?: Readonly<{
         selection: WorkflowResolvedStepSelectionV1;
         overrideEngine?: boolean;
+        inheritsPermissionMode?: boolean;
     }>;
 }>): Readonly<{
     ok: true;
@@ -811,7 +887,8 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     /** Concrete fan-out members still need Workflow admission while another member is deferred. */
     knownRequests?: readonly AgentStartRequestV1[];
 }> {
-    const { actionId, input: request, context, baseline } = params;
+    const { actionId, context, baseline } = params;
+    let request = params.input;
     if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1) {
         if (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && request.runId) return { ok: true, requests: [], effectiveInput: request };
         const field = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? 'creation' : 'start';
@@ -840,7 +917,19 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             ...(continuation.data.roleId ? { roleId: continuation.data.roleId } : {}),
         }] };
     }
+    const action = readAgentStartActionV1(actionId);
+    if (!action)
+        return { ok: true, requests: [], effectiveInput: request };
     const selected = params.effectiveSelection?.selection;
+    if (params.effectiveSelection?.inheritsPermissionMode) {
+        const mode = request.permissionMode ?? selected?.permissionMode;
+        const intent = action.kind === 'review' ? 'review'
+            : action.kind === 'execution_run' ? action.intent ?? ExecutionRunIntentSchema.safeParse(request.intent).data : undefined;
+        if (intent && typeof mode === 'string') {
+            const permissionMode = narrowInheritedExecutionRunPermissionMode(intent, mode);
+            if (permissionMode !== mode) request = { ...request, permissionMode };
+        }
+    }
     const workflowModel = selected && normalizeWorkflowStartModelSelectionV1(readAuthoredSessionModelSelection(selected));
     const overrideEngine = params.effectiveSelection?.overrideEngine === true;
     let inheritWorkflowModel = true;
@@ -876,16 +965,12 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             agentModeId: facts.agentModeId === undefined ? selected.acpSessionModeId : facts.agentModeId,
             configOptions: facts.configOptions === undefined ? options === null ? null : options ? Object.fromEntries(Object.entries(options.overrides)
                 .map(([name, option]) => [name, { value: option.value, updatedAtMs: option.updatedAt }])) : undefined : facts.configOptions,
-            profileId: actionId !== 'session.spawn_new' && selected.profileId !== undefined ? selected.profileId
-                : facts.profileId === undefined ? selected.profileId : facts.profileId,
+            profileId: facts.profileId === undefined ? selected.profileId : facts.profileId,
             connectedServices: facts.connectedServices === undefined ? selected.connectedServices : facts.connectedServices,
             capabilitySelection: facts.capabilitySelection === undefined ? selected.capabilitySelection : facts.capabilitySelection,
             transcriptStorage: facts.transcriptStorage ?? selection(SessionSpawnNewInputV2Schema.shape.transcriptStorage._zod.def.innerType, selected.transcriptStorage),
         };
     };
-    const action = readAgentStartActionV1(actionId);
-    if (!action)
-        return { ok: true, requests: [], effectiveInput: request };
     let selectedInput = projectActionWorkflowSelectionInputV1(actionId, request, selected);
     const projectSelectedEngine = (input: Readonly<Record<string, unknown>>, kind: 'spawn_new' | 'execution_run') => {
         if (!overrideEngine || !selected?.agentTarget)
@@ -999,7 +1084,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             const preservesReviewerModel = reviewer.kind === 'engine' && reviewerTarget && selected?.agentTarget
                 && buildBackendTargetKeyV2(reviewerTarget) === buildBackendTargetKeyV2(selected.agentTarget)
                 && (reviewer.modelId !== undefined || reviewer.modelSelection !== undefined || reviewer.teamCredentialModel !== undefined);
-            const nativeSelection = selected ? { ...params.effectiveSelection, selection: {
+            const nativeSelection = selected ? { selection: {
                 ...selected,
                 ...(reviewer.kind === 'engine' && typeof nativeInput.launchProfileId === 'string'
                     ? { profileId: nativeInput.launchProfileId } : {}),
@@ -1016,7 +1101,9 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
                 reviewers.push({ ...reviewer, launch: { ...reviewer.launch, ...resolved.effectiveInput } });
             } else {
                 const effectiveSelection = Object.fromEntries(Object.keys(ReviewEngineReviewerSelectionV1Schema.shape)
-                    .filter(key => resolved.effectiveInput[key] !== undefined)
+                    .filter(key => resolved.effectiveInput[key] !== undefined
+                        && (key !== 'launchProfileId' || reviewer.launchProfileId !== undefined
+                            || resolved.effectiveInput[key] !== context.workflowDefaultSessionPresetId))
                     .map(key => [key, resolved.effectiveInput[key]]));
                 const target = readAgentStartTargetV1(resolved.effectiveInput.backendTarget);
                 reviewers.push({ ...effectiveSelection, kind: 'engine',
@@ -1079,7 +1166,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
         });
     }
     if (!roleSuppliesRunTarget && !presetSuppliesRunTarget && targets.some(target => !target))
-        return { ok: false, errorCode: 'target_unavailable', knownRequests: requests,
+        return { ...actionStartTargetUnavailableV1(context, 'agent_start_context', 'selection_unavailable'), knownRequests: requests,
             knownFacts: selectedFacts(executionRunStartFactsV1(startInput, unresolved, context, baseline)),
         };
     if (!runOptions.ok)
@@ -1165,6 +1252,7 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
     const defaultServiceIds = connected.ok ? connected.defaultServiceIds : [];
     const runMachineId = context.executionRunTargetMachineId
         ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined);
+    const profileId = input.presetId ?? input.launchProfileId;
     return {
         agentTarget: target,
         ...(input.cwd !== undefined ? { directory: selection(z.string().check(z.minLength(1)), input.cwd) } : {}),
@@ -1175,7 +1263,7 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
         ...(input.permissionMode !== undefined ? { permissionMode: typeof input.permissionMode === 'string' ? parseAgentPermissionIntentV1Alias(input.permissionMode) ?? unresolved : unresolved } : {}),
         ...(input.agentModeId !== undefined || input.acpSessionModeId !== undefined ? { agentModeId: selection(z.string().check(z.minLength(1)), input.agentModeId ?? input.acpSessionModeId) } : {}),
         ...(configOptions !== undefined ? { configOptions } : {}),
-        ...(input.launchProfileId !== undefined ? { profileId: selection(SessionSpawnNewInputV2Schema.shape.profileId._zod.def.innerType, input.launchProfileId) } : {}),
+        ...(profileId !== undefined ? { profileId: selection(SessionSpawnNewInputV2Schema.shape.profileId._zod.def.innerType, profileId) } : {}),
         ...(connectedServices !== undefined ? { connectedServices } : {}),
         ...(defaultServiceIds.length > 0 ? { connectedServicesDefaultServiceIds: defaultServiceIds } : {}),
         ...(input.capabilitySelection !== undefined ? { capabilitySelection: selection(SessionSpawnNewInputV2Schema.shape.capabilitySelection._zod.def.innerType, input.capabilitySelection) } : {}),
@@ -1247,12 +1335,55 @@ export async function resolveActionAgentStartContextV1(deps: Pick<ActionExecutor
           { ...context, defaultSessionId: origin }, undefined, targets) : null;
     return { ...resolved, ledSubtreeSessionIds: !context.signal?.aborted && ids ? [...ids] : [] };
 }
+type RestrictedHelperInput = Readonly<{
+    actionId: string;
+    input: Readonly<Record<string, unknown>>;
+    sessionId: string | null;
+}>;
+
+/** The public choices consumed by a bounded attached helper. All launch overrides are opt-in. */
+const restrictedHelperFields = new Set([
+    'backendTarget', 'intent', 'instructions', 'ioMode', 'permissionMode',
+    'retentionPolicy', 'runClass', 'sessionId', 'waitForCompletion', 'waitTimeoutSeconds',
+]);
+
+function readRestrictedHelperRefusal(
+    bound: NonNullable<ActionExecutorContext['sessionHelperAdmissionV1']>,
+    request: AgentStartRequestV1,
+    resolved: AgentStartContextV1,
+    authored: RestrictedHelperInput | undefined,
+): AgentStartRefusalV1 | undefined {
+    const deny = (field: string): AgentStartRefusalV1 => ({ code: 'policy_denied_field', field });
+    if (authored?.actionId !== EXECUTION_RUN_START_ACTION_ID_V1 || request.kind !== 'execution_run'
+        || request.intent !== SESSION_HELPER_RUN_CHOICE_V1.intent) return deny('intent');
+    if (resolved.caller.kind !== 'session' || resolved.initiator
+        || resolved.caller.sessionId !== bound.sessionId || authored.sessionId !== bound.sessionId) return deny('sessionId');
+    const unevaluated = Object.keys(authored.input).find(key => authored.input[key] !== undefined && !restrictedHelperFields.has(key));
+    if (unevaluated) return deny(unevaluated);
+    if (authored.input.runClass !== SESSION_HELPER_RUN_CHOICE_V1.runClass) return deny('runClass');
+    if (authored.input.retentionPolicy !== SESSION_HELPER_RUN_CHOICE_V1.retentionPolicy) return deny('retentionPolicy');
+    if (authored.input.ioMode !== SESSION_HELPER_RUN_CHOICE_V1.ioMode) return deny('ioMode');
+    if (request.facts.machineId !== undefined && request.facts.machineId !== resolved.baseline.machineId) return deny('machineId');
+    const factOverride = Object.keys(request.facts).find(key => request.facts[key as keyof AgentStartFactsV1] !== undefined
+        && key !== 'agentTarget' && key !== 'machineId' && key !== 'permissionMode');
+    if (factOverride) return deny(factOverride);
+    const target = request.backendTargets.length === 1 ? request.backendTargets[0] : undefined;
+    const targetKey = target && buildBackendTargetKeyV2(target);
+    const factTarget = request.facts.agentTarget;
+    if (!targetKey || !factTarget || factTarget.kind === 'unresolved' || buildBackendTargetKeyV2(factTarget) !== targetKey
+        || !bound.evaluated.agentTargetKeys.includes(targetKey)) return deny('agentTarget');
+    if (authored.input.permissionMode !== SESSION_HELPER_RUN_CHOICE_V1.permissionMode
+        || request.facts.permissionMode !== executionRunPermissionIntentV1(SESSION_HELPER_RUN_CHOICE_V1.permissionMode)) return deny('permissionMode');
+    return undefined;
+}
+
 export function admitActionAgentStartV1(context: ActionExecutorContext, request: AgentStartRequestV1,
     resolved: Awaited<ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>>,
-    options?: Readonly<{ placedByOwner?: boolean }>) {
+    options?: Readonly<{ placedByOwner?: boolean; restrictedHelperInput?: RestrictedHelperInput }>) {
     if (!options?.placedByOwner) context = withRequesterMachineReach(context);
     if (resolved && 'ok' in resolved) return { ok: false as const, refusal: resolved.details, error: resolved };
-    const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
+    const helper = context.sessionHelperAdmissionV1;
+    const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(helper ? {} : context.sessionAgentSpawnPolicyV1 ?? {});
     if (!resolved || !policy.success) {
         const reason = !resolved ? 'agent_start_context_unavailable' as const : 'spawn_policy_invalid' as const;
         const error = actionStartTargetUnavailableV1(context, 'agent_start_context', reason);
@@ -1260,18 +1391,35 @@ export function admitActionAgentStartV1(context: ActionExecutorContext, request:
             error };
     }
     const callerMachineId = context.machineDriveReachCallerMachineId ?? resolved.machineDriveReachCallerMachineId;
-    const admission = admitAgentStartV1(policy.data, request, {
+    const restrictedRefusal = helper && readRestrictedHelperRefusal(helper, request, resolved, options?.restrictedHelperInput);
+    const admission = restrictedRefusal ? { ok: false as const, refusal: restrictedRefusal }
+        : admitAgentStartV1(policy.data, request, {
         ...resolved, machineDriveReach: context.machineDriveReach ?? resolved.machineDriveReach,
+        ...(helper ? { workDepthLimit: helper.evaluated.workDepth } : {}),
         ...(context.agentStartWorkCapacityV1 ? { workCapacityV1: context.agentStartWorkCapacityV1 } : {}),
         ...(callerMachineId ? { machineDriveReachCallerMachineId: callerMachineId } : {}),
     });
     if (!admission.ok && admission.refusal.code === 'target_unavailable' && admission.refusal.reason)
         context.recordActionStartDiagnostic?.({ phase: 'agent_start_context', refusalReason: admission.refusal.reason });
-    if (admission.ok) return admission;
+    if (admission.ok) {
+        const targetKey = admission.stamped.engine?.agentTargetKey;
+        if (!helper || !targetKey) return { ...admission, admittedRestrictedSessionRunStart: undefined };
+        const parent = resolved.baseline.configuration?.agentTarget;
+        return { ...admission, admittedRestrictedSessionRunStart: {
+            accountId: helper.accountId, sessionId: helper.sessionId, targetKey,
+            ...(parent && buildBackendTargetKeyV2(parent) === targetKey ? { inheritsSessionAgent: true as const } : {}),
+            agentStartAdmission: {
+                workDepth: admission.stamped.workDepth,
+                ...(admission.stamped.workspaceWrites === undefined ? {} : { workspaceWrites: admission.stamped.workspaceWrites }),
+            },
+        } };
+    }
     const { refusal } = admission;
     const error = refusal.code === 'work_depth_exceeded'
         ? 'This Agent cannot start another Agent because it has reached your Work depth limit. You can change the limit in Settings › Subagents › Work depth.'
-        : options?.placedByOwner ? refusal.code : readReachRefusalErrorV1(context, refusal);
+        : helper && refusal.code === 'policy_denied_field'
+          ? 'This Session can start only helpers it was set up to use, with their saved choices and read-only permission.'
+          : options?.placedByOwner ? refusal.code : readReachRefusalErrorV1(context, refusal);
     return { ok: false as const, refusal, error: {
         ok: false as const, errorCode: refusal.code, error, details: refusal,
     } satisfies ActionExecuteFailure };
@@ -1359,7 +1507,7 @@ export function limitAgentStartToCallerV1<Input extends Readonly<Record<string, 
         ...(kind === 'spawn_new' && workspaceWrites ? { configuration: { ...(configuration ?? {
             mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0, selectionSource: 'inherited' },
             permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
-        }), workspaceWrites } } : {}),
+        }), workspaceWrites: resolveWorkspaceWritesV1(configuration?.workspaceWrites, workspaceWrites) } } : {}),
     };
 }
 /** A Role start that names no model of its own and runs its caller's, on the caller's Agent. */

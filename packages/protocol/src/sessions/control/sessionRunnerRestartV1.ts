@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { SessionRunnerRuntimeStateV1 } from './sessionRunnerRuntimeV1.js';
@@ -106,7 +107,7 @@ const RestartSessionRunnerEndpointSummaryV1Schema = lazyZodSchema(() => z.strict
     processCommandHash: NullableIdentityFieldV1Schema,
   }));
 
-export const RestartSessionRunnerResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const RestartSessionRunnerResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     ok: z.boolean(),
     status: RestartSessionRunnerStatusV1Schema,
     sessionId: SessionRunnerSessionIdV1Schema,
@@ -114,7 +115,7 @@ export const RestartSessionRunnerResultV1Schema = lazyZodSchema(() => z.strictOb
     next: z.optional(RestartSessionRunnerEndpointSummaryV1Schema),
     reasonCode: z.optional(z.nullable(SessionRunnerRestartDisabledReasonSchema)),
     diagnostics: z.optional(SessionRunnerDiagnosticsV1Schema),
-  }));
+  })));
 export type RestartSessionRunnerResultV1 = z.infer<typeof RestartSessionRunnerResultV1Schema>;
 
 /** Preserve a status/restart read failure without inferring a daemon version from missing data. */

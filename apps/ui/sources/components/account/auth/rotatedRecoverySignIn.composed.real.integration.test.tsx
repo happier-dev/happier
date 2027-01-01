@@ -93,7 +93,7 @@ const { resolveHomeAuthenticationTarget } =
   await import('@/auth/flows/resolveHomeAuthenticationTarget');
 const { withPasswordRecoveryEnvelope } =
   await import('@/auth/password/recoverPasswordEnvelopeSecret');
-const { captureAccountDirectoryCredentialCustody, TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { captureAccountDirectoryCredentialCustody, subscribeHomeCredentialMutations, TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { commitAccountServiceCreation } = await import('@/auth/accountDirectory/commitAccountServiceCreation');
 const { provisionEmailPasswordAccount } = await import('@/auth/password/provisionEmailPasswordAccount');
 const { requestNativeEmailVerification } = await import('@/sync/api/auth/nativeAuthEmail');
@@ -116,7 +116,7 @@ const { completeAccountServicePostAuth, resumeAccountServicePostAuth } =
 const { createFrontDoorActionExecute } =
   await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
-const { disconnectActiveServerConnection } =
+const { disconnectActiveServerConnection, switchConnectionToActiveServer } =
   await import('@/sync/runtime/orchestration/connectionManager');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const RestoreScreen = (await import('@/app/(app)/restore/manual')).default;
@@ -627,6 +627,56 @@ async function expectHomeEntered(onResult: ReturnType<typeof vi.fn>) {
   );
 }
 
+async function mountSameServiceKeyLogin(signal?: AbortSignal) {
+  const onResult = vi.fn();
+  screen = await renderScreen(
+    <AuthProvider initialCredentials={null}>
+      <AccountDirectoryKeyLoginForm
+        service={await discoverService()}
+        serviceName="Service"
+        intent={enterOwnHome}
+        signal={signal}
+        onBack={() => {}}
+        onResult={onResult}
+      />
+    </AuthProvider>,
+  );
+  return onResult;
+}
+
+async function prepareSameDeviceServiceReturn() {
+  database.resetEnv({
+    HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: 'self',
+    HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+    HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+    HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+  });
+  await openNewDevice();
+  const secret = new Uint8Array(randomBytes(32));
+  const bearer = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId, secret });
+  const credentials = { token: bearer.token, secret: encodeBase64(secret, 'base64url') };
+  const accountId = (await serverAuth.verifyToken(credentials.token))!.userId;
+  expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, credentials)).toBe(true);
+  expect((await authenticateSelectedAccountServiceWithKey({ service: await discoverService(), secret })).kind).toBe('authenticated');
+  return { secret, credentials, accountId };
+}
+
+async function signOutOfSameHome(credentials: AuthCredentials) {
+  let auth: ReturnType<typeof useAuth> | undefined;
+  function CaptureAuth() {
+    auth = useAuth();
+    return null;
+  }
+  const mounted = await renderScreen(<AuthProvider initialCredentials={credentials}><CaptureAuth /></AuthProvider>);
+  try {
+    await act(async () => { expect(await auth!.logout()).toMatchObject({ kind: 'completed' }); });
+    expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId })).toBeNull();
+    expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: homeUrl, serverIdentityId: homeId })).not.toBeNull();
+  } finally {
+    await mounted.unmount();
+  }
+}
+
 async function signInAtServiceWithKey(account: ReplacedKeyAccount) {
   const onResult = vi.fn();
   screen = await renderScreen(
@@ -814,6 +864,212 @@ async function readOlderContent(
   }
 }
 
+it('finishes a same-device encrypted Home return from one Account Service key entry', async () => {
+  const { secret, credentials } = await prepareSameDeviceServiceReturn();
+  await signOutOfSameHome(credentials);
+  const controller = new AbortController();
+  const onResult = await mountSameServiceKeyLogin(controller.signal);
+  const publishedMaterial: string[] = [];
+  const unsubscribe = subscribeHomeCredentialMutations(event => {
+    if (event.kind === 'credentials_set') {
+      publishedMaterial.push(event.credentials && 'secret' in event.credentials ? 'keyed' : 'token-only');
+    }
+  });
+  let sawModeResponse = false;
+  let challenges = 0;
+  setRuntimeFetch(async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    const response = await requestRealHome(input, init);
+    if (path === '/v1/auth/challenge') challenges++;
+    if (path === '/v1/account/encryption/currentness' && !sawModeResponse) {
+      sawModeResponse = true;
+      if (publishedMaterial[0] === 'token-only') {
+        // Recreate the observed order: the shell can retire this surface
+        // after a token-only publication while the mode response is in flight.
+        controller.abort();
+      }
+    }
+    return response;
+  });
+  try {
+    await typeRecoveryKey(formatRecoveryKey(secret));
+    await vi.waitFor(() => expect(onResult.mock.calls.length > 0
+      || screen!.findByTestId('restore-manual-secret-error') !== null).toBe(true), { timeout: integrationTimeout });
+    const result = onResult.mock.lastCall?.[0];
+    const reason = result && 'reason' in result ? result.reason : undefined;
+    expect(result, JSON.stringify({ result: result?.kind, reason, challenges, publishedMaterial })).toMatchObject({
+      kind: 'home_entered', homeServerIdentityId: homeId,
+    });
+    expect(publishedMaterial.length).toBeGreaterThan(0);
+    expect(publishedMaterial).not.toContain('token-only');
+    expect(challenges).toBeGreaterThan(0);
+  } finally {
+    unsubscribe();
+    secret.fill(0);
+  }
+});
+
+async function beginServiceReturn(secret: Uint8Array) {
+  const service = await discoverService();
+  const outcome = await authenticateSelectedAccountServiceWithKey({ service, secret });
+  if (outcome.kind !== 'authenticated') throw new Error(`Expected a service session: ${outcome.kind}`);
+  return { service, session: outcome.session, credentialTokenDigest: outcome.credentialTokenDigest, intent: enterOwnHome };
+}
+
+it('asks for the Home key when the Account Service key does not match the Home Account', async () => {
+  const { secret, credentials } = await prepareSameDeviceServiceReturn();
+  const otherKey = new Uint8Array(randomBytes(32));
+  await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId, secret: otherKey });
+  await signOutOfSameHome(credentials);
+  const input = await beginServiceReturn(secret);
+  const { createAccountDirectorySession } = await import('@/sync/domains/accountDirectory/accountDirectorySession');
+  // Model an authenticated Directory session whose supplied key belongs to a different Account.
+  input.session.takeKeyAuthSecret()?.fill(0);
+  input.session = createAccountDirectorySession({ endpoint: homeUrl, serverIdentityId: homeId }, {
+    capability: input.service.capability, keyAuthSecret: otherKey,
+  });
+  const result = await completeAccountServicePostAuth(input);
+  expect(result).toMatchObject({ kind: 'home_material_required', reason: 'missing_material' });
+  const onResult = vi.fn();
+  screen = await renderScreen(
+    <AuthProvider initialCredentials={null}>
+      <AccountServiceContinuation input={input} result={result} onResult={onResult} onBack={() => {}} />
+    </AuthProvider>,
+  );
+  await typeRecoveryKey(formatRecoveryKey(secret));
+  await expectHomeEntered(onResult);
+});
+
+it('keeps the Home sign-in and offers retry when the early key proof hits a network failure', async () => {
+  const { secret, credentials } = await prepareSameDeviceServiceReturn();
+  await signOutOfSameHome(credentials);
+  const input = await beginServiceReturn(secret);
+  setRuntimeFetch(async (url, init) => new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+    ? Response.json({ error: 'unavailable' }, { status: 503 }) : requestRealHome(url, init));
+  const result = await completeAccountServicePostAuth(input);
+  expect(result).toMatchObject({ kind: 'failure', stage: 'material', recovery: 'retry_stage', homeCredentialCommitted: true });
+  const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId });
+  expect(stored !== null && !('secret' in stored)).toBe(true);
+  setRuntimeFetch(requestRealHome);
+  const onResult = vi.fn();
+  screen = await renderScreen(
+    <AuthProvider initialCredentials={null}>
+      <AccountServiceContinuation input={input} result={result} onResult={onResult} onBack={() => {}} />
+    </AuthProvider>,
+  );
+  await screen.pressByTestIdAsync('account-service-continuation-failure-action');
+  await vi.waitFor(() => expect(onResult.mock.lastCall?.[0]).toMatchObject({
+    kind: 'home_material_required', reason: 'missing_material',
+  }), { timeout: integrationTimeout });
+});
+
+const directoryTarget = { endpoint: homeUrl, serverIdentityId: homeId };
+const returnTarget = { serverUrl: homeUrl, serverId: homeId };
+
+async function convertReturnAccount(credentials: AuthCredentials, fromMode: 'e2ee' | 'plain') {
+  const { convertAccountEncryptionMode } = await import('@/sync/ops/account/convertAccountEncryptionMode');
+  await switchConnectionToActiveServer();
+  const scope = storage.getState().settingsScope;
+  expect(scope).not.toBeNull();
+  const toMode = fromMode === 'e2ee' ? 'plain' : 'e2ee';
+  expect(await convertAccountEncryptionMode({
+    credentials,
+    profile: { connectedServicesV2: [], connectedAccountsV4: [], linkedProviders: [] },
+    settingsScope: scope!,
+    accountEncryptionMode: fromMode,
+    toMode,
+    admitSettings: async () => {},
+    persistCredentials: async (next, options) => {
+      expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId, expectedCredentials: options?.expectedCredentials }, next)).toBe(true);
+      return { kind: 'completed' };
+    },
+  }), JSON.stringify(refusals)).toEqual({ mode: toMode });
+  const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId });
+  if (!stored) throw new Error('Expected the Home credential after conversion');
+  return stored;
+}
+
+it('returns after turning encryption off and forgetting the historical key', async () => {
+  const { secret, credentials } = await prepareSameDeviceServiceReturn();
+  const historical = await convertReturnAccount(credentials, 'e2ee');
+  expect(historical).toMatchObject({ custody: 'historical' });
+  const restored = await restoreServerAccountForTest({
+    serverUrl: homeUrl, serverIdentityId: homeId, credentials: historical, credentialsFromStorage: true,
+    configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness, request: requestRealHome,
+  });
+  const { Modal } = await import('@/modal');
+  const { forgetHistoricalEncryptionKey } = await import('@/sync/ops/account/forgetHistoricalEncryptionKey');
+  const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
+  screen = await renderScreen(<AuthProvider initialCredentials={historical}><></></AuthProvider>);
+  try {
+    await act(async () => {
+      await forgetHistoricalEncryptionKey({ settingsScope: storage.getState().settingsScope! });
+      expect(confirm).toHaveBeenCalledOnce();
+    });
+  } finally {
+    confirm.mockRestore();
+    await screen.unmount();
+    screen = undefined;
+    await restored.dispose();
+    setRuntimeFetch(requestRealHome);
+  }
+  const tokenOnly = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId });
+  expect(tokenOnly !== null && !('secret' in tokenOnly) && !('encryption' in tokenOnly)).toBe(true);
+  await signOutOfSameHome(tokenOnly!);
+  const onResult = await mountSameServiceKeyLogin();
+  await typeRecoveryKey(formatRecoveryKey(secret));
+  await expectHomeEntered(onResult);
+  const directoryKey = await captureAccountDirectoryCredentialCustody(directoryTarget).readXWingPublicKey?.();
+  expect(directoryKey === null).toBe(true);
+});
+
+it.each(['off', 'back on'] as const)('returns through the service after following encryption %s from another device', async (direction) => {
+  const { secret, credentials } = await prepareSameDeviceServiceReturn();
+  const directoryBearer = await TokenStorage.accountDirectoryAuthCredentials.get(directoryTarget);
+  if (!directoryBearer) throw new Error('Expected a restricted Directory bearer');
+  const historical = await convertReturnAccount(credentials, 'e2ee');
+  if (direction === 'back on') await convertReturnAccount(historical, 'plain');
+
+  // Open the other device with the credentials it held before the signed change.
+  await disconnectActiveServerConnection();
+  await openNewDevice();
+  const { deriveAccountDirectoryCredentialRetention } = await import('@/auth/accountDirectory/accountDirectoryAuthClient');
+  const { readAccountSignInCustody } = await import('@/auth/storage/tokenStorage');
+  const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+  const { resolveScopedAccountEncryption } = await import('@/sync/encryption/scopedAccountEncryption');
+  const before = direction === 'off' ? credentials : historical;
+  const retention = deriveAccountDirectoryCredentialRetention(before)?.retainedContentKey;
+  if (!retention) throw new Error('Expected the other device to hold the Directory key');
+  expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, before)).toBe(true);
+  expect(await TokenStorage.accountDirectoryAuthCredentials.set(directoryTarget, directoryBearer, {
+    retainedContentKey: { ...retention, ...(direction === 'back on' ? { custody: 'historical' as const } : {}) },
+  })).toBe(true);
+
+  if (direction === 'off') {
+    await expect(fetchAccountEncryptionCurrentness(before, { request: requestFor(before) })).rejects.toMatchObject({
+      code: 'account_mode_downgrade_unverified',
+    });
+  } else {
+    await expect(resolveScopedAccountEncryption({ ...returnTarget, credentials: before })).resolves.not.toBeNull();
+  }
+  const expectedCustody = direction === 'off' ? 'historical' : 'active';
+  const readStored = () => TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId });
+  const { readAccountE2eeCustody } = await import('@/auth/storage/tokenStorage');
+  await vi.waitFor(async () => {
+    const current = await readStored();
+    expect(current && readAccountE2eeCustody(current)).toBe(expectedCustody);
+  }, { timeout: integrationTimeout });
+  const current = await readStored();
+  if (!current) throw new Error('Expected the second device Home credential');
+  await signOutOfSameHome(current);
+  expect(await readAccountSignInCustody({
+    endpointUrl: homeUrl, canonicalServerUrl: homeUrl, serverIdentityId: homeId, credentialTarget: 'account_directory',
+  })).toBe(expectedCustody);
+  const onResult = await mountSameServiceKeyLogin();
+  await typeRecoveryKey(formatRecoveryKey(secret));
+  await expectHomeEntered(onResult);
+});
+
 it.each([
   ['the recovery key at their Home', 'disabled', signInAtHomeWithKey],
   ['a password at their Home', 'disabled', signInAtHomeWithPassword],
@@ -936,15 +1192,12 @@ it('refuses an unknown Account Service key without creating an Account', async (
     </AuthProvider>,
   );
   await typeRecoveryKey(formatRecoveryKey(randomBytes(32)));
-  await vi.waitFor(() => expect(onResult).toHaveBeenCalled(), { timeout: integrationTimeout });
-  expect(await db.account.count()).toBe(before);
-  expect(onResult).toHaveBeenCalledWith({
-    kind: 'failed',
-    error: expect.objectContaining({ kind: 'auth', code: 'account-not-found', status: 401 }),
-  });
   await vi.waitFor(() => {
     expect(screen!.findByTestId('restore-manual-secret-error'), describeScreen()).not.toBeNull();
   }, { timeout: integrationTimeout });
+  expect(await db.account.count()).toBe(before);
+  // The refusal stays on the key form; its host sees no finished sign-in.
+  expect(onResult).not.toHaveBeenCalled();
   expect(screen!.getTextContent()).toContain(t('errors.recoveryKeyAccountNotFound', { home: homeUrl }));
   expect(screen!.findByTestId('restore-manual-create-account')).toBeNull();
 });

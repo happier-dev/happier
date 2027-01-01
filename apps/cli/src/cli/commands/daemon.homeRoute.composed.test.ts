@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 
 import { configuration, reloadConfiguration } from '@/configuration';
+import { OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
 import { formatPublishedDaemonHomeRoute } from '@/daemon/homeRouteStatus';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import {
@@ -88,12 +89,26 @@ it.each([
   });
 });
 
-it.each(['standard', 'iroh'] as const)('uses the unregistered daemon publication without asking its Home again (%s)', async carrier => {
+it.each([
+  { homeRoute: { carrier: 'standard' }, signedIn: false },
+  { homeRoute: { carrier: 'iroh' }, signedIn: false },
+  { homeRoute: { carrier: 'standard' }, signedIn: true },
+  { homeRoute: { carrier: null, waitingReason: 'home_unreachable' }, signedIn: true },
+] as const)('reports an unregistered daemon with $homeRoute (signed in: $signedIn)', async ({ homeRoute, signedIn }) => {
+  const olderHome = signedIn && homeRoute.carrier !== null;
   await withTempDir('happier-unregistered-daemon-', async homeDir => {
-    let homeRequests = 0;
-    const home = createServer((_request, reply) => {
-      homeRequests++;
-      reply.writeHead(404).end();
+    const homeRequests: string[] = [];
+    const home = createServer((request, reply) => {
+      homeRequests.push(request.url ?? '');
+      if (signedIn && request.url === '/v1/account/profile?projection=self') {
+        reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id: 'fixture-account' }));
+      } else if (signedIn && request.url === '/v1/features') {
+        reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_older_home' } },
+        }));
+      } else {
+        reply.writeHead(404).end();
+      }
     });
     const control = createServer((request, reply) => {
       if (request.url === '/ping') reply.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"ok"}');
@@ -112,11 +127,14 @@ it.each(['standard', 'iroh'] as const)('uses the unregistered daemon publication
         HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir, HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: 'daemon-unregistered',
         NO_PROXY: '127.0.0.1' });
       reloadConfiguration();
+      if (signedIn) {
+        await writeStoredCredentialsForServerId(configuration.activeServerId, { token: 'fixture-stored-token', encryption: null });
+      }
       const lock = await acquireDaemonLock();
       if (!lock) throw new Error('Could not acquire the fixture daemon lifecycle lock');
       const state = { pid: process.pid, httpPort: (control.address() as AddressInfo).port, controlToken: 'fixture-control-token',
         startedAt: Date.now(), startedWithCliVersion: configuration.currentCliVersion,
-        startupSource: 'manual', machineControlReady: false, homeRoute: { carrier } } as const;
+        startupSource: 'manual', machineControlReady: false, homeRoute } as const;
       try {
         expect(writeDaemonStateForLockOwner(lock, state)).toBe(true);
         await expect(handleDaemonCliCommand({ args: ['daemon', 'status'], rawArgv: [], terminalRuntime: null }))
@@ -127,10 +145,14 @@ it.each(['standard', 'iroh'] as const)('uses the unregistered daemon publication
         for (const text of [status, output.text()]) {
           expect.soft(text).toContain(`Configured Home: ${new URL(origin).host}`);
           expect.soft(text).not.toContain('Connected to');
-          expect(text).toContain('not registered');
-          expect(text).toContain(`Home connection: ${carrier === 'iroh' ? 'Iroh' : 'Standard'}`);
+          expect.soft(text).toContain(olderHome ? OLDER_HOME_MESSAGE : 'not registered');
+          if (olderHome) expect.soft(text).not.toContain('not registered');
+          const connection = homeRoute.carrier === 'iroh' ? 'Iroh'
+            : homeRoute.carrier === 'standard' ? 'Standard' : 'Can’t reach this Home';
+          expect(text).toContain(`Home connection: ${connection}`);
         }
-        expect(homeRequests).toBe(0);
+        expect(homeRequests.filter(path => path === '/v1/features')).toHaveLength(olderHome ? 1 : 0);
+        if (!signedIn) expect(homeRequests).toHaveLength(0);
       } finally {
         clearDaemonStateForLockOwner(lock, state);
         await releaseDaemonLock(lock);

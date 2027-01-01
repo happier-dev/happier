@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // React Native is the platform boundary. The presentation path stays real so
 // this measures the byte work the native image host actually causes.
-vi.mock('react-native', () => ({
+vi.mock('react-native', async () => ({
+  ...(await import('../../testing/nativeReactNative.testSupport.js')).nativeReactNativeTestStandIn,
   Image: 'Image',
   Text: 'Text',
   View: 'View',

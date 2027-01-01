@@ -90,6 +90,24 @@ describe('machine Agent execution prerequisites', () => {
 });
 
 describe('machine Agent inventory projection', () => {
+  it('reads additive Agent readiness facts while keeping sign-in exact', () => {
+    const newerFacts = {
+      ...facts, zzNewField: true,
+      platform: { ...facts.platform, zzNewField: true },
+      dependencies: facts.dependencies.map(dependency => ({ ...dependency, zzNewField: true })),
+      install: { ...facts.install, zzNewField: true },
+      update: { ...facts.update, zzNewField: true },
+    };
+    const project = (data: unknown) => projectMachineAgentsDetectResponse({ agents: agents.slice(0, 1), response: {
+      protocolVersion: 1, zzNewField: true,
+      results: { 'cli.antigravity': { ok: true, checkedAt: 2, data, zzNewField: true } },
+    } });
+    expect(project(newerFacts)).toEqual({ items: [{ ...agents[0], ...facts }] });
+    expect(project({ ...newerFacts, signIn: { ...facts.signIn, zzNewField: true } })).toEqual({
+      items: [], unavailable: [{ agentId: 'antigravity', reason: 'invalid_facts' }],
+    });
+  });
+
   it('preserves native member install scope while accepting existing machine inventory facts', () => {
     const project = (install: unknown) => projectMachineAgentsDetectResponse({ agents: agents.slice(1), response: {
       protocolVersion: 1, results: { 'cli.acme/helper': { ok: true, checkedAt: 2, data: { ...facts, install } } },

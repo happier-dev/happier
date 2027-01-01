@@ -204,14 +204,17 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
     // The Like button beside Use carries the public count only when the footer shows it; otherwise the byline does.
     const likeInFooter = Boolean(recipient) && engagement.like !== null;
     const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
-    const { copy: packCopy, exact: packAdded } = useInstalledAssetCopy(
+    const { copy: packCopy, exact: packAdded, resolving: packResolving, retry: retryPack } = useInstalledAssetCopy(
         kind === 'asset' && recipient ? makeRegistryPublishedAssetPackIdV1(reference) : null, listedVersion);
-    const { copy: storedCopy, resolving: copyResolving, retry: retryCopy, editorArtifactKind } = useHeldStoreCopy(read.item, recipient !== null);
-    // Open an adopted Bot immediately while its Store lineage arrives in the inventory.
+    // Prefer the copy made on this page while it is still in the Account's inventory.
     const listingKey = JSON.stringify([recipient, reference]);
     const [made, setMade] = React.useState<Readonly<{ listingKey: string; artifactId: string; version: string }> | null>(null);
     const openedVersion = read.item && 'version' in read.item.payload ? read.item.payload.version : null;
-    const heldCopy = made?.listingKey === listingKey && made.version === openedVersion ? made : storedCopy;
+    const preferredArtifactId = made?.listingKey === listingKey && made.version === openedVersion ? made.artifactId : undefined;
+    const { copy: heldCopy, resolving: heldCopyResolving, retry: retryHeldCopy, editorArtifactKind } =
+        useHeldStoreCopy(read.item, recipient !== null, preferredArtifactId);
+    const copyResolving = packResolving || heldCopyResolving;
+    const retryCopy = retryPack ?? retryHeldCopy;
     const checksCopyUpdate = heldCopy !== null && editorArtifactKind === null && openedVersion !== null
         && heldCopy.version !== openedVersion;
     const copyUpdate = useRegistryActionRead('registries.updates.check', checksCopyUpdate ? {
@@ -297,9 +300,9 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                 } else if (destination && lifetime.isCurrent()) {
                     refreshListing();
                 }
-                if (payload.kind === 'botTemplate' && lifetime.isCurrent()) {
+                if (payload.kind !== 'asset' && lifetime.isCurrent()) {
                     setMade({ listingKey, artifactId: itemId, version: payload.version });
-                    openBot(source.version);
+                    if (payload.kind === 'botTemplate') openBot(source.version);
                 }
                 return null;
             };
@@ -341,7 +344,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                             openBot(heldCopy.version);
                         } else if (editorArtifactKind) {
                             const lifetime = captureActiveServerAccountScopeLifetime();
-                            const design = await import('@happier-dev/plugins-design');
+                            const design = await import('@happier-dev/plugins-design/studio-paths');
                             if (!lifetime?.isCurrent() || lifetime.scope.serverId !== recipient.serverId || lifetime.scope.accountId !== recipient.accountId) return null;
                             const subPath = design.resolveDesignStudioArtifactPath(
                                 editorArtifactKind, heldCopy.artifactId);

@@ -5,7 +5,7 @@ import type {
   BrowserDaemonViewV1,
   BrowserSemanticAdapterKindV1,
 } from '@happier-dev/protocol';
-import { BrowserDaemonViewV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserDaemonViewV1Schema, type BrowserNavigationFailureV1 } from '@happier-dev/protocol/browser/control/v1';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -149,6 +149,7 @@ export function browserCommandDispatchFailure(
     adapterKind?: BrowserDaemonControlAdapterKind;
     retryable?: boolean;
     completion?: 'known' | 'unknown';
+    navigationFailure?: BrowserNavigationFailureV1;
   }>,
 ): Extract<BrowserCommandDispatchResultV1, { status: 'failed' }> {
   return {
@@ -161,6 +162,7 @@ export function browserCommandDispatchFailure(
       code: input.code,
       message: input.message,
       ...(typeof input.retryable === 'boolean' ? { retryable: input.retryable } : {}),
+      ...(input.navigationFailure ? { navigationFailure: input.navigationFailure } : {}),
     },
   };
 }

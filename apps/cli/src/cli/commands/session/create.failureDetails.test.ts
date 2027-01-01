@@ -1,4 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
@@ -7,6 +10,7 @@ import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actio
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { SessionSpawnNewActionResultV1Schema, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -286,19 +290,32 @@ it.each(['opencode', 'installed-agent'])('resolves %s for a token whose Account 
 });
 
 it.each([
-  { machineIds: [], explicit: false },
-  { machineIds: ['offline-machine'], explicit: false },
-  { machineIds: ['offline-machine'], explicit: true },
-])('prints the typed no-active-Machine refusal and exits 1 for inventory $machineIds (explicit: $explicit)', async ({ machineIds, explicit }) => {
+  { scenario: 'no computers', machineIds: [], explicit: false, expectedTarget: null },
+  { scenario: 'two inactive computers', machineIds: ['office-one', 'office-two'], explicit: false, expectedTarget: null },
+  { scenario: 'one offline computer', machineIds: ['offline-machine'], explicit: false, expectedTarget: 'offline-machine' },
+  { scenario: 'one explicitly named offline computer', machineIds: ['offline-machine'], explicit: true, expectedTarget: 'offline-machine' },
+  { scenario: 'one reconnecting computer', machineIds: ['offline-machine'], explicit: false, expectedTarget: 'offline-machine' },
+])('uses the existing Home start path with $scenario', async ({ scenario, machineIds, explicit, expectedTarget }) => {
   const requests: string[] = [];
+  const spawnTargets: string[] = [];
+  const reconnecting = scenario === 'one reconnecting computer';
+  const spawnArrived = Promise.withResolvers<boolean>();
+  const computerReconnected = Promise.withResolvers<void>();
+  const keys = installationKeyPairFixture();
+  const installationId = 'installed';
+  const serverIdentityId = 'srv_home';
   // Only Home HTTP is substituted; CLI selection, Action placement and output stay real.
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     if (respondToTokenSelf(request, response)) return;
     requests.push(`${request.method} ${request.url}`);
     response.setHeader('content-type', 'application/json');
     const path = request.url?.split('?')[0];
     const rows = machineIds.map(id => ({ id, active: false, kind: 'persistent',
       revokedAt: null, replacedByMachineId: null,
+      installationId, installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
+      metadata: encodePlainMachineStoredContent({ host: 'Office Linux', displayName: 'Office Linux', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
       access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'owner', displayName: 'Owner' },
         role: 'manage', resourceMode: 'plain', accessState: 'ready' }) }));
     if (request.method === 'GET' && path === '/v1/machines') {
@@ -312,6 +329,41 @@ it.each([
     }
     if (request.method === 'GET' && request.url === '/v1/account/encryption') {
       response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      return;
+    }
+    if (request.method === 'GET' && (path === '/v1/features/authenticated' || path === '/v1/features')) {
+      response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
+      return;
+    }
+    if (request.method === 'POST' && (path === '/v1/actions/session.spawn_new/execution-authorization'
+      || path === '/v1/actions/session.spawn_new')) {
+      let body = '';
+      for await (const chunk of request) body += String(chunk);
+      const { envelope, machineId } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(body));
+      const { requestId } = envelope;
+      if (path.endsWith('/execution-authorization')) {
+        response.end(JSON.stringify({
+          v: 1, token: 'root-proof', installationRecipient: installationRecipientAnswerFixture(keys, installationId),
+          binding: { accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 4 },
+            accountEncryptionMode: 'plain', serverIdentityId, machineId, installationId, actionId: 'session.spawn_new',
+            requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+        }));
+        return;
+      }
+      spawnTargets.push(machineId);
+      if (reconnecting) {
+        spawnArrived.resolve(true);
+        await computerReconnected.promise;
+        response.end(JSON.stringify({ v: 1, actionId: 'session.spawn_new', requestId, execution: { ok: true, result: {
+          type: 'success', sessionId: 'reconnected-session', disposition: 'created',
+          executionTarget: { serverId: configuration.activeServerId, machineId },
+          organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+        } } }));
+        return;
+      }
+      response.end(JSON.stringify({ v: 1, actionId: 'session.spawn_new', requestId,
+        execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+          details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine', machineId } } }));
       return;
     }
     response.statusCode = 404;
@@ -330,17 +382,36 @@ it.each([
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
       const output = captureStdoutJsonOutput();
       try {
-        await cmdSessionCreate(['--path', '/tmp', '--json', ...(explicit ? ['--machine-id', 'offline-machine'] : [])], {
+        const creation = cmdSessionCreate(['--path', '/tmp', '--json', ...(explicit ? ['--machine-id', 'offline-machine'] : [])], {
           readCredentialsFn: async () => ({ token, encryption: null, credentialProvenance: 'stored_session' }),
         });
-        expect(output.json()).toMatchObject({ v: 1, ok: false, kind: 'session_create',
-          error: { code: 'machine_offline', details: explicit ? { machineId: 'offline-machine' } : { machineIds } } });
-        expect(process.exitCode).toBe(1);
-        // Nothing was started; the Home's rules may be read first.
-        expect(requests.filter(request => request.startsWith('POST ') && request !== 'POST /v1/home/governance/get')).toEqual([]);
+        if (reconnecting) {
+          const reachedHome = await Promise.race([spawnArrived.promise, creation.then(() => false)]);
+          computerReconnected.resolve();
+          expect(reachedHome, 'the create command should reach Home before its computer reconnects').toBe(true);
+        }
+        await creation;
+        if (reconnecting) {
+          expect(output.json()).toMatchObject({ v: 1, ok: true, kind: 'session_create',
+            data: { created: true, session: { id: 'reconnected-session' } } });
+        } else {
+          expect(output.json(), requests.join('\n')).toMatchObject({ v: 1, ok: false, kind: 'session_create',
+            error: { code: 'machine_offline', details: expectedTarget ? { machineId: expectedTarget } : { machineIds },
+              ...(expectedTarget ? { message: expect.stringContaining('Office Linux') } : {}) } });
+          if (machineIds.length > 1) {
+            const { error } = output.json();
+            expect(error.message).toContain('--machine-id');
+            for (const id of machineIds) expect(error.message).toContain(id);
+          }
+          expect(process.exitCode).toBe(1);
+        }
+        expect(spawnTargets).toEqual(expectedTarget ? [expectedTarget] : []);
+        expect(requests.filter(request => request.startsWith('POST ') && request !== 'POST /v1/home/governance/get'))
+          .toEqual(expectedTarget ? ['POST /v1/actions/session.spawn_new/execution-authorization', 'POST /v1/actions/session.spawn_new'] : []);
       } finally { output.restore(); }
     });
   } finally {
+    computerReconnected.resolve();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     process.exitCode = previousExitCode;
   }

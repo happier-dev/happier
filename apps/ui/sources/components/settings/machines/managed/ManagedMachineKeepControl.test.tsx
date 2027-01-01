@@ -105,9 +105,9 @@ describe('a rule that cannot be edited yet', () => {
         const props = { policy, inherited: false, presentation: 'choices' as const, effects: ['stop', 'delete'] as const,
             canWake: true, deadline: true, consequence: () => 'Kept', onChange, onReset: vi.fn(), testID: 'keep' };
         const screen = await renderScreen(<ManagedMachineKeepControl {...props} capabilitiesAvailable={false} disabled
-            unavailableReason="NLDW3 manages this machine and needs to be online." />);
+            unavailableReason="NODE3 manages this machine and needs to be online." />);
         const text = screen.getTextContent();
-        expect(text).toContain('NLDW3 manages this machine and needs to be online.');
+        expect(text).toContain('NODE3 manages this machine and needs to be online.');
         expect(text).not.toContain('Kept');
         // The same rows the editable rule draws, so its arrival changes no height: the choices, then wake.
         const readOnlyChoices = screen.tree.findAll(node => node.props.accessibilityRole === 'radio' && typeof node.props.onPress === 'function')

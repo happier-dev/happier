@@ -38,15 +38,16 @@ export async function maybeRunDoctorRepair(params: Readonly<{
   const binaryPath = resolveInstalledFirstPartyComponentPaths({
     componentId: 'happier-cli', channel: params.channel, processEnv: process.env,
   }).binaryPath;
+  // Its service owner also picks the launcher a service should record. Naming the binary here
+  // would make a service that runs the installed launcher look outdated.
+  const { HAPPIER_DAEMON_SERVICE_NODE_PATH: _nodePath, HAPPIER_DAEMON_SERVICE_ENTRY_PATH: _entryPath, ...env } = process.env;
   const result = spawnSync(binaryPath, ['service', 'repair'], {
     stdio: 'inherit', windowsHide: true,
     env: {
-      ...process.env,
+      ...env,
       HAPPIER_HOME_DIR: resolveCliHappyHomeDir(process.env, params.channel),
       HAPPIER_PUBLIC_RELEASE_CHANNEL: getReleaseRingPublicLabel(params.channel),
       HAPPIER_DAEMON_SERVICE_CHANNEL: params.channel,
-      HAPPIER_DAEMON_SERVICE_NODE_PATH: binaryPath,
-      HAPPIER_DAEMON_SERVICE_ENTRY_PATH: '',
     },
   });
   if (result.status !== 0) {

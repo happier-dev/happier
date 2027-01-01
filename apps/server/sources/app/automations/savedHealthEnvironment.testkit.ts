@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as privacyKit from 'privacy-kit';
 import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
@@ -56,13 +56,13 @@ export async function seedSavedChecksEnvironment(serverId: string, teamId?: stri
         const data = { id: crypto.randomUUID(), accountId: owner.id, installationId: crypto.randomUUID(), pluginMaterializationRevision: 1n };
         if (!encryption) return db.machine.create({ data: { ...data, ...publishedMachine } });
         const dataKey = nacl.randomBytes(32);
-        const installationPublicKey = watcher ? encryption.watcherInstallationPublicKey : undefined;
+        const installationMlDsa65PublicKey = watcher ? encryption.watcherInstallationPublicKey : undefined;
         const metadata = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ host: 'Controller', platform: 'linux',
             happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
-            ...(installationPublicKey ? { installationPublicKey: Buffer.from(installationPublicKey).toString('base64url') } : {}),
+            ...(installationMlDsa65PublicKey ? machineMetadataKeysFixture(installationMlDsa65PublicKey) : {}),
         }, dataKey));
         return db.machine.create({ data: { ...data, metadata,
-            ...(installationPublicKey ? { installationPublicKey: new Uint8Array(installationPublicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationPublicKey) } : {}),
+            ...(installationMlDsa65PublicKey ? { installationMlDsa65PublicKey: new Uint8Array(installationMlDsa65PublicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationMlDsa65PublicKey) } : {}),
             dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'self', dataKey,
                 contentRoot: encryption.owner.rotatedRoot, randomBytes: nacl.randomBytes }),
         } });

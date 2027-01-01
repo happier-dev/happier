@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { injectJson } from "@/testkit/injectJson";
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -28,7 +31,6 @@ import { createSavedSecretResourceInTx, deleteSavedSecretResourceInTx } from '@/
 import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { ArtifactJsonUpdateHttpInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, computeDeploymentTransitionRequestDigestV1, readDeploymentAccountChangeV1, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import nacl from 'tweetnacl';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import * as environmentService from './deploymentEnvironmentService';
@@ -42,8 +44,10 @@ import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeD
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { artifactKeyFields, createEncryptionFixtureAccount, savedSecretKeyEnvelopes } from './deploymentAccountRecipient.testkit';
 import { auth } from '@/app/auth/auth';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -72,7 +76,7 @@ describe('deployment storage real SQLite boundary', () => {
         const machineId = crypto.randomUUID(), installationId = crypto.randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: owner.id,
             ...(mode === 'plain' ? plainMachineContent : { metadata: '{}' }),
-            installationId, installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+            installationId, installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         const key = nacl.randomBytes(32);
         const artifact = async (kind: string, body: unknown) => {
             const seal = async (value: unknown) => mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
@@ -360,9 +364,9 @@ describe('deployment storage real SQLite boundary', () => {
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id,
             { serverId, requestKey: crypto.randomUUID(), name: 'Teardown Domain custody', audience: [], owner: { kind: 'team', teamId: team.id } }));
         if (!source.ok) throw new Error(source.error);
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, ...plainMachineContent,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: machine.id } });
         const artifactFor = async (kind: string, body: unknown = {}) => {
             const artifact = await createArtifact({ actorUserId: custodian.id, artifactId: crypto.randomUUID(),
@@ -1460,7 +1464,7 @@ describe('deployment storage real SQLite boundary', () => {
             if (!source.ok) throw new Error(source.error);
             const machineId = crypto.randomUUID();
             await db.machine.create({ data: { id: machineId, accountId: owner.id, installationId: 'installation',
-                installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey), ...plainMachineContent } });
+                installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), ...plainMachineContent } });
             const artifactId = crypto.randomUUID();
             const content = await createArtifact({ actorUserId: owner.id, artifactId,
                 header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Environment' })),
@@ -1583,7 +1587,7 @@ describe('deployment storage real SQLite boundary', () => {
                     { ...capturedEnvironment, referencedSavedSecretRevisions: [{ resourceId, revision: 1 }] })))
                     .toEqual({ status: 'incomplete', requiredSecretUses: [] });
                 const builder = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-                    installationId: 'builder-current', installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey), ...plainMachineContent } });
+                    installationId: 'builder-current', installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), ...plainMachineContent } });
                 const registryEnvironment = { ...capturedEnvironment, buildMachineId: builder.id,
                     referencedSavedSecretRevisions: [{ resourceId, revision: 1, requiredBindings: [
                         { purpose: 'registry', targetLinkId: capturedEnvironment.runtimeTargetLinkId!, access: 'pull' },
@@ -1767,14 +1771,14 @@ describe('deployment storage real SQLite boundary', () => {
     it.each(['succeeded', 'running_unverified'] as const)('keeps immutable receipt identity, exclusion and signed CAS across two consecutive single-member deploys (%s)', async firstState => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineId = crypto.randomUUID();
         const installationId = crypto.randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: owner.id, installationId, active: true,
             metadata: encodePlainMachineStoredContent({ host: 'Receipt controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/receipt', happyHomeDir: '/home/receipt/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
             serverId, requestKey: crypto.randomUUID(), name: 'Receipt project', audience: [],
             repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },

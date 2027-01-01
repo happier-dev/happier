@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { hrefForDestinationRef, resolveCompactAppDestinations, resolveDestinationRefFromHref } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { DESIGN_PLUGIN_ID, DESIGN_STUDIO_ID, resolveDesignStudioArtifactPath } from '@happier-dev/plugins-design';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { buildPluginAppPageRoutePath, parsePluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { openMarkdownLinkUrl, sanitizeEnrichedMarkdownLinkTargets } from './enrichedMarkdownLinkHandling';
 
 describe('Markdown app link dispatch', () => {
@@ -38,6 +41,34 @@ describe('Markdown app link dispatch', () => {
             unavailable,
         });
         expect(opened).toEqual([canonical]);
+        expect(unavailable).not.toHaveBeenCalled();
+    });
+
+    it('preserves the saved Built location through the app link used in Review and result Markdown', async () => {
+        const catalog = resolveCompactAppDestinations({
+            pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false },
+        });
+        const subPath = resolveDesignStudioArtifactPath(DESIGN_WORK_ARTIFACT_KIND_V1, 'work', {
+            serverId: 'home', number: 5, viewId: 'phone',
+        }) ?? '';
+        const path = buildPluginAppPageRoutePath({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID, subPath });
+        const url = `happier:/${path}`;
+        const destinations: unknown[] = [];
+        const unavailable = vi.fn();
+        expect(sanitizeEnrichedMarkdownLinkTargets(`[Built 5](${url})`)).toContain(url);
+        await openMarkdownLinkUrl(url, async () => {}, {
+            openAppHref: href => {
+                const destination = resolveDestinationRefFromHref(catalog, href);
+                const route = destination && hrefForDestinationRef(catalog, destination);
+                if (!route) return false;
+                destinations.push(parsePluginAppPageRoutePath(route));
+                return true;
+            },
+            unavailable,
+        });
+        expect(destinations).toEqual([{
+            pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID, subPath: 'work/work/built/5/home/phone',
+        }]);
         expect(unavailable).not.toHaveBeenCalled();
     });
 

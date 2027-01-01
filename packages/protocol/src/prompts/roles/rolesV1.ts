@@ -3,12 +3,13 @@ import { z } from '../../zodRuntimePolicy.js';
 import { RoleArtifactV1Schema, RoleEngineV1Schema, RoleRunsAsV1Schema } from './roleArtifactV1.js';
 import { RoleInstructionsV1Schema } from './roleInstructionsV1.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { RoleWorkspaceWritesV1Schema } from './roleWorkspaceWritesV1.js';
 
 export const RoleOverrideV1Schema = lazyZodSchema(() => z.strictObject({
   roleId: z.string().check(z.minLength(1)),
   engine: z.optional(RoleEngineV1Schema),
   runsAs: z.optional(RoleRunsAsV1Schema),
-  workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   secondOpinion: z.optional(z.enum(['off', 'encouraged'])),
   canDelegateToOtherRoles: z.optional(z.boolean()),
 }));

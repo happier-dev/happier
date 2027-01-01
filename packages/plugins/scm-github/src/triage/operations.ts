@@ -29,6 +29,7 @@ import {
   type GithubApiClientV1,
 } from '../observations/githubApiClient.js';
 import { GITHUB_PLUGIN_ID, GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
+import { GITHUB_RESPONSE_FAILURE_CODE } from '../observations/githubResponseFailure.js';
 import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../adapter.js';
 
 import {
@@ -377,6 +378,7 @@ type GithubAuthorizedReviewWorkspaceV1 =
   | Readonly<{
     kind: 'authorized';
     sourceTip: NonNullable<ReturnType<typeof toGithubReviewWorkspaceSourceTip>>;
+    targetRepository?: NonNullable<ReturnType<typeof toGithubReviewWorkspaceSourceTip>>['repository'];
     pullRequest: Readonly<{ number: number; title?: string }>;
     comparisonSource?: NonNullable<ReturnType<typeof buildGithubPullRequestComparisonSourceV1>>;
   }>
@@ -457,7 +459,8 @@ async function authorizeGithubReviewWorkspace(
   } else if (revisionMoved) {
     return Object.freeze({ kind: 'refused' as const, reason: 'observedHeadMoved' as const });
   }
-  const sourceTip = toGithubReviewWorkspaceSourceTip(reread.facts.sourceTip);
+  const sourceRepository = reread.facts.sourceTip;
+  const sourceTip = toGithubReviewWorkspaceSourceTip(sourceRepository);
   if (sourceTip === null) {
     return Object.freeze({ kind: 'refused' as const, reason: 'pullRequestMoved' as const });
   }
@@ -466,6 +469,9 @@ async function authorizeGithubReviewWorkspace(
   });
   return Object.freeze({
     kind: 'authorized' as const,
+    ...(buildGithubRepositoryKey(sourceRepository) !== buildGithubRepositoryKey(route)
+      ? { targetRepository: { ...sourceTip.repository, repository: `${route.owner}/${route.name}` } }
+      : {}),
     sourceTip: comparisonSource === null ? sourceTip : {
       ...sourceTip, sourceHeadSha: observed.headSha, fetchRef: observed.headSha,
       // Different admitted heads may run concurrently on the same selected repository.
@@ -623,7 +629,11 @@ export async function getGithubTriageEntry(
     readViewerLogin: () => readGithubViewerLogin(opened.client),
   });
   const result = toTriageGetResult(read.observation, getInput.instance);
-  if (result.kind === 'unresolved') return unresolved(result.failure);
+  if (result.kind === 'unresolved') {
+    return unresolved(localRef.kindId === 'issue' && result.failure.code === GITHUB_RESPONSE_FAILURE_CODE.notFound
+      ? { ...result.failure, class: 'permission' }
+      : result.failure);
+  }
   return result.kind === 'present' && read.dispatchEvidence !== undefined
     ? withGithubSecurityAlertDispatchEvidence(result, read.dispatchEvidence)
     : result;
@@ -663,6 +673,7 @@ export async function prepareGithubTriageReviewWorkspace(
       cwd: preparation.workspace.rootPath,
       displayName: authorized.sourceTip.branch,
       sourceTip: authorized.sourceTip,
+      ...(authorized.targetRepository ? { targetRepository: authorized.targetRepository } : {}),
       ...('account' in preparation.instance.binding ? { connectedAccount: {
         providerId: GITHUB_SCM_HOSTING_PROVIDER_ID,
         account: preparation.instance.binding.account,

@@ -2,12 +2,16 @@ import {
     BrokerEventWorkflowTriggerV1Schema, BrokerPermissionRefV1Schema, BrokerWebhookVerifierEndpointV1Schema,
     StoredWebhookEventPermissionV1Schema,
 } from '../../broker/brokerPermissionReferenceV1.js';
+import { BrokerRentalEventProofV1Schema } from '../../broker/brokerPermissionV1.js';
 import { brokerDigestSchemaV1, brokerScopeFieldsV1, SignedBrokerEntryV1Schema } from '../../broker/brokerEntryV1.js';
 import { PluginWebhookSignedVerifierKindV1Schema } from '../contributions/webhooks.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { PrivateBrokerCredentialBindingV1Schema } from '../../deployments/deploymentBrokerScopeV1.js';
-import { PrivateBrokerCredentialEnvelopeV1Schema, SignedPrivateBrokerOperationV1Schema } from '../../deployments/deploymentActionsV1.js';
+import { DeploymentTargetLinkProviderContentV1Schema } from '../contributions/deploymentTargetRolesV1.js';
+import { ScmCommitOidSchema } from '../../scm/commitPublication.js';
+import { ScmBranchSourceRefSchema } from '../../scm/remoteNormalization.js';
+import { DeploymentHostedCredentialPinV1Schema, PrivateBrokerCredentialEnvelopeV1Schema, SignedPrivateBrokerOperationV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -20,6 +24,8 @@ export const PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 = '/v1/private/webhooks/verify
 export const BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1 = 'webhook';
 export const BrokerWebhookVerifierSettingsV1Schema = lazyZodSchema(() => z.extend(BrokerWebhookVerifierEndpointV1Schema, {
     kind: PluginWebhookSignedVerifierKindV1Schema,
+    repositoryOrigin: z.optional(z.string().check(z.url())),
+    homeToken: z.optional(z.literal(true)),
     // A retry can target the Broker successor while Home still names this original pin.
     homeEntryDigest: z.optional(brokerDigestSchemaV1),
 }));
@@ -40,19 +46,95 @@ export const BrokerWebhookVerificationV1Schema = lazyZodSchema(() => z.extend(Br
 export const BrokerWebhookEventSubmissionV1Schema = lazyZodSchema(() => z.extend(BrokerWebhookVerificationV1Schema, {
     eventPermissions: z.array(BrokerPermissionRefV1Schema).check(z.minLength(1)),
 }));
+export const BrokerRepositoryPushFactsV1Schema = lazyZodSchema(() => z.strictObject({
+    repository: z.strictObject({ repositoryId: DeploymentIdentifierV1Schema, nameWithOwner: z.string(),
+        baseUrl: z.string().check(z.url()), kind: z.string() }),
+    ref: z.string(), after: ScmCommitOidSchema,
+}));
+/** A Home may request approvals for a token-only endpoint explicitly pinned by the Account. */
+export const BrokerHomeVerifiedPushV1Schema = lazyZodSchema(() => z.extend(BrokerWebhookVerifierReferenceV1Schema, {
+    homeVerifiedOccurrence: z.string().check(z.regex(/^[A-Za-z0-9._:-]{1,128}$/u)),
+    push: BrokerRepositoryPushFactsV1Schema,
+    eventPermissions: BrokerWebhookEventSubmissionV1Schema.shape.eventPermissions,
+}));
 export const OperatorSlackWebhookVerificationV1Schema = lazyZodSchema(() => z.strictObject({
     operator: z.literal('slack'),
     opaqueRouteId: DeploymentIdentifierV1Schema,
     rawBodyBase64: z.string().check(z.maxLength(PLUGIN_WEBHOOK_MAX_ENCODED_RAW_BODY_CHARS_V1)),
     headers: z.record(z.string(), z.string()),
 }));
+export const SharedGitHubWebhookVerifierReferenceV1Schema = lazyZodSchema(() => z.strictObject({
+    ...brokerScopeFieldsV1(), operator: z.literal('github'), entryDigest: brokerDigestSchemaV1,
+}));
+export type SharedGitHubWebhookVerifierReferenceV1 = z.output<typeof SharedGitHubWebhookVerifierReferenceV1Schema>;
+export const SharedGitHubWebhookVerificationV1Schema = lazyZodSchema(() => z.extend(SharedGitHubWebhookVerifierReferenceV1Schema, {
+    rawBodyBase64: BrokerWebhookVerificationV1Schema.shape.rawBodyBase64,
+    headers: BrokerWebhookVerificationV1Schema.shape.headers,
+    event: z.optional(z.strictObject({
+        accountId: DeploymentIdentifierV1Schema,
+        endpoint: BrokerWebhookVerifierEndpointV1Schema,
+        eventPermissions: BrokerWebhookEventSubmissionV1Schema.shape.eventPermissions,
+    })),
+}));
+export const StoredSharedGitHubWebhookBindingV1Schema = lazyZodSchema(() => z.strictObject({
+    reference: SharedGitHubWebhookVerifierReferenceV1Schema,
+}));
+/** One Account's permissions for the shared App, kept on that Account's endpoint. */
+export const StoredEndpointEventPermissionsV1Schema = lazyZodSchema(() => z.array(StoredWebhookEventPermissionV1Schema));
 export const BrokerWebhookVerificationResultV1Schema = z.strictObject({
     ok: z.literal(true), occurrenceId: z.string().check(z.regex(/^[A-Za-z0-9._:-]{1,128}$/u)),
     signedAt: z.optional(DeploymentTimestampV1Schema),
 });
 
+/** The minimum receipt coordinates Home needs after Broker admission of a signed push. */
+export const BrokerHostedPushAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
+    operationId: DeploymentIdentifierV1Schema,
+    accountId: DeploymentIdentifierV1Schema,
+    environmentId: DeploymentIdentifierV1Schema,
+    targetLinkId: DeploymentIdentifierV1Schema,
+    claim: DeploymentTargetLinkProviderContentV1Schema,
+    source: z.strictObject({ id: DeploymentIdentifierV1Schema }),
+    branch: ScmBranchSourceRefSchema,
+    commitSha: ScmCommitOidSchema,
+    credential: DeploymentHostedCredentialPinV1Schema,
+}));
+export type BrokerHostedPushAdmissionV1 = z.output<typeof BrokerHostedPushAdmissionV1Schema>;
+
+export const BrokerHostedPushApprovalV1Schema = lazyZodSchema(() => z.strictObject({
+    operationId: DeploymentIdentifierV1Schema,
+    accountId: DeploymentIdentifierV1Schema,
+    repositoryId: DeploymentIdentifierV1Schema,
+    endpointId: DeploymentIdentifierV1Schema,
+    trigger: BrokerEventWorkflowTriggerV1Schema,
+    environmentId: DeploymentIdentifierV1Schema,
+    targetLinkId: DeploymentIdentifierV1Schema,
+    targetArtifactId: DeploymentIdentifierV1Schema,
+    branch: ScmBranchSourceRefSchema,
+    commitSha: ScmCommitOidSchema,
+    credential: DeploymentHostedCredentialPinV1Schema,
+    credentialDigest: brokerDigestSchemaV1,
+}));
+export type BrokerHostedPushApprovalV1 = z.output<typeof BrokerHostedPushApprovalV1Schema>;
+
+export const BrokerHostedPushJobV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('deployment.push'),
+    operationId: DeploymentIdentifierV1Schema,
+    observe: z.optional(z.literal(true)),
+    cancel: z.optional(z.literal(true)),
+}).check(z.refine(job => !job.observe || !job.cancel)));
+export type BrokerHostedPushJobV1 = z.output<typeof BrokerHostedPushJobV1Schema>;
+
+const BrokerWebhookFilterRejectedTriggerV1Schema = lazyZodSchema(() => z.pick(BrokerEventWorkflowTriggerV1Schema, {
+    automationId: true, triggerId: true, triggerRevision: true,
+}));
+export type BrokerWebhookFilterRejectedTriggerV1 = z.output<typeof BrokerWebhookFilterRejectedTriggerV1Schema>;
+
 export const BrokerWebhookEventResultV1Schema = lazyZodSchema(() => z.extend(BrokerWebhookVerificationResultV1Schema, {
     workflowTriggers: z.array(BrokerEventWorkflowTriggerV1Schema),
+    rentalEvents: z.optional(z.array(BrokerRentalEventProofV1Schema)),
+    filterRejectedTriggers: z.optional(z.array(BrokerWebhookFilterRejectedTriggerV1Schema)),
+    hostedPush: z.optional(z.array(BrokerHostedPushAdmissionV1Schema)),
+    hostedPushApprovals: z.optional(z.array(BrokerHostedPushApprovalV1Schema)),
 }));
 
 export const PrivateWebhookBrokerPinSchema = z.strictObject({
@@ -77,11 +159,11 @@ export const PrivateWebhookVerificationV1Schema = lazyZodSchema(() => z.strictOb
 }));
 
 export const PrivateWebhookBrokerReferenceV1Schema = lazyZodSchema(() => z.strictObject(scope()));
-export type PrivateWebhookBrokerReferenceV1 = z.output<typeof PrivateWebhookBrokerReferenceV1Schema>;
 export const StoredPrivateWebhookBindingV1Schema = lazyZodSchema(() => z.strictObject({
     reference: z.union([PrivateWebhookBrokerReferenceV1Schema, BrokerWebhookVerifierReferenceV1Schema]), active: z.boolean(),
     signedVerifierEntry: z.optional(SignedBrokerEntryV1Schema),
     eventPermissions: z.optional(z.array(StoredWebhookEventPermissionV1Schema)),
+    repositoryRegistration: z.optional(z.strictObject({ operationId: z.uuid(), confirmed: z.boolean() })),
 }));
 export type StoredPrivateWebhookReferenceV1 = z.output<typeof StoredPrivateWebhookBindingV1Schema>['reference'];
 export const PrivateWebhookCredentialResultV1Schema = z.strictObject({ ok: z.literal(true) });

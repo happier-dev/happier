@@ -550,7 +550,7 @@ describe('VoiceExecutionMachineSection', () => {
     }
   });
 
-  it('keeps the adapter Machine available for ElevenLabs credential and server-feature modes', async () => {
+  it('asks for an adapter Machine for own-account ElevenLabs and omits it for hosted Voice', async () => {
     const VoiceExecutionMachineSection = await loadSection();
     const envelope = voiceSettingsDefaults.providers['happier.voice.elevenlabs/realtime-elevenlabs'];
     const baseConfig = envelope?.config;
@@ -574,7 +574,7 @@ describe('VoiceExecutionMachineSection', () => {
     );
 
     expect((await renderMode('byo')).findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
-    expect((await renderMode('happier')).findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
+    expect((await renderMode('happier')).findAll((node) => node.type === SessionMachineField)).toHaveLength(0);
   });
 
   it.each([

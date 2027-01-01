@@ -1,30 +1,37 @@
-import { PIECE_GROUP_ORDER, resolvePieceGroup, type PieceGroup, type PieceGroupInput } from '@happier-dev/plugin-ui/components';
-import { readTodoReturnAcceptanceV1 } from '@happier-dev/plugin-sdk/protocol';
+import { PIECE_GROUP_ORDER, projectTaskFlow, resolvePieceGroup, type PieceGroup, type PieceGroupInput } from '@happier-dev/plugin-ui/components';
+import { readTaskBlockerAddressV1 } from '@happier-dev/plugin-sdk/events';
+import { readBundledPlanAgentKindV1, readTodoReturnAcceptanceV1, validateTodoGraphV1 } from '@happier-dev/plugin-sdk/protocol';
 import { projectTriageDisplayTextV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../../internalTasks/identity.js';
 import { internalTaskBlockerRef, internalTaskRef, internalTaskSessionLinks, orderInternalJobTasks, type TaskList } from '../../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 
 type Task = TaskList['todos'][number];
-export type TriageJobActivity = Readonly<Pick<PieceGroupInput, 'running' | 'questionWaiting' | 'lastAttempt' | 'resting' | 'held'>>;
+export type TriageJobActivity = Readonly<Pick<PieceGroupInput, 'running' | 'questionWaiting' | 'lastAttempt' | 'held' | 'atRest' | 'sessionLoading'>>;
 export type TriageJobWait = Readonly<{ kind: 'outside'; ref: TriageEntryRefV1 }> | Readonly<{ kind: 'unreadable' }>;
 export type TriageJobTask = Readonly<{
   key: string;
   ref: TriageEntryRefV1;
   title: string;
+  outsideRef?: Task['about'];
   state: Task['state'];
   readiness?: Task['readiness'];
   assignee?: Task['assignee'];
   dueAt?: number;
   version?: number;
   access?: Task['access'];
+  startWorkspaceRefId?: Task['startWorkspaceRefId'];
   groupTask?: true;
   /** Which returned edition waits for a yes, or what it waits for instead. */
   acceptance?: ReturnType<typeof readTodoReturnAcceptanceV1>;
   /** What came back, in the agent's own words. */
   report?: string;
+  results?: Task['results'];
+  runLink?: Task['runLink'];
   /** When it was finished. */
   completedAt?: number;
+  /** The Session that made the job; only its owner is told. */
+  leadSessionId?: string;
   blockers: readonly TriageEntryRefV1[];
 }>;
 function isUnfinished(state: Task['state']): boolean {
@@ -42,26 +49,53 @@ export type TriageJobPiece = TriageJobTask & JobEdges & Readonly<{
   linkedSessionIds: readonly string[];
   /** The Session that took it; the other linked ones only belong to it. */
   takenBySessionId?: string;
+  sessionLoading?: true;
   /** A worker returned it or handed it over. */
   hasEarlierWork?: true;
   /** Given to this Session, which has not taken it yet. */
   assignedSessionId?: string;
 }>;
-export type TriageJobPhase = JobEdges & Readonly<{
+type JobProgress = Readonly<{
+  pieces: readonly TriageJobPiece[];
+  /** A phase's summary includes its nested Tasks, drawn from the job's own rows. */
+  readProgressPieces?: () => readonly TriageJobPiece[];
+}>;
+
+export function readTriageJobProgressPieces(job: JobProgress): readonly TriageJobPiece[] {
+  return job.readProgressPieces?.() ?? job.pieces;
+}
+
+export type TriageJobPhase = JobProgress & JobEdges & Readonly<{
   key: string;
   task: TriageJobTask | null;
-  pieces: readonly TriageJobPiece[];
+  parentKey?: string;
+  questionWaiting?: true;
 }>;
-export type TriageJobModel = Readonly<{
+export type TriageJobModel = JobProgress & Readonly<{
   root: TriageJobTask;
   phases: readonly TriageJobPhase[];
-  pieces: readonly TriageJobPiece[];
+  childPhases: readonly TriageJobPhase[];
   counts: Readonly<Record<PieceGroup, number>>;
   complete: boolean;
+  /** Visible descendants of an opened phase, including groups and their own returns. */
+  readPhaseMembers?: () => readonly TriageJobTask[];
+  canReadPhaseBlocker?: (ref: TriageEntryRefV1) => boolean;
+  readPhaseRecipe?: (key: string) => Readonly<{ title: string; howTested?: string; agent?: ReturnType<typeof readBundledPlanAgentKindV1>;
+    completedBy?: { accountId: string; name?: string | null } }>;
 }>;
+/** A phase brings the returned Task that holds the most up to the top. */
+export function selectTriagePhaseTopReturn(model: TriageJobModel): TriageJobPiece | undefined {
+  let top: TriageJobPiece | undefined;
+  for (const piece of model.pieces) {
+    if (piece.group === 'ready_for_review' && (top === undefined || piece.heldCount > top.heldCount)) top = piece;
+  }
+  return top;
+}
+
 /** The owner's order contains unfinished Tasks, so finished and synthetic phases cannot be anchors. */
 export function phaseNeighbours(model: TriageJobModel, phaseKey: string): { before: TriageJobPhase | null; after: TriageJobPhase | null } {
-  const reorderable = model.phases.filter(phase => phase.task !== null && isUnfinished(phase.task.state));
+  const parentKey = model.phases.find(phase => phase.key === phaseKey)?.parentKey;
+  const reorderable = model.phases.filter(phase => phase.parentKey === parentKey && phase.task !== null && isUnfinished(phase.task.state));
   const index = reorderable.findIndex(phase => phase.key === phaseKey);
   return index < 0 ? { before: null, after: null } : {
     before: reorderable[index - 1] ?? null, after: reorderable[index + 1] ?? null,
@@ -69,8 +103,12 @@ export function phaseNeighbours(model: TriageJobModel, phaseKey: string): { befo
 }
 
 type Row = { task: Task; ref: TriageEntryRefV1; key: string; group?: true; children: Row[]; parent?: Row };
-type Node = { row: Row; phaseKey: string; group: PieceGroup | null; column: number; after: string[]; before: string[]; waitsFor: TriageJobWait[]; blockers: TriageEntryRefV1[] };
+type Node = { row: Row; phaseKey: string; group: PieceGroup | null; column: number; after: readonly string[]; before: readonly string[]; waitsFor: TriageJobWait[]; blockers: TriageEntryRefV1[] };
 type ProjectedGraph = ReadonlyMap<string, { before: readonly string[]; after: readonly string[]; piece: boolean }>;
+type FlowRefusal = 'task_dependency_cycle' | 'task_blocker_added_after_start';
+const previewConnections = new WeakMap<TriageJobModel, (from: string, to: string) => FlowRefusal | null>();
+const EMPTY_TASK_FLOW = projectTaskFlow([]);
+const taskFlows = new WeakMap<TriageJobModel, ReturnType<typeof projectTaskFlow>>();
 const priorGraphs = new WeakMap<TriageJobModel, ProjectedGraph>();
 const NO_LINKS: readonly string[] = [];
 
@@ -78,6 +116,7 @@ type JobOptions = Readonly<{ previous?: TriageJobModel; activity?: ReadonlyMap<s
 export type TriageJobContext = Readonly<{
   /** The opened Task as these models name it: a shared link addresses the same Task by its owner's Account. */
   key: string | null;
+  task: TriageJobTask | null;
   model: TriageJobModel | null;
   parent: TriageJobModel | null;
   /** The whole job this Task is a piece of, for what waits for it; `null` for a job, a phase or a Task of its own. */
@@ -88,7 +127,7 @@ export type TriageJobContext = Readonly<{
 }>;
 
 export const EMPTY_TRIAGE_JOB_CONTEXT: TriageJobContext = {
-  key: null, model: null, parent: null, job: null, path: [], readParentKeys: null, unfinishedDescendantIds: [],
+  key: null, task: null, model: null, parent: null, job: null, path: [], readParentKeys: null, unfinishedDescendantIds: [],
 };
 
 /** So few Tasks, and no phase between them, that the list below already says everything at a glance. */
@@ -105,7 +144,7 @@ function statusEqual(left: Task['assignee'] | Task['readiness'], right: typeof l
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function localRefKey(ref: TriageEntryRefV1, viewer: string): string {
+export function localRefKey(ref: TriageEntryRefV1, viewer: string): string {
   const owner = internalTaskOwnerAccountIdV1(ref, viewer);
   return triageEntryRowKey(owner === null ? ref : internalTaskRef(ref.entryId, owner, viewer));
 }
@@ -113,9 +152,13 @@ function localRefKey(ref: TriageEntryRefV1, viewer: string): string {
 function projectTask(row: Row, blockers: readonly TriageEntryRefV1[]): TriageJobTask {
   const { task, ref, key } = row;
   return { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id, state: task.state,
+    ...(task.about === undefined ? {} : { outsideRef: task.about }),
     readiness: task.readiness, dueAt: task.dueAt, version: task.version, access: task.access, groupTask: row.group, blockers,
-    ...(task.state === 'ready_for_review' ? { acceptance: readTodoReturnAcceptanceV1(task), report: task.report?.trim() || undefined } : {}),
+    ...(task.startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId: task.startWorkspaceRefId }),
+    ...(task.state === 'ready_for_review' ? { acceptance: readTodoReturnAcceptanceV1(task), runLink: task.runLink } : {}),
+    ...(task.state === 'ready_for_review' || task.state === 'completed' ? { report: task.report?.trim() || undefined, results: task.results } : {}),
     ...(task.state === 'completed' && task.completedAt !== undefined ? { completedAt: task.completedAt } : {}),
+    ...(task.savedLeadSessionId === undefined ? {} : { leadSessionId: task.savedLeadSessionId }),
     assignee: task.assignee ?? (task.owner === undefined ? undefined : { kind: 'person', accountId: task.owner }) };
 }
 
@@ -181,7 +224,7 @@ export function readTriageTaskPlaceV1(list: TaskList | undefined, opened: Triage
   if (row === undefined || job === undefined || job === row) return null;
   const owner = row.task.ownerAccountId ?? viewer;
   const complete = owner === viewer && !list.unavailableTasks?.some(task => task.ownerAccountId === owner);
-  return { job: job.task.title, ref: internalTaskRef(job.task.id, job.task.ownerAccountId ?? viewer, viewer), phase: row.group === true, tasks: row.group === true && complete ? row.children.length : null };
+  return { job: job.task.title, ref: internalTaskRef(job.task.id, job.task.ownerAccountId ?? viewer, viewer), phase: row.group === true, tasks: row.group === true && complete ? visitJobPieces(row) : null };
 }
 
 export function countJobTaskWaiters(list: TaskList, key: string): number {
@@ -244,22 +287,28 @@ export function buildTriageJob(list: TaskList, opened: TriageEntryRefV1, options
   return root === undefined ? null : projectJob(list, rows, root, options);
 }
 
+function* jobDescendants(root: Row): Iterable<Row> {
+  const queue = [...root.children];
+  const seen = new Set([root]);
+  for (const row of queue) {
+    if (seen.has(row)) continue;
+    seen.add(row);
+    yield row;
+    queue.push(...row.children);
+  }
+}
+
 export function buildTriageJobContext(list: TaskList, opened: TriageEntryRefV1,
   options: Readonly<{ previous?: TriageJobContext; activity?: JobOptions['activity'] }> = {}): TriageJobContext {
   const viewer = list.scope.accountId;
   const rows = indexTasks(list);
   const root = isInternalTaskReferenceV1(opened) ? rows.get(localRefKey(opened, viewer)) : undefined;
   if (root === undefined) return EMPTY_TRIAGE_JOB_CONTEXT;
-  const descendantKeys = new Set<string>();
-  const descendants = [...root.children];
   const unfinishedDescendantIds: string[] = [];
-  for (let cursor = 0; cursor < descendants.length; cursor += 1) {
-    const child = descendants[cursor]!;
-    if (child === root || descendantKeys.has(child.key)) continue;
-    descendantKeys.add(child.key);
+  for (const child of jobDescendants(root)) {
     if (isUnfinished(child.task.state)) unfinishedDescendantIds.push(child.task.id);
-    for (const nested of child.children) descendants.push(nested);
   }
+
   const path: TriageJobTask[] = [];
   const seen = new Set([root.key]);
   let outermost: Row | undefined;
@@ -284,6 +333,7 @@ export function buildTriageJobContext(list: TaskList, opened: TriageEntryRefV1,
   }
   return {
     key: root.key,
+    task: projectRoot(root, viewer),
     model: projectJob(list, rows, root, { previous: options.previous?.model ?? undefined, activity: options.activity }),
     parent: root.group === true && root.parent !== undefined
       ? projectJob(list, rows, root.parent, { previous: options.previous?.parent ?? undefined, activity: options.activity })
@@ -302,33 +352,77 @@ function projectRoot(root: Row, viewer: string): TriageJobTask {
   return projectTask(root, (root.task.blockedBy ?? []).map(ref => internalTaskBlockerRef(ref, owner, viewer)));
 }
 
+type JobPieceVisitor = Readonly<{
+  piece(row: Row, group: PieceGroup): void;
+  openPhase(row: Row, start: number): void;
+  closePhase(row: Row, end: number): void;
+}>;
+
+/** Count and project the same pieces, walking through phases and stopping at ordinary Tasks. */
+function visitJobPieces(root: Row, activity?: JobOptions['activity'], visitor?: JobPieceVisitor): number {
+  const seen = new Set([root.key]);
+  const pending: { row: Row; closing?: true }[] = [];
+  let count = 0;
+  function visitChildren(parent: Row) {
+    for (let index = parent.children.length - 1; index >= 0; index -= 1) {
+      pending.push({ row: parent.children[index]! });
+    }
+  }
+  visitChildren(root);
+  while (pending.length > 0) {
+    const { row, closing } = pending.pop()!;
+    if (closing) {
+      visitor?.closePhase(row, count);
+      continue;
+    }
+    if (seen.has(row.key)) continue;
+    seen.add(row.key);
+    if (row.group) {
+      if (visitor) {
+        visitor.openPhase(row, count);
+        pending.push({ row, closing: true });
+      }
+      visitChildren(row);
+      continue;
+    }
+    const current = activity?.get(row.key);
+    const group = resolvePieceGroup({
+      state: row.task.state, readiness: row.task.readiness, ...current,
+      lastAttempt: row.task.state === 'completed' ? undefined : current?.lastAttempt,
+    });
+    if (group === null) continue;
+    count += 1;
+    visitor?.piece(row, group);
+  }
+  return count;
+}
+
 function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, options: JobOptions): TriageJobModel | null {
   if (root.children.length === 0) return null;
   const viewer = list.scope.accountId;
   const owner = root.task.ownerAccountId ?? viewer;
   const complete = owner === viewer && !list.unavailableTasks?.some(task => task.ownerAccountId === owner);
-  const phaseRows = root.children.filter(row => row.group === true);
   const directKey = root.key;
   const nodes = new Map<string, Node>();
   const pieceNodes: Node[] = [];
-  function add(row: Row, phaseKey: string, header = false) {
-    if (nodes.has(row.key) || row.key === root.key) return;
-    const activity = options.activity?.get(row.key);
-    const group = header || row.group === true ? null : resolvePieceGroup({
-      state: row.task.state, readiness: row.task.readiness, ...activity,
-      lastAttempt: row.task.state === 'completed' ? undefined : activity?.lastAttempt,
-    });
-    if (group === null && !header) return;
+  const phaseRanges = new Map<Row, { start: number; end: number }>();
+  function addNode(row: Row, phaseKey: string, group: PieceGroup | null): Node {
     const node: Node = { row, phaseKey, group, after: [], before: [], waitsFor: [], blockers: [], column: 0 };
     nodes.set(row.key, node);
-    if (group !== null) pieceNodes.push(node);
+    return node;
   }
-  for (const phase of phaseRows) add(phase, phase.key, true);
-  for (const child of root.children) {
-    if (child.group === true) {
-      for (const member of child.children) add(member, child.key);
-    } else add(child, directKey);
-  }
+  visitJobPieces(root, options.activity, {
+    piece(row, group) {
+      pieceNodes.push(addNode(row, row.parent?.key ?? directKey, group));
+    },
+    openPhase(row, start) {
+      addNode(row, row.key, null);
+      phaseRanges.set(row, { start, end: start });
+    },
+    closePhase(row, end) {
+      phaseRanges.get(row)!.end = end;
+    },
+  });
 
   for (const node of nodes.values()) {
     const seen = new Set<string>();
@@ -338,37 +432,24 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
       if (seen.has(key)) continue;
       seen.add(key);
       node.blockers.push(ref);
-      const known = nodes.get(key);
-      if (known !== undefined) {
-        node.after.push(key);
-        known.before.push(node.row.key);
-      } else if (isInternalTaskReferenceV1(ref) && !rows.has(key)) node.waitsFor.push({ kind: 'unreadable' });
-      else node.waitsFor.push({ kind: 'outside', ref });
+      if (!nodes.has(key)) {
+        if (isInternalTaskReferenceV1(ref) && !rows.has(key)) node.waitsFor.push({ kind: 'unreadable' });
+        else node.waitsFor.push({ kind: 'outside', ref });
+      }
     }
   }
 
-  // Kahn's walk computes depth only over piece-to-piece edges inside one phase.
-  const remaining = new Map<string, number>();
-  const queue: Node[] = [];
-  for (const node of pieceNodes) {
-    let count = 0;
-    for (const key of node.after) {
-      const parent = nodes.get(key)!;
-      if (parent.group !== null && parent.phaseKey === node.phaseKey) count += 1;
-    }
-    remaining.set(node.row.key, count);
-    if (count === 0) queue.push(node);
-  }
-  for (let cursor = 0; cursor < queue.length; cursor += 1) {
-    const node = queue[cursor]!;
-    for (const key of node.before) {
-      const next = nodes.get(key)!;
-      if (next.group === null || next.phaseKey !== node.phaseKey) continue;
-      next.column = Math.max(next.column, node.column + 1);
-      const count = remaining.get(key)! - 1;
-      remaining.set(key, count);
-      if (count === 0) queue.push(next);
-    }
+  const flow = projectTaskFlow([...nodes.values()].map(({ row, phaseKey, group, blockers }) => ({
+    id: row.key,
+    ...(group === null ? { group: true } : {
+      state: group, ...(phaseKey === directKey ? {} : { parentId: phaseKey }),
+    }),
+    blockedBy: blockers.map(ref => localRefKey(ref, viewer)),
+  })));
+  for (const [key, node] of nodes) {
+    node.after = flow.before.get(key) ?? NO_LINKS;
+    node.before = flow.behind.get(key) ?? NO_LINKS;
+    node.column = flow.columns.get(key) ?? 0;
   }
 
   const previous = options.previous?.root.key === root.key ? options.previous : undefined;
@@ -385,21 +466,26 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
     const childCount = complete ? node.row.children.length : null;
     const { links, assignedSessionId, takenBySessionId, hasEarlierWork } = internalTaskSessionLinks(node.row.task, list.scope);
     const linkedSessionIds = links.size === 0 ? NO_LINKS : [...links.keys()];
+    const sessionLoading = options.activity?.get(task.key)?.sessionLoading;
     const prior = previousPieces.get(task.key);
     let count: number | undefined;
     const piece = prior !== undefined && !affectedCounts.has(task.key)
+      && (prior.outsideRef === task.outsideRef || (prior.outsideRef !== undefined && task.outsideRef !== undefined
+        && triageEntryRowKey(prior.outsideRef) === triageEntryRowKey(task.outsideRef)))
       && prior.title === task.title && prior.state === task.state && prior.version === task.version
       && prior.dueAt === task.dueAt && prior.access === task.access && prior.childCount === childCount
+      && prior.startWorkspaceRefId === task.startWorkspaceRefId
       && prior.group === group && prior.phaseKey === node.phaseKey && prior.column === node.column
       && statusEqual(prior.assignee, task.assignee) && statusEqual(prior.readiness, task.readiness)
       && keysEqual(prior.after, node.after) && keysEqual(prior.before, node.before)
       && keysEqual(prior.linkedSessionIds, linkedSessionIds) && prior.assignedSessionId === assignedSessionId
-      && prior.takenBySessionId === takenBySessionId && prior.hasEarlierWork === hasEarlierWork
+      && prior.takenBySessionId === takenBySessionId && prior.sessionLoading === sessionLoading && prior.hasEarlierWork === hasEarlierWork
       && keysEqual(prior.blockers.map(triageEntryRowKey), task.blockers.map(triageEntryRowKey))
       && JSON.stringify(prior.waitsFor) === JSON.stringify(node.waitsFor)
       ? prior : { ...task, group, phaseKey: node.phaseKey, column: node.column, childCount, linkedSessionIds,
         ...(assignedSessionId === undefined ? {} : { assignedSessionId }),
         ...(takenBySessionId === undefined ? {} : { takenBySessionId }),
+        ...(sessionLoading === undefined ? {} : { sessionLoading }),
         ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
         after: node.after, before: node.before, waitsFor: node.waitsFor,
         get heldCount() { return count ??= heldCount(graph, task.key); } };
@@ -410,19 +496,68 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
     else phase.push(piece);
   }
 
-  const phases: TriageJobPhase[] = phaseRows.flatMap(row => {
-    const node = nodes.get(row.key);
-    return node === undefined ? [] : [{
-      key: row.key, task: projectTask(row, node.blockers), pieces: byPhase.get(row.key) ?? [],
+  const phases: TriageJobPhase[] = [];
+  for (const [row, { start, end }] of phaseRanges) {
+    const node = nodes.get(row.key)!;
+    const direct = byPhase.get(row.key) ?? [];
+    let progressPieces: readonly TriageJobPiece[] | undefined;
+    phases.push({
+      key: row.key, task: projectTask(row, node.blockers), pieces: direct,
+      parentKey: row.parent === root ? undefined : row.parent?.key,
+      ...(end - start === direct.length ? {} : { readProgressPieces: () => progressPieces ??= pieces.slice(start, end) }),
+      ...(options.activity?.get(row.key)?.questionWaiting === true ? { questionWaiting: true } : {}),
       after: node.after, before: node.before, waitsFor: node.waitsFor,
-    }];
-  });
+    });
+  }
   const direct = byPhase.get(directKey);
   if (direct !== undefined) phases.push({ key: directKey, task: null, pieces: direct, after: [], before: [], waitsFor: [] });
-  const result = {
+  const result: TriageJobModel = {
     root: projectRoot(root, viewer),
-    phases, pieces, counts, complete,
+    phases, childPhases: phases.filter(phase => phase.parentKey === undefined), pieces, counts, complete,
+    ...(root.group === true && root.parent !== undefined
+      ? {
+        readPhaseMembers: () => Array.from(jobDescendants(root), row => projectRoot(row, viewer)),
+        ...(complete ? {
+          canReadPhaseBlocker: (ref: TriageEntryRefV1) => rows.has(localRefKey(ref, viewer)),
+          readPhaseRecipe: (key: string) => {
+            const task = rows.get(key)!.task;
+            const actor = task.state === 'completed' && task.completedBy?.kind === 'person' ? task.completedBy.accountId : undefined;
+            const name = actor === viewer ? null : actor === (task.ownerAccountId ?? viewer) ? task.ownerDisplayName ?? undefined : undefined;
+            return { title: task.title, howTested: task.howTested, agent: readBundledPlanAgentKindV1(task.planWorker?.agent),
+              ...(actor === undefined ? {} : { completedBy: { accountId: actor, name } }),
+            };
+          },
+        } : {}),
+      }
+      : {}),
   };
+  if (complete) previewConnections.set(result, (from, to) => {
+    const source = rows.get(from);
+    const target = rows.get(to);
+    if (!source || !target) return null;
+    const existing = [];
+    for (const { task, parent } of rows.values()) {
+      const accountId = task.ownerAccountId ?? viewer;
+      // The writer can see dependencies that an incomplete inventory omits.
+      if ((task.parentId !== undefined && parent === undefined) || task.blockedBy?.some(blocker => {
+        const address = readTaskBlockerAddressV1(blocker, accountId);
+        return address !== null && !rows.has(localRefKey(internalTaskRef(address.taskId, address.ownerAccountId, viewer), viewer));
+      })) return null;
+      existing.push({ ownerAccountId: accountId, todo: task });
+    }
+    const proposed = { ...target.task, blockedBy: [...target.task.blockedBy ?? [], source.ref] };
+    const refusal = validateTodoGraphV1(existing, [{ ownerAccountId: target.task.ownerAccountId ?? viewer, todo: proposed }]);
+    return refusal?.reason === 'task_dependency_cycle' || refusal?.reason === 'task_blocker_added_after_start' ? refusal.reason : null;
+  });
+  taskFlows.set(result, flow);
   priorGraphs.set(result, graph);
   return result;
+}
+
+export function readTriageJobFlow(model: TriageJobModel) {
+  return taskFlows.get(model) ?? EMPTY_TASK_FLOW;
+}
+
+export function previewTriageJobConnection(model: TriageJobModel, from: string, to: string): FlowRefusal | null {
+  return previewConnections.get(model)?.(from, to) ?? null;
 }

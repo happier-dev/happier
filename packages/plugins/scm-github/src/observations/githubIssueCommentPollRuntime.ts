@@ -737,6 +737,11 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
       const event = candidate.event.kind === 'review' && inlineCommentIds !== undefined
         ? { ...candidate.event, inlineCommentIds }
         : candidate.event;
+      // GitHub wraps every lone line comment in an empty review. The comment reports itself.
+      if (event.kind === 'review' && event.verdict === 'commented' && event.body.trim() === '' && event.inlineCommentIds.length > 0) {
+        candidate.commit();
+        continue;
+      }
       const feedback = event.kind === 'inlineComment' || event.kind === 'review';
       const principalId = feedback ? event.author.principalId : input.config.integrationPrincipal.id;
       const label = feedback ? event.author.label : input.config.integrationPrincipal.label;

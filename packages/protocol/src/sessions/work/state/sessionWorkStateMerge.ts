@@ -1,6 +1,6 @@
 import type { WorkflowGoalCriterionV1 } from '../../../workflows/workflowGoalConditionsV1.js';
 import { pluginJsonValuesEqual } from '../../../plugins/contributions/jsonSchemaValues.js';
-import { areSessionGoalConditionsMetV1, hasRemovedSessionGoalCasesV1, matchesSessionGoalRevisionV1, readSessionWorkStatePrimaryGoalV1, removesSessionGoalCasesWithoutReasonV1, resolveSessionWorkStatePrimaryItemId, SESSION_GOAL_REVISION_CONFLICT } from './sessionWorkStatePrimary.js';
+import { areSessionGoalConditionsMetV1, hasRemovedSessionGoalCasesV1, matchesSessionGoalRevisionV1, readSessionWorkStatePrimaryGoalV1, removesSessionGoalCasesWithoutReasonV1, resolveSessionWorkStatePrimaryItemId, SESSION_GOAL_CONDITIONS_OPEN, SESSION_GOAL_REVISION_CONFLICT } from './sessionWorkStatePrimary.js';
 import type { AdmittedSessionGoalEditV1, SessionGoalSetRequestV1 } from './sessionWorkStateRpc.js';
 import {
   readSessionWorkStateV1FromMetadata,
@@ -300,6 +300,19 @@ function replaceGoalInSnapshot(metadata: Record<string, unknown>, previous: Sess
 export function completeSessionGoalByPersonV1(
   metadata: Record<string, unknown>, expectedRevision: string | null, now: number,
 ) {
+  return finishSessionGoal(metadata, expectedRevision, now);
+}
+
+/** Finishes a Goal whose saved answers hold together with the Review conditions the caller has just read as met. */
+export function completeSessionGoalWithReviewsV1(
+  metadata: Record<string, unknown>, expectedRevision: string | null, metReviewConditionIds: readonly string[], now: number,
+) {
+  return finishSessionGoal(metadata, expectedRevision, now, metReviewConditionIds);
+}
+
+function finishSessionGoal(
+  metadata: Record<string, unknown>, expectedRevision: string | null, now: number, metReviewConditionIds?: readonly string[],
+) {
   const workState = readSessionWorkStateV1FromMetadata(metadata);
   if (!matchesSessionGoalRevisionV1(workState, expectedRevision)) {
     return { ok: false as const, errorCode: SESSION_GOAL_REVISION_CONFLICT };
@@ -307,6 +320,9 @@ export function completeSessionGoalByPersonV1(
   const goal = readSessionWorkStatePrimaryGoalV1(workState);
   if (!workState || !goal) return { ok: false as const, errorCode: 'goal_objective_required' as const };
   if (goal.status === 'complete') return { ok: true as const, metadata, workState };
+  if (metReviewConditionIds && !areSessionGoalConditionsMetV1(goal, metReviewConditionIds)) {
+    return { ok: false as const, errorCode: SESSION_GOAL_CONDITIONS_OPEN };
+  }
   const finished = mergeGoalStanding({ ...goal, updatedAt: now }, goal, { source: 'person' });
   return { ok: true as const, ...replaceGoalInSnapshot(metadata, goal, finished) };
 }
@@ -472,6 +488,8 @@ export type SessionGoalCheckBatchV1 = Readonly<{
   goalId: string;
   revision: string;
   answers: readonly SessionGoalCheckAnswerV1[];
+  /** Review conditions the check has just read as met. They settle this write and are not saved as answers. */
+  metReviewConditionIds?: readonly string[];
   triggerChanged?: true;
 }>;
 
@@ -484,18 +502,27 @@ export function writeSessionGoalCheckAnswersV1(
   if (!workState || !goal || goal.id !== batch.goalId) {
     return { ok: false as const, errorCode: SESSION_GOAL_REVISION_CONFLICT };
   }
-  return publishGoalConditionAnswers(metadata, workState, goal, batch.revision, batch.answers, now, batch.triggerChanged);
+  return publishGoalConditionAnswers(metadata, workState, goal, batch.revision, batch.answers, now,
+    batch.triggerChanged, batch.metReviewConditionIds);
 }
 
 function publishGoalConditionAnswers(
   metadata: Record<string, unknown>, workState: SessionWorkStateV1, goal: SessionWorkStateItemV1,
   revision: string, answers: readonly SessionGoalConditionAnswerV1[], now: number, triggerChanged = false,
+  metReviewConditionIds?: readonly string[],
 ) {
   const current = !triggerChanged && goal.revision === revision;
   const previous = goal.conditionAnswers ?? [];
   const history = goal.conditionHistory ?? [];
   const fresh = takeNewGoalConditionAnswers(answers, previous, history);
-  if (!fresh.length) return { ok: true as const, current, workState, metadata };
+  // The Agent already said it is done. Its claim waited only for the conditions, and now they hold.
+  const settlesClaim = (candidate: SessionWorkStateItemV1) => current && metReviewConditionIds !== undefined
+    && candidate.status !== 'complete' && candidate.providerStatus === 'complete'
+    && areSessionGoalConditionsMetV1(candidate, metReviewConditionIds);
+  if (!fresh.length) {
+    if (!settlesClaim(goal)) return { ok: true as const, current, workState, metadata };
+    return { ok: true as const, current, ...replaceGoalInSnapshot(metadata, goal, reachedGoal({ ...goal, updatedAt: now }, now)) };
+  }
 
   const receiptSlot = (answer: SessionGoalConditionAnswerV1) => JSON.stringify([answer.conditionId, 'person' in answer]);
   const published = new Set(fresh.map(receiptSlot));
@@ -514,6 +541,6 @@ function publishGoalConditionAnswers(
   // Agent already stopped would wait for one more turn with nothing left to find out.
   const reachedByPerson = nextGoal.status !== 'complete' && nextGoal.providerStatus === undefined
     && fresh.some(answer => 'person' in answer && answer.person.answer === 'yes') && areSessionGoalConditionsMetV1(nextGoal);
-  const settled = current ? mergeGoalStanding(nextGoal, goal, reachedByPerson ? { source: 'person' } : undefined) : nextGoal;
+  const settled = settlesClaim(nextGoal) ? reachedGoal(nextGoal, now) : current ? mergeGoalStanding(nextGoal, goal, reachedByPerson ? { source: 'person' } : undefined) : nextGoal;
   return { ok: true as const, current, ...replaceGoalInSnapshot(metadata, goal, settled) };
 }

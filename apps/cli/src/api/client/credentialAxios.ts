@@ -1,9 +1,8 @@
-import { PassThrough, Readable } from 'node:stream';
+import { PassThrough, Readable, Stream } from 'node:stream';
 import axios, { AxiosError, AxiosHeaders, CanceledError, type AxiosInstance, type AxiosRequestConfig, type AxiosRequestTransformer, type AxiosResponse } from 'axios';
 import { assertCredentialRequestRedirectAllowed, CREDENTIAL_REQUEST_REDIRECT_POLICY, CredentialRequestRedirectError,
   resolveCredentialRequestRedirect } from '@happier-dev/cli-common/homeTarget';
 import { createHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
-import { readSignedHomeAuthorizationHttpError } from './homeAuthorizationHttpFailure';
 import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1,
   EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
@@ -17,7 +16,8 @@ import { HomeClientCertificateUnavailableError, readProtectedHomeConnectionFailu
 import { assertSavedHttpHomeAnswering } from './savedHttpHomeAnswer';
 import { cliRequestOrigin } from './requestOrigin';
 import { serializeAxiosErrorForLog } from './serializeAxiosErrorForLog';
-import { sessionSignInToken } from './sessionSignInToken';
+import { sessionSignInToken, updateHeldSessionSignIn } from './sessionSignInToken';
+import { configuration } from '@/configuration';
 
 const privateRequestHeaders = new Set([...EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, REQUEST_ORIGIN_HEADER, HOME_CARRIER_ADMISSION_HEADER]);
 
@@ -34,16 +34,48 @@ function readLogicalJsonBody(data: unknown, headers: AxiosHeaders): unknown {
   }
 }
 
+/** For the readiness probe that has already verified the selected Home on an unpublished carrier. */
+export type VerifiedHomeProbeRequestConfig = AxiosRequestConfig & { verifiedSignInHome?: Readonly<{ serverId: string; url: string }> };
+
 /** Sends an open Session's request with its sign-in's current token; every other request goes out as given. */
-function sendWithCurrentSignIn<T>(client: AxiosInstance, config: AxiosRequestConfig | undefined, url: string | undefined,
-  send: (config: AxiosRequestConfig | undefined) => Promise<T>): Promise<T> {
+function sendWithCurrentSignIn(client: AxiosInstance, config: VerifiedHomeProbeRequestConfig | undefined, url: string | undefined,
+  purpose: CertificateScope, body: unknown, send: (config: AxiosRequestConfig | undefined) => Promise<AxiosResponse<unknown>>): Promise<AxiosResponse<unknown>> {
   const held = Object.entries(config?.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization');
   const token = typeof held?.[1] === 'string' && held[1].startsWith('Bearer ') ? held[1].slice('Bearer '.length) : null;
   if (!held || token === null) return send(config);
   const sendAs = (current: string) => send(current === token ? config
     : { ...config, headers: { ...config?.headers, [held[0]]: `Bearer ${current}` } as AxiosRequestConfig['headers'] });
-  const current = sessionSignInToken(token, () => client.getUri({ ...config, ...(url === undefined ? {} : { url }) }));
-  return typeof current === 'string' ? sendAs(current) : untilAborted(current, token, config?.signal).then(sendAs);
+  const requestUrl = () => client.getUri({ ...config, ...(url === undefined ? {} : { url }) });
+  if (purpose !== 'home') return send(config);
+  const sendAndRecover = async (current: string) => {
+    const outcome = await sendAs(current).then(response => ({ response }), (error: unknown) =>
+      ({ error, response: axios.isAxiosError(error) ? error.response : undefined }));
+    const response = outcome.response;
+    if (response?.status === 401 && !config?.signal?.aborted && !(body instanceof Stream) && !(body instanceof ReadableStream)) {
+      const { isStoredSignInBearerRefusal, readRefusedSignInHome, renewRefusedStoredSignIn, StoredSignInRenewalRefused } =
+        await import('@/auth/refreshStoredCredentials');
+      const verified = config?.verifiedSignInHome;
+      const home = isStoredSignInBearerRefusal(response.status, response.data)
+        ? readRefusedSignInHome(requestUrl(), verified) : undefined;
+      if (home) {
+        const renewal = renewRefusedStoredSignIn(configuration.activeServerId, current, home)
+          .then(next => next?.token ?? current)
+          .catch(error => {
+            if (error instanceof StoredSignInRenewalRefused) return current;
+            throw error;
+          });
+        const next = await untilAborted(renewal, current, config?.signal);
+        if (next !== current) {
+          updateHeldSessionSignIn(token, next);
+          return await sendAs(next);
+        }
+      }
+    }
+    if ('error' in outcome) throw outcome.error;
+    return outcome.response;
+  };
+  const current = sessionSignInToken(token, requestUrl);
+  return typeof current === 'string' ? sendAndRecover(current) : untilAborted(current, token, config?.signal).then(sendAndRecover);
 }
 
 /** A cancelled request stops waiting; the renewal it shares goes on. Axios then refuses the aborted send itself. */
@@ -152,14 +184,16 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
   };
 }
 
-function assertCredentialResponseAllowed(status: number, payload: unknown, readSignedRequestUrl: () => string | undefined): void {
+function assertCredentialResponseAllowed(status: number, payload: unknown, readSignedRequestUrl: () => string | undefined): void | Promise<void> {
   assertCredentialRequestRedirectAllowed(status);
   if (status === 431) throw createHttpStatusError(status, 'request_headers_too_large', 'request_headers_too_large');
   if (isAuthenticationStatus(status)) {
     const signedRequestUrl = readSignedRequestUrl();
     if (signedRequestUrl !== undefined) {
-      const refusal = readSignedHomeAuthorizationHttpError(status, payload, signedRequestUrl);
-      if (refusal) throw refusal;
+      return import('./homeAuthorizationHttpFailure').then(({ readSignedHomeAuthorizationHttpError }) => {
+        const refusal = readSignedHomeAuthorizationHttpError(status, payload, signedRequestUrl);
+        if (refusal) throw refusal;
+      });
     }
   }
 }
@@ -234,7 +268,8 @@ async function settle(response: Promise<AxiosResponse<unknown>>, readSignedReque
     if (status !== null) {
       const response = typeof error === 'object' && error !== null && 'response' in error ? error.response : undefined;
       const data = typeof response === 'object' && response !== null && 'data' in response ? response.data : undefined;
-      assertCredentialResponseAllowed(status, data, readSignedRequestUrl);
+      const signedRefusal = assertCredentialResponseAllowed(status, data, readSignedRequestUrl);
+      if (signedRefusal) await signedRefusal;
       if (!managedHome) assertHomeGatewayResponse(status, data, homeUrl);
     }
     if (managedHome && axios.isAxiosError(error)) {
@@ -246,7 +281,8 @@ async function settle(response: Promise<AxiosResponse<unknown>>, readSignedReque
     }
     throw error;
   }
-  assertCredentialResponseAllowed(result.status, result.data, readSignedRequestUrl);
+  const signedRefusal = assertCredentialResponseAllowed(result.status, result.data, readSignedRequestUrl);
+  if (signedRefusal) await signedRefusal;
   const settled = managedHome ? settleManagedResponse(result, managedHome) : result;
   assertHomeGatewayResponse(settled.status, settled.data, homeUrl);
   return settled;
@@ -270,7 +306,7 @@ function credentialClient<T extends AxiosInstance>(client: T, purpose: Certifica
     const config = typeof first === 'string'
       ? { ...(second as AxiosRequestConfig | undefined), url: first }
       : first as AxiosRequestConfig;
-    return sendWithCurrentSignIn(client, config, undefined, async current => {
+    return sendWithCurrentSignIn(client, config, undefined, purpose, config?.data, async current => {
       const scoped = await scopeRequest(client, current, purpose);
       return scoped.settle(client.request(scoped.config));
     });
@@ -286,12 +322,15 @@ function credentialClient<T extends AxiosInstance>(client: T, purpose: Certifica
       );
       else if (isAxiosMethodName(key)) {
         method = (...args: unknown[]) => {
-          const configIndex = bodyMethods.has(key) ? 2 : 1;
-          return sendWithCurrentSignIn(client, args[configIndex] as AxiosRequestConfig | undefined, String(args[0]), async current => {
+          const hasBody = bodyMethods.has(key);
+          const configIndex = hasBody ? 2 : 1;
+          const config = args[configIndex] as AxiosRequestConfig | undefined;
+          const body = hasBody ? args[1] : config?.data;
+          return sendWithCurrentSignIn(client, config, String(args[0]), purpose, body, async current => {
             const scoped = await scopeRequest(client, {
               ...current,
               url: String(args[0]), method: key.replace('Form', ''),
-              ...(bodyMethods.has(key) ? { data: args[1] } : {}),
+              ...(hasBody ? { data: body } : {}),
             }, purpose);
             args[configIndex] = scoped.config;
             // Axios owns these public method signatures; the decorator changes only config.

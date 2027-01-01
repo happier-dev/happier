@@ -23,6 +23,7 @@ import { createSession } from '../../src/testkit/sessions';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
 import { writeUsageEvent } from '../../src/testkit/usageAnalytics';
+import { waitForFixtureUsageCount } from '../../src/testkit/waitForFixtureUsageCount';
 
 type UsageQueryWithContext = UsageAnalyticsQueryResponse & {
   totals: UsageAnalyticsQueryResponse['totals'] & { context?: UsageObservationContext };
@@ -170,6 +171,7 @@ describe('usage pipeline e2e', () => {
       socket.close();
     }
 
+    await waitForFixtureUsageCount(startedServer);
     const utc = await queryUsage({ server: startedServer, token: auth.token, sessionId, timeZoneOffsetMinutes: 0 });
     const providerAUtc = await queryUsage({
       server: startedServer,
@@ -413,6 +415,7 @@ describe('usage pipeline e2e', () => {
       context: { usedTokens: 60, windowTokens: 100 },
     });
 
+    await waitForFixtureUsageCount(startedServer);
     const query = await queryUsage({
       server: startedServer,
       token: auth.token,

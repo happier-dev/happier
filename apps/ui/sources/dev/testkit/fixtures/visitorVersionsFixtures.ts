@@ -1,4 +1,6 @@
+import { pictureBinding, type TakenPicture, type VersionPictureBinding } from '@/components/projects/deployments/versions/versionPictureBinding';
 import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol';
+import type { DeploymentVersionStepsInputV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { AnalyticsVersionComparisonResultV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 
 import type { DeploymentChangeView, DeploymentVersionActions, DeploymentVersionChoiceView, DeploymentVersionDraftView, DeploymentVersionTestView, DeploymentVersionView } from '@/components/projects/deployments/versions/deploymentVersionViews';
@@ -39,7 +41,34 @@ export function createVisitorVersion(input: Partial<DeploymentVersionView> = {})
 function createBareVersion(input: Partial<DeploymentVersionView>): Omit<DeploymentVersionView, 'serving'> {
     return { key: 'basket-button', environmentId: 'env-production', environmentName: 'Production', production: true, revision: 1, off: false,
         choices: BASKET_WORDS, audience: { us: false, people: [], groups: [], share: 0 }, offFor: null, changedByName: null, oneVersionId: null, keptOnPurpose: false, test: null, changedAtMs: VISITOR_VERSIONS_NOW - 2 * HOUR, publishedAtMs: VISITOR_VERSIONS_NOW - 2 * HOUR,
-        lastAskedOnDay: '2026-05-14', mayChange: true, ...input };
+        lastAskedOnDay: '2026-05-14', askedBy: [], mayChange: true, ...input };
+}
+
+/** A flag whose last step went from `before` to where it stands now. */
+export function createVisitorSteps(version: DeploymentVersionView, before: NonNullable<DeploymentVersionView['steps']>['restore']): DeploymentVersionView {
+    const percents = [10, 50, 100];
+    const at = percents.indexOf(version.audience.share);
+    return { ...version, steps: { ruleId: 'share', versionId: version.choices[1]!.id, percents, advance: 'manual', activeIndex: at < 0 ? null : at, restore: before, hold: null } };
+}
+
+const guardMeasure = (index: number, event: string, direction: 'higher' | 'lower') =>
+    ({ kind: 'rate' as const, id: `limit:${index}`, unit: 'rate', direction, windowMs: 7 * 24 * HOUR, step: { event } });
+
+/** A step that is looked after, or went back by itself: errors and orders of the people in it. */
+export function createGuardedSteps(version: DeploymentVersionView, input: Readonly<{ automatic?: boolean; hold?: NonNullable<DeploymentVersionView['steps']>['hold']; looked?: boolean; guards?: NonNullable<DeploymentVersionStepsInputV1['guards']> }> = {}): DeploymentVersionView {
+    const { automatic = false, hold = null, looked = true } = input, restored = hold === 'restored';
+    const [original, challenger] = [version.choices[0]!.id, version.choices[1]!.id];
+    const reading = (index: number, event: string, direction: 'higher' | 'lower', judgment: 'within' | 'worse' | 'uncertain', old: readonly [number, number], next: readonly [number, number]) => {
+        const measure = guardMeasure(index, event, direction);
+        return { measure, permittedWorsening: 0.01, last: looked && hold !== 'evidence_gap' ? { measure, judgment,
+            original: { versionId: original, value: old[0] / old[1], people: old[1] }, challenger: { versionId: challenger, value: next[0] / next[1], people: next[1] } } : null };
+    };
+    const { steps, ...rest } = createVisitorSteps(version, restored ? null : { kind: 'off' });
+    return { ...rest, supportsSteps: true, supportsStepGuards: true, publishedAtMs: VISITOR_VERSIONS_NOW - 48 * HOUR, steps: { ...steps!, hold, advance: automatic ? 'automatic' : 'manual',
+        ...(automatic && !restored ? { dueAtMs: VISITOR_VERSIONS_NOW + 23 * HOUR } : {}),
+        guards: input.guards ? input.guards.map((guard) => ({ ...guard, last: null })) : restored ? [reading(0, 'exception', 'lower', 'worse', [1, 129], [5, 14]), reading(1, 'order_placed', 'higher', 'uncertain', [37, 129], [4, 14])]
+            : [reading(0, 'exception', 'lower', 'uncertain', [1, 159], [0, 18]), reading(1, 'order_placed', 'higher', 'uncertain', [46, 159], [6, 18])],
+        lookedAtMs: looked ? VISITOR_VERSIONS_NOW - 0.4 * HOUR : null, nextLookAtMs: restored || (input.guards?.length === 0 && !automatic) ? null : VISITOR_VERSIONS_NOW + 0.6 * HOUR } };
 }
 
 export function createVisitorTest(state: DeploymentVersionTestView['state'], versions: readonly DeploymentVersionChoiceView[] = BASKET_WORDS): DeploymentVersionTestView {
@@ -107,12 +136,30 @@ export function createVisitorVersionActions(answer: Awaited<ReturnType<Deploymen
 export const UNSEEN_PAGES: readonly DeploymentVersionChoiceView[] = [words('original', '', true),
     ...['a', 'b'].map((id): DeploymentVersionChoiceView => ({ id, original: false, name: id === 'b' ? 'One field' : null, sentence: null, value: { kind: 'page', address: `/v1/page-files/7f3c0e52-${id}` }, picture: null }))];
 
+/** Versions whose pictures a computer still takes. `hand` gives one in, or null when it could not be taken, as the screen's queue does. */
+export function createComingPictures(choices: readonly DeploymentVersionChoiceView[]) {
+    const taken = new Map<string, TakenPicture>(), listeners = new Set<() => void>();
+    return {
+        choices: choices.map((choice): DeploymentVersionChoiceView => ({ ...choice, picture: null, ...({ [pictureBinding]: {
+            expected: true, observe: () => () => {}, read: () => taken.get(choice.id),
+            subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        } } satisfies VersionPictureBinding) })),
+        hand: (id: string, picture: TakenPicture) => { taken.set(id, picture); for (const listener of listeners) listener(); },
+    };
+}
+
 const DAY = 24 * HOUR;
 
+/** One week of enrollment for the example limited to a share of one group. */
+export function createScopedVisitorReading(): DeploymentTestReading {
+    return createVisitorReading('collecting', undefined, [17, 16, 17, 17]);
+}
+
 /** The four sign-up pages with their numbers: nine of 28 days in, or over. */
-export function createVisitorReading(found: TestComparison['case'], ids: readonly string[] = FOUR.map((choice) => choice.id)): DeploymentTestReading {
+export function createVisitorReading(found: TestComparison['case'], ids: readonly string[] = FOUR.map((choice) => choice.id), weeklyAssignments?: readonly number[]): DeploymentTestReading {
     const over = found !== 'collecting' && found !== 'last-visitors';
-    const n = over ? [7403, 7397, 7397, 7403] : [2369, 2369, 2367, 2369];
+    const n = weeklyAssignments ?? (over ? [7403, 7397, 7397, 7403] : [2369, 2369, 2367, 2369]);
+    const days = weeklyAssignments ? 7 : over ? 28 : 9;
     const close = found === 'too-close' || found === 'too-few';
     const rates = over ? close ? [0.03, 0.031, 0.033, 0.0295] : [0.03, 0.036, 0.05, 0.031] : [0.033, 0.038, 0.045, 0.027];
     const spread = over ? 0.0045 : 0.008;
@@ -122,10 +169,10 @@ export function createVisitorReading(found: TestComparison['case'], ids: readonl
         const difference = values[index + 1]! - values[0]!;
         return { version, difference, range: { lower: difference - range, upper: difference + range } };
     });
-    const start = VISITOR_VERSIONS_NOW - (over ? 35 : 9) * DAY;
+    const start = VISITOR_VERSIONS_NOW - (over ? 35 : days) * DAY;
     // Each day with everybody up to it: wide at first, and at the end what the whole test says.
-    const line = (values: readonly number[], range: number): TestSeries => Array.from({ length: over ? 28 : 9 }, (_, day) => {
-        const left = Math.sqrt((over ? 28 : 9) / (day + 1));
+    const line = (values: readonly number[], range: number): TestSeries => Array.from({ length: days }, (_, day) => {
+        const left = Math.sqrt(days / (day + 1));
         return { at: start + day * DAY, versions: ids.map((version, index) => {
             const value = values[index]! * (1 + (left - 1) * Math.sin(day * 1.7 + index * 2.1) * 0.12);
             return { version, value, range: { lower: Math.max(0, value - range * left), upper: value + range * left } };
@@ -139,14 +186,18 @@ export function createVisitorReading(found: TestComparison['case'], ids: readonl
             readAt: VISITOR_VERSIONS_NOW, case: found, keepVersion: found === 'one-winner' || found === 'several-winners' ? winner : null,
             qualifyingVersions: found === 'several-winners' ? ids.slice(1, 3) : winner ? [winner] : [],
             gaps: found === 'missing-evidence' ? [{ reason: 'monthly-allowance', since: VISITOR_VERSIONS_NOW - 6 * DAY }] : [],
-            versions: ids.map((version, index) => ({ version, assigned: n[index]!, displayed: n[index]! - 12, couldntShow: found === 'display-gap' && index === 1 ? 900 : 12 })),
+            versions: ids.map((version, index) => ({ version, assigned: n[index]!, displayed: weeklyAssignments ? n[index]! : n[index]! - 12, couldntShow: weeklyAssignments ? 0 : found === 'display-gap' && index === 1 ? 900 : 12 })),
             goals: [{ ...measured('signup', rates, spread), purpose: 'main', series: line(rates, spread), contrasts: contrast(rates, over ? 0.007 : 0.012) },
                 { ...measured('basket', basket, 0.006), purpose: 'exploratory', series: line(basket, 0.006), contrasts: contrast(basket, 0.009) },
                 { ...measured('loads', loads, 30), unit: 'ms', direction: 'lower', purpose: 'exploratory', series: line(loads, 30), contrasts: contrast(loads, 45) }],
             limits: [{ ...measured('orders', orders, 0.004), permittedWorsening: 0.005, contrasts: ids.slice(1).map((version) => ({ version,
                 judgment: version === winner && found === 'limit-uncertain' ? 'uncertain' as const : version === winner && found === 'limit-exceeded' ? 'worse' as const : 'within' as const })) }],
-            cohorts: Array.from({ length: over ? 28 : 9 }, (_, index) => ({ at: start + index * DAY, evidence: 'known' as const,
-                versions: ids.map((version) => ({ version, assigned: Math.round([250, 251, 285, 252, 288, 287, 215, 251, 250][index % 9]!), waiting: over || index < 2 ? 0 : 40 })) })),
+            cohorts: Array.from({ length: days }, (_, day) => ({ at: start + day * DAY, evidence: 'known' as const,
+                versions: ids.map((version, index) => ({
+                    version,
+                    assigned: weeklyAssignments ? Math.floor((n[index]! + day) / days) : [250, 251, 285, 252, 288, 287, 215, 251, 250][day % 9]!,
+                    waiting: weeklyAssignments || over || day < 2 ? 0 : 40,
+                })) })),
         },
     };
 }
@@ -249,7 +300,7 @@ export function createVisitorStartNumbers(slow = false): TestStartNumbers {
 
 /** So many flags that they need a search: one waits, nine can go, four are forgotten. */
 export function createManyVisitorFlags(): readonly DeploymentChangeView[] {
-    const base = createVisitorFlags();
+    const base = createVisitorFlags().map((change) => ({ ...change, environments: change.environments.map((version) => ({ ...version, askedBy: ['website' as const], changedByName: 'Nora' })) }));
     const titles = ['Sign in with a code', 'New foot of the page', 'Look closer at a piece', 'Basket at the side', 'Warmer letter after an order', 'Stock counted every minute', 'Thank-you after an order', 'Tabs at the bottom', 'Pay with one press',
         'Gift wrapping', 'Wish list', 'Faster pictures', 'Night colours', 'Sold-out letter'];
     return [
@@ -258,7 +309,7 @@ export function createManyVisitorFlags(): readonly DeploymentChangeView[] {
         ...titles.map((title, index) => {
             const from = base[3]!;
             const key = title.toLowerCase().replaceAll(' ', '-');
-            return { ...from, key, title, sentence: null, environments: from.environments.map((version) => ({ ...version, key, changedByName: index % 2 ? 'Sam' : 'Nora', oneVersionId: index < 9 ? version.choices[1]!.id : null,
+            return { ...from, key, title, sentence: null, environments: from.environments.map((version) => ({ ...version, key, changedByName: index % 2 ? 'Sam' : 'Nora', askedBy: index % 5 === 4 ? ['server' as const] : index % 5 === 3 ? ['phone' as const] : index === 6 ? ['website' as const, 'server' as const] : ['website' as const], oneVersionId: index < 9 ? version.choices[1]!.id : null,
                 publishedAtMs: VISITOR_VERSIONS_NOW - (index < 9 ? 34 + index : index < 13 ? 87 + index : 4) * 86_400_000, lastAskedOnDay: '2026-05-14', audience: { ...version.audience, share: index < 9 ? 100 : 30 } })) };
         }),
     ];
@@ -276,6 +327,15 @@ export function createManyVisitorTests(): Readonly<{ changes: readonly Deploymen
             ...(state === 'kept' ? { keptVersionId: 'a', endedAtMs: VISITOR_VERSIONS_NOW - 86_400_000 } : {}) } })] });
     });
     return { changes, readings };
+}
+
+/** The events of one measure came without a version, so none of them counted. */
+export function createUnversionedReading(measureId: string, events: number, found: 'collecting' | 'missing-evidence' = 'missing-evidence'): DeploymentTestReading {
+    const reading = createVisitorReading(found), { comparison } = reading;
+    const uncounted = (versions: readonly Readonly<{ version: string; n: number }>[]) => versions.map(({ version, n }) => ({ version, n, value: null, range: null }));
+    return { ...reading, comparison: { ...comparison, gaps: [],
+        goals: comparison.goals.map((goal) => goal.id !== measureId ? goal : { ...goal, unversionedEvents: events, series: [], versions: uncounted(goal.versions), contrasts: goal.contrasts.map(({ version }) => ({ version, difference: null, range: null })) }),
+        limits: comparison.limits.map((limit) => limit.id !== measureId ? limit : { ...limit, unversionedEvents: events, versions: uncounted(limit.versions), contrasts: limit.contrasts.map(({ version }) => ({ version, judgment: 'uncertain' as const })) }) } };
 }
 
 /** The test is over and not one visitor came. */

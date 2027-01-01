@@ -15,6 +15,7 @@ import type { TerminalHostHandle } from '@happier-dev/agents';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
+import { resolveProviderPromptWithReplaySeed } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { bindRequesterSessionCredentialScope, type StoredCredentials } from '@/persistence';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
@@ -829,6 +830,40 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     (error: { code?: unknown; unsupportedFields?: unknown }) => ({ status: 'refused' as const, code: error?.code,
       fields: error?.unsupportedFields }),
   );
+
+  it('keeps a protected Claude owner’s recovery summary through reconnect until the provider accepts it', async () => {
+    const id = 'protected-claude-recovery';
+    const { client, readSharedLayer } = await createProtectedHostClient(id, { flavor: 'claude' });
+    const ownerMetadata = row.ownerMetadata;
+    await client.retainNativeRecoveryReplaySeed({
+      v: 1, seedText: 'Retained conversation summary', sourceSessionId: id,
+      sourceCutoffSeqInclusive: 9, createdAtMs: 100,
+    });
+
+    await client.refreshSessionSnapshotFromServerRequired({ reason: 'connect' });
+    const first = await resolveProviderPromptWithReplaySeed({
+      session: {
+        getMetadataSnapshot: () => client.getMetadataSnapshot(),
+        updateMetadata: updater => client.updateMetadata(updater),
+        readDurableProviderInputAcceptanceV1: localId => client.readDurableProviderInputAcceptanceV1(localId),
+      },
+      userText: 'first waiting message', localId: 'first', allowSeed: true,
+      nowMs: 200, refreshMetadataBeforeRead: false,
+    });
+    expect(first.providerPrompt).toContain('Retained conversation summary');
+    expect(first.providerPrompt).toMatch(/first waiting message$/);
+    expect(client.getMetadataSnapshot()?.replaySeedV1?.dispatchedToLocalId).toBe('first');
+    await expect(first.settleOnProviderAcceptance()).resolves.toBe('settled');
+
+    await client.refreshSessionSnapshotFromServerRequired({ reason: 'connect' });
+    const next = await resolveProviderPromptWithReplaySeed({
+      session: client, userText: 'second message', localId: 'second', allowSeed: true,
+      nowMs: 300, refreshMetadataBeforeRead: false,
+    });
+    expect(next.providerPrompt).toBe('second message');
+    expect(readSharedLayer()).not.toHaveProperty('replaySeedV1');
+    expect(row.ownerMetadata).toEqual(ownerMetadata);
+  });
 
   it('refuses a protected runner\'s own Provider binding write and names the owner field', async () => {
     const binding = (connectionId: string, revision: number) => SessionProviderBindingMetadataV1Schema.parse({

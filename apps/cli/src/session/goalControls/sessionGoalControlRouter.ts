@@ -2,9 +2,10 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/i
 import { randomUUID } from 'node:crypto';
 import { readSessionWorkStateV1FromMetadata, type SessionWorkStateItemV1, SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { isSessionGoalCompletionAlreadyAppliedV1, readSessionGoalMutationRefusalV1, readSessionWorkStatePrimaryGoalV1, SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
-import { admitSessionGoalEditV1, completeSessionGoalByPersonV1, matchesAdmittedSessionGoalEditV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { admitSessionGoalEditV1, completeSessionGoalByPersonV1, completeSessionGoalWithReviewsV1, matchesAdmittedSessionGoalEditV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { type AdmittedSessionGoalEditV1, SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON, hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionGoalSetRequestV1Schema, SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { ActionExecutorContext, SessionGoalSetRequestV1 } from '@happier-dev/protocol';
+import { readWorkflowGoalReviewSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { resolveInactiveSessionGoalControls } from '@/agent/catalog/sessionControlAdapters';
@@ -21,6 +22,7 @@ import { requestInactiveSessionResume } from '@/session/services/requestInactive
 import { logger } from '@/ui/logger';
 import { awaitGoalAcknowledgement } from './awaitGoalAcknowledgement';
 import { clearDeferredNativeGoal, readDeferredNativeGoal, saveDeferredNativeGoal } from './deferredNativeGoal';
+import { admitGoalMutationWithReviews, finishesGoalForAgent, isUnsupportedGoalControlResult, refuseGoalReviewCondition, type ReadGoalReviewRound } from './goalReviewCompletion';
 import { happierSessionGoalControlAdapter } from './happierSessionGoalControlAdapter';
 import type {
   ResolveSessionGoalControlAdapter,
@@ -46,6 +48,12 @@ type RouteSessionGoalControlParams = Readonly<{
   executionAuthority?: ActionExecutorContext['authority'];
   /** Home-stamped person whose Session control the Machine has admitted. */
   conditionAnswerAccountId?: string;
+  /** Reads a Review round for the person this call acts for. Without it a Review condition stays open. */
+  readReviewRound?: ReadGoalReviewRound;
+  /** A running Session, or the computer this call is handed to, hears whose sign-in calls, not that the work is another person's. */
+  actsForAnotherPerson?: boolean;
+  /** The computer this call is handed to can't see that nobody is named, so such a call is not handed on. */
+  actsForNobody?: boolean;
   callMachineGoalRpc?: (input: Readonly<{
     machineId: string;
     operation: SessionGoalControlOperation;
@@ -190,6 +198,15 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
     phaseStartedAt = now;
   };
   params.signal?.throwIfAborted();
+  const refuseReviewedCompletion = (detail: string) => {
+    if (params.request?.status !== 'complete') return null;
+    const goal = readSessionWorkStatePrimaryGoalV1(readSessionWorkStateV1FromMetadata(params.metadata));
+    const reviewed = goal?.status === 'complete' ? undefined
+      : goal?.conditions?.find(condition => readWorkflowGoalReviewSourceV1(condition));
+    return reviewed ? refuseGoalReviewCondition(reviewed.name, { reason: 'no_access', detail }) : null;
+  };
+  const refusedForAnotherPerson = params.actsForAnotherPerson ? refuseReviewedCompletion('permission_denied') : null;
+  if (refusedForAnotherPerson) return refusedForAnotherPerson;
   if (params.rawSession.active === true) {
     const liveResult = await params.callLiveSessionRpc();
     phase('live_rpc');
@@ -226,6 +243,10 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   const initialGoal = params.operation === 'set' && params.resumeInactiveWithInitialGoal === true
     && inactiveSession !== null ? SessionInitialGoalRequestV1Schema.safeParse(params.request) : null;
   if (initialGoal && !initialGoal.success) return stableError('invalid_parameters');
+  const { callMachineGoalRpc } = params;
+  const handOn = callMachineGoalRpc && (async () => (params.actsForNobody ? refuseReviewedCompletion('action_account_scope_changed') : null)
+    ?? await callMachineGoalRpc({ machineId: sessionMachineId, operation: params.operation,
+      ...(params.request ? { request: params.request } : {}), resumeInactiveWithInitialGoal: initialGoal?.success === true }));
   const locality = await resolveMachineControlLocalityProof({
       sessionMachineId,
       currentMachineId,
@@ -238,22 +259,18 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   phase('locality');
   if (!locality) {
     params.signal?.throwIfAborted();
-    if (params.callMachineGoalRpc) {
-      return await params.callMachineGoalRpc({ machineId: sessionMachineId, operation: params.operation,
-        ...(params.request ? { request: params.request } : {}), resumeInactiveWithInitialGoal: initialGoal?.success === true });
-    }
+    if (handOn) return await handOn();
     return stableError('session_goal_control_remote_unavailable');
   }
 
   params.signal?.throwIfAborted();
   if (initialGoal?.success && !params.credentials) return stableError('not_authenticated');
 
-  if (!params.stageWorkStateMutation && params.callMachineGoalRpc) {
+  if (!params.stageWorkStateMutation && handOn) {
     // Same-Machine Action hosts do not own the daemon's durable outbox. Native
     // controls (including Get) may publish refreshed work state, so delegate
     // before opening any inactive facet or accepting its native effect.
-    return await params.callMachineGoalRpc({ machineId: sessionMachineId, operation: params.operation,
-      ...(params.request ? { request: params.request } : {}), resumeInactiveWithInitialGoal: initialGoal?.success === true });
+    return await handOn();
   }
   const parsed = params.operation === 'set' ? SessionGoalSetRequestV1Schema.safeParse(params.request) : null;
   if (parsed && !parsed.success) return stableError('invalid_parameters');
@@ -340,14 +357,16 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   const workState = readSessionWorkStateV1FromMetadata(metadata);
   const goal = readSessionWorkStatePrimaryGoalV1(workState);
   const presentPerson = params.executionAuthority === 'present_user';
-  const refusal = readSessionGoalMutationRefusalV1(workState, request.expectedRevision, request, presentPerson);
-  if (refusal) return stableError(refusal);
+  const { refusal, metReviewConditionIds } = await admitGoalMutationWithReviews(workState, request, {
+    expectedRevision: request.expectedRevision, presentPerson, readRound: params.readReviewRound });
+  if (refusal) return refusal;
+  params.signal?.throwIfAborted();
   if (isSessionGoalCompletionAlreadyAppliedV1(goal, request)) {
     return { workState, nativeGoalOwner: adapter !== happierSessionGoalControlAdapter };
   }
   // A person can finish any Goal, and Happier keeps that. An Agent that can finish its own is asked first.
   const finishesByPerson = presentPerson && request.status === 'complete';
-  const finishGoalByPerson = async (goal: SessionWorkStateItemV1) => {
+  const finishGoal = async (goal: SessionWorkStateItemV1, reviewIds = metReviewConditionIds) => {
     if (!params.credentials) return stableError('not_authenticated');
     if (!('id' in params.rawSession)) return stableError('session_goal_control_work_state_custody_unavailable');
     if (request.tokenBudget !== undefined && request.tokenBudget !== goal.tokenBudget) return stableError('invalid_parameters');
@@ -359,7 +378,9 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
       rawSession: params.rawSession,
       ...(params.signal ? { currentness: { signal: params.signal } } : {}),
       updater: current => {
-        completion = completeSessionGoalByPersonV1(current, expectedRevision, now);
+        completion = reviewIds
+          ? completeSessionGoalWithReviewsV1(current, expectedRevision, reviewIds, now)
+          : completeSessionGoalByPersonV1(current, expectedRevision, now);
         return completion.ok ? completion.metadata : current;
       },
     });
@@ -367,7 +388,7 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
     if (!completion.ok) return stableError(completion.errorCode);
     return { workState: readSessionWorkStateV1FromMetadata(committed.metadata), nativeGoalOwner: adapter !== happierSessionGoalControlAdapter };
   };
-  if (finishesByPerson && goal?.conditions?.length) return await finishGoalByPerson(goal);
+  if ((finishesByPerson || metReviewConditionIds) && goal?.conditions?.length) return await finishGoal(goal);
   if (request.expectedRevision !== undefined) {
     const expectedRevision = request.expectedRevision;
     if (!goalEdit && inactiveSession && adapter === happierSessionGoalControlAdapter && goal?.conditions?.length
@@ -392,11 +413,9 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
     request,
   });
   phase('native_control');
-  if (finishesByPerson && goal && result && typeof result === 'object'
-    && 'status' in result && result.status === 'unsupported') return await finishGoalByPerson(goal);
-  const needsLiveGoal = result !== null && typeof result === 'object'
-    && 'status' in result && result.status === 'unsupported'
-    && 'errorCode' in result && result.errorCode === 'inactive_agent_control_unsupported';
+  if (goal && finishesByPerson && isUnsupportedGoalControlResult(result)) return await finishGoal(goal);
+  if (goal && finishesGoalForAgent(goal, request, result)) return await finishGoal(goal, []);
+  const needsLiveGoal = isUnsupportedGoalControlResult(result) && result.errorCode === 'inactive_agent_control_unsupported';
   if (needsLiveGoal && inactiveSession && (!initialGoal || deferred) && request.objective
     && (request.status === undefined || request.status === 'active' || request.status === 'pending')) {
     if (!params.credentials) return stableError('not_authenticated');

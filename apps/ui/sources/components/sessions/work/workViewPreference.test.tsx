@@ -22,3 +22,15 @@ describe('Session Work view preference', () => {
         expect(otherAccount.getCurrent()[0]).toBe('list');
     });
 });
+
+it('reopens each folder’s List or Board in its own realm', async () => {
+    const scope = { serverId: 'work-home', accountId: 'work-account' };
+    const read = (id: string, kind: 'session' | 'folder') => renderHook(() => useWorkViewPreference(scope, id, 'list', kind));
+    const first = await read('same-id', 'folder');
+    await act(async () => first.getCurrent()[1]('board'));
+    await first.unmount();
+
+    expect((await read('same-id', 'folder')).getCurrent()[0]).toBe('board');
+    expect((await read('same-id', 'session')).getCurrent()[0]).toBe('list');
+    expect((await read('other-id', 'folder')).getCurrent()[0]).toBe('list');
+});

@@ -1023,13 +1023,13 @@ describe('Machine reach through existing Session Action targets', () => {
           return { runId: 'ui-run', callId: 'ui-call', sidechainId: 'ui-call' };
         },
       });
-      const input = { sessionId: source, instructions: 'Build the settings page', ...(actionId === 'execution.run.start' ? {
+      const input = { sessionId: source, instructions: 'Build the settings page', workspaceWrites: 'ask', ...(actionId === 'execution.run.start' ? {
         intent: 'delegate', permissionMode: 'workspace_write', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } : {}) };
 
       expect(await executor.execute(actionId, { ...input, crewRowId: 'ui' }, context)).toMatchObject({ ok: true });
       // The Role keeps its instructions and may still not change files; only the kind of start is the row's.
       expect(starts).toEqual([expect.objectContaining({
-        request: expect.objectContaining({ intent: 'delegate', roleId: 'builder',
+        request: expect.objectContaining({ intent: 'delegate', roleId: 'builder', workspaceWrites: 'deny',
           backendTarget: expect.objectContaining({ identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }) }),
         options: expect.objectContaining({ workspaceWrites: 'deny', startedCrewRow: expect.objectContaining({ rowId: 'ui' }),
           startedCrewRole: expect.objectContaining({ roleId: 'builder', instructions: builder.instructions, workspaceWrites: 'deny' }) }),

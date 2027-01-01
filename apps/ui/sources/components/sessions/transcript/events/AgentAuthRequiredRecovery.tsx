@@ -8,12 +8,14 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
-import { TurnFailureRecovery } from './TurnFailureRecovery';
+import { ConnectedAccountReconnect } from './ConnectedAccountReconnect';
+import { TurnFailureRecovery, useFailedTurn } from './TurnFailureRecovery';
 
 export const AGENT_AUTH_REQUIRED_RECOVERY_TEST_ID = 'transcript-event-agent-auth-recovery';
 
 /**
- * Native Agent sign-in opens the Agent's page on the Session's machine. Other auth failures can
+ * A Turn that ran on a connected account signs that account in again. Native Agent sign-in opens the
+ * Agent's page on the Session's machine. Other auth failures can
  * recover through the ordinary failed-turn controls when a committed input is available.
  */
 export function AgentAuthRequiredRecovery(props: Readonly<{ issue: SessionRuntimeIssueV1 }>) {
@@ -21,6 +23,16 @@ export function AgentAuthRequiredRecovery(props: Readonly<{ issue: SessionRuntim
     const machineId = source.useMetadata()?.machineId ?? null;
     const route = createSessionAgentSignInRoute(props.issue, machineId, source.serverId);
     const navigate = source.navigate;
+    const turn = useFailedTurn(props.issue);
+    // The transcript row says only that a connected account was used; the owner's Turn names it.
+    const account = turn?.failed.lastRuntimeIssue?.usageLimit?.connectedService;
+    if (account?.profileId || account?.groupId) return turn?.newest && account.profileId ? (
+        <View style={styles.footer}>
+            <ConnectedAccountReconnect sessionId={source.sessionId} serverId={source.serverId}
+                serviceId={account.serviceId} accountId={account.profileId} />
+        </View>
+    ) : null;
+    if (!turn && props.issue.usageLimit?.connectedService) return null;
     if (!route || !navigate) return (
         <TurnFailureRecovery issue={props.issue} address={normalizeSessionAddress(source.serverId, source.sessionId)} />
     );

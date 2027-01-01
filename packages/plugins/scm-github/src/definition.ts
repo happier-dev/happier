@@ -93,6 +93,8 @@ import {
   GITHUB_CONNECTED_ACCOUNT_PURPOSE,
   GITHUB_PLUGIN_ID,
   GITHUB_PRIVATE_MEDIA_HOST_SUFFIXES_V1,
+  GITHUB_UPLOADS_HOST_ACCESS,
+  GITHUB_UPLOADS_ORIGIN,
   GITHUB_WEBHOOK_CONTRIBUTION_ID,
   GithubDeploymentMonitoringSelectionV1Schema,
   GithubDeploymentMonitoringSetupSelectionV1Schema,
@@ -408,10 +410,19 @@ function createGithubPlugin(): GithubPlugin {
               connectedAccountInputPath: 'credentialRef',
               assignee: { kind: 'filter', field: '/assigneeLogin', viewer: 'lowercaseDisplayName' },
             } } : {}),
-            ...(event.kind === 'pullRequestLifecycle' ? { scmPullRequestLifecycle: { providerKind: 'github',
-              previewStatusActionRef: { pluginId: GITHUB_PLUGIN_ID,
-                localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestPreviewStatus },
-            } } : {}),
+            ...(event.kind === 'pullRequestLifecycle' ? {
+              scmPullRequestReviewSetup: {
+                providerKind: 'github',
+                repositoryPath: 'repository.nameWithOwner',
+                repositoryIdPath: 'repository.repositoryId',
+                credentialPath: 'credentialRef',
+                deployment: { kind: 'fixed', url: 'https://github.com' },
+              } as const,
+              scmPullRequestLifecycle: { providerKind: 'github',
+                previewStatusActionRef: { pluginId: GITHUB_PLUGIN_ID,
+                  localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestPreviewStatus },
+              } as const,
+            } : {}),
             supportedObservationTransports: isGithubChecksEvent(event.localId) ? ['checkpointedPull'] : ['checkpointedPull', 'durablePush'],
             ...(isGithubChecksEvent(event.localId) ? {} : { webhookContributionRef: {
               pluginId: GITHUB_PLUGIN_ID,
@@ -469,6 +480,11 @@ function createGithubPlugin(): GithubPlugin {
         // granted "for symmetry".
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
       },
+    }, {
+      id: GITHUB_UPLOADS_HOST_ACCESS,
+      capability: 'network',
+      reason: 'Upload the pictures of a check comment with a person’s own GitHub connection.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: GITHUB_UPLOADS_ORIGIN }], methods: ['POST'] },
     }, {
       id: 'github-downloads',
       capability: 'network',
@@ -1188,7 +1204,11 @@ function createGithubPlugin(): GithubPlugin {
     [TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]: {
       [TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1]: {
         [GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1]: sources.contribute({
-          descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
+          descriptor: {
+            ...GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
+            assignmentEventId: Object.entries(automationEvents).find(([, event]) =>
+              event.declaration.automation?.source?.assignment !== undefined)?.[0],
+          },
           operations: {
             create: sources.operations.create.bind(GITHUB_TRIAGE_ACTION_IDS_V1.create),
             edit: sources.operations.edit.bind(GITHUB_TRIAGE_ACTION_IDS_V1.edit),

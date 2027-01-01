@@ -1,5 +1,5 @@
 import type { ServerFlavor } from './backends';
-import { readRuntimeHomeBaseEnv } from '@/app/home/settings/startupHomeEnv';
+import { readRuntimeHomeBaseEnv } from '@/app/home/settings/runtimeHomeBaseEnv';
 
 export type DbProvider = 'postgres' | 'pglite' | 'sqlite' | 'mysql';
 export type DbSqlDialect = Exclude<DbProvider, 'pglite'>;

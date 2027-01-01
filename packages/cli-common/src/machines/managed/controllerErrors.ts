@@ -1,3 +1,4 @@
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedMachineFailureDetailsV1Schema, type ManagedMachineFailureDetailsV1, type ManagedNativeFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { MachineProvisionerNativeCauseV1Schema, type MachineProvisionerNativeCauseV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { parseActionExecuteFailure, projectActionFailureCauseV1, readActionFailureCauseV1,
@@ -5,7 +6,7 @@ import { parseActionExecuteFailure, projectActionFailureCauseV1, readActionFailu
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { isSessionSpawnNewActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewResultV1AnswerSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { readMachineProvisionerOptionsRefusalV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -64,7 +65,7 @@ export class ManagedMachineControllerError extends Error {
         const error = new ManagedMachineControllerError(failure.errorCode);
         const parsedDetails = ManagedMachineFailureDetailsV1Schema.safeParse(failure.details);
         const details = parsedDetails.success ? parsedDetails.data : readManagedNativeFailureDetails(failure, action);
-        const spawn = isSessionSpawnNewActionIdV1(phase) ? SessionSpawnNewResultV1Schema.safeParse(failure.details) : undefined;
+        const spawn = isSessionSpawnNewActionIdV1(phase) ? SessionSpawnNewResultV1AnswerSchema.safeParse(failure.details) : undefined;
         const publicDetails = spawn?.success && spawn.data.type === 'error' && spawn.data.code === failure.errorCode
             ? spawn.data : details;
         const failureCause = failure.failureCause ?? projectActionFailureCauseV1(error, phase);
@@ -80,7 +81,7 @@ export class ManagedMachineControllerError extends Error {
             ? { error: message || failure.errorCode,
                 details: new PluginError({ code: authored.code, message, retryable: authored.retryable,
                     ...(remediation.success ? { remediation: remediation.data } : {}),
-                    ...(optionsRefusal || details ? { details: optionsRefusal ?? details } : {}) }).data }
+                    ...(optionsRefusal || details ? { details: projectNativeJsonValueForTransport(optionsRefusal ?? details) } : {}) }).data }
             : failure.error.trim() && failure.error !== failure.errorCode || publicDetails !== details
                 ? { error: failure.error.trim() || failure.errorCode, ...(publicDetails ? { details: publicDetails } : {}) }
                 : undefined;

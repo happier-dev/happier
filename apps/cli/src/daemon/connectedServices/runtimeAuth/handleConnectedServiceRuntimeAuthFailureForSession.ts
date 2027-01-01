@@ -1,9 +1,11 @@
+import type { ReadRuntimeAuthModelSourceSelection } from './types';
 import { resolveSessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import type { TrackedSession } from '@/daemon/types';
 import { logger } from '@/ui/logger';
 import { readUsageLimitIssueFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
 import { isDeepStrictEqual } from 'node:util';
-import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { BrokerConnectedAccountCredentialDeliveryError } from '@happier-dev/cli-common/connectedAccounts';
+import { ConnectedServiceBindingsV2Schema, readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedAccountServiceKey, ConnectedServiceBindingsV2, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
 import type { MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS, CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -14,8 +16,9 @@ import {
 } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { handleConnectedServiceRuntimeAuthFailure, applyConnectedServiceRuntimeAuthFailureSourceBinding, prepareConnectedServiceRuntimeCredentialRecovery } from './handleConnectedServiceRuntimeAuthFailure';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
+import { resolveAutomaticUsageLimitWait } from '@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent';
 import { readScopedSessionAutomaticUsageLimitWait } from '../../sessionEncryption/requesterSessionAccountContextCustody';
-import { decideConnectedServiceRecovery, isCredentialOwnedLimitScope, readConnectedServiceAccountRecoveryRefusal } from './ConnectedServiceRecoveryPolicy';
+import { decideConnectedServiceRecovery, isCredentialOwnedLimitScope, readConnectedServiceAccountRecoveryRefusal, readUsageLimitPoolHold, resolveUsageLimitPoolHoldObservation, readUsageLimitAskHoldGeneration } from './ConnectedServiceRecoveryPolicy';
 import type {
   ConnectedServiceCredentialRefreshResult,
   ConnectedServiceRuntimeAuthCredentialRefreshResult,
@@ -35,7 +38,7 @@ import {
   type PinnedTeamPoolRecoverySelection,
   type RuntimeRecoverySelection,
 } from './resolveConnectedServiceRuntimeAuthRecoverySelection';
-import { parseConnectedServiceBindingSelections } from '../parseConnectedServicesBindings';
+import { ConnectedServicesBindingsIngressSchema, parseConnectedServiceBindingSelections } from '../parseConnectedServicesBindings';
 import { assessPinnedTeamPoolExhaustion } from './assessPinnedTeamPoolExhaustion';
 import { buildConnectedServiceUxDiagnostic } from '../diagnostics/connectedServiceUxDiagnostics';
 import type { ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1 } from './projection/connectedServiceRuntimeAuthRecoveryProjection';
@@ -227,7 +230,11 @@ export function applyAuthorizedRuntimeAuthFailureSourceBinding(
     return classification;
   }
   return applyConnectedServiceRuntimeAuthFailureSourceBinding(classification, {
-    ...binding, credentialRevision: binding.credentialRevision as ConnectedServiceRuntimeFailureClassification['expectedCredentialRevision'],
+    ...binding,
+    // Routing authority identifies the current account. Only the report identifies its refused credential.
+    credentialRevision: classification.kind === 'auth_expired'
+      ? classification.expectedCredentialRevision
+      : binding.credentialRevision as ConnectedServiceRuntimeFailureClassification['expectedCredentialRevision'],
   });
 }
 
@@ -276,7 +283,10 @@ function settleScopedRuntimeAuthFailure(
   if (classification.kind === 'usage_limit' && classification.quotaScope === 'account' && !requestedSwitch
     && !classification.rejectedInput && !classification.providerAccessWithdrawn && expectedCredentialRevision != null
     && (matchesLent || matchesAccess) && (!matchesAccess || access.expiresAtMs > nowMs())
-    && readScopedSessionAutomaticUsageLimitWait(tracked) === true) {
+    && resolveAutomaticUsageLimitWait(
+      readScopedSessionAutomaticUsageLimitWait(tracked) === true ? 'auto_wait' : 'ask',
+      classification.usageLimitRecoveryPreference,
+    )) {
     return { status: 'authorized', tracked, inactive: null, scopedQuotaWait: true };
   }
   if (classification.kind !== 'auth_expired' && classification.kind !== 'refresh_failed') return { status: 'not_classified' };
@@ -664,6 +674,8 @@ async function authorizeOrdinaryRuntimeAuthFailureSource(
 
 type RuntimeRecoveryActionRequired = Readonly<{
   status: 'recovery_action_required';
+  errorCode?: string;
+  uxDiagnostic?: ReturnType<typeof buildConnectedServiceUxDiagnostic>;
   action: Readonly<{
     kind: 'reconnect_profile';
     serviceId: ConnectedAccountServiceKey;
@@ -783,7 +795,7 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   const observedUsableReplacement = input.result.status === 'observed_generation'
     && (
       input.allowUnprovenUsageLimitRetry === true
-      || input.result.retryBorrowedProfile === true
+      || input.result.retryCurrentProfile === true
       || hasUsableQuotaRecovery(input.result)
       || normalizeNullableProfileId(input.result.activeProfileId) !== input.failedProfileId
       || (
@@ -972,7 +984,9 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
   settleSupersedingRuntimeGroupGeneration?: RuntimeAuthSupersedingGenerationSettlement | null;
   continueAfterRuntimeAuthSwitch?: RuntimeAuthSwitchContinuation | null;
 }>): Promise<Readonly<{ status: 'switch_attempted'; result: ConnectedServiceAuthGroupSwitchResult }>
+  | Readonly<{ status: 'awaiting_limit_reset'; followPoolOnly: true }>
   | Readonly<{ status: 'switch_coordinator_unavailable'; blocker: 'CLI has no connected-service auth-group load/commit API in this branch.' }>> {
+  const hold = readUsageLimitPoolHold(input.classification);
   let result: ConnectedServiceAuthGroupSwitchResult | undefined = input.replacementGeneration;
   if (!result) {
     if (!input.switchCoordinator?.observeCurrentGenerationForRecovery) {
@@ -984,6 +998,7 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
       serviceId: input.selection.serviceId, groupId: input.selection.groupId,
       sessionId: input.sessionId, installedGeneration: input.authorizedSource,
       observedProfileId: normalizeNullableProfileId(input.classification.profileId),
+      ...resolveUsageLimitPoolHoldObservation(hold, input.classification.allowUnprovenUsageLimitRetry),
       ...(modelId ? { modelId } : {}),
       // Provider capacity/throttle is not evidence against the failed account.
       ...((input.classification.kind === 'capacity' || input.classification.kind === 'temporary_throttle')
@@ -997,6 +1012,9 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
           planType: input.classification.planType,
         } }),
     });
+  }
+  if (readUsageLimitAskHoldGeneration(hold, result) !== undefined) {
+    return { status: 'awaiting_limit_reset', followPoolOnly: true };
   }
   if (result.status === 'observed_generation' || result.status === 'superseded_after_apply') {
     const source = input.authorizedSource;
@@ -1037,6 +1055,7 @@ function isRuntimeFailureForInactiveProfile(input: Readonly<{
 
 export async function handleConnectedServiceRuntimeAuthFailureForSession(input: OrdinaryRuntimeAuthSourceResolvers & Readonly<{
   getChildren: () => ReadonlyArray<TrackedSession>;
+  readModelSourceSelection?: ReadRuntimeAuthModelSourceSelection;
   readPinnedTeamPoolGroup?: (input: Readonly<{
     sessionId: string; serviceId: ConnectedAccountServiceKey; groupId: string;
   }>) => Promise<QualifiedConnectedAccountGroupV4 | null>;
@@ -1060,6 +1079,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
   requestedSwitch?: true;
 }>): Promise<
   | Awaited<ReturnType<typeof handleConnectedServiceRuntimeAuthFailure>>
+  | Readonly<{ status: 'awaiting_limit_reset'; followPoolOnly: true }>
   | Readonly<{ status: 'session_not_found' }>
   | Readonly<{
       status: 'switch_coordinator_unavailable';
@@ -1071,7 +1091,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     }>
   | Readonly<{
       status: 'recovery_handler_failed';
-      errorCode: typeof CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialRefreshUnavailable;
+      errorCode: string;
       uxDiagnostic: ReturnType<typeof buildConnectedServiceUxDiagnostic>;
     }>
   | RuntimeRecoveryActionRequired
@@ -1157,7 +1177,8 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     });
   }
 
-  if (sourceAuthorization.pinnedTeamPool && input.readPinnedTeamPoolGroup && input.recoverAfterPoolExhaustion) {
+  const holdPool = !input.requestedSwitch && readUsageLimitPoolHold(classification);
+  if (!holdPool && sourceAuthorization.pinnedTeamPool && input.readPinnedTeamPoolGroup && input.recoverAfterPoolExhaustion) {
     const { selection, sourceMetadata } = sourceAuthorization.pinnedTeamPool;
     const readGroup = input.readPinnedTeamPoolGroup;
     const recover = input.recoverAfterPoolExhaustion;
@@ -1203,7 +1224,18 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     : directProfileBinding
       ? { kind: 'profile', serviceId: directProfileBinding.serviceId, profileId: directProfileBinding.profileId }
       : resolvedRecoverySelection;
-  const groupSelection = selection?.kind === 'group' ? selection : null;
+  const pinnedPool = sourceAuthorization.pinnedTeamPool?.selection;
+  const groupSelection = selection?.kind === 'group' ? selection
+    : holdPool && pinnedPool && classification.profileId
+      ? { kind: 'group' as const, serviceId: pinnedPool.serviceId, groupId: pinnedPool.groupId,
+          activeProfileId: classification.profileId, fallbackProfileId: classification.profileId }
+      : null;
+  if (holdPool && groupSelection) {
+    return await continueRuntimeAuthRecoveryOnCurrentGroup({
+      ...input, tracked, inactive, selection: groupSelection, classification,
+      authorizedSource: authorizedBinding, replacementGeneration: sourceAuthorization.replacementGeneration,
+    });
+  }
   // Only a Session without a pool comes here; pools continue below.
   const handleOrdinaryRecovery = () => handleConnectedServiceRuntimeAuthFailure({
     scope: { kind: 'session', sessionId: input.sessionId },
@@ -1270,7 +1302,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
   const refreshCredential = groupSelection && input.resolveRegisteredRuntimeAuthFailureSource && !authorizedBinding
     ? null
     : input.refreshConnectedServiceCredentialForRuntimeAuthFailure;
-  const refusedAtMs = classification.expectedCredentialRevision == null && !classification.failingAccessTokenFingerprint
+  const refusedAtMs = recoveryGroupId || (classification.expectedCredentialRevision == null && !classification.failingAccessTokenFingerprint)
     ? readUsageLimitIssueFailureAtMs(classification.runtimeIssueFingerprint)
     : undefined;
   const credentialPreparation = await prepareConnectedServiceRuntimeCredentialRecovery({
@@ -1283,9 +1315,15 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
         credentialRevision: classification.expectedCredentialRevision ?? null,
         accessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
         ...(refusedAtMs !== undefined ? { refusedAtMs } : {}),
+        // An undated exact refusal identifies the admitted revision. The pool's
+        // time-based adoption hint is for reports with a native observation time.
+        ...(recoveryGroupId && (!classification.rejectedInput || refusedAtMs !== undefined) ? { poolGroupId: recoveryGroupId } : {}),
       },
     }) : null,
     onRefreshed: async (refresh, _scope, refreshedProfileId) => {
+      if (refresh.runtimeAuthDisposition === 'target_not_registered') {
+        return { status: 'session_not_found' as const };
+      }
       await continueAfterRuntimeAuthTargetAdoption({
         tracked,
         sessionId: input.sessionId,
@@ -1304,7 +1342,30 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
         restartRequested: false,
       };
     },
+  }).catch((error: unknown) => {
+    if (error instanceof BrokerConnectedAccountCredentialDeliveryError) return error;
+    throw error;
   });
+  if (credentialPreparation instanceof BrokerConnectedAccountCredentialDeliveryError) {
+    const { code: errorCode, reconnectRequired } = credentialPreparation;
+    const uxDiagnostic = buildConnectedServiceUxDiagnostic({
+      code: reconnectRequired
+        ? CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        : CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialRefreshUnavailable,
+      failurePhase: 'runtime_auth_recovery', source: 'runtime_auth_recovery',
+      serviceId: selection.serviceId, profileId: activeProfileId, groupId: recoveryGroupId,
+      diagnostics: { reason: errorCode }, retryable: false,
+    });
+    if (reconnectRequired) {
+      return {
+        ...reconnectProfileAction({
+          serviceId: selection.serviceId, profileId: activeProfileId, groupId: recoveryGroupId, reason: classification.kind,
+        }),
+        errorCode, uxDiagnostic,
+      };
+    }
+    return { status: 'recovery_handler_failed', errorCode, uxDiagnostic };
+  }
   if (credentialPreparation.status === 'prepared') return credentialPreparation.result;
   const activeCredentialRefreshFailed = credentialPreparation.refreshFailed;
 
@@ -1348,6 +1409,28 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     sessionId: input.sessionId,
     reason: 'automatic_runtime_failure',
     execute: async () => {
+      if (!input.requestedSwitch) {
+        const current = findTrackedSession(input.getChildren(), input.sessionId);
+        // A committed switch writes a V2 selection. A legacy launch profile
+        // can be the materialized member of the pool saved in Session metadata.
+        const liveChoices = ConnectedServiceBindingsV2Schema.safeParse(current?.spawnOptions?.connectedServices).data;
+        const savedChoices = liveChoices ? undefined : ConnectedServicesBindingsIngressSchema
+          .safeParse(current?.happySessionMetadataFromLocalWebhook?.connectedServices).data;
+        const choice = input.readModelSourceSelection
+          ? await input.readModelSourceSelection(selection.serviceId)
+          : (liveChoices ?? savedChoices)?.bindingsByServiceId[selection.serviceId];
+        // The coordinator owns the current member of a matching pool. A saved
+        // group profile is a fallback and does not establish that member.
+        if (choice !== undefined && (choice?.source !== 'connected' || choice.selection !== 'group' || choice.groupId !== activeGroupId)) {
+          return {
+            kind: 'superseded' as const,
+            result: {
+              status: 'recovery_superseded' as const, reason: 'source_tuple_mismatch' as const,
+              serviceId: selection.serviceId, groupId: activeGroupId, profileId: observedProfileId,
+            },
+          };
+        }
+      }
       const localResult = await handleConnectedServiceRuntimeAuthFailure({
         scope: { kind: 'session', sessionId: input.sessionId },
         sessionId: input.sessionId,
@@ -1386,6 +1469,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       return { kind: 'same_provider' as const, result: localResult };
     },
   });
+  if (settled.kind === 'superseded') return settled.result;
   if (settled.kind === 'multi_provider') return settled.result;
   let result = settled.result;
   if (

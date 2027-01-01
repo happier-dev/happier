@@ -6,7 +6,8 @@ import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigation
 import type { WorkflowLocatorRepairController, WorkflowLocatorRepairState } from '@/components/workflows/run/useWorkflowLocatorRepair';
 import { WorkflowLocatorRepairView, type WorkflowLocatorRepairSearchAgent } from '@/components/workflows/run/WorkflowLocatorRepairCard';
 import { createTryItPlayback } from '@/components/reviews/tryIt/tryItPlayback';
-import { readWorkflowMissingControl } from '@/components/workflows/run/workflowLocatorRepair';
+import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
+import { readWorkflowMissingControl, type WorkflowFailedStepsRead } from '@/components/workflows/run/workflowLocatorRepair';
 import { readWorkflowTestFilmParts, type WorkflowTestFilm } from '@/components/workflows/run/workflowTestFilm';
 import { WorkflowRunContent, type WorkflowRunDetailView } from '@/components/workflows/run/WorkflowRunContent';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -24,6 +25,15 @@ const stop = { code: 'selector_not_found', message: 'No element matches the loca
 const STOPS = ['test-filter-check', 'test-rename-check'];
 const verified = { proposals: [{ locator: 'role=button[name="Save view"]', reason: 'It is in the same place in the filter bar and opens the same dialog.', stops: 2 }],
     accepted: STOPS, unresolved: [] };
+/** Two of three: the third test's page changed while QA looked. */
+const partly = { ...verified, unresolved: [{ kind: 'no_repair' as const, occurrence: 'test-share-check', reason: 'browser_proof_stale' as const }] };
+/** Nine tests: seven change, somebody edited one meanwhile, and the search never looked at another. */
+const MANY = [['filter', 'Save a filter'], ['rename', 'Rename a filter'], ['share', 'Share a filter with the team'], ['empty', 'An empty name can’t be saved'],
+    ['same', 'Two filters can’t share a name'], ['order', 'Saved filters keep their order'], ['escape', 'Esc closes the dialog without saving'],
+    ['delete', 'Delete a filter'], ['import', 'Import filters from a file']] as const;
+const many = { ...verified, accepted: MANY.slice(0, 7).map(([id]) => `test-${id}-check`),
+    unresolved: [{ kind: 'no_repair' as const, occurrence: 'test-delete-check',
+        oldLocator: 'role=button[name="Save filter"]', reason: 'source_refused' as const, errorCode: 'currentness_conflict' }] };
 const newRun = (state: 'running' | 'succeeded' | 'failed') => ({ kind: 'accepted' as const, findings: verified,
     run: createWorkflowRunSummaryFixture({ id: 'run-new', state, workflowCustodyState: state === 'running' ? 'pending' : 'settled', origin: { kind: 'direct' } }) });
 const refused = (errorCode: 'currentness_conflict' | 'artifact_write_unavailable', saved: NonNullable<WorkflowLocatorRepairController['problem']>['saved']) => ({
@@ -40,13 +50,21 @@ const readSpecimenFilm = async (_reference: unknown, signal: AbortSignal) => new
 
 const FOUND: WorkflowLocatorRepairState = { kind: 'found', searchRunId: 'run-search', findings: verified };
 type Scene = Readonly<{ state: WorkflowLocatorRepairState }> & Partial<Pick<WorkflowLocatorRepairController, 'pending' | 'waiting' | 'problem'>>
-    & Readonly<{ mayRepair?: false; offline?: true; searchAgent?: WorkflowLocatorRepairSearchAgent; film?: WorkflowTestFilm }>;
+    & Readonly<{ mayRepair?: false; offline?: true; searchAgent?: WorkflowLocatorRepairSearchAgent; tests?: typeof MANY | readonly (typeof MANY)[number][];
+        read?: WorkflowFailedStepsRead; film?: WorkflowTestFilm }>;
 const SCENES = {
     unsearched: { state: { kind: 'unsearched' } },
     looking: { state: { kind: 'looking', searchRunId: 'run-search' } },
     stopped: { state: { kind: 'search_stopped', searchRunId: 'run-search', errorCode: 'agent_signed_out', agentTarget: null, machineId: null }, searchAgent: { name: 'Codex', onSignIn: () => {} } },
     'stopped-other': { state: { kind: 'search_stopped', searchRunId: 'run-search', errorCode: 'step_timeout', agentTarget: null, machineId: null }, searchAgent: { name: 'Codex', onSignIn: null } },
     found: { state: FOUND },
+    one: { state: { kind: 'found', searchRunId: 'run-search', findings: { ...verified, accepted: STOPS.slice(0, 1) } }, tests: MANY.slice(0, 1) },
+    partly: { state: { kind: 'found', searchRunId: 'run-search', findings: partly }, tests: MANY.slice(0, 3) },
+    many: { state: { kind: 'found', searchRunId: 'run-search', findings: many }, tests: MANY },
+    reading: { state: FOUND, read: 'loading' },
+    'tests-unread': { state: { kind: 'found', searchRunId: 'run-search', findings: many }, read: 'unreadable' },
+    more: { state: { kind: 'unsearched' }, read: 'more' },
+    'more-unread': { state: { kind: 'looking', searchRunId: 'run-search' }, tests: MANY.slice(0, 1), read: 'unreadable' },
     nothing: { state: { kind: 'nothing', searchRunId: 'run-search', findings: { proposals: [], accepted: [], unresolved: STOPS.map((occurrence) => (
         { kind: 'no_repair' as const, occurrence, source: undefined as never, reason: 'no_replacement' as const, explanation: 'The filter bar no longer has a control that saves.' })) } } },
     running: { state: newRun('running') },
@@ -70,10 +88,9 @@ export function WorkflowLocatorRepairSpecimen(props: Readonly<{ scene: WorkflowL
     const scene: Scene = SCENES[props.scene];
     const data = React.useMemo(() => createWorkflowSuiteRunFixture({ id: 'run-broke', state: 'failed', errorCode: 'workflow_tests_failed', tests: [
         { id: 'signin', name: 'Sign in', outcome: 'passed', seconds: 9 },
-        { id: 'filter', name: 'Save a filter', outcome: 'failed', check: click, stop, seconds: 22 },
-        { id: 'rename', name: 'Rename a filter', outcome: 'failed', check: click, stop, seconds: 19 },
+        ...(scene.tests ?? MANY.slice(0, 2)).map(([id, name]) => ({ id, name, outcome: 'failed' as const, check: click, stop, seconds: 22 })),
         { id: 'export', name: 'Export the list', outcome: 'passed', seconds: 14 },
-    ] }), []);
+    ] }), [scene]);
     const phone = useDeviceType() === 'phone';
     const scope = useActiveServerAccountScope(null);
     React.useLayoutEffect(() => {
@@ -87,7 +104,8 @@ export function WorkflowLocatorRepairSpecimen(props: Readonly<{ scene: WorkflowL
     const [selected, setSelected] = React.useState<string | null>(STOPS[0]!);
     const [view, setView] = React.useState<WorkflowRunDetailView>('flow');
     const control = selected === null ? null : readWorkflowMissingControl({ definition: data.definition, children: data.frozenChildren,
-        invocations: data.invocations, progressById: data.progressById, selectedInvocationId: selected, allFailedPagesLoaded: true });
+        invocations: data.invocations, progressById: data.progressById, selectedInvocationId: selected, read: scene.read ?? 'all',
+        names: { run: 'Nightly', nodesById: projectWorkflowFlow(data.definition, data.frozenChildren).nodesById } });
     const repair: WorkflowLocatorRepairController = { pending: null, waiting: null, problem: null, search: () => {}, accept: () => {}, retryRead: () => {}, ...scene };
     const { film } = scene;
     const testFilm = React.useMemo(() => {
@@ -131,7 +149,7 @@ export function WorkflowLocatorRepairSpecimen(props: Readonly<{ scene: WorkflowL
                 testFilm={testFilm}
                 locatorRepair={control === null ? null : <WorkflowLocatorRepairView
                     subject={{ runId: data.run.id, control, mayRepair: scene.mayRepair !== false, offlineMachine: scene.offline === true ? 'MacBook Pro' : null,
-                        onOpenRun: () => {} }}
+                        onOpenRun: () => {}, onReadFailedSteps: async () => null }}
                     // Investigate reads this Account's Agents, which a signed-out dev page can't.
                     investigationSubject={null}
                     onDebugInEditor={() => {}}

@@ -148,6 +148,7 @@ export interface QueryOptions extends ClaudeRemoteAdvancedOptions {
     beforePromptGeneration?: (options: Readonly<{ signal: AbortSignal }>) => Promise<void>;
     /** Native lifecycle observation on the owned child's stdio control channel. */
     onSessionHook?: (input: Readonly<Record<string, unknown>>, options: Readonly<{ signal: AbortSignal }>) => Promise<void>;
+    nativeUsageLimitWaiting?: false;
     settingsPath?: string;
     /**
      * Inline JSON for the single `--settings` overlay (e.g. `'{"ultracode":true}'`).

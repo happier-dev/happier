@@ -6,8 +6,8 @@ import type { WorkflowAuthoredResultReference } from '@happier-dev/protocol/work
 
 import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
 import { Icon } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -32,7 +32,7 @@ export function WorkflowFinalOutputEditor(props: Readonly<{
      * `field` (default): the page-foot row's bordered field select. `chip`: the sentence's final clause
      * (round 1116c, "→ reports ⟨…⟩"); on a phone the menu is the "Reports" sheet.
      */
-    presentation?: 'field' | 'chip' | 'settings';
+    presentation?: 'field' | 'chip';
     onOpenWorkflowSettings?: () => void;
     testIDPrefix: string;
 }>): React.ReactElement {
@@ -42,6 +42,12 @@ export function WorkflowFinalOutputEditor(props: Readonly<{
     const selected = props.draft.finalOutput;
     const unavailable = selected !== undefined && !options.some(option => option.blockId === selected.producer.blockId);
     const selectedId = selected === undefined ? 'none' : `result:${selected.producer.blockId}`;
+    if (props.editable === false && (props.presentation ?? 'field') === 'field') return (
+        <View testID={`${props.testIDPrefix}-final-output-editor`}>
+            {selected === undefined ? <FieldValueText>{t('workflows.finalOutput.none')}</FieldValueText>
+                : <WorkflowValueReferenceToken draft={props.draft} reference={selected} numberOfLines={1} />}
+        </View>
+    );
     return (
         <View testID={`${props.testIDPrefix}-final-output-editor`}>
             <DropdownMenu
@@ -82,17 +88,6 @@ export function WorkflowFinalOutputEditor(props: Readonly<{
                         onPress={toggle}
                         testID={`${props.testIDPrefix}-final-output-trigger`}
                     />
-                ) : props.presentation === 'settings' ? (
-                    <View ref={anchorRef} collapsable={false}>
-                        <Item
-                            title={t('workflows.finalOutput.reportsAndDetails')}
-                            detail={selected === undefined ? t('workflows.finalOutput.none') : formatWorkflowValueReference(props.draft, selected)}
-                            accessibilityHint={t('workflows.finalOutput.explain')}
-                            disabled={props.editable === false}
-                            onPress={toggle}
-                            testID={`${props.testIDPrefix}-final-output-trigger`}
-                        />
-                    </View>
                 ) : (
                     <SessionAuthoringFieldSelectTrigger
                         anchorRef={anchorRef}

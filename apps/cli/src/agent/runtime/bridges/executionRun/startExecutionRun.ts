@@ -1,8 +1,12 @@
-import type { PrepareExecutionRunWorkspaceTarget } from './executionRunTypes';
+import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import type { PrepareExecutionRunWorkspaceTarget, SavedDelegatedRunTask } from './executionRunTypes';
+import { readOpenedLaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createSessionStartFolderMissingFailure } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
 import { DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS } from '@/agent/runtime/session/activity/helperQuietDeadline';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createRequesterSettingsUnavailableError, createRequesterSettingsUnavailableFailure, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import { LaunchSecretReferenceOverlayError } from '@/settings/secrets/secretReferenceOverlay';
 import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
@@ -51,9 +55,13 @@ import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/ag
 import { isScopedDetachedRunAuthorization } from './requesterScope';
 import { readRequesterAccountActionContext, readRequesterReviewKey, readRequesterReviewRoles, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import type { LeveledSettingNearerLayerV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { projectUsageLimitRecoveryAdmissionV1, resolveLeveledSettingV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID,
+  type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { admitAgentAccountSettings, createAgentPluginAccountSettingsReader } from '@/session/creation/admitAgentAccountSettings';
+import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
+import { readAdmittedHelperQuietInterval, unreadRunManagedDefaults } from './resolveHelperQuietInterval';
 import { readExecutionRunPresets } from './runtime/presetEnvironment';
-import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { demandAdmittedRoleOverrides } from '@/session/roles/admittedRoleOverrides';
 import { resolveEffectiveCodingPromptPlan } from '@/agent/prompting/coding/resolveEffectiveCodingPrompt';
@@ -63,7 +71,8 @@ import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { runScmCommand } from '@/scm/runtime';
-import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { readScmComparisonOperations, runWithScmComparisonOperations } from '@/scm/comparisons/comparisonOperations';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
@@ -112,8 +121,8 @@ import { resolveExecutionRunRuntimeSettings } from './runtimeSettings';
 import { executionRunPermissionIntentV1 as permissionMode } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
-import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
-import { createDetachedExecutionRunTranscriptPublisher, buildExecutionRunTranscriptCall, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
+import type { ReadDetachedExecutionRunTranscriptPublisher, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import { buildExecutionRunTranscriptCall, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { usesExecutionRunProviderModel, readExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
@@ -122,6 +131,7 @@ import { createExecutionRunCodedError, EXECUTION_RUN_ACCOUNTS_CHANGED, projectEx
 import { describeUnknownToolListActions } from '@/agent/permissions/toolListActions';
 import { resolveExecutionRunInitialInputLocalId } from './initialInput';
 import { readChosenTeamCredentialModel } from './resolveExecutionRunResumeBackendOptions';
+import type { ExecutionRunNativeOperation } from '@/daemon/agentRuntime/executionRunNativeOperation';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 type SendAcp = ExecutionRunTranscriptPublisher;
@@ -168,7 +178,7 @@ function readRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function markExecutionRunStartFailure<T>(
+export function markExecutionRunStartFailure<T>(
   error: T,
   runCreation: 'noRunCreated',
 ): T {
@@ -219,6 +229,7 @@ export function projectExistingExecutionRunStartResult(run: ExecutionRunState): 
     callId: run.callId,
     sidechainId: run.sidechainId,
     ...(run.launch?.workspace ? { workspace: run.launch.workspace } : {}),
+    ...(run.launch?.quietReport ? { quietReport: run.launch.quietReport } : {}),
     ...(run.actionInvocation ? { actionInvocation: run.actionInvocation } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(run.launch?.selectionSource ? { resolvedSelection: projectExecutionRunResolvedSelection({
@@ -293,9 +304,10 @@ type ExecuteBoundedRun = (args: {
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
 ): Omit<ExecutionRunManagerStartParams,
-  'guestWorkKey' | 'signal' | 'resolvedRole' | 'workflowRolePrompt' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext'> {
+  'guestWorkKey' | 'attachedReviewUsesRunSignIns' | 'signal' | 'resolvedRole' | 'workflowRolePrompt' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext' | 'prepareAgentAccountSettings' | 'agentAccountSettings'> {
   const {
     guestWorkKey: _guestWorkKey,
+    attachedReviewUsesRunSignIns: _attachedReviewUsesRunSignIns,
     signal: _signal,
     resolvedRole: _resolvedRole,
     workflowRolePrompt: _workflowRolePrompt,
@@ -307,6 +319,8 @@ export function omitExecutionRunRoleCompositionContext(
     admittedWithoutAccount: _admittedWithoutAccount,
     nativeRequester: _nativeRequester,
     retainedProjectContext: _retainedProjectContext,
+    prepareAgentAccountSettings: _prepareAgentAccountSettings,
+    agentAccountSettings: _agentAccountSettings,
     ...startParams
   } = params;
   return startParams;
@@ -337,15 +351,21 @@ async function retireProvisionedRuntimeWithoutDispatch(params: Readonly<{
 type StartExecutionRunArgs = Readonly<{
   directLeadSessionCaller?: true;
   params: ExecutionRunManagerStartParams;
+  hostWorkingDirectory?: string;
+  nativeStart?: Readonly<{
+    identity: ReturnType<typeof resolveExecutionRunStartIdentity>;
+    operation: Promise<ExecutionRunNativeOperation | undefined>;
+  }>;
   prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget;
-  resolveAttachedQuietInterval?: (
+  loadAttachedManagedDefaults?: (
     params: ExecutionRunManagerStartParams,
     operation: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1 | undefined,
     snapshot: Awaited<ReturnType<AccountSettingsSnapshotResolver>> | undefined,
-    nearer: readonly LeveledSettingNearerLayerV1[],
     isLeadAccount: boolean,
-  ) => Promise<number | null>;
+  ) => Promise<ManagedSessionDefaultsContext>;
   broughtPreset?: RunStartEnvironmentV1['launchProfile'];
+  detachedUsageLimitRecoveryContext?: ManagedSessionDefaultsContext;
+  admitsAttachedUsageLimitRecovery?: boolean;
   broughtStartContent?: ExecutionRunState['broughtStartContent'];
   startContentOmissions?: ExecutionRunState['startContentOmissions'];
   startEnvironment?: NonNullable<ExecutionRunState['launch']>['startEnvironment'];
@@ -375,12 +395,15 @@ type StartExecutionRunArgs = Readonly<{
   contributions?: Pick<
     ResolvedContributionRegistry,
     'agentDefinitionsById'
-  > & Partial<Pick<ResolvedContributionRegistry, 'providersByContributionKey'>>;
+  > & Partial<Pick<ResolvedContributionRegistry, 'providersByContributionKey' | 'settings'>>;
   parentProvider: ACPProvider;
   sendAcp: SendAcp;
   streamedTranscriptSession: StreamedTranscriptWriterSession | null;
   /** Current daemon admission, evaluated in the Run's actual host process. */
-  admitStart?: () => Promise<ExternalActionExecutionAuthorizationV1 | void>;
+  admitStart?: (runId: string) => Promise<ExternalActionExecutionAuthorizationV1 | void>;
+  onUncreatedRunStartEnded?: (runId: string) => void;
+  /** Save a required Task and bind it to this attempt before opening the Run. */
+  saveAndTakeTask?: (runId: string) => Promise<void | SavedDelegatedRunTask>;
   /** Restore a request-bound identity before its existing-Run lookup. */
   recoverRetainedRun?: (runId: string) => Promise<void>;
   createRuntime: (opts: {
@@ -394,7 +417,8 @@ type StartExecutionRunArgs = Readonly<{
     backendTarget?: BackendTargetRefV1;
     runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
     permissionMode: string;
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
+    workflowTriggerAsk?: true;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     modelId?: string;
@@ -415,6 +439,8 @@ type StartExecutionRunArgs = Readonly<{
   admitSecretReferenceOverlay?: (requester: Readonly<{
     foreign: boolean;
     operation?: SavedSecretOperationContextV1;
+    /** The Account read the references needed, so the start doesn't read the same Account again. */
+    onAccountSnapshot: (snapshot: ActiveAccountSettingsSnapshot) => void;
   }>) => Promise<Readonly<Record<string, string>>>;
   getNowMs: () => number;
   budgetRegistry: ExecutionBudgetRegistry | null;
@@ -447,6 +473,7 @@ type StartExecutionRunArgs = Readonly<{
   }>) => Promise<SessionInputAdmissionResultV1>;
   voiceAgentManager: VoiceAgentManager;
   onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
+  readDetachedTranscriptPublisher?: ReadDetachedExecutionRunTranscriptPublisher;
   /**
    * Attach this exact retained Run occurrence to canonical target-aware Session
    * input. The bridge owns the composition; start only knows when a retained
@@ -466,25 +493,32 @@ type StartExecutionRunArgs = Readonly<{
   ) => Promise<string | undefined>;
 }>;
 
+export function resolveExecutionRunStartIdentity(params: ExecutionRunManagerStartParams) {
+  const requester = params.requesterExecutionAuthorization ?? readRunRequesterAuthorization(params.projectLaunchContext?.ingress);
+  const reviewChoicesReceipt = params.intent === 'review' && params.sessionId === null
+    ? readRequesterReviewKey(requester)?.runSignIns?.reviewChoicesReceipt
+      ?? readRequesterAccountActionContext(requester)?.runSignIns?.reviewChoicesReceipt
+    : undefined;
+  const actionRequestId = reviewChoicesReceipt ? requester?.binding.requestId : params.actionRequestId?.trim();
+  const requestBoundRunId = actionRequestId
+    ? deriveExecutionRunIdFromActionRequestId(actionRequestId, reviewChoicesReceipt ? undefined : params.fanoutIndex)
+    : null;
+  return { requestBoundRunId, reviewChoicesReceipt, runId: requestBoundRunId ?? `run_${randomUUID()}` };
+}
+
 export async function startExecutionRun(args: StartExecutionRunArgs): Promise<ExecutionRunStartResult> {
-  const accountId = args.params.requesterWorkAttributionV1?.accountId ?? readScmAccountScope();
-  return await (accountId ? runWithScmAccountScope(accountId, () => startExecutionRunInAccountScope(args),
-    args.params.projectLaunchContext?.ingress?.callerInputAuthorization)
-    : startExecutionRunInAccountScope(args));
+  return await runWithScmExecutionRunAccountScope({
+    admittedAccountId: args.params.admittedAccountId,
+    requesterWorkAttributionV1: args.params.requesterWorkAttributionV1,
+    executionAuthorization: args.params.requesterExecutionAuthorization ?? args.params.projectLaunchContext?.ingress?.callerInputAuthorization,
+  }, () => startExecutionRunInAccountScope(args));
 }
 
 async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Promise<ExecutionRunStartResult> {
   if (args.params.actionRequestAttributionV1) args = { ...args, params: { ...args.params,
     actionRequestAttributionV1: materializeActionRequestAttributionV1(args.params.actionRequestAttributionV1) } };
-  const requester = args.params.requesterExecutionAuthorization ?? readRunRequesterAuthorization(args.params.projectLaunchContext?.ingress);
-  const reviewChoicesReceipt = args.params.intent === 'review' && args.params.sessionId === null
-    ? readRequesterReviewKey(requester)?.runSignIns?.reviewChoicesReceipt
-      ?? readRequesterAccountActionContext(requester)?.runSignIns?.reviewChoicesReceipt
-    : undefined;
-  const actionRequestId = reviewChoicesReceipt ? requester?.binding.requestId : args.params.actionRequestId?.trim();
-  const requestBoundRunId = actionRequestId
-    ? deriveExecutionRunIdFromActionRequestId(actionRequestId, reviewChoicesReceipt ? undefined : args.params.fanoutIndex)
-    : null;
+  const { requestBoundRunId, reviewChoicesReceipt, runId } =
+    args.nativeStart?.identity ?? resolveExecutionRunStartIdentity(args.params);
   if (requestBoundRunId) {
     await args.recoverRetainedRun?.(requestBoundRunId);
     const existing = args.runs.get(requestBoundRunId);
@@ -493,7 +527,6 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
   // Generated role guidance cannot supply an authored review scope.
   assertPreparedReviewRunStartAllowed(args.params);
   admitExecutionRunMachinePolicy(args.params);
-  const runId = requestBoundRunId ?? `run_${randomUUID()}`;
   // The scoped daemon request can outlive a maintenance read. Retain this
   // pending start through that transport, without consuming Run capacity.
   const releasePreparation = args.budgetRegistry?.retainExecutionRunPreparation(runId, args.params.intent, args.params.requesterWorkAttributionV1);
@@ -502,7 +535,7 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
     try {
       const unknownListedActions = describeUnknownToolListActions(args.params);
       if (unknownListedActions) throw createExecutionRunCodedError('execution_run_invalid_action_input', unknownListedActions);
-      admittedAuthorization = await args.admitStart?.();
+      admittedAuthorization = await args.admitStart?.(runId);
     } catch (error) {
       throw markExecutionRunStartFailure(error, 'noRunCreated');
     }
@@ -519,10 +552,13 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
         if (created.intent === 'voice_agent' && created.status !== 'failed') throw error;
         return projectExistingExecutionRunStartResult(created);
       }
-      try {
-        await args.params.projectLaunchContext?.disposeNativeOperation?.();
-      } catch {
-        logger.warnLocalFile('[EXECUTION RUN] Project launch cleanup failed after Start refusal', { runId });
+      args.onUncreatedRunStartEnded?.(runId);
+      if (!args.nativeStart) {
+        try {
+          await args.params.projectLaunchContext?.disposeNativeOperation?.();
+        } catch {
+          logger.warnLocalFile('[EXECUTION RUN] Project launch cleanup failed after Start refusal', { runId });
+        }
       }
       throw markExecutionRunStartFailure(error, 'noRunCreated');
     }
@@ -552,8 +588,11 @@ async function startAdmittedExecutionRun(
       if (!followUp) throw createReviewRunCustodyRefusal();
     }
   }
-  const native = await args.params.projectLaunchContext?.prepareNativeOperation?.(
-    args.params.cwd ?? sessionWorkingDirectory(), args.params.signal ?? new AbortController().signal, runId);
+  const native = args.nativeStart
+    ? await args.nativeStart.operation
+    : await args.params.projectLaunchContext?.prepareNativeOperation?.(
+      args.params.cwd ?? args.hostWorkingDirectory ?? sessionWorkingDirectory(),
+      args.params.signal ?? new AbortController().signal, runId);
   return await (native?.memberIdentity
     ? runWithScmComparisonOperations(createMemberScmComparisonOperations({ native,
       signal: native.signal }),
@@ -566,6 +605,8 @@ async function startAdmittedExecutionRunInWorkspace(
   reviewChoicesReceipt?: string,
   admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
 ): Promise<ExecutionRunStartResult> {
+  const { launchProfileId } = args.params;
+  let launchProfileRevision = args.params.launchProfileRevision;
   const task = readExecutionRunBackgroundTaskIdV1(args.params);
   const callerPermissionCeiling = args.params.causalPermissionAuthority?.admittedPermissionCeiling;
   // Bounded starts dispatch their first input directly, outside Session Pending admission.
@@ -590,6 +631,10 @@ async function startAdmittedExecutionRunInWorkspace(
     ? bootstrap : undefined;
   const requesterOperation = readRequesterAccountActionContext(executionAuthorization)?.savedSecretOperationContext
     ?? requesterBootstrap?.savedSecretOperationContext;
+  let sessionAccountSnapshot: ReturnType<NonNullable<typeof resolveSnapshot>> | undefined;
+  const readSessionAccountSnapshot = () => resolveSnapshot
+    ? sessionAccountSnapshot ??= resolveSnapshot({ signal: args.params.signal }) : undefined;
+  let admitUsageLimitRecovery: (() => Promise<void>) | undefined;
   try {
     const roleId = args.params.roleId ?? resolveExecutionRunImplicitRoleIdV1(args.params.intent);
     const heldReviewRoles = args.params.intent === 'review' && roleId === resolveExecutionRunImplicitRoleIdV1('review')
@@ -598,7 +643,7 @@ async function startAdmittedExecutionRunInWorkspace(
       ? readSessionRolesV1(args.params.roleSessionMetadata)?.sessionRoles[roleId] : undefined);
     const readRequesterOperation = async () => {
       if (requesterOperation || foreign || scoped || !resolveSnapshot?.readOperationContext) return requesterOperation;
-      await resolveSnapshot({ signal: args.params.signal });
+      await readSessionAccountSnapshot();
       return resolveSnapshot.readOperationContext() ?? undefined;
     };
     let accountRoleOverrides: AccountRoleOverridesReadV1 | undefined;
@@ -657,32 +702,76 @@ async function startAdmittedExecutionRunInWorkspace(
         omitUnavailableOptionalProfileEntries: true,
       })).blocks
       : [];
-    const { launchProfileId } = args.params;
-    const presetSource = launchProfileId && !args.broughtPreset && args.params.admittedRunPromptBehaviorOverrides === undefined
+    const readsPresetForPrompt = args.params.admittedRunPromptBehaviorOverrides === undefined;
+    const readsPresetForRecovery = args.detachedUsageLimitRecoveryContext || args.admitsAttachedUsageLimitRecovery;
+    const presetSource = launchProfileId && !args.broughtPreset && (readsPresetForPrompt || readsPresetForRecovery)
       ? await readRequesterOperation()
       : undefined;
     const presets = presetSource && await readExecutionRunPresets(Object.assign(async () => presetSource.readSnapshot(),
       { readOperationContext: () => presetSource }), args.params.signal);
     const preset = args.broughtPreset ?? presets?.visibleProfiles.find(profile => profile.id === launchProfileId);
-    if (args.resolveAttachedQuietInterval && args.params.tellLeadWhenQuietAfterMs === undefined
+    launchProfileRevision ??= preset && !args.broughtPreset ? readOpenedLaunchProfileRevisionV1(preset) : undefined;
+    const crewSetup = startedCrewRow && readSessionRolesV1(args.params.roleSessionMetadata)
+      ?.crew?.rows.find(row => row.rowId === startedCrewRow.rowId)?.setup;
+    const turn = args.params.actionRequestAttributionV1;
+    const isSessionAccount = !foreign && !isFromAnotherPersonV1(turn, args.runtimeAccountId);
+    const nearer: LeveledSettingNearerLayerV1[] = [];
+    const botSettings = args.directLeadSessionCaller || args.admitsAttachedUsageLimitRecovery && isSessionAccount
+      ? readSessionBotSettingsV1(args.params.roleSessionMetadata) : undefined;
+    if (args.directLeadSessionCaller && botSettings) nearer.push({ source: 'bot', settings: botSettings });
+    if (preset && 'settings' in preset && preset.settings) nearer.push({ source: 'preset', settings: preset.settings });
+    if (crewSetup?.kind === 'custom' && crewSetup.setup.settings) nearer.push({ source: 'crew-row', settings: crewSetup.setup.settings });
+    const loadAttachedManagedDefaults = args.loadAttachedManagedDefaults;
+    const requesterMatchesTurn = turn === undefined || isSessionAccount
+      || (foreign && turn.requester?.accountId === requesterAccountId);
+    const attachedRequesterOperation = requesterMatchesTurn ? requesterOperation : undefined;
+    let attachedContext: Promise<ManagedSessionDefaultsContext> | undefined;
+    const readAttachedContext = () => attachedContext ??= (async () => {
+      if (!loadAttachedManagedDefaults) return {};
+      const snapshot = attachedRequesterOperation || !isSessionAccount ? undefined : await readSessionAccountSnapshot();
+      const operation = attachedRequesterOperation ?? (isSessionAccount ? resolveSnapshot?.readOperationContext?.() ?? undefined : undefined);
+      return loadAttachedManagedDefaults({ ...args.params, requesterExecutionAuthorization: executionAuthorization },
+        operation, snapshot, isSessionAccount);
+    })();
+    const recoveryId = USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID;
+    const recoveryLayers: LeveledSettingNearerLayerV1[] = nearer.filter(layer => layer.source === 'preset');
+    if (args.admitsAttachedUsageLimitRecovery && isSessionAccount && botSettings) {
+      recoveryLayers.unshift({ source: 'bot', settings: botSettings });
+    }
+    admitUsageLimitRecovery = async () => {
+      // A Run starts without its recovery choice; only what it does at the limit is held.
+      const recoveryContext = args.admitsAttachedUsageLimitRecovery
+        ? await readAttachedContext().catch((error: unknown) => unreadRunManagedDefaults(error, args.params.signal))
+        : args.detachedUsageLimitRecoveryContext;
+      if (!recoveryContext) return;
+      const decision = resolveLeveledSettingV1({ ...recoveryContext, id: recoveryId, nearer: recoveryLayers });
+      args = { ...args, params: { ...args.params, usageLimitRecoveryPreference: projectUsageLimitRecoveryAdmissionV1(decision) } };
+    };
+    const attachedTarget = args.params.runnerAgentTarget ?? args.params.backendTarget;
+    const selectedAgent = args.params.sessionId !== null && !args.params.resumeHandle && !args.params.agentAccountSettings
+      ? args.contributions?.agentDefinitionsById.get(resolveExecutionRunRuntimeBackendId(attachedTarget))?.identity : undefined;
+    const agentAccountSettings = args.params.prepareAgentAccountSettings
+      ? await args.params.prepareAgentAccountSettings(nearer)
+      : selectedAgent ? await admitAgentAccountSettings({
+          agent: selectedAgent, declarations: args.contributions?.settings, context: readAttachedContext, nearer,
+          readPluginAccountSettings: async model => {
+            const operation = attachedRequesterOperation ?? (isSessionAccount ? await readRequesterOperation() : undefined);
+            if (!operation || operation.settingsWithheld) return { failure: createRequesterSettingsUnavailableFailure(
+              'requester_account_settings', operation?.settingsWithheld ? REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 : undefined,
+            ) };
+            const source = createRequesterPluginSettingsSource({
+              bootstrap: { credentials: operation.credentials, serverHttpBaseUrl: operation.serverHttpBaseUrl, savedSecretOperationContext: operation },
+              isCurrent: () => operation.isCurrent(args.params.signal), signal: args.params.signal,
+            });
+            return createAgentPluginAccountSettingsReader(source, args.params.signal)(model);
+          },
+        }) : args.params.agentAccountSettings;
+    if (agentAccountSettings) args = { ...args, params: { ...args.params, agentAccountSettings } };
+    if (loadAttachedManagedDefaults && args.params.tellLeadWhenQuietAfterMs === undefined
       && receivesAttachedHelperQuietReport(args.params, resolveRetainedLaunchOrigin(args.params))) {
-      const turn = args.params.actionRequestAttributionV1;
-      const isSessionAccount = !foreign && !isFromAnotherPersonV1(turn, args.runtimeAccountId);
-      const requesterMatchesTurn = turn === undefined || isSessionAccount
-        || (foreign && turn.requester?.accountId === requesterAccountId);
-      const quietRequesterOperation = requesterMatchesTurn ? requesterOperation : undefined;
-      const snapshot = quietRequesterOperation || !isSessionAccount ? undefined : await resolveSnapshot?.({ signal: args.params.signal });
-      const operation = quietRequesterOperation ?? (isSessionAccount ? resolveSnapshot?.readOperationContext?.() ?? undefined : undefined);
-      const crewSetup = startedCrewRow && readSessionRolesV1(args.params.roleSessionMetadata)
-        ?.crew?.rows.find(row => row.rowId === startedCrewRow.rowId)?.setup;
-      const nearer: LeveledSettingNearerLayerV1[] = [];
-      const botSettings = args.directLeadSessionCaller ? readSessionBotSettingsV1(args.params.roleSessionMetadata) : undefined;
-      if (botSettings) nearer.push({ source: 'bot', settings: botSettings });
-      if (preset && 'settings' in preset && preset.settings) nearer.push({ source: 'preset', settings: preset.settings });
-      if (crewSetup?.kind === 'custom' && crewSetup.setup.settings) nearer.push({ source: 'crew-row', settings: crewSetup.setup.settings });
-      const tellLeadWhenQuietAfterMs = await args.resolveAttachedQuietInterval({
-        ...args.params, requesterExecutionAuthorization: executionAuthorization,
-      }, operation, snapshot, nearer, isSessionAccount);
+      const tellLeadWhenQuietAfterMs = readAdmittedHelperQuietInterval(resolveLeveledSettingV1({
+        ...await readAttachedContext(), id: 'coordinationHelperQuietReport', nearer,
+      }));
       args = { ...args, params: { ...args.params, tellLeadWhenQuietAfterMs } };
     }
     if (args.params.launchProfileId || role || startedCrewRow || inheritedMemory?.promptStack.length) {
@@ -695,7 +784,7 @@ async function startAdmittedExecutionRunInWorkspace(
         settings: args.params.accountSettings,
         profileId: launchProfileId,
         ...(preset ? { currentProfile: preset }
-          : presets ? { currentProfile: null }
+          : readsPresetForPrompt && presets ? { currentProfile: null }
           // This computer can't read the person's Presets. Their Crew row still starts, without its Preset's instructions.
           : startedCrewRow ? { currentProfile: null } : {}),
         admittedPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides,
@@ -756,8 +845,10 @@ async function startAdmittedExecutionRunInWorkspace(
         params: {
           ...args.params,
           instructions: [plan.text, ...workflowRoleBlocks, args.params.instructions ?? ''].filter(Boolean).join('\n\n'),
-          ...(role ? { workspaceWrites: heldReviewRoles || args.params.workspaceWrites === 'deny'
-            || role.workspaceWrites === 'deny' && !mayChangeFiles ? 'deny' : 'allow' } : {}),
+          ...(role ? { workspaceWrites: resolveWorkspaceWritesV1(
+            heldReviewRoles ? 'deny' : args.params.workspaceWrites,
+            role.workspaceWrites === 'deny' && mayChangeFiles ? undefined : role.workspaceWrites,
+          ) ?? 'allow' } : {}),
           ...(secondOpinionInput ? { intentInput: secondOpinionInput } : {}),
         },
       };
@@ -907,7 +998,8 @@ async function startAdmittedExecutionRunInWorkspace(
     }
     try {
       initialSecretReferenceEnvironment =
-        await args.admitSecretReferenceOverlay({ foreign: foreign || scoped, operation: requesterOperation });
+        await args.admitSecretReferenceOverlay({ foreign: foreign || scoped, operation: requesterOperation,
+          onAccountSnapshot: snapshot => { sessionAccountSnapshot ??= Promise.resolve(snapshot); } });
     } catch (error) {
       if ((error instanceof LaunchSecretReferenceOverlayError || error instanceof SavedSecretOperationAdmissionError)
         && error.reason === 'reference_unavailable'
@@ -919,6 +1011,11 @@ async function startAdmittedExecutionRunInWorkspace(
       }
       throw markExecutionRunStartFailure(error, 'noRunCreated');
     }
+  }
+  try {
+    await admitUsageLimitRecovery?.();
+  } catch (error) {
+    throw markExecutionRunStartFailure(error, 'noRunCreated');
   }
   if (requestBoundRunId) {
     const existing = args.runs.get(requestBoundRunId);
@@ -934,6 +1031,17 @@ async function startAdmittedExecutionRunInWorkspace(
       args = { ...args, params: { ...args.params, ...placement, prepareSharedWorkspace: undefined } };
     } catch (error) {
       throw markExecutionRunStartFailure(error, 'noRunCreated');
+    }
+  }
+  if (args.params.sessionId !== null && args.params.startedCrewRow !== undefined) {
+    const directoryReadiness = await ensureSessionDirectory({
+      directory: args.params.cwd ?? args.hostWorkingDirectory ?? sessionWorkingDirectory(),
+      approvedNewDirectoryCreation: false,
+    });
+    if (!directoryReadiness.ok && directoryReadiness.response.type === 'requestToApproveDirectoryCreation') {
+      throw markExecutionRunStartFailure(createActionExecuteFailureError(
+        createSessionStartFolderMissingFailure(directoryReadiness.response.directory),
+      ), 'noRunCreated');
     }
   }
   // A detached Action's requester catalog port is invocation-scoped. Consume
@@ -955,9 +1063,6 @@ async function startAdmittedExecutionRunInWorkspace(
   const controllerOccurrenceId = randomUUID();
   const callId = formatExecutionRunTranscriptCallId(args.params.intent, randomUUID());
   const sidechainId = callId;
-  const publishDetachedRunTranscript = pageOutput.journalsDetached
-    ? createDetachedExecutionRunTranscriptPublisher(runId, sidechainId) : undefined;
-  const sendAcp: ExecutionRunTranscriptPublisher = publishDetachedRunTranscript ?? (pageOutput.writesSteps ? args.sendAcp : async () => {});
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: args.params.teamCredentialModel?.modelId ?? args.params.modelSelection?.modelId ?? args.params.modelId,
     sessionConfigOptionOverrides: args.params.sessionConfigOptionOverrides,
@@ -975,6 +1080,7 @@ async function startAdmittedExecutionRunInWorkspace(
     callId,
     sidechainId,
     ...(args.params.workspace ? { workspace: args.params.workspace } : {}),
+    ...(args.params.quietReport ? { quietReport: args.params.quietReport } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
   };
@@ -1009,12 +1115,15 @@ async function startAdmittedExecutionRunInWorkspace(
       ? args.params.tellLeadWhenQuietAfterMs === undefined ? DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS : args.params.tellLeadWhenQuietAfterMs
       : undefined;
   const launch = {
+    ...(args.params.agentAccountSettings ? { agentAccountSettings: args.params.agentAccountSettings } : {}),
     ...(projectContext?.projectRef ? { projectRef: projectContext.projectRef } : {}),
     ...(projectContext?.sourceRef ? { projectSourceRef: projectContext.sourceRef } : {}),
     ...(args.params.runnerAgentTarget ? { runnerAgentTarget: args.params.runnerAgentTarget } : {}),
     ...(args.params.reviewOutputSelection !== undefined
       ? { reviewOutputSelection: args.params.reviewOutputSelection } : {}),
     ...(args.params.nativeSandbox !== undefined ? { nativeSandbox: args.params.nativeSandbox } : {}),
+    ...(args.params.usageLimitRecoveryPreference !== undefined
+      ? { usageLimitRecoveryPreference: args.params.usageLimitRecoveryPreference } : {}),
     selectionSource: childSelection.selectionSource,
     ...(childSelection.modelSelectionSource ? { modelSelectionSource: childSelection.modelSelectionSource } : {}),
     ...(args.params.cwd ? { cwd: args.params.cwd } : {}),
@@ -1028,6 +1137,7 @@ async function startAdmittedExecutionRunInWorkspace(
       : {}),
     ...(retainedLaunchOrigin ? { launchOrigin: retainedLaunchOrigin } : {}),
     ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),
+    ...(args.params.quietReport ? { quietReport: args.params.quietReport } : {}),
     ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
     workPermissionAuthority: readExecutionRunWorkAuthority(args.params, args.params.causalPermissionAuthority),
     ...(args.params.admittedRunPromptBehaviorOverrides !== undefined
@@ -1052,7 +1162,8 @@ async function startAdmittedExecutionRunInWorkspace(
     ...(args.startEnvironment ? { startEnvironment: args.startEnvironment } : {}),
   };
   try {
-    await args.admitStart?.();
+    await args.admitStart?.(runId);
+    await args.params.workflowObservationSink?.beforeInputAdmission?.();
   } catch (error) {
     throw markExecutionRunStartFailure(error, 'noRunCreated');
   }
@@ -1062,13 +1173,6 @@ async function startAdmittedExecutionRunInWorkspace(
       await args.params.projectLaunchContext?.disposeNativeOperation?.().catch(() => {});
       return projectExistingExecutionRunStartResult(existing);
     }
-  }
-  if (args.params.intent === 'scm_commit_message') {
-    args.budgetRegistry?.tryAcquireOneShotTask(runId, 'scm_commit_message', args.params.requesterWorkAttributionV1);
-  } else if (task !== undefined) {
-    args.budgetRegistry?.tryAcquireOneShotTask(runId, 'background_task', args.params.requesterWorkAttributionV1);
-  } else {
-    args.budgetRegistry?.tryAcquireExecutionRun(runId, args.params.intent, args.params.requesterWorkAttributionV1);
   }
 
   const pendingBackend: { runtime: ExecutionRunHostRuntime | null } = { runtime: null };
@@ -1089,9 +1193,29 @@ async function startAdmittedExecutionRunInWorkspace(
     })
     : undefined;
 
+  let savedTask: void | SavedDelegatedRunTask = undefined;
+  if (args.saveAndTakeTask) {
+    savedTask = await args.saveAndTakeTask(runId);
+    // The Account mutation yielded. A matching request may now own this Run.
+    const existing = args.runs.get(runId);
+    if (existing) {
+      await args.params.projectLaunchContext?.disposeNativeOperation?.().catch(() => {});
+      return projectExistingExecutionRunStartResult(existing);
+    }
+  }
   try {
+    if (args.params.intent === 'scm_commit_message') {
+      args.budgetRegistry?.tryAcquireOneShotTask(runId, 'scm_commit_message', args.params.requesterWorkAttributionV1);
+    } else if (task !== undefined) {
+      args.budgetRegistry?.tryAcquireOneShotTask(runId, 'background_task', args.params.requesterWorkAttributionV1);
+    } else {
+      args.budgetRegistry?.tryAcquireExecutionRun(runId, args.params.intent, args.params.requesterWorkAttributionV1);
+    }
     args.runs.set(runId, {
       runId,
+      ...(savedTask ? { settleSavedTask: savedTask.settleSavedTask } : {}),
+      ...(args.params.retentionPolicy === 'resumable' && savedTask?.savedTaskAdmission
+        ? { savedTaskAdmission: savedTask.savedTaskAdmission } : {}),
       ...(args.params.guestWorkKey ? { guestWorkKey: args.params.guestWorkKey } : {}),
       ...(args.params.actionInvocation ? { actionInvocation: args.params.actionInvocation } : {}),
       ...(executionAuthorization ? { executionAuthorization } : {}),
@@ -1101,6 +1225,8 @@ async function startAdmittedExecutionRunInWorkspace(
       ...(args.broughtStartContent ? { broughtStartContent: args.broughtStartContent } : {}),
       ...(args.startContentOmissions ? { startContentOmissions: args.startContentOmissions } : {}),
       ...(args.params.installedReviewCustody ? { installedReviewCustody: args.params.installedReviewCustody } : {}),
+      ...(args.params.attachedReviewUsesRunSignIns !== undefined
+        ? { attachedReviewUsesRunSignIns: args.params.attachedReviewUsesRunSignIns } : {}),
       ...(args.params.requesterReviewPorts ? { requesterReviewPorts: args.params.requesterReviewPorts } : {}),
       callId,
       sidechainId,
@@ -1118,7 +1244,7 @@ async function startAdmittedExecutionRunInWorkspace(
       depth,
       intent: args.params.intent,
       ...(args.params.roleId ? { roleId: args.params.roleId } : {}),
-      ...(args.params.launchProfileId ? { launchProfileId: args.params.launchProfileId } : {}),
+      ...(launchProfileId ? { launchProfileId, ...(launchProfileRevision ? { launchProfileRevision } : {}) } : {}),
       ...(profileId ? { profileId } : {}),
       ...(args.params.profileSourceCustody
         ? { profileSourceCustody: args.params.profileSourceCustody }
@@ -1146,6 +1272,10 @@ async function startAdmittedExecutionRunInWorkspace(
       startedAtMs,
       resumeHandle: null,
     });
+    const publishDetachedRunTranscript = args.readDetachedTranscriptPublisher?.(
+      args.runs.get(runId)!, profile, args.params.projectLaunchContext,
+    );
+    const sendAcp: ExecutionRunTranscriptPublisher = publishDetachedRunTranscript ?? (pageOutput.writesSteps ? args.sendAcp : async () => {});
     args.onPublicStateUpdated?.(runId);
 
     // Checkpoint the admitted launch and publish its machine marker before provider effects.
@@ -1193,6 +1323,7 @@ async function startAdmittedExecutionRunInWorkspace(
         modelSelectionSource: childSelection.modelSelectionSource,
         ...(childSelection.providerConnectedServices ? { providerConnectedServices: childSelection.providerConnectedServices } : {}),
         workspaceWrites: args.params.workspaceWrites,
+        workflowTriggerAsk: args.params.workflowTriggerAsk,
         ...(args.params.causalPermissionAuthority
           ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
           : {}),
@@ -1224,6 +1355,7 @@ async function startAdmittedExecutionRunInWorkspace(
           : {}),
         ...(projectContext ? { projectContext } : {}),
         start: backendStartContext = {
+          ...(launch.agentAccountSettings ? { agentAccountSettings: launch.agentAccountSettings } : {}),
           ...startParams,
           ...(publishDetachedRunTranscript ? { publishDetachedRunTranscript } : {}),
           ...(heldChildJobs ? { prepareHeldChildJobEnvironment: heldChildJobs.prepareEnvironment } : {}),
@@ -2101,6 +2233,15 @@ async function startAdmittedExecutionRunInWorkspace(
 
     return startResult;
   } catch (e: any) {
+    if (!args.runs.has(runId)) {
+      args.budgetRegistry?.releaseExecutionRun(runId);
+      try {
+        await savedTask?.settleSavedTask();
+      } catch {
+        logger.warnLocalFile('[EXECUTION RUN] Task release failed after Start refusal', { runId });
+      }
+      throw e;
+    }
     if (registeredController?.cancelled) {
       await settleExecutionRunController({
         runId,

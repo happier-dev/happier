@@ -19,18 +19,30 @@ function harness(operation: Pick<ActionOperationSnapshotV1, 'state' | 'error' | 
 }
 
 describe('createPresentedFirstTurnSettlement', () => {
-    it('recovers a typed spawn refusal from a successful Action without claiming that its first input reached the agent', () => {
+    it.each(['succeeded', 'failed'] as const)('recovers a typed spawn refusal from a %s Action', (state) => {
         const refusal = { type: 'error' as const, code: 'spawn_failed' as const, retryable: false,
             launchError: { kind: 'launch_error' as const, code: 'agent_isolation_unavailable', message: 'Member setup unavailable',
                 agentIsolationRefusal: { reason: 'member_setup_required' as const, phase: 'native_execution_preparation' as const,
                     remedy: { kind: 'ask_machine_manager' as const } } } };
-        const { settlement, write } = harness({ state: 'succeeded', result: projectSessionSpawnNewActionResultV1(refusal) });
+        const { settlement, write } = harness({ state, result: projectSessionSpawnNewActionResultV1(refusal),
+            ...(state === 'failed' ? { error: { errorCode: refusal.code, error: refusal.code } } : {}) });
         settlement.settle({ final: true, acceptedLocalId: null });
         const pendingLaunch = write.mock.calls[0]?.[1];
         expect(pendingLaunch).toMatchObject({ state: 'failed', failure: refusal });
         const visual = getPendingMessageVisualState({ id: 'first-turn', localId: 'first-turn', createdAt: 1, updatedAt: 1,
             source: 'local_outbound', text: 'Start here', rawRecord: {}, pendingLaunch });
         expect(visual).toMatchObject({ kind: 'launch_failed', deliveryBlockedPresentation: { isUnknown: false } });
+    });
+
+    it('keeps the technical text of a crashed start off the row, so its way on stays in view', () => {
+        const { settlement, write } = harness(null);
+        settlement.observe({ ok: true, result: { type: 'error', code: 'spawn_failed', retryable: true,
+            launchError: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK',
+                message: 'Child process exited before session webhook (pid=42, code=137)', childExit: { code: 137, signal: null } } } });
+        settlement.settle({ final: true, acceptedLocalId: null });
+        const pendingLaunch = write.mock.calls[0]?.[1];
+        expect(pendingLaunch).toMatchObject({ state: 'failed', draftId: 'draft-1', failure: { retryable: true } });
+        expect(pendingLaunch.message).not.toMatch(/pid=42|CHILD_EXITED_BEFORE_WEBHOOK|\n/);
     });
 
     it('settles a launch the caller abandoned to its canonical operation from that operation (review P1 path a)', () => {

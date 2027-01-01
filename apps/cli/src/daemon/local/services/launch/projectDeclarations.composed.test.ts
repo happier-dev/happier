@@ -1,12 +1,15 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { LOCAL_SERVICE_START_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { updateWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
 import { createWorkflowCoordinator } from '@/daemon/workflows/coordinator';
-import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { validateWorkflowEditorDraft } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowEditorDraft } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowEditorDraft';
 // The headless suite fixture does not mount native alert presentation.
@@ -21,23 +24,23 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { prepareProjectCheckoutRemoval } from '@/workspaces/projectSetup/projectCheckoutRemoval';
 import { createProjectFiniteAction } from '@/workspaces/projectSetup/projectFiniteAction';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
+import { logger } from '@/ui/logger';
 import { reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import { logger } from '@/ui/logger';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import nacl from 'tweetnacl';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { admitRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
+import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
@@ -83,16 +86,20 @@ import { createLocalServicesDaemonFeatureGate } from '../featureGate';
 import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema, LocalServiceManagedServiceActionTargetV1Schema, createLocalServiceActionConfirmationNonceV1, createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowV1, type ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { addProjectExecutionSettingsV1, createSentWorkspaceExecutionConfigClientV1, readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectExecutionSettingsV1, createSentWorkspaceExecutionConfigClientV1, readProjectRequestRowsScopeV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { ApiClient } from '@/api/api';
 import { createMachineFinitePolicyClient } from '@/api/machine/machineFinitePolicy';
 import { createProjectDefinitionAction, registerProjectDefinitionHandlers } from '@/rpc/handlers/projectDefinitions';
-import { createProjectFiniteSourceManifestInspector } from '@/daemon/startup/createDaemonMachineBootstrapRuntime';
+import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
+import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '@/daemon/serverWork';
+import { createDaemonMachineBootstrapRuntime, createProjectFiniteSourceManifestInspector } from '@/daemon/startup/createDaemonMachineBootstrapRuntime';
 import { createWorkspaceSyncWorkerPreparation, prepareWorkspaceSyncBetween } from '@/workspaces/sync/workspaceSyncPreparation';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createActionExecutor, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -102,7 +109,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/daemonLocalServices';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
-import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherSnapshotResponseV1Schema, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherSnapshotResponseV1Schema, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema, type DaemonLocalServiceLauncherStartRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createDefaultWorkspaceExecutionSettingsV1, type WorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { createProcessActionOwnerAdapters } from '@/daemon/processes/actions/processActionOwnerAdapters';
 import { createProcessActionExecutor } from '@/daemon/processes/actions/processActionExecutor';
@@ -116,6 +123,11 @@ import type { ProjectServicePlacementV1 } from '@happier-dev/protocol/workspaces
 import type { MachinePoolPrivateViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
+import { createCliLocalServiceActionDeps } from '@/session/actions/cliActionDeps/localServices';
+import { createWorkflowRunRecoveryReader } from '@/daemon/workflows/recovery';
+import { cleanupTerminalRunLocalServices } from '@/daemon/workflows/daemonRuntime';
+import { createPlainWorkflowRunKeyCensusFixture } from '@/daemon/workflows/workflowRunStorage.testkit';
 import type { PluginApi, PluginInvocationContext, Disposable } from '@happier-dev/plugin-sdk';
 import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLogReadV1, ManagedServiceNativeLogWatchV1, ManagedServiceNativeLogResultV1 } from '@happier-dev/plugin-sdk/managed-services';
 import { createDaemonSpawnToolResolutionContext } from '@/daemon/spawnHooks';
@@ -1347,7 +1359,7 @@ describe('accepted Project Service declaration starter', () => {
         cleanups.push(() => admitted.dispose());
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
             serverId: 'home', serverIdentityId: h.serverIdentityId, serverHttpBaseUrl: 'https://home.example',
-            target: authorization.binding.target, installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey });
+            target: authorization.binding.target, installationId: 'installation', privateKey: installationKeyPairFixture().secretKey });
         if (!carrier) throw new Error('Worker requester HTTP projection was not admitted');
         const api = await ApiClient.create(h.runtime.credentials!);
         Object.assign(h.runtime, { inspectSourceProjectManifest: createProjectFiniteSourceManifestInspector({
@@ -1557,9 +1569,9 @@ describe('accepted Project Service declaration starter', () => {
             });
             // The bootstrap schema projects public host facts; installed custody
             // additionally publishes its key for the real requester carrier.
-            const keyPair = nacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             machineInstallationKeys.set(value.machineId, keyPair.secretKey);
-            return { ...machine, installationId, installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64') };
+            return { ...machine, installationId, installationPublicKey: Buffer.from(keyPair.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keyPair.publicKey).toString('base64url') };
         });
         const sourceHandlers = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
         let sourceListed = true;
@@ -1569,7 +1581,7 @@ describe('accepted Project Service declaration starter', () => {
         if (workerExecution) vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
             expect(String(input)).toBe('https://home.example/v1/features/authenticated');
             return new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
-                capabilities: { serverIdentity: { serverIdentityId } } })), { status: 200 });
+                capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } })), { status: 200 });
         });
         const basePolicy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
         const relationship: WorkspaceSyncRelationshipV1 = { v: 1, relationshipId: 'source-worker', controllerMachineId: workspace.machineId,
@@ -1632,7 +1644,7 @@ describe('accepted Project Service declaration starter', () => {
                 const machine = machines.find(machine => machine.id === targetWorkspace.machineId)!;
                 expect(request.machineId).toBe(machine.id);
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
-                    v: 1, token: 'home-issued-worker-status', installationRecipient: installationRecipientAnswerFixture({ publicKey: machineInstallationKeys.get(machine.id)!.slice(32), secretKey: machineInstallationKeys.get(machine.id)! }, machine.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
+                    v: 1, token: 'home-issued-worker-status', installationRecipient: installationRecipientAnswerFixture({ secretKey: machineInstallationKeys.get(machine.id)! }, machine.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
                         authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'plain', serverIdentityId,
                         machineId: machine.id, installationId: machine.installationId, actionId: 'projects.worker.status',
                         requestId: envelope.requestId, target: envelope.target,
@@ -1658,7 +1670,7 @@ describe('accepted Project Service declaration starter', () => {
                     serverId: homeId, workspaceId: inspected.id, machineId: inspected.machineId, rootPath: inspected.rootPath,
                 } } });
                 if (path !== '/v1/actions/projects.inspect') return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
-                    v: 1, token: 'home-issued-source-inspection', installationRecipient: installationRecipientAnswerFixture({ publicKey: machineInstallationKeys.get(machine.id)!.slice(32), secretKey: machineInstallationKeys.get(machine.id)! }, machine.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
+                    v: 1, token: 'home-issued-source-inspection', installationRecipient: installationRecipientAnswerFixture({ secretKey: machineInstallationKeys.get(machine.id)! }, machine.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
                         authentication: { kind: 'terminal', tokenEpoch: mintedEpoch }, accountEncryptionMode: 'plain', serverIdentityId,
                         machineId: machine.id, installationId: machine.installationId, actionId: 'projects.inspect',
                         requestId: envelope.requestId, target: envelope.target,
@@ -2355,7 +2367,7 @@ describe('accepted Project Service declaration starter', () => {
             expect(envelope.target).toEqual({ kind: 'machine', machineId: f.targetWorkspace.machineId });
             const stop = LocalServiceActionRequestV1Schema.parse(envelope.input);
             expect(stop).toMatchObject({ target: started.currentTarget, action: 'stop_managed' });
-            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-incumbent-stop', installationRecipient: installationRecipientAnswerFixture({ publicKey: f.machineInstallationKeys.get(f.targetWorkspace.machineId)!.slice(32), secretKey: f.machineInstallationKeys.get(f.targetWorkspace.machineId)! }, f.ingress.machineAdmission!.installationId), binding: {
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-incumbent-stop', installationRecipient: installationRecipientAnswerFixture({ secretKey: f.machineInstallationKeys.get(f.targetWorkspace.machineId)! }, f.ingress.machineAdmission!.installationId), binding: {
                 accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 1 },
                 accountEncryptionMode: 'plain', serverIdentityId: f.serverIdentityId, machineId: f.targetWorkspace.machineId,
                 installationId: f.ingress.machineAdmission!.installationId, actionId, requestId: envelope.requestId,
@@ -2898,7 +2910,7 @@ describe('accepted Project Service declaration starter', () => {
         });
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', target: authorization.binding.target,
-            installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey, isCurrent: admitted.isCurrent });
+            installationId: 'installation', privateKey: installationKeyPairFixture().secretKey, isCurrent: admitted.isCurrent });
         if (!carrier) throw new Error('Requester HTTP custody not admitted');
         // This replaces constructor state, not admission or native review logic.
         Reflect.deleteProperty(h.runtime, 'credentials');
@@ -2974,12 +2986,12 @@ describe('accepted Project Service declaration starter', () => {
         const admitted = await admitRequesterAccountActionContext({ authorization, credentials: { token: 'bob', encryption: null },
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true,
             invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user', requesterPolicy: {
-                actionId, requestId: 'service-request', approvalRequired: false, ...(readsProjectRequestRowsV1(actionId, {}) ? { projectRows } : {}) } } });
+                actionId, requestId: 'service-request', approvalRequired: false, ...(readProjectRequestRowsScopeV1(actionId, {}, 'machine')?.kind === 'projects' ? { projectRows } : {}) } } });
         if (!admitted) throw new Error('Requester custody not admitted');
         cleanups.push(() => admitted.dispose());
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', target: authorization.binding.target,
-            installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey, isCurrent: admitted.isCurrent });
+            installationId: 'installation', privateKey: installationKeyPairFixture().secretKey, isCurrent: admitted.isCurrent });
         if (!carrier) throw new Error('Requester HTTP custody not admitted');
         // This replaces constructor state, not admission or native review logic.
         Reflect.deleteProperty(h.runtime, 'credentials');
@@ -4331,6 +4343,213 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(h.owner.listProjectServices()).toEqual([]);
     });
 
+    const terminalAcceptedEnvelope = (ownerRunId: string, ownerMachineId: string, actionInput: DaemonLocalServiceLauncherStartRequestV1) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'owner', runId: ownerRunId }, acceptedSnapshot: {
+            startedBy: 'user', definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'database', actionId: LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, input: {} }] },
+            authoredDefinition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'database', actionId: LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, input: {} }] },
+            workDepth: 0, metadata: null, materializedLeaves: [{ sourceKey: '$root', blockId: 'database', kind: 'action', authoredWorkspace: { kind: 'inherit' }, selection: {}, actionId: LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, actionInput, actionContract: { inputSchema: { type: 'object' }, outputSchema: {} }, executionTarget: { kind: 'session' } }],
+            frozenChildren: {}, source: { kind: 'inline' }, inputs: {}, machineId: ownerMachineId, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: ownerMachineId, directory: '/repo', checkoutRootPath: '/repo', workspaceRefId: 'workspace-1' }, originalCommittedRevision: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+            origin: { kind: 'direct', originSessionId: 'session-origin', actionPolicy: { authority: 'account_automation', approvalProfileId: null } }, resultDelivery: { kind: 'originating_session', originSessionId: 'session-origin' },
+            authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+        },
+    }));
+    const terminalCheckpointEnvelope = (ownerRunId: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: 'owner', runId: ownerRunId }, checkpoint: {
+            kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'terminal-root', nextSequence: '1', frontier: { nextBlockOrdinal: 1, paused: false },
+        },
+    }));
+
+    it.each([
+        { scenario: 'installed owner', hasIdentity: true, foreignAccount: false, authorized: true },
+        { scenario: 'missing installation', hasIdentity: false, foreignAccount: false, authorized: false },
+        { scenario: 'foreign requester attribution', hasIdentity: true, foreignAccount: true, authorized: false },
+    ])('installed recovery uses only its own Machine admission ($scenario)', async ({ hasIdentity, foreignAccount, authorized }) => {
+        const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+        const home = await mkdtemp(join(tmpdir(), 'happier-workflow-recovery-'));
+        scope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'home' });
+        reloadConfiguration();
+        onTestFinished(async () => { scope.restore(); reloadConfiguration(); await rm(home, { recursive: true, force: true }); });
+        const installation = hasIdentity ? await installationStore.readOrCreateInstallationIdentity() : null;
+        const h = await fixture(false, { kind: 'native', tool: 'compose', file: 'compose.yaml', target: 'worker' });
+        const channel = await createRequesterCurrentnessSocketHarness();
+        cleanups.push(() => channel.close());
+        onTestFinished(publishServerHttpRuntimeOrigin('https://home.example', 'https', undefined, 'home'));
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
+            features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: h.serverIdentityId } },
+        })));
+        await writeFile(join(h.root, 'compose.yaml'), 'services:\n  worker:\n    image: alpine:3.22\n');
+        h.setNativeTool({ executablePath: '/installed/docker' });
+        const runId = 'terminal-database-run';
+        const rootId = 'terminal-root';
+        const invocationId = 'terminal-database-create';
+        const request = DaemonLocalServiceLauncherStartRequestV1Schema.parse({ ...h.request, runDatabase: { variable: 'DATABASE_URL' } });
+        const correlation = { runId, invocationId };
+        const rootIndex = { id: rootId, runId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0', contentRevision: '0',
+            lifecycle: 'completed' as const, createdAt: '2026-09-08T12:00:00.000Z', updatedAt: '2026-09-08T12:00:01.000Z' };
+        const index = { ...rootIndex, id: invocationId, sequence: '1', parentRecordId: rootId };
+        const progress = { kind: 'happier.workflow-progress.v1' as const, invocationPath: { blockId: 'database', scope: [] }, blockKind: 'action' as const,
+            attempt: '0', logicalInvocationRecordId: invocationId,
+            execution: { kind: 'action' as const, actionId: LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1,
+                input: request, output: { correlation, environmentBindings: { v: 1, bindings: {
+                    DATABASE_URL: { ref: 'happier:shared-secret:v1:terminal-database-secret', revision: 1 },
+                } } },
+                localInputId: invocationId,
+                actionRequestId: createWorkflowActionRequestIdV1({ runId, logicalInvocationId: invocationId, attempt: 0 }) } };
+        const sealProgress = (row: typeof index | typeof rootIndex, content: Parameters<typeof sealWorkflowProgressStoredEnvelopeV1>[0]['progress']) =>
+            serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'owner', runId, recordId: row.id,
+                    sequence: row.sequence, parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal, attempt: row.attempt },
+                progress: content,
+            }));
+        const contentEnvelope = sealProgress(index, progress);
+        const rootEnvelope = sealProgress(rootIndex, { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+            blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId });
+        const approvals = vi.fn(async () => { throw new Error('terminal cleanup must not open approval'); });
+        const readHome = vi.mocked(axios.get).getMockImplementation();
+        if (!readHome) throw new Error('Missing Home fixture');
+        const secretReads: unknown[] = [];
+        const receivingAdmissions: RpcHandlerContext['machineAdmission'][] = [];
+        vi.mocked(axios.get).mockImplementation(async (url, config) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption/currentness') {
+                return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 0,
+                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            }
+            if (path === '/v1/account/saved-secrets/resources/materials') {
+                expect(config?.headers).toMatchObject({ Authorization: `Bearer ${h.runtime.credentials.token}` });
+                secretReads.push(config?.params?.resourceIds);
+                // The Home has already removed this Secret. Exercise the exact owned lookup and its idempotent result.
+                return { status: 200, data: { resources: [] } };
+            }
+            return await readHome(url, config);
+        });
+        const workflowAction = vi.fn(async ({ actionId }: { actionId: string }) => actionId === 'workflow.run.invocations.get'
+            ? { invocation: { index, progress, parentRevision: 1 } } : { ok: false as const, errorCode: 'not_found', error: 'not_found' });
+        const project = `happier-suite-${createHash('sha256').update(runId).digest('hex')}`;
+        const container = 'a'.repeat(64);
+        const otherContainer = 'b'.repeat(64);
+        const containers = new Set([container, otherContainer]);
+        let stopped = false;
+        Object.assign(h.runtime, { environmentIo: { ...h.runtime.environmentIo, async run({ args }: Parameters<ProjectFiniteActionRuntime['environmentIo']['run']>[0]) {
+            let stdout = '';
+            if (args[0] === 'ps' && args.includes('label=com.docker.compose.project')) {
+                stdout = [...containers].map(id => `${id} ${id === container ? project : 'other-run'}`).join('\n');
+            } else if (args[0] === 'ps' && args.includes(`label=com.docker.compose.project=${project}`)) {
+                stdout = containers.has(container) ? container : '';
+            } else if (args[0] === 'inspect') {
+                expect(args).toEqual(['inspect', '--type', 'container', container]);
+                stdout = JSON.stringify([{ Id: container, Config: { Labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': 'db' } },
+                    State: { Status: 'running' }, NetworkSettings: { Ports: null } }]);
+            } else if (args[0] === 'container' && args[1] === 'stop') {
+                expect(args).toEqual(['container', 'stop', container]);
+                stopped = true;
+            } else if (args[0] === 'container' && args[1] === 'rm') {
+                expect(args).toEqual(['container', 'rm', '--volumes', container]);
+                expect(stopped).toBe(true);
+                containers.delete(container);
+            } else {
+                expect(args[1]).toBe('ls');
+                expect(['volume', 'network']).toContain(args[0]);
+            }
+            return { exitCode: 0, stdout, stderr: '' };
+        } } });
+        const stop = h.routes.stopRunDatabase;
+        if (!stop) throw new Error('Missing Run database stop owner');
+        const stopFailures: unknown[] = [];
+        const launcherRoutes = { ...h.routes, async stopRunDatabase(...args: Parameters<typeof stop>) {
+            try { await stop(...args); }
+            catch (error) {
+                stopFailures.push(error instanceof Error && 'code' in error ? error.code : error);
+                throw error;
+            }
+        } };
+        const run = { sourceArtifactId: null, ownerAccountId: 'owner', visibleTeamId: null, id: runId, origin: { kind: 'direct' as const },
+            state: 'outcome_uncertain' as const, attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null,
+            finishedAt: '2026-09-08T12:00:00.000Z', revision: 1, machineId: h.targetWorkspace.machineId, workflowCustodyState: 'pending' as const, originDeliveryAckRevision: null,
+            availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false, inspectExecution: true, disabledReasons: [] },
+            createdAt: '2026-09-08T12:00:00.000Z', updatedAt: '2026-09-08T12:00:00.000Z' };
+        const execute = vi.fn(async (input: Readonly<Record<string, unknown>>) => {
+            if (input.operation === 'recovery.list') return { candidates: [{ run, parentAttempt: 0 }] };
+            if (input.operation === 'run-key.census') return createPlainWorkflowRunKeyCensusFixture({ runId, accountId: 'owner' });
+            if (input.operation === 'invocations.list') {
+                const completed = Array.isArray(input.lifecycles) && input.lifecycles.includes('completed');
+                return { invocations: completed ? [index] : [], parentRevision: 1,
+                    progressEnvelopesByInvocationId: completed ? { [invocationId]: contentEnvelope } : {} };
+            }
+            if (input.operation === 'invocations.get') return { invocation: input.invocationId === rootId
+                ? { index: rootIndex, contentEnvelope: rootEnvelope } : { index, contentEnvelope }, parentRevision: 1 };
+            if (input.operation === 'get') return { run, acceptedEnvelope: terminalAcceptedEnvelope(runId, h.targetWorkspace.machineId, request), checkpointEnvelope: terminalCheckpointEnvelope(runId) };
+            if (input.operation === 'transition') return { ...run, workflowCustodyState: 'settled' };
+            throw new Error(`unexpected:${String(input.operation)}`);
+        });
+        const credentials = h.runtime.credentials;
+        const machineId = h.targetWorkspace.machineId;
+        reloadConfiguration();
+        const scheduler = createDaemonServerWorkScheduler({ budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }) });
+        const bootstrap = createDaemonMachineBootstrapRuntime({
+            api: await ApiClient.create(credentials), credentials, controlPort: 41233, runtimeId: 'workflow-recovery-runtime',
+            publicReleaseChannel: 'dev', startupSource: 'manual', serviceLabel: undefined, transferRuntimeStatePublisher: null,
+            spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+            spawnSessionForInternalResume: async () => ({ type: 'success', sessionId: 'unused' }),
+            stopSession: async () => ({ status: 'not_found' }), awaitAgentSessionOpen: undefined,
+            isSessionAlreadyRunning: async () => false, loadLocalSessionMetadataForHandoff: async () => null,
+            beforeShutdown: async () => {}, requestShutdown: () => {}, directPeerServerLifecycle: null,
+            directTransferRegistryHost: createCliRegistryHostV1(), daemonServerWorkScheduler: scheduler,
+            setDaemonServerWorkOnline: () => {}, onMachineConnectionOnline: async () => {},
+            reconcileConnectedServicesProjection: async () => {}, isShuttingDown: () => false,
+            resolveCurrentServerIdentityId: () => h.serverIdentityId,
+            prepareApiMachineForSessions: client => client.registerLocalServicesRoutes({
+                machineId, serverId: 'home', accountId: 'owner', projectManagedServices: h.owner,
+                localServicesActions: createLocalServiceActionRoutes({ machineId, projectManagedServices: h.owner,
+                    inventoryRegistry: createLocalServiceInventoryRegistry() }),
+                resolveLauncherActionExecutor: async ({ ingress }) => {
+                    if (!ingress) throw new Error('Missing receiving RPC context');
+                    receivingAdmissions.push(ingress.machineAdmission);
+                    return createActionExecutor({
+                        ...createCliActionDeps({ token: credentials.token, credentials, serverId: 'home',
+                            serverHttpBaseUrl: 'https://home.example', sessionId: 'recovery', mode: 'plain', ctx: null }),
+                        workflowAction, approvalsCreate: approvals,
+                        runtimeActionExecute: await h.createRuntimeActionExecutor(undefined, undefined, launcherRoutes, ingress),
+                    });
+                },
+            }),
+            createWorkflowRecoveryForMachine: ({ machineActionDirectTargetTransport: direct, requesterWorkAttributionV1, serverIdentityId }) => {
+                const actionDeps = { token: credentials.token, credentials, serverId: 'home', serverHttpBaseUrl: 'https://home.example',
+                    serverIdentityId, sessionId: 'recovery', mode: 'plain' as const, ctx: null, machineActionDirectTargetTransport: direct };
+                const { callMachineAction } = createCliMachineActionTransport(actionDeps);
+                const localServices = createCliLocalServiceActionDeps(actionDeps, { callMachineAction, projectHomeId: 'home',
+                    projectHomeAdmission: async () => null, withProjectHome: operation => operation(),
+                    executionRunActionFailure: (code, message) => ({ ok: false, errorCode: code, error: message ?? code }) });
+                const actionExecutor = createCliActionExecutor({ ...createCliActionDeps(actionDeps), ...actionDeps,
+                    workflowAction, approvalsCreate: approvals, runtimeActionExecute: localServices.runtimeActionExecute });
+                return createWorkflowRunRecoveryReader({ accountId: 'owner', machineId, storage: { execute },
+                    cleanupTerminalRun: input => cleanupTerminalRunLocalServices({
+                        ...input, actionExecutor, machineId,
+                        requesterWorkAttributionV1: foreignAccount && requesterWorkAttributionV1
+                            ? { ...requesterWorkAttributionV1, accountId: 'other-owner' } : requesterWorkAttributionV1,
+                    }),
+                    resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+                    reconcileInvocation: vi.fn(async () => ({ kind: 'unresolved' as const })),
+                });
+            },
+        });
+        const machine = await bootstrap.createConnectedApiMachine({ id: machineId, encryptionMode: 'plain',
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+        try { await bootstrap.recoverWorkflowRuns?.('reconnect'); }
+        finally { await machine.shutdown(); }
+        expect(stopFailures).toEqual(authorized ? [] : ['machine_admission_required']);
+        expect(receivingAdmissions).toEqual(authorized ? [{
+            actorAccountId: 'owner', custodianAccountId: 'owner', machineId, installationId: installation?.installationId,
+            role: 'manage', encryptionMode: 'plain',
+        }] : [undefined]);
+        expect([...containers]).toEqual(authorized ? [otherContainer] : [container, otherContainer]);
+        expect(secretReads).toEqual(authorized ? [['terminal-database-secret']] : []);
+        expect(workflowAction).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'workflow.run.invocations.get', input: correlation }));
+        expect(approvals).not.toHaveBeenCalled();
+        expect(execute.mock.calls.filter(([input]) => input.operation === 'transition')).toHaveLength(1);
+    });
+
     it('starts a service with no finite prerequisite when finite admission is off', async () => {
         const h = await fixture(false, undefined, false);
         const review = await h.selectStart();
@@ -4613,8 +4832,10 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         ]));
     });
 
-    it.each(['rpc', 'agent', 'restart-waived-agent', 'waived-agent'] as const)('restarts the exact occurrence through fresh Start admission on %s, retaining independent Start approval', async policy => {
+    it.each(['rpc', 'agent', 'agent-changed-after-approval', 'restart-waived-agent', 'waived-agent'] as const)(
+      'restarts the exact occurrence through fresh Start admission on %s, retaining independent Start approval', async policy => {
         const surface = policy === 'rpc' ? 'rpc' : 'agent';
+        const changesAfterApproval = policy === 'agent-changed-after-approval';
         const settings = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: {
             ...(policy === 'restart-waived-agent' || policy === 'waived-agent' ? { 'localServices.actions.restartManaged': ['agent'] } : {}),
             ...(policy === 'waived-agent' ? { 'localServices.launcher.start': ['agent'] } : {}),
@@ -4652,7 +4873,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             approvalsUpdate: async ({ request }) => { artifact = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
             isApprovalExecutionOriginCurrent: async () => true });
         const request = { requestId: 'restart-service', action: 'restart_managed' as const, force: false,
-            expectedEffectDigest: review.reviewedEffectDigest,
+            ...(!changesAfterApproval && policy !== 'agent' ? { expectedEffectDigest: review.reviewedEffectDigest } : {}),
             target: { kind: 'managed_service' as const, machineId: 'machine', managedServiceId: original.instanceId,
                 workspaceId: h.workspace.id, declaration: h.request.declaration, cwd: h.root } };
         const context = { ...h.context, serverIdentityId: h.serverIdentityId, runtimeAccountId: 'owner',
@@ -4675,9 +4896,19 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             expect(approvals).toEqual(['localServices.actions.restartManaged']);
             expect(original.snapshot().state).toBe('running');
             expect(h.owner.listProjectServices()).toEqual([original]);
+            if (changesAfterApproval) {
+                await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
+                    services: { ...h.manifest.services, worker: { source: { kind: 'command', command: 'different reviewed effect' } } } }));
+            }
             expect(await executor.execute('approval.request.decide', { artifactId: 'restart-review', decision: 'approve' }, {
                 ...context, surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner',
             })).toMatchObject({ ok: true });
+            if (changesAfterApproval) {
+                expect(artifact?.execution).toMatchObject({ ok: false, errorCode: 'project_service_effect_changed' });
+                expect(original.snapshot().state).toBe('running');
+                expect(h.owner.listProjectServices()).toEqual([original]);
+                return;
+            }
             expect(artifact?.execution, JSON.stringify(artifact?.execution)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
         } else {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
@@ -4821,7 +5052,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
                 resolveCustodianAccountId: async () => 'owner', resolveInstallationId: () => 'installation',
                 resolveHomeServerIdentityId: async () => h.serverIdentityId,
                 verifyMachineAdmission: async () => true }) });
-        const signingKey = nacl.sign.keyPair();
+        const signingKey = installationKeyPairFixture();
         const homePost = h.post.getMockImplementation()!;
         h.post.mockImplementation(async (url, body, options) => {
             if (String(url).endsWith(bindExternalActionExecutionAuthorizationVerifyHttpPathV1('approval.request.create'))

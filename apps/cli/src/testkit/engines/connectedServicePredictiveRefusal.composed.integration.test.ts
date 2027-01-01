@@ -1,4 +1,6 @@
 import { expect, it, vi } from 'vitest';
+import { writeSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { configuration } from '@/configuration';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createConnectedServicePredictiveSwitchGuard } from '@/daemon/connectedServices/accountGroups/switching/connectedServicePredictiveSwitchGuard';
@@ -36,7 +38,10 @@ it(
       onTestFailed(() => { console.error('Predictive refusal test stopped at:', phase); });
       const home = await createProtectedFirstInputHomeHarness();
       try {
-          const fixture = await home.createSession('Interrupted work', { enqueueViaAccountHttp: true, metadata: { path: engine.cwd } });
+          const metadata = writeSessionBotSettingsV1({ path: engine.cwd, bot: { kind: 'bot' as const } }, {
+              settings: { [USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID]: 'switch_then_wait' },
+          });
+          const fixture = await home.createSession('Interrupted work', { enqueueViaAccountHttp: true, metadata });
           const { sessionId } = fixture;
           const scope = { sessionId, serviceId, groupId, activeProfileId } as const;
           const pid = process.pid;
@@ -124,6 +129,7 @@ it(
               await engine.vendor.hitUsageLimit();
               await vi.waitFor(() => expect(classificationReceived).toMatchObject({
                   kind: 'usage_limit', serviceId, groupId, profileId: activeProfileId,
+                  usageLimitRecoveryPreference: 'switch_then_wait',
               }), { timeout: 8_000 });
               expect(await checkPredictive({ ...scope, reason: 'soft_threshold' })).toEqual({ status: 'allow' });
               soft = replace('soft_threshold');

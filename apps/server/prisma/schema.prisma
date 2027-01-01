@@ -56,6 +56,7 @@ model Account {
     machineGrants MachineGrant[] @relation("MachineGrantRecipient")
     createdMachineGrants MachineGrant[] @relation("MachineGrantCreator")
     machineKeyEnvelopes MachineKeyEnvelope[] @relation("MachineKeyEnvelopeRecipient")
+    acceptedArtifactRevisions ArtifactRevisionAcceptance[]
     artifactGrants ArtifactGrant[] @relation("ArtifactGrantRecipient")
     createdArtifactGrants ArtifactGrant[] @relation("ArtifactGrantCreator")
     artifactSharedFolders ArtifactSharedFolder[]
@@ -95,6 +96,8 @@ model Account {
     pqSigningPublicKey Bytes?
     /// Plain Account's nominated Broker discovery key. Existing signed permissions keep their own pin.
     plainBrokerSigningPublicKey Bytes?
+    /// A signer change that the Broker has not received yet, with its confirmations. Holds no secret.
+    brokerSignerChange Json?
     pqRecoveryRotationProofV1 Json?
     pqRecoveryHistoryCapsule Bytes?
     xWingContentPublicKey Bytes?
@@ -2182,6 +2185,8 @@ model SessionTurn {
     agentId                 String?
     agentTurnId             String?
     status                  String
+    /// Host-only terminal fact. Null means no helpers were out.
+    helpersOut              String?
     startedAt               BigInt
     updatedAt               BigInt
     terminalAt              BigInt?
@@ -3385,9 +3390,9 @@ model Machine {
     runnerContentKeyBinding Json?
     installationId     String?
     installationPublicKey Bytes?
+    /// The key every proof of this computer is checked with. Null until the computer has registered it.
+    installationMlDsa65PublicKey Bytes?
     installationXWingPublicKey Bytes?
-    /// The installation's own Ed25519 signature over its X-Wing key; public, and good for nothing else.
-    installationXWingKeySignature Bytes?
     /// Account-signed binding of these installation keys from pairing (machineInstallationBindingV1); cleared when the installation is replaced.
     installationBinding Json?
     /// Current installation key binding sealed under its Account content root.
@@ -3909,12 +3914,16 @@ model AutomationTrigger {
     observationTransport         AutomationObservationTransport?
     webhookEndpointId            String?
     observationStartsAt          DateTime?
+    checkpointedPullStartsAt     DateTime?
     watcherMachineId             String?
     watcherMachineInstallationId String?
     watcherPluginId              String?
     watcherMaterializationId     String?
     definitionEnvelope           String?
     schedulePolicyEnvelope       String?
+    chartArtifactId              String?
+    chartHeaderVersion           Int?
+    chartBodyVersion             Int?
     sessionLifecycleEventsJson  String?
     sessionLifecycleFilterJson  String?
     sessionLifecyclePolicyKind  AutomationSessionLifecyclePolicyKind?
@@ -3935,6 +3944,7 @@ model AutomationTrigger {
     phase                        String?
     mode                         String?
     onFailure                    String?
+    sharedChartNoticeRecipientsJson String?
     consentForAutomationId       String?
     consentForTriggerId          String?
     consentedWorkflowRevision    Int?
@@ -3942,6 +3952,7 @@ model AutomationTrigger {
     updatedAt                    DateTime @updatedAt
     eventSourceStatus            AutomationEventSourceStatus?
 
+    @@index([chartArtifactId, deletedAt])
     @@index([automationId, enabled, updatedAt(sort: Desc)])
     @@index([enabled, kind, eventPluginId, eventLocalId], map: "AutomationTrigger_event_lookup_idx")
     @@index([enabled, watcherMachineId, watcherMaterializationId], map: "AutomationTrigger_watcher_lookup_idx")
@@ -4028,6 +4039,7 @@ model AutomationRun {
     workflowDisplaySummaryEnvelope String?
     /// Immutable, content-free cleanup hint captured with the accepted snapshot; null for historical Runs.
     workflowHasCleanup Boolean?
+    workflowOnStop Json?
     sourceArtifactId           String?
     repositoryWorkflowLookupKey String? @db.VarChar(64)
     starterOrigin               String? @db.VarChar(64)
@@ -4038,6 +4050,8 @@ model AutomationRun {
     /// Null means no pending boundary Resume; a successful claim consumes the revision.
     workflowResumeRequestedRevision Int?
     originDeliveryAckRevision Int?
+    resultRecipientSessionId String?
+    resultRecipientEnvelope String?
     /// Owner acknowledgement of the failed terminal occurrence, independent of operational revision.
     attentionSeenFailureAt DateTime?
     /// Immutable admitted owner and encryption binding. It outlives the Account, so it is not a foreign key.
@@ -4157,6 +4171,8 @@ model AutomationRun {
     @@index([accountId, starterOrigin, createdAt(sort: Desc), id(sort: Desc)], map: "workflow_starter_origin")
     @@index([sourceArtifactId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_source_created_id_idx")
     @@index([originSessionId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_originSession_created_id_idx")
+    @@index([producedSessionId])
+    @@index([resultRecipientSessionId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_resultRecipient_created_id_idx")
     @@index([originDiscussionId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_originDiscussion_created_id_idx")
     @@index([automationId, originKind, startedAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_automation_origin_started_id_idx")
     @@index([triggerId, originKind, startedAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_trigger_origin_started_id_idx")
@@ -4677,6 +4693,11 @@ model ReviewMetadata {
     sourceSessionSeq Int?
     /// Run whose comparison the person opened to start this Review; set only at creation.
     originRunId String?
+    /// Optional person handover state for the current Review round. Review content remains in the protected artifact body.
+    handoverRecipientAccountId String?
+    handover Json?
+    /// Task address locator used to route handover actions. This grants no Task access.
+    owningTask Json?
 
     @@index([projectSourceId, state, artifactId])
     @@index([workflowId, startedAt(sort: Desc), artifactId])
@@ -4685,6 +4706,7 @@ model ReviewMetadata {
     @@index([workflowRunId])
     @@index([sourceSessionId, state, startedAt(sort: Desc), artifactId])
     @@index([originRunId])
+    @@index([handoverRecipientAccountId])
 }
 
 /// A server-readable reverse link for an admitted Workflow Run on a Review round.
@@ -4718,6 +4740,7 @@ model Artifact {
     signedInLink ArtifactSignedInLink?
     templateAcceptedVersions ArtifactTemplateAcceptedVersion[]
     revisions ArtifactRevision[]
+    revisionAcceptances ArtifactRevisionAcceptance[]
     designBuilds ArtifactDesignBuild[]
     blobs ArtifactBlob[]
     grants ArtifactGrant[]
@@ -5094,6 +5117,21 @@ model ArtifactRevision {
     @@index([bodyWrittenBy])
 }
 
+/// Acceptance of an exact current or retained body. Retention removes its fact with the body.
+model ArtifactRevisionAcceptance {
+    artifactId String
+    bodyVersion Int
+    acceptedBy String?
+    actorKind String?
+    actorId String?
+    acceptedAt DateTime @default(now())
+    artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+    acceptor Account? @relation(fields: [acceptedBy], references: [id], onDelete: SetNull)
+
+    @@id([artifactId, bodyVersion])
+    @@index([acceptedBy])
+}
+
 /// Retained comparison evidence belongs to the Design Artifact and outlives its revisions.
 model ArtifactDesignBuild {
     artifactId String
@@ -5103,6 +5141,7 @@ model ArtifactDesignBuild {
     decisions Bytes?
     decisionVersion Int @default(0)
     blobIds Json
+    audienceApproval Json?
     storedSizeBytes BigInt
     createdAt DateTime @default(now())
     deletedAt DateTime?
@@ -5387,6 +5426,8 @@ model PluginWebhookEndpoint {
     ensureRequestFingerprint          String?
     setupKind                         String?
     telegramStatusNoticeBinding       Json?
+    /// Broker permissions this Account signed for the Home's shared GitHub App.
+    brokerEventPermissions            Json?
     routingPolicy                     Json?
     routeId                           String
     route                             PluginWebhookRoute @relation("PluginWebhookRouteEndpoints", fields: [routeId], references: [id], onDelete: Restrict)
@@ -6362,7 +6403,7 @@ model EphemeralRunnerActivation {
     activationExpiresAt        DateTime?
     workspacePolicy            String
     homeServerIdentityId       String
-    activationSigningPublicKey String
+    activationSigningPublicKey String @db.Text
     authoringCommitment        String
     artifact                   Json
     endpointFactsRecipient     Json
@@ -6517,6 +6558,7 @@ model DeploymentVersion {
     revision Int @default(1)
     serving Json?
     countedPlan Json?
+    steps Json?
     countedResults Json?
     contentArtifactId String?
     contentArtifact Artifact? @relation(fields: [contentArtifactId], references: [id], onDelete: SetNull)
@@ -6525,6 +6567,7 @@ model DeploymentVersion {
     createdByAccountId String?
     createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
     lastAskedOnDay String?
+    askedByMask Int @default(0)
     keptOnPurpose Boolean @default(false)
     history DeploymentVersionHistory[]
     createdAt DateTime @default(now())

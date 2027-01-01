@@ -23,7 +23,7 @@ import { getActivePrismaRuntime } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { sessionRecipientPublicationResult, type SessionRecipientPublicationResult } from "@/app/session/changeTracking/sessionRecipientPublicationResult";
-import { acquireSessionAccountCursorLocksInTx, readSessionAccountCursorAudienceInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { acquireSessionAccountCursorLocksInTx, readSessionAccountCursorAudienceInTx, resolveSessionAccountAdmissionIntent } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import {
     updateSessionRuntimeActivityProjection,
     writeSessionRuntimeActivityObserverLossInTx,
@@ -419,9 +419,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
         throw new TransactionReplayRequiredError('automation-idle-pool-placement-changed');
     };
     return await inTx(async (tx) => {
-        await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], {
-            readAdditionalAccountIdsInTx: currentTx => readSessionProviderBrokerCustodianAccountIdsInTx(currentTx, sessionIds),
-        });
+        await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], { includeLifecyclePublications: true });
         const select = withSessionContentSelect({
             id: true, ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT, ...sessionActivityBadgeSelect,
             lastActiveAt: true, publisherGeneration: true, latestTurnId: true, projectKey: true,
@@ -867,17 +865,15 @@ function machineTerminalPublicationAudience(sessionIds: readonly string[], delet
 export async function readInstalledMachinePublisherAudienceInTx(
     tx: Tx,
     scope: InstalledMachinePublisherScope,
-): Promise<Readonly<{ publishers: readonly InstalledMachinePublisher[]; accountIds: readonly string[] }>> {
+): Promise<Readonly<{ publishers: readonly InstalledMachinePublisher[]; accountIds: readonly string[];
+    accountFenceIntent?: 'exclusive' }>> {
     const publishers = await readInstalledMachinePublishersInTx(tx, scope);
     const sessionIds = publishers.map(({ binding }) => binding.sessionId);
-    const accountIds = sessionIds.length === 0 ? [] : (await readSessionAccountCursorAudienceInTx(tx, sessionIds, [],
-        machineTerminalPublicationAudience(sessionIds, scope.deleted))).accountIds;
-    return { publishers, accountIds };
-}
-
-/** Include the stopped guest's Session audience in the containing publication admission. */
-export async function readInstalledMachinePublisherAccountIdsInTx(tx: Tx, scope: InstalledMachinePublisherScope): Promise<readonly string[]> {
-    return (await readInstalledMachinePublisherAudienceInTx(tx, scope)).accountIds;
+    if (sessionIds.length === 0) return { publishers, accountIds: [] };
+    const audience = await readSessionAccountCursorAudienceInTx(tx, sessionIds, [],
+        machineTerminalPublicationAudience(sessionIds, scope.deleted));
+    const intent = resolveSessionAccountAdmissionIntent(undefined, audience);
+    return { publishers, accountIds: audience.accountIds, ...(intent === 'exclusive' ? { accountFenceIntent: intent } : {}) };
 }
 
 /** Read the same exact installed-publisher identities before native terminal reporting enters its write transaction. */

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -10,10 +12,8 @@ import { createActionExecutor } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import tweetnacl from 'tweetnacl';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -67,7 +67,7 @@ describe('Source Actions through the CLI Account front door', () => {
         features: { sessions: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: 'source-home-identity' } },
       })));
       const signed = scenario !== 'bearer';
-      const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+      const keys = installationKeyPairFixture(new Uint8Array(32).fill(9));
       const target = { kind: 'session' as const, sessionId: 'source-session' };
       // The issued Home response is a network fixture; request signing and the Source/CLI owners stay real.
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'never-copy-signed-proof', binding: {
@@ -178,7 +178,7 @@ describe('Source Actions through the CLI Account front door', () => {
         admitted = await admitRequesterAccountActionContext({ authorization, credentials: { token: bobToken, encryption: null },
           serverId: profileId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl, isCurrent: async () => current });
         if (!admitted) throw new Error('Requester Account custody unavailable');
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
           serverId: profileId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl, target,
           installationId: 'source-installation', privateKey: keys.secretKey, isCurrent: admitted.isCurrent });
@@ -284,7 +284,7 @@ describe('Source Actions through the CLI Account front door', () => {
   });
 
   it('uses admitted foreign requester signatures for metadata without a custodian credential or Artifact fallback', async () => {
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(9));
     const target = { kind: 'session' as const, sessionId: 'source-session' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-requester-authorization', binding: {
       accountId: 'foreign-requester', principalId: 'foreign-requester', credentialId: 'requester-token', grant: API_TOKEN_FULL_GRANT_V1,
@@ -410,16 +410,23 @@ describe('Source Actions through the CLI Account front door', () => {
   });
 
   it('retains the caller create request key across explicit recovery without replacing it with an Action invocation id', async () => {
-    const request = vi.spyOn(axios, 'request').mockRejectedValueOnce(new Error('connection_reset'))
-      .mockResolvedValueOnce({ status: 200, data: { ok: true, source, canManage: true } });
+    const createRequests: unknown[] = [];
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (config.method !== 'POST' || new URL(config.url!).pathname !== '/v1/projects/sources') {
+        return { status: 404, data: {} };
+      }
+      createRequests.push(config.data);
+      if (createRequests.length === 1) throw new Error('connection_reset');
+      return { status: 200, data: { ok: true, source, canManage: true } };
+    });
     const owner = createActionExecutor(deps());
     const input = { serverId: 'source-home', requestKey: 'same-create-intent', name: source.name, repository: source.repository };
     expect(await owner.execute('projects.sources.create', input, { surface: 'cli', bypassApprovals: true, actionRequestId: 'first-invocation' }))
       .toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(createRequests).toEqual([input]);
     expect(await owner.execute('projects.sources.create', input, { surface: 'cli', bypassApprovals: true, actionRequestId: 'recovery-invocation' }))
       .toMatchObject({ ok: true, result: { source, canManage: true } });
-    expect(request.mock.calls.map(([config]) => config.data)).toEqual([input, input]);
+    expect(createRequests).toEqual([input, input]);
   });
 
   it('admits qualified foreign Artifacts without confusing same-id local rows or borrowing saved credentials for public callers', async () => {
@@ -474,7 +481,7 @@ describe('Source Actions through the CLI Account front door', () => {
             serverUrl: peer.url, webappUrl: peer.url, createdAt: 1, updatedAt: 1, lastUsedAt: 1 }])) }));
         const { default: qualifiedAxios } = await import('axios');
         const { createCliActionDeps: createQualifiedDeps } = await import('./createCliActionDeps');
-        const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(9));
         const owner = createQualifiedDeps({ token, credentials: { token, encryption: null }, sessionId: 'source-session',
           mode: 'plain', ctx: null, serverId: local.id, serverHttpBaseUrl: local.url,
           serverIdentityId: 'source-home-identity', externalActionMachineRequestPrivateKey: keys.secretKey,

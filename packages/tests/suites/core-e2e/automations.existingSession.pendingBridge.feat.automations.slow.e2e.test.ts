@@ -1,29 +1,22 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import {
+  AutomationDefinitionDetailSchema,
+  AutomationV3RunMutationResponseSchema,
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+  deriveWorkflowSessionInputLocalIdV2,
+  AutomationV3RunDetailSchema,
+} from '@happier-dev/protocol';
+import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { createAutomationWorkflowRecipeFixture } from '../../../../apps/server/sources/testkit/automationWorkflowRecipe';
 
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createTestAuth } from '../../src/testkit/auth';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
-import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { fakeClaudeFixturePath, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
-
-type AutomationDefinitionResponse = Readonly<{
-  id: string;
-  targetType: 'existingSession';
-}>;
-
-type AutomationRunResponse = Readonly<{
-  id: string;
-  state: string;
-  producedSessionId: string | null;
-  errorCode: string | null;
-}>;
 
 type SessionMessagesResponse = Readonly<{
   messages: ReadonlyArray<Readonly<{
@@ -44,6 +37,9 @@ async function requestJson<T>(params: {
     method: params.method ?? 'GET',
     headers: {
       Authorization: `Bearer ${params.token}`,
+      ...buildAccountStoredContentCompatibilityHttpHeadersV1(
+        CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+      ),
       ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
     },
     ...(hasBody ? { body: JSON.stringify(params.body) } : {}),
@@ -57,101 +53,35 @@ async function requestJson<T>(params: {
 }
 
 describe('core e2e: existing_session automation target', () => {
-  let server: StartedServer | null = null;
-  let daemon: StartedDaemon | null = null;
-
-  afterEach(async () => {
-    await daemon?.stop().catch(() => {});
-    daemon = null;
-    await server?.stop().catch(() => {});
-    server = null;
-  });
+  let fixture: Awaited<ReturnType<typeof startProjectDaemonFixture>> | undefined;
+  afterEach(async () => { await fixture?.stop(); fixture = undefined; });
 
   it('admits the Run-owned prompt through the daemon into an existing Session', async () => {
     const testDir = run.testDir('automations-existing-session-pending-bridge');
-    server = await startServerLight({
-      testDir,
-      dbProvider: 'sqlite',
-      extraEnv: {
-        HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
-      },
+    const features = {
+      HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+      HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
+    };
+    fixture = await startProjectDaemonFixture({
+      testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal',
+      serverEnv: features, daemonEnv: features,
     });
-    const auth = await createTestAuth(server.baseUrl);
-
-    const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
-    const workspaceDir = resolve(join(testDir, 'workspace'));
-    await mkdir(daemonHomeDir, { recursive: true });
-    await mkdir(workspaceDir, { recursive: true });
-
-    const daemonAuth = await seedCliAuthForTestAccount({
-      cliHome: daemonHomeDir,
-      serverUrl: server.baseUrl,
-      auth,
-      mode: 'tokenOnly',
+    const owner = await fixture.createAccount('pending-bridge-owner', { encryptionMode: 'plain' });
+    const { auth } = owner;
+    const server = fixture.server;
+    const fakeClaudeLogPath = join(testDir, 'fake-claude.jsonl');
+    const machine = await fixture.enrollDaemon(owner, { env: {
+      HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
+      HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLogPath,
+      HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
+    } });
+    const { workspaceDir, target: { machineId } } = machine;
+    const registered = await requestJson<{ machine: { id: string } }>({
+      baseUrl: server.baseUrl, token: auth.token, path: `/v1/machines/${encodeURIComponent(machineId)}`,
     });
-    const fakeClaudePath = fakeClaudeFixturePath();
-    const fakeClaudeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
-
-    daemon = await startTestDaemon({
-      testDir,
-      happyHomeDir: daemonHomeDir,
-      env: {
-        ...process.env,
-        CI: '1',
-        HAPPIER_VARIANT: 'dev',
-        HAPPIER_DISABLE_CAFFEINATE: '1',
-        HAPPIER_HOME_DIR: daemonHomeDir,
-        HAPPIER_SERVER_URL: server.baseUrl,
-        HAPPIER_WEBAPP_URL: server.baseUrl,
-        HAPPIER_CLAUDE_PATH: fakeClaudePath,
-        HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLogPath,
-        HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
-        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
-        HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
-      },
-    });
-
-    await waitForApi(async () => {
-      const machine = await requestJson<{ id: string }>({
-        baseUrl: server!.baseUrl,
-        token: auth.token,
-        path: `/v1/machines/${encodeURIComponent(daemonAuth.machineId)}`,
-      });
-      return machine.id === daemonAuth.machineId;
-    }, { timeoutMs: 60_000, context: 'Automation daemon machine registration' });
-
-    const controlToken = (daemon.state as { controlToken?: string }).controlToken;
-    const spawnRes = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
-      port: daemon.state.httpPort,
-      path: '/spawn-session',
-      controlToken,
-      body: {
-        directory: workspaceDir,
-        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-        terminal: { mode: 'plain' },
-        environmentVariables: {
-          HAPPIER_HOME_DIR: daemonHomeDir,
-          HAPPIER_SERVER_URL: server.baseUrl,
-          HAPPIER_WEBAPP_URL: server.baseUrl,
-          HAPPIER_VARIANT: 'dev',
-          HAPPIER_DISABLE_CAFFEINATE: '1',
-          HAPPIER_CLAUDE_PATH: fakeClaudePath,
-          HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLogPath,
-          HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
-          HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
-        },
-      },
-    });
-    expect(spawnRes.status).toBe(200);
-    expect(spawnRes.data.success).toBe(true);
-    const sessionId = spawnRes.data.sessionId;
-    expect(typeof sessionId).toBe('string');
-    if (typeof sessionId !== 'string' || sessionId.length === 0) {
-      throw new Error('Missing sessionId from daemon spawn-session');
-    }
+    expect(registered.machine.id).toBe(machineId);
+    const { sessionId } = await fixture.assertKnownGoodSessionControl(owner, machine, { permissionMode: 'default' });
 
     await waitForFakeClaudeInvocation(
       fakeClaudeLogPath,
@@ -162,7 +92,7 @@ describe('core e2e: existing_session automation target', () => {
     const prompt = 'E2E_AUTOMATION_EXISTING_SESSION_PENDING_BRIDGE';
     const automationId = 'e2e-existing-session-pending-bridge';
     const triggerId = 'e2e-existing-session-pending-bridge-schedule';
-    const created = await requestJson<AutomationDefinitionResponse>({
+    const created = AutomationDefinitionDetailSchema.parse(await requestJson<unknown>({
       baseUrl: server.baseUrl,
       token: auth.token,
       path: '/v3/automations',
@@ -184,47 +114,51 @@ describe('core e2e: existing_session automation target', () => {
             },
           },
         }],
-        executionRecipe: {
-          v: 1,
+        executionRecipe: createAutomationWorkflowRecipeFixture({
           templateVersion: 1,
-          template: { t: 'plain', v: { v: 1, prompt } },
-          triggerEvidence: null,
-          target: { kind: 'existingSession', sessionId },
-        },
-        assignments: [{ machineId: daemonAuth.machineId, enabled: true, priority: 1 }],
+          directory: workspaceDir,
+          prompt,
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+          conversation: { kind: 'existing_session', sessionId, machineId },
+        }),
+        assignments: [{ machineId, enabled: true, priority: 1 }],
       },
-    });
+    }));
     expect(created.id).toBe(automationId);
-    expect(created.targetType).toBe('existingSession');
 
-    const runNow = await requestJson<{ run: AutomationRunResponse }>({
+    const runNow = AutomationV3RunMutationResponseSchema.parse(await requestJson<unknown>({
       baseUrl: server.baseUrl,
       token: auth.token,
       path: `/v3/automations/${encodeURIComponent(created.id)}/run-now`,
       method: 'POST',
-    });
-    expect(runNow.run.state).toBe('queued');
+    }));
+    expect(runNow.workflowRun).toEqual({ recipeKind: 'workflow-v2', workflowRunId: runNow.run.id });
 
     await waitForApi(async () => {
-      const current = await requestJson<AutomationRunResponse>({
-        baseUrl: server!.baseUrl,
+      const current = AutomationV3RunDetailSchema.parse(await requestJson<unknown>({
+        baseUrl: server.baseUrl,
         token: auth.token,
         path: `/v3/automations/${encodeURIComponent(created.id)}/runs/${encodeURIComponent(runNow.run.id)}`,
-      });
+      }));
       if (current.state !== 'succeeded' && current.state !== 'failed' && current.state !== 'cancelled') {
         return false;
       }
       return true;
     }, { timeoutMs: 90_000, context: 'Automation Run terminal settlement' });
 
-    const terminal = await requestJson<AutomationRunResponse>({
+    const terminal = AutomationV3RunDetailSchema.parse(await requestJson<unknown>({
       baseUrl: server.baseUrl,
       token: auth.token,
       path: `/v3/automations/${encodeURIComponent(created.id)}/runs/${encodeURIComponent(runNow.run.id)}`,
-    });
-    expect(terminal.state).toBe('succeeded');
-    expect(terminal.producedSessionId).toBe(sessionId);
-    expect(terminal.errorCode).toBeNull();
+    }));
+    expect(terminal).toMatchObject({ state: 'succeeded', errorCode: null });
+
+    const listed = await owner.execute('workflow.run.invocations.list', { runId: runNow.run.id, includeContent: true });
+    if (!listed.ok) throw new Error(`Pending bridge Workflow invocations: ${listed.errorCode}`);
+    const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(listed.result);
+    const step = invocationDetails?.find((entry) => entry.progress.blockKind === 'step');
+    if (!step) throw new Error('Pending bridge Workflow has no step invocation');
+    expect(step.progress.execution).toMatchObject({ sessionId });
 
     await waitForFakeClaudeUserText(
       fakeClaudeLogPath,
@@ -232,10 +166,12 @@ describe('core e2e: existing_session automation target', () => {
       { timeoutMs: 90_000, pollMs: 100 },
     );
 
-    const expectedLocalId = `automation:run:${runNow.run.id}`;
+    const expectedLocalId = deriveWorkflowSessionInputLocalIdV2({
+      purpose: 'invocation', runId: runNow.run.id, invocationRecordId: step.index.id,
+    });
     await waitForApi(async () => {
       const messages = await requestJson<SessionMessagesResponse>({
-        baseUrl: server!.baseUrl,
+        baseUrl: server.baseUrl,
         token: auth.token,
         path: `/v1/sessions/${encodeURIComponent(sessionId)}/messages?limit=100`,
       });
@@ -255,7 +191,8 @@ describe('core e2e: existing_session automation target', () => {
         t: 'plain',
         v: expect.objectContaining({
           role: 'user',
-          content: expect.objectContaining({ type: 'text', text: prompt }),
+          // The stored record contains the Workflow-rendered prompt.
+          content: expect.objectContaining({ type: 'text', text: expect.stringContaining(prompt) }),
         }),
       }),
     );

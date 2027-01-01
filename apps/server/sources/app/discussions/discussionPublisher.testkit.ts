@@ -15,8 +15,9 @@ export const plainMachine = (accountId: string) => db.machine.create({ data: { i
 
 export async function publisherSocket(accountId: string, sessionId: string, runner?: Readonly<{
     machineId: string; principal: VerifiedEphemeralSessionRunnerPrincipal;
-}>) {
-    const machine = runner ? await db.machine.findUniqueOrThrow({ where: { id: runner.machineId } }) : await plainMachine(accountId);
+}>, ownMachineId?: string) {
+    const machineId = runner?.machineId ?? ownMachineId;
+    const machine = machineId ? await db.machine.findUniqueOrThrow({ where: { id: machineId } }) : await plainMachine(accountId);
     if (!runner) await db.accessKey.create({ data: { accountId, machineId: machine.id, sessionId, data: 'encrypted' } });
     const socket = createAuthenticatedFakeSocket(runner ? { data: { ephemeralRunnerAdmission: { kind: 'session-runtime', principal: runner.principal } } } : {});
     const presence = createSessionPublisherPresence();

@@ -31,7 +31,7 @@ import {
 import { CaptureQueryDetail, formatHappierDuration, mergeCaptureHistory } from '@happier-dev/plugin-ui/components';
 import { isPluginUiAccessDeniedCode } from '@happier-dev/plugin-ui/actionSettlement';
 import { HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
-import type { PluginUiResourceError, PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
+import type { PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -54,6 +54,7 @@ import { DeploymentTelemetryComparison } from './DeploymentTelemetryComparison';
 import { useDeploymentTelemetryBrief, type TelemetryBriefCheckout } from './useDeploymentTelemetryBrief';
 import { TelemetryAppLlmCalls } from './TelemetryAppLlmCalls';
 import { useTelemetryCaptureLogFilters } from './useTelemetryCaptureLogFilters';
+import { captureResourceFailure, useTelemetryCaptureStatus } from './useTelemetryCaptureStatus';
 import { ProductAnalyticsTab } from './productAnalytics/ProductAnalyticsTab';
 import { readProductEventsEndpoint, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { TelemetryExceptionSummary } from './TelemetryExceptionSummary';
@@ -86,7 +87,6 @@ import {
   useTelemetryCaptureEndpointSelection,
   createTelemetryCaptureTransport,
   readTelemetryCaptureListSnapshot,
-  readTelemetryCaptureStatusSnapshot,
   type TelemetryCaptureListPage,
   type TelemetryCaptureListSnapshot,
   telemetryCaptureFailure,
@@ -113,6 +113,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     environmentName: string;
     active?: boolean;
     initialTelemetryTab?: TelemetryTabEntry;
+    initialFunnelId?: string;
     openTelemetrySetup?: boolean;
     /** The Machine whose outage the enclosing Environment banner already names. */
     announcedOfflineMachineId?: string;
@@ -190,6 +191,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
           environmentName={props.environmentName}
           servingDeploymentId={props.servingDeploymentId}
           eventsEndpoint={eventsEndpoint}
+          initialFunnelId={props.initialFunnelId}
         />
       </>);
     }
@@ -227,6 +229,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       announcedOfflineMachineId={props.announcedOfflineMachineId}
       active={props.active ?? true}
       initialTelemetryTab={props.initialTelemetryTab}
+      initialFunnelId={props.initialFunnelId}
       telemetryApplied={props.telemetryApplied}
       servingDeploymentId={props.servingDeploymentId}
       hostedDeploymentPluginId={props.hostedDeploymentPluginId}
@@ -262,6 +265,7 @@ function HostedProductAnalyticsPanel(
     environmentName: string;
     servingDeploymentId?: string | null;
     eventsEndpoint: ProductEventsEndpoint;
+    initialFunnelId?: string;
     onChanged: () => void;
     onOpenSettings: (() => void) | null;
   }>,
@@ -320,7 +324,8 @@ function HostedProductAnalyticsPanel(
     <PageContentColumn testID="project-deployments.telemetry.hosted-analytics">
       <View style={[styles.panel, styles.productPanel]}>
         <CoreCollectionScope translationNamespace="plugins.telemetry">
-          <ProductAnalyticsTab
+          <ProductAnalyticsTab key={props.initialFunnelId}
+            initialFunnelId={props.initialFunnelId}
             reads={reads}
             active={active}
             environmentName={props.environmentName}
@@ -376,36 +381,6 @@ const CAPTURE_PROJECTIONS = {
   logs: captureProjection('logs'),
   queries: captureProjection('queries'),
 } satisfies Record<TelemetryCaptureList, PluginUiResourceProjection<TelemetryCaptureListSnapshot>>;
-const CAPTURE_STATUS_PROJECTION = {
-  decode: ({ bytes }: Readonly<{ bytes: Uint8Array }>) => readTelemetryCaptureStatusSnapshot(bytes),
-};
-
-function captureResourceFailure(error: PluginUiResourceError | undefined) {
-  return error ? telemetryCaptureFailure({ ...error, ok: false,
-    errorCode: error.code ?? 'telemetry_unavailable', error: error.message }) : null;
-}
-
-export function useTelemetryCaptureStatus(
-  lifetime: ServerAccountScopeLifetime | null,
-  reads: TelemetryCaptureReads | null,
-  active: boolean,
-  options?: Readonly<{ follow?: boolean; admissionKey?: string; refreshOnReveal?: boolean }>,
-) {
-  const { createResourceClient } = React.useContext(TelemetryCaptureTransportContext);
-  const reference = React.useMemo(() => reads?.statusReference() ?? null, [reads]);
-  const resource = useMachineServiceResource({
-    accountLifetime: lifetime,
-    reference,
-    targetMachineId: reads?.targetMachineId,
-    active,
-    follow: options?.follow ?? false,
-    retainSettledFinite: !options?.follow && !options?.refreshOnReveal,
-    admissionKey: options?.admissionKey,
-    projection: CAPTURE_STATUS_PROJECTION,
-    createClient: createResourceClient,
-  });
-  return { resource, failure: captureResourceFailure(resource?.error) };
-}
 
 const endpointKey = (item: DatabaseCaptureEndpointV1) => JSON.stringify([item.serviceName, item.method, item.route]);
 const summaryKey = (item: DatabaseCaptureSummaryV1) => item.id;
@@ -529,6 +504,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   announcedOfflineMachineId?: string;
   active: boolean;
   initialTelemetryTab?: TelemetryTabEntry;
+  initialFunnelId?: string;
   telemetryApplied?: boolean;
   servingDeploymentId?: string | null;
   hostedDeploymentPluginId?: string;
@@ -575,8 +551,10 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
     () => tabIds.map(id => ({ id, label: TAB_LABELS[id]() })),
     [tabIds, locale],
   );
-  const [selection, setSelection] = React.useState<{ entry: TelemetryTabEntry | undefined; tab: TelemetryTab } | null>(null);
-  const chosenTab = selection && selection.entry === props.initialTelemetryTab ? selection.tab : props.initialTelemetryTab ?? 'endpoints';
+  const [selection, setSelection] = React.useState<{ entry: TelemetryTabEntry | undefined; funnelId: string | undefined; tab: TelemetryTab } | null>(null);
+  const { initialTelemetryTab, initialFunnelId } = props;
+  const chosenTab = selection && selection.entry === initialTelemetryTab && selection.funnelId === initialFunnelId
+    ? selection.tab : initialTelemetryTab ?? 'endpoints';
   // The Insights lens prefers Metrics. Only an ordinary tab selection falls back to Endpoints.
   const tab = chosenTab === 'metricsOrLlm'
     ? (['metrics', 'llmCalls'] as const).find(id => tabIds.includes(id)) ?? null
@@ -590,7 +568,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
     reads: TelemetryCaptureReads;
     selection: TelemetryAppLlmCallSelection;
   }> | null>(null);
-  const onSelectTab = React.useCallback((id: TelemetryTab) => { setSelection({ entry: props.initialTelemetryTab, tab: id }); setOpenTrace(null); closeEndpoint(); }, [props.initialTelemetryTab, closeEndpoint]);
+  const onSelectTab = React.useCallback((id: TelemetryTab) => { setSelection({ entry: initialTelemetryTab, funnelId: initialFunnelId, tab: id }); setOpenTrace(null); closeEndpoint(); }, [initialTelemetryTab, initialFunnelId, closeEndpoint]);
   const onSelectWindow = React.useCallback((id: WindowId) => { setWindowId(id); setOpenTrace(null); }, []);
   const { resource: collectorStatus, failure: statusFailure } = useTelemetryCaptureStatus(
     lifetime, active && (demandCollectorStatus || tab === 'product') ? reads : null, active, {
@@ -774,7 +752,8 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
       selection={llmSelection}
       onSelect={selection => setLlmFilter({ reads, selection })} {...(addTelemetry ? { onAddWithAgent: addTelemetry } : {})} />
   ) : productPage && reads && props.eventsEndpoint && props.environmentName !== undefined ? (
-    <ProductAnalyticsTab key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
+    <ProductAnalyticsTab key={JSON.stringify([lifetime?.scope, environment.id, collectorId, initialFunnelId])}
+      initialFunnelId={initialFunnelId}
       reads={reads} active={active} environmentName={props.environmentName} collectorName={machine}
       window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
       refreshKey={collectorStatus?.pending === 'initial' ? undefined : status?.capabilityLastSampleAt?.events ?? null}

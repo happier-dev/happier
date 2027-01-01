@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -335,7 +336,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
         }
         if (path === '/v1/features/authenticated') {
           featuresCount++;
-          return res.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_p2a' } } }));
+          return res.end(JSON.stringify({ features: {}, capabilities: { ...${JSON.stringify(CURRENT_HOME_CAPABILITIES)}, serverIdentity: { serverIdentityId: 'srv_p2a' } } }));
         }
         if (path === '/v2/account/settings') {
           return res.end(JSON.stringify({ version: 1, content: { t: 'plain', v: {} } }));
@@ -572,7 +573,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           return res.end(JSON.stringify({ ok: true, result: { plugins: [] } }));
         }
         if (path === '/v1/features/authenticated') {
-          return res.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_p2a' } } }));
+          return res.end(JSON.stringify({ features: {}, capabilities: { ...${JSON.stringify(CURRENT_HOME_CAPABILITIES)}, serverIdentity: { serverIdentityId: 'srv_p2a' } } }));
         }
         if (path === '/v2/account/settings') {
           const settings = accountSettingsDisabled
@@ -766,7 +767,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
           return res.end(JSON.stringify({ ok: true, result: { plugins: [] } }));
         }
         if (path === '/v1/features/authenticated') {
-          return res.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_p2a' } } }));
+          return res.end(JSON.stringify({ features: {}, capabilities: { ...${JSON.stringify(CURRENT_HOME_CAPABILITIES)}, serverIdentity: { serverIdentityId: 'srv_p2a' } } }));
         }
         if (path === '/v2/account/settings') {
           return res.end(JSON.stringify({ version: 1, content: { t: 'plain', v: {} } }));

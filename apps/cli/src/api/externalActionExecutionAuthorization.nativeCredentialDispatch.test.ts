@@ -1,11 +1,12 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { dispatchOriginalAccountAction, resolveExternalActionRootInvocationAuthority } from './externalActionExecutionAuthorization';
@@ -43,7 +44,7 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
   const source = await createTeamCredentialNativeProviderSourceFixture();
   const prepared: NonNullable<Awaited<ReturnType<typeof prepareRequesterAccountActionContext>>>[] = [];
   try {
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(71));
   const projected = await source.services.projectModels(source.request);
   if (projected.status !== 'success') throw new Error('Expected real source catalog');
   const group = projected.groups[0];
@@ -82,7 +83,7 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
   } });
   const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'srv_home', custodianAccountId: 'company',
     enrollmentAccountId: 'member', controller: { machineId: 'controller', installationId: 'controller-installation' },
-    controllerAccess: { custodian: { accountId: 'company' }, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') },
+    controllerAccess: { custodian: { accountId: 'company' }, installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url') },
     enrolledMachineId: 'guest', launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
     allocation: 'bound', resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
     creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,

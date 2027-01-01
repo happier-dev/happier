@@ -6,7 +6,7 @@ import { RPC_METHODS } from '../../rpc/methods.js';
 import { MachineInstallationProofV1Schema } from '../../machines/identity/installationIdentity.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
-import { decodeBase64, decodeCanonicalPaddedBase64, encodeBase64 } from '../../crypto/base64.js';
+import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionExecutionAuthorizationV1, RequesterRunTeamCredentialSelectionV1 } from '../../actions/externalActionApi.js';
 import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { isSessionActionChildCreationRootV1 } from './sessionCreationActionIdsV1.js';
@@ -16,16 +16,13 @@ import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferen
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference, SecretReferenceOverlayV1Schema, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediation/strictBase64Url.js';
-import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema,
+import { MachineInstallationMlDsa65PublicKeySchema, MachineInstallationXWingPublicKeySchema,
   type MachineInstallationBindingPayloadV1 } from '../../machines/identity/installationKeySchemas.js';
-import { verifyMachineInstallationXWingKeyV1 } from '../../machines/identity/installationXWingKeySignatureV1.js';
-import { ED25519_PUBLIC_KEY_BYTES, isValidEd25519PublicKey } from '../../crypto/ed25519.js';
 import type { InstallationRecipientV1 } from './sessionRequesterBootstrapV1.js';
 import type { SessionDataKeyCipher } from '../../crypto/sessionDataKeyBundleV0.js';
 import type { MachineSessionSecretGrantContentV1, SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
 import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machineSecretGrantV1.js';
 import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
-import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { findAssignedProviderModelCredentialBinding, readTeamCredentialProviderModelSelection, SessionTeamCredentialBindingIntentsV1Schema, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
@@ -35,8 +32,10 @@ import { projectConnectedAccountLendableMaterialV1, readPersonalConnectedAccount
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { JsonValue } from '../../json/strictJsonValue.js';
-import { TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1, teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
-import { projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import { teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
+import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '../../crypto/pairingProvisioning.js';
+import { isPluginError } from '../../plugins/errorPredicate.js';
 import { SessionRuntimeTeamCredentialDenialDetailsV1Schema } from '../control/runtimeIssueV1.js';
 import type { SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
 import { startsWithoutRequesterAccountKeyV1 } from './enrolledWorkflowRunStepV1.js';
@@ -54,6 +53,7 @@ type RestrictedSessionRuntimeCallV1 = Readonly<{
   /**
    * Only for a step Session of the Run a computer is enrolled for, only for an input of that Run, and only
    * while the computer runs it. When a Run ends in any other way, the Home takes back its waiting tasks itself.
+   * Every other Session reads here only what became of a question a Discussion asked it.
    */
   enrolledStepInput?: true;
 }>;
@@ -79,6 +79,9 @@ export const RESTRICTED_SESSION_RUNTIME_CALLS_V1 = [
   { method: 'GET', route: '/v2/sessions/:sessionId/system-records/latest' },
   { method: 'GET', route: '/v2/sessions/:sessionId/permission-mediation-records' },
   { method: 'GET', route: '/v2/sessions/:sessionId/permission-mediation-records/:turnId/:requestId' },
+  // Only a Discussion this Session takes part in when it asks.
+  { method: 'GET', route: '/v2/sessions/:sessionId/discussions/:discussionId/messages' },
+  { method: 'GET', route: '/v2/sessions/:sessionId/discussions/:discussionId/messages/:messageId/attachments/:blobId' },
   { method: 'PATCH', route: '/v2/sessions/:sessionId', bodyMode: 'shared_editor' },
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/:localId/delivery/block' },
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/:localId/delivery/handled' },
@@ -147,14 +150,14 @@ type InstallationRecipientInput = Readonly<{
  * current key is known, the signature must match; nothing is sealed to keys it doesn't name.
  */
 export async function verifyInstallationRecipientV1({ binding, installation, managedId }: InstallationRecipientInput) {
-  const { custodianRecipient, installationBinding, installationXWingKeySignature } = installation;
+  const { custodianRecipient, installationBinding } = installation;
   if (installation.installationId !== binding.installationId) return null;
   const expected: MachineInstallationBindingPayloadV1 = {
     v: 1, homeId: binding.serverIdentityId, accountId: binding.custodianAccountId,
     machineId: binding.machineId, installationId: binding.installationId,
-    installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey,
+    installationMlDsa65Pk: installation.installationMlDsa65PublicKey, installationXWingPk: installation.installationXWingPublicKey,
   };
-  if (!custodianRecipient || !installationBinding) return { expected, installationXWingKeySignature };
+  if (!custodianRecipient || !installationBinding) return { expected };
   const { verifyAccountPqCurrentBinding } = await import('../../crypto/accountPqCurrentBinding.js');
   const custodian = await verifyAccountPqCurrentBinding(custodianRecipient.signedXWingRecipient, {
     homeId: expected.homeId, accountId: expected.accountId, ed25519Pk: custodianRecipient.recipientEd25519Pk,
@@ -165,42 +168,42 @@ export async function verifyInstallationRecipientV1({ binding, installation, man
   const accountMlDsa65Pk = custodian.binding.mlDsa65Pk;
   const delegated = step && managedId ? readMachineInstallationDelegationContextV1(installationBinding, { runId: step.runId, managedId }) : undefined;
   if (!await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk, delegated })) return null;
-  return { expected, installationXWingKeySignature };
+  return { expected };
 }
 
 /** An installation's published keys (base64url) in the form every installation sealer takes. */
 export async function loadInstallationKeysV1(keys: Readonly<{
-  installationPublicKey: string; installationXWingPublicKey: string; installationXWingKeySignature?: string | undefined;
+  installationMlDsa65PublicKey: string; installationXWingPublicKey: string;
 }>): Promise<InstallationRecipientV1> {
   const { loadXWingDraft11 } = await import('../../crypto/xWingDraft11.js');
-  return { installationPublicKey: decodeBase64(keys.installationPublicKey, 'base64url'),
-    installationXWing: { publicKey: decodeBase64(keys.installationXWingPublicKey, 'base64url'), kem: await loadXWingDraft11() },
-    installationXWingKeySignature: keys.installationXWingKeySignature };
+  return { installationMlDsa65PublicKey: decodeBase64(keys.installationMlDsa65PublicKey, 'base64url'),
+    installationXWing: { publicKey: decodeBase64(keys.installationXWingPublicKey, 'base64url'), kem: await loadXWingDraft11() } };
+}
+
+/** Read the published keys from an exact Machine row. */
+function readMachineRowRecipientKeysV1(row: Readonly<{
+  installationId?: string | null;
+  installationMlDsa65PublicKey?: unknown;
+  installationXWingPublicKey?: unknown;
+}>) {
+  const mlDsa = MachineInstallationMlDsa65PublicKeySchema.safeParse(row.installationMlDsa65PublicKey);
+  const xWing = MachineInstallationXWingPublicKeySchema.safeParse(row.installationXWingPublicKey);
+  if (!row.installationId || !mlDsa.success || !xWing.success) return null;
+  return { installationId: row.installationId, installationMlDsa65PublicKey: mlDsa.data, installationXWingPublicKey: xWing.data };
 }
 
 /** Convert an exact Machine row into the common installation sealing input. */
-export async function loadMachineRowRecipientV1(row: Readonly<{
-  installationId?: string | null;
-  installationPublicKey?: unknown;
-  installationXWingPublicKey?: unknown;
-  installationXWingKeySignature?: unknown;
-}>) {
-  if (!row.installationId || typeof row.installationPublicKey !== 'string') return null;
-  const xWing = MachineInstallationXWingPublicKeySchema.safeParse(row.installationXWingPublicKey);
-  if (!xWing.success) return null;
-  const publicKey = decodeCanonicalPaddedBase64(row.installationPublicKey, ED25519_PUBLIC_KEY_BYTES, ED25519_PUBLIC_KEY_BYTES);
-  if (!publicKey || !isValidEd25519PublicKey(publicKey)) return null;
-  const signature = MachineInstallationXWingKeySignatureV1Schema.safeParse(row.installationXWingKeySignature);
-  return { installationId: row.installationId, installationXWingPublicKey: xWing.data,
-    ...await loadInstallationKeysV1({ installationPublicKey: encodeBase64(publicKey, 'base64url'),
-      installationXWingPublicKey: xWing.data, installationXWingKeySignature: signature.data }) };
+export async function loadMachineRowRecipientV1(row: Parameters<typeof readMachineRowRecipientKeysV1>[0]) {
+  const keys = readMachineRowRecipientKeysV1(row);
+  return keys && { installationId: keys.installationId, installationXWingPublicKey: keys.installationXWingPublicKey,
+    ...await loadInstallationKeysV1(keys) };
 }
 
 /** The verified recipient in the form every installation sealer takes. */
-export async function loadInstallationRecipientV1({ expected, installationXWingKeySignature }:
+export async function loadInstallationRecipientV1({ expected }:
   NonNullable<Awaited<ReturnType<typeof verifyInstallationRecipientV1>>>): Promise<InstallationRecipientV1> {
-  return loadInstallationKeysV1({ installationPublicKey: expected.installationEd25519Pk,
-    installationXWingPublicKey: expected.installationXWingPk, installationXWingKeySignature });
+  return loadInstallationKeysV1({ installationMlDsa65PublicKey: expected.installationMlDsa65Pk,
+    installationXWingPublicKey: expected.installationXWingPk });
 }
 
 /** The computer the Home named beside this authorization, checked; null when it named none or its keys don't match. */
@@ -210,22 +213,20 @@ export async function readAuthorizationRecipientV1({ binding, installationRecipi
   return verified ? await loadInstallationRecipientV1(verified) : null;
 }
 
-/** Background content from a plain guest requires the computer owner's proof. */
-export async function readProvenAuthorizationRecipientV1({ binding, installationRecipient }:
+/**
+ * The installation that receives a plain guest's background start: the one the Home named, `missing` when it named none.
+ * A binding must match when the owner's current key can check it. An owner who turned encryption off or hasn't finished its
+ * setup has no such key: the computer is used as named, also when an earlier binding is still there.
+ */
+export async function readBackgroundStartRecipientV1({ binding, installationRecipient }:
   Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'installationRecipient'>): Promise<
-    { kind: 'verified'; recipient: InstallationRecipientV1 } | { kind: 'missing' } | { kind: 'invalid' }
+    { kind: 'available'; recipient: InstallationRecipientV1 } | { kind: 'missing' } | { kind: 'invalid' }
   > {
   if (!installationRecipient) return { kind: 'missing' };
-  const installationPublicKey = decodeBase64(installationRecipient.installationPublicKey, 'base64url');
-  const signature = installationRecipient.installationXWingKeySignature;
-  if (installationRecipient.installationId !== binding.installationId || !isValidEd25519PublicKey(installationPublicKey)
-    || (signature !== undefined && !verifyMachineInstallationXWingKeyV1({
-      ...installationRecipient, installationPublicKey, signature,
-    }))) return { kind: 'invalid' };
-  if (!installationRecipient.installationBinding) return { kind: 'missing' };
-  if (!installationRecipient.custodianRecipient) return { kind: 'invalid' };
+  if (installationRecipient.installationId !== binding.installationId
+    || !MachineInstallationMlDsa65PublicKeySchema.safeParse(installationRecipient.installationMlDsa65PublicKey).success) return { kind: 'invalid' };
   const verified = await verifyInstallationRecipientV1({ binding, installation: installationRecipient });
-  return verified ? { kind: 'verified', recipient: await loadInstallationRecipientV1(verified) } : { kind: 'invalid' };
+  return verified ? { kind: 'available', recipient: await loadInstallationRecipientV1(verified) } : { kind: 'invalid' };
 }
 
 type GuestSessionInstallationRecipientInput = Readonly<{
@@ -240,6 +241,16 @@ export async function verifyGuestSessionInstallationRecipientV1(input: GuestSess
   if (binding.accountId === binding.custodianAccountId
     || installation.accessClass !== 'full' && (!installation.custodianRecipient || !installation.installationBinding)) return null;
   return verifyInstallationRecipientV1(input);
+}
+
+/** Verify a Full installation named by the existing exact Machine publication. */
+export async function verifyFullGuestSessionMachineRowRecipientV1(
+  binding: GuestSessionInstallationRecipientInput['binding'],
+  row: Parameters<typeof readMachineRowRecipientKeysV1>[0] & Readonly<{ accessClass?: string }>,
+): ReturnType<typeof verifyGuestSessionInstallationRecipientV1> {
+  const keys = readMachineRowRecipientKeysV1(row);
+  return keys && row.accessClass === 'full'
+    ? await verifyGuestSessionInstallationRecipientV1({ binding, installation: { ...keys, accessClass: 'full' } }) : null;
 }
 
 type RestrictedSpawnRecipientInput = Readonly<{
@@ -486,7 +497,7 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
     const subject = { v: 1 as const, kind: 'session' as const, ...target, credential };
     const key = machineSecretGrantSubjectKey(subject);
     if (sealed.has(key)) continue;
-    if (optional && (!isStart || !sessionCipher || credential.kind !== 'connectedService')) return null;
+    if (optional && (!isStart || credential.kind !== 'connectedService')) return null;
     const content = await open();
     if (content === null) {
       if (optional) continue;
@@ -516,26 +527,37 @@ type RestrictedSpawnKeyPublicationInput = Readonly<{
     => Promise<Readonly<{ status: number; ok: boolean; body: unknown }>>;
 }>;
 
+/** The start can't be published any more. A lost or unreadable answer stays an ordinary Error. */
+async function refusedSpawnPublication(code: string, message: string): Promise<Error> {
+  const { restorePluginErrorFromWire } = await import('../../plugins/errors.js');
+  return restorePluginErrorFromWire({ name: 'PluginError', code, message });
+}
+
+async function failedAccessKeyPublication(status: number, message: string): Promise<Error> {
+  return status === 404 ? refusedSpawnPublication('session_unavailable', message)
+    : status === 409 ? refusedSpawnPublication('machine_unavailable', message) : new Error(message);
+}
+
 /** Bind the started Session to its Machine, with an encrypted Session's key sealed to that installation. */
 export async function publishRestrictedSpawnSessionKeyV1(input: RestrictedSpawnKeyPublicationInput): Promise<void> {
   const { authorization: { binding }, installation, sessionId, dataKey, managedId, randomBytes, checkCurrent, request } = input;
   const path = `/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(binding.machineId)}`;
   const machineEnvelope = dataKey ? await sealRestrictedSpawnSessionDataKeyV1({ binding, installation, sessionId, dataKey, managedId, randomBytes }) : null;
-  if (binding.accountEncryptionMode === 'e2ee' && !machineEnvelope) throw new Error('Session Machine recipient unavailable');
+  if (binding.accountEncryptionMode === 'e2ee' && !machineEnvelope) throw await refusedSpawnPublication('machine_unavailable', 'Session Machine recipient unavailable');
   const envelopeFields = machineEnvelope ? { machineEnvelope: encodeBase64(machineEnvelope) } : {};
   await checkCurrent();
   const key = await request('POST', path, { data: `session-machine-control:${encodeBase64(randomBytes(16), 'base64url')}`, ...envelopeFields });
   await checkCurrent();
   const keyBody = readRecord(key.body);
   if (!(key.ok && keyBody.success === true) && !(key.status === 409 && keyBody.error === 'Access key already exists')) {
-    throw new Error(`Session Machine access-key publication failed (${key.status})`);
+    throw await failedAccessKeyPublication(key.status, `Session Machine access-key publication failed (${key.status})`);
   }
   if (key.status === 409 && machineEnvelope) {
     const repair = await request('PUT', `${path}/machine-envelope`, envelopeFields);
     await checkCurrent();
     const repairBody = readRecord(repair.body);
     if (!(repair.ok && repairBody.success === true) && !(repair.status === 409 && repairBody.error === 'machine-envelope-already-set')) {
-      throw new Error(`Session Machine key envelope publication failed (${repair.status})`);
+      throw await failedAccessKeyPublication(repair.status, `Session Machine key envelope publication failed (${repair.status})`);
     }
   }
 }
@@ -553,7 +575,7 @@ export async function publishRestrictedSpawnSessionV1(input: RestrictedSpawnKeyP
   const sealSelected = async () => {
     const grants = await sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId, selected: input.selected, randomBytes,
       sessionCipher: dataKey ? input.createSessionCipher(dataKey) : null });
-    if (!grants) throw new Error('Selected Session grants are unavailable');
+    if (!grants) throw await refusedSpawnPublication('grant_invalid', 'Selected Session grants are unavailable');
     await checkCurrent();
     return grants;
   };
@@ -567,13 +589,11 @@ export async function publishRestrictedSpawnSessionV1(input: RestrictedSpawnKeyP
     await checkCurrent();
     const result = SessionSecretGrantResultV1Schema.safeParse(published.body);
     if (published.ok && result.success && result.data.ok) return;
-    const failure = new Error(`Selected Session grant publication failed (${published.status})`);
-    const reason = result.success && !result.data.ok ? result.data.reason : undefined;
-    if (!reason) throw failure;
-    const { restorePluginErrorFromWire } = await import('../../plugins/errors.js');
+    const message = `Selected Session grant publication failed (${published.status})`;
+    if (!result.success || result.data.ok) throw new Error(message);
+    const { error, reason } = result.data;
     // Without a Team credential the refused account is the person's own.
-    throw restorePluginErrorFromWire({ name: 'PluginError', code: teamCredentialBindings?.length ? teamCredentialRefusalCodeV1(reason) : reason,
-      message: failure.message });
+    throw await refusedSpawnPublication(reason && teamCredentialBindings?.length ? teamCredentialRefusalCodeV1(reason) : reason ?? error, message);
   };
   if (teamCredentialBindings?.length) {
     await publishGrants({ operation: 'pick', sessionId, machineId: binding.machineId,
@@ -582,12 +602,12 @@ export async function publishRestrictedSpawnSessionV1(input: RestrictedSpawnKeyP
   await publishGrants(grants ?? await sealSelected());
 }
 
-/** Publication follows the committed birth. A typed Home refusal leaves that Session in place. */
+/** Publication follows the committed birth. A typed refusal leaves that Session in place; only a lost answer is unknown. */
 export function projectRestrictedSpawnPublicationFailureV1(error: unknown, sessionId: string): ActionExecuteFailure {
   const failureCause = projectActionFailureCauseV1(error, 'external_action.session_birth.publish');
   const errorCode = 'kind' in failureCause ? null : failureCause.errorCode;
-  if (errorCode && (errorCode.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)
-    || errorCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired)) {
+  if (errorCode && !isActionOutcomeUnknownErrorCodeV1(errorCode)
+    && (isPluginError(error) || errorCode === PAIRING_CONTENT_RELINK_REQUIRED)) {
     const teamCredential = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse(
       readRecord(readRecord(error).details).teamCredential,
     ).data;

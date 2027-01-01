@@ -24,27 +24,46 @@ import { writeCredentialsTokenOnly } from '@/persistence';
 import { handleAuthWait } from './auth/wait';
 import { handleAuthCliCommand } from './auth';
 
-// Hoisted passthrough: one test substitutes the features snapshot without
-// resetting the module graph that the other tests' static imports share.
-const featuresSnapshot = vi.hoisted(() => ({ next: null as null | (() => Promise<unknown>) }));
-vi.mock('@/features/serverFeaturesClient', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/features/serverFeaturesClient')>();
-  return {
-    ...actual,
-    fetchServerFeaturesSnapshot: (...args: Parameters<typeof actual.fetchServerFeaturesSnapshot>) => {
-      const substitute = featuresSnapshot.next;
-      return substitute
-        ? substitute() as ReturnType<typeof actual.fetchServerFeaturesSnapshot>
-        : actual.fetchServerFeaturesSnapshot(...args);
-    },
-  };
-});
-
 function deterministicRandomBytes(length: number): Uint8Array {
   return new Uint8Array(length).fill(length);
 }
 
 const serverIdentityId = 'srv_auth_wait_home';
+const origin = 'https://happier-auth.test';
+
+function createAuthHome() {
+  const app = fastify({ logger: false });
+  const readFeatures = async () => ({
+    features: {},
+    capabilities: {
+      serverIdentity: { serverIdentityId },
+      accountStoredContentCompatibility: {
+        v: 1,
+        minimumProtocolVersion: 2,
+        currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+        declarationTransport: 'http-header-and-socket-auth-v1',
+      },
+    },
+  });
+  app.get('/v1/features', readFeatures);
+  app.get('/v1/features/authenticated', readFeatures);
+  return app;
+}
+
+function installAuthHomeTransport(app: ReturnType<typeof createAuthHome>): () => void {
+  // Features uses Fetch; pairing and registration use Axios. Both reach the same Home.
+  vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    if (url.origin !== origin || request.method !== 'GET') throw new Error('Unexpected auth Home request');
+    const response = await app.inject({ method: 'GET', url: url.pathname + url.search });
+    return new Response(response.payload, {
+      status: response.statusCode,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+  return installAxiosFastifyAdapter({ app, origin });
+}
 
 describe('auth wait provisioning response', () => {
   const envKeys = [
@@ -82,8 +101,8 @@ describe('auth wait provisioning response', () => {
   }>): Promise<string> {
     envScope.patch({
       HAPPIER_HOME_DIR: localHomeDir,
-      HAPPIER_SERVER_URL: 'https://happier-auth.test',
-      HAPPIER_PUBLIC_SERVER_URL: 'https://happier-auth.test',
+      HAPPIER_SERVER_URL: origin,
+      HAPPIER_PUBLIC_SERVER_URL: origin,
       HAPPIER_WEBAPP_URL: 'http://webapp.test',
       HAPPIER_AUTH_POLL_INTERVAL_MS: '10',
     });
@@ -140,10 +159,10 @@ describe('auth wait provisioning response', () => {
       createdAtMs: Date.now() - 60_000,
       expiresAtMs: Date.now() + 3_600_000,
     });
-    const app = fastify({ logger: false });
+    const app = createAuthHome();
     app.get('/v1/auth/request/status', async () => ({ status: 'not_found', ...(declined ? { declined } : {}) }));
     await app.ready();
-    const restoreAxios = installAxiosFastifyAdapter({ app, origin: 'https://happier-auth.test' });
+    const restoreAxios = installAuthHomeTransport(app);
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
       throw new Error(`process.exit:${code}`);
     });
@@ -209,7 +228,7 @@ describe('auth wait provisioning response', () => {
     serverIdentityId?: string;
     machineRegistrationStatus?: number;
   }>) {
-    const app = fastify({ logger: false });
+    const app = createAuthHome();
     app.get('/v1/auth/request/status', async () => ({ status: 'authorized', supportsV2: true }));
     app.post('/v1/auth/request/claim', async () => ({
       state: 'authorized',
@@ -256,7 +275,7 @@ describe('auth wait provisioning response', () => {
       }
     });
     await app.ready();
-    const restoreAxios = installAxiosFastifyAdapter({ app, origin: 'https://happier-auth.test' });
+    const restoreAxios = installAuthHomeTransport(app);
     const controller = new AbortController();
     let completion: Promise<void> | undefined;
     onTestFinished(async () => {
@@ -266,19 +285,6 @@ describe('auth wait provisioning response', () => {
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
 
     try {
-      featuresSnapshot.next = async () => ({
-        status: 'ready',
-        features: {
-          capabilities: {
-            accountStoredContentCompatibility: {
-              v: 1,
-              minimumProtocolVersion: 2,
-              currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-              declarationTransport: 'http-header-and-socket-auth-v1',
-            },
-          },
-        },
-      });
       completion = handleAuthWait(['--public-key', Buffer.from(keypair.publicKey).toString('base64'), '--json'], controller.signal);
       await expect(
         completion,
@@ -299,7 +305,6 @@ describe('auth wait provisioning response', () => {
       controller.abort();
       await completion?.catch(() => {});
       clock.mockRestore();
-      featuresSnapshot.next = null;
       restoreAxios();
       await app.close().catch(() => {});
     }
@@ -324,7 +329,7 @@ describe('auth wait provisioning response', () => {
       serverIdentityId: 'srv_other_home',
     });
     await app.ready();
-    const restoreAxios = installAxiosFastifyAdapter({ app, origin: 'https://happier-auth.test' });
+    const restoreAxios = installAuthHomeTransport(app);
     try {
       await expect(
         handleAuthWait(['--public-key', Buffer.from(keypair.publicKey).toString('base64'), '--json']),
@@ -348,7 +353,7 @@ describe('auth wait provisioning response', () => {
 
     const app = authServerApp({ responseB64: 'A'.repeat(8192) });
     await app.ready();
-    const restoreAxios = installAxiosFastifyAdapter({ app, origin: 'https://happier-auth.test' });
+    const restoreAxios = installAuthHomeTransport(app);
     try {
       await expect(
         handleAuthWait(['--public-key', Buffer.from(keypair.publicKey).toString('base64'), '--json']),
@@ -394,7 +399,7 @@ describe('auth wait provisioning response', () => {
     const publicKeyB64 = Buffer.from(keypair.publicKey).toString('base64');
     await prepareState({ keypair, pairingSecret, createdAtMs, expiresAtMs, claimSecret });
 
-    const app = fastify({ logger: false });
+    const app = createAuthHome();
     app.get('/v1/auth/request/status', async () => ({ status: 'authorized', supportsV2: true }));
     app.post('/v1/auth/request/claim', async (_request, reply) => {
       await reply.code(500).send({
@@ -405,7 +410,7 @@ describe('auth wait provisioning response', () => {
       });
     });
     await app.ready();
-    const restoreAxios = installAxiosFastifyAdapter({ app, origin: 'https://happier-auth.test' });
+    const restoreAxios = installAuthHomeTransport(app);
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: string | number | null | undefined): never => {
       throw new Error(`process.exit:${String(code ?? '')}`);
     });

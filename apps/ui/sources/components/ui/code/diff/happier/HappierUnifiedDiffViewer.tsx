@@ -212,6 +212,7 @@ export const HappierUnifiedDiffViewer = React.memo<UnifiedDiffViewerProps>((prop
                 showInactiveCommentAffordance={props.showInactiveCommentAffordance}
                 contentPaddingHorizontal={props.contentPaddingHorizontal}
                 contentPaddingVertical={props.contentPaddingVertical}
+                contentPaddingBottom={props.contentPaddingBottom}
                 wrapLines={wrapLines}
                 virtualized={props.virtualized}
                 showLineNumbers={props.showLineNumbers}

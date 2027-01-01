@@ -4,6 +4,7 @@ import { AnalyticsViewSeriesInputV1Schema } from '@happier-dev/database-protocol
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { WorkflowDraftRoleV1Schema } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { TeamPrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
 import { WorkflowDefaultsV1Schema, WorkflowInputDefinitionSchema } from '@happier-dev/protocol/workflows/workflowV1';
@@ -58,6 +59,8 @@ const omittedActionInputSchema = z.object({
     actionId: z.string(),
     // Older drafts only knew that some values were omitted.
     fields: z.nullable(z.array(z.string())),
+    // Omitted fields whose local value differed from the saved binding.
+    editedFields: z.optional(z.array(z.string())),
 });
 type OmittedActionInput = z.infer<typeof omittedActionInputSchema>;
 type ActionBlock = Extract<WorkflowBlock, { kind: 'action' }>;
@@ -173,7 +176,7 @@ export function restoreDeviceDraftActionInputs(recovered: StoredDraft, saved: Wo
         const savedBlock = sameRevision ? readSameAction(savedBlocks?.get(omitted.blockId), omitted.actionId) : undefined;
         if (!savedBlock || omitted.fields === null) continue;
         const restored = Object.fromEntries(omitted.fields
-            .filter(field => Object.hasOwn(savedBlock.input, field))
+            .filter(field => !omitted.editedFields?.includes(field) && Object.hasOwn(savedBlock.input, field))
             .map(field => [field, savedBlock.input[field]]));
         if (Object.keys(restored).length === 0) continue;
         draft = updateWorkflowBlock(draft, omitted.blockId, block => {
@@ -193,10 +196,11 @@ export function restoreDeviceDraftActionInputs(recovered: StoredDraft, saved: Wo
     };
 }
 
-function encode(draft: WorkflowDeviceDraft): string {
+function encode(draft: WorkflowDeviceDraft, saved: WorkflowEditorDraft | null): string {
     const { draft: definition, triggers, incompleteTriggers } = draft.snapshot;
     const omittedActionInputs = new Map(readMissingActionInputs(definition, draft.omittedActionInputs ?? [])
         .map(omitted => [omitted.blockId, omitted]));
+    const savedBlocks = saved === null ? undefined : getWorkflowDraftBlockIndex(saved).blocksById;
     let omittedOtherPrivateValues = draft.omittedOtherPrivateValues ?? false;
     // Mark the typed holders only. A JSON default or binding can have the same keys and shape.
     const replacements = new WeakMap<object, { key: string; value: unknown }>();
@@ -218,13 +222,20 @@ function encode(draft: WorkflowDeviceDraft): string {
             const retained = [];
             const omitted = omittedActionInputs.get(block.id);
             const fields = new Set(omitted?.fields ?? []);
+            const editedFields = new Set(omitted?.editedFields?.filter(field => fields.has(field)));
+            const savedBlock = readSameAction(savedBlocks?.get(block.id), block.actionId);
             for (const [field, binding] of Object.entries(block.input)) {
-                if (keep(field, binding)) retained.push([field, binding] as const);
-                else fields.add(field);
+                if (keep(field, binding)) {
+                    retained.push([field, binding] as const);
+                    continue;
+                }
+                fields.add(field);
+                if (!pluginJsonValuesEqual(binding, savedBlock?.input[field])) editedFields.add(field);
             }
             if (fields.size > 0 || omitted?.fields === null) {
                 omittedActionInputs.set(block.id, {
                     blockId: block.id, actionId: block.actionId, fields: omitted?.fields === null ? null : [...fields],
+                    ...(editedFields.size === 0 ? {} : { editedFields: [...editedFields] }),
                 });
             }
             replacements.set(block, { key: 'input', value: Object.fromEntries(retained) });
@@ -243,10 +254,12 @@ function encode(draft: WorkflowDeviceDraft): string {
         }
         // A new private Event has no saved setup to recover. Keep it as a pending row.
         const { pluginId, localId } = trigger.eventRef;
+        const eventRef = { pluginId, localId };
         eventsRequiringSetup.push({
             clientId: row.identity.clientId,
             enabled: row.enabled,
-            when: { kind: 'pluginEvent', value: null, eventRef: { pluginId, localId } },
+            when: { kind: 'pluginEvent', value: null, eventRef },
+            ...(trigger.filter === null ? {} : { eventSeed: { eventRef, setupInput: {}, initialFilter: trigger.filter } }),
         });
         omittedOtherPrivateValues = true;
         return false;
@@ -306,7 +319,7 @@ export function useWorkflowDeviceDraft(lifetime: ServerAccountScopeLifetime | nu
     // The promoting render's writers follow the saved identity. A later New gets its own destination.
     const destination = React.useMemo((): { key: string | null } => ({ key }), [key]);
 
-    const write = React.useCallback((draft: WorkflowDeviceDraft | null) => {
+    const write = React.useCallback((draft: WorkflowDeviceDraft | null, saved: WorkflowEditorDraft | null = null) => {
         if (key === null || !account?.isCurrent()) return;
         const target = destination.key ?? key;
         try {
@@ -316,7 +329,7 @@ export function useWorkflowDeviceDraft(lifetime: ServerAccountScopeLifetime | nu
                 storage.delete(target);
                 if (read.draft !== null) setDiscardedRecovery(read.draft);
             } else {
-                storage.set(target, encode(draft));
+                storage.set(target, encode(draft, saved));
             }
             if (writeFailed.current === target) {
                 writeFailed.current = null;
@@ -331,12 +344,12 @@ export function useWorkflowDeviceDraft(lifetime: ServerAccountScopeLifetime | nu
      * A create gives the document its saved identity: its draft moves under that source key in one step, so a
      * reopen continues the saved Workflow and a fresh New never offers the create again. Returns the new key.
      */
-    const moveTo = React.useCallback((nextSourceKey: string, draft: WorkflowDeviceDraft | null): string | null => {
+    const moveTo = React.useCallback((nextSourceKey: string, draft: WorkflowDeviceDraft | null, saved: WorkflowEditorDraft | null = null): string | null => {
         if (key === null || account === null || !account.isCurrent()) return null;
         const next = storageKeyFor(account, nextSourceKey);
         try {
             const storage = getPersistenceStorage();
-            if (draft !== null) storage.set(next, encode(draft));
+            if (draft !== null) storage.set(next, encode(draft, saved));
             storage.delete(key);
             destination.key = next;
         } catch {
@@ -345,11 +358,11 @@ export function useWorkflowDeviceDraft(lifetime: ServerAccountScopeLifetime | nu
         }
         return next;
     }, [account, destination, key]);
-    const canRestore = React.useCallback((draft: WorkflowDeviceDraft): boolean => {
+    const canRestore = React.useCallback((draft: WorkflowDeviceDraft, saved: WorkflowEditorDraft | null): boolean => {
         if (key === null || !account?.isCurrent()) return false;
         try {
             const stored = getPersistenceStorage().getString(key);
-            return stored === encode(draft) && decode(stored)?.omittedPrivateValues === false;
+            return stored === encode(draft, saved) && decode(stored)?.omittedPrivateValues === false;
         } catch {
             return false;
         }

@@ -6,6 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { setTeamPolicyInTx } from '@/app/teams/policy';
+import { readStoredTeamRequiredReviewerAccountIds } from '@/app/teams/storedPolicyDocument';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -127,6 +129,33 @@ describe('Project Source ownership during physical Account erasure', () => {
             expect(update).toMatchObject({ ok: true, source: { name, revision: original.source.revision + 1 } });
             expect(await open()).toEqual(update);
         }
+    });
+
+    it('removes an erased Account only from live Team and Project reviewer policies', async () => {
+        const [owner, erasing] = await Promise.all(['Owner', 'Erasing reviewer'].map(name =>
+            db.account.create({ data: { encryptionMode: 'plain', name } })));
+        const team = await db.team.create({ data: { name: 'Live reviewer policies' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner!.id, role: 'owner' } });
+        const requiredReviewerAccountIds = [owner!.id, erasing!.id];
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner!.id, {
+            serverId, name: 'Required people', requestKey: randomUUID(), owner: { kind: 'team', teamId: team.id }, audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const address = { serverId, sourceId: source.source.id };
+        expect(await inTx(tx => setTeamPolicyInTx(tx, {
+            actorAccountId: owner!.id, teamId: team.id, requiredReviewerAccountIds, externalSharingPolicy: 'allowed',
+        }))).toMatchObject({ ok: true });
+        expect(await inTx(tx => updateProjectSourceInTx(tx, owner!.id, {
+            ...address, expectedRevision: source.source.revision, patch: { requiredReviewerAccountIds },
+        }))).toMatchObject({ ok: true, requiredReviewerAccountIds: [...requiredReviewerAccountIds].sort() });
+        expect(await deleteAccountForErasure({ accountId: erasing!.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+
+        const savedTeam = await db.team.findUniqueOrThrow({ where: { id: team.id } });
+        expect(savedTeam.externalSharingPolicy).toBe('allowed');
+        expect(readStoredTeamRequiredReviewerAccountIds(savedTeam.managedDefaults)).toMatchObject({ success: true, data: [owner!.id] });
+        expect(await inTx(tx => readProjectSourceInTx(tx, owner!.id, address))).toMatchObject({
+            ok: true, requiredReviewerAccountIds: [owner!.id],
+        });
     });
 
     it('keeps a Team Project’s own design system readable for its members after the maker’s Account is erased', async () => {

@@ -45,6 +45,18 @@ describe('presentMachineAgentStartRefusal', () => {
             .toContain(t('agentInstallJob.jobMissingBody'));
     });
 
+    it('says once that the Agent is signed out, then what to do about it', () => {
+        const refusal = { code: 'agent_signed_out', ...names, setupTarget: null, openSetup: vi.fn() } as const;
+        const signedOut = t('machineAgents.spawnSignedOut', { agent: 'Claude', machine: 'Guest' });
+        presentMachineAgentStartRefusal(refusal);
+        presentMachineAgentStartRefusal({ ...refusal, setupOwnerName: 'Avery' });
+        const [own, shared] = vi.mocked(Modal.alert).mock.calls;
+        expect(own?.slice(0, 2)).toEqual([signedOut,
+            `${t('machineAgents.signInOrSwitchMachine', { agent: 'Claude' })}\n\n${t('machineAgents.draftKept')}`]);
+        expect(shared?.slice(0, 2)).toEqual([signedOut,
+            `${t('machineAgents.sharedSignInRecovery', { agent: 'Claude' })}\n\n${t('machineAgents.draftKept')}`]);
+    });
+
     it("opens the Machine's Agents, where the Agent can sign in", () => {
         const openSetup = vi.fn();
         presentMachineAgentStartRefusal({ code: 'agent_signed_out', ...names, setupTarget: { machineId: 'guest-1', serverId: 'home-1' }, openSetup });

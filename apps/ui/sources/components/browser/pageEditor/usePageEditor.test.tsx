@@ -66,8 +66,8 @@ it('keeps the picker owner’s part and clears it when the managed document chan
     const point = { x: 30, y: 50 };
     let finishPick: (result: PageEditorPick) => void = () => { throw new Error('No pick in progress'); };
     const latePick = new Promise<PageEditorPick>(resolve => { finishPick = resolve; });
-    const picker = {
-        pick: (next: typeof point) => next.y > 50 ? latePick : Promise.resolve({ kind: 'picked' as const, part }),
+    const picker: NonNullable<PageEditorBinding['picker']> = {
+        pick: (next) => 'y' in next && next.y > 50 ? latePick : Promise.resolve({ kind: 'picked', part }),
         selectedRect: { subscribe: () => () => {}, getSnapshot: () => part.rect },
     };
     const managed = {
@@ -141,8 +141,8 @@ it('reopens the published private draft and preserves its publication when the s
         await act(async () => { hook.getCurrent().setWhere({ pattern: '/cart' }); });
         expect(hook.getCurrent().publishState).toMatchObject({ revision: 3, changedSince: true });
         await act(async () => {
-            await expect(hook.getCurrent().publish({ name: 'Checkout update', audience: 'share', share: 25, compareWithToday: true }))
-                .resolves.toEqual({ kind: 'ok', key: 'checkout-update', revision: 4 });
+            await expect(hook.getCurrent().publish({ name: 'Checkout update', audience: 'share', share: 25, compareWithToday: false }))
+                .resolves.toEqual({ kind: 'ok' });
         });
         expect(appliedShares).toEqual([25]);
     } finally { await hook.unmount(); }

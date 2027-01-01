@@ -43,7 +43,7 @@ import * as installationStore from '@/daemon/identity/store';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSharedSavedSecretForOperation';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -222,7 +222,7 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
         name: 'railway login',
         value,
         audience: {},
-        expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
         readCredentials: async () => credentials,
         signal: lifetime.signal,
         assertCurrent: () => lifetime.signal.throwIfAborted(),

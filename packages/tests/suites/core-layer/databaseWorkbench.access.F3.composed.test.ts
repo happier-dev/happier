@@ -158,7 +158,7 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
       });
       const principal = { kind: 'team', teamId: team.id } as const;
       // The Home takes a Machine grant only from the person's App sign-in, never from the CLI's.
-      await asPerson('machines.access.grant.set', { ...machine.target, principal, level: 'view' });
+      expect(await asPerson('machines.access.grant.set', { ...machine.target, principal, level: 'view' })).toMatchObject({ kind: 'saved' });
       return { accountId, principal };
     }
 

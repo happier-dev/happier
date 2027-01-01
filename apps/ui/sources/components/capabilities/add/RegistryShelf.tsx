@@ -59,8 +59,9 @@ export function resolveRegistryShelfUnavailable(
 }
 
 const shelfHost: RegistryShelfHost = {
-  Section: ({ children, count, ...input }) => (
-    <ItemGroup {...input} titleAccessory={count === undefined ? undefined : <ManagedSectionCount count={count} />}>{children}</ItemGroup>
+  Section: ({ children, count, titleAccessory, ...input }) => (
+    <ItemGroup {...input} titleAccessory={count === undefined ? titleAccessory
+      : <>{titleAccessory}<ManagedSectionCount count={count} /></>}>{children}</ItemGroup>
   ),
   BrowseAll: SectionActionButton,
   // Core presentation can import this shelf while these modules are linking.

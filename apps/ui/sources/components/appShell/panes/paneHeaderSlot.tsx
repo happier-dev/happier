@@ -31,8 +31,11 @@ export type PaneHeaderLineSegment =
      * `onPress` it is a way back to that thing: a link that keeps the line's quiet tone until pointed at.
      */
     | Readonly<{ text: string; icon: IconName; onPress?: () => void; accessibilityLabel?: string; testID?: string; shrink?: true }>
-    /** A fact in words that leads to the thing it names ("Part of New checkout"), in the same quiet tone. */
-    | Readonly<{ text: string; link: true; onPress: () => void; accessibilityLabel?: string; testID?: string }>
+    /**
+     * A fact in words that leads to the thing it names ("Part of New checkout"), in the same quiet tone. `prefix` holds
+     * plain words before it ("From" before a conversation's name): the name alone is the link then, and underlined.
+     */
+    | Readonly<{ text: string; link: true; prefix?: string; onPress: () => void; accessibilityLabel?: string; testID?: string }>
     /**
      * A fact that has not arrived yet, in words as long as it will be ("0 changed"): the header keeps its room,
      * unseen and unannounced, so the fact fills it instead of wrapping the line when it lands.

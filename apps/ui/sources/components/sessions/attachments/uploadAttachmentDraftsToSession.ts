@@ -6,6 +6,10 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionError
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 
+import { cacheUploadedAttachmentPreview } from '@/components/ui/media/imagePreviewCache';
+import { resolveSessionMediaInlineRenderableImageMimeType } from '@/components/sessions/media/presentation';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { omitCoveredWords } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
 import { sessionAttachmentsUploadFile } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
@@ -14,13 +18,13 @@ import { readRpcErrorCode, RpcError } from '@/sync/runtime/rpcErrors';
 import { randomUUID } from '@/platform/randomUUID';
 import { recoverStagedUpload } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
-import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
+import { describeSessionUploadFailure } from '@/components/transfers/describeSessionUploadFailure';
 import { classifyTransferFailure, observeTransferOperation, readTransferFailureCode } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { SessionAttachmentsUploadFinalizeResponse, SessionAttachmentTransferContext } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
 
 import { assertAttachmentDraftSourcesAvailable, type AttachmentDraft } from './attachmentDraftModel';
-import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
+import type { ExactSessionMachineTargetIdentity, SessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import type { BrowserAnnotationPicture } from '@/sync/domains/session/input/browserContext';
 
 export { buildUploadedAttachment, type UploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -110,15 +114,15 @@ export function describeAttachmentUploadSource(source: AttachmentUploadSource): 
     };
 }
 
-function createAttachmentUploadFailureError(input: Readonly<{
+function createAttachmentUploadFailureError(target: SessionMachineTargetIdentity, input: Readonly<{
     errorCode?: string | null;
     failureCause?: ActionFailureCauseV1;
     thrown?: unknown;
 }>): Error {
     const normalizedCode = typeof input.errorCode === 'string' ? input.errorCode.trim() : '';
-    const message = describeUploadFailure(classifyTransferFailure({
+    const message = describeSessionUploadFailure(classifyTransferFailure({
         ...(normalizedCode ? { errorCode: normalizedCode } : {}), thrown: input.thrown,
-    }), t('common.machine'));
+    }), target);
     const cause = input.failureCause ?? (isRpcError(input.thrown) ? input.thrown.failureCause : undefined);
     return normalizedCode ? new RpcError(message, normalizedCode, cause) : new Error(message);
 }
@@ -229,6 +233,10 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
 }>> {
     const messageLocalId = args.messageLocalId ?? randomUUID();
     const uploaded: IssuedUploadedAttachment[] = [];
+    // A caller-supplied transfer context owns its target and does not expose its Account.
+    const lifetime = args.sessionTarget && !args.transferContext && args.drafts.some(draft => draft.source.kind === 'web')
+        ? captureActiveServerAccountScopeLifetime() : null;
+    const previewLifetime = lifetime && areServerAccountScopesEqual(lifetime.scope, args.sessionTarget) ? lifetime : null;
 
     assertAttachmentDraftSourcesAvailable(args.drafts);
 
@@ -268,13 +276,13 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
             uploadRes = await uploadAndRecoverDraft(args, stillPresent, messageLocalId, described.name);
         } catch (error) {
             settleIfCancelled();
-            const failure = createAttachmentUploadFailureError({ errorCode: readRpcErrorCode(error) ?? readTransferFailureCode(error), thrown: error });
+            const failure = createAttachmentUploadFailureError(args.sessionTarget ?? args.sessionId, { errorCode: readRpcErrorCode(error) ?? readTransferFailureCode(error), thrown: error });
             args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) }, stillPresent.source);
             throw failure;
         }
         settleIfCancelled();
         if (!uploadRes.success) {
-            const failure = createAttachmentUploadFailureError(uploadRes);
+            const failure = createAttachmentUploadFailureError(args.sessionTarget ?? args.sessionId, uploadRes);
             args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) }, stillPresent.source);
             throw failure;
         }
@@ -309,6 +317,14 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
             ...(uploadRes.sha256 ? { sha256: uploadRes.sha256 } : {}),
             attachmentHandle: uploadRes.attachmentHandle,
         };
+        if (stillPresent.source.kind === 'web' && previewLifetime
+            && uploadRes.sha256 && uploadRes.sizeBytes === stillPresent.source.file.size) {
+            const mimeType = resolveSessionMediaInlineRenderableImageMimeType(uploadedAttachment);
+            if (mimeType) {
+                await cacheUploadedAttachmentPreview({ lifetime: previewLifetime, handle: uploadRes.attachmentHandle, path: uploadRes.path,
+                    sha256: uploadRes.sha256, file: stillPresent.source.file, mimeType });
+            }
+        }
         uploaded.push(projectUploadedDraft(stillPresent, uploadedAttachment));
     }
 

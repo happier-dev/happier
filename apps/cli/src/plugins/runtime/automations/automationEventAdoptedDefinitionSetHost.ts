@@ -6,7 +6,7 @@ import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
-import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/event';
+import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/event';
 import { AutomationEventSourceDefinitionV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AutomationTriggerDefinitionBindingV1Schema, openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
@@ -39,6 +39,7 @@ import {
   automationEventMissedIssueEvidenceSupport,
   automationEventWorkflowSubjectIndexSupport,
   extractStoredDefinitionsConflictCode,
+  safeReadAutomationEventStoredDefinitionsV1,
   type AutomationEventAdoptedDefinitionForAdmissionV1,
   type AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1,
 } from './automationEventAdoptedDefinitionSet';
@@ -129,7 +130,7 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
         }
         throw error;
       }
-      const parsed = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(response.data);
+      const parsed = safeReadAutomationEventStoredDefinitionsV1(response.data);
       if (!parsed.success) {
         if (request.previewEnvironmentId !== undefined) return refusePreviewEnrollment('definition_content_unavailable');
         throw parsed.error;
@@ -219,6 +220,7 @@ async function projectStoredDefinition(params: Readonly<{
     && payload.data.deploymentPreview?.serverId === selectedPreview.serverId
     && payload.data.deploymentPreview.environmentId === selectedPreview.environmentId) ? selectedPreview : undefined;
   const projected = AutomationEventSourceDefinitionV1Schema.safeParse({
+    ...(params.storedDefinition.filterPolicy ? { filterPolicy: params.storedDefinition.filterPolicy } : {}),
     ...(params.storedDefinition.observationOnly ? { observationOnly: params.storedDefinition.observationOnly } : {}),
     ...(deploymentPreview ? { deploymentPreview } : {}),
     automationId: params.storedDefinition.automationId,
@@ -275,7 +277,7 @@ export async function readAutomationEventPreviewEnrollmentForHost(input: Readonl
   signal: AbortSignal;
 }>) {
   // The finite template qualifier makes Home select the enrolled transport.
-  const parsedPage = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(await input.transport.read({
+  const parsedPage = safeReadAutomationEventStoredDefinitionsV1(await input.transport.read({
     caller: input.caller, previewEnvironmentId: input.templateRef.environmentId, signal: input.signal,
     input: { transport: { kind: 'checkpointedPull' }, pageSize: 1, ...(input.enrollment ? { definition: input.enrollment } : {}) },
   }));
@@ -384,12 +386,16 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
   // only the currentness source differs between reads and admission.
   const resolveAccountEncryptionFrom = (
     readCurrentness: typeof resolveAccountEncryptionCurrentness,
+    preserveReadFailure = false,
   ) => async (signal?: AbortSignal): Promise<AdmittedAutomationAccountEncryptionV1 | null> => {
     const accountEncryption = await resolveValidatedAutomationAccountEncryptionV1({
       signal: signal ?? createEmptySignal(),
       resolveAccountEncryptionCurrentness: readCurrentness,
       resolveAccountEncryptionMaterial,
     });
+    if (preserveReadFailure && accountEncryption.kind === 'unavailable' && accountEncryption.cause !== undefined) {
+      throw accountEncryption.cause;
+    }
     return accountEncryption.kind === 'available' ? accountEncryption : null;
   };
   const resolveAccountEncryption = resolveAccountEncryptionFrom(resolveAccountEncryptionCurrentness);
@@ -421,7 +427,10 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
     },
     writeInstallationEvidence: createAutomationTriggerInstallationEvidenceWriter(params.credentials),
     resolveAdmissionAccountEncryption: (mode, signal) =>
-      resolveAccountEncryptionFrom((currentnessSignal) => resolveAdmissionAccountEncryptionCurrentness(mode, currentnessSignal))(signal),
+      resolveAccountEncryptionFrom(
+        (currentnessSignal) => resolveAdmissionAccountEncryptionCurrentness(mode, currentnessSignal),
+        mode === 'plain',
+      )(signal),
     readStoredDefinitions: async (request) => {
       if (params.beforeReadStoredDefinitions) {
         await params.beforeReadStoredDefinitions(request.signal);

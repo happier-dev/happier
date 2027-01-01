@@ -30,6 +30,8 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     toolMessage: ToolCallMessage;
     metadata: Metadata | null;
     onPress?: (() => void) | null;
+    /** Keeps the second text (the command, the path) where the person's settings or density fold a row to its title. */
+    keepsDetail?: boolean;
 }) {
     const { theme } = useUnistyles();
     const historicalAgentId = useHistoricalTranscriptAgentId(props.toolMessage.seq ?? null);
@@ -53,7 +55,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
         });
     }, [contributedActionTitle, historicalAgentId, props.metadata, props.toolMessage.tool, theme.colors.text.primary, theme.colors.text.secondary]);
 
-    const collapsedDetailLevel = React.useMemo(() => {
+    const settingsDetailLevel = React.useMemo(() => {
         const normalizedToolViewDetailLevelDefaultSetting: ToolViewDetailLevelSetting =
             toolViewDetailLevelDefault === 'default' ||
             toolViewDetailLevelDefault === 'title' ||
@@ -88,6 +90,8 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
         toolViewDetailLevelDefault,
         toolViewDetailLevelDefaultLocalControl,
     ]);
+
+    const collapsedDetailLevel = props.keepsDetail && settingsDetailLevel === 'title' ? 'compact' : settingsDetailLevel;
 
     const statusKind = resolveToolStatusIndicatorKind(model.toolForRendering);
     const actionFailure = statusKind === 'error' ? resolveToolActionFailure(model.toolForRendering) : null;

@@ -141,6 +141,7 @@ export function reconcileExternalActionTarget(input: Readonly<{
   /** Exact Session already selected by the requesting host. Never read from Action input. */
   selectedSessionId?: string;
   openedMachineRoute?: boolean;
+  admittedRetainedRunObservation?: boolean;
   admittedSessionShell?: Extract<ExternalActionTargetV1, { kind: 'session' }>;
   provenLimitedTokenSessionId?: string;
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
@@ -257,9 +258,9 @@ export function reconcileExternalActionTarget(input: Readonly<{
     // resolver proves this same daemon still owns the selected Session.
     return {
       kind: 'ready',
-      target: input.openedMachineRoute && target?.kind === 'machine'
-        && spec.originalExecution?.requesterCredentials === 'none'
-        && spec.originalExecution.machineAdmission === 'requester_own_work' ? target : selectedTarget,
+      target: target?.kind === 'machine' && (input.admittedRetainedRunObservation
+        || input.openedMachineRoute && spec.originalExecution?.requesterCredentials === 'none'
+          && spec.originalExecution.machineAdmission === 'requester_own_work') ? target : selectedTarget,
       context: { defaultSessionId: selectedTarget.sessionId },
       executionRunRequiresMachineTarget: false,
     };

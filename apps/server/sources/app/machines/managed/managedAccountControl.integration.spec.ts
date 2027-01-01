@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { createV2SessionOwnerRowSelect, mapV2SessionOwnerRow } from '@/app/session/listing/rows';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -16,15 +18,22 @@ import { createMachinePreset, getMachinePreset } from './machinePresetService';
 import { createManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, createManagedPolicyProofV1, encodeManagedPolicyProofV1,
-    MANAGED_POLICY_PROOF_HEADER } from '@happier-dev/protocol';
+import {
+  encodePlainMachineStoredContent,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  encodeManagedPolicyProofV1,
+  MANAGED_POLICY_PROOF_HEADER,
+} from '@happier-dev/protocol';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { resolveEffectiveMachineRoleInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { getManagedMachine } from './managedRead';
 import { readManagedPendingActivationHoldReasonInTx } from './managedWake';
 import { validateManagedCreationBirthInTx } from './managedCreationBirth';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openManagedOneOffSetupContentV1, sealManagedOneOffSetupContentV1 } from '@happier-dev/protocol/machines/managed/managedOneOffSetupContentV1';
 import { readExternalActionManagedAcquireResourceInTx, resolveManagedActionMachineAdmissionInTx } from '@/app/auth/externalActionManagedAdmission';
 import { resolveMachineSetup } from './machineSetup';
 import { admitManagedInstallationPurpose } from './managedInstallation';
@@ -60,7 +69,7 @@ describe('Account-owned managed control without a controller', () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
         const createMachine = () => db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
@@ -417,12 +426,66 @@ describe('Account-owned managed control without a controller', () => {
         const post = (path: string, payload: InjectOptions['payload'], extra: IncomingHttpHeaders = {}) => app.inject({ method: 'POST',
             url: `/v1/machines/managed/controller/${path}`, payload, headers: { ...headers, ...extra } });
         try {
+            const privateOwner = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+            const setup = { scripts: [{ body: 'printf W42-unsubmitted-private-setup' }] };
+            const setupInput = { ...input.input, reviewedFacts: { ...reviewedFacts, setup } };
+            const privateHeaders = { 'x-test-user-id': privateOwner.id };
+            const privateRequestId = randomUUID();
+            const rawPrivateRequest = { ...input, requestId: privateRequestId, input: setupInput };
+            const refused = await post('admit', rawPrivateRequest, privateHeaders);
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toMatchObject({ code: 'invalid_request' });
+            expect(await db.managedMachine.count({ where: { custodianAccountId: privateOwner.id } })).toBe(0);
+
+            const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+            const oneOffSetupContent = sealManagedOneOffSetupContentV1({ homeId, requestId: privateRequestId, setup, material,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) });
+            const privateInput = { ...input.input, oneOffSetupContent };
+            const originalAction = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: privateRequestId, input: privateInput });
+            const privateRequest = { ...input, requestId: privateRequestId, input: privateInput,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalAction) };
+            const sealedAdmission = await post('admit', privateRequest, privateHeaders);
+            expect(sealedAdmission.statusCode, sealedAdmission.body).toBe(200);
+            const { id: privateManagedId } = sealedAdmission.json().machine;
+            const privateWhere = { id: privateManagedId };
+            const retained = await db.managedMachine.findUniqueOrThrow({ where: privateWhere });
+            expect(retained).toMatchObject({ allocation: 'unsubmitted', presetId: null, machineSetup: { setup: {}, state: 'pending' },
+                admittedInput: { computeInput: { oneOffSetupContent } } });
+            expect(sealedAdmission.body).not.toContain(setup.scripts[0]!.body);
+            expect(JSON.stringify(retained)).not.toContain(setup.scripts[0]!.body);
+            expect(openManagedOneOffSetupContentV1({ homeId, requestId: privateRequestId, material, content: oneOffSetupContent }))
+                .toEqual({ status: 'opened', setup });
+            expect(openManagedOneOffSetupContentV1({ homeId, requestId, material, content: oneOffSetupContent })).toMatchObject({ status: 'unavailable' });
+            const resealed = sealManagedOneOffSetupContentV1({ homeId, requestId: privateRequestId, setup, material,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) });
+            expect(resealed.c).not.toBe(oneOffSetupContent.c);
+            const replayed = await post('admit', { ...privateRequest, input: { ...privateInput, oneOffSetupContent: resealed } }, privateHeaders);
+            expect(replayed.statusCode, replayed.body).toBe(200);
+            expect(replayed.json()).toMatchObject({ replayed: true, machine: { id: privateManagedId } });
+            expect((await post('admit', { ...privateRequest, input: input.input }, privateHeaders)).json())
+                .toMatchObject({ code: 'request_conflict' });
+            expect((await post('admit', rawPrivateRequest, privateHeaders)).json()).toMatchObject({ code: 'invalid_request' });
+            expect((await db.managedMachine.findUniqueOrThrow({ where: privateWhere })).admittedInput).toEqual(retained.admittedInput);
+            expect((await post('admit', privateRequest)).json()).toMatchObject({ code: 'invalid_request' });
+
+            const plainRequest = { ...input, requestId: randomUUID(), input: setupInput };
+            const plain = await post('admit', plainRequest);
+            expect(plain.statusCode, plain.body).toBe(200);
+            const plainRetained = await db.managedMachine.findUniqueOrThrow({ where: { id: plain.json().machine.id } });
+            expect(plainRetained)
+                .toMatchObject({ allocation: 'unsubmitted', presetId: null, machineSetup: { setup: {}, state: 'pending' }, reviewedFacts: { setup } });
+            expect(plainRetained.admittedInput).not.toHaveProperty('computeInput.reviewedFacts.setup');
+            expect((await post('admit', plainRequest)).json()).toMatchObject({ replayed: true, machine: { id: plainRetained.id } });
+            expect((await post('admit', { ...plainRequest, input: {
+                ...setupInput, reviewedFacts: { ...reviewedFacts, setup: { scripts: [{ body: 'printf changed' }] } },
+            } })).json()).toMatchObject({ code: 'request_conflict' });
             const admitted = await post('admit', input);
             expect(admitted.statusCode, admitted.body).toBe(200);
             const machine = admitted.json().machine;
             expect(machine).toMatchObject({ custodianAccountId: owner.id, enrollmentAccountId: owner.id,
                 allocation: 'unsubmitted', reviewedFacts });
             expect(machine.controller).toBeUndefined();
+            expect(machine.machineSetup).toBeUndefined();
             expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
             expect(await db.accountPluginIntent.count({ where: { accountId: owner.id } })).toBe(0);
             expect((await post('admit', input)).json()).toMatchObject({ replayed: true, machine: { id: machine.id } });
@@ -467,9 +530,9 @@ describe('Account-owned managed control without a controller', () => {
             const bootstrap = await post('create-bootstrap-credential', { ...current, credential });
             expect(bootstrap.statusCode, bootstrap.body).toBe(200);
             expect(bootstrap.json().machine).toMatchObject({ bootstrapCredentialRef: { kind: 'shared_resource', resourceId: credential.resourceId } });
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const guest = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
-                installationPublicKey: new Uint8Array(keys.publicKey), metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
             await db.managedMachine.update({ where: { id: machine.id }, data: { enrolledMachineId: guest.id,
@@ -568,7 +631,7 @@ describe('Account-owned managed control without a controller', () => {
     const securityMachine = async (accountId: string) => {
         const host = await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(),
         pluginMaterializationRevision: BigInt(1),
-        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         await db.accountPluginIntent.upsert({ where: { accountId_pluginId: { accountId, pluginId: securityLaunch.provider.pluginId } },

@@ -1,12 +1,16 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Mock } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { deriveBoxPublicKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
+  ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { installationKeyPairFixture, installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -24,6 +28,8 @@ export type SessionRpcCall = Readonly<{ method: string; params: unknown }>;
 
 const ACCOUNT_ID = 'account-integration-1';
 export const SESSION_MACHINE_ID = 'machine-integration-1';
+const HOME_ID = 'srv_command_home';
+const MACHINE_INSTALLATION_ID = 'installation-integration-1';
 const READ_AGENTS = `${SESSION_MACHINE_ID}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`;
 const agent = (id: string, title: string) => ({ [`happier.agent.${id}/${id}`]: { id, title,
   capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } });
@@ -46,6 +52,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   metadata?: Readonly<Record<string, unknown>>;
   /** What the Session's own Machine calls itself. */
   machineName?: string;
+  /** The Home issues an installation-bound authorization before dispatching the Action. */
+  admitPlainMachineAction?: boolean;
   /** The installed Machine's Action response, received through the plain Home transport. */
   answerPlainMachineAction?: (action: Readonly<{ actionId: string; input: unknown; token: string }>) =>
     Promise<ActionExecuteResult>;
@@ -118,8 +126,13 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       ? { share: { accessLevel: options.recipientAccess, canApprovePermissions: false }, metadataLayoutVersion: 1 }
       : { machineId: SESSION_MACHINE_ID, share: null }),
   });
+  const installation = options.admitPlainMachineAction
+    ? installationRecipientAnswerFixture(installationKeyPairFixture(), MACHINE_INSTALLATION_ID)
+    : undefined;
   const machine = ExternalActionMachineBootstrapV1Schema.parse({
-    id: SESSION_MACHINE_ID, kind: 'persistent', ...(options.machineOwner ? { installationId: 'installation-integration-1' } : {}), active: true, revokedAt: null, replacedByMachineId: null,
+    id: SESSION_MACHINE_ID, kind: 'persistent',
+    ...(options.machineOwner || installation ? { installationId: MACHINE_INSTALLATION_ID } : {}),
+    active: true, revokedAt: null, replacedByMachineId: null,
     dataEncryptionKey: dataEncryptionKey ?? MACHINE_PLAIN_DATA_KEY_MARKER,
     access: { custodian: { accountId: options.machineOwner ?? ACCOUNT_ID, displayName: 'Owner' }, role: options.machineOwner ? 'use' : 'manage', resourceMode: mode, accessState: 'ready' },
   });
@@ -129,7 +142,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   const read = (route: string): unknown => {
     switch (route) {
       case 'GET /v1/features': case 'GET /v1/features/authenticated': return options.machineOwner || options.answerPlainMachineAction
-        ? { features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_command_home' } } } : undefined;
+        ? { features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: HOME_ID } } } : undefined;
       case 'GET /v2/account/settings': return { version: 1, content: home.settings };
       case 'GET /v1/account/encryption': return { mode, updatedAt: 1 };
       case 'GET /v1/account/encryption/currentness':
@@ -137,7 +150,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       case 'GET /v1/machines': return options.recipientAccess ? [] : [machine];
       case `GET /v1/machines/${SESSION_MACHINE_ID}`: return options.recipientAccess ? undefined : { machine: { ...machine, ...machineName,
         // A request to someone else's Machine is sealed for its installation.
-        ...(options.machineOwner ? { installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64') } : {}) } };
+        ...(installation ?? (options.machineOwner
+          ? { installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') } : {})) } };
       case `POST /v2/sessions/${options.sessionId}/unarchive`:
         home.archived = false;
         return { success: true, archivedAt: null };
@@ -162,8 +176,39 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       for await (const chunk of request) chunks.push(chunk);
       const asked = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       home.actionRequests.push({ path, request: asked });
+      const authorizationRoute = path.endsWith('/execution-authorization');
+      const actionId = ActionIdSchema.safeParse(path.split('/')[3]);
+      const admitted = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(asked);
+      if (options.answerPlainMachineAction && installation && actionId.success && admitted.success
+        && request.headers.authorization === `Bearer ${token}`) {
+        const { envelope, machineId, executionAuthorization } = admitted.data;
+        if (envelope.v === 1 && envelope.target?.kind === 'machine'
+          && machineId === SESSION_MACHINE_ID && envelope.target.machineId === machineId) {
+          const binding = {
+            accountId: ACCOUNT_ID, custodianAccountId: ACCOUNT_ID, authentication: { kind: 'account', tokenEpoch: 1 },
+            serverIdentityId: HOME_ID, machineId, installationId: MACHINE_INSTALLATION_ID, accountEncryptionMode: 'plain',
+            actionId: actionId.data, requestId: envelope.requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
+          };
+          const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'session-command-admission', installationRecipient: installation, binding,
+          });
+          if (authorizationRoute) {
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify(authorization));
+            return;
+          }
+          if (executionAuthorization?.token === authorization.token
+            && executionAuthorization.binding.requestEnvelopeDigest === binding.requestEnvelopeDigest) {
+            const execution = await options.answerPlainMachineAction({ actionId: actionId.data, input: envelope.input, token });
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ v: 1, actionId: actionId.data, requestId: envelope.requestId, execution }));
+            return;
+          }
+        }
+      }
       const envelope = ExternalActionRequestEnvelopeV1Schema.safeParse(asked);
-      if (options.answerPlainMachineAction && envelope.success && request.headers.authorization === `Bearer ${token}`) {
+      if (!installation && options.answerPlainMachineAction && envelope.success && request.headers.authorization === `Bearer ${token}`) {
         const actionId = path.slice('/v1/actions/'.length);
         const execution = await options.answerPlainMachineAction({ actionId, input: envelope.data.input, token });
         response.writeHead(200, { 'content-type': 'application/json' });

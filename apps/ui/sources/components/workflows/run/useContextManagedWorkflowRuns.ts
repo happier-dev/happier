@@ -18,11 +18,13 @@ import { getStorage, useStorage, useActiveServerAccountScope, useActiveServerAcc
 import { allSignals, useLayoutPresentationSignal, type LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
-import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
-import { refreshWorkflowRunInvocationHistory } from '@/sync/domains/workflows/workflowInvocationReads';
+import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import { useWorkflowRoomWaitMachines } from './useWorkflowRoomWaitMachines';
+import { describeWorkflowRoomWaitStatus, listWorkflowRoomWaitMachineIds, type WorkflowRecordedStatus } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { readWorkflowRunInvocationProgress, refreshWorkflowRunInvocationHistory } from '@/sync/domains/workflows/workflowInvocationReads';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
-import { discussionWorkflowRunListFilterId, selectWorkflowRunWindowInvocations, sessionWorkflowRunListFilterId } from '@/sync/store/domains/workflowRuns';
+import { discussionWorkflowRunListFilterId, selectWorkflowInvocationCurrentOpened, selectWorkflowInvocationOpened, selectWorkflowRunWindowInvocations, sessionWorkflowRunListFilterId, type SessionWorkflowRunListRelation } from '@/sync/store/domains/workflowRuns';
 import {
     projectWorkflowFlow,
     type WorkflowFlowNodeRunState,
@@ -31,13 +33,15 @@ import {
 import {
     projectWorkflowFlowRunStates,
     projectWorkflowInvocationStructure,
+    readCurrentWorkflowInvocationProgress,
+    type WorkflowInvocationOpenedEvidence,
 } from '@/components/workflows/run/workflowInvocationStructure';
 
 /**
  * Contextual managed Workflow Runs from a Session or Discussion, using one list lifecycle.
  *
- * `originSessionId` selects provenance, `targetSessionId` selects destinations, and Discussions
- * select `originDiscussionId` from the same storage owner. The
+ * `originSessionId` selects provenance, `targetSessionId` selects destinations, and `workSessionId` selects
+ * where results report. Discussions use `originDiscussionId` from the same storage owner. The
  * complete relation's summaries carry the canonical server attention fact.
  * They are asked of the same Action front door, so this hook adds no
  * second run store and invents no local attention rule. Following every byte
@@ -98,8 +102,7 @@ export function useSessionManagedWorkflowRuns(params: Readonly<{
     sessionId: string | null;
     serverId: string | null;
     enabled?: boolean;
-    /** "Writes here" uses the same Run-list owner, with its destination relation. */
-    relation?: 'origin' | 'destination';
+    relation?: SessionWorkflowRunListRelation;
 }>): SessionManagedWorkflowRunsState {
     return useContextManagedWorkflowRuns({
         resource: params.sessionId ? { kind: 'session', id: params.sessionId } : null,
@@ -113,7 +116,7 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
     serverId: string | null;
     enabled?: boolean;
     companionPresented?: boolean;
-    relation?: 'origin' | 'destination';
+    relation?: SessionWorkflowRunListRelation;
     accountLifetime?: ServerAccountScopeLifetime;
 }>): SessionManagedWorkflowRunsState {
     const resourceId = params.resource?.id.trim() ? params.resource.id : null;
@@ -214,6 +217,8 @@ function readFlowRunDefinitionOnce(
     runId: string,
     signal: AbortSignal,
 ): Promise<WorkflowDefinitionV1 | null> {
+    const cached = getStorage().getState().workflowRunDetailsById[workflowRunStoreKey(runId, lifetime.scope)]?.definition;
+    if (cached) return Promise.resolve(cached);
     let byRunId = pendingFlowRunDefinitions.get(lifetime);
     if (!byRunId) {
         byRunId = new Map();
@@ -223,7 +228,7 @@ function readFlowRunDefinitionOnce(
     if (inFlight) return inFlight;
     const abort = new AbortController();
     const retirement = lifetime.onRetire(() => abort.abort());
-    const pending = workflowRunDetailActions.getRun(runId, abort.signal, { includeUsage: false }).then(
+    const pending = createWorkflowRunDetailActions({ accountLifetime: lifetime }).getRun(runId, abort.signal, { includeUsage: false }).then(
         (detail) => {
             if (!lifetime.isCurrent()) return null;
             publishOpenedWorkflowRunDetail(detail, lifetime.scope);
@@ -240,6 +245,47 @@ function readFlowRunDefinitionOnce(
     return pending;
 }
 
+function projectRunFlowDefinition(definition: WorkflowDefinitionV1): WorkflowFlowProjection {
+    return projectWorkflowFlow(definition, undefined, undefined, { presentation: 'run' });
+}
+
+function projectRunFlowStates(
+    definition: WorkflowDefinitionV1,
+    invocations: readonly WorkflowRunInvocationIndexV1[],
+    evidence?: ReadonlyMap<string, WorkflowInvocationOpenedEvidence>,
+    recordedStatuses?: ReadonlyMap<string, WorkflowRecordedStatus>,
+): SessionManagedWorkflowRunFlow['runStates'] {
+    const structure = projectWorkflowInvocationStructure({ definition, invocations, invocationEvidenceById: evidence });
+    return projectWorkflowFlowRunStates({ invocations, structure, recordedStatuses });
+}
+
+/** One press uses the mini-map's authored flow and full history with the opened worker/result evidence. */
+export async function readSessionManagedWorkflowRunFlow(
+    runId: string, lifetime: ServerAccountScopeLifetime, signal: AbortSignal,
+): Promise<SessionManagedWorkflowRunFlow & Readonly<{
+    runState: WorkflowRunSummaryV1['state'];
+    evidence: ReadonlyMap<string, WorkflowInvocationOpenedEvidence>;
+}>> {
+    const [definition] = await Promise.all([
+        readFlowRunDefinitionOnce(lifetime, runId, signal),
+        refreshWorkflowRunInvocationHistory({ runId, accountLifetime: lifetime, signal, includeContent: true }),
+    ]);
+    if (!definition || signal.aborted || !lifetime.isCurrent()) throw new Error('Workflow Run content unavailable');
+    const key = workflowRunStoreKey(runId, lifetime.scope);
+    const state = getStorage().getState();
+    const runState = state.workflowRunsById[key]?.summary?.state;
+    if (runState === undefined) throw new Error('Workflow Run content unavailable');
+    const history = state.workflowRunInvocationsByRunId[key];
+    const invocations = selectWorkflowRunWindowInvocations(history, 'history');
+    const evidence = new Map<string, WorkflowInvocationOpenedEvidence>();
+    for (const invocation of invocations) {
+        const opened = selectWorkflowInvocationCurrentOpened(history, invocation.id);
+        if (!opened || !readCurrentWorkflowInvocationProgress(invocation, opened)) throw new Error('Workflow Run history unavailable');
+        evidence.set(invocation.id, opened);
+    }
+    return { projection: projectRunFlowDefinition(definition), runStates: projectRunFlowStates(definition, invocations, evidence), runState, evidence };
+}
+
 /**
  * One managed Run's live flow: the compact map a Work row draws under it (INT §6 I4).
  *
@@ -252,6 +298,42 @@ function readFlowRunDefinitionOnce(
  */
 export function useSessionManagedWorkflowRunFlow(runId: string, serverId: string | null): SessionManagedWorkflowRunFlow | null {
     return useSessionManagedWorkflowRunFlowRead(runId, serverId).flow;
+}
+
+/**
+ * What the steps that wait for a computer wait for. The index only says that they wait, so their own content is
+ * opened: nothing is read for a Run without such a step, and a changed step is read again.
+ */
+function useRoomWaitStatuses(
+    runId: string,
+    serverId: string | undefined,
+    storeKey: string | null,
+    subscriptionScope: Readonly<{ workflowRunInvocationsByRunId: readonly [string] }> | undefined,
+    invocations: readonly WorkflowRunInvocationIndexV1[],
+): ReadonlyMap<string, WorkflowRecordedStatus> {
+    const lifetime = useActiveServerAccountScopeLifetime();
+    const known = useStorage(state => storeKey === null ? undefined : state.workflowRunInvocationsByRunId[storeKey], subscriptionScope);
+    const waiting = React.useMemo(() => invocations.filter(invocation => invocation.lifecycle === 'waiting_for_capacity'), [invocations]);
+    const progressById = React.useMemo(() => new Map(waiting.flatMap(({ id }) => {
+        // The last one read stays while a newer one is on its way.
+        const progress = selectWorkflowInvocationOpened(known, id)?.progress;
+        return progress == null ? [] : [[id, progress] as const];
+    })), [known, waiting]);
+    const unread = waiting.filter(({ id }) => !selectWorkflowInvocationCurrentOpened(known, id))
+        .map(({ id, contentRevision }) => `${id}\u0000${contentRevision}`).join('\u0001');
+    React.useEffect(() => {
+        if (unread === '' || lifetime === null || storeKey !== workflowRunStoreKey(runId, lifetime.scope)) return;
+        const controller = new AbortController();
+        // A step this device can't open keeps the lifecycle's own word.
+        void readWorkflowRunInvocationProgress({ runId, accountLifetime: lifetime, signal: controller.signal,
+            invocationIds: unread.split('\u0001').map(entry => entry.split('\u0000')[0]!) }).catch(() => undefined);
+        return () => controller.abort();
+    }, [lifetime, runId, storeKey, unread]);
+    const machines = useWorkflowRoomWaitMachines(listWorkflowRoomWaitMachineIds(waiting, progressById), serverId);
+    return React.useMemo(() => new Map(waiting.flatMap(({ id, lifecycle }) => {
+        const status = describeWorkflowRoomWaitStatus(lifecycle, progressById.get(id)?.poolCapacityWait, machines);
+        return status === null ? [] : [[id, status] as const];
+    })), [machines, progressById, waiting]);
 }
 
 /** A transcript fold can supply the definition from its already opened Run detail. */
@@ -352,17 +434,17 @@ export function useSessionManagedWorkflowRunFlowRead(
         });
     }, [accountScopeKey, contentKey, lifetime, runId]);
 
+    const roomWaits = useRoomWaitStatuses(runId, accountScope?.serverId, storeKey, invocationSubscriptionScope, invocations);
     const definitionValue = contentKey === null ? null
         : openedDefinition ?? cachedDetailDefinition ?? (definition?.key === contentKey ? definition.value : null);
     const projection = React.useMemo(
-        () => (definitionValue === null ? null : projectWorkflowFlow(definitionValue, undefined, undefined, { presentation: 'run' })),
+        () => (definitionValue === null ? null : projectRunFlowDefinition(definitionValue)),
         [definitionValue],
     );
     const flow = React.useMemo(() => {
         if (projection === null || definitionValue === null) return null;
-        const structure = projectWorkflowInvocationStructure({ definition: definitionValue, invocations });
-        return { projection, runStates: projectWorkflowFlowRunStates({ invocations, structure }) };
-    }, [definitionValue, invocations, projection]);
+        return { projection, runStates: projectRunFlowStates(definitionValue, invocations, undefined, roomWaits) };
+    }, [definitionValue, invocations, projection, roomWaits]);
     return {
         flow, invocationsLoaded,
         invocationFailure: failure?.key === contentKey && failure.lifetime === lifetime ? failure : null,

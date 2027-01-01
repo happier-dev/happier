@@ -79,13 +79,13 @@ it('falls back to result.details when classifying non-PluginError observation fa
         privateKey: 'sk',
         createdAt: 1,
     });
-    const writeTransition = vi.fn(async () => ({
+    const writeTransition = vi.fn<Parameters<typeof createContributedDeploymentTargetForHost>[0]['writeTransition']>(async request => ({
         ok: true as const,
         environmentId: fixture.state.environment.environment.id,
         revision: fixture.state.environment.environment.revision,
         deploymentId: receipt.deployment.id,
         deploymentRevision: receipt.deployment.revision + 1,
-        state: 'outcome_unknown' as const,
+        state: request.state,
     }));
     const contributes = getResolvedContributionRegistry();
     const lease = {
@@ -163,6 +163,25 @@ it('falls back to result.details when classifying non-PluginError observation fa
     await expect(observeTarget.prepareObservation({ input: { serverId: 'home',
         environmentId: fixture.state.environment.environment.id, deploymentId: receipt.deployment.id }, context: {} }))
         .resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+
+    receipt.deployment.state = 'outcome_unknown';
+    receipt.deployment.operation = 'deploy';
+    receipt.content.platform!.observation.state = 'outcome_unknown';
+    const recovery = await observeTarget.prepareObservation({ input, context: {} });
+    if (!('executeAdmittedAction' in recovery)) throw new Error(JSON.stringify(recovery));
+    const observation = { v: 1, state: 'succeeded', observedAtMs: 1002, providerDeploymentId: 'dpl_recovered',
+        urls: ['https://recovered.vercel.app'] };
+    await expect(recovery.executeAdmittedAction!({ ...admitted, context: { hostReviewedChild: {
+        preparedChildren: withInput(recovery.children),
+        invoke: async child => {
+            expect(child.role).toBe('observe');
+            expect(child.input).toMatchObject({ actionOperationId: receipt.deployment.actionOperationId, operation: 'deploy' });
+            expect(child.input).not.toHaveProperty('providerDeploymentId');
+            return { ok: true, result: observation };
+        },
+    } } })).resolves.toMatchObject({ ok: true, result: { state: 'succeeded' } });
+    expect(writeTransition).toHaveBeenCalledWith(expect.objectContaining({ state: 'succeeded',
+        content: expect.objectContaining({ platform: expect.objectContaining({ observation: expect.objectContaining(observation) }) }) }));
 });
 
 

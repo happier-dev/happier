@@ -40,6 +40,22 @@ function createRegistrar(): { handlers: Map<string, RpcHandler>; registrar: RpcH
 }
 
 describe('registerSessionHandlers session controls', () => {
+  it('uses the work-state snapshot’s private Session title', async () => {
+    const { handlers, registrar } = createRegistrar();
+    const register = await loadRegisterSessionHandlers();
+    const workState = { v: 1 as const, backendId: 'codex', updatedAt: 400,
+      items: [{ id: 'item-private-id', kind: 'task' as const, origin: 'happier' as const,
+        status: 'blocked' as const, title: 'Resolve a conflict', updatedAt: 400 }] };
+    const getSessionMetadata = vi.fn(() => ({ path: '/repo', host: 'a-host', machineId: 'machine-1',
+      homeDir: '/tmp', happyHomeDir: '/tmp/.happier', happyLibDir: '/tmp/.happier/lib', happyToolsDir: '/tmp/.happier/tools',
+      summary: { text: 'Incident response', updatedAt: 400 }, sessionWorkStateV1: workState }));
+    register(registrar, '/tmp', { getSessionMetadata });
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_WORK_STATE_GET)?.({})).resolves.toMatchObject({
+      workState, sessionTitle: 'Incident response',
+    });
+    expect(getSessionMetadata).toHaveBeenCalledOnce();
+  });
+
   it('observes through the same transitioning Session controls and settles a lost custody wait', async () => {
     const { handlers, registrar } = createRegistrar();
     const register = await loadRegisterSessionHandlers();
@@ -460,7 +476,7 @@ describe('registerSessionHandlers session controls', () => {
 
   it('refuses automated completion of a live Goal without the current evidence and revision', async () => {
     const { registerSessionControlHandlers } = await import('./sessionControls');
-    const { completeSessionGoalByPersonV1, writeSessionGoalConditionFieldsV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
+    const { completeSessionGoalByPersonV1, completeSessionGoalWithReviewsV1, writeSessionGoalConditionFieldsV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
     const { handlers, registrar } = createRegistrar();
     const condition = { kind: 'qualitative', id: 'check', name: 'Checkout',
       words: 'Checkout works.', mustStay: false, proof: 'self' };
@@ -478,7 +494,9 @@ describe('registerSessionHandlers session controls', () => {
         canWriteOwnerMetadata: () => true,
         canWriteGoalConditions: () => true,
         updateGoalConditions: async request => {
-          const saved = 'completeByPerson' in request
+          const saved = 'metReviewConditionIds' in request
+              ? completeSessionGoalWithReviewsV1(metadata, request.expectedRevision, request.metReviewConditionIds, 2)
+            : 'completeByPerson' in request
               ? completeSessionGoalByPersonV1(metadata, request.expectedRevision, 2)
               : writeSessionGoalConditionFieldsV1(metadata, request, 2);
           if (!saved.ok) return saved;
@@ -504,7 +522,7 @@ describe('registerSessionHandlers session controls', () => {
     expect(setGoal).not.toHaveBeenCalled();
     // The refused automations never reach the Agent. The person's Finish does: with its own Goal still
     // open, Codex would keep working on what the person has finished.
-    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: true }]]);
+    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: expect.objectContaining({ id: goal.id, title: goal.title }) }]]);
 
     // The saved Finish stands when the Agent can't be told, and the failure is reported beside it.
     metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [goal] } };
@@ -524,7 +542,72 @@ describe('registerSessionHandlers session controls', () => {
     expect(clearGoal).not.toHaveBeenCalled();
     metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [{ ...goal, conditions: [looked] }] } };
     await expect(say()).resolves.toMatchObject({ workState: { items: [{ status: 'complete' }] } });
-    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: true }]]);
+    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: expect.objectContaining({ id: goal.id, title: goal.title }) }]]);
+
+    // An Agent can finish a Goal that only its Review held open, and the Agent's own Goal ends with it. A host that
+    // can't read Reviews leaves it open.
+    clearGoal.mockClear();
+    const reviewed = { ...condition, id: 'reviewed', proof: 'independent', source: { kind: 'review', round: { reviewId: 'review', roundOrdinal: 1 } } };
+    metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [{ ...goal, conditions: [reviewed] }] } };
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT)!({ status: 'complete', expectedRevision: 'goal-1' }, automate))
+      .resolves.toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+    expect(clearGoal).not.toHaveBeenCalled();
+  });
+
+  it('finishes a Goal without conditions for an Agent whose own control cannot', async () => {
+    const { registerSessionControlHandlers } = await import('./sessionControls');
+    const { completeSessionGoalByPersonV1, completeSessionGoalWithReviewsV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
+    const { handlers, registrar } = createRegistrar();
+    const goal = { id: 'goal:thread-1', kind: 'goal', origin: 'vendor', status: 'active', title: 'Tidy up', updatedAt: 1, revision: 'goal-1' };
+    const condition = { kind: 'qualitative', id: 'check', name: 'Checkout', words: 'Checkout works.', mustStay: false, proof: 'self' };
+    const open = (fields: object = {}) => ({ sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: 1, items: [{ ...goal, ...fields }] } });
+    let metadata: Record<string, unknown> = open();
+    const finishedBy: string[] = [];
+    const clearGoal = vi.fn(async (_options?: unknown): Promise<unknown> => undefined);
+    const prepareNativeGoalOwner = vi.fn(async () => {});
+    registerSessionControlHandlers(registrar, {
+      getSessionMetadata: () => metadata as Metadata,
+      // Claude's own control takes only a new objective.
+      sessionRuntimeControls: { clearGoal, prepareNativeGoalOwner,
+        setGoal: async () => ({ ok: false, status: 'unsupported', errorCode: 'external_goal_mutation_unsupported', error: 'unsupported' }) },
+      goalConditionWriter: {
+        canWriteOwnerMetadata: () => true,
+        canWriteGoalConditions: () => true,
+        updateGoalConditions: async request => {
+          if (!('metReviewConditionIds' in request) && !('completeByPerson' in request)) throw new Error('Not a finish');
+          finishedBy.push('completeByPerson' in request ? 'person' : 'agent');
+          const saved = 'completeByPerson' in request ? completeSessionGoalByPersonV1(metadata, request.expectedRevision, 2)
+            : completeSessionGoalWithReviewsV1(metadata, request.expectedRevision, request.metReviewConditionIds, 2);
+          if (!saved.ok) return saved;
+          metadata = saved.metadata;
+          return { workState: saved.workState };
+        },
+      },
+    });
+    const set = handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET)!;
+    const agent = { signal: new AbortController().signal, callerAuthority: 'account_automation' as const,
+      sessionActionOrigin: { v: 1 as const, requestId: 'request-1', sourceTurnId: 'turn-1', callerPermissionMode: null,
+        caller: { kind: 'session' as const, sessionId: 'session-1', turnDepth: 0, starterDepth: 0 } } };
+
+    await expect(set({ status: 'complete' }, agent)).resolves.toMatchObject({ workState: { items: [{ status: 'complete', completedAt: 2 }] } });
+    expect(finishedBy).toEqual(['agent']);
+    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: expect.objectContaining({ id: goal.id, title: goal.title }) }]]);
+    expect(prepareNativeGoalOwner).not.toHaveBeenCalled();
+
+    // Everything else the Agent's control can't do stays unsupported, also beside a finish.
+    metadata = open();
+    for (const request of [{ status: 'paused' }, { objective: 'Something else' }, { tokenBudget: 5 },
+      { status: 'complete', objective: 'Something else' }, { status: 'complete', tokenBudget: 5 }]) {
+      await expect(set(request, agent), JSON.stringify(request)).resolves.toMatchObject({ ok: false, errorCode: 'external_goal_mutation_unsupported' });
+    }
+    metadata = open({ conditions: [condition] });
+    await expect(set({ status: 'complete' }, agent)).resolves.toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+    expect(metadata).toMatchObject(open());
+    expect(finishedBy).toEqual(['agent']);
+
+    await expect(set({ status: 'complete' }, { signal: agent.signal, callerAuthority: 'present_user' }))
+      .resolves.toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+    expect(finishedBy).toEqual(['agent', 'person']);
   });
 
   it('acknowledges guarded completion of a Goal already settled by native evidence', async () => {

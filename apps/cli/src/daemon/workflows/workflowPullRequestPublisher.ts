@@ -13,7 +13,7 @@ import { createWorkflowRunRoute } from '@happier-dev/protocol/workflows/workflow
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1, TriageResolveResourceActionResultV1Schema } from '@happier-dev/triage-protocol/v1';
 
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorResult } from './coordinator';
-import { collectWorkflowPullRequestTests, projectWorkflowPullRequestReport, renderWorkflowPullRequestComment } from './workflowPullRequestReport';
+import { collectWorkflowPullRequestTests, listWorkflowPullRequestPictures, projectWorkflowPullRequestReport, renderWorkflowPullRequestComment } from './workflowPullRequestReport';
 
 export type WorkflowPullRequestPublication = Readonly<{
   run: WorkflowRunSummaryV1;
@@ -26,6 +26,8 @@ export type WorkflowPullRequestPublication = Readonly<{
 export type FinishedWorkflowPullRequestPublication = Readonly<{
   result: WorkflowCoordinatorResult;
   readInvocations?: () => Promise<readonly WorkflowCoordinatorInvocation[]>;
+  /** The still of one test's film; without a record, of the Run's own test. */
+  readStill?: (recordId?: string) => Promise<Uint8Array | undefined>;
 }>;
 
 export type WorkflowPullRequestPublicationHandle = Readonly<{
@@ -73,9 +75,12 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
   buildContext: (publication: WorkflowPullRequestPublication) => Promise<ActionExecutorContext>;
   prepare: ReturnType<typeof createActionExecutor>['prepare'];
   note: (runId: string, code: string) => void;
+  /** This computer holds no sign-in of the Run's requester, only its own. */
+  restricted: boolean;
 }>) {
   return (publication: WorkflowPullRequestPublication, sendPending: boolean): WorkflowPullRequestPublicationHandle => {
-    const { run, accepted, target } = publication;
+    const { run, accepted, target, machineAdmission } = publication;
+    const onOtherComputer = machineAdmission !== undefined && machineAdmission.actorAccountId !== machineAdmission.custodianAccountId;
     let diagnostic: WorkflowPullRequestPublicationDiagnosticV1 | undefined;
     let finishing = false;
     const record = (phase: WorkflowPullRequestPublicationDiagnosticV1['phase'], code: string) => {
@@ -84,18 +89,14 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
       diagnostic = parsed.success ? parsed.data : { phase, code: 'pull_request_publication_unavailable' };
     };
     const prepareSource = async () => {
-      // The Home's signed step effect requires an active Run and cannot spend this publication after settlement.
-      const foreign = (admission: Readonly<{ actorAccountId: string; custodianAccountId: string }> | undefined) =>
-        admission && admission.actorAccountId !== admission.custodianAccountId;
-      if (foreign(publication.machineAdmission)) {
+      if (onOtherComputer && deps.restricted) {
         record('source', 'pull_request_approval_replay_unavailable');
         return;
       }
       const context = await deps.buildContext(publication);
-      const machineAdmission = context.admittedHostWorkflowRequester ?? context.machineAdmission;
       const signedPrincipal = context.externalActionExecutionAuthorization?.binding;
-      if (foreign(machineAdmission)
-        || (signedPrincipal && signedPrincipal.accountId !== signedPrincipal.custodianAccountId)) {
+      // Home accepts a signed step effect only while its Run is active, so it can't carry the final post.
+      if (signedPrincipal && signedPrincipal.accountId !== signedPrincipal.custodianAccountId) {
         record('source', 'pull_request_approval_replay_unavailable');
         return;
       }
@@ -157,18 +158,24 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
       };
       const mark = suiteIdentity(accepted);
       const actions = github.GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1;
-      const noteOutcome = (outcome: Readonly<{ kind: string; reason?: string; failure?: { code: string } }>) => {
+      const noteOutcome = (outcome: Readonly<{ kind: string; reason?: string; failure?: { code: string }; pictureFailure?: { code: string } }>) => {
+        if (outcome.pictureFailure) note(outcome.pictureFailure.code);
         if (outcome.kind === 'refused' && outcome.reason) note(outcome.reason);
         if (outcome.kind === 'uncertain') note('pull_request_publication_uncertain');
         if (outcome.kind === 'failed') note(outcome.failure?.code ?? 'pull_request_publication_unavailable');
       };
       const call = async (localId: string, input: unknown, schema: typeof github.GithubCheckStatusResultV1Schema | typeof github.GithubCheckCommentResultV1Schema) => {
         try {
-          const response = await invoke({ pluginId, localId }, input, !finished
+          const response = await invoke({ pluginId, localId }, input, !finished || onOtherComputer
             ? { ...context, omitWorkflowPendingStatusIfApprovalRequired: true }
             : context);
           if (!response.ok) {
-            if (!finished && response.errorCode === 'workflow_pending_status_requires_approval') return;
+            if (response.errorCode === 'workflow_pending_status_requires_approval') {
+              // Another person's computer can't carry out the answer to an Ask after the Run.
+              if (!onOtherComputer) return;
+              if (finished) return note('pull_request_approval_replay_unavailable');
+              return record('source', 'pull_request_approval_replay_unavailable');
+            }
             return note(response.errorCode);
           }
           // The ordinary Action owner can return an approval receipt while it owns the review.
@@ -195,7 +202,17 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
           note('pull_request_results_unavailable');
         }
       }
+      // A settled Run reopening without its stills has no replacement picture set.
+      let pictures: Array<{ title: string; jpegBase64: string }> | undefined;
+      if (detailed && finished?.readStill) {
+        pictures = [];
+        for (const { title, recordId } of listWorkflowPullRequestPictures(detailed, policy)) {
+          const still = await finished.readStill(recordId);
+          if (still) pictures.push({ title, jpegBase64: Buffer.from(still).toString('base64') });
+        }
+      }
       const comment = detailed?.comment ? { mark, body: renderWorkflowPullRequestComment(detailed),
+        ...(pictures === undefined ? {} : { pictures }),
         ...(detailed.comment === 'update_only' ? { mode: detailed.comment } : {}) } : undefined;
       if (status) {
         await call(actions.status, { ...body, state: status, context: `Happier checks / ${mark}`,

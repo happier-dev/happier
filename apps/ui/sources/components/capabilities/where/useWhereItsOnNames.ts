@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import {
+  readAgentCatalogIdentities,
   useAgentCatalogIdentities,
   type SessionAgentCatalogIdentity,
 } from '@/agents/registry/useSessionAgentCatalogIdentity';
@@ -50,7 +51,10 @@ export function useWhereItsOnNames(input: Readonly<{
     const machineName = (machineId: string) => machines.get(machineId) ?? machineId;
     const instanceTitles = (agentId: string) => {
       const titles = identities.filter(identity => identity.entry.agentId === agentId).map(identity => identity.entry.title);
-      return titles.length > 0 ? titles : [agentId];
+      if (titles.length > 0) return titles;
+      // A rule can name an Agent no machine has (any more).
+      const known = readAgentCatalogIdentities([agentId]).map(identity => identity.entry.title);
+      return known.length > 0 ? known : [agentId];
     };
     return {
       agentName: (agentId) => joinList(instanceTitles(agentId)),

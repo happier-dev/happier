@@ -1,4 +1,4 @@
-import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_UPDATE_POST_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
+import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PLAN_OFFER_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_UPDATE_POST_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
 import { CREW_UPDATE_ACTION_ID_V1 } from '../sessions/crews/crewActionIdsV1.js';
 import type { SessionCapabilityV1 } from '../sessions/access/sessionEffectiveAccessV1.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '../actions/sessionWorkspaceReturnActionIdsV1.js';
@@ -19,6 +19,7 @@ export const SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS = {
   SESSION_MCP_APP: 'session.mcpApp',
   SESSION_PERMISSION_RESPOND: 'session.permission.respond',
   AUTOMATION_REPLY_HANDOFF_SERVER_ORIGIN: 'automation.replyHandoff.serverOrigin',
+  WORKFLOW_RUN_REVISION_SERVER_ORIGIN: 'workflow.runRevision.serverOrigin',
   SESSION_SERVER_START_SERVER_ORIGIN: 'session.serverStart.serverOrigin',
   MANAGED_PLUGIN_WEBHOOK_SERVER_ORIGIN: 'plugin.webhook.managed.serverOrigin',
   ACTION_API_SERVER_ORIGIN: 'action.api.serverOrigin',
@@ -114,10 +115,12 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.SESSION_WORK_STATE_GET]: { authority: 'readTranscript', actionId: 'session.work_state.get' },
   [SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE]: { authority: 'submitAgentInput', actionId: 'session.needs_you.raise' },
+  [SESSION_RPC_METHODS.SESSION_PLAN_OFFER]: { authority: 'submitAgentInput', actionId: SESSION_PLAN_OFFER_ACTION_ID_V1 },
   [SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1]: { authority: 'submitAgentInput', actionId: 'session.user_action.answer', serverMintedContext: 'session.permission.respond' },
+  [SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1]: 'submitAgentInput',
   [SESSION_RPC_METHODS.SESSION_GOAL_GET]: 'readTranscript',
   [SESSION_RPC_METHODS.SESSION_GOAL_SET]: { authority: 'submitAgentInput', startsAgentWork: true },
-  [SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT]: { authority: 'submitAgentInput', startsAgentWork: true },
+  [SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT]: { authority: 'submitAgentInput', startsAgentWork: true, forwardSessionOwner: true },
   [SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS]: { authority: 'submitAgentInput', startsAgentWork: true, forwardSessionOwner: true },
   [SESSION_RPC_METHODS.SESSION_GOAL_CLEAR]: 'submitAgentInput',
   [SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_INVALIDATE_TRANSPORTS]: 'sessionOwner',

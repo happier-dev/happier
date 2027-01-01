@@ -392,6 +392,22 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
         expect(onOpenPool).toHaveBeenCalledWith(expect.objectContaining({ serviceKey: CLAUDE_KEY }), 'work-pool');
     });
 
+    it('names the lent account a pool uses now, as it names an own one', async () => {
+        const lentPool = {
+            ref: { service: CLAUDE, groupId: 'work-pool' }, displayName: 'Work pool', activeConnectedAccountId: null,
+            activeTeamCredentialMemberKey: 'lent', policy: { strategy: 'least_limited' }, members: [
+                { v: 1, connectedAccountId: 'work', priority: 0, enabled: true },
+                { v: 1, memberKey: 'lent', teamCredential: { resourceId: 'share-1' }, priority: 1, enabled: true },
+            ],
+        } as unknown as QualifiedConnectedAccountGroupV4;
+        const model = { ...MODEL, sheets: MODEL.sheets.map(sheet => sheet.serviceKey === CLAUDE_KEY ? { ...sheet, pools: [lentPool] } : sheet) };
+        const named = await render({ model, sharedCredentialLabels: { 'share-1': 'Ada’s Claude' } });
+        expect(JSON.stringify(named.tree.toJSON())).toContain(t('connectedServicesCollection.railPoolUsing', { service: 'Claude', account: 'Ada’s Claude' }));
+        // Until the share's name is read the row says its service, never an id.
+        const unread = await render({ model });
+        expect(JSON.stringify(unread.tree.toJSON())).not.toContain('share-1');
+    });
+
     it('lists the pool of a service no agent signs in with, and draws its new pool as a draft', async () => {
         const key = 'happier.scm.forge.github/github-account';
         const pool = {

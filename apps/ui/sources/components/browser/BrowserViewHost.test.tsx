@@ -282,7 +282,9 @@ function createReachableCollectorFrame(origin: string) {
     const host = new EventTarget();
     vi.stubGlobal('window', host);
     const events: Array<{ target: string; type: string; key?: string }> = [];
+    let activeElement: EventTarget | null = null;
     const focus = vi.fn(function (this: EventTarget): void {
+        activeElement = this;
         this.dispatchEvent(new Event('focus'));
     });
     const input = Object.assign(new EventTarget(), {
@@ -292,6 +294,7 @@ function createReachableCollectorFrame(origin: string) {
     });
     const destination = Object.assign(new EventTarget(), {
         tagName: 'DIV', getAttribute: (name: string) => name === 'id' ? 'destination' : null,
+        getClientRects: () => [{ width: 120, height: 24 }],
     });
     for (const [name, node] of [['source', input], ['destination', destination]] as const) {
         for (const type of ['keydown', 'keyup', 'mouseover', 'mousemove', 'focus', 'input', 'change', 'dragstart', 'dragend', 'dragenter', 'dragover', 'drop']) {
@@ -330,6 +333,7 @@ function createReachableCollectorFrame(origin: string) {
             );
         } },
     });
+    Object.defineProperty(documentBoundary, 'activeElement', { get: () => activeElement });
     const frame = Object.assign(new EventTarget(), {
         document: documentBoundary, location: { href: `${origin}/`, origin },
         getComputedStyle: () => ({ visibility: 'visible' }),

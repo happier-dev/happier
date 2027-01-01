@@ -65,6 +65,16 @@ export function useWorkbenchReadRecovery(
         description={t('plugins.database.oneTimeForgotten.body', 'It was opened once, so Happier didn’t keep its address. Connect it again from Databases.')}
         note={railNamesIt ? undefined : display?.label} />;
     }
+    if (code === 'database_connection_wrong_machine' || code === 'database_connection_wrong_installation') {
+      return <SurfaceState kind="unavailable" icon="database" size={size}
+        description={code === 'database_connection_wrong_machine'
+          ? t('plugins.database.failure.database_connection_wrong_machine',
+            'This connection is saved on another computer. Choose the computer you used to save it.')
+          : t('plugins.database.failure.database_connection_wrong_installation',
+            'This connection is saved in a different Happier CLI installation on this computer. Use the original installation or save the connection again.')}
+        note={railNamesIt ? undefined : display?.label}
+        action={retry ? { label: retryLabel ?? t('plugins.database.retry', 'Try again'), onPress: retry } : undefined} />;
+    }
     if (code === 'database_target_unavailable' || code === 'saved_secret_unavailable') {
       const savedSecret = code === 'saved_secret_unavailable';
       const checkoutFile = !savedSecret && target.kind === 'worktree' && target.source.kind === 'sqlite_file' ? target : null;

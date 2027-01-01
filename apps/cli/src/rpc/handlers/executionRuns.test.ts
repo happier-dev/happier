@@ -1,3 +1,5 @@
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { isRecord } from '@/plugins/runtime/lifecycle/utils';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,6 +56,8 @@ import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -71,7 +75,7 @@ import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createHostScmCommandRunner, runWithScmCommandRunner } from '@/scm/runtime';
 import * as sessionRpcTransport from '@/session/transport/rpc/sessionRpc';
 import { waitForExecutionRun } from '@/session/services/executionRuns';
-import { ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunWaitResultSchema, VOICE_RUNTIME_START_REFUSAL_PHASE } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
   ExecutionRunTurnStreamReadResponseSchema,
   type ExecutionRunTurnStreamEvent,
@@ -261,6 +265,23 @@ async function prepareTranscriptCommitLaunch(): Promise<{ credentials: { token: 
 }
 
 const createEncryptedRpcTestClient = createEncryptedRpcTestClientBase;
+
+async function readRetainedVoiceStartupFailure(client: ReturnType<typeof createEncryptedRpcTestClient>, started: unknown) {
+  expect(started).toMatchObject({
+    ok: false,
+    errorCode: 'VOICE_AGENT_UNSUPPORTED',
+    failureCause: { phase: VOICE_RUNTIME_START_REFUSAL_PHASE },
+  });
+  const { runs } = ExecutionRunListResponseSchema.parse(await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}));
+  expect(runs).toHaveLength(1);
+  const [retained] = runs;
+  expect(retained).toMatchObject({ intent: 'voice_agent', status: 'failed' });
+  const { run } = ExecutionRunGetResponseSchema.parse(
+    await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: retained!.runId }),
+  );
+  expect(run).toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_UNSUPPORTED' } });
+  return run;
+}
 
 async function readCompletedVoiceTurn(
   client: ReturnType<typeof createEncryptedRpcTestClient>,
@@ -1021,8 +1042,7 @@ describe('executionRuns session RPC handlers', () => {
   });
 
   it('honors canonical action policy when dispatching public execution-run RPC calls', async () => {
-    const previousActionsSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('policy-fixture', {
       v: 1,
       actions: {
         'execution.run.list': { enabled: true, disabledSurfaces: ['rpc'], disabledPlacements: [] },
@@ -1047,17 +1067,12 @@ describe('executionRuns session RPC handlers', () => {
 
       expect(listed).toMatchObject({ ok: false, errorCode: 'action_disabled' });
     } finally {
-      if (previousActionsSettings === undefined) {
-        delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      } else {
-        process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousActionsSettings;
-      }
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
   it('returns retained approval identity for result-bearing execution-run RPC reads without waiting', async () => {
-    const previousActionsSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('policy-fixture', {
       v: 1,
       actions: {
         'execution.run.list': { enabled: true, disabledSurfaces: [], disabledPlacements: [], approvalRequiredSurfaces: ['rpc'] },
@@ -1125,17 +1140,12 @@ describe('executionRuns session RPC handlers', () => {
       expect(approvalsWaitForDecision).not.toHaveBeenCalled();
       expect(approvalsUpdate).not.toHaveBeenCalled();
     } finally {
-      if (previousActionsSettings === undefined) {
-        delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      } else {
-        process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousActionsSettings;
-      }
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
   it('fails a blocking execution-run RPC approval closed without a stable Home binding', async () => {
-    const previousActionsSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('policy-fixture', {
       v: 1,
       actions: {
         'execution.run.list': { enabled: true, disabledSurfaces: [], disabledPlacements: [], approvalRequiredSurfaces: ['rpc'] },
@@ -1165,11 +1175,7 @@ describe('executionRuns session RPC handlers', () => {
         .resolves.toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable' });
       expect(approvalsCreate).not.toHaveBeenCalled();
     } finally {
-      if (previousActionsSettings === undefined) {
-        delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      } else {
-        process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousActionsSettings;
-      }
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
@@ -2010,6 +2016,89 @@ describe('executionRuns session RPC handlers', () => {
     expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })).toMatchObject({ run: { status: 'cancelled' } });
   });
 
+  it('starts a restricted Agent Run only with its private admission and inherits the Session Agent', async () => {
+    const sessionId = 'restricted-guest-session';
+    const accountId = 'restricted-guest';
+    const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
+    const targetKey = readBackendTargetKeyV2(backendTarget)!;
+    const requester = { serverId: 'srv_execution_run_test', accountId };
+    const actionRequestAttributionV1 = {
+      requestRef: 'restricted-agent-request', requester, persona: { serverId: requester.serverId, sessionId }, origin: null,
+    } as const;
+    const actionCaller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+    const admittedRestrictedSessionRunStart = {
+      sessionId, accountId, targetKey, inheritsSessionAgent: true,
+      agentStartAdmission: { workDepth: 1, workspaceWrites: 'deny' },
+    } as const;
+    const localActionContext = {
+      surface: 'agent', authority: 'account_automation', actionCaller,
+      actionRequestId: actionRequestAttributionV1.requestRef, admittedRestrictedSessionRunStart,
+      agentStartWorkDepth: 0, agentStartWorkspaceWrites: 'allow',
+    } as const;
+    const createBackend = vi.fn<TestExecutionRunRuntimeFactory>(() => createStaticBackend(JSON.stringify({
+      summary: 'Inspection complete.', deliverables: [{ id: 'inspection', title: 'Findings' }],
+    })));
+    const resolveAccountSettings = vi.fn(async () => { throw new Error('Installed Account settings must stay unopened'); });
+    const readProtectedRunSettings = vi.fn(async () => projectProtectedSessionRunSettings({
+      settings: accountSettingsParse({}), settingsWithheld: true,
+    }));
+    const register = (readSettings?: typeof readProtectedRunSettings) => createEncryptedRpcTestClient({
+      scopePrefix: sessionId,
+      registerHandlers: rpc => registerExecutionRunHandlers(rpc, {
+        sessionId, cwd: process.cwd(), parentProvider: 'claude', guestSessionRequesterAccountId: accountId, runtimeAccountId: undefined,
+        readHomeServerIdentityId: () => requester.serverId,
+        readProtectedRunSettings: readSettings, resolveAccountSettings, createBackend, sendAcp: async () => {},
+        sessionInteractionHost: {
+          ...createRunningSessionInteractionHost(sessionId),
+          readAppliedChildSelection: async () => ({
+            status: 'applied', backendTarget, modelId: 'inherited-claude-model', connectedServices: null,
+          }),
+        },
+      }),
+    });
+    const client = register(readProtectedRunSettings);
+    const start = {
+      sessionId, intent: 'delegate', backendTarget, childSelection: 'agentDefault', instructions: 'Inspect the change.',
+      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    } as const;
+    const refused = { ok: false, errorCode: 'requester_account_material_unavailable',
+      failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } };
+
+    await expect(client.call(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      ...start, admittedRestrictedSessionRunStart, bypassApprovals: true, agentStartWorkDepth: 0,
+    })).resolves.toMatchObject(refused);
+    await expect(client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, start, { localActionContext: {
+      ...localActionContext, admittedRestrictedSessionRunStart: { ...admittedRestrictedSessionRunStart, accountId: 'installed-owner' },
+    } })).resolves.toMatchObject(refused);
+    await expect(client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, start, { localActionContext: {
+      ...localActionContext, actionRequestAttributionV1: {
+        ...actionRequestAttributionV1, requester: { ...requester, accountId: 'other-person' },
+      },
+    } })).resolves.toMatchObject(refused);
+    await expect(client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, start, { localActionContext: {
+      ...localActionContext, actionRequestAttributionV1: { ...actionRequestAttributionV1, requester: null },
+    } })).resolves.toMatchObject(refused);
+    expect(readProtectedRunSettings).not.toHaveBeenCalled();
+    expect(createBackend).not.toHaveBeenCalled();
+
+    const response = await client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, start, { localActionContext });
+    expect(response, JSON.stringify(response)).toMatchObject({ runId: expect.any(String) });
+    const started = ExecutionRunStartResponseSchema.parse(response);
+    const manager = executionRunTestManagers.at(-1)!;
+    await manager.waitForTerminal(started.runId);
+    const run = manager.get(started.runId);
+    expect(run, JSON.stringify(run?.error)).toMatchObject({
+      status: 'succeeded', admittedAccountId: accountId, depth: 1, workspaceWrites: 'deny', launch: { actionRequestAttributionV1 },
+    });
+    expect(createBackend).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'inherited-claude-model' }));
+
+    const withoutScopedSettings = register();
+    await expect(withoutScopedSettings.manager.invokeLocal(
+      SESSION_RPC_METHODS.EXECUTION_RUN_START, start, { localActionContext },
+    )).resolves.toMatchObject({ ok: false, errorCode: 'requester_admitted_facts_unavailable' });
+    expect(resolveAccountSettings).not.toHaveBeenCalled();
+  });
+
   it('refuses to continue a Run while the settings were never read, and still reads and stops it', async () => {
     vi.spyOn(axios, 'get').mockRejectedValue(new AxiosError('connect ECONNREFUSED', 'ECONNREFUSED'));
     const settings = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'execution-run-machine',
@@ -2125,21 +2214,63 @@ describe('executionRuns session RPC handlers', () => {
     expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
     await expect.poll(() => events.sendPrompts.length).toBe(1);
 
+    const shown = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { sessionId: null, runId: started.runId });
+    expect(shown.run?.requestedSpeed).toBe('not_set');
     // This Agent cannot steer, so both ways of sending wait for the turn instead of ending it.
-    const send = (message: string, delivery: 'prompt' | 'steer_if_supported') => client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, {
-      sessionId: null, runId: started.runId, message, delivery,
+    const send = (message: string, delivery: 'prompt' | 'steer_if_supported', resume?: true) => client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, {
+      sessionId: null, runId: started.runId, message, delivery, ...(resume ? { resume } : {}),
     });
-    const waiting = [send('second', 'steer_if_supported'), send('third', 'prompt')];
+    // "Resume if needed": the sender need not know that it is still working.
+    const waiting = [send('second', 'steer_if_supported'), send('third', 'prompt', true)];
     await expect(Promise.race([...waiting, new Promise(resolve => setTimeout(resolve, 50, 'waiting'))])).resolves.toBe('waiting');
     expect(events.sendPrompts).toHaveLength(1);
 
     finishTurn();
-    await expect(Promise.all(waiting)).resolves.toMatchObject([{ ok: true }, { ok: true }]);
+    await expect(Promise.all(waiting)).resolves.toMatchObject([
+      { ok: true, runActivity: 'already_working' }, { ok: true, runActivity: 'already_working' }]);
     const got = await waitForExecutionRunTerminalState(client, started.runId);
     expect(got.run?.status).toBe('succeeded');
     expect(got.latestToolResult).toBe('last');
     expect(events.sendPrompts).toEqual([expect.stringContaining('Start.'), 'second', 'third']);
     expect(events.cancelCount).toBe(0);
+  });
+
+  it('gives a long-lived detached Run its message once when the same request arrives again while it works', async () => {
+    const { backend, events, finishTurn } = createSequencedBackend({
+      responses: [{ text: 'first', delayMs: 0 }, { text: 'second', delayMs: null }], supportsSteer: true,
+    });
+    const client = createDetachedRunRpcTestClient({
+      scopePrefix: 'sess_1',
+      registerHandlers: (rpc) => {
+        registerExecutionRunHandlers(rpc, { sessionId: null, cwd: process.cwd(), parentProvider: 'claude',
+          createBackend: () => backend, sendAcp: async () => {} });
+      },
+    });
+    const started = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      sessionId: null, intent: 'agent', modelSelection: null, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      instructions: 'Start.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+    });
+    expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
+    await expect.poll(async () => (await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+      { sessionId: null, runId: started.runId })).run).toMatchObject({ status: 'running', turnInFlight: false });
+    const arrived: unknown[] = [];
+    const deliver = (request: unknown) => client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, request);
+    const lead = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      detachedExecutionRunSend: async (sessionId, request) => {
+        arrived.push({ ...request, sessionId });
+        return await deliver(arrived[0]);
+      },
+    } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
+
+    const first = lead.execute('execution.run.send', { sessionId: null, runId: started.runId, message: 'One more thing.', resume: true },
+      { surface: 'cli', authority: 'present_user' });
+    await expect.poll(() => events.sendPrompts.length).toBe(2);
+    expect(await deliver(arrived[0])).toMatchObject({ ok: false, errorCode: 'execution_run_invalid_action_input' });
+    finishTurn();
+    expect(await first).toMatchObject({ ok: true });
+    expect([...events.sendPrompts, ...events.steerPrompts].filter(text => text.includes('One more thing.'))).toHaveLength(1);
+    await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { sessionId: null, runId: started.runId });
   });
 
   it('keeps long-lived runs running when a turn is cancelled by the backend', async () => {
@@ -3187,11 +3318,8 @@ describe('executionRuns session RPC handlers', () => {
       ioMode: 'streaming',
     });
 
-    // Start acknowledges the created Run; its failed initialization settles on the Run.
-    expect(started?.runId).toMatch(/^run_/);
-    const got = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: started.runId });
-    expect(got?.run).toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_UNSUPPORTED' } });
-    expect(String(got?.run?.error?.message ?? '')).toContain('codex');
+    const failed = await readRetainedVoiceStartupFailure(client, started);
+    expect(failed.error?.message).toContain('codex');
   });
 
   it('settles the created Run as failed VOICE_AGENT_UNSUPPORTED when voice_agent backend initialization fails (claude)', async () => {
@@ -3226,10 +3354,8 @@ describe('executionRuns session RPC handlers', () => {
       ioMode: 'streaming',
     });
 
-    expect(started?.runId).toMatch(/^run_/);
-    const got = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: started.runId });
-    expect(got?.run).toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_UNSUPPORTED' } });
-    expect(String(got?.run?.error?.message ?? '')).toContain('claude');
+    const failed = await readRetainedVoiceStartupFailure(client, started);
+    expect(failed.error?.message).toContain('claude');
   });
 
   it('passes configured ACP backend targets through to the execution-run backend factory', async () => {
@@ -3443,9 +3569,7 @@ describe('executionRuns session RPC handlers', () => {
       runClass: 'long_lived',
       ioMode: 'streaming',
     });
-    expect(first?.runId).toMatch(/^run_/);
-    const failed = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: first.runId });
-    expect(failed?.run).toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_UNSUPPORTED' } });
+    await readRetainedVoiceStartupFailure(client, first);
 
     const second = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
       intent: 'voice_agent',

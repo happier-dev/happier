@@ -324,8 +324,8 @@ export async function restoreServerAccountForTest(params: Readonly<{
     credentialsFromStorage?: true;
     /** Other saved Homes remain signed out in a single-Home boundary fixture. */
     credentialScope?: 'restored-home';
-    /** Warm Account replacement uses the real serialized switch, not cold restore. */
-    activation?: 'switch';
+    /** Use the serialized switch, or let the caller start via the App's boot or sign-in entry. */
+    activation?: 'switch' | 'deferred';
     /** `request` answers readiness probes too, so a test can take the whole Home down. */
     requestOwnsReachabilityProbes?: true;
     /** As at boot, the transport phase runs in the background and its failure keeps this lifetime. */
@@ -397,7 +397,7 @@ export async function restoreServerAccountForTest(params: Readonly<{
     let socketResponder: ReturnType<typeof installDisconnectedServerSocketBoundary> | null = null;
     try {
         await setActiveServer({ serverId: home.id });
-        if (params.activation !== 'switch') {
+        if (params.activation === undefined) {
             // Cold restore consumes the selected Home's prepared vault credential, as at app boot.
             const { Platform } = await import('react-native');
             const { resolveBootCredentials } = await import('@/boot/resolveBootCredentials');
@@ -409,8 +409,10 @@ export async function restoreServerAccountForTest(params: Readonly<{
             socketResponder = installDisconnectedServerSocketBoundary(params.configureSocket, { serverUrl: home.serverUrl, token: restoredCredentials.token });
         }
         if (params.activation === 'switch') await switchConnectionToActiveServer();
-        else if (params.retainFailedColdRestore) void restoreConnectionToActiveServer(restoredCredentials).catch(() => undefined);
-        else await restoreConnectionToActiveServer(restoredCredentials);
+        else if (params.activation !== 'deferred') {
+            if (params.retainFailedColdRestore) void restoreConnectionToActiveServer(restoredCredentials).catch(() => undefined);
+            else await restoreConnectionToActiveServer(restoredCredentials);
+        }
     } catch (error) {
         socketResponder?.dispose();
         if (currentRuntimeFetchBoundary === requestBoundary) {

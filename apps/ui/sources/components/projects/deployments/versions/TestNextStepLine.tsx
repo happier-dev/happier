@@ -63,7 +63,8 @@ function refusalWords(step: Refused, fallback: string): string {
     const { result } = step;
     if ('success' in result) {
         const { error, errorCode } = result;
-        return getScmUserFacingError({ error, errorCode, ...('actionErrorCode' in result ? { actionErrorCode: result.actionErrorCode } : {}), fallback, subject: 'pullRequest' });
+        const actionErrorCode = 'actionErrorCode' in result && typeof result.actionErrorCode === 'string' ? result.actionErrorCode : undefined;
+        return getScmUserFacingError({ error, errorCode, actionErrorCode, fallback, subject: 'pullRequest' });
     }
     const code = 'errorCode' in result && result.errorCode ? result.errorCode : result.error;
     return readDeploymentReadRefusalRecovery(code, result)?.remedy ?? resolveActionExecutionFailureMessage(result, fallback) ?? fallback;
@@ -113,6 +114,7 @@ export const TestNextStepLine = React.memo(function TestNextStepLine({ making, s
     switch (step.kind) {
         case 'none':
         case 'reading': return null;
+        case 'unknown': return startable ? <Line id={step.kind} icon="info" line={t('visitorVersions.startOnlyWhereOnline')} /> : null;
         case 'running': return stated ? null : <TestGoingOnline step={step} />;
         case 'refused':
         case 'deploymentRefused': {

@@ -13,6 +13,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 import { pickSharedPoolAccount, type AdmittedTeamCredentialSource } from './teamCredentialShareAdmission';
+import type { createTeamCredentialDeploymentSourceHandoff } from './teamCredentialDeploymentSourceHandoff';
 
 export type TeamCredentialBrokerActionRuntime = Pick<ResolvedExecutablePluginRuntimeRegistry,
   'contributes' | 'targetActionInvocations'
@@ -23,6 +24,7 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
   withRuntime<T>(read: (runtime: TeamCredentialBrokerActionRuntime) => Promise<T>,
     request: Readonly<{ action: NonNullable<ReturnType<typeof parseQualifiedPluginActionId>>; signal: AbortSignal }>): Promise<T>;
   purposeBindings: Pick<ConnectedAccountPurposeBindingOwner, 'resolveBindingIntentSelection' | 'activatePurposeBindings'>;
+  deploymentSourceHandoff?: ReturnType<typeof createTeamCredentialDeploymentSourceHandoff>;
 }>) {
   return async (request: Readonly<ProviderBrokerActionExecuteRequestV3 & {
     authority: SignedProviderBrokerActionRouteGrantV3;
@@ -33,7 +35,7 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
     const grant = request.authority.payload;
     const action = parseQualifiedPluginActionId(grant.consumer.actionId);
     const source = request.source.binding;
-    if (!action || source.kind === 'provider_connection') {
+    if (!action || source.kind === 'provider_connection' || source.kind === 'saved_secret') {
       throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'resource_unavailable' });
     }
     return await dependencies.withRuntime(async runtime => {
@@ -81,6 +83,7 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
         purposes: [grant.consumer.purpose], bindings: [selection.binding], bindingSelections: [selection],
       });
       try {
+        const deploymentSource = dependencies.deploymentSourceHandoff?.take(request.authority);
         // Home has admitted this exact finite Action. The existing opaque
         // child proof spends that admission without minting another root.
         const context = { surface: 'plugin' as const, authority: 'account_automation' as const,
@@ -97,7 +100,12 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
             role: 'acquire' as const, readGuestHostCredential: async () => new TextEncoder().encode(guestHostPrivateKey),
             isCurrent: () => !request.signal.aborted,
           } }),
-          brokeredGrant: { teamId: grant.teamId, resourceId: grant.resourceId, purpose: grant.consumer.purpose, source: grant.source },
+          brokeredGrant: { teamId: grant.teamId, resourceId: grant.resourceId, purpose: grant.consumer.purpose, source: grant.source,
+            ...(deploymentSource ? { deploymentSource: deploymentSource.source } : {}) },
+          ...(deploymentSource ? {
+            execInvocationSignal: deploymentSource.execInvocationSignal,
+            execOutputObserver: deploymentSource.execOutputObserver,
+          } : {}),
           signal: request.signal,
         });
         if (result.status === 'executed') return { ok: true, result: result.value ?? null };

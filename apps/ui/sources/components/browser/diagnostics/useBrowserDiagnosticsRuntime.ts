@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -40,7 +41,6 @@ import { BrowserDiagnosticsEvalRequestV1Schema, BrowserDiagnosticsGetPropertiesR
     BrowserDiagnosticsReleaseObjectGroupRequestV1Schema, BrowserDiagnosticsElementPickerRequestV1Schema,
     BrowserDiagnosticsEvalResultV1Schema, BrowserDiagnosticsGetPropertiesResultV1Schema,
     BrowserDiagnosticsReleaseObjectGroupResultV1Schema, BrowserDiagnosticsElementPickerResultV1Schema } from '@happier-dev/protocol/browser/diagnostics/v1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 const DEFAULT_COLLECTOR_VERSION = '1.0.0';
 const PENDING_DIAGNOSTICS: BrowserDiagnosticsAvailability = { status: 'pending' };
@@ -575,7 +575,7 @@ export function useBrowserDiagnosticsRuntime(
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, ...input.actionContext,
         }).then(result => {
             if (!result.ok) showRefusal(result);
-            else if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) showRefusal('approval_request_created');
+            else if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) showRefusal('approval_request_created');
             else if (request.tier === 'cdp') {
                 if ('evalRequestId' in request) {
                     const parsed = BrowserDiagnosticsEvalResultV1Schema.safeParse(result.result);

@@ -4,14 +4,14 @@ import {
 } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
 import { backoff } from '@/utils/timing/time';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { serverFetch } from '@/sync/http/client';
 import {
     NonRetryableServerResponseError,
     RetryableServerResponseError,
 } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { t } from '@/text';
-import { desktopHostKind } from '@/utils/platform/desktopHost';
-import { resolveAppUrlScheme } from '@/utils/url/appScheme';
+import { withInstalledOAuthReturnScheme } from './withInstalledOAuthReturnScheme';
 
 import type {
     AccountDirectoryOAuthRequestContext,
@@ -81,9 +81,6 @@ export function createExternalOAuthProvider(params: {
             ? context
             : null;
         const homeSignIn = context && 'signIn' in context && context.signIn === true;
-        const desktopCallbackQuery = (homeSignIn || directoryContext || teamContext) && desktopHostKind() === 'tauri'
-            ? `&desktopCallbackScheme=${encodeURIComponent(resolveAppUrlScheme())}`
-            : '';
         const query =
             input.mode === 'keyless'
                 ? (() => {
@@ -123,9 +120,16 @@ export function createExternalOAuthProvider(params: {
                     `origin=${encodeURIComponent(teamContext.origin)}`,
                 ].join('&')
                 : '';
+        const path = `/v1/auth/external/${encodeURIComponent(providerId)}/params?${query}${restrictedContextQuery ? `&${restrictedContextQuery}` : ''}`;
+        // Account recovery opens its provider in the desktop App's own window, so only phones ask for a return.
+        const requestPath = context
+            ? await withInstalledOAuthReturnScheme(path, 'target' in context
+                ? { serverId: context.target.serverId, request: context.request }
+                : undefined, Boolean(homeSignIn || teamContext || directoryContext))
+            : path;
         const request = context?.request ?? serverFetch;
         const response = await request(
-            `/v1/auth/external/${encodeURIComponent(providerId)}/params?${query}${restrictedContextQuery ? `&${restrictedContextQuery}` : ''}${desktopCallbackQuery}`,
+            requestPath,
             teamContext?.invitationToken ? {
                 headers: { [TEAM_OAUTH_INVITATION_HEADER_V1]: teamContext.invitationToken },
             } : undefined,
@@ -149,7 +153,7 @@ export function createExternalOAuthProvider(params: {
             await response.json().catch(() => null),
         );
         if (!parsed.success) throw new Error('external-auth-unavailable');
-        const desktopAttemptId = desktopCallbackQuery ? parsed.data.desktopAttemptId : undefined;
+        const desktopAttemptId = requestPath !== path ? parsed.data.desktopAttemptId : undefined;
         const start = { url: parsed.data.url, ...(desktopAttemptId ? { desktopAttemptId } : {}) };
         if (teamContext) {
             if (!('purpose' in parsed.data)
@@ -205,20 +209,24 @@ export function createExternalOAuthProvider(params: {
         credentials: AuthCredentials,
         context?: TeamOAuthRequestContext,
     ): Promise<string | TeamOAuthStart> {
+        // Team admission is finalized by the authenticated connect finalizer, so the server
+        // pins that finalization itself. Ordinary linking still asks for it explicitly.
+        const query = context
+            ? [
+                'purpose=team_admission',
+                `teamId=${encodeURIComponent(context.teamId)}`,
+                `origin=${encodeURIComponent(context.origin)}`,
+            ].join('&')
+            : 'connectFinalization=credential_adoption_v1';
+        const path = `/v1/connect/external/${encodeURIComponent(providerId)}/params?${query}`;
+        const request = context?.request ?? serverFetch;
+        // A signed-in Team join already returns to the Tauri renderer. Ordinary linking opens the system browser.
+        const startPath = await withInstalledOAuthReturnScheme(path, context
+            ? { serverId: context.target.serverId, request }
+            : { serverId: getActiveServerSnapshot().serverId }, !context);
         return await backoff(async () => {
-            // Team admission is finalized by the authenticated connect finalizer, so
-            // the server pins that finalization itself; the ordinary link start still
-            // asks for it explicitly.
-            const query = context
-                ? [
-                    'purpose=team_admission',
-                    `teamId=${encodeURIComponent(context.teamId)}`,
-                    `origin=${encodeURIComponent(context.origin)}`,
-                ].join('&')
-                : 'connectFinalization=credential_adoption_v1';
-            const request = context?.request ?? serverFetch;
             const response = await request(
-                `/v1/connect/external/${encodeURIComponent(providerId)}/params?${query}`,
+                startPath,
                 {
                     method: 'GET',
                     headers: {
@@ -319,23 +327,13 @@ export function createExternalOAuthProvider(params: {
                 );
 
                 if (!response.ok) {
-                    if (response.status === 403 || response.status === 503) {
-                        // A Team-admission connect answers with the Home's typed Team
-                        // outcome; carry the code so the return route presents it.
+                    if (response.status === 403 || response.status === 409 || response.status === 503) {
+                        // The Home answers with a typed outcome, such as a Team-admission
+                        // refusal; carry the code so the return route presents it.
                         const json = await response.json().catch(() => ({}));
                         if (typeof json?.error === 'string' && json.error) {
                             throw new HappyError(json.error, false, { status: response.status, kind: 'auth' });
                         }
-                    }
-                    if (response.status === 409) {
-                        const json = await response.json().catch(() => ({}));
-                        if (json?.error === 'username-taken') {
-                            throw new HappyError('username-taken', false, { status: 409, kind: 'auth' });
-                        }
-                        if (json?.error === 'provider-already-linked') {
-                            throw new HappyError('provider-already-linked', false, { status: 409, kind: 'auth' });
-                        }
-                        throw new HappyError(`Failed to finalize ${providerName} connection`, false, { status: 409, kind: 'auth' });
                     }
                     if (response.status === 400) {
                         const json = await response.json().catch(() => ({}));

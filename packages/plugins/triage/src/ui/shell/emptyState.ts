@@ -296,7 +296,7 @@ export function readTriageQuietGroupClaimV1(
     state: TriageListShellStateV1,
     narrowing: TriageLensNarrowingV1,
 ): boolean {
-    if (state.kind !== 'window') return false;
+    if (state.kind !== 'window' || state.sourceMachineUnavailable) return false;
     return resolveTriageListEmptyState({
         coverage: state.body.coverage,
         failure: state.failure,

@@ -21,10 +21,11 @@ export type HostedWebStaticAssetServerVerifyResult =
     | Readonly<{ ok: true }>
     | Readonly<{ ok: false; reasonCode: string }>;
 
-export type VerifiedHostedWebArtifactFiles = readonly Readonly<{ relativePath: string; bytes: Uint8Array }>[];
+type VerifiedHostedWebArtifactFiles = readonly Readonly<{ relativePath: string; bytes: Uint8Array }>[];
+type ReadVerifiedHostedWebArtifactFiles = () => Promise<ReadonlyMap<string, Uint8Array>>;
 
 export type HostedWebStaticAssetServerHandle = Readonly<{
-    verifiedFiles: VerifiedHostedWebArtifactFiles;
+    readVerifiedFiles: ReadVerifiedHostedWebArtifactFiles;
     baseUrl: string;
     endpoint: LocalServicePreviewTargetV1;
     previewResource: Omit<LocalServicePreviewResourceV1, 'browserTarget'>;
@@ -35,8 +36,8 @@ export type HostedWebStaticAssetServerHandle = Readonly<{
 export type StartHostedWebStaticAssetServerInput =
     Omit<HostedWebStaticAssetResolveInput, 'requestPath'> & Readonly<{
         host?: string;
-        /** The checked files when another server already holds them; without it the server reads and checks its own. */
-        verifiedFiles?: VerifiedHostedWebArtifactFiles;
+        /** Load and verify once across all Session servers for this installed page. */
+        readVerifiedFiles?: ReadVerifiedHostedWebArtifactFiles;
         verifyArtifact: (input: Readonly<{
             files: readonly Readonly<{
                 relativePath: string;
@@ -119,8 +120,10 @@ function rawRequestPath(request: IncomingMessage): string {
 
 const VERIFY_READ_CONCURRENCY = 16;
 
-export async function readVerifiedArtifactFiles(
-    input: Pick<StartHostedWebStaticAssetServerInput, 'installedRoot' | 'assetRootId' | 'files' | 'digest' | 'verifyArtifact'>,
+type VerifyArtifactInput = Pick<StartHostedWebStaticAssetServerInput, 'installedRoot' | 'assetRootId' | 'files' | 'digest' | 'verifyArtifact'>;
+
+async function readVerifiedArtifactFiles(
+    input: VerifyArtifactInput,
 ): Promise<VerifiedHostedWebArtifactFiles> {
     const declaredFiles = input.files;
     const files = new Array<Readonly<{ relativePath: string; bytes: Uint8Array }>>(declaredFiles.length);
@@ -171,6 +174,22 @@ export async function readVerifiedArtifactFiles(
     return Object.freeze(files);
 }
 
+export function createHostedWebStaticAssetFilesLoader(
+    input: VerifyArtifactInput,
+): ReadVerifiedHostedWebArtifactFiles {
+    let verifiedFiles: ReturnType<ReadVerifiedHostedWebArtifactFiles> | undefined;
+    return () => {
+        verifiedFiles ??= readVerifiedArtifactFiles(input)
+            .then((files) => new Map(files.map(({ relativePath, bytes }) => [relativePath, bytes] as const)))
+            .catch((error: unknown) => {
+                verifiedFiles = undefined;
+                logger.warnLocalFile('[Local service] Static asset server Start failed', projectActionFailureCauseV1(error, 'static_assets.start', { allowUnknownErrorCode: false }));
+                throw error;
+            });
+        return verifiedFiles;
+    };
+}
+
 export async function startHostedWebStaticAssetServer(
     input: StartHostedWebStaticAssetServerInput,
 ): Promise<HostedWebStaticAssetServerHandle> {
@@ -178,10 +197,7 @@ export async function startHostedWebStaticAssetServer(
     if (!isLoopbackHostname(host)) {
         throw new Error(`Hosted-web static asset server must bind loopback only, received '${host}'`);
     }
-    const verifiedArtifactFiles = input.verifiedFiles ?? await readVerifiedArtifactFiles(input);
-    const verifiedBytesByRelativePath = new Map(
-        verifiedArtifactFiles.map((file) => [file.relativePath, file.bytes] as const),
-    );
+    const readVerifiedFiles = input.readVerifiedFiles ?? createHostedWebStaticAssetFilesLoader(input);
     // One capability per server instance. It dies with the server, so a stale
     // URL cannot authorize an ancestor for the next generation's assets.
     const frameAncestorToken = createHostedWebFrameAncestorToken();
@@ -200,13 +216,13 @@ export async function startHostedWebStaticAssetServer(
                     expectedToken: frameAncestorToken,
                     requestUrl: request.url ?? '/',
                 }),
-            });
+            }, readVerifiedFiles);
             if (!resolved.ok) {
                 sendFailure(response, resolved.status, resolved.code);
                 return;
             }
 
-            const bytes = verifiedBytesByRelativePath.get(resolved.relativePath);
+            const bytes = (await readVerifiedFiles()).get(resolved.relativePath);
             if (!bytes) {
                 sendFailure(response, 500, 'static_asset_not_verified');
                 return;
@@ -269,7 +285,7 @@ export async function startHostedWebStaticAssetServer(
     };
 
     return Object.freeze({
-        verifiedFiles: verifiedArtifactFiles,
+        readVerifiedFiles,
         baseUrl: `${endpoint.scheme}://${endpoint.host}:${endpoint.port}`,
         endpoint,
         previewResource,

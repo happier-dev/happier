@@ -28,6 +28,7 @@ type LiveTailIntentHostDeps = Readonly<{
     lastPinOffsetForIntentRef: MutableRef<number | null>;
     lifecycleHost: Pick<TranscriptLifecycleHost, 'planExplicitReturnToLiveTail'>;
     scrollPinRef: MutableRef<TranscriptScrollPinState>;
+    persistViewport?: boolean;
     sessionId: string;
     targetWindowHasMoreNewer?: boolean;
     transcriptScrollPinEnabled: boolean;
@@ -100,7 +101,7 @@ export function useTranscriptLiveTailIntentHost(deps: LiveTailIntentHostDeps) {
                 offsetY: effect.distanceFromLiveTailPx,
                 shouldRestoreViewport: false,
             });
-            if (!emitted) sync.markSessionLiveTailIntent(current.sessionId);
+            if (!emitted && current.persistViewport !== false) sync.markSessionLiveTailIntent(current.sessionId);
         }
     }, []);
 

@@ -97,12 +97,12 @@ export function consumeBrokerRentalStart(store: Store, input: Readonly<{
     }).then(consumed => consumed ?? undefined);
 }
 
-type RentalAttempt = Pick<BrokerRentalRow, 'managed_id' | 'entry_digest' | 'lease_id' | 'ends_at' | 'native_result'>
+type RentalAttempt = Pick<BrokerRentalRow, 'managed_id' | 'lease_id' | 'ends_at' | 'native_result' | 'gone'>
     & { hold_id: string | null; entry_index: number; digest: string; result: unknown };
 
 export async function readBrokerRentalAttempts(database: Pool | PoolClient, operationId: string) {
-    const { rows } = await database.query<RentalAttempt>(`SELECT r.managed_id, r.entry_digest, r.lease_id, r.ends_at,
-        r.native_result, r.hold_id, r.entry_index, o.digest, o.result FROM broker_rental r
+    const { rows } = await database.query<RentalAttempt>(`SELECT r.managed_id, r.lease_id, r.ends_at,
+        r.native_result, r.gone, r.hold_id, r.entry_index, o.digest, o.result FROM broker_rental r
         JOIN broker_operation o ON o.operation_id = r.start_operation_id
         WHERE r.press_operation_id = $1 OR (r.press_operation_id IS NULL AND r.start_operation_id = $1)
         ORDER BY r.entry_index`, [operationId]);
@@ -116,15 +116,15 @@ export function decideBrokerRentalRouting(attempts: readonly RentalAttempt[], in
     if (!first) return { kind: 'new' } as const;
     if (first.digest !== input.digest) return { kind: 'different-proof' } as const;
     const { routing, entryIndex } = input;
-    const pinned = attempts.find(attempt => attempt.entry_digest === routing.entryDigest);
+    // The verified digest identifies the signed order, whose pin positions survive key replacement.
+    const pinned = attempts.find(attempt => attempt.entry_index === entryIndex);
     if (pinned && pinned.managed_id === routing.managedId && pinned.lease_id === routing.lease.id
         && pinned.hold_id === routing.holdId
         && (pinned.result !== null || Number(pinned.ends_at) === routing.lease.endsAt)) {
         // After settlement the same hold can be extended. Its replay only returns the admitted answer.
         return { kind: 'replay', result: pinned.result } as const;
     }
-    const last = attempts.at(-1)!;
-    if (!pinned && entryIndex === last.entry_index + 1 && last.native_result?.kind === 'rejected' && last.result) {
+    if (attempts.length === 1 && entryIndex > first.entry_index && first.native_result?.kind === 'rejected' && first.gone && first.result) {
         return { kind: 'new' } as const;
     }
     return { kind: 'routing-mismatch', firstResult: first.result } as const;
@@ -169,6 +169,12 @@ export type BrokerRentalRow = Readonly<{
     abandoned: boolean;
 }>;
 
+/** The right to inspect, wake and delete goes to the renter's next signing key. */
+export async function moveBrokerRentalSigner(client: PoolClient, { homeId, accountId }: { homeId: string; accountId: string }, from: string, to: string) {
+    await client.query(`UPDATE broker_rental SET renter_signing_public_key = $4
+        WHERE home_id = $1 AND account_id = $2 AND renter_signing_public_key = $3`, [homeId, accountId, from, to]);
+}
+
 export async function readBrokerRentals(database: Pool | PoolClient, homeId: string, managedIds: readonly string[]) {
     const { rows } = await database.query<BrokerRentalRow>(`SELECT * FROM broker_rental
         WHERE home_id = $1 AND managed_id = ANY($2::uuid[]) ORDER BY managed_id`, [homeId, managedIds]);
@@ -176,15 +182,17 @@ export async function readBrokerRentals(database: Pool | PoolClient, homeId: str
 }
 
 /** Last confirmed absence and concurrent withdrawal serialize only their database settlement. */
-export async function confirmBrokerRentalGone(pool: Pool, rental: BrokerRentalRow) {
+export async function confirmBrokerRentalGone(pool: Pool, rental: BrokerRentalRow, confirmedDestroyAt?: number) {
     await inBrokerTransaction(pool, async tx => {
         await tx.query('SELECT 1 FROM broker_credential_binding WHERE entry_digest = $1 FOR UPDATE', [rental.entry_digest]);
         await tx.query(`WITH gone AS (
-            UPDATE broker_rental SET gone = true WHERE managed_id = $1 RETURNING entry_digest
+            UPDATE broker_rental SET gone = true, paused_at = COALESCE(paused_at, $2::bigint)
+            WHERE managed_id = $1 RETURNING entry_digest
         ) UPDATE broker_credential_binding AS binding SET envelope = NULL
           FROM gone WHERE binding.entry_digest = gone.entry_digest AND binding.withdrawn
             AND NOT EXISTS (SELECT 1 FROM broker_rental AS remaining WHERE remaining.entry_digest = gone.entry_digest
-                AND remaining.managed_id <> $1 AND NOT remaining.gone AND NOT remaining.abandoned)`, [rental.managed_id]);
+                AND remaining.managed_id <> $1 AND NOT remaining.gone AND NOT remaining.abandoned)`,
+            [rental.managed_id, confirmedDestroyAt ?? null]);
     });
 }
 
@@ -205,6 +213,22 @@ export async function abandonBrokerRentalEntry(client: PoolClient, entryDigests:
         UPDATE broker_credential_binding SET withdrawn = true, envelope = NULL WHERE entry_digest = ANY($1::text[]) RETURNING entry_digest
     ) UPDATE broker_rental AS rental SET abandoned = true FROM ended
       WHERE rental.entry_digest = ended.entry_digest AND NOT rental.gone`, [entryDigests]);
+}
+
+type StandingRentalEntry = Pick<BrokerRentalRow, 'entry_digest' | 'provider' | 'native_result'>;
+type StandingRentalId = Pick<BrokerRentalRow, 'managed_id'>;
+
+export function listStandingBrokerRentals(database: Pool, scope: { entryDigests: readonly string[] }): Promise<StandingRentalEntry[]>;
+export function listStandingBrokerRentals(database: Pool, scope: { homeId: string }): Promise<StandingRentalId[]>;
+export async function listStandingBrokerRentals(database: Pool, scope: { entryDigests: readonly string[] } | { homeId: string }) {
+    const byHome = 'homeId' in scope;
+    const columns = byHome ? 'managed_id' : 'entry_digest, provider, native_result';
+    const match = byHome ? 'home_id = $1' : 'entry_digest = ANY($1::text[])';
+    const { rows } = await database.query<StandingRentalEntry | StandingRentalId>(
+        `SELECT ${columns} FROM broker_rental WHERE ${match} AND NOT gone AND NOT abandoned`,
+        [byHome ? scope.homeId : scope.entryDigests],
+    );
+    return rows;
 }
 
 export async function listUnconfirmedBrokerRentalEntry(database: Pool | PoolClient, entryDigests: readonly string[]) {

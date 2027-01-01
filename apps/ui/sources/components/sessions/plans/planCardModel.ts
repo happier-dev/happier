@@ -1,14 +1,30 @@
 import type * as React from 'react';
+import type { PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
+import type { SavedJobTrackerRefusal, TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import type { PlanStepAssignment, PlanStepAssignmentResult } from './planStepAssignments';
+import type { PlanStepAgentV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
 /** Who will do a step, as the plan or the Session says it. Absent when nobody said. */
 export type PlanCardStepWho =
     /** The conversation the plan stands in does it itself. */
     | Readonly<{ kind: 'lead' }>
     | Readonly<{ kind: 'agent'; name: string; mark: React.ReactNode }>
-    | Readonly<{ kind: 'atStart' }>;
+    | Readonly<{ kind: 'atStart' }>
+    | Extract<PlanStepAssignment, { kind: 'bot' }>
+    | (Extract<PlanStepAssignment, { kind: 'person' }> & Readonly<{ self?: true }>);
 
 /** One step or proposed Task, as its source wrote it. */
-export type PlanCardStep = Readonly<{ id: string; title: string; detail?: string; who?: PlanCardStepWho }>;
+export type PlanCardStep = Readonly<{
+    id: string; title: string; detail?: string; howTested?: string; who?: PlanCardStepWho;
+    assignment?: PlanStepAssignmentResult;
+    retryAssignment?: () => Promise<void>;
+    /** The saved Task of this step has a page here. */
+    openTask?: () => void;
+    blockedBy?: readonly string[];
+    parts?: readonly string[];
+}>;
+export type PlanStepAgentPicker = (stepId: string, label: string, mark?: React.ReactNode) => React.ReactNode;
+export type PlanStepAgentChoice = (taskId: string, agent: PlanStepAgentV1 | PlanStepAssignment) => void;
 /** What says the work succeeded: a name with its measure, or plain words when that is all the source has. */
 export type PlanCardCheck = Readonly<{ id: string; name: string; measure?: string }>;
 export type PlanCardGroup = Readonly<{ id: string; title: string; items: readonly PlanCardStep[] }>;
@@ -36,13 +52,16 @@ export type PlanCardOption = Readonly<{
 
 /** Where the plan stands. The source decides it; the card only shows it. */
 export type PlanCardState =
-    | Readonly<{ kind: 'waiting' }>
+    | Readonly<{ kind: 'waiting'; note?: string }>
+    | Readonly<{ kind: 'continuing' }>
     /** The answer is leaving this device; `starts` is false for a decline or a change. */
     | Readonly<{ kind: 'sending'; starts: boolean }>
     /** The answer or message is on its way, for instance while the computer is off. */
-    | Readonly<{ kind: 'queued' }>
+    | Readonly<{ kind: 'queued'; note?: string }>
     | Readonly<{ kind: 'delivered' }>
-    | Readonly<{ kind: 'started' }>
+    /** `words` say who started it, where that is known. */
+    | Readonly<{ kind: 'started'; words?: string }>
+    | Readonly<{ kind: 'changed'; note?: string }>
     /** The plan was asked for alone, or the person declined it. Nothing starts from it. */
     | Readonly<{ kind: 'closed' }>
     /** A newer version replaced this one. */
@@ -51,16 +70,59 @@ export type PlanCardState =
     /** This person can read the plan but not decide it. */
     | Readonly<{ kind: 'readOnly'; reason?: string }>;
 
+/** What the tracker didn't turn into an issue, named by the parts' titles. */
+export type PlanTrackerNews =
+    | Readonly<{ kind: 'refused'; titles: readonly string[]; reason?: SavedJobTrackerRefusal; sending?: boolean; onSend?: () => void }>
+    /** No answer came back, so an issue may be there. Nothing is sent again before the person asks for it. */
+    | Readonly<{ kind: 'unknown'; titles: readonly string[]; sending?: boolean; onOpenPlace?: () => void; onSend?: () => void }>
+    /** An earlier send of them to another place has no answer yet; `place` says where, when it is known. */
+    | Readonly<{ kind: 'alreadyCopying'; titles: readonly string[]; place?: string }>
+    /** The question is open, here or elsewhere. */
+    | Readonly<{ kind: 'waiting' }>;
+
+/** Where one issue stands. Absent while the person hasn't said yes. */
+export type PlanTrackerIssue =
+    | Readonly<{ kind: 'made'; number: string }>
+    | Readonly<{ kind: 'making' | 'missing' | 'unknown' }>;
+
+/** A saved Task of a job and how the work on it stands, with its issue where the job goes to a tracker. */
+export type PlanSavedPart = Readonly<{
+    taskId: string; title: string; issue?: PlanTrackerIssue;
+    state?: PiecePictureMark['state']; line?: string; onOpen?: () => void;
+}>;
+
+/** The tracker the person wants this job in: one issue for the job and one for each part. */
+export type PlanTrackerCopy = Readonly<{
+    place: string;
+    mark: React.ReactNode;
+    job: string;
+    total: number;
+    /** How many issues are there. Absent while they are being made. */
+    made?: number;
+    news?: readonly PlanTrackerNews[];
+}>;
+
+/** The job that came out of a started plan. */
+export type PlanSavedJob = Readonly<{
+    title: string;
+    parts: readonly PlanSavedPart[];
+    tracker?: PlanTrackerCopy;
+    issue?: PlanTrackerIssue;
+    onOpen?: () => void;
+}>;
+
 export type PlanCardModel = Readonly<{
     version?: number;
     lead: Readonly<{ mark: React.ReactNode; name: string; helpers?: number }> | null;
     content: PlanCardContent;
+    /** The outside tracker address already associated with this Session. */
+    outsideEntry?: TriageEntryRefV1;
+    tracker?: PlanTrackerCopy;
     options: readonly PlanCardOption[];
+    renderStepAgentPicker?: PlanStepAgentPicker;
     state: PlanCardState;
     /** From the approval level: at "Ask me" saving leads, otherwise starting does. */
     primary: 'start' | 'save';
-    /** Starting also saves the Tasks, so the button says so. */
-    startSaves: boolean;
     /** The Tasks part first needs an answer, so Start can't be pressed yet. */
     startHeld?: boolean;
     /** Whether it was already answered elsewhere is still being read, so nothing can be pressed yet. */
@@ -68,9 +130,15 @@ export type PlanCardModel = Readonly<{
     /** How saving went. In a frame whose body scrolls it stands beside Start. */
     taskSaveNews?: boolean;
     onStart?: () => void | Promise<void>;
+    startLabel?: string;
+    onWait?: () => void | Promise<void>;
     /** Present when there are Tasks to save. */
     onSave?: () => void;
-    /** Offers the person's version to the source. Absent when the source can't take an edited plan. */
-    onEdit?: (content: PlanCardContent) => void | Promise<void>;
+    /** Offers the person's version to the source, and says false when it didn't get there. Absent when the source can't take an edited plan. */
+    editContent?: PlanCardContent;
+    onEdit?: (content: PlanCardContent) => void | Promise<boolean | void>;
+    onCancelEdit?: () => void;
     onDecline?: () => void | Promise<void>;
+    /** Sends the same answer again after it didn't get there. */
+    onRetry?: () => void;
 }>;

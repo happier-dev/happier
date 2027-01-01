@@ -1,4 +1,6 @@
+import { WorkflowDefinitionListResultV1Schema } from './actionsV1.js';
 import { describe, expect, it } from 'vitest';
+import { refuseStartAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
 import { createDeepWorkflowDefinition } from './workflowDefinition.testkit.js';
 import { z } from 'zod/mini';
 import Ajv from 'ajv';
@@ -19,6 +21,22 @@ import {
 } from './index.js';
 
 describe('workflow Action contracts', () => {
+  it('reads a library page from a newer Home', () => {
+    const page = { definitions: [] };
+    expect(WorkflowDefinitionListResultV1Schema.parse({ ...page, future: true })).toEqual(page);
+  });
+
+  it('keeps saved and draft exports distinct when a newer Home adds fields', () => {
+    const schema = WorkflowActionOutputSchemasV1['workflow.definition.export'];
+    const document = { kind: 'happier.workflow', version: 1, definition: createDeepWorkflowDefinition(0) };
+    const draft = { document, json: JSON.stringify(document) };
+    const saved = { ...draft, definitionId: 'workflow-a', revision: { headerVersion: 1, bodyVersion: 2 },
+      metadata: { title: 'Saved' } };
+    expect(schema.parse({ ...draft, future: true })).toEqual(schema.parse(draft));
+    expect(schema.parse({ ...saved, revision: { ...saved.revision, future: true }, future: true }))
+      .toEqual(schema.parse(saved));
+  });
+
   it('uses the same checkout-relative YAML reference for discovery, validation, authoring, and start', () => {
     const workflow = 'repo:.happier/workflows/check.yml';
     const runId = '11111111-1111-4111-8111-111111111111';
@@ -189,6 +207,15 @@ describe('workflow Action contracts', () => {
     expect(WorkflowActionOutputSchemasV1['workflow.definition.edit'].safeParse(withoutMetadata).success).toBe(false);
     expect(WorkflowActionOutputSchemasV1['workflow.definition.edit'].safeParse({ ...result, metadata: { ...result.metadata, unexpected: true } }).success).toBe(false);
   });
+  it('accepts the own Agent refusal without admitting diagnostic text or fields', () => {
+    const refusal = refuseStartAgentV1('deleted-agent');
+    expect(WorkflowActionFailureV1Schema.parse(refusal)).toEqual(refusal);
+    expect(WorkflowActionFailureV1Schema.safeParse({ ...refusal, error: 'PRIVATE' }).success).toBe(false);
+    expect(WorkflowActionFailureV1Schema.safeParse({
+      ...refusal, details: { ...refusal.details, diagnostic: 'PRIVATE' },
+    }).success).toBe(false);
+  });
+
   it('requires the exact Run recovery handle on self-wait failures only', () => {
     expect(WorkflowActionFailureV1Schema.safeParse({
       ok: false,
@@ -531,10 +558,14 @@ describe('workflow Action contracts', () => {
       runId: start.runId,
       origin: { kind: 'direct', originSessionId: 'sess-7' },
     });
-    expect(parseWorkflowRunStartActionResultReferenceV1({ ok: true, result: response })).toEqual({
-      runId: start.runId,
-      origin: { kind: 'direct', originSessionId: 'sess-7' },
-    });
+    const newerResponse = { ...response, newField: true, run: { ...response.run,
+      availability: { ...response.run.availability, newControl: true } } };
+    const reference = { runId: start.runId, origin: { kind: 'direct', originSessionId: 'sess-7' } };
+    expect(parseWorkflowRunStartActionResultReferenceV1(newerResponse, 'answer')).toEqual(reference);
+    expect(parseWorkflowRunStartActionResultReferenceV1({ ok: true, result: newerResponse, newField: true }, 'answer')).toEqual(reference);
+    expect(parseWorkflowRunStartActionResultReferenceV1({
+      ok: true, result: { ...newerResponse, run: { ...newerResponse.run, state: 'new_state' } },
+    }, 'answer')).toBeNull();
     expect(parseWorkflowRunStartActionResultReferenceV1({
       ok: false,
       errorCode: 'run_not_found',
@@ -562,6 +593,13 @@ describe('workflow Action contracts', () => {
       ...base,
       executionTarget: { kind: 'session', sessionId: 'forged' },
     }).success).toBe(false);
+  });
+
+  it('reads active Workflow waits for an exact Discussion', () => {
+    const selection = { originDiscussionId: 'discussion-1', includeActiveWaits: true };
+    expect(WorkflowRunListRequestV1Schema.safeParse({ includeActiveWaits: true }).success).toBe(false);
+    expect(WorkflowRunListRequestV1Schema.safeParse({ ...selection, projection: 'membership' }).success).toBe(false);
+    expect(WorkflowRunListRequestV1Schema.parse(selection)).toEqual(selection);
   });
 
   it('round-trips lifecycle and attention filters with decimal BigInt counters', () => {

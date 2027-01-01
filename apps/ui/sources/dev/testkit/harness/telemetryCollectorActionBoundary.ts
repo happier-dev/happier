@@ -1,5 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import tweetnacl from 'tweetnacl';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionExecutionAuthorizationV1Schema,
@@ -56,7 +55,7 @@ export function createTelemetryCollectorActionBoundary(
     readSavedHealth(input: EnvironmentSavedHealthReadInputV1): Readonly<{ items: readonly unknown[] }> | Readonly<{ errorCode: string }>;
   }>),
 ) {
-  const installation = tweetnacl.sign.keyPair.fromSeed(
+  const installation = installationKeyPairFixture(
     new Uint8Array(32).fill(7),
   );
   const machine = {
@@ -66,7 +65,7 @@ export function createTelemetryCollectorActionBoundary(
     }),
     active: true,
     installationId: `${params.machineId}-installation`,
-    installationPublicKey: encodeBase64(installation.publicKey, "base64url"),
+    installationMlDsa65PublicKey: encodeBase64(installation.publicKey, "base64url"),
   };
   const actionId = 'readOccurrences' in params ? TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1
     : 'readMetrics' in params ? TELEMETRY_METRICS_READ_ACTION_ID_V1 : TELEMETRY_COSTS_READ_ACTION_ID_V1;

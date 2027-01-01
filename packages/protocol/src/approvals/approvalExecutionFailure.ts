@@ -5,9 +5,12 @@ import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { ApprovalRequestConflictFailureDetailsV1Schema, ActionFailureCauseV1Schema, AccountActionHttpFailureDetailsV1Schema, ClientActionFailureDetailsV1Schema, ClientActionRpcFailureCodeV1Schema } from '../actions/actionExecutionResult.js';
 import * as z from '../zodRuntimePolicy.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
-import { ActionIdSchema, REVIEW_APPLY_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
-import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { ActionIdSchema, REVIEW_APPLY_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
+import { readSessionReplyReturnFailureDetailsV1, readSessionReplyTimeoutFailureDetailsV1, SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { SessionSendMessageInputSchema } from '../actions/specs/session/messages.js';
+import { SessionInputHandoffResultV1Schema } from '../sessions/messages/sessionInputHandoffV1.js';
 import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
+import { ScmRepositoryFilesActionFailureV1Schema } from '../scm/repositoryFilesPullRequest.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { WorkflowActionFailureV1Schema, readActionStartTargetUnavailableDetailsV1 } from '../workflows/workflowProgressV1.js';
 import { WorkflowMachineCommandRunnerOutputV1Schema, isAcceptedCommandExitCodeV1 } from '../workflows/commandOutputV1.js';
@@ -124,6 +127,27 @@ function parseStrictApprovalFailure(input: Readonly<{
   }>;
   failure: ActionExecuteFailure;
 }>, storedRead = false, admittedReceipt = false): ActionExecuteFailure | null {
+  if (input.request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    const timeout = readSessionReplyTimeoutFailureDetailsV1(input.failure);
+    const details = timeout ?? readSessionReplyReturnFailureDetailsV1(input.failure);
+    if (details) {
+      if (admittedReceipt) return { ...input.failure, details };
+      const args = SessionSendMessageInputSchema.safeParse(input.request.actionArgs).data;
+      const origin = input.request.executionOriginV1;
+      const session = timeout?.inputMessageRef?.session;
+      return args && 'reply' in args && args.reply === (timeout ? 'wait' : 'return')
+        && (args.localId === undefined || args.localId === details.admission.localId)
+        && (!session || (session.sessionId === (args.sessionId ?? origin.sessionId)
+          && isSameApprovalHome(input.request, session.serverId, origin.serverId)))
+        ? { ...input.failure, details } : null;
+    }
+  }
+  const scmFilesFailure = ScmRepositoryFilesActionFailureV1Schema.safeParse({
+    actionId: input.request.actionId, result: input.failure.details,
+  });
+  if (scmFilesFailure.success && scmFilesFailure.data.result.errorCode === input.failure.errorCode) {
+    return { ...input.failure, details: scmFilesFailure.data.result };
+  }
   if (input.request.actionId === REVIEW_APPLY_ACTION_ID_V1 && input.failure.errorCode === REVIEW_APPLY_FINDINGS_CHANGED_V1) {
     const details = ReviewApplyFindingsChangedDetailsV1Schema.safeParse(input.failure.details);
     if (!details.success) return null;
@@ -686,6 +710,22 @@ export function describePluginChangeBusyFailure(pluginId: string, awaitingApprov
  * This is a read projection, not a rewrite of the durable execution receipt.
  */
 function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 'execution' | 'status'>): ActionExecuteFailure | null {
+  const scmFilesFailure = ScmRepositoryFilesActionFailureV1Schema.safeParse({
+    actionId: request.actionId, result: request.execution?.result,
+  });
+  if (scmFilesFailure.success) {
+    const details = scmFilesFailure.data.result;
+    return { ok: false, errorCode: details.errorCode, error: details.errorCode, details };
+  }
+  if (request.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+    const result = createStoredReadSchema(SessionInputHandoffResultV1Schema).safeParse(request.execution?.result);
+    if (result.success && result.data.kind === 'failed') return result.data.failure;
+    // A Session that refused the message answers as if the message had been sent directly.
+    if (result.success && result.data.kind === 'sendResult' && request.execution) {
+      return readDomainExecutionFailure({ status: request.status, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        execution: { ...request.execution, result: result.data.result } });
+    }
+  }
   if (request.actionId === 'discussion.second_opinion.start') return readSecondOpinionFailure(request.execution?.result);
   if (request.actionId === 'projects.open') {
     const result = createStoredReadSchema(OpenProjectRefusalV1Schema).safeParse(request.execution?.result);
@@ -925,6 +965,8 @@ export function readApprovalExecutionFailure(
     if (recovery) return { ...failure, ...recovery };
     const notApplied = readDatabaseChangeNotAppliedV1(currentExecution.details);
     if (notApplied) return { ...failure, details: notApplied };
+    const stale = errorCode === 'approval_stale' ? ApprovalStaleFailureDetailsSchema.safeParse(currentExecution.details) : null;
+    if (stale?.success) return { ...failure, details: stale.data };
     const startRefusal = readActionFailurePresentationV1(errorCode, currentExecution.details)?.startRefusal;
     return startRefusal ? { ...failure, details: startRefusal } : failure;
   }

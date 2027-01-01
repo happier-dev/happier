@@ -10,6 +10,9 @@ import { resolveTauriBuildVersionConfig } from './build-updater-artifacts.mjs';
 test('Windows build and finalization keep the feed version in the app and restrict numeric conversion to MSI', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-windows-version-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cli = path.join(root, 'node_modules', '@tauri-apps', 'cli');
+  fs.mkdirSync(cli, { recursive: true });
+  fs.writeFileSync(path.join(cli, 'package.json'), '{}');
   const pipeline = new URL('./build-updater-artifacts.mjs', import.meta.url).href;
   for (const channel of ['dev', 'preview']) {
     for (const mode of ['build', 'bundle']) {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createPersistentTokenGenerator } from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDeploymentVersions } from '../../../../../packages/analytics/src/versions';
 import { DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -101,7 +101,7 @@ describe('Only Us through the Home', () => {
             expect((await issue(await token(outsider.id))).statusCode).toBe(403);
             const seed = process.env.HANDY_MASTER_SECRET;
             if (!seed) throw new Error('test_auth_seed_unavailable');
-            const signInBefore03 = await (await createPersistentTokenGenerator({ service: 'handy', seed })).new({ user: nora.id });
+            const signInBefore03 = await (await createReleasedTokenGenerator({ service: 'handy', seed })).new({ user: nora.id });
             expect((await issue(signInBefore03)).statusCode).toBe(403);
             expect((await issue(noraToken, 'https://other.example.test/signup')).statusCode).toBe(403);
             const address = new URL(opened.json().url);

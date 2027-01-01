@@ -22,7 +22,9 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createWorkflowCoordinator, workflowInvocationKey } from './coordinator';
+import { prepareWorkflowExecutionSeed } from './executionSeed';
 import { DurableWorkflowCoordinatorStore } from './production';
+import { materializeWorkflowContainerResult } from './workflowContainerResult';
 import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
 import { createWorkflowRunRecoveryReader, isWorkflowDiscussionModelReservationCurrent } from './recovery';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
@@ -1242,5 +1244,161 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
     });
     const failingChild0 = (await failingStore.readByLogicalInvocation('child-0'))!;
     await expect(failingStore.commitFact({ key: failingChild0.key, lifecycle: 'completed' })).rejects.toThrow('forced_get_failure');
+  });
+
+  it('container result materialization and result-source walk batch child reads with and without a progress projection', async () => {
+    const childCount = 20;
+    const makeContainerRun = async (runId: string) => {
+      const seed = await seedRunWithChildren({
+        runId,
+        childCount,
+      });
+      const rootRow = seed.storage.rowById(seed.rootId)!;
+      const rootEnvelope = sealProgress({
+        runId,
+        recordId: seed.rootId,
+        sequence: '0',
+        parentRecordId: null,
+        memberOrdinal: '0',
+        attempt: '0',
+        progress: {
+          kind: 'happier.workflow-progress.v1',
+          blockKind: 'root',
+          attempt: '0',
+          invocationPath: { blockId: '$root', scope: [] },
+          logicalInvocationRecordId: seed.rootId,
+          container: { kind: 'body', nextBlockOrdinal: String(childCount) },
+          containerResult: { kind: 'container', containerRecordId: seed.rootId },
+          stepProgress: { completed: childCount, skipped: 0, total: childCount },
+        },
+      });
+      await seed.storage.execute({
+        operation: 'invocations.fact',
+        runId,
+        parentAttempt: 0,
+        accountCurrentness: encryption.witness,
+        invocationId: seed.rootId,
+        invocationAttempt: '0',
+        expectedLifecycle: rootRow.index.lifecycle,
+        expectedContentRevision: rootRow.index.contentRevision,
+        lifecycle: 'completed',
+        contentEnvelope: rootEnvelope,
+      });
+      for (let idx = 0; idx < childCount; idx += 1) {
+        const recordId = `child-${idx}`;
+        const row = seed.storage.rowById(recordId)!;
+        await seed.storage.execute({
+          operation: 'invocations.fact',
+          runId,
+          parentAttempt: 0,
+          accountCurrentness: encryption.witness,
+          invocationId: recordId,
+          invocationAttempt: '0',
+          expectedLifecycle: row.index.lifecycle,
+          expectedContentRevision: row.index.contentRevision,
+          lifecycle: 'completed',
+          contentEnvelope: sealProgress({
+            runId,
+            recordId,
+            sequence: String(idx + 1),
+            parentRecordId: seed.rootId,
+            memberOrdinal: String(idx),
+            attempt: '0',
+            progress: {
+              kind: 'happier.workflow-progress.v1',
+              blockKind: 'step',
+              attempt: '0',
+              invocationPath: { blockId: `step-${idx}`, scope: [] },
+              logicalInvocationRecordId: recordId,
+              result: `val-${idx}`,
+            },
+          }),
+        });
+      }
+      return seed;
+    };
+
+    // Case 1: WITHOUT a progress projection on the parent (cold store -> invocations.list with progressEnvelopes: true).
+    const coldSeed = await makeContainerRun('00000000-0000-4000-8000-000000000f01');
+    const coldOps: string[] = [];
+    const coldStore = await DurableWorkflowCoordinatorStore.load({
+      accountId,
+      runId: '00000000-0000-4000-8000-000000000f01',
+      parentAttempt: 0,
+      rootRecordId: coldSeed.rootId,
+      checkpoint: coldSeed.checkpoint,
+      encryption,
+      revision: coldSeed.storage.run().revision,
+      authoredDefinition: coldSeed.definition,
+      definition: coldSeed.definition,
+      storage: {
+        execute: async (op, options) => {
+          coldOps.push(op.operation);
+          return await coldSeed.storage.execute(op, options);
+        },
+      },
+    });
+    const coldRoot = (await coldStore.readByLogicalInvocation(coldSeed.rootId))!;
+    coldOps.length = 0;
+    const coldResult = await materializeWorkflowContainerResult(coldRoot, coldStore);
+    expect(coldResult).toEqual(Object.fromEntries(Array.from({ length: childCount }, (_, idx) => [`step-${idx}`, `val-${idx}`])));
+    expect(coldOps.filter(op => op === 'invocations.list')).toHaveLength(1);
+    expect(coldOps.filter(op => op === 'invocations.get')).toHaveLength(0);
+
+    // Case 2: WITH an existing progress projection on the parent (unopened children loaded via one batch instead of N gets).
+    const warmSeed = await makeContainerRun('00000000-0000-4000-8000-000000000f02');
+    const warmOps: string[] = [];
+    const warmStore = await DurableWorkflowCoordinatorStore.load({
+      accountId,
+      runId: '00000000-0000-4000-8000-000000000f02',
+      parentAttempt: 0,
+      rootRecordId: warmSeed.rootId,
+      checkpoint: warmSeed.checkpoint,
+      encryption,
+      revision: warmSeed.storage.run().revision,
+      authoredDefinition: warmSeed.definition,
+      definition: warmSeed.definition,
+      storage: {
+        execute: async (op, options) => {
+          warmOps.push(op.operation);
+          return await warmSeed.storage.execute(op, options);
+        },
+      },
+    });
+    const warmRoot = (await warmStore.readByLogicalInvocation(warmSeed.rootId))!;
+    // Populate progressMembers without opening child content first (openContent=false).
+    await warmStore.listCurrentMembers(warmRoot.key, false);
+    warmOps.length = 0;
+    const warmResult = await materializeWorkflowContainerResult(warmRoot, warmStore);
+    expect(warmResult).toEqual(Object.fromEntries(Array.from({ length: childCount }, (_, idx) => [`step-${idx}`, `val-${idx}`])));
+    expect(warmOps.filter(op => op === 'invocations.get')).toHaveLength(0);
+    expect(warmOps.length).toBeLessThanOrEqual(1);
+
+    // Case 3: executionSeed proxy forwards openContent=true to base.listCurrentMembers.
+    const proxyListCalls: Array<[string, boolean | undefined]> = [];
+    const baseStore = createInMemoryWorkflowCoordinatorStore();
+    const origList = baseStore.listCurrentMembers.bind(baseStore);
+    const wrappedStore: typeof baseStore = {
+      ...baseStore,
+      listCurrentMembers: async (parentKey: string, openContent?: boolean) => {
+        proxyListCalls.push([parentKey, openContent]);
+        return await origList(parentKey, openContent);
+      },
+    };
+    const rootKey = workflowInvocationKey({ runId: 'run-seed', blockId: '$root', scope: [], attempt: 0 });
+    const execSeed = await prepareWorkflowExecutionSeed({
+      executionSeed: {
+        kind: 'run_from',
+        fromOccurrencePath: { blockId: 'step-0', scope: [] },
+      } as never,
+      runId: 'run-seed',
+      definition: coldSeed.definition,
+      frozenChildren: {},
+      inputs: {},
+      store: wrappedStore,
+      invocationKey: workflowInvocationKey,
+    });
+    await execSeed.results.listCurrentMembers(rootKey, true);
+    expect(proxyListCalls).toContainEqual([rootKey, true]);
   });
 });

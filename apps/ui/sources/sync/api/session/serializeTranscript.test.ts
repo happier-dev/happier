@@ -41,3 +41,13 @@ it('skips withdrawn replies at the top level and in subagent output', () => {
     expect(markdown).toContain('Child answer.');
     expect(markdown).not.toContain('abandoned');
 });
+
+it('reads as words in a Markdown export and stays as it was written in a JSON export, when a Workflow step returned files', () => {
+    const text = JSON.stringify({ summary: 'The stock list is ready.', nextStep: 'Order more tea.',
+        deliverables: [{ kind: 'workspace_file', sessionId: 'step', path: 'stock-list.html', title: 'Stock list' }] });
+    const answer = { kind: 'agent-text', id: 'answer', localId: null, createdAt: 1, text } satisfies Message;
+    expect(serializeTranscript([answer], 'markdown')).toBe('## Assistant\n\nThe stock list is ready.\n\nOrder more tea.\n\nStock list\n');
+    expect(JSON.parse(serializeTranscript([answer], 'json'))[0].text).toBe(text);
+    const plain = { ...answer, text: '{"summary":"ready"}' };
+    expect(serializeTranscript([plain], 'markdown')).toContain(plain.text);
+});

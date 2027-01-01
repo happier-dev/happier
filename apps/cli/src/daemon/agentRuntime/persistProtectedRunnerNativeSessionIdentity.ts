@@ -4,7 +4,7 @@ import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadat
 import type { ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
 import { applySessionProviderBindingMetadataV1, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { completeSessionGoalByPersonV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { completeSessionGoalByPersonV1, completeSessionGoalWithReviewsV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { getAgentNativeSessionLogPathMetadataKey, readProviderSessionIdSessionState, writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
@@ -13,6 +13,7 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/i
 import {
   applySessionOwnerRuntimeFacts,
   createSessionModelIntentCandidate,
+  matchesPublishedTurnForUsageLimitRecoverySupersession,
   type SessionOwnerRuntimeFacts,
   type SessionOwnerRuntimeFactsReceipt,
 } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
@@ -51,6 +52,10 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
   retainedAgent: AgentSessionRunnerBindingV1;
   sessionId: string;
   publication: ProtectedRunnerOwnerPublication;
+  settleRuntimeAuthUsageLimitWaitAfterTurn?(input: Readonly<{
+    observedAtMs: number;
+    status: 'in_progress' | 'completed' | 'cancelled';
+  }>): Promise<boolean>;
   followApprovalProfile?(profile: Exclude<SessionOwnerRuntimeFacts['approvalProfile'], undefined>): Promise<boolean>;
   isTrackedCurrent(): boolean | Promise<boolean>;
   signal: AbortSignal;
@@ -126,6 +131,8 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
             const goal = publication.facts.goalConditions;
             const result = 'completeByPerson' in goal
                 ? completeSessionGoalByPersonV1(metadata, goal.expectedRevision, now)
+                : 'metReviewConditionIds' in goal
+                ? completeSessionGoalWithReviewsV1(metadata, goal.expectedRevision, goal.metReviewConditionIds, now)
                 : writeSessionGoalConditionFieldsV1(metadata, goal, now);
             goalConditions = result.ok ? { workState: result.workState } : result;
             return result.ok && result.metadata !== metadata ? { ...metadata, ...result.metadata } : metadata;
@@ -166,6 +173,14 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
         });
       },
     });
+    const usageLimitRecovery = publication.kind === 'runtimeFacts' ? publication.facts.usageLimitRecovery : undefined;
+    if (usageLimitRecovery?.kind === 'supersede'
+      && matchesPublishedTurnForUsageLimitRecoverySupersession(usageLimitRecovery, rawSession)) {
+      await input.settleRuntimeAuthUsageLimitWaitAfterTurn?.({
+        observedAtMs: usageLimitRecovery.observedAt,
+        status: rawSession.latestTurnStatus,
+      });
+    }
     if (goalConditions) return { goalConditions };
     if (modelIntent) {
       const { accepted, updatedAt } = modelIntent.readState();

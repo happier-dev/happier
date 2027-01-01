@@ -11,6 +11,8 @@ import { createActionExecutor, createPlainSessionOwnerMetadataEnvelopeV1, Featur
     type ActionId, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol';
 import { BROWSER_RECORDING_ACTION_IDS_V1 as RECORDING } from '@happier-dev/protocol/actions/recordingActionIds';
 import { demuxMachineLiveStreamAvccPayload } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
+import { ReviewTryItReportV1Schema } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { joinReviewTryItReport, type ReadReviewTryItViewFacts } from '@/daemon/workflows/reviewTryItReport';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -55,6 +57,7 @@ it.for([
     { account: 'grantee', surface: 'ui', explicitTarget: true },
     { account: 'owner', surface: 'agent', explicitTarget: false },
     { account: 'owner', surface: 'ui', explicitTarget: true, lateChromium: true },
+    { account: 'owner', surface: 'ui', explicitTarget: true, reported: true },
     { account: 'owner', surface: 'ui', explicitTarget: true, simulator: 'stop' },
     { account: 'owner', surface: 'ui', explicitTarget: true, simulator: 'device close' },
     { account: 'owner', surface: 'ui', explicitTarget: true, simulator: 'session stop' },
@@ -177,6 +180,7 @@ it.for([
     });
     let recording: BrowserRecordingDaemonRuntime | null = null;
     let control: BrowserDaemonControlRoutes | null = null;
+    let readTryItView: ReadReviewTryItViewFacts | null = null;
     let readRecordingRoutes: (() => BrowserRecordingDaemonRuntime['routes'] | null) | null = null;
     const ownerCustody = createDaemonSessionMutationCustody({ credentials: { token: 'owner-fixture', encryption: null } });
     const features = FeaturesResponseSchema.parse({ features: { browser: { enabled: true,
@@ -198,6 +202,7 @@ it.for([
         daemonSessionMutationCustody: ownerCustody,
         onBrowserControlRoutesReady: value => { control = value; },
         onBrowserRecordingRuntimeReady: value => { recording = value; },
+        onReviewTryItViewReaderReady: value => { readTryItView = value; },
     }, readSessionAccountId, runtimeActionRouteProviderTarget: {
         setBrowserRecordingRoutesProvider: provider => { readRecordingRoutes = provider; },
     }, setGuardBrowserResourceOwner: () => {},
@@ -292,6 +297,28 @@ it.for([
         await new Promise<void>(ready => setImmediate(ready));
         expect(frameCount).toBeGreaterThan(0);
         const retainedWhileRecording = retained;
+        if ('reported' in scenario) {
+            const again = async (recordingId: string) => expect(await invoke(RECORDING.start, { ...startRequest, recordingId,
+                mediaTarget: { sessionId: browserSessionId, messageLocalId: recordingId } })).toMatchObject({ ok: true, result: { status: 'started' } });
+            await runWithServerHttpBaseUrl(serverBaseUrl, () => (recording as BrowserRecordingDaemonRuntime | null)!.service.endRecordingWithSource('recording'));
+            await again('stopped');
+            expect(await invoke(RECORDING.stop, { recordingId: 'stopped', navigationGenerationEnd: 0 })).toMatchObject({ ok: true, result: { status: 'finalized' } });
+            await again('unsaved');
+            // The Session's folder no longer takes files.
+            const uploads = join(root, '.happier', 'uploads');
+            await rm(uploads, { recursive: true, force: true });
+            await writeFile(uploads, '');
+            expect(await invoke(RECORDING.stop, { recordingId: 'unsaved', navigationGenerationEnd: 0 })).toMatchObject({ ok: true, result: { status: 'failed' } });
+            const facts = await (readTryItView as ReadReviewTryItViewFacts | null)!({ browserSessionId, viewId: 'view' });
+            const { tryIt } = joinReviewTryItReport({ round: { reviewId: 'review', roundOrdinal: 1 }, reviewerId: 'qa', answer: null,
+                tryIt: { app: { url: 'https://example.test' }, targets: [{ targetId: 'desktop', kind: 'browser' }] }, views: new Map([['desktop', facts]]) });
+            expect(ReviewTryItReportV1Schema.parse(tryIt).recordings.map(({ recordingId, coverage, outcomeReason }) => ({ recordingId, coverage, outcomeReason }))).toEqual([
+                { recordingId: 'recording', coverage: 'partial', outcomeReason: 'session_closed' },
+                { recordingId: 'stopped', coverage: 'complete', outcomeReason: undefined },
+                { recordingId: 'unsaved', coverage: 'unavailable', outcomeReason: 'media_persistence_failed' },
+            ]);
+            return;
+        }
         if (lateChromium) {
             const stopped = await invoke(RECORDING.stop, { recordingId: nativeRecordingId, navigationGenerationEnd: 0 });
             expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true, result: { status: 'finalized', recording: {

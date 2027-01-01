@@ -7,16 +7,20 @@ import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1, HomeComputeReadV1Schema, TeamComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
-import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { MachineProvisionerOptionsResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { expect, it, vi } from 'vitest';
 
+import { BROKER_TEAM_COMPUTE_PERMISSIONS_PATH } from './privateBrokerTeamStartPermissionWire';
+
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
 import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
+import { runHomeComputeInventoryPass } from '@/app/sandboxes/homeComputeInventory';
 import { loadHomeCompute } from '@/app/sandboxes/homeComputeProviders';
-import { registerCloudComputerOfferRoute } from '@/app/sandboxes/cloudComputerOffer';
 import { readHomeComputeProviderKeys } from '@/app/sandboxes/homeComputeSettings';
 import { registerHomeComputeRoutes, registerTeamComputeRoutes } from '@/app/sandboxes/registerHomeComputeRoutes';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -29,9 +33,9 @@ import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstal
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
-import { brokerRentalOperandContext } from './privateBrokerRentalWire';
+import { BROKER_RENTAL_HOME_PATH_V1, brokerRentalOperandContext } from './privateBrokerRentalWire';
 
-it.each(['Home', 'Team'])('saves and replaces a signed provider through %s administration', async scope => {
+it.each(['Home', 'Team'])('saves, replaces and withdraws a signed provider through %s administration', async scope => {
     const origin = 'https://broker.example.test';
     const submitToken = randomBytes(32).toString('base64url');
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-rental-owner-',
@@ -59,12 +63,39 @@ it.each(['Home', 'Team'])('saves and replaces a signed provider through %s admin
         const web = createBoatWeb(homeId, Date.now);
         const keysUsed: string[] = [];
         let refuseOptions = false;
+        let inventory: { id: string; state: string; labels: Record<string, string> }[] | undefined;
+        let refuseInventory = false;
+        let nativeDeletes = 0;
+        const nativeOperation = `bdop_${'a'.repeat(32)}`;
+        let deletionCompleted = false;
         const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId, rentalReceiptSeed: randomBytes(32),
             key: { keyId, publicKey, privateKey }, proofLifetimeMs, submissionTokens: [{ homeId, token: submitToken }],
             resolveProviderAddresses: async () => ['93.184.215.14'],
             fetchProvider: async (target, init) => {
                 keysUsed.push(new Headers(init?.headers).get('authorization') ?? '');
-                if (new URL(String(target)).pathname === '/api/v1/saved-snapshots') {
+                if (inventory && new URL(String(target)).pathname === '/api/v1/sandboxes') {
+                    if (refuseInventory) throw new TypeError('Fixture provider unavailable');
+                    const nextPage = new URL(String(target)).searchParams.has('cursor');
+                    const laterPage = (item: { id: string }) => item.id === 'bx_abcdefgh' || item.id === 'bx_abcdwxyz';
+                    return Response.json({ ok: true, type: 'sandboxes', sandboxes: inventory.filter(item => laterPage(item) === nextPage),
+                        pageInfo: { hasMore: !nextPage, nextCursor: nextPage ? null : 'next-page' } });
+                }
+                const path = new URL(String(target)).pathname;
+                if (inventory && path.startsWith('/api/v1/sandboxes/')) {
+                    const id = path.split('/').at(-1);
+                    const sandbox = inventory.find(item => item.id === id);
+                    if (!sandbox) return Response.json({ ok: false, code: 'not_found' }, { status: 404 });
+                    if (init?.method !== 'DELETE') return Response.json({ ok: true, type: 'sandbox', sandbox });
+                    nativeDeletes++;
+                    return Response.json({ ok: true, type: 'deletion',
+                        operation: { id: nativeOperation, kind: 'sandbox', targetId: id, status: 'pending' } }, { status: 202 });
+                }
+                if (inventory && path === `/api/v1/deletion-operations/${nativeOperation}`) {
+                    return Response.json({ ok: true, type: 'deletion',
+                        operation: { id: nativeOperation, kind: 'sandbox', targetId: 'bx_abcdefgh',
+                            status: deletionCompleted ? 'completed' : 'pending' } });
+                }
+                if (path === '/api/v1/saved-snapshots') {
                     if (refuseOptions) return Response.json({ ok: false, code: 'unauthorized' }, { status: 401 });
                     return Response.json({ ok: true, type: 'snapshot.saved.list', snapshots: [] });
                 }
@@ -75,8 +106,8 @@ it.each(['Home', 'Team'])('saves and replaces a signed provider through %s admin
         close.push(() => api.close());
         registerHomeComputeRoutes(api);
         registerTeamComputeRoutes(api);
-        registerCloudComputerOfferRoute(api);
         registerHomeBrokerRoutes(api);
+        registerManagedMachineRoutes(api);
         let beforeHomeReceivesReplace: (() => Promise<void>) | undefined;
         const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
             const url = new URL(String(target));
@@ -125,6 +156,94 @@ it.each(['Home', 'Team'])('saves and replaces a signed provider through %s admin
             expect(response.statusCode, response.body).toBe(200);
             return HomeComputeReadV1Schema.parse(response.json());
         };
+        const verifyInventory = async (entry: Awaited<ReturnType<typeof prepare>>,
+            sendList: () => Promise<{ statusCode: number; body: string; json(): unknown }>) => {
+            const managedId = randomUUID();
+            const recordedId = randomUUID();
+            const foreignId = randomUUID();
+            const leasedId = randomUUID();
+            const startOperationId = randomUUID();
+            const labels = (id: string, markedHome = homeId) => ({
+                'happier-home-id': markedHome, 'happier-compute-connection-id': providerId, 'happier-managed-id': id,
+            });
+            inventory = [
+                { id: 'bx_abcdefgh', state: 'ready', labels: labels(managedId) },
+                { id: 'bx_jkmnpqrs', state: 'ready', labels: labels(recordedId) },
+                { id: 'bx_tuvwxyz2', state: 'ready', labels: labels(foreignId, 'another-home') },
+                { id: 'bx_abcdwxyz', state: 'ready', labels: labels(leasedId) },
+            ];
+            // Seed a standing rental visible only to the Broker.
+            await storage.database.query(`INSERT INTO broker_operation (operation_id, resource_id, credential_revision, digest)
+                SELECT $1, resource_id, revision, $2 FROM broker_credential_binding WHERE entry_digest = $2`, [startOperationId, entry.entryDigest]);
+            await storage.database.query(`INSERT INTO broker_rental
+                (managed_id, start_operation_id, home_id, account_id, renter_signing_public_key, entry_digest,
+                 provider, funding, choices, retention, lease_id, ends_at)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,'{}','{}','{}',$8,$9)`, [
+                leasedId, startOperationId, homeId, accountId, encodeBase64(pqSigningPublicKey, 'base64url'), entry.entryDigest,
+                provider, randomUUID(), Date.now() + 60_000,
+            ]);
+            await db.hostedSandboxLease.create({ data: {
+                managedMachineId: recordedId, accountId, provider: providerId,
+                providerResourceId: 'bx_jkmnpqrs', resourceTier: 'standard', reservedCredits: 0, includedReservedCredits: 0,
+                fenceToken: randomUUID(), status: 'running', expiresAt: new Date(Date.now() + 60_000),
+            } });
+            const runPass = () => runHomeComputeInventoryPass({
+                homeId, now: Date.now(), fetch: globalThis.fetch, signal: new AbortController().signal,
+            });
+            const firstProviderCall = keysUsed.length;
+            await runPass();
+            const listed = await sendList();
+            expect(listed.statusCode, listed.body).toBe(200);
+            const items = [{ nativeId: 'bx_abcdefgh', managedId }];
+            expect.soft(listed.json()).toMatchObject({ inventory: [{
+                providerId, status: 'checked', lastCheckedAt: expect.any(Number), items,
+            }] });
+            expect.soft(keysUsed.splice(firstProviderCall)).toEqual(Array(2).fill('Bearer key-of-boat'));
+            const deletePath = managedMachineActionEndpointPathV1(MANAGED_DELETE_ACTION_ID_V1);
+            const target = (nativeId: string, managedId: string) => ({
+                homeId, intent: 'delete' as const, reviewedDependencies: true as const,
+                providerInventory: { ...(team ? { teamId: team.id } : {}), providerId, nativeId, managedId },
+            });
+            const signed = async (nativeId: string, managedId: string) => {
+                const input = target(nativeId, managedId);
+                return { ...input, brokerJob: await press(entry, MANAGED_DELETE_ACTION_ID_V1, input) };
+            };
+            const forgotten = await signed('bx_abcdefgh', managedId);
+            const unsigned = await send(deletePath, target('bx_abcdefgh', managedId));
+            expect.soft(unsigned.statusCode, unsigned.body).toBe(403);
+            const recorded = await send(deletePath, await signed('bx_jkmnpqrs', recordedId));
+            expect.soft(recorded.json()).toMatchObject({ code: 'inventory_resource_recorded' });
+            const foreign = await send(deletePath, await signed('bx_tuvwxyz2', foreignId));
+            expect.soft(foreign.json()).toMatchObject({ code: 'inventory_ownership_mismatch' });
+            const leased = await send(deletePath, await signed('bx_abcdwxyz', leasedId));
+            expect.soft(leased.json()).toMatchObject({ code: 'inventory_resource_recorded' });
+            for (const payload of [forgotten, forgotten, await signed('bx_abcdefgh', managedId)]) {
+                const pending = await send(deletePath, payload);
+                expect.soft(pending.json()).toMatchObject({ code: 'inventory_delete_pending' });
+            }
+            const replay = await broker.app.inject({ method: 'POST', url: BROKER_RENTAL_HOME_PATH_V1,
+                headers: { authorization: `Bearer ${submitToken}` }, payload: { command: 'inventory-delete', job: forgotten.brokerJob } });
+            expect.soft(replay.json()).toMatchObject({ ok: true, deletion: { kind: 'pending', operation: forgotten.brokerJob.press.request.operationId } });
+            expect.soft(nativeDeletes).toBe(1);
+            expect.soft(keysUsed.splice(firstProviderCall)).toEqual(Array(4).fill('Bearer key-of-boat'));
+            refuseInventory = true;
+            await db.globalLock.updateMany({ where: { key: `home-compute-inventory:${homeId}` }, data: { expiresAt: new Date(0) } });
+            await runPass();
+            const unavailable = await sendList();
+            expect.soft(unavailable.json()).toMatchObject({ inventory: [{ providerId, status: 'unavailable', items }] });
+            expect.soft(keysUsed.splice(firstProviderCall)).toEqual(['Bearer key-of-boat']);
+            refuseInventory = false;
+            deletionCompleted = true;
+            inventory.shift();
+            await db.globalLock.updateMany({ where: { key: `home-compute-inventory:${homeId}` }, data: { expiresAt: new Date(0) } });
+            await runPass();
+            expect.soft((await sendList()).json()).toMatchObject({ inventory: [{ providerId, status: 'checked', items: [] }] });
+            expect.soft(keysUsed.splice(firstProviderCall)).toEqual(Array(3).fill('Bearer key-of-boat'));
+            inventory = undefined;
+            await db.hostedSandboxLease.deleteMany({ where: { managedMachineId: recordedId } });
+            await storage.database.query('DELETE FROM broker_rental WHERE managed_id = $1', [leasedId]);
+            await storage.database.query('DELETE FROM broker_operation WHERE operation_id = $1', [startOperationId]);
+        };
         if (team) {
             const posted: object[] = [];
             const post = (action: string, data: object, bearer = token) => {
@@ -150,6 +269,9 @@ it.each(['Home', 'Team'])('saves and replaces a signed provider through %s admin
             const current = TeamComputeReadV1Schema.parse(connected.json());
             expect(current.brokerRequired).toBe(true);
             expect(current.providers).toMatchObject([{ entry: { id: providerId, broker: { entryDigest: first.entryDigest } }, hasKey: true }]);
+            await verifyInventory(first, () => api.inject({ method: 'POST', url: '/v1/teams/compute/machines/list',
+                payload: { teamId: team.id, includeInventory: true },
+                headers: { authorization: `Bearer ${otherAccounts[0]!.token}` } }));
             const second = await prepare(2, 'key-of-next-boat', providerId, 3);
             const replace = await press(second, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1,
                 { kind: 'rental-entry-save', enrollment: second.enrollment, previousEntryDigest: first.entryDigest });
@@ -186,6 +308,73 @@ it.each(['Home', 'Team'])('saves and replaces a signed provider through %s admin
                     broker: expect.objectContaining({ entryDigest: newEntry.entryDigest }) }) }),
             ]));
             expect(keysUsed).toEqual(['Bearer key-of-boat', 'Bearer key-of-next-boat', 'Bearer key-of-other-admin']);
+            const remove = { expectedRevision: TeamComputeReadV1Schema.parse(added.json()).revision, providerId };
+            const confirmed = { ...remove, removeWithoutBrokerWithdrawal: true };
+            const beforeRemove = relay.mock.calls.length;
+            expect((await post('providers/remove', remove, admin.token)).statusCode).toBe(400);
+            for (const actor of otherAccounts.slice(1)) {
+                const refused = await post('providers/remove', confirmed, actor.token);
+                expect.soft(refused.statusCode, refused.body).toBe(403);
+                expect.soft(refused.json()).toEqual({ error: 'team_forbidden' });
+            }
+            const backgroundToken = await createAccountTokenForTests(admin.id, { kind: 'terminal', authority: 'account_automation' });
+            const background = await post('providers/remove', confirmed, backgroundToken);
+            expect.soft(background.statusCode, background.body).toBe(403);
+            expect.soft(background.json()).toEqual({ error: 'present_user_required' });
+
+            const managedId = randomUUID();
+            await db.managedMachine.create({ data: {
+                id: managedId, homeId, custodianAccountId: otherAccounts[1]!.id,
+                admittedActionRequestId: randomUUID(), presetId: 'test-preset', presetRevision: 1,
+                admittedInput: {}, launch: {}, allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            } });
+            const lease = await db.hostedSandboxLease.create({ data: {
+                accountId: otherAccounts[1]!.id, managedMachineId: managedId, provider: providerId, teamId: team.id,
+                resourceTier: 'standard', reservedCredits: 0, includedReservedCredits: 0, expiresAt: new Date(), fenceToken: randomUUID(), status: 'running',
+            } });
+            const hasStandingMachine = await post('providers/remove', confirmed, admin.token);
+            expect.soft(hasStandingMachine.statusCode, hasStandingMachine.body).toBe(409);
+            expect.soft(hasStandingMachine.json()).toEqual({ error: 'home_compute_provider_has_machines' });
+            await db.hostedSandboxLease.update({ where: { id: lease.id }, data: { status: 'settled', endedAt: new Date() } });
+
+            const removed = await post('providers/remove', confirmed, admin.token);
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(TeamComputeReadV1Schema.parse(removed.json()).providers.map(({ entry }) => entry.id)).toEqual([newId]);
+            expect(await db.teamComputeProvider.findUnique({ where: { id: providerId } })).toBeNull();
+            await vi.waitFor(() => expect(relay.mock.calls.slice(beforeRemove).map(([target]) => new URL(String(target)).pathname))
+                .toEqual([BROKER_TEAM_COMPUTE_PERMISSIONS_PATH]));
+            const withdrawalResponse = await relay.mock.results[beforeRemove]!.value;
+            expect(withdrawalResponse.status).toBe(200);
+            const retainedAtBroker = await storage.database.query<{ withdrawn: boolean }>(
+                'SELECT withdrawn FROM broker_credential_binding WHERE entry_digest = $1', [second.entryDigest]);
+            expect(retainedAtBroker.rows).toEqual([{ withdrawn: false }]);
+
+            const withdrawal = await prepareInstalledBrokerWithdrawal(admin.authority, { brokerId, proofLifetimeMs, wrappingKey, entry: newEntry });
+            if (!withdrawal) throw new Error('App signer did not prepare a Broker withdrawal');
+            const withdraw = { expectedRevision: TeamComputeReadV1Schema.parse(removed.json()).revision, providerId: newId, withdrawal };
+            const beforeWithdrawal = relay.mock.calls.length;
+            const deniedWithdrawal = await post('providers/remove', withdraw, otherAccounts[1]!.token);
+            expect(deniedWithdrawal.statusCode, deniedWithdrawal.body).toBe(403);
+            expect(deniedWithdrawal.json()).toEqual({ error: 'team_forbidden' });
+            const staleWithdrawal = await post('providers/remove', { ...withdraw, expectedRevision: withdraw.expectedRevision - 1 }, admin.token);
+            expect(staleWithdrawal.statusCode, staleWithdrawal.body).toBe(409);
+            expect(staleWithdrawal.json()).toEqual({ error: 'home_settings_revision_conflict' });
+            expect(relay.mock.calls).toHaveLength(beforeWithdrawal);
+
+            const withdrew = await post('providers/remove', withdraw, admin.token);
+            expect(withdrew.statusCode, withdrew.body).toBe(200);
+            const withdrawnProvider = { entry: { id: newId, state: 'draining', broker: { withdrawn: true, entryDigest: newEntry.entryDigest } }, hasKey: false };
+            expect(TeamComputeReadV1Schema.parse(withdrew.json()).providers).toMatchObject([withdrawnProvider]);
+            expect(TeamComputeReadV1Schema.parse((await post('get', {}, admin.token)).json()).providers).toMatchObject([withdrawnProvider]);
+            const withdrawnAtBroker = await storage.database.query<{ withdrawn: boolean }>(
+                'SELECT withdrawn FROM broker_credential_binding WHERE entry_digest = $1', [newEntry.entryDigest]);
+            expect(withdrawnAtBroker.rows).toEqual([{ withdrawn: true }]);
+            const removedAfterWithdrawal = await post('providers/remove', {
+                expectedRevision: TeamComputeReadV1Schema.parse(withdrew.json()).revision, providerId: newId, removeWithoutBrokerWithdrawal: true,
+            }, admin.token);
+            expect(removedAfterWithdrawal.statusCode, removedAfterWithdrawal.body).toBe(200);
+            expect(TeamComputeReadV1Schema.parse(removedAfterWithdrawal.json()).providers).toEqual([]);
+            expect(keysUsed).toEqual(['Bearer key-of-boat', 'Bearer key-of-next-boat', 'Bearer key-of-other-admin']);
             expect(JSON.stringify(posted)).not.toMatch(/key-of-(?:boat|next-boat|other-admin|refused-actor)/);
             return;
         }
@@ -201,6 +390,7 @@ it.each(['Home', 'Team'])('saves and replaces a signed provider through %s admin
         expect((await loadHomeCompute(await readHomeConfigEnv())).providers.map(({ entry }) => entry.id)).toEqual([providerId]);
         expect((await read()).providers[0]?.entry.broker).toBeUndefined();
         expect(keysUsed).toEqual(['Bearer key-of-boat']);
+        await verifyInventory(first, () => send('/v1/home/compute/machines/list', { includeInventory: true }));
         const unrelatedEnrollment = await prepareInstalledBrokerEntry(authority, {
             brokerId, wrappingKey,
             entry: { entryId: randomUUID(), entryVersion: 1, ref: first.signedEntry.entry.ref,

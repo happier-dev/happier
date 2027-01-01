@@ -94,18 +94,20 @@ const arrangements: Readonly<Record<UsageWidgetPresetId, readonly Arrangement[]>
         w('usage_breakdowns', 'tall', { metric: 'cost', breakdown: ['agent'] }), w('usage_plan_fit', 'medium', { metric: 'cost' }),
         w('usage_cost_facts', 'medium', { metric: 'cost', style: 'basis' }), w('usage_outcomes', 'medium', { metric: 'cost', style: 'perPr' }),
         w('usage_efficiency', 'medium', { metric: 'cost' })] }],
-    // What the period bought leads (lab `d2work` A). The flow closes the view with the ledger's own sums drawn from Agent to Project to outcome (lab `d2work` A); a phone
-    // keeps the ledger's rows and leaves it out.
-    work: [{ width: 'full', widgets: [w('usage_outcomes', 'full', { style: 'bought' }), w('usage_project_ledger', 'large'), w('usage_session_value', 'tall'), w('usage_outcomes', 'tall'),
-        w('usage_project_ledger', 'full', { style: 'workFlow' })] }],
+    // The lab's order (`d2work` A): what the period bought, the Projects with their branches, what each PR cost beside the way
+    // to its merge, the Sessions compared across the full band, then the funnel beside the ledger's own sums drawn from Agent
+    // to Project to outcome. A phone keeps the ledger's rows and leaves that drawing out.
+    work: [{ width: 'full', widgets: [w('usage_outcomes', 'full', { style: 'bought' }), w('usage_project_ledger', 'large'),
+        w('usage_outcomes', 'tall', { style: 'perPr' }), w('usage_outcomes', 'tall', { style: 'sessionToMerge' }), w('usage_session_value', 'large'),
+        w('usage_outcomes', 'tall', { style: 'sessionsToPrs' }), w('usage_project_ledger', 'tall', { style: 'workFlow' })] }],
     // Lab d2views-TOK: Daily beside the token mix (Efficiency holds it), tokens over time, then models beside machines.
     usage: [{ width: 'full', widgets: [w('usage_daily', 'tall'), w('usage_efficiency', 'tall'), w('usage_flow', 'full'),
         w('usage_breakdowns', 'medium', { breakdown: ['model'] }), w('usage_breakdowns', 'medium', { breakdown: ['machine'] })] }],
     // Lab p2sheet-D, a two-column sheet: Limits leads as a view of its own (large: the pool's cells and its order; a
-    // full band elsewhere, such as Home, is the compact tile), then where each live window lands beside what each plan
-    // is worth (two short lists: Plan fit is one line until a plan has a price), then the reset planner across the
-    // coming days as its own band (acceptance 11-21 #3).
-    plans: [{ width: 'full', widgets: [w('usage_capacity', 'large'), w('usage_projections', 'medium'), w('usage_plan_fit', 'medium'),
+    // full band elsewhere, such as Home, is the compact tile), then where each live window lands, then what each plan
+    // is worth in a band of its own: its name, its weekly peaks and its verdict share one line, which half of this page has no
+    // room for (lab p2fit F2), then the reset planner across the coming days (acceptance 11-21 #3).
+    plans: [{ width: 'full', widgets: [w('usage_capacity', 'large'), w('usage_projections', 'full'), w('usage_plan_fit', 'full'),
         w('usage_resets', 'full')] }],
     coach: [{ width: 'full', widgets: [w('usage_coach', 'large')] }],
     // Lab u3how: Sky of days leads, Steering by Agent takes its own band (its figures column needs the width), then A day in

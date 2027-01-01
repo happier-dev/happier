@@ -4,8 +4,9 @@ import { defineConfig } from 'vitest/config';
 import { createWorkspacePackageSourcesPlugin } from '../../scripts/testing/vitestWorkspacePackageResolution';
 
 export default defineConfig({
-  plugins: [createWorkspacePackageSourcesPlugin([
-    { packageName: '@happier-dev/protocol', packageSourceRoot: fileURLToPath(new URL('../protocol/src', import.meta.url)) },
-  ])],
+  plugins: [createWorkspacePackageSourcesPlugin(['protocol', 'plugin-sdk'].map((name) => ({
+    packageName: `@happier-dev/${name}`,
+    packageSourceRoot: fileURLToPath(new URL(`../${name}/src`, import.meta.url)),
+  })))],
   test: { ...resolveVitestWorkers(), environment: 'jsdom', include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'dev/*.test.mjs'] },
 });

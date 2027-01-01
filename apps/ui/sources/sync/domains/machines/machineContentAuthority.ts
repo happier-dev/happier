@@ -1,7 +1,7 @@
 import type { Machine } from '../state/storageTypes';
 
 type MachineContentAuthority = Pick<Machine, 'id' | 'dataEncryptionKey' | 'keyBasis' | 'installationId'
-    | 'installationPublicKey' | 'contentPublicKeyFingerprint' | 'access' | 'isShared' | 'revokedAt'
+    | 'installationMlDsa65PublicKey' | 'contentPublicKeyFingerprint' | 'access' | 'isShared' | 'revokedAt'
     | 'replacedByMachineId' | 'replacedAt'>;
 
 /** Content versions are meaningful only within this admitted installation/access/key basis. */
@@ -11,7 +11,7 @@ export function haveSameMachineContentAuthority(previous: MachineContentAuthorit
         && (previous.keyBasis ? previous.keyBasis.dataEncryptionKey : previous.dataEncryptionKey ?? null)
             === (next.keyBasis ? next.keyBasis.dataEncryptionKey : next.dataEncryptionKey ?? null)
         && (previous.installationId ?? null) === (next.installationId ?? null)
-        && (previous.installationPublicKey ?? null) === (next.installationPublicKey ?? null)
+        && (previous.installationMlDsa65PublicKey ?? null) === (next.installationMlDsa65PublicKey ?? null)
         && (previous.contentPublicKeyFingerprint ?? null) === (next.contentPublicKeyFingerprint ?? null)
         && (previous.revokedAt ?? null) === (next.revokedAt ?? null)
         && (previous.replacedByMachineId ?? null) === (next.replacedByMachineId ?? null)

@@ -1,6 +1,7 @@
-import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema,
@@ -10,7 +11,6 @@ import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } f
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
@@ -53,7 +53,7 @@ it('publishes installed Session cancellation through the incumbent operand mappe
   } }, machineIdByServerId: { [serverId]: 'machine' }, lastTokenSubByServerId: { [serverId]: 'requester' } });
   reloadConfiguration();
   const address = { serverId, machineId: 'remote-controller', operationId: 'pending-operation' };
-  const destination = { installationId: 'remote-installation', key: nacl.sign.keyPair() };
+  const destination = { installationId: 'remote-installation', key: installationKeyPairFixture() };
   const homeRead = vi.mocked(axios.get).getMockImplementation();
   const homeWrite = vi.mocked(axios.post).getMockImplementation();
   if (!homeRead || !homeWrite) throw new Error('Missing canonical Home network fixture');
@@ -85,7 +85,7 @@ it('publishes installed Session cancellation through the incumbent operand mappe
     if (!request.sessionActionOrigin || !request.sessionActionSource || !request.installationProof) throw new Error('Missing installed Session root proof');
     expect(request.sessionActionOrigin.caller).toMatchObject({ kind: 'session', sessionId: h.sessionId });
     expect(request.sessionActionSource).toEqual({ machineId: 'machine', installationId: h.f.installation.installationId });
-    expect(verifyMachineInstallationProof({ publicKey: h.f.installation.publicKey, proof: request.installationProof,
+    expect(verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(h.f.installation), proof: request.installationProof,
       payload: { version: 1, accountId: 'requester', ...request.sessionActionSource,
         externalActionOrigin: { homeId: home, actionId: 'action.operations.cancel', requestId: request.envelope.requestId!,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), origin: request.sessionActionOrigin } } })).toBe(true);

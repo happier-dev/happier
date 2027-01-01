@@ -81,7 +81,8 @@ vi.mock('@/components/appShell/workspace/DestinationInstanceHost', async (import
         useDestinationInstanceKey: () => null,
     };
 });
-vi.mock('@/hooks/session/useHydrateSessionForRoute', () => ({
+vi.mock('@/hooks/session/useHydrateSessionForRoute', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/hooks/session/useHydrateSessionForRoute')>(),
     useHydrateSessionForRoute: () => ({ kind: 'available', sessionId: 'sess-w34b-1', serverId: 'srv-w34b-1' }),
 }));
 vi.mock('@/components/ui/panels/shouldRedirectDetailsRouteToPanes', () => ({

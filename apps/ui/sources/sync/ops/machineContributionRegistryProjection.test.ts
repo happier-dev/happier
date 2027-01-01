@@ -1513,9 +1513,14 @@ describe('machine contribution registry projection ops', () => {
     });
 
     it('passes Home\'s Machine admission refusal through typed instead of an unknown outcome', async () => {
-        const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'access_denied', httpStatus: 403 };
-        machineRpcWithServerScopeMock.mockResolvedValueOnce({ ok: false, error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN,
-            failureCause, effectAttempted: false });
+        const { socketRpcCodec } = await import('@happier-dev/sync-client');
+        const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: 403 };
+        // The transport opens Home's answer after it sent the request.
+        machineRpcWithServerScopeMock.mockImplementationOnce(async (request: { onIssued?: () => void }) => {
+            request.onIssued?.();
+            return await socketRpcCodec.decodeResult({ mode: 'plain' }, { ok: false, error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                failureCause, effectAttempted: false }, 'call');
+        });
         const { machinePluginStructuredMessageActionExecute } = await import('./machineContributionRegistryProjection');
         await expect(machinePluginStructuredMessageActionExecute('machine-1', {
             serverId: serverAId, expectedContributorOccurrenceId: 'preview-occurrence-7',

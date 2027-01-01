@@ -6,6 +6,7 @@ import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTarget
 import { normalizePermissionModeForAgentType } from './permissionModeOptions';
 import { readSessionStartPermissionChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import { resolveManagedSessionDefaults, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { OrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 
@@ -44,6 +45,8 @@ type NewSessionPermissionModeInput = Readonly<{
     /** What the chosen Preset or Crew lead starts with, from the Session start owner. */
     inheritedPermissionMode?: PermissionMode;
     explicitPermissionMode?: PermissionMode;
+    /** The choices made for this one start. */
+    startSettings?: LeveledSettingChoicesV1;
     managedDefaults?: ManagedSessionDefaultsContext;
 }> & NewSessionNativeSandboxInput;
 
@@ -71,6 +74,7 @@ export function resolveNewSessionDefaultPermissionModeDecision(params: NewSessio
         explicitAgentSandbox: params.explicitAgentSandbox,
         retainedNativeProfile: params.retainedNativeProfile,
         explicitChoices: {
+            ...(params.startSettings ? { settings: params.startSettings } : {}),
             ...(params.agentTarget ? { defaultAgentTarget: params.agentTarget } : {}),
             ...(permission ? { permissionModeByAgentTargetKey: { [targetKey]: permission.value } } : {}),
         },

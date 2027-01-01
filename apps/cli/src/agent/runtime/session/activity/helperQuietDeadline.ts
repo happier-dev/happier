@@ -70,6 +70,14 @@ export function createHelperQuietDeadline(input: Readonly<{
     commands.clear();
   }
 
+  function start(turnId: string): void {
+    if (active?.turnId === turnId) return;
+    stop();
+    const now = input.now();
+    active = { turnId, progressAt: now, dueAt: now + input.intervalMs, notified: false };
+    arm();
+  }
+
   function progress(): void {
     if (!active) return;
     const now = input.now();
@@ -94,18 +102,15 @@ export function createHelperQuietDeadline(input: Readonly<{
   }
 
   return {
-    stop, changeWait,
+    start, stop, changeWait,
+    isTrackingTurn: (turnId: string) => active?.turnId === turnId,
     observe(event: TurnEvent): void {
       if (event.kind === 'runtime-ended') {
         stop();
         return;
       }
       if (event.kind === 'turn-start') {
-        if (active?.turnId === event.turnId) return;
-        stop();
-        const now = input.now();
-        active = { turnId: event.turnId, progressAt: now, dueAt: now + input.intervalMs, notified: false };
-        arm();
+        start(event.turnId);
         return;
       }
       if (!active || !('turnId' in event) || event.turnId !== active.turnId) return;

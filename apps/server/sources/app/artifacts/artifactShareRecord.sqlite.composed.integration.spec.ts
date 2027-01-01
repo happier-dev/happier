@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createActionExecutor, type ActionExecutorDeps } from "@happier-dev/protocol/actions/actionExecutor";
@@ -63,10 +64,10 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
             await createRotatedE2eeAccount(), await createRotatedE2eeAccount()];
         for (const { accountId } of [chosen, inFolder, unchosen, above, throughAbove])
             await db.userRelationship.create({ data: { fromUserId: ownerId, toUserId: accountId, status: "friend" } });
-        const signingKey = tweetnacl.sign.keyPair();
+        const signingKey = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: ownerId, metadata: "encrypted-test-metadata",
-            active: true, installationId, installationPublicKey: new Uint8Array(signingKey.publicKey) } });
+            active: true, installationId, installationMlDsa65PublicKey: new Uint8Array(signingKey.publicKey) } });
         const token = await auth.createToken(ownerId, undefined, { kind: "account", authority: "present_user", signIn: { none: "readiness" } });
         const app = createAuthenticatedTestApp({ authentication: "real" });
         const kvRequests: string[] = [];
@@ -165,6 +166,20 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
             const opened = (await jointKeys()).find(key => key.recipientAccountId === unchosen.accountId)!.encryptedDataKey;
             expect(openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(opened), recipient: unchosen.currentRecipient, purpose: "artifact", kem: await loadXWingDraft11() }))
                 .toEqual((await readHeader(joint)).dataKey);
+            // Moving a folder there: somebody who opens its Document through the Document's own share waits for nothing.
+            for (const sharedItself of [true, false]) {
+                const moving = await db.artifactSharedFolder.create({ data: { accountId: ownerId, name: "Moving" } });
+                const nested = await createUnnamed("Nested");
+                expect(await press("artifact.folders.shared.placement.set", { artifactId: nested, folderId: moving.id })).toMatchObject({ ok: true });
+                if (sharedItself) expect(await press("artifact.access.grants.set", { artifactId: nested,
+                    principal: { kind: "account", accountId: unchosen.accountId }, accessLevel: "view" })).toMatchObject({ ok: true });
+                const moved = await press("artifact.folders.shared.reparent", { folderId: moving.id, parentId: team.id });
+                expect(moved, JSON.stringify({ moved, kvRequests })).toMatchObject({ ok: true, result: { accessGained: people.accessGained } });
+                expect((moved as { result: { accessWaiting?: unknown } }).result.accessWaiting).toEqual(sharedItself ? undefined
+                    : [expect.objectContaining({ accountId: unchosen.accountId })]);
+                expect((await db.artifactKeyEnvelope.findMany({ where: { artifactId: nested } })).map(key => key.recipientAccountId).sort())
+                    .toEqual([chosen.accountId, ...(sharedItself ? [unchosen.accountId] : [])].sort());
+            }
             expect(kvRequests.every(entry => entry.endsWith(":true"))).toBe(true);
 
             // The same press step for a Task: the Home alone lists one person, the owner chooses another.

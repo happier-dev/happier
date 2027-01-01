@@ -3,9 +3,10 @@ import { z } from 'zod/mini';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
-import { isWorkflowRunSummaryActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isWorkflowRunReadingActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { createDailyHealthDigestWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
+import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { findWorkflowActionSpec, listWorkflowStepActionSpecs, projectWorkflowHostActionSpecs } from './workflowActionCatalog';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
@@ -149,9 +150,10 @@ describe('workflow executing-machine Action catalog', () => {
     });
     it('offers host Actions by their execution-placement metadata, excluding client UI and composition controls', () => {
         const specs = listWorkflowStepActionSpecs();
-        const eligible = listActionSpecs().filter((spec) => spec.id === REVIEW_SETTLE_ROUND_ACTION_ID_V1 // only a Workflow step may use it
+        const eligible = listActionSpecs().filter((spec) => spec.id === REVIEW_SETTLE_ROUND_ACTION_ID_V1
+            || spec.id === WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1
             || spec.surfaces.agent && spec.executionPlacement !== 'client'
-            && (!spec.id.startsWith('workflow.run.') || isWorkflowRunSummaryActionIdV1(spec.id)));
+            && (!spec.id.startsWith('workflow.run.') || isWorkflowRunReadingActionIdV1(spec.id)));
         expect(specs.map((spec) => spec.id).sort()).toEqual(eligible.map((spec) => spec.id).sort());
         expect(specs.slice(0, 2).map(spec => spec.id)).toEqual(['notifications.notify_me', 'review.start']);
         expect(specs.some((spec) => spec.id === 'notifications.notify_me')).toBe(true);
@@ -181,7 +183,7 @@ describe('workflow executing-machine Action catalog', () => {
         expect(specs.some((spec) => ['example.tools/actions/missing', 'example.tools/actions/ui-only',
             'example.tools/actions/client-only'].includes(spec.id))).toBe(false);
         expect(specs.some((spec) => spec.id === 'review.start')).toBe(true);
-        expect(specs.filter(spec => spec.id.startsWith('workflow.run.')).map(spec => spec.id)).toEqual(['workflow.run.summaries']);
+        expect(specs.filter(spec => spec.id.startsWith('workflow.run.')).map(spec => spec.id)).toEqual(['workflow.run.list', 'workflow.run.summaries']);
     });
     it('describes an Action with the line written for people, not the text agents receive', () => {
         const spec = getActionSpec('session.handoff');
@@ -214,5 +216,130 @@ describe('workflow executing-machine Action catalog', () => {
         const undeclared = before.filter(spec => serializeActionSpec(getActionSpec(spec.id as Parameters<typeof getActionSpec>[0]), { includeOutputSchema: false }).automation?.primarySubject === undefined);
         expect(undeclared.length).toBeGreaterThan(0);
         expect(undeclared.every(spec => spec.operand === undefined)).toBe(true);
+    });
+
+    it('skips unopened form projection for picker listings and hydrates one form on demand via findWorkflowActionSpec, preserving malformed refusal', () => {
+        const hostBase = getActionSpec('review.start');
+        let hostHintReads = 0;
+        const instrumentedHost = {
+            ...hostBase,
+            get inputHints() {
+                hostHintReads += 1;
+                return hostBase.inputHints;
+            },
+        };
+        const brokenSchema = z.object({ value: undefined });
+        const brokenHost = {
+            ...getActionSpec('teams.archive'),
+            inputSchema: brokenSchema,
+            get inputHints() {
+                zodSchemaToJsonSchemaObject(brokenSchema);
+                return undefined;
+            },
+        };
+
+        // Presentation-only host projection must not evaluate inputHints/schema projection eagerly.
+        const presentationHost = projectWorkflowHostActionSpecs(
+            [instrumentedHost, brokenHost],
+            new Set([instrumentedHost.id, brokenHost.id]),
+            'workflowStep',
+            undefined,
+            { includeForms: false },
+        );
+        expect(presentationHost.map((spec) => spec.id)).toEqual([instrumentedHost.id, brokenHost.id]);
+        expect(hostHintReads).toBe(0);
+
+        // Trigger offerability without discovery must also omit unused inputHints when reading automation metadata.
+        const triggerHost = projectWorkflowHostActionSpecs(
+            [instrumentedHost],
+            undefined,
+            'before',
+            undefined,
+            { includeForms: false },
+        );
+        expect(triggerHost.map((spec) => spec.id)).toEqual([instrumentedHost.id]);
+        expect(hostHintReads).toBe(0);
+
+        // Contributed plugin actions must also avoid touching lazy inputHints until one Action is opened.
+        let healthyPluginHintReads = 0;
+        let brokenPluginHintReads = 0;
+        const actionBase = {
+            id: 'healthy', pluginId: 'example.tools', occurrenceId: 'occurrence-a',
+            title: 'Healthy', scopes: ['global'], surfaces: ['agent'], execution: { target: 'daemon' },
+            dangerLevel: 'safe', available: true,
+        };
+        const projection = PluginProjectionV2Schema.parse({
+            v: 2, generation: 1, familiesById: {},
+            actionsById: {
+                'example.tools/healthy': actionBase,
+                'example.tools/broken': { ...actionBase, id: 'broken', title: 'Broken' },
+            },
+        });
+        Object.defineProperty(projection.actionsById['example.tools/healthy'], 'inputHints', {
+            configurable: true,
+            get() {
+                healthyPluginHintReads += 1;
+                return { fields: [{ path: 'topic', title: 'Topic', widget: 'text', required: true }] };
+            },
+        });
+        const brokenPluginSchema = z.lazy(() => { throw new Error('Malformed plugin schema'); });
+        Object.defineProperty(projection.actionsById['example.tools/broken'], 'inputHints', {
+            configurable: true,
+            get() {
+                brokenPluginHintReads += 1;
+                zodSchemaToJsonSchemaObject(brokenPluginSchema);
+                return undefined;
+            },
+        });
+
+        const pickerCatalog = listWorkflowStepActionSpecs(
+            projection,
+            null,
+            undefined,
+            undefined,
+            'workflowStep',
+            { includeForms: false },
+        );
+        expect(pickerCatalog.some((spec) => spec.id === 'example.tools/actions/healthy')).toBe(true);
+        expect(pickerCatalog.some((spec) => spec.id === 'example.tools/actions/broken')).toBe(true);
+        expect(healthyPluginHintReads).toBe(0);
+        expect(brokenPluginHintReads).toBe(0);
+
+        // Opening one healthy plugin action hydrates only that action's form.
+        const hydratedHealthy = findWorkflowActionSpec('example.tools/actions/healthy', pickerCatalog);
+        expect(hydratedHealthy?.inputHints?.fields).toEqual(
+            expect.arrayContaining([expect.objectContaining({ path: 'topic', required: true })]),
+        );
+        expect(healthyPluginHintReads).toBe(1);
+        expect(brokenPluginHintReads).toBe(0);
+
+        // Acting on a malformed plugin action still surfaces its typed projectionError.
+        const hydratedBroken = findWorkflowActionSpec('example.tools/actions/broken', pickerCatalog);
+        expect(hydratedBroken).toMatchObject({
+            id: 'example.tools/actions/broken',
+            title: 'Broken',
+            projectionError: 'action_schema_unrepresentable',
+        });
+        expect(hydratedBroken?.inputHints).toBeUndefined();
+        expect(brokenPluginHintReads).toBe(1);
+
+        // Acting on a malformed host action through findWorkflowActionSpec also surfaces its projectionError.
+        const hydratedBrokenHost = findWorkflowActionSpec(brokenHost.id, presentationHost);
+        expect(hydratedBrokenHost).toMatchObject({
+            id: brokenHost.id,
+            projectionError: 'action_schema_unrepresentable',
+        });
+
+        // Passing selected without discovery for trigger purposes still preserves automation and operand metadata.
+        const selectedTriggerHost = projectWorkflowHostActionSpecs(
+            [getActionSpec('session.stop')],
+            new Set(['session.stop']),
+            'before',
+            undefined,
+            { includeForms: false },
+        );
+        expect(selectedTriggerHost).toHaveLength(1);
+        expect(selectedTriggerHost[0]?.automation?.before).toBe(true);
+        expect(selectedTriggerHost[0]?.operand).toEqual({ kind: { kind: 'session' } });
     });
 });

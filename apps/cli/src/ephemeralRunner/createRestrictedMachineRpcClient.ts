@@ -8,13 +8,14 @@ import {
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { resolveEphemeralRunnerMachineRpcAuthority } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
 import type { IrohEndpointDescriptorV1, PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol';
 import type { VerifiedEphemeralSessionRunnerPrincipal } from '@happier-dev/protocol/ephemeralRunner/principal';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import type { Socket } from 'socket.io-client';
 
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { createLoopbackHomeIdentityProbe } from '@/api/connection/createLoopbackReadinessProbe';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
 import { enqueueSessionPendingByMachineOnSocket, type MachinePendingEnqueueOptions, type MachinePendingEnqueueRequest } from '@/api/machine/enqueueSessionPendingByMachine';
@@ -206,7 +207,7 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
             accountId: input.principal.accountId,
           },
           privateKey: input.installationPrivateKey,
-        }),
+        }, signCliMachineInstallationMessage),
         env: input.transportEnvironment,
       });
       activeSocket = socket;
@@ -260,7 +261,8 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
     rpc,
     enqueueSessionPending: async (request: MachinePendingEnqueueRequest, options?: MachinePendingEnqueueOptions) => {
       // This Runner's authority ends at its own Session; the Home enforces the same boundary.
-      if (request.sessionId !== input.principal.sessionId || request.targetMachineId !== input.principal.machineId) {
+      if (request.sessionId !== input.principal.sessionId
+        || !('targetMachineId' in request) || request.targetMachineId !== input.principal.machineId) {
         return { status: 'rejected' as const, code: 'session_input_unauthorized' as const };
       }
       return await enqueueSessionPendingByMachineOnSocket({

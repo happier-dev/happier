@@ -115,6 +115,18 @@ it('keeps one describe across Machine pushes and reaches the database', async ()
   } finally { await page.dispose(); }
 });
 
+it.each([
+  ['database_connection_wrong_machine', 'saved on another computer', 'Choose the computer you used to save it'],
+  ['database_connection_wrong_installation', 'CLI installation on this computer', 'Use the original installation or save the connection again'],
+] as const)('guides a saved connection refused with %s', async (code, reason, recovery) => {
+  const refuse = async () => { throw new PluginError({ code }); };
+  const page = await openSavedConnection({ watchResource: refuse, readResource: refuse, executeAction: refuse });
+  try {
+    expect(await settledText(recovery)).toBe(true);
+    expect(document.body.textContent).toContain(reason);
+  } finally { await page.dispose(); }
+});
+
 // A database reached through an offline Machine names both, once. A refusal while the Machine is reachable stays a refusal:
 // the page never calls a Machine offline because its database could not be opened.
 it.each(['studio', 'another-machine'])('names the Machine only when it is the offline one (%s offline)', async offline => {

@@ -672,7 +672,7 @@ describe('executable plugin Account Collections binding', () => {
             accountDataBoundary.readStoredCredentials.mockResolvedValue({ token: 'fixture-account-token', encryption: null });
             const accountSettings = {
                 source: 'network' as const, settings: accountSettingsParse({}),
-                scopeKey: resolveAccountSettingsScopeKey({ token: 'fixture-account-token', encryption: null }),
+                scopeKey: resolveAccountSettingsScopeKey({ token: 'fixture-account-token' }),
                 loadedAtMs: 1,
             };
             setActiveAccountSettingsSnapshot({ ...accountSettings, settingsVersion: 1, settingsSecretsReadKeys: [] });

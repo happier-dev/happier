@@ -1,3 +1,5 @@
+import type { ConnectedServiceBindingSelectionV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
 // From Protocol: the SDK's runtime barrel also loads the model price table, which a starting daemon never reads.
@@ -41,6 +43,8 @@ export type ConnectedServiceRuntimeFailureClassification =
     allowUnprovenUsageLimitRetry?: boolean;
     /** Declared provider output needs the selected member's quota confirmation. */
     pendingQuotaScope?: 'account';
+    /** Job preference supplied by its host and retained across retries. */
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
     /** Exact durable Pending refusal supplied by the Session host. */
     rejectedInput?: Readonly<{ localId: string; occurredAt: number }>;
   }>;
@@ -82,3 +86,11 @@ export type ConnectedServiceProviderRuntimeAuthAdapter = Readonly<{
   probeQuota?(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
   refreshActiveProfile(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
 }>;
+
+// A supplied reader selects the model's binding independently of the Agent's
+// sign-in. Null means the model no longer uses this service; undefined means
+// its current binding could not be established.
+export type ReadRuntimeAuthModelSourceSelection = (
+  serviceId: string,
+  metadata?: Readonly<Record<string, unknown>> | null,
+) => Promise<ConnectedServiceBindingSelectionV2 | null | undefined>;

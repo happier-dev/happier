@@ -828,22 +828,22 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true);
   });
 
-  it('keeps the route navigator mounted with hidden chrome on terminal-connect desktop web routes', async () => {
+  it('keeps the terminal link navigator mounted and reveals Home chrome when Home opens', async () => {
     hoistedState.mockPathname = '/terminal/connect';
     hoistedState.mockSegments = ['(app)', 'terminal', 'connect'];
+    storage.setState({ isDataReady: false });
 
     const { SidebarNavigator } = await import('./SidebarNavigator');
-    let tree!: renderer.ReactTestRenderer;
-
-    tree = (await renderScreen(<SidebarNavigator />)).tree;
-
     const { Stack } = await import('expo-router');
+    const { tree } = await renderScreen(<SidebarNavigator />);
     const navigator = tree.root.findByType(Stack);
-
-    expect(navigator).toBeDefined();
     expect(tree.root.findAllByProps({ testID: 'navigation-sidebar' })).toHaveLength(0);
     expect(tree.root.findAllByType('AppRail' as any)).toHaveLength(0);
     expect(tree.root.findAllByType('AppShellColumn' as any)).toHaveLength(0);
 
+    await act(async () => storage.setState({ isDataReady: true }));
+
+    expect(tree.root.findByType(Stack)).toBe(navigator);
+    expect(tree.root.findAllByType('AppRail' as any)).toHaveLength(1);
   });
 });

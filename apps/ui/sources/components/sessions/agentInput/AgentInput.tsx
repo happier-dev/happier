@@ -3,7 +3,6 @@ import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/p
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles';
 import type { PromptPickerOpenRequest } from './commandMenu/promptPickerActionPort';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { areSameAgentRoutingIdentity, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
@@ -143,8 +142,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 // From the registry rather than the catalog facade: this narrows an id the picker
 // supplied, which is the same check the send control's presentation resolver makes.
 import { isBundledAgentId } from '@/agents/registry/registryCore';
-import { resolveProfileById } from '@/sync/domains/profiles/profileUtils';
-import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
+import { useSessionPresetDisplayName } from '@/components/profiles/useSessionPresetDisplayName';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { AgentInputScrollableChipRow } from './layout/AgentInputScrollableChipRow';
 import { PathAndResumeRow } from './layout/PathAndResumeRow';
@@ -173,6 +171,9 @@ import {
 } from './inputMaxHeight';
 import { useAgentInputDefaultMaxHeight } from './useAgentInputDefaultMaxHeight';
 import { shouldRenderPermissionChip } from './permissionChipVisibility';
+import { approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
+import type { ApprovalInvolvementControl } from './components/ApprovalInvolvementSection';
+import type { ApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { type AgentInputContentPopoverConfig } from './components/AgentInputContentPopover';
 import { AgentInputEngineDetail } from './components/AgentInputEngineDetail';
 import { SessionModelSourceBrowseHandoffContext, type SessionModelSourceBrowseHandoff } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
@@ -264,6 +265,7 @@ import {
     AGENT_INPUT_QUIET_ICON_SIZE_PX,
 } from './components/agentInputChromeStyles';
 import { resolveComposerCardContentInsetX } from './composerContentInset';
+import type { AgentInputChosenForStart } from './definitions/agentInputChipInk';
 import { AgentInputChipRowReach, resolveAgentInputChipRailHitReach } from './definitions/agentInputChipRowReach';
 import { AgentInputReadOnlyChipRow } from './components/AgentInputReadOnlyChipRow';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
@@ -377,6 +379,7 @@ import {
 } from './liveInputState';
 import { useComposerTextSource, type ComposerTextSource } from './composerTextStore';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { usePhoneComposerDockAsksOnly } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 import { useSessionViewerComposerReserve } from '@/components/sessions/viewer/SessionViewerController';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 
@@ -528,6 +531,7 @@ interface AgentInputProps {
     sendIcon?: React.ReactNode;
     permissionMode?: PermissionMode;
     livePermissionMode?: PermissionMode;
+    runningPermissionMode?: PermissionMode;
     /** Resolved launch preview; running Sessions report this through metadata. */
     nativeSandbox?: SessionAuthoringControlsInput['nativeSandbox'];
     /** An embed's allowed permission modes; the mode picker offers only these. */
@@ -535,6 +539,8 @@ interface AgentInputProps {
     /** Shown on the permission chip, with no row chosen, while `permissionMode` is undefined (targets differ). */
     permissionModeUnselectedLabel?: string;
     onPermissionModeChange?: (mode: PermissionMode) => void;
+    /** How much agents ask here. The host's owner decides it; absent where there is no level to choose. */
+    approvalInvolvement?: ApprovalInvolvementControl;
     /** Where the current permission mode comes from (a Team or Group default); the picker names it on that option. */
     permissionModeAttribution?: string | null;
     onPermissionClick?: () => void;
@@ -634,7 +640,7 @@ interface AgentInputProps {
      * A new `key` opens that action chip's popover for an explicit request from another surface (the
      * Work tab opening the Goal control). Collapsed chips open from the action menu's anchor.
      */
-    openActionChipRequest?: Readonly<{ chipKey: string; key: string; anchorRef?: React.RefObject<View | null> }> | null;
+    openActionChipRequest?: Readonly<{ chipKey: string; key: string; anchorRef?: React.RefObject<View | null>; openAtOptionId?: string }> | null;
     metadata?: Metadata | null;
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     onAbort?: () => void | Promise<void>;
@@ -650,7 +656,7 @@ interface AgentInputProps {
      * A1). The composer contains only where it runs and which model answers, on one rail; every
      * other choice keeps the new session's default. Default `full`.
      */
-    controlPreset?: 'full' | 'compact' | 'pageOwned' | 'pageOwnedHeaded';
+    controlPreset?: 'full' | 'compact' | 'pageOwned' | 'pageOwnedHeaded' | 'pageOwnedPlaceOpen';
     trailingActionMenuActions?: readonly AgentInputActionMenuRow[];
     /**
      * `document`: the composer is one card in a document (a workflow step), not the floating
@@ -832,7 +838,10 @@ interface AgentInputProps {
      */
     panelMaxHeightMode?: AgentInputPanelMaxHeightMode;
     profileId?: string | null;
+    profileServerId?: string | null;
     profileSelectionLabel?: string;
+    /** A start: which of its values the person chose here. Absent in a Session, whose own values say what isn't the usual. */
+    chosenForStart?: AgentInputChosenForStart;
     onProfileClick?: () => void;
     profilePopover?: AgentInputContentPopoverConfig;
     envVarsCount?: number;
@@ -846,6 +855,8 @@ interface AgentInputProps {
     extraActionChips?: ReadonlyArray<AgentInputExtraActionChip>;
     /** UI-only Browser/Review presentation rendered before file/image attachments. */
     attachmentRowItems?: ReadonlyArray<AgentInputAttachmentsRowItem>;
+    /** Device-local draft files held by the transfer owner, including files with hidden rows. */
+    attachmentDraftIds?: readonly string[];
     /** The host is still reading its stored files: a reference without a row is not known to be removed yet. */
     attachmentsLoading?: boolean;
     /**
@@ -891,6 +902,8 @@ interface AgentInputProps {
     hasSendableChanges?: boolean;
     permissionRequests?: ReadonlyArray<PendingPermissionRequest>;
     questionRequests?: ReadonlyArray<PendingPermissionRequest>;
+    /** The Run composer shows these questions itself; their lead Session rows are on another surface. */
+    keepAnsweredQuestionsInComposer?: boolean;
     questionReplyEnabled?: boolean;
     approvalRequests?: ReadonlyArray<OpenApprovalAttentionArtifactForSession>;
     canApprovePermissions?: boolean;
@@ -926,9 +939,9 @@ function ComposerCardNotice(props: React.PropsWithChildren<Readonly<{
 
 const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputAttentionRequestsWithLocations(
     allProps: Omit<AgentInputPermissionRequestsProps, 'permissionLocationsById' | 'approvalLocationsByArtifactId'>
-        & Readonly<{ capStyle: StyleProp<ViewStyle>; onCapHeight: (height: number) => void }>,
+        & Readonly<{ capStyle: StyleProp<ViewStyle>; onCapHeight: (height: number) => void; keepAnsweredQuestionsInComposer?: boolean }>,
 ) {
-    const { capStyle, onCapHeight, ...props } = allProps;
+    const { capStyle, onCapHeight, keepAnsweredQuestionsInComposer, ...props } = allProps;
     const source = useSessionTranscriptSource();
     const committedMessageIdsOldestFirst = source.useMessageIdsOldestFirst();
     const committedMessagesById = source.useMessagesById();
@@ -970,9 +983,10 @@ const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputA
             permissionRequests: withoutAnswered(props.permissionRequests, shownInRow(answeredPermissionIds)).filter((request) =>
                 resolvePermissionPromptSurface('composer', request.tool) === 'composer'
                 || (historyLoaded && permissionLocationsById.get(request.id)?.kind !== 'top')),
-            questionRequests: props.questionRequests && withoutAnswered(props.questionRequests, shownInRow(answeredQuestionIds)),
+            questionRequests: keepAnsweredQuestionsInComposer || !props.questionRequests
+                ? props.questionRequests : withoutAnswered(props.questionRequests, shownInRow(answeredQuestionIds)),
         };
-    }, [answeredPermissionIds, answeredQuestionIds, historyLoaded, permissionLocationsById, props.permissionRequests, props.questionRequests]);
+    }, [answeredPermissionIds, answeredQuestionIds, historyLoaded, keepAnsweredQuestionsInComposer, permissionLocationsById, props.permissionRequests, props.questionRequests]);
 
     const approvalLocationsByArtifactId = useRetainedToolCallLocations(React.useMemo(() => {
         const approvals = (props.approvalRequests ?? []).filter(isBuiltInOpenApprovalArtifactForSession).map((request) => ({
@@ -1052,6 +1066,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     unifiedPanelGlass: resolveAgentInputPanelInnerShadowStyle(theme),
     panelShadow: resolveAgentInputPanelShadowStyle(theme, false),
     panelShadowGlass: resolveAgentInputPanelShadowStyle(theme, true),
+    outOfSight: { display: 'none' },
     headerControlsLine: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -1125,13 +1140,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         // positioning is handled by `Popover`
     },
     overlaySection: {
-        paddingVertical: theme.space.s16,
+        paddingTop: theme.space.s16,
+        paddingBottom: theme.space.s10,
     },
     overlaySectionTitle: {
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,
         paddingHorizontal: theme.space.s16,
-        paddingBottom: theme.space.s4,
+        paddingBottom: theme.space.s6,
     },
     overlayInlineRefreshButton: {
         minWidth: 30,
@@ -1381,17 +1397,16 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     overlayOptionRow: {
         flexDirection: 'row',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         paddingHorizontal: theme.space.s16,
-        paddingVertical: theme.space.s8,
+        paddingVertical: theme.space.s6,
     },
     overlayOptionRowPressed: {
         backgroundColor: theme.colors.surface.pressed,
     },
     overlayOptionLabel: {
-        fontSize: 14,
+        ...Typography.variant('body', 'medium'),
         color: theme.colors.text.primary,
-        ...Typography.default(),
     },
     overlayOptionLabelSelected: {
         color: theme.colors.radio.active,
@@ -1400,7 +1415,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         color: theme.colors.text.primary,
     },
     overlayOptionDescription: {
-        ...Typography.variant('micro'),
+        ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
     overlayEmptyText: {
@@ -1436,6 +1451,8 @@ const ALWAYS_PRESENTED_SURFACE = Object.freeze({ get: () => true, subscribe: () 
 export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, AgentInputProps>((props, ref) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    // Under an open file only the question stands; the field stays mounted, so its draft, focus and uploads live on.
+    const fieldStyle = usePhoneComposerDockAsksOnly() ? styles.outOfSight : null;
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const composerSurfaceState = props.disabled ? 'disabled' : 'default';
     const inputSurfaceStyle = surfaceOverridesEnabled
@@ -1450,7 +1467,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Interactive local samples have conversation presentation without live Session runtime authority.
     const localSampleSource = transcriptSource?.kind === 'readOnly' && transcriptSource.actions !== null ? transcriptSource : null;
     const isConversation = Boolean(props.sessionId || localSampleSource);
-    const pageHeadedControls = props.controlPreset === 'pageOwnedHeaded';
+    const placeOpenControls = props.controlPreset === 'pageOwnedPlaceOpen';
+    const pageHeadedControls = props.controlPreset === 'pageOwnedHeaded' || placeOpenControls;
     const pageOwnedControls = props.controlPreset === 'pageOwned' || pageHeadedControls;
     const compactControls = props.controlPreset === 'compact' || pageOwnedControls;
     const narrowPageOwnedControls = pageOwnedControls && isMobileLayoutWidth(screenWidth);
@@ -1564,7 +1582,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const { cardMaxHeight: hostPanelMaxHeight, outsidePanelMaxHeight } = resolveAgentInputHostPanelHeights({
         platform: Platform.OS,
         maxPanelHeight: props.maxPanelHeight,
-        maxCardHeight: props.maxCardHeight,
+        // The cap holds a long draft; the card's own notice comes on top of it, inside the composer's room.
+        maxCardHeight: props.maxCardHeight === undefined ? undefined : props.maxCardHeight + composerAttentionHeightPx,
         mode: props.panelMaxHeightMode,
         outsidePanelHeight: composerBlockHeightPx !== null && panelHeightPx !== null ? composerBlockHeightPx - panelHeightPx : null,
         minimumCardHeight: landscapeMinimumCardHeight,
@@ -1743,12 +1762,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         setConfidentialTray(current => current?.scope === confidentialTrayScope ? current : null);
     }, [confidentialTrayScope]);
     const composerApprovalRequests = React.useMemo(() => {
-        const shown = selectComposerApprovalRequestsForSurface(pendingApprovalRequests, resolvedPermissionPromptSurface);
+        const shown = selectComposerApprovalRequestsForSurface(pendingApprovalRequests, permissionPromptSurface);
         if (!heldConfidentialRequests?.size) return shown;
         const rows = new Map(shown.map(request => [request.artifact.id, request]));
         for (const [id, { request }] of heldConfidentialRequests) rows.set(id, request);
         return [...rows.values()];
-    }, [pendingApprovalRequests, resolvedPermissionPromptSurface, heldConfidentialRequests]);
+    }, [pendingApprovalRequests, permissionPromptSurface, heldConfidentialRequests]);
     const confidentialSendInProgress = heldConfidentialRequests ? [...heldConfidentialRequests.values()].some(entry => entry.sending) : false;
     // With prompts in the transcript its row answers them, so the tray never repeats them, even when a question or approval opens it.
     const composerPermissionRequests = React.useMemo(
@@ -1804,6 +1823,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         effectivePermissionPolicy,
         effectivePermissionLabel: authoringEffectivePermissionLabel,
         permissionChipLabel: authoringPermissionChipLabel,
+        permissionFromNextMessageNote,
         effectiveModelPolicy,
         selectedModelLabel,
         appliedModelPresentation,
@@ -1818,7 +1838,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         sessionModeChipControl,
         sessionModePickerOptions,
         shouldRenderSessionModeChip,
-        sessionModeChipPresentation,
         sessionModeChipInteraction,
     } = useSessionAuthoringControls({
         agentId: sessionAgentId,
@@ -1833,6 +1852,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         currentRunnerProcessIdentity: props.currentRunnerProcessIdentity,
         permissionMode: props.permissionMode ?? null,
         livePermissionMode: props.livePermissionMode,
+        runningPermissionMode: props.runningPermissionMode,
         nativeSandbox: armedComposerTarget ? undefined : props.nativeSandbox,
         allowedPermissionModes: props.allowedPermissionModes ?? null,
         modelMode: props.modelMode ?? null,
@@ -1849,35 +1869,42 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         modelCatalogNames: props.modelOptionsOverrideProbe ?? null,
     });
 
+    const approvalInvolvement = armedComposerTarget ? undefined : props.approvalInvolvement;
     // Several targets that differ and no pending choice: the chip says so and the picker chooses no row
     // (bulk compose, owner 2026-11-17). The host passes the label only while that is true.
     const permissionModeMixed = props.permissionMode === undefined && Boolean(props.permissionModeUnselectedLabel);
-    const permissionChipLabel = permissionModeMixed ? props.permissionModeUnselectedLabel! : authoringPermissionChipLabel;
+    // A mode somebody fixed still leaves how much agents ask to choose.
+    const canOpenPermissionPicker = Boolean(props.onPermissionModeChange || approvalInvolvement);
+    // The chip has room for one word: a level that isn't the usual one, else the Agent's own mode.
+    const involvementTitle = approvalInvolvement ? approvalInvolvementTitle(approvalInvolvement.value) : null;
+    const involvementLeads = approvalInvolvement !== undefined && (approvalInvolvement.value === 'ask' || approvalInvolvement.value === 'own');
+    const permissionChipLabel = permissionModeMixed ? props.permissionModeUnselectedLabel!
+        : involvementLeads ? involvementTitle : authoringPermissionChipLabel;
+    const permissionChipChosen = !permissionModeMixed
+        && (involvementLeads || (permissionModeSelection !== 'default' && props.chosenForStart?.permission !== false));
+    const agentChipChosen = props.chosenForStart?.agent === true || armedComposerTarget !== null;
+    const sessionModeChosen = sessionModeChipControl !== null
+        && sessionModeChipControl.selectedId !== (sessionModePickerOptions.some((option) => option.id === '') ? '' : 'default');
+    const chosenStartAs = props.chosenForStart?.startAs === true;
+    const chosenMachine = props.chosenForStart?.machine === true;
+    const chosenControls = React.useMemo(() => ({
+        permission: permissionChipChosen, agent: agentChipChosen, mode: sessionModeChosen, startAs: chosenStartAs, machine: chosenMachine,
+    }), [agentChipChosen, chosenMachine, chosenStartAs, permissionChipChosen, sessionModeChosen]);
+    // Both stand behind this one control, so both are heard.
+    const permissionChipAccessibilityLabel = involvementTitle === null ? permissionFromNextMessageNote
+        : [involvementTitle, permissionFromNextMessageNote ?? authoringPermissionChipLabel].filter(Boolean).join(', ');
     const effectivePermissionLabel = permissionModeMixed ? props.permissionModeUnselectedLabel! : authoringEffectivePermissionLabel;
 
-    // Profile data
-    const profiles = useAiLaunchProfilesForLegacyUi(Boolean(props.profileId?.trim()));
-    const currentProfile = React.useMemo(() => {
-        if (props.profileId === undefined || props.profileId === null || props.profileId.trim() === '') {
-            return null;
-        }
-        return resolveProfileById(props.profileId, profiles);
-    }, [profiles, props.profileId]);
-
-        const profileLabel = React.useMemo(() => {
-            if (props.profileSelectionLabel !== undefined) return props.profileSelectionLabel;
-            if (props.profileId === undefined) {
-                return null;
-            }
-            if (props.profileId === null || props.profileId.trim() === '') {
-                return t('profiles.noProfile');
-            }
-        if (currentProfile) {
-            return getProfileDisplayName(currentProfile);
-        }
+    const presetName = useSessionPresetDisplayName(props.profileServerId,
+        props.profileSelectionLabel === undefined && props.profileId?.trim() ? props.profileId : null);
+    const profileLabel = React.useMemo(() => {
+        if (props.profileSelectionLabel !== undefined) return props.profileSelectionLabel;
+        if (props.profileId === undefined) return null;
+        if (!props.profileId?.trim()) return t('profiles.noProfile');
+        if (presetName !== null) return presetName;
         const shortId = props.profileId.length > 8 ? `${props.profileId.slice(0, 8)}…` : props.profileId;
         return `${t('status.unknown')} (${shortId})`;
-        }, [props.profileId, props.profileSelectionLabel, currentProfile]);
+    }, [props.profileId, props.profileSelectionLabel, presetName]);
 
     const profileIcon = props.profilePopover?.selectionIcon ?? 'code';
     const profileIconColor = props.profilePopover?.selectionUnavailable ? theme.colors.state.warning.foreground : undefined;
@@ -2437,6 +2464,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             ? <AgentInputDictationButton
                 disabled={!dictationEditable || !dictation.available}
                 status={dictationStatus}
+                cancelsListening={dictation.cancelsListening}
                 onCancel={() => { void dictation.onDiscard(); }}
                 onPress={() => { void handleDictationPress(); }}
                 onFocus={() => { void dictation.onFocus(); }}
@@ -2778,7 +2806,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         } })), at, history);
     }, [insertReferencesInInput]);
     const handleFilesPastedToComposer = React.useCallback((files: readonly File[]) => {
-        mentionAddedUploads(props.onAttachmentsAdded?.(files), { kind: 'caret' });
+        mentionAddedUploads(props.onAttachmentsAdded?.(files, { inline: inputRef.current !== null }), { kind: 'caret' });
     }, [mentionAddedUploads, props.onAttachmentsAdded]);
     const attachmentIntakeScope = JSON.stringify([composerDropScope, composerRef ? composerRefV1Key(composerRef) : mountedComposerId]);
     const currentAttachmentIntakeScope = React.useRef(attachmentIntakeScope);
@@ -2819,7 +2847,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             Modal.alert(t('files.transfers.uploadFailed'));
             return;
         }
-        mentionAddedUploads(props.onAttachmentsAdded?.([], { sources: drop.sources }), { kind: 'offset', offset: drop.offset });
+        mentionAddedUploads(props.onAttachmentsAdded?.([], { sources: drop.sources, inline: inputRef.current !== null }), { kind: 'offset', offset: drop.offset });
     }, [attachmentIntakeScope, dictationEditable, mentionAddedUploads, props.onAttachmentsAdded, surfacePresented]);
     const handleFilesDroppedToComposer = React.useCallback(async (event: WebFileDragEvent, mention = true) => {
         const onAttachmentsAdded = props.onAttachmentsAdded;
@@ -2836,10 +2864,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         const [dropped, point] = await Promise.all([entries, offset]);
         if (inputRef.current !== input || currentAttachmentIntakeScope.current !== attachmentIntakeScope) return;
         const sources = groupWebDroppedEntries(dropped, directories);
+        const inlineOptions = mention && input ? { inline: true } : undefined;
         const added = sources.some(source => source.kind === 'folder')
-            ? onAttachmentsAdded([], { sources })
-            : files.length > 0 ? onAttachmentsAdded(files)
-                : dropped.length > 0 ? onAttachmentsAdded(dropped.map(entry => entry.file)) : undefined;
+            ? onAttachmentsAdded([], { sources, ...inlineOptions })
+            : (files.length > 0 || dropped.length > 0)
+                ? onAttachmentsAdded(files.length > 0 ? files : dropped.map(entry => entry.file), inlineOptions)
+                : undefined;
         if (mention) mentionAddedUploads(added, typeof point === 'number' ? { kind: 'offset', offset: point } : { kind: 'caret' });
     }, [attachmentIntakeScope, mentionAddedUploads, props.onAttachmentsAdded]);
     const composerDropZoneHandlers = useWebFileDropZone({
@@ -3149,7 +3179,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             },
             fadeVisibility: permissionRequestsFades.visibility,
         };
-        return <AgentInputAttentionRequestsWithLocations {...sharedProps} capStyle={attentionCapStyle} onCapHeight={updateComposerAttentionHeight} />;
+        return <AgentInputAttentionRequestsWithLocations {...sharedProps} capStyle={attentionCapStyle}
+            onCapHeight={updateComposerAttentionHeight} keepAnsweredQuestionsInComposer={props.keepAnsweredQuestionsInComposer} />;
     }, [
         attentionCapStyle,
         updateComposerAttentionHeight,
@@ -3166,6 +3197,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.metadata,
         props.permissionRequestMetadata,
         props.permissionDisabledReason,
+        props.keepAnsweredQuestionsInComposer,
         props.questionRequests,
         props.questionReplyEnabled,
         attentionRequestSessionId,
@@ -3445,7 +3477,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     } = useAgentInputSelectionOverlayController({
         extraActionChips,
         shouldRenderSessionModeChip,
-        canChangePermission: Boolean(props.onPermissionModeChange),
+        canChangePermission: canOpenPermissionPicker,
         hasMachinePopover: Boolean(props.machinePopover),
         hasPathPopover: Boolean(props.pathPopover),
         hasResumePopover: Boolean(props.resumePopover),
@@ -3540,7 +3572,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     } : null, [hasAgentPickerOptions, modelSourceBrowseRequest, openSelectionOverlay]);
 
     const instrumentStripPermission = React.useMemo<SessionInstrumentStripPermission | null>(() => {
-        if (!shouldRenderPermissionChip(permissionChipLabel)) return null;
+        if (permissionChipLabel === null || !shouldRenderPermissionChip(permissionChipLabel)) return null;
         const mode = permissionModeSelection;
         const color = mode === 'acceptEdits' ? theme.colors.permission.acceptEdits
             : mode === 'bypassPermissions' ? theme.colors.permission.bypass
@@ -3552,7 +3584,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return { label: permissionChipLabel, color };
     }, [permissionChipLabel, permissionModeSelection, theme]);
 
-    const showPermissionChip = Boolean(props.onPermissionModeChange || props.onPermissionClick);
+    const showPermissionChip = Boolean(canOpenPermissionPicker || props.onPermissionClick);
     const hasProfile = Boolean(props.onProfileClick || props.profilePopover);
     const hasEnvVars = Boolean(props.onEnvVarsClick || props.envVarsPopover);
     const {
@@ -3571,7 +3603,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         agentLabel: effectiveAgentLabel,
         hasAgentPickerOptions,
         onAgentClick: props.onAgentClick,
-        onPermissionModeChange: props.onPermissionModeChange,
+        opensPermissionPicker: canOpenPermissionPicker,
         onPermissionClick: props.onPermissionClick,
         sessionModeChipInteraction,
         sessionModeSelectedId: sessionModeChipControl?.selectedId,
@@ -3627,12 +3659,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (armedComposerTarget) {
             return armedComposerTarget.modelLabel ?? armedComposerTarget.label;
         }
-        return hasAgentPickerOptions && selectedModelLabel ? withEffort(selectedModelLabel) : resolvedAgentLabel;
+        if (hasAgentPickerOptions && selectedModelLabel) return withEffort(selectedModelLabel);
+        if (hasAgentPickerOptions && effectiveModelPolicy.selectedModelId === 'default' && appliedModelPresentation?.status === 'running') {
+            return withEffort(appliedModelPresentation.label);
+        }
+        return resolvedAgentLabel;
         // A named model carries its effort step ("Muse 1 · high", D23); the Agent's own name never does.
         function withEffort(modelName: string): string {
             return selectedEffortLabel ? `${modelName} · ${selectedEffortLabel}` : modelName;
         }
-    }, [props.engineLabel, props.modelPickerPresentation, armedComposerTarget, engineChipMarkAgentId, hasAgentPickerOptions, resolvedAgentLabel, selectedModelLabel, selectedEffortLabel]);
+    }, [props.engineLabel, props.modelPickerPresentation, appliedModelPresentation, armedComposerTarget, effectiveModelPolicy.selectedModelId, engineChipMarkAgentId, hasAgentPickerOptions, resolvedAgentLabel, selectedModelLabel, selectedEffortLabel]);
     const engineRole = props.profilePopover?.selectionAgentRole;
     const engineChipLabel = engineRole ? `${engineRole} · ${engineName}` : engineName;
     /**
@@ -3643,14 +3679,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
      * because permission modes, model options and session modes are facts about
      * what is running — only this one control is about what runs next.
      */
+    const engineChipMarkColor = agentChipChosen ? theme.colors.text.primary : theme.colors.composer.chipTint;
     const engineChipIdentityIcon = React.useMemo(() => {
         // A named engine with no one Agent behind it (bulk compose's "Mixed") wears the control's own glyph,
         // never a default Agent's mark.
         if ((fixedEngine && !fixedEngineAgentId && !props.agentType) || props.engineUnselected === true) {
-            return <Icon name="sparkle" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={theme.colors.composer.chipTint} testID="agent-input-agent-chip-logo" />;
+            return <Icon name="sparkle" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={engineChipMarkColor} testID="agent-input-agent-chip-logo" />;
         }
         if (engineChipMarkAgentId === null) {
-            return <AgentIcon agentId={null} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={theme.colors.composer.chipTint} testID="agent-input-agent-chip-logo" />;
+            return <AgentIcon agentId={null} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={engineChipMarkColor} testID="agent-input-agent-chip-logo" />;
         }
         const identity = props.agentCatalogIdentity;
         if (identity) {
@@ -3661,7 +3698,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     <AgentCatalogIdentityIcon
                         {...identity}
                         size={resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX)}
-                        color={theme.colors.composer.chipTint}
+                        color={engineChipMarkColor}
                         testID="agent-input-agent-chip-logo"
                     />
                 );
@@ -3672,7 +3709,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         );
         // A view row (Favorites) is where the popover opens, not what runs: the chip keeps the chosen Agent's mark.
         if (selectedOption?.view) {
-            return <AgentGlyphSlotMark agentId={engineChipMarkAgentId} slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={theme.colors.composer.chipTint} besideLabel testID="agent-input-agent-chip-logo" />;
+            return <AgentGlyphSlotMark agentId={engineChipMarkAgentId} slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={engineChipMarkColor} besideLabel testID="agent-input-agent-chip-logo" />;
         }
         if (armedComposerTarget && (
             !armedComposerTarget.backendTargetKey
@@ -3682,6 +3719,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             // A picker row's mark redrawn in the chip's glyph slot: `slotPx` for an Agent's own mark, `size` for a
             // catalog identity mark, both through the one brand-mark sizing rule.
             ? React.cloneElement(selectedOption.icon, {
+                color: engineChipMarkColor,
                 slotPx: AGENT_INPUT_CHIP_ICON_SIZE_PX,
                 size: resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX),
                 testID: 'agent-input-agent-chip-logo',
@@ -3697,7 +3735,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.agentType,
         props.agentCatalogIdentity,
         props.engineUnselected,
-        theme.colors.composer.chipTint,
+        engineChipMarkColor,
     ]);
     const armedContinuationIdentityMark = React.useMemo(() => {
         if (!armedComposerTarget) return undefined;
@@ -3750,9 +3788,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const referencedAttachmentItems = React.useMemo(() => referencedAttachmentItemsRef.current = retainShallow(
         referencedAttachmentItemsRef.current, attachmentRowItems.filter((item) => item.attachmentId !== undefined),
     ), [attachmentRowItems]);
-    const editorAttachmentIds = React.useMemo(() => referencedAttachmentItems.flatMap((item) => (
-        item.attachmentId === undefined ? [] : [item.attachmentId]
-    )), [referencedAttachmentItems]);
+    const editorAttachmentIdsRef = React.useRef<readonly string[] | undefined>(undefined);
+    const editorAttachmentIds = React.useMemo(() => {
+        // History tracks file removal. Hiding a row when its chip is deleted still permits Undo.
+        const ids = new Set(props.attachmentDraftIds);
+        for (const { attachmentId } of referencedAttachmentItems) {
+            if (attachmentId !== undefined) ids.add(attachmentId);
+        }
+        return editorAttachmentIdsRef.current = retainShallow(editorAttachmentIdsRef.current, [...ids]);
+    }, [props.attachmentDraftIds, referencedAttachmentItems]);
     const referenceRouter = useDestinationRouter();
     const { open: openReferenceFile, canOpen: canOpenReferenceFile } = useWorkspaceFileOpener();
     const buildEditorReferences = React.useCallback((text: string, mentions = structuredInputMentions) => {
@@ -4066,11 +4110,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         phone: phoneHardware,
         newSession: placementContext === 'newSession',
         ...(pageOwnedControls
-            ? { pinnedControlIds: getPageOwnedAgentInputPinnedControls(narrowPageOwnedControls, pageHeadedControls) }
+            ? { pinnedControlIds: getPageOwnedAgentInputPinnedControls(narrowPageOwnedControls, pageHeadedControls, placeOpenControls) }
             : compactControls ? { containedControlIds: AGENT_INPUT_COMPACT_CONTROL_IDS } : {}),
     }), [hasAgent, showPermissionChip, shouldRenderSessionModeChip, hasProfile, hasEnvVars, hasMachine, hasPath, hasResume, hasFiles,
         isConversation, props.machineName, folderChipState.kind, extraActionChips, accessoryPlacements, phoneHardware, compactControls, placementContext,
-        readOnly, fixedEngine, props.agentType, props.engineLabel, pageOwnedControls, pageHeadedControls, narrowPageOwnedControls]);
+        readOnly, fixedEngine, props.agentType, props.engineLabel, pageOwnedControls, pageHeadedControls, placeOpenControls, narrowPageOwnedControls]);
     const resolvedControls = React.useMemo(() => resolveAgentInputControlLines({
         controls: placementDescriptors,
         preferences: composerPlacementPreferences,
@@ -4109,7 +4153,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             const id = chip?.placement?.id;
             const inRow = id !== undefined && (resolvedControls.header.includes(id) || resolvedControls.primary.includes(id) || resolvedControls.secondary.includes(id));
             chip?.onIntent?.();
-            openSelectionOverlay('collapsedExtra', inRow ? 'chip' : 'actionMenu', openActionChipRequest.chipKey);
+            openSelectionOverlay('collapsedExtra', inRow ? 'chip' : 'actionMenu', openActionChipRequest.chipKey,
+                openActionChipRequest.openAtOptionId);
         }, [extraActionChips, openActionChipRequest, openSelectionOverlay, resolvedControls]),
     });
     const showPromptLibraryButton = !fullScreenLandscapeKeyboard && resolvedControls.accessories.includes('promptLibrary');
@@ -4312,9 +4357,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Identity-stable handlers: these feed the action-menu and control-row memos, which an inline
     // arrow would invalidate on every keystroke render.
     const handleActionMenuPermissionClick = React.useCallback(() => {
-        if (props.onPermissionModeChange) openSelectionOverlay('permission', 'actionMenuRow');
+        if (canOpenPermissionPicker) openSelectionOverlay('permission', 'actionMenuRow');
         else props.onPermissionClick?.();
-    }, [props.onPermissionModeChange, props.onPermissionClick, openSelectionOverlay]);
+    }, [canOpenPermissionPicker, props.onPermissionClick, openSelectionOverlay]);
     const openCollapsedExtraChipOptionsPopover = React.useCallback((chipKey: string | null) => {
         if (!chipKey) {
             closeSelectionOverlay('collapsedExtra');
@@ -4370,7 +4415,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         canCustomizeComposer,
         permissionLabel: permissionChipLabel,
         onPermissionClick: showPermissionChip ? handleActionMenuPermissionClick : undefined,
-        permissionOpensPicker: Boolean(props.onPermissionModeChange),
+        permissionOpensPicker: canOpenPermissionPicker,
         actionMenuAnchorRef,
         actionMenuOpen,
         setShowActionMenu,
@@ -4452,7 +4497,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         onToggleExtraChipCollapsedPopover: handleToggleExtraChipCollapsedPopover,
         themeTint: chipTint,
         showChipLabels: pageOwnedControls || readOnly || showChipLabels,
-        permissionIconOnly: pageOwnedControls,
+        // Only a level has its name beside the shield, and only where there is room; an Agent's own mode is told by
+        // the shield, and on a phone so is the session mode by its rocket. The names are heard and stand in the menus.
+        permissionIconOnly: pageOwnedControls || !(permissionModeMixed || (involvementLeads && !isMobileLayoutWidth(screenWidth))),
+        modeIconOnly: isMobileLayoutWidth(screenWidth),
         machineIconOnly: narrowPageOwnedControls && !pageHeadedControls,
         showAutoHideChipLabels: readOnly || showAutoHideChipLabels,
         chipStyle,
@@ -4464,6 +4512,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         showPermissionChip,
         permissionChipAnchorRef,
         permissionChipLabel,
+        chosen: chosenControls,
+        permissionChipAccessibilityLabel,
         onPermissionPress: handlePermissionPress,
         hasActionMenuPopoverSections,
         actionMenuAnchorRef,
@@ -4473,7 +4523,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         sessionModeChipControl,
         shouldRenderSessionModeChip,
         sessionModeChipAnchorRef,
-        sessionModeChipPresentation,
         onModePress: handleModePress,
         hasProfile,
         profileChipAnchorRef,
@@ -4543,6 +4592,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.onPermissionModeChange?.(mode);
         closePermissionPopover();
     }, [closePermissionPopover, props.onPermissionModeChange]);
+
+    const handleApprovalInvolvementSelect = React.useCallback((level: ApprovalInvolvementV1) => {
+        hapticsLight();
+        approvalInvolvement?.onChange(level);
+        closePermissionPopover();
+    }, [approvalInvolvement, closePermissionPopover]);
 
     // Handle keyboard navigation. Read at key time through one stable handler, so a chrome-only change (an
     // attachment badge, a chip) does not hand the text field a new prop and render it (QB-40).
@@ -4640,7 +4695,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // The placement line above the input: a multi-recipient composer's To chip (owner 2026-11-17), fixed while
     // the input scrolls, on the same left edge as the chip rail below.
     const headerControlsLine = headerControlNodes.length > 0 ? (
-        <View testID="agent-input-header-line" style={styles.headerControlsLine}>{headerControlNodes}</View>
+        <View testID="agent-input-header-line" style={[styles.headerControlsLine, fieldStyle]}>{headerControlNodes}</View>
     ) : null;
 
     const renderVariableContentBeforeInput = () => {
@@ -4724,11 +4779,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const overlayLayer = (
         <AgentInputOverlayLayer
             overlayAnchorRef={overlayAnchorRef}
-            showPermissionPopover={showPermissionPopover && Boolean(props.onPermissionModeChange)}
+            showPermissionPopover={showPermissionPopover && canOpenPermissionPicker}
+            permissionModeDisabled={!props.onPermissionModeChange}
             permissionPopoverAnchor={permissionPopoverAnchor}
             permissionChipAnchorRef={permissionChipAnchorRef}
             onPermissionPopoverRequestClose={closePermissionPopover}
             onPermissionSelect={handlePermissionSelect}
+            approvalInvolvement={approvalInvolvement}
+            onApprovalInvolvementSelect={handleApprovalInvolvementSelect}
+            approvalInvolvementBeside={!isConversation && !isMobileLayoutWidth(screenWidth)}
             agentId={armedComposerTarget?.agentId ?? sessionAgentId}
             permissionModeOptions={attributedPermissionModeOptions}
             permissionModeSelection={permissionModeMixed ? null : permissionModeSelection}
@@ -4770,6 +4829,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             activeExtraCollapsedPopoverChip={activeExtraCollapsedPopoverChip}
             activeExtraCollapsedPopoverAnchor={activeExtraCollapsedPopoverAnchor}
             activeExtraCollapsedPopoverExternalAnchorRef={externalChipAnchorRef}
+            activeExtraCollapsedPopoverOptionId={activeSelectionOverlay?.id === 'collapsedExtra' ? activeSelectionOverlay.openAtOptionId : undefined}
             extraChipAnchorRefsByKey={extraChipAnchorRefsByKey}
             onActiveExtraCollapsedPopoverChipClose={closeActiveExtraCollapsedPopoverChip}
             showMachinePopover={showMachinePopover}
@@ -4828,7 +4888,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
     const statusArea = (
         <>
-            {instrumentStrip}
+            {fieldStyle ? null : instrumentStrip}
             {props.statusCard ? <View style={styles.statusCard}>{props.statusCard}</View> : null}
         </>
     );
@@ -4892,6 +4952,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             stopShakerRef={stopPlacement === 'trailing' ? shakerRef : undefined}
             dictationPressHandler={dictationPressHandler}
             dictationAvailable={dictation.available}
+            dictationCancelsListening={dictation.cancelsListening}
             dictationStatus={dictationStatus}
             armedContinuationTarget={submitEnabled ? props.armedContinuationTarget ?? null : null}
             armedRouteContinuation={submitEnabled ? props.armedRouteContinuation ?? null : null}
@@ -4966,6 +5027,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         ? { maxHeight: panelVariableSectionMaxHeight }
                         : null,
                     embeddedPanel ? styles.embeddedTextSection : null,
+                    fieldStyle,
                 ]}
                 contentContainerStyle={[
                     styles.nativeKeyboardVariableSectionContent,
@@ -5053,6 +5115,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         ? { maxHeight: panelVariableSectionMaxHeight }
                         : null,
                     embeddedPanel ? [styles.embeddedTextSection, styles.embeddedTextSectionContent] : null,
+                    fieldStyle,
                 ]}
             >
                 {renderVariableContentBeforeInput()}
@@ -5121,7 +5184,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const actionFooter = (
             <View
                 {...{ dataSet: themeSurfaceDataSet('composer', 'toolbar', props.disabled ? 'disabled' : 'default') }}
-                style={[styles.nativeKeyboardFooterSection, surfaceOverridesEnabled ? themeSurfaceStyles.surface({ surface: 'composer', part: 'toolbar', state: composerSurfaceState }) : null]}
+                style={[styles.nativeKeyboardFooterSection, surfaceOverridesEnabled ? themeSurfaceStyles.surface({ surface: 'composer', part: 'toolbar', state: composerSurfaceState }) : null, fieldStyle]}
                 onLayout={(event) => {
                     updateLayoutHeight(setActionFooterHeightPx, event.nativeEvent.layout.height);
                 }}

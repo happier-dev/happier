@@ -128,6 +128,7 @@ export async function unlockNativeE2eePassword(params: Readonly<{
     email: string;
     authKey: Uint8Array;
     env: NodeJS.ProcessEnv;
+    requestedAudienceOrigin?: string | null;
     /** The caller has established that this server is an account service. */
     credentialTarget?: "account_directory";
     /** Final persisted-policy admission in the challenge-writing transaction. */
@@ -166,6 +167,7 @@ export async function unlockNativeE2eePassword(params: Readonly<{
                 verifiedNativeMethodId: "email_password",
                 verifiedNativePasswordEvidence: { nativeIdentityId: current.nativeIdentityId, credentialRevision: current.revision },
                 env: params.env,
+                requestedAudienceOrigin: params.credentialTarget ? null : params.requestedAudienceOrigin,
                 writer: tx,
             });
             const challenge = await issue("account");

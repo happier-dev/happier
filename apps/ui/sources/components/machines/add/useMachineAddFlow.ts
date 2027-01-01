@@ -46,7 +46,7 @@ import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 import { resolveLocalDeviceLabel } from '@/utils/platform/resolveLocalDeviceLabel';
 import { resolveMachineAddInitialPath, type MachineAddPathId } from './machineAddPaths';
 import { useMachineAddPaths } from './useMachineAddPaths';
-import { buildMachineAddCommand, describeMachineAddCommandUnavailable, detectClientCommandOs, MACHINE_ADD_COMMAND_OS, resolveWebDesktopSetupHandoffTarget, type MachineAddCommandOs } from './machineAddCommand';
+import { buildMachineAddCommand, describeMachineAddCommandUnavailable, detectClientCommandOs, installsCliFromHome, MACHINE_ADD_COMMAND_OS, resolveWebDesktopSetupHandoffTarget, type MachineAddCommandOs } from './machineAddCommand';
 import { useMachineAddHomeTarget } from './machineAddHomeTarget';
 import { discardMachineAddFlowDraft, readMachineAddFlowDraft, updateMachineAddFlowDraft, useMachineAddFlowDraft, useMachineAddFlowDraftSelector, type MachineAddTaskHandle, type MachineAddSshDraft } from './machineAddFlowStore';
 import { beginMachineAddWatch, hasRunningMachineAddTask as hasRunningTask } from './machineAddTaskLifetime';
@@ -182,6 +182,8 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     setOs: (os: MachineAddCommandOs) => void;
     commands: Record<MachineAddCommandOs, string | null> | null;
     remoteHomeUnavailable: boolean;
+    /** The chosen system's command installs the CLI this Home serves, not a published release. */
+    commandInstallsFromHome: boolean;
     commandUnavailableMessage: string | null;
     commandUnavailableDetails: readonly string[] | undefined;
     /** The refusal is fixed by giving this Home an address new machines can reach (its reach setting). */
@@ -275,6 +277,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
         resolveWebDesktopSetupHandoffTarget({ ...homeTarget, os, remote: draft.path !== 'thisComputer' }),
     ])) as Record<MachineAddCommandOs, ReturnType<typeof resolveWebDesktopSetupHandoffTarget>>, [homeTarget, draft.path]);
     const commandTarget = commandTargets[draft.os];
+    const commandInstallsFromHome = installsCliFromHome(commandTarget);
     const noAvailableCommand = MACHINE_ADD_COMMAND_OS.every(os => commandTargets[os].kind === 'unavailable');
     const remoteHomeUnavailable = noAvailableCommand && commandTarget.kind === 'unavailable'
         && (commandTarget.code === 'home_not_guest_reachable' || paths.find(path => path.id === draft.path)?.runs === 'command');
@@ -441,7 +444,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     }, [respondSsh, sshPrompt]);
     return {
         serverId, homeName: resolveHomeDisplayName(profile) ?? t('settingsAccount.thisHome'), paths, path: draft.path,
-        choosePath, os: draft.os, detectedOs, setOs: (os: MachineAddCommandOs) => update((current) => ({ ...current, os })), commands, remoteHomeUnavailable, commandUnavailableMessage, commandUnavailableDetails, commandUnavailableNeedsHomeAddress, commandUnavailableLinkJoins,
+        choosePath, os: draft.os, detectedOs, setOs: (os: MachineAddCommandOs) => update((current) => ({ ...current, os })), commands, commandInstallsFromHome, remoteHomeUnavailable, commandUnavailableMessage, commandUnavailableDetails, commandUnavailableNeedsHomeAddress, commandUnavailableLinkJoins,
         ssh: { draft: draft.sshDraft, setDraft, ready: sshReady, draftReady: sshDraftReady,
             hostError: taskError && ['connection-failed', 'network-captive-portal'].includes(taskError.code) ? t('machineAdd.cannotReachHost') : null,
             suggestions, supportedAuthModes: getMachineAddSshSupportedAuthModes(runner),

@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MACHINE_GUARD_ACTION_INPUT_SCHEMAS, MACHINE_GUARD_ACTION_OUTPUT_SCHEMAS, type MachineGuardActionId } from '@happier-dev/protocol/actions/specs/machineGuard';
 import { executeCapturedMachineAction } from './capturedMachineAction';
 import { resolveMachineGuardOperationTimeoutMs } from '@happier-dev/protocol/machines/guard/actionIdsV1';
@@ -24,7 +25,7 @@ export async function executeMachineGuardAction(input: Readonly<{
       ...(resolveMachineGuardOperationTimeoutMs(input.actionId) === null ? { timeoutMs: null } : {}) }) });
   const failure = ActionExecuteFailureSchema.safeParse(raw);
   if (failure.success) return failure.data;
-  const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
+  const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
   if (deferred.success && deferred.data.actionId === input.actionId) return deferred.data;
   // The transport returns unknown; retain the exact Action schema while avoiding
   // inference of the full nested schema union at this validation boundary.

@@ -617,7 +617,7 @@ describe('Automation Event adopted-definition host factory', () => {
       nextCursor: null,
     });
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
-    transportMocks.post.mockResolvedValueOnce({ data: page });
+    transportMocks.post.mockResolvedValueOnce({ data: { ...page, zzNewField: true } });
     const transport = createAutomationEventStoredDefinitionsHttpTransportV1({
       credentials,
       requesterOperation,

@@ -7,6 +7,8 @@ import { admitUseDeploymentDefinition, resolveDeploymentDefinitionRoleForHost } 
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import * as persistence from '@/persistence';
 import { createDeploymentTargetRoleAdmissionFixture } from './targets/deploymentTargetRoleAdmission.testkit';
+import type { DeploymentContentV1 } from '@happier-dev/deployments/contracts/v1';
+import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 
 describe('deployment definition authority provenance', () => {
     afterEach(() => vi.restoreAllMocks());
@@ -37,6 +39,34 @@ describe('deployment definition authority provenance', () => {
         const admit = () => admitUseDeploymentDefinition(environment, content, input.targetLinkId);
         if (admitted) expect(admit).not.toThrow();
         else expect(admit).toThrow('action_forbidden');
+    });
+    it('admits a Use platform Deploy from the saved folder while retaining exact receipt pins', () => {
+        const { state, input } = createDeploymentTargetRoleAdmissionFixture('deploy');
+        const { environment } = state;
+        environment.content.definition = { kind: 'folder', workspaceId: 'saved-folder' };
+        const row = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId)!;
+        row.content = { ...row.content, sourceMethod: 'upload' };
+        const source = {
+            kind: 'folder' as const, workspaceId: 'saved-folder',
+            manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 1, totalBytes: 12, excludedPaths: [],
+        };
+        const content: DeploymentContentV1 = { ...state.receipt.content, sourceIntent: source, sourceMethod: 'upload' };
+        expect(() => admitUseDeploymentDefinition(environment, content, input.targetLinkId)).not.toThrow();
+        const savedCopies = structuredClone(environment);
+        savedCopies.content.definition = { kind: 'folder', workspaceId: 'saved-folder',
+            copiesPerComputer: [{ service: 'web', copies: 2 }] };
+        expect(() => admitUseDeploymentDefinition(savedCopies, content, input.targetLinkId)).not.toThrow();
+        expect(() => admitDeploymentSourceIntent(savedCopies, source)).not.toThrow();
+        expect(() => admitUseDeploymentDefinition(environment, {
+            ...content, sourceIntent: { ...source, workspaceId: 'different-folder' },
+        }, input.targetLinkId)).toThrow('action_forbidden');
+        expect(() => admitUseDeploymentDefinition(environment, {
+            ...content, sourceIntent: { ...source, includeEnvFiles: true },
+        }, input.targetLinkId)).toThrow('action_forbidden');
+        expect(() => admitUseDeploymentDefinition(environment, content, input.targetLinkId, structuredClone(content))).not.toThrow();
+        expect(() => admitUseDeploymentDefinition(environment, {
+            ...content, sourceIntent: { ...source, manifestFingerprint: `sha256:${'b'.repeat(64)}` },
+        }, input.targetLinkId, content)).toThrow('action_forbidden');
     });
     it('consumes signed grants, never a synthesized role on an older foreign root', async () => {
         const identity = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home',

@@ -11,6 +11,7 @@ import type {
     PluginUiJsonValueV1,
     PluginUiSurfaceContextV1,
 } from '@happier-dev/protocol/plugins/ui';
+import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -324,17 +325,13 @@ describe('outward-effect settlement across the React Native and hosted-web carri
             const execute = () => carrier.api.executeAction({ pluginId: surface.pluginId, localId: 'run' }, null);
             const before = await execute().catch(error => error);
             expect(handler).not.toHaveBeenCalled();
-            expect(before).toMatchObject({
-                actionHandlerInvocation: 'notStarted',
-                data: { actionHandlerInvocation: 'notStarted' },
-            });
+            expect(isPluginActionHandlerInvocationNotStartedAdvisory(before)).toBe(true);
 
             current = true;
             const after = await execute().catch(error => error);
             expect(handler).toHaveBeenCalledTimes(1);
             expect(isPluginError(after)).toBe(true);
-            expect(after).not.toHaveProperty('actionHandlerInvocation');
-            expect(after).not.toHaveProperty('data.actionHandlerInvocation');
+            expect(isPluginActionHandlerInvocationNotStartedAdvisory(after)).toBe(false);
         } finally { carrier.dispose(); mount.host.dispose?.(); }
     });
 

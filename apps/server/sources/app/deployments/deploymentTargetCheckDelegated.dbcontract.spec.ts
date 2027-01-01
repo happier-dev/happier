@@ -1,13 +1,13 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import {
-    computeExternalActionRequestEnvelopeDigestV1,
-    encodeExternalActionResolvedTargetV1,
-    EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
-    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    signExternalActionMachineRequestV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
 } from '@happier-dev/protocol/actions';
 import { projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -71,10 +71,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'sqlite') === 'mysql')('delega
         }));
         if (!opened.ok) throw new Error('Expected a saved Source');
         const custodian = signer === 'requester' ? actor : await db.account.create({ data: { encryptionMode: 'plain' } });
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
-            metadata: '{}', installationId, installationPublicKey: new Uint8Array(signing.publicKey) } });
+            metadata: '{}', installationId, installationMlDsa65PublicKey: new Uint8Array(signing.publicKey) } });
         if (signer === 'foreign custodian') {
             await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id,
                 accountId: actor.id, accessLevel: 'admin', createdByAccountId: custodian.id } });

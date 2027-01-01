@@ -1,14 +1,12 @@
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { SignedDirectRouteGrantV2 } from './directRouteGrantV2';
 import {
   PeerRouteEphemeralProofV2Schema,
-  createEphemeralPeerRouteProofHandleV2,
   createPeerRouteProofSigningInputV2,
   digestSignedDirectRouteGrantV2,
-  verifyPeerRouteEphemeralProofV2,
 } from './ephemeralPeerRouteProofV2';
+import { createEphemeralPeerRouteProofHandleV2, verifyPeerRouteEphemeralProofV2 } from './ephemeralPeerRouteProofSignature';
 
 const grant = {
   payload: {
@@ -29,13 +27,13 @@ const grant = {
     exp: 2_000,
     aud: 'happier-daemon-route-grant',
     endpointFingerprint: 'endpoint-1',
-    proofKind: 'ephemeral_ed25519',
-    ephemeralPublicKeyBase64Url: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE',
+    proofKind: 'ephemeral_ml_dsa_65',
+    ephemeralPublicKeyBase64Url: 'A'.repeat(2603),
   },
   signature: {
     keyId: 'server-key',
-    alg: 'Ed25519',
-    valueBase64Url: 'AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg',
+    alg: 'ml-dsa-65',
+    valueBase64Url: 'A'.repeat(4412),
   },
 } satisfies SignedDirectRouteGrantV2;
 
@@ -80,7 +78,7 @@ describe('ephemeral peer-route proof V2', () => {
         ...boundGrant,
         payload: {
           ...boundGrant.payload,
-          ephemeralPublicKeyBase64Url: 'BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY',
+          ephemeralPublicKeyBase64Url: 'A'.repeat(2603),
         },
       },
       proof,
@@ -97,13 +95,12 @@ describe('ephemeral peer-route proof V2', () => {
   });
 
   it('rejects padded, malformed, and wrong-length proof fields before crypto', () => {
-    const signature = new Uint8Array(tweetnacl.sign.signatureLength).fill(7);
     const base = {
       v: 2,
-      kind: 'ephemeral_ed25519',
+      kind: 'ephemeral_ml_dsa_65',
       signedGrantDigestBase64Url: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE',
       nonceBase64Url: 'AgICAgICAgICAgICAgICAg',
-      signatureBase64Url: Buffer.from(signature).toString('base64url'),
+      signatureBase64Url: Buffer.alloc(3309, 7).toString('base64url'),
     };
     expect(PeerRouteEphemeralProofV2Schema.safeParse(base).success).toBe(true);
     expect(PeerRouteEphemeralProofV2Schema.safeParse({

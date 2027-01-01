@@ -213,6 +213,58 @@ it.each(['same engine', 'mixed engines'] as const)('stages a model without clear
     expect(plan.stages.at(-1)).toMatchObject({ targets: [current.address, other.address], input: { message: 'Hello', modelOverride: 'terra' } });
 });
 
+it.each([false, true])('offers an Agent and its model alone where the host takes nothing else (%s)', async agentAndModelOnly => {
+    const machineId = 'm-run';
+    const serverId = await restoreModelProbeMachine(machineId);
+    rpc.intercept(RPC_METHODS.CAPABILITIES_INVOKE, request => ({ ok: true, result:
+        (request.payload as CapabilitiesInvokeRequest).method === 'probeConfigOptions'
+            ? AgentConfigOptionsProbeObservationSchema.parse({ configOptions: [
+                { id: 'reasoning_effort', category: 'thought_level', name: 'Thinking', type: 'select',
+                    currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+                { id: 'mode', category: 'mode', name: 'Mode', type: 'select',
+                    currentValue: 'review', options: [{ value: 'review', name: 'Review' }, { value: 'edit', name: 'Edit' }] },
+                { id: 'speed', name: 'Speed', type: 'select',
+                    currentValue: 'normal', options: [{ value: 'normal', name: 'Normal' }, { value: 'fast', name: 'Fast' }] },
+            ] })
+            : AgentModelsProbeObservationSchema.parse({ availableModels: [{ id: 'terra', name: 'Terra' }],
+                supportsFreeform: false, runtimeDescriptorV1Accepted: true, source: 'dynamic' }),
+    }));
+    const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] })[0]!;
+    if (entry.backendTarget.kind !== 'agent') throw new Error('expected_agent_target');
+    const agentTarget = entry.backendTarget;
+    const values = WorkflowSessionAuthoringSelectionSchema.parse({
+        agentTarget,
+        runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } },
+        connectedServices: { v: 2, bindingsByServiceId: {} },
+    });
+    const onChangeFields = vi.fn();
+    const hook = await renderHook(() => useSessionAuthoringEnginePicker({ values, onChangeFields, agentAndModelOnly, facts: {
+        agentPickerContext: { machineId, serverId, directory: '/repo' },
+        agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: agentTarget, agentId: 'codex', pickerEntry: entry }],
+    } }));
+    const detail = hook.getCurrent().options[0]?.renderDetailContent?.({ onRequestClose: () => {} });
+    if (!React.isValidElement(detail)) throw new Error('missing_picker_detail');
+    const screen = await renderScreen(detail);
+    const optionId = 'model-picker-overlay-option:' + JSON.stringify([entry.backendTargetKey, null, 'terra']);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(optionId), screen.getTextContent()).not.toBeNull());
+    expect(nativeModelRequests()[0]?.params).toMatchObject({ runtimeDescriptorV1: values.runtimeDescriptorV1 });
+    const configControl = (id: string) => screen.findByTestId(`agent-input-config-option:${id}`);
+    const configIds = ['reasoning_effort', 'mode', 'speed'];
+    if (agentAndModelOnly) {
+        for (const id of configIds) expect(configControl(id)).toBeNull();
+    } else {
+        await waitForHomeGovernance(() => {
+            for (const id of configIds) expect(configControl(id), screen.getTextContent()).not.toBeNull();
+        });
+    }
+    expect(onChangeFields).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(optionId);
+    const written = onChangeFields.mock.lastCall![0];
+    expect(written).toMatchObject({ agentTarget, modelSelection: { ref: { modelId: 'terra' } } });
+    expect(Object.keys(written).sort().join()).toBe(agentAndModelOnly ? 'agentTarget,modelSelection'
+        : 'acpSessionModeId,agentTarget,modelSelection,sessionConfigOptionOverrides');
+});
+
 it('offers models probed with the authored service, profile and runtime instead of Account defaults', async () => {
     const machineId = 'authored-machine';
     const serverId = await restoreModelProbeMachine(machineId);

@@ -1,6 +1,8 @@
+import { readClaudeTextBlockRun } from '@happier-dev/protocol/agents/claude';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { TranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
 import { readUnsupportedContentMeta } from '@happier-dev/session-core/messages';
-import type { NormalizedMessage } from '@happier-dev/session-core/raw';
+import type { NormalizedMessage, RawRecord } from '@happier-dev/session-core/raw';
 
 import { isAbortError } from '@/sync/http/abortError';
 import { readHomeTransportFailure, serverFetch } from '@/sync/http/client';
@@ -47,29 +49,66 @@ export async function readDirectHomeCopies(account: ServerAccountScopeLifetime, 
 export type DirectOriginal = 'found' | 'missing' | 'unreachable';
 
 const sameLineEnds = (text: string) => text.replace(/\r\n?/g, '\n').trim();
+const sameReplyText = (text: string) => text.replace(/\r\n?/g, '\n').replace(/^(?:\n)+|(?:\n)+$/g, '');
 
 /** How far a computer's clock may run behind the Home's. */
 const CLOCK_DIFFERENCE_MS = 5 * 60_000;
 
 type ReadableSession = Pick<Session, 'id' | 'encryptionMode' | 'createdAt'>;
-/** What the person wrote, oldest first, each with whether the Agent wrote anything before the next of it. */
-type HomeConversation = readonly Readonly<{ text: string; answered: boolean }>[];
-type ComputerMessage = Readonly<{ role: 'user' | 'agent'; text: string }>;
+type Reply = Readonly<{ text: string; peer?: TranscriptPeerSenderV1 }>;
+type HomeTurn = Readonly<{ text: string; answers: readonly Reply[] }>;
+type ComputerMessage = Readonly<{ role: 'user'; text: string }> | (Readonly<{ role: 'agent' }> & Reply);
 
-/** Words of the Agent's own; its thinking and tool work aren't an answer. */
-const isAnswer = (message: NormalizedMessage) => message.role === 'agent'
-    && message.meta?.phase !== 'commentary'
-    && message.content.some(part => part.type === 'text' && part.text.trim() !== '');
+/** Agent replies and delivered peer reports, in their presentation order. */
+function readReplies(message: NormalizedMessage): Reply[] {
+    if (message.role !== 'agent') return [];
+    return message.content.flatMap(part => {
+        if (part.type !== 'text' || (!part.peer && message.meta?.phase === 'commentary')) return [];
+        const text = sameReplyText(part.text);
+        return text ? [{ text, ...(part.peer ? { peer: part.peer } : {}) }] : [];
+    });
+}
+
+/** The legacy Claude writer saved one native row before the reader turns each text run into a reply. */
+function readHomeReplies(message: NormalizedMessage, source: RawRecord): Reply[] {
+    const replies = readReplies(message);
+    if (replies.length < 2 || replies.some(reply => reply.peer) || source.role !== 'agent' || source.content.type !== 'output') {
+        return replies;
+    }
+    const row = source.content.data;
+    if (row.type !== 'assistant' || !('message' in row)) return replies;
+    const body = row.message;
+    if (!body || typeof body !== 'object' || !('content' in body) || !Array.isArray(body.content)) {
+        return replies;
+    }
+    const blocks: readonly unknown[] = body.content;
+    const grouped: Reply[] = [];
+    for (let index = 0; index < blocks.length;) {
+        const run = readClaudeTextBlockRun(blocks, index);
+        if (!run) {
+            index++;
+            continue;
+        }
+        grouped.push({ text: sameReplyText(run.text) });
+        index = run.next;
+    }
+    return grouped;
+}
 
 /** `null` when the Home's prompts or answers can't be determined. */
-async function readHomeConversation(authority: ServerAccountRequestAuthority, session: ReadableSession, agentId: string, isCurrent: () => boolean): Promise<HomeConversation | null> {
-    const readRows = async (role: 'user' | 'agent', beforeSeq?: number) => {
+async function readHomeConversation(authority: ServerAccountRequestAuthority, session: ReadableSession, agentId: string,
+    isCurrent: () => boolean): Promise<readonly HomeTurn[] | null> {
+    const conversation: HomeTurn[] = [];
+    let answers: Reply[] = [];
+    let beforeSeq: number | undefined;
+    for (;;) {
+        const openedRows = new Map<string, { message: NormalizedMessage; replies: readonly Reply[] }>();
         const result = await runSessionMessagesPagePipeline({
             sessionId: session.id,
             agentId,
             sessionEncryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-            page: { direction: 'older', scope: 'main', beforeSeq,
-                requestPath: buildSessionMessagesPath({ sessionId: session.id, scope: 'main', roles: [role], beforeSeq }) },
+            page: { direction: 'older', scope: 'all', beforeSeq,
+                requestPath: buildSessionMessagesPath({ sessionId: session.id, scope: 'all', beforeSeq }) },
             purpose: 'older',
             lifecyclePolicy: 'suppress',
             getSessionEncryption: id => authority.context.encryption?.getSessionEncryption(id) ?? null,
@@ -77,78 +116,48 @@ async function readHomeConversation(authority: ServerAccountRequestAuthority, se
             request: path => authority.request(path),
             shouldContinue: isCurrent,
             applyMessages: () => {},
+            onNormalizedRow: (message, source) => {
+                openedRows.set(message.id, { message, replies: readHomeReplies(message, source) });
+            },
             // The words of a conversation never reach a log.
             log: { log: () => {} },
         });
-        if (result.skippedSuperseded || result.skippedMissingSession) return null;
-        const presented = new Map(result.normalizedMessages.map(message => [message.id, message]));
-        // Null means unreadable. An opened row can have no transcript presentation.
-        const readMessage = (id: string) => {
-            const message = presented.get(id);
-            if (result.unopenedMessageIds?.has(id) || (message && readUnsupportedContentMeta(message.meta))) return null;
-            return message;
-        };
-        return { page: result.page, readMessage };
-    };
-    const pages: { text: string; seq: number }[][] = [];
-    const answers: number[] = [];
-    let beforeSeq: number | undefined;
-    for (;;) {
-        const rows = await readRows('user', beforeSeq);
-        if (!rows) return null;
-        const texts: { text: string; seq: number }[] = [];
-        for (const row of [...rows.page.messages].sort((left, right) => left.seq - right.seq)) {
-            const message = rows.readMessage(row.id);
-            if (message === null) return null;
-            if (message === undefined) continue;
-            if (message.role !== 'user') {
-                const isToolResultOrPeer = message.role === 'agent' && message.content.length > 0
-                    && message.content.every(part => part.type === 'tool-result' || (part.type === 'text' && part.peer));
-                // 0.2 also stored some prompts, such as ones with pictures, in the Agent's output shape.
-                if (row.messageRole === 'user' && !isToolResultOrPeer && message.meta?.phase !== 'commentary') return null;
-                if (isAnswer(message)) answers.push(row.seq);
+        if (result.skippedSuperseded || result.skippedMissingSession || result.unopenedMessageIds?.size) return null;
+        for (const row of result.page.messages) {
+            const opened = openedRows.get(row.id);
+            if (!opened) continue; // An opened row can have no transcript presentation.
+            const { message, replies } = opened;
+            if (readUnsupportedContentMeta(message.meta)) return null;
+            if (message.isSidechain) {
+                // A regular Computer page does not supply the child conversation for comparison.
+                if (message.role === 'user' || replies.length > 0) return null;
                 continue;
             }
-            const text = sameLineEnds(message.content.text);
-            if (!text) return null;
-            texts.push({ text, seq: row.seq });
+            if (message.role === 'user') {
+                const text = sameLineEnds(message.content.text);
+                if (!text) return null;
+                conversation.push({ text, answers: answers.reverse() });
+                answers = [];
+                continue;
+            }
+            const isToolResultOrPeer = message.role === 'agent' && message.content.length > 0
+                && message.content.every(part => part.type === 'tool-result' || (part.type === 'text' && part.peer));
+            // 0.2 also stored some prompts, such as ones with pictures, in the Agent's output shape.
+            if (row.messageRole === 'user' && !isToolResultOrPeer && message.meta?.phase !== 'commentary') return null;
+            for (let index = replies.length - 1; index >= 0; index--) answers.push(replies[index]!);
         }
-        pages.unshift(texts);
-        if (!rows.page.hasMore) break;
-        const next = rows.page.nextBeforeSeq;
-        if (typeof next !== 'number' || next === beforeSeq) return null;
+        if (!result.page.hasMore) break;
+        const next = result.page.nextBeforeSeq;
+        if (typeof next !== 'number' || (beforeSeq !== undefined && next >= beforeSeq)) return null;
         beforeSeq = next;
     }
-    const questions = pages.flat();
-    const conversation: { text: string; answered: boolean }[] = [];
-    let next: number | undefined;
-    for (const { text, seq } of questions.reverse()) {
-        const isAnswered = () => answers.some(answer => answer > seq && (next === undefined || answer < next));
-        // Keep paging behind tool work until we find an answer or reach this question.
-        let cursor = next;
-        while (!isAnswered() && (cursor === undefined || cursor - seq > 1)) {
-            const rows = await readRows('agent', cursor);
-            if (!rows) return null;
-            for (const row of rows.page.messages) {
-                const message = rows.readMessage(row.id);
-                if (message === null && row.seq > seq) return null;
-                // A page can also settle an earlier question.
-                if (message && isAnswer(message)) answers.push(row.seq);
-            }
-            if (isAnswered() || !rows.page.hasMore) break;
-            const older = rows.page.nextBeforeSeq;
-            if (typeof older !== 'number' || (cursor !== undefined && older >= cursor)) return null;
-            cursor = older;
-        }
-        conversation.unshift({ text, answered: isAnswered() });
-        next = seq;
-    }
-    return conversation;
+    // A visible answer with no prompt cannot be assigned to a turn.
+    return answers.length ? null : conversation.reverse();
 }
 
 /**
- * The Agent's own conversation, oldest first; `null` when it can't be read to its end. What the person wrote before
- * the Session began isn't what the Home stored of it, even when the words are the same, so it is left out.
+ * The Agent's own conversation, oldest first. Returns `null` when it can't be read to its end.
+ * Prompts without a time in this Session can end a turn but can't match a Home prompt.
  */
 async function readComputerConversation(account: ServerAccountScopeLifetime, session: ReadableSession, link: ExternalSessionLink,
     signal: AbortSignal): Promise<readonly ComputerMessage[] | null> {
@@ -172,12 +181,17 @@ async function readComputerConversation(account: ServerAccountScopeLifetime, ses
         if (page.diagnostics?.some(({ severity }) => severity === 'required') || (page.truncated && !page.hasMore)) return null;
         // An opened message shows a neighbour's time when it has none of its own.
         const ownTime = new Map(page.items.map(item => [item.id, item.createdAtMs]));
-        const messages = normalizeExternalSessionTranscriptMessages(page.items).flatMap((message): ComputerMessage[] => {
-            if (message.isSidechain) return [];
-            if (isAnswer(message)) return [{ role: 'agent', text: '' }];
-            return message.role === 'user' && (ownTime.get(message.id) ?? -Infinity) >= began
-                ? [{ role: 'user', text: sameLineEnds(message.content.text) }] : [];
-        });
+        const messages: ComputerMessage[] = [];
+        for (const message of normalizeExternalSessionTranscriptMessages(page.items)) {
+            // Required diagnostics above protect missing content. A display placeholder can't match text.
+            if (message.isSidechain || readUnsupportedContentMeta(message.meta)) continue;
+            if (message.role === 'user') {
+                const text = (ownTime.get(message.id) ?? -Infinity) >= began ? sameLineEnds(message.content.text) : '';
+                messages.push({ role: 'user', text });
+            } else {
+                for (const reply of readReplies(message)) messages.push({ role: 'agent', ...reply });
+            }
+        }
         if (direction === 'newer') pages.push(messages);
         else pages.unshift(messages);
         if (!page.hasMore) return pages.flat();
@@ -186,33 +200,43 @@ async function readComputerConversation(account: ServerAccountScopeLifetime, ses
     }
 }
 
-/**
- * Whether each text the Home holds stands in the computer's conversation, in the same order, and an answer wherever
- * the Home has one before the next text. Happier or the Agent may have put lines around a text, or sent two waiting
- * messages as one, which then share an answer; but it must fill whole lines, so that "ok" isn't found inside another
- * word. Every text needs its own place: the same text twice is looked for twice.
- */
-function holdsConversation(computer: readonly ComputerMessage[], home: HomeConversation): boolean {
-    let message = 0;
-    let from = 0;
-    let owesAnswer = false;
-    const holdsTexts = home.every(({ text, answered }) => {
-        for (; message < computer.length; message++, from = 0) {
-            const { role, text: written } = computer[message]!;
-            if (role === 'agent') owesAnswer = false;
-            const at = role === 'user' ? `\n${written}\n`.indexOf(`\n${text}\n`, from) : -1;
-            if (at < 0) continue;
-            // `from` is past the start only while this message also holds the text before. The same words once more
-            // further on don't make up for the answer missing here.
-            if (owesAnswer && from === 0) return false;
-            // The line break after this text can begin the next one.
-            from = at + text.length + 1;
-            owesAnswer ||= answered;
-            return true;
+/** The newline ending this match can start the next match. */
+function wholeLineEnd(written: string, text: string, from: number): number {
+    const start = written.indexOf(`\n${text}\n`, from);
+    return start === -1 ? -1 : start + text.length + 1;
+}
+
+/** Waiting prompts can share a Computer prompt. Each reply consumes one whole Computer reply. */
+function holdsConversation(computer: readonly ComputerMessage[], home: readonly HomeTurn[]): boolean {
+    let turn = 0;
+    let answers: readonly Reply[] = [];
+    let answer = 0;
+    for (const message of computer) {
+        if (message.role === 'user') {
+            if (answer < answers.length) return false;
+            answers = [];
+            answer = 0;
+            const written = `\n${message.text}\n`;
+            let from = 0;
+            while (turn < home.length) {
+                const expected = home[turn]!;
+                from = wholeLineEnd(written, expected.text, from);
+                if (from === -1) break;
+                turn++;
+                if (expected.answers.length > 0) {
+                    answers = expected.answers;
+                    break;
+                }
+            }
+        } else {
+            const expected = answers[answer];
+            if (expected?.text === message.text
+                && expected.peer?.name === message.peer?.name
+                && expected.peer?.handback === message.peer?.handback) answer++;
         }
-        return false;
-    });
-    return holdsTexts && (!owesAnswer || computer.slice(message).some(({ role }) => role === 'agent'));
+        if (turn === home.length && answer === answers.length) return true;
+    }
+    return false;
 }
 
 /** The Home couldn't answer just now, so the same question can succeed later. */
@@ -227,9 +251,8 @@ function isTemporaryHomeFailure(error: unknown): boolean {
 }
 
 /**
- * `found` only when everything the person wrote on the Home's side, and an answer wherever the Home has one, is in the
- * linked conversation. In 0.2, `/clear` and `/resume` pointed a Session at another conversation while the Home kept
- * what came before.
+ * `found` only when the linked conversation contains the Home's prompts and their answer text. In 0.2,
+ * `/clear` and `/resume` pointed a Session at another conversation while the Home kept what came before.
  */
 async function readOriginal(account: ServerAccountScopeLifetime, authority: ServerAccountRequestAuthority, session: ReadableSession,
     link: ExternalSessionLink, signal: AbortSignal): Promise<DirectOriginal> {

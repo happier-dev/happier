@@ -141,7 +141,12 @@ function createHarness() {
 
 const mounted: PluginUiTestkit[] = [];
 
-async function mountShell(subPath?: string, onCommit?: () => void, retainLocation?: string): Promise<Readonly<{
+async function mountShell(
+    subPath?: string,
+    onCommit?: () => void,
+    retainLocation?: string,
+    reply?: (written: string) => Promise<string>,
+): Promise<Readonly<{
     shell: PluginUiTestkit;
     locations: readonly string[];
     views: readonly (string | undefined)[];
@@ -176,7 +181,7 @@ async function mountShell(subPath?: string, onCommit?: () => void, retainLocatio
                 replacePageLocation: ({ subPath: written, view }) => {
                     locations.push(written);
                     views.push(view);
-                    return written === '' ? retainLocation ?? written : written;
+                    return reply?.(written) ?? (written === '' ? retainLocation ?? written : written);
                 },
             },
         });
@@ -199,6 +204,90 @@ async function mountShell(subPath?: string, onCommit?: () => void, retainLocatio
 
 afterEach(async () => {
     for (const fixture of mounted.splice(0)) await fixture.dispose();
+});
+
+describe('typing in the list search', () => {
+    function field(): HTMLInputElement {
+        const input = document.querySelector('[data-testid="triage-search"]');
+        if (!(input instanceof HTMLInputElement)) throw new Error('Missing list search input');
+        return input;
+    }
+
+    function edit(input: HTMLInputElement, value: string) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    }
+
+    it.each([
+        { start: '', edits: ['b', 'bl', 'bla', 'blan', 'blank'] },
+        { start: 'blank', edits: ['blan', 'bla', 'bl', 'b', ''] },
+    ])('keeps every edit through earlier acknowledgments and location publications (starting at "$start")', async ({ start, edits }) => {
+        const initial = start === '' ? '' : `q,${start}`;
+        const replies = new Map<string, () => void>();
+        const { shell, locations } = await mountShell(initial, undefined, undefined, written => {
+            if (written === initial) return Promise.resolve(written);
+            return new Promise(resolve => { replies.set(written, () => resolve(written)); });
+        });
+        const input = field();
+        expect(input.value).toBe(start);
+        const type = async (value: string) => {
+            await act(async () => { edit(input, value); });
+            expect(input.value).toBe(value);
+        };
+
+        await type(edits[0]!);
+        for (const [index, previous] of edits.entries()) {
+            const written = locations.at(-1)!;
+            expect(parseTriageRouteSubPathV1(written).query).toBe(previous);
+            if (index + 1 < edits.length) await type(edits[index + 1]!);
+            const latest = edits[Math.min(index + 1, edits.length - 1)];
+            const acknowledge = replies.get(written);
+            if (acknowledge === undefined) throw new Error(`No host request for ${written}`);
+            await act(async () => { acknowledge(); });
+            expect(input.value).toBe(latest);
+            await act(async () => { await shell.updatePageLocation(written); });
+            expect(input.value).toBe(latest);
+        }
+        expect(parseTriageRouteSubPathV1(locations.at(-1)).query).toBe(edits.at(-1));
+
+        await act(async () => { await shell.updatePageLocation(initial); });
+        expect(input.value).toBe(start);
+        await act(async () => { await shell.updatePageLocation(locations.at(-1)!); });
+        expect(input.value).toBe(edits.at(-1));
+        await act(async () => { await shell.updatePageLocation('q,normalizer'); });
+        expect(input.value).toBe('normalizer');
+    });
+
+    it.each([
+        { view: 'PRs & Issues', subPath: 'q,opening' },
+        { view: 'Tasks', subPath: 'tasks,mine/q,opening' },
+    ])('never restores the old query in $view when the host accepts an edit', async ({ subPath }) => {
+        const committed: string[] = [];
+        const { locations } = await mountShell(subPath, () => {
+            const input = document.querySelector('[data-testid="triage-search"]');
+            if (input instanceof HTMLInputElement) committed.push(input.value);
+        });
+        const input = field();
+        // Let React schedule urgent input rendering and the list transition as it
+        // does in the app. act() flushes both together and can hide a rollback.
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false);
+        try {
+            for (const letter of ' offer') {
+                committed.length = 0;
+                const next = input.value + letter;
+                edit(input, next);
+                await vi.waitFor(() => {
+                    expect(parseTriageRouteSubPathV1(locations.at(-1)).query).toBe(next);
+                    expect(committed.at(-1)).toBe(next);
+                });
+                expect([...new Set(committed)]).toEqual([next]);
+                expect(input.value).toBe(next);
+            }
+        } finally {
+            vi.unstubAllGlobals();
+        }
+        expect(parseTriageRouteSubPathV1(locations.at(-1)).query).toBe('opening offer');
+    });
 });
 
 describe('the page view under a slow host location write', () => {

@@ -32,6 +32,7 @@ async function fixture({
     `${'a'.repeat(64)}  happier-v1.2.3-preview.4-linux-x64.tar.gz\n`,
   );
   await writeFile(join(directory, `${checksumsName}.minisig`), 'signature');
+  await writeFile(join(directory, `${checksumsName}.minisig2`), 'signature');
   return { directory, sourceTag };
 }
 
@@ -110,10 +111,19 @@ test('binds an immutable tag to its own complete signed envelope', async () => {
   );
 });
 
+test('refuses a candidate that lacks either signature', async () => {
+  for (const suffix of ['.minisig', '.minisig2']) {
+    await withFixture({}, async (current) => {
+      await rm(join(current.directory, `checksums-happier-v1.2.3-preview.4.txt${suffix}`));
+      await assert.rejects(inspectImmutableReleaseCandidate(current), /one of its Minisign signatures/);
+    });
+  }
+});
+
 test('admits CLI component checksum envelopes only when the main envelope signs them', async () => {
   await withFixture({}, async (current) => {
     const name = 'checksums-happier-memory-runtime-v1.2.3-preview.4.txt';
-    for (const asset of [name, `${name}.minisig`]) {
+    for (const asset of [name, `${name}.minisig`, `${name}.minisig2`]) {
       await writeFile(join(current.directory, asset), 'component envelope');
       await appendFile(
         join(current.directory, 'checksums-happier-v1.2.3-preview.4.txt'),

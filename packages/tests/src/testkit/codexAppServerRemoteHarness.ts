@@ -5,17 +5,15 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { createTempDirHandle } from './fs/tempDir';
 import { createTestAuth, type TestAuth } from './auth';
 import { startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
 import { seedCliAuthForTestAccount } from './cliAuth';
-import { writeCliSessionAttachFile } from './cliAttachFile';
-import { resolveDaemonStartupPhaseTimeoutMs, startTestDaemon } from './daemon/daemon';
+import { startAttachedCli } from './startAttachedCli.js';
+import { resolveDaemonStartupPhaseTimeoutMs } from './daemon/daemon';
 import { writeTestManifestForServer } from './manifestForServer';
 import { encryptLegacyBase64 } from './messageCrypto';
-import { repoRootDir } from './paths';
 import { startServerLight, type StartedServer } from './process/serverLight';
-import { spawnLoggedProcess, type SpawnedProcess } from './process/spawnProcess';
-import { resolveCliTestLaunchSpec } from './process/cliLaunchSpec';
 import { createSessionWithCiphertexts, fetchSessionV2, type SessionV2 } from './sessions';
 import { waitFor } from './timing';
 
@@ -107,6 +105,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   persistThreadRollouts?: boolean;
   /** Optional provider-boundary fixture, reread on each model/list request. */
   modelListStatePath?: string;
+  collaborationModes?: readonly Readonly<{ name: string; mode: string; model?: string; reasoning_effort: string | null }>[];
   /**
    * Test-only strict resume boundary. When set, the fake app-server must reject
    * a `thread/resume` request that names any other native thread.
@@ -200,6 +199,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '};',
     'let threadStarts = 0;',
     `const captureTerminalEnvironment = ${params.captureTerminalEnvironment === true};`,
+    `const collaborationModes = ${JSON.stringify(params.collaborationModes ?? [{ name: 'Default', mode: 'default', reasoning_effort: null }])};`,
     `const assistantReply = ${JSON.stringify(params.assistantReply ?? null)};`,
     `const turnResponseUsage = ${JSON.stringify(params.turnResponseUsage ?? null)};`,
     `const refuseModelForPrompt = ${JSON.stringify(params.refuseModelForPrompt ?? null)};`,
@@ -207,16 +207,21 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     `const responsesFixtureUrl = ${JSON.stringify(params.responsesFixtureUrl ?? null)};`,
     `const refusedSignIn = ${JSON.stringify(params.refusedAccessTokens ?? null)};`,
     'const refusedAccessTokens = new Set(Array.isArray(refusedSignIn) ? refusedSignIn : []);',
-    'const readTurnStatus = async () => {',
-    '  if (!refusedSignIn?.vendorUrl) return refusedAccessTokens.has(accessToken) ? 401 : 200;',
+    'const readTurnResponse = async (userText) => {',
+    '  if (!refusedSignIn?.vendorUrl) return { status: refusedAccessTokens.has(accessToken) ? 401 : 200 };',
     '  const response = await fetch(refusedSignIn.vendorUrl, { method: "POST", headers: { authorization: `Bearer ${accessToken}` },',
-    '    body: JSON.stringify({ accessToken }) });',
+    '    body: JSON.stringify({ accessToken, userText, pid: process.pid, threadId: activeTurn?.threadId }) });',
+    '  if (refusedSignIn.readNativeHome && response.status === 401) {',
+    '    const vendorError = await response.json().catch(() => null);',
+    '    return { status: response.status, code: vendorError?.error?.code };',
+    '  }',
     '  await response.arrayBuffer();',
-    '  return response.status;',
+    '  return { status: response.status };',
     '};',
     'let accessToken = null;',
+    'let usesHostTokens = false;',
     // Native Sign-in with auth.json stays in the App Server's process.
-    'if (refusedSignIn?.readNativeHome && process.env.CODEX_HOME) {',
+    'if ((refusedSignIn?.readNativeHome || chatgptTurnUrl) && process.env.CODEX_HOME) {',
     '  const homeAuth = await readFile(join(process.env.CODEX_HOME, "auth.json"), "utf8").then(JSON.parse, () => null);',
     '  accessToken = homeAuth?.tokens?.access_token ?? null;',
     '}',
@@ -238,17 +243,21 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  previousAccountId = reply.result.chatgptAccountId;',
     '  return null;',
     '}',
-    'async function readRefusal(write, onRetry) {',
+    'async function readRefusal(write, onRetry, userText) {',
     '  for (let attempt = 0; ; attempt += 1) {',
-    '    const status = await readTurnStatus();',
+    '    const { status, code } = await readTurnResponse(userText);',
     '    if (status === 200) return null;',
     '    if (status === 403) return { message: "unexpected status 403 Forbidden",',
     '      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } }, additionalDetails: null, misalignment: null };',
     '    if (status !== 401) throw new Error(`Unexpected fixture turn status ${status}`);',
-    '    if (refusedSignIn?.readNativeHome) return { message: "unexpected status 401 Unauthorized",',
-    '      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } }, additionalDetails: null, misalignment: null };',
+    '    if (refusedSignIn?.readNativeHome) {',
+    '      if (usesHostTokens && !await askHostForTokens(write) && (await readTurnResponse(userText)).status === 200) return null;',
+    // Codex 0.177.3 places the vendor's auth code at the end of the terminal message.
+    '      const message = "unexpected status 401 Unauthorized" + (typeof code === "string" ? `, auth error code: ${code}` : "");',
+    '      return { message, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } }, additionalDetails: null, misalignment: null };',
+    '    }',
     '    const problem = await askHostForTokens(write);',
-    '    if (!problem && await readTurnStatus() === 200) return null;',
+    '    if (!problem && (await readTurnResponse(userText)).status === 200) return null;',
     // Match the native terminal status observed after a refused renewal.
     '    const message = problem ?? "unexpected status 401 Unauthorized";',
     '    const codexErrorInfo = { httpConnectionFailed: { httpStatusCode: problem ? 403 : 401 } };',
@@ -383,7 +392,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  if (msg.method === "account/login/start" && msg.params?.type === "chatgptAuthTokens") {',
     '    const valid = typeof msg.params.accessToken === "string" && msg.params.accessToken.length > 0 && typeof msg.params.chatgptAccountId === "string" && msg.params.chatgptAccountId.length > 0;',
     '    const response = valid ? { result: { type: "chatgptAuthTokens" } } : { error: { code: -32602, message: "Invalid connected Account credentials" } };',
-    '    if (valid) { accessToken = msg.params.accessToken; previousAccountId = msg.params.chatgptAccountId; }',
+    '    if (valid) { accessToken = msg.params.accessToken; previousAccountId = msg.params.chatgptAccountId; usesHostTokens = true; }',
     '    write(JSON.stringify({ id: msg.id, ...response }) + "\\n");',
     '    return;',
     '  }',
@@ -452,7 +461,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    return;',
     '  }',
     '  if (msg.method === "collaborationMode/list") {',
-    '    write(JSON.stringify({ id: msg.id, result: [{ name: "Default", mode: "default", reasoning_effort: null }] }) + "\\n");',
+    '    write(JSON.stringify({ id: msg.id, result: collaborationModes }) + "\\n");',
     '    return;',
     '  }',
     '  if (msg.method === "model/list") {',
@@ -536,7 +545,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    write(JSON.stringify({ id: msg.id, result: { turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
     '    if (refuseModelForPrompt && promptText.includes(refuseModelForPrompt)) {',
     '      setTimeout(() => {',
-    '        const error = { message: "Private model lookup detail", codexErrorInfo: "modelNotFound", additionalDetails: null, misalignment: null };',
+    '        const error = { message: "{\\"error\\":{\\"code\\":\\"model_not_supported\\",\\"message\\":\\"Model is not supported with this ChatGPT account.\\"}}", codexErrorInfo: "other", additionalDetails: null, misalignment: null };',
     '        write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: false, error } }) + "\\n");',
     '        write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { ...projectTurn(turnId, turnId, "failed", "summary"), error } } }) + "\\n");',
     '        activeTurn = null;',
@@ -548,7 +557,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      void (async () => {',
     '        write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
     '        const error = await readRefusal(write, (cause, attempt) => write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: true,',
-    '          error: { ...cause, message: `Reconnecting... ${attempt}/5`, additionalDetails: cause.message } } }) + "\\n"));',
+    '          error: { ...cause, message: `Reconnecting... ${attempt}/5`, additionalDetails: cause.message } } }) + "\\n"), promptText);',
     '        if (error) write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: false, error } }) + "\\n");',
     '        const items = error ? [] : [{ id: messageId, type: "agentMessage", text: `reply:${promptText}:done`, phase: null }];',
     '        for (const item of items) write(JSON.stringify({ method: "item/completed", params: { threadId, turnId, item } }) + "\\n");',
@@ -558,9 +567,9 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      })();',
     '      return;',
     '    }',
-    '    if (chatgptTurnUrl) {',
+    '    if (chatgptTurnUrl && (!answerFromConfiguredResponses || !selectedProvider?.base_url)) {',
     '      const response = await fetch(chatgptTurnUrl, { method: "POST", headers: { "content-type": "application/json" },',
-    '        body: JSON.stringify({ accessToken, prompt: promptText }) });',
+    '        body: JSON.stringify({ accessToken, prompt: promptText, threadId, nativeHome: process.env.CODEX_HOME, pid: process.pid }) });',
     '      if (response.status === 429) {',
     '        const error = await response.json();',
     '        write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
@@ -574,12 +583,12 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    }',
     '    await keepMessage(threadId, "user", promptText);',
     '    let responseText = assistantReply;',
-    '    if (answerFromConfiguredResponses) {',
+    '    if (answerFromConfiguredResponses && (!chatgptTurnUrl || selectedProvider?.base_url)) {',
     '      if (!selectedProvider?.base_url || !selectedModel) throw Error("No native Responses provider was supplied");',
     '      const response = await fetch(responsesFixtureUrl ?? selectedProvider.base_url.replace(/\\/$/, "") + "/responses", { method: "POST",',
     '        headers: { "content-type": "application/json", authorization: "Bearer " + process.env[selectedProvider.env_key] },',
     '        body: JSON.stringify({ model: selectedModel, input: promptText, stream: false }) });',
-    '      if (responsesFixtureUrl && response.status === 429) {',
+    '      if (responsesFixtureUrl && (response.status === 429 || response.status === 401)) {',
     '        const error = await response.json();',
     '        write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
     '        write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: false, error } }) + "\\n");',
@@ -762,6 +771,7 @@ export type StartedCodexAppServerRemoteHarness = Readonly<{
   waitForProviderStartup: () => Promise<void>;
   stopSession: () => Promise<void>;
   stopRuntime: () => Promise<void>;
+  resumeSession: (resumeId: string) => Promise<void>;
   stop: () => Promise<void>;
 }>;
 
@@ -774,6 +784,7 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
   manifestEnv?: Record<string, string>;
   metadataOverrides?: Record<string, unknown>;
   waitForPublishedMetadata?: boolean;
+  holdTurn?: Readonly<{ text: string; untilFile: string }>;
   serverRequestProxy?: Omit<Parameters<typeof startHttpRequestRecordingProxy>[0], 'targetBaseUrl'>;
 }>): Promise<StartedCodexAppServerRemoteHarness> {
   const startedAt = new Date().toISOString();
@@ -792,9 +803,10 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
   const serverBaseUrl = serverProxy?.baseUrl ?? server.baseUrl;
   const auth = await createTestAuth(serverBaseUrl);
   const cliHome = resolve(join(params.testDir, 'cli-home'));
-  const workspaceDir = resolve(join(params.testDir, 'workspace'));
+  // Keep the first turn's repository checkpoint out of the checkout that holds the run logs.
+  const workspace = await createTempDirHandle({ prefix: 'happier-e2e-session-' });
+  const workspaceDir = workspace.path;
   await mkdir(cliHome, { recursive: true });
-  await mkdir(workspaceDir, { recursive: true });
 
   const secret = auth.accountSigningSeed;
   await seedCliAuthForTestAccount({ cliHome, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
@@ -820,12 +832,12 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     agentStateCiphertextBase64: null,
   });
 
-  const attachFile = await writeCliSessionAttachFile({ cliHome, sessionId, secret });
   const requestLogPath = resolve(join(params.testDir, 'fake-codex-app-server.requests.jsonl'));
   const fakeAppServer = await writeFakeCodexAppServerScript({
     dir: params.testDir,
     requestLogPath,
     goalSetBehavior: params.goalSetBehavior,
+    holdTurn: params.holdTurn,
   });
 
   writeTestManifestForServer({
@@ -845,41 +857,21 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     HAPPIER_HOME_DIR: cliHome,
     HAPPIER_SERVER_URL: serverBaseUrl,
     HAPPIER_WEBAPP_URL: serverBaseUrl,
-    HAPPIER_SESSION_ATTACH_FILE: attachFile,
     HAPPIER_CODEX_PATH: fakeAppServer,
     HAPPIER_CODEX_APP_SERVER_BIN: fakeAppServer,
     HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '2000',
     ...params.cliEnvOverrides,
   };
 
-  const launch = await resolveCliTestLaunchSpec({ testDir: params.testDir, env: cliEnv }, {
-    snapshotDir: resolve(params.testDir, 'cli-launch'),
-    skipDistIntegrityCheck: true,
-    skipSourceFreshnessCheck: true,
+  const start = (resumeId?: string) => startAttachedCli({
+    resumeId,
+    testDir: params.testDir, cliHome, env: cliEnv, agent: 'codex', sessionId, secret, workspaceDir,
   });
-  const daemon = await startTestDaemon({ testDir: params.testDir, happyHomeDir: cliHome, env: cliEnv }).catch(async error => {
-    await launch.cleanup?.();
+  let { proc, daemon } = await start().catch(async error => {
+    await workspace.cleanup();
     await serverProxy?.stop();
     await server.stop();
     throw error;
-  });
-  const proc: SpawnedProcess = spawnLoggedProcess({
-    command: launch.command,
-    args: [
-      ...launch.args,
-      'codex',
-      '--existing-session',
-      sessionId,
-      '--started-by',
-      'terminal',
-      '--happy-starting-mode',
-      'remote',
-    ],
-    cwd: launch.cwd ?? repoRootDir(),
-    env: { ...cliEnv, ...launch.env },
-    cleanup: launch.cleanup,
-    stdoutPath: resolve(join(params.testDir, 'cli.stdout.log')),
-    stderrPath: resolve(join(params.testDir, 'cli.stderr.log')),
   });
 
   const stopSession = () => proc.stop();
@@ -897,6 +889,7 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     } finally {
       await serverProxy?.stop();
       await server.stop().catch(() => {});
+      await workspace.cleanup();
     }
   };
 
@@ -921,6 +914,11 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
         context: 'native Codex provider initialize request' }),
       stopSession,
       stopRuntime,
+      resumeSession: async resumeId => {
+        await stopRuntime();
+        ({ proc, daemon } = await start(resumeId));
+        runtimeStopped = false;
+      },
       stop,
     };
   } catch (error) {

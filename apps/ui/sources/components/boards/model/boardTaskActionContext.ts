@@ -7,6 +7,7 @@ import { readPluginUiAccountExecutableOrigin } from '@/components/plugins/reactN
 import { createPluginUiProjectedActionResolver, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { BoardTaskSource } from './boardTaskItems';
 
@@ -15,6 +16,7 @@ export function createBoardTaskActionContext(input: Readonly<{
     source: BoardTaskSource;
     registration: PluginUiClientWorkItemsRegistration['registration'];
     signal: AbortSignal;
+    sessionId?: string;
     accountLifetime?: ActiveServerAccountScopeLifetime;
     pluginUiProjection?: PluginUiProjectionModel | null;
 }>): Readonly<{ context: ReturnType<typeof createPluginSurfaceAccountActionContext>; dispose: () => void }> {
@@ -28,18 +30,22 @@ export function createBoardTaskActionContext(input: Readonly<{
     const sourceCustody = accountOrigin?.sourceCustody
         ?? (registration.executionOrigin && 'sourceRef' in registration.executionOrigin ? registration.executionOrigin.sourceRef.sourceCustody : undefined);
     const isCurrent = registration.lifecycle.isCurrent;
-    const hostAction = {
-        execute: createFrontDoorActionExecute(),
-        context: { serverId: accountLifetime.scope.serverId, expectedAccountId: accountLifetime.scope.accountId },
-    };
+    const executeAction = createFrontDoorActionExecute();
+    const { serverId, accountId } = accountLifetime.scope;
     const capability = createPluginSurfaceAccountActionServices({ surface: 'ui',
         pluginId: source.pluginId, occurrenceId: registration.occurrenceId, sourceCustody,
         accountLifetime, signal: input.signal, isCurrent,
         execute: async (action, value, options) => {
             const projection = readProjection();
+            const session = input.sessionId === undefined ? null
+                : readMachineTargetForSession({ serverId, accountId, sessionId: input.sessionId });
             const outcome = await dispatchPluginSurfaceAction({
                 callerPluginId: source.pluginId, callerSourceCustody: sourceCustody,
-                hostAction, actionAccountLifetime: accountLifetime,
+                hostAction: { execute: executeAction, context: {
+                    serverId, expectedAccountId: accountId,
+                    defaultSessionId: input.sessionId, defaultSessionMachineId: session?.machineId,
+                } },
+                actionAccountLifetime: accountLifetime, machineAvailability: options.machineAvailability,
                 action, input: value, invocationSurface: 'plugin', originSurface: 'ui', clientAction: {},
                 invocation: { kind: 'clientPluginAction', clientActionBinding: {
                     pluginId: source.pluginId, contributionLocalId: source.definition.id,

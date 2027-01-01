@@ -1,4 +1,4 @@
-import type { ExecutionRunHostRuntime } from '../executionRunHostRuntime';
+import type { ExecutionRunHostRuntime, ExecutionRunNativeInputContext } from '../executionRunHostRuntime';
 import { createExecutionRunCodedError } from '../errors';
 import { wrapExecutionRunHostRuntime } from './wrap';
 
@@ -8,7 +8,9 @@ export function borrowExecutionRunRuntimeTurn(
     runtimeId: string,
     isCurrent: () => boolean,
     authorizeInput: (delivery: 'newTurn' | 'steer') => Promise<void>,
+    readInitialReviewProjectInstructions?: ExecutionRunNativeInputContext['readReviewProjectInstructions'],
 ): ExecutionRunHostRuntime {
+    let pendingReviewRead = readInitialReviewProjectInstructions;
     const subscriptions = new Set<() => void>();
     const assertCurrent = () => {
         if (!isCurrent()) throw createExecutionRunCodedError('execution_run_not_allowed', 'The retained reviewer is unavailable');
@@ -42,7 +44,11 @@ export function borrowExecutionRunRuntimeTurn(
             assertCurrent();
             await authorizeInput('newTurn');
             assertCurrent();
-            return await runtime.deliverInput(runtimeId, input, context);
+            // Repair and later inputs continue this round without opening its Project document again.
+            const readReviewProjectInstructions = pendingReviewRead;
+            pendingReviewRead = undefined;
+            return await runtime.deliverInput(runtimeId, input,
+                readReviewProjectInstructions ? { ...context, readReviewProjectInstructions } : context);
         },
         readSteerInput: () => runtime.steerInput ? async (_runtimeId, input, context) => {
             assertCurrent();

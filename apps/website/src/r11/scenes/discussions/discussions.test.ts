@@ -11,7 +11,7 @@ it('has every chapter a jump link or a saved link points to', () => {
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
     expect(jumps.length).toBeGreaterThan(10);
     // Other pages, the docs and older links use these.
-    for (const id of [...jumps, 'ecosystem', 'capabilities', 'ask-by-name', 'spotlights', 'policies', 'drafts', 'second-opinion', 'item-comments', 'reactions', 'to-work', 'workflows', 'rounds', 'sync', 'room-tools', 'follow-levels', 'under-the-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'ecosystem', 'capabilities', 'ask-by-name', 'bring-a-crew', 'spotlights', 'policies', 'drafts', 'second-opinion', 'item-comments', 'reactions', 'to-work', 'workflows', 'rounds', 'sync', 'room-tools', 'follow-levels', 'under-the-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
 });
 
 it('reads completely before a script runs', () => {
@@ -45,6 +45,31 @@ it('answers by policy: when asked, never, privately, or without being asked', as
     button('How Antigravity answers').click();
     button('Ask nobody').click();
     expect(screen()).toContain('no turn is used');
+});
+
+it('wakes an invited crew only for a message that asks it', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
+    vi.stubGlobal('IntersectionObserver', class { observe() {} });
+    vi.resetModules();
+    vi.useFakeTimers();
+    const { html, mount } = await import('./crew.js');
+    document.body.innerHTML = html;
+    mount(document.body);
+    const crew = document.querySelector<HTMLButtonElement>('.dcw__crew')!, send = document.querySelector<HTMLButtonElement>('.dcw__send')!, scene = document.querySelector<HTMLElement>('.dcw')!, to = () => document.querySelector('.dcw__to')!.textContent;
+    send.click();
+    vi.runAllTimers();
+    expect(scene.dataset.at).toBe('people');
+    expect(crew.getAttribute('aria-pressed')).toBe('false');
+    crew.click();
+    expect(crew.getAttribute('aria-pressed')).toBe('true');
+    expect(to()).toContain('Campaign lead');
+    send.click();
+    expect(scene.dataset.at).toBe('working');
+    vi.runAllTimers();
+    expect(scene.dataset.at).toBe('answered');
+    expect(crew.getAttribute('aria-pressed')).toBe('false');
+    expect(to()).toContain('Everyone');
+    vi.useRealTimers();
 });
 
 it('calls one reviewer a second opinion and several fresh opinions', async () => {

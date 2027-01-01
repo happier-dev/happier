@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { MemorySourceV1Schema, MemoryExternalTranscriptSourceV1Schema } from './memorySearch.js';
@@ -101,7 +102,7 @@ export const MemoryIndexLastRunStatusV1Schema = lazyZodSchema(() => z.looseObjec
   }));
 export type MemoryIndexLastRunStatusV1 = z.infer<typeof MemoryIndexLastRunStatusV1Schema>;
 
-export const MemoryStatusV1Schema = lazyZodSchema(() => z.looseObject({
+export const MemoryStatusV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.looseObject({
     v: z.literal(1),
     enabled: z.boolean(),
     indexMode: z.enum(['hints', 'deep']),
@@ -144,6 +145,6 @@ export const MemoryStatusV1Schema = lazyZodSchema(() => z.looseObject({
     documents: z.optional(MemoryDocumentStatusV1Schema),
     /** Omission is an older daemon, never proof that native sources are current. */
     sources: z.optional(z.array(MemoryIndexSourceStatusV1Schema)),
-  }));
+  })));
 
 export type MemoryStatusV1 = z.infer<typeof MemoryStatusV1Schema>;

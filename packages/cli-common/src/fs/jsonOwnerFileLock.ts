@@ -6,7 +6,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, readdir, rename, rmdir, stat, unlink } from 'node:fs/promises';
 import { uptime } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
@@ -22,13 +22,6 @@ type JsonOwnerFileLockOptions = Readonly<{
   /** Optional legacy/malformed-byte recovery policy; exact dead owners need no age threshold. */
   staleAfterMs?: number;
   errorCode: string;
-  /**
-   * Admission fence for a caller that may walk away while it is still queued.
-   * Waiting for a lock is unbounded work on the caller's behalf, so a cancelled
-   * caller stops queueing instead of acquiring the lock and running its effect.
-   * It never interrupts an effect that already holds the lock.
-   */
-  signal?: AbortSignal;
   onWait?: (info: Readonly<{ pid: number | null; heldForMs: number | null; waitedForMs: number }>) => void;
   pollIntervalMs?: number;
   readQuarantinedRaw?: (path: string) => Promise<string>;
@@ -36,7 +29,12 @@ type JsonOwnerFileLockOptions = Readonly<{
   predecessorCompatibleDirectoryOwner?: Readonly<{
     providerId: string | null;
   }>;
-}>;
+}> & (
+  /** Wait for a local turn before starting timed filesystem admission. */
+  | Readonly<{ queueInProcess: true; signal?: never }>
+  /** A cancelled caller stops filesystem admission without interrupting an active effect. */
+  | Readonly<{ queueInProcess?: false; signal?: AbortSignal }>
+);
 
 type JsonOwnerFileLockRecord = Readonly<{
   pid: number;
@@ -869,7 +867,28 @@ async function publishFileLockRecord(
   }
 }
 
+const localLockTailByPath = new Map<string, Promise<void>>();
+
 export async function withJsonOwnerFileLock<TResult>(
+  options: JsonOwnerFileLockOptions,
+  effect: () => Promise<TResult>,
+): Promise<TResult> {
+  if (!options.queueInProcess) return await withFilesystemOwnerLock(options, effect);
+
+  const key = resolve(options.lockPath);
+  const previous = localLockTailByPath.get(key) ?? Promise.resolve();
+  const result = previous.then(() => withFilesystemOwnerLock(options, effect));
+  // A failed effect still releases the local turn after filesystem cleanup.
+  const tail = result.then(() => {}, () => {});
+  localLockTailByPath.set(key, tail);
+  try {
+    return await result;
+  } finally {
+    if (localLockTailByPath.get(key) === tail) localLockTailByPath.delete(key);
+  }
+}
+
+async function withFilesystemOwnerLock<TResult>(
   rawOptions: JsonOwnerFileLockOptions,
   effect: () => Promise<TResult>,
 ): Promise<TResult> {
@@ -889,8 +908,9 @@ export async function withJsonOwnerFileLock<TResult>(
   let ownerSnapshot: FileSnapshot | null = null;
   for (;;) {
     throwIfLockAdmissionCancelled(options.signal);
-    if (Date.now() - startedAtMs >= options.timeoutMs) throw new Error(options.errorCode);
     if (await inspectAndScavengeLockArtifacts(options.lockPath, options.staleAfterMs)) {
+      // The timeout is read only after a look at the lock: a busy process may get here late.
+      if (Date.now() - startedAtMs >= options.timeoutMs) throw new Error(options.errorCode);
       await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
       continue;
     }

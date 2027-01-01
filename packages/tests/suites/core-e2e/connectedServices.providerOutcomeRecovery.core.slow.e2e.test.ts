@@ -36,9 +36,10 @@
 // no-fresh-candidate no-storm invariant that the requeue suite does not exercise.
 
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
-import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { decryptStoredSessionPayload, openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { callSessionRpc } from '../../../../apps/cli/src/session/transport/rpc/sessionRpc';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { requestSessionStop } from '../../../../apps/cli/src/session/services/requestSessionStop';
 import { requestInactiveSessionResume } from '../../../../apps/cli/src/session/services/requestInactiveSessionResume';
 import { fetchSessionById } from '../../../../apps/cli/src/session/transport/http/sessionsHttp';
 import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
@@ -49,9 +50,16 @@ import { join, resolve } from 'node:path';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { decodeStoredCredentials, type StoredCredentials } from '../../../../apps/cli/src/persistence';
 import { resolveSessionSnapshotRequestPurpose } from '../../../../apps/cli/src/api/session/sessionSnapshotRefreshReason';
+import { updatePendingQueueV2RequestedAction } from '../../../../apps/cli/src/api/session/pendingQueueV2Transport';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 
 import type { ConnectedServiceId } from '@happier-dev/protocol';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SessionConnectedServiceAuthSwitchOptionsResultSchema, SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
+import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { parsePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
@@ -71,7 +79,9 @@ import {
   createConnectedServiceProfile,
   fetchQualifiedConnectedAccountGroup,
   patchQualifiedConnectedAccountGroupMemberExhaustion,
+  readQualifiedConnectedServiceCredential,
   readRuntimeAuthRecoveryIntent,
+  resolveQualifiedConnectedAccountServiceForLegacyServiceId,
   reportConnectedServiceRuntimeAuthFailure,
   spawnConnectedClaudeGroupSession,
   spawnConnectedClaudeSession,
@@ -83,7 +93,8 @@ import {
   type StartedConnectedServicesClaudeDaemonFixture,
 } from '../../src/testkit/connectedServicesRecovery';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
-import { fakeClaudeFixturePath, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
+import { callMachineRpc } from '../../../../apps/cli/src/session/transport/rpc/machineRpc';
+import { fakeClaudeEchoResponseText, fakeClaudeFixturePath, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
@@ -373,7 +384,6 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     fixture: Awaited<ReturnType<typeof startConnectedServicesClaudeDaemon>>,
     sessionId: string,
     credentials: StoredCredentials = { token: fixture.auth.token, encryption: { type: 'legacy', secret: fixture.accountSecret } },
-    onIssued?: () => void,
   ): Promise<unknown> {
     const { crypto } = await openSessionForRead({
       rawSession: await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId),
@@ -382,7 +392,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     });
     if (crypto?.mode !== 'e2ee') throw new Error('Expected the Session to be encrypted');
     return await runWithServerHttpBaseUrl(fixture.serverBaseUrl, () => callSessionRpc({
-      token: credentials.token, sessionId, method: 'abort', request: { reason: 'Stop the current turn.' }, ctx: crypto.ctx, onIssued,
+      token: credentials.token, sessionId, method: 'abort', request: { reason: 'Stop the current turn.' }, ctx: crypto.ctx,
     }));
   }
 
@@ -396,10 +406,21 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
   }>) {
     const groupId = `claude-pool-continuation-${randomUUID()}`;
     const serviceId = creditRefusal ? 'anthropic' as const : CLAUDE_SUBSCRIPTION_SERVICE_ID;
+    let recoveryArmed = false;
     tokenServer = await startConnectedServiceRecoveryTokenServer({
-      respond: ({ path }) => answerClaudeVendor(path, 'a', {
-        access: 'pool-continuation-account-a', refresh: 'pool-continuation-refresh-a',
-      }),
+      respond: ({ path, authorization }) => {
+        if (path === '/api/oauth/usage' && stopAt === 'during move') {
+          return { status: 200, body: {
+            five_hour: {
+              utilization: recoveryArmed && authorization === 'Bearer pool-continuation-account-a' ? 100 : 0,
+              resets_at: new Date(Date.now() + 3_600_000).toISOString(),
+            },
+          } };
+        }
+        return answerClaudeVendor(path, 'a', {
+          access: 'pool-continuation-account-a', refresh: 'pool-continuation-refresh-a',
+        });
+      },
     });
     const testDir = run.testDir(groupId);
     const refusalSignal = join(testDir, 'release-pool-refusal');
@@ -424,7 +445,6 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     let continuationPostId: number | undefined;
     let continuationPostStatus: number | null = null;
     const releaseContinuationPost = Promise.withResolvers<void>();
-    let recoveryArmed = false;
     let recoveryEntered = false;
     const releaseRecovery = Promise.withResolvers<void>();
     let creditContinuationSessionId: string | undefined;
@@ -457,17 +477,17 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       },
       serverExtraEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
       ...(queueWaiting || creditRefusal || stopAt ? { homeRequestProxy: {
-        beforeForwardResponse: (request) => {
+        beforeForwardResponse: async (request) => {
           if (request.id === continuationPostId) continuationPostStatus = request.statusCode;
-          if (request.id === creditContinuationPostId) creditContinuationPostStatus = request.statusCode;
+          if (request.id === creditContinuationPostId) {
+            creditContinuationPostStatus = request.statusCode;
+            if (stopCreditRecoveryAt === 'replacement attach' && request.statusCode === 200) {
+              replacementAttachEntered = true;
+              await releaseReplacementAttach.promise;
+            }
+          }
         },
         onRequestStart: async (request) => {
-          if (stopCreditRecoveryAt === 'replacement attach' && stopSessionId && !replacementAttachEntered
-            && request.method === 'GET' && request.path.split('?')[0] === `/v2/sessions/${stopSessionId}`
-            && request.headers['x-happier-request-purpose'] === resolveSessionSnapshotRequestPurpose('manual-recovery')) {
-            replacementAttachEntered = true;
-            await releaseReplacementAttach.promise;
-          }
           if (holdsAdmission && recoveryArmed && continuationPostId === undefined
             && request.method === 'POST' && request.path === `/v2/sessions/${stopSessionId}/pending`) {
             continuationPostId = request.id;
@@ -477,8 +497,10 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
             && request.path === `/v2/sessions/${creditContinuationSessionId}/pending`) {
             creditContinuationPostId = request.id;
           }
-          if (recoveryArmed && !recoveryEntered && request.method === 'GET'
-            && request.path.startsWith('/v4/connect/qualified/group?')) {
+          const recoveryBoundaryReached = stopAt === 'during move'
+            ? request.method === 'POST' && request.path === '/v4/connect/qualified/group/active-account'
+            : request.method === 'GET' && request.path.startsWith('/v4/connect/qualified/group?');
+          if (recoveryArmed && !recoveryEntered && recoveryBoundaryReached) {
             recoveryEntered = true;
             await releaseRecovery.promise;
           }
@@ -580,7 +602,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         phase('B selected');
         if (stopCreditRecoveryAt === 'replacement attach') {
           await waitFor(() => replacementAttachEntered,
-            { timeoutMs: 45_000, context: 'the replacement reads the Session before attaching' });
+            { timeoutMs: 45_000, context: 'Home commits Continue before the replacement can launch' });
           expect(await continued()).toHaveLength(0);
         } else if (holdBeforeProvider) {
           await waitFor(async () => (await readdir(testDir)).includes('entered'),
@@ -608,17 +630,25 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         await writeFile(refusalSignal, '');
       }
       const stopResponse = asRecord(stop);
-      expect.soft(stop ?? { ok: true }, `Home Stop returned ${JSON.stringify(stopResponse)}`).toMatchObject({ ok: true });
+      expect.soft(stop == null || stopResponse?.ok === true || stopResponse?.requested === true,
+        `Home Stop returned ${JSON.stringify(stopResponse)}`).toBe(true);
       if (stopCreditRecoveryAt === 'replacement attach' && stopResponse?.ok === false) {
         // Observe what the refused Stop allowed before enqueueing anything that could supersede Continue.
         await waitFor(async () => (await readAnswers()).some(answer => answer?.includes(` replied to ${continuation}`)),
           { timeoutMs: 60_000, context: 'B answers the automatic Continue after Home refuses Stop' });
       }
-      await waitFor(async () => (await readSession()).latestTurnStatus !== 'in_progress',
-        { timeoutMs: 45_000, context: 'the interrupted turn settles' });
+      await waitFor(async () => (await readSession()).latestTurnStatus === 'cancelled',
+        { timeoutMs: 45_000, context: 'Stop cancels the interrupted turn' });
+      if (stopCreditRecoveryAt === 'replacement attach') {
+        await waitFor(async () => !(await readSession()).active && !(await hostedPid(sessionId)),
+          { timeoutMs: 45_000, context: 'Stop closes the opening replacement' });
+        expect((await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId).toBe('b');
+        expect((await providerInputs()).filter(event => event.account === 'b')).toEqual([]);
+        expect(await hostedPid(siblingId!)).toBe(originalPid);
+      }
       phase('sending next input');
       await send({ ...next, requestedAction: { v: 1, kind: 'enqueue' } });
-      if (!(await readSession()).active) {
+      if (stopCreditRecoveryAt === 'replacement attach' || !(await readSession()).active) {
         const resumed = await runWithServerHttpBaseUrl(query.baseUrl, async () => {
           const rawSession = await fetchSessionById({ token: storedCredentials.token, sessionId, reason: 'session-control' });
           if (!rawSession) throw new Error('The stopped Session is missing from Home');
@@ -666,7 +696,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       if (holdBeforeProvider) expect(answers.filter(answer => answer?.includes(` replied to ${before.text}`))).toHaveLength(1);
       const maximumContinuations = stopCreditRecoveryAt === 'provider continuation' ? 1 : 0;
       expect.soft((await continued()).length).toBeLessThanOrEqual(maximumContinuations);
-      expect.soft(answers.filter(answer => answer?.includes(` replied to ${continuation}`)).length).toBeLessThanOrEqual(maximumContinuations);
+      expect(answers.filter(answer => answer?.includes(` replied to ${continuation}`))).toHaveLength(0);
       expect(answers.filter(answer => answer?.includes(` replied to ${next.text}`))).toHaveLength(1);
       expect((await providerInputs()).filter(event => event.input === next.text).map(event => event.account)).toEqual(['b']);
       return;
@@ -674,7 +704,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
 
     if (stopAt) {
       stopSessionId = sessionId;
-      const stop = (onIssued?: () => void) => stopForegroundTurn(current, sessionId, storedCredentials ?? undefined, onIssued);
+      const stop = () => stopForegroundTurn(current, sessionId, storedCredentials ?? undefined);
       const old = { localId: randomUUID(), text: 'waiting alder before Stop' };
       const sendQueued = (row: typeof old) => send({ ...row, requestedAction: { v: 1, kind: 'enqueue' } });
       const text = 'pool continuation birch after partial output';
@@ -715,23 +745,21 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         await waitFor(async () => (await providerInputs()).some(event => event.input === text)
           && (await readSession()).latestTurnStatus === 'in_progress',
         { timeoutMs: 30_000, context: 'A is working before the controlled refusal' });
+        if (stopAt === 'during move') {
+          await sendQueued(old);
+          expect((await pending()).map(row => row.localId)).toContain(old.localId);
+        }
         recoveryArmed = true;
         await writeFile(refusalSignal, '');
         await waitFor(async () => recoveryEntered && (await providerInputs()).some(event => event.input === text && event.refused),
           { timeoutMs: 20_000, context: 'the real refusal reaches pool recovery' });
         if (stopAt === 'during move') {
-          await sendQueued(old);
-          expect((await pending()).map(row => row.localId)).toContain(old.localId);
-          const issued = Promise.withResolvers<void>();
-          const stopping = stop(issued.resolve);
-          try {
-            await Promise.race([issued.promise, stopping.then(() => {
-              throw new Error('Stop returned without being issued');
-            })]);
-            await sendQueued(next);
-          } finally {
-            await stopping;
-          }
+          const stopped = await stop();
+          const stopResponse = asRecord(stopped);
+          expect(stopped == null || stopResponse?.ok === true || stopResponse?.requested === true,
+            `Home Stop returned ${JSON.stringify(stopResponse)}`).toBe(true);
+          await waitFor(async () => (await readSession()).latestTurnStatus === 'cancelled',
+            { timeoutMs: 45_000, context: 'Home applies Stop before the pool commits the move' });
         }
         releaseRecovery.resolve();
         if (holdsAdmission) {
@@ -826,9 +854,10 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
           expect(afterAnswer).toEqual({ queue: [], history: [...expected, ['b', next.text], ['b', afterReopen.text]] });
           return;
         }
-        if (stopAt === 'during move') {
-          expect(await readSession()).toMatchObject({ latestTurnStatus: 'cancelled', lastRuntimeIssue: null });
-        }
+        expect(await readSession()).toMatchObject({ latestTurnStatus: 'cancelled', lastRuntimeIssue: null });
+        expect(await vendorHistory()).toEqual([['a', 'pool continuation ash'], ['a', text]]);
+        expect(await pending()).toMatchObject([{ localId: old.localId, status: 'queued' }]);
+        await sendQueued(next);
         await expect.poll(async () => {
           const session = await readSession();
           return {
@@ -836,17 +865,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
             queue: await pending(),
             turn: session.latestTurnStatus,
           };
-        }, { timeout: 30_000, message: 'B answers the post-Stop input while the earlier input stays held' }).toMatchObject({
-          answers: [next.text],
-          queue: [{
-            localId: old.localId,
-            status: 'queued',
-            deliveryStatus: {
-              status: 'blocked',
-              reason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
-              runtimeIssueV1: { code: INPUT_STOPPED_BEFORE_READ },
-            },
-          }],
+        }, { timeout: 30_000, message: 'the next Send delivers both messages once in order on B' }).toMatchObject({
+          answers: [old.text, next.text],
+          queue: [],
           turn: 'completed',
         });
       } finally {
@@ -895,11 +916,6 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         timeoutMs: 60_000, context: 'replacement claims the durable continuation',
       });
       expect(creditContinuationPostStatus).toBe(200);
-      if (originalPid === undefined) throw new Error('Expected the Session to have a host process');
-      const phases = (await readHostLog(current.daemonHomeDir, originalPid)).split('\n')
-        .filter(line => line.endsWith(`[session ${sessionId}]`));
-      expect(phases.some(line => line.includes('"phase":"open_preparation"') && line.includes('"intent":"resume"'))).toBe(true);
-      expect(phases.filter(line => line.includes('"phase":"publisher_claim","status":"completed"'))).toHaveLength(2);
       expect((await events()).some(event => event.type === 'sdk_pool_tool_result')).toBe(true);
       try {
         for (const queued of waitingBehindContinuation) {
@@ -922,7 +938,10 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       && (await listPendingQueueV2(query)).data.pending?.length === 0,
     { timeoutMs: 60_000, context: 'replacement claims the durable input and answers' });
 
-    if (siblingId) expect(await hostedPid(sessionId)).toBe(originalPid);
+    if (siblingId) {
+      expect(await hostedPid(sessionId)).toBe(originalPid);
+      expect(await hostedPid(siblingId)).toBe(originalPid);
+    }
     expect((await readSession()).active).toBe(true);
     const history = await providerInputs();
     const refusal = history.find(event => event.account === 'a' && event.refused === true);
@@ -932,6 +951,22 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       .toEqual(expectedInputs.map(input => ({ input, model: modelId })));
     expect(answers[0]?.invocationId).not.toBe(refusal?.invocationId);
     const transcript = await fetchMessagesSince({ ...query, afterSeq: 0 });
+    if (creditRefusal) {
+      expect(refusal?.sessionId).toEqual(expect.any(String));
+      expect(answers[0]?.resumeSessionId).toBe(refusal?.sessionId);
+      expect(answers.map(event => event.sessionId)).toEqual(expectedInputs.map(() => refusal?.sessionId));
+      if (!storedCredentials) throw new Error('Expected account credentials for the encrypted Session');
+      const { crypto } = await openSessionForRead({
+        rawSession: await readSession(), accountEncryptionMode: 'e2ee', credentials: storedCredentials,
+      });
+      if (crypto?.mode !== 'e2ee') throw new Error('Expected an encrypted Session transcript');
+      const visibleReplies = transcript.map(row => JSON.stringify(decryptStoredSessionPayload({ ...crypto, value: row.content.c })))
+        .flatMap(row => {
+          const reply = expectedInputs.find(input => row?.includes(`Account B replied to ${input}`));
+          return reply === undefined ? [] : [reply];
+        });
+      expect(visibleReplies).toEqual(expectedInputs);
+    }
     for (const id of [localId, ...[...waiting, ...waitingBehindContinuation].map(row => row.localId)]) {
       expect(transcript.filter(row => row.localId === id)).toHaveLength(1);
     }
@@ -968,6 +1003,418 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
   it('continues after a credit refusal in a warm encrypted host with an API-key pool', async () => {
     await checkPoolContinuation({ emitsPartialAnswer: true, warmHost: false, queueWaiting: false, creditRefusal: true });
   }, 360_000);
+
+  it.each([
+    { title: 'reports an Anthropic API-key 401 before a manual account switch and answers each input once', replacementWorks: true },
+    { title: 'keeps the sign-in diagnosis when a manual switch selects another refused key', replacementWorks: false },
+  ])('$title', async ({ replacementWorks }) => {
+    const refusedLocalId = randomUUID();
+    const newerLocalId = randomUUID();
+    const refusedText = `API_KEY_401_REFUSED_${refusedLocalId}`;
+    const newerText = `API_KEY_NEWER_${newerLocalId}`;
+    const serviceId = ANTHROPIC_CONNECTED_ACCOUNT_SERVICE.localId;
+    const qualifiedServiceId = buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE);
+    const credentialRequests: Array<{ method: string; path: string }> = [];
+    let observeRefusal = false;
+    const refusedKey = 'sk-ant' + '-synthetic-stale-refused';
+    const replacementKey = 'sk-ant' + '-synthetic-renewed-replacement';
+    const submissions: Array<{ apiKey: string; userText: string; status: number }> = [];
+    const releaseContinuedAnswer = Promise.withResolvers<void>();
+    tokenServer = await startConnectedServiceRecoveryTokenServer({
+      respond: async ({ path, body }) => {
+        if (path === '/v1/messages') {
+          const { apiKey, userText } = JSON.parse(body);
+          const status = replacementWorks && apiKey === replacementKey ? 200 : 401;
+          submissions.push({ apiKey, userText, status });
+          if (status === 200 && userText.includes(refusedText)) await releaseContinuedAnswer.promise;
+          return { status, body: status === 401 ? { error: { type: 'authentication_error', message: 'Invalid API key.' } } : {} };
+        }
+        return path === '/v1/models'
+          ? { status: 200, body: { data: [{ id: 'claude-sonnet-4-6', display_name: 'Sonnet 4.6' }] } }
+          : { status: 404, body: {} };
+      },
+    });
+    const testDir = run.testDir(`claude-api-key-manual-switch-${randomUUID()}`);
+    claudeFixture = await startConnectedServicesClaudeDaemon({
+      testDir,
+      testName: 'claude-api-key-manual-switch',
+      tokenUrl: tokenServer.tokenUrl,
+      fakeClaudePath: fakeClaudeFixturePath(),
+      fakeClaudeLogPath: resolve(testDir, 'fake-claude.jsonl'),
+      fakeClaudeScenario: 'auth-refused-while-stale-key',
+      accountSettings: { claudeUnifiedTerminalEnabled: false },
+      homeRequestProxy: { onRequestStart: request => {
+        if (observeRefusal && request.path.startsWith('/v4/connect/qualified/credential')) {
+          credentialRequests.push({ method: request.method, path: request.path });
+        }
+      } },
+      serverExtraEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
+      extraEnv: { HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: new URL('/v1/messages', tokenServer.tokenUrl).href },
+    });
+    const current = claudeFixture;
+    await createConnectedServiceProfile({
+      fixture: current,
+      serviceId,
+      profileId: 'refused-account',
+      providerEmail: 'refused-account@example.test',
+      apiKey: refusedKey,
+    });
+    await createConnectedServiceProfile({
+      fixture: current,
+      serviceId,
+      profileId: 'replacement-account',
+      providerEmail: 'replacement-account@example.test',
+      apiKey: replacementKey,
+    });
+
+    const sessionId = await spawnConnectedClaudeSession({
+      fixture: current,
+      sessionId: randomUUID(),
+      profileId: 'refused-account',
+      serviceId,
+      modelId: 'claude-sonnet-4-6',
+    });
+    const query = { baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId };
+    const events = () => readFakeClaudeLogEvents(current.fakeClaudeLogPath);
+    observeRefusal = true;
+    await sendUserMessage({ fixture: current, sessionId, localId: refusedLocalId, text: refusedText });
+    await waitFor(async () => (await events()).some(event => event.type === 'sdk_auth_refused'
+      && typeof event.userText === 'string' && event.userText.includes(refusedText))
+      && (await fetchSessionV2(query.baseUrl, query.token, sessionId)).latestTurnStatus === 'failed', {
+      timeoutMs: 90_000,
+      context: 'the real Claude runner reports the stand-in 401 through control-server intake',
+    });
+    const refusedSession = await fetchSessionV2(query.baseUrl, query.token, sessionId);
+    expect(refusedSession.lastRuntimeIssue).toMatchObject({
+      source: 'auth_error', code: 'claude_authentication_failed',
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 },
+      usageLimit: { connectedService: { serviceId: qualifiedServiceId, profileId: 'refused-account', groupId: null } },
+    });
+    expect(submissions).toEqual([
+      { apiKey: refusedKey, userText: expect.stringContaining(refusedText), status: 401 },
+      { apiKey: refusedKey, userText: expect.stringContaining(refusedText), status: 401 },
+    ]);
+    await waitFor(() => credentialRequests.some(request => {
+      const url = new URL(request.path, query.baseUrl);
+      const ref = asRecord(JSON.parse(url.searchParams.get('ref') ?? 'null'));
+      return request.method === 'GET' && url.pathname === '/v4/connect/qualified/credential'
+        && ref?.accountId === 'refused-account';
+    }), { timeoutMs: 30_000, context: 'the daemon checks the exact credential reported by the runner' });
+    const recovery = { fixture: current, sessionId, serviceId, profileId: 'refused-account', groupId: null };
+    await waitFor(async () => (await readRuntimeAuthRecoveryIntent(recovery))?.status === 'cancelled', {
+      timeoutMs: 30_000,
+      context: 'a single refused key settles as requiring reconnection',
+    });
+    expect(await readRuntimeAuthRecoveryIntent(recovery)).toMatchObject({
+      profileId: 'refused-account',
+      terminalReason: 'connected_service_credential_reconnect_required',
+      attemptCount: 0,
+      nextRetryAtMs: null,
+      switchesThisTurn: 0,
+    });
+    expect(credentialRequests.filter(request => request.method !== 'GET')).toEqual([]);
+    observeRefusal = false;
+    const beforeSwitch = await events();
+    expect(beforeSwitch.filter(event => event.type === 'sdk_auth_refused')).toHaveLength(1);
+    expect(beforeSwitch.filter(event => event.type === 'sdk_auth_accepted')).toHaveLength(0);
+
+    const credentials: StoredCredentials = {
+      token: current.auth.token,
+      encryption: { type: 'legacy', secret: current.accountSecret },
+    };
+    const opened = await openSessionForRead({
+      rawSession: await fetchSessionV2(query.baseUrl, query.token, sessionId),
+      accountEncryptionMode: 'e2ee',
+      credentials,
+    });
+    const machineId = opened.ownerMetadata?.machineId;
+    if (typeof machineId !== 'string') throw new Error('The Claude Session has no Machine');
+    const choices = SessionConnectedServiceAuthSwitchOptionsResultSchema.parse(await callMachineRpc({
+      credentials,
+      serverUrl: query.baseUrl,
+      machineId,
+      method: RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS,
+      request: { sessionId },
+      timeoutMs: 30_000,
+      authorization: { kind: 'session.read', sessionId },
+    }));
+    const switchTo = async (profileId: string) => {
+      const choice = choices.ok && choices.options.find(({ routing }) => {
+        const binding = routing.bindings.bindingsByServiceId[qualifiedServiceId];
+        return binding?.source === 'connected' && binding.selection === 'profile' && binding.profileId === profileId;
+      });
+      if (!choice) throw new Error(`The Anthropic account ${profileId} was not offered: ${JSON.stringify(choices)}`);
+      const { selectedServiceId: _selectedServiceId, ...routing } = choice.routing;
+      return await daemonControlPostJson({
+        port: current.daemonPort,
+        controlToken: current.controlToken,
+        path: '/connected-service-auth/session/switch',
+        timeoutMs: 90_000,
+        body: SessionConnectedServiceAuthSwitchRpcParamsSchema.parse({ sessionId, ...routing }),
+      });
+    };
+    if (!replacementWorks) {
+      const unchanged = await switchTo('refused-account');
+      expect(unchanged.status, JSON.stringify(unchanged.data)).toBe(200);
+      expect(unchanged.data).toMatchObject({ ok: true, result: { ok: true, action: 'unchanged' } });
+      expect(asRecord(asRecord(unchanged.data)?.result)?.continuationV1).toBeUndefined();
+      expect(submissions).toHaveLength(2);
+      expect((await fetchSessionV2(query.baseUrl, query.token, sessionId)).lastRuntimeIssue)
+        .toEqual(refusedSession.lastRuntimeIssue);
+    }
+    let switchResult: unknown;
+    try {
+      const switched = await switchTo('replacement-account');
+      switchResult = switched.data;
+      expect(switched.status, JSON.stringify(switched.data)).toBe(200);
+      expect(switched.data).toMatchObject({ ok: true, result: { ok: true, continuationV1: { status: 'admitted' } } });
+      if (!replacementWorks) {
+        const replacementRecovery = { ...recovery, profileId: 'replacement-account' };
+        await waitFor(async () => (await readRuntimeAuthRecoveryIntent(replacementRecovery))?.status === 'cancelled',
+          { timeoutMs: 90_000, context: 'the replacement account also requires reconnection' });
+        expect(await readRuntimeAuthRecoveryIntent(replacementRecovery)).toMatchObject({
+          profileId: 'replacement-account',
+          terminalReason: 'connected_service_credential_reconnect_required',
+          attemptCount: 0,
+          nextRetryAtMs: null,
+          switchesThisTurn: 0,
+        });
+        expect((await fetchSessionV2(query.baseUrl, query.token, sessionId)).lastRuntimeIssue).toMatchObject({
+          code: 'claude_authentication_failed',
+          usageLimit: { connectedService: { serviceId: qualifiedServiceId, profileId: 'replacement-account', groupId: null } },
+        });
+        expect(submissions.map(({ apiKey, status }) => ({ apiKey, status }))).toEqual([
+          { apiKey: refusedKey, status: 401 }, { apiKey: refusedKey, status: 401 },
+          { apiKey: replacementKey, status: 401 }, { apiKey: replacementKey, status: 401 },
+        ]);
+        expect((await events()).filter(event => event.type === 'sdk_auth_refused')).toHaveLength(2);
+        return;
+      }
+      await waitFor(() => submissions.some(submission => submission.status === 200
+        && submission.userText.includes(refusedText)), {
+        timeoutMs: 30_000,
+        context: 'the replacement account starts the refused turn',
+      });
+      await sendUserMessage({
+        fixture: current,
+        sessionId,
+        localId: newerLocalId,
+        text: newerText,
+        requestedAction: { v: 1, kind: 'enqueue' },
+      });
+      expect((await listPendingQueueV2(query)).data.pending).toEqual([
+        expect.objectContaining({ localId: newerLocalId, status: 'queued' }),
+      ]);
+    } finally {
+      releaseContinuedAnswer.resolve();
+    }
+
+    await waitFor(async () => {
+      const accepted = (await events()).filter(event => event.type === 'sdk_auth_accepted');
+      return accepted.some(event => typeof event.userText === 'string' && event.userText.includes(refusedText))
+        && accepted.some(event => typeof event.userText === 'string' && event.userText.includes(newerText))
+        && (await fetchSessionV2(query.baseUrl, query.token, sessionId)).latestTurnStatus === 'completed'
+        && ((await listPendingQueueV2(query)).data.pending ?? []).length === 0;
+    }, { timeoutMs: 45_000, context: 'the refused message is answered once before the newer queued message' }).catch(async error => {
+      const session = await fetchSessionV2(query.baseUrl, query.token, sessionId);
+      const pending = (await listPendingQueueV2(query)).data.pending?.map(({ localId, status }) => ({ localId, status }));
+      const vendorHistory = submissions.map(({ status, userText }) => ({
+        status, refusedInput: userText.includes(refusedText), newerInput: userText.includes(newerText),
+      }));
+      throw new Error(JSON.stringify({ switchResult, turn: session.latestTurnStatus,
+        issue: session.lastRuntimeIssue, pending, vendorHistory }), { cause: error });
+    });
+    const acceptedSubmissions = submissions.filter(submission => submission.status === 200);
+    expect(acceptedSubmissions).toEqual([
+      { apiKey: replacementKey, userText: expect.stringContaining(refusedText), status: 200 },
+      { apiKey: replacementKey, userText: expect.stringContaining(newerText), status: 200 },
+    ]);
+    const transcript = await fetchMessagesSince({ ...query, afterSeq: 0 });
+    expect(transcript.filter(row => row.localId === refusedLocalId)).toHaveLength(1);
+    expect(transcript.filter(row => row.localId === newerLocalId)).toHaveLength(1);
+    const { crypto } = opened;
+    if (crypto?.mode !== 'e2ee') throw new Error('Expected an encrypted Session transcript');
+    const answers = transcript.map(row => JSON.stringify(decryptStoredSessionPayload({ ...crypto, value: row.content.c })));
+    const [answerToRefused, answerToNewer] = acceptedSubmissions.map(({ userText }) => {
+      const reply = fakeClaudeEchoResponseText(userText);
+      const matchingAnswers = answers.filter(answer => answer?.includes(reply));
+      expect(matchingAnswers).toHaveLength(1);
+      return answers.indexOf(matchingAnswers[0]);
+    });
+    expect(answerToRefused).toBeLessThan(answerToNewer);
+  }, 420_000);
+
+  it('moves an Anthropic API-key pool after one native refusal', async () => {
+    const refusedLocalId = randomUUID();
+    const refusedText = `API_KEY_401_REFUSED_${refusedLocalId}`;
+    const serviceId = ANTHROPIC_CONNECTED_ACCOUNT_SERVICE.localId;
+    const profileId = 'refused-account';
+    const replacementProfileId = 'replacement-account';
+    const refusedKey = 'sk-ant' + '-synthetic-stale-refused';
+    const replacementKey = 'sk-ant' + '-synthetic-renewed-replacement';
+    const submissions: Array<{ apiKey: string; userText: string; status: number }> = [];
+    tokenServer = await startConnectedServiceRecoveryTokenServer({
+      respond: async ({ path, body }) => {
+        if (path === '/v1/messages') {
+          const { apiKey, userText } = JSON.parse(body);
+          const status = apiKey === replacementKey ? 200 : 401;
+          submissions.push({ apiKey, userText, status });
+          return { status, body: status === 401 ? { error: { type: 'authentication_error', message: 'Invalid API key.' } } : {} };
+        }
+        return path === '/v1/models'
+          ? { status: 200, body: { data: [{ id: 'claude-sonnet-4-6', display_name: 'Sonnet 4.6' }] } }
+          : { status: 404, body: {} };
+      },
+    });
+    const testDir = run.testDir(`claude-api-key-pool-${randomUUID()}`);
+    claudeFixture = await startConnectedServicesClaudeDaemon({
+      testDir,
+      testName: 'claude-api-key-pool',
+      tokenUrl: tokenServer.tokenUrl,
+      fakeClaudePath: fakeClaudeFixturePath(),
+      fakeClaudeLogPath: resolve(testDir, 'fake-claude.jsonl'),
+      fakeClaudeScenario: 'auth-refused-while-stale-key',
+      accountSettings: { claudeUnifiedTerminalEnabled: false },
+      serverExtraEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
+      extraEnv: { HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: new URL('/v1/messages', tokenServer.tokenUrl).href },
+    });
+    const current = claudeFixture;
+    for (const [id, apiKey] of [[profileId, refusedKey], [replacementProfileId, replacementKey]]) {
+      await createConnectedServiceProfile({
+        fixture: { ...current, machineKey: current.auth.accountMachineKey },
+        serviceId,
+        profileId: id,
+        providerEmail: `${id}@example.test`,
+        apiKey,
+      });
+    }
+    const group = {
+      serverBaseUrl: current.serverBaseUrl, authToken: current.auth.token,
+      legacyServiceId: serviceId, groupId: randomUUID(),
+    };
+    await createQualifiedConnectedAccountGroupWhenReadable({
+      ...group, activeConnectedAccountId: profileId, memberConnectedAccountIds: [profileId, replacementProfileId],
+      preTurnProbeMode: 'never',
+    });
+    const sessionId = await spawnConnectedClaudeGroupSessionWhenEligible({
+      fixture: current, sessionId: randomUUID(), groupId: group.groupId, profileId, serviceId, modelId: 'claude-sonnet-4-6',
+    });
+    const events = () => readFakeClaudeLogEvents(current.fakeClaudeLogPath);
+    await sendUserMessage({ fixture: current, sessionId, localId: refusedLocalId, text: refusedText });
+    await waitFor(async () => (await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId === replacementProfileId,
+      { timeoutMs: 90_000, context: 'one native 401 refusal changes the active pool member' });
+    expect((await events()).filter(event => event.type === 'sdk_auth_refused')).toEqual([
+      expect.objectContaining({ userText: expect.stringContaining(refusedText) }),
+    ]);
+    expect(submissions.filter(submission => submission.status === 401)).toEqual([
+      { apiKey: refusedKey, userText: expect.stringContaining(refusedText), status: 401 },
+      { apiKey: refusedKey, userText: expect.stringContaining(refusedText), status: 401 },
+    ]);
+    expect(tokenServer.requests().filter(request => request.path === '/oauth/token')).toEqual([]);
+  }, 420_000);
+
+  it('continues a Claude subscription turn after the person changes the refused sign-in', async () => {
+    const refusedLocalId = randomUUID();
+    const refusedText = `SUBSCRIPTION_REFUSED_${refusedLocalId}`;
+    const serviceId = CLAUDE_SUBSCRIPTION_SERVICE_ID;
+    const qualifiedServiceId = buildQualifiedPluginContributionKey(
+      resolveQualifiedConnectedAccountServiceForLegacyServiceId(serviceId),
+    );
+    const vendor = await startConnectedServiceRecoveryTokenServer({
+      respond: ({ path, body }) => {
+        if (path === '/v1/messages') {
+          const { accessToken } = JSON.parse(body);
+          return { status: accessToken === 'claude-fresh-access-token' ? 200 : 401, body: {} };
+        }
+        if (path === '/oauth/token') return { status: 400, body: { error: 'invalid_grant' } };
+        return answerClaudeVendor(path, 'refused-account', { access: '', refresh: '' });
+      },
+    });
+    tokenServer = vendor;
+    const testDir = run.testDir(`claude-subscription-manual-switch-${randomUUID()}`);
+    const current = await startConnectedServicesClaudeDaemon({
+      testDir,
+      testName: 'claude-subscription-manual-switch',
+      tokenUrl: vendor.tokenUrl,
+      fakeClaudePath: fakeClaudeFixturePath(),
+      fakeClaudeLogPath: resolve(testDir, 'fake-claude.jsonl'),
+      fakeClaudeScenario: 'auth-refused-while-stale-token',
+      accountSettings: { claudeUnifiedTerminalEnabled: false },
+      serverExtraEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
+      extraEnv: { HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: new URL('/v1/messages', vendor.tokenUrl).href },
+    });
+    claudeFixture = current;
+    for (const [profileId, tokenState] of [['refused-account', 'stale'], ['replacement-account', 'fresh']]) {
+      await createConnectedServiceProfile({
+        fixture: current, serviceId, profileId, providerEmail: `claude-${profileId}@example.test`,
+        accessToken: `claude-${tokenState}-access-token`, refreshToken: `claude-${tokenState}-refresh-token`,
+        idToken: null, scope: CLAUDE_CODE_E2E_OAUTH_SCOPE, tokenType: 'Bearer',
+        providerAccountId: `acct-claude-${profileId}`, providerOrganizationId: `org-claude-${profileId}`,
+      });
+    }
+    const sessionId = await spawnConnectedClaudeSession({
+      fixture: current, sessionId: randomUUID(), profileId: 'refused-account', serviceId, modelId: 'claude-sonnet-4-6',
+    });
+    const query = { baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId };
+    const events = () => readFakeClaudeLogEvents(current.fakeClaudeLogPath);
+    await sendUserMessage({ fixture: current, sessionId, localId: refusedLocalId, text: refusedText });
+    await waitFor(async () => (await events()).some(event => event.type === 'sdk_auth_refused')
+      && (await fetchSessionV2(query.baseUrl, query.token, sessionId)).latestTurnStatus === 'failed', {
+      timeoutMs: 90_000, context: 'the Session records the subscription refusal',
+    });
+    const refused = await fetchSessionV2(query.baseUrl, query.token, sessionId);
+    expect(refused.lastRuntimeIssue).toMatchObject({
+      source: 'auth_error',
+      usageLimit: { connectedService: { serviceId: qualifiedServiceId, profileId: 'refused-account', groupId: null } },
+    });
+
+    const credentials: StoredCredentials = {
+      token: current.auth.token,
+      encryption: { type: 'legacy', secret: current.accountSecret },
+    };
+    const opened = await openSessionForRead({
+      rawSession: await fetchSessionV2(query.baseUrl, query.token, sessionId),
+      accountEncryptionMode: 'e2ee',
+      credentials,
+    });
+    const machineId = opened.ownerMetadata?.machineId;
+    if (typeof machineId !== 'string') throw new Error('The Claude Session has no Machine');
+    const choices = SessionConnectedServiceAuthSwitchOptionsResultSchema.parse(await callMachineRpc({
+      credentials,
+      serverUrl: query.baseUrl,
+      machineId,
+      method: RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS,
+      request: { sessionId },
+      timeoutMs: 30_000,
+      authorization: { kind: 'session.read', sessionId },
+    }));
+    const choice = choices.ok && choices.options.find(({ routing }) => {
+      const binding = routing.bindings.bindingsByServiceId[qualifiedServiceId];
+      return binding?.source === 'connected' && binding.selection === 'profile'
+        && binding.profileId === 'replacement-account';
+    });
+    if (!choice) throw new Error(`The replacement Anthropic account was not offered: ${JSON.stringify(choices)}`);
+    const { selectedServiceId: _selectedServiceId, ...routing } = choice.routing;
+    const switched = await daemonControlPostJson({
+      port: current.daemonPort,
+      controlToken: current.controlToken,
+      path: '/connected-service-auth/session/switch',
+      timeoutMs: 90_000,
+      body: SessionConnectedServiceAuthSwitchRpcParamsSchema.parse({ sessionId, ...routing }),
+    });
+    expect(switched.status, JSON.stringify(switched.data)).toBe(200);
+    expect(switched.data).toMatchObject({ ok: true, result: { ok: true, continuationV1: { status: 'admitted' } } });
+    await waitFor(async () => (await fetchSessionV2(query.baseUrl, query.token, sessionId)).latestTurnStatus === 'completed',
+      { timeoutMs: 90_000, context: 'the subscription replacement completes the refused turn' });
+    const nativeEvents = await events();
+    expect(nativeEvents.filter(event => event.type === 'sdk_auth_refused')).toHaveLength(1);
+    expect(nativeEvents.filter(event => event.type === 'sdk_auth_accepted')).toHaveLength(1);
+    const messages = await fetchMessagesSince({ ...query, afterSeq: 0 });
+    expect(messages.filter(row => row.localId === refusedLocalId)).toHaveLength(1);
+    expect(vendor.requests().filter(request => request.path === '/v1/messages')
+      .map(request => JSON.parse(request.body).accessToken))
+      .toEqual(['claude-stale-access-token', 'claude-fresh-access-token']);
+  }, 420_000);
 
   it.each([
     { title: 'renews refused Claude OAuth credentials across hosted Sessions and continues each native conversation once', mode: 'sequential' },
@@ -1168,6 +1615,253 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     await sleep(Math.max(0, after + 301_000 - Date.now()));
     const later = await recoverNewSession('new Session more than five minutes after renewal', recent.sessionId);
     expect(later.refusedAt - after, 'later refusal after renewal').toBeGreaterThan(300_000);
+  }, 720_000);
+
+  it.each([
+    { mode: 'stored renewal', group: false, secondary: false, expected: 'stored' },
+    { mode: 'automatic renewal', group: false, secondary: false, expected: 'renewed' },
+    { mode: 'warm Stop', group: false, secondary: false, expected: 'renewed' },
+    { mode: 'viable pool', group: true, secondary: true, expected: 'second' },
+    { mode: 'exhausted pool', group: true, secondary: false, expected: null },
+    { mode: 'revoked account', group: false, secondary: false, expected: null },
+    { mode: 'alternate sign-in', group: true, secondary: true, expected: null },
+    { mode: 'Stop before sign-in', group: false, secondary: false, expected: null },
+    { mode: 'reconnected account', group: false, secondary: false, expected: null },
+  ] as const)('settles the exact undated Claude refusal with $mode', async ({ mode, group, secondary, expected }) => {
+    const localId = randomUUID();
+    const refused = `Repeat the marker for ${localId}`;
+    const waiting = `Waiting behind ${localId}`;
+    const waitingAfterReconnect = mode === 'reconnected account' ? [
+      { id: randomUUID(), text: `${waiting} (first)` },
+      { id: randomUUID(), text: `${waiting} (second)` },
+    ] : [];
+    const storeBeforeExit = Promise.withResolvers<void>();
+    const continueRecovery = Promise.withResolvers<void>();
+    const exchanges: unknown[] = [];
+    const submissions: Array<{ accessToken: unknown; userText: string }> = [];
+    tokenServer = await startConnectedServiceRecoveryTokenServer({
+      respond: async ({ path, body }) => {
+        if (path === '/v1/messages') {
+          const accessToken: unknown = JSON.parse(body).accessToken;
+          const userText = String(JSON.parse(body).userText);
+          submissions.push({ accessToken, userText });
+          if (accessToken === 'first' && userText.includes(refused)) {
+            await storeBeforeExit.promise;
+            return { status: 401, body: {} };
+          }
+          return { status: 200, body: {} };
+        }
+        if (path === '/oauth/token') {
+          exchanges.push(JSON.parse(body).refresh_token);
+          if (group || mode === 'stored renewal' || !expected) {
+            return { status: 400, body: { error: 'invalid_grant' } };
+          }
+        }
+        return answerClaudeVendor(path, 'a', { access: 'renewed', refresh: 'renewed-refresh' });
+      },
+    });
+    let homeReleaseObserved = false;
+    const testDir = run.testDir(`claude-exact-refusal-${localId}`);
+    const fixture = claudeFixture = await startConnectedServicesClaudeDaemon({
+      testDir, testName: 'claude-exact-refusal', tokenUrl: tokenServer.tokenUrl,
+      fakeClaudePath: fakeClaudeFixturePath(), fakeClaudeLogPath: resolve(testDir, 'fake-claude.jsonl'),
+      fakeClaudeScenario: 'auth-exit-before-receipt',
+      accountSettings: { claudeUnifiedTerminalEnabled: false },
+      serverExtraEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
+      ...(mode === 'warm Stop' ? { homeRequestProxy: {
+        beforeForwardResponse: async (request) => {
+          if (request.method !== 'PATCH' || !request.path.endsWith(`/pending/${localId}/action`)
+            || request.statusCode !== 200 || homeReleaseObserved) return;
+          homeReleaseObserved = true;
+          await continueRecovery.promise;
+        },
+      } } : {}),
+      extraEnv: { HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: new URL('/v1/messages', tokenServer.tokenUrl).href },
+    });
+    const store = (profileId: string, accessToken: string, expectedQualifiedCredentialRevision?: string) => createConnectedServiceProfile({
+      fixture, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId, accessToken, refreshToken: `${accessToken}-refresh`,
+      ...(expectedQualifiedCredentialRevision ? { expectedQualifiedCredentialRevision } : {}),
+      providerEmail: `claude-${profileId}@example.test`, providerAccountId: `acct-claude-${profileId}`,
+      providerOrganizationId: `org-claude-${profileId}`, idToken: null, scope: CLAUDE_CODE_E2E_OAUTH_SCOPE, tokenType: 'Bearer',
+    });
+    const firstRevision = await store('a', 'first');
+    const updateHealth = async (accountId: string, credentialRevision: string, status: 'needs_reauth' | 'connected') => {
+      const result = await fetch(`${fixture.serverBaseUrl}/v4/connect/qualified/credential/health`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${fixture.auth.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ref: { service: resolveQualifiedConnectedAccountServiceForLegacyServiceId(CLAUDE_SUBSCRIPTION_SERVICE_ID), accountId },
+          expectedCredentialRevision: credentialRevision,
+          expectedConfigurationRevision: null,
+          health: { v: 1, status, reconnectRequired: status === 'needs_reauth' },
+        }),
+      });
+      expect(result.status).toBe(200);
+    };
+    if (secondary) {
+      const secondRevision = await store('b', 'second');
+      if (mode === 'alternate sign-in') await updateHealth('b', secondRevision, 'needs_reauth');
+    }
+    const start = { fixture, sessionId: randomUUID(), profileId: 'a', modelId: 'claude-sonnet-4-6' };
+    const pool = { serverBaseUrl: fixture.serverBaseUrl, authToken: fixture.auth.token,
+      legacyServiceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, groupId: `claude-${localId}` };
+    if (group) await createQualifiedConnectedAccountGroupWhenReadable({
+      ...pool, activeConnectedAccountId: 'a', memberConnectedAccountIds: secondary ? ['a', 'b'] : ['a'], preTurnProbeMode: 'never',
+    });
+    const sessionId = group ? await spawnConnectedClaudeGroupSessionWhenEligible({ ...start, groupId: pool.groupId })
+      : await spawnConnectedClaudeSession(start);
+    const query = { baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId };
+    const snapshot = async () => V2SessionByIdResponseSchema.parse({ session: await fetchSessionV2(query.baseUrl, query.token, sessionId) }).session;
+    const pending = async () => (await listPendingQueueV2(query)).data.pending ?? [];
+    const send = (text: string, id?: string, kind: 'send_now' | 'enqueue' = 'send_now') =>
+      sendUserMessage({ fixture, sessionId, text, ...(id ? { localId: id } : {}), requestedAction: { v: 1, kind } });
+
+    await send('Remember this conversation marker');
+    await waitFor(async () => (await snapshot()).latestTurnStatus === 'completed',
+      { context: 'the original sign-in completes a warm turn', timeoutMs: 65_000 });
+    const previousTurn = (await snapshot()).latestTurnId;
+    expect(previousTurn).toBeTruthy();
+    await send(refused, localId);
+    try {
+      await waitFor(() => submissions.some(row => row.accessToken === 'first' && row.userText.includes(refused)),
+        { context: 'the old sign-in reaches the vendor', timeoutMs: 45_000 });
+      if (mode === 'stored renewal') await store('a', 'stored', firstRevision);
+      if (mode === 'viable pool') await send(waiting, undefined, 'enqueue');
+    } finally {
+      storeBeforeExit.resolve();
+    }
+    const submitted = () => submissions.filter(({ userText }) => userText.includes(localId)).map(({ accessToken }) => accessToken);
+    if (mode === 'warm Stop') {
+      const credentials: StoredCredentials = { token: query.token, encryption: { type: 'legacy', secret: fixture.accountSecret } };
+      const readSession = async () => {
+        const rawSession = await snapshot();
+        const { ownerMetadata } = await openSessionForRead({ credentials, rawSession, accountEncryptionMode: 'e2ee' });
+        if (!ownerMetadata) throw new Error('Cannot open the stopped Session metadata');
+        return { rawSession, ownerMetadata };
+      };
+      let stopping: ReturnType<typeof requestSessionStop> | undefined;
+      try {
+        await waitFor(() => homeReleaseObserved,
+          { context: 'Home reopens the input from the live runner refusal report', timeoutMs: 90_000 });
+        expect(await snapshot()).toMatchObject({
+          active: true, thinking: false, runtimeActivityState: 'unknown',
+          latestTurnId: previousTurn, latestTurnStatus: 'completed',
+        });
+        expect((await pending()).find(row => row.localId === localId)).toMatchObject({
+          status: 'queued', requestedAction: { v: 1, kind: 'enqueue' },
+        });
+        expect(submitted()).toEqual(['first']);
+        // The Session menu issues this Stop when no foreground turn is running.
+        stopping = runWithServerHttpBaseUrl(query.baseUrl, () => requestSessionStop({
+          credentials, idOrPrefix: sessionId, stopIntent: 'explicit_stop',
+        }));
+        void stopping.catch(() => {});
+        await waitFor(async () => readSessionExplicitStopV1FromMetadata((await readSession()).ownerMetadata) !== null,
+          { context: 'Stop Session takes effect at Home before recovery can launch', timeoutMs: 30_000 });
+      } finally {
+        continueRecovery.resolve();
+      }
+      expect(await stopping).toMatchObject({ ok: true });
+      await waitFor(async () => (await snapshot()).active === false,
+        { context: 'the stopped Session stays inactive after release', timeoutMs: 45_000 });
+      expect(submitted()).toEqual(['first']);
+      expect((await pending()).find(row => row.localId === localId)).toMatchObject({
+        status: 'queued', requestedAction: { v: 1, kind: 'enqueue' },
+      });
+      const { rawSession, ownerMetadata } = await readSession();
+      const hold = readSessionExplicitStopV1FromMetadata(ownerMetadata);
+      expect(hold && !('status' in hold)).toBe(true);
+      const resumed = await runWithServerHttpBaseUrl(query.baseUrl, () => requestInactiveSessionResume({
+        credentials, sessionId, rawSession, metadata: ownerMetadata, requestId: randomUUID(),
+        executionAuthority: 'present_user', crossesStopHold: true, waitForReady: true, timeoutMs: 90_000,
+      }));
+      expect(resumed).toMatchObject({ ok: true });
+    }
+    if (!expected) {
+      await waitFor(async () => (await pending()).some(row => {
+        const deliveryStatus = parsePendingDeliveryStatusV1('deliveryStatus' in row ? row.deliveryStatus : undefined);
+        return row.localId === localId && deliveryStatus?.status === 'blocked'
+          && deliveryStatus.runtimeIssueV1?.code === 'connected_service_credential_reconnect_required';
+      }),
+      { context: 'credential recovery leaves exhausted account input blocked', timeoutMs: 80_000 });
+      expect(submitted()).toEqual(['first']);
+      expect(exchanges).toEqual(['first-refresh']);
+      if (mode === 'Stop before sign-in') {
+        const credentials: StoredCredentials = { token: query.token, encryption: { type: 'legacy', secret: fixture.accountSecret } };
+        expect(await runWithServerHttpBaseUrl(query.baseUrl, () => requestSessionStop({
+          credentials, idOrPrefix: sessionId, stopIntent: 'explicit_stop',
+        }))).toMatchObject({ ok: true });
+        const { ownerMetadata } = await openSessionForRead({ credentials, rawSession: await snapshot(), accountEncryptionMode: 'e2ee' });
+        expect(ownerMetadata && readSessionExplicitStopV1FromMetadata(ownerMetadata)).toBeTruthy();
+      }
+      for (const { id, text } of waitingAfterReconnect) await send(text, id, 'enqueue');
+      const accountId = mode === 'alternate sign-in' ? 'b' : 'a';
+      const readCredential = () => readQualifiedConnectedServiceCredential({
+        fixture, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId: accountId,
+      });
+      const previousCredential = await readCredential();
+      expect(previousCredential.credentialRevision).toBeTruthy();
+      expect(previousCredential.health?.status).toBe('needs_reauth');
+      const replacementRevision = await store(accountId, 'stored', previousCredential.credentialRevision ?? undefined);
+      expect(replacementRevision).not.toBe(previousCredential.credentialRevision);
+      expect(await readCredential()).toMatchObject({ credentialRevision: replacementRevision, health: { status: 'needs_reauth' } });
+      expect(submitted()).toEqual(['first']);
+      await updateHealth(accountId, replacementRevision, 'connected');
+      if (mode === 'Stop before sign-in') {
+        await waitFor(async () => (await snapshot()).active === false, {
+          context: 'the explicit Stop still holds after sign-in', timeoutMs: 30_000,
+        });
+        expect(submitted()).toEqual(['first']);
+        expect((await pending()).find(row => row.localId === localId)?.status).toBe('queued');
+        return;
+      }
+      if (mode === 'reconnected account' || mode === 'alternate sign-in') {
+        const expectedText = [refused, refused, ...waitingAfterReconnect.map(({ text }) => text)];
+        await waitFor(async () => submitted().length >= expectedText.length && (await snapshot()).latestTurnStatus === 'completed'
+          && (await pending()).length === 0, { context: 'reconnect answers the refused input and drains the queue', timeoutMs: 90_000 });
+        const actual = submissions.filter(({ userText }) => userText.includes(localId));
+        expect(actual.map(({ accessToken }) => accessToken)).toEqual(['first', ...expectedText.slice(1).map(() => 'stored')]);
+        expect(actual.map(({ userText }, index) => userText.includes(expectedText[index]!))).toEqual(expectedText.map(() => true));
+        if (mode === 'alternate sign-in') {
+          expect((await fetchQualifiedConnectedAccountGroup(pool)).activeConnectedAccountId).toBe('b');
+        }
+        const transcript = await fetchMessagesSince({ ...query, afterSeq: 0 });
+        const exact = transcript.filter(row => row.localId === localId);
+        expect(exact).toHaveLength(1);
+        const waitingIds = waitingAfterReconnect.map(({ id }) => id);
+        expect(transcript.filter(row => waitingIds.some(id => row.localId === id))
+          .sort((a, b) => a.seq - b.seq).map(row => row.localId)).toEqual(waitingIds);
+        expect(transcript.every(row => !waitingIds.some(id => row.localId === id) || row.seq > exact[0]!.seq)).toBe(true);
+        expect(transcript.some(row => row.seq > exact[0]!.seq && row.messageRole === 'agent')).toBe(true);
+        return;
+      }
+      const resend = await runWithServerHttpBaseUrl(query.baseUrl, () => updatePendingQueueV2RequestedAction({
+        token: query.token, sessionId, localId, requestedAction: { v: 1, kind: 'send_now' },
+        resumeWhenAvailable: true, executionAuthority: 'present_user',
+        resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${query.token}` }),
+      }));
+      expect(resend.didUpdate).toBe(true);
+      await waitFor(async () => submitted().length >= 2 && (await snapshot()).latestTurnStatus === 'completed'
+        && (await pending()).length === 0, { context: 'Send again answers the original input with the new sign-in', timeoutMs: 90_000 });
+      expect(submitted()).toEqual(['first', 'stored']);
+      const transcript = await fetchMessagesSince({ ...query, afterSeq: 0 });
+      const exact = transcript.filter(row => row.localId === localId);
+      expect(exact).toHaveLength(1);
+      expect(transcript.some(row => row.seq > exact[0]!.seq && row.messageRole === 'agent')).toBe(true);
+      return;
+    }
+    await waitFor(async () => submitted().length >= (secondary ? 3 : 2)
+      && (await snapshot()).latestTurnStatus === 'completed' && (await pending()).length === 0,
+    { context: 'the exact refused input is answered automatically before later work', timeoutMs: 90_000 });
+    expect(submitted()).toEqual(secondary ? ['first', expected, expected] : ['first', expected]);
+    if (secondary) expect(submissions.filter(row => row.userText.includes(localId)).map(row => row.userText.includes(refused)))
+      .toEqual([true, true, false]);
+    const transcript = await fetchMessagesSince({ ...query, afterSeq: 0 });
+    const exact = transcript.filter(row => row.localId === localId);
+    expect(exact).toHaveLength(1);
+    expect(transcript.some(row => row.seq > exact[0]!.seq && row.messageRole === 'agent')).toBe(true);
+    expect((await snapshot()).lastRuntimeIssue?.code).not.toBe('connected_service_credential_reconnect_required');
+    if (!group) expect(exchanges).toEqual(mode === 'stored renewal' ? [] : ['first-refresh']);
   }, 720_000);
 
   // FAILURE CLASS: exact Claude group 401 recovery lifecycle — the daemon must

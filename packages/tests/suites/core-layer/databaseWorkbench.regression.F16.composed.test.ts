@@ -3,7 +3,7 @@ import { createServer, request as requestHttp } from 'node:http';
 import { readdir, readFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema } from '@happier-dev/protocol';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -45,6 +45,13 @@ import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 
+// The one-shot trigger must still be in the future after review and admission.
+const ONCE_SCHEDULE_LEAD_MS = 30_000;
+
+function waitUntilScheduleIsDue(scheduledAt: number): Promise<void> {
+  return delay(Math.max(0, scheduledAt - Date.now()));
+}
+
 function comparisonDiagnostic(value: unknown): string {
   return JSON.stringify(redactArtifactTextValuesDeep(redactCredentialShapedValuesDeep(value)));
 }
@@ -61,21 +68,48 @@ function parseComparison(value: unknown, context: string) {
 
 // P7 §10: falsify the existing unattended consent path separately, before
 // interpreting any failure in the complete deployment journey below.
-it('P7-F16 an approved scheduled Run adds one once trigger to its own saved Workflow', async () => {
-  const fixture = await startDatabaseWorkbenchFixture({ testDir: run.testDir('dbw-regression-f16'),
-    serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' } });
-  try {
-    const owner = await fixture.createAccount('regression-owner');
+describe('P7-F16 scheduled Workflow consent', () => {
+  let fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchFixture>>;
+  let owner: Awaited<ReturnType<typeof fixture.createAccount>>;
+  let project: { machineId: string; directory: string };
+
+  beforeAll(async () => {
+    const startedAt = performance.now();
+    fixture = await startDatabaseWorkbenchFixture({ testDir: run.testDir('dbw-regression-f16'),
+      serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' } });
+    owner = await fixture.createAccount('regression-owner');
     await fixture.claimHomeOwner(owner);
     const machine = await fixture.enrollDaemon(owner, { env: {
       HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
     } });
-    const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
+    project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
+    console.info(`P7-F16 consent fixture ready after ${Math.round(performance.now() - startedAt)}ms`);
+  }, 0);
+
+  afterAll(async () => { await fixture?.stop(); });
+
+  it('an approved scheduled Run adds one once trigger to its own saved Workflow', async () => {
+    const definitionId = randomUUID();
+    // An explicit absolute instant isolates consent. Computing an instant from
+    // each deploy's observedAt is a separate producer, not a fixture substitute.
+    const scheduledAt = Date.UTC(2099, 0, 1);
+    const saved = await owner.execute('workflow.definition.create', { definitionId,
+      metadata: { title: 'Regression schedule consent probe' },
+      definition: { version: 1, blocks: [
+        { kind: 'action', id: 'schedule', actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, input: {
+          workflow: { kind: 'literal', value: definitionId },
+          project: { kind: 'literal', value: project },
+          trigger: { kind: 'literal', value: { kind: 'schedule', enabled: true,
+            schedule: { kind: 'once', scheduledAt } } },
+        } },
+      ] } });
+    expect(saved.ok, JSON.stringify(saved)).toBe(true);
+    const controlScheduledAt = Date.now() + ONCE_SCHEDULE_LEAD_MS;
     const armed = await owner.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, {
       target: { kind: 'inline', definition: { version: 1, blocks: [
         { kind: 'action', id: 'control', actionId: 'workflow.starters.list', input: {} },
       ] } }, project,
-      trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() } },
+      trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: controlScheduledAt } },
     }, { presentUserConfirmation: { actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID } });
     expect(armed.ok, JSON.stringify(armed)).toBe(true);
     if (!armed.ok) throw new Error(`F16 control arming refused (${JSON.stringify(armed)})`);
@@ -92,33 +126,21 @@ it('P7-F16 an approved scheduled Run adds one once trigger to its own saved Work
     }
     // G1: the same real Postgres Home and daemon must complete a scheduled
     // Workflow before any consent refusal counts as evidence.
+    await waitUntilScheduleIsDue(controlScheduledAt);
     await waitFor(() => completedRun(control.set.automationId), { failFast: true,
       context: 'F16 known-good scheduled Workflow control' });
     console.info('P7-F16-known-good-scheduled-run passed');
 
-    const definitionId = randomUUID();
-    // An explicit absolute instant isolates consent. Computing an instant from
-    // each deploy's observedAt is a separate producer, not a fixture substitute.
-    const scheduledAt = Date.UTC(2099, 0, 1);
-    const saved = await owner.execute('workflow.definition.create', { definitionId,
-      metadata: { title: 'Regression schedule consent probe' },
-      definition: { version: 1, blocks: [
-        { kind: 'action', id: 'schedule', actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, input: {
-          workflow: { kind: 'literal', value: definitionId },
-          project: { kind: 'literal', value: project },
-          trigger: { kind: 'literal', value: { kind: 'schedule', enabled: true,
-            schedule: { kind: 'once', scheduledAt } } },
-        } },
-      ] } });
-    expect(saved.ok, JSON.stringify(saved)).toBe(true);
     // The signed-in person saves the standing consent in the native trigger owner.
+    const consentScheduledAt = Date.now() + ONCE_SCHEDULE_LEAD_MS;
     const started = await owner.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, {
       workflow: definitionId, project, actionApproval: 'automatic',
-      trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() } },
+      trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: consentScheduledAt } },
     }, { presentUserConfirmation: { actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID } });
     expect(started.ok, JSON.stringify(started)).toBe(true);
     if (!started.ok) throw new Error(`F16 approved arming refused (${JSON.stringify(started)})`);
     const schedule = WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_ADD_ACTION_ID].parse(started.result);
+    await waitUntilScheduleIsDue(consentScheduledAt);
     await waitFor(() => completedRun(schedule.set.automationId), { failFast: true,
       context: 'F16 unattended automationRun adds a once schedule under existing consent' });
     const listed = await owner.execute('workflow.trigger.list', { workflow: definitionId });
@@ -129,7 +151,7 @@ it('P7-F16 an approved scheduled Run adds one once trigger to its own saved Work
     expect(sets[0]?.automationId).toBe(schedule.set.automationId);
     expect(sets[0]?.triggers.filter(trigger => trigger.kind === 'schedule'
       && trigger.schedule.kind === 'once' && trigger.schedule.scheduledAt === scheduledAt)).toHaveLength(1);
-  } finally { await fixture.stop(); }
+  });
 });
 
 // Docker and the coding vendor executable are the only substituted boundaries.
@@ -160,10 +182,11 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
     const machineId = machine.target.machineId;
     const project = { machineId, directory: machine.workspaceDir };
     const onMachine = { externalActionTarget: { kind: 'machine' as const, machineId } };
+    const controlScheduledAt = Date.now() + ONCE_SCHEDULE_LEAD_MS;
     const control = await account.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, {
       target: { kind: 'inline', definition: { version: 1, blocks: [
         { kind: 'action', id: 'control', actionId: 'workflow.starters.list', input: {} },
-      ] } }, project, trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() } },
+      ] } }, project, trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: controlScheduledAt } },
     }, { presentUserConfirmation: { actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID } });
     if (!control.ok) throw new Error(`F16 G1 arming refused (${JSON.stringify(control)})`);
     const controlSet = WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_ADD_ACTION_ID].parse(control.result);
@@ -173,6 +196,7 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
       return WorkflowActionOutputSchemasV1['workflow.run.list'].parse(read.result).runs.filter(row =>
         row.origin.kind === 'automation' && row.origin.automationId === automationId);
     }
+    await waitUntilScheduleIsDue(controlScheduledAt);
     await waitFor(async () => {
       const observed = await runs(controlSet.set.automationId);
       expect(observed.find(row => row.state === 'failed')).toBeUndefined();

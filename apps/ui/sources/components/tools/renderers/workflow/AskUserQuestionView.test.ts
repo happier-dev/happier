@@ -994,7 +994,7 @@ describe('AskUserQuestionView', () => {
     it.each([
         { failure: 'a 503 from the Home', answer: { status: 503, body: { error: 'service_unavailable' } }, message: 'server.homes.unavailableDescription' },
         { failure: 'a 500 from the Home', answer: { status: 500, body: { error: 'internal_error' } }, message: 'errors.unreadableReply' },
-        { failure: 'a lost connection', answer: { dispatchThenFail: true }, message: 'server.homes.unavailableDescription' },
+        { failure: 'a lost connection', answer: { dispatchThenFail: true }, message: 'tools.askUserQuestion.offlineRetry' },
     ] as const)('says in words that $failure stopped the answer, and sends the kept draft on the next try', async ({ answer, message }) => {
         homes.answer(account.serverId, 'GET /v2/sessions/s1', answer);
         const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
@@ -1147,7 +1147,6 @@ describe('AskUserQuestionView', () => {
         await pressPressableByLabel(screen, 'Logs');
         expect(submit().props.accessibilityState.disabled).toBe(true);
         await pressPressableByLabel(screen, 'Logs');
-        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:1:other' }), 'Other');
         await act(async () => changeTextTestInstance(screen.findByProps({ testID: 'ask-user-question.freeform:1' }),
             'A custom extra', 'optional custom answer'));
         expect(submit().props.accessibilityState.disabled).toBe(true);
@@ -1166,7 +1165,6 @@ describe('AskUserQuestionView', () => {
             options: [{ id: 'api', label: 'API' }, { id: 'ui', label: 'UI' }, { id: 'cli', label: 'CLI' }],
         }] } }));
         await pressPressableByLabel(screen, 'API');
-        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
         await act(async () => { changeTextTestInstance(screen.findByProps({ testID: 'ask-user-question.freeform:0' }),
             'Custom, other', 'custom question answer'); });
         expect(screen.findByProps({ testID: 'ask-user-question.submit' }).props.accessibilityState.disabled).toBe(true);
@@ -1284,7 +1282,6 @@ describe('AskUserQuestionView', () => {
             },
         }));
 
-        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
         await fillFreeformAndSubmit(screen, 'Custom goal, with commas');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
@@ -1382,7 +1379,6 @@ describe('AskUserQuestionView', () => {
 
         await pressPressableByLabel(screen, 'API, gateway');
         await pressPressableByLabel(screen, 'UI');
-        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
         await fillFreeformAndSubmit(screen, 'Custom, other');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
@@ -2665,7 +2661,10 @@ describe('AskUserQuestionView', () => {
         // The daemon stores the Agent's own question tool with the same `wait` defaults; its turn is still open.
         const { source: _happierAsk, ...native } = pendingQuestion({});
         askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: native } } };
-        const screen = await renderView(makeTool());
+        const { PresentedQuestionRequest } = await import('./useQuestionForm');
+        const screen = await renderScreen(React.createElement(PresentedQuestionRequest.Provider, {
+            value: { request: { id: 'toolu_1', turnId: 'turn-1', createdAt: 1 }, presentation: 'surface' },
+        }, React.createElement(AskUserQuestionView, makeToolViewProps(makeTool(), { sessionId: 's1' }))));
         expect(screen.getTextContent()).toContain('tools.askUserQuestion.hintNextStep');
     });
 
@@ -2776,42 +2775,29 @@ describe('AskUserQuestionView', () => {
             expect(screen.getTextContent()).toContain('errors.unreadableReply');
             expect(fields()[0]?.props.editable).toBe(true);
             expect(fields()[0]?.props.value).toBe('second answer');
-            // An answer is left to fix here, so Needs you does not move on.
             expect(nextPending).not.toHaveBeenCalled();
         } finally {
             unregister();
         }
     });
 
-    it('moves Needs you on once, when the last answer of the set has settled', async () => {
+    it('stays on the item in Needs you when the last answer of its set has settled', async () => {
         const { nextPending, unregister, settleSecond } = await renderNeedsYouPaneQuestionSet();
         try {
-            expect(nextPending).not.toHaveBeenCalled();
             await settleSecond();
-            expect(nextPending).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-                excluding: null,
-                excludingAnsweredRequests: {
-                    address: { serverId: account.serverId, sessionId: 's1' },
-                    occurrences: [
-                        expect.objectContaining({ serverId: account.serverId, sessionId: 's1', requestId: 'toolu_1' }),
-                        expect.objectContaining({ serverId: account.serverId, sessionId: 's1', requestId: 'toolu_2' }),
-                    ],
-                },
-                afterAnswer: true,
-                openItem: expect.any(Function),
-            }));
+            expect(nextPending).not.toHaveBeenCalled();
         } finally {
             unregister();
         }
     });
 
-    it('moves Needs you on once, when a set\'s dismissed question and its sent answer have both settled', async () => {
+    it('stays on the item in Needs you when a set\'s dismissed question and its sent answer have both settled', async () => {
         const { screen, fields, nextPending, unregister, settleSecond } = await renderNeedsYouPaneQuestionSet({ answerAndSend: false });
         try {
             const dismiss = screen.findAll(node => node.props.testID === 'ask-user-question.dismiss' && typeof node.props.onPress === 'function');
             await pressTestInstanceAsync(dismiss[0], 'dismiss the first question of the set');
             await act(async () => {});
-            // The dismissal was accepted and left the list; the set's other question still waits, so Needs you stays.
+            // The dismissal was accepted and left the list; the set's other question still waits.
             expect(sessionAllowWithAnswers).toHaveBeenCalledWith(expect.objectContaining({ id: 'toolu_1', decision: 'reject' }));
             expect(fields()).toHaveLength(1);
             expect(nextPending).not.toHaveBeenCalled();
@@ -2821,7 +2807,7 @@ describe('AskUserQuestionView', () => {
             await act(async () => {});
             expect(nextPending).not.toHaveBeenCalled();
             await settleSecond();
-            expect(nextPending).toHaveBeenCalledOnce();
+            expect(nextPending).not.toHaveBeenCalled();
         } finally {
             unregister();
         }
@@ -2879,7 +2865,7 @@ describe('AskUserQuestionView', () => {
         expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('second draft');
     });
 
-    it('offers the person\'s own words as the last choice and sends them in place of the picked one', async () => {
+    it('keeps a field for the person\'s own words in sight and sends them in place of the picked choice', async () => {
         sessionAllowWithAnswers.mockResolvedValueOnce(undefined);
 
         const screen = await renderView(makeSuggestionsWithFreeformTool());
@@ -2888,19 +2874,18 @@ describe('AskUserQuestionView', () => {
         expect(submitBefore).toBeTruthy();
         expect(submitBefore!.props.disabled).toBe(true);
 
-        // The field stands only once "Other" is chosen, and choosing it lets go of the picked answer.
+        // One answer at a time: writing lets go of the picked choice, and picking one lets go of the words.
         const selected = (option: string) => screen.findByProps({ testID: `ask-user-question.option:0:${option}` }).props.checked;
-        expect(screen.findAllByProps({ testID: 'ask-user-question.freeform:0' })).toHaveLength(0);
+        expect(screen.findAllByProps({ testID: 'ask-user-question.option:0:other' })).toHaveLength(0);
+        const write = (text: string) => act(async () => {
+            changeTextTestInstance(screen.findByProps({ testID: 'ask-user-question.freeform:0' }), text, 'ask-user-question freeform input');
+        });
+        await write('A first thought');
         await pressPressableByLabel(screen, 'Option A');
         expect(selected('0')).toBe(true);
-        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
+        expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('');
+        await write('Custom goal, with commas');
         expect(selected('0')).toBe(false);
-        expect(selected('other')).toBe(true);
-        expect(findPressableByLabel(screen, 'tools.askUserQuestion.submit')!.props.disabled).toBe(true);
-        const input = screen.findByProps({ testID: 'ask-user-question.freeform:0' });
-        await act(async () => {
-            changeTextTestInstance(input, 'Custom goal, with commas', 'ask-user-question freeform input');
-        });
 
         const submitAfter = findPressableByLabel(screen, 'tools.askUserQuestion.submit');
         expect(submitAfter).toBeTruthy();

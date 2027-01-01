@@ -123,6 +123,7 @@ function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): StableJson
     windowsTerminalWindowName: normalizeNonEmptyString(options.windowsTerminalWindowName),
     permissionMode: normalizeNonEmptyString(options.permissionMode),
     nativeSandbox: options.nativeSandbox ?? null,
+    workflowTriggerAsk: options.workflowTriggerAsk ?? null,
     agentModeId: normalizeNonEmptyString(options.agentModeId),
     modelSelection: normalizeModelSelectionForFingerprint(options.modelSelection),
     teamCredentialBindingsHash: options.teamCredentialBindings === undefined

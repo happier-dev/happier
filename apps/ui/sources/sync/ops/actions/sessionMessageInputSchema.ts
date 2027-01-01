@@ -20,7 +20,7 @@ type OccurrenceSchema = {
 const schemasByAccount = new Map<string, { departures: number; sessions: Map<string, OccurrenceSchema> }>();
 const registeredRetirements = new WeakSet<ServerAccountScopeLifetime>();
 
-/** Native host schemas belong to the selected Session occurrence, not to an individual send. */
+/** Reuse the native host schema for sends on the same Session occurrence and surface. */
 export async function readSessionMessageInputSchema(params: Readonly<{
     account: LazyActionAccountContext;
     sessionId: string;
@@ -49,10 +49,13 @@ export async function readSessionMessageInputSchema(params: Readonly<{
     }
     const occurrence = JSON.stringify([machineId, ...hostOccurrence,
         getMachineContributionRegistryProjectionAuthorityRevision({ serverId: account.serverId, machineId })]);
-    let entry = held.sessions.get(sessionId);
+    // Voice knows Send in a form of its own, but the App delivers its message in the ordinary one.
+    const surface = context.surface === 'voice' ? 'ui' : context.surface;
+    const schemaKey = JSON.stringify([sessionId, surface]);
+    let entry = held.sessions.get(schemaKey);
     if (!entry || entry.occurrence !== occurrence) {
         entry = { occurrence };
-        held.sessions.set(sessionId, entry);
+        held.sessions.set(schemaKey, entry);
     }
     if (entry.inputSchema) return entry.inputSchema;
     const selected = entry;
@@ -62,8 +65,7 @@ export async function readSessionMessageInputSchema(params: Readonly<{
         const advertised = await readCompleteActionSpecV1({ actionId: 'session.message.send', includeOutputSchema: false, signal: physicalSignal,
             read: async input => {
                 const result = await execute({ actionId: 'action.spec.get', input,
-                    // Voice knows Send in a form of its own, but the App delivers its message in the ordinary one.
-                    context: { ...context, ...(context.surface === 'voice' ? { surface: 'ui' as const } : {}), signal: physicalSignal },
+                    context: { ...context, surface, signal: physicalSignal },
                     signal: physicalSignal });
                 if (isActionExecuteFailure(result)) throw createActionExecuteFailureError(result);
                 return result;

@@ -30,10 +30,11 @@ vi.mock("openid-client", async () => {
 import { auth } from "@/app/auth/auth";
 import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
 import { db } from "@/storage/db";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { homeGovernanceRoutes } from "./homeGovernanceRoutes";
+import { registerOAuthCallbackRoute } from "@/app/api/routes/connect/oauthExternal/registerOAuthCallbackRoute";
 import { registerTeamIdentityRoutes } from "@/app/teams/identity/registerTeamIdentityRoutes";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import { HOME_PROVIDER_CONTEXT } from "@/app/auth/providers/providerReference";
@@ -41,7 +42,7 @@ import { createIdentityConnectionTestResult } from "@/app/api/routes/connect/oau
 import { OutboundIdentityEndpointError } from "@/app/net/outboundIdentityNetworkPolicy";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
-let harness: LightSqliteHarness;
+let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 let sequence = 0;
 const originalPublicServerUrl = process.env.HAPPIER_PUBLIC_SERVER_URL;
 
@@ -112,7 +113,7 @@ async function readHomeGovernanceInvalidation(accountId: string) {
 
 beforeAll(async () => {
     process.env.HAPPIER_PUBLIC_SERVER_URL = "https://home.example.test";
-    harness = await createLightSqliteHarness({
+    harness = await createDatabaseIntegrationHarness({
         tempDirPrefix: "happier-home-managed-provider-routes-",
         initAuth: true,
         initEncrypt: true,
@@ -526,6 +527,34 @@ describe("Home managed identity-provider routes", () => {
             expect.soft(created.statusCode, created.body).toBe(503);
             expect.soft(created.json()).toMatchObject({ error: "broker_operation_unavailable" });
             expect(await db.identityProviderInstance.count({ where: { ownerTeamId: team.id } })).toBe(0);
+
+            const otherTeam = await db.team.create({ data: { name: "Another Team" } });
+            await db.teamMembership.create({ data: { teamId: otherTeam.id, accountId: owner.id, role: "owner" } });
+            const id = "608fa1fd-0c90-46ce-9101-e9130e66c0ba";
+            const brokerCredential = {
+                v: 1,
+                homeId: "cloud-home",
+                brokerId: "cloud-private",
+                owner: scope,
+                entryDigest: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                permission: {
+                    permissionId: "7b2d4042-308d-4c8f-a9f8-a25c702db5a8",
+                    permissionDigest: "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                },
+                callbackUrl: "https://private.example.test/v1/broker/oauth/callback",
+                returnUrl: `https://home.example.test/v1/oauth/${id}/callback`,
+            };
+            const input = { id, displayName: "Team login", config, brokerCredential };
+            const saved = await post(app, "/v1/identity/providers/create", owner.token, { ...input, owner: scope });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(saved.json()).toMatchObject({ id, owner: scope, brokerCredential });
+            const stored = await db.identityProviderInstance.findUniqueOrThrow({ where: { id } });
+            expect(stored.encryptedSecrets).toBeNull();
+            expect(stored.config).toMatchObject({ brokerCredential });
+            const wrongTeam = await post(app, "/v1/identity/providers/create", owner.token, {
+                ...input, id: "785f4a8f-32c2-465e-808d-f0d40e5c813d", owner: { kind: "team", teamId: otherTeam.id },
+            });
+            expect(wrongTeam.statusCode, wrongTeam.body).toBe(400);
             return;
         }
         expect(created.statusCode, created.body).toBe(200);
@@ -823,6 +852,7 @@ describe("Home managed identity-provider routes", () => {
         });
         try {
             const app = createTestApp();
+            registerOAuthCallbackRoute(app);
             const owner = await createAccount("owner");
             const created = await post(app, "/v1/identity/providers/create", owner.token, {
                 displayName: "Saved address", config, clientSecret: "secret",
@@ -834,9 +864,19 @@ describe("Home managed identity-provider routes", () => {
             const validated = await post(app, "/v1/identity/providers/validate", owner.token, current);
             expect(validated.json()).toMatchObject({ id, callbackUrl });
 
-            const started = await post(app, "/v1/identity/providers/test/start", owner.token, current);
+            const started = await post(app, "/v1/identity/providers/test/start?desktopCallbackScheme=happier", owner.token, current);
             expect(started.statusCode).toBe(200);
-            expect(new URL(started.json().authorizeUrl).searchParams.get("redirect_uri")).toBe(callbackUrl);
+            const authorization = new URL(started.json().authorizeUrl);
+            expect(authorization.searchParams.get("redirect_uri")).toBe(callbackUrl);
+            const query = new URLSearchParams({ state: authorization.searchParams.get("state")!, error: "access_denied" });
+            const returned = await app.inject({ method: "GET", url: `${new URL(callbackUrl).pathname}?${query}` });
+            expect(returned.statusCode).toBe(302);
+            const appReturn = new URL(returned.headers.location as string);
+            expect(appReturn.protocol).toBe("happier:");
+            expect(appReturn.hostname).toBe("oauth");
+            expect(appReturn.pathname).toBe(`/${id}`);
+            expect(appReturn.searchParams.get("purpose")).toBe("identity_connection_test");
+            expect(appReturn.searchParams.get("error")).toBeTruthy();
 
             const runtime = await resolveOAuthRuntimeById(
                 await readHomeConfigEnv(), id, HOME_PROVIDER_CONTEXT, "identity_connection_test",

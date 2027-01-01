@@ -22,8 +22,8 @@ describe("validateMachineReplacement Machine kind eligibility", () => {
 
 describe("validateMachineReplacement Account-owned installation changes", () => {
     const oldMachine = { id: "old", accountId: "owner", active: false, revokedAt: null,
-        installationId: "old-installation", installationPublicKey: new Uint8Array([1]), contentPublicKeyFingerprint: "account-key" };
-    const replacementMachine = { ...oldMachine, id: "new", installationId: "fresh-installation", installationPublicKey: new Uint8Array([2]) };
+        installationId: "old-installation", installationMlDsa65PublicKey: new Uint8Array([1]), contentPublicKeyFingerprint: "account-key" };
+    const replacementMachine = { ...oldMachine, id: "new", installationId: "fresh-installation", installationMlDsa65PublicKey: new Uint8Array([2]) };
 
     const validate = (target: MachineReplacementRow) =>
         validateMachineReplacement({ accountId: oldMachine.accountId, oldMachine, replacementMachine: target,

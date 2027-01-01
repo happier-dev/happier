@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import {
@@ -25,6 +26,8 @@ import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext }
 import { applyAcknowledgedNotificationChannelCatalog } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import type { NotificationChannelCatalogProjection } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
+
+const notificationChannelCatalogAnswer = answerReader(NotificationChannelCatalogReadResponseV1Schema);
 
 const NOTIFICATION_CHANNELS_CACHE_NAMESPACE = 'notification-channels-v1';
 
@@ -103,7 +106,7 @@ export async function readNotificationChannelCatalogRowInContext(context: Notifi
         if (!response.ok) throw new NotificationChannelCatalogOperationError(response.status === 401 ? 'unauthorized'
             : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
             await homeDomainReadResponseError(response, 'Notification channel migration census is unavailable'));
-        const row = NotificationChannelCatalogReadResponseV1Schema.safeParse(await response.json());
+        const row = notificationChannelCatalogAnswer.safeParse(await response.json());
         requireCurrent(context);
         signal?.throwIfAborted();
         if (!row.success) throw new NotificationChannelCatalogOperationError('invalid-stored-content', row.error);
@@ -128,7 +131,7 @@ export async function readNotificationChannelCatalogRowInContext(context: Notifi
                 : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
                 await homeDomainReadResponseError(response, 'Notification channel migration census is unavailable'));
         }
-        const row = NotificationChannelCatalogReadResponseV1Schema.safeParse(await response.json());
+        const row = notificationChannelCatalogAnswer.safeParse(await response.json());
         if (!row.success) throw new NotificationChannelCatalogOperationError('invalid-stored-content', row.error);
         const etag = response.headers?.get?.('etag')?.trim();
         if (isRequestCurrent()) writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: row.data } : null);

@@ -1,3 +1,4 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import {
     MachineSessionSecretGrantSubjectV1Schema,
@@ -12,15 +13,16 @@ import {
     type SessionSecretGrantResultV1,
     type SessionSecretGrantWithheldV1,
 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isConnectedServiceCredentialHealthStatusUsable } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { ScopedWorkProofsV1Schema } from '@happier-dev/protocol/crypto/accountKeyProofCreationV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
+import { readSessionMachineEnvelopeInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx } from '@/app/api/socket/sessionScopedBinding';
@@ -37,6 +39,7 @@ import { verifyCurrentExternalActionPrincipalInTx } from '@/app/auth/externalAct
 import { eventRouter } from '@/app/events/eventRouter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { requiresDirectModelInstallationGrantInTx } from '@/app/session/secretGrants/directModelChange';
 import { readStoredSessionMachineBinding, writeSessionRuntimeMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { retirePendingNativeAnswersForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { moveWaitingInputsToMachineInTx } from '@/app/session/pending/retainedPendingContext';
@@ -116,11 +119,12 @@ function readScopedWorkGrantContent(value: string) {
 
 function storedSessionSubject(row: GrantRow): MachineSessionSecretGrantSubjectV1 | null {
     // What a start itself brought has no locator of its own, so the row's key says which kind it is.
-    return readStoredSessionSubject(row, 'startEnvironment') ?? readStoredSessionSubject(row, 'startSkills') ?? readStoredSessionSubject(row, 'startProject')
-        ?? readStoredSessionSubject(row, 'requesterSignIn');
+    return readStoredSessionSubject(row, { kind: 'startEnvironment' }) ?? readStoredSessionSubject(row, { kind: 'startSkills' })
+        ?? readStoredSessionSubject(row, { kind: 'startProject' }) ?? readStoredSessionSubject(row, { kind: 'requesterSignIn' })
+        ?? (row.name === null ? null : readStoredSessionSubject(row, { kind: 'discussion', discussionId: row.name }));
 }
 
-function readStoredSessionSubject(row: GrantRow, startKind: 'startEnvironment' | 'startSkills' | 'startProject' | 'requesterSignIn'): MachineSessionSecretGrantSubjectV1 | null {
+function readStoredSessionSubject(row: GrantRow, withoutLocator: MachineSessionSecretGrantSubjectV1['credential']): MachineSessionSecretGrantSubjectV1 | null {
     const parsed = MachineSessionSecretGrantSubjectV1Schema.safeParse({
         v: 1, kind: row.kind, machineId: row.machineId, installationId: row.installationId, sessionId: row.sessionId,
         credential: row.teamCredentialResourceId !== null
@@ -130,7 +134,7 @@ function readStoredSessionSubject(row: GrantRow, startKind: 'startEnvironment' |
                     accountId: row.connectedAccountId }
                 : row.resourceId !== null
                     ? { kind: 'savedSecret', resourceId: row.resourceId, resourceRevision: row.resourceRevision }
-                    : { kind: startKind },
+                    : withoutLocator,
     });
     return parsed.success && machineSecretGrantStorageKey(parsed.data) === row.subjectKey ? parsed.data : null;
 }
@@ -138,6 +142,8 @@ function readStoredSessionSubject(row: GrantRow, startKind: 'startEnvironment' |
 /** Proved installations can access grants only for their current Session binding. */
 export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     accountId: string; presentUserIssuer: boolean; installedReaderAccountId?: string;
+    /** A verified present person at the App's own sign-in. */
+    attachedSavedSecretIssuer?: boolean;
     restrictedSpawnPublicationProof?: string;
     requesterSignInIssuerEpoch?: number;
     /**
@@ -145,6 +151,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
      * Machine: it publishes only what its own signed start proves.
      */
     machineSignInId?: string;
+    /** A Machine's own CLI sign-in at Agent authority. Only its Home-admitted spawn can publish. */
+    agentMachineSignInId?: string;
     /** The computer enrolled for one Workflow Run, admitted for a step Session of that Run it just started. */
     enrolledStepIssuer?: boolean;
     /** The Home itself, for the saved secrets a start by the person's own API key names. */
@@ -165,7 +173,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     }
     let issued = request.operation === 'set' ? request.grants : [];
     if (request.operation === 'set' || request.operation === 'pick') {
-        if (!actor.presentUserIssuer && !((actor.machineSignInId || actor.enrolledStepIssuer || actor.apiTokenStartIssuer) && actor.restrictedSpawnPublicationProof)) {
+        if (!actor.presentUserIssuer && !(actor.restrictedSpawnPublicationProof
+            && (actor.machineSignInId || actor.agentMachineSignInId || actor.enrolledStepIssuer || actor.apiTokenStartIssuer))) {
             return failure('machine_unavailable');
         }
         await acquireAccountAndSessionFencesInTx(tx, {
@@ -191,13 +200,16 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (recipient.status !== 'available'
             || recipient.recipient.installationId !== target.installationId
             || recipient.recipient.accountId !== admission.custodianAccountId) return failure('machine_unavailable');
-        if (issued.some(grant => grant.credential.kind === 'followSource' || !exactTarget(grant))) return failure('grant_invalid');
+        // A Follow relation and an invitation to a Discussion bring their own keys.
+        if (issued.some(grant => grant.credential.kind === 'followSource' || grant.credential.kind === 'discussion' || !exactTarget(grant))) return failure('grant_invalid');
+        const selectsAttachedSavedSecrets = actor.attachedSavedSecretIssuer && !publicationProof
+            && session.originKind !== 'run_step' && session.encryptionMode === 'e2ee'
+            && issued.length > 0 && issued.every(({ credential }) => credential.kind === 'savedSecret');
+        const placement = changesAttachedSelection || selectsAttachedSavedSecrets ? readStoredSessionMachineBinding(session) : undefined;
+        const attachedForeignInstallation = admission.custodianAccountId !== actorAccountId && placement?.machineId === target.machineId
+            && placement.installationId === target.installationId && placement.homeId === recipient.recipient.homeId;
         if (changesAttachedSelection) {
-            const placement = readStoredSessionMachineBinding(session);
-            if (admission.custodianAccountId === actorAccountId || placement?.machineId !== target.machineId
-                || placement.installationId !== target.installationId || placement.homeId !== recipient.recipient.homeId) {
-                return failure('machine_unavailable');
-            }
+            if (!attachedForeignInstallation) return failure('machine_unavailable');
             if (request.operation !== 'set' || request.requesterSignInId !== undefined) return failure('grant_invalid');
             if (accountPick) {
                 const mode = session.account && resolveEffectiveAccountEncryptionModeFromAccountRow(session.account);
@@ -217,11 +229,17 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
 
         const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accessClass: true } });
         let signedPublication = false;
+        let signedStepTeamModel = false;
+        let heldWorkflowBrokerPick = false;
         let signedMove: { homeId: string; fromMachineId: string; fromInstallationId: string } | undefined;
         if (publicationProof && (admission.custodianAccountId !== actorAccountId || machine?.accessClass === 'restricted')
             && session.runtimeMachineTarget != null) {
             const placement = readStoredSessionMachineBinding(session);
             const claims = placement && await auth.verifyExternalActionExecutionAuthorizationClaims(publicationProof);
+            const publisherSignInId = claims?.restrictedSpawnPublisherSignInId;
+            if (publisherSignInId !== undefined && publisherSignInId !== actor.agentMachineSignInId) {
+                return failure('machine_unavailable');
+            }
             const binding = claims?.binding;
             const start = binding && readRestrictedSpawnSessionIdentityV1(binding);
             const moves = binding?.movesSession;
@@ -230,7 +248,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             const leaves = placement && moves && !alreadyThere
                 && placement.machineId === moves.fromMachineId && placement.installationId === moves.fromInstallationId;
             if (placement && binding && start && 'authentication' in binding
-                && (binding.authentication.kind === 'account' && actor.presentUserIssuer
+                && (publisherSignInId !== undefined
+                    || binding.authentication.kind === 'account' && actor.presentUserIssuer
                     || actor.enrolledStepIssuer && binding.enrolledWorkflowRunStep !== undefined
                     // A key taken back since the start hands out nothing more.
                     || actor.apiTokenStartIssuer && binding.startedByApiTokenId !== undefined && await auth.verifyCurrentApiTokenPrincipal({
@@ -256,6 +275,21 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 }) : null;
                 signedPublication = binding.accountEncryptionMode === 'plain'
                     || Boolean(binding.restrictedSessionSpawnCodec && key?.machineEnvelope);
+                if (signedPublication && request.operation === 'pick') {
+                    const [pick] = request.teamCredentialBindings;
+                    if (request.teamCredentialBindings.length === 1 && pick?.slot.kind === 'provider_model'
+                        && pick.resourceId !== null && pick.deliveryMode === 'brokered' && pick.nativeDelivery === undefined) {
+                        const model = binding.enrolledWorkflowRunStep?.teamModel;
+                        signedStepTeamModel = Boolean(actor.enrolledStepIssuer && model
+                            && pick.resourceId === model.resourceId && pick.teamId === model.teamId
+                            && sameStrictJsonValue(pick.providerModelSelection, { agentTargetKey: model.agentTargetKey, modelId: model.modelId }));
+                        // A held Full step publishes under the requester's sign-in. Its saved choice names the model,
+                        // and the usual binding writer accepts the current resource only while that model is still shared.
+                        heldWorkflowBrokerPick = session.originKind === 'run_step' && !moves && binding.sealsRequesterSignIn === true
+                            && binding.authentication.kind === 'terminal' && actor.machineSignInId !== undefined
+                            && pick.providerModelSelection !== undefined;
+                    }
+                }
                 if (signedPublication && leaves) {
                     signedMove = { homeId: placement.homeId, fromMachineId: moves.fromMachineId, fromInstallationId: moves.fromInstallationId };
                 }
@@ -286,22 +320,29 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 expectedAccountMode: 'e2ee', signInId: requesterSignInId }))) return failure('grant_invalid');
         const renews = mayRenew && issued.every(grant => isSignIn(grant) || (grant.credential.kind === 'savedSecret' ? changedSecrets.has(grant.credential.resourceId)
             : isRenewed(grant) && stored.has(machineSecretGrantStorageKey(grant))));
-        // A Full Machine receives grants at birth, at renewal or when the person picks an exact account for their attached Session.
         if ((machine?.accessClass !== 'restricted' || !actor.presentUserIssuer) && !signedPublication && !renews && !picksConnectedAccount) {
-            return failure('machine_unavailable');
+            // The guest can lend a newly selected Saved Secret to the installation that holds their protected Session.
+            // A Workflow step's grant authority belongs to its finite Run.
+            if (!selectsAttachedSavedSecrets || !placement || !attachedForeignInstallation
+                || !await readSessionMachineEnvelopeInTx(tx, { accountId: actorAccountId, machineId, sessionId: session.id })
+                || !await requiresDirectModelInstallationGrantInTx(tx, placement)) {
+                return failure('machine_unavailable');
+            }
         }
         const takesAccounts = signedPublication || admission.custodianAccountId === actorAccountId || picksConnectedAccount;
         if (!takesAccounts && !renews && issued.some(({ credential }) => credential.kind !== 'savedSecret')) return failure('grant_invalid');
         if (request.operation === 'pick') {
             // Another person's Machine sends the birth, so the member's own request records their Team picks.
             // It publishes nothing: the member's device opens each direct one for this Session, then `set` carries the grants.
-            // A brokered model has no grant; the Machine reaches it with the member's sign-in.
+            // A brokered model has no secret grant. An enrolled installation can record only the model lent to this step.
+            if (actor.enrolledStepIssuer && !signedStepTeamModel) return failure('grant_invalid', 'authentication_unavailable');
             if (!takesAccounts || request.teamCredentialBindings.some(pick => pick.resourceId === null || pick.teamId === undefined
                 || pick.deliveryMode !== 'direct' && !(pick.slot.kind === 'provider_model' && pick.deliveryMode === 'brokered'))) {
                 return failure('grant_invalid');
             }
             const picked = await writeSessionTeamCredentialBindingsInTx(tx, { sessionId: target.sessionId,
-                accountId: actorAccountId, intents: request.teamCredentialBindings, authentication: actor.authentication });
+                accountId: actorAccountId, intents: request.teamCredentialBindings, authentication: actor.authentication,
+                useCurrentWorkflowModelRevision: signedStepTeamModel || heldWorkflowBrokerPick });
             return picked.ok ? { ok: true, grants: [] } : failure('grant_invalid', picked.reason);
         }
 
@@ -312,7 +353,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
 
         const optionalAccounts = request.optionalConnectedAccounts ?? [];
         if (optionalAccounts.length && (!signedPublication || signedMove || !actor.presentUserIssuer || actor.machineSignInId
-            || admission.custodianAccountId === actorAccountId || session.encryptionMode !== 'e2ee' || changesAttachedSelection
+            || admission.custodianAccountId === actorAccountId || changesAttachedSelection
             || optionalAccounts.some(account => !issued.some(({ credential }) => credential.kind === 'connectedService'
                 && sameQualifiedConnectedAccountRef(account, credential))))) return failure('grant_invalid');
 
@@ -466,12 +507,12 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     // Home attributes the birth to the requester and authenticates the installed reader as its separate custodian.
     const installationAccountId = actor.installedReaderAccountId ?? actorAccountId;
     const machine = await tx.machine.findUnique({ where: { id: request.machineId }, select: {
-        accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
+        accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true } });
     if (!machine || machine.accountId !== installationAccountId || machine.revokedAt || machine.replacedByMachineId
-        || machine.installationId !== request.installationId || !machine.installationPublicKey) return failure('machine_unavailable');
+        || machine.installationId !== request.installationId || !machine.installationMlDsa65PublicKey) return failure('machine_unavailable');
 
     const { proof, ...body } = request;
-    if (!verifyMachineInstallationProof({ proof, publicKey: machine.installationPublicKey, payload: { version: 1,
+    if (!verifyMachineInstallationProof({ proof, publicKey: machine.installationMlDsa65PublicKey, payload: { version: 1,
         accountId: installationAccountId, machineId: request.machineId, installationId: request.installationId,
         sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } } })) {
         return failure('machine_unavailable');
@@ -573,7 +614,25 @@ export async function readSessionProjectSelectionInTx(tx: Tx, input: Readonly<{
     const session = await tx.session.findUnique({ where: { id: input.sessionId },
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true } });
     if (!session || session.accountId !== input.accountId) return null;
-    const target = readStoredSessionMachineBinding(session);
+    let target = readStoredSessionMachineBinding(session);
+    if (!target) {
+        const keys = await tx.accessKey.findMany({ where: { accountId: input.accountId, sessionId: input.sessionId },
+            select: { machineId: true } });
+        const current: Array<{
+            machineId: string;
+            admission: NonNullable<Awaited<ReturnType<typeof readCurrentAttachedRunMachineAdmissionInTx>>>;
+        }> = [];
+        for (const key of keys) {
+            const admission = await readCurrentAttachedRunMachineAdmissionInTx({ tx, ...input, machineId: key.machineId, currentAccessOnly: true });
+            if (admission) current.push({ machineId: key.machineId, admission });
+        }
+        if (current.length === 1 && current[0].admission.custodianAccountId !== input.accountId) {
+            const homeId = await readCurrentServerIdentityId(process.env, tx);
+            if (!homeId) return null;
+            target = { homeId, accountId: input.accountId, sessionId: input.sessionId,
+                machineId: current[0].machineId, installationId: current[0].admission.installationId };
+        }
+    }
     if (!target) return null;
     const { machineId, installationId } = target;
     const admission = await readCurrentAttachedRunMachineAdmissionInTx({ tx, ...input, machineId, currentAccessOnly: true });
@@ -586,7 +645,8 @@ export async function readSessionProjectSelectionInTx(tx: Tx, input: Readonly<{
     const project = row ? readSessionProjectGrantContent(row)?.project : undefined;
     const workspaceRef = project && await isSessionGrantProjectAvailableInTx(tx, { ...input, machineId, project }) ? project : null;
     const hasProject = workspaceRef !== null || Boolean(row?.name === null && row.contentEnvelope);
-    return { ...installation, machineId, installationId, workspaceRef, hasProject };
+    return { ...installation, machineId, installationId, workspaceRef, hasProject,
+        ...(await hasFullGuestSignInAccessInTx(tx, { machineId, accountId: input.accountId }) ? {} : { accessRestricted: true as const }) };
 }
 
 async function readLentInstallationInTx(tx: Tx, input: Readonly<{
@@ -594,9 +654,9 @@ async function readLentInstallationInTx(tx: Tx, input: Readonly<{
 }>): Promise<Pick<SessionLentAccountsV1, 'homeId' | 'custodianAccountId' | 'installation'> | null> {
     const { machineId, installationId } = input;
     const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accountId: true, accessClass: true, revokedAt: true,
-        replacedByMachineId: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true } });
+        replacedByMachineId: true, installationId: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true, installationBinding: true } });
     const recipient = machine && projectMachineInstallationRecipient(machine);
-    if (!machine || !recipient || !machine.installationPublicKey || machine.installationId !== installationId
+    if (!machine || !recipient || !machine.installationMlDsa65PublicKey || machine.installationId !== installationId
         || machine.revokedAt || machine.replacedByMachineId || machine.accountId === input.accountId
         || (input.admittedCustodianAccountId ? machine.accountId !== input.admittedCustodianAccountId
             : !await resolveEffectiveMachineAccessClassInTx(tx, { machineId, actorAccountId: input.accountId }))) return null;
@@ -605,7 +665,7 @@ async function readLentInstallationInTx(tx: Tx, input: Readonly<{
     if (!homeId) return null;
     return { homeId, custodianAccountId: machine.accountId,
         installation: { installationId, accessClass: machine.accessClass,
-            installationPublicKey: encodeBase64(machine.installationPublicKey, 'base64url'), ...recipient,
+            installationMlDsa65PublicKey: encodeBase64(machine.installationMlDsa65PublicKey, 'base64url'), ...recipient,
             // The guest's device verifies this signed key itself; the Home's own verified projection stays here.
             ...(custodian ? { custodianRecipient: { signedXWingRecipient: custodian.signedXWingRecipient,
                 recipientEd25519Pk: custodian.recipientEd25519Pk } } : {}) } };

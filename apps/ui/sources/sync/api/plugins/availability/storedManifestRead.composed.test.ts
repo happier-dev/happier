@@ -289,7 +289,8 @@ describe('stored manifest Account Availability read', () => {
             await expect(reader.ensureAutomationEventDeclarations({ pluginId: selected.pluginId, machineId: 'machine-a' }))
                 .rejects.toMatchObject({ code: 'plugin_availability_invalid_response' });
             expect(reader.readCurrentAutomationEventContribution(selected)).toBeNull();
-            expect(fullParses).toHaveBeenCalledTimes(1);
+            // A refused answer is read once more, without the fields this release doesn't know.
+            expect(fullParses).toHaveBeenCalledTimes(2);
             expect(reader.readInstalledPlugins()).toMatchObject({ kind: 'available' });
         } finally { fullParses.mockRestore(); }
     });
@@ -393,7 +394,8 @@ describe('stored manifest Account Availability read', () => {
             manifest = { ...manifest, version: 'invalid-semver' };
             revision += 1;
             await expect(hydrator.refresh()).rejects.toMatchObject({ code: 'plugin_availability_invalid_response' });
-            expect(fullParses).toHaveBeenCalledTimes(3);
+            // A refused answer is read once more, without the fields this release doesn't know.
+            expect(fullParses).toHaveBeenCalledTimes(4);
         } finally { fullParses.mockRestore(); }
     });
 

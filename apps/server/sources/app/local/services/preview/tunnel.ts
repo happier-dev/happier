@@ -125,7 +125,7 @@ export function createLocalServicePreviewTunnelOpener(
             return existing;
         }
 
-        const signing = resolvePeerMediationGrantSigningConfig(input.env, nowMs());
+        const signing = resolvePeerMediationGrantSigningConfig(input.env);
         if (!signing.ok) {
             throw createTunnelUnavailableError("grant_signing_unavailable");
         }

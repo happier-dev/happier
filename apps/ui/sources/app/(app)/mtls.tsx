@@ -8,8 +8,11 @@ import { useAuth, type HomeCredentialTarget } from '@/auth/context/AuthContext';
 import { confirmCertificateAccountCreation, readCertificateAccountCreationChallenge } from '@/auth/flows/homeCertificateSignIn';
 import { completeMtlsTeamConnect } from '@/auth/flows/completeMtlsTeamConnect';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
+import { readReportedHomeAddress } from '@/auth/flows/challenge';
+import { readContactedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import { completeMtlsIdentityBrowserReturn, MTLS_IDENTITY_BROWSER_RETURN_PARAM } from '@/auth/flows/mtlsBrowserHandoff';
 import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { reviewSavedAccountKeyBeforeCreation } from '@/components/account/confirmAccountKeyDiscard';
 import { completeHomeCredentialAuthentication, discloseProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { encodeBase64 } from '@/encryption/base64';
 import { createAuthenticationFailure, isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
@@ -93,6 +96,9 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
                 subtitle: t(problem.code === 'relays_missing' ? 'connect.browserHomeUnreachable' : 'connectedServices.errors.accountAuthenticationUnavailable'),
             };
         case 'unverified-home':
+            if (problem.code === 'identity_mismatch' && home) {
+                return { title: t('errors.homeAddressMismatchTitle'), subtitle: t('errors.homeIdentityMismatch', { home }) };
+            }
             return {
                 title: t('welcome.homeSignInRefusedTitle'),
                 subtitle: t('errors.homeAddressNotConfirmed', { home: home ?? t('settingsAccount.thisHome') }),
@@ -233,7 +239,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     };
                 };
                 const currentProfileAddress = () => getSavedHomeConnectionAddress(readCarrierTarget()).replace(/\/+$/, '');
-                // The pending sign-in names the Home's own address; its requests go to the one the person kept.
+                // Bind continuation custody to this Home and its saved contact address.
                 const address = currentProfileAddress();
                 const ownAddress = getServerProfileById(serverId)?.serverUrl.replace(/\/+$/, '');
                 if (serverUrl !== address && serverUrl !== ownAddress) {
@@ -312,12 +318,13 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 const acquired = await acquireAccountServiceAuthTransport({
                     ...carrierTarget,
                     certificateScope: 'home',
-                    ...(teamConnect ? { savedAddress: address, signal: controller.signal } : {}),
+                    ...(teamConnect ? { signal: controller.signal } : {}),
                 });
                 closeTransport = acquired.close;
                 if (!await ownsContinuation() || currentProfileAddress() !== address) return;
                 const requestAtTarget = createServerFetchAtEndpoint({
-                    endpointUrl: address,
+                    // The Home's own address is how a kept HTTP address is compared before a saved sign-in goes there.
+                    endpointUrl: existing ? carrierTarget.canonicalServerUrl : address,
                     serverId,
                     ...acquired.transport,
                     runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
@@ -416,14 +423,18 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 let res = await claim();
                 let { json, bodyFailure } = await readClaimBody(res);
                 if (!await ownsContinuation() || currentProfileAddress() !== address) return;
+                let reviewedCredentials: AuthCredentials | null | undefined;
                 const creationChallenge = !keyedEnrollment && readCertificateAccountCreationChallenge(res.status, json);
                 if (creationChallenge) {
                     const accepted = await confirmCertificateAccountCreation('plain', controller.signal, creationChallenge);
                     if (!await ownsContinuation() || currentProfileAddress() !== address) return;
-                    if (!accepted) {
-                        if (await clearExact() && mounted) replaceAdmitted(admitInternalRouteHref(failureReturnTo));
+                    const isCurrent = async () => currentProfileAddress() === address && await ownsContinuation();
+                    const review = accepted ? await reviewSavedAccountKeyBeforeCreation(target, isCurrent) : null;
+                    if (!review) {
+                        if (await isCurrent() && await clearExact() && mounted) replaceAdmitted(admitInternalRouteHref(failureReturnTo));
                         return;
                     }
+                    reviewedCredentials = review.reviewedCredentials;
                     res = await claim(true);
                     ({ json, bodyFailure } = await readClaimBody(res));
                     if (!await ownsContinuation() || currentProfileAddress() !== address) return;
@@ -446,6 +457,10 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                             ...acquired.transport,
                             runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
                         },
+                        contactedAddress: readContactedHomeAddress(requestAtTarget, acquired.transport.homeCarrier),
+                        readReportedAddress: () => readReportedHomeAddress((path, init, requestOptions) => requestAtTarget(
+                            path, { ...init, signal: controller.signal, redirect: 'error' }, requestOptions,
+                        )),
                         current: async () => currentProfileAddress() === address && await ownsContinuation(),
                         confirmTeamInvitation: json.teamInvitation === true,
                         onDeclined: async () => {
@@ -463,6 +478,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         signal: controller.signal,
                     });
                     if (!completion) return;
+                    reviewedCredentials = completion.reviewedCredentials;
                     if ('response' in completion.answer) {
                         ({ response: res, json } = completion.answer);
                         // The answer is final here: an unreadable one was already followed by a sign-in with the new key.
@@ -557,7 +573,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     // Credential completion now owns disclosure, including an adoption failure.
                     committedRecovery = undefined;
                     await completeHomeCredentialAuthentication({
-                        outcome: { credentials, recoverySecret },
+                        outcome: { credentials, recoverySecret, reviewedCredentials },
                         signInMethodId: 'mtls',
                         target,
                         loginWithCredentials: signIn,
@@ -566,7 +582,9 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     });
                 } else await presentFirstKeyCredentialLifecycle({
                     run: async () =>
-                        await signIn(credentials, { target, signInMethodId: 'mtls' }),
+                        await signIn(credentials, {
+                            target, signInMethodId: 'mtls', ...(reviewedCredentials !== undefined ? { reviewedCredentials } : {}),
+                        }),
                     onCompleted: finishCredentialCustody,
                     onFinishCompleted: finishCredentialCustody,
                 });

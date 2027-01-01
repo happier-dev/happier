@@ -419,7 +419,7 @@ export default {
         { icon: 'lock', href: '#ops-tabs', title: 'Happier Backup Vault', text: 'Back up to your own space on Backblaze B2 with a short-lived access key. The backup password stays on your machine, and after the first backup the app reminds you to save the recovery phrase. If a subscription lapses, your backups stay readable for 30 days.' },
         { icon: 'pulse', href: '#ops-tabs', title: 'Production telemetry', text: 'Traces, logs, metrics, errors and the cost of your app’s AI calls on Linux with Docker. Errors arrive in PRs & Issues.' },
         { icon: 'file', href: '#ops-tabs', title: 'An agent prepares the repository', text: 'Claude Code, Codex or Antigravity opens a pull request with your Dockerfile, compose.yaml and health check.' },
-        { icon: 'terminal', href: '#under-the-hood', title: 'GitHub Actions and Git triggers', text: 'Generate a GitHub Actions step with a token for one environment, or deploy on every push.' },
+        { icon: 'terminal', href: '#under-the-hood', title: 'GitHub Actions and Git triggers', text: 'Generate a GitHub Actions step with a token for one environment, or deploy on every push, even while your computer is off.' },
         { icon: 'team', href: '#under-the-hood', title: 'Who may deploy', text: 'Managers, members or the people you choose, for each environment, with approvals for each action.' },
         { icon: 'rocket', href: '#journey', title: 'Describe your app', text: 'Say what you want in plain words and get up to three checked setups, with dated plan facts.' },
         { icon: 'agent', href: '#describe-app', title: 'Deploy from any session', text: 'Ask any coding agent to build, to deploy, or to find out why a release failed.' },

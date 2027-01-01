@@ -101,7 +101,7 @@ import {
   removeGithubPullRequestReviewers,
   requestGithubPullRequestReviewers,
 } from './mutations/reviewers.js';
-import { setGithubReviewThreadResolution } from './mutations/reviewThread.js';
+import { answerGithubReviewThread, setGithubReviewThreadResolution } from './mutations/reviewThread.js';
 import { createGithubComment, deleteGithubComment, editGithubComment } from './mutations/comments.js';
 import { openGithubTriageClient, resolveGithubTriageInstance } from './operations.js';
 import { parseGithubRoutingToken } from './locator.js';
@@ -758,7 +758,7 @@ export async function setGithubPullRequestThreadResolutionAction(
   }, { client: admitted.client, now: Date.now, signal: admitted.signal });
 }
 
-/** Posts one new conversation comment on this issue or pull request. */
+/** Posts one new conversation comment on this issue or pull request, or one answer in a review thread. */
 export async function createGithubCommentAction(
   input: unknown,
   context: GithubTriageInvocationContext,
@@ -770,11 +770,14 @@ export async function createGithubCommentAction(
     instance: request.instance,
     localRef: request.localRef,
     routingToken: request.routingToken,
-    admissibleKinds: ['issue', 'pull-request'],
+    // A review thread hangs on a pull request's diff; an issue has none.
+    admissibleKinds: request.threadId === undefined ? ['issue', 'pull-request'] : ['pull-request'],
   }, context);
   if (!admitted.ok) return failed(admitted.failure);
-  return await createGithubComment({ localRef: admitted.localRef, route: admitted.route, body: request.body },
-    { client: admitted.client, now: Date.now, signal: admitted.signal });
+  const dependencies = { client: admitted.client, now: Date.now, signal: admitted.signal };
+  return request.threadId === undefined
+    ? await createGithubComment({ localRef: admitted.localRef, route: admitted.route, body: request.body }, dependencies)
+    : await answerGithubReviewThread({ localRef: admitted.localRef, threadId: request.threadId, body: request.body }, dependencies);
 }
 
 /** Edits one existing comment body on this entry; GitHub decides who may. */

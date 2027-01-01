@@ -19,6 +19,7 @@ import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.
 import { SessionPlacementSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { WorkflowPoolPlacementV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
+import { WorkSpendingLimitV1Schema } from '../usage/workSpendingLimitV1.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { StrictJsonValueSchema, isJsonObject } from '../json/strictJsonValue.js';
 import { LeveledSettingChoicesV1Schema } from '../teams/leveledSettingChoicesV1.js';
@@ -39,10 +40,16 @@ export {
   type AutomationDefinitionDisplayV1,
 } from './automationDefinitionDisplayV1.js';
 
-import { AutomationWorkflowTriggerContextV1Schema, visibleTeamIdSchema } from './automationWorkflowTriggerContextV1.js';
+import { OptionalWorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { AutomationWorkflowTriggerContextV1Schema } from './automationWorkflowTriggerContextV1.js';
 export { AutomationWorkflowTriggerContextV1Schema } from './automationWorkflowTriggerContextV1.js';
 
 const UTF8_ENCODER = new TextEncoder();
+
+// The standalone Workflow start settles a reached limit through the schedule pause disposition.
+export const StandaloneScheduleSpendingLimitV1Schema = lazyZodSchema(() =>
+  WorkSpendingLimitV1Schema.check(z.refine(limit => limit.period.kind === 'month' && limit.response === 'pause',
+    'A standalone Workflow schedule uses a monthly pause limit')));
 
 
 /** Server-visible structural relationship; never private Workflow content. */
@@ -78,6 +85,10 @@ export const AutomationObservationOnlyDraftV1Schema = lazyZodSchema(() =>
 /** Non-executable Event enrollment, stored by the existing Definition revision owner. */
 export const AutomationObservationOnlyDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
   ...observationFields(),
+  // Historical reviews retain a permission reference after Home drops its execution input.
+  brokerDelivery: z.optional(z.extend(BrokerDataViewDeliveryPinV1Schema, {
+    input: z.optional(BrokerDataViewDeliveryPinV1Schema.shape.input),
+  })),
   templateVersion: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
 }).check(z.refine(hasSingleViewDelivery)));
 export type AutomationObservationOnlyDefinitionV1 = z.infer<typeof AutomationObservationOnlyDefinitionV1Schema>;
@@ -94,6 +105,7 @@ export function parseAutomationObservationOnlyDefinitionV1(serialized: unknown):
 export const AutomationDeploymentTriggerFilterV1Schema = lazyZodSchema(() => z.strictObject({
   branch: z.optional(z.string().check(z.minLength(1))),
   paths: z.optional(z.array(z.string().check(z.minLength(1)))),
+  brokerManaged: z.optional(z.literal(true)),
 }));
 export const AutomationDeploymentTriggerV1Schema = lazyZodSchema(() => z.strictObject({
   triggerId: AutomationTriggerIdSchema,
@@ -136,6 +148,10 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
   testSelection: z.optional(WorkflowTriggerTestSelectionV1Schema),
   /** Lifetime Session selected when this Trigger was saved. Earlier definitions omit it. */
   scopeSessionId: z.optional(z.string().check(z.minLength(1))),
+  /** The explicit Session in a scheduled Repeat supplies execution placement. */
+  selectedSessionId: z.optional(preservedBoundedNfcString(191, 'Session ids')),
+  /** The schedule uses its lifetime Session only as the report address. */
+  reportOnly: z.optional(z.literal(true)),
   /** Preview Environment selected when this Trigger was saved, including whose it is. */
   deploymentPreview: z.optional(z.strictObject({
     ...DeploymentPreviewTemplateRefV1Schema.shape,
@@ -169,6 +185,7 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
     owner: ArtifactOwnerV1Schema,
   })),
   deploymentTriggers: z.optional(z.array(AutomationDeploymentTriggerV1Schema)),
+  spendingLimits: z.optional(z.record(AutomationTriggerIdSchema, StandaloneScheduleSpendingLimitV1Schema)),
   /** Host-produced person consent; never an authored trigger operand. */
   actionApprovals: z.optional(z.array(z.strictObject({
     triggerId: AutomationTriggerIdSchema,
@@ -191,13 +208,13 @@ export const AutomationStoredWorkflowDefinitionV2ReadSchema: typeof AutomationSt
  * context and an inline target's definition. Workflow references resolve live
  * at claim and are never copied into this payload.
  */
-function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema: z.ZodMiniType<{ workspace?: unknown }>) {
+function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema: z.ZodMiniType<{ workspace?: unknown; reportOnly?: true; selectedSessionId?: string }>) {
   return z.strictObject({
     v: z.literal(2),
     templateVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
     workflow: AutomationStoredContentEnvelopeV1Schema,
-    /** Account triggers that take their Machine from an Action invocation or the source Session. */
-    placement: z.optional(z.enum(['action_invocation', 'source_session'])),
+    /** Account triggers whose execution does not come from a saved Workflow Machine. */
+    placement: z.optional(z.enum(['action_invocation', 'source_session', 'hosted_deploy_on_push'])),
     managedTarget: z.optional(z.nullable(AutomationManagedTargetV1Schema)),
     /** Content-free managed preset placement for unattended/scheduled sandbox acquisition. */
     presetTarget: z.optional(z.strictObject({
@@ -207,10 +224,14 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
     })),
     /** Content-free Machine Pool of the trigger's own Account. The Pool chooses the Run's computer at admission. */
     poolTarget: z.optional(lazyZodSchema(() => zMini.pick(WorkflowPoolPlacementV1Schema, { homeId: true, poolId: true }))),
+    /** The selected Session supplies committed execution placement at admission. */
+    selectedSessionId: z.optional(preservedBoundedNfcString(191, 'Session ids')),
+    /** The writer's report-only schedule admission, readable without opening its private Workflow. */
+    reportOnly: z.optional(z.literal(true)),
     /** A private Broker may start this. Readable without its content, so it can be turned off when that can't be opened. */
     privateProvisionArm: z.optional(z.literal(true)),
     /** Selected Run audience, readable without opening the private trigger context. */
-    visibleTeamId: visibleTeamIdSchema,
+    visibleTeamId: OptionalWorkflowVisibleTeamIdV1Schema,
     deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
     triggerEvidence: z.null(),
   }).check(z.superRefine((value, context) => {
@@ -223,6 +244,15 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
       && (value.presetTarget || value.poolTarget || value.deploymentEnvironment || value.privateProvisionArm || value.managedTarget)) {
       context.addIssue({ code: 'custom', path: ['placement'], message: 'A source Session supplies the entire placement' });
     }
+    if (value.selectedSessionId && (value.placement || value.reportOnly || value.presetTarget || value.poolTarget
+      || value.deploymentEnvironment || value.privateProvisionArm || value.managedTarget)) {
+      context.addIssue({ code: 'custom', path: ['selectedSessionId'], message: 'A picked Session supplies the execution placement' });
+    }
+    if (value.placement === 'hosted_deploy_on_push'
+      && (!value.deploymentEnvironment || value.deploymentEnvironment.previewRole
+        || value.presetTarget || value.poolTarget || value.privateProvisionArm || value.managedTarget)) {
+      context.addIssue({ code: 'custom', path: ['placement'], message: 'A hosted Deploy on push requires its Environment' });
+    }
     if (value.workflow.t === 'plain') {
       const definition = definitionSchema.safeParse(value.workflow.v);
       if (!definition.success || (definition.data.workspace === undefined) !== (value.placement !== undefined)) {
@@ -231,6 +261,10 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
           path: ['workflow'],
           message: 'Automation workflow definition is invalid for its placement',
         });
+      } else if (value.selectedSessionId !== definition.data.selectedSessionId) {
+        context.addIssue({ code: 'custom', path: ['selectedSessionId'], message: 'Selected Session metadata must match its Workflow' });
+      } else if (value.reportOnly && !definition.data.reportOnly) {
+        context.addIssue({ code: 'custom', path: ['reportOnly'], message: 'Report-only metadata must match its Workflow' });
       }
     }
   }));

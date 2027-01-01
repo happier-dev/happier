@@ -173,9 +173,13 @@ describe('Home Account encryption material lifetime', () => {
                 await expect(encryption.decryptEncryptionKeys([historical], { dataKeyPurpose: 'machine' }))
                     .rejects.toSatisfy(error => readHomeTransportFailure(error) !== null);
                 historyUnreachable = false;
+                // A busy Home settles nothing about the key either.
+                historyStatus = 429;
+                await expect(encryption.decryptEncryptionKeys([historical], { dataKeyPurpose: 'machine' })).rejects.toThrow();
+                historyStatus = 200;
                 await expect(encryption.decryptEncryptionKeys([current, historical], scope))
                     .resolves.toEqual([currentKey, historicalKey]);
-                expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(4);
+                expect(requests.filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(5);
                 return;
             }
             if (journey === 'Artifact review email') {

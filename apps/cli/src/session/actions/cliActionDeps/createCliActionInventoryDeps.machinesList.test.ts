@@ -1,9 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { DeploymentSuggestionActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/suggestions/actionsV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCliActionInventoryDeps } from './createCliActionInventoryDeps';
-import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -95,7 +95,7 @@ describe('machines.list installation discovery', () => {
 
 
 it('lists machines with the admitted PAT proof instead of the daemon Account bearer', async () => {
-  const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
   const target = { kind: 'machine' as const, machineId: 'daemon-machine' };
   const authorization = await projectExternalActionRequesterHttpAuthorization({
     authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'machine-list-root', binding: {

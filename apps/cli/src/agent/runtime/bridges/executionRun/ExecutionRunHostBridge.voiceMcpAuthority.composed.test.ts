@@ -1,3 +1,5 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { prepareStandaloneVoicePolicyHarness } from '../../../../../../../apps/ui/sources/dev/testkit/harness/standaloneVoicePolicyHarness';
 import { allowRealServerSocketBoundary } from '../../../../../../../apps/ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { createServer } from 'node:net';
@@ -10,7 +12,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { beforeEach, afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
-import { accountSettingsParse, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol';
+import { accountSettingsParse } from '@happier-dev/protocol';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -40,7 +42,7 @@ import { createApiSessionClientFixture, createMutableApiSessionClientFixture, cr
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -326,7 +328,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
       serverIdentityId, accountId: 'alice', currentAccount: true,
       // Voice on, without the hosted service, in both the public and the signed-in features answer.
       hostedVoiceEnabled: false });
-    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
     tryWriteServerEnabledBitInPlace(features, 'voice', true);
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = { t: 'plain', v: { voice: { ...settingsDefaults.voice, canApproveRequests: canApprove } } };
     let version = 1;
@@ -421,7 +423,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
       const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({ resolveAgentIdentity: () => agent });
       const settings = accountSettingsParse({});
       const snapshot = { source: 'network' as const, settings, rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
-        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) };
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
       const session = createMutableApiSessionClientFixture({ sessionId: canApprove ? 'cmwec73r300gamcvijq3b0p9z' : 'cmwec73r300gbmcvijq3b0p9z',
         serverBinding: { serverId, serverUrl: account.endpointUrl }, metadata: createTestMetadata({ path: home, machineId: 'voice-machine' }),
         overrides: { enqueueSessionEventCommitted: createApiSessionClientFixture().enqueueSessionEventCommitted } });
@@ -559,7 +561,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
               requesterAccountContext: execution.authorization.requesterAccountContext,
               effectActionId: execution.effectActionId, target: execution.target, installationId: execution.installationId,
               event: SOCKET_RPC_EVENTS.CALL, method: packet.method, requestId: packet.requestId, params: packet.params,
-              signature: execution.machineSignature, publicKey: Buffer.from(startBoundary.machine.installationPublicKey, 'base64') })).toBe(true);
+              signature: execution.machineSignature, publicKey: Buffer.from(startBoundary.machine.installationMlDsa65PublicKey, 'base64url') })).toBe(true);
             if (packet.method === `voice-machine:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
               // This separate daemon process is represented at its genuine socket boundary.
               const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, packet.params, packet.method);

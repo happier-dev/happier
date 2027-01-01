@@ -6,8 +6,10 @@ import {
 
 import { renderScreen } from '@/dev/testkit';
 import { createPassThroughModule } from '@/dev/testkit/mocks/components';
+import { readStoreMachineRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import type { PluginMachineExecutionOriginCandidateV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 
+import { watcherFailure } from './pluginEventAutomationObservationBinding';
 import type { PluginEventAutomationComposerModel } from './usePluginEventAutomationComposer';
 import { installAutomationComponentCommonModuleMocks } from '../automationComponentTestHelpers';
 
@@ -248,6 +250,44 @@ describe('PluginEventAutomationComposerContent accessibility', () => {
         />);
         expect(screen.findByProps({ testID: 'automation-event-source-open-settings' }).props.accessibilityRole)
             .toBe('button');
+        routerPush.mockClear();
+        await screen.pressByTestIdAsync('automation-event-source-open-settings');
+        expect(routerPush).toHaveBeenLastCalledWith('/settings/plugins/happier.channels/connections');
+    });
+
+    it('opens the Settings page that can repair an unavailable watcher', async () => {
+        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
+        const model = composerModel();
+        const origin = model.selectedWatcherOrigin;
+        if (!origin) throw new Error('Expected the watcher fixture to have an origin');
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={{
+            ...model, watcherFailures: [{ ...watcherFailure('stale'), origin }],
+        }} />);
+
+        routerPush.mockClear();
+        await screen.pressByTestIdAsync('automation-event-watcher-picker');
+        await screen.pressByTestIdAsync('automation-event-watcher-remedy-plugins');
+        expect(routerPush).toHaveBeenLastCalledWith('/settings/plugins');
+    });
+
+    it('opens the Store for the Machine whose event catalog is empty', async () => {
+        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={{
+            ...composerModel(),
+            eligibleEvents: [],
+            selectedEvent: null,
+            catalogMachineId: 'watcher-machine',
+            catalogServerId: 'home-a',
+        }} />);
+
+        routerPush.mockClear();
+        await screen.pressByTestIdAsync('automation-event-add-from-store');
+        const href: unknown = routerPush.mock.lastCall?.[0];
+        if (typeof href !== 'string') throw new Error('Expected the Store link to navigate');
+        const destination = new URL(href, 'https://app.test');
+        expect(destination.pathname).toBe('/plugins');
+        expect(readStoreMachineRoute(Object.fromEntries(destination.searchParams)))
+            .toEqual({ serverId: 'home-a', machineId: 'watcher-machine' });
     });
 
     // MF-4: the setup step shows the choices a person makes (which Event, which Machine, Only when);

@@ -177,6 +177,8 @@ describe("restricted Session socket Agent-state tuple", () => {
             agentStatePatch({ displayProjectionV1: display(1, { ...ownerDisplay,
                 v: { ...ownerDisplay.v, display: { v: 1, name: "renamed on M" } } }) }),
             agentStatePatch({ projectKey: "project-chosen-on-m" }),
+            agentStatePatch({ usageLimitWaitV1: { status: "armed", dueAtMs: Date.now() + 60_000 } }),
+            agentStatePatch({ usageLimitWaitV1: { status: "cleared", dueAtMs: null } }),
         ];
         for (const patch of refused) {
             expect(await send({ sid: session.id, patch })).toEqual([{ error: "forbidden" }]);

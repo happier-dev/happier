@@ -37,6 +37,7 @@ export async function resolveDaemonVoiceInferenceExecution(params: Readonly<{
     sessionId?: string | null;
     surface?: 'tts' | 'stt';
     featureSettings?: FeatureLocalPolicySettings;
+    serverId?: string;
 }>): Promise<'device' | 'daemon'> {
     const executionPolicy = resolveLocalNeuralExecutionPolicy({
         requestedExecution: params.requestedExecution,
@@ -55,6 +56,7 @@ export async function resolveDaemonVoiceInferenceExecution(params: Readonly<{
         daemonInferenceEnabled = await isRuntimeFeatureEnabled({
             featureId: 'voice.daemonInference',
             settings: params.featureSettings,
+            serverId: params.serverId,
         });
     } catch {
         throw createDaemonVoiceInferenceClientError(

@@ -32,10 +32,12 @@ function main() {
   }
 
   const pubkey = conf?.plugins?.updater?.pubkey;
-  const placeholder = 'REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY_PEM';
-  if (typeof pubkey !== 'string' || pubkey.trim().length === 0 || pubkey.includes(placeholder)) {
+  // The key is base64 of a minisign .pub file; its comment line names a test key as such.
+  const text = typeof pubkey === 'string' ? `${pubkey}\n${Buffer.from(pubkey, 'base64').toString('utf8')}` : '';
+  const placeholder = ['REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY_PEM', 'TEST PLACEHOLDER'].find((mark) => text.includes(mark));
+  if (!text.trim() || placeholder) {
     console.error(
-      `Invalid Tauri updater public key in ${configPath} (still contains "${placeholder}").`,
+      `Invalid Tauri updater public key in ${configPath} (${placeholder ? `still contains "${placeholder}"` : 'empty'}).`,
     );
     console.error('Refusing to build production desktop artifacts until a real updater public key is configured.');
     process.exit(1);

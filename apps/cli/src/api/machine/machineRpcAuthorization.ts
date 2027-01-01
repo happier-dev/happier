@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { hasRestrictedProjectCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isManagedCreatorLifecycleInvocationV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -11,7 +13,7 @@ import {
   ManagedPluginWebhookOriginV1Schema,
   ManagedPluginWebhookRequestV1Schema,
 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
-import { ActionExecuteFailureSchema, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureAnswerSchema, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { TargetedActionRpcRequestV1Schema, listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -38,7 +40,6 @@ import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsola
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import axios from '@/api/client/credentialAxios';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import {
   RequesterSessionCurrentnessPurposeV1Schema,
   type RequesterSessionCurrentnessPurposeV1,
@@ -1221,7 +1222,7 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
         },
       },
       privateKey: input.privateKey,
-    });
+    }, signCliMachineInstallationMessage);
     stage = 'transport';
     const response = await axios.post<unknown>(
       `${input.serverHttpBaseUrl}/v1/machines/${encodeURIComponent(signer.machineId)}/admission/verify`,
@@ -1257,7 +1258,7 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
         }
       }
       if (response.status === 409 && onFailure) {
-        const actionFailure = ActionExecuteFailureSchema.safeParse(response.data);
+        const actionFailure = ActionExecuteFailureAnswerSchema.safeParse(response.data);
         if (actionFailure.success && actionFailure.data.errorCode === 'requester_account_material_unavailable'
           && actionFailure.data.effectAttempted === false) {
           onFailure({ stage, status: response.status, actionFailure: actionFailure.data });
@@ -1342,6 +1343,15 @@ function forbidden(
     error: RPC_ERROR_MESSAGES.FORBIDDEN,
     errorCode: RPC_ERROR_CODES.FORBIDDEN,
     admissionPredicate,
+  };
+}
+
+function refuseLocalRequester(
+  predicate: RpcAdmissionPredicate,
+): Extract<RpcAuthorizationResult, { ok: false }> {
+  return {
+    ...forbidden(predicate),
+    failureCause: projectActionFailureCauseV1({ code: RPC_ERROR_CODES.FORBIDDEN }, `rpc.admission.${predicate}`),
   };
 }
 
@@ -2176,19 +2186,20 @@ async function authorizeMachineRpcRoute(
         }, hostHomeServerIdentityId: homeServerIdentityId,
           hostCustodianAccountId: custodianAccountId,
           hostExecutionTarget: installationId ? { machineId: machine.machineId, installationId } : undefined });
-        if (identity.kind === 'unknown') return forbidden('machine_admission');
+        if (identity.kind === 'unknown') return refuseLocalRequester(identity.reason);
         const placement = selectRequesterWorkspacePlacement(identity, method, ownedCapture ? 'owned_session'
           : role === 'use' && localRepositoryRead ? session ? 'editable_session' : 'member_folder'
           : 'owner_only', custodianAccountId, machine.readAgentIsolation);
-        if (placement === 'custodian_only') return forbidden('machine_custodian');
-        if (placement === 'unavailable') return forbidden('machine_admission');
-        if (request.signal?.aborted || (retainedRequester && !await retainedRequester.isCurrent())) return forbidden('request_cancelled');
+        if (placement === 'custodian_only') return refuseLocalRequester('machine_custodian');
+        if (placement === 'unavailable') return refuseLocalRequester('requester_workspace_placement');
+        if (request.signal?.aborted) return refuseLocalRequester('request_cancelled');
+        if (retainedRequester && !await retainedRequester.isCurrent()) return refuseLocalRequester('machine_currentness');
         authorized = {
           ok: true,
           directWorkspaceRequester: placement === 'member' ? { ...identity, scmPlacement: 'member' } : identity,
           ...(ownedCapture ? { localSessionAuthorization: { kind: 'session.write', sessionId: ownedCapture.sessionId } } : {}),
         };
-      } catch { return forbidden('authorization_unavailable'); }
+      } catch { return refuseLocalRequester('authorization_unavailable'); }
     }
   }
   if (request.machineAdmission !== undefined && !authorized.localSessionAuthorization) {

@@ -11,7 +11,7 @@ import { createTurnEndpointController } from '@/voice/runtime/input/TurnEndpoint
 import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
 import type { VoiceAudioSessionApplyResult, VoiceAudioSessionCoordinator } from '@happier-dev/audio-stream-native';
 
-const platformOsMock = vi.hoisted(() => ({ value: 'ios' }));
+const platformOsMock = vi.hoisted(() => ({ value: 'ios', version: 32 }));
 const nativeAlert = vi.hoisted(() => vi.fn<(title: string, message?: string, buttons?: AlertButton[]) => void>());
 const openSettings = vi.hoisted(() => vi.fn(async () => {}));
 const webVadState = vi.hoisted(() => ({
@@ -36,7 +36,7 @@ vi.mock('react-native', async () => {
       get OS() {
         return platformOsMock.value;
       },
-      Version: 32,
+      get Version() { return platformOsMock.version; },
     },
   });
 });
@@ -185,6 +185,7 @@ describe('createDeviceSttController', () => {
 
   beforeEach(() => {
     platformOsMock.value = 'ios';
+    platformOsMock.version = 32;
     webVadState.onSpeechEnd = null;
     start.mockClear();
     stop.mockClear();
@@ -378,6 +379,39 @@ describe('createDeviceSttController', () => {
     },
   );
 
+  it.each(['web', 'android'])('keeps a correction after natural recognizer end in a held %s conversation', async platform => {
+    platformOsMock.value = platform;
+    vi.useFakeTimers();
+    const { createDeviceSttController } = await import('./DeviceSttController');
+    const controller = createDeviceSttController({ getSettings: () => baseSettings(false, null) });
+    let listening = false;
+    const end = () => {
+      listening = false;
+      listeners.end?.({});
+    };
+    const speak = (transcript: string) => {
+      if (listening) listeners.result?.({ results: [{ transcript }], isFinal: true });
+    };
+    start.mockImplementation(() => { listening = true; });
+    stop.mockImplementation(end);
+    try {
+      await controller.start({
+        capturePurpose: 'conversation', micSession: createMicSession(), sink: createSink(),
+      });
+      speak('Send it to Cedar');
+      end();
+      await vi.advanceTimersByTimeAsync(VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs);
+      speak('no, to Willow');
+      await expect(controller.stop()).resolves.toEqual({ finalText: 'Send it to Cedar no, to Willow' });
+      expect(listening).toBe(false);
+    } finally {
+      await controller.stop();
+      start.mockReset();
+      stop.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['web', 'android'])('rearms %s after natural end and sends a last-second correction in one turn', async (platform) => {
     platformOsMock.value = platform;
     vi.useFakeTimers();
@@ -394,7 +428,7 @@ describe('createDeviceSttController', () => {
       listeners.end?.({});
     });
     try {
-      await controller.start({ micSession: createMicSession(), sink: createSink(), handsFree: true });
+      await controller.start({ micSession: createMicSession(), sink: createSink(), capturePurpose: 'conversation' });
 
       expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ continuous: false }));
       listeners.result?.({ results: [{ transcript: 'Cedar' }], isFinal: true });
@@ -420,6 +454,48 @@ describe('createDeviceSttController', () => {
     }
   });
 
+  it.each(['no-speech', 'restart-throws'] as const)('never returns only the earlier Hold words after %s', async (interruption) => {
+    platformOsMock.value = 'web';
+    const { createDeviceSttController } = await import('./DeviceSttController');
+    const sink = createSink();
+    const controller = createDeviceSttController({ getSettings: () => baseSettings(false) });
+    let listening = false;
+    start.mockImplementation(() => { listening = true; });
+    stop.mockImplementation(() => {
+      listening = false;
+      listeners.end?.({});
+    });
+    try {
+      await controller.start({ micSession: createMicSession(), sink, capturePurpose: 'conversation' });
+      listeners.result?.({ results: [{ transcript: 'Cedar' }], isFinal: true });
+      listening = false;
+      if (interruption === 'restart-throws') {
+        start.mockImplementationOnce(() => { throw new Error('recognizer restart refused'); });
+      }
+      listeners.end?.({});
+      if (interruption === 'no-speech') {
+        listening = false;
+        listeners.error?.({ error: 'no-speech' });
+        listeners.end?.({});
+      }
+      if (listening) listeners.result?.({ results: [{ transcript: 'no, Willow' }], isFinal: true });
+
+      if (interruption === 'restart-throws') {
+        await expect(controller.stop()).resolves.toMatchObject({
+          error: { reason: 'device_stt_finalization_failed' }, settledText: 'Cedar',
+        });
+        expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'device_stt_finalization_failed' }));
+      } else {
+        await expect(controller.stop()).resolves.toEqual({ finalText: 'Cedar no, Willow' });
+        expect(sink.onError).not.toHaveBeenCalled();
+      }
+    } finally {
+      await controller.stop();
+      start.mockReset();
+      stop.mockReset();
+    }
+  });
+
   it.each(['nomatch', 'no-speech'] as const)('commits the previous final once when rearmed speech ends with %s', async (outcome) => {
     platformOsMock.value = 'web';
     vi.useFakeTimers();
@@ -431,7 +507,7 @@ describe('createDeviceSttController', () => {
       onEndpointSignal,
     });
 
-    await controller.start({ micSession: createMicSession(), sink, handsFree: true });
+    await controller.start({ micSession: createMicSession(), sink, capturePurpose: 'conversation' });
     listeners.result?.({ results: [{ transcript: 'open Cedar' }], isFinal: true });
     listeners.end?.({});
     expect(start).toHaveBeenCalledTimes(2);
@@ -449,6 +525,7 @@ describe('createDeviceSttController', () => {
     listeners.end?.({});
     await vi.advanceTimersByTimeAsync(600);
     expect(onEndpointSignal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ transcript: 'open Cedar' }));
+    stop.mockImplementationOnce(() => listeners.end?.({}));
     await expect(controller.stop()).resolves.toEqual({ finalText: 'open Cedar' });
     expect(sink.onFinal).toHaveBeenCalledExactlyOnceWith('open Cedar');
     expect(sink.onError).not.toHaveBeenCalled();
@@ -464,7 +541,7 @@ describe('createDeviceSttController', () => {
       onEndpointSignal,
     });
 
-    await controller.start({ micSession: createMicSession(), sink: createSink(), handsFree: true });
+    await controller.start({ micSession: createMicSession(), sink: createSink(), capturePurpose: 'conversation' });
     listeners.result?.({ results: [{ transcript: 'open Cedar' }], isFinal: true });
     listeners.end?.({});
     await vi.advanceTimersByTimeAsync(200);
@@ -475,6 +552,7 @@ describe('createDeviceSttController', () => {
     expect(onEndpointSignal).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(onEndpointSignal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ transcript: 'open Cedar' }));
+    stop.mockImplementationOnce(() => listeners.end?.({}));
     await controller.stop();
   });
 
@@ -1024,6 +1102,45 @@ describe('createDeviceSttController', () => {
     expect(restoreAudioSession).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { terminal: 'end', correction: 'interim', reason: 'device_stt_finalization_failed' },
+    { terminal: 'network', correction: 'speechstart', reason: 'network' },
+    { terminal: 'network', correction: 'interim', reason: 'network' },
+    { terminal: 'no-speech', correction: 'interim', reason: 'device_stt_finalization_failed' },
+    { terminal: 'end', correction: 'final', text: 'Send it to Cedar no, Willow' },
+    { terminal: 'stop', correction: 'none', text: 'Send it to Cedar' },
+    { terminal: 'stop', correction: 'interim', reason: 'device_stt_finalization_failed' },
+  ] as const)('settles Android 13 recognition on $terminal with $correction correction', async scenario => {
+    platformOsMock.value = 'android';
+    platformOsMock.version = 33;
+    const { createDeviceSttController } = await import('./DeviceSttController');
+    const handsFree = scenario.terminal !== 'stop';
+    const controller = createDeviceSttController({ getSettings: () => baseSettings(handsFree) });
+    await controller.start({ micSession: createMicSession(), sink: createSink(), capturePurpose: 'conversation' });
+    expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ continuous: true }));
+
+    listeners.result?.({ results: [{ transcript: 'Send it to Cedar' }], isFinal: true });
+    if (scenario.correction === 'speechstart') {
+      listeners.speechstart?.({});
+    } else if (scenario.correction !== 'none') {
+      listeners.result?.({ results: [{ transcript: 'no, Willow' }], isFinal: false });
+    }
+    if (scenario.correction === 'final') {
+      listeners.result?.({ results: [{ transcript: 'no, Willow' }], isFinal: true });
+    }
+    if (scenario.terminal === 'network' || scenario.terminal === 'no-speech') {
+      listeners.error?.({ error: scenario.terminal });
+    }
+    const stopping = scenario.terminal === 'stop' ? controller.stop() : undefined;
+    listeners.end?.({});
+
+    await expect(stopping ?? controller.stop()).resolves.toEqual(
+      'reason' in scenario
+        ? { error: expect.objectContaining({ kind: 'provider_error', reason: scenario.reason }), settledText: 'Send it to Cedar' }
+        : { finalText: scenario.text },
+    );
+  });
+
   it('does not return an interim transcript when manual stop ends without an authoritative final', async () => {
     const sink = createSink();
     const onEndpointSignal = vi.fn();
@@ -1059,12 +1176,14 @@ describe('createDeviceSttController', () => {
     const { createDeviceSttController } = await import('./DeviceSttController');
     const controller = createDeviceSttController({ getSettings: () => baseSettings(false) });
 
-    await controller.start({ micSession: createMicSession(), sink });
+    await controller.start({ micSession: createMicSession(), sink, capturePurpose: 'dictation' });
     expect(() => listeners.result?.({
       results: [{ transcript: 'authoritative final' }],
       isFinal: true,
     })).not.toThrow();
 
+    // A clean final may restart Dictation. An unresolved tail still ends this capture.
+    listeners.result?.({ results: [{ transcript: 'unfinished correction' }], isFinal: false });
     expect(() => listeners.end?.({})).not.toThrow();
     await flushMicrotasks();
     expect(restoreAudioSession).toHaveBeenCalledTimes(1);

@@ -13,7 +13,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { selectVoiceTranscriptEntriesForConversationSession } from './voiceTranscriptSelectors';
 import {
-    appendVoiceConversationNoteText, appendVoiceConversationUserText,
+    appendVoiceConversationNoteText, appendVoiceConversationUserText, appendVoiceServiceContinuationNotice,
     beginCanonicalVoiceTranscriptAttempt, projectCanonicalVoiceTranscriptEvent,
     readCanonicalVoiceTranscriptSnapshot, releaseCanonicalVoiceTranscriptConversation,
     settleAdmittedCanonicalVoiceTranscriptPersistence,
@@ -138,6 +138,44 @@ describe('voiceConversationTranscript', () => {
         ]);
         expect(readStoredSessionMessages(storage.getState(), 'carrier-s1')[1]?.meta)
             .toEqual({ happier: { kind: 'voice_note.v1', payload: { v: 1 } } });
+    });
+    it('stores the service continuation notice before the first new stored words and keeps it after reload', async () => {
+        const sessionId = 'carrier-s1';
+        const { t } = await import('@/text');
+        const notice = t('voiceSurface.earlierConversationUnavailable', { service: 'Happier Voice' });
+        appendVoiceServiceContinuationNotice(sessionId, 'Happier Voice');
+        await vi.waitFor(() => expect(writes).toHaveLength(1));
+
+        const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
+        const storedNotice = normalizeRawMessage('ack-notice', writes[0]!.localId, 101, writes[0]!.rawRecord);
+        const question = normalizeRawMessage('question', 'question', 102, {
+            role: 'user', content: { type: 'text', text: 'new question' },
+        });
+        const answer = normalizeRawMessage('answer', 'answer', 103, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', uuid: 'answer',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'new answer' }] } } },
+        });
+        if (!storedNotice || !question || !answer) throw new Error('Expected stored transcript messages');
+
+        expect(entries(sessionId).map(entry => entry.text)).toEqual([notice]);
+        storage.setState({ sessionMessages: {} });
+        storage.getState().applyMessagesLoaded(sessionId);
+        storage.getState().applyMessages(sessionId, [
+            { ...storedNotice, seq: 1 },
+            { ...question, seq: 2 },
+            { ...answer, seq: 3 },
+        ]);
+        expect(entries(sessionId).map(entry => entry.text)).toEqual([notice, 'new question', 'new answer']);
+
+        storage.setState({ sessionMessages: {} });
+        storage.getState().applyMessagesLoaded(sessionId);
+        storage.getState().applyMessages(sessionId, [
+            { ...storedNotice, seq: 1 },
+            { ...question, seq: 2 },
+            { ...answer, seq: 3 },
+        ]);
+        expect(entries(sessionId).map(entry => entry.text)).toEqual([notice, 'new question', 'new answer']);
     });
     it('keeps partials ephemeral and stores one stable final across reconnect replay', async () => {
         const attempt = beginCanonicalVoiceTranscriptAttempt({ conversationSessionId: 'carrier-canonical' });

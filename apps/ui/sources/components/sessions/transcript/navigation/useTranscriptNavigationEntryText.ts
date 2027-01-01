@@ -12,6 +12,7 @@ export function useTranscriptNavigationEntryText(entry: TranscriptNavigationEntr
     ])], [entry?.labelMessageId, entry?.responsePreviewSources]);
     const messages = source?.useMessagesByIds(ids);
     const sessionRestart = source?.useSessionRestart?.();
+    const ownerAccountId = source?.useAuthorship().ownerAccountId;
     return React.useMemo(() => {
         if (!entry || !messages) return entry;
         const byId = new Map(ids.map((id, index) => [id, messages[index]]));
@@ -20,12 +21,12 @@ export function useTranscriptNavigationEntryText(entry: TranscriptNavigationEntr
             responsePreview = null;
             for (const candidate of entry.responsePreviewSources) {
                 const message = candidate.messageId ? byId.get(candidate.messageId) : null;
-                const preview = message ? readTranscriptNavigationMessagePreview(message, sessionRestart) : candidate.preview;
+                const preview = message ? readTranscriptNavigationMessagePreview(message, sessionRestart, ownerAccountId) : candidate.preview;
                 if (preview) responsePreview = preview;
             }
         }
         const labelMessage = entry.labelMessageId ? byId.get(entry.labelMessageId) : null;
-        const label = labelMessage ? readTranscriptNavigationMessagePreview(labelMessage, sessionRestart) ?? entry.label : entry.label;
+        const label = labelMessage ? readTranscriptNavigationMessagePreview(labelMessage, sessionRestart, ownerAccountId) ?? entry.label : entry.label;
         return responsePreview === entry.responsePreview && label === entry.label ? entry : { ...entry, responsePreview, label };
-    }, [entry, ids, messages, sessionRestart]);
+    }, [entry, ids, messages, ownerAccountId, sessionRestart]);
 }

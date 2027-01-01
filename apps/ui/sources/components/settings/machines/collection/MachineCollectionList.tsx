@@ -243,9 +243,9 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
                         viewportRef={markRef} visibleViewportOnly>
                         {measure => <View ref={markRef} collapsable={false} onLayout={measure}
                             testID={row.kind === 'machine' ? `settings.machines.row.${row.serverId}.${row.machineId}.mark` : undefined}>
-                            <HappierCollectionListMark rowRole="catalogRow">
-                                <Icon name={resolveMachineKindGlyph({ isThisComputer, platform: row.platform })} size={20} color={theme.colors.text.secondary} />
-                            </HappierCollectionListMark>
+                            {/* Inside the measured view the row cannot size its glyph, so it states the column's size itself. */}
+                            <Icon name={resolveMachineKindGlyph({ isThisComputer, platform: row.platform })}
+                                size={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph} color={theme.colors.text.secondary} />
                         </View>}
                     </MachineResourceLiveDemand>
                 )}
@@ -402,14 +402,9 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     // Updates and Activity beside it (owner 11-11: no value; its page says what it governs).
     const defaultsRow = (
         <Item
-            rowRole="catalogRow"
             testID="settings.machines.defaults"
             title={t('managedRetention.defaults')}
-            icon={(
-                <HappierCollectionListMark rowRole="catalogRow">
-                    <Icon name="gear" size={20} color={theme.colors.text.secondary} />
-                </HappierCollectionListMark>
-            )}
+            icon={<Icon name="gear" color={theme.colors.text.secondary} />}
             selected={rail ? selectedKey === 'defaults' : undefined}
             density={rail ? 'compact' : undefined}
             showChevron={!rail}
@@ -424,14 +419,9 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
         <MachineFleetUpdatesEntry
             serverId={viewModel.activeServerId}
             item={{
-                rowRole: 'catalogRow',
                 testID: 'settings.machines.updates',
                 title: t('machineFleetUpdates.title'),
-                icon: (
-                    <HappierCollectionListMark rowRole="catalogRow">
-                        <Icon name="download" size={20} color={theme.colors.text.secondary} />
-                    </HappierCollectionListMark>
-                ),
+                icon: <Icon name="download" color={theme.colors.text.secondary} />,
                 selected: rail ? selectedKey === 'updates' : undefined,
                 density: rail ? 'compact' : undefined,
                 showChevron: !rail,
@@ -444,14 +434,9 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     // Fleet Activity (pfc-redesign fAct): the history of what ran on these machines; attention stays in Inbox.
     const activityRow = (
         <Item
-            rowRole="catalogRow"
             testID="settings.machines.activity"
             title={t('machineFleetActivity.title')}
-            icon={(
-                <HappierCollectionListMark rowRole="catalogRow">
-                    <Icon name="clock" size={20} color={theme.colors.text.secondary} />
-                </HappierCollectionListMark>
-            )}
+            icon={<Icon name="clock" color={theme.colors.text.secondary} />}
             selected={rail ? selectedKey === 'activity' : undefined}
             density={rail ? 'compact' : undefined}
             showChevron={!rail}
@@ -493,15 +478,10 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     // Updates and Activity open their pages. The page lists each Home's presets, their images and their notices.
     const presetsRow = (
         <Item
-            rowRole="catalogRow"
             testID="settings.machines.presets"
             title={t('machinePresets.short')}
             detail={presetCount > 0 ? String(presetCount) : undefined}
-            icon={(
-                <HappierCollectionListMark rowRole="catalogRow">
-                    <Icon name="copy" size={20} color={theme.colors.text.secondary} />
-                </HappierCollectionListMark>
-            )}
+            icon={<Icon name="copy" color={theme.colors.text.secondary} />}
             selected={rail ? selectedKey === 'presets' || selectedKey?.startsWith('preset:') === true
                 || selectedKey?.startsWith('presetDraft:') === true : undefined}
             density={rail ? 'compact' : undefined}
@@ -782,11 +762,7 @@ const MachineDraftRow = React.memo(function MachineDraftRow(props: Readonly<{ se
                     label={row.status}
                 />
             ) : undefined}
-            icon={(
-                <HappierCollectionListMark>
-                    <Icon name="plus" size={20} color={theme.colors.text.secondary} />
-                </HappierCollectionListMark>
-            )}
+            icon={<Icon name="plus" color={theme.colors.text.secondary} />}
             selected={props.selected}
             density="compact"
             showChevron={false}
@@ -811,17 +787,14 @@ const ThisComputerCollectionRow = React.memo(function ThisComputerCollectionRow(
     const needsYou = summary?.needsYou === true;
     return (
         <Item
-            rowRole="catalogRow"
+            // Beside the column's machines it is one of them; on the page it is one of the plain rows around it.
+            rowRole={props.rail ? 'catalogRow' : undefined}
             testID="settings.machines.thisComputer"
             title={t('settingsMachines.thisComputerTitle')}
             subtitle={needsYou && summary.title
                 ? <InlineStatus testID="settings.machines.thisComputer.attention" tone="warning" label={summary.title} />
                 : needsYou ? undefined : t('settingsMachines.thisComputerRowSubtitle')}
-            icon={(
-                <HappierCollectionListMark rowRole="catalogRow">
-                    <Icon name="laptop" size={20} color={theme.colors.text.secondary} />
-                </HappierCollectionListMark>
-            )}
+            icon={<Icon name="laptop" color={theme.colors.text.secondary} />}
             selected={props.rail ? props.selected : undefined}
             density={props.rail ? 'compact' : undefined}
             showChevron={!props.rail}
@@ -853,11 +826,7 @@ const MachinePoolDraftRow = React.memo(function MachinePoolDraftRow() {
             testID="settings.machines.rail.poolDraft"
             titles={machinePoolDraftTitle}
             placeholder={t('machinePools.newPoolTitle')}
-            mark={(
-                <HappierCollectionListMark>
-                    <Icon name="stack" size={20} color={theme.colors.text.secondary} />
-                </HappierCollectionListMark>
-            )}
+            mark={<Icon name="stack" color={theme.colors.text.secondary} />}
         />
     );
 });

@@ -10,17 +10,22 @@ import { presetNamesAgentProgram, type AiLaunchProfile } from '../../profiles/re
 import type { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import type { WorkflowTargetUnavailableDetailsV1 } from '../../workflows/workflowProgressV1.js';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { ActionSessionAddressV1Schema } from '../sessionTargetV1.js';
 import { freezeWorkflowActionContractV1 } from '../actionCatalog.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
 import { readCurrentSessionGoalItemV1 } from '../../sessions/work/state/sessionWorkStatePrimary.js';
 import { readSessionWorkStateV1FromMetadata } from '../../sessions/work/state/sessionWorkStateV1.js';
+import type { QualifiedConnectedAccountRef, ReviewedConnectedAccountV1 } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { readWorkflowFixedReadActionAccountRefV1 } from '../../workflows/builtins/sessionWorkSuggestion.js';
+import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../../plugins/actions/jsonSchemaValidation.js';
+import { PluginActionContributionV2Schema } from '../../plugins/actions/v2.js';
 
 type Materialization = Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'>;
 type RoleSelection = NonNullable<Materialization['roleSelection']>;
 export type WorkflowMaterializationMachineTargetV1 = Readonly<{ machineId: string; directory: string; signal?: AbortSignal;
-  roleSelection?: RoleSelection | (() => Promise<RoleSelection>) }>;
+  roleSelection?: RoleSelection | (() => Promise<RoleSelection>); fixedReadActionId?: string }>;
 type MachineTarget = WorkflowMaterializationMachineTargetV1;
 
 /** Host readers authorize Account content; one shared owner projects exact-Machine materialization facts. */
@@ -34,6 +39,8 @@ export type WorkflowMaterializationHostDepsV1 = Readonly<{
   callMachineAction: (input: Readonly<{ machineId: string; method: string; request: unknown; signal?: AbortSignal }>) => Promise<unknown>;
   readRoleSelection: (roleId: string, signal?: AbortSignal) => Promise<RoleSelection>;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
+  /** A pressed Run's Session admission opens the specific Agent admitted for its step. */
+  deferSessionAgentCatalogToStep?: boolean;
   readAcpCatalog?: (signal?: AbortSignal) => Promise<AcpCatalogSnapshotV1>;
   readLaunchProfile: (profileId: string, signal?: AbortSignal) => Promise<AiLaunchProfile | null>;
   /** The Agent an ordinary new Session on this Machine starts with when neither its Preset nor its Role names one. */
@@ -45,6 +52,11 @@ export type WorkflowMaterializationHostDepsV1 = Readonly<{
     target: MachineTarget]) => ReturnType<NonNullable<Materialization['effects']['readSetupConnectedServiceFacts']>>;
   readWorkflowDefinition: (ref: Parameters<NonNullable<Materialization['effects']['readWorkflowDefinition']>>[0], signal?: AbortSignal)
     => ReturnType<NonNullable<Materialization['effects']['readWorkflowDefinition']>>;
+  /** The local declaration and the authenticated Account's metadata for a supported fixed read. */
+  requesterFixedRead?: Readonly<{
+    readSource: () => Promise<Readonly<{ pluginId: string; localId: string; actions: readonly Readonly<{ id: string }>[] | undefined }>>;
+    readConnectedAccount: (account: QualifiedConnectedAccountRef, signal?: AbortSignal) => Promise<ReviewedConnectedAccountV1 | null>;
+  }>;
   /** The requester's Account catalog and the executing Machine's native Action catalog. */
   readHostActionContract?: (actionId: string, target: MachineTarget) => ReturnType<NonNullable<Materialization['effects']['readActionContract']>>;
 }>;
@@ -247,7 +259,17 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
       }
       return roleSelection;
     };
+    const localFixedRead = target.fixedReadActionId && deps.requesterFixedRead ? deps.requesterFixedRead : undefined;
     const observeActionContract: NonNullable<Materialization['effects']['readActionContract']> = async (actionId) => {
+      if (localFixedRead && actionId === target.fixedReadActionId) {
+        const source = await localFixedRead.readSource();
+        throwIfAborted(target.signal);
+        const identity = parseQualifiedPluginActionId(actionId);
+        if (!identity || identity.pluginId !== source.pluginId || identity.localId !== source.localId) return null;
+        const action = PluginActionContributionV2Schema.safeParse(source.actions?.find(action => action.id === identity.localId)).data;
+        if (action?.execution?.target !== 'account' || action.readOnly !== true || !action.inputSchema) return null;
+        return freezeWorkflowActionContractV1({ ...action, outputSchema: action.resultSchema ?? {} });
+      }
       // Native and contributed Action contracts do not consume Agent launch
       // readiness; a missing requester OS user must not hide their schemas.
       // Workflow executable IDs and the roster/schema RPC's contribution keys
@@ -337,6 +359,27 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         ...(deps.readSetupConnectedServiceFacts ? { readSetupConnectedServiceFacts: (choices, agentTarget, overrides) =>
           deps.readSetupConnectedServiceFacts!(choices, agentTarget, overrides, target) } : {}),
         readActionContract,
+        ...(localFixedRead ? {
+          readFixedReadConnectedAccount: async (
+            { actionId, input }: Parameters<NonNullable<Materialization['effects']['readFixedReadConnectedAccount']>>[0],
+          ) => {
+            const refuse = (errorCode: string): never => {
+              throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
+            };
+            if (actionId !== target.fixedReadActionId) return refuse('source_unavailable');
+            const contract = await readActionContract(actionId);
+            const schema = contract?.inputSchema;
+            if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return refuse('source_unavailable');
+            const account = readWorkflowFixedReadActionAccountRefV1({ actionId, input });
+            if (!account) return refuse('plugin_host_access_resource_not_selected');
+            if (!isValidPluginJsonSchemaValue(compilePluginJsonSchema(schema), input)) {
+              return refuse('plugin_action_input_schema_invalid');
+            }
+            const reviewed = await localFixedRead.readConnectedAccount(account, target.signal);
+            throwIfAborted(target.signal);
+            return reviewed ?? refuse('plugin_host_access_resource_not_selected');
+          },
+        } : {}),
         readSessionWorkspaceWrites: async sessionId => {
           throwIfAborted(target.signal);
           const metadata = (await readSession(sessionId))?.metadata;
@@ -358,7 +401,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           throwIfAborted(target.signal);
           return authorized ? { address: { serverId: address.data.serverId, sessionId: authorized.target.sessionId }, machineId: authorized.machineId } : null;
         },
-        resolveTargetAvailability: async (leaf, { sessionIds, selectionAlreadyAdmitted, launchProfile, presetAlreadyAdmitted }) => {
+        resolveTargetAvailability: async (leaf, { sessionIds, selectionAlreadyAdmitted, launchProfile, presetAlreadyAdmitted, freshSessionPool }) => {
           const unavailable = (reason: WorkflowTargetUnavailableDetailsV1['reason'],
             facts: Pick<WorkflowTargetUnavailableDetailsV1, 'agentId' | 'errorCode' | 'platformReason'> = {}): WorkflowTargetUnavailableDetailsV1 => (
             { code: 'target_unavailable', reason, ...facts }
@@ -377,8 +420,8 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
               const authorized = await readSession(participant.session.sessionId);
               throwIfAborted(target.signal);
               if (!authorized || authorized.machineId !== participant.machineId) return unavailable('session_unavailable');
-            } else if (participant.launch.executionTarget.machineId !== target.machineId
-              || participant.launch.directory.kind === 'managed'
+            } else if ((leaf.executionTarget.kind !== 'session' && participant.launch.executionTarget.machineId !== target.machineId)
+              || participant.launch.directory.kind !== 'path'
               || participant.launch.checkoutCreationDraft != null) {
               return unavailable('selection_unavailable');
             }
@@ -399,9 +442,16 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           // Action Agent-start checks still require creation inventory.
           if (leaf.kind === 'step' && leaf.executionTarget.kind === 'session'
             && (selection.conversation?.kind === 'origin_session' || selection.conversation?.kind === 'existing_session')) return true;
+          // A fresh start on a selected receiver uses the receiver's ordinary Session creation catalog.
+          if (leaf.kind === 'step' && leaf.executionTarget.kind === 'session' && sessionIds.length === 0
+            && (participant?.kind === 'model' ? participant.launch.executionTarget.machineId !== target.machineId : freshSessionPool)) {
+            return true;
+          }
           const agentTarget = participant?.kind === 'model' ? participant.launch.agentTarget : selection.agentTarget;
           if (!agentTarget) return unavailable('selection_unavailable');
-          const definitionIds = agentTarget.definitionId === undefined ? [] : await readDefinitionIds(true);
+          const definitionIds = agentTarget.definitionId === undefined ? []
+            : deps.deferSessionAgentCatalogToStep && leaf.executionTarget.kind === 'session'
+              ? [agentTarget.definitionId] : await readDefinitionIds(true);
           if (agentTarget.definitionId !== undefined && !definitionIds.includes(agentTarget.definitionId)) return unavailable('selection_unavailable');
           const key = buildBackendTargetKeyV2(agentTarget);
           const roster = await readAgentRoster();

@@ -137,8 +137,18 @@ export function mergeSessionWorkStateSourcePublication(
     if (publication.truncation) sourceTruncations[publication.sourceKey] = publication.truncation;
     else delete sourceTruncations[publication.sourceKey];
     const ownedPrefixes = publication.itemKinds.map((kind) => ownedItemPrefix(kind, publication.sourceFamily));
+    // An Agent says which Goal it dropped again when its Session opens. That ends only a Goal that is
+    // still open: a cleared one stays gone and a finished one stays finished.
+    const savedGoal = (id: string) => current?.items.find(item => item.kind === 'goal' && item.id === id);
+    const endsNoOpenGoal = (item: WorkStateItemV1): boolean => {
+        if (item.kind !== 'goal' || item.status !== 'cancelled') return false;
+        const saved = savedGoal(item.id);
+        return !saved || isTerminalStepStatus(saved.status);
+    };
+    const published = publication.items.filter(item => !endsNoOpenGoal(item));
+    const endedGoal = publication.items.filter(endsNoOpenGoal).map(item => savedGoal(item.id)).find(Boolean);
     const items = stampStepBoundaries({
-        items: publication.items,
+        items: published,
         previous: (current?.items ?? [])
             .filter((item) => ownedPrefixes.some((prefix) => item.id.startsWith(prefix))),
         transcriptSeq: publication.transcriptSeq,
@@ -152,7 +162,7 @@ export function mergeSessionWorkStateSourcePublication(
     const settled = applied || publication.goalControl === 'clear' ? deferred : undefined;
     // Opening can replay an identical old Goal or report an empty snapshot.
     // Only observed control evidence can retire the deferred intent.
-    const retained = settled ? undefined : deferred;
+    const retained = settled ? undefined : deferred ?? endedGoal;
     const nextItems = retained ? [...items.filter(item => item.kind !== 'goal'), retained]
         : goalEdit ? items.map(item => item.id === editGoalId ? { ...item, conditions: goalEdit.conditions } : item)
             : items;
@@ -167,7 +177,7 @@ export function mergeSessionWorkStateSourcePublication(
         agentId: publication.agentId,
         updatedAt: publication.observedAtMs,
         items: nextItems,
-        primaryItemId: retained?.id ?? publication.primaryItemId,
+        primaryItemId: retained?.id ?? items.find(item => item.id === publication.primaryItemId)?.id ?? null,
         sourceTruncations,
         ...(aggregate ? { truncated: aggregate } : {}),
     } satisfies SessionWorkStateV1;

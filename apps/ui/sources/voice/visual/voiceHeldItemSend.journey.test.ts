@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readVoiceHostText } from '@/voice/session/types';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds, type ComputerRecordingActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -27,6 +28,7 @@ import type { VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/
 import type { RpcHandler } from '../../../../cli/src/api/rpc/types';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { isRunningComputerRecording } from '@/sync/domains/computer/computerRecording';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -71,6 +73,8 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 const { createApprovalArtifact, writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+const { publishComputerStatusFrame } = await import('@/sync/domains/computer/computerControlClient');
+const { encodeBase64 } = await import('@/encryption/base64');
 const { t } = await import('@/text');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
 const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('../agent/voiceAgentGlobalSessionId');
@@ -83,7 +87,7 @@ const TARGET_TITLE = 'Blue notes';
 const SOURCE_MACHINE = 'source-machine', TARGET_MACHINE = 'target-machine';
 
 async function startCall({ recordingAsks = false, captureAsks = false, useComputer = false, answerIsLost = false,
-    targetSleeps = false, unnamed = true, secondHome = false } = {}) {
+    targetSleeps = false, unnamed = true, secondHome = false, announceAnswers = false } = {}) {
     const { createComputerRoutes } = await import('../../../../cli/src/daemon/computer/routes');
     const { createComputerRecording } = await import('../../../../cli/src/daemon/computer/recording');
     const { createComputerCaptureSource } = await import('../../../../cli/src/daemon/computer/source');
@@ -170,12 +174,13 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         // The native program: a status read asks it for the grants of the desktop.
         createDriver: async () => ({
             checkPermissions: async () => ({ capture: 'granted', input: 'granted' }),
-            async capture() {
-                return { captureId: `still-${++nativeCaptureId}`, png: Buffer.from([1, 2, 3]),
+            async prepareCapture() {
+                return { binding: {}, capture: { captureId: `still-${++nativeCaptureId}`, png: Buffer.from([1, 2, 3]),
                     geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30,
                         originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
-                    accessibility: { complete: true, nodes: [] } };
+                    accessibility: { complete: true, nodes: [] } } };
             },
+            bindCapture() {},
             close: async () => {},
         }) as unknown as
             Awaited<ReturnType<NonNullable<Parameters<typeof createComputerCaptureSource>[0]['createDriver']>>> });
@@ -185,7 +190,8 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         adapter: { async start({ streamId, offerFrame, nowMs }) {
             offerFrame({ v: 1, streamId, sequence: 1, timestampMs: nowMs(), payloadKind: 'image_keyframe',
                 payloadEncoding: 'binary_base64', payloadBase64: 'AQID', payloadSizeBytes: 3 });
-            return { ok: true, session: { stop() {} } };
+            liveCaptures++;
+            return { ok: true, session: { stop() { liveCaptures--; } } };
         } } });
     let provider: ComputerProviderIdV1 = 'cua';
     const routes = createComputerRoutes({ machineId: SOURCE_MACHINE, registry, executablePath: '/managed/provider',
@@ -201,19 +207,26 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         return other;
     };
     let clips = 0;
+    let liveCaptures = 0;
+    let beforeEncoder = Promise.resolve();
+    let encoderEntered: (() => void) | undefined;
     const makeRecorder = (machineId: string) => createComputerRecording({ machineId, registry, options: {
         workingDirectory: directory, readTransferLifecycle: () => transfers,
-        encoderFactory: Object.assign(async () => ({
-            appendFrame() {},
-            async finish() {
-                const path = join(directory, `encoded-${++clips}.mp4`);
-                const bytes = clips === 1 ? mp4HeaderFixture : Buffer.concat([mp4HeaderFixture, Buffer.from([clips])]);
-                await writeFile(path, bytes);
-                return { source: { kind: 'local-file' as const, path, mimeType: 'video/mp4' as const },
-                    byteSize: bytes.length, cleanup: () => rm(path, { force: true }) };
-            },
-            async discard() {},
-        }), { resolveOutputMimeType: async () => 'video/mp4' as const }),
+        encoderFactory: Object.assign(async () => {
+            encoderEntered?.();
+            await beforeEncoder;
+            return {
+                appendFrame() {},
+                async finish() {
+                    const path = join(directory, `encoded-${++clips}.mp4`);
+                    const bytes = clips === 1 ? mp4HeaderFixture : Buffer.concat([mp4HeaderFixture, Buffer.from([clips])]);
+                    await writeFile(path, bytes);
+                    return { source: { kind: 'local-file' as const, path, mimeType: 'video/mp4' as const },
+                        byteSize: bytes.length, cleanup: () => rm(path, { force: true }) };
+                },
+                async discard() {},
+            };
+        }, { resolveOutputMimeType: async () => 'video/mp4' as const }),
     } });
     const recorder = makeRecorder(SOURCE_MACHINE);
     const machineStops: string[] = [];
@@ -234,6 +247,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             return await transfers.requestPreparedTransfer(PreparedTransferRpcRequestV1Schema.parse(request.payload), { homeId, grantId: transferId, accountId });
         }
         const { actionId, input } = DaemonComputerActionExecuteRequestV1Schema.parse(request.payload);
+        if (actionId === 'computer.target.get') return { protocolVersion: 1, result: selected };
         if (actionId === 'computer.control.interrupt' || actionId === 'computer.control.handBack' || actionId === 'computer.control.status') {
             const result = await routes.dispatch(actionId, input, { surface: 'ui', authority: 'present_user', machineAdmission });
             return { protocolVersion: 1, result };
@@ -301,6 +315,8 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             return written;
         },
         isApprovalExecutionOriginCurrent: async () => true,
+        // An approved message is sent by the Machine that holds its request.
+        sessionSendMessage: ({ sessionId, message, reply, localId }) => receive({ sessionId, message, reply }, serverId, localId) as never,
         // A start reads what the person selected before it asks.
         runtimeActionExecute: ({ actionId, input, context }) => actionId === recordingIds.start ? startRecording(input)
             : actionId === recordingIds.stop ? stopRecording(input, context.actionRequestId)
@@ -351,11 +367,24 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const received: Record<string, any>[] = []; // The JSON the Session's Machine receives.
     const receivedByHome: string[] = [];
     let responseAfter: Promise<void> | undefined;
+    const timeouts = new Map<string, () => Promise<unknown>>();
+    const receive = async (message: Record<string, any>, home: string, requestId?: string) => {
+        received.push(message);
+        receivedByHome.push(home);
+        const timeout = timeouts.get(message.sessionId);
+        if (timeout) return await timeout();
+        if (responseAfter) await responseAfter;
+        // What the Home answers when it lost the Session's Machine while it waited.
+        if (answerIsLost) return { ok: false, errorCode: 'action_outcome_unknown', error: 'daemon_acknowledgement_lost' };
+        return { status: 'replied', localId: requestId, outcome: { kind: 'answer', text: 'It is the Save button.',
+            messageRef: { kind: 'session', session: { serverId: home, sessionId: message.sessionId }, messageId: 'answer-1' } } };
+    };
     const sendingHomes = [{ serverId, identityId: 'srv_voice_held', accountId },
         ...(otherServerId ? [{ serverId: otherServerId, identityId: otherIdentityId, accountId: otherAccountId }] : [])];
     for (const destination of sendingHomes) for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
         await answerExternalActionAccountForHome(home, destination.serverId, { ...shared, machineId: TARGET_MACHINE,
             additionalMachines: [{ machineId: SOURCE_MACHINE }], actionId,
+            failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
             async execute(input, { requestId, invocation }) {
                 if (actionId === 'action.spec.get') {
                     // The Session's Machine describes Send in the form of the surface the App names.
@@ -365,14 +394,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
                         actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {} }) });
                     return described.ok ? described.result : described;
                 }
-                const message = input as Record<string, any>;
-                received.push(message);
-                receivedByHome.push(destination.serverId);
-                if (responseAfter) await responseAfter;
-                // What the Home answers when it lost the Session's Machine while it waited.
-                if (answerIsLost) return { ok: false, errorCode: 'action_outcome_unknown', error: 'daemon_acknowledgement_lost' };
-                return { status: 'replied', localId: requestId, outcome: { kind: 'answer', text: 'It is the Save button.',
-                    messageRef: { kind: 'session', session: { serverId: destination.serverId, sessionId: message.sessionId }, messageId: 'answer-1' } } };
+                return await receive(input as Record<string, any>, destination.serverId, requestId);
             } });
     }
 
@@ -403,7 +425,9 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const ledger = createVoiceSpokenDecisionLedger();
     const unregister = registerActiveVoiceDecisionLedger(ledger);
     const told: { text: string; continues: boolean }[] = []; // What the call's model hears later, after its tool call was answered.
+    const announced: string[] = [];
     registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
+        ...(announceAnswers ? { announceAssistantText(text: string) { announced.push(text); } } : {}),
         sendContextualUpdate() {}, sendTextMessage(message: string | (() => Readonly<{ text: string; continuesPersonTurn: boolean }>), _context?: string, admit?: () => boolean) {
             if (admit?.() === false) return;
             const { text, continuesPersonTurn } = readVoiceHostText(message);
@@ -427,6 +451,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         let deliver: (event: VoiceRealtimeJsonValue) => void = () => {};
         let answer: (results: readonly VoiceRealtimeToolResultV1[]) => void = () => {};
         const answered = new Promise<readonly VoiceRealtimeToolResultV1[]>(resolve => { answer = resolve; });
+        const settlement = createDeferred<VoiceRealtimeToolResultV1>();
         const controller = createVoiceConversationController({
             adapter: { ...createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) }), id: 'held',
                 turnControls: { cancelResponse: 'unsupported', truncatePlayback: 'unsupported', clearInput: false, stopSession: true, resumption: 'none', exactMessage: false },
@@ -445,7 +470,10 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
                     queueSessionReply: read => { const result = read(); if (result) answer([result]); },
                     beginSessionReply: address => {
                         const settle = voiceHooks.onSessionReplyAwaited(address);
-                        return result => settle?.(result.status === 'success' ? result.output : undefined);
+                        return (result, replyTimeoutLocalId) => {
+                            settle?.(result.status === 'success' ? result.output : undefined, replyTimeoutLocalId);
+                            settlement.resolve(result);
+                        };
                     },
                 } satisfies Pick<Parameters<typeof createRealtimeToolBarrierForVoiceHandlers>[0], 'queueSessionReply' | 'beginSessionReply'> : {}),
                 submitResults: async (_id, results) => { answer(results); }, continueResponse: async () => {} }),
@@ -456,7 +484,11 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         deliver({ type: 'tool_calls', responseId: 'reply', calls: [
             { v: 1, responseId: 'reply', callId: `call-${++effect}`, toolName: name, order: 0, arguments: args as VoiceRealtimeJsonValue }] });
         replies.push(() => controller.stop());
-        return { stop: () => { controller.stopActiveResponse(); void feature.controlSharedWork('stop'); }, answer: answered.then(([result]) => result!) };
+        return {
+            stop: () => { controller.stopActiveResponse(); void feature.controlSharedWork('stop'); },
+            answer: answered.then(([result]) => result!),
+            settlement: settlement.promise,
+        };
     };
     const replies: (() => Promise<void>)[] = [];
     const personSpeaks = async () => { turn = ledger.beginPersonTurn(); await admitVoiceVisualTurn(ledger, turn, scope); };
@@ -506,6 +538,10 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         onOtherDevice: (actionId: 'computer.control.interrupt' | 'computer.control.handBack') =>
             routes.dispatch(actionId, { machineId: SOURCE_MACHINE }, { surface: 'ui', authority: 'present_user', machineAdmission }),
         controller: () => source.status().controller,
+        streamsStatus: () => publishComputerStatusFrame({ machineId: SOURCE_MACHINE, serverId: share.accountScope.serverId,
+            source: { kind: 'machine-person', personId: share.accountScope.accountId } }, share.sourceId, {
+            payloadKind: 'metadata', payloadBase64: encodeBase64(new TextEncoder().encode(JSON.stringify(source.status()))),
+        } as Parameters<typeof publishComputerStatusFrame>[2]),
         spokenContinue: () => feature.controlSharedWork('continue', { continueOnlyIfHeld: true }),
         canStop: () => feature.canStopSharedWork(),
         captures: () => captures,
@@ -527,10 +563,44 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         },
         /** What the Machine holds: the clip, and whether it still records. */
         recorded: () => recorder.service.listRecordingsForView({ sourceId: source.sourceId }),
+        liveCaptures: () => liveCaptures,
+        takeControlAtPublication() {
+            const unsubscribe = recorder.service.subscribeStorageChanges((_failure, id) => {
+                if (recorder.service.getRecordingStatus(id)?.status !== 'recording') return;
+                unsubscribe();
+                void source.inputControl.takeOver();
+            });
+            onTestFinished(unsubscribe);
+        },
+        holdEncoderStart() {
+            const entered = createDeferred<void>();
+            const release = createDeferred<void>();
+            encoderEntered = () => entered.resolve(undefined);
+            beforeEncoder = release.promise;
+            return { entered: entered.promise, release: () => release.resolve(undefined) };
+        },
+        recordingStopped(recordingId: string) {
+            const stopped = createDeferred<NonNullable<ReturnType<typeof feature.readComputerRecording>>>();
+            const unsubscribe = feature.subscribeComputerControlResult(() => {
+                const recording = feature.readComputerRecording();
+                if (recording?.recordingId === recordingId && !isRunningComputerRecording(recording)) stopped.resolve(recording);
+            });
+            onTestFinished(unsubscribe);
+            return stopped.promise.finally(unsubscribe);
+        },
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
         /** Holds the Machine's start until released, as a slow capture does. */
         holdStart() { let release = () => {}; beforeStart = new Promise(resolve => { release = resolve; }); return () => release(); },
-        scope, serverId, otherServerId, otherTitle, otherIdentityId, otherAccountId, share, started, received, receivedByHome, spoken, told, waiting,
+        scope, serverId, otherServerId, otherTitle, otherIdentityId, otherAccountId, share, started, received, receivedByHome, spoken, told, announced, waiting,
+        holdSessionReplyTimeout(sessionId: string, localId = `input-${sessionId}`) {
+            const release = createDeferred<void>();
+            timeouts.set(sessionId, async () => {
+                await release.promise;
+                return { ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout',
+                    details: { admission: { status: 'accepted', localId } } };
+            });
+            return { localId, release: () => release.resolve() };
+        },
         holdSessionAnswer() {
             const release = createDeferred<void>();
             responseAfter = release.promise;
@@ -573,6 +643,11 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         },
         async end() {
             await Promise.all(replies.map(stop => stop()));
+            // Settle the fixture's recording while its Machine and transport still belong to this test.
+            const recording = feature.readComputerRecording(share);
+            if (!share.signal.aborted && recording && isRunningComputerRecording(recording)) {
+                await feature.stopComputerRecording(share, recording);
+            }
             hangUp();
             resetVoiceAdapterRegistryForTests();
             unregister();
@@ -894,6 +969,220 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
+    /** The Home has the answer that came after the wait for it ended. */
+    const holdLateAnswer = (localId: string, answer: string, seq = 1, preceding: readonly string[] = []) => {
+        const path = `/v2/sessions/${TARGET}/messages/by-local-id/${localId}`;
+        const turnId = `late-turn-${seq}`;
+        home.answer(held.serverId, path, { body: { message: {
+            id: `late-input-${seq}`, seq, localId, createdAt: 1, updatedAt: 1, acceptedTurnId: turnId,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Tell me the result' } } },
+            turn: { turnId, status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
+                transcriptAnchors: { startUserMessageSeq: seq, endSeqInclusive: seq + 1, finalAssistantMessageSeq: seq + 1 } },
+        } } });
+        home.answer(held.serverId, `/v1/sessions/${TARGET}/messages`, { body: {
+            hasMore: false, nextAfterSeq: null, messages: [...preceding, answer].map((text, index) => ({
+                id: `late-answer-${index + 1}`, seq: 2 * (index + 1), localId: null, sidechainId: null, createdAt: 2, updatedAt: 2,
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'text', text } } } },
+            })),
+        } });
+        return path;
+    };
+
+    it.each(['ready before timeout', 'stop before timeout', 'stop after timeout', 'ready after timeout'] as const)(
+        'settles a Hosted wait with %s', async order => {
+            await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
+            const address = { serverId: held.serverId, sessionId: TARGET };
+            const timeout = held.holdSessionReplyTimeout(TARGET);
+            const answer = 'The migration check failed.';
+            const path = holdLateAnswer(timeout.localId, answer);
+            const initialReads = home.requestsFor(path).length;
+            const reply = await held.inReply('sendSessionMessage', { sessionTitle: null, message: 'Tell me the result', reply: 'wait' }, true);
+            expect(await reply.answer).toMatchObject({ status: 'success', output: { status: 'awaiting_reply' } });
+            try {
+                if (order === 'ready before timeout') await voiceHooks.onReady(address);
+                if (order === 'stop before timeout') reply.stop();
+                timeout.release();
+                expect(await reply.settlement).toMatchObject({ status: 'error', errorCode: 'session_reply_timeout' });
+                if (order === 'stop after timeout') reply.stop();
+                if (order !== 'ready before timeout') await voiceHooks.onReady(address);
+                if (order.startsWith('stop')) {
+                    expect(home.requestsFor(path)).toHaveLength(initialReads);
+                    expect(held.told).toEqual([]);
+                } else {
+                    await vi.waitFor(() => expect(held.told).toEqual([{ text: expect.stringContaining(answer), continues: false }]));
+                    expect(home.requestsFor(path)).toHaveLength(initialReads + 1);
+                }
+                expect(held.received).toHaveLength(1);
+            } finally {
+                timeout.release();
+            }
+        },
+    );
+
+    it.each([
+        ['message', 'ready before timeout'],
+        ['message', 'ready after timeout'],
+        ['held recording', 'ready after timeout'],
+        ['message', 'stop after timeout'],
+    ] as const)(
+        'says where an approved %s went with %s', async (kind, order) => {
+            await held.end();
+            voiceHooks.onVoiceStopped();
+            held = await startCall({ unnamed: false });
+            await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'ask');
+            const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+            const { settings, applySettingsLocal } = storage.getState();
+            applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: { ...settings.voice,
+                privacy: { ...settings.voice.privacy, shareSessionSummary: true } } }, settings));
+            const address = { serverId: held.serverId, sessionId: TARGET };
+            const timeout = held.holdSessionReplyTimeout(TARGET);
+            onTestFinished(() => { timeout.release(); voiceHooks.onVoiceStopped(); });
+            const answer = 'The migration check failed.';
+            const path = holdLateAnswer(timeout.localId, answer);
+            const reads = home.requestsFor(path).length;
+            const heldItem = kind === 'held recording'
+                ? { kind: 'recording', recordingId: await held.record() }
+                : undefined;
+            const reply = await held.inReply('sendSessionMessage', {
+                sessionTitle: TARGET_TITLE, message: 'Tell me the result', reply: 'wait', ...(heldItem ? { heldItem } : {}),
+            }, true);
+            const approving = (await held.card()).approve();
+            await vi.waitFor(() => expect(held.received).toHaveLength(1));
+            if (order === 'ready before timeout') await voiceHooks.onReady(address);
+            expect(held.told).toEqual([]);
+            timeout.release();
+            await approving;
+            await vi.waitFor(() => expect(held.told.length).toBeGreaterThan(0));
+            expect(held.told[0]?.text).toContain(t('voiceSurface.sessionSendQueued', { title: TARGET_TITLE }));
+            expect(held.told[0]?.text).toContain(t('session.askRecord.noAnswerYet'));
+            if (order === 'stop after timeout') {
+                reply.stop();
+                await voiceHooks.onReady(address);
+                expect(home.requestsFor(path)).toHaveLength(reads);
+                expect(held.told).toHaveLength(1);
+                return;
+            }
+            if (order === 'ready after timeout') await voiceHooks.onReady(address);
+            await vi.waitFor(() => expect(held.told).toHaveLength(2));
+            expect(held.told[1]?.text).toContain(answer);
+            expect(held.told[1]?.text).toContain(TARGET_TITLE);
+            expect(held.received).toHaveLength(1);
+        },
+    );
+
+    it.each([
+        ['one turn', 'text context', false],
+        ['one turn', 'announcement', false],
+        ['one turn', 'text context', true],
+        ['two turns', 'text context', false],
+    ] as const)('delivers late answers from %s through %s (first question stopped: %s)', async (turns, channel, stopFirst) => {
+        if (channel === 'announcement') {
+            await held.end();
+            held = await startCall({ announceAnswers: true });
+        }
+        await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
+        const address = { serverId: held.serverId, sessionId: TARGET };
+        const first = held.holdSessionReplyTimeout(TARGET, 'two-waits-first');
+        const send = (message: string) => held.inReply('sendSessionMessage', { sessionTitle: null, message, reply: 'wait' }, true);
+        const firstReply = await send('First question');
+        expect(await firstReply.answer).toMatchObject({ status: 'success', output: { status: 'awaiting_reply' } });
+        const second = held.holdSessionReplyTimeout(TARGET, 'two-waits-second');
+        try {
+            const secondReply = await send('Second question');
+            expect(await secondReply.answer).toMatchObject({ status: 'success', output: { status: 'awaiting_reply' } });
+            const firstAnswer = 'The first reply.';
+            const secondAnswer = 'The second reply.';
+            const firstPath = holdLateAnswer(first.localId, firstAnswer);
+            const secondPath = holdLateAnswer(second.localId, secondAnswer, 3, [firstAnswer]);
+            if (turns === 'one turn') {
+                const turnId = 'incumbent-turn';
+                const turn = { turnId, status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
+                    transcriptAnchors: { startUserMessageSeq: 62, userMessageSeqs: [62, 64],
+                        endSeqInclusive: 69, finalAssistantMessageSeq: 68 } };
+                for (const [seq, localId, path, acceptedTurnKind] of [
+                    [62, first.localId, firstPath, 'start'], [64, second.localId, secondPath, 'steer'],
+                ] as const) {
+                    home.answer(held.serverId, path, { body: { message: {
+                        id: localId, seq, localId, createdAt: 1, updatedAt: 1, acceptedTurnId: turnId, acceptedTurnKind, turn,
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Tell me the result' } } },
+                    } } });
+                }
+                const row = (seq: number, content: Record<string, unknown>, meta?: Record<string, unknown>) => ({
+                    id: `row-${seq}`, seq, localId: null, sidechainId: null, createdAt: 2, updatedAt: 2,
+                    content: { t: 'plain', v: { role: 'agent', content, ...(meta ? { meta } : {}) } },
+                });
+                const acp = (data: Record<string, unknown>) => ({ type: 'acp', agentId: 'claude', data });
+                home.answer(held.serverId, `/v1/sessions/${TARGET}/messages`, { body: {
+                    hasMore: false, nextAfterSeq: null, messages: [
+                        row(63, acp({ type: 'text', text: `${firstAnswer} See /private/voice/notes.txt` })),
+                        row(65, acp({ type: 'message', message: 'Progress should stay in the Session.', phase: 'commentary' })),
+                        row(66, acp({ type: 'thinking', text: 'Thinking should stay in the Session.' })),
+                        row(67, acp({ type: 'tool-result', output: 'Tool output should stay in the Session.' })),
+                        row(68, acp({ type: 'text', text: secondAnswer })),
+                        row(69, { type: 'event', data: { type: 'task_complete' } }),
+                        row(71, acp({ type: 'text', text: 'The next turn should stay in the Session.' })),
+                    ],
+                } });
+            }
+            second.release();
+            expect(await secondReply.settlement).toMatchObject({ status: 'error', errorCode: 'session_reply_timeout' });
+            first.release();
+            expect(await firstReply.settlement).toMatchObject({ status: 'error', errorCode: 'session_reply_timeout' });
+            if (stopFirst) firstReply.stop();
+            await voiceHooks.onReady(address);
+            expect(home.requestsFor(firstPath)).toHaveLength(stopFirst ? 0 : 1);
+            expect(home.requestsFor(secondPath)).toHaveLength(1);
+            const reports = channel === 'announcement' ? held.announced : held.told.map(report => report.text);
+            if (channel === 'announcement') expect(held.told).toEqual([]);
+            expect(reports).toHaveLength(turns === 'one turn' ? 1 : 2);
+            const sent = reports.join('\n');
+            expect(sent.split(secondAnswer)).toHaveLength(2);
+            expect(sent.split(firstAnswer)).toHaveLength(stopFirst ? 1 : 2);
+            if (turns === 'one turn' && !stopFirst) {
+                expect(sent).toMatch(/The first reply\.[^]*The second reply\./);
+                expect(sent).toContain(TARGET_TITLE);
+                expect(sent).not.toContain('/private/voice/notes.txt');
+                expect(sent).not.toContain('should stay in the Session');
+            }
+            expect(held.received).toHaveLength(2);
+        } finally {
+            first.release();
+            second.release();
+        }
+    });
+
+    it('names each destination when two Hosted sends time out in reverse order', async () => {
+        await held.end();
+        held = await startCall({ unnamed: false });
+        await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
+        const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+        const { settings, applySettingsLocal } = storage.getState();
+        applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: { ...settings.voice,
+            privacy: { ...settings.voice.privacy, shareSessionSummary: true } } }, settings));
+        const blue = held.holdSessionReplyTimeout(TARGET);
+        const open = held.holdSessionReplyTimeout(OPEN);
+        try {
+            const first = await held.inReply('sendSessionMessage', { sessionTitle: TARGET_TITLE, message: 'First question', reply: 'wait' }, true);
+            const firstWaiting = await first.answer;
+            expect(firstWaiting, JSON.stringify(firstWaiting)).toMatchObject({ status: 'success', output: { status: 'awaiting_reply' } });
+            const second = await held.inReply('sendSessionMessage', { sessionTitle: 'Open notes', message: 'Second question', reply: 'wait' }, true);
+            const secondWaiting = await second.answer;
+            expect(secondWaiting, JSON.stringify(secondWaiting)).toMatchObject({ status: 'success', output: { status: 'awaiting_reply' } });
+            open.release();
+            const openResult = await second.settlement;
+            blue.release();
+            const blueResult = await first.settlement;
+            expect(held.received.map(message => message.sessionId)).toEqual([TARGET, OPEN]);
+            expect(openResult.summary, JSON.stringify(openResult)).toContain('Open notes');
+            expect(openResult.summary).not.toContain(TARGET_TITLE);
+            expect(blueResult.summary, JSON.stringify(blueResult)).toContain(TARGET_TITLE);
+            expect(blueResult.summary).not.toContain('Open notes');
+        } finally {
+            blue.release();
+            open.release();
+        }
+    });
+
     it.each(['stay on the call', 'hang up'] as const)('sends and settles a late approval for the named Session after changing views (%s)', async next => {
         await held.end();
         voiceHooks.onVoiceStopped();
@@ -952,6 +1241,36 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             releaseAnswer();
             voiceHooks.onVoiceStopped();
         }
+    });
+
+    it.each(['after', 'before'] as const)('tells an approved message\u2019s answer once when its Session says it finished %s the answer', async order => {
+        await held.end();
+        voiceHooks.onVoiceStopped();
+        held = await startCall({ unnamed: false });
+        await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'ask');
+        const address = { serverId: held.serverId, sessionId: TARGET };
+        const ready = (id: string, text: string) =>
+            voiceHooks.onReady(address, [{ kind: 'agent-text', id, localId: null, text, createdAt: Date.now() }]);
+        const releaseAnswer = held.holdSessionAnswer();
+        onTestFinished(() => { releaseAnswer(); voiceHooks.onVoiceStopped(); });
+        useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
+        const reply = await held.inReply('sendSessionMessage', { sessionTitle: TARGET_TITLE, message: 'What is this?', reply: 'wait' }, true);
+        const card = await held.card();
+        expect(await reply.answer).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
+        const approving = card.approve();
+        await vi.waitFor(() => expect(held.received).toHaveLength(1));
+        if (order === 'before') await ready('answer-1', 'It is the Save button.');
+        expect(held.told).toEqual([]);
+        releaseAnswer();
+        expect(await approving).toMatchObject({ ok: true });
+        expect((await held.ending()).text).toContain('It is the Save button.');
+        if (order === 'after') await ready('answer-1', 'It is the Save button.');
+        expect(held.told).toHaveLength(1);
+        await voiceHooks.onMessages(address, [{ kind: 'user-text', id: 'later-input', localId: null,
+            text: 'Do something else.', createdAt: Date.now() }]);
+        await ready('later-answer', 'A different turn is finished.');
+        expect(held.told).toHaveLength(2);
+        expect(held.told[1]?.text).toContain('A different turn is finished.');
     });
 
     it('names the recording and destination in the approval even when ordinary Voice sends are allowed', async () => {
@@ -1252,6 +1571,44 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect(held.controller()).toBe('idle');
     });
 
+    it('says who has the window as the computer says it, also when that changed beside Voice', async () => {
+        await begin({ useComputer: true });
+        const { renderScreen } = await import('@/dev/testkit');
+        const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+        const card = await renderScreen(createElement(VoiceVisualControls, { canUseBrowserTools: false, processor: 'Voice', working: true, onStop() {} }));
+        const has = (button: 'take' | 'hand-back') => card.findByTestId(`voice-glance-computer-${button}`) !== null;
+        try {
+            await vi.waitFor(() => expect(has('take')).toBe(true));
+            // Stop leaves the window with the person, so the card offers the way back at once.
+            await act(async () => { await held.control('stop'); });
+            await vi.waitFor(() => expect(has('hand-back')).toBe(true));
+            await card.pressByTestIdAsync('voice-glance-computer-hand-back');
+            await vi.waitFor(() => expect(has('take')).toBe(true));
+            // The person clicks in the picture and hands back there: only the computer's stream tells of it.
+            for (const [actionId, button] of [['computer.control.interrupt', 'hand-back'], ['computer.control.handBack', 'take']] as const) {
+                await held.onOtherDevice(actionId);
+                await act(async () => held.streamsStatus());
+                expect(has(button)).toBe(true);
+            }
+            // Taken where no stream runs, Voice's next refused step brings it to the card.
+            await held.onOtherDevice('computer.control.interrupt');
+            await act(async () => { await held.call('action_execute', { actionId: COMPUTER_INPUT_ACTION_ID,
+                input: { captureId: 'fixture-observation', operation: { kind: 'type', text: 'sample' } } }); });
+            await vi.waitFor(() => expect(has('hand-back')).toBe(true));
+            await card.pressByTestIdAsync('voice-glance-computer-hand-back');
+            await vi.waitFor(() => expect(has('take')).toBe(true));
+            await card.pressByTestIdAsync('voice-glance-computer-take');
+            await vi.waitFor(() => expect(has('hand-back')).toBe(true));
+            expect(held.controller()).toBe('human');
+            await card.pressByTestIdAsync('voice-glance-computer-hand-back');
+            await vi.waitFor(() => expect(has('take')).toBe(true));
+            expect(held.controller()).toBe('idle');
+            expect(card.getTextContent()).toContain(t('voicePresence.viewing'));
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('still stops the shared window after the person handed it back on another device', async () => {
         await begin({ useComputer: true });
         const { renderScreen } = await import('@/dev/testkit');
@@ -1319,7 +1676,7 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
         try {
             const recordingId = idOf(await held.startsRecording());
-            expect(recordingId).toBeTruthy();
+            if (!recordingId) throw new Error('Expected the Machine to start recording');
             held.failNextStop(lost);
             held[ending]();
             const retry = await vi.waitFor(() => {
@@ -1332,8 +1689,9 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
                 expect(button?.onPress).toBeTypeOf('function');
                 return button!;
             });
+            const stopped = held.recordingStopped(recordingId);
             retry.onPress?.();
-            await expectFinishedAndShown();
+            expect(await stopped).toEqual(held.recorded()[0]);
             expect(held.machineStops).toEqual(lost === 'request' ? [recordingId] : [recordingId, recordingId]);
             expect(held.recorded()).toEqual([expect.objectContaining({ recordingId, status: 'finalized' })]);
         } finally {
@@ -1510,6 +1868,43 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         release();
         expect(await starting).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
         await expectFinishedAndShown();
+    });
+
+    it('stops after hang-up when takeover lands as the Machine publishes the recording', async () => {
+        await begin();
+        const encoder = held.holdEncoderStart();
+        const starting = held.startsRecording();
+        try {
+            await encoder.entered;
+            held.takeControlAtPublication();
+            held.hangUp();
+        } finally {
+            encoder.release();
+        }
+        expect(await starting).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
+        await vi.waitFor(() => expect({ live: held.liveCaptures(), statuses: held.recorded().map(recording => recording.status) })
+            .toEqual({ live: 0, statuses: ['finalized'] }));
+        await expectFinishedAndShown();
+        expect(held.machineStops).toEqual([held.shown()?.recordingId]);
+    });
+
+    it('hangs up during a spoken Stop without sending a second Stop', async () => {
+        await begin();
+        const recordingId = idOf(await held.startsRecording());
+        const answer = held.holdStopAnswer();
+        const stopping = held.saysStop();
+        try {
+            await answer.received;
+            held.hangUp();
+            await new Promise<void>(resolve => setImmediate(resolve));
+        } finally {
+            answer.release();
+        }
+        await stopping;
+        await expectFinishedAndShown();
+        expect(held.liveCaptures()).toBe(0);
+        expect(held.machineStops).toEqual([]);
+        expect(held.shown()?.recordingId).toBe(recordingId);
     });
 
     it('answers with its id once the person approved it, so Voice can send it', async () => {

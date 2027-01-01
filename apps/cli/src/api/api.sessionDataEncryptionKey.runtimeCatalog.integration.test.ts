@@ -348,7 +348,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     }
   });
 
-  it('attaches from the exact opened birth even when the daemon still holds its predecessor credential', async () => {
+  it.each([{}, { later: true }])('attaches from the exact opened birth even when the daemon still holds its predecessor credential (a newer Home adds %j)', async (later) => {
     const currentSecret = new Uint8Array(32).fill(17);
     const current = { token: 'token-test', encryption: { type: 'legacy' as const, secret: currentSecret } };
     const incumbent = { ...current, encryption: { ...current.encryption, secret: new Uint8Array(32).fill(10) } };
@@ -357,10 +357,12 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       sharedMetadata: { ciphertext: string }; ownerMetadata: unknown; agentState: string; dataEncryptionKey: string;
     }) => ({ data: {
       created: true,
-      organizationPlacement: { folderId: null, tagIds: [] },
+      ...later,
+      organizationPlacement: { folderId: null, tagIds: [], ...later },
       launchWitness: { v: 1, accountEncryptionMode: 'e2ee', acceptedTeamCredentialBinding: null,
-        projectKey: 'admitted-project', pendingExecutionRunIds: [] },
+        projectKey: 'admitted-project', pendingExecutionRunIds: [], ...later },
       session: {
+        ...later, manager: { sessionId: 'lead', ...later },
         id: 'allocated-by-home', seq: 1, active: false, activeAt: 0, metadata: body.sharedMetadata.ciphertext,
         share: null,
         ownerMetadata: body.ownerMetadata, metadataLayoutVersion: 1, metadataVersion: 1,

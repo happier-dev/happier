@@ -1,21 +1,27 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { InternalTaskBaseUnavailableV1, InternalTaskStartAdmissionV1, InternalTaskStartBaseV1 } from '@happier-dev/plugin-sdk/protocol';
 import type {
     PluginActionInputById,
     PluginActionResultById,
 } from '@happier-dev/plugin-sdk/actions';
 import { ActionFailureCauseV1Schema, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { completeSessionInputLifecycleV1, runSessionInputDestinationV1, spawnSessionInputDestinationV1, projectSessionInputLifecycleFailureV1, projectSessionInputSpawnFailureV1, isSessionInputClearlyRefusedV1,
-    SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionInputV2, type SessionId } from '@happier-dev/plugin-sdk/sessions';
+    bindPlanWithAPanelSubjectsV1, PortableComposerAttachmentV1Schema, SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionInputV2, type SessionId, type SessionSpawnManagerV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
-import { canRetryTriageOutsideTakeV1, type TriageEntrySessionDeliveryFailureV1, type TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
+import { canRetryTriageOutsideTakeV1, type TriageEntrySessionDeliveryFailureV1, type TriageStartEntrySessionInputV1,
+    type TriageStartEntrySessionOpenPendingV1 } from '../actions/entrySessionProtocol.js';
+import type { TriageOutsideTakeRefusalRowV1, TriageOutsideTaskTakeV1Schema } from '../actions/taskTakeProtocol.js';
 import type { TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
 import type { TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 
+import { TRIAGE_DISPLAY_NAME } from '../displayName.js';
+import { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '../composer/attachmentValue.js';
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
 import { triageEntrySessionTitle, type TriageEntrySessionLinkDisplayV1 } from './entrySessionLinks.js';
 import {
     deliverEntrySessionInput,
+    planEntrySessionInput,
     type TriageEntrySessionDeliveryOutcomeV1,
     type TriageEntrySessionDeliveryRequestV1,
 } from './entrySessionDelivery.js';
@@ -123,6 +129,7 @@ export type TriageEntrySessionDestinationV1 =
 export type TriageEntrySessionFinalOpenV1 = 'deferred' | 'suppressed';
 
 export type TriageSessionStartRequestV1 = Readonly<{
+    manager?: SessionSpawnManagerV1;
     entryRef?: TriageEntryRefV1;
     /**
      * The entry as the caller's device-local projection rendered it. The link
@@ -137,6 +144,8 @@ export type TriageSessionStartRequestV1 = Readonly<{
      */
     workspaceMode: TriageWorkspaceModeV1;
     destination: TriageEntrySessionDestinationV1;
+    /** The Task start admission retained across a creation retry. */
+    taskStart?: InternalTaskStartAdmissionV1;
     /** ORC r0.5-X: birth planning uses the final prompt delivered after linking. */
     orchestrate?: true;
     /**
@@ -172,6 +181,8 @@ export type TriageEntrySessionDispositionV1 = ReturnType<
 
 type TriageTaskClaimReceiptV1 = import('../actions/entrySessionProtocol.js').TriageTaskClaimReceiptV1;
 type TodoOutsideTakeFailureV1 = import('@happier-dev/plugin-sdk/protocol').TodoOutsideTakeFailureV1;
+type AttachmentClaim = Readonly<{ entryRef: TriageEntryRefV1; receipt: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }>;
+type TaskReleaseFailure = NonNullable<TriageStartEntrySessionOpenPendingV1['taskReleaseFailures']>[number];
 
 type EmptySessionRestart = Readonly<{
     restartRequired: true;
@@ -198,7 +209,9 @@ export type TriageEntrySessionStartResultV1 = (
     }>
     | Readonly<{
         type: 'linkPending';
+        taskStart?: InternalTaskStartAdmissionV1;
         takeRefusal?: string;
+        baseUnavailable?: InternalTaskBaseUnavailableV1;
         outsideTake?: TodoOutsideTakeFailureV1;
         failure?: TriageNewSessionFailureV1;
         sessionId: SessionId;
@@ -210,6 +223,7 @@ export type TriageEntrySessionStartResultV1 = (
         type: 'openPending';
         retryDelivery?: true;
         takeExpectedVersion?: number;
+        taskReleaseFailures?: readonly TaskReleaseFailure[];
         failure?: TriageNewSessionFailureV1;
         sessionId: SessionId;
         disposition: TriageEntrySessionDispositionV1;
@@ -221,6 +235,7 @@ export type TriageEntrySessionStartResultV1 = (
         creationKey: string;
         outcome: 'accepted' | 'unknown';
         workspace: TriageEntrySessionWorkspaceFactsV1;
+        taskStart?: InternalTaskStartAdmissionV1;
     }>
     | Readonly<{
         type: 'creationFailed';
@@ -228,6 +243,7 @@ export type TriageEntrySessionStartResultV1 = (
         failureCause?: ReturnType<typeof ActionFailureCauseV1Schema.parse>;
         spawnFailure: JsonValue;
         committedSessionId?: SessionId;
+        taskStart?: InternalTaskStartAdmissionV1;
         creationKey: string;
         workspace: TriageEntrySessionWorkspaceFactsV1;
     }>
@@ -240,6 +256,7 @@ export type TriageEntrySessionStartResultV1 = (
     | Readonly<{ type: 'rejected'; reason: TriageEntrySessionRejectionReasonV1 }>
 ) & Readonly<{
     serverId?: string;
+    outsideTakeRefusals?: readonly TriageOutsideTakeRefusalRowV1[];
     deliveryResult?: PluginActionResultById['session.message.send'];
     deliveryFailure?: TriageEntrySessionDeliveryFailureV1;
     linkTag?: string;
@@ -250,13 +267,22 @@ export type TriageEntrySessionDepsV1 = Readonly<{
     /** The composed source/corpus relationship owner supplied by the invocation. */
     linkSession: (input: Readonly<{
         entryRef: TriageEntryRefV1; display: TriageEntrySessionLinkDisplayV1;
-        sessionId: string; sourceInstanceId?: string;
-    }>) => Promise<Readonly<{ status: 'linked'; linkTag?: string; taskClaim?: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }
-        | { status: 'failed'; failure?: TriageNewSessionFailureV1; takeRefusal?: string }>>;
+        sessionId: string; sourceInstanceId?: string; taskStart?: InternalTaskStartAdmissionV1;
+    }>) => Promise<Readonly<{ status: 'linked'; linkTag?: string; taskClaim?: TriageTaskClaimReceiptV1; claimOwnedByCall?: true; taskStartBase?: InternalTaskStartBaseV1 }
+        | { status: 'failed'; failure?: TriageNewSessionFailureV1; takeRefusal?: string; baseUnavailable?: InternalTaskBaseUnavailableV1 }>>;
+    keepSessionOnOutsideTakeRefusal?: true;
     takeOutsideTask?: (sessionId: SessionId) => Promise<
         Readonly<{ status: 'taken'; receipt: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }> | TodoOutsideTakeFailureV1>;
-    releaseTaskClaim?: (sessionId: SessionId, receipt: TriageTaskClaimReceiptV1) => Promise<
+    takeOutsideAttachment?: (
+        sessionId: SessionId, attachment: TriageEntrySessionDeliveryRequestV1['attachments'][number],
+        take: ReturnType<typeof TriageOutsideTaskTakeV1Schema.parse>, deliveryKey: string,
+    ) => ReturnType<NonNullable<TriageEntrySessionDepsV1['takeOutsideTask']>>;
+    releaseTaskClaim?: (sessionId: SessionId, receipt: TriageTaskClaimReceiptV1, entryRef?: TriageEntryRefV1) => Promise<
         { kind: 'released'; version: number } | { kind: 'failed'; code: string }>;
+    taskDraft?: Readonly<{
+        apply(): Promise<boolean>;
+        onReleaseFailure(failure: TriageNewSessionFailureV1): void;
+    }>;
     execute: TriageSessionActionInvokerV1;
     onDeliveryFailure?: (detail: TriageSessionDeliveryFailureDetailV1) => void;
     /**
@@ -288,6 +314,7 @@ type LinkedSessionDeliveryInput = Readonly<{
     serverId?: string;
     disposition: TriageEntrySessionDispositionV1;
     workspace: TriageEntrySessionWorkspaceFactsV1;
+    taskStart?: InternalTaskStartAdmissionV1;
     delivery?: TriageEntrySessionDeliveryRequestV1;
     settledDelivery?: Exclude<TriageEntrySessionDeliveryOutcomeV1, 'outcomeUnknown'>;
     finalOpen?: TriageEntrySessionFinalOpenV1;
@@ -318,19 +345,24 @@ async function completeEntrySessionDestination(
                 sessionId: session.sessionId, serverId: session.serverId,
                 disposition: destination.kind === 'existing' ? destination.disposition : creation!.disposition,
                 ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
+                ...(input.taskStart === undefined ? {} : { taskStart: input.taskStart }),
                 ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
                 ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
             });
             // The creator's receipt and a Take refusal before delivery prove this start owns an empty Session.
             // A retained link/open resume can carry a Session id without proving its Send history.
-            const restart = result.type === 'linkPending' && result.disposition === 'created' && result.delivery === undefined
-                && (result.takeRefusal !== undefined
-                    || (result.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(result.outsideTake)
+            const hasTaskChoices = result.type === 'linkPending' && result.outsideTake?.status === 'task_choices';
+            const allTakesRefused = result.outsideTakeRefusals?.length === input.delivery?.attachments.length
+                && result.outsideTakeRefusals?.every(({ refusal }) => !canRetryTriageOutsideTakeV1(refusal)) === true;
+            const restart = !hasTaskChoices && result.type === 'linkPending' && result.disposition === 'created' && result.delivery === undefined
+                && (allTakesRefused || result.takeRefusal !== undefined
+                    || (deps.keepSessionOnOutsideTakeRefusal !== true
+                        && result.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(result.outsideTake)
                         && !(result.outsideTake.status === 'refused' && result.outsideTake.reason === 'approvalRequired')))
                 ? await putAwayEmptySession(deps, session) : undefined;
             return {
                 ...result, ...restart,
-                ...(input.reportServerId === true && session.serverId !== undefined ? { serverId: session.serverId } : {}),
+                ...((input.reportServerId === true || hasTaskChoices) && session.serverId !== undefined ? { serverId: session.serverId } : {}),
             };
         },
     }, deps.signal);
@@ -340,6 +372,7 @@ async function completeEntrySessionDestination(
     const creationKey = destination.kind === 'new' ? destination.creationKey : undefined;
     if (result.type === 'pending') return {
         type: 'creationPending', creationKey: creationKey!, outcome: result.outcome, workspace: input.workspace,
+        ...(input.taskStart === undefined ? {} : { taskStart: input.taskStart }),
     };
     const failure = projectSessionInputSpawnFailureV1(result);
     // Keep the creator's public refusal for the host presenter. Native launch text stays on the Machine.
@@ -354,7 +387,10 @@ async function completeEntrySessionDestination(
         type: 'creationFailed', failureCode: result.code,
         ...failure, spawnFailure, creationKey: creationKey!, workspace: input.workspace,
         // Only the validated spawn failure receipt carries an optional committed Session ID.
-        ...('sessionId' in result && result.sessionId !== undefined ? { committedSessionId: result.sessionId as SessionId } : {}),
+        ...('sessionId' in result && result.sessionId !== undefined ? {
+            committedSessionId: result.sessionId as SessionId,
+            ...(input.taskStart === undefined ? {} : { taskStart: input.taskStart }),
+        } : {}),
     };
 }
 
@@ -367,19 +403,48 @@ async function linkDeliverThenOpen(
         display?: TriageEntrySessionLinkDisplayV1;
     }>,
 ): Promise<TriageEntrySessionStartResultV1> {
+    const outsideTakeRefusals: TriageOutsideTakeRefusalRowV1[] = [];
+    const attachmentClaims: AttachmentClaim[] = [];
+    let delivery = input.delivery;
+    if (delivery !== undefined && input.settledDelivery === undefined
+        && delivery.attachments.some(attachment => attachment.take !== undefined)) {
+        const attachments = [];
+        for (const attachment of delivery.attachments) {
+            const take = attachment.take;
+            const result = take === undefined ? undefined
+                : await deps.takeOutsideAttachment?.(input.sessionId, attachment, take, delivery.idempotencyKey)
+                    ?? { status: 'unavailable' as const };
+            if (result !== undefined && result.status !== 'taken') {
+                outsideTakeRefusals.push({ entryRef: attachment.entryRef, refusal: result });
+                if (result.status === 'uncertain') break;
+                continue;
+            }
+            attachments.push(attachment);
+            if (result !== undefined) attachmentClaims.push({ entryRef: attachment.entryRef, ...result });
+        }
+        if (outsideTakeRefusals.length > 0) {
+            if (attachments.length === 0 || outsideTakeRefusals.some(({ refusal }) => refusal.status === 'uncertain')) return {
+                type: 'linkPending', sessionId: input.sessionId, disposition: input.disposition, workspace: input.workspace,
+                outsideTakeRefusals,
+            };
+            delivery = { ...delivery, attachments };
+        }
+    }
+    const takeOutcomes = outsideTakeRefusals.length === 0 ? {} : { outsideTakeRefusals };
     const requiredByKey = new Map<string, Readonly<{
         entryRef: TriageEntryRefV1;
         display: TriageEntrySessionLinkDisplayV1;
     }>>();
     const sourceInstanceByKey = new Map<string, string>();
     const primaryKey = input.entryRef === undefined ? undefined : triageEntryRowKey(input.entryRef);
-    if (input.entryRef !== undefined && input.display !== undefined && primaryKey !== undefined) {
+    if (input.entryRef !== undefined && input.display !== undefined && primaryKey !== undefined
+        && !outsideTakeRefusals.some(({ entryRef }) => triageEntryRowKey(entryRef) === primaryKey)) {
         requiredByKey.set(primaryKey, {
             entryRef: input.entryRef,
             display: input.display,
         });
     }
-    for (const candidate of input.delivery?.attachments ?? []) {
+    for (const candidate of delivery?.attachments ?? []) {
         const key = triageEntryRowKey(candidate.entryRef);
         if (candidate.sourceInstanceId !== undefined && !sourceInstanceByKey.has(key)) {
             sourceInstanceByKey.set(key, candidate.sourceInstanceId);
@@ -404,6 +469,7 @@ async function linkDeliverThenOpen(
                     ...requiredLink,
                     sessionId: input.sessionId,
                     ...(sourceInstanceId === undefined ? {} : { sourceInstanceId }),
+                    ...(input.taskStart === undefined ? {} : { taskStart: input.taskStart }),
                 });
             }
         }));
@@ -411,6 +477,7 @@ async function linkDeliverThenOpen(
     let linkTag: string | undefined;
     let taskClaim: TriageTaskClaimReceiptV1 | undefined;
     let claimOwnedByCall: true | undefined;
+    let taskStartBase: InternalTaskStartBaseV1 | undefined;
     for (let index = 0; index < requiredLinks.length; index += 1) {
         const [key] = requiredLinks[index]!;
         const link = results[index];
@@ -420,7 +487,10 @@ async function linkDeliverThenOpen(
             // set again; already committed links keep their original row.
             return {
                 type: 'linkPending',
+                ...(input.taskStart === undefined ? {} : { taskStart: input.taskStart }),
+                ...takeOutcomes,
                 ...(link?.takeRefusal === undefined ? {} : { takeRefusal: link.takeRefusal }),
+                ...(link?.baseUnavailable === undefined ? {} : { baseUnavailable: link.baseUnavailable }),
                 ...(link?.failure === undefined ? {} : { failure: link.failure }),
                 sessionId: input.sessionId,
                 disposition: input.disposition,
@@ -432,9 +502,15 @@ async function linkDeliverThenOpen(
             linkTag = link.linkTag;
             taskClaim = link.taskClaim;
             claimOwnedByCall = link.claimOwnedByCall;
+            taskStartBase = link.taskStartBase;
         }
     }
-    return await deliverThenOpen(deps, input, linkTag, taskClaim, claimOwnedByCall);
+    if (input.disposition === 'existing' && delivery !== undefined && taskStartBase !== undefined && 'ref' in taskStartBase) {
+        const baseInstruction = `Task base branch: ${taskStartBase.ref}`;
+        delivery = { ...delivery, text: delivery.text === undefined ? baseInstruction : `${delivery.text}\n\n${baseInstruction}` };
+    }
+    const result = await deliverThenOpen(deps, { ...input, delivery }, linkTag, taskClaim, claimOwnedByCall, attachmentClaims);
+    return { ...result, ...takeOutcomes };
 }
 
 /** Puts away an empty Session owned by this start and reports cleanup separately. */
@@ -457,6 +533,20 @@ async function putAwayEmptySession(
     }
 }
 
+async function giveBackTaskClaim(
+    release: NonNullable<TriageEntrySessionDepsV1['releaseTaskClaim']>,
+    sessionId: SessionId,
+    receipt: TriageTaskClaimReceiptV1,
+    entryRef?: TriageEntryRefV1,
+): Promise<{ version: number } | { failure: TriageNewSessionFailureV1 }> {
+    try {
+        const result = await release(sessionId, receipt, entryRef);
+        return result.kind === 'released' ? { version: result.version } : { failure: { codes: [result.code] } };
+    } catch (error) {
+        return { failure: projectSessionInputLifecycleFailureV1(error) ?? { codes: ['action_failed'] } };
+    }
+}
+
 /** Every linked start/retry shares the same delivery and final-navigation decision. */
 async function deliverThenOpen(
     deps: TriageEntrySessionDepsV1,
@@ -464,6 +554,7 @@ async function deliverThenOpen(
     linkTag?: string,
     taskClaim?: TriageTaskClaimReceiptV1,
     claimOwnedByCall?: true,
+    attachmentClaims: readonly AttachmentClaim[] = [],
 ): Promise<TriageEntrySessionStartResultV1> {
     if (deps.takeOutsideTask !== undefined && input.settledDelivery === undefined && input.delivery !== undefined) {
         const take = await deps.takeOutsideTask(input.sessionId);
@@ -475,11 +566,26 @@ async function deliverThenOpen(
         claimOwnedByCall = take.claimOwnedByCall;
     }
     const requested = input.delivery;
+    const hasTaskClaims = taskClaim !== undefined || attachmentClaims.length > 0;
+    const taskReleaseFailures: TaskReleaseFailure[] = [];
     let retryDelivery = false;
     let restart: EmptySessionRestart | undefined;
     let takeExpectedVersion: number | undefined;
     let releaseFailure: TriageNewSessionFailureV1 | undefined;
     let deliveryFailure: TriageEntrySessionDeliveryFailureV1 | undefined;
+    const releasePrimaryClaim = async () => {
+        if (deps.releaseTaskClaim === undefined || taskClaim === undefined || claimOwnedByCall !== true) return;
+        const release = await giveBackTaskClaim(deps.releaseTaskClaim, input.sessionId, taskClaim);
+        if ('failure' in release) releaseFailure = release.failure;
+        else {
+            if (taskClaim.task === undefined) takeExpectedVersion = release.version;
+            taskClaim = undefined;
+        }
+    };
+    if (taskClaim !== undefined && deps.taskDraft !== undefined && !await deps.taskDraft.apply()) {
+        await releasePrimaryClaim();
+        if (releaseFailure !== undefined) deps.taskDraft.onReleaseFailure(releaseFailure);
+    }
     const result = await completeSessionInputLifecycleV1({
         context: { sessionId: input.sessionId, disposition: input.disposition, workspace: input.workspace,
             ...(linkTag === undefined ? {} : { linkTag }) },
@@ -492,9 +598,13 @@ async function deliverThenOpen(
                 sessionId: input.sessionId,
                 serverId: input.serverId,
                 delivery: requested,
+                claimedTasks: [
+                    ...(deps.takeOutsideTask === undefined ? [] : [{ task: taskClaim?.task }]),
+                    ...attachmentClaims.map(({ entryRef, receipt }) => ({ entryRef, task: receipt.task })),
+                ],
                 onResult: (result) => {
                     if (requested.returnResult === true
-                        || (taskClaim !== undefined && isSessionInputClearlyRefusedV1(result))) {
+                        || (hasTaskClaims && isSessionInputClearlyRefusedV1(result))) {
                         deliveryResult = result;
                     }
                 },
@@ -502,27 +612,24 @@ async function deliverThenOpen(
                 ...(deps.signal ? { signal: deps.signal } : {}),
             }).catch((error: unknown) => {
                 // Receipt-requesting handoffs retain recovery at their own boundary.
-                if ((requested.returnResult === true && taskClaim === undefined) || !isPluginError(error) || !isSessionInputClearlyRefusedV1(error.data)) throw error;
+                if ((requested.returnResult === true && !hasTaskClaims) || !isPluginError(error) || !isSessionInputClearlyRefusedV1(error.data)) throw error;
                 const diagnostic = projectSessionInputLifecycleFailureV1(error);
                 if (diagnostic === undefined) throw error;
                 deliveryFailure = { diagnostic, ...(error.data.failureCause === undefined ? {} : { failureCause: error.data.failureCause }) };
                 return 'rejected' as const;
             });
             const refused = isSessionInputClearlyRefusedV1({ status: delivery });
-            retryDelivery = taskClaim !== undefined
+            retryDelivery = hasTaskClaims
                 && (refused || delivery === 'failed' || delivery === 'cancelled' || delivery === 'outcomeUnknown');
-            if (refused && taskClaim !== undefined && claimOwnedByCall === true && deps.releaseTaskClaim !== undefined) {
-                try {
-                    const release = await deps.releaseTaskClaim(input.sessionId, taskClaim);
-                    if (release.kind === 'released') {
-                        if (taskClaim.task === undefined) takeExpectedVersion = release.version;
-                        taskClaim = undefined;
-                    } else releaseFailure = { codes: [release.code] };
-                } catch (error) {
-                    releaseFailure = projectSessionInputLifecycleFailureV1(error) ?? { codes: ['action_failed'] };
+            if (refused && deps.releaseTaskClaim !== undefined) {
+                await releasePrimaryClaim();
+                for (const { entryRef, receipt, claimOwnedByCall } of attachmentClaims) {
+                    if (claimOwnedByCall !== true) continue;
+                    const release = await giveBackTaskClaim(deps.releaseTaskClaim, input.sessionId, receipt, entryRef);
+                    if ('failure' in release) taskReleaseFailures.push({ entryRef, failure: release.failure });
                 }
             }
-            if (refused && retryDelivery && taskClaim === undefined && input.disposition === 'created') {
+            if (refused && retryDelivery && taskClaim === undefined && attachmentClaims.length === 0 && input.disposition === 'created') {
                 restart = await putAwayEmptySession(deps, input);
             }
             return { delivery, ...(deliveryResult === undefined ? {} : { deliveryResult }) };
@@ -532,10 +639,17 @@ async function deliverThenOpen(
             ...(deps.signal ? { signal: deps.signal } : {}),
         }),
     });
+    // A resumed Start already settled the owning call and cannot give the Take back.
+    const retainedClaim = taskClaim === undefined ? undefined : { attempt: taskClaim.attempt, version: taskClaim.version,
+        ...(taskClaim.task === undefined ? {} : { task: taskClaim.task }),
+        ...(result.delivery === 'accepted' || result.delivery === 'alreadyAccepted'
+            ? taskClaim.beforeTake === undefined ? {} : { beforeTake: taskClaim.beforeTake } : {}) };
     return {
         ...result,
-        ...(taskClaim === undefined ? {} : { taskClaim }),
-        ...(retryDelivery ? { type: 'openPending' as const, retryDelivery: true as const } : {}),
+        ...(retainedClaim === undefined ? {} : { taskClaim: retainedClaim }),
+        ...(retryDelivery ? { type: 'openPending' as const, retryDelivery: true as const,
+            ...(taskReleaseFailures.length === 0 ? {} : { taskReleaseFailures }),
+        } : {}),
         ...restart,
         ...(takeExpectedVersion === undefined ? {} : { takeExpectedVersion }),
         ...(releaseFailure === undefined ? {} : { failure: releaseFailure }),
@@ -558,6 +672,7 @@ export type TriageEntrySessionPendingPhaseV1 =
         spawn: TriageSessionSpawnRequestV1;
         directory: string | Readonly<{ kind: 'managed' }>;
         workspace: TriageEntrySessionWorkspaceFactsV1;
+        taskStart?: InternalTaskStartAdmissionV1;
     }>
     | Readonly<{
         type: 'linkPending' | 'openPending';
@@ -565,6 +680,7 @@ export type TriageEntrySessionPendingPhaseV1 =
         disposition: TriageEntrySessionDispositionV1;
         workspace: TriageEntrySessionWorkspaceFactsV1;
         taskClaim?: TriageTaskClaimReceiptV1;
+        taskStart?: InternalTaskStartAdmissionV1;
         settledDelivery?: Exclude<TriageEntrySessionDeliveryOutcomeV1, 'outcomeUnknown'>;
     }>;
 
@@ -595,6 +711,7 @@ export async function resumeEntrySessionStart(
         delivery?: TriageEntrySessionDeliveryRequestV1;
         orchestrate?: true;
         finalOpen?: TriageEntrySessionFinalOpenV1;
+        manager?: SessionSpawnManagerV1;
     }>,
 ): Promise<TriageEntrySessionStartResultV1> {
     const pending = input.pending;
@@ -608,10 +725,11 @@ export async function resumeEntrySessionStart(
             entryRef: input.entryRef,
             display: input.display,
             destination: { kind: 'new', creationKey: pending.creationKey, spawn: {
-                ...entrySpawnSelection(pending.spawn, pending.directory, input.orchestrate, delivery, input.display),
+                ...entrySpawnSelection(pending.spawn, pending.directory, input.orchestrate, delivery, input.display, input.manager),
                 creationKey: pending.creationKey,
             } },
             workspace: pending.workspace,
+            ...(pending.taskStart === undefined ? {} : { taskStart: pending.taskStart }),
             ...(delivery === undefined ? {} : { delivery }),
             ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
         });
@@ -624,6 +742,7 @@ export async function resumeEntrySessionStart(
             serverId: input.serverId,
             disposition: pending.disposition,
             workspace: pending.workspace,
+            ...(pending.taskStart === undefined ? {} : { taskStart: pending.taskStart }),
             ...(pending.settledDelivery === undefined
                 ? delivery === undefined ? {} : { delivery }
                 : { settledDelivery: pending.settledDelivery }),
@@ -723,25 +842,37 @@ function entrySpawnSelection(
     orchestrate: true | undefined,
     delivery: TriageEntrySessionDeliveryRequestV1 | undefined,
     display: TriageEntrySessionLinkDisplayV1 | undefined,
+    manager: SessionSpawnManagerV1 | undefined,
 ): SessionSpawnInput {
     const titleChoice = entrySpawnTitle(delivery, display);
-    if (isHomeSpawn(spawn)) return { ...withoutProhibitedSpawnMembers(spawn), ...titleChoice };
+    const managerField = manager === undefined ? {} : { manager };
+    if (isHomeSpawn(spawn)) return { ...withoutProhibitedSpawnMembers(spawn), ...titleChoice, ...managerField };
     // The retained carrier is a New Session recipe, not an Action operand.
     // Materialization supplies the real path before canonical admission and
     // the Session owner's Section projection run for both create and rejoin.
-    const selection = projectSessionSpawnNewActionInputV2(SessionServerStartSpawnDraftV1Schema.parse({
-        ...withoutProhibitedSpawnMembers(spawn), directory: typeof directory === 'string' ? { kind: 'path', path: directory } : directory,
+    const { fixCheckout, ...draft } = withoutProhibitedSpawnMembers(spawn);
+    const selection = { ...projectSessionSpawnNewActionInputV2(SessionServerStartSpawnDraftV1Schema.parse({
+        ...draft, directory: typeof directory === 'string' ? { kind: 'path', path: directory } : directory,
         ...titleChoice,
-    }));
+    })), ...(fixCheckout ? { fixCheckout } : {}), ...managerField };
     if (orchestrate !== true || !('executionTarget' in selection)) return selection;
+    // Both creation paths admit the text and entry attachments before selecting a spawn.
+    const input = planEntrySessionInput(delivery!);
+    if (input.kind !== 'input') return selection;
+    const subjects = input.attachments.map(({ attachmentLocalId, value }, index) => PortableComposerAttachmentV1Schema.parse({
+        v: 1,
+        instanceId: String(index),
+        attachment: { pluginId: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.pluginId, localId: attachmentLocalId },
+        ...value,
+        presentation: { ...value.presentation, typeLabel: TRIAGE_DISPLAY_NAME },
+    }));
     return {
         ...selection,
         roleId: 'orchestrator',
         initialTriggers: [{
-            target: { kind: 'workflow', ref: 'builtin:plan-with-a-panel' },
+            target: { kind: 'inline', definition: bindPlanWithAPanelSubjectsV1(subjects) },
             trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } },
-            // Both creation paths reject missing text/entry attachment before selecting a spawn.
-            inputs: { request: delivery!.text! },
+            inputs: { request: input.text },
             onComplete: { kind: 'originating_session' },
         }],
     };
@@ -793,6 +924,7 @@ export async function startEntrySession(
         display: request.display,
         ...(request.delivery === undefined ? {} : { delivery: request.delivery }),
         ...(request.finalOpen === undefined ? {} : { finalOpen: request.finalOpen }),
+        ...(request.taskStart === undefined ? {} : { taskStart: request.taskStart }),
     };
     if (destination.kind === 'existing') {
         return completeEntrySessionDestination(deps, {
@@ -832,7 +964,7 @@ export async function startEntrySession(
 
     const workspace = materializationWorkspaceFacts(resolved.materialization);
     const spawnInput: SessionSpawnInput = {
-        ...entrySpawnSelection(destination.spawn, materializationDirectory(resolved.materialization), request.orchestrate, request.delivery, request.display),
+        ...entrySpawnSelection(destination.spawn, materializationDirectory(resolved.materialization), request.orchestrate, request.delivery, request.display, request.manager),
         creationKey: destination.creationKey,
     };
     return completeEntrySessionDestination(deps, {

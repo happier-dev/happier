@@ -4,7 +4,9 @@ import { parseRetainedApprovalActionInput } from './approvalActionInput.js';
 import { isApprovalRequestV2TerminalStatus, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest, type ApprovalRequestV2, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { ConfidentialActionInputReviewV1Schema } from './privateSecretContinuationV1.js';
+import { InternalTaskWorkflowPlanCreateInputSchema } from '../actions/internalTaskActions.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { readWorkflowTaskTakeApprovalInvocationRecordIdV1 } from '../actions/executor/approvalOrigins.js';
 import { isNativeSecretFillAction } from '../actions/executor/confidentialInputs.js';
 import { DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1, isDeploymentChildRootActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { HostReviewedChildrenPlanV1Schema } from '../actions/executor/hostReviewedChildrenV1.js';
@@ -13,14 +15,20 @@ import { MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '../machines/managed/actio
 import { isMachinePresetFiniteOperationActionIdV1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
+import { isFromAnotherPersonV1 } from '../actions/actionRequestAttributionV1.js';
+import { DiscussionSecondOpinionStartInputV1Schema } from '../discussions/secondOpinionActions.js';
+import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import type { ActionExecutionPlacement } from '../actions/metadata.js';
 import { ACTION_INVOKE_ACTION_ID_V1, isOriginalAccountAskActionIdV1, isSessionSpawnNewActionIdV1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isDesignWorkArtifactUploadV1 } from '../artifacts/artifactActionsV1.js';
 import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
 import { requesterProviderConnectionReaderV1 } from '../providers/providerActionOwnershipV1.js';
+import { WorkflowTriggerRunNowRequestV1Schema } from '../workflows/triggers/workflowTriggerActionsV1.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { isRequesterAppSessionAccessActionIdV1 } from '../actions/actionIds.js';
 
@@ -105,6 +113,51 @@ export function isRequesterAppSessionAccessV1(request: Pick<StoredApprovalReques
     && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId;
 }
 
+/** The requester and the installation that submitted the Ask belong to the same Account. */
+export function readOwnSecondOpinionAskingMachineV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined,
+  accountId: string | undefined, sessionId: string | undefined): string | undefined {
+  const origin = binding?.sessionActionOrigin;
+  const source = binding?.sessionActionSource;
+  if (!binding || !('authentication' in binding) || binding.actionId !== DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1
+    || !accountId || binding.accountId !== accountId || binding.custodianAccountId !== accountId
+    || !sessionId || origin?.caller.sessionId !== sessionId || !source
+    || isFromAnotherPersonV1(origin.actionRequestAttributionV1, accountId)) return undefined;
+  return source.machineId;
+}
+
+/** The deciding App starts the approved reviewers. The original Session remains the publisher. */
+export function isRequesterAppSecondOpinionV1(request: Pick<StoredApprovalRequestV2,
+  'actionId' | 'actionArgs' | 'preview' | 'approval' | 'executionOriginV1' | 'deciderRequirement' | 'status'>): boolean {
+  const origin = request.executionOriginV1;
+  if (request.actionId !== DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 || origin.actionId !== request.actionId
+    || request.deciderRequirement !== 'person' || request.approval?.flow !== 'deferred'
+    || readRecord(request.preview).requesterAppStartsReviewers !== true
+    || origin.caller.kind !== 'session' || (origin.surface !== 'agent' && origin.surface !== 'mcp')
+    || !origin.accountId || !origin.machineId || !origin.serverIdentityId
+    || origin.principalId || origin.credentialId
+    || origin.externalActionExecutionAuthorization
+       && readOwnSecondOpinionAskingMachineV1(origin.externalActionExecutionAuthorization.binding, origin.accountId, origin.caller.sessionId) !== origin.machineId
+    || isFromAnotherPersonV1(origin.actionRequestAttributionV1, origin.accountId)) return false;
+  if (isApprovalRequestV2TerminalStatus(request.status)) return true;
+  const input = DiscussionSecondOpinionStartInputV1Schema.safeParse(request.actionArgs);
+  return input.success && input.data.intent === 'ask' && input.data.confirmedPreview?.requesterAppStartsReviewers === true
+    && input.data.confirmedPreview.publisher?.sessionId === origin.caller.sessionId
+    && (input.data.publisherSessionId === undefined || input.data.publisherSessionId === origin.caller.sessionId);
+}
+
+/** This stored preview is authored by the executor reading the requester's exact saved check. */
+export function isRequesterAppHostedCheckNowV1(request: Pick<StoredApprovalRequestV2,
+  'actionId' | 'actionArgs' | 'preview' | 'approval' | 'executionOriginV1' | 'status'>): boolean {
+  const origin = request.executionOriginV1;
+  if (request.actionId !== WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID || origin.actionId !== request.actionId
+    || request.approval?.flow !== 'deferred' || readRecord(request.preview).requesterAppHostedCheckNow !== true
+    || origin.caller.kind !== 'session' || (origin.surface !== 'agent' && origin.surface !== 'mcp')
+    || !origin.accountId || !origin.serverIdentityId || origin.principalId || origin.credentialId) return false;
+  if (isApprovalRequestV2TerminalStatus(request.status)) return true;
+  const input = WorkflowTriggerRunNowRequestV1Schema.safeParse(request.actionArgs);
+  return input.success && input.data.checkTriggerId !== undefined;
+}
+
 /** Location, not admission: the chosen executor still runs ordinary Action admission. */
 export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionApprovalRequestV1): ApprovalExecutor {
   if (isTargetApproval(request)) {
@@ -163,6 +216,12 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   }
   const input = parseRetainedApprovalActionInput(spec, request.actionArgs);
   if (!input.success) return { kind: 'unavailable', reason: 'invalid_input' };
+  if (readWorkflowTaskTakeApprovalInvocationRecordIdV1(origin)
+    || (origin.caller.kind === 'workflowRun' && actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1
+      && InternalTaskWorkflowPlanCreateInputSchema.safeParse(input.data).success)) {
+    const machineId = origin.machineId?.trim();
+    return machineId ? { kind: 'daemon', machineId } : { kind: 'unavailable', reason: 'missing_machine' };
+  }
   if (origin.caller.kind === 'plugin' && isPluginPermissionGrantRequestActionV1(actionId)) {
     // The effect needs the original installed publisher's proof, even for an
     // Account-only Action or an older approval that omitted the materialization.
@@ -189,6 +248,8 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }
   if (isRequesterAppSessionAccessV1(request)) return { kind: 'app', placement: 'session' };
+  if (isRequesterAppSecondOpinionV1(request)) return { kind: 'app', placement: 'account' };
+  if (isRequesterAppHostedCheckNowV1(request)) return { kind: 'app', placement: 'account' };
   if (isRequesterAppWorkflowStartV1(request) || isRequesterAppSessionStartV1(request)) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }

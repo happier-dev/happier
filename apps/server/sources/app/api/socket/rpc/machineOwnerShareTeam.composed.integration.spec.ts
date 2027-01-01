@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -10,8 +12,6 @@ import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1,
 import { callSocketRpc, type SocketRpcContent } from '@happier-dev/sync-client';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { encodeBase64 as encodeCanonicalBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openMachineOwnerShareStatementV1, updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { db } from '@/storage/db';
@@ -54,10 +54,10 @@ it('admits a Team member from the real Home stamp as soon as the owner record re
     const daemonToken = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
     const signInId = (await auth.verifyToken(daemonToken))?.signIn?.id;
     if (!signInId) throw new Error('Expected the installed daemon sign-in');
-    const installation = tweetnacl.sign.keyPair(), dataKey = tweetnacl.randomBytes(32);
+    const installation = installationKeyPairFixture(), dataKey = tweetnacl.randomBytes(32);
     const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, signInId, metadata: 'opaque',
-        dataEncryptionKey: ownerEnvelope, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(installation.publicKey),
+        dataEncryptionKey: ownerEnvelope, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
         active: true, lastActiveAt: new Date(), operationProtocolCapabilities: { ownerShareAdmission: { protocolVersions: [1] } },
         operationProtocolCapabilitiesRevision: 1 } });
     await makeShareEligibleForTest(owner.id, requester.id);
@@ -112,7 +112,7 @@ it('admits a Team member from the real Home stamp as soon as the owner record re
     if (!requesterMachineKey) throw new Error('Requester Machine key unavailable');
     // Consume the actual Home row projection through the same key decision used
     // by the UI's scoped Machine transport; owner write identity is not its opening key.
-    expect(resolvePublishedMachineDataEncryptionKeyV1({ machine: projection, viewerAccountId: requester.id,
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({ machine: projection, viewerAccountId: requester.id,
         openedDataEncryptionKey: requesterMachineKey })).toEqual({ status: 'e2ee', dataKey });
     const requesterToken = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const app = Fastify().withTypeProvider<ZodTypeProvider>();
@@ -148,7 +148,7 @@ it('admits a Team member from the real Home stamp as soon as the owner record re
     const options = { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false };
     const daemon = connect(origin, { ...options, auth: { token: daemonToken, clientType: 'machine-scoped',
         machineId: machine.id, runtimeId: 'shared-machine-test', startupSource: 'manual', serviceManaged: false,
-        installationId: machine.installationId, installationPublicKey: encodeCanonicalBase64(installation.publicKey, 'base64url'),
+        installationId: machine.installationId,
         installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: machine.id,
             installationId: machine.installationId!, accountId: owner.id }, privateKey: installation.secretKey }),
         ...currentAccountStoredContentCompatibilitySocketAuth } });

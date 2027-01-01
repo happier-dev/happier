@@ -11,7 +11,8 @@ import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { listWorkflowRuns } from "@/app/workflows/workflowRunService";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 import { observeLazyPrismaQuery } from "@/app/changes/accountPublicationContention.testkit";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -22,6 +23,8 @@ import { deriveAutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automatio
 
 import {
     AutomationTriggerMutationConflictError,
+    automationRunCustodyTerminalWhere,
+    readAutomationLiveCauseRunIdsTx,
     createAutomation,
     getAutomation,
     deleteAutomation,
@@ -327,6 +330,7 @@ async function cleanupOwnedAccounts(): Promise<void> {
         await db.automationEventCatalogState.deleteMany({ where: { accountId } });
         const endpointRouteIds = (await db.pluginWebhookEndpoint.findMany({ where: { accountId }, select: { routeId: true } })).map(endpoint => endpoint.routeId);
         await db.pluginWebhookEndpoint.deleteMany({ where: { accountId } });
+        await db.pluginWebhookRoute.updateMany({ where: { id: { in: endpointRouteIds } }, data: { currentCredentialId: null, previousCredentialId: null } });
         await db.pluginWebhookRoute.deleteMany({ where: { id: { in: endpointRouteIds } } });
         await db.pluginMachineMaterialization.deleteMany({ where: { accountId } });
         await db.accountPluginIntent.deleteMany({ where: { accountId } });
@@ -371,6 +375,42 @@ describe("Automation Event CRUD database contract", () => {
     afterAll(async () => {
         if (sqliteHarness) await sqliteHarness.close();
         else if (dbConnected) await db.$disconnect();
+    });
+
+    it("preserves the Workflow list and live-cause Run queries across database providers", async () => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        ownedAccountIds.add(accountId);
+        expect((await listWorkflowRuns({ accountId, projection: "membership", pageByteLimit: 64_000 })).runs).toEqual([]);
+
+        const automation = await db.automation.create({ data: {
+            accountId, name: "Run retention fixture", targetType: "new_session",
+            templateCiphertext: "fixture", templateVersion: 1,
+        } });
+        const now = new Date();
+        const seed = { accountId, automationId: automation.id, originKind: "automation" as const,
+            causeKind: "manual" as const, causeOccurredAt: now, scheduledAt: now, dueAt: now, executionInputEnvelope: "fixture" };
+        const closed = await db.automationRun.create({ data: { ...seed, state: "failed" }, select: { id: true } });
+        const open = await db.automationRun.create({ data: { ...seed, state: "queued" }, select: { id: true } });
+        const unsettled = await db.automationRun.create({
+            data: { ...seed, state: "failed", workflowCustodyState: "pending" }, select: { id: true },
+        });
+        const handoff = await db.automationRun.create({ data: {
+            ...seed, state: "failed", workflowCustodyState: "settled", causeKind: "conversation",
+            occurrenceKey: "reply-handoff", triggerEvidenceEnvelope: '{"t":"plain","v":{}}',
+            replyHandoffState: "awaitingResult", replyContextEnvelope: "fixture",
+            replyHandoffActionPluginId: "fixture", replyHandoffActionLocalId: "fixture",
+            replyHandoffTargetMachineId: "fixture", replyHandoffTargetMachineInstallationId: "fixture",
+            replyHandoffTargetMaterializationId: "fixture", replyHandoffId: "fixture",
+        }, select: { id: true } });
+        await inReadSnapshot(async tx => {
+            const baseline = await tx.automationRun.findMany({
+                where: { accountId, NOT: automationRunCustodyTerminalWhere() }, select: { id: true },
+            });
+            expect(new Set(baseline.map(run => run.id))).toEqual(new Set([open.id, unsettled.id, handoff.id]));
+            await expect(readAutomationLiveCauseRunIdsTx(tx, accountId)).resolves.toEqual(new Set([open.id, unsettled.id, handoff.id]));
+            await expect(readAutomationLiveCauseRunIdsTx(tx, accountId, { id: closed.id }))
+                .resolves.toEqual(new Set([open.id, unsettled.id, handoff.id, closed.id]));
+        });
     });
 
     it.skipIf(provider !== "postgres")("reads the exact Event caller materialization only once", async () => {

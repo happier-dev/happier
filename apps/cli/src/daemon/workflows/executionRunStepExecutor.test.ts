@@ -1,10 +1,18 @@
+import { logger } from '@/ui/logger';
+import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { describeExecutionRunProtocolV2 } from '@/session/actions/cliActionDeps/preflight';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { decodeExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
 import axios from 'axios';
+import { io } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { QualifiedConnectedAccountGroupResponseV4Schema, readActiveConnectedAccountPoolMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connectedServiceBindings';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -21,10 +29,12 @@ import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/pro
 import { ExecutionRunStartAdmissionRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -32,6 +42,7 @@ import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcEr
 import * as permissionPrivilege from '@happier-dev/protocol/actions/permissionPrivilege';
 
 import {
+  materializeWorkflowAcceptedSnapshotV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1,
   WorkflowRunStartRequestV1Schema,
@@ -50,7 +61,9 @@ import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, Workflo
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { readHeldWorkflowStepInteraction } from './heldStepInteraction';
 import { buildWorkflowActionContext } from './workflowActionContext';
+import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { readWorkflowRunConsents } from './workflowActionAdmission';
+import { bindPressedRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPlaintext';
 import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
@@ -65,6 +78,8 @@ import {
   createWorkflowStepExecutorDispatcher,
   prepareWorkflowDetachedExecutionRunStep,
 } from './executionRunStepExecutor';
+
+vi.mock('socket.io-client', { spy: true });
 
 const CLAUDE_TARGET = {
   kind: 'agent' as const,
@@ -191,7 +206,74 @@ function baseParams(overrides: Record<string, unknown> = {}) {
 }
 
 describe('workflow detached Execution Run step executor', () => {
-  it.each(['inline', 'run again unchanged', 'run again with recorded targets', 'run again', 'run again with Action',
+  it.each([
+    { name: 'gateway unavailable', status: 503, recover: true },
+    { name: 'connection refused', networkCode: 'ECONNREFUSED', recover: true },
+    { name: 'timed out', networkCode: 'ETIMEDOUT', recover: true },
+    { name: 'daemon interruption during the wait', status: 503, stop: true },
+    { name: 'sign-in required', status: 401 },
+    { name: 'access withdrawn', status: 403 },
+    { name: 'account missing', status: 404 },
+    { name: 'access withdrawn during the wait', status: 503, recover: true, withdrawn: true },
+  ])('settles native launch when Home is $name', async scenario => {
+    vi.useFakeTimers();
+    try {
+      const quit = new AbortController();
+      const checkpoint = vi.fn(async () => {});
+      const started = Promise.withResolvers<void>();
+      const inputAdmission = vi.fn();
+      let unavailable = true;
+      let localInputId = '';
+      const execute = createWorkflowDetachedExecutionRunStepExecutor({
+        workDepth: 0, buildActionContext, resolveSharedRunConversation: async () => null,
+        resolveProducerConversation: async () => null,
+        actionExecutor: { execute: async (actionId, input, context) => {
+          if (actionId === 'execution.run.get') {
+            return { ok: true, result: completedRun('native-run', localInputId, { answer: 'done' }) };
+          }
+          if (actionId !== 'execution.run.start') throw new Error(`Unexpected action ${actionId}`);
+          started.resolve();
+          if (unavailable || scenario.withdrawn) {
+            return { ok: false, errorCode: 'connected_services_default_unavailable', error: 'Connected Account unavailable',
+              details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'), failureCause: { phase: 'session.home.read', errorClass: 'Error',
+                httpStatus: unavailable ? scenario.status ?? null : 403, errorCode: scenario.networkCode ?? null } };
+          }
+          await readExecutionRunWorkflowObservationSink(context?.executionRunWorkflowObservationSink)?.beforeInputAdmission?.();
+          localInputId = String(requireActionInput(input).localInputId);
+          inputAdmission();
+          return { ok: true, result: { runId: 'native-run', callId: 'call-native-run', sidechainId: 'sidechain-native-run' } };
+        } },
+      });
+      const result = execute(baseParams({ signal: quit.signal, beforeInputAdmission: checkpoint }));
+      const settled = vi.fn();
+      void result.then(settled, settled);
+      await started.promise;
+      if (scenario.stop || scenario.recover) {
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(settled).toHaveBeenCalledTimes(0);
+        expect(inputAdmission).toHaveBeenCalledTimes(0);
+        expect(checkpoint).toHaveBeenCalledTimes(0);
+      }
+      if (scenario.stop) {
+        const reason = new WorkflowRuntimeInterruption();
+        quit.abort(reason);
+        await expect(result).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      } else {
+        unavailable = false;
+        if (scenario.recover) await vi.advanceTimersByTimeAsync(10_000);
+        if (scenario.recover && !scenario.withdrawn) {
+          await expect(result).resolves.toMatchObject({ kind: 'completed', result: { answer: 'done' } });
+        } else {
+          await expect(result).resolves.toMatchObject({ code: 'connected_services_default_unavailable' });
+        }
+      }
+      expect(inputAdmission).toHaveBeenCalledTimes(scenario.recover && !scenario.withdrawn ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['inline', 'inline with External / Restricted', 'inline with an Account Ask', 'run again unchanged', 'run again with recorded targets', 'run again', 'run again with Action',
     'saved reference', 'combined start'] as const)(
     'executes the stored Workflow after its owner answers a start request (%s)', async source => {
     const matchingReplay = source === 'run again unchanged' || source === 'run again with recorded targets';
@@ -199,10 +281,13 @@ describe('workflow detached Execution Run step executor', () => {
     const replay = matchingReplay || differentReplay;
     const combined = source === 'combined start';
     const actionFirst = source === 'run again with Action';
-    const runsWithoutQuestion = source === 'inline' || matchingReplay;
+    const reviewedRestricted = source === 'inline with External / Restricted' || source === 'inline with an Account Ask';
+    const accountAsksToStart = source === 'inline with an Account Ask';
+    const runsWithoutQuestion = source === 'inline' || (reviewedRestricted && !accountAsksToStart) || matchingReplay;
     const params = baseParams();
     const accountId = 'account-1';
-    const profileId = 'routine-work';
+    const codeProfileId = 'routine-work';
+    const profileId = reviewedRestricted ? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID : codeProfileId;
     const runId = '22222222-2222-4222-8222-222222222222';
     const previousRunId = '33333333-3333-4333-8333-333333333333';
     const workspace = { ...params.workspace, directory: process.cwd(), checkoutRootPath: process.cwd() };
@@ -211,7 +296,7 @@ describe('workflow detached Execution Run step executor', () => {
       execution: { approvalProfileId: profileId, conversation: { kind: 'fresh' } },
     };
     const code = {
-      kind: 'code', id: 'answer', execution: { approvalProfileId: profileId },
+      kind: 'code', id: 'answer', execution: { approvalProfileId: codeProfileId },
       code: 'return { outcome: "continue", data: 42 };', timeoutMs: 10_000, input: [],
     };
     const listing = { kind: 'action', id: 'list-machines', actionId: 'machines.list', input: {}, execution: { approvalProfileId: profileId } };
@@ -320,12 +405,24 @@ describe('workflow detached Execution Run step executor', () => {
     });
     expect(requested, JSON.stringify(requested)).toMatchObject({ ok: true });
     expect(startApproval).toMatchObject({ status: 'open', actionId: startAction });
+    if (reviewedRestricted) {
+      expect(startApproval).toMatchObject({ actionArgs: { source: { definition: { blocks: [
+        expect.objectContaining({ id: first.id, execution: expect.objectContaining({ approvalProfileId: profileId }) }),
+        expect.anything(), expect.anything(),
+      ] } } } });
+    }
     expect(storage.acceptedEnvelope()).toBeNull();
     const settled = await startActions.execute('approval.request.decide', { artifactId: 'start-approval', decision: 'approve' }, person);
     expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'executed',
       execution: { ok: true, result: combined ? { runId } : { admission: 'created' } } } });
     const snapshot = openStart(runId, storage);
     expect(snapshot.authoredDefinition.blocks.find(block => block.id === first.id)).toMatchObject({ document: first.document });
+    if (reviewedRestricted) {
+      expect(snapshot.materializedLeaves).toContainEqual(expect.objectContaining({
+        blockId: first.id, selection: expect.objectContaining({ approvalProfileId: profileId }), approvalProfileSource: 'step',
+      }));
+      expect(snapshot.origin?.startApprovedBy).toEqual({ accountId });
+    }
     if (differentReplay || combined) {
       expect(snapshot.approvedOperation).toMatchObject({ parent: { actionId: startAction },
         steps: [{ actionId: 'machines.list', input: {} }] });
@@ -341,7 +438,7 @@ describe('workflow detached Execution Run step executor', () => {
     }
     const approvals: ApprovalRequestV2[] = [];
     const starts = new Map<string, Readonly<{ localInputId: string; approvalProfileId?: string | null }>>();
-    const profile = { id: profileId, name: 'Routine work', actions: {} };
+    const profile = { id: codeProfileId, name: 'Routine work', actions: {} };
     let ranListing = false;
     const executor = createActionExecutor({
       readApprovedOperation: async () => consents[0] ?? null,
@@ -349,7 +446,7 @@ describe('workflow detached Execution Run step executor', () => {
         ranListing = true;
         return { items: [] };
       },
-      readApprovalProfile: id => bindApprovalProfileV1([{ id: profileId, profile }], id),
+      readApprovalProfile: id => bindApprovalProfileV1([{ id: codeProfileId, profile }], id),
       approvalsCreate: async ({ request }) => { approvals.push(ApprovalRequestV2Schema.parse(request)); return { artifactId: 'profile-review' }; },
       approvalsGet: async () => approvals.at(-1) ?? null,
       executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: workspace.machineId }),
@@ -364,8 +461,9 @@ describe('workflow detached Execution Run step executor', () => {
       ...buildWorkflowActionContext(execution), serverId: 'home', serverIdentityId: 'home',
       runtimeAccountId: accountId, defaultSessionId: 'origin',
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        ...(accountAsksToStart ? { actions: { 'execution.run.start': { approvalRequiredSurfaces: ['agent'] } } } : {}),
         ...(matchingReplay ? {} : { approvalWaivedSurfaces: {
-          'machines.command.run': ['agent'], 'execution.run.start': ['agent'],
+          'machines.command.run': ['agent'], ...(!reviewedRestricted ? { 'execution.run.start': ['agent'] } : {}),
         } }),
       }),
     });
@@ -526,12 +624,55 @@ describe('workflow detached Execution Run step executor', () => {
     expect(sentPrompts).toHaveLength(1);
   });
 
-  it.each([undefined, null] as const)('asks before a new detached agent when its trigger asks first (explicit profile %s)', async approvalProfileId => {
+  it('passes trigger Ask to the native start of a detached Agent', async () => {
     let localInputId = '';
     let approval: ApprovalRequestV2 | undefined;
-    const profiles: (string | null | undefined)[] = [];
+    const actionExecutor = createActionExecutor({
+      approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'trigger-acp-start' }; },
+      approvalsGet: async () => approval ?? null,
+      approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async (_sessionId, request, context) => {
+        if (context?.workflowTriggerAsk) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'acp_permission_intent_unsupported',
+            error: 'The Agent has no asking mode' });
+        }
+        localInputId = String(request.localInputId);
+        return { runId: 'native', callId: 'call', sidechainId: 'side' };
+      },
+      executionRunGet: async () => completedRun('native', localInputId, { done: true }),
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor, workDepth: 0, buildActionContext: execution => ({ ...buildWorkflowActionContext(execution), serverId: 'home', runtimeAccountId: 'account-1' }),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+    });
+    const run = (actionAsks?: true) => execute(baseParams({
+      origin: { kind: 'direct', ...(actionAsks ? { triggerAsks: true, actionPolicy: { authority: 'account_automation',
+        approvalProfileId: 'builtin:external_restricted', approvalProfileSource: 'trigger' },
+        authenticatedStarterV1: { requestRef: 'trigger-acp', requester: { serverId: 'home', accountId: 'account-1' } },
+      } : {}) },
+      execution: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test', localId: 'acp' } },
+        permissionMode: 'default', conversation: { kind: 'fresh' },
+      },
+    }));
+    await expect(run(true)).resolves.toMatchObject({ kind: 'needs_attention', code: 'approval_required' });
+    await actionExecutor.execute('approval.request.decide', { artifactId: 'trigger-acp-start', decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'account-1' });
+    expect(approval).toMatchObject({ execution: { ok: false, errorCode: 'acp_permission_intent_unsupported' } });
+    await expect(run()).resolves.toMatchObject({ kind: 'completed', result: { done: true } });
+  });
+
+  it.each([
+    { approvalProfileId: undefined, ownMode: 'plan', keptMode: 'plan' },
+    { approvalProfileId: null, ownMode: 'build', keptMode: undefined },
+  ] as const)('asks before a new detached agent and keeps only its Plan mode ($ownMode)', async ({ approvalProfileId, ownMode, keptMode }) => {
+    let localInputId = '';
+    let approval: ApprovalRequestV2 | undefined;
+    const launches: { profile?: string | null; permission?: string; workspaceWrites?: string; ownMode?: string }[] = [];
     const executionRunStart: NonNullable<ActionExecutorDeps['executionRunStart']> = async (_sessionId, request) => {
-      profiles.push(request.approvalProfileId);
+      launches.push({ profile: request.approvalProfileId, permission: request.permissionMode, workspaceWrites: request.workspaceWrites, ownMode: request.acpSessionModeId });
       localInputId = String(request.localInputId);
       return { runId: 'native', callId: 'call', sidechainId: 'side' };
     };
@@ -551,21 +692,18 @@ describe('workflow detached Execution Run step executor', () => {
       origin: { kind: 'direct', actionPolicy: { authority: 'account_automation', approvalProfileId: 'builtin:external_restricted',
         approvalProfileSource: 'trigger' },
         authenticatedStarterV1: { requestRef: 'outside-request', requester: { serverId: 'home', accountId: 'account-1' } } },
-      execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', approvalProfileId, conversation: { kind: 'fresh' } },
+      authorization: { ...baseParams().authorization, admittedPermissionCeiling: 'yolo' },
+      execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        permissionMode: 'yolo', acpSessionModeId: ownMode, approvalProfileId, conversation: { kind: 'fresh' } },
     }));
-    if (approvalProfileId === null) {
-      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: { done: true } });
-      expect(profiles).toEqual([null]);
-      return;
-    }
     // It asks a person before it starts an Agent, then starts it under the same profile.
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'needs_attention', code: 'approval_required' });
     expect(approval).toMatchObject({ status: 'open', actionId: 'execution.run.start' });
-    expect(profiles).toEqual([]);
+    expect(launches).toEqual([]);
     expect(await actionExecutor.execute('approval.request.decide', { artifactId: 'outside-start', decision: 'approve' },
       { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
         actionCaller: { kind: 'host' }, actionRequestId: 'decision' })).toMatchObject({ ok: true });
-    expect(profiles).toEqual(['builtin:external_restricted']);
+    expect(launches).toEqual([{ profile: 'builtin:external_restricted', permission: 'default', workspaceWrites: 'ask', ownMode: keptMode }]);
   });
 
   it.each([
@@ -1073,6 +1211,29 @@ describe('workflow detached Execution Run step executor', () => {
     expect(reads).toBe(1);
   });
 
+  it.each([true, false])('prepares a person\'s Ask trigger as asking unless they started the Run themselves (scheduled=%s)', async scheduled => {
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', conversation: { kind: 'fresh' } } });
+    const deps = { actionExecutor: { execute: async () => { throw new Error('No Run should start'); } }, workDepth: 0, buildActionContext,
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null };
+    let prepared: Awaited<ReturnType<typeof prepareWorkflowDetachedExecutionRunStep>> | undefined;
+    await createWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      prepareStep: async input => ({ preparedStep: prepared = await prepareWorkflowDetachedExecutionRunStep(deps, input) }),
+      executeStep: async () => ({ kind: 'completed', result: { done: true } }),
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }),
+    }).run({
+      runId: params.runId, definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+      origin: { kind: 'direct',
+        authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId: 'account-1' } },
+        actionPolicy: { surface: 'ui', authority: 'account_automation',
+          approvalProfileId: 'builtin:external_restricted', approvalProfileSource: 'trigger' } },
+      ...(scheduled ? { automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-1',
+        triggerRevision: 1, occurredAt: 1, evidence: { scheduledFor: 1 }, occurrenceKey: 'A'.repeat(43) }) } : {}),
+    });
+    expect(prepared?.runtimeSelection.workspaceWrites).toBe(scheduled ? 'ask' : undefined);
+  });
+
   it.each(['invalid_selection', 'unexpected_error', 'storage_unavailable'] as const)(
     'settles or reclaims detached preparation according to the failure (%s)',
     async (failure) => {
@@ -1174,6 +1335,31 @@ describe('workflow detached Execution Run step executor', () => {
     expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({
       lifecycle: runCreation === 'noRunCreated' ? 'failed' : 'outcome_uncertain',
       reason: 'target_unavailable', failureCause: { ...failureCause, requestId },
+    });
+    expect(executionRunGet).not.toHaveBeenCalled();
+  });
+
+  it('records a no-Session delegate refusal as a plain failed step', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+    const executionRunGet = vi.fn(async () => completedRun('unexpected-run', 'unexpected-input', {}));
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async () => ({ ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' }),
+      executionRunGet,
+    });
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    const coordinator = createWorkflowCoordinator({ store, executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+
+    await expect(coordinator.run({ runId: params.runId,
+      definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+    })).resolves.toEqual({ state: 'interrupted', reason: 'session_not_selected' });
+    expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({
+      lifecycle: 'failed', reason: 'session_not_selected',
     });
     expect(executionRunGet).not.toHaveBeenCalled();
   });
@@ -1323,6 +1509,41 @@ describe('workflow detached Execution Run step executor', () => {
     expect(reads).toBe(1);
   });
 
+  it.each(['preflight', 'launch'] as const)('logs safe detached start refusal evidence from %s', async stage => {
+    const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    onTestFinished(() => { warning.mockRestore(); });
+    const errorCode = 'execution_run_target_unavailable';
+    const privateText = 'private fixture text';
+    const preflight = { phase: 'capabilities.describe', cause: { code: 'server_scope_mismatch' } } as const;
+    const reason = 'local_account_admission_unavailable';
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => stage === 'preflight'
+        ? { ok: false, errorCode, error: privateText, details: { executionRunPreflight: preflight } }
+        : { ok: true, exactMachineId: 'machine-1' },
+      executionRunStart: async () => ({
+        ok: false, code: errorCode, message: privateText,
+        details: withExecutionRunStartFailureDetails({ reason }, 'noRunCreated'),
+      }),
+    } as unknown as ActionExecutorDeps);
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null });
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+
+    await expect(executeStep(params)).resolves.toMatchObject({ kind: 'failed', code: errorCode });
+    const events = warning.mock.calls.filter(([message]) => message === '[Workflow] Detached Run start failed');
+    expect(events).toHaveLength(1);
+    expect(events[0]?.[1]).toMatchObject({
+      runId: params.runId,
+      requestId: expect.stringMatching(/:execution-run-start$/),
+      errorCode,
+      runCreation: 'noRunCreated',
+      ...(stage === 'preflight' ? { preflight } : { reason }),
+    });
+    expect(JSON.stringify(events)).not.toContain(privateText);
+  });
+
   it.each(['execution_run_target_unavailable', 'execution_run_protocol_unsupported'] as const)(
     'retains the typed prelaunch refusal %s through Action admission and Workflow persistence', async errorCode => {
       const store = createInMemoryWorkflowCoordinatorStore();
@@ -1430,6 +1651,7 @@ describe('workflow detached Execution Run step executor', () => {
           localInputId = String(requireActionInput(value).localInputId);
           const sink = readExecutionRunWorkflowObservationSink(context?.executionRunWorkflowObservationSink);
           if (!sink) throw new Error('Missing production Workflow observation binding');
+          await sink.beforeInputAdmission?.();
           await sink.commit({ kind: 'project_setup', runId: 'native', localInputId,
             operation: { version: 1, operationId: 'original-startup', revision: 2, actionId: 'execution.run.start',
               scope: { accountId: 'requester', machineId: 'machine-1' }, state: 'running', title: 'Run',
@@ -1467,12 +1689,13 @@ describe('workflow detached Execution Run step executor', () => {
     } finally { release(); await running; }
   });
 
-  it('gives slow preparation the full observation budget after late native acceptance', async () => {
-    vi.useFakeTimers();
+  it.each(['working', 'waiting'] as const)('gives slow preparation the full observation budget after late native acceptance (%s)', async mode => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(1_000);
     try {
       const store = createInMemoryWorkflowCoordinatorStore();
       let sink: ExecutionRunWorkflowObservationSink | null;
+      let observationSink: ExecutionRunWorkflowObservationSink | null;
       let localInputId = '';
       let enteredObservation!: () => void;
       const observing = new Promise<void>((resolve) => { enteredObservation = resolve; });
@@ -1488,6 +1711,7 @@ describe('workflow detached Execution Run step executor', () => {
             return { ok: true, result: { runId: 'native', callId: 'call', sidechainId: 'side' } };
           }
           if (actionId === 'execution.run.get') {
+            observationSink = readExecutionRunWorkflowObservationSink(context?.executionRunWorkflowObservationSink);
             enteredObservation();
             return await new Promise<{ ok: false; errorCode: 'cancelled'; error: string }>((resolve) => {
               const settle = () => resolve({ ok: false, errorCode: 'cancelled', error: 'observation ended' });
@@ -1511,7 +1735,16 @@ describe('workflow detached Execution Run step executor', () => {
       await sink!.commit({ kind: 'input_accepted', runId: 'native', localInputId, acceptedAtMs: 9_000 });
       expect(store.list().find((row) => row.blockId === params.step.id)?.observationDeadline)
         .toEqual({ kind: 'at', expiresAt: new Date(9_500).toISOString() });
-      await vi.advanceTimersByTimeAsync(499);
+      if (mode === 'waiting') {
+        await vi.advanceTimersByTimeAsync(125);
+        await observationSink!?.onInputAttention?.(true);
+        expect(store.list().find((row) => row.blockId === params.step.id)?.observationDeadline)
+          .toEqual({ kind: 'waiting_for_person', remainingMs: 375 });
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(settled).toBe(false);
+        await observationSink!?.onInputAttention?.(false);
+      }
+      await vi.advanceTimersByTimeAsync(mode === 'waiting' ? 374 : 499);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect((await running).state).toBe('interrupted');
@@ -1601,12 +1834,14 @@ describe('workflow detached Execution Run step executor', () => {
       beforeInputAdmission: async () => { if (closed) throw pauseWon; },
     });
     const execute = createWorkflowDetachedExecutionRunStepExecutor({
-      actionExecutor: { execute: async (actionId) => {
-        effects.push(actionId);
+      actionExecutor: { execute: async (actionId, _input, context) => {
         if (actionId === 'execution.run.send') {
+          effects.push(actionId);
           closed = true;
           return { ok: false, errorCode: 'execution_run_not_found', error: 'gone' };
         }
+        await readExecutionRunWorkflowObservationSink(context?.executionRunWorkflowObservationSink)?.beforeInputAdmission?.();
+        effects.push(actionId);
         throw new Error('fallback must not start');
       } },
       workDepth: 0, buildActionContext,
@@ -1634,7 +1869,11 @@ describe('workflow detached Execution Run step executor', () => {
     }, params);
     closed = true;
     const gate = createWorkflowDetachedExecutionRunStepExecutor({
-      actionExecutor: { execute: async (actionId) => { effects.push(actionId); throw new Error('input must not start'); } },
+      actionExecutor: { execute: async (actionId, _input, context) => {
+        await readExecutionRunWorkflowObservationSink(context?.executionRunWorkflowObservationSink)?.beforeInputAdmission?.();
+        effects.push(actionId);
+        throw new Error('input must not start');
+      } },
       workDepth: 0, buildActionContext, resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
     });
     await expect(gate({ ...params, preparedStep: prepared })).rejects.toBe(pauseWon);
@@ -1972,7 +2211,8 @@ describe('workflow detached Execution Run step executor', () => {
   ] as const)('preserves Workflow model selection ($source, frozen=$retained, legacy target=$targetKey)', async ({ retained, source, targetKey }) => {
     let localInputId = '';
     // Native daemon transport is the boundary; the Action executor remains real.
-    const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, value: unknown) => {
+    const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, value, options) => {
+      await readExecutionRunWorkflowObservationSink(options?.workflowObservationSink)?.beforeInputAdmission?.();
       localInputId = String(requireActionInput(value).localInputId);
       return { runId: 'run-profile', callId: 'call-profile', sidechainId: 'sidechain-profile' };
     });
@@ -1986,7 +2226,11 @@ describe('workflow detached Execution Run step executor', () => {
     const execute = createWorkflowDetachedExecutionRunStepExecutor({
       actionExecutor,
       buildActionContext: () => ({ ...buildActionContext(), sessionAgentSpawnPolicyV1: { v: 1, allowModelOverride: false },
-        agentStartWorkspaceWrites: 'deny' }),
+        agentStartWorkspaceWrites: 'deny',
+        agentStartContext: { caller: { kind: 'originless', runId: 'workflow-1', runDepth: 1 },
+          baseline: { machineId: 'machine-1', directory: '/repo' }, roles: {}, ledSubtreeSessionIds: [],
+          workDepthLimit: 4, callerPermissionCeiling: 'default', callerLimits: { workspaceWrites: 'ask' } },
+      }),
       workDepth: 2,
       resolveRoleInstructions: () => 'Frozen reviewer instructions',
       resolveSharedRunConversation: async () => null,
@@ -2009,7 +2253,7 @@ describe('workflow detached Execution Run step executor', () => {
             agentTargetKey: targetKey ?? nativeRef.agentTargetKey }
           : { ...teamRef, source } };
     const result = await execute(baseParams({
-      execution: { ...baseParams().execution, modelSelection, profileId: 'launch-profile-1', projectContext },
+      execution: { ...baseParams().execution, modelSelection, profileId: 'launch-profile-1', projectContext, workspaceWrites: 'ask' },
       beforeInputAdmission,
       ...(retained ? { input: { ...baseParams().input, renderedText: frozenText } } : {}),
     }));
@@ -2020,7 +2264,7 @@ describe('workflow detached Execution Run step executor', () => {
     }
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed' });
     expect(executionRunStart).toHaveBeenCalledWith(null, expect.objectContaining({
-      projectContext,
+      projectContext, workspaceWrites: 'deny',
       instructions: retained ? frozenText : expect.stringContaining('Frozen reviewer instructions'),
       ...(source === 'team_resource'
         ? { teamCredentialModel: { kind: 'team_credential_provider_model', ...teamRef } }
@@ -2045,6 +2289,449 @@ describe('workflow detached Execution Run step executor', () => {
     await expect(execute(baseParams({ authorization: { admittedPermissionCeiling: 'read-only', principal: { kind: 'host' } } })))
       .resolves.toMatchObject({ kind: 'failed', code: 'workflow_permission_escalation_denied' });
     expect(executionRunStart).toHaveBeenCalledOnce();
+  });
+
+  it.each(['explicit model', 'named pool', 'saved pool'] as const)(
+    'refuses a signed guest Workflow native Run with a Team %s before opening a Run',
+    async choice => {
+      const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+      const agentTargetKey = buildBackendTargetKeyV2(CLAUDE_TARGET);
+      const pool = { v: 2 as const, bindingsByServiceId: {
+        'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'group' as const, groupId: 'lender-pool' },
+      } };
+      const team = {
+        agentTargetKey, teamId: 'lender-team', resourceId: 'lender-model', expectedResourceRevision: 7,
+        modelId: 'lender-sonnet', deliveryMode: 'brokered' as const,
+      };
+      const installed: StoredCredentials = {
+        token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`,
+        encryption: null,
+      };
+      const credentials = bindPressedRestrictedStartToCredentials(installed, 'workflow-1', 'guest', null, undefined, {
+        defaultsByAgentTargetKey: { [agentTargetKey]: pool },
+        pools: [{ service, groupId: 'lender-pool', poolName: 'Lender Pool',
+          models: [{ agentTargetKey, selection: { kind: 'team_credential_provider_model', ...team } }] }],
+        accounts: [],
+      });
+      // Only the native Run transport is replaced. The Action and the Workflow step use their normal admission.
+      const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async () => ({
+        runId: 'unexpected-run', callId: 'call', sidechainId: 'side',
+      }));
+      const actionExecutor = createActionExecutor({
+        executionRunStart,
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+        executionRunGet: async () => null,
+      });
+      const execute = createWorkflowDetachedExecutionRunStepExecutor({
+        actionExecutor, workDepth: 0,
+        buildActionContext: () => ({ ...buildActionContext(), machineAdmission: {
+          actorAccountId: 'guest', custodianAccountId: 'custodian', machineId: 'machine-1',
+          installationId: 'installation-1', role: 'use', encryptionMode: 'plain',
+        } }),
+        startHost: { machineId: 'machine-1', installation: undefined,
+          serverHttpBaseUrl: 'https://home.invalid', credentials },
+        resolveSharedRunConversation: async () => null,
+        resolveProducerConversation: async () => null,
+      });
+      const result = await execute(baseParams({
+        execution: {
+          agentTarget: CLAUDE_TARGET, permissionMode: 'default', conversation: { kind: 'fresh' },
+          ...(choice === 'explicit model'
+            ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...team } } }
+            : choice === 'named pool' ? { connectedServices: pool } : {}),
+        },
+      }));
+      expect(result).toMatchObject({
+        kind: 'failed', code: 'team_credential_provider_binding_unavailable',
+        message: expect.stringContaining(choice === 'explicit model' ? team.modelId : 'Lender Pool'),
+      });
+      expect(executionRunStart).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'shared', 'personal', 'same own pool', 'own to own', 'own to shared', 'shared to own', 'lent Agent default', 'own single account', 'restricted shared Pool', 'direct Plain guest model', 'direct E2EE owner', 'direct keyless E2EE guest',
+  ] as const)(
+    'uses or refuses the current %s selection at a Workflow native Run step', async current => {
+    const continues = current === 'same own pool' || current === 'own to own'
+      || current === 'own to shared' || current === 'shared to own' || current === 'lent Agent default'
+      || current === 'own single account';
+    const personal = current === 'personal' || continues && current !== 'shared to own';
+    const ownMachine = current === 'direct E2EE owner' || current === 'own to own';
+    const usesAgentDefault = current === 'lent Agent default';
+    const liveSend = current === 'same own pool';
+    const plainGuest = current === 'direct Plain guest model';
+    const encryptionMode = plainGuest ? 'plain' : 'e2ee';
+    const restricted = current === 'restricted shared Pool';
+    const explicitPool = current === 'shared' || restricted || continues && current !== 'own single account' && !usesAgentDefault;
+    const direct = !personal && !explicitPool;
+    const agentTarget = personal ? CLAUDE_TARGET
+      : { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const service = personal ? { pluginId: 'happier.agent.claude', localId: 'anthropic' }
+      : { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const serviceId = `${service.pluginId}/${service.localId}`;
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const groupId = 'native-work';
+    const accountId = 'my-account';
+    const secondAccountId = 'other-account';
+    let activePersonalAccount = personal ? accountId : null;
+    const profile = { v: 2 as const, bindingsByServiceId: {
+      [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId: accountId },
+    } };
+    const poolName = 'Native Work';
+    const binding = { service, groupId };
+    const pool = { v: 2 as const, bindingsByServiceId: {
+      [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId },
+    } };
+    const teamModel = {
+      kind: 'team_credential_provider_model' as const, agentTargetKey, teamId: 'lender-team', resourceId: 'lender-model',
+      expectedResourceRevision: 7, modelId: 'lender-sonnet', deliveryMode: direct ? 'direct' as const : 'brokered' as const,
+    };
+    const replacementModel = {
+      ...teamModel, resourceId: 'other-lender-model', expectedResourceRevision: 8, modelId: 'replacement-model',
+    };
+    let activeModel = teamModel;
+    let withdrawn = false;
+    const poolReads: string[] = [];
+    const requesterAccountId = 'native-pool-guest';
+    const machineId = 'machine-1';
+    const installationId = 'installation-1';
+    const serverId = 'native-pool-home';
+    const requester: StoredCredentials = {
+      token: `header.${Buffer.from(JSON.stringify({
+        sub: requesterAccountId,
+        ...(restricted ? {
+          sid: 'workflow-requester-sign-in',
+          provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+          restrictedMachine: { v: 1, homeId: serverId, machineId, installationId },
+        } : {}),
+      })).toString('base64url')}.signature`,
+      encryption: ownMachine ? { type: 'legacy', secret: new Uint8Array(32).fill(23) } : null,
+    };
+    const readOwnCurrentness = createAccountEncryptionCurrentnessRequestFixture(requester);
+    const credentials = plainGuest ? requester : bindHeldWorkflowRun(requester, { runId: 'workflow-1', requesterAccountId, birth: {
+      runDataKey: '', dataEncryptionKey: '',
+      launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+      signIns: { defaultsByAgentTargetKey: { [agentTargetKey]: pool },
+        pools: [personal || restricted ? { ...binding, poolName, models: [{ agentTargetKey, selection: teamModel }] } : { ...binding, accountId }],
+        // Another step explicitly names this account, so its grant was already sealed for this installation.
+        accounts: [{ account: { service, accountId }, content: {
+          kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: `csr_${'0'.repeat(22)}`,
+          payload: { v: 1, values: { accessToken: 'example-token', expiresAtMs: String(Date.now() + 60_000) } },
+        } }],
+      },
+    } });
+    const serverHttpBaseUrl = 'https://native-pool.invalid';
+    const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } },
+    }), { status: 200 }));
+    bindApiSessionSocketMock(vi.mocked(io), createApiSessionSocketStub());
+    onTestFinished(() => { features.mockRestore(); vi.mocked(io).mockRestore(); });
+    const homeCatalog = vi.spyOn(axios, 'request').mockImplementation(async config => {
+      expect(config.url).toBe(`${serverHttpBaseUrl}${TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1}`);
+      expect(config.headers?.Authorization ?? config.headers?.authorization).toBe(`Bearer ${credentials.token}`);
+      const request = TeamCredentialResourceDiscoverInputV1Schema.parse(config.data);
+      expect(request).toMatchObject({ teamIds: [activeModel.teamId], resourceIds: [activeModel.resourceId], executionMachineId: machineId });
+      const applications = request.applications ?? (request.application ? [request.application] : []);
+      const application = applications.find(application => !('kind' in application) && application.protocol === 'openai-responses');
+      if (!application) throw new Error('Requester did not ask for a Codex Provider application');
+      const resources = withdrawn ? [] : [{
+        id: activeModel.resourceId, teamId: activeModel.teamId, displayName: null, sourceOwnerDisplayName: 'Lender',
+        resourceRevision: activeModel.expectedResourceRevision, connectedServiceSelections: [],
+        readiness: { kind: 'available' }, recoveryAction: null, mayBroker: !direct, mayReceiveDirect: direct,
+        directMaterialState: direct ? 'current' : 'never_delivered', sessionUsePolicy: 'personal_allowed',
+        sourcePresentation: { kind: 'connected_service', service }, providerModels: [{ selection: activeModel,
+          application, descriptor: { id: activeModel.modelId, name: activeModel.modelId },
+          sourceRevision: 'fixture-catalog', availability: 'available',
+        }],
+      }];
+      return { status: 200, data: TeamCredentialResourceDiscoveryPageV1Schema.parse({
+        resources, nextCursor: null, failures: [],
+        ...(applications.length > 1 ? { applicationPages: applications.map(query => ({
+          resources: query === application ? resources : [], nextCursor: null,
+        })) } : {}),
+      }) };
+    });
+    onTestFinished(() => homeCatalog.mockRestore());
+    const currentGroup = () => QualifiedConnectedAccountGroupResponseV4Schema.parse({ group: {
+      v: 1, ref: binding, incarnation: 'native-work-incarnation', displayName: poolName, policy: { v: 2 },
+      activeConnectedAccountId: activePersonalAccount,
+      ...(!activePersonalAccount ? { activeTeamCredentialMemberKey: 'shared' } : {}),
+      generation: 2, runtimeStateRevision: 2, state: { v: 1 }, createdAt: 1, updatedAt: 2,
+      members: [{ v: 1, connectedAccountId: accountId, state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 },
+        { v: 1, connectedAccountId: secondAccountId, state: { v: 1 }, priority: 3, enabled: true, createdAt: 1, updatedAt: 1 },
+        { v: 1, memberKey: 'shared', teamCredential: { teamId: activeModel.teamId, resourceId: activeModel.resourceId },
+          state: { v: 1 }, priority: 2, enabled: true, createdAt: 1, updatedAt: 1 }],
+    } });
+    const home = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      expect(new URL(url).origin).toBe(serverHttpBaseUrl);
+      expect(config?.headers?.Authorization ?? config?.headers?.authorization).toBe(`Bearer ${credentials.token}`);
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: requesterAccountId } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: encryptionMode, updatedAt: 1 } };
+      if (path === '/v2/account/settings') return { status: 200, data: encryptionMode === 'plain'
+        ? { content: { t: 'plain', v: {} }, version: 1 } : { content: null, version: 0 } };
+      if (path === '/v1/account/encryption/currentness') {
+        if (ownMachine) return readOwnCurrentness();
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: encryptionMode,
+          contentKeyFingerprint: encryptionMode === 'plain' ? null : '00'.repeat(32) }) };
+      }
+      if (path !== '/v4/connect/qualified/group') throw new Error(`Unexpected Home GET ${path}`);
+      poolReads.push(activePersonalAccount ?? activeModel.resourceId);
+      return { status: 200, data: currentGroup() };
+    });
+    onTestFinished(() => home.mockRestore());
+    const transport = createWorkflowRunMachineTransport({
+      runId: 'workflow-1', credentials, requesterWorkAttributionV1: { serverId, accountId: requesterAccountId, machineId, installationId },
+      machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: ownMachine ? requesterAccountId : 'custodian',
+        machineId, installationId, role: ownMachine ? 'manage' : 'use', encryptionMode },
+      boundary: { serverId, serverHttpBaseUrl, getObservedServerIdentityId: () => serverId, happyHomeDir: tmpdir() },
+      isCurrent: async () => true,
+      transport: { machineId, invoke: async () => { throw new Error('Requester bootstrap uses the admitted Home'); } },
+    });
+    onTestFinished(() => transport.dispose());
+    const requesterContext = await transport.resolveActionRequesterContext().catch((error: unknown) => {
+      throw new Error(`The requester bootstrap failed after ${home.mock.calls.map(([url]) => url).join(', ')}`, { cause: error });
+    });
+    expect(requesterContext?.requesterSessionBootstrap?.attribution.accountId).toBe(requesterAccountId);
+
+    const providerResumeIdentity = {
+      kind: 'provider_session.v1' as const,
+      backendTarget: { kind: 'backend' as const, backendId: personal ? 'claude' : 'codex', sourceKind: 'built_in' as const },
+      providerSessionId: 'held-workflow-provider-conversation',
+    };
+    const nativeRequests: unknown[] = [];
+    const nativeAccounts: Array<string | undefined> = [];
+    const setupHeld = Promise.withResolvers<string>();
+    const releaseSetup = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    onTestFinished(() => { releaseSetup.resolve(); });
+    let localInputId = '';
+    let runId = '';
+    const executionRunStart: NonNullable<ActionExecutorDeps['executionRunStart']> = async (_sessionId, request, context) => {
+      expect(context?.requesterWorkAttributionV1?.accountId).toBe(requesterAccountId);
+      nativeRequests.push(request);
+      if (current === 'own to own') {
+        const binding = ConnectedServiceBindingsV2Schema.parse(request.connectedServices).bindingsByServiceId[serviceId];
+        const member = binding?.source === 'connected' && binding.selection === 'group'
+          ? readActiveConnectedAccountPoolMemberV4(currentGroup().group) : null;
+        nativeAccounts.push(binding?.source === 'connected' && binding.selection === 'profile'
+          ? binding.profileId : member?.kind === 'personal' ? member.accountId : undefined);
+      }
+      localInputId = String(request.localInputId);
+      runId = deriveExecutionRunIdFromActionRequestId(String(context?.actionRequestId));
+      if (current === 'shared' && nativeRequests.length === 1) {
+        const sink = readExecutionRunWorkflowObservationSink(context?.workflowObservationSink);
+        if (!sink) throw new Error('Expected the Workflow observation sink');
+        await sink.commit({ kind: 'project_setup', runId, localInputId,
+          operation: { version: 1, operationId: 'original-setup', revision: 2, actionId: 'execution.run.start',
+            scope: { accountId: requesterAccountId, machineId }, state: 'running', title: 'Run',
+            cancellation: 'supported', createdAt: 1, startedAt: 1,
+            setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'setup',
+              reviewedEffect: { commands: [] } },
+            domainRef: { kind: 'projectCommand', purpose: 'setup', serverId, machineId,
+              workspaceRefId: 'workspace', cwd: '/repo' } } });
+        await releaseSetup.promise;
+        ready.resolve();
+      }
+      return { runId, callId: 'call', sidechainId: 'side' };
+    };
+    let storedExecution: string | undefined;
+    const readStoredExecution = () => {
+      if (!storedExecution) throw new Error('Expected the accepted Execution Run correspondence');
+      const execution = WorkflowProgressEnvelopeV1Schema.parse(JSON.parse(storedExecution)).execution;
+      if (execution?.kind !== 'detached_run') throw new Error('Expected a detached Run');
+      return execution;
+    };
+    const createExecutor = () => createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor: createActionExecutor({
+        executionRunStart,
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
+        detachedExecutionRunSend: async (_sessionId, request) => {
+          if (!liveSend) return { ok: false, errorCode: 'execution_run_not_found', error: 'gone' };
+          expect(request.runId).toBe(runId);
+          localInputId = String(request.localInputId);
+          return { ok: true };
+        },
+        executionRunGet: async () => {
+          const completed = completedRun(runId, localInputId, { done: true });
+          if (personal && !continues) return completed;
+          if (current === 'shared') await ready.promise;
+          return { run: { ...completed.run, backendTarget: { kind: 'builtInAgent', agentId: personal ? 'claude' : 'codex' },
+            ...(current === 'shared' || continues ? { resumeHandle: providerResumeIdentity } : {}) } };
+        },
+      }),
+      workDepth: 0,
+      buildActionContext: () => ({ ...buildActionContext(), ...requesterContext,
+        requesterWorkAttributionV1: requesterContext?.requesterSessionBootstrap?.attribution }),
+      startHost: { machineId, installation: undefined, serverHttpBaseUrl, credentials },
+      resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => {
+        if (!storedExecution) return null;
+        const execution = readStoredExecution();
+        return { ...execution, machineId, directory: '/repo' };
+      },
+    });
+    const noFallback = { v: 2 as const, bindingsByServiceId: {} };
+    const { kind: _kind, ...teamModelRef } = teamModel;
+    const startingModel = { v: 2 as const, updatedAt: 1,
+      ref: { source: 'native' as const, agentTargetKey, modelId: teamModel.modelId } };
+    const first = baseParams({
+      execution: { agentTarget, permissionMode: 'default', conversation: { kind: 'fresh' },
+        ...(explicitPool ? { connectedServices: pool } : {}),
+        ...(continues ? { modelSelection: startingModel,
+          ...(!usesAgentDefault ? { connectedServices: current === 'own single account' ? profile : pool } : {}),
+        } : {}),
+        ...(plainGuest ? { connectedServices: noFallback, modelSelection: { v: 2, updatedAt: 1,
+          ref: { source: 'team_resource', ...teamModelRef } } } : {}) },
+    });
+    if (continues) {
+      const save = (params: ReturnType<typeof baseParams>) => async (execution: Parameters<Parameters<WorkflowStepExecutor>[0]['onInputAccepted']>[0]) => {
+        storedExecution = JSON.stringify({ ...params.invocation, execution });
+      };
+      const record = (params: ReturnType<typeof baseParams>) => ({
+        onInputAccepted: save(params),
+        onExecutionObservation: async ({ execution }: Parameters<NonNullable<Parameters<WorkflowStepExecutor>[0]['onExecutionObservation']>>[0]) => {
+          if (execution?.kind === 'detached_run') await save(params)(execution);
+        },
+      });
+      const exec = createExecutor();
+      await expect(exec({ ...first, ...record(first) })).resolves.toMatchObject({ kind: 'completed' });
+      const previous = readStoredExecution();
+      expect(previous.providerResumeIdentity).toEqual(providerResumeIdentity);
+      expect(nativeRequests[0]).toMatchObject(personal
+        ? { connectedServices: profile, modelId: startingModel.ref.modelId }
+        : { teamCredentialModel: teamModel, modelId: teamModel.modelId });
+      if (current === 'own to own') activePersonalAccount = secondAccountId;
+      if (current === 'own to shared') activePersonalAccount = null;
+      if (current === 'shared to own') activePersonalAccount = accountId;
+
+      const next = baseParams({
+        invocation: { ...first.invocation, logicalInvocationRecordId: 'continue-invocation' },
+        execution: { agentTarget, permissionMode: 'default',
+          ...(!usesAgentDefault ? { connectedServices: current === 'own single account' ? profile : pool } : {}),
+          ...(current === 'shared to own' || usesAgentDefault ? { modelSelection: startingModel } : {}),
+          conversation: { kind: 'from_step', producer: { blockId: first.step.id, scope: { kind: 'current' } } } },
+      });
+      const readsBeforeContinuing = [...poolReads];
+      if (current === 'shared to own') {
+        await expect(createExecutor()({ ...next, execution: { ...next.execution, modelSelection: {
+          ...startingModel, ref: { ...startingModel.ref, modelId: replacementModel.modelId },
+        } } })).resolves.toMatchObject({ kind: 'needs_attention', code: 'workflow_conversation_unavailable' });
+        expect(nativeRequests).toHaveLength(1);
+      }
+      const continueExecution = liveSend ? exec : createExecutor();
+      const result = await continueExecution({ ...next, ...record(next) });
+      expect(result, JSON.stringify({ result, retained: previous.runtimeSelection,
+        requested: projectWorkflowRetainedRuntimeSelectionV1(next.execution), poolReads })).toMatchObject({ kind: 'completed' });
+      const continued = readStoredExecution();
+      expect(continued.runtimeSelection).toEqual(previous.runtimeSelection);
+      if (liveSend) {
+        expect(continued.runId).toBe(previous.runId);
+        expect(nativeRequests).toHaveLength(1);
+        expect(poolReads).toEqual(readsBeforeContinuing);
+        return;
+      }
+      const resumedStart = personal
+        ? { connectedServices: current === 'own to own' ? pool : profile,
+          modelId: startingModel.ref.modelId, resumeHandle: providerResumeIdentity }
+        : { teamCredentialModel: teamModel, modelId: teamModel.modelId, resumeHandle: providerResumeIdentity };
+      expect(nativeRequests[1]).toMatchObject(resumedStart);
+      if (current === 'own to own') expect(nativeAccounts).toEqual([accountId, secondAccountId]);
+
+      await expect(createExecutor()({ ...next, invocation: { ...next.invocation, attempt: '1', logicalInvocationRecordId: 'retry-invocation',
+        recovery: { conversation: 'same_conversation', input: { kind: 'original' } } },
+      recoveryPreviousExecution: continued, recoveryPreviousWorkspace: next.workspace })).resolves.toMatchObject({ kind: 'completed' });
+      expect(nativeRequests[2]).toMatchObject(resumedStart);
+      expect(poolReads).toEqual(readsBeforeContinuing);
+      return;
+    }
+    if (personal) {
+      await expect(createExecutor()(first)).resolves.toMatchObject({ kind: 'completed', result: { done: true } });
+      expect(nativeRequests).toEqual([expect.objectContaining({ connectedServices: { v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'connected', selection: 'profile', profileId: accountId },
+      } } })]);
+      return;
+    }
+    if (restricted || current === 'direct keyless E2EE guest') {
+      await expect(createExecutor()(first)).resolves.toMatchObject({
+        kind: 'failed', code: 'team_credential_provider_binding_unavailable', message: expect.stringContaining(poolName),
+      });
+      expect(nativeRequests).toEqual([]);
+      if (restricted) expect(poolReads).toEqual([]);
+      return;
+    }
+    if (direct) {
+      const result = await createExecutor()(first);
+      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: { done: true } });
+      expect(nativeRequests).toEqual([expect.objectContaining({ teamCredentialModel: teamModel, connectedServices: noFallback })]);
+      expect(poolReads).toEqual(plainGuest ? [] : [teamModel.resourceId]);
+      return;
+    }
+    const exactSelection = {
+      modelSelection: { v: 2, ref: { source: 'team_resource', resourceId: teamModel.resourceId, modelId: teamModel.modelId } },
+      connectedServices: pool,
+    };
+    const firstClaim = new AbortController();
+    const running = createExecutor()({
+      ...first, signal: firstClaim.signal,
+      onExecutionObservation: async observation => {
+        if (observation.execution.kind === 'action') {
+          setupHeld.resolve(JSON.stringify({ ...first.invocation, execution: observation.execution }));
+        }
+      },
+    });
+    const checkpoint = await Promise.race([setupHeld.promise, running.then(result => {
+      expect(result).toMatchObject({ kind: 'completed', result: { done: true } });
+      throw new Error('Missing native setup observation before the original Run started');
+    })]);
+    const setup = WorkflowProgressEnvelopeV1Schema.parse(JSON.parse(checkpoint)).execution;
+    expect(setup).toMatchObject({ kind: 'action', input: { runId, runtimeSelection: exactSelection } });
+    expect(nativeRequests[0]).toMatchObject({ teamCredentialModel: teamModel, modelId: teamModel.modelId, connectedServices: noFallback });
+    activeModel = replacementModel;
+    firstClaim.abort();
+    const replacement = createExecutor();
+    let storedProgress: string | undefined;
+    const reclaimed = replacement({
+      ...first, invocation: { ...first.invocation, execution: setup },
+      onExecutionObservation: async observation => {
+        if (observation.execution.kind === 'detached_run') {
+          storedProgress = JSON.stringify({ ...first.invocation, execution: observation.execution });
+        }
+      },
+    });
+    releaseSetup.resolve();
+    const reclaimedResult = await reclaimed;
+    expect(reclaimedResult, JSON.stringify(reclaimedResult)).toMatchObject({ kind: 'completed' });
+    await expect(running).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    if (!storedProgress) throw new Error('Native launch did not publish Workflow Progress');
+    const previous = WorkflowProgressEnvelopeV1Schema.parse(JSON.parse(storedProgress)).execution;
+    expect(previous).toMatchObject({ kind: 'detached_run', providerResumeIdentity, runtimeSelection: exactSelection });
+    await expect(createExecutor()({ ...first, invocation: { ...first.invocation, execution: previous } }))
+      .resolves.toMatchObject({ kind: 'completed' });
+    expect(nativeRequests).toHaveLength(1);
+    await expect(replacement(baseParams({
+      invocation: { ...first.invocation, attempt: '1', logicalInvocationRecordId: 'recovery-invocation',
+        recovery: { conversation: 'same_conversation', input: { kind: 'original' } } },
+      execution: first.execution,
+      recoveryPreviousExecution: previous,
+      recoveryPreviousWorkspace: first.workspace,
+    }))).resolves.toMatchObject({ kind: 'completed' });
+    expect(nativeRequests[1]).toMatchObject({
+      teamCredentialModel: teamModel, modelId: teamModel.modelId,
+      connectedServices: noFallback, resumeHandle: providerResumeIdentity,
+    });
+    expect(poolReads).toEqual([teamModel.resourceId]);
+
+    const distinct = { ...first, invocation: { ...first.invocation, logicalInvocationRecordId: 'later-step' } };
+    await expect(replacement(distinct)).resolves.toMatchObject({ kind: 'completed' });
+    expect(nativeRequests[2]).toMatchObject({ teamCredentialModel: replacementModel, connectedServices: noFallback });
+    expect(poolReads).toEqual([teamModel.resourceId, replacementModel.resourceId]);
+
+    withdrawn = true;
+    await expect(replacement({ ...first, invocation: { ...first.invocation, logicalInvocationRecordId: 'after-withdrawal' } }))
+      .resolves.toMatchObject({ kind: 'failed', code: teamCredentialRefusalCodeV1('access_removed'), message: expect.stringContaining(poolName) });
+    expect(nativeRequests).toHaveLength(3);
   });
 
   it('keeps omitted, explicit-null, and equal-default Run selections distinct at Action admission', async () => {
@@ -2130,6 +2817,45 @@ describe('workflow detached Execution Run step executor', () => {
     expect(await start({ modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: buildBackendTargetKeyV2(CLAUDE_TARGET), providerConnectionId: 'mine', modelId: 'model-a' } } }))
       .toMatchObject({ kind: 'failed', code: 'placement_cannot_use_provider' });
     expect(starts).toHaveLength(3);
+  });
+
+  it('starts Workflow steps with the Preset revision opened by each admission', async () => {
+    const params = baseParams();
+    const profileId = 'chosen-profile';
+    const target = { kind: 'detached_run' as const };
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: { agentTarget: CLAUDE_TARGET, profileId },
+      blocks: [{ ...params.step, execution: { conversation: { kind: 'fresh' } } }],
+    });
+    let localInputId = '';
+    const starts: unknown[] = [];
+    const actionExecutor = createActionExecutor({
+      executionRunStart: async (_sessionId, request) => {
+        localInputId = String(request.localInputId);
+        starts.push({ id: request.launchProfileId, revision: request.launchProfileRevision });
+        return { runId: 'native', callId: 'call', sidechainId: 'side' };
+      },
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: params.workspace.machineId }),
+      executionRunGet: async () => completedRun('native', localInputId, { done: true }),
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext: execution => ({ ...buildWorkflowActionContext(execution), serverId: 'home', runtimeAccountId: 'owner' }),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    for (const profileRecordRevision of [2, 3]) {
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({
+        definition, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: params.workspace.machineId,
+          executionTarget: target, workspaceTarget: { project: params.workspace }, authorization: { principal: { kind: 'host' } } },
+        effects: { resolveTargetAvailability: async () => true,
+          readLaunchProfile: async id => id === profileId
+            ? { ...LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id, name: 'Saved', createdAt: 1, updatedAt: 1 }), profileRecordRevision } : null },
+      });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted));
+      const leaf = accepted.snapshot.materializedLeaves[0]!;
+      const result = await execute(baseParams({ execution: { ...leaf.selection, conversation: { kind: 'fresh' } } }));
+      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: { done: true } });
+    }
+    expect(starts).toEqual([{ id: profileId, revision: { record: 2 } }, { id: profileId, revision: { record: 3 } }]);
   });
 
   it('starts the step of a Workflow another person ran with what the Workflow bound to it', async () => {
@@ -2438,6 +3164,124 @@ describe('workflow detached Execution Run step executor', () => {
       runId: 'run-shared',
       providerResumeIdentity,
     }));
+  });
+
+  it('continues only the retained Team conversation after pool rotation', async () => {
+    let localInputId = '';
+    const agentTargetKey = buildBackendTargetKeyV2(CLAUDE_TARGET);
+    const retainedTeamModel = {
+      agentTargetKey,
+      teamId: 'team-lender',
+      resourceId: 'resource-before-rotation',
+      expectedResourceRevision: 1,
+      modelId: 'model-before-rotation',
+      deliveryMode: 'brokered' as const,
+    };
+    const replacementTeamModel = {
+      ...retainedTeamModel,
+      resourceId: 'resource-after-rotation',
+      expectedResourceRevision: 2,
+      modelId: 'model-after-rotation',
+    };
+    const pool = { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'group' as const, groupId: 'native-work' },
+    } };
+    let retainedRuntimeSelection = projectWorkflowRetainedRuntimeSelectionV1({
+      ...baseParams().execution,
+      connectedServices: pool,
+      modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...retainedTeamModel } },
+    });
+    const sent: ReturnType<typeof ExecutionRunSendRequestSchema.parse>[] = [];
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      detachedExecutionRunSend: async (_sessionId, request) => {
+        sent.push(ExecutionRunSendRequestSchema.parse(request));
+        localInputId = request.localInputId ?? '';
+        return { ok: true };
+      },
+      executionRunGet: async () => completedRun('retained-team-run', localInputId, 'continued'),
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor,
+      workDepth: 0,
+      buildActionContext: () => ({ ...buildActionContext(),
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+          'execution.run.send': ['agent'],
+        } }),
+      }),
+      resolveSharedRunConversation: async () => ({
+        runId: 'retained-team-run', machineId: 'machine-1', directory: '/repo',
+        runtimeSelection: retainedRuntimeSelection,
+      }),
+      resolveProducerConversation: async () => ({
+        runId: 'retained-team-run', machineId: 'machine-1', directory: '/repo',
+        runtimeSelection: retainedRuntimeSelection,
+      }),
+    });
+
+    const rotated = baseParams({
+      execution: {
+        ...baseParams().execution,
+        conversation: { kind: 'from_step', producer: {
+          blockId: 'previous-step', scope: { kind: 'outer', levels: 1 },
+        } },
+        // The same pool is named without choosing a model of its own. Its
+        // current member is allowed to move while the retained conversation
+        // keeps the model and account that were admitted for it.
+        connectedServices: pool,
+        modelSelection: undefined,
+      },
+    });
+    await expect(execute(rotated as never)).resolves.toMatchObject({ kind: 'completed', result: 'continued' });
+    await expect(execute(baseParams({
+      invocation: { ...baseParams().invocation, attempt: '1', logicalInvocationRecordId: 'invocation-2' },
+      execution: { ...rotated.execution, conversation: { kind: 'from_step', producer: {
+        blockId: 'previous-step', scope: { kind: 'outer', levels: 1 },
+      } } },
+    }) as never)).resolves.toMatchObject({ kind: 'completed', result: 'continued' });
+    await expect(execute(baseParams({
+      invocation: { ...baseParams().invocation, attempt: '2', logicalInvocationRecordId: 'invocation-3' },
+      execution: { ...rotated.execution, conversation: { kind: 'from_step', producer: {
+        blockId: 'previous-step', scope: { kind: 'outer', levels: 1 },
+      } } },
+    }) as never)).resolves.toMatchObject({ kind: 'completed', result: 'continued' });
+    const refusals = [
+      { name: 'another approval profile', execution: { ...rotated.execution, approvalProfileId: 'other-profile' } },
+      { name: 'wider permission mode', execution: { ...rotated.execution, permissionMode: 'yolo' as const } },
+      { name: 'another Agent', execution: { ...rotated.execution,
+        agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
+      { name: 'another explicit model', execution: { ...rotated.execution,
+        modelSelection: { v: 2 as const, updatedAt: 2, ref: { source: 'team_resource' as const, ...replacementTeamModel } } } },
+      { name: 'another account', execution: { ...rotated.execution,
+        connectedServices: { v: 2 as const, bindingsByServiceId: {
+          'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'profile' as const, profileId: 'other-account' },
+        } } } },
+      { name: 'narrower permission mode', execution: { ...rotated.execution, permissionMode: 'read-only' as const } },
+    ];
+    for (const refusal of refusals) {
+      await expect(execute(baseParams({
+        authorization: { admittedPermissionCeiling: 'yolo', principal: { kind: 'host' } },
+        execution: { ...refusal.execution, conversation: { kind: 'from_step', producer: {
+          blockId: 'previous-step', scope: { kind: 'outer', levels: 1 },
+        } } },
+      }) as never), refusal.name).resolves.toMatchObject({
+        kind: 'needs_attention', code: 'workflow_conversation_unavailable',
+      });
+    }
+    await expect(execute(baseParams({
+      execution: { ...rotated.execution, approvalProfileId: 'other-profile', conversation: { kind: 'shared_run' } },
+    }) as never)).resolves.toMatchObject({ kind: 'needs_attention', code: 'workflow_conversation_unavailable' });
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {} };
+    retainedRuntimeSelection = { ...retainedRuntimeSelection, connectedServices };
+    await expect(execute(baseParams({
+      execution: { ...rotated.execution, connectedServices, conversation: { kind: 'shared_run' } },
+    }) as never)).resolves.toMatchObject({ kind: 'needs_attention', code: 'workflow_conversation_unavailable' });
+    expect(sent).toHaveLength(3);
+    expect(sent).toEqual([
+      expect.objectContaining({ runId: 'retained-team-run' }),
+      expect.objectContaining({ runId: 'retained-team-run' }),
+      expect.objectContaining({ runId: 'retained-team-run' }),
+    ]);
   });
 
   it('resumes the provider conversation for only the next authored input when the retained host Run is gone', async () => {

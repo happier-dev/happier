@@ -99,13 +99,13 @@ it('returns existing Session ports while a one-off read refreshes a newly listen
         void firstGet.then(answer => { getAnswer = answer; });
         await vi.advanceTimersByTimeAsync(0);
         expect(getAnswer?.row?.ref).toBe(ref);
-        expect(getAnswer?.row?.ports).toBeUndefined();
+        expect(getAnswer?.row).not.toHaveProperty('ports');
         releaseProbe();
         await vi.advanceTimersByTimeAsync(0);
         const nextAnswer = await view.list(request, requester);
         expect(nextAnswer.owners.flatMap(owner => owner.members).find(row => row.ref === ref)
             ?.ports?.map(binding => binding.port)).toEqual([5174]);
-        expect((await view.get({ machineId: 'm', ref }, requester)).row?.ports?.map(binding => binding.port)).toEqual([5174]);
+        expect((await view.get({ machineId: 'm', ref }, requester)).row).toMatchObject({ ports: [{ port: 5174 }] });
         expect((await view.check({ machineId: 'm', refs: [ref] }, requester)).checks)
             .toMatchObject([{ ref, present: true, identityEqual: true, level: 'proven' }]);
     } finally {

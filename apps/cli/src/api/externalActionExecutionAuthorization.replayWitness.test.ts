@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import {
@@ -32,7 +32,7 @@ function createVerifyInput(requestId = 'replay-witness-request') {
     authorization,
     effectActionId: 'projects.compute.exec',
     target,
-    privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey,
+    privateKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey,
     installationId: 'installation-1',
     serverHttpBaseUrl: 'https://replay-witness.test',
   };

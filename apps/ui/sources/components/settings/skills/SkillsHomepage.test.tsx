@@ -166,7 +166,7 @@ it('emphasises only the sentence counts, never digits inside a Machine name', as
     try {
         const away = home.storage.getState().machines.away!;
         home.storage.getState().applyMachines([home.storage.getState().machines.nl2!,
-            { ...away, metadata: { ...away.metadata!, displayName: 'NLDW4-5-40-40' } }], true, {
+            { ...away, metadata: { ...away.metadata!, displayName: 'NODE4-5-40-40' } }], true, {
             sourceServerId: home.scope.serverId, sourceAccountId: home.scope.accountId,
         });
         const projection = PluginProjectionV2Schema.parse({ ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {
@@ -183,7 +183,7 @@ it('emphasises only the sentence counts, never digits inside a Machine name', as
         await vi.waitFor(() => expect(screen.findByTestId('skills.home.sentence')).not.toBeNull());
         const sentence = screen.findByTestId('skills.home.sentence')!;
         const text = (node: typeof sentence): string => node.children.map(child => typeof child === 'string' ? child : text(child)).join('');
-        expect(text(sentence)).toContain('NLDW4-5-40-40');
+        expect(text(sentence)).toContain('NODE4-5-40-40');
         const emphasised = sentence.findAll(node => node.props.emphasis === 'semiBold').map(text);
         expect(emphasised).toContain('2');
         expect(emphasised.filter(part => ['4', '5', '40'].includes(part))).toEqual([]);

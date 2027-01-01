@@ -389,7 +389,9 @@ function reviewEligibilityFor(
 function failureFor(
     result: Exclude<TriagePrepareReviewWorkspaceResultV1, Readonly<{ kind: 'prepared' }>>,
 ): TriageResolvedEntrySessionWorkspaceV1 {
-    const failure = projectTriageNewSessionFailureV1('failure' in result ? result.failure : undefined);
+    // Without a failure of its own, the source's typed refusal is the reason the person needs.
+    const failure = projectTriageNewSessionFailureV1('failure' in result ? result.failure : undefined)
+        ?? (result.kind === 'refused' ? { codes: [result.reason] } : result.kind === 'workspaceMismatch' ? { codes: [result.kind] } : undefined);
     return { status: 'failed', failure: {
         ...(result.kind === 'unavailable' ? { reason: 'failed' as const, retryable: true } : TRIAGE_WORKSPACE_PREPARATION_REFUSED_V1),
         ...(failure === undefined ? {} : { failure }),

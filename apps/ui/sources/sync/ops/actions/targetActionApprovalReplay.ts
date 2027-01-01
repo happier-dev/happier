@@ -1,7 +1,10 @@
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createTargetActionApprovalDecision, publishTargetActionApprovalResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
-import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { isSavedDataApprovalRefusal, projectTargetActionApprovalInvocationV1, readSavedDataAskSessionId, savedDataAskDigestV1, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import { projectCarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
@@ -21,12 +24,27 @@ function readErrorCode(error: unknown): string {
     return rawCode ?? 'approval_context_unavailable';
 }
 
+type AskedWork = Readonly<{ actionId: string; input: unknown }>;
+/** The question that the person had on screen when they answered. It stays in this App. */
+export type ShownApprovalRequest = Readonly<{ artifactId: string; request: ApprovalRequest | TargetActionApprovalRequestV1 }>;
+
+/** What an answer stands for: the question they saw, else (voice, settings, another App flow) the one this answer read. */
+export function readAnsweredWork(artifactId: string, read: ShownApprovalRequest['request'], shown?: ShownApprovalRequest): AskedWork | null {
+    const request = shown?.artifactId === artifactId ? shown.request : read;
+    const runs = isTargetApproval(request) ? projectTargetActionApprovalInvocationV1(request) : request;
+    return runs && { actionId: runs.actionId, input: runs.actionArgs };
+}
+
+const digestAskedWork = (work: AskedWork | null) => computeActionInputApprovalDigestV1(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+    work && { actionId: work.actionId, input: work.input });
+
 /**
  * The one carried-Ask input for deciding an Ask on another person's Machine: today's input plus the Ask's own
  * key, or null when there is nothing of this Account's to carry. Own Machines never call it.
+ * That other person's Machine wrote the Ask, so an approval only goes on for the Action and input in `answered`.
  */
 export function carriedAskForeignCustodyInput(account: LazyActionAccountContext, artifactId: string,
-    input: Readonly<{ decision: string }>, expectedTargetAskDigest?: string) {
+    input: Readonly<{ decision: string }>, answered: AskedWork | null, expectedTargetAskDigest?: string) {
     return async (signal: AbortSignal | undefined) => {
         try {
             const opened = await account.openArtifactForCarriedAsk(artifactId, signal);
@@ -35,6 +53,9 @@ export function carriedAskForeignCustodyInput(account: LazyActionAccountContext,
                 ...(expectedTargetAskDigest ? { expectedTargetAskDigest } : {}) });
             if (!carried) return expectedTargetAskDigest ? { ok: false as const, errorCode: 'present_user_required',
                 error: 'present_user_required', effectAttempted: false as const } : null;
+            if (carried.approvedAction && digestAskedWork(carried.approvedAction) !== digestAskedWork(answered)) {
+                return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false as const };
+            }
             const { openedAsk, ...approved } = carried;
             return { input: { ...input, openedAsk }, ...approved };
         } catch (error) {
@@ -80,6 +101,7 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
     read: DecisionDeps['read'];
     update: DecisionDeps['update'];
     hasLocalInvocation: (artifactId: string) => boolean;
+    shownApprovalRequest?: ShownApprovalRequest;
 }>): NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> {
     const local = createTargetActionApprovalDecision({ read: params.read, update: params.update,
         hasLiveInvocation: params.hasLocalInvocation });
@@ -97,6 +119,7 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
         const executor = resolveApprovalExecutor(request);
         if (!args.bySettings && executor.kind === 'live_invocation'
             && (!executor.daemonMachineId || params.hasLocalInvocation(args.artifactId))) {
+            if (args.narrowedInput !== undefined) return { ok: false, errorCode: 'approval_invalid', error: 'approval_invalid' };
             if (!executor.daemonMachineId && (request.status === 'open' || request.status === 'approved')) {
                 const live = await replayLiveCliApproval({
                     account: params.account, artifactId: args.artifactId, request,
@@ -136,14 +159,15 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
             return local({ ...args, initialRead: { request } }, settings.connectionRefusal);
         }
         const input = { artifactId: args.artifactId, decision: args.decision,
-            ...(args.cancelIfOpen ? { cancelIfOpen: args.cancelIfOpen } : {}),
+            ...(args.narrowedInput === undefined ? {} : { narrowedInput: args.narrowedInput }),
             ...(args.triggerConsent ? { triggerConsent: args.triggerConsent } : {}),
             ...(args.bySettings ? { bySettings: args.bySettings } : {}),
             serverIdentityId: route.serverIdentityId, originServerId: route.originServerId };
         const result = await executeOriginalAccountMachineAction({ account, machineId,
             actionId: 'approval.request.decide', requestId: context.actionRequestId ?? randomUUID(), input,
             // Another person's Machine cannot open this Account's Ask; own Machines read it as before.
-            foreignCustodyInput: carriedAskForeignCustodyInput(account, args.artifactId, input, settings?.askDigest),
+            foreignCustodyInput: carriedAskForeignCustodyInput(account, args.artifactId, input,
+                readAnsweredWork(args.artifactId, request, params.shownApprovalRequest), settings?.askDigest),
             ...(settings ? { executorKeyPin: settings.executorKeyPin } : {}),
             ...(args.signal ? { signal: args.signal } : {}),
         });

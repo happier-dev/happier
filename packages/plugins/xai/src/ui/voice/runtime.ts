@@ -104,9 +104,6 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
           code: 'plugin_voice_credential_access_unavailable',
         };
       }
-      const takeEarlierTurns = reason === 'initial'
-        ? prepareConversationReplay?.({ endpoint: XAI_REALTIME_ENDPOINT })
-        : undefined;
       const resumableConversation = settings.resumptionEnabled ? providerConversation : null;
       const conversationRead = resumableConversation
         ? resumableConversation.read().then(
@@ -131,6 +128,8 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
       if (isClientAuthExpired(auth)) {
         return { kind: 'declined', code: 'voice_auth_expired' };
       }
+      const replay = prepareConversationReplay?.({ endpoint: XAI_REALTIME_ENDPOINT });
+      const takeEarlierTurns = reason === 'initial' ? replay : undefined;
       // Only prompt policy is attempt-scoped. Voice/model and other native
       // configuration keep their existing prepare-time transition semantics.
       const customInstructions = attemptPolicy && reason !== 'initial' && customInstructionsByAttemptId.has(attemptId)

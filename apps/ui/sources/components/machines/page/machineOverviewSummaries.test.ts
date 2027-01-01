@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { expect, it, vi } from 'vitest';
 
 import { t } from '@/text';
@@ -10,6 +11,19 @@ const { describeOpenTerminals } = await import('./MachineTerminalsSummaryRow');
 const { selectNextMachineRun } = await import('../runs/MachineRunsSummaryRow');
 const { describeMachineIsolationTileDetail } = await import('../security/isolation/machineIsolationSummary');
 const { describeMemoryGuardTile } = await import('../guard/guardPresentation');
+const { SessionsNeedYouLine } = await import('./MachineWorkHereSection');
+const { describeMachineSandboxNames } = await import('./machineThisMachineSummaries');
+const { renderScreen } = await import('@/dev/testkit');
+
+it('says how many Sessions need the person beside those working', async () => {
+    const screen = await renderScreen(React.createElement(SessionsNeedYouLine, { working: '3 working', needsYou: 1 }));
+    expect(screen.getTextContent()).toBe(`3 working · ${t('machineDetailPage.workHere.needYou', { count: 1 })}`);
+});
+
+it('names the sandboxes it knows and leaves out one without launch facts', () => {
+    expect(describeMachineSandboxNames([{ launch: { name: 'web' } }, {}, { launch: { name: 'ios' } }])).toBe('web · ios');
+    expect(describeMachineSandboxNames([{}])).toBeNull();
+});
 
 it('names the folders of the running terminals once and leaves ended ones out', () => {
     expect(describeOpenTerminals([

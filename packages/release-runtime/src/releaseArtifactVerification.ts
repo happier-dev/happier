@@ -56,7 +56,7 @@ export type RunnerArtifactTrustRoots = Readonly<{
   sourcePublicKeyFile: string | null;
 }>;
 
-const MINISIGN_ED25519_PUBLIC_KEY_LINE = /^[A-Za-z0-9+/]{56}$/u;
+const MINISIGN_PUBLIC_KEY_LINE = /^[A-Za-z0-9+/]{56}$/u;
 
 function normalizeMinisignPublicKey(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -65,11 +65,11 @@ function normalizeMinisignPublicKey(value: unknown): string | null {
   const comment = lines.length === 2 ? lines[0]! : null;
   if (lines.length > 2 || (lines.length === 2 && !comment?.startsWith('untrusted comment:'))) return null;
   if (comment && /secret/iu.test(comment)) return null;
-  // A minisign public key is exactly 'Ed' + 8-byte key id + 32-byte key; a
+  // A minisign public key is exactly 'SL' + 8-byte key id + 32-byte key; a
   // secret key line is far longer and never matches.
-  if (!MINISIGN_ED25519_PUBLIC_KEY_LINE.test(keyLine)) return null;
+  if (!MINISIGN_PUBLIC_KEY_LINE.test(keyLine)) return null;
   const bytes = toByteArray(keyLine);
-  if (bytes.length !== 42 || bytes[0] !== 0x45 || bytes[1] !== 0x64) return null;
+  if (bytes.length !== 42 || bytes[0] !== 0x53 || bytes[1] !== 0x4c) return null;
   return `untrusted comment: happier source runner public key\n${keyLine}\n`;
 }
 

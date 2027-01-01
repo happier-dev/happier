@@ -10,6 +10,7 @@ import {
 } from './connectedServiceBindings.js';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '../teams/credentials/sessionBindingIntentV1.js';
 import { ConnectedServiceUxDiagnosticCurrentV1Schema } from './connectedServiceUxDiagnostics.js';
+import { TEAM_CREDENTIAL_ACCESS_REMOVED_CODE_V1 } from '../teams/credentials/sessionBindingRejectionV1.js';
 import { PendingLocalIdSchema } from '../sessions/pending/pendingLocalId.js';
 
 export type DeferredGuestConnectedAccountRefusal = Readonly<{
@@ -99,7 +100,7 @@ const SwitchErrorCodeSchema = lazyZodSchema(() => z.enum([
   'group_generation_conflict', 'provider_state_sharing_required', 'provider_state_sharing_unavailable',
   'provider_state_sharing_settings_unavailable', 'provider_session_state_unavailable_for_resume',
   'metadata_update_failed', 'restart_failed', 'restart_disallowed_by_execution_policy',
-  'switch_cancelled',
+  'switch_cancelled', TEAM_CREDENTIAL_ACCESS_REMOVED_CODE_V1,
   'hot_apply_failed', 'credential_revision_missing',
   'credential_revision_superseded', 'hot_apply_succeeded_but_recovery_failed',
   'provider_account_adoption_mismatch', 'post_switch_verification_failed',

@@ -68,15 +68,33 @@ function deriveFilesFromUnifiedSnapshot(params: Readonly<{
         });
 }
 
+// These are consumed before checkpoint evidence is retained. The published file
+// rows keep their existing shape and the display coalescer keeps its own contract.
+export type OrderedFileEdit = Readonly<{
+    filePath: string;
+    source: ChangeEvidenceSource;
+    confidence: ChangeConfidence;
+    providerMessageId?: string | null;
+    changeKind?: FileChangeKind;
+    binary?: boolean;
+    unifiedDiff?: string;
+    oldText?: string;
+    newText?: string;
+    match?: 'once' | 'all';
+}>;
+
 export class TurnChangeSetCollector {
     private readonly provider: string;
     private readonly emitter: TurnDiffEmitter;
     private readonly metadataByFilePath = new Map<string, FileMetadata>();
+    private readonly retainFileEdits: boolean;
+    private orderedFileEdits: OrderedFileEdit[] = [];
     private snapshotMetadata: FileMetadata | null = null;
     private turnMetadata: TurnMetadata | null = null;
 
-    constructor(params: Readonly<{ provider: string; snapshotUnifiedDiff?: boolean }>) {
+    constructor(params: Readonly<{ provider: string; snapshotUnifiedDiff?: boolean; retainFileEdits?: boolean }>) {
         this.provider = params.provider;
+        this.retainFileEdits = params.retainFileEdits === true;
         this.emitter = new TurnDiffEmitter({ snapshotUnifiedDiff: params.snapshotUnifiedDiff });
     }
 
@@ -84,6 +102,7 @@ export class TurnChangeSetCollector {
         this.metadataByFilePath.clear();
         this.snapshotMetadata = null;
         this.turnMetadata = null;
+        this.orderedFileEdits = [];
         this.emitter.beginTurn();
     }
 
@@ -108,6 +127,14 @@ export class TurnChangeSetCollector {
     }>): void {
         this.turnMetadata = params.turnMetadata ?? null;
         for (const file of params.files) {
+            if (this.retainFileEdits) this.orderedFileEdits.push({
+                filePath: file.filePath, changeKind: file.changeKind, binary: file.binary,
+                source: file.source ?? 'provider_tool', confidence: file.confidence ?? 'exact',
+                providerMessageId: file.providerMessageId,
+                unifiedDiff: file.unifiedDiff,
+                oldText: file.textIsFragment ? undefined : file.oldText,
+                newText: file.textIsFragment ? undefined : file.newText,
+            });
             this.metadataByFilePath.set(file.filePath, {
                 source: file.source ?? 'provider_tool',
                 confidence: file.confidence ?? 'exact',
@@ -150,12 +177,14 @@ export class TurnChangeSetCollector {
         filePath: string;
         oldText: string;
         newText: string;
+        match?: 'once' | 'all';
         source: ChangeEvidenceSource;
         confidence: ChangeConfidence;
         agentTurnId?: string | null;
         providerMessageId?: string | null;
         description?: string;
     }>): void {
+        if (this.retainFileEdits) this.orderedFileEdits.push(params);
         this.metadataByFilePath.set(params.filePath, {
             source: params.source,
             confidence: params.confidence,
@@ -180,6 +209,7 @@ export class TurnChangeSetCollector {
         providerMessageId?: string | null;
         description?: string;
     }>): void {
+        if (this.retainFileEdits) this.orderedFileEdits.push(params);
         this.metadataByFilePath.set(params.filePath, {
             source: params.source,
             confidence: params.confidence,
@@ -204,6 +234,12 @@ export class TurnChangeSetCollector {
             confidence: params.confidence,
         };
         this.emitter.observeUnifiedDiffSnapshot({ unifiedDiff: params.unifiedDiff });
+    }
+
+    takeOrderedFileEdits(): readonly OrderedFileEdit[] {
+        const edits = this.orderedFileEdits;
+        this.orderedFileEdits = [];
+        return edits;
     }
 
     flushTurn(params: Readonly<{

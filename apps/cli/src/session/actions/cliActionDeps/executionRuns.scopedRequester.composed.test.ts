@@ -1,5 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import axios from 'axios';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -90,23 +91,34 @@ it.each(['plain', 'e2ee'] as const)('uses the Team defaults and keeps Start, Sen
     const serverId = 'home';
     const machineId = 'machine';
     const installationId = 'installation';
-    const accountId = 'machine-owner';
+    const [accountId, custodianAccountId] = ['guest', 'machine-owner'];
     const attribution = { serverId, machineId, installationId, accountId };
     const registry = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
         runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
     const laterInput = createDeferred<string>();
     const manager = new ExecutionRunHostBridge({ parentProvider: 'daemon.executionRuns', cwd: directory,
-        sendAcp: async () => {}, runtimeAccountId: accountId, machineId,
+        sendAcp: async () => {}, runtimeAccountId: custodianAccountId, machineId,
         resolveExecutionRunProfileCatalog: () => acquireExecutionRunRuntimeSnapshot({ sessionId: null, machineId }),
     });
     vendor = createTestExecutionRunHostRuntime({
-        onSendPrompt: (_runtimeId, prompt) => { if (prompt.includes('Retain these details')) laterInput.resolve(prompt); },
+        onSendPrompt: (_runtimeId, prompt) => {
+            if (prompt.includes('Retain these details')) laterInput.resolve(prompt);
+            if (prompt.includes('Name the colour')) vendor!.emitMessage({ type: 'model-output', fullText: '{"answer":"The colour is blue."}' });
+        },
     });
+    // Home refuses such a Run every read that prepares a Session.
+    const homeReads: string[] = [];
+    const refuse = async (url: string) => {
+        homeReads.push(url);
+        throw new axios.AxiosError('Refused', undefined, undefined, undefined, { status: 401, data: {} } as never);
+    };
+    const get = vi.spyOn(axios, 'get').mockImplementation(refuse);
+    const post = vi.spyOn(axios, 'post').mockImplementation(refuse);
     try {
         const signal = new AbortController().signal;
         const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain' });
         registerExecutionRunActionRpcHandlers(rpc, { executor: createExecutionRunRpcActionExecutor({ manager,
-            context: { sessionId: null, cwd: directory, serverId, machineId, runtimeAccountId: accountId,
+            context: { sessionId: null, cwd: directory, serverId, machineId, runtimeAccountId: custodianAccountId,
                 resolveProjectLaunchContext: async context => {
                     const requester = readRunRequesterAuthorization({
                         callerInputAuthorization: context.callerInputAuthorization, localActionContext: context,
@@ -119,7 +131,7 @@ it.each(['plain', 'e2ee'] as const)('uses the Team defaults and keeps Start, Sen
                 },
             },
             policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true }),
-            defaultSessionId: null, machineId, serverId, runtimeAccountId: accountId });
+            defaultSessionId: null, machineId, serverId, runtimeAccountId: custodianAccountId });
         const deps = createCliActionDeps({ token: 'requester', sessionId: '', mode: 'plain', ctx: null, serverId,
             externalActionMachineInstallationId: installationId,
             machineActionDirectTargetTransport: {
@@ -130,8 +142,8 @@ it.each(['plain', 'e2ee'] as const)('uses the Team defaults and keeps Start, Sen
             const authorization = retainVerifiedExternalActionRequester({ isCurrent: async () => true,
                 authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-invocation', binding: {
                     actionId, authentication: { kind: 'account', tokenEpoch: 0 },
-                    accountEncryptionMode: mode, accountId, custodianAccountId: accountId, restrictedTarget: true,
-                    serverIdentityId: 'srv_home', machineId, installationId, admittedMachineRole: 'manage',
+                    accountEncryptionMode: mode, accountId, custodianAccountId, restrictedTarget: true,
+                    serverIdentityId: 'srv_home', machineId, installationId, admittedMachineRole: 'use',
                     requestId: actionRequestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
                 } }) });
             return { signal, serverId, targetMachineId: machineId, actionRequestId, authority: 'present_user' as const,
@@ -165,7 +177,7 @@ it.each(['plain', 'e2ee'] as const)('uses the Team defaults and keeps Start, Sen
         expect(result).toMatchObject({ runId: expect.any(String) });
         const { runId } = result as { runId: string };
         expect(manager.get(runId)).toMatchObject({ approvalProfileId: 'builtin:read_only', approvalProfileTeamOrGroupDerived: true,
-            permissionMode: 'read-only', launch: { connectedServicesSelection: selectedAccount, modelId: 'team-model' } });
+            permissionMode: 'read_only', launch: { connectedServicesSelection: selectedAccount, modelId: 'team-model' } });
         const requester = await manager.captureRequester(runId);
         expect(requester).toMatchObject({ attribution, runSignIns: signIns });
         expect(requester?.bootstrap).toBeUndefined();
@@ -176,7 +188,21 @@ it.each(['plain', 'e2ee'] as const)('uses the Team defaults and keeps Start, Sen
         await expect(deps.executionRunStop!(null, { runId }, options(EXECUTION_RUN_STOP_ACTION_ID_V1)))
             .resolves.toMatchObject({ ok: true, status: 'cancelled' });
         await expect(manager.captureRequester(runId)).resolves.toBeNull();
+
+        const question = options(EXECUTION_RUN_START_ACTION_ID_V1);
+        retainScopedRunSignIns(question.externalActionExecutionAuthorization, preparedStart);
+        const asked = await deps.executionRunStart(null, { intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            instructions: 'Name the colour.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        }, question) as { runId: string };
+        expect(asked, JSON.stringify(asked)).toMatchObject({ runId: expect.any(String) });
+        await manager.waitForTerminal(asked.runId);
+        const answered = await deps.executionRunGet!(null, { runId: asked.runId, includeStructured: true }, options(EXECUTION_RUN_GET_ACTION_ID_V1));
+        expect(answered).toMatchObject({ run: { runId: asked.runId, status: 'succeeded' } });
+        expect(JSON.stringify(answered)).toContain('The colour is blue.');
+        expect(homeReads.filter(url => url.includes('/v2/sessions'))).toEqual([]);
     } finally {
+        get.mockRestore();
+        post.mockRestore();
         await manager.dispose();
         await registry.dispose();
         vendor = undefined;

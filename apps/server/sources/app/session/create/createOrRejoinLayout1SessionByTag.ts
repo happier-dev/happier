@@ -111,7 +111,9 @@ async function resolveExistingLayout1SessionInTx(
             accountId: prepared.accountId, discussionParticipant: prepared.discussionParticipant,
             launch: prepared.discussionParticipantLaunch, authentication,
         });
-        if (!admission.ok || admission.value.sessionId !== existing.id) throw new SessionCreationOriginError();
+        if (!admission.ok) throw new SessionCreationOriginError(
+            admission.error === "discussion_participant_launch_unavailable" ? admission.error : undefined);
+        if (admission.value.sessionId !== existing.id) throw new SessionCreationOriginError();
     }
 
     if (
@@ -155,7 +157,8 @@ async function resolveExistingLayout1SessionInTx(
             accountId: prepared.accountId, discussionParticipant: prepared.discussionParticipant,
             launch: prepared.discussionParticipantLaunch, sessionId: existing.id, authentication,
         });
-        if (!bound.ok) throw new SessionCreationOriginError();
+        if (!bound.ok) throw new SessionCreationOriginError(
+            bound.error === "discussion_participant_launch_unavailable" ? bound.error : undefined);
     }
     const organizationPlacement = await readSessionOrganizationPlacementInTx(tx, {
         accountId: prepared.accountId,

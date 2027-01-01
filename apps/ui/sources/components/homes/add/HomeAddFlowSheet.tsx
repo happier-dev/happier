@@ -12,7 +12,7 @@ import { SavedSshHostNotice } from '@/components/onboarding/checklists/remoteSsh
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { resolveHomeDeviceOnlyAddress, resolveHomeNameOrHost, useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDeviceOnlyAddress, resolveHomeNameOrHost, resolveHomeSharedAddress, useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
@@ -22,7 +22,6 @@ import { ModalCardFooterActions, type ModalCardFlowBack } from '@/modal/componen
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
@@ -415,12 +414,9 @@ function AddHomeSheetResult(
   });
   const actionsRef = React.useRef(actions);
   actionsRef.current = actions;
-  // Canonical on purpose, unlike the display readers (`resolveHomeDisplayAddress`): this field is
-  // copied to reach the Home from other devices, so it must stay the address they can use, not the one
-  // this device kept.
-  const address = toServerUrlDisplay(
-    profile.canonicalServerUrl ?? profile.serverUrl,
-  );
+  // Not the display readers' address (`resolveHomeDisplayAddress`): this field is copied to reach the
+  // Home from other devices, so it must stay the address they can use, not the one this device kept.
+  const address = resolveHomeSharedAddress(profile);
   // After a Keep, this device connects somewhere else than the field says: say so once, under the field.
   const connectionAddress = resolveHomeDeviceOnlyAddress(profile);
   const { opening, failure } = actions;

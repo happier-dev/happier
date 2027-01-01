@@ -325,6 +325,7 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
     it.each(cases)('keeps the limits of its start after its own write, and writes none of them, for $name', async guest => {
         // Everybody in the Session reads what this process writes, so its person's Role and notes must not be in it.
         const limits = { allowedTools: ['Read'], unlistedTools: 'deny' as const, workspaceWrites: 'deny' as const,
+            sessionMessageCollect: { afterMinutes: guest.machineAccountMode === 'e2ee' ? null : 8 },
             work: { sessionRolesV1: { roleId: 'own-guide', overrides: {}, sessionRoles: {}, notes: 'own notes' } } };
         fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
         const { client, tuplePatches } = createGuestClient({ ...guest, session: () => {
@@ -525,12 +526,16 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(tuplePatches()).toEqual([]);
     });
 
-    it('refreshes through the admitted Session read after a version conflict', async () => {
+    it.each(['agent-state', 'metadata'] as const)('announces a foreign change after a Session-key %s write conflicts', async operation => {
         const guest = cases[0]!;
         // Another writer commits between the first read and the commit.
         let conflicted = false;
-        fetchSessionByIdCompatMock.mockImplementation(async () => guest.raw(conflicted
-            ? { metadataVersion: 5, agentStateVersion: 3 } : { metadataVersion: 4, agentStateVersion: 2 }));
+        const foreignMetadata = { ...SHARED, modelChoiceByOwner: true };
+        fetchSessionByIdCompatMock.mockImplementation(async () => {
+            if (!conflicted) return guest.raw({ metadataVersion: 4, agentStateVersion: 2 });
+            return { ...guest.raw({ metadataVersion: 5, agentStateVersion: 3 }),
+                metadata: encodeBase64(encrypt(SESSION_KEY, 'legacy', foreignMetadata)) };
+        });
         const { client, tuplePatches } = createGuestClient(guest, [
             () => {
                 conflicted = true;
@@ -539,13 +544,21 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
             },
             { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 6 }, agentState: { version: 4 } },
         ]);
+        const announcements: unknown[] = [];
+        client.on('metadata-updated', () => announcements.push(client.getMetadataSnapshot()));
 
-        await client.updateAgentState((state) => ({ ...state, thinking: true } as never));
+        if (operation === 'agent-state') {
+            await client.updateAgentState((state) => ({ ...state, thinking: true } as never));
+        } else {
+            await client.updateMetadata(metadata => ({ ...metadata, summary: { text: 'Own title', updatedAt: 3 } }));
+            expect(client.getMetadataSnapshot()?.summary?.text).toBe('Own title');
+        }
 
         const expected = tuplePatches().map(patch => patch.mode === 'owner'
             ? [patch.sharedMetadata.expectedVersion, patch.agentState.expectedVersion] : patch.mode);
         expect(expected).toEqual([[4, 2], [5, 3]]);
         expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
         expect(readStoredCredentialsMock).not.toHaveBeenCalled();
+        expect(announcements).toEqual([expect.objectContaining({ modelChoiceByOwner: true })]);
     });
 });

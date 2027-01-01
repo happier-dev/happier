@@ -3,7 +3,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { peekServerReachabilityState, subscribeServerReachabilityState } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { peekServerReachabilityState, waitForServerReachable } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 
 const accountToken = createAccountTokenForTests('write-account');
 
@@ -26,25 +26,29 @@ afterEach(async () => {
 
 describe('serverFetch write timeout', () => {
     it('aborts a stalled mutating request with a retryable timeout without declaring the Home unreachable', async () => {
-        vi.useFakeTimers();
         process.env.EXPO_PUBLIC_HAPPIER_SERVER_WRITE_TIMEOUT_MS = '50';
+        const stalledWrite = Promise.withResolvers<void>();
         setRuntimeFetch(async (input, init) => {
-                const url = typeof input === 'string' ? input : String(input);
-                if (url.endsWith('/health') || url.endsWith('/v1/auth/ping')) {
-                    return new Response('ok', { status: 200 });
-                }
-                await new Promise<void>((_resolve, reject) => {
-                    init?.signal?.addEventListener('abort', () => {
-                        // Native transports may reject cancellation without an
-                        // AbortError name; the request signal owns that fact.
-                        reject(new TypeError('Transport cancelled'));
-                    }, { once: true });
-                });
-                return new Response(null, { status: 200 });
+            const url = typeof input === 'string' ? input : String(input);
+            if (url.endsWith('/health') || url.endsWith('/v1/auth/ping')) {
+                return new Response('ok', { status: 200 });
+            }
+            expect(url).toBe('https://api.example.test/v2/sessions/s1/pending');
+            await new Promise<void>((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => {
+                    // Native transports may reject cancellation without an
+                    // AbortError name; the request signal owns that fact.
+                    reject(new TypeError('Transport cancelled'));
+                }, { once: true });
+                stalledWrite.resolve();
+            });
+            return new Response(null, { status: 200 });
         });
 
         const { serverFetch } = await import('./client');
-        const unsubscribe = subscribeServerReachabilityState('https://api.example.test', () => {}, accountToken);
+        await waitForServerReachable({ serverUrl: 'https://api.example.test', token: accountToken });
+        expect(peekServerReachabilityState('https://api.example.test', accountToken)?.phase).toBe('online');
+        vi.useFakeTimers();
         const request = serverFetch(
             '/v2/sessions/s1/pending',
             { method: 'POST', body: '{}' },
@@ -54,13 +58,10 @@ describe('serverFetch write timeout', () => {
             name: 'ServerFetchWriteTimeoutError',
             retryable: true,
         });
+        await Promise.race([stalledWrite.promise, request]);
         await vi.advanceTimersByTimeAsync(60);
         await assertion;
-        try {
-            expect(peekServerReachabilityState('https://api.example.test', accountToken)?.phase).toBe('online');
-        } finally {
-            unsubscribe();
-        }
+        expect(peekServerReachabilityState('https://api.example.test', accountToken)?.phase).toBe('online');
     });
 
     it('classifies write timeouts as transient and leaves GET reads unbounded', async () => {

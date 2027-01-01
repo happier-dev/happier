@@ -15,6 +15,7 @@ type WorkerEvent = Readonly<{
 export function createHostWorkerUpdatePublication(params: Readonly<{
   getSession: () => ApiSessionClient;
   agentId: string;
+  onWorkerUpdate?: (event: WorkerEvent) => void;
 }>) {
   let releaseSource: (() => void) | undefined;
   const commitHostEvent = async (localId: string, event: TranscriptRawAgentEventV1,
@@ -48,6 +49,7 @@ export function createHostWorkerUpdatePublication(params: Readonly<{
       releaseSource?.();
       releaseSource = session.subscribeExecutionRunWorkerUpdates?.(async event => {
         if (params.getSession() !== session) return;
+        params.onWorkerUpdate?.(event);
         // The child's retained outcome can finish after local card custody.
         // Home delivery continues from the Session journal.
         await commitWorkerUpdateEvents([event], { awaitDelivery: false });

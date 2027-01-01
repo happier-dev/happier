@@ -5,11 +5,12 @@ import {
   type HomeComputeMachinesListInputV1,
   type HomeComputeProviderConnectInputV1,
   type HomeComputeProviderKeyReplaceInputV1,
-  type HomeComputeProviderRemoveInputV1,
+  type TeamComputeProviderRemoveInputV1,
   type TeamComputeMachinesListResultV1,
   type TeamComputeProvidersSetInputV1,
   type TeamComputeReadV1,
 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { TEAM_COMPUTE_ACTION_IDS_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -60,7 +61,7 @@ export const connectTeamComputeProvider = (target: Target, input: HomeComputePro
 export const replaceTeamComputeProviderKey = (target: Target, input: HomeComputeProviderKeyReplaceInputV1 & TeamComputeReadFlags) =>
   change(target, TEAM_COMPUTE_ACTION_IDS_V1.replaceKey, input, parseRead);
 
-export const removeTeamComputeProvider = (target: Target, input: HomeComputeProviderRemoveInputV1 & TeamComputeReadFlags) =>
+export const removeTeamComputeProvider = (target: Target, input: Omit<TeamComputeProviderRemoveInputV1, 'teamId'>) =>
   change(target, TEAM_COMPUTE_ACTION_IDS_V1.remove, input, parseRead);
 
 /** The computers on the Team's providers, running and stopped, one page at a time. */
@@ -80,7 +81,8 @@ export const deleteTeamComputeMachine = (target: Target, managedId: string) =>
 /** A computer only the Team's provider still knows: the Home's own operation, addressed to this Team. */
 export async function deleteTeamUnrecordedComputer(
   { scope, address }: Target, computer: Readonly<{ providerId: string; nativeId: string; managedId: string }>,
+  broker?: HomeComputeProviderV1['broker'],
 ): Promise<TeamComputeChangeOutcome<unknown>> {
-  const outcome = await deleteUnrecordedComputer({ scope, teamId: address.teamId, ...computer });
+  const outcome = await deleteUnrecordedComputer({ scope, teamId: address.teamId, ...computer, broker });
   return outcome.kind === 'approval_pending' ? { kind: 'approvalPending', registration: outcome.artifactId } : outcome;
 }

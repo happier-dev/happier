@@ -1,10 +1,10 @@
-import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary, isAnsweredOnlyInAppForm } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSchema, getActionSpec, isVoiceSdkSafeActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { VOICE_END_ACTION_ID_V1, VOICE_QUESTION_REVIEW_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionReplyTimeoutFailureDetailsV1, SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
@@ -120,6 +120,7 @@ export type VoiceToolInvocationContext = Readonly<{
   reportApprovalSettlement?: true;
   endInReply?: boolean;
   onSessionReplyAwaited?: (target: SessionAddress) => void;
+  deferredReplyStopSignal?: AbortSignal;
   attachImage?: AttachImage;
   /** The caller shows and settles an approval itself, so it does not wait with the call. */
   approvalStaysWithCaller?: true;
@@ -280,10 +281,10 @@ function explainRefusedDrawing(result: ActionExecuteResult): ActionExecuteResult
   } };
 }
 
-/** What the person hears when a press or typing was refused: a bare code was told as done. */
+/** What the person hears when a press or typing was refused: a bare code was told as done. Earlier steps may have been sent. */
 function formatVoiceComputerInputRefusal(code: string): string {
-  if (code === 'human_interrupted') return "I didn't press or type anything, because you have control. Say \"continue\" to hand it back to me.";
-  if (code === 'observation_required' || code === 'stale_capture') return "I haven't pressed or typed anything yet. The window may have changed, so I need a new picture of it first.";
+  if (code === 'human_interrupted') return "I stopped, because you have control. Anything I had already pressed or typed is still there. Say \"continue\" to hand it back to me.";
+  if (code === 'observation_required' || code === 'stale_capture') return "That step didn't happen. The window may have changed, so I need a new picture of it first.";
   return "That didn't work. I can't say that anything was pressed or typed.";
 }
 
@@ -576,6 +577,8 @@ export function createVoiceToolHandlers(
       const requestId = resolveVoiceActionRequestId(ctx);
       const decisionTurn = { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq };
       const share = held.computer;
+      const stopsRecording = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.stop;
+      const recording = stopsRecording ? feature.readComputerRecording(share ?? null) : null;
       const runComputer = (id: ComputerVoiceShareActionId, operands: Readonly<Record<string, unknown>>, refresh = false) => {
         const recordingStart = id === COMPUTER_RECORDING_ACTION_IDS_V1.start;
         const actionRequestId = requestId && refresh ? deriveActionChildRequestIdV1({
@@ -583,11 +586,15 @@ export function createVoiceToolHandlers(
         }) : requestId ?? (recordingStart ? randomUUID() : undefined);
         const run = (callSignal: AbortSignal | undefined, ask?: AskVoiceApproval, onAnswered = () => {}) =>
           feature.executeComputerAction(id, operands, scope, async (boundOperands, { account, machineId, signal }) => {
-            const result = await executeSpokenAction(invocationExecute, id, boundOperands, {
+            const dispatch = (dispatchSignal?: AbortSignal) => executeSpokenAction(invocationExecute, id, boundOperands, {
               surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
               defaultSessionId: null, serverId: account.serverId, expectedAccountId: account.accountId,
-              externalActionTarget: { kind: 'machine', machineId }, actionRequestId, ...(ask && recordingStart ? {} : { signal }),
+              externalActionTarget: { kind: 'machine', machineId }, actionRequestId, signal: dispatchSignal,
             }, ctx?.turnOrigin, deps.playHostText, decisionTurn);
+            // Once sent, Stop belongs to the recording. A departing share joins its answer.
+            const result = id === COMPUTER_RECORDING_ACTION_IDS_V1.stop && recording && share
+              ? await feature.joinComputerRecordingStop(share, recording, dispatch)
+              : await dispatch(ask && recordingStart ? undefined : signal);
             if (!ask || !share || !actionRequestId) return result;
             // A start that was sent is always followed to its answer: a call that ended meanwhile still has a recording to stop.
             const [{ settleAskedAction }, { readSpokenApprovalQuestion }] = await Promise.all([
@@ -617,8 +624,6 @@ export function createVoiceToolHandlers(
             } })
           : run(ctx?.signal).then(settleInput);
       };
-      const stopsRecording = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.stop;
-      const recording = stopsRecording ? feature.readComputerRecording(share ?? null) : null;
       if (stopsRecording && !recording) {
         return format({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
       }
@@ -660,7 +665,7 @@ export function createVoiceToolHandlers(
           selection: held.computer, captureId,
         });
         const image = source && await source.readImage(ctx.signal ?? source.signal);
-        if (image && source && !ctx.signal?.aborted && source.isCurrent?.() !== false) {
+        if (image && !('status' in image) && source && !ctx.signal?.aborted && source.isCurrent?.() !== false) {
           ctx.attachImage(image, source.signal, source.isCurrent);
           return format(sentInput ? { ...result, result: { ...value, observation: receipt,
             check: 'Report whether the input was dispatched or a property was verified. If a picture is available, describe what it shows. Say what you could not confirm. A click alone does not confirm that the application saved.',
@@ -907,10 +912,15 @@ export function createVoiceToolHandlers(
         announceReplyAwaited?.(target, signal);
       }
       : undefined;
-    const executeWithReply = onSessionReplyAwaited ? createFrontDoorActionExecute(undefined, {
-      ...actionExecuteOptions, onSessionReplyAwaited,
+    const trackSessionMessageSend: typeof voiceHooks.trackSessionMessageSend = (address, account) =>
+      voiceHooks.trackSessionMessageSend(address, account, ctx?.deferredReplyStopSignal);
+    const shownApprovalRequest = decidesApproval ? waitingRequests?.readShownApprovalRequest(input?.artifactId) : undefined;
+    const executeForInvocation = onSessionReplyAwaited || shownApprovalRequest ? createFrontDoorActionExecute(undefined, {
+      ...actionExecuteOptions,
+      ...(onSessionReplyAwaited ? { onSessionReplyAwaited, trackSessionMessageSend } : {}),
+      ...(shownApprovalRequest ? { shownApprovalRequest } : {}),
     }) : invocationExecute;
-    const invoke = (sendExecute = executeWithReply, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
+    const invoke = (sendExecute = executeForInvocation, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
       ? allRunsInput : actionInput, {
         surface: 'voice',
         // A send's Voice operands have already been validated and bound to the native Action input.
@@ -928,6 +938,12 @@ export function createVoiceToolHandlers(
         ...(signal ? { signal } : {}),
       }, ctx?.turnOrigin, deps.playHostText, { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq,
         ...(heldItem ? { reviewOnCard: true } : {}), ...(waitingRequests || ctx?.approvalStaysWithCaller ? {} : { unasked: true }) }, ctx);
+    const nameTimedOutRecipient = <Result extends ActionExecuteResult>(result: Result): Result => {
+      const timeout = result.ok ? undefined : readSessionReplyTimeoutFailureDetailsV1(result);
+      const target = timeout?.inputMessageRef?.session ?? actionSessionAddress;
+      const title = timeout && target ? readSendRecipientTitle(target) : '';
+      return title && !result.ok ? { ...result, details: { ...asPlainObject(result.details), title } } : result;
+    };
     let res: Awaited<ReturnType<typeof invoke>>;
     try {
       if (!heldItem?.success && waitingRequests && decidesApproval
@@ -955,7 +971,7 @@ export function createVoiceToolHandlers(
           : null;
         res = await waitingRequests.follow({ actionId, input: actionInput, target: actionSessionAddress ?? gitTarget,
           signal: ctx?.signal, stopSignal: ctx?.stopSignal,
-          cardKey: actionRequestId, once: true, run: async ({ signal, ask, onSending }) => {
+          cardKey: actionRequestId, once: true, run: async ({ signal, ask, isWanted, onSending, onSessionReplyAwaited }) => {
             const result = await invoke(undefined, signal);
             if (result.voiceApprovalGuidance === undefined || !isVoiceActionApprovalPending(result.ok ? result.result : null)) return result;
             const [{ settleAskedAction }, { resolveDefaultActionInvocationServerId }, { readSpokenApprovalQuestion }] = await Promise.all([
@@ -964,7 +980,20 @@ export function createVoiceToolHandlers(
             // The Home that ran the Action holds its request.
             const askedOn = resolveDefaultActionInvocationServerId(actionId, actionInput, { surface: 'voice', defaultSessionId, serverId },
               actionExecuteOptions.resolveServerIdForSessionId);
-            return askedOn ? settleAskedAction({ result, actionId, requestId: actionRequestId, scope: { serverId: askedOn }, ask, onAnswered: onSending,
+            const onAnswered = () => {
+              onSending();
+              // The approved message's answer comes back here, so its Session isn't reported as finished besides.
+              if (sends && input?.reply === 'wait' && actionSessionAddress) onSessionReplyAwaited(actionSessionAddress);
+            };
+            return askedOn ? settleAskedAction({ result, actionId, requestId: actionRequestId, scope: { serverId: askedOn }, ask, onAnswered,
+              onSettled: (settled, account) => {
+                if (!sends || !actionSessionAddress) return settled;
+                // The Machine sent the approved message, so the App notes here which answer is still owed.
+                if (isWanted() && asPlainObject(input?.recipient)?.kind !== 'execution_run') {
+                  trackSessionMessageSend(actionSessionAddress, account)(settled);
+                }
+                return nameTimedOutRecipient(settled);
+              },
               ...(result.voiceApprovalGuidance === 'spoken_decision' ? { readSpokenQuestion: (artifactId, account) => readSpokenApprovalQuestion({
                 artifactId, account, input: actionInput, prefs: readVoicePrivacySettings(storage.getState().settings) }) } : {}) }) : result;
           } });
@@ -981,12 +1010,12 @@ export function createVoiceToolHandlers(
           run: async ({ signal, ask, isWanted, onSending, onSessionReplyAwaited }) => {
             const { prepareHeldItemSend } = await import('@/voice/visual/heldItemSend');
             const held = await prepareHeldItemSend({ share, item: heldItem.data, message: String(message.message ?? ''), sessionId, signal, isWanted, onSending });
-            return held.ok ? await invoke(createFrontDoorActionExecute(undefined, { ...actionExecuteOptions,
+            return held.ok ? nameTimedOutRecipient(await invoke(createFrontDoorActionExecute(undefined, { ...actionExecuteOptions, trackSessionMessageSend,
               onSessionReplyAwaited: (target, signal) => {
                 onSessionReplyAwaited(target);
                 announceReplyAwaited?.(target, signal);
               }, ...held.options,
-              onBlockingApprovalPending: ({ artifactId, scope }) => { ask(artifactId, scope); } }), signal) : held;
+              onBlockingApprovalPending: ({ artifactId, scope }) => { ask(artifactId, scope); } }), signal)) : held;
           } });
       }
     } catch (error) {
@@ -1024,6 +1053,7 @@ export function createVoiceToolHandlers(
         }
       }
     }
+    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && !heldItem?.success) res = nameTimedOutRecipient(res);
     res = await includeBrowserReview(actionId, actionInput, res);
     if (isVoiceApprovalLookup(actionId)) recordVoiceSpokenDecisionRequestsFromResult(resolveDecisionLedger(), actionId, res);
     if (!res.ok && actionId === 'session.spawn_new' && res.errorCode === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) {
@@ -1175,7 +1205,7 @@ export function createVoiceToolHandlers(
     const questions = requestRecord ? buildAgentRequestSemanticSummary({
       kind: 'user_action', toolName: requestRecord.tool, toolInput: requestRecord.arguments,
     }).questions : [];
-    if (!disposition && hasSecretAgentRequestQuestion(questions)) {
+    if (!disposition && isAnsweredOnlyInAppForm(questions)) {
       return jsonError('action_interactive_review_required', 'action_interactive_review_required', { sessionId, requestId,
         details: { nextStep: ANSWER_USER_ACTION_IN_APP } });
     }

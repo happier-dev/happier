@@ -13,6 +13,7 @@ import { WorkflowRunsOnTargetV1Schema, WorkflowTriggerProjectV1Schema } from '..
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowRunIdV1Schema, WorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WorkflowDecimalV1Schema } from '../workflows/workflowProgressV1.js';
+import { StandaloneScheduleSpendingLimitV1Schema } from '../automations/automationWorkflowRecipeSchemaV2.js';
 import { AutomationEventFilterV1Schema } from '../automations/automationEventFilterV1.js';
 import { DeploymentEnvironmentRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
 import { AutomationTriggerDefinitionInputSchema } from '../automations/automationTriggerDefinition.js';
@@ -43,6 +44,7 @@ export const WorkflowDraftTriggerSnapshotV1Schema: z.ZodMiniObject<{
     trigger: zMini.ZodMiniNullable<typeof AutomationTriggerDefinitionInputSchema>;
     enabled: z.ZodMiniBoolean<boolean>;
     payloadSchema: z.ZodMiniOptional<z.ZodMiniNullable<typeof PluginJsonSchemaV2Schema>>;
+    spendingLimit: z.ZodMiniOptional<typeof StandaloneScheduleSpendingLimitV1Schema>;
   }, z.core.$strict>>;
   project: zMini.ZodMiniNullable<typeof WorkflowRunsOnTargetV1Schema>;
   inputs: z.ZodMiniRecord<z.ZodMiniString<string>, typeof StrictJsonValueSchema>;
@@ -57,11 +59,13 @@ export const WorkflowDraftTriggerSnapshotV1Schema: z.ZodMiniObject<{
     trigger: zMini.nullable(AutomationTriggerDefinitionInputSchema), enabled: z.boolean(),
     /** Declaration metadata for local Event drafts and their Undo/Redo snapshots. */
     payloadSchema: z.optional(z.nullable(PluginJsonSchemaV2Schema)),
+    spendingLimit: z.optional(StandaloneScheduleSpendingLimitV1Schema),
   })).check(z.refine(rows => {
     const clients = new Set(rows.map(row => row.identity.clientId));
     const savedIds = rows.flatMap(row => row.identity.triggerId ? [row.identity.triggerId] : []);
     return clients.size === rows.length && new Set(savedIds).size === savedIds.length
-      && rows.every(row => row.trigger === null || row.trigger.enabled === row.enabled);
+      && rows.every(row => (row.trigger === null || row.trigger.enabled === row.enabled)
+        && (row.spendingLimit === undefined || row.trigger?.kind === 'schedule'));
   })),
   project: zMini.nullable(WorkflowRunsOnTargetV1Schema), inputs: z.record(z.string(), StrictJsonValueSchema),
   roleOverrides: z.optional(WorkflowRoleOverridesV1Schema),

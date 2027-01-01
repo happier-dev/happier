@@ -1,10 +1,12 @@
 import { pick, type ZodMiniType } from 'zod/mini';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import type { NonPersonAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { randomUUID } from '@/platform/randomUUID';
 import { ArtifactTemplateAcceptedVersionResponseV1Schema, readArtifactWriteAccessRefusalV1, type ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1, type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { answerReader, createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { ArtifactRestoreHttpSuccessV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
@@ -26,7 +28,8 @@ import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/proje
 import { TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1, TeamArtifactCreateRecipientsResponseV1Schema, ArtifactAccessErrorCodeV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactOwedRecipientCensusPageV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantSetInputV1, type ArtifactAccessGrantRemoveInputV1, type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
-import { ArtifactPublicAudienceV1ReadSchema, ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactQuotaExceededV1Schema,
+import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1, bindArtifactRevisionAcceptHttpRequestV1, ArtifactAcceptedVersionsV1Schema, ArtifactRevisionAcceptInputV1Schema,
+    ArtifactRevisionAcceptanceV1Schema, ArtifactPublicAudienceV1ReadSchema, ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactQuotaExceededV1Schema,
     createStorageInventoryQueryV1, parseStorageInventoryResultV1, readArtifactRevisionTrimHttpFailureV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
     type StorageInventoryInputV1, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBlobReadResponseV1Schema, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobStoredContentV1, type ArtifactBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -55,6 +58,9 @@ import {
     runCoalescedConditionalHttpRequest,
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
+const artifactAcceptedVersionsAnswer = answerReader(ArtifactAcceptedVersionsV1Schema);
+const ArtifactKindCoverageAnswerSchema = createAnswerReadSchema(ArtifactKindCoverageV1Schema);
+
 /** The /v1/artifacts transport cursor; shared by complete sync and Action paging. */
 export function encodeArtifactListCursor(row: Readonly<{ artifactId: string; updatedAt: number }>): string {
     return encodeBase64(new TextEncoder().encode(JSON.stringify({ updatedAt: row.updatedAt, id: row.artifactId })), 'base64url');
@@ -202,7 +208,9 @@ function readArtifactListItem(value: unknown, credentials: AuthCredentials): Art
         if (!locked.success || !hasOneArtifactOwner(locked.data)) throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
         return locked.data;
     }
-    return readArtifactResponse(value, credentials);
+    const artifact = readArtifactResponse(value, credentials);
+    const acceptedVersions: unknown = Reflect.get(artifact, 'acceptedVersions');
+    return acceptedVersions === undefined ? artifact : { ...artifact, acceptedVersions: artifactAcceptedVersionsAnswer.parse(acceptedVersions) };
 }
 
 export type ArtifactApiOptions = Readonly<{
@@ -222,6 +230,7 @@ export type ArtifactApiOptions = Readonly<{
     includeBody?: boolean;
     includeBinaryBodyPresence?: true;
     includeStoredSize?: boolean;
+    includeAcceptedVersions?: true;
     retry?: 'default' | 'none';
     request?: ServerFetch;
     /** A captured neutral transport; each consumer still owns disclosure admission. */
@@ -243,7 +252,7 @@ export type ArtifactTeamListApiOptions = ArtifactApiOptions & Readonly<{
 type ArtifactSharedFolderListApiOptions = ArtifactApiOptions & Readonly<{ sharedFolderId: string }>;
 
 type ArtifactReadBatchItem = ArtifactReadBatchResponseV1['items'][number] | ArtifactReadHeadersBatchResponseV1['items'][number];
-type ArtifactReadBatchOptions = Pick<ArtifactApiOptions, 'request' | 'signal' | 'readTransport' | 'fresh'>;
+type ArtifactReadBatchOptions = Pick<ArtifactApiOptions, 'request' | 'signal' | 'readTransport' | 'fresh' | 'includeAcceptedVersions'>;
 type PreparedArtifactReadBatch<T> = Readonly<{ release: () => void; read: (artifactIds: readonly string[]) => Promise<T> }>;
 type ArtifactListPage = Readonly<{ items: ArtifactListItem[]; hasUnclassified?: boolean; kindCoverage?: ArtifactKindCoverageV1;
     /** Follows the rows the Home returned, so a skipped row cannot end or repeat the list. */
@@ -394,8 +403,9 @@ export function prepareArtifactReadBatch(credentials: AuthCredentials,
     opts: ArtifactReadBatchOptions & { projection?: 'headers' } = {}) {
     throwIfAborted(opts.signal);
     const binding = captureArtifactReadBinding(opts);
+    const accept = opts.projection === 'headers' && opts.includeAcceptedVersions ? ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 : undefined;
     const reservation = artifactDetailReads.reserve(JSON.stringify(['artifact-read', opts.projection ?? 'full',
-        binding.key, resolveAuthCredentialsScopeKey(credentials)]),
+        accept, binding.key, resolveAuthCredentialsScopeKey(credentials)]),
         { scope: binding.scope, signal: opts.signal, fresh: opts.fresh });
     return {
         release: reservation.release,
@@ -448,6 +458,7 @@ export function prepareArtifactReadBatch(credentials: AuthCredentials,
                         const { headerName, headerValue } = artifactReadWithoutCurrentCensusV1;
                         const init = { method: 'POST', headers: { Authorization: `Bearer ${credentials.token}`,
                             'Content-Type': ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1,
+                            ...(accept ? { Accept: accept } : {}),
                             ...(opts.projection === 'headers' ? {} : { [headerName]: headerValue }) },
                             body: JSON.stringify({ ...inputShell, artifactIds: ids }), signal: sharedSignal };
                         const page = await binding.read('/v1/artifacts/read', init, consume);
@@ -505,17 +516,22 @@ export async function fetchArtifactRevisions(
 }
 
 export async function fetchArtifactBodyRevision(credentials: AuthCredentials, artifactId: string, bodyVersion: number,
-    opts: Pick<ArtifactApiOptions, 'request' | 'signal' | 'serverId'> = {}) {
+    opts: Pick<ArtifactApiOptions, 'request' | 'signal' | 'serverId' | 'readTransport'> & Readonly<{
+        acceptance?: 'current' | 'retained';
+    }> = {}) {
     const path = `/v1/artifacts/${encodeURIComponent(artifactId)}/revisions/${bodyVersion}`;
     throwIfAborted(opts.signal);
-    const { scope, cacheKey } = buildArtifactConditionalKey(ARTIFACTS_REVISIONS_CACHE_NAMESPACE, credentials, opts, path);
+    const accept = opts.acceptance === undefined ? undefined : ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1;
+    const variant = accept ? `\0accept:${accept}:${opts.acceptance}` : '';
+    const { scope, cacheKey } = buildArtifactConditionalKey(ARTIFACTS_REVISIONS_CACHE_NAMESPACE, credentials, opts, path + variant);
     const result = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal) => {
         throwIfAborted(sharedSignal);
-        const cached = readConditionalHttpCache<ReturnType<typeof ArtifactStoredBodyRevisionV1Schema.parse> | null>(cacheKey);
+        const cached = readConditionalHttpCache<ReturnType<typeof ArtifactStoredBodyRevisionV1Schema.parse>>(cacheKey);
         const response = await (opts.request ?? serverFetch)(path, {
             headers: {
                 Authorization: `Bearer ${credentials.token}`,
                 'Content-Type': 'application/json',
+                ...(accept ? { Accept: accept } : {}),
                 ...(cached ? { 'If-None-Match': cached.etag } : {}),
             },
             signal: sharedSignal,
@@ -526,6 +542,12 @@ export async function fetchArtifactBodyRevision(credentials: AuthCredentials, ar
         }
         if (response.status === 404) {
             deleteConditionalHttpCacheEntry(cacheKey);
+            if (opts.acceptance === 'current') {
+                const refusal: unknown = await response.json().catch(() => null);
+                // Only a missing route on an older Home allows using the exact head already opened.
+                if (refusal && typeof refusal === 'object' && Reflect.get(refusal, 'error') === 'Not found'
+                    && Reflect.get(refusal, 'method') === 'GET' && Reflect.get(refusal, 'path') === path) return undefined;
+            }
             return null;
         }
         if (!response.ok) {
@@ -584,6 +606,36 @@ async function readArtifactRevisions<T>(credentials: AuthCredentials, artifactId
     }, opts.signal);
     throwIfAborted(opts.signal);
     return result;
+}
+
+export async function acceptArtifactRevision(credentials: AuthCredentials, input: ReturnType<typeof ArtifactRevisionAcceptInputV1Schema.parse>,
+    actor: NonPersonAcceptanceActorV1 | undefined, opts: Pick<ArtifactApiOptions, 'request' | 'signal' | 'serverId' | 'readTransport'>) {
+    throwIfAborted(opts.signal);
+    const { method, path, body } = bindArtifactRevisionAcceptHttpRequestV1(input, actor);
+    return artifactMutationAttempt(credentials, opts, async () => {
+        let issued = false;
+        const response = await (opts.request ?? serverFetch)(path, {
+            method, body: JSON.stringify(body), signal: opts.signal,
+            headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
+        }, { includeAuth: false, retry: 'none', onIssued: () => { issued = true; } }).catch((error: unknown) => {
+            if (issued && !opts.signal?.aborted && isTransientConnectivityError(error)) {
+                throw new HappyError('Artifact acceptance acknowledgement is unavailable', false, { code: 'outcome_unknown', cause: error });
+            }
+            throw error;
+        });
+        throwIfAborted(opts.signal);
+        if (!response.ok) {
+            const payload: unknown = await response.clone().json().catch(() => null);
+            const error = payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined;
+            const code = readActionErrorCodeV1({ code: error });
+            if (code) throw createActionExecuteFailureError(projectConfirmedActionHttpRefusal(
+                { ok: false as const, errorCode: code, error: code }, response.status, payload));
+            throw await artifactHttpReadError(response, 'Artifact revision could not be accepted', 'artifact_content_unavailable');
+        }
+        const result = ArtifactRevisionAcceptanceV1Schema.parse(await response.json());
+        throwIfAborted(opts.signal);
+        return result;
+    });
 }
 
 export async function trimArtifactRevisions(credentials: AuthCredentials, artifactId: string,
@@ -794,6 +846,7 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
     if (opts.includeBody) query.set('includeBody', 'true');
     if (opts.includeBinaryBodyPresence) query.set('includeBinaryBodyPresence', 'true');
     if (opts.includeStoredSize) query.set('includeStoredSize', 'true');
+    if (opts.includeAcceptedVersions) query.set('includeAcceptedVersions', 'true');
     if (opts.coarseKind) query.set('kind', opts.coarseKind);
     if (opts.kinds !== undefined) query.set('kinds', JSON.stringify(opts.kinds));
     if (opts.approvalStates !== undefined) query.set('approvalStates', JSON.stringify(opts.approvalStates));
@@ -845,7 +898,7 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                 const items: unknown = filtered && value && typeof value === 'object' ? Reflect.get(value, 'items') : value;
                 const hasUnclassified: unknown = filtered && value && typeof value === 'object' ? Reflect.get(value, 'hasUnclassified') : undefined;
                 const rawCoverage: unknown = filtered && value && typeof value === 'object' ? Reflect.get(value, 'coverage') : undefined;
-                const kindCoverage = rawCoverage === undefined ? undefined : ArtifactKindCoverageV1Schema.parse(rawCoverage);
+                const kindCoverage = rawCoverage === undefined ? undefined : ArtifactKindCoverageAnswerSchema.parse(rawCoverage);
                 if (opts.kinds !== undefined || opts.browserListed || approvalSelected || opts.audience || scopeSelected) requireArtifactKindCoverageV1(kindCoverage);
                 if (!Array.isArray(items) || (filtered && typeof hasUnclassified !== 'boolean')) {
                     throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });

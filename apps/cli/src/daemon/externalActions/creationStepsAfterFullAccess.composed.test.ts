@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import nacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -8,7 +9,6 @@ import {
 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { projectManagedCreationContinuationV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -62,8 +62,7 @@ async function createdComputer() {
       const xwing = { installationId: installed.installationId,
         installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url') };
       const envelope = sealManagedCreationActionCodecV1({ authorization: parent, actionId, continuation, envelope: base, material,
-        recipient: { ...xwing, machineId, installationPublicKey: installed.publicKey,
-          installationXWingKeySignature: signMachineInstallationXWingKeyV1(xwing, privateKey) },
+        recipient: { ...xwing, machineId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installed) },
         kem: recipient.installationXWing.kem, randomBytes: nacl.randomBytes });
       const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-child', binding: {
         ...frame, custodianAccountId: accountId, machineId, installationId: installed.installationId, accountEncryptionMode: 'e2ee',

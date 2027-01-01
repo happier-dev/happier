@@ -18,6 +18,7 @@ import { readTriageEntryGlyphV1 } from '../window/entryDisplay.js';
 
 import {
     projectTriageSourceDescriptorsV1,
+    sourceDeclaresAssignment,
     resolveTriageSourceDescriptorV1,
     resolveTriageSourceDetailContributionV1,
     readTriageSourceDescriptorV1,
@@ -97,6 +98,22 @@ const VALID_DESCRIPTOR = Object.freeze({
 });
 
 describe('the source detail contribution lookup', () => {
+    it('shows assignment only on issues of an opted-in source', () => {
+        const descriptor = {
+            ...VALID_DESCRIPTOR,
+            kinds: [...VALID_DESCRIPTOR.kinds, { id: 'issue', workflowSubject: 'issue', displayName: 'Issue' }],
+        };
+        const before = projectTriageSourceDescriptorsV1(snapshot({ descriptor }));
+        const after = projectTriageSourceDescriptorsV1(snapshot({ descriptor: {
+            ...descriptor, assignmentEventId: 'issue-assigned',
+        } }));
+        const ref = testkitEntryRef({ source: SOURCE, kindId: 'issue' });
+        expect(sourceDeclaresAssignment({ entryRef: ref }, before)).toBe(false);
+        expect(sourceDeclaresAssignment({ entryRef: ref }, after)).toBe(true);
+        expect(sourceDeclaresAssignment({ entryRef: { ...ref, kindId: 'pull-request' } }, after)).toBe(false);
+        expect(sourceDeclaresAssignment({ entryRef: { ...ref, source: { ...SOURCE, localId: 'another' } } }, after)).toBe(false);
+    });
+
     it('says the names the source keyed in the reader\'s words, and keeps the declared name where no key exists', () => {
         const words: Readonly<Record<string, string>> = { 'k.source': 'Eigene Aufgaben', 'k.one': 'Merge-Anfrage', 'k.many': 'Merge-Anfragen' };
         const text = (key: string, fallback?: string) => words[key] ?? fallback ?? key;

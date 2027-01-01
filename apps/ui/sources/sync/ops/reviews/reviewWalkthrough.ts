@@ -10,6 +10,7 @@ import { supportsReviewOriginRun } from '@/sync/api/reviews/originRun';
 import { createLazyDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { scmComparisonSourceOf, scmReviewComparisonOfCaptured, type ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -84,6 +85,32 @@ export async function listReviewEngines(params: Readonly<{
     if (!result.ok) return failure(result, 'review_engines_unavailable');
     // The shared Action adapter validates ReviewEngineInventorySchema at the transport boundary.
     return { ok: true, inventory: result.result as ReviewEngineInventory };
+}
+
+/** The request got lost on its way: neither the Home nor the Machine answered it. */
+export function isLostReviewEnginesRead(failure: ActionExecuteFailure | undefined): boolean {
+    return failure?.errorCode === SERVER_UNREACHABLE_ERROR_CODE && !failure.failureCause?.httpStatus;
+}
+
+/**
+ * Repeat a lost read after a fresh Home answer. Further repeats require an observed Home outage and recovery.
+ * If the Home answers while the read keeps failing, return the read failure for the person's Retry.
+ */
+export async function readAgainWhenHomeAnswers<T>(
+    scope: ServerAccountScope, signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>, isLost: (result: T) => boolean,
+): Promise<T> {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    try {
+        return await account.withReadReconnect(signal, async (_request, readSignal, waitForReconnect) => {
+            await waitForReconnect();
+            let result = await read(readSignal);
+            while (isLost(result) && (await waitForReconnect()) === 'recovered') {
+                result = await read(readSignal);
+            }
+            return result;
+        });
+    } finally { account.dispose(); }
 }
 
 /** The narration controls use the same engine row as the launcher. */

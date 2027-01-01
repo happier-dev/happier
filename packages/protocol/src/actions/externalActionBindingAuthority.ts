@@ -78,17 +78,19 @@ export function readForeignOwnSessionReviewCountTargetV1(binding: ExternalAction
   return action && isOwnSessionReviewCountActionV1(action) ? binding.target : undefined;
 }
 
-/** The observed access class selects framing. Home authorizes the exact Session. */
+/** The observed access class selects framing. Home authorizes the exact Session, or the Machine of a start without one. */
 export function projectRestrictedReviewEngineDiscoveryV1(params: Readonly<{
   actionId: string;
   input: unknown;
+  target: ExternalActionExecutionAuthorizationBindingV1['target'];
   sessionId?: string;
   foreign: boolean;
   accessClass?: MachineAccessClassV1;
 }>) {
-  if (params.actionId !== REVIEW_ENGINES_LIST_ACTION_ID_V1 || !params.sessionId || !params.foreign
+  if (params.actionId !== REVIEW_ENGINES_LIST_ACTION_ID_V1 || !params.foreign
     || params.accessClass !== 'restricted' || !params.input || typeof params.input !== 'object'
     || Array.isArray(params.input)) return undefined;
+  if (!params.sessionId) return params.target.kind === 'machine' ? { target: params.target, input: params.input } : undefined;
   const { machineId: _machineId, ...query } = params.input as Readonly<Record<string, unknown>>;
   return { target: { kind: 'session' as const, sessionId: params.sessionId }, input: { ...query, sessionId: params.sessionId } };
 }

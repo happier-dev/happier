@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../../json/storedReadSchema.js';
 import { ProjectPackageManagerVersionV1Schema } from '../../../workspaces/projectSetup/projectManifestV1.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { WorktreePortsResultV1Schema, WorktreePortsUnavailableV1Schema, ProjectWorktreePortSlotsV1Schema } from '../../../workspaces/projectSetup/worktreePortsV1.js';
@@ -264,11 +265,11 @@ export const LocalServiceLauncherScopeV1Schema = lazyZodSchema(() => z.pick(
 ));
 export type LocalServiceLauncherScopeV1 = z.infer<typeof LocalServiceLauncherScopeV1Schema>;
 
-export const DaemonLocalServiceLauncherSnapshotResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonLocalServiceLauncherSnapshotResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     snapshot: LocalServiceLauncherSnapshotV1Schema,
     startReview: z.optional(z.union([LocalServiceStartApprovalReviewV1Schema, ActionExecuteFailureSchema])),
-  }));
+  })));
 export type DaemonLocalServiceLauncherSnapshotResponseV1 = z.infer<
   typeof DaemonLocalServiceLauncherSnapshotResponseV1Schema
 >;
@@ -342,7 +343,7 @@ export const LocalServiceStartFailureDetailsV1Schema = lazyZodSchema(() => z.str
 }).check(z.refine(details => details.establishmentFailure !== undefined || details.packageManagerVersion !== undefined
   || details.requirementNames !== undefined)));
 
-export const DaemonLocalServiceLauncherStartResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonLocalServiceLauncherStartResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     failureCause: z.optional(ActionFailureCauseV1Schema),
     protocolVersion: z.literal(1),
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -386,7 +387,7 @@ export const DaemonLocalServiceLauncherStartResponseV1Schema = lazyZodSchema(() 
         message: 'Succeeded launcher start responses must not include a reasonCode.',
       });
     }
-  })));
+  }))));
 export type DaemonLocalServiceLauncherStartResponseV1 = z.infer<
   typeof DaemonLocalServiceLauncherStartResponseV1Schema
 >;
@@ -405,37 +406,42 @@ export type DaemonLocalServiceLauncherLeafRequestV1 = z.infer<
   typeof DaemonLocalServiceLauncherLeafRequestV1Schema
 >;
 
-export const DaemonLocalServiceLauncherOpenPreviewResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonLocalServiceLauncherOpenPreviewResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     status: z.enum(['opened', 'unavailable']),
     targetId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     browserTarget: z.optional(BrowserViewTargetV1Schema),
     reasonCode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-  }));
+  })));
 export type DaemonLocalServiceLauncherOpenPreviewResponseV1 = z.infer<
   typeof DaemonLocalServiceLauncherOpenPreviewResponseV1Schema
 >;
 
-export const DaemonLocalServiceLauncherRegisterPreviewResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonLocalServiceLauncherRegisterPreviewResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     status: z.enum(['registered', 'existing', 'unavailable']),
     targetId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     previewId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     browserTarget: z.optional(BrowserViewTargetV1Schema),
     reasonCode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-  }));
+  })));
 export type DaemonLocalServiceLauncherRegisterPreviewResponseV1 = z.infer<
   typeof DaemonLocalServiceLauncherRegisterPreviewResponseV1Schema
 >;
 
-export const DaemonLocalServiceLauncherHistoryClearResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonLocalServiceLauncherHistoryClearResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     cleared: z.number().check(z.int(), z.nonnegative()),
     snapshot: LocalServiceLauncherSnapshotV1Schema,
-  }));
+  })));
 export type DaemonLocalServiceLauncherHistoryClearResponseV1 = z.infer<
   typeof DaemonLocalServiceLauncherHistoryClearResponseV1Schema
 >;
 
 /** Same executable snapshot parser for feature protocols admitting live targets. */
 export const LocalServiceLauncherSnapshotV1ProtocolSchema = projectZodProtocolSchema(LocalServiceLauncherSnapshotV1Schema);
+
+export const LocalServiceDatabaseFindingReplaceInputV1Schema = lazyZodSchema(() => z.strictObject({
+    machineId: LocalServiceManagedServiceActionTargetV1Schema.shape.machineId,
+    managedServiceId: LocalServiceManagedServiceActionTargetV1Schema.shape.managedServiceId,
+}));

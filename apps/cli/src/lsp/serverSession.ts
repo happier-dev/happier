@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -461,7 +462,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
                 if (nativeGeneration === generation && !stopping) {
                     state = 'unavailable';
                     if (isPluginError(error) && error.code === 'server_missing') {
-                        const installable = LanguageIntelligenceServerStatusSchema.shape.installable.safeParse(readLspObject(error.details)?.installable);
+                        const installable = answerReader(LanguageIntelligenceServerStatusSchema.shape.installable).safeParse(readLspObject(error.details)?.installable);
                         statusFailure = { reason: 'server_missing', ...(installable.success && installable.data ? { installable: installable.data } : {}) };
                     } else {
                         statusFailure = { reason: 'start_failed' };

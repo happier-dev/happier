@@ -24,13 +24,14 @@ function readNoCall(): boolean {
  * A service that ends its own conversation leaves no current one to read the first turn from. Loaded words decide; a
  * conversation whose words aren't loaded here goes by its row count, so a reload doesn't offer setup again.
  */
-export function useFinishedVoiceCall(): boolean {
-    const serverId = useActiveServerAccountScope()?.serverId ?? '';
+export function useFinishedVoiceCall(enabled: boolean): boolean {
+    const scope = useActiveServerAccountScope();
+    const serverId = enabled ? scope?.serverId ?? '' : '';
     const noCall = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readNoCall, readNoCall);
     const homeKeys = React.useMemo(() => serverId ? resolveSessionListHomeSubscriptionKeys(serverId) : [], [serverId]);
     const rowsScope = React.useMemo(() => ({ sessionListRowsByServerId: homeKeys }), [homeKeys]);
-    const hiddenIds = useStorage(React.useCallback(state => Object.values(readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId) ?? {})
-        .flatMap(row => row.metadata?.hiddenSystemSession === true && (row.seq ?? 0) >= ROWS_OF_A_CALL_THAT_ANSWERED ? [row.id] : []), [serverId]), rowsScope, shallow);
+    const hiddenIds = useStorage(React.useCallback(state => serverId ? Object.values(readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId) ?? {})
+        .flatMap(row => row.metadata?.hiddenSystemSession === true && (row.seq ?? 0) >= ROWS_OF_A_CALL_THAT_ANSWERED ? [row.id] : []) : [], [serverId]), rowsScope, shallow);
     const keptScope = React.useMemo(() => ({
         sessionListRowsByServerId: homeKeys, sessions: hiddenIds, sessionMessages: hiddenIds,
     }), [hiddenIds, homeKeys]);

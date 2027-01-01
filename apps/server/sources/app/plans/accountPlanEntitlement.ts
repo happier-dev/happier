@@ -581,6 +581,18 @@ export async function readAccountAlwaysOnCapacityInTx(
     return capacity;
 }
 
+/** Paid capacity funds the Account's enrollments as a whole. A lapse leaves those enrollments in place. */
+export async function readManagedRepairCapacityFailureInTx(
+    tx: Tx, accountId: string, now: Date, env?: NodeJS.ProcessEnv,
+): Promise<'management_off' | 'repair_unavailable' | null> {
+    const table = resolveLimitTable(env ?? await readHomeEffectiveEnv({ tx }), now);
+    const capacity = await readAccountAlwaysOnCapacityInTx(tx, accountId, table, now);
+    if (!capacity) return 'repair_unavailable';
+    const { effective } = capacity.managedServers;
+    if (effective === null) return null;
+    return effective === 0 || await countAccountManagedServersInTx(tx, accountId) > effective ? 'management_off' : null;
+}
+
 export function alwaysOnUnitsPerPack(addOn: AlwaysOnAddOnV1): number {
     return addOn === 'managedServers' ? 1 : SERVER_MONITOR_ADD_ON_PACK_SIZE;
 }
@@ -722,11 +734,15 @@ export async function readHostedAccountLimitsInTx(
 
 export type CloudComputerSource = Readonly<{ team: Readonly<{ id: string; name: string }> | null; allowance: ResolvedAllowance }>;
 
+export function seatedComputeTeamMembershipWhere(now: Date, plansDecide: boolean) {
+    return { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE,
+        team: plansDecide ? { ...paidTeamWhere(now), planVoiceBillingBlocked: false } : { archivedAt: null } };
+}
+
 /** Teams in which this Account has a compute seat under this Home's plan policy. */
 export async function readSeatedComputeTeamsInTx(tx: Tx, accountId: string, now: Date, plansDecide: boolean) {
     return await tx.teamMembership.findMany({
-        where: { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE,
-            team: plansDecide ? { ...paidTeamWhere(now), planVoiceBillingBlocked: false } : { archivedAt: null } },
+        where: { accountId, ...seatedComputeTeamMembershipWhere(now, plansDecide) },
         select: { team: { select: { id: true, name: true, planEndsAt: true, managedDefaults: true } } }, orderBy: { teamId: 'asc' },
     });
 }

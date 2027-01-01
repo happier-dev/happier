@@ -5,7 +5,7 @@ import { STILL, TAU, clamp, ease, hash, isDark, lerp, press, run } from '../scen
 import { box, disc, line, logos, oval, poly, words, you } from './parts.js';
 
 const SAY = ['<b>One at a time.</b> The rest waits until it is back.', '<b>Two at once.</b> The third waits until there is room.', '<b>Three at once.</b> One golden retriever has managed six.'];
-const FROM = ['github', 'linear', 'github', 'linear', 'github'], IN = 12, DONE = 7;
+const FROM = ['github', 'github', 'github', 'github', 'github'], IN = 12, DONE = 7;
 export const html = `<div class="fy-g"><canvas aria-hidden="true"></canvas><div class="fy-g__k" role="group" aria-label="How many at once">${['One', 'Two at once', 'Three'].map((n, i) => `<button type="button" aria-pressed="${i === 1}">${n}</button>`).join('')}</div>
   <p class="fy-say ed-reserve"><span aria-live="polite">${SAY[1]}</span>${reserveHTML(SAY)}</p><p class="fy-g__n">${IN} came in today, ${DONE + 2} are done.</p></div>`;
 

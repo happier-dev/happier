@@ -26,6 +26,8 @@ export async function serveLedger(dataPath: string) {
 <h1>Invoices</h1>
 <label for="invoice-status">Invoice status</label>
 <input id="invoice-status">
+<label for="private-pin">Private PIN</label>
+<input id="private-pin" type="password" autocomplete="one-time-code">
 <button id="save-filter" type="button" ${ledger.saveButtonOffset === undefined ? '' : `style="display: block; margin-left: ${ledger.saveButtonOffset}px"`}>${ledger.saveButton === 'renamed' ? 'Keep filter' : 'Save filter'}</button>
 ${ledger.saveButton === 'duplicate' ? '<button id="save-filter-copy" type="button">Save filter</button>' : ''}
 <p id="filter-summary" role="status"></p>
@@ -35,8 +37,13 @@ ${ledger.saveButton === 'duplicate' ? '<button id="save-filter-copy" type="butto
   <input id="invoice-name" required>
   <button id="add-invoice" type="submit">Add invoice</button>
 </form>
+<output id="viewport-width"></output>
 <script>
   const ledger = ${data};
+  const width = document.querySelector('#viewport-width');
+  const showWidth = () => { width.textContent = String(window.innerWidth); };
+  window.addEventListener('resize', showWidth);
+  showWidth();
   const status = document.querySelector('#invoice-status');
   const summary = document.querySelector('#filter-summary');
   const list = document.querySelector('#invoices');

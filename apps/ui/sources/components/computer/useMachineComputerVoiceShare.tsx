@@ -24,7 +24,7 @@ import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoic
 import { resolveComputerRegionWatchMessage } from '@/voice/visual/resolveComputerRegionWatchMessage';
 
 import type { HeldComputerAnnotationProps } from './HeldComputerAnnotation';
-import { startComputerRegionWatch, type ComputerScreenPicture } from './computerPicture';
+import { createComputerGuidancePicture, openComputerRegionWatch } from './computerPicture';
 import type { ComputerScreenStreamRequest } from './ComputerScreenStreamScope';
 
 type NativeGuidance = Extract<VoiceVisualGuidancePresentationResult, { ok: true }>;
@@ -75,6 +75,11 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         setEditing(false);
         setPending(false);
     }, [active]);
+    React.useLayoutEffect(() => {
+        if (!active || !editing) return;
+        active.marks.setPersonDrawing(true);
+        return () => active.marks.setPersonDrawing(false);
+    }, [active, editing]);
     const subscribe = active?.marks.subscribe ?? noSubscription;
     const readMarks = active?.marks.read ?? readNoComputerShare;
     const marks = React.useSyncExternalStore(subscribe, readMarks, readMarks);
@@ -85,26 +90,10 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     const region = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readRegion, readRegion);
     const readWatchStream = () => active && regionWatch ? regionWatch.readStream(active) : null;
     const watchStream = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readWatchStream, readWatchStream);
-    const watchingRegion = region?.status === 'watching';
     const nativeHere = !!active && desktopHostKind() === 'tauri' && desktopHostPlatform() === 'macos'
         && readProductionMachineRpcLocalMachineId(accountLifetime.scope.serverId) === scope.machineId;
     const { pointOnScreenEnabled: pointsOnScreen } = useVoiceVisualPreferences(nativeHere ? accountLifetime.scope : null, VOICE_VISUAL_DEFAULTS);
-    const nativePicture = React.useMemo(() => {
-        let current: ComputerScreenPicture | null = null;
-        const listeners = new Set<() => void>();
-        return {
-            read: () => current,
-            available: () => current?.up === true && !!current.nativeGeometry,
-            subscribe(listener: () => void) {
-                listeners.add(listener);
-                return () => { listeners.delete(listener); };
-            },
-            report(next: ComputerScreenPicture) {
-                current = next;
-                for (const listener of listeners) listener();
-            },
-        };
-    }, [active]);
+    const nativePicture = React.useMemo(createComputerGuidancePicture, [active]);
     const nativeReady = React.useSyncExternalStore(nativePicture.subscribe, nativePicture.available, nativePicture.available);
     const guidedPictureId = guidance?.marks.length ? picture?.id : null;
     const [presentation, setPresentation] = React.useState<GuidancePresentation | null>(null);
@@ -127,7 +116,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                 if (lifetime.signal.aborted) return;
                 if (!monitor) { publish({ code: 'surface_unavailable' }); return; }
                 const shown = await feature.showComputerDesktopGuidance(active, {
-                    read: nativePicture.read, subscribe: nativePicture.subscribe,
+                    ...nativePicture,
                     primaryDisplayHeight: monitor.size.height / monitor.scaleFactor,
                 }, lifetime.signal);
                 if (!shown.ok) { publish({ code: readGuidanceFailureCode(shown.error) }); return; }
@@ -157,18 +146,17 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         }
     }
 
-    // The same start serves the button and a spoken "tell me when this changes".
-    const startRegionWatch = active && regionWatch && input.streamInput
-        ? (continuing?: boolean) => startComputerRegionWatch(regionWatch, active, input.streamInput!, continuing) : null;
+    const watchStreamInput = input.streamInput;
     React.useEffect(() => {
-        if (active && startRegionWatch) regionWatch?.offer(active, startRegionWatch);
+        if (active && watchStreamInput) regionWatch?.offer(active, () => openComputerRegionWatch(active, watchStreamInput));
     });
     const onPictureChange = nativeHere ? nativePicture.report : undefined;
+    const onFrameChange = nativeHere ? nativePicture.reportFrame : undefined;
     function toggleRegionWatch() {
         const viewer = mount.current?.signal;
         if (!active || !regionWatch || !viewer || viewer.aborted) return;
         if (watchStream) feature?.stopWatching(active);
-        else void startRegionWatch?.();
+        else if (watchStreamInput) void regionWatch.startOffered(active);
     }
     function leaveHeldPicture() {
         setEditing(false);
@@ -181,12 +169,12 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         ? {
             id: picture.id, source: { uri: picture.uri, ...picture.image }, document: marks.person,
             guidance: guidance ?? undefined,
-            // The person works on this picture now, so it stays when they took back the last mark.
+            // The person works on this picture now, so it stays when Voice's last mark goes.
             onGuidanceChange: next => { setEditing(true); active.marks.update(picture, 'voice', next.marks); },
-            onDocumentChange: document => { active.marks.update(picture, 'person', document.marks); },
+            onDocumentChange: document => { setEditing(true); active.marks.update(picture, 'person', document.marks); },
             onInteract: leaveHeldPicture,
             onPoint: point => { feature?.recordComputerPoint(active, picture.id, point); },
-            ...(regionWatch ? { onWatchRegion: toggleRegionWatch, watchingRegion: !!watchStream || watchingRegion } : {}),
+            ...(regionWatch ? { onWatchRegion: toggleRegionWatch, watchingRegion: !!watchStream } : {}),
         } : undefined;
 
     function stopVoiceSharing() {
@@ -195,7 +183,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         setPending(false);
     }
 
-    if (!feature || !sourceId || !target || !provider) return { heldAnnotation, controls: null, stopVoiceSharing, onPictureChange, watchStream };
+    if (!feature || !sourceId || !target || !provider) return { heldAnnotation, controls: null, stopVoiceSharing, onPictureChange, onFrameChange, watchStream };
     const registered = feature;
 
     async function share(processingDestination: string) {
@@ -216,7 +204,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                 sourceId, accountLifetime: readServerAccountScopeOwnerLifetime(accountLifetime), signal: lifetime.signal,
                 allowUse: availableAccess === 'use',
                 onShared: next => subscribeToComputerSourceRetirement({ ...scope, serverId: accountLifetime.scope.serverId },
-                    next.sourceId, next.signal, next.release),
+                    next.sourceId, next.signal, reason => registered.retireComputerShare(next, reason)),
             });
             const review = reviewShare(availableAccess === 'use' ? defaultAccess : availableAccess);
             const disclosure = review.disclosure;
@@ -278,7 +266,9 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     }
 
     return {
-        heldAnnotation, stopVoiceSharing, onPictureChange, watchStream,
+        /** What the person allowed Voice here. The Machine may allow more, so that "Allow control" needs no second choice. */
+        access: active?.access,
+        heldAnnotation, stopVoiceSharing, onPictureChange, onFrameChange, watchStream,
         controls: <View style={styles.actions}>
             {active ? <>
                 {nativeHandle ? <>
@@ -296,8 +286,9 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                         if (editing) setEditing(false);
                         else fireAndForget(annotate(), { tag: 'computer.voice.annotate', logError: false });
                     }} />
-                {watchingRegion && !heldAnnotation ? <RoundButton size="small" display="secondary" testID="computer-voice-watch-stop"
-                    title={t('voicePresence.heldPicture.stopWatch')} onPress={toggleRegionWatch} /> : null}
+                {watchStream && !heldAnnotation ? <RoundButton size="small" display="secondary" testID="computer-voice-watch-stop"
+                    title={t(region?.area === 'marked_region' ? 'voicePresence.heldPicture.stopWatch' : 'voicePresence.browser.stopWatch')}
+                    onPress={toggleRegionWatch} /> : null}
                 <RoundButton size="small" display="secondary" testID="computer-voice-stop"
                     title={t('voicePresence.stopSharing')} onPress={stopVoiceSharing} />
             </> : <ShareWithVoice disabled={pending} onShare={share} />}

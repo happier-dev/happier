@@ -94,7 +94,7 @@ describe('Session process Action lifecycle', () => {
         machineAdmission: { actorAccountId: 'custodian', custodianAccountId: 'custodian', machineId: 'machine',
           installationId: 'installed', role: 'manage', encryptionMode: 'plain' },
         verifyMachineAdmissionCurrent: async () => true } })).resolves.toMatchObject({ status: 'stopped' });
-    expect(ends).toEqual([[undefined, stoppedByPerson, expect.any(AbortSignal)]]);
+    expect(ends).toEqual([[stoppedByPerson ? { stoppedByPerson } : {}, expect.any(AbortSignal)]]);
   });
 
   it('keeps automatic Guard cleanup physical without authoring a person Stop hold', async () => {

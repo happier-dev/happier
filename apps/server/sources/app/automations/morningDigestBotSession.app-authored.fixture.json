@@ -1,0 +1,244 @@
+{
+  "display": {
+    "name": "Workflow triggers",
+    "description": null
+  },
+  "executionTarget": {
+    "kind": "session"
+  },
+  "inputs": {
+    "leads": [
+      {
+        "serverId": "srv_bot_limit_fixture",
+        "sessionId": "bot-limit-session"
+      },
+      {
+        "serverId": "srv_bot_limit_fixture",
+        "sessionId": "bot-limit-second-lead"
+      }
+    ]
+  },
+  "scopeSessionId": "bot-limit-session",
+  "workspace": {
+    "directory": "/repo"
+  },
+  "inlineDefinition": {
+    "version": 1,
+    "inputs": [
+      {
+        "name": "leads",
+        "valueType": "json",
+        "multiple": true,
+        "minItems": 1,
+        "uniqueItems": true,
+        "required": true,
+        "inputType": {
+          "hostType": "session"
+        }
+      }
+    ],
+    "defaults": {},
+    "blocks": [
+      {
+        "kind": "loop",
+        "id": "lead-reads",
+        "name": "Read the selected leads",
+        "repetition": {
+          "kind": "items",
+          "items": {
+            "kind": "input",
+            "name": "leads",
+            "path": []
+          },
+          "execution": "sequential",
+          "failurePolicy": "collect_outcomes"
+        },
+        "body": [
+          {
+            "id": "awareness",
+            "name": "Read lead state",
+            "kind": "action",
+            "onFailure": {
+              "then": "continue"
+            },
+            "actionId": "session.activity.get",
+            "input": {
+              "sessionId": {
+                "kind": "item",
+                "field": "value",
+                "path": [
+                  "sessionId"
+                ]
+              },
+              "view": {
+                "kind": "literal",
+                "value": "awareness"
+              }
+            }
+          },
+          {
+            "id": "recap",
+            "name": "Read lead changes",
+            "kind": "action",
+            "onFailure": {
+              "then": "continue"
+            },
+            "actionId": "session.activity.get",
+            "input": {
+              "sessionId": {
+                "kind": "item",
+                "field": "value",
+                "path": [
+                  "sessionId"
+                ]
+              },
+              "view": {
+                "kind": "literal",
+                "value": "recap"
+              }
+            }
+          },
+          {
+            "id": "helpers",
+            "name": "Read lead helpers",
+            "kind": "action",
+            "onFailure": {
+              "then": "continue"
+            },
+            "actionId": "session.list",
+            "input": {
+              "underSessionId": {
+                "kind": "item",
+                "field": "value",
+                "path": [
+                  "sessionId"
+                ]
+              },
+              "view": {
+                "kind": "literal",
+                "value": "awareness"
+              }
+            }
+          },
+          {
+            "id": "runs",
+            "name": "Read lead runs",
+            "kind": "action",
+            "onFailure": {
+              "then": "continue"
+            },
+            "actionId": "workflow.run.list",
+            "input": {
+              "underSessionId": {
+                "kind": "item",
+                "field": "value",
+                "path": [
+                  "sessionId"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "returned-documents-and-files",
+        "name": "Read returned documents and files",
+        "kind": "action",
+        "onFailure": {
+          "then": "continue"
+        },
+        "actionId": "artifact.list",
+        "input": {
+          "returned": {
+            "kind": "object",
+            "fields": {
+              "sessionIds": {
+                "kind": "input",
+                "name": "leads",
+                "path": [
+                  "*",
+                  "sessionId"
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "decisions",
+        "name": "Read decisions",
+        "kind": "action",
+        "onFailure": {
+          "then": "continue"
+        },
+        "actionId": "inbox.get",
+        "input": {
+          "projection": {
+            "kind": "literal",
+            "value": "decisions"
+          },
+          "sources": {
+            "kind": "input",
+            "name": "leads",
+            "path": [
+              "*",
+              "sessionId"
+            ]
+          }
+        }
+      },
+      {
+        "id": "private-notice",
+        "name": "Send private notice",
+        "kind": "action",
+        "onFailure": {
+          "then": "continue"
+        },
+        "actionId": "notifications.notify_me",
+        "input": {
+          "title": {
+            "kind": "literal",
+            "value": "Morning digest"
+          },
+          "message": {
+            "kind": "literal",
+            "value": "Open the run to read your morning digest."
+          },
+          "channels": {
+            "kind": "literal",
+            "value": [
+              "builtin:inbox",
+              "builtin:expo_push"
+            ]
+          }
+        }
+      }
+    ],
+    "finalOutput": {
+      "kind": "result",
+      "producer": {
+        "blockId": "lead-reads",
+        "scope": {
+          "kind": "current"
+        }
+      },
+      "path": []
+    }
+  },
+  "inlineSavedBy": {
+    "kind": "person",
+    "accountId": "account-a"
+  },
+  "spendingLimits": {
+    "94444fa4-e24e-460a-ab06-80403af53684": {
+      "period": {
+        "kind": "month",
+        "timeZoneOffsetMinutes": 120
+      },
+      "response": "pause",
+      "basis": "money_billed",
+      "unit": "cost_usd",
+      "amount": "6"
+    }
+  }
+}

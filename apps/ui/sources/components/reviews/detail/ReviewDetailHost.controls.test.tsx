@@ -18,6 +18,9 @@ import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-de
 
 installSessionFilesViewBoundaries({ platformOS: 'web' });
 await prepareSessionFilesViewTestkit();
+const { ReviewDetailHost } = await import('./ReviewDetailHost');
+const { ReviewDetailView, ReviewDetailState } = await import('./ReviewDetailView');
+const { ReviewFindingRow } = await import('@/components/sessions/reviews/findings/ReviewFindingRow');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); fixture = undefined; });
 
@@ -38,9 +41,6 @@ it('mounts semantic finding selection, filter, tab and open commands against the
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
-  const { ReviewDetailView } = await import('./ReviewDetailView');
-  const { ReviewFindingRow } = await import('@/components/sessions/reviews/findings/ReviewFindingRow');
   let commands: ReturnType<typeof useCurrentUiContextComposedCommands> = [];
   function ObserveCommands() { commands = useCurrentUiContextComposedCommands(); return null; }
   function OpenReview() {
@@ -89,9 +89,6 @@ it('leads with one Implement primary while findings await, and keeps selection b
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
-  const { ReviewDetailView } = await import('./ReviewDetailView');
-  const { ReviewFindingRow } = await import('@/components/sessions/reviews/findings/ReviewFindingRow');
   const { t } = await import('@/text');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {
@@ -155,9 +152,6 @@ it.each([
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [], summary: roundSummary }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
-  const { ReviewDetailView } = await import('./ReviewDetailView');
-  const { ReviewFindingRow } = await import('@/components/sessions/reviews/findings/ReviewFindingRow');
   const { t } = await import('@/text');
   let commands: ReturnType<typeof useCurrentUiContextComposedCommands> = [];
   function ObserveCommands() { commands = useCurrentUiContextComposedCommands(); return null; }
@@ -243,8 +237,6 @@ it('offers no primary from a Review still loading: never New round, and no place
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
-  const { ReviewDetailView } = await import('./ReviewDetailView');
   const { t } = await import('@/text');
   const newRound = t('reviewWalkthrough.detail.newRound');
   const primary = () => screen.findAllByType(ReviewDetailView)[0]?.props.primaryAction ?? null;
@@ -293,8 +285,6 @@ it('shows findings at once and holds the People row in place while its read load
         { reviewerId: 'steady-reviewer-2', score: 2, rationale: 'Untested.' }] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
-  const { ReviewDetailView } = await import('./ReviewDetailView');
   const { t } = await import('@/text');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   // The record-backed header keeps its order when the People read lands.
@@ -323,7 +313,6 @@ it('shows findings at once and holds the People row in place while its read load
 
 it('holds the round section above the tabs while the Review record itself loads, so the tabs land where they stay (FINALISE B2)', async () => {
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://cold-review.test', request: async () => Response.json({}, { status: 404 }) });
-  const { ReviewDetailState } = await import('./ReviewDetailView');
   const screen = await fixture.render(<ReviewDetailState kind="loading" />);
   try {
     const order = ['review-detail:glance:pending', 'review-detail:loading:round', 'review-detail:tab:findings']
@@ -351,7 +340,6 @@ it('keeps the People row when nobody was asked, saying so, so a cold open never 
       reviewerDisplayNames: { 'step-1-reviewer-1': 'Codex' } }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:people:none')).not.toBeNull());
@@ -386,7 +374,6 @@ it.each(['cold', 'warm'] as const)('keeps "…" on the header\'s trailing edge b
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
   const { t } = await import('@/text');
   const submit = t('reviewWalkthrough.detail.submitReview');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
@@ -448,8 +435,6 @@ it.each([
       { ordinal: 2, state: 'completed', startedAt: 2, finishedAt: 3, reviewerIds: [], runs: [] } ] }),
     ownerAccountId: access === 'owner' ? 'alice' : 'bob', access, storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
-  const { ReviewDetailView } = await import('./ReviewDetailView');
   const { t } = await import('@/text');
   const submit = t('reviewWalkthrough.detail.submitReview');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
@@ -528,8 +513,6 @@ it.each(['clear', 'conflict', 'round advances'] as const)('keeps verdict submiss
   const publish = () => publishHomeAccountChange(fixture!.scope.serverId, [reviewId], { changeKinds: ['artifact'],
     artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })], feedPageConsumed: true });
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
-  const { ReviewDetailView } = await import('./ReviewDetailView');
   const { ReviewSubmitPanel } = await import('./ReviewSubmitPanel');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   const view = () => screen.findByType(ReviewDetailView).props;
@@ -604,8 +587,6 @@ it('says the Review is shared, with whom through the Artifact audience owner, an
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   fixture.artifacts.seedAccountGrant(reviewId, 'bob', 'view');
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
-  const { ReviewDetailView } = await import('./ReviewDetailView');
   const { t } = await import('@/text');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {
@@ -658,8 +639,6 @@ it.each([
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
-  const { ReviewFindingRow } = await import('@/components/sessions/reviews/findings/ReviewFindingRow');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {
     await vi.waitFor(() => expect(screen.findAllByType(ReviewFindingRow)).toHaveLength(2));
@@ -722,8 +701,6 @@ it.each([
     body: JSON.stringify({ v: 1, rounds: [1, 2].map(ordinal => ({ ordinal, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] })) }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
-  const { ReviewDetailView } = await import('./ReviewDetailView');
   const { t } = await import('@/text');
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {

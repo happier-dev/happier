@@ -1128,14 +1128,14 @@ built; nothing at runtime (environment, setting, Home projection) can add or cha
 owns the decision: a missing, empty, malformed or secret-key-shaped value yields the fixed key alone.
 The checksum, size and archive-entry checks are unchanged.
 
-1. Generate a key for this Stack on a trusted machine: `minisign -G -p runner.pub -s runner.key`.
+1. Generate a key for this Stack on a trusted machine with minisign 2: `minisign -G -p runner.pub -s runner.key`.
    Keep `runner.key` off the Stack, out of the repository, its environment and any log.
 2. Build the package on the Stack's checkout: `node scripts/pipeline/release/build-runner-binaries.mjs`
    (Linux x64; no `MINISIGN_SECRET_KEY`). It writes the archive and
    `checksums-happier-runner-v<version>.txt` to `dist/release-assets/runner/`.
 3. Sign that checksums file where `runner.key` lives:
    `minisign -S -s runner.key -m checksums-happier-runner-v<version>.txt`, and copy only the
-   resulting `.minisig` back beside it.
+   resulting `.minisig2` back beside it.
 4. Prepare the Stack with `HAPPIER_BUILD_SOURCE_RUNNER_PUBLIC_KEY_FILE=/path/to/runner.pub`. The source
    server builder compiles the key and that publication directory in; the source web builder
    (`build_source_web_ui.mjs`) compiles the key into the app as
@@ -2217,7 +2217,8 @@ that the previous one comes back, isn't tried again by itself. The next move of
 the ref or a restart does that. `stack info` shows it with the reason in
 `runtime.committedHead`, and `HAPPIER_STACK_BOARD` gets one entry. The note named
 by `HAPPIER_STACK_NOTE`, relative to the primary checkout like the board, has a
-line about it until the Server runs what the ref names.
+line about it until the Server runs what the ref names. A direct Home keeps its line
+there while its source has undefined names (`apps/server/undefinedNames.oxlintrc.json`).
 
 ```sh
 git update-ref --create-reflog refs/happier/repo-dev-serving <chosen-commit>
@@ -2619,8 +2620,9 @@ availability is still checked before sudo.
 Agent isolation (Separate users) uses the identity's installed managed CLI
 (`<install home>/cli/current/happier`) for the elevated setup interpreter. The
 reviewed setup publishes the CLI and its companion files to a root-owned Linux
-runtime for member `agent-launch`. The shared Agent uses the same runtime when
-the managed CLI lives under a private daemon or user home. Each RunAs rule names
+runtime for member `agent-launch`. Its generation omits Linux device numbers,
+which can change across boots. The shared Agent uses the same runtime when the
+managed CLI lives under a private daemon or user home. Each RunAs rule names
 the selected installed launch path exactly. In 0.3 development, the Agent's
 Happier MCP relay runs the Session holder shipped beside that selected CLI.
 Isolation requires a managed CLI
@@ -2964,7 +2966,7 @@ CLI host's package-local lookup tree before falling back to the checkout root.
 Native payloads retain their explicit support closure, while external installed
 plugins bundle dependencies through the existing plugin authoring owner.
 
-The npm package goes through the same selection as the installer payload (`projectRuntimePackageContents`): one copy of the build in `package-dist`, without the checkout's `dist`; bundled Plugins without their source and declarations, except files their manifest names as resources; and shared dependencies once. The npm package also leaves out `esbuild` and `cbor-extract`, which carry a program for the packing computer: npm installs the CLI's own `esbuild` for each system, and `cbor-x` works without the other.
+The npm package goes through the same selection as the installer payload (`projectRuntimePackageContents`): one copy of the build in `package-dist`, without the checkout's `dist`; bundled Plugins without their source and declarations, except files their manifest names as resources; and shared dependencies once. From foreign packages it also leaves out TypeScript sources, which Node doesn't load there; folders of tests, docs, examples or benchmarks and folders starting with a dot, directly at the package's root; and the readme and changelog there. What a manifest names as an entry, and every licence text, stays. Declarations stay out of every package that a plugin author doesn't receive. Those of the packages an author does receive ship as one file, `dist/author-declarations.tar.gz` in the bundled Plugin SDK. When the CLI copies these packages into an author's project, it gives each one its declarations back, so an editor and the type check find them there. The npm package also leaves out `esbuild` and `cbor-extract`, which carry a program for the packing computer: npm installs the CLI's own `esbuild` for each system, and `cbor-x` works without the other.
 
 For public npm publication, the CLI's pkgroll build inlines its bundled internal workspaces into `package-dist`, except `PLUGIN_HOST_SHARED_RUNTIME_PACKAGES` (`apps/cli/scripts/pluginHostSharedRuntimePackages.mjs`: `@happier-dev/plugin-sdk` and `@happier-dev/protocol`). First-party plugin daemon bundles leave the same packages external, and the bundled-plugin generator reads the same list. Host and plugins therefore resolve one module instance of each from the shipped `node_modules` closure. An inlined host copy is a second instance: it duplicates the Protocol schema graph actually admitted by that runtime and gives host and plugin code different schema identities. Owner-level schema deferral reduces unused construction; it does not make duplicate identities safe.
 

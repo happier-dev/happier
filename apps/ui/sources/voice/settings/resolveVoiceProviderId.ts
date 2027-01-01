@@ -4,7 +4,7 @@ import { resolveVoiceDictationSttSource } from '@happier-dev/protocol/voice/sett
 import { readLocalConversationVoiceSettings, VoiceProviderIdSchema, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import type { VoiceSessionSnapshot } from '@/voice/session/types';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
-import { getBundledBaseVoiceProviderRegistry } from '@/voice/registry/internalContributions';
+import { getBundledBaseVoiceProviderRegistry, isBundledAgentSessionRealtimeProvider } from '@/voice/registry/internalContributions';
 import {
     isVoiceProviderSettingsProjectionCurrent,
     projectVoiceProviderSettings,
@@ -178,4 +178,13 @@ export function resolveVoicePresentedProviderId(
         return attemptProviderId;
     }
     return resolveVoiceProviderIdForSurface(settings, registry);
+}
+
+/** Whether the selected conversation provider uses the bundled native Home host. */
+export function usesBundledNativeVoiceHome(
+    voice: Pick<VoiceSettings, 'providerId' | 'providers'>,
+    registry: VoiceProviderRegistry = getDefaultRegistry(),
+): boolean {
+    const id = resolveVoiceProviderIdForSurface(voice, registry);
+    return id !== null && isBundledAgentSessionRealtimeProvider(id);
 }

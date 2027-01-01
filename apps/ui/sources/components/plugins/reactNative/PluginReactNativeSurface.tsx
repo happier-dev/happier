@@ -300,16 +300,17 @@ function withCurrentPresentation(
     retained: RenderContext,
     current: RenderContext['surface'],
     active: boolean | undefined,
+    subPath: RenderContext['subPath'],
 ): RenderContext {
     const sameSurface = PRESENTATION_FACT_KEYS.every((key) => retained.surface[key] === current[key]);
     const sameActivity = retained.activity?.active === active;
-    if (sameSurface && sameActivity) return retained;
+    if (sameSurface && sameActivity && retained.subPath === subPath) return retained;
     const surface = sameSurface ? retained.surface : {
         ...retained.surface, ...Object.fromEntries(PRESENTATION_FACT_KEYS.map(key => [key, current[key]])),
     };
-    const { activity: previousActivity, ...context } = retained;
+    const { activity: previousActivity, subPath: _previousSubPath, ...context } = retained;
     const activity = sameActivity ? previousActivity : active === undefined ? undefined : { active };
-    return { ...context, surface, ...(activity === undefined ? {} : { activity }) };
+    return { ...context, surface, ...(activity === undefined ? {} : { activity }), ...(subPath === undefined ? {} : { subPath }) };
 }
 
 /** `onReady` promotes a pending module from the tree that rendered it, after its first commit. */
@@ -659,14 +660,17 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         : lastInteractiveRenderStateRef.current;
     const retainedRenderContext = renderState.renderContext;
     // How the retained tree is painted is a current host fact (theme, scale,
-    // motion, language), so an offline snapshot follows it like every live page.
+    // motion, language), and so is the address it shows: an offline snapshot
+    // follows both like every live page.
     const currentSurface = currentRenderContext.surface;
     const active = currentRenderContext.activity?.active;
+    const subPath = currentRenderContext.subPath;
     const renderContext = React.useMemo<RenderContext>(
-        () => withCurrentPresentation(retainedRenderContext, currentSurface, active),
+        () => withCurrentPresentation(retainedRenderContext, currentSurface, active, subPath),
         [
             retainedRenderContext,
             active,
+            subPath,
             currentSurface.colorScheme,
             currentSurface.contrast,
             currentSurface.direction,

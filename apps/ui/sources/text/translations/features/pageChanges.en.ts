@@ -18,6 +18,7 @@ export const pageChanges = createPageChangesTranslations({
     valueBodyReady: "Your site asks for some already. Change one, without a release.",
     notInApp: "Not in an app. It shows what its last release brought, so its page can’t be changed from here.",
     noAddress: "Happier doesn’t know this website’s address yet. It does after its first release here.",
+    noDomain: "Happier has no address for this website yet. It’s added under Domains.",
     whichPage: "Which page should get better?",
     whichPageEdit: "Which page do you want to change?",
     searchPage: "Search, or type an address",

@@ -2,15 +2,16 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
 import { DirectRouteGrantScopeV1Schema } from './directRouteGrantScopesV1.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../../crypto/accountMlDsa65WireSizes.js';
 import { createCanonicalJsonSigningInput } from '../../../crypto/canonicalJson.js';
-import { DIRECT_ROUTE_GRANT_AUDIENCE_V1 } from './directRouteGrantV1.js';
 import { PeerFlowKindV1Schema } from './flowKind.js';
 import { AuthorizedPeerEndpointRouteKindV1Schema } from './routeKind.js';
 import { decodeCanonicalBase64UrlFixedLength } from './strictBase64Url.js';
 import { IrohEndpointIdV1Schema } from '../../../connectivity/iroh/endpointDescriptorV1.js';
 
-export const PeerRouteEphemeralPublicKeyV2Schema = lazyZodSchema(() => fixedBase64UrlSchema(32));
-export const PEER_ROUTE_EPHEMERAL_ED25519_KIND_V2 = 'ephemeral_ed25519' as const;
+export const PeerRouteEphemeralPublicKeyV2Schema = lazyZodSchema(() => fixedBase64UrlSchema(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES));
+export const DIRECT_ROUTE_GRANT_AUDIENCE_V1 = 'happier-daemon-route-grant' as const;
+export const PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2 = 'ephemeral_ml_dsa_65' as const;
 
 /** Machine/1 purposes bound to the existing grant flow and scope below. */
 export const IROH_PEER_ROUTE_OPERATION_KINDS_V2 = ['finite_transfer', 'workspace_sync', 'tcp_tunnel'] as const;
@@ -200,7 +201,7 @@ export const DirectRouteGrantPayloadV2Schema = lazyZodSchema(() => z.strictObjec
     aud: z.literal(DIRECT_ROUTE_GRANT_AUDIENCE_V1),
     endpointFingerprint: z.optional(z.string().check(z.minLength(1))),
     iroh: z.optional(IrohPeerRouteBindingV2Schema),
-    proofKind: z.literal(PEER_ROUTE_EPHEMERAL_ED25519_KIND_V2),
+    proofKind: z.literal(PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2),
     ephemeralPublicKeyBase64Url: PeerRouteEphemeralPublicKeyV2Schema,
   }).check(z.superRefine((payload, ctx) => {
     if (payload.scope.kind !== payload.flowKind) {
@@ -231,8 +232,8 @@ export const DirectRouteGrantPayloadV2Schema = lazyZodSchema(() => z.strictObjec
 
 export const DirectRouteGrantSignatureV2Schema = lazyZodSchema(() => z.strictObject({
     keyId: z.string().check(z.minLength(1)),
-    alg: z.literal('Ed25519'),
-    valueBase64Url: fixedBase64UrlSchema(64),
+    alg: z.literal('ml-dsa-65'),
+    valueBase64Url: fixedBase64UrlSchema(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
   }));
 
 export const SignedDirectRouteGrantV2Schema = lazyZodSchema(() => z.strictObject({
@@ -242,7 +243,7 @@ export const SignedDirectRouteGrantV2Schema = lazyZodSchema(() => z.strictObject
 
 export const DirectRouteGrantRequestV2Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(2),
-    kind: z.literal(PEER_ROUTE_EPHEMERAL_ED25519_KIND_V2),
+    kind: z.literal(PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2),
     ephemeralPublicKeyBase64Url: PeerRouteEphemeralPublicKeyV2Schema,
     machineId: z.string().check(z.minLength(1)),
     flowKind: PeerFlowKindV1Schema,

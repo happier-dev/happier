@@ -8,7 +8,7 @@ import { parseProviderCatalogResponse } from '@happier-dev/protocol/providers/ca
 import { projectProviderCatalogProbeModelDescriptorV1 } from '@happier-dev/protocol/providers/catalog/merge';
 
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
-import { VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
+import { decodeVoiceAssistantActions, VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
 import { formatVoiceToolResultsFollowUp, formatVoiceTurnContext } from '@happier-dev/protocol/voice/toolResultsChannel';
 
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
@@ -169,6 +169,205 @@ const fixtures = [
     },
 ] as const;
 
+const sentAction = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please continue.' } };
+const invalidListAction = { t: 'listSessions', args: { limit: 'invalid' } };
+const localVoiceSeed = 'Remember that the desk is in the north room.';
+
+function chatAction(id: string, action: object, textAfterTool?: string) {
+    return [
+        chat({ tool_calls: [{ index: 0, id, type: 'function',
+            function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action) } }] }),
+        ...(textAfterTool ? [chat({ content: textAfterTool })] : []),
+        chat({}, 'tool_calls'),
+        '[DONE]' as const,
+    ];
+}
+
+const chatReply = (text?: string) => [chat(text ? { content: text } : {}, 'stop'), '[DONE]' as const];
+
+async function withScriptedLocalVoice(
+    protocol: 'openai-chat' | 'openai-responses' | 'anthropic',
+    responses: ReadonlyArray<ReadonlyArray<object | '[DONE]'> | (() => Promise<ReadonlyArray<object | '[DONE]'>>)>,
+    test: (voice: {
+        start: (userText: string) => ReturnType<VoiceAgentManager['startTurnStream']>;
+        read: (streamId: string) => Promise<Awaited<ReturnType<VoiceAgentManager['readTurnStream']>>['events']>;
+        cancel: (streamId: string) => ReturnType<VoiceAgentManager['cancelTurnStream']>;
+        requests: Array<{ messages: Array<{ role: string; content: string; tool_call_id?: string }> }>;
+    }) => Promise<void>,
+) {
+    const requests: Parameters<typeof test>[0]['requests'] = [];
+    await withUpstream(async (req, res) => {
+        const bytes: Buffer[] = [];
+        for await (const chunk of req) bytes.push(chunk);
+        const script = responses[requests.length];
+        requests.push(JSON.parse(Buffer.concat(bytes).toString()));
+        if (!script) {
+            res.writeHead(500).end();
+            return;
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end((typeof script === 'function' ? await script() : script).map(sse).join(''));
+    }, async endpointUrl => {
+        const direct = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+            route: readProviderBrokerGenerationRouteV1(protocol)!,
+            modelId: 'selected-model',
+            request: bindBackgroundTaskBrokerRequest({
+                endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture',
+            }),
+            tools,
+        }));
+        const manager = new VoiceAgentManager({
+            createRuntime: () => createBackgroundTaskRuntime('direct-voice', async () => {
+                throw new Error('Expected the direct Voice stream');
+            }, direct),
+        });
+        try {
+            const { voiceAgentId } = await manager.start({
+                backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+                chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
+                idleTtlSeconds: 60, initialContext: localVoiceSeed, bootstrapMode: 'none',
+            });
+            await test({
+                start: userText => manager.startTurnStream({ voiceAgentId, userText }),
+                async read(streamId) {
+                    const events = [];
+                    let cursor = 0;
+                    for (;;) {
+                        const page = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+                        events.push(...page.events);
+                        if (page.done) return events;
+                        cursor = page.nextCursor;
+                    }
+                },
+                cancel: streamId => manager.cancelTurnStream({ voiceAgentId, streamId }),
+                requests,
+            });
+        } finally {
+            await manager.dispose();
+        }
+    });
+}
+
+type ScriptedVoice = Parameters<Parameters<typeof withScriptedLocalVoice>[2]>[0];
+function voiceOutputs(events: Awaited<ReturnType<ScriptedVoice['read']>>) {
+    expect(events).not.toContainEqual(expect.objectContaining({ t: 'error' }));
+    return events.flatMap(event => event.t === 'voice_output' ? [event.output] : []);
+}
+
+describe('Local Voice Action speech and conversation history', () => {
+    const claim = 'Sent. Thanks.';
+    const responsesCall = { ...call, name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(sentAction) };
+    it.each([
+        ['openai-chat', [
+            chat({ content: 'I can help.' }),
+            ...chatAction('send', sentAction, claim),
+        ]],
+        ['openai-responses', [
+            { type: 'response.output_text.delta', delta: 'I can help.' },
+            { type: 'response.output_item.added', item: { ...responsesCall, arguments: '' } },
+            { type: 'response.output_text.delta', delta: claim },
+            { type: 'response.completed', response: { output: [responsesCall,
+                { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: claim }] }] } },
+        ]],
+        ['anthropic', [
+            claudeStart(0, { type: 'text', text: 'I can help.' }), { type: 'content_block_stop', index: 0 },
+            claudeStart(1, { type: 'tool_use', id: 'send', name: VOICE_ACTION_FUNCTION_NAME, input: sentAction }),
+            { type: 'content_block_stop', index: 1 },
+            claudeStart(2, { type: 'text', text: '' }), claudeDelta(2, { type: 'text_delta', text: claim }),
+            { type: 'content_block_stop', index: 2 },
+            { type: 'message_delta', delta: { stop_reason: 'tool_use' } }, { type: 'message_stop' },
+        ]],
+    ] as const)('offers a tool without speaking its unverified result (%s)', async (protocol, frames) => {
+        await withScriptedLocalVoice(protocol, [frames], async voice => {
+            const { streamId } = await voice.start('Send a message.');
+            const output = voiceOutputs(await voice.read(streamId));
+            expect(output).toContainEqual(expect.objectContaining({ kind: 'side_effect', action: sentAction }));
+            expect(output.filter(item => item.kind === 'speech_segment').map(item => item.text)).toEqual(['I can help.']);
+            expect(output).toContainEqual(expect.objectContaining({ kind: 'turn_final', text: 'I can help.' }));
+        });
+    });
+
+    it('does not speak a claim from a rejected repair', async () => {
+        const invalid = chatAction('first', invalidListAction);
+        await withScriptedLocalVoice('openai-chat', [invalid, [
+            chat({ content: claim }),
+            ...chatAction('second', invalidListAction),
+        ]], async voice => {
+            const { streamId } = await voice.start('List the Sessions.');
+            const output = voiceOutputs(await voice.read(streamId));
+            expect(output.some(item => item.kind === 'side_effect')).toBe(false);
+            expect(output.filter(item => item.kind === 'speech_segment').map(item => item.text).join('')).not.toContain('Sent.');
+        });
+    });
+
+    it('speaks the existing refusal when correction finishes without words or an Action', async () => {
+        await withScriptedLocalVoice('openai-chat', [chatAction('first', invalidListAction), chatReply()], async voice => {
+            const { streamId } = await voice.start('List the Sessions.');
+            const output = voiceOutputs(await voice.read(streamId));
+            const failure = decodeVoiceAssistantActions([invalidListAction]).assistantText;
+            expect(output.filter(item => item.kind === 'speech_segment').map(item => item.text).join('')).toBe(failure);
+            expect(output).toContainEqual(expect.objectContaining({ kind: 'turn_final', text: failure }));
+        });
+    });
+
+    it('reseeds the next question when alternating invalid calls repeat', async () => {
+        const other = { ...invalidListAction, args: { limit: 'still invalid' } };
+        await withScriptedLocalVoice('openai-chat', [
+            chatAction('first', invalidListAction), chatAction('different', other),
+            chatAction('repeated', invalidListAction), chatReply('Ready again.'),
+        ], async voice => {
+            const rejected = await voice.start('List the Sessions.');
+            expect(voiceOutputs(await voice.read(rejected.streamId)).some(item => item.kind === 'side_effect')).toBe(false);
+            const next = await voice.start('What is in this room?');
+            voiceOutputs(await voice.read(next.streamId));
+            expect(voice.requests).toHaveLength(4);
+            const messages = voice.requests[3].messages;
+            expect(messages).toEqual([{ role: 'user', content: expect.stringContaining(localVoiceSeed) }]);
+            expect(messages[0].content).toContain('What is in this room?');
+        });
+    });
+
+    it('keeps the accepted seed and receipt once when a later repair is cancelled', async () => {
+        const repairRequested = createDeferred<void>();
+        const releaseRepair = createDeferred<void>();
+        await withScriptedLocalVoice('openai-chat', [
+            chatAction('sent', sentAction),
+            chatAction('invalid-follow-up', invalidListAction),
+            async () => {
+                repairRequested.resolve();
+                await releaseRepair.promise;
+                return chatReply('A reply that should never be spoken.');
+            },
+            chatReply('Ready again.'),
+        ], async voice => {
+            try {
+                const first = await voice.start('Send a message.');
+                const effect = voiceOutputs(await voice.read(first.streamId)).find(item => item.kind === 'side_effect');
+                if (!effect) throw new Error('Expected the send Action');
+                const result = { ok: true, status: 'accepted', localId: 'local-send' };
+                const continuation = await voice.start(formatVoiceToolResultsFollowUp({ toolResults: [{ ...effect.action, result }] }));
+                await repairRequested.promise;
+                const cancelled = voice.cancel(continuation.streamId);
+                const output = voiceOutputs(await voice.read(continuation.streamId));
+                await cancelled;
+                expect(output).toContainEqual(expect.objectContaining({ kind: 'turn_cancelled' }));
+                const next = await voice.start('What else is in this room?');
+                voiceOutputs(await voice.read(next.streamId));
+                const messages = voice.requests[3].messages;
+                expect(messages.filter(message => message.content?.includes(localVoiceSeed))).toHaveLength(1);
+                expect(messages.filter(message => message.content?.includes('Send a message.'))).toHaveLength(1);
+                expect(messages.filter(message => message.role === 'tool')).toEqual([
+                    { role: 'tool', tool_call_id: 'sent', content: JSON.stringify(result) },
+                ]);
+                expect(messages.at(-1)).toEqual({ role: 'user', content: expect.stringContaining('What else is in this room?') });
+            } finally {
+                releaseRepair.resolve();
+            }
+        });
+    });
+});
+
+
 describe('Broker streaming generation', () => {
     it.each([
         { name: 'partial JSON', finish: 'length', partial: true },
@@ -210,7 +409,58 @@ describe('Broker streaming generation', () => {
         });
     });
 
-    it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'silent after send', 'stop during repair'] as const)(
+    it.each(['identical', 'changed', 'alternating'] as const)(
+        'settles a rejected Action batch based on whether the next attempt is %s', async scenario => {
+            const invalid = { t: 'listSessions', args: { limit: 'not-a-number', query: 'open' } };
+            const next = { args: { query: 'open', limit: scenario === 'identical' ? 'not-a-number' : 'still-not-a-number' }, t: invalid.t };
+            const requests: { messages: { role: string; tool_call_id?: string; content: string }[] }[] = [];
+            await withUpstream(async (req, res) => {
+                const bytes: Buffer[] = [];
+                for await (const chunk of req) bytes.push(chunk);
+                requests.push(JSON.parse(Buffer.concat(bytes).toString()));
+                res.writeHead(200, { 'content-type': 'text/event-stream' });
+                if (requests.at(-1)?.messages.at(-1)?.content === 'Try something else.') {
+                    res.end(sse(chat({ content: 'Ready again.' }, 'stop')) + sse('[DONE]'));
+                } else if (requests.length <= 6) {
+                    const action = requests.length === 1 || (scenario === 'alternating' && requests.length % 2 === 1)
+                        ? invalid : next;
+                    res.end([
+                        chat({ tool_calls: [{ index: 0, id: `list-${requests.length}`, type: 'function', function: {
+                            name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action),
+                        } }] }),
+                        chat({}, 'tool_calls'),
+                        '[DONE]' as const,
+                    ].map(sse).join(''));
+                } else {
+                    res.end(sse(chat({ content: 'The model kept retrying.' }, 'stop')) + sse('[DONE]'));
+                }
+            }, async endpointUrl => {
+                const send = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+                    route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+                    modelId: 'selected-model',
+                    request: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture' }),
+                    tools,
+                }));
+                const { text, actions } = await send({
+                    userText: 'List the open Sessions.', prompt: 'List the open Sessions.', signal: new AbortController().signal,
+                });
+                const attemptedRounds = scenario === 'identical' ? 2 : 3;
+                expect(requests.map(({ messages }) => messages.length)).toEqual(
+                    Array.from({ length: attemptedRounds }, (_, index) => 1 + index * 3),
+                );
+                expect(actions).toEqual([]);
+                expect(text).toBe(decodeVoiceAssistantActions([invalid]).assistantText);
+                const repairs = requests.slice(1).map(({ messages }) => messages.filter(message => message.role === 'tool').at(-1));
+                expect(repairs).toEqual(requests.slice(1).map((_, index) => expect.objectContaining({ tool_call_id: `list-${index + 1}` })));
+
+                const recovery = await send({ userText: 'Try something else.', prompt: 'Try something else.', signal: new AbortController().signal });
+                expect(recovery).toMatchObject({ text: 'Ready again.', actions: [] });
+                expect(requests.at(-1)?.messages.at(-1)).toEqual({ role: 'user', content: 'Try something else.' });
+            });
+        },
+    );
+
+    it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'silent after send', 'stop during repair', 'spoken repair', 'repair with Action'] as const)(
         'handles a direct Voice batch through the manager and broker (%s)', async scenario => {
             const send = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please continue.' } };
             const list = { t: 'listSessions', args: { limit: 2 } };
@@ -222,6 +472,7 @@ describe('Broker streaming generation', () => {
                   : scenario === 'valid batch' ? [sendCall, { id: 'initial-list', action: list }]
                     : scenario === 'silent after send' ? [sendCall]
                     : [sendCall, invalidCall];
+            const readsStream = scenario === 'spoken repair' || scenario === 'repair with Action';
             const toolResponse = (batch: ReadonlyArray<{ id: string; action: typeof send | typeof list | typeof malformed }>) => [
                 chat({ tool_calls: batch.map(({ id, action }, index) => ({
                     index, id, type: 'function', function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action) },
@@ -230,6 +481,7 @@ describe('Broker streaming generation', () => {
                 '[DONE]' as const,
             ].map(sse).join('');
             const repairRequested = createDeferred<void>();
+            const releaseFirstClause = createDeferred<void>();
             const releaseRepair = createDeferred<void>();
             const requests: { messages: { role: string; tool_call_id?: string; content: string }[] }[] = [];
             await withUpstream(async (req, res) => {
@@ -238,13 +490,23 @@ describe('Broker streaming generation', () => {
                 requests.push(JSON.parse(Buffer.concat(bytes).toString()));
                 res.writeHead(200, { 'content-type': 'text/event-stream' });
                 if (requests.length === 1) {
-                    res.end(toolResponse(calls));
+                    if (readsStream) {
+                        res.write(sse(chat({ content: 'Let me check, Sent' })));
+                        await releaseFirstClause.promise;
+                    }
+                    res.end(toolResponse(readsStream ? [invalidCall] : calls));
                 } else if (requests.length === 2 && scenario === 'silent after send') {
                     res.end(sse(chat({}, 'stop')) + sse('[DONE]'));
                 } else if (requests.length === 2 && scenario !== 'valid batch') {
                     repairRequested.resolve();
                     if (scenario === 'stop during repair') await releaseRepair.promise;
-                    res.end(toolResponse([{ id: 'repaired', action: scenario === 'invalid alone' ? list : send }]));
+                    if (scenario === 'spoken repair') {
+                        res.end(sse(chat({ content: 'it failed.' }, 'stop')) + sse('[DONE]'));
+                    } else if (scenario === 'repair with Action') {
+                        res.end(sse(chat({ content: 'Sent. Thanks.' })) + toolResponse([{ id: 'repaired', action: send }]));
+                    } else {
+                        res.end(toolResponse([{ id: 'repaired', action: scenario === 'invalid alone' ? list : send }]));
+                    }
                 } else {
                     res.end(sse(chat({ content: 'Done.', }, 'stop')) + sse('[DONE]'));
                 }
@@ -280,6 +542,46 @@ describe('Broker streaming generation', () => {
                         chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
                         idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
                     });
+                    if (readsStream) {
+                        async function readTurn(userText: string, beforeFinish?: (speech: string[]) => void) {
+                            const { streamId } = await manager.startTurnStream({ voiceAgentId, userText });
+                            const output = [];
+                            let cursor = 0;
+                            for (;;) {
+                                const page = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+                                cursor = page.nextCursor;
+                                output.push(...page.events.flatMap(event => event.t === 'voice_output' ? [event.output] : []));
+                                const speech = output.flatMap(event => event.kind === 'speech_segment' ? [event.text] : []);
+                                if (!page.done && speech.length && beforeFinish) {
+                                    beforeFinish(speech);
+                                    beforeFinish = undefined;
+                                }
+                                if (page.done) return output;
+                            }
+                        }
+                        const output = await readTurn('Continue the work.', speech => {
+                            expect(speech[0]?.trim()).toBe('Let me check,');
+                            expect(requests).toHaveLength(1);
+                            releaseFirstClause.resolve();
+                        });
+                        const effects = output.filter(event => event.kind === 'side_effect');
+                        const speech = output.flatMap(event => event.kind === 'speech_segment' ? [event.text] : []).join('');
+                        expect(speech).not.toContain('Sent.');
+                        if (scenario === 'repair with Action') {
+                            expect(effects).toEqual([expect.objectContaining({ action: send })]);
+                            expect(output.at(-1)).toMatchObject({ kind: 'turn_final', text: '' });
+                            const outcome = await readTurn(formatVoiceToolResultsFollowUp({
+                                toolResults: [{ ...effects[0].action, result: { ok: true, status: 'accepted', localId: 'accepted-send' } }],
+                            }));
+                            expect(outcome.at(-1)).toMatchObject({ kind: 'turn_final', text: 'Done.' });
+                            expect(readResults(2)).toContainEqual({ id: 'repaired',
+                                output: { ok: true, status: 'accepted', localId: 'accepted-send' } });
+                        } else {
+                            expect(effects).toEqual([]);
+                            expect(speech).toMatch(/^Let me check,\s*it failed\.$/);
+                        }
+                        return;
+                    }
                     const answer = manager.sendTurn({ voiceAgentId, userText: 'Continue the work.' });
                     if (scenario === 'stop during repair') {
                         const first = await Promise.race([
@@ -316,12 +618,98 @@ describe('Broker streaming generation', () => {
                         expect(requests[2]?.messages).not.toContainEqual({ role: 'assistant', content: null });
                     }
                 } finally {
+                    releaseFirstClause.resolve();
                     releaseRepair.resolve();
                     await manager.dispose();
                 }
             });
         },
     );
+
+    it.each(['silent', 'canceled'] as const)('keeps completed effects across a %s Action repair', async outcome => {
+        const send = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please continue.' } };
+        const invalid = { t: 'listSessions', args: { limit: 'not-a-number' } };
+        const receipt = { ok: true, localId: 'original-send-receipt' };
+        const repairRequested = createDeferred<void>();
+        const releaseRepair = createDeferred<void>();
+        const requests: { messages: { role: string; tool_call_id?: string; content: string }[] }[] = [];
+        await withUpstream(async (req, res) => {
+            const bytes: Buffer[] = [];
+            for await (const chunk of req) bytes.push(chunk);
+            requests.push(JSON.parse(Buffer.concat(bytes).toString()));
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            const round = requests.length;
+            if (round <= 2 || (round === 3 && outcome === 'canceled')) {
+                const action = round === 1 ? send : round === 2 ? invalid : { ...invalid, args: { limit: 'still-invalid' } };
+                res.end(sse(chat({ tool_calls: [{ index: 0,
+                    id: round === 1 ? 'sent' : round === 2 ? 'rejected' : 'rejected-again', type: 'function', function: {
+                        name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action),
+                    },
+                }] }, 'tool_calls')) + sse('[DONE]'));
+            } else if (round === (outcome === 'canceled' ? 4 : 3)) {
+                repairRequested.resolve();
+                if (outcome === 'canceled') await releaseRepair.promise;
+                res.end(sse(chat({}, 'stop')) + sse('[DONE]'));
+            } else {
+                res.end(sse(chat({ content: 'Ready again.' }, 'stop')) + sse('[DONE]'));
+            }
+        }, async endpointUrl => {
+            const direct = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+                route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+                modelId: 'selected-model',
+                request: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture' }),
+                tools,
+            }));
+            const manager = new VoiceAgentManager({
+                createRuntime: () => createBackgroundTaskRuntime('direct-voice', async () => {
+                    throw new Error('Expected the direct Voice stream');
+                }, direct),
+            });
+            try {
+                const { voiceAgentId } = await manager.start({
+                    backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+                    chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
+                    idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+                });
+                const first = await manager.sendTurn({ voiceAgentId, userText: 'Send the request.' });
+                expect(first.actions).toEqual([send]);
+                const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: formatVoiceToolResultsFollowUp({
+                    toolResults: first.actions!.map(action => ({ ...action, result: receipt })),
+                }) });
+                await repairRequested.promise;
+                if (outcome === 'canceled') {
+                    await expect(manager.cancelTurnStream({ voiceAgentId, streamId })).resolves.toEqual({ ok: true });
+                    releaseRepair.resolve();
+                } else {
+                    let cursor = 0;
+                    for (;;) {
+                        const page = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+                        if (page.done) {
+                            expect(page.terminalEvent).toMatchObject({ t: 'voice_output', output: { kind: 'turn_final' } });
+                            break;
+                        }
+                        cursor = page.nextCursor;
+                    }
+                }
+                await expect(manager.sendTurn({ voiceAgentId, userText: 'What happened earlier?' }))
+                    .resolves.toEqual({ assistantText: 'Ready again.' });
+                expect(requests).toHaveLength(outcome === 'canceled' ? 5 : 4);
+                const repair = requests.at(-2)!.messages;
+                expect(repair.filter(message => message.role === 'tool').map(message => message.tool_call_id)).toEqual(
+                    outcome === 'canceled' ? ['sent', 'rejected', 'rejected-again'] : ['sent', 'rejected'],
+                );
+                const next = requests.at(-1)!.messages;
+                expect(next.filter(message => message.role === 'tool')).toEqual([
+                    { role: 'tool', tool_call_id: 'sent', content: JSON.stringify(receipt) },
+                ]);
+                expect(JSON.stringify(next)).not.toContain('not-a-number');
+                expect(next).not.toContainEqual(repair.at(-1));
+            } finally {
+                releaseRepair.resolve();
+                await manager.dispose();
+            }
+        });
+    });
 
     it('sends fresh pictures only for a probed picture model across the attached Runner relay', async () => {
         const bodies: unknown[] = [];
@@ -434,8 +822,10 @@ describe('Broker streaming generation', () => {
             const request = fixture.protocol === 'openai-responses' ? bindManagedBackgroundTaskBrokerRequest({
                 endpointUrl, signal,
                 request: async input => {
+                    const requestSignal = input.signal;
+                    if (!(requestSignal instanceof AbortSignal)) throw new TypeError('Expected the managed request to carry a Node AbortSignal');
                     const response = await local(input.pathAndQuery, { method: input.method, headers: input.headers,
-                        body: Buffer.from(input.body ?? []), signal: input.signal });
+                        body: Buffer.from(input.body ?? []), signal: requestSignal });
                     return { ok: response.ok, status: response.status, statusText: response.statusText,
                         headers: Object.fromEntries(response.headers), body: response.body };
                 },
@@ -588,6 +978,13 @@ describe('Broker streaming generation', () => {
             expect(next.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('What did you do?') });
             expect(next.at(-1)?.content).toContain('The sharing context has changed.');
             expect(next.at(-1)?.content).not.toContain('VOICE_TOOL_RESULTS_JSON');
+            expect(next.map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'user']);
+            const originalPrompt = bodies[0]?.messages[0]?.content;
+            expect(next[0]?.content).toBe(originalPrompt);
+            // The original seed and the previous user words belong to the
+            // committed exchange, leaving only this utterance and its context.
+            expect(String(next.at(-1)?.content)).not.toContain('Ask the Session to run the tests.');
+            expect(String(next.at(-1)?.content).length).toBeLessThan(200);
         },
     );
 

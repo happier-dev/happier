@@ -25,6 +25,7 @@ import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
+import type { TriggerFormValue } from './sessionTriggerForm';
 
 const lastMonth = (at: number) => previousCalendarMonth(at, 'UTC')!;
 const monthField = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.root.findByType(HappierInputField);
@@ -93,7 +94,10 @@ afterEach(async () => {
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ hasTranslation: key => key.startsWith('settingsPlugins.eventAutomationComposer.sourceStatusCode.plugin_') });
+    const { en: reminders } = await import('@/text/translations/sessionReminderTranslations.shared');
+    const text = createTextModuleMock({ hasTranslation: key => key.startsWith('settingsPlugins.eventAutomationComposer.sourceStatusCode.plugin_') });
+    return { ...text, t: (key: string, params?: Record<string, unknown>) => key === 'sessionsList.reminders.futureTimeRequired'
+        ? reminders.futureTimeRequired : text.t(key, params) };
 });
 // The portal is a platform boundary; keep the trigger form and its typed fields real.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -720,45 +724,6 @@ describe('Run a workflow trigger inputs', () => {
         });
     });
 
-    it('offers only Retry for a hosted schedule the Home already saved', async () => {
-        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
-        const { formatTriggerSummary } = await import('./formatTriggerSummary');
-        const { formatOnceScheduleInstant } = await import('./triggerSchedule');
-        const { readScheduleWhen } = await import('./sessionTriggerForm');
-        const edited = { kind: 'interval', everyMs: 3_600_000, scheduleExpr: null, timezone: null } as const;
-        const saved = { ...edited, everyMs: 1_800_000 };
-        const startsAt = Date.now() - 3_600_000;
-        const retry = vi.fn<() => Promise<void | false>>().mockResolvedValueOnce(false).mockResolvedValueOnce(undefined);
-        const create = vi.fn<ExistingTriggerSubmit>().mockResolvedValue(false);
-        const close = vi.fn();
-        const anchorRef = React.createRef<View>();
-        const prefix = 'hosted-create';
-        const editor = (committedSchedule?: React.ComponentProps<typeof TriggerPopover>['committedSchedule']) =>
-            <TriggerPopover testID={prefix} anchorRef={anchorRef} onRequestClose={close} whenKinds={['schedule']}
-                sessionId={null} showThen={false} initial={null} initialWhen={readScheduleWhen(edited)}
-                workflowOptions={[]} onSubmit={create} committedSchedule={committedSchedule} />;
-        const screen = await renderScreen(editor());
-        const period = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === `${prefix}-period`);
-        expect(period()).toBeDefined();
-        await screen.pressByTestIdAsync(`${prefix}-submit`);
-        expect(create).toHaveBeenCalledTimes(1);
-        expect(close).not.toHaveBeenCalled();
-        expect(period()).toBeDefined();
-
-        await screen.update(editor({ schedule: saved, startsAt, retry }));
-        expect(period()).toBeUndefined();
-        expect(screen.findByTestId(`${prefix}-committed-schedule`)).not.toBeNull();
-        expect(screen.getTextContent()).toContain(formatTriggerSummary({ kind: 'schedule', schedule: saved }));
-        expect(screen.getTextContent()).toContain(formatOnceScheduleInstant(startsAt));
-        await screen.pressByTestIdAsync(`${prefix}-submit`);
-        expect(retry).toHaveBeenCalledTimes(1);
-        expect(close).not.toHaveBeenCalled();
-        await screen.pressByTestIdAsync(`${prefix}-submit`);
-        expect(retry).toHaveBeenCalledTimes(2);
-        expect(close).toHaveBeenCalledTimes(1);
-        expect(create).toHaveBeenCalledTimes(1);
-    });
-
     it.each(['expression', 'interval'] as const)('edits a retained %s schedule through its mounted control', async kind => {
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
@@ -902,6 +867,129 @@ describe('Run a workflow trigger inputs', () => {
         expect(screen.findByTestId('when-choice-when:schedule')).not.toBeNull();
         await screen.pressByTestIdAsync('when-choice-when:pluginEvent');
         expect(screen.findByTestId('when-choice-configure-event')).not.toBeNull();
+    });
+
+    it('names the selected notification sender and clears the names for an unreadable connection', async () => {
+        const { renderHook } = await import('@/dev/testkit');
+        const { useNotifyMeChannelOptions } = await import('./useTriggerThenOptions');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const { NotificationDestinationSelectionV1Schema } = await import('@happier-dev/channels-protocol/v1');
+        const profile = await home.addHome({ name: 'Named channels', serverUrl: 'https://named-channels.test',
+            accountId: 'account-a', currentAccount: true, serverIdentityId: 'srv_named-channels' });
+        serverId = resolveServerProfileScopeIdForIdentifier(profile);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        publishAppliedActiveServerRuntimeAvailability(true);
+        const scope = { serverId, accountId: 'account-a' };
+        getStorage().setState({ profileScope: scope, settingsScope: scope });
+        home.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
+        const channel = { value: 'test.channel.read/alerts', label: 'Mail' };
+        const boundary = await answerExternalActionAccountForHome(home, serverId, {
+            machineId: 'notification-machine', actionId: 'action.options.resolve', tokenEpoch: 0,
+            execute: () => ({ actionId: null, fieldPath: null,
+                optionsSourceId: 'notifications.channels.available', options: [channel] }),
+        });
+        await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({
+            id: boundary.machine.id, accountId: scope.accountId, machine: { activeAt: Date.now() },
+        })]);
+        home.answer(serverId, '/v1/machines', { body: [boundary.machine] });
+        const { CHANNELS_PLUGIN_ID, CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1,
+            CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } = await import('@happier-dev/channels-protocol/v1');
+        const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
+        const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+        const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+        const { CHANNELS_PLUGIN, PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/channels/src/manifest');
+        const { CHANNEL_STATE_COLLECTION, CHANNEL_DELIVERIES_COLLECTION } =
+            await import('../../../../../../packages/plugins/channels/src/collections');
+        const { MemoryCollection } = await import('../../../../../../packages/plugins/channels/src/testkit/memoryCollection');
+        const { createCurrentConversationConnectionFixture } =
+            await import('../../../../../../packages/plugins/channels/src/testkit/currentConnectionFixture');
+        type JsonValue = import('@happier-dev/plugin-sdk').JsonValue;
+        const state = new MemoryCollection<Record<string, JsonValue>>();
+        const deliveries = new MemoryCollection<Record<string, JsonValue>>();
+        for (const [connectionId, label] of [['connection-1', 'Side Mail'], ['connection-2', 'Studio Mail']] as const) {
+            await state.put(createCurrentConversationConnectionFixture({ connectionId, authority: {
+                providerPluginId: 'test.channel.read', providerContributionSelection: { contributionId: 'fixture' },
+                providerSetupInput: {}, credentialRef: null, providerConnectionKey: 'mailbox', providerConfig: {},
+                routingIdentityKey: 'r'.repeat(43), integrationPrincipal: { id: 'principal-' + connectionId, label }, authorityEpoch: 1,
+                transportOrigin: { serverIdentityId: 'srv_named-channels', materializationRef: {
+                    pluginId: 'test.channel.read', machineId: boundary.machine.id, materializationId: 'test-provider',
+                } },
+            } }), { expectedRevision: 'absent' });
+        }
+        const storage = { account: { collection: ({ id }: { id: string }) => {
+            if (id === CHANNEL_STATE_COLLECTION.id) return state;
+            if (id === CHANNEL_DELIVERIES_COLLECTION.id) return deliveries;
+            throw new Error('Unexpected Channels collection');
+        } } } as unknown as import('@happier-dev/plugin-sdk').PluginServices['storage'];
+        const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: CHANNELS_PLUGIN, services: { storage } });
+        onTestFinished(() => kit.dispose());
+        const identity = { pluginId: CHANNELS_PLUGIN_ID, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList };
+        const machineId = boundary.machine.id;
+        const sourceCustody = { kind: 'bundled_first_party' as const,
+            packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'channels-build' } };
+        const executionOrigin = { serverIdentityId: 'srv_named-channels',
+            sourceRef: { machineId, pluginId: CHANNELS_PLUGIN_ID, sourceCustody } };
+        const installedPackagesById = { [CHANNELS_PLUGIN_ID]: {
+            id: CHANNELS_PLUGIN_ID, displayName: 'Channels', version: '1.0.0', enabled: true,
+            source: { kind: 'bundled' as const, locator: CHANNELS_PLUGIN_ID }, occurrenceId: 'channels-install',
+            executionOrigin, sourceCustody, declaresContributionPoints: false,
+        } };
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById,
+            actionsById: { [buildQualifiedPluginContributionKey(identity)]: {
+                id: identity.localId, pluginId: identity.pluginId, title: 'List connections',
+                scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' },
+                dangerLevel: 'safe', readOnly: true, available: true, occurrenceId: 'channels-install', executionOrigin,
+                authorization: { generation: { targetGeneration: 'channels-install', desiredGeneration: 'channels-install',
+                    appliedGeneration: 'channels-install' }, resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] },
+            } } });
+        const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const union = unionPluginUiProjections([{ machineId, serverId, serverIdentityId: 'srv_named-channels',
+            selectableExecutionOrigins: [executionOrigin], phase: 'current', interactionEnabled: true,
+            projection: { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: projection.actionsById, installedPackagesById } }],
+        new Map([[CHANNELS_PLUGIN_ID, executionOrigin]]));
+        onTestFinished(publishCommittedAppShellPluginUiProjection(() => union.pluginUiProjection));
+        machineRpc.mockImplementation(request => {
+            if (request.method === `${machineId}:${RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ}`) {
+                const { inputSchema, resultSchema } = CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionList;
+                return { ok: true, inputSchema, outputSchema: resultSchema };
+            }
+            if (request.method === `${machineId}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
+                return { protocolVersion: 1, projection };
+            }
+            throw new Error('Unexpected Channels fixture RPC ' + request.method);
+        });
+        // Only the daemon transport is substituted. The reply is produced by the registered Channels Action.
+        const connectionsRead = vi.fn(async (raw: unknown) => {
+            const { action, input } = ActionInvokeInputSchema.parse(raw);
+            expect(action).toEqual(identity);
+            return kit.invokeAction(identity.localId, input as JsonValue, {
+                surface: 'ui', requesterAccount: { accountId: scope.accountId, displayName: 'Morgan' },
+            });
+        });
+        await answerExternalActionAccountForHome(home, serverId, {
+            machineId, actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'optional',
+            execute: (input, context) => connectionsRead(context.invocation?.selectedActionInput?.input ?? input),
+        });
+        const select = (connectionId: string) => NotificationDestinationSelectionV1Schema.parse({
+            channelId: channel.value,
+            destination: { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: 'recipient' } },
+        });
+        const hook = await renderHook(selected => useNotifyMeChannelOptions(true, undefined, selected), {
+            initialProps: select('connection-2'),
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().result).toMatchObject({
+            kind: 'ready', options: [{ ...channel, accountName: 'Studio Mail', ownerName: 'Morgan' }],
+        }));
+        await hook.rerender(select('connection-3'));
+        await waitForHomeGovernance(() => expect(connectionsRead).toHaveBeenLastCalledWith({
+            action: identity, input: { connectionId: 'connection-3' }, expectedContributorOccurrenceId: 'channels-install',
+        }));
+        expect(hook.getCurrent().result).toStrictEqual({ kind: 'ready', options: [channel] });
     });
 
     it('shows a refused Send to read and retries without losing the Notify me draft', async () => {
@@ -1155,6 +1243,54 @@ describe('Run a workflow trigger inputs', () => {
         expect(isInvalid('0 10 * * 1-5')).toBe(false);
         expect(screen.getTextContent()).not.toContain(invalid);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflows.triggers.popover.nextOccurrence'));
+    });
+
+    it.each([
+        ['https://api.happier.dev', undefined, 'workflows.triggers.custody.refusals.scheduleNeedsEncryption'],
+        ['https://api.happier.dev', { kind: 'preset', homeId: 'home', presetId: 'preset' }, 'workflows.problem.generic'],
+        ['https://own-home.test', undefined, 'workflows.problem.generic'],
+    ] as const)('says that a refused schedule needs encryption only on Happier Cloud and for a computer (%s, %o)', async (serverUrl, sessionPlacement, reason) => {
+        const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+        const homeId = await home.addHome({ name: 'Schedule Home', serverUrl, accountId: 'account-a' });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        home.answer(homeId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        getStorage().setState({ profileScope: { serverId: homeId, accountId: 'account-a' }, settingsScope: { serverId: homeId, accountId: 'account-a' } });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const screen = await renderScreen(<TriggerPopover testID="refused-schedule" anchorRef={React.createRef()}
+            accountLifetime={captureActiveServerAccountScopeLifetime()}
+            onRequestClose={vi.fn()} whenKinds={['schedule']} sessionId={null} serverId={homeId} sessionPlacement={sessionPlacement}
+            initial={{ when: { kind: 'schedule', expression: '0 9 * * *', timezone: null,
+                schedule: { repeat: 'daily', hour: 9, minute: 0, day: 1 } }, enabled: true,
+                then: { kind: 'notifyMe', title: '', message: 'Release reminder', channels: [] } }}
+            workflowOptions={[]} onSubmit={vi.fn<ExistingTriggerSubmit>().mockRejectedValue(
+                new WorkflowActionError({ message: 'refused', rawCode: 'broker_operation_unavailable' }))} />);
+        await screen.pressByTestIdAsync('refused-schedule-submit');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(reason));
+    });
+
+    it('says to choose a future time when the Home refuses a saved Workflow trigger', async () => {
+        const { normalizeWorkflowActionThrownError } = await import('@happier-dev/protocol/actions/executor/workflowAccountActions');
+        const { AutomationApiError } = await import('@/sync/api/automations/automationApiError');
+        const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+        const { readScheduleWhen } = await import('./sessionTriggerForm');
+        const onRequestClose = vi.fn();
+        const screen = await renderScreen(<TriggerPopover testID="saved-once" anchorRef={React.createRef()}
+            onRequestClose={onRequestClose} whenKinds={['schedule']} sessionId={null} showThen={false}
+            initial={{ when: readScheduleWhen({ kind: 'once', scheduledAt: Date.now() + 60_000 }), enabled: true,
+                then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+            workflowOptions={[]} onDelete={vi.fn(async () => {})} onSubmit={async () => {
+                // The selected time passes at the Home after the App sends Save.
+                const failure = normalizeWorkflowActionThrownError(new AutomationApiError({
+                    status: 400, code: 'automation_once_time_in_past',
+                }));
+                throw new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, failure });
+            }} />);
+        await screen.pressByTestIdAsync('saved-once-submit');
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain('Choose a time in the future.');
+            expect(screen.getTextContent()).not.toContain('workflows.readState.storageBody');
+        });
+        expect(onRequestClose).not.toHaveBeenCalled();
     });
 
     it('stops promising the saved occurrence when the schedule draft changes', async () => {
@@ -1921,6 +2057,18 @@ describe('Run a workflow trigger inputs', () => {
                 expect(screen.findAllByType(WebAlertModal).length).toBe(0);
             } else expect(screen.findAllByType(WebAlertModal).length).toBe(0);
         });
+    it('says that steps run without asking only where the trigger runs steps', async () => {
+        const { createDefaultWhen } = await import('./sessionTriggerForm');
+        const render = (then: TriggerFormValue['then']) => renderScreen(<TriggerPopover testID="asks" anchorRef={React.createRef()}
+            onRequestClose={vi.fn()} whenKinds={['schedule']} sessionId={null} initial={{ when: createDefaultWhen('schedule'), enabled: true, then }}
+            workflowOptions={[]} onSubmit={vi.fn<ExistingTriggerSubmit>(async () => {})} />);
+        const workflow = await render({ kind: 'runWorkflow', ref: null, inputs: {} });
+        expect(workflow.findByTestId('asks-steps-dont-ask')).not.toBeNull();
+        await workflow.unmount();
+        const reminder = await render({ kind: 'notifyMe', title: 'Report', message: 'Ready to read', channels: [] });
+        expect(reminder.findByTestId('asks-send-to')).not.toBeNull();
+        expect(reminder.findByTestId('asks-steps-dont-ask')).toBeNull();
+    });
     it('points the trigger form back to its resolved anchor', async () => {
         const screen = await renderScreen(<TriggerPopover testID="anchored-trigger" anchorRef={React.createRef()}
             onRequestClose={vi.fn()} whenKinds={['turnEnds']} sessionId="session-1" initial={null}

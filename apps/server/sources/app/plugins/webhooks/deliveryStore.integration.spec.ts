@@ -107,6 +107,7 @@ import { emitPluginWebhookDeliveryCommittedWakeV1 } from "./wake";
 import { createInitialPluginWebhookCredentialV1, rotatePluginWebhookCredentialV1 } from "./credentialStore";
 import { claimPluginWebhookDeliveryV1 } from "./claimStore";
 import { discardPluginWebhookDeliveryV1, purgeExpiredPluginWebhookDeliveriesV1 } from "./retention";
+import { createSignedAccountContentBinding, createWaitingComputerFixture, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { RELEASE_FACTS, seedCurrentTarget, SERVER_IDENTITY_ID } from './deliveryStore.testkit';
 
 const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
@@ -596,16 +597,12 @@ describe("plugin webhook durable delivery admission", () => {
         const { account, route, endpoint } = await seedCurrentTarget("telegram_secret_token_v1");
         const contentKey = mode === "e2ee" ? tweetnacl.box.keyPair() : null;
         if (contentKey) {
-            const signing = tweetnacl.sign.keyPair();
-            await db.account.update({ where: { id: account.id }, data: {
-                encryptionMode: "e2ee",
-                publicKey: Buffer.from(signing.publicKey).toString("hex"),
-                contentPublicKey: Buffer.from(contentKey.publicKey),
-                contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: signing.secretKey,
-                    contentPublicKey: contentKey.publicKey,
-                })),
-            } });
+            const recoverySecret = tweetnacl.randomBytes(32);
+            await db.account.update({ where: { id: account.id }, data: { encryptionMode: "e2ee",
+                ...createSignedAccountContentBinding(contentKey.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
+            // A computer that waits for the new key drops what it can't open, so deliveries stay on the old key until then.
+            await createWaitingComputerFixture(account.id);
+            await enrollE2eeFixtureAccount(account.id, recoverySecret);
         }
         const { controller, managed } = await seedStoppedWakeTarget(account.id, wakeEnabled, power);
         if (notice) {
@@ -766,13 +763,17 @@ describe("plugin webhook durable delivery admission", () => {
         } });
         await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null } });
         const secret = "telegram-group-test";
+        const env: NodeJS.ProcessEnv = {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+        };
         process.env.HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX = "20";
         await createInitialPluginWebhookCredentialV1({ routeId: route.id, credentialVersionId: "telegram-credential", secret });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
         registerPluginWebhookIngressRoute(app, {
-            env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
+            env,
             distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
         });
         const message = {
@@ -795,6 +796,7 @@ describe("plugin webhook durable delivery admission", () => {
                 expect((await post(1002, { message_thread_id: topic + 1 })).statusCode).toBe(202);
             }
             await expectHostedDeliveryEffects(account.id, managed.id, 0);
+            env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN = "https://private-broker.example.test";
             expect((await post(1003)).statusCode).toBe(202);
             await expectHostedDeliveryEffects(account.id, managed.id, 1);
             const firstWake = await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
@@ -1244,7 +1246,7 @@ describe("plugin webhook durable delivery admission", () => {
             expect(new Headers(request instanceof Request ? request.headers : init?.headers).get("authorization")).toBe(`Bearer ${apiKey}`);
             const id = url.pathname.split("/").at(-1);
             return Response.json({
-                object: "email", id, from: id === "a1" ? "forged@example.test" : sender,
+                object: "email", id, from: id === "a1" || id === "b2" ? "forged@example.test" : sender,
                 to: [id === "a4" || id === "a5" ? renewedAddress : receivingAddress],
                 message_id: `<${id}@example.test>`, authentication: { dmarc: "pass" },
                 text: "private-fetched-body-fixture",
@@ -1273,6 +1275,11 @@ describe("plugin webhook durable delivery admission", () => {
             expectedRevision, ...(mode === "e2ee" ? { toMode: "plain" } : {}), storedContent: { t: "plain", v: stored },
         });
         const pair = (receivingAddress: string) => ({ [endpoint.id]: { mailbox, receivingAddress } });
+        const readEmailSelection = () => app.inject({
+            method: "POST", url: homeDomainActionPathForMethod("secrets.shared.hostedCredentials.list", "POST"),
+            headers: { "x-test-user-id": account.id },
+            payload: { purpose: "cloud_session", ref, cloudSessionEmailEndpointId: endpoint.id },
+        });
         const wakeChange = () => db.accountChange.findUnique({ where: { accountId_kind_entityId: {
             accountId: account.id, kind: "account", entityId: managed.id,
         } } });
@@ -1297,10 +1304,24 @@ describe("plugin webhook durable delivery admission", () => {
             expect((await post("a2")).statusCode).toBe(503);
             await expectHostedDeliveryEffects(account.id, managed.id, 4, false);
             vi.stubEnv("HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN", "https://private-broker.example.test");
+            const listed = await readEmailSelection();
+            expect(listed.statusCode, listed.body).toBe(200);
+            expect.soft(listed.json()).toMatchObject({
+                cloudSessionEmail: { kind: "available", endpoint: { mailbox, receivingAddress } },
+            });
+            vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://api.happier.dev");
+            try {
+                const cloud = await readEmailSelection();
+                expect(cloud.statusCode, cloud.body).toBe(200);
+                expect(cloud.json()).toMatchObject({ cloudSessionEmail: { kind: "unsupported" } });
+                const denied = await update(2, { ...grant, cloudSessionEmailEndpoints: pair(renewedAddress) });
+                expect(denied.statusCode, denied.body).toBe(400);
+            } finally {
+                vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", undefined);
+            }
             expect((await post("b2")).statusCode).toBe(202);
-            vi.stubEnv("HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN", undefined);
             await expectHostedDeliveryEffects(account.id, managed.id, 5, false);
-            expect(fetchResend).toHaveBeenCalledTimes(2);
+            expect.soft(fetchResend).toHaveBeenCalledTimes(3);
             fetchResend.mockResolvedValueOnce(new Response(null, { status: 429 }));
             expect((await post("a2")).statusCode).toBe(503);
             fetchResend.mockRejectedValueOnce(new TypeError("fetch failed"));
@@ -1308,7 +1329,7 @@ describe("plugin webhook durable delivery admission", () => {
             await expectHostedDeliveryEffects(account.id, managed.id, 5, false);
             expect((await post("a2")).statusCode).toBe(202);
             await expectHostedDeliveryEffects(account.id, managed.id, 5, true);
-            expect(fetchResend).toHaveBeenCalledTimes(5);
+            expect(fetchResend).toHaveBeenCalledTimes(6);
             const firstWake = await wakeChange();
             expect((await post("a2", "evt-new-id")).statusCode).toBe(202);
             await expect(wakeChange()).resolves.toEqual(firstWake);
@@ -1403,7 +1424,7 @@ describe("plugin webhook durable delivery admission", () => {
             expect(withdrawn.statusCode, withdrawn.body).toBe(200);
             expect((await post("a3")).statusCode).toBe(202);
             await expect(wakeChange()).resolves.toEqual(renewedWake);
-            expect(fetchResend).toHaveBeenCalledTimes(8);
+            expect(fetchResend).toHaveBeenCalledTimes(9);
             expect(JSON.stringify(await db.pluginWebhookDelivery.findMany({ select: { payload: true } }))).not.toContain("private-fetched-body-fixture");
         } finally {
             vi.unstubAllGlobals();

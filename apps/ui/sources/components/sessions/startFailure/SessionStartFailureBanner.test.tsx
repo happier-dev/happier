@@ -178,11 +178,31 @@ describe('SessionStartFailureBanner', () => {
                 const row = Object.values(history?.messagesById ?? {}).find(message =>
                     message.kind === 'agent-text' && message.meta?.runtimeIssueHasNativeReason);
                 if (row?.kind !== 'agent-text') throw new Error('Expected the stored startup failure row');
-                const historyText = resolveTranscriptMessageDisplayText(row).text;
+                const historyText = resolveTranscriptMessageDisplayText(row, { ownerAccountId: undefined }).text;
                 expect(historyText).toContain(summary);
                 expect(historyText).not.toContain(output);
             } finally { await screen.unmount(); }
         } finally { storage.setState({ sessionMessages, sessions }); }
+    });
+
+    it.each(['client_start', 'turn_start', 'turn'] as const)('offers Choose model after losing the shared model at %s', async (phase) => {
+        const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+            code: 'session_team_credential_binding_rejected', source: 'team_credential',
+            failureCause: { phase, failureReason: 'permission_denied', providerErrorCode: 'access_removed' } });
+        expect(resolveSessionStartFailureNotice({ issue, sessionActive: true })).toBeNull();
+        expect(resolveSessionStartFailureNotice({ issue, sessionActive: false, modelModeUpdatedAt: 2 })).toBeNull();
+        const notice = resolveSessionStartFailureNotice({ issue, sessionActive: false });
+        expect(notice).not.toBeNull();
+        const chooseModel = vi.fn();
+        const screen = await renderScreen(<SessionStartFailureBanner
+            notice={notice!} retry={{ run: vi.fn(), busy: false }} chooseModel={chooseModel} />);
+        expect(screen.getTextContent()).toContain(t('session.startFailure.teamCredentialBinding.access_removed'));
+        const action = screen.findByTestId('session-start-failure-choose-model');
+        expect(action?.props.accessibilityLabel).toBe(t('session.providerBinding.chooseModelAction'));
+        await pressTestInstanceAsync(action);
+        expect(chooseModel).toHaveBeenCalledOnce();
+        expect(screen.findByTestId('session-start-failure-retry')).toBeNull();
+        await screen.unmount();
     });
 
     it('opens the existing model picker for a model-required refusal, offering no action without a writable composer', async () => {
@@ -213,6 +233,16 @@ describe('SessionStartFailureBanner', () => {
         expect(screen.getTextContent()).toContain('Runner daemon authority is unavailable');
         await pressTestInstanceAsync(screen.findByTestId('session-start-failure-retry'));
         expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a cause its message already says to that message, and keeps its own title, step and Technical details', async () => {
+        const screen = await renderScreen(<SessionStartFailureBanner notice={{ ...notice, causeStatedByMessage: true }}
+            retry={{ run: vi.fn(), busy: false }} />);
+        expect(screen.getTextContent()).toContain(t('session.startFailure.title'));
+        expect(screen.getTextContent()).not.toContain(notice.message);
+        expect(screen.findByTestId('session-start-failure-retry')).not.toBeNull();
+        await pressTestInstanceAsync(screen.findByTestId('transcript-event-runtime-issue-details-toggle'));
+        expect(screen.getTextContent()).toContain(notice.code);
     });
 
     it('offers no action that cannot run', async () => {

@@ -221,12 +221,15 @@ export async function getSessionManagerOptions(input: Readonly<{
     });
 }
 
-async function mutateSessionManagerInTx(tx: Tx, input: SessionManagerSetInput, createdChild: boolean): Promise<SessionManagerSetResult> {
-    // Every existing-child mutation takes the Home fence before *any* read.
-    if (!createdChild) await acquireSessionManagerHomeFenceInTx(tx);
+async function lockManagerEndpointsInTx(tx: Tx, input: SessionManagerSetInput) {
     await acquireSessionAccountCursorLocksInTx(tx, [input.sessionId,
         ...(input.expectedManagerSessionId ? [input.expectedManagerSessionId] : []),
         ...(input.managerSessionId ? [input.managerSessionId] : [])]);
+}
+
+async function mutateSessionManagerInTx(
+    tx: Tx, input: SessionManagerSetInput, birth?: Readonly<{ requestedManagerSessionId: string | null }>,
+): Promise<SessionManagerSetResult> {
     const child = await tx.session.findUnique({ where: { id: input.sessionId }, select: withSessionContentSelect(SOURCE_SELECT) }).then(decodeSessionStoredContent);
     if (!child) return forbidden('read');
     const existing = await readSessionManagerInTx(tx, input.sessionId);
@@ -238,18 +241,18 @@ async function mutateSessionManagerInTx(tx: Tx, input: SessionManagerSetInput, c
             ? { ok: true, sessionId: input.sessionId, managerSessionId: existing.destinationSessionId, attachedAt: existing.attachedAt.getTime() }
             : { ok: true, sessionId: input.sessionId, managerSessionId: null, attachedAt: null };
     }
-    if (!createdChild && input.managerSessionId !== null && await managerWouldCycleInTx(tx, input.sessionId, input.managerSessionId)) return { ok: false, error: 'manager_cycle' };
+    if (!birth && input.managerSessionId !== null && await managerWouldCycleInTx(tx, input.sessionId, input.managerSessionId)) return { ok: false, error: 'manager_cycle' };
     // The Session's existing projection timestamp also separates detach/reattach
     // in one clock tick; no relation incarnation or historical tombstone is added.
     const changedAt = new Date(Math.max(Date.now(), child.updatedAt.getTime() + 1, (existing?.attachedAt.getTime() ?? -1) + 1));
     // Fresh creation publishes the row returned by its constructor. It has no
     // previous attachment to separate and must not make that publication stale.
-    if (!createdChild) await tx.session.update({ where: { id: input.sessionId }, data: { updatedAt: changedAt }, select: { id: true } });
+    if (!birth) await tx.session.update({ where: { id: input.sessionId }, data: { updatedAt: changedAt }, select: { id: true } });
     if (input.managerSessionId === null) {
         await tx.sessionFollowEdge.deleteMany({ where: { relation: 'manager', sourceSessionId: input.sessionId } });
     } else {
         const selectedPolicy = input.policy ?? (await readAccountFollowCreationPreferencesInTx(tx, input.accountId)).managerPolicy;
-        const policy = createdChild && child.originKind === 'run_step' && child.originSessionId === input.managerSessionId
+        const policy = birth && child.originKind === 'run_step' && child.originSessionId === birth.requestedManagerSessionId
             ? narrowWorkflowStepFollowPolicyV1(selectedPolicy)
             : selectedPolicy;
         const policyJson = JSON.stringify(FollowPolicyV1Schema.parse(policy));
@@ -274,15 +277,54 @@ async function mutateSessionManagerInTx(tx: Tx, input: SessionManagerSetInput, c
 }
 
 export async function setSessionManagerInTx(tx: Tx, input: SessionManagerSetInput): Promise<SessionManagerSetResult> {
-    return mutateSessionManagerInTx(tx, input, false);
+    // Every existing-child mutation takes the Home fence before *any* read.
+    await acquireSessionManagerHomeFenceInTx(tx);
+    await lockManagerEndpointsInTx(tx, input);
+    return mutateSessionManagerInTx(tx, input);
 }
 export async function setSessionManager(input: SessionManagerSetInput): Promise<SessionManagerSetResult> {
     // The Home graph fence and ordered Account audience fence precede admission;
     // a queued Account publisher must not invalidate a Serializable snapshot.
     return inTx((tx) => setSessionManagerInTx(tx, input));
 }
-export async function attachCreatedSessionManagerInTx(tx: Tx, input: Omit<SessionManagerSetInput, 'expectedManagerSessionId'>): Promise<SessionManagerSetResult> {
-    return mutateSessionManagerInTx(tx, { ...input, expectedManagerSessionId: null }, true);
+export async function attachCreatedSessionManagerInTx(
+    tx: Tx, input: Omit<SessionManagerSetInput, 'expectedManagerSessionId'>, workflowManagerSessionId?: string,
+): Promise<SessionManagerSetResult> {
+    const attachment = { ...input, managerSessionId: workflowManagerSessionId ?? input.managerSessionId, expectedManagerSessionId: null };
+    await lockManagerEndpointsInTx(tx, attachment);
+    return mutateSessionManagerInTx(tx, attachment, { requestedManagerSessionId: input.managerSessionId });
+}
+
+/** Capture the existing step edges and their publication audience under the existing manager mutation fence. */
+export async function prepareWorkflowStepManagerHandoverInTx(tx: Tx, input: Readonly<{
+    accountId: string; runId: string; expectedRecipientSessionId: string; recipientSessionId: string;
+    authentication: SessionAccessAuthentication;
+}>) {
+    const { accountId, runId, expectedRecipientSessionId, recipientSessionId, authentication } = input;
+    await acquireSessionManagerHomeFenceInTx(tx);
+    const edges = expectedRecipientSessionId === recipientSessionId ? [] : await tx.sessionFollowEdge.findMany({
+        where: { relation: 'manager', destinationSessionId: expectedRecipientSessionId,
+            sourceSession: { accountId, originKind: 'run_step', originRunId: runId } },
+        select: { sourceSessionId: true, policyJson: true, setByAnotherPerson: true },
+        orderBy: { sourceSessionId: 'asc' },
+    });
+    const steps = edges.filter(hasSessionFollowSessionSource);
+    await acquireSessionAccountCursorLocksInTx(tx, [
+        expectedRecipientSessionId, recipientSessionId, ...steps.map(step => step.sourceSessionId),
+    ], [accountId]);
+
+    return async () => {
+        for (const step of steps) {
+            const result = await mutateSessionManagerInTx(tx, {
+                accountId, sessionId: step.sourceSessionId, managerSessionId: recipientSessionId,
+                expectedManagerSessionId: expectedRecipientSessionId, authentication,
+                policy: FollowPolicyV1Schema.parse(JSON.parse(step.policyJson)),
+                setByAnotherPerson: step.setByAnotherPerson,
+            });
+            if (!result.ok) return result;
+        }
+        return null;
+    };
 }
 export async function removeUnsafeSessionManagerEdgesForAccessChangeInTx(tx: Tx, input: Readonly<{ sessionId: string }>): Promise<number> {
     const { managers } = await readUnsafeSessionFollowAccessEdgesInTx(tx, [input.sessionId], 'manager');

@@ -8,6 +8,8 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 
+import { describeLeveledSettingStartRefusal } from '@/components/settings/levels/leveledSettingStartWords';
+import { readPlanChangeOwnerOnly } from '@/components/sessions/plans/offeredPlanAnswer';
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { readOpenSessionStopHoldFailure, tryShowSessionStopDaemonUnavailable, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
 import { getHomeSessionPictureFailureLabelKey, sessionInputFailureLabelKeys } from '@/components/sessions/pending/sessionInputFailureLabel';
@@ -34,6 +36,9 @@ function presentComposerFailure(error: unknown, message: string, fallback: strin
         if (code === 'session_access_forbidden') {
             return { reason: t(sessionInputFailureLabelKeys[code]), code };
         }
+        // Its own code may be a missing access; the sentence about the setting says more.
+        const setting = describeLeveledSettingStartRefusal(code, 'details' in error ? error.details : undefined);
+        if (setting && typeof code === 'string') return { reason: setting, code };
         if (homePicture && typeof code === 'string') {
             const pictureLabel = getHomeSessionPictureFailureLabelKey(code);
             if (pictureLabel) return { reason: t(pictureLabel), code };
@@ -53,6 +58,8 @@ function presentComposerFailure(error: unknown, message: string, fallback: strin
 /** What the composer knows about the computer this Session runs on. */
 export type ComposerSessionMachine = Readonly<{
     sessionMachineMissing: boolean;
+    /** The inactive Session presentation identifies its computer as deleted. */
+    sessionMachineDeleted?: boolean;
     openMachine?: () => void;
     retrySend?: () => void;
 }>;
@@ -70,18 +77,19 @@ function showComposerSendFailure(error: Readonly<{
     // A refusal from a computer that ran this Session and has since left the person's list means access was withdrawn.
     const machineRefused = MACHINE_REFUSAL_CODES.has(code)
         && (!cause.success || (cause.data.phase === 'rpc.admission.machine' && cause.data.errorCode === 'access_denied'));
-    const withdrawal = resolveMachineAccessWithdrawalCopy(
+    const deleted = session?.sessionMachineDeleted === true && (machineRefused || code === 'target_unavailable' || code === 'admission_unavailable');
+    const unavailable = deleted ? t('session.machineNoLongerAvailable') : resolveMachineAccessWithdrawalCopy(
         session?.sessionMachineMissing && machineRefused ? 'access_removed' : cause.data?.errorCode,
     );
     const asleep = cause.success && isMachineStartRequiredFailureCause(cause.data);
     const details = readSafeFailureDetails(error.details);
     const retry = code === 'session_input_target_unavailable' && details.retryable === true ? session?.retrySend : undefined;
     alertActionFailure({
-        ...(asleep ? { title: t('managedPower.asleep') } : {}),
+        ...(deleted ? { title: t('session.machineDeleted') } : asleep ? { title: t('managedPower.asleep') } : {}),
         // Its page has the Start, and says who may press it.
         recovery: asleep && session?.openMachine ? { label: t('runs.openMachine'), onPress: session.openMachine }
             : retry ? { label: t('common.retry'), onPress: retry } : undefined,
-        reason: withdrawal ? `${withdrawal} ${t('session.accessWithdrawnContinue')}${t('errors.sentenceEnd')}` : reason,
+        reason: unavailable ? `${unavailable} ${t('session.accessWithdrawnContinue')}${t('errors.sentenceEnd')}` : reason,
         code,
         context: { ...details,
             ...(cause.success ? { causePhase: cause.data.phase, causeCode: cause.data.errorCode } : {}) },
@@ -109,6 +117,12 @@ export function alertComposerError(error: unknown, stopRetry?: SessionStopRetryP
     if (holdFailure && error instanceof HappyError) {
         alertActionFailure({ ...holdFailure, code: error.code ?? null,
             requestId: error.requestId, failureCause: error.failureCause, context: readSafeFailureDetails(error.details) });
+        return;
+    }
+    const planRefusal = readPlanChangeOwnerOnly(error);
+    if (planRefusal) {
+        alertActionFailure({ reason: t('tools.exitPlanMode.planChangeOwnerOnly'), code: planRefusal.code ?? null,
+            failureCause: planRefusal.failureCause, requestId: planRefusal.requestId });
         return;
     }
     const fallback = getErrorMessage(error) || t('errors.failedToSendMessage');

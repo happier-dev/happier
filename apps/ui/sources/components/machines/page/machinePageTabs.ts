@@ -122,7 +122,9 @@ export const MACHINE_PAGE_TABS: readonly MachinePageTabEntry[] = [
         get BarAccessory() { return ProcessesBarAccessory; }, parseParams: raw => parseMachineProcessesParams(raw) },
     { id: 'storage', icon: 'hard-drives', titleKey: 'machineStorage.tab', get Body() { return MachineStorageTab; }, hiddenMode: 'activity',
         get BarAccessory() { return StorageTabBarAccessory; }, parseParams: parseStorageParams,
-        ownsScroll: params => params.id === 'storage' && params.page === 'suggestions' },
+        // Suggestions, and a kind's page (Agent sessions draws its own, which pages instead).
+        ownsScroll: params => params.id === 'storage' && (params.page === 'suggestions'
+            || (params.page === 'category' && params.categoryId !== undefined && params.categoryId !== 'agentSessions')) },
     { id: 'services', icon: 'stack', titleKey: 'machineServices.tab', get Body() { return MachineServicesHubTab; }, suspendWhenHidden: true, parseParams: parseServicesParams },
     { id: 'tools', icon: 'sparkle', titleKey: 'machineDetailPage.tabs.tools', get Body() { return MachineToolsTab; }, suspendWhenHidden: true, parseParams: () => TOOLS_PARAMS },
     { id: 'security', icon: 'shield-check', titleKey: 'machineDetailPage.subPages.security', get Body() { return MachineSecurityTab; }, suspendWhenHidden: true, parseParams: parseSecurityParams },

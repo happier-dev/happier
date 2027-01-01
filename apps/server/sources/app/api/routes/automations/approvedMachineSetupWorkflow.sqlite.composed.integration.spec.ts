@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
@@ -53,9 +54,9 @@ afterAll(async () => { if (harness) await harness.close(); });
 it('refuses a Use grantee Workflow Software Apply step at daemon ingress for missing Manage', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const actor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
-        installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+        installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
         operationProtocolCapabilitiesRevision: 1,
         metadata: encodePlainMachineStoredContent({ host: 'shared-setup', platform: 'linux', happyCliVersion: 'test',
@@ -117,17 +118,17 @@ it('refuses a Use grantee Workflow Software Apply step at daemon ingress for mis
 
 it('reads populated and explicitly empty lifecycle inventories in one full assignment poll each', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const identity = {
         version: 1 as const,
         installationId: randomUUID(),
         createdAt: Date.now(),
-        publicKey: encodeBase64(keys.publicKey, 'base64url'),
+        publicKey: encodeBase64(keys.secretKey.slice(32), 'base64url'),
         privateKey: encodeBase64(keys.secretKey, 'base64url'),
     };
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: account.id, active: true, metadata: '{}',
-        installationId: identity.installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        installationId: identity.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
     } });
     const token = await auth.createToken(account.id, undefined, {
         signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
@@ -182,11 +183,11 @@ it.each(['admission replay', 'stale Run key'] as const)('starts an encrypted Wai
         ...createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
             tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
     await enrollE2eeFixtureAccount(account.id, recoverySecret);
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const identity = { version: 1 as const, installationId: randomUUID(), createdAt: Date.now(),
-        publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
+        publicKey: encodeBase64(keys.secretKey.slice(32), 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: true,
-        installationId: identity.installationId, installationPublicKey: new Uint8Array(keys.publicKey), metadata: '{}' } });
+        installationId: identity.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), metadata: '{}' } });
     const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const encryption = { kind: 'available' as const, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material, witness: { mode: 'e2ee' as const, version: account.seq,
         contentKeyFingerprint: deriveAccountEncryptionMigrationKeyFingerprints(account).contentKeyFingerprint! } };
@@ -409,11 +410,11 @@ it.each(['admission replay', 'stale Run key'] as const)('starts an encrypted Wai
 it('starts the approved Setup child Run before an assignment exists and reads it independently of worker assignment', async () => {
     const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const foreign = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const identity = { version: 1 as const, installationId: randomUUID(), createdAt: Date.now(),
-        publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
+        publicKey: encodeBase64(keys.secretKey.slice(32), 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: true,
-        installationId: identity.installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        installationId: identity.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'setup', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/setup', happyHomeDir: '/home/setup/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
@@ -473,7 +474,7 @@ it('starts the approved Setup child Run before an assignment exists and reads it
             // An Account reader is not an executor. A different current local
             // installation must not need this Run's worker assignment to read it.
             const reader = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
-                metadata: '{}', installationId: identity.installationId, installationPublicKey: new Uint8Array(keys.publicKey) } });
+                metadata: '{}', installationId: identity.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
             const readClient = createWorkflowRunStorageClient({ token, serverHttpBaseUrl: 'http://setup-home.test',
                 createPublisherHeader: request => signPluginInstallationPublisherHeader({ ...request, identity, machineId: reader.id }) });
             const read = (operation: 'get' | 'wait', bearer = token) => {

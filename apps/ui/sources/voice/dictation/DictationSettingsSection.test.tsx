@@ -344,7 +344,7 @@ describe('DictationSettingsSection', () => {
     const controller = createVoiceDictationController({ getSettings, captureOwner: {
       startCapture: args => args.provider === 'hosted' ? unexpected() : capture.startCapture({ ...args, provider: args.provider }),
       stopCapture: args => args.provider === 'hosted' ? unexpected() : capture.stopCapture({ ...args, provider: args.provider }),
-      stopSession: capture.stopSession,
+      stopSession: sessionId => capture.stopSession(sessionId),
     }, transcribeRecordedAudio: unexpected, measureRecordedAudioBytes: unexpected, deleteRecordedAudio: unexpected });
     try {
       await controller.toggle('composer');

@@ -78,7 +78,11 @@ export function ClippedMarkdown(
     testID?: string;
     /** On the Markdown itself, inside the clip. */
     markdownTestID?: string;
-  }>,
+  }> &
+    Pick<
+      React.ComponentProps<typeof MarkdownView>,
+      'workspaceFileLinks' | 'onLinkPress'
+    >,
 ) {
   const { theme } = useUnistyles();
   const mutateLayout = useTranscriptRowLayoutMutation();
@@ -90,6 +94,8 @@ export function ClippedMarkdown(
       profile="document"
       selectable={props.selectable ?? false}
       textStyle={props.textStyle}
+      workspaceFileLinks={props.workspaceFileLinks}
+      onLinkPress={props.onLinkPress}
       {...(props.findBlockId === undefined
         ? {}
         : {

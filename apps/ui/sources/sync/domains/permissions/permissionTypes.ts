@@ -1,8 +1,10 @@
-import type { PermissionMode } from '@happier-dev/agents/permissions';
-import { PERMISSION_MODES } from '@happier-dev/agents/permissions';
-import { PERMISSION_INTENTS } from '@happier-dev/agents/types';
+import {
+    SESSION_PERMISSION_MODES as PERMISSION_MODES,
+    type SessionPermissionMode as PermissionMode,
+} from '@happier-dev/protocol/sessions/metadata/permission-modes';
+import { AGENT_PERMISSION_INTENTS_V1 as PERMISSION_INTENTS } from '@happier-dev/protocol/runtime/permissionIntentV1';
 
-export type { PermissionMode } from '@happier-dev/agents/permissions';
+export type { PermissionMode };
 
 // We keep the user-facing intents consistent across agents. Providers that cannot enforce
 // certain intents (e.g. Claude "read-only") are handled via effective-policy mapping.

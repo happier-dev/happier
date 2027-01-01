@@ -130,6 +130,7 @@ const EXACT: Readonly<Record<string, IdentityAdministrationFailureKind>> = Objec
     immutable_external_identity: 'immutable',
     identity_provider_issuer_immutable: 'immutable',
     unreadable: 'unreadable',
+    oidc_refresh_token_storage_unavailable: 'invalid',
     selection_required: 'invalid',
     validation_failed: 'invalid',
     invalid_parameters: 'invalid',
@@ -140,6 +141,7 @@ const EXACT: Readonly<Record<string, IdentityAdministrationFailureKind>> = Objec
     not_found: 'missing',
     forbidden: 'forbidden',
     broker_signer_unavailable: 'forbidden',
+    broker_not_configured: 'setup_required',
 });
 
 /**
@@ -204,6 +206,7 @@ const RECOVERY_BY_CODE: Readonly<Record<string, IdentityAdministrationRecovery>>
     home_authentication_policy_unavailable: 'contact_home_admin',
     home_policy_unavailable: 'contact_home_admin',
     workos_platform_unavailable: 'contact_home_admin',
+    broker_not_configured: 'contact_home_admin',
     directory_source_in_use: 'directory',
     external_group_binding_in_use: 'group_mappings',
 });
@@ -315,9 +318,13 @@ export function identityAdministrationFailureMessage(code: string, context?: 'ma
         if (code === 'identity_provider_unreadable') return t('identityAdministration.oidcConfigurationUnreadable');
     }
     switch (code) {
+        case 'broker_operation_outcome_uncertain':
         case 'outcome_unknown': return t('homeGovernance.errorOutcomeUnknown');
+        case 'identity_provider_credential_required': return t('identityAdministration.secretRequired');
         case 'broker_signer_unavailable': return t('identityAdministration.errorKeysOtherDevice');
         case 'broker_operation_unavailable': return t('identityAdministration.errorKeyServiceRefused');
+        case 'broker_not_configured': return t('identityAdministration.errorKeyServiceNotConnected');
+        case 'oidc_refresh_token_storage_unavailable': return t('identityAdministration.errorRefreshTokenStorage');
         case 'workos_organization_link_required': return t('identityAdministration.errorWorkosLinkRequired');
         case 'workos_portal_link_lost': return t('identityAdministration.workosPortalLinkLost');
         case 'team_archived': return t('teams.errors.archived');

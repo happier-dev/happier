@@ -18,6 +18,7 @@ import { MACHINE_SERVICE_USAGE_INTERVAL_MS } from '@happier-dev/protocol/actions
 const MINUTE_MS = MACHINE_SERVICE_USAGE_INTERVAL_MS;
 export const MACHINE_VITALS_LIVE_INTERVAL_MS = 2_000;
 const HOUR_MS = 60 * MINUTE_MS;
+const PLACEMENT_CAPACITY_WINDOW_MS = 2 * MINUTE_MS;
 
 type TimerHandle = Readonly<{ unref?: () => void }>;
 type SampleEvent = Readonly<{ sample: MachineVitalsSampleV1; minute?: MachineVitalsMinuteRecordV1 }>;
@@ -27,6 +28,10 @@ type SamplerSubscription = Readonly<
 >;
 
 export type MachineVitalsSamplerState = { state: 'reporting' } | Extract<MachineVitalsReaderResult, { state: 'unavailable' }>;
+export type MachinePlacementLoadLimits = Readonly<{
+    [Limit in keyof MachineResourcesPolicyV1['capacity']]?: MachineResourcesPolicyV1['capacity'][Limit] | null;
+}>;
+export type MachinePlacementCapacity = 'full' | 'room' | 'unreported';
 export interface MachineVitalsSamplerOptions {
     readers: MachineVitalsReader;
     readServiceUsage?: (automaticOnly?: boolean) => Promise<readonly MachineServiceUsageV1[]>;
@@ -52,6 +57,8 @@ export interface MachineVitalsSampler {
     state(): MachineVitalsSamplerState;
     isSampling(): boolean;
     isMonitoringOff(): boolean;
+    readPlacementCapacity(limits: MachinePlacementLoadLimits): MachinePlacementCapacity;
+    subscribePlacementRecovery(listener: () => void): () => void;
     setServiceAccountingDemand(needed: boolean): void;
     subscribeSampling(listener: () => void): () => void;
     /** Observe the published live point as soon as it enters the ring. */
@@ -103,6 +110,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     let running = false;
     let summaries = 0;
     let lives = 0;
+    let placementRecoveries = 0;
     let overviews = 0;
     let inotifyViewers = 0;
     let serviceLists = 0;
@@ -114,11 +122,50 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     let boundaryAt: number | null = null;
     let lastBucketMinute: number | null = null;
     let bucket: MachineVitalsSampleV1[] = [];
+    let capacityBaselineAt: number | null = null;
+    let capacityAverage: { cpu: number | null; freeMemory: number | null } | undefined;
+
+    function averagePlacementWindow(start: number, baseline: number) {
+        let cpu = 0;
+        let freeMemory = 0;
+        let hasCpu = true;
+        let hasMemory = true;
+        for (let index = ring.length - 1; index >= 0; index--) {
+            const { sample, monotonicAt } = ring[index];
+            if (monotonicAt <= start) break;
+            const previousAt = Math.max(baseline, ring[index - 1]?.monotonicAt ?? baseline);
+            if (sample.intervalMs > PLACEMENT_CAPACITY_WINDOW_MS || monotonicAt - previousAt > PLACEMENT_CAPACITY_WINDOW_MS) {
+                return { cpu: null, freeMemory: null };
+            }
+            // Samples close their observation interval. A Live viewer may shorten the next one.
+            const elapsed = monotonicAt - Math.max(start, previousAt);
+            if (sample.cpu.reported && sample.cpu.busyPct !== null) cpu += elapsed * sample.cpu.busyPct;
+            else hasCpu = false;
+            if (sample.memory.reported && sample.memory.totalBytes > 0) {
+                freeMemory += elapsed * (sample.memory.availableBytes * 100 / sample.memory.totalBytes);
+            } else hasMemory = false;
+        }
+        return { cpu: hasCpu ? cpu / PLACEMENT_CAPACITY_WINDOW_MS : null,
+            freeMemory: hasMemory ? freeMemory / PLACEMENT_CAPACITY_WINDOW_MS : null };
+    }
+
+    function readPlacementCapacity(limits: MachinePlacementLoadLimits): MachinePlacementCapacity {
+        const policy = readPolicy()?.capacity;
+        const newest = ring.at(-1);
+        if (!sampling || !policy || !newest || capacityBaselineAt === null) return 'unreported';
+        const start = newest.monotonicAt - PLACEMENT_CAPACITY_WINDOW_MS;
+        if (start < capacityBaselineAt || monotonicMs() - newest.monotonicAt >= PLACEMENT_CAPACITY_WINDOW_MS) return 'unreported';
+        capacityAverage ??= averagePlacementWindow(start, capacityBaselineAt);
+        const { cpu, freeMemory } = capacityAverage;
+        if ((cpu !== null && cpu > (limits.maximumCpuBusyPercent ?? policy.maximumCpuBusyPercent))
+            || (freeMemory !== null && freeMemory < (limits.minimumFreeMemoryPercent ?? policy.minimumFreeMemoryPercent))) return 'full';
+        return cpu === null || freeMemory === null ? 'unreported' : 'room';
+    }
 
     const samplingAllowed = () => {
         const monitoring = readPolicy()?.monitoring;
         return monitoring !== undefined && monitoring.mode !== 'off'
-            && (monitoring.mode === 'always' || lives + summaries + overviews + serviceLists > 0);
+            && (monitoring.mode === 'always' || lives + summaries + overviews + serviceLists + placementRecoveries > 0);
     };
     const isSampling = () => running && samplingAllowed();
     const isMonitoringOff = () => readPolicy()?.monitoring.mode === 'off';
@@ -277,6 +324,8 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 return;
             }
             if (result.state === 'unavailable') {
+                capacityBaselineAt = monotonicAt;
+                capacityAverage = undefined;
                 await readServiceAccounting(sampledAt, true);
                 changeState(result);
                 if (observedBoundary !== undefined) {
@@ -297,6 +346,8 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             if (!isDeepStrictEqual(host, result.host)) host = result.host;
             ring.push({ sample: point, monotonicAt });
             while (ring.length && ring[0].monotonicAt <= monotonicAt - HOUR_MS) ring.shift();
+            capacityBaselineAt ??= monotonicAt;
+            capacityAverage = undefined;
             minutePending = observedBoundary !== undefined && !firstReading;
             for (const listener of liveListeners) {
                 try { listener(point); } catch (error) { onError(error); }
@@ -347,7 +398,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         return reading;
     }
 
-    function demand(view: 'summary' | 'live' | 'overview' | 'overview_details' | 'service_list', cursor?: number): (rearming?: boolean) => void {
+    function demand(view: 'summary' | 'live' | 'overview' | 'overview_details' | 'service_list' | 'placement_recovery', cursor?: number): (rearming?: boolean) => void {
         const wasSampling = samplingAllowed();
         // Preserve the parked watch's observations through transport settlement,
         // but restart accounting if the cursor is unrelated or a minute was missed.
@@ -357,6 +408,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             if (view === 'live') lives += by;
             else if (view === 'summary') summaries += by;
             else if (view === 'service_list') serviceLists += by;
+            else if (view === 'placement_recovery') placementRecoveries += by;
             else {
                 overviews += by;
                 if (view === 'overview_details') inotifyViewers += by;
@@ -381,6 +433,8 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     }
 
     function resetAccounting(): void {
+        capacityBaselineAt = null;
+        capacityAverage = undefined;
         lastReadStartedAt = null;
         boundaryAt = null;
         lastBucketMinute = null;
@@ -411,6 +465,8 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             releaseMonitoring?.();
             releaseMonitoring = null;
             await reading;
+            capacityBaselineAt = null;
+            capacityAverage = undefined;
         },
         latest: (): MachineVitalsSampleV1 | null => latest,
         observation: () => lastReadStartedAt === null ? null : { sampledAt: lastReadSampledAt, intervalMs: lastReadIntervalMs },
@@ -418,6 +474,15 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         state: (): MachineVitalsSamplerState => currentState,
         isSampling,
         isMonitoringOff,
+        readPlacementCapacity,
+        subscribePlacementRecovery(listener) {
+            liveListeners.add(listener);
+            const release = demand('placement_recovery');
+            return () => {
+                liveListeners.delete(listener);
+                release();
+            };
+        },
         setServiceAccountingDemand(needed) {
             if (serviceAccountingDemand === needed) return;
             serviceAccountingDemand = needed;

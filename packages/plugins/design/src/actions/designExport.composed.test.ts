@@ -74,6 +74,7 @@ async function startFixture(input: {
     projectBreakpoints?: number[];
     preferences?: { breakpoints?: number[]; alwaysIncludePersonalBreakpoints?: boolean };
     packagedSystem?: boolean;
+    retainedSystem?: typeof system;
     fixedTemplate?: boolean;
 } = {}) {
     let snapshot = input.snapshot ?? work;
@@ -114,8 +115,8 @@ async function startFixture(input: {
                         body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
                 }
                 if (!input.fixedTemplate) options?.artifactBinaryTransfer?.opened?.(artifactId, bytes());
-                return { artifact: { artifactId, header: { kind: work.kind,
-                    ...(input.projectBreakpoints ? { projectSourceId: 'design-source' } : {}) }, revision: currentRevision,
+                return { artifact: { artifactId, header: { kind: work.kind },
+                    ...(input.projectBreakpoints ? { provenance: { projectSourceId: 'design-source' } } : {}), revision: currentRevision,
                     body: input.fixedTemplate ? JSON.stringify(snapshot) : { mime: DESIGN_PACKAGE_MIME_V1 } } };
             }
             if (artifactId === systemRef.artifactId) {
@@ -124,6 +125,10 @@ async function startFixture(input: {
                         frames: { icon: { ...work.frames.icon!, viewportId: 'square' } },
                         viewports: [{ id: 'square', name: 'Square', width: 1080, height: 1080 }] };
                     return { artifact: { artifactId, header: { kind: work.kind }, revision, body: JSON.stringify(template) } };
+                }
+                if (requested?.bodyVersion === 1 && input.retainedSystem) {
+                    retainedReads.push(requested.bodyVersion);
+                    return { artifact: { artifactId, header: { kind: system.kind }, revision: requested, body: JSON.stringify(input.retainedSystem) } };
                 }
                 if (input.packagedSystem) {
                     const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(system), assets: [], fontFaces: [] });
@@ -234,6 +239,18 @@ describe('Design export through the registered Actions', () => {
             expect(read).toMatchObject({ modes: tokenModes, css: expect.stringContaining('--sc-ink: #1234') });
             expect(exported).toMatchObject({ code: (read as { css: string }).css });
             expect(reads).toEqual(['work', 'work']);
+        } finally { await kit.dispose(); }
+    });
+
+    it('exports tokens from a retained Design System revision', async () => {
+        const { kit, retainedReads } = await startFixture({ retainedSystem: {
+            ...system, tokenModes: [{ ...tokenModes[0]!, tokens: { '--sc-ink': '#abcdef' } }],
+        } });
+        try {
+            await expect(kit.invokeAction(DESIGN_ACTION_IDS.exportTokens, {
+                ref: systemRef, revision: { headerVersion: 1, bodyVersion: 1 }, format: 'css-tokens',
+            }, { accountScope, surface: 'ui' })).resolves.toMatchObject({ code: expect.stringContaining('--sc-ink: #abcdef') });
+            expect(retainedReads).toEqual([1]);
         } finally { await kit.dispose(); }
     });
 

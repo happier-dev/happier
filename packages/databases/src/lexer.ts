@@ -9,6 +9,8 @@ export type DatabaseStatementParameterSlotV1 = Readonly<{
     /** One-based native bind index. Numbered placeholders can leave gaps. */
     index: number;
     placeholder: string;
+    /** Native name for dialects that bind named operands. */
+    name?: string;
 }>;
 
 export class DatabaseStatementError extends Error {
@@ -22,7 +24,7 @@ const storedPrograms: ReadonlySet<string> = new Set(['TRIGGER', 'PROCEDURE', 'FU
 const createdObjects: ReadonlySet<string> = new Set([...storedPrograms, 'TABLE', 'VIEW', 'INDEX', 'DATABASE', 'SCHEMA', 'USER', 'ROLE']);
 
 /** Shared lexical mechanics for dialects without psql's streaming dump grammar. */
-export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite' | 'bigquery', options: MysqlLexicalOptions = {}): Readonly<{
+export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite' | 'bigquery' | 'duckdb', options: MysqlLexicalOptions = {}): Readonly<{
     tokens: readonly DatabaseLexicalToken[];
     ranges: readonly DatabaseStatementRange[];
     hasExecutableComments: boolean;
@@ -31,6 +33,9 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite' | 'big
     const tokens: DatabaseLexicalToken[] = [];
     const ranges: DatabaseStatementRange[] = [];
     const sqliteParameter = /(?:\?[0-9]*|[:@$](?:::)*[\w$\u0080-\uFFFF]+(?:::[\w$\u0080-\uFFFF]*)*(?:\([^)\t\n\v\f\r ]*\))?)/y;
+    const duckDbParameter = /(?:\?[0-9]*|\$(?:[0-9]+|[a-zA-Z_\u0080-\uFFFF][a-zA-Z_0-9\u0080-\uFFFF]*))/y;
+    const duckDbDollarQuote = /\$(?:[a-zA-Z_\u0080-\uFFFF][a-zA-Z_0-9\u0080-\uFFFF]*)?\$/y;
+    const commentDelimiters = /\/\*|\*\//g;
     const bigQueryName = /[a-zA-Z_][a-zA-Z_0-9]*/y;
     const numeric = /(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?)/y;
     let index = 0;
@@ -63,11 +68,11 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite' | 'big
         statementStart = undefined;
         created = undefined; programDepth = 0; lastWord = '';
     };
-    const skipQuoted = (opening: string, identifier: boolean) => {
+    const skipQuoted = (opening: string, identifier: boolean, escapes = false) => {
         const closing = opening === '[' ? ']' : opening;
         index += opening.length;
         while (index < sql.length) {
-            if (sql[index] === '\\' && (engine === 'bigquery'
+            if (sql[index] === '\\' && (escapes || engine === 'bigquery'
                 || (!identifier && engine === 'mysql' && options.noBackslashEscapes !== true))) { index += 2; continue; }
             if (sql.startsWith(closing, index)) {
                 index += closing.length;
@@ -85,7 +90,7 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite' | 'big
             index += 2; executableComment = false; statementEnd = index; continue;
         }
         if ((char === '-' && next === '-' && (engine !== 'mysql' || /\s/.test(sql[index + 2] ?? ' ')))
-            || (engine !== 'sqlite' && char === '#')) {
+            || ((engine === 'mysql' || engine === 'bigquery') && char === '#')) {
             while (index < sql.length && sql[index] !== '\n') index++;
             continue;
         }
@@ -96,6 +101,15 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite' | 'big
                 statementStart ??= index;
                 executableComment = true; hasExecutableComments = true; index += 2 + executableMarker;
                 while (/[0-9]/.test(sql[index] ?? '')) index++;
+            } else if (engine === 'duckdb') {
+                let depth = 1;
+                commentDelimiters.lastIndex = index + 2;
+                while (depth > 0) {
+                    const delimiter = commentDelimiters.exec(sql);
+                    if (!delimiter) throw new DatabaseStatementError('incomplete_sql_input');
+                    depth += delimiter[0] === '/*' ? 1 : -1;
+                }
+                index = commentDelimiters.lastIndex;
             } else {
                 const end = sql.indexOf('*/', index + 2);
                 if (end === -1) throw new DatabaseStatementError('incomplete_sql_input');
@@ -115,7 +129,25 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite' | 'big
         statementStart ??= start;
         const quotedIdentifier = char === '`' || (engine === 'sqlite' && (char === '"' || char === '['))
             || (engine === 'mysql' && char === '"' && options.ansiQuotes === true);
-        if (char === "'" || char === '"' || quotedIdentifier) {
+        if (engine === 'duckdb' && char === '$') {
+            duckDbDollarQuote.lastIndex = index;
+            duckDbParameter.lastIndex = index;
+            const delimiter = duckDbDollarQuote.exec(sql)?.[0];
+            const parameter = delimiter ? undefined : duckDbParameter.exec(sql)?.[0];
+            if (delimiter) {
+                const end = sql.indexOf(delimiter, index + delimiter.length);
+                if (end === -1) throw new DatabaseStatementError('incomplete_sql_input');
+                index = end + delimiter.length;
+                emit('literal', start);
+            } else {
+                index += parameter?.length ?? 1;
+                emit(parameter ? 'parameter' : 'symbol', start);
+            }
+        } else if (engine === 'duckdb' && (char === 'E' || char === 'e') && next === "'") {
+            index++;
+            skipQuoted(next, false, true);
+            emit('literal', start);
+        } else if (char === "'" || char === '"' || quotedIdentifier) {
             const triple = engine === 'bigquery' && !quotedIdentifier && sql.startsWith(char.repeat(3), index);
             skipQuoted(triple ? char.repeat(3) : char, quotedIdentifier);
             emit(quotedIdentifier ? 'identifier' : 'literal', start);
@@ -132,7 +164,9 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite' | 'big
             emit(index > start + 1 ? 'parameter' : 'symbol', start);
         } else if (char === '?' || (engine === 'sqlite' && /[:@$]/.test(char))) {
             sqliteParameter.lastIndex = index;
-            const parameter = engine === 'sqlite' ? sqliteParameter.exec(sql)?.[0] : '?';
+            duckDbParameter.lastIndex = index;
+            const parameter = engine === 'sqlite' ? sqliteParameter.exec(sql)?.[0]
+                : engine === 'duckdb' ? duckDbParameter.exec(sql)?.[0] : '?';
             index += parameter?.length ?? 1;
             emit(parameter ? 'parameter' : 'symbol', start);
         } else if (/[0-9]/.test(char) || (char === '.' && /[0-9]/.test(next ?? ''))) {
@@ -148,14 +182,14 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite' | 'big
     }
     if (executableComment) throw new DatabaseStatementError('incomplete_sql_input');
     finish(statementEnd);
-    if (!ranges.length && engine !== 'bigquery') throw new DatabaseStatementError('incomplete_sql_input');
+    if (!ranges.length && engine !== 'bigquery' && engine !== 'duckdb') throw new DatabaseStatementError('incomplete_sql_input');
     return { tokens, ranges, hasExecutableComments };
 }
 
 /** Resolve one statement's parameter tokens using native bind order. SQLite
  * assigns a new name or bare '?' after the largest index seen so far. */
 export function projectDatabaseParameterSlots(
-    sql: string, engine: 'postgresql' | 'mysql' | 'sqlite' | 'bigquery', tokens: readonly DatabaseLexicalToken[],
+    sql: string, engine: 'postgresql' | 'mysql' | 'sqlite' | 'bigquery' | 'duckdb', tokens: readonly DatabaseLexicalToken[],
     start = 0, end = tokens.length,
 ): DatabaseStatementParameterSlotV1[] {
     const slots = new Map<number, DatabaseStatementParameterSlotV1>();
@@ -167,18 +201,23 @@ export function projectDatabaseParameterSlots(
         const raw = sql.slice(token.start, token.end);
         const placeholder = engine === 'bigquery' && raw.startsWith('@`')
             ? '@' + raw.slice(2, -1).replace(/\\([`\\])/g, '$1') : raw;
+        const numberedDuckDb = engine === 'duckdb' && /^\$\d/u.test(placeholder);
+        const name = engine === 'bigquery' && placeholder.startsWith('@') ? placeholder.slice(1)
+            : engine === 'duckdb' && placeholder.startsWith('$') && !numberedDuckDb
+                ? placeholder.slice(1).replace(/[A-Z]/g, letter => letter.toLowerCase()) : undefined;
         let index: number;
-        if (engine === 'postgresql' || (placeholder.startsWith('?') && placeholder.length > 1)) {
+        if (engine === 'postgresql' || numberedDuckDb || (placeholder.startsWith('?') && placeholder.length > 1)) {
             index = Number(placeholder.slice(1));
         } else if (placeholder === '?') {
             index = highest + 1;
         } else {
-            index = namedIndices.get(placeholder) ?? highest + 1;
-            namedIndices.set(placeholder, index);
+            const key = name ?? placeholder;
+            index = namedIndices.get(key) ?? highest + 1;
+            namedIndices.set(key, index);
         }
         if (!Number.isSafeInteger(index) || index < 1) continue;
         highest = Math.max(highest, index);
-        if (!slots.has(index)) slots.set(index, { index, placeholder });
+        if (!slots.has(index)) slots.set(index, { index, placeholder, ...(name === undefined ? {} : { name }) });
     }
     return [...slots.values()].sort((left, right) => left.index - right.index);
 }

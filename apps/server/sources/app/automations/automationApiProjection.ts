@@ -1,4 +1,5 @@
-import { decodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
+import { decodeScheduleTriggerPolicyEnvelopeV1, resolveScheduleTriggerPauseV1 } from '@/app/workflows/workflowPreflightAndDedupe';
+import { projectAutomationCheckChartRef } from "./automationCheckChartRef";
 import { readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { AutomationCloudGscTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema, type AutomationRunReadinessHoldV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
@@ -9,6 +10,8 @@ import { validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@hap
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { isHomeViewCheckReachedEventV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { isHomeViewCheckTrigger, readStoredHomeViewCheckTrigger } from './homeViewCheckTrigger';
 
 import type { AutomationEventStatusProjection } from "./automationEventStatusProjection";
 import type { AutomationSessionLifecycleTriggerStatus } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
@@ -90,13 +93,17 @@ function triggerProjection(
             ...(includeDefinition ? { triggerDefinitionEnvelope: required(trigger.definitionEnvelope, "definitionEnvelope") } : {}) };
     }
     if (trigger.kind === "schedule") {
-        const { overlapPolicy, pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+        const policy = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+        const { overlapPolicy } = policy;
+        const { pausedUntil, pauseSource } = resolveScheduleTriggerPauseV1(policy);
         return {
             ...common, kind: "schedule" as const,
             schedule: projectStoredAutomationSchedule(trigger),
+            chartRef: projectAutomationCheckChartRef(trigger),
             nextRunAt: trigger.nextRunAt?.getTime() ?? null,
             ...(trigger.scheduleKind === "once" ? { remainingOccurrences: trigger.remainingOccurrences } : {}),
             ...(pausedUntil === undefined ? {} : { pausedUntil }),
+            ...(pauseSource === undefined ? {} : { pauseSource }),
             ...(includeDefinition ? {
                 ...(overlapPolicy === undefined ? {} : { overlapPolicy }),
                 triggerDefinitionEnvelope: null,
@@ -137,6 +144,11 @@ function triggerProjection(
                 endpointMaterializationRef: status?.durablePushEndpointMaterializationRef ?? null,
                 observationStartsAt: required(trigger.observationStartsAt, "observationStartsAt").getTime(),
             };
+    let homeViewCheck: ReturnType<typeof readStoredHomeViewCheckTrigger> = null;
+    if (trigger.definitionEnvelope !== undefined && isHomeViewCheckTrigger(trigger)) {
+        homeViewCheck = readStoredHomeViewCheckTrigger(trigger.definitionEnvelope);
+        if (!homeViewCheck) throw new AutomationStoredContentReadError('contentInvalid');
+    }
     const exposesDefinition = includeDefinition || includeObservationDisplayCarrier;
     let definitionEnvelope = exposesDefinition ? required(trigger.definitionEnvelope, "definitionEnvelope") : undefined;
     if (definitionEnvelope && isHomeMonitorTrigger(trigger)) {
@@ -152,6 +164,7 @@ function triggerProjection(
         sourceSelectorId: required(trigger.sourceSelectorId, "sourceSelectorId"),
         sourceContractVersion: required(trigger.sourceContractVersion, "sourceContractVersion"),
         observation,
+        ...homeViewCheck,
         ...(status?.sourceSetupRequired ? { sourceSetupRequired: status.sourceSetupRequired } : {}),
         sourceStatus: status?.sourceStatus ?? null,
         sourceCatalogStatus: status?.sourceCatalogStatus ?? null,
@@ -562,7 +575,8 @@ export function toAutomationRunV3DetailApiDto(
     };
     const cause = listItem.cause;
     const pluginCause = cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent' ? cause : null;
-    const evidenceMode = pluginCause && isHomeMonitorTransitionEventV1(pluginCause.evidence.eventRef) ? 'plain' : mode;
+    const evidenceMode = pluginCause && (isHomeMonitorTransitionEventV1(pluginCause.evidence.eventRef)
+        || isHomeViewCheckReachedEventV1(pluginCause.evidence.eventRef)) ? 'plain' : mode;
     if (item.workflowCustodyState != null) {
         // Workflow custody keeps the execution recipe separate. The exact Run
         // detail can still carry an Account-mode retained Event or Conversation

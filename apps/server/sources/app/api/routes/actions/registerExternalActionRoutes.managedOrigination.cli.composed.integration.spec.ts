@@ -1,5 +1,9 @@
+import { machineRegistrationKeys } from "../../../../testkit/machineRegistrationKeys.testkit";
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { executeExternalAction } from '../../../../../../cli/src/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -14,36 +18,47 @@ import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/m
 import { resolveManagedWakeTargetInTx, assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/managedWake';
 import { resolveManagedGuestActivityAdmissionInTx } from '@/app/machines/managed/managedGuestActivity';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { createManagedPolicyCensusProofV1, ManagedPolicyCensusOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { ManagedPolicyCensusOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import Fastify, { type InjectOptions } from 'fastify';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server, Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
-import { createPersistentTokenGenerator, decodeBase64 } from 'privacy-kit';
+import { decodeBase64 } from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { symbols, type DestinationStream } from 'pino';
 import { logger } from '@/utils/logging/log';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import {
-    MACHINE_PLAIN_DATA_KEY_MARKER, PluginManifestV2Schema, encodePlainMachineStoredContent, ManagedAcquireInputV1Schema,
-    AUTHORITY_CEILING_HEADER_V1,
-    SESSION_CREATION_AUTHORIZATION_HEADER_V1,
-    MachineOperationProtocolCapabilitiesV1Schema,
-    signMachineInstallationProof, signAccountContentKeyBindingV1,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  PluginManifestV2Schema,
+  encodePlainMachineStoredContent,
+  ManagedAcquireInputV1Schema,
+  AUTHORITY_CEILING_HEADER_V1,
+  SESSION_CREATION_AUTHORIZATION_HEADER_V1,
+  MachineOperationProtocolCapabilitiesV1Schema,
+  signAccountContentKeyBindingV1,
 } from '@happier-dev/protocol';
 import {
-    ExternalActionDaemonDispatchRequestSchema, createExternalActionDaemonDispatchResponseV1, createExternalActionDaemonDispatchResponse,
-    ExternalActionRequestEnvelopeSchema,
-    prepareExternalActionResponseEnvelopeV1, prepareExternalActionResponseV2, openExternalActionResponseV2,
-    sealExternalActionRequestV2, ExternalActionExecutionAuthorizationV1Schema,
-    bindExternalActionExecutionAuthorizationHttpPathV1, computeExternalActionRequestEnvelopeDigestV1,
-    bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
-    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
-    signExternalActionMachineRequestV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRpcRequestV1,
+  ExternalActionDaemonDispatchRequestSchema,
+  createExternalActionDaemonDispatchResponseV1,
+  createExternalActionDaemonDispatchResponse,
+  ExternalActionRequestEnvelopeSchema,
+  prepareExternalActionResponseEnvelopeV1,
+  prepareExternalActionResponseV2,
+  openExternalActionResponseV2,
+  sealExternalActionRequestV2,
+  ExternalActionExecutionAuthorizationV1Schema,
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
+  encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions';
 import { projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeReviewedActionChildHttpProofV1, encodeExternalActionHttpBodyV1, isExternalActionAuthorizationBoundToEnvelope,
@@ -173,13 +188,13 @@ describe('ordinary Account managed Action origination', () => {
         expect(deriveAccountEncryptionCurrentnessFromRow(account),
             'Fixture must satisfy the real Account-mode/content-key admission before Session creation')
             .toMatchObject({ status: 'ready', currentness: { encryptionMode: mode } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const controller = { machineId: crypto.randomUUID(), installationId: crypto.randomUUID() };
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id,
             metadata: mode === 'e2ee' ? 'retained-machine-ciphertext' : encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+            installationId: controller.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
             active: online, pluginMaterializationRevision: BigInt(1),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         expect(await resolveMachineAccess({ actorAccountId: account.id, machineId: controller.machineId }),
@@ -500,7 +515,7 @@ describe('ordinary Account managed Action origination', () => {
             // Use the existing Home-token issuer, as the compatibility auth tests do.
             const seed = process.env.HANDY_MASTER_SECRET;
             if (!seed) throw new Error('test_auth_seed_unavailable');
-            const legacyIssuer = await createPersistentTokenGenerator({ service: 'handy', seed });
+            const legacyIssuer = await createReleasedTokenGenerator({ service: 'handy', seed });
             const legacyToken = await legacyIssuer.new({ user: selected.account.id });
             expect(await auth.verifyLegacyHomeToken(legacyToken)).toMatchObject({ legacy: true, authTokenKind: 'account' });
             const legacy = await post(body, legacyToken);
@@ -627,7 +642,7 @@ describe('ordinary Account managed Action origination', () => {
             expect(current.statusCode, current.body).toBe(200);
             expect(current.json()).toMatchObject({ execution: { ok: true, result: { controller: selected.controller, provisioners: [] } } });
             await db.machine.update({ where: { id: selected.controller.machineId }, data: { installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey) } });
+                installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey) } });
             const retired = await relay();
             expect(retired.statusCode, retired.body).toBe(403);
             expect(retired.json()).toMatchObject({ error: 'credential_scope_denied' });
@@ -906,7 +921,7 @@ describe('ordinary Account managed Action origination', () => {
             await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: selected.account.id,
                 machineId: selected.controller.machineId, sessionId: session.id, data: 'opaque-access-key' }));
             await db.machine.update({ where: { id: selected.controller.machineId }, data: { installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey) } });
+                installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey) } });
             expect((await relay()).statusCode).toBe(403);
         } finally { await instance.close(); }
     });
@@ -1020,14 +1035,14 @@ describe('ordinary Account managed Action origination', () => {
             expect(await verifyMachineRead('/v1/account/encryption')).toBeNull();
             expect(await verifyMachineRead(machinePath, 'GET', undefined,
                 actionId === 'machines.work.summary.get' ? 'machines.terminal.list' : 'machines.work.summary.get')).toBeNull();
-            expect(await verifyMachineRead(machinePath, 'GET', undefined, actionId, tweetnacl.sign.keyPair().secretKey)).toBeNull();
+            expect(await verifyMachineRead(machinePath, 'GET', undefined, actionId, installationKeyPairFixture().secretKey)).toBeNull();
             const relay = () => instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers,
                 payload: { v: 1, machineId: selected.controller.machineId, envelope, executionAuthorization } });
             const current = await relay();
             expect(current.statusCode, current.body).toBe(200);
             expect(current.json()).toMatchObject({ execution: { ok: true, result } });
             await db.machine.update({ where: { id: selected.controller.machineId }, data: { installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey) } });
+                installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey) } });
             const records: Record<string, unknown>[] = [];
             const stream = (logger as unknown as { [symbols.streamSym]: DestinationStream })[symbols.streamSym];
             const capture = vi.spyOn(stream, 'write').mockImplementation(message => { records.push(JSON.parse(message)); return true; });
@@ -1330,9 +1345,9 @@ describe('ordinary Account managed Action origination', () => {
 
     it('prepares accepted native authority at direct ordinary Action ingress before controller dispatch', async () => {
         const f = await createNativeSessionTeamCredentialFixture();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         for (const machine of [f.controller, f.guest]) await db.machine.update({ where: { id: machine.id }, data: {
-            active: true, installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+            active: true, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'native-direct', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/native', happyHomeDir: '/home/native/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -1375,14 +1390,14 @@ describe('ordinary Account managed Action origination', () => {
 
     it.each([false, 'refused', 'unknown'] as const)('prepares only an accepted native selection before ordinary member issuance without a controller grant (terminal settlement: %s)', async terminalSettlement => {
         const f = await createNativeSessionTeamCredentialFixture();
-        const controllerKeys = tweetnacl.sign.keyPair();
-        const guestKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
+        const guestKeys = installationKeyPairFixture();
         for (const [machineId, keys] of [[f.controller.id, controllerKeys], [f.guest.id, guestKeys]] as const) {
             await db.machine.update({ where: { id: machineId }, data: { active: true,
                 metadata: encodePlainMachineStoredContent({ host: 'native', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/native', happyHomeDir: '/home/native/.happier' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-                installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
                 operationProtocolCapabilities: capabilities, operationProtocolCapabilitiesRevision: 1 } });
         }
         await db.session.update({ where: { id: f.session.id }, data: { active: true } });
@@ -1643,9 +1658,9 @@ describe('ordinary Account managed Action origination', () => {
 
     it('admits only exact installed owning-Session release after use authority and activity end', async () => {
         const f = await createNativeSessionTeamCredentialFixture();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         for (const machine of [f.controller, f.guest]) await db.machine.update({ where: { id: machine.id }, data: {
-            active: true, installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+            active: true, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'native-release', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/native', happyHomeDir: '/home/native/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -1944,7 +1959,7 @@ describe('ordinary Account managed Action origination', () => {
                     metadata: encodePlainMachineStoredContent({ host: 'outside', platform: 'linux', happyCliVersion: 'test',
                         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
                     dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-                    installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(controller.keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controller.keys.publicKey),
+                    installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(controller.keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controller.keys.publicKey),
                     active: true, pluginMaterializationRevision: BigInt(1),
                     operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
                 const installed = await db.pluginMachineMaterialization.findFirstOrThrow({ where: {
@@ -2618,12 +2633,12 @@ describe('ordinary Account managed Action origination', () => {
         const controller = placement === 'machine' ? machineController : undefined;
         const input = ManagedAcquireInputV1Schema.parse({ ...selected.input,
             selection: placement === 'machine' ? selected.input.selection : accountSelection });
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: selected.account.id, active: true,
             metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }) : 'guest-ciphertext',
             dataEncryptionKey: mode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') : null,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         const seal = (actionId: string, machineId: string, requestId: string, value: unknown) => mode === 'plain'
             ? { v: 1 as const, requestId, target: { kind: 'machine' as const, machineId }, input: value }
@@ -2975,10 +2990,10 @@ describe('ordinary Account managed Action origination', () => {
 
     it('does not initialize predecessor storage when a child becomes stale between legacy create and tag rejoin', async () => {
         const selected = await fixture(true, 'e2ee');
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: selected.account.id,
             active: true, metadata: 'encrypted-guest-metadata', installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey), operationProtocolCapabilitiesRevision: 1,
+            installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: capabilities } });
         const instance = await app(async () => { throw new Error('Mint and Session rejoin do not deliver an Action'); });
         const agentStart = { directory: { kind: 'path' as const, path: '/repo' },
@@ -3214,12 +3229,12 @@ describe('ordinary Account managed Action origination', () => {
     it('permits guest-only creation provenance while withholding retained setup content and mutation', async () => {
         const owner = await fixture(true);
         const actor = await fixture(true);
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.account.id,
             active: true, metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.account.id, machineId: guest.id,
             principal: { kind: 'account', accountId: actor.account.id }, level: 'admin' }));
@@ -3294,13 +3309,13 @@ describe('ordinary Account managed Action origination', () => {
             sourceTurnId: 'admitted-turn', callerPermissionMode: 'default', workspaceWrites: 'allow',
             requestId: selected.requestId }) : undefined;
         const authority = originKind === 'ui' ? 'present_user' : 'account_automation';
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: selected.account.id,
             active: true, operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities,
             metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey) } });
         let delivered: ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse> | undefined;
         const instance = await app(async request => {
             delivered = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
@@ -3373,12 +3388,12 @@ describe('ordinary Account managed Action origination', () => {
 
     it.each(['plain', 'e2ee'] as const)('delegates setup to the exact enrolled guest under the admitted %s creation authority', async mode => {
         const selected = await fixture(true, mode);
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: selected.account.id,
             active: true, metadata: mode === 'e2ee' ? 'guest-ciphertext' : encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         const instance = await app(async () => { throw new Error('Authority minting cannot execute setup'); });
         try {
@@ -3618,7 +3633,7 @@ describe('ordinary Account managed Action origination', () => {
         const acquire = ManagedAcquireInputV1Schema.parse({ selection: { kind: 'preset', homeId, id: presetId, revision: 0 },
             controller: selected.controller, retention: { kind: 'until-delete' },
             wakeOnAcceptedMessage: true, presetContentOverride: override });
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guestId = crypto.randomUUID();
         const guestInstallationId = crypto.randomUUID();
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
@@ -3715,8 +3730,8 @@ describe('ordinary Account managed Action origination', () => {
                 payload: { id: guestId, metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' }) : 'guest-ciphertext',
                     ...(guestContent ?? { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }),
-                    ...installationRecipientAnswerFixture(guestKeys, guestInstallationId),
-                    installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: guestId,
+                    ...installationRecipientAnswerFixture(guestKeys, guestInstallationId), ...machineRegistrationKeys(guestKeys),
+                    installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(guestKeys), machineId: guestId,
                         installationXWingPublicKey: installationRecipientAnswerFixture(guestKeys).installationXWingPublicKey,
                         installationId: guestInstallationId, accountId: requester.account.id,
                         ...(guestContent ? { contentPublicKeyFingerprint: guestContent.contentPublicKeyFingerprint } : {}) }, privateKey: guestKeys.secretKey }), managedEnrollment: correlation } });
@@ -3876,12 +3891,12 @@ describe('ordinary Account managed Action origination', () => {
         const identity = { kind: 'dedicatedDaemonUser' as const, username: 'happier' as const, serviceMode: 'user' as const,
             role: 'server' as const, adminAccessAtCreation: 'ask' as const, administrator: { username: 'operator' } };
         const acquire = ManagedAcquireInputV1Schema.parse({ ...selected.input, enrollmentIdentity: identity });
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: selected.account.id, active: true,
             metadata: mode === 'e2ee' ? 'guest-ciphertext' : encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' }),
             dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
         const deliveries: unknown[] = [];
         const instance = await app(async request => {
@@ -4235,14 +4250,14 @@ describe('ordinary Account managed Action origination', () => {
             causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
             requestId: selected.requestId }) : undefined;
         const childRequestId = origin || retainedRequester ? selected.requestId : 'guest-start';
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: selected.account.id,
             active: true, operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: capabilities,
             metadata: retainedRequester ? 'retained-guest-ciphertext' : encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: retainedRequester ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey) } });
         if (retainedRequester) expect(await resolveMachineAccess({ actorAccountId: requester.account.id, machineId: guest.id }))
             .toMatchObject({ owned: true, role: 'manage', encryptionMode: 'e2ee', accessState: 'ready' });
         let deliveredChild: ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse> | undefined;

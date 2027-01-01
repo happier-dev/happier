@@ -1,8 +1,9 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { ConnectedAccountServiceKeySchema, ConnectedServiceAuthGroupIdSchema, ConnectedServiceIdSchema, ConnectedServiceProfileIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
-import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { ConnectedAccountServiceKey, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import { readBuiltInLegacyConnectedServiceIdForQualifiedService, readStoredBuiltInLegacyConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
@@ -38,6 +39,21 @@ export function resolveConnectedServiceAccountHomesDir(params: Readonly<{
     ConnectedServiceProfileIdSchema.safeParse(params.profileId).success
       ? params.profileId : normalizeMaterializationKeyForPath(params.profileId),
   );
+}
+
+/**
+ * 0.2 named the Antigravity Agent `agy` and used its folder itself as the native home. An account that has
+ * that folder goes on using it: it can hold the only copy of its conversations.
+ */
+export function resolveReleasedAntigravityNativeHome(params: Readonly<{
+  activeServerDir: string;
+  account: QualifiedConnectedAccountRef;
+}>): string | null {
+  const { service, accountId } = params.account;
+  if (readStoredBuiltInLegacyConnectedServiceId(service) !== 'antigravity'
+    || !ConnectedServiceProfileIdSchema.safeParse(accountId).success) return null;
+  const home = join(resolveConnectedServiceHomesDir(params.activeServerDir), 'antigravity', accountId, 'agy');
+  return existsSync(home) ? home : null;
 }
 
 export function resolveConnectedServiceHomeDir(params: Readonly<{

@@ -1,13 +1,12 @@
-import type { PluginWorktreeDatabaseMemberV1 } from '@happier-dev/plugin-sdk';
 import {
-    DATABASE_CAPTURE_RESOURCE_REF_V1,
     DatabaseFindingSourceScopeV1ProtocolSchema,
     DatabaseFindingObservationV1ProtocolSchema,
     readProductionCaptureFindingGroupKeyV1,
     type DatabaseCaptureFindingDetailV1,
     type DatabaseFindingObservationV1,
+    type PluginWorktreeDatabaseMemberV1,
 } from '@happier-dev/plugin-sdk/database';
-import { AutomationDatabaseFindingSubjectV1ProtocolSchema, automationSubjectKeyV1, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
+import { AutomationDatabaseFindingSubjectV1ProtocolSchema, DATABASE_FINDING_EVENT_REF, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 
 export {
@@ -16,17 +15,18 @@ export {
     readProductionCaptureFindingGroupKeyV1,
 } from '@happier-dev/plugin-sdk/database';
 
+// Written out, as in telemetryMetrics.ts: a bundled Home loads this file before the SDK's constants are ready.
 export const PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1 = {
-    pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: 'production-finding-observed',
+    pluginId: 'happier.telemetry', localId: 'production-finding-observed',
 } as const;
 
 /** Process-local handoff to the installed Workbench Event publisher. */
 export const CAPTURED_DATABASE_FINDING_EVENT_REF_V1 = {
-    pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: 'database-finding-captured',
+    pluginId: 'happier.telemetry', localId: 'database-finding-captured',
 } as const;
 export const CAPTURED_DATABASE_FINDING_SUBSCRIPTION_LOCAL_ID_V1 = 'watch-captured-database-finding';
 export const DATABASE_FINDING_CHECKPOINT_ACTION_REF_V1 = {
-    pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: 'capture/finding/checkpoint',
+    pluginId: 'happier.telemetry', localId: 'capture/finding/checkpoint',
 } as const;
 const DatabaseFindingCheckpointSourceV1Schema = defineProtocolObject({
     environmentId: defineProtocolString({ minLength: 1 }),
@@ -64,21 +64,8 @@ export type OpenServiceDatabaseFindingPublication = Readonly<{
     member: PluginWorktreeDatabaseMemberV1;
 }>;
 
-export const DATABASE_FINDING_EVENT_REF = { pluginId: 'happier.database', localId: 'finding-observed' } as const;
-export const DATABASE_FINDING_SOURCE_CONTRACT_VERSION = 2;
-export const DatabaseFindingEventSourceV1Schema = defineProtocolObject({
-    v: defineProtocolLiteral(1), subject: AutomationDatabaseFindingSubjectV1ProtocolSchema.optional(),
-    sourceScope: DatabaseFindingSourceScopeV1ProtocolSchema,
-}, { policy: 'closed' });
-export type DatabaseFindingEventSourceV1 = ReturnType<typeof DatabaseFindingEventSourceV1Schema.parse>;
-
-/** A source identifies this Machine's observations, not a global database incident. */
-export function databaseFindingEventSourceInstanceId(source: DatabaseFindingEventSourceV1): string {
-    return computeCanonicalDomainSeparatedDigest('happier.database.finding-source.v1', [
-        source.subject === undefined ? '' : automationSubjectKeyV1(source.subject),
-        createCanonicalJsonSigningInput(source.sourceScope),
-    ]);
-}
+export { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, DatabaseFindingEventSourceV1Schema, databaseFindingEventSourceInstanceId } from '@happier-dev/plugin-sdk/events';
+export type { DatabaseFindingEventSourceV1 } from '@happier-dev/plugin-sdk/events';
 
 export const DatabaseFindingEventPayloadV1Schema = defineProtocolObject({
     subject: AutomationDatabaseFindingSubjectV1ProtocolSchema, observation: DatabaseFindingObservationV1ProtocolSchema,

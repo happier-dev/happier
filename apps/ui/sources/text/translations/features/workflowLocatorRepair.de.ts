@@ -7,7 +7,10 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     ambiguousUnnamed: 'Mehrere Elemente passen',
     stoppedTests: ({ count }) => count === 1 ? '1 Test blieb hier stehen' : `${count} Tests blieben hier stehen`,
     stoppedPlaces: ({ count }) => count === 1 ? 'Hier einmal stehen geblieben' : `Hier an ${count} Stellen stehen geblieben`,
-    onlyShown: 'Gilt für die bisher geladenen Schritte.',
+    onlyShown: 'Einige fehlgeschlagene Tests konnten nicht geladen werden. Die Reparatur gilt nur für die angezeigten.',
+    moreToLoad: 'Es sind noch nicht alle fehlgeschlagenen Tests geladen.',
+    testName: ({ name }) => `„${name}“`,
+    moreTests: ({ count }) => `${count} weitere`,
     before: 'Beim Speichern', now: 'Jetzt', nothingFits: 'Nichts Passendes',
     inContext: ({ context }) => `in „${context}“`,
     kind: {
@@ -18,8 +21,12 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA sucht, was sich geändert hat', body: 'Der Lauf ist zu Ende. Nur dieser Teil nutzt KI.' },
     found: {
         title: ({ name }) => `Stattdessen „${name}“ verwenden`, titleUnnamed: 'QA hat das Element gefunden',
-        checksStay: 'Was der Test prüft, bleibt gleich.',
+        checksStay: ({ count }) => count === null || count === 1 ? 'Was der Test prüft, bleibt gleich.' : `Was die ${count} Tests prüfen, bleibt gleich.`,
         partly: ({ count, total }) => `Für ${count} von ${total} Stellen gefunden. Die anderen bleiben, wie sie sind.`,
+        changes: ({ tests }) => `Mit dem Annehmen ändert sich dieser Schritt in ${tests}.`, changesTitle: 'Tests, die sich ändern',
+        leftOut: ({ tests }) => `Bleibt außen vor: ${tests}.`, leftOutTitle: 'Tests, die außen vor bleiben',
+        notSearched: 'Die Suche hat das nicht einbezogen.', stepChanged: 'Der Schritt wurde nach dem Lauf geändert.', stepUnread: 'Der Test konnte nicht gelesen werden.',
+        unread: 'Einige der Tests, die sich ändern, konnten nicht geladen werden und lassen sich noch nicht nennen.',
     },
     nothing: {
         title: 'Nichts auf dieser Seite macht dasselbe', body: 'Das Element wurde vielleicht versehentlich entfernt.',
@@ -40,7 +47,9 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notYours: 'Nur wer diesen Lauf gestartet hat, kann ihn reparieren.',
     offline: ({ machine }) => `${machine} ist offline. Die Reparatur braucht ihn.`,
     action: {
-        find: 'Reparatur suchen', again: 'Erneut suchen', accept: 'Annehmen und erneut ausführen', saveRest: 'Rest speichern',
+        find: 'Reparatur suchen', again: 'Erneut suchen', accept: 'Annehmen und erneut ausführen',
+        acceptTests: ({ count }) => count === 1 ? 'Annehmen und den Test erneut ausführen' : `Annehmen und ${count} Tests erneut ausführen`,
+        saveRest: 'Rest speichern',
         start: 'Neuen Lauf starten', openRun: 'Neuen Lauf öffnen', openSearch: 'Suche öffnen',
     },
     details: { title: 'So findet der Test es', before: 'Gespeicherter Locator', now: 'Neuer Locator' },

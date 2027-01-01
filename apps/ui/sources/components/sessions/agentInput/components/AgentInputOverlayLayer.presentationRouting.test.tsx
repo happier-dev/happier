@@ -149,6 +149,16 @@ const baseOverlayProps = buildOverlayLayerFixture();
 // Load the real subject after boundary installation, before behavior-test timing begins.
 const { AgentInputOverlayLayer } = await import('./AgentInputOverlayLayer');
 
+it.each([
+    ['permission lists', { showPermissionPopover: true }],
+    ['+ menu', { showActionMenu: true, hasActionMenuPopoverSections: true }],
+])('takes the keyboard into the %s when opened', async (_name, open) => {
+    resetCaptures();
+    await renderScreen(<AgentInputOverlayLayer {...baseOverlayProps} {...open} />);
+    // Left on the chip, Tab would close the lists before any choice could be reached.
+    expect(snap().contentPopovers.map(popover => popover.autoFocusOnOpen)).toEqual([true]);
+});
+
 describe('AgentInputOverlayLayer presentation routing', () => {
     it('does not route autocomplete suggestions through the overlay layer', async () => {
         resetCaptures();

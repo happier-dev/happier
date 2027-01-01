@@ -90,6 +90,20 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
         } finally { probe.mockRestore(); }
     });
 
+    it('skips warming Kokoro TTS when autoSpeakReplies is false while still warming STT', async () => {
+        const { warmDaemonVoiceInferenceOnVoiceHomeAttach } = await import('./warmDaemonVoiceInferenceOnVoiceHomeAttach');
+        const settings = { voice: { providerId: 'local_conversation', providers: {
+            local_conversation: { schemaVersion: 1, config: {
+                stt: { provider: 'local_neural', localNeural: { execution: 'daemon', assetId: 'stt-pack' } },
+                tts: { provider: 'local_neural', autoSpeakReplies: false, localNeural: { execution: 'daemon', model: 'kokoro' } },
+            } },
+        } } };
+        const warmModels = vi.fn(async (_packIds: readonly string[]) => {});
+        await warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings, warmModels });
+        expect(warmModels).toHaveBeenCalledTimes(1);
+        expect(warmModels).toHaveBeenCalledWith(['stt-pack'], undefined);
+    });
+
     it('warms local Voice models on the selected daemon without spawning an unrelated agent session', async () => {
         const { warmDaemonVoiceInferenceOnVoiceHomeAttach } = await import(
             './warmDaemonVoiceInferenceOnVoiceHomeAttach'

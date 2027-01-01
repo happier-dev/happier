@@ -1,5 +1,5 @@
 import { keepDialogFocus } from './keepDialogFocus';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { alphaOAuthRoutes, type AlphaOAuthError } from '../../../worker/alphaOAuth';
 import { CONFIRM_PATH, UNSUBSCRIBE_PATH, type EmailLinkResult } from '../../../worker/email/links';
 import { DISCORD_INVITE_URL } from '../../data/community';
@@ -12,10 +12,14 @@ import { GitHubMark } from './GitHubMark';
  *   - GitHub: /api/alpha/github starts GitHub's consent; the callback adds the verified email to the list.
  *   - Discord: /api/alpha/discord starts Discord's consent; the Worker's callback adds the alpha role and sends the
  *     person back to the dialog. R11Nav reads each provider's /?alpha=<provider>-<result>#alpha once on load.
- * Email links return to the same dialog with their result. An unsubscribe link first opens a confirm step, so a
- * link scanner's GET never opts anyone out; its button posts the one-click form to the Worker.
+ * Email links return here with their result. The Worker changes nothing on a GET, so a mail scanner that only fetches the
+ * link confirms nobody and opts nobody out. A confirmation is posted by this page as soon as it is open, so the click in
+ * the email is the only one; leaving the list keeps its button, which posts the one-click form.
+ * Whoever is on the list then sees R11AlphaWelcome instead of this dialog.
  * The Worker uses a short-lived sign-in cookie for each provider and clears it on return.
  */
+
+const R11AlphaWelcome = lazy(() => import('./R11AlphaWelcome').then((m) => ({ default: m.R11AlphaWelcome })));
 
 const EMAIL_ROUTE = '/api/alpha/email';
 
@@ -209,6 +213,9 @@ export function R11AlphaDialog({
   const emailError = emailState.kind === 'error' ? emailState.error : null;
   const sending = emailState.kind === 'sending';
 
+  const waiting = emailLink === 'confirm' && linkSubmit !== 'offline';
+  const welcome = waiting || emailLink === 'confirmed' || githubJoined;
+
   // Focus moves into the dialog on open, stays inside while it is open, and returns to the trigger on close.
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -222,9 +229,9 @@ export function R11AlphaDialog({
             ? '.wl-discord'
             : emailDone ? '.wl-close' : 'input[type="email"]';
     if (dialog) return keepDialogFocus(dialog, focusTarget);
-    // Runs once per opening; the initial target depends only on how the dialog was opened.
+    // Runs once per opening, or when the welcome gives way to this dialog; the target depends only on how it was opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [welcome]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -256,6 +263,15 @@ export function R11AlphaDialog({
     if (next === 'confirmed' || next === 'unsubscribed') closeRef.current?.focus();
     else headingRef.current?.focus();
   };
+
+  const confirmed = useRef(false);
+  useEffect(() => {
+    if (emailLink !== 'confirm' || confirmed.current) return;
+    confirmed.current = true;
+    void submitEmailLink();
+    // Once per opening: the click in the email was the decision.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const heading = githubJoined
     ? 'You’re on the list.'
@@ -359,6 +375,8 @@ export function R11AlphaDialog({
       </div>
     </div>
   );
+
+  if (welcome) return <Suspense fallback={<div className="wl-backdrop is-open" />}><R11AlphaWelcome waiting={waiting} onClose={onClose} /></Suspense>;
 
   return (
     <div

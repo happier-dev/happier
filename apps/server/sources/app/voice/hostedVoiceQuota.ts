@@ -10,6 +10,7 @@ import { readVoicePackBalanceInTx } from "./voicePackLedger";
 import { isVoicePackCheckoutReady, readVoicePacksConfig } from "./voicePacksConfig";
 import { resolveVoiceQuotaWindow } from "./voiceQuotaWindow";
 import { unmeteredVoiceGrant } from "./hostedVoiceBillingSeconds";
+import { isRunningHostedVoiceConversationLease } from "./hostedVoiceLeaseLifecycle";
 
 /** Internal operator cost projection; it never enters a public balance or feature payload. */
 export function readHostedVoiceProviderDollarCapSeconds(env: NodeJS.ProcessEnv): number | null {
@@ -142,12 +143,16 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     // Include pack exposure from prior months and active leases straddling a UTC boundary.
     const unsettled = await readVoiceUnsettledRowsInTx(tx, accountId, periodKey, now);
     let activeSessions = 0;
+    let hasRunningConversation = false;
     let monthlyUsedSeconds = conversation.used;
     let freeSessions = conversation.free;
 
     for (const lease of unsettled) {
         const active = lease.expiresAt > now.getTime();
         if (active) activeSessions++;
+        if (!hasRunningConversation && isRunningHostedVoiceConversationLease(lease, now)) {
+            hasRunningConversation = true;
+        }
         if (lease.periodKey === periodKey) {
             monthlyUsedSeconds += lease.monthlySeconds;
             if (countedGrants.includes(lease.grantedBy)) freeSessions++;
@@ -191,6 +196,6 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
             : remainingSeconds < maxSessionSeconds && remainingSeconds < monthlyIncludedSeconds ? "low" : "ready",
     };
     return { ok: true as const, balance, admissionSeconds, periodKey, grantedBy, maxSessionSeconds, maxConcurrentSessions,
-        selfHosted: entitlement.selfHosted,
+        selfHosted: entitlement.selfHosted, hasRunningConversation,
         activeSessions, monthlyGrantSeconds, monthlyUsedSeconds, monthlyRemainingSeconds, monthlySessionLimitReached, packCheckoutReady };
 }

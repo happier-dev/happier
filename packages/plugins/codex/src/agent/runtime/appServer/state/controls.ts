@@ -399,9 +399,10 @@ export async function readCodexAppServerModels(params: Readonly<{
     currentModelId?: string | null;
     currentReasoningEffort?: string | null;
     currentServiceTier?: string | null;
+    modelsResponsePromise?: Promise<unknown>;
 }>): Promise<CodexAppServerModelsSnapshot> {
     const [modelsSettled, configSettled] = await Promise.allSettled([
-        params.client.request('model/list', {}),
+        params.modelsResponsePromise ?? params.client.request('model/list', {}),
         params.configuredModelCwd === undefined ? undefined
             : params.client.request('config/read', { cwd: params.configuredModelCwd, includeLayers: false }),
     ]);

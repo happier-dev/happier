@@ -141,7 +141,9 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(resolve(method, binding, { machineId: 'machine', installationId: 'other' })).not.toBe(binding.actionId);
     }
     const cancel = { ...binding, actionId: 'machines.agents.signIn.cancel' };
-    expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, binding)).toBe(binding.actionId);
+    expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, binding)).toBeNull();
+    expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, { ...binding, accountId: binding.custodianAccountId }))
+      .toBe(binding.actionId);
     expect(resolve(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, binding)).toBeNull();
     expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, cancel)).toBeNull();
     expect(resolve(RPC_METHODS.DAEMON_TERMINAL_LIST, cancel)).toBe(cancel.actionId);
@@ -169,7 +171,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(methods['projects.manifest.update'], binding)).toBeNull();
   });
   it.each(['execution.run.start', 'execution.run.ensure', 'execution.run.ensure_or_start',
-    'execution.run.send', 'execution.run.stream.start', 'execution.run.stream.cancel', 'execution.run.cancel_turn', 'execution.run.stop',
+    'execution.run.send', 'execution.run.action', 'execution.run.stream.start', 'execution.run.stream.cancel', 'execution.run.cancel_turn', 'execution.run.stop',
     'workflow.run.start',
     'subagents.delegate.start', 'subagents.plan.start', 'voice_agent.start', REVIEW_START_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1] as const)(
     'retains %s only for passive preflight on its installed Machine', async actionId => {
@@ -188,7 +190,7 @@ describe('MachineRpcRoutePolicyV1', () => {
         { machineId: 'machine', installationId: 'other' })).toBeNull();
       expect(resolve(RPC_METHODS.CAPABILITIES_DETECT, binding)).not.toBe(actionId);
     });
-  it.each(['execution.run.get', 'execution.run.list', 'execution.run.wait', 'execution.run.permission.respond', 'execution.run.action'])(
+  it.each(['execution.run.get', 'execution.run.list', 'execution.run.wait', 'execution.run.permission.respond'])(
     'gives %s, which neither starts nor steers a Run, no preflight', async actionId => {
     const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'run-root', binding: {

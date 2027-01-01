@@ -136,7 +136,9 @@ function projectionWith(...placements: readonly PluginUiSurfacePlacementProjecti
 }
 
 describe('AppPaneScopeHost plugin destinations', () => {
-    it.each(['project', 'session'] as const)('mounts a %s details destination over a retained page detail and returns to it', async (targetKind) => {
+    it.each([['project', 'tablet'], ['session', 'tablet'], ['project', 'phone'], ['session', 'phone']] as const)(
+        'mounts a %s details destination over a retained page detail on a %s and returns to it', async (targetKind, device) => {
+        deviceTypeState.value = device;
         const { AppPaneScopeHost } = await import('./AppPaneScopeHost');
         const { useAppPaneScope } = await import('./hooks/useAppPaneScope');
         const { DetailsSplitWorkspace } = await import('./details/workspace/DetailsSplitWorkspace');

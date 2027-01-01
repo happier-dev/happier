@@ -9,7 +9,9 @@
 // projection a source mount asserts against. Everything else reads
 // `Schema.jsonSchema`.
 export * from './bounds.js';
+export * from './jobTrackerCopy.js';
 export { POSTHOG_PLUGIN_ID, POSTHOG_CONNECTED_ACCOUNT_PURPOSE, POSTHOG_METRIC_ACTION_IDS } from './posthogMetricActionIds.js';
+export { SENTRY_PLUGIN_ID, SENTRY_CONTRIBUTION_ID, SENTRY_ISSUE_SCAN_ACTION_ID, SENTRY_MAX_NATIVE_ISSUE_PAGE_LIMIT } from './sentryIssueScan.js';
 export {
     TRIAGE_LIST_SORT_FIELDS_V1,
     TRIAGE_LIST_SORT_DIRECTIONS_V1,
@@ -48,6 +50,7 @@ export {
     buildTriageEntryPageV1, buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1,
     buildTriageLabelledTaskQueuePageV1, buildTriageScopeUnitRouteSegmentV1, buildTriageLabelRouteSegmentV1,
     buildTriageReadyRouteSegmentV1, TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1,
+    buildTriageResourceSubPathV1, readTriageResourceSubPathV1,
 } from './entryRoute.js';
 export {
     triageTaskStatusCategoryV1,
@@ -62,14 +65,21 @@ export {
     TriageTaskCreateConnectedAccountInputV1Schema, TriageTaskEditConnectedAccountInputV1Schema,
     TriageTaskVersionedEditConnectedAccountInputV1Schema,
     TriageTaskTransitionConnectedAccountInputV1Schema, TriageTaskWriteResultV1Schema, TriageTaskWriteInvocationFailureV1Schema,
-    TriageTaskTransitionFieldValuesV1Schema, TriageTaskVersionV1Schema,
+    TriageTaskTransitionFieldValuesV1Schema, TriageTaskVersionV1Schema, projectTriageTaskReturnMergeV1,
 } from './tasks.js';
 export type { TriageTaskFieldChoicesV1, TriageTaskFieldsV1, TriageTaskCreateFieldsV1, TriageTaskCreateInputV1, TriageTaskEditInputV1, TriageTaskTransitionInputV1, TriageTaskWriteResultV1, TriageTaskTransitionFieldValuesV1 } from './tasks.js';
 export type { TriageTaskWriteRefusedV1, TriageTaskWriteInvocationFailureV1 } from './tasks.js';
 export {
+    INTERNAL_TASK_SOURCE_LABEL_V1, INTERNAL_TASK_STATES_V1, internalTaskStateV1,
+    projectInternalTaskObservationContentV1, projectInternalTaskSessionDisplayV1,
+} from './internalTaskObservationContent.js';
+export { projectTriageDispatchContext } from './dispatchContext.js';
+export {
     INTERNAL_TASK_SOURCE_V1,
     INTERNAL_TASK_SOURCE_INSTANCE_ID_V1,
+    triageEntryRowKey,
     TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1,
+    TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1,
     TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1,
     INTERNAL_TASK_OWNERSHIP_SCOPE_V1,
     internalTaskLocalRefV1,
@@ -107,9 +117,10 @@ export {
 } from './text.js';
 export type { TriageBoundedTextV1 } from './text.js';
 
-export { presentTriageStatusWordV1 } from './statusWords.js';
+export { presentTriageStatusWordV1, TRIAGE_TASK_STATE_WORDS_V1 } from './statusWords.js';
 export {
     describeTriageSourceFailureV1,
+    readTaskTakeRefusalCopyV1,
     TRIAGE_SOURCE_FAILURE_COPY_V1,
     formatTriageCountV1,
     formatTriageCompactAgeV1,
@@ -320,6 +331,8 @@ export type {
 } from './operations.js';
 
 export {
+    TriageEventPrepareReviewWorkspaceRequestV1Schema,
+    projectTriageEventPrepareReviewWorkspaceSelectionV1,
     TriagePrepareReviewWorkspaceInputV1Schema,
     projectTriagePrepareReviewWorkspaceInputV1,
     TriagePrepareReviewWorkspaceResultV1Schema,
@@ -332,6 +345,7 @@ export {
     TriageVerifyReviewWorkspaceResultV1Schema,
 } from './workspace.js';
 export type {
+    TriageEventPrepareReviewWorkspaceRequestV1,
     TriagePrepareReviewWorkspaceInputV1,
     TriagePrepareReviewWorkspaceResultV1,
     TriagePreparedReviewWorkspaceV1,
@@ -430,12 +444,13 @@ export type {
     TriageContributionSourceLinkSessionCredentialInputAuthoredV1, TriageContributionSourceLinkSessionCredentialInputV1,
     TriageContributionSourceReadSessionLinksCredentialInputAuthoredV1, TriageContributionSourceReadSessionLinksCredentialInputV1,
 } from './contribution.js';
-export { TriageFailureSubjectV1Schema, TriageSessionHandoffInputV1Schema, TriageSessionHandoffContextV1Schema, TriageSessionHandoffEvidenceV1Schema, TriageSessionHandoffResultV1Schema,
+export { TriageFailureSubjectV1Schema, TriageSessionHandoffInputV1Schema, TriageAddressedEntryHandoffInputV1Schema, TriageSessionHandoffContextV1Schema, TriageSessionHandoffEvidenceV1Schema, TriageSessionHandoffResultV1Schema,
     TriageConfiguredEntryExecutionStatusV1Schema } from './sessionHandoff.js';
 export type { TriageFailureSubjectV1, TriageSessionHandoffAuthoredInputV1, TriageSessionHandoffInputV1, TriageSessionHandoffEvidenceV1,
     TriageSessionHandoffAuthoredResultV1, TriageSessionHandoffResultV1 } from './sessionHandoff.js';
 export {
     TRIAGE_DEFAULT_FIX_ACTION_ID_V1,
+    TRIAGE_SESSION_HANDOFF_ACTION_REF_V1,
     TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1,
     TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1,
     TriageReadSessionHandoffChoicesInputV1Schema,
@@ -495,7 +510,8 @@ export type { TriageReadSourceSessionLinksInputV1, TriageSourceSessionLinksLaneV
 export { TriageListInvocationErrorV1Schema } from './diagnostics.js';
 export type { TriageListInvocationErrorV1 } from './diagnostics.js';
 
-export { createTriageListResultSchemasV1, type TriageListResultSchemasV1 } from './listResultSchemas.js';
+export { createTriageListResultSchemasV1, createTriageListSourceDirectoryReaderV1, TRIAGE_LIST_ENTRIES_ACTION_REF_V1,
+    TriageListConfiguredScopeProjectionV1Schema, type TriageListResultSchemasV1 } from './listResultSchemas.js';
 
 export { admitSourceFacts } from './listSourceSchemas.js';
 
@@ -510,3 +526,6 @@ export {
 } from './entryActionInputHints.js';
 
 export * from './resolveResource.js';
+
+export * from './entryDetailProtocol.js';
+export * from './taskReviewProtocol.js';

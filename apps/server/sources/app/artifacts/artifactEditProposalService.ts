@@ -148,7 +148,7 @@ function prepareCandidate(candidate: Extract<ReturnType<typeof parsePlainCandida
             revision: { headerVersion: candidate.artifact.headerVersion, bodyVersion: candidate.artifact.bodyVersion }, source: resource.body });
         return { ok: true, artifactId: candidate.artifact.id, expectedRevision, acceptedRange,
             body: { bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(
-                body, candidate.artifact.owner, { kind: 'person', accountId }))), expectedVersion: expectedRevision.bodyVersion } };
+                body))), expectedVersion: expectedRevision.bodyVersion } };
     } catch (error) {
         return { ok: false, error: error instanceof Error && error.message === 'version_mismatch' ? 'version-mismatch' : 'doc_edit_proposal_invalid' };
     }

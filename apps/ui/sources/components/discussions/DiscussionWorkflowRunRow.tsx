@@ -53,23 +53,30 @@ type DiscussionWorkflowRunProps = Readonly<{
   onSaveAsPattern: (messageIds: readonly string[]) => void;
 }>;
 
+/** How a Run of this Discussion stands: its state, then its answers once it ended, or how far it is. */
+export function describeDiscussionWorkflowRun(
+  run: WorkflowRunSummaryV1,
+  answerCount: number,
+  { canReview, cancelRequested }: Readonly<{ canReview: boolean; cancelRequested?: boolean }>,
+) {
+  const lifecycle = describeWorkflowRunState(run, { cancelRequested, inAttentionWindow: canReview ? undefined : false });
+  const progress = describeWorkflowRunProgress(run.stepProgress);
+  return {
+    lifecycle,
+    details: [lifecycle.label, ...(isTerminalWorkflowRunState(run.state)
+      ? answerCount > 0 ? [t('workflows.start.answerCount', { count: answerCount })] : []
+      : progress ? [progress] : [])],
+  };
+}
+
 /** What the Run is and how it stands, as the header line reads it: the name, its state, then its answers or progress. */
-function useRunLine(props: Pick<DiscussionWorkflowRunProps, 'run' | 'metadata' | 'publishedMessageIds'> & Readonly<{ cancelRequested?: boolean }>) {
+function useRunLine(props: Pick<DiscussionWorkflowRunProps, 'run' | 'metadata' | 'publishedMessageIds' | 'canEdit'> & Readonly<{ cancelRequested?: boolean }>) {
   const { run, metadata } = props;
   const answerCount = props.publishedMessageIds.length;
-  return React.useMemo(() => {
-    const lifecycle = describeWorkflowRunState(run, { cancelRequested: props.cancelRequested });
-    const progress = describeWorkflowRunProgress(run.stepProgress);
-    const finished = isTerminalWorkflowRunState(run.state);
-    return {
-      verb: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(metadata)),
-      lifecycle,
-      // The lifecycle word already says "Needs you" while the Run waits on the person.
-      details: [lifecycle.label, ...(finished
-        ? answerCount > 0 ? [t('workflows.start.answerCount', { count: answerCount })] : []
-        : progress ? [progress] : [])],
-    };
-  }, [answerCount, metadata, props.cancelRequested, run]);
+  return React.useMemo(() => ({
+    verb: formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(metadata)),
+    ...describeDiscussionWorkflowRun(run, answerCount, { canReview: props.canEdit, cancelRequested: props.cancelRequested }),
+  }), [answerCount, metadata, props.canEdit, props.cancelRequested, run]);
 }
 
 /**
@@ -112,7 +119,7 @@ function DiscussionWorkflowRunWithControls(props: DiscussionWorkflowRunProps & R
   const runId = props.run.id;
   const pending = controls.start.pendingRunId !== null && controls.start.isPending(controls.start.pendingRunId);
   const anotherRound = controls.anotherRound;
-  const runAgain = controls.canRunAgain ? () => {
+  const runAgain = controls.canOpenReuse ? () => {
     if (props.accountLifetime.isCurrent()) {
       router.push(createWorkflowRunAgainRoute(runId, props.accountLifetime.scope.serverId) as Href);
     }
@@ -377,7 +384,7 @@ export const DiscussionWorkflowRoundRow = React.memo(function DiscussionWorkflow
   rows: readonly Readonly<{ message: Readonly<{ id: string }> }>[];
   /** The message this Discussion was opened at. A reply folded in this round opens it once. */
   linkedMessageId?: string;
-  onVisibleMessageIdsChange: (key: string, messageIds: readonly string[] | null) => void;
+  onVisibleMessageIdsChange?: (key: string, messageIds: readonly string[] | null) => void;
   resolveSessionLabel: (sessionId: string) => string | null;
 }>) {
   const viewable = useTranscriptRowContentDemand();
@@ -399,8 +406,8 @@ export const DiscussionWorkflowRoundRow = React.memo(function DiscussionWorkflow
   const displayedMessageIds = React.useMemo(() => expanded ? messageIds
     : digestMessageId && messageIds.includes(digestMessageId) ? [digestMessageId] : [], [digestMessageId, expanded, messageIds]);
   React.useEffect(() => {
-    props.onVisibleMessageIdsChange(roundKey, viewable ? displayedMessageIds : []);
-    return () => props.onVisibleMessageIdsChange(roundKey, null);
+    props.onVisibleMessageIdsChange?.(roundKey, viewable ? displayedMessageIds : []);
+    return () => props.onVisibleMessageIdsChange?.(roundKey, null);
   }, [displayedMessageIds, props.onVisibleMessageIdsChange, roundKey, viewable]);
   const names = props.round.sitOut.map(id => props.resolveSessionLabel(id) ?? t('session.collaboration.discussion.participants.session')).join(', ');
   return <View testID={`discussion-workflow-round:${props.round.runId}:${props.round.index}`}>

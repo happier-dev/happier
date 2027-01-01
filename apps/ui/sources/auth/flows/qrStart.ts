@@ -1,5 +1,5 @@
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { encodeBase64 } from '@/encryption/base64';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { readHomeCertificateConnectionFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
@@ -28,7 +28,7 @@ export type AuthQrStartResult =
     }>;
 
 export async function generateAuthKeyPair(): Promise<QRAuthKeyPair> {
-    return await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), getRandomBytes);
+    return await createHomeEnrollmentTokenRecipient(getRandomBytes);
 }
 
 /**

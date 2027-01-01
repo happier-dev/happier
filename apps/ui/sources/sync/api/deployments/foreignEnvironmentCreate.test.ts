@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -151,7 +152,7 @@ it.each([
     await writeFile(configuration.installationIdentityFile, JSON.stringify({
         version: 1, installationId, createdAt: 1, publicKey: encodeBase64(publicKey, 'base64url'),
         privateKey: encodeBase64(privateKey, 'base64url'),
-        xWingSeed: encodeBase64(installationXWingSeedFixture(publicKey), 'base64url'),
+        xWingSeed: encodeBase64(installationXWingSeedFixture(deriveMachineInstallationMlDsa65PublicKey(privateKey)), 'base64url'),
     }), { mode: 0o600 });
 
     const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);

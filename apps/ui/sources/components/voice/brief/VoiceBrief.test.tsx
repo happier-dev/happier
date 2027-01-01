@@ -902,6 +902,24 @@ describe('mounted Voice Brief request', () => {
         expect(speech.spoken).toHaveLength(2);
     });
 
+    it('starts one call when the Brief Retry is pressed twice together', async () => {
+        const speech = await installTransport();
+        await selectService();
+        setActionPolicy({ v: 1, actions: { 'ui.voice_global.start': { disabledSurfaces: ['ui'] } } });
+        await openBrief();
+        await waitForTestEvent(screen!.subscribe, () => expect(screen?.findByTestId('voice-brief.retry')).toBeTruthy());
+        await act(async () => setActionPolicy({}));
+        const retry = screen!.findByTestId('voice-brief.retry');
+        expect(retry?.props.disabled).not.toBe(true);
+        await act(async () => {
+            await Promise.all([retry!.props.onPress(), retry!.props.onPress()]);
+        });
+        await speech.waitForStart();
+        await act(async () => speech.connect());
+        expect(speech.starts).toHaveLength(1);
+        expect(speech.spoken).toHaveLength(1);
+    });
+
     it('admits Retry through the real UI Action policy before starting audio', async () => {
         const speech = await installTransport();
         await selectService();
@@ -951,6 +969,23 @@ describe('mounted Voice Brief request', () => {
         await pressBriefControl('voice-brief.close');
         await waitForTestEvent(screen!.subscribe, () => expect(screen?.findByTestId('voice-brief')).toBeNull());
         expect(lifecycle?.getSnapshot().status).toBe('connected');
+    });
+
+    it('stops a queued Brief without interrupting the answer ahead of it', async () => {
+        const speech = await installTransport();
+        await selectService();
+        void lifecycle?.toggle(null);
+        await speech.connect();
+        screen = await renderScreen(renderHome());
+        await act(async () => speech.startOutput('ordinary-answer'));
+        await act(async () => { executeVoiceBriefOperation('request'); });
+        expect(speech.spoken).toHaveLength(0);
+
+        await pressBriefControl('voice-brief.stop');
+        expect.soft(speech.interrupted).toHaveLength(0);
+        expect.soft(lifecycle?.getSnapshot().mode).toBe('speaking');
+        await act(async () => speech.finishOutput('ordinary-answer'));
+        expect(speech.spoken).toHaveLength(0);
     });
 
     it('keeps a later answer speaking when Stop comes from the earlier Brief', async () => {

@@ -5,6 +5,7 @@ import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/s
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { t } from '@/text';
 
 describe('session resume failure presentation', () => {
@@ -99,6 +100,15 @@ describe('session resume failure presentation', () => {
             kind: 'launch_error', code: 'agent_signed_out', message: 'Select your own credential.', failureCause,
         } } }, 'Resume failed')).toMatchObject({ kind: 'agent_setup', errorCode: 'agent_signed_out', failureCause });
     });
+    it('keeps the recipient-key refusal in diagnostics and shows only the shared sign-in recovery on Send again', () => {
+        const code = DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1.recipient_binding_changed;
+        expect(resolveResumeFailurePresentation({ errorCode: 'resume_failed', details: { errorDetail: {
+            kind: 'launch_error', code, message: 'Recipient binding changed',
+        } } }, 'Resume failed')).toEqual({ kind: 'alert', errorCode: code,
+            message: t('session.startFailure.teamCredentialBinding.sharedSignInWaiting'),
+        });
+    });
+
     it('reuses the existing Team credential copy for a stale selection', () => {
         const code = 'team_credential_provider_selection_not_current';
         const presentation = resolveResumeFailurePresentation({ errorCode: code,
@@ -203,6 +213,24 @@ describe('session resume failure presentation', () => {
         expect(freshMessage).not.toContain('Private validation detail');
     });
 
+    it('offers the model picker for the typed start refusal carried by stopped Send and Resume', () => {
+        const errorDetail = {
+            kind: 'session_creation_team_credential_refused',
+            code: 'session_team_credential_binding_rejected',
+            reason: 'access_removed',
+        };
+        for (const result of [{ errorDetail }, { details: { errorDetail } }]) {
+            expect(resolveResumeFailurePresentation({ ...result, errorCode: 'resume_failed' }, 'Resume failed'))
+                .toMatchObject({
+                    kind: 'alert',
+                    message: t('session.startFailure.teamCredentialBinding.access_removed'),
+                    recovery: 'choose_model',
+                });
+        }
+        expect(resolveResumeFailurePresentation({ errorCode: 'resource_unavailable' }, 'Resume failed'))
+            .not.toHaveProperty('recovery');
+    });
+
     it('keeps the selected shared credential when Resume needs the sharer to sign in', () => {
         const code = 'connected_service_credential_reconnect_required';
         const teamCredential = { v: 1, resourceId: 'selected-share', reasonCode: code };
@@ -210,7 +238,7 @@ describe('session resume failure presentation', () => {
             errorCode: 'resume_failed',
             errorDetail: { kind: 'launch_error', code, message: 'Private validation detail', teamCredential },
         }, 'Resume failed');
-        expect(presentation).toMatchObject({ kind: 'alert', errorCode: code, teamCredential });
+        expect(presentation).toMatchObject({ kind: 'alert', errorCode: code, teamCredential, recovery: 'choose_model' });
         expect(presentation.kind === 'alert' && presentation.message).toContain(t('teams.credentials.recovery.ownerHandoff'));
         expect(resumeFailureNeedsOwner(presentation)).toBe(true);
     });
@@ -288,5 +316,12 @@ describe('session resume failure presentation', () => {
         expect(resolveResumeFailurePresentation({ errorCode: 'resume_failed', details: { errorDetail: {
             kind: 'launch_error', code: 'SESSION_WEBHOOK_TIMEOUT', message: 'Agent native Session startup did not complete' } } },
             'Resume failed')).not.toMatchObject({ recovery: 'continue_from_transcript' });
+        const runnerError = { kind: 'launch_error', code: 'AGENT_RESUME_PROVIDER_STATE_MISSING', message: 'Agent native Session construction failed' };
+        expect(resolveResumeFailurePresentation({ errorCode: 'resume_failed', errorMessage: runnerError.message,
+            ...(source === 'action' ? { details: { errorDetail: runnerError } } : { errorDetail: runnerError }) },
+            'Resume failed')).toEqual({
+            kind: 'alert', message: t('session.resumeConversationUnavailable'), errorCode: 'resume_failed',
+            reasonCode: 'AGENT_RESUME_PROVIDER_STATE_MISSING', recovery: 'continue_from_transcript',
+        });
     });
 });

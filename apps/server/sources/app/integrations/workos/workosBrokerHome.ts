@@ -24,8 +24,7 @@ export function resolveWorkosBrokerConnection(
     const { organizationId, brokerOrganization } = parsed.data;
     const owner = teamId === null ? { kind: 'home' as const } : { kind: 'team' as const, teamId };
     const exactLink = brokerOrganization && brokerOrganization.organizationId === organizationId
-        && brokerOrganization.operatorEntryDigest === platform.entryDigest
-        && (teamId !== null || brokerOrganization.entryDigest === platform.entryDigest) ? brokerOrganization : undefined;
+        && (teamId !== null || brokerOrganization.entryDigest === brokerOrganization.operatorEntryDigest) ? brokerOrganization : undefined;
     if (organizationId !== null && !exactLink) return;
     const organization = exactLink ? { setupOperationId: exactLink.setupOperationId, organizationId: exactLink.organizationId } : null;
     const entryDigest = exactLink?.entryDigest ?? (teamId === null ? platform.entryDigest : undefined);
@@ -34,7 +33,8 @@ export function resolveWorkosBrokerConnection(
         : exactLink?.permission;
     const signInReturnUrl = providerInstanceId ? resolveWorkosBrokerSignInReturnUrl(env, providerInstanceId) : undefined;
     return {
-        projection: { platform, owner, organization, entryDigest, signInReturnUrl, webappBaseUrl: resolveEffectiveWebappBaseUrl(env) } satisfies WorkosBrokerConnectionV1,
+        projection: { platform, owner, organization, entryDigest, operatorEntryDigest: exactLink?.operatorEntryDigest,
+            signInReturnUrl, webappBaseUrl: resolveEffectiveWebappBaseUrl(env) } satisfies WorkosBrokerConnectionV1,
         binding: organization && entryDigest && permission ? {
             organization,
             permit: { v: 1 as const, homeId: platform.homeId, brokerId: platform.brokerId, owner, entryDigest, ...permission },

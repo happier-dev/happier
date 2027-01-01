@@ -5,7 +5,7 @@ import {
   type TriageConfiguredSourceInstanceV1, type TriageSourceEntryLocalRefV1,
 } from '@happier-dev/triage-protocol/v1';
 import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runtime';
-import { LINEAR_CREATE_FIELDS, LINEAR_EDIT_FIELDS, LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LinearCommentInputSchema, linearIncludesTeam, type LinearIssue } from './contracts.js';
+import { LINEAR_ISSUE_COLLISION_SCOPE, LINEAR_CREATE_FIELDS, LINEAR_EDIT_FIELDS, LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LinearCommentInputSchema, linearIncludesTeam, type LinearIssue } from './contracts.js';
 import { failureFrom, linearFailure, record, requestLinearGraphql } from './api.js';
 import { admitLinearInstance, collectLinearDetail, projectLinearIssue, readLinearIssue } from './source.js';
 
@@ -96,7 +96,7 @@ async function confirmIssue(input: EntryInput, fields: TriageTaskFieldsV1, conte
     admitLinearInstance(input.instance, input.localRef);
     context.signal.throwIfAborted();
     const [readResult, labelsResult] = await Promise.allSettled([
-      readLinearIssue(input, context, true, options.viewerId),
+      readLinearIssue(input, context, { includeDescription: true, viewerId: options.viewerId }),
       fields.labelIds !== undefined ? collectLinearDetail(input, 'labels', context) : Promise.resolve(undefined),
     ]);
     if (readResult.status === 'rejected') throw readResult.reason;
@@ -128,9 +128,16 @@ export async function createLinearIssue(input: unknown, context: LinearSourceCon
     if (record(data.team).id !== teamId) throw linearFailure('teamMismatch');
     return await settleWrite(() => dispatchMutation(parsed.instance, 'LinearCreate',
       'mutation LinearCreate($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id } } }',
-      { input: { teamId, ...nativeFields(parsed.fields), ...(parsed.fields.labelIds === undefined ? {} : { labelIds: parsed.fields.labelIds }) } }, 'issueCreate', 'issue', context),
-    async (result) => result.kind !== 'accepted' ? { kind: 'uncertain' }
-      : confirmIssue({ instance: parsed.instance, localRef: { kindId: 'issue', collisionScope: 'linear', entryId: result.id } }, { ...parsed.fields, scopeId: teamId }, context));
+      { input: { teamId, ...nativeFields(parsed.fields),
+        ...(parsed.fields.labelIds === undefined ? {} : { labelIds: parsed.fields.labelIds }),
+        ...(parsed.requestedId === undefined ? {} : { id: parsed.requestedId }),
+      } }, 'issueCreate', 'issue', context),
+    async (result) => {
+      const entryId = parsed.requestedId ?? (result.kind === 'accepted' ? result.id : undefined);
+      if (entryId === undefined) return { kind: 'uncertain' };
+      return confirmIssue({ instance: parsed.instance, localRef: { kindId: 'issue', collisionScope: LINEAR_ISSUE_COLLISION_SCOPE, entryId } },
+        { ...parsed.fields, scopeId: teamId }, context);
+    });
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }
 }
 
@@ -149,7 +156,7 @@ export async function editLinearIssue(input: unknown, context: LinearSourceConte
     admitLinearInstance(parsed.instance, parsed.localRef);
     context.signal.throwIfAborted();
     const [preReadResult, labelsResult] = await Promise.allSettled([
-      readLinearIssue(parsed, context, true),
+      readLinearIssue(parsed, context, { includeDescription: true }),
       parsed.fields.labelIds === undefined ? Promise.resolve(undefined) : collectLinearDetail(parsed, 'labels', context),
     ]);
     if (preReadResult.status === 'rejected') throw preReadResult.reason;
@@ -197,14 +204,15 @@ export async function commentLinearIssue(input: unknown, context: LinearSourceCo
         context.signal.throwIfAborted();
         const [commentResult, issueResult] = await Promise.allSettled([
           requestLinearGraphql({ context, account, operationName: 'LinearCommentRead',
-            query: 'query LinearCommentRead($id: String!) { comment(id: $id) { id body issue { id } } }', variables: { id: result.id } }),
+            query: 'query LinearCommentRead($id: String!) { comment(id: $id) { id issue { id } } }', variables: { id: result.id } }),
           confirmIssue(parsed, {}, context, { viewerId: preRead.viewer }),
         ]);
         if (commentResult.status === 'rejected') throw commentResult.reason;
         const comment = record(commentResult.value.comment);
-        if (comment.id !== result.id || comment.body !== parsed.body || record(comment.issue).id !== parsed.localRef.entryId) return { kind: 'uncertain' };
-        if (issueResult.status === 'rejected') throw issueResult.reason;
-        return issueResult.value;
+        if (comment.id !== result.id || record(comment.issue).id !== parsed.localRef.entryId) return { kind: 'uncertain' };
+        if (issueResult.status === 'fulfilled' && issueResult.value.kind === 'applied') return issueResult.value;
+        // The confirmed comment establishes the write even if refreshing the issue fails.
+        return { kind: 'applied', observation: projectLinearIssue(preRead.issue, preRead.viewer) };
       } catch (error) { return { kind: 'uncertain', failure: failureFrom(error, context.signal) }; }
     });
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }

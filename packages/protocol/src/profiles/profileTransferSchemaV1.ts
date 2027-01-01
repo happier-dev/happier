@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { ProfileRecordIdV1Schema, ProfileRowMutationV1Schema, ProfileRowRevisionV1Schema, ProfileReferenceGuardRevisionV1Schema, ProfileRowStorageFailureV1Schema } from './profileRecordSchemaV1.js';
@@ -62,12 +62,12 @@ export function profileTransferInventoriesEqualV1(left: readonly ProfileTransfer
   });
 }
 
-export const ProfileTransferRowReadResponseV1Schema = lazyZodSchema(() => z.union([
+export const ProfileTransferRowReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('present'), revision: ProfileRowRevisionV1Schema, content: ProfileTransferContentV1Schema }),
   z.strictObject({ status: z.literal('absent') }),
   z.strictObject({ status: z.literal('deleted'), revision: ProfileRowRevisionV1Schema }),
   ProfileRowStorageFailureV1Schema,
-]));
+])));
 export type ProfileTransferRowReadResponseV1 = z.infer<typeof ProfileTransferRowReadResponseV1Schema>;
 
 export const ProfileTransferMutationV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [

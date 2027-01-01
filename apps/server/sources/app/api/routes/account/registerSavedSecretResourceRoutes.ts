@@ -4,7 +4,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { SavedSecretBrokerWithdrawalRefused } from '@/app/account/savedSecrets/savedSecretBrokerWithdrawal';
 
-import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedHostedCredentialListInputV1Schema, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretUpdateOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateActionInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedHostedCredentialListInputV1Schema, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretUpdateOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { AccountSettingsUpgradeInputV1Schema, AccountSettingsUpgradeOutputV1Schema } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { SavedSecretResourceMaterialsResponseV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
@@ -19,6 +19,7 @@ import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest, requireNonMachinePresentUserSignIn, requireOwnSignIn, requirePresentUser, PRESENT_USER_REQUIRED_ERROR, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { requireRouteActionAuthority } from "@/app/api/utils/requireRouteActionAuthority";
 import {
+    createHomeCloudConsentWithBrokerCredentialInTx,
     createSavedSecretResourceInTx,
     deleteSavedSecretResource,
     listSavedSecretResourceMaterialsForAccountInTx,
@@ -320,7 +321,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
     routes.post(homeDomainActionPathForMethod(createSavedSecretEffect, "POST"), {
         preHandler: [app.authenticate, requireRouteActionAuthority(createSavedSecretEffect, "account")],
         schema: {
-            body: SharedSavedSecretCreateInputV1Schema,
+            body: SharedSavedSecretCreateActionInputV1Schema,
             response: {
                 503: SavedSecretResourceActionErrorV1Schema,
                 200: SharedSavedSecretMutationOutputV1Schema,
@@ -337,7 +338,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         const keyEnvelopes = decodeEnvelopes(body.keyEnvelopes);
         if (!keyEnvelopes) return reply.code(400).send({ error: "invalid_resource" });
         const authentication = readTeamOperationAuthenticationFromRequest(request);
-        const result = await inTx((tx) => createSavedSecretResourceInTx(tx, {
+        const create = {
             accountId: request.userId,
             authentication,
             ...(isNonMachinePresentUserSignIn(request) && isVerifiedPresentPersonRequest(request)
@@ -352,9 +353,19 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             teamGrants: body.teamGrants,
             groupGrants: body.groupGrants,
             keyEnvelopes,
-        }), { /* Secret recipient keys, effective grants and cross-owner reference censuses must stay coherent. */ isolationLevel: "Serializable" });
+        };
+        const transfer = body.brokerCredentialTransfer;
+        const result = await inTx(tx => transfer
+            ? createHomeCloudConsentWithBrokerCredentialInTx(tx, create, transfer)
+            : createSavedSecretResourceInTx(tx, create),
+        { /* Secret recipient keys, effective grants and cross-owner reference censuses must stay coherent. */ isolationLevel: "Serializable" })
+            .catch((error: unknown): Awaited<ReturnType<typeof createSavedSecretResourceInTx>> => {
+                if (error instanceof SavedSecretResourceTransactionAbort) return { ok: false as const, error: error.error };
+                throw error;
+            });
         if (!result.ok) {
-            return reply.code(savedSecretResourceErrorHttpStatus(result.error, 400)).send({ error: result.error });
+            return reply.code(savedSecretResourceErrorHttpStatus(result.error, 400)).send({ error: result.error,
+                ...(result.details ? { details: result.details } : {}) });
         }
         return reply.send(result.value);
     });
@@ -510,7 +521,8 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             if (result.error === 'backup_rekey_required') return reply.code(409).send({
                 error: result.error, backups: result.backups, hasOtherBackups: result.hasOtherBackups,
             });
-            return reply.code(savedSecretResourceErrorHttpStatus(result.error, 404)).send({ error: result.error });
+            return reply.code(savedSecretResourceErrorHttpStatus(result.error, 404)).send({ error: result.error,
+                ...(result.details ? { details: result.details } : {}) });
         }
         return reply.send(result.value);
     });

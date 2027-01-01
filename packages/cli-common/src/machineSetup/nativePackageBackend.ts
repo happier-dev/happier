@@ -269,12 +269,13 @@ async function dnf(run: NativeRun, step: PackageStep) {
     > => {
         const uniqueNames = [...new Set(group.map(pkg => pkg.name))];
         const requestedSet = new Set(uniqueNames);
-        // DNF5 uses explicit line endings in --queryformat and has no repoquery-n alias.
+        // DNF5 needs explicit line endings and rejects an argument separator after repoquery.
+        // DNF package names are validated exact identifiers before reaching the native backend.
         const available = await run('dnf', ['--quiet',
             ...(dnf5 ? ['repoquery'] : ['--setopt=exit_on_lock=True', 'repoquery-n']),
             ...(latestOnly ? ['--latest-limit=1'] : []),
             ...(dnf5 ? [`--arch=${arch},noarch`] : ['--archlist', `${arch},noarch`]),
-            '--queryformat', `%{name}\t%{epoch}:%{version}-%{release}\t%{arch}${dnf5 ? '\n' : ''}`, '--', ...uniqueNames], locale);
+            '--queryformat', `%{name}\t%{epoch}:%{version}-%{release}\t%{arch}${dnf5 ? '\n' : ''}`, ...(dnf5 ? [] : ['--']), ...uniqueNames], locale);
         if (available.code === 200) return { error: observation(step, 'unavailable', facts, 'package_manager_busy') };
         if (available.code !== 0) return { error: unavailable(step, facts) };
         const availableRows = rows(available.stdout);
@@ -532,8 +533,8 @@ export function createNativePackageBackend(currentProcessRun: NativeRun, runAsDa
             else {
                 if (!Array.isArray(state.facts.candidates) || !state.facts.candidates.every(value => typeof value === 'string')) throw new MachineSetupEffectError('required_fact_unavailable');
                 await effect('dnf', ['--assumeyes',
-                    ...(state.facts.dnfMajor === 5 ? ['install'] : ['--setopt=exit_on_lock=True', 'install-nevra']),
-                    '--', ...state.facts.candidates]);
+                    ...(state.facts.dnfMajor === 5 ? ['install'] : ['--setopt=exit_on_lock=True', 'install-nevra', '--']),
+                    ...state.facts.candidates]);
             }
         } else if (step.manager === 'brew') {
             const batches: Array<{ action: 'uninstall' | 'reinstall' | 'install'; kind: Package['kind']; names: string[] }> = [];

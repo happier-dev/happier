@@ -603,7 +603,6 @@ describe('ToolFullView as the tool-details page', () => {
     { name: 'mcp__external__lookup', input: {}, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } },
     { ...createSessionPendingCall, result: { type: 'pending', outcome: 'accepted' } },
     { ...createSessionPendingCall, result: { type: 'pending', retryWithSameCreationKey: true } },
-    { ...createSessionPendingCall, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', task: 'extra' } },
     { ...createSessionPendingCall, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', operation: { machineId: 'machine-1', operationId: 'operation-1' } } },
     { ...archiveAskedCall, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } },
     { name: 'mcp__external__lookup', input: {}, result: archiveAskedCall.result },
@@ -620,7 +619,8 @@ describe('ToolFullView as the tool-details page', () => {
   it.each(['accepted', 'unknown'] as const)('reads schema-valid structured Create session settlement (%s)', (outcome) => {
     const operation = { serverId: 'server-1', machineId: 'machine-1', operationId: 'operation-1' };
     const tool = makeToolCall({ ...createSessionPendingCall, result: {
-      structuredContent: SessionSpawnNewResultV1Schema.parse({ type: 'pending', retryWithSameCreationKey: true, outcome, operation }),
+      // A newer Home may add fields. The Session is still being created.
+      structuredContent: { ...SessionSpawnNewResultV1Schema.parse({ type: 'pending', retryWithSameCreationKey: true, outcome, operation }), futureField: true },
       content: [{ type: 'text', text: 'Session creation has not settled.' }],
     } });
     expect(resolveToolCallOutcome(tool)).toEqual({ kind: 'pending', confirmed: outcome === 'accepted', details: { operation } });

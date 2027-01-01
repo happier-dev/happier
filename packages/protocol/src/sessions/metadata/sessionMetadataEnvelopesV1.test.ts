@@ -3191,6 +3191,15 @@ describe('session metadata privacy envelopes v1', () => {
       .toBe(true);
   });
 
+  it('treats a cleared released Voice run as absent only when reading stored metadata', () => {
+    const metadata = { path: '/repo', voiceAgentRunV1: null };
+    expect(createSessionOwnerMetadataV1({ metadata }, 'stored')).toEqual({
+      ok: true,
+      ownerMetadata: { v: 1, workspace: { path: '/repo' } },
+    });
+    expect(createSessionOwnerMetadataV1({ metadata }).ok).toBe(false);
+  });
+
   it('normalizes legacy voice resume authority before sealing owner metadata', () => {
     const created = createSessionOwnerMetadataV1({
       metadata: {

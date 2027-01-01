@@ -85,6 +85,9 @@ export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planO
 export type PaidPlan = NonNullable<PaidSubscriptionFacts["plan"]>;
 export type DerivedPaidPlans = Readonly<{ plans: readonly PaidPlan[]; endedAt: Date | null }>;
 
+type RevenueCatPaidPlan = PaidPlan & Pick<RevenueCatSubscriptionReceiptRange, "productId" | "store" | "latestTransactionId">
+    & Readonly<{ endedAt: Date | null; refundedAt: Date | null }>;
+
 /** Somebody who pays for two plans at once is one subscriber: the highest plan counts, from its first start. */
 export function pickPaidSubscription(paid: readonly DerivedPaidPlans[], planOrder: readonly string[]): PaidSubscriptionFacts {
     const plan = paid.flatMap(({ plans }) => plans).reduce<PaidPlan | null>((current, candidate) => {
@@ -186,7 +189,7 @@ export function deriveRevenueCatFacts(
     options: Readonly<{ sandboxEarnsSupporter?: boolean; supporterRefunds?: readonly RevenueCatSupporterRefund[] }> = {},
 ): DerivedBillingFacts & {
     planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[];
-    paid: DerivedPaidPlans; refundedPaidPlans: readonly PaidPlan[];
+    paid: Omit<DerivedPaidPlans, "plans"> & Readonly<{ plans: readonly RevenueCatPaidPlan[] }>; planPurchases: readonly RevenueCatPaidPlan[];
     standaloneSupporterPurchase: StoreSupporterPurchase | null;
     refundedStandaloneSupporterPurchaseDates: readonly number[];
     queue: Readonly<{ livePlanSubscriptionCount: number; cancelling: boolean; cancelAt: string | null }>;
@@ -208,8 +211,8 @@ export function deriveRevenueCatFacts(
     }
     let cancelling = false;
     let cancelAt: Date | null = null;
-    const paidPlans: PaidPlan[] = [];
-    const refundedPaidPlans: PaidPlan[] = [];
+    const paidPlans: RevenueCatPaidPlan[] = [];
+    const planPurchases: RevenueCatPaidPlan[] = [];
     let standaloneSupporterPurchase: StoreSupporterPurchase | null = null;
     const refundedStandaloneSupporterPurchaseDates: number[] = [];
     const paidEnds: (Date | null)[] = [];
@@ -291,12 +294,25 @@ export function deriveRevenueCatFacts(
             if (endsAt && (!cancelAt || endsAt < cancelAt)) cancelAt = endsAt;
         }
         if (ownPurchase && live && (expiry === null || expiry > now)) subscriberTerms.push({ planId: kind, endsAt: expiry });
+        const receiptIdentity = {
+            store: subscription?.store === "play_store" ? "PLAY_STORE" : "APP_STORE",
+            productId: entitlement.product_identifier,
+            latestTransactionId: ownPurchase?.store_transaction_id == null ? null : String(ownPurchase.store_transaction_id),
+        } as const;
         if (ownPurchase) {
-            if (!live) paidEnds.push(ownPurchase.refunded_at ? new Date(ownPurchase.refunded_at) : endsAt);
-            if (ownPurchase.period_type !== "trial" && (live || ownPurchase.refunded_at)) {
-                const purchases = live ? paidPlans : refundedPaidPlans;
-                purchases.push({ planId: kind, startedAt: new Date(ownPurchase.purchase_date),
-                    firstStartedAt: ownPurchase.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null });
+            const refundedAt = ownPurchase.refunded_at ? new Date(ownPurchase.refunded_at) : null;
+            const endedAt = live ? null : refundedAt ?? endsAt;
+            if (!live) paidEnds.push(endedAt);
+            if (ownPurchase.period_type !== "trial") {
+                const purchase: RevenueCatPaidPlan = {
+                    planId: kind, ...receiptIdentity,
+                    endedAt: !live && !refundedAt ? expiry : null,
+                    refundedAt,
+                    startedAt: new Date(ownPurchase.purchase_date),
+                    firstStartedAt: ownPurchase.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null,
+                };
+                planPurchases.push(purchase);
+                if (live) paidPlans.push(purchase);
             }
         }
         const firstStorePurchaseAt = ownPurchase?.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null;
@@ -304,7 +320,7 @@ export function deriveRevenueCatFacts(
         // The original date bounds the Store receipt search. Only the receipts prove which periods paid.
         const storeReceiptRange: RevenueCatSubscriptionReceiptRange | null =
             firstStorePurchaseAt && latestStorePurchaseAt && firstStorePurchaseAt < latestStorePurchaseAt
-                ? { productId: entitlement.product_identifier, firstPurchaseAt: firstStorePurchaseAt, latestPurchaseAt: latestStorePurchaseAt }
+                ? { ...receiptIdentity, firstPurchaseAt: firstStorePurchaseAt, latestPurchaseAt: latestStorePurchaseAt }
                 : null;
         const snapshotRevoked = Boolean(productionSubscription?.refunded_at) || purchases.some((item) => item.refunded_at);
         facts.push({
@@ -329,7 +345,7 @@ export function deriveRevenueCatFacts(
         || candidate.endsAt?.getTime() === lastPeriodByStore.get(candidate.source));
     return {
         ...combineBillingFacts(facts, planOrder), planCandidates: currentCandidates, subscriberTerms,
-        paid: { plans: paidPlans, endedAt: latestDate(paidEnds) }, refundedPaidPlans, standaloneSupporterPurchase,
+        paid: { plans: paidPlans, endedAt: latestDate(paidEnds) }, planPurchases, standaloneSupporterPurchase,
         refundedStandaloneSupporterPurchaseDates,
         queue: { livePlanSubscriptionCount: liveOwnedStores.size, cancelling, cancelAt: cancelAt?.toISOString() ?? null },
     };

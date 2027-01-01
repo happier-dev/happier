@@ -21,7 +21,7 @@ import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/mod
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { configuration } from '@/configuration';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -288,7 +288,7 @@ it.each(['refused_advertisement', 'late_feature_snapshot', 'restricted_machine_f
     if (url.endsWith('/v1/machines/target-machine')) return { status: 200, data: { machine: { id: 'target-machine',
       revokedAt: null, replacedByMachineId: null, operationProtocolCapabilitiesRevision: 2, operationProtocolCapabilities: published } } };
     if (url.endsWith(`/v2/sessions/${sessionId}/messages/reply-capability`)) return { status: 200, data: { v: 1, protocolVersions: [1] } };
-    if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
+    if (new URL(url).pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
       v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'leaf-turn', outcome: { kind: 'pass' } } } };
     if (url.endsWith(`/v2/sessions/${sessionId}/pending`)) return { status: 200, data: { pending: localId ? [{ localId, status: 'queued' }] : [] } };
     if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: session() } };
@@ -397,7 +397,7 @@ it.each([
     actions: { 'discussion.reply': { approvalRequiredSurfaces: ['agent'] } } } }) : settings;
   setActiveAccountSettingsSnapshot({ source: 'network', settings: ownerSettings, settingsVersion: 1,
     loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
-    scopeKey: resolveAccountSettingsScopeKeyForToken(os.credentials.token) });
+    scopeKey: resolveAccountSettingsScopeKey({ token: os.credentials.token }) });
   const requestSessionId = 'c' + '7'.repeat(24);
   const otherSessionId = 'c' + '8'.repeat(24);
   const requesterCredentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.fixture`, encryption: null };

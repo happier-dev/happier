@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { FeaturesResponseSchema, SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, SessionWorkStateGetResponseV1Schema, TranscriptRawRecordV1Schema } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { decryptLegacy } from '../../../../apps/cli/src/api/encryption';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
@@ -80,8 +80,15 @@ describe('FIN J9: native Goal handoff preserves an ordinary ready Session', () =
       await waitFor(async () => {
         const replies = (await fetchMessagesSince({ baseUrl: serverBaseUrl, token: auth.token,
           sessionId, afterSeq: 0 })).map(row => decryptLegacy(decodeBase64(row.content.c), secret));
-        expect(replies.some(content => JSON.stringify(content)?.includes(`${text}:done`) === true),
-          `Persisted native transcript: ${JSON.stringify(replies)}`).toBe(true);
+        const hasReply = replies.some(content => {
+          const record = TranscriptRawRecordV1Schema.safeParse(content);
+          if (!record.success || record.data.role !== 'agent' || record.data.content.type !== 'acp') return false;
+          const { data } = record.data.content;
+          // The fake echoes the native input, including any live-work context the host appended.
+          return data.type === 'message' && typeof data.message === 'string'
+            && data.message.startsWith('reply:') && data.message.includes(text) && data.message.endsWith(':done');
+        });
+        expect(hasReply, 'The Agent persisted a completed native reply for this prompt').toBe(true);
         return true;
       }, { timeoutMs: 45_000, context: 'J9 ordinary prompt reaches a persisted native reply' });
     }

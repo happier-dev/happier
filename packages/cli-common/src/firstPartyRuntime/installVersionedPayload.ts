@@ -30,6 +30,8 @@ import { compareVersions } from '../update/compareVersions.js';
 import { resolveFirstPartyActivationLockTarget, resolveFirstPartyInstallLayout, resolveFirstPartyVersionInstallPath, type FirstPartyInstallLayout } from './installLayout.js';
 import { withFirstPartyActivationLock, withFirstPartyPayloadMutationLock } from './withFirstPartyPayloadMutationLock.js';
 
+const isBeforeHappier03 = (version: string): boolean => /^0\.[0-2]\./u.test(version);
+
 /** The caller supplies the installed version for the ring it is about to activate. */
 export function describeCliPayloadDowngrade(input: Readonly<{
   installedVersion: string | null;
@@ -38,6 +40,9 @@ export function describeCliPayloadDowngrade(input: Readonly<{
 }>): Readonly<{ keepInstalled: boolean; message: string }> | null {
   const { installedVersion, candidateVersion, explicitlyRequested } = input;
   if (!installedVersion || compareVersions(candidateVersion, installedVersion) >= 0) return null;
+  if (isBeforeHappier03(candidateVersion) && !isBeforeHappier03(installedVersion)) {
+    return { keepInstalled: true, message: 'Going back from Happier 0.3 to 0.2 is not supported; nothing was changed.' };
+  }
   return explicitlyRequested
     ? { keepInstalled: false, message: `Installing older Happier CLI ${candidateVersion} over installed ${installedVersion}.` }
     : { keepInstalled: true, message: `Keeping installed Happier CLI ${installedVersion} because ${candidateVersion} is older.` };

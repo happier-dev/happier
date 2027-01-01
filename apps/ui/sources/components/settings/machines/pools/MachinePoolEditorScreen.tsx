@@ -72,11 +72,11 @@ import { useManagedMachineInventory } from '../managed/useManagedMachineInventor
 import { useManagedMachineStartOffer } from '../managed/useManagedMachineStartOffer';
 
 type Draft = Readonly<{ name: string; description: string; audience: MachinePoolAudienceV1; routing: MachinePoolRoutingV1; members: readonly MachinePoolMemberInputV1[]; tierCount: number;
-    /** The limits as typed; empty means no limit. */
+    /** The limits as typed; empty means each machine's own limit. */
     maximumCpuBusyPercent: string; minimumFreeMemoryPercent: string }>;
 type LoadLimit = 'maximumCpuBusyPercent' | 'minimumFreeMemoryPercent';
 const LOAD_LIMITS: readonly LoadLimit[] = ['maximumCpuBusyPercent', 'minimumFreeMemoryPercent'];
-/** `null` is no limit; `undefined` is not a whole percentage from 1 to 100. */
+/** `null` is each machine's own limit; `undefined` is not a whole percentage from 1 to 100. */
 const readLoadLimit = (typed: string): number | null | undefined => {
     const text = typed.trim();
     if (!text) return null;
@@ -1054,7 +1054,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                             accessibilityLabel={`${title} (%)`}
                             value={draft[limit]}
                             onChangeText={(value) => setDraft((current) => ({ ...current, [limit]: value }))}
-                            placeholder={t('planSurface.noLimit')}
+                            placeholder={t('machinePools.busyLimitOwn')}
                             error={readLoadLimit(draft[limit]) === undefined ? t('machinePools.busyLimitInvalid') : null}
                             keyboardType="number-pad"
                             inputMode="numeric"

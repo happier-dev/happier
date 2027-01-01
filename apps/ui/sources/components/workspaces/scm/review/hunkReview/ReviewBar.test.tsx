@@ -1,7 +1,8 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { ReviewBar } from './ReviewBar';
 
@@ -10,6 +11,10 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 const textOf = (node: { props: { children?: unknown } }) => [node.props.children].flat().join('');
 
 describe('ReviewBar (phone review, lab rvp)', () => {
+    let portal: ReturnType<typeof installReactDomPortalBoundaryForTests>;
+    beforeEach(() => { portal = installReactDomPortalBoundaryForTests(); });
+    afterEach(() => { portal.restore(); });
+
     it('P4: pressing unavailable Discard reveals its reason and leaves Keep working', async () => {
         const keep = vi.fn();
         const discard = vi.fn();

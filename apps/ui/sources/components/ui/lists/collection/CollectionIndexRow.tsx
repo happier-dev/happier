@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -30,11 +29,8 @@ export const CollectionIndexRow = React.memo(function CollectionIndexRow(props: 
             testID={props.testID}
             title={props.icon ? props.title : t('settings.overview')}
             detail={props.detail}
-            icon={(
-                <HappierCollectionListMark>
-                    <Icon name={props.icon ?? 'squares-four'} size={20} color={theme.colors.text.secondary} />
-                </HappierCollectionListMark>
-            )}
+            // Bare, as every column row's glyph: the row draws it at the column's size on the column's one edge.
+            icon={<Icon name={props.icon ?? 'squares-four'} color={theme.colors.text.secondary} />}
             selected={props.selected}
             density="compact"
             showChevron={false}

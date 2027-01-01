@@ -5,13 +5,9 @@ import { resolveStrictProfileSecretSource } from '@/utils/secrets/strictProfileS
 
 export type StrictV2ProfileSecretReadiness =
     | Readonly<{ ok: true; secretReferenceOverlay?: SecretReferenceOverlayV1 }>
-    | Readonly<{
-        ok: false;
-        reason:
-            | 'secret_requirement_unsatisfied'
-            | 'saved_secret_selection_unavailable'
-            | 'session_only_secret_not_representable';
-    }>;
+    | Readonly<{ ok: false; reason: 'secret_requirement_unsatisfied'; names: readonly string[] }>
+    | Readonly<{ ok: false; reason: 'saved_secret_selection_unavailable' }>
+    | Readonly<{ ok: false; reason: 'session_only_secret_not_representable' }>;
 
 /**
  * Validates the UI's Profile secret choices without opening secret material.
@@ -26,6 +22,8 @@ export function resolveStrictV2ProfileSecretReadiness(input: Readonly<{
     selectedSecretIds?: Readonly<Record<string, string | null | undefined>> | null;
     sessionOnlyValues?: Readonly<Record<string, string | null | undefined>> | null;
     machineEnvReadyByName?: Readonly<Record<string, boolean | null | undefined>> | null;
+    /** A preview may refuse only on a settled absence, without opening a reference. */
+    observedOnly?: boolean;
     resolveSavedSecretReference: (ref: string) => SavedSecretReferenceResolution;
 }>): StrictV2ProfileSecretReadiness {
     if (Object.values(input.sessionOnlyValues ?? {}).some((value) => (
@@ -34,6 +32,7 @@ export function resolveStrictV2ProfileSecretReadiness(input: Readonly<{
         return { ok: false, reason: 'session_only_secret_not_representable' };
     }
 
+    const missingNames: string[] = [];
     const overlayBindings: Record<string, { ref: string; revision?: number }> = {};
     for (const requirement of input.profile.envVarRequirements ?? []) {
         if ((requirement.kind ?? 'secret') !== 'secret') continue;
@@ -44,8 +43,12 @@ export function resolveStrictV2ProfileSecretReadiness(input: Readonly<{
             required: requirement.required === true,
         });
         if (source.kind === 'saved_reference') {
+            // Once absence is the first refusal, collect the other absent environment keys.
+            if (missingNames.length > 0) continue;
             const resolution = input.resolveSavedSecretReference(source.reference);
             if (resolution.status !== 'ready') {
+                if (input.observedOnly && (resolution.kind !== 'shared_resource'
+                    || (resolution.status !== 'deleted' && resolution.status !== 'access_removed'))) continue;
                 return { ok: false, reason: 'saved_secret_selection_unavailable' };
             }
             if (selectedRef && selectedRef !== defaultRef) {
@@ -63,10 +66,13 @@ export function resolveStrictV2ProfileSecretReadiness(input: Readonly<{
             }
             continue;
         }
-        if (source.kind === 'missing') {
-            return { ok: false, reason: 'secret_requirement_unsatisfied' };
+        if (source.kind === 'missing'
+            && (!input.observedOnly || input.machineEnvReadyByName?.[requirement.name] === false)) {
+            if (!input.observedOnly) return { ok: false, reason: 'secret_requirement_unsatisfied', names: [requirement.name] };
+            missingNames.push(requirement.name);
         }
     }
+    if (missingNames.length > 0) return { ok: false, reason: 'secret_requirement_unsatisfied', names: missingNames };
     if (Object.keys(overlayBindings).length === 0) return { ok: true };
     return {
         ok: true,

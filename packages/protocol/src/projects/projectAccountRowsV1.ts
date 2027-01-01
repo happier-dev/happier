@@ -1,6 +1,6 @@
 import * as z from '../zodRuntimePolicy.js';
 import { lazyDefinition } from '../lazyZodSchema.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, answerReader, createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
 import { ManagedWorkspaceRefV2WriteSchema, WorkspaceRefV2MachineWriteSchema } from '../workspaces/workspaceRefV1.js';
 import { WorkspaceExecutionSettingsV1Schema } from '../workspaces/projectWorkerPreferencesV1.js';
@@ -15,6 +15,8 @@ import { WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema } from
 export { ProjectAccountWorkspaceRefKeyV1Schema } from './workspaceRefKeyV1.js';
 
 export const PROJECT_ACCOUNT_ROWS_ROUTE_V1 = '/v1/account/project-rows' as const;
+/** Stable Context entry for a Project's review instructions, even if the document is renamed. */
+export const REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1 = 'review-instructions';
 export const ProjectAccountRowInvalidParamsResponseV1Schema = lazyDefinition(() => z.strictObject({ error: z.literal('invalid-params') }));
 export const ProjectAccountRowInternalErrorResponseV1Schema = lazyDefinition(() => z.strictObject({ error: z.literal('internal') }));
 export const PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1 = '@happier/account/project-rows/v1/' as const;
@@ -28,10 +30,10 @@ export const ProjectAccountOrganizationKeyV1Schema = lazyDefinition(() => z.stri
 export const ProjectAccountServicesOrganizationKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('services-organization'), serverId: IdSchema }));
 export const ProjectAccountSessionDefaultsKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('project-session-defaults'), serverId: IdSchema, projectKey: IdSchema }));
 export const ProjectAccountKeywordListsKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('project-keyword-lists'), serverId: IdSchema, projectKey: IdSchema }));
-export const ProjectAccountRowKeyV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
+export const ProjectAccountRowKeyV1Schema = exactAnswerPart(lazyDefinition(() => z.discriminatedUnion('kind', [
     ProjectAccountWorkspaceRefKeyV1Schema, ProjectAccountRelationshipGraphKeyV1Schema, ProjectAccountOrganizationKeyV1Schema,
     ProjectAccountServicesOrganizationKeyV1Schema, ProjectAccountSessionDefaultsKeyV1Schema, ProjectAccountKeywordListsKeyV1Schema,
-]));
+])));
 /** Every row kind, for the Account's own whole-record work (an encryption-mode migration). */
 export const PROJECT_ACCOUNT_ROW_KINDS_V1 = ['workspace-ref', 'relationship-graph', 'project-organization', 'services-organization', 'project-session-defaults', 'project-keyword-lists'] as const;
 /** Project navigation includes Services organization, but never demanded Session choices. */
@@ -121,10 +123,10 @@ export const ProjectAccountRowPayloadV1Schema = lazyDefinition(() => z.union([
 export type ProjectAccountRowPayloadV1 = z.infer<typeof ProjectAccountRowPayloadV1Schema>;
 export const StoredProjectAccountRowPayloadV1Schema: typeof ProjectAccountRowPayloadV1Schema = createStoredReadSchema(ProjectAccountRowPayloadV1Schema);
 function createProjectAccountRowContentSchema<Payload extends z.core.$ZodType>(payload: Payload) {
-    return z.discriminatedUnion('t', [
+    return exactAnswerPart(z.discriminatedUnion('t', [
         z.strictObject({ t: z.literal('plain'), v: payload }),
         z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
-    ]);
+    ]));
 }
 export const ProjectAccountRowContentV1Schema = lazyDefinition(() => createProjectAccountRowContentSchema(ProjectAccountRowPayloadV1Schema));
 export type ProjectAccountRowContentV1 = z.infer<typeof ProjectAccountRowContentV1Schema>;
@@ -184,7 +186,7 @@ export function parseProjectAccountRowPhysicalKeyV1(physicalKey: string): Projec
     return parsed.success && buildProjectAccountRowPhysicalKeyV1(parsed.data) === physicalKey ? parsed.data : null;
 }
 /** Server-visible display relationship only; titles and other Session content stay private. */
-export const ProjectAccountAuthoringSessionV1Schema = lazyDefinition(() => z.strictObject({ serverId: IdSchema, sessionId: IdSchema }));
+export const ProjectAccountAuthoringSessionV1Schema = exactAnswerPart(lazyDefinition(() => z.strictObject({ serverId: IdSchema, sessionId: IdSchema })));
 export type ProjectAccountAuthoringSessionV1 = z.infer<typeof ProjectAccountAuthoringSessionV1Schema>;
 export const ProjectAccountRowV1Schema = lazyDefinition(() => z.strictObject({ key: ProjectAccountRowKeyV1Schema, revision: RevisionSchema,
     content: z.nullable(ProjectAccountRowContentV1Schema), authoringSession: z.optional(ProjectAccountAuthoringSessionV1Schema) }));
@@ -218,10 +220,10 @@ export const ProjectAccountRowAuthoringSessionRequestV1Schema = lazyDefinition((
     key: ProjectAccountWorkspaceRefKeyV1Schema, session: ProjectAccountAuthoringSessionV1Schema,
 }));
 export type ProjectAccountRowAuthoringSessionRequestV1 = z.infer<typeof ProjectAccountRowAuthoringSessionRequestV1Schema>;
-export const ProjectAccountRowAuthoringSessionResponseV1Schema = lazyDefinition(() => z.union([
+export const ProjectAccountRowAuthoringSessionResponseV1Schema = createAnswerReadSchema(lazyDefinition(() => z.union([
     z.strictObject({ status: z.literal('recorded'), row: ProjectAccountRowV1Schema }),
     z.strictObject({ status: z.literal('absent') }), ProjectAccountRowFailureV1Schema,
-]));
+])));
 export type ProjectAccountRowAuthoringSessionResponseV1 = z.infer<typeof ProjectAccountRowAuthoringSessionResponseV1Schema>;
 export const ProjectAccountRowReadResponseV1Schema = lazyDefinition(() => z.union([
     z.strictObject({ status: z.literal('present'), row: ProjectAccountRowStoredReadV1Schema }),
@@ -229,12 +231,30 @@ export const ProjectAccountRowReadResponseV1Schema = lazyDefinition(() => z.unio
     z.strictObject({ status: z.literal('deleted'), revision: RevisionSchema }), ProjectAccountRowFailureV1Schema,
 ]));
 export type ProjectAccountRowReadResponseV1 = z.infer<typeof ProjectAccountRowReadResponseV1Schema>;
-export const ProjectAccountRowListResponseV1Schema = lazyDefinition(() => z.union([
+export const ProjectAccountRowListResponseV1Schema = createAnswerReadSchema(lazyDefinition(() => z.union([
     z.strictObject({ status: z.literal('listed'), rows: z.array(ProjectAccountRowStoredReadV1Schema), coverage: z.literal('complete') }), ProjectAccountRowFailureV1Schema,
-]));
+])));
 export type ProjectAccountRowListResponseV1 = z.infer<typeof ProjectAccountRowListResponseV1Schema>;
-export const ProjectAccountRowMutationResponseV1Schema = lazyDefinition(() => z.union([
+export const ProjectAccountRowMutationResponseV1Schema = createAnswerReadSchema(lazyDefinition(() => z.union([
     z.strictObject({ status: z.literal('updated'), rows: z.array(ProjectAccountRowV1Schema), cursor: RevisionSchema }), ProjectAccountRowFailureV1Schema,
-]));
+])));
 export type ProjectAccountRowMutationResponseV1 = z.infer<typeof ProjectAccountRowMutationResponseV1Schema>;
 export const ProjectAccountRowChangeHintV1Schema = lazyDefinition(() => z.strictObject({ projectAccountRow: z.literal(true), key: ProjectAccountRowKeyV1Schema, revision: RevisionSchema }));
+
+const projectAccountRowChangeHintAnswer = answerReader(ProjectAccountRowChangeHintV1Schema);
+
+/** Advisory metadata can evolve independently of the exact Account row address. */
+export function readProjectAccountRowChangeHintV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>) {
+    if (change.kind !== 'account' || !change.entityId.startsWith(PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1)) return null;
+    const hint = change.hint;
+    // A Project row cannot also carry an Account settings change.
+    if (hint !== null && typeof hint === 'object' && 'settingsVersion' in hint) return null;
+    const parsed = projectAccountRowChangeHintAnswer.safeParse(hint);
+    if (!parsed.success) return null;
+    try {
+        return formatProjectAccountRowPhysicalKeyV1(parsed.data.key) === change.entityId ? parsed.data : null;
+    } catch (error) {
+        if (error instanceof URIError) return null;
+        throw error;
+    }
+}

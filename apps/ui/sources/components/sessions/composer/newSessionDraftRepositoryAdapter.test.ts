@@ -112,6 +112,75 @@ describe('newSessionDraftRepositoryAdapter', () => {
         });
     });
 
+    it('reopens the container project folder and uses it in the launch recipe', async () => {
+        const draftId = '00000000-0000-4000-8000-000000001084';
+        const address = { kind: 'newSession', draftId } as const;
+        writeNewSessionDraftToRepository({ scope, draftId, draft: authoringDraft({
+            executionTarget: { kind: 'machine', target: { serverId: scope.serverId, machineId: 'machine-b' } },
+            directoryKind: 'devcontainerWorkspace',
+            selectedPath: '',
+        }) });
+        await flushSessionDraft({ scope, address });
+        resetSessionDraftRepositoryForTests();
+
+        const reopened = readNewSessionDraftFromRepository({ scope, draftId });
+        expect(reopened?.directoryKind).toBe('devcontainerWorkspace');
+        if (!reopened) throw new Error('Missing reopened draft');
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft: buildNewSessionAuthoringDraftFromPersistedDraft(reopened),
+            creationKey: 'manual:container-project', permissionMode: 'default', configurationUpdatedAtMs: 10,
+        }).directory).toEqual({ kind: 'devcontainerWorkspace' });
+    });
+
+    it('uses the existing placement for brought Project files instead of requesting the container project folder', () => {
+        const target = { serverId: scope.serverId, machineId: 'machine-b' };
+        const draft = buildNewSessionAuthoringDraftFromPersistedDraft(authoringDraft({
+            executionTarget: { kind: 'machine', target },
+            directoryKind: 'devcontainerWorkspace',
+            selectedPath: '',
+            sessionPlacement: { kind: 'machine', target, projectFiles: { kind: 'copy_once' },
+                projectFilesSource: { target: { serverId: scope.serverId, machineId: 'source' }, directory: '/chosen' } },
+        }));
+        const launch = buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft, creationKey: 'manual:container-project-files', permissionMode: 'default', configurationUpdatedAtMs: 10,
+        });
+        expect(launch.directory).toEqual({ kind: 'managed' });
+        expect(launch.sessionPlacement).toMatchObject({ projectFilesSource: { directory: '/chosen' } });
+    });
+
+    it('reopens and submits an authored start setting before any prompt was written', async () => {
+        const draftId = '00000000-0000-4000-8000-000000001084';
+        const address = { kind: 'newSession', draftId } as const;
+        const startSettings = { coordinationHelperQuietReport: { afterMinutes: 20 } };
+        const draft = { ...authoringDraft({ input: '' }), startSettings };
+        writeNewSessionAuthoringDraftToRepository({ scope, draftId, draft });
+        await flushSessionDraft({ scope, address });
+        resetSessionDraftRepositoryForTests();
+
+        expect(cataloguedNewSessionAuthoring(getSessionDraftSnapshot(scope, address))?.startSettings?.value).toEqual(startSettings);
+        const reopened = readNewSessionDraftProjectionFromRepository({ scope, draftId, listedOnly: true })?.draft;
+        expect(reopened).toMatchObject({ input: '', startSettings });
+        if (!reopened) throw new Error('Missing reopened draft');
+        const launch = buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft: buildNewSessionAuthoringDraftFromPersistedDraft(reopened),
+            creationKey: 'manual:start-settings', permissionMode: 'default', configurationUpdatedAtMs: 10,
+        });
+        expect(launch).toHaveProperty('startSettings', startSettings);
+
+        writeNewSessionAuthoringDraftToRepository({ scope, draftId, draft: { ...reopened, startSettings: {} } });
+        await flushSessionDraft({ scope, address });
+        resetSessionDraftRepositoryForTests();
+
+        expect(readNewSessionDraftProjectionFromRepository({ scope, draftId, listedOnly: true })).toBeNull();
+        const cleared = readNewSessionDraftFromRepository({ scope, draftId });
+        expect(cleared?.startSettings).toBeUndefined();
+        if (!cleared) throw new Error('Missing cleared draft');
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft: buildNewSessionAuthoringDraftFromPersistedDraft(cleared),
+            creationKey: 'manual:start-settings-cleared', permissionMode: 'default', configurationUpdatedAtMs: 10,
+        })).not.toHaveProperty('startSettings');
+    });
+
     it('reopens the selected workspace after switching from a managed directory', async () => {
         const draftId = '00000000-0000-4000-8000-000000001083';
         const address = { kind: 'newSession', draftId } as const;
@@ -997,6 +1066,27 @@ describe('newSessionDraftRepositoryAdapter', () => {
             mine: null,
             synced: null,
         }] })).toBe(false);
+    });
+
+    it('restores Automatic from a synced 0.2 Gemini draft', () => {
+        const draftId = 'predecessor-gemini';
+        writeNewSessionDraft({
+            scope,
+            draftId,
+            patch: {
+                text: 'Continue on another device',
+                authoring: {
+                    agentId: 'gemini',
+                    backendTarget: { kind: 'builtInAgent', agentId: 'gemini' },
+                    modelId: 'auto',
+                } as never,
+            },
+            materializationIntent: 'userEdit',
+        });
+
+        expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+            input: 'Continue on another device', agentType: 'gemini', modelSelection: null,
+        });
     });
 
     it('projects a published 0.2 draft and contracts predecessor fields when a current-only value is written', () => {

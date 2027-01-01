@@ -54,7 +54,6 @@ afterEach(() => vi.unstubAllEnvs());
 describe('Claude native team Action surface parity', () => {
     it.each(['cli', 'mcp'] as const)('discovers and invokes both existing Session launch handlers on %s', async (surface) => {
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
         const storage = await createProtectedFirstInputHomeHarness();
         const pending = await storage.createSession('', { enqueueImmediately: false, pairedTerminal: true });
         const { sessionId, machineId, accountId } = pending;
@@ -112,7 +111,6 @@ describe('Claude native team Action surface parity', () => {
                     scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({
                         getAccountSettings: () => AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
                             approvalWaivedSurfaces: { 'session.message.send': ['plugin'] } } }),
-                        allowEnvironmentOverride: false,
                     }) },
                     pluginIds: [pluginId], resolveCurrentMachineId: () => machineId,
                     machineAdmissionTransport: async (request) => {

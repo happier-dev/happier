@@ -65,7 +65,10 @@ import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedPr
 import { SESSION_REQUESTED_DIRECTORY_ENV } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY } from '@/session/runtime/control/sessionControlEnvironment';
 import { getSharedTerminalProcessRegistry, type TerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { readPersonalConnectedAccountMachineRefusal } from '@/daemon/connectedServices/connectedAccountMachinePlacement';
 import {
+  readDaemonAgentLogin,
   resolveDaemonTerminalLaunch,
   AgentLoginLaunchError,
   type MemberTerminalLaunchContext,
@@ -558,6 +561,14 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     if (sessionShell && !sessionShellIsolation) return unavailableIdentityTransport();
     const placed = placeTerminal(identity, context, cwd?.ownSessionRunsAsMember, sessionShellIsolation);
     if (!placed.ok) return { ok: false as const, ...normalizeActionExecutorThrownError(placed.error) };
+    const admission = context?.machineAdmission;
+    const launch = request.launch;
+    if (launch?.kind === 'agent_login' && launch.definitionId === undefined
+      && admission && admission.actorAccountId !== admission.custodianAccountId) {
+      const authentication = readDaemonAgentLogin(launch).declaration?.connectedAccountAuthentication;
+      const refusal = authentication && readPersonalConnectedAccountMachineRefusal(authentication, authentication.modeId, false);
+      if (refusal) return { ok: false as const, errorCode: refusal, error: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE };
+    }
     if (sessionShell && (placed.placement !== (cwd?.ownSessionRunsAsMember ? 'member' : 'daemon')
       || placed.placement === 'member' && !params.deps?.nativeOperationRuntime)) return unavailableIdentityTransport();
     return { ...placed, cwd };

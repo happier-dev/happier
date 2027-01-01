@@ -23,7 +23,9 @@ type PluginUiResourceClientEvent = ResourceSubscriptionEvent | Readonly<{
   messageSeqs?: readonly number[];
   /** Transport recovery replaces an interrupted read; ordinary pushes coalesce. */
   supersede?: true;
-}> | Readonly<{ kind: 'watch-refused'; code: string }>;
+}> | Readonly<{ kind: 'watch-refused'; code: string }>
+  // This transport stays attached and owns redeclaration on reconnect.
+  | Readonly<{ kind: 'watch-status'; failure: string | null }>;
 
 /**
  * The smallest client boundary the mounted Resource store needs. Surface host
@@ -249,7 +251,7 @@ export function pluginUiResourceReferenceLabel(reference: PluginUiResourceRefere
     : 'hostRead' in reference ? reference.hostRead : `${reference.pluginId}/${reference.localId}`;
 }
 
-function readError(error: unknown): PluginUiResourceError {
+export function readPluginUiResourceError(error: unknown): PluginUiResourceError {
   const candidate = error && typeof error === 'object'
     ? error as Readonly<{ code?: unknown; diagnostics?: unknown; message?: unknown; retryable?: unknown;
       failureCause?: unknown; requestId?: unknown; effectAttempted?: unknown }>
@@ -489,7 +491,7 @@ export function createPluginUiResourceStore(input: Readonly<{
             value = projection.decode(next.value, value, entry.contentSource);
             decodeError = undefined;
           } catch (error) {
-            decodeError = readError(error);
+            decodeError = readPluginUiResourceError(error);
           }
         }
         const { value: _bytes, ...dimensions } = next;
@@ -779,7 +781,7 @@ export function createPluginUiResourceStore(input: Readonly<{
         if (!isEntryCurrent(entry) || controller.signal.aborted) return;
         const previous = entry.snapshot;
         const retryable = isRetryableResourceReadFailure(error);
-        publishResourceFailure(entry, readError(error), previous.subscription, 'idle', undefined, failureContent);
+        publishResourceFailure(entry, readPluginUiResourceError(error), previous.subscription, 'idle', undefined, failureContent);
         settleRefreshWaiters(entry);
         if (!retryable) {
           // A terminal read failure cannot be made current by replaying a
@@ -853,6 +855,16 @@ export function createPluginUiResourceStore(input: Readonly<{
 
   function receiveWatchEvent(entry: MutableEntry, event: PluginUiResourceClientEvent, replacing: boolean): void {
     if (!isEntryCurrent(entry)) return;
+    if (event.kind === 'watch-status') {
+      const { failure } = event;
+      const snapshot = entry.snapshot;
+      if (failure !== null) {
+        publishResourceFailure(entry, { code: failure, message: failure, retryable: true }, 'reconnecting', snapshot.pending);
+      } else if (snapshot.subscription === 'reconnecting') {
+        publish(entry, { ...snapshot, subscription: 'live' });
+      }
+      return;
+    }
     if (event.kind === 'watch-refused') {
       stopWatch(entry, false);
       publishResourceFailure(entry, { code: event.code, message: event.code, retryable: true }, 'reconnecting');
@@ -980,6 +992,7 @@ export function createPluginUiResourceStore(input: Readonly<{
         }
         entry.watch = watch;
         entry.watchEstablishing = false;
+        if (entry.snapshot.subscription === 'reconnecting') return;
         // Watch admission can confirm a retained baseline by identity or
         // digest. A newer read or refusal takes precedence over that baseline.
         const { error: heldError, ...established } = entry.snapshot;
@@ -1020,7 +1033,7 @@ export function createPluginUiResourceStore(input: Readonly<{
         entry.watchController = null;
         entry.watchEstablishing = false;
         const failure = classifyWatchOpenFailure(error);
-        const resourceError = readError(error);
+        const resourceError = readPluginUiResourceError(error);
         entry.watchUnsupported = failure.unsupported;
         entry.watchFailureTerminal = !failure.unsupported && !failure.retryable;
         const previous = entry.snapshot;
@@ -1180,6 +1193,7 @@ export function createPluginUiResourceStore(input: Readonly<{
             const { subscription, error } = resolvedEntry.snapshot;
             (resolvedEntry.reading ? resolvedEntry.queuedRefreshWaiters : resolvedEntry.refreshWaiters).add(resolve);
             if (subscription === 'reconnecting' || (subscription === 'ended' && error?.code === 'expired_resource')) {
+              if (resolvedEntry.watch || resolvedEntry.watchEstablishing) stopWatch(resolvedEntry, false);
               startWatch(resolvedEntry);
             }
             requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh',

@@ -1,4 +1,5 @@
 import type { SessionContextUsageSnapshotV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isClaude1mModelId } from '../contextWindow.js';
 import { readClaudeContextTokens, type ClaudeResultContextEvidence } from './completedContextUsage.js';
 import type { ClaudeUsageModelSource, ClaudeUsageObservation } from './types.js';
 
@@ -32,10 +33,13 @@ export function isClaudeSdkUsageResult(value: unknown): boolean {
         || result.subtype === 'error_max_structured_output_retries';
 }
 
-function readContextWindowFromModelUsageEntry(entry: unknown): number | null {
-    const record = asRecord(entry);
-    if (!record) return null;
-    return asFiniteNonNegativeNumber(record.contextWindow);
+function readPositiveContextWindow(entry: unknown): number | null {
+    const tokens = asFiniteNonNegativeNumber(asRecord(entry)?.contextWindow);
+    return tokens !== null && tokens > 0 ? tokens : null;
+}
+
+export function readExactClaudeSdkResultContextWindow(modelUsage: unknown, modelId: string): number | null {
+    return readPositiveContextWindow(asRecord(modelUsage)?.[modelId]);
 }
 
 function readContextWindowTokensFromModelUsage(params: Readonly<{
@@ -43,9 +47,15 @@ function readContextWindowTokensFromModelUsage(params: Readonly<{
     modelId: string | null;
 }>): number | null {
     const modelUsage = asRecord(params.modelUsage);
-    if (!modelUsage || params.modelId === null) return null;
+    const { modelId } = params;
+    if (!modelUsage || modelId === null) return null;
 
-    return readContextWindowFromModelUsageEntry(modelUsage[params.modelId]);
+    // The result can use a suffixed key for a main assistant reported by its base ID.
+    // Keep that evidence on the completed turn, where it cannot change the base model's retained window.
+    const usageModelId = !Object.hasOwn(modelUsage, modelId) && !isClaude1mModelId(modelId)
+        ? `${modelId}[1m]`
+        : modelId;
+    return readExactClaudeSdkResultContextWindow(modelUsage, usageModelId);
 }
 
 function readLastMessageIterationContextTokens(usage: Record<string, unknown>): number | null {

@@ -41,3 +41,7 @@ export type HappierLiveStreamInputGesture =
     }> & HappierLiveStreamGestureGeometry)
     | Readonly<{ kind: 'keyboard_text'; text: string }>
     | Readonly<{ kind: 'keyboard_key'; key: string; modifiers?: readonly HappierLiveStreamKeyModifier[] }>;
+
+/** A tap capability can be checked for a specific button, as well as by gesture kind. */
+export type HappierLiveStreamInputSupports = (kind: HappierLiveStreamInputControlKind,
+    tapButton?: Extract<HappierLiveStreamInputGesture, { kind: 'tap' }>['button']) => boolean;

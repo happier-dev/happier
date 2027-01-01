@@ -1,14 +1,14 @@
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import tweetnacl from "tweetnacl";
 
 import {
     decodeBase64,
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
-    signMachineInstallationProof,
 } from "@happier-dev/protocol";
 import { buildPromptLibraryPhysicalKeyV1 } from "@happier-dev/protocol/prompts/library/promptLibraryRowsV1";
 import { emptyPromptLibraryRecordV1 } from "@happier-dev/protocol/prompts/library/promptLibraryCatalogV1";
@@ -287,7 +287,7 @@ describe("W80-SERVER-ROUTES-SERVICES-P2: SQL batching & cost-contract suite (SQL
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationXWingSeed = randomBytes(32);
         const installationXWingPublicKey = (await createXWingDraft11Recipient(installationXWingSeed)).publicKey;
         const homeId = await getOrCreateServerIdentityId();
@@ -302,7 +302,7 @@ describe("W80-SERVER-ROUTES-SERVICES-P2: SQL batching & cost-contract suite (SQL
                 accountId: account.id,
                 machineId: "machine-w80-sg",
                 installationId: "install-w80-sg",
-                installationEd25519Pk: Buffer.from(keys.publicKey).toString("base64url"),
+                installationMlDsa65Pk: Buffer.from(keys.publicKey).toString("base64url"),
                 installationXWingPk: Buffer.from(installationXWingPublicKey).toString("base64url"),
             },
             recoverySecret,
@@ -325,7 +325,7 @@ describe("W80-SERVER-ROUTES-SERVICES-P2: SQL batching & cost-contract suite (SQL
                 operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
                 operationProtocolCapabilitiesRevision: 1,
                 installationId: "install-w80-sg",
-                installationPublicKey: Buffer.from(keys.publicKey),
+                installationMlDsa65PublicKey: Buffer.from(keys.publicKey),
                 installationBinding,
                 installationXWingPublicKey: Buffer.from(installationXWingPublicKey),
             },

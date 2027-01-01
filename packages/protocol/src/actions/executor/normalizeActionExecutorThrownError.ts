@@ -3,8 +3,8 @@ import { readFiniteCommandFailureDetailsV1 } from '../operations/finiteCommandFa
 import { readPluginActionError } from '../../plugins/actions/handlerFailure.js';
 import { readPluginActionFailureAuthorPayload } from '../../plugins/actions/failureAuthorPayload.js';
 import { ApprovalRequestConflict, ApprovalRequestInvalid } from '../../approvals/creationErrors.js';
-import { RegistryFetchErrorV1, RegistrySourceStatusV1Schema } from '../../registries/registryListV1.js';
-import { readRegistrySourceUrlErrorCodeV1 } from '../../registries/registryRpcV1.js';
+import { RegistryFetchErrorV1, RegistrySourceStatusV1Schema } from '../../registries/registrySourceStatusV1.js';
+import { readRegistrySourceUrlErrorCodeV1 } from '../../registries/registrySourceUrlV1.js';
 import { MemoryDocFailureV1 } from '../../prompts/library/memoryDocFailureV1.js';
 import { ArtifactOrganizationMutationFailureV1, ArtifactOrganizationMutationFailureDetailsV1Schema } from '../../prompts/library/promptFolderActionSchemasV1.js';
 import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
@@ -18,7 +18,7 @@ import { ActionCatalogUnavailableError } from '../actionCatalogFailure.js';
 import { readRecord, hasOwn } from '../../inputs/inputRecords.js';
 import { readSshCommandFailure, readRemoteEnrollmentCommandFailure, readHomeAuthorityMismatchFailure } from '../../ssh/commandFailure.js';
 import { ActionOperationErrorCodeV1Schema, ManagedAgentStartFailureDetailsV1Schema, ManagedControllerRequestFailureDetailsV1Schema, ManagedNativeFailureDetailsV1Schema, ManagedGuestHomeFailureDetailsV1Schema, ManagedMachineFailureDetailsV1Schema, managedMachineFailureDetailsMatchCodeV1 } from '../operations/managedMachineFailureV1.js';
-import { SessionListUnavailableQueryV1Schema } from '../../sessions/listing/query.js';
+import { SessionListUnavailableQueryV1AnswerSchema } from '../../sessions/listing/query.js';
 import { ConnectedServicesDefaultUnavailableDetailsV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, readActionFailureCauseV1,
   projectActionFailureCauseV1, readActionErrorCodeV1, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
@@ -195,7 +195,7 @@ function classifyActionExecutorThrownError(
     || errorRecord.code === 'invalid_trusted_host_key' || errorRecord.code === 'trusted_host_key_mismatch') {
     return withClassifiedCause({ errorCode: errorRecord.code, error: errorRecord.code });
   }
-  const sessionListUnavailable = SessionListUnavailableQueryV1Schema.safeParse(rawDetails);
+  const sessionListUnavailable = SessionListUnavailableQueryV1AnswerSchema.safeParse(rawDetails);
   if (sessionListUnavailable.success && rawCodes.includes(sessionListUnavailable.data.code)) {
     return {
       errorCode: sessionListUnavailable.data.code,

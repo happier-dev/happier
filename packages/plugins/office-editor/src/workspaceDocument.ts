@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PluginInvocationContext, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, revisionFromWorkspaceStat } from '@happier-dev/plugin-sdk/protocol';
 
 import type { OfficeEditorSource as OfficeSource, OfficeEditorWorkspaceSource as WorkspaceSource } from './documentSource.js';
@@ -121,14 +121,20 @@ export async function admitWorkspaceOfficeDocument(
     let retainedDraft: string | undefined;
     return {
         opened,
-        async write(bytes: Uint8Array, expected: ConnectedHead) {
+        async write(bytes: Uint8Array, expected: ConnectedHead): Promise<ConnectedWriteResult> {
+            if (sha256(bytes) === expected.sha256) {
+                const current = await readFileVersion(checkout, path).catch(() => undefined);
+                if (current?.sha256 === expected.sha256 && !context.signal.aborted) {
+                    return { ok: true, head: expected };
+                }
+            }
             const outcome = await stageConnectedWrite(context, base, source, opened.head, bytes, async () => {
                 try {
                     context.signal.throwIfAborted();
-                    const result = await replaceFile({ path, bytes, expectedHash: expected.sha256, confirmOnError: true });
+                    const result = await replaceFile({ path, bytes, expectedHash: expected.sha256, finishOnCancel: true });
                     return result.success ? { ok: true, head: workspaceHead(bytes.byteLength, result.hash) } : { ok: false, reason: result.errorCode };
-                } catch {
-                    return { ok: false, reason: 'office_editor_write_unconfirmed' };
+                } catch (error) {
+                    return { ok: false, reason: isPluginError(error) ? error.code : 'office_editor_write_unconfirmed' };
                 }
             }, review);
             if (outcome.ok || outcome.recovery) {

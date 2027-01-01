@@ -1,26 +1,34 @@
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { executeTeamCredentialShareAction } from '@happier-dev/protocol/actions/executor/teamCredentialShare';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
 import { TeamCredentialSourceCandidateListOutputV1Schema, TeamCredentialSourceCandidateV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 
 import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
+import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { scheduledPosts, SOCIAL_BROKER_PUBLISH_ACTION_ID } from '@happier-dev/plugins-social/scheduled-posts';
 import { SOCIAL_ACTIONS, SOCIAL_PURPOSE } from '@happier-dev/plugins-social/action-ids';
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import {
     BROKER_ENTRIES_PATH_V1, BrokerEntrySubmissionV1Schema, HOME_BROKER_ENTRIES_PATH_V1,
-    HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, computeBrokerEntryDigestV1, readBrokerEntryHeaderV1,
+    HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_SOCIAL_MEDIA_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, computeBrokerEntryDigestV1, readBrokerEntryHeaderV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
+import {
+    BrokerPersonJobSealedAnswerV1Schema, computeBrokerPermissionDigestV1, createBrokerPermissionWithdrawalSigningInputV1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
+} from '@happier-dev/protocol/broker/brokerPermissionV1';
+import {
+    materializeTeamCredentialDirectMaterialV1, TeamCredentialBrokerPermissionReadV1Schema, TeamCredentialBrokerShareValueInputV1Schema,
+} from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -31,9 +39,19 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { registerTeamCredentialResourceRoutes } from '@/app/teams/credentials/registerTeamCredentialResourceRoutes';
 import { readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { db } from '@/storage/db';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
+import { readTeamCredentialActionDeclaration } from '@/app/teams/credentials/actionDeclarationAdmission';
+import { readCurrentTeamCredentialRecipientMaterialInTx } from '@/app/teams/credentials/recipientMaterial';
+import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/social/src/manifest';
+import { adoptBrokerSignerChangeInTx, deliverBrokerSignerChange } from '@/app/encryption/brokerSignerChange';
 import { prepareCurrentE2eePrivateLabelForAccount } from '@/testkit/privateLabelFixture';
-import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import {
+    createConversionRecipientFixture, createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount,
+    storeAccountPqEnrollmentFixture,
+} from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { readScheduledPostHistoryPage } from '../../../../../../packages/plugins/social/src/postRecords';
@@ -42,8 +60,9 @@ import { publishFromAccount } from '../../../../../../packages/plugins/social/sr
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
-import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { createBrokerTestDatabase, signBrokerSignerChange } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
+import { BROKER_SOCIAL_MEDIA_PATH } from './privateBrokerSocialMedia';
 
 vi.mock('socket.io-client', async original =>
     (await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -77,15 +96,38 @@ it.each(['plain', 'e2ee'] as const)('retains the confirmed History when a group 
 it.each([false, true])('reopens a partial publication and publishes only the remaining reply (lost reply: %s)', lostReply =>
     exerciseBrokerAccount('e2ee', { continueImmediateThread: true, loseContinuationReply: lostReply }));
 
+it('retries a rate-limited group member from History with no Computer', () =>
+    exerciseBrokerAccount('e2ee', { retryGroupMember: true }));
+
+it('reopens a partial publication and uploads the saved picture with the remaining reply', () =>
+    exerciseBrokerAccount('e2ee', { continueImmediateThread: true, pictureReply: true }));
+
 it('publishes from the installed member App using the exact Team selection and the sharer’s Broker credential', () =>
     exerciseBrokerAccount('e2ee', { teamShare: true }));
 
 it.each(['refused', 'unknown'] as const)('reopens a single-target Action after the second part is %s', outcome =>
     exerciseBrokerAccount('e2ee', { singleThread: outcome }));
 
+it('gives a typed Broker value to current Team members and keeps later joiners waiting until Share is pressed', () =>
+    exerciseBrokerAccount('e2ee', { teamShare: true, typed: true, typedValue: true }));
+
+it('gives the value to a member granted only Direct delivery', () =>
+    exerciseBrokerAccount('e2ee', { teamShare: true, typed: true, typedValue: 'direct_only' }));
+
+it('delivers after an encrypted member moves from Use to Direct-only, then refuses replay after removal', () =>
+    exerciseBrokerAccount('e2ee', { teamShare: true, typed: true, typedValue: 'direct_only', directTransition: 'same_key' }));
+
+it.each(['unsigned', 'signed'] as const)('checks the ended permission pin after a %s recipient key change', directTransition =>
+    exerciseBrokerAccount('e2ee', { teamShare: true, typed: true, typedValue: 'direct_only', directTransition }));
+
+it('leaves a Broker value Share unconfirmed when the Home drops the answer', () =>
+    exerciseBrokerAccount('e2ee', { teamShare: true, typed: true, typedValue: 'drop_answer' }));
+
 async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
     singleThread?: 'refused' | 'unknown';
-    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; loseContinuationReply?: boolean; teamShare?: boolean; typed?: boolean;
+    retryGroupMember?: boolean;
+    directTransition?: 'same_key' | 'unsigned' | 'signed';
+    takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; pictureReply?: boolean; loseContinuationReply?: boolean; teamShare?: boolean; typed?: boolean; typedValue?: boolean | 'drop_answer' | 'direct_only';
 }) {
     const brokerOrigin = 'https://broker.internal.test';
     const submitToken = randomBytes(32).toString('base64url');
@@ -132,12 +174,20 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             appCallbackUrl: 'https://app.test/oauth/connected-account/callback', proofLifetimeMs: 55_000 };
         const providerCalls: string[] = [];
         const publishedThreadParts: string[] = [];
-        const attemptedReplies: { text: string; reply: unknown }[] = [];
+        const attemptedReplies: { text: string; reply: unknown; media?: unknown }[] = [];
+        const picture = options?.pictureReply
+            ? Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==', 'base64')
+            : undefined;
+        const uploads: Buffer[] = [];
         const foreignDisplayName = 'Foreign Broker Name';
         let authorizingForeignEntry = false;
         broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: pin.brokerId,
             proofLifetimeMs: pin.proofLifetimeMs, key: { keyId, publicKey, privateKey },
             oauthCallbackUrl: pin.callbackUrl, oauthAppCallbackUrl: pin.appCallbackUrl, submissionTokens: [{ homeId, token: submitToken }],
+            growthMediaEnv: {
+                HAPPIER_GROWTH_MEDIA_MAX_STORED_BYTES: '1048576', HAPPIER_GROWTH_MEDIA_MAX_PLAINTEXT_BYTES: '1048576',
+                HAPPIER_GROWTH_MEDIA_CONCURRENT_BODIES: '1', HAPPIER_GROWTH_MEDIA_REQUESTS_PER_GRANT: '1',
+            },
             resolveProviderAddresses: async () => ['1.1.1.1'], async fetchProvider(target, init) {
                 const path = new URL(String(target)).pathname;
                 if (new URL(String(target)).origin === 'https://dev.to') {
@@ -158,10 +208,14 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 }
                 providerCalls.push(path);
                 if (path.endsWith('/users/me')) return Response.json({ data: { id: 'vendor-user', username: 'broker-user', name: authorizingForeignEntry ? foreignDisplayName : 'Broker User' } });
-                expect(path).toBe('/2/tweets');
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fresh-access');
                 const body = await new Response(init?.body).json();
-                if (options?.singleThread || options?.continueImmediateThread) {
+                if (picture && path === '/2/media/upload') {
+                    const upload = uploads.push(Buffer.from(body.media, 'base64'));
+                    return Response.json({ data: { id: `media-${upload}` } }, { status: 201 });
+                }
+                expect(path).toBe('/2/tweets');
+                if (options?.singleThread || options?.continueImmediateThread || options?.retryGroupMember) {
                     const number = attemptedReplies.push(body);
                     if (number === 2) {
                         if (options?.singleThread === 'unknown') throw new Error('Provider response lost');
@@ -184,7 +238,10 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             const url = new URL(String(input));
             if (url.origin !== brokerOrigin) return originalFetch(input, init);
             const answer = await privateApp.inject({ method: 'POST', url: url.pathname,
-                headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
+                headers: Object.fromEntries(new Headers(init?.headers)),
+                payload: url.pathname === BROKER_SOCIAL_MEDIA_PATH
+                    ? Buffer.from(await new Response(init?.body).arrayBuffer())
+                    : String(init?.body) });
             return new Response(answer.body, { status: answer.statusCode });
         });
         registerHomeBrokerRoutes(homeApi);
@@ -197,6 +254,8 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
         const listEntitled = homeDomainActionTransportV1('teams.credentials.entitled.list').path;
         const disconnection: string[] = [];
         let replayedPress = false;
+        let valuePresses = 0;
+        let lastValuePress: string | undefined;
         let dropNextCredentialWrite = false;
         let oldCredentialRead: unknown;
         const typedMutations: string[] = [];
@@ -245,6 +304,11 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 && url.pathname !== createShare && url.pathname !== listShares && url.pathname !== listEntitled
                 && !url.pathname.startsWith('/v1/kv') && !url.pathname.startsWith('/v2/teams/')) {
                 return homes.request(input, init);
+            }
+            if (url.pathname === HOME_BROKER_SOCIAL_MEDIA_PATH_V1) {
+                const response = await homeApi.inject({ method: 'POST', url: url.pathname,
+                    headers: Object.fromEntries(headers), payload: Buffer.from(await new Response(init?.body).arrayBuffer()) });
+                return new Response(response.body, { status: response.statusCode });
             }
             const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT' | 'DELETE';
             const request = { method, url: url.pathname + url.search,
@@ -296,10 +360,25 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 return new Response(null, { status: 503 });
             }
             if (url.pathname === HOME_BROKER_JOBS_PATH_V1 && response.statusCode === 200) {
-                const replay = await homeApi.inject(request);
-                expect(replay.statusCode).toBe(200);
-                expect(replay.json()).toEqual(response.json());
-                replayedPress = true;
+                const submitted = request.payload && JSON.parse(request.payload);
+                if (submitted?.press?.request.actionId === TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1) {
+                    valuePresses++;
+                    lastValuePress = request.payload;
+                    expect(BrokerPersonJobSealedAnswerV1Schema.safeParse(response.json().result).success).toBe(true);
+                    expect(response.body).not.toContain('first-key');
+                    const { recipients } = TeamCredentialBrokerShareValueInputV1Schema.parse(submitted.input);
+                    if (recipients.every(recipient => !recipient.valueOnly)) {
+                        const replay = await homeApi.inject(request);
+                        expect(replay.statusCode).toBe(200);
+                        expect(BrokerPersonJobSealedAnswerV1Schema.safeParse(replay.json().result).success).toBe(true);
+                    }
+                    if (options?.typedValue === 'drop_answer') return Response.json({ ok: true, result: {} });
+                } else {
+                    const replay = await homeApi.inject(request);
+                    expect(replay.statusCode).toBe(200);
+                    expect(replay.json()).toEqual(response.json());
+                    replayedPress = true;
+                }
             }
             if (url.pathname === HOME_BROKER_WITHDRAW_ENTRY_PATH_V1) disconnection.push(`withdrawal:${response.statusCode}`);
             if (method === 'DELETE') disconnection.push(url.searchParams.get('reviewOnly') === 'true' ? 'review' : 'delete');
@@ -331,6 +410,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     if (!device) throw new Error('Expected the App to open a fresh Broker attempt');
                     return device;
                 };
+                const secretSettings = { publishKey: 'fixture-private-publish-setting' };
                 const save = async (token: string, previous: Row, device = freshApp()) =>
                     device.saveTyped({
                         intent: previous ? 'reconnect' : 'connect', service: ref.service, accountId: ref.accountId,
@@ -338,7 +418,8 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                         expectedCredentialConfigurationRevision: previous?.configurationRevision ?? null,
                         expectedConfigurationRevision: 'unconfigured', sourceCustody: { kind: 'host' },
                         stagedCredentials: { token, providerId: '4' }, displayName: 'Broker Writer', scopes: [],
-                    });
+                    }, options.typedValue === true || options.typedValue === 'direct_only'
+                        ? { settings: {}, secrets: secretSettings } : undefined);
                 const publish = async (
                     broker: NonNullable<ReturnType<typeof appBroker.createUiConnectedAccountBroker>>,
                     kept: NonNullable<Awaited<ReturnType<typeof owner.readBrokerCredential>>>,
@@ -367,6 +448,293 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     } finally { fresh.dispose(); }
                 };
                 expect(await save('first-key', null)).toMatchObject({ status: 'connected' });
+                if (options.typedValue) {
+                    const initialSecret = randomBytes(32);
+                    const initial = await createEnrolledE2eeFixtureAccount(initialSecret);
+                    const later = await createEnrolledE2eeFixtureAccount();
+                    const [initialToken, laterToken] = await Promise.all([initial, later].map(
+                        ({ id }) => createAccountTokenForTests(id, { kind: 'account', authority: 'present_user' }),
+                    ));
+                    const team = await db.team.create({ data: { name: 'Social Team' } });
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'owner' } });
+                    const initialMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: initial.id, role: 'member' } });
+                    const identity = await inReadSnapshot(tx => readQualifiedConnectedAccountSourceIdentityInTx(tx, { accountId, ref }));
+                    if (!identity) throw new Error('Expected the credential retained by the installed sharer');
+                    const resourceId = randomUUID();
+                    const source = { v: 1, kind: 'connected_account', target: { kind: 'account', account: ref },
+                        credentialIncarnation: identity.incarnation } as const;
+                    const displayName = await prepareCurrentE2eePrivateLabelForAccount(accountId, {
+                        entity: 'team_credential_resource', field: 'displayName', id: resourceId,
+                    }, 'Shared publisher', { teamIds: [team.id] });
+                    const { openTeamCredentialShareRecord } = await import('../../../../../ui/sources/sync/ops/teams/teamCredentialShareRecord');
+                    const routes: ['brokered', 'direct'] = ['brokered', 'direct'];
+                    const directOnly = options.typedValue === 'direct_only';
+                    const transition = options.directTransition;
+                    const memberGrant = (route: 'brokered' | 'direct') => ({
+                        teamMembershipId: initialMembership.id, allowedRoutes: [route],
+                    });
+                    const postHome = async (target: string, operationBody: unknown, accountToken = token) => {
+                        const reply = await homeApi.inject({ method: 'POST', url: target,
+                            headers: { authorization: `Bearer ${accountToken}` }, payload: operationBody });
+                        expect(reply.statusCode).toBe(200);
+                        return reply.json();
+                    };
+                    const offer = await executeTeamCredentialShareAction({
+                        kind: 'create', openRecord: () => openTeamCredentialShareRecord(account),
+                        readResource: async () => { throw new Error('Unexpected read on initial Share'); },
+                        input: { resourceId, teamId: team.id, displayName, source,
+                            deliveryPolicy: { preferredAllowedModes: routes }, sessionUsePolicy: 'personal_allowed',
+                            brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: directOnly ? null : routes,
+                            groupGrants: [], memberGrants: directOnly ? [memberGrant(transition ? 'brokered' : 'direct')] : [], usageLimits: [] },
+                        callHome: operationBody => postHome(createShare, operationBody),
+                    });
+                    const { revision } = z.object({ id: z.literal(resourceId), revision: z.number() }).parse(offer);
+                    const share = { source, teamId: team.id, resourceId, giveValue: { resourceRevision: revision } };
+                    const readSelections = async (accountToken: string) => {
+                        const result = await postHome(listEntitled, { teamId: team.id, resourceId }, accountToken);
+                        return result.resources[0]?.connectedServiceSelections ?? [];
+                    };
+                    const readWaiting = async () => {
+                        const reply = await homeApi.inject({ method: 'GET',
+                            url: `/v2/teams/${team.id}/credential-resources/${resourceId}/direct-material?view=readiness`,
+                            headers: { authorization: `Bearer ${token}` } });
+                        expect(reply.statusCode).toBe(200);
+                        return reply.json().counts.pending;
+                    };
+                    if (options.typedValue === 'drop_answer') {
+                        await expect(app.share(share)).rejects.toMatchObject({ errorCode: 'outcome_unknown' });
+                        expect(valuePresses).toBe(1);
+                        expect(await readSelections(initialToken)).not.toContainEqual({
+                            source: 'team_resource', resourceId, deliveryMode: 'direct', disclosedMember: ref,
+                        });
+                        return;
+                    }
+                    const setMemberRoute = async (expectedRevision: number, route?: 'brokered' | 'direct') =>
+                        z.object({ revision: z.number() }).parse(await postHome(
+                            homeDomainActionTransportV1('teams.credentials.audience.set').path,
+                            { resourceId, expectedRevision, allMembersAllowedRoutes: null,
+                                groupGrants: [], memberGrants: route ? [memberGrant(route)] : [] },
+                        )).revision;
+                    const readPermission = () => homeApi.inject({ method: 'GET',
+                        url: `/v2/teams/${team.id}/credential-resources/${resourceId}/direct-material?view=broker-permission`,
+                        headers: { authorization: `Bearer ${initialToken}` } });
+                    let valueShare = share;
+                    let currentRecipient = initial;
+                    let standingPermission: z.output<typeof TeamCredentialBrokerPermissionReadV1Schema>['stored']['permission'] | undefined;
+                    if (transition) {
+                        await app.share({ source, teamId: team.id, resourceId, selectedAccountIds: [initial.id] });
+                        const standing = await readPermission();
+                        expect(standing.statusCode).toBe(200);
+                        standingPermission = TeamCredentialBrokerPermissionReadV1Schema.parse(standing.json()).stored.permission;
+                        expect(valuePresses).toBe(0);
+                        const nextRevision = await setMemberRoute(revision, 'direct');
+                        // Changing the offer ends the standing permission here at once, and at the Broker right after the commit.
+                        expect((await readPermission()).statusCode).toBe(404);
+                        await vi.waitFor(async () => expect(await db.teamCredentialRecipientMaterial.count({
+                            where: { resourceId, recipientAccountId: initial.id },
+                        })).toBe(0), { timeout: 10_000 });
+                        const { rows: endedRows } = await storage.database.query<{ withdrawn: boolean }>(
+                            'SELECT withdrawn FROM broker_credential_binding WHERE resource_id = $1', [`permission:${standingPermission.permissionId}`]);
+                        expect(endedRows).toEqual([{ withdrawn: true }]);
+                        valueShare = { ...share, giveValue: { resourceRevision: nextRevision } };
+                        if (transition !== 'same_key') {
+                            // Only the Home directory changes here; the Broker still has the old signed permission.
+                            const nextSecret = randomBytes(32);
+                            await db.account.update({ where: { id: initial.id }, data: createSignedAccountContentBinding(
+                                initial.content.publicKey, tweetnacl.sign.keyPair.fromSeed(nextSecret)) });
+                            const { enrollment: next } = await createConversionRecipientFixture(initial.id, nextSecret);
+                            await storeAccountPqEnrollmentFixture(initial.id, next);
+                            expect(await readWaiting()).toBe(1);
+                            if (transition === 'unsigned') {
+                                await expect(app.share(valueShare, true)).rejects.toMatchObject({ errorCode: 'broker_signer_unavailable' });
+                                expect(await readWaiting()).toBe(1);
+                                expect(await readSelections(initialToken)).toEqual([]);
+                                expect(await db.teamCredentialRecipientMaterial.count({
+                                    where: { resourceId, recipientAccountId: initial.id },
+                                })).toBe(0);
+                                return;
+                            }
+                            const { signerChange } = await signBrokerSignerChange({
+                                brokerId: pin.brokerId, homeId, accountId: initial.id,
+                                signingPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(initialSecret)), 'base64url'),
+                                nextSigningPublicKey: next.binding.mlDsa65Pk, issuedAt: Date.now(),
+                            }, async bytes => encodeBase64(await signInitialAccountMlDsa65Proof(bytes, initialSecret, randomBytes), 'base64url'));
+                            // The Home stores the statement with the next key and hands it to the Broker.
+                            await inTx(tx => adoptBrokerSignerChangeInTx(tx, { accountId: initial.id, change: signerChange }));
+                            expect((await deliverBrokerSignerChange(initial.id, new AbortController().signal))?.delivery)
+                                .toEqual({ status: 'delivered', reconnect: [] });
+                            currentRecipient = { ...initial, cliEncryption: {
+                                ...initial.cliEncryption, contentRoot: deriveAccountContentRootV2(nextSecret),
+                            } };
+                        }
+                    }
+                    if (directOnly) expect(await readWaiting()).toBe(1);
+                    await app.share(valueShare, transition ? true : undefined);
+                    const { manifest: installedSocial } = (() => {
+                        const declaration = ingestPluginManifestV2(PLUGIN_MANIFEST);
+                        if (!declaration.ok) throw new Error('Expected the bundled Social declaration');
+                        return declaration;
+                    })();
+                    const openAs = async (recipient: typeof initial, testOtherAccount: boolean) => {
+                        const installationId = randomUUID();
+                        const machine = await db.machine.create({ data: {
+                            id: randomUUID(), accountId: recipient.id, installationId, active: true,
+                            metadata: encodePlainMachineStoredContent({ host: 'recipient-controller', platform: 'linux',
+                                happyCliVersion: '0.3.0', homeDir: '/home/recipient', happyHomeDir: '/home/recipient/.happier' }),
+                            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+                        } });
+                        await db.accountPluginIntent.upsert({
+                            where: { accountId_pluginId: { accountId: recipient.id, pluginId: installedSocial.id } },
+                            create: { accountId: recipient.id, pluginId: installedSocial.id, enabled: true, writableCollections: [],
+                                releaseLessDeclaration: createReleaseLessDeclarationV1(installedSocial) },
+                            update: {},
+                        });
+                        const purpose = { consumer: { pluginId: installedSocial.id, localId: SOCIAL_ACTIONS.publishOnComputer }, purpose: SOCIAL_PURPOSE };
+                        const consumer = { kind: 'action_operation' as const, operationId: randomUUID(), purpose,
+                            actionId: `${installedSocial.id}/actions/${purpose.consumer.localId}` as const, pluginVersion: installedSocial.version };
+                        const preparedDeclaration = await readTeamCredentialActionDeclaration({ accountId: recipient.id,
+                            machineId: machine.id, machineInstallationId: installationId, consumer });
+                        const ready = await inTx(tx => readCurrentTeamCredentialRecipientMaterialInTx(tx, {
+                            teamId: team.id, resourceId, recipientAccountId: recipient.id, disclosedMember: ref,
+                            slot: { kind: 'connected_service_purpose', purpose }, consumer,
+                            actionAdmission: { rootActionId: consumer.actionId, declarationAccountId: recipient.id,
+                                machineId: machine.id, installationId, preparedDeclaration },
+                            authentication: { authenticationAuthority: 'present_user' },
+                            sessionAuthentication: { env: process.env, authority: 'present_user', authenticationEvidence: [] },
+                        }));
+                        if (!ready.ok) throw new Error(`Social Direct material refused: ${ready.outcome === 'unavailable' ? ready.reason : ready.error}`);
+                        const kem = await loadXWingDraft11();
+                        const openWith = async (credentials: typeof initial) => materializeTeamCredentialDirectMaterialV1({
+                            stored: ready.stored, recipientMode: 'e2ee',
+                            other: { kem, recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(credentials.cliEncryption.contentRoot)) },
+                            expected: { homeServerIdentityId: recipient.homeId, teamId: team.id, resourceId,
+                                resourceRevision: ready.resourceRevision, recipientAccountId: recipient.id,
+                                sourceMemberKey: ready.sourceMemberKey, sourceVersion: ready.sourceVersion },
+                        });
+                        const opened = await openWith(recipient);
+                        expect(opened?.material).toMatchObject({
+                            kind: 'qualified_connected_account',
+                            credential: { values: { token: 'first-key' } },
+                        });
+                        expect(opened?.material.kind === 'qualified_connected_account' && opened.material.configuration)
+                            .toEqual({ values: {}, secretValues: secretSettings });
+                        if (testOtherAccount) expect((await openWith(later)) === null).toBe(true);
+                    };
+                    const receivedValue = { source: 'team_resource', resourceId, deliveryMode: 'direct', disclosedMember: ref };
+                    if (directOnly) {
+                        expect(await readWaiting()).toBe(0);
+                        expect(await readSelections(initialToken)).toEqual([receivedValue]);
+                        expect(valuePresses).toBe(1);
+                        await openAs(currentRecipient, true);
+                        expect((await readPermission()).statusCode).toBe(404);
+                        if (transition === 'same_key') {
+                            if (!lastValuePress) throw new Error('Expected a signed Direct-only press');
+                            const input = JSON.parse(lastValuePress).input;
+                            const proof = TeamCredentialBrokerShareValueInputV1Schema.parse(input).recipients[0]!;
+                            const { valueOnly, ...withoutGrant } = proof;
+                            if (!standingPermission) throw new Error('Expected the previous Use permission');
+                            const permissionRef = { permissionId: standingPermission.permissionId,
+                                permissionDigest: computeBrokerPermissionDigestV1(standingPermission) };
+                            expect(TeamCredentialBrokerShareValueInputV1Schema.safeParse({ ...input,
+                                recipients: [{ ...withoutGrant, valueOnly, permissionRef }],
+                            }).success).toBe(false);
+                            expect(TeamCredentialBrokerShareValueInputV1Schema.safeParse({ ...input,
+                                recipients: [withoutGrant],
+                            }).success).toBe(false);
+                            await setMemberRoute(valueShare.giveValue.resourceRevision);
+                            expect(await readSelections(initialToken)).toEqual([]);
+                            const replay = await homeApi.inject({ method: 'POST', url: HOME_BROKER_JOBS_PATH_V1,
+                                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                                payload: lastValuePress });
+                            expect(replay.statusCode).toBe(403);
+                            expect(replay.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                            expect(replay.json().result).toBeUndefined();
+                            expect(await db.teamCredentialRecipientMaterial.count({
+                                where: { resourceId, recipientAccountId: initial.id },
+                            })).toBe(0);
+                        }
+                        return;
+                    }
+                    // Everybody has the value: its sharer doesn't wait for themselves.
+                    expect(await readWaiting()).toBe(0);
+                    expect(valuePresses).toBe(1);
+                    expect(await readSelections(initialToken)).toContainEqual(receivedValue);
+                    await openAs(initial, true);
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: later.id, role: 'member' } });
+                    await app.reconcilePermissions();
+                    expect(await readSelections(laterToken)).toEqual([]);
+                    expect(valuePresses).toBe(1);
+                    expect(await readWaiting()).toBe(1);
+                    const waiting = await postHome(listEntitled, { teamId: team.id, resourceId }, laterToken);
+                    expect(waiting.resources[0]).toMatchObject({
+                        readiness: { kind: 'source_unavailable', reason: 'share_again_required' }, mayReceiveDirect: true,
+                    });
+                    expect(waiting.resources[0].directMaterialState).not.toBe('current');
+                    const setEnabled = async (enabled: boolean, expectedRevision: number) => z.object({ revision: z.number() })
+                        .parse(await postHome(homeDomainActionTransportV1('teams.credentials.update').path,
+                            { resourceId, expectedRevision, enabled })).revision;
+                    const disabledRevision = await setEnabled(false, revision);
+                    const renewedRevision = await setEnabled(true, disabledRevision);
+                    await app.reconcilePermissions();
+                    expect(valuePresses).toBe(1);
+                    expect(await readSelections(initialToken)).not.toContainEqual(receivedValue);
+                    expect(await readSelections(laterToken)).toEqual([]);
+                    const renewed = { ...share, giveValue: { resourceRevision: renewedRevision } };
+                    await app.share(renewed, true);
+                    expect(valuePresses).toBe(2);
+                    expect(await readSelections(laterToken)).toContainEqual(receivedValue);
+                    expect(await readWaiting()).toBe(0);
+                    await openAs(later, false);
+                    const plain = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: plain.id, role: 'member' } });
+                    await expect(app.share({ ...renewed, selectedAccountIds: [plain.id] }))
+                        .rejects.toMatchObject({ code: 'recipient_binding_changed' });
+                    expect(valuePresses).toBe(2);
+                    // Without a key another Share can't give them anything, so they aren't waiting for one.
+                    expect(await readWaiting()).toBe(0);
+                    const plainWithKey = await db.account.create({ data: { encryptionMode: 'plain',
+                        plainBrokerSigningPublicKey: Buffer.from(await deriveAccountMlDsa65PublicKey(randomBytes(32))) } });
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: plainWithKey.id, role: 'member' } });
+                    const plainToken = await createAccountTokenForTests(plainWithKey.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                    const readPlain = async () => (await postHome(listEntitled, { teamId: team.id, resourceId }, plainToken)).resources[0].readiness;
+                    expect(await readPlain()).toMatchObject({ reason: 'share_again_required' });
+                    expect(await readWaiting()).toBe(1);
+                    // Existing encrypted copies are current, so its count would never fall.
+                    const { allMembersDeliveryMode } = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resourceId } });
+                    await db.teamCredentialResource.update({ where: { id: resourceId }, data: { allMembersDeliveryMode: 'direct' } });
+                    expect(await readWaiting()).toBe(0);
+                    await db.teamCredentialResource.update({ where: { id: resourceId }, data: { allMembersDeliveryMode } });
+                    // A standing permission serves this recipient.
+                    await expect.soft(app.share({ ...renewed, selectedAccountIds: [plainWithKey.id] })).resolves.toBeUndefined();
+                    expect(await readPlain()).not.toMatchObject({ reason: 'share_again_required' });
+                    expect(valuePresses).toBe(2);
+                    expect(await readWaiting()).toBe(0);
+
+                    if (!lastValuePress) throw new Error('Expected the signed value press');
+                    const { recipients } = TeamCredentialBrokerShareValueInputV1Schema.parse(JSON.parse(lastValuePress).input);
+                    const permission = recipients.find(recipient => recipient.accountId === later.id)?.permissionRef;
+                    if (!permission) throw new Error('Expected the later member’s permission');
+                    const withdrawal = { ...permission, v: 1 as const, homeId, brokerId: pin.brokerId,
+                        ownerAccountId: accountId, issuedAt: Date.now() };
+                    const signature = encodeBase64(await signInitialAccountMlDsa65Proof(
+                        createBrokerPermissionWithdrawalSigningInputV1(withdrawal), secret, randomBytes,
+                    ), 'base64url');
+                    expect(await postHome(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, { request: withdrawal, signature }))
+                        .toMatchObject({ state: 'withdrawn' });
+                    const refused = await homeApi.inject({ method: 'POST', url: HOME_BROKER_JOBS_PATH_V1,
+                        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, payload: lastValuePress });
+                    expect(refused.statusCode).toBe(403);
+                    expect(refused.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+
+                    // The owner replaces the real private-service entry while this offer remains live.
+                    expect(await save('next-key', await owner.readCredential(ref))).toMatchObject({ status: 'connected' });
+                    expect.soft(await readPlain()).toMatchObject({ reason: 'share_again_required' });
+                    expect.soft(await readWaiting()).toBe(3);
+                    await app.share(renewed, true);
+                    expect(await readPlain()).toMatchObject({ kind: 'available' });
+                    expect(await readWaiting()).toBe(0);
+                    return;
+                }
                 const first = await reopen();
                 const original = await owner.readCredential(ref);
                 if (!original) throw new Error('Expected the first Home credential');
@@ -739,39 +1107,53 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             if (options?.continueImmediateThread) {
                 const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
                 const signal = new AbortController().signal;
+                const action = socialAccountActions[SOCIAL_ACTIONS.publish];
+                const artifactId = randomUUID();
+                const revision = { bodyVersion: 1 };
                 const context = {
                     invokedAtMs: Date.now(), signal,
                     services: {
                         connectedAccounts: { getBinding: async () => ({ account: ref, secretLocation: 'broker' }) },
-                        actions: { cloudSocialSchedule: publish, execute: async () => {
-                            throw new Error('The Computer cannot open a Broker credential');
+                        actions: { cloudSocialSchedule: publish, async execute(id: string, input: unknown, options?: ActionExecutionOptions) {
+                            if (id !== 'artifact.get' || !picture) throw new Error(`Unexpected Account Action ${id}`);
+                            expect(input).toEqual({ artifactId, revision });
+                            options?.artifactBinaryTransfer?.opened?.(artifactId, picture);
+                            return { artifact: { revision, body: {
+                                sha256: createHash('sha256').update(picture).digest('hex'),
+                                mime: 'image/png', sizeBytes: picture.byteLength,
+                            } } };
                         } },
                         storage: { account: { collection: () => history } },
                     },
                 } as unknown as Parameters<typeof publishFromAccount>[1];
-                const reply = { text: 'Remaining reply' };
-                const result = await publishFromAccount({ targets: [{ account: ref, parts: [{ text: 'Confirmed parent' }, reply] }] }, context);
+                const reply = { text: 'Remaining reply', ...(picture ? { media: [{ path: 'picture.png', artifactId, artifactRevision: revision }] } : {}) };
+                const result = await action.run(action.inputSchema.parse({
+                    targets: [{ account: ref, parts: [{ text: 'Confirmed parent' }, reply] }],
+                }), context);
                 expect(result).toMatchObject({ targets: [{ outcome: { status: 'partial', posts: [{ id: 'vendor-post-1' }], failedIndex: 1 } }] });
                 const historyPage = () => history.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'asc' }, { signal });
                 const [previous] = (await historyPage()).rows;
                 expect(previous?.value.outcome).toMatchObject({ status: 'partial' });
-                const continuation = { account: ref, scheduledPostId: previous!.rowId, startIndex: 1, parts: [reply] };
+                const continuation = action.inputSchema.parse({
+                    account: ref, scheduledPostId: previous!.rowId, startIndex: 1, parts: previous!.value.parts.slice(1),
+                });
                 const later = { ...context, invokedAtMs: context.invokedAtMs + 1 };
                 const olderApp = { ...later, services: { ...later.services, actions: {
                     ...later.services.actions, cloudSocialSchedule: { ...publish!, continuePublication: undefined },
                 } } };
-                await expect(publishFromAccount(continuation, olderApp)).rejects.toMatchObject({ code: 'broker_signer_unavailable' });
+                await expect(action.run(continuation, olderApp)).rejects.toMatchObject({ code: 'broker_signer_unavailable' });
                 expect(attemptedReplies).toHaveLength(2);
                 if (options.loseContinuationReply) {
                     dropNextPublicationReply = true;
-                    await expect(publishFromAccount(continuation, later)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+                    await expect(action.run(continuation, later)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
                     expect(attemptedReplies).toHaveLength(3);
-                    await expect(publishFromAccount(continuation, { ...later, invokedAtMs: later.invokedAtMs + 1 })).rejects.toThrow();
+                    await expect(action.run(continuation, { ...later, invokedAtMs: later.invokedAtMs + 1 }))
+                        .rejects.toMatchObject({ code: 'broker_operation_unavailable' });
                     expect(attemptedReplies).toHaveLength(3);
                     expect((await historyPage()).rows[0]?.value.outcome).toMatchObject({ status: 'partial' });
                     return;
                 }
-                await expect(publishFromAccount(continuation, later)).resolves.toMatchObject({
+                await expect(action.run(continuation, later)).resolves.toMatchObject({
                     status: 'published', posts: [{ id: 'vendor-post-1' }, { id: 'vendor-post-3' }],
                 });
                 expect((await historyPage()).rows).toEqual([
@@ -781,12 +1163,53 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                         ] }),
                     }) }),
                 ]);
-                await expect(publishFromAccount(continuation, later)).rejects.toMatchObject({ code: 'already_settled' });
+                await expect(action.run(continuation, later)).rejects.toMatchObject({ code: 'already_settled' });
                 expect(attemptedReplies).toEqual([
                     { text: 'Confirmed parent' },
-                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' } },
-                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' } },
+                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' }, ...(picture && { media: { media_ids: ['media-1'] } }) },
+                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' }, ...(picture && { media: { media_ids: ['media-2'] } }) },
                 ]);
+                if (picture) expect(uploads).toEqual([picture, picture]);
+                return;
+            }
+            if (options?.retryGroupMember) {
+                const second = { ...ref, accountId: 'publisher-second' };
+                expect(await finish(await begin(null, null, second))).toEqual(second);
+                const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
+                const signal = new AbortController().signal;
+                const action = socialAccountActions[SOCIAL_ACTIONS.publish];
+                const context = {
+                    invokedAtMs: Date.now(), signal,
+                    services: {
+                        connectedAccounts: { getBinding: async (_purpose: string, { expectedAccount }: { expectedAccount: typeof ref }) =>
+                            ({ account: expectedAccount, secretLocation: 'broker' }) },
+                        actions: { cloudSocialSchedule: publish, async execute() { throw new Error('No Computer is available'); } },
+                        storage: { account: { collection: () => history } },
+                    },
+                } as unknown as Parameters<typeof publishFromAccount>[1];
+                const first = await action.run(action.inputSchema.parse({ targets: [
+                    { account: ref, parts: [{ text: 'Post A' }] },
+                    { account: second, parts: [{ text: 'Post B' }] },
+                ] }), context);
+                expect(first).toMatchObject({ targets: [
+                    { account: ref, outcome: { status: 'published' } },
+                    { account: second, outcome: { status: 'failed', cause: { code: 'rate_limited' } } },
+                ] });
+                const historyPage = () => history.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'asc' }, { signal });
+                const failed = (await historyPage()).rows.find(item => item.value.account.accountId === second.accountId);
+                expect(failed?.value.outcome).toMatchObject({ status: 'failed', code: 'rate_limited' });
+                const retry = action.inputSchema.parse({
+                    account: second, scheduledPostId: failed!.rowId, startIndex: 0, parts: failed!.value.parts,
+                });
+                const later = { ...context, invokedAtMs: context.invokedAtMs + 1, services: {
+                    ...context.services,
+                    connectedAccounts: { getBinding: async () => ({ account: second, secretLocation: 'broker' as const }) },
+                } };
+                await expect(action.run(retry, later)).resolves.toMatchObject({ status: 'published', posts: [{ id: 'vendor-post-3' }] });
+                await expect(action.run(retry, { ...later, invokedAtMs: later.invokedAtMs + 1 })).rejects.toMatchObject({ code: 'already_settled' });
+                expect((await historyPage()).rows.find(item => item.rowId === failed!.rowId)?.value.outcome)
+                    .toMatchObject({ status: 'published' });
+                expect(attemptedReplies).toEqual([{ text: 'Post A' }, { text: 'Post B' }, { text: 'Post B' }]);
                 return;
             }
             if (options?.interruptGroupReceipt) {

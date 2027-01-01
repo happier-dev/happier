@@ -351,8 +351,11 @@ it('presents typed internal-task read failures with their Code and Request ID', 
   });
   await expect(fixture.getByText('This task could not be read')).resolves.toBeDefined();
   expect(failures).toEqual([expect.objectContaining({ errorCode: 'task_read_unavailable', requestId: 'internal-task-read-request' })]);
-  expect(notifications.join(' ')).toContain('Code: task_read_unavailable');
-  expect(notifications.join(' ')).toContain('Request ID: internal-task-read-request');
+  // An automatic read answers where the notes go, with its code for support; only a press gets a notice.
+  expect(notifications).toEqual([]);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
+  expect(document.body.textContent).toContain('task_read_unavailable');
+  expect(document.body.textContent).toContain('internal-task-read-request');
 });
 
 it('keeps a superseded internal-task read rejection quiet and the current task visible', async () => {

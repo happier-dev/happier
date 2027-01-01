@@ -1,5 +1,6 @@
 import { type AccountEncryptionMigrateCollectionRowReplacement } from '@happier-dev/protocol/account/encryptionMigrate';
 import { type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import type { SignedBrokerSignerChangeV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { readSavedSecretAuthorizedAccountIdsInTx } from "@/app/account/savedSecrets/savedSecretRecipientAudience";
 import { readCollectionSharingAudienceInTx } from '@/app/plugins/data/collections/sharingStorage';
@@ -27,6 +28,7 @@ import type {
 } from "@/app/encryption/accountContentKeyAdmission";
 import { transactionResult, TransactionReplayRequiredError, type TransactionResult, type Tx } from "@/storage/inTx";
 import { acquireAccountSessionOwnerMetadataFencesInTx } from "./accountSessionOwnerMetadataFence";
+import { readConfirmedBrokerPermissions } from "./brokerSignerChange";
 
 export type AccountEncryptionTransitionCoordinatorResult =
     | Readonly<{
@@ -157,6 +159,7 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
             credential: AccountPasswordCredentialV1;
         }>;
         encryptionOffStatement?: string;
+        brokerSignerChange?: SignedBrokerSignerChangeV1;
         accountChangeHint: unknown;
         retainedPlainItemCommentIds?: ReadonlySet<string>;
     }>,
@@ -188,12 +191,6 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
     }
     await retirePluginCollectionCandidatePreparationStagesTx({ tx: params.tx, accountId: params.accountId });
 
-    const publication = await markAccountChanged(params.tx, {
-        accountId: params.accountId,
-        kind: "account",
-        entityId: "self",
-        hint: params.accountChangeHint,
-    });
     const updated = await applyAccountEncryptionTransitionInTx(params.tx, {
         accountId: params.accountId,
         expectedVersion: fence.account.version,
@@ -206,7 +203,15 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
             ? { passwordCredential: params.passwordCredential }
             : {}),
         encryptionOffStatement: params.encryptionOffStatement,
+        confirmedBrokerPermissions: readConfirmedBrokerPermissions(params.brokerSignerChange),
         retainedPlainItemCommentIds: params.retainedPlainItemCommentIds,
+    });
+    // The returned Account cursor includes domain changes made during the transition.
+    const publication = await markAccountChanged(params.tx, {
+        accountId: params.accountId,
+        kind: "account",
+        entityId: "self",
+        hint: params.accountChangeHint,
     });
     const result = { status: "applied" as const, mode: updated.mode, updatedAt: updated.updatedAt };
     return Object.assign(transactionResult(() => ({

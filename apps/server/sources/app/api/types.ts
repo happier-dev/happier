@@ -146,6 +146,7 @@ declare module 'fastify' {
         resolveCurrentSessionPublisher?: (input: Readonly<{ accountId: string; sessionId: string }>) => Promise<CurrentSessionPublisherAuthority | null>;
         /** Set by the local service routes: a committed Session access change ends its previews for whoever lost it. */
         retireSessionPreviewAccess?: (sessionId: string) => void;
+        retireRemoteMcpSessionStreamAccess?: (sessionId: string) => void;
         disconnectApiTokenSockets?: (tokenIds: readonly string[]) => void;
     }
     interface FastifyRequest {
@@ -198,6 +199,7 @@ declare module 'fastify' {
         admittedInternalActionId?: ActionId;
         /** Exact Machine-bound external Action proof admitted this request. */
         externalActionExecutionAuthorized?: true;
+        externalActionDeploymentVersionWorkflowOrigin?: VerifiedExternalActionExecutionRequest['deploymentVersionWorkflowOrigin'];
         externalActionKeylessSessionStatusAdmitted?: true;
         externalActionReviewFindingsInstallation?: VerifiedExternalActionExecutionRequest['reviewFindingsInstallation'];
         externalActionSessionCollectorAdmission?: Readonly<{
@@ -263,6 +265,7 @@ declare module 'fastify' {
     interface FastifyInstance {
         authenticate: any;
         forwardRpcForUser: import('./socket/serverRpcForwarder').ForwardRpcForUser;
+        forwardWorkflowRunRevisionToMachine?: import('./socket/workflowRunRevisionDispatcher').ForwardWorkflowRunRevision;
         forwardAutomationReplyHandoffToMachine: (
             params: unknown,
         ) => Promise<AutomationReplyHandoffDispatchResultV1>;

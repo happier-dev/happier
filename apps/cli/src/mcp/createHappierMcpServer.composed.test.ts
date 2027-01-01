@@ -1,3 +1,5 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -9,7 +11,6 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import Ajv from 'ajv';
 import { z } from 'zod/mini';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
@@ -21,7 +22,9 @@ import { encrypt, decrypt, encodeBase64 } from '@/api/encryption';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { enableExternalActionHttpBody } from '../../../server/sources/app/api/utils/externalActionHttpBody';
+import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { createCurrentSessionProjectionRecordFixture, createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -44,7 +47,7 @@ import { createCommittedContributedActionDefinitionLister, createCommittedContri
 import { createDaemonPluginActionExecutor } from '@/session/actions/createDaemonPluginActionExecutor';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { ActionIdSchema, SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_IDS, APPROVAL_REQUEST_GET_ACTION_ID_V1, ActionIdSchema, SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -58,7 +61,7 @@ import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protoc
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { HappyMcpSessionClient } from './startHappyServer';
 import { createSessionDaemonAuthorityFixture } from './runtime/sessionDaemonAuthority.testkit';
-import { sessionMcpTestTransport } from './runtime/sessionMcpClient.testkit';
+import { sessionMcpAgentTransport, sessionMcpTestTransport } from './runtime/sessionMcpClient.testkit';
 import { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, supportsSessionMcpLocalTransport } from './runtime/sessionMcpLocalContext';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { configuration } from '@/configuration';
@@ -281,6 +284,7 @@ async function withTitleHost(
     runtime: ReturnType<typeof createHappierMcpServer>;
     readSharedMetadata: () => unknown;
     persistedWrites: () => number;
+    refuseSessionRead: () => void;
     localWrites: () => number;
     daemonOperations: () => readonly Parameters<Parameters<typeof createSessionDaemonAuthorityFixture>[0]['execute']>[0][];
     daemon: Awaited<ReturnType<typeof createSessionDaemonAuthorityFixture>>;
@@ -300,6 +304,7 @@ async function withTitleHost(
   let agentStateVersion = 0;
   let writes = 0;
   let localWrites = 0;
+  let sessionReadRefused = false;
   const app = fastify();
   // Home's real ingress restores signed reads carried as POST before routing.
   enableExternalActionHttpBody(app.withTypeProvider());
@@ -312,10 +317,20 @@ async function withTitleHost(
   app.get('/v2/sessions', async () => V2SessionListResponseSchema.parse({ sessions: [], nextCursor: null, hasNext: false }));
   app.post('/v2/sessions/query', async () => SessionListQueryResponseV1Schema.parse({ sessions: [],
     nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }));
-  app.get('/v2/sessions/:sessionId', async () => V2SessionByIdResponseSchema.parse({ session: createSessionRecordFixture({ id: sessionId,
-    encryptionMode: 'plain', metadataLayoutVersion: 1, metadata, ownerMetadata, metadataVersion, agentStateVersion, share: null,
-    effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
-  }) }));
+  // A signed metadata write can read its addressed Session but cannot perform an Account selector scan.
+  app.post('/v2/sessions/lookup-by-tags', async (_request, reply) => reply.code(403).send({
+    error: 'action_forbidden', authorizationRefusal: 'verification_purpose',
+  }));
+  app.get<{ Params: { sessionId: string } }>('/v2/sessions/:sessionId', async (request, reply) => {
+    if (sessionReadRefused && request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]) return reply.code(403).send({
+      error: 'action_forbidden', authorizationRefusal: 'verification_purpose',
+    });
+    if (request.params.sessionId !== sessionId) return reply.code(404).send({ error: 'Session not found' });
+    return V2SessionByIdResponseSchema.parse({ session: createSessionRecordFixture({ id: sessionId,
+      encryptionMode: 'plain', metadataLayoutVersion: 1, metadata, ownerMetadata, metadataVersion, agentStateVersion, share: null,
+      effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+    }) });
+  });
   app.patch('/v2/sessions/:sessionId', async request => {
     const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
     if (patch.mode !== 'owner') throw new Error('Expected an owner metadata tuple');
@@ -334,7 +349,7 @@ async function withTitleHost(
   const { executor } = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId,
     mode: 'plain', ctx: null, serverId: getTestServerBinding().serverId, serverHttpBaseUrl: getTestServerBinding().serverUrl,
     serverIdentityId: 'srv_test-home', externalActionMachineInstallationId: 'fixture-installation',
-    externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29)).secretKey,
+    externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(29)).secretKey,
     actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(getAccountSettings().actionsSettingsV1) },
   }, clientActionExecute ? { clientActionExecute } : undefined);
   const control = installActionCatalogDaemonControlTransport(executor);
@@ -357,7 +372,7 @@ async function withTitleHost(
   });
   try {
     await run({ runtime, readSharedMetadata: () => JSON.parse(metadata), persistedWrites: () => writes, localWrites: () => localWrites,
-      daemonOperations: () => daemonOperations, daemon });
+      refuseSessionRead: () => { sessionReadRefused = true; }, daemonOperations: () => daemonOperations, daemon });
   } finally {
     try {
       await runtime.mcp.close();
@@ -369,7 +384,6 @@ async function withTitleHost(
 
 function resetEnvironment() {
   process.env = { ...env };
-  delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
   resetActiveAccountSettingsSnapshotForTests();
 }
 
@@ -952,7 +966,7 @@ describe('createHappierMcpServer real host admission', () => {
       agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 }, discussionAddressing: addressing };
     const features = FeaturesResponseSchema.parse({ features: {
       sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } },
-    }, capabilities: snapshotKind === 'ready' ? { serverIdentity: { serverIdentityId } } : {} });
+    }, capabilities: snapshotKind === 'ready' ? { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } : {} });
     const app = fastify();
     const restoreHttp = installAxiosFastifyAdapter({ app, origin: binding.serverUrl });
     app.get('/v1/features', async () => features);
@@ -1253,6 +1267,152 @@ describe('createHappierMcpServer real host admission', () => {
       }
     });
   }, 30_000);
+
+  it('starts a helper from a Run of a Full guest Session with that guest account policy', async () => {
+    const sessionId = 'c666666666666666666666677';
+    const leader = { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' } as const;
+    const helper = { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' } as const;
+    const accountSettings = accountSettingsParse({});
+    const roles = createSessionRoleContext({ readMetadata: () => createTestMetadata(),
+      readOrganization: async () => ({}), readRoleSources: createRoleSourceReader({}),
+      readAppliedChildSelection: () => ({ status: 'applied' as const, backendTarget: helper,
+        modelId: 'fixture-helper-model', connectedServices: null }),
+    });
+    const host = hostClient(sessionId, { runtimeActionMachineId: 'machine-1', getBackendTarget: () => leader,
+      getMetadataSnapshot: () => createTestMetadata({ machineId: 'machine-1', path: configuration.happyHomeDir }),
+      getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: configuration.happyHomeDir }),
+      getSessionRoleContext: () => roles,
+      getAgentStartRunCaller: () => ({ hostSessionId: sessionId, callingRunId: 'full-guest-run', callingRunDepth: 0,
+        readAppliedChildSelection: () => ({ status: 'applied' as const, backendTarget: helper,
+          modelId: 'fixture-helper-model', connectedServices: null }),
+      }),
+      getServerFeaturesSnapshot: () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'full-guest-turn', inputId: 'full-guest-input', userMessageSeq: 1, userMessageSeqs: [1],
+        agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'yolo',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } }),
+    });
+    const runStart = vi.fn(async (_input: unknown, _context: unknown) => ({
+      runId: 'full-guest-helper-run', callId: 'full-guest-helper-call', sidechainId: 'full-guest-helper-sidechain',
+    }));
+    host.rpcHandlerManager.registerHandler('execution.run.start', runStart);
+    const home = fastify();
+    home.get(`/v2/sessions/${sessionId}`, async request => {
+      expect(request.headers.authorization).toBe('Bearer guest-account-token');
+      return { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', botPausedAt: null }) };
+    });
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: getTestServerBinding().serverUrl });
+    const runtime = createHappierMcpServer(host, { authorityScope: 'account',
+      credentials: { token: 'guest-account-token', encryption: null }, accountSettings,
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings }),
+    });
+    try {
+      const reply = await runtime.executeTool({ toolName: 'action_execute', toolCallId: 'full-guest-helper-start', args: {
+        actionId: 'execution.run.start', input: { intent: 'delegate', backendTarget: helper,
+          instructions: 'Inspect the result', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+          ioMode: 'request_response', waitForCompletion: false },
+      } });
+      expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true, result: { runId: 'full-guest-helper-run' } });
+      expect(runStart).toHaveBeenCalledOnce();
+      expect(runStart.mock.calls[0]?.[0]).toMatchObject({ permissionMode: 'read_only' });
+      expect(runStart.mock.calls[0]?.[1]).not.toHaveProperty('localActionContext.admittedRestrictedSessionRunStart');
+    } finally {
+      restoreHttp();
+      await runtime.mcp.close();
+      await home.close();
+    }
+  });
+
+  it.each([
+    { label: 'the Restricted Session', runCaller: undefined, guestProof: true, expected: true, paused: false },
+    { label: 'that Session while its Bot is paused', runCaller: undefined, guestProof: true, expected: false, paused: true },
+    { label: 'a Run of that Restricted Session', runCaller: { hostSessionId: 'c666666666666666666666676', callingRunId: 'fixture-calling-run', callingRunDepth: 0 }, guestProof: true, expected: true, paused: false },
+    { label: 'another person’s Run', runCaller: { hostSessionId: 'other-session', callingRunId: 'foreign-run', callingRunDepth: 0 }, guestProof: true, expected: false, paused: false },
+    { label: 'a Run without a Session', runCaller: { runId: 'orphan-run', runDepth: 0 }, guestProof: true, expected: false, paused: false },
+    { label: 'a Run without guest proof', runCaller: { hostSessionId: 'c666666666666666666666676', callingRunId: 'unproved-run', callingRunDepth: 0 }, guestProof: false, expected: false, paused: false },
+  ])('handles a read-only helper from $label that received the choice', async ({ runCaller, guestProof, expected, paused }) => {
+    const sessionId = 'c666666666666666666666676';
+    const leader = { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' } as const;
+    const helper = { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' } as const;
+    const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+    const targetKey = buildBackendTargetKeyV2(helper);
+    const ordinarySettings = accountSettingsParse({});
+    const policy = guestProof ? { sessionHelperAdmissionV1: { accountId: 'guest-account', sessionId,
+      evaluated: { workDepth: 1, agentTargetKeys: [targetKey] } } } : {
+      workDepthLimit: ordinarySettings.workDepthLimit,
+      sessionAgentStartAllowListsV1: ordinarySettings.sessionAgentStartAllowListsV1,
+      sessionAgentSpawnPolicyV1: ordinarySettings.sessionAgentSpawnPolicyV1,
+    };
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+      dispatchService: async request => {
+        expect(request.operation.kind).toBe('agent_start.policy.read');
+        return { ok: true, result: { kind: 'agent_start.policy', policy } };
+      },
+      execute: async operation => { throw new Error(`Unexpected daemon Action: ${operation.actionId}`); },
+    });
+    const features = () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) });
+    const roles = createSessionRoleContext({ readMetadata: () => createTestMetadata(),
+      readOrganization: async () => ({}), readRoleSources: createRoleSourceReader({}),
+      readAppliedChildSelection: () => ({ status: 'applied', backendTarget: leader,
+        modelId: 'fixture-lead-model', connectedServices: null }),
+    });
+    // The live client of a Session names no computer for its Actions, so the start may not depend on reading one.
+    const host = hostClient(sessionId, {
+      hasOwnerMetadataAuthority: () => false, getBackendTarget: () => leader,
+      getMetadataSnapshot: () => createTestMetadata({ machineId: 'machine-1', path: configuration.happyHomeDir }),
+      getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: configuration.happyHomeDir }),
+      getSessionRoleContext: () => roles,
+      // The Session's own scoped read, as its live client makes it.
+      ...(guestProof ? { readRestrictedSessionDetail: (signal?: AbortSignal) => fetchSessionById({ token: 'guest-session-token',
+        sessionId, sessionDetailProof: { 'x-session-detail-proof': 'signed-for-this-session' }, reason: 'session-action', signal }) } : {}),
+      ...(runCaller ? { getAgentStartRunCaller: () => ({ ...runCaller,
+        readAppliedChildSelection: () => ({ status: 'applied' as const, backendTarget: helper,
+          modelId: 'fixture-helper-model', connectedServices: null }),
+      }) } : {}),
+      getServerFeaturesSnapshot: features,
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'catalog-turn', inputId: 'catalog-input', userMessageSeq: 1, userMessageSeqs: [1],
+        agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'yolo',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } }),
+    });
+    const home = fastify();
+    // The installed token alone reads no other person's Session.
+    home.get(`/v2/sessions/${sessionId}`, async (request, reply) => request.headers['x-session-detail-proof'] === 'signed-for-this-session'
+      ? { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', dataEncryptionKey: null,
+          botPausedAt: paused ? 1 : null }), accessKey: { machineEnvelope: null } }
+      : reply.code(401).send({ error: 'invalid_token' }));
+    home.get('/v1/machines/:machineId', async (_request, reply) => reply.code(401).send({ error: 'invalid_token' }));
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: getTestServerBinding().serverUrl });
+    const runStart = vi.fn(async (_input: unknown, _context: unknown) => ({
+      runId: 'fixture-helper-run', callId: 'fixture-helper-call', sidechainId: 'fixture-helper-sidechain',
+    }));
+    host.rpcHandlerManager.registerHandler('execution.run.start', runStart);
+    const runtime = createHappierMcpServer(host, { authorityScope: 'session', sessionCredentials: guestProof
+      ? { token: 'guest-session-token', encryption: null } : null,
+      actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({})),
+    });
+    try {
+      const args = { actionId: 'execution.run.start', input: { intent: 'delegate', backendTarget: helper,
+        instructions: 'Inspect the result', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+        ioMode: 'request_response', waitForCompletion: false } };
+      const reply = await runtime.executeTool({ toolName: 'action_execute', args, toolCallId: 'restricted-helper-start' });
+      if (!expected) {
+        expect(reply, JSON.stringify(reply)).toMatchObject({ ok: false });
+        expect(runStart).not.toHaveBeenCalled();
+        return;
+      }
+      expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true, result: { runId: 'fixture-helper-run' } });
+      expect(runStart).toHaveBeenCalledOnce();
+      expect(runStart.mock.calls[0]?.[0]).toMatchObject({ permissionMode: 'read_only' });
+      if (!runCaller) expect(runStart.mock.calls[0]?.[0]).toMatchObject({ childSelection: 'agentDefault' });
+      expect(runStart.mock.calls[0]?.[1]).toMatchObject({ localActionContext: {
+        admittedRestrictedSessionRunStart: { accountId: 'guest-account', sessionId, targetKey, agentStartAdmission: { workDepth: 1 } },
+      } });
+    } finally {
+      restoreHttp();
+      await runtime.mcp.close();
+      await daemon.close();
+      await home.close();
+    }
+  });
 
   it.each(['account', 'session'] as const)('retains intent-dependent policy repair and no-creation evidence through native MCP (%s)', async authorityScope => {
     const sessionId = 'c666666666666666666666671';
@@ -1989,62 +2149,91 @@ describe('createHappierMcpServer real host admission', () => {
     } finally { await daemon.close(); }
   });
 
-  it('keeps every available Action spec readable inline over native MCP', async () => {
+  it('keeps every available Action spec readable inline over the native Session MCP relay', async () => {
     const sessionId = 'c666666666666666666666671';
     const metadata = createTestMetadata({ machineId: 'machine-1', path: '/repo' });
     const daemon = await installAccountCatalogDaemonTransport({ sessionId, readMetadata: () => metadata,
       features: { features: { workflows: { enabled: true }, executionRuns: { enabled: true } }, capabilities: {} } });
-    const runtime = createHappierMcpServer(hostClient(sessionId, {
+    process.env.HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT = '1';
+    vi.spyOn(daemonControlClient, 'readDaemonPluginCatalog').mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
+    const session = hostClient(sessionId, {
       getMetadataSnapshot: () => metadata, getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: '/repo' }),
       getServerFeaturesSnapshot: () => daemon.serverFeaturesSnapshot,
-    }), { sessionCredentials: daemon.credentials });
+      getActiveTurnAdmissionWitness: () => ({
+        turnId: 'catalog-turn', inputId: 'catalog-input', userMessageSeq: 1, userMessageSeqs: [1],
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+      }),
+    });
+    let bridge: Awaited<ReturnType<typeof resolveRunnerMcpServers>> | undefined;
+    const client = new Client({ name: 'session-spec-census', version: '1' });
     try {
-      await withMcpClient(runtime, async client => {
-        const { tools } = await client.listTools();
-        for (const tool of tools) {
-          expect.soft(tool.description?.length ?? 0, tool.name).toBeLessThan(4096);
-          expect.soft(JSON.stringify(tool.inputSchema).length, tool.name).toBeLessThan(50_000);
-        }
-        const read = async (id: string, schemaPath?: string) => {
-          const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_spec_get',
-            arguments: { id, ...(schemaPath ? { schemaPath } : {}) } }));
-          const content = reply.content[0];
-          if (content?.type !== 'text') throw new Error('Missing discovery payload');
-          return { text: content.text, payload: JSON.parse(content.text), isError: reply.isError };
-        };
-        const { ACTION_IDS } = await import('@happier-dev/protocol/actions/actionIds');
-        for (const id of ['session.spawn_new', ...ACTION_IDS.filter(id => id !== 'session.spawn_new')]) {
-          const root = await read(id);
-          if (root.isError && root.payload.errorCode === 'action_disabled' && id !== 'session.spawn_new') continue;
-          expect(root.isError, root.text).not.toBe(true);
-          PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(root.payload);
-          expect.soft(root.text.length, id).toBeLessThan(50_000);
-        }
-
-        for (const actionId of ['session.spawn_new', 'execution.run.start', 'subagents.delegate.start', 'session.input.handoff'] as const) {
-          const definition = await readCompleteActionSpecV1({ actionId, read: async ({ schemaPath }) => {
-            const response = await read(actionId, schemaPath);
-            expect(response.isError, response.text).not.toBe(true);
-            expect(response.text.length, `${actionId} ${schemaPath ?? 'overview'}`).toBeLessThan(50_000);
-            return response.payload;
-          } });
-          const spec = getActionSpec(actionId);
-          const canonical = readHostActionDiscoveryDefinition(spec, { surface: 'agent', includeOutputSchema: true });
-          expect(definition.inputSchema).toEqual(canonical.inputSchema);
-          expect(definition.outputSchema).toEqual(canonical.outputSchema);
-          expect(definition.completion).toEqual(canonical.completion);
-          expect(definition.inputHints).toEqual(canonical.inputHints);
-          if (actionId !== 'session.input.handoff') {
-            const example = definition.examples?.mcp?.argsExample;
-            expect(example, actionId).toBeDefined();
-            const decoded: unknown = JSON.parse(example!);
-            const effective = resolveActionCatalogSurfaceProjection(spec, 'agent').inputSchema.safeParse(decoded);
-            expect(effective.success, JSON.stringify(effective.error?.issues)).toBe(true);
-          }
-        }
+      bridge = await resolveRunnerMcpServers({
+        session, credentials: daemon.credentials, accountCredentials: null, accountSettings: null,
+        machineId: 'machine-1', directory: '/repo',
       });
-    } finally { await daemon.close(); }
-  });
+      const config = bridge.mcpServers.happier;
+      if (!config) throw new Error('Session omitted the native Happier MCP relay');
+      await client.connect(sessionMcpAgentTransport(config));
+      const { tools } = await client.listTools();
+      for (const tool of tools) {
+        expect.soft(tool.description?.length ?? 0, tool.name).toBeLessThan(4096);
+        expect.soft(JSON.stringify(tool.inputSchema).length, tool.name).toBeLessThan(50_000);
+      }
+      const read = async (id: string, schemaPath?: string) => {
+        const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_spec_get',
+          arguments: { id, ...(schemaPath ? { schemaPath } : {}) } }));
+        const content = reply.content[0];
+        if (content?.type !== 'text') throw new Error('Missing discovery payload');
+        return { text: content.text, payload: JSON.parse(content.text), isError: reply.isError };
+      };
+      const failures: string[] = [];
+      for (const id of ACTION_IDS) {
+        try {
+          const root = await read(id);
+          if (root.isError && root.payload.errorCode === 'action_disabled'
+            && id !== APPROVAL_REQUEST_GET_ACTION_ID_V1 && id !== 'session.spawn_new') {
+            continue;
+          }
+          if (root.isError) {
+            failures.push(`${id}: ${root.payload.errorCode} ${JSON.stringify(root.payload.failureCause ?? null)}`);
+            continue;
+          }
+          const definition = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(root.payload);
+          expect(definition.actionSpec.id).toBe(id);
+          expect(root.text.length).toBeLessThan(50_000);
+        } catch (error) {
+          failures.push(`${id}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      expect(failures).toEqual([]);
+
+      for (const actionId of ['session.spawn_new', 'execution.run.start', 'subagents.delegate.start', 'session.input.handoff'] as const) {
+        const definition = await readCompleteActionSpecV1({ actionId, read: async ({ schemaPath }) => {
+          const response = await read(actionId, schemaPath);
+          expect(response.isError, response.text).not.toBe(true);
+          expect(response.text.length, `${actionId} ${schemaPath ?? 'overview'}`).toBeLessThan(50_000);
+          return response.payload;
+        } });
+        const spec = getActionSpec(actionId);
+        const canonical = readHostActionDiscoveryDefinition(spec, { surface: 'agent', includeOutputSchema: true });
+        expect(definition.inputSchema).toEqual(canonical.inputSchema);
+        expect(definition.outputSchema).toEqual(canonical.outputSchema);
+        expect(definition.completion).toEqual(canonical.completion);
+        expect(definition.inputHints).toEqual(canonical.inputHints);
+        if (actionId !== 'session.input.handoff') {
+          const example = definition.examples?.mcp?.argsExample;
+          expect(example, actionId).toBeDefined();
+          const decoded: unknown = JSON.parse(example!);
+          const effective = resolveActionCatalogSurfaceProjection(spec, 'agent').inputSchema.safeParse(decoded);
+          expect(effective.success, JSON.stringify(effective.error?.issues)).toBe(true);
+        }
+      }
+    } finally {
+      await client.close();
+      await bridge?.happierMcpServer.stop();
+      await daemon.close();
+    }
+  }, 60_000);
 
   it('discovers complete widget and Board inputs over MCP and reads output schemas explicitly', async () => {
     const sessionId = 'c666666666666666666666666';
@@ -2202,7 +2391,8 @@ describe('createHappierMcpServer real host admission', () => {
           { surface: 'cli', actionCaller: { kind: 'host' } });
         expect(sent).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'successor-input' } });
         expect(admitted).toEqual([expect.objectContaining({ sessionId, targetMachineId: 'machine-1', localId: 'successor-input' })]);
-        const content = admitted[0]?.content;
+        const request = admitted[0];
+        const content = request && 'content' in request ? request.content : undefined;
         if (content?.t !== 'encrypted') throw new Error('Expected protected E2EE input');
         expect(decrypt(secret, 'legacy', Uint8Array.from(Buffer.from(content.c, 'base64')))).toMatchObject({
           content: { type: 'text', text: 'successor input' },
@@ -2291,7 +2481,7 @@ describe('createHappierMcpServer real host admission', () => {
     });
     const runtime = createHappierMcpServer(session, {
       authorityScope: 'session', sessionCredentials: { token: 'session-token', encryption: null },
-      actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+      actionsSettingsProvider: createActionSettingsProvider({
         accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
           approvalWaivedSurfaces: { 'session.update.post': ['agent'] } } }),
       }),
@@ -2351,7 +2541,7 @@ describe('createHappierMcpServer real host admission', () => {
             });
             await withMcpClient(createHappierMcpServer(runner, {
               authorityScope: 'account', credentials: stored.credentials,
-              actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+              actionsSettingsProvider: createActionSettingsProvider({
                 accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
                   approvalWaivedSurfaces: { [SESSION_UPDATE_POST_ACTION_ID_V1]: ['agent'] } } }),
               }),
@@ -2422,7 +2612,7 @@ describe('createHappierMcpServer real host admission', () => {
     });
     const runtime = createHappierMcpServer(session, {
       authorityScope: 'session', sessionCredentials: { token: 'session-token', encryption: null },
-      actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+      actionsSettingsProvider: createActionSettingsProvider({
         accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions,
           ...(waived ? { approvalWaivedSurfaces: { 'session.update.post': ['agent'] } } : {}) } }),
       }),
@@ -2766,7 +2956,8 @@ describe('createHappierMcpServer real host admission', () => {
         : await client.callTool({ name: 'action_execute', arguments: args });
       expect(JSON.stringify(result)).toContain('accepted');
       expect(admitted).toHaveLength(1);
-      const request = admitted[0]!;
+      const request = admitted[0];
+      if (!request || !('content' in request)) throw new Error('Expected Pending enqueue');
       expect(request.targetMachineId).toBe('target-machine');
       const content = request.content.t === 'plain' ? request.content.v : decrypt(secret, 'legacy', Uint8Array.from(Buffer.from(request.content.c, 'base64')));
       // Protected admission facts travel inside the sealed record, not as a
@@ -2832,7 +3023,7 @@ describe('createHappierMcpServer', () => {
       provenance: 'authenticated' as const,
       features: {
         features: {},
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_stable-home-identity' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_stable-home-identity' } },
       },
     }));
 
@@ -3030,12 +3221,12 @@ describe('createHappierMcpServer', () => {
   });
 
   it('returns toolNames aligned with current MCP action settings', async () => {
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    const accountSettings = accountSettingsParse({ actionsSettingsV1: {
       v: 1,
       actions: {
         'review.start': { enabled: true, disabledSurfaces: ['agent'], disabledPlacements: [] },
       },
-    });
+    } });
 
     const { createHappierMcpServer } = await import('@/mcp/createHappierMcpServer');
 
@@ -3046,7 +3237,7 @@ describe('createHappierMcpServer', () => {
       updateMetadata: () => {},
     } as any;
 
-    const { toolNames } = createHappierMcpServer(fakeClient);
+    const { toolNames } = createHappierMcpServer(fakeClient, { accountSettings });
     expect(toolNames).not.toContain('review_start');
     expect(toolNames).not.toContain('subagents_plan_start');
     expect(toolNames).toContain('action_spec_search');
@@ -3170,6 +3361,41 @@ describe('createHappierMcpServer', () => {
       expect(fixture.persistedWrites()).toBe(1);
       expect(fixture.readSharedMetadata()).toMatchObject({ summary: { text: 'Allowed' } });
     }), { getPermissionMode: () => mode });
+  });
+
+  it('reports the missing Session to the Agent that requested a title change', async () => {
+    const sessionId = 'c111111111111111111111112';
+    const missingSessionId = 'nosuchsession123';
+    await withTitleHost(sessionId, () => accountSettingsParse({}), async fixture => withMcpClient(fixture.runtime, async client => {
+      const accepted = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId: 'session.title.set', input: { sessionId, title: 'Updated title' } } }));
+      expect(accepted.isError, JSON.stringify(accepted)).not.toBe(true);
+      const refused = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId: 'session.title.set', input: { sessionId: missingSessionId, title: 'No target' } } }));
+      expect(refused.isError).toBe(true);
+      const content = refused.content[0];
+      expect(content.type === 'text' ? JSON.parse(content.text) : null).toMatchObject({
+        errorCode: 'session_not_found', error: `Could not resolve Session: ${missingSessionId}`,
+      });
+      expect(fixture.persistedWrites()).toBe(1);
+    }));
+  });
+
+  it('preserves the typed Home refusal when a signed Session metadata read is denied', async () => {
+    const sessionId = 'c111111111111111111111112';
+    await withTitleHost(sessionId, () => accountSettingsParse({}), async fixture => withMcpClient(fixture.runtime, async client => {
+      fixture.refuseSessionRead();
+      const refused = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId: 'session.title.set', input: { sessionId, title: 'Denied title' } } }));
+      expect(refused.isError).toBe(true);
+      const content = refused.content[0];
+      expect(content.type === 'text' ? JSON.parse(content.text) : null).toMatchObject({
+        errorCode: 'action_forbidden',
+        error: 'Home refused a request outside the scope of this approved Action. If the refusal repeats, report the Action ID.',
+        details: { requiredFact: 'verification_purpose' },
+      });
+      expect(fixture.persistedWrites()).toBe(0);
+    }));
   });
 
   it('refuses another Session’s mode and goal controls at the Plan Action ingress', async () => {
@@ -3421,7 +3647,7 @@ describe('createHappierMcpServer', () => {
       }),
       getCurrentSessionLocation: () => ({
         path: '/repo/current',
-        host: 'leeroy-mbp',
+        host: 'studio-mac',
         machineId: 'machine-1',
       }),
     } as any));
@@ -3433,7 +3659,7 @@ describe('createHappierMcpServer', () => {
         permissionModeUpdatedAt: 10,
       },
       path: '/repo/current',
-      host: 'leeroy-mbp',
+      host: 'studio-mac',
       machineId: 'machine-1',
     });
   });

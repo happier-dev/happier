@@ -3,6 +3,14 @@ import { startTestMcpHttpServer } from '@/mcp/bridges/remoteMcpBridge.testkit';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
+import { findCompiledActionCliCommand } from '@/cli/actions/compiledCommands';
+import {
+  EXECUTION_RUN_GET_PRESENTATION,
+  EXECUTION_RUN_LIST_PRESENTATION,
+  EXECUTION_RUN_WAIT_PRESENTATION,
+} from '@/cli/commands/session/run/executionRunPresentation';
+import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
+import { projectRetainedRunWaitSnapshot } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, SessionMcpLocalContextSchema } from '@/mcp/runtime/sessionMcpLocalContext';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import nacl from 'tweetnacl';
@@ -305,6 +313,36 @@ it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary
       const run = bridge.getPublic(started.runId);
       expect(run?.status, JSON.stringify(run?.error)).toBe('succeeded');
       expect(run?.startContentOmissions).toEqual(startContentOmissions);
+      if (!run) throw new Error('The host lost the Run after completion');
+      const get = { run };
+      const cases = [
+        ['get', EXECUTION_RUN_GET_PRESENTATION, get],
+        ['list', EXECUTION_RUN_LIST_PRESENTATION, { runs: bridge.listPublic() }],
+        ['wait', EXECUTION_RUN_WAIT_PRESENTATION, projectRetainedRunWaitSnapshot(get, {})],
+        ['wait', EXECUTION_RUN_WAIT_PRESENTATION, projectRetainedRunWaitSnapshot(get, { condition: 'change' })],
+      ] as const;
+      const notice = `Run ${run.runId} started without: Skills, prompt library, MCP servers, Git identity. They couldn't come along to its computer.`;
+      const input = { sessionId: detached ? null : fixture.session.sessionId, runId: run.runId };
+      for (const [verb, presentation, answer] of cases) {
+        const command = findCompiledActionCliCommand(['session', 'run', verb])!;
+        const output = captureConsoleJsonOutput();
+        try {
+          await presentation.presentSuccess!(answer, { command, json: false, input, callerInput: input });
+          const notices = output.logs.filter(line => line.includes('started without:'));
+          expect.soft(notices.map(line => line.replace(/^! /u, '')), verb).toEqual(detached ? [notice] : []);
+        } finally {
+          output.restore();
+        }
+        const json = captureConsoleJsonOutput();
+        try {
+          await presentation.presentSuccess!(answer, { command, json: true, input, callerInput: input });
+          expect(json.logs).toHaveLength(1);
+          expect(json.json()).toMatchObject({ ok: true });
+          if (detached) expect(json.logs[0]).toContain('"startContentOmissions":');
+        } finally {
+          json.restore();
+        }
+      }
       const opened = (index: number) => detached ? fixture.nativeDetachedOpen.mock.calls[index]?.[0] : native.opens[index];
       expect(opened(0)?.launchEnvironment?.values).toMatchObject({ PRESET_CHOICE: 'original-value', RUN_ENDPOINT: endpoint });
       if (detached) {

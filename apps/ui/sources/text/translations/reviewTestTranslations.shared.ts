@@ -70,6 +70,8 @@ export type ReviewTestCopy = Readonly<{
     failsLikeReview: (params: Readonly<{ step: number }>) => string;
     /** It stops somewhere else, so the test or the state of the app needs a look. */
     stopsAt: (params: Readonly<{ step: number }>) => string;
+    /** A replay that stopped earlier says nothing about the problem in the Review. */
+    checkNotReached: string;
     notTried: string;
     worksNow: string;
     /** Stands like `check` before what the page showed instead. */
@@ -107,6 +109,41 @@ export type ReviewTestCopy = Readonly<{
     skipCheckLine: string;
     agentChecks: string;
     notChecked: string;
+    /** The skill file that tells the next tester or agent how the repository's app is tried. */
+    howToTry: Readonly<{
+        title: string;
+        savedTitle: string;
+        subtitle: string;
+        offer: (params: Readonly<{ app: string }>) => string;
+        theApp: string;
+        review: string;
+        readOnly: string;
+        noFolder: string;
+        noBranch: string;
+        loading: string;
+        newFile: string;
+        existingFile: string;
+        then: string;
+        commitTo: (params: Readonly<{ branch: string }>) => string;
+        commitLine: string;
+        openPullRequestLong: string;
+        pullRequestLine: (params: Readonly<{ branch: string }>) => string;
+        note: string;
+        notNow: string;
+        commit: string;
+        openPullRequest: string;
+        same: string;
+        changed: string;
+        readAgain: string;
+        committed: (params: Readonly<{ branch: string }>) => string;
+        opened: (params: Readonly<{ number: number | null }>) => string;
+        toFinish: string;
+        showPullRequest: string;
+        leftover: (params: Readonly<{ folder: string }>) => string;
+        folderThere: (params: Readonly<{ folder: string }>) => string;
+        uncommitted: (params: Readonly<{ path: string }>) => string;
+        afterCommit: string;
+    }>;
 }>;
 
 export function createReviewTestTranslations(copy: ReviewTestCopy) {

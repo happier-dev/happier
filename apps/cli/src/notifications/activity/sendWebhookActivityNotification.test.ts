@@ -25,7 +25,7 @@ import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, s
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readRuntimeNotificationCatalog } from './runtimeNotificationCatalog';
 
 const READY_EVENT: ActivityNotificationEvent = {
@@ -142,7 +142,7 @@ describe('sendWebhookActivityNotificationAsync', () => {
       const channel = { ...webhookChannel('https://hooks.example.test/happier'),
         signingSecretRef: signed ? 'happier:shared-secret:v1:operation-signing' : null };
       let source: ActiveAccountSettingsSnapshot | null = {
-        source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials),
         settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
         notificationChannelCatalog: { status: 'ready', channels: [channel], revision: 1, diagnostics: [] },
         savedSecretCatalogState: 'ready', savedSecretResources: [{ resourceId: 'operation-signing',

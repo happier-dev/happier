@@ -397,7 +397,7 @@ describe('resolveSessionViewExternalControlFooter', () => {
     it('renders nothing when the row offers no way forward and nothing is in flight', () => {
         const base = {
             externalSessionLink: { machineId: 'machine-1' },
-            externalSessionIdentity: { agentLabel: 'Muse', machineLabel: 'NLDW4' },
+            externalSessionIdentity: { agentLabel: 'Muse', machineLabel: 'NODE4' },
             externalSessionTakeover: {
                 takeoverInFlight: null,
                 takeoverPreflightInFlight: false,

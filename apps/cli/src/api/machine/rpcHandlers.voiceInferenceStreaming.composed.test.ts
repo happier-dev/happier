@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import {
   createSpeechTranscriptionApplicationAuthorityDigestV1,
   DaemonVoiceInferenceSttStreamChunkRequestSchema,
@@ -23,7 +24,6 @@ import {
   type PeerTcpTunnelRelayEnvelope,
   type PeerTcpTunnelRelayAuthorizationV2,
   createDirectRouteGrantSigningInputV2,
-  createEphemeralPeerRouteProofHandleV2,
   type SignedDirectRouteGrantV2,
 } from '@happier-dev/protocol';
 import { PEER_MACHINE_RPC_DIRECT_PATH_V2, PeerMachineRpcDirectResponseV2Schema } from '@happier-dev/protocol/machines/peer/mediation/rpc/directV2';
@@ -262,8 +262,8 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
     const manager = createRpcHandlerManager();
     const registration = registerMachineVoiceInferenceStreamingRpcHandlers({ rpcHandlerManager: manager, voiceInferenceWorker: worker });
     registrations.push(registration);
-    const initialKeys = tweetnacl.sign.keyPair();
-    const keys = rotated ? tweetnacl.sign.keyPair() : initialKeys;
+    const initialKeys = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(102)), secretKey: new Uint8Array(32).fill(102) };
+    const keys = rotated ? { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) } : initialKeys;
     let activePublicKey = Buffer.from(initialKeys.publicKey).toString('base64url');
     const requestId = 'voice-only-relay';
     const payload: PeerTcpTunnelRelayAuthorizationV2['payload'] = {
@@ -277,7 +277,7 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
       aud: 'happier-tcp-tunnel-relay-authorization',
     };
     const authorization: PeerTcpTunnelRelayAuthorizationV2 = { payload, signature: {
-      keyId: 'voice-key', alg: 'Ed25519', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      keyId: 'voice-key', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(signMlDsa65(
         new TextEncoder().encode(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload)), keys.secretKey,
       )).toString('base64url'),
     } };
@@ -317,11 +317,11 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
           v: 2, grantId: `speech:${method}`, accountId: payload.accountId, machineId: payload.targetMachineId,
           flowKind: 'machine_rpc', routeKind: 'loopback_direct', endpointFingerprint: 'speech-endpoint',
           scope: { kind: 'machine_rpc', rpcScopeId: method, allowedMethods: [method], maxIdleMs: 30000 },
-          iat: 1000, exp: 301000, aud: 'happier-daemon-route-grant', proofKind: 'ephemeral_ed25519',
+          iat: 1000, exp: 301000, aud: 'happier-daemon-route-grant', proofKind: 'ephemeral_ml_dsa_65',
           ephemeralPublicKeyBase64Url: proofHandle.publicKeyBase64Url,
         };
         const grant: SignedDirectRouteGrantV2 = { payload: grantPayload, signature: {
-          keyId: 'voice-key', alg: 'Ed25519', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+          keyId: 'voice-key', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(signMlDsa65(
             new TextEncoder().encode(createDirectRouteGrantSigningInputV2(grantPayload)), keys.secretKey,
           )).toString('base64url'),
         } };

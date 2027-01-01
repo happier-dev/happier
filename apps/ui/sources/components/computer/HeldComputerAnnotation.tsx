@@ -25,7 +25,7 @@ export type HeldComputerAnnotationProps = Readonly<{
     onInteract?: () => void;
     /** Point: one place on the held picture, in its image pixels. */
     onPoint?: (point: ImagePointV1) => void;
-    /** Watch region: the holder starts, or stops, watching the marked area for a change. */
+    /** The holder starts or stops watching the held picture for a change. */
     onWatchRegion?: () => void;
     watchingRegion?: boolean;
 }>;
@@ -36,7 +36,7 @@ const fill = { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 } as c
 
 /**
  * A held picture of the shared computer. Draw is the shipped AnnotatorPalette; the Interact · Point · Draw capsule stands
- * before it and Watch region after it. A mode or Watch region appears only when the holder handles it, so the capsule never
+ * before it and Watch after it. A mode or Watch appears only when the holder handles it, so the capsule never
  * offers a press that does nothing. The desktop bar palette carries Undo and Redo itself; only a phone has its own history row.
  */
 export function HeldComputerAnnotation({ annotation, compact, inPage }: Readonly<{
@@ -76,7 +76,7 @@ export function HeldComputerAnnotation({ annotation, compact, inPage }: Readonly
             onSelectTab={selectMode} accessibilityLabel={t('voicePresence.heldPicture.modes')} testIDPrefix="computer-held-mode" />
     ) : null;
     const watch = drawing && onWatchRegion ? (
-        <WatchRegionButton watching={annotation.watchingRegion === true} short={compact === true} onPress={onWatchRegion} />
+        <WatchRegionButton watching={annotation.watchingRegion === true} onPress={onWatchRegion} />
     ) : null;
     return (
         <View style={inPage ? null : fill} testID="computer-held-annotation">
@@ -131,13 +131,13 @@ export function HeldComputerAnnotation({ annotation, compact, inPage }: Readonly
     );
 }
 
-function WatchRegionButton({ watching, short, onPress }: Readonly<{ watching: boolean; short: boolean; onPress(): void }>) {
+function WatchRegionButton({ watching, onPress }: Readonly<{ watching: boolean; onPress(): void }>) {
     const { theme } = useUnistyles();
-    const label = t(watching ? 'voicePresence.heldPicture.stopWatch' : 'voicePresence.heldPicture.watchRegion');
+    const label = t(watching ? 'voicePresence.browser.stopWatch' : 'voicePresence.heldPicture.watch');
     return (
         <AnnotatorPaperCapsule testID="computer-held-watch">
             <RoundButton size="small" display="ghost" testID="computer-held-watch-region" selected={watching}
-                title={short && !watching ? t('voicePresence.heldPicture.watch') : label} accessibilityLabel={label} onPress={onPress}
+                title={label} accessibilityLabel={label} onPress={onPress}
                 leading={<Icon name="selection" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} />
         </AnnotatorPaperCapsule>
     );

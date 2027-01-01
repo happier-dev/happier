@@ -1,3 +1,5 @@
+import { APPROVAL_INVOLVEMENT_OPTIONS, approvalInvolvementHint, approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
+import type { ApprovalInvolvementControl } from '@/components/sessions/agentInput/components/ApprovalInvolvementSection';
 import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import * as React from 'react';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
@@ -23,6 +25,7 @@ import { ContainedPageScopeProvider } from '@/components/ui/lists/listPresentati
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { PathSelectionList } from '@/components/sessions/new/components/PathSelectionList';
+import type { IssueReviewerControls } from '@/components/sessions/new/starters/issueReviewers';
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import { NewSessionModelSelectionContent } from '@/components/sessions/new/components/NewSessionModelSelectionContent';
 import { AdaptiveSelectionSection } from '@/components/ui/selection/AdaptiveSelectionSection';
@@ -138,6 +141,7 @@ export interface NewSessionWizardProfilesProps {
     roleSelection?: import('../startAs/startAsPickerTypes').NewSessionRoleSelection;
     crewSelection?: import('../startAs/startAsPickerTypes').NewSessionCrewSelection;
     /** Puts a way of working's request into the message being written. */
+    issueReviewers?: IssueReviewerControls;
     onUseRequest?: (request: string) => void;
     useOwnAccountForThisStart?: () => void;
     openStartAs?: () => void;
@@ -218,6 +222,7 @@ export interface NewSessionWizardAgentProps {
     providerModelProjectionResolving?: boolean;
     providerModelProjectionError?: ProviderErrorV1 | null;
     providerModelProjectionFailures?: React.ComponentProps<typeof NewSessionModelSelectionContent>['providerProjectionFailures'];
+    pendingProviderAccountSources?: React.ComponentProps<typeof NewSessionModelSelectionContent>['pendingAccountSources'];
     retryProviderModelProjection?: (() => Promise<void> | void) | null;
     providerModelProjectionApproval?: React.ComponentProps<typeof NewSessionModelSelectionContent>['providerProjectionApproval'];
     providerCombinedProjection?: React.ComponentProps<typeof NewSessionModelSelectionContent>['combinedProjection'];
@@ -232,6 +237,7 @@ export interface NewSessionWizardAgentProps {
     allowedPermissionModes?: React.ComponentProps<typeof AgentInput>['allowedPermissionModes'];
     /** The source word for an inherited permission mode, shown on the selected permission row only. */
     permissionModeAttribution?: string | null;
+    approvalInvolvement?: ApprovalInvolvementControl;
     handlePermissionModeChange: (mode: PermissionMode) => void;
     installableDepInstallers?: InstallableDepInstallerProps[];
 }
@@ -302,6 +308,8 @@ export interface NewSessionWizardFooterProps {
     statusBadges?: React.ComponentProps<typeof AgentInput>['statusBadges'];
     composerTopContent?: React.ReactNode;
     inputPlaceholder?: string;
+    /** What this start still misses, along the top of the message field. */
+    composerCardNotice?: React.ReactNode;
     /** The one-off machine this draft is creating, drawn directly above the composer. */
     managedRun?: import('@/components/sessions/pending/ManagedRunTranscriptSurface').ManagedRunPresentation | null;
     composerPickerRequest?: NewSessionSimplePanelProps['composerPickerRequest'];
@@ -433,6 +441,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         hasSendableAttachments,
         attachmentsLoading,
         agentInputAttachments,
+        attachmentDraftIds,
         addWebFiles,
         attachmentDropHint,
         addPickedAttachments,
@@ -547,6 +556,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         providerModelProjectionResolving,
         providerModelProjectionError,
         providerModelProjectionFailures,
+        pendingProviderAccountSources,
         retryProviderModelProjection,
         providerModelProjectionApproval,
         providerCombinedProjection,
@@ -559,6 +569,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         permissionModeLock,
         allowedPermissionModes,
         permissionModeAttribution,
+        approvalInvolvement,
         handlePermissionModeChange,
         installableDepInstallers,
     } = props.agent;
@@ -826,6 +837,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         /> : null}
                                         <NewSessionWizardComposerInput
                                         statusCard={props.footer.managedRun ? <NewSessionManagedRunSlot presentation={props.footer.managedRun} onSend={() => handleSend()} /> : undefined}
+                                        cardNotice={props.footer.composerCardNotice}
                                         composerReservedHeight={12 + newSessionBottomPadding}
                                         promptStore={promptStore}
                                         onChangeText={setSessionPrompt}
@@ -861,6 +873,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         autocompleteSuggestions={emptyAutocompleteSuggestions}
                                         extraActionChips={actionChips}
                                         attachmentRowItems={projectedAttachmentRowItems} attachmentsLoading={attachmentsLoading}
+                                        attachmentDraftIds={attachmentDraftIds}
                                         onAttachmentsAdded={attachmentsUploadsEnabled ? addWebFiles : undefined}
                                         attachmentDropHint={attachmentDropHint}
                                         hasSendableAttachments={hasSendableAttachments
@@ -884,6 +897,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         allowedPermissionModes={allowedPermissionModes}
                                         onPermissionModeChange={permissionModeLock ? undefined : handlePermissionModeChange}
                                         permissionModeAttribution={permissionModeAttribution}
+                                        approvalInvolvement={approvalInvolvement}
                                         onPermissionClick={handleAgentInputPermissionClick}
                                         modelMode={modelMode}
                                         modelPickerPresentation={props.agent.modelPickerPresentation}
@@ -926,6 +940,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         onAttachmentsPicked={addPickedAttachments}
                                         {...(profilePopover ? {
                                             profileId: selectedProfileId,
+                                            profileServerId: serverId,
                                             profileSelectionLabel: props.profiles.startAsLabel,
                                             profilePopover,
                                             envVarsCount: undefined,
@@ -1208,6 +1223,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     providerProjectionResolving={providerModelProjectionResolving}
                                                     providerProjectionError={providerModelProjectionError}
                                                     providerProjectionFailures={providerModelProjectionFailures}
+                                                    pendingAccountSources={pendingProviderAccountSources}
                                                     retryProviderProjection={retryProviderModelProjection}
                                                     providerProjectionApproval={providerModelProjectionApproval}
                                                     combinedProjection={providerCombinedProjection}
@@ -1367,6 +1383,25 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                             )}
                                         />}
                                     </ItemGroup>
+                                    {approvalInvolvement ? <ItemGroup
+                                        title={t('leveledSettings.involvement.title')}
+                                        description={[approvalInvolvement.refusal, ...approvalInvolvement.notes ?? []].filter(Boolean).join(' ')
+                                            || t('leveledSettings.involvement.description')}
+                                    >
+                                        {APPROVAL_INVOLVEMENT_OPTIONS.map(({ value }, index, array) => <Item
+                                            key={value}
+                                            testID={`new-session-approval-involvement-${value}`}
+                                            title={approvalInvolvementTitle(value)}
+                                            subtitle={approvalInvolvementHint(value)}
+                                            detail={approvalInvolvement.value === value ? approvalInvolvement.attribution ?? undefined : undefined}
+                                            rightElement={renderSelectedMark(approvalInvolvement.value === value)}
+                                            onPress={() => approvalInvolvement.onChange(value)}
+                                            disabled={Boolean(approvalInvolvement.refusal)}
+                                            showChevron={false}
+                                            selected={approvalInvolvement.value === value}
+                                            showDivider={index < array.length - 1}
+                                        />)}
+                                    </ItemGroup> : null}
                                 </View>
                         </View>
                     </ItemList>

@@ -8,7 +8,8 @@ import type { PublicShareGuestComment, PublicShareGuestCommentReaction, PublicSh
 
 const GUEST_NAME_KEY = 'happier.publicShare.guestName';
 export const PUBLIC_SHARE_UNAVAILABLE_COPY = 'This link is no longer available.';
-const FAILURE_COPY: Readonly<Record<PublicShareReviewFailure, string>> = {
+type PanelFailure = Exclude<PublicShareReviewFailure, 'consent_required'>;
+const FAILURE_COPY: Readonly<Record<PanelFailure, string>> = {
     comment_missing: 'That comment is no longer available.',
     comments_disabled: 'The owner turned off new comments on this link.',
     rate_limited: 'Too many requests. Wait a moment.',
@@ -39,6 +40,23 @@ function ago(createdAt: number, now: number): string {
 }
 
 type Storage_ = Pick<Storage, 'getItem' | 'setItem'>;
+type PickedPin = Readonly<{ pin: PublicShareReviewPin; label: string }>;
+type DraftText = Readonly<{ text: string }>;
+type WithdrawnDraftKind = 'edit' | 'reply';
+
+export type PublicShareReviewDraft = Readonly<{
+    text: string;
+    name: string;
+    email: string;
+    picked: readonly PickedPin[];
+    editing: string | null;
+    editDrafts: ReadonlyMap<string, DraftText>;
+    replying: string | null;
+    replyDrafts: ReadonlyMap<string, DraftText>;
+    withdrawnDrafts: readonly Readonly<{ kind: WithdrawnDraftKind; text: string }>[];
+    nextBeforeSeq: number | null;
+    visibleDraftTargets: ReadonlyMap<string, string | undefined>;
+}>;
 
 /**
  * The guest review panel on a public link: the comments this guest may read, and (when the owner keeps comments
@@ -47,6 +65,10 @@ type Storage_ = Pick<Storage, 'getItem' | 'setItem'>;
  */
 export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<{
     client: PublicShareReviewClient; review: PublicShareReviewOpenV1; encrypted: boolean; storage: Storage_ | null; signal: AbortSignal;
+    draft?: PublicShareReviewDraft;
+    onConsentRequired?: (draft: Promise<PublicShareReviewDraft>) => void;
+    /** What a set of photos was sent with. */
+    asked?: Readonly<{ reviewQuestion?: string; sharerName?: string }>;
 }>): ArtifactReviewLayerV1 {
     const document = panel.ownerDocument;
     const { client, signal } = input;
@@ -54,20 +76,23 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let comments: readonly PublicShareGuestComment[] = [];
     let nextBeforeSeq: number | null = null;
     let loaded = false;
+    /** Home has answered with these rows; until then the list is unknown, not empty. */
+    let listRead = false;
+    let resume = input.draft;
     let anchors: ArtifactReviewAnchorsV1 | null = null;
     let selected: string | null = null;
-    let picked: readonly Readonly<{ pin: PublicShareReviewPin; label: string }>[] = [];
+    let picked: readonly PickedPin[] = input.draft?.picked ?? [];
     let rootDraftChanged = false;
-    let editing: string | null = null;
-    const editDrafts = new Map<string, Readonly<{ text: string }>>();
-    let replying: string | null = null;
-    const replyDrafts = new Map<string, Readonly<{ text: string }>>();
+    let editing = input.draft?.editing ?? null;
+    const editDrafts = new Map(input.draft?.editDrafts);
+    let replying = input.draft?.replying ?? null;
+    const replyDrafts = new Map(input.draft?.replyDrafts);
     let deleting: string | null = null;
     let reacting: string | null = null;
     let writing: Promise<boolean> | null = null;
     let refreshing: Promise<void> | null = null;
     let notice: string | { earlierPage: string } | null = null;
-    let newestReadFailure: PublicShareReviewFailure | null = null;
+    let newestReadFailure: PanelFailure | null = null;
     const pinListeners = new Set<(pins: readonly ArtifactReviewPinV1[]) => void>();
     const albumSelectionListeners = new Set<(pins: readonly PublicShareReviewPin[]) => void>();
     let listRenderAbort: AbortController | null = null;
@@ -127,6 +152,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     const statusText = element('span');
     const retry = button('Try again', () => { void refresh(); });
     status.append(statusText);
+    // Takes the list's place while its comments are unread. The line under the composer stays for actions.
+    const listStatus = element('p', { 'data-comments-status': '', role: 'status' });
+    const listStatusText = element('span');
+    listStatus.append(listStatusText);
     const footer = element('div', { 'data-comments-footer': '' });
     const withdrawnDrafts = element('div', { 'aria-live': 'polite' });
     const composerSlot = element('div');
@@ -157,14 +186,18 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     const post = element('button', { type: 'submit', 'data-primary': '' }, 'Post');
     meta.append(badge, encryption, post);
     composer.append(context, text, who, meta);
-    try { nameInput.value = input.storage?.getItem(GUEST_NAME_KEY) ?? ''; } catch { /* Storage may be blocked. */ }
+    if (input.draft) {
+        text.value = input.draft.text;
+        nameInput.value = input.draft.name;
+        emailInput.value = input.draft.email;
+    } else {
+        try { nameInput.value = input.storage?.getItem(GUEST_NAME_KEY) ?? ''; } catch { /* Storage may be blocked. */ }
+    }
     on(text, 'input', () => {
         rootDraftChanged = true;
-        client.discardPostDraft();
         updatePost();
     });
     on(nameInput, 'input', updatePost);
-    on(emailInput, 'input', () => client.discardPostDraft());
     on(composer, 'submit', event => { event.preventDefault(); void submit(); });
     panel.replaceChildren(head, mode, list, footer, status);
 
@@ -223,6 +256,26 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.close();
     }
     function fail(failure: PublicShareReviewFailure, read?: 'newest' | 'earlier') {
+        if (failure === 'consent_required') {
+            if (signal.aborted) return;
+            const snapshot = (): PublicShareReviewDraft => ({
+                text: text.value, name: nameInput.value, email: emailInput.value, picked,
+                editing, editDrafts: new Map(editDrafts), replying, replyDrafts: new Map(replyDrafts),
+                nextBeforeSeq: resume ? resume.nextBeforeSeq : nextBeforeSeq,
+                visibleDraftTargets: resume?.visibleDraftTargets ?? new Map(comments
+                    .filter(({ id }) => editing === id || replying === id || editDrafts.has(id) || replyDrafts.has(id))
+                    .map(comment => [comment.id, comment.opened?.text])),
+                withdrawnDrafts: Array.from(withdrawnDrafts.querySelectorAll('textarea'), area => ({
+                    kind: area.dataset.commentDraft === 'withdrawn-edit' ? 'edit' : 'reply',
+                    text: area.value,
+                })),
+            });
+            // Paging can challenge an already admitted write. Show consent now and transfer the
+            // draft after that write has reconciled it. A write's own challenge must not await itself.
+            const pendingWrite = read === 'earlier' ? writing : null;
+            input.onConsentRequired?.(pendingWrite ? pendingWrite.then(snapshot, snapshot) : Promise.resolve(snapshot()));
+            return;
+        }
         const reviewEnded = failure === 'comments_disabled' || failure === 'unavailable';
         if (read === 'newest' && !reviewEnded) {
             newestReadFailure = failure;
@@ -234,7 +287,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         newestReadFailure = null;
         closeReactorList();
         review = null;
+        resume = undefined;
         comments = [];
+        listRead = false;
         nextBeforeSeq = null;
         selected = null;
         setPicked([]);
@@ -259,6 +314,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const replyRecovered = keepWithdrawnReply(draftTarget);
             draftRecovered = editRecovered || replyRecovered;
         }
+        if (signal.aborted) return;
         // The write refusal also covers view-only review and individual missing comments. Its read supersedes any pending refresh.
         const lastReview = review;
         refreshing = null;
@@ -270,7 +326,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (!draftRecovered) notice = FAILURE_COPY[failure];
         } else {
             loaded = true;
-            if (failure === 'unavailable' && result.failure !== 'comments_disabled') {
+            if (result.failure === 'consent_required') {
+                fail(result.failure);
+            } else if (failure === 'unavailable' && result.failure !== 'comments_disabled') {
                 fail(failure);
             } else {
                 // Restore the admitted rows without reviving reads started before the refused write.
@@ -323,16 +381,16 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         reacting = null;
         void act(async () => {
             const result = await client.react(comment.id, change);
-            if (!result.ok) { await failWrite(result.failure); return false; }
+            if (!result.ok) { await failWrite(result.failure, comment.id); return false; }
             comments = comments.map(entry => entry.id === comment.id ? { ...entry, reactions: result.value } : entry);
             return true;
         });
     }
     /** The names signed on admitted comments, indexed once for the pills and dialog in this render. */
-    function indexReactorNames() {
+    function indexReactorNames(source = comments) {
         let ownerName: string | undefined;
         const guestNames = new Map<string, string>();
-        for (const comment of comments) {
+        for (const comment of source) {
             if (!comment.opened) continue;
             if (comment.author === 'owner') ownerName ??= comment.opened.name;
             if (comment.guestActorId && !guestNames.has(comment.guestActorId)) {
@@ -457,7 +515,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (editing === comment.id) {
             const area = element('textarea', { rows: '2', 'data-comment-draft': 'edit', 'aria-label': 'Edit comment' });
             area.value = editDraft?.text ?? comment.opened?.text ?? '';
-            onList(area, 'input', () => { editDrafts.set(comment.id, { text: area.value }); });
+            area.readOnly = !canPost();
+            if (!area.readOnly) onList(area, 'input', () => { editDrafts.set(comment.id, { text: area.value }); });
             const row = element('div', { 'data-comment-actions': '' });
             if (canPost()) row.append(writeButton('Save', () => {
                 const next = area.value.trim();
@@ -490,7 +549,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (canPost()) row.append(writeButton('Delete', () => {
                 void act(async () => {
                     const result = await client.remove(comment.id);
-                    if (!result.ok) { await failWrite(result.failure); return false; }
+                    if (!result.ok) { await failWrite(result.failure, comment.id); return false; }
                     comments = comments.filter(entry => entry.id !== comment.id);
                     discardEdit(comment.id);
                     keepWithdrawnReply(comment.id);
@@ -532,10 +591,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (replying !== comment.id) return;
         const area = element('textarea', { rows: '2', 'data-comment-draft': 'reply', 'aria-label': 'Reply', placeholder: 'Reply…' });
         area.value = replyDrafts.get(comment.id)?.text ?? '';
-        onList(area, 'input', () => {
-            client.discardPostDraft(comment.id);
-            replyDrafts.set(comment.id, { text: area.value });
-        });
+        area.readOnly = !canPost();
+        if (!area.readOnly) onList(area, 'input', () => { replyDrafts.set(comment.id, { text: area.value }); });
         const row = element('div', { 'data-comment-actions': '' });
         if (canPost()) row.append(writeButton('Reply', () => {
             const reply = area.value.trim();
@@ -579,7 +636,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         discardReply(id);
         return showWithdrawnDraft('reply', saved, hadFocus);
     }
-    function showWithdrawnDraft(kind: 'edit' | 'reply', saved: string | undefined, hadFocus: boolean | undefined): boolean {
+    function showWithdrawnDraft(kind: WithdrawnDraftKind, saved: string | undefined, hadFocus?: boolean): boolean {
         if (!saved?.trim()) return false;
         const recovery = element('div');
         const area = element('textarea', {
@@ -587,9 +644,21 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         });
         area.value = saved;
         const actions = element('div', { 'data-comment-actions': '' });
-        const cancel = element('button', { type: 'button' }, 'Cancel');
-        cancel.addEventListener('click', () => recovery.remove(), { once: true, signal });
-        actions.append(cancel);
+        const copy = button('Copy', () => {
+            void (async () => {
+                try {
+                    await navigator.clipboard.writeText(saved);
+                    copy.textContent = 'Copied';
+                } catch {
+                    // Without clipboard access, leave the text selected for the browser's own copy.
+                    area.focus();
+                    area.select();
+                }
+            })();
+        });
+        const discard = element('button', { type: 'button' }, 'Discard');
+        discard.addEventListener('click', () => recovery.remove(), { once: true, signal });
+        actions.append(copy, discard);
         recovery.append(element('p', { 'data-comments-note': '' }, FAILURE_COPY.comment_missing), area, actions);
         withdrawnDrafts.append(recovery);
         if (hadFocus) area.focus();
@@ -598,6 +667,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     function reconcileMissingDrafts(
         previousPage: readonly PublicShareGuestComment[],
         coverage: 'all' | 'previously-visible' | 'narrowed-audience',
+        resumedTargets?: PublicShareReviewDraft['visibleDraftTargets'],
     ) {
         const admitted = new Set(comments.map(comment => comment.id));
         // After narrowing, only known other-guest rows lose draft eligibility on a
@@ -605,9 +675,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const excluded = coverage === 'all' ? null : new Set(previousPage
             .filter(comment => coverage === 'previously-visible' || (!comment.mine && comment.author === 'guest'))
             .map(comment => comment.id));
-        const isMissing = (id: string) => !admitted.has(id) && (!excluded || excluded.has(id));
+        const isMissing = (id: string) => !admitted.has(id) && (!excluded || excluded.has(id) || resumedTargets?.has(id));
         for (const id of editDrafts.keys()) {
-            if (isMissing(id)) keepWithdrawnEdit(id, previousPage.find(comment => comment.id === id)?.opened?.text);
+            if (isMissing(id)) keepWithdrawnEdit(id,
+                previousPage.find(comment => comment.id === id)?.opened?.text ?? resumedTargets?.get(id));
         }
         if (editing !== null && isMissing(editing)) discardEdit(editing);
         for (const id of replyDrafts.keys()) {
@@ -616,19 +687,19 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (replying !== null && isMissing(replying)) discardReply(replying);
     }
     function render() {
+        if (signal.aborted) return;
         const activeDraft = editing || replying ? list.querySelector<HTMLTextAreaElement>('textarea:focus') : null;
         listRenderAbort?.abort();
         listRenderAbort = new AbortController();
-        if (signal.aborted) listRenderAbort.abort();
         const now = Date.now();
         const all = threads();
-        count.textContent = String(all.length);
+        count.textContent = listRead ? String(all.length) : '';
         mode.textContent = review ? modeLine(review) : '';
         shortMode.textContent = review ? modeLabel(review) : '';
         list.setAttribute('aria-busy', String(!loaded));
         const reactorName = indexReactorNames();
         list.replaceChildren(...(!loaded && all.length === 0 ? [element('p', { 'data-comments-empty': '' }, 'Loading comments…')]
-            : all.length === 0 ? [element('p', { 'data-comments-empty': '' }, canPost() ? 'No comments yet. Add the first one.' : 'No comments yet.')]
+            : all.length === 0 ? !listRead ? [] : [element('p', { 'data-comments-empty': '' }, canPost() ? 'No comments yet. Add the first one.' : 'No comments yet.')]
             : all.map(({ root, number, replies }) => {
                 const item = element('div', { role: 'listitem', 'data-comment-thread': root.id, tabindex: '0' });
                 if (root.id === selected) item.setAttribute('aria-current', 'true');
@@ -671,11 +742,18 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const copy = typeof notice === 'string' ? notice : notice?.earlierPage;
         const retryHint = copy === FAILURE_COPY.network_error || copy === FAILURE_COPY.invalid || copy === FAILURE_COPY.rate_limited;
         const readCopy = newestReadFailure && FAILURE_COPY[newestReadFailure];
-        const actionCopy = copy && copy !== readCopy ? copy + (retryHint ? ' Try again.' : '') : '';
-        statusText.textContent = [actionCopy, readCopy && `${readCopy} `].filter(Boolean).join(' ');
-        if (newestReadFailure && retry.parentNode !== status) status.append(retry);
-        else if (!newestReadFailure && retry.parentNode === status) retry.remove();
-        status.hidden = !copy && !newestReadFailure;
+        const separate = !listRead && review !== null;
+        const actionCopy = copy && (separate || copy !== readCopy) ? copy + (retryHint ? ' Try again.' : '') : '';
+        const readText = readCopy ? `${readCopy} ` : '';
+        const together = [actionCopy, readText].filter(Boolean).join(' ');
+        listStatusText.textContent = listRead ? '' : separate ? readText : together;
+        statusText.textContent = listRead ? together : separate ? actionCopy : '';
+        status.hidden = !statusText.textContent;
+        if (listStatusText.textContent && !listStatus.parentNode) list.before(listStatus);
+        else if (!listStatusText.textContent && listStatus.parentNode) listStatus.remove();
+        const readStatus = listRead ? status : listStatus;
+        if (newestReadFailure && retry.parentNode !== readStatus) readStatus.append(retry);
+        else if (!newestReadFailure && retry.parentNode) retry.remove();
         updatePost();
         publishPins(all);
     }
@@ -704,6 +782,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const known = new Set(comments.map(comment => comment.id));
             const previousPage = comments;
             comments = [...comments, ...result.value.comments.filter(comment => !known.has(comment.id))];
+            reconcileReactorList(previousPage);
             nextBeforeSeq = result.value.nextBeforeSeq;
             if (nextBeforeSeq === null) reconcileMissingDrafts(previousPage, 'all');
         }
@@ -733,6 +812,22 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         render();
     }
 
+    function reconcileReactorList(previouslyVisible: readonly PublicShareGuestComment[], policyChanged = false) {
+        const rosterTarget = panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.dataset.reactorList;
+        if (rosterTarget === undefined) return;
+        const before = previouslyVisible.find(comment => comment.id === rosterTarget)?.reactions;
+        const after = comments.find(comment => comment.id === rosterTarget)?.reactions;
+        if (policyChanged || JSON.stringify(before) !== JSON.stringify(after)) {
+            closeReactorList();
+        } else if (after) {
+            const previousName = indexReactorNames(previouslyVisible);
+            const currentName = indexReactorNames();
+            if (after.some(reaction => reaction.people.some(person => previousName(person) !== currentName(person)))) {
+                closeReactorList();
+            }
+        }
+    }
+
     function acceptNewest(
         newest: PublicShareReviewPage & { coversLoadedRange?: boolean },
         previous: PublicShareReviewOpenV1 | null,
@@ -740,19 +835,14 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const previouslyVisible = comments;
         comments = newest.comments;
         loaded = true;
+        listRead = true;
         const visibilityChanged = previous?.commentVisibility !== newest.review.commentVisibility;
-        const rosterTarget = panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.dataset.reactorList;
-        if (rosterTarget !== undefined) {
-            const before = previouslyVisible.find(comment => comment.id === rosterTarget)?.reactions;
-            const after = comments.find(comment => comment.id === rosterTarget)?.reactions;
-            if (visibilityChanged || previous?.commentMode !== newest.review.commentMode
-                || JSON.stringify(before) !== JSON.stringify(after)) closeReactorList();
-        }
+        reconcileReactorList(previouslyVisible, visibilityChanged || previous?.commentMode !== newest.review.commentMode);
         nextBeforeSeq = newest.nextBeforeSeq;
         if (nextBeforeSeq === null) {
-            reconcileMissingDrafts(previouslyVisible, 'all');
+            reconcileMissingDrafts(previouslyVisible, 'all', resume?.visibleDraftTargets);
         } else if (newest.coversLoadedRange) {
-            reconcileMissingDrafts(previouslyVisible, 'previously-visible');
+            reconcileMissingDrafts(previouslyVisible, 'previously-visible', resume?.visibleDraftTargets);
         } else if (previous?.commentVisibility === 'everyone' && newest.review.commentVisibility === 'own_and_replies') {
             reconcileMissingDrafts(previouslyVisible, 'narrowed-audience');
         }
@@ -760,7 +850,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (!comments.some(comment => comment.id === selected)) selected = null;
         }
         review = newest.review;
-        if (typeof notice === 'object' || notice === FAILURE_COPY.network_error || notice === FAILURE_COPY.comment_missing
+        resume = undefined;
+        if (typeof notice === 'object' || notice === FAILURE_COPY.comment_missing
             || notice === FAILURE_COPY.comments_disabled || notice === FAILURE_COPY.unavailable) notice = null;
         newestReadFailure = null;
     }
@@ -769,30 +860,29 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     function refresh(replacePending = false, overlappingRows = comments) {
         const pending = refreshing;
         if (signal.aborted || (!replacePending && (pending || writing))) return;
+        async function readPage(beforeSeq?: number) {
+            const result = await client.list(beforeSeq);
+            // Let the write settle before deciding whether this read is still current.
+            if (writing) await Promise.allSettled([writing]);
+            return result;
+        }
         async function read(): Promise<void> {
             let previous = review;
             const isCurrent = () => !signal.aborted && !writing && review === previous && refreshing === current;
             const restart = (page: PublicShareReviewPage) => {
                 applyNarrowerAudience(page);
                 previous = review;
-                return client.list();
+                return readPage();
             };
-            const first = await client.list();
-            // An opening read must still settle if an overlapping write fails without changing the review.
-            let writeNotice: typeof notice = null;
-            if (!loaded && writing) {
-                await Promise.allSettled([writing]);
-                writeNotice = notice;
-            }
+            const first = await readPage();
             if (!isCurrent()) return;
-            const result = first.ok ? await readLoadedRange(first.value, previous, overlappingRows, isCurrent, restart) : first;
+            const result = first.ok ? await readLoadedRange(first.value, previous, overlappingRows, isCurrent, readPage, restart) : first;
             if (!result || !isCurrent()) return;
             if (!result.ok) {
                 loaded = true;
                 fail(result.failure, 'newest');
             } else {
                 acceptNewest(result.value, previous);
-                notice ??= writeNotice;
             }
             render();
         }
@@ -812,18 +902,23 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         previous: PublicShareReviewOpenV1 | null,
         overlappingRows: readonly PublicShareGuestComment[],
         isCurrent: () => boolean,
+        readPage: PublicShareReviewClient['list'],
         restart: (page: PublicShareReviewPage) => ReturnType<typeof client.list>,
     ) {
         const newestIds = new Set(newest.comments.map(comment => comment.id));
         let cursor = newest.nextBeforeSeq;
-        // The opening read has no earlier range to restore. Afterwards a shared row shows that the pages join.
-        if (!loaded || previous?.commentVisibility !== newest.review.commentVisibility
-            || !overlappingRows.some(comment => newestIds.has(comment.id))) return { ok: true as const, value: newest };
+        const resumeEarlier = resume && [...resume.visibleDraftTargets.keys()].some(id => !newestIds.has(id)) ? resume : undefined;
+        // A resumed editor may be on an earlier page. Regular refreshes need a shared row to join the pages.
+        if (previous?.commentVisibility !== newest.review.commentVisibility
+            || (!resumeEarlier && (!loaded || !overlappingRows.some(comment => newestIds.has(comment.id))))) {
+            return { ok: true as const, value: newest };
+        }
 
         const admitted = [...newest.comments];
         // Home orders by sequence. Re-read through the previous cursor, taking the entire last page Home admits.
-        while (cursor !== null && (nextBeforeSeq === null || cursor > nextBeforeSeq)) {
-            const earlier = await client.list(cursor);
+        const through = resumeEarlier ? resumeEarlier.nextBeforeSeq : nextBeforeSeq;
+        while (cursor !== null && (through === null || cursor > through)) {
+            const earlier = await readPage(cursor);
             if (!isCurrent()) return null;
             if (!earlier.ok) return earlier;
             if (!sameReviewPolicy(newest.review, earlier.value.review)) return restart(earlier.value);
@@ -832,6 +927,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         }
         return { ok: true as const, value: { ...newest, comments: admitted, nextBeforeSeq: cursor, coversLoadedRange: true } };
     }
+    for (const draft of input.draft?.withdrawnDrafts ?? []) showWithdrawnDraft(draft.kind, draft.text);
     render();
     void refresh();
     document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') void refresh(); }, { signal });
@@ -861,9 +957,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             anchors = next;
             if (next.album && !photos) {
                 photos = mountPublicShareAlbum(panel, next.album, layer, next.reveal, signal);
-                text.placeholder = 'Write something about them';
+                text.placeholder = input.asked?.reviewQuestion ? 'Your answer' : 'Write something about them';
                 text.setAttribute('aria-label', 'Your answer');
-                post.textContent = 'Send';
+                post.textContent = input.asked?.sharerName ? `Send to ${input.asked.sharerName}` : 'Send';
             }
             render();
         },

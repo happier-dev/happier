@@ -10,6 +10,8 @@ import {
   describeAgentRequestSubject,
   extractFirstUserActionQuestion,
   formatAgentRequestAskHeadline,
+  hasSecretAgentRequestQuestion,
+  requiresFullFormForRemoteUserAction,
   formatPermissionRequestHeadline,
   formatPermissionRequestSummary,
   summarizeToolInputForNotification,
@@ -56,6 +58,29 @@ describe('buildAgentRequestSemanticSummary', () => {
       firstQuestionText: null,
       questionCount: 0,
     });
+  });
+
+  it('uses a consent proposal sentence as the headline when no ordinary question exists', () => {
+    const summary = buildAgentRequestSemanticSummary({
+      kind: 'user_action',
+      toolName: 'AskUserQuestion',
+      toolInput: { questions: [] },
+      questionV1: {
+        mode: 'wait',
+        lasting: true,
+        type: 'decision',
+        proposal: {
+          sentence: 'Allow this Action for the Account?',
+          actionRef: 'happier.channels/actions/send',
+          accountName: 'Acme',
+          ownerName: 'Lee',
+          people: 'Lee and Priya',
+          scope: { kind: 'plugin_target', targetKey: 'account' },
+        },
+      },
+    });
+
+    expect(summary).toMatchObject({ firstQuestionText: 'Allow this Action for the Account?', questionCount: 0, questions: [] });
   });
 
   it('collects AskUserQuestion prompt semantics', () => {
@@ -120,6 +145,20 @@ describe('buildAgentRequestSemanticSummary', () => {
     } else {
       expect(projectNotificationQuestion(summary)?.descriptor).toEqual({ kind: 'text', questionKey: 'notes', allowEmpty: false });
     }
+  });
+
+  it('leaves a question whose choice takes a key to the App form', () => {
+    const questions = [{ id: 'key', question: 'Can I have the key?', selection: 'single',
+      options: [{ id: 'give', label: 'The key' }, { id: 'without', label: 'Go on without' }] }];
+    const read = (toolInput: unknown) => buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: 'AskUserQuestion', toolInput });
+    const plain = read({ questions });
+    expect(requiresFullFormForRemoteUserAction(plain.questions)).toBe(false);
+    expect(projectNotificationQuestion(plain)).not.toBeNull();
+    const keyed = read({ questions, projectSecret: { name: 'SHOP_KEY', choiceId: 'give' } });
+    expect(requiresFullFormForRemoteUserAction(keyed.questions)).toBe(true);
+    expect(projectNotificationQuestion(keyed)).toBeNull();
+    // Its answer is no secret: it is kept and delivered like any other.
+    expect(hasSecretAgentRequestQuestion(keyed.questions)).toBe(false);
   });
 
   it('retains the live question answer semantics needed by a remote mediator', () => {

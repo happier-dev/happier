@@ -14,7 +14,11 @@ import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 
 export function useSelectionBarPlacement(listType: SelectionBarListType, actions: readonly HappierSelectionActionBarAction[],
-    renderPreview: (actions: readonly HappierSelectionActionBarAction[]) => React.ReactNode) {
+    renderPreview: (actions: readonly HappierSelectionActionBarAction[]) => React.ReactNode): Readonly<{
+        actions: HappierSelectionActionBarAction[];
+        menu: React.ReactElement | null;
+        onContainerLayout: (event: LayoutChangeEvent) => void;
+    }> {
     const address = React.useMemo(() => ({ selectionBar: listType }), [listType]);
     const { preferences } = useNavigationSurfacePlacement(address);
     // The held verb and its own box: the placement menu opens at that verb, not at the middle of the bar.

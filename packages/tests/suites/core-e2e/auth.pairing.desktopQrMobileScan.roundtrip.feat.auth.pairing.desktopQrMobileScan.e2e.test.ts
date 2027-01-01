@@ -1,5 +1,4 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { randomBytes } from 'node:crypto';
 
@@ -17,13 +16,15 @@ import {
   deriveHomeQrRendezvousSecretV2,
   deriveHomeQrRendezvousVerifierV2,
   encodeHomeQrInviteV2Payload,
-  openBoxBundle,
   openHomeQrProvisioningResponseV2,
   parseHomeQrInviteV2Payload,
   sealHomeQrProvisioningResponseV2,
   verifyHomeQrBindingProofV2,
   type HomeQrInviteV2,
 } from '@happier-dev/protocol';
+import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES } from '@happier-dev/protocol/auth/accountDirectory';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { decodeHomeEnrollmentTokenOtherEnvelope, openHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -49,17 +50,6 @@ async function fetchHomeServerIdentityId(baseUrl: string): Promise<string> {
   expect(typeof serverIdentityId).toBe('string');
   if (!serverIdentityId) throw new Error('Expected Home server identity');
   return serverIdentityId;
-}
-
-function decryptTokenEncryptedBundle(params: { tokenEncryptedBase64: string; recipientSecretKey: Uint8Array }): string {
-  const opened = openBoxBundle({
-    bundle: privacyKit.decodeBase64(params.tokenEncryptedBase64),
-    recipientSecretKeyOrSeed: params.recipientSecretKey,
-  });
-  if (!opened) {
-    throw new Error('Failed to decrypt tokenEncrypted bundle');
-  }
-  return new TextDecoder().decode(opened);
 }
 
 describe('core e2e: auth pairing (desktop QR → mobile scan)', () => {
@@ -149,7 +139,7 @@ describe('core e2e: auth pairing (desktop QR → mobile scan)', () => {
       expect(parsedInvite).toEqual(invite);
       if (!parsedInvite) throw new Error('Expected canonical Home QR V2 invite');
 
-      const mobileKp = tweetnacl.box.keyPair();
+      const mobileKp = await createHomeEnrollmentTokenRecipient(length => Uint8Array.from(randomBytes(length)));
       const mobilePublicKeyBase64 = privacyKit.encodeBase64(toPrivacyKitBytes(mobileKp.publicKey));
       const joiningBindingParams = {
         direction: 'trusted_home_displays' as const,
@@ -161,14 +151,24 @@ describe('core e2e: auth pairing (desktop QR → mobile scan)', () => {
       };
       const bindingProof = computeHomeQrBindingProofV2(joiningBindingParams);
 
-      const requestAuthRes = await fetchJson<{ state?: string }>(`${startedServer.baseUrl}/v1/auth/account/request`, {
+      const requestAuthRes = await fetchJson<{ error?: string }>(`${startedServer.baseUrl}/v1/auth/account/request`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ publicKey: mobilePublicKeyBase64 }),
         timeoutMs: 15_000,
       });
-      expect(requestAuthRes.status).toBe(200);
-      expect(requestAuthRes.data?.state).toBe('requested');
+      expect(requestAuthRes.status).toBe(426);
+      expect(requestAuthRes.data?.error).toBe('account_provisioning_update_required');
+
+      // The App opens its request before it asks for the pairing.
+      const openedRequestRes = await fetchJson<{ state?: string }>(`${startedServer.baseUrl}/v2/auth/account/request`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ publicKey: mobilePublicKeyBase64 }),
+        timeoutMs: 15_000,
+      });
+      expect(openedRequestRes.status).toBe(200);
+      expect(openedRequestRes.data?.state).toBe('requested');
 
       const malformedBindingRes = await fetchJson<{ error?: string }>(`${startedServer.baseUrl}/v1/auth/pairing/request`, {
         method: 'POST',
@@ -309,24 +309,27 @@ describe('core e2e: auth pairing (desktop QR → mobile scan)', () => {
       expect(legacyPollRes.data?.error).toBe('account_provisioning_update_required');
 
       const authorizedState: {
-        value: { state: 'authorized'; tokenEncrypted: string; response: string } | null;
+        value: { state: 'authorized'; homeAccountId: string; tokenEncrypted: string; response: string } | null;
       } = { value: null };
       await waitFor(async () => {
         const pollRes = await fetchJson<{
           state?: 'requested' | 'authorized';
+          homeAccountId?: string;
           tokenEncrypted?: string;
           response?: string;
         }>(`${startedServer.baseUrl}/v2/auth/account/request`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ publicKey: mobilePublicKeyBase64 }),
+          body: JSON.stringify({ publicKey: mobilePublicKeyBase64, pairId, homeServerIdentityId }),
           timeoutMs: 15_000,
         });
         if (pollRes.status !== 200) return false;
         if (pollRes.data?.state !== 'authorized') return false;
+        if (typeof pollRes.data.homeAccountId !== 'string') return false;
         if (typeof pollRes.data.tokenEncrypted !== 'string' || typeof pollRes.data.response !== 'string') return false;
         authorizedState.value = {
           state: 'authorized',
+          homeAccountId: pollRes.data.homeAccountId,
           tokenEncrypted: pollRes.data.tokenEncrypted,
           response: pollRes.data.response,
         };
@@ -339,10 +342,18 @@ describe('core e2e: auth pairing (desktop QR → mobile scan)', () => {
 
       artifacts.json('authorized.payload.json', () => authorized);
 
-      const mobileToken = decryptTokenEncryptedBundle({
-        tokenEncryptedBase64: authorized.tokenEncrypted,
-        recipientSecretKey: mobileKp.secretKey,
+      const maxPlaintextBytes = ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES;
+      const envelope = decodeHomeEnrollmentTokenOtherEnvelope(authorized.tokenEncrypted, 'base64', maxPlaintextBytes);
+      if (!envelope) throw new Error('Expected a protected Home token envelope');
+      const openedToken = await openHomeEnrollmentTokenOther({
+        purpose: 'qr-token',
+        admission: { homeId: homeServerIdentityId, accountId: authorized.homeAccountId, admissionId: pairId },
+        envelope,
+        recipient: mobileKp,
+        maxPlaintextBytes,
       });
+      if (!openedToken) throw new Error('Failed to open the Home token');
+      const mobileToken = new TextDecoder().decode(openedToken);
       const provisionedMaterial = openHomeQrProvisioningResponseV2(
         provisioningContext,
         privacyKit.decodeBase64(authorized.response),

@@ -7,7 +7,7 @@ import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/prot
 import { ConnectedServiceCredentialRecordV1Schema, SealedConnectedServiceCredentialV1Schema, readConnectedServiceCredentialRevisionBoundaryV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
-import type { ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceCredentialRevisionBoundaryV1, ConnectedServiceId, SealedConnectedServiceCredentialV1, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
+import type { ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionBoundaryV1, ConnectedServiceId, SealedConnectedServiceCredentialV1, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 
 import { logger } from '@/ui/logger';
 
@@ -84,13 +84,6 @@ export type ConnectedServiceCredentialApi = Readonly<{
     forceRefresh?: boolean;
     signal?: AbortSignal;
   }>): Promise<ConnectedServiceProfileListResult>;
-  deleteConnectedServiceCredentialRevisioned(params: Readonly<{
-    storageMode: 'e2ee' | 'plain';
-    serviceId: ConnectedServiceId;
-    profileId: string;
-    expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
-    cleanupGroupReferences: boolean;
-  }>): Promise<void>;
 }>;
 
 type ConnectedServiceProfileListCacheEntry = Readonly<
@@ -251,66 +244,6 @@ export class ConnectedServiceCredentialHttpClient implements ConnectedServiceCre
       if (latest?.kind === 'in_flight' && latest.promise === promise) {
         this.connectedServiceProfileListCache.delete(params.serviceId);
       }
-      throw error;
-    }
-  }
-
-  async deleteConnectedServiceCredentialRevisioned(params: Readonly<{
-    storageMode: 'e2ee' | 'plain';
-    serviceId: ConnectedServiceId;
-    profileId: string;
-    expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
-    cleanupGroupReferences: boolean;
-  }>): Promise<void> {
-    const serverUrl = resolveServerHttpBaseUrl();
-    const version = params.storageMode === 'plain' ? 'v3' : 'v2';
-    const serviceId = encodeURIComponent(params.serviceId);
-    const profileId = encodeURIComponent(params.profileId);
-    const query = new URLSearchParams();
-    if (params.cleanupGroupReferences) {
-      query.set('cleanupGroupReferences', 'true');
-    }
-    query.set(
-      'expectedCredentialRevision',
-      params.expectedCredentialRevision,
-    );
-    try {
-      const response = await axios.delete(
-        `${serverUrl}/${version}/connect/${serviceId}/profiles/${profileId}/credential?${query.toString()}`,
-        {
-          headers: createHeaders(this.credential.token),
-          timeout: resolveConnectedServicesServerApiTimeoutMs(),
-        },
-      );
-      if (
-        response.status !== 200
-        || !z.strictObject({ success: z.literal(true) })
-          .safeParse(response.data).success
-      ) {
-        throw new Error(
-          'Invalid connected service credential deletion response',
-        );
-      }
-      this.invalidateConnectedServiceProfileListCache(params.serviceId);
-    } catch (error) {
-      const status =
-        axios.isAxiosError(error) ? error.response?.status : undefined;
-      if (status === 404) {
-        this.invalidateConnectedServiceProfileListCache(params.serviceId);
-        return;
-      }
-      const code = readAxiosErrorCode(error);
-      if (status === 409 && code) {
-        throw Object.assign(
-          new Error(code),
-          { code, controlStatus: 'conflict' as const },
-        );
-      }
-      logServerEndpointFailure({
-        logger,
-        operation: 'Failed to delete connected service credential',
-        error,
-      });
       throw error;
     }
   }

@@ -5,7 +5,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationActionOutcomeV1Schema, AutomationTriggerActionIdV1Schema, type AutomationActionOutcomeV1, type AutomationTriggerActionIdV1 } from './automationActionIdentityV1.js';
 
-import { InputPathSchema } from '../inputs/inputPredicates.js';
+import { InputPathSchema, readInputPath } from '../inputs/inputPredicates.js';
 import { AutomationJsonPointerV1Schema } from './automationEventFilterV1.js';
 import { AutomationEventPositiveSafeIntegerV1Schema } from './automationColumnBoundsV1.js';
 import {
@@ -35,6 +35,16 @@ import { PluginUiRendererChainBindingV1Schema, type PluginUiRendererChainBinding
 import { AutomationObservationOnlyIntentV1Schema } from './automationEventSetupResultV1.js';
 import { PluginSubjectProjectionV1Schema, type PluginSubjectProjectionV1 } from '../plugins/actions/subjectProjectionV1.js';
 import { ScmHostingProviderKindSchema, type ScmHostingProviderKind } from '../scm/pullRequests.js';
+import {
+  githubRepositoryCollisionScope,
+  gitlabRepositoryEventSourceInstanceId,
+  normalizeScmHostingRepositoryIdentity,
+  type ScmHostingRepositoryIdentityV1,
+} from '../scm/hostingRepositoryIdentity.js';
+import {
+  QualifiedConnectedAccountRefSchema,
+  type QualifiedConnectedAccountRef,
+} from '../connect/qualifiedConnectedAccountPersistence.js';
 import { MachinePresenceTransitionKindV1Schema, type MachinePresenceTransitionKindV1 } from '../machines/machinePresenceTransitionsV1.js';
 
 export const AutomationQualifiedPluginContributionRefV1Schema =
@@ -67,6 +77,17 @@ const AutomationAssignmentSetupV1Schema = lazyZodSchema(() => z.strictObject({
   ]),
 }));
 
+const AutomationScmReviewSetupV1Schema = lazyZodSchema(() => z.strictObject({
+  providerKind: ScmHostingProviderKindSchema,
+  repositoryPath: InputPathSchema,
+  repositoryIdPath: InputPathSchema,
+  credentialPath: InputPathSchema,
+  deployment: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('fixed'), url: z.string().check(z.minLength(1)) }),
+    z.strictObject({ kind: z.literal('sourceConfig'), path: InputPathSchema }),
+  ]),
+}));
+
 /** Descriptor-only eligibility on the canonical Event contribution. */
 const completionActionIdSchema: z.ZodMiniType<AutomationTriggerActionIdV1> =
   lazyZodSchema(() => AutomationTriggerActionIdV1Schema) as unknown as z.ZodMiniType<AutomationTriggerActionIdV1>;
@@ -90,6 +111,8 @@ return z.strictObject({
     })),
     /** The setup binding for work assigned to the exact connected viewer. */
     assignment: z.optional(AutomationAssignmentSetupV1Schema),
+    /** Configured repository and connection used to install a PR Review Workflow. */
+    scmPullRequestReviewSetup: z.optional(AutomationScmReviewSetupV1Schema),
     /** Neutral lifecycle role consumed by deployment preview enrollment. */
     scmPullRequestLifecycle: z.optional(z.strictObject({
       providerKind: ScmHostingProviderKindSchema,
@@ -172,6 +195,7 @@ export type PluginEventAutomationDeclarationV1 = {
       transition: MachinePresenceTransitionKindV1;
     };
     assignment?: z.infer<typeof AutomationAssignmentSetupV1Schema>;
+    scmPullRequestReviewSetup?: z.infer<typeof AutomationScmReviewSetupV1Schema>;
     scmPullRequestLifecycle?: {
       providerKind: ScmHostingProviderKind;
       previewStatusActionRef?: AutomationQualifiedPluginContributionRefV1;
@@ -189,6 +213,34 @@ export type PluginEventAutomationDeclarationV1 = {
 };
 export const PluginEventAutomationDeclarationV1Schema: z.ZodMiniType<PluginEventAutomationDeclarationV1> =
   lazyZodSchema(createPluginEventAutomationDeclarationV1Schema);
+
+/** Reads the repository and connection already chosen for the selected Event. */
+export function readScmPullRequestReviewSetupSourceV1(
+  declaration: PluginEventAutomationDeclarationV1 | undefined,
+  sourceConfig: unknown,
+): Readonly<{
+  repository: ScmHostingRepositoryIdentityV1;
+  credentialRef: QualifiedConnectedAccountRef;
+  repositoryScope: string;
+}> | null {
+  const setup = declaration?.source.scmPullRequestReviewSetup;
+  if (!setup || (setup.providerKind !== 'github' && setup.providerKind !== 'gitlab')) return null;
+  const deployment = setup.deployment.kind === 'fixed'
+    ? setup.deployment.url
+    : readInputPath(sourceConfig, setup.deployment.path);
+  const repository = normalizeScmHostingRepositoryIdentity({
+    kind: setup.providerKind,
+    deployment,
+    repository: readInputPath(sourceConfig, setup.repositoryPath),
+  });
+  const credential = QualifiedConnectedAccountRefSchema.safeParse(readInputPath(sourceConfig, setup.credentialPath));
+  const repositoryId = readInputPath(sourceConfig, setup.repositoryIdPath);
+  if (!repository || !credential.success || typeof repositoryId !== 'string' || !/^[1-9][0-9]*$/u.test(repositoryId)) return null;
+  const repositoryScope = repository.kind === 'github'
+    ? githubRepositoryCollisionScope(repositoryId)
+    : gitlabRepositoryEventSourceInstanceId(repository.deployment, repositoryId);
+  return { repository, credentialRef: credential.data, repositoryScope };
+}
 
 /** The declaration owner supplies the supported subject kinds to every authoring surface. */
 export function readAutomationEventSubjectKindsV1(

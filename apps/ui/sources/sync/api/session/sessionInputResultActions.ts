@@ -1,6 +1,6 @@
 import { readSessionMessageByLocalId } from './readSessionMessageByLocalId';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { SessionInputRefusalDispositionV1Schema, type SessionInputResultGetResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputResultV1';
+import { SessionInputRefusalDispositionAnswerV1Schema, type SessionInputResultGetResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputResultV1';
 import { parseTranscriptLookupMessageFromUnknown, readSessionInputResult } from '@happier-dev/session-core/transcript';
 import { fetchSessionMessagesPage, openSessionStoredContent, type SessionStoredContentContext } from '@happier-dev/sync-client';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -11,7 +11,8 @@ import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestrat
 import { readSessionMessageReply } from './sessionMessageReplyApi';
 
 type Input = Pick<Parameters<NonNullable<ActionExecutorDeps['sessionInputResultGet']>>[0],
-    'sessionId' | 'localId' | 'projection' | 'callerPluginId' | 'signal'>;
+    'sessionId' | 'localId' | 'projection' | 'callerPluginId' | 'signal'>
+    & Pick<Parameters<typeof readSessionInputResult>[0], 'onTurnAnswer'>;
 const unavailable = { ok: false, code: 'result_read_failed' } as const;
 
 export async function readSessionInputResultForAction(input: Input, scope: ServerAccountScope): Promise<SessionInputResultGetResultV1> {
@@ -78,7 +79,7 @@ export async function readSessionInputResultForAction(input: Input, scope: Serve
                     if (response.status === 404) {
                         const payload: unknown = await response.json().catch(() => null);
                         check();
-                        const parsed = SessionInputRefusalDispositionV1Schema.safeParse(
+                        const parsed = SessionInputRefusalDispositionAnswerV1Schema.safeParse(
                             payload && typeof payload === 'object' && 'inputDisposition' in payload ? payload.inputDisposition : null);
                         return { type: 'not_found', ...(parsed.success && parsed.data.localId === localId ? { inputDisposition: parsed.data.result } : {}) };
                     }

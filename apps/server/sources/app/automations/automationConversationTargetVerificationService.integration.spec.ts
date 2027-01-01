@@ -1,3 +1,5 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -491,10 +493,10 @@ describe("Automation conversation target verification database boundary", () => 
             },
         });
 
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.update({
             where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
-            data: { installationPublicKey: new Uint8Array(keys.publicKey) },
+            data: { installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) },
         });
         const path = AutomationConversationActionHttpPathsV1["automation.conversation.targets.list"];
         const body = {
@@ -514,7 +516,7 @@ describe("Automation conversation target verification database boundary", () => 
         };
         const proof = {
             v: 1 as const,
-            alg: "ed25519-machine-installation-v1" as const,
+            alg: "ml-dsa-65-machine-installation-v1" as const,
             machineId: MACHINE_ID,
             installationId: MACHINE_INSTALLATION_ID,
             issuedAt: Date.now(),
@@ -525,7 +527,7 @@ describe("Automation conversation target verification database boundary", () => 
                 .update(stringifyPluginInstallationManifestCanonicalJsonV1(body))
                 .digest("base64url"),
         };
-        const signature = tweetnacl.sign.detached(
+        const signature = signMachineInstallationMessage(
             createPluginInstallationManifestPublisherSigningInputV1({ proof }),
             keys.secretKey,
         );

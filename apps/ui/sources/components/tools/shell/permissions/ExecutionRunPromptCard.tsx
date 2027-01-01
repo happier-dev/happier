@@ -3,6 +3,7 @@ import { toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugi
 import type { ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
+import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import { PermissionPromptCard } from './PermissionPromptCard';
 import type { ExecutionRunPromptResponseTarget } from './executionRunPromptResponseTarget';
@@ -22,6 +23,7 @@ export const ExecutionRunPromptCard = React.memo(function ExecutionRunPromptCard
     executionRun: ExecutionRunPromptResponseTarget;
     serverId?: string;
     canApprovePermissions: boolean;
+    disabledReason?: TranscriptPermissionDisabledReason;
 }>) {
     const Card = props.request.kind === 'user_action' ? UserActionPromptCard : PermissionPromptCard;
     return <Card {...props} location={null} metadata={null} />;

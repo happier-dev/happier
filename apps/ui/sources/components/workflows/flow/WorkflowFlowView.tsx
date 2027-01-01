@@ -10,6 +10,7 @@ import { Text } from '@/components/ui/text/Text';
 import { t, usePreferredLanguage } from '@/text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import {
+    workflowLifecycleAwaitsDecision,
     type WorkflowInvocationLifecycleContext,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { useUnistyles } from 'react-native-unistyles';
@@ -18,7 +19,7 @@ import { formatHappierWorkMapNodeName, resolveHappierWorkMapNodePosition, type H
 import { useWorkflowFlowLoopScope } from './useWorkflowFlowLoopScope';
 import { useWorkflowFlowNodeSlots, workflowFlowStyles as styles } from './useWorkflowFlowNodeSlots';
 import { WorkMapView } from '@/components/work/map/WorkMapView';
-import { listWorkflowReusedFlowNodeIds } from '../run/workflowInvocationStructure';
+import { indexWorkflowReusedFlowNodes } from '../run/workflowInvocationStructure';
 
 import {
     foldWorkflowFlowNotTaken,
@@ -64,6 +65,8 @@ export type WorkflowFlowCanvasEdit = Readonly<{
     renderSubtitle?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
     /** Why a card's block can't run yet, under the card. */
     renderIssue?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** How a step that waits for a person is answered, inside its card (lab `edge-waiting`). `several`: others of its items ran too. */
+    renderAnswer?: (node: WorkflowFlowNode, waiting: WorkflowFlowNodeRunState, several: boolean) => React.ReactNode;
     /** The card's ⋯ (Open, Rename, Duplicate, Delete), shown on the cards this draft owns. */
     renderMenu?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
     /** The node's mark as the editor holds it (the step's grip), around the map's own mark. */
@@ -113,6 +116,7 @@ export function WorkflowFlowView(props: Readonly<{
     onEditStep?: (target: WorkflowFlowEditTarget) => void;
     runStates?: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>;
     reusedInvocations?: readonly WorkflowInvocationPathV1[];
+    reusedFailures?: readonly WorkflowInvocationPathV1[];
     selectedInvocationId?: string | null;
     /** The press event travels so the caller can return focus to this node later. */
     onSelectOccurrence?: (invocationId: string, event?: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => void;
@@ -134,6 +138,8 @@ export function WorkflowFlowView(props: Readonly<{
      * that has no occurrence yet. Omitted for a settled Run and for authoring/preview maps.
      */
     notStartedLabel?: string;
+    /** The steps somebody took out of this Run while it went on. */
+    leftOutSteps?: ReadonlySet<string>;
     /** The editor's Canvas shows this Run on purpose (a test, a debugged Run): what it never reached steps back. */
     quietsUnreached?: boolean;
     /** The Run succeeded: its map folds the failure-only work it never needed. */
@@ -169,9 +175,9 @@ export function WorkflowFlowView(props: Readonly<{
         onSelectOccurrence: props.onSelectOccurrence,
     });
     const runStates = loopScope.runStates;
-    const reusedNodes = React.useMemo(() => props.reusedInvocations === undefined ? EMPTY_NODE_IDS
-        : listWorkflowReusedFlowNodeIds(props.reusedInvocations, loopId => loopScope.loops.get(loopId)?.selectedIndex),
-    [loopScope.loops, props.reusedInvocations]);
+    const reusedNodes = React.useMemo(() =>
+        indexWorkflowReusedFlowNodes(props.reusedInvocations, props.reusedFailures, loopId => loopScope.loops.get(loopId)?.selectedIndex),
+    [loopScope.loops, props.reusedInvocations, props.reusedFailures]);
     // Authoring edits the definition, so an editable Canvas draws every defined path whatever the inspected Run took.
     const foldsRunPath = canvasEdit === undefined;
     const notTaken = React.useMemo(() => foldsRunPath
@@ -200,6 +206,7 @@ export function WorkflowFlowView(props: Readonly<{
     const canvasRenderFact = canvasEdit?.renderFact;
     const canvasRenderSubtitle = canvasEdit?.renderSubtitle;
     const canvasRenderIssue = canvasEdit?.renderIssue;
+    const canvasRenderAnswer = canvasEdit?.renderAnswer;
     const canvasRenderMenu = canvasEdit?.renderMenu;
 
     const slotInputs = React.useMemo(() => projection.nodes.map(node => {
@@ -212,7 +219,7 @@ export function WorkflowFlowView(props: Readonly<{
                 ? props.selectedInvocationId ?? null : null,
             invocationStatusContext: props.invocationStatusContext,
             hasRunStates: runStates !== undefined,
-            reused: reusedNodes.has(node.nodeId),
+            reused: reusedNodes.get(node.nodeId),
             selectsOccurrence,
             onSelectOccurrence: occurrences.length > 1 ? props.onSelectOccurrence : undefined,
             agentMarkForNode: props.agentMarkForNode,
@@ -221,7 +228,8 @@ export function WorkflowFlowView(props: Readonly<{
             preview: props.preview === true,
             notStartedLabel: props.notStartedLabel,
             notTaken: notTaken.has(node.nodeId),
-            unreached: unreached.has(node.nodeId),
+            leftOut: props.leftOutSteps?.has(node.nodeId) === true,
+            unreached: unreached.has(node.nodeId) && !reusedNodes.has(node.nodeId),
             reached: props.quietsUnreached === true && runStates !== undefined && !unreached.has(node.nodeId),
             loopView: node.kind === 'loop' ? loopScope.loops.get(node.nodeId) : undefined,
             itemNamedBySelector: occurrences.some(state => state.repetitions?.some(repetition =>
@@ -236,6 +244,7 @@ export function WorkflowFlowView(props: Readonly<{
             renderFact: canvasRenderFact,
             renderSubtitle: canvasRenderSubtitle,
             renderIssue: canvasRenderIssue,
+            renderAnswer: occurrences.some(state => workflowLifecycleAwaitsDecision(state.lifecycle)) ? canvasRenderAnswer : undefined,
             renderMenu: canvasRenderMenu,
         };
     }), [
@@ -253,6 +262,7 @@ export function WorkflowFlowView(props: Readonly<{
         props.preview,
         props.notStartedLabel,
         props.quietsUnreached,
+        props.leftOutSteps,
         notTaken,
         unreached,
         loopScope.loops,
@@ -266,6 +276,7 @@ export function WorkflowFlowView(props: Readonly<{
         canvasRenderFact,
         canvasRenderSubtitle,
         canvasRenderIssue,
+        canvasRenderAnswer,
         canvasRenderMenu,
     ]);
     const nodeSlots = useWorkflowFlowNodeSlots(slotInputs);
@@ -298,6 +309,10 @@ export function WorkflowFlowView(props: Readonly<{
         (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderDetail,
         [nodeSlots],
     );
+    const renderCardBody = React.useCallback(
+        (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderCardBody,
+        [nodeSlots],
+    );
     const isNodeDisabled = React.useCallback(
         (node: WorkflowFlowNode) => selectsOccurrence && (runStates?.get(node.nodeId)?.length ?? 0) !== 1,
         [runStates, selectsOccurrence],
@@ -327,7 +342,7 @@ export function WorkflowFlowView(props: Readonly<{
             {...(props.density === undefined ? {} : { density: props.density })}
             {...(canvasEdit === undefined ? {} : {
                 renderSlot: canvasEdit.renderSlot, renderLabel: canvasEdit.renderLabel, onNodeKeyDown: canvasEdit.onNodeKeyDown,
-                renderControls,
+                renderControls, renderCardBody,
                 ...(canvasEdit.renderRowDecoration === undefined ? {} : { renderRowDecoration: canvasEdit.renderRowDecoration }),
             })}
             header={canvasEdit !== undefined ? canvasEdit.header : projection.relationships === 'unknown' && !compact ? (

@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as React from 'react';
 import { buildWorkspaceFileRestoreOperation, computeFileReplacement } from '@happier-dev/protocol/machines/workspaceFilesReplace';
@@ -5,7 +6,7 @@ import type {
   DaemonWorkspaceFileReplaceApplyRequest,
   DaemonWorkspaceFileReplacePreviewResponse,
 } from '@happier-dev/protocol/machines/workspaceFiles';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -433,7 +434,7 @@ function createdApproval(registration: ActionApprovalContinuation, actionId: str
 function readReplaceApproval(response: unknown): ActionApprovalRequestCreatedResult | null {
   if (!response || typeof response !== 'object' || !('errorCode' in response)
     || response.errorCode !== 'approval_required' || !('details' in response)) return null;
-  const parsed = ActionApprovalRequestCreatedResultSchema.safeParse(response.details);
+  const parsed = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response.details);
   return parsed.success ? parsed.data : null;
 }
 

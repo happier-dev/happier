@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type {
     AgentSessionConfigurationSnapshot,
@@ -92,7 +93,7 @@ export function resolveNativeAgentProviderBindingConfiguration(
 export function applyNativeAgentConfigurationUpdate(
     current: AgentSessionConfigurationSnapshot,
     update: RuntimeTurnConfigUpdate,
-    getWorkspaceWrites?: () => 'allow' | 'deny' | undefined,
+    getWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined,
     currentProviderBinding?: AgentSessionOpenRequest['providerBinding'],
 ): Readonly<{
     snapshot: AgentSessionConfigurationSnapshot;

@@ -1,17 +1,19 @@
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
-import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
 import { SentFromSchema } from '../../sentFrom.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { UsageLimitRecoveryAdmissionV1Schema, type UsageLimitRecoveryAdmissionV1 } from '../../teams/managedDefaults.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ActionRequestAttributionV1Schema, type ActionRequestAttributionV1 } from '../../actions/actionRequestAttributionV1.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { isRunFollowOriginalV1, SessionFollowInputV1Schema, SessionFollowReceiptDeliveryV1Schema } from '../follow/sessionFollowInputV1.js';
 import { DiscussionAddressingV1Schema } from '../../discussions/references.js';
-import { SessionFollowSourceOccurrenceWitnessesV1Schema, SessionFollowRelationWitnessesV1Schema } from '../follow/sessionFollowSourceOccurrenceV1.js';
+import { SessionFollowSourceOccurrenceWitnessesV1Schema, SessionFollowRelationWitnessesV1Schema, SessionFollowSourceTurnV1Schema } from '../follow/sessionFollowSourceOccurrenceV1.js';
 import { NextTurnFileReviewNoteV1Schema } from '../../messages/structured/fileReviewNoteV1.js';
 import { ReviewVerificationScopeV1Schema } from '../../reviews/reviewRoundBindingV1.js';
 import { StartedByV1Schema, type StartedByV1 } from '../relations/startedByV1.js';
@@ -31,7 +33,7 @@ import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { AgentPermissionIntentV1Schema, type AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1, type SessionPermissionSourceAuthorityV1, SourceRefSchema, SourceRevisionOrEpochSchema } from './sessionInputCausalPermissionAuthorityV1.js';
 export { SessionInputCausalPermissionAuthorityV1Schema, SessionPermissionSourceAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1, type SessionPermissionSourceAuthorityV1 } from './sessionInputCausalPermissionAuthorityV1.js';
-import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
+import { ExecutionRunIdSchema, SessionIdSchema, TurnIdSchema } from '../idsV1.js';
 import { SESSION_OPEN_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { MachineReachDenialDetailsV1Schema, type MachineReachDenialDetailsV1 } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { SessionMessageRefV1Schema } from './sessionMessageRefV1.js';
@@ -51,7 +53,7 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, projectSessionInputForgeEvide
 import { asProtocolZod, projectZodProtocolSchema } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { withSessionTargetFanoutResultV1 } from '../../actions/sessionTargetV1.js';
 import { preservedBoundedNfcString } from '../../strings/preservedBoundedNfcString.js';
-import { WorkflowInvocationRecordIdSchema } from '../../workflows/workflowIdsV1.js';
+import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '../../workflows/workflowIdsV1.js';
 import {
   PluginSessionInputAttachmentsV1Schema,
   requireSessionInputContent,
@@ -389,13 +391,57 @@ export const SessionInputReplyIntentV1Schema = lazyZodSchema(() => z.strictObjec
 export type SessionInputReplyIntentV1 = z.infer<typeof SessionInputReplyIntentV1Schema>;
 
 /** Exact occurrence of work started by the awaiting Session or Run. */
-export const SessionInputStartedWorkReturnV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('execution_run'),
+export const SessionInputWorkflowRunReturnV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('workflow_run'),
   sessionId: asProtocolZod(SessionIdSchema),
-  runId: z.string().check(z.minLength(1)),
+  workflowRunId: WorkflowRunIdV1Schema,
+  starterRunId: ExecutionRunIdSchema,
   localId: PendingLocalIdSchema,
 }));
+export type SessionInputWorkflowRunReturnV1 = z.infer<typeof SessionInputWorkflowRunReturnV1Schema>;
+
+export const SessionInputExecutionRunHandoverV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('execution_run_handover'),
+  sessionId: asProtocolZod(SessionIdSchema),
+  sourceSessionId: asProtocolZod(SessionIdSchema),
+  runId: ExecutionRunIdSchema,
+  terminalEventId: z.string().check(z.minLength(1)),
+  localId: PendingLocalIdSchema,
+}));
+export type SessionInputExecutionRunHandoverV1 = z.infer<typeof SessionInputExecutionRunHandoverV1Schema>;
+
+export const SessionInputStartedWorkReturnV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('execution_run'),
+    sessionId: asProtocolZod(SessionIdSchema),
+    runId: z.string().check(z.minLength(1)),
+    localId: PendingLocalIdSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('session'),
+    sessionId: asProtocolZod(SessionIdSchema),
+    sourceSessionId: asProtocolZod(SessionIdSchema),
+    sourceTurn: SessionFollowSourceTurnV1Schema,
+    localId: PendingLocalIdSchema,
+  }),
+  SessionInputWorkflowRunReturnV1Schema,
+  SessionInputExecutionRunHandoverV1Schema,
+]));
 export type SessionInputStartedWorkReturnV1 = z.infer<typeof SessionInputStartedWorkReturnV1Schema>;
+
+/** One Pending identity for this Workflow end, even if its recipient changes. */
+export function deriveStartedWorkflowReturnLocalIdV1(input: Readonly<{ workflowRunId: string; starterRunId: string }>): string {
+  const identity = JSON.stringify([input.workflowRunId, input.starterRunId]);
+  return `workflow-return:${encodeBase64(sha256(UTF8_ENCODER.encode(identity)), 'base64url')}`;
+}
+
+/** One Pending identity per terminal occurrence, independent of the selected destination. */
+export function deriveStartedExecutionRunHandoverLocalIdV1(
+  input: Pick<SessionInputExecutionRunHandoverV1, 'sourceSessionId' | 'runId' | 'terminalEventId'>,
+): string {
+  const identity = JSON.stringify([input.sourceSessionId, input.runId, input.terminalEventId]);
+  return `execution-run-return:${encodeBase64(sha256(UTF8_ENCODER.encode(identity)), 'base64url')}`;
+}
 
 /** A reply to an original input, or exact host-admitted work with no input to look up. */
 export const SessionInputReturnedAnswerV1Schema = lazyZodSchema(() => z.strictObject({
@@ -405,6 +451,8 @@ export const SessionInputReturnedAnswerV1Schema = lazyZodSchema(() => z.strictOb
   meantFor: z.optional<z.ZodMiniType<StartedByV1>>(StartedByV1Schema),
   outcome: z.enum(['answer', 'pass', 'failed', 'cancelled', 'terminal_no_result']),
   delivery: z.enum(['wake', 'next_turn']),
+  /** Terminal time at the returned work's source. */
+  finishedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Actual return publisher, supplied by the question/input owner even after its turn ends. */
   senderSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   answeredBy: z.optional(SessionMessageProvenanceSchema),
@@ -436,6 +484,7 @@ const SessionInputProtectedCommonV1Schema = lazyZodSchema(() => z.strictObject({
   followDeliveryV1: z.optional(SessionFollowInputV1Schema),
   /** Descriptive admitted cause, stamped only by the authenticated host. */
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  usageLimitRecoveryPreference: z.optional(UsageLimitRecoveryAdmissionV1Schema),
 }));
 
 function refineProtectedInputCommon(
@@ -443,7 +492,8 @@ function refineProtectedInputCommon(
   context: z.core.$RefinementCtx,
 ): void {
   if (value.returnedAnswer?.startedWork && (value.producer !== 'sessionAction'
-    || value.caller?.kind !== 'host' || value.sourceSession || value.returnedAnswer.senderSessionId)) {
+    || value.caller?.kind !== 'host' || value.sourceSession
+    || (value.returnedAnswer.senderSessionId && value.returnedAnswer.startedWork.kind !== 'execution_run_handover'))) {
     context.addIssue({ code: 'custom', path: ['returnedAnswer', 'startedWork'], message: 'A started work return requires host admission' });
   }
   if (value.followDeliveryV1) {
@@ -603,6 +653,7 @@ const SessionInputProtectedCommonV2Schema = lazyZodSchema(() => z.strictObject({
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
   /** Admitted ApprovalProfileV1 choice from the Workflow/source admission boundary (including explicit null opt-out). */
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  usageLimitRecoveryPreference: z.optional(UsageLimitRecoveryAdmissionV1Schema),
 }));
 
 function refineProtectedWorkflowInputCommon(
@@ -713,6 +764,13 @@ defineStoredReadProjection(SessionInputAuthorityV1Schema, () => createStoredRead
 export const SessionInputAuthoritySchema = lazyZodSchema(() => z.union([SessionInputAuthorityV1Schema, SessionInputAuthorityV2Schema]));
 export type SessionInputAuthority = z.infer<typeof SessionInputAuthoritySchema>;
 
+/** Read the protected input choice after verifying authority against its Home receipt. */
+export function readAdmittedSessionSpawnUsageLimitRecoveryPreferenceV1(
+  authority: SessionInputAuthority | undefined,
+): UsageLimitRecoveryAdmissionV1 | undefined {
+  return authority?.usageLimitRecoveryPreference;
+}
+
 /**
  * Machine authentication is required only when the request asserts a fact the
  * Account route cannot derive from its authenticated Account relationship.
@@ -732,7 +790,8 @@ export function requiresAuthenticatedMachineAdmissionForSessionInputV1(
     || parsed.replyIntent?.mode === 'return' && parsed.replyIntent.humanOrigin === undefined
     || parsed.returnedAnswer !== undefined
     || parsed.discussionAddressing !== undefined
-    || parsed.actionRequestAttributionV1 !== undefined;
+    || parsed.actionRequestAttributionV1 !== undefined
+    || parsed.usageLimitRecoveryPreference !== undefined;
 }
 
 export function requiresAuthenticatedMachineAdmissionForSessionInput(
@@ -745,6 +804,8 @@ export function requiresAuthenticatedMachineAdmissionForSessionInput(
 /** Whether a direct Send can use Account Pending, with Home admitting the Session placement. */
 export function supportsAccountPendingForSessionInput(input: Readonly<{
   cliSession?: Readonly<{ role: 'owner' | 'recipient' | 'unavailable'; pairedTerminal?: boolean }>;
+  /** The App's Pending Composer admission will resolve these references before enqueue. */
+  preparesComposerAttachments?: true;
   request?: SessionInputRequest | null;
   reply?: 'none' | 'wait' | 'return';
   wait?: boolean;
@@ -757,10 +818,12 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
 }>): boolean {
   const usesCliAccountPending = input.cliSession?.role === 'recipient'
     || input.cliSession?.role === 'owner' && input.cliSession.pairedTerminal === true;
-  // Somebody else's Session takes no other route, whoever asks for the answer.
-  const observesReply = usesCliAccountPending
-    && input.request?.v === 1 && (input.request.producer === 'cli' || input.cliSession?.role === 'recipient');
   const recipient = input.recipient === undefined ? undefined : ParticipantRecipientV1Schema.safeParse(input.recipient).data;
+  // Home can observe the original input's turn for its sender without delegating a return.
+  const observesReply = input.request?.v === 1
+    && (usesCliAccountPending && (input.request.producer === 'cli' || input.cliSession?.role === 'recipient')
+      || !input.cliSession && input.request.producer === 'happierApp' && input.request.caller?.kind === 'host'
+        && input.request.replyIntent?.mode === 'wait' && recipient?.kind !== 'execution_run');
   // Team recipients travel as Session message metadata. Only exact Run input changes the Pending target.
   const returnsToPerson = !input.cliSession && input.reply === 'return' && input.request?.v === 1
     && input.request.replyIntent?.mode === 'return' && input.request.replyIntent.humanOrigin !== undefined
@@ -775,7 +838,7 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
     && input.idempotencyKey === undefined
     && input.toolAnswerDelivery === undefined
     && (input.structuredInput === undefined || (isRecord(input.structuredInput)
-      && input.structuredInput.composerAttachments === undefined
+      && (input.structuredInput.composerAttachments === undefined || input.preparesComposerAttachments === true)
       && input.structuredInput.sessionAttachments === undefined
       && input.structuredInput.reviewComments === undefined))
     && (!input.request || (
@@ -801,6 +864,7 @@ export function assertSessionInputAdmissionReceiptForRequestV1(params: Readonly<
   ) {
     throw new TypeError('Account admission receipts cannot attest plugin, source, or Automation input');
   }
+  assertSessionSpawnFirstInputPreferenceReceipt(params.request, receipt);
   assertFollowInputReceipt(params.request, receipt);
   assertSessionInputStartedWorkReturnV1(params.request.returnedAnswer, receipt);
   assertDiscussionInputReceipt(params.request, receipt);
@@ -816,7 +880,10 @@ export function assertSessionInputAdmissionReceiptForRequest(params: Readonly<{
   if (receipt.issuer === 'authenticatedAccount' && requiresAuthenticatedMachineAdmissionForSessionInput(request)) {
     throw new TypeError('Account admission receipts cannot attest protected Workflow input');
   }
-  if (request.v === 1) assertFollowInputReceipt(request, receipt);
+  if (request.v === 1) {
+    assertSessionSpawnFirstInputPreferenceReceipt(request, receipt);
+    assertFollowInputReceipt(request, receipt);
+  }
   // Shared transcript receipts omit this private fact. An included fact must
   // still match, and native admission checks missing proof as well.
   if (receipt.issuer === 'authenticatedMachine' && receipt.startedWorkReturn !== undefined) {
@@ -824,6 +891,16 @@ export function assertSessionInputAdmissionReceiptForRequest(params: Readonly<{
   }
   assertDiscussionInputReceipt(request, receipt);
   return receipt;
+}
+
+function assertSessionSpawnFirstInputPreferenceReceipt(
+  request: SessionInputRequestV1,
+  receipt: SessionInputAdmissionReceiptV1,
+): void {
+  if (request.usageLimitRecoveryPreference !== undefined
+    && (receipt.issuer !== 'authenticatedMachine' || receipt.sessionSpawnFirstInput !== true)) {
+    throw new TypeError('Session spawn limit recovery requires a verified first input receipt');
+  }
 }
 
 export function assertSessionInputStartedWorkReturnV1(
@@ -834,7 +911,14 @@ export function assertSessionInputStartedWorkReturnV1(
   const admitted = receipt?.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
   if (!claimed && !admitted) return;
   if (!claimed || !admitted || serializeCanonicalJsonForSessionMutationEqualityV1(claimed)
-    !== serializeCanonicalJsonForSessionMutationEqualityV1(admitted)) {
+    !== serializeCanonicalJsonForSessionMutationEqualityV1(admitted)
+    || admitted.kind === 'execution_run_handover' && (
+      receipt?.admittedTarget?.sessionId !== admitted.sessionId
+      || answer?.senderSessionId !== admitted.sourceSessionId
+      || answer.meantFor?.kind !== 'execution_run'
+      || answer.meantFor.sessionId !== admitted.sourceSessionId
+      || answer.meantFor.runId !== admitted.runId
+    )) {
     throw new TypeError('Returned work does not match the authenticated occurrence');
   }
 }
@@ -951,13 +1035,13 @@ export function settleSessionInputRequestV2(params: Readonly<{
 }
 
 /** Server-stamped input placement, not author-supplied execution authority. */
-export const SessionInputMachineTargetV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionInputMachineTargetV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   homeId: z.string().check(z.minLength(1)),
   accountId: SessionInputAccountIdSchema,
   sessionId: asProtocolZod(SessionIdSchema),
   machineId: z.string().check(z.minLength(1)),
   installationId: z.string().check(z.trim(), z.minLength(1)),
-}));
+})));
 export type SessionInputMachineTargetV1 = z.infer<typeof SessionInputMachineTargetV1Schema>;
 
 export const PENDING_SESSION_WAKE_PROOF_META_KEY = 'happierPendingWakeProofV1';
@@ -1033,6 +1117,14 @@ export const SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1 = {
 /** HTTP enqueue marker that suppresses attribution without changing admission. */
 export const SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1 = { automatedInput: z.optional(z.literal(true)) } as const;
 
+/** An ordinary Session input may wait in Pending until its Home opens a turn. */
+export const SESSION_PENDING_COLLECTION_ADMISSION_FIELDS_V1 = { mayWait: z.optional(z.literal(true)) } as const;
+
+const SESSION_PENDING_COLLECTION_RECEIPT_FIELDS_V1 = {
+  ...SESSION_PENDING_COLLECTION_ADMISSION_FIELDS_V1,
+  collectionAccountId: z.optional(SessionInputAccountIdSchema),
+};
+
 /** Explicit quiet delivery intent, never inferred from display metadata. */
 export const SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 = {
   nextTurnNote: z.optional(NextTurnFileReviewNoteV1Schema),
@@ -1055,6 +1147,7 @@ const SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1 = {
   embedVisitorMayStartComputer: z.optional(z.enum(['own', 'any'])),
 };
 
+/** New facts that restrict rights (like followSetByAnotherPerson or sentByEmbedVisitor) require a new issuer or v value because older Home-answer readers leave unknown fields out. */
 export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discriminatedUnion('issuer', [
   z.strictObject({
     v: z.literal(1),
@@ -1062,11 +1155,14 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     eventKind: z.optional(z.literal('reaction')),
     ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
     ...SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1,
+    ...SESSION_PENDING_COLLECTION_RECEIPT_FIELDS_V1,
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),
     actorAccountId: SessionInputAccountIdSchema,
     sessionRelationship: z.enum(['owner', 'sharedEditor', 'sharedAdmin']),
     /** Home authenticated a present person for this Pending input. */
     verifiedPresentUser: z.optional(z.literal(true)),
+    /** Home's retained proof of which authored first input may retire its pristine prepared birth. */
+    preparedFirstMessageState: z.optional(z.enum(['retained', 'withdrawn'])),
     /** Home's own fact: the Session's owner asked for the start this guest's input waits for, as for an input of their own. */
     startAskedByOwner: z.optional(z.literal(true)),
     admittedTarget: z.optional(SessionInputMachineTargetV1Schema),
@@ -1076,9 +1172,12 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     issuer: z.literal('authenticatedMachine'),
     ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
     ...SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1,
+    ...SESSION_PENDING_COLLECTION_RECEIPT_FIELDS_V1,
     discussionAddressing: z.optional(DiscussionAddressingV1Schema),
     startedWorkReturn: z.optional(SessionInputStartedWorkReturnV1Schema),
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),
+    /** Home verified the Machine's input for this Session's original spawn. */
+    sessionSpawnFirstInput: z.optional(z.literal(true)),
     /** Home authenticated a present person for the original signed input. */
     verifiedPresentUser: z.optional(z.literal(true)),
     actorAccountId: z.optional(SessionInputAccountIdSchema),
@@ -1094,6 +1193,7 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
   }
 })));
 export type SessionInputAdmissionReceiptV1 = z.infer<typeof SessionInputAdmissionReceiptV1Schema>;
+export const sessionInputAdmissionReceiptAnswer = answerReader(SessionInputAdmissionReceiptV1Schema);
 
 function isRequestedProvenanceForSessionInputV1(
   request: SessionInputRequestV1,
@@ -1125,16 +1225,38 @@ function isRequestedProvenanceForSessionInputV1(
  * Reconciles descriptive provenance beside protected authority. Only an
  * authenticated Account receipt may decide owner versus collaborator.
  */
-export function settleSessionMessageProvenanceV1(params: Readonly<{
+type PendingSessionMessageProvenanceV1 = Readonly<{
   request: SessionInputRequestV1;
   requestedProvenance: unknown;
   inputAdmissionReceipt: unknown;
-}>): SessionMessageProvenanceV1 {
+}>;
+
+type DirectSessionMessageProvenanceV1 = Readonly<{
+  directInputAdmissionReceipt: SessionInputAdmissionReceiptV1 | null | undefined;
+}>;
+
+function readPendingSessionMessageProvenanceContextV1(params: PendingSessionMessageProvenanceV1) {
   const request = SessionInputRequestV1Schema.parse(params.request);
   const inputAdmissionReceipt = assertSessionInputAdmissionReceiptForRequestV1({
     request,
     inputAdmissionReceipt: params.inputAdmissionReceipt,
   });
+  return { request, inputAdmissionReceipt, requestedProvenance: params.requestedProvenance };
+}
+
+export function settleSessionMessageProvenanceV1(params: PendingSessionMessageProvenanceV1): SessionMessageProvenanceV1;
+export function settleSessionMessageProvenanceV1(params: DirectSessionMessageProvenanceV1): SessionMessageProvenanceV1 | undefined;
+export function settleSessionMessageProvenanceV1(
+  params: PendingSessionMessageProvenanceV1 | DirectSessionMessageProvenanceV1,
+): SessionMessageProvenanceV1 | undefined {
+  const settlement = 'request' in params
+    ? readPendingSessionMessageProvenanceContextV1(params)
+    : { request: null, inputAdmissionReceipt: params.directInputAdmissionReceipt };
+  if (settlement.inputAdmissionReceipt?.sentByEmbedVisitor) {
+    return { v: 1, kind: 'happierApp', actor: { kind: 'sharedCollaborator' } };
+  }
+  if (settlement.request === null) return undefined;
+  const { request, inputAdmissionReceipt, requestedProvenance: requested } = settlement;
   if (request.producer === 'happierApp') {
     // Machine transport does not turn the original protected UI requester into
     // host prose. This describes the person, without asserting a relationship.
@@ -1155,7 +1277,7 @@ export function settleSessionMessageProvenanceV1(params: Readonly<{
           : { v: 1, kind: 'host', producer: 'happierApp' },
     );
   }
-  const requestedProvenance = SessionMessageProvenanceV1Schema.safeParse(params.requestedProvenance);
+  const requestedProvenance = SessionMessageProvenanceV1Schema.safeParse(requested);
   return requestedProvenance.success
     && isRequestedProvenanceForSessionInputV1(request, requestedProvenance.data)
     ? requestedProvenance.data
@@ -1222,6 +1344,33 @@ export const SessionInputEnqueueResultV1Schema = lazyZodSchema(() => z.discrimin
   SessionInputOutcomeUnknownV1Schema,
 ]));
 export type SessionInputEnqueueResultV1 = z.infer<typeof SessionInputEnqueueResultV1Schema>;
+
+const SessionReplyReturnFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  admission: SessionInputEnqueueResultV1Schema,
+}));
+
+/** This error also occurs before admission. Only a receipt establishes that the message was queued. */
+export function readSessionReplyReturnFailureDetailsV1(value: unknown) {
+  const failure = readRecord(value);
+  if (failure.ok !== false || failure.errorCode !== 'session_reply_return_unavailable' || failure.effectAttempted === false) return;
+  const admission = SessionReplyReturnFailureDetailsV1Schema.safeParse(failure.details).data?.admission;
+  if (admission?.status === 'accepted' || admission?.status === 'alreadyAccepted') return { admission };
+}
+
+/** A timed-out observation can still carry the accepted input receipt. */
+export function readSessionReplyTimeoutFailureDetailsV1(value: unknown) {
+  const failure = readRecord(value);
+  if (failure.ok !== false || failure.errorCode !== 'session_reply_timeout' || failure.effectAttempted === false) return;
+  const details = readRecord(failure.details);
+  const admission = SessionInputEnqueueResultV1Schema.safeParse(details.admission).data;
+  if (admission?.status !== 'accepted' && admission?.status !== 'alreadyAccepted') return;
+  const inputMessageRef = SessionMessageRefV1Schema.safeParse(details.inputMessageRef).data;
+  return {
+    admission,
+    ...(inputMessageRef ? { inputMessageRef } : {}),
+    ...(!inputMessageRef && details.waitingBehindBlockedMessage === true ? { waitingBehindBlockedMessage: true as const } : {}),
+  };
+}
 
 /** An exact Home lookup established that the Session is missing or archived before sending. */
 export function buildUnavailableSessionInputTargetFailureV1() {
@@ -1321,13 +1470,24 @@ export const SessionMessageSendResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type SessionMessageSendResultV1 = z.infer<typeof SessionMessageSendResultV1Schema>;
 
+export function projectSessionMessageTurnFailureV1(
+  failure: Readonly<{ kind: 'cancelled' }> | Readonly<{ kind: 'failed'; runtimeIssueV1?: SessionRuntimeIssueV1 }>,
+  localId: string,
+): Extract<SessionMessageSendResultV1, { status: 'failed' | 'cancelled' }> {
+  if (failure.kind === 'cancelled') return { status: 'cancelled', localId, code: 'session_input_turn_cancelled' };
+  return {
+    status: 'failed', localId, code: 'session_input_turn_failed',
+    ...(failure.runtimeIssueV1 ? { runtimeIssueV1: failure.runtimeIssueV1 } : {}),
+  };
+}
+
 export type AdmittedSessionComposerMessageResult = Exclude<SessionMessageSendResultV1, { status: 'rejected' | 'outcomeUnknown' }>;
 
 /** Interpret the Session input owner's receipt before relinquishing a draft. */
 export function readSessionComposerMessageAdmission(value: unknown):
     | Readonly<{ kind: 'accepted'; receipt: AdmittedSessionComposerMessageResult }>
     | Readonly<{ kind: 'unaccepted'; code: string; receipt: Extract<SessionMessageSendResultV1, { status: 'rejected' | 'outcomeUnknown' }> | null }> {
-    const parsed = SessionMessageSendResultV1Schema.safeParse(value);
+    const parsed = answerReader(SessionMessageSendResultV1Schema).safeParse(value);
     if (!parsed.success) return { kind: 'unaccepted', code: 'session_input_target_unavailable', receipt: null };
     return parsed.data.status === 'rejected' || parsed.data.status === 'outcomeUnknown'
         ? { kind: 'unaccepted', code: parsed.data.code, receipt: parsed.data }

@@ -63,7 +63,7 @@ import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createRuntimeProviderServices } from '../../src/providers/probe/runtimeServices';
 import { createProviderProbeHttpClient, type ProviderProbeTransportRequest } from '../../src/providers/probe/client';
 import { parseOpenRouterKeyUsage, parseOpenRouterCredits } from '../../../../packages/plugins/openrouter/src/provider/usage/parsers';
-import { resolveAccountSettingsScopeKeyForToken } from '../../src/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '../../src/settings/accountSettings/accountSettingsScopeKey';
 import { homeSavedSecretFixture, publishHomeSavedSecrets } from '../../src/settings/secrets/savedSecretCatalog.testkit';
 
 const generatorSource = readFileSync(new URL('./generateBundledPluginEntries.ts', import.meta.url), 'utf8');
@@ -1066,6 +1066,61 @@ describe('bundled plugin UI translation aggregation', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it('computes exact per-plugin key ranges matching rendered UTF-16 key order including mixed-case, shared, and integer keys', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const { transpileModule } = await import('typescript');
+    const { collectBundledPluginUiTranslationsWithPluginKeyRanges } = await import('./generateBundledPluginEntries.ts');
+    const alphaExpected = {
+      '0': 'Zero',
+      '10': 'Ten',
+      authSource: 'Auth Source',
+      'channels.title': 'Channels',
+      'shared.ok': 'OK',
+    };
+    const betaExpected = {
+      '2': 'Two',
+      authservId: 'Auth Serv',
+      'channelSlack.title': 'Slack',
+      'shared.ok': 'OK',
+    };
+    const result = collectBundledPluginUiTranslationsWithPluginKeyRanges([
+      {
+        pluginPackageId: 'alpha',
+        manifest: {
+          id: 'happier.alpha',
+          contributes: { ui: { translations: [{ locale: 'en', messages: alphaExpected }] } },
+        },
+      },
+      {
+        pluginPackageId: 'beta',
+        manifest: {
+          id: 'happier.beta',
+          contributes: { ui: { translations: [{ locale: 'en', messages: betaExpected }] } },
+        },
+      },
+    ]);
+    const rendered = renderBundledPluginTranslationsTs(result.translations, 'en', result.keyRangesByLocale.en);
+    const exports: Record<string, unknown> = {};
+    runInNewContext(transpileModule(rendered, {
+      compilerOptions: { module: ModuleKind.CommonJS },
+    }).outputText, { exports });
+    const emittedBundle = exports.BUNDLED_PLUGIN_TRANSLATIONS as Record<string, string>;
+    const emittedRanges = exports.BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID as Record<string, readonly (readonly [number, number])[]>;
+    const flatKeys = Object.keys(emittedBundle);
+    const reconstruct = (pluginId: string) => {
+      const out: Record<string, string> = {};
+      for (const [start, end] of emittedRanges[pluginId] ?? []) {
+        for (let index = start; index <= end; index += 1) {
+          const key = flatKeys[index]!;
+          out[key] = emittedBundle[key]!;
+        }
+      }
+      return out;
+    };
+    expect(reconstruct('happier.alpha')).toEqual(alphaExpected);
+    expect(reconstruct('happier.beta')).toEqual(betaExpected);
+  });
+
   const sharedTriageTranslation = Object.freeze({
     contributes: {
       ui: {
@@ -1292,7 +1347,7 @@ describe('CLI bundled plugin registry projection', () => {
         savedSecretResources: [secret.resource], savedSecretCatalogState: 'ready' as const,
         providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog },
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken('openrouter-fixture-account'),
+        scopeKey: resolveAccountSettingsScopeKey({ token: 'openrouter-fixture-account' }),
       };
       const services = createRuntimeProviderServices({ machineId: 'machine-a', happyHomeDir: join(repoRoot, 'runtime'),
         registry: readDaemonRegistry(), getAccountSettingsSnapshot: () => snapshot,

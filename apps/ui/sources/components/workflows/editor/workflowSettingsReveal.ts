@@ -7,7 +7,16 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
 /** The parts of Workflow settings that other controls can reveal. */
-export type WorkflowSettingsPart = 'inputs' | 'defaults' | 'roles' | 'reports' | 'suite';
+export type WorkflowSettingsPart = 'inputs' | 'agent' | 'defaults' | 'roles' | 'reports' | 'suite';
+
+/** Workflow settings' tabs, in their order. */
+export const WORKFLOW_SETTINGS_TAB_IDS = ['inputs', 'defaults', 'roles', 'details'] as const;
+export type WorkflowSettingsTabId = (typeof WORKFLOW_SETTINGS_TAB_IDS)[number];
+
+/** The tab each part stands on. */
+export const WORKFLOW_SETTINGS_PART_TAB = {
+  inputs: 'inputs', agent: 'defaults', defaults: 'defaults', suite: 'defaults', roles: 'roles', reports: 'details',
+} as const satisfies Record<WorkflowSettingsPart, WorkflowSettingsTabId>;
 
 /** One press asking for a part; each press is a new object, so a part already asked for comes back into view. */
 export type WorkflowSettingsReveal = Readonly<{ part: WorkflowSettingsPart }>;

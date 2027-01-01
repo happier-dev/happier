@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -28,6 +29,7 @@ import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { MachineUpdateMetadataRequestSchema, MachineUpdateStateRequestSchema } from '@happier-dev/protocol/machines/metadataUpdate';
+import type { ConnectedServicesProjectionNotification } from './apiMachine';
 import type { MachineAgentInventoryObservation } from '@/capabilities/snapshots/machineAgentInventory';
 
 const ioMock = vi.hoisted(() => vi.fn());
@@ -51,13 +53,13 @@ await Promise.all([import('./api'), import('./apiMachine')]);
 
 /** The Account feed consumes the active settings snapshot; this suite resets modules per case. */
 async function seedActiveAccountSnapshot(token: string): Promise<void> {
-  const [{ setActiveAccountSettingsSnapshot }, { accountSettingsParse }, { resolveAccountSettingsScopeKeyForToken }] = await Promise.all([
+  const [{ setActiveAccountSettingsSnapshot }, { accountSettingsParse }, { resolveAccountSettingsScopeKey }] = await Promise.all([
     import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
     import('@happier-dev/protocol/account/settings/accountSettings'),
     import('@/settings/accountSettings/accountSettingsScopeKey'),
   ]);
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) });
 }
 
 type ServedSessionRow = Readonly<{ transferredKey: Uint8Array; metadata: string; metadataLayoutVersion: number }>;
@@ -104,7 +106,7 @@ describe('ApiMachineClient updates', () => {
     ] };
     const metadata = { host: 'worker', platform: 'linux', homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier',
       happyCliVersion: 'test', setup };
-    const installationPublicKey = Buffer.from(tweetnacl.sign.keyPair.fromSeed(key).publicKey).toString('base64url');
+    const keys = machineMetadataKeysFixture(installationKeyPairFixture(key).publicKey);
     const machine = { id: 'worker', encryptionKey: key, encryptionVariant: 'legacy' as const,
       metadata, metadataVersion: 34, daemonState: null, daemonStateVersion: 0 };
     const writes: unknown[] = [];
@@ -117,10 +119,10 @@ describe('ApiMachineClient updates', () => {
     const { ApiMachineClient } = await import('./apiMachine');
     const client = new ApiMachineClient('token', machine as unknown as ConstructorParameters<typeof ApiMachineClient>[1]);
     Reflect.set(client, 'socket', socket);
-    const publishKey = () => client.updateMachineMetadata(current => ({ ...current!, installationPublicKey }));
+    const publishKey = () => client.updateMachineMetadata(current => ({ ...current!, ...keys }));
     try {
       await expect(publishKey()).resolves.toBe('published');
-      expect(writes).toEqual([{ ...metadata, installationPublicKey }]);
+      expect(writes).toEqual([{ ...metadata, ...keys }]);
       await expect(publishKey()).resolves.toBe('unchanged');
       const { mutateMachineSetupDesiredV1 } = await import('@happier-dev/protocol/machines/setup/machineSetupSourcesV1');
       await expect(mutateMachineSetupDesiredV1({ expectedDesiredRevision: 2, sources: [
@@ -654,7 +656,7 @@ describe('ApiMachineClient updates', () => {
     const holder = tweetnacl.box.keyPair();
     const key = new Uint8Array(32).fill(53);
     const contentRoot = new Uint8Array(32).fill(59);
-    const installationKey = tweetnacl.sign.keyPair();
+    const installationKey = installationKeyPairFixture();
     const token = `header.${Buffer.from(JSON.stringify({ sub: identity.accountId })).toString('base64url')}.signature`;
     const credential = { token, encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey, contentRoot } };
     const caller = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }));
@@ -667,7 +669,7 @@ describe('ApiMachineClient updates', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
       features: {}, capabilities: { serverIdentity: { serverIdentityId: identity.homeId } } })));
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: identity.installationId,
-      publicKey: Buffer.from(installationKey.publicKey).toString('base64url'),
+      publicKey: Buffer.from(installationKey.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(installationKey.secretKey).toString('base64url'), createdAt: 1 });
     vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(credential);
     let cursor = 0;
@@ -795,8 +797,10 @@ describe('ApiMachineClient updates', () => {
    * The daemon on one Home: connect catch-up reads the feed once, then Account wakes carry the
    * page the server read for this socket. The HTTP feed is the boundary; the consumer stays real.
    */
-  const startPushedChangesDaemon = async (servePage: (after: number) => Readonly<{ changes: unknown[]; nextCursor: number;
-    full?: boolean; sessionAccessWitness?: unknown }>) => {
+  const startPushedChangesDaemon = async (
+    servePage: (after: number) => Readonly<{ changes: unknown[]; nextCursor: number; full?: boolean; sessionAccessWitness?: unknown }>,
+    reconcile: (notification: ConnectedServicesProjectionNotification) => Promise<void> = async () => {},
+  ) => {
     const persistence = await import('@/persistence');
     const { runWithServerHttpBaseUrl } = await import('./client/serverHttpBaseUrl');
     await Promise.all([
@@ -839,7 +843,7 @@ describe('ApiMachineClient updates', () => {
       id: 'carol-executor', encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey', dataEncryptionKey: caller,
       metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
     }));
-    client.onConnectedServicesProjection(async () => {});
+    client.onConnectedServicesProjection(reconcile);
     await seedActiveAccountSnapshot(token);
     const sessionChanges: Array<Readonly<{ sessionId: string; cursor: number; removed?: true }>> = [];
     client.onSessionChanged(change => { sessionChanges.push({ sessionId: change.sessionId, cursor: change.cursor,
@@ -852,7 +856,8 @@ describe('ApiMachineClient updates', () => {
     await vi.waitFor(() => expect(Reflect.get(client, 'pendingChangesSyncDemand')).toBeNull());
     const sessionRow = (cursor: number, sessionId = 'session-1') => ({ cursor, kind: 'session', entityId: sessionId, changedAt: cursor,
       hint: { lastMessageSeq: cursor, pendingExecutionRunIds: [] } });
-    const wake = (seq: number, rows?: unknown) => socket.trigger('update', { id: `wake-${seq}`, seq, createdAt: seq,
+    const wake = (seq: number, rows?: unknown, connectedAccountSignIns?: NonNullable<ConnectedServicesProjectionNotification['liveSignIn']>['accounts']) =>
+      socket.trigger('update', { id: `wake-${seq}`, seq, createdAt: seq, connectedAccountSignIns,
       body: { t: 'account-change', changeKinds: ['session'], entityIds: ['session-1'], ...(rows ? { rows } : {}) } });
     return { client, state, sessionChanges, revoked, sessionRow, wake };
   };
@@ -868,6 +873,44 @@ describe('ApiMachineClient updates', () => {
       expect(daemon.state.feedReads).toEqual([0]);
       expect(daemon.sessionChanges.map(change => change.cursor)).toEqual([1, 2, 3, 4, 5]);
     } finally { await daemon.client.shutdown(); }
+  });
+
+  it('applies pushed Account changes and starts another sign-in repair while the first is waiting', async () => {
+    const repairs: string[] = [];
+    const firstRepair = createDeferred();
+    let firstRepairAborted = false;
+    const daemon = await startPushedChangesDaemon(() => ({ changes: [], nextCursor: 0 }), async ({ liveSignIn, signal }) => {
+      if (!liveSignIn) return;
+      const accountId = liveSignIn.accounts[0].accountId;
+      repairs.push(accountId);
+      if (accountId === 'b') throw new Error('Second Session read failed');
+      signal.addEventListener('abort', () => {
+        firstRepairAborted = true;
+        firstRepair.resolve();
+      }, { once: true });
+      await firstRepair.promise;
+    });
+    const service = { pluginId: 'example.connected-accounts', localId: 'fixture' };
+    const push = (cursor: number, accountId: string) => {
+      const sessionId = `session-${accountId}`;
+      daemon.wake(cursor, { v: 1, after: cursor - 1, page: { changes: [daemon.sessionRow(cursor, sessionId)], nextCursor: cursor,
+        sessionAccessWitness: { v: 1, throughCursor: cursor, entries: [{ sessionId, cursor, status: 'available' }] } } },
+      [{ service, accountId }]);
+    };
+    try {
+      push(1, 'a');
+      await vi.waitFor(() => expect(repairs).toEqual(['a']));
+      push(2, 'b');
+      await vi.waitFor(() => expect({ cursor: daemon.state.cursor, repairs }).toEqual({ cursor: 2, repairs: ['a', 'b'] }));
+      expect(daemon.sessionChanges.map(change => change.sessionId)).toEqual(['session-a', 'session-b']);
+      expect(daemon.state.feedReads).toEqual([0]);
+      expect(firstRepairAborted).toBe(false);
+      await daemon.client.shutdown();
+      expect(firstRepairAborted).toBe(true);
+    } finally {
+      firstRepair.resolve();
+      if (!firstRepairAborted) await daemon.client.shutdown();
+    }
   });
 
   it('reads the changes feed exactly once to cover a gap, then applies pushed pages again', async () => {
@@ -919,9 +962,63 @@ describe('ApiMachineClient updates', () => {
     } finally { await daemon.client.shutdown(); }
   });
 
+  it.each(['reconnect', 'cursor-gone'] as const)('advances settings and the cursor despite a refused own Machine probe with no row (%s)', async mode => {
+    const persistence = await import('@/persistence');
+    const { runWithServerHttpBaseUrl } = await import('./client/serverHttpBaseUrl');
+    const holder = tweetnacl.box.keyPair();
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'probe-owner' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey } };
+    vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(credentials);
+    vi.spyOn(persistence, 'readAccountChangesCursor').mockResolvedValue(1);
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: UPDATES_HOME_ID } },
+    })));
+    const saveCursor = vi.spyOn(persistence, 'writeAccountChangesCursor').mockResolvedValue(undefined);
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url);
+      if (pathname === '/v1/account/profile') return { status: 200, data: { id: 'probe-owner' } };
+      if (pathname === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
+      if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'e2ee', version: 1, settingsVersion: 9, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (pathname === '/v2/changes') return mode === 'cursor-gone'
+        ? { status: 410, data: { error: 'cursor-gone', currentCursor: 9 } }
+        : { status: 200, data: { changes: [{ cursor: 9, kind: 'account', entityId: 'self', changedAt: 1,
+          hint: { settingsVersion: 9 } }], nextCursor: 9 } };
+      if (pathname === '/v1/machines/probe-machine') return { status: 404, data: { error: 'not_found' } };
+      throw new Error(`Unexpected HTTP route: ${pathname}`);
+    });
+    const readProbe = vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown) => {
+      expect(new URL(url).pathname).toBe('/v1/machines/read-batch');
+      expect(MachineReadBatchRequestV1Schema.parse(body).machineIds).toEqual(['probe-machine']);
+      throw Object.assign(new Error('Home rate limit'), { response: { status: 429, headers: { 'retry-after': '30' } } });
+    });
+    const { ApiMachineClient } = await import('./apiMachine');
+    const home = 'https://probe-home.test';
+    const client = runWithServerHttpBaseUrl(home, () => new ApiMachineClient(token, {
+      id: 'probe-machine', encryptionMode: 'e2ee', encryptionKey: holder.secretKey, encryptionVariant: 'dataKey',
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+    }, undefined, { installedCredentials: credentials }));
+    const settingsHint = vi.fn();
+    client.onConnectedServicesProjection(async () => {});
+    client.onAccountSettingsVersionHint(settingsHint);
+    await seedActiveAccountSnapshot(token);
+    try {
+      const sync = (client as unknown as { syncChangesOnConnect(options: { reason: 'reconnect' }): Promise<void> });
+      const attempt = await runWithServerHttpBaseUrl(home, () => sync.syncChangesOnConnect({ reason: 'reconnect' })).catch(error => error);
+      expect(readProbe, String(attempt)).toHaveBeenCalledTimes(1);
+      expect(saveCursor).toHaveBeenCalledWith('probe-owner', 9);
+      expect(settingsHint).toHaveBeenCalled();
+      expect(attempt).toBeUndefined();
+    } finally { await client.shutdown(); }
+  });
+
   /** One pushed `share` pass over real preparation modules; the Home serves the row the case names. */
   const runShareWakePass = async (serveSessionRow: (sessionKey: Uint8Array) => ServedSessionRow,
-    options?: Readonly<{ unreadyRecipient?: true }>) => {
+    options?: Readonly<{
+      unreadyRecipient?: true;
+      refusal?: 429 | 502 | 504;
+      itemRefusal?: 'census' | 'key write' | 'Session detail';
+    }>) => {
     const persistence = await import('@/persistence');
     const { runWithServerHttpBaseUrl } = await import('./client/serverHttpBaseUrl');
     await Promise.all([
@@ -951,43 +1048,61 @@ describe('ApiMachineClient updates', () => {
     const unreadyItem = { recipientAccountId: 'unready-team-member', envelopeState: 'missing', contentKey: classicalContentKey };
     const summary = { prepared: 1, pending: 0, invalid: 0, recipientKeyUnavailable: 0 };
     let delivered: Uint8Array | null = null;
+    let recipientEnvelope: string | null = null;
+    const recipientToken = `header.${Buffer.from(JSON.stringify({ sub: 'later-team-member' })).toString('base64url')}.signature`;
+    const feedReads: number[] = [];
+    const commitTimes: number[] = [];
+    const retryAfterMs = 30_000;
+    let cursor = 0;
     let memberJoined = false;
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
       features: {}, capabilities: { serverIdentity: { serverIdentityId: UPDATES_HOME_ID } },
     })));
     vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(credential);
-    vi.spyOn(persistence, 'readAccountChangesCursor').mockResolvedValue(0);
+    vi.spyOn(persistence, 'readAccountChangesCursor').mockImplementation(async () => cursor);
     let acknowledgeFeed!: () => void;
     const feedCommitted = new Promise<void>(resolve => { acknowledgeFeed = resolve; });
-    vi.spyOn(persistence, 'writeAccountChangesCursor').mockImplementation(async (accountId, cursor) => {
-      if (accountId === 'alice' && cursor === 4) acknowledgeFeed();
+    vi.spyOn(persistence, 'writeAccountChangesCursor').mockImplementation(async (accountId, nextCursor) => {
+      if (accountId !== 'alice') return;
+      if (nextCursor === 4) acknowledgeFeed();
+      cursor = nextCursor;
     });
     const sessionIds = ['foreign-session', 'settled-session', 'plain-session', 'owed-session'];
     const envelopePage = (sessionId: string) => {
       if (sessionId === 'foreign-session') return { status: 403, data: { error: 'forbidden' } };
       if (sessionId === 'plain-session') return { status: 200, data: { status: 'not_required' } };
+      if (sessionId === 'owed-session' && options?.itemRefusal === 'census') {
+        return { status: 503, data: { error: 'session_access_authentication_unavailable' } };
+      }
       const items = sessionId !== 'owed-session' ? [] : [
         ...(delivered ? [] : [owedItem]), ...(options?.unreadyRecipient ? [unreadyItem] : []),
       ];
       return { status: 200, data: { status: 'required', summary, items, nextCursor: null } };
     };
-    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
       const { pathname, searchParams } = new URL(url);
       if (pathname === '/v1/account/profile') return { status: 200, data: { id: 'alice' } };
       if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (pathname === '/v2/changes') {
         const subscribed = searchParams.get('kinds')?.split(',').includes('share');
+        const after = Number(searchParams.get('after') ?? 0);
+        feedReads.push(after);
         return { status: 200, data: { changes: memberJoined && subscribed
-          ? sessionIds.map((entityId, index) => ({ cursor: index + 1, kind: 'share', entityId, changedAt: 1 })) : [], nextCursor: memberJoined ? 4 : 0 } };
+          ? sessionIds.map((entityId, index) => ({ cursor: index + 1, kind: 'share', entityId, changedAt: 1 }))
+            .filter(row => row.cursor > after) : [], nextCursor: memberJoined ? 4 : 0 } };
       }
       const envelopes = pathname.match(/^\/v2\/sessions\/([^/]+)\/data-key\/envelopes$/);
       if (envelopes) return envelopePage(envelopes[1]!);
+      if (pathname === '/v2/sessions/owed-session' && options?.itemRefusal === 'Session detail') {
+        return { status: 503, data: { error: 'team_authentication_unavailable' } };
+      }
       if (pathname === '/v2/sessions/owed-session') return { status: 200, data: { session: {
         id: 'owed-session', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, encryptionMode: 'e2ee',
         metadata: servedRow.metadata, metadataLayoutVersion: servedRow.metadataLayoutVersion, metadataVersion: 1,
         ...(servedRow.metadataLayoutVersion === 1 ? { share: null, ownerMetadata } : {}),
-        agentState: null, agentStateVersion: 0, dataEncryptionKey: sealToOwner(servedRow.transferredKey) } } };
+        agentState: null, agentStateVersion: 0, dataEncryptionKey: config?.headers?.Authorization === `Bearer ${recipientToken}`
+          ? recipientEnvelope : sealToOwner(servedRow.transferredKey) } } };
       return { status: 404, data: { error: 'not_found' } };
     });
     // The key holder's statement is the whole proof; the pass reads no Home audience.
@@ -999,26 +1114,77 @@ describe('ApiMachineClient updates', () => {
       expect(JSON.stringify(body)).not.toContain(encodeBase64(key));
       const { entries } = body as { entries: Array<{ recipientAccountId: string; encryptedDataKey: string }> };
       expect(entries.map(entry => entry.recipientAccountId)).toEqual(['later-team-member']);
-      delivered = enrolled.open(entries[0]!.encryptedDataKey, 'session');
+      if (options?.refusal) {
+        commitTimes.push(Date.now());
+        if (Date.now() - commitTimes[0]! < retryAfterMs) {
+          return { status: options.refusal, headers: { 'retry-after': '30' },
+            data: options.refusal === 429 ? { error: 'rate_limited' } : '<html>Gateway unavailable</html>' };
+        }
+      }
+      if (options?.itemRefusal === 'key write') {
+        return { status: 503, data: { error: 'session_access_authentication_unavailable' } };
+      }
+      recipientEnvelope = entries[0]!.encryptedDataKey;
+      delivered = enrolled.open(recipientEnvelope, 'session');
       return { status: 200, data: { appliedCount: 1 } };
     });
-    const socket = createApiSessionSocketStub();
-    bindApiSessionSocketSequenceMock(ioMock, [socket, createApiSessionSocketStub()]);
     const { ApiMachineClient } = await import('./apiMachine');
-    const client = runWithServerHttpBaseUrl('https://owner-home.test', () => new ApiMachineClient(token, {
-      id: 'alice-executor', encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey', dataEncryptionKey: ownerEnvelope,
-      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
-    }));
-    client.onConnectedServicesProjection(async () => {});
+    const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
+    const home = 'https://owner-home.test';
+    const makeClient = () => {
+      const socket = createApiSessionSocketStub({ disconnectReason: 'transport close' });
+      bindApiSessionSocketSequenceMock(ioMock, [socket, createApiSessionSocketStub()]);
+      const client = runWithServerHttpBaseUrl(home, () => new ApiMachineClient(token, {
+        id: 'alice-executor', encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey', dataEncryptionKey: ownerEnvelope,
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+      }));
+      client.onConnectedServicesProjection(async () => {});
+      return { client, socket };
+    };
+    const openAsRecipient = async () => {
+      const row = await fetchSessionById({ reason: 'session-control', token: recipientToken, serverUrl: home, sessionId: 'owed-session' });
+      return row?.dataEncryptionKey ? enrolled.open(row.dataEncryptionKey, 'session') : null;
+    };
+    let { client, socket } = makeClient();
     await seedActiveAccountSnapshot(token);
+    if (options?.refusal) vi.useFakeTimers();
     try {
-      runWithServerHttpBaseUrl('https://owner-home.test', () => client.connect({ onConnect: () => {
+      runWithServerHttpBaseUrl(home, () => client.connect({ onConnect: () => {
+        if (memberJoined) return;
         memberJoined = true;
         socket.trigger('update', { id: 'team-member-joined', seq: 4, createdAt: 1, body: { t: 'account-change' } });
       } }));
-      await feedCommitted;
-      return { key, delivered, patch };
-    } finally { await client.shutdown(); }
+      if (!options?.refusal) {
+        await feedCommitted;
+        return { key, delivered, patch };
+      }
+
+      // Let the first pass acknowledge its prefix and inspect B's actual served row.
+      await vi.waitFor(() => expect(cursor).toBeGreaterThan(0));
+      const firstCursor = cursor;
+      const beforeRetry = await openAsRecipient();
+      await vi.advanceTimersByTimeAsync(retryAfterMs - (Date.now() - commitTimes[0]!) - 1);
+      const commitsBeforeDeadline = commitTimes.length;
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(cursor).toBe(4));
+
+      const reconnectReads = feedReads.length;
+      socket.disconnect();
+      socket.connect();
+      await vi.waitFor(() => expect(feedReads.length).toBeGreaterThan(reconnectReads));
+      const afterReconnect = await openAsRecipient();
+
+      await client.shutdown();
+      ({ client, socket } = makeClient());
+      const restartReads = feedReads.length;
+      runWithServerHttpBaseUrl(home, () => client.connect());
+      await vi.waitFor(() => expect(feedReads.length).toBeGreaterThan(restartReads));
+      const afterRestart = await openAsRecipient();
+      return { key, delivered, patch, firstCursor, beforeRetry, commitsBeforeDeadline, afterReconnect, afterRestart };
+    } finally {
+      await client.shutdown();
+      if (options?.refusal) vi.useRealTimers();
+    }
   };
 
   it('delivers Session keys from the owner daemon on the pushed share change, without a foreign or settled Session blocking it', async () => {
@@ -1034,6 +1200,37 @@ describe('ApiMachineClient updates', () => {
     expect(sessionPosts).toEqual([]);
     // Nothing owed, nothing opened: the key is read only for real work.
     expect(axios.get).not.toHaveBeenCalledWith('https://owner-home.test/v2/sessions/settled-session', expect.anything());
+  });
+
+  it.each([429, 502, 504] as const)('replays a Team share after Home status %s so the member can open it after reconnect and restart', async refusal => {
+    const outcome = await runShareWakePass(sessionKey => ({
+      transferredKey: sessionKey, metadataLayoutVersion: 1,
+      metadata: encodeBase64(encrypt(sessionKey, 'dataKey', projectSessionSharedMetadataV1({ metadata: {
+        teamShareStatementV1: { v: 1, teamIds: ['session-team'] },
+      } }))),
+    }), { refusal });
+    expect({
+      cursorAfterRefusal: outcome.firstCursor,
+      beforeRetry: outcome.beforeRetry,
+      commitsBeforeDeadline: outcome.commitsBeforeDeadline,
+      afterReconnect: outcome.afterReconnect,
+      afterRestart: outcome.afterRestart,
+    }).toEqual({
+      cursorAfterRefusal: 3, beforeRetry: null, commitsBeforeDeadline: 1,
+      afterReconnect: outcome.key, afterRestart: outcome.key,
+    });
+    expect(outcome.patch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['census', 'key write', 'Session detail'] as const)('passes an item-specific 503 from the %s and leaves the key owed', async itemRefusal => {
+    const { delivered, patch } = await runShareWakePass(sessionKey => ({
+      transferredKey: sessionKey, metadataLayoutVersion: 1,
+      metadata: encodeBase64(encrypt(sessionKey, 'dataKey', projectSessionSharedMetadataV1({ metadata: {
+        teamShareStatementV1: { v: 1, teamIds: ['session-team'] },
+      } }))),
+    }), { itemRefusal });
+    expect(delivered).toBeNull();
+    expect(patch).toHaveBeenCalledTimes(itemRefusal === 'key write' ? 1 : 0);
   });
 
   it('delivers to an enrolled member and leaves a member without a signed current key owed, without either blocking the other', async () => {

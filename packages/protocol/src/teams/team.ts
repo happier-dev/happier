@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ReviewRequiredReviewerAccountIdsV1Schema } from '../reviews/reviewCreationAudienceV1.js';
 import {
   SessionHistoryAccessV1Schema,
   TeamRoleV1Schema,
@@ -90,6 +91,7 @@ export const TeamPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   sessionCreationPolicy: TeamSessionCreationPolicyV1Schema,
   reviewCreationPolicy: z.optional(TeamReviewCreationPolicyV1Schema),
+  requiredReviewerAccountIds: z.optional(ReviewRequiredReviewerAccountIdsV1Schema),
   externalSharingPolicy: TeamExternalSharingPolicyV1Schema,
   defaultSessionHistoryAccess: SessionHistoryAccessV1Schema,
   admissionMode: TeamAdmissionModeV1Schema,
@@ -263,6 +265,7 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: TeamIdV1Schema,
   sessionCreationPolicy: z.optional(TeamSessionCreationPolicyV1Schema),
   reviewCreationPolicy: z.optional(TeamReviewCreationPolicyV1Schema),
+  requiredReviewerAccountIds: z.optional(ReviewRequiredReviewerAccountIdsV1Schema),
   externalSharingPolicy: z.optional(TeamExternalSharingPolicyV1Schema),
   defaultSessionHistoryAccess: z.optional(SessionHistoryAccessV1Schema),
   admissionMode: z.optional(TeamAdmissionModeV1Schema),
@@ -286,6 +289,8 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
       z.strictObject({ kind: z.literal('group'), groupId: TeamIdV1Schema }),
     ]),
     settings: LeveledSettingChoicesV1Schema,
+    /** A single-setting Action changes only this key, including a retained fixed choice on reset. */
+    settingId: z.optional(z.string().check(z.minLength(1))),
     expectedRevision: TeamManagedDefaultsRevisionV1Schema,
   })),
 }).check(z.superRefine((input, context) => {
@@ -300,6 +305,7 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
     });
   }
 }), z.refine((input) => input.reviewCreationPolicy !== undefined
+    || input.requiredReviewerAccountIds !== undefined
     || input.sessionCreationPolicy !== undefined
     || input.externalSharingPolicy !== undefined
     || input.defaultSessionHistoryAccess !== undefined

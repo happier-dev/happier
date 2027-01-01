@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { canAttemptMachineSpawn, type MachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
@@ -8,7 +9,7 @@ import { resolveMachineDestinationPurposeEligibility } from '@/components/sessio
 export function isHostBoundNewSessionMachine(params: Readonly<{
     selectedMachineId: string | null;
     hostBoundMachineId?: string | null;
-    directoryKind?: 'path' | 'managed';
+    directoryKind?: SessionDirectoryIntentV1['kind'];
 }>): boolean {
     return Boolean(params.selectedMachineId)
         && params.directoryKind === 'managed'
@@ -23,7 +24,7 @@ export function canCreateNewSession(params: Readonly<{
     hostBoundMachineId?: string | null;
     selectedPath: string;
     /** `managed`: no folder is needed; the machine keeps a private one. */
-    directoryKind?: 'path' | 'managed';
+    directoryKind?: SessionDirectoryIntentV1['kind'];
     spawnReadiness?: MachineSpawnReadiness | null;
     executionTarget?: SessionAuthoringExecutionTargetV2 | null;
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
@@ -32,13 +33,13 @@ export function canCreateNewSession(params: Readonly<{
         return (isDeferredManagedMachineAuthorPresetDraft(params.managedMachineSelection)
             || params.managedMachineSelection.receipt.optionStatus === 'current'
             && params.managedMachineSelection.receipt.prerequisites.every(item => item.status === 'available'))
-            && (params.directoryKind === 'managed' || Boolean(params.selectedPath.trim()));
+            && ((params.directoryKind ?? 'path') !== 'path' || Boolean(params.selectedPath.trim()));
     }
     if (params.executionTarget?.kind === 'temporary_computer') {
         return true;
     }
     if (!params.selectedMachineId) return false;
-    if (params.directoryKind !== 'managed' && !params.selectedPath.trim()) return false;
+    if ((params.directoryKind ?? 'path') === 'path' && !params.selectedPath.trim()) return false;
     if (isHostBoundNewSessionMachine(params)) return true;
     if (!params.selectedMachine) return false;
     return resolveMachineSessionStart({ machine: params.selectedMachine, selectedMachineId: params.selectedMachineId,

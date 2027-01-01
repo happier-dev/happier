@@ -1,5 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { checkTriageOutsideTaskSource, takeTriageOutsideTaskForSession } from './outsideTaskTake.js';
+import { buildClaimedTriageTaskAttachment } from '../composer/claimedTaskAttachment.js';
+import { observeTriageOutsideTaskSource, takeTriageOutsideTaskForSession } from './outsideTaskTake.js';
 import { releaseInternalTaskForSession, takeInternalTaskForSession } from '../internalTasks/takeForSession.js';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
@@ -37,8 +38,8 @@ export function createTriageLinkEntryToSessionActionHandler(): TriageDataActionH
         }
         if ('take' in input) {
             if ('kind' in input.take) {
-                const source = await checkTriageOutsideTaskSource(input, context);
-                if (source !== null) throw new PluginError({ code: source.failure?.codes[0] ?? 'sourceUnavailable', retryable: source.retryable });
+                const source = await observeTriageOutsideTaskSource(input, context);
+                if (source.kind === 'unavailable') throw new PluginError({ code: source.failure?.codes[0] ?? 'sourceUnavailable', retryable: source.retryable });
                 const collections = bindCorpusCollections(requireTriageAccountStorage(context));
                 const link = await createTriageSourceSessionRelations(context, collections).write({
                     entryRef: input.entryRef, sourceInstanceId: input.sourceInstanceId, display: input.display,
@@ -48,16 +49,21 @@ export function createTriageLinkEntryToSessionActionHandler(): TriageDataActionH
                 if (link.status !== 'linked') throw new PluginError({ code: 'action_failed' });
                 const result = await takeTriageOutsideTaskForSession({
                     sessionId: input.claimSessionId, entryRef: input.entryRef, title: input.take.title, takeKey: context.requestId,
+                    archivedTake: input.take.archivedTake,
                 }, context);
                 if (result.status !== 'taken') {
                     const code = result.status === 'uncertain' ? 'action_outcome_unknown'
                         : 'reason' in result ? result.reason : result.status;
-                    throw new PluginError({ code });
+                    const message = result.status === 'refused' ? result.message : undefined;
+                    throw new PluginError({ code, ...(message === undefined ? {} : { message }) });
                 }
+                const firstMessageAttachment = buildClaimedTriageTaskAttachment(result.receipt.task, input.take.title);
                 return { v: 1, status: 'linked',
-                    ...(result.claimOwnedByCall === true ? { taskClaim: result.receipt } : {}) };
+                    ...(result.claimOwnedByCall === true ? { taskClaim: result.receipt } : {}),
+                    ...(firstMessageAttachment === null ? {} : { firstMessageAttachment }) };
             }
-            const result = await takeInternalTaskForSession(input.entryRef, input.claimSessionId, input.take, context.requestId, context);
+            const result = await takeInternalTaskForSession(input.entryRef, input.claimSessionId, input.take, context.requestId, context,
+                context.admittedTaskStart === undefined ? undefined : { kind: 'existing', admission: context.admittedTaskStart });
             if (result.status === 'failed') {
                 throw new PluginError({ code: result.takeRefusal ?? result.failure?.codes[0] ?? 'action_failed' });
             }

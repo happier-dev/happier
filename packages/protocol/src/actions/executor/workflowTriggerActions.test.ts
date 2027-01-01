@@ -1,7 +1,10 @@
+import { installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionMachineSignature.js';
+import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 import type { KeptWorkflowStartV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
+import { buildSessionWorkSuggestionTargetV1 } from '../../workflows/builtins/sessionWorkSuggestion.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import tweetnacl from 'tweetnacl';
-import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
 import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
 import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
 import { resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
@@ -17,6 +20,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '../../auth/hostedTermsAcceptance.js
 import { AutomationArmingGrantV1Schema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, HomeMonitorStoredAutomationDefinitionV1Schema } from '../../automations/automationApiV3.js';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
+import { bindPullRequestReviewSourceEventV1, createPullRequestReviewWorkflowV1 } from '../../workflows/builtins/pullRequestReview.js';
 import { WorkflowDefinitionCreateRequestV1Schema } from '../../workflows/actionsV1.js';
 import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { MACHINE_VITALS_GET_ACTION_ID_V1 } from '../specs/machineVitalsActionIdsV1.js';
@@ -85,7 +89,10 @@ import { ProviderMachineGrantV1Schema } from '../../providers/grants/v1.js';
 import { readRunProvidersV1 } from '../../workflows/workflowRunProvidersV1.js';
 import { readArmedWorkflowSignInNeedsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
 import { validateExecutionRunProfileResult } from '../../execution/runs/resultContract.js';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '../../dataViews/homeViewCheckV1.js';
 import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, readPersonalConnectedAccountSessionRefusalV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
+import { WorkflowRunSignInsV1Schema } from '../../workflows/workflowRunSignInsV1.js';
 
 function expectDeclaredActionOutput(actionId: Parameters<typeof getActionSpec>[0], result: unknown) {
   const spec = getActionSpec(actionId);
@@ -108,6 +115,112 @@ const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
 const trigger = { kind: 'schedule' as const, enabled: true,
   schedule: { kind: 'interval' as const, scheduleExpr: null, everyMs: 60_000, timezone: null } };
 const project = { machineId: 'machine-one', directory: '/workspace' };
+
+it('rejects unsupported Workflow limit responses on schedule authoring', () => {
+  const automationId = 'automation';
+  const triggerId = 'schedule';
+  for (const response of ['tell', 'ask']) {
+    const spendingLimit = { basis: 'tokens', unit: 'total_tokens', amount: '20',
+      period: { kind: 'month', timeZoneOffsetMinutes: 0 }, response };
+    const add = WorkflowTriggerAddRequestV1Schema.safeParse({ workflow, project, trigger, spendingLimit });
+    const update = WorkflowTriggerUpdateRequestV1Schema.safeParse({ automationId, triggerId, expectedRevision: 1,
+      patch: { spendingLimit } });
+    expect(add.success ? [] : add.error.issues.map(issue => issue.path)).toContainEqual(['spendingLimit']);
+    expect(update.success ? [] : update.error.issues.map(issue => issue.path)).toContainEqual(['patch', 'spendingLimit']);
+  }
+});
+
+it('keeps standalone monthly limits with the stored Workflow and clears only the changed trigger pause', async () => {
+  const f = fixture();
+  const reconcile = vi.fn(f.deps.automations.reconcile);
+  const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, reconcile } });
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const agent = { surface: 'agent', authority: 'account_automation' } as const;
+  const limit = { basis: 'value_at_api_prices', unit: 'cost_usd', amount: '20',
+    period: { kind: 'month', timeZoneOffsetMinutes: 30 }, response: 'pause' } as const;
+  const siblingLimit = { ...limit, amount: '40' } as const;
+  const saved = await actions.add(WorkflowTriggerAddRequestV1Schema.parse({ workflow, project, trigger, spendingLimit: limit }), caller);
+  const sibling = await actions.add(WorkflowTriggerAddRequestV1Schema.parse({
+    workflow, project, trigger: { ...trigger, schedule: { ...trigger.schedule, everyMs: 120_000 } }, spendingLimit: siblingLimit,
+  }), caller);
+  if (!saved.triggerId || !sibling.triggerId) throw new Error('Expected both saved trigger IDs');
+  expect(sibling.set.automationId).toBe(saved.set.automationId);
+  expect(sibling.set.context?.spendingLimits).toEqual({ [saved.triggerId]: limit, [sibling.triggerId]: siblingLimit });
+  const row = f.rows.get(saved.set.automationId)!;
+  expect(await f.deps.openContext(row)).toMatchObject({ spendingLimits: { [saved.triggerId]: limit, [sibling.triggerId]: siblingLimit } });
+  const reloaded = createWorkflowTriggerActions(f.deps);
+  const address = { automationId: saved.set.automationId, triggerId: saved.triggerId };
+  const equivalent = await actions.update({ ...address, expectedRevision: sibling.set.revision,
+    patch: { spendingLimit: { ...limit, amount: '20.00' } } }, caller);
+  expect(reconcile.mock.lastCall?.[1].triggers.some(item => 'clearSpendingLimitPause' in item)).toBe(false);
+  const request = WorkflowTriggerUpdateRequestV1Schema.parse({ ...address,
+    expectedRevision: equivalent.set.revision, patch: { spendingLimit: null } });
+  const changed = await actions.update(request, caller);
+  expect(reconcile.mock.lastCall?.[1]).toMatchObject({ expectedTemplateVersion: request.expectedRevision,
+    executionRecipe: { workflow: { t: 'plain', v: { spendingLimits: { [sibling.triggerId]: siblingLimit } } } } });
+  expect(reconcile.mock.lastCall?.[1].triggers.map((item) => [item.triggerId, 'clearSpendingLimitPause' in item]))
+    .toEqual([[saved.triggerId, true], [sibling.triggerId, false]]);
+  expect(changed.set.context?.spendingLimits).toEqual({ [sibling.triggerId]: siblingLimit });
+  const list = WorkflowTriggerListRequestV1Schema.parse({ automationId: saved.set.automationId });
+  const visible = await reloaded.list(list, agent);
+  expect(visible.sets[0]?.context).toBeDefined();
+  expect(visible.sets[0]?.context).not.toHaveProperty('spendingLimits');
+  expect((await reloaded.list(list, caller)).sets[0]?.context?.spendingLimits).toEqual({ [sibling.triggerId]: siblingLimit });
+
+  const cappedAgain = await actions.update({ ...address, expectedRevision: changed.set.revision, patch: { spendingLimit: limit } }, caller);
+  const event = await actions.update(WorkflowTriggerUpdateRequestV1Schema.parse({ ...address, expectedRevision: cappedAgain.set.revision,
+    patch: { trigger: { kind: 'action', phase: 'after', actionIds: ['workflow.definition.update'] } } }), caller);
+  expect(event.set.triggers.find(item => item.id === address.triggerId)?.kind).toBe('action');
+  expect(event.set.context?.spendingLimits).toEqual({ [sibling.triggerId]: siblingLimit });
+  expect(reconcile.mock.lastCall?.[1].triggers.some(item => 'clearSpendingLimitPause' in item)).toBe(false);
+  expect((await reloaded.list(list, caller)).sets[0]?.context?.spendingLimits).toEqual({ [sibling.triggerId]: siblingLimit });
+
+  const homeAddress = { ...address, triggerId: sibling.triggerId };
+  const homeViewCheck = { automationId: 'home-check', triggerId: 'home-check-schedule', viewId: 'usage-view', viewRevision: 1 };
+  const sameLimitOnHomeCheck = await actions.update(WorkflowTriggerUpdateRequestV1Schema.parse({
+    ...homeAddress, expectedRevision: event.set.revision, patch: {
+      trigger: { kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+        sourceSelectorId: '00000000-0000-4000-8000-000000000001', sourceContractVersion: 1,
+        observationTransport: { kind: 'checkpointedPull' }, homeViewCheck },
+    },
+  }), caller);
+  expect(sameLimitOnHomeCheck.set.triggers.find(item => item.id === homeAddress.triggerId)).toMatchObject({
+    kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, homeViewCheck,
+  });
+  expect(sameLimitOnHomeCheck.set.context?.spendingLimits).toEqual({ [homeAddress.triggerId]: siblingLimit });
+  const raisedLimit = { ...siblingLimit, amount: '50' };
+  const changedHomeCheck = await actions.update({ ...homeAddress, expectedRevision: sameLimitOnHomeCheck.set.revision,
+    patch: { spendingLimit: raisedLimit } }, caller);
+  expect(changedHomeCheck.set.context?.spendingLimits).toEqual({ [homeAddress.triggerId]: raisedLimit });
+  expect(reconcile.mock.lastCall?.[1].triggers.some(item => 'clearSpendingLimitPause' in item)).toBe(false);
+  expect((await reloaded.list(list, caller)).sets[0]?.context?.spendingLimits).toEqual({ [homeAddress.triggerId]: raisedLimit });
+
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse({ workflow, project, trigger,
+    spendingLimit: { ...limit, period: { kind: 'job' } } }).success).toBe(false);
+});
+
+it('saves a named Workflow schedule with a Session limit and reopens it only for the present user', async () => {
+  const { deps } = fixture();
+  const actions = createWorkflowTriggerActions({ ...deps, resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const lifetimeSession = { sessionId: 'session-one' };
+  const agent = { ...ownCaller, authority: 'account_automation', actionCaller: ownCaller.agentStartContext.caller } as const;
+  const spendingLimit = { basis: 'tokens', unit: 'total_tokens', amount: '20',
+    period: { kind: 'month', timeZoneOffsetMinutes: 30 }, response: 'pause' } as const;
+  const saved = await actions.add({ workflow, lifetimeSession, trigger, spendingLimit }, caller);
+  expect(saved.set.scopeSessionId).toBe(lifetimeSession.sessionId);
+  expect(saved.set.context?.spendingLimits).toEqual({ [saved.triggerId!]: spendingLimit });
+  const selection = { lifetimeSession, automationId: saved.set.automationId };
+  const read = await actions.list(selection, caller);
+  expect(read.sets[0]?.context?.spendingLimits).toEqual({ [saved.triggerId!]: spendingLimit });
+  const listed = await actions.list({ lifetimeSession }, caller, { triggerSetsOnly: true });
+  expect(listed.sets[0]?.context?.spendingLimits).toEqual({ [saved.triggerId!]: spendingLimit });
+  const hidden = await actions.list(selection, agent);
+  expect(hidden.sets[0]?.context).toBeDefined();
+  expect(hidden.sets[0]?.context).not.toHaveProperty('spendingLimits');
+  await expect(actions.list(selection, { ...agent,
+    actionCaller: { ...agent.actionCaller, sessionId: 'other-session' } })).rejects.toMatchObject({ code: 'target_unavailable' });
+});
 
 it('arms a Project schedule on definition creation, preserving Home refusal and retry identity', async () => {
   const definitionId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
@@ -534,23 +647,48 @@ it('keeps Cloud Social placement on the Automation while authoring from a Machin
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined, undefined);
 });
 
-it('reschedules an existing Cloud Social post without moving it to the authoring Machine', async () => {
+it.each(['Home', 'encrypted Machine'] as const)('edits a stored %s schedule display and keeps its inputs and definition', async placement => {
   const f = fixture();
   const reconcile = vi.fn(f.deps.automations.reconcile);
-  const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, reconcile } });
+  const encryption: AdmittedAutomationAccountEncryptionV1 = placement === 'Home'
+    ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
+    : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) } }) };
+  let nonce = 0;
+  const actions = createAccountWorkflowTriggerActions({
+    automations: { ...f.deps.automations, reconcile }, resolveWorkflow: f.deps.resolveWorkflow,
+    newId: f.deps.newId, resolveEncryption: async () => encryption,
+    randomBytes: length => new Uint8Array(length).fill(++nonce),
+  });
   const cloudGrowth = { siteId: 'site-one', jobKind: 'social_publish', scheduledPostId: 'post-one', teamId: null } as const;
   const scheduledAt = Date.now() + 60_000;
-  const saved = await actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth,
+  const inlineDefinition = WorkflowDefinitionV1Schema.parse({ ...definition,
+    inputs: [{ name: 'scheduledPostId', valueType: 'string', required: true }] });
+  const inputs = { scheduledPostId: 'post-one' };
+  const display = { name: 'Publish scheduled social post', description: 'Old copy' };
+  const hosted = placement === 'Home' ? { cloudGrowth } : {};
+  const saved = await actions.add({ target: { kind: 'inline', definition: inlineDefinition }, project, ...hosted, inputs, display,
     trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt } } });
+  const updatedDisplay = { ...display, description: 'Edited copy' };
 
   const moved = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
-    expectedRevision: saved.set.revision, patch: { enabled: true, cloudGrowth,
+    expectedRevision: saved.set.revision, patch: { enabled: true, ...hosted, display: updatedDisplay,
       trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: scheduledAt + 60_000 }, advanceRevision: true } } });
 
   expect(moved).toMatchObject({ triggerRevision: (saved.triggerRevision ?? 0) + 1,
-    set: { automationId: saved.set.automationId, placements: [], enabled: true } });
-  expect(reconcile.mock.calls[0]?.[1]).toMatchObject({ assignments: [], cloudGrowth,
-    triggers: [{ triggerId: saved.triggerId, trigger: { schedule: { kind: 'once', scheduledAt: scheduledAt + 60_000 } } }] });
+    set: { automationId: saved.set.automationId, enabled: true } });
+  expect(reconcile.mock.calls[0]?.[1]).toMatchObject({
+    assignments: placement === 'Home' ? [] : [{ machineId: project.machineId }], ...hosted,
+    triggers: [{ triggerId: saved.triggerId, trigger: { schedule: { kind: 'once', scheduledAt: scheduledAt + 60_000 } } }],
+  });
+  const stored = f.rows.get(saved.set.automationId);
+  const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse(stored?.executionRecipe);
+  expect(recipe.workflow.t).toBe(placement === 'Home' ? 'plain' : 'encrypted');
+  expect(openAutomationStoredWorkflowDefinitionV2({ workflow: recipe.workflow, encryption })).toMatchObject({
+    kind: 'available', definition: { inlineDefinition, inputs, display: updatedDisplay },
+  });
 });
 
 it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conflicting Sites and reopens the admitted Site for legacy inputs', async () => {
@@ -574,7 +712,8 @@ it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conf
       const saved = await automation.create(input, ...args);
       if (input.cloudGrowth?.jobKind !== 'workflow_template') return saved;
       const siteId = input.cloudGrowth.siteId;
-      const hosted = { ...saved, hostedWorkflow: true as const, ...(siteId == null ? {} : { hostedWorkflowSiteId: siteId }) };
+      const hosted = { ...saved, hostedWorkflow: true as const, executionPlacement: 'cloud' as const,
+        ...(siteId == null ? {} : { hostedWorkflowSiteId: siteId }) };
       f.rows.set(saved.id, hosted);
       return hosted;
     } },
@@ -586,6 +725,13 @@ it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conf
   const second = await add('second-site');
   const conflict = { siteId: 'second-site' };
   const expectedTarget = { jobKind: 'workflow_template' as const, workflow, siteId: 'first-site' };
+  const spendingLimit = { basis: 'tokens', unit: 'total_tokens', amount: '1000', response: 'pause',
+    period: { kind: 'month', timeZoneOffsetMinutes: 0 } } as const;
+  const cloudRegistration = { workflow, trigger, cloudGrowth: expectedTarget };
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse(cloudRegistration).success).toBe(true);
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse({ ...cloudRegistration, spendingLimit }).success).toBe(false);
+  await expect(actions.update({ automationId: first.set.automationId, triggerId: first.triggerId,
+    expectedRevision: first.set.revision, patch: { spendingLimit } })).rejects.toMatchObject({ code: 'invalid_input' });
   await expect(actions.add({ workflow, project, trigger, inputs: conflict, cloudGrowth: expectedTarget }))
     .rejects.toMatchObject({ code: 'invalid_input' });
   await expect(actions.update({ automationId: first.set.automationId, expectedRevision: first.set.revision,
@@ -787,7 +933,8 @@ describe('a Workflow a Broker may start while every device is off', () => {
   trigger, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const };
 
   /** Signing and the Broker are the boundary; the Broker answers only while `reachable`. */
-  async function signed(source: Pick<Parameters<ReturnType<typeof fixture>['actions']['add']>[0], 'workflow' | 'target' | 'inputs'> = { target: { kind: 'inline', definition: listed } },
+  async function signed(source: Pick<Parameters<ReturnType<typeof fixture>['actions']['add']>[0], 'workflow' | 'target' | 'inputs'>
+    & { spendingLimit?: NonNullable<WorkflowTriggerUpdateRequestV1['patch']['spendingLimit']> } = { target: { kind: 'inline', definition: listed } },
     readRequesterRoles?: WorkflowTriggerActionsDependencies['readRequesterRoles'], rental = false,
     host?: Readonly<{ runBrokerRentalNow: (input: Readonly<{ automationId: string }>) => Promise<AutomationV3RunMutationResponse> }>) {
     const f = fixture(listed);
@@ -878,6 +1025,27 @@ describe('a Workflow a Broker may start while every device is off', () => {
       triggerId: saved.triggerId, expectedRevision: read()!.templateVersion, patch }, actor);
     return { f, actions, actor, broker, key, prepareArm, read, reference, update, saved, runNow };
   }
+
+  it('keeps standalone monthly limits inside an encrypted Broker Workflow recipe and reopens the replacement', async () => {
+    const limit = { basis: 'money_billed', unit: 'cost_usd', amount: '32.81',
+      period: { kind: 'month', timeZoneOffsetMinutes: 45 }, response: 'pause' } as const;
+    const raised = { ...limit, amount: '50' } as const;
+    const { actions, actor, prepareArm, read, saved, update } = await signed({
+      target: { kind: 'inline', definition: listed }, spendingLimit: limit,
+    }, undefined, true);
+    if (!saved.triggerId) throw new Error('Expected the saved trigger');
+    expect(read()?.executionRecipe).toMatchObject({ workflow: { t: 'encrypted' } });
+    expect(read()?.triggers[0]).not.toHaveProperty('spendingLimit');
+    const result = await update({ spendingLimit: raised });
+    expect(prepareArm.mock.lastCall?.[0].context).toMatchObject({ spendingLimits: { [saved.triggerId]: raised } });
+    expect(read()?.executionRecipe).toMatchObject({ templateVersion: result.set.revision, workflow: { t: 'encrypted' } });
+    const list = WorkflowTriggerListRequestV1Schema.parse({ automationId: saved.set.automationId });
+    const reloaded = await actions.list(list, actor);
+    expect(reloaded.sets[0]?.context?.spendingLimits).toEqual({ [saved.triggerId]: raised });
+    const visible = await actions.list(list, { surface: 'agent', authority: 'account_automation' });
+    expect(visible.sets[0]?.context).toBeDefined();
+    expect(visible.sets[0]?.context).not.toHaveProperty('spendingLimits');
+  });
 
   it('enrolls a rental at the committed schedule revision and withdraws it with the key kept by the Workflow', async () => {
     const { actions, broker, prepareArm, read, reference, update, saved, runNow } = await signed(undefined, undefined, true);
@@ -2034,21 +2202,30 @@ function fixture(savedDefinition = definition) {
   };
   // Both persistence endpoints return the same schema-owned plugin Event detail.
   const pluginEventDetail = (automationId: string, triggerId: string,
-    value: Extract<AutomationTriggerDefinitionInput, { kind: 'pluginEvent' }>): AutomationTriggerDetail =>
-    AutomationTriggerDetailSchema.parse({ kind: 'pluginEvent', id: triggerId, revision: 0,
-      enabled: value.enabled, createdAt: 1, updatedAt: 1, eventRef: value.eventRef,
-      sourceSelectorId: 'sourceSelectorId' in value ? value.sourceSelectorId : '00000000-0000-4000-8000-000000000001', sourceContractVersion: 1,
+    value: Extract<AutomationTriggerDefinitionInput, { kind: 'pluginEvent' }>, revision = 0): AutomationTriggerDetail => {
+    const sourceSelectorId = 'sourceSelectorId' in value ? value.sourceSelectorId
+      : AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
+    const base = { kind: 'pluginEvent', id: triggerId, revision, enabled: value.enabled, createdAt: 1, updatedAt: 1,
+      eventRef: value.eventRef, sourceSelectorId, sourceContractVersion: value.sourceContractVersion,
+      sourceStatus: null, sourceCatalogStatus: null } as const;
+    if ('homeViewCheck' in value) {
+      return AutomationTriggerDetailSchema.parse({ ...base, homeViewCheck: value.homeViewCheck,
+        observation: { kind: 'checkpointedPull', watcher: null },
+        triggerDefinitionEnvelope: JSON.stringify({ homeViewCheck: value.homeViewCheck }),
+      });
+    }
+    return AutomationTriggerDetailSchema.parse({ ...base,
       observation: value.observationTransport.kind === 'durablePush'
         ? { kind: 'durablePush', webhookEndpointId: value.observationTransport.webhookEndpointId,
           endpointMaterializationRef: null, observationStartsAt: value.observationTransport.observationStartsAt }
         : { kind: value.observationTransport.kind, watcher: value.observationTransport.watcherMaterializationRef
-          ? { ...value.observationTransport.watcherMaterializationRef, machineInstallationId: 'fixture-installation' } : null }, sourceStatus: null,
-      sourceCatalogStatus: null, triggerDefinitionEnvelope: JSON.stringify('triggerDefinitionEnvelope' in value
+          ? { ...value.observationTransport.watcherMaterializationRef, machineInstallationId: 'fixture-installation' } : null },
+      triggerDefinitionEnvelope: JSON.stringify('triggerDefinitionEnvelope' in value
         ? value.triggerDefinitionEnvelope : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
           binding: { v: 1, automationId, triggerId: AutomationTriggerIdSchema.parse(triggerId),
-            triggerRevision: 0, triggerKind: 'pluginEvent', eventRef: value.eventRef,
-            sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001') },
+            triggerRevision: revision, triggerKind: 'pluginEvent', eventRef: value.eventRef, sourceSelectorId },
           definition: createAutomationPluginEventTriggerDefinitionV1(value) })) });
+  };
   const deps: WorkflowTriggerActionsDependencies = {
     newId: (kind) => `${kind}-${++nextId}`,
     resolveManagedMachine: async ({ homeId, managedId }) => ({ id: managedId, homeId, custodianAccountId: 'owner',
@@ -2067,6 +2244,7 @@ function fixture(savedDefinition = definition) {
     openContext: async (row) => row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'plain' ? row.executionRecipe.workflow.v : null,
     sealContext: async ({ templateVersion, context, deploymentEnvironment }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
       v: 2, templateVersion, workflow: { t: 'plain', v: context }, triggerEvidence: null,
+      ...(context.selectedSessionId === undefined ? {} : { selectedSessionId: context.selectedSessionId }),
       ...(context.workspace === undefined ? { placement: 'action_invocation' } : {}),
       ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
     }),
@@ -2152,6 +2330,11 @@ function fixture(savedDefinition = definition) {
           if (item.kind === 'new' && item.trigger.kind === 'action') return actionDetail(id, item.triggerId, item.trigger);
           if (item.kind === 'new') return toTrigger(item.triggerId, item.trigger.enabled);
           const old = current.triggers.find((value) => value.id === item.triggerId)!;
+          if (item.trigger && old.kind !== item.trigger.kind) {
+            const replacement = { ...item.trigger, enabled: item.enabled ?? old.enabled };
+            if (replacement.kind === 'action') return actionDetail(id, old.id, replacement, old.revision + 1);
+            if (replacement.kind === 'pluginEvent') return pluginEventDetail(id, old.id, replacement, old.revision + 1);
+          }
           // The Home persistence boundary reseals a private Action when its revision advances.
           if (old.kind === 'action' && !('consentFor' in old)
             && (item.trigger?.kind === 'action' || item.enabled !== undefined)) {
@@ -2240,6 +2423,102 @@ function fixture(savedDefinition = definition) {
   };
 }
 
+it('edits a retired Home check without re-enabling its old permission', async () => {
+  const f = fixture();
+  const saved = await f.actions.add({ workflow, project, trigger });
+  const automationId = saved.set.automationId;
+  const detail = f.rows.get(automationId)!;
+  const observationOnly = { kind: 'observationOnly' as const, templateVersion: detail.templateVersion,
+    brokerDelivery: { brokerId: 'private-broker',
+      permission: { permissionId: 'e8bd98ee-d15e-4e31-95d8-6f047a6c5904', permissionDigest: 'A'.repeat(43) } } };
+  f.rows.set(automationId, { ...detail, enabled: false, hostedDataViewArtifactId: 'view-one', observationOnly });
+  const update = (patch: WorkflowTriggerUpdateRequestV1['patch']) =>
+    f.actions.update({ automationId, triggerId: saved.triggerId, expectedRevision: detail.templateVersion, patch });
+  const cloudDataView = { dataViewId: 'view-one', revision: 1 };
+  await expect(update({ enabled: true })).rejects.toMatchObject({ code: 'automation_rearm_required' });
+  await update({ cloudDataView, trigger: { kind: 'schedule', schedule: trigger.schedule } });
+  expect(f.rows.get(automationId)).toMatchObject({
+    enabled: false, observationOnly: { brokerDelivery: observationOnly.brokerDelivery },
+  });
+});
+
+it('uses the requester’s App to press a Home check only after its ordinary Agent approval', async () => {
+  const f = fixture();
+  const saved = await f.actions.add({ workflow, project, trigger });
+  const automationId = saved.set.automationId;
+  const checkTriggerId = saved.triggerId;
+  const detail = f.rows.get(automationId)!;
+  const actionId = 'workflow.trigger.run_now';
+  const accountId = 'requesting-account';
+  const home = 'home-one';
+  const sessionId = 'asking-session';
+  const pin = { brokerId: 'private-broker',
+    permission: { permissionId: 'e8bd98ee-d15e-4e31-95d8-6f047a6c5904', permissionDigest: 'A'.repeat(43) },
+    input: { sealedOperand: { keyId: 'wrapping-key', ciphertext: 'c2VhbGVk' } } };
+  f.rows.set(automationId, { ...detail, hostedDataViewArtifactId: 'view-one',
+    observationOnly: { kind: 'observationOnly', templateVersion: 1, brokerDelivery: pin } });
+  // Signing custody and HTTP are the boundaries. The decision, replay, and saved Check owner are real.
+  const prepareHostedCheckPress = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareHostedCheckPress']>>(async () => ({
+    press: { request: { v: 1, homeId: home, brokerId: pin.brokerId, schedulePermission: pin.permission,
+      requester: { accountId, sessionId }, entries: [],
+      actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, operationId: 'c053f518-ba59-4aeb-a73e-8c09f3603533',
+      issuedAt: 1, expiresAt: 2, inputDigest: 'A'.repeat(43),
+    }, signature: 'c2ln' }, input: pin.input,
+  }));
+  const runNow = vi.fn(async () => manualReceipt(automationId));
+  const owner = createWorkflowTriggerActions({ ...f.deps, prepareHostedCheckPress, automations: { ...f.deps.automations, runNow } });
+  let stored: ApprovalRequest | null = null;
+  const executor = f.executor(owner, {
+    actionAutomations: createEmptyActionAutomationPortV1(accountId),
+    approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'check-approval' }; },
+    approvalsGet: async () => structuredClone(stored),
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      if (!stored) throw new Error('Missing approval');
+      const next = ApprovalRequestV2Schema.parse(request);
+      const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+      if (transition.ok) stored = next;
+      return transition;
+    },
+    buildApprovalPreview: async ({ defaultPreview }) => ({ ...defaultPreview, requesterAppHostedCheckNow: true }),
+    admitOpenApprovalDecision: ({ request }) => resolveApprovalExecutor(request).kind === 'app' ? { kind: 'local' } : null,
+    isApprovalExecutionOriginCurrent: async () => true,
+    approvalRequestApprovedReplay: async () => null,
+    sessionSendMessage: async input => ({ status: 'accepted', localId: input.localId }),
+  });
+  const input = { automationId, checkTriggerId, idempotencyKey: 'one-press' };
+  const attached = { runtimeAccountId: accountId, serverId: home, serverIdentityId: home };
+  const actionCaller = { ...ownCaller.agentStartContext.caller, sessionId };
+  const asking: ActionExecutorContext = { ...ownCaller, ...attached, authority: 'account_automation',
+    defaultSessionId: sessionId, defaultSessionMachineId: project.machineId, actionRequestId: 'check-request',
+    callerPermissionMode: 'default', actionCaller, agentStartContext: { ...ownCaller.agentStartContext, caller: actionCaller },
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }),
+  };
+  await expect(owner.runNow(input, asking)).rejects.toMatchObject({ code: 'present_user_required' });
+  const proposed = await executor.execute(actionId, input, asking);
+  expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  const app = { ...attached, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const decision = { artifactId: 'check-approval', decision: 'approve' } as const;
+  expect(await executor.execute('approval.request.decide', decision, { ...app, runtimeAccountId: 'other-account' }))
+    .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  expect(stored).toMatchObject({ status: 'open' });
+  expect(prepareHostedCheckPress).not.toHaveBeenCalled();
+  expect(runNow).not.toHaveBeenCalled();
+  const approved = await executor.execute('approval.request.decide', decision, app);
+  expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed',
+    execution: { ok: true, result: { run: { id: 'run-manual' } } } } });
+  expect(prepareHostedCheckPress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    triggerId: checkTriggerId, idempotencyKey: 'one-press', caller: expect.objectContaining({ approvedActionReplay: expect.objectContaining({
+      hostedCheckNow: true, origin: { accountId, sessionId, caller: actionCaller,
+        authority: 'account_automation', surface: 'agent' },
+    }) }),
+  }));
+  expect(runNow).toHaveBeenCalledExactlyOnceWith(automationId, expect.objectContaining({ checkTriggerId,
+    hostedCheckPress: expect.objectContaining({ press: expect.objectContaining({ request: expect.objectContaining({
+      requester: { accountId, sessionId }, schedulePermission: pin.permission,
+    }) }) }),
+  }), expect.anything());
+});
+
 it.each(['rejects', 'succeeds'] as const)('keeps a signed Account schedule open if the deciding app closes as verification %s', async verification => {
   const f = fixture();
   const actionId = 'workflow.trigger.add';
@@ -2249,7 +2528,7 @@ it.each(['rejects', 'succeeds'] as const)('keeps a signed Account schedule open 
   const target = { kind: 'machine', machineId: project.machineId, project } as const;
   const originContext = { runtimeAccountId: accountId, serverId: home, serverIdentityId: home,
     actionCaller: { kind: 'host' } } as const;
-  const signer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+  const signer = installationKeyPairFixture(new Uint8Array(32).fill(13));
   const authorization = { v: 1, token: 'signed-schedule-request', binding: {
     accountId, authentication: { kind: 'terminal', tokenEpoch: 0 }, serverIdentityId: home,
     machineId: project.machineId, custodianAccountId: accountId, installationId: 'schedule-installation',
@@ -2573,6 +2852,31 @@ describe('inline Event reference authoring', () => {
     } });
     return { ...f, actions, declarationReads: () => declarationReads };
   }
+
+  it('keeps a pull request review starter without a Triage setup from being enabled', async () => {
+    const f = inlineFixture(true);
+    const target = { kind: 'inline' as const,
+      definition: bindPullRequestReviewSourceEventV1(createPullRequestReviewWorkflowV1(), event) };
+    const executor = f.executor(f.actions);
+    const caller = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const request = { project, target, trigger: eventTrigger,
+      inputs: { sessionId: 'review-session', quickReview: {}, standardReview: {} } };
+    const refusal = { ok: false, errorCode: 'invalid_input', details: { code: 'invalid_trigger_target',
+      issues: [expect.objectContaining({ code: 'missing_required_input', path: '/inputs/request' })] } };
+
+    const attempted = await executor.execute('workflow.trigger.add', request, caller);
+    expect(attempted).toMatchObject(refusal);
+    expect(f.rows.size).toBe(0);
+
+    const draft = await f.actions.add({ ...request, trigger: { ...eventTrigger, enabled: false } }, caller);
+    const before = f.rows.get(draft.set.automationId)!;
+    expect(before.triggers[0]?.enabled).toBe(false);
+    const enabled = await executor.execute('workflow.trigger.update', {
+      automationId: before.id, expectedRevision: before.templateVersion, triggerId: draft.triggerId, patch: { enabled: true },
+    }, caller);
+    expect(enabled).toMatchObject(refusal);
+    expect(f.rows.get(before.id)).toEqual(before);
+  });
 
   it.each(['repository', 'labels'])('refuses an inline %s path before add or update persistence', async path => {
     const f = inlineFixture();
@@ -4896,6 +5200,28 @@ describe('person-saved deployment trigger consent', () => {
     expect(f.rows.get(saved.set.automationId)?.templateVersion).toBe(edited.set.revision);
   });
 
+  it('saves and enables push delivery for an installed Role before a commit is delivered', async () => {
+    const f = fixture();
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'deploy-on-push');
+    if (!starter) throw new Error('Missing deploy-on-push starter');
+    const roleStep = { ...definition.blocks[0], execution: { roleId: 'builder' } };
+    const withRole = WorkflowDefinitionV1Schema.parse({ ...starter.definition, blocks: [roleStep, ...starter.definition.blocks] });
+    const actions = createWorkflowTriggerActions({ ...f.deps, resolveMaterializer: async () => ({
+      roleSelection: { defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } },
+      effects: { resolveTargetAvailability: async () => true },
+    }) });
+    const target = { kind: 'inline' as const, definition: withRole };
+    const inputs = { serverId: 'home', environmentId: 'staging', targetLinkId: 'runtime' };
+    const caller = { surface: 'ui', authority: 'present_user' } as const;
+    const add = (enabled: boolean) => actions.add({ target, project, inputs,
+      trigger: { ...deploymentEventTrigger, enabled }, deployment: { branch: 'main' } }, caller);
+    expect((await add(true)).set.triggers).toMatchObject([{ enabled: true }]);
+    const disabled = await add(false);
+    const enable = { automationId: disabled.set.automationId, triggerId: disabled.triggerId,
+      expectedRevision: disabled.set.revision, patch: { enabled: true } };
+    expect((await actions.update(enable, caller)).set.triggers).toMatchObject([{ enabled: true }]);
+  });
+
   it('asks the Home to register the managed hook when re-enabling an unchanged event trigger', async () => {
     // Previews off then on rewrites the same polling trigger; only the hook request differs.
     const f = fixture(deploymentWorkflowDefinition());
@@ -5426,6 +5752,226 @@ describe('workflow trigger Automation composition', () => {
     const deadline = { kind: 'once' as const, scheduledAt: 1_800_000_000_000 };
     expect(WorkflowTriggerAddRequestV1Schema.parse({ ...request, trigger: { ...request.trigger, deadline } }))
       .toMatchObject({ lifetimeSession: request.lifetimeSession, trigger: { ...request.trigger, deadline } });
+  });
+
+  it('preserves the completion notice on an ordinary edit and clears it when a report-only schedule returns to its chat', async () => {
+    const f = fixture();
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+    const destination = { machineId: 'machine-two', directory: '/second-workspace' };
+    const lifetimeSession = { sessionId: 'origin-session' };
+    const onComplete = { kind: 'originating_session' as const };
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const home = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } });
+    const added = await actions.add({ lifetimeSession: { ...lifetimeSession, onComplete }, project: destination,
+      target: { kind: 'inline', definition: fresh }, trigger });
+    expect(added.set).toMatchObject({ scopeSessionId: lifetimeSession.sessionId, project: destination,
+      context: { reportOnly: true, onComplete }, triggers: [{ schedule: trigger.schedule }] });
+    const { automationId, revision } = added.set;
+    const updated = await actions.update({ automationId, triggerId: added.triggerId,
+      expectedRevision: revision, patch: { enabled: false } });
+    expect((await actions.list({ lifetimeSession })).sets).toMatchObject([
+      { automationId, project: destination, context: { reportOnly: true, onComplete }, triggers: [{ enabled: false }] },
+    ]);
+    const moved = await f.executor(actions).execute('workflow.trigger.update', { automationId, triggerId: added.triggerId,
+      expectedRevision: updated.set.revision, patch: { project, target: { kind: 'inline', definition: home }, onComplete: null } },
+    { surface: 'ui', authority: 'present_user', actionsSettings: triggerAdmissionWaiver });
+    expect(moved, JSON.stringify(moved)).toMatchObject({ ok: true, result: { set: { automationId, project } } });
+    expect(moved).not.toHaveProperty('result.set.context.onComplete');
+    const [saved] = (await actions.list({ lifetimeSession })).sets;
+    expect(saved).toMatchObject({ automationId, project, target: { definition: { defaults: { conversation: { kind: 'origin_session' } } } } });
+    expect(saved?.context).not.toHaveProperty('reportOnly');
+    expect(saved?.context).not.toHaveProperty('onComplete');
+    expect(f.rows.size).toBe(1);
+  });
+
+  it('refuses replacing the only schedule with an enabled event on a different computer', async () => {
+    const f = fixture();
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+    const destination = { machineId: 'machine-two', directory: '/second-workspace' };
+    const lifetimeSession = { sessionId: 'session-one' };
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const added = await actions.add({ lifetimeSession, project: destination,
+      target: { kind: 'inline', definition: fresh }, trigger });
+    const { automationId, revision } = added.set;
+    await expect(actions.update({ automationId, triggerId: added.triggerId,
+      expectedRevision: revision, patch: { trigger: { kind: 'sessionLifecycle',
+        subject: { kind: 'session', serverId: 'portable-home', sessionId: lifetimeSession.sessionId },
+        events: ['sessionArchived'], policy: { kind: 'everyMatch' } } } },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }))
+      .rejects.toMatchObject({ code: 'invalid_input', details: { code: 'session_trigger_project_mismatch' } });
+    expect(f.rows.get(automationId)?.templateVersion).toBe(revision);
+  });
+
+  it('seals the new report destination classification when enabling an edited named Workflow', async () => {
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const writesToChat = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } });
+    const f = fixture(fresh);
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+    const added = await actions.add({ lifetimeSession: { sessionId: 'session-one' }, project,
+      workflow, trigger: { ...trigger, enabled: false } });
+    const { automationId, revision } = added.set;
+    expect(f.rows.get(automationId)?.executionRecipe).toMatchObject({
+      workflow: { t: 'plain', v: { reportOnly: true } },
+    });
+    f.replaceDefinition(writesToChat);
+    const enabled = await actions.update({ automationId, triggerId: added.triggerId,
+      expectedRevision: revision, patch: { enabled: true } },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(enabled.set.triggers[0]?.enabled).toBe(true);
+    expect(f.rows.get(automationId)?.executionRecipe).not.toHaveProperty('workflow.v.reportOnly');
+  });
+
+  it('retains the chosen computer for a report-only Session schedule until the origin Project is named', async () => {
+    const f = fixture();
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+    const destination = { machineId: 'machine-two', directory: '/second-workspace' };
+    const lifetimeSession = { sessionId: 'origin-session' };
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const added = await actions.add({ lifetimeSession, project: destination,
+      target: { kind: 'inline', definition: fresh }, trigger });
+    expect(added.set).toMatchObject({ scopeSessionId: lifetimeSession.sessionId, project: destination, context: { reportOnly: true },
+      triggers: [{ schedule: trigger.schedule }] });
+    const { automationId, revision } = added.set;
+    const updated = await actions.update({ automationId, triggerId: added.triggerId,
+      expectedRevision: revision, patch: { enabled: false } });
+    expect((await actions.list({ lifetimeSession })).sets).toMatchObject([
+      { automationId, project: destination, triggers: [{ enabled: false }] },
+    ]);
+    const moved = await actions.update({ automationId, triggerId: added.triggerId,
+      expectedRevision: updated.set.revision, patch: { project } });
+    expect(moved.set).toMatchObject({ automationId, project });
+    expect(moved.set.context?.reportOnly).toBe(true);
+    expect(f.rows.size).toBe(1);
+  });
+
+  it('moves a Bot report schedule to a saved cloud preset and back to an own computer', async () => {
+    const f = fixture();
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      readAccountMode: async () => 'plain',
+      readPresetOwner: async () => ({ kind: 'account', accountId: 'owner' }),
+      resolveSession: async () => ({ project, nativeGoalOwner: false }),
+    });
+    const destination = { machineId: 'machine-two', directory: '/second-workspace' };
+    const cloud = { directory: '~' as const, sessionPlacement: {
+      kind: 'preset' as const, homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'preset-one',
+    } };
+    const lifetimeSession = { sessionId: 'origin-session', onComplete: { kind: 'originating_session' as const } };
+    const report = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      defaults: { conversation: { kind: 'fresh' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      blocks: [{ kind: 'step', id: 'report', name: 'Write the report', input: [],
+        document: { text: 'Write notes.md', references: [], attachments: [] },
+        result: { kind: 'text' }, reportFile: { name: 'notes.md', mimeType: 'text/markdown' } }],
+    });
+    const saved = await actions.add({ lifetimeSession, project, target: { kind: 'inline', definition: report }, trigger });
+    const { automationId, revision } = saved.set;
+    const moved = await actions.update({ automationId, expectedRevision: revision, patch: { project: cloud },
+      termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(moved.set).toMatchObject({ automationId, scopeSessionId: lifetimeSession.sessionId, project: cloud,
+      context: { reportOnly: true, onComplete: lifetimeSession.onComplete }, triggers: [{ schedule: trigger.schedule }] });
+    expect(f.rows.get(automationId)?.assignments).toEqual([]);
+
+    const [reopened] = (await actions.list({ lifetimeSession: { sessionId: lifetimeSession.sessionId } })).sets;
+    expect(reopened).toMatchObject({ automationId, revision: moved.set.revision, project: cloud });
+    await actions.update({ automationId, expectedRevision: reopened!.revision, patch: { project: destination } });
+    expect((await actions.list({ lifetimeSession: { sessionId: lifetimeSession.sessionId } })).sets).toMatchObject([{ automationId, project: destination,
+      context: { reportOnly: true, onComplete: lifetimeSession.onComplete }, triggers: [{ schedule: trigger.schedule }] }]);
+    expect(f.rows.get(automationId)?.assignments).toMatchObject([{ machineId: destination.machineId, enabled: true }]);
+    expect(f.rows.size).toBe(1);
+  });
+
+  it('saves a scheduled Repeat in the Project of the picked Session', async () => {
+    const f = fixture();
+    const executionSessionId = 'execution-session';
+    const selectedProject = { machineId: 'machine-two', directory: '/selected-workspace' };
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async (id) => ({
+        project: id === executionSessionId ? selectedProject : project,
+        nativeGoalOwner: false,
+      }),
+    });
+    const target = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: {
+        kind: 'existing_session', sessionId: executionSessionId, machineId: selectedProject.machineId,
+      } },
+    });
+    const lifetimeSession = { sessionId: 'origin-session', onComplete: { kind: 'originating_session' as const } };
+    const added = await actions.add({ lifetimeSession, project,
+      target: { kind: 'inline', definition: target }, trigger, repeatResult: true });
+
+    expect(added.set).toMatchObject({
+      scopeSessionId: lifetimeSession.sessionId,
+      project: selectedProject,
+      context: { onComplete: lifetimeSession.onComplete },
+    });
+    expect(added.set.context).not.toHaveProperty('reportOnly');
+  });
+
+  it('admits a Session Agent saving a fresh Workflow on another reachable computer without opening the origin there', async () => {
+    const f = fixture();
+    const caller = ownCaller;
+    const seen: string[] = [];
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }),
+      resolveMaterializer: async () => ({ effects: {
+        resolveTargetAvailability: async (_step, { sessionIds }) => {
+          seen.push(...sessionIds);
+          return sessionIds.length === 0;
+        },
+      } }),
+    });
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const destination = { machineId: 'machine-two', directory: '/workspace' };
+    const added = await actions.add({ lifetimeSession: { sessionId: 'session-one' },
+      project: destination, target: { kind: 'inline', definition: fresh }, trigger }, caller);
+    expect(added.set).toMatchObject({ scopeSessionId: 'session-one', project: destination });
+    expect(seen).toEqual([]);
+  });
+
+  it('refuses remote Session schedules that write to a Session in a stored Workflow', async () => {
+    const saved = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } });
+    const f = fixture(saved);
+    const boundary = f.executor(createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) }));
+    expect(await boundary.execute('workflow.trigger.add', {
+      lifetimeSession: { sessionId: 'origin-session' }, project: { machineId: 'machine-two', directory: '/workspace' },
+      workflow, trigger,
+    }, { surface: 'ui', authority: 'present_user', actionsSettings: triggerAdmissionWaiver }))
+      .toMatchObject({ ok: false, errorCode: 'invalid_input', details: { code: 'session_trigger_project_mismatch' } });
+    expect(f.rows.size).toBe(0);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('refuses cloud presets for Session schedules in %s mode', async mode => {
+    const f = fixture();
+    const preset = { directory: '~' as const, sessionPlacement: {
+      kind: 'preset' as const, homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'preset-one',
+    } };
+    const readPresetOwner = async () => ({ kind: 'account' as const, accountId: 'owner' });
+    const boundary = f.executor(createWorkflowTriggerActions({ ...f.deps, readAccountMode: async () => mode,
+      readPresetOwner, resolveSession: async () => ({ project, nativeGoalOwner: false }) }));
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const result = await boundary.execute('workflow.trigger.add', {
+      lifetimeSession: { sessionId: 'origin-session' }, project: preset,
+      target: { kind: 'inline', definition: fresh }, trigger,
+      ...(mode === 'plain' ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
+    }, { surface: 'ui', authority: 'present_user', actionsSettings: triggerAdmissionWaiver });
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_input', details: { code: 'session_trigger_project_mismatch' } });
+    expect(f.rows.size).toBe(0);
   });
 
   it('keeps the watched Session independent from habit lifetime and refuses mismatched execution placement', async () => {
@@ -6911,6 +7457,12 @@ describe('workflow trigger Automation composition', () => {
         { automationId: saved.set.automationId, triggerId: 'other-trigger' },
         { automationId: 'deleted-schedule', triggerId },
       ])).resolves.toEqual([{ automationId: saved.set.automationId, triggerId, file: 'nightly.yaml' }]);
+      // A Run started by hand names no trigger; an ordinary workflow has no file to name.
+      await expect(actions.readScheduledRepositoryFiles([
+        { automationId: saved.set.automationId, triggerId: null },
+        { automationId: ordinary.set.automationId, triggerId: null },
+        { automationId: 'deleted-schedule', triggerId: null },
+      ])).resolves.toEqual([{ automationId: saved.set.automationId, triggerId: null, file: 'nightly.yaml' }]);
       const unavailable = { automationId: saved.set.automationId, health: 'source_unavailable',
         target: { kind: 'workflow', ref: repository }, project: checkout, sourceUnavailableCode: code };
       await expect(actions.list({ scope: 'account_all' }, caller)).resolves.toMatchObject({ sets: expect.arrayContaining([
@@ -7097,7 +7649,286 @@ describe('workflow trigger Automation composition', () => {
     expectDeclaredActionOutput('workflow.trigger.remove', await actions.remove({ automationId: added.set.automationId, triggerId: added.triggerId! }));
     expect((await actions.list({ lifetimeSession: { sessionId: 'session-one' } })).sets[0]?.triggers).toEqual([]);
   });
-  it('preserves the reviewed fixed Action when the Account authorizes its first Session-lifetime schedule', async () => {
+  it('reviews the exact Connected Account owner and operand before writing a weekly schedule', async () => {
+    const actionId = 'happier.sentry/actions/sentry/scan-issues';
+    const account = { service: { pluginId: 'happier.sentry', localId: 'sentry' }, accountId: 'sentry-account' };
+    const sourceRead = { v: 1, instance: { instance: { sourceInstanceId: account.accountId }, binding: { account } }, page: { kind: 'initial', limit: 3 } };
+    const otherAccount = { ...account, accountId: 'second-sentry-account' };
+    const otherRead = { ...sourceRead, instance: { instance: { sourceInstanceId: otherAccount.accountId },
+      binding: { account: otherAccount } } };
+    const { definition: source, inputs } = buildSessionWorkSuggestionTargetV1({
+      sessions: [{ sessionId: 'source-session', itemId: 'fix-reconciliation' }, { sessionId: 'bot-session', itemId: 'review' }],
+      sources: [{ actionId, sourceRead }, { actionId, sourceRead: otherRead }],
+    });
+    const f = fixture(source);
+    const owner = 'owner';
+    const connectedAccount = { account, ownerAccountId: owner };
+    const requestedProject = { machineId: project.machineId, directory: project.directory };
+    let selectedOwner: string | null = owner;
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      nativeAccount: { accountId: 'machine-custodian', serverId: 'home', isCurrent: async () => true },
+      resolveSession: async (id, caller) => {
+        if (caller?.runtimeAccountId !== owner || !['bot-session', 'source-session'].includes(id)) {
+          throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        }
+        return { project, nativeGoalOwner: false };
+      },
+      resolveMaterializer: async (target, caller) => {
+        expect(target).toMatchObject(requestedProject);
+        return { effects: {
+          resolveTargetAvailability: async () => true,
+          readActionContract: async id => id === actionId ? { inputSchema: { type: 'object' }, outputSchema: {}, secretInputPaths: [] } : null,
+          readFixedReadConnectedAccount: async requested => {
+            expect(requested.actionId).toBe(actionId);
+            if (JSON.stringify(requested.input) === JSON.stringify(sourceRead)) return connectedAccount;
+            expect(requested.input).toEqual(otherRead);
+            if (selectedOwner === null || selectedOwner !== caller?.runtimeAccountId) {
+              throw Object.assign(new Error('selection withdrawn'), { code: 'plugin_host_access_resource_not_selected' });
+            }
+            return { account: otherAccount, ownerAccountId: owner };
+          },
+        } };
+      },
+    });
+    const cli = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: owner, serverId: 'home', actionRequestId: 'review-connected-weekly' } as const;
+    const present = { ...cli, surface: 'ui' } as const;
+    let approval: ApprovalRequest | null = null;
+    const executor = f.executor(actions, {
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'workflow.trigger.add': { approvalRequiredSurfaces: ['cli'] },
+          'workflow.trigger.update': { approvalRequiredSurfaces: ['cli'] } } }),
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'weekly-approval' }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverId === 'home'
+        && origin.accountId === owner && origin.caller.kind === 'host',
+    });
+    const lifetimeSession = { sessionId: 'bot-session' };
+    const target = { kind: 'inline', definition: source } as const;
+    const request = { fixedReadReview: { lifetimeSession, target, inputs } };
+    const result = await executor.execute('workflow.trigger.list', request, cli);
+    const expected = { steps: [
+      { actionId: 'session.work_state.get', input: { sessionId: 'bot-session' }, connectedAccount: null },
+      { actionId: 'session.work_state.get', input: { sessionId: 'source-session' }, connectedAccount: null },
+      { actionId, input: otherRead, connectedAccount: { account: otherAccount, ownerAccountId: owner } },
+      { actionId, input: sourceRead, connectedAccount },
+    ] };
+    expect(result).toMatchObject({ ok: true, result: { sets: [], fixedReadReview: expected } });
+    const trigger = { kind: 'schedule', enabled: true,
+      schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'Europe/Amsterdam' } } as const;
+    const add = { lifetimeSession, target, trigger, inputs, actionApproval: 'automatic' } as const;
+    selectedOwner = null;
+    await expect(executor.execute('workflow.trigger.add', { ...add, fixedReadReview: expected }, present))
+      .resolves.toMatchObject({ ok: false, errorCode: 'plugin_host_access_resource_not_selected' });
+    selectedOwner = owner;
+    expect(f.rows.size).toBe(0);
+    const review = WorkflowTriggerListResultV1Schema.parse(result.ok && result.result).fixedReadReview;
+    expect(await executor.execute('workflow.trigger.add', { ...add, fixedReadReview: review }, cli))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    await executor.execute('approval.request.decide', { artifactId: 'weekly-approval', decision: 'approve' }, present);
+    expect(ApprovalRequestV2Schema.parse(approval).execution).toMatchObject({ ok: true });
+    const row = [...f.rows.values()][0];
+    const recipe = row?.executionRecipe;
+    if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the trigger to retain the review');
+    expect(AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.workflow.v).actionApprovals?.[0]?.operation)
+      .toMatchObject({ approvedBy: { accountId: owner }, parent: { actionId: 'workflow.trigger.add', input: { fixedReadReview: expected } } });
+    selectedOwner = 'another-person';
+    await expect(executor.execute('workflow.trigger.list', { fixedReadReview: { automationId: row?.id, triggerId: row?.triggers[0]!.id } }, cli))
+      .resolves.toMatchObject({ ok: false, errorCode: 'plugin_host_access_resource_not_selected' });
+  });
+
+  it('refuses to arm a guest weekly schedule whose approved account requires their own computer', async () => {
+    const actionId = 'test.source/actions/source/read';
+    const account = { service: { pluginId: 'test.source', localId: 'source' }, accountId: 'requester-sign-in' };
+    const requester = 'requester';
+    const computer = { accountId: 'friend', installationId: 'friend-install', installationXWingPublicKey: 'friend-key' };
+    const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: requester, serverId: 'home', actionRequestId: 'guest-weekly-schedule' } as const;
+    const sessionId = 'requester-session';
+    const { definition: source, inputs } = buildSessionWorkSuggestionTargetV1({
+      sessions: [{ sessionId, itemId: 'review' }], sources: [{
+        actionId, sourceRead: { v: 1, instance: { instance: { sourceInstanceId: account.accountId }, binding: { account } }, page: { kind: 'initial' } },
+      }],
+    });
+    const f = fixture(source);
+    const host = createAccountWorkflowTriggerActions({
+      automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
+      newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+        material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+          material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) } }),
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) }),
+      nativeAccount: { accountId: requester, serverId: 'home', isCurrent: async () => true },
+      resolveSession: async (id, context) => {
+        if (id !== sessionId || context?.runtimeAccountId !== requester) throw new Error('Expected the requester’s Session');
+        return { project, nativeGoalOwner: false };
+      },
+      resolveMaterializer: async (_target, context) => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => id === actionId ? { inputSchema: { type: 'object' }, outputSchema: {}, secretInputPaths: [] } : null,
+        readFixedReadConnectedAccount: async () => context?.runtimeAccountId === requester ? { account, ownerAccountId: requester } : null,
+      } }),
+      workflowRequesterCustody: { retire: async () => {}, retain: async (scope, options) => {
+        const access = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: requester, accountEncryptionMode: 'e2ee',
+          scopedStart: options?.readKeptWorkflow !== undefined,
+          machine: { accessClass: 'full', access: { custodian: { accountId: computer.accountId, displayName: 'Friend' },
+            role: 'use', accessState: 'ready', resourceMode: 'e2ee', sessionStart: 'scoped' } } });
+        if (access !== 'deliver' || scope.machineId !== project.machineId || !options?.readKeptWorkflow) {
+          throw new Error('Expected the shared computer to ask for the held schedule');
+        }
+        await options.readKeptWorkflow(computer, async start => {
+          const { fixedReadAccounts } = readArmedWorkflowSignInNeedsV1(start);
+          const [fixedReadAccount] = fixedReadAccounts ?? [];
+          if (!fixedReadAccount) throw new Error('Expected the schedule to carry its approved account');
+          expect(fixedReadAccount).toEqual(account);
+          // The credential boundary reports the export owner's refusal and keeps the sign-in unopened.
+          const refusal = readPersonalConnectedAccountSessionRefusalV1({ directExport: {
+            contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, personalSessionOwnMachineOnly: true,
+          } }, false);
+          return { accounts: [{ account: fixedReadAccount, credentialRevision: null }],
+            signIns: WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{ account: fixedReadAccount, content: { refusal } }] }) };
+        }, async id => id === sessionId ? new Uint8Array(32).fill(4) : null);
+      } },
+    });
+    const executor = f.executor(host);
+    const lifetimeSession = { sessionId };
+    const target = { kind: 'inline', definition: source } as const;
+    const preview = await executor.execute('workflow.trigger.list', { fixedReadReview: { lifetimeSession, target, inputs } }, caller);
+    expect(preview).toMatchObject({ ok: true, result: { fixedReadReview: { steps: [
+      expect.anything(), { actionId, connectedAccount: { account, ownerAccountId: requester } },
+    ] } } });
+    const trigger = { kind: 'schedule', enabled: true,
+      schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'Europe/Amsterdam' } } as const;
+    const { fixedReadReview } = WorkflowTriggerListResultV1Schema.parse(preview.ok && preview.result);
+    await expect(executor.execute('workflow.trigger.add', { lifetimeSession, target, trigger, inputs, actionApproval: 'automatic', fixedReadReview }, caller))
+      .resolves.toMatchObject({ ok: false, errorCode: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, details: { service: account.service } });
+    expect(f.rows.size).toBe(0);
+  });
+
+  it('reviews only the exact Session read before saving and reopening a private weekly schedule', async () => {
+    const targetFor = (sessionId: string) => buildSessionWorkSuggestionTargetV1({
+      sessions: [{ sessionId, itemId: 'fix-reconciliation' }], sources: [],
+    });
+    const { definition: source, inputs } = targetFor('source-session');
+    const f = fixture(source);
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      nativeAccount: { accountId: 'machine-custodian', serverId: 'home', isCurrent: async () => true },
+      resolveSession: async (id, caller) => {
+        if (caller?.runtimeAccountId !== 'owner' || !['bot-session', 'source-session', 'other-session'].includes(id)) {
+          throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        }
+        return { project, nativeGoalOwner: false };
+      },
+    });
+    let approval: ApprovalRequest | null = null;
+    const executor = f.executor(actions, {
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'workflow.trigger.add': { approvalRequiredSurfaces: ['cli'] },
+          'workflow.trigger.update': { approvalRequiredSurfaces: ['cli'] } } }),
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'weekly-approval' }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverId === 'home'
+        && origin.accountId === 'owner' && origin.caller.kind === 'host',
+    });
+    const cli = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'owner', serverId: 'home', actionRequestId: 'review-weekly-enrollment' } as const;
+    const lifetimeSession = { sessionId: 'bot-session' };
+    const target = { kind: 'inline', definition: source } as const;
+    const requestedReview = { fixedReadReview: { lifetimeSession, target, inputs } };
+    const review = await executor.execute('workflow.trigger.list', requestedReview, cli);
+    if (!review.ok) throw new Error(JSON.stringify(review));
+    expect(review).toMatchObject({ ok: true, result: { sets: [], fixedReadReview: {
+      steps: [{ actionId: 'session.work_state.get', input: { sessionId: 'source-session' }, connectedAccount: null }],
+    } } });
+    expect(await executor.execute('workflow.trigger.list', requestedReview, { ...cli, runtimeAccountId: 'another-person' }))
+      .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(await executor.execute('workflow.trigger.list', { fixedReadReview: {
+      ...requestedReview.fixedReadReview, inputs: targetFor('foreign-session').inputs,
+    } }, cli)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    const fixedReadReview = WorkflowTriggerListResultV1Schema.parse(review.result).fixedReadReview;
+    expect(f.rows.size).toBe(0);
+    const add = { lifetimeSession, target,
+      trigger: { kind: 'schedule', enabled: true,
+        schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'Europe/Amsterdam' } },
+      inputs, actionApproval: 'automatic', fixedReadReview } as const;
+    const approve = (caller: Omit<typeof cli, 'actionRequestId'> & { actionRequestId: string }) => executor.execute('approval.request.decide',
+      { artifactId: 'weekly-approval', decision: 'approve' }, { ...caller, surface: 'ui' });
+
+    expect(await executor.execute('workflow.trigger.add', { ...add, inputs: targetFor('other-session').inputs },
+      { ...cli, actionRequestId: 'review-mismatched' })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    await approve({ ...cli, actionRequestId: 'review-mismatched' });
+    expect(ApprovalRequestV2Schema.parse(approval).execution).toMatchObject({ ok: false, errorCode: 'approval_required' });
+    expect(f.rows.size).toBe(0);
+
+    const { fixedReadReview: _review, ...unenriched } = add;
+    const proposed = { ...cli, actionRequestId: 'weekly-enrollment-through-approval' };
+    const withoutPreview = { ...unenriched, lifetimeSession: { sessionId: 'source-session' } };
+    expect(await executor.execute('workflow.trigger.add', withoutPreview, proposed))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(ApprovalRequestV2Schema.parse(approval).actionArgs).not.toHaveProperty('fixedReadReview');
+    expect([...f.rows.values()].find(row => row.scopeSessionId === 'source-session')).toBeUndefined();
+    await approve(proposed);
+    expect(ApprovalRequestV2Schema.parse(approval).execution).toMatchObject({ ok: true });
+    const approvedRow = [...f.rows.values()].find(row => row.scopeSessionId === 'source-session');
+    expect(approvedRow?.triggers[0]?.enabled).toBe(true);
+    const approvedRecipe = approvedRow?.executionRecipe;
+    if (approvedRecipe?.v !== 2 || approvedRecipe.workflow.t !== 'plain') throw new Error('Expected the approved Workflow recipe');
+    expect(AutomationStoredWorkflowDefinitionV2ReadSchema.parse(approvedRecipe.workflow.v).actionApprovals).toEqual([{
+      triggerId: approvedRow?.triggers[0]?.id,
+      operation: {
+        parent: { actionId: 'workflow.trigger.add', input: WorkflowTriggerAddRequestV1Schema.parse(withoutPreview) },
+        approvedBy: { accountId: 'owner' },
+        steps: [{ actionId: 'session.work_state.get', input: { sessionId: 'source-session' } }],
+      },
+    }]);
+
+    const uiActions = createWorkflowTriggerActions({ ...f.deps,
+      nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true },
+      resolveSession: async () => ({ project, nativeGoalOwner: false }),
+    });
+    const unreviewed = { ...cli, surface: 'ui' as const, actionRequestId: 'unreviewed-weekly-enrollment' };
+    expect(await f.executor(uiActions).execute('workflow.trigger.add',
+      { ...unenriched, lifetimeSession: { sessionId: 'other-session' } }, unreviewed)).toMatchObject({ ok: true });
+    expect([...f.rows.values()].find(row => row.scopeSessionId === 'other-session')?.triggers[0]?.enabled).toBe(true);
+
+    expect(await executor.execute('workflow.trigger.add', add, cli))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    await approve(cli);
+    expect(ApprovalRequestV2Schema.parse(approval).execution).toMatchObject({ ok: true });
+    const row = [...f.rows.values()].find(row => row.scopeSessionId === lifetimeSession.sessionId);
+    const triggerId = row?.triggers[0]?.id;
+    if (!row || !triggerId) throw new Error('Expected the reviewed weekly schedule');
+    const automationId = row.id;
+    const disable = await actions.update({ automationId, triggerId, expectedRevision: row.templateVersion,
+      patch: { enabled: false } }, cli);
+    expect(disable.set.triggers[0]?.enabled).toBe(false);
+    const retainedReview = await executor.execute('workflow.trigger.list', { fixedReadReview: { automationId, triggerId } }, cli);
+    expect(retainedReview).toMatchObject({ ok: true, result: { sets: [], fixedReadReview } });
+    if (!retainedReview.ok) throw new Error('Expected the reopened fixed read review');
+    const reenable = { automationId, triggerId, expectedRevision: disable.set.revision,
+      patch: { enabled: true, actionApproval: 'automatic' },
+      fixedReadReview: WorkflowTriggerListResultV1Schema.parse(retainedReview.result).fixedReadReview } as const;
+    const reopen = { ...cli, actionRequestId: 'review-weekly-reenable' };
+    expect(await executor.execute('workflow.trigger.update', reenable, reopen))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(f.rows.get(automationId)?.triggers[0]?.enabled).toBe(false);
+    await approve(reopen);
+    expect(ApprovalRequestV2Schema.parse(approval).execution).toMatchObject({ ok: true });
+    const saved = f.rows.get(automationId)?.executionRecipe;
+    expect(f.rows.get(automationId)?.triggers[0]?.enabled).toBe(true);
+    if (saved?.v !== 2 || saved.workflow.t !== 'plain') throw new Error('Expected the reviewed Workflow recipe');
+    expect(AutomationStoredWorkflowDefinitionV2ReadSchema.parse(saved.workflow.v).actionApprovals).toEqual([{
+      triggerId,
+      operation: {
+        parent: { actionId: 'workflow.trigger.update', input: reenable },
+        approvedBy: { accountId: 'owner' },
+        steps: [{ actionId: 'session.work_state.get', input: { sessionId: 'source-session' } }],
+      },
+    }]);
+  });
+  it('preserves the reviewed fixed Action when the Account enables and re-enables its Session-lifetime schedule', async () => {
     const source = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
       inputs: [{ name: 'selectedSession', valueType: 'string', required: true }],
       blocks: [{ kind: 'action', id: 'check', actionId: 'session.status.get',
@@ -7111,7 +7942,8 @@ describe('workflow trigger Automation composition', () => {
     let approval: ApprovalRequest | null = null;
     const executor = f.executor(actions, {
       readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
-        actions: { 'workflow.trigger.add': { approvalRequiredSurfaces: ['cli'] } } }),
+        actions: { 'workflow.trigger.add': { approvalRequiredSurfaces: ['cli'] },
+          'workflow.trigger.update': { approvalRequiredSurfaces: ['cli'] } } }),
       approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'scoped-approval' }; },
       approvalsGet: async () => approval,
       approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
@@ -7140,6 +7972,34 @@ describe('workflow trigger Automation composition', () => {
       triggerId: row?.triggers[0]?.id,
       operation: {
         parent: { actionId: 'workflow.trigger.add', input: request },
+        approvedBy: { accountId: 'owner' },
+        steps: [{ actionId: 'session.status.get', input: { sessionId: 'selected-source-session' } }],
+      },
+    }]);
+
+    const automationId = row?.id;
+    const triggerId = row?.triggers[0]?.id;
+    if (!row || !automationId || !triggerId) throw new Error('Expected the saved Session schedule');
+    const disabled = await actions.update({ automationId, triggerId, expectedRevision: row.templateVersion,
+      patch: { enabled: false } }, cli);
+    expect(disabled.set.triggers[0]?.enabled).toBe(false);
+    const reenable = { automationId, triggerId, expectedRevision: disabled.set.revision,
+      patch: { enabled: true, actionApproval: 'automatic' } } as const;
+    const replayCaller = { ...cli, actionRequestId: 'review-session-schedule-reenable' };
+    expect(await executor.execute('workflow.trigger.update', reenable, replayCaller))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(f.rows.get(automationId)?.triggers[0]?.enabled).toBe(false);
+    await executor.execute('approval.request.decide', { artifactId: 'scoped-approval', decision: 'approve' },
+      { ...replayCaller, surface: 'ui' });
+    const reenabled = ApprovalRequestV2Schema.parse(approval);
+    expect(reenabled.execution, JSON.stringify(reenabled.execution)).toMatchObject({ ok: true });
+    expect(f.rows.get(automationId)?.triggers[0]?.enabled).toBe(true);
+    const saved = f.rows.get(automationId)?.executionRecipe;
+    if (saved?.v !== 2 || saved.workflow.t !== 'plain') throw new Error('Expected the re-enabled Workflow recipe');
+    expect(AutomationStoredWorkflowDefinitionV2ReadSchema.parse(saved.workflow.v).actionApprovals).toEqual([{
+      triggerId,
+      operation: {
+        parent: { actionId: 'workflow.trigger.update', input: reenable },
         approvedBy: { accountId: 'owner' },
         steps: [{ actionId: 'session.status.get', input: { sessionId: 'selected-source-session' } }],
       },
@@ -7204,14 +8064,17 @@ describe('workflow trigger Automation composition', () => {
     } })).toMatchObject({ automationId: added.set.automationId, deleted: true });
     expect(f.rows.has(added.set.automationId)).toBe(false);
   });
-  it('refuses native Keep going for humans and agents and never accepts caller placement', async () => {
+  it('refuses native Keep going and alternate placement for workflows that write to their Session', async () => {
     const { deps, rows } = fixture();
     const actions = createWorkflowTriggerActions({ ...deps, resolveSession: async () => ({ project, nativeGoalOwner: true }) });
     for (const caller of [undefined, ownCaller]) {
       await expect(actions.add({ lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'workflow', ref: 'builtin:keep-going' }, trigger }, caller))
         .rejects.toMatchObject({ code: 'native_goal_owner' });
     }
-    const unauthorizedPlacement = { lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'inline' as const, definition }, trigger,
+    const writesToOrigin = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } });
+    const unauthorizedPlacement = { lifetimeSession: { sessionId: 'session-one' },
+      target: { kind: 'inline' as const, definition: writesToOrigin }, trigger,
       project: { machineId: 'elsewhere', directory: '/elsewhere' } };
     await expect(actions.add(unauthorizedPlacement)).rejects.toMatchObject({ code: 'invalid_input',
       details: { code: 'session_trigger_project_mismatch' } });

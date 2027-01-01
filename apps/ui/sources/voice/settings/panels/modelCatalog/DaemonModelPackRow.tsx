@@ -6,6 +6,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
+import { supportsRecordedVoiceHandsFree } from '@/voice/runtime/input/WebVadController';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
@@ -107,7 +108,7 @@ export function DaemonModelPackRow(props: Readonly<{
             ? t('settingsVoice.local.models.defaultSubtitle')
             : canPromoteToDefault
                 ? t('settingsVoice.local.models.setDefaultSubtitle')
-                : installed && row.kind === 'stt_sherpa' && !row.canSetDefault
+                : installed && row.kind === 'stt_sherpa' && !row.canSetDefault && !supportsRecordedVoiceHandsFree()
                     ? t('settingsVoice.local.models.withoutHandsFree')
                     : null;
     // A missing model's Download already says it is missing; a failed one keeps its state beside Retry.

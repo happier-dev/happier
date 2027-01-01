@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -31,7 +32,11 @@ import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
 import { createNativeRunHappierMcpBridge } from '@/agent/runtime/bridges/executionRun/nativeRunHappierMcpBridge';
 import { admitAgentNativeMcpPlacementForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import {
+    REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1,
+    REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1,
+    type ActionId,
+} from '@happier-dev/protocol/actions/actionIds';
 import { writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -150,7 +155,7 @@ it.each(['signed Action', 'claimed Workflow'] as const)(
             approvalContext: { ...approvalContext, workspaceWrites: 'deny' }, isOccurrenceCurrent, readActiveTurnAdmissionWitness: witness,
         }, actionExecutor: executor, async invokeContributedAction() { throw new Error('No contributed Action is expected'); } });
         const mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), actions, exec },
-            signal, placement, directory: homeDir, machineId: 'machine', readPermission: () => ({ mode: 'default', witness: witness() }) });
+            signal, placement, directory: homeDir, machineId: 'machine', runId: 'run', readPermission: () => ({ mode: 'default', witness: witness() }) });
         onTestFinished(async () => { controller.abort(); await mcp.dispose(); });
         return (actionId: ActionId, input: unknown) => callSessionMcpTool({ source: 'happier', toolName: 'action_execute',
             args: { actionId, input }, sessionContext: mcp.readContext() });
@@ -300,28 +305,38 @@ it.each([
         sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.example.test',
         pluginActionExecutionOwner: 'current_process',
         actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
-    const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', runtimeAccountId,
-        machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'machine',
-            installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
-        verifyMachineAdmissionCurrent: async () => true,
-        ...(allowed === 'requester' ? { externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
-            token: 'home-verified-root', binding: { accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
-                serverIdentityId: 'srv_home', machineId: 'machine', installationId: 'installation', actionId: 'review.new_round',
-                requestId: 'guest-round', target: { kind: 'machine', machineId: 'machine' }, accountEncryptionMode: 'plain',
-                admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43) } }) } : {}) };
     // Home HTTP is the boundary: an owner-credential Review read is the first record effect of a new round.
     const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: { error: 'not_found' } });
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 404, data: { error: 'not_found' } });
-    const result = await executor.execute('review.new_round', { reviewId: 'owner-review' }, context);
-    const homeCalls = [...get.mock.calls, ...post.mock.calls];
-    if (allowed === 'requester') {
-        // The requester's own signed authority is Home's to decide; only installed credentials are withheld.
-        expect(result).not.toMatchObject({ errorCode: 'review_comment_account_custody_denied' });
-        expect(homeCalls.flatMap(call => JSON.stringify(call.at(-1) ?? null).includes(token) ? [call[0]] : [])).toEqual([]);
-    } else if (allowed) expect(homeCalls.length, JSON.stringify(result)).toBeGreaterThan(0);
-    else {
-        expect(homeCalls.map(call => [call[0], (call.at(-1) as { headers?: unknown } | undefined)?.headers])).toEqual([]);
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+    for (const [actionId, input] of [
+        ['review.new_round', { reviewId: 'owner-review' }],
+        [REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, {
+            reviewId: 'owner-review', roundOrdinal: 1, reviewerId: 'tester', baseUrl: 'https://comparison.example.test',
+        }],
+        [REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1, { reviewId: 'owner-review', roundOrdinal: 1, reviewerId: 'tester' }],
+    ] as const) {
+        const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', runtimeAccountId,
+            machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'machine',
+                installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+            ...(allowed === 'requester' ? { externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
+                token: 'home-verified-root', binding: { accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+                    serverIdentityId: 'srv_home', machineId: 'machine', installationId: 'installation', actionId,
+                    requestId: 'guest-review-action', target: { kind: 'machine', machineId: 'machine' }, accountEncryptionMode: 'plain',
+                    admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43) } }) } : {}) };
+        get.mockClear();
+        post.mockClear();
+        const result = await executor.execute(actionId, input, context);
+        const homeCalls = [...get.mock.calls, ...post.mock.calls];
+        if (allowed === 'requester') {
+            // The requester's own signed authority is Home's to decide; only installed credentials are withheld.
+            expect(result).not.toMatchObject({ errorCode: 'review_comment_account_custody_denied' });
+            expect(homeCalls.flatMap(call => JSON.stringify(call.at(-1) ?? null).includes(token) ? [call[0]] : [])).toEqual([]);
+        } else if (allowed) expect(homeCalls.length, JSON.stringify(result)).toBeGreaterThan(0);
+        else {
+            expect(homeCalls.map(call => [call[0], (call.at(-1) as { headers?: unknown } | undefined)?.headers])).toEqual([]);
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+        }
     }
 });
 
@@ -421,7 +436,7 @@ it('keeps host Review services on their captured Home with refreshed Account cre
         expect(String(input)).toBe(`${serverApiUrl}/v1/features/authenticated`);
         expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${current?.token}`);
         return Response.json(FeaturesResponseSchema.parse({ features: {},
-            capabilities: { serverIdentity: { serverIdentityId } } }));
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } }));
     });
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
         reads.push({ url: String(url), authorization: config?.headers?.Authorization });
@@ -488,7 +503,7 @@ it('opens Review records with admitted requester custody on an installed custodi
         featureAccounts.add(bearer === `Bearer ${requester.token}` ? requesterId
             : bearer === `Bearer ${installed.token}` ? custodianId : 'unknown');
         return Response.json(FeaturesResponseSchema.parse({ features: {},
-            capabilities: { serverIdentity: { serverIdentityId } } }));
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } }));
     });
     bindApiSessionSocketMock(socket.io, createApiSessionSocketStub());
     const reviewReads: string[] = [];
@@ -550,7 +565,11 @@ it('opens Review records with admitted requester custody on an installed custodi
   }));
 
 it('allows a guest-owned Workflow step to run review.prepare_round and review.settle_round under guest custody on a shared Machine while refusing cross-person and custodian borrowing', () =>
-  withConfiguredDaemonTestHome({ prefix: 'guest-workflow-review-custody-', machineId: 'machine' }, async ({ homeDir }) => {
+  withConfiguredDaemonTestHome({
+    prefix: 'guest-workflow-review-custody-',
+    machineId: 'machine',
+    env: { HAPPIER_ACTIVE_SERVER_ID: 'home', HAPPIER_SERVER_URL: 'https://home.example.test' },
+  }, async ({ homeDir }) => {
     const issueToken = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const guestToken = issueToken('guest');
     const custodianToken = issueToken('custodian');

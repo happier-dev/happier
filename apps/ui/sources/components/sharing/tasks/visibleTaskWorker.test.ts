@@ -110,6 +110,24 @@ describe('Task worker projection', () => {
 });
 
 describe('Working Task page', () => {
+    it.each([
+        ['shows whoever owns the Session of a Task nobody was asked to take', 'open'],
+        ['keeps it closed for a reader without access to that Session', 'closed'],
+        ['doesn’t call it closed while the Home doesn’t answer', 'unread'],
+    ] as const)('%s', async (_, kind) => {
+        const scope = await prepareViewer();
+        const claim = { sessionId: 'agent-worker' };
+        const session = createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: claim.sessionId, serverId: scope.serverId, access: createSessionAccessFixture('view'),
+        })).session;
+        homes.answer(scope.serverId, '/v2/sessions/agent-worker', kind === 'open' ? { body: { session: { ...session, ownerAccountId: 'sam' } } }
+            : kind === 'closed' ? { status: 404, body: { error: 'Session not found' } } : { status: 503, body: { error: 'service_unavailable' } });
+        const { useTaskWorker } = await import('./useTaskWorker');
+        const hook = await renderHook(() => useTaskWorker({ scope, claim }));
+        await vi.waitFor(() => expect(hook.getCurrent()).toEqual(kind === 'closed' ? { kind }
+            : { kind, session: { serverId: scope.serverId, sessionId: claim.sessionId } }));
+    });
+
     it('closes on a revocation and opens again on a grant through the same mounted viewer', async () => {
         const { readVisibleTaskWorker } = await import('./visibleTaskWorker');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');

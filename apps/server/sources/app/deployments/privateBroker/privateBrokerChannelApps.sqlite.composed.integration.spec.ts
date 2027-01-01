@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { z } from 'zod/mini';
 import nacl from 'tweetnacl';
 
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { PluginWebSocketClose, PluginWebSocketConnection } from '@happier-dev/cli-common/plugins/http';
 
 import { BROKER_OAUTH_CALLBACK_PATH_V1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
@@ -346,6 +347,11 @@ it('delivers an installed Discord guild message through the Home and confines th
         const slackRoute = await db.pluginWebhookRoute.findUniqueOrThrow({ where: { opaqueRouteId: 'broker-slack-ingress' } });
         expect(slackRoute).toMatchObject({ id: oldSlackRoute.id, currentCredentialId: null, previousCredentialId: null });
         expect(await db.pluginWebhookCredential.findMany({ where: { routeId: slackRoute.id } })).toEqual([]);
+        // Happier Cloud with leftover bot values still connects Discord through the private service.
+        Object.assign(process.env, {
+            HAPPIER_CANONICAL_SERVER_URL: HAPPIER_CLOUD_ORIGIN, HAPPIER_ALWAYS_ON_DISCORD_APPLICATION_ID: applicationId,
+            HAPPIER_ALWAYS_ON_DISCORD_BOT_TOKEN: 'leftover-bot-token', HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET: 'leftover-secret',
+        });
         const installed = await enroll(DISCORD_HOME_GATEWAY_CONTRIBUTION, 'https://discord.com', { target: guildTarget });
         const { installerUserId, ...binding } = installed.answer.json().installation;
         expect(installerUserId).toBe(installer);

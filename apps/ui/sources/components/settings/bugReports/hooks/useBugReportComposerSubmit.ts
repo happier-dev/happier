@@ -1,10 +1,11 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { Modal } from '@/modal';
 import { BugReportSubmitOutputSchema } from '@happier-dev/protocol/actions/specs/bugReport';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { clearBugReportUserActionTrail, recordBugReportUserAction } from '@/utils/system/bugReportActionTrail';
@@ -108,7 +109,7 @@ export function useBugReportComposerSubmit(input: Readonly<{
         }
         throw new Error(executed.error);
       }
-      if (ActionApprovalRequestCreatedResultSchema.safeParse(executed.result).success) return;
+      if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(executed.result).success) return;
       const result = BugReportSubmitOutputSchema.parse(executed.result);
 
       if (result.mode === 'fallback') {

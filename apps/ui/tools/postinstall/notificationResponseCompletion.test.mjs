@@ -15,7 +15,10 @@ const emitterPath = 'ios/ExpoNotifications/Notifications/Emitter/EmitterModule.s
 // is compiled unchanged apart from imports; these fakes control OS callbacks.
 const osBoundary = String.raw`
 import Foundation
-public struct UNNotificationPresentationOptions: OptionSet { public let rawValue: Int; public init(rawValue: Int) { self.rawValue = rawValue } }
+@objc public final class UNNotificationPresentationOptions: NSObject, ExpressibleByArrayLiteral {
+  public typealias ArrayLiteralElement = UNNotificationPresentationOptions
+  public required init(arrayLiteral elements: UNNotificationPresentationOptions...) { super.init() }
+}
 public struct UNNotificationActionOptions: OptionSet, Hashable { public let rawValue: Int; public init(rawValue: Int) { self.rawValue = rawValue }; public static let foreground = Self(rawValue: 1) }
 public enum UIBackgroundFetchResult { case noData }
 public typealias UIBackgroundTaskIdentifier = Int
@@ -37,14 +40,18 @@ public final class UIApplication {
 }
 public struct UNNotificationAction: Hashable { public let identifier: String; public let options: UNNotificationActionOptions }
 public struct UNNotificationCategory: Hashable { public let identifier: String; public let actions: [UNNotificationAction] }
-public final class UNNotificationContent { public let categoryIdentifier: String; init(_ category: String) { categoryIdentifier = category } }
-public final class UNNotificationRequest { public let content: UNNotificationContent; init(_ category: String) { content = UNNotificationContent(category) } }
-public final class UNNotification { public let request: UNNotificationRequest; init(_ category: String) { request = UNNotificationRequest(category) } }
-public final class UNNotificationResponse { public let notification: UNNotification; public let actionIdentifier: String; init(_ action: String, category: String = "permission") { notification = UNNotification(category); actionIdentifier = action } }
+public final class UNNotificationContent: NSObject { public let categoryIdentifier: String; init(_ category: String) { categoryIdentifier = category; super.init() } }
+public final class UNNotificationRequest: NSObject { public let content: UNNotificationContent; init(_ category: String) { content = UNNotificationContent(category); super.init() } }
+public final class UNNotification: NSObject { public let request: UNNotificationRequest; init(_ category: String) { request = UNNotificationRequest(category); super.init() } }
+public final class UNNotificationResponse: NSObject { public let notification: UNNotification; public let actionIdentifier: String; init(_ action: String, category: String = "permission") { notification = UNNotification(category); actionIdentifier = action; super.init() } }
 public let UNNotificationDefaultActionIdentifier = "default"
 public let UNNotificationDismissActionIdentifier = "dismiss"
-public protocol UNUserNotificationCenterDelegate: AnyObject {}
-public final class UNUserNotificationCenter {
+@objc public protocol UNUserNotificationCenterDelegate: NSObjectProtocol {
+  @objc optional func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void)
+  @objc optional func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void)
+  @objc optional func userNotificationCenter(_ center: UNUserNotificationCenter, openSettingsFor notification: UNNotification?)
+}
+public final class UNUserNotificationCenter: NSObject {
   static let instance = UNUserNotificationCenter()
   public static func current() -> UNUserNotificationCenter { instance }
   public weak var delegate: UNUserNotificationCenterDelegate?
@@ -81,6 +88,13 @@ public extension Module { var appContext: String? { nil } }
 public struct NotificationRecord {
   init(from notification: UNNotification) {}
   func toDictionary(appContext: String?) -> [String: Any] { [:] }
+}
+public final class Mutex<Value> {
+  private var value: Value
+  public init(_ value: Value) { self.value = value }
+  public func withLock<Result>(_ body: (inout Value) throws -> Result) rethrows -> Result {
+    try body(&value)
+  }
 }
 public struct NotificationResponseRecord {
   let response: UNNotificationResponse
@@ -221,6 +235,30 @@ manager.userNotificationCenter(center, didReceive: UNNotificationResponse("allow
 drain()
 expect(completed == 7 && observer.background.count == 2, "OS background denial must fail closed without executing JavaScript")
 expect(pendingResponses().isEmpty, "Denied background execution must not replay")
+
+final class ChainedDelegate: NSObject, UNUserNotificationCenterDelegate {
+  let answers: Bool
+  var callbackCount = 0
+  init(answers: Bool) { self.answers = answers }
+  @objc func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+    if answers {
+      callbackCount += 1
+      completionHandler()
+    }
+  }
+}
+let answeringDelegate = ChainedDelegate(answers: true)
+center.delegate = answeringDelegate
+manager.installAsNotificationCenterDelegate()
+var answeringCompletionCount = 0
+manager.userNotificationCenter(center, didReceive: UNNotificationResponse(UNNotificationDefaultActionIdentifier), withCompletionHandler: { answeringCompletionCount += 1 })
+expect(answeringDelegate.callbackCount == 1 && answeringCompletionCount == 1, "A chained delegate that answers must complete Apple's callback exactly once")
+let silentDelegate = ChainedDelegate(answers: false)
+center.delegate = silentDelegate
+manager.installAsNotificationCenterDelegate()
+var silentCompletionCount = 0
+manager.userNotificationCenter(center, didReceive: UNNotificationResponse(UNNotificationDefaultActionIdentifier), withCompletionHandler: { silentCompletionCount += 1 })
+expect(silentDelegate.callbackCount == 0 && silentCompletionCount == 1, "A chained delegate that does not answer must still complete Apple's callback exactly once")
 print("NATIVE_COMPLETION_EXPIRATION_AND_FOREGROUND_CONTRACT_PASS")
 `;
 

@@ -1,8 +1,11 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { bindManagedRunStartV1, projectManagedAgentStartActionInputV1, readManagedAcquireRunStartV1, readManagedAcquireSessionStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { MANAGED_HOME_CREATION_PATH_V1, ManagedHomeCreationOutputV1Schema } from '@happier-dev/protocol/machines/managed/homeCreationV1';
@@ -11,7 +14,9 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptio
 import { readManagedMachine } from '@/machines/managed/readManagedMachine';
 import type { finishOwnCreationSetup } from './managedCreationSetup';
 
-/** The Home keeps a Run only for an Account without encryption. This computer's own sign-in decides that, not the Home's word. */
+const homeCreationAnswer = answerReader(ManagedHomeCreationOutputV1Schema);
+
+/** The Home keeps a Session or Run only for an Account without encryption. This computer's own sign-in decides that, not the Home's word. */
 async function refuseEncryptedAccount({ credentials, serverHttpBaseUrl, signal }: HomeCreationHost): Promise<ActionExecuteFailure | null> {
   const errorCode = 'account_mode_downgrade_unverified';
   try {
@@ -32,22 +37,30 @@ type HomeCreationHost = Pick<Parameters<typeof finishOwnCreationSetup>[0], 'cred
  * Run has the id of the press as well, so an App that is still open joins it.
  */
 export async function finishHomeCreation(input: HomeCreationHost & Readonly<{
-  finishSetup(requestId: string): Promise<ActionExecuteFailure | null>;
+  finishSetup(requestId: string): ReturnType<typeof finishOwnCreationSetup>;
 }>): Promise<void> {
   const { credentials, serverHttpBaseUrl, homeId, machineId, signal, isCurrent } = input;
   const post = async (settled?: Readonly<{ requestId: string; errorCode?: string }>) => {
     const { data } = await axios.post<unknown>(`${serverHttpBaseUrl.replace(/\/+$/, '')}${MANAGED_HOME_CREATION_PATH_V1}`,
       { homeId, machineId, ...(settled ? { settled } : {}) },
       { headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` }, signal });
-    return ManagedHomeCreationOutputV1Schema.parse(data).creation;
+    return (settled ? ManagedHomeCreationOutputV1Schema : homeCreationAnswer).parse(data).creation;
   };
   const creation = await post();
   if (!creation) return;
   const { managedId, requestId, agentStart, projectFiles } = creation;
-  let failure = await input.finishSetup(requestId);
+  const setup = await input.finishSetup(requestId);
   signal.throwIfAborted();
+  let { failure } = setup;
+  if (!setup.homeCreation && !agentStart) {
+    if (failure && isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) {
+      throw Object.assign(new Error(failure.errorCode), { code: failure.errorCode });
+    }
+    if (failure) await post({ requestId, errorCode: failure.errorCode });
+    return;
+  }
+  if (!failure && agentStart) failure = await refuseEncryptedAccount(input);
   const runStart = readManagedAcquireRunStartV1(agentStart);
-  if (!failure && runStart) failure = await refuseEncryptedAccount(input);
   if (!failure && runStart) {
     const { input: start, project } = bindManagedRunStartV1(runStart, { homeId, managedId, machineId });
     const { originSessionId } = runStart;
@@ -59,7 +72,7 @@ export async function finishHomeCreation(input: HomeCreationHost & Readonly<{
       target: { kind: 'machine', machineId, project }, credentials, serverHttpBaseUrl, serverIdentityId: homeId,
       authority: 'account_automation', isCurrent, signal });
     // An approval the person's settings ask for is not a Run yet; the App they pressed in can still start it itself.
-    failure = !started.ok ? started : ActionApprovalRequestCreatedResultSchema.safeParse(started.result).success
+    failure = !started.ok ? started : ActionApprovalRequestCreatedResultAnswerSchema.safeParse(started.result).success
       ? { ok: false, errorCode: 'approval_required', error: 'approval_required' } : null;
   }
   const sessionStart = readManagedAcquireSessionStartV1(agentStart);

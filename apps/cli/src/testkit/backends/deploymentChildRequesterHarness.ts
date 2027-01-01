@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { prepareRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -9,21 +9,23 @@ import { DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1, deployment
     isDeploymentChildRootActionIdV1, type DeploymentChildRpcV1, type ExternalActionMachineRpcExecutionV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol';
 import { createDeploymentCandidatePublicationV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema,
     projectDeploymentPreparationAdmissionV1, projectDeploymentNativeAdmissionV1,
-    isDeploymentDomainNativeAdmissionV1, isDeploymentDomainDnsNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    isDeploymentDomainNativeAdmissionV1, isDeploymentDomainDnsNativeAdmissionV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, sealExternalActionRequestV2, createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildHttpProofV1, type HostReviewedChildPolicyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { socketRpcCodec } from '@happier-dev/sync-client';
+import { sealExternalActionRequesterAccountContextV1, type ExternalActionRequesterAccountContextPurposeV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { createExternalActionMachineRpcExecution } from '@/api/externalActionExecutionAuthorization';
-import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
+import { createMachineContentCodec, type MachineContentEncryptionContext } from '@/api/machine/machineStoredContent';
 import * as installationStore from '@/daemon/identity/store';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import type { AccountSettingsContentEnvelope } from '@/settings/accountSettings/accountSettingsCache';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
@@ -35,6 +37,41 @@ export interface DeploymentChildRequesterPacket {
     params: JsonValue;
     originalActionEnvelope: ExternalActionRequestEnvelope;
     externalActionExecution: ExternalActionMachineRpcExecutionV1;
+}
+
+type PrepareInstalledRequester = typeof prepareInstalledRequesterAccountActionContext;
+
+interface DeploymentChildRequesterHarness {
+    bob: StoredCredentials;
+    ann: StoredCredentials;
+    receivingCredentials: StoredCredentials;
+    receiver: ReturnType<typeof installationKeyPairFixture>;
+    controller: ReturnType<typeof installationKeyPairFixture>;
+    installed: NonNullable<ReturnType<typeof installationStore.readInstallationIdentityIfExistsSync>>;
+    secret: Uint8Array<ArrayBuffer>;
+    machineKey: ReturnType<typeof deriveAccountMachineKeyFromRecoverySecret>;
+    job: DeploymentChildRpcV1;
+    root: ExternalActionExecutionAuthorizationV1;
+    envelope: ExternalActionRequestEnvelope;
+    purpose: Extract<ExternalActionRequesterAccountContextPurposeV1, { kind: 'machine_rpc' }> & Readonly<{
+        method: typeof RPC_METHODS.DAEMON_DEPLOYMENT_CHILD;
+        params: DeploymentChildRpcV1;
+        recipient: Readonly<{ machineId: string; installationId: string }>;
+    }>;
+    sealed: ExternalActionExecutionAuthorizationV1;
+    packet: DeploymentChildRequesterPacket;
+    receiverEncryption: MachineContentEncryptionContext;
+    receiverContent: SocketRpcContent;
+    currentness: AccountEncryptionCurrentnessResponse;
+    settingsContent: AccountSettingsContentEnvelope;
+    profileId: string;
+    homeIdentityId: string;
+    serverHttpBaseUrl: string;
+    setCurrent(value: boolean): void;
+    prepare(
+        signal?: AbortSignal,
+        receivingAdmission?: Parameters<PrepareInstalledRequester>[0]['receivingAdmission'],
+    ): Promise<NonNullable<Awaited<ReturnType<PrepareInstalledRequester>>>>;
 }
 
 export async function createDeploymentChildRequesterHarness(options: Readonly<{
@@ -55,16 +92,16 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     switchedAccount?: true;
     source?: Readonly<{ id: string; revision: number }>;
     receivingIdentity?: Readonly<{ machineId: string; installationId: string; homeIdentityId: string }>;
-}> = {}) {
+}> = {}): Promise<DeploymentChildRequesterHarness> {
     const encryptionMode = options.encryptionMode ?? 'e2ee';
     const serverHttpBaseUrl = options.serverHttpBaseUrl ?? 'https://requester-home.test';
     const profileId = options.profileId ?? 'home-profile';
     const homeIdentityId = options.receivingIdentity?.homeIdentityId ?? 'srv_archive_home';
     const machineId = options.receivingIdentity?.machineId ?? 'receiver';
-    const receiver = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
-    const controller = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(72));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(71));
+    const controller = installationKeyPairFixture(new Uint8Array(32).fill(72));
     const installed = { version: 1 as const, installationId: options.receivingIdentity?.installationId ?? 'receiver-installation', createdAt: 1,
-        publicKey: Buffer.from(receiver.publicKey).toString('base64url'), privateKey: Buffer.from(receiver.secretKey).toString('base64url') };
+        publicKey: Buffer.from(receiver.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(receiver.secretKey).toString('base64url') };
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installed);
     const secret = new Uint8Array(32).fill(73);
@@ -178,7 +215,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
         currentness, settingsContent, profileId, homeIdentityId, serverHttpBaseUrl,
         setCurrent(value: boolean) { current = value; },
         async prepare(signal?: AbortSignal,
-            receivingAdmission?: Parameters<typeof prepareInstalledRequesterAccountActionContext>[0]['receivingAdmission']) {
+            receivingAdmission?: Parameters<PrepareInstalledRequester>[0]['receivingAdmission']) {
             const prepared = await prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose,
                 deploymentChildExecution: packet, machineId: job.machineId, serverId: profileId, serverHttpBaseUrl,
                 verifyServiceMoveChildCurrent: async () => current,

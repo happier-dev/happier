@@ -2,10 +2,13 @@ import * as React from 'react';
 import { resolveLaunchProfilePlacementDirectoryIntentV1 } from '@happier-dev/protocol/profiles/launchPreferencesV1';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 
+import { TakeOutCross } from '@/components/settings/levels/LeveledSettingRow';
 import { DropdownMenu, type DropdownMenuProps, type DropdownMenuSelection } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachineRemoved';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -123,6 +126,7 @@ export function SetupPlacementDirectoryField(props: Readonly<{
     placement: PlacementPreference;
     onChange: (placement: PlacementPreference) => void;
     inputTestID: string;
+    icon?: React.ReactNode;
     subtitle?: string;
     placeholder?: string;
 }>) {
@@ -131,6 +135,7 @@ export function SetupPlacementDirectoryField(props: Readonly<{
     const label = t('profiles.launchPlacement.directory');
     return <Item
         title={label}
+        icon={props.icon}
         subtitle={props.subtitle}
         accessoryLayout="adaptive"
         showChevron={false}
@@ -153,17 +158,24 @@ export function SlimProfilePlacementFields(props: Readonly<{
     checkout: CheckoutPreference;
     onPlacementChange: (value: PlacementPreference) => void;
     onCheckoutChange: (value: CheckoutPreference) => void;
+    /** A Preset lists only what it sets: the Machine with its folder, and the checkout, each once it is set or added. */
+    machineShown: boolean;
+    checkoutShown: boolean;
+    onCheckoutTakeOut: () => void;
+    /** A page whose rows stand without glyphs (a new Preset). */
+    plain?: boolean;
 }>) {
     const [placementOpen, setPlacementOpen] = React.useState(false);
-    const [checkoutOpen, setCheckoutOpen] = React.useState(false);
     const { label: _label, missing, ...placementMenu } = useSetupPlacementMenu({
         placement: props.placement, inheritedLabel: t('profilesPage.usesDefaults'), serverId: props.serverId,
         offersAsk: true, onChange: props.onPlacementChange, testID: 'profile-slim-placement',
     });
     const pinned = fixedOf(props.placement);
+    const lead = (icon: React.ReactNode) => props.plain ? undefined : icon;
     const folderNote = props.folderChanged ? t('profilesPage.folderChangedInNewSession') : undefined;
 
     return <ItemGroup title={t('profilesPage.placeSection')}>
+        {props.machineShown ? <>
         <DropdownMenu
             {...placementMenu}
             open={placementOpen}
@@ -173,35 +185,31 @@ export function SlimProfilePlacementFields(props: Readonly<{
             rowKind="item"
             itemTrigger={{
                 title: t('machine.machineGroup'),
+                icon: lead(<Icon name="laptop" />),
                 subtitle: missing ? t('machine.removedMachine') : pinned ? undefined : folderNote,
                 field: { quietValue: placementMenu.selectedId === NONE, invalid: missing },
                 showSelectedSubtitle: false,
                 itemProps: { testID: 'profile-slim-placement' },
             }}
         />
-        <SetupPlacementDirectoryField placement={props.placement} onChange={props.onPlacementChange}
-            subtitle={folderNote} inputTestID="profile-slim-placement-directory" />
-        <DropdownMenu
-            open={checkoutOpen}
-            onOpenChange={setCheckoutOpen}
-            variant="selectable"
-            showCategoryTitles={false}
-            rowKind="item"
-            selectedId={props.checkout ?? NONE}
-            itemTrigger={{
-                title: t('profiles.launchCheckout.title'),
-                field: { quietValue: props.checkout === undefined },
-                showSelectedSubtitle: false,
-                itemProps: { testID: 'profile-slim-checkout' },
-            }}
-            items={[
-                { id: NONE, title: t('profilesPage.usesDefaults') },
-                { id: 'reuse_workspace', title: t('profiles.launchCheckout.reuseWorkspace') },
-                { id: 'create_worktree', title: t('profiles.launchCheckout.createWorktree') },
-                { id: 'ask', title: t('profiles.launchCheckout.ask') },
+        {/* Without a chosen Machine there is no folder row, so the Machine's row is the last and draws no line. */}
+        {pinned ? <SetupPlacementDirectoryField placement={props.placement} onChange={props.onPlacementChange}
+            icon={lead(<Icon name="folder" />)} subtitle={folderNote} inputTestID="profile-slim-placement-directory" /> : null}
+        </> : null}
+        {props.checkoutShown ? <SegmentedChoiceItem
+            testID="profile-slim-checkout"
+            testIDPrefix="profile-slim-checkout"
+            icon={lead(<Icon name="git-branch" />)}
+            title={t('profiles.launchCheckout.title')}
+            titleMeta={<TakeOutCross testID="profile-slim-checkout.takeOut" at="title" name={t('profiles.launchCheckout.title')}
+                onPress={props.onCheckoutTakeOut} />}
+            options={[
+                { id: 'reuse_workspace', label: t('profiles.launchCheckout.reuseWorkspace') },
+                { id: 'create_worktree', label: t('profiles.launchCheckout.createWorktree') },
+                { id: 'ask', label: t('profiles.launchCheckout.ask') },
             ]}
-            onSelect={id => props.onCheckoutChange(
-                id === 'reuse_workspace' || id === 'create_worktree' || id === 'ask' ? id : undefined)}
-        />
+            value={props.checkout ?? null}
+            onChange={props.onCheckoutChange}
+        /> : null}
     </ItemGroup>;
 }

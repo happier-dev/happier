@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { buildPromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { readApprovalProfileCatalogInvalidation, type ApprovalProfileCatalogInvalidation } from '@/settings/profiles/approvalProfileCatalogInvalidation';
@@ -6,7 +7,7 @@ import { createAccountEncryptionCurrentnessObservation, projectAccountEncryption
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { readAccountE2eeCustodyForToken } from '@/persistence';
 import { admitCliReportedAccountMode } from './accountModeAdmission';
-import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { EphemeralUpdateSchema, updateContainerAnswer } from '@happier-dev/protocol/updates';
 import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionState, type ManagedConnectionSupervisor, type ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { fetchAccountEncryptionCurrentnessFromServer, AccountEncryptionCurrentnessUnavailableError } from './accountEncryptionCurrentness';
 import { readAccountEncryptionCurrentnessFromAttempt, recordAccountEncryptionCurrentnessInAttempt, runWithAccountEncryptionCurrentnessAttempt } from './accountEncryptionCurrentnessAttempt';
@@ -26,6 +27,8 @@ import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protoc
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, readAccountIdentitiesChangeV1 } from '@happier-dev/protocol/changes';
 import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { fetchPendingSessionFollowReceivers } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
+
+const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 export type RunFollowAvailability = Extract<RunFollowOriginalV1['source'], { kind: 'execution_run' }>
     | Readonly<{ kind: 'reconnected' }> | Readonly<{ kind: 'machine'; machineId: string }>;
@@ -227,6 +230,15 @@ export function readObservedAccountEncryptionCurrentness(scope: Readonly<{
     if (observed) return readAdmittedObservation(observed, scope, () => observed.read(scope.signal));
     const connectedHeld = admittedConnectedCurrentness(scope);
     return connectedHeld ? connectedHeld.read(scope.signal) : null;
+}
+
+/** Reuse the installed Account's existing live observation without opening another feed. */
+export function readObservedHomeSessionDefaults(scope: Readonly<{
+    token: string; serverBaseUrl: string; signal?: AbortSignal;
+}>, homeId: string, read: Parameters<ReadHomeSessionDefaults>[1]): ReturnType<ReadHomeSessionDefaults> | null {
+    const observed = admittedObservation(scope);
+    return observed ? readAdmittedObservation(observed, scope, () =>
+        observed.readHomeSessionDefaults(scope.token, homeId, read, scope.signal)) : null;
 }
 
 /** Borrow the existing live fact through the authenticated credential without initiating a read. */
@@ -913,7 +925,7 @@ function createObservation(scope: Scope): SharedObservation {
                 const body = raw && typeof raw === 'object' && 'body' in raw ? raw.body : null;
                 if (body && typeof body === 'object' && 't' in body) {
                     if (body.t === 'account-change') {
-                        const parsed = UpdateContainerSchema.safeParse(raw);
+                        const parsed = updateContainerAnswer.safeParse(raw);
                         const wake = parsed.success && parsed.data.body.t === 'account-change' ? parsed.data.body : undefined;
                         if (!wake || (!wake.changeKinds?.length || wake.changeKinds.includes('account'))
                             && (!wake.entityIds?.length || wake.entityIds.some(isHomeSessionDefaultsChange))) {
@@ -941,12 +953,12 @@ function createObservation(scope: Scope): SharedObservation {
                                 ? parsed.data.seq : undefined);
                         }
                     } else if (body.t === 'update-account' && 'id' in body && body.id === scope.accountId && 'settingsV2' in body) {
-                        publishSettings({ kind: 'settings', update: UpdateContainerSchema.safeParse(raw).success ? body.settingsV2 : undefined });
+                        publishSettings({ kind: 'settings', update: updateContainerAnswer.safeParse(raw).success ? body.settingsV2 : undefined });
                     } else if (body.t === 'account-settings-changed') {
-                        publishSettings({ kind: 'hint', version: UpdateContainerSchema.safeParse(raw).success && 'settingsVersion' in body ? body.settingsVersion : undefined });
+                        publishSettings({ kind: 'hint', version: updateContainerAnswer.safeParse(raw).success && 'settingsVersion' in body ? body.settingsVersion : undefined });
                     } else if (body.t === 'update-machine' && 'daemonState' in body && machineAvailableListeners.size) {
                         // A peer can already be online when it publishes its daemon state and addresses.
-                        const parsed = UpdateContainerSchema.safeParse(raw);
+                        const parsed = updateContainerAnswer.safeParse(raw);
                         if (parsed.success && parsed.data.body.t === 'update-machine' && parsed.data.body.daemonState?.value != null) {
                             for (const listener of machineAvailableListeners) listener(parsed.data.body.machineId);
                         }
@@ -969,7 +981,7 @@ function createObservation(scope: Scope): SharedObservation {
                 if (!isActive() || !connected || !transport.isConnected()) return;
                 if (!raw || typeof raw !== 'object' || !('type' in raw)) return;
                 if (raw.type === 'machine-activity' && (machineAvailableListeners.size || runAvailabilityListeners.size)) {
-                    const parsed = EphemeralUpdateSchema.safeParse(raw);
+                    const parsed = ephemeralReader.safeParse(raw);
                     if (parsed.success && parsed.data.type === 'machine-activity' && parsed.data.active) {
                         for (const listener of machineAvailableListeners) listener(parsed.data.id);
                         if (parsed.data.reconnected === true) publishRunAvailability({ kind: 'machine', machineId: parsed.data.id });
@@ -977,7 +989,7 @@ function createObservation(scope: Scope): SharedObservation {
                     return;
                 }
                 if (raw.type === 'execution-run-updated' && runAvailabilityListeners.size) {
-                    const parsed = EphemeralUpdateSchema.safeParse(raw);
+                    const parsed = ephemeralReader.safeParse(raw);
                     if (parsed.success && parsed.data.type === 'execution-run-updated') {
                         const update = parsed.data;
                         if ('sessionId' in update && typeof update.sessionId === 'string' && update.run && typeof update.run === 'object'
@@ -989,7 +1001,7 @@ function createObservation(scope: Scope): SharedObservation {
                     }
                 }
                 if (inventoryListeners.size === 0 || raw.type !== 'activity') return;
-                const parsed = EphemeralUpdateSchema.safeParse(raw);
+                const parsed = ephemeralReader.safeParse(raw);
                 if (parsed.success && parsed.data.type === 'activity') {
                     const { id, active, activeAt } = parsed.data;
                     publishInventory({ kind: 'activity', id, active, activeAt });
@@ -1148,21 +1160,35 @@ function createObservation(scope: Scope): SharedObservation {
                 attached = false;
                 feedOwners--;
                 // Wakes are this observer's again; read anything the owner had not handed over.
-                if (feedOwners === 0) syncFollowChanges();
+                if (feedOwners === 0) {
+                    if (!hasFollowDemand()) {
+                        followCursorAcknowledged = false;
+                        invalidateHomeDefaults();
+                    }
+                    syncFollowChanges();
+                }
             };
         },
         consumeOwnedFeedPage(feed) {
-            if (disposed || !connected || !hasFollowDemand()) return;
-            // Already classified through this cursor (the owner caught up from an older checkpoint).
-            if (followCursorAcknowledged && !followSyncPending && feed.nextCursor <= followCursor) return;
-            // Only an exact continuation of this cursor can be classified as-is; anything else reads itself.
-            if (followSyncPending || !followCursorAcknowledged || feed.after !== followCursor) {
-                syncFollowChanges(feed.nextCursor);
-                return;
+            const followDemand = hasFollowDemand();
+            if (disposed || !connected || (!followDemand && feedOwners === 0)) return;
+            if (followDemand) {
+                // Already classified through this cursor (the owner caught up from an older checkpoint).
+                if (followCursorAcknowledged && !followSyncPending && feed.nextCursor <= followCursor) return;
+                // Active Follow readers catch up if this is not an exact continuation.
+                if (followSyncPending || !followCursorAcknowledged || feed.after !== followCursor) {
+                    syncFollowChanges(feed.nextCursor);
+                    return;
+                }
+            } else if (followCursorAcknowledged && feed.after !== followCursor) {
+                // With only the Machine's feed attached, discard any projection that
+                // spanned a gap and use this consumed page as the next live baseline.
+                invalidateHomeDefaults();
             }
             const page = newFollowPageEffects(false);
             classifyFollowPage(feed.changes, page);
             followCursor = feed.nextCursor;
+            followCursorAcknowledged = true;
             publishFollowPageEffects(page);
         },
         subscribeEnvironmentAccess(listener) {
@@ -1244,9 +1270,9 @@ function createObservation(scope: Scope): SharedObservation {
         async readHomeSessionDefaults(token, homeId, readSigned, signal) {
             const callerSignal = signal ?? retirement.signal;
             callerSignal.throwIfAborted();
-            // The signed reader still admits membership on cold or standalone paths.
-            // Only reuse a projection on an already demanded, caught-up exact bearer feed.
-            if (token !== activeToken || !references.has(token) || !connected || !hasFollowDemand()) {
+            // Cold readers still use the Home's membership check. Reuse requires
+            // an already running, caught-up feed for the exact bearer.
+            if (token !== activeToken || !references.has(token) || !connected || (!hasFollowDemand() && feedOwners === 0)) {
                 return await waitForObservation(readSigned(callerSignal), callerSignal);
             }
             const captured = lifetime;

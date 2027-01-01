@@ -18,8 +18,7 @@ const request = {
   protocol: 'openai-responses',
   initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) },
   target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) },
-  activationSignature: 'A'.repeat(86),
-  installationSignature: 'A'.repeat(86),
+  installationSignature: 'A'.repeat(4_412),
 } as const;
 
 describe('RunnerBrokerReadinessRequestV1', () => {
@@ -35,7 +34,7 @@ describe('RunnerBrokerReadinessRequestV1', () => {
   });
 
   it('returns only the checked binding and canonical safe readiness projection', () => {
-    const { activationSignature: _activationSignature, installationSignature: _installationSignature, v: _v, kind: _kind, ...binding } = request;
+    const { installationSignature: _installationSignature, v: _v, kind: _kind, ...binding } = request;
     const credentialSelectionBinding = { v: 1, resourceId: request.resourceId, brokerMachineId: request.target.machineId, revision: 7,
       application: { agentTargetKey: request.agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'responses', protocol: request.protocol },
       sourceRevision: 'source-revision-7' };

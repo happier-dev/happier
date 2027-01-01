@@ -34,7 +34,8 @@ export type WorkspaceCheckoutEffectContext = Readonly<{
   signal: AbortSignal;
   /** Existing duplex process-service client. The host retains the exact
    * requester owner and currentness; no Account credential crosses here. */
-  connectedAccounts?: Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'materialize'>;
+  connectedAccounts?: Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'materialize'>
+    & Partial<Pick<StablePluginConnectedAccountsOwner, 'listConfiguredAccounts'>>;
   acquireGitHubAppCloneToken?: NonNullable<Parameters<typeof materializeProjectCheckout>[0]['acquireGitHubAppCloneToken']>;
   onEffectsIssued(): void;
 }>;

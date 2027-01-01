@@ -5,7 +5,7 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { SessionIdSchema } from '../idsV1.js';
 import { isAccountScopedBlobCiphertextForKind } from '../../crypto/accountScopedCipherEnvelope.js';
 import { SessionListFilterDaemonRuleV1Schema } from '../listFilter/sessionListFilterV1.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { FollowPolicyV1Schema } from './sessionFollowPolicyV1.js';
 import { FollowReceiverRefV1Schema, type FollowReceiverRefV1 } from './sessionDeliveryMuteV1.js';
 import { SessionFollowFrontierV1Schema } from './sessionFollowFrontierV1.js';
@@ -66,6 +66,7 @@ export const SessionFollowPersonalProgressResponseV1Schema = lazyZodSchema(() =>
   accepted: z.boolean(), alreadyRepresented: z.boolean(),
   reason: z.optional(z.enum(['other_evaluator', 'recovery_unverified'])),
 }).check(z.refine(value => (value.accepted || !value.alreadyRepresented) && (!value.reason || !value.accepted))));
+export const sessionFollowPersonalProgressAnswer = answerReader(SessionFollowPersonalProgressResponseV1Schema);
 export type SessionFollowPersonalProgressResponseV1 = z.infer<typeof SessionFollowPersonalProgressResponseV1Schema>;
 /** Server-owned start of a route, independent of authoring edits and accepted progress. */
 export const SessionFollowRuleInceptionV1Schema = lazyZodSchema(() => z.strictObject({
@@ -122,14 +123,17 @@ export const ListSessionFollowRulesResponseV1Schema = lazyZodSchema(() => z.stri
   sourceRanges: z.optional(SessionFollowRuleSourceRangesV1Schema),
   encryptionMode: z.optional(z.enum(['plain', 'e2ee'])),
 }));
+export const listSessionFollowRulesAnswer = answerReader(ListSessionFollowRulesResponseV1Schema);
 export type ListSessionFollowRulesResponseV1 = z.infer<typeof ListSessionFollowRulesResponseV1Schema>;
 export const GetSessionFollowRuleResponseV1Schema = lazyZodSchema(() => z.strictObject({ rule: z.nullable(SessionFollowRuleV1Schema) }));
+export const getSessionFollowRuleAnswer = answerReader(GetSessionFollowRuleResponseV1Schema);
 export type GetSessionFollowRuleResponseV1 = z.infer<typeof GetSessionFollowRuleResponseV1Schema>;
 export const SetSessionFollowRuleRequestV1Schema = lazyZodSchema(() => z.strictObject({
   receiver: FollowReceiverRefV1Schema, content: SessionFollowRuleContentV1Schema, expectedVersion: z.union([version, z.literal(-1)]),
 }));
 export type SetSessionFollowRuleRequestV1 = z.infer<typeof SetSessionFollowRuleRequestV1Schema>;
 export const SetSessionFollowRuleResponseV1Schema = lazyZodSchema(() => z.strictObject({ rule: SessionFollowRuleV1Schema }));
+export const setSessionFollowRuleAnswer = answerReader(SetSessionFollowRuleResponseV1Schema);
 export type SetSessionFollowRuleResponseV1 = z.infer<typeof SetSessionFollowRuleResponseV1Schema>;
 export const RemoveSessionFollowRuleRequestV1Schema = lazyZodSchema(() => z.strictObject({ receiver: FollowReceiverRefV1Schema, expectedVersion: version }));
 export type RemoveSessionFollowRuleRequestV1 = z.infer<typeof RemoveSessionFollowRuleRequestV1Schema>;

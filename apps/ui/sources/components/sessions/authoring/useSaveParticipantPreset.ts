@@ -35,7 +35,7 @@ export function useSaveParticipantPreset(accountLifetime: ServerAccountScopeLife
             executionTarget: { kind: 'machine', target: draft.executionTarget },
             directoryIntent: draft.directory,
             checkoutCreationDraft: draft.checkoutCreationDraft,
-            editor: { authoredSetup, authoredPlacement: directoryEdited || draft.directory.kind === 'managed', authoredCheckout: Boolean(draft.checkoutCreationDraft) },
+            editor: { authoredSetup, authoredPlacement: directoryEdited || draft.directory.kind !== 'path', authoredCheckout: Boolean(draft.checkoutCreationDraft) },
         });
         if (projected.status === 'unsupported') {
             onRefusal({ status: 'unavailable', reason: projected.reason });

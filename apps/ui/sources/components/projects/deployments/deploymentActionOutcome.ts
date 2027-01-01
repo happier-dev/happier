@@ -28,19 +28,20 @@ export type DeploymentOutcomeController = Readonly<{
   pending: boolean;
   openReview: (() => void) | null;
   retry: () => Promise<void>;
+  reviewAgain?: () => Promise<void>;
   openRecovery: ((destination: DeploymentFailureRecoveryDestinationV1, at?: DeploymentRecoveryTarget) => void) | null;
 }>;
 
 /** Whether the result still has an attention banner on the page that made this press. */
 /** What was pressed, so the outcome names that: a failed backup is neither a setting nor a deployment. */
-export type DeploymentPressCopy = 'deploy' | 'rollback' | 'promote' | 'cancel' | 'domain' | 'domainAdd' | 'domainDns' | 'setting' | DeploymentBackupPress;
+export type DeploymentPressCopy = 'deploy' | 'rollback' | 'promote' | 'cancel' | 'domain' | 'domainAdd' | 'domainDns' | 'setting' | 'check' | DeploymentBackupPress;
 export type DeploymentBackupPress = 'backupRun' | 'backupVerify' | 'backupPrune';
 
 export function hasDeploymentPressAttention(controller: DeploymentOutcomeController,
   copy: DeploymentPressCopy | undefined): boolean {
   switch (controller.outcome?.kind) {
     case 'approval': return controller.pending;
-    case 'started': return copy !== 'cancel' && copy !== 'domain' && copy !== 'domainAdd' && copy !== 'domainDns' && copy !== 'setting';
+    case 'started': return copy !== 'cancel' && copy !== 'domain' && copy !== 'domainAdd' && copy !== 'domainDns' && copy !== 'setting' && copy !== 'check';
     case 'refused': return true;
     default: return false;
   }
@@ -105,7 +106,7 @@ export type DeploymentRefusalReason =
 
 type ReceiptResult =
   | Readonly<{ ok: true; deploymentId?: string; cancellation?: 'pending_controller' }>
-  | Readonly<{ ok: false; error: string; subject?: string; deploymentId?: string; details?: unknown; diagnostic?: unknown;
+  | Readonly<{ ok: false; error: string; subject?: string; deploymentId?: string; details?: unknown; diagnostic?: unknown; signInTeamId?: string;
       failureCause?: ActionExecuteFailure['failureCause']; effectAttempted?: boolean }>;
 
 /** A typed refusal code and the way a person can act on it; the one classifier for every deployment press. */
@@ -132,7 +133,8 @@ export function readDeploymentActionResult(
       ? { kind: 'receipt', deploymentId: result.deploymentId, ...(result.cancellation ? { cancellation: result.cancellation } : {}) }
       : { kind: 'started' };
   const details = result.details !== undefined ? result.details
-    : result.diagnostic !== undefined ? { diagnostic: result.diagnostic } : undefined;
+    : result.diagnostic !== undefined ? { diagnostic: result.diagnostic }
+      : result.signInTeamId !== undefined ? { signInTeamId: result.signInTeamId } : undefined;
   const failure: ActionExecuteFailure = { ok: false, error: result.error, errorCode: result.error,
     details, failureCause: result.failureCause, effectAttempted: result.effectAttempted };
   // Deploy follows existing work; disposition must explain why nothing was removed.
@@ -201,6 +203,7 @@ type DeploymentPressOptions = Readonly<{
   request?: DeploymentRefusalRequestV1;
   signal?: AbortSignal;
   controlKey?: string;
+  reviewAgain?: () => Promise<void>;
 }>;
 
 /**
@@ -244,7 +247,8 @@ export function useDeploymentPress(
   const retry = React.useCallback(async () => {
     if (lastPress.current) await press(lastPress.current, lastOptions.current);
   }, [press]);
-  const banner = createDeploymentOutcomeController(outcome, review, retry);
+  const banner = { ...createDeploymentOutcomeController(outcome, review, retry),
+    reviewAgain: lastOptions.current?.reviewAgain };
   return { running, outcome, reviewPending: banner.pending, press, banner,
     isLastPress: (controlKey: string) => lastOptions.current?.controlKey === controlKey };
 }

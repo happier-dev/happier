@@ -37,7 +37,11 @@ type EventBase = Readonly<{ emittedAtMs: number }> & (
 
 type TurnEventBase = EventBase & Readonly<{ turnId: string }>;
 
+export type OpenCodeRuntimeActivitySnapshot = Pick<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-activity-snapshot' }>,
+  'kind' | 'state' | 'activeCount'>;
+
 export type OpenCodeRuntimeEvent =
+  | (EventBase & OpenCodeRuntimeActivitySnapshot)
   | (EventBase & Omit<Extract<AgentSessionRuntimeEvent, { kind: 'usage-observed' }>, 'sequence' | 'sessionId' | 'emittedAtMs'>)
   | (EventBase & Readonly<{ kind: 'model-catalog-observed' }>)
   | (EventBase & Readonly<{ kind: 'mode-catalog-observed' }>)
@@ -74,6 +78,8 @@ export type OpenCodeRuntimeEvent =
       output: unknown;
       isError?: boolean;
     }>)
+  | (EventBase & Pick<Extract<AgentSessionRuntimeEvent, { kind: 'file-edit' }>,
+      'kind' | 'turnId' | 'sidechainId' | 'editId' | 'path' | 'diff' | 'oldContent' | 'newContent'>)
   | (EventBase & Readonly<{
       kind: 'transcript-user-text';
       localId: string;

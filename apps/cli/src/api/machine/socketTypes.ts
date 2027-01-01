@@ -5,6 +5,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcCancellationPayload } from '@happier-d
 import type { SocketRpcContinuationDeliveryV1Schema, SocketRpcContinuationFrameV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { MACHINE_AUTOMATIC_RESTART_EVENT_V1, type MachineAutomaticRestartReportV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import { MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, type MachinePoolPressureChangeV1, type MachinePoolPressureReplyV1, type MachinePoolPressureWatchV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { ManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialExternalProviderOperationRetireV1, TeamCredentialExternalProviderOperationRetireResponseV1 } from '@happier-dev/protocol/teams';
@@ -20,7 +21,8 @@ import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, type MachineRu
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1,
   type SessionPendingRequesterBootstrapRequestV1, type SessionPendingRequesterBootstrapResponseV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
-import type { SessionPendingExecutionRunEnqueueByMachineRequestV2, SessionPendingExecutionRunEnqueueByMachineResponseV2, ExternalSessionTranscriptInvalidationV1, ExternalSessionSourceUnavailableOccurrenceV1, ActionOperationRevisionEphemeralV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamWireEnvelopeV1, MachineUpdateMetadataRequest, MachineUpdateMetadataResponse, MachineSessionTerminalCaptureRequestV1, MachineSessionTerminalCaptureResponseV1, MachineSessionTerminalFinalizeRequestV1, MachineSessionTerminalFinalizeResponseV1, MachineUpdateOperationProtocolCapabilitiesResponseV1, SessionPendingEnqueueByMachineRequestV1, SessionPendingEnqueueByMachineResponseV1, SessionServerStartIngressRequestV1, SessionServerStartIngressResponseV1, PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol';
+import type { SessionPendingMachineAdmissionRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import type { SessionPendingExecutionRunEnqueueByMachineRequestV2, SessionPendingExecutionRunEnqueueByMachineResponseV2, ExternalSessionTranscriptInvalidationV1, ExternalSessionSourceUnavailableOccurrenceV1, ActionOperationRevisionEphemeralV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamWireEnvelopeV1, MachineUpdateMetadataRequest, MachineUpdateMetadataResponse, MachineSessionTerminalCaptureRequestV1, MachineSessionTerminalCaptureResponseV1, MachineSessionTerminalFinalizeRequestV1, MachineSessionTerminalFinalizeResponseV1, MachineUpdateOperationProtocolCapabilitiesResponseV1, SessionPendingEnqueueByMachineResponseV1, SessionServerStartIngressRequestV1, SessionServerStartIngressResponseV1, PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol';
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
 import type { MachineUpdateStateRequest, MachineUpdateStateResponse } from '@happier-dev/protocol/machines/metadataUpdate';
@@ -32,6 +34,7 @@ import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, type SessionMessageReplyMachineM
 import { DISCUSSION_AGENT_POST_EVENT_V1, type DiscussionAgentApprovedReplayPublicationV1, type DiscussionAgentApprovedReplayResponseV1 } from '@happier-dev/protocol/discussions/api';
 
 export interface ServerToDaemonEvents {
+  [MACHINE_POOL_PRESSURE_WATCH_EVENT_V1]: (policy: MachinePoolPressureWatchV1, ack: (verdict: MachinePoolPressureReplyV1) => void) => void;
   ephemeral: (data: PendingActivationRequestedEphemeralV1 | SessionMessageReplyPendingHintV1) => void;
   update: (data: Update) => void;
   session: (data: SessionBroadcast) => void;
@@ -50,6 +53,7 @@ export interface ServerToDaemonEvents {
 import { SERVICE_DATABASE_FINDING_SOCKET_EVENT } from '@happier-dev/database-protocol';
 
 export interface DaemonToServerEvents {
+  [MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1]: (change: MachinePoolPressureChangeV1) => void;
     [SERVICE_DATABASE_FINDING_SOCKET_EVENT]: (
         request: import('@/daemon/local/services/databaseFindings/serviceDatabaseFindingPublication').ServiceDatabaseFindingPublicationCommand
             | import('@happier-dev/database-protocol').OpenServiceDatabaseFindingPublication,
@@ -70,7 +74,7 @@ export interface DaemonToServerEvents {
     cb: (answer: TeamCredentialExternalProviderOperationRetireResponseV1) => void,
   ) => void;
   'machine-alive': (data: { machineId: string; time: number; workSummaryChanged?: true; managedActivityChanged?: true; managedActivity?: ManagedActivityPresenceV1 }) => void;
-  'execution-run-updated': (data: ExecutionRunMachineActivityV1) => void;
+  'execution-run-updated': (...args: [data: ExecutionRunMachineActivityV1] | [data: ExecutionRunMachineActivityV1, ack: () => void]) => void;
   'session-end': (data: { sid: string; time: number; exit?: any }) => void;
   [ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1]: (data: ActionOperationRevisionEphemeralV1) => void;
   'external-session-transcript-invalidated': (data: ExternalSessionTranscriptInvalidationV1) => void;
@@ -95,7 +99,7 @@ export interface DaemonToServerEvents {
   ) => void;
   [MACHINE_AUTOMATIC_RESTART_EVENT_V1]: (data: MachineAutomaticRestartReportV1, cb: (answer: { ok: boolean }) => void) => void;
   [SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1]: (
-    data: SessionPendingEnqueueByMachineRequestV1,
+    data: SessionPendingMachineAdmissionRequestV1,
     cb: (answer: SessionPendingEnqueueByMachineResponseV1) => void,
   ) => void;
   [SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2]: (

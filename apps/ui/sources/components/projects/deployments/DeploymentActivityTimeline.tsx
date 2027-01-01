@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Timeline, type TimelineItemContent } from '@happier-dev/plugin-ui';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentServerJoinV1 } from '@happier-dev/deployments';
 import type { DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
@@ -51,6 +52,8 @@ export const DeploymentActivityTimeline = React.memo(
   function DeploymentActivityTimeline(
     props: Readonly<{
       receipts: readonly DeploymentActivityReceipt[];
+      /** Names the server an attempt added. */
+      machineNames?: Readonly<Record<string, string | null | undefined>>;
       accountId: string;
       /** The viewer's Account lifetime: other people's names come from the shared profile read under it. */
       lifetime: ServerAccountScopeLifetime | null;
@@ -67,7 +70,7 @@ export const DeploymentActivityTimeline = React.memo(
         }),
       [props.receipts],
     );
-    const { accountId, onOpen, lifetime } = props;
+    const { accountId, onOpen, lifetime, machineNames } = props;
     // Who acted is the receipt's captured actor through the one actor display owner; the requester is audit only.
     const actors = React.useMemo(() => props.receipts.map((receipt) => receipt.actor), [props.receipts]);
     const presentations = useDeploymentActorPresentations({ actors, scope: lifetime?.scope ?? NO_SCOPE,
@@ -79,9 +82,9 @@ export const DeploymentActivityTimeline = React.memo(
         const byYou = deploymentActorIsViewer(receipt.actor, accountId);
         const presentation = presentationById.get(receipt.id);
         const actorName = byYou || !presentation ? null : deploymentActorLabel(presentation, receipt.actor, accountId);
-        return activityContent(receipt, byYou, actorName, onOpen);
+        return activityContent(receipt, byYou, actorName, machineId => machineNames?.[machineId] ?? null, onOpen);
       },
-      [accountId, onOpen, presentationById],
+      [accountId, machineNames, onOpen, presentationById],
     );
     return (
       // The public Timeline on a core page: the app's theme, type roles and icons, as a plugin surface receives them.
@@ -118,6 +121,7 @@ function activityContent(
   byYou: boolean,
   /** Who acted when it isn't the viewer in person (a name, an agent and whose session, a workflow); never guessed. */
   actorName: string | null,
+  machineName: (machineId: string) => string | null,
   onOpen: (id: string) => void,
 ): TimelineItemContent {
   const version = receipt.source
@@ -126,7 +130,7 @@ function activityContent(
   const state = deploymentSettledReceiptState(receipt.state);
   const settled = state === 'succeeded';
   const sentence =
-    byYou && settled && version ? youDid(receipt.operation, version) : null;
+    byYou && settled && version && !readDeploymentServerJoinV1(receipt) ? youDid(receipt.operation, version) : null;
   const lead = deploymentHistoryLead(receipt, receipt.failure);
   const duration = deploymentDurationMs(receipt);
   const detail = [
@@ -159,7 +163,7 @@ function activityContent(
         {/* Actor first in every sentence (dEnvOv refinement 4): the viewer reads "You". */}
         {byYou ? `${t('projects.deployments.overviewStatus.activityYou')} · ` : actorName ? `${actorName} · ` : null}
         {receipt.source
-          ? deploymentReceiptTitle(receipt, version)
+          ? deploymentReceiptTitle(receipt, version, machineName)
           : (receipt.title ?? deploymentStateLabel(state))}
       </Text>
     ),

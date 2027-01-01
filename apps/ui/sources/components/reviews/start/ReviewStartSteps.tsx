@@ -53,6 +53,8 @@ export type ReviewStartStepsProps = Readonly<{
   onWhoDemandChange?: (demanded: boolean) => void;
   /** The subject is a Session, so the step's reviewers may read its transcript as ordinary input. */
   transcriptAvailable: boolean;
+  /** The subject is a saved Document: its text is read, there are no changes. */
+  readsText?: boolean;
   /** The host's composer asks the focus and fills every step without its own, so a lone step asks nothing twice. */
   focusInComposer?: boolean;
   disabled?: boolean;
@@ -62,8 +64,9 @@ export type ReviewStartStepsProps = Readonly<{
 const FOLDED_MARKS = 3;
 const NO_STEP_INDEXES: ReadonlySet<number> = new Set();
 
-function stepTitle(step: ReviewDraftStep): string {
+function stepTitle(step: ReviewDraftStep, readsText = false): string {
   if (isReviewTryItStep(step)) return t('reviewWalkthrough.start.tryIt.title');
+  if (readsText && step.kind !== 'verify') return t('documentReview.readText');
   return t(
     step.kind === 'verify'
       ? 'reviewWalkthrough.start.kindVerify'
@@ -211,6 +214,7 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
           renderWho={props.renderWho}
           renderTryIt={props.renderTryIt}
           transcriptAvailable={props.transcriptAvailable}
+          readsText={props.readsText}
           disabled={props.disabled === true}
         />
       ))}
@@ -259,6 +263,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
     renderWho: ReviewStartStepsProps['renderWho'];
     renderTryIt: ReviewStartStepsProps['renderTryIt'];
     transcriptAvailable: boolean;
+    readsText?: boolean;
     disabled: boolean;
   }>,
 ) {
@@ -505,7 +510,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
             <ReviewLabel>
               {t('reviewWalkthrough.start.step', {
                 n: index + 1,
-                title: stepTitle(step),
+                title: stepTitle(step, props.readsText),
               })}
             </ReviewLabel>
           }

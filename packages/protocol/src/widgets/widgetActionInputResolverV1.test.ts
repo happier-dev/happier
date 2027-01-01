@@ -111,9 +111,9 @@ describe('current Widget field options admission', () => {
     it.each(['main', USAGE_SESSION_WIDGET_AREA])('can save Usage %s followers before the page supplies their runtime values', async area => {
         const definition = { kind: 'builtin' as const, id: 'usage_cost_facts' };
         const descriptor = readBuiltinWidgetDescriptorV1(definition)!;
-        const bindings = Object.fromEntries(descriptor.inputs!.fields.map(field => [
-            field.path, { kind: 'context' as const, slot: field.path },
-        ]));
+        const bindings = Object.fromEntries(descriptor.inputs!.fields
+            .filter(field => field.contextMode === 'follow')
+            .map(field => [field.path, { kind: 'context' as const, slot: field.path }]));
         const request = {
             ref: { surface: { serverId: 'home', accountId: 'viewer',
                 owner: { kind: 'corePage' as const, pageId: 'usage', area, layoutId: 'qa-cost-facts' } },

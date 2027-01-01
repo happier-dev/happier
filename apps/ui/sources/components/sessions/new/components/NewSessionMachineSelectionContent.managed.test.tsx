@@ -1,5 +1,5 @@
 import * as React from 'react';
-import tweetnacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -64,7 +64,7 @@ describe('ordinary managed machine picker demand', () => {
         const exact = createDelegatedManagedPresetFixture({ preset: { id: 'pooled', homeId: 'srv_compute', revision: 2, name: 'Build guest',
             owner: { kind: 'account', accountId }, controller: { machineId: 'host', installationId: 'installation' },
             launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Build guest', choices: {} } },
-            descriptor, custodianAccountId: accountId, installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey, 'base64url') });
+            descriptor, custodianAccountId: accountId, installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(3)).publicKey, 'base64url') });
         const poolId = '6be84651-2df7-4125-aac4-0d093217b198';
         const preset = ManagedMachinePresetV1Schema.parse({ ...exact, controller: undefined, controllerPoolId: poolId });
         harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [preset] } });
@@ -135,7 +135,7 @@ describe('ordinary managed machine picker demand', () => {
         } };
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createDelegatedManagedPresetFixture({ preset: authored,
             descriptor: provisioner.descriptor, custodianAccountId: 'owner',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey, 'base64url') }) } });
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(3)).publicKey, 'base64url') }) } });
         // Only the daemon RPC transport is replaced; the real projected-options
         // owner still validates the declaration, occurrence and returned schema.
         const action = PluginProjectedActionV2Schema.parse({ id: 'options', pluginId: provisioner.contribution.pluginId,

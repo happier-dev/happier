@@ -43,6 +43,32 @@ it('lets a declared read retry a lost Machine reply while preserving its typed c
     expect(project(false)).not.toHaveProperty('retryable');
 });
 
+it.each([
+    ['machine_content_key_unavailable', () => t('machineRequester.keyPending', { machine: t('machine.thisMachineInSentence') })],
+    ['machine_manage_required', () => t('toolView.actionOutcome.cause.machineManageRequired')],
+    ['upstream_unavailable', () => t('ui.pluginUi.actionReadFailed')],
+    ['outcome_unknown', () => t('ui.pluginUi.actionReadFailed')],
+    ['database_connection_unavailable', () => t('approvals.transientFailureTitle')],
+] as const)('says why a retryable read failed (%s)', (errorCode, words) => {
+    const failureCause = { phase: 'machine.rpc', errorClass: 'Error', errorCode, httpStatus: null } as const;
+    const invocation = {
+        status: 'failed', code: 'plugin_action_outcome_unknown', message: 'The Machine Action outcome is unknown',
+        data: { details: { machineId: 'locked-machine' }, failureCause },
+    } as const;
+    const projected = projectPluginActionRejectionV1(
+        createPluginSurfaceActionFailureError(projectClientActionInvocationFailure(invocation, { readOnly: true }, {})),
+        (key, fallback) => fallback ?? key,
+    );
+
+    expect(projected).toMatchObject({
+        status: 'error', code: 'plugin_ui_action_read_failed', retryable: true,
+        details: { machineId: 'locked-machine' }, failureCause,
+    });
+    if (projected.status !== 'error') throw new Error('Expected the projected read failure');
+    expect(presentActionExecutionFailure({ ok: false, errorCode: projected.code, message: projected.message,
+        details: projected.details, failureCause: projected.failureCause }).reason).toBe(words());
+});
+
 it('lets a declared read retry when the Home did not answer, and keeps a write unsettled', () => {
     const failureCause = { phase: 'external_action.http.execute', errorClass: 'TypeError', errorCode: null, httpStatus: null } as const;
     const invocation = { status: 'failed', code: 'outcome_unknown', message: 'outcome_unknown', data: { failureCause } } as const;
@@ -91,6 +117,7 @@ it('keeps the admission comparison detail in the client refusal', () => {
 import { projectPluginActionFailure } from './actionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createPluginSurfaceActionFailurePayload } from './actionFailure';
+import { t } from '@/text';
 
 it('presents the authored unavailable Action refusal with its request ID', () => {
     const result = projectClientActionInvocationFailure({

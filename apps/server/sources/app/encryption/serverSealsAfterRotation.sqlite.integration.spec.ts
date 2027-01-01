@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -58,31 +59,31 @@ describe("Home-written seals after Account recovery key rotation", () => {
         if (!accountBinding) throw new Error("Expected an enrolled Account");
         const { homeId, mlDsa65Pk } = accountBinding.binding;
         const scope = { accountId, machineId: randomUUID(), installationId: randomUUID() };
-        const installationPublicKey = new Uint8Array(tweetnacl.sign.keyPair().publicKey);
+        const installationMlDsa65PublicKey = new Uint8Array(installationKeyPairFixture().publicKey);
         const installationRecipient = await createXWingDraft11Recipient(randomBytes(32));
         const installationXWingPublicKey = new Uint8Array(installationRecipient.publicKey);
         installationRecipient.secretKey.fill(0);
-        const installationEd25519Pk = encodeBase64(installationPublicKey, "base64url");
+        const installationMlDsa65Pk = encodeBase64(installationMlDsa65PublicKey, "base64url");
         const installationXWingPk = encodeBase64(installationXWingPublicKey, "base64url");
         const binding = await signMachineInstallationBindingV1({
-            payload: { v: 1, homeId, ...scope, installationEd25519Pk, installationXWingPk },
+            payload: { v: 1, homeId, ...scope, installationMlDsa65Pk, installationXWingPk },
             recoverySecret: new Uint8Array(32).fill(seed + 12), accountMlDsa65Pk: mlDsa65Pk, randomBytes,
         });
         if (!binding) throw new Error("Expected a signed installation binding");
         await db.machine.create({ data: { id: scope.machineId, accountId, installationId: scope.installationId,
-            metadata: "", installationPublicKey, installationXWingPublicKey, installationBinding: binding } });
+            metadata: "", installationMlDsa65PublicKey, installationXWingPublicKey, installationBinding: binding } });
         const read = (installation?: typeof scope) => inReadSnapshot(async tx =>
             (await readCurrentAccountResourceRecipientsInTx(tx, [accountId], installation)).get(accountId));
         const current = await read(scope);
         if (!current) throw new Error("Expected the Account recipient");
         const { recipient: _recipient, ...record } = current;
         expect(ResourceCurrentAccountRecipientV1Schema.parse(record).installation).toEqual(binding);
-        expect(current.recipientEd25519Pk).not.toBe(installationEd25519Pk);
+        expect(current.recipientEd25519Pk).not.toBe(installationMlDsa65Pk);
         expect((await read())?.installation).toBeUndefined();
         expect((await read({ ...scope, installationId: randomUUID() }))?.installation).toBeUndefined();
         expect((await read({ ...scope, accountId: randomUUID() }))?.installation).toBeUndefined();
 
-        await db.machine.update({ where: { id: scope.machineId }, data: { installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+        await db.machine.update({ where: { id: scope.machineId }, data: { installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         expect((await read(scope))?.installation).toBeUndefined();
     });
 

@@ -7,17 +7,21 @@ import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approva
 import { FILESYSTEM_WRITE_GUARD_ERROR_CODES } from '@happier-dev/protocol/machines/filesystemFailure';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { HappyError } from '@/utils/errors/errors';
+import { readMachineAvailabilityReason, resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { t } from '@/text';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
-import { presentActionExecutionFailure, readRuntimeActionDisabledReason } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeFileOutsideSessionFolder, presentActionExecutionFailure, readRuntimeActionDisabledReason } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeSessionReplyTimeout, readSessionReplyTimeoutDisposition } from '@/sync/ops/actions/sessionReplyTimeoutPresentation';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
+import { isProjectCopyDestinationOccupied } from '@/components/projects/activation/projectCopyDestinationOccupied';
 import { documentShareRefusal } from '@/components/sharing/documents/documentShareRefusal';
 import { readersWithoutKeyLabel } from '@/components/discussions/discussionFailureLabel';
 import { EditionReadersWithoutKeyError, TaskReturnEditionShareError } from '@/sync/ops/discussions/taskReturnEditionShareError';
@@ -34,6 +38,17 @@ export function readApprovalDecisionAvailability(code: unknown, cause: unknown) 
     const uncertain = isActionOutcomeUnknownErrorCodeV1(code)
         || (transient?.effectMayHaveApplied ?? (code === 'unavailable' && failure.httpStatus === 503));
     return { failure, transient, uncertain };
+}
+
+/** Why the reviewer's computer could not start an approved second opinion, as its Home or the computer refused it. */
+export function readSecondOpinionComputerRefusal(code: unknown, details: unknown) {
+    const stopped = readRecord(details);
+    if (stopped.status !== 'pending' || stopped.stage !== 'invite') return null;
+    const refusal = readRecord(readRecord(stopped.failure).details);
+    const reason = readMachineAvailabilityReason(refusal) ?? (code === 'machine_offline' ? code : undefined);
+    const machineId = refusal.machineId ?? readRecord(refusal.diagnostic).machineId;
+    return reason === undefined ? null : { reason, machineId: typeof machineId === 'string' ? machineId : null,
+        machineName: typeof refusal.machineDisplayName === 'string' ? refusal.machineDisplayName : null };
 }
 
 /** The owner removed or lowered this person's access to the Machine after the Ask was made: say what changed and what to do. */
@@ -59,20 +74,23 @@ export function presentApprovalFailure(
         const title = error.title || t('artifacts.untitled');
         const ownerOnly = error.failure.errorCode === 'artifact_access_forbidden';
         return { reason: [ownerOnly ? null : documentShareRefusal(error.failure.errorCode, error.reader),
-            t(`session.collaboration.discussion.reviewedAudience.${ownerOnly ? 'documentOwnerOnly' : 'documentNotShared'}`, { title }),
-            error.opened ? t('session.collaboration.discussion.reviewedAudience.documentOpenAlready', { title }) : null].filter(Boolean).join(' '), code: null };
+            t(`session.collaboration.discussion.reviewedAudience.${ownerOnly ? 'documentOwnerOnly' : 'documentNotShared'}`, { title })].filter(Boolean).join(' '), code: null };
     }
     if (isApprovalDecisionStale(error)) {
         // The daemon reports Home's refusal of lowered or removed access as a stale approval; its typed cause says so.
         const staleCause = typeof error === 'object' && error !== null && 'failureCause' in error ? error.failureCause : undefined;
         const staleCauseCode = typeof staleCause === 'object' && staleCause !== null && 'errorCode' in staleCause ? staleCause.errorCode : null;
         if (isAccessChangedCode(staleCauseCode)) return { reason: t('approvals.accessChanged'), code: staleCauseCode };
+        if (typeof error === 'object' && error !== null && 'details' in error && isProjectCopyDestinationOccupied(error.details)) {
+            return { reason: t('projects.open.copyDestinationOccupied'), code: null };
+        }
         // The stale fact the executor named: the asking Session stopped or changed reads as that, not a moved target.
         const stale = ApprovalStaleFailureDetailsSchema.safeParse(typeof error === 'object' && error !== null && 'details' in error
             ? error.details : undefined);
         return { reason: t(stale.success && stale.data.reason === 'session_changed' ? 'approvals.staleSessionChanged'
             : stale.success && stale.data.reason === 'proposal_key_evidence_unavailable' ? 'approvals.askAgentToRequestAgain'
             : stale.success && stale.data.reason === 'credential_not_current' ? 'approvals.staleCredentialNotCurrent'
+            : stale.success && stale.data.reason === 'input_outdated' ? 'approvals.staleInputOutdated'
             : stale.success && stale.data.reason === 'launch_profile_unrecorded' ? 'approvals.staleProfileChanged' : 'approvals.staleFailure'),
             code: null };
     }
@@ -94,6 +112,9 @@ export function presentApprovalFailure(
             && typeof error.error === 'string' && /\s/.test(error.error.trim()) ? error.error : null;
         return { reason: said ?? t('approvals.accessChanged'), code };
     }
+    const computer = readSecondOpinionComputerRefusal(code, typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
+    const computerReason = computer && resolveMachineAvailabilityReasonCopy(computer.reason, computer.machineName);
+    if (computerReason) return { reason: computerReason, code: typeof code === 'string' ? code : null };
     const refusal = readActionFailurePresentationV1(code,
         typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
     if (refusal) return { reason: refusal.message ?? t('common.requestFailed'), code: typeof code === 'string' ? code : null };
@@ -112,7 +133,10 @@ export function presentApprovalFailure(
     }
     // The reviewed change met a newer revision, so the executor applied nothing; its English diagnostic is not product copy.
     if (code === 'content_unavailable') return { reason: t('workflows.contentUnavailable'), code };
-    if (code === 'session_not_running') return { reason: t('approvals.resumeSessionToAnswer'), code };
+    if (code === 'session_not_running') {
+        const didNotRun = typeof error === 'object' && error !== null && 'effectAttempted' in error && error.effectAttempted === false;
+        return { reason: t(didNotRun ? 'errors.sessionNotRunning' : 'approvals.resumeSessionToAnswer'), code };
+    }
     // The saved item an Ask needs is another person's, or gone. Nothing was sent.
     if (code === 'collection_unavailable') return { reason: t('plugins.database.failure.collection_unavailable'), code };
     // Sharing a Session is refused here in the words of its Share page.
@@ -121,10 +145,23 @@ export function presentApprovalFailure(
     if (code === 'machine_manage_required') return { reason: t('toolView.actionOutcome.cause.machineManageRequired'), code };
     if (code === 'workflow_check_project_required') return { reason: t('workflows.triggers.checks.projectRequired'), code };
     if (code === 'preview_changed') return { reason: t('session.collaboration.discussion.secondOpinion.previewChanged'), code };
+    const outsideFolder = describeFileOutsideSessionFolder(code, error instanceof Error ? error.message
+        : typeof error === 'object' && error !== null && 'error' in error ? error.error : null);
+    if (outsideFolder) return { reason: outsideFolder, code: diagnosticCode };
+    if (code === 'session_reply_timeout' && typeof error === 'object' && error !== null) {
+        const timeout = readSessionReplyTimeoutDisposition({
+            ok: false,
+            errorCode: code,
+            details: 'details' in error ? error.details : undefined,
+            effectAttempted: 'effectAttempted' in error ? error.effectAttempted : undefined,
+        });
+        if (timeout) return { reason: `${describeSessionReplyTimeout(timeout)}.`, code };
+    }
     // An approval draws Technical details with the code, so its sentence may point there.
     if (code === 'cancelled') return { reason: t('approvals.failureUnworded'), code };
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };
-    if (code === 'review_comment_conflict') return { reason: t('approvals.conflictFailure'), code };
+    if (code === 'review_comment_conflict' || code === 'plugin_settings_revision_conflict'
+        || code === 'plugin_secret_revision_conflict') return { reason: t('approvals.conflictFailure'), code };
     // The file guard refused before writing; work that already wrote something says so and keeps its own words.
     if (FILESYSTEM_WRITE_GUARD_ERROR_CODES.some(guard => guard === code)
         && !(typeof error === 'object' && error !== null && 'effectAttempted' in error && error.effectAttempted === true)) {

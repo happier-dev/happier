@@ -15,6 +15,8 @@ export type ActionExecutionOptions = Readonly<{
   target?: ActionTarget;
   signal?: AbortSignal;
   requestId?: string;
+  /** Send a contributed Action and its input to the Home for hosted execution. */
+  hosted?: true;
   /** The calling surface for this PAT Action. Omit for ordinary API calls. */
   surface?: ExternalActionRequestEnvelope['surface'];
 }>;

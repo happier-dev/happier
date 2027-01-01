@@ -1182,10 +1182,10 @@ export type ExternalSessionOperationSharedPresentationV1 = z.infer<
   typeof ExternalSessionOperationSharedPresentationV1Schema
 >;
 
-export const EXTERNAL_SESSION_OPERATION_METADATA_KEY =
-  'externalSessionOperationV1' as const;
-export const EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY =
-  'externalSessionOperationPresentationV1' as const;
+export {
+  EXTERNAL_SESSION_OPERATION_METADATA_KEY,
+  EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY,
+} from './operationMetadataKeysV1.js';
 
 export const ExternalSessionOperationStateV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

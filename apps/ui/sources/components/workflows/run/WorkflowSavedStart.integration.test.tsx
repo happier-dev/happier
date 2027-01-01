@@ -289,10 +289,6 @@ describe('saved editor Start through the real front door and Account admission',
             // The footnote never contradicts the disclosure: the guest's run is not on their own machines.
             expect(screen.findByTestId('workflow-run-inputs-own-machines')).toBeNull();
             await screen.pressByTestIdAsync('workflow-run-inputs-run');
-            const approve = 'actions.confirmation-review.decision-approve';
-            await vi.waitFor(() => expect(screen.findHostByTestId(approve)).not.toBeNull());
-            expect(submitted).toBeUndefined();
-            await screen.pressByTestIdAsync(approve);
         } else {
             expect(screen.getTextContent()).not.toContain('machineRequester.fullSignIn');
         }
@@ -311,6 +307,7 @@ describe('saved editor Start through the real front door and Account admission',
             operations: operations.map(operation => operation.operation),
         })).toBe(true));
         expect(rpcFailure).toBeUndefined();
+        if (fixture === 'shared') expect(screen.findHostByTestId('actions.confirmation-review.decision-approve')).toBeNull();
         expect(modals.filter(entry => entry.type === 'alert')).toEqual([]);
         expect(router.spies.push).toHaveBeenCalledTimes(1);
         const expectedRequesterToken = fixture === 'shared' ? createOtherComputerSignInTokenForTests(accountId, machine.id) : token;

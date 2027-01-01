@@ -19,15 +19,11 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { takesReply, type InvestigationRow } from './investigation';
+import { asSentence } from '@/utils/text/asSentence';
 import { readRefusedStop, type InboxInvestigationGroup } from './useInboxInvestigations';
 import { describeInvestigationEnd } from './InvestigationReplies';
 
 export type InboxInvestigationState = 'looks' | 'ready' | 'finished';
-
-function asSentence(words: string): string {
-    if (/[.!?。！？]$/u.test(words)) return words;
-    return words + (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(words) ? '。' : '.');
-}
 
 /** The rows become ordinary ones again; when it could not be stopped the person hears why. */
 export async function stopInboxInvestigation(group: Pick<InboxInvestigationGroup, 'stop'>): Promise<void> {

@@ -1,4 +1,4 @@
-import { machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineRowKeysFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { z } from 'zod';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -117,7 +117,7 @@ async function createHome(ownerToken: string | null, keys?: Readonly<{ publicKey
 describe('Machine RPC replacement Home custody', () => {
   it('keeps an Apply nested opaque-preset Plan on the captured requester Home', async () => {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'session-account' })).toString('base64url')}.signature`, encryption: null } as const;
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const owner = await createHome(credentials.token, keys);
     const focused = await createHome(null);
     // The same authenticated HTTP/socket boundary accepts this Account first.
@@ -161,7 +161,7 @@ describe('Machine RPC replacement Home custody', () => {
   // target, whoever holds that Machine (owner ruling 2026-11-23).
   it.each([['own', 'session-account'], ['foreign', 'bob']] as const)('seals a Setup Plan child to its reviewed target Machine whoever holds it (%s peer)', async (_case, peerCustodian) => {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'session-account' })).toString('base64url')}.signature`, encryption: null } as const;
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const owner = await createHome(credentials.token, keys, undefined, peerCustodian);
     const target = { kind: 'machine' as const, machineId: 'current' };
     const setup = (machineId: string) => ({ homeId: 'srv_setup_home', machineId, desiredRevision: 1, recipePlans: [], exclusions: [],
@@ -195,7 +195,7 @@ describe('Machine RPC replacement Home custody', () => {
   // A Backup configure root reaches only the receiver its own review named (owner ruling 2026-11-23: whoever holds it).
   it.each([['named', 'peer'], ['not named', 'elsewhere']] as const)('seals a Backup receiver Setup Plan child only to the receiver its review named (%s)', async (_case, receiverMachineId) => {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'session-account' })).toString('base64url')}.signature`, encryption: null } as const;
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const owner = await createHome(credentials.token, keys, undefined, 'bob', true);
     const homeId = 'srv_backup_home';
     const target = { kind: 'machine' as const, machineId: 'current' };
@@ -247,7 +247,7 @@ describe('Machine RPC replacement Home custody', () => {
   ])('executes a reviewed Session readiness inventory with its original issuer Account custody ($accountMode, foreign runtime: $foreignRuntime)', async ({ foreignRuntime, accountMode }) => {
     const secret = new Uint8Array(32).fill(43);
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'session-account' })).toString('base64url')}.signature`, encryption: accountMode === 'plain' ? null : { type: 'legacy' as const, secret } };
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const owner = await createHome(credentials.token, keys, accountMode === 'e2ee' ? secret : undefined);
     // Same real loopback path supplies a known-good ordinary control first.
     expect(await callMachineRpc({ credentials, serverUrl: owner.url, machineId: 'current', method: 'status', request: {} }))

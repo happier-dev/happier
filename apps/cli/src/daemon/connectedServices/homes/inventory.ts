@@ -1,11 +1,16 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { resolveVerifiedNativeHomePath } from '@happier-dev/plugin-sdk/fs';
+
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { CatalogAgentNotInstalledError } from '@/agent/catalog/registry';
 import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
+import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 
+import { readNativeHomeDirectoryName } from '../materialize/resolveConnectedServiceNativeHomeTarget';
 import { CONNECTED_SERVICE_GROUPS_HOME_SEGMENT, resolveConnectedServiceHomesDir } from './resolveConnectedServiceHomeDir';
 
 export async function readConnectedServiceHomeDirectoryNames(directory: string): Promise<readonly string[]> {
@@ -87,4 +92,20 @@ export async function listExistingConnectedServiceHomeSelections(activeServerDir
     return entrySelections.flat();
   }));
   return nested.flat();
+}
+
+/** Whether a physical path is the native home this Agent has for one of this computer's connected accounts or pools. */
+export async function isConnectedServiceAgentNativeHome(input: Readonly<{
+  activeServerDir: string;
+  agentId: CatalogAgentId;
+  path: string;
+}>): Promise<boolean> {
+  const { activeServerDir, agentId, path } = input;
+  const descriptor = await readCurrentCatalogHook(agentId, entry => entry.getConnectedServiceStateSharingDescriptor?.());
+  const directoryName = descriptor?.nativeHome ? readNativeHomeDirectoryName(descriptor.nativeHome) : null;
+  if (!directoryName) return false;
+  const homesRoot = resolveConnectedServiceHomesDir(activeServerDir);
+  const homes = await Promise.all((await listExistingConnectedServiceHomeSelections(activeServerDir)).map(({ directory }) =>
+    resolveVerifiedNativeHomePath({ homesRoot, expectedPath: join(directory, agentId, directoryName) })));
+  return homes.some(home => home !== null && canonicalAbsolutePathsEqual(home, path));
 }

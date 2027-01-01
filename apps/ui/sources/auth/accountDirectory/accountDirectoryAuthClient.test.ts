@@ -95,7 +95,7 @@ function accountServiceFeatures(serverIdentityId = 'srv_directory_1') {
                 homeEnrollment: true,
                 homeLoginAssertion: {
                     keyId: 'a'.repeat(64),
-                    publicKeyBase64Url: 'A'.repeat(43),
+                    publicKeyBase64Url: 'A'.repeat(2603),
                 },
             },
             server: { canonicalServerUrl: 'https://canonical-directory.example.test' },

@@ -443,9 +443,17 @@ export function isRequesterOwnWorkPlacedOnDaemonForHost(
     identity: HostRequesterExecutionIdentity,
     readPolicy?: () => Pick<HostAgentIsolationLaunchSnapshot, 'enabled' | 'memberProvisioning'> | undefined,
 ): boolean {
-    if (identity.kind !== 'isolated') return false;
-    const snapshot = readPolicy?.();
-    return snapshot !== undefined && resolveHostRequesterAgentPlacementForHost({ identity, snapshot }) === 'daemon';
+    return identity.kind === 'isolated' && allowsGuestCheckoutOnDaemon(readPolicy?.());
+}
+
+/** The live Machine policy can be projected to an already admitted guest operation. */
+export function allowsGuestCheckoutOnDaemon(
+    snapshot: (Pick<HostAgentIsolationLaunchSnapshot, 'enabled' | 'memberProvisioning'>
+        & Partial<Pick<HostAgentIsolationLaunchSnapshot, 'status'>>) | undefined,
+): boolean {
+    return snapshot !== undefined
+        && (!snapshot.status || !isHostAgentIsolationPolicyUnread({ status: snapshot.status }))
+        && resolveMachineAgentExecutionPlacementV1({ policy: snapshot, platform: process.platform }) === 'daemon';
 }
 
 function assertHostIsolationLaunchKindSupported(

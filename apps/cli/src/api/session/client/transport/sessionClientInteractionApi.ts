@@ -63,7 +63,7 @@ import {
 import type { SessionCatchUpRequest } from '../../sessionChangesSyncOnConnect';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
 import { SessionInputAdmissionReceiptV1Schema, assertSessionInputAdmissionReceiptForRequest, assertSessionInputStartedWorkReturnV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readProtectedPendingInputAdmission, readSessionInputAuthority, readSessionInputSenderSessionIdV1, projectSettledSessionInputMeta, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { answerReader, createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5, PENDING_INPUT_PROTOCOL_VERSION_V7, PENDING_INPUT_PROTOCOL_VERSION_V8 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionBroadcastContainerSchema } from '@happier-dev/protocol/updates';
 import type { SessionInputRequest, SessionInputAuthority, SessionInputSettlementValidationV1, SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol';
@@ -75,6 +75,9 @@ import { findTranscriptEncryptedMessageByLocalIdV2 } from '../../transcriptMessa
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SessionInputDispatchAdmissionError } from '../../sessionInputDispatchAdmissionError';
 import type { DiscussionAddressingV1, DiscussionAddressV1 } from '@happier-dev/protocol/discussions/references';
+
+const sessionHumanPresenceSnapshotAnswer = answerReader(SessionHumanPresenceSnapshotV1Schema);
+const sessionHumanPresenceVisibleReplaceAnswer = answerReader(SessionHumanPresenceVisibleReplaceResultV1Schema);
 
 export type SessionInputProviderDispatchReconciliation = Readonly<{
     localId: string;
@@ -109,10 +112,12 @@ export type ExecutionRunPendingInputBinding = Readonly<{
     readWaitingSendNowLocalIds?: () => readonly string[];
     readTogetherWithLocalId?: () => string | undefined;
     getMetadataSnapshot: () => Metadata | null;
+    /** `refused`: this message is not for that Run. A failed read throws and leaves the message waiting. */
     readPermissionCeiling?: (
         request: SessionInputRequest,
         receipt: ReturnType<typeof assertSessionInputAdmissionReceiptForRequest>,
-    ) => AgentPermissionIntentV1 | undefined;
+        localId: string,
+    ) => Promise<AgentPermissionIntentV1 | 'refused' | undefined>;
     consume: (message: ExecutionRunAdmittedPendingInputV1, waitingSendNowLocalIds?: readonly string[]) => boolean;
     /** Home refused this claim before it reached the consumer, and the row was given back. */
     onClaimRefused?: (localId: string, code: SessionInputAdmissionRejectionCodeV1) => void;
@@ -156,7 +161,7 @@ function createMaterializedPendingQueueUpdate(params: {
                 id: syntheticMessageId,
                 seq: message.seq,
                 content: message.content,
-                inputAdmissionReceipt: message.inputAdmissionReceipt,
+                ...(message.inputAdmissionReceipt === null ? {} : { inputAdmissionReceipt: message.inputAdmissionReceipt }),
                 localId: message.localId,
                 createdAt,
                 updatedAt,
@@ -197,6 +202,7 @@ function readMaterializedPendingUserMessage(params: Readonly<{
         }),
         ...(message.localId ? { localId: message.localId } : {}),
         ...(typeof message.createdAt === 'number' ? { createdAt: message.createdAt } : {}),
+        ...(typeof message.updatedAt === 'number' ? { pendingClaimUpdatedAt: message.updatedAt } : {}),
     };
     let parsed = UserMessageSchema.safeParse(bodyWithTransportFields);
     if (!parsed.success) {
@@ -210,6 +216,7 @@ function readMaterializedPendingUserMessage(params: Readonly<{
             content: { type: 'text', text: coerced.text },
             ...(message.localId ? { localId: message.localId } : {}),
             ...(typeof message.createdAt === 'number' ? { createdAt: message.createdAt } : {}),
+            ...(typeof message.updatedAt === 'number' ? { pendingClaimUpdatedAt: message.updatedAt } : {}),
             meta: (bodyWithTransportFields as Record<string, unknown>).meta,
         });
     }
@@ -429,15 +436,21 @@ async function reconcileProtectedPendingInput(params: Readonly<{
         }
     }
 
+    let runPermissionCeiling: AgentPermissionIntentV1 | 'refused' | undefined;
+    if (!settledAuthority && payload.role === 'user' && params.readRunPermissionCeiling) {
+        try {
+            runPermissionCeiling = await params.readRunPermissionCeiling(request, inputAdmissionReceipt, localId);
+        } catch {
+            return { status: 'outcomeUnknown' };
+        }
+    }
     let authority: SessionInputAuthority;
     let ownMode: AgentPermissionIntentV1 | undefined;
     try {
         if (settledAuthority) {
             authority = settledAuthority;
         } else {
-            const runPermissionCeiling = payload.role === 'user'
-                ? params.readRunPermissionCeiling?.(request, inputAdmissionReceipt)
-                : undefined;
+            if (runPermissionCeiling === 'refused') throw new Error('Returned work is not for this Run');
             const sessionMode = resolvePermissionIntentFromSessionMetadata(params.metadata)?.intent ?? 'default';
             const startedAgain = params.metadata?.permissionModeUpdatedAt === 0;
             const lifted = runPermissionCeiling === undefined && params.modeIsSealed
@@ -545,6 +558,7 @@ type MetadataUpdateWaitScope = 'with-account-recovery' | 'session-only';
 
 export type SessionClientInteractionApi = Readonly<{
     getPendingMessageEditHoldIds: () => readonly string[] | null;
+    readonly unstagedPendingClaimLocalIds: ReadonlySet<string>;
     hasAccountMetadataWaiters: () => boolean;
     reconcileSessionInputForProviderDispatch: (input: SessionInputProviderDispatchReconciliation) => Promise<SessionInputProviderDispatchAdmission>;
     onUserMessage: (callback: SessionProviderInputConsumer) => void;
@@ -604,6 +618,7 @@ export function createSessionClientInteractionApi(
         ) => Promise<void>;
         /** The claim reply proves every held custody status through its Pending version. */
         observePendingCustodyStatusesCurrentAt?: (pendingVersion: number, localIds: readonly string[]) => void;
+        observeRetainedPendingContext?: (state: KnownPendingQueueState, localIds: readonly string[]) => void;
         getProviderInputConsumerAttachedAtMs: () => number | null;
         setProviderInputConsumerAttachedAtMs: (value: number | null) => void;
         wakePendingMaterialization: () => void;
@@ -670,6 +685,8 @@ export function createSessionClientInteractionApi(
     // the same key, so a row is classified once per key and not re-polled.
     let undecryptablePending: { crypto: SessionStoredContentCryptoContext; localIds: Set<string> } | null = null;
     const pendingRpcResponses = new Set<Promise<void>>();
+    // The claim reply gives this runner custody before admission can stage it for delivery.
+    const unstagedPendingClaimLocalIds = new Set<string>();
     let pendingQueueStateReconcileInFlight: Promise<boolean> | null = null;
     let lastPendingQueueStateReconcileAt = 0;
 
@@ -684,8 +701,11 @@ export function createSessionClientInteractionApi(
             const blocked = runClaim
                 ? await blockPendingExecutionRunDelivery({ ...input, ...runClaim })
                 : await runWithServerHttpBaseUrl(serverUrl, () => blockPendingQueueV2Delivery({ ...input, token: deps.token }));
-            if (!runClaim && blocked.pendingQueueState && deps.applyPendingQueueState(blocked.pendingQueueState)) {
-                deps.onPendingQueueStateChanged();
+            if (!runClaim) {
+                unstagedPendingClaimLocalIds.delete(localId);
+                if (blocked.pendingQueueState && deps.applyPendingQueueState(blocked.pendingQueueState)) {
+                    deps.onPendingQueueStateChanged();
+                }
             }
             return true;
         } catch (error) {
@@ -727,8 +747,11 @@ export function createSessionClientInteractionApi(
         if (serverIdentityId === undefined) {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
         }
+        const collectedLocalIds = target ? undefined : opts.collectedSessionMessageLocalIds;
         const retainedContextLocalIds = target ? [] : [...new Set([
-            ...deps.readRetainedContextLocalIds?.() ?? [], ...opts.retainedFollowWakeLocalIds ?? [],
+            ...deps.readRetainedContextLocalIds?.() ?? [],
+            ...opts.retainedFollowWakeLocalIds ?? [],
+            ...collectedLocalIds ?? [],
         ])];
         const quietReportLocalIds = deps.readQuietReportLocalIds?.().filter(localId => retainedContextLocalIds.includes(localId)) ?? [];
         if (retainedContextLocalIds.length > 0
@@ -786,7 +809,7 @@ export function createSessionClientInteractionApi(
             : deps.resolvePendingClaimDeliveryTiming?.(opts.deliveryTiming) ?? opts.deliveryTiming;
         const togetherTurn = (contractResult.pendingInputProtocolVersion ?? 0) >= PENDING_INPUT_PROTOCOL_VERSION_V8
             && !target && !retainedContextLocalIds.length && opts.togetherTurn?.signal.aborted === false
-            && scope !== 'foreground_turn' && deps.allowTogetherPendingDrain?.() ? opts.togetherTurn : undefined;
+            && scope !== 'foreground_turn' ? opts.togetherTurn : undefined;
         let togetherRunOpeningLocalId: string | undefined;
         let materializeResult: PendingQueueMaterializeNextResult | null;
         let targetAuthorAccountId: string | null = null;
@@ -835,9 +858,20 @@ export function createSessionClientInteractionApi(
                         deliveryStateOptIn: true,
                         deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
                         foregroundState,
-                        ...(togetherTurn ? { togetherWithLocalId: togetherTurn.localId } : {}),
-                        ...(retainedContextLocalIds.length ? { retainedContext: { localIds: retainedContextLocalIds,
-                            ...(quietReportLocalIds.length ? { quietReportLocalIds } : {}) } } : {}),
+                        ...(!target && opts.collectAfterMinutes !== undefined
+                            ? { collectAfterMinutes: opts.collectAfterMinutes } : {}),
+                        ...(togetherTurn ? {
+                            togetherWithLocalId: togetherTurn.localId,
+                            ...(deps.allowTogetherPendingDrain?.() ? {} : { togetherSessionPeersOnly: true }),
+                        } : {}),
+                        ...(retainedContextLocalIds.length ? { retainedContext: {
+                            localIds: retainedContextLocalIds,
+                            ...(quietReportLocalIds.length ? { quietReportLocalIds } : {}),
+                            ...(collectedLocalIds?.length ? {
+                                collectedSessionMessageLocalIds: [...collectedLocalIds],
+                                collectionExpectedLocalId: opts.collectionExpectedLocalId,
+                            } : {}),
+                        } } : {}),
                         ...custody,
                         ...(deliveryTiming === 'after_runtime_idle' && opts.expectedRuntimeActivityRevision !== undefined
                             ? { expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision }
@@ -866,6 +900,12 @@ export function createSessionClientInteractionApi(
                     ?? DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs },
             };
         }
+        const materializedLocalId = materializeResult?.didMaterialize
+            ? materializeResult.message?.localId ?? materializeResult.localId ?? null
+            : null;
+        if (!target && materializedLocalId && !deps.getClosed() && !deps.hasPendingProviderInput(materializedLocalId)) {
+            unstagedPendingClaimLocalIds.add(materializedLocalId);
+        }
         if (!hasCurrentContractAuthority()) {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
         }
@@ -881,8 +921,14 @@ export function createSessionClientInteractionApi(
             deps.observePendingCustodyStatusesCurrentAt?.(claimPendingVersion, [...claimCustodyLocalIds,
                 ...(materializeResult.didMaterialize && materializeResult.localId ? [materializeResult.localId] : [])]);
         }
-        const pendingStateChanged = !target && materializeResult.pendingQueueState
-            ? deps.applyPendingQueueState(materializeResult.pendingQueueState)
+        const claimPendingState = materializeResult.pendingQueueState;
+        // A successful claim validates each retained ID against this publisher's custody.
+        if (!target && retainedContextLocalIds.length > 0 && !materializeResult.didMaterialize
+            && !materializeResult.deferredReason && claimPendingState) {
+            deps.observeRetainedPendingContext?.(claimPendingState, retainedContextLocalIds);
+        }
+        const pendingStateChanged = !target && claimPendingState
+            ? deps.applyPendingQueueState(claimPendingState)
             : false;
         if (pendingStateChanged) {
             deps.onPendingQueueStateChanged();
@@ -896,6 +942,12 @@ export function createSessionClientInteractionApi(
                 pendingCount: state.known ? state.pendingCount : undefined,
                 pendingVersion: state.known ? state.pendingVersion : undefined,
             });
+            if (materializeResult.deferredReason === 'collecting_session_messages') {
+                return { didMaterialize: false, result: {
+                    type: 'deferred', reason: materializeResult.deferredReason, collectUntilMs: materializeResult.collectUntilMs,
+                    collectionWaitMs: materializeResult.collectionWaitMs,
+                } };
+            }
             if (materializeResult.deferredReason === 'runtime_activity_unknown') {
                 return { didMaterialize: false, result: { type: 'deferred', reason: 'runtime_activity_unknown' } };
             }
@@ -907,7 +959,13 @@ export function createSessionClientInteractionApi(
             }
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
-        const materializedLocalId = materializeResult.message?.localId ?? materializeResult.localId ?? null;
+        if (materializeResult.message?.inputAdmissionReceiptUnreadable) {
+            if (!materializedLocalId || !await blockClaimedInput(materializedLocalId, 'invalid_prompt_text',
+                target ? { socket, recipient: target.recipient } : undefined)) {
+                return { didMaterialize: false, result: { type: 'retryable_transport', retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs } };
+            }
+            return { didMaterialize: false, result: { type: 'no_pending' } };
+        }
         const sentAgain = !target && materializedLocalId !== null && blockedBeforeClaimLocalIds.includes(materializedLocalId);
         // The claim proves the blocked input was queued again, which ends its earlier custody.
         if (sentAgain) await deps.applyPendingCustodyDeliveryStatuses?.([materializedLocalId],
@@ -921,6 +979,7 @@ export function createSessionClientInteractionApi(
         const settleRetiringClaim = !target && materializedLocalId
             ? deps.retireClaimedProviderInputIfClosing?.(materializedLocalId) : undefined;
         if (settleRetiringClaim) {
+            if (materializedLocalId) unstagedPendingClaimLocalIds.delete(materializedLocalId);
             await settleRetiringClaim;
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
@@ -941,6 +1000,7 @@ export function createSessionClientInteractionApi(
                 });
                 if (settled.status === 'rejected' && settled.code === 'session_input_cancelled' && hasCurrentContractAuthority()) {
                     // This claim is gone. Keep draining inputs already waiting behind it.
+                    unstagedPendingClaimLocalIds.delete(materializedLocalId);
                     return runMaterializeNextPendingMessageInner(opts, target, scope);
                 }
                 return { didMaterialize: false, result: { type: 'retryable_transport' } };
@@ -1021,6 +1081,9 @@ export function createSessionClientInteractionApi(
                 if (target?.isCurrent()) target.onClaimRefused?.(materializedLocalId, reconciled.code);
             }
             if (reconciled.status === 'rejected' || reconciled.status === 'held') {
+                if (!target && materializedLocalId && hasCurrentContractAuthority()) {
+                    unstagedPendingClaimLocalIds.delete(materializedLocalId);
+                }
                 return { didMaterialize: false, result: { type: 'no_pending' } };
             }
             materializedMessage = reconciled.message;
@@ -1042,6 +1105,7 @@ export function createSessionClientInteractionApi(
         const settleAfterAdmission = !target && materializedLocalId
             ? deps.retireClaimedProviderInputIfClosing?.(materializedLocalId) : undefined;
         if (settleAfterAdmission) {
+            if (materializedLocalId) unstagedPendingClaimLocalIds.delete(materializedLocalId);
             await settleAfterAdmission;
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
@@ -1056,6 +1120,7 @@ export function createSessionClientInteractionApi(
         if (materializedLocalId && target) {
             target.markCustody(materializedLocalId);
         } else if (materializedLocalId) {
+            unstagedPendingClaimLocalIds.delete(materializedLocalId);
             deps.markPendingQueueMaterializedLocalId(materializedLocalId, materializedMessage?.providerAction ?? null);
         }
         if (materializedUpdate && !target) {
@@ -1087,6 +1152,8 @@ export function createSessionClientInteractionApi(
                     ...materializedUserMessage, sentAgainAfterRefusal: materializedMessage?.sentAgainAfterRefusal,
                     ...(claimedOriginal ? { [claimedPendingInputOriginal]: claimedOriginal } : {}),
                     ...(quietFollowReport ? { [quietClaimedFollowReport]: true as const } : {}),
+                    ...(materializeResult.collectionSuccessorLocalId || opts.collectionExpectedLocalId
+                        ? { pendingSessionMessageCollection: true as const } : {}),
                     ...(togetherTurn && materializedMessage?.providerAction === 'steer'
                         && materializedMessage.requestedAction.kind === 'enqueue'
                         ? { pendingTogetherTurnSignal: togetherTurn.signal } : {}),
@@ -1133,6 +1200,9 @@ export function createSessionClientInteractionApi(
                     localId: message.localId,
                     seq: message.seq,
                     content: message.content ?? null,
+                    ...(materializeResult.collectionSuccessorLocalId
+                        ? { collectionSuccessorLocalId: materializeResult.collectionSuccessorLocalId } : {}),
+                    ...(materializeResult.collectionReleased ? { collectionReleased: true } : {}),
                     ...(typeof message.createdAt === 'number' ? { createdAt: message.createdAt } : {}),
                     ...(typeof message.updatedAt === 'number' ? { updatedAt: message.updatedAt } : {}),
                 },
@@ -1144,6 +1214,7 @@ export function createSessionClientInteractionApi(
 
     return {
         getPendingMessageEditHoldIds: () => pendingMessageEditHoldIds,
+        unstagedPendingClaimLocalIds,
         hasAccountMetadataWaiters: () => activeAccountMetadataWaiters > 0,
         async materializeNextExecutionRunPendingMessageSafely(target, opts = {}) {
             if (!target.isCurrent() || deps.getClosed()) return { type: 'no_pending' };
@@ -1344,6 +1415,7 @@ export function createSessionClientInteractionApi(
             logger.debug('[API] socket.close() called');
             deps.setClosed(true);
             metadataWaitAbortController.abort();
+            unstagedPendingClaimLocalIds.clear();
             deps.clearPendingMaterializedState();
             // Drain actual socket acknowledgements, including their callback
             // continuations, before destroying their connection.
@@ -1369,7 +1441,7 @@ export function createSessionClientInteractionApi(
                     v: 1, sessionIds: [deps.sessionId], pendingMessageEdits: [],
                 }, (raw) => {
                     if (!isCurrentSocket() || !socket.connected || pendingMessageEditHoldIds !== null) return;
-                    const result = SessionHumanPresenceVisibleReplaceResultV1Schema.safeParse(raw);
+                    const result = sessionHumanPresenceVisibleReplaceAnswer.safeParse(raw);
                     // Older strict presence servers refuse the additive opt-in.
                     // No edit can have been admitted there; ordinary Pending stays usable.
                     if (result.success && !result.data.ok
@@ -1383,7 +1455,7 @@ export function createSessionClientInteractionApi(
             });
             socket.on(SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, (raw) => {
                 if (!isCurrentSocket() || !socket.connected) return;
-                const parsed = SessionHumanPresenceSnapshotV1Schema.safeParse(raw);
+                const parsed = sessionHumanPresenceSnapshotAnswer.safeParse(raw);
                 if (!parsed.success || parsed.data.sessionId !== deps.sessionId
                     || parsed.data.pendingMessageEditHoldIds === undefined) return;
                 replacePendingMessageEditHoldIds(parsed.data.pendingMessageEditHoldIds);
@@ -1545,6 +1617,9 @@ export function createSessionClientInteractionApi(
             const materializeOpts = {
                 deliveryTiming: opts.deliveryTiming,
                 expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision,
+                collectAfterMinutes: opts.collectAfterMinutes,
+                collectedSessionMessageLocalIds: opts.collectedSessionMessageLocalIds,
+                collectionExpectedLocalId: opts.collectionExpectedLocalId,
                 retainedFollowWakeLocalIds: opts.retainedFollowWakeLocalIds,
                 togetherTurn: opts.togetherTurn,
                 onDiagnosticPhase: opts.onDiagnosticPhase,

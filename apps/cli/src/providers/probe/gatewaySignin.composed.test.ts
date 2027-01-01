@@ -35,7 +35,7 @@ import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourc
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 import { PLUGIN_MANIFEST as claudeManifest } from '../../../../../packages/plugins/claude/src/manifest';
 import { activate as activateClaude } from '../../../../../packages/plugins/claude/src/activate';
@@ -190,7 +190,7 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
       const resolveSelection = vi.fn(purposeBindings.resolveBindingIntentSelection);
       const { catalog, defaults } = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1);
       const snapshot = {
-        source: 'cache' as const, scopeKey: resolveAccountSettingsScopeKeyForToken('gateway-signin-fixture'),
+        source: 'cache' as const, scopeKey: resolveAccountSettingsScopeKey({ token: 'gateway-signin-fixture' }),
         settings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: defaults }),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
         providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog },
@@ -377,16 +377,18 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
           },
         });
         expect(inherited.modelSelection).toEqual(handoff.selection);
-        expect(inherited.connectedServices).toEqual(connectedServices);
+        expect(inherited.connectedServices).toEqual({ v: 2, bindingsByServiceId: {} });
         const run = await prepareExecutionRunProviderLaunch({
           selection: inherited.modelSelection, backendTarget, machineId, agentId, runId: 'gateway-finite-run',
-          connectedServices: inherited.connectedServices, featureEnabled: true, happyHomeDir: fixture.happyHomeDir,
+          connectedServices: inherited.connectedServices, providerConnectedServices: inherited.providerConnectedServices,
+          featureEnabled: true, happyHomeDir: fixture.happyHomeDir,
           accountSettingsSnapshot: snapshot, readModelProjection: models.projectModels,
           runtimeRegistryLease: fixture.lease, resolveManagedPurposeBindingIntentSelection: resolveSelection,
           connectedAccountProviderLaunch: directAccountRuntime,
         });
         defer(async () => { await run.cleanupOnExit?.(); });
         expect(run.providerBinding?.model.id).toBe(modelId);
+        expect(run.retainedConnectedServices).toEqual(connectedServices);
         expect(projectRunnerExecutionRunProviderLaunch(run).providerBinding).toMatchObject({
           source: { kind: 'connected_account', account, purpose }, model: { id: modelId },
         });

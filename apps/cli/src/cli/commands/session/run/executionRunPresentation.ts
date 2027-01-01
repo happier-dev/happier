@@ -1,12 +1,15 @@
 import chalk from 'chalk';
-import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema, refuseSharedSessionRunStartV1, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { isAttachedExecutionRunStartV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
+import { readExecutionRunEmptyPoolRef } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
+import { describePoolWithoutAccountV1 } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
+import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 
 import type { ActionCliPresentation } from '@/cli/actions/commandPresentation';
 import { ACTION_CLI_ENVELOPE_KINDS } from '@/cli/actions/commandPresentationMetadata';
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { terminalText } from '@/cli/output/terminalText';
 
 function readRecord(value: unknown): Readonly<Record<string, unknown>> {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -31,6 +34,25 @@ function printRunsWaitingForSetupAnswer(input: Readonly<Record<string, unknown>>
   }
 }
 
+const runStartContentOmissionLabels = {
+  skill: 'Skills',
+  prompt_library: 'prompt library',
+  mcp_server: 'MCP servers',
+  git_identity: 'Git identity',
+  project_setup: 'Project setup',
+} satisfies Record<NonNullable<ExecutionRunPublicState['startContentOmissions']>[number], string>;
+
+function printRunStartContentOmissions(run: ExecutionRunPublicState): void {
+  if (!run.startContentOmissions?.length) return;
+  const omissions = new Set<string>(run.startContentOmissions);
+  const names = Object.entries(runStartContentOmissionLabels)
+    .filter(([kind]) => omissions.has(kind))
+    .map(([, name]) => name);
+  console.log(chalk.yellow('!'), chalk.yellow(terminalText(
+    `Run ${run.runId} started without: ${names.join(', ')}. They couldn't come along to its computer.`,
+  )));
+}
+
 export const EXECUTION_RUN_LIST_PRESENTATION: ActionCliPresentation = {
   envelopeKind: fixedEnvelopeKind(ACTION_CLI_ENVELOPE_KINDS['execution.run.list']),
   presentSuccess: async (payload, context) => {
@@ -45,6 +67,7 @@ export const EXECUTION_RUN_LIST_PRESENTATION: ActionCliPresentation = {
     }
     console.log(chalk.green('✓'), 'execution runs listed');
     printRunsWaitingForSetupAnswer(context.input, result.runs);
+    for (const run of result.runs) printRunStartContentOmissions(run);
     await writeJsonStdout(result, { pretty: true });
     return true;
   },
@@ -53,7 +76,7 @@ export const EXECUTION_RUN_LIST_PRESENTATION: ActionCliPresentation = {
 export const EXECUTION_RUN_GET_PRESENTATION: ActionCliPresentation = {
   envelopeKind: fixedEnvelopeKind(ACTION_CLI_ENVELOPE_KINDS['execution.run.get']),
   presentSuccess: async (payload, context) => {
-    const result = ExecutionRunGetResponseSchema.parse(payload);
+    const result = ExecutionRunGetResponseAnswerSchema.parse(payload);
     if (context.json) {
       await printJsonEnvelope({
         ok: true,
@@ -64,6 +87,15 @@ export const EXECUTION_RUN_GET_PRESENTATION: ActionCliPresentation = {
     }
     console.log(chalk.green('✓'), 'execution run fetched');
     printRunsWaitingForSetupAnswer(context.input, [result.run]);
+    printRunStartContentOmissions(result.run);
+    const pool = readExecutionRunEmptyPoolRef(result.run);
+    if (pool && context.readConnectedAccountsProfile) {
+      const profile = await context.readConnectedAccountsProfile().catch(() => undefined);
+      const poolName = profile && profile.id === result.run.startedByAccountId
+        ? profile.connectedAccountGroupsV4.find(group => sameQualifiedConnectedAccountGroupRef(group.ref, pool))?.displayName
+        : undefined;
+      if (poolName) console.log(chalk.yellow('!'), terminalText(describePoolWithoutAccountV1(poolName)));
+    }
     await writeJsonStdout(result, { pretty: true });
     return true;
   },
@@ -71,12 +103,6 @@ export const EXECUTION_RUN_GET_PRESENTATION: ActionCliPresentation = {
 
 export const EXECUTION_RUN_START_PRESENTATION: ActionCliPresentation = {
   envelopeKind: fixedEnvelopeKind(ACTION_CLI_ENVELOPE_KINDS['execution.run.start']),
-  describeFailure: (failure, { command, input }) =>
-    failure.errorCode === 'target_not_local'
-      && (!failure.errorMessage || failure.errorMessage === failure.errorCode)
-      && isAttachedExecutionRunStartV1(command.actionId, input)
-      ? refuseSharedSessionRunStartV1().error
-      : null,
   presentSuccess: async (payload, context) => {
     const result = ExecutionRunStartResponseSchema.parse(payload);
     const backendTarget = readRecord(context.input.backendTarget);
@@ -114,6 +140,7 @@ export const EXECUTION_RUN_STOP_PRESENTATION: ActionCliPresentation = {
           runId: readInputString(context.input, 'runId'),
           stopped: status === undefined || status === 'cancelled',
           ...(status ? { status } : {}),
+          ...(result.queuedPersonMessageCount === undefined ? {} : { queuedPersonMessageCount: result.queuedPersonMessageCount }),
         },
       });
       return true;
@@ -149,6 +176,7 @@ export const EXECUTION_RUN_WAIT_PRESENTATION: ActionCliPresentation = {
       }
       const observedStatus = result.status === 'running' ? 'is still running' : `was observed as ${result.status}`;
       console.log(chalk.yellow('!'), `observation ended after ${result.timeoutMs}ms: run ${result.runId} ${observedStatus}`);
+      if ('result' in result) printRunStartContentOmissions(result.result.run);
       return true;
     }
     if ('disposition' in result) {
@@ -167,6 +195,7 @@ export const EXECUTION_RUN_WAIT_PRESENTATION: ActionCliPresentation = {
         console.log(chalk.green('✓'), `run ${runId} snapshot: ${result.status}`);
       }
       printRunsWaitingForSetupAnswer(context.input, [result.result.run]);
+      printRunStartContentOmissions(result.result.run);
       await writeJsonStdout(result.result, { pretty: true });
       return true;
     }
@@ -174,11 +203,19 @@ export const EXECUTION_RUN_WAIT_PRESENTATION: ActionCliPresentation = {
       await printJsonEnvelope({
         ok: true,
         kind: 'session_run_wait',
-        data: { sessionId, runId: readInputString(context.input, 'runId'), status: result.status },
+        data: {
+          sessionId,
+          runId: readInputString(context.input, 'runId'),
+          status: result.status,
+          ...(result.result.run.startContentOmissions
+            ? { startContentOmissions: result.result.run.startContentOmissions }
+            : {}),
+        },
       });
       return true;
     }
     console.log(chalk.green('✓'), `run finished: ${result.status}`);
+    printRunStartContentOmissions(result.result.run);
     return true;
   },
 };

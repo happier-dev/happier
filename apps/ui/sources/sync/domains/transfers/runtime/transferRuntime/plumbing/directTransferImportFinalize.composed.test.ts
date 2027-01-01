@@ -245,7 +245,7 @@ describe('attachment import finalization through HTTP and the UI client', () => 
       if (!opened.success) throw new Error('Import was not prepared');
       const result = await manager.finalizeImportTransferSession({ uploadId: opened.response.uploadId, admission: finiteAdmission,
         ...await createFiniteUploadSender(opened.response, finiteAdmission).prepareFinalize() });
-      expect(result).toMatchObject({ success: false, errorCode: 'file_replace_failed', keepSession: true });
+      expect(result).toMatchObject({ success: false, errorCode: 'EACCES', keepSession: true });
       expect(JSON.stringify(result)).not.toContain(directory);
     } finally {
       await manager.close();

@@ -1,6 +1,8 @@
 import { projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import { ConnectedAccountOwnMachineRequiredError } from '../connectedAccountMachinePlacement';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { BrokerConnectedAccountCredentialDeliveryError } from '@happier-dev/cli-common/connectedAccounts';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatAgentLikeIdForDisplay } from '@happier-dev/agents/presentation';
 import { readSessionStartupFailurePreview, readSessionRuntimeFailureCause, SessionRuntimeTeamCredentialDenialDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, ConnectedServiceCredentialReconnectCauseV1Schema, ConnectedServiceUxDiagnosticCodeV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -98,6 +100,24 @@ export function buildConnectedServiceCredentialSpawnErrorResult(input: Readonly<
   agentId: CatalogAgentId;
   error: unknown;
 }>): Extract<SpawnSessionResult, { type: 'error' }> | null {
+  if (input.error instanceof BrokerConnectedAccountCredentialDeliveryError) {
+    const { code, ref } = input.error;
+    if (!input.error.reconnectRequired) return projectSpawnValidationFailure(code, input.error.message);
+    const uxCode = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+    return buildConnectedServiceDiagnosticSpawnValidationErrorResult({
+      errorMessage: uxCode,
+      uxDiagnostic: buildConnectedServiceUxDiagnostic({
+        code: uxCode,
+        failurePhase: 'materialization',
+        source: 'spawn_resume',
+        agentId: input.agentId,
+        serviceId: buildQualifiedPluginContributionKey(ref.service),
+        profileId: ref.accountId,
+        retryable: false,
+        diagnostics: { reason: code, reconnectCause: 'credential_missing' },
+      }),
+    });
+  }
   if (input.error instanceof ConnectedAccountOwnMachineRequiredError) {
     return projectSpawnValidationFailure(input.error.code, input.error.message);
   }

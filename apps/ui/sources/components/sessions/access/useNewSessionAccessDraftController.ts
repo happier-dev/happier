@@ -8,7 +8,7 @@ import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions
 import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
-import { buildNewSessionDraftContinueRoute } from '@/components/sessions/drafts/newSessionDraftNavigation';
+import { newSessionDraftSignInOrigin } from '@/components/sessions/drafts/newSessionDraftNavigation';
 import { useNewSessionHostNavigation, useNewSessionHostParams } from '@/components/sessions/new/navigation/newSessionHost';
 import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -113,13 +113,8 @@ export function useNewSessionAccessDraftController(input: Readonly<{
     const { router: hostRouter } = useNewSessionHostNavigation();
     const draftServerId = draftScope?.serverId;
     const draftAccountId = draftScope?.accountId;
-    const teamSignInOrigin = React.useMemo(() => {
-        if (!draftServerId || !draftAccountId) {
-            return { pathname: '/new', search: new URLSearchParams({ draftId }).toString() };
-        }
-        const { pathname, params } = buildNewSessionDraftContinueRoute(draftId, { serverId: draftServerId, accountId: draftAccountId });
-        return { pathname, search: new URLSearchParams({ ...params, spawnServerId: scope.serverId }).toString() };
-    }, [draftId, draftServerId, draftAccountId, scope.serverId]);
+    const teamSignInOrigin = React.useMemo(() => newSessionDraftSignInOrigin(draftId,
+        draftServerId && draftAccountId ? { serverId: draftServerId, accountId: draftAccountId } : null, scope.serverId), [draftId, draftServerId, draftAccountId, scope.serverId]);
     const viewerProfile = useShareViewerProfile(scope);
     const [query] = React.useState(createSessionAccessQuery);
     const setQuery = query.write;

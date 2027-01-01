@@ -250,6 +250,7 @@ export const PublicShareReviewOwnerCommentsV1Schema = lazyZodSchema(() => z.stri
   matchedLocalId: z.optional(DiscussionLocalIdSchema),
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
   comments: z.array(z.extend(PublicShareReviewCommentV1Schema, {
+    seq: z.optional(z.number().check(z.int(), z.positive())),
     email: z.optional(PublicShareReviewEmailV1Schema), hidden: z.boolean(), author: PublicShareReviewAuthorV1Schema,
     guestActorId: z.optional(PublicShareGuestActorIdV1Schema),
   })),
@@ -264,6 +265,7 @@ export const PublicShareReviewOwnerOpenedCommentsV1Schema = lazyZodSchema(() => 
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
   comments: z.array(z.strictObject({
     id: DiscussionMessageIdSchema,
+    seq: z.optional(z.number().check(z.int(), z.positive())),
     replyTo: z.optional(DiscussionMessageIdSchema),
     createdAt: z.number().check(z.nonnegative(), z.int()),
     hidden: z.boolean(),
@@ -319,6 +321,7 @@ export type StoredContentPublicShareCreateRequestV1 = z.infer<typeof StoredConte
 export const ArtifactPublicShareUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: z.string().check(z.minLength(1)),
   ...PublicShareCommentSettingsV1Schema.shape,
+  ...PublicShareLimitsUpdateV1Schema.shape,
   activation: z.optional(z.strictObject({
     lookupId: z.string().check(z.minLength(1)),
     keys: PublicShareReviewKeyMaterialV1Schema,
@@ -336,6 +339,14 @@ export const StoredContentPublicShareV1Schema = lazyZodSchema(() => z.strictObje
   keyDerivation: StoredContentPublicShareKeyDerivationV1Schema,
 }));
 export type StoredContentPublicShareV1 = z.infer<typeof StoredContentPublicShareV1Schema>;
+
+/** Omit a limit to keep it. Pass null to clear it. */
+export const PublicShareLimitsUpdateV1Schema = lazyZodSchema(() => z.strictObject({
+  expiresAt: z.optional(StoredContentPublicShareV1Schema.shape.expiresAt),
+  maxUses: z.optional(StoredContentPublicShareV1Schema.shape.maxUses),
+}));
+export type PublicShareLimitsUpdateV1 = z.infer<typeof PublicShareLimitsUpdateV1Schema>;
+
 export const ArtifactPublicShareUpdateResponseV1Schema = lazyZodSchema(() => z.strictObject({
   publicShare: StoredContentPublicShareV1Schema,
 }));
@@ -395,8 +406,6 @@ export const CloudDesignPreviewPublicationUpdateV1Schema = lazyZodSchema(() => z
   body: z.optional(cloudDesignRevisionWrite),
   blob: z.optional(z.nullable(cloudDesignBlob)),
   updateOperationId: z.optional(z.string().check(z.uuid())),
-  expiresAt: z.optional(StoredContentPublicShareV1Schema.shape.expiresAt),
-  maxUses: z.optional(StoredContentPublicShareV1Schema.shape.maxUses),
   isConsentRequired: StoredContentPublicShareCreateRequestV1Schema.shape.isConsentRequired,
   networkOff: StoredContentPublicShareCreateRequestV1Schema.shape.networkOff,
 }).check(z.refine(value => value.blob === undefined || value.body !== undefined)));

@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { injectJson } from "@/testkit/injectJson";
 import { beforeAll, afterAll, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
@@ -45,7 +46,7 @@ it.each([
     const machineMetadata = { host: 'Controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' };
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-        active: true, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey),
+        active: true, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         metadata: mode === 'plain' ? encodePlainMachineStoredContent(machineMetadata)
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(machineMetadata, machineKey))),
         dataEncryptionKey: enrolled ? privacyKit.decodeBase64((await sealEnrolledRecipientKey(owner.id, machineKey, 'machine')).encryptedDataKey)

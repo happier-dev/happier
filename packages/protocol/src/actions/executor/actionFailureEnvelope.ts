@@ -1,3 +1,4 @@
+import { answerReader } from '../../json/storedReadSchema.js';
 import type { ParsedActionSpec } from '../specs/definition.js';
 import { normalizeSpawnSessionErrorDetail, SpawnSessionErrorCodeSchema } from '../../sessions/spawnSession.js';
 import { SessionGoalControlFailureV1Schema } from '../../sessions/work/state/sessionWorkStateRpc.js';
@@ -140,8 +141,8 @@ export function readActionFailureEnvelope(
   const details = declared ? record : readFailureEnvelopeDetails(record);
   const goalControlFailure = SessionGoalControlFailureV1Schema.safeParse(record.goalControlFailure);
   const setupRetry = record.setupRetry === undefined ? undefined
-    : ActionExecuteFailureSchema.shape.setupRetry.safeParse(record.setupRetry);
-  const workflowScheduleRecovery = ActionExecuteFailureSchema.shape.workflowScheduleRecovery.safeParse(record.workflowScheduleRecovery);
+    : answerReader(ActionExecuteFailureSchema.shape.setupRetry).safeParse(record.setupRetry);
+  const workflowScheduleRecovery = answerReader(ActionExecuteFailureSchema.shape.workflowScheduleRecovery).safeParse(record.workflowScheduleRecovery);
   const failureCause = record.failureCause === undefined ? undefined : readActionFailureCauseV1(record.failureCause);
   return carryActionFailureDiagnostic({ ok: false as const, errorCode, error, ...(details !== undefined ? { details } : {}),
     ...(typeof record.requestId === 'string' ? { requestId: record.requestId } : {}),

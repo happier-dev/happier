@@ -514,18 +514,18 @@ async function writeHomeSettingsRevisionInTx(
 /** Project the public receipt of a Broker connect or withdrawal into Home settings. */
 export async function publishWorkosBrokerPlatformBindingInTx(
     tx: Tx, actorAccountId: string, change:
-        | { binding: WorkosBrokerPlatformBindingV1 }
+        | { binding: WorkosBrokerPlatformBindingV1; replaces?: string }
         | { withdrawn: Pick<WorkosBrokerPlatformBindingV1, 'homeId' | 'brokerId' | 'entryDigest'> },
 ): Promise<'applied' | 'forbidden' | 'revision_conflict'> {
     await lockHomeSettingsRowInTx(tx);
     const current = await readHomeSettingsInTx(tx);
-    const mode = readWorkosBrokerHomeConfiguration(buildHomeConfigEnvFromRecord(process.env, current));
-    const previous = mode?.binding;
+    const env = buildHomeConfigEnvFromRecord(process.env, current);
+    const previous = readWorkosBrokerHomeConfiguration(env)?.binding;
     if ('withdrawn' in change) {
         const { homeId, brokerId, entryDigest } = change.withdrawn;
         if (!previous || previous.homeId !== homeId || previous.brokerId !== brokerId || previous.entryDigest !== entryDigest) return 'applied';
     }
-    if (!mode) return 'forbidden';
+    if (!readPrivateDeploymentBrokerOrigin(env)) return 'forbidden';
     await acquireHomeGovernanceAdmissionInTx(tx, { accountIds: [actorAccountId], intent: 'serializing' });
     const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
         actorAccountId, request: { operation: 'manage_home_settings' },
@@ -535,7 +535,10 @@ export async function publishWorkosBrokerPlatformBindingInTx(
     if ('binding' in change) {
         const { binding } = change;
         if (previous?.entryDigest === binding.entryDigest && previous.permissionDigest === binding.permissionDigest) return 'applied';
-        if (previous && previous.entryDigest !== binding.entryDigest) return 'revision_conflict';
+        if (change.replaces !== undefined || (previous && previous.entryDigest !== binding.entryDigest)) {
+            if (!previous || previous.entryDigest !== change.replaces || previous.permissionId !== binding.permissionId
+                || previous.permissionDigest !== binding.permissionDigest) return 'revision_conflict';
+        }
         values[HOME_WORKOS_BROKER_SETTING] = binding;
     } else {
         delete values[HOME_WORKOS_BROKER_SETTING];

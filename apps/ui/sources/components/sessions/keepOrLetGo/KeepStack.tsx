@@ -41,10 +41,15 @@ export type KeepStackItem = Readonly<{
     title: string;
     subtitle?: string | null;
     meta?: string | null;
+    /** Short facts on one line, and the one that stands at its end ("Leaves 8 Nov"). */
+    facts?: readonly string[];
+    factAtEnd?: string | null;
     /** The list row's date line ("Leaves 9 Dec"), wrapping when it says more; rows fall back to `meta`. */
     rowMeta?: string | null;
     /** This item's own Keep words (a source whose items keep for different lengths). */
     keepLabel?: string;
+    /** What this item's Keep does, where the items of one source differ; falls back to the stack's `keepHint`. */
+    keepHint?: string;
     /** The Agent that ran the session, drawn as its mark beside the title. */
     agentId?: string | null;
 }>;
@@ -90,6 +95,8 @@ type Departing = Readonly<{ item: KeepStackItem; decision: Decision; fromX: numb
 const VISIBLE_CARDS = 3;
 const PREVIEW_CARDS = 2;
 const KEEP_TILT_DEG = 6;
+/** The narrowest a decision button stands beside the other: a phone sheet stacks them. */
+const ACTION_MIN_WIDTH_PX = 200;
 const LET_GO_SINK_PX = 24;
 /** The lab's depth: each card behind sits 12 lower, 5% smaller and fainter, so only an edge shows. */
 const BEHIND_STEP_PX = 12;
@@ -139,6 +146,15 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
+    facts: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        columnGap: 14,
+        rowGap: 2,
+    },
+    factAtEnd: {
+        marginLeft: 'auto',
+    },
     refusal: {
         flexDirection: 'row',
         flexWrap: 'wrap',
@@ -153,10 +169,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     // The decision stands below the deck at the sheet's control height: one pair for the top card.
     actions: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
         gap: 10,
     },
+    // Side by side where both fit; on a phone Let go stands above Keep, each as wide as the sheet (lab `lhKeep`).
     action: {
-        flex: 1,
+        flexGrow: 1,
+        flexShrink: 1,
+        flexBasis: ACTION_MIN_WIDTH_PX,
     },
     hint: {
         ...Typography.variant('meta'),
@@ -408,6 +428,12 @@ function KeepStackCardBody(props: Readonly<{
                 {props.open}
             </View>
             {props.preview}
+            {props.item.facts?.length || props.item.factAtEnd ? (
+                <View style={styles.facts}>
+                    {props.item.facts?.map(fact => <Text key={fact} style={styles.meta}>{fact}</Text>)}
+                    {props.item.factAtEnd ? <Text style={[styles.meta, styles.factAtEnd]}>{props.item.factAtEnd}</Text> : null}
+                </View>
+            ) : null}
             {props.item.meta ? <Text style={styles.meta}>{props.item.meta}</Text> : null}
             {props.refusal ? (
                 <View style={styles.refusal} testID="keep-stack-refusal">
@@ -694,7 +720,7 @@ export function KeepStack(props: KeepStackProps) {
                     letGoLabel={t('keepOrLetGo.letGo')}
                     onKeep={keep}
                     onLetGo={letGo}
-                    keepHint={props.keepHint}
+                    keepHint={top.keepHint ?? props.keepHint}
                     letGoHint={props.letGoHint}
                 />
             ) : null}

@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import type { EphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
 import { IrohMachineHandshakeV1Schema } from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
 import { PeerTcpTunnelOpenV2Schema } from '@happier-dev/protocol/machines/peer/mediation/tunnel/openAuthorizationV2';
 import { LocalServicePreviewNativeDirectAccessRequestV1Schema, LocalServicePreviewNativeDirectAccessV1Schema, LocalServicePreviewServerAccessRequestV1Schema, LocalServicePreviewServerAccessV1Schema } from '@happier-dev/protocol/local/services/preview/nativeDirect';
@@ -80,7 +80,7 @@ export async function acquireNativeDirectPreviewAccess(input: Readonly<{
     const eligible = () => !input.signal?.aborted && isRuntimeActive()
         && readHomeApplicationCarrierEligibility() !== 'standard_only'
         && hasNativePreviewRenderer();
-    let proofHandle: ReturnType<typeof createEphemeralPeerRouteProofHandleV2> | undefined;
+    let proofHandle: EphemeralPeerRouteProofHandleV2 | undefined;
     let lease: Awaited<ReturnType<typeof startIrohMachineTransferTunnel>> | undefined;
     let directAllowed = () => false;
     try {
@@ -89,6 +89,7 @@ export async function acquireNativeDirectPreviewAccess(input: Readonly<{
         if (!server || !eligible() || input.scope && input.scope.serverId !== server.serverId) return null;
         const endpoint = await getIrohApplicationEndpoint();
         if (!eligible()) return null;
+        const { createEphemeralPeerRouteProofHandleV2 } = await import('@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature');
         proofHandle = createEphemeralPeerRouteProofHandleV2({ randomBytes: getRandomBytes });
         const request = LocalServicePreviewNativeDirectAccessRequestV1Schema.parse({
             v: 1,

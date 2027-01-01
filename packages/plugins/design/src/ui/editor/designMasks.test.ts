@@ -392,6 +392,18 @@ describe('HTML mask paint survives export', () => {
     return { frame: masked.work.frames.card!, original, sourceId };
   }
 
+  it('keeps four different corners in an HTML mask across save and export', () => {
+    const { frame } = maskFromHtml('<div style="width:200px;height:100px;border-radius:4px 12px 20px 30px;background:white"></div>', 'alpha');
+    const saved = editDesignWorkLayers({ ...heroArt(), frames: { card: frame } }, 'card',
+      [{ op: 'set_frame_styles', styles: { color: 'red' } }], 3).work;
+    const reopened = JSON.parse(JSON.stringify(saved)) as typeof saved;
+    const input = { frame: reopened.frames.card!, viewport: { width: 200, height: 100 }, tokens: {} };
+    for (const code of [compileDesignRenderDocument(input), compileDesignRenderSvg(input), serializeDesignMarkup(input.frame.layerTree, { referenceScope: 'card' })]) {
+      const mask = /<mask\b[^>]*>([\s\S]*?)<\/mask>/u.exec(code)?.[1];
+      expect(mask).toMatch(/d="[^"]*A12 12 [^"]*A20 20 [^"]*A30 30 [^"]*A4 4 /u);
+    }
+  });
+
   it('keeps the authored transform and clip on a grouped mask’s paint', () => {
     const { frame } = maskFromHtml('<div style="width:200px;height:100px;transform:rotate(45deg);clip-path:ellipse(40% 30% at 50% 50%);background:linear-gradient(white, black)"></div>', 'alpha');
     const input = { frame, viewport: { width: 200, height: 100 }, tokens: {} };

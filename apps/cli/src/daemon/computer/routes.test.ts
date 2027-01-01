@@ -85,7 +85,10 @@ function installBothDrivers() {
       const data = args.includes('list-windows') ? [window]
         : args.includes('permissions') ? { screen_recording: { state: 'granted' }, accessibility: { state: 'granted' } }
         : args.includes('list-displays') ? [{ id: '0', bounds: { x: 0, y: 0, width: 800, height: 600 }, is_primary: true, scale: 1 }]
-          : args.includes('snapshot') ? { snapshot_id: 's1', window, complete: true, tree: { ref_id: '@s1:e1', role: 'button', name: 'Apply' } }
+          : args.includes('snapshot') ? { snapshot_id: 's1', window, complete: true, tree: { role: 'window', children: [
+              { ref_id: '@s1:e1', role: 'button', name: 'Apply' },
+              { role: 'statictext', name: 'Probe result 10', bounds: { x: 25, y: 35, width: 40, height: 12 } },
+            ] } }
             : args.includes('screenshot') ? { data: png, format: 'png', width: 200, height: 100, scale_factor: 1 }
               : { disposition: { delivery: 'delivered_unverified', retry: 'unsafe' } };
       child.stdout.end(JSON.stringify({ version: '2.5', ok: true, data }));
@@ -281,14 +284,16 @@ describe('native computer route authority', () => {
     const selected = { pid: cuaTarget.pid, window_id: cuaTarget.windowId, title: targetLabel };
     const neighbour = { ...selected, window_id: 456 };
     const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
-    let selectedAvailable = true;
+    let selectedListed = true;
+    let directCaptureWorks = true;
     let captureNumber = 0;
     native.call.mockImplementation(async ({ name, arguments: args }) => {
       if (name === 'list_windows') {
-        return { structuredContent: { windows: selectedAvailable ? [neighbour, selected] : [neighbour] } };
+        return { structuredContent: { windows: selectedListed ? [neighbour, selected] : [neighbour] } };
       }
       if (name !== 'get_window_state') return { structuredContent: { x11: true, xsend_event: true } };
       if (args.window_id !== selected.window_id) throw new Error('Expected the exact selected window');
+      if (!directCaptureWorks) return { isError: true, content: [{ type: 'text', text: 'Capture unavailable' }] };
       return { content: [{ type: 'image', mimeType: 'image/png', data: image }],
         structuredContent: { ...captureResult().structuredContent, capture_id: `capture-${++captureNumber}`,
           screenshot_width: 1, screenshot_height: 1 } };
@@ -313,7 +318,12 @@ describe('native computer route authority', () => {
       }
       expect(requests).toHaveLength(0);
 
-      selectedAvailable = false;
+      selectedListed = false;
+      expect(await executor.execute('computer.capture', request, context))
+        .toMatchObject({ ok: true, result: { status: 'captured', target: cuaTarget, targetLabel } });
+      expect(requests).toHaveLength(0);
+
+      directCaptureWorks = false;
       expect(await executor.execute('computer.capture', request, context))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       expect(requests[0]).toMatchObject({ preview: { computerApprovalDisplay: { requiresTargetSelection: true } } });
@@ -463,6 +473,42 @@ describe('native computer route authority', () => {
     } finally { await routes.dispose(); }
   });
 
+  it.skipIf(process.platform !== 'linux')('reads a passive window label without making it an input target', async () => {
+    native.initialize.mockResolvedValueOnce({ protocolVersion: '2024-11-05', capabilities: { tools: {} },
+      serverInfo: { name: 'cua-driver', version: '0.89.0' } });
+    const result = captureResult();
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'list_windows') return { structuredContent: { windows: [
+        { pid: cuaTarget.pid, window_id: cuaTarget.windowId, title: 'Probe' },
+      ] } };
+      if (name === 'get_window_state') return { ...result, structuredContent: { ...result.structuredContent,
+        elements_complete: true, degraded_reason: undefined,
+        elements: [{ ...result.structuredContent.elements[0], element_token: 's000000a2:0' }],
+        // The native AT-SPI serializer emits visible labels in observations without an element token.
+        observations: [{ role: 'label', depth: 2, label: 'Probe result 1', frame: { x: 2, y: 3, w: 10, h: 5 } }],
+      } };
+      if (name === 'click') return { structuredContent: { effect: 'unverifiable' } };
+      return { structuredContent: { x11: true, xsend_event: true } };
+    });
+    const routes = createComputerRoutes({ machineId: 'machine', registry: createMachineLiveStreamCaptureRegistry(),
+      executablePath: '/managed/cua-driver', defaultDisplayId: ':73' });
+    const request = { machineId: 'machine' };
+    const context = { ...agentContext, bypassApprovals: true };
+    try {
+      expect(await routes.dispatch('computer.target.select', { ...request, target: cuaTarget }, context))
+        .toMatchObject({ selectedTarget: cuaTarget });
+      const query = ComputerQueryResponseV1Schema.parse(await routes.dispatch('computer.query', request, context));
+      if (query.status !== 'queried' || !query.captureId) throw new Error('Expected a window query');
+      const label = query.accessibility.nodes.find(node => node.role === 'label');
+      expect(label).toMatchObject({ name: 'Probe result 1' });
+      if (!label) throw new Error('Expected the passive label');
+      const click = (elementId: string) => routes.dispatch('computer.input', { ...request, captureId: query.captureId,
+        operation: { kind: 'element', elementId, action: 'click' } }, context);
+      expect(await click(label.id)).toMatchObject({ status: 'failed', code: 'computer_element_stale' });
+      expect(await click('0')).toMatchObject({ status: 'dispatched' });
+    } finally { await routes.dispose(); }
+  });
+
   it.skipIf(process.platform !== 'linux')('selects and queries both providers in one Session and refuses elements bound to the other provider', async () => {
     const agentTarget = installBothDrivers();
     const registry = createMachineLiveStreamCaptureRegistry();
@@ -478,7 +524,8 @@ describe('native computer route authority', () => {
       const cuaCapture = ComputerQueryResponseV1Schema.parse(await routes.dispatch('computer.query', { machineId: 'machine' }, context));
       const agentCapture = ComputerQueryResponseV1Schema.parse(await routes.dispatch('computer.query', { machineId: 'machine', provider: 'agent-desktop' }, context));
       expect(cuaCapture).toMatchObject({ provider: 'cua', status: 'queried', captureId: 'capture-1' });
-      expect(agentCapture).toMatchObject({ provider: 'agent-desktop', status: 'queried', captureId: expect.any(String), accessibility: { nodes: [{ id: '@s1:e1' }] } });
+      expect(agentCapture).toMatchObject({ provider: 'agent-desktop', status: 'queried', captureId: expect.any(String),
+        accessibility: { status: 'complete', nodes: [{ id: '@s1:e1' }, { role: 'statictext', name: 'Probe result 10' }] } });
       if (!('sourceId' in cuaCapture) || !('sourceId' in agentCapture) || !('captureId' in agentCapture)) throw new Error('Missing queried source identity');
       const workBefore = [native.tools.length, processBoundary.calls.length];
       expect(await routes.dispatch('computer.input', { machineId: 'machine', provider: 'cua', sourceId: agentCapture.sourceId,
@@ -487,6 +534,14 @@ describe('native computer route authority', () => {
       expect(await routes.dispatch('computer.input', { machineId: 'machine', provider: 'cua', sourceId: cuaCapture.sourceId,
         captureId: agentCapture.captureId, operation: { kind: 'element', elementId: '0', action: 'click' } }, context))
         .toMatchObject({ status: 'failed', code: 'computer_element_stale' });
+      if (agentCapture.status !== 'queried') throw new Error('Expected a window query');
+      const label = agentCapture.accessibility.nodes.find(node => node.role === 'statictext')!;
+      expect(label.bounds).toBeUndefined();
+      for (const action of [{ action: 'click' }, { action: 'set_value', value: 'replacement' }] as const) {
+        expect(await routes.dispatch('computer.input', { machineId: 'machine', provider: 'agent-desktop', sourceId: agentCapture.sourceId,
+          captureId: agentCapture.captureId, operation: { kind: 'element', elementId: label.id, ...action } }, context))
+          .toMatchObject({ status: 'failed', code: 'computer_element_stale' });
+      }
       expect([native.tools.length, processBoundary.calls.length]).toEqual(workBefore);
       expect(await routes.dispatch('computer.input', { machineId: 'machine', sourceId: cuaCapture.sourceId,
         captureId: 'capture-1', operation: { kind: 'element', elementId: '0', action: 'click' } }, context))
@@ -788,6 +843,55 @@ describe('native computer route authority', () => {
       await routes.dispatch('computer.target.close', share, human);
       expect(await routes.dispatch('computer.capture', share, { ...voice, bypassApprovals: true }))
         .toMatchObject({ errorCode: 'computer_target_not_open' });
+    } finally { await routes.dispose(); }
+  });
+  it('starts a new driver for the open window after the old one died', async () => {
+    installBothDrivers();
+    const registry = createMachineLiveStreamCaptureRegistry();
+    const routes = createComputerRoutes({ machineId: 'machine', registry, executablePath: '/managed/cua-driver', defaultDisplayId: ':73' });
+    const human = { authority: 'present_user' as const, defaultSessionId: 'session' };
+    const choose = async () => {
+      expect(await routes.dispatch('computer.target.select', { machineId: 'machine', target: cuaTarget, access: 'use' }, human))
+        .toMatchObject({ selectedTarget: cuaTarget, access: 'use' });
+      return registry.list()[0]!.sourceId;
+    };
+    const look = (sourceId: string) => routes.dispatch('computer.query', { machineId: 'machine', sourceId }, human);
+    try {
+      const first = await choose();
+      expect(await look(first)).toMatchObject({ status: 'queried' });
+      expect(await choose()).toBe(first);
+      native.instances.at(-1)!.onclose?.();
+      expect(await look(first)).toMatchObject({ ok: false, errorCode: 'driver_unavailable' });
+      // The App asks for the open window before it shares one again.
+      expect(await routes.dispatch('computer.target.get', { machineId: 'machine' }, human)).toMatchObject({ selectedTarget: cuaTarget });
+      expect(await look(await choose())).toMatchObject({ status: 'queried' });
+    } finally { await routes.dispose(); }
+  });
+  it('keeps the live picture going with a new driver after the old one died', async () => {
+    installBothDrivers();
+    const registry = createMachineLiveStreamCaptureRegistry();
+    const routes = createComputerRoutes({ machineId: 'machine', registry, executablePath: '/managed/cua-driver', defaultDisplayId: ':73' });
+    const frames = vi.fn();
+    const receipts = vi.fn();
+    try {
+      await routes.dispatch('computer.target.select', { machineId: 'machine', target: cuaTarget, access: 'use' },
+        { authority: 'present_user', defaultSessionId: 'session' });
+      const { sourceId, adapter } = registry.list()[0]!;
+      const viewer = await adapter.start({ streamId: 'viewer', streamFamily: 'screen',
+        sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+        startRequest: { v: 1, streamId: 'viewer', streamFamily: 'screen', sourceId, codecId: 'image.frame.v1',
+          routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+        startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+        offerFrame(frame) { if (frame.payloadKind === 'image_keyframe') frames(); return { ok: true }; },
+        applyControl: () => ({ ok: true }), emitReceipt: receipts });
+      if (!viewer.ok) throw new Error(viewer.reasonCode);
+      expect(frames).toHaveBeenCalledOnce();
+      native.instances.at(-1)!.onclose?.();
+      viewer.session.applySidebandControl?.({ v: 1, streamId: 'viewer', sourceId, eventId: 'next', kind: 'request_keyframe' });
+      await vi.waitFor(() => expect(frames.mock.calls.length + receipts.mock.calls.length).toBeGreaterThan(1));
+      expect(frames).toHaveBeenCalledTimes(2);
+      expect(receipts).not.toHaveBeenCalled();
+      await viewer.session.stop();
     } finally { await routes.dispose(); }
   });
   it('resolves the native route owner at dispatch without unrelated feature refresh', async () => {

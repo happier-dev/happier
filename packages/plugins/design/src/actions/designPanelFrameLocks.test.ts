@@ -168,8 +168,16 @@ it.each(['direct', 'proposal'] as const)('keeps CSS on the originally protected 
     expect(check().get('new-footer')).toEqual({});
 });
 
-const cssConditions = ['', '@media (min-width: 600px)', '@container (min-width: 300px)'] as const;
-const conditionalCss = (condition: typeof cssConditions[number], rules: string) => condition ? `${condition} { ${rules} }` : rules;
+const mediaQuery = '@media (min-width: 600px)';
+const containerQuery = '@container (min-width: 300px)';
+const cssConditions = ['', mediaQuery, containerQuery, `nested ${mediaQuery}`, `nested ${containerQuery}`] as const;
+function conditionalCss(condition: typeof cssConditions[number], rules: string) {
+    if (condition.startsWith('nested ')) {
+        const open = rules.indexOf('{');
+        return `${rules.slice(0, open + 1)} ${condition.slice(7)} { ${rules.slice(open + 1, -1)} } }`;
+    }
+    return condition ? `${condition} { ${rules} }` : rules;
+}
 
 it.each(cssConditions)('refuses to promote an older winner that rolls back locked CSS (%s)', async condition => {
     const home = await createDesignMixFixture();
@@ -237,7 +245,9 @@ it.each([
     ['replacement', ''],
     ['replacement', '@media (min-width: 600px)'],
     ['stylesheet edit', ''],
-    ['stylesheet edit', '@container (min-width: 300px)'],
+    ['stylesheet edit', containerQuery],
+    ['replacement', `nested ${mediaQuery}`],
+    ['stylesheet edit', `nested ${containerQuery}`],
 ] as const)('protects locked authored CSS during a %s (%s)', async (route, condition) => {
     const home = await createDesignMixFixture();
     onTestFinished(home.dispose);

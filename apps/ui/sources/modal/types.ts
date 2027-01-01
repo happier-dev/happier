@@ -63,6 +63,10 @@ export interface ConfirmModalConfig extends BaseModalConfig {
     messageParagraphs?: readonly Readonly<{ text: string; irreversible?: boolean; link?: Readonly<{ label: string; onPress: () => void }> }>[];
     /** What the choice changes, as label and value pairs under the message ("Frees" · "186 MB"). */
     facts?: readonly Readonly<{ label: string; value: string }>[];
+    /** `beside`: the values are names or words, one per line next to their label, instead of figures at the end. */
+    factValues?: 'beside';
+    /** The same facts grouped under a heading for each subject of the choice; a subject without any says so in one line. */
+    factGroups?: readonly Readonly<{ id: string; heading: string; facts: NonNullable<ConfirmModalConfig['facts']>; emptyText: string }>[];
     /** Who the choice affects: each group says what happens to its people, and lists them one per row. */
     people?: readonly ConfirmModalPeople[];
     /** One quiet line under everything else: when the choice takes effect, or what it can't change. */
@@ -204,6 +208,8 @@ export type CustomModalChromeCardConfig = Readonly<{
     titleTestID?: string;
     subtitleTestID?: string;
     closeButtonTestID?: string;
+    /** A card hung from its trigger draws its close too, where its design has one. Otherwise only a flow head does. */
+    closeWhenAnchored?: boolean;
     dimensions?: ModalCardDimensionOptions;
     /**
      * `sheet` presents the card as a bottom sheet on a phone (full width, anchored to the bottom edge,
@@ -319,6 +325,8 @@ export interface IModal {
         destructive?: boolean;
         messageParagraphs?: ConfirmModalConfig['messageParagraphs'];
         facts?: ConfirmModalConfig['facts'];
+        factValues?: ConfirmModalConfig['factValues'];
+        factGroups?: ConfirmModalConfig['factGroups'];
         people?: ConfirmModalConfig['people'];
         note?: ConfirmModalConfig['note'];
         beforeConfirm?: ConfirmModalConfig['beforeConfirm'];

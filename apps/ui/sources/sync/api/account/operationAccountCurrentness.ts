@@ -1,3 +1,4 @@
+import { HappyError } from '@/utils/errors/errors';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { captureAccountEncryptionCurrentness, fetchOperationAccountEncryptionIdentity } from './apiAccountEncryptionMode';
@@ -11,20 +12,26 @@ export function createOperationAccountIdentitySource(params: Readonly<{
     signal?: AbortSignal;
     initial?: AccountEncryptionIdentity;
     serverId?: string | null;
+    revalidateOnAccountChanges?: boolean;
 }>) {
     let currentness = params.initial;
     let expected = params.initial;
     let inFlight: Promise<AccountEncryptionIdentity> | null = null;
     let readWithdrawn = false;
-    const observation = captureAccountEncryptionCurrentness(params.serverId, () => {
+    const withdraw = () => {
         currentness = undefined;
         // Finish a pending read before starting its replacement; concurrent
         // borrowers still share one HTTP read through this finite owner.
         if (inFlight) readWithdrawn = true;
-    });
+    };
+    // Feed hints withdraw the observation. This operation can settle a new
+    // exact witness at its effect boundary before using the admitted identity.
+    const observation = captureAccountEncryptionCurrentness(
+        params.serverId, withdraw, params.revalidateOnAccountChanges ? withdraw : undefined,
+    );
     const isCurrent = observation.isCurrent;
     const assertCurrent = () => {
-        if (!isCurrent()) throw Object.assign(new Error('Account encryption currentness changed'),
+        if (!isCurrent()) throw new HappyError('Account encryption currentness changed', true,
             { code: 'account_encryption_currentness_changed' });
     };
     const read = async (): Promise<AccountEncryptionIdentity> => {

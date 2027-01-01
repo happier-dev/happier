@@ -56,6 +56,8 @@ import {
     isValueNamedBySummary,
     nameApprovalReferenceLabel,
     presentRequestFields,
+    readSharedDocumentId,
+    readSharedItemCollection,
     readApprovalFieldLabel,
     readRequestHomeAlias,
     readableApprovalReferenceText,
@@ -70,7 +72,11 @@ import {
     isUnansweredRow,
 } from './approvalFieldRows';
 import type { ApprovalHomeAccountSubject } from './approvalRequestTitle';
-import { useAutomation } from '@/sync/store/hooks';
+import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { readBundledPluginName, resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
+import { useArtifact, useAutomation } from '@/sync/store/hooks';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { navigateToSession } from '@/hooks/session/useNavigateToSession';
@@ -84,6 +90,8 @@ import { DeploymentEnvironmentApprovalFields, DeploymentNewEnvironmentApprovalFi
     readDeploymentRequestNewEnvironment } from './DeploymentEnvironmentApprovalFields';
 import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
 import { SessionStartApprovalFields } from './SessionStartApprovalFields';
+import { SecondOpinionApprovalFields } from './SecondOpinionApprovalFields';
+import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewApplyApprovalFields } from './ReviewApplyApprovalFields';
 import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions';
@@ -93,11 +101,14 @@ import { getHomeSettingsSnapshot, subscribeHomeSettingsSnapshots } from '@/sync/
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 
 /** A row is the request's permission when its argument is, or when it sets an approval profile inside a group (a Project's Session defaults, VC p73). */
-/** What a folded card never folds away: the permission it asks for, the App it will run in, the Agent it starts, a machine it makes,
+/** What a folded card never folds away: the people every new Review will wait for, the permission it asks for, the App it will run in, the Agent it starts, a machine it makes,
  * what a page it places may reach and do, and the administrator access a machine gets (approving its creation also answers the step that sets it), beside the access it has now. */
 function isStandingRow(row: ApprovalFieldRow): boolean {
-    return row.lead === true || row.kind === 'value' && row.reference?.kind === 'machinePreset' && row.reference.makesMachine === true
+    return row.lead === true || row.path === 'requiredReviewerAccountIds'
+        || row.kind === 'value' && row.entries?.some(entry => entry.label === 'reviewWalkthrough.requiredPeople.title') === true
+        || row.kind === 'value' && row.reference?.kind === 'machinePreset' && row.reference.makesMachine === true
         || row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || row.path === 'agentTarget'
+        || row.path === 'backendTarget' || row.path === 'backendTargetKeys'
         || row.path === 'enrollmentIdentity.adminAccessAtCreation' || row.path === 'presetAdminAccess'
         || row.path === 'adminAccess.mode' || row.path === 'expectedAdminAccess.mode' || isPermissionRow(row) || isApprovalPageAccessRow(row);
 }
@@ -108,7 +119,7 @@ function leadWithQuestion(rows: readonly ApprovalFieldRow[]): readonly ApprovalF
     const asked = rows.find(row => row.kind === 'structuredAnswers');
     if (!asked) return rows;
     const unanswered = isUnansweredRow(asked);
-    return [asked, ...rows.filter(row => row !== asked).map(row => unanswered && row.kind === 'value' && row.path === 'decision' ? { ...row, lead: true } : row)];
+    return [asked, ...rows.filter(row => row !== asked).map(row => unanswered && row.kind === 'value' && row.path === 'decision' ? { ...row, lead: true as const } : row)];
 }
 function isPermissionRow(row: ApprovalFieldRow): boolean {
     return row.kind === 'value' && (isPermissionFieldPath(row.path)
@@ -167,6 +178,8 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     outputText?: string;
     /** Card only: the arguments start behind their "Details" line (a phone's inline prompt keeps its decision in view). */
     collapsed?: boolean;
+    /** Folded card only: what was asked is settled, so no fact leads and every one waits behind "Details". */
+    settled?: boolean;
     /** Folded card only: the summary sentence the card already reads; a fact whose value it names is not said again. */
     summary?: string | null;
     /**
@@ -188,8 +201,15 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
 }>) {
     const [detailsOpen, setDetailsOpen] = React.useState(props.collapsed !== true);
     const viewer = useAccountSettingsScope();
-    const presentation = React.useMemo(() => presentRequestFields(props.presentation, props.request, props.serverId, viewer),
-        [props.presentation, props.request, props.serverId, viewer]);
+    const onOwnHome = Boolean(viewer && props.serverId && areServerProfileIdentifiersEquivalent(viewer.serverId, props.serverId));
+    const sharedDocument = useArtifact(onOwnHome ? readSharedDocumentId(props.presentation) : null);
+    const language = usePreferredLanguage();
+    const itemPluginId = readSharedItemCollection(props.presentation)?.pluginId ?? null;
+    const itemPluginName = useAppShellPluginUiProjection(value => itemPluginId === null ? null
+        : resolveInstalledPluginText(itemPluginId, 'displayName', value.pluginUiProjection?.installedPackagesById[itemPluginId]?.displayName)
+            ?? readBundledPluginName(itemPluginId));
+    const presentation = React.useMemo(() => presentRequestFields(props.presentation, props.request, props.serverId, viewer, sharedDocument, itemPluginName),
+        [itemPluginName, language, props.presentation, props.request, props.serverId, sharedDocument, viewer]);
     const reading = { ...props, presentation, detailsOpen, setDetailsOpen };
     // Which database changes is what the person decides, so it also leads a folded card.
     const databaseTarget = React.useMemo(() => props.databaseTarget ?? (props.request ? readDatabaseChangeApprovalTarget(props.request) : null),
@@ -249,6 +269,12 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
             {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
         </SessionStartApprovalFields>
     );
+    if (props.request?.actionId === DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1) return (
+        <SecondOpinionApprovalFields request={props.request} presentation={presentation}
+            serverId={props.anatomy === 'page' || detailsOpen ? props.serverId ?? null : null}>
+            {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
+        </SecondOpinionApprovalFields>
+    );
     if (props.request?.actionId === 'machines.guard.sessionCeiling.set' && (props.anatomy === 'page' || detailsOpen)) return (
         <MachineGuardCeilingApprovalFields request={props.request} serverId={props.serverId ?? null}>
             {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
@@ -294,13 +320,14 @@ function DatabaseChangeApprovalFields(props: ApprovalFieldsReadingProps & Readon
         const database = readDatabaseTargetName(target);
         return [
             ...(target.kind === 'connection' ? [{ kind: 'value' as const, path: 'input.target.database',
-                title: t('projects.deployments.services.columnDatabase'), value: target.connectionId, lead: true,
-                reference: { kind: 'databaseConnection' as const, id: target.connectionId, ownerAccountId: target.ownerAccountId } }] : []),
+                title: t('projects.deployments.services.columnDatabase'), value: target.connectionId, lead: true as const,
+                reference: { kind: 'collectionItem' as const, id: target.connectionId, ownerAccountId: target.ownerAccountId,
+                    pluginId: DATABASE_PLUGIN_ID_V1, collectionId: DATABASE_CONNECTION_COLLECTION_ID_V1 } }] : []),
             ...(database ? [{ kind: 'value' as const, path: 'input.target.database', title: t('projects.deployments.services.columnDatabase'),
-                value: database, lead: true }] : []),
+                value: database, lead: true as const }] : []),
             ...(environment ? [{ kind: 'value' as const, path: 'input.target.environment', title: t('projects.deployments.services.columnEnvironment'),
-                value: name ?? t(settled ? 'common.unknown' : 'common.loading'), lead: true }] : []),
-            ...presentation.rows.map(row => DATABASE_CHANGE_LEAD_PATHS.has(row.path) ? { ...row, lead: true } : row),
+                value: name ?? t(settled ? 'common.unknown' : 'common.loading'), lead: true as const }] : []),
+            ...presentation.rows.map(row => DATABASE_CHANGE_LEAD_PATHS.has(row.path) ? { ...row, lead: true as const } : row),
         ];
     }, [environment, name, presentation.rows, settled, target]);
     return <ApprovalFieldsReading {...props} presentation={{ ...presentation, rows }} />;
@@ -331,10 +358,10 @@ function TriggerWorkflowApprovalFields(props: WorkflowTriggerApprovalFieldsProps
     const definition = referenced.definition ?? (!asked && savedTarget?.kind === 'inline' ? savedTarget.definition : null);
     const rows = React.useMemo((): readonly ApprovalFieldRow[] => [
         ...(workflow && !presentation.rows.some(row => row.path === 'workflow') ? [{ kind: 'value' as const, path: 'workflow',
-            title: localizeBuiltinInputFieldTitle('Workflow'), value: workflow, lead: true, reference: { kind: 'workflow' as const, id: workflow } }] : []),
-        ...presentation.rows.map(row => row.path === 'workflow' ? { ...row, lead: true } : row),
+            title: localizeBuiltinInputFieldTitle('Workflow'), value: workflow, lead: true as const, reference: { kind: 'workflow' as const, id: workflow } }] : []),
+        ...presentation.rows.map(row => row.path === 'workflow' ? { ...row, lead: true as const } : row),
         ...(definition && showsSteps ? describeApprovalRequestFields({ actionId: 'workflow.run.start', actionArgs: { source: { kind: 'inline', definition } } })
-            .rows.filter(row => row.path === 'source.definition').map(row => ({ ...row, lead: true })) : []),
+            .rows.filter(row => row.path === 'source.definition') : []),
     ], [definition, presentation.rows, showsSteps, workflow]);
     // A saved Workflow is named above; a trigger's own steps go by the name of the trigger.
     return <WorkflowTriggerApprovalFields {...props} automationId={workflow ? null : automationId} presentation={{ ...presentation, rows }} />;
@@ -383,7 +410,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
             if (threadPaths.has(row.path) || isNamedByThread(row.reference)
                 || row.entries?.length && row.entries.every(entry => isNamedByThread(entry.reference))) return { ...row, technical: true };
             // When a post goes out is as much of the question as its words.
-            return row.valueFormat === 'timestamp' ? { ...row, lead: true } : row;
+            return row.valueFormat === 'timestamp' ? { ...row, lead: true as const } : row;
         });
     }, [postThreads, props.presentation.rows]);
     const threads = postThreads?.length ? <ApprovalPostThreads threads={postThreads} serverId={props.serverId ?? null} /> : null;
@@ -452,7 +479,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
                         key={row.key}
                         title={<FieldLayout label={row.label} columns={columns}>
                             {/* Its values read in the same role and ink as every other fact here and on the card. */}
-                            <HappierApprovalFieldEntries {...look} entries={row.entries} stacked={!columns} />
+                            <HappierApprovalFieldEntries {...look} entries={row.entries} rowLabel={row.label} stacked={!columns} />
                         </FieldLayout>}
                         mode="info"
                         showChevron={false}
@@ -475,8 +502,9 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
         // what they approve before Approve is in reach, with the permission it asks for and that permission's limit;
         // the remaining facts wait behind one quiet "Details" line.
         // A card that cannot be approved leads with only the reason why, so Deny stays in a phone tray's reach (VC p347).
-        const isLead = (row: typeof foldedRows[number], index: number) => noticeKeys.size > 0
-            ? noticeKeys.has(row.key) : index === 0 || standingKeys.has(row.key);
+        // Once it has failed nothing is left to approve: what happened leads, and every fact of the request folds.
+        const isLead = (row: typeof foldedRows[number], index: number) => !props.settled && (noticeKeys.size > 0
+            ? noticeKeys.has(row.key) : index === 0 || standingKeys.has(row.key));
         // Forty cells would push the answer off a phone: the lead names the first few, and Details keeps the whole list.
         const longLists = new Map(cardRows.flatMap((row, index) => {
             const source = rows[index]!;
@@ -487,12 +515,14 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
             return values ? { ...row, value: joinList([...values.slice(0, LEAD_LIST_LIMIT), t('taskDeletion.andMore', { count: values.length - LEAD_LIST_LIMIT })]) } : row;
         });
         const remainingRows = foldedRows.filter((row, index) => !isLead(row, index) || longLists.has(row.key));
+        const foldedThreads = props.settled ? threads : null;
+        const hasDetails = remainingRows.length > 0 || foldedThreads !== null;
         return (
-            <FoldedApprovalFacts keepInView={standingKeys.size > 0} before={threads}
+            <FoldedApprovalFacts keepInView={!props.settled && standingKeys.size > 0} before={foldedThreads ? null : threads}
                 lead={leadRows.length > 0 ? <HappierApprovalFields {...look} testID="approvals.first-fact" anatomy="stack" rows={leadRows} /> : null}
                 // "Details" names facts: with none left after the lead, the codes fold behind Technical details itself.
-                after={remainingRows.length === 0 ? technicalDetails : null}
-                details={remainingRows.length === 0 ? null : onDetailsLineLayout => <ExpandableItem
+                after={hasDetails ? null : technicalDetails}
+                details={!hasDetails ? null : onDetailsLineLayout => <ExpandableItem
                     testID="approvals.details-disclosure"
                     expanded={detailsOpen}
                     onExpandedChange={setDetailsOpen}
@@ -512,6 +542,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
                     )}
                 >
                     <View style={styles.disclosureBody}>
+                        {foldedThreads}
                         <HappierApprovalFields {...look} anatomy="stack" rows={remainingRows} footer={technicalDetails} />
                     </View>
                 </ExpandableItem>} />
@@ -701,13 +732,15 @@ function collectApprovalTechnicalLines(rows: readonly ApprovalFieldRow[]): reado
         const trail: string[] = [];
         row.entries.forEach((entry, index) => {
             trail.length = entry.depth;
-            if (entry.value === null) { trail.push(readApprovalFieldLabel(localizeBuiltinInputFieldTitle(entry.label))); return; }
+            // A group and an item that leads with its name both hold the entries beneath them.
+            trail.push(readApprovalFieldLabel(localizeBuiltinInputFieldTitle(entry.label)));
+            if (entry.value === null) return;
             // Versions and empty values do not identify the effect. Exact ids behind resolved
             // names do, so the disclosure retains only those references.
-            // A member the request leaves out has no value to show.
-            if (entry.reference && entry.value !== '' || entry.technical && entry.label !== 'V'
+            // A member the request leaves out has no value to show. A row kept aside whole keeps its members here too.
+            if (entry.reference && entry.value !== '' || (entry.technical || row.technical) && entry.label !== 'V'
                 && !['', '{}', '[]', 'null'].includes(entry.value)) {
-                lines.push({ key: `${row.path}:${index}`, label: [title, ...trail, readApprovalFieldLabel(localizeBuiltinInputFieldTitle(entry.label))].join(' › '), value: entry.value });
+                lines.push({ key: `${row.path}:${index}`, label: [title, ...trail].join(' › '), value: entry.value });
             }
         });
     }
@@ -730,6 +763,7 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s8,
     },
     disclosureBody: {
+        gap: theme.space.s8,
         paddingTop: theme.space.s8,
     },
 }));

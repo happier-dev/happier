@@ -3,6 +3,7 @@ import { AccountEncryptionMigrateWorkflowRunDirectiveSchema, type AccountEncrypt
 import type { AvailableAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
 import type { VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type { BinaryBlobReferenceV1 } from '../storage/binaryBlobV1.js';
+import { isWorkflowRunRevisionRecordV1 } from './workflowRunStorageV1.js';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, type WorkflowRunDataKeyV1 } from './workflowRunDataKeyV1.js';
 import {
   parseWorkflowStoredContentEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
@@ -10,16 +11,21 @@ import {
   openWorkflowCheckpointStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   openWorkflowProgressSnapshotV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowDestinationProgressV1,
   openWorkflowFinalResultStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1,
+  openWorkflowResultRecipientStoredEnvelopeV1, sealWorkflowResultRecipientStoredEnvelopeV1,
   openWorkflowInvocationFilmStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1,
+  openWorkflowRunRevisionStoredEnvelopeV1, sealWorkflowRunRevisionStoredEnvelopeV1,
 } from './workflowStoredContentV1.js';
 
 type FilmMigration = NonNullable<AccountEncryptionMigrateWorkflowRunDirective['invocations'][number]['film']>;
+export type WorkflowRunFileConversionSourceV1 =
+  | Readonly<{ reference: BinaryBlobReferenceV1; fileId?: never }>
+  | Readonly<{ reference?: never; fileId: string }>;
+
 export type StageWorkflowRunFilmConversionV1 = (input: Readonly<{
   runId: string;
-  reference: BinaryBlobReferenceV1;
   source: WorkflowRunDataKeyV1;
   target: WorkflowRunDataKeyV1;
-}>) => Promise<Omit<NonNullable<FilmMigration['file']>, 'fileId'>>;
+}> & WorkflowRunFileConversionSourceV1) => Promise<Omit<NonNullable<FilmMigration['file']>, 'fileId'>>;
 
 /** Stages all current private Run rows under one replacement key in the active V4 directive. */
 export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
@@ -78,10 +84,34 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
       ...sealMode, binding: { ...binding, purpose: 'final_result' }, finalResult: finalResult.content,
     }));
   }
+  const sourceRecipient = source.resultRecipientEnvelope;
+  let resultRecipient: AccountEncryptionMigrateWorkflowRunDirective['resultRecipient'];
+  if (sourceRecipient !== undefined) {
+    const recipientBinding = { ...binding, purpose: 'result_recipient' } as const;
+    const opened = openWorkflowResultRecipientStoredEnvelopeV1({ ...openMode,
+      binding: recipientBinding, envelope: parseWorkflowStoredContentEnvelopeV1(sourceRecipient) });
+    if (opened.kind !== 'available') throw unavailable();
+    resultRecipient = { sourceEnvelope: sourceRecipient,
+      envelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+        ...sealMode, binding: recipientBinding, recipientSessionId: opened.recipientSessionId,
+      })) };
+  }
   const invocations: AccountEncryptionMigrateWorkflowRunDirective['invocations'] = [];
   for (const row of source.invocations) {
     const { index } = row;
     if (index.runId !== params.run.runId) throw unavailable();
+    if (isWorkflowRunRevisionRecordV1(index)) {
+      if (row.destinationEnvelopes?.length) throw unavailable();
+      const revisionBinding = { ...binding, purpose: 'run_revision' as const, recordId: index.id, revision: Number(index.attempt) };
+      const opened = openWorkflowRunRevisionStoredEnvelopeV1({ ...openMode, binding: revisionBinding,
+        envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope) });
+      if (opened.kind !== 'available') throw unavailable();
+      invocations.push({ id: index.id, expectedContentRevision: index.contentRevision, sourceContentEnvelope: row.contentEnvelope,
+        contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
+          ...sealMode, binding: revisionBinding, revision: opened.content,
+        })) });
+      continue;
+    }
     const rowBinding = { ...binding, purpose: 'invocation_progress' as const,
       recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
       memberOrdinal: index.memberOrdinal, attempt: index.attempt };
@@ -120,16 +150,25 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
         sealWorkflowInvocationFilmStoredEnvelopeV1({ ...sealMode, binding: filmBinding, film: content })),
         ...(file ? { file } : {}) };
     }
+    let reportFile: AccountEncryptionMigrateWorkflowRunDirective['invocations'][number]['reportFile'];
+    if (row.reportFile) {
+      if (!params.stageFilm) throw unavailable();
+      reportFile = { fileId: row.reportFile, ...await params.stageFilm({
+        runId: binding.runId, fileId: row.reportFile, source: openMode, target: prepared.runCrypto,
+      }) };
+    }
     invocations.push({ id: index.id, expectedContentRevision: index.contentRevision, sourceContentEnvelope: row.contentEnvelope,
       contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
         ...sealMode, binding: rowBinding, progress,
       })),
       ...(destinationEnvelopes?.length ? { destinationEnvelopes } : {}),
-      ...(film ? { film } : {}) });
+      ...(film ? { film } : {}),
+      ...(reportFile ? { reportFile } : {}) });
   }
   return { resultEnvelope, workflow: AccountEncryptionMigrateWorkflowRunDirectiveSchema.parse({
     sourceAcceptedSnapshotEnvelope: source.acceptedSnapshotEnvelope, acceptedSnapshotEnvelope,
     sourceCheckpointEnvelope: source.checkpointEnvelope, checkpointEnvelope,
+    ...(resultRecipient ? { resultRecipient } : {}),
     expectedDataEncryptionKey: source.keyCensus.dataEncryptionKey,
     recipientKeyEnvelopes: prepared.recipientKeyEnvelopes, invocations,
   }) };

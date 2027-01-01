@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { observeReviewDetail, refreshReviewDetail } from './detail';
-import { getReviewDetailSnapshot, reviewDetailKey } from '@/sync/store/domains/reviews/detail';
+import { getReviewDetailSnapshot, reviewDetailKey, subscribeReviewDetail } from '@/sync/store/domains/reviews/detail';
 import '@/sync/ops/actions/defaultActionExecutor';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { computeReviewContentArtifactTagV1, ReviewGetRequestV1Schema, type ReviewGetResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { computeReviewContentArtifactTagV1, ReviewGetRequestV1Schema, ReviewGetResponseV1Schema, type ReviewGetResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { projectReviewHandoverFactV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -261,6 +262,69 @@ describe('demanded Review detail through the real Action and Account transport',
         } finally { releases.forEach(release => release()); storage.setState({ settingsScope: previousSettingsScope }); }
     });
 
+    it.each(['shared', 'unavailable'] as const)('settles a failed round when the body requested on metadata publication is %s', async access => {
+        const accountId = 'reader';
+        const serverId = await homes.addHome({ serverUrl: 'https://bot-review.example', name: 'Bot Review', accountId });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const scope = { serverId, accountId };
+        const reviewId = 'bot-review';
+        const key = reviewDetailKey(scope, reviewId);
+        const firstRun = { kind: 'workflow', runId: 'original-review-run' };
+        const failedRun = { kind: 'workflow', runId: 'follow-up-run' };
+        const failedRound = { ordinal: 2, state: 'failed', startedAt: 4, finishedAt: 5, reviewerIds: ['reviewer'],
+            runs: [failedRun], reviewerOutcomes: [{ reviewerId: 'reviewer', outcome: 'failed',
+                reason: { run: 'failed', errorCode: 'execution_run_invalid_action_input' } }] };
+        const artifact = projectArtifactBoundaryReadRow(createPlainArtifactHttpFixture({
+            id: reviewId, title: 'Review', isDecrypted: true, ownerAccountId: 'bot-owner', access: 'view', storageMode: 'plain',
+            header: { kind: 'review.v1', v: 1, reviewId, title: 'Review' },
+            body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+                reviewerIds: ['reviewer'], runs: [firstRun] }, failedRound] }),
+            headerVersion: 1, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 5,
+        }, 'bot-owner'));
+        const response = detail(reviewId);
+        const body = ReviewGetResponseV1Schema.parse({
+            review: { ...response.review, sourceKind: 'workflow', state: 'failed', currentRoundOrdinal: 2,
+                workflowRunId: firstRun.runId, sourceSessionId: 'bot-session', sourceSessionSeq: 14, startedAt: 4, finishedAt: 5, updatedAt: 5,
+                counts: { total: 1, needsDecision: 0 } },
+            human: { ...response.human, roundOrdinal: 2, needsYou: { ...response.human.needsYou, roundOrdinal: 2 } },
+        });
+        const bundledPath = '/v1/reviews/get?includeContentArtifact=true';
+        const artifactPath = `/v1/artifacts/${reviewId}`;
+        homes.answer(serverId, 'POST /v1/reviews/get', { body });
+        homes.answer(serverId, `POST ${bundledPath}`, {
+            body: ReviewGetResponseV1Schema.parse(access === 'shared' ? { ...body, contentArtifact: artifact } : body),
+        });
+        if (access === 'unavailable') {
+            homes.answer(serverId, `GET ${artifactPath}`, { status: 404, body: { error: 'Artifact not found' } });
+        }
+
+        let recordDemanded = false;
+        let releaseRecord: (() => void) | undefined;
+        const unsubscribe = subscribeReviewDetail(key, () => {
+            if (!recordDemanded && getReviewDetailSnapshot(key).data?.review.state === 'failed') {
+                recordDemanded = true;
+                releaseRecord = observeReviewDetail(scope, reviewId, { includeRecord: true });
+            }
+        });
+        const releaseMetadata = observeReviewDetail(scope, reviewId);
+        try {
+            // Join the initial flight before it publishes. Its completion includes any
+            // queued demand, so a dropped body read fails without waiting on a timer.
+            await refreshReviewDetail(scope, reviewId);
+            const snapshot = getReviewDetailSnapshot(key);
+            expect(snapshot.data?.review.currentRoundOrdinal, JSON.stringify(snapshot.error)).toBe(2);
+            if (access === 'shared') {
+                expect(snapshot.data?.record?.rounds[1]).toMatchObject(failedRound);
+                expect(snapshot.data?.artifact?.access).toBe('view');
+            } else {
+                expect(snapshot.data?.record).toBeNull();
+            }
+            const paths = homes.requests.map(request => request.path)
+                .filter(path => path.startsWith('/v1/reviews/get') || path === artifactPath);
+            expect(paths).toEqual(['/v1/reviews/get', bundledPath, ...(access === 'unavailable' ? [artifactPath] : [])]);
+        } finally { releaseRecord?.(); releaseMetadata(); unsubscribe(); }
+    });
+
     it('opens the Review record only while a consumer demands it, sharing metadata with the summary', async () => {
         const serverId = await homes.addHome({ serverUrl: 'https://review-record.example', name: 'Review record', accountId: 'alice' });
         await setActiveServerId(serverId, { scope: 'device' });
@@ -468,5 +532,34 @@ describe('demanded Review detail through the real Action and Account transport',
         } finally {
             release();
         }
+    });
+
+    it.each([
+        ['opens the message to the person who was given it', 'alice', 'alice', 'Please go on.'],
+        ['keeps the Review when the message is bound to somebody else', 'alice', 'bob', null],
+        ['has no message for anybody else', 'bob', 'bob', undefined],
+    ])('%s', async (_name, recipient, boundTo, message) => {
+        const serverId = await homes.addHome({ serverUrl: 'https://review-handover-note.example', name: 'Review handover', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const scope = { serverId, accountId: 'alice' };
+        const stored = createPlainArtifactHttpFixture({
+            id: 'given', title: 'Given', isDecrypted: true, header: { kind: 'review.v1', v: 1, reviewId: 'given', title: 'Given' }, body: null,
+            ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
+        }, 'alice');
+        homes.artifacts(serverId).replaceStoredRow(stored);
+        const handover = projectReviewHandoverFactV1({ handoverRecipientAccountId: recipient, readerAccountId: 'alice',
+            handover: { roundOrdinal: 1, giverAccountId: 'mira', note: { t: 'plain', v: { reviewId: 'given', roundOrdinal: 1,
+                fromAccountId: 'mira', toAccountId: boundTo, message: 'Please go on.' } } } });
+        homes.answer(serverId, 'POST /v1/reviews/get', { select: () => {
+            const response = detail('given');
+            return { body: { ...response, review: { ...response.review, handover } } };
+        } });
+        const release = observeReviewDetail(scope, 'given');
+        try {
+            await waitForHomeGovernance(() => expect(getReviewDetailSnapshot(reviewDetailKey(scope, 'given')).status).toBe('ready'));
+            const { data } = getReviewDetailSnapshot(reviewDetailKey(scope, 'given'));
+            expect(data?.review.handover?.recipientAccountId).toBe(recipient);
+            expect(data?.handoverMessage).toBe(message);
+        } finally { release(); }
     });
 });

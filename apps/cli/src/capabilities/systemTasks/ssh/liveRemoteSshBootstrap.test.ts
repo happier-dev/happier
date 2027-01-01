@@ -30,6 +30,7 @@ const {
   transferOpenSshFile,
   localEnrollmentExecutor,
   enrollmentResponse,
+  checkEnrollmentSshArgs,
   realTrustDirectories,
 } = vi.hoisted(() => ({
   spawnSync: vi.fn(),
@@ -48,6 +49,7 @@ const {
     runHappierText: (args: readonly string[], opts?: Readonly<{ onStdoutChunk?: (text: string) => void }>) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
   } },
   enrollmentResponse: { current: null as null | { status: number; stdout: string; stderr: string } },
+  checkEnrollmentSshArgs: { current: null as null | ((args: readonly string[]) => Error | undefined) },
   realTrustDirectories: new Set<string>(),
 }));
 
@@ -96,7 +98,23 @@ vi.mock('@happier-dev/cli-common/ssh', async (importOriginal) => {
       if (remoteCommand.includes('current_target##*/') && remoteCommand.includes('version_path##*/')) {
         return { status: 0, stdout: 'current=test-version\nprevious=\nversion=test-version\n', stderr: '' };
       }
+      const invocation = actual.buildOpenSshCommand({
+        sshBin: params.sshBin ?? 'ssh',
+        target: params.target,
+        remoteCommand: params.remoteCommand,
+        sshConfigFile: params.sshConfigFile,
+        knownHostsPath: params.knownHostsPath,
+        knownHostsMode: params.knownHostsMode,
+        auth: params.auth,
+        port: params.port,
+        hostName: params.hostName,
+        connectTimeoutSec: params.connectTimeoutSec,
+        serverAliveIntervalSec: params.serverAliveIntervalSec,
+        serverAliveCountMax: params.serverAliveCountMax,
+      });
       if (String(params.remoteCommand).includes('enroll-remote')) {
+        const failure = checkEnrollmentSshArgs.current?.(invocation.args);
+        if (failure) throw failure;
         if (enrollmentResponse.current) {
           const response = enrollmentResponse.current;
           params.onStdoutChunk?.(response.stdout);
@@ -128,19 +146,6 @@ vi.mock('@happier-dev/cli-common/ssh', async (importOriginal) => {
         params.onStdoutChunk?.(stdout);
         return { status: 0, stdout, stderr: '' };
       }
-      const invocation = actual.buildOpenSshCommand({
-        sshBin: params.sshBin ?? 'ssh',
-        target: params.target,
-        remoteCommand: params.remoteCommand,
-        sshConfigFile: params.sshConfigFile,
-        knownHostsPath: params.knownHostsPath,
-        knownHostsMode: params.knownHostsMode,
-        auth: params.auth,
-        port: params.port,
-        connectTimeoutSec: params.connectTimeoutSec,
-        serverAliveIntervalSec: params.serverAliveIntervalSec,
-        serverAliveCountMax: params.serverAliveCountMax,
-      });
       const result = spawnSync(invocation.command, invocation.args, {
         encoding: 'utf8',
         ...(invocation.env ? { env: invocation.env } : {}),
@@ -494,6 +499,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     localEnrollmentExecutor.current = null;
     remoteEnrollmentCompleted = false;
     enrollmentResponse.current = null;
+    checkEnrollmentSshArgs.current = null;
     isLoopbackPortAvailable.mockResolvedValue(true);
     findAvailableLoopbackPort.mockImplementation(async (requestedPort: number) => requestedPort + 1);
     readFileSync.mockImplementation(() => {
@@ -882,13 +888,13 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
   });
 
   it.each([
-    { target: 'dev@home-alias', hostname: 'home.example.test', configuredPort: 2244 },
-    { target: 'dev@literal.example.test', hostname: 'literal.example.test', configuredPort: 22 },
-    { target: 'dev@home-alias', hostname: 'home.example.test', configuredPort: 2244, port: 2233 },
-  ])('reaches Home Status using default SSH configuration for $target at $port', async ({ target, hostname, configuredPort, port }) => {
-    defaultSshConfig.set(target, { hostname, port: configuredPort });
+    { target: 'dev@home-alias', destination: 'dev@home-alias', hostname: 'home.example.test', configuredPort: 2244 },
+    { target: 'dev@literal.example.test:2222', destination: 'dev@literal.example.test', hostname: 'literal.example.test', configuredPort: 22, expectedPort: 2222 },
+    { target: 'dev@[2001:db8::7]:2233', destination: 'dev@2001:db8::7', hostname: '2001:db8::7', configuredPort: 22, expectedPort: 2233 },
+    { target: 'dev@home-alias:2222', destination: 'dev@home-alias', hostname: 'home.example.test', configuredPort: 2244, port: 2233 },
+  ])('reaches Home Status using default SSH configuration for $target', async ({ target, destination, hostname, configuredPort, port, expectedPort = port ?? configuredPort }) => {
+    defaultSshConfig.set(destination, { hostname, port: configuredPort });
     const defaultSpawn = spawnSync.getMockImplementation();
-    const expectedPort = port ?? configuredPort;
     const hostToken = expectedPort === 22 ? hostname : `[${hostname}]:${expectedPort}`;
     const knownHostLine = `${hostToken} ${TRUSTED_HOST_KEY.split(' ').slice(1).join(' ')}`;
     spawnSync.mockImplementation((command: string, args: readonly string[] = [], options?: unknown) => {
@@ -899,6 +905,10 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
       }
       const remoteCommand = String(args.at(-1) ?? '');
       if (command === 'ssh' && remoteCommand.includes('happier') && remoteCommand.includes('status')) {
+        if (!args.includes(destination) || args[args.indexOf('-p') + 1] !== String(expectedPort)
+          || !args.includes(`HostName=${hostname}`)) {
+          return { status: 255, stdout: '', stderr: 'Unexpected SSH destination or port' };
+        }
         return jsonResult({
           kind: 'personal_home_task_result', protocolVersion: 1,
           result: {
@@ -1050,7 +1060,9 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     }
   });
 
-  it('enrolls the invoking CLI through bounded v3 stdin without putting pairing material in SSH argv or task JSON', async () => {
+  it.each(['app', 'cli'] as const)('creates a Home over SSH and enrolls the invoking client through %s', async entry => {
+    const target = 'dev@example.test:2222';
+    const hostKey = TRUSTED_HOST_KEY.replace('example.test', '[example.test]:2222');
     const descriptor = {
       v: 1 as const,
       homeServerIdentityId: 'srv_remote_home',
@@ -1086,7 +1098,11 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     const defaultSpawn = spawnSync.getMockImplementation();
     spawnSync.mockImplementation((command: string, args: readonly string[] = [], options?: unknown) => {
       const remoteCommand = String(args.at(-1) ?? '');
+      if (command === 'ssh-keyscan') return { status: 0, stdout: hostKey + '\n', stderr: '' };
       if (command === 'ssh' && remoteCommand.includes('home') && remoteCommand.includes('create')) {
+        if (!args.includes('dev@example.test') || args[args.indexOf('-p') + 1] !== '2222') {
+          return { status: 255, stdout: '', stderr: 'Unexpected SSH destination or port' };
+        }
         return jsonResult({
           v: 1,
           ok: true,
@@ -1110,17 +1126,31 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
       return defaultSpawn?.(command, args, options) as ReturnType<typeof spawnSync>;
     });
 
-    const result = await createLiveRemoteSshManageHostTaskKind().run({
-      params: {
-        action: 'personalHome.create',
-        channel: 'preview',
-        relayRuntime: { channel: 'preview', mode: 'system' },
-        enrollInvokingClient: true,
-        ssh: { target: 'example.test', auth: 'agent', trustedHostKey: TRUSTED_HOST_KEY },
-      },
-      emit: () => undefined,
-      prompt: async () => ({}),
-    });
+    let result: unknown;
+    if (entry === 'cli') {
+      const { handleHomeCommand } = await import('@/cli/commands/home');
+      const { captureStdoutJsonOutput } = await import('@/testkit/logger/captureOutput');
+      const output = captureStdoutJsonOutput<{ data: unknown }>();
+      try {
+        await handleHomeCommand(['create', '--ssh', target, '--trusted-host-key', hostKey,
+          '--channel', 'preview', '--mode', 'system', '--link-account', 'never', '--json']);
+        result = { personalHome: output.json().data };
+      } finally {
+        output.restore();
+      }
+    } else {
+      result = await createLiveRemoteSshManageHostTaskKind().run({
+        params: {
+          action: 'personalHome.create',
+          channel: 'preview',
+          relayRuntime: { channel: 'preview', mode: 'system' },
+          enrollInvokingClient: true,
+          ssh: { target, auth: 'agent', trustedHostKey: hostKey },
+        },
+        emit: () => undefined,
+        prompt: async () => ({}),
+      });
+    }
 
     expect(runHappierText).toHaveBeenCalledWith(
       ['auth', 'enroll-remote', '--json-lines', '--home-target-stdin'],
@@ -1137,6 +1167,33 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
       personalHome: { status: 'complete', invokingClientEnrollment: { kind: 'enrolled' } },
     });
     expect(JSON.stringify(result)).not.toMatch(/short-lived-v3-context|accessToken|credential|claim/i);
+  });
+
+  it('pairs a computer from the CLI using a port in the address', async () => {
+    const { handleAuthPairRemote } = await import('@/cli/commands/auth/pairRemote');
+    const { captureStdoutJsonOutput } = await import('@/testkit/logger/captureOutput');
+    checkEnrollmentSshArgs.current = (args) => args.includes('dev@example.test') && args[args.indexOf('-p') + 1] === '2222'
+      ? undefined
+      : new Error('Unexpected SSH destination or port');
+    const home = resolveHomeTargetFromDescriptor({
+      descriptor: {
+        v: 1,
+        homeServerIdentityId: 'srv_live_remote_bootstrap',
+        canonicalServerUrl: 'https://relay.example.test',
+        revision: 1,
+        endpoints: [{ kind: 'https', url: 'https://relay.example.test' }],
+      },
+      authority: 'trusted_enrollment',
+    });
+    const output = captureStdoutJsonOutput<unknown>();
+    try {
+      await handleAuthPairRemote(['--ssh', 'dev@example.test:2222', '--json', '--no-post-check'], {
+        resolveHomeTarget: async () => home,
+      });
+      expect(output.json()).toMatchObject({ success: true, machineId: 'machine-1' });
+    } finally {
+      output.restore();
+    }
   });
 
   it('uses a local payload root for remote CLI install when HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT is set', async () => {
@@ -1191,7 +1248,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
       releaseRequests.push(request.url ?? '');
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ assets: [
-        'checksums-happier-v1.2.3.txt', 'checksums-happier-v1.2.3.txt.minisig',
+        'checksums-happier-v1.2.3.txt', 'checksums-happier-v1.2.3.txt.minisig2',
       ].map(name => ({ name, browser_download_url: `http://127.0.0.1/${name}` })) }));
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -1527,11 +1584,14 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     expect(renameSync).toHaveBeenCalledWith(expect.any(String), '/tmp/custom-known_hosts');
   });
 
-  it('honors explicit ssh.port when resolving trusted host keys (even if the ssh config file does not match the target)', async () => {
+  it('connects and sends the computer payload on the explicit port', async () => {
     const promptKinds: string[] = [];
     const kind = createLiveRemoteSshBootstrapTaskKind();
     const trustedHostKey = '[dev.example.test]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnlyDoNotUseInProd';
 
+    checkEnrollmentSshArgs.current = (args) => args.includes('dev.example.test') && args[args.indexOf('-p') + 1] === '2222'
+      ? undefined
+      : new Error('Unexpected SSH destination or port');
     const previousImplementation = spawnSync.getMockImplementation();
     if (!previousImplementation) {
       throw new Error('Missing spawnSync mock implementation');
@@ -1560,7 +1620,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     await expect(kind.run({
       params: {
         ssh: {
-          target: 'dev.example.test',
+          target: 'dev.example.test:2244',
           port: 2222,
           auth: 'agent',
           sshConfigFile: '/tmp/ssh_config',
@@ -1591,6 +1651,11 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     expect(keyscanArgs).toHaveLength(1);
     expect(keyscanArgs[0]).toContain('-p');
     expect(keyscanArgs[0]).toContain('2222');
+    expect(transferOpenSshFile).toHaveBeenCalledWith(expect.objectContaining({
+      direction: 'upload',
+      target: 'dev.example.test',
+      port: 2222,
+    }));
   });
 
   it.each([false, true])('authenticates the retained generated key through the shared recipe before SSH or pairing (matches=%s)', async matches => {

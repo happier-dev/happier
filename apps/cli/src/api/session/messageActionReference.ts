@@ -1,7 +1,7 @@
 import axios from '@/api/client/credentialAxios';
 import { resolveMessageActionSnapshotFromCurrentMessageV1, type CurrentMessageActionReferenceRowV1 } from '@happier-dev/session-core/messages';
 
-import { MessageActionDurableResolutionV1Schema, MessageActionReferenceV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
+import { MessageActionDurableResolutionAnswerV1Schema, MessageActionReferenceV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { MessageActionDurableResolutionV1, MessageActionReferenceV1, MessageActionResolutionV1 } from '@happier-dev/protocol';
@@ -82,7 +82,7 @@ export async function resolveServerMessageActionReferenceV1(params: Readonly<{
     );
     if (response.status !== 200) return { status: 'unavailable' };
 
-    const durableResolution = MessageActionDurableResolutionV1Schema.safeParse(response.data);
+    const durableResolution = MessageActionDurableResolutionAnswerV1Schema.safeParse(response.data);
     if (!durableResolution.success) return { status: 'unavailable' };
     if (
       durableResolution.data.status === 'available'

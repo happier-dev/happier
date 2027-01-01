@@ -90,3 +90,41 @@ describe('ArtifactCardPreview', () => {
         } finally { await screen.unmount(); }
     });
 });
+
+/** Every drawn text in order; a table's cells one by one. */
+async function drawnTexts(body: string): Promise<readonly Readonly<{ text: string; right: boolean; bold: boolean }>[]> {
+    const screen = await renderScreen(<ArtifactCardPreview testID="preview" kind="document" artifact={{ id: 'doc', title: 'Delivery prices', header: { title: 'Delivery prices' }, body }} />);
+    try {
+        return screen.tree.findByTestId('preview')!.findAll(node => String(node.type) === 'Text').map(node => {
+            const style = Object.assign({}, ...[node.props.style].flat(Infinity));
+            return { text: [node.props.children].flat(Infinity).join(''), right: style.textAlign === 'right', bold: style.fontWeight === '600' || /semi/i.test(style.fontFamily ?? '') };
+        });
+    } finally { await screen.unmount(); }
+}
+
+describe('the small picture of a document', () => {
+    it('draws a table as a table, with the numbers at the right edge where the document has them there', async () => {
+        const drawn = await drawnTexts('Prices since **March**.\n\n| Before | After |\n| --- | ---: |\n| [Standard](https://example.com) | 4.90 |\n| `Express` | **9.90** |\n\nAsk Ada.');
+        expect(drawn.map(({ text }) => text)).toEqual(['Prices since March.', 'Before', 'After', 'Standard', '4.90', 'Express', '9.90', 'Ask Ada.']);
+        expect(drawn.map(({ right }) => right)).toEqual([false, false, true, false, true, false, true, false]);
+        expect(drawn[1]!.bold && drawn[2]!.bold).toBe(true);
+        expect(drawn[3]!.bold).toBe(false);
+    });
+    it('draws the first columns of a very wide table and only the rows the picture holds', async () => {
+        const row = (name: string) => `| ${Array.from({ length: 12 }, (_, column) => `${name}${column}`).join(' | ')} |`;
+        const drawn = await drawnTexts([row('h'), `|${' --- |'.repeat(12)}`, ...Array.from({ length: 40 }, () => row('c'))].join('\n'));
+        expect(drawn.slice(0, 6).map(({ text }) => text)).toEqual(['h0', 'h1', 'h2', 'c0', 'c1', 'c2']);
+        expect(drawn.length).toBeLessThan(28);
+    });
+    it('shows no raw marks: broken tables, cells with headings, code, lists, quotes, links and pictures', async () => {
+        const texts = async (body: string) => (await drawnTexts(body)).map(({ text }) => text);
+        expect(await texts('| Before | After |\nNothing else')).toEqual(['Before After', 'Nothing else']);
+        expect(await texts('| --- | --- |\n| 4.90 | 5.90 |')).toEqual(['4.90 5.90']);
+        expect(await texts('| ## Before | |\n|---|---|\n| a \\| b |')).toEqual(['Before', '', 'a | b', '']);
+        expect(await texts('```ts\nconst a = "| b |";\n```\nDone')).toEqual(['const a = "| b |";', 'Done']);
+        expect(await texts('- [x] Ship **it**\n- See [the plan](https://example.com)\n* Star\n3. Third')).toEqual(
+            ['check-square', 'Ship it', '•', 'See the plan', '•', 'Star', '3.', 'Third'].filter(text => text !== 'check-square'));
+        expect(await texts('> Quoted\n\n***\n\n![The shop](shop.png)')).toEqual(['Quoted', 'The shop']);
+        expect(await texts('Run READY_FLAG || RETRY_FLAG when _needed_, with `MY_APP_PORT`.')).toEqual(['Run READY_FLAG || RETRY_FLAG when needed, with MY_APP_PORT.']);
+    });
+});

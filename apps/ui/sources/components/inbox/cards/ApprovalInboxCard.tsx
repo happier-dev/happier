@@ -29,8 +29,8 @@ import { readApprovalSessionName, useApprovalSessionReading } from '@/components
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
-import { useApprovalPrincipalName } from '@/components/approvals/approvalPrincipalReading';
-import { readMachineAccessApprovalPrincipal } from '@/components/approvals/machineAccessApproval';
+import type { MachineAccessApprovalNames } from '@/components/approvals/machineAccessApproval';
+import { useMachineAccessApprovalNames } from '@/components/approvals/useMachineAccessApprovalNames';
 import { useDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { readApprovalLead, readWorkspaceSyncConflictReview } from '@/components/approvals/actionApprovalPresentation';
 import { resolveHomeListDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
@@ -41,15 +41,19 @@ import { InboxRelativeTime } from '../InboxRelativeTime';
 import { InboxDismissRowMenu } from '../InboxRowMenu';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
-import { readFailedApprovalReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { formatApprovalStatusLabel, formatApprovedWaitingNote } from '@/components/approvals/approvalStatusLabel';
+import { presentApprovalFailureOutcome, readFailedApprovalReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { canShowApprovalQuickActions } from '@/components/approvals/approvalQuickActions';
+import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
+import { isFileEditorMutationActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { readActionApprovalReview, type ActionApprovalReview } from '@/components/approvals/actionApprovalReview';
 import { readProjectCommandApproval } from '@/components/approvals/ProjectCommandApprovalFacts';
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import {
   alertApprovalFailure,
+  ApprovalExecutionError,
+  readApprovalDecisionFailure,
   useApprovalDecisionHandler,
 } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -57,6 +61,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isApprovalRequesterViewer } from '@/components/approvals/ApprovalRequesterConfirmationSection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
+/** A row whose request is not read yet, or another family's, names no share. */
+const NO_SHARE_REQUEST = { actionId: '' } as const;
 const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
 
 /**
@@ -79,6 +85,8 @@ function ApprovalInboxDecision(
     review: Pick<ActionApprovalReview, 'approveVerb' | 'irreversible'>;
     /** A reply waiting for Post is decided in the words its card uses. */
     draft: DiscussionDraftApproval | null;
+    /** The names the row already shows for a share. */
+    shareNames: MachineAccessApprovalNames | undefined;
     sessionId: string;
     serverId: string;
   }>,
@@ -99,7 +107,10 @@ function ApprovalInboxDecision(
     fireAndForget(
       decide(decision, { onExecution: () => setRecorded(true) })
         .catch((error: unknown) => {
-          alertApprovalFailure(error);
+          // The decision was saved and its effect refused: the alert gives the reason the settled row gives.
+          const failure = error instanceof ApprovalExecutionError ? readApprovalDecisionFailure(error) : null;
+          alertApprovalFailure(error, undefined, undefined,
+            failure && presentApprovalFailureOutcome(props.approval, failure, null, props.shareNames).reason);
         })
         .finally(() => setDeciding(null)),
       { tag: `ApprovalInboxCard.${decision}` },
@@ -188,6 +199,11 @@ export const ApprovalInboxCard = React.memo(
     const executorRequest = parsedApproval?.family === 'built_in' || parsedApproval?.family === 'target_action'
       ? parsedApproval.request : null;
     const computerNotice = useApprovalExecutorComputer(executorRequest, props.artifact.id);
+    const actionId = parsedApproval?.family === 'built_in' ? parsedApproval.request.actionId : props.artifact.header?.actionId;
+    const fileEditorReview = typeof actionId === 'string' && isFileEditorMutationActionId(actionId);
+    const open = serverId && fileEditorReview && !props.onDismissFailure
+      ? () => { showApprovalReview({ artifactId: props.artifact.id, serverId }); }
+      : props.onPress;
     // The shared review owner, read once per approval version: list re-renders never re-derive it.
     const review = React.useMemo(
       () => parsedApproval?.family === 'built_in' ? readActionApprovalReview(parsedApproval.request) : null,
@@ -263,8 +279,8 @@ export const ApprovalInboxCard = React.memo(
       [parsedApproval],
     );
     // Who a machine is shared with: its title names the machine, the line beneath says whose access changes and to what.
-    const shareRecipient = React.useMemo(() => parsedApproval?.family === 'built_in' ? readMachineAccessApprovalPrincipal(parsedApproval.request) : undefined, [parsedApproval]);
-    const { name: shareRecipientName } = useApprovalPrincipalName(shareRecipient, serverId || null);
+    const shareNames = useMachineAccessApprovalNames(parsedApproval?.family === 'built_in' ? parsedApproval.request : NO_SHARE_REQUEST, serverId || null);
+    const shareRecipientName = shareNames?.principal ?? null;
     const syncConflict = parsedApproval?.family === 'built_in' ? readWorkspaceSyncConflictReview(parsedApproval.request) : null;
     const source = requester && !title.includes(requester) ? requester : null;
     // An agent's request to remember a Project's setup says so on its row; the page spells out the consequence.
@@ -312,15 +328,16 @@ export const ApprovalInboxCard = React.memo(
           computerDeleted={computerNotice?.kind === 'deleted'}
           review={review}
           draft={draft}
+          shareNames={shareNames}
           sessionId={sessionId}
           serverId={serverId}
         />
       ) : null;
     const failed = props.artifact.header?.approvalStatus === 'failed';
-    const failureReason = React.useMemo(() => failed && parsedApproval ? readFailedApprovalReason(parsedApproval) : undefined,
-      [failed, parsedApproval]);
+    const failureReason = React.useMemo(() => failed && parsedApproval ? readFailedApprovalReason(parsedApproval, shareNames) : undefined,
+      [failed, parsedApproval, shareNames]);
     const waitingForApp = executorRequest && readApprovedRequestContinuation(executorRequest) === 'app';
-    const statusLabel = waitingForApp ? t('approvals.approvedNotStarted')
+    const statusLabel = waitingForApp ? formatApprovedWaitingNote(executorRequest)
       : failed ? formatApprovalStatusLabel('failed') : viewerDecision.statusLabel;
     // A failed step says why (or that it failed, when no reason was recorded), what it was about and who asked.
     // What helps a decision (which kind of step, whether it can be undone) is over.
@@ -358,7 +375,7 @@ export const ApprovalInboxCard = React.memo(
         phase={failed ? 'finished' : undefined}
         wrapNoticeCopy={failed ? true : undefined}
         accessibilityLabel={accessibilityLabel}
-        onPress={props.onPress}
+        onPress={open}
         belowAccessory={quickDecision && props.decideBelow ? quickDecision : undefined}
         trailingAccessory={
           props.onDismissFailure ? (
@@ -372,7 +389,7 @@ export const ApprovalInboxCard = React.memo(
               display="secondary"
               hitReach={ROW_BUTTON_REACH}
               title={props.inlineActionLabel}
-              onPress={props.onPress}
+              onPress={open}
             />
           ) : undefined
         }

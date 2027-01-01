@@ -30,8 +30,11 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserBridgeAttachTabInputV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
-import { TRIAGE_APP_PAGE_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { TRIAGE_APP_PAGE_LOCAL_ID_V1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema }
+  from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { createUnservedHttpReadLedger } from '@/dev/testkit/harness/unservedHttpReads';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
@@ -71,7 +74,11 @@ const modalShowSpy = vi.hoisted(() => vi.fn((dialog: {
 const scopedSocketEmitWithAckSpy = vi.hoisted(() => vi.fn());
 const withdrawals: ((path: string) => Response)[] = [];
 const taskPendingWrite = vi.hoisted(() => ({ handle: undefined as ((body: unknown) => Response | undefined) | undefined }));
-const taskHomeHttp = { handle: undefined as ((url: URL, init?: RequestInit) => Response | undefined) | undefined };
+const outsideIssueHttp = { handle: undefined as ((url: URL, init?: RequestInit) => Promise<Response | null>) | undefined };
+const sourceMachineRpc = { handle: undefined as ((machineId: string, method: string, input: unknown) => unknown) | undefined };
+const taskHomeHttp = {
+  handle: undefined as ((url: URL, init?: RequestInit) => Response | Promise<Response> | undefined) | undefined,
+};
 const sourceReadOverrides = new Map<string, () => Response>();
 const sourceQueue: string[] = [];
 const nativeTriageActionHost = vi.hoisted(() => ({ enabled: false }));
@@ -101,6 +108,11 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocke
 
 installNewSessionScreenModelCommonModuleMocks({
   routerConfig: { router: { push: newSessionPush } },
+  text: async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const { getTranslationValue } = await import('@/text/i18n');
+    return createTextModuleMock({ getTranslationValue });
+  },
   modal: async () => ({
     Modal: {
       alert: modalAlertSpy,
@@ -123,8 +135,9 @@ type HarnessOptions = Readonly<{
   promptLibraryRowsNeverAnswer?: boolean;
   browserAutomation?: boolean;
   taskPendingInput?: boolean;
+  issueMachineId?: string;
   taskHomeId?: string;
-  destinationCodexSettings?: { scopedMode: 'acp' | null };
+  destinationCodexSettings?: { scopedMode: 'acp' | null; reasoningSummaries?: 'disabled' };
 }>;
 let currentHarnessOptions: HarnessOptions | undefined;
 async function createHarness() {
@@ -135,6 +148,7 @@ async function createHarness() {
   const temporaryDestinationCredentials: HomeCredentialWriteRollback[] = [];
   const sessionReadRequests: string[] = [];
   const sessionMetadataWrites: string[] = [];
+  const destinationPluginSettingsReads: string[] = [];
   let temporaryDestinationToken: string | null = null;
   const artifactBoundary = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
   let promptLibraryBoundary = createPromptLibraryCatalogBoundary();
@@ -161,8 +175,10 @@ async function createHarness() {
     request: createSessionReadBatchFetchBoundary(async (url, init) => {
       const target = new URL(String(url));
       const path = target.pathname;
+      const issueResponse = await outsideIssueHttp.handle?.(target, init);
+      if (issueResponse) return issueResponse;
       const taskHomeResponse = taskHomeHttp.handle?.(target, init);
-      if (taskHomeResponse) return taskHomeResponse;
+      if (taskHomeResponse) return await taskHomeResponse;
       const sessionRows = target.origin === 'https://server-b' ? temporaryDestinationSessions : createdSessions;
       const artifactResponse = artifactBoundary.handle(path, init);
       if (artifactResponse) return await artifactResponse;
@@ -191,11 +207,16 @@ async function createHarness() {
       if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
       if (path === '/v1/account/profile') return Response.json({ id: target.origin === 'https://server-b' ? 'account-b' : 'account-a' });
       if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+      if (path === '/v1/home/governance/get' && JSON.parse(String(init?.body)).projection === 'session_defaults') return Response.json({ homeDefaults: null });
       if (target.origin === 'https://server-b' && path === '/v1/account/plugin-settings/happier.agent.codex'
         && currentHarnessOptions?.destinationCodexSettings) {
-        const { scopedMode } = currentHarnessOptions.destinationCodexSettings;
-        return Response.json(scopedMode ? { status: 'present', revision: 1,
-          content: { t: 'plain', v: { v: 1, values: { codexBackendMode: scopedMode } } },
+        destinationPluginSettingsReads.push(path);
+        const { scopedMode, reasoningSummaries } = currentHarnessOptions.destinationCodexSettings;
+        return Response.json(scopedMode || reasoningSummaries ? { status: 'present', revision: 1,
+          content: { t: 'plain', v: { v: 1, values: {
+            ...(scopedMode ? { codexBackendMode: scopedMode } : {}),
+            ...(reasoningSummaries ? { codexReasoningSummaries: reasoningSummaries } : {}),
+          } } },
         } : { status: 'absent' });
       }
       if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
@@ -241,13 +262,19 @@ async function createHarness() {
         return session ? Response.json({ session }) : Response.json({ error: 'not_found' }, { status: 404 });
       }
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-        id => id === 'm1' ? createPlainMachineRowFixture({ id, accountId: target.origin === 'https://server-b' ? 'account-b' : 'account-a' }) : null);
+        id => id === 'm1' || id === currentHarnessOptions?.issueMachineId ? createPlainMachineRowFixture({ id, accountId: target.origin === 'https://server-b' ? 'account-b' : 'account-a' }) : null);
       const machineAccountId = target.origin === 'https://server-b' && currentHarnessOptions?.destinationCodexSettings
         ? 'account-b' : 'account-a';
-      if (path === '/v1/machines/m1') return Response.json({ machine: createPlainMachineRowFixture({ id: 'm1', accountId: machineAccountId }) });
-      if (path === '/v1/machines/m1/access') {
+      if (path === '/v1/machines' && currentHarnessOptions?.issueMachineId) {
+        return Response.json(['m1', currentHarnessOptions.issueMachineId].map(id =>
+          createPlainMachineRowFixture({ id, accountId: machineAccountId })));
+      }
+      const machine = /^\/v1\/machines\/([^/]+)(\/access)?$/.exec(path);
+      if (machine && (machine[1] === 'm1' || machine[1] === currentHarnessOptions?.issueMachineId)) {
+        const id = machine[1];
+        if (!machine[2]) return Response.json({ machine: createPlainMachineRowFixture({ id, accountId: machineAccountId }) });
         const custodian = { accountId: machineAccountId, displayName: 'Machine custodian' };
-        return Response.json({ machineId: 'm1', custodian,
+        return Response.json({ machineId: id, custodian,
           access: { custodian, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
           canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
         });
@@ -300,6 +327,8 @@ async function createHarness() {
   vi.spyOn(apiSocket, 'machineRPC').mockImplementation(async (_machineId, method, input, options) => {
     // This transport accepts the request before awaiting the daemon result.
     options?.onIssued?.();
+    const source = sourceMachineRpc.handle?.(_machineId, method, input);
+    if (source !== undefined) return source as never;
     if (method === ACTION_OPERATION_RPC_METHODS_V2.get) return await actionOperationGetRpcSpy(ActionOperationGetV2RequestSchema.parse(input));
     return method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT
       ? createExistingSessionDirectoryPreflightResult(input)
@@ -322,6 +351,7 @@ async function createHarness() {
       for (const write of temporaryDestinationCredentials.splice(0).reverse()) await write.rollback();
       await account.dispose();
     },
+    destinationPluginSettingsReads,
     seedOwnedSession(sessionId: string) {
       createdSessions.set(sessionId, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }));
     },
@@ -352,6 +382,7 @@ async function createHarness() {
       temporaryDestinationToken = null;
       sessionReadRequests.length = 0;
       sessionMetadataWrites.length = 0;
+      destinationPluginSettingsReads.length = 0;
       artifactBoundary.clear();
       promptLibraryBoundary = createPromptLibraryCatalogBoundary();
       currentHarnessOptions = options;
@@ -364,13 +395,19 @@ async function createHarness() {
       scopedSocketEmitWithAckSpy.mockImplementation(async (event, input) => {
         expect(event).toBe('rpc-call');
         const request = input as Readonly<{ method: string; params: unknown }>;
-        if (request.method === `m1:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
+        const separator = request.method.indexOf(':');
+        const machineId = request.method.slice(0, separator);
+        const method = request.method.slice(separator + 1);
+        const source = sourceMachineRpc.handle?.(machineId, method, request.params);
+        if (source !== undefined) return { ok: true, result: source };
+        expect([ 'm1', options?.issueMachineId ]).toContain(machineId);
+        if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
           return { ok: true, result: createExistingSessionDirectoryPreflightResult(request.params) };
         }
-        if (request.method === `m1:${ACTION_OPERATION_RPC_METHODS_V2.get}`) {
+        if (method === ACTION_OPERATION_RPC_METHODS_V2.get) {
           return { ok: true, result: await actionOperationGetRpcSpy(ActionOperationGetV2RequestSchema.parse(request.params)) };
         }
-        expect(request.method).toBe(`m1:${RPC_METHODS.SESSION_SPAWN_NEW}`);
+        expect(method).toBe(RPC_METHODS.SESSION_SPAWN_NEW);
         return { ok: true, result: await spawn(request.params) };
       });
       publishModeSpy.mockClear();
@@ -378,7 +415,8 @@ async function createHarness() {
       // Keep the Account lifetime just restored above; replaying the complete
       // initial snapshot would resurrect its retired credential authority.
       storage.setState({ sessions: {}, sessionPending: {}, artifacts: {} });
-      storage.getState().applyMachines([createMachineFixture({ id: 'm1' })], true, { sourceServerId: account.serverId });
+      const machines = ['m1', ...(options?.issueMachineId ? [options.issueMachineId] : [])];
+      storage.getState().applyMachines(machines.map(id => createMachineFixture({ id })), true, { sourceServerId: account.serverId });
       storage.getState().applySettings(
         { ...initialStore.settings, ...options?.storageState?.settings as Partial<Settings> },
         (storage.getState().settingsVersion ?? 0) + 1,
@@ -419,6 +457,7 @@ async function createHarness() {
     sessionReadRequests,
     sessionMetadataWrites,
     clearNewSessionDraftSpy,
+    artifactBoundary,
   };
 }
 
@@ -427,6 +466,28 @@ let restoreActionExecutorModuleLoader: (() => void) | undefined;
 async function setupHarness(options?: HarnessOptions) {
   await harness.reset(options);
   return harness;
+}
+
+async function installFirstTurnComposerAdmissionBoundary() {
+  const { apiSocket } = await import('@/sync/api/session/apiSocket');
+  const { SESSION_RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+  const {
+    SessionPendingMessageComposerAdmissionPrepareRequestV1Schema,
+    SessionPendingMessageComposerAdmissionPrepareResponseV1Schema,
+  } = await import('@happier-dev/protocol/sessions/userMessageRpc');
+  // The daemon admits the supplied Composer input at the Session RPC boundary.
+  const daemon = vi.spyOn(apiSocket, 'sessionRPC').mockImplementation(async (sessionId, method, input) => {
+    expect(sessionId).toBe('sess_new');
+    if (method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1) {
+      return { ok: true } as never;
+    }
+    expect(method).toBe(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1);
+    const { text, structuredInput } = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(input);
+    return SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse({
+      ok: true, text, structuredInput, stagedMediaHandles: [],
+    }) as never;
+  });
+  onTestFinished(() => { daemon.mockRestore(); });
 }
 
 function buildCreateSessionHookParams(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -498,6 +559,251 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  it.each(['lost acknowledgement', 'uncommitted write', 'revision conflict', 'rejected turn', 'deferred turn'] as const)(
+    'links only a confirmed first turn and retries only the link after %s', async scenario => {
+    const deferred = scenario === 'deferred turn';
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, artifactBoundary } =
+      await setupHarness(deferred ? { taskPendingInput: true } : undefined);
+    const { openWorkSuggestion } = await import('@/sync/ops/actions/workSuggestionStart');
+    const { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } =
+      await import('@/text/i18n');
+    const previousLanguage = getPreferredLanguage();
+    await preloadTranslationsForSettings('fr');
+    setPreferredLanguageFromSettings('fr');
+    onTestFinished(() => setPreferredLanguageFromSettings(previousLanguage));
+    const { readNewSessionDraftFromRepository, writeNewSessionAuthoringDraftToRepository } =
+      await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+    const { readPresentationNotice, retirePresentationNotice } =
+      await import('@/components/sessions/presentation/presentationNotices');
+    const scope = { serverId: 'server-a', accountId: 'account-a' };
+    const artifactId = 'private-work-suggestion';
+    const draftId = 'edited-work-suggestion';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const body = AccountNoticeArtifactBodyV1Schema.parse({
+      v: 1, type: 'update', resolved: false,
+      source: { kind: 'host', topic: 'work_suggestion', sourceInstanceId: 'source-session-id', subject: 'production-regression',
+        operation: { kind: 'new_session', target: { serverId: scope.serverId, machineId: 'm1', directory: '/tmp' } } },
+      suggestion: { fingerprint: 'confirmed', observation: { runId: 'run-1', stepId: 'read' },
+        itemTitle: 'Réparer le déploiement', sessionTitle: 'Bilan de mise en production',
+        reason: { kind: 'item_blocked', sinceMs: 1, statusReason: 'usageLimited' }, observedAtMs: 1 },
+    });
+    const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...body, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
+      title: 'Review regression', status: 'open' });
+    artifactBoundary.replaceStoredRow(createPlainArtifactHttpFixture({
+      id: artifactId, isDecrypted: true, title: header.title, header: null, rawHeader: header, body: JSON.stringify(body),
+      ...revision, seq: 1, createdAt: 1, updatedAt: 1,
+    }, scope.accountId));
+    onTestFinished(() => retirePresentationNotice());
+    const source = { scope, artifactId, revision };
+    if (scenario === 'lost acknowledgement') {
+      expect(await openWorkSuggestion({ ...source, scope: { ...scope, accountId: 'another-account' } },
+        { isCurrent: () => true, createDraftId: () => draftId })).toEqual({
+        kind: 'refused', errorCode: 'action_account_scope_changed',
+      });
+    }
+    expect(await openWorkSuggestion(source, { isCurrent: () => true, createDraftId: () => draftId })).toMatchObject({ kind: 'opened' });
+    const draft = readNewSessionDraftFromRepository({ scope, draftId });
+    if (!draft) throw new Error('Expected the ordinary draft');
+    expect(draft.input).toMatch(/^Aide à débloquer /);
+    expect(draft.input).toContain('Réparer le déploiement');
+    expect(draft.input).toContain('Bilan de mise en production');
+    expect(draft.input).not.toContain('production-regression');
+    expect(draft.input).not.toContain('source-session-id');
+    const editedPrompt = 'Inspect the release job and compare its failing checks.';
+    writeNewSessionAuthoringDraftToRepository({ scope, draftId, draft: { ...draft, input: editedPrompt } });
+    expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+    expect(artifactBoundary.read(artifactId)).toMatchObject(revision);
+
+    let writes = 0;
+    taskHomeHttp.handle = (url, init) => {
+      if (url.pathname !== '/v1/artifacts/private-work-suggestion' || init?.method !== 'POST') return;
+      writes++;
+      if (writes !== 1) return;
+      if (scenario === 'uncommitted write') return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
+      if (scenario !== 'lost acknowledgement') return;
+      return artifactBoundary.handle(url.pathname, init)?.then(response => {
+        if (!response.ok) return response;
+        return Response.json({ error: 'acknowledgement_unavailable' }, { status: 503 });
+      });
+    };
+    if (scenario === 'revision conflict') artifactBoundary.beforeNextUpdate(async () => {
+      const row = artifactBoundary.read(artifactId);
+      if (!row) throw new Error('Expected the private notice');
+      artifactBoundary.replaceStoredRow({ ...row, headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2 });
+    });
+    if (scenario === 'rejected turn') {
+      const spawn = sessionSpawnNewRpcSpy.getMockImplementation()!;
+      sessionSpawnNewRpcSpy.mockImplementationOnce(async input => {
+        const result = await spawn(input);
+        return result.type === 'success' ? { ...result, initialInput: { status: 'rejected', code: 'session_input_muted' } } : result;
+      });
+    }
+    const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+      draftId, draftScope: scope, targetServerId: scope.serverId,
+      promptStore: createNewSessionPromptStore(editedPrompt),
+    }) as never));
+    const { followUpSpawnedSessionWithServerScope } =
+      await import('@/sync/runtime/orchestration/serverScopedRpc/followUpSpawnedSession');
+    const pendingInputs: unknown[] = [];
+    if (deferred) taskPendingWrite.handle = body => { pendingInputs.push(body); return undefined; };
+    await act(async () => {
+      await hook.getCurrent().handleCreateSession(deferred ? {
+        initialMessage: 'skip',
+        afterCreated: ({ sessionId, effectiveSpawnServerId, launchAttempt, onFirstTurnAccepted }) =>
+          followUpSpawnedSessionWithServerScope({
+            sessionId, targetServerId: effectiveSpawnServerId, initialMessageText: editedPrompt,
+            messageLocalId: launchAttempt.attachmentMessageLocalId,
+            onFirstTurnAccepted,
+          }),
+      } : undefined);
+    });
+    if (deferred) {
+      expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
+      expect(pendingInputs).toEqual([expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+        content: expect.objectContaining({ text: editedPrompt }),
+      }) } })]);
+    } else {
+      expect(sessionSpawnNewRpcSpy.mock.calls).toEqual([[expect.objectContaining({ initialInput: expect.objectContaining({ text: editedPrompt }) })]]);
+    }
+    const readLinkedWork = () => AccountNoticeArtifactBodyV1Schema.parse(
+      JSON.parse(artifactBoundary.readPlainBody(artifactId) ?? '{}'),
+    ).suggestion?.linkedWork;
+    if (scenario === 'rejected turn') {
+      expect(writes).toBe(0);
+      expect(readLinkedWork()).toBeUndefined();
+    } else if (deferred) {
+      await vi.waitFor(() => expect(readLinkedWork()).toEqual({ serverId: scope.serverId, sessionId: 'sess_new' }));
+      expect(writes).toBe(1);
+    } else {
+      await vi.waitFor(() => {
+        expect(writes).toBe(1);
+        expect(readPresentationNotice()?.action).toBeDefined();
+      });
+      const warning = readPresentationNotice();
+      await act(async () => { warning?.action?.run(); });
+      if (scenario === 'lost acknowledgement' || scenario === 'uncommitted write') {
+        await vi.waitFor(() => expect(readPresentationNotice()?.key).not.toBe(warning?.key));
+        expect(readLinkedWork()).toEqual({ serverId: scope.serverId, sessionId: 'sess_new' });
+      } else {
+        expect(warning?.code).toBe('version_mismatch');
+        await vi.waitFor(() => expect(readPresentationNotice()?.code).toBe('usage_notice_changed'));
+        expect(readLinkedWork()).toBeUndefined();
+      }
+      expect(writes).toBe(scenario === 'uncommitted write' ? 2 : 1);
+    }
+    expect(sessionSpawnNewRpcSpy).toHaveBeenCalledOnce();
+    await hook.unmount();
+  });
+
+  it('stops Send when the chosen reviewers lost their issue, and offers both ways back', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } = await import('@happier-dev/triage-protocol/v1');
+    const { PortableComposerAttachmentV1Schema } = await import('@happier-dev/protocol/runtime/input/composerAttachmentV1');
+    const { confirmIssueReviewers, readMissingReviewerIssue } = await import('../starters/issueReviewers');
+    const source = { pluginId: 'acme.ledger', localId: 'ledger' };
+    const issue = PortableComposerAttachmentV1Schema.parse({
+      v: 1, instanceId: 'issue-42', attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, key: '42',
+      value: { v: 1, entryRef: { source, kindId: 'ticket', collisionScope: 'acme/ledger', entryId: '42' },
+        sourceInstance: { source, sourceInstanceId: 'b6226e41-f641-4c38-9af0-f08551555070' } },
+      presentation: { label: 'Issue #42', typeLabel: 'Issue' },
+    });
+    const initialTriggers = confirmIssueReviewers([], [issue], issue, [{
+      kind: 'agent', choice: { kind: 'role', roleId: 'reviewer' },
+      placement: { executionTarget: { serverId: 'server-a', machineId: 'm1' }, directory: { kind: 'path', path: '/tmp' } },
+    }])!;
+    const addIssueAgain = vi.fn();
+    const remove = vi.fn();
+    const params = buildCreateSessionHookParams({ targetServerId: 'server-a' });
+    const hook = await renderHook(() => useCreateNewSession({
+      ...params,
+      authoringDraft: { ...(params.authoringDraft as object), initialTriggers },
+      issueReviewers: { requiresProject: false, read: () => null, confirm: () => 'subjectChanged',
+        missingIssue: () => readMissingReviewerIssue([], initialTriggers), addIssueAgain, remove },
+    } as never));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+    const buttons = modalAlertSpy.mock.lastCall?.[2] as ReadonlyArray<{ text: string; style?: string; onPress?: () => void }>;
+    expect(modalAlertSpy).toHaveBeenCalledOnce();
+    expect(buttons).toHaveLength(3);
+    buttons[0]!.onPress?.();
+    expect(addIssueAgain).toHaveBeenCalledOnce();
+    buttons[1]!.onPress?.();
+    expect(remove).toHaveBeenCalledOnce();
+    await hook.unmount();
+  });
+
+  it('sends an attached issue only once when its first message needs the Session', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness({ taskPendingInput: true });
+    const { useNewSessionAttachmentsController } = await import('../attachments/useNewSessionAttachmentsController');
+    const request = 'Compare the old and new search results after a rename.';
+    const promptStore = createNewSessionPromptStore(request);
+    const source = { pluginId: 'acme.ledger', localId: 'ledger' };
+    const issue = {
+      v: 1,
+      entryRef: { source, kindId: 'ticket', collisionScope: 'acme/ledger', entryId: '42' },
+      sourceInstance: { source, sourceInstanceId: 'b6226e41-f641-4c38-9af0-f08551555070' },
+    };
+    await installFirstTurnComposerAdmissionBoundary();
+    const creationSettled = createDeferred<void>();
+    const pendingInputs: unknown[] = [];
+    taskPendingWrite.handle = body => { pendingInputs.push(body); return undefined; };
+    const hook = await renderHook(() => {
+      const creation = useCreateNewSession(buildCreateSessionHookParams({
+        targetServerId: 'server-a',
+        promptStore,
+      }) as never);
+      return useNewSessionAttachmentsController({
+        firstMessageRequiresSession: true,
+        isCreating: false,
+        promptStore,
+        handleCreateSession: async opts => {
+          try {
+            await creation.handleCreateSession(opts);
+          } finally {
+            creationSettled.resolve(undefined);
+          }
+        },
+        selectedProfileId: null,
+        selectedMachineId: 'm1',
+        targetServerId: 'server-a',
+      });
+    });
+    try {
+      await act(async () => {
+        hook.getCurrent().handleSend({
+          structuredInputMetaOverrides: {
+            [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: {
+              v: 1,
+              composerAttachments: [{
+                v: 1,
+                instanceId: 'issue-42',
+                attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+                key: '42',
+                value: issue,
+                presentation: { label: 'Issue #42', typeLabel: 'Issue' },
+              }],
+            },
+          },
+        });
+      });
+      await vi.waitFor(() => expect(sessionSpawnNewRpcSpy).toHaveBeenCalledOnce());
+      expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
+      await act(async () => { await creationSettled.promise; });
+      expect(pendingInputs, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([expect.objectContaining({
+        content: { t: 'plain', v: expect.objectContaining({
+          content: expect.objectContaining({ text: request }),
+          meta: expect.objectContaining({
+            [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: expect.objectContaining({
+              composerAttachments: [expect.objectContaining({ value: issue })],
+            }),
+          }),
+        }) },
+      })]);
+    } finally {
+      await hook.unmount();
+    }
   });
 
   it('keeps a Temporary computer Composer submission pending until its real first input is admitted', async () => {
@@ -633,7 +939,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     await act(async () => { void handleCreateSession?.(); });
 
     await vi.waitFor(() => expect(sessionSpawnNewRpcSpy, JSON.stringify(modalAlertSpy.mock.calls)).toHaveBeenCalledWith(
-      expect.objectContaining({ initialInput: { text: 'hello' } }),
+      expect.objectContaining({ initialInput: expect.objectContaining({ text: 'hello' }) }),
     ));
   });
 
@@ -703,7 +1009,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
       },
       agentModeId: 'plan',
-      initialInput: { text: 'hello' },
+      initialInput: expect.objectContaining({ text: 'hello' }),
     }));
     expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].creationKey).toMatch(/^manual:.+/);
     expect(sendMessageSpy).not.toHaveBeenCalled();
@@ -942,19 +1248,353 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
   });
 
   it.each([
+    ...(['Add instructions', 'saved composer', 'unsettled fallback', 'settled fallback'] as const).flatMap(entry => [
+      { entry, competingTake: false }, { entry, competingTake: true },
+    ]),
+    { entry: 'Only link it', competingTake: false },
+    { entry: 'Ask', competingTake: false },
+    { entry: 'Investigate', competingTake: false },
+  ])('sends an outside entry from the authored composer ($entry, competing Take $competingTake)', async ({ entry, competingTake }) => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, seedOwnedSession } = await setupHarness({ taskPendingInput: true });
+    await installFirstTurnComposerAdmissionBoundary();
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
+    const { readNewSessionDraftFromRepository } = await import('../../composer/newSessionDraftRepositoryAdapter');
+    const { TRIAGE_PLUGIN } = await import('../../../../../../../packages/plugins/triage/src/definition');
+    const { createTriageEntrySessionStartController } = await import('../../../../../../../packages/plugins/triage/src/sessions/entrySessionStartController');
+    const { applyTriageActionLaunchModeV1, TRIAGE_DEFAULT_ACTIONS_V1 } =
+      await import('../../../../../../../packages/plugins/triage/src/settings/actions');
+    const { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1 } = await import('@happier-dev/triage-protocol/v1');
+    const { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionActionResultV1Schema } =
+      await import('../../../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
+    const { createTestkitCorpusCollections } = await import('../../../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support');
+    const { testkitEntryRef, testkitLocator, testkitSnapshot, testkitViewer } =
+      await import('../../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
+    const { testkitConfiguredInstance, testkitReadOnlySourceSnapshot, TESTKIT_LINK_DISPLAY, TESTKIT_SPAWN_REQUEST } =
+      await import('../../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support');
+    const { CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE, CORPUS_SESSION_LINKS_COLLECTION_ID,
+      CORPUS_SESSION_LINKS_INDEX_ID, CORPUS_USER_MARKS_COLLECTION_ID } =
+      await import('../../../../../../../packages/plugins/triage/src/corpus/collections/ids');
+    const { toCorpusStoredValue } = await import('../../../../../../../packages/plugins/triage/src/corpus/collections/rowCodec');
+    const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
+
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected creator Account custody');
+    const { scope } = accountLifetime;
+    const { manifest } = TRIAGE_PLUGIN;
+    const { collections, control } = createTestkitCorpusCollections();
+    const isTaking = entry !== 'Only link it' && entry !== 'Ask' && entry !== 'Investigate';
+    const entryRef = testkitEntryRef({ kindId: entry === 'Investigate' ? 'error' : 'issue' });
+    const selected = testkitConfiguredInstance({ accountId: 'other-tracker-account' });
+    const sourceInstance = { ...selected.instance, sourceInstanceId: '22222222-2222-4222-8222-222222222222' };
+    for (const [instanceTag, configured] of [
+      ['a'.repeat(43), testkitConfiguredInstance()],
+      ['b'.repeat(43), { ...selected, instance: sourceInstance, localInstanceKey: 'example/other-repository' }],
+    ] as const) {
+      control.sourceInstances.seed(toCorpusStoredValue({
+        instanceTag, configured, lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1,
+        sourceQualifiedId: entryRef.source.pluginId + '/' + entryRef.source.localId,
+      }));
+    }
+
+    type Row = import('@happier-dev/protocol/todos/todoActionOperationsV1').AccountJsonKvRow;
+    const rows = new Map<string, Row>();
+    const port = {
+      read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
+      list: async (prefix: string) => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+      mutate: async (updates: readonly Row[]) => {
+        const errors = updates.flatMap(row => {
+          const prior = rows.get(row.key) ?? { key: row.key, value: null, version: -1 };
+          return prior.version === row.version ? [] : [prior];
+        });
+        if (errors.length) return { success: false as const, errors };
+        const results = updates.map(row => ({ ...row, version: row.version + 1 }));
+        for (const row of results) rows.set(row.key, row);
+        return { success: true as const, results };
+      },
+    };
+    const taskRows = () => [...rows.values()].filter(row => row.key !== 'todo.index');
+    let nextTaskId = 0;
+    const createTask = (input: unknown) => executeInternalTaskAction({
+      actionId: 'tasks.internal.create', input, scope, port, requireCurrent() {}, createId: () => 'outside-task-' + ++nextTaskId,
+    });
+    const sourceReads: unknown[] = [];
+    const admittedMessages: unknown[] = [];
+    taskPendingWrite.handle = body => { admittedMessages.push({ body, tasks: taskRows() }); };
+    const installed = await installPortableAccountPluginReleaseForTest({
+      manifest,
+      accountLifetime,
+      publishProjection: true,
+      activate(api) {
+        return TRIAGE_PLUGIN.activateAccount({ ...api, actions: {
+          register(id, handler, options) {
+            if (id !== TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1) {
+              api.actions.register(id, handler, options);
+              return;
+            }
+            api.actions.register(id, (value, context) => {
+              // Supply the Account database and external tracker at their service ports.
+              const collection = ((definition: { id: string }) => {
+                if (definition.id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID) return collections.sourceInstances;
+                if (definition.id === CORPUS_SESSION_LINKS_COLLECTION_ID) return collections.sessionLinks;
+                if (definition.id === CORPUS_USER_MARKS_COLLECTION_ID) return collections.userMarks;
+                throw new Error('Unexpected Collection ' + definition.id);
+              }) as typeof context.services.storage.account.collection;
+              const execute = (async (actionId: string, input: unknown, ...args: unknown[]) => {
+                if (actionId === 'tasks.internal.create') return createTask(input);
+                return Reflect.apply(context.services.actions.execute, context.services.actions, [actionId, input, ...args]);
+              }) as typeof context.services.actions.execute;
+              const executeAdmittedTargetedOperation = (async (operation: unknown, input: { instance: unknown; localRef: unknown }) => {
+                expect(operation).toBe('get-issue');
+                sourceReads.push(input.instance);
+                return { kind: 'present', localRef: input.localRef,
+                  locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer() };
+              }) as typeof context.services.actions.executeAdmittedTargetedOperation;
+              return handler(value, { ...context, services: { ...context.services,
+                actions: { ...context.services.actions, execute, executeAdmittedTargetedOperation },
+                storage: { account: { ...context.services.storage.account, collection } },
+                targetedContributions: { observeForSelf<TContribution>() {
+                  const contributions: readonly unknown[] = testkitReadOnlySourceSnapshot().contributions.map(source => ({
+                    ...source, operations: { ...source.operations, get: 'get-issue' },
+                    descriptor: { ...source.descriptor, kinds: [
+                      ...source.descriptor.kinds.map(kind => kind.workflowSubject === 'issue' ? { ...kind, task: true } : kind),
+                      { id: 'error', workflowSubject: 'errorIssue', displayName: 'Error' },
+                    ] },
+                  }));
+                  return {
+                    readCurrent: async () => ({ occurrenceId: 'triage-release',
+                      sourceCustody: { kind: 'development' as const, registeredRootId: 'triage-root' },
+                      contributions: contributions as readonly TContribution[] }),
+                    dispose() {},
+                  };
+                } },
+              } });
+            }, options);
+          },
+        } });
+      },
+    });
+
+    nativeTriageActionHost.enabled = true;
+    const openNewSession = createPluginOpenNewSessionHandler({
+      pluginId: manifest.id, contributionLocalId: TRIAGE_APP_PAGE_LOCAL_ID_V1,
+      accountLifetime, isCurrent: accountLifetime.isCurrent,
+      executeSelectedOperation: async () => { throw new Error('Unexpected workspace preparation'); },
+    });
+    const starts: unknown[] = [];
+    const controller = createTriageEntrySessionStartController({
+      version: () => ({ methods: ['openNewSession'] }),
+      openNewSession,
+      async executeAction(_action: unknown, input: unknown) {
+        if (typeof _action === 'string' && _action === 'projects.list') return { items: [], truncated: false };
+        if (entry !== 'settled fallback') throw new Error('Unexpected one-click start');
+        starts.push(input);
+        return { v: 1, type: 'creationFailed', failureCode: 'machine_target_not_current' };
+      },
+    } as unknown as import('../../../../../../../packages/plugins/triage/src/sessions/entrySessionStartController').TriageStartHostV1);
+    try {
+      if (entry === 'Only link it') {
+        const { PluginHostApiProvider } = await import('@happier-dev/plugin-ui/advanced');
+        const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
+        const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
+        const { PluginUiExecuteActionRequestV1Schema } = await import('@happier-dev/protocol/plugins/ui');
+        const { useTriageLinkEntryOnly } = await import('../../../../../../../packages/plugins/triage/src/ui/detail/useLinkEntryOnly');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { createPluginActionCallerContext } = await import('@/components/plugins/surfaces/pluginActionCallerContext');
+        const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const sessionId = 'existing-session';
+        seedOwnedSession(sessionId);
+        const executor = createDefaultActionExecutor();
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+          surface: createSurfaceContextFixture({
+            mount: { kind: 'destination', destination: { pluginId: manifest.id, localId: TRIAGE_APP_PAGE_LOCAL_ID_V1 }, container: 'appPage' },
+            target: { kind: 'app' },
+          }),
+          requestSurface: {
+            pluginId: manifest.id, contributionId: TRIAGE_APP_PAGE_LOCAL_ID_V1, surfaceId: 'triage-link-only',
+            placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
+          },
+          installedMethods: ['selectActionInput', 'executeAction'],
+          async handleRequest(request, options) {
+            if (request.method === 'selectActionInput') {
+              return { kind: 'sessionAddress', session: { serverId: scope.serverId, sessionId } };
+            }
+            if (request.method !== 'executeAction') throw new Error(`Unexpected host method: ${request.method}`);
+            const { action: localId, input } = PluginUiExecuteActionRequestV1Schema.parse(request.payload);
+            if (localId !== TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1) throw new Error('Expected the link-only Action');
+            const result = await executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action: { pluginId: manifest.id, localId }, input }, {
+              ...createPluginActionCallerContext({ pluginId: manifest.id, contributionLocalId: TRIAGE_APP_PAGE_LOCAL_ID_V1 }),
+              surface: 'ui', serverId: scope.serverId, runtimeAccountId: scope.accountId, signal: options?.signal,
+            });
+            if (!result.ok) throw new Error(result.errorCode ?? result.error);
+            return TriageLinkEntryToSessionActionResultV1Schema.parse(result.result);
+          },
+        });
+        onTestFinished(() => adapter.dispose());
+        const link = await renderHook(() => useTriageLinkEntryOnly({
+          entry: { entryRef, sourceInstanceId: sourceInstance.sourceInstanceId },
+          display: TESTKIT_LINK_DISPLAY, onLinked() {},
+        }), { wrapper: ({ children }: React.PropsWithChildren) => React.createElement(PluginHostApiProvider, { hostApi: adapter.api, children }) });
+        try {
+          act(() => link.getCurrent().link());
+          await vi.waitFor(() => expect(link.getCurrent().outcome).toEqual({ status: 'linked', sessionId }));
+          const links = await collections.sessionLinks.query({
+            index: CORPUS_SESSION_LINKS_INDEX_ID.bySession, prefix: [sessionId], order: 'asc',
+          });
+          expect(links.rows).toHaveLength(1);
+          expect(rows.size).toBe(0);
+          expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+          expect(admittedMessages).toEqual([]);
+          return;
+        } finally {
+          await link.unmount();
+        }
+      }
+      const actionId = entry === 'Ask' ? 'ask' : entry === 'Investigate' ? TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1 : TRIAGE_DEFAULT_FIX_ACTION_ID_V1;
+      const defaultAction = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === actionId)!;
+      const startFix = applyTriageActionLaunchModeV1(defaultAction, 'start')!;
+      const action = entry === 'Add instructions' ? applyTriageActionLaunchModeV1(startFix, 'review')!
+        : entry.endsWith('fallback') ? startFix : defaultAction;
+      newSessionPush.mockClear();
+      controller.getSnapshot().start({
+        action, entryRef, sourceInstance,
+        workflowSubject: entry === 'Investigate' ? 'errorIssue' : 'issue',
+        presentation: { label: 'The issue' }, display: { ...TESTKIT_LINK_DISPLAY, title: 'The issue' },
+        resolvedReferences: { status: 'resolved' },
+        ...(isTaking ? { fixButton: 'button' as const } : {}),
+        ...(entry === 'Add instructions' ? { savedAction: startFix, launchMode: 'review' as const,
+          pageOwned: { title: 'Fix #17' } } : {}),
+        ...(entry === 'settled fallback' ? { settlement: { ...TESTKIT_SPAWN_REQUEST,
+          executionTarget: { serverId: scope.serverId, machineId: 'm1' },
+          directory: { kind: 'path', path: '/tmp' },
+        } } : {}),
+      });
+      const { phase } = await controller.waitForSettled();
+      expect(starts).toHaveLength(entry === 'settled fallback' ? 1 : 0);
+      if (starts.length) expect(starts[0]).toMatchObject({ take: { kind: 'outside' }, sourceInstanceId: sourceInstance.sourceInstanceId });
+      expect(newSessionPush.mock.calls[0]?.[0], JSON.stringify(phase)).toMatchObject({
+        pathname: '/new', params: { draftId: expect.any(String), draftAccountId: scope.accountId },
+      });
+      const { params: { draftId } } = newSessionPush.mock.calls[0][0] as { params: { draftId: string } };
+      const address = { scope, draftId };
+      const draft = readNewSessionDraftFromRepository(address);
+      expect(draft?.postCreateAction).toMatchObject({ intent: { input: { entryRef, sourceInstanceId: sourceInstance.sourceInstanceId } } });
+      expect(rows.size).toBe(0);
+      expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+      expect(admittedMessages).toEqual([]);
+
+      const winner = { sessionId: 'winning-session' };
+      if (competingTake) {
+        await expect(createTask({ fields: { title: 'The issue', about: entryRef },
+          claim: { kind: 'take', attemptBinding: winner, takeKey: 'competing-press' },
+        })).resolves.toMatchObject({ status: 'applied', todo: { attemptBinding: winner } });
+      }
+      const previousTasks = taskRows();
+      const editedText = 'Check the cache and add a regression case.';
+      const promptStore = createNewSessionPromptStore(draft?.input ?? '');
+      const router = { push: vi.fn(), replace: vi.fn() };
+      const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+        draftId, draftScope: scope, targetServerId: scope.serverId, router, promptStore,
+      }) as never));
+      const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
+      const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
+      const { compilePluginJsonSchema } = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');
+      const parsed = ingestPluginManifestV2(manifest);
+      if (!parsed.ok) throw new Error('Expected the Triage manifest');
+      const attachmentCatalog = Object.fromEntries(parsed.manifest.contributes.composerAttachments.map(definition => {
+        const id = manifest.id + '/' + definition.id;
+        return [id, { id, pluginId: manifest.id, identity: { pluginId: manifest.id, localId: definition.id },
+          occurrenceId: 'triage-release', definition, valueValidator: compilePluginJsonSchema(definition.valueSchema) }];
+      }));
+      const persistedAttachments = [] as const;
+      const composer = await renderHook(() => useNewSessionComposerDocument({
+        draftId, draftScope: scope, promptStore, scopeKey: draftId, persistedAttachments,
+        persistedAttachmentSeeds: draft?.composerAttachmentSeeds,
+        composerAttachmentEntriesById: attachmentCatalog,
+        canSubmitRef: React.useRef(true), isSubmitting: false,
+      }));
+      try {
+        act(() => { promptStore.setPrompt(editedText); });
+        const snapshot = composer.getCurrent().captureSubmissionSnapshot();
+        expect(snapshot).toMatchObject({ text: editedText });
+        await act(async () => { await hook.getCurrent().handleCreateSession({
+          afterSend: 'open', inputTextOverride: snapshot!.text,
+        }); });
+        expect(sessionSpawnNewRpcSpy, JSON.stringify(modalAlertSpy.mock.calls)).toHaveBeenCalledTimes(1);
+        const [spawn] = sessionSpawnNewRpcSpy.mock.calls[0];
+        const links = await collections.sessionLinks.query({
+          index: CORPUS_SESSION_LINKS_INDEX_ID.bySession, prefix: ['sess_new'], order: 'asc',
+        });
+        expect(links.rows).toHaveLength(1);
+        if (!isTaking) {
+          expect(spawn.initialInput).toMatchObject({ text: editedText });
+          expect(rows.size).toBe(0);
+          expect(admittedMessages).toEqual([]);
+          return;
+        }
+
+        expect(spawn.initialInput).toBeUndefined();
+        expect(sourceReads).toEqual([expect.objectContaining({ instance: sourceInstance, binding: selected.binding })]);
+        if (competingTake) {
+          expect(taskRows()).toEqual(previousTasks);
+          expect(admittedMessages).toEqual([]);
+          expect(composer.getCurrent().captureSubmissionSnapshot()?.text).toBe(editedText);
+          expect(readNewSessionDraftFromRepository(address)).toMatchObject({ input: editedText, postCreateAction: draft?.postCreateAction });
+          expect(router.replace).not.toHaveBeenCalled();
+          hook.getCurrent().startFailureLine?.secondaryAction?.onPress();
+          expect(modalAlertSpy.mock.lastCall?.join(' ')).toContain('task_claimed');
+          return;
+        }
+        expect(taskRows()).toHaveLength(1);
+        expect(admittedMessages).toEqual([{
+          body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+            content: expect.objectContaining({ text: editedText }),
+            meta: expect.objectContaining({
+              [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: expect.objectContaining({
+                composerAttachments: [expect.objectContaining({
+                  attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+                  value: expect.objectContaining({ entryRef: expect.objectContaining({ entryId: 'outside-task-1' }) }),
+                })],
+              }),
+            }),
+          }) } }),
+          tasks: [expect.objectContaining({ value: expect.objectContaining({
+            about: entryRef, attemptBinding: { sessionId: 'sess_new' },
+          }) })],
+        }]);
+      } finally {
+        await composer.unmount();
+        await hook.unmount();
+      }
+    } finally {
+      nativeTriageActionHost.enabled = false;
+      controller.dispose();
+      await installed.dispose();
+    }
+  });
+
+  it.each([
     'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
-    'docked-fix-start', 'docked-add-instructions', 'docked-investigate', 'docked-refused', 'docked-plain',
+    'docked-fix-start', 'docked-add-instructions', 'docked-outside-issue', 'docked-outside-issue-source-refused', 'docked-investigate', 'docked-refused', 'docked-plain',
     'docked-fix-review', 'docked-add-instructions-review', 'docked-walkthrough',
-    'docked-task', 'docked-task-deferred-input-refused', 'docked-task-file-input-refused', 'docked-task-home-input-rejected',
+    'docked-task', 'docked-task-base-unavailable', 'docked-task-ref-unavailable', 'docked-task-deferred-input-refused', 'docked-task-file-input-refused', 'docked-task-home-input-rejected',
     'docked-task-home-release-refused', 'docked-task-home-input-unknown', 'docked-task-conflict', 'docked-task-claimed', 'docked-task-claimed-handoff', 'docked-task-hold', 'docked-task-lost-reply',
   ] as const)('settles a New Session draft with an ordinary Triage Action (%s)', async scenario => {
     const docked = scenario.startsWith('docked-');
     const task = scenario.startsWith('docked-task');
+    const missingTaskBase = scenario === 'docked-task-base-unavailable';
+    const missingMachineRef = scenario === 'docked-task-ref-unavailable';
+    const sourceRefused = scenario === 'docked-outside-issue-source-refused';
+    const outsideIssue = scenario === 'docked-outside-issue' || sourceRefused;
+    const issueMachineId = outsideIssue ? 'issue-session-machine' : undefined;
+    const composerMachineId = issueMachineId ?? 'm1';
     const homeId = scenario.startsWith('docked-task-home-') ? 'srv_composer_task' : undefined;
     const unknownHomeInput = scenario === 'docked-task-home-input-unknown';
     const refusedHomeRelease = scenario === 'docked-task-home-release-refused';
     const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy, seedOwnedSession, seedTemporaryDestination } =
-      await setupHarness(task ? { taskPendingInput: true, taskHomeId: homeId } : undefined);
+      await setupHarness(task || outsideIssue ? { taskPendingInput: true, taskHomeId: homeId, issueMachineId } : undefined);
+    if (outsideIssue) await installFirstTurnComposerAdmissionBoundary();
     const handoff = scenario === 'docked-task-claimed-handoff' ? {
       reachedTake: createDeferred<void>(), finishTake: createDeferred<void>(),
     } : undefined;
@@ -964,9 +1604,13 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const alreadyClaimed = scenario === 'docked-task-claimed' || handoff !== undefined;
     const takeRefusal = alreadyClaimed ? 'task_claimed' : competingTake ? 'task_version_conflict'
       : scenario === 'docked-task-hold' ? 'on_hold' : undefined;
-    const refusalLine = alreadyClaimed ? 'inbox.actionOperations.taskAlreadyClaimed'
-      : scenario === 'docked-task-hold' ? 'plugins.triage.tasks.hold.startDisabled' : 'inbox.actionOperations.followUpNeedsAttention';
-    const editedRequest = 'The edited Task request';
+    const takeReasons = {
+      task_claimed: 'Someone else took this task first. Nothing was sent.',
+      task_version_conflict: 'This task changed meanwhile. Nothing was sent. Look at it, then try again.',
+      on_hold: 'New work is paused on this task. Nothing was sent.',
+    };
+    const refusalLine = takeRefusal && `inbox.actionOperations.followUpNeedsAttention\n${takeReasons[takeRefusal]}`;
+    const editedRequest = outsideIssue ? 'Fix issue 36 and explain the regression' : 'The edited Task request';
     const refused = scenario === 'refused' || scenario === 'docked-refused';
     const plain = scenario === 'docked-plain';
     const startsAnother = scenario === 'docked-add-instructions' || scenario === 'docked-add-instructions-review';
@@ -977,7 +1621,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         : undefined;
     const linksEntry = scenario === 'agent' || scenario === 'linked'
       || scenario === 'docked-fix-start' || scenario === 'docked-add-instructions' || scenario === 'docked-investigate'
-      || scenario === 'docked-walkthrough';
+      || scenario === 'docked-walkthrough' || outsideIssue;
     const comparison = { kind: 'pullRequest', locator: { providerId: 'forge', repository: 'example/repository',
       number: 17, baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) } } as const;
     const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
@@ -1015,26 +1659,33 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const draftScope = scenario === 'account-mismatch' ? await seedTemporaryDestination('unused-session') : scope;
     let draftId = '00000000-0000-4000-8000-000000000058';
     const { collections, control } = createTestkitCorpusCollections();
-    const entryRef = task ? { source: { pluginId: 'happier.triage', localId: 'internal' },
+    const github = outsideIssue ? await import('../../../../../../../packages/plugins/scm-github/src/manifest') : undefined;
+    const githubSource = github ? { pluginId: github.PLUGIN_MANIFEST.id, localId: 'github-forge' } : undefined;
+    const entryRef = githubSource ? testkitEntryRef({ source: githubSource, kindId: 'issue', collisionScope: 'github:42', entryId: '36' })
+      : task ? { source: { pluginId: 'happier.triage', localId: 'internal' },
       kindId: 'task', collisionScope: 'personal', entryId: 'task-1' }
       : scenario === 'agent' ? testkitEntryRef({ kindId: 'issue' }) : testkitEntryRef();
     const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
     const taskRows = new Map<string, { key: string; version: number; value: unknown }>([
       ['todo.task-1', { key: 'todo.task-1', version: 4, value: {
         id: 'task-1', title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
-        attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' },
+        ...(!alreadyClaimed ? { attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' } } : {}),
+        ...(alreadyClaimed ? { state: 'unstarted' } : {}),
+        ...(missingTaskBase || missingMachineRef
+          ? { blockedBy: ['predecessor'], planWorker: { baseFromTaskId: 'predecessor' } } : {}),
       } }],
       ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: ['task-1'], completedOrder: [] } }],
     ]);
     const admittedMessages: unknown[] = [];
     let refuseDeferredInput = deferredInputRefused;
-    if (task) taskPendingWrite.handle = body => {
+    let readClaimedIssueTask: (() => unknown) | undefined;
+    if (task || outsideIssue) taskPendingWrite.handle = body => {
       if (refuseDeferredInput) {
         refuseDeferredInput = false;
         expect(taskRows.get('todo.task-1')?.value).toMatchObject({ attemptBinding: { sessionId: 'sess_new' } });
         return Response.json({ error: 'forbidden', code: 'session_access_forbidden' }, { status: 403 });
       }
-      admittedMessages.push({ body, task: taskRows.get('todo.task-1')?.value });
+      admittedMessages.push({ body, task: outsideIssue ? readClaimedIssueTask?.() : taskRows.get('todo.task-1')?.value });
     };
     const homeStarts: string[] = [];
     let homeAuthoringDraft: ReturnType<
@@ -1110,8 +1761,32 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         }));
       };
     }
+    if (missingTaskBase || missingMachineRef) {
+      taskRows.set('todo.predecessor', { key: 'todo.predecessor', version: 1, value: {
+        id: 'predecessor', title: 'The predecessor', done: false, state: 'ready_for_review', createdAt: 1, updatedAt: 1,
+        ...(missingMachineRef ? { branch: 'the-returned-branch' } : {}),
+      } });
+    }
+    if (task) {
+      const { encodeBase64StoredJsonContentEnvelope } = await import('@/sync/encryption/base64StoredJsonContent');
+      const homeBoundary = taskHomeHttp.handle;
+      taskHomeHttp.handle = (url, init) => {
+        if (url.pathname.startsWith('/v1/tasks/') && (init?.method ?? 'GET') === 'GET') {
+          return Response.json({ error: 'Not found', method: 'GET', path: url.pathname }, { status: 404 });
+        }
+        if (url.pathname === '/v1/kv/bulk') {
+          const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+          return Response.json({ values: keys.flatMap(key => {
+            const row = taskRows.get(key);
+            return row ? [{ ...row, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: row.value }) }] : [];
+          }) });
+        }
+        return homeBoundary?.(url, init);
+      };
+    }
     let loseTaskReply = scenario === 'docked-task-lost-reply';
     let refusedRelease = false;
+    let firstTake = true;
     const port = {
       read: async (key: string) => taskRows.get(key) ?? { value: null, version: -1 },
       list: async (prefix: string) => [...taskRows.values()].filter(row => row.key.startsWith(prefix)),
@@ -1133,8 +1808,124 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         return { success: true as const, results };
       },
     };
-    const configured = testkitConfiguredInstance();
-    if (!refused) {
+    const configuredFixture = testkitConfiguredInstance();
+    const configured = githubSource ? {
+      ...configuredFixture,
+      instance: { ...configuredFixture.instance, source: githubSource },
+      binding: {
+        source: 'native' as const,
+        purpose: (await import('../../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts')).GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+        service: (await import('../../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts')).GITHUB_CONNECTED_ACCOUNT_SERVICE,
+      },
+      localInstanceKey: 'github.com',
+      configuration: { v: 1 as const, token: (await import('../../../../../../../packages/plugins/scm-github/src/triage/configuration'))
+        .encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } })! },
+    } : configuredFixture;
+    const sourceReads: string[] = [];
+    const cachedSpawnPlacement: unknown[] = [];
+    let onReadSessionPlacement: ((sessionId: string) => void) | undefined;
+    if (github && issueMachineId) {
+      const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+      await publishMachineInventoryForTest(scope, ['m1', issueMachineId].map(id => createMachineFixture({
+        id, active: true, activeAt: Date.now(), access: createPlainMachineRowFixture({ id, accountId: scope.accountId }).access,
+      })));
+      const { createAccountKvHttpFixture } = await import('@/dev/testkit/fixtures/accountKvHttpFixture');
+      const { decodeBase64StoredJsonContentEnvelope } = await import('@/sync/encryption/base64StoredJsonContent');
+      const { compilePluginJsonSchema } = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');
+      const { encodePluginCollectionLogicalValueV1 } = await import('@happier-dev/protocol/plugins/data/collectionLogicalCodecV1');
+      const {
+        normalizePluginAccountCollectionContractsV1, PluginCollectionContractReadRequestV1Schema,
+        PluginCollectionGetRequestV1Schema, PluginCollectionMutationRequestV1Schema, PluginCollectionQueryRequestV1Schema,
+      } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+      const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest');
+      const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+      const { DaemonPluginStructuredMessageActionExecuteRequestSchema } = await import('@happier-dev/protocol/plugins/actions/daemonInvocationV1');
+      const { githubNativeActionId } = await import('../../../../../../../packages/plugins/scm-github/src/actions/actionIds');
+      const { readMachineTargetForSession } = await import('@/sync/ops/sessionMachineTarget');
+      const { testkitPresentOutcome } = await import('../../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
+      const parsed = ingestPluginManifestV2(github.PLUGIN_MANIFEST);
+      if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
+      const triage = ingestPluginManifestV2(manifest);
+      if (!triage.ok) throw new Error(JSON.stringify(triage.diagnostics));
+      const contracts = normalizePluginAccountCollectionContractsV1({
+        pluginId: manifest.id, contributions: triage.manifest.contributes.accountCollections,
+      });
+      const sourceContract = contracts.find(contract => contract.collectionId === CORPUS_SOURCE_INSTANCES_COLLECTION_ID)!;
+      const encoded = encodePluginCollectionLogicalValueV1({
+        writePolicy: null, contract: sourceContract, isValidLogicalValue: compilePluginJsonSchema(sourceContract.schema),
+        value: { instanceTag: 'a'.repeat(43), sourceQualifiedId: `${entryRef.source.pluginId}/${entryRef.source.localId}`,
+          lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured },
+        encryptionMode: 'plain', material: null, randomBytes: length => new Uint8Array(length),
+      });
+      if (encoded.status !== 'encoded') throw new Error(encoded.reason);
+      const sourceRow = { rowId: encoded.rowId, content: encoded.content, projection: encoded.projection, revision: 1 };
+      const kvRows = new Map<string, import('@/sync/api/account/apiKv').KvItem>();
+      const kv = createAccountKvHttpFixture({ rows: kvRows });
+      readClaimedIssueTask = () => [...kvRows.values()].map(({ value }) => {
+        const row = decodeBase64StoredJsonContentEnvelope(value);
+        return row?.t === 'plain' ? row.v : undefined;
+      }).find(value => value && typeof value === 'object' && 'attemptBinding' in value);
+      outsideIssueHttp.handle = async (url, init) => {
+        if (url.pathname === '/v1/tasks' && init?.method === 'GET') return Response.json({ tasks: [] });
+        if (!url.pathname.startsWith('/v1/plugins/data/')) return kv.handleFetch(url, init);
+        const body: unknown = JSON.parse(String(init?.body));
+        if (url.pathname === '/v1/plugins/data/contract') {
+          const { ref } = PluginCollectionContractReadRequestV1Schema.parse(body);
+          return Response.json({ access: 'writable', contract: contracts.find(contract => contract.collectionId === ref.collectionId) });
+        }
+        if (url.pathname === '/v1/plugins/data/query') {
+          const { collectionId } = PluginCollectionQueryRequestV1Schema.parse(body);
+          return Response.json({ rows: collectionId === sourceContract.collectionId ? [sourceRow] : [], changeCursor: 1 });
+        }
+        if (url.pathname === '/v1/plugins/data/get') {
+          const { collectionId, rowId } = PluginCollectionGetRequestV1Schema.parse(body);
+          return Response.json({ row: collectionId === sourceContract.collectionId && rowId === sourceRow.rowId ? sourceRow : null, absenceEpoch: 0 });
+        }
+        if (url.pathname === '/v1/plugins/data/mutate') {
+          const { operations } = PluginCollectionMutationRequestV1Schema.parse(body);
+          return Response.json({ status: 'updated', changeCursor: 2, results: operations.map(operation => ({
+            rowId: operation.rowId, revision: 1, deleted: operation.kind === 'delete',
+          })) });
+        }
+        throw new Error(`Unexpected issue fixture request ${url.pathname}`);
+      };
+      const sourceManifest = parsed.manifest;
+      const get = sourceManifest.contributes.actions.find(action => action.id === githubNativeActionId(github.GITHUB_TRIAGE_ACTION_IDS_V1.get))!;
+      const occurrenceId = 'github-source-on-issue-machine';
+      const qualifiedActionId = `${sourceManifest.id}/${get.id}`;
+      const sourceProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+        installedPackagesById: { [sourceManifest.id]: { id: sourceManifest.id, displayName: 'GitHub',
+          version: sourceManifest.version, enabled: true, source: { kind: 'local', locator: '/plugins/github' }, occurrenceId } },
+        actionsById: { [qualifiedActionId]: { id: get.id, pluginId: sourceManifest.id, title: get.title,
+          scopes: get.scopes, surfaces: get.surfaces, execution: get.execution, dangerLevel: get.dangerLevel,
+          available: true, readOnly: get.readOnly, occurrenceId } }, familiesById: {},
+      });
+      const { source: _source, ...localRef } = entryRef;
+      sourceMachineRpc.handle = (machineId, method, input) => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+          return { protocolVersion: 1, projection: sourceProjection };
+        }
+        if (method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) return {
+          status: 'sourceDeclarations', pluginId: manifest.id, sourceDeclarations: [],
+        };
+        if (method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+          return { ok: true, inputSchema: get.inputSchema, outputSchema: get.resultSchema };
+        }
+        if (method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) return;
+        const request = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(input);
+        expect(request).toMatchObject({ qualifiedActionId, machineId, input: { localRef } });
+        sourceReads.push(machineId);
+        if (sourceRefused) return { ok: true, result: { kind: 'unresolved', localRef,
+          failure: { class: 'transient', code: 'github_server_error' } } };
+        return { ok: true, result: { ...testkitPresentOutcome(), localRef } };
+      };
+      onTestFinished(() => { sourceMachineRpc.handle = undefined; outsideIssueHttp.handle = undefined; });
+      // Inspect the App's live projection when the daemon child is selected, not its stored Home row.
+      onReadSessionPlacement = sessionId => {
+        cachedSpawnPlacement.push(readMachineTargetForSession({ ...scope, sessionId }));
+      };
+    }
+    if (!refused && !outsideIssue) {
       control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: 'a'.repeat(43),
         lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1,
         sourceQualifiedId: entryRef.source.pluginId + '/' + entryRef.source.localId, configured }));
@@ -1153,6 +1944,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       } : manifest,
       accountLifetime,
       publishProjection: true,
+      additionalPlugins: github ? [{ manifest: github.PLUGIN_MANIFEST, activate: github.GITHUB_PLUGIN.activateAccount }] : undefined,
       activate(api) {
         return TRIAGE_PLUGIN.activateAccount({ ...api, actions: {
           register(id, handler, options) {
@@ -1208,6 +2000,11 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
               const sessionId = 'sessionId' in input ? input.sessionId : input.claimSessionId;
               invocations.push({ sessionId, accountScope: context.accountScope });
               linkRequestId = context.requestId;
+              if (outsideIssue) {
+                if (!('claimSessionId' in input)) throw new Error('Expected the new Session claim');
+                onReadSessionPlacement?.(input.claimSessionId);
+                return handler(value, context);
+              }
               // Supply the source census and Account Collections at their service boundaries.
               const collection = ((definition: { id: string }) => {
                 if (definition.id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID) return collections.sourceInstances;
@@ -1223,7 +2020,18 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
                   }
                   // FIRST predates the Hold writer. Exercise its typed refusal at the Account Action boundary.
                   if (scenario === 'docked-task-hold') return { status: 'refused', reason: 'on_hold' };
-                  return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent: () => {}, createId: () => 'unused' });
+                  if (firstTake && (competingTake || alreadyClaimed)) {
+                    firstTake = false;
+                    const row = taskRows.get('todo.task-1')!;
+                    taskRows.set(row.key, { ...row, version: row.version + 1,
+                      value: { ...(row.value as Record<string, unknown>), ...(alreadyClaimed ? {
+                        state: 'started', attemptBinding: { sessionId: 'competing-session' },
+                        assignee: { kind: 'session', sessionId: 'competing-session' },
+                      } : {}) },
+                    });
+                  }
+                  return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent: () => {},
+                    createId: () => 'unused', ...(args[0] as { admittedTaskStart?: import('@happier-dev/protocol/actions/internalTaskActions').InternalTaskStartAdmissionV1 }), });
                 }
                 return Reflect.apply(context.services.actions.execute, context.services.actions, [id, input, ...args]);
               }) as typeof context.services.actions.execute;
@@ -1301,7 +2109,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             presentation: { label: 'The Task' },
           }] : [],
           linkEntry: { entryRef, display: TESTKIT_LINK_DISPLAY, ...(task ? {} : { sourceInstance: configured.instance }) },
-          ...(task ? { take: { expectedVersion: competingTake ? 3 : 4,
+          ...(outsideIssue ? { take: { kind: 'outside' as const, title: 'Fix GitHub issue 36' } } : {}),
+          ...(task ? { take: { expectedVersion: 4,
             ...(!alreadyClaimed ? { replaceAttempt: { sessionId: 'earlier-session' } } : {}) } } : {}),
           ...(scenario === 'docked-walkthrough' ? {
             comparisonDestination: { kind: 'scmReview', comparison, view: 'walkthrough' } as const,
@@ -1314,13 +2123,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             : startsAnother ? 'Add instructions for this entry' : 'Fix this entry',
           profileId: null,
           checkoutIntent: 'none' as const,
-          placement: null,
+          placement: outsideIssue ? { executionTarget: { serverId: scope.serverId, machineId: 'm1' }, directory: '/tmp' } : null,
           candidates: [],
         };
         expect(await requestTriageNewSessionAuthoringV1({
           version: () => ({ methods: ['openNewSession'] }),
           openNewSession: async seed => {
-            if (!reviewCopy && scenario !== 'docked-fix-start') return open(seed);
+            if (!reviewCopy && scenario !== 'docked-fix-start' && !outsideIssue) return open(seed);
+            if (outsideIssue) expect(seed.placement).toMatchObject({ machineId: 'm1' });
             const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
             const caller = { pluginId: manifest.id, contributionLocalId: TRIAGE_APP_PAGE_LOCAL_ID_V1 };
             const handler = createPluginOpenNewSessionHandler({
@@ -1350,8 +2160,13 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
       const host = { kind: 'docked' as const, params: {}, demanded: true, createdSessionPresentation: 'inPlace' as const,
         setParams: vi.fn(), openDraft: vi.fn(), onHandedOff: vi.fn() };
-      if (docked && !homeId) {
-        const terminal = sessionSpawnNewRpcSpy.getMockImplementation()!;
+      const terminal = sessionSpawnNewRpcSpy.getMockImplementation()!;
+      if (missingMachineRef) {
+        sessionSpawnNewRpcSpy.mockResolvedValueOnce({ type: 'error', code: 'spawn_failed', retryable: false,
+          failureCause: { phase: 'session.target_preparation', errorClass: 'Error', errorCode: 'ref_unavailable', httpStatus: null },
+        });
+      }
+      if (docked && !homeId && !outsideIssue) {
         sessionSpawnNewRpcSpy.mockImplementationOnce(async input => {
           const result = await terminal(input);
           if (result.type !== 'success' || !input.observeSessionCommit) return result;
@@ -1361,7 +2176,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             kind: 'found', operation: {
               version: 1, operationId, revision: 2, actionId: 'session.spawn_new', state: 'succeeded',
               scope: { accountId: scope.accountId, machineId: input.executionTarget.machineId }, title: 'Create session',
-              requestId: createRequestId, createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported', result,
+              requestId: input.creationKey?.slice('manual:'.length) ?? createRequestId,
+              createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported', result,
             },
           }));
           return { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, operation, sessionId: result.sessionId };
@@ -1369,9 +2185,13 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       }
       const promptStore = createNewSessionPromptStore(editedRequest);
       const params = buildCreateSessionHookParams({ draftId, draftScope, targetServerId: scope.serverId, router,
-        ...(task ? { promptStore } : {}),
+        ...(task || outsideIssue ? { promptStore } : {}),
+        ...(missingMachineRef ? { checkoutCreationDraft: {
+          kind: 'git_worktree' as const, displayName: 'task-worktree', baseRef: null, automatic: true,
+        } } : {}),
+        ...(outsideIssue ? { allowedTargetServerIds: [scope.serverId] } : {}),
         onStartAnother: () => presentedWithInvocationCounts.push(invocations.length),
-        ...(docked ? { launchUserAttemptId: createRequestId, selectedMachine: createMachineFixture({ id: 'm1',
+        ...(docked ? { launchUserAttemptId: createRequestId, selectedMachineId: composerMachineId, selectedMachine: createMachineFixture({ id: composerMachineId,
           operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } },
         }) } : {}),
         ...(homeId ? { selectedMachineId: null, selectedMachine: null, selectedPath: '', directoryKind: 'managed', agentType: 'cursor',
@@ -1381,7 +2201,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const hook = await renderHook(() => {
         // The screen holds the launch id and draws itself again as soon as this start lets go of it.
         const [launchUserAttemptId, setLaunchUserAttemptId] = React.useState(params.launchUserAttemptId);
-        return useCreateNewSession((fileInputRefused ? { ...params, launchUserAttemptId,
+        return useCreateNewSession((fileInputRefused || missingMachineRef ? { ...params, launchUserAttemptId,
           onLaunchUserAttemptIdChange: (next: string | null) => drawNow?.(() => setLaunchUserAttemptId(next)) } : params) as never);
       }, docked ? {
         wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
@@ -1423,7 +2243,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             messageLocalId: launchAttempt.attachmentMessageLocalId,
           }),
         } satisfies Parameters<ReturnType<typeof useCreateNewSession>['handleCreateSession']>[0];
-        const openSend = { afterSend: 'open' as const, ...(fileInputRefused ? fileSend : {}) };
+        const reportSettlement = vi.fn();
+        const openSend = { afterSend: 'open' as const, ...(fileInputRefused ? fileSend : {}),
+          ...(missingTaskBase || missingMachineRef ? { onAfterCreatedSettled: reportSettlement } : {}) };
         await act(async () => {
           const creation = hook.getCurrent().handleCreateSession(docked && !startsAnother ? openSend : undefined);
           if (handoff) {
@@ -1433,6 +2255,63 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           }
           await creation;
         });
+        if (missingTaskBase) {
+          expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+          expect(reportSettlement).toHaveBeenCalledWith(expect.objectContaining({
+            status: 'rejected', errorCode: 'task_base_unavailable',
+            failure: expect.objectContaining({ details: {
+              status: 'refused', reason: 'task_base_unavailable',
+              baseUnavailable: {
+                predecessor: { ownerAccountId: scope.accountId, taskId: 'predecessor' },
+                title: 'The predecessor', choices: ['branch', 'default'],
+              },
+            } }),
+          }));
+          expect(admittedMessages).toEqual([]);
+          expect(promptStore.getPrompt()).toBe(editedRequest);
+          expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toEqual(postCreateAction);
+          const failure = hook.getCurrent().startFailureLine;
+          expect(failure?.action?.label).toBe('plugins.triage.tasks.give.base.useProject');
+          expect(failure?.detailsAction?.label).toBe('approvals.technicalDetails');
+          await act(async () => { await failure?.action?.onPress(); });
+          expect(sessionSpawnNewRpcSpy).toHaveBeenCalledOnce();
+          expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].checkoutCreationDraft).toBeUndefined();
+          expect(admittedMessages).toHaveLength(1);
+          expect(JSON.stringify(admittedMessages[0])).toContain(editedRequest);
+          expect(hook.getCurrent().startFailureLine).toBeNull();
+          return;
+        }
+        if (missingMachineRef) {
+          const first = sessionSpawnNewRpcSpy.mock.calls[0]?.[0];
+          expect(first?.checkoutCreationDraft).toMatchObject({ baseRef: 'the-returned-branch', required: true });
+          expect(reportSettlement).toHaveBeenLastCalledWith(expect.objectContaining({
+            status: 'rejected', errorCode: 'task_base_unavailable',
+            failure: expect.objectContaining({ details: {
+              status: 'refused', reason: 'task_base_unavailable',
+              baseUnavailable: {
+                predecessor: { ownerAccountId: scope.accountId, taskId: 'predecessor' }, choices: ['branch', 'default'],
+              },
+            } }),
+          }));
+          expect(admittedMessages).toEqual([]);
+          expect(promptStore.getPrompt()).toBe(editedRequest);
+          expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toEqual(postCreateAction);
+          const failure = hook.getCurrent().startFailureLine;
+          expect(failure?.action?.label).toBe('plugins.triage.tasks.give.base.useProject');
+          expect(failure?.detailsAction?.label).toBe('approvals.technicalDetails');
+          await act(async () => { await failure?.action?.onPress(); });
+          expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(2);
+          expect(sessionSpawnNewRpcSpy.mock.calls[1]?.[0].creationKey).not.toBe(first?.creationKey);
+          expect(sessionSpawnNewRpcSpy.mock.calls[1]?.[0].checkoutCreationDraft)
+            .toMatchObject({ baseRef: null, displayName: 'task-worktree', required: true });
+          expect(admittedMessages).toHaveLength(1);
+          expect(JSON.stringify(admittedMessages[0])).toContain(editedRequest);
+          expect(taskRows.get('todo.task-1')?.value, JSON.stringify({
+            alerts: modalAlertSpy.mock.calls, settlement: reportSettlement.mock.calls,
+          })).toMatchObject({ attemptBinding: { sessionId: 'sess_new' } });
+          expect(admittedMessages).toHaveLength(1);
+          return;
+        }
         if (reviewCopy) {
           expect(modalShowSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             chrome: expect.objectContaining({ testID: 'actions.confirmation-review.modal',
@@ -1447,20 +2326,36 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         }
         if (homeId) {
           expect(homeStarts, JSON.stringify(modalAlertSpy.mock.calls)).toHaveLength(1);
-          if (unknownHomeInput || refusedHomeRelease) {
+          if (unknownHomeInput) {
+            expect(taskRows.get('todo.task-1')).toMatchObject({
+              version: 5, value: { attemptBinding: { sessionId: homeStarts[0] } },
+            });
+            expect(refusedRelease).toBe(false);
+            const alerts = modalAlertSpy.mock.calls.map(args => args.join(' '));
+            expect(alerts.join(' ')).not.toContain('newSession.initialInputNotConfirmed');
+            const { getSessionComposerDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            const retainedSessionDraft = getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: homeStarts[0] });
+            expect(retainedSessionDraft?.composer?.text?.value).toBe(editedRequest);
+            expect(retainedSessionDraft?.localSupplement.undeliveredFirstMessage).toMatchObject({
+              localId: 'home-first-input', taskFirstTurn: expect.any(Object),
+            });
+            await vi.waitFor(() => expect(router.replace.mock.calls[0]?.[0]).toBe(
+              `/session/${homeStarts[0]}?serverId=${encodeURIComponent(scope.serverId)}`,
+            ));
+            expect(router.replace).toHaveBeenCalledTimes(1);
+            expect(promptStore.getPrompt()).toBe(editedRequest);
+            return;
+          }
+          if (refusedHomeRelease) {
             expect(taskRows.get('todo.task-1')).toMatchObject({
               version: 5, value: { attemptBinding: { sessionId: homeStarts[0] } },
             });
             expect(refusedRelease).toBe(refusedHomeRelease);
             const alerts = modalAlertSpy.mock.calls.map(args => args.join(' '));
-            if (refusedHomeRelease) {
-              expect(alerts).toEqual(expect.arrayContaining([
-                expect.stringContaining('inbox.actionOperations.followUpNeedsAttention'),
-                expect.stringContaining('session_input_muted'),
-              ]));
-            } else {
-              expect(alerts.join(' ')).toContain('newSession.initialInputNotConfirmed');
-            }
+            expect(alerts).toEqual(expect.arrayContaining([
+              expect.stringContaining('inbox.actionOperations.followUpNeedsAttention'),
+              expect.stringContaining('session_input_muted'),
+            ]));
             expect(promptStore.getPrompt()).toBe(editedRequest);
             expect(router.replace).not.toHaveBeenCalled();
             return;
@@ -1481,12 +2376,43 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           return;
         }
         expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
+        if (outsideIssue) {
+          expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0]).toMatchObject({ executionTarget: { machineId: issueMachineId } });
+          expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
+          expect(cachedSpawnPlacement).toEqual([null]);
+          if (sourceRefused) {
+            expect(sourceReads).toEqual([issueMachineId]);
+            expect(admittedMessages).toEqual([]);
+            const failure = hook.getCurrent().startFailureLine;
+            expect(failure?.text).toBe('inbox.actionOperations.followUpNeedsAttention\nGitHub could not be read.');
+            const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+            expect([...actionOperationStore.getSnapshot().followUpAttentionByRequestKey.values()]).toContain(failure?.text);
+            failure?.secondaryAction?.onPress();
+            expect(modalAlertSpy.mock.lastCall?.[0]).toBe('approvals.technicalDetails');
+            expect(modalAlertSpy.mock.lastCall?.[1]).toContain('github_server_error');
+            expect(modalAlertSpy.mock.lastCall?.[1]).toContain('retryable: true');
+            expect(modalAlertSpy.mock.lastCall?.[1]).toContain(':postCreate');
+            return;
+          }
+          if (!admittedMessages.length) hook.getCurrent().startFailureLine?.secondaryAction?.onPress();
+          expect(sourceReads, JSON.stringify({
+            alerts: modalAlertSpy.mock.calls, failure: hook.getCurrent().startFailureLine,
+          })).toEqual([issueMachineId]);
+          expect(admittedMessages, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([expect.objectContaining({
+            body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+              content: expect.objectContaining({ text: editedRequest }),
+            }) } }),
+            task: expect.objectContaining({ about: entryRef, attemptBinding: { sessionId: 'sess_new' } }),
+          })]);
+          return;
+        }
         if (deferredInputRefused) {
           expect(refuseDeferredInput, JSON.stringify(modalAlertSpy.mock.calls)).toBe(false);
           expect(taskRows.get('todo.task-1')?.version).toBe(6);
           expect(taskRows.get('todo.task-1')?.value).not.toHaveProperty('attemptBinding');
           expect(admittedMessages).toEqual([]);
-          expect(modalAlertSpy.mock.calls.flat().join(' ')).toContain('session_access_forbidden');
+          expect(modalAlertSpy.mock.calls.flat()).toContain('session.pendingMessages.admissionRejected.steerAccessRequired');
+          expect(modalAlertSpy.mock.calls.flat().join(' ')).not.toContain('session_access_forbidden');
           expect(modalAlertSpy.mock.calls.flat()).toContain('newSession.initialInputRejectedTitle');
           expect(promptStore.getPrompt()).toBe(editedRequest);
           const retainedDraft = readNewSessionDraftFromRepository({ scope, draftId });
@@ -1506,7 +2432,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         }
         if (task) {
           expect(taskRows.get('todo.task-1')?.value).toMatchObject({
-            attemptBinding: { sessionId: takeRefusal ? 'earlier-session' : 'sess_new' },
+            attemptBinding: { sessionId: alreadyClaimed ? 'competing-session' : takeRefusal ? 'earlier-session' : 'sess_new' },
           });
           expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
           if (takeRefusal) {
@@ -1521,7 +2447,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
               const status = await renderHook(() => useNewSessionBackgroundLaunchStatus({ openSession: router.push, openDraft }));
               try {
                 const failure = status.getCurrent();
-                expect(failure?.text.split('\n')[0]).toBe(refusalLine);
+                expect(failure?.text.split('\n').slice(0, 2).join('\n')).toBe(refusalLine);
                 expect(failure?.text).toContain(takeRefusal);
                 expect(failure?.secondaryAction?.testID).toBe('new-session-start-failure-open-session');
                 await act(async () => { failure?.secondaryAction?.onPress(); });
@@ -1584,7 +2510,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
                 localId: 'recovered-task-message',
               });
               expect(invocations).toHaveLength(takeCount);
-              expect(taskRows.get('todo.task-1')?.version).toBe(4);
+              expect(taskRows.get('todo.task-1')?.version).toBe(5);
               expect(admittedMessages).toEqual([]);
               expect(enqueue).toHaveBeenCalledExactlyOnceWith(address.sessionId, editedRequest, undefined,
                 expect.objectContaining({ happierStructuredInputV1: expect.objectContaining({ composerAttachments: [
@@ -2174,7 +3100,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
     expect(afterCreated).toHaveBeenCalledTimes(1);
     expect(onAfterCreatedSettled).toHaveBeenCalledTimes(1);
-    expect(onAfterCreatedSettled).toHaveBeenCalledWith({ status: 'rejected' });
+    expect(onAfterCreatedSettled).toHaveBeenCalledWith({ status: 'rejected', personTold: true });
     await hook.unmount();
   });
 
@@ -2679,12 +3605,73 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     }
     // The refusal keeps its Technical details action (e5c68e969e6), on the line above the composer.
     expect(startFailureLine).toMatchObject({ text: 'newSession.daemonRpcUnavailableBody',
-      secondaryAction: { label: 'approvals.technicalDetails' } });
+      action: { label: 'common.retry' }, secondaryAction: { label: 'approvals.technicalDetails' } });
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(await TokenStorage.removeCredentialsForServerUrl(
       activeServer.serverUrl,
       { serverId: activeServer.serverId },
     )).toBe(true);
+  });
+
+  it.each(['/swarm', '/crew'])('starts %s in Plan with ordinary first input, then launches the next draft normally', async (word) => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const promptStore = createNewSessionPromptStore(word + ' prepare the winter sale');
+    const params = buildCreateSessionHookParams({ promptStore });
+    const mounted = await renderHook(() => useCreateNewSession(params as Parameters<typeof useCreateNewSession>[0]));
+    await act(async () => { await mounted.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewRpcSpy, JSON.stringify(modalAlertSpy.mock.calls)).toHaveBeenLastCalledWith(expect.objectContaining({
+      agentModeId: 'plan', initialInput: expect.objectContaining({ text: 'prepare the winter sale' }),
+    }));
+    const next = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+      promptStore: createNewSessionPromptStore('another session'),
+    }) as Parameters<typeof useCreateNewSession>[0]));
+    await act(async () => { await next.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewRpcSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      initialInput: expect.objectContaining({ text: 'another session' }),
+    }));
+    expect(sessionSpawnNewRpcSpy.mock.lastCall?.[0].agentModeId).toBeFalsy();
+  });
+
+  it('passes the prepared Plan-first text to deferred file admission', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const draft = '/crew read notes.txt';
+    const mounted = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+      promptStore: createNewSessionPromptStore(draft),
+    }) as Parameters<typeof useCreateNewSession>[0]));
+    const afterCreated = vi.fn();
+    await act(async () => {
+      await mounted.getCurrent().handleCreateSession({
+        initialMessage: 'skip',
+        firstTurnComposerInput: { text: draft, prepareText: text => text },
+        afterCreated,
+      });
+    });
+    expect(sessionSpawnNewRpcSpy).toHaveBeenCalledWith(expect.objectContaining({ agentModeId: 'plan' }));
+    expect(sessionSpawnNewRpcSpy.mock.lastCall?.[0].initialInput).toBeUndefined();
+    expect(afterCreated).toHaveBeenCalledWith(expect.objectContaining({ planFirstText: 'read notes.txt' }));
+  });
+
+  it('keeps the submitted alias when the selected Agent declares no Plan mode', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const text = '/crew read notes.txt';
+    const promptStore = createNewSessionPromptStore(text);
+    const params = buildCreateSessionHookParams({ promptStore });
+    const mounted = await renderHook(() => useCreateNewSession({
+      ...params, sessionModeDescriptor: null,
+    } as Parameters<typeof useCreateNewSession>[0]));
+    await act(async () => { await mounted.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+    expect(promptStore.getPrompt()).toBe(text);
+  });
+
+  it('keeps an empty Plan-first draft without launching', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const promptStore = createNewSessionPromptStore('/swarm');
+    const params = buildCreateSessionHookParams({ promptStore });
+    const mounted = await renderHook(() => useCreateNewSession(params as Parameters<typeof useCreateNewSession>[0]));
+    await act(async () => { await mounted.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+    expect(promptStore.getPrompt()).toBe('/swarm');
   });
 
   it('carries agent mode through the strict V2 Action for staticAgentModes (Claude)', async () => {
@@ -2882,9 +3869,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     { scopedMode: 'acp', focusedMode: 'appServer', withSnapshot: true },
     { scopedMode: null, focusedMode: 'acp', withSnapshot: false },
   ] as const)('launches Codex with the destination Home preference ($scopedMode, snapshot $withSnapshot)', async ({ scopedMode, focusedMode, withSnapshot }) => {
-    const { useCreateNewSession, sessionSpawnNewRpcSpy, seedTemporaryDestination } = await setupHarness({
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, seedTemporaryDestination, destinationPluginSettingsReads } = await setupHarness({
       storageState: { settings: { codexBackendMode: focusedMode } },
-      destinationCodexSettings: { scopedMode },
+      destinationCodexSettings: { scopedMode, ...(withSnapshot ? { reasoningSummaries: 'disabled' } : {}) },
     });
     const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
     const target = await seedTemporaryDestination('sess_new', 'srv_codex_destination');
@@ -2897,7 +3884,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
     const declaration = getBundledAgentDeclaration('codex')!;
     const group = declaration.accountSettings.find(group => group.fields.some(field => field.id === 'codexBackendMode'))!;
-    const field = group.fields.find(field => field.id === 'codexBackendMode')!;
+    const fields = group.fields.filter(field => field.id === 'codexBackendMode' || field.id === 'codexReasoningSummaries');
     const agentId = `${declaration.identity.pluginId}/${declaration.identity.localId}`;
     const projectionInputs = publishDaemonMergedProjectionInputs({ projection: PluginProjectionV2Schema.parse({
       v: 2, generation: 1,
@@ -2908,8 +3895,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       settingsById: { [group.id]: {
         id: group.id, pluginId: declaration.identity.pluginId, version: group.version, title: group.title,
         scope: { kind: 'account' }, presentation: group.presentation, target: { kind: 'agent', agent: declaration.identity },
-        fields: [{ id: field.id, kind: 'settings.field', version: '1', valueSchema: field.schema,
-          valueType: 'string', control: 'select', secretCustody: null, displayKey: field.title, defaultValue: field.default }],
+        fields: fields.map(field => ({ id: field.id, kind: 'settings.field', version: '1', valueSchema: field.schema,
+          valueType: 'string', control: 'select', secretCustody: null, displayKey: field.title, defaultValue: field.default,
+          ...(field.levels ? { levels: field.levels } : {}) })),
       } },
     }) });
     const { storage } = await import('@/sync/domains/state/storageStore');
@@ -2937,6 +3925,20 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       try {
         await vi.waitFor(() => expect(hook.getCurrent().pluginSettings.ready).toBe(true));
         expect(hook.getCurrent().pluginSettings.snapshot?.account?.codexBackendMode).toBe(scopedMode ?? 'appServer');
+        if (withSnapshot) {
+          const { prepareBorrowedAgentAccountSettings } = await import('@/sync/ops/actions/prepareBorrowedAgentAccountSettings');
+          const { buildManagedSessionDefaultsContext } = await import('@happier-dev/protocol/teams/managedDefaults');
+          const settings = { agent: declaration.identity, mounted: hook.getCurrent().pluginSettings.startSettingsSource,
+            defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} } };
+          expect(destinationPluginSettingsReads).toHaveLength(1);
+          await expect(prepareBorrowedAgentAccountSettings({ ...settings, scope: target })).resolves.toMatchObject({
+            agent: declaration.identity, decisions: { codexReasoningSummaries: { decision: { source: 'member', status: 'available' }, value: 'disabled' } },
+          });
+          await expect(prepareBorrowedAgentAccountSettings({ ...settings, scope: { ...target, accountId: 'account-a' } })).resolves.toMatchObject({
+            agent: declaration.identity, decisions: { codexReasoningSummaries: { decision: { source: 'member', status: 'unavailable' }, value: 'default' } },
+          });
+          expect(destinationPluginSettingsReads).toHaveLength(1);
+        }
         await act(async () => { await hook.getCurrent().launch.handleCreateSession(); });
         expect(sessionSpawnNewRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
           executionTarget: { serverId: target.serverId, machineId: 'm1' },

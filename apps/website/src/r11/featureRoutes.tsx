@@ -12,8 +12,12 @@ import { EditorialFeaturePage } from './components/EditorialFeaturePage';
 
 import actionsData from './data/actions.js';
 import agentSwarmsData from './data/agent-swarms.js';
+import orchestrationData from './data/orchestration.js';
+import agentCommunicationData from './data/agent-communication.js';
+import notificationsData from './data/notifications.js';
 import agentsData from './data/agents.js';
 import appTestingData from './data/app-testing.js';
+import appMapData from './data/app-map.js';
 import artifactsData from './data/artifacts.js';
 import boardsData from './data/boards.js';
 import botsData from './data/bots.js';
@@ -36,6 +40,9 @@ import issuesData from './data/issues.js';
 import machinesData from './data/machines.js';
 import managedSignInData from './data/managed-sign-in.js';
 import mobileData from './data/mobile.js';
+import gitData from './data/git.js';
+import simulatorsData from './data/simulators.js';
+import movingInData from './data/moving-in.js';
 import monitoringData from './data/monitoring.js';
 import telemetryData from './data/telemetry.js';
 import insightsData from './data/insights.js';
@@ -104,6 +111,33 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Start from one job, reuse nested crews, mix Claude Code, Codex and more in one tree, answer the big questions and stop one branch without the rest.',
         data: agentSwarmsData,
+    },
+    {
+        slug: 'orchestration',
+        title: 'Orchestration: one agent or hundreds, well led | Happier',
+        description:
+            'Happier decides how many agents a job needs, who does what and when to stop. See why, what studies say for and against it, and change every part.',
+        ogTitle: 'How many agents does it take?',
+        ogDescription: 'How Happier runs a big job when you change nothing, what speaks for and against it, and everything you can change.',
+        data: orchestrationData,
+    },
+    {
+        slug: 'agent-communication',
+        title: 'Agents that ask each other, their lead and you | Happier',
+        description:
+            'Claude can ask Codex, a helper can ask its lead, and only the big questions reach you. Every agent can ask and go on working, with you in charge.',
+        ogTitle: 'They ask each other before they ask you.',
+        ogDescription: 'How agents in Happier ask one another, their lead and you, without stopping, and how a big job runs when you change nothing.',
+        data: agentCommunicationData,
+    },
+    {
+        slug: 'notifications',
+        title: 'Notifications — get pinged with the answer | Happier',
+        description:
+            'Ask an agent something, go on with your day, and get pinged with exactly the message that answers you. Choose what may ring, when, and on which device.',
+        ogTitle: 'You ask, and you go. The answer finds you.',
+        ogDescription: 'Your agents work for hours. You hear when your answer is there, when somebody needs you and when something goes wrong, and you decide how much more.',
+        data: notificationsData,
     },
     {
         slug: 'connect-your-assistant',
@@ -386,6 +420,15 @@ const NEW_FEATURES: FeatureMeta[] = [
         data: appTestingData,
     },
     {
+        slug: 'app-map',
+        title: 'App map — see what your app can do, and test it | Happier',
+        description:
+            'An agent draws a map of your app: every feature with a picture, the way in and its tests. See what nobody tests, and what to try when something changes.',
+        ogTitle: 'See what your app can do. And what nobody tests.',
+        ogDescription: 'Every feature of your app as a picture of its real screen, with the way in, how you know that it works, and the tests that look after it.',
+        data: appMapData,
+    },
+    {
         slug: 'shared-access',
         title: 'Shared access — use an API key without seeing it | Happier',
         description:
@@ -394,6 +437,34 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'One gateway key, one deploy account and one cloud account for the whole team: used within your limits, never handed out.',
         data: sharedAccessData,
+    },
+    {
+        slug: 'moving-in',
+        title: 'Bring your Claude Code and Codex chats along | Happier',
+        description:
+            'Open the chats, MCP servers, skills and sign-ins your coding agents already have on your computers. Continue where you stopped, and export it all again.',
+        ogTitle: 'Bring everything. Continue where you stopped.',
+        ogDescription:
+            'Your chats, tools, plans and colours come along. The originals stay where they are, and you can take it all with you again.',
+        data: movingInData,
+    },
+    {
+        slug: 'git',
+        title: 'Git on every device, for you and your agents | Happier',
+        description:
+            'Stage single lines, commit, pull, merge, solve conflicts with an agent and open pull requests from phone, browser or desktop. Undo keeps your work.',
+        ogTitle: 'Git, without the cold sweat',
+        ogDescription: 'A whole Git client on every device. If a step could cost you work, Happier stops and asks.',
+        data: gitData,
+    },
+    {
+        slug: 'simulators',
+        title: 'iPhone and Android simulators, from any device | Happier',
+        description:
+            'Use the iPhone and Android simulators on your computer from your phone, a browser or any desktop. Your agent looks at your app, and asks before it taps.',
+        ogTitle: 'Every phone your app runs on, on your computer',
+        ogDescription: 'iPhone and Android simulators run on your computer. You use them from wherever you are, and so does your agent.',
+        data: simulatorsData,
     },
     {
         slug: 'store',

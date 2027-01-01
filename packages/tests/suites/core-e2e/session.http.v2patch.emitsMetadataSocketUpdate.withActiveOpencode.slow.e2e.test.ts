@@ -1,89 +1,76 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { createTestAuth } from '../../src/testkit/auth';
-import { createSessionWithCiphertexts, fetchSessionV2, patchSessionMetadataWithRetry } from '../../src/testkit/sessions';
+import { fetchAccountEncryptionCurrentness } from '../../../../apps/cli/src/api/client/accountEncryptionCurrentness';
+import {
+  prepareSessionMetadataTuplePatchForTransaction,
+  readSessionMetadataEnvelopeTupleSnapshot,
+} from '../../../../apps/cli/src/session/metadata/updateSessionMetadataWithRetry';
+import { readEncryptedSessionFixture } from '../../src/testkit/encryptedSessionFixture';
+import {
+  ENROLLED_DAEMON_SETUP_TIMEOUT_MS,
+  startCliEnrolledDaemonFixture,
+  startFixtureForegroundSession,
+  type CliEnrolledDaemonFixture,
+} from '../../src/testkit/daemon/cliEnrolledDaemonFixture';
+import { fetchSessionV2, patchSessionMetadataEnvelopeTupleV1 } from '../../src/testkit/sessions';
 import { createSessionScopedSocketCollector, createUserScopedSocketCollector, type CapturedEvent } from '../../src/testkit/socketClient';
 import { repoRootDir } from '../../src/testkit/paths';
-import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
-import { decryptLegacyBase64, encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { waitFor } from '../../src/testkit/timing';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
-import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
-import { ensureCliDistBuilt } from '../../src/testkit/process/cliDist';
-import { pnpmCommand } from '../../src/testkit/process/commands';
-import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 
 import { resolveAcpSdkTestRuntime } from "../../src/testkit/providers/acpSdkTestRuntime";
 
 const run = createRunDirs({ runLabel: 'core' });
 
-function findMetadataUpdateEventByValue(events: CapturedEvent[], sessionId: string, ciphertext: string): CapturedEvent | null {
+function findMetadataUpdateEventByValue(
+  events: CapturedEvent[],
+  sessionId: string,
+  patch: Awaited<ReturnType<typeof prepareSessionMetadataTuplePatchForTransaction>>,
+) {
   for (const event of events) {
     if (event.kind !== 'update') continue;
-    const body = event.payload?.body;
-    if (body?.t !== 'update-session') continue;
-    const sid = typeof body.sid === 'string' ? body.sid : typeof body.id === 'string' ? body.id : null;
-    if (sid !== sessionId) continue;
+    const body = event.payload.body;
+    if (body?.t !== 'update-session' || body.id !== sessionId) continue;
     const metadata = body.metadata as { value?: unknown } | undefined;
-    if (typeof metadata?.value === 'string' && metadata.value === ciphertext) {
-      return event;
+    const ownerMetadata = body.ownerMetadata as { value?: unknown } | undefined;
+    if (metadata?.value === patch.sharedMetadata.ciphertext
+      && isDeepStrictEqual(ownerMetadata?.value, patch.ownerMetadata)) {
+      return { metadata: metadata.value, ownerMetadata: ownerMetadata?.value };
     }
   }
   return null;
 }
 
 describe('core e2e: HTTP v2 session patch emits updated metadata ciphertext with active OpenCode session', () => {
-  let server: StartedServer | null = null;
+  let enrolledFixture: CliEnrolledDaemonFixture | undefined;
+  let foreground: Awaited<ReturnType<typeof startFixtureForegroundSession>> | undefined;
+  let setup: {
+    sessionId: string;
+    cipher: Awaited<ReturnType<typeof readEncryptedSessionFixture>>;
+    promptLogPath: string;
+  };
 
-  afterEach(async () => {
-    await server?.stop();
-    server = null;
+  afterEach(async ({ task }) => {
+    try {
+      try {
+        await foreground?.stop();
+      } finally {
+        await enrolledFixture?.stop();
+      }
+    } finally {
+      if (task.result?.state === 'fail') await foreground?.reportFailureLogs();
+    }
   });
 
-  it('broadcasts the patched metadata ciphertext while OpenCode ACP is attached', async () => {
+  beforeEach(async () => {
     const testDir = run.testDir('session-http-v2patch-emits-metadata-socket-update-active-opencode');
-    const startedAt = new Date().toISOString();
-
-    server = await startServerLight({ testDir });
-    const serverBaseUrl = server.baseUrl;
-    const auth = await createTestAuth(serverBaseUrl);
-
-    const cliHome = resolve(join(testDir, 'cli-home'));
-    const workspaceDir = resolve(join(testDir, 'workspace'));
-    await mkdir(cliHome, { recursive: true });
-    await mkdir(workspaceDir, { recursive: true });
-
-    const secret = auth.accountSigningSeed;
-    await seedCliAuthForTestAccount({ cliHome, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
-
-    const metadataCiphertextBase64 = encryptLegacyBase64(
-      {
-        path: workspaceDir,
-        host: 'e2e',
-        name: 'session-http-v2patch-emits-metadata-socket-update-active-opencode',
-        createdAt: Date.now(),
-        permissionMode: 'default',
-        permissionModeUpdatedAt: 1000,
-      },
-      secret,
-    );
-
-    const { sessionId } = await createSessionWithCiphertexts({
-      baseUrl: serverBaseUrl,
-      token: auth.token,
-      tag: `e2e-session-http-v2patch-emits-metadata-socket-update-active-opencode-${randomUUID()}`,
-      metadataCiphertextBase64,
-      agentStateCiphertextBase64: null,
-    });
-
-    const attachFile = await writeCliSessionAttachFile({ cliHome, sessionId, secret });
+    const startedAt = new Date();
     const fakeBinDir = resolve(join(testDir, 'fake-bin'));
     await mkdir(fakeBinDir, { recursive: true });
     const fakeOpenCodePath = resolve(join(fakeBinDir, 'opencode'));
@@ -155,63 +142,58 @@ await connection.closed;
     );
     await chmod(fakeOpenCodePath, 0o755);
 
-    writeTestManifestForServer({
-      testDir,
-      server,
-      startedAt,
-      runId: run.runId,
-      testName: 'session-http-v2patch-emits-metadata-socket-update-active-opencode',
-      sessionIds: [sessionId],
-      env: {},
-    });
-
-    const cliEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      CI: '1',
-      HAPPIER_VARIANT: 'dev',
-      HAPPIER_HOME_DIR: cliHome,
-      HAPPIER_SERVER_URL: server.baseUrl,
-      HAPPIER_WEBAPP_URL: server.baseUrl,
-      HAPPIER_SESSION_ATTACH_FILE: attachFile,
+    const daemonEnv = {
       HAPPIER_OPENCODE_BACKEND_MODE: 'acp',
       HAPPIER_E2E_ACP_SDK_ENTRY: sdkEntry,
       HAPPIER_E2E_ACP_AGENT_APP_ADAPTER_ENTRY: agentAppAdapterEntry,
       HAPPIER_E2E_PROMPT_LOG: promptLogPath,
       PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
     };
+    enrolledFixture = await startCliEnrolledDaemonFixture({
+      testDir,
+      accountName: 'opencode-active-patch',
+      daemonEnv,
+    });
+    const { server, account } = enrolledFixture;
+    foreground = await startFixtureForegroundSession({
+      enrolled: enrolledFixture, testDir, args: ['opencode'],
+    });
+    const sessionId = await foreground.waitForSession(ENROLLED_DAEMON_SETUP_TIMEOUT_MS - (Date.now() - startedAt.getTime()));
+    const cipher = await readEncryptedSessionFixture({
+      baseUrl: server.baseUrl, auth: account.auth, sessionId, credentials: account.credentials,
+    });
+    setup = { sessionId, cipher, promptLogPath };
 
-    await ensureCliDistBuilt({ testDir, env: cliEnv });
-
-    const proc: SpawnedProcess = spawnLoggedProcess({
-      command: pnpmCommand(),
-      args: [
-        '-s',
-        'workspace',
-        '@happier-dev/cli',
-        'dev',
-        'opencode',
-        '--existing-session',
-        sessionId,
-        '--started-by',
-        'terminal',
-      ],
-      cwd: repoRootDir(),
-      env: cliEnv,
-      stdoutPath: resolve(join(testDir, 'cli.stdout.log')),
-      stderrPath: resolve(join(testDir, 'cli.stderr.log')),
+    writeTestManifestForServer({
+      testDir,
+      server,
+      startedAt: startedAt.toISOString(),
+      runId: run.runId,
+      testName: 'session-http-v2patch-emits-metadata-socket-update-active-opencode',
+      sessionIds: [sessionId],
+      env: {},
     });
 
-    const userSocket = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    const sessionSocket = createSessionScopedSocketCollector(server.baseUrl, auth.token, sessionId);
+  }, ENROLLED_DAEMON_SETUP_TIMEOUT_MS);
+
+  it('broadcasts the patched metadata ciphertext while OpenCode ACP is attached', async () => {
+    if (!enrolledFixture) throw new Error('Enrolled CLI fixture did not start');
+    const { server, account } = enrolledFixture;
+    const { auth, credentials } = account;
+    const { sessionId, cipher, promptLogPath } = setup;
+    const serverBaseUrl = server.baseUrl;
+    const baseline = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
+    const baselineAgentStateVersion = baseline.agentStateVersion;
+    const baselineSeq = baseline.seq;
+
+    const socketOptions = { declareCurrentAccountStoredContentCompatibility: true };
+    const userSocket = createUserScopedSocketCollector(server.baseUrl, auth.token, socketOptions);
+    const sessionSocket = createSessionScopedSocketCollector(server.baseUrl, auth.token, sessionId, undefined, socketOptions);
 
     try {
       userSocket.connect();
       sessionSocket.connect();
       await waitFor(() => userSocket.isConnected() && sessionSocket.isConnected(), { timeoutMs: 20_000 });
-
-      const baseline = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-      const baselineAgentStateVersion = baseline.agentStateVersion;
-      const baselineSeq = baseline.seq;
 
       await waitFor(async () => {
         const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
@@ -228,7 +210,7 @@ await connection.closed;
         localId,
         meta: { source: 'ui', sentFrom: 'e2e' },
       };
-      const pendingCiphertext = encryptLegacyBase64(pendingMsg, secret);
+      const pendingCiphertext = cipher.encrypt(pendingMsg);
       const enqueue = await enqueuePendingQueueV2({
         baseUrl: serverBaseUrl,
         token: auth.token,
@@ -249,50 +231,43 @@ await connection.closed;
         return snap.seq > baselineSeq;
       }, { timeoutMs: 60_000 });
 
+      const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({
+        credentials, token: credentials.token, serverBaseUrl,
+      });
       const before = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-      const nextMetadata = {
-        ...(decryptLegacyBase64(before.metadata, secret) as Record<string, unknown>),
-        acpSessionModeOverrideV1: { v: 1, updatedAt: 2000, modeId: 'plan' },
-      };
-      const updatedCiphertext = encryptLegacyBase64(nextMetadata, secret);
-
-      await patchSessionMetadataWithRetry({
-        baseUrl: serverBaseUrl,
-        token: auth.token,
-        sessionId,
-        ciphertext: updatedCiphertext,
-        expectedVersion: before.metadataVersion,
+      expect(before.metadataLayoutVersion).toBe(1);
+      const override = { v: 1, updatedAt: 2000, modeId: 'plan' };
+      let nextMetadata: Record<string, unknown> | undefined;
+      const patch = await prepareSessionMetadataTuplePatchForTransaction({
+        credentials, accountEncryptionCurrentness, rawSession: before,
+        updater: metadata => (nextMetadata = { ...metadata, acpSessionModeOverrideV1: override }),
       });
 
-      // The OpenCode ACP backend can update session metadata concurrently (e.g. modes/currentModeId),
-      // so assert that *our patched ciphertext* is broadcast, not that the latest observed metadata is the patch.
-      await waitFor(() => {
-        const userEvent = findMetadataUpdateEventByValue(userSocket.getEvents(), sessionId, updatedCiphertext);
-        const sessionEvent = findMetadataUpdateEventByValue(sessionSocket.getEvents(), sessionId, updatedCiphertext);
-        return userEvent !== null && sessionEvent !== null;
-      }, { timeoutMs: 30_000 });
+      await patchSessionMetadataEnvelopeTupleV1({ baseUrl: serverBaseUrl, token: auth.token, sessionId, patch });
 
-      const userEvent = findMetadataUpdateEventByValue(userSocket.getEvents(), sessionId, updatedCiphertext);
-      const sessionEvent = findMetadataUpdateEventByValue(sessionSocket.getEvents(), sessionId, updatedCiphertext);
-      expect(userEvent).not.toBeNull();
-      expect(sessionEvent).not.toBeNull();
+      // Correlate both events to our encrypted tuple while the CLI can publish its own updates.
+      const userUpdate = () => findMetadataUpdateEventByValue(userSocket.getEvents(), sessionId, patch);
+      const sessionUpdate = () => findMetadataUpdateEventByValue(sessionSocket.getEvents(), sessionId, patch);
+      await waitFor(() => userUpdate() !== null && sessionUpdate() !== null, { timeoutMs: 30_000 });
 
-      const userValue = (userEvent as Extract<CapturedEvent, { kind: 'update' }>).payload.body?.metadata as { value?: unknown };
-      const sessionValue = (sessionEvent as Extract<CapturedEvent, { kind: 'update' }>).payload.body?.metadata as { value?: unknown };
+      for (const event of [userUpdate(), sessionUpdate()]) {
+        expect(event?.metadata).toBe(patch.sharedMetadata.ciphertext);
+        expect(event?.ownerMetadata).toEqual(patch.ownerMetadata);
+        const tuple = await readSessionMetadataEnvelopeTupleSnapshot({
+          credentials, accountEncryptionCurrentness,
+          rawSession: {
+            ...before,
+            metadata: String(event?.metadata),
+            ownerMetadata: event?.ownerMetadata,
+          },
+        });
+        expect(tuple.value.metadata).toEqual(nextMetadata);
+      }
 
-      expect(userValue.value).toBe(updatedCiphertext);
-      expect(sessionValue.value).toBe(updatedCiphertext);
-      expect(decryptLegacyBase64(String(userValue.value), secret)).toEqual(nextMetadata);
-      expect(decryptLegacyBase64(String(sessionValue.value), secret)).toEqual(nextMetadata);
-
-      const latest = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-      const metadataAfter = decryptLegacyBase64(latest.metadata, secret) as Record<string, unknown>;
-      expect(metadataAfter.acpSessionModeOverrideV1).toEqual({ v: 1, updatedAt: 2000, modeId: 'plan' });
+      expect((await account.readSessionMetadata(sessionId)).acpSessionModeOverrideV1).toEqual(override);
     } finally {
       userSocket.close();
       sessionSocket.close();
-      await proc.stop();
-      await stopDaemonFromHomeDir(cliHome).catch(() => {});
     }
   }, 180_000);
 });

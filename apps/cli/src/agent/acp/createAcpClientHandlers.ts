@@ -203,11 +203,13 @@ export function createAcpClientHandlers(params: Readonly<{
         }));
       };
 
-      let input: Record<string, unknown> = planReview ?? extractPermissionInputWithFallback(
-        extendedParams as PermissionRequestLike,
-        knownCall?.rawInput,
-        knownCall?.toolName,
-      );
+      let input: Record<string, unknown> = planReview
+        ? (planReview.plan === undefined ? {} : { plan: planReview.plan })
+        : extractPermissionInputWithFallback(
+          extendedParams as PermissionRequestLike,
+          knownCall?.rawInput,
+          knownCall?.toolName,
+        );
       let toolName = 'ExitPlanMode';
 
       const cachedOptionId = tracksForeground && !onceOnly
@@ -337,6 +339,7 @@ export function createAcpClientHandlers(params: Readonly<{
               nativeChoices,
               ...(sidechainId ? { sidechainId } : {}),
               ...(planReview ? { nativePlanReview: true as const } : {}),
+              ...(providerPlanReview?.exitChoiceId ? { planExitChoiceId: providerPlanReview.exitChoiceId } : {}),
               ...(requireExplicitApproval ? { requireExplicitApproval: true as const } : {}),
               ...(!onceOnly ? { buildNativeChoices: ({ mcpTool }) => {
                 const onceOption = request.options.find(option => option.kind === 'allow_once');

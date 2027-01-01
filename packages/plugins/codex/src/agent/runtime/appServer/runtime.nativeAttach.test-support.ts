@@ -97,7 +97,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   failRead(): void;
   failResume(message: string, code?: number, data?: unknown): void;
   emitNotification(method: string, params: Record<string, unknown>): void;
-  requestNativeTool(params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  startGoalTurn(threadId: string): Readonly<{ settings: Record<string, unknown>; turnId: string }>;
+  requestNativeTool(params: Record<string, unknown>, method?: string): Promise<Record<string, unknown>>;
   failNextRevert(outcome: 'methodNotFound' | 'applied' | 'notApplied'): void;
   openConfiguredSession(providerSessionId?: string, mcpServers?: AgentSessionOpenRequest['mcpServers']): Promise<AgentSessionRuntime>;
   openConfiguredRun(providerSessionId?: string): Promise<AgentExecutionRunConversationRuntimeV1>;
@@ -121,6 +122,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   collaborationModeListFailure?: Readonly<{ code: number; message: string }>;
   configuredModel?: string;
   configuredWorkspace?: Readonly<Record<string, unknown>>;
+  beforeConfigReadResponse?: () => Promise<void>;
   accountRead?: () => unknown | Promise<unknown>;
   rateLimitsRead?: () => unknown | Promise<unknown>;
   connectedAccountService?: Readonly<{ pluginId: string; localId: string }>;
@@ -133,14 +135,22 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   nativeVersion?: string;
   advertisesRealtime?: boolean;
   providerBindingDeliveryMode?: AgentSessionOpenRequest['providerBindingDeliveryMode'];
-  configRequirements?: Readonly<{ allowedApprovalsReviewers: readonly string[] | null }>;
+  configRequirements?: Readonly<{
+    allowedApprovalsReviewers: readonly string[] | null;
+    allowedApprovalPolicies?: readonly string[] | null;
+  }>;
   initializeFailure?: Readonly<{ code: number; message: string }>;
+  initializeConfigWarning?: string;
   loginStartFailure?: Readonly<{ code: number; message: string }>;
+  reviewerUpdateFailure?: 'targetUnavailable' | 'methodNotFound' | 'rejected' | 'lost';
+  threadSettingsUpdateFailure?: Readonly<{ code: number; message: string }>;
   threadStartFailure?: Readonly<{ code: number; message: string }>;
+  threadOpenFailure?: (params: Readonly<Record<string, unknown>>) => Readonly<{ code: number; message: string }> | undefined;
   threadInjectFailure?: Readonly<{ code: number; message: string }>;
   threadStartModel?: string;
   threadForkedFromId?: string;
   threadResumeModel?: string;
+  threadResumeServiceTier?: string | null;
   reportResumedCollaborationMode?: boolean;
   turnStartModel?: string;
   clientStartFailure?: Error;
@@ -148,6 +158,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   goalFailure?: Readonly<{ code: number; message: string }>;
   goalRead?: () => Record<string, unknown> | null | undefined;
   goalSetEcho?: boolean;
+  beforeGoalSetResponse?: () => Promise<void>;
   publishWorkState?: ReturnType<AgentSessionRuntimeContext['workState']['publisher']>['publish'];
   goalThreadsVisibleOnlyWhenLoaded?: boolean;
   turnStartsOnNotification?: boolean;
@@ -160,6 +171,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   turnCompletedBeforeInterrupt?: () => boolean;
   beforeTurnStartResponse?: () => Promise<void>;
   beforeTurnInterruptResponse?: () => Promise<void>;
+  onBackgroundTerminalsClean?: (input: Readonly<{
+    params: Record<string, unknown>;
+    emitNotification(method: string, params: Record<string, unknown>): void;
+  }>) => void;
   turnStartFailure?: Readonly<{ code: number; message: string; data?: unknown }>;
   /** Codex rust-v0.163.0 counts Unicode scalars in UserInput::Text, not skill/image items. */
   maxInputUnicodeCharacters?: number;
@@ -213,6 +228,15 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   const server = createServer();
   const ws = new WebSocketServer({ server });
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const storedPermissionSettings: Record<string, unknown> = { approvalPolicy: 'untrusted', approvalsReviewer: 'user' };
+  const storePermissionSettings = (settings: Record<string, unknown>) => {
+    for (const key of ['approvalPolicy', 'approvalsReviewer', 'sandboxPolicy', 'permissions']) {
+      if (settings[key] !== undefined) storedPermissionSettings[key] = settings[key];
+    }
+    if (settings.sandboxPolicy !== undefined) delete storedPermissionSettings.permissions;
+    if (settings.permissions !== undefined) delete storedPermissionSettings.sandboxPolicy;
+  };
+  let goalTurnOccurrence = 0;
   const endpoints: string[] = [];
   const nativeLaunches: (readonly string[])[] = [];
   const nativeProcessExits: string[] = [];
@@ -228,7 +252,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   const nativeServers = new Set([ws]);
   let sessionSocket: WebSocket | undefined;
   let nativeToolRequestId = 0;
-  const requestNativeTool = (params: Record<string, unknown>): Promise<Record<string, unknown>> => {
+  const requestNativeTool = (params: Record<string, unknown>, method = 'item/tool/call'): Promise<Record<string, unknown>> => {
     const socket = sessionSocket;
     if (!socket) throw new Error('No native Session socket has opened a thread');
     const id = `fixture-dynamic-tool-${++nativeToolRequestId}`;
@@ -240,7 +264,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         resolve(response);
       };
       socket.on('message', onMessage);
-      socket.send(JSON.stringify({ id, method: 'item/tool/call', params }));
+      socket.send(JSON.stringify({ id, method, params }));
     });
   };
   const turns: Array<{ id: string; status: string }> = [];
@@ -290,11 +314,15 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       const turnId = message.method === 'turn/start'
         ? options.turnIdForStart?.(turnStartOccurrence) ?? `provider-turn-${turnStartOccurrence}` : 'fixture-turn';
       if (message.method === 'initialize') {
+        if (options.initializeConfigWarning) {
+          emitNotification('configWarning', { summary: options.initializeConfigWarning, details: null });
+        }
         result = { userAgent: `happier_cli/${options.nativeVersion ?? '0.162.1'} (fixture)`, codexHome: root };
         error = options.initializeFailure;
       } else if (message.method === 'configRequirements/read') {
         result = { requirements: options.configRequirements ?? null };
       } else if (message.method === 'config/read') {
+        if (options.beforeConfigReadResponse) await options.beforeConfigReadResponse();
         result = { config: { ...(options.configuredModel ? { model: options.configuredModel } : {}), ...(options.configuredWorkspace ? { sandbox_workspace_write: options.configuredWorkspace } : {}), cli_auth_credentials_store: 'file', mcp_servers: options.nativeMcpServers ?? {}, features: { code_mode: { excluded_tool_namespaces: ['functions'] } } } };
       } else if (message.method === 'account/login/start') {
         error = options.loginStartFailure;
@@ -330,6 +358,19 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         }
       } else if (message.method === 'thread/inject_items') {
         error = options.threadInjectFailure;
+      } else if (message.method === 'thread/settings/update') {
+        error = options.threadSettingsUpdateFailure;
+        if (!error) storePermissionSettings(params);
+        result = {};
+      } else if (message.method === 'turn/settings/update') {
+        if (options.reviewerUpdateFailure === 'lost') return;
+        if (options.reviewerUpdateFailure === 'methodNotFound') {
+          error = { code: -32601, message: 'Method not found: turn/settings/update' };
+        } else if (options.reviewerUpdateFailure === 'rejected') {
+          error = { code: -32602, message: 'Reviewer update refused' };
+        } else {
+          result = { status: options.reviewerUpdateFailure ?? 'applied' };
+        }
       } else if (message.method === 'turn/start') {
         if (options.maxInputUnicodeCharacters !== undefined) {
           const actualChars = (Array.isArray(params.input) ? params.input : []).reduce<number>((total, item: unknown) => {
@@ -344,6 +385,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           }
         }
         if (!options.turnStartFailure && !error) {
+          storePermissionSettings(params);
           const turn = { id: turnId, status: 'inProgress' };
           if (!options.turnStartsOnNotification) turns.push(turn);
           materialized = true;
@@ -371,6 +413,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           loadedGoalServers.add(webSockets);
           result = { thread: { id: params.threadId, turns, forkedFromId: options.threadForkedFromId ?? null }, sandbox: { type: 'readOnly' }, reasoningEffort: 'low',
             ...(options.threadResumeModel === undefined ? {} : { model: options.threadResumeModel }),
+            ...(options.threadResumeServiceTier === undefined ? {} : { serviceTier: options.threadResumeServiceTier }),
             ...(options.reportResumedCollaborationMode ? { collaborationMode: collaborationModes.get(params.threadId) ?? null } : {}) };
         }
       } else if (message.method === 'turn/interrupt') {
@@ -384,6 +427,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           turn.status = 'completed';
           error = { code: -32600, message: 'no active turn to interrupt' };
         } else turn.status = 'interrupted';
+      } else if (message.method === 'thread/backgroundTerminals/clean') {
+        options.onBackgroundTerminalsClean?.({ params, emitNotification });
       } else if (message.method === 'thread/revert') {
         if (revertFailure === 'methodNotFound') error = { code: -32601, message: 'Method not found' };
         else if (revertFailure) error = { code: -32000, message: 'Rollback reply lost' };
@@ -412,7 +457,11 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         if (options.rejectExtraRootsSet) error = { code: -32601, message: 'Method not found' };
         else extraRoots = Array.isArray(params.extraRoots) ? params.extraRoots.filter((root): root is string => typeof root === 'string') : [];
       }
+      if (message.method === 'thread/start' || message.method === 'thread/resume' || message.method === 'thread/fork') {
+        error = options.threadOpenFailure?.(params) ?? error;
+      }
       if (message.method === 'thread/resume') await options.beforeThreadResumeResponse?.({ socket, params });
+      if (message.method === 'thread/goal/set') await options.beforeGoalSetResponse?.();
       if (message.method === 'turn/start') await options.beforeTurnStartResponse?.();
       if (message.method === 'turn/interrupt') await options.beforeTurnInterruptResponse?.();
       if (message.method === 'turn/start' && options.disconnectBeforeTurnStartResponse) {
@@ -595,7 +644,12 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   } as unknown as ExecService;
   const releaseFixtureOsBoundary = retainFixtureOsBoundary();
   try {
-    await fixtureOs.run({ home: root, temporaryDirectory }, run, { runtime, requests, exec: nativeExec, launchEnvironment: configuredLaunchEnvironment, directory: root, endpoints, nativeLaunches, nativeProcessExits, emitNotification, requestNativeTool,
+    await fixtureOs.run({ home: root, temporaryDirectory }, run, { runtime, requests, exec: nativeExec, launchEnvironment: configuredLaunchEnvironment, directory: root, endpoints, nativeLaunches, nativeProcessExits, emitNotification, startGoalTurn: (threadId) => {
+        const turnId = `goal-turn-${++goalTurnOccurrence}`;
+        const settings = { ...storedPermissionSettings };
+        emitNotification('turn/started', { threadId, turn: { id: turnId, status: 'inProgress' } });
+        return { settings, turnId };
+      }, requestNativeTool,
       failNextRevert: (outcome) => { revertFailure = outcome; },
       failRead: () => { rejectRead = true; }, failResume: (message, code = -32000, data) => { resumeFailure = { code, message, ...(data === undefined ? {} : { data }) }; }, async openConfiguredSession(providerSessionId, mcpServers = options.mcpServers) {
       // Exec and host SDK services are genuine external boundaries; native/runtime/client logic stays real.

@@ -1,3 +1,5 @@
+import { isSignInRenewalRefusal } from '@/auth/flows/authenticationFailure';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { AuthCredentials } from './authCredentials';
 import { isSignInHeldForNewKey, TokenStorage } from './tokenStorage';
 import { admitHomeCredential, captureHomeCredentialReadSuccessor } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -60,8 +62,10 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
     homeCarrier?: HomeCarrier;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
     serverIdentityId?: string;
+    signal?: AbortSignal;
 }>): Promise<AuthCredentials | null> {
     const stored = await readRefreshVault(input);
+    throwIfAborted(input.signal);
     if (!stored || stored.token !== input.credentials.token
         || input.credentials.refreshCredential !== undefined
             && stored.refreshCredential !== input.credentials.refreshCredential) return stored;
@@ -84,6 +88,7 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
             ...(stored.recoveryLocator ? { locator: decodeBase64(stored.recoveryLocator, 'base64url') } : {}),
             expectedAccountId: parseToken(stored.token),
             replacesBearer: stored.token,
+            signal: input.signal,
             requireExistingAccount: true,
         });
         const persisted = await TokenStorage.commitHomeKeyChallengeRenewal(input.serverUrl, { serverId: input.serverId }, stored, renewed.token);
@@ -115,6 +120,8 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
         return parsed.data;
     };
     // A renewal needed for a dial shares the Home peer's liveness budget through body completion.
+    // It is never cancelled halfway: the Home has already replaced the credential, and a
+    // discarded answer would leave this device signed out.
     const result = input.request
         ? await readResponse(await input.request(path, init))
         : await createServerFetchAtEndpoint({
@@ -134,4 +141,21 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
     }
     const next = { ...stored, token: result.token, refreshCredential: result.refreshCredential };
     return await persistRenewedCredentials(input, stored, next);
+}
+
+/** Settle a bearer refusal using the vault's incumbent renewal path. */
+export async function renewRefusedHomeSignIn(input: Omit<Parameters<typeof refreshStoredCredentialsForServer>[0],
+    'bootstrap' | 'credentials' | 'force'> & Readonly<{ token: string }>): Promise<
+    | Readonly<{ kind: 'renewed'; credentials: AuthCredentials }>
+    | Readonly<{ kind: 'refused' | 'withdrawn' }>
+> {
+    try {
+        const credentials = await refreshStoredCredentialsForServer({ ...input, credentials: { token: input.token }, force: true });
+        if (!credentials) return { kind: 'withdrawn' };
+        if (credentials.token === input.token) return { kind: 'refused' };
+        return { kind: 'renewed', credentials };
+    } catch (error) {
+        if (isSignInRenewalRefusal(error)) return { kind: 'refused' };
+        throw error;
+    }
 }

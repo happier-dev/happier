@@ -25,7 +25,7 @@ import { DeploymentReceiptListResultV1Schema } from '@happier-dev/protocol/deplo
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import type { ActionExecutorContext, DeploymentDeployInputV1, DeploymentEnvironmentHeaderV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptHeaderV1, DeploymentReceiptResultV1 } from '@happier-dev/protocol';
 import type { z } from 'zod/mini';
-import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { updateContainerAnswer } from '@happier-dev/protocol/updates';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 import type { StoredCredentials } from '@/persistence';
 import { DeploymentPendingDeployIntentV1Schema, DeploymentPendingDeployStoredIntentV1Schema, DeploymentPendingDeployV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -35,6 +35,7 @@ import { readDeploymentEnvironmentContentForHost, requireLiveDeploymentEnvironme
 import type { AccountArtifact, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { ActionOperationCancellation, ActionOperationCancellationContext } from '@/daemon/actionOperations/actionOperationTypes';
 import { DEFAULT_DEPLOYMENT_ON_FAILURE_V1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+
 
 type Resource = NonNullable<Awaited<ReturnType<ReturnType<typeof createCredentialedAccountArtifactStore>['readForUpdate']>>>;
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
@@ -162,7 +163,7 @@ export async function waitForPendingDeploymentForHost(request: Readonly<{
         onConnected: changed,
         onError: error => { failure = error; changed(); },
         onUpdate: raw => {
-            const parsed = UpdateContainerSchema.safeParse(raw);
+            const parsed = updateContainerAnswer.safeParse(raw);
             if (!parsed.success || parsed.data.body.t !== 'account-change') return;
             if (parsed.data.body.entityIds?.some(entityId => readDeploymentAccountChangeV1({ kind: 'account', entityId })
                 ?.environmentId === request.input.environmentId)) changed();

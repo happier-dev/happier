@@ -395,7 +395,7 @@ describe('fetchTranscriptSemanticPage', () => {
     expect(page.items).toEqual([]);
   });
 
-  it('suppresses standalone empty canonical turn diff results when result metadata is present', async () => {
+  it('keeps a standalone empty canonical turn diff completion when result metadata is present', async () => {
     const turnDiffResult = { ...createEmptyTurnDiffInput(), status: 'completed' };
     const fetchPage = vi.fn<FetchTranscriptRawPage>().mockResolvedValueOnce({
       messages: [
@@ -440,10 +440,10 @@ describe('fetchTranscriptSemanticPage', () => {
       fetchPage,
     });
 
-    expect(page.items).toEqual([]);
+    expect(page.items).toEqual([expect.objectContaining({ id: 'm11', kind: 'tool_result', callId: 'diff-empty-1' })]);
   });
 
-  it('suppresses standalone empty v2 canonical Diff results without evidence', async () => {
+  it('keeps a standalone empty v2 canonical Diff completion without evidence', async () => {
     const fetchPage = vi.fn<FetchTranscriptRawPage>().mockResolvedValueOnce({
       messages: [
         {
@@ -498,6 +498,6 @@ describe('fetchTranscriptSemanticPage', () => {
       fetchPage,
     });
 
-    expect(page.items).toEqual([]);
+    expect(page.items).toEqual([expect.objectContaining({ id: 'm11', kind: 'tool_result', callId: 'diff-empty-1' })]);
   });
 });

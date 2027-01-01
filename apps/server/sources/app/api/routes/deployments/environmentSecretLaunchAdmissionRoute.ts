@@ -44,6 +44,7 @@ export function registerEnvironmentSecretLaunchAdmissionRoute(app: Fastify): voi
             : await inTx(access, { isolationLevel: 'Serializable' });
         return reply.code(value.ok ? 200 : value.error === 'deployment_access_denied'
             ? request.externalActionDeploymentChildAdmission?.domainJob ? 401 : 403
+            : value.error === 'team_authentication_required' ? 403
             : value.error === 'deployment_invalid' ? 400 : 404).send(value);
     });
     const result = EnvironmentSecretLaunchAdmissionResultV1Schema;
@@ -99,7 +100,7 @@ export function registerEnvironmentSecretLaunchAdmissionRoute(app: Fastify): voi
             }
         }
         if (!value.ok) warnDataRoleRefusal(value, requestId);
-        const status = value.ok ? 200 : value.error === 'deployment_access_denied' ? 403
+        const status = value.ok ? 200 : value.error === 'deployment_access_denied' || value.error === 'team_authentication_required' ? 403
             : value.error === 'deployment_conflict' || value.error === 'backup_repository_reseal_required' ? 409
             : value.error === 'deployment_invalid' ? 400 : 404;
         return reply.code(status).send(value);

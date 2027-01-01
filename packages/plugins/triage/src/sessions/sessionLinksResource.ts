@@ -32,7 +32,7 @@ async function readChannelsRelations(options: PluginDynamicResourceInvocationOpt
             : failed(envelope.errorCode, envelope.requestId ?? readPluginErrorRequestIdV1(envelope));
         const { result, refusals } = readTriageSessionSetEnvelopeV1(envelope.result);
         const refusal = refusals.get(sessionId);
-        if (refusal !== undefined) return failed(refusal);
+        if (refusal !== undefined) return refusal.kind === 'failed' ? failed(refusal.failure.code) : undefined;
         const parsed = SessionPullRequestBindingResultV1Schema.safeParse(result);
         if (!parsed.success || parsed.data.kind !== 'relations' || parsed.data.links.some(link => link.sessionId !== sessionId)) {
             return failed('sessionLinksInvalidResult');

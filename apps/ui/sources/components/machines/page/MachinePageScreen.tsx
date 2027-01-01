@@ -261,7 +261,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
                     <MachinePageTabBar navigation={navigation} serverId={serverId} machineId={machineId}
                         machineName={target.machineName} isShared={machine?.isShared === true} inventoryAttentionCount={inventoryAttention.count}
                         onSelectPage={onSelectPage} customize={customize}
-                        accessory={BarAccessory ? <MachinePageBarAccessory Component={BarAccessory} serverId={serverId} machineId={machineId}
+                        accessory={BarAccessory ? <MachinePageBarAccessory Component={BarAccessory} serverId={serverId} machineId={machineId} machineName={machineName}
                             params={tab.params} setParams={setTabParams} /> : null} />
                 ) : null}
                 {rename.editor}
@@ -314,7 +314,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
         );
     }
 
-    // A page that is too long to mount whole (Storage's Suggestions) draws its own virtualized scroller and leads it with this chrome.
+    // A page that is too long to mount whole (Storage's Suggestions, a kind's page) draws its own virtualized scroller and leads it with this chrome.
     const ownsScroll = tab.entry.ownsScroll?.(tab.params) === true;
     const bodies = (
         <MachinePageTabBodies

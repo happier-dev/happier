@@ -213,10 +213,10 @@ function ShellColumnProbe() {
     return React.createElement('ShellColumnProbe', { column: location.column, collapsed });
 }
 
-function Harness(props: Readonly<{ catalog: readonly CompactAppDestination[]; horizontalArea?: HorizontalSafeArea; sidebar?: boolean; presentation?: 'destination' }>) {
+function Harness(props: Readonly<{ catalog: readonly CompactAppDestination[]; horizontalArea?: HorizontalSafeArea; sidebar?: boolean; presentation?: 'destination'; phone?: boolean }>) {
     const [{ WorkspaceProvider }, { WorkspaceShell }, , , , { KeyboardShortcutProvider }] = production;
     const { SettingsSidebar } = production[10];
-    return <InjectedAuthProvider credentials={null}><KeyboardShortcutProvider handlers={{}}><WorkspaceProvider enabled catalog={props.catalog}>{navigation => <>
+    return <InjectedAuthProvider credentials={null}><KeyboardShortcutProvider handlers={{}}><WorkspaceProvider enabled={!props.phone} phone={props.phone} catalog={props.catalog}>{navigation => <>
         <WorkspaceKeyboardShortcuts />
         {React.createElement('WorkspaceStateProbe', { state: navigation.state, navigation })}
         <ShellColumnProbe />
@@ -255,7 +255,7 @@ async function measureContentSlots(screen: Awaited<ReturnType<typeof renderScree
 async function renderWorkspace(initial: WorkspaceState, horizontalArea?: HorizontalSafeArea, scale?: Readonly<{
     seed: (serverId: string) => void;
     route?: Parameters<typeof serveActionHomes>[0]['route'];
-}>, additionalDestinations: readonly CompactAppDestination[] = [], renderOptions?: Parameters<typeof renderScreen>[1]) {
+}>, additionalDestinations: readonly CompactAppDestination[] = [], renderOptions?: Parameters<typeof renderScreen>[1], phone = false) {
     restoreLocks = installBrowserStorageLockBoundary();
     installDisconnectedServerSocketBoundary();
     fixture = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-shell.test', accountId: 'alice', currentAccount: true,
@@ -276,7 +276,7 @@ async function renderWorkspace(initial: WorkspaceState, horizontalArea?: Horizon
     if (!href) throw new Error('Shell fixture requires a catalog-admitted initial route');
     window.history.replaceState(null, '', href);
     if (scale) route.pathname = new URL(href, window.location.origin).pathname;
-    const element = <Harness catalog={catalog} horizontalArea={horizontalArea} sidebar={Boolean(scale)} />;
+    const element = <Harness catalog={catalog} horizontalArea={horizontalArea} sidebar={Boolean(scale)} phone={phone} />;
     const screen = await renderScreen(additionalDestinations.length ? <AppPaneProvider>{element}</AppPaneProvider> : element, renderOptions);
     await settle(() => { expect(Object.keys(stateOf(screen).tabs)).toEqual(Object.keys(initial.tabs)); });
     await measureContentSlots(screen);
@@ -915,6 +915,42 @@ describe('WorkspaceShell tab scale', () => {
 });
 
 describe('WorkspaceShell', () => {
+    it.each([1440, 390])('remounts the Design when Back follows the Composer Session route on %ipx web', async width => {
+        const { Dimensions } = await import('react-native');
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
+        route.fixturePluginBody = true;
+        const plugin: CompactAppDestination = { kind: 'plugin', container: 'appPage', id: 'plugin:happier.design:design-studio',
+            destination: { pluginId: 'happier.design', localId: 'design-studio' }, title: 'Design', icon: 'note',
+            placement: { kind: 'rail', region: 'plugins' }, activation: 'navigate', order: 10,
+            routePath: '/plugins/happier.design/design-studio', availability: 'available' };
+        const designHref = plugin.routePath + '/work/design-1';
+        const target = resolveDestinationRefFromHref([plugin], designHref)!;
+        const sessionHref = '/session/created-from-design';
+        const screen = await renderWorkspace(createWorkspaceState({ id: 'design', target, pinned: false, preview: true }),
+            undefined, undefined, [plugin], undefined, width === 390);
+        const design = () => screen.root.findAllByType('StatefulRouteBodyProbe').find(node => node.props.plugin);
+        await settle(() => expect(design()).toBeDefined());
+        const mount = design()!.props.mount;
+
+        // Expo Router's browser boundary: the dock opens the accepted Session with a raw push.
+        route.pathname = sessionHref;
+        await act(async () => { window.history.pushState(null, '', sessionHref); });
+        await settle(() => {
+            const state = stateOf(screen);
+            expect(state.tabs[state.groups[state.focusedGroupId].activeTabId].target).toMatchObject({
+                kind: 'session', params: { id: 'created-from-design' },
+            });
+            expect(design()).toBeUndefined();
+        });
+
+        route.pathname = designHref;
+        await act(async () => { window.history.back(); });
+        await settle(() => {
+            expect(window.location.pathname).toBe(designHref);
+            expect(design()?.props.mount).toBeGreaterThan(mount);
+        });
+    });
+
     it('presents the retained Home body after browser Back from a public plugin open without remounting either scene', async () => {
         route.fixturePluginBody = true;
         const plugin: CompactAppDestination = { kind: 'plugin', container: 'appPage', id: 'plugin:happier.triage:triage',

@@ -2493,128 +2493,99 @@ describe('runPermissionModePromptLoop', () => {
     );
   });
 
-  it.each([
-    [
-      'restart_required',
-      'provider_rejected_before_acceptance',
-      false,
-    ],
-    [
-      'owner_unavailable',
-      'provider_unavailable_before_acceptance',
-      true,
-    ],
-  ] as const)(
-    'settles every batched prompt before provider effect when its structured model transition is %s',
-    async (transitionStatus, settlementReason, retryable) => {
-    const session = createPromptLoopSession();
-    const observeProviderInputSettlement = vi.spyOn(
-      session,
-      'observeProviderInputSettlement',
-    );
-    session.__setMetadata(createPromptLoopMetadata({
-      permissionMode: 'default',
-      permissionModeUpdatedAt: 0,
-    }));
-    const queue = createModeQueue();
-    const runtime = createRuntime();
-    const requestedSelection = {
-      agentTargetKey: 'agent:happier.agent.codex/codex',
-      providerConnectionId: ProviderConnectionIdSchema.parse('pc_other'),
-      modelId: 'other/model',
-    } as const;
-    queue.push(
-      { text: 'must remain in host custody', localId: 'local-model-failed' },
-      { permissionMode: 'default', modelSelection: requestedSelection },
-    );
-    queue.push(
-      { text: 'second prompt in the same custody batch', localId: 'local-model-failed-2' },
-      { permissionMode: 'default', modelSelection: requestedSelection },
-    );
+  it.each(['restart_required', 'owner_unavailable', 'Stop', 'retry'] as const)(
+    'preserves later messages from the person’s joined turn once after %s',
+    async (outcome) => {
+      let receive: SessionProviderInputConsumer | undefined;
+      const session = createMutableApiSessionClientFixture<PromptLoopMetadata>({
+        overrides: {
+          onUserMessage: handler => { receive = handler; },
+          getCommittedUserMessageSeq: id => Number(id.split('-').at(-1)),
+          async enqueueAgentMessageCommitted() {
+            return { persisted: true, delivered: false };
+          },
+        },
+      });
+      const observe = vi.spyOn(session, 'observeProviderInputSettlement');
+      session.__setMetadata(createPromptLoopMetadata({ permissionMode: 'default' }));
+      const selection = {
+        agentTargetKey: 'agent:happier.agent.codex/codex',
+        providerConnectionId: ProviderConnectionIdSchema.parse('pc_other'),
+        modelId: 'other/model',
+      } as const;
+      const { messageQueue } = createPermissionModeQueueState({
+        session, agentTargetKey: selection.agentTargetKey, initialPermissionMode: 'default',
+      });
+      const deliver = (index: number) => {
+        if (!receive) throw new Error('Expected the Session transport to have a message handler');
+        receive({ role: 'user', localId: `person-${index}`, content: { type: 'text', text: `Message ${index}` },
+          inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner-account', sessionRelationship: 'owner' } });
+      };
+      deliver(1);
+      deliver(2);
+      deliver(3);
 
-    let shouldExit = false;
-    let thinking = false;
-    const thinkingAtReady: boolean[] = [];
-    await runPermissionModePromptLoop({
-      providerName: 'Test Provider',
-      agentMessageType: 'qwen',
-      explicitPermissionMode: undefined,
-      session,
-      messageQueue: queue,
-      permissionHandler: {
-        setPermissionMode: vi.fn(),
-        reset: vi.fn(),
-      } as any,
-      runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
-      createOverrideSynchronizer: () => ({
-        syncFromMetadata: () => {},
-        flushPendingAfterStart: async () => {},
-      }),
-      messageBuffer: new MessageBuffer(),
-      shouldExit: () => shouldExit,
-      getAbortSignal: () => new AbortController().signal,
-      keepAlive: () => {},
-      setThinking: value => { thinking = value; },
-      sendReady: () => {
-        thinkingAtReady.push(thinking);
-        shouldExit = true;
-      },
-      currentPermissionModeUpdatedAt: 0,
-      setCurrentPermissionMode: () => {},
-      setCurrentPermissionModeUpdatedAt: () => {},
-      transitionModelSelectionBeforePrompt: async () =>
-        transitionStatus === 'owner_unavailable'
-          ? {
-              ok: false,
-              status: transitionStatus,
-              activeSelection: null,
-              requestedSelection,
+      const runtime = createRuntime();
+      let controller = new AbortController();
+      let attempts = 0;
+      let sentMarker = false;
+      runtime.sendTurnPrompt.mockImplementation(async (_text, meta) => {
+        if (meta?.localIds?.includes('person-4')) sentMarker = true;
+      });
+      await runPermissionModePromptLoop({
+        providerName: 'Test Provider', agentMessageType: 'qwen', explicitPermissionMode: undefined,
+        session, messageQueue, permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() }, runtime,
+        createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
+        messageBuffer: new MessageBuffer(), shouldExit: () => sentMarker, getAbortSignal: () => controller.signal,
+        keepAlive() {}, setThinking() {}, sendReady() {}, currentPermissionModeUpdatedAt: 0,
+        setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+        readArmedModelSelection: () => selection,
+        transitionModelSelectionBeforePrompt: async (_selection, runWithActiveSelection) => {
+          if (++attempts === 1) {
+            deliver(4);
+            if (outcome === 'retry') {
+              throw Object.assign(new Error('Preparation pending'), { status: 'preparation_pending', retryable: true });
             }
-          : {
-              ok: false,
-              status: transitionStatus,
-              activeSelection: {
-                agentTargetKey: 'agent:happier.agent.codex/codex',
-                providerConnectionId:
-                  ProviderConnectionIdSchema.parse('pc_work'),
-                modelId: 'current/model',
-              },
-              requestedSelection,
-            },
-      formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
-      registerProviderAcceptedEffect: () => undefined,
-    });
+            if (outcome === 'Stop') {
+              controller.abort();
+              controller = new AbortController();
+            } else if (outcome === 'owner_unavailable') {
+              return { ok: false, status: outcome, activeSelection: null, requestedSelection: selection };
+            } else {
+              return { ok: false, status: outcome, activeSelection: { ...selection, modelId: 'current/model' },
+                requestedSelection: selection };
+            }
+          }
+          await runWithActiveSelection(async ({ dispatch }) => {
+            await dispatch();
+            return { status: 'dispatched', value: undefined };
+          });
+          return { ok: true, status: 'already_active', activeSelection: selection };
+        },
+        formatPromptErrorMessage: String, registerProviderAcceptedEffect() {},
+      });
 
-    expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
-    expect(runtime.beginTurnLifecycle).not.toHaveBeenCalled();
-    expect(thinkingAtReady).toEqual([false]);
-    expect(observeProviderInputSettlement).toHaveBeenNthCalledWith(1, {
-      kind: 'rejected_before_effect',
-      localId: 'local-model-failed',
-      userMessageSeq: null,
-      reason: settlementReason,
-      diagnostic: {
-        code: `session_model_transition_${transitionStatus}`,
-        severity: 'error',
-        message: `Structured model transition failed: ${transitionStatus}`,
-      },
-      retryable,
-      retireLocalCustodyAfterDurableBlock: true,
-    });
-    expect(observeProviderInputSettlement).toHaveBeenNthCalledWith(2, {
-      kind: 'rejected_before_effect',
-      localId: 'local-model-failed-2',
-      userMessageSeq: null,
-      reason: settlementReason,
-      diagnostic: {
-        code: `session_model_transition_${transitionStatus}`,
-        severity: 'error',
-        message: `Structured model transition failed: ${transitionStatus}`,
-      },
-      retryable,
-      retireLocalCustodyAfterDurableBlock: true,
-    });
-  });
+      const sentIds = runtime.sendTurnPrompt.mock.calls.flatMap(([, meta]) => meta?.localIds ?? []);
+      expect(sentIds).toEqual(outcome === 'retry'
+        ? ['person-1', 'person-2', 'person-3', 'person-4']
+        : ['person-2', 'person-3', 'person-4']);
+      expect(runtime.sendTurnPrompt.mock.calls.flatMap(([text]) => text.match(/\bMessage [1-4]\b/g) ?? [])).toEqual(
+        outcome === 'retry' ? ['Message 1', 'Message 2', 'Message 3', 'Message 4'] : ['Message 2', 'Message 3', 'Message 4'],
+      );
+      const rejections = observe.mock.calls.map(([event]) => event).filter(event => event.kind === 'rejected_before_effect');
+      if (outcome === 'retry') {
+        expect(rejections).toEqual([]);
+      } else {
+        expect(rejections).toMatchObject([{ localId: 'person-1', userMessageSeq: 1,
+          reason: outcome === 'owner_unavailable' ? 'provider_unavailable_before_acceptance' : 'provider_rejected_before_acceptance',
+          retryable: outcome === 'owner_unavailable' }]);
+        if (outcome === 'restart_required') {
+          expect(rejections[0]?.diagnostic).toMatchObject({ code: `session_model_transition_${outcome}`, severity: 'error' });
+        }
+      }
+      expect(messageQueue.size()).toBe(0);
+    },
+  );
 
   it.each(['unanswered runner check', 'account choice pending', 'unknown model'] as const)('sends a message again by itself or says why it was refused (%s)', async cause => {
     const session = createPromptLoopSession();
@@ -3270,6 +3241,94 @@ describe('runPermissionModePromptLoop', () => {
       { modeId: 'plan', modelId: 'openai/gpt-5.2' },
     ]);
     expect(refreshSessionSnapshotSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends a message with another model confined when OpenCode stays in Plan after it was left', async () => {
+    const session = createPromptLoopSession();
+    const choose = (modeId: string, updatedAt: number) => createPromptLoopMetadata({
+      permissionMode: 'yolo', permissionModeUpdatedAt: 0, sessionModeOverrideV1: { v: 1, modeId, updatedAt },
+    });
+    session.__setMetadata(choose('', 1));
+    const queue = createModeQueue();
+    const runtime = createRuntime();
+    const openedFor: unknown[] = [];
+    const resetOrDisposeRuntime = vi.fn(async (_reason: unknown, open?: { admittedPermissionMode?: string }) => {
+      openedFor.push(open?.admittedPermissionMode);
+      // The Agent could not leave Plan, so the opening saved it again.
+      session.__setMetadata(choose('plan', 2));
+    });
+    const sent: unknown[] = [];
+    let handlerMode: unknown;
+    runtime.sendTurnPrompt.mockImplementation(async prompt => { sent.push({ prompt, openedFor: openedFor.at(-1), handlerMode }); });
+    const selection = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+      providerConnectionId: ProviderConnectionIdSchema.parse('pc_other'), modelId: 'other/model' } as const;
+    queue.push({ text: 'change it', localId: 'model-1' }, { permissionMode: 'yolo', modelSelection: selection });
+    let shouldExit = false;
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'opencode', explicitPermissionMode: undefined, session, messageQueue: queue,
+      permissionHandler: { setPermissionMode: mode => { handlerMode = mode; }, reset: () => undefined },
+      runtime: { ...runtime, resetOrDisposeRuntime } as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(), shouldExit: () => shouldExit, getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {}, setThinking: () => {}, sendReady: () => { shouldExit = true; },
+      currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+      transitionModelSelectionBeforePrompt: async (requested, runWithActiveSelection, restart) => {
+        await restart!.run();
+        await runWithActiveSelection!(async ({ dispatch }) => { await dispatch(); return { status: 'dispatched', value: undefined }; });
+        return { ok: true, status: 'applied', activeSelection: projectSessionModelTransitionRequestedSelectionV1(requested) };
+      },
+      formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
+    });
+    expect(sent).toEqual([{ prompt: 'change it', openedFor: 'read-only', handlerMode: 'read-only' }]);
+    expect(openedFor).toEqual(['yolo', 'read-only']);
+  });
+
+  it('sends a message confined when OpenCode stays in Plan while its Team sign-in is renewed', async () => {
+    const session = createPromptLoopSession();
+    const choose = (modeId: string, updatedAt: number) => createPromptLoopMetadata({
+      permissionMode: 'yolo', permissionModeUpdatedAt: 0, sessionModeOverrideV1: { v: 1, modeId, updatedAt },
+    });
+    session.__setMetadata(choose('plan', 1));
+    const queue = createModeQueue();
+    const runtime = createRuntime();
+    const openedFor: unknown[] = [];
+    const resetOrDisposeRuntime = vi.fn(async (_reason: unknown, open?: { admittedPermissionMode?: string }) => {
+      openedFor.push(open?.admittedPermissionMode);
+      // The Agent could not leave Plan, so the opening saved it again.
+      session.__setMetadata(choose('plan', 3));
+    });
+    runtime.waitForTurnCompletion.mockRejectedValueOnce(Object.assign(new Error('Team binding refused'), {
+      failureCause: {
+        code: 'session_team_credential_binding_rejected', phase: 'turn_start',
+        failureReason: 'permission_denied', providerErrorCode: 'access_removed',
+      },
+    }));
+    const sent: unknown[] = [];
+    let handlerMode: unknown;
+    runtime.sendTurnPrompt.mockImplementation(async prompt => { sent.push({ prompt, openedFor: openedFor.at(-1), handlerMode }); });
+    queue.pushIsolate({ text: 'plan it', localId: 'plan-1' }, { permissionMode: 'yolo' });
+    let ready = 0;
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'opencode', explicitPermissionMode: undefined, session, messageQueue: queue,
+      permissionHandler: { setPermissionMode: mode => { handlerMode = mode; }, reset: () => undefined },
+      runtime: { ...runtime, resetOrDisposeRuntime } as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(), shouldExit: () => ready === 2, getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {}, setThinking: () => {}, sendReady: () => {
+        ready += 1;
+        if (ready === 1) {
+          session.__setMetadata(choose('', 2));
+          queue.pushIsolate({ text: 'change it', localId: 'change-1' }, { permissionMode: 'yolo' });
+        }
+      },
+      currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+      formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
+    });
+    expect(sent).toEqual([
+      { prompt: 'plan it', openedFor: undefined, handlerMode: 'read-only' },
+      { prompt: 'change it', openedFor: 'read-only', handlerMode: 'read-only' },
+    ]);
+    expect(openedFor).toEqual(['yolo', 'read-only']);
   });
 
   it.each(['a choice the last read of the Session missed', 'a choice only the message carried'] as const)(

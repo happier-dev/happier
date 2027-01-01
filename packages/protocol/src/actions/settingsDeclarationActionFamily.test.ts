@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { SETTINGS_DECLARATION_ACTION_IDS_V1, SettingsDeclarationActionInputSchemasV1 } from './settingsDeclarationActionFamily.js';
+import { SETTINGS_DECLARATION_ACTION_IDS_V1, SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutputSchemasV1 } from './settingsDeclarationActionFamily.js';
+import { executeBotSettingDeclaration } from './settings/leveledSettingsDeclarationAction.js';
+import { LEVELED_SETTINGS_V1, resolveSessionBirthSettingsV1 } from '../teams/managedDefaults.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import { normalizeSessionListFilterV1 } from '../sessions/listFilter/sessionListFilterV1.js';
 
@@ -160,5 +162,29 @@ describe('Settings declaration surface parity', () => {
       expect(spec.surfaces.voice, actionId).toBe(true);
       expect(spec.bindings.voiceClientToolName, actionId).toBe(actionId.replaceAll('.', '_'));
     }
+  });
+});
+
+describe('Bot Settings Action', () => {
+  it.each([true, false])('reports whether the effective choice was fixed at Session birth (%s)', async fixed => {
+    const id = 'automaticFixRounds';
+    const value = { maxRounds: 0 };
+    const botValue = { maxRounds: 2 };
+    const birth = resolveSessionBirthSettingsV1({
+      id, teamDefaults: { team: fixed ? { fixedSettings: { [id]: value } } : { settings: { [id]: value } }, groups: {} },
+    }, {}, { record: true });
+    const target = { kind: 'bot', serverId: 'home', sessionId: 'session' } as const;
+    const result = await executeBotSettingDeclaration({
+      actionId: 'settings.get', context: { surface: 'agent', authority: 'account_automation' }, value: undefined,
+      setting: { id, anchor: LEVELED_SETTINGS_V1[id].settingsAnchor }, target,
+      readMetadata: async () => ({ ok: true, revision: 1, metadata: { work: {
+        bot: { kind: 'bot' }, sessionStartSettingsV1: birth.startSettingsApplied, settings: { [id]: botValue },
+      } } }),
+    });
+    expect(SettingsDeclarationActionOutputSchemasV1['settings.get'].parse(result)).toMatchObject({
+      value: botValue, effective: fixed
+        ? { status: 'available', source: 'team', value, lock: { organization: '' } }
+        : { status: 'available', source: 'bot', value: botValue, lock: null },
+    });
   });
 });

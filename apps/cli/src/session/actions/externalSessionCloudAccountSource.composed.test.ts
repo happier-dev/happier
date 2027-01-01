@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createPlainMachineRowFixture } from '../../../../ui/sources/dev/testkit/fixtures/machineFixtures';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,7 +6,6 @@ import { join, resolve } from 'node:path';
 import fastify from 'fastify';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import * as undici from 'undici';
-import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema, QualifiedConnectedAccountRefSchema,
   sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
@@ -37,7 +37,7 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
   const { loadInstalledPlugins } = await import('@/plugins/discovery/load/installed');
   const { projectLoadedPluginContributes } = await import('@/plugins/projection/registry/fullProjection');
   const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
-  const { createPersistentTokenGenerator } = await import('privacy-kit');
+  const { createPersistentToken } = await import('privacy-kit');
   const { EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1,
     EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
   const { createSessionRecordFixture, createSessionListResponseFixture } = await import('@/testkit/backends/sessionFixtures');
@@ -61,7 +61,7 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
   const accountId = 'cloud-requester';
   const machineId = 'cloud-history-machine';
   const custodianAccountId = 'installed-daemon-account';
-  const issuer = await createPersistentTokenGenerator({ service: 'handy', seed: 'cloud-reader-requester-fixture' });
+  const issuer = await createPersistentToken({ service: 'handy', seed: 'cloud-reader-requester-fixture' });
   const token = await issuer.new({ user: accountId, extras: { tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } } });
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
@@ -69,11 +69,11 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
     extras: { tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } } }) };
   const { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } = await import('@happier-dev/protocol/actions/externalActionApi');
-  const { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } =
-    await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const { verifyExternalActionMachineRequestV1 } = await import('@happier-dev/protocol/actions/externalActionMachineSignature');
   const { verifyExternalActionExecutionAuthorizationCurrent } = await import('@/api/externalActionExecutionAuthorization');
   const installationId = 'fixture-installation';
-  const installation = tweetnacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const patVerifications: string[] = [];
   const app = fastify();
   const modelsActionId = 'agents.models.list';
@@ -552,7 +552,7 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
     // The calling Session already holds its own Account policy. The installed
     // plugin runtime still has the distinct custodian credential owner above.
     const { createActionSettingsProvider } = await import('@/settings/actionsSettingsProvider');
-    const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+    const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
     const executeFromSession = createDaemonSessionAccountActionExecutor({ serverId, serverHttpBaseUrl,
       token, machineId, credentials, readAccountEncryptionMode: async () => 'plain',
       // Supply the exact admitted Home root at the authorization transport port.
@@ -574,9 +574,8 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
           expect(admittedMcp?.accountSettingsContext!.settings.actionsSettingsV1.approvalWaivedSurfaces?.[modelsActionId])
             .toEqual(['mcp']);
           const actionsSettingsProvider = createActionSettingsProvider({
-            scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            scopeKey: resolveAccountSettingsScopeKey(credentials),
             getAccountSettings: () => admittedMcp?.accountSettingsContext!.settings ?? null,
-            allowEnvironmentOverride: false,
           });
           const requesterInventory = createCliActionExecutorFromCredentials({ credentials, actionsSettingsProvider,
             serverId, serverIdentityId: serverId, serverApiUrl: serverHttpBaseUrl, machineId });

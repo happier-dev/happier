@@ -1,3 +1,4 @@
+import { readSep3415ManagedWebhookSourceV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -41,7 +42,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useGlobalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { formatWorkflowProblemMessage, hostedWorkflowNeedsNewBrokerConsent } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, formatWorkflowProblemMessage, hostedWorkflowNeedsNewBrokerConsent } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { useAutomationRunNowController } from '@/components/automations/list/useAutomationRunNowController';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -57,7 +58,7 @@ import {
 } from '@/sync/domains/workflows/workflowTriggerActions';
 import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { newHostedDataViewAutomationDraft, readCommittedHostedDataViewSchedule, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
+import { newHostedDataViewAutomationDraft, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -85,6 +86,10 @@ import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { formatTriggerSummary } from './formatTriggerSummary';
 import { presentSpentOnceSchedule } from './triggerSchedule';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
+import { PausedPermissionLine } from '@/components/settings/account/standingPermissions/PausedPermissionLine';
+import { usePausedTriggerIds } from '@/components/settings/account/standingPermissions/pausedPermissions';
+import { ScheduleLimitPause } from './ScheduleLimitPause';
+import { canLimitScheduleSpending, canLimitWhen, ScheduleSpendingLimit, type ScheduleLimit } from './ScheduleSpendingLimit';
 
 /**
  * The Account's inline trigger sets through `workflow.trigger.list {scope:'account_inline'}`, the one
@@ -202,6 +207,10 @@ export function AccountTriggerEditorPopover(props: Readonly<{
     const openEnabled = open.set.turnOffPending === true || (open.set.enabled && openTrigger?.enabled !== false);
     // A one-time schedule that already ran stays enabled on the server; Turn off/on would read as armed (R12 M12).
     const openSpent = openTrigger ? presentSpentOnceSchedule(openTrigger) : null;
+    const limitPause = (part: string) => open.triggerId !== null && open.set.enabled ? <><PausedPermissionLine testID={`workflows-column-trigger-key-pause${part}`}
+        automationId={open.set.automationId} triggerId={open.triggerId} accountLifetime={props.accountLifetime} /><ScheduleLimitPause testID={`workflows-column-trigger-limit-pause${part}`}
+        set={open.set} triggerId={open.triggerId} accountLifetime={props.accountLifetime}
+        onResumed={(written) => { refresh(written); setOpen(null); }} /></> : null;
     // History reads the current list's occurrence, not the revision kept open for editing.
     const liveSet = open.history ? sets.find(set => set.automationId === open.set.automationId) ?? open.set : undefined;
     const liveTrigger = liveSet?.triggers.find(trigger => trigger.id === open.triggerId);
@@ -211,7 +220,8 @@ export function AccountTriggerEditorPopover(props: Readonly<{
         content: <WorkflowTriggerRunHistory automationId={open.set.automationId} triggerId={openTrigger.id}
             triggerName={formatTriggerSummary(openTrigger)} {...actionOptions} trigger={liveTrigger ?? openTrigger}
             nextRunAt={liveSet?.enabled && liveTrigger?.enabled && liveTrigger.kind === 'schedule' ? liveTrigger.nextRunAt : null}
-            hold={liveSet?.enabled && liveTrigger?.enabled ? readTriggerScheduleHold(liveSet, liveTrigger.id) : undefined} /> } : undefined;
+            hold={liveSet?.enabled && liveTrigger?.enabled ? readTriggerScheduleHold(liveSet, liveTrigger.id) : undefined}
+            pause={openEnabled ? limitPause('-history') : null} /> } : undefined;
     const onToggleEnabled = openSpent || (open.refusal !== undefined && !open.sourceUnavailable) || open.set.legacy?.lockedReason === 'review_required'
         ? undefined : { enabled: openEnabled, onPress: () => {
             setOpen(null);
@@ -222,7 +232,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
         set={open.set} triggerId={openTrigger.id} artifactId={open.set.hostedDataViewArtifactId}
         anchorRef={open.anchor} {...actionOptions} onRequestClose={() => setOpen(null)}
         onHistory={() => setOpen({ ...open, history: true })} pushedPage={history} onToggleEnabled={onToggleEnabled}
-        onWritten={refresh} />;
+        pause={openEnabled ? limitPause('') : null} onWritten={refresh} />;
     return (
         <AccountTriggerPopover
             key={`${open.set.automationId}:${open.triggerId ?? 'manual'}`}
@@ -236,12 +246,14 @@ export function AccountTriggerEditorPopover(props: Readonly<{
             onRequestClose={() => setOpen(null)}
             {...(openTrigger ? { onHistory: () => setOpen({ ...open, history: true }) } : {})}
             pushedPage={history}
+            limitPause={openEnabled && !open.refusal ? limitPause('') : null}
             onWritten={refresh}
             {...(openSpent ? { subtitle: joinHappierFacts(openSpent.line, t('workflows.triggers.once.runAgain')) } : {})}
             onToggleEnabled={onToggleEnabled}
             onSaveAsWorkflow={(target) => openTriggerAsWorkflow(target, {
                 scope: 'account', automationId: open.set.automationId,
                 ...(open.triggerId === null ? {} : { triggerId: open.triggerId }), expectedRevision: open.set.revision,
+                savedTarget: open.set.target,
             })}
         />
     );
@@ -258,9 +270,10 @@ export function AccountTriggersReadContent(props: AccountTriggerRowsProps & Read
         [sets],
     );
     const machineNamesById = useMachineDisplayNamesById(triggerMachineIds, { serverId: props.accountLifetime?.scope.serverId });
-    const rows = React.useMemo(() => projectAccountTriggerRows({ sets, resolveWorkflowTitle,
+    const pausedTriggers = usePausedTriggerIds(props.accountLifetime);
+    const rows = React.useMemo(() => projectAccountTriggerRows({ sets, resolveWorkflowTitle, pausedTriggers,
         resolveMachineTitle: (id) => machineNamesById[id] ?? getMachineDisplayName({ id, absence: 'unlisted' }) }),
-        [sets, resolveWorkflowTitle, machineNamesById]);
+        [sets, resolveWorkflowTitle, machineNamesById, pausedTriggers]);
     const setsById = React.useMemo(() => new Map(sets.map((set) => [set.automationId, set])), [sets]);
     const firstRowByAutomationId = React.useMemo(() => {
         const first = new Map<string, AccountTriggerRow>();
@@ -383,6 +396,7 @@ function AccountTriggerPopover(props: Readonly<{
     subtitle?: string;
     onHistory?: () => void;
     pushedPage?: React.ComponentProps<typeof TriggerPopover>['pushedPage'];
+    limitPause?: React.ReactNode;
     onSaveAsWorkflow?: (target: TriggerTargetV1) => void;
     initialEventSeed?: PluginUiOpenAutomationEventRequestV1;
     initialEventEditSeed?: PluginEventAutomationEditSeed;
@@ -431,20 +445,25 @@ function AccountTriggerPopover(props: Readonly<{
         && set.triggers.length === 1 && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind === 'interval';
     const brokerConfigured = usePrivateBrokerConfigured(props.accountLifetime?.scope.serverId,
         canEditSearchConsole && props.accountLifetime !== null);
-    const searchConsoleRuns = useWorkflowRunWindow(`trigger:${triggerId ?? ''}`, {
+    const observesReportPlacement = set.scopeSessionId != null && set.target?.kind === 'workflow'
+        && set.context?.reportOnly === true && set.enabled && savedTrigger?.kind === 'schedule' && savedTrigger.enabled;
+    const observesSearchConsole = canEditSearchConsole && brokerConfigured && searchConsoleScheduleActive && searchConsole?.brokerPermission;
+    const scheduleRuns = useWorkflowRunWindow(`trigger:${triggerId ?? ''}`, {
         accountLifetime: props.accountLifetime,
-        enabled: Boolean(canEditSearchConsole && brokerConfigured && searchConsoleScheduleActive
-            && searchConsole?.brokerPermission && !props.pushedPage),
+        enabled: !props.pushedPage && Boolean(observesReportPlacement || observesSearchConsole),
         includeFailureDetails: false,
     });
-    const latestSearchConsoleRun = searchConsoleRuns.rows.find(({ summary }) => {
+    const latestScheduleRun = scheduleRuns.rows.find(({ summary }) => {
         if (summary?.origin.kind !== 'automation' || summary.origin.automationId !== set.automationId) return false;
         const cause = summary.origin.cause;
         return cause?.kind === 'trigger' && cause.triggerKind === 'schedule' && cause.triggerId === triggerId
             && cause.triggerRevision === savedTrigger?.revision;
     })?.summary;
-    const searchConsoleNeedsConsent = latestSearchConsoleRun?.state === 'failed'
-        && hostedWorkflowNeedsNewBrokerConsent(latestSearchConsoleRun.errorCode);
+    const searchConsoleNeedsConsent = latestScheduleRun?.state === 'failed'
+        && hostedWorkflowNeedsNewBrokerConsent(latestScheduleRun.errorCode);
+    const savedScheduleProblem = observesReportPlacement && latestScheduleRun?.state === 'failed'
+        && latestScheduleRun.errorCode === 'session_trigger_project_mismatch'
+        ? describeKnownWorkflowRunFailure(latestScheduleRun.errorCode) : null;
     const canAuthorizeSearchConsole = canEditSearchConsole && brokerConfigured
         && (!searchConsoleScheduleActive || searchConsole.brokerPermission === undefined || searchConsoleNeedsConsent);
     const authorizeSearchConsole = async () => {
@@ -478,14 +497,21 @@ function AccountTriggerPopover(props: Readonly<{
             if (accountLifetime.isCurrent()) Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
         }
     };
+    const savedLimit = triggerId === null ? null : set.context?.spendingLimits?.[triggerId] ?? null;
+    const [limit, setLimit] = React.useState(savedLimit);
     const deploymentTrigger = set.context?.deploymentTriggers?.find(trigger => trigger.triggerId === triggerId);
     const { serverId: deploymentServerId, environmentId: deploymentEnvironmentId } = set.context?.inputs ?? {};
     const deploymentEnvironment = typeof deploymentServerId === 'string' && typeof deploymentEnvironmentId === 'string'
         ? { serverId: deploymentServerId, environmentId: deploymentEnvironmentId } : null;
     const [branch, setBranch] = React.useState(deploymentTrigger?.branch ?? '');
     const [actionApproval, setActionApproval] = React.useState<'automatic' | 'ask' | undefined>();
-    const savedActionApproval = set.context?.actionApprovals?.some(approval => approval.triggerId === triggerId) ? 'automatic' : 'ask';
+    const hostedPush = deploymentTrigger?.brokerManaged === true;
+    const savedActionApproval = hostedPush
+        ? (set.context?.actionAsks?.some(id => id === triggerId) ? 'ask' : 'automatic')
+        : (set.context?.actionApprovals?.some(approval => approval.triggerId === triggerId) ? 'automatic' : 'ask');
     const managed = set.target && readManagedMachineTriggerAction(set.target);
+    // Ending a computer on a schedule uses no AI.
+    const limitsSpending = !managed && canLimitScheduleSpending(set);
     const activeAccountScope = useActiveServerAccountScope();
     const accountScope = props.accountLifetime === undefined ? activeAccountScope : props.accountLifetime?.scope;
     const serverId = accountScope?.serverId ?? '';
@@ -543,6 +569,7 @@ function AccountTriggerPopover(props: Readonly<{
             submitRefusal={props.refusal ?? (form === null ? t('workflows.triggers.legacy.changeUnavailable') : undefined)}
             savedNextRunAt={savedTrigger?.kind === 'schedule' ? savedTrigger.nextRunAt : null}
             savedScheduleHold={readTriggerScheduleHold(set, savedTrigger?.id)}
+            savedScheduleProblem={savedScheduleProblem}
             initialEventSeed={effectiveInitialEventSeed}
             autoOpenEventEditor={Boolean(props.initialEventSeed)}
             initialEventEditSeed={props.initialEventEditSeed}
@@ -556,10 +583,12 @@ function AccountTriggerPopover(props: Readonly<{
             sessionPlacement={project?.sessionPlacement}
             directory={project?.directory ?? null}
             {...(triggerId !== null && form?.when.kind === 'pluginEvent' ? { eventEdit: { automationId: set.automationId, triggerId } } : {})}
-            hostComplete={project !== null}
+            hostComplete={hostedPush || project !== null}
+            fixedEventSource={hostedPush}
             readOnly={set.executionPlacement === 'cloud' ? { notice: t('workflows.triggers.popover.ownerManagedSchedule') } : undefined}
             setRows={(when, onChange) => {
                 return <>
+                {props.limitPause}
                 {set.turnOffPending ? <TriggerTurnOffPendingCard testID="workflows-column-trigger-turn-off-pending" set={set}
                     accountLifetime={props.accountLifetime} onTurnedOff={(written) => { props.onWritten(written); props.onRequestClose(); }} /> : null}
                 {accountReviewHabit && isSessionLifecycleWhen(when) ? <ReviewHabitLaunchProfileField
@@ -574,7 +603,7 @@ function AccountTriggerPopover(props: Readonly<{
                     subtitle={searchConsole.property}
                     testID="workflows-column-trigger-search-console-broker"
                     onPress={authorizeSearchConsole} /> : null}
-                {set.deploymentEnvironment && set.executionPlacement !== 'cloud'
+                {hostedPush ? null : set.deploymentEnvironment && set.executionPlacement !== 'cloud'
                     ? controllerField
                     : <TriggerRunsOnRow testID="workflows-column-trigger-runs-on" target={project}
                         executionPlacement={set.executionPlacement}
@@ -599,8 +628,13 @@ function AccountTriggerPopover(props: Readonly<{
                 approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
                 environment={deploymentEnvironment}
                 source={when.kind === 'pluginEvent' ? when.value : undefined}
-                confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : set.observationOnly ? controllerField : undefined}
-            onRunNow={!needsReview && triggerId === null ? async () => { await runNow.runNow(set.automationId, 'newSession'); } : undefined}
+                confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : set.observationOnly ? controllerField
+                : limitsSpending ? when => <ScheduleSpendingLimit testID="workflows-column-trigger" when={when}
+                    placement={project?.sessionPlacement} limit={limit} onChange={setLimit}
+                    usageSource={triggerId !== null && savedLimit && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind !== 'once'
+                        ? { automationId: set.automationId, triggerId, accountLifetime: props.accountLifetime, savedLimit }
+                        : undefined} /> : undefined}
+            onRunNow={!hostedPush && !needsReview && triggerId === null ? async () => { await runNow.runNow(set.automationId, 'newSession'); } : undefined}
             onToggleEnabled={props.onToggleEnabled}
             subtitle={props.subtitle}
             onSaveAsWorkflow={needsReview ? undefined : props.onSaveAsWorkflow}
@@ -608,6 +642,14 @@ function AccountTriggerPopover(props: Readonly<{
                 // A save whose webhook was refused is already stored: go on from what it wrote.
                 const base = receipt.refused?.set ?? set;
                 const expectedRevision = base.revision;
+                if (hostedPush && deploymentTrigger && triggerId !== null) {
+                    receipt.finish(await updateWorkflowTrigger({
+                        automationId: set.automationId, triggerId, expectedRevision,
+                        patch: { deployment: buildDeploymentPushFilter(branch, deploymentTrigger),
+                            ...(actionApproval === undefined ? {} : { actionApproval }) },
+                    }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }));
+                    return;
+                }
                 if (write.observationOnly && write.trigger !== null && triggerId !== null) {
                     const { enabled: _enabled, ...definition } = write.trigger;
                     const saved = await updateWorkflowTrigger({ automationId: set.automationId, triggerId, expectedRevision,
@@ -636,7 +678,7 @@ function AccountTriggerPopover(props: Readonly<{
                         ...(!patchChangedFields && base.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, inlineSavedBy: _inlineSavedBy, onComplete: _onComplete,
                             actionApprovals: _actionApprovals, actionAsks: _actionAsks, deploymentTriggers: _deploymentTriggers,
                             approvalProfileId: _approvalProfileId, approvalProfileChosen: _approvalProfileChosen,
-                            workflowTarget: _workflowTarget, presetTarget: _presetTarget,
+                            workflowTarget: _workflowTarget, presetTarget: _presetTarget, spendingLimits: _spendingLimits,
                             ...context }) => context)(base.context) : {}),
                         ...(nextApproval === undefined ? {} : { actionApproval: nextApproval }),
                         ...(managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId }),
@@ -645,6 +687,7 @@ function AccountTriggerPopover(props: Readonly<{
                         ...(changed(target, base.target) ? { target } : {}),
                         ...(!set.deploymentEnvironment && changed(project, base.project) ? { project } : {}),
                         ...(triggerId === null || definition === null ? {} : { trigger: definition }),
+                        ...(limitsSpending && definition?.kind === 'schedule' && canLimitWhen(value.when) && !sameStrictJsonValue(limit, savedLimit) ? { spendingLimit: limit } : {}),
                         ...(needsReview ? { enabled: value.enabled } : {}),
                         ...(changed(executionTarget, base.context?.executionTarget) ? { executionTarget } : {}),
                         ...(changed(inputs, base.context?.inputs ?? {}) ? { inputs } : {}),
@@ -657,7 +700,7 @@ function AccountTriggerPopover(props: Readonly<{
                 const receipt = await removeWorkflowTrigger(accountTriggerRemoval(set, triggerId),
                     props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
                 props.onWritten();
-                publishWorkflowTriggerPostWriteFailure(receipt);
+                publishWorkflowTriggerPostWriteFailure(receipt, { set, triggerId });
             }}
         />
     );
@@ -775,16 +818,11 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const brokerAvailable = usePrivateBrokerAvailable(props.accountLifetime?.scope.serverId,
         (offersCloudRunner || offersProvisioning()) && props.accountLifetime !== null);
     const cloud = brokerAvailable && wantsCloud;
+    const [limit, setLimit] = React.useState<ScheduleLimit | null>(null);
     const [fundedProvisioning, setFundedProvisioning] = React.useState(false);
     const [view, setView] = React.useState<HostedDataViewSelection | null>(props.initialDataView ?? null);
     const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(initialHostedScheduleDelivery);
     const cloudDraft = React.useRef<ReturnType<typeof newHostedDataViewAutomationDraft> | null>(null);
-    // Once the Home holds the schedule, only that exact save can be retried, for the Account that made it.
-    const [committed, setCommitted] = React.useState<Readonly<{
-        saved: NonNullable<ReturnType<typeof readCommittedHostedDataViewSchedule>>;
-        draft: ReturnType<typeof newHostedDataViewAutomationDraft>;
-        lifetime: ServerAccountScopeLifetime;
-    }> | null>(null);
     const receipt = useWorkflowTriggerWriteReceipt(props.accountLifetime, () => fireAndForget(sync.refreshAutomations()));
     const canChooseProvisioning = () => offersProvisioning() && brokerAvailable && !cloud && project?.sessionPlacement?.kind === 'preset';
     // A computer from the Home starts a Run's Sessions without the person's Before triggers. The answer is
@@ -804,7 +842,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     }, [beforeTriggersLifetime]);
     const cloudLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     const { savedSchedules, initialDataView } = props;
-    const saved = savedSchedules && initialDataView && !committed
+    const saved = savedSchedules && initialDataView
         ? readSavedDataViewSchedules(savedSchedules.sets, initialDataView.artifactId) : [];
     return (
         <TriggerPopover
@@ -814,6 +852,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                 content: <SavedDataViewSchedules schedules={saved} onOpen={savedSchedules.onOpen} />,
             } : undefined}
             newTitle={t(props.scheduleOnly ? 'workflows.triggers.hosted.newSchedule' : 'workflows.triggers.editor.title')}
+            // On Happier Cloud the View has a field of its own.
+            subject={cloud ? undefined : props.initialDataView?.title}
             submitNotice={readEnvironmentScheduleAuthoring(props.scheduleEnvironment).notice}
             submitLabel={t(cloud && delivery.outcome === 'alert' ? 'workflows.bi.scheduledCreateAlert'
                 : cloud && delivery.outcome === 'digest' ? 'workflows.bi.scheduledCreateDigest'
@@ -840,16 +880,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                 || readHostedScheduleDelivery(delivery) !== undefined)
                 : props.onAddWorkflowSchedule !== undefined || project !== null}
             lockWhileSubmitting={cloud}
-            committedSchedule={committed ? {
-                ...committed.saved,
-                retry: async () => {
-                    if (!committed.lifetime.isCurrent()) return false;
-                    if (!await saveHostedDataViewAutomation(committed.draft, 'retry_committed', committed.lifetime)) return false;
-                    fireAndForget(sync.refreshAutomations());
-                },
-            } : undefined}
-            setRows={(when) => committed ? <Item testID="workflows-column-new-trigger-committed-view" mode="info"
-                title={t('workflows.triggers.hosted.view')} detail={view?.title} showChevron={false} /> : <>
+            setRows={when => <>
                 {deploymentSchedule ? <EnvironmentTriggerController testID="workflows-column-new-trigger-runs-on"
                     environment={deploymentSchedule} /> : <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"
@@ -875,7 +906,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                         cloudDraft.current = null;
                         setDelivery(next);
                     }} /> : null}
-                {canChooseProvisioning() && when.kind === 'schedule' && <FieldSelect
+                {canChooseProvisioning() && (when.kind === 'schedule'
+                    || (when.kind === 'pluginEvent' && when.eventRef?.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1)) && <FieldSelect
                     testID="workflows-column-new-trigger-funded-provisioning"
                     title={t('workflows.triggers.hosted.fundedProvisioning')}
                     subtitle={[t('workflows.triggers.hosted.fundedProvisioningProvider'),
@@ -891,6 +923,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     }}
                 />}
             </>}
+            afterRows={cloud || props.onAddWorkflowSchedule ? undefined : when => <ScheduleSpendingLimit
+                testID="workflows-column-new-trigger" when={when} placement={project?.sessionPlacement} limit={limit} onChange={setLimit} />}
             onSubmit={async (value, write) => {
                 if (cloud) {
                     if (write.trigger?.kind !== 'schedule' || view === null) return false;
@@ -899,15 +933,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     const selectedDelivery = readHostedScheduleDelivery(delivery);
                     if (delivery.outcome !== 'read' && !selectedDelivery) return false;
                     const draft = cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId, selectedDelivery);
-                    let created = false;
-                    try {
-                        created = await saveHostedDataViewAutomation(draft, write.trigger, lifetime,
-                            value.then.kind === 'notifyMe' ? value.then.title : undefined);
-                    } finally {
-                        const saved = created ? null : readCommittedHostedDataViewSchedule(draft);
-                        if (saved) setCommitted({ saved, draft, lifetime });
-                    }
-                    if (!created) return false;
+                    if (!await saveHostedDataViewAutomation(draft, write.trigger, lifetime,
+                        value.then.kind === 'notifyMe' ? value.then.title : undefined)) return false;
                     fireAndForget(sync.refreshAutomations());
                     return;
                 }
@@ -925,7 +952,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     return;
                 }
                 if (write.target === null || write.trigger === null || project === null) return;
-                const useFundedProvisioning = fundedProvisioning && canChooseProvisioning() && write.trigger.kind === 'schedule';
+                const useFundedProvisioning = fundedProvisioning && canChooseProvisioning() && (write.trigger.kind === 'schedule' || (write.trigger.kind === 'pluginEvent'
+                    && 'sourceConfig' in write.trigger && readSep3415ManagedWebhookSourceV1(write.trigger.eventRef, write.trigger.sourceConfig) !== null));
                 const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(props.scheduleEnvironment, write.trigger.kind);
                 await receipt.add({
                     target: write.target,
@@ -934,6 +962,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     executionTarget: buildTriggerExecutionTarget(value.then, receipt.refused?.set.context?.executionTarget
                         ?? (props.initialActionTargets ? { kind: 'detached_run' } : undefined)),
                     inputs: write.inputs,
+                    ...(limit !== null && canLimitWhen(value.when) ? { spendingLimit: limit } : {}),
                     ...(write.actionApproval === undefined ? {} : { actionApproval: write.actionApproval }),
                     ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
                     ...(useFundedProvisioning ? { armingCustody: 'hosted', armingIssuer: 'private_provision_broker' } : {}),

@@ -37,6 +37,7 @@ function parseBooleanEnv(name, defaultValue) {
 }
 
 const workletsBundleModeEnabled = parseBooleanEnv("HAPPIER_UI_WORKLETS_BUNDLE_MODE", false);
+const expoPublicDebugEnabled = String(process.env.EXPO_PUBLIC_DEBUG ?? '').trim() === '1';
 const webProductionDevRoutesExcluded = shouldExcludeWebProductionDevRoutes({ platform: 'web' });
 let workletsPackageParentDir = null;
 try {
@@ -148,13 +149,16 @@ const config = getSentryExpoConfig(__dirname, {
 // METROPOOL 2026-10-25: ~377 MiB/worker, no host-admission Metro share; measured latency knee is 16; MEM's 8-worker trial lowered peaks but slowed bundles.
 config.maxWorkers = 16;
 
-// Expo's transform cache key omits the project root and app Babel config.
+// Expo's transform cache key omits the project root, our Babel plugins with what they read, and the app config that
+// expo-constants gets built in.
 // Stack adds its dependency/configuration lifetime; standalone Expo still
 // invalidates Babel and the shared worklets mode at this configuration owner.
 config.cacheVersion = JSON.stringify([
-  `${config.cacheVersion ?? '1.0'}-web-script-import-meta-v1`,
+  `${config.cacheVersion ?? '1.0'}-web-script-import-meta-native-prod-ctx-v2`,
   config.projectRoot,
-  createHash('sha256').update(fs.readFileSync(path.join(__dirname, 'babel.config.js'))).digest('hex'),
+  ...['babel.config.js', 'scripts/englishBootCopy.cjs', 'scripts/nativeDynamicImportRejection.cjs', 'sources/text/_all.ts',
+    'app.config.js', 'appVariantConfig.cjs', 'appProjectConfig.cjs',
+  ].map(file => createHash('sha256').update(fs.readFileSync(path.join(__dirname, file))).digest('hex')),
   workletsBundleModeEnabled,
   webProductionDevRoutesExcluded,
   process.env.HAPPIER_CONTROLLER_BUILD_ORIGIN === 'official',
@@ -976,7 +980,10 @@ function resolvePackageNameShadowedByArtifactAssetExt(context, moduleName) {
 const defaultResolveRequest = config.resolver.resolveRequest;
 const shikiGrammarRegistryPath = require('./scripts/shikiGrammarRegistry.cjs').resolveShikiGrammarRegistry(__dirname);
 const resolveAppRequest = (context, moduleName, platform) => {
-  const webProductionRouterCtx = resolveWebProductionRouterCtx(moduleName, platform, { excluded: webProductionDevRoutesExcluded });
+  const productionRoutesExcluded = typeof context?.dev === 'boolean'
+    ? !context.dev && !expoPublicDebugEnabled
+    : webProductionDevRoutesExcluded;
+  const webProductionRouterCtx = resolveWebProductionRouterCtx(moduleName, platform, { excluded: productionRoutesExcluded });
   if (webProductionRouterCtx) return webProductionRouterCtx;
   const webZodLocalesShim = resolveWebZodLocalesShim(moduleName, context?.originModulePath, platform);
   if (webZodLocalesShim) return webZodLocalesShim;

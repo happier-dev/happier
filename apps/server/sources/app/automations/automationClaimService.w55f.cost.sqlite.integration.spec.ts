@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -57,6 +58,65 @@ describe("W55-F Pillar 1: Automation claim worker hot-path N+1 cost contracts", 
 
     afterAll(async () => {
         if (harness) await harness.close();
+    });
+
+    it("bounds SQLite candidate reads by eligible state and due date and claims tied Runs in order", async () => {
+        const account = await db.account.create({
+            data: { publicKey: `w55f-claim-order-${randomUUID()}`, encryptionMode: "plain" },
+        });
+        const machine = await db.machine.create({
+            data: { id: `m-w55f-order-${randomUUID()}`, accountId: account.id, metadata: "{}", kind: "persistent", installationId: "inst-order" },
+        });
+        const automation = await db.automation.create({
+            data: { accountId: account.id, name: "claim order", enabled: true, targetType: "new_session", templateCiphertext: "{}" },
+        });
+        const trigger = await db.automationTrigger.create({
+            data: { automationId: automation.id, kind: "schedule", enabled: true, scheduleKind: "interval", everyMs: 60_000 },
+        });
+        const due = new Date(Date.now() - 60_000);
+        const recipe = makePlainRecipe(machine.id);
+        const createRun = (id: string, state: "queued" | "succeeded", dueAt: Date) => db.automationRun.create({
+            data: {
+                id: `${account.id}-${id}`, accountId: account.id, automationId: automation.id, triggerId: trigger.id,
+                state, dueAt, scheduledAt: dueAt, createdAt: due, causeKind: "trigger", causeTriggerKind: "schedule",
+                causeTriggerRevision: 1, occurrenceKey: createHash("sha256").update(randomUUID()).digest("base64url"),
+                causeScheduledFor: dueAt, causeOccurredAt: dueAt, executionInputEnvelope: recipe,
+                assignments: { create: [{ machineId: machine.id, priority: 100 }] },
+            },
+        });
+        await createRun("old", "succeeded", new Date(due.getTime() - 1));
+        await createRun("future", "queued", new Date(due.getTime() + 120_000));
+        const second = await createRun("b", "queued", due);
+        const first = await createRun("a", "queued", due);
+        const claim = () => claimAutomationRun({
+            accountId: account.id, machineId: machine.id, leaseDurationMs: 30_000,
+        });
+
+        const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+        let candidateQueries: string[];
+        try {
+            expect((await claim()).run?.id).toBe(first.id);
+            expect((await claim()).run?.id).toBe(second.id);
+            expect((await claim()).run).toBeNull();
+            candidateQueries = prepare.mock.calls.map(([sql]) => sql).filter(sql =>
+                /^\s*SELECT\b/i.test(sql) && /FROM [^\n]*?AutomationRun["`]/i.test(sql)
+                && sql.includes("ORDER BY") && sql.includes("dueAt") && sql.includes("leaseExpiresAt"));
+        } finally {
+            prepare.mockRestore();
+        }
+
+        const connection = new DatabaseSync(harness!.dbPath, { readOnly: true });
+        try {
+            expect(candidateQueries.length).toBeGreaterThan(0);
+            for (const sql of candidateQueries) {
+                const plan = connection.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+                    .all(...Array.from(sql.matchAll(/\?/g), () => null))
+                    .map(row => String(row.detail));
+                expect(plan.join("\n")).toMatch(/SEARCH main\.AutomationRun USING INDEX AutomationRun_accountId_state_dueAt_idx \(accountId=\? AND state=\? AND dueAt<\?\)/);
+            }
+        } finally {
+            connection.close();
+        }
     });
 
     it("skips trigger lock UPDATEs for unscoped automations and batches maxConcurrentRuns occupancy into 1 groupBy", async () => {

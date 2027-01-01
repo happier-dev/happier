@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { LeveledSettingTargetV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
@@ -353,12 +354,28 @@ const PluginSettingFieldBaseV2Schema = lazyZodSchema(() => z.object({
   presentation: z.optional(PluginSettingFieldPresentationV2Schema),
   analytics: z.optional(PluginSettingAnalyticsV2Schema),
 }));
+export const PluginSettingLevelsV1Schema = lazyZodSchema(() => z.readonly(z.discriminatedUnion('scope', [
+  z.strictObject({
+    scope: z.literal('agent'),
+    places: z.readonly(z.array(z.union([LeveledSettingTargetV1Schema, z.literal('preset')]))),
+  }),
+  z.strictObject({
+    scope: z.literal('job'),
+    places: z.readonly(z.array(z.literal('home'))),
+  }),
+])));
+
 export const PluginSettingFieldV2Schema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginSettingFieldBaseV2Schema, {
     secret: PluginSettingSecretDeclarationSchema,
     default: z.optional(z.never()),
+    levels: z.optional(z.never({ error: 'Secret settings cannot declare work levels.' })),
   })),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginSettingFieldBaseV2Schema, { secret: z.optional(z.literal(false)), default: z.optional(PluginJsonValueV2Schema) })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginSettingFieldBaseV2Schema, {
+    secret: z.optional(z.literal(false)),
+    default: z.optional(PluginJsonValueV2Schema),
+    levels: z.optional(PluginSettingLevelsV1Schema),
+  })),
 ]));
 export type PluginSettingFieldV2 = z.infer<typeof PluginSettingFieldV2Schema>;
 export const PluginConfigurationSettingFieldV2Schema = lazyZodSchema(() => z.union([
@@ -455,6 +472,7 @@ export const PluginSettingsContributionV2Schema = lazyZodSchema(() => z.strictOb
   metadata: z.optional(z.record(z.string(), PluginJsonValueV2Schema)),
 }).check(z.superRefine((value, ctx) => {
   const seen = new Set<string>();
+  const serverBoundFieldIds = new Set<string>();
   value.fields.forEach((field, fieldIndex) => {
     if (seen.has(field.id)) ctx.addIssue({ code: 'custom', path: ['fields', fieldIndex, 'id'], message: `Duplicate settings field id '${field.id}'.` });
     seen.add(field.id);
@@ -474,13 +492,19 @@ export const PluginSettingsContributionV2Schema = lazyZodSchema(() => z.strictOb
       });
     }
     const binding = field.presentation?.binding;
-    if (binding?.kind === 'perActiveServer' && value.scope !== 'account') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['fields', fieldIndex, 'presentation', 'binding'],
-        message: 'plugin_settings_binding_scope_invalid: perActiveServer is available only to Account-scoped Settings.',
-      });
+    if (binding?.kind === 'perActiveServer') {
+      serverBoundFieldIds.add(binding.fallbackSettingId);
+      serverBoundFieldIds.add(binding.byServerIdSettingId);
+      if (value.scope !== 'account') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['fields', fieldIndex, 'presentation', 'binding'],
+          message: 'plugin_settings_binding_scope_invalid: perActiveServer is available only to Account-scoped Settings.',
+        });
+      }
     }
+    const managedServiceOrigin = readPluginSettingManagedServiceOrigin(field.secret);
+    if (managedServiceOrigin) serverBoundFieldIds.add(managedServiceOrigin.endpointSettingId);
     if (binding?.kind === 'direct' && binding.settingId && !seen.has(binding.settingId)) {
       // Direct forward references are checked after the complete field inventory below.
     }
@@ -541,6 +565,22 @@ export const PluginSettingsContributionV2Schema = lazyZodSchema(() => z.strictOb
   });
   value.fields.forEach((field, fieldIndex) => {
     const binding = field.presentation?.binding;
+    if (field.levels) {
+      const targetScope = value.target.kind === 'agent' ? 'agent' : 'job';
+      if (value.scope !== 'account' || field.levels.scope !== targetScope || serverBoundFieldIds.has(field.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['fields', fieldIndex, 'levels'],
+          message: 'Work levels require an Account setting with matching target and work scope, without a server or connection binding.',
+        });
+      } else if (binding?.kind === 'direct' && binding.settingId !== undefined && binding.settingId !== field.id) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['fields', fieldIndex, 'presentation', 'binding', 'settingId'],
+          message: 'A setting with work levels must bind to its own field id.',
+        });
+      }
+    }
     const referencedIds = binding?.kind === 'direct'
       ? (binding.settingId ? [binding.settingId] : [])
       : binding?.kind === 'perActiveServer'
@@ -634,4 +674,28 @@ export type ParsedPluginSettingsContributionV2 = z.infer<typeof PluginSettingsCo
 export type PluginSettingsContributionV2 = Omit<ParsedPluginSettingsContributionV2, 'actions'> & Readonly<{
   actions?: ParsedPluginSettingsContributionV2['actions'];
 }>;
-export type PluginSettingsContribution = z.input<typeof PluginSettingsContributionV2Schema>;
+type SettingsContributionInput = z.input<typeof PluginSettingsContributionV2Schema>;
+
+type SettingsContributionField = SettingsContributionInput['fields'][number];
+type SettingsContributionTarget = SettingsContributionInput['target'];
+
+/** Work levels belong to Account contributions with the matching target. */
+export type PluginSettingsContribution = Omit<SettingsContributionInput, 'target' | 'scope' | 'fields'> & (
+  | ({ scope: 'account' } & (
+    | {
+        target: Extract<SettingsContributionTarget, { kind: 'agent' }>;
+        fields: Array<SettingsContributionField & {
+          levels?: Extract<SettingsContributionField['levels'], { scope: 'agent' }>;
+        }>;
+      }
+    | {
+        target: Extract<SettingsContributionTarget, { kind: 'plugin' }>;
+        fields: Array<SettingsContributionField & {
+          levels?: Extract<SettingsContributionField['levels'], { scope: 'job' }>;
+        }>;
+      }
+  ))
+  | (Pick<SettingsContributionInput, 'target' | 'scope'> & {
+    fields: Array<SettingsContributionField & { levels?: never }>;
+  })
+);

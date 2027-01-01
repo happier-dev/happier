@@ -178,6 +178,8 @@ export async function applyAccountEncryptionTransitionInTx(
         accountPublicKeyHex?: string;
         /** The person's sealed choice to turn encryption off. Turning it on again removes the stored one. */
         encryptionOffStatement?: string;
+        /** Digests the person kept, when a signer change travels with this switch. */
+        confirmedBrokerPermissions?: ReadonlySet<string>;
         passwordCredential?: Readonly<{
             expectedRevision: number;
             credential: AccountPasswordCredentialV1;
@@ -258,6 +260,8 @@ export async function applyAccountEncryptionTransitionInTx(
             encryptionMode: params.toMode,
             encryptionModeUpdatedAt: new Date(),
             encryptionOffStatement: params.toMode === "plain" ? params.encryptionOffStatement ?? null : null,
+            // The next time encryption is turned off, that device makes a new key.
+            ...(params.toMode === "e2ee" ? { plainBrokerSigningPublicKey: null } : {}),
             updatedAt: new Date(),
             ...(params.accountPublicKeyHex
                 ? { publicKey: params.accountPublicKeyHex }
@@ -293,7 +297,7 @@ export async function applyAccountEncryptionTransitionInTx(
             data: { missedIssueEvidenceEnvelope: null },
         });
         await cancelAccountPendingDeploymentsInTx(tx, params.accountId);
-        await withdrawHostedEscrowArmsInTx(tx, params.accountId, new Date(), 'account_change');
+        await withdrawHostedEscrowArmsInTx(tx, params.accountId, new Date(), 'account_change', params.confirmedBrokerPermissions);
     }
     const updated = await tx.account.findUniqueOrThrow({
         where: { id: params.accountId },

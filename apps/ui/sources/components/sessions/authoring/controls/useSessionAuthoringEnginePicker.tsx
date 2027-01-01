@@ -6,6 +6,7 @@ import { projectMachineAgentForAuthoredSelection } from '@/agents/machineAgents/
 import type { SessionAgentPickerSelection } from '@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import { useAgentUiSettings } from '@/agents/catalog/useAgentUiSettings';
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { t } from '@/text';
 import { formatMachineAgentExecutionState } from '@/components/machines/agents/machineAgentCopy';
 import { resolveSessionAgentPickerSelectionFields } from '@/components/sessions/agentPicker/sessionAgentPickerSelectionFields';
@@ -34,6 +35,8 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
     catalogRetries?: readonly (() => void)[];
     disabled?: boolean;
     canonicalReasoningEffort?: boolean;
+    /** A running Run takes only the Agent, its model and a Role: no effort, mode, Team model or setting that would be dropped. */
+    agentAndModelOnly?: boolean;
     onChangeFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
     roleSelection?: RolesRailPickerOptionParams;
     /** A host-owned choice ahead of the Agents (a background task's Auto). */
@@ -167,6 +170,10 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                         agentTarget: option.target, selection, updatedAt: Date.now(),
                         retainedOverrides: matches ? values.sessionConfigOptionOverrides : null,
                     });
+                    if (latest.current.agentAndModelOnly) {
+                        latest.current.onChangeFields({ agentTarget: option.target, modelSelection: fields?.modelSelection });
+                        return;
+                    }
                     // An empty detail snapshot represents absent settings in an existing-Session change set.
                     const authoredFields = fieldOption ? {
                         modelSelection: fields?.modelSelection,
@@ -212,6 +219,8 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                         selectedProfileId: latest.current.values.profileId,
                         runtimeDescriptorV1: latest.current.values.runtimeDescriptorV1,
                         canonicalReasoningEffort: latest.current.canonicalReasoningEffort,
+                        // Opening the picker must not count as a change of a step that is going out.
+                        ...(latest.current.agentAndModelOnly ? { agentAndModelOnly: true, reconcileSelection: false } : {}),
                         settings, selection: readSelection(),
                     }} />,
                 };
@@ -242,6 +251,6 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
         selectedNotReadyReason: selectedBlocked ? formatMachineAgentExecutionState(selectedReadiness) : null,
         label: inheritSelected ? inheritOption.label
             : selected ? (selectedBlocked ? `${selected.label} · ${formatMachineAgentExecutionState(selectedReadiness)}` : selected.label)
-                : (params.values.agentTarget ? t('workflows.input.unavailable') : t('common.default')),
+                : (selectedKey !== null ? params.facts?.othersWork ? formatAgentLikeIdForDisplay(selectedKey) : t('workflows.input.unavailable') : t('common.default')),
     };
 }

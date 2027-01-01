@@ -32,7 +32,7 @@ import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
 import { ServiceCheckDetail, useServiceCheckMeta } from './ServiceCheckDetail';
 import { ServiceCheckResponseTrend, serviceCheckHasResponseTrend } from './ServiceCheckResponseTrend';
 import { MetricCheckActionsContext, metricCheckByline, metricCheckListFacts, metricCheckRests, metricCheckState, metricCheckSummary, type MetricCheckListRow } from './metricCheckRows';
-import { openMetricCheckRow, useMetricCheckRowActions } from './useMetricCheckRowActions';
+import { useMetricCheckNow, useMetricCheckRowActions } from './useMetricCheckRowActions';
 import { SharedServiceCheckDetail, sharedServiceCheckMeta } from './SharedServiceCheckDetail';
 import { serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
@@ -256,7 +256,7 @@ function ServiceCheckListBody(
         key === null
           ? undefined
           : listed.find((candidate) => candidate.key === String(key));
-      if (row?.kind === 'metricCheck') void openMetricCheckRow(metricActions, row.metric);
+      if (row?.kind === 'metricCheck') metricActions?.openDetails(row.metric);
       else if (row) onSelect(row);
     },
     [listed, metricActions, onSelect],
@@ -381,8 +381,8 @@ function ServiceCheckListBody(
         />
       ),
       bylineLead: (row, layout) =>
-        layout?.fieldColumns !== true && (row.kind === 'metricCheck' ? metricCheckSpeaks(row.metric)
-          : checkStateSpeaks(row, factsOf(row), staleOf(row))) && (inCard || !staleOf(row))
+        layout?.fieldColumns !== true && (row.kind === 'metricCheck' ? metricCheckSpeaks(row)
+          : checkStateSpeaks(row, factsOf(row), staleOf(row)) && sharedQuietState(row, factsOf(row), staleOf(row)) === null) && (inCard || !staleOf(row))
           ? state(row)
           : null,
       fields: cardFields(inCard, [
@@ -447,7 +447,7 @@ function ServiceCheckListBody(
         const facts = factsOf(row);
         const { title, status, valueText, ruleText } = facts;
         if (row.kind === 'metricCheck') {
-          return [title, valueText, metricCheckState(row.metric)?.label, metricCheckByline(row)].filter(Boolean).join(', ');
+          return [title, valueText, metricCheckState(row.metric, row.readings.at(-1))?.label, metricCheckByline(row)].filter(Boolean).join(', ');
         }
         const result = !serviceCheckEnabled(row) ? [t(`${k}.paused`)]
           : staleOf(row) ? [checkStaleStateLabel(facts)]
@@ -506,30 +506,35 @@ function checkStateSpeaks(
   );
 }
 
+/** A phone's line holds its figures beside the bars, so it draws fewer of them (lab B3). */
+const PHONE_ROW_BARS = 24;
+
 /** A row's last checks as bars; dimmed while its observing Machine is offline (lab "stale observer"). */
 const CheckRowBars = React.memo(function CheckRowBars(
   props: Readonly<{
     facts: ServiceCheckListFacts;
     stale: boolean;
     loading: boolean;
+    slots?: number;
   }>,
 ) {
+  const { slots = SERVICE_CHECK_ROW_BARS } = props;
   const loading = props.loading || props.facts.status === 'loading';
   const cells = React.useMemo(
     (): readonly ServiceCheckBarCell[] =>
-      props.facts.recent.bars.map((bar) => ({
+      props.facts.recent.bars.slice(-slots).map((bar) => ({
         key: bar.key,
         tone: bar.tone,
         label: '',
       })),
-    [props.facts.recent.bars],
+    [props.facts.recent.bars, slots],
   );
   return (
     <ServiceCheckBars
       cells={loading ? 'loading' : cells}
-      slots={SERVICE_CHECK_ROW_BARS}
+      slots={slots}
       size="inline"
-      label={t(`${m}.columnRecent`, { count: SERVICE_CHECK_ROW_BARS })}
+      label={t(`${m}.columnRecent`, { count: slots })}
       partialLead={props.facts.recent.partialLead}
       stale={props.stale}
     />
@@ -686,7 +691,7 @@ const CheckState = React.memo(function CheckState(
     </Text>
   );
   if (props.row.kind === 'metricCheck') {
-    const said = metricCheckState(props.row.metric);
+    const said = metricCheckState(props.row.metric, props.row.readings.at(-1));
     return !said ? null : said.tone === null ? quiet(said.label)
       : <Status tone={said.tone} label={said.label} presentation="inline" />;
   }
@@ -720,8 +725,15 @@ function checkBylineEmpty(row: ServiceCheckRow, facts: ServiceCheckListFacts, st
   return !slow && !facts.kind && !facts.every;
 }
 
+/** The state of a colleague's check that carries no tone: on a phone it runs in the line, which also says whose the check is. */
+function sharedQuietState(row: ServiceCheckRow, facts: ServiceCheckListFacts, stale: boolean): string | null {
+  if (row.kind !== 'sharedCheck' || stale) return null;
+  return !serviceCheckEnabled(row) ? t(`${k}.paused`) : facts.status === 'notChecked' ? t(`${m}.waiting`)
+    : facts.status === 'unknown' ? serviceCheckStatusWord(facts.status) : null;
+}
+
 /** A state with a tone stands before the line on a phone; a quiet one (not looked yet, not shown here) runs in it. */
-const metricCheckSpeaks = (metric: MetricCheckListRow['metric']): boolean => Boolean(metricCheckState(metric)?.tone);
+const metricCheckSpeaks = (row: MetricCheckListRow): boolean => Boolean(metricCheckState(row.metric, row.readings.at(-1))?.tone);
 
 /**
  * Line 2 of a check of a number: its limit and how often it looks, else since when it is past it, until when it is
@@ -734,9 +746,10 @@ const MetricCheckByline = React.memo(function MetricCheckByline(
   const { theme } = useUnistyles();
   const { row, facts, columns } = props;
   const meta = { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 } as const;
-  const words = metricCheckByline(row);
-  const speaks = metricCheckSpeaks(row.metric);
-  const quietState = speaks ? null : metricCheckState(row.metric)?.label;
+  const now = useMetricCheckNow(row.metric).words;
+  const words = metricCheckByline(row, now);
+  const speaks = metricCheckSpeaks(row);
+  const quietState = speaks ? null : metricCheckState(row.metric, row.readings.at(-1))?.label;
   // Why one of the person's own needs them stands in its tone, as a failing address says it.
   const tone = !row.metric.canChange ? null : facts.lastTone === 'danger' ? theme.colors.state.danger.textForeground
     : facts.lastTone === 'warning' ? theme.colors.state.warning.textForeground : null;
@@ -747,14 +760,15 @@ const MetricCheckByline = React.memo(function MetricCheckByline(
   // A fine one shows what an address's row shows there: its looks and its figures.
   const figures = [serviceCheckUptimeText(facts.uptimePercent), facts.valueText].filter(Boolean).join(' · ');
   // Nobody looks at a paused or stopped one: it says so and what it would look for, not its old looks.
+  if (now && row.readings.length === 0) return line(words);
   if (metricCheckRests(row.metric)) return line([quietState, words].filter(Boolean).join(' · '));
-  const fineAlone = row.metric.state.kind === 'fine' && row.metric.canChange && row.readings.length > 0;
+  const fineAlone = row.metric.state.kind === 'fine' && quietState === null && row.metric.canChange && row.readings.length > 0;
   return (
     <View style={{ gap: theme.space.s4, minWidth: 0, flexShrink: 1 }}>
       {row.readings.length > 0 ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 }}>
-          <CheckRowBars facts={facts} stale={false} loading={false} />
-          <Text style={{ ...meta, fontVariant: ['tabular-nums'] }} numberOfLines={1}>{figures}</Text>
+          <CheckRowBars facts={facts} stale={false} loading={false} slots={PHONE_ROW_BARS} />
+          <Text style={{ ...meta, fontVariant: ['tabular-nums'] }} numberOfLines={1}>{now ?? figures}</Text>
         </View>
       ) : null}
       {fineAlone ? null : line([quietState, row.readings.length > 0 ? null : facts.valueText, words].filter(Boolean).join(' · '))}
@@ -840,7 +854,7 @@ const CheckByline = React.memo(function CheckByline(
   // run it again to find out.
   const observedAt = facts.recent.bars.at(-1)?.observedAt ?? null;
   const shared = row.kind === 'sharedCheck';
-  const said = !shared ? line : [line, sharedServiceCheckMeta(row),
+  const said = !shared ? line : [props.columns ? null : sharedQuietState(row, facts, stale), line, sharedServiceCheckMeta(row),
     // A state that names the time itself (stale) does not say it twice.
     observedAt === null || stale ? null : t(`${m}.checkedAt`, { time: formatServiceCheckMoment(observedAt) }),
   ].filter(Boolean).join(' · ');
@@ -870,7 +884,7 @@ const CheckByline = React.memo(function CheckByline(
           minWidth: 0,
         }}
       >
-        <CheckRowBars facts={facts} stale={stale} loading={props.loading} />
+        <CheckRowBars facts={facts} stale={stale} loading={props.loading} slots={PHONE_ROW_BARS} />
         {figures ? (
           <Text
             style={{ ...meta, fontVariant: ['tabular-nums'] }}

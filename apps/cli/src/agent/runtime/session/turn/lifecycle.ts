@@ -1,3 +1,4 @@
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { logger } from '@/ui/logger';
@@ -24,6 +25,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     const sessionId = params.session.sessionId;
     const enrichTurnFailure: SharedSessionTurnLifecycleParams['enrichTurnFailure'] = readTeamCredentialFailureEvidence
         ? async (mutation, event) => {
+            if (mutation.issue.code === SESSION_HOST_LOST_TURN_ISSUE_CODE) return mutation.issue;
             const recordEnrichment = (outcome: 'applied' | 'skipped', reason?: 'evidence_absent') => {
                 try {
                     logger.infoFile('[provider-broker-application]', { stage: 'failure_enrichment',

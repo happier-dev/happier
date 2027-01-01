@@ -49,9 +49,9 @@ import { normalizeSessionTeamCredentialLaunch, readSessionTeamCredentialResource
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
-import { projectCliActionFailure } from '@/cli/commands/session/shared/projectCliActionFailure';
+import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { projectSessionSpawnNewRefusalFailureV1, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ManagedCredentialDeliveryResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectTeamCredentialLaunchFailure } from './sessionTeamCredentialLaunchError';
 import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -133,6 +133,58 @@ describe('Session Team launch composition', () => {
     expect(admitted.options.modelSelection).toEqual(control.options.modelSelection);
     expect(admitted.options.teamCredentialBindings).toEqual(control.options.teamCredentialBindings);
     await expect(normalize(requested, false)).rejects.toMatchObject({ code: 'resource_unavailable' });
+  });
+
+  it('retains the stopped borrower’s withdrawal when the account share is absent from Home discovery', async () => {
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+      source: 'team_resource', resourceId: resource.id, teamId: null, deliveryMode: 'direct',
+      agentTargetKey: target, modelId: 'gpt-6-luna', expectedResourceRevision: 7,
+    } });
+    await expect(normalizeSessionTeamCredentialLaunch({
+      options: { directory: '/tmp/team-launch', existingSessionId: 'stopped-session', modelSelection: selection },
+      agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope,
+        homeDomainAction: async request => {
+          expect(TeamCredentialResourceDiscoverInputV1Schema.parse(request.input)).toMatchObject({
+            resourceIds: [resource.id], includeAccountShares: true,
+          });
+          return { resources: [], nextCursor: null, failures: [] };
+        },
+      }),
+    })).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+  });
+
+  it('reports a withdrawn direct share when a new Session starts without the account share', async () => {
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+      source: 'team_resource', resourceId: resource.id, teamId: null, deliveryMode: 'direct',
+      agentTargetKey: target, modelId: 'gpt-6-luna', expectedResourceRevision: 7,
+    } });
+    await expect(normalizeSessionTeamCredentialLaunch({
+      options: { directory: '/tmp/team-launch', modelSelection: selection },
+      agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope,
+        homeDomainAction: async request => {
+          expect(TeamCredentialResourceDiscoverInputV1Schema.parse(request.input)).toMatchObject({
+            resourceIds: [resource.id], includeAccountShares: true,
+          });
+          return { resources: [], nextCursor: null, failures: [] };
+        },
+      }),
+    })).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+  });
+
+  it('reports a withdrawn direct purpose share when a new Session starts without the account share', async () => {
+    const agentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'muse', sourceKind: 'built_in' });
+    const directSelection = { ...selection, deliveryMode: 'direct' as const, disclosedMember: {
+      service: { pluginId: 'happier.agent.muse', localId: 'muse-account' }, accountId: 'source-muse-account',
+    } };
+    await expect(normalizeSessionTeamCredentialLaunch({
+      options: { directory: '/tmp/team-muse', connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.muse/muse-account': directSelection,
+      } } },
+      agentId: 'muse', agentTargetKey, contributions: readCurrentContributionRegistry(), applications: [],
+      readCatalog: async () => [],
+    })).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
   });
 
   it.each(['pi', 'codex', 'opencode'])('refuses a completed empty broker catalog through %s spawn admission', async agentId => {
@@ -272,12 +324,12 @@ describe('Session Team launch composition', () => {
       });
       expect(result).toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'model_not_allowed' });
       expect(projectCliActionFailure({ errorCode: result.code, details: result }).message)
-        .toBe('The selected model is not allowed by this Team share. Choose another model.');
+        .toBe("This share doesn't allow that model. Choose another one.");
     } finally { http.mockRestore(); }
   });
 
   it.each([
-    { modelId: 'excluded-model', expectedCode: 'model_not_allowed', expectedMessage: 'The selected model is not allowed by this Team share. Choose another model.' },
+    { modelId: 'excluded-model', expectedCode: 'model_not_allowed', expectedMessage: "This share doesn't allow that model. Choose another one." },
     { modelId: 'absent-model', expectedCode: 'provider_model_not_found', expectedMessage: describeProviderRefusalV1(createProviderErrorV1('provider_model_not_found')) },
   ])('preserves the Direct model refusal $expectedCode through a new Session Action', async ({ modelId, expectedCode, expectedMessage }) => {
     const offered = resource.providerModels[0]!;
@@ -322,6 +374,41 @@ describe('Session Team launch composition', () => {
         })!;
         expect(projectSessionSpawnFailure(failure)).toMatchObject({ launchError: { code: expectedCode, message: expectedMessage } });
       }
+    } finally { http.mockRestore(); }
+  });
+
+  it('tells the recipient of a signed-out Direct share who needs to reconnect on a new CLI start', async () => {
+    const code = 'connected_service_credential_reconnect_required';
+    const signedOut = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+      mayBroker: false, mayReceiveDirect: true, directMaterialState: 'preparing',
+      deliveryPolicy: { preferredAllowedModes: ['direct'] }, allowedRoutes: ['direct'],
+      connectedServiceSelections: [], providerModels: [],
+      readiness: { kind: 'source_unavailable', reason: code }, recoveryAction: 'source_owner_action',
+    });
+    const http = vi.spyOn(axios, 'request').mockResolvedValue({
+      status: 200, data: { resources: [signedOut], nextCursor: null },
+    });
+    try {
+      const home = createAccountServerActionDeps({ token: 'synthetic-recipient-token',
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction;
+      if (!home) throw new Error('Expected Home action transport');
+      const error: unknown = await normalizeSessionTeamCredentialLaunch({
+        options: { directory: options.directory, modelSelection: { v: 2, updatedAt: 1, ref: {
+          source: 'team_resource', agentTargetKey: target, modelId: resource.providerModels[0]!.selection.modelId,
+          teamId: signedOut.teamId, resourceId: signedOut.id, expectedResourceRevision: signedOut.resourceRevision, deliveryMode: 'direct',
+        } } },
+        agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+        readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction: home }),
+      }).catch(failure => failure);
+      if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw new Error('Expected shared launch refusal', { cause: error });
+      const failure = projectSessionRunnerLaunchAdmissionFailure({
+        kind: 'launch_error', code: error.code, message: error.message, failureCause: error.failureCause,
+      })!;
+      const action = projectSessionSpawnNewRefusalFailureV1(projectSessionSpawnFailure(failure));
+      expect(action.failureCause?.errorCode).toBe(code);
+      expect(normalizeActionExecuteResult(action)).toMatchObject({
+        ok: false, errorMessage: 'Connected account needs reconnect. Ask the person who shared this credential to fix it.',
+      });
     } finally { http.mockRestore(); }
   });
 
@@ -607,37 +694,27 @@ describe('Session Team launch composition', () => {
     })).rejects.toBeInstanceOf(SessionTeamCredentialLaunchUnavailableError);
   });
 
-  it('starts independent Team catalog reads together and preserves Team and cursor order', async () => {
-    const firstStarted = Promise.withResolvers<void>();
-    const firstPage = Promise.withResolvers<void>();
-    const requests: Array<{ teamId: string; cursor: string | null }> = [];
+  it('uses one Home batch for an Account in 50 Teams and preserves Team order', async () => {
+    const teamIds = Array.from({ length: 50 }, (_, index) => `team-${index + 1}`);
+    const requests: Array<unknown> = [];
     const result = readSessionTeamCredentialResourceCatalog({
-      applications: [], teamIds: ['team-a', 'team-b'],
+      applications: [], teamIds,
       homeDomainAction: async request => {
-        const { teamId, cursor } = TeamCredentialResourceReadInputV1Schema.parse(request.input);
-        requests.push({ teamId, cursor: cursor ?? null });
-        if (teamId === 'team-a' && !cursor) {
-          firstStarted.resolve();
-          await firstPage.promise;
-        }
+        requests.push(request.input);
+        const input = TeamCredentialResourceDiscoverInputV1Schema.parse(request.input);
         return {
-          resources: [{ ...resource, teamId, id: `${teamId}-${cursor ? 'second' : 'first'}` }],
-          nextCursor: cursor ? null : `${teamId}-next`,
+          resources: input.teamIds.map(teamId => ({ ...resource, teamId, id: `${teamId}-resource` })),
+          nextCursor: null,
+          failures: [],
         };
       },
     });
-    try {
-      await firstStarted.promise;
-      expect([...requests]).toEqual([{ teamId: 'team-a', cursor: null }, { teamId: 'team-b', cursor: null }]);
-    } finally {
-      firstPage.resolve();
-      await result;
-    }
-    expect(await result).toMatchObject([
-      { teamId: 'team-a', id: 'team-a-first' }, { teamId: 'team-a', id: 'team-a-second' },
-      { teamId: 'team-b', id: 'team-b-first' }, { teamId: 'team-b', id: 'team-b-second' },
-    ]);
-    expect(requests).toHaveLength(4);
+
+    await expect(result).resolves.toMatchObject(
+      teamIds.map(teamId => ({ teamId, id: `${teamId}-resource` })),
+    );
+    expect(requests).toHaveLength(1);
+    expect(TeamCredentialResourceDiscoverInputV1Schema.parse(requests[0])).toMatchObject({ teamIds });
   });
 
   it('sends the exact application through the shared strict catalog transport and refuses failed reads', async () => {

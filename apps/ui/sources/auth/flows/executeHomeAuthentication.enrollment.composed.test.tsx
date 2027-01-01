@@ -164,6 +164,7 @@ it.each([
                 await releasePrepare.promise;
                 return Response.json({ status: 'ready', ...facts });
             }
+            if (body.operation !== 'enroll_pq') throw new Error(`Unexpected enrollment: ${body.operation}`);
             const enrollment = {
                 binding: { v: 1, ...facts, mlDsa65Pk: body.mlDsa65Pk, xWingDraft11Pk: body.xWingDraft11Pk },
                 incumbentSignature: body.incumbentSignature,

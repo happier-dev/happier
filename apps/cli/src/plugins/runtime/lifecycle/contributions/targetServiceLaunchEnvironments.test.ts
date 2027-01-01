@@ -29,7 +29,7 @@ const input = {
 };
 
 describe('service launch environment contribution activation', () => {
-    it('uses real declarations and activation, projects names, and preserves original inputs for every contributor', async () => {
+    it.each(['daemon', 'foreground'] as const)('uses real declarations and activation, projects names, and preserves original inputs (%s)', async mode => {
         const rootPath = await mkdtemp(join(tmpdir(), 'service-listener-demand-'));
         const statePath = join(rootPath, 'host', 'ports.json');
         const ports = createWorktreePortsOwner({ statePath });
@@ -91,33 +91,39 @@ describe('service launch environment contribution activation', () => {
             sourceSpec: { kind: 'package', locator: '@happier-dev/plugins-database-workbench', trustPolicy: 'local_trusted', installPolicy: 'copy' },
             activationEvents: [], manifest: admittedWorkbench.manifest,
         }] });
-        const registry = await activatePluginRuntimeRegistry({ contributes, generation: 1,
+        const registry = await activatePluginRuntimeRegistry({ contributes, generation: mode === 'foreground' ? 2 : 1,
+            ...(mode === 'foreground' ? { initialActivation: mode } : {}),
             resolveActivationSource: target => target.pluginId === workbench.manifest.id
                 ? { kind: 'bundled', moduleId: '@happier-dev/plugins-database-workbench', load: async () => workbench }
                 : { kind: 'bundled', moduleId: '@acme/capture/daemon', load: async () => ({ manifest: plugin.manifest, activate: plugin.activate }) },
         });
         try {
-            // Workbench's eager contributions already activate it. Capture remains dormant;
-            // launch preparation itself must never acquire plugin readiness.
-            expect(await prepareServiceLaunchEnvironments({ targets: contributes.activationTargets, registry, input: hostInput })).toMatchObject([
-                { result: { kind: 'unavailable', code: 'service_launch_environment_unavailable' } },
-                { result: { kind: 'unavailable', code: 'service_launch_environment_unavailable' } },
-                { result: { kind: 'unavailable', code: 'service_launch_environment_unavailable' } },
-                { result: { kind: 'unchanged' } },
-            ]);
-            expect(received).toHaveLength(0);
-            expect(demandedNames).toEqual([]);
-            expect(listenerDemands).toEqual([]);
-            await expect(readFile(statePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+            if (mode === 'foreground') {
+                expect(registry.activatedPluginIds.has(workbench.manifest.id)).toBe(false);
+            } else {
+                // Workbench's eager contributions already activate it. Capture remains dormant;
+                // launch preparation itself must never acquire plugin readiness.
+                expect(await prepareServiceLaunchEnvironments({ targets: contributes.activationTargets, registry, input: hostInput })).toMatchObject([
+                    { result: { kind: 'unavailable', code: 'service_launch_environment_unavailable' } },
+                    { result: { kind: 'unavailable', code: 'service_launch_environment_unavailable' } },
+                    { result: { kind: 'unavailable', code: 'service_launch_environment_unavailable' } },
+                    { result: { kind: 'unchanged' } },
+                ]);
+                expect(received).toHaveLength(0);
+                expect(demandedNames).toEqual([]);
+                expect(listenerDemands).toEqual([]);
+                await expect(readFile(statePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+            }
             const ordinaryPorts = await ports.assign({ rootPath, slots: 1,
                 listenerKeys: ['acme.capture/capture/database', 'acme.capture/other/database'] });
             if (ordinaryPorts.kind !== 'ready') throw new Error('Expected ordinary worktree assignment');
             existingDatabasePort = ordinaryPorts.assignment.listenerPorts['acme.capture/capture/database'];
-            await registry.activateContributionsOnDemand([
+            if (mode === 'daemon') await registry.activateContributionsOnDemand([
                 { pluginId: 'acme.capture', family: 'serviceLaunchEnvironments', localId: 'capture' },
                 { pluginId: workbench.manifest.id, family: 'serviceLaunchEnvironments', localId: 'database-discovery' },
             ]);
             const results = await prepareServiceLaunchEnvironments({ targets: contributes.activationTargets, registry,
+                ...(mode === 'foreground' ? { activateContributionsOnDemand: registry.activateContributionsOnDemand } : {}),
                 input: { ...hostInput, assignedPorts: ordinaryPorts.assignment.listenerPorts } });
             expect(received).toHaveLength(2);
             expect(databaseMembers).toEqual([{ kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'accepted-project',

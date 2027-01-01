@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
@@ -19,7 +21,7 @@ import {
   sealTerminalProvisioningV3Payload,
   sealTerminalProvisioningV3TokenOnlyPayload,
 } from '@happier-dev/protocol';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 // Transform the auth graph during collection; cases still reload their configured Home after resetModules.
@@ -285,9 +287,10 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
           const installationXWingPublicKey = (posts[0].body as { installationXWingPublicKey?: string }).installationXWingPublicKey;
           expect(installationXWingPublicKey).toEqual(expect.any(String));
           const payload = { version: 1 as const, machineId: registration.machineId, accountId: registration.accountId,
-            installationId: identity.installationId, installationXWingPublicKey, rePairSignInId: signInId };
-          expect(verifyMachineInstallationProof({ publicKey: identity.publicKey, proof, payload })).toBe(true);
-          expect(verifyMachineInstallationProof({ publicKey: identity.publicKey, proof,
+            installationId: identity.installationId, installationPublicKey: identity.publicKey,
+            installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(identity), installationXWingPublicKey, rePairSignInId: signInId };
+          expect(verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(identity), proof, payload })).toBe(true);
+          expect(verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(identity), proof,
             payload: { ...payload, rePairSignInId: 'other-sign-in' } })).toBe(false);
         }
         if (!expectedSuccess) expect(stderr.mock.calls.flat().join(' ')).toContain(registrationResult === 'conflict'

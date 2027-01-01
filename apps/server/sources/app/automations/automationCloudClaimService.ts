@@ -8,7 +8,12 @@ import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWork
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { acquireSessionManagerHomeFenceInTx } from '@/app/session/follow/sessionManagerFence';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { disableAutomationInTx } from './automationCrudService';
+import { admitHomeViewCheckCrossingInTx, readHomeViewCheckTriggerCandidatesInTx } from './automationEventAdmissionService';
+import { homeViewCheckStartsSubjectKind } from './homeViewCheckTrigger';
+import { HostedDataViewInboxNoticeSchema, type HostedDataViewInboxNotice } from '@/app/dataViews/hostedDataViewInboxNotice';
+import { BrokerPermissionRefV1Schema, type BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionReferenceV1';
 import { resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { settleCloudWorkflowTemplateOutputInTx, type CloudWorkflowTemplateOutput } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
 import { CloudGrowthLearningOccurrenceSchema, isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
@@ -17,13 +22,14 @@ import { AutomationCloudDeploymentVersionEffectTargetSchema, AutomationCloudGscT
 import { createHostedGrowthStore, readGrowthPlacementForAdmissionInTx, readScheduledSocialPostInTx,
     hasActiveScheduledSocialRunInTx, repairScheduledSocialPostReceiptInTx, type GscSnapshot } from '@/app/growth/growthStore';
 import { decryptString, encryptString } from '@/modules/encrypt';
-import { recordedPublicationTime, retainedScheduledPublication, selectedScheduledDraft, selectedScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
+import { publicationTimeFields, recordedPublicationTime, retainedScheduledPublication, selectedScheduledDraft, selectedScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './automationValidation';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { updateRowsFromValuesInTx, type RowValueUpdate } from '@/storage/updateRowsFromValues';
 import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
-import { retainHostedDataViewResultInTx } from '@/app/dataViews/hostedDataViewRemovalService';
+import { retainHostedDataViewResultInTx } from '@/app/dataViews/hostedDataViewRunProjection';
 import {
     hasUnsettledCloudCrawlReservation, settleCloudGrowthOccurrenceUsageBatchInTx,
     settleCloudGrowthOccurrenceUsageInTx, stoppedCloudCrawlWhere,
@@ -39,7 +45,9 @@ import { WorkflowAlertConditionStateV1Schema, type WorkflowAlertConditionStateV1
 import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
 import { projectBrokerDataViewReadingV1, type BrokerDataViewSealedReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
-import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { HomeViewCheckInvestigationV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1, type WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewDeliveryInTx, readPlainHostedDataViewDeliverySubject } from './automationArmingGrant';
 import { validateAutomationStoredContentEnvelopeOuterForMode } from './automationStoredContentRead';
@@ -159,7 +167,7 @@ function retiresManualSocialSchedule(input: Readonly<{
 const socialPublicationReceiptSchema = z.object({
     outcome: z.looseObject({ status: z.enum(['published', 'partial', 'outcome_unknown']),
         posts: z.array(z.object({ id: z.string().min(1), url: z.string().min(1), cid: z.string().optional() })) }),
-    historyError: z.object({ code: z.string().min(1) }), publishedAt: z.number().int().nonnegative(),
+    historyError: z.object({ code: z.string().min(1) }), publishedAt: z.number().int().nonnegative().optional(),
 });
 const socialReceiptKeyPath = (accountId: string, runId: string, postId?: string) =>
     ['storage', 'growth', accountId, 'social-publication-receipt', runId, ...(postId ? [postId] : [])];
@@ -167,8 +175,9 @@ const socialReceiptEventType = (postId?: string) => postId ? `social_publication
 
 function openCloudSocialPublicationReceipt(accountId: string, runId: string, payload: unknown, postId?: string) {
     const { sealed } = z.object({ sealed: z.string() }).parse(payload);
-    return socialPublicationReceiptSchema.parse(JSON.parse(decryptString(
+    const { outcome, historyError, publishedAt } = socialPublicationReceiptSchema.parse(JSON.parse(decryptString(
         socialReceiptKeyPath(accountId, runId, postId), decodeBase64(sealed))));
+    return { outcome: { ...outcome, ...publicationTimeFields(outcome, undefined, publishedAt) }, historyError };
 }
 
 async function readCloudSocialPublicationReceiptInTx(tx: Tx, accountId: string, runId: string, postId?: string) {
@@ -187,8 +196,10 @@ export async function retainCloudSocialPublicationReceipt({ requesterAccountId: 
         historyError: z.object({ code: z.string() }),
         publishedAt: z.number().optional(),
     }).parse(publication);
-    const { historyError, publishedAt = Date.now(), ...outcome } = parsed;
-    const receipt = socialPublicationReceiptSchema.parse({ outcome, historyError, publishedAt });
+    const { historyError, publishedAt, ...outcome } = parsed;
+    const receipt = socialPublicationReceiptSchema.parse({
+        outcome, historyError, ...publicationTimeFields(outcome, undefined, publishedAt),
+    });
     return inTx(async tx => {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId, runIds: [runId] });
         const now = new Date();
@@ -224,7 +235,7 @@ async function repairCloudSocialGroupReceiptsInTx(tx: Tx, runId: string, run: Re
         const receipt = openCloudSocialPublicationReceipt(run.accountId, runId, event.payload, id);
         if (!await repairScheduledSocialPostReceiptInTx(tx, run.accountId, {
             id, automationId: run.automationId, siteId: run.cloudSiteId, teamId: run.cloudTeamId,
-            triggerRevision: run.causeTriggerRevision, outcome: { ...receipt.outcome, publishedAt: receipt.publishedAt },
+            triggerRevision: run.causeTriggerRevision, outcome: receipt.outcome,
         })) return false;
     }
     return true;
@@ -506,9 +517,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     if (!run.cloudScheduledPostId || !run.cloudSiteId || !await repairScheduledSocialPostReceiptInTx(
                         tx, run.accountId, { id: run.cloudScheduledPostId, automationId: run.automationId,
                             siteId: run.cloudSiteId, teamId: run.cloudTeamId,
-                            triggerRevision: run.causeTriggerRevision, outcome: {
-                                ...retainedReceipt.outcome, publishedAt: retainedReceipt.publishedAt,
-                            } })) return { kind: 'skip' as const };
+                            triggerRevision: run.causeTriggerRevision, outcome: retainedReceipt.outcome })) return { kind: 'skip' as const };
                     await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId, previousState,
                         state: retainedReceipt.outcome.status === 'published' ? 'succeeded' : 'outcome_uncertain',
                         errorCode: retainedReceipt.outcome.status === 'partial' ? 'social_partial'
@@ -753,9 +762,13 @@ export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim
 
         const { templateVersion, templateCiphertext } = run.automation;
         const observation = parseAutomationObservationOnlyDefinitionV1(templateCiphertext);
-        if (observation?.brokerDelivery) {
-            const previousObservation = await readPreviousHostedDataViewAlertObservation(tx, claim);
-            return { kind: 'broker' as const, pin: observation.brokerDelivery, previousObservation,
+        const pin = observation?.brokerDelivery;
+        if (pin) {
+            if (!pin.input) return brokerDeliveryRearmRequired;
+            const prior = await readPreviousHostedDataViewAlertObservation(tx, claim, pin.permission);
+            return { kind: 'broker' as const, pin: { ...pin, input: pin.input },
+                brokerDeliveryReview: observation.brokerDeliveryReview,
+                previousObservation: prior?.observation ?? null, inboxOwed: prior?.inboxOwed ?? [],
                 plainName: fence.account.currentness.encryptionMode === 'plain' ? run.automation.name : undefined };
         }
         const ready = await (async () => {
@@ -811,24 +824,35 @@ export async function decideHostedDataViewAlertObservation(input: Readonly<{
     if (periodTo === undefined || (evaluation.kind !== 'anomaly' && evaluation.kind !== 'normal')) {
         return { kind: 'skip' } as const;
     }
-    const prior = await readPreviousHostedDataViewAlertObservation(db, claim);
+    const prior = (await readPreviousHostedDataViewAlertObservation(db, claim))?.observation ?? null;
     return decideWorkflowMetricAlertObservation({ ...input, prior, now: Date.now() });
 }
 
-async function readPreviousHostedDataViewAlertObservation(reader: Pick<Tx, 'automationRun'>, claim: CloudDataViewClaim) {
+async function readPreviousHostedDataViewAlertObservation(reader: Pick<Tx, 'automationRun'>,
+    claim: CloudDataViewClaim, permission?: BrokerPermissionRefV1) {
     const previous = await reader.automationRun.findFirst({
         where: {
             accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
             cloudJobKind: claim.jobKind, events: { some: { type: hostedAlertObservationEvent } },
         },
         orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
-        select: { id: true, events: { where: { type: hostedAlertObservationEvent }, select: { payload: true }, take: 1 } },
+        select: { id: true, causeTriggerRevision: true, cloudDataViewId: true, cloudDataViewRevision: true,
+            events: { where: { type: hostedAlertObservationEvent }, select: { payload: true }, take: 1 } },
     });
     if (!previous) return null;
-    const { sealed } = z.object({ sealed: z.string() }).parse(previous.events[0]?.payload);
-    return WorkflowAlertConditionStateV1Schema.parse(JSON.parse(decryptString(
-        hostedAlertObservationKeyPath(claim.requesterAccountId, previous.id), decodeBase64(sealed),
-    )));
+    const { sealed, sealedInboxOwed } = z.object({
+        sealed: z.string(), sealedInboxOwed: z.string().optional(),
+    }).parse(previous.events[0]?.payload);
+    const keyPath = hostedAlertObservationKeyPath(claim.requesterAccountId, previous.id);
+    const observation = WorkflowAlertConditionStateV1Schema.parse(JSON.parse(decryptString(keyPath, decodeBase64(sealed))));
+    const inboxOwed = permission && sealedInboxOwed !== undefined && previous.causeTriggerRevision === claim.causeTriggerRevision
+        && previous.cloudDataViewId === claim.dataViewId && previous.cloudDataViewRevision === claim.dataViewRevision
+        ? z.strictObject({ permission: BrokerPermissionRefV1Schema, notices: z.array(HostedDataViewInboxNoticeSchema) })
+            .parse(JSON.parse(decryptString(keyPath, decodeBase64(sealedInboxOwed))))
+        : null;
+    return { observation, inboxOwed: inboxOwed !== null && permission
+        && inboxOwed.permission.permissionId === permission.permissionId
+        && inboxOwed.permission.permissionDigest === permission.permissionDigest ? inboxOwed.notices : [] };
 }
 
 export async function heartbeatCloudAutomationRun(params: { runId: string; workerId: string; attempt: number }): Promise<boolean> {
@@ -857,12 +881,47 @@ export type CloudAutomationRunOutcome =
     | Readonly<{ kind: 'failed' | 'outcome_uncertain'; errorCode?: string; alertObservation?: WorkflowAlertConditionStateV1 }>
     | Readonly<{ kind: 'retry'; dueAt: number; alertObservation?: WorkflowAlertConditionStateV1; errorCode?: string }>;
 
+async function recordRetriedHostedDataViewInboxInTx(tx: Tx, input: Readonly<{
+    run: Pick<CloudRunCandidate, 'accountId' | 'automationId' | 'triggerId' | 'causeTriggerRevision'
+        | 'cloudDataViewId' | 'cloudDataViewRevision'>;
+    toldByRunId: ReadonlyMap<string, true | WorkflowCheckToldNoticeV1>;
+    encryptionMode: 'plain' | 'e2ee';
+}>): Promise<void> {
+    const { toldByRunId, encryptionMode, run: {
+        accountId, automationId, triggerId, causeTriggerRevision, cloudDataViewId, cloudDataViewRevision,
+    } } = input;
+    const rows: RowValueUpdate[] = [];
+    for (const runIds of portableQueryChunks({ values: [...toldByRunId.keys()], bindingsPerValue: 1, fixedBindings: 8 })) {
+        const events = await tx.automationRunEvent.findMany({
+            where: { runId: { in: [...runIds] }, type: hostedAlertObservationEvent, run: {
+                accountId, automationId, triggerId, causeTriggerRevision, cloudDataViewId, cloudDataViewRevision, cloudJobKind: 'data_view_run',
+            } },
+            select: { id: true, runId: true, payload: true },
+        });
+        for (const event of events) {
+            const told = toldByRunId.get(event.runId);
+            const payload = readRecord(event.payload);
+            const reading = WorkflowCheckReadingV1Schema.safeParse(payload.reading).data;
+            if (told === undefined || reading?.told !== false) continue;
+            const updated = projectBrokerDataViewReadingV1({ ...reading, told }, encryptionMode);
+            rows.push({ where: { id: event.id }, set: { payload: JSON.stringify({ ...payload, reading: updated }) } });
+        }
+    }
+    if (!await updateRowsFromValuesInTx(tx, { table: 'AutomationRunEvent', setTypes: { payload: 'jsonb' }, rows })) {
+        throw new Error('Inbox retry lost its original check reading while settling');
+    }
+}
+
 export async function settleCloudAutomationRun(params: { runId: string; workerId: string; attempt: number;
     outcome: CloudAutomationRunOutcome;
     socialPublicationUsage?: 'used' | 'unused';
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     reading?: WorkflowCheckReadingV1;
     sealedReading?: BrokerDataViewSealedReadingV1;
+    investigation?: HomeViewCheckInvestigationV1;
+    dataViewInboxOwed?: readonly HostedDataViewInboxNotice[];
+    dataViewInboxOwedPermission?: BrokerPermissionRefV1;
+    dataViewInboxTold?: ReadonlyMap<string, true | WorkflowCheckToldNoticeV1>;
     growth?: Readonly<{ placementRevision: number; onCommitted?: () => Promise<void> } & (
         { kind: 'seo_crawl'; rows: readonly GrowthRow[] } | { kind: 'gsc_sync'; snapshot: GscSnapshot }
     )>;
@@ -880,20 +939,30 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
             leaseExpiresAt: workerLeaseActiveWhere(now) }, select: { accountId: true, revision: true,
             cloudDataViewId: true, cloudDataViewRevision: true, startedAt: true, cloudJobKind: true,
             cloudSiteId: true, cloudScheduledPostId: true, cloudTeamId: true, cloudGrowthTarget: true,
-            causeTriggerRevision: true, automationId: true, causeKind: true, admittedPresetPlacement: true } });
+            triggerId: true, causeTriggerRevision: true, automationId: true, causeKind: true,
+            admittedPresetPlacement: true } });
         if (!run) return false;
         const isVersionClose = run.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND;
         if (params.deploymentVersionClose) {
             if (!isVersionClose || (params.outcome.kind !== 'succeeded' && params.outcome.kind !== 'failed')) return false;
         } else if (isVersionClose && params.outcome.kind === 'succeeded') return false;
         const preparedVersionClose = await params.deploymentVersionClose?.prepare(tx);
-        const intent = params.workflowOutput?.document || params.deploymentVersionClose?.writesNotice
+        const check = run.cloudJobKind === 'data_view_run' && params.outcome.kind !== 'retry'
+            && params.outcome.alertObservation && params.investigation !== undefined && run.automationId && run.triggerId && run.causeTriggerRevision !== null
+            ? { automationId: run.automationId, triggerId: AutomationTriggerIdSchema.parse(run.triggerId), triggerRevision: run.causeTriggerRevision,
+                investigation: params.investigation }
+            : null;
+        const crossingCandidates = check ? await readHomeViewCheckTriggerCandidatesInTx(tx, run.accountId, check) : [];
+        const intent = check ? 'exclusive' : params.workflowOutput?.document || params.deploymentVersionClose?.writesNotice
             ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content';
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: run.accountId, runIds: [params.runId],
+        const retainSourceLock = check || retiresManualSocialSchedule({ state: params.outcome.kind,
+            errorCode: params.outcome.errorCode ?? null, run });
+        const dataViewInboxTold = run.cloudJobKind === 'data_view_run' ? params.dataViewInboxTold : undefined;
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: run.accountId,
+            runIds: [params.runId, ...(dataViewInboxTold?.keys() ?? [])],
             additionalAccountIds: preparedVersionClose?.accountIds,
-            ...(run.automationId && retiresManualSocialSchedule({ state: params.outcome.kind,
-                errorCode: params.outcome.errorCode ?? null, run })
-                ? { automationIds: [run.automationId] } : {}) }, { intent });
+            automationIds: [...(run.automationId && retainSourceLock ? [run.automationId] : []),
+                ...crossingCandidates.map(trigger => trigger.automationId)] }, { intent });
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, run.accountId, intent);
         if (fence.status !== 'ready') return false;
         const postIds = run.cloudJobKind === 'social_publish' ? readCloudSocialRunTarget(run)?.postIds : undefined;
@@ -905,9 +974,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
             if (!run.automationId || !run.cloudScheduledPostId || !run.cloudSiteId || !await repairScheduledSocialPostReceiptInTx(
                 tx, run.accountId, { id: run.cloudScheduledPostId, automationId: run.automationId,
                     siteId: run.cloudSiteId, teamId: run.cloudTeamId,
-                    triggerRevision: run.causeTriggerRevision, outcome: {
-                        ...socialReceipt.outcome, publishedAt: socialReceipt.publishedAt,
-                    } })) return false;
+                    triggerRevision: run.causeTriggerRevision, outcome: socialReceipt.outcome })) return false;
         }
         const retainProjection = params.projection && run.cloudDataViewId && run.cloudDataViewRevision !== null
             && run.startedAt && await retainHostedDataViewResultInTx(tx, {
@@ -978,16 +1045,53 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         if (settled) await preparedVersionClose?.apply();
         if (settled && run.cloudJobKind === 'data_view_run' && (params.outcome.alertObservation || params.reading)) {
             const observation = params.outcome.alertObservation;
-            const reading = params.reading && projectBrokerDataViewReadingV1(params.reading, fence.account.currentness.encryptionMode);
+            const { encryptionMode } = fence.account.currentness;
+            const reading = params.reading && projectBrokerDataViewReadingV1(params.reading, encryptionMode);
+            const inboxOwed = encryptionMode === 'plain' ? params.dataViewInboxOwed
+                : params.dataViewInboxOwed?.map(({ originRunId, kind, time }) => ({ originRunId, kind, time }));
             await tx.automationRunEvent.create({ data: { runId: params.runId, ts: now,
                 type: observation ? hostedAlertObservationEvent : hostedAlertReadingEvent,
                 payload: {
                     ...(observation ? { sealed: encodeBase64(encryptString(
                         hostedAlertObservationKeyPath(run.accountId, params.runId), JSON.stringify(observation),
                     )) } : {}),
+                    ...(observation && params.dataViewInboxOwedPermission && inboxOwed?.length ? { sealedInboxOwed: encodeBase64(encryptString(
+                        hostedAlertObservationKeyPath(run.accountId, params.runId),
+                        JSON.stringify({ permission: params.dataViewInboxOwedPermission, notices: inboxOwed }),
+                    )) } : {}),
                     ...(reading ? { reading, ...(params.sealedReading ? { sealedReading: params.sealedReading } : {}) } : {}),
                 },
             } });
+        }
+        if (settled && dataViewInboxTold?.size) {
+            await recordRetriedHostedDataViewInboxInTx(tx, {
+                run, toldByRunId: dataViewInboxTold, encryptionMode: fence.account.currentness.encryptionMode,
+            });
+        }
+        if (settled && check && run.cloudDataViewId !== null && run.cloudDataViewRevision !== null) {
+            const account = await tx.account.findUniqueOrThrow({
+                where: { id: run.accountId }, select: { encryptionModeUpdatedAt: true },
+            });
+            const source = await tx.automationTrigger.findFirst({
+                where: { id: check.triggerId, automationId: check.automationId, revision: check.triggerRevision,
+                    kind: 'schedule', enabled: true, deletedAt: null,
+                    subjectKind: homeViewCheckStartsSubjectKind, subjectKey: String(account.encryptionModeUpdatedAt.getTime()),
+                    automation: { accountId: run.accountId, enabled: true, deletedAt: null, cloudJobKind: 'data_view_run',
+                        cloudDataViewId: run.cloudDataViewId, cloudDataViewRevision: run.cloudDataViewRevision },
+                },
+                select: { id: true },
+            });
+            const view = source && await tx.dataView.findFirst({
+                where: { id: run.cloudDataViewId, accountId: run.accountId, revision: run.cloudDataViewRevision,
+                    sourceKind: 'broker_delivery', invalidatedAt: null },
+                select: { viewArtifactId: true },
+            });
+            if (view) await admitHomeViewCheckCrossingInTx({
+                tx, accountId: run.accountId, accountFence: fence, now,
+                source: { automationId: check.automationId, triggerId: check.triggerId, viewId: view.viewArtifactId,
+                    viewRevision: run.cloudDataViewRevision },
+                investigation: check.investigation,
+            });
         }
         if (settled) afterTx(tx, () => publishHomeWorkerWake('growth'));
         if (settled && growth && outcome.kind === 'succeeded') return 'growth_committed' as const;
@@ -1184,12 +1288,12 @@ async function readSocialPublicationUsageAtStopInTx(tx: Tx, runId: string, run: 
         }
 
         const receipt = await readCloudSocialPublicationReceiptInTx(tx, run.accountId, runId, grouped ? id : undefined);
-        if (!receipt || 'brokerOperationId' in receipt.outcome
-            || receipt.outcome.posts.length === 0 || receipt.publishedAt < startedAt) continue;
+        // The retained receipt belongs to this run even if its first post predates the run.
+        if (!receipt || 'brokerOperationId' in receipt.outcome || receipt.outcome.posts.length === 0) continue;
         confirmed = true;
         await repairScheduledSocialPostReceiptInTx(tx, run.accountId, {
             id, automationId: run.automationId, siteId: run.cloudSiteId, teamId: run.cloudTeamId,
-            triggerRevision: run.causeTriggerRevision, outcome: { ...receipt.outcome, publishedAt: receipt.publishedAt },
+            triggerRevision: run.causeTriggerRevision, outcome: receipt.outcome,
         });
     }
     if (confirmed) return 'used' as const;

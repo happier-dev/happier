@@ -1,5 +1,5 @@
 import { bundledUsageModelPriceCatalog } from './usageModelPriceCatalog.js';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { UsageAnalyticsBreakdownDimensionSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsagePricingPopulationSchema, type UsageAnalyticsContribution, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import * as usageCost from './usageCost.js';
 import { projectUsageAgentAccountingCalendar, projectUsageAgentCalendar, UsageAgentCalendarSchema } from './usageAgentCalendar.js';
@@ -309,23 +309,28 @@ describe('compact Usage summary', () => {
         }
     });
 
-    it('reuses admitted rich monetary partitions when delivering compact pricing', () => {
-        for (const count of [128, 66_114]) {
-            const rich = response(Array.from({ length: count }, (_, index) => contribution(index,
+    describe.each([128, 66_114])('with %i admitted contributions', (count) => {
+        const demand = { ...query, includeActivity: false, includeModelTimeline: false, includeLeaders: false };
+        let rich: UsageAnalyticsQueryResponse;
+        let expected: string;
+
+        beforeAll(() => {
+            rich = response(Array.from({ length: count }, (_, index) => contribution(index,
                 { modelId: index % 2 ? 'model' : 'other' })));
-            const expected = JSON.stringify(usageCost.projectUsageAnalyticsSummary(
-                { ...rich, totals: { ...rich.totals } },
-                { ...query, includeActivity: false, includeModelTimeline: false, includeLeaders: false }));
+            expected = JSON.stringify(usageCost.projectUsageAnalyticsSummary(
+                { ...rich, totals: { ...rich.totals } }, demand));
+        });
+
+        it('reuses admitted rich monetary partitions when delivering compact pricing', () => {
             let moneyReads = 0;
             for (const row of rich.contributions!) {
                 const admitted = row.cost;
                 Object.defineProperty(row, 'cost', { enumerable: true, get() { moneyReads++; return admitted; } });
             }
-            const compact = usageCost.projectUsageAnalyticsSummary(rich,
-                { ...query, includeActivity: false, includeModelTimeline: false, includeLeaders: false });
+            const compact = usageCost.projectUsageAnalyticsSummary(rich, demand);
             expect(JSON.stringify(compact)).toBe(expected);
             expect(moneyReads, 'rich and compact consumers share the admitted money partitions').toBe(0);
-        }
+        });
     });
 
     it('counts joined rows once across admitted ranks and preserves their reported costs', () => {

@@ -1,10 +1,12 @@
 import { evaluateWorkflowGoalV1, type WorkflowGoalEvidenceV1 } from '../../../workflows/workflowGoalEvaluationV1.js';
 import { describe, expect, it } from 'vitest';
 
-import { readSessionWorkStateV1FromMetadata } from './sessionWorkStateV1.js';
+import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
+import { readSessionWorkStateV1FromMetadata, SessionWorkStateV1Schema } from './sessionWorkStateV1.js';
 
 import {
   completeSessionGoalByPersonV1,
+  completeSessionGoalWithReviewsV1,
   mergeSessionWorkStateMetadataV1,
   mergeSessionWorkStateV1,
   rebaseSessionWorkStateGoalConditionsV1,
@@ -414,6 +416,62 @@ describe('Happier Goal conditions on native Goals', () => {
       }
     },
   );
+
+  describe('with a condition that a Review answers', () => {
+    const reviewed = { ...condition, id: 'review', proof: 'independent',
+      source: { kind: 'review', round: { reviewId: 'review-1', roundOrdinal: 1 } } } as const;
+    const start = () => {
+      const metadata = mergeSessionWorkStateMetadataV1({
+        metadata: {}, nextOwned: { ...snapshot, items: [{ ...goal, conditions: [condition, reviewed] }] },
+      });
+      const revision = metadata.sessionWorkStateV1.items[0]?.revision;
+      if (typeof revision !== 'string') throw new Error('Goal without a revision');
+      const answer = withCheckedCondition({ conditionId: condition.id, revision,
+        invocation: { runId: 'run', invocationRecordId: 'check', invocationAttempt: '0' }, verdict: 'met' }, condition);
+      return { metadata, revision, batch: { goalId: goal.id, revision, answers: [answer] } };
+    };
+
+    it('still names its Review when the stored Goal is read again', () => {
+      const { metadata } = start();
+      expect(createStoredReadSchema(SessionWorkStateV1Schema).parse(metadata.sessionWorkStateV1).items[0]?.conditions)
+        .toEqual([condition, reviewed]);
+    });
+
+    it('finishes only when the saved answers and the freshly read Review both hold', () => {
+      const { metadata, revision, batch } = start();
+      expect(completeSessionGoalWithReviewsV1(metadata, revision, ['review'], 2))
+        .toEqual({ ok: false, errorCode: 'goal_conditions_open' });
+      const checked = writeSessionGoalCheckAnswersV1(metadata, batch, 2);
+      if (!checked.ok) throw new Error('Goal check failed');
+      expect(completeSessionGoalWithReviewsV1(checked.metadata, revision, [], 3))
+        .toEqual({ ok: false, errorCode: 'goal_conditions_open' });
+      // Naming the other condition can't stand in for its own answer or for the Review.
+      expect(completeSessionGoalWithReviewsV1(checked.metadata, revision, ['check'], 3))
+        .toEqual({ ok: false, errorCode: 'goal_conditions_open' });
+      expect(completeSessionGoalWithReviewsV1(checked.metadata, 'older', ['review'], 3))
+        .toEqual({ ok: false, errorCode: 'goal_revision_conflict' });
+      const finished = completeSessionGoalWithReviewsV1(checked.metadata, revision, ['review'], 3);
+      expect(finished.ok && finished.workState?.items[0]).toMatchObject({ status: 'complete', completedAt: 3 });
+    });
+
+    it('settles a waiting claim of the Agent with the Review the check has read, also when no answer is new', () => {
+      const { metadata, batch } = start();
+      const claimed = mergeSessionWorkStateMetadataV1({ metadata,
+        nextOwned: { ...snapshot, updatedAt: 2, items: [{ ...goal, updatedAt: 2, status: 'complete', completedAt: 2 }] } });
+      const unread = writeSessionGoalCheckAnswersV1(claimed, batch, 3);
+      if (!unread.ok) throw new Error('Goal check failed');
+      expect(unread.workState?.items[0]).toMatchObject({ status: 'active', providerStatus: 'complete' });
+      for (const before of [claimed, unread.metadata]) {
+        const read = writeSessionGoalCheckAnswersV1(before, { ...batch, metReviewConditionIds: ['review'] }, 4);
+        expect(read.ok && read.workState?.items[0]).toMatchObject({ status: 'complete', completedAt: 4 });
+        const late = writeSessionGoalCheckAnswersV1(before, { ...batch, metReviewConditionIds: ['review'], triggerChanged: true }, 4);
+        expect(late.ok && late.workState?.items[0]?.status).toBe('active');
+      }
+      // Without a claim the Goal stays open: a check may still wait for its second opinion.
+      const unclaimed = writeSessionGoalCheckAnswersV1(metadata, { ...batch, metReviewConditionIds: ['review'] }, 4);
+      expect(unclaimed.ok && unclaimed.workState?.items[0]?.status).toBe('active');
+    });
+  });
 
   it('keeps a person’s standing through a usage refresh and reopens when native starts a new Goal', () => {
     const active = { ...goal, createdAt: 1, conditions: [condition] };

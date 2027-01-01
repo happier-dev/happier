@@ -130,6 +130,24 @@ test('never undoes a landed line: a conflicting file is kept, refused, and lands
   a.land(['file.txt']);
 });
 
+test('a held file that its author made equal to v0.3 again follows v0.3 and takes patches', t => {
+  const { a, b, landed } = setup(t, { 'file.txt': numbered, 'other.txt': 'other\n' });
+  a.write('file.txt', numbered.replace('line 5\n', 'line 5 from a\n'));
+  const theirs = numbered.replace('line 5\n', 'line 5 from b\n');
+  b.write('file.txt', theirs);
+  b.land(['file.txt']);
+  a.write('other.txt', 'other changed\n');
+  a.land(['other.txt']);
+  a.write('file.txt', theirs);
+  const patched = theirs.replace('line 5 from b\n', 'line 5 patched\n');
+  a.write('file.txt', patched);
+  a.git('diff', '--output=../next.patch', '--', 'file.txt');
+  a.write('file.txt', theirs);
+  a.land([], { patchFile: join(a.root, '../next.patch') });
+  assert.equal(landed('file.txt'), patched);
+  assert.equal(a.read('file.txt'), patched);
+});
+
 test('a clash in a file that only a script writes takes the landed version, a file people edit keeps the draft', t => {
   const made = 'apps/cli/assets/bundled-plugin-manifests/example.json';
   const edited = 'packages/protocol/package.json';
@@ -507,6 +525,12 @@ test('refuses what must never land', t => {
   refuses('src/key.ts', `const key = '${'gh' + 'p_'}${'a1B2'.repeat(9)}';\n`, /real key or token/u);
   refuses('src/key.ts', 'x\n', /names an AI/u, { message: 'fix: x\n\nCo-Authored-By: Claude <x@example.com>\n' });
   refuses('src/a.ts.rej', '--- src/a.ts\n', /a\.ts\.rej: left behind by patch/u);
+  a.write('apps/ui/sources/a.ts', 'export const a = 1;\n');
+  a.land(['apps/ui/sources/a.ts']);
+  const usesApp = "import { a } from '../../ui/sources/a';\n";
+  refuses('apps/server/sources/one.integration.spec.ts', usesApp, /one\.integration\.spec\.ts: a Server test that imports App code needs \.composed\./u);
+  a.write('apps/server/sources/one.composed.integration.spec.ts', usesApp);
+  a.land(['apps/server/sources/one.composed.integration.spec.ts']);
   a.write('src/forgotten.ts', 'export const x = 1;\n');
   a.write('src/ignored.ts', 'export const y = 1;\n');
   refuses('src/a.ts', "import { x } from './forgotten.js';\nimport { y } from './ignored';\n", /src\/forgotten\.ts: imported by src\/a\.ts/u);

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../../lazyZodSchema.js';
 import { z } from '../../../../zodRuntimePolicy.js';
 
@@ -43,7 +44,7 @@ export type DaemonMachineLiveStreamRelayStartRequestV1 = z.infer<
   typeof DaemonMachineLiveStreamRelayStartRequestV1Schema
 >;
 
-export const DaemonMachineLiveStreamRelayStartResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonMachineLiveStreamRelayStartResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     result: z.discriminatedUnion('ok', [
       z.strictObject({ ok: z.literal(true), streamId: z.string().check(z.minLength(1)) }),
@@ -51,7 +52,7 @@ export const DaemonMachineLiveStreamRelayStartResponseV1Schema = lazyZodSchema((
         failureCause: z.optional(ActionFailureCauseV1Schema), effectAttempted: z.optional(z.boolean()),
         nativeErrorText: z.optional(z.string()) }),
     ]),
-  }));
+  })));
 export type DaemonMachineLiveStreamRelayStartResponseV1 = z.infer<
   typeof DaemonMachineLiveStreamRelayStartResponseV1Schema
 >;

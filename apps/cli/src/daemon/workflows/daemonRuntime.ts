@@ -1,3 +1,11 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readConnectedWorkSuggestionActionId } from './sessionWorkSuggestion';
+import { dispatchInstalledWorkflowSessionStart } from '@/api/installedWorkflowActionAuthorization';
+import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
+import { createPrepareSessionSpawnTarget } from '@/session/creation/prepareSessionSpawnTarget';
+import { createWorkflowRemoteSessionStartup } from './workflowRemoteSessionStartup';
 import { readGithubPullRequestChangedFilesForAdmission, readGithubPullRequestForAdmission } from '@/scm/hostingProviders/readGithubPullRequestForAdmission';
 import { prepareWorkflowDataCreationResultCapture, readSuiteDatabaseSetupRefusal } from '@/deployments/targets/workflowDataCreationResult';
 import { prepareWorkflowDeploymentResultCapture } from '@/deployments/targets/workflowDeploymentResult';
@@ -7,6 +15,8 @@ import { readCurrentGithubPreviewSourceForHost } from '@/plugins/runtime/automat
 import type {
   AccountApiTokensListActionOutputV1,
   ActionExecutorContext,
+  WorkflowAcceptedSnapshotV1,
+  WorkflowRunSummaryV1,
   WorkflowAcceptedAuthorizationV1,
 } from '@happier-dev/protocol';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -17,6 +27,11 @@ import {
 } from '../sessionEncryption/requesterAccountActionContext';
 import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 import { stopsWorkflowOwnedWork } from './coordinator';
+import type { WorkflowCoordinatorInvocation } from './coordinator';
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { LocalServiceRunDatabaseStopInputV1Schema } from '@happier-dev/protocol/actions/specs/localServices';
+import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 export { buildWorkflowActionContext } from './workflowActionContext';
 import { readActionStartTargetUnavailableDetailsV1, type WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -33,9 +48,9 @@ import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/w
 import { workflowLocatorRepairSearchRunIdV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
-import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
-import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
-import { ExecutionRunWaitResultSchema, ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { ActionCompletionOperation, ActionCompletionRun } from '@happier-dev/protocol/actions/actionCompletion';
+import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationCancelV1ResponseSchema, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   ConversationPermissionMediationSourceCurrentnessResultV1Schema,
@@ -58,7 +73,7 @@ import { executeContributedAction } from '@/plugins/runtime/invocation/actions/e
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -110,9 +125,67 @@ import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier
 import { isDeploymentEnvironmentPlacementActionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveRequesterDeploymentMachine } from '@/deployments/resolveRequesterDeploymentMachine';
 import { resolveExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
+import { readTriageEntryComposerAttachmentRefV1 } from '@happier-dev/triage-protocol/v1';
+import {
+  isLentTriageAttachmentDestinationV1,
+  prepareTriageAttachmentDispatchContextsOnRequesterV1,
+} from '@/session/composer/prepareTriageAttachmentDispatchContextsOnRequesterV1';
 
 type MachineAdmissionTransport = NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']>;
 
+
+export async function cleanupTerminalRunLocalServices(input: Readonly<{
+  actionExecutor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
+  machineId: string;
+  requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+  run: WorkflowRunSummaryV1;
+  accepted: WorkflowAcceptedSnapshotV1;
+  readInvocations: () => Promise<readonly WorkflowCoordinatorInvocation[]>;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  const invocations = await input.readInvocations();
+  const creatingInvocations = invocations.filter(invocation => {
+    if (invocation.lifecycle !== 'completed' || invocation.execution?.kind !== 'action'
+      || invocation.execution.actionId !== LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1) return false;
+    const parsed = DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(invocation.execution.input);
+    return parsed.success && parsed.data.runDatabase !== undefined;
+  });
+  for (const creatingInvocation of creatingInvocations) {
+    input.signal?.throwIfAborted();
+    const removalFinished = invocations.some(invocation => {
+      if (invocation.lifecycle !== 'completed' || invocation.execution?.kind !== 'action'
+        || invocation.execution.actionId !== LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1) return false;
+      const parsed = LocalServiceRunDatabaseStopInputV1Schema.safeParse(invocation.execution.input);
+      return parsed.success && parsed.data.correlation.runId === input.run.id
+        && parsed.data.correlation.invocationId === creatingInvocation.recordId;
+    });
+    if (removalFinished) continue;
+    const actionContext = {
+      ...buildWorkflowActionContext({
+        ...input.accepted,
+        runId: input.run.id,
+        invocationRecordId: creatingInvocation.recordId,
+        workspace: input.accepted.workspaceTarget.project,
+        ...(input.signal ? { signal: input.signal } : {}),
+      }, input.requesterWorkAttributionV1),
+      actionRequestId: createWorkflowActionRequestIdV1({
+        runId: input.run.id,
+        logicalInvocationId: creatingInvocation.recordId,
+        attempt: creatingInvocation.attempt,
+      }),
+      bypassApprovals: true as const,
+    };
+    try {
+      const result = await input.actionExecutor.execute(LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, {
+        machineId: input.machineId,
+        correlation: { runId: input.run.id, invocationId: creatingInvocation.recordId },
+      }, actionContext);
+      if (!result.ok) logger.warn('[workflowRecovery] Terminal Run local cleanup refused; recovery continues', { runId: input.run.id });
+    } catch {
+      logger.warn('[workflowRecovery] Terminal Run local cleanup failed; recovery continues', { runId: input.run.id });
+    }
+  }
+}
 
 /** Only the loaded origin input queue can prove that a committed step was withdrawn. */
 export async function withdrawWorkflowOriginSessionInput(params: Readonly<{
@@ -172,17 +245,18 @@ export async function cancelDispatchedWorkflowOriginSessionInput(params: Readonl
 
 export { resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
 
-async function resolveAvailableEncryption(credentials: StoredCredentials, signal?: AbortSignal) {
+async function resolveAvailableEncryption(credentials: StoredCredentials, signal?: AbortSignal, home?: HomeReadConnection) {
   const { heldWorkflowRun } = credentials;
   const restricted = heldWorkflowRun && readRestrictedMachineCredentialScope(credentials.token);
   // This sign-in may ask Home only about its own Run.
   const resolved = restricted ? { kind: 'retry' as const, witness: WorkflowRunRecipientCensusResponseV1Schema.parse(
-    await createWorkflowRunStorageClient({ token: credentials.token, machineId: restricted.machineId })
+    await createWorkflowRunStorageClient({ token: credentials.token, machineId: restricted.machineId, homeReadConnection: home })
       .execute({ operation: 'run-key.census', runId: heldWorkflowRun.runId }, signal ? { signal } : {})).ownerAccountCurrentness,
   } : await resolveAutomationWorkerAccountEncryption({
     token: credentials.token,
     credentials,
     ...(signal ? { signal } : {}),
+    readCurrentness: request => exchangeAfterHomeReconnect(home, request.signal, () => readAccountEncryptionCurrentnessForRead(request)),
   });
   const admitted = admitHeldWorkflowRunEncryptionV1(resolved, credentials.heldWorkflowRun);
   if (admitted.kind !== 'available') throw new Error('workflow_account_encryption_unavailable');
@@ -310,13 +384,40 @@ export function createCredentialedWorkflowAcceptedAuthorizationCurrentness(param
   });
 }
 
+const actionRunMethods = {
+  'execution.run.get': SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+  'execution.run.stop': SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
+  'execution.run.wait': SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
+} as const;
+
+/** A helper started in a Session is known to that Session's host; any other Run to this computer. */
+export async function requestActionRun(
+  executor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>,
+  computer: Readonly<{ machineId: string; machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport }>,
+  actionId: keyof typeof actionRunMethods,
+  request: Readonly<{ runId: string; includeStructured?: true; waitForOutput?: ActionCompletionRun['observation'] }>,
+  signal?: AbortSignal,
+  sessionId?: string,
+): Promise<unknown> {
+  if (!sessionId) return await computer.machineActionDirectTargetTransport.invoke(
+    actionRunMethods[actionId], request, signal ? { signal } : undefined);
+  // This is background account automation observing a Run it started in that Session.
+  const result = await executor.execute(actionId, { sessionId, ...request }, {
+    surface: 'cli', authority: 'account_automation', executionRunTargetMachineId: computer.machineId,
+    ...(signal ? { signal } : {}),
+  });
+  return result.ok ? result.result : result;
+}
+
 /** Production composition; the Automation worker remains the claim owner. */
 export function createProductionDaemonWorkflowRuntime(params: Readonly<{
+  admitWorkflowCheckout?: import('@/session/actions/cliActionDeps/types').CliActionDepsParams['admitRequesterArtifactCheckout'];
   readTryItView?: import('./reviewTryItReport').ReadReviewTryItViewFacts;
   admissionDrain?: DaemonAdmissionDrain;
   secretSources?: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
   credentials: StoredCredentials;
   accountId: string;
+  machineOwnerAccountId?: string;
   serverId?: string;
   /** Built from this Machine's own sign-in, not a claimed requester's. Absent counts as a requester's runtime. */
   machineOwnRuntime?: boolean;
@@ -372,6 +473,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     isAcceptedAuthorizationCurrent,
     createCoordinatorForMachine(input: Readonly<{
       machineId: string;
+      homeReadConnection?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['homeReadConnection'];
       /** The Home delegated this Account's first start to the computer it made; its sign-in can't read the Home's record. */
       homeMadeOwnComputer?: true;
       copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
@@ -386,6 +488,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
       runActionOperation?: import('@happier-dev/protocol').ActionExecutorDeps['runActionOperation'];
       resolveActionRequesterContext?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['resolveActionRequesterContext'];
+      cloneEnrolledRepository?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['cloneEnrolledRepository'];
       invokeProjectFilesSource?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['invokeProjectFilesSource'];
       enrolledRunAdmission?: import('./heldWorkflowAction').EnrolledRunAdmission;
       managedMachineAction?: import('@happier-dev/protocol').ActionExecutorDeps['managedMachineAction'];
@@ -395,14 +498,42 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       resolveRequesterFolder?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveRequesterFolder'];
       sessionActionRpcTransport?: import('@/session/actions/createCliActionDeps').SessionActionRpcTransport;
       browserRuntimeActionExecute?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['browserRuntimeActionExecute'];
+      readBrowserCredentialTarget?: import('./production').WorkflowProductionExecutionDeps['readBrowserCredentialTarget'];
       installationIdentity?: Readonly<{ installationId: string; privateKey: import('@/api/externalActionExecutionAuthorization').ExternalActionMachineRequestSigningKey }>;
       serverIdentityId?: string;
     }>) {
       const requesterWorkAttributionV1 = readWorkflowRequesterStamp(input);
       const savedSecretOperationContext = input.savedSecretOperationContext;
       const pressed = input.enrolledRunAdmission?.pressed;
+      const runsAsInstalledAccount = params.machineOwnRuntime && !pressed && !input.homeMadeOwnComputer;
+      const prepareAttachments: Parameters<typeof enqueueWorkflowSessionInput>[0]['prepareAttachments'] = !runsAsInstalledAccount
+        ? undefined
+        : async ({ attachments, sessionId, localId, targetMachineId, signal }) => {
+          // A reused Session can live on another computer than the Workflow.
+          if (!targetMachineId || targetMachineId === input.machineId || !attachments.some(attachment =>
+            attachment.presentation.dispatchContext === undefined && readTriageEntryComposerAttachmentRefV1(attachment, params.accountId))) {
+            return attachments;
+          }
+          return await runWithServerHttpBaseUrl(readBaseUrl(), async () => {
+            const requesterSide = await isLentTriageAttachmentDestinationV1({
+              credentials: params.credentials, machineId: targetMachineId, requesterAccountId: params.accountId,
+              ...(signal ? { signal } : {}),
+            });
+            if (!requesterSide) return attachments;
+            const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
+            try {
+              return await prepareTriageAttachmentDispatchContextsOnRequesterV1({
+                drafts: attachments, registry: lease?.registry.composerAttachments ?? null,
+                requesterSide, requesterAccountId: params.accountId, sessionId, localId,
+                ...(signal ? { signal } : {}),
+              });
+            } finally {
+              await lease?.release().catch(() => logger.warnLocalFile('[WORKFLOW] Could not release the attachment runtime lease'));
+            }
+          });
+        };
       const resolveRunEncryption = async (signal?: AbortSignal) => {
-        if (!pressed) return await resolveAvailableEncryption(params.credentials, signal);
+        if (!pressed) return await resolveAvailableEncryption(params.credentials, signal, input.homeReadConnection);
         const witness = pressed.accountCurrentness;
         if (witness.mode === 'plain' && witness.contentKeyFingerprint === null) {
           return { kind: 'available' as const, witness: { ...witness, mode: 'plain' as const, contentKeyFingerprint: null } };
@@ -413,12 +544,13 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       };
       const fallbackActionSettingsProvider = savedSecretOperationContext || pressed
         ? null
-        : createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(params.credentials.token) });
+        : createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(params.credentials) });
       const actionExecutor = createCliActionExecutorFromCredentials({
         credentials: params.credentials,
         serverId,
         serverApiUrl: resolveServerHttpBaseUrl(),
         machineId: input.machineId,
+        workflowHomeReadConnection: input.homeReadConnection,
         browserRuntimeActionExecute: input.browserRuntimeActionExecute,
         ...(savedSecretOperationContext ? {
           savedSecretOperationContext,
@@ -452,6 +584,52 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           requestCurrentIntent: createCredentialedTargetActionCurrentIntent(params.credentials),
         }),
       });
+      const readHostActionContract: NonNullable<Parameters<typeof createCredentialedWorkflowMaterializationHostV1>[0]["readHostActionContract"]> = async (actionId, target) => {
+        if (target.machineId !== input.machineId) return null;
+        const contributed = parseQualifiedPluginActionId(actionId);
+        const spec = await readCompleteActionSpecV1({ actionId, ...(target.signal ? { signal: target.signal } : {}),
+          read: async input => {
+            const result = await actionExecutor.execute('action.spec.get', input, {
+              surface: contributed ? 'agent' : 'cli', authority: 'account_automation',
+              workflowActionContractRead: true,
+              externalActionTarget: { kind: 'machine', machineId: target.machineId, project: { machineId: target.machineId, directory: target.directory } },
+              ...(target.signal ? { signal: target.signal } : {}),
+            });
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            return result.result;
+          },
+        });
+        if (contributed && spec.automation?.workflowStep !== true) return null;
+        return freezeWorkflowActionContractV1(contributed ? { ...spec, outputSchema: spec.outputSchema ?? {} } : spec);
+      };
+      const remoteStartupHost = input.installationIdentity && input.serverIdentityId
+        ? { ...input.installationIdentity, serverIdentityId: input.serverIdentityId } : undefined;
+      const machineTransport = createCliMachineActionTransport({
+        credentials: params.credentials, serverId, serverIdentityId: input.serverIdentityId,
+        serverHttpBaseUrl: readBaseUrl(), machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
+      });
+      const prepareFreshSessionTarget = createPrepareSessionSpawnTarget({ credentials: params.credentials }, machineTransport.callMachineAction);
+      const remoteSessionStartup = remoteStartupHost && createWorkflowRemoteSessionStartup({
+        accountId: params.accountId,
+        dispatch: async request => await dispatchInstalledWorkflowSessionStart({
+          ...remoteStartupHost, credentials: params.credentials, serverId, serverHttpBaseUrl: readBaseUrl(),
+          machineId: input.machineId, target: { kind: 'machine', machineId: request.input.executionTarget.machineId },
+          input: request.input, context: request.context, sessionStartLeaf: { invocationId: request.invocationId },
+        }),
+        observe: async (operation, mode, signal) => ActionOperationGetV1ResponseSchema.parse(await operationRpc(
+          input.machineActionDirectTargetTransport, operation, mode === 'get' ? 'get' : 'wait',
+          signal, mode === 'review' ? true : undefined, input.serverIdentityId)),
+        observeApproval: async ({ artifactId, machineId, requestId, signal }) => await actionExecutor.observeRecordedApprovalExecution({
+          artifactId, signal: signal ?? new AbortController().signal,
+          shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
+          expectedOrigin: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId, accountId: params.accountId,
+            serverIdentityId: remoteStartupHost.serverIdentityId, machineId },
+        }),
+        discover: async ({ machineId, runId, creationKey, signal }) => await findCommittedWorkflowStartupSession({
+          credentials: params.credentials, serverId, serverIdentityId: remoteStartupHost.serverIdentityId,
+          machineId, runId, creationKey, homeReadConnection: input.homeReadConnection, ...(signal ? { signal } : {}),
+        }),
+      });
       const resolveMaterializer = createCredentialedWorkflowMaterializationHostV1({
         credentials: params.credentials, accountId: params.accountId,
         ...(input.savedSecretOperationContext ? { savedSecretOperationContext: input.savedSecretOperationContext } : {}),
@@ -469,31 +647,15 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             credentials: params.credentials, encryption, ...(signal ? { signal } : {}) });
           return source ? { ...source, sourceKey: formatWorkflowDefinitionRefV1(ref) } : null;
         },
-        readHostActionContract: async (actionId, target) => {
-          if (target.machineId !== input.machineId) return null;
-          const contributed = parseQualifiedPluginActionId(actionId);
-          const spec = await readCompleteActionSpecV1({ actionId, ...(target.signal ? { signal: target.signal } : {}),
-            read: async input => {
-              const result = await actionExecutor.execute('action.spec.get', input, {
-                surface: contributed ? 'agent' : 'cli', authority: 'account_automation',
-                workflowActionContractRead: true,
-                externalActionTarget: { kind: 'machine', machineId: target.machineId, project: { machineId: target.machineId, directory: target.directory } },
-                ...(target.signal ? { signal: target.signal } : {}),
-              });
-              if (!result.ok) throw createActionExecuteFailureError(result);
-              return result.result;
-            },
-          });
-          if (contributed && spec.automation?.workflowStep !== true) return null;
-          return freezeWorkflowActionContractV1(contributed ? { ...spec, outputSchema: spec.outputSchema ?? {} } : spec);
-        },
+        readHostActionContract,
       });
       const resolveRestrictedMaterializer = createRestrictedWorkflowMaterializationHostV1({
         credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(), serverId, serverIdentityId: input.serverIdentityId,
         machineTransport: input.machineActionDirectTargetTransport,
-        readHostActionContract: async actionId => {
+        readHostActionContract: async (actionId, target) => {
           const builtin = ActionIdSchema.safeParse(actionId);
-          return builtin.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(builtin.data))) : null;
+          if (builtin.success) return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(builtin.data)));
+          return actionId === await readConnectedWorkSuggestionActionId() ? readHostActionContract(actionId, target) : null;
         },
       });
       const resolveMaterializationHost: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveMaterializationHost']> = async (claim) => {
@@ -505,7 +667,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           ? { ...await resolveRestrictedMaterializer(target), agentStartPolicySnapshot: claim.restrictedLaunchFacts }
           : await resolveMaterializer({ ...target, roleSelection: originSessionId || placementOrigin ? async () => {
             const origin = placementOrigin ?? await resolveWorkflowSessionConversation({
-              credentials: params.credentials, sessionId: originSessionId!,
+              credentials: params.credentials, sessionId: originSessionId!, homeReadConnection: input.homeReadConnection,
               ...(claim.signal ? { signal: claim.signal } : {}),
             });
             if (!origin) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
@@ -535,11 +697,13 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         ? async target => ({ ...await resolveRestrictedMaterializer(target),
           agentStartPolicySnapshot: savedLaunchFacts ?? projectWorkflowMaterializationLaunchFacts(accountSettingsParse({})) })
         : resolveMaterializer;
+      const runStartMaterial = params.credentials.heldWorkflowRun ?? (pressed && params.credentials.pressedWorkflowRun
+        ? { runId: pressed.runId, birth: params.credentials.pressedWorkflowRun } : undefined);
       const resolveWorkflowActionContext = createWorkflowActionContextResolver(resolveActionPolicyMaterializer, requesterWorkAttributionV1,
         input.resolveActionRequesterContext, input.installationIdentity && input.serverIdentityId
           ? { ...input.installationIdentity, serverId, serverIdentityId: input.serverIdentityId,
             serverHttpBaseUrl: resolveServerHttpBaseUrl() }
-          : undefined);
+          : undefined, runStartMaterial);
       const resolveConversation = async ({ sessionId, machineId, signal, onUnavailable }: Readonly<{
         sessionId: string;
         machineId: string;
@@ -548,13 +712,13 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       }>) => {
         return await resolveWorkflowSessionConversation({
           credentials: params.credentials,
-          sessionId, machineId,
+          sessionId, machineId, homeReadConnection: input.homeReadConnection,
           ...(signal ? { signal } : {}),
           ...(onUnavailable ? { onUnavailable } : {}),
         });
       };
       const openTarget = input.openManagedProjectWorkspace;
-      const startHost = { machineId: input.machineId, installation: input.installationIdentity,
+      const startHost = { machineId: input.machineId, installation: input.installationIdentity, homeReadConnection: input.homeReadConnection,
         credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
       const notices = runNotices(savedSecretOperationContext);
       const notifyCommittedTransition = createWorkflowRunCommittedNotificationHandler({
@@ -598,15 +762,18 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         }
       };
       const preparePullRequestPublication = createWorkflowPullRequestPublisher({
-        webappUrl: configuration.webappUrl, serverId, prepare: actionExecutor.prepare,
+        webappUrl: configuration.webappUrl, serverId, prepare: actionExecutor.prepare, restricted: pressed !== undefined,
         note: (runId, code) => logger.warnLocalFile('[WORKFLOW] Pull request publication failed', { runId, code }),
         buildContext: publication => buildActionContext(workflowRunFollowUpActionExecution(publication)),
       });
       return createProductionWorkflowRunCoordinator({
         token: params.credentials.token,
+        homeReadConnection: input.homeReadConnection,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
         accountId: params.accountId,
         machineId: input.machineId,
+        machineOwnRuntime: params.machineOwnRuntime,
+        canReportWorkflowOnStop: params.accountId === params.machineOwnerAccountId,
         preparePullRequestPublication,
         onCommittedTransition: async transition => {
           if (!transition.publicationRecovery) {
@@ -631,9 +798,10 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         isAcceptedAuthorizationCurrent,
         ...(admissionDrain ? { waitForNewWorkAdmission: (signal?: AbortSignal) =>
           waitForDaemonAdmission(admissionDrain, signal) } : {}),
-        resolveControllerContext: async ({ runId, accepted, signal }) => {
+        resolveControllerContext: async ({ runId, accepted, automation, signal }) => {
           const context = await resolveWorkflowActionContext({
             runId, source: accepted.source, authorization: accepted.authorization, workspace: accepted.workspaceTarget.project,
+            ...(automation ? { sourceKey: '$root', automationId: automation.id, automationCause: automation.cause } : {}),
             workDepth: accepted.workDepth,
             ...(accepted.origin ? { origin: accepted.origin } : {}),
             ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
@@ -656,9 +824,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             ...(savedSecretOperationContext ? { requesterOperationContext: savedSecretOperationContext } : {}),
           }) } : {}),
         ...(input.copyScheduledProjectFiles ? { copyScheduledProjectFiles: input.copyScheduledProjectFiles } : {}),
+        ...(input.cloneEnrolledRepository ? { cloneEnrolledRepository: input.cloneEnrolledRepository } : {}),
         ...(input.invokeProjectFilesSource ? { openTriggeredRepository: input.invokeProjectFilesSource } : {}),
-        ...(params.machineOwnRuntime && !pressed && !input.homeMadeOwnComputer
-          ? { readGithubPullRequestForAdmission, readGithubPullRequestChangedFilesForAdmission } : {}),
+        ...(runsAsInstalledAccount ? { readGithubPullRequestForAdmission, readGithubPullRequestChangedFilesForAdmission } : {}),
         mayStrangersWriteEvent: async ({ pluginId, localId }) => {
           const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
           try {
@@ -709,6 +877,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           return snapshot.workspaceRefs;
         },
         execution: {
+          admitWorkflowCheckout: params.admitWorkflowCheckout,
           action: {
             executor: { requestApprovalForAdmittedInvocation: actionExecutor.requestApprovalForAdmittedInvocation,
               // Opening a Session starts an Agent, so a token's start is carried as for an Agent step. Code steps come here too.
@@ -802,18 +971,21 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                 await lease.release();
               }
             },
-            observeApproval: async ({ artifactId, actionRequestId, actionId, signal, workflowTarget }) => {
+            observeApproval: async ({ artifactId, actionRequestId, actionId, signal, workflowTarget, onApproved }) => {
               if (!input.serverIdentityId) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
               return await actionExecutor.observeRecordedApprovalExecution({ artifactId, signal,
                 ...(workflowTarget ? { workflowTarget } : {}),
-                shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
+                ...(onApproved ? { onApproved } : {}),
+                shouldWithdrawOnAbort: () => actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 || stopsWorkflowOwnedWork(signal),
                 expectedOrigin: { actionId: actionId ?? 'discussion.invite', requestId: actionRequestId,
                   accountId: params.accountId, serverIdentityId: input.serverIdentityId, machineId: input.machineId },
               });
             },
+            cancelOperation: async (operation, observation) => ActionOperationCancelV1ResponseSchema.parse(
+              await operationRpc(input.machineActionDirectTargetTransport, operation, 'cancel', observation.signal, undefined, input.serverIdentityId)),
             observeOperation: async (operation, observation) => {
               const observed = ActionOperationGetV1ResponseSchema.parse(await operationRpc(input.machineActionDirectTargetTransport,
-                operation, 'wait', observation.signal, true, input.serverIdentityId));
+                operation, 'wait', observation.signal, observation.terminalOnly ? undefined : true, input.serverIdentityId));
               if (observed.kind !== 'found') throw new Error('action_operation_observation_unavailable');
               return observed.operation;
             },
@@ -835,10 +1007,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             },
             observeRun: async (run, observation) => {
               if (run.observation) {
-                const raw = await input.machineActionDirectTargetTransport.invoke(
-                  SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: run.runId, includeStructured: true, waitForOutput: run.observation },
-                  observation.signal ? { signal: observation.signal } : undefined);
-                const observed = ExecutionRunGetResponseSchema.safeParse(raw);
+                const raw = await requestActionRun(actionExecutor, input, 'execution.run.get',
+                  { runId: run.runId, includeStructured: true, waitForOutput: run.observation }, observation.signal, run.sessionId);
+                const observed = ExecutionRunGetResponseAnswerSchema.safeParse(raw);
                 if (!observed.success || observed.data.run.runId !== run.runId) {
                   const error = parseActionExecuteFailure(raw)?.errorCode;
                   return error === 'execution_run_not_found' ? { kind: 'outcome_uncertain', code: error }
@@ -846,9 +1017,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                 }
                 return readActionCompletionRunObservationV1(observed.data, run.observation);
               }
-              const waited = ExecutionRunWaitResultSchema.safeParse(await input.machineActionDirectTargetTransport.invoke(
-                SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId: run.runId },
-                observation.signal ? { signal: observation.signal } : undefined));
+              const waited = ExecutionRunWaitResultSchema.safeParse(await requestActionRun(actionExecutor, input, 'execution.run.wait',
+                { runId: run.runId }, observation.signal, run.sessionId));
               if (!waited.success) return { kind: 'observation_pending', code: 'execution_run_observation_unavailable' };
               if (!waited.data.ok) return { kind: waited.data.code === 'execution_run_not_found' ? 'outcome_uncertain' : 'observation_pending',
                 code: waited.data.code };
@@ -864,18 +1034,20 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           credentials: params.credentials,
           serverId,
           readTryItView: params.readTryItView,
+          ...(input.readBrowserCredentialTarget ? { readBrowserCredentialTarget: input.readBrowserCredentialTarget } : {}),
           ...(input.postWorkflowMessage ? { postWorkflowMessage: input.postWorkflowMessage } : {}),
           ...(input.installationIdentity ? { installationIdentity: input.installationIdentity } : {}),
           ...(input.serverIdentityId ? { serverIdentityId: input.serverIdentityId } : {}),
           ...(input.sessionStartup ? { sessionStartup: input.sessionStartup } : {}),
+          ...(remoteSessionStartup ? { remoteSessionStartup, prepareFreshSessionTarget } : {}),
           machineAdmissionTransport: input.machineAdmissionTransport,
           resolveExistingSessionConversation: resolveConversation,
           ...(input.enrolledRunAdmission ? { enrolledRunAdmission: input.enrolledRunAdmission } : {}),
           ...(input.readInputContinuation ? { readInputContinuation: input.readInputContinuation } : {}),
-          ...(input.cancelWorkflowSessionInput ? { sessionInput: {
-            enqueue: enqueueWorkflowSessionInput,
+          ...(input.cancelWorkflowSessionInput || prepareAttachments ? { sessionInput: {
+            enqueue: prepareAttachments ? message => enqueueWorkflowSessionInput({ ...message, prepareAttachments }) : enqueueWorkflowSessionInput,
             observe: observeWorkflowSessionInputResult,
-            cancel: input.cancelWorkflowSessionInput,
+            ...(input.cancelWorkflowSessionInput ? { cancel: input.cancelWorkflowSessionInput } : {}),
           } } : {}),
           originSessionInput: {
             withdraw: async ({ sessionId, localInputId }) => await withdrawWorkflowOriginSessionInput({
@@ -898,6 +1070,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     },
     createRecoveryForMachine(input: Readonly<{
       machineId: string;
+      stopExecutingTerminalRun?: (runId: string, parentAttempt: number) => boolean;
       restoreWorkflowRunWait?: (request: Parameters<import('./detachedRunRecovery').RestoreWorkflowRunWait>[0] & {
         accountId: string;
       }) => ReturnType<import('./detachedRunRecovery').RestoreWorkflowRunWait>;
@@ -958,6 +1131,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       return createWorkflowRunRecoveryReader({
         accountId: params.accountId,
         machineId: input.machineId,
+        stopExecutingTerminalRun: input.stopExecutingTerminalRun,
         serverIdentityId: input.serverIdentityId,
         storage,
         paidWorkActionExecutor: actionExecutor,
@@ -979,8 +1153,14 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         prepareStepReport: createWorkflowStepReportPreparation((publication, signal) =>
           createWorkflowStepReportPublication({
             accountId: params.accountId, credentials: params.credentials, machineId: input.machineId, serverId, serverIdentityId: input.serverIdentityId,
-            serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+            serverHttpBaseUrl: resolveServerHttpBaseUrl(), admitRequesterArtifactCheckout: params.admitWorkflowCheckout,
           })(publication, signal)),
+        cleanupTerminalRun: async cleanup => await cleanupTerminalRunLocalServices({
+          ...cleanup,
+          actionExecutor,
+          machineId: input.machineId,
+          ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
+        }),
         onInvocationSettled: async ({ run, accepted, invocation, encryption, signal, retryFailedPublications }) => {
           if (accepted.resultDelivery?.kind !== 'originating_discussion') return;
           // Result delivery to the frozen origin Discussion is admitted work: keep the
@@ -1003,16 +1183,17 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         reconcileInvocation: createWorkflowInvocationRecoveryObserver({
           credentials: params.credentials,
           machineId: input.machineId,
+          serverIdentityId: input.serverIdentityId,
           actionExecutor,
           ...(input.readInputContinuation ? { readInputContinuation: input.readInputContinuation } : {}),
           ...(input.cancelWorkflowSessionInput ? { cancelSession: input.cancelWorkflowSessionInput } : {}),
           homeOrigin: createWorkflowHomeOriginInput(storage),
-          observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => {
+          observeApproval: async ({ artifactId, actionRequestId, actionId, machineId, signal }) => {
             if (!input.serverIdentityId) throw new Error('approval_context_unavailable');
             return await actionExecutor.observeRecordedApprovalExecution({ artifactId,
-              shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
+              shouldWithdrawOnAbort: () => actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 || stopsWorkflowOwnedWork(signal),
               expectedOrigin: { actionId, requestId: actionRequestId, accountId: params.accountId,
-                serverIdentityId: input.serverIdentityId, machineId: input.machineId },
+                serverIdentityId: input.serverIdentityId, machineId: machineId ?? input.machineId },
               signal: signal ?? new AbortController().signal });
           },
           nativeActionOperations: {
@@ -1060,14 +1241,11 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                   && machine.allocation === 'confirmed-absent') ? { kind: 'absent' as const } : null;
               }
             },
-            findStartup: async (creationKey, signal) => {
-              if (input.machineActionDirectTargetTransport.machineId !== input.machineId) return null;
-              return await findNativeOperation({ actionId: 'session.spawn_new', requestId: creationKey,
-                machineId: input.machineId, key: 'startup' }, signal);
-            },
-            findSession: async ({ runId, creationKey, signal }) => await findCommittedWorkflowStartupSession({
-              credentials: params.credentials, serverId, machineId: input.machineId, runId, creationKey,
-              ...(signal ? { signal } : {}),
+            findStartup: async ({ machineId, creationKey, signal }) => await findNativeOperation({
+              actionId: 'session.spawn_new', requestId: creationKey, machineId, key: 'startup',
+            }, signal),
+            findSession: async identity => await findCommittedWorkflowStartupSession({
+              ...identity, credentials: params.credentials, serverId,
             }),
             get: async (operation, signal) => await operationRpc(input.machineActionDirectTargetTransport, operation, 'get', signal, undefined, input.serverIdentityId),
             cancel: async (operation, signal) => await operationRpc(input.machineActionDirectTargetTransport, operation, 'cancel', signal, undefined, input.serverIdentityId),
@@ -1076,16 +1254,15 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           restoreWorkflowRunWait: input.restoreWorkflowRunWait
             ? request => input.restoreWorkflowRunWait!({ ...request, accountId: params.accountId }) : undefined,
           nativeActionRuns: {
-            get: async (runId, signal) => await input.machineActionDirectTargetTransport.invoke(
-              SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId, includeStructured: true }, signal ? { signal } : undefined),
-            stop: async (runId, signal) => await input.machineActionDirectTargetTransport.invoke(
-              SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, signal ? { signal } : undefined),
-            wait: async (runId, signal, observation) => {
-              if (observation) return await input.machineActionDirectTargetTransport.invoke(
-                SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId, includeStructured: true, waitForOutput: observation },
-                signal ? { signal } : undefined);
-              const waited = ExecutionRunWaitResultSchema.safeParse(await input.machineActionDirectTargetTransport.invoke(
-                SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId }, signal ? { signal } : undefined));
+            get: async (runId, signal, sessionId) => await requestActionRun(actionExecutor, input, 'execution.run.get',
+              { runId, includeStructured: true }, signal, sessionId),
+            stop: async (runId, signal, sessionId) => await requestActionRun(actionExecutor, input, 'execution.run.stop',
+              { runId }, signal, sessionId),
+            wait: async (runId, signal, observation, sessionId) => {
+              if (observation) return await requestActionRun(actionExecutor, input, 'execution.run.get',
+                { runId, includeStructured: true, waitForOutput: observation }, signal, sessionId);
+              const waited = ExecutionRunWaitResultSchema.safeParse(await requestActionRun(actionExecutor, input,
+                'execution.run.wait', { runId }, signal, sessionId));
               if (!waited.success || !waited.data.ok || waited.data.status === 'running'
                 || waited.data.result.run.runId !== runId) throw new Error('execution_run_terminal_observation_unavailable');
               return waited.data.result;
@@ -1141,7 +1318,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     { createSessionMcpCustomToolsBridge },
     { bootstrapAccountSettingsContext },
     { createInvocationSavedSecretOperationContextV1 },
-    { readMcpServersSettingsFromAccountSettings },
+    { McpServerCatalogUnavailableError, isRetryableMcpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings },
     { isMcpPluginItemIdV1 },
     { selectRequesterMcpEnvironment },
     { readCurrentMcpServerCatalogForOperation },
@@ -1273,19 +1450,21 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       connection: customContext.sessionConnections?.[source] ?? { kind: 'stdio' as const, config },
       settings: customContext.settingsByName?.[source],
     }]));
-  const readPolicySnapshot = async (signal: AbortSignal) => {
+  const readLiveSettings = async (signal: AbortSignal) => {
     if (observation) {
       const catalog = await readCatalog(signal);
-      if (catalog.status !== 'ready') return null;
+      if (catalog.status !== 'ready') {
+        const error = new McpServerCatalogUnavailableError('reason' in catalog ? catalog.reason : catalog.status);
+        if (isRetryableMcpServerCatalogUnavailableError(error)) throw error;
+        return null;
+      }
     }
-    return operationContext.readSnapshot();
-  };
-  const readLiveSettings = async (signal: AbortSignal) => {
-    const currentSnapshot = await readPolicySnapshot(signal);
+    const currentSnapshot = operationContext.readSnapshot();
     if (!currentSnapshot) return null;
     try {
       return readMcpServersSettingsFromAccountSettings(currentSnapshot);
-    } catch {
+    } catch (error) {
+      if (isRetryableMcpServerCatalogUnavailableError(error)) throw error;
       return null;
     }
   };

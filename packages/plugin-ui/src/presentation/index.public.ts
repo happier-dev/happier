@@ -299,6 +299,7 @@ export type {
   HappierLiveStreamGestureGeometry,
   HappierLiveStreamPoint,
   HappierLiveStreamInputControlKind,
+  HappierLiveStreamInputSupports,
   HappierLiveStreamOrientation,
   HappierLiveStreamRect,
 } from './media/inputGesture.js';
@@ -549,6 +550,7 @@ export {
 export {
   normalizeHappierPageOperations,
   readHappierPageOperation,
+  splitHappierPageMenuRows,
   splitHappierPagePrimaryOperation,
   splitHappierPageTextOperations,
   type HappierPageOperation,
@@ -1557,6 +1559,7 @@ export {
   type PieceGroup,
   type PieceGroupInput,
 } from './work/pieces/pieceGroup.js';
+export { HappierTaskChoiceList, HappierTaskChoiceRow, type HappierTaskChoiceRowProps } from './work/pieces/TaskChoiceList.js';
 export {
   PieceMark,
   PiecePicture,
@@ -1565,6 +1568,7 @@ export {
   type PiecePictureProps,
   type PiecePictureWords,
 } from './work/pieces/PiecePicture.js';
+export { HAPPIER_PAPER } from './work/paper.js';
 export {
   WhatCameBack,
   WhatCameBackSmall,

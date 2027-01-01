@@ -7,6 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useAppShellPluginUiProjection, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
@@ -25,8 +26,33 @@ export function readWidgetViewId({ definition, bindings }: WidgetInstanceV1): st
         && artifactId?.kind === 'value' && typeof artifactId.value === 'string' ? artifactId.value : null;
 }
 
+type ViewTitle = string | null | undefined;
+
+export function useWidgetViewTitles(
+    instances: readonly WidgetInstanceV1[], scope: ServerAccountScope | null, lifetime?: ServerAccountScopeLifetime,
+): ReadonlyMap<string, ViewTitle> {
+    const ids = React.useMemo(() => [...new Set(instances.flatMap(instance => {
+        const id = instance.displayName === undefined ? readWidgetViewId(instance) : null;
+        return id === null ? [] : [id];
+    }))], [instances]);
+    const titles = useArtifactTitleProjections(scope, ids, ids.length > 0, null, lifetime);
+    return React.useMemo(() => new Map(ids.map((id, index) => [id, titles[index]])), [ids, titles]);
+}
+
+export function readWidgetViewTitle(instance: WidgetInstanceV1, titles: ReadonlyMap<string, ViewTitle>): ViewTitle {
+    const id = readWidgetViewId(instance);
+    return id === null ? null : titles.get(id);
+}
+
+export function widgetDescriptorWithViewTitle(candidate: Readonly<{ title: string }> | null | undefined, title: ViewTitle) {
+    return title ? { title } : candidate;
+}
+
 /** Frame presentation over the title owner; the mounted body's existing read supplies its outcome. */
-export function useWidgetFrameTitle(instance: WidgetInstanceV1, candidate: Readonly<{ title: string }> | null | undefined): Readonly<{
+export function useWidgetFrameTitle(
+    instance: WidgetInstanceV1, candidate: Readonly<{ title: string }> | null | undefined,
+    suppliedViewTitle: string | null | boolean = false,
+): Readonly<{
     title: string | React.ReactElement;
     /** The same name in words, for a menu, a field or a window; the widget's general name until it is known. */
     name: string;
@@ -46,8 +72,11 @@ export function useWidgetFrameTitle(instance: WidgetInstanceV1, candidate: Reado
     const currentRead = read?.reference === instance.definition && read.accountLifetime === accountLifetime ? read : null;
     // A saved Data View is what its widget shows, so the card carries the view's name rather than the widget's general one.
     const viewId = instance.displayName === undefined ? readWidgetViewId(instance) : null;
-    const [viewTitle] = useArtifactTitleProjections(accountLifetime?.scope ?? null, viewId === null ? NO_VIEWS : [viewId], viewId !== null, null, accountLifetime ?? undefined);
-    const named = viewId !== null && viewTitle ? { title: viewTitle } : candidate;
+    const localId = suppliedViewTitle === false ? viewId : null;
+    const ids = React.useMemo(() => localId === null ? NO_VIEWS : [localId], [localId]);
+    const [localTitle] = useArtifactTitleProjections(accountLifetime?.scope ?? null, ids, localId !== null, null, accountLifetime ?? undefined);
+    const viewTitle = suppliedViewTitle === false ? localTitle : suppliedViewTitle === true ? undefined : suppliedViewTitle;
+    const named = widgetDescriptorWithViewTitle(candidate, viewTitle);
     const title = viewId !== null && viewTitle === undefined && accountLifetime ? null : resolveWidgetInstanceTitle(instance, named, {
         definitionState: currentRead?.state ?? 'loading',
         ...(currentRead?.name !== undefined ? { fallbackTitle: currentRead.name } : {}),

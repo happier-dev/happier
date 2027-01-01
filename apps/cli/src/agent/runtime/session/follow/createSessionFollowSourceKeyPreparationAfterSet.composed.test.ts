@@ -1,11 +1,14 @@
-import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { MachineSessionFollowSourceGrantV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { SESSION_FOLLOW_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
@@ -14,8 +17,7 @@ import { z } from 'zod/mini';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import {
   computeRunnerMachineContentKeyFingerprintV1, sealEncryptedDataKeyEnvelopeV1,
-  sealRunnerMachineContentKeyVerifierFactV1, signRunnerMachineContentKeyBindingV1,
-} from '@happier-dev/protocol';
+  sealRunnerMachineContentKeyVerifierFactV1, } from '@happier-dev/protocol';
 import {
   SessionFollowSourceKeyPrepareAuthorizationV1Schema, SessionFollowSourceKeyPrepareRequestV1Schema,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
@@ -131,7 +133,8 @@ it.each([
       randomBytes,
     }),
   } : { ...row(sourceSessionId, sourceKey), metadataLayoutVersion: 0 };
-  const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37));
+  const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(37));
+  const guestInstallation = installationKeyPairFixture(new Uint8Array(32).fill(37));
   const payload = { v: 1 as const, purpose: 'happier.ephemeral-runner.machine-content-key' as const,
     homeServerIdentityId: 'home-one', creatorAccountId: 'account-1', machineId,
     activationId: '11111111-1111-4111-8111-111111111111', installationId: 'runner-installation',
@@ -197,7 +200,7 @@ it.each([
       }
       return { status: 200, data: { v: 1, outcome: 'recipient', homeId: 'home-one', requesterAccountId: 'account-1',
         custodianAccountId: guestCustodian, machineId, installationId: guestInstallationId, attachedAt: guestAttachedAt,
-        installationRecipient: { ...installationRecipientAnswerFixture(signing, guestInstallationId), accessClass: 'full' } } };
+        installationRecipient: { ...installationRecipientAnswerFixture(guestInstallation, guestInstallationId), accessClass: 'full' } } };
     }
     if (hasGuestDestination && path === `/v1/machines/${machineId}`) {
       return { status: 200, data: { machine: { id: machineId, kind: 'persistent', storageMode: 'e2ee', installationId: guestInstallationId,
@@ -280,7 +283,7 @@ it.each([
       const serverHttpBaseUrl = 'https://home.example';
       const serverIdentityId = 'home-one';
       const relayInstallationId = 'relay-installation';
-      const relaySigning = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+      const relaySigning = installationKeyPairFixture(new Uint8Array(32).fill(41));
       const target = { kind: 'session' as const, sessionId: destinationSessionId };
       const requestId = 'agent-guest-follow';
       let installedCredentials = credentials;
@@ -350,7 +353,7 @@ it.each([
       const opened = await openMachineSessionSecretGrantV1({
         grant: body, issuer: { homeId: 'home-one', accountId: 'account-1' },
         machineId, installationId: guestInstallationId, sessionId: destinationSessionId,
-        installationXWingSeed: installationXWingSeedFixture(signing.publicKey), sessionCipher: createSessionDataKeyCipher(destinationKey),
+        installationXWingSeed: installationXWingSeedFixture(guestInstallation.publicKey), sessionCipher: createSessionDataKeyCipher(destinationKey),
       });
       expect(opened?.kind === 'followSource' && opened.sourceDataEncryptionKeyBase64 === encodeBase64(sourceKey)).toBe(true);
       return;

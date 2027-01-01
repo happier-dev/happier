@@ -11,6 +11,7 @@ import type { Message, ToolCallMessage } from "@happier-dev/session-core/message
 import { resolveTranscriptToolRouteMessageId } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { selectToolApprovalRequestsForMessages, useToolApprovalRequestsIndex } from '@/components/tools/shell/views/toolApprovalPromptMatching';
 import type { ChatListInternalProps, ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
+import { AnswerLettersRow } from '@/components/sessions/channelAnswers/AnswerLettersRow';
 import { ChatListMessageRow, TranscriptRowShell } from '@/components/sessions/transcript/ChatListRows';
 import { runRowTrailingGapStyle } from './transcriptRowRhythm';
 import { resolveNewerNeighborRenderedIndex, resolveTranscriptListPresentation } from '@/components/sessions/transcript/listOrientation';
@@ -114,6 +115,8 @@ export type TranscriptItemRendererDeps = Readonly<{
     /** A person's open or close of a plan step (`useTranscriptExpansionState`). */
     setPlanStepExpanded?: (stepId: string, expanded: boolean) => void;
     toolRouteCommon: ChatListInternalProps['toolRouteCommon'];
+    /** The conversation's first row, once nothing older can come. */
+    beginningItemId?: string | null;
 }>;
 
 type SelectionLeads = Readonly<{ byRowId: ReadonlyMap<string, string>; messageIds: ReadonlySet<string> }>;
@@ -157,6 +160,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         showToolSteps,
         setPlanStepExpanded = NO_PLAN_STEP_DISCLOSURE,
         toolRouteCommon,
+        beginningItemId = null,
     } = deps;
     const selectionEnabled = deps.props.messageDisplayCommon?.transcriptMessageSelectionEnabled === true;
     const selectionLeads = React.useMemo(
@@ -416,6 +420,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 foldBody={resolveRowInFoldBody(item.id)}
                 selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
                 selectionLeadAbove={item.kind === 'message' && selectionLeads.messageIds.has(item.messageId)}
+                beginsSessionId={item.id === beginningItemId ? sessionId : undefined}
                 onRowLayoutMutation={handleRowLayoutMutation}
                 onRowMeasured={handleRowShellMeasured}
                 signature={signature}
@@ -423,7 +428,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 {node}
             </TranscriptRowShell>
         );
-    }, [buildRowShellSignature, handleRowLayoutMutation, handleRowShellMeasured, measurementReconciler, resolveRowInFoldBody, resolveRunRowTrailingGapPx, selectionLeads]);
+    }, [beginningItemId, buildRowShellSignature, handleRowLayoutMutation, handleRowShellMeasured, measurementReconciler, resolveRowInFoldBody, resolveRunRowTrailingGapPx, selectionLeads, sessionId]);
 
     const renderItemContent = React.useCallback(({ item, index }: { item: ChatTranscriptListItem; index: number }) => {
         if (item.kind === 'transcript-window-gap') {
@@ -809,6 +814,33 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         if (item.kind === 'message') {
             const rowActiveThinkingMessageId = resolveTranscriptItemActiveThinkingMessageId(item, activeThinkingMessageId);
             const toolStepsTurnId = item.toolStepsTurnId;
+            const renderMessage = (messageId: string) => (
+                <ChatListMessageRow
+                    sessionId={sessionId}
+                    messageId={messageId}
+                    messageOverride={item.originSessionId && (item.originSessionId !== sessionId || item.isReadOnlyContext === true)
+                        ? (messagesById[messageId] ?? null) : undefined}
+                    originSessionId={item.originSessionId}
+                    isReadOnlyContext={item.isReadOnlyContext}
+                    getMessageRevisionById={getMessageRevisionById}
+                    metadata={metadata}
+                    activeThinkingMessageId={rowActiveThinkingMessageId}
+                    thinkingGroupMessageIds={item.answerLetter ? undefined : item.thinkingGroupMessageIds}
+                    resolveThinkingExpanded={resolveThinkingExpanded}
+                    setThinkingExpanded={setThinkingExpanded}
+                    interaction={transcriptInteraction}
+                    eventEmphasisByMessageId={eventEmphasisByMessageId}
+                    hostWakeCount={hostWakeCountByMessageId?.[messageId]}
+                    rollbackAction={rollbackActionsByMessageId[messageId] ?? null}
+                    approvalRequests={approvalRequests}
+                    messagePins={messagePins}
+                    onToggleMessagePin={onToggleMessagePin}
+                    forkCommon={forkCommon}
+                    messageDisplayCommon={messageDisplayCommon}
+                    toolChromeCommon={toolChromeCommon}
+                    toolRouteCommon={toolRouteCommon}
+                />
+            );
             return wrapTranscriptItemForAnchor(item, (
                 <TranscriptEnterWrapper
                     id={item.id}
@@ -816,31 +848,9 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     paintedIds={resolveTranscriptRowPaintedIdentities(item, getMessageById)}
                 >
                     <ShowTurnStepsContext.Provider value={toolStepsTurnId && showToolSteps ? () => showToolSteps(toolStepsTurnId) : null}>
-                    <ChatListMessageRow
-                        sessionId={sessionId}
-                        messageId={item.messageId}
-                        messageOverride={item.originSessionId && (item.originSessionId !== sessionId || item.isReadOnlyContext === true)
-                            ? (messagesById[item.messageId] ?? null) : undefined}
-                        originSessionId={item.originSessionId}
-                        isReadOnlyContext={item.isReadOnlyContext}
-                        getMessageRevisionById={getMessageRevisionById}
-                        metadata={metadata}
-                        activeThinkingMessageId={rowActiveThinkingMessageId}
-                        thinkingGroupMessageIds={item.thinkingGroupMessageIds}
-                        resolveThinkingExpanded={resolveThinkingExpanded}
-                        setThinkingExpanded={setThinkingExpanded}
-                        interaction={transcriptInteraction}
-                        eventEmphasisByMessageId={eventEmphasisByMessageId}
-                        hostWakeCount={hostWakeCountByMessageId?.[item.messageId]}
-                        rollbackAction={rollbackActionsByMessageId[item.messageId] ?? null}
-                        approvalRequests={approvalRequests}
-                        messagePins={messagePins}
-                        onToggleMessagePin={onToggleMessagePin}
-                        forkCommon={forkCommon}
-                        messageDisplayCommon={messageDisplayCommon}
-                        toolChromeCommon={toolChromeCommon}
-                        toolRouteCommon={toolRouteCommon}
-                    />
+                    {item.answerLetter && item.thinkingGroupMessageIds
+                        ? <AnswerLettersRow messageIds={item.thinkingGroupMessageIds} renderLetter={renderMessage} />
+                        : renderMessage(item.messageId)}
                     </ShowTurnStepsContext.Provider>
                 </TranscriptEnterWrapper>
             ));
@@ -979,8 +989,9 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
     } = deps;
     const loading = olderPaginationIsLoadingOlder || isLoadingOlder;
     const showHistory = !showFirstPaintPlaceholder && !loading;
-    const startOf = React.useMemo(() => showHistory && historyStartReached ? { sessionId, serverId: serverId ?? null } : null,
-        [historyStartReached, serverId, sessionId, showHistory]);
+    // Not held back for the first paint: a beginning that arrives while the list goes to its end would push the end away.
+    const startOf = React.useMemo(() => !loading && historyStartReached ? { sessionId, serverId: serverId ?? null } : null,
+        [historyStartReached, loading, serverId, sessionId]);
     const listHeaderNode = React.useMemo(() => (
         <>
             <ListHeader startOf={startOf} />

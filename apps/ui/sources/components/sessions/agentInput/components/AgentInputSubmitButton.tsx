@@ -143,6 +143,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     stopShakerRef?: React.Ref<ShakeInstance>;
     dictationPressHandler?: (() => void) | undefined;
     dictationAvailable?: boolean;
+    dictationCancelsListening?: boolean;
     dictationStatus: VoiceDictationSnapshot['status'];
     /**
      * The Agent the in-session picker has armed, or null for an ordinary send.
@@ -361,7 +362,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
                     : dictationStarting && showDictation
                     ? t('common.loading')
                     : dictationActive && showDictation
-                    ? t('voiceAssistant.endDictation')
+                    ? t(props.dictationCancelsListening ? 'common.cancel' : 'voiceAssistant.endDictation')
                     : props.hasSendableContent
                     ? (props.submitAccessibilityLabel ?? (props.sessionId ? t('common.send') : t('newSession.title')))
                     : (
@@ -387,7 +388,8 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
                 onLongPress={sendMenuEnabled ? openSendMenu : undefined}
             overlay={tooltipLabel ? ({ hovered, focused }) => (
                 Platform.OS === 'web' && (hovered || focused) && !sendMenuOpen ? (
-                    <DeferredAnchoredTooltip hovered={hovered} focused={focused} activationKey={`${hovered}:${focused}`} anchorRef={sendMenuAnchorRef} placement="top"
+                    // Beneath the composer: above, it covered the permission and the other controls of a phone's rail.
+                    <DeferredAnchoredTooltip hovered={hovered} focused={focused} activationKey={`${hovered}:${focused}`} anchorRef={sendMenuAnchorRef} placement="bottom"
                         label={tooltipLabel} />
                 ) : null
             ) : undefined}

@@ -29,4 +29,6 @@ export type TranscriptOlderPageLoadResult = Readonly<{
     loaded: number;
     hasMore: boolean;
     status: TranscriptOlderPageLoadStatus;
+    /** Completion of an active read reported as `in_flight`, when the reader owns it. */
+    pending?: Promise<TranscriptOlderPageLoadResult>;
 }>;

@@ -103,7 +103,7 @@ beforeEach(async () => {
                 ...(input.viewerCodecs ? { viewerCodecs: input.viewerCodecs } : {}),
                 ...(input.scope.maxTotalBytes === undefined ? {} : { maxTotalBytes: input.scope.maxTotalBytes }),
                 iat, exp: iat + DIRECT_ROUTE_GRANT_TTL_MS.serverRelayedLiveStream, aud: MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1 },
-            signature: { keyId: 'relay_key_1', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' },
+            signature: { keyId: 'relay_key_1', alg: 'ml-dsa-65', valueBase64Url: 'AbCdEf012_-' },
         }) }));
     });
     network.setRpcResponder(async request => {
@@ -321,7 +321,7 @@ describe('useSimulatorPreviewLiveSurface', () => {
                     ok: true, sourceAdmission: { payload: { version: 1, machineId: 'daemon_1', installationId: 'install-1',
                         accountId: home.accountId, liveStreamSourceAdmission: { homeServerIdentityId: 'fixture-home',
                             actorAccountId: home.accountId, streamFamily: sourceId, sourceId, sourceOccurrenceId: 'fixture-occurrence' } },
-                        proof: { version: 1, algorithm: 'ed25519', signature: 'A'.repeat(86) } },
+                        proof: { version: 1, algorithm: 'ml-dsa-65', signature: 'A'.repeat(4412) } },
                 } });
             }
             if (method === RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_ACTION) {

@@ -10,7 +10,7 @@ import {
     failedApprovalDismissalScopeKey,
 } from '@/sync/domains/state/failedApprovalUiState';
 import { UiStatePersistenceError, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
-import type { ResolvedPermissionPromptSurface } from '@/utils/sessions/permissions/permissionPromptPolicy';
+import { resolvePermissionPromptSurface, type PermissionPromptSurfaceSetting } from '@/utils/sessions/permissions/permissionPromptPolicy';
 
 /**
  * A failed approval stays in the composer until this device dismisses it. Dismissal is presentation only:
@@ -49,9 +49,9 @@ export function useComposerApprovalRequests<T extends OpenApprovalAttentionArtif
 /** Surface preference moves only open approvals; settled failures remain composer attention. */
 export function selectComposerApprovalRequestsForSurface(
     requests: readonly OpenApprovalAttentionArtifactForSession[],
-    surface: ResolvedPermissionPromptSurface,
+    setting: PermissionPromptSurfaceSetting,
 ): readonly OpenApprovalAttentionArtifactForSession[] {
-    return surface === 'composer'
-        ? requests
-        : requests.filter(({ approval }) => approval.status !== 'open');
+    return requests.filter(({ approval }) => approval.status !== 'open'
+        || resolvePermissionPromptSurface(setting, undefined,
+            'actionId' in approval ? approval.actionId : approval.qualifiedActionId) === 'composer');
 }

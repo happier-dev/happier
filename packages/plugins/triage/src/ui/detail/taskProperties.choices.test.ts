@@ -34,9 +34,16 @@ describe('task properties with a source directory', () => {
     expect(project(undefined)).toEqual([{ id: 'ada', label: 'Ada', person: 'Ada' }]);
     expect(faces).toEqual([['Ada', 'ada'], ['Ada', undefined]]);
   });
+  it('never shows the Account id of a person on a Happier Task whom the directory cannot name', () => {
+    const items = projectTriageTaskPropertiesV1({ ...base, source: INTERNAL_TASK_SOURCE_V1, fields: ['assigneeIds'],
+      values: { assigneeIds: ['b75efce3-account'] }, assigneeDirectory: { choices: [], state: { status: 'ready' } } });
+    expect(items[0]).toMatchObject({ value: 'Someone' });
+    const editor = items[0]!.editor!;
+    expect(editor.kind === 'choice' && listed(editor.choices)).toMatchObject([{ id: 'b75efce3-account', label: 'Someone' }]);
+  });
   it('shows the source priority label while preserving its numeric edit value', () => {
     const items = projectTriageTaskPropertiesV1({ ...base, fields: ['priority'], values: { priority: 2 },
-      priorityLabel: 'High' });
+      facts: [{ id: 'priority', importance: 'secondary', value: { kind: 'text', value: 'High' } }] });
     expect(items[0]).toMatchObject({ value: 'High', editor: { kind: 'number', value: 2 } });
   });
   it('offers people and labels as searchable choices, keeping a current value the directory no longer lists', () => {

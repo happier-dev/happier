@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolveDesiredShimTargets, resolveInstalledFirstPartyComponentPaths, resolveRelayRuntimeDefaults } from '@happier-dev/cli-common/firstPartyRuntime';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { buildWindowsScheduledTaskLauncherAction, buildLaunchdPlistXml, HAPPIER_CRITICAL_SLICE_NAME, parseSystemdUnit, renderSystemdServiceUnit, renderWindowsScheduledTaskWrapperPs1 } from '@happier-dev/cli-common/service';
-import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { startDaemonControlFixture, withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { putSystemctlOnPath } from '@/testkit/process/serviceManagerCommand';
@@ -1397,6 +1397,8 @@ describe('runDaemonServiceCliCommand', () => {
 
   it.each(['linux', 'darwin', 'win32'] as const)('settles %s service readiness from active evidence beyond both readiness windows', async (platform) => {
     await withTempDir('happier-service-start-delayed-owner-', async (homeDir) => {
+      const control = await startDaemonControlFixture();
+      onTestFinished(control.close);
       const daemonOwner = spawnDaemonLifecycleOwner();
       let ownerTimer: ReturnType<typeof setTimeout> | null = null;
       onTestFinished(async () => {
@@ -1446,7 +1448,8 @@ describe('runDaemonServiceCliCommand', () => {
             if (startsService && ownerTimer === null) ownerTimer = setTimeout(() => {
               writeDaemonStateImpl?.({
                 pid: daemonOwner.pid,
-                httpPort: 43123,
+                httpPort: control.httpPort,
+                controlToken: control.controlToken,
                 startedAt: Date.now(),
                 startedWithCliVersion: configuration.currentCliVersion,
                 startedWithPublicReleaseChannel: currentPublicReleaseChannel,
@@ -1797,6 +1800,8 @@ describe('runDaemonServiceCliCommand', () => {
 
   it('restarts a drifted linux service on start so the running default-following service adopts the active relay', async () => {
     await withTempDir('happier-service-start-drifted-active-unit-', async (homeDir) => {
+      const control = await startDaemonControlFixture();
+      onTestFinished(control.close);
       const spawnedCommands: Array<{ command: string; args: readonly string[] }> = [];
       const happierHomeDir = `${homeDir}/.happier`;
       let expectedServiceLabel = '';
@@ -1821,7 +1826,8 @@ describe('runDaemonServiceCliCommand', () => {
         if (command === 'systemctl' && args.includes('restart')) {
           writeDaemonStateImpl?.({
             pid: fixtureDaemonPid(),
-            httpPort: 43137,
+            httpPort: control.httpPort,
+            controlToken: control.controlToken,
             startedAt: Date.now(),
             startedWithCliVersion: expectedCliVersion,
             startedWithPublicReleaseChannel: 'preview',
@@ -1873,6 +1879,8 @@ describe('runDaemonServiceCliCommand', () => {
 
   it('restarts a running default-following service on start when it is not active for the selected Home', async () => {
     await withTempDir('happier-service-start-running-default-following-wrong-relay-', async (homeDir) => {
+      const control = await startDaemonControlFixture();
+      onTestFinished(control.close);
       const spawnedCommands: Array<{ command: string; args: readonly string[] }> = [];
       const happierHomeDir = `${homeDir}/.happier`;
       let expectedServiceLabel = '';
@@ -1897,7 +1905,8 @@ describe('runDaemonServiceCliCommand', () => {
         if (command === 'systemctl' && args.includes('restart')) {
           writeDaemonStateImpl?.({
             pid: fixtureDaemonPid(),
-            httpPort: 43138,
+            httpPort: control.httpPort,
+            controlToken: control.controlToken,
             startedAt: Date.now(),
             startedWithCliVersion: expectedCliVersion,
             startedWithPublicReleaseChannel: 'preview',

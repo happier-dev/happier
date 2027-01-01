@@ -394,7 +394,7 @@ describe('sessionControl.sessionsHttp.applySessionAgentTransitionCutover', () =>
     };
     const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) =>
       predecessorBodySchema.safeParse(body).success
-        ? { status: 200, data: { success: true, dividerSeq: 7 } }
+        ? { status: 200, data: { success: true, dividerSeq: 7, futureReceiptField: true } }
         : { status: 400, data: { error: 'Invalid parameters' } });
 
     await expect(applySessionAgentTransitionCutover({ token: 't', sessionId: 's1', currentView, divider }))
@@ -426,7 +426,7 @@ describe('sessionControl.sessionsHttp.applySessionAgentTransitionCutover', () =>
     expect(post.mock.calls[0]?.[1]).toEqual({ v: 1, currentView, divider });
   });
 
-  it('fails closed when a retired divider-verification field appears in a success body', async () => {
+  it('ignores retired fields on a valid cutover receipt', async () => {
     vi.spyOn(axios, 'post').mockResolvedValueOnce({
       status: 200,
       data: {
@@ -450,6 +450,6 @@ describe('sessionControl.sessionsHttp.applySessionAgentTransitionCutover', () =>
         localId: 'agent-transition:submitted-1',
         content: { t: 'encrypted', c: 'divider' },
       },
-    })).resolves.toEqual({ ok: false, effect: 'unknown', error: 'transport' });
+    })).resolves.toEqual({ ok: true, dividerSeq: 7 });
   });
 });

@@ -1,3 +1,7 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
@@ -30,7 +34,6 @@ import {
   sealEncryptedDataKeyEnvelopeV1,
   SetSessionAccessGrantRequestV1Schema,
   signAccountContentKeyBindingV1,
-  verifyExternalActionMachineRequestV1,
   FeaturesResponseSchema,
 } from '@happier-dev/protocol';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
@@ -347,10 +350,13 @@ describe('Account API token HTTP adapter', () => {
       }) },
     } } } as const;
     let presetAvailable = false;
+    let additiveList = false;
     app.post('/v1/machines/presets/list', async (request) => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
       bodies.push(request.body);
-      return { kind: 'listed', presets: [] };
+      return additiveList
+        ? { kind: 'listed', presets: [{ ...preset, newerPreset: true }], newerPage: true }
+        : { kind: 'listed', presets: [] };
     });
     app.post('/v1/machines/presets/update', async (request, reply) => {
       bodies.push(request.body);
@@ -385,6 +391,9 @@ describe('Account API token HTTP adapter', () => {
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(bodies).toEqual([{ homeId: 'srv_preset' }, { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 2, patch },
       create, { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 1 }, { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 1 }]);
+    additiveList = true;
+    expect(await executor.execute('machines.presets.list', { homeId: 'srv_preset' }, context))
+      .toEqual({ ok: true, result: { kind: 'listed', presets: [preset] } });
   });
 
   it('opens admitted Team and own E2EE presets through CLI custody while keeping other Accounts\' presets sealed', async () => {
@@ -1125,7 +1134,7 @@ describe('Account API token HTTP adapter', () => {
 
   it.each([true, false])('proves an Embed’s changed targets, or refuses and says where to do it (content root here: %s)', async holdsRoot => {
     const { signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } = await import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2');
-    const { encodeBase64: encode } = await import('./encryption');
+    const { encodeBase64: encode, getRandomBytes: randomBytes } = await import('./encryption');
     const contentRoot = new Uint8Array(32).fill(51);
     const keys = tweetnacl.box.keyPair();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
@@ -1134,14 +1143,13 @@ describe('Account API token HTTP adapter', () => {
     const grantFor = (sessionId: string) => ({ ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] } });
     const expected = { homeId: 'srv_embed_home', accountId: 'owner', tokenId };
     const proofFor = (sessionId: string) => ({ v: 2 as const, ...expected, recipientPublicKey: publicKey,
-      proofPublicKey: encode(new Uint8Array(32).fill(8), 'base64url'),
       grant: { ...grantFor(sessionId), followsApprovalSettings: true as const }, expiresAt: null, computers: [] });
     const row = (sessionId: string, binding: string) => ({ tokenId, label: { content: { t: 'plain', v: 'Embed' }, recipientEnvelope: null },
       displayPrefix: 'hap_v1_12345678', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: true,
       hasUnattendedTeamAccess: false, grant: grantFor(sessionId), parentTokenId: null, activeChildCount: 0,
       embedConfig: { v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null },
       embedSessionRecipient: { publicKey, binding } });
-    const stored = signEmbedSessionRecipientBindingV2({ payload: proofFor('before'), contentRoot });
+    const stored = await signEmbedSessionRecipientBindingV2({ payload: proofFor('before'), contentRoot, randomBytes });
     const proofs: string[] = [];
     app.get('/v1/machines', async () => []);
     app.post('/v1/auth/api-tokens/list', async () => ({ tokens: [row('before', stored)] }));
@@ -1161,7 +1169,7 @@ describe('Account API token HTTP adapter', () => {
     }
     expect(result).toMatchObject({ apiToken: { tokenId } });
     expect(proofs).toHaveLength(1);
-    expect(verifyEmbedSessionRecipientBindingV2({ binding: proofs[0], expected, contentRoot })).toEqual(proofFor('after'));
+    expect(await verifyEmbedSessionRecipientBindingV2({ binding: proofs[0], expected, contentRoot })).toEqual(proofFor('after'));
   });
 
   it("signs a limited token's changed rules with the person's own computers", async () => {
@@ -1177,17 +1185,16 @@ describe('Account API token HTTP adapter', () => {
     const grant = { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default' as const], targets: { sessions: [], machines: ['laptop'] } };
     const installationXWing = (await createXWingDraft11Recipient(new Uint8Array(32).fill(6))).publicKey;
     const machine = (id: string, root: Uint8Array) => {
-      const installationPublicKey = new Uint8Array(32).fill(7);
+      const installationPublicKey = installationKeyPairFixture(new Uint8Array(32).fill(7)).publicKey;
       return { id, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, managedMachineRef: null,
-        installationId: `installation-${id}`, installationPublicKey: encode(installationPublicKey), installationXWingPublicKey: encode(installationXWing, 'base64url'),
+        installationId: `installation-${id}`, installationMlDsa65PublicKey: encode(installationPublicKey, 'base64url'), installationXWingPublicKey: encode(installationXWing, 'base64url'),
         installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot: root, randomBytes: getRandomBytes, target: { homeId: expected.homeId,
-          accountId: expected.accountId, machineId: id, installationId: `installation-${id}`, installationPublicKey, installationXWingPublicKey: installationXWing } }) };
+          accountId: expected.accountId, machineId: id, installationId: `installation-${id}`, installationMlDsa65PublicKey: installationPublicKey, installationXWingPublicKey: installationXWing } }) };
     };
     const row = (binding: string) => ({ tokenId: expected.tokenId, label: { content: { t: 'plain', v: 'Script' }, recipientEnvelope: null },
       displayPrefix: 'hap_v1_12345678', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: true,
       hasUnattendedTeamAccess: false, grant, parentTokenId: null, activeChildCount: 0, embedConfig: null, embedSessionRecipient: { publicKey, binding } });
-    const stored = signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, ...expected, recipientPublicKey: publicKey,
-      proofPublicKey: encode(new Uint8Array(32).fill(8), 'base64url'), grant, expiresAt: null, computers: [] } });
+    const stored = await signEmbedSessionRecipientBindingV2({ contentRoot, randomBytes: getRandomBytes, payload: { v: 2, ...expected, recipientPublicKey: publicKey, grant, expiresAt: null, computers: [] } });
     const machines = [machine('laptop', contentRoot), machine('unconfirmed', new Uint8Array(32).fill(53))];
     // The Home's list leaves out the keys. A read of chosen computers carries them.
     app.get('/v1/machines', async () => machines.map(({ id }) => ({ id })));
@@ -1207,7 +1214,7 @@ describe('Account API token HTTP adapter', () => {
     await expect(deps.accountApiTokensUpdateAction!({ input: { tokenId: expected.tokenId, grant: changed }, context: { surface: 'cli', serverId: 'home-a' } }))
       .resolves.toMatchObject({ apiToken: { tokenId: expected.tokenId } });
     expect(statements).toHaveLength(1);
-    expect(verifyEmbedSessionRecipientBindingV2({ binding: statements[0], expected, contentRoot })).toMatchObject({ grant: changed,
+    expect(await verifyEmbedSessionRecipientBindingV2({ binding: statements[0], expected, contentRoot })).toMatchObject({ grant: changed,
       computers: [{ machineId: 'laptop', installationId: 'installation-laptop', installationXWingPublicKey: encode(installationXWing, 'base64url') }] });
   });
 
@@ -1440,7 +1447,7 @@ describe('Account API token HTTP adapter', () => {
     const serverIdentityId = 'srv_pool';
     const serverHttpBaseUrl = 'http://account.test';
     const target = { kind: 'machine', machineId: 'worker' } as const;
-    const key = tweetnacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     const actionId = 'machines.pools.create';
     const installedToken = jwt('installed-custodian');
     const deps = createAccountServerActionDeps({ token: installedToken, credentials: { token: installedToken, encryption: null },
@@ -1496,7 +1503,7 @@ describe('Account API token HTTP adapter', () => {
     const installedToken = jwt('installed-custodian');
     const deps = createAccountServerActionDeps({ token: installedToken, credentials: { token: installedToken, encryption: installed },
       serverId, serverIdentityId, serverHttpBaseUrl, externalActionMachineInstallationId: 'installation-1',
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey });
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey });
     const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'signed-root', binding: {
       accountId, custodianAccountId: 'installed-custodian', serverIdentityId, machineId: target.machineId,
       installationId: 'installation-1', actionId, target, requestId: 'agent-pool-label-e2ee', requestEnvelopeDigest: 'A'.repeat(43),
@@ -2025,7 +2032,7 @@ describe('Account API token HTTP adapter', () => {
   });
 
   it('uses the Home execution authorization plus a fresh Machine signature instead of the daemon bearer', async () => {
-    const installationIdentity = tweetnacl.sign.keyPair();
+    const installationIdentity = installationKeyPairFixture();
     const authorization = {
       v: 1 as const,
       token: 'home-minted-exact-invocation',
@@ -2096,7 +2103,7 @@ describe('Account API token HTTP adapter', () => {
   });
 
   it('binds preset mutations to their exact signed effect rather than sending the daemon bearer', async () => {
-    const installationIdentity = tweetnacl.sign.keyPair();
+    const installationIdentity = installationKeyPairFixture();
     const body = { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 1 };
     const authorization = {
       v: 1 as const,
@@ -2494,12 +2501,10 @@ describe('Session access HTTP adapter', () => {
     const callerMachineKey = new Uint8Array(32).fill(7);
     const callerPublicKey = deriveBoxPublicKeyFromSeed(callerMachineKey);
     const sessionDataKey = new Uint8Array(32).fill(9);
-    const recipientContentKey = tweetnacl.box.keyPair();
-    const recipientSigningKey = tweetnacl.sign.keyPair();
-    const recipientContentKeySignature = signAccountContentKeyBindingV1({
-      accountSigningSecretKey: recipientSigningKey.secretKey,
-      contentPublicKey: recipientContentKey.publicKey,
-    });
+    const homeId = 'srv_home';
+    const accountSecret = new Uint8Array(32).fill(52);
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId, accountId: 'recipient-account', accountSecret });
+    const recipientKey = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)));
     const publishedCallerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session',
       suite: 'legacy',
@@ -2513,8 +2518,8 @@ describe('Session access HTTP adapter', () => {
     // exists. The trusted host must still prepare current material; only the
     // physical transaction may decide that an existing tuple can be reused.
     app.post('/v2/sessions/access-grants/list', async request => (request.body as { prepareRecipientEnvelope?: boolean }).prepareRecipientEnvelope ? {
-      kind: 'legacy', recipientAccountId: 'recipient-account', recipientEd25519Pk: encodeBase64(recipientSigningKey.publicKey, 'base64url'),
-      contentPublicKey: encodeBase64(recipientContentKey.publicKey), contentPublicKeySig: encodeBase64(recipientContentKeySignature),
+      kind: 'other', recipientAccountId: 'recipient-account',
+      recipientEd25519Pk: recipient.recipientEd25519Pk, pqEnrollment: recipient.signedXWingRecipient,
     } : ownerSessionAccessGrants([{
       grant: {
         subject: { kind: 'account', accountId: 'recipient-account' },
@@ -2558,6 +2563,7 @@ describe('Session access HTTP adapter', () => {
         encryption: { type: 'dataKey', publicKey: callerPublicKey, machineKey: callerMachineKey },
       },
       serverId: 'home',
+      serverIdentityId: homeId,
       serverHttpBaseUrl: 'http://access.test',
     });
     const publicInput = {
@@ -2584,7 +2590,7 @@ describe('Session access HTTP adapter', () => {
     expect(physical.accountEnvelopeInput.v).toBe(1);
     expect(openEncryptedDataKeyEnvelopeV1({
       envelope: Buffer.from(physical.accountEnvelopeInput.encryptedDataKey, 'base64'),
-      recipientSecretKeyOrSeed: recipientContentKey.secretKey,
+      recipient: recipientKey, kem: await loadXWingDraft11(), purpose: 'session',
     })).toEqual(sessionDataKey);
   });
 
@@ -2797,8 +2803,10 @@ describe('Session access HTTP adapter', () => {
   it('does not submit a sealed direct-recipient envelope after the credential is replaced', async () => {
     acceptEncryptedSessionShareStatement();
     const managerKey = tweetnacl.box.keyPair();
-    const recipientContentKey = tweetnacl.box.keyPair();
-    const recipientSigningKey = tweetnacl.sign.keyPair();
+    const homeId = 'srv_home';
+    const recipient = await createArtifactOwnerRecipientFixture({
+      homeId, accountId: 'recipient-account', accountSecret: new Uint8Array(32).fill(52),
+    });
     const sessionDataKey = new Uint8Array(32).fill(19);
     const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session',
@@ -2830,12 +2838,8 @@ describe('Session access HTTP adapter', () => {
     app.post('/v2/sessions/access-grants/list', async () => {
       credentialCurrent = false;
       return {
-        kind: 'legacy', recipientAccountId: 'recipient-account', recipientEd25519Pk: encodeBase64(recipientSigningKey.publicKey, 'base64url'),
-        contentPublicKey: encodeBase64(recipientContentKey.publicKey),
-        contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
-          accountSigningSecretKey: recipientSigningKey.secretKey,
-          contentPublicKey: recipientContentKey.publicKey,
-        })),
+        kind: 'other', recipientAccountId: 'recipient-account',
+        recipientEd25519Pk: recipient.recipientEd25519Pk, pqEnrollment: recipient.signedXWingRecipient,
       };
     });
     app.post('/v2/sessions/access-grants/set', async () => {
@@ -2847,6 +2851,7 @@ describe('Session access HTTP adapter', () => {
       credentials,
       isCredentialCurrent: async () => credentialCurrent,
       serverId: 'home',
+      serverIdentityId: homeId,
       serverHttpBaseUrl: 'http://access.test',
     });
 

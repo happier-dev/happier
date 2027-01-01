@@ -9,6 +9,7 @@ import { act } from 'react-test-renderer';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
+import { resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AccountApiTokenSelfV1Schema, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1} from '@happier-dev/protocol/auth/accountApiTokens';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { PendingLocalIdSchema} from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -443,13 +444,20 @@ describe('useCreateNewSession (embedded new chat)', () => {
     vi.clearAllMocks();
   });
 
-  it('uses the spawn-only child projection for bound-machine admission and model choices', async () => {
+  it.each([
+    { agent: 'bundled Agent', definitionId: undefined, refused: false },
+    { agent: 'custom Agent', definitionId: 'site-agent', refused: false },
+    { agent: 'custom Agent refused by its Home', definitionId: 'site-agent', refused: true },
+  ])('uses the spawn-only child projection for a $agent', async ({ definitionId, refused }) => {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { createEmbedSessionRuntime } = await import('@/embed/runtime/createEmbedSessionRuntime');
     const { createEmbedEncryption } = await import('@/embed/encryption/createEmbedEncryption');
     const { setRuntimeFetch } = await import('@/sync/http/client');
     const endpointUrl = 'https://server-a';
-    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const agentTarget = definitionId ? {
+      kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId,
+    } : { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const agentTargetKey = resolveBackendTargetKeyV2(agentTarget);
     storage.getState().applyMachines([], true, { sourceServerId: 'server-a' });
     setRuntimeFetch(async (url, init) => {
       const path = new URL(String(url)).pathname;
@@ -458,17 +466,22 @@ describe('useCreateNewSession (embedded new chat)', () => {
         credentialId: '00000000-0000-4000-8000-000000000001', parentTokenId: null, expiresAt: null,
         grant: { v: 1, actions: { families: [], ids: ['session.spawn_new'] },
           targets: { sessions: [], machines: ['m1'] }, approve: false, origins: ['https://parent.example'],
-          models: [{ agentTargetKey, providerConnectionId: null, modelId: 'gpt-6-luna' }], permissionModes: null,
+          models: refused ? null : [{ agentTargetKey, providerConnectionId: null, modelId: 'gpt-6-luna' }], permissionModes: null,
           create: { machineId: 'm1', agentTargetKey, directory: 'managed',
             placement: { folderId: null, tagIds: [] } } },
         embedConfig: { v: 1, ui: { attachments: true }, newChat: { enabled: true },
           organization: { folderId: null, tagIds: [] }, style: null },
       })));
-      if (path === '/v1/actions/action.options.resolve') return new Response(JSON.stringify({ v: 1,
-        actionId: 'action.options.resolve', execution: { ok: true, result: { actionId: 'session.spawn_new',
-          fieldPath: 'modelSelection', optionsSourceId: 'agents.models.available', options: [
-            { value: 'gpt-6-luna', label: 'GPT-6 Luna', description: 'Fast model' },
-          ] } } }));
+      if (path === '/v1/actions/action.options.resolve') {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ input: { draftInput: { agentTarget } } });
+        return Response.json({ v: 1, actionId: 'action.options.resolve', execution: refused
+          ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }
+          : { ok: true, result: { actionId: 'session.spawn_new',
+            fieldPath: 'modelSelection', optionsSourceId: 'agents.models.available', options: [
+              { value: 'gpt-6-luna', label: 'GPT-6 Luna', description: 'Fast model' },
+            ] } },
+        });
+      }
       const bootstrap = createEmptyAccountBootstrapHttpResponse(path, init);
       if (bootstrap) return bootstrap;
       throw new Error(`Unexpected request: ${path}`);
@@ -479,8 +492,15 @@ describe('useCreateNewSession (embedded new chat)', () => {
     await runtime.initialize({ parentOrigin: 'https://parent.example', credential: {
       token: 'creation-child', expiresAt: '2100-01-01T00:00:00.000Z',
     } });
+    if (refused) {
+      expect(runtime.getSnapshot()).toMatchObject({ phase: 'error', error: 'target_unavailable', creationConfig: null });
+      return;
+    }
     const creation = runtime.getSnapshot().creationConfig;
     if (!creation?.machineId || !creation.agentTargetKey) throw new Error('Missing admitted creation projection');
+    const executeSpawnAction = vi.fn<SessionSpawnNewActionExecutor>(async () => ({
+      ok: true, result: { type: 'error', code: 'machine_offline', retryable: true },
+    }));
     const host: NewSessionEmbeddedHost = {
       params: { draftId: creation.draftId, machineId: creation.machineId,
         backendTargetKey: creation.agentTargetKey, spawnServerId: endpointUrl },
@@ -488,7 +508,7 @@ describe('useCreateNewSession (embedded new chat)', () => {
       openDraft: () => undefined,
       onHandedOff: () => undefined,
       demanded: true,
-      executeSpawnAction: async () => ({ ok: true, result: { type: 'error', code: 'agent_cli_missing', agentId: 'codex', retryable: false } }),
+      executeSpawnAction,
       createdSessionPresentation: 'inPlace',
       creationProfile: { hostBindsMachine: true, draftScope: creation.draftScope, machineId: creation.machineId,
         agentTargetKey: creation.agentTargetKey, allowedModels: creation.allowedModels,
@@ -525,6 +545,11 @@ describe('useCreateNewSession (embedded new chat)', () => {
     }).flatMap((section) => section.options).find((option) => option.label === 'GPT-6 Luna');
     expect(grantedOption).toBeDefined();
     expect(grantedOption?.disabled).not.toBe(true);
+    await act(async () => { model.simpleProps.setSessionPrompt('Qualify this lead'); });
+    await act(async () => { await model.simpleProps.handleCreateSession(); });
+    expect(executeSpawnAction.mock.calls).toEqual([
+      [expect.objectContaining({ agentTarget, executionTarget: expect.objectContaining({ machineId: 'm1' }) }), expect.anything()],
+    ]);
     await hook.unmount();
   });
 

@@ -58,3 +58,20 @@ export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string 
     }
     return output;
 }
+
+/** Consecutive answers to people outside share one row, so they can stand beside each other. */
+export function groupAdjacentAnswerLetters<T extends MessageRow | { kind: string }>(items: readonly T[]): T[] {
+    const output: T[] = [];
+    for (const item of items) {
+        const row = asAnswerLetterRow(item);
+        const lead = asAnswerLetterRow(output[output.length - 1]);
+        if (row && lead && row.originSessionId === lead.originSessionId && row.isReadOnlyContext === lead.isReadOnlyContext) {
+            output[output.length - 1] = { ...lead, thinkingGroupMessageIds: [...(lead.thinkingGroupMessageIds ?? [lead.messageId]), row.messageId] };
+        } else output.push(item);
+    }
+    return output;
+}
+
+function asAnswerLetterRow<T extends MessageRow | { kind: string }>(item: T | undefined): (T & MessageRow) | null {
+    return item?.kind === 'message' && 'answerLetter' in item && item.answerLetter ? item as T & MessageRow : null;
+}

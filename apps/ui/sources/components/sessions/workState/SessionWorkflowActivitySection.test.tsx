@@ -249,6 +249,35 @@ describe('SessionWorkflowActivitySection', () => {
         expect(isExactAgentCurrent()).toBe(true);
     });
 
+    it('shows working agents from both phases before paging through finished agents', async () => {
+        const runId = 'overlapping-phases';
+        const agents = Array.from({ length: 60 }, (_, index) => ({
+            id: `agent-${index}`,
+            title: `Agent ${index}`,
+            status: index === 0 ? 'active' as const : index === 59 ? 'blocked' as const : 'complete' as const,
+            updatedAt: index,
+        }));
+        const run = headlineRun({ runId, totalAgents: 60, completedAgents: 58 });
+        const snap = snapshot({
+            runId, agents, totalAgents: 60, completedAgents: 58,
+            phases: [
+                { id: 'early', title: 'Early phase', order: 0, agentIds: agents.slice(0, 59).map(({ id }) => id) },
+                { id: 'late', title: 'Late phase', order: 1, agentIds: ['agent-59'] },
+            ],
+        });
+        const tree = await render(activityState({
+            activeRuns: [run],
+            runDetailById: new Map([[runId, loaded(snap)]]),
+            loadedRunsById: new Map([[runId, snap]]),
+        }));
+
+        expect(collectHostText(tree)).toEqual(expect.arrayContaining(['Early phase', 'Agent 0', 'Late phase', 'Agent 59']));
+        expect(collectHostText(tree)).not.toContain('Agent 21');
+
+        await pressTestInstanceAsync(tree.root.findByProps({ testID: `workflow-run-${runId}-show-more` }), 'workflow show more');
+        expect(collectHostText(tree)).toEqual(expect.arrayContaining(['Agent 21', 'Agent 59']));
+    });
+
     it('keeps a 300-agent run bounded through progressive row windows', async () => {
         const runA = headlineRun({ runId: 'large', title: 'Large workflow', totalAgents: 300, completedAgents: 12 });
         const snapA = largeSnapshot('large', 300);
@@ -259,14 +288,16 @@ describe('SessionWorkflowActivitySection', () => {
             loadedRunsById: new Map([['large', snapA]]),
         }));
 
-        expect(collectHostText(tree)).toContain('Agent 22');
+        expect(collectHostText(tree)).toContain('Agent 12');
+        expect(collectHostText(tree)).toContain('Agent 34');
+        expect(collectHostText(tree)).not.toContain('Agent 0');
         expect(collectHostText(tree)).not.toContain('Agent 299');
 
         const showMore = tree.root.findByProps({ testID: 'workflow-run-large-show-more' });
         await pressTestInstanceAsync(showMore, 'workflow show more');
 
         const afterPress = collectHostText(tree);
-        expect(afterPress).toContain('Agent 46');
+        expect(afterPress).toContain('Agent 58');
         expect(afterPress).not.toContain('Agent 299');
         expect(afterPress.join(' ')).toContain('showMore');
 
@@ -278,6 +309,7 @@ describe('SessionWorkflowActivitySection', () => {
 
         const afterManyPresses = collectHostText(tree);
         expect(afterManyPresses).toContain('Agent 299');
+        expect(afterManyPresses).toContain('Agent 0');
         expect(tree.root.findAllByProps({ testID: 'workflow-run-large-show-more' })).toHaveLength(0);
     });
 

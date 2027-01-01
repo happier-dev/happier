@@ -42,6 +42,7 @@ import type {
     UnregisterSessionListTreeRowBounds,
 } from './SessionListHeaderFrame';
 import { deleteExistingSessionDraft } from '@/components/sessions/drafts/deleteExistingSessionDraft';
+import { useSessionFollowRuleUnread } from '@/components/sessions/follow/useSessionFollowRuleMatches';
 import { useSessionListRowExistingDraft } from './useSessionListRowExistingDraft';
 import type { SessionItemProps } from './SessionItem';
 import { useEffectiveSessionAppearanceColor } from '@/hooks/session/useSessionAppearance';
@@ -147,6 +148,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
     ), [session, reminderAtMs, props.homeObservation]);
     const runtimeNowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, surfaceDataActive);
     const relativeNowMs = runtimeNowMs;
+    const followRuleUnread = useSessionFollowRuleUnread(props.item.serverId ?? null, props.item.sessionId, session, runtimeNowMs);
     const { draft, preview: draftPreview } = useSessionListRowExistingDraft({
         activeScope: props.draftScope,
         serverId: props.item.serverId,
@@ -237,6 +239,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         scm,
         pluginContext,
         pluginMark,
+        followRuleUnread,
         rowContext,
     }), [
         appearanceColor,
@@ -264,6 +267,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         scm,
         pluginContext,
         pluginMark,
+        followRuleUnread,
         props.unscopedSelectionIsUnique,
         standing,
     ]);

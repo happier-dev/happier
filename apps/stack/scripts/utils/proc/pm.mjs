@@ -450,7 +450,8 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
     // publication. Only the writer can make those files consumable again.
     repairPublication = error.unfinishedOutput === 'server-generated-client:prisma';
   }
-  await withDependencyRefreshLock({ installDir, env, signal, isRequired: repairPublication ? undefined : async () => {
+  const output = 'server-generated-client:prisma';
+  await withDependencyRefreshLock({ installDir, env, signal, output, isRequired: repairPublication ? undefined : async () => {
     try { await invoke(true, env); return false; } catch { signal?.throwIfAborted(); return true; }
   } }, async ({ lockPath, owner }) => {
     const writerEnv = resolveLockedInstallEnv(env, { lockPath, owner });
@@ -461,7 +462,7 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
     // Generation replaces client files, not dependency packages. Loaded servers
     // keep their client. The publication owner keeps this named server output
     // separate from the dependency generation consumed by Expo.
-    await markDependencyMutation({ installDir, env, output: 'server-generated-client:prisma' });
+    await markDependencyMutation({ installDir, env, output });
     await invoke(false, writerEnv);
   });
 }

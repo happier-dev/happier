@@ -129,15 +129,28 @@ export async function readVoiceUnsettledRowsInTx(tx: Tx, accountId: string, peri
     const rows = await tx.$queryRaw<Array<{
         id: string; expiresAt: Date | bigint | number | string; createdAt: Date | bigint | number | string;
         grantedBy: string; periodKey: string;
+        providerId: string | null; purpose: string;
+        claimedAt: Date | bigint | number | string | null;
+        providerConversationId: string | null;
+        endedAt: Date | bigint | number | string | null;
+        lastHeartbeatAt: Date | bigint | number | string | null;
         monthlySeconds: Numeric; packSeconds: Numeric;
     }>>(sql.sql`
         SELECT lease.${id('id')}, lease.${id('expiresAt')}, lease.${id('createdAt')},
             lease.${id('grantedBy')}, lease.${id('periodKey')},
+            lease.${id('providerId')}, lease.${id('purpose')},
+            lease.${id('claimedAt')}, lease.${id('providerConversationId')},
+            lease.${id('endedAt')}, lease.${id('lastHeartbeatAt')},
             ${charge.monthly} AS ${id('monthlySeconds')}, ${charge.pack} AS ${id('packSeconds')}
         ${unsettledScopeSql(sql.sql`${accountId}`, period, now, false)}
     `);
     return rows.map(row => ({ id: row.id, expiresAt: storedDateTimestamp(row.expiresAt),
         createdAt: new Date(storedDateTimestamp(row.createdAt)), grantedBy: row.grantedBy,
-        periodKey: row.periodKey, monthlySeconds: Number(row.monthlySeconds ?? 0),
+        periodKey: row.periodKey, providerId: row.providerId, purpose: row.purpose,
+        claimedAt: row.claimedAt === null ? null : storedDateTimestamp(row.claimedAt),
+        providerConversationId: row.providerConversationId,
+        endedAt: row.endedAt === null ? null : storedDateTimestamp(row.endedAt),
+        lastHeartbeatAt: row.lastHeartbeatAt === null ? null : storedDateTimestamp(row.lastHeartbeatAt),
+        monthlySeconds: Number(row.monthlySeconds ?? 0),
         packSeconds: Number(row.packSeconds ?? 0) }));
 }

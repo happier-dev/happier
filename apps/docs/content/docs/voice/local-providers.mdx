@@ -289,9 +289,14 @@ This is the main output test for:
 
 Local Voice follows the shared **Spoken replies** setting: Automatic, Always or Off. If you turned the earlier Auto-speak switch off, Local stays silent until you choose.
 
-### Barge-in
+### Interrupt by speaking
 
-If enabled, starting a new turn can interrupt current speech playback so you do not need to wait for the previous spoken reply to finish.
+If enabled, talking over a reply stops it, and what you say becomes your next turn. Short acknowledgements such as
+"mhm" don't stop the reply. In the web and desktop app this works with every recognizer. With hands-free off, finish
+your words with **Send**.
+
+On phones it needs speech recognition on this device or a Happier speech model that listens live. With a recognizer that
+hears a whole utterance at once, such as a cloud service, choose **Interrupt** to stop the reply instead.
 
 ### Network timeout
 
@@ -506,8 +511,8 @@ Streaming Voice conversations and native-device recognition retain **Zipformer E
 (June 2023, chunk-16/left-128, int8), about 72.7 MB including notices.
 **Zipformer English Compact** is also available for English recognition.
 When conversations run speech on your computer, you can also choose a model that hears a whole
-utterance at once, such as Parakeet v3. It works without hands-free: you end each turn yourself,
-and the finished recording is then turned into text on that computer. Choosing one in the web or
+utterance at once, such as Parakeet v3. What you said is turned into text on that computer once your turn ends: after a pause
+with hands-free on, or when you choose Send. Choosing one in the web or
 desktop app sets **Local neural execution** to **On a machine**, because a phone can't run these
 models itself.
 Zipformer English stays selectable as a smaller Dictation option. Existing Zipformer English setups,

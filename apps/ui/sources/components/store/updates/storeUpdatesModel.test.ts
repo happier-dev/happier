@@ -347,19 +347,18 @@ describe('buildStoreUpdates', () => {
 });
 
 describe('describeUncheckedSources', () => {
-  it('names a labelled failing source once, leaves an unlabeled one unnamed, and never invents a name', () => {
+  it('names a titled failing source once and never shows the id of a source', () => {
     const failed = { state: 'unchecked' as const, reason: { state: 'unreachable' as const } };
     const results: RegistryUpdateCheckResultV1['results'] = [
       { kind: 'skill', key: 'a', upstream: failed, sourceId: 'registry:skills', sourceTitle: 'skills.sh' },
       { kind: 'skill', key: 'b', upstream: failed, sourceId: 'registry:skills', sourceTitle: 'skills.sh' },
-      { kind: 'mcpServer', key: 'c', upstream: failed, sourceId: 'registry:custom' },
+      { kind: 'mcpServer', key: 'c', upstream: failed, sourceId: 'marketplace:23783e87b620' },
       { kind: 'agent', key: 'd', upstream: failed },
     ];
     const lines = describeUncheckedSources(results);
-    expect(lines).toHaveLength(3);
-    expect(lines[0]).toMatch(/^skills\.sh · \S/);
-    expect(lines[1]).toMatch(/^registry:custom · \S/);
-    expect(lines[2]).not.toContain(' · ');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('skills.sh');
+    expect(lines.join()).not.toContain('marketplace:');
   });
 });
 

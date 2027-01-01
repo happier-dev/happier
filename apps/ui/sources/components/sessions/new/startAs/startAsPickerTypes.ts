@@ -1,20 +1,21 @@
 import type * as React from 'react';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
+import type { ApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import type { ManagedDefaultDecision } from '@happier-dev/protocol/teams/managedDefaults';
 import type { SessionStartProvenanceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 
 import type { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
 import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionStartAccount } from './sessionStartAccount';
 
 /** What a new Session starts as: a Preset (Code and Work included), a Role, or a Crew. */
 export type StartAsKind = 'preset' | 'role' | 'crew';
 
 /** The glyph a Preset or Role draws in its row and on the composer's chip. A Crew draws its own mark. */
 export const START_AS_ICONS = {
-    defaultPreset: 'code',
-    preset: 'sliders-horizontal',
-    role: 'user-circle',
+    role: 'person',
 } as const satisfies Readonly<Record<string, IconName>>;
 
 export type StartAsChoice = Readonly<{ kind: StartAsKind; id: string }>;
@@ -28,7 +29,11 @@ export type StartAsFact = Readonly<{
     full?: string;
     /** Where the value comes from, in words; absent when nothing recorded it. */
     source?: string;
+    /** The person chose it for this start. */
+    chosenHere?: boolean;
     glyph?: React.ReactNode;
+    /** The account this line names; what is left of its plan follows it while this launch has read that. */
+    usageOf?: Readonly<{ account: NonNullable<SessionStartAccount['usageRef']>; serverId: string | null | undefined; modelId: string | null }>;
 }>;
 
 /** The folder a start works in, as its owner holds it; the lines show its Project's name. */
@@ -38,7 +43,12 @@ export type StartAsFolder = Readonly<{ path: string; homeDir?: string; machineId
 export type NewSessionStartSetup = Readonly<{
     agent: string | null;
     model: string | null;
-    permission: string;
+    /** The Agent's own permission mode, where it says more than how much the Agent asks. */
+    permission: string | null;
+    /** How much the Agent asks, and who decided it. */
+    involvement: Readonly<{ value: ApprovalInvolvementV1 | 'own_rules'; source?: ManagedDefaultDecision<unknown>['source'] }>;
+    /** What the model runs through; null for the Agent's own sign-in. */
+    account: SessionStartAccount | null;
     provenance: SessionStartProvenanceV1 | null;
 }>;
 
@@ -49,6 +59,8 @@ export type StartAsDetails = Readonly<{
     sections: ReadonlyArray<Readonly<{ id: string; title?: string; content: React.ReactNode }>>;
     /** The facts this row sets itself; the composer's own facts with the same ids are not repeated under it. */
     setsFactIds?: ReadonlyArray<string>;
+    /** A Preset of your own: what it sets leads one list, "It starts with", before the composer's other facts. */
+    startsWith?: ReadonlyArray<StartAsFact>;
 }>;
 
 /**

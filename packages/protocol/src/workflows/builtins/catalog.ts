@@ -4,7 +4,7 @@ import type { DiscussionRoundOutcomeV1 } from '../../discussions/models.js';
 import type { WorkflowAcceptedSnapshotV1 } from '../workflowDefinitionV1.js';
 import type { WorkflowDiscussionRoundBindingV1 } from '../workflowDiscussionRoundV1.js';
 import { OPEN_A_PULL_REQUEST_WORKFLOW_V1 } from './openAPullRequest.js';
-import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from './planWithAPanel.js';
+import { PLAN_WITH_A_PANEL_BUILTIN_ID, PLAN_WITH_A_PANEL_WORKFLOW_V1 } from './planWithAPanel.js';
 import { IMPROVE_THROUGH_EXPERIMENTS_BUILTIN_ID, IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } from './improveThroughExperiments.js';
 import { KEEP_GOING_WORKFLOW_V1 } from './keepGoing.js';
 import { REVIEW_AND_CONVERGE_BUILTIN_ID, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './reviewAndConverge.js';
@@ -55,7 +55,7 @@ export const BUILTIN_WORKFLOW_CATALOG_V1 = Object.freeze([
     titleKey: 'workflows.builtins.reviewAndConverge.title',
     descriptionKey: 'workflows.builtins.reviewAndConverge.description', purpose: 'review', icon: 'shield-check', requiresOriginSession: false,
     definition: REVIEW_AND_CONVERGE_WORKFLOW_V1 },
-  { id: 'builtin:plan-with-a-panel', version: 1,
+  { id: PLAN_WITH_A_PANEL_BUILTIN_ID, version: 1,
     titleKey: 'workflows.builtins.planWithAPanel.title',
     descriptionKey: 'workflows.builtins.planWithAPanel.description', purpose: 'plan', icon: 'list-checks', requiresOriginSession: false,
     definition: PLAN_WITH_A_PANEL_WORKFLOW_V1 },

@@ -387,7 +387,7 @@ if (args[0] === 'daemon' && args[1] === 'status') console.log('daemon: stopped')
     const res = await runHstack(['stack', 'daemon', fixture.stackName, action, '--json'], { env });
     assert.notEqual(res.code, 0, `${action} must fail\n${res.stdout}\n${res.stderr}`);
     assert.ok(res.stdout.includes('{'), `expected command JSON\n${res.stdout}\n${res.stderr}`);
-    const result = JSON.parse(res.stdout.slice(res.stdout.lastIndexOf('\n{') + 1));
+    const result = JSON.parse(res.stdout);
     assert.equal(result.ok, false);
     assert.equal(result.error, 'daemon_start_failed');
     assert.match(result.reason, /fixture daemon startup rejected/);
@@ -418,7 +418,7 @@ if (args[0] === 'daemon' && args[1] === 'status') console.log('daemon: stopped')
   };
   const res = await runHstack(['stack', 'daemon', fixture.stackName, 'start', '--json'], { env });
   assert.notEqual(res.code, 0, res.stdout + res.stderr);
-  const result = JSON.parse(res.stdout.slice(res.stdout.lastIndexOf('\n{') + 1));
+  const result = JSON.parse(res.stdout);
   assert.equal(result.ok, false);
   assert.equal(result.error, 'daemon_start_failed');
   assert.match(result.reason, /readiness.*deadline|deadline.*readiness/i);
@@ -887,7 +887,7 @@ test('named recovery sign-in is usable by daemon start with URL-scoped credentia
   try {
     const start = await runHstack(['stack', 'daemon', fixture.stackName, 'start', '--source', `--identity=${identity}`, '--json'], { env });
     assertExitOk(start, `daemon start with the login credential in ${scope.activeServerId}`);
-    const result = JSON.parse(start.stdout.slice(start.stdout.lastIndexOf('\n{') + 1));
+    const result = JSON.parse(start.stdout);
     assert.equal(result.ok, true);
     assert.match(result.status, /daemon: running/);
   } finally {

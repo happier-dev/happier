@@ -110,7 +110,7 @@ describe('Computer viewer source admission through the existing stream mint', ()
             payload: { version: 1, machineId, installationId: 'installation', accountId: 'machine-owner',
                 liveStreamSourceAdmission: { homeServerIdentityId: home.id, actorAccountId: home.accountId,
                     streamFamily: 'screen', sourceId, sourceOccurrenceId: 'registered-occurrence' } },
-            proof: { version: 1, algorithm: 'ed25519', signature: Buffer.from(new Uint8Array(64).fill(4)).toString('base64url') },
+            proof: { version: 1, algorithm: 'ml-dsa-65', signature: Buffer.from(new Uint8Array(3309).fill(4)).toString('base64url') },
         });
         let mintedBody: unknown;
         network.setRpcResponder(async request => {
@@ -139,7 +139,7 @@ describe('Computer viewer source admission through the existing stream mint', ()
                     viewerCodecs: ['image.frame.v1'], iat: 1, exp: 2, aud: MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1,
                     ...(role !== 'owner' ? { viewerAccountId: home.accountId, sourceMachineInstallationId: 'installation',
                         personalSourceAdmission: sourceAdmission.payload.liveStreamSourceAdmission } : {}),
-                }, signature: { keyId: 'server-key', alg: 'Ed25519', valueBase64Url: 'signedbyserver' } } });
+                }, signature: { keyId: 'server-key', alg: 'ml-dsa-65', valueBase64Url: 'signedbyserver' } } });
             }
             return null;
         });
@@ -191,7 +191,7 @@ describe('Computer viewer source admission through the existing stream mint', ()
                 ...(version === 2 ? { viewerAccountId: home.accountId, sourceMachineInstallationId: 'installation',
                     personalSourceAdmission: { homeServerIdentityId: home.id, actorAccountId: home.accountId,
                         streamFamily: 'screen', sourceId: 'opaque-source', sourceOccurrenceId: 'registered-occurrence' } } : {}) },
-                signature: { keyId: 'server-key', alg: 'Ed25519', valueBase64Url: 'signedbyserver' } },
+                signature: { keyId: 'server-key', alg: 'ml-dsa-65', valueBase64Url: 'signedbyserver' } },
         });
         let observedMethod: string | null = null;
         network.setRpcResponder(async request => {

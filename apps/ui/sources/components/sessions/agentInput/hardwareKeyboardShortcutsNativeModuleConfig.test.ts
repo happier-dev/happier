@@ -224,7 +224,7 @@ describe('happier hardware keyboard shortcuts local Expo module config', () => {
         const fixture = readFileSync(join(process.cwd(), 'tools/plugins/fixtures/expo55/AppDelegate.swift'), 'utf8');
         const transformed = hardwareKeyboardShortcutsPlugin.addSwiftPressesBegan(fixture);
 
-        expect(transformed).toContain('import HappierHardwareKeyboardShortcuts');
+        expect(transformed).toMatch(/^internal import HappierHardwareKeyboardShortcuts$/m);
         expect(transformed).toMatch(/class AppDelegate: ExpoAppDelegate \{\s+override func pressesBegan[^\n]*\n\s+HappierHardwareKeyboardShortcutsModule.observeUnhandledPresses\(presses\)\s+super.pressesBegan\(presses, with: event\)/);
         expect(hardwareKeyboardShortcutsPlugin.addSwiftPressesBegan(transformed)).toBe(transformed);
     });

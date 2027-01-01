@@ -12,6 +12,7 @@ import { useMeasuredNearViewport, type NearViewportTracker } from '@/components/
 import { HubAttentionSection } from './HubAttentionSection';
 import { useHasHomeArrived } from './homeArrival';
 import { HomeCompletedBots } from './HomeCompletedBots';
+import { HomeMorningBrief } from './HomeMorningBrief';
 import { HomeWaitingDates } from './HomeWaitingDates';
 import { HubComposerSection, type HubComposerSuggestionsPresentation } from './composer/HubComposerSection';
 import { HubSetupSection } from './HubSetupSection';
@@ -92,7 +93,8 @@ export const HOME_HUB_BUILTIN_SECTIONS: readonly HomeHubBuiltinSection[] = Objec
         ...builtin('attention'),
         icon: 'bell',
         description: () => t('homeIndex.attentionDescription'),
-        render: ({ menu }) => <HubAttentionSection menu={menu} />,
+        // The person's own brief follows what needs them, wherever that stands.
+        render: ({ menu }) => <><HubAttentionSection menu={menu} /><HomeMorningBrief /></>,
     },
     {
         ...builtin('reviews'),

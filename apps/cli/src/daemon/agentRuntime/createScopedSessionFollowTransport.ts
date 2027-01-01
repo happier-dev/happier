@@ -7,7 +7,10 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { decodeBase64 } from '@/api/encryption';
 import { readKeptScopedSession, readScopedSessionRequester } from '@/daemon/sessionRegistry';
 import { openRestrictedDaemonSession } from '@/daemon/spawn/resolveRestrictedDaemonSessionAttach';
-import { readScopedSessionHomeAuthority } from '@/daemon/spawn/scopedSessionHomeCalls';
+import { readScopedSessionDiscussionKey } from '@/daemon/spawn/readScopedSessionDiscussionKey';
+import { addScopedSessionHomeCallProof, readScopedSessionHomeAuthority } from '@/daemon/spawn/scopedSessionHomeCalls';
+import type { ScopedDiscussionReceiver } from '@/agent/runtime/session/follow/discussionFollowInput';
+import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { resolveSessionTransportContextFromMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -41,7 +44,7 @@ async function readScopedFollowReceiver(home: ScopedFollowHome, sessionId: strin
   const signed = await readScopedSessionHomeAuthority(home, requester);
   if (!signed) return null;
   const { binding } = signed.authorization;
-  if (binding.accountId === binding.custodianAccountId || binding.accountEncryptionMode !== 'e2ee') return null;
+  if (binding.accountId === binding.custodianAccountId) return null;
   return { destination, requester, ...signed, binding };
 }
 
@@ -57,7 +60,48 @@ export async function readScopedSessionFollowObservations(input: Readonly<{
       installationId: binding.installationId, reason: 'receiver-recovery', signal, authorizeRequest: authority.authorizeRequest }));
   if (!observed?.ok || observed.target.homeId !== binding.serverIdentityId || observed.target.accountId !== binding.accountId
     || observed.target.machineId !== binding.machineId || observed.target.installationId !== binding.installationId) return null;
-  return observed;
+  // Another Session's updates come here with that Session's key; a plain person's Sessions carry none for this.
+  return binding.accountEncryptionMode === 'e2ee' ? observed
+    : { ...observed, observations: observed.observations.filter(observation => 'source' in observation) };
+}
+
+/** How this computer brings a Discussion's questions into a scoped Session: it reads as that Session, with the key its start brought for an encrypted person. */
+export async function openScopedDiscussionReceiver(input: Readonly<{
+  destinationSessionId: string;
+  home: ScopedFollowHome;
+  machineAdmissionTransport: MachineAdmission;
+  signal: AbortSignal;
+  resolveServerFeaturesSnapshot: Parameters<typeof createDiscussionActionDeps>[0]['resolveServerFeaturesSnapshot'];
+}>): Promise<ScopedDiscussionReceiver | null> {
+  const { destinationSessionId: sessionId, home } = input;
+  const receiver = await readScopedFollowReceiver(home, sessionId);
+  if (!receiver || !await addScopedSessionHomeCallProof(home, sessionId, receiver.requester)) return null;
+  const { accountId, accountEncryptionMode } = receiver.binding;
+  return { accountId, send: params => sendToScopedReceiver(receiver, input, params), discussionAction: createDiscussionActionDeps({
+    credentials: { token: home.token, encryption: null },
+    signedSession: { sessionId, accountId, encryptionMode: accountEncryptionMode === 'plain' ? 'plain' : 'e2ee',
+      readDiscussionKey: (discussionId, signal) => readScopedSessionDiscussionKey(home, sessionId, receiver.requester, discussionId, signal ?? input.signal) },
+    serverId: home.serverId, serverHttpBaseUrl: home.serverHttpBaseUrl,
+    resolveServerFeaturesSnapshot: input.resolveServerFeaturesSnapshot }).discussionAction! };
+}
+
+/** The Home signed this Session's start, so its input goes in under that start and the Session's own key. */
+async function sendToScopedReceiver(receiver: NonNullable<Awaited<ReturnType<typeof readScopedFollowReceiver>>>,
+  input: Readonly<{ home: ScopedFollowHome; machineAdmissionTransport: MachineAdmission; signal: AbortSignal }>,
+  params: Parameters<typeof sendSessionMessage>[0]) {
+  const { destination, requester, authorization, authority, binding } = receiver;
+  const target = await openRestrictedDaemonSession({ sessionId: destination.sessionId, binding, authority,
+    token: input.home.token, sessionKeyDigest: requester.sessionKeyDigest, signal: input.signal });
+  if (!target) return null;
+  try {
+    return await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => sendSessionMessage({
+      ...params, signedStartSession: target, callerInputAuthorization: authorization, targetMachineId: binding.machineId,
+      targetRunsHere: { stoppedByPerson: destination.personStoppedAt !== undefined },
+      machineAdmissionTransport: input.machineAdmissionTransport,
+    }));
+  } finally {
+    if (target.material.mode === 'e2ee') target.material.dataEncryptionKey.fill(0);
+  }
 }
 
 export function createScopedSessionFollowTransport(input: Readonly<{
@@ -69,8 +113,8 @@ export function createScopedSessionFollowTransport(input: Readonly<{
   const { home, signal } = input;
   return async (destinationSessionId: string) => {
     const receiver = await readScopedFollowReceiver(home, destinationSessionId);
-    if (!receiver || receiver.binding.accountId !== input.accountId) return null;
-    const { destination, requester, authorization, authority, binding } = receiver;
+    if (!receiver || receiver.binding.accountId !== input.accountId || receiver.binding.accountEncryptionMode !== 'e2ee') return null;
+    const { requester, binding } = receiver;
     return {
       async readSource(sourceSessionId: string, observations: readonly SessionFollowSessionPendingObservationV1[]) {
         const kept = await readScopedSessionRequester(sourceSessionId);
@@ -129,20 +173,7 @@ export function createScopedSessionFollowTransport(input: Readonly<{
           key?.fill(0);
         }
       },
-      async send(params: Parameters<typeof sendSessionMessage>[0]) {
-        const target = await openRestrictedDaemonSession({ sessionId: destinationSessionId, binding, authority,
-          token: home.token, sessionKeyDigest: requester.sessionKeyDigest, signal });
-        if (target?.material.mode !== 'e2ee') return null;
-        try {
-          return await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => sendSessionMessage({
-            ...params, signedStartSession: target, callerInputAuthorization: authorization, targetMachineId: binding.machineId,
-            targetRunsHere: { stoppedByPerson: destination.personStoppedAt !== undefined },
-            machineAdmissionTransport: input.machineAdmissionTransport,
-          }));
-        } finally {
-          target.material.dataEncryptionKey.fill(0);
-        }
-      },
+      send: (params: Parameters<typeof sendSessionMessage>[0]) => sendToScopedReceiver(receiver, input, params),
     };
   };
 }

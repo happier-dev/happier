@@ -45,6 +45,15 @@ describe('classifyHappyProcess', () => {
     expect(classifyHappyProcess({ ...process, cmd: `${runtime} /repo/apps/other/src/index.mjs opencode` })).toBeNull();
   });
 
+  it('identifies an installed SEA terminal process from its executable rather than argv0', () => {
+    const process = { pid: 123, name: 'node-MainThread', cmd: 'happier claude' };
+
+    expect(classifyHappyProcess({ ...process, executablePath: '/opt/happier/cli/versions/0.3.0/happier' }))
+      .toMatchObject({ type: 'user-session' });
+    expect(classifyHappyProcess({ ...process, executablePath: '/usr/bin/node' })).toBeNull();
+    expect(classifyHappyProcess(process)).toBeNull();
+  });
+
   it.each(['/repo/apps/other/src/index.mjs', '/repo/apps/cli/src/index.mjs.extra'])('rejects unrelated built entrypoints %s', entrypoint => {
     expect(classifyHappyProcess({ pid: 123, name: 'node', cmd: `node ${entrypoint} --started-by daemon` })).toBeNull();
   });

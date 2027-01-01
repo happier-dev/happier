@@ -191,7 +191,7 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
                         : undefined}
                     title={view.pool.name}
                     // A pool's mark is the one its draft carries, beside every other row's mark.
-                    icon={(
+                    icon={rail ? <Icon name="stack" color={theme.colors.text.secondary} /> : (
                         <HappierCollectionListMark rowRole="catalogRow">
                             <Icon name="stack" size={20} color={theme.colors.text.secondary} />
                         </HappierCollectionListMark>

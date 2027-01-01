@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SessionWorkEventV1 } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 
-import { readCompletedQuestionAnswer } from '@/activity/history/projectDecisionHistory';
+import { readCompletedQuestionAnswer } from '@happier-dev/session-core/pending';
 import { useKnownAccountActor } from '@/components/account/useKnownAccountActor';
 import { useWorkStops } from '@/components/sessions/work/workStops';
 import { isRecord } from '@/components/tools/renderers/workflow/askUserQuestionContent';
@@ -31,7 +31,7 @@ const NAME_MARK = 0xe000;
  * The answer's words, read from the helper's own Session: whoever can't open that one sees only that it was answered.
  * One answer is said in the line; several stay behind the link.
  */
-function useRecordedAnswer(event: SessionWorkEventV1, serverId: string | null): string | null {
+function useRecordedAnswer(event: SessionWorkEventV1, serverId: string | null, at: number): string | null {
     const requestId = event.kind === 'answered' ? event.requestId : undefined;
     const helperId = requestId ? event.helpers[0]?.sessionId ?? '' : '';
     const completion = useSessionSelector(helperId, serverId, session => session && requestId
@@ -39,10 +39,11 @@ function useRecordedAnswer(event: SessionWorkEventV1, serverId: string | null): 
     // The hydration owner reads only a helper that isn't here yet, or only from a list.
     useHydrateSession(completion === undefined ? helperId : '', 'session-work-event.answer', { serverId: serverId ?? undefined, hydrateMessages: false, includeTurnsProjection: false });
     return React.useMemo(() => {
-        if (!isRecord(completion)) return null;
+        // A helper may ask again under the same number: what it asked after this line isn't what the line is about.
+        if (!isRecord(completion) || (typeof completion.createdAt === 'number' && completion.createdAt > at)) return null;
         const answers = Object.values(readCompletedQuestionAnswer(completion as Completion).described ?? {}).filter(Boolean);
         return answers.length === 1 ? answers[0]!.replace(/\s+/gu, ' ').trim() : null;
-    }, [completion]);
+    }, [completion, at]);
 }
 
 /** What a person did with the helpers, in the chat with their lead. */
@@ -54,7 +55,7 @@ export function SessionWorkEventRow(props: Readonly<{ event: SessionWorkEventV1;
     const { actor, viewerScope } = useKnownAccountActor(serverId, event.accountId);
     const who = viewerScope?.accountId === event.accountId ? null
         : actor ? resolveAccountActorPresentation(actor, viewerScope).name : resolveUnknownAccountActorName('value');
-    const answer = useRecordedAnswer(event, serverId);
+    const answer = useRecordedAnswer(event, serverId, at);
     const { standstill } = useWorkStops();
     const silent = event.kind === 'stopped_all' && standstill && at >= standstill.stoppedAtMs ? standstill.silent : [];
     const words = stepInTranslations[getPreferredLanguage()].event;

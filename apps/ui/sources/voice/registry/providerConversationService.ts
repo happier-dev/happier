@@ -1,5 +1,6 @@
 import type { VoiceProviderConversationService } from '@happier-dev/plugin-sdk/voice/client';
 
+import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { VoiceProviderConversationReference, VoiceProviderConversationState } from '@/voice/persistence/voiceProviderConversationMetadata';
 import { VOICE_PROVIDER_CONVERSATION_RETENTION_MS } from '@/voice/persistence/voiceProviderConversationRetention';
 
@@ -21,6 +22,7 @@ type ConversationAttemptOptions = Readonly<{
 export type ProviderConversationServiceFactory = Readonly<{
   createAttempt(
     conversationSessionId: string,
+    accountLifetime: ServerAccountScopeLifetime,
     options?: ConversationAttemptOptions,
   ): VoiceProviderConversationService;
 }>;
@@ -36,15 +38,15 @@ function normalizeConversationId(value: string | null): string | null {
  * attempt fencing. Provider leaves never receive app session storage access.
  */
 export function createProviderConversationServiceFactory(input: Readonly<{
-  read(conversationSessionId: string): Promise<VoiceProviderConversationState | null>;
-  write(state: VoiceProviderConversationReference | null, conversationSessionId: string): Promise<void>;
+  read(conversationSessionId: string, accountLifetime: ServerAccountScopeLifetime): Promise<VoiceProviderConversationState | null>;
+  write(state: VoiceProviderConversationReference | null, conversationSessionId: string, accountLifetime: ServerAccountScopeLifetime): Promise<void>;
   now?: () => number;
 }>): ProviderConversationServiceFactory {
   const sessions = new Map<string, ProviderConversationSession>();
   let nextAttemptEpoch = 0;
 
-  const getSession = (conversationSessionId: string): ProviderConversationSession => {
-    const existing = sessions.get(conversationSessionId);
+  const getSession = (key: string): ProviderConversationSession => {
+    const existing = sessions.get(key);
     if (existing) return existing;
     const created: ProviderConversationSession = {
       mutationTail: Promise.resolve(),
@@ -53,7 +55,7 @@ export function createProviderConversationServiceFactory(input: Readonly<{
       forgetDurable: false,
       forgetPromise: null,
     };
-    sessions.set(conversationSessionId, created);
+    sessions.set(key, created);
     return created;
   };
   const enqueue = <T>(
@@ -68,9 +70,10 @@ export function createProviderConversationServiceFactory(input: Readonly<{
   return Object.freeze({
     createAttempt(
       conversationSessionId: string,
+      accountLifetime: ServerAccountScopeLifetime,
       options?: ConversationAttemptOptions,
     ): VoiceProviderConversationService {
-      const session = getSession(conversationSessionId);
+      const session = getSession(serverAccountScopedResourceKey(accountLifetime.scope, conversationSessionId));
       const attemptEpoch = ++nextAttemptEpoch;
       session.activeAttemptEpoch = attemptEpoch;
       session.forgotten = false;
@@ -87,14 +90,14 @@ export function createProviderConversationServiceFactory(input: Readonly<{
             if (!isCurrent() || session.forgotten) return null;
             const admitted = await readAdmission();
             if (!admitted) return null;
-            const state = await input.read(conversationSessionId);
+            const state = await input.read(conversationSessionId, accountLifetime);
             if (state?.transcriptEpoch !== admitted.transcriptEpoch || state.credentialIdentity !== admitted.credentialIdentity
               || options?.canResume?.(state.attemptId) === false) return null;
             const conversationId = normalizeConversationId(state?.conversationId ?? null);
             if (!isCurrent() || session.forgotten || !conversationId || !state) return null;
             const now = input.now?.() ?? Date.now();
             if (now - state.updatedAt >= VOICE_PROVIDER_CONVERSATION_RETENTION_MS) {
-              await input.write(null, conversationSessionId);
+              await input.write(null, conversationSessionId, accountLifetime);
               return null;
             }
             return isCurrent() && !session.forgotten ? conversationId : null;
@@ -107,7 +110,7 @@ export function createProviderConversationServiceFactory(input: Readonly<{
           await enqueue(session, async () => {
             const admitted = await readAdmission();
             if (!admitted || !isCurrent() || session.forgotten) return;
-            await input.write({ conversationId: normalized, ...admitted }, conversationSessionId);
+            await input.write({ conversationId: normalized, ...admitted }, conversationSessionId, accountLifetime);
           });
         },
         async forget(): Promise<void> {
@@ -119,7 +122,7 @@ export function createProviderConversationServiceFactory(input: Readonly<{
             if (options?.writeForgottenState) {
               await options.writeForgottenState();
             } else {
-              await input.write(null, conversationSessionId);
+              await input.write(null, conversationSessionId, accountLifetime);
             }
             if (isCurrent()) session.forgetDurable = true;
           });
@@ -145,10 +148,12 @@ export function getProviderConversationServiceFactory(
     readProviderConversationState?(input: Readonly<{
       providerId: string;
       conversationSessionId: string;
+      accountLifetime: ServerAccountScopeLifetime;
     }>): Promise<VoiceProviderConversationState | null>;
     writeProviderConversationState?(input: Readonly<{
       providerId: string;
       conversationSessionId: string;
+      accountLifetime: ServerAccountScopeLifetime;
       state: VoiceProviderConversationReference | null;
     }>): Promise<void>;
   }>,
@@ -172,14 +177,15 @@ export function getProviderConversationServiceFactory(
   const existing = byProvider.get(providerId);
   if (existing) return existing;
   const created = createProviderConversationServiceFactory({
-    async read(conversationSessionId) {
+    async read(conversationSessionId, accountLifetime) {
       return (await readProviderConversationState({
         providerId,
         conversationSessionId,
+        accountLifetime,
       })) ?? null;
     },
-    async write(state, conversationSessionId) {
-      await writeProviderConversationState({ providerId, conversationSessionId, state });
+    async write(state, conversationSessionId, accountLifetime) {
+      await writeProviderConversationState({ providerId, conversationSessionId, accountLifetime, state });
     },
   });
   byProvider.set(providerId, created);

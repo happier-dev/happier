@@ -457,6 +457,7 @@ describe('machine launch readiness', () => {
     });
 
     it('gives the composer the refusal the picker shows for a reachable Machine, and none for one it can start on', async () => {
+        const { describeMachineDestinationEligibility } = await import('../../components/machineSelection/buildMachineDestinationModel');
         const home = await network.addHome('https://start-refusal.example.test', 'start-refusal-owner');
         const machine = createMachineFixture({ id: 'run-only', active: true, activeAt: Date.now(), access: {
             custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'run_only' } });
@@ -471,7 +472,8 @@ describe('machine launch readiness', () => {
         }));
         try {
             expect(hook.getCurrent().selectedMachineOnline).toBe(true);
-            expect(hook.getCurrent().selectedMachineStartRefusal).toBe('machines.destinations.runOnly');
+            expect(hook.getCurrent().selectedMachineStartRefusal)
+                .toBe(describeMachineDestinationEligibility({ eligible: false, reason: 'run_only' }, machine));
             selected = { ...machine, access: { ...machine.access!, sessionStart: undefined } };
             await hook.rerender();
             expect(hook.getCurrent().selectedMachineStartRefusal).toBeUndefined();

@@ -177,9 +177,9 @@ it.each(['none', 'retry', 'new_invitation'] as const)('reaches the admitted prof
         focusStorage?.mockRestore();
     }
 });
-const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), params: {} as Record<string, string> }));
+const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), params: {} as Record<string, string> }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    router: { push: navigation.push, replace: navigation.replace },
+    router: { push: navigation.push, replace: navigation.replace, dismissTo: navigation.dismissTo },
     params: () => navigation.params,
 }).module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -578,5 +578,5 @@ it.each([
         expect(home.requestsFor('/v1/auth/entry').filter((request) => request.token === accountToken)).toHaveLength(2);
     }
     await screen.pressByTestIdAsync('team-auth-entry-unavailable-secondary-action');
-    expect(navigation.replace).toHaveBeenCalledWith('/');
+    expect(navigation.dismissTo).toHaveBeenCalledWith('/');
 });

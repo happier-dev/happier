@@ -136,19 +136,26 @@ export function BoardCardMark(props: Readonly<{ card: BoardCard }>) {
 }
 
 export function shownBoardCardWord(card: BoardCard, showStatusWord?: boolean): string | null {
-    if (card.availability === 'not_loaded'
-        || ((showStatusWord === false || (card.ref.kind === 'workflow' && card.availability === 'ready'))
-            && card.status.tone === 'neutral')) return null;
+    if (card.availability === 'not_loaded') return null;
+    if (card.ref.kind === 'task' && card.status.state === 'stopped') return card.status.word;
+    if ((showStatusWord === false || (card.ref.kind === 'workflow' && card.availability === 'ready'))
+        && card.status.tone === 'neutral') return null;
     return card.status.word;
 }
 
 export function BoardCardStatus(props: Readonly<{ card: BoardCard; showStatusWord?: boolean }>) {
     const { card } = props;
+    const { theme } = useUnistyles();
     const grouped = props.showStatusWord === false;
     const word = shownBoardCardWord(card, props.showStatusWord);
     if (word === null) return null;
-    return <Text testID={`board-card:${card.key}:${grouped ? 'needs' : 'word'}`}
+    const label = <Text testID={`board-card:${card.key}:${grouped ? 'needs' : 'word'}`}
         style={[styles.word, workStatusWordStyle(card.status.tone)]}>{word}</Text>;
+    if (card.ref.kind !== 'task' || card.status.state !== 'stopped') return label;
+    return <View style={styles.statusWithMark}>
+        <Icon name="stop" size={12} color={theme.colors.text.secondary} />
+        {label}
+    </View>;
 }
 
 /** Domain context stays live only while its rendered card demands it. */
@@ -340,6 +347,7 @@ export const BoardCardView = React.memo(function BoardCardView(props: Readonly<{
 });
 
 const styles = StyleSheet.create((theme) => ({
+    statusWithMark: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     lifted: shadowLevelStyle(theme.colors.shadowLevels[4]),
     // Retain the current loading-line geometry within the live domain body.
     titleSkeleton: {

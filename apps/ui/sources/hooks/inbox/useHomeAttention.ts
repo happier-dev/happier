@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
+import { readAccountNoticeReminderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { shallow } from 'zustand/shallow';
 
 import { setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
@@ -19,6 +20,9 @@ import { useSession, useSessionListRowSelector } from '@/sync/store/hooks';
 import { readSessionRecordingVisibility, subscribeSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 
+import { readWayToHelp } from '@/components/sessions/ways/wayToHelp';
+import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+import { usePublishedInboxAccountNotices } from './useInboxArtifactSource';
 import { useInboxSessionNeedsYou, useSharedInboxSummary } from './useInboxSummary';
 import { useHomeAttentionCandidates, type BoundHomeQuestion } from './useHomeAttentionCandidates';
 import { useQuickQuestionAnswer, type QuickQuestionAnswerPhase } from './useQuickQuestionAnswer';
@@ -31,6 +35,8 @@ export type HomeAttentionQuestion = HomeQuestionFacts & ReturnType<typeof useQui
 
 export type HomeAttention = Readonly<{
     question: HomeAttentionQuestion | null;
+    /** A way to help, while no question waits. */
+    way: Readonly<{ entry: AccountNoticeArtifact; serverId: string }> | null;
     otherCount: number | null;
     incomplete: boolean;
 }>;
@@ -120,11 +126,20 @@ export function useHomeAttention(presented = true): HomeAttention {
                 'prompt', selected.request.source, occurrence(selected));
         },
     } : null;
+    const notices = usePublishedInboxAccountNotices(visible);
+    const suggested = React.useMemo(() => notices && readFirstWayToHelp(notices, Date.now()), [notices]);
+    const way = visible && question === null ? suggested : null;
     return {
-        question,
-        otherCount: needsYouCount === null ? null : Math.max(0, needsYouCount - Number(question !== null && countedQuestion)),
+        question, way,
+        otherCount: needsYouCount === null ? null : Math.max(0, needsYouCount - Number(question !== null && countedQuestion || way !== null)),
         incomplete: needsYouCount === null || incomplete,
     };
 }
 
 function readRow<T>(row: T) { return row; }
+
+/** The newest one that is still to answer and wasn't put off until later. */
+function readFirstWayToHelp({ scope, notices }: NonNullable<ReturnType<typeof usePublishedInboxAccountNotices>>, nowMs: number): HomeAttention['way'] {
+    const entry = notices.find(({ header }) => readWayToHelp(header)?.state === 'open' && readAccountNoticeReminderV1(header, nowMs) === null);
+    return entry ? { entry, serverId: scope.serverId } : null;
+}

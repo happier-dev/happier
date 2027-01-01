@@ -9,10 +9,11 @@ import type {
 import { voiceDictationController } from './voiceDictationRuntime';
 export { voiceDictationController } from './voiceDictationRuntime';
 
-const IDLE_DICTATION_SNAPSHOT = Object.freeze({
+const IDLE_DICTATION_SNAPSHOT: VoiceDictationSnapshot = Object.freeze({
     sessionId: null,
     status: 'idle',
-} as const);
+});
+const readIdleDictationSnapshot = () => IDLE_DICTATION_SNAPSHOT;
 const subscribeToNothing = (): (() => void) => () => {};
 
 export function useVoiceDictation(
@@ -36,16 +37,16 @@ export function useVoiceDictation(
     const normalizedSessionId = composerControlId?.trim() ?? '';
     const presentedSessionId = isPresented ? normalizedSessionId : '';
     const voiceEnabled = useFeatureEnabled('voice');
+    const getSnapshot = React.useCallback(() => {
+        const current = voiceDictationController.getSnapshot();
+        return current.sessionId === normalizedSessionId || current.failure?.sessionId === normalizedSessionId
+            ? current : IDLE_DICTATION_SNAPSHOT;
+    }, [normalizedSessionId]);
+    const readPresentedSnapshot = presentedSessionId ? getSnapshot : readIdleDictationSnapshot;
     const snapshot = React.useSyncExternalStore(
-        presentedSessionId
-            ? voiceDictationController.subscribe
-            : subscribeToNothing,
-        presentedSessionId
-            ? voiceDictationController.getSnapshot
-            : () => IDLE_DICTATION_SNAPSHOT,
-        presentedSessionId
-            ? voiceDictationController.getSnapshot
-            : () => IDLE_DICTATION_SNAPSHOT,
+        presentedSessionId ? voiceDictationController.subscribe : subscribeToNothing,
+        readPresentedSnapshot,
+        readPresentedSnapshot,
     );
 
     React.useEffect(() => {
@@ -87,11 +88,6 @@ export function useVoiceDictation(
     const cancel = React.useCallback(() => voiceDictationController.cancel(normalizedSessionId), [normalizedSessionId]);
     const discard = React.useCallback(() => voiceDictationController.discard(normalizedSessionId), [normalizedSessionId]);
     const retry = React.useCallback((invocation?: ActionExecutorContext) => voiceDictationController.retry(normalizedSessionId, invocation), [normalizedSessionId]);
-    const getSnapshot = React.useCallback(() => {
-        const current = voiceDictationController.getSnapshot();
-        return current.sessionId === normalizedSessionId || current.failure?.sessionId === normalizedSessionId
-            ? current : IDLE_DICTATION_SNAPSHOT;
-    }, [normalizedSessionId]);
 
     return {
         cancel,

@@ -87,7 +87,7 @@ describe("what the frame knows from a visitor's reduced answer", () => {
                 if (row.kind === 'agent-event') return { kind: row.kind, event: row.event };
                 if (row.kind === 'tool-call') return { kind: row.kind, name: row.tool.name };
                 if (row.kind !== 'user-text' && row.kind !== 'agent-text') return { kind: row.kind };
-                return { kind: row.kind, text: resolveTranscriptMessageDisplayText(row, {}).text,
+                return { kind: row.kind, text: resolveTranscriptMessageDisplayText(row, { ownerAccountId: undefined }).text,
                     refusal: row.kind === 'user-text' ? presentNotDeliveredMessage(row) : null };
             });
             const [pending] = payload.pending;
@@ -238,6 +238,12 @@ describe("what the frame knows from a visitor's reduced answer", () => {
         expect(projectHttpAnswerForRequester({ ...request, externalActionExecutionAuthorized: true }, answer)).toEqual(answer);
         const encrypted = { message: { ...answer.message, content: { t: 'encrypted', c: 'sealed' } } };
         expect(projectHttpAnswerForRequester(request, encrypted)).toEqual(encrypted);
+        const accountActor = { v: 1, accountId: 'collaborator', profile: null };
+        const sealedLine = (messageRole: 'user' | 'event') => ({ message: { ...encrypted.message, messageRole, accountActor } });
+        expect(projectHttpAnswerForRequester(request, sealedLine('event'))).toEqual({
+            message: { ...encrypted.message, messageRole: 'event', accountActor: null },
+        });
+        expect(projectHttpAnswerForRequester(request, sealedLine('user'))).toEqual(sealedLine('user'));
     });
 
     it('groups compaction phases from the same lifecycle in the frame', async () => {

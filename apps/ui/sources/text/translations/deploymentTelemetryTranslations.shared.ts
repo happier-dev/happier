@@ -60,6 +60,7 @@ type ProductCopy = Readonly<{
   cards: Readonly<{
     pages: string;
     sources: string;
+    direct: string;
     events: string;
     devices: string;
     segments: Readonly<{
@@ -554,6 +555,7 @@ const en: Copy = {
     cards: {
       pages: 'Pages',
       sources: 'Sources',
+      direct: 'Direct',
       events: 'Events',
       devices: 'Devices',
       segments: {

@@ -11,7 +11,7 @@ import {
 } from './reviewArtifactV1.js';
 
 /** Replace only Artifact persistence; Review admission, content and settlement stay real. */
-export function createInMemoryReviewRecordPortV1(options: Readonly<{ beforeCreate?: () => void }> = {}): ReviewRecordPortV1 & Readonly<{
+export function createInMemoryReviewRecordPortV1(options: Readonly<{ beforeCreate?: () => void; afterCreate?: () => void }> = {}): ReviewRecordPortV1 & Readonly<{
   readMetadata(reviewId: string): ReviewMetadataV1 | null;
   editBody(reviewId: string, edit: (body: ReviewArtifactBodyV1) => ReviewArtifactBodyV1): void;
   readTransportCounts(): Readonly<{ reads: number; creates: number; updates: number }>;
@@ -40,6 +40,7 @@ export function createInMemoryReviewRecordPortV1(options: Readonly<{ beforeCreat
         row.roundRuns.set(row.reviewMetadata.currentRoundOrdinal, { runId: row.reviewMetadata.workflowRunId });
       }
       rows.set(input.artifactId, row);
+      options.afterCreate?.();
       return row;
     },
     linkWorkflowRun: async input => {

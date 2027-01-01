@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -21,6 +23,7 @@ import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineUpdateOperationProtocolCapabilitiesResponseV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -50,6 +53,9 @@ import { recoverPrivateWorkspaceSyncExecutions } from './recoverPrivateWorkspace
 import { workspaceCheckoutNativeBoundary as native } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { composeBindChildSourcePhaseTestRuntime } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 import { createRequesterWorkspaceSyncFixture } from './createRequesterWorkspaceSyncFixture.testkit';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { createManagedSessionDirectories, predictManagedSessionCreationDirectory } from '@/session/creation/managedSessionDirectories';
+import { createMachineSessionTargetPreparation } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { prepareProjectServiceMoveChildren } from '@/daemon/local/services/actions/projectServiceMoveChildren';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
@@ -494,7 +500,7 @@ it.skipIf(process.platform !== 'linux').each(['use', 'manage'] as const)(
     credentials: { ...setup.credentials, credentialProvenance: 'stored_session' }, externalActionClient: true,
     serverId: setup.installed.serverId, serverIdentityId: setup.installed.homeServerIdentityId,
     serverApiUrl: setup.installed.serverHttpBaseUrl,
-    actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false, accountSettings: accountSettingsParse({
+    actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({
       actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'workspace.sync.relationship.flush': ['cli'] } },
     }) }) });
   const control = await executor.execute('workspace.sync.relationship.flush', { relationshipId: result.relationshipId,
@@ -555,6 +561,38 @@ it.skipIf(process.platform !== 'linux').each(['foreign destination', 'foreign Pr
     expect(setup.custodianRows).toEqual(setup.custodianBefore);
   },
 );
+
+it.skipIf(process.platform !== 'linux').each([
+  { isolation: 'disabled', isolationOff: true },
+  { isolation: 'effective', isolationOff: false },
+])('prepares a managed Session for a Can use requester with $isolation isolation', async ({ isolationOff }) => {
+  executionBoundary.member = !isolationOff;
+  const { installed, fixture, account, member } = await createRequesterWorkspaceSyncFixture({ role: 'use', isolationOff, socketIo });
+  const prepare = createMachineSessionTargetPreparation({
+    requesterContext: {
+      signal: new AbortController().signal,
+      callerAuthority: 'present_user',
+      callerInputAuthorization: account.authorization,
+      verifyMachineAdmissionCurrent: async () => installed.isHomeCurrent(),
+      machineAdmission: {
+        actorAccountId: 'member-a', custodianAccountId: 'requester',
+        machineId: installed.machineId, installationId: installed.installation.installationId,
+        role: 'use', encryptionMode: 'plain',
+      },
+    },
+    readRequesterWorkspaceScope: fixture.parent.workspaceSync.readRequesterWorkspaceScope,
+  });
+  const sessionCreationTag = deriveSessionCreationTagV1({
+    callerCreationNamespace: 'present-user', creationKey: 'can-use-managed-session',
+  });
+  const expected = isolationOff
+    ? createManagedSessionDirectories({}).prepareForCreation({ sessionCreationTag })
+    : predictManagedSessionCreationDirectory({ root: member.workspaceRoot, sessionCreationTag });
+
+  await expect(prepare({ directory: { kind: 'managed' }, sessionCreationTag })).resolves.toMatchObject({
+    ok: true, directoryKind: 'managed', directory: expected.directory,
+  });
+});
 
 it.skipIf(process.platform !== 'linux').each(['use', 'manage'] as const)('enforces %s Sync admission through requester Account rows and filesystem authority', async role => {
   executionBoundary.member = role === 'use';
@@ -1688,7 +1726,7 @@ it.skipIf(process.platform !== 'linux').each(['member-a', 'requester'] as const)
 
 it.skipIf(process.platform !== 'linux')('restores requester target custody through the controller reconnect after target daemon restart', async () => {
   executionBoundary.member = false;
-  const signingKey = tweetnacl.sign.keyPair();
+  const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
   let holdTunnel = false;
   let releaseTunnel!: () => void;
   const tunnelRelease = new Promise<void>(resolve => { releaseTunnel = resolve; });
@@ -1707,8 +1745,8 @@ it.skipIf(process.platform !== 'linux')('restores requester target custody throu
         const now = Date.now();
         const payload = { ...binding, grantId: 'reconnect-grant', accountId: 'member-a', iat: now, exp: now + ttlMs,
           aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-        return { payload, signature: { keyId: 'reconnect-home', alg: 'Ed25519' as const,
-          valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)),
+        return { payload, signature: { keyId: 'reconnect-home', alg: 'ml-dsa-65' as const,
+          valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)),
             signingKey.secretKey)).toString('base64url') } };
       },
       admitNativeTunnel: async ({ handshake }) => {
@@ -1894,7 +1932,7 @@ it.skipIf(process.platform !== 'linux').each([
 ] as const)(
   'captures a %s handoff copy at the TARGET owner (%s)', async (role, scenario) => {
   executionBoundary.member = role === 'use';
-  const sourceKey = tweetnacl.sign.keyPair();
+  const sourceKey = installationKeyPairFixture();
   const setup: Awaited<ReturnType<typeof createRequesterWorkspaceSyncFixture>> = await createRequesterWorkspaceSyncFixture({ role, socketIo,
     readHomePost: async (_url, body) => {
       const mint = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
@@ -2196,7 +2234,7 @@ it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project 
     role: 'manage' as const, encryptionMode: 'plain' as const };
   const receivingAdmission = { ...receiver, actorAccountId: 'member-a', custodianAccountId: 'requester',
     role: 'use' as const, encryptionMode: 'plain' as const };
-  const sourceRecipient = { ...writer, ...installationRecipientFixture(tweetnacl.sign.keyPair(), writer.installationId) };
+  const sourceRecipient = { ...writer, ...installationRecipientFixture(installationKeyPairFixture(), writer.installationId) };
   const receivingRecipient = await readOwnInstallationRecipient(installed.installation);
   const target = { kind: 'machine' as const, machineId: receiver.machineId };
   const input = OpenProjectInputV1Schema.parse({ serverId: home, machineId: receiver.machineId,
@@ -2217,7 +2255,7 @@ it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project 
       } }),
       ...receivingRecipient, randomBytes: tweetnacl.randomBytes, purpose: { kind: 'external_action' },
       restrictedProjectCopy: { request: input, rows: { workspaceRefs: [sourceRef, targetRef] },
-        receivingInstallation: { ...receiver, installationPublicKey: installed.installation.publicKey,
+        receivingInstallation: { ...receiver, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installed.installation),
           installationXWingPublicKey: Buffer.from(receivingRecipient.installationXWing.publicKey).toString('base64url') },
         source: sourceRecipient },
     });

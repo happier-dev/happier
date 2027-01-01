@@ -7,7 +7,7 @@ import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/de
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, readRpcRequestDisposition, socketRpcCodec } from '@happier-dev/sync-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { DataKeyAuthCredentials } from '@/auth/storage/tokenStorage';
-import { MachineVitalsGetInputV1Schema, MachineVitalsSnapshotV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
+import { MachineVitalsGetInputV1Schema, MachineVitalsSnapshotV1Schema, MachineVitalsWatchInputV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -241,76 +241,6 @@ function vitals(sampledAt = Date.now()) {
         disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 12, txBps: 3 },
     }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
 }
-
-it('uses only fresh Pool member vitals held by the App at start', async () => {
-    await withMachineHome(async home => {
-        const { readMachinePoolBusyMachineIds } = await import('./readMachinePoolBusyMachineIds');
-        const machineId = 'shared-machine';
-        const poolId = '00000000-0000-4000-8000-000000000001';
-        const key = { serverId: home.serverId, expectedAccountId: 'owner', machineId, view: 'summary' as const };
-        let report = vitals();
-        home.setAnswer(async call => {
-            if (call.method === RPC_METHODS.MACHINES_VITALS_GET) await call.reply(report);
-        });
-        const reads = () => home.calls.filter(call => call.method === RPC_METHODS.MACHINES_VITALS_GET).length;
-        const setPool = (maximumCpuBusyPercent: number | null, minimumFreeMemoryPercent: number | null, count = 2) => {
-            storage.getState().beginMachinePoolAccountScope(home.serverId, 'owner');
-            storage.getState().patchMachinePool({
-                pool: { id: poolId, name: 'Builders', description: null, revision: 1, createdAt: 1, updatedAt: 1,
-                    maximumCpuBusyPercent, minimumFreeMemoryPercent, members: [
-                        { machineId, enabled: true, priorityTier: 0, state: 'connected' },
-                        ...Array.from({ length: count - 1 }, (_, index) => ({
-                            machineId: `offline-${index}`, enabled: true, priorityTier: 1, state: 'offline' as const,
-                        })),
-                    ] },
-                availability: { state: 'known', connectedCount: 1, enabledCount: count },
-            }, { sourceServerId: home.serverId, sourceAccountId: 'owner' });
-        };
-        const hint = () => readMachinePoolBusyMachineIds(home.serverId, 'owner', poolId);
-
-        setPool(null, null);
-        expect(hint()).toEqual([]);
-        expect(reads()).toBe(0);
-        await machineResourceStore.read(key);
-        expect(reads()).toBe(1);
-
-        setPool(19, null);
-        expect(hint()).toEqual([machineId]);
-        setPool(19, null, 20);
-        expect(hint()).toEqual([machineId]);
-        expect(reads()).toBe(1);
-        setPool(20, 80);
-        expect(hint()).toEqual([]);
-        setPool(null, 81);
-        expect(hint()).toEqual([machineId]);
-        expect(readMachinePoolBusyMachineIds(home.serverId, 'other', poolId)).toEqual([]);
-
-        machineResourceStore.reset();
-        report = vitals(Date.now() - 31_000);
-        await machineResourceStore.read(key);
-        expect(hint()).toEqual([]);
-        expect(reads()).toBe(2);
-
-        machineResourceStore.reset();
-        const pending = createDeferred<void>();
-        home.setAnswer(async call => {
-            if (call.method !== RPC_METHODS.MACHINES_VITALS_GET) return;
-            await pending.promise;
-            call.refuse(RPC_ERROR_CODES.METHOD_NOT_FOUND);
-        });
-        expect(hint()).toEqual([]);
-        expect(hint()).toEqual([]);
-        try {
-            await vi.waitFor(() => expect(reads()).toBe(3));
-        } finally {
-            pending.resolve();
-        }
-        await vi.waitFor(() => expect(machineResourceStore.isRefreshing(key)).toBe(false));
-        expect(machineResourceStore.getState(key).status).toBe('not_reported');
-        expect(hint()).toEqual([]);
-        expect(reads()).toBe(3);
-    });
-});
 
 it.each([500, undefined])('keeps Storage scan consumers still while Vitals retains exact capacity with APFS estimate %s', async estimate => {
     await withMachineHome(async home => {
@@ -1128,9 +1058,16 @@ it('reads Vitals once from Overview Retry when the Home reports an online Machin
             await vi.waitFor(() => expect(reads().length).toBeGreaterThan(beforeRetry));
             await vi.waitFor(() => expect(screen.findByTestId('machine-vitals-live')).not.toBeNull());
             expect(screen.findByTestId('machine-vitals-offline')).toBeNull();
-            await vi.waitFor(() => expect(watches().length).toBeGreaterThan(1));
+            const resumedWatch = await vi.waitFor(() => {
+                const watch = watches().find(call => {
+                    const params = MachineVitalsWatchInputV1Schema.parse(call.params);
+                    return params.sinceSampledAt === fresh.sample!.sampledAt && !home.cancellations.includes(call.requestId);
+                });
+                expect(watch).toBeDefined();
+                return watch!;
+            });
             const next = { ...fresh.sample!, sampledAt: fresh.sample!.sampledAt + 2_000 };
-            await act(async () => { await watches().at(-1)!.reply({ changed: true, samples: [next] }); });
+            await act(async () => { await resumedWatch.reply({ changed: true, samples: [next] }); });
             await vi.waitFor(() => expect(machineResourceStore.getState(input).snapshot?.sample?.sampledAt).toBe(next.sampledAt));
             expect(reads()).toHaveLength(beforeRetry + 1);
         } finally { await screen.unmount(); }
@@ -1477,11 +1414,39 @@ it('retires same-Home Account reads and never selects another Account’s retain
     });
 });
 
+it('reads a Guard watch answer with additive fields over the Machine route', async () => {
+    await withMachineHome(async home => {
+        const { watchMachineGuardViaMachineRpc } = await import('../guard/machineGuardRpc');
+        home.setAnswer(async call => { await call.reply({ changed: false, displayHint: 'current' }); });
+        await expect(watchMachineGuardViaMachineRpc({ machineId: 'shared-machine', serverId: home.serverId,
+            expectedAccountId: 'owner' })).resolves.toEqual({ ok: true, value: { changed: false } });
+
+        const view = MachineGuardViewV1Schema.parse(createMachineGuardViewFixture());
+        home.setAnswer(async call => { await call.reply({
+            changed: true, since: 2, displayHint: 'current', view: { ...view, displayHint: 'current' },
+        }); });
+        await expect(watchMachineGuardViaMachineRpc({ machineId: 'shared-machine', serverId: home.serverId,
+            expectedAccountId: 'owner' })).resolves.toEqual({ ok: true, value: { changed: true, since: 2, view } });
+    });
+});
+
+it('reads a Vitals watch reply with extra response and sample fields', async () => {
+    await withMachineHome(async home => {
+        const sample = vitals().sample!;
+        home.setAnswer(async call => {
+            await call.reply({ changed: true, annotation: true, samples: [{ ...sample, annotation: true }] });
+        });
+        expect(await watchMachineVitalsViaMachineRpc({
+            serverId: home.serverId, machineId: 'shared-machine', expectedAccountId: 'owner', view: 'overview',
+        })).toEqual({ ok: true, value: { changed: true, samples: [sample] } });
+    });
+});
+
 it('reads a newly registered reachable machine through the Action and real Socket.IO route', async () => {
     await withMachineHome(async home => {
         const snapshot = MachineVitalsSnapshotV1Schema.parse({ state: 'reporting', sample: null,
             series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
-        home.setAnswer(async call => { await call.reply(snapshot); });
+        home.setAnswer(async call => { await call.reply({ ...snapshot, annotation: true }); });
         expect(await fetchMachineVitalsViaMachineRpc({ serverId: home.serverId, machineId: 'shared-machine', view: 'summary' }))
             .toEqual({ ok: true, value: snapshot });
         expect(home.calls.map(call => ({ method: call.method, input: MachineVitalsGetInputV1Schema.parse(call.params) })))

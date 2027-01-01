@@ -50,6 +50,13 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
                 return { savedText: snapshot.savedText, unsaved: snapshot.dirty,
                     text: snapshot.isEditingFile ? editor.editorHandleRef.current?.getValue() ?? editor.getEditorText() : snapshot.savedText };
             } } } : {}),
+            review: {
+                read: resolution => latest.current.editor.readApprovalDraft(resolution),
+                subscribe: listener => latest.current.editor.liveValue.subscribe(listener),
+                execute: (snapshot, resolution) =>
+                    latest.current.editor.executeApprovedDraft(snapshot, resolution),
+                refuseStale: () => latest.current.editor.refuseStaleApproval(),
+            },
             save: async () => {
                 const editor = latest.current.editor;
                 if (!editor.isEditingFile) return { status: 'unavailable' };
@@ -77,7 +84,7 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
         }));
     }, [input.editor.isEditingFile, input.editor.documentId, input.tabKey, input.serverId, input.accountId,
         input.file?.scope.serverId, input.file?.scope.machineId, input.file?.scope.rootPath, input.file?.path, latest]);
-    React.useEffect(notifyFileEditorActionOwnersChanged, [input.editor.editorDirty, input.editor.editorOriginalHash]);
+    React.useEffect(notifyFileEditorActionOwnersChanged, [input.editor.editorDirty, input.editor.editorOriginalHash, input.editor.conflict?.theirsHash, input.editor.isSavingEdits]);
     const tabId = useDestinationInstanceKey();
     const guard = React.useMemo<ActiveUnsavedChangesGuard>(() => ({
         tag: 'workspace-file-editor', tabId, isDirtyRef: dirty,

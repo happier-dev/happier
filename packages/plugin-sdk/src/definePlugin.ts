@@ -21,6 +21,7 @@ import type { PluginDefaultPlacement } from './ui/publicContract.js';
 
 import type { ActionContract, ActionHandler, PluginAccountActionHandler } from './actions/contracts.js';
 import {
+    attachPluginActionApprovalPreparer,
     attachPluginActionInputParser,
     attachPluginActionResultParser,
 } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
@@ -423,7 +424,16 @@ export type PluginActionRuntimeDeclaration<TDefinition extends PluginActionDecla
         observeRead?: import('./actions/contracts.js').PluginActionReadObserver<
             ProtocolActionSchemaInput<TDefinition extends { inputSchema: infer TSchema } ? TSchema : undefined>
         >;
+        /** Resolve the private dispatch operands and owner-visible facts before asking. */
+        prepareApproval?: (
+            input: ProtocolActionSchemaInput<TDefinition extends { inputSchema: infer TSchema } ? TSchema : undefined>,
+            context: import('./invocation.js').PluginInvocationContext,
+        ) => PluginActionApprovalPreparation | Promise<PluginActionApprovalPreparation>;
     }>;
+
+type PluginActionApprovalPreparation = NonNullable<
+    import('@happier-dev/protocol/approvals/targetActionApprovalRequestV1').TargetActionApprovalRequestV1['approvalPreparation']
+>;
 
 type ValidatedPluginActionDefinition<TDefinition extends PluginActionDeclaration> = Readonly<
     TDefinition & PluginActionRuntimeDeclaration<TDefinition>
@@ -1428,6 +1438,10 @@ const HUMAN_INVOCATION_ACTION_SURFACES: ReadonlySet<ActionContribution['surfaces
 
 function projectAction(localId: string, definition: PluginActionDefinition, isEventSourceSetup: boolean): ActionContribution {
     assertRootActionHandlerDeclaration(definition);
+    if ('prepareApproval' in definition) {
+        const { prepareApproval: _prepareApproval, ...withoutApprovalPreparation } = definition;
+        definition = withoutApprovalPreparation;
+    }
     const {
         run: _run,
         observeRead: _observeRead,
@@ -1857,7 +1871,9 @@ const ACTIONS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
             if (!isDaemonPluginActionDefinition(definition)) {
                 throw new TypeError('Daemon Action declarations require a root handler');
             }
-            api.actions.register(localId, normalizeActionHandler(definition),
+            const handler = normalizeActionHandler(definition);
+            api.actions.register(localId, definition.prepareApproval
+                ? attachPluginActionApprovalPreparer(handler, definition.prepareApproval) : handler,
                 definition.observeRead ? { observeRead: definition.observeRead } : undefined);
         }
     },

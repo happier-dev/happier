@@ -84,6 +84,7 @@ describe('live connected-service projection reconciliation', () => {
     const applyCommittedGeneration = vi.fn();
     const consumer = new ConnectedServiceAuthGroupGenerationConsumer({
       applyCommittedGeneration,
+      clearAdoptedGeneration: async () => { throw new Error('Unavailable application scope cannot clear an adopted generation'); },
       resolveGenerationApplicationScope: async () => ({ status, errorCode: `scope_${status}` }),
       verifySharedGenerationApplication: async () => null,
     });
@@ -447,6 +448,7 @@ describe('live connected-service projection reconciliation', () => {
       sessionId: 'live-session',
       serviceId: 'happier.agent.codex/openai-codex',
       groupId: 'team',
+      reason: 'group_missing',
     });
   });
 

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { normalizeRawMessage, type NormalizedMessage } from "../raw/index.js";
 import { createReducer } from "./reducer.js";
 import { reducer } from "./reducer.js";
-import { AgentState } from '../state/index.js';
+import { AgentStateSchema, type AgentState } from '../state/index.js';
 import { markSyntheticNoResponseMeta } from "../messages/syntheticNoResponseMessageMeta.js";
 import { messageAttentionImpact } from "../messages/messageUserAttention.js";
 import { SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT } from '@happier-dev/protocol';
@@ -2789,6 +2789,24 @@ describe('reducer', () => {
                 expect(result4.messages[0].tool.result).toBe('File contents');
                 expect(result4.messages[0].tool.completedAt).toBe(4000);
             }
+        });
+
+        it('retains the Run cancellation cause on cold and already projected question rows', () => {
+            const request = { tool: 'AskUserQuestion', kind: 'user_action', createdAt: 1000,
+                arguments: { questions: [{ question: 'Which format?' }] } };
+            const completion = { ...request, completedAt: 2000, status: 'canceled', reason: 'Execution run ended' };
+            const snapshot = (entry: typeof completion & { canceledCause?: unknown }) =>
+                AgentStateSchema.parse(JSON.stringify({ completedRequests: { question: entry } }));
+            const warm = createReducer();
+            const withoutCause = snapshot(completion);
+            const first = reducer(warm, [], withoutCause, [], { mainHistoryStartLoaded: true });
+            expect(first.messages[0]).toMatchObject({ tool: { permission: { status: 'canceled' } } });
+            expect(withoutCause.completedRequests?.question.canceledCause).toBeUndefined();
+
+            const ended = snapshot({ ...completion, canceledCause: 'run_ended' });
+            const expected = { tool: { permission: { status: 'canceled', canceledCause: 'run_ended' } } };
+            expect(reducer(warm, [], ended, [], { mainHistoryStartLoaded: true }).messages[0]).toMatchObject(expected);
+            expect(reducer(createReducer(), [], ended, [], { mainHistoryStartLoaded: true }).messages[0]).toMatchObject(expected);
         });
 
         it('should handle denied and canceled permissions correctly', () => {

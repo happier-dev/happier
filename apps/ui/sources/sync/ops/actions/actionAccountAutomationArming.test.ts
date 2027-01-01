@@ -1,3 +1,5 @@
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -7,7 +9,8 @@ import { createHostedChannelsArmingSigningInputV1 } from '@happier-dev/protocol/
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import type { DeploymentBrokerEnrollmentPackageV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import {
     attestTeamControllerArmingKeyV1, verifyRestrictedArmingDelegationV1,
     type TeamControllerArmingScopeV1,
@@ -74,40 +77,36 @@ async function fixture() {
         homeId, accountId, automationId: 'auto_00000000000000000000000000', templateVersion: 4,
         armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae', presetId: 'preset',
     };
-    const selector = { kind: 'teamController', accountId: 'controller', machineId: 'machine', installationId: 'installation' } as const;
-    const controller = deriveEd25519KeyPair(new Uint8Array(32).fill(24));
-    const installation = { homeId, accountId: selector.accountId, machineId: selector.machineId, installationId: selector.installationId,
-        installationEd25519Pk: encodeBase64(controller.publicKey, 'base64url') };
+    const selector = { kind: 'teamController', accountId, machineId: 'machine', installationId: 'installation' } as const;
+    const controller = installationKeyPairFixture(new Uint8Array(32).fill(24));
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const installation = { homeId, accountId, machineId: selector.machineId, installationId: selector.installationId };
     const unsignedScope = { ...expectedScope, v: 1, resources: [], capability: 'restrictedEnrollmentAndFirstRun',
         sealedContentDigest: 'a'.repeat(64), delegate: selector } satisfies TeamControllerArmingScopeV1;
     const expected = { scope: expectedScope, resources: unsignedScope.resources, requesterBinding, installation };
-    return { authority, expected, unsignedScope, controller };
+    return { authority, expected, unsignedScope, controller, contentRoot };
 }
 
 describe('scoped Account Automation arming signer', () => {
-    it('refuses another arm before signing even when the expected installation signed it', async () => {
-        const { authority, expected, unsignedScope, controller } = await fixture();
-        const other = await attestTeamControllerArmingKeyV1({ scope: { ...unsignedScope, templateVersion: 5 }, installationSecretKey: controller.secretKey });
+    it('refuses another arm before signing even when the expected computer named its key', async () => {
+        const { authority, expected, unsignedScope, controller, contentRoot } = await fixture();
+        const other = await attestTeamControllerArmingKeyV1({ scope: { ...unsignedScope, templateVersion: 5 }, installationSecretKey: controller.secretKey, contentRoot });
         entropy.mockClear();
-        await expect(signScopedAutomationArmingDelegation(authority, expected, other.scope,
-            { installation: expected.installation, signature: other.installationSignature })).resolves.toBeNull();
+        await expect(signScopedAutomationArmingDelegation(authority, expected, other.scope, other.accountKeyProof)).resolves.toBeNull();
         expect(entropy).not.toHaveBeenCalled();
     });
 
-    it('refuses a valid signature from a substituted installation key before signing', async () => {
-        const { authority, expected, unsignedScope, controller } = await fixture();
-        const substitute = deriveEd25519KeyPair(new Uint8Array(32).fill(25));
-        const other = await attestTeamControllerArmingKeyV1({ scope: unsignedScope, installationSecretKey: substitute.secretKey });
+    it('asks to pair the computer again when it proves the key with another content root, before signing', async () => {
+        const { authority, expected, unsignedScope, controller, contentRoot } = await fixture();
+        const other = await attestTeamControllerArmingKeyV1({ scope: unsignedScope, installationSecretKey: controller.secretKey,
+            contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(25)) });
         entropy.mockClear();
-        await expect(signScopedAutomationArmingDelegation(authority, expected, other.scope, {
-            installation: { ...expected.installation, installationEd25519Pk: encodeBase64(substitute.publicKey, 'base64url') },
-            signature: other.installationSignature,
-        })).resolves.toBeNull();
+        await expect(signScopedAutomationArmingDelegation(authority, expected, other.scope, other.accountKeyProof))
+            .rejects.toMatchObject({ code: PAIRING_CONTENT_RELINK_REQUIRED });
         expect(entropy).not.toHaveBeenCalled();
 
-        const admitted = await attestTeamControllerArmingKeyV1({ scope: unsignedScope, installationSecretKey: controller.secretKey });
-        const delegation = await signScopedAutomationArmingDelegation(authority, expected, admitted.scope,
-            { installation: expected.installation, signature: admitted.installationSignature });
+        const admitted = await attestTeamControllerArmingKeyV1({ scope: unsignedScope, installationSecretKey: controller.secretKey, contentRoot });
+        const delegation = await signScopedAutomationArmingDelegation(authority, expected, admitted.scope, admitted.accountKeyProof);
         expect(delegation).toMatchObject(admitted.scope);
         await expect(verifyRestrictedArmingDelegationV1({ delegation,
             accountMlDsa65Pk: expected.requesterBinding.binding.mlDsa65Pk })).resolves.toBe(true);
@@ -201,19 +200,19 @@ describe('scoped Account Automation arm preparation', () => {
         const ownerAccountId = kind === 'personal-device' ? accountId : 'controller';
         const ownerSecret = kind === 'personal-device' ? recoverySecret : new Uint8Array(32).fill(54);
         const ownerProof = kind === 'personal-device' ? requesterBinding : await enrolledBinding(ownerAccountId, ownerSecret);
-        const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49));
+        const signer = installationKeyPairFixture(new Uint8Array(32).fill(49));
         const opener = await createXWingDraft11Recipient(new Uint8Array(32).fill(50));
         opener.secretKey.fill(0);
         const controller = { machineId: 'machine', installationId: 'installation' };
         const installation = await signMachineInstallationBindingV1({
             payload: { v: 1, homeId, accountId: ownerAccountId, ...controller,
-                installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'),
+                installationMlDsa65Pk: encodeBase64(signer.publicKey, 'base64url'),
                 installationXWingPk: encodeBase64(opener.publicKey, 'base64url') },
             recoverySecret: ownerSecret, accountMlDsa65Pk: ownerProof.binding.mlDsa65Pk, randomBytes,
         });
         expect(installation).toBeTruthy();
         const attestedScopes: TeamControllerArmingScopeV1[] = [];
-        let installationSecret = signer.secretKey;
+        let contentRoot = deriveAccountContentRootV2(ownerSecret);
         const socket = installDisconnectedServerSocketBoundary(peer => {
             configureConnectedServerSocketBoundary(peer);
             peer.emitWithAck = vi.fn<typeof peer.emitWithAck>(async (event, packet) => {
@@ -231,7 +230,7 @@ describe('scoped Account Automation arm preparation', () => {
                 expect(request.method).toBe('attestAutomationArmingKey');
                 attestedScopes.push(request.params);
                 return { ok: true, result: { ok: true, result: { installation,
-                    ...await attestTeamControllerArmingKeyV1({ scope: request.params, installationSecretKey: installationSecret }) } } };
+                    ...await attestTeamControllerArmingKeyV1({ scope: request.params, installationSecretKey: signer.secretKey, contentRoot }) } } };
             });
         }, { serverUrl, token: credentials.token });
         try {
@@ -250,8 +249,9 @@ describe('scoped Account Automation arm preparation', () => {
                 sealedContentDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })]);
             await expect(verifyRestrictedArmingDelegationV1({ delegation: grant?.armingDelegation,
                 accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk })).resolves.toBe(true);
-            installationSecret = deriveEd25519KeyPair(new Uint8Array(32).fill(51)).secretKey;
-            await expect(account.prepareAutomationArmingGrant(input)).resolves.toBeNull();
+            // The computer still holds the root from before the Account's key was replaced.
+            contentRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(51));
+            await expect(account.prepareAutomationArmingGrant(input)).rejects.toMatchObject({ code: PAIRING_CONTENT_RELINK_REQUIRED });
         } finally { socket.dispose(); account.dispose(); }
     });
 });
@@ -363,31 +363,6 @@ describe('confirmed deployment target', () => {
             unsigned: verifyInstalledDeploymentTargetClaim(authority, subject, undefined),
         };
         for (const [name, answer] of Object.entries(changes)) await expect(answer, name).resolves.toBe(false);
-    });
-});
-
-describe('installed Data View cancellation signer', () => {
-    it('signs the reviewed trigger revision without local enrollment and refuses stale Account custody', async () => {
-        const { authority, expected } = await fixture();
-        const { signInstalledPrivateBrokerProof } = await import('./actionAccountAutomationArming');
-        const { createPrivateBrokerDataViewCancelSigningInputV1 } = await import('@happier-dev/protocol/dataViews/privateBrokerDataViewV1');
-        const { AutomationTriggerRevisionSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
-        const request = {
-            homeId, accountId, automationId: expected.scope.automationId,
-            triggerId: 'approved-trigger', triggerRevision: AutomationTriggerRevisionSchema.parse(2), issuedAt: Date.now(),
-        };
-        const message = createPrivateBrokerDataViewCancelSigningInputV1(request);
-        const signature = decodeCanonicalBase64UrlFixedLength(
-            (await signInstalledPrivateBrokerProof(authority, null, message)) ?? '', ACCOUNT_ML_DSA_65_SIGNATURE_BYTES,
-        );
-        const pinnedKey = decodeCanonicalBase64UrlFixedLength(expected.requesterBinding.binding.mlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
-        if (!pinnedKey || !signature) throw new Error('Expected the installed Account signature and its pinned public key');
-        await expect(verifyAccountMlDsa65(message, signature, pinnedKey)).resolves.toBe(true);
-        const substituted = createPrivateBrokerDataViewCancelSigningInputV1({
-            ...request, triggerRevision: AutomationTriggerRevisionSchema.parse(3),
-        });
-        await expect(verifyAccountMlDsa65(substituted, signature, pinnedKey)).resolves.toBe(false);
-        await expect(signInstalledPrivateBrokerProof({ ...authority, isCurrent: () => false }, null, message)).resolves.toBeNull();
     });
 });
 
@@ -550,6 +525,21 @@ it('saves an installed App schedule with the renter’s scoped Workflow delegate
                 timezone: null, scheduleExpr: null } }),
             withdrawalPublicKey: (await enrolledBinding('withdraw', new Uint8Array(32).fill(55))).binding.mlDsa65Pk,
         };
+        const signIn = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'workflow-sign-in' };
+        const credential = await prepareInstalledBrokerEntry({ homeId, accountId, credentials, isCurrent: () => true }, {
+            brokerId, wrappingKey,
+            entry: { entryId: 'fb446c98-5aeb-4bc4-a351-16293cffc8dc', entryVersion: 1, ref: signIn,
+                authenticationModeId: 'native-import', destination: null, settings: {} },
+            secret: { credentialValues: { accessToken: 'approved-access-token', refreshToken: 'private-refresh-token' }, configurationValues: {} },
+        });
+        if (!credential) throw new Error('Expected the App to sign the renewable account entry');
+        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const content = await bound.persistence.content.seal('credential', undefined,
+            { v: 1, entryDigest: credential.entryDigest, signedEntry: credential.signedEntry });
+        harness.answer(account.serverId, '/v4/connect/qualified/credential', { body: {
+            ref: signIn, authenticationModeId: 'native-import', revisionSemantics: 'revisioned', credentialRevision,
+            configurationRevision: null, content, metadata: { kind: 'oauth', scopes: [], secretLocation: 'broker' },
+        } });
         const enrollments: ReturnType<typeof BrokerPermissionEnrollmentV1Schema.parse>[] = [];
         harness.answer(account.serverId, `POST ${HOME_BROKER_PERMISSIONS_PATH_V1}`, { select: (input) => {
             const enrollment = BrokerPermissionEnrollmentV1Schema.parse(input);
@@ -559,6 +549,7 @@ it('saves an installed App schedule with the renter’s scoped Workflow delegate
         } });
         const prepared = await account.prepareAutomationArmingGrant({ ...authoring, kind: 'hosted-workflow',
             material: { ...authoring.material, scopedPreset: preset },
+            resources: [{ kind: 'connectedService', ownerAccountId: accountId, ref: signIn }],
             brokerRental: prepareBrokerRentalSchedule(bound, home, reviewed,
                 [{ providerId: 'boat', sizes: ['small'], entryDigest: entry.entryDigest, signedTerms: entry.signedEntry }]) });
         expect(prepared).toMatchObject({ kind: 'hosted-workflow', grant: { issuerMode: 'private_provision_broker',
@@ -588,7 +579,11 @@ it('saves an installed App schedule with the renter’s scoped Workflow delegate
         try {
             const opened = BrokerRentalScheduledOperandV1Schema.parse(JSON.parse(new TextDecoder().decode(plaintext)));
             expect(opened.material).toMatchObject({ scope, scopedPreset: preset });
-            expect(opened.armingDelegation).toMatchObject({ ...scope, delegate: { kind: 'home', keyId: scope.armingGrantId } });
+            const expectedResource = { kind: 'connectedService', ownerAccountId: accountId, ref: signIn,
+                brokerPin: { entryDigest: credential.entryDigest, credentialRevision } };
+            expect(grant.resources).toEqual([expectedResource]);
+            expect(opened.armingDelegation).toMatchObject({ ...scope, resources: [expectedResource],
+                delegate: { kind: 'home', keyId: scope.armingGrantId } });
             await expect(verifyRestrictedArmingDelegationV1({ delegation: opened.armingDelegation,
                 accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk })).resolves.toBe(true);
         } finally { plaintext.fill(0); }

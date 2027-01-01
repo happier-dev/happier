@@ -98,7 +98,8 @@ test('pipeline CLI publishes the immutable production APK envelope before staged
   assert.match(out, /--source-tag\s+ui-mobile-v[^\s"]+\b/);
   assert.match(out, /--rolling-tag\s+ui-mobile-stable\b/);
   assert.match(out, /checksums-happier-ui-mobile-v[^\s"]+\.txt/);
-  assert.match(out, /checksums-happier-ui-mobile-v[^\s"]+\.txt\.minisig/);
+  assert.match(out, /checksums-happier-ui-mobile-v[^\s"]+\.txt\.minisig[^2]/);
+  assert.match(out, /checksums-happier-ui-mobile-v[^\s"]+\.txt\.minisig2/);
   assert.ok(
     out.indexOf('--tag ui-mobile-v') < out.indexOf('promote-rolling-release.mjs'),
     'the immutable APK envelope must publish before stable projection',

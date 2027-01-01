@@ -4,7 +4,7 @@
  * Cross-plugin contribution authoring lives on the sibling `/contributions`
  * entrypoint so the two public owners remain disjoint.
  */
-export { isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1, revisionFromWorkspaceStat } from './openableContent.js';
+export { isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1, readArtifactOpenableContentBodyVersion, revisionFromWorkspaceStat } from './openableContent.js';
 export { DesignLintResultV1Schema } from './designLintReport.js';
 export { HostedDataViewDeliveryBindingV1ProtocolSchema, HostedDataViewPublishInputV1ProtocolSchema } from './hostedDataViews.js';
 export {
@@ -118,6 +118,8 @@ export {
     ResourceCallerAccessV1ProtocolSchema,
     TodoAcceptanceActorV1ProtocolSchema,
     TodoAssigneeV1ProtocolSchema,
+    TodoBeforeTakeV1ProtocolSchema,
+    makeTodoGiveBackTakeKeyV1,
     TodoClaimAttemptBindingV1ProtocolSchema,
     TodoClaimMutationV1ProtocolSchema,
     TodoOutsideTakeFailureV1ProtocolSchema,
@@ -126,10 +128,12 @@ export {
     TodoReadinessV1ProtocolSchema,
     WorkerKeptArtifactAddressV1ProtocolSchema,
     InternalTaskGraphPreviewV1ProtocolSchema,
+    InternalTaskPlanCreateInputV1ProtocolSchema,
     admitSelectedTaskStartsV1,
     deriveTodoClaimReleaseV1,
     readTodoClaimedSessionIdV1,
     selectTodoStatusSessionsV1,
+    hasCompleteTodoMembershipV1,
     hasTodoEarlierWorkV1,
     readTodoOutsideTakeWorkBlockV1,
     selectTodoOutsideTakeV1,
@@ -186,7 +190,7 @@ export { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1, ProtocolCurrentUiContextSnap
 export { TRANSCRIPT_ANNOTATION_ATTACHMENT_IDENTITY_V1, ProtocolTranscriptAnnotationV1Schema, buildTranscriptAnnotationPresentationV1 } from './transcriptAnnotation.js';
 export type { TranscriptAnnotationV1 } from './transcriptAnnotation.js';
 /** Canonical Discussion content projection for human reads and previews. */
-export { buildComposerExpressionAttachmentV1, DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1, readDiscussionPublicReviewPinsV1, resolveAccountDisplayLabelV1 } from './discussionContent.js';
+export { buildComposerExpressionAttachmentV1, buildDiscussionPublicReviewDisplayV1, DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, isDiscussionTaskChangeRequestV1, readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1, readDiscussionPublicReviewPinsV1, resolveAccountDisplayLabelV1 } from './discussionContent.js';
 export type { DiscussionMessageContentV1, DiscussionMessagePartV1 } from './discussionContent.js';
 /**
  * The canonical executable parser for a complete Composer reference
@@ -211,7 +215,7 @@ export { DeploymentDataParentBranchRefV1ProtocolSchema, DeploymentDataPreviewPar
 export { ProtocolLaunchProfileIdV2Schema } from './launchProfileId.js';
 /** Canonical Approval Profile references for feature Action and configuration schemas. */
 export { ApprovalProfileIdV1ProtocolSchema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './actionApproval.js';
-export { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema, readSessionStartCheckoutChoiceV1, resolveLaunchProfilePlacementDirectoryIntentV1, SESSION_PRESET_BODY_VERSION, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from './launchProfilePreferences.js';
+export { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema, readAccountLocalCheckoutChoiceV1, readProjectLocalCheckoutChoiceV1, readSessionStartCheckoutChoiceV1, UNATTENDED_FIX_DEFAULT_CHECKOUT_V1, resolveLaunchProfilePlacementDirectoryIntentV1, SESSION_PRESET_BODY_VERSION, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from './launchProfilePreferences.js';
 /** Canonical policy deferral for feature protocols forwarding host Action results. */
 export { ProtocolActionApprovalRequestCreatedResultSchema } from './actionApproval.js';
 export { ProtocolAutomationTriggerRevisionV1Schema } from './automationTriggerIdentity.js';
@@ -240,7 +244,9 @@ export { ScmHostingProjectReadinessSourceFactV1ProtocolSchema } from './hostingR
 export { ScmHostingPullRequestLifecycleV1ProtocolSchema, ScmHostingPullRequestLifecycleActionV1ProtocolSchema } from './pullRequestLifecycle.js';
 export { ScmPullRequestSummaryProtocolSchema } from './scmPullRequest.js';
 export { PluginUiResourceIntentV1Schema, PluginUiOpenResourceIntentV1Schema, type PluginUiResourceIntentV1, type PluginUiOpenResourceIntentV1,
-    type PluginUiOpenResourceAnchorV1 } from './resourceIntent.js';
+    type PluginUiOpenResourceAnchorV1, parsePluginUiOpenResourceRequestV1 } from './resourceIntent.js';
+export { RoleWorkspaceWritesV1Schema } from './roleWorkspaceWrites.js';
+export type { RoleWorkspaceWritesV1 } from './roleWorkspaceWrites.js';
 export { ProjectExecutionOperationRefV1ProtocolSchema } from './projectExecution.js';
 export { ActionOperationGetV1ResponseProtocolSchema } from './projectExecution.js';
 export { PluginUiActionOperationHostReadResultV1ProtocolSchema } from './projectExecution.js';
@@ -256,7 +262,8 @@ export { encodeBase64, decodeBase64, readPaddedBase64DecodedLength } from './enc
 export { createPortablePathCollisionRegistry, isPortableRelativePath } from './portablePaths.js';
 export { projectNativeJsonValueForTransport, isStrictPluginJsonValue } from './strictJsonValue.js';
 /** Fresh exact Artifact reads for feature handoffs; stored operands are not grants. */
-export { ProtocolArtifactCreateOutputV1Schema, ProtocolArtifactGetOutputV1Schema, ProtocolArtifactListOutputV1Schema } from './artifact.js';
+export { ProtocolArtifactCreateOutputV1Schema, ProtocolArtifactGetOutputV1Schema, ProtocolArtifactListOutputV1Schema, readArtifactBodyEditionFactsV1 } from './artifact.js';
+export type { ArtifactBodyEditionFactsV1 } from './artifact.js';
 export { ProtocolWidgetItemAddOutputV1Schema } from './widget.js';
 export {
     ProtocolDeploymentPreviewProvenanceV1Schema, deploymentPreviewHeadNeedsRedeployV1, applyDeploymentPreviewHeadV1, buildDeploymentPreviewEnvironmentQueryV1,
@@ -332,7 +339,9 @@ export type { TriageEntryRefV1, TriageSourceInstanceIdV1 } from './triageEntryRe
 export {
     INTERNAL_TASK_SOURCE_V1,
     TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1,
-    TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1,
+    TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1,
+    TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1,
+    internalTaskAddressFromRefV1,
     internalTaskLocalRefV1,
     internalTaskOwnerAccountIdV1,
     isInternalTaskReferenceV1,
@@ -340,6 +349,9 @@ export {
     TriageSourceInstanceIdV1Schema,
     TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1,
     TriageEntryRefV1Fields,
+    TriageTaskCreationDestinationV1Fields,
+    TriageSourceScopeUnitIdV1Schema,
+    MAX_TRIAGE_SOURCE_INSTANCE_FIELD_UTF8_BYTES_V1,
     TriageEntryRefV1Schema,
     TriageEntryRefV1JsonSchema,
     TriageIdentifierV1ProtocolSchema,
@@ -352,12 +364,20 @@ export {
     TRIAGE_COMPOSITE_IDENTIFIER_PATTERN_V1,
 } from './triageEntryRef.js';
 
-export { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from './taskClaims.js';
+export {
+    TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, internalTaskBaseUnavailableV1,
+    InternalTaskStartChoiceV1ProtocolSchema, InternalTaskStartAdmissionV1ProtocolSchema, InternalTaskBaseUnavailableV1ProtocolSchema,
+    type InternalTaskStartAdmissionV1, type InternalTaskStartChoiceV1, type InternalTaskStartBaseV1,
+    InternalTaskStartBaseV1ProtocolSchema, type InternalTaskBaseUnavailableV1,
+    type InternalTaskStartReadInputV1, type InternalTaskStartTransitionInputV1,
+} from './taskClaims.js';
 export { DiscussionAddressV1ProtocolSchema, stripMarkdown } from './taskClaims.js';
 /** Deployment target choice readers embed the same preparation custody schema. */
 export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTargets.js';
 
 export { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, WorkflowMetricSeriesResultV1ProtocolSchema } from './workflowMetricSeries.js';
+export { WorkflowMetricPeriodV1ProtocolSchema, WorkflowReadingV1ProtocolSchema,
+  type WorkflowReadingV1, type WorkflowReadingBindingV1 } from './workflowReading.js';
 export { HAPPIER_CLOUD_TERMS_VERSION } from './hostedTerms.js';
 export {
     GROWTH_INDEXNOW_KEY_PATTERN, growthGscDayRowPrefix, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
@@ -367,3 +387,15 @@ export {
 export type { GrowthGscRowV1, GrowthGscWindow, GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult, GrowthRow } from './growth.js';
 export type { GrowthIndexNowHostReceipt, GrowthIndexNowResult, GrowthSpeedInput, GrowthSpeedResult } from './growth.js';
 export { CloudSavedEnvironmentListV1Schema, CloudSavedEnvironmentV1Schema, type CloudSavedEnvironmentV1 } from './cloudSavedEnvironment.js';
+
+export {
+    PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1,
+    SETTINGS_GET_ACTION_ID_V1,
+    ProtocolProjectSessionDefaultsGetOutputV1Schema,
+    ProtocolSessionDefaultWorktreeValueV1Schema,
+    ProtocolSettingsGetOutputV1Schema,
+} from './launchProfilePreferences.js';
+
+export { validateTodoGraphV1 } from './taskClaims.js';
+
+export { INTERNAL_TASK_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, readBundledPlanAgentKindV1 } from './taskClaims.js';

@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { json } from 'node:stream/consumers';
@@ -65,6 +66,7 @@ export type HappyMcpExecutionRunService = Readonly<{
 }>;
 
 export type HappyMcpSessionClient = {
+    retainStartedSession?: import('@/agent/runtime/registry/engineRegistryTypes').NativeAgentSessionRunToolBindingRequest['retainStartedSession'];
     sessionWakeControl?: import('@happier-dev/protocol').ActionExecutorDeps['sessionWakeControl'];
     readCodingPromptBehavior?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['readCodingPromptBehavior'];
     publishHappierSessionTasks?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['publishHappierSessionTasks'];
@@ -72,6 +74,7 @@ export type HappyMcpSessionClient = {
     runtimeActionMachineId?: string;
     getProjectKey?: import('@/api/session/sessionClient').ApiSessionClient['getProjectKey'];
     readCurrentManagedDefaults?: import('@/api/session/sessionClient').ApiSessionClient['readCurrentManagedDefaults'];
+    readRestrictedSessionDetail?: import('@/api/session/sessionClient').ApiSessionClient['readRestrictedSessionDetail'];
     /** Immutable context from this exact Run's signed Account Voice admission. */
     getRunActionInvocation?(): import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1 | undefined;
     getSessionRoleContext?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getSessionRoleContext'];
@@ -82,9 +85,10 @@ export type HappyMcpSessionClient = {
     getSecretSources?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getSecretSources'];
     getCurrentResolvedRoles?(): import('@happier-dev/protocol').ResolvedRolesSnapshotV1;
     readRoleSources?: import('@/session/roles/roleSources').RoleSourceReader;
-    getCurrentWorkspaceWrites?(): 'allow' | 'deny' | undefined;
+    getCurrentWorkspaceWrites?(): RoleWorkspaceWritesV1 | undefined;
     applySessionPlanConfinement?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['applySessionPlanConfinement'];
     prepareWorkspaceWritesPolicy?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['prepareWorkspaceWritesPolicy'];
+    getAgentStateSnapshot?: import('@/api/session/sessionClient').ApiSessionClient['getAgentStateSnapshot'];
     sessionId: string;
     /** The Account this Session belongs to. */
     ownAccountId?: string | null;
@@ -94,6 +98,7 @@ export type HappyMcpSessionClient = {
     canWriteOwnerMetadata?: import('@/api/session/sessionClient').ApiSessionClient['canWriteOwnerMetadata'];
     updateMetadataAsCurrentPublisher?: import('@/api/session/sessionClient').ApiSessionClient['updateMetadataAsCurrentPublisher'];
     getMachineAdmissionTransport?: import('@/api/session/sessionClient').ApiSessionClient['getMachineAdmissionTransport'];
+    getSignedSession?: import('@/api/session/sessionClient').ApiSessionClient['getSignedSession'];
     mutateSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['mutateSessionMessageReply'];
     publishSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['publishSessionMessageReply'];
     getRestrictedCurrentSessionList?: import('@/api/session/sessionClient').ApiSessionClient['getRestrictedCurrentSessionList'];
@@ -114,10 +119,12 @@ export type HappyMcpSessionClient = {
     /** Host-stamped Run caller, independent of confirmation/active-turn UI state. */
     getAgentStartRunCaller?(): import('@/session/actions/resolveCliAgentStartContextV1').AgentStartRunCallerBinding | null;
     getActiveTurnPermissionWitness?(): RuntimeActiveTurnPermissionWitness | null | undefined;
+    readTurnStartPublication?: import('@/api/session/sessionClient').ApiSessionClient['readTurnStartPublication'];
     /** Full host admission identity for the existing authenticated daemon channel. */
     getActiveTurnAdmissionWitness?(): import('@/plugins/runtime/invocation/services/types').AgentInvocationTurnAdmissionWitness | null;
     returnedFollowAnswers?: Pick<import('@/agent/runtime/session/follow/returnedFollowAnswers').ReturnedFollowAnswers, 'wrapActionExecutor'>;
     getRuntimeLifetimeSignal?(): AbortSignal | null | undefined;
+    observeSessionReplyWait?(turnId: string, stop: () => void): (() => void) | undefined;
     /** Existing host prompt/turn cancellation scope; capture before asynchronous tool admission. */
     getHostTurnAbortSignal?(): AbortSignal | null | undefined;
     readDaemonPluginToolCatalog?: import('@/api/session/sessionClient').ApiSessionClient['readDaemonPluginToolCatalog'];
@@ -189,7 +196,6 @@ export async function startHappyServer(
         accountSettings: opts?.accountSettings ?? null,
         getAccountSettings: opts?.getAccountSettings ?? null,
         credentials: opts?.credentials,
-        sessionCredentials: opts?.sessionCredentials,
         authorityScope: opts?.authorityScope,
     });
     const requiredDirectActionIds = resolveSessionMcpRequiredDirectActionIds(client, opts?.requiredDirectActionIds, opts?.credentials);

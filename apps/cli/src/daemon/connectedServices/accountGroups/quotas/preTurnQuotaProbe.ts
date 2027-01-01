@@ -2,10 +2,15 @@ export type ConnectedServiceAuthGroupQuotaProbeIncompleteReason =
   | 'deadline_exceeded'
   | 'probe_unavailable';
 
+export type ConnectedServiceQuotaCredentialProof =
+  | Readonly<{ kind: 'verified'; acquiredAtMs: number }>
+  | Readonly<{ kind: 'rejected' | 'missing' | 'unsupported' }>;
+
 export type ConnectedServiceAuthGroupQuotaProbeResult = Readonly<{
   /** Provider-owned backoff is known per-member evidence, not an incomplete group probe. */
   deferredProfiles?: ReadonlyArray<Readonly<{ profileId: string; retryAtMs: number }>>;
   profilesWithoutQuotaReader?: ReadonlyArray<string>;
+  credentialProof?: ConnectedServiceQuotaCredentialProof;
   /** Profiles with a quota observation recorded by the probe. Skipped profiles only count as completed. */
   readProfileCount?: number;
 }> & Readonly<

@@ -21,6 +21,7 @@ import {
     readAcceptedPendingQueueV2DeliveryRetryDirective,
     readPendingQueueV2DeliveryStatusByLocalIdFromServer,
     readPendingQueueV2MessageContentByLocalIdFromServer,
+    readPendingQueueV2ActivationCandidateFromServer,
     readPendingQueueV2ActivationEligibilityFromServer,
     resolveAcceptedPendingQueueV2Delivery,
     resolveAcceptedPendingExecutionRunDelivery,
@@ -311,8 +312,8 @@ describe('pendingQueueV2Transport', () => {
             connected: true,
             timeout: vi.fn(() => socket),
             emitWithAck: vi.fn(async () => ({
-                v: 2, ok: true, didMaterialize: false,
-                recipient, sidechainId: 'sidechain-a', authorAccountId: null,
+                v: 2, ok: true, didMaterialize: false, claimHint: true,
+                recipient: { ...recipient, displayHint: 'worker' }, sidechainId: 'sidechain-a', authorAccountId: null,
                 deliveryState: { mode: 'provider', unresolved: false },
                 pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1,
             })),
@@ -329,10 +330,34 @@ describe('pendingQueueV2Transport', () => {
         expect(mockPost).not.toHaveBeenCalled();
     });
 
+    it('materializes a waiting input with an additive requested action field', async () => {
+        const recipient = { kind: 'execution_run' as const, runId: 'run-a' };
+        const requestedAction = { v: 1, kind: 'steer_if_active' };
+        const content = { t: 'plain', v: { role: 'user', text: 'hello' } };
+        const socket = {
+            connected: true,
+            timeout: vi.fn(() => socket),
+            emitWithAck: vi.fn(async () => ({
+                v: 2, ok: true, didMaterialize: true, didWrite: false,
+                recipient, sidechainId: 'sidechain-a', authorAccountId: null,
+                message: { id: null, seq: null, localId: 'input-a', messageRole: 'user', content,
+                    requestedAction: { ...requestedAction, displayHint: 'Steer' }, providerAction: 'steer', createdAt: 1, updatedAt: 1 },
+                deliveryState: { mode: 'provider', unresolved: true },
+                pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1,
+            })),
+        };
+        const result = await materializeNextPendingExecutionRunMessage({
+            socket: socket as never, sessionId: 'session-a', recipient, sidechainId: 'sidechain-a',
+            foregroundState: 'ready', deliveryTiming: 'after_foreground_ready',
+        });
+        expect(result).toMatchObject({ didMaterialize: true, recipient, localId: 'input-a',
+            message: { content, providerAction: 'steer' } });
+        expect(result.message?.requestedAction).toEqual(requestedAction);
+    });
+
     it.each([
         { recipient: { kind: 'execution_run', runId: 'run-b' }, sidechainId: 'sidechain-a' },
         { recipient: { kind: 'execution_run', runId: 'run-a' }, sidechainId: 'sidechain-b' },
-        { recipient: { kind: 'execution_run', runId: 'run-a', label: 'forged' }, sidechainId: 'sidechain-a' },
         {},
     ])('rejects mismatched target acknowledgement without main or HTTP fallback: %j', async (echo) => {
         const socket = {
@@ -341,7 +366,7 @@ describe('pendingQueueV2Transport', () => {
             emitWithAck: vi.fn(async () => ({
                 v: 2, ok: true, didMaterialize: false, authorAccountId: null,
                 deliveryState: { mode: 'provider', unresolved: false },
-                pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1, ...echo,
+                pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1, readHint: true, ...echo,
             })),
         };
         await expect(materializeNextPendingExecutionRunMessage({
@@ -356,7 +381,7 @@ describe('pendingQueueV2Transport', () => {
     it('settles the exact target user anchor and rejects a different localId', async () => {
         const recipient = { kind: 'execution_run' as const, runId: 'run-a' };
         const ack = {
-            v: 2, recipient, sidechainId: 'sidechain-a',
+            v: 2, recipient, sidechainId: 'sidechain-a', settlementHint: true,
             result: {
                 ok: true, didResolve: true,
                 pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 2,
@@ -391,8 +416,8 @@ describe('pendingQueueV2Transport', () => {
         const socket = {
             connected: true, timeout: vi.fn(() => socket),
             emitWithAck: vi.fn(async () => ({
-                v: 2, recipient, localId: 'input-a',
-                result: { ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 2 },
+                v: 2, recipient, localId: 'input-a', blockHint: true,
+                result: { ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 2, countHint: true },
             })),
         };
         await expect(blockPendingExecutionRunDelivery({
@@ -403,6 +428,17 @@ describe('pendingQueueV2Transport', () => {
             v: 2, sessionId: 'session-a', recipient, localId: 'input-a', reason: 'session_input_target_unavailable',
         });
         expect(mockPost).not.toHaveBeenCalled();
+    });
+
+    it('wakes for a waiting message to which a newer Home adds fields, but not for an action it does not know', async () => {
+        const row = (requestedAction: unknown) => ({ data: { pending: [{ localId: 'message-1', messageRole: 'user',
+            deliveryState: null, content: { t: 'plain', v: {} }, requestedAction,
+            recipient: { kind: 'execution_run', runId: 'run-a', later: true }, later: true }] } });
+        const read = () => readPendingQueueV2ActivationCandidateFromServer({ token: 'token', sessionId: 'session-1', requestId: 'message-1' });
+        mockGet.mockResolvedValueOnce(row({ v: 1, kind: 'enqueue', later: true }));
+        await expect(read()).resolves.toMatchObject({ status: 'eligible', requestedAction: { v: 1, kind: 'enqueue' }, targetsExecutionRun: true });
+        mockGet.mockResolvedValueOnce(row({ v: 4, kind: 'ask_first' }));
+        await expect(read()).rejects.toThrow('Malformed non-null Pending requested action');
     });
 
     it('reads one exact pending message content for durable admission rejoin', async () => {
@@ -1065,7 +1101,9 @@ describe('pendingQueueV2Transport', () => {
           localId: 'protected-local',
           providerAction: 'send',
           messageRole: 'user',
-          inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+          // A newer Home adds fields; what this release knows stays.
+          requestedAction: { v: 1, kind: 'send_now', later: true },
+          inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine', later: true },
           content: {
             t: 'plain',
             v: { role: 'user', content: { type: 'text', text: 'protected prompt' } },
@@ -1085,6 +1123,7 @@ describe('pendingQueueV2Transport', () => {
     })).resolves.toMatchObject({
       didMaterialize: true,
       message: {
+        requestedAction: { v: 1, kind: 'send_now' },
         inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
       },
     });
@@ -1289,6 +1328,22 @@ describe('pendingQueueV2Transport', () => {
             acceptedTurn: { kind: 'followUp', turnId: 'accepted-new-turn' },
         });
         expect(mockPost).not.toHaveBeenCalled();
+    });
+
+    it('reads what a newer Home confirms about a handled waiting message', async () => {
+        const { resolveAcceptedPendingQueueV2Delivery, settlePendingQueueV2Admission } = await import('./pendingQueueV2Transport');
+        const answering = (answer: Record<string, unknown>) => {
+            const socket: any = { connected: true, timeout: vi.fn(() => socket), emitWithAck: vi.fn(async () => ({ ...answer, laterField: true })) };
+            return socket;
+        };
+        await expect(resolveAcceptedPendingQueueV2Delivery({
+            socket: answering({ ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 11 }),
+            sessionId: 'session-1', localId: 'local-1', acceptedTurn: { kind: 'followUp', turnId: 'turn-1' },
+        })).resolves.toMatchObject({ didResolve: true });
+        await expect(settlePendingQueueV2Admission({
+            socket: answering({ v: 1, result: { status: 'accepted', localId: 'local-1' } }),
+            sessionId: 'session-1', localId: 'local-1', decision: { kind: 'reject', code: 'session_input_invalid' },
+        })).resolves.toEqual({ status: 'accepted', localId: 'local-1' });
     });
 
     it('settles protected Session input only through the exact session publisher socket', async () => {

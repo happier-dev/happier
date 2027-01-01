@@ -8,6 +8,7 @@ import {
   runInExecutionRunTranscriptSecretScope,
   TRANSCRIPT_SECRET_REDACTED,
 } from './transcriptSecretRedaction';
+import { redactSessionMessageContentSecrets } from './outboundSessionMessagePayload';
 
 describe('transcript secret redaction', () => {
   it('shows no part of a secret that live output cuts or has not finished printing', () => {
@@ -23,6 +24,19 @@ describe('transcript secret redaction', () => {
       release();
     }
     expect(redactLiveTranscriptOutput('key made-up-cre')).toBe('key made-up-cre');
+  });
+
+  it('masks a secret in every text a worker writes into its report', () => {
+    const release = registerTranscriptSecret('made-up-credential');
+    try {
+      const report = (text: string) => ({ role: 'agent', content: { type: 'event', id: 'report-1',
+        data: { type: 'worker-report', summary: text, deviations: text, nextStep: text,
+          appFeature: { name: 'save-filter', title: text, way: [text], worksWhen: text } } } });
+      expect(redactSessionMessageContentSecrets(report('used made-up-credential')))
+        .toEqual(report(`used ${TRANSCRIPT_SECRET_REDACTED}`));
+    } finally {
+      release();
+    }
   });
 
   it('redacts arbitrary Project secret values inside strings without touching the record structure', () => {

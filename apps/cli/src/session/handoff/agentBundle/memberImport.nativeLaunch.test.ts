@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BufferEncodingOption, EncodingOption, PathLike } from 'node:fs';
 import { access, mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
-import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -557,11 +557,11 @@ it.skipIf(process.platform !== 'linux').each(['restricted', 'full', 'absent'] as
     const homeId = 'home';
     const sourceMachineId = 'source-machine';
     const targetPath = join(daemon.workspaceRoot, 'target');
-    const installation = tweetnacl.sign.keyPair();
-    const installationPublicKey = Buffer.from(installation.publicKey).toString('base64url');
+    const installation = installationKeyPairFixture();
+    const installationMlDsa65PublicKey = Buffer.from(installation.publicKey).toString('base64url');
     const workspaceTargetAdmission = placement === 'absent' ? undefined : {
       machineAdmission: { ...admission, effectiveAccessClass: placement }, ownership: 'foreign' as const, accessClass: placement,
-      destinationInstallation: { machineId, installationId, installationPublicKey } };
+      destinationInstallation: { machineId, installationId, installationMlDsa65PublicKey } };
     // The continuation as Home issues it: the root's request id, no Session origin, the held TARGET.
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-prepare-child', binding: {
       accountId: hop.atHop.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
@@ -590,7 +590,7 @@ it.skipIf(process.platform !== 'linux').each(['restricted', 'full', 'absent'] as
       }) }),
       requesterBootstrapBoundary: { serverId: homeId, serverHttpBaseUrl: 'http://home.test', happyHomeDir: root,
         getObservedServerIdentityId: () => homeId, readInstallation: async () => ({ machineId, identity: {
-          version: 1, installationId, createdAt: 1, publicKey: installationPublicKey,
+          version: 1, installationId, createdAt: 1, publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
           privateKey: Buffer.from(installation.secretKey).toString('base64url'),
         } }) },
       acquirePayloadTransport: async () => ({ strategy: 'direct_peer', release: async () => {},

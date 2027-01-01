@@ -31,7 +31,7 @@ const admission: ProviderBrokerRequestAdmissionV1 = {
         endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses',
       },
     },
-    signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) },
+    signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'A'.repeat(4412) },
   },
   expectedResourceRevision: 0, sourceMemberKey: 'source-member-1', requestId: 'request-1',
   requestFacts: { generation: true, routeKind: 'openai_responses', modelId: 'gpt-5', reasoningEffort: null },
@@ -70,7 +70,7 @@ const testAdmission: TeamCredentialResourceTestAdmissionV1 = {
       providerBroker: testBinding, capProfileId: 'server-relay-v1', maxFrameBytes: 65_536,
       maxIdleMs: 10_000, maxDurationMs: 30_000, iat: 100, exp: 200,
       aud: 'happier-tcp-tunnel-relay-authorization' },
-    signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'AA' },
+    signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'AA' },
   },
 };
 
@@ -106,9 +106,9 @@ describe('Provider broker Home admission request lifetime', () => {
       protocol: 'openai-responses', modelId: 'gpt-5',
       initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) },
       target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) },
-      activationSignature: 'A'.repeat(86), installationSignature: 'A'.repeat(86),
+      installationSignature: 'A'.repeat(4_412),
     });
-    const { v: _v, kind: _kind, activationSignature: _activation, installationSignature: _installation, ...binding } = request;
+    const { v: _v, kind: _kind, installationSignature: _installation, ...binding } = request;
     const authorization = RunnerBrokerReadinessResponseV1Schema.parse({
       v: 1, binding,
       credentialSelectionBinding: {

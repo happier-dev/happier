@@ -8,6 +8,7 @@ import { resolveSessionTransportContext } from './resolveSessionTransportContext
 export async function addSessionNotice(input: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
+  exact?: true;
   message: string;
   /** Shown before the text; it proves no identity. */
   from?: string;
@@ -15,7 +16,8 @@ export async function addSessionNotice(input: Readonly<{
   signal?: AbortSignal;
 }>): Promise<unknown> {
   const target = await resolveSessionTransportContext({ reason: 'session-control', credentials: input.credentials,
-    idOrPrefix: input.sessionId, ...(input.signal ? { signal: input.signal } : {}) });
+    idOrPrefix: input.sessionId, ...(input.exact ? { exact: input.exact } : {}),
+    ...(input.signal ? { signal: input.signal } : {}) });
   if (!target.ok) return { ok: false, errorCode: target.code, error: target.code };
   if (target.rawSession.archivedAt != null) return { ok: false, errorCode: 'session_archived', error: 'session_archived' };
   const localId = input.localId ?? randomUUID();

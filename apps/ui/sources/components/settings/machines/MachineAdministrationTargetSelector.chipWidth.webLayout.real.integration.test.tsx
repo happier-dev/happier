@@ -73,7 +73,7 @@ function createSelection(): MachineAdministrationTargetSelectionV1 {
   };
   const candidate: MachineAdministrationCandidateV1 = {
     target,
-    displayName: 'NLDW6-3-11-20',
+    displayName: 'NODE6-3-11-20',
     serverLabel: 'Home',
     availability: 'online',
     observation: 'live',
@@ -85,7 +85,7 @@ function createSelection(): MachineAdministrationTargetSelectionV1 {
     active: true,
     activeAt: 100,
     metadataVersion: 1,
-    metadata: { displayName: 'NLDW6-3-11-20', host: 'nldw6-3-11-20' },
+    metadata: { displayName: 'NODE6-3-11-20', host: 'node6-3-11-20' },
   };
   const state = resolveMachineAdministrationTargetState({
     storedTarget: target,

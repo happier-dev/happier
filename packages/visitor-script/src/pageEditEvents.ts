@@ -12,7 +12,7 @@ export function createPageEditEvents(options: {
   document: Document;
   trackingAllowed(): boolean;
   capture(name: string, revisionId: string): void;
-  missing(revisionId: string, ruleId: string): void;
+  missing(revisionId: string, ruleId: string, event: string): void;
 }) {
   const { document } = options;
   let bindings: Binding[] = [];
@@ -46,7 +46,7 @@ export function createPageEditEvents(options: {
         const result = resolvePageTarget(document, target);
         return typeof result === 'string' ? [] : result;
       }))];
-      if (binding.elements.length === 0 && !binding.missing) options.missing(binding.revisionId, rule.id);
+      if (binding.elements.length === 0 && !binding.missing) options.missing(binding.revisionId, rule.id, rule.name);
       binding.missing = binding.elements.length === 0;
       if (rule.kind === 'visible' && !binding.fired) binding.elements.forEach(element => nextObserved.add(element));
       if (rule.kind === 'submitConfirmed' && pendingSubmit) {

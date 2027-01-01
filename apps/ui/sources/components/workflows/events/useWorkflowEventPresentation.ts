@@ -58,7 +58,7 @@ export type WorkflowEventPresentation = Readonly<{
   agentId: string | null;
   /**
    * A list row's title in two parts when the sentence names a long subject: the row titles the subject and its line
-   * leads with the verb ("NLDW3-5-36-33 · 9eee" / "went offline · 8:08 PM"). The page header keeps the whole sentence.
+   * leads with the verb ("NODE3-5-36-33 · 9eee" / "went offline · 8:08 PM"). The page header keeps the whole sentence.
    */
   rowTitle: Readonly<{ subject: string; verb: string }> | null;
   needsYou: boolean;
@@ -312,7 +312,8 @@ export function useWorkflowEventPresentation(
       }
       case 'run': {
         const workflow = executionSource === null ? workflowName ?? t('workflows.events.someWorkflow') : executionTitle!;
-        const result = fact.coverage === 'retained_cause' ? null : skippedReason ?? formatWorkflowRunStateLabel(fact);
+        const result = fact.coverage === 'retained_cause' ? null : skippedReason
+          ?? formatWorkflowRunStateLabel({ ...fact, hasFailedSteps: run?.summary?.hasFailedSteps });
         // The row is named by its workflow (lab events-A, "Nightly dependency check"); the line under it says how it
         // ended, or that it needs you, and where a retained native cause ran. A long name truncates; the outcome never does (F3).
         const outcome = result ?? t(fact.event === 'needs_attention' ? 'workflows.events.needsYouLine' : 'workflows.events.finishedLine');
@@ -345,7 +346,7 @@ export function useWorkflowEventPresentation(
         };
       }
     }
-  }, [fact, executionSource, machineLabel, machineName, sessionName, sessionMachineId, sessionPath, sessionAgentId, workflowName, executionTitle, serverId, retainedRuns, pluginSource, showDetails, eventName, arrival, skippedReason]);
+  }, [fact, executionSource, machineLabel, machineName, sessionName, sessionMachineId, sessionPath, sessionAgentId, workflowName, executionTitle, serverId, retainedRuns, pluginSource, showDetails, eventName, arrival, skippedReason, run?.summary?.hasFailedSteps]);
 }
 
 type SessionEvent = Extract<WorkflowActivityFact, { kind: 'session' }>['event'];

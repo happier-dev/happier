@@ -1,12 +1,10 @@
-import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, InternalTaskGraphPreviewV1ProtocolSchema, ScmHostingRepositoryIdentityV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, InternalTaskGraphPreviewV1ProtocolSchema, ScmHostingRepositoryIdentityV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TriageIdentifierV1ProtocolSchema, TriageTaskCreationDestinationV1Fields } from '@happier-dev/plugin-sdk/protocol';
 import { SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
 export { TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import {
     TriageEntryLocatorV1Schema,
     TriageEntryRefV1Schema,
     TriageSourceInstanceIdV1Schema,
-    TriageSourceScopeUnitIdV1Schema,
     TriageTaskCreateFieldsV1Schema,
     TriageTaskFieldsV1Schema,
     TriageTaskWriteResultV1Schema,
@@ -20,7 +18,7 @@ import { TriageTaskOriginErrorV1Schema } from './taskOriginProtocol.js';
 
 export const TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 = 'tasks/list-v1';
 export const TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1 = 'tasks/edit-v1';
-export const TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 = 'tasks/transition-v1';
+export { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '@happier-dev/plugin-sdk/protocol';
 export const TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1 = 'tasks/link-v1';
 export const TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1 = 'tasks/open-create-v1';
 export const TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1 = 'tasks/check-write-v1';
@@ -71,17 +69,15 @@ export const TriageTaskDraftLaunchV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1), kind: defineProtocolLiteral('createTask'), draftId: defineProtocolString(),
 }, { policy: 'closed' });
 
+const taskCreationDestination = TriageTaskCreationDestinationV1Fields;
+
 /** Callers name a configured address; only the Account owner supplies its configuration. */
 export const TriageCreateTaskActionInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
-    source: PluginContributionIdentityV1Schema,
-    sourceInstanceId: TriageSourceInstanceIdV1Schema,
-    kindId: TriageListKindIdV1Schema,
+    ...taskCreationDestination,
     fields: TriageTaskCreateFieldsV1Schema,
-    /** Source-owned selection returned by listCreationPlaces. */
-    placeId: TriageSourceScopeUnitIdV1Schema.optional(),
-    /** An id from this place's taskCapabilities.initialStatuses; absent uses its default. */
-    initialStatusId: TriageIdentifierV1ProtocolSchema.optional(),
+    /** Qualified issue for an internal Task with a job destination. */
+    about: TriageEntryRefV1Schema.optional(),
     /** A separate, optional relationship write after confirmed creation only. */
     linkSession: SessionTargetV1Schema.optional(),
     originError: TriageTaskOriginErrorV1Schema.optional(),
@@ -146,3 +142,8 @@ export const TriageDeleteTaskActionResultV1Schema = defineProtocolUnion([
     }, { policy: 'closed' }),
 ]);
 export type TriageDeleteTaskActionResultV1 = ReturnType<typeof TriageDeleteTaskActionResultV1Schema.parse>;
+
+export { TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1 } from '@happier-dev/plugin-sdk/protocol';
+export {
+    TriageCopyJobInputV1Schema, TriageCopyJobResultV1Schema, type TriageCopyJobInputV1, type TriageCopyJobResultV1,
+} from '@happier-dev/triage-protocol/v1';

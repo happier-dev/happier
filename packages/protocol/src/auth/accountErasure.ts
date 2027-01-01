@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { BrokerJobV1Schema } from '../broker/brokerJobV1.js';
 import { HomeAccountDeleteResultV1Schema } from '../home/governance/accounts.js';
@@ -15,7 +16,7 @@ export const AccountErasureRequestV1Schema = z.strictObject({
 });
 export type AccountErasureRequestV1 = z.infer<typeof AccountErasureRequestV1Schema>;
 // Both entry points report committed retirement separately from confirmed physical deletion.
-export const AccountErasureResponseV1Schema = HomeAccountDeleteResultV1Schema;
+export const AccountErasureResponseV1Schema = createAnswerReadSchema(HomeAccountDeleteResultV1Schema);
 export type AccountErasureResponseV1 = z.infer<typeof AccountErasureResponseV1Schema>;
 export const ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1 = 'Store subscriptions keep billing until you cancel them in their stores. Deleting your account does not cancel them.' as const;
 export const AccountErasureErrorV1Schema = z.union([z.strictObject({

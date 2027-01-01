@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -14,7 +14,6 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import nacl from 'tweetnacl';
 import type { HomeGovernanceHarness } from './homeGovernanceHarness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createExternalActionAccountHttpBoundary } from './externalActionAccountHttpBoundary';
@@ -53,9 +52,9 @@ export async function createScmRunActionHttpBoundary(params: Readonly<{
 /** Home HTTP is the boundary; requester sealing and Account Action admission remain real. */
 export function answerScmRunMachineCustodyForTests(homes: HomeGovernanceHarness, serverId: string, actionId: ActionId,
     binding: Readonly<{ homeId: string; accountId: string; machineId: string; installationId: string }>) {
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const machine = { ...createPlainMachineRowFixture({ id: binding.machineId, accountId: binding.accountId }),
-        installationId: binding.installationId, installationPublicKey: encodeBase64(installation.publicKey) };
+        installationId: binding.installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
     homes.answer(serverId, `/v1/machines/${binding.machineId}`, { body: { machine } });
     homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);

@@ -12,5 +12,6 @@ export function buildExecutionRunConnectedServicesCleanupReceipt(
     activationId: registration.activationId,
     runKey: registration.runKey,
     agentId: registration.agentId,
+    ...(registration.materializedRoot ? { materializedRoot: registration.materializedRoot } : {}),
   };
 }

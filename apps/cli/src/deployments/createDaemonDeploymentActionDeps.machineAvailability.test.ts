@@ -31,6 +31,8 @@ describe('native deployment builder availability', () => {
             revokedAt: 1, replacedByMachineId: null }, 'installation_revoked'],
         [200, { id: 'guest-builder', active: false, kind: 'persistent', installationId: 'guest-installation',
             revokedAt: null, replacedByMachineId: null }, null],
+        [200, { id: 'guest-builder', active: false, presenceProtocolVersion: 1, kind: 'persistent',
+            installationId: 'guest-installation', revokedAt: null, replacedByMachineId: null }, 'machine_offline'],
     ] as const)('preserves builder installation admission before native preparation (%s, %s)', async (status, machine, reason) => {
         const environment = createDeploymentEnvironmentDetailV1();
         environment.environment.buildMachineId = 'guest-builder';
@@ -67,6 +69,9 @@ describe('native deployment builder availability', () => {
             // Offline is not revocation: the valid publication reaches child
             // dispatch, where this unsigned local fixture has no root to spend.
             expect(result).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
+        } else if (reason === 'machine_offline') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'machine_offline',
+                details: { machineId: 'guest-builder', reason: 'machine_offline', requiredFact: 'machine_online' } });
         } else expect(result).toMatchObject({ ok: false, errorCode: 'machine_unavailable',
                 details: { machineId: 'guest-builder', reason, status } });
         expect(acquire).not.toHaveBeenCalled();

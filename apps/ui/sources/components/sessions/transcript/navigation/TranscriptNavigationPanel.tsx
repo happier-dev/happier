@@ -36,8 +36,9 @@ export type TranscriptNavigationPanelProps = Readonly<{
     historyComplete?: boolean;
     hasEarlierTranscript?: boolean;
     /** The reader's "Load earlier turns". */
-    onLoadEarlier?: () => void;
+    onLoadEarlier?: (filter: TranscriptNavigationFilter) => void;
     loadingEarlier?: boolean;
+    loadEarlierFailed?: boolean;
     sessionStart?: TranscriptNavigationSessionStart | null;
     /** The session is unreachable: the list is last-known, as of this moment. */
     offline?: Readonly<{ asOfMs: number | null; reason: string }> | null;
@@ -163,8 +164,19 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
             );
         }
         const loadEarlier = onLoadEarlier && canLoadEarlier
-            ? { label: t('session.transcriptNavigation.loadEarlierTurns'), onPress: onLoadEarlier }
+            ? { label: t('session.transcriptNavigation.loadEarlierTurns'), onPress: () => onLoadEarlier(filter) }
             : undefined;
+        if (loadEarlier && props.loadEarlierFailed) {
+            return (
+                <SurfaceStateCard
+                    testID={`${testIDPrefix}-load-earlier`}
+                    size="line"
+                    kind="error"
+                    title={t('errors.operationFailed')}
+                    action={{ ...loadEarlier, label: t('common.retry') }}
+                />
+            );
+        }
         if (filter === 'approvals' || filter === 'errors') {
             if (partial) {
                 return (
@@ -203,7 +215,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
             );
         }
         return null;
-    }, [canLoadEarlier, filter, onLoadEarlier, partial, props.loadingEarlier, showAll, summary.counts, testIDPrefix]);
+    }, [canLoadEarlier, filter, onLoadEarlier, partial, props.loadEarlierFailed, props.loadingEarlier, showAll, summary.counts, testIDPrefix]);
 
     const renderBody = () => {
         if (showLoading) {
@@ -216,6 +228,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
             );
         }
         if (props.entries.length === 0) {
+            if (filter === 'all' && footer) return <View style={styles.lineState}>{footer}</View>;
             return (
                 <SurfaceStateCard
                     testID={`${testIDPrefix}-empty`}

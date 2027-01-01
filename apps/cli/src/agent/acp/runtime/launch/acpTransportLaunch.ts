@@ -66,6 +66,8 @@ export type PublicAcpHostLaunch = Readonly<{
   unsetEnv: readonly string[];
   timeouts: PublicAcpTransportTimeouts;
   release?: () => void;
+  /** The resolved command, arguments and environment do not depend on Session Permissions. */
+  permissionIndependentLaunch?: Readonly<{ canReopen: boolean }>;
 }>;
 
 export type PublicAcpResolvedTransport =
@@ -217,6 +219,7 @@ export async function resolveAcpTransportLaunch(params: Readonly<{
       args: Object.freeze([...resolved.args]),
       ...environment,
       timeouts: resolved.timeouts,
+      ...(resolved.permissionIndependentLaunch ? { permissionIndependentLaunch: resolved.permissionIndependentLaunch } : {}),
       ...(resolved.release ? { release: resolved.release } : {}),
     });
   }

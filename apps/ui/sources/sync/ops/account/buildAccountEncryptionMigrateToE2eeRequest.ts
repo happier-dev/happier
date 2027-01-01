@@ -1,3 +1,4 @@
+import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { stripLocalOnlyAccountSettings } from '@/sync/domains/settings/localOnlyAccountSettings';
 import type { Settings } from '@/sync/domains/settings/settings';
@@ -88,7 +89,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
   settings: Settings;
   rawSettings: Readonly<Record<string, unknown>> | null;
   settingsHistory?: readonly AccountEncryptionSettingsHistoryMigrationCandidate[];
-  connectedServiceProfiles: ReadonlyArray<Readonly<{ serviceId: ConnectedServiceId; profileId: string }>>;
+  connectedServiceProfiles: ReadonlyArray<Readonly<{ serviceId: ConnectedServiceId; profileId: string; displayName?: string }>>;
   qualifiedConnectedAccounts?: readonly QualifiedConnectedAccountProfileV4[];
   automations: ReadonlyArray<Readonly<{ id: string; templateVersion: number; templateCiphertext: string }>>;
   sessionDrafts?: readonly AccountEncryptionSessionDraftMigrationCandidate[];
@@ -161,11 +162,11 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
         );
       }
       if (!fetched?.content || fetched.content.t !== 'plain') {
-        throw new Error(`Unexpected connected service credential envelope (${profile.serviceId}/${profile.profileId})`);
+        throw new AccountEncryptionMigrationItemReadError({ kind: 'connectedAccount', title: profile.displayName });
       }
       const recordParsed = ConnectedServiceCredentialRecordV1Schema.safeParse(fetched.content.v);
       if (!recordParsed.success) {
-        throw new Error(`Failed to parse connected service credential record (${profile.serviceId}/${profile.profileId})`);
+        throw new AccountEncryptionMigrationItemReadError({ kind: 'connectedAccount', title: profile.displayName });
       }
       const record = assertConnectedServiceCredentialRecordBinding({
         binding: profile,

@@ -12,7 +12,7 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignPreferencesSchema } from '../../actions/designWorkBreakpoints.js';
 import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
 import { emptyWork } from '../../artifacts/designWorkCreation.js';
-import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { DESIGN_STARTER_FRAME_ID, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { DesignArtifactExecute } from '../designArtifactReads.js';
 import { fileDesignArtifact } from '../designArtifactFolder.js';
 import type { DesignTeamOwner } from '../designArtifactWrites.js';
@@ -79,12 +79,12 @@ export function createStarterDesignWork(presetId?: DesignFramePresetId): DesignW
     ...emptyWork,
     roots: ['page-1'],
     nodes: {
-      'page-1': { kind: 'screen', title: say('plugins.design.ui.page1', 'Page 1'), children: ['frame-1'] },
-      'frame-1': { kind: 'frame', title: say('plugins.design.ui.frame1', 'Frame 1'), children: [] },
+      'page-1': { kind: 'screen', title: say('plugins.design.ui.page1', 'Page 1'), children: [DESIGN_STARTER_FRAME_ID] },
+      [DESIGN_STARTER_FRAME_ID]: { kind: 'frame', title: say('plugins.design.ui.frame1', 'Frame 1'), children: [] },
     },
     frames: {
-      'frame-1': {
-        frameId: 'frame-1',
+      [DESIGN_STARTER_FRAME_ID]: {
+        frameId: DESIGN_STARTER_FRAME_ID,
         frameRevision: 1,
         stylesheet: '',
         styles: {},

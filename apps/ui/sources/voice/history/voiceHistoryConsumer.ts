@@ -106,6 +106,7 @@ export type VoiceHistoryConsumerDeps<
   refreshSessionMessages(sessionId: string, scope: TScope): Promise<void>;
   loadOlderMessages(sessionId: string, scope: TScope): Promise<VoiceHistoryPageResult>;
   readMessages(sessionId: string): readonly Message[];
+  readOwnerAccountId?(sessionId: string): string | undefined;
   /**
    * Per-session message revision, from the canonical message owner.
    *
@@ -173,6 +174,7 @@ export function projectVoiceHistoryRows(
   messages: readonly Message[],
   resolveProviderLabel: VoiceHistoryConsumerDeps['resolveProviderLabel'],
   query = '',
+  readOwnerAccountId: (message: Message) => string | undefined = () => undefined,
 ): readonly VoiceHistoryRow[] {
   let ordered = messages;
   for (let i = 1; i < messages.length; i += 1) {
@@ -190,10 +192,12 @@ export function projectVoiceHistoryRows(
     // Membership is decided by the conversation owner, not by a message's
     // transport provenance. Executable Voice uses ordinary Agent turns.
     const source = origin?.source ?? null;
+    const text = prepareTranscriptMessageBody(message, { ownerAccountId: readOwnerAccountId(message) }).text;
+    if (text === null) continue;
     rows.push({
       id: message.id,
       role: message.kind === 'user-text' ? 'user' : 'assistant',
-      text: prepareTranscriptMessageBody(message).text ?? '',
+      text,
       createdAt: message.createdAt,
       providerLabel: resolveProviderLabel(source),
       source,
@@ -389,7 +393,7 @@ export function createVoiceHistoryConsumer<
 
   const read = (query = ''): VoiceHistorySnapshot => {
     if (!isScopeCurrent() || (!sessionId && !nextDiscoveryPage)) return empty();
-    const messagesRevision = JSON.stringify(sessionIds.map(id => deps.readMessagesRevision(id)));
+    const messagesRevision = JSON.stringify(sessionIds.map(id => [deps.readMessagesRevision(id), deps.readOwnerAccountId?.(id)]));
     const revision = deps.readProjectionRevision?.() ?? 0;
     const projectionIsDeferred = deferredProjectionEpoch !== null;
     if (
@@ -402,10 +406,18 @@ export function createVoiceHistoryConsumer<
       projectedSessionId = sessionId;
       projectedMessagesRevision = messagesRevision;
       projectedRevision = revision;
-      projectedRows = projectVoiceHistoryRows(
-        sessionIds.flatMap(id => [...deps.readMessages(id)]),
-        deps.resolveProviderLabel,
-      );
+      const owners = new Map<Message, string>();
+      const messages = sessionIds.flatMap(id => {
+        const ownerAccountId = deps.readOwnerAccountId?.(id);
+        const messages = deps.readMessages(id);
+        if (ownerAccountId !== undefined) {
+          for (const message of messages) {
+            if (message.kind === 'user-text') owners.set(message, ownerAccountId);
+          }
+        }
+        return messages;
+      });
+      projectedRows = projectVoiceHistoryRows(messages, deps.resolveProviderLabel, '', message => owners.get(message));
     }
     return {
       sessionId: sessionIds.length === 1 ? sessionId : null,
@@ -627,7 +639,7 @@ export function createVoiceHistoryConsumer<
       return [
         deps.readScopeKey() ?? '',
         sessionId ?? '',
-        ...sessionIds.map(id => `${id}:${deps.readMessagesRevision(id)}`),
+        ...sessionIds.map(id => `${id}:${deps.readMessagesRevision(id)}:${deps.readOwnerAccountId?.(id) ?? ''}`),
         deps.readProjectionRevision?.() ?? 0,
         hasMore === null ? '' : String(hasMore),
         readState,

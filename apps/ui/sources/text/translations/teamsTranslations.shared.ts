@@ -454,7 +454,7 @@ export const english = {
             // A released 0.2 sign-in still works at the Home, but Team routes refuse it.
             signInOutdated: 'Teams need a newer sign-in on this device.',
             // A Team whose sign-in rule the current sign-in does not meet, and the one step that meets it.
-            signInRequired: ({ methods }: { methods: string }) => `This Team needs you signed in with ${methods}.`,
+            signInRequired: ({ methods, team }: { methods: string; team?: string }) => `${team ?? 'This Team'} needs you signed in with ${methods}.`,
             signInRequiredAction: 'Sign in',
             signInMethodEmailPassword: 'your email and password',
             signInMethodCertificate: 'a device certificate',
@@ -594,7 +594,7 @@ export const english = {
                 admissionJitDescription: "People become members when they first sign in with this Team’s connection.",
                 admissionUnavailable: 'This Home cannot enforce that admission mode yet, so nothing changed.',
                 admissionUnavailableReason: {
-                    homePolicyUnavailable: "Ask a Home administrator to turn it on.",
+                    homePolicyUnavailable: "Only a Home owner can turn it on.",
                     homePolicyProhibited: "This Home doesn’t allow it.",
                     directorySourceRequired: "Add a directory below.",
                     directoryProjectionRequired: "Available after the first directory sync.",
@@ -1254,6 +1254,7 @@ export const english = {
                 accountBorrowed: "Shared with you. People need their own access to it.",
                 accountsUnavailable: "Couldn’t read the accounts in this pool.",
                 accountsChanged: "The accounts in this pool changed. Check the list, then share again.",
+                deployKeyUse: "Team members can deploy with this key wherever it has permission at the provider, with no Project or Environment limit.",
                 copiesTitle: "Readable copies",
                 copiesAllow: "Allow copies the server can read",
                 copiesBody: ({ names }: { names: string; count: number }) =>
@@ -1269,6 +1270,8 @@ export const english = {
                 againGroup: "Waiting for you",
                 againNewAccounts: ({ names }: { names: string }) => `Not shared yet: ${names}`,
                 againWaiting: "Your Team can’t use this right now.",
+                valueWaiting: ({ count }: { count: number }) => `${count} waiting for you to share`,
+                valueMissing: "You can’t use this right now.",
                 askAgain: "Ask the person who shared this to share it again.",
                 askAgainNamed: ({ name }: { name: string }) => `Ask ${name} to share it again.`,
                 againSettling: "Shared again. It’s ready once your machine has checked it.",
@@ -1527,6 +1530,7 @@ export const english = {
                 brokerUnavailable: 'The machine this credential runs through can’t be reached right now. Try again once it’s back.',
                 directKeyNeedsLenderComputer: 'This share needs the lender’s computer online to deliver the key.',
                 brokerInitiatorUnavailable: 'The connection for shared credentials isn\u2019t ready on the machine running the agent. Check its connection to this Home, then retry.',
+                brokerInitiatorNeedsRestart: 'This shared model needs a direct connection, and Happier on the machine running the agent can’t make one yet. Restart Happier on that machine, then try again. If it still fails, choose another machine.',
                 sourceOwnerRequired: 'Only the person who owns this source can make this change.',
                 nativeDeliveryUnavailable: 'Native credential delivery is unavailable on this Machine. Choose an eligible API key or another Machine.',
                 sourceMissing: 'This credential no longer points at a source that exists.',

@@ -1218,6 +1218,10 @@ describe('managed machine preset content envelope', () => {
     expect(resolveManagedMachinePresetResizeOverrideV1({ baseContent, overrideContent })).toEqual(size);
     expect(resolveManagedMachinePresetResizeOverrideV1({
       baseContent,
+      overrideContent: { ...overrideContent!, reviewedFacts: { ...reviewedFacts, optionStatus: 'loading' } },
+    })).toEqual(size);
+    expect(resolveManagedMachinePresetResizeOverrideV1({
+      baseContent,
       overrideContent: { ...overrideContent!, launch: { ...overrideContent!.launch!, name: 'not permitted' } },
     })).toBeNull();
     expect(resolveManagedMachinePresetResizeOverrideV1({

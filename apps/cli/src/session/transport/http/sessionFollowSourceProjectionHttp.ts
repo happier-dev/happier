@@ -1,9 +1,12 @@
 import axios from '@/api/client/credentialAxios';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionFollowSourceProjectionRequestV1Schema, SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import type { SessionFollowSourceProjectionRequestV1, SessionFollowSourceProjectionResponseV1 } from '@happier-dev/protocol';
 
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { HttpStatusError } from '@/api/client/httpStatusError';
+
+const sessionFollowSourceProjectionAnswer = answerReader(SessionFollowSourceProjectionResponseV1Schema);
 
 export async function fetchSessionFollowSourceProjection(input: Readonly<{
   token: string;
@@ -43,5 +46,5 @@ export async function fetchSessionFollowSourceProjection(input: Readonly<{
   );
   if (response.status === 404) return null;
   if (response.status !== 200) throw new HttpStatusError(response.status, 'Session Follow source projection unavailable');
-  return SessionFollowSourceProjectionResponseV1Schema.parse(response.data);
+  return sessionFollowSourceProjectionAnswer.parse(response.data);
 }

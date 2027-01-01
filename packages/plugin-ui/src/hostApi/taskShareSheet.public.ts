@@ -11,7 +11,6 @@ export type HostTaskShareRef = Readonly<{
 export type HostTaskShareSheet = Readonly<{
   open(input: Readonly<{
     taskRef: HostTaskShareRef;
-    title: string;
     /** The existing menu trigger's anchorRef, for anchored desktop presentation. */
     anchor?: RefObject<unknown>;
   }>): void;

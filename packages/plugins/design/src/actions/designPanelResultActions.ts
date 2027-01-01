@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -7,11 +7,11 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { retainDesignLockedStylesheet } from '../artifacts/designCode.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { collectDesignSceneAssetIds, DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import { DesignBreakpointProjectionSchema, DesignBreakpointsV1Schema, resolveDesignBreakpoints } from '../artifacts/designSystemV1.js';
+import { DesignBreakpointProjectionSchema, DesignBreakpointsV1Schema, resolveDesignBreakpoints, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
-import { designFrameViewports } from '../ui/editor/designWorkProjection.js';
+import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
-import { designId, importDesignHtml, type DesignStylesV1 } from '../artifacts/designMarkup.js';
+import { importDesignHtml, type DesignStylesV1 } from '../artifacts/designMarkup.js';
 import {
     DesignPanelCandidateSchema,
     DesignPanelJudgeCandidatesResultSchema,
@@ -27,27 +27,21 @@ import {
     DesignPanelRenderTargetSchema,
     DesignPanelSummarySchema,
     DesignPanelVariantOutcomesSchema,
+    DesignPanelVariantDraftSchema,
     DesignPanelVariantRefSchema,
     designPanelVariantRevisionKey,
-    designImprovementFontSource,
+    designImprovementMediaSource,
     designPanelReviewBasisDisclosure,
     type DesignPanelImproveReviewBasis,
     designPanelJsonSchema,
     type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { conflict, createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readWorkBaseWidths, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
+import { conflict, createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readDesignCopyProject, readWorkBaseWidths, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
 
-export const DesignPanelVariantDraftSchema = z.strictObject({
-    title: z.string().trim().min(1),
-    html: z.string().trim().min(1),
-    hypothesis: DesignPanelCandidateSchema.shape.hypothesis.unwrap(),
-});
-
-export const DesignPanelTargetSchema = z.strictObject({
-    ref: designArtifactRef.omit({ kind: true }), revision: designArtifactRevision,
-    frames: z.array(z.strictObject({ frameId: designId, frameRevision: z.number().int().positive() })).min(1),
-});
+import { DesignPanelTargetSchema } from './designPanelInput.js';
+export { DesignPanelTargetSchema } from './designPanelInput.js';
+export { DesignPanelVariantDraftSchema } from '../workflows/designPanelResults.js';
 
 const variantSaveInput = DesignPanelVariantDraftSchema.extend({
     hypothesis: DesignPanelCandidateSchema.shape.hypothesis,
@@ -68,10 +62,10 @@ function projectPanelImproveScene(work: DesignWorkV1, frameId: string): DesignWo
     return { ...scene, assets: [...collectDesignSceneAssetIds(scene)] };
 }
 
-function panelImproveFrameEnvironment(work: DesignWorkV1, frameId: string) {
+function panelImproveFrameEnvironment(work: DesignWorkV1, frameId: string, projection?: DesignBreakpointProjection) {
     const modeId = work.frames[frameId]?.modeId;
     return {
-        viewports: designFrameViewports(work, frameId).map(({ id, width, height }) => ({ id, width, height })),
+        viewports: designFrameViewports(work, frameId, designViewports(work, projection)).map(({ id, width, height }) => ({ id, width, height })),
         themeModes: modeId === undefined ? work.themeModes : work.themeModes.filter(mode => mode.id === modeId),
     };
 }
@@ -104,6 +98,9 @@ const improveEvaluationInput = z.strictObject({
     /** The version this round is saved on top of. A Run accepted before it was named saves on its best version. */
     saveRevision: designArtifactRevision.optional(),
     bestImage: DesignPanelVariantRefSchema.optional(),
+    reviewScene: DesignPanelRenderTargetSchema.pick({ viewportId: true, modeId: true }).extend({
+        breakpoints: DesignBreakpointProjectionSchema,
+    }).optional(),
     draft: DesignWorkV1Schema,
     title: z.string(),
     decision: z.strictObject({
@@ -154,7 +151,7 @@ export const designPanelResultActions = {
         ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSaveVariant, { key: 'plugins.design.actions.panel.save-variant', fallback: 'Save a design' },
             z.union([variantSaveInput, improveEvaluationInput]), true, async (input, context) => {
                 if ('decision' in input) {
-                    const { source, bestRef, bestRevision, saveRevision, bestImage, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;
+                    const { source, bestRef, bestRevision, saveRevision, bestImage, reviewScene, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;
                     const basis = consumedImageCount === 0 ? 'structure'
                         : bestImage && draftImage && consumedImageCount === 2 ? 'rendered'
                         : bestImage ? 'best-rendered' : draftImage ? 'draft-rendered' : 'structure';
@@ -164,10 +161,22 @@ export const designPanelResultActions = {
                     const expectedRevision = saveRevision ?? bestRevision;
                     const saved = await writeDesignFrame({
                         ref: source.ref, expectedRevision, frame, title,
-                        ...designImprovementFontSource(draft, source.frameId, { ref: bestRef, revision: bestRevision }),
-                    }, context, work => {
-                        if (!pluginJsonValuesEqual(panelImproveFrameEnvironment(draft, source.frameId), panelImproveFrameEnvironment(work, source.frameId))) {
+                        ...designImprovementMediaSource(draft, source.frameId, { ref: bestRef, revision: bestRevision }),
+                    }, context, async (work, readBreakpoints) => {
+                        const { frameId } = source;
+                        const savedBreakpoints = reviewScene && await readBreakpoints();
+                        if (!pluginJsonValuesEqual(panelImproveFrameEnvironment(draft, frameId, reviewScene?.breakpoints),
+                            panelImproveFrameEnvironment(work, frameId, savedBreakpoints))) {
                             conflict(bestRevision, expectedRevision);
+                        }
+                        if (reviewScene && savedBreakpoints) {
+                            const { viewportId, modeId, breakpoints } = reviewScene;
+                            const judged = resolveDesignRenderScene(draft, { frameId, frameRevision: _frameRevision, viewportId, modeId }, breakpoints);
+                            const prospective = resolveDesignRenderScene(work,
+                                { frameId, frameRevision: work.frames[frameId]!.frameRevision, viewportId, modeId }, savedBreakpoints);
+                            if (!judged.ok || !prospective.ok || !pluginJsonValuesEqual(judged.viewport, prospective.viewport)) {
+                                conflict(bestRevision, expectedRevision);
+                            }
                         }
                     });
                     const { artifactId, revision, frameRevision } = z.object({ artifactId: designArtifactRef.shape.artifactId, revision: designArtifactRevision,
@@ -185,7 +194,7 @@ export const designPanelResultActions = {
                 // A draft follows the first requested frame's placement, including a linked frame's responsive viewports.
                 const targetFrame = target.frames[0]!;
                 const opened = await openDesignWorkRevision(context, target.ref, target.revision);
-                const { work: seed, artifact: { header } } = opened;
+                const { work: seed } = opened;
                 const sharedBreakpoints = input.sharedBreakpoints === undefined
                     ? await readWorkBaseWidths(context, serverId, opened) : input.sharedBreakpoints;
                 const scene = resolveDesignRenderScene(seed, targetFrame, {
@@ -214,9 +223,7 @@ export const designPanelResultActions = {
                 } : undefined;
                 const prepared = prepareDesignRepoDraftCopy({ title, draft: { ...work, assets: [...assetIds] }, media });
                 const { artifactId, revision } = await createDesignWork(context, {
-                    ...prepared,
-                    ...(typeof header.projectKey === 'string' ? { projectKey: header.projectKey } : {}),
-                    ...(typeof header.projectSourceId === 'string' ? { projectSourceId: header.projectSourceId } : {}),
+                    ...prepared, ...await readDesignCopyProject(context, serverId, opened.artifact),
                 });
                 return { variant: { serverId, artifactId, revision }, frameIds: [frameId], ...(hypothesis ? { hypothesis } : {}) };
             }, { settings: true, confirmation: { title: { key: 'plugins.design.text.saveThisDesignQuestion', fallback: 'Save this design?' },
@@ -325,6 +332,7 @@ export const designPanelResultActions = {
                     });
                 }))).flat();
                 return projectNativeJsonValueForTransport({ renderTargets, ...(candidates.length ? {
+                    ...(candidates.length > 1 ? { preferManaged: true } : {}),
                     judgeCandidates: candidates.map(({ candidate: { variant, frameIds } }) => ({ variant, frameIds })),
                     reviewFrames: candidates.map(({ candidate, frames }) => ({ candidate,
                         frames: frames.map(({ frameId, frameRevision, layerTree }) => ({ frameId, frameRevision, layerTree })),

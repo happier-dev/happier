@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -14,8 +16,6 @@ import { callSocketRpc, type SocketRpcContent } from '@happier-dev/sync-client';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { encodeBase64 as encodeCanonicalBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildMachineAgentsDetectRequest, projectMachineAgentsDetectResponse } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { parseCapabilitiesDetectResponse } from '../../../../../../ui/sources/sync/api/capabilities/capabilitiesProtocol';
 import { parseDaemonContributionRegistryProjectionDescribeResponse } from '../../../../../../ui/sources/sync/api/daemon/daemonContributionRegistryProjectionProtocol';
@@ -61,10 +61,10 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
     const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
     const rotatedRequester = await createRotatedE2eeAccount();
     const requester = { id: rotatedRequester.accountId };
-    const installation = tweetnacl.sign.keyPair(), dataKey = tweetnacl.randomBytes(32);
+    const installation = installationKeyPairFixture(), dataKey = tweetnacl.randomBytes(32);
     const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: 'opaque',
-        dataEncryptionKey: ownerEnvelope, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(installation.publicKey),
+        dataEncryptionKey: ownerEnvelope, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
         active: true, lastActiveAt: new Date() } });
     await makeShareEligibleForTest(owner.id, requester.id);
     expect(await inTx(tx => machineAccess.setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
@@ -100,7 +100,7 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
     if (!requesterMachineKey) throw new Error('Requester Machine key unavailable');
     // Consume the actual Home row projection through the same key decision used
     // by the UI's scoped Machine transport; owner write identity is not its opening key.
-    expect(resolvePublishedMachineDataEncryptionKeyV1({ machine: projection, viewerAccountId: requester.id,
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({ machine: projection, viewerAccountId: requester.id,
         openedDataEncryptionKey: requesterMachineKey })).toEqual({ status: 'e2ee', dataKey });
     const daemonToken = await createMachineSocketToken(machine.id);
     const requesterToken = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -148,7 +148,7 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
     const options = { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false };
     const daemon = connect(origin, { ...options, auth: { token: daemonToken, clientType: 'machine-scoped',
         machineId: machine.id, runtimeId: 'shared-machine-test', startupSource: 'manual', serviceManaged: false,
-        installationId: machine.installationId, installationPublicKey: encodeCanonicalBase64(installation.publicKey, 'base64url'),
+        installationId: machine.installationId,
         installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: machine.id,
             installationId: machine.installationId!, accountId: owner.id }, privateKey: installation.secretKey }),
         ...currentAccountStoredContentCompatibilitySocketAuth } });

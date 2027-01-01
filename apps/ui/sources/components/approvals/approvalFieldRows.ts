@@ -8,15 +8,28 @@ import { DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions
 import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { HomeAdmissionModeV1Schema, HomeAuthenticationPolicyV1Schema, HomeGovernancePolicyFieldV1Schema, HomeRoleV1Schema, TeamCreationPolicyV1Schema } from '@happier-dev/protocol/home/governance';
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
+import { readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { presentArtifactSharedFolderGrantLevelV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { PluginCollectionContractRefV1Schema } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
+import { isSharedArtifactFolderActionIdV1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
+import { ResourceContributedAccessLevelV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { SessionHistoryAccessV1Schema, TeamPolicySetInputV1Schema, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 
 import { HOME_IDENTITY_NETWORK_MODE_LABEL_KEYS, homeAdmissionModeLabel, homeGovernancePolicyFieldLabel, homeRoleLabel, homeStoragePolicyLabel, teamCreationPolicyLabel } from '@/components/settings/home/governance/homeGovernanceLabels';
-import { crewAnswerPolicyLabel } from '@/components/discussions/discussionAnswerPolicyLabels';
+import { DiscussionAnswerPolicyV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { answerPolicyLabel, crewAnswerPolicyLabel } from '@/components/discussions/discussionAnswerPolicyLabels';
 import { homeServerSettingTitle } from '@/components/settings/home/governance/homeServerSettingLabels';
+import { humanizeIdentifier } from '@/components/settings/home/governance/homeFeatureLabels';
 import { homeSettingTitle } from '@/components/settings/home/governance/homeServerSettingsRows';
+import { isArtifactProseDocument } from '@/components/artifacts/artifactBrowserModel';
+import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
+import { documentLevel } from '@/components/sharing/documents/documentShareLevels';
+import { discussionGrantLevel, sharedFolderGrantLevel, taskGrantLevel } from '@/components/sharing/resourceGrantLevels';
+import type { ShareLevelPresentation } from '@/components/sharing/shareSheetTypes';
 import { teamRoleLabel } from '@/components/settings/teams/teamLabels';
 import { externalSharingLabel, historyLabel, sessionCreationLabel, teamAdmissionModeLabel } from '@/components/settings/teams/teamPolicyPresentation';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getTranslationValue, t, tLoose } from '@/text';
 import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
@@ -25,6 +38,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ApprovalPresentationOrigin } from './actionApprovalPresentation';
 import { isPermissionModeFieldPath, readApprovalChoiceLabels, type ApprovalActionFieldsPresentation } from './approvalFieldValues';
 import type { ApprovalReferenceReading } from './approvalReferenceReading';
+import { HANDOFF_SESSION_FIELD_PATH } from './sessionInputHandoffApprovalFields';
 
 /** Presentation needs the carried review, not an Artifact or an approval decision record. */
 export type ApprovalFieldsRequest = Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview'> & Partial<Pick<ApprovalRequest, 'status'>>
@@ -35,11 +49,13 @@ export type ApprovalFieldsRequest = Pick<ApprovalRequest, 'actionId' | 'actionAr
 /**
  * The Session that asked is already said where the fields are read (its own transcript, the page's Requested by), so
  * an ordinary same-Session target keeps only its exact id, in Technical details, and the changed value leads. A
- * destructive target stays readable before the person acts.
+ * destructive target stays readable before the person acts, and so do the Session a Discussion takes in or loses and
+ * the Session handed an input: that is what the person decides.
  */
 export function demoteAskingSessionTarget(presentation: ApprovalFieldsPresentation, askingSessionId: string | null | undefined): ApprovalFieldsPresentation {
     if (!askingSessionId) return presentation;
-    const isAskingTarget = (row: ApprovalFieldRow) => row.kind === 'value' && !row.technical && row.reference?.kind === 'session'
+    const isAskingTarget = (row: ApprovalFieldRow) => row.kind === 'value' && !row.technical && row.path !== 'participant'
+        && !row.path.startsWith(HANDOFF_SESSION_FIELD_PATH) && row.reference?.kind === 'session'
         && row.reference.id === askingSessionId && row.reference.presentation !== 'destructive_target';
     if (!presentation.rows.some(isAskingTarget)) return presentation;
     return { ...presentation, rows: presentation.rows.map(row => isAskingTarget(row) ? { ...row, technical: true as const } : row) };
@@ -52,7 +68,8 @@ export function demoteAskingSessionTarget(presentation: ApprovalFieldsPresentati
  * Action acts on (its operand, e.g. `homeServerId`) always stays visible, even when it is this Home or this Account.
  * A new Session placed on the approval's own Home (`executionTarget.serverId`) says the same filler (p301).
  */
-const INVOCATION_CONTEXT_PATHS = new Set(['serverId', 'accountId', 'executionTarget.serverId']);
+// Whose Task or item it is only says something when it is somebody else's.
+const INVOCATION_CONTEXT_PATHS = new Set(['serverId', 'accountId', 'ownerAccountId', 'executionTarget.serverId']);
 export function demoteSelfReferences(presentation: ApprovalFieldsPresentation, approvalServerId: string | null | undefined,
     viewer: Readonly<{ serverId: string; accountId: string }> | null): ApprovalFieldsPresentation {
     if (!approvalServerId) return presentation;
@@ -184,13 +201,13 @@ export const UNNAMED_REFERENCE_VALUE = '—';
 
 /** The reference was read and has no name here; its exact id stays in Technical details. */
 export function isUnnamedApprovalReference(reference: ApprovalReference | undefined, reading: ApprovalReferenceReading): boolean {
-    return reference !== undefined && reference.kind !== 'setting' && reference.kind !== 'task' && !reading.named && !reading.resolving && !reading.explained;
+    return reference !== undefined && reference.kind !== 'setting' && !reading.named && !reading.resolving && !reading.explained;
 }
 
 /** The existing reader owns naming; an unresolved identity stays in Technical details. */
 export function readableApprovalReferenceText(reference: ApprovalReference | undefined, reading: ApprovalReferenceReading,
     format?: (name: string) => string): string {
-    const name = reference && reference.kind !== 'setting' && reference.kind !== 'task' && !reading.named && !reading.explained
+    const name = reference && reference.kind !== 'setting' && !reading.named && !reading.explained
         ? t(reading.resolving ? 'common.loading' : 'common.unavailable')
         : reading.unnamedHome ? t('settingsAccount.thisHomeTitle') : reading.text;
     return format ? format(name) : name;
@@ -198,6 +215,9 @@ export function readableApprovalReferenceText(reference: ApprovalReference | und
 
 function scopeApprovalReferenceToHome(reference: ApprovalReference, serverId: string | null,
     homeAlias: string | null | undefined): ApprovalReference {
+    // A Session address may carry its Home's other identifier; on the approval's own Home the row is read by this one.
+    if (serverId && reference.kind === 'session' && reference.serverId && (reference.serverId === homeAlias
+        || areServerProfileIdentifiersEquivalent(reference.serverId, serverId))) return { ...reference, serverId };
     if (!serverId || !homeAlias || homeAlias === serverId) return reference;
     if (reference.kind === 'home' && reference.id === homeAlias) return { ...reference, id: serverId };
     if (reference.kind === 'machine' && reference.serverId === homeAlias) return { ...reference, serverId };
@@ -365,6 +385,7 @@ export function nameApprovalReferenceLabel(label: string, reference: ApprovalRef
     // Unread, a start from a Preset still says that it makes a machine.
     if (reference?.kind === 'machinePreset' && reference.makesMachine) return t('newSession.managedMachine.title');
     if (reference?.kind === 'launchProfile') return t('artifacts.browser.kindOne.launchProfile');
+    if (reference?.kind === 'projectSource') return t('widgetAdd.inputLabels.project');
     // The slot shows a name, a loading word or an em dash, never the handle itself, so the key is the thing's.
     if (!reference) return label;
     if (reference.kind === 'setting') return localizeBuiltinInputFieldTitle(label);
@@ -416,11 +437,125 @@ function nameInvitedCrewMember(presentation: ApprovalFieldsPresentation, request
     }) };
 }
 
+/** Who takes part in a Discussion, and how, in the words its own Agents panel uses. */
+function nameDiscussionParticipation(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined): ApprovalFieldsPresentation {
+    if (!request?.actionId.startsWith('discussion.')) return presentation;
+    return { ...presentation, rows: presentation.rows.map((row): ApprovalFieldRow => {
+        if (row.kind !== 'value') return row;
+        if (row.path === 'answerPolicy') {
+            const policy = DiscussionAnswerPolicyV1Schema.safeParse(row.value).data;
+            return { ...row, title: localizeBuiltinInputFieldTitle('How it takes part'), value: policy ? answerPolicyLabel(policy) : row.value };
+        }
+        if (row.path !== 'participant') return row;
+        const kind = row.reference?.kind;
+        return { ...row, title: kind === 'account' ? t('shareSheet.person')
+            : kind === 'session' ? t('session.collaboration.discussion.participants.session') : t('newSession.startAs.agent') };
+    }) };
+}
+
+/** The document a request shares: its kind decides what each access level allows. */
+export function readSharedDocumentId(presentation: ApprovalFieldsPresentation): string | null {
+    const document = presentation.rows.some(row => row.path === 'accessLevel')
+        ? presentation.rows.find(row => row.kind === 'value' && row.reference?.kind === 'artifact') : undefined;
+    return document?.kind === 'value' && document.reference?.kind === 'artifact' ? document.reference.id : null;
+}
+
+function readShareLevel(level: string, presentation: ApprovalFieldsPresentation, document: DecryptedArtifact | null): ShareLevelPresentation | null {
+    const parsed = ResourceContributedAccessLevelV1Schema.safeParse(level);
+    if (!parsed.success) return null;
+    const access = presentArtifactSharedFolderGrantLevelV1(parsed.data);
+    const shares = (kind: ApprovalReference['kind']) => presentation.rows.some(row => row.kind === 'value' && row.reference?.kind === kind);
+    if (shares('discussion')) return discussionGrantLevel(access);
+    if (shares('session')) return { label: projectSessionAccessLevelLabel(access) };
+    if (shares('task')) return access === 'admin' ? null : taskGrantLevel(access);
+    const documentId = readSharedDocumentId(presentation);
+    if (documentId === null) {
+        // One shared Collection item has the same levels, but nothing "in it".
+        const level = sharedFolderGrantLevel(access);
+        return presentation.rows.some(row => row.path === 'folderId') ? level : { label: level.label };
+    }
+    const lockedKind = document?.isDecrypted === false ? readArtifactKindFromHintV1(document.kindHint) : null;
+    if (document && (document.isDecrypted || lockedKind)) {
+        return documentLevel(documentId, lockedKind ?? document.header?.kind ?? null, access, isArtifactProseDocument(document));
+    }
+    // What a reader may do depends on the kind. Unread, the card names the most it can be, never less than is given.
+    return access === 'view' ? { label: `${t('shareSheet.documents.levels.canUse')} · ${t('shareSheet.documents.levels.canComment')}` }
+        : documentLevel(documentId, null, access);
+}
+
+/** A sharing request reads like the resource's own Share window: who, as a person, Team or Group, and what they may do. */
+function nameShareAccess(presentation: ApprovalFieldsPresentation, document: DecryptedArtifact | null): ApprovalFieldsPresentation {
+    const isRecipient = (row: ApprovalFieldRow) => row.kind === 'value' && (row.path === 'principal' || row.path === 'subject')
+        && (row.reference?.kind === 'account' || row.reference?.kind === 'team' || row.reference?.kind === 'group');
+    if (!presentation.rows.some(isRecipient)) return presentation;
+    return { ...presentation, rows: presentation.rows.map((row): ApprovalFieldRow => {
+        if (row.kind !== 'value') return row;
+        if (isRecipient(row)) return { ...row, title: t(row.reference?.kind === 'team' ? 'shareSheet.team'
+            : row.reference?.kind === 'group' ? 'shareSheet.group' : 'shareSheet.person') };
+        const level = row.path === 'accessLevel' ? readShareLevel(row.value, presentation, document) : null;
+        return level ? { ...row, selectedOptions: [{ label: level.help ? `${level.label} — ${level.help}` : level.label }] } : row;
+    }) };
+}
+
+/** The plugin's collection whose item a request shares or edits. */
+export function readSharedItemCollection(presentation: ApprovalFieldsPresentation): Readonly<{ pluginId: string; collectionId: string }> | null {
+    const row = presentation.rows.find(row => row.kind === 'value' && row.path === 'collectionRef');
+    if (row?.kind !== 'value') return null;
+    try { return PluginCollectionContractRefV1Schema.safeParse(JSON.parse(row.value)).data ?? null; } catch { return null; }
+}
+
+/** A plugin's item reads by its name, what kind it is, its plugin and, when it is somebody else's, its owner; the address behind them is technical. */
+function nameSharedItem(presentation: ApprovalFieldsPresentation, pluginName: string | null): ApprovalFieldsPresentation {
+    if (!presentation.rows.some(row => row.path === 'collectionRef' || row.path === 'ownerAccountId')) return presentation;
+    const address: ApprovalFieldRow[] = [];
+    const rows = presentation.rows.flatMap((row): ApprovalFieldRow[] => {
+        if (row.kind !== 'value') return [row];
+        if (row.path === 'ownerAccountId') return [{ ...row, title: t('shareSheet.owner') }];
+        if (row.path === 'rowId' && row.reference?.kind === 'collectionItem') return [{ ...row, title: 'Item' }];
+        if (row.path !== 'collectionRef') return [row];
+        address.push({ ...row, technical: true, ...(row.entries ? { entries: row.entries.map(entry => ({ ...entry, technical: true as const })) } : {}) });
+        const collection = readSharedItemCollection(presentation);
+        return [{ kind: 'value', path: 'collectionRef.pluginId', title: localizeBuiltinInputFieldTitle('Plugin'), value: pluginName ?? UNNAMED_REFERENCE_VALUE },
+            // A plugin gives its collections no other name.
+            ...(collection ? [{ kind: 'value' as const, path: 'collectionRef.collectionId', title: localizeBuiltinInputFieldTitle('Kind'),
+                value: humanizeIdentifier(collection.collectionId) }] : [])];
+    });
+    return { ...presentation, rows: [...rows, ...address] };
+}
+
+/** Where a shared folder goes, in its Share window's words. */
+function nameSharedFolderPlace(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined): ApprovalFieldsPresentation {
+    if (!request || !isSharedArtifactFolderActionIdV1(request.actionId)) return presentation;
+    return { ...presentation, rows: presentation.rows.map((row): ApprovalFieldRow => {
+        if (row.kind !== 'value' || row.path !== 'parentId') return row;
+        const { valueFormat, ...place } = { ...row, title: t('shareSheet.folders.inside') };
+        return valueFormat === 'clear' ? { ...place, value: t('shareSheet.folders.topLevel') } : { ...row, title: place.title };
+    }) };
+}
+
+/**
+ * A Run's request names no computer, because it starts where the request was made. It is said beside the folder, as a
+ * new Session says it, and the task stays last because it can run long.
+ */
+function placeRunStart(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined): ApprovalFieldsPresentation {
+    if (!request || readAgentStartActionV1(request.actionId)?.kind !== 'execution_run') return presentation;
+    const origin = request.executionOriginV1;
+    const machineId = origin?.target?.kind === 'machine' ? origin.target.machineId : origin?.machineId;
+    const computer: ApprovalFieldRow[] = machineId ? [{ kind: 'value', path: 'executionOriginV1.machineId',
+        title: t('actionPresentation.fieldLabels.Computer'), value: machineId, reference: { kind: 'machine', id: machineId } }] : [];
+    const { rows } = presentation;
+    const isFolder = (row: ApprovalFieldRow) => row.path === 'cwd';
+    const isTask = (row: ApprovalFieldRow) => row.path === 'instructions';
+    const isTitle = (row: ApprovalFieldRow) => row.path === 'display.title';
+    return { ...presentation, rows: [...rows.filter(isTitle), ...rows.filter(row => !isFolder(row) && !isTask(row) && !isTitle(row)), ...computer, ...rows.filter(isFolder), ...rows.filter(isTask)] };
+}
+
 /** The facts a person judges: what the reader already knows and what no person reads waits in Technical details. */
 export function presentRequestFields(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined,
-    serverId: string | null | undefined, viewer: Readonly<{ serverId: string; accountId: string }> | null): ApprovalFieldsPresentation {
+    serverId: string | null | undefined, viewer: Readonly<{ serverId: string; accountId: string }> | null, sharedDocument: DecryptedArtifact | null = null,
+    itemPluginName: string | null = null): ApprovalFieldsPresentation {
     return demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(
-        nameInvitedCrewMember(sayMissingRunPermission(presentation, request), request), readAskingSessionId(request)), serverId, viewer));
+        nameSharedFolderPlace(nameSharedItem(nameShareAccess(nameDiscussionParticipation(nameInvitedCrewMember(placeRunStart(sayMissingRunPermission(presentation, request), request), request), request), sharedDocument), itemPluginName), request), readAskingSessionId(request)), serverId, viewer));
 }
 
 /** The stored Action carries the daemon alias and verified Home identity together; that pairing holds only on the matching Home. */

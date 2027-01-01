@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
 import { reloadConfiguration } from '@/configuration';
 import { prepareDaemonHomeIrohTransport, resolveCurrentDaemonHomeProfile } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
@@ -18,6 +19,7 @@ const homeId = 'srv_renewing_home';
 const signInUntil = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account', sid: 'sign-in', exp,
   provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
 const expired = signInUntil(1);
+const freshButRefused = signInUntil(Math.floor(Date.now() / 1000) + 3600);
 const renewed = signInUntil(Math.floor(Date.now() / 1000) + 86_400);
 
 const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
@@ -27,6 +29,7 @@ let server: Server;
 /** What the Home was asked, in order, and with which sign-in. */
 let asked: string[] = [];
 let renewable = true;
+let firstRenewalOutage: 429 | 503 | 'timeout' | undefined;
 let featureRefusal: Readonly<{ status: number; code: string }> | undefined;
 const restricted = `e30.${Buffer.from(JSON.stringify({
   sub: 'account', sid: 'restricted-sign-in',
@@ -43,6 +46,7 @@ beforeEach(async () => {
   reloadConfiguration();
   asked = [];
   renewable = true;
+  firstRenewalOutage = undefined;
   featureRefusal = undefined;
   isAway = () => false;
   server = createServer((request, response) => {
@@ -56,6 +60,12 @@ beforeEach(async () => {
     }
     if (request.url === '/v1/auth/refresh-credential') {
       asked.push('renewal');
+      if (firstRenewalOutage !== undefined) {
+        const outage = firstRenewalOutage;
+        firstRenewalOutage = undefined;
+        if (outage === 'timeout') return;
+        return answer(outage, { error: 'unavailable' });
+      }
       return renewable ? answer(200, { token: renewed, refreshCredential: 'hpr1.sign-in.next' })
         : answer(401, { error: 'invalid_refresh_credential' });
     }
@@ -85,6 +95,7 @@ afterEach(async () => {
 /** The daemon's own order at startup; only the native Iroh dial and the Home behind HTTP are fixtures. */
 async function startOver(
   carrier: 'address' | 'address-only' | 'iroh', saved = expired, refreshCredential: string | null = 'hpr1.sign-in.first',
+  observeUnavailable?: NonNullable<Parameters<typeof prepareDaemonHomeIrohTransport>[0]['observeUnavailable']>,
 ) {
   const origin = `http://localhost:${(server.address() as AddressInfo).port}`;
   await setServerProfileEndpointsById({ id: 'home', name: 'Home', serverUrl: origin, webappUrl: origin, use: true });
@@ -96,6 +107,10 @@ async function startOver(
   } });
   reloadConfiguration();
   await writeCredentialsTokenOnly({ token: saved, ...(refreshCredential ? { refreshCredential } : {}) });
+
+  if (saved === freshButRefused) {
+    await updateMachineRegistration(() => ({ machineId: 'existing-machine', accountId: 'account', confirmedByServer: true }));
+  }
 
   const lock = await acquireDaemonLock(5, 200);
   if (!lock) throw new Error('Missing test daemon lock');
@@ -110,6 +125,7 @@ async function startOver(
         transport = await prepareDaemonHomeIrohTransport({
           profile: await resolveCurrentDaemonHomeProfile(),
           applicationCarrierEligibility: 'automatic',
+          ...(observeUnavailable ? { observeUnavailable } : {}),
           runtime: carrier === 'iroh' ? { ensureHomeTunnel: async () => ({
             runtimeOrigin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, observedPath: 'direct', release: async () => {},
           }) } as never : null,
@@ -126,7 +142,8 @@ async function startOver(
       return null;
     });
     await bootstrap?.approvalRecovery;
-    return { carrier: transport?.carrier, readiness, token: bootstrap?.credentials.token };
+    return { carrier: transport?.carrier, readiness, token: bootstrap?.credentials.token,
+      ...(bootstrap?.machineId === 'existing-machine' ? { retainedMachine: true } : {}) };
   } finally {
     await transport?.release();
     await releaseDaemonLock(lock);
@@ -196,3 +213,28 @@ it.each([[429, 'rate_limited'], [404, 'not-found'], [400, 'invalid_request']] as
     expect(asked).toContain('features with the current sign-in');
   },
 );
+
+it.each(['address-only', 'address', 'iroh'] as const)('starts with the same Machine after the Home rejects an unexpired sign-in (%s)', async (endpoint) => {
+  const started = await startOver(endpoint, freshButRefused);
+  expect(started.readiness).toBe('ready');
+  expect(started.retainedMachine).toBe(true);
+  expect(started.token === renewed).toBe(true);
+  expect(asked.filter(request => request === 'renewal')).toHaveLength(1);
+}, 60_000);
+
+it.each([503, 429, 'timeout'] as const)('reports an address-only Home as unreachable during renewal (%s) and then starts', async (outage) => {
+  firstRenewalOutage = outage;
+  const unavailable: string[] = [];
+
+  const started = await startOver('address-only', freshButRefused, 'hpr1.sign-in.first', observation => {
+    unavailable.push(observation.status);
+  });
+
+  expect(unavailable).toEqual(['server_unreachable']);
+  expect(started.readiness).toBe('ready');
+  expect(started.retainedMachine).toBe(true);
+  expect(asked.filter(request => request === 'renewal')).toHaveLength(2);
+  expect(asked).toContain('features with the current sign-in');
+  const stored = await readStoredCredentials();
+  expect(stored?.token === renewed && stored.refreshCredential === 'hpr1.sign-in.next').toBe(true);
+}, 60_000);

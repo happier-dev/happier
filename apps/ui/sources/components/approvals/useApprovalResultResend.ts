@@ -12,6 +12,7 @@ import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplac
 import { useServerScopedMachineRecords } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { isApprovalAnswerUnrecorded } from './approvalLeftBehind';
+import { useObservedApprovalResultDelivery } from './useObservedApprovalResultDelivery';
 import { alertApprovalFailure, type useApprovalDecisionHandler } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 
 function readRecordedDecision(request: ApprovalRequest | TargetActionApprovalRequestV1): 'approve' | 'reject' | 'cancel' {
@@ -60,7 +61,8 @@ export function useApprovalResultResend(params: Readonly<{
   const resent = receipt?.artifactId === artifactId ? receipt.delivery : undefined;
   // A recorded arrival stands, whatever a later copy of the same answer was told.
   const arrived = params.delivery !== undefined && !canSendApprovalResultAgainV1(params.delivery);
-  const delivery = arrived ? params.delivery : resent ?? params.delivery;
+  const delivery = useObservedApprovalResultDelivery(artifactId, request, serverId,
+    arrived ? params.delivery : resent ?? params.delivery);
   const decidingHere = useApprovalAnswerInFlight(artifactId) !== undefined;
   const unrecorded = delivery === undefined && !decidingHere && request !== null && isApprovalAnswerUnrecorded(request);
   const undelivered = unrecorded || canSendApprovalResultAgainV1(delivery);

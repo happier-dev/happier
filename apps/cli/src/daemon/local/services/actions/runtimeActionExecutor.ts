@@ -10,7 +10,7 @@ import { DaemonLocalServicePreviewOpenOrCreateRequestV1Schema, LocalServicePrevi
 import { DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema, DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, redactLocalServicePublicPreviewCreateResponseForAgentEgress, redactLocalServicePublicPreviewRevokeResponseForAgentEgress, redactLocalServicePublicPreviewSnapshotForAgentEgress } from '@happier-dev/protocol/local/services/public/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
-import { LocalServiceInventoryCountResponseV1Schema, LocalServiceInventorySessionProgramsResultV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { LocalServiceInventoryCountResponseV1Schema, projectLocalServiceSessionProgramsActionResultV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { ProjectServiceRelocateInputV1Schema, type ProjectServiceRelocateInputV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -29,7 +29,7 @@ import { LocalServicePublicPreviewCreateRefusal, type LocalServicePublicPreviewR
 
 export type LocalServicesRuntimeActionRoutes = Readonly<{
     inventoryRoutes?: Pick<LocalServiceInventoryRoutes, 'getSnapshot' | 'refreshSnapshot'> & Partial<Pick<LocalServiceInventoryRoutes, 'getSummary' | 'watchSessionProgramSummary'>>;
-    launcherRoutes?: Pick<LocalServiceLauncherRoutes, 'getSnapshot'> & Partial<Pick<LocalServiceLauncherRoutes, 'startTarget' | 'leaves'>>;
+    launcherRoutes?: Pick<LocalServiceLauncherRoutes, 'getSnapshot'> & Partial<Pick<LocalServiceLauncherRoutes, 'startTarget' | 'leaves' | 'stopRunDatabase'>>;
     previewRoutes?: Pick<LocalServicePreviewRoutes, 'getSnapshot'> & Partial<Pick<LocalServicePreviewRoutes, 'openOrCreate' | 'revoke'>>;
     actionRoutes?: Pick<LocalServiceActionRoutes, 'execute'> & Partial<Pick<LocalServiceActionRoutes, 'prepareRestart'>>;
     publicPreviewRoutes?: LocalServicePublicPreviewRoutes;
@@ -282,7 +282,7 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
                     signal: args.context.signal ?? input.ingress?.signal,
                 }, input.ingress);
                 if (!result.changed) return { ok: false, errorCode: 'request_cancelled', error: 'request_cancelled' };
-                return LocalServiceInventorySessionProgramsResultV1Schema.parse({ summary: result.snapshot });
+                return projectLocalServiceSessionProgramsActionResultV1(result.snapshot);
             }
             if (routes && parsed.input && typeof parsed.input === 'object' && 'projection' in parsed.input && parsed.input.projection === 'count') {
                 return LocalServiceInventoryCountResponseV1Schema.parse({ summary: await routes.getSummary?.(input.ingress) ?? { v: 1, state: 'unknown' } });
@@ -330,6 +330,7 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
                 const code = started.reasonCode ?? 'test_database_start_failed';
                 const message = code === 'test_database_storage_shared' ? 'The selected database service must use disposable Compose storage.'
                     : code === 'test_database_connection_unavailable' ? 'Select a Project connection variable that points to this database service.'
+                    : code === 'test_database_unhealthy' ? 'The database started, but its Compose health check did not pass in time. On a busy computer, allow more retries or a start period.'
                     : code === 'action_forbidden' ? 'A disposable database can only be started by its Workflow Run.'
                     : 'The disposable database could not be started.';
                 return carryActionFailureDiagnostic({ ok: false as const, errorCode: code, error: message }, started);

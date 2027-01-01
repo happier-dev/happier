@@ -613,4 +613,33 @@ describe('Session Follow conditional ETag / 304 HTTP caching cost contract (v2)'
         expect(releasedPrefsEx.ifNoneMatch).toBeNull();
         expect(releasedPrefsEx.status).toBe(200);
     });
+
+    it('gives the rules reader and a Settings page their own answer when they join one preferences read', async () => {
+        const env = await setupFollowEtagEnvironment();
+        const { readSessionFollowRules } = await import('./sessionFollowRulesApi');
+        const { sessionAutoFollowPreferencesGet } = await import('./sessionFollowApi');
+        const preferencesPath = '/v2/account/session-follow-preferences';
+        const readRules = () => readSessionFollowRules(env.target.id);
+        const readPage = () => sessionAutoFollowPreferencesGet(env.target.id);
+        const preferences = { assigned: true, direct: false, team: true, group: false };
+        // Each reader starts first once. Warm both so the joining read reaches the route while it is held.
+        await readRules();
+        await readPage();
+        for (const first of ['rules', 'page'] as const) {
+            const before = env.exchanges.filter((e) => e.pathAndQuery === preferencesPath).length;
+            const requested = createDeferred<void>();
+            const release = createDeferred<void>();
+            env.state.holdNextGet = { path: preferencesPath, onRequested: () => requested.resolve(), release: release.promise };
+            const leader = first === 'rules' ? readRules() : readPage();
+            await requested.promise;
+            const follower = first === 'rules' ? readPage() : readRules();
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            release.resolve();
+            const [led, joined] = await Promise.all([leader, follower]);
+            const [rules, page] = first === 'rules' ? [led, joined] : [joined, led];
+            expect(page, first).toEqual({ kind: 'ok', value: preferences });
+            expect(rules, first).toMatchObject({ status: 'ready', defaultPreferences: preferences });
+            expect(env.exchanges.filter((e) => e.pathAndQuery === preferencesPath), first).toHaveLength(before + 1);
+        }
+    });
 });

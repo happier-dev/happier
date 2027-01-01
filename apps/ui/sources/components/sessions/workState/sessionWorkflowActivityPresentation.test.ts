@@ -99,6 +99,19 @@ describe('computeWorkflowPhaseRollup', () => {
 });
 
 describe('groupWorkflowAgentsByPhase', () => {
+    it('uses explicit phase membership when an agent retains a different phase index', () => {
+        const snap = snapshot({
+            phases: [
+                { id: 'previous', order: 0, agentIds: [] },
+                { id: 'current', order: 1, agentIds: ['working'] },
+            ],
+            agents: [{ id: 'working', title: 'Working', status: 'active', phaseIndex: 0, updatedAt: 1 }],
+        });
+
+        expect(groupWorkflowAgentsByPhase(snap).map((phase) => phase.agents.map((agent) => agent.agentId)))
+            .toEqual([[], ['working']]);
+    });
+
     it('groups agents into ordered phases by membership', () => {
         const snap = snapshot({
             phases: [

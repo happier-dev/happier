@@ -1,8 +1,10 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AGENT_ID } from '@happier-dev/agents';
+import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 const boundary = await installSessionOpsNetworkBoundary();
 const storage = (await import('@/sync/domains/state/storage')).storage;
@@ -45,8 +47,8 @@ describe('Resume settlement through the real Action executor and Home transport'
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { createDefaultActionExecutor } = await import('./actions/defaultActionExecutor');
         const syncBridge = await loadSyncSingletonForTests();
-        const dispatched = Promise.withResolvers<void>();
-        const acknowledged = Promise.withResolvers<void>();
+        const dispatched = createDeferred<void>();
+        const acknowledged = createDeferred<void>();
         try {
             const otherHome = await boundary.addHome('https://resume-other.example.test', 'resume-other-account');
             const machine = machineFixtures.createHydratedPlainMachineFixture({ id: 'machine-1', accountId: home.accountId,
@@ -91,6 +93,55 @@ describe('Resume settlement through the real Action executor and Home transport'
                 acknowledged.resolve();
                 await execution.catch(() => undefined);
             }
+        } finally { syncBridge.dispose(); }
+    });
+
+    it('uses the selected Home’s answer to Resume', async () => {
+        const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { createDefaultActionExecutor } = await import('./actions/defaultActionExecutor');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const syncBridge = await loadSyncSingletonForTests();
+        try {
+            const selected = await boundary.addHome('https://resume-selected.example.test', 'resume-selected-account');
+            const access = { custodian: { accountId: selected.accountId, displayName: 'Owner' },
+                role: 'manage', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } as const;
+            const machine = machineFixtures.createHydratedPlainMachineFixture({ id: 'machine-1', accountId: selected.accountId,
+                machine: { activeAt: Date.now(), presenceProtocolVersion: 1, access } });
+            await publishMachineInventoryForTest({ serverId: selected.id, accountId: selected.accountId }, [machine]);
+            const sessionId = 'c123456789012345678901234';
+            const local = fixtures.createSessionFixture({ id: sessionId, serverId: home.id, active: true, encryptionMode: 'plain' });
+            const remote = fixtures.createSessionFixture({ id: sessionId, serverId: selected.id, active: false, encryptionMode: 'plain',
+                metadata: metadata.MetadataSchema.parse({ path: '/tmp', host: 'host.local', machineId: machine.id,
+                    runtimeDescriptorV1: { v: 1, agentId: DEFAULT_AGENT_ID, agent: {} } }) });
+            storage.setState({ sessions: { [sessionId]: local },
+                sessionListRowsByServerId: { [selected.id]: { [sessionId]: buildSessionListRenderableFromSession(remote) } } });
+            const failureCode = 'runtime_start_failed';
+            const pendingPath = `/v2/sessions/${sessionId}/pending`;
+            const queuedAt: string[] = [];
+            boundary.setHttpResponder(createSessionReadBatchFetchBoundary(async (input, init) => {
+                const url = new URL(String(input));
+                if (url.pathname === pendingPath && init?.method === 'POST') {
+                    const request: unknown = JSON.parse(String(init.body));
+                    expect(request).toMatchObject({ content: { t: 'plain', v: SESSION_OPEN_REQUEST_V1 }, resumeWhenAvailable: true });
+                    queuedAt.push(url.origin);
+                    setImmediate(() => {
+                        storage.getState().applyServerScopedSessionListRowPatches(selected.id, [{ sessionId, patch: {
+                            pendingActivationAuthorization: { status: 'failed', requestId: 'resume-request', requestedAt: 1, failureCode },
+                        } }]);
+                    });
+                    return Response.json({});
+                }
+                if (url.pathname === `/v2/sessions/${sessionId}`) {
+                    return Response.json(fixtures.createPlainSessionByIdResponseFixture(url.origin === selected.serverUrl ? remote : local));
+                }
+                return null;
+            }));
+            const result = await createDefaultActionExecutor().execute('session.open', { sessionId, serverId: selected.id, intent: 'resume' }, {
+                serverId: selected.id, surface: 'ui', authority: 'present_user', bypassApprovals: true,
+            });
+            expect(queuedAt).toEqual([selected.serverUrl]);
+            expect(result).toMatchObject({ ok: false, errorCode: failureCode });
         } finally { syncBridge.dispose(); }
     });
 

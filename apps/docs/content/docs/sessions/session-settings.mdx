@@ -30,6 +30,63 @@ The root Session screen keeps the controls that affect how you work day to day:
 
 This keeps the root screen focused on common workflow choices instead of mixing them with large advanced settings groups.
 
+## How agents work and how work starts (0.3 development)
+
+These settings are part of unreleased 0.3 development. Set your own under
+**Settings → Coordination**. A project, a Team or a single start can have
+different ones.
+
+| Setting | What you can choose | Without a choice |
+| --- | --- | --- |
+| **Tell the lead if a helper goes quiet** | After 5, 10, 15, 20 or 30 minutes, or **Never** | After 10 minutes |
+| **Collect messages from other sessions** | Off, or for 1, 2, 5 or 10 minutes. Ordinary ones go in together. Yours, questions and trouble never wait. | For 2 minutes |
+| **If an account reaches its limit** | **Ask me**, **Wait for the reset** or **Use another account** | See [usage limits](/accounts/connected-services#continuing-after-a-usage-limit-in-03-development) |
+| **Helpers at the same time** | **No limit**, two, four or eight | **No limit** |
+| **Rounds of repair** | **None, ask me first**, one round, or up to three or five | Up to three rounds |
+| **Check-in** | After how many turns without you the agents pause, or never | After 5 turns |
+| **Big work** | **Start right away** or **Show me the plan first** | **Start right away** |
+| **Save as tasks** | **When it helps**, **Always** or **Only when I ask** | **When it helps** |
+
+### Where you can set them
+
+- **For yourself:** **Settings → Coordination**. The account limit is also under **Limits and usage**.
+- **For a project:** its [Session defaults](/organize/projects-and-worktrees#session-defaults-03-development), for you or for everyone.
+- **For a Team, a Group or a Home:** [**Defaults for members**](/accounts/teams#managed-session-preferences-03-development).
+- **For a preset:** **Add a setting** in the [preset editor](/agents/profiles#what-the-preset-editor-sets-unreleased-03-development).
+- **For a Bot:** **Add a setting** under **Settings** in the Bot's **Session info**. **Helpers at the same time** isn't offered there.
+- **For a Workflow or one step:** in the [Workflow editor](/extras/automations#settings-for-a-workflow-or-one-step-03-development). **Check-in** and **Rounds of repair** aren't offered there.
+- **For one start:** in New Session, press **+**, then **Options**. **Before it starts** shows what will count and where it comes from. Open **All options** to change something for this start only. A start in the cloud doesn't offer these options.
+
+Plugins and Agents can add settings of their own, such as
+[Reasoning summaries](/agents/codex#reasoning-summaries-unreleased-03-development) for Codex.
+They appear in sections named after the plugin or Agent, at the places it supports.
+
+### Which choice counts
+
+The closest choice counts. From closest to furthest:
+
+1. this start
+2. the Workflow step, then the Workflow
+3. the Bot
+4. the preset, then the Crew or Role
+5. what the lead passed on to a helper
+6. your own choice for the project
+7. the project's choice for everyone
+8. your own choice for all projects
+9. your Group, if your Groups agree
+10. the Team
+11. the Home
+12. what your company suggests
+
+A Team can fix a setting. That value counts before all of these. A value fixed by
+your company's [organization policy](/self-hosting/organization-policy#session-defaults) comes before the Team's.
+
+Every row shows where its value comes from. Remove your choice and the next one
+counts again. Work that is already running keeps the choices it started with. For what
+happens when an account reaches its limit, your next message takes your present choice,
+unless the start itself, its Preset or its Bot chose one.
+**Started with** in a session's **Info** lists them with their source.
+
 ## Session list organization (development integration)
 
 The 0.3 Session-list redesign is being integrated. Its new settings contract is
@@ -116,7 +173,9 @@ Normal Bot creation uses it once to install the weekly memory-upkeep Automation,
 independently of whether the Session uses memory. The Automation is visible in
 **Triggers** and can be paused there. Changing the preference does not install,
 remove or change Automations on existing Bots, including Sessions later promoted to
-Bots or resumed Bots.
+Bots or resumed Bots. To leave it out of one Bot, open **Its instructions** under the
+first message while you make it, from a template or on your own, and turn on **Skip
+upkeep for this Bot**.
 
 A Bot created on a computer that does not receive your sign-in starts without this
 Automation, whatever the preference says. This applies to a computer with Restricted
@@ -125,6 +184,30 @@ in the Bot's **Info › Automations**.
 
 The preference uses the existing Account-settings Actions. Its visual settings
 row is still being integrated; this is not a claim of released availability.
+
+## Find ways to help (development integration)
+
+**Find ways to help** stands in a Session's setup, and among a Bot's Automations.
+**Choose where...** shows what one look may read: one piece of the Session's open work
+and, when you have connected it, one of your Sentry sources. Nothing is read before
+**Try once**, and a look never changes anything.
+
+A look that finds something brings you one card that only you see: why now, where it
+comes from, and a first message you can change. It stands in the window, on the Run, in
+your Inbox and on Home.
+
+- **Start** opens the ordinary composer with that message. You send it.
+- **Later** brings the card back at the time you choose.
+- **Not again until it changes** puts it away, with a reason if you like.
+
+You can undo the last two. A place that could not be read is named on the card. When
+nothing has changed since the last look, it says **Nothing new**; **Run again anyway**
+looks regardless.
+
+**Set up a schedule** lets it look again by itself, every week unless you say otherwise.
+It is off until you turn it on, and it is separate from Memory upkeep. Before you do, the
+window names each place, the connected account it is read with and whose account that is.
+The row in the setup turns it off again.
 
 ## Per-session Voice preference (development integration)
 

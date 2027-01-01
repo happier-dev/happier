@@ -712,7 +712,6 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
     const mainRouteHref = inSessionColumn && collaborationAddress ? buildScopedSessionRouteHref(collaborationAddress) : null;
     const closeNavigationPane = props.onRequestClose ?? (inSessionColumn ? model.backToTranscript : model.closeRight);
     const selectTab = (tabId: string) => model.selectTab(tabId, inSessionColumn ? 'main' : 'side');
-    const openConnections = React.useCallback(() => model.selectTab('connections', inSessionColumn ? 'main' : 'side'), [model.selectTab, inSessionColumn]);
     const openAutomations = React.useCallback(() => model.selectTab('automations', inSessionColumn ? 'main' : 'side'), [model.selectTab, inSessionColumn]);
     const openResources = React.useCallback(() => model.selectTab('resources', inSessionColumn ? 'main' : 'side'), [model.selectTab, inSessionColumn]);
     // Info is presented only while its pane is actually on screen: open, and not covered by Details.
@@ -898,7 +897,6 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
                                     scopeId={props.scopeId}
                                     serverId={props.paneSurfaceScope?.serverId ?? parseSessionPaneScopeId(props.scopeId)?.address?.serverId}
                                     onOpenAutomations={availableTabIds.has('automations') ? openAutomations : undefined}
-                                    onOpenConnections={availableTabIds.has('connections') ? openConnections : undefined}
                                     onRevealComposer={inSessionColumn ? model.backToTranscript : undefined}
                                 />
                             </React.Suspense>

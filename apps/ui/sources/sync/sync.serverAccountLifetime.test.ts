@@ -871,25 +871,46 @@ describe('Sync Server/Account lifetime reset boundary', () => {
 
     it('opens the saved Event source of the addressed Home even when the focused Home holds the same IDs', async () => {
         const { createWorkflowAutomationTriggerDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } = await import('@happier-dev/protocol/actions/approvalProfiles');
+        const { WorkflowTriggerBlock } = await import('@/components/workflows/triggers/WorkflowTriggerBlock');
+        const { TriggerEventStepContext } = await import('@/components/workflows/triggers/TriggerPluginEventRows');
+        const { t } = await import('@/text');
         const account = await captureOtherHomeAccount();
         const detail = eventDetail(4);
         const triggerId = detail.triggers[0]!.id;
         const eventRef = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' };
-        const definition = (directoryPath: string) => ({ ...detail, triggers: [createWorkflowAutomationTriggerDetailFixture(detail.id, {
+        const definition = (directoryPath: string, defaultApprovalProfileId: string | null) => ({ ...detail, triggers: [createWorkflowAutomationTriggerDetailFixture(detail.id, {
             triggerId,
             trigger: { kind: 'pluginEvent', enabled: false, eventRef, sourceInstanceId: 'inbox', sourceContractVersion: 1,
                 sourceConfig: { directoryPath }, displayLabel: directoryPath, maximumObservationAgeMs: null, filter: null,
+                defaultApprovalProfileId,
                 observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
                     pluginId: eventRef.pluginId, machineId: 'machine-1', materializationId: 'folder-watcher',
                 } } },
         })] });
         const address = `/v3/automations/${detail.id}`;
-        const active = createAutomationDefinitionFromDetail(definition('/home-a/inbox'));
+        const active = createAutomationDefinitionFromDetail(definition('/home-a/inbox', null));
         storage.getState().upsertAutomation(active);
-        answer(address, definition('/home-b/inbox'), 'GET', otherHomeUrl);
+        answer(address, definition('/home-b/inbox', EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID), 'GET', otherHomeUrl);
 
-        await expect(sync.getAutomationPluginEventEditSeed(detail.id, triggerId, { accountLifetime: account.accountLifetime }))
-            .resolves.toMatchObject({ source: { sourceConfig: { directoryPath: '/home-b/inbox' } } });
+        const screen = await renderScreen(React.createElement(TriggerEventStepContext.Provider, {
+            value: { editing: false, onEditingChange: () => {} },
+        }, React.createElement(WorkflowTriggerBlock, {
+            testID: 'saved-event', title: 'Folder Watch', enabled: false, incomplete: false,
+            when: { kind: 'pluginEvent', value: null, eventRef }, startOptions: [],
+            onSelectStart: () => {}, onChangeWhen: () => {}, onRemove: () => {},
+            eventEdit: { automationId: detail.id, triggerId }, accountLifetime: account.accountLifetime,
+            machineId: 'machine-1', serverId: account.serverId,
+        })));
+        try {
+            await vi.waitFor(() => {
+                expect(screen.getTextContent()).toContain('/home-b/inbox');
+                expect(screen.getTextContent()).toContain(t('workflows.triggers.guided.profile.stranger.ask'));
+                expect(screen.getTextContent()).not.toContain(t('workflows.triggers.guided.profile.stranger.run'));
+            });
+        } finally {
+            await screen.unmount();
+        }
         expect(requests.filter(request => request.path === address)).toEqual([
             expect.objectContaining({ origin: otherHomeUrl, authorization: `Bearer ${account.credentials.token}` }),
         ]);

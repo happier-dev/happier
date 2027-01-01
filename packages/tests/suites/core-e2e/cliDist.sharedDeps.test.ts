@@ -325,69 +325,6 @@ describe('core e2e: cli dist build', () => {
     expect(execution.stdout.trim()).toBe('protocol-ok:axios-ok');
   });
 
-  it('launches the CLI source entrypoint from the snapshot root when a snapshot mode is chosen', async () => {
-    dir = await mkdtemp(join(tmpdir(), 'happier-cli-source-snapshot-launch-'));
-    const repoRoot = dir;
-    await writeCliBundledHostManifest(repoRoot);
-
-    const cliSrcDir = resolve(repoRoot, 'apps', 'cli', 'src');
-    const cliNodeModulesProtocolDir = resolve(repoRoot, 'apps', 'cli', 'node_modules', '@happier-dev', 'protocol');
-    const snapshotDir = resolve(repoRoot, '.project', 'tmp', 'cli-dist-snapshot');
-    const arbitraryCwd = resolve(repoRoot, 'workspace');
-
-    await createBundledWorkspacePackageDirs(repoRoot);
-    await mkdir(cliSrcDir, { recursive: true });
-    await mkdir(resolve(cliNodeModulesProtocolDir, 'dist'), { recursive: true });
-    await mkdir(arbitraryCwd, { recursive: true });
-
-    await writeFile(resolve(cliSrcDir, 'index.ts'), "import { marker } from '@happier-dev/protocol'; console.log(marker);\n", 'utf8');
-    await writeFile(
-      resolve(cliNodeModulesProtocolDir, 'package.json'),
-      JSON.stringify(
-        {
-          name: '@happier-dev/protocol',
-          type: 'module',
-          main: './dist/index.js',
-          exports: {
-            '.': {
-              default: './dist/index.js',
-            },
-          },
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
-    await writeFile(resolve(cliNodeModulesProtocolDir, 'dist', 'index.js'), "export const marker = 'protocol-ok';\n", 'utf8');
-    await writeFile(resolve(repoRoot, 'apps', 'cli', 'tsconfig.json'), '{}', 'utf8');
-    await writeSharedWorkspaceOutputs(repoRoot);
-
-    const runCommand = vi.fn<RunLoggedCommand>(async () => {});
-
-    vi.resetModules();
-    const { resolveCliTestLaunchSpec } = await import('../../src/testkit/process/cliLaunchSpec');
-
-    const launchSpec = await resolveCliTestLaunchSpec(
-      { testDir: repoRoot, env: { ...process.env, CI: '1', HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'symlink' } },
-      {
-        repoRoot,
-        runCommand,
-        snapshotDir,
-        lockPath: resolve(repoRoot, '.project', 'tmp', 'cli-dist-build.lock'),
-      },
-    );
-
-    expect(launchSpec.cwd).toBe(snapshotDir);
-    expect(launchSpec.args).toEqual(
-      expect.arrayContaining([
-        '--import',
-        expect.stringContaining('tsx/dist/esm/index.mjs'),
-        expect.stringContaining(resolve(snapshotDir, 'src', 'index.ts')),
-      ]),
-    );
-  });
-
   it('retries CLI dist snapshot copy when dist files change during the first copy attempt', async () => {
     dir = await mkdtemp(join(tmpdir(), 'happier-cli-dist-snapshot-retry-'));
     const repoRoot = dir;

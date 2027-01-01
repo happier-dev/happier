@@ -1334,6 +1334,8 @@ export async function createPluginTestkit(
                     const accountHandler = handler as unknown as PluginAccountActionHandler;
                     const designBuilds = invocationOptions.services?.designBuilds ?? defaultServicesFixture.designBuilds;
                     return await executeOrObserve(accountHandler, Object.freeze({ ...commonContext,
+                        ...(invocationOptions.agentCaller === undefined ? {} : { agentCaller: invocationOptions.agentCaller }),
+                        ...(invocationOptions.authority === undefined ? {} : { authority: invocationOptions.authority }),
                         ...(invocationOptions.accountScope ? { accountScope: invocationOptions.accountScope } : {}),
                         ...(invocationOptions.sessionTargetsV1 ? { sessionTargetsV1: invocationOptions.sessionTargetsV1 } : {}),
                         services: Object.freeze({

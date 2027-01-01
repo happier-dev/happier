@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
-import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { expect, it, vi } from 'vitest';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -14,7 +13,7 @@ import { DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResu
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { registerAutomationActionIndexRoutes } from '../automations/registerAutomationActionIndexRoutes';
 import { registerRemoteMcpRoutes } from '../mcp/registerRemoteMcpRoutes';
 import { remoteMcpTestRequest } from '../mcp/remoteMcpTestWire';
@@ -41,7 +40,7 @@ import { createOwnServerDeploymentRuntimeForHost } from '../../../../../../cli/s
 
 /** A second installed computer of the same person. */
 async function addComputer(home: DeploymentSocketHomeFixture): Promise<DeploymentSocketHomeFixture> {
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machineId = randomUUID();
     const installationId = randomUUID();
     const daemonToken = await auth.createToken(home.accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
@@ -49,10 +48,10 @@ async function addComputer(home: DeploymentSocketHomeFixture): Promise<Deploymen
     if (!signInId) throw new Error('The second computer requires its own sign-in');
     await db.machine.create({ data: {
         id: machineId, accountId: home.accountId, signInId, active: true, installationId,
-        installationPublicKey: new Uint8Array(keys.publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(keys.publicKey)),
         metadata: encodePlainMachineStoredContent({ host: 'runtime', platform: 'linux', happyCliVersion: 'test',
-            homeDir: home.baseDir, happyHomeDir: home.baseDir, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') }),
+            homeDir: home.baseDir, happyHomeDir: home.baseDir, ...machineMetadataKeysFixture(Buffer.from(keys.publicKey).toString('base64url')) }),
         dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
     } });
     return { ...home, machineId, installationId, keys, daemonToken };

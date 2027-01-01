@@ -295,6 +295,16 @@ export async function main(argv = process.argv) {
       shouldCleanup = false;
       console.log(`[extended-db] Keeping container: ${containerId}`);
     }
+  } catch (error) {
+    // The container goes with its log. On 31 December 2026 PostgreSQL crashed twice here and nobody could see why.
+    if (containerId) {
+      const { stdout, stderr } = spawnSync('docker', ['logs', '--tail', '5000', containerId],
+        { encoding: 'utf8', env: dockerEnv(), timeout: dockerCommandTimeoutMs, maxBuffer: 1 << 26 });
+      const lines = `${stdout ?? ''}${stderr ?? ''}`.split('\n')
+        .filter(line => /PANIC|FATAL|terminated by signal|exited with|shared memory|No space|out of memory|recovery/iu.test(line));
+      console.error(`[extended-db] What the database said:\n${lines.slice(0, 40).join('\n')}`);
+    }
+    throw error;
   } finally {
     cleanup();
   }

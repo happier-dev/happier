@@ -262,12 +262,12 @@ function toneOf(status: Pick<ReturnType<typeof getSessionStatus>, 'bucket' | 'to
     return 'quiet';
 }
 
-function readExcerpt(state: RowsState, address: SessionAddress): string | null {
+function readExcerpt(state: RowsState, address: SessionAddress, ownerAccountId?: string): string | null {
     const messages = readStoredSessionMessagesForAddress(state as never, address) as ReadonlyArray<Message | undefined>;
     // The last thing said, by either side; tool calls are not "said".
     for (let index = messages.length - 1, seen = 0; index >= 0 && seen < 8; index -= 1, seen += 1) {
         const message = messages[index];
-        const said = message?.kind === 'user-text' ? prepareUserTextMessageBody(message).text
+        const said = message?.kind === 'user-text' ? prepareUserTextMessageBody(message, { ownerAccountId }).text
             : message?.kind === 'agent-text' ? readableMessageText(message.text) : null;
         const text = said?.replace(/\s+/g, ' ').trim();
         if (text) return text;
@@ -341,7 +341,7 @@ export function readSessionSwitcherRows(params: Readonly<{
                 icon: null,
                 status: status && status.shouldShowStatus ? { text: status.statusText, tone: toneOf(status) } : null,
                 timeLabel: activityAt > 0 ? formatShortRelativeTimeAt(activityAt, params.nowMs) : '',
-                excerpt: readExcerpt(params.state, address),
+                excerpt: readExcerpt(params.state, address, session?.ownerAccountId),
                 draft: draft?.listed && draft.preview ? draft.preview : null,
                 unavailable: tab?.unavailable ?? false,
             });

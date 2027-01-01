@@ -1,3 +1,4 @@
+import { listLeveledSettingActionTargetKindsV1 } from '../settingsDeclarationGetInputV1.js';
 import { VOICE_DEFAULT_ACCESS_CHOICES, VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES, VOICE_SUMMON_SHARE_CHOICES } from '../../voice/settings/voiceSettings.js';
 import { HOME_RETENTION_DOMAINS } from '../../home/governance/retention.js';
 import { RIGHT_SIDEBAR_DESTINATION_METADATA } from './rightSidebarDestinationMetadata.js';
@@ -17,8 +18,14 @@ import { MCP_SERVER_TOOLS_SET_ACTION_ID_V1 } from '../../mcp/servers/serverActio
 import { McpToolLoadingV1Schema } from '../../mcp/servers/settingsV1.js';
 import { getUiFeatureDefinition } from './featurePreferenceMutations.js';
 import { MACHINE_TERMINAL_HOSTS, machineDirectConnectionStorage } from './accountSettingBindings.js';
-import { HELPER_QUIET_REPORT_SETTING_ANCHOR } from '../settingsDeclarationGetInputV1.js';
-import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1 } from '../../teams/leveledSettingsV1.js';
+import {
+  HELPER_QUIET_REPORT_SETTING_DECLARATION_V1 as quietSetting,
+  SESSION_MESSAGE_COLLECT_SETTING_DECLARATION_V1 as collectSetting,
+  WORK_CAPACITY_SETTING_DECLARATION_V1 as capacitySetting,
+  BIG_WORK_SETTING_DECLARATION_V1 as bigWorkSetting,
+  SAVE_AS_TASKS_SETTING_DECLARATION_V1 as saveAsTasksSetting,
+} from '../settingsDeclarationGetInputV1.js';
+import { LEVELED_SETTINGS_V1 } from '../../teams/leveledSettingsV1.js';
 import { INTEGRATIONS_SERVER_CONFIG } from '../../serverConfig/entries/integrationsEntries.js';
 
 const revenueCatSettingsGroup = INTEGRATIONS_SERVER_CONFIG.REVENUECAT_SECRET_KEY.group;
@@ -253,11 +260,11 @@ export const BUILT_IN_SETTINGS_METADATA_V1 = lazyActionSpecArray(() => ([
   {"anchor":"session.favoriteAgents","pageId":"session","sectionId":"session.launchDefaults","titleKey":"profiles.groups.favorites","title":"Favorites","sectionTitleKey":"settingsSession.rootGroups.launchDefaults.title","storage":{"scope":"account","key":"favoriteBackendTargetKeysV1","access":"read_write"},"targetKinds":[],"sensitive":false},
   {"anchor":"permissions.agentStorage","pageId":"permissions","sectionId":"permissions.defaultStorage","titleKey":"settingsSession.defaultStorage.title","title":"Default session type","sectionTitleKey":"settingsSession.defaultStorage.title","featureId":"sessions.direct","storage":{"scope":"account","kind":"owner","access":"read_write","owner":"permissions.agentStorage"},"targetKinds":[],"sensitive":false},
   {"anchor":"connectedServices.pinnedUsageWindows","pageId":"connectedServices","sectionId":"connectedServices.usageGauge","titleKey":"settingsSession.providerUsageGauge.windowTitle","title":"Gauge windows","sectionTitleKey":"settingsSession.providerUsageGauge.title","featureId":"connectedServices.quotas","storage":{"scope":"account","key":"connectedServicesQuotaPinnedMeterIdsByKey","access":"read_write"},"targetKinds":[],"sensitive":false},
-  {"anchor":"coordination.newCoordinatorRole","pageId":"coordination","sectionId":"coordination.newCoordinatorDefaults","titleKey":"settingsCoordination.newCoordinatorRole","title":"Role for new coordinators","sectionTitleKey":"settingsCoordination.newCoordinatorDefaults","storage":{"scope":"account","key":"coordinationCoordinatorRoleId","access":"read_write"},"targetKinds":[],"sensitive":false},
-  {"anchor":"coordination.newCoordinatorKeep","pageId":"coordination","sectionId":"coordination.newCoordinatorDefaults","titleKey":"settingsCoordination.newCoordinatorKeep","title":"Where to keep new coordinators","sectionTitleKey":"settingsCoordination.newCoordinatorDefaults","storage":{"scope":"account","key":"coordinationCoordinatorKeep","access":"read_write","allowedValues":["suggest","list_pin","none"]},"targetKinds":[],"sensitive":false},
-  {"anchor":"coordination.suggestProjectRule","pageId":"coordination","sectionId":"coordination.newCoordinatorDefaults","titleKey":"settingsCoordination.suggestProjectRule","title":"Suggest following its project","sectionTitleKey":"settingsCoordination.newCoordinatorDefaults","storage":{"scope":"account","key":"coordinationCoordinatorSuggestProjectRule","access":"read_write"},"targetKinds":[],"sensitive":false},
-  {"anchor":"coordination.suggestHomeRule","pageId":"coordination","sectionId":"coordination.newCoordinatorDefaults","titleKey":"settingsCoordination.suggestHomeRule","title":"Suggest following sessions I start in this Home","sectionTitleKey":"settingsCoordination.newCoordinatorDefaults","storage":{"scope":"account","key":"coordinationCoordinatorSuggestHomeRule","access":"read_write"},"targetKinds":[],"sensitive":false},
-  {"anchor":"coordination.newCoordinatorAnswersWorkerQuestions","pageId":"coordination","sectionId":"coordination.newCoordinatorDefaults","titleKey":"settingsCoordination.answersWorkerQuestions","title":"Answers its workers’ questions","sectionTitleKey":"settingsCoordination.newCoordinatorDefaults","storage":{"scope":"account","key":"coordinationCoordinatorAnswersWorkerQuestions","access":"read_write"},"targetKinds":[],"sensitive":false},
+  {"anchor":LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.settingsAnchor,"pageId":"coordination","sectionId":"coordination.newCoordinatorDefaults","titleKey":"settingsCoordination.newCoordinatorRole","title":"Role for new coordinators","sectionTitleKey":"settingsCoordination.newCoordinatorDefaults","storage":{"scope":"account","key":"coordinationCoordinatorRoleId","access":"read_write"},"targetKinds":LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.settingsTargets,"sensitive":false},
+  {"anchor":LEVELED_SETTINGS_V1.coordinationCoordinatorKeep.settingsAnchor,"pageId":"coordination","sectionId":"coordination.newCoordinatorDefaults","titleKey":"settingsCoordination.newCoordinatorKeep","title":"Where to keep new coordinators","sectionTitleKey":"settingsCoordination.newCoordinatorDefaults","storage":{"scope":"account","key":"coordinationCoordinatorKeep","access":"read_write","allowedValues":["suggest","list_pin","none"]},"targetKinds":LEVELED_SETTINGS_V1.coordinationCoordinatorKeep.settingsTargets,"sensitive":false},
+  {"anchor":LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestProjectRule.settingsAnchor,"pageId":"coordination","sectionId":"coordination.newCoordinatorDefaults","titleKey":"settingsCoordination.suggestProjectRule","title":"Suggest following its project","sectionTitleKey":"settingsCoordination.newCoordinatorDefaults","storage":{"scope":"account","key":"coordinationCoordinatorSuggestProjectRule","access":"read_write"},"targetKinds":LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestProjectRule.settingsTargets,"sensitive":false},
+  {"anchor":LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestHomeRule.settingsAnchor,"pageId":"coordination","sectionId":"coordination.newCoordinatorDefaults","titleKey":"settingsCoordination.suggestHomeRule","title":"Suggest following sessions I start in this Home","sectionTitleKey":"settingsCoordination.newCoordinatorDefaults","storage":{"scope":"account","key":"coordinationCoordinatorSuggestHomeRule","access":"read_write"},"targetKinds":LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestHomeRule.settingsTargets,"sensitive":false},
+  {"anchor":LEVELED_SETTINGS_V1.coordinationCoordinatorAnswersWorkerQuestions.settingsAnchor,"pageId":"coordination","sectionId":"coordination.newCoordinatorDefaults","titleKey":"settingsCoordination.answersWorkerQuestions","title":"Answers its workers’ questions","sectionTitleKey":"settingsCoordination.newCoordinatorDefaults","storage":{"scope":"account","key":"coordinationCoordinatorAnswersWorkerQuestions","access":"read_write"},"targetKinds":LEVELED_SETTINGS_V1.coordinationCoordinatorAnswersWorkerQuestions.settingsTargets,"sensitive":false},
   {"anchor":"providers.detail.name","pageId":"providers","sectionId":"providers.detail.details","titleKey":"settingsProviders.authoring.name","title":"Name","targetKinds":[],"sensitive":false},
   {"anchor":"providers.detail.visibility","pageId":"providers","sectionId":"providers.detail.models","titleKey":"settingsProvidersCollection.showInPickerTitle","title":"Show in model picker","targetKinds":[],"sensitive":false},
   {"anchor":"providers.gateway.slots","pageId":"providers","sectionId":"providers.gateway.sources","titleKey":"settingsProvidersCollection.gateway.modelsFromTitle","title":"Models from","targetKinds":[],"sensitive":false},
@@ -986,6 +993,12 @@ export const BUILT_IN_SETTINGS_METADATA_V1 = lazyActionSpecArray(() => ([
   {"anchor":"session.runtime.sessionName","pageId":"session","sectionId":"session.runtime.terminal","titleKey":"profiles.tmuxSession","title":"Tmux session","sectionTitleKey":"settingsSessionPages.runtime.terminalSection","storage":{"scope":"account","key":"sessionTmuxSessionName","access":"read_write"},"targetKinds":[],"sensitive":false},
   {"anchor":"session.runtime.isolated","pageId":"session","sectionId":"session.runtime.terminal","titleKey":"profiles.tmux.isolatedServerTitle","title":"Isolated tmux server","sectionTitleKey":"settingsSessionPages.runtime.terminalSection","storage":{"scope":"account","key":"sessionTmuxIsolated","access":"read_write"},"targetKinds":[],"sensitive":false},
   {"anchor":"session.runtime.tmpDir","pageId":"session","sectionId":"session.runtime.terminal","titleKey":"profiles.tmuxTempDir","title":"Tmux temp directory","sectionTitleKey":"settingsSessionPages.runtime.terminalSection","storage":{"scope":"account","key":"sessionTmuxTmpDir","access":"read_write"},"targetKinds":[],"sensitive":false},
+  { anchor: LEVELED_SETTINGS_V1.usageLimitRecoveryPreference.settingsAnchor, pageId: 'session', sectionId: 'session.providerLimits.usageLimitRecovery',
+    titleKey: 'leveledSettings.limit.title', title: 'If an account reaches its limit',
+    descriptionKey: 'leveledSettings.limit.description', description: 'An account has nothing left and the work isn’t done.',
+    featureId: 'sessions.usageLimitRecovery', sectionTitleKey: 'settingsSession.usageLimitRecovery.title',
+    storage: { scope: 'account', key: 'usageLimitRecoveryPreference', access: 'read_write' },
+    targetKinds: LEVELED_SETTINGS_V1.usageLimitRecoveryPreference.settingsTargets, sensitive: false },
   {"anchor":"session.providerLimits.autoWait","pageId":"session","sectionId":"session.providerLimits.usageLimitRecovery","titleKey":"settingsSession.usageLimitRecovery.autoWaitTitle","title":"Automatically wait and resume","featureId":"sessions.usageLimitRecovery","sectionTitleKey":"settingsSession.usageLimitRecovery.title","storage":{"scope":"account","kind":"owner","access":"read_write","owner":"autoWaitStorage"},"targetKinds":[],"sensitive":false},
   {"anchor":"session.providerLimits.resumePrompt","pageId":"session","sectionId":"session.providerLimits.usageLimitRecovery","titleKey":"settingsSession.usageLimitRecovery.resumePromptTitle","title":"Resume prompt","keywordKeys":["settingsSession.usageLimitRecovery.customResumePromptTitle"],"featureId":"sessions.usageLimitRecovery","sectionTitleKey":"settingsSession.usageLimitRecovery.title","storage":{"scope":"account","kind":"field","key":"usageLimitRecoverySettingsV1","path":["resumePromptMode"],"access":"read_write"},"targetKinds":[],"sensitive":false},
   {"anchor":"session.providerLimits.customResumePrompt","pageId":"session","sectionId":"session.providerLimits.usageLimitRecovery","titleKey":"settingsSession.usageLimitRecovery.customResumePromptTitle","title":"Custom continuation prompt","featureId":"sessions.usageLimitRecovery","sectionTitleKey":"settingsSession.usageLimitRecovery.title","storage":{"scope":"account","kind":"field","key":"usageLimitRecoverySettingsV1","path":["customResumePrompt"],"access":"read_write"},"targetKinds":[],"sensitive":false},
@@ -1228,12 +1241,38 @@ export const BUILT_IN_SETTINGS_METADATA_V1 = lazyActionSpecArray(() => ([
   {"anchor":"providers.custom","pageId":"providers","sectionId":"providers.connections","titleKey":"settingsProvidersCollection.customEndpoint","title":"Custom endpoint","descriptionKey":"settingsProviders.customFooter","description":"Connect a company gateway or another compatible model endpoint.","sectionTitleKey":"settingsProviders.configuredTitle","targetKinds":[],"sensitive":false},
   {"anchor":"providers.local","pageId":"providers","sectionId":"providers.local","titleKey":"settingsProviders.local.title","title":"On this machine","descriptionKey":"settingsProviders.local.footer","description":"Services found on this machine. Where models run depends on the service.","keywordKeys":["settingsSearchKeywords.providers"],"featureId":"providers.localDiscovery","sectionTitleKey":"settingsProviders.local.title","targetKinds":[],"sensitive":false},
   {"anchor":"delegation.approvalReviewerEnabled","pageId":"subAgent","sectionId":"subAgent.approvalReviewer","titleKey":"roles.delegation.approvalReviewer","title":"Approval reviewer","descriptionKey":"roles.delegation.approvalReviewerDescription","description":"Review low-risk requests automatically, once only. Sensitive actions still need you. Applies in Default and Accept edits modes.","sectionTitleKey":"roles.delegation.approvalReviewer","storage":{"scope":"account","key":"approvalReviewerEnabled","access":"read_write"},"targetKinds":[],"permissionChanging":true,"sensitive":false},
-  { anchor: HELPER_QUIET_REPORT_SETTING_ANCHOR, pageId: 'coordination', sectionId: 'coordination.whileAgentsWork',
+  { anchor: quietSetting.anchor, pageId: 'coordination', sectionId: 'coordination.whileAgentsWork',
     titleKey: 'leveledSettings.quiet.title', title: 'Tell the lead if a helper goes quiet',
     descriptionKey: 'leveledSettings.quiet.description', description: 'The helper keeps working. The lead hears it once each time.',
-    sectionTitleKey: 'leveledSettings.whileAgentsWork', sensitive: false, targetKinds: LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID].settingsTargets,
-    storage: { scope: 'account', key: HELPER_QUIET_REPORT_SETTING_ID, access: 'read_write' } },
-  {"anchor":"coordination.autonomousCheckIn","pageId":"coordination","sectionId":"coordination.checkIn","titleKey":"settingsCoordination.autonomousCheckIn","title":"Check in after agent turns","description":"Choose how many agent-to-agent turns can start before asking you to continue. Never pause keeps this check-in off.","storage":{"scope":"account","key":"coordinationAutonomousCheckIn","access":"read_write"},"targetKinds":[],"sensitive":false},
+    sectionTitleKey: 'leveledSettings.whileAgentsWork', sensitive: false, targetKinds: listLeveledSettingActionTargetKindsV1(quietSetting.id),
+    storage: { scope: 'account', key: quietSetting.id, access: 'read_write' } },
+  { anchor: capacitySetting.anchor, pageId: 'coordination', sectionId: 'coordination.whileAgentsWork',
+    titleKey: 'leveledSettings.atOnce.title', title: 'Helpers at the same time',
+    descriptionKey: 'leveledSettings.atOnce.description', description: 'More of them are faster and use more.',
+    sectionTitleKey: 'leveledSettings.whileAgentsWork', sensitive: false, targetKinds: capacitySetting.targetKinds,
+    storage: { scope: 'account', key: capacitySetting.id, access: 'read_write' } },
+  { anchor: collectSetting.anchor, pageId: 'coordination', sectionId: 'coordination.whileAgentsWork',
+    titleKey: 'leveledSettings.collect.title', title: 'Collect messages from other sessions',
+    descriptionKey: 'leveledSettings.collect.description', description: 'Ordinary ones go in together. Yours, questions and trouble never wait.',
+    sectionTitleKey: 'leveledSettings.whileAgentsWork', sensitive: false, targetKinds: listLeveledSettingActionTargetKindsV1(collectSetting.id),
+    storage: { scope: 'account', key: collectSetting.id, access: 'read_write' } },
+  { anchor: LEVELED_SETTINGS_V1.automaticFixRounds.settingsAnchor, pageId: 'coordination', sectionId: 'coordination.whileAgentsWork',
+    titleKey: 'leveledSettings.rounds.title', title: 'Rounds of repair',
+    descriptionKey: 'leveledSettings.rounds.description', description: 'How often agents try to repair something before they ask you.',
+    sectionTitleKey: 'leveledSettings.whileAgentsWork',
+    storage: { scope: 'account', key: 'automaticFixRounds', access: 'read_write' },
+    targetKinds: listLeveledSettingActionTargetKindsV1('automaticFixRounds'), sensitive: false },
+  { anchor: bigWorkSetting.anchor, pageId: 'coordination', sectionId: 'coordination.howWorkStarts',
+    titleKey: 'leveledSettings.bigWork.title', title: 'Big work',
+    descriptionKey: 'leveledSettings.bigWork.description', description: 'What happens when a request needs several agents.',
+    sectionTitleKey: 'leveledSettings.howWorkStarts', sensitive: false, targetKinds: listLeveledSettingActionTargetKindsV1(bigWorkSetting.id),
+    storage: { scope: 'account', key: bigWorkSetting.id, access: 'read_write', allowedValues: LEVELED_SETTINGS_V1[bigWorkSetting.id].schema.options } },
+  { anchor: saveAsTasksSetting.anchor, pageId: 'coordination', sectionId: 'coordination.howWorkStarts',
+    titleKey: 'session.planOutput.saveWorkAsTasks', title: 'Save as tasks',
+    descriptionKey: 'leveledSettings.saveAsTasks.description', description: 'When agents write down their work as tasks you can track.',
+    sectionTitleKey: 'leveledSettings.howWorkStarts', sensitive: false, targetKinds: listLeveledSettingActionTargetKindsV1(saveAsTasksSetting.id),
+    storage: { scope: 'account', key: saveAsTasksSetting.id, access: 'read_write', allowedValues: LEVELED_SETTINGS_V1[saveAsTasksSetting.id].schema.options } },
+  {"anchor":LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.settingsAnchor,"pageId":"coordination","sectionId":"coordination.checkIn","titleKey":"settingsCoordination.autonomousCheckIn","title":"Check in after agent turns","description":"Choose how many agent-to-agent turns can start before asking you to continue. Never pause keeps this check-in off.","storage":{"scope":"account","key":"coordinationAutonomousCheckIn","access":"read_write"},"targetKinds":listLeveledSettingActionTargetKindsV1('coordinationAutonomousCheckIn'),"sensitive":false},
   {"anchor":"delegation.workDepthLimit","pageId":"subAgent","sectionId":"subAgent.workDepth","titleKey":"roles.delegation.depthSetting","title":"How far agents can hand off work","keywordKeys":["roles.delegation.ladderRefused"],"sectionTitleKey":"roles.delegation.depthTitle","storage":{"scope":"account","key":"workDepthLimit","access":"read_write"},"targetKinds":[],"sensitive":false},
   {"anchor":"mcp.found","pageId":"mcp","sectionId":"mcp.destinations","titleKey":"capabilities.mcp.foundOnMachines","title":"Found on your machines","targetKinds":[],"sensitive":false},
   {

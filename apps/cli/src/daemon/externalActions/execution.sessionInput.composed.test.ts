@@ -12,6 +12,13 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionSpecSections';
+import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
+import { createDaemonBoundHomeIdentityReader } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
@@ -23,11 +30,30 @@ vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (inpu
 } }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
 
-it.each(['local', 'signed', 'forbidden', 'target-forbidden', 'target-team-sign-in', 'network'] as const)('settles receipt input immediately after chooser start without a Session Agent input handler (%s)', async scenario => {
+it.each(['local', 'signed', 'forbidden', 'target-forbidden', 'target-team-sign-in', 'network', 'rpc', 'rpc-shutdown', 'rpc-terminal-shutdown', 'rpc-auth-denied', 'rpc-auth-denied-stopping', 'rpc-origin-stop', 'rpc-prepare-origin-stop', 'rpc-projection-origin-stop', 'rpc-origin-caller-cancelled', 'rpc-wrong-origin-home-stopping', 'rpc-wrong-origin-machine-stopping', 'rpc-dispatched-stop'] as const)('settles receipt input immediately after chooser start without a Session Agent input handler (%s)', async scenario => {
   const signed = scenario !== 'local';
+  const overRpc = scenario.startsWith('rpc');
+  const caller = new AbortController();
+  const homeTransport = new AbortController();
+  const admissionDrain = createDaemonAdmissionDrain({ isShutdownRequested: () => homeTransport.signal.aborted });
+  const terminal = !overRpc || scenario === 'rpc-terminal-shutdown';
+  const authority = terminal ? 'account_automation' as const : 'present_user' as const;
+  const authentication = { kind: terminal ? 'terminal' as const : 'account' as const, tokenEpoch: 0 };
+  const changedCurrentness = { mode: 'plain', version: 2, updatedAt: 2,
+    signingKeyFingerprint: null, contentKeyFingerprint: null,
+    recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } };
+  let homeCurrentnessChanged = false;
   const home = `srv_${'a'.repeat(32)}`;
+  let machineOriginId = 'machine';
+  let boundHomeId = home;
+  const resolveBoundHomeServerIdentityId = createDaemonBoundHomeIdentityReader(homeTransport.signal, () => boundHomeId);
+  const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
+    serverUrl: configuration.serverUrl,
+    resolveCurrentMachineId: () => machineOriginId,
+    resolveCurrentServerIdentityId: resolveBoundHomeServerIdentityId,
+  });
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
-    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
+    provenance: { v: 1, kind: authentication.kind, authority } })).toString('base64url')}.signature`, encryption: null };
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, {
     manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch', contributes: {
       agents: [{ id: 'agent', title: 'Agent', runtime: { kind: 'custom' }, primary: 'sessions',
@@ -41,16 +67,26 @@ it.each(['local', 'signed', 'forbidden', 'target-forbidden', 'target-team-sign-i
       }` },
   }, undefined, { credentials, accountActionCredentials: credentials, requesterCredentials: credentials,
     externalActionAccountId: 'requester', ordinaryAccountSession: true, machineAccess: { custodianAccountId: 'requester', role: 'manage' },
-    homeServerIdentityId: home,
-    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }) });
+    homeServerIdentityId: home, admissionDrain,
+    resolveCurrentMachineExecutionOriginContext });
   const sessionId = 'cmw0gvvts006bmcns1nf9ttnd';
+  const originalPost = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (...args) => {
+    if (new URL(String(args[0])).pathname === '/v1/actions/session.message.send/execution-authorization/verify') {
+      return { status: 200, data: { ok: true } };
+    }
+    return originalPost(...args);
+  });
   // A successful chooser start has committed this exact Session and controller;
   // the Agent child has not mounted a Session RPC handler. Home is the genuine
   // persistence boundary, not a mocked Session sender or attachment owner.
   const originalGet = vi.mocked(axios.get).getMockImplementation()!;
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
-    if (signed && (path === `/v2/sessions/${sessionId}` || path.endsWith('/pending') || path.includes('/messages/by-local-id/'))
+    if (homeCurrentnessChanged && path === '/v1/account/encryption/currentness') {
+      return { status: 200, data: changedCurrentness };
+    }
+    if (signed && (!overRpc || path !== `/v2/sessions/${sessionId}`) && (path === `/v2/sessions/${sessionId}` || path.endsWith('/pending') || path.includes('/messages/by-local-id/'))
       && !args[1]?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]) {
       throw new axios.AxiosError('Unauthorized', 'ERR_BAD_REQUEST', undefined, undefined,
         { status: 401, statusText: 'Unauthorized', headers: {}, config: { headers: new axios.AxiosHeaders() }, data: { error: 'Unauthorized' } });
@@ -79,6 +115,11 @@ it.each(['local', 'signed', 'forbidden', 'target-forbidden', 'target-team-sign-i
     const request = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
     expect(request.sessionId).toBe(sessionId);
     writes.push(request);
+    if (scenario === 'rpc-dispatched-stop') {
+      admissionDrain.beginShutdown();
+      await boundary.control!.beforeShutdown?.();
+      throw new Error('Pending enqueue receipt lost during shutdown');
+    }
     return { v: 1, result: { status: 'accepted', localId: request.localId } };
   } }));
   const owner = h.daemon.externalActionIngressOwner;
@@ -94,9 +135,9 @@ it.each(['local', 'signed', 'forbidden', 'target-forbidden', 'target-team-sign-i
     } } }],
   };
   const target = { kind: 'session' as const, sessionId };
-  const envelope = { v: 1 as const, requestId: 'receipt-handoff', target, input };
+  const envelope = { v: 1 as const, requestId: 'receipt-handoff', target, input: overRpc ? { sessionId, message: input.message, idempotencyKey: input.idempotencyKey } : input };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'receipt-send-admission', binding: {
-    accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'terminal', tokenEpoch: 0 },
+    accountId: 'requester', custodianAccountId: 'requester', authentication,
     serverIdentityId: home, machineId: 'machine', installationId: h.f.installation.installationId,
     actionId: 'session.message.send', requestId: envelope.requestId, target,
     accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -114,6 +155,86 @@ it.each(['local', 'signed', 'forbidden', 'target-forbidden', 'target-team-sign-i
   } });
   expect(supportsSessionMessageInputJsonSchema(advertised.inputSchema, input)).toBe(true);
   expect(writes).toEqual([]);
+  if (overRpc) {
+    const handlers = new Map<string, RpcHandler>();
+    registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      ...owner,
+      machineId: 'machine',
+      resolveAccountId: async () => 'requester',
+      resolveInstallationId: () => h.f.installation.installationId,
+      externalActionMachineRequestPrivateKey: h.f.installation.privateKey,
+      verifyExecutionAuthorization: async () => true,
+      isFinalShutdown: () => admissionDrain.isFinalShutdown(),
+      prepareRequesterAccountContext: async request => {
+        if (scenario === 'rpc-prepare-origin-stop') {
+          // The handler has already admitted this request. Daemon transport
+          // ends before the requester opens the authenticated Home binding.
+          homeTransport.abort();
+          return owner.prepareRequesterAccountContext!(request);
+        }
+        const prepared = await owner.prepareRequesterAccountContext!(request);
+        expect(prepared).not.toBeNull();
+        if (scenario === 'rpc-shutdown' || scenario === 'rpc-terminal-shutdown') {
+          admissionDrain.beginShutdown();
+          await boundary.control!.beforeShutdown?.();
+        }
+        if (scenario === 'rpc-auth-denied' || scenario === 'rpc-auth-denied-stopping') {
+          if (scenario === 'rpc-auth-denied-stopping') admissionDrain.beginShutdown();
+          homeCurrentnessChanged = true;
+          await h.f.channel.push('requester', changedCurrentness);
+        }
+        if (scenario === 'rpc-projection-origin-stop') homeTransport.abort();
+        if (!prepared) throw new Error('Requester preparation did not reach executor admission');
+        return { ...prepared, executor: {
+          ...prepared.executor,
+          execute: (actionId, input, context) => {
+            // Requester projection has already admitted Send. The daemon
+            // executor now performs its own signed-root origin check.
+            if (scenario === 'rpc-origin-stop' || scenario === 'rpc-origin-caller-cancelled') homeTransport.abort();
+            if (scenario === 'rpc-origin-caller-cancelled') caller.abort();
+            if (scenario === 'rpc-wrong-origin-home-stopping') {
+              admissionDrain.beginShutdown();
+              boundHomeId = `srv_${'b'.repeat(32)}`;
+            }
+            if (scenario === 'rpc-wrong-origin-machine-stopping') {
+              admissionDrain.beginShutdown();
+              machineOriginId = 'other-machine';
+            }
+            return prepared.executor.execute(actionId, input, context);
+          },
+        } };
+      },
+    });
+    const raw = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({
+      actionId: 'session.message.send', envelope, executionAuthorization: authorization,
+      principal: { accountId: 'requester', authentication, authority },
+      placement: { machineId: 'machine', target: { kind: 'machine', machineId: 'machine' } },
+    }, { authorization: ACTION_API_SERVER_ORIGIN, signal: caller.signal });
+    const result = parseExternalActionDaemonDispatchResult(raw);
+    expect(result, JSON.stringify(raw)).not.toBeNull();
+    if (scenario === 'rpc-shutdown' || scenario === 'rpc-terminal-shutdown'
+      || scenario === 'rpc-origin-stop' || scenario === 'rpc-prepare-origin-stop' || scenario === 'rpc-projection-origin-stop') {
+      expect(writes).toEqual([]);
+      expect(result).toEqual({
+        kind: 'invalid_request', requestId: envelope.requestId, errorCode: 'target_unavailable',
+        machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+      });
+    } else if (scenario === 'rpc-auth-denied' || scenario === 'rpc-auth-denied-stopping'
+      || scenario === 'rpc-wrong-origin-home-stopping' || scenario === 'rpc-wrong-origin-machine-stopping') {
+      expect(writes).toEqual([]);
+      expect(result).toMatchObject({ kind: 'response', prepared: { response: { execution: { ok: false, errorCode: 'not_authenticated' } } } });
+    } else if (scenario === 'rpc-origin-caller-cancelled') {
+      expect(writes).toEqual([]);
+      expect(result).toMatchObject({ kind: 'response', prepared: { response: { execution: { ok: false, errorCode: 'cancelled' } } } });
+    } else if (scenario === 'rpc-dispatched-stop') {
+      expect(writes).toHaveLength(1);
+      expect(result).toMatchObject({ kind: 'response', prepared: { response: { execution: { ok: true, result: { status: 'outcomeUnknown' } } } } });
+    } else {
+      expect(result).toMatchObject({ kind: 'response', prepared: { response: { execution: { ok: true, result: { status: 'accepted' } } } } });
+      expect(writes).toHaveLength(1);
+    }
+    return;
+  }
   const result = await owner.executor.execute('session.message.send', input,
     { surface: 'plugin', authority: 'account_automation', serverId: configuration.activeServerId,
     ...(signed ? { externalActionExecutionAuthorization: authorization, externalActionTarget: target,

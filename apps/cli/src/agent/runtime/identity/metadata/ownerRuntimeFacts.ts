@@ -4,7 +4,7 @@ import { z } from 'zod/mini';
 import { refuseDeferredNativeGoal } from '@/session/goalControls/deferredNativeGoal';
 
 import { SessionGoalConditionMutationV1Schema, SessionGoalExpectedRevisionV1Schema, SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { SESSION_GOAL_CONDITIONS_OPEN, SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { readSessionModesMetadata, SessionOwnerModeCatalogV2Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { applySessionRuntimeModes } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { applySessionControlsMetadata } from '@/agent/runtime/controls/publishSessionControlsMetadataBestEffort';
@@ -32,7 +32,7 @@ import { SessionLifecycleStateReasonSchema } from '@happier-dev/protocol/session
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
 import { SessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import {
-  applyAcpSessionModeIntentSessionMetadata,
+  leaveAcpSessionModeIntentSessionMetadata,
   applyPermissionModeIntentSessionMetadata,
   applyProviderSessionIdSessionMetadata,
   applyAcpConfigOptionIntentSessionMetadata,
@@ -88,7 +88,7 @@ import {
 const runtime = SessionOwnerMetadataV1Schema.shape.runtime._zod.def.innerType.shape;
 export const SessionGoalConditionsWriteResultSchema = z.union([
   asHostProtocolZod(SessionWorkStateGetResponseV1Schema),
-  z.strictObject({ ok: z.literal(false), errorCode: z.enum([SESSION_GOAL_REVISION_CONFLICT, 'goal_objective_required', 'invalid_parameters']) }),
+  z.strictObject({ ok: z.literal(false), errorCode: z.enum([SESSION_GOAL_REVISION_CONFLICT, SESSION_GOAL_CONDITIONS_OPEN, 'goal_objective_required', 'invalid_parameters']) }),
 ]);
 export type SessionGoalConditionsWriteResult = z.infer<typeof SessionGoalConditionsWriteResultSchema>;
 
@@ -96,6 +96,11 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   goalConditions: z.optional(z.union([
     z.strictObject({
       completeByPerson: z.literal(true),
+      expectedRevision: asHostProtocolZod(SessionGoalExpectedRevisionV1Schema),
+    }),
+    z.strictObject({
+      /** Review conditions the Session has just read as met for the person this completion acts for. */
+      metReviewConditionIds: z.array(z.string().check(z.minLength(1))),
       expectedRevision: asHostProtocolZod(SessionGoalExpectedRevisionV1Schema),
     }),
     z.strictObject({ conditionAnswer: asHostProtocolZod(SessionGoalAdmittedPersonAnswerV1Schema) }),
@@ -306,7 +311,8 @@ export function applySessionPermissionModeIntent(
     v: 1, permissionMode: fact.permissionMode, updatedAt: fact.updatedAt,
   });
   if (!fact.completedMode || (fact.permissionMode !== undefined && next === metadata)) return next;
-  return releaseSessionModeIntent(next, fact.completedMode, fact.updatedAt);
+  // An answer that names a permission is the person's newer choice.
+  return releaseSessionModeIntent(next, fact.completedMode, fact.updatedAt, fact.permissionMode === undefined);
 }
 
 /** Release only the Mode selection the person answered. Run inside the Session owner update. */
@@ -314,11 +320,12 @@ export function releaseSessionModeIntent(
   metadata: Metadata,
   expected: Readonly<{ modeId: string; updatedAt: number }>,
   updatedAt: number,
+  goesBack = true,
 ): Metadata {
   const mode = readAcpSessionModeIntentFromMetadata(metadata);
   if (mode?.modeId !== expected.modeId || mode.updatedAt !== expected.updatedAt) return metadata;
-  return applyAcpSessionModeIntentSessionMetadata(metadata, {
-    v: 1, modeId: null, updatedAt: Math.max(updatedAt, readSessionModesMetadata(metadata)?.updatedAt ?? 0),
+  return leaveAcpSessionModeIntentSessionMetadata(metadata, {
+    updatedAt: Math.max(updatedAt, readSessionModesMetadata(metadata)?.updatedAt ?? 0), goesBack,
   });
 }
 
@@ -355,6 +362,17 @@ export function applySessionNativeResumeIdentity(
 
 type PublishedTurn = Pick<RawSessionRecord, 'latestTurnId' | 'latestTurnStatus' | 'latestTurnStatusObservedAt'>;
 
+export function matchesPublishedTurnForUsageLimitRecoverySupersession(
+  fact: NonNullable<SessionOwnerRuntimeFacts['usageLimitRecovery']>,
+  publishedTurn: PublishedTurn | undefined,
+): publishedTurn is PublishedTurn & { latestTurnStatus: 'in_progress' | 'completed' | 'cancelled' } {
+  if (fact.kind !== 'supersede') return false;
+  const status = publishedTurn?.latestTurnStatus;
+  return publishedTurn?.latestTurnId === fact.turnId
+    && (status === 'in_progress' || status === 'completed' || status === 'cancelled')
+    && (publishedTurn.latestTurnStatusObservedAt ?? -1) >= fact.observedAt;
+}
+
 /** The runner holds no owner key, so the wait it reports is compared with the Session's stored accounts and Home's own turn here. */
 function applyUsageLimitRecoveryFact(
   metadata: Metadata,
@@ -367,10 +385,7 @@ function applyUsageLimitRecoveryFact(
     if (!matchesCurrentBinding(metadata, fact.value.selectedAuth)) return metadata;
     return mergeUsageLimitRecoveryFieldIntoMetadata({ latestMetadata: metadata, candidateMetadata: { [key]: fact.value } }) as Metadata;
   }
-  const status = publishedTurn?.latestTurnStatus;
-  if (publishedTurn?.latestTurnId !== fact.turnId
-    || status !== 'in_progress' && status !== 'completed' && status !== 'cancelled'
-    || (publishedTurn.latestTurnStatusObservedAt ?? -1) < fact.observedAt) return metadata;
+  if (!matchesPublishedTurnForUsageLimitRecoverySupersession(fact, publishedTurn)) return metadata;
   const wait = readSessionUsageLimitRecoveryFromMetadata(metadata);
   if (!wait || wait.runtimeAuthRecoveryAttemptId || !isPendingUsageLimitRecoveryStatus(wait.status)
     || wait.armedAtMs >= fact.observedAt) return metadata;

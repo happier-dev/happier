@@ -392,11 +392,10 @@ export function createBrowserAutomationControlService(
     }>): boolean {
         const viewKey = browserViewKey(inputValue);
         const controller = controllerFor(viewKey);
-        const changed = !controller.humanHeld || controller.activeTarget !== null
+        const changed = !controller.humanHeld
             || controller.requiresObservation === false || controller.controller !== 'human';
         if (!controller.humanHeld) controller.controlEpoch += 1;
         controller.humanHeld = true;
-        controller.activeTarget = null;
         controller.requiresObservation ||= 'required';
         controller.controller = 'human';
         const canceled = cancelActiveActionsForView(viewKey, 'interrupted', 'human_interrupted', (active) => (

@@ -261,10 +261,7 @@ it('discovers a never-run saved Check after an empty page without reading its re
   });
   await account.restore({ serverIdentityId: 'srv_saved_check_presence', machines: [], httpAnswers: {
     'POST /v3/automations/query': { select: input => {
-      const { cursor, managedTargetUnindexed, legacySessionLifecycleSelections } = input as {
-        cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean;
-      };
-      if (managedTargetUnindexed || legacySessionLifecycleSelections) return { body: { automations: [], nextCursor: null } };
+      const { cursor } = input as { cursor?: string };
       if (cursor === 'saved') return { body: { automations: [check], nextCursor: 'unneeded' } };
       if (cursor === 'unneeded') throw new Error('Presence should stop on the first saved Check');
       return { body: { automations: [], nextCursor: 'saved' } };
@@ -359,11 +356,7 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
     serverIdentityId,
     machines: [],
     httpAnswers: {
-      'POST /v3/automations/query': { select: input => {
-        const query = input as { cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean } | null;
-        return query?.managedTargetUnindexed || query?.legacySessionLifecycleSelections
-          ? { body: { automations: [], legacySessionLifecycleSelections: [], nextCursor: null } } : page(query?.cursor);
-      } },
+      'POST /v3/automations/query': { select: input => page((input as { cursor?: string } | null)?.cursor) },
       'GET /v3/automations': { select: (_input, request) => page(new URL(request.url).searchParams.get('cursor')) },
       'GET /v3/automations/automation-1': { body: automations[0] },
       // The named Environment is unavailable. The saved trigger and target are still readable.
@@ -545,7 +538,7 @@ it("lists an Environment's own key flow checks and names the computer of one its
   ]);
   await account.restore({ serverIdentityId: 'srv_environment_checks', machines: [createMachineFixture({ id: 'office',
     metadata: createMachineMetadataFixture({ displayName: 'Office computer' }) })], httpAnswers: {
-    'POST /v3/automations/query': { body: { automations, legacySessionLifecycleSelections: [], nextCursor: null } },
+    'POST /v3/automations/query': { body: { automations, nextCursor: null } },
     'GET /v3/automations': { body: { automations, nextCursor: null } },
   } });
   const listed = await listSavedServiceCheckOptions({ serverId: storage.getState().settingsScope!.serverId,

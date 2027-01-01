@@ -186,6 +186,7 @@ it('acknowledges the retained 0.2 installation when authenticated Account curren
             if (!url.endsWith('/v1/account/encryption')) throw new Error(`Unexpected PATCH ${url}`);
             const body = AccountPqEnrollmentMutationRequestV1Schema.parse(raw);
             if (body.operation === 'prepare_pq_enrollment') return { status: 200, data: { status: 'ready', ...facts } };
+            if (body.operation !== 'enroll_pq') throw new Error(`Unexpected enrollment: ${body.operation}`);
             const { operation: _, incumbentSignature, possessionSignature, ...keys } = body;
             enrollment = { binding: { v: 1, ...facts, ...keys }, incumbentSignature, possessionSignature };
             expect(await verifyAccountPqEnrollmentV1(enrollment, facts)).not.toBeNull();
@@ -322,7 +323,7 @@ it('gets the Account key for a paired 0.2 computer from a trusted device, replac
         const network = (await import('axios')).default;
         vi.spyOn(network, 'get').mockImplementation(async url => {
             expect(url).toBe(`${serverUrl}${buildMachineContentRootUpgradePathV1(machineId)}`);
-            return { status: 200, data: { enrollment, slot } };
+            return { status: 200, data: { enrollment, slot: slot && { ...slot, zzNewField: true }, zzNewField: true } };
         });
         vi.spyOn(network, 'post').mockImplementation(async (_url, body: unknown) => {
             const operation = MachineContentRootUpgradeOperationV1Schema.parse(body);

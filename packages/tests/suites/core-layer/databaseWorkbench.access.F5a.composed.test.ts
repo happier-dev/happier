@@ -325,11 +325,11 @@ async function teamDeployJourney(ownersRecord: 'kept' | 'without the choice') {
       v: 1, teamId: machineTeam.id, accountId: memberAccountId, role: 'member', historyAccess: 'all_existing',
     });
     // The Home takes a Machine grant only from the person's App sign-in, never from the CLI's.
-    await asPerson(owner, 'machines.access.grant.set', {
+    expect(await asPerson(owner, 'machines.access.grant.set', {
       ...machine.target,
       principal: { kind: 'team', teamId: machineTeam.id },
       level: 'view',
-    });
+    })).toMatchObject({ kind: 'saved' });
     await reviewed(owner, 'machines.access.prepareKeys', machine.target);
     const machineAccess = await asPerson(member, 'machines.access.grants.list', machine.target);
     expect(machineAccess).toMatchObject({ access: { role: 'use', accessState: 'ready' } });

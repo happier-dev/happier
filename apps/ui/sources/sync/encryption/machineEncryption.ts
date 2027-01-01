@@ -18,7 +18,7 @@ export function areMachineEncryptionContextInputsEqual(
         && previous.expectedDataEncryptionKey === next.expectedDataEncryptionKey
         && previous.resourceMode === next.resourceMode && previous.accessState === next.accessState
         && (previous.installationId ?? null) === (next.installationId ?? null)
-        && (previous.installationPublicKey ?? null) === (next.installationPublicKey ?? null)
+        && (previous.installationMlDsa65PublicKey ?? null) === (next.installationMlDsa65PublicKey ?? null)
         && (previous.contentPublicKeyFingerprint ?? null) === (next.contentPublicKeyFingerprint ?? null)
         && (previous.custodianAccountId ?? null) === (next.custodianAccountId ?? null)
         && (previous.accessRole ?? null) === (next.accessRole ?? null);
@@ -27,7 +27,7 @@ export function areMachineEncryptionContextInputsEqual(
 /** The recipient opening envelope and owner encoded-write identity have distinct jobs. */
 export function readMachineEncryptionContextInput(
     machine: Readonly<{ dataEncryptionKey?: unknown; keyBasis?: unknown; access?: unknown; isShared?: boolean;
-        installationId?: unknown; installationPublicKey?: unknown; contentPublicKeyFingerprint?: unknown }>,
+        installationId?: unknown; installationMlDsa65PublicKey?: unknown; contentPublicKeyFingerprint?: unknown }>,
     viewerAccountId: string | null,
     retained?: MachineEncryptionContextInput | null,
 ): MachineEncryptionContextInput {
@@ -43,13 +43,13 @@ export function readMachineEncryptionContextInput(
     const access = machine.access !== undefined
         ? AccessibleMachineAccessStoredReadV1Schema.safeParse(machine.access)
         : null;
-    const identity = (key: 'installationId' | 'installationPublicKey' | 'contentPublicKeyFingerprint') => key in machine
+    const identity = (key: 'installationId' | 'installationMlDsa65PublicKey' | 'contentPublicKeyFingerprint') => key in machine
         ? typeof machine[key] === 'string' ? machine[key] : null
         : retained?.[key] ?? null;
     return {
         dataEncryptionKey,
         installationId: identity('installationId'),
-        installationPublicKey: identity('installationPublicKey'),
+        installationMlDsa65PublicKey: identity('installationMlDsa65PublicKey'),
         contentPublicKeyFingerprint: identity('contentPublicKeyFingerprint'),
         custodianAccountId: access?.success ? access.data.custodian.accountId
             : machine.access !== undefined ? null : retained?.custodianAccountId ?? null,

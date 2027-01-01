@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -64,7 +65,7 @@ export const SessionFollowSourceProjectionMessageV1Schema = lazyZodSchema(() => 
   id: z.optional(z.string().check(z.minLength(1))),
   seq: z.number().check(z.int(), z.minimum(0)),
   localId: z.nullable(z.string()),
-  content: SessionStoredMessageContentSchema,
+  content: exactAnswerPart(SessionStoredMessageContentSchema),
   messageRole: z.optional(SessionMessageRoleSchema),
   createdAt: z.number().check(z.int()),
   accountActor: z.optional(z.nullable(SessionMessageAccountActorV1Schema)),
@@ -75,7 +76,9 @@ export const SessionFollowSourceProjectionResponseV1Schema = lazyZodSchema(() =>
   source: SessionFollowSourceProjectionV1Schema,
   messages: z.array(SessionFollowSourceProjectionMessageV1Schema).check(z.maxLength(SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1)),
   hasMore: z.boolean(),
-  guestSourceKey: z.optional(MachineSessionFollowSourceGrantV1Schema),
+  /** Server-recorded end of the exact admitted source Turn, when available. */
+  terminalTurnFinishedAt: z.optional(z.number().check(z.int(), z.minimum(0))),
+  guestSourceKey: z.optional(exactAnswerPart(MachineSessionFollowSourceGrantV1Schema)),
 }));
 
 export type SessionFollowSourceProjectionRequestV1 = z.infer<typeof SessionFollowSourceProjectionRequestV1Schema>;

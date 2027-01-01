@@ -114,6 +114,8 @@ export function pluginDetailSections(pluginId: string): readonly string[] {
 export const SESSION_PLUGIN_UI_SECTIONS = sessionSlices([
     ...MOUNTED_PLUGIN_UI_SECTIONS, 'familiesById.pluginBrowser', ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS,
 ]);
+/** Session command palette lists only Session-scoped Actions, already covered by `sessionPluginIds`. */
+export const SESSION_COMMAND_PALETTE_PROJECTION_SECTIONS = sessionSlices(PRESENTED_PLUGIN_SLICE_SECTIONS);
 // Message Actions resolve their Actions, UI entries and Resources for the Session's plugins.
 export const SESSION_MESSAGE_ACTION_PROJECTION_SECTIONS = sessionSlices(['actionsById', 'familiesById.pluginUi', 'resourcesById']);
 // Transcript Activities render their declared Resource rows from the UI family alone.

@@ -8,14 +8,14 @@ import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDis
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { SHARE_SHEET_HOST } from '../shareSheetHost';
 import type { ShareUiError } from '../shareSheetTypes';
-import { retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { sharedFolderGrantLevelLabel, sharedFolderKeyPreparationOption, showSharedFolderShareSheet, type SharedFolderShareRequest } from '@/components/sharing/folders/showSharedFolderShareSheet';
-import { confirmSharedFolderAccessChange, presentSharedFolderDestinations, presentSharedFolderFailure, useSharedFolderKeyPreparationNotice, useSharedFolderMoveNotice } from '@/components/sharing/folders/useSharedFolderShareController';
+import { sharedFolderGrantLevel } from '../resourceGrantLevels';
+import { sharedFolderKeyPreparationOption, showSharedFolderShareSheet, type SharedFolderShareRequest } from '@/components/sharing/folders/showSharedFolderShareSheet';
+import { confirmSharedFolderAccessChange, presentSharedFolderDestinations, presentSharedFolderFailure, presentSharedFolderListFailure, useSharedFolderKeyPreparationNotice, useSharedFolderMoveNotice } from '@/components/sharing/folders/useSharedFolderShareController';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
   createArtifactSharedFolder,
@@ -138,7 +138,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
     const controller = new AbortController();
     void listArtifactSharedFolders(requestScope, undefined, controller.signal).then((listed) => {
       if (controller.signal.aborted) return;
-      setFolders(listed.ok ? { items: listed.value } : { items: [], failure: listed });
+      setFolders((previous) => listed.ok ? { items: listed.value } : { items: previous?.items ?? [], failure: listed });
     });
     return () => controller.abort();
   }, [accountId, destinationAttempt, editable, serverId]);
@@ -146,7 +146,6 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
   const moveTo = React.useCallback(
     async function move(targetFolderId: string | null, undoing?: Readonly<{ restores: readonly string[] }>) {
       if (busy) return;
-      retirePresentationNotice(noticeKey);
       setBusy(true);
       setErrorMessage(null);
       try {
@@ -188,7 +187,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
         setBusy(false);
       }
     },
-    [artifactId, busy, currentFolder, folders, noticeKey, onRemovedFromSharedFolder, placementKey, scope, showKeyPreparation, showMoveNotice],
+    [artifactId, busy, currentFolder, folders, onRemovedFromSharedFolder, placementKey, scope, showKeyPreparation, showMoveNotice],
   );
 
   const createFolder = React.useCallback(async (name: string) => {
@@ -215,7 +214,11 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
       scope,
       folder: currentFolder,
       ...(anchor ? { anchor } : {}),
-      onFolderChanged: refreshDocumentSharing,
+      onFolderChanged: () => {
+        refreshDocumentSharing();
+        // A folder that moved changes the path of every folder inside it.
+        retryDestinations();
+      },
       onClosed: refreshDocumentSharing,
     });
   }, [currentFolder, openFolderSharing, readPlacement, reloadGrants, scope]);
@@ -231,7 +234,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
       const principal = presentSharePrincipal({ ref: grant.principal, viewerAccountId: accountId,
         name: grant.principal.kind === 'group' ? groupNames.get(grant.principal.groupId) : grant.display.name,
         username: grant.display.username });
-      const role = sharedFolderGrantLevelLabel(presentArtifactSharedFolderGrantLevelV1(grant.accessLevel));
+      const role = sharedFolderGrantLevel(presentArtifactSharedFolderGrantLevelV1(grant.accessLevel)).label;
       const subtitle = t('shareSheet.folders.via', { name: folderName });
       const testID = `document-shared-folder.inherited.${folderId}.${principal.key}`;
       return { id: `shared-folder-inherited:${folderId}:${principal.key}`, testID, label: principal.displayName,
@@ -255,9 +258,8 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
     if (folders === null || (!offersFolders && !currentFolder && !folderHidden)) return NO_SECTIONS;
     const destinations = offersFolders ? folders.items.filter((folder) => folder.id !== currentFolder?.id) : [];
     const listFailure = !errorMessage && !placementIssue && folders.failure
-      ? presentSharedFolderFailure(folders.failure.code) : null;
-    const issue = errorMessage ?? (listFailure?.code === 'failed'
-      ? t('files.repositoryFolderLoadFailed') : listFailure?.message);
+      ? presentSharedFolderListFailure(folders.failure.code) : null;
+    const issue = errorMessage ?? listFailure?.message;
     const options: SelectionListOption[] = [
       ...(currentFolder || folderHidden ? [{ id: 'shared-folder-current', testID: 'document-shared-folder.current',
         label: currentFolder ? t('shareSheet.folders.via', { name: currentFolder.name }) : t('shareSheet.folders.viaHidden'), icon: folderMark, rightAccessoryOutsidePressable: true,

@@ -1752,6 +1752,13 @@ describe('managed creation presentation', () => {
       managedCreationSetup({
         ...machine,
         enrolledMachineId: 'guest',
+        machineSetup: { ...setup, setup: {}, errorCode: 'account_encryption_changed' },
+      }),
+    ).toMatchObject({ recoveryActions: ['continueWithoutSetup', 'delete'] });
+    expect(
+      managedCreationSetup({
+        ...machine,
+        enrolledMachineId: 'guest',
         machineSetup: { ...setup, state: 'skipped', errorCode: undefined },
       }),
     ).toMatchObject({ state: 'skipped', recoveryActions: [] });

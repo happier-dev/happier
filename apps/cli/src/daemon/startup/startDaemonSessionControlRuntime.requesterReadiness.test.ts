@@ -655,11 +655,19 @@ describe('reattached session startup parallel recovery cost contract', () => {
     try {
       await fixture.runtime.initializeReattachedSessions();
       expect(peakAuthResolveInFlight).toBe(3);
+      const recoveryOrder = ['auth-3', 'auth-2', 'auth-1'];
+      expect(completionOrder).toEqual(recoveryOrder);
+
+      // Saved Account choice reconciliation is a second, background read for each Session.
+      await fixture.runtime.reconcileReattachedConnectedServiceCredentialProjection();
       expect(authResolveInFlight).toBe(0);
-      expect(completionOrder).toEqual(['auth-3', 'auth-2', 'auth-1']);
-      expect(callsBySessionId.get('auth-1')).toBe(1);
-      expect(callsBySessionId.get('auth-2')).toBe(1);
-      expect(callsBySessionId.get('auth-3')).toBe(1);
+      expect(peakAuthResolveInFlight).toBe(3);
+      expect(completionOrder).toEqual([...recoveryOrder, ...recoveryOrder]);
+      expect(callsBySessionId).toEqual(new Map([
+        ['auth-1', 2],
+        ['auth-2', 2],
+        ['auth-3', 2],
+      ]));
     } finally {
       await fixture.dispose();
       await pluginRuntimeController.shutdown();

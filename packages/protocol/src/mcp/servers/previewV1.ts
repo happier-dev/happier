@@ -13,7 +13,7 @@ import { inferMcpServerAuthModeV1 } from './authModeV1.js';
 import { McpServerCatalogEntryTransportV1Schema, McpToolLoadingV1Schema, resolveMcpToolLoadingV1 } from './settingsV1.js';
 import { SessionMcpSelectionV1Schema, type SessionMcpSelectionV1 } from './sessionSelectionV1.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
-import { SpawnCapabilitiesPreviewSuccessV1Schema, type SpawnCapabilitiesPreviewInputV1 } from '../../actions/specs/sessionCapabilities.js';
+import { SpawnCapabilitiesPreviewInputV1Schema, SpawnCapabilitiesPreviewSuccessV1Schema, type SpawnCapabilitiesPreviewInputV1 } from '../../actions/specs/sessionCapabilities.js';
 
 export type ManagedSessionMcpAvailabilityV1 = 'active' | 'available' | 'unavailable';
 export type ManagedSessionMcpPortabilityV1 = 'portable' | 'machine_scoped';
@@ -219,6 +219,8 @@ export const DaemonMcpServersPreviewRequestSchema = lazyZodSchema(() => z.looseO
   sessionPlacement: z.optional(SessionInPlaceWorkspaceSelectionV1Schema),
   capabilitySelection: z.optional(SessionCapabilitySelectionAuthoringV1Schema),
   selection: z.optional(SessionMcpSelectionV1Schema),
+  outgoingAction: SpawnCapabilitiesPreviewInputV1Schema.shape.outgoingAction,
+  startAgentTarget: SpawnCapabilitiesPreviewInputV1Schema.shape.startAgentTarget,
 }));
 export type DaemonMcpServersPreviewRequest = z.infer<typeof DaemonMcpServersPreviewRequestSchema>;
 
@@ -248,6 +250,7 @@ export const DaemonMcpServersPreviewResponseSchema = lazyZodSchema(() => z.union
     mcp: z.optional(SpawnCapabilitiesPreviewSuccessV1Schema.shape.mcp),
     skills: z.optional(SpawnCapabilitiesPreviewSuccessV1Schema.shape.skills),
     applyTiming: z.optional(SpawnCapabilitiesPreviewSuccessV1Schema.shape.applyTiming),
+    startDecision: SpawnCapabilitiesPreviewSuccessV1Schema.shape.startDecision,
   }),
   z.looseObject({
     ok: z.literal(false),

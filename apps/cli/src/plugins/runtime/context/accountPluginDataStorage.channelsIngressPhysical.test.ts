@@ -15,7 +15,7 @@ import {
     type PluginInvocationContext,
     type PluginServices,
 } from '@happier-dev/plugin-sdk';
-import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
+import { projectPluginAccountCollectionDeclaration, type PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { ConversationProviderObservationIngestInputV1 } from '@happier-dev/channels-protocol/v1';
@@ -266,6 +266,54 @@ async function readEveryRowOfKind(input: Readonly<{
     return rows;
 }
 
+describe('Channels Account admission at the collection reader', () => {
+    it('only lends installed Account custody to genuine normal reads of its own Channel rows', async () => {
+        const channels = await loadCurrentChannelsSources();
+        const baseUrl = 'https://channels-admission.example.test';
+        const boundary = createHttpCollectionBoundary(channels.channelStateCollection.indexes, 'plain');
+        const read = async (accountId: string) => {
+            const token = ['header', Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url'), 'signature'].join('.');
+            const host = createAccountPluginDataStorageHost({
+                contracts: [normalizePluginAccountCollectionContractV1({
+                    pluginId: CHANNELS_PLUGIN_ID, contribution: PluginAccountCollectionContributionV1Schema.parse(
+                        projectPluginAccountCollectionDeclaration(CHANNEL_STATE_COLLECTION_ID, channels.channelStateCollection),
+                    ),
+                })],
+                readCredentials: async () => ({ token, encryption: null }),
+                isCurrentAccount: () => true,
+                resolveAccountScopeKey: () => accountId,
+                resolveBaseUrl: () => baseUrl,
+                resolveAccountEncryptionCurrentness: async () => ({
+                    mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+                    recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+                }),
+                http: boundary.http,
+            });
+            const storage = host.bind({ pluginId: CHANNELS_PLUGIN_ID, occurrenceId: 'channels-admission',
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true });
+            if (!storage) throw new Error('Expected normal Account Collection host binding.');
+            const collection = storage.collection(channels.channelStateCollection);
+            if (accountId === 'owner') {
+                const written = await collection.put(createCurrentBinding('binding-1'), { expectedRevision: 'absent' });
+                expect(host.isOwnChannelIngressCollectionRow(written, 'owner', baseUrl, 'session-1')).not.toBe(true);
+            }
+            const row = await collection.get('binding-1');
+            const page = await collection.query({ index: 'by-kind', prefix: ['binding'], order: 'asc' });
+            if (!row || !page.rows[0]) throw new Error('Expected the Channel row from both normal reads.');
+            return { row, queried: page.rows[0], host };
+        };
+        const owner = await read('owner');
+        const other = await read('guest');
+        const admit = owner.host.isOwnChannelIngressCollectionRow;
+        expect(admit(owner.row, 'owner', baseUrl, 'session-1')).toBe(true);
+        expect(admit(owner.queried, 'owner', baseUrl, 'session-1')).toBe(true);
+        expect(other.host.isOwnChannelIngressCollectionRow(other.row, 'owner', baseUrl, 'session-1')).toBe(false);
+        expect(admit(owner.row, 'owner', 'https://another-home.example.test', 'session-1')).toBe(false);
+        expect(admit(owner.row, 'owner', baseUrl, 'session-2')).toBe(false);
+        expect(admit({ ...owner.row }, 'owner', baseUrl, 'session-1')).toBe(false);
+    });
+});
+
 describe('Channels C3 physical E2EE ingress batches', () => {
     it.each(['plain', 'e2ee'] as const)('stores checkpoints beyond 48 KiB through the %s Collection owner and preserves its actual size failure', async mode => {
         const channels = await loadCurrentChannelsSources();
@@ -423,6 +471,14 @@ describe('Channels C3 physical E2EE ingress batches', () => {
             services: {
                 ...unavailableServices,
                 storage: { ...unavailableServices.storage, account },
+                // No Session is reachable at this test's physical collection boundary.
+                sessions: { ...unavailableServices.sessions, forChannelIngress: async () => ({
+                    get: async () => null,
+                    readLatestTurn: async () => null,
+                    spawn: async () => { throw new Error('Unexpected Session spawn.'); },
+                    unarchive: async () => { throw new Error('Unexpected Session unarchive.'); },
+                    readSpawnedTranscript: async () => { throw new Error('Unexpected Session transcript read.'); },
+                }) },
                 // Notification delivery is a separate host boundary from Data custody.
                 notifications: { ...unavailableServices.notifications, send: async () => ({ deliveries: [], replayed: false }) },
             },

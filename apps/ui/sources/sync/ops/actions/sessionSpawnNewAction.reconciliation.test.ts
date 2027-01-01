@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import tweetnacl from 'tweetnacl';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -72,10 +72,10 @@ function authoredInput(): Parameters<typeof executeManualSessionSpawnNewAction>[
 
 function start(executeAction: NonNullable<Parameters<typeof executeManualSessionSpawnNewAction>[2]['executeAction']>,
     observation?: Parameters<typeof executeManualSessionSpawnNewAction>[2]['observation'],
-    directory = authoredInput().directory) {
+    directory = authoredInput().directory, preparedBotFirstInput?: true) {
     return executeManualSessionSpawnNewAction({ ...authoredInput(), directory }, { surface: 'ui', actionRequestId: userAttemptId }, {
         scope: { serverId, accountId: 'original-account' }, machineHomeDir: '/home/tester', userAttemptId,
-        seedNonce: 'original-spawn-nonce', sourceAccountLifetime: account!.accountLifetime, executeAction, observation,
+        seedNonce: 'original-spawn-nonce', sourceAccountLifetime: account!.accountLifetime, executeAction, observation, preparedBotFirstInput,
     });
 }
 
@@ -161,7 +161,7 @@ describe('manual Start acknowledgement reconciliation', () => {
         } else {
             const installationId = 'installed-controller';
             const homeId = 'srv_start_reconcile';
-            const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+            const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
             http.answer(serverId, mintPath, { select: raw => {
                 const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
                 return { body: { v: 1, token: 'operation-read-proof',
@@ -207,6 +207,33 @@ describe('manual Start acknowledgement reconciliation', () => {
                 initialInput: { status: 'outcomeUnknown', localId: firstTurnLocalId } } },
             custody: { createdSessionId: 'created-before-timeout' } });
         expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['waiting', 'published'] as const)(
+        'reopens the exact %s Bot first turn without dispatching Start again', async stage => {
+        await installCreationCandidates([]);
+        const execute = vi.fn<NonNullable<Parameters<typeof start>[0]>>()
+            .mockResolvedValue({ ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, error: 'Outcome unknown' });
+        const submit = () => start(execute, undefined, { kind: 'managed' }, true);
+        await expect(submit()).resolves.toMatchObject({ action: { ok: true, result: { type: 'pending', outcome: 'unknown' } } });
+
+        actionOperationStore.reset();
+        const sessionId = 'returned-by-birth-tag';
+        await installCreationCandidates([sessionId]);
+        const pending = `/v2/sessions/${sessionId}/pending?activationRequestId=${encodeURIComponent(firstTurnLocalId)}`;
+        const waiting = stage === 'waiting' ? { machineId: 'selected-machine' } : undefined;
+        http.answer(serverId, pending, { body: { pending: waiting ? [{ localId: firstTurnLocalId }] : [],
+            preparedFirstInput: true, ...(waiting ? { waiting } : {}) } });
+        const settled = await submit();
+        expect(settled).toMatchObject({ custody: { createdSessionId: sessionId }, action: { ok: true, result: {
+            type: 'success', disposition: 'rejoined', sessionId,
+            initialInput: { status: 'alreadyAccepted', localId: firstTurnLocalId },
+        } } });
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(http.requestsFor(pending)).toHaveLength(1);
+        expect(settled.status === 'executed' && settled.action.ok && settled.action.result.type === 'success'
+            && settled.action.result.waiting).toEqual(waiting);
+        expect(http.requestsFor(`/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(firstTurnLocalId)}`)).toHaveLength(0);
     });
 
     it.each(['returned', 'thrown'] as const)('retains an unconfirmed %s timeout as a saved launch when no Session can be found', async kind => {
@@ -415,8 +442,11 @@ describe('manual Start acknowledgement reconciliation', () => {
         await installCreationCandidates(['created-session']);
         const message = SessionMessageV1Schema.parse({ id: 'first-message', seq: 1, localId: firstTurnLocalId,
             messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Please inspect this project' } } },
-            createdAt: 1, updatedAt: 1 });
-        http.answer(serverId, `/v2/sessions/created-session/messages/by-local-id/${encodeURIComponent(firstTurnLocalId)}`, { body: { message } });
+            createdAt: 1, updatedAt: 1, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
+                actorAccountId: 'original-account', sessionRelationship: 'owner' } });
+        http.answer(serverId, `/v2/sessions/created-session/messages/by-local-id/${encodeURIComponent(firstTurnLocalId)}`, { body: {
+            message: { ...message, inputAdmissionReceipt: { ...message.inputAdmissionReceipt, futureField: true } },
+        } });
         // The presentation host's execution boundary loses its acknowledgement;
         // Account capture, HTTP reads, schemas and durable custody stay real.
         const executeAction = vi.fn<NonNullable<Parameters<typeof start>[0]>>(async () => failure);

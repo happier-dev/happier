@@ -1,4 +1,4 @@
-import { copyFile, lstat, mkdir, readlink, readdir, stat, symlink } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, readlink, readdir, stat, symlink } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 
 import { toRuntimeFsPath } from './runtimeFsPath.js';
@@ -18,6 +18,7 @@ async function copyDirectoryEntry(params: Readonly<{
     rootDir: string;
     sourcePath: string;
     destinationPath: string;
+    hardLinkFiles?: boolean;
     shouldSkipRelativePath?: (relativePath: string) => boolean;
 }>): Promise<void> {
     const relativePath = relative(params.rootDir, params.sourcePath) || '.';
@@ -48,6 +49,7 @@ async function copyDirectoryEntry(params: Readonly<{
                 rootDir: params.rootDir,
                 sourcePath: join(params.sourcePath, entry.name),
                 destinationPath: join(params.destinationPath, entry.name),
+                hardLinkFiles: params.hardLinkFiles,
                 shouldSkipRelativePath: params.shouldSkipRelativePath,
             });
         }
@@ -59,18 +61,43 @@ async function copyDirectoryEntry(params: Readonly<{
     }
 
     await mkdir(toRuntimeFsPath(dirname(params.destinationPath)), { recursive: true });
-    await copyFile(toRuntimeFsPath(params.sourcePath), toRuntimeFsPath(params.destinationPath));
+    const sourcePath = toRuntimeFsPath(params.sourcePath);
+    const destinationPath = toRuntimeFsPath(params.destinationPath);
+    if (params.hardLinkFiles) {
+        try {
+            await link(sourcePath, destinationPath);
+            return;
+        } catch (error) {
+            const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+            switch (code) {
+                case 'EXDEV':
+                case 'EPERM':
+                case 'ENOTSUP':
+                case 'EOPNOTSUPP':
+                case 'EMLINK':
+                case 'ENOSYS':
+                // Windows reports a volume without hard links this way.
+                case 'EISDIR':
+                    break;
+                default:
+                    throw error;
+            }
+        }
+    }
+    await copyFile(sourcePath, destinationPath);
 }
 
 export async function copyDirectoryTreePreservingSymlinks(params: Readonly<{
     sourceDir: string;
     destinationDir: string;
+    hardLinkFiles?: boolean;
     shouldSkipRelativePath?: (relativePath: string) => boolean;
 }>): Promise<void> {
     await copyDirectoryEntry({
         rootDir: params.sourceDir,
         sourcePath: params.sourceDir,
         destinationPath: params.destinationDir,
+        hardLinkFiles: params.hardLinkFiles,
         shouldSkipRelativePath: params.shouldSkipRelativePath,
     });
 }

@@ -1,13 +1,13 @@
 import type { SessionListFilterFactsV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { readOpenedSessionFollowOriginalV1, captureSemanticSessionFollowRuleSourceEvidenceV1,
     type SessionFollowOriginalOccurrenceV1, type SessionFollowRuleSourceEvidenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
-import { SESSION_FOLLOW_PERSONAL_PROGRESS_ROUTE_V1, SessionFollowPersonalProgressRequestV1Schema, SessionFollowPersonalProgressResponseV1Schema,
+import { SESSION_FOLLOW_PERSONAL_PROGRESS_ROUTE_V1, SessionFollowPersonalProgressRequestV1Schema, sessionFollowPersonalProgressAnswer,
     type SessionFollowPersonalProgressRequestV1, type SessionFollowPersonalProgressResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1, SessionFollowObserveAccountSourceRoutesRequestV1Schema,
     SessionFollowObserveAccountSourceRoutesResponseV1Schema, SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema,
     type SessionFollowObserveAccountSourceRoutesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import type { SessionMessageV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionFollowSourceRequestsV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
@@ -354,7 +354,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                     break;
                 }
                 let scannedThroughSeq = afterSeq;
-                const eligibleRows: SessionMessageV1[] = [];
+                const eligibleRows: SessionMessagePageRowV1[] = [];
                 let prefixSeq = afterSeq;
                 let nonMonotonic = false;
                 for (const row of page.messages) {
@@ -375,7 +375,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                         openedValues.push(resolved.content.v);
                     }
                 } else {
-                    const encryptedRows: SessionMessageV1[] = [];
+                    const encryptedRows: SessionMessagePageRowV1[] = [];
                     for (const row of eligibleRows) {
                         const resolved = resolveSessionStoredContentEnvelope(contentContext, row.content);
                         if (resolved.status !== 'ready' || resolved.content.t !== 'encrypted') {
@@ -472,7 +472,7 @@ export async function submitSessionFollowPersonalReceiverProgress(input: Receive
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(progress), signal });
         check();
         if (!response.ok) unavailable(response.status === 401 || response.status === 403 ? 'forbidden' : 'personal_progress_unavailable');
-        const value = SessionFollowPersonalProgressResponseV1Schema.parse(await response.json());
+        const value = sessionFollowPersonalProgressAnswer.parse(await response.json());
         check();
         return value;
     });

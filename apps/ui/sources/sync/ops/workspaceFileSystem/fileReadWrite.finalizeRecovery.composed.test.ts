@@ -84,6 +84,23 @@ describe('workspaceWriteFile finalize recovery composition', () => {
         expect(harness.uploads[0]?.bytes).toEqual(new TextEncoder().encode('hello'));
     });
 
+    it('uses the editor confirmation for a single prepared upload with the reviewed hash', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
+        const boundary = harness = await createWorkspaceFileDownloadHarness();
+        await boundary.homes.requireActionApproval(boundary.scope.serverId, 'daemon.filesystem.writeFile', 'ui');
+        const expectedHash = 'a'.repeat(64);
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+
+        await expect(workspaceWriteFile(boundary.scope, 'large.txt', 'reviewed upload', expectedHash, { confirmed: true }))
+            .resolves.toMatchObject({ success: true });
+        expect(confirm).not.toHaveBeenCalled();
+        expect(boundary.uploads).toEqual([expect.objectContaining({
+            input: expect.objectContaining({ expectedHash, overwrite: true }),
+            bytes: new TextEncoder().encode('reviewed upload'),
+            finalizeAttempts: 1,
+        })]);
+    });
+
     it('shows the Machine limit for an over-limit guarded save', async () => {
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
         harness = await createWorkspaceFileDownloadHarness({ uploadMaxBytes: 16 });
@@ -215,15 +232,17 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
     const { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } = await import('@happier-dev/transfers');
     const { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } =
         await import('@happier-dev/protocol/storage/artifactStoredContent');
-    const { ArtifactBlobReferenceV1Schema } = await import('@happier-dev/protocol/artifacts/artifactBinaryV1');
+    const { ArtifactBlobReferenceV1Schema, readArtifactBodyEditionFactsV1 } = await import('@happier-dev/protocol/artifacts/artifactBinaryV1');
+    const { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } =
+        await import('@happier-dev/protocol/artifacts/artifactRevisionDetailsV1');
     const { hashArtifactBinaryContent } = await import('@/sync/domains/artifacts/artifactBinaryContent');
     const { createArtifactOpenableContentBinding, createPluginSurfaceOpenableContentHandlers } =
         await import('@/components/plugins/surfaces/pluginSurfaceOpenableContent');
     const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
     const artifactId = 'c427278d-880b-4910-9f48-211c473d66b9';
-    const name = 'Report.docx';
-
-    const mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const name = 'Report.pptx';
+    const facts = loss === 'before' ? {} : { previousPictureMayRemain: true as const };
+    const mime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
     const openedBytes = fileBytes('original');
     const revision = { headerVersion: 2, bodyVersion: 3 };
     const reference = { blobId: '4a294370-7575-4e56-9220-ea2c06025f32', mime, sizeBytes: openedBytes.byteLength,
@@ -233,13 +252,17 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
         id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         header: encodePlainArtifactStoredContent({ title: name }), body: encodePlainArtifactStoredContent({ body: reference }),
         ...revision, seq: 3, createdAt: 1, updatedAt: 3,
+        provenance: encodeArtifactRevisionDetailsFrameV1('plain',
+            buildPlainArtifactRevisionFrameV1({ artifactId, bodyVersion: revision.bodyVersion, provenance: facts })),
     });
     const blobPath = `/v1/artifacts/${artifactId}/blobs/${reference.blobId}`;
     homes.answer(serverId, blobPath, { body: { blobId: reference.blobId, content: { t: 'plain', v: Buffer.from(openedBytes).toString('base64') } } });
     const received: Array<{ artifactId: string; bytes: Uint8Array; title: string }> = [];
+    let uploadAttempts = 0;
     let interrupt: (() => Promise<never>) | undefined;
     let interruptAfter = loss === 'after';
     homes.answer(serverId, `POST ${ARTIFACT_UPLOAD_PATH_V1}`, { async select(_input, { init }) {
+        uploadAttempts += 1;
         const body = init?.body;
         const frame = body && typeof body === 'object' && 'uri' in body && typeof body.uri === 'string'
             ? await new (await import('expo-file-system')).File(body.uri).bytes()
@@ -251,8 +274,9 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
         }
         const { artifactId, header, body: storedBody } = metadata;
         const request = metadata.kind === 'create'
-            ? { path: '/v1/artifacts', body: { id: artifactId, header, body: storedBody, dataEncryptionKey: metadata.dataEncryptionKey } }
-            : { path: `/v1/artifacts/${artifactId}`, body: { header, body: storedBody,
+            ? { path: '/v1/artifacts', body: { id: artifactId, header, body: storedBody,
+                dataEncryptionKey: metadata.dataEncryptionKey, provenance: metadata.provenance } }
+            : { path: `/v1/artifacts/${artifactId}`, body: { header, body: storedBody, provenance: metadata.provenance,
                 expectedHeaderVersion: metadata.expectedHeaderVersion, expectedBodyVersion: metadata.expectedBodyVersion,
                 updateOperationId: metadata.updateOperationId } };
         if (interrupt) {
@@ -286,13 +310,16 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
     const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
     const opened = await readArtifactViewThroughAction(artifactId, scope, new AbortController().signal);
     expect(opened?.artifact.body).toEqual(reference);
+    const openedFacts = readArtifactBodyEditionFactsV1(opened?.artifact.provenance);
+    expect(openedFacts).toEqual(facts);
 
     const makePage = async (
         serverAccount: typeof scope | typeof account,
-        edition = { revision, reference },
+        edition = { revision, reference, ...openedFacts },
     ) => {
         const binding = createArtifactOpenableContentBinding({
             artifactId, name, bodyVersion: edition.revision.bodyVersion, reference: edition.reference,
+            ...readArtifactBodyEditionFactsV1(edition),
             save: { revision: edition.revision, account: serverAccount },
             readBytes: (id, blob, signal) => account.readArtifactBinary(id, blob, signal),
         });
@@ -327,6 +354,7 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
         await expect(firstPage.save(savedBytes)).resolves.toEqual({ status: 'unconfirmed', current: 'original', canApplyAgain: false });
         expect(received).toHaveLength(0);
     }
+    let savedRef: OpenableContentRefV1;
     if (loss === 'competing') {
         interrupt = async () => {
             await expect(stalePage.save(savedBytes)).resolves.toMatchObject({ status: 'saved' });
@@ -335,19 +363,25 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
         const lost = OpenableContentSaveResultV1Schema.parse(await firstPage.save(fileBytes('did not win')));
         expect(lost).toMatchObject({ status: 'changed', latest: { kind: 'artifact' } });
         if (lost.status !== 'changed' || !lost.latest) throw new Error('Expected the competing edition');
-        await expect(firstPage.read(lost.latest, secondRevision)).resolves.toMatchObject({ status: 'ready', revision: secondRevision });
+        savedRef = lost.latest;
+        const attemptsBeforeRepeat = uploadAttempts;
         await expect(firstPage.save(fileBytes('did not win'))).resolves.toEqual(lost);
+        expect(uploadAttempts).toBe(attemptsBeforeRepeat);
+    } else {
+        const firstSave = OpenableContentSaveResultV1Schema.parse(await firstPage.save(savedBytes));
+        expect(firstSave).toMatchObject({ status: 'saved', revision: secondRevision, latest: { kind: 'artifact' } });
+        if (firstSave.status !== 'saved' || !firstSave.latest) {
+            throw new Error('Expected the saved edition to have a separate handle');
+        }
+        savedRef = firstSave.latest;
     }
-    const firstSave = OpenableContentSaveResultV1Schema.parse(await firstPage.save(savedBytes));
-    expect(firstSave).toMatchObject({ status: 'saved', revision: secondRevision, latest: { kind: 'artifact' } });
-    if (firstSave.status !== 'saved' || !firstSave.latest) {
-        throw new Error('Expected the saved edition to have a separate handle');
-    }
-    const savedRef = firstSave.latest;
+    expect(savedRef).not.toEqual(firstPage.ref);
     await expect(firstPage.read(savedRef, secondRevision)).resolves.toMatchObject({
         status: 'ready', content: { kind: 'base64', base64: Buffer.from(savedBytes).toString('base64') },
     });
-    await expect(firstPage.save(savedBytes)).resolves.toEqual(firstSave);
+    const attemptsBeforeRepeat = uploadAttempts;
+    await expect(firstPage.save(savedBytes)).resolves.toEqual({ status: 'changed', latest: savedRef });
+    expect(uploadAttempts).toBe(attemptsBeforeRepeat);
     await expect(firstPage.save(fileBytes('wrong handle'), 'replace', firstPage.ref, secondRevision))
         .resolves.toEqual({ status: 'changed', latest: savedRef });
     const conflict = await stalePage.save(fileBytes('stale'));
@@ -381,19 +415,25 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
     const reopened = await makePage(scope, {
         revision: { headerVersion: persisted.artifact.headerVersion, bodyVersion: persisted.artifact.bodyVersion },
         reference: ArtifactBlobReferenceV1Schema.parse(persisted.artifact.body),
+        ...readArtifactBodyEditionFactsV1(persisted.artifact.provenance),
     });
+    expect(readArtifactBodyEditionFactsV1(persisted.artifact.provenance)).toEqual(facts);
     expect(reopened.revision).toBe(thirdRevision);
     await expect(reopened.read(reopened.ref, reopened.revision)).resolves.toMatchObject({
         status: 'ready', content: { kind: 'base64', base64: Buffer.from(thirdBytes).toString('base64') },
     });
     const copyBytes = fileBytes('new copy');
     await expect(stalePage.save(copyBytes, 'copy', stalePage.ref, stalePage.revision, ', with changes'))
-        .resolves.toMatchObject({ status: 'saved', name: 'Report, with changes.docx' });
+        .resolves.toMatchObject({ status: 'saved', name: 'Report, with changes.pptx' });
     expect(received).toEqual([
         { artifactId, bytes: savedBytes, title: name }, { artifactId, bytes: thirdBytes, title: name },
-        { artifactId: expect.any(String), bytes: copyBytes, title: 'Report, with changes.docx' },
+        { artifactId: expect.any(String), bytes: copyBytes, title: 'Report, with changes.pptx' },
     ]);
-    expect(received[2]?.artifactId).not.toBe(artifactId);
+    const copiedId = received[2]!.artifactId;
+    expect(copiedId).not.toBe(artifactId);
+    const copy = await readArtifactViewThroughAction(copiedId, scope, new AbortController().signal);
+    expect(copy?.artifact.bodyVersion).toBe(1);
+    expect(readArtifactBodyEditionFactsV1(copy?.artifact.provenance)).toEqual(facts);
     expect(harness.rpcRequests).toEqual([]);
 });
 
@@ -436,6 +476,22 @@ it('saves inline bytes and creates a uniquely named copy without displacing its 
     expect(harness.uploads).toEqual([]);
 });
 
+it('says that a read-only file may not be changed, and puts its copy into the top folder', async () => {
+    const locked = '/repo/locked/selected.docx';
+    const files = new Map([[locked, fileBytes('original')], ['/repo/selected (copy).docx', fileBytes('sibling')]]);
+    harness = await createWorkspaceFileDownloadHarness({ files, readOnlyFolder: '/repo/locked/' });
+    const save = await openTestWorkspaceFile(harness.scope, 'locked/selected.docx');
+    await expect(save('aGVsbG8=')).resolves.toEqual({ status: 'refused', errorCode: 'permission_denied' });
+    await expect(save('aGVsbG8=', 'copy')).resolves.toMatchObject({ status: 'saved', name: 'selected (copy 2).docx', topFolder: true });
+    expect(files.get(locked)).toEqual(fileBytes('original'));
+    expect(files.get('/repo/selected (copy 2).docx')).toEqual(fileBytes('hello'));
+
+    harness.reset();
+    harness = await createWorkspaceFileDownloadHarness({ files: new Map([[locked, fileBytes('original')]]), readOnlyFolder: '/repo/' });
+    const nowhere = await openTestWorkspaceFile(harness.scope, 'locked/selected.docx');
+    await expect(nowhere('aGVsbG8=', 'copy')).resolves.toEqual({ status: 'refused', errorCode: 'permission_denied' });
+});
+
 it('creates separate copies when two pages choose the same Workspace sibling', async () => {
     const files = new Map([[selectedPath, fileBytes('original')]]);
     harness = await createWorkspaceFileDownloadHarness({ files });
@@ -468,6 +524,7 @@ it('opens the connected editor on the bytes the page saved, and on the old ones 
     if (stat.status !== 'ready') throw new Error('Expected to open the selected file');
     const { ref } = binding;
     await expect(binding.read({ ref, expectedRevision: stat.revision, maxBytes: 100 })).resolves.toMatchObject({ status: 'ready' });
+    binding.recordOpenedPictureNotice!(binding.readOpenedEdition!()!.sha256, { previousPictureMayRemain: true });
     const announced: Array<string | undefined> = [];
     binding.watchOpenedEdition?.(() => { announced.push(binding.readOpenedEdition?.()?.sha256); });
     const save = (text: string, as: 'replace' | 'copy', expectedRevision: string) =>
@@ -479,7 +536,9 @@ it('opens the connected editor on the bytes the page saved, and on the old ones 
     const saved = await save('hello', 'replace', stat.revision);
     if (saved.status !== 'saved') throw new Error('Expected the page to save');
     const savedDigest = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824';
-    expect(binding.readOpenedEdition?.()).toMatchObject({ bytes: fileBytes('hello'), sha256: savedDigest });
+    expect(binding.readOpenedEdition?.()).toMatchObject({
+        bytes: fileBytes('hello'), sha256: savedDigest, previousPictureMayRemain: true, pictureInspectionSettled: true,
+    });
     expect(announced).toEqual([savedDigest]);
 
     await expect(workspaceWriteFile(harness.scope, selectedPath, 'other writer')).resolves.toMatchObject({ success: true });

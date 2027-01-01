@@ -1,7 +1,8 @@
-import { UpdateContainerSchema, type UpdateContainer } from '@happier-dev/protocol/updates';
+import { updateContainerAnswer, type UpdateContainer } from '@happier-dev/protocol/updates';
 import { ChangeKindSchema, type ChangeEntry, type ChangeKind } from '@happier-dev/protocol/changes';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
+
 
 export type AccountChangeNotification = Extract<UpdateContainer['body'], {
   t: 'account-change' | 'new-artifact' | 'update-artifact' | 'delete-artifact';
@@ -58,7 +59,7 @@ export function observeAccountChanges(
     ...(handlers.onDisconnected ? { onDisconnected: handlers.onDisconnected } : {}),
     onError: handlers.onError,
     onUpdate: (value) => {
-      const parsed = UpdateContainerSchema.safeParse(value);
+      const parsed = updateContainerAnswer.safeParse(value);
       if (!parsed.success) return;
       const body = parsed.data.body;
       const entityId = typeof opts.entityId === 'function' ? opts.entityId() : opts.entityId;

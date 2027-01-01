@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { z } from 'zod/mini';
 import type { SessionTerminalMemberV1 } from '@happier-dev/protocol/terminal';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -12,7 +13,6 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { DaemonTerminalEnsureResponseSchema, DaemonTerminalListResponseV1Schema, DaemonTerminalCloseResponseSchema, type DaemonTerminalEnsureRequest } from '@happier-dev/protocol/daemon/terminal';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from '@/platform/randomUUID';
 import { readSessionTerminalWorkspaceForScope } from './sessionTerminalWorkspaceRuntime';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -211,7 +211,7 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
                 const result = await (batchConfirmed ? execute.confirmed : execute)('machines.terminal.close', { serverId, machineId: terminal.machineId,
                     terminalId: terminal.terminalId }, actionContext(terminal.sessionId));
                 if (!result.ok) return result.errorCode ?? result.error;
-                const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+                const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
                 // A pending close has not stopped the process; retain its member
                 // until approval settles and the next census proves absence.
                 if (pending.success) return pending.data.kind;

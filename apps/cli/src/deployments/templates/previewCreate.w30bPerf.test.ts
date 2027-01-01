@@ -2,11 +2,8 @@ import axios from 'axios';
 import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRegistryHostV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
-import { accountSettingsParse } from '@happier-dev/protocol';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
-import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
     materializePreviewTemplateBindingsForHost,
     preparePreviewCompanionTemplateCreationForHost,
@@ -111,21 +108,7 @@ describe('W30-B Preview Environment template creation Pass 3 cost contracts', ()
                 return originalRequest(request);
             });
 
-            const scopeKey = fixture.inHome(() => resolveAccountSettingsScopeKey(credentials));
-            const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
-                credentials,
-                serverHttpBaseUrl: fixture.origin,
-                snapshot: {
-                    source: 'network',
-                    settings: accountSettingsParse({}),
-                    settingsVersion: 1,
-                    loadedAtMs: 1,
-                    scopeKey,
-                    settingsSecretsReadKeys: [],
-                },
-                isCurrent: async () => true,
-            });
-            const host = { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext };
+            const host = { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext: fixture.operation };
 
             // 6 selections (4 distinct templates + 2 repeats of postgresql)
             const selections = [

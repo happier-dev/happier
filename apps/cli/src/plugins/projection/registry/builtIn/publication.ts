@@ -14,7 +14,11 @@ import type { BundledPluginPublicationFailure } from '@/plugins/validation/diagn
 const requireFromCli = createRequire(import.meta.url);
 
 /** The package root this runtime loads a bundled plugin from, or null when it is not installed. */
-export function resolveInstalledBundledPluginRootPath(packageName: string): string | null {
+export function resolveInstalledBundledPluginRootPath(packageName: string, runtimeRoot?: string): string | null {
+    if (runtimeRoot !== undefined) {
+        const root = join(runtimeRoot, 'node_modules', ...packageName.split('/'));
+        return existsSync(join(root, 'package.json')) ? root : null;
+    }
     // Source runtime emission puts the plugin beside its CLI. Its immutable
     // graph and bytes must not come from the moving dependency symlink instead.
     if (isExecutingFirstPartySourceRuntime(import.meta.url) && packageName.startsWith('@happier-dev/plugins-')) {
@@ -32,6 +36,7 @@ export function resolveInstalledBundledPluginRootPath(packageName: string): stri
 let admittedPublication: Readonly<{
     bytes: string;
     failures: readonly BundledPluginPublicationFailure[];
+    defaultInputs: boolean;
 }> | null = null;
 
 /** Runner staging consumes the publication admitted by this process, not later live writes. */
@@ -41,12 +46,20 @@ export function readAdmittedBundledPluginPublicationFailures(): string | null {
 
 /** Failures that withdraw a bundled package from this runtime (see the policy owner's classification). */
 export function readCurrentBundledPluginPublicationFailures(): readonly BundledPluginPublicationFailure[] {
-    if (admittedPublication) return admittedPublication.failures;
+    return readBundledPluginPublication().failures;
+}
+
+export function hasDefaultBundledPluginPublication(runtimeRoot?: string): boolean {
+    return readBundledPluginPublication(runtimeRoot).defaultInputs;
+}
+
+function readBundledPluginPublication(runtimeRoot?: string): NonNullable<typeof admittedPublication> {
+    if (runtimeRoot === undefined && admittedPublication) return admittedPublication;
     let raw: string;
     try {
-        raw = readFileSync(resolveCliRuntimeAssetPath(
-            BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH,
-        ), 'utf8');
+        raw = readFileSync(runtimeRoot
+            ? join(runtimeRoot, BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH)
+            : resolveCliRuntimeAssetPath(BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH), 'utf8');
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
             throw new Error('Bundled plugin publication state is unknown: the publication failure file is missing', { cause: error });
@@ -56,7 +69,7 @@ export function readCurrentBundledPluginPublicationFailures(): readonly BundledP
     const { withdrawn, superseded, retained } = classifyBundledPluginPublicationFailures(
         parseBundledPluginPublicationFailures(raw),
         (packageName) => {
-            const pluginRootPath = resolveInstalledBundledPluginRootPath(packageName);
+            const pluginRootPath = resolveInstalledBundledPluginRootPath(packageName, runtimeRoot);
             return pluginRootPath === null ? undefined : readBundledPluginUiArtifactsDigest(pluginRootPath);
         },
     );
@@ -73,6 +86,9 @@ export function readCurrentBundledPluginPublicationFailures(): readonly BundledP
         ...failure, diagnostic: Object.freeze({ ...failure.diagnostic }),
     })));
     // Runner snapshots inherit exactly what this process applied.
-    admittedPublication = Object.freeze({ bytes: `${JSON.stringify(withdrawn)}\n`, failures });
-    return admittedPublication.failures;
+    const publication = Object.freeze({ bytes: `${JSON.stringify(withdrawn)}\n`, failures,
+        defaultInputs: withdrawn.length === 0 && superseded.length === 0 && retained.length === 0,
+    });
+    if (runtimeRoot === undefined) admittedPublication = publication;
+    return publication;
 }

@@ -45,6 +45,7 @@ export function createRecoveredWorkflowInvocationProgress(params: Readonly<{
     reason: _reason, observationDeadline: _deadline, recovery: _recovery,
     uncertainPriorEffects: _uncertain, previousAttemptRecordId: _previous,
     timing: _timing, loopProgress: _loopProgress, usage: _usage,
+    poolCapacityWait: _poolCapacityWait,
     ...reusable
   } = params.prior;
   const input = normalizeWorkflowInvocationRecoveryInput(params.prior, params.input);

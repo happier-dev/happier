@@ -17,6 +17,7 @@ import {
     type ConnectedServiceCredentialRecordV1,
 } from "@happier-dev/protocol";
 
+import { encryptString } from "@/modules/encrypt";
 import { db } from "@/storage/db";
 import {
     createLightSqliteHarness,
@@ -284,6 +285,50 @@ describe("qualified Connected Account activated legacy compatibility", () => {
                 content: { t: 'encrypted', c: ciphertext }, health, metadata: { providerIdentity: { accountId: 'provider-account' } },
             } });
             expect((await db.serviceAccountToken.findUniqueOrThrow({ where: { id: row.id } })).token).toEqual(token);
+        });
+    });
+
+    // Recorded producer: cli-v0.2.29 buildConnectedServiceCredentialRecord, stored by its V3 (plain) or V2 (sealed) writer.
+    it.each(['server_sealed_json_v1', 'plain_json_v1', 'account_scoped_v1'] as const)(
+        'opens an Antigravity sign-in that 0.2 stored as %s', async (storage) => {
+        const encrypted = storage === 'account_scoped_v1';
+        const account = await db.account.create({ data: encrypted
+            ? { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' }
+            : { publicKey: null, encryptionMode: 'plain' } });
+        const profileId = 'google-work';
+        const identity = resolveLegacyServiceAccountTokenIdentityFields({ serviceId: 'antigravity', profileId, credentialKind: 'oauth' });
+        const ref = { service: { pluginId: identity.servicePluginId, localId: identity.serviceLocalId }, accountId: profileId };
+        const record = { v: 1, serviceId: 'antigravity', profileId, createdAt: 1_000, updatedAt: 1_000, expiresAt: 3_601_000,
+            kind: 'oauth', token: null, oauth: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh', idToken: null,
+                scope: 'cloud-platform', tokenType: 'Bearer', providerAccountId: 'google-account', providerEmail: 'work@example.test',
+                raw: { project_id: 'fixture-project' } } };
+        const store = async (stored: typeof record) => {
+            const json = JSON.stringify(stored);
+            const token = encrypted ? encodeUtf8('sealed-by-client') : storage === 'plain_json_v1' ? encodeUtf8(json)
+                : new Uint8Array(encryptString(['storage', 'connect_credential', account.id, 'antigravity', profileId, 'v1'], json));
+            const provider = { kind: 'oauth', providerEmail: 'work@example.test', providerAccountId: 'google-account' };
+            await db.serviceAccountToken.deleteMany({ where: { accountId: account.id } });
+            await db.serviceAccountToken.create({ data: { accountId: account.id, vendor: 'antigravity', profileId, ...identity, token,
+                metadata: encrypted ? { v: 2, format: storage, ...provider } : { v: 3, storage, ...provider } } });
+        };
+        await withAuthenticatedTestApp(app => registerQualifiedConnectedAccountCredentialRoutesV4(app), async app => {
+            const read = () => app.inject({ method: 'GET',
+                url: `/v4/connect/qualified/credential?${new URLSearchParams({ ref: JSON.stringify(ref) })}`,
+                headers: { 'x-test-user-id': account.id } });
+            await store(record);
+            const response = await read();
+            expect(response.statusCode, response.body).toBe(200);
+            expect(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(response.json())).toMatchObject({
+                ref, authenticationModeId: 'oauth-personal',
+                content: encrypted ? { t: 'encrypted', c: 'sealed-by-client' } : { t: 'plain', v: record },
+            });
+            if (encrypted) return;
+            for (const foreign of [{ ...record, profileId: 'someone-else' }, { ...record, serviceId: 'gemini' }]) {
+                await store(foreign);
+                const refused = await read();
+                expect(refused.statusCode).toBe(409);
+                expect(refused.json()).toMatchObject({ error: 'connect_credential_unsupported_format' });
+            }
         });
     });
 

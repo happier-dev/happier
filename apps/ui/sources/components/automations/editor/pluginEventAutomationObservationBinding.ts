@@ -18,7 +18,7 @@ export type PluginEventAutomationWatcherFailure = Readonly<{
     remediation?: PluginDiagnosticRemediationV1;
 }>;
 
-function watcherFailure(reason: PluginEventAutomationWatcherFailure['reason']): PluginEventAutomationWatcherFailure {
+export function watcherFailure(reason: PluginEventAutomationWatcherFailure['reason']): PluginEventAutomationWatcherFailure {
     const failure = { code: 'event_observer_unavailable', reason } as const;
     switch (reason) {
         case 'offline':

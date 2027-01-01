@@ -1666,6 +1666,25 @@ describe('HappierPublicProfile', () => {
     }
   });
 
+  it('names a block that carries no name in the host’s words, and leaves a single placed block to its own frame', () => {
+    const view = projectPublicProfile({ context, policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, metadata: {}, snapshot,
+      appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
+      layout: PublicProfileLayoutV1Schema.parse({ v: 1, items: [undefined, 'My figures'].map((title, index) => ({ kind: 'widget', id: `block-${index}`,
+        ...(title ? { title } : {}), size: 'full', frameStyle: 'plain', presentation: { kind: 'usage', widgetId: 'usage_period_summary', inputs: {} } })) }),
+    })!;
+    const named = { ...labels, blockTitle: ({ title, presentation }: Parameters<NonNullable<HappierPublicProfileLabels['blockTitle']>>[0]) =>
+      title ?? (presentation.kind === 'usage' ? 'Zeitraumübersicht' : undefined) };
+    const shown = (children: ReturnType<typeof createElement>) => {
+      const mounted = mountThroughReactNativeWeb(createElement(HappierUiEnvironmentProvider, {
+        environment: projectHappierUiEnvironment(createSurfaceContext()), children }));
+      try { return mounted.container.textContent ?? ''; } finally { mounted.unmount(); }
+    };
+    const page = shown(createElement(HappierPublicProfile, { view, labels: named }));
+    expect(page.split('Zeitraumübersicht')).toHaveLength(2);
+    expect(page).toContain('My figures');
+    expect(shown(createElement(HappierPublicProfileWidget, { view, widgetId: 'block-0', labels: named, testID: 'one' }))).not.toContain('Zeitraumübersicht');
+  });
+
   it('renders store_published widgets with creator Store listings and a quiet empty state', () => {
     const view = projectPublicProfile({
       context,

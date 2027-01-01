@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { BrowserHttpUrlV1Schema } from '../../browser/url.js';
 import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH, ExecutionRunCompletionV1Schema } from '../../execution/runs/completionInputV1.js';
+import { decodeExecutionRunJsonText } from '../../execution/runs/resultContract.js';
 import { ExecutionRunResumeHandleSchema } from '../../execution/runs/startRequest.js';
 import { ExecutionRunTerminalStatusSchema } from '../../execution/runs/waitForTerminal.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -12,11 +13,13 @@ import {
   WorkflowRunIdV1Schema,
 } from '../../workflows/workflowIdsV1.js';
 import { WorkflowRunStateV1Schema } from '../../workflows/workflowRunStateV1.js';
+import { AppFeaturePageV1Schema } from '../../qa/appFeaturePageV1.js';
 import { ReturnedCheckV1Schema } from '../../artifacts/artifactReturnedV1.js';
 import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import type { FollowEventV1 } from '../follow/sessionFollowPolicyV1.js';
 import { SessionSourceRequestIdentityFieldsV1 } from '../follow/sessionFollowSourceOccurrenceV1.js';
+import { ImageRectV1Schema } from '../media/imageMarksV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { classifyWorkerUpdateEventV1 } from './classifyWorkerUpdateEventV1.js';
 import { StartedByV1Schema, type StartedByV1 } from './startedByV1.js';
@@ -41,6 +44,8 @@ const KeptDeliverableFields = {
 };
 /** What the worker checked on this one thing. */
 const DeliverableChecks = z.optional(z.array(ReturnedCheckV1Schema));
+/** A refusal from the host that tried to keep or record this result. */
+const DeliverableNotKept = z.optional(z.strictObject({ code: z.string().check(z.minLength(1)) }));
 const WorkerReportNote = z.optional(z.string().check(z.maxLength(EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
 
 /** Paths are portable workspace-relative wire paths, not arbitrary machine paths. */
@@ -53,11 +58,11 @@ export const WorkerDeliverableReferenceV1Schema = lazyZodSchema(() => z.discrimi
       && path.split('/').every(part => part !== '' && part !== '.' && part !== '..'))),
     title: KeptDeliverableFields.title,
     checks: DeliverableChecks,
-    /** Set by the host when the file could not be kept: the owner's own code. The path is then all there is. */
-    notKept: z.optional(z.strictObject({ code: z.string().check(z.minLength(1)) })),
+    notKept: DeliverableNotKept,
   }),
   // The containing report supplies the Home. A ref cannot select a foreign Account.
-  z.strictObject({ kind: z.literal('artifact'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields, checks: DeliverableChecks }),
+  z.strictObject({ kind: z.literal('artifact'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields,
+    checks: DeliverableChecks, notKept: DeliverableNotKept }),
   z.strictObject({ kind: z.literal('screenshot'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields }),
   z.strictObject({ kind: z.literal('check_outcome'), ...ReturnedCheckV1Schema.shape }),
   z.strictObject({ kind: z.literal('pull_request'), url: BrowserHttpUrlV1Schema }),
@@ -70,7 +75,7 @@ export function workerDeliverablesBelongToSessionV1(deliverables: readonly Worke
 /** What the worker wrote. The address the host adds must never push an admitted report over its bound. */
 const measureWorkerDeliverablesV1 = (refs: readonly WorkerDeliverableReferenceV1[]): number => JSON.stringify(refs,
   (key, value) => key === 'bodyVersion' || key === 'mime' || key === 'sourcePath' || key === 'notKept' ? undefined : value).length;
-const WorkerDeliverablesV1Schema = lazyZodSchema(() => z.array(WorkerDeliverableReferenceV1Schema).check(z.refine(refs => measureWorkerDeliverablesV1(refs) <= EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
+export const WorkerDeliverablesV1Schema = lazyZodSchema(() => z.array(WorkerDeliverableReferenceV1Schema).check(z.refine(refs => measureWorkerDeliverablesV1(refs) <= EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
 
 /** References share the existing result budget; no second retained payload. */
 export function workerDeliverableResultMaxLengthV1(
@@ -99,12 +104,39 @@ const WorkerDirectionReportV1Schema = lazyZodSchema(() => z.strictObject({
   occurrence: WorkerDirectionOccurrenceV1Schema,
 }));
 
+const AppFeatureText = z.string().check(z.trim(), z.minLength(1));
+
+const Evidence = lazyZodSchema(() => z.strictObject({ requestId: AppFeatureText, targetId: AppFeatureText }));
+
+export const AppFeaturePictureChoiceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('request'), requestId: AppFeatureText, crop: ImageRectV1Schema }),
+    z.strictObject({ kind: z.literal('moment'), recordingId: AppFeatureText, chapterId: AppFeatureText, atMs: z.number().check(z.int(), z.nonnegative()), crop: ImageRectV1Schema }),
+]));
+
+// Posting never takes a media, Session or Review address from the tester. The joined report supplies it.
+export const AppFeatureDiscoveryV1Schema = lazyZodSchema(() => z.strictObject({
+  page: z.omit(AppFeaturePageV1Schema, { picture: true, recording: true }),
+  evidence: z.optional(Evidence),
+  picture: z.optional(AppFeaturePictureChoiceV1Schema),
+}).check(z.refine(({ page, evidence, picture }) => page.notReached === undefined
+  ? evidence !== undefined
+  : page.worksWhen === undefined && picture === undefined,
+  'A reached feature needs step evidence. An unreached feature has no result or picture.')));
+export type AppFeatureDiscoveryV1 = z.infer<typeof AppFeatureDiscoveryV1Schema>;
+
 const WorkerReportContentFields = () => ({
   summary: ExecutionRunCompletionV1Schema.shape.summary._zod.def.innerType,
   deliverables: z.optional(WorkerDeliverablesV1Schema),
   deviations: WorkerReportNote,
   nextStep: WorkerReportNote,
+  appFeature: z.optional(AppFeatureDiscoveryV1Schema),
 });
+export type VersionedWorkerArtifactV1 = Extract<WorkerDeliverableReferenceV1, { kind: 'artifact' }> & Readonly<{ bodyVersion: number }>;
+
+export function isVersionedArtifact(item: WorkerDeliverableReferenceV1): item is VersionedWorkerArtifactV1 {
+  return item.kind === 'artifact' && item.bodyVersion !== undefined;
+}
+
 export const SessionUpdatePostInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...WorkerReportContentFields(),
   reportsOccurrence: z.optional(WorkerDirectionOccurrenceV1Schema),
@@ -116,6 +148,30 @@ export const SessionWorkerReportV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type SessionWorkerReportV1 = z.infer<typeof SessionWorkerReportV1Schema>;
 export type SessionUpdatePostInputV1 = z.infer<typeof SessionUpdatePostInputV1Schema>;
+
+export function readVersionedArtifactReportV1(value: unknown): SessionUpdatePostInputV1 | undefined {
+  const parsed = SessionUpdatePostInputV1Schema.safeParse(value);
+  return parsed.success && parsed.data.deliverables?.some(isVersionedArtifact) ? parsed.data : undefined;
+}
+
+/**
+ * A worker's answer that is only text can be its report, written as one JSON object. `rejected` is an object that does
+ * not hold up as a report. Every other answer is ordinary text, also JSON without the report's list: null.
+ */
+export function readWorkerReportTextV1(text: string): Readonly<{ report: SessionUpdatePostInputV1 } | { rejected: unknown }> | null {
+  const decoded = decodeExecutionRunJsonText(text);
+  if (!decoded.ok) return null;
+  const parsed = SessionUpdatePostInputV1Schema.safeParse(decoded.value);
+  if (!parsed.success) return { rejected: decoded.value };
+  return parsed.data.deliverables ? { report: parsed.data } : null;
+}
+
+/** What a person reads or hears of an answer in a line or a notification: a report's summary, any other text as it is. */
+export function readWorkerAnswerPreviewTextV1(text: string): string {
+  // Only a text that can be one is parsed: previews are made for every message.
+  const answer = /^\s*[{`]/u.test(text) && text.includes('"deliverables"') ? readWorkerReportTextV1(text) : null;
+  return answer && 'report' in answer ? answer.report.summary : text;
+}
 export const SessionUpdatePostOutputV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: WorkerUpdateSessionIdV1Schema,
   localId: z.string().check(z.minLength(1)),
@@ -126,6 +182,8 @@ export const SessionUpdatePostOutputV1Schema = lazyZodSchema(() => z.strictObjec
     bodyVersion: asProtocolZod(ArtifactBodyVersion),
     title: KeptDeliverableFields.title,
     sourcePath: KeptDeliverableFields.sourcePath,
+    /** The document is there as before. Only its return couldn't be recorded on it. */
+    notKept: DeliverableNotKept,
   }))),
   /** Immediate agent feedback. The transcript's kept-file reference still carries only the code. */
   filesNotKept: z.optional(z.array(z.strictObject({
@@ -238,6 +296,19 @@ export const WorkerUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion('wo
   }
 })));
 export type WorkerUpdateV1 = z.infer<typeof WorkerUpdateV1Schema>;
+
+/** A saved Task carries the authored answer and exact versions of the evidence it can open. */
+export function projectWorkerTaskReturnV1(
+  update: Pick<WorkerUpdateV1, 'result' | 'deliverables'>,
+): { report?: string; results?: WorkerKeptArtifactAddressV1[] } {
+  const results = update.deliverables?.flatMap(deliverable =>
+    (deliverable.kind === 'artifact' || deliverable.kind === 'screenshot') && deliverable.bodyVersion !== undefined
+      ? [{ artifactId: deliverable.artifactId, bodyVersion: deliverable.bodyVersion }] : []);
+  return {
+    ...(update.result?.trim() ? { report: update.result } : {}),
+    ...(results?.length ? { results } : {}),
+  };
+}
 
 /** A Run report's content-free headline; clients compare against it to say the outcome in their own words. */
 export function composeExecutionRunWorkerUpdateHeadlineV1(

@@ -7,6 +7,7 @@ import {
   PluginError,
   type PluginDiagnosticData,
 } from '../plugins/errors.js';
+import { ConnectedAccountAttemptTransactionApiError } from './attemptTransactionApi.js';
 
 type RedactText = (value: string) => string;
 
@@ -47,6 +48,9 @@ export function projectConnectedAccountFailure(
     redactText?: RedactText;
   }>,
 ): ConnectedAccountFailureProjection {
+  if (error instanceof ConnectedAccountAttemptTransactionApiError && error.code === 'broker_operation_unavailable') {
+    return { code: error.code };
+  }
   const code = 'outcome' in input.code
     ? input.code.outcome
     : readActionErrorCodeV1(error) ?? input.code.fallback;

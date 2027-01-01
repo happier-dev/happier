@@ -65,7 +65,10 @@ vi.mock('react-native-webview', () => ({
 // Load the installed CodeMirror modules through the WebView's embedded-bundle ABI.
 vi.mock('./codemirrorWebViewBundle.generated', async (importOriginal) => ({
     ...await importOriginal<Record<string, unknown>>(),
-    CODEMIRROR_WEBVIEW_BUNDLE_JS: '/* installed modules supplied by test */',
+    requireCodeMirrorWebViewBundleAsset: () => 'codemirror-runtime-asset',
+}));
+vi.mock('expo-asset', () => ({
+    Asset: { fromModule: (asset: string) => ({ localUri: `file:///app/assets/${asset}`, downloadAsync: async () => {} }) },
 }));
 
 type Envelope = { v: number; type: string; payload: { doc?: string; requestId?: string; message?: string; status?: unknown; items?: { line: number; character: number | null }[] } };
@@ -101,6 +104,7 @@ function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100, r
         changeDebounceMs,
         maxChunkBytes: 64_000,
         fontFamily,
+        embeddedBundle: '/* installed modules supplied by test */',
     }));
     const pageStyle = document.createElement('style');
     pageStyle.textContent = html.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
@@ -139,7 +143,12 @@ describe('native CodeMirror WebView line endings', () => {
     let cleanup: (() => void) | undefined;
     let restoreRangeGeometry: (() => void) | undefined;
 
-    beforeEach(() => {
+    beforeEach(async () => {
+        const { File } = await import('expo-file-system');
+        const runtime = new File('file:///app/assets/codemirror-runtime-asset');
+        if (!runtime.exists) await runtime.write(new TextEncoder().encode('/* installed modules supplied by test */'));
+        const { loadCodeMirrorWebViewRuntime } = await import('./codemirrorWebViewRuntime');
+        await loadCodeMirrorWebViewRuntime();
         (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         // JSDOM has no layout engine; retain the real CodeMirror measurement path over a DOM boundary fixture.

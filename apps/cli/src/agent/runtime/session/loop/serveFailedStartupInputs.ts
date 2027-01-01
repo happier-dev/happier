@@ -21,6 +21,7 @@ export async function serveFailedStartupInputs(params: Readonly<{
     retireAfterInput: boolean;
     retryable: boolean;
     reportBeforeWaiting?: () => Promise<void>;
+    beforeRefuseInput?: (inputIds: readonly string[]) => Promise<void>;
     /** Whether messages stand behind one that only the person can send again. */
     readHasHeldMessages: () => Promise<boolean>;
 }>): Promise<FailedStartupInputs> {
@@ -46,7 +47,9 @@ export async function serveFailedStartupInputs(params: Readonly<{
             params.consumer.releaseInputBatch();
             continue;
         }
-        for (const localInputId of normalizePermissionModeQueuedPromptLocalIds(batch.message)) {
+        const inputIds = normalizePermissionModeQueuedPromptLocalIds(batch.message);
+        await params.beforeRefuseInput?.(inputIds);
+        for (const localInputId of inputIds) {
             params.observe({ type: 'input-rejected', localInputId,
                 userMessageSeq: batch.message.userMessageSeq ?? null,
                 ...(batch.message.userMessageSeqs ? { userMessageSeqs: batch.message.userMessageSeqs } : {}),

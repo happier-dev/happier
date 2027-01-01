@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { VENDOR_INSTALL_KILLED_V1 } from '@happier-dev/protocol/daemon/agent-install-jobs';
 
 import { commandExistsOnPath, execFileWithDeadline, ExecFileTerminationError, resolveWindowsCommandInvocation } from '../../process/index.js';
 import { resolveAgentCliCommandForRuntime, type AgentCliRuntimeDescriptor } from '../resolution.js';
@@ -22,29 +23,13 @@ type AppendCommandLogFn = (
 
 type AppendLogLineFn = (logPath: string, line: string) => void;
 
-function resolveVendorRecipeFailureMessage(params: Readonly<{
-  cmd: string;
-  status: number | null;
-  signal: NodeJS.Signals | null;
-  stderr: string;
-}>): string {
-  const stderr = params.stderr.trim();
-  if (params.status === 137 || params.signal === 'SIGKILL') {
-    return [
-      `Vendor install was killed while running ${params.cmd}; this often means the machine ran out of memory.`,
-      'Please increase available memory or swap and retry.',
-      stderr ? `Installer output: ${stderr}` : null,
-    ].filter(Boolean).join(' ');
-  }
-  return stderr || `Command failed (${params.status ?? 'unknown'}): ${params.cmd}`;
-}
-
 export type VendorRecipeInstallResult =
   | Readonly<{ ok: true }>
   | Readonly<{
       ok: false;
       errorCode: 'command-not-found' | 'command-exec-failed' | 'command-timed-out' | 'command-failed' | 'termination-failed';
       errorMessage: string;
+      failureCause?: typeof VENDOR_INSTALL_KILLED_V1.failureCause;
     }>;
 
 function buildVendorRecipePath(runtimeSpec: AgentCliRuntimeDescriptor, env: NodeJS.ProcessEnv): string {
@@ -81,12 +66,6 @@ export function resolveVendorInstallTimeoutMs(env: NodeJS.ProcessEnv): number {
   return Math.min(parsed, 900_000);
 }
 
-type AgentCommandFailure = Readonly<{
-  ok: false;
-  errorCode: 'command-not-found' | 'command-exec-failed' | 'command-timed-out' | 'command-failed' | 'termination-failed';
-  errorMessage: string;
-}>;
-
 /**
  * Runs one vendor-owned command (an install recipe step or a declared vendor updater) with the
  * vendor PATH and scratch env, the `HAPPIER_VENDOR_INSTALL_TIMEOUT_MS` budget and the install log,
@@ -110,13 +89,16 @@ export async function runLoggedAgentCommand(params: Readonly<{
   acceptResolvedAfterFailure?: boolean;
   signal?: AbortSignal;
   onProgress?: AgentInstallProgressCallback;
-}>): Promise<Readonly<{ ok: true }> | AgentCommandFailure> {
+}>): Promise<VendorRecipeInstallResult> {
   const { runtimeSpec, command: c, env, logPath, vendorScratchDir, appendCommandLog, appendLogLine } = params;
   params.signal?.throwIfAborted();
   // An absolute command is the executable detect resolved; `command -v`/`where` answer PATH names.
   const exists = isAbsolute(c.cmd) ? existsSync(c.cmd) : commandExistsOnPath(c.cmd, { env });
   if (!exists) {
-    return { ok: false, errorCode: 'command-not-found', errorMessage: `Command not found: ${c.cmd}` };
+    // Command paths may contain private home-directory or scratch-root details. Keep them in the
+    // private lifecycle log, never in the install result returned to job observers.
+    appendLogLine(logPath, `# vendor command not found: ${c.cmd}`);
+    return { ok: false, errorCode: 'command-not-found', errorMessage: 'Vendor installer command was not found.' };
   }
   const timeoutMs = resolveVendorInstallTimeoutMs(env);
   const childEnv = {
@@ -136,7 +118,7 @@ export async function runLoggedAgentCommand(params: Readonly<{
   let signal: NodeJS.Signals | null = null;
   let stdout = '';
   let stderr = '';
-  params.onProgress?.({ t: 'log', line: `Running ${c.cmd}` });
+  params.onProgress?.({ t: 'log', line: 'Running the vendor installer.' });
   try {
     const result = await params.runCommand(invocation.command, invocation.args, {
       encoding: 'utf8',
@@ -173,12 +155,12 @@ export async function runLoggedAgentCommand(params: Readonly<{
       return {
         ok: false,
         errorCode: 'command-timed-out',
-        errorMessage: `Vendor command timed out after ${timeoutMs}ms: ${c.cmd}`,
+        errorMessage: `Vendor command timed out after ${timeoutMs}ms.`,
       };
     }
     if (typeof failure.code === 'string') {
       appendCommandLog(logPath, c.cmd, c.args, stdout, failure.message, null, signal);
-      return { ok: false, errorCode: 'command-exec-failed', errorMessage: failure.message };
+      return { ok: false, errorCode: 'command-exec-failed', errorMessage: 'Vendor installer could not start.' };
     }
   }
   params.signal?.throwIfAborted();
@@ -195,10 +177,13 @@ export async function runLoggedAgentCommand(params: Readonly<{
     );
     return { ok: true };
   }
+  if (status === 137 || signal === 'SIGKILL') {
+    return { ok: false, errorCode: 'command-failed', ...VENDOR_INSTALL_KILLED_V1 };
+  }
   return {
     ok: false,
     errorCode: 'command-failed',
-    errorMessage: resolveVendorRecipeFailureMessage({ cmd: c.cmd, status, signal, stderr }),
+    errorMessage: `Vendor installer failed (${status === null ? signal ?? 'unknown' : `exit code ${status}`}).`,
   };
 }
 

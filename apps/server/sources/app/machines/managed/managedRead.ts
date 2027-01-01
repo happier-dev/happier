@@ -31,6 +31,7 @@ import {
 } from "./managedRows";
 import { hasUniqueManagedNativeResourceInTx, readManagedNativeResourceCommitmentStatusInTx } from './nativeResourceIdentity';
 import { clearHostedForegroundPairingInTx, projectHostedForegroundPairing } from './hostedForegroundPairing';
+import { readTerminalRentalRefusal } from '@/app/sandboxes/homeComputeProviderStorage';
 import { consumeUnclaimedTerminalAuthRequestInTx } from '@/app/api/routes/auth/terminalAuthRequestLifecycle';
 
 /** Pairing approval retains one tuple for claim, registration and lifecycle revocation. */
@@ -265,7 +266,7 @@ function canReadManagedMachine({ roles, creator }: ManagedMachineActorFacts): bo
 }
 
 export async function getManagedMachine(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.get">;
-    enrolledMachineId?: string; includeForegroundPairing?: boolean; includeBrokerRental?: boolean }>) {
+    enrolledMachineId?: string; includeForegroundPairing?: boolean; includeBrokerRental?: boolean }>): Promise<output<typeof ManagedGetOutputV1Schema>> {
     const { input, actorAccountId } = params;
     return await inReadSnapshot(async tx => {
         await requireHome(tx, input.homeId);
@@ -290,8 +291,18 @@ export async function getManagedMachine(params: Readonly<{ actorAccountId: strin
                 throw new ManagedMachineError('managed_not_found');
             }
             const read = await projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId);
-            return { ...withEnrollmentRecovery(read, row),
+            const retained = { ...withEnrollmentRecovery(read, row),
                 ...(retainedWorkflowRoot ? { retainedWorkflowRoot } : {}) };
+            if ('machine' in retained && row.creationState === 'canceled' && params.includeBrokerRental
+                && facts.creator && readManagedBrokerRental(readManagedAdmissionState(row.admittedInput))) {
+                const hold = await tx.hostedSandboxLease.findUnique({
+                    where: { managedMachineId: row.id, accountId: actorAccountId, status: 'failed' },
+                    select: { resource: true },
+                });
+                const refusal = readTerminalRentalRefusal(hold?.resource);
+                if (refusal) return { ...retained, machine: { ...retained.machine, startRefusal: refusal.errorCode } };
+            }
+            return retained;
         }
         const row = await readManagedMachineInTx(tx, input);
         const read = await readExactManagedMachineForActorInTx(tx, row, actorAccountId, params.enrolledMachineId);

@@ -1,25 +1,74 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { Link, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
+import { formatAgentNameListParts } from '@/components/capabilities/identity/agentNameList';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-import { capitalizeExperimentWords, describeExperimentConfirmation, describeExperimentEnd, describeExperimentStage } from './experimentCopy';
+import { capitalizeExperimentWords, describeExperimentConfirmation, describeExperimentEnd, describeExperimentSideBySide, describeExperimentStage } from './experimentCopy';
+import { ExperimentNowLine } from './ExperimentNowLine';
 import { ExperimentQuestion } from './ExperimentQuestion';
-import type { ExperimentView } from './experimentView';
+import type { ExperimentVisitorAnswering } from './ExperimentVisitorQuestion';
+import { ExperimentGoBackControl, ExperimentVisitorsNow } from './ExperimentVisitorsNow';
+import type { ExperimentGoBack } from './experimentVisitorView';
+import { hasUnkeptBetterVersion, isExperimentStartUnmeasured, type ExperimentCurrentTry, type ExperimentView } from './experimentView';
 import type { ExperimentAnswering } from './useExperimentAnswer';
 
+/** Opens the chat in which a version is made; nothing where this person can't open it. */
+export type ExperimentOpenChat = (builder: NonNullable<ExperimentCurrentTry['builder']>) => (() => void) | undefined;
+
 /** What happens now: the running try, the question after one, the pause, or why it ended. */
-export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean; question?: ExperimentAnswering }>) {
+export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean; dock?: boolean; question?: ExperimentAnswering; visitorQuestion?: ExperimentVisitorAnswering; goBack?: ExperimentGoBack; onTryAgain?: () => void; openChat?: ExperimentOpenChat;
+    /** What the Run waits for the person to approve, with the way there. */
+    approval?: React.ReactNode }>) {
     const { view } = props;
     const { theme } = useUnistyles();
-    const { end } = view;
+    const router = useRouter();
+    const { end, visitors } = view;
+    // For whoever may bring the visitors back; the chat's card offers neither.
+    const site = props.onTryAgain && visitors?.site;
+    if (end === null && view.hold !== undefined) return <ExperimentNowLine testID="experiment-hold" icon={<Icon name="clock" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} title={view.hold} beside={props.beside} />;
+    // Its step is only on its way once the person said yes.
+    if (end === null && props.approval) return <HappierBodyEdgeContext.Provider value={true}><View style={styles.approval}>{props.approval}</View></HappierBodyEdgeContext.Provider>;
+    if (visitors) {
+        const best = view.tries.find((item) => item.id === view.bestId);
+        const online = visitors.now ? <ExperimentVisitorsNow now={visitors.now} stopped={end === 'stopped'} goBack={props.goBack} best={best && best.value !== null ? view.measure.format(best.value) : undefined} beside={props.beside} dock={props.dock} answering={props.visitorQuestion} onTryAgain={props.onTryAgain} onLook={site && (() => router.push(buildDeploymentEnvironmentHref(site)))} /> : null;
+        if (end === 'failed') {
+            const build = visitors.failedBuild;
+            const kept = visitors.now?.kind === 'kept' && visitors.now.state === 'confirmed';
+            const still = build?.online && !kept ? describeStill(build.online.name) : undefined;
+            return (
+                <ExperimentNowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />}
+                    title={describeExperimentEnd(end, view.measure)} line={[view.endReason, still].filter(Boolean).join(' ') || undefined}>
+                    {build ? <View style={styles.link}>
+                        <Link href={buildDeploymentEnvironmentHref({ ...build, tab: 'history' })}>
+                            <Text variant="body" style={{ color: theme.colors.text.link }}>{t('deploymentRecovery.action.native_build_failed')}</Text>
+                        </Link>
+                    </View> : null}
+                    {online ? <View style={styles.online}>{online}</View> : null}
+                </ExperimentNowLine>
+            );
+        }
+        if (end === 'stopped' && (!online || visitors.now?.kind === 'kept')) {
+            const kept = visitors.now?.kind === 'kept' && visitors.now.state === 'confirmed' && (!props.goBack || props.goBack.state === 'offered') ? visitors.now : undefined;
+            return <ExperimentNowLine icon={<Icon name="stop" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />}
+                title={describeExperimentEnd(end, view.measure)}
+                line={kept ? [describeStill(kept.name), kept.line].filter(Boolean).join(' ') : undefined}>
+                {kept ? props.goBack ? <ExperimentGoBackControl goBack={props.goBack} /> : null : online ? <View style={styles.online}>{online}</View> : null}
+            </ExperimentNowLine>;
+        }
+        if (online || end === null) return online;
+    }
     if (end !== null) {
         if (view.before.problem !== undefined) {
-            return <NowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />} title={view.before.problem} line={t('experiments.endStays')} />;
+            return <ExperimentNowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />} title={view.before.problem} line={t('experiments.endStays')} />;
         }
         const best = view.tries.find((item) => item.id === view.bestId);
         const fell = view.confirmed === 'did_not_hold' ? view.tries.find((item) => item.outcome === 'not_confirmed') : undefined;
@@ -28,40 +77,62 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
             const first = fell.readings.find((entry) => entry.label === 'with');
             const again = fell.readings.find((entry) => entry.label === 'again');
             return (
-                <NowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />} title={t('experiments.fellTitle')}
-                    line={[broke ? `${t('experiments.brokeName', { name: broke.name })}.` : first && again ? t('experiments.fellLine', { name: fell.name, value: view.measure.format(again.value), first: view.measure.format(first.value) }) : null,
+                <ExperimentNowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />} title={t('experiments.fellTitle')}
+                    line={[broke ? `${t('experiments.brokeName', { name: broke.name })}.` : first && again ? t('experiments.fellLine', { name: fell.name, value: view.measure.format(again.value), first: view.measure.format(first.value) }) : describeExperimentConfirmation('did_not_hold', view.confirmedByOwnCheck === true),
                         // The person chose it: it stays, whatever measuring it again said.
                         best === fell ? t('experiments.chosenTally', { name: fell.name }) : best && best.value !== null ? t('experiments.fellBest', { name: best.name, value: view.measure.format(best.value) }) : t('experiments.endStays')].filter(Boolean).join(' ')} />
             );
         }
+        const endMark = (sign: 'good' | 'over' | 'stopped' | 'open') => sign === 'stopped' ? <Icon name="stop" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+            : <Icon name={sign === 'open' ? 'minus-circle' : 'check-circle'} size={ICON_SIZE.sm} color={sign === 'good' ? theme.colors.state.success.foreground : sign === 'over' ? theme.colors.text.primary : theme.colors.text.secondary} />;
         const again = view.confirmed === null ? null : describeExperimentConfirmation(view.confirmed, view.confirmedByOwnCheck === true);
         if (view.compared && end !== 'stopped' && end !== 'failed') {
-            return <NowLine icon={<Icon name={best && view.confirmed !== 'not_known' ? 'check-circle' : 'minus-circle'} size={ICON_SIZE.sm} color={best && view.confirmed !== 'not_known' ? theme.colors.state.success.foreground : theme.colors.text.secondary} />}
-                title={best ? view.chosen ? t('experiments.chosenTally', { name: best.name }) : t('experiments.compareEnd', { name: best.name }) : t('experiments.compareEndNone')} line={best ? again ?? undefined : t('experiments.endStays')} />;
+            return <ExperimentNowLine icon={endMark(best ? view.confirmed !== 'not_known' ? 'good' : 'open' : hasUnkeptBetterVersion(view) ? 'open' : 'over')}
+                title={best ? view.chosen ? t('experiments.chosenTally', { name: best.name }) : t('experiments.compareEnd', { name: best.name }) : t(hasUnkeptBetterVersion(view) ? 'experiments.compareEndNotKept' : 'experiments.compareEndNone')} line={best ? again ?? undefined : t('experiments.endStays')} />;
         }
         const sure = end === 'reached' && view.confirmed !== 'not_known';
         return (
-            <NowLine icon={<Icon name={sure ? 'check-circle' : 'minus-circle'} size={ICON_SIZE.sm} color={sure ? theme.colors.state.success.foreground : theme.colors.text.secondary} />}
-                title={sure && view.measure.target !== null ? capitalizeExperimentWords(view.measure.formatTarget(view.measure.target)) : describeExperimentEnd(end)}
-                line={best && best.value !== null ? view.confirmed === 'held' && view.confirmedByOwnCheck !== true ? t('experiments.endHeldTwice', { value: view.measure.format(best.value), name: best.name }) : [t('experiments.endBest', { value: view.measure.format(best.value), name: best.name }), ...(again === null ? [] : [again])].join(' ') : view.endReason ?? t('experiments.endStays')} />
+            // What ended it at a limit is over; what failed, or has no answer, isn't settled.
+            <ExperimentNowLine icon={endMark(sure ? 'good' : end === 'stopped' ? 'stopped' : end === 'failed' || end === 'reached' ? 'open' : 'over')}
+                title={sure && view.measure.target !== null ? capitalizeExperimentWords(view.measure.formatTarget(view.measure.target)) : view.endReason !== undefined && isExperimentStartUnmeasured(view) ? t('experiments.moved.unmeasured') : describeExperimentEnd(end, view.measure)}
+                line={best && best.value !== null ? view.confirmed === 'held' && view.confirmedByOwnCheck !== true ? t('experiments.endHeldTwice', { value: view.measure.format(best.value), name: best.name }) : [...(view.endReason === undefined ? [] : [view.endReason]), t('experiments.endBest', { value: view.measure.format(best.value), name: best.name }), ...(again === null ? [] : [again])].join(' ') : view.endReason ?? t('experiments.endStays')} />
         );
     }
     const asked = view.tries.find((item) => item.id === view.asksAfterId);
     if (asked) return <ExperimentQuestion answering={null} problem={null} {...props.question} view={view} item={asked} />;
-    const current = view.current ?? readConfirming(view) ?? readNext(view);
+    const together = describeExperimentSideBySide(view);
+    const current = view.current ?? readConfirming(view) ?? (view.lastTry || view.collectsIdeas ? null : readNext(view));
     const still = view.paused ? 'pause' : current?.stage === 'queued' ? 'clock' : current?.stage === 'needs_you' ? 'warning-circle' : null;
     const mark = still ? <Icon name={still} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.secondary} />;
-    if (!current) return <NowLine icon={mark} title={view.paused ? t('experiments.paused') : t('experiments.headlineMeasuring')} />;
-    const measuring = current.stage === 'measuring' || current.stage === 'measuring_again';
+    if (!current && together) return <ExperimentNowLine icon={mark} title={view.paused ? t('experiments.paused') : together.title} line={view.paused ? undefined : together.line} />;
+    if (!current) return <ExperimentNowLine icon={mark} title={view.paused ? t('experiments.paused') : t('experiments.headlineMeasuring')} />;
+    // While it is checked everything is measured already, so its bar stays full.
+    const counted = !view.waitsFor && (current.stage === 'measuring' || current.stage === 'measuring_again' || current.stage === 'checking');
     return (
-        <NowLine icon={mark} title={current.name} line={view.paused ? t('experiments.paused') : describeExperimentStage(current)} beside={props.beside}>
-            {measuring ? (
+        <ExperimentNowLine icon={mark} title={view.waitsFor ? <ExperimentVersionNames versions={view.waitsFor} openChat={props.openChat} /> : together?.title ?? current.name} line={view.paused ? t('experiments.paused') : view.lastTry && view.current ? `${view.waitsFor && together ? together.line : describeExperimentStage(current)} · ${t('experiments.lastTry')}` : together?.line ?? describeExperimentStage(current)} beside={props.beside}>
+            {counted ? (
                 <View style={[styles.pips, props.beside ? styles.pipsBeside : null]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                     {Array.from({ length: current.readingsTotal }, (_, index) => <View key={index} style={[styles.pip, index < current.readingsDone ? styles.pipDone : null]} />)}
                 </View>
             ) : null}
-        </NowLine>
+        </ExperimentNowLine>
     );
+}
+
+/** "A and B", each name leading to the chat in which that version is made. */
+function ExperimentVersionNames(props: Readonly<{ versions: readonly ExperimentCurrentTry[]; openChat?: ExperimentOpenChat }>) {
+    return formatAgentNameListParts(props.versions.map(({ name }) => name)).map((part, index) => {
+        if (part.kind === 'literal') return <React.Fragment key={index}>{part.text}</React.Fragment>;
+        const { id, name, builder } = props.versions[part.index]!;
+        const open = builder && props.openChat?.(builder);
+        return open ? <TextLinkButton key={id} testID={`experiment-chat-${id}`} presentation="prose" size="label" emphasis="semiBold" tone="strong" label={name} onPress={open} />
+            : <React.Fragment key={id}>{name}</React.Fragment>;
+    });
+}
+
+/** What visitors get although it ended early: the version that was kept, or today’s. */
+function describeStill(name: string | undefined) {
+    return name === undefined ? t('experimentVisitors.now.stillToday') : t('experimentVisitors.now.still', { name });
 }
 
 /** Between the last try and the end, the best one is measured again; versions side by side go there at once. */
@@ -78,27 +149,12 @@ function readNext(view: ExperimentView) {
     return last && !view.compared ? { name: t('experiments.tryNumber', { count: last.order + 1 }), order: last.order + 1, stage: 'queued' as const, readingsDone: 0, readingsTotal: 1 } : null;
 }
 
-function NowLine(props: Readonly<{ icon: React.ReactNode; title: string; line?: string; beside?: boolean; children?: React.ReactNode }>) {
-    return (
-        <View style={styles.now}>
-            <View style={styles.nowMark}>{props.icon}</View>
-            <View style={styles.nowWords}>
-                <Text variant="label" emphasis="semiBold" numberOfLines={2}>{props.title}</Text>
-                {props.line ? <Text variant="body" accessibilityLiveRegion="polite" style={styles.quiet}>{props.line}</Text> : null}
-                {props.beside ? null : props.children}
-            </View>
-            {props.beside ? props.children : null}
-        </View>
-    );
-}
-
 const styles = StyleSheet.create((theme) => ({
-    now: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12 },
-    nowMark: { width: ICON_SIZE.sm, minHeight: 20, alignItems: 'center', justifyContent: 'center' },
-    nowWords: { flex: 1, minWidth: 0 },
+    online: { marginTop: theme.space.s12 },
+    link: { alignSelf: 'flex-start', marginTop: theme.space.s4 },
+    approval: { width: '100%' },
     pips: { flexDirection: 'row', gap: theme.space.s4, marginTop: theme.space.s8 },
     pipsBeside: { width: 120, marginTop: 0, alignSelf: 'center' },
     pip: { flex: 1, height: 4, borderRadius: 2, backgroundColor: theme.colors.border.default },
     pipDone: { backgroundColor: theme.colors.text.primary },
-    quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
 }));

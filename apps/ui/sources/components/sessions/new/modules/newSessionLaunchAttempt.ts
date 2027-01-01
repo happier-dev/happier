@@ -1,6 +1,8 @@
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { randomUUID } from '@/platform/randomUUID';
 import type { StrictSessionSpawnNewInput } from '@/sync/ops/actions/sessionSpawnNewAction';
+import type { InternalTaskStartAdmissionV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import type { SessionStartProvenanceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { buildSpawnedFirstTurnLocalId } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 
 export type NewSessionLaunchAttemptStatus =
@@ -42,6 +44,7 @@ export type NewSessionLaunchAttempt = Readonly<{
      * sends this again instead of reading a new one under the same request id.
      */
     submittedStart?: StrictSessionSpawnNewInput;
+    submittedTaskStart?: Readonly<{ admission: InternalTaskStartAdmissionV1; provenance?: SessionStartProvenanceV1['base'] }>;
     status: NewSessionLaunchAttemptStatus;
     prompt: Readonly<{
         prompt: string;
@@ -144,10 +147,11 @@ export function markNewSessionLaunchAttemptCreated(
 export function markNewSessionLaunchAttemptSpawning(
     attempt: NewSessionLaunchAttempt,
     submittedStart?: StrictSessionSpawnNewInput,
+    submittedTaskStart?: NewSessionLaunchAttempt['submittedTaskStart'],
 ): NewSessionLaunchAttempt {
     return {
         ...attempt,
-        ...(submittedStart ? { submittedStart } : {}),
+        ...(submittedStart ? { submittedStart, submittedTaskStart } : {}),
         status: 'spawning',
     };
 }

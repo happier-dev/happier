@@ -1,3 +1,7 @@
+import { listAutomationDefinitions } from '@/sync/api/automations/apiAutomations';
+import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
+import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
+import { resolveConnectedServiceProfileLabel, resolveQualifiedConnectedAccountLabel } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
 import { decryptArtifactListItems } from '@/sync/engine/artifacts/syncArtifacts';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -109,7 +113,10 @@ import { isOwnedSavedSecretInSourceMode } from '@/sync/ops/account/buildAccountE
 import { qualifiedConnectedAccountLegacyProjectionKeys } from '@/sync/ops/account/resealQualifiedConnectedAccountMigrationCredentials';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { BrokerSignerChangeDeliveryV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { inspectUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { bindSwitchBroker, prepareModeSwitchBrokerSignerChange, type ChooseContinuedBrokerPermissions } from '@/sync/ops/account/brokerSignerChange';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { readSavedSecretResourceRecipientReadiness } from '@/sync/ops/settings/savedSecretResourceOperations';
@@ -177,6 +184,8 @@ const AccountEncryptionModeSchema = z.enum(['plain', 'e2ee']);
 export const AccountEncryptionModeConversionResultSchema = z.object({
     mode: AccountEncryptionModeSchema,
     sharedReadersAwaitingEncryption: z.optional(z.literal(true)),
+    /** What became of the entries and permissions in the private service. Left out when it holds nothing. */
+    brokerSignerChange: z.optional(z.union([BrokerSignerChangeDeliveryV1Schema, z.strictObject({ status: z.literal('formerKeyElsewhere') })])),
 });
 /** The `settings.invoke` value of an unavailable conversion; `mode` is set when the Account mode moved underneath it. */
 export const AccountEncryptionModeConversionFailureSchema = z.object({
@@ -266,6 +275,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
     toMode: 'plain' | 'e2ee';
     admitSettings: () => Promise<void>;
     confirmFinishedRunHistory?: (review: AccountEncryptionHistoryReview) => Promise<boolean>;
+    /** Left out: every standing permission is paused until the person allows it again. */
+    chooseBrokerPermissions?: ChooseContinuedBrokerPermissions;
     persistCredentials: AuthContextType['loginWithCredentials'];
     signal?: AbortSignal;
 }>): Promise<Readonly<z.infer<typeof AccountEncryptionModeConversionResultSchema>> | 'interaction_opened' | null> {
@@ -399,13 +410,13 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             return catalog.ok ? catalog.resources : undefined;
         };
         let savedSecretResourcesRead: ReturnType<typeof readSavedSecretResources> | undefined;
+        const home = getServerProfileById(target.serverId);
+        const custody = inspectUiDeploymentBrokerCustody({
+            homeId: home?.serverIdentityId,
+            endpointUrl: capturedRequest.endpointUrl,
+            configuredHomeUrls: [home?.canonicalServerUrl, home?.serverUrl],
+        });
         if (currentness.mode === 'e2ee' && nextMode === 'plain') {
-            const home = getServerProfileById(target.serverId);
-            const custody = inspectUiDeploymentBrokerCustody({
-                homeId: home?.serverIdentityId,
-                endpointUrl: capturedRequest.endpointUrl,
-                configuredHomeUrls: [home?.canonicalServerUrl, home?.serverUrl],
-            });
             if ('cloud' in custody && custody.cloud) {
                 const refuseReadableCredentials = () => {
                     throw new HappyError(t('settingsAccount.encryptionCloudItemsBlock'), false, { code: 'broker_operation_unavailable' });
@@ -553,12 +564,20 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             return null;
         }
 
+        const { labelsByKey } = getConnectedMetadataCatalog(homeScope);
         const connectedServiceProfiles = profile.connectedServicesV2.flatMap((svc) =>
             svc.profiles.map((p) => ({
                 serviceId: ConnectedServiceIdSchema.parse(svc.serviceId),
                 profileId: p.profileId,
+                displayName: resolveConnectedServiceProfileLabel({ labelsByKey, serviceId: svc.serviceId, profileId: p.profileId }) ?? undefined,
             })),
         );
+        const qualifiedConnectedAccounts = profile.connectedAccountsV4.map(account => ({
+            ...account,
+            displayName: resolveQualifiedConnectedAccountLabel({
+                labelsByKey, service: account.ref.service, accountId: account.ref.accountId,
+            }) ?? account.displayName,
+        }));
         const accountSecurity = await fetchAccountSecurity(homeRequest, params.signal);
         requireCurrentScope();
         let retainedRecipientPreparation: ReturnType<typeof readRetainedRecipient> | undefined;
@@ -576,6 +595,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             requireCurrentScope();
             return entered;
         };
+        let completedLegacyCredentials: AuthCredentials | undefined;
         let preparedE2eeKey: Awaited<ReturnType<typeof prepareAccountEncryptionMigrateToE2eeKey>> | null = null;
         if (expectedAudience) {
             if (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator && holdsReplacedAccountKeys(credentials)) {
@@ -611,17 +631,23 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     locator: recoveryLocator, secret: temporaryRecoverySecret, assertCurrent: requireCurrentScope,
                 }, response.enrollment);
                 try {
-                    // The linked device keeps its sign-in. These credentials are only for building the conversion.
                     let conversionCredentials = credentials;
-                    if (!isLegacyAuthCredentials(credentials)) {
-                        const legacyContentKey = await deriveLegacyAccountContentKey(originalSecret);
+                    const legacy = isLegacyAuthCredentials(credentials) ? credentials : undefined;
+                    if (!legacy?.legacyContentKey) {
+                        const originalContentKey = await deriveLegacyAccountContentKey(originalSecret);
                         try {
-                            conversionCredentials = { token: credentials.token,
-                                secret: encodeBase64(temporaryRecoverySecret, 'base64url'),
-                                recoveryLocator: encodeBase64(recoveryLocator, 'base64url'),
-                                legacyContentKey: encodeBase64(legacyContentKey, 'base64url'),
-                            };
-                        } finally { legacyContentKey.fill(0); }
+                            const legacyContentKey = encodeBase64(originalContentKey, 'base64url');
+                            if (legacy) {
+                                conversionCredentials = completedLegacyCredentials = { ...legacy, legacyContentKey };
+                            } else {
+                                // A linked device keeps its sign-in. The entered key only prepares the conversion.
+                                conversionCredentials = { token: credentials.token,
+                                    secret: encodeBase64(temporaryRecoverySecret, 'base64url'),
+                                    recoveryLocator: encodeBase64(recoveryLocator, 'base64url'),
+                                    legacyContentKey,
+                                };
+                            }
+                        } finally { originalContentKey.fill(0); }
                     }
                     preparedE2eeKey = await prepareAccountEncryptionMigrateToE2eeKey({
                         ...keyParams, credentials: conversionCredentials, recoverySecret: originalSecret,
@@ -771,10 +797,40 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             requireCurrentScope();
             recipientProof = { targetAccountRecipient: enrollment };
         } else if (preparedE2eeKey && expectedAudience) {
+            const continuationSecret = transitionSecret ?? preparedE2eeKey.seed;
+            const signContinuation: NonNullable<NonNullable<
+                Parameters<typeof buildAccountEncryptionMigrateToE2eeRequest>[0]['recipientProof']
+            >['signContinuation']> = async operation => {
+                requireCurrentScope();
+                const response = await homeRequest('/v1/auth/challenge', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ expectedAccountId: accountId, continuation: operation }),
+                    signal: params.signal,
+                }, { includeAuth: false, retry: 'none' });
+                // A Home that is only busy says nothing about its version.
+                if (response.status >= 500 || response.status === 429) {
+                    throw new HappyError(t('errors.serverError'), true, { status: response.status, kind: 'server' });
+                }
+                if (!response.ok) throw new AccountRecipientKeyUnavailableError('update_required');
+                const challenge = KeyChallengeV2IssueResponseSchema.parse(await response.json());
+                requireCurrentScope();
+                const { signature } = await authChallengeProofV3(continuationSecret, {
+                    proofSuite: 'ml-dsa-65', credentialKind: 'account', purpose: operation.kind,
+                    locator: recoveryLocator,
+                    challenge, expectedAudience, expectedAccountId: accountId,
+                    acceptAlternateOrigin: true,
+                    readReportedAddress: () => readReportedHomeAddress(homeRequest),
+                    continuation: { operation, credentialKind: 'account' },
+                });
+                requireCurrentScope();
+                return { proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
+                    signature: encodeBase64(signature, 'base64') };
+            };
             const response = await prepareRetainedRecipient();
             requireCurrentScope();
             if (response?.status === 'ready') {
-                // A keyed Plain Account never enrolled: this conversion enrolls it, exactly as for a keyless one.
+                // A keyed Plain Account has no recipient yet: this conversion enrolls it, exactly as for a keyless one.
                 // A Machine that predates enrollment has to update first; the Home refuses to admit it unnamed.
                 if (response.predecessorInstallations.length !== 0) throw new AccountRecipientKeyUnavailableError('update_required');
                 const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
@@ -782,7 +838,11 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     recoverySecret: preparedE2eeKey.seed, randomBytes: getRandomBytes,
                 });
                 requireCurrentScope();
-                recipientProof = { targetAccountRecipient: enrollment };
+                if (response.mlDsa65Pk && response.mlDsa65Pk !== enrollment.binding.mlDsa65Pk) {
+                    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+                }
+                // The Home already admits this Account by its signing key, so that key signs the conversion.
+                recipientProof = { targetAccountRecipient: enrollment, ...(response.mlDsa65Pk ? { signContinuation } : {}) };
             } else if (response?.status !== 'enrolled') throw new AccountRecipientKeyUnavailableError('update_required');
             else {
                 let admitted: AccountPqCurrentBindingProof;
@@ -801,33 +861,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     }
                     admitted = initial;
                 }
-                const continuationSecret = transitionSecret ?? preparedE2eeKey.seed;
-                recipientProof = {
-                    targetAccountRecipient: admitted,
-                    signContinuation: async operation => {
-                        requireCurrentScope();
-                        const response = await homeRequest('/v1/auth/challenge', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ expectedAccountId: accountId, continuation: operation }),
-                            signal: params.signal,
-                        }, { includeAuth: false, retry: 'none' });
-                        if (!response.ok) throw new AccountRecipientKeyUnavailableError('update_required');
-                        const challenge = KeyChallengeV2IssueResponseSchema.parse(await response.json());
-                        requireCurrentScope();
-                        const { signature } = await authChallengeProofV3(continuationSecret, {
-                            proofSuite: 'ml-dsa-65', credentialKind: 'account', purpose: operation.kind,
-                            locator: recoveryLocator,
-                            challenge, expectedAudience, expectedAccountId: accountId,
-                            acceptAlternateOrigin: true,
-                            readReportedAddress: () => readReportedHomeAddress(homeRequest),
-                            continuation: { operation, credentialKind: 'account' },
-                        });
-                        requireCurrentScope();
-                        return { proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
-                            signature: encodeBase64(signature, 'base64') };
-                    },
-                };
+                recipientProof = { targetAccountRecipient: admitted, signContinuation };
             }
         }
         const sessionModes = new Map<string, Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>>();
@@ -886,7 +920,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const targetRecipient = recipientProof ? {
             targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(recipientProof.targetAccountRecipient.binding),
             targetRecipientHomeId: recipientProof.targetAccountRecipient.binding.homeId,
-        } : {};
+        } : { targetRecipientHomeId: homeAudience?.serverIdentityId };
         const pluginDataDirectives = await buildAccountEncryptionPluginDataDirectives({
             ...pluginDataInventory,
             source: sourceStorage,
@@ -955,6 +989,17 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 reviewCommentsInventory,
                 sessionOrganizationInventory,
                 automationsInventory,
+                readAutomationTitle: async automationId => {
+                    const page = await listAutomationDefinitions(credentials, { automationIds: [automationId] }, {
+                        serverId: target.serverId,
+                        request: (path, init, options) => homeRequest(path, init, { ...options, retry: 'none', recoveryRead: false }),
+                        invocationSignal: params.signal,
+                        assertCurrent: requireCurrentScope,
+                    }).catch(() => undefined);
+                    params.signal?.throwIfAborted();
+                    requireCurrentScope();
+                    return page?.automations.find(automation => automation.id === automationId)?.name;
+                },
                 stageWorkflowRunFilm,
                 plainBrokerReviewAuthority: {
                     homeId: homeAudience?.serverIdentityId, accountId, credentials,
@@ -1092,8 +1137,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 rawSettings,
                 settingsHistory,
                 connectedServiceProfiles,
-                qualifiedConnectedAccounts:
-                    profile.connectedAccountsV4,
+                qualifiedConnectedAccounts,
                 automations,
                 sessionDrafts,
                 authoringMemory,
@@ -1136,8 +1180,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 rawSettings,
                 settingsHistory,
                 connectedServiceProfiles,
-                qualifiedConnectedAccounts:
-                    profile.connectedAccountsV4,
+                qualifiedConnectedAccounts,
                 automations,
                 sessionDrafts,
                 authoringMemory,
@@ -1175,6 +1218,24 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 accountId, homeId: encryptionOffHomeId, offAtMs: encryptionOffAtMs, material: sourceStorage.material,
                 writePolicy: sourceStorage.writePolicy, randomBytes: getRandomBytes,
             }) });
+        }
+        // The former key hands over what the private service holds. Without an answer from it, nothing is switched.
+        const switchBroker = bindSwitchBroker(custody, { request: homeRequest, token: credentials.token, signal: params.signal });
+        const brokerSignerChange = switchBroker ? await prepareModeSwitchBrokerSignerChange(switchBroker, {
+            homeId: switchBroker.pin.homeId, accountId, credentials, isCurrent: capturedRequest.isCurrent, signal: params.signal,
+            encryptionMode: currentness.mode,
+        }, preparedE2eeKey?.credentials, params.chooseBrokerPermissions).catch((error: unknown) => {
+            params.signal?.throwIfAborted();
+            const code = parseActionExecuteFailure(error)?.errorCode ?? readServerUnreachableFetchCode(error);
+            throw code ? new HappyError(t(code === 'broker_signer_change_undelivered' ? 'standingPermissions.switchWaiting'
+                : code === 'broker_operation_unavailable' || readServerUnreachableFetchCode(error) ? 'standingPermissions.switchUnreachable'
+                    : 'settingsAccount.encryptionUpdateFailed'),
+            true, { code, cause: error }) : error;
+        }) : undefined;
+        requireCurrentScope();
+        if (brokerSignerChange === null) return null;
+        if (brokerSignerChange && brokerSignerChange !== 'formerKeyElsewhere') {
+            request = AccountEncryptionMigrateRequestSchema.parse({ ...request, brokerSignerChange });
         }
         const linkedProviderIds = (profile.linkedProviders ?? []).map(provider => provider.id);
         let preparedAuthorization: Awaited<ReturnType<typeof prepareAccountEncryptionFirstKeyExternalAuth>> | undefined;
@@ -1232,7 +1293,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             return candidate;
         };
         const baseRequest = request;
-        request = await bindRequest(baseRequest);
+        request = await bindRequest(baseRequest, request.brokerSignerChange !== undefined);
         const fitsRequest = (candidate: AccountEncryptionMigrateRequest) =>
             readServerHttpRequestBodyUtf8ByteLengthV1(addPreparedProof(candidate)) <= SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1;
         let selectedFinishedRuns: Awaited<ReturnType<typeof selectAccountEncryptionMigrationFinishedRuns>> = [];
@@ -1303,13 +1364,22 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         // leaves the downgrade lock, whose in-place action reclassifies.
         const persistCustody = async () => {
             await persistAccountE2eeMaterialCustody({
-                credentials,
+                credentials: completedLegacyCredentials ?? credentials,
+                expectedCredentials: credentials,
                 custody: targetCustody,
                 ...(committedOffAtMs !== undefined ? { encryptionOffAtMs: committedOffAtMs } : {}),
                 captured,
                 persistCredentials: params.persistCredentials,
             });
         };
+        const brokerWithdrawalScope = {
+            accountId, serverId: target.serverId, endpointUrl: target.serverUrl, token: credentials.token,
+        };
+        const brokerWithdrawal = nextMode === 'e2ee' && preparedE2eeKey
+            ? { ...brokerWithdrawalScope, targetCredentials: preparedE2eeKey.credentials }
+            : sourceStorage.mode === 'e2ee'
+                ? { ...brokerWithdrawalScope, source: { storage: sourceStorage, templates: automationsInventory.templates } }
+                : undefined;
         const execute = async () =>
             nextMode === 'e2ee'
             && preparedE2eeKey!
@@ -1358,6 +1428,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                             }), target },
                         ),
                     settleCommitted: persistCustody,
+                    brokerWithdrawal,
                     isCurrent: captured.isCurrent,
                     activateTargetMode: () => {
                         if (!capturedRequest?.isCurrent()) return;
@@ -1391,7 +1462,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         if (!result) return null;
         // Kept history may be trimmed to fit the signed request. Activated uploads are already gone.
         await Promise.allSettled(cancelStagedRunFiles());
-        return { mode: result.mode, ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}) };
+        const signerOutcome = brokerSignerChange === 'formerKeyElsewhere' ? { status: brokerSignerChange } : result.brokerSignerChange;
+        return { mode: result.mode, ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}),
+            ...(signerOutcome ? { brokerSignerChange: signerOutcome } : {}) };
 
     } catch (error) {
         retainStagedArtifactUploads = await shouldRetainAccountEncryptionMigrationArtifactUploads({
@@ -1409,6 +1482,35 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 code: error.code,
                 cause: error,
             });
+        }
+        if (error instanceof AccountEncryptionMigrationItemReadError) {
+            const { kind, title } = error.item;
+            if (kind === 'privateTrigger') {
+                throw new HappyError(t('settingsAccount.encryptionMigrationPrivateTrigger', { name: title ?? '' }), false, { cause: error });
+            }
+            const names = {
+                automation: { singular: 'settingsAccount.encryptionMigrationItemKinds.automation', plural: 'settingsAccount.encryptionMigrationItemKinds.automationPlural' },
+                artifact: { singular: 'settingsAccount.encryptionMigrationItemKinds.artifact', plural: 'artifacts.title' },
+                prompt: { singular: 'artifacts.teamReferences.kinds.prompt', plural: 'promptLibrary.prompts' },
+                workflow: { singular: 'artifacts.teamReferences.kinds.workflow', plural: 'settingsAccount.encryptionMigrationItemKinds.workflowPlural' },
+                document: { singular: 'settingsAccount.encryptionMigrationItemKinds.document', plural: 'settingsAccount.encryptionMigrationItemKinds.documentPlural' },
+                savedSecret: { singular: 'artifacts.teamReferences.kinds.savedSecret', plural: 'settingsAccount.encryptionMigrationItemKinds.savedSecretPlural' },
+                connectedAccount: { singular: 'settingsAccount.encryptionMigrationItemKinds.connectedAccount', plural: 'settings.connectedAccounts' },
+                discussion: { singular: 'session.participants.talk.discussion', plural: 'session.collaboration.discussion.title' },
+                reviewComment: { plural: 'files.reviewComments.durable.headerTitle' },
+                workflowRun: { plural: 'settingsNotifications.activitySurfaces.visibility.workflow' },
+                task: { plural: 'sessionWork.show.tasks' },
+                sessionFolder: { plural: 'settingsFeatures.expSessionsFolders' },
+                sessionTag: { plural: 'settingsSession.sessionList.tagsTitle' },
+                machinePreset: { plural: 'machinePresets.title' },
+                machinePool: { plural: 'machinePools.title' },
+                apiToken: { plural: 'settingsApiTokens.title' },
+            } as const;
+            const name = names[kind];
+            const message = title && 'singular' in name
+                ? t('settingsAccount.encryptionMigrationUnreadableItemWithTitle', { kind: t(name.singular), title })
+                : t('settingsAccount.encryptionMigrationUnreadableItems', { kinds: t(name.plural) });
+            throw new HappyError(message, false, { cause: error });
         }
         throw error;
     } finally {

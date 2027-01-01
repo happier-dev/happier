@@ -1,4 +1,4 @@
-import type { BotDraftInstructions, BotDraftStartModel, BotTemplateDraftModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
+import type { BotDraftInstructions, BotDraftStartModel, BotDraftUpkeepModel, BotTemplateDraftModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
 import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -52,6 +52,7 @@ export type NewSessionBotCreationModel = Readonly<{
     template?: BotTemplateDraftModel;
     /** The template's instructions for this one Bot; a Bot of the person's own keeps the Instructions chip. */
     instructions?: BotDraftInstructions;
+    upkeep?: BotDraftUpkeepModel;
     /** Where it starts, when its computer is off or refused; the draft offers the ones that can do it. */
     start?: BotDraftStartModel;
 }>;
@@ -103,6 +104,8 @@ export type NewSessionScreenModel =
         checkoutSubmission?: Readonly<{
             agent: Readonly<{ agentId: string; agentName: string }> | null;
             submit: ((options: HandleCreateSessionOptions) => Promise<void>) | null;
+            /** New Session's own words for why it can't start; null while it can or is still loading. */
+            reason: string | null;
         }>;
         managedDefaults?: Readonly<{
             context: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;
@@ -111,10 +114,22 @@ export type NewSessionScreenModel =
             projectRead: ReturnType<typeof import('@/hooks/projects/useProjectSessionDefaults').useProjectSessionDefaults>;
             unavailableDefaults?: import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1').ProjectSessionDefaultsGetOutputV1['unavailableDefaults'];
         }>;
+        /** Readiness of the exact accepted Project checkout selected in the composer. */
+        projectSetup?: ReturnType<typeof import('./useNewSessionProjectSetup').useNewSessionProjectSetup>;
+        /** Who starts, and what the chosen Crew needs from this person and Machine; null while the composer isn't shown. */
+        startNeeds?: Readonly<{
+            /** The Agent that starts, while nothing keeps it from starting. */
+            agent: Readonly<{ agentId: string; name: string }> | null;
+            crew: Readonly<{ crewId: string; needs: import('@happier-dev/protocol/sessions/creation/setupNeedsV1').SetupNeedsV1 }> | null;
+            scope: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null;
+            machineId: string | null;
+            machineOnline: boolean;
+        }> | null;
         /** Agent-specific placeholder for a Task's editable message. */
         taskInputPlaceholder?: string;
         /** Sources for the setup shown in the plain New Session composer. */
         sessionStartComposerSources?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1;
+        /** Read-only retained-copy fact fetched for the selected own computer. */
         /** Editable local draft context; presentation is supplied by the creation host. */
         spaceMembership?: SessionSpaceMembershipTargetV1 | null;
         setSpaceMembership?: (next: SessionSpaceMembershipTargetV1 | null) => void;

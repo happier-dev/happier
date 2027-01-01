@@ -1,3 +1,5 @@
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -132,8 +134,9 @@ describe('Session access exact Account transport', () => {
 
     it.each([
         { payload: { error: 'credential_scope_denied' }, code: 'credential_scope_denied' },
-        { payload: { error: 'credential_scope_denied', unexpected: true }, code: 'session_access_request_failed' },
-    ])('preserves only the strict scope refusal across access and responsibility: $code', async ({ payload, code }) => {
+        { payload: { error: 'credential_scope_denied', unexpected: true }, code: 'credential_scope_denied' },
+        { payload: { error: 'credential_scope_denied', requestId: 42 }, code: 'session_access_request_failed' },
+    ])('preserves the typed scope refusal across access and responsibility: $code', async ({ payload, code }) => {
         const env = await setup();
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         env.request.mockImplementation(async () => Response.json(payload, { status: 403 }));
@@ -463,18 +466,20 @@ describe('Session access exact Account transport', () => {
 
     it('materializes the mounted logical Action into a physical envelope the recipient can open', async () => {
         await import('@/sync/syncEngine');
-        const env = await setup({ accountEncryption: 'e2ee' });
+        const homeId = 'srv_' + crypto.randomUUID();
+        const env = await setup({ accountEncryption: 'e2ee', homeId });
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
         const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
-        const [{ openEncryptedDataKeyEnvelopeV1}, { signAccountContentKeyBindingV1}] = await Promise.all([import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'), import('@happier-dev/protocol/crypto/accountContentKeyBindingV1')]);
+        const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const sessionDataKey = new Uint8Array(32).fill(11);
         const callerEnvelope = encryptDataKeyForRecipientV0(
             sessionDataKey,
             encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
         );
-        const recipient = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
-        const contentPublicKey = encodeBase64(recipient.content.publicKey, 'base64');
+        const recipient = await makeSignedAccountResourceRecipient({
+            homeId, accountId: 'recipient', recoverySecret: new Uint8Array(32).fill(52),
+        });
         let physicalBody: Record<string, unknown> | null = null;
         let sealedStatement: string | undefined;
         env.request.mockImplementation(async (url, init) => {
@@ -494,13 +499,9 @@ describe('Session access exact Account transport', () => {
             } }));
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
             if (path === '/v2/sessions/access-grants/list') return new Response(JSON.stringify({
-                kind: 'legacy', recipientAccountId: 'recipient',
-                recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
-                contentPublicKey,
-                contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: recipient.signing.secretKey,
-                    contentPublicKey: recipient.content.publicKey,
-                }), 'base64'),
+                kind: 'other', recipientAccountId: 'recipient',
+                recipientEd25519Pk: recipient.projection.recipientEd25519Pk,
+                pqEnrollment: recipient.projection.signedXWingRecipient,
             }));
             if (path === '/v2/sessions/access-grants/set') {
                 expect(sealedStatement).toEqual(expect.any(String));
@@ -523,7 +524,7 @@ describe('Session access exact Account transport', () => {
             canApprovePermissions: false,
         };
         await expect(createSessionAccessClient({
-            scope: { serverId: env.target.id, accountId: 'target-account' },
+            scope: { serverId: env.scopeServerId, accountId: 'target-account' },
             sessionId: 'same',
             availability: 'available',
         }).set(logicalGrant)).resolves.toMatchObject({ changed: true });
@@ -537,7 +538,8 @@ describe('Session access exact Account transport', () => {
         expect(encryptedDataKey).toEqual(expect.any(String));
         const opened = openEncryptedDataKeyEnvelopeV1({
             envelope: decodeBase64(encryptedDataKey!),
-            recipientSecretKeyOrSeed: recipient.content.secretKey,
+            recipient: await createXWingDraft11Recipient(recipient.xWingSeed),
+            kem: await loadXWingDraft11(), purpose: 'session',
         });
         expect(opened).toEqual(sessionDataKey);
         if (!opened || !sealedStatement) throw new Error('Expected the key and share statement from the same grant');
@@ -699,17 +701,18 @@ describe('Session access exact Account transport', () => {
         ['metadata it cannot open', async () => ({ v: 1 }), new Uint8Array(32).fill(1)],
         ['its own non-Session content', async () => ({ host: 'alice', platform: 'linux' }), null],
     ] as const)('seals no key to a direct recipient when the Home serves another resource key with %s', async (_case, content, sealingKey) => {
-        const env = await setup({ accountEncryption: 'e2ee' });
+        const homeId = 'srv_' + crypto.randomUUID();
+        const env = await setup({ accountEncryption: 'e2ee', homeId });
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encodeHex } = await import('@/encryption/hex');
         const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
-        const { signAccountContentKeyBindingV1 } = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         // A Saved Secret, Workflow or Machine key this Account can open, named as the Session's.
         const foreignResourceKey = new Uint8Array(32).fill(0x5a);
         const [servedMetadata] = await new AES256Encryption(sealingKey ?? foreignResourceKey).encrypt([await content()]);
         const callerEnvelope = encryptDataKeyForRecipientV0(foreignResourceKey, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'));
-        const recipient = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
+        const recipient = await makeSignedAccountResourceRecipient({
+            homeId, accountId: 'recipient', recoverySecret: new Uint8Array(32).fill(52),
+        });
         let physicalBody: Record<string, unknown> | null = null;
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
@@ -722,12 +725,9 @@ describe('Session access exact Account transport', () => {
             } });
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
             if (path === '/v2/sessions/access-grants/list') return Response.json({
-                kind: 'legacy', recipientAccountId: 'recipient',
-                recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
-                contentPublicKey: encodeBase64(recipient.content.publicKey, 'base64'),
-                contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: recipient.signing.secretKey, contentPublicKey: recipient.content.publicKey,
-                }), 'base64'),
+                kind: 'other', recipientAccountId: 'recipient',
+                recipientEd25519Pk: recipient.projection.recipientEd25519Pk,
+                pqEnrollment: recipient.projection.signedXWingRecipient,
             });
             if (path === '/v2/sessions/access-grants/set') {
                 physicalBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -737,7 +737,7 @@ describe('Session access exact Account transport', () => {
             }
             throw new Error(`Unexpected path ${path}`);
         });
-        await createSessionAccessClient({ scope: { serverId: env.target.id, accountId: 'target-account' }, sessionId: 'same',
+        await createSessionAccessClient({ scope: { serverId: env.scopeServerId, accountId: 'target-account' }, sessionId: 'same',
             availability: 'available' }).set({ subject: { kind: 'account', accountId: 'recipient' }, accessLevel: 'edit', canApprovePermissions: false })
             .catch(() => undefined);
         // Content that opens but is not Session metadata is refused at hydration, before any grant.
@@ -763,15 +763,12 @@ describe('Session access exact Account transport', () => {
 
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encodeHex } = await import('@/encryption/hex');
         const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
-        const { signAccountContentKeyBindingV1} = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         const sessionDataKey = new Uint8Array(32).fill(11);
         const callerEnvelope = encryptDataKeyForRecipientV0(
             sessionDataKey,
             encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
         );
-        const recipient = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
         let mutationCalls = 0;
         env.request.mockImplementation(async (url) => {
             const path = new URL(url).pathname;
@@ -785,15 +782,6 @@ describe('Session access exact Account transport', () => {
                 agentStateVersion: 1, agentState: null, share: null,
             } }));
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
-            if (path === '/v2/sessions/access-grants/list') return new Response(JSON.stringify({
-                kind: 'legacy', recipientAccountId: 'recipient',
-                recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
-                contentPublicKey: encodeBase64(recipient.content.publicKey, 'base64'),
-                contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: recipient.signing.secretKey,
-                    contentPublicKey: recipient.content.publicKey,
-                }), 'base64'),
-            }));
             if (path === '/v2/sessions/access-grants/set') {
                 mutationCalls += 1;
                 return new Response('{}');
@@ -1086,15 +1074,12 @@ describe('Session access exact Account transport', () => {
 
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encodeHex } = await import('@/encryption/hex');
         const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
-        const { signAccountContentKeyBindingV1} = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         const sessionDataKey = new Uint8Array(32).fill(14);
         const callerEnvelope = encryptDataKeyForRecipientV0(
             sessionDataKey,
             encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
         );
-        const recipient = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
         let mutationCalls = 0;
         env.request.mockImplementation(async (url) => {
             const path = new URL(url).pathname;
@@ -1118,15 +1103,6 @@ describe('Session access exact Account transport', () => {
                 } }));
             }
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
-            if (path === '/v2/sessions/access-grants/list') return new Response(JSON.stringify({
-                kind: 'legacy', recipientAccountId: 'recipient',
-                recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
-                contentPublicKey: encodeBase64(recipient.content.publicKey, 'base64'),
-                contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: recipient.signing.secretKey,
-                    contentPublicKey: recipient.content.publicKey,
-                }), 'base64'),
-            }));
             if (path === '/v2/sessions/access-grants/set') {
                 mutationCalls += 1;
                 return new Response('{}');
@@ -1148,18 +1124,20 @@ describe('Session access exact Account transport', () => {
 
     it('rechecks Account encryption after sealing and before starting the grant mutation', async () => {
         await import('@/sync/syncEngine');
-        const env = await setup({ accountEncryption: 'e2ee' });
+        const homeId = 'srv_' + crypto.randomUUID();
+        const env = await setup({ accountEncryption: 'e2ee', homeId });
         const { Encryption } = await import('@/sync/encryption/encryption');
         const secureRandom = await import('@/platform/cryptoRandom');
         const directShare = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { signAccountContentKeyBindingV1} = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         const sessionDataKey = new Uint8Array(32).fill(11); // opens the fixture's shared metadata
         const callerEnvelope = directShare.sealLegacySessionDataKeyEnvelopeFixtureV1(
             sessionDataKey,
             encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
         );
-        const recipient = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
+        const recipient = await makeSignedAccountResourceRecipient({
+            homeId, accountId: 'recipient', recoverySecret: new Uint8Array(32).fill(52),
+        });
         const originalCreate = Encryption.createFromContentKeyPair;
         let managerEncryption: typeof Encryption.prototype | null = null;
         vi.spyOn(Encryption, 'createFromContentKeyPair').mockImplementation(async params => {
@@ -1174,7 +1152,7 @@ describe('Session access exact Account transport', () => {
             const encryption = managerEncryption;
             if (servedRecipientBinding && !sealedWithPreparedBinding && encryption) {
                 sealedWithPreparedBinding = true;
-                const captured = encryption.getCurrentEncryptionGenerationScope({ serverId: env.target.id });
+                const captured = encryption.getCurrentEncryptionGenerationScope({ serverId: env.scopeServerId });
                 encryption.configureNativeCryptoWorker({ scope: { ...captured, generation: captured.generation + 1 } });
             }
             return bytes;
@@ -1198,14 +1176,10 @@ describe('Session access exact Account transport', () => {
             if (path === '/v2/sessions/access-grants/list') {
                 servedRecipientBinding = true;
                 return Response.json({
-                    kind: 'legacy', recipientAccountId: 'recipient',
-                    recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
-                    contentPublicKey: encodeBase64(recipient.content.publicKey, 'base64'),
-                    contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
-                        accountSigningSecretKey: recipient.signing.secretKey,
-                        contentPublicKey: recipient.content.publicKey,
-                    }), 'base64'),
-                });
+                    kind: 'other', recipientAccountId: 'recipient',
+                    recipientEd25519Pk: recipient.projection.recipientEd25519Pk,
+                    pqEnrollment: recipient.projection.signedXWingRecipient,
+                    });
             }
             if (path === '/v2/sessions/access-grants/set') {
                 mutationCalls += 1;
@@ -1215,7 +1189,7 @@ describe('Session access exact Account transport', () => {
         });
 
         await expect(createSessionAccessClient({
-            scope: { serverId: env.target.id, accountId: 'target-account' },
+            scope: { serverId: env.scopeServerId, accountId: 'target-account' },
             sessionId: 'same',
             availability: 'available',
         }).set({
@@ -1231,9 +1205,6 @@ describe('Session access exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encodeHex } = await import('@/encryption/hex');
-        const { signAccountContentKeyBindingV1} = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
-        const recipient = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
         const grant = {
             subject: { kind: 'account' as const, accountId: 'recipient' },
             accessLevel: 'view' as const,
@@ -1256,15 +1227,6 @@ describe('Session access exact Account transport', () => {
                 agentStateVersion: 1, agentState: null, share: null,
             } }));
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
-            if (path === '/v2/sessions/access-grants/list') return new Response(JSON.stringify({
-                kind: 'legacy', recipientAccountId: 'recipient',
-                recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
-                contentPublicKey: encodeBase64(recipient.content.publicKey, 'base64'),
-                contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: recipient.signing.secretKey,
-                    contentPublicKey: recipient.content.publicKey,
-                }), 'base64'),
-            }));
             if (path === '/v2/sessions/access-grants/set') {
                 physicalBodies.push(JSON.parse(String(init?.body)));
                 if (retainedTupleState === 'valid') return new Response(JSON.stringify({ changed: true, grant }));
@@ -1370,8 +1332,8 @@ describe('Session access exact Account transport', () => {
             if (path === '/v2/sessions/access-grants/list') {
                 if (recipientRequestFailure) return Response.json({ error: recipientRequestFailure, statusCode: 503 }, { status: 503 });
                 return Response.json(recipientReadiness?.status === 'available' ? {
-                    kind: 'legacy', recipientAccountId: 'recipient', recipientEd25519Pk: 'A'.repeat(43),
-                    contentPublicKey: 'BQ'.padEnd(44, '='), contentPublicKeySig: 'Bg'.padEnd(88, '='),
+                    kind: 'other', recipientAccountId: 'recipient', recipientEd25519Pk: 'A'.repeat(43),
+                    pqEnrollment: {},
                 } : {
                     kind: 'unavailable', recipientAccountId: 'recipient', reason: recipientReadiness?.reason,
                 });
@@ -1719,20 +1681,20 @@ describe('Session access exact Account transport', () => {
         });
     });
 
-    it('refuses private output fields and treats an issued removal as uncertain after credentials change', async () => {
+    it('omits private output fields and treats an issued removal as uncertain after credentials change', async () => {
         const env = await setup();
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         const args = { scope: { serverId: env.target.id, accountId: 'target-account' },
             availability: 'available' as const, actionId: 'session.access.grant.remove' as const,
             input: { sessionId: 'same', subject: { kind: 'account', accountId: 'recipient' } } };
         env.request.mockImplementation(async () => new Response(JSON.stringify({ changed: true, subject: args.input.subject, encryptedDataKey: 'private' })));
-        await expect(executeSessionAccessHttpAction(args)).rejects.toThrow();
+        await expect(executeSessionAccessHttpAction(args)).resolves.toEqual({ changed: true, subject: args.input.subject });
         env.request.mockImplementation(async () => {
             await env.TokenStorage.setCredentialsForServerUrl(env.targetUrl, { serverId: env.target.id }, { token: env.token('next-account') });
             return new Response(JSON.stringify({ changed: true, subject: args.input.subject }));
         });
         await expect(executeSessionAccessHttpAction(args)).rejects.toMatchObject({ code: 'outcome_unknown' });
-        expect(env.request).toHaveBeenCalledTimes(2);
+        expect(env.request.mock.calls.filter(([url]) => url.endsWith('/access-grants/remove'))).toHaveLength(2);
     });
 
 });

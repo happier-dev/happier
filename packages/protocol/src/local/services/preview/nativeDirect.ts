@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { IrohEndpointDescriptorV1Schema } from '../../../connectivity/iroh/endpointDescriptorV1.js';
-import { IrohPeerInitiatorV2Schema, SignedDirectRouteGrantV2Schema } from '../../../machines/peer/mediation/directRouteGrantV2.js';
+import { IrohPeerInitiatorV2Schema, PeerRouteEphemeralPublicKeyV2Schema, SignedDirectRouteGrantV2Schema } from '../../../machines/peer/mediation/directRouteGrantV2.js';
 import { LocalServicePreviewAccessUrlV1Schema, LocalServicePreviewDirectBindingV1Schema, LocalServicePreviewInitialPathV1Schema, LocalServicePreviewNativeDirectDescriptorV1Schema } from './v1.js';
 
 export const LocalServicePreviewNativeRegistrationRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.safeExtend(LocalServicePreviewDirectBindingV1Schema, {
@@ -16,7 +16,7 @@ export const LocalServicePreviewNativeRegistrationAdmittedV1Schema = lazyZodSche
 export const LocalServicePreviewNativeDirectAccessRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   initiator: IrohPeerInitiatorV2Schema._zod.def.options[1],
-  ephemeralPublicKeyBase64Url: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+  ephemeralPublicKeyBase64Url: PeerRouteEphemeralPublicKeyV2Schema,
 }));
 export type LocalServicePreviewNativeDirectAccessRequestV1 = z.infer<typeof LocalServicePreviewNativeDirectAccessRequestV1Schema>;
 

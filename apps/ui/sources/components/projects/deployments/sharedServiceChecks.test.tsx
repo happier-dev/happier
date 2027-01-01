@@ -222,7 +222,7 @@ describe('An Environment’s Health checks section for a member', () => {
             <ListPresentationProvider value="page">
                 <DeploymentEnvironmentSettingsPanel controller={controller} demand={demand} lifetime={captureActiveServerAccountScopeLifetime()}
                     detail={{ ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail) ?? null, memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
-                    definitionDocument={{ document: '', changed: false, change() {} }} machineName={(id) => id}
+                    definitionDocument={{ document: '', changed: false, change() {}, readDraft: () => null }} machineName={(id) => id}
                     environmentTitle={(id) => id === detail.environment.id ? detail.content.name : null} />
             </ListPresentationProvider>
         ) });

@@ -97,12 +97,25 @@ describe('HappierPictureComparison', () => {
     await view.unmount();
   });
 
+  it('draws a picture in its own proportions on the whole way to a closer look, in the middle of its column', async () => {
+    const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props} />);
+    const layer = () => view.container.querySelector<HTMLElement>('[aria-label="Built 3"] img')!.closest<HTMLElement>('[style*="left"]')!;
+    const column = () => view.container.querySelector<HTMLElement>('[role=figure][aria-label="Built 3"]')!;
+    for (const look of [undefined, { x: 0, y: 0.85, width: 1 }]) {
+      await view.render(<HappierPictureComparison {...props} look={look} narrowestLook={0.8} />);
+      // Width and height never travel each on their own.
+      expect(Number.parseFloat(layer().style.aspectRatio)).toBeCloseTo(1170 / 2520);
+      expect(getComputedStyle(layer()).transitionProperty).not.toContain('height');
+      expect(column().style.maxWidth === '' || column().style.maxWidth === 'max-content').toBe(true);
+    }
+    await view.unmount();
+  });
+
   it('keeps the proportions of a picture of its own under the divider', async () => {
     const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props} view="slider" after={{ ...props.after, apart: true, size: { width: 1200, height: 1600 } }} />);
     const page = view.container.querySelector<HTMLElement>('[data-testid="pair-after-page"]')!;
     const picture = page.querySelector<HTMLElement>('img')!.closest<HTMLElement>('[style*="left"]')!;
-    const share = (value: string) => Number.parseFloat(value) / 100;
-    expect(Number.parseFloat(page.style.aspectRatio) * share(picture.style.width) / share(picture.style.height)).toBeCloseTo(1200 / 1600);
+    expect(Number.parseFloat(picture.style.aspectRatio)).toBeCloseTo(1200 / 1600);
     await view.unmount();
   });
 
@@ -111,6 +124,10 @@ describe('HappierPictureComparison', () => {
       before={{ ...props.before, size: { width: 1440, height: 3000, screen: 900 } }} after={{ ...props.after, size: { width: 1440, height: 900 }, uncovered: 'Not seen' }} />);
     expect(view.container.querySelector('[aria-label="Built 3"]')?.textContent).toContain('Not seen');
     expect(view.container.querySelector('[aria-label="Design"]')?.textContent).not.toContain('Not seen');
+    await view.render(<HappierPictureComparison {...props} view="slider"
+      before={{ ...props.before, size: { width: 1440, height: 3000, screen: 900 } }} after={{ ...props.after, size: { width: 1440, height: 900 }, uncovered: 'Not seen' }} />);
+    const unseen = [...view.container.querySelectorAll<HTMLElement>('[data-testid="pair-after"] *')].filter((part) => part.textContent === 'Not seen' && part.style.left).at(-1)!;
+    expect(unseen.style.left).toBe('50%');
     view.unmount();
   });
 });

@@ -24,6 +24,10 @@ on:
         required: false
         default: preview
         type: string
+      resume_rehearsal:
+        required: false
+        default: false
+        type: boolean
       validation_profile:
         required: false
         default: integrated
@@ -144,6 +148,7 @@ jobs:
           origin_run_id: ${{ inputs.resume_run_id }}
           expected_workflow: ${{ inputs.resume_workflow }}
           expected_channel: ${{ inputs.resume_channel }}
+          expected_rehearsal: ${{ inputs.resume_rehearsal }}
           expected_source_sha: ${{ inputs.source_sha }}
           expected_operation_id: ${{ inputs.hmaint_operation_id }}
       - name: Bind source and union changed paths across target channels

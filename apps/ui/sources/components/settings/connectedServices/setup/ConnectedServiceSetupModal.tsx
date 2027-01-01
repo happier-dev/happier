@@ -48,6 +48,8 @@ export type ConnectSheetAccountRequest = Readonly<{
     intent: 'add' | 'link' | 'reconnect';
     /** The refused operation's typed cause; the account recovery owner chooses its repair. */
     failureCode?: string;
+    /** The method a reconnect opens on: replacing a key opens its form, not another way to sign in. */
+    modeId?: string;
     resumeAttemptId?: string;
     purposeRequest?: ConnectedAccountPurposeSetupRequest;
     /** Resource consumers keep their existing purpose-default writer; inline callers own the returned account. */

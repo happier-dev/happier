@@ -1,13 +1,15 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
-import { resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
+import { resolveDesiredShimTargets, resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
 import { reloadConfiguration } from '@/configuration';
+import { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServiceListEntries } from '@/daemon/service/cli';
+import { installDaemonService } from '@/daemon/service/installer';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { maybeRunDoctorRepair } from './maybeRunDoctorRepair';
 
-const { spawnSyncMock } = vi.hoisted(() => ({ spawnSyncMock: vi.fn((_command: string, _args?: readonly string[]) => ({ status: 0, stdout: '' })) }));
+const { spawnSyncMock } = vi.hoisted(() => ({ spawnSyncMock: vi.fn((_command: string, _args?: readonly string[], _options?: { env?: NodeJS.ProcessEnv }) => ({ status: 0, stdout: '' })) }));
 // The installed CLI is a process boundary; service discovery and repair planning stay real.
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
@@ -74,6 +76,51 @@ describe('post-update repair', () => {
     });
   });
 
+  it('lets the activated CLI keep a service that already runs the installed launcher', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'post-update-current-service-', env: {
+      HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux', HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
+      HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following', HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+      HAPPIER_DAEMON_SERVICE_NODE_PATH: undefined, HAPPIER_DAEMON_SERVICE_ENTRY_PATH: undefined,
+    } }, async ({ homeDir }) => {
+      vi.stubEnv('HOME', homeDir);
+      vi.stubEnv('USERPROFILE', homeDir);
+      vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', homeDir);
+      const relayState = join(homeDir, '.happier', 'self-host', 'self-host-state.json');
+      mkdirSync(dirname(relayState), { recursive: true });
+      writeFileSync(relayState, JSON.stringify({ version: '0.2.17' }));
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 200 })));
+      const { binaryPath } = resolveInstalledFirstPartyComponentPaths({
+        componentId: 'happier-cli', channel: 'stable', processEnv: process.env,
+      });
+      const [shim] = await resolveDesiredShimTargets({ componentId: 'happier-daemon', channel: 'stable', processEnv: process.env });
+      if (!shim) throw new Error('Missing fixture launcher path');
+      for (const file of [binaryPath, shim.shimPath]) mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(binaryPath, '', { mode: 0o755 });
+      symlinkSync(binaryPath, shim.shimPath);
+      const runtime = resolveDaemonServiceCliRuntimeFromEnv();
+      const { nodePath: _nodePath, entryPath: _entryPath, uid, ...target } = runtime;
+      await installDaemonService({ ...target, uid: uid ?? undefined, mode: 'user', runCommands: false });
+      const unitIsCurrent = async () => (await resolveDaemonServiceListEntries(runtime, { mode: 'user' }))
+        .map((entry) => entry.installedDefinitionMatchesExpected);
+      expect(await unitIsCurrent()).toEqual([true]);
+
+      let repairEnv: NodeJS.ProcessEnv | undefined;
+      spawnSyncMock.mockImplementation((command: string, args: readonly string[] = [], options?: { env?: NodeJS.ProcessEnv }) => {
+        if (command === binaryPath && args[1] === 'repair') repairEnv = options?.env;
+        return { status: 0, stdout: 'UnitFileState=enabled\nActiveState=active\nLoadState=loaded\n', stderr: '' };
+      });
+      try {
+        expect(await maybeRunDoctorRepair({ migrationRan: false, channel: 'stable' })).toBe(true);
+        for (const key of ['HAPPIER_DAEMON_SERVICE_NODE_PATH', 'HAPPIER_DAEMON_SERVICE_ENTRY_PATH']) vi.stubEnv(key, repairEnv?.[key]);
+        // What the activated CLI decides about the service with the environment it was given.
+        expect(await unitIsCurrent()).toEqual([true]);
+      } finally {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
   it.each([
     { status: 0, runningRing: 'stable' },
     { status: 7, runningRing: 'stable' },
@@ -114,8 +161,7 @@ describe('post-update repair', () => {
         expect(spawnSyncMock).toHaveBeenCalledWith(expected, ['service', 'repair'], expect.objectContaining({
           stdio: 'inherit', env: expect.objectContaining({
             HAPPIER_HOME_DIR: targetHome, HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
-            HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable', HAPPIER_DAEMON_SERVICE_NODE_PATH: expected,
-            HAPPIER_DAEMON_SERVICE_ENTRY_PATH: '',
+            HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
           }),
         }));
         expect(warn).toHaveBeenCalledTimes(status === 0 ? 0 : 1);

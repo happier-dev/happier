@@ -20,7 +20,7 @@ const invocation = { action: { pluginId: 'acme.tickets', localId: 'write' }, inp
 function signedGuestOrigin(actionRequestAttributionV1: ReturnType<typeof materializeActionRequestAttributionV1>) {
   const target = { kind: 'session' as const, sessionId: 'asking-session' };
   return { target, callerPermissionMode: 'default', sessionInputSource: { sourceSessionId: 'asking-session', sourceTurnId: 'turn', via: 'action' },
-    externalActionInputSignature: 'a'.repeat(86),
+    externalActionInputSignature: 'a'.repeat(4412),
     externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued', binding: {
       accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'srv_home',
       machineId: 'machine', installationId: 'installation', actionId: 'action.invoke', requestId: 'ask', target,

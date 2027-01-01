@@ -7,7 +7,7 @@ import type { ActionExecuteResult, ActionExecutorContext } from './types.js';
 import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { getActionSpec } from '../actionSpecs.js';
 import type { AccountAuthorityRetirementReceipt } from '../accountAuthorityRetirement.js';
-import { isDiscussionTaskReturnApproval, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
+import type { ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import type { ApprovalRequestPublicRead } from '../../approvals/approvalRequestPublicRead.js';
 import type { TargetActionApprovalRequestV1 } from '../../approvals/targetActionApprovalRequestV1.js';
 import { isTargetApproval, resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
@@ -31,31 +31,10 @@ import { SessionInputAdmissionRejectionCodeV1Schema } from '../../sessions/messa
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES } from '../../sessions/spawnSession.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 
-/** Deferred requests formed by a Session send their settlement back to that Session. */
-export function hasDeferredApprovalSessionResult(request: ApprovalRequest): request is ApprovalRequestV2 & {
-  executionOriginV1: ApprovalExecutionOriginV1 & {
-    caller: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'session' }>;
-  };
-} {
-  return request.v === 2 && request.approval?.flow === 'deferred'
-    && (request.executionOriginV1.surface === 'agent' || request.executionOriginV1.surface === 'mcp')
-    && request.executionOriginV1.caller.kind === 'session' && !request.executionOriginV1.discussionReplyReturn
-    && !isDiscussionTaskReturnApproval(request);
-}
-
-type ApprovalSessionOrigin = ApprovalExecutionOriginV1 & {
-  caller: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'session' }>;
-};
-/** A finished request whose Session asked and went on without waiting. */
-export type ApprovalSessionResultRequest = (ApprovalRequestV2 | TargetActionApprovalRequestV1) & { executionOriginV1: ApprovalSessionOrigin };
-
-/** The same fact for a plugin Action's request, which says by its executor whether its caller still waits. */
-export function hasDeferredTargetApprovalSessionResult(request: TargetActionApprovalRequestV1): request is
-  TargetActionApprovalRequestV1 & { executionOriginV1: ApprovalSessionOrigin } {
-  return resolveApprovalExecutor(request).kind === 'daemon'
-    && (request.executionOriginV1?.surface === 'agent' || request.executionOriginV1?.surface === 'mcp')
-    && request.executionOriginV1.caller.kind === 'session';
-}
+export {
+  hasDeferredApprovalSessionResult, hasDeferredTargetApprovalSessionResult,
+  needsMachineApprovalResultPublicationV1, type ApprovalSessionResultRequest,
+} from '../../approvals/approvalSessionResultPublicationV1.js';
 
 /** What the asking Session reads: the public observation of the finished request. */
 export function buildApprovalSessionResultMessage(artifactId: string, request: ApprovalRequest | TargetActionApprovalRequestV1,

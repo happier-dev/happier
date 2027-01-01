@@ -12,6 +12,8 @@ export type SessionRunnerStart = Readonly<{
   hostPid: number;
   hostProcessStartTimeMs: number | undefined;
   startedAtMs: number;
+  /** Admission launched a new Agent in a retained Session. */
+  replacesOwnWork?: boolean;
   attachMetadataIdentityPolicy: SessionAttachMetadataIdentityPolicy | null;
   /** What the runner reported at attach; only its placement is used, and only when the launch replaces it. */
   reportedMetadata: Metadata | undefined;
@@ -27,7 +29,8 @@ const REPLACED_PLACEMENT_KEYS = [
 /** The startup merge an owner-capable runner applies at attach, limited to its process and placement. */
 export function applySessionRunnerStart(metadata: Metadata, start: SessionRunnerStart): Metadata {
   if (metadata.lifecycleState === 'running' && metadata.hostPid === start.hostPid
-    && metadata.hostProcessStartTimeMs === start.hostProcessStartTimeMs) {
+    && metadata.hostProcessStartTimeMs === start.hostProcessStartTimeMs
+    && (!start.replacesOwnWork || metadata.lifecycleStateSince === start.startedAtMs)) {
     // Sessions of one host share its process, so a replacement can look like the start already sealed.
     return start.appliedCapabilitySelection
       ? resolveSelectionRestartMarkersForStartupV1({ current: metadata, applied: start.appliedCapabilitySelection }) : metadata;
@@ -48,6 +51,7 @@ export function applySessionRunnerStart(metadata: Metadata, start: SessionRunner
     current: metadata,
     next: { ...next, hostPid: start.hostPid, hostProcessStartTimeMs: start.hostProcessStartTimeMs },
     nowMs: start.startedAtMs,
+    replacesOwnWork: start.replacesOwnWork,
     attachMetadataIdentityPolicy: start.attachMetadataIdentityPolicy,
     appliedCapabilitySelection: start.appliedCapabilitySelection,
     mode: 'attach',

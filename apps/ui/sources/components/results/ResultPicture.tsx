@@ -21,9 +21,11 @@ export type ResultPictureEntry = ArtifactPictureEntry;
  * The small picture that leads a result, wherever one is listed: the preview of its own version, drawn small. Until it
  * is there, or where there is nothing to draw, the icon of its kind stands in the same place.
  */
-export const ResultPicture = React.memo(function ResultPicture({ icon, entry, livePage, size, sheet = true, print = false, problem = false }: Readonly<{
+export const ResultPicture = React.memo(function ResultPicture({ icon, entry, onWithheld, livePage, size, sheet = true, print = false, problem = false }: Readonly<{
     icon: IconName;
     entry?: ResultPictureEntry | null;
+    /** The Home gives this reader none of that entry. */
+    onWithheld?: () => void;
     /** A live page has no versions: the page as it is now, which its place already holds. */
     livePage?: ArtifactHtmlBundleV1 | null;
     size: ResultPictureSize;
@@ -42,16 +44,16 @@ export const ResultPicture = React.memo(function ResultPicture({ icon, entry, li
     const picture = <View style={[styles.box, print ? styles.print : sheet ? styles.sheet : null, box]} aria-hidden accessible={false}
         importantForAccessibility="no-hide-descendants" pointerEvents="none">
         {problem ? mark
-            : entry ? <EntryPicture key={`${entry.serverId}:${entry.artifactId}:${entry.bodyVersion}`} entry={entry} box={drawn} mark={mark} />
+            : entry ? <EntryPicture key={`${entry.serverId}:${entry.artifactId}:${entry.bodyVersion}`} entry={entry} onWithheld={onWithheld} box={drawn} mark={mark} />
             : livePage ? <LivePagePreview page={livePage} small={drawn} fallback={mark} /> : mark}
     </View>;
     return print ? <ScopedTheme name="light">{picture}</ScopedTheme> : picture;
 });
 
-function EntryPicture({ entry, box, mark }: Readonly<{ entry: ResultPictureEntry; box: Readonly<{ width: number; height: number }>; mark: React.ReactElement }>) {
+function EntryPicture({ entry, onWithheld, box, mark }: Readonly<{ entry: ResultPictureEntry; onWithheld?: () => void; box: Readonly<{ width: number; height: number }>; mark: React.ReactElement }>) {
     const activeScope = useActiveServerAccountScope(entry.serverId);
     const held = useArtifact(activeScope ? entry.artifactId : null);
-    return <ArtifactPicturePreview entry={entry} held={held} small={box} fallback={mark} />;
+    return <ArtifactPicturePreview entry={entry} onWithheld={onWithheld} held={held} small={box} fallback={mark} />;
 }
 
 const styles = StyleSheet.create(theme => ({

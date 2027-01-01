@@ -191,7 +191,20 @@ describe('Review Comment Account-encryption UI adapter', () => {
             sourceMaterial: SOURCE_MATERIAL,
             openLegacyCiphertext: async () => null,
             randomBytes: (length) => new Uint8Array(length),
-        })).rejects.toThrow('review_comment_migration_source_locked');
+        })).rejects.toMatchObject({ item: { kind: 'reviewComment' } });
+    });
+
+    it('asks for the earlier keys first, and a lost connection is not an unreadable comment', async () => {
+        const { structural, sensitive } = splitReviewCommentV1(comment());
+        const envelope = sealReviewCommentSensitiveEnvelopeV1({ structural, sensitive, mode: 'e2ee', material: TARGET_MATERIAL,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), randomBytes: length => new Uint8Array(length).fill(11) });
+        const turnOff = (readPredecessorHistory: () => Promise<null>) => buildReviewCommentAccountEncryptionMigrationDirective({
+            toMode: 'plain', inventory: { v: 1, items: [{ structural, sensitiveSource: { v: 1, layout: 'canonical_v1', envelope }, events: [] }] },
+            sourceMaterial: SOURCE_MATERIAL, readPredecessorHistory, randomBytes: length => new Uint8Array(length),
+        });
+        await expect(turnOff(async () => null)).rejects.toMatchObject({ item: { kind: 'reviewComment' } });
+        const lostConnection = new TypeError('Failed to fetch');
+        await expect(turnOff(async () => { throw lostConnection; })).rejects.toBe(lostConnection);
     });
 
     it('opens canonical E2EE comment/event content and emits one plain target', async () => {

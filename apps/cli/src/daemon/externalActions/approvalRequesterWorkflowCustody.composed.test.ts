@@ -1,22 +1,25 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { createRequesterHopAccount, createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
-import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, createDeploymentCandidatePublicationV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, createDeploymentCandidatePublicationV1, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentBindingsSetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { createPrepareDeploymentBindingsForHost } from '@/deployments/secrets/prepareDeploymentBindingsForHost';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { type ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionRequesterServerRequestHeaders, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { configuration } from '@/configuration';
@@ -90,6 +93,17 @@ it.each([
     }
     app.get('/v1/features', async () => ({ ...features, capabilities: { ...features.capabilities,
       encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: mode } } }));
+    const environmentPath = '/v1/deployments/environments/staging';
+    app.get(environmentPath, async (request, reply) => {
+      if (request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER] !== DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+        || request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== `bindings-settings-${settingsVersion}`) {
+        return reply.code(403).send({ error: 'action_forbidden' });
+      }
+      const environment = createDeploymentEnvironmentHeaderV1({
+        id: 'staging', serverId: homeId, revision: 1, owner: { kind: 'account', accountId }, createdByAccountId: accountId,
+      });
+      return { ok: true, environment, targetLinks: [] };
+    });
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
       const url = new URL(resource instanceof Request ? resource.url : String(resource));
       if (url.origin !== endpoint) throw new Error('Unexpected Home');
@@ -219,7 +233,7 @@ it.each([
           resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
           resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
           isAccountCurrent: async () => true, listAccountApiTokens: async () => ({ tokens: [] }),
-          externalActionMachinePublicKey: installation.publicKey,
+          externalActionMachinePublicKey: readInstallationMlDsa65PublicKey(installation),
           verifyExternalExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
             privateKey: installation.privateKey, installationId: installation.installationId, serverHttpBaseUrl: endpoint }),
         });
@@ -249,12 +263,14 @@ it.each([
         const installedSettings = createInvocationSavedSecretOperationContextV1({
           credentials: installedCredentials, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
           snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
-            loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(installedCredentials.token), settingsSecretsReadKeys: [] },
+            loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey({ token: installedCredentials.token }), settingsSecretsReadKeys: [] },
         });
-        const resolveRequestHeaders = vi.fn(async () => null);
         const prepareBindings = createPrepareDeploymentBindingsForHost({
           credentials: installedCredentials, savedSecretOperationContext: installedSettings,
-          serverId: homeId, serverHttpBaseUrl: endpoint, machineId, resolveRequestHeaders,
+          serverId: homeId, serverHttpBaseUrl: endpoint, machineId,
+          resolveRequestHeaders: (context, effectActionId, request) => resolveExternalActionRequesterServerRequestHeaders({
+            ...request, context, effectActionId, serverHttpBaseUrl: endpoint,
+          }),
         });
         const bindingAction = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
         const bindingInput = DeploymentBindingsSetInputV1Schema.parse({
@@ -274,6 +290,7 @@ it.each([
             v: 1, token: bindingRequestId, binding: { serverIdentityId: homeId, accountId, custodianAccountId: decidingAccountId,
               authentication, accountEncryptionMode: mode, actionId: bindingAction, requestId: bindingRequestId,
               machineId, installationId: installation.installationId, target, admittedMachineRole: 'manage',
+              environmentId: bindingInput.environmentId,
               requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(bindingEnvelope),
               ...(bindingEnvelope.machineRuntimeDemand ? { machineRuntimeDemand: bindingEnvelope.machineRuntimeDemand } : {}) },
           });
@@ -310,21 +327,27 @@ it.each([
               expect(readRequesterAccountActionContext(received.authorization)).toMatchObject({
                 credentials: { token: credentials.token }, accountSettingsContext: null,
               });
+              // Match Machine ingress: Account custody and the exact HTTP effect port share the admitted root.
+              const authorization = await projectExternalActionRequesterHttpAuthorization({
+                authorization: received.authorization, serverId: configuration.activeServerId, serverIdentityId: homeId,
+                serverHttpBaseUrl: endpoint, target, installationId: installation.installationId,
+                privateKey: Buffer.from(installation.privateKey, 'base64url'), rootAdmitted: true,
+              });
+              if (!authorization) throw new Error('Expected the admitted requester HTTP projection');
               const homeRequestsBeforeEffect = requests.length;
               const response = await prepareBindings({ input: bindingInput, context: {
                 ...invocationContext, actionRequestId: bindingRequestId, runtimeAccountId: decidingAccountId,
-                externalActionTarget: target, externalActionExecutionAuthorization: received.authorization,
+                externalActionTarget: target, externalActionExecutionAuthorization: authorization,
               } });
               if (!('ok' in response)) throw new Error('Unexpected successful binding preparation');
               const normalized = normalizeActionExecuteResult(response);
               if (normalized.ok) throw new Error('Unexpected successful Action result');
-              expect(projectCliActionFailure(normalized)).toMatchObject({
+              expect(projectCliActionFailure(normalized), JSON.stringify(requests.slice(homeRequestsBeforeEffect))).toMatchObject({
                 code: 'requester_account_material_unavailable',
                 effectAttempted: false,
                 failureCause: { phase: 'requester.settings', errorCode: 'requester_account_material_unavailable', nativeErrorReason: 'saved_secret' },
               });
-              expect(resolveRequestHeaders).not.toHaveBeenCalled();
-              expect(requests).toHaveLength(homeRequestsBeforeEffect);
+              expect(requests.slice(homeRequestsBeforeEffect)).toEqual([`${environmentPath}?serverId=${homeId}`]);
             } finally { await received.dispose?.(); }
           } finally { await client.dispose(); }
         };

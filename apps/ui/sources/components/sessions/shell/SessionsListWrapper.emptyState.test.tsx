@@ -191,7 +191,7 @@ vi.mock('@/components/sessions/guidance/SessionGettingStartedGuidance', () => ({
 vi.mock('@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel', () => ({
     useSessionGettingStartedGuidanceBaseModel: () => ({
         kind: gettingStartedState.kind,
-        targetLabel: 'leeroy-mbp',
+        targetLabel: 'studio-mac',
         serverUrl: 'http://example.test',
         serverName: 'server-1',
         showServerSetup: false,

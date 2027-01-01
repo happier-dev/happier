@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { DISCORD_HOME_GATEWAY_CONTRIBUTION } from '@happier-dev/plugins-channel-discord/home-gateway';
 import { PLUGIN_MANIFEST as DISCORD_MANIFEST } from '@happier-dev/plugins-channel-discord/manifest';
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, PluginWebhookContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/webhooks';
@@ -211,11 +212,14 @@ describe('requests through the Home Discord bot', () => {
             .toEqual({ threads: [expect.objectContaining({ id: aliceThreadId })] });
     });
 
-    it('returns a typed refusal when a private Broker owns the Discord credential', async () => {
-        harness.resetEnv({ ...env, HAPPIER_PLANS__CONFIG: plans,
-            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://private-broker.test' });
+    it.each([
+        ['a private Broker owns the Discord credential', { HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://private-broker.test' }],
+        ['the Home is Happier Cloud', { HAPPIER_CANONICAL_SERVER_URL: HAPPIER_CLOUD_ORIGIN }],
+    ])('returns a typed refusal when %s', async (_case, deployment) => {
+        harness.resetEnv({ ...env, HAPPIER_PLANS__CONFIG: plans, ...deployment });
         const answer = await ask({ accountId: a.accountId }, { name: 'readBot' });
         expect(answer.json()).toEqual({ kind: 'unavailable', code: 'endpoint_unavailable' });
+        expect(provider.fetch).not.toHaveBeenCalled();
     });
 
     it('says who the bot is before a connection has its endpoint, and nothing else', async () => {

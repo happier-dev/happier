@@ -589,8 +589,8 @@ describe('Companion glance consumed owners', () => {
         const selected = await hydrateSelectedSession();
         // On web the Services page opens in the Machine's managed Browser (owner ruling 2026-11-07): the
         // Home relays `browser.view.open` to the daemon, and the tab in B is the daemon's streamed view.
-        const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
-        await publishMachineInventoryForTest(runtime.accountScope!, [plainMachine({ activeAt: Date.now(), installationPublicKey })]);
+        const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
+        await publishMachineInventoryForTest(runtime.accountScope!, [plainMachine({ activeAt: Date.now(), installationMlDsa65PublicKey })]);
         let openedView: { commandId: string; viewId: string; browserSessionId: string } | null = null;
         managedBrowserRelay = await createServedMachineActionRelay({
             homes: [{ serverId: runtime.serverId, serverUrl: 'https://session-pane.test', serverIdentityId: 'srv_session_pane', accountId: 'account-a' }],

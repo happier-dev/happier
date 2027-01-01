@@ -1666,6 +1666,7 @@ function applyComposerPresentationTransactionAtOwner(input: Readonly<{
     reviewDraftOnly?: boolean;
     isTargetCurrent?: (target: ComposerPresentationTarget) => boolean;
     discussionSource?: ComposerPresentationDocumentMutation['sessionDiscussionSelectionSourceV1'];
+    onAppliedReferences?: (references: readonly ComposerMentionRef[]) => void;
 }>): ComposerTransactionResultV1 {
     if (input.target && input.isTargetCurrent?.(input.target) === false) {
         return { status: 'composerUnavailable' };
@@ -1678,7 +1679,9 @@ function applyComposerPresentationTransactionAtOwner(input: Readonly<{
     if (prepared.prepared.stagedMediaClaims.length > 0) {
         return invalidOperation(prepared.prepared.stagedMediaClaims[0]!.operationIndex, 'staged_media_custody_required');
     }
-    return commitComposerPresentationTransactionApply(prepared.prepared, input.request.ref, [], input.discussionSource);
+    const result = commitComposerPresentationTransactionApply(prepared.prepared, input.request.ref, [], input.discussionSource);
+    if (result.status === 'applied') input.onAppliedReferences?.(prepared.prepared.references);
+    return result;
 }
 
 /**
@@ -2074,22 +2077,27 @@ export function insertComposerAttachmentReferences(input: Readonly<{
     placement?: 'caret' | 'appendParagraph';
     sessionBinding?: SessionComposerDocumentBinding;
     discussionSource?: ComposerPresentationDocumentMutation['sessionDiscussionSelectionSourceV1'];
+    onAppliedReferences?: (references: readonly ComposerMentionRef[]) => void;
 }>): ComposerTransactionResultV1 {
     const target = readTarget(input.ref, input.scope, input.sessionBinding);
     const snapshot = target?.readSnapshot?.();
     if (!snapshot) return { status: 'composerUnavailable' };
-    if (input.items.length === 0) return { status: 'applied', revision: snapshot.revision };
+    const noChanges = () => {
+        input.onAppliedReferences?.(snapshot.references);
+        return { status: 'applied' as const, revision: snapshot.revision };
+    };
+    if (input.items.length === 0) return noChanges();
     if (input.placement === 'appendParagraph') {
         const next = planComposerAttachmentAppend({ snapshot, items: input.items });
         const text = next.text.slice(snapshot.text.length);
         const inserted = next.references.slice(snapshot.references.length);
-        if (!text && inserted.length === 0) return { status: 'applied', revision: snapshot.revision };
+        if (!text && inserted.length === 0) return noChanges();
         return applyComposerPresentationTransactionAtOwner({
             request: { ref: input.ref, transaction: { expectedRevision: snapshot.revision,
                 operations: [{ kind: 'text.insert', position: { offset: snapshot.text.length }, text },
                     ...inserted.map(reference => ({ kind: 'reference.insert' as const, reference }))] } },
             target, attachmentAuthorityResolver: null, admittedContributor: null,
-            discussionSource: input.discussionSource,
+            discussionSource: input.discussionSource, onAppliedReferences: input.onAppliedReferences,
         });
     }
     let working = snapshot;
@@ -2137,7 +2145,7 @@ export function insertComposerAttachmentReferences(input: Readonly<{
             if (refusal) return refusal;
         }
     }
-    if (!firstEdit) return { status: 'applied', revision: snapshot.revision };
+    if (!firstEdit) return noChanges();
     const range = firstEdit.kind === 'text.insert'
         ? { start: firstEdit.position.offset, end: firstEdit.position.offset } : firstEdit.range;
     const text = working.text.slice(range.start, working.text.length - (snapshot.text.length - range.end));
@@ -2146,7 +2154,7 @@ export function insertComposerAttachmentReferences(input: Readonly<{
         request: { ref: input.ref, transaction: { expectedRevision: snapshot.revision,
             operations: [edit, ...inserted.map(reference => ({ kind: 'reference.insert' as const, reference }))] } },
         target, attachmentAuthorityResolver: null, admittedContributor: null,
-        discussionSource: input.discussionSource,
+        discussionSource: input.discussionSource, onAppliedReferences: input.onAppliedReferences,
     });
     if (result.status === 'applied') {
         tryFocusVisualSessionComposer(target);
@@ -2714,7 +2722,8 @@ export function createComposerPresentationHostHandlers(
         }
         const snapshot = readHostSnapshot(ref);
         if (!snapshot) {
-            releaseComposerObservation(subscriptionId);
+            // A mounted page's own composer is only out of sight: it speaks again when it is back.
+            if (!input.mountedComposer) releaseComposerObservation(subscriptionId);
             return;
         }
         try {

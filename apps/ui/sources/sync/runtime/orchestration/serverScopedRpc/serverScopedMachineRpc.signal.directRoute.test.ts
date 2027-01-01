@@ -148,11 +148,11 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
                     v: 2, grantId: `grant_${grantRequests.length}`, accountId: home.accountId,
                     machineId: request.machineId, flowKind: request.flowKind, routeKind: request.routeKind,
                     scope: request.scope, iat: now, exp: now + request.ttlMs, aud: 'happier-daemon-route-grant',
-                    endpointFingerprint: request.endpointFingerprint, proofKind: 'ephemeral_ed25519',
+                    endpointFingerprint: request.endpointFingerprint, proofKind: 'ephemeral_ml_dsa_65',
                     ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url,
                 },
-                signature: { keyId: 'key_1', alg: 'Ed25519',
-                    valueBase64Url: Buffer.from(new Uint8Array(64).fill(2)).toString('base64url') },
+                signature: { keyId: 'key_1', alg: 'ml-dsa-65',
+                    valueBase64Url: Buffer.from(new Uint8Array(3309).fill(2)).toString('base64url') },
             }) });
         });
         account = await restoreServerAccountForTest({

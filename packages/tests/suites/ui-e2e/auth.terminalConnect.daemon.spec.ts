@@ -2,7 +2,6 @@ import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFo
 import { test, expect, type Page } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -12,6 +11,7 @@ import { startCliAuthLoginForTerminalConnect, type StartedCliTerminalConnect } f
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
+import { openCodexAppServerOption } from '../../src/testkit/uiE2e/codexRoutingSettings';
 import {
   createSessionFromNewSessionComposer,
   reloadCreatedSessionFromNewSessionComposer,
@@ -20,6 +20,8 @@ import {
 
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
+import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
+import { queryServerLightDb } from '../../src/testkit/serverLightDb';
 
 let rowServerId: string;
 const rowTestId = (sessionId: string) => sessionListRowTestId(rowServerId, sessionId);
@@ -124,41 +126,11 @@ test.describe('ui e2e: auth + terminal connect', () => {
     return resolve(join(params.suiteDir, 'server-light-data', 'happier-server-light.sqlite'));
   }
 
-  function readLatestMachineIdFromServerLightDb(params: { suiteDir: string }): string {
-    const dbPath = resolveServerLightSqliteDbPath({ suiteDir: params.suiteDir });
-    try {
-      const raw = execFileSync('sqlite3', ['-json', dbPath, 'select id from Machine order by createdAt desc limit 1;'], {
-        encoding: 'utf8',
-      });
-      const parsed = JSON.parse(raw) as Array<{ id?: unknown }>;
-      const id = parsed?.[0]?.id;
-      if (typeof id === 'string' && id.trim()) return id.trim();
-    } catch {
-      // ignore - pollers can retry
-    }
-    throw new Error(`Failed to read machine id from server light sqlite db: ${dbPath}`);
-  }
-
-  async function waitForLatestMachineId(params: { suiteDir: string; timeoutMs?: number }): Promise<string> {
-    const timeoutMs = params.timeoutMs ?? 60_000;
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-      try {
-        return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-      } catch {
-        await new Promise((r) => setTimeout(r, 250));
-      }
-    }
-    return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-  }
-
   function readMachineActiveFromServerLightDb(params: { suiteDir: string; machineId: string }): boolean | null {
     const dbPath = resolveServerLightSqliteDbPath({ suiteDir: params.suiteDir });
     try {
       const query = `select active from Machine where id = '${params.machineId.replaceAll("'", "''")}' limit 1;`;
-      const raw = execFileSync('sqlite3', ['-json', dbPath, query], { encoding: 'utf8' });
-      const parsed = JSON.parse(raw) as Array<{ active?: unknown }>;
-      const active = parsed?.[0]?.active;
+      const active = queryServerLightDb(dbPath, query)[0]?.active;
       if (active === 1 || active === true) return true;
       if (active === 0 || active === false) return false;
       return null;
@@ -174,8 +146,6 @@ test.describe('ui e2e: auth + terminal connect', () => {
       EXPO_PUBLIC_HAPPY_SERVER_URL: server?.baseUrl ?? '',
       EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
       HAPPIER_E2E_UI_WEB_MODE: 'export',
-      HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS ?? '900000',
-      HAPPIER_E2E_UI_WEB_EXPORT_FALLBACK_TO_METRO: '0',
       HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS ?? '480000',
     };
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiWebEnv));
@@ -310,7 +280,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
 
       stage = 'creating the first Session';
       const prompt = `UI_E2E_MESSAGE_${run.runId}`;
-      const machineId = await waitForLatestMachineId({ suiteDir, timeoutMs: 120_000 });
+      const machineId = await waitForDaemonMachineId({ cliHomeDir });
       createdSession = await createSessionFromNewSessionComposer({
         page,
         uiBaseUrl,
@@ -327,7 +297,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
     }
   });
 
-  test('defaults codex backend mode to ACP in account settings', async ({ page }) => {
+  test('defaults Codex backend mode to App Server in account settings', async ({ page }) => {
     test.setTimeout(240_000);
     if (!server) throw new Error('missing server fixture');
     if (!uiBaseUrl) throw new Error('missing ui base url');
@@ -335,9 +305,8 @@ test.describe('ui e2e: auth + terminal connect', () => {
     try {
       await ensureAuthenticatedAccount(page, uiBaseUrl);
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/agents/codex`);
-      const backendModeRow = page.getByTestId('settings-provider-field-codexBackendMode');
-      await expect(backendModeRow).toHaveCount(1, { timeout: 60_000 });
-      await expect(backendModeRow).toContainText('ACP', { timeout: 60_000 });
+      const appServer = await openCodexAppServerOption(page);
+      await expect(appServer).toHaveAttribute('aria-checked', 'true', { timeout: 60_000 });
     } catch {
       throw new Error('Terminal Connect witness stopped while checking the default Codex backend');
     }
@@ -363,7 +332,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
       await reloadCreatedSessionFromNewSessionComposer({ page, session: createdSession });
 
       stage = 'restarting the paired daemon';
-      const machineId = readLatestMachineIdFromServerLightDb({ suiteDir });
+      const machineId = await waitForDaemonMachineId({ cliHomeDir });
       await daemon.stop();
       daemon = null;
 
@@ -402,7 +371,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
       await reloadCreatedSessionFromNewSessionComposer({ page, session: createdSession });
       await expect(getVisibleSessionComposer(page)).toHaveCount(1, { timeout: 120_000 });
 
-      stage = 'checking the queued follow-up';
+      stage = 'sending the follow-up after the daemon reconnected';
       const followup = `UI_E2E_MESSAGE_RECONNECT_${run.runId}`;
       const composer = getVisibleSessionComposer(page);
       await expect(composer).toHaveCount(1, { timeout: 120_000 });
@@ -410,8 +379,17 @@ test.describe('ui e2e: auth + terminal connect', () => {
       await page.getByTestId('session-composer-send').click();
       // Reconnecting the daemon restores machine presence, not the stopped agent
       // process. Keep the follow-up visible until the session is resumed.
-      await expect(page.locator('[data-testid^="pendingMessages.message:"]', { hasText: followup })).toBeVisible({ timeout: 60_000 });
-      await expect(page.getByRole('button', { name: 'Pending messages · Queued' })).toBeVisible({ timeout: 60_000 });
+      const pendingMessage = page.locator('[data-testid^="pendingMessages.message:"]', { hasText: followup });
+      const pendingRow = page.locator('[data-testid^="pendingMessages.row:"]').filter({ has: pendingMessage });
+      const queuedLabel = pendingRow.getByText('Queued', { exact: true });
+      stage = 'finding the queued follow-up after the daemon reconnected';
+      await expect(pendingMessage).toBeVisible({ timeout: 60_000 });
+      await expect(queuedLabel).toBeVisible({ timeout: 60_000 });
+
+      stage = 'finding the queued follow-up after reopening its Session';
+      await reloadCreatedSessionFromNewSessionComposer({ page, session: createdSession });
+      await expect(pendingMessage).toBeVisible({ timeout: 60_000 });
+      await expect(queuedLabel).toBeVisible({ timeout: 60_000 });
     } catch {
       throw new Error(`Terminal Connect witness stopped while ${stage}`);
     }
@@ -457,10 +435,10 @@ test.describe('ui e2e: auth + terminal connect', () => {
     let cliLogin: StartedCliTerminalConnect | null = null;
     let stage = 'preparing the fresh browser for recovery';
     try {
-      if (!accountSecretKeyFormatted) {
-        await ensureAuthenticatedAccount(page, uiBaseUrl);
-        if (!accountSecretKeyFormatted) throw new Error('missing account recovery key');
-      }
+      // An existing selected computer keeps its own label while another joins.
+      await gotoDomContentLoadedWithRetries(page, uiBaseUrl);
+      await ensureAccountReadyForConnect({ page });
+      const recoveryKey = await readAccountSecretKeyFromSettings(page, uiBaseUrl);
       ctx = await browser.newContext();
       const loggedOutPage = await ctx.newPage();
       const connectRequests: string[] = [];
@@ -493,7 +471,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
       await loggedOutPage.goto(connectUrl, { waitUntil: 'domcontentloaded' });
 
       stage = 'signing in from the terminal link';
-      await signInFromTerminalLink(loggedOutPage, accountSecretKeyFormatted);
+      await signInFromTerminalLink(loggedOutPage, recoveryKey);
 
       stage = 'returning to the terminal question';
       const approve = loggedOutPage.getByTestId('terminal-connect-approve');
@@ -509,7 +487,8 @@ test.describe('ui e2e: auth + terminal connect', () => {
       stage = 'answering the request once';
       expect(connectRequests).toEqual(['GET /v1/auth/request/status', 'POST /v1/auth/response']);
       stage = 'naming the joining computer on Home';
-      await expect(loggedOutPage.getByText('Joining', { exact: true }).filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
+      await expect(loggedOutPage.getByTestId('agent-input-machine-chip').filter({ visible: true }))
+        .toHaveAccessibleName('Joining', { timeout: 30_000 });
 
       stage = 'opening the used link again';
       await gotoDomContentLoadedWithRetries(loggedOutPage, connectUrl, 120_000);

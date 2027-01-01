@@ -1,9 +1,14 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { buildChangesReadRequest, ChangeEntrySchema, ChangesResponseSchema, CursorGoneErrorSchema } from '@happier-dev/protocol/changes';
 import type { ChangeEntry, ChangeKind, ChangesResponse, CursorGoneError } from '@happier-dev/protocol/changes';
 import axios from '@/api/client/credentialAxios';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from './client/httpStatusError';
+import { carryServerRetryAfter } from './client/classifyServerEndpointError';
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
+
+const changesResponseReader = answerReader(ChangesResponseSchema);
+const cursorGoneAnswer = answerReader(CursorGoneErrorSchema);
 
 export {
   ChangeEntrySchema,
@@ -43,7 +48,7 @@ export async function fetchChangesAccountId(opts: {
   }
 
   if (response.status < 200 || response.status >= 300) {
-    throw createHttpStatusError(response.status, `Failed to fetch account profile (${response.status})`);
+    throw carryServerRetryAfter(createHttpStatusError(response.status, `Failed to fetch account profile (${response.status})`), response);
   }
 
   const data = response.data as { id?: unknown };
@@ -82,7 +87,7 @@ export async function fetchChanges(opts: { token: string; after: number; limit?:
     });
 
     if (response.status === 410) {
-      const parsed = CursorGoneErrorSchema.safeParse(response.data);
+      const parsed = cursorGoneAnswer.safeParse(response.data);
       if (parsed.success) {
         return { status: 'cursor-gone', currentCursor: parsed.data.currentCursor };
       }
@@ -96,10 +101,10 @@ export async function fetchChanges(opts: { token: string; after: number; limit?:
           error: createAuthenticationHttpStatusError(response.status, `Authentication failed while fetching changes (${response.status})`, response.data),
         };
       }
-      return { status: 'error', error: { status: response.status, body: response.data } };
+      return { status: 'error', error: carryServerRetryAfter({ status: response.status, body: response.data }, response) };
     }
 
-    const parsed = ChangesResponseSchema.safeParse(response.data);
+    const parsed = changesResponseReader.safeParse(response.data);
     if (!parsed.success) {
       return { status: 'error', error: parsed.error };
     }

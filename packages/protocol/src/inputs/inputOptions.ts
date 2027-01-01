@@ -20,6 +20,7 @@ import { isWorkflowSavedDefinitionActionId } from '../actions/workflowSavedDefin
 import { DaemonProviderModelProjectionResponseV1Schema, getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '../rpc/providers.js';
 import { resolveTeamCredentialModelOptionsV1 } from './teamCredentialModelOptions.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
+import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { SessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 import { buildCloudAgentInventoryDescriptorV1 } from '../sessions/metadata/runtimeDescriptorV1.js';
 import { isAgentStartReadinessBlockingV1, listAgentBackendsWithReadinessV1 } from '../actions/executor/agents/agentBackendReadiness.js';
@@ -213,14 +214,15 @@ export async function buildAgentInventorySelectionArgs(params: Readonly<{
   if (actionId === 'session.spawn_new') {
     const agentTarget = AgentExecutionTargetV1Schema.safeParse(input.agentTarget);
     if (!agentTarget.success) return agentScope === 'optional' ? {} : invalidSelection('agentTarget');
+    // A filter needs only which Agent it is, so a start that names no computer yet is filtered too.
+    if (agentScope === 'optional') return { backendTargetKey: buildBackendTargetKeyV2(agentTarget.data) };
     const machineId = readDynamicOptionMachineId(input, actionId);
     const serverId = readNonEmptyString(readRecord(input.executionTarget).serverId);
     return await deps.resolveSessionSpawnAgentInventorySelection?.({
       agentTarget: agentTarget.data,
       ...(machineId ? { machineId } : {}),
       ...(serverId ? { serverId } : {}),
-    })
-      ?? (agentScope === 'optional' ? {} : invalidSelection('agentTarget'));
+    }) ?? invalidSelection('agentTarget');
   }
 
   const resolved = resolveActionBackendTargetSelection({

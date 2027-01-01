@@ -55,7 +55,7 @@ const { useWorkflowEventIntents } = await import('../events/WorkflowEventDetail'
 const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
 const { WorkflowTriggerBlock } = await import('../triggers/WorkflowTriggerBlock');
 const { TriggerPluginEventRows } = await import('../triggers/TriggerPluginEventRows');
-const { PluginEventAutomationEditor } = await import('../../automations/editor/PluginEventAutomationEditor');
+const { InlinePluginEventEditor, PluginEventAutomationEditor } = await import('../../automations/editor/PluginEventAutomationEditor');
 const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('../triggers/workflowTriggerDraft');
 const { buildWorkflowTriggerStartOptions, createWorkflowTriggerIncompleteSeed, readWorkflowTriggerStartId } = await import('../triggers/workflowTriggerStarts');
 const { WorkflowTriggerSentenceLines } = await import('../triggers/WorkflowTriggerSentenceLines');
@@ -373,25 +373,19 @@ describe('useWorkflowActionCatalog', () => {
         const eventRef = { pluginId: 'acme.deploy', localId: 'released' };
         const initialEventSeed = { eventRef, ...(monitoringMachineId === undefined ? {} : { monitoringMachineId }),
             setupInput: { v: 1, serverId, machineId: 'offline-machine' } };
-        const hook = await renderHook(() => {
-            const rows = TriggerPluginEventRows({ testID: 'native-setup', when: { kind: 'pluginEvent', value: null, eventRef },
-                machineId: 'editor-controller', serverId, initialEventSeed, editing: true, onChange: () => {} });
-            const editor = Children.toArray(rows.props.children).find((child): child is ReactElement<ComponentProps<typeof PluginEventAutomationEditor>> =>
-                isValidElement<ComponentProps<typeof PluginEventAutomationEditor>>(child) && child.type === PluginEventAutomationEditor);
-            if (!editor) throw new Error('Expected the ordinary Event editor');
-            return PluginEventAutomationEditor(editor.props);
-        });
+        const screen = await renderScreen(<TriggerPluginEventRows testID="native-setup"
+            when={{ kind: 'pluginEvent', value: null, eventRef }} machineId="editor-controller" serverId={serverId}
+            initialEventSeed={initialEventSeed} editing onChange={() => {}} />);
         try {
             await vi.waitFor(() => {
-                const content = hook.getCurrent();
-                if (!isValidElement<{ model: { eligibleEvents: readonly unknown[] } }>(content)) throw new Error('Expected the Event composer');
-                expect(content.props.model.eligibleEvents).toEqual(expect.arrayContaining([expect.objectContaining({
+                const editor = screen.findAllByType(InlinePluginEventEditor)[0];
+                expect(editor?.props.model.eligibleEvents).toEqual(expect.arrayContaining([expect.objectContaining({
                     event: expect.objectContaining({ identity: eventRef }),
                 })]));
             });
             expect(network.requests.some(request => request.targetId === (monitoringMachineId ?? 'editor-controller'))).toBe(true);
             expect(network.requests.some(request => request.targetId === 'offline-machine')).toBe(false);
-        } finally { await hook.unmount(); }
+        } finally { await screen.unmount(); }
     });
 
     it('offers only Actions admitted by the Account discovery read', async () => {

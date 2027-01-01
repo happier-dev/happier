@@ -1,8 +1,7 @@
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { WorkspaceSyncTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -43,17 +42,20 @@ describe('W66-PKGS-SDK-MCP-P5 CLI API & MCP cost contracts', () => {
     parseSpy.mockRestore();
 
     // TextEncoder/TextDecoder reuse across continuation frames
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
+    // The stored seed is read for every frame. Made once here, so deriving the fixture isn't counted as the codec's work.
+    const storedSeed = installationXWingSeedFixture(keys.publicKey);
+    vi.mocked(installationStore.readOrCreateInstallationXWingSeed).mockImplementation(async () => storedSeed.slice());
     const destination = {
       machineId: 'target',
       installationId: 'installation',
-      installationPublicKey: encodeBase64(keys.publicKey, 'base64url'),
+      installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url'),
     };
     const installation = {
       version: 1 as const,
       installationId: 'installation',
       createdAt: 1,
-      publicKey: destination.installationPublicKey,
+      publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'),
       privateKey: encodeBase64(keys.secretKey, 'base64url'),
     };
     const routing = WorkspaceSyncTargetRoutingV1Schema.parse({

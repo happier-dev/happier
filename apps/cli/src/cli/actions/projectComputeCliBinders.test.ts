@@ -298,32 +298,23 @@ describe('Project compute CLI binders', () => {
       expect((jsonSchema.required as string[] | undefined) ?? [], toolName).not.toContain('workspace');
     }
 
-    const prevActionsSettingsEnv = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    let nativeTools: ReturnType<typeof resolveSessionNativeToolDescriptors>;
-    try {
-      nativeTools = resolveSessionNativeToolDescriptors({
-        accountSettings: {
-          actionsSettingsV1: {
-            v: 1,
-            actions: {
-              'projects.script.run': { toolExposureModes: { agent: 'direct' } },
-              'projects.compute.exec': { toolExposureModes: { agent: 'direct' } },
-            },
+    const nativeTools = resolveSessionNativeToolDescriptors({
+      accountSettings: {
+        actionsSettingsV1: {
+          v: 1,
+          actions: {
+            'projects.script.run': { toolExposureModes: { agent: 'direct' } },
+            'projects.compute.exec': { toolExposureModes: { agent: 'direct' } },
           },
         },
-        isServerFeatureEnabled: () => true,
-        sessionId: 'session-1',
-        sessionMachineId: workspace.machineId,
-        sessionRootPath: workspace.rootPath,
-        sessionWorkspace: workspace,
-        memoryRecallGuidanceEnabled: false,
-      });
-    } finally {
-      if (prevActionsSettingsEnv !== undefined) {
-        process.env.HAPPIER_ACTIONS_SETTINGS_V1 = prevActionsSettingsEnv;
-      }
-    }
+      },
+      isServerFeatureEnabled: () => true,
+      sessionId: 'session-1',
+      sessionMachineId: workspace.machineId,
+      sessionRootPath: workspace.rootPath,
+      sessionWorkspace: workspace,
+      memoryRecallGuidanceEnabled: false,
+    });
     for (const toolName of ['projects_script_run', 'projects_compute_exec'] as const) {
       const descriptor = nativeTools.find((entry) => entry.name === toolName);
       expect(descriptor, toolName).toBeDefined();

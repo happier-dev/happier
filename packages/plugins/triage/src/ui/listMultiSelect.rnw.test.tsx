@@ -217,6 +217,7 @@ function createHarness(options: Readonly<{
     const lifecycle: string[] = [];
     const composerTransactions: unknown[] = [];
     const spawnInputs: unknown[] = [];
+    const createdFolders: unknown[] = [];
     const sentInputs: unknown[] = [];
     const diagnostics: PluginDiagnosticData[] = [];
     const sessionLinkQueries: Parameters<typeof collections.sessionLinks.query>[0][] = [];
@@ -482,6 +483,13 @@ function createHarness(options: Readonly<{
         if (action === 'session.spawn_new' || action === 'session.message.send' || action === 'session.open') {
             return await executeSessionAction(action, request.input as never);
         }
+        if (action === 'session.folders.create') {
+            createdFolders.push(request.input);
+            return { folder: {
+                folderId: 'selection-folder', project: null, parentId: null, sortKey: null,
+                displayState: { status: 'available', value: { name: 'Selection folder', icon: null } },
+            } };
+        }
         if (action === 'projects.list') {
             projectsSignal = request.signal;
             if (options.deferProjectsRead === true) {
@@ -524,6 +532,7 @@ function createHarness(options: Readonly<{
         lifecycle,
         composerTransactions,
         spawnInputs,
+        createdFolders,
         sentInputs,
         diagnostics,
         newSessionSeedResult: options.newSessionSeedResult,
@@ -592,8 +601,11 @@ async function mountShell(
             surface: surfaceWithDataClient,
             surfaceContext: createSurfaceContextFixture(
                 options.sourceContributions === 'absent'
-                    ? {}
-                    : { targetedContributions: SOURCE_TARGETED_CONTRIBUTIONS },
+                    ? { accountScope: { serverId: 'server-a', accountId: 'account-a' } }
+                    : {
+                        accountScope: { serverId: 'server-a', accountId: 'account-a' },
+                        targetedContributions: SOURCE_TARGETED_CONTRIBUTIONS,
+                    },
             ),
             adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, ...(options.overlays === undefined ? {} : { overlays: options.overlays }) }),
             handlers: {
@@ -762,6 +774,13 @@ async function chooseRow(label: string): Promise<void> {
  * selection never pushes an inline list of buttons into the rows. Read the way a reader does: open the menu, read
  * its radio rows, close it again.
  */
+/** With several entries chosen the bar asks who looks after them; attaching waits under its ⋯. */
+async function attachChosen(shell: PluginUiTestkit): Promise<void> {
+    const more = document.querySelector<HTMLElement>('[data-testid="triage-bulk-action-bar"] [aria-label="More actions"]')!;
+    await act(async () => { more.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); });
+    await act(async () => { await shell.press(await shell.getByRole('menuitem', { name: 'Attach to New Session' })); });
+}
+
 async function offeredBulkActionLabels(shell: PluginUiTestkit): Promise<readonly string[]> {
     await openToolbarMenu(shell, 'Action');
     const rows = await shell.getAllByRole('menuitemradio');
@@ -1073,7 +1092,7 @@ describe('selecting several PRs & Issues rows', () => {
         expect(locations.slice(before)).toEqual([]);
     });
 
-    it('offers direct destinations only after selecting an action with an instruction', async () => {
+    it('offers direct destinations at once, and not for an action without an instruction', async () => {
         // Anti-dormancy: the bar, the action catalog it reads and the bulk
         // executor behind it are reachable from the mounted list, not just
         // present in the tree. Before this they were built and consumed by
@@ -1094,17 +1113,19 @@ describe('selecting several PRs & Issues rows', () => {
         await chooseRow('Replace the duplicated normalizer');
 
         expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).not.toBeNull();
+        // Before anything is chosen the bar stands on an action that works on the entry, so every way to begin is there.
+        const missing = 'This action needs an instruction before it can start work.';
+        expect(document.querySelector('[data-testid="triage-bulk-oneSessionForAllEntries"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="triage-bulk-oneSessionPerEntry"]')).not.toBeNull();
+        expect(document.body.textContent).not.toContain(missing);
+
         // Ask deliberately opens an editable Composer without inventing a task
         // instruction. It can attach the selection, but it cannot direct-send
-        // an empty task into one or several Sessions.
+        // an empty task into one or several Sessions. Choosing it says why two buttons are gone.
+        await chooseBulkAction(shell, 'Ask');
         expect(document.querySelector('[data-testid="triage-bulk-oneSessionForAllEntries"]')).toBeNull();
         expect(document.querySelector('[data-testid="triage-bulk-oneSessionPerEntry"]')).toBeNull();
         expect(document.querySelector('[data-testid="triage-bulk-attachAllToNewSession"]')).not.toBeNull();
-
-        // Nobody chose Ask yet, so its missing instruction is no news; choosing it says why two buttons are gone.
-        const missing = 'This action needs an instruction before it can start work.';
-        expect(document.body.textContent).not.toContain(missing);
-        await chooseBulkAction(shell, 'Ask');
         expect(document.body.textContent).toContain(missing);
 
         // Fix owns a shipped fallback instruction, so choosing it makes both
@@ -1156,7 +1177,7 @@ describe('selecting several PRs & Issues rows', () => {
 
         expect(document.querySelector('[data-testid="triage-bulk-oneSessionForAllEntries"]')).not.toBeNull();
         expect(document.querySelector('[data-testid="triage-bulk-oneSessionPerEntry"]')).not.toBeNull();
-        expect(document.querySelector('[data-testid="triage-bulk-attachAllToNewSession"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="triage-bulk-action-bar"] [aria-label="More actions"]')).not.toBeNull();
     });
 
     it('offers only the configured actions the selected subjects are offered', async () => {
@@ -1310,14 +1331,12 @@ describe('selecting several PRs & Issues rows', () => {
 
     it('hands every selected entry to the host-owned New Session seed', async () => {
         const harness = createHarness();
-        const { shell, locations } = await mountShell(harness);
+        const { shell, locations } = await mountShell(harness, { overlays: true });
 
         await chooseRow('Replace the duplicated normalizer');
         await chooseRow('Extract the selection reducer');
 
-        await act(async () => {
-            await shell.press(await shell.getByRole('button', { name: 'Attach to New Session' }));
-        });
+        await attachChosen(shell);
         await settle();
 
         // The plugin asks the host once; it does not create a Session, a link
@@ -1358,12 +1377,10 @@ describe('selecting several PRs & Issues rows', () => {
                 checkout: 'create_worktree',
             }],
         });
-        const { shell } = await mountShell(harness);
+        const { shell } = await mountShell(harness, { overlays: true });
         await chooseRow('Replace the duplicated normalizer');
         await chooseRow('Extract the selection reducer');
-        await act(async () => {
-            await shell.press(await shell.getByRole('button', { name: 'Attach to New Session' }));
-        });
+        await attachChosen(shell);
         await settle();
 
         expect(harness.newSessionSeeds).toHaveLength(1);
@@ -1439,9 +1456,7 @@ describe('selecting several PRs & Issues rows', () => {
         await settle();
 
         await chooseRow('Replace the duplicated normalizer');
-        await act(async () => {
-            await shell.press(await shell.getByRole('button', { name: 'Attach to New Session' }));
-        });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Attach to New Session' })); });
         await act(async () => { await vi.waitFor(() => {
             expect(harness.newSessionSeeds, document.body.textContent ?? '').toHaveLength(1);
         }); });
@@ -1463,10 +1478,10 @@ describe('selecting several PRs & Issues rows', () => {
         const harness = createHarness({
             newSessionSeedResult: new PluginError({ code: 'target_unavailable', details: { requestId: 'bulk-seed-request' } }),
         });
-        const { shell } = await mountShell(harness);
+        const { shell } = await mountShell(harness, { overlays: true });
         await chooseRow('Replace the duplicated normalizer');
         await chooseRow('Extract the selection reducer');
-        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Attach to New Session' })); });
+        await attachChosen(shell);
         await settle();
         expect(harness.newSessionSeeds).toHaveLength(1);
         const details = await shell.queryByRole('button', { name: 'Details' });
@@ -1527,6 +1542,30 @@ describe('selecting several PRs & Issues rows', () => {
         ]);
         expect(harness.composerTransactions).toEqual([]);
         expect(harness.wasRetired).toBe(true);
+    });
+
+    it('opens one coordinator for the exact selection with the default Ask action', async () => {
+        const harness = createHarness();
+        const { shell } = await mountShell(harness);
+
+        await chooseRow('Replace the duplicated normalizer');
+        await chooseRow('Extract the selection reducer');
+        await act(async () => {
+            await shell.press(await shell.getByRole('button', { name: 'Let an agent organise it' }));
+        });
+
+        await expect.poll(() => harness.lifecycle.at(-1), { message: document.body.textContent ?? '' }).toBe('session.open');
+        expect(harness.spawnInputs).toEqual([expect.objectContaining({
+            roleId: 'orchestrator',
+            initialTriggers: [expect.objectContaining({
+                target: { kind: 'inline', definition: expect.objectContaining({ version: 1 }) },
+            })],
+        })]);
+        expect(harness.createdFolders).toEqual([]);
+        expect(harness.sentInputs).toMatchObject([{ attachments: [
+            { value: { value: { entryRef: { entryId: '17' } } } },
+            { value: { value: { entryRef: { entryId: '18' } } } },
+        ] }]);
     });
 
     it('omits incompatible formal-review bulk destinations with an announced reason', async () => {
@@ -1607,9 +1646,13 @@ describe('selecting several PRs & Issues rows', () => {
         });
         await settle();
 
-        expect(harness.lifecycle.filter((step) => step === 'session.spawn_new')).toHaveLength(2);
+        expect(harness.lifecycle.filter((step) => step === 'session.spawn_new'), document.body.textContent ?? '').toHaveLength(2);
         expect(harness.lifecycle.filter((step) => step === 'session.message.send')).toHaveLength(2);
-        expect(harness.spawnInputs).toHaveLength(2);
+        expect(harness.createdFolders).toEqual([{ name: 'Replace the duplicated normalizer +1' }]);
+        expect(harness.spawnInputs).toMatchObject([
+            { organizationPlacement: { sectionId: 'selection-folder' } },
+            { organizationPlacement: { sectionId: 'selection-folder' } },
+        ]);
         expect(harness.sentInputs).toMatchObject([
             {
                 message: 'Investigate the selected entries.',
@@ -1625,8 +1668,11 @@ describe('selecting several PRs & Issues rows', () => {
         expect(document.body.textContent).not.toMatch(/unconfirmed|not started|could not be used/u);
     });
 
-    it('names the one Session a selection started and opens it from there', async () => {
-        const harness = createHarness({ actions: { v: 1, actions: [{
+    it('names the one Session a selection started, shows its agent on the row and opens it from there', async () => {
+        const harness = createHarness({ sessionStates: { 'session-1': {
+            sessionId: 'session-1', lifecycle: 'active', runtime: 'working', operational: 'working', pendingPermissions: [],
+            workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+        } }, actions: { v: 1, actions: [{
             actionId: 'send-each', label: 'Send each', enabled: true, appliesTo: ['pullRequest'], profileId: null,
             workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: 'prompt-1', delivery: 'send' },
         }] } });
@@ -1636,6 +1682,10 @@ describe('selecting several PRs & Issues rows', () => {
         await settle();
 
         expect(document.body.textContent).toContain('Started · Replace the duplicated normalizer');
+        await vi.waitFor(async () => {
+            await act(async () => { await Promise.resolve(); });
+            expect(document.body.textContent).toContain('With an agent');
+        });
         expect(harness.lifecycle).not.toContain('session.open');
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Open' })); });
         await settle();
@@ -1696,6 +1746,8 @@ describe('selecting several PRs & Issues rows', () => {
         expect(harness.spawnInputs).toHaveLength(3);
         expect((harness.spawnInputs[2] as { creationKey: string }).creationKey).toBe(unfinishedCreationKey);
         expect((harness.spawnInputs[2] as { creationKey: string }).creationKey).not.toBe(firstCreationKey);
+        expect(harness.createdFolders).toHaveLength(1);
+        expect(harness.spawnInputs[2]).toMatchObject({ organizationPlacement: { sectionId: 'selection-folder' } });
         expect(document.body.textContent).toContain('2 started');
         expect(document.body.textContent).not.toMatch(/unconfirmed|not started|could not be used/u);
         if (caller === 'agent') {

@@ -1164,7 +1164,7 @@ describe('Store → My listings', () => {
   it('edits gallery, cover and category metadata via store.listing.update_metadata without creating a version', async () => {
     const first = 'a'.repeat(64);
     const second = 'b'.repeat(64);
-    const publisherListings = [listing({ galleryKeys: [first, second], cover: first })];
+    const publisherListings = [listing({ galleryKeys: [first, second], cover: first, category: 'editorial-systems' })];
     const { screen, writes } = await open('warm-paper', false, undefined, publisherListings);
     try {
       await vi.waitFor(
@@ -1175,7 +1175,21 @@ describe('Store → My listings', () => {
       const galleryLabel = t('capabilities.store.community.publish.galleryLabel');
       expect(screen.getTextContent().split(galleryLabel).length - 1).toBe(1);
       await screen.pressByTestIdAsync('store.mine.details.edit.category');
-      screen.changeTextByTestId('store.mine.details.category', 'editorial-systems');
+      // Words of the publisher's own stay the choice, and no change, until another category is picked.
+      const box = () => screen.findByTestId('store.mine.details.category.trigger')?.props.accessibilityLabel;
+      expect(box()).toContain('editorial-systems');
+      const pick = async (id: string) => {
+        await screen.pressByTestIdAsync('store.mine.details.category.trigger');
+        await vi.waitFor(() => expect(screen.findAllHostsByTestId(`store.mine.details.category:${id}`).length).toBeGreaterThan(0));
+        await screen.pressByTestIdAsync(`store.mine.details.category:${id}`);
+      };
+      await pick('designSystem');
+      await vi.waitFor(() => expect(box()).toContain(t('capabilities.store.kinds.designSystem.title')));
+      expect(screen.findByTestId('store.mine.details.save')?.props.disabled).toBe(false);
+      await pick('listed');
+      await vi.waitFor(() => expect(box()).toContain('editorial-systems'));
+      expect(screen.findByTestId('store.mine.details.save')?.props.disabled).toBe(true);
+      await pick('designSystem');
       await screen.pressByTestIdAsync('store.mine.details.edit.gallery');
       expect(screen.getTextContent().split(galleryLabel).length - 1).toBe(1);
       expect(galleryImageAction(screen, second, 'move-earlier')).not.toBeNull();
@@ -1195,7 +1209,7 @@ describe('Store → My listings', () => {
       expect(writes[0]!.method).toBe('PATCH');
       expect(writes[0]!.path).toBe('/v1/community-index/listings/warm-paper');
       expect(writes[0]!.body).toEqual({
-        category: 'editorial-systems',
+        category: 'Design system',
         cover: second,
         galleryKeys: [second, first],
         expectedGalleryKeys: [first, second],

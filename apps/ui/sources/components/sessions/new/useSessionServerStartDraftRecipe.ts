@@ -1,8 +1,4 @@
 import * as React from 'react';
-import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -10,16 +6,18 @@ import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/b
 import type { WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
 
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useSessionStartMachineReadiness } from './useSessionStartMachineReadiness';
 import { useSessionPlacementCandidateRows } from './useSessionPlacementCandidateRows';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
-import { findSessionAuthoringAgentTargetOption, type SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
+import { findSessionAuthoringAgentTargetOption, type SessionAuthoringFieldId, type ShownTeamAccount } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { useNewSessionOrganizationPlacement } from '@/components/sessions/new/organization/useNewSessionOrganizationPlacement';
 import {
     buildSessionFolderSelectionOptions,
 } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsolationStatus';
 import { hasUnresolvedRequesterDirectories, resolveDefaultDirectoryForMachine } from '@/utils/sessions/machineDefaultDirectory';
 import { useStableRecentPathsForMachine } from '@/utils/sessions/useStableRecentPathsForMachine';
@@ -66,6 +64,8 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     seed: SessionServerStartDraftSeed;
     target: SessionServerStartDraftTarget;
     requireWorkspaceWriteDenial?: boolean;
+    /** Present where the recipe starts a participant of a Discussion. */
+    accountLifetime?: ServerAccountScopeLifetime;
 }>) {
     const existingDraft = props.seed.existingDraft;
     const seededDirectoryIntent = props.seed.directoryIntent
@@ -85,15 +85,8 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     const selectedTarget = React.useMemo(() => selectedPlacementCandidate ? {
         serverId: selectedPlacementCandidate.serverId, machineId: selectedPlacementCandidate.machineId,
     } : props.target, [props.target, selectedPlacementCandidate]);
-    const { binding } = useServerCredentialAccountScopeBinding(selectedTarget.serverId);
-    const accountScope = binding?.isCurrent() ? binding.scope : null;
-    useMachineReachabilityRevision(accountScope !== null, accountScope ?? undefined, selectedTarget.machineId);
-    const machine = useServerScopedMachine(selectedTarget.serverId, selectedTarget.machineId);
-    const machineReady = resolveMachineSpawnReadiness({
-        machine,
-        selectedMachineId: selectedTarget.machineId,
-        scope: selectActiveServerAccountScopeForServer(accountScope, selectedTarget.serverId),
-    }).status === 'ready';
+    const { machine, readiness } = useSessionStartMachineReadiness(selectedTarget.serverId, selectedTarget.machineId);
+    const machineReady = readiness.status === 'ready';
     const [directoryChoice, setDirectoryChoice] = React.useState<SessionDirectoryIntentV1>();
     const ownIsolation = useMachineOwnIsolationStatus({
         machineId: selectedTarget.machineId, machine, serverId: selectedTarget.serverId,
@@ -167,17 +160,27 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     const primaryTeamId = existingDraft?.primaryTeamId ?? null;
     const access = existingDraft?.initialAccess;
     const projectContext = existingDraft?.projectContext;
+    // An encrypted Account's participant runs without its sign-in on another person's computer, which can't look the default up.
+    const teamAccountGoesAlong = useAccountEncryptionMode({
+        enabled: props.accountLifetime !== undefined && machine?.isShared === true, binding: props.accountLifetime,
+    }) === 'e2ee';
+    const [teamAccount, setTeamAccount] = React.useState<ShownTeamAccount | null>(null);
     const connectedServices = React.useMemo(() => ({ ...catalogFacts.connectedServices,
-        sessionDefaults: { primaryTeamId, access, projectContext } }), [access, catalogFacts.connectedServices, primaryTeamId, projectContext]);
+        sessionDefaults: { primaryTeamId, access, projectContext, ...(teamAccountGoesAlong ? { onTeamAccount: setTeamAccount } : {}) } }),
+    [access, catalogFacts.connectedServices, primaryTeamId, projectContext, teamAccountGoesAlong]);
     const defaultAgentPending = !existingDraft && !selection.agentTarget && !initialAgentTarget && machineReady
         && (agentReadiness === 'idle' || agentReadiness === 'loading');
     const facts = React.useMemo(() => ({ ...catalogFacts, connectedServices, ...(defaultAgentPending ? { defaultAgentPending } : {}) }),
         [catalogFacts, connectedServices, defaultAgentPending]);
     const changeFields = React.useCallback((fields: Partial<RecipeSelection>) => {
         setError(false);
-        setSelection((current) => ({ ...current, ...fields }));
+        setSelection((current) => ({ ...current,
+            // An account is chosen for its Agent. Kept past another Agent, that computer would be asked for one nobody brings.
+            ...(teamAccountGoesAlong && fields.agentTarget && current.agentTarget
+                && !backendTargetKeysMatch(fields.agentTarget, current.agentTarget) ? { connectedServices: undefined } : {}),
+            ...fields }));
         setEdited((current) => new Set([...current, ...(Object.keys(fields) as (keyof RecipeSelection)[])]));
-    }, []);
+    }, [teamAccountGoesAlong]);
     const changeField = React.useCallback((field: SessionAuthoringFieldId, value: unknown) => {
         changeFields({ [field]: value } as Partial<WorkflowSessionAuthoringSelection>);
     }, [changeFields]);
@@ -209,7 +212,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         // This surface only authors a recipe. Keeping an unchanged placement does
         // not invoke the feature-gated Session creation path.
         && (organization.valid || !organizationScopeEdited)
-        && (directory.length > 0 || directoryIntent?.kind === 'managed');
+        && (directory.length > 0 || directoryIntent != null && directoryIntent.kind !== 'path');
     const resolveDraft = React.useCallback((): SessionServerStartSpawnDraftV1 | null => {
         const agentTarget = selection.agentTarget;
         if (!agentTarget || !directoryIntent || !canSubmit) return null;
@@ -252,6 +255,9 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
             });
             // Only what the reader changed is written; every other recipe field is kept as authored.
             const changed = (field: keyof RecipeSelection) => !existingDraft || edited.has(field);
+            const carriedTeamAccount = teamAccountGoesAlong ? teamAccount : null;
+            const carriedTeamBindings = [...selection.teamCredentialBindings?.filter(({ slot }) => slot.kind === 'provider_model') ?? [],
+                ...carriedTeamAccount?.teamCredentialBindings ?? []];
             return applySessionServerStartSpawnDraftEdits({
                 draft,
                 edits: {
@@ -260,12 +266,14 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
                     directory: directoryIntent,
                     permissionMode,
                     ...(changed('modelSelection') ? { modelSelection: selection.modelSelection ?? undefined } : {}),
-                    ...(changed('teamCredentialBindings') ? { teamCredentialBindings: selection.teamCredentialBindings } : {}),
+                    ...(teamAccountGoesAlong ? { teamCredentialBindings: carriedTeamBindings.length ? carriedTeamBindings : undefined }
+                        : changed('teamCredentialBindings') ? { teamCredentialBindings: selection.teamCredentialBindings } : {}),
                     ...(changed('profileId') ? { profileId: selection.profileId ?? undefined } : {}),
                     ...(changed('approvalProfileId') ? { approvalProfileId: selection.approvalProfileId } : {}),
                     ...(changed('acpSessionModeId') ? { agentModeId: selection.acpSessionModeId ?? undefined } : {}),
                     ...(changed('capabilitySelection') ? { capabilitySelection: selection.capabilitySelection ?? undefined } : {}),
-                    ...(changed('connectedServices') ? { connectedServices: selection.connectedServices ?? undefined } : {}),
+                    ...(teamAccountGoesAlong || changed('connectedServices')
+                        ? { connectedServices: carriedTeamAccount?.connectedServices ?? selection.connectedServices ?? undefined } : {}),
                     ...(changed('allowedTools') ? { allowedTools: selection.allowedTools } : {}),
                     ...(changed('unlistedTools') ? { unlistedTools: selection.unlistedTools } : {}),
                     ...(edited.has('sessionConfigOptionOverrides') ? {
@@ -279,7 +287,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
             setError(true);
             return null;
         }
-    }, [canSubmit, directory, directoryIntent, edited, existingDraft, organization.placement, props, selectedTarget, selection]);
+    }, [canSubmit, directory, directoryIntent, edited, existingDraft, organization.placement, props, selectedTarget, selection, teamAccount, teamAccountGoesAlong]);
     // The candidate this draft names stays drawn even when its Machine is no longer a launch choice.
     const placementRows = useSessionPlacementCandidateRows(props.seed.candidates, directoryCandidateIndex < 0 ? undefined : directoryCandidateIndex);
     return { canSubmit, resolveDraft, selectedTarget, machineReady, machine, directory, directoryIntent,

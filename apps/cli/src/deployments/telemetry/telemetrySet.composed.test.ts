@@ -1,3 +1,6 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -29,8 +32,6 @@ import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallati
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
-import tweetnacl from 'tweetnacl';
 import { createDaemonDeploymentActionDeps } from '../createDaemonDeploymentActionDeps';
 
 afterEach(() => vi.restoreAllMocks());
@@ -55,7 +56,7 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
         const artifactStore = createCredentialedAccountArtifactStore(credentials);
         const identity = await fixture.inHome(() => readOrCreateInstallationIdentity());
         const identityXWingPublicKey = await fixture.inHome(() => readInstallationXWingPublicKey(identity));
-        const target = { machineId: 'target', installationId: identity.installationId, publicKey: identity.publicKey,
+        const target = { machineId: 'target', installationId: identity.installationId, mlDsa65PublicKey: readInstallationMlDsa65PublicKey(identity),
             xWingPublicKey: identityXWingPublicKey };
         const targetInstallation = account && publishedMachineInstallationRow({
             installation: target, owner: { accountId, displayName: 'Owner' },
@@ -93,11 +94,13 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
         const deniedLinkReads: string[] = [];
         const writes: Record<string, unknown>[] = [];
         const collectorKeys = new Map([
-            ['target', decodeBase64(identity.publicKey, 'base64url')],
-            ['other', tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2)).publicKey],
+            ['target', decodeBase64(readInstallationMlDsa65PublicKey(identity), 'base64url')],
+            ['other', installationKeyPairFixture(new Uint8Array(32).fill(2)).publicKey],
         ]);
+        const collectorXWingKey = (machineId: string) => machineId === 'target'
+            ? decodeBase64(identityXWingPublicKey, 'base64url') : installationXWingPublicKeyFixture(collectorKeys.get(machineId)!);
         const pinOf = (machineId: string) => ({ machineId,
-            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(collectorKeys.get(machineId)!) });
+            ...computeMachineInstallationKeyFingerprintsV1({ installationMlDsa65PublicKey: collectorKeys.get(machineId)!, installationXWingPublicKey: collectorXWingKey(machineId) }) });
         const persistedContent = async (write: Record<string, unknown>) => {
             const id = String(write.contentArtifactId);
             expect(rows.get(id)?.encryptionMode).toBe(mode);
@@ -121,14 +124,16 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
                 } : {}) } };
             if (path.startsWith('/v1/machines/')) {
                 const machineId = path.split('/').at(-1)!;
-                const installationPublicKey = encodeBase64(collectorKeys.get(machineId)!, 'base64url');
+                const installationMlDsa65PublicKey = encodeBase64(collectorKeys.get(machineId)!, 'base64url');
                 return { status: 200, data: { machine: { id: machineId, active: true, kind: 'persistent',
                     installationId: identity.installationId, revokedAt: null, replacedByMachineId: null,
-                    installationPublicKey, storageMode: mode, dataEncryptionKey: mode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER : null,
+                    installationMlDsa65PublicKey, installationXWingPublicKey: encodeBase64(collectorXWingKey(machineId), 'base64url'), storageMode: mode, dataEncryptionKey: mode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER : null,
                     metadataVersion: 1, daemonStateVersion: 0,
                     daemonState: machineCodec.encodeStored(MachinePublishedDaemonStateV1Schema.parse({ status: 'running' })),
                     metadata: machineCodec.encodeStored({ host: 'collector', homeDir: '/home/collector', platform: 'linux',
-                        happyCliVersion: 'test', happyHomeDir: '/home/collector/.happier', installationPublicKey,
+                        happyCliVersion: 'test', happyHomeDir: '/home/collector/.happier',
+                        installationKeyFingerprint: pinOf(machineId).installationKeyFingerprint,
+                        installationXWingKeyFingerprint: pinOf(machineId).installationXWingKeyFingerprint,
                         rolesV1: { active: roleOn ? ['happier.telemetry/telemetry'] : [] } }) } } };
             }
             const id = decodeURIComponent(path.split('/').at(-1)!);
@@ -181,9 +186,9 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
             return originalRequest(request);
         });
         await seedEnvironment(current.content);
-        const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
+        const operation = fixture.inHome(() => createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-                scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)), settingsSecretsReadKeys: [] }, isCurrent: async () => true });
+                scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] }, isCurrent: async () => true }));
         const requester = selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'home', hostAccountAutomation: {
             accountId: 'account-cli-fixture', custodianAccountId: 'account-cli-fixture', machineId: 'target', installationId: identity.installationId } });
         const deps = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl: fixture.origin,

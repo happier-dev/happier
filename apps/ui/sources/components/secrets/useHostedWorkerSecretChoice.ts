@@ -29,6 +29,10 @@ export type HostedWorkerSecretChoicesRead =
   | Readonly<{ status: 'ready'; choices: readonly (HostedWorkerSecretChoice & Readonly<{ linked?: boolean }>)[] }>
   | Readonly<{ status: 'failed'; code: string }>;
 
+function pinOf({ resourceId, revision, teamCredentialResourceId }: HostedWorkerSecretChoice) {
+  return { resourceId, resourceRevision: revision, ...(teamCredentialResourceId ? { teamCredentialResourceId } : {}) };
+}
+
 function readErrorCode(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && code ? code : 'unknown_error';
@@ -129,12 +133,14 @@ export function useHostedWorkerSecretChoice(
     lifetime: ServerAccountScopeLifetime;
     consent: HostedWorkerSecretConsentV1;
     value: HostedWorkerSecretPinV1 | null;
-    onChange: (next: HostedWorkerSecretPinV1) => void;
+    onChange: (next: HostedWorkerSecretPinV1 & Pick<HostedWorkerSecretChoice, 'teamCredentialResourceId'>) => void;
     discloseSessionEncryption?: true;
     account?: QualifiedConnectedAccountRef;
+    /** The Team this choice is for: a key already shared with it is chosen together with that share. */
+    teamId?: string;
   }>,
 ) {
-  const { lifetime, onChange, value } = props;
+  const { lifetime, onChange, teamId, value } = props;
   const { service, purpose } = props.consent;
   const accountKey = props.account ? JSON.stringify([props.account.service.pluginId, props.account.service.localId, props.account.accountId]) : null;
   const account = React.useMemo(() => props.account ?? null, [accountKey]);
@@ -150,7 +156,7 @@ export function useHostedWorkerSecretChoice(
     setRead({ status: 'loading' });
     (account
       ? readHostedWorkerAccountSecretChoices(lifetime.scope, purpose, account, controller.signal)
-      : readHostedWorkerSecretChoices(lifetime.scope, { service, purpose }, controller.signal)
+      : readHostedWorkerSecretChoices(lifetime.scope, { service, purpose }, controller.signal, teamId)
     ).then(
       (result) => {
         if (controller.signal.aborted || !lifetime.isCurrent()) return;
@@ -166,16 +172,12 @@ export function useHostedWorkerSecretChoice(
       },
     );
     return () => controller.abort();
-  }, [account, lifetime, purpose, readCount, service]);
+  }, [account, lifetime, purpose, readCount, service, teamId]);
   const choices = read.status === 'ready' ? read.choices : null;
   // The only consented token is chosen for the person, as the connection chooser does for its only account.
   const sole = !account && choices?.length === 1 ? choices[0]! : null;
   React.useEffect(() => {
-    if (value === null && sole)
-      onChange({
-        resourceId: sole.resourceId,
-        resourceRevision: sole.revision,
-      });
+    if (value === null && sole) onChange(pinOf(sole));
   }, [value, sole, onChange]);
 
   // The disclosure names the Home that reads the token; a Home without a hosted offer is the person's own server.
@@ -206,12 +208,7 @@ export function useHostedWorkerSecretChoice(
 
   const retry = React.useCallback(() => setReadCount((count) => count + 1), []);
   const choose = React.useCallback(
-    (choice: HostedWorkerSecretChoice) => {
-      onChange({
-        resourceId: choice.resourceId,
-        resourceRevision: choice.revision,
-      });
-    },
+    (choice: HostedWorkerSecretChoice) => onChange(pinOf(choice)),
     [onChange],
   );
 

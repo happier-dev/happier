@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { expect, it } from 'vitest';
 import fastify from 'fastify';
 import { Server, type Socket } from 'socket.io';
@@ -41,7 +42,7 @@ it.each(['unchanged', 'external-mcp', 'advanced-revision', 'account-mode-changed
   let bearerRevoked = false;
   let created!: (id: string) => void;
   const published = new Promise<string>(resolve => { created = resolve; });
-  const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_tunnel' } } });
+  const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_tunnel' } } });
   app.get('/v1/features', async () => features);
   app.get('/v1/features/authenticated', async () => features);
   app.get('/v1/account/encryption', async (request, reply) => {

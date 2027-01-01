@@ -30,18 +30,18 @@ function resolveSpawnAttemptDirectoryIntentIdentity(
     creationKey: string | undefined,
     machineHomeDir: string | null | undefined,
 ): unknown {
-    return directory.kind === 'managed'
-        ? { kind: 'managed', creationKey: creationKey ?? null }
+    return directory.kind !== 'path'
+        ? { kind: directory.kind, creationKey: creationKey ?? null }
         : resolveSpawnAttemptDirectoryIdentity(directory.path, machineHomeDir);
 }
 
 export function createSpawnAttemptKeyForSessionSpawnNewInput(
-    input: SessionSpawnNewTargetedAuthoringInputV2 & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose'>,
+    input: SessionSpawnNewTargetedAuthoringInputV2 & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose' | 'reviewHandover'>,
     machineHomeDir: string,
 ): string {
     // Only immutable authored fields enter custody identity; raw launch
     // environment values remain outside the digest.
-    const { useOwnAccountForPurpose, ...targeted } = input;
+    const { useOwnAccountForPurpose, reviewHandover, ...targeted } = input;
     const parsed = SessionSpawnNewTargetedAuthoringInputV2Schema.parse(targeted);
     const authoredImmutableIntent = {
         executionTarget: parsed.executionTarget,
@@ -61,6 +61,7 @@ export function createSpawnAttemptKeyForSessionSpawnNewInput(
         configuration: parsed.configuration ?? null,
         connectedServices: parsed.connectedServices ?? null,
         ...(useOwnAccountForPurpose ? { useOwnAccountForPurpose } : {}),
+        ...(reviewHandover ? { reviewHandover } : {}),
         capabilitySelection: parsed.capabilitySelection ?? null,
         transcriptStorage: parsed.transcriptStorage ?? null,
         terminal: parsed.terminal ?? null,

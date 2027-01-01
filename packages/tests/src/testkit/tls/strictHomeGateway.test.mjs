@@ -35,6 +35,22 @@ test('client certificates from two fixtures can be stored on one device', async 
   }
 }, 60_000);
 
+test('a P-384 fixture uses P-384 for every authority and certificate', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'home-gateway-pki-'));
+  try {
+    const { gatewayDirectory, identities, serverCaPath } = await createStrictHomeGatewayPki(directory, 'localhost', false, 'P-384');
+    const files = [serverCaPath, join(gatewayDirectory, 'server.pem'), join(gatewayDirectory, 'client-ca.pem'),
+      ...Object.values(identities).map(({ chainPath }) => chainPath)];
+    const certificates = (await Promise.all(files.map((file) => readFile(file, 'utf8'))))
+      .flatMap((text) => text.match(/-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/gu));
+    // Three authorities and servers, and five people of whom four carry their issuing authority.
+    expect(certificates.map((pem) => new X509Certificate(pem).publicKey.asymmetricKeyDetails.namedCurve))
+      .toEqual(Array(12).fill('secp384r1'));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);
+
 test.each(['nginx', 'caddy', 'traefik', 'nginx-legacy'])(
   '%s verifies the client chain, forwards its real format and carries a polling-to-WebSocket round trip',
   async (kind) => {

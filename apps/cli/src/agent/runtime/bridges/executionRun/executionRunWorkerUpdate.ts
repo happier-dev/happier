@@ -72,14 +72,11 @@ export function composeExecutionRunQuietWorkerUpdate(
     ...startedBy(run), ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: true };
 }
 
-/** A projection of canonical terminal Run state; no additional result or status owner. */
-export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminalEventId: string): RetainedExecutionRunWorkerUpdate | null {
-  if (!run.sessionId || run.status === 'running' || run.notifyParentOnCompletion === false) return null;
-  const origin = run.launch?.launchOrigin;
-  const launchedByParentSession = origin?.kind === 'session' && origin.sessionId === run.sessionId && !run.parentRunId;
-  // A side question asked beside the conversation is answered in its own panel.
-  if (launchedByParentSession && run.intent === 'side_question') return null;
-  if (!launchedByParentSession && !run.parentRunId && run.notifyParentOnCompletion !== true) return null;
+/** The answer used by the parent report and by Work's saved Task. */
+export function composeExecutionRunWorkerReport(
+  run: ExecutionRunState & { status: Exclude<ExecutionRunState['status'], 'running'> },
+  sessionId: string, launchedByParentSession = false,
+) {
   const failed = run.status === 'failed' || run.status === 'timeout';
   const failure = run.error;
   const failureCode = readSessionRuntimeIssueCode(failure?.code);
@@ -97,7 +94,7 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     ? parseDelegateOutputV1(run.structuredMeta.payload) : null;
   const delegateReport = delegateOutput?.workerReport;
   const candidate = delegateReport ?? SessionUpdatePostInputV1Schema.safeParse(run.latestToolResult).data;
-  const report = candidate && workerDeliverablesBelongToSessionV1(candidate.deliverables, run.sessionId) ? candidate : null;
+  const report = candidate && workerDeliverablesBelongToSessionV1(candidate.deliverables, sessionId) ? candidate : null;
   const deliverables = report?.deliverables;
   const summary = run.latestToolResult && typeof run.latestToolResult === 'object'
     && 'summary' in run.latestToolResult && typeof run.latestToolResult.summary === 'string'
@@ -121,8 +118,8 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     ...(error ? { error } : {}),
     ...(resumeHandle ? { resumeHandle } : {}),
   } : undefined;
-  const update = composeExecutionRunWorkerUpdateV1({
-    runId: run.runId, sessionId: run.sessionId, status: run.status,
+  return composeExecutionRunWorkerUpdateV1({
+    runId: run.runId, sessionId, status: run.status,
     ...(runtimeIssueV1 ? { runtimeIssueV1: projectWorkerRuntimeIssue(runtimeIssueV1) } : {}),
     ...(executionRunOutcome ? { executionRunOutcome } : {}),
     ...(run.effectiveEngine ? { engine: run.effectiveEngine } : {}),
@@ -133,8 +130,20 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     ...(result !== undefined && result.length > resultMaxLength ? { truncated: true } : {}),
     canInspect: run.retentionPolicy === 'resumable',
   });
+}
+
+/** A projection of canonical terminal Run state; no additional result or status owner. */
+export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminalEventId: string): RetainedExecutionRunWorkerUpdate | null {
+  if (!run.sessionId || run.status === 'running' || run.notifyParentOnCompletion === false) return null;
+  const origin = run.launch?.launchOrigin;
+  const launchedByParentSession = origin?.kind === 'session' && origin.sessionId === run.sessionId && !run.parentRunId;
+  // A side question asked beside the conversation is answered in its own panel.
+  if (launchedByParentSession && run.intent === 'side_question') return null;
+  if (!launchedByParentSession && !run.parentRunId && run.notifyParentOnCompletion !== true) return null;
+  const update = composeExecutionRunWorkerReport({ ...run, status: run.status }, run.sessionId, launchedByParentSession);
   const localId = deriveExecutionRunWorkerUpdateLocalId(terminalEventId);
-  const returnAuthority = startedBy(run);
+  const returnAuthority = { ...startedBy(run),
+    ...(run.finishedAtMs === undefined ? {} : { finishedAtMs: run.finishedAtMs }) };
   // Follow controls observation. An admitted starter owns the completion.
   if (launchedByParentSession || run.parentRunId) return { sessionId: run.sessionId, localId, update,
     ...returnAuthority, ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: true };

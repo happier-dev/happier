@@ -1,3 +1,7 @@
+import { BUNDLED_VOICE_HOME_COLD_RESUME_EFFECTIVE } from '@/voice/persistence/voiceConversationScopeMetadata';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { Platform } from 'react-native';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -67,6 +71,7 @@ import { readAdmittedVoiceSessionExecutionTarget } from '@/voice/session/voiceSe
 import {
   bindVoiceRuntimeAttemptBinding,
   createVoiceRuntimeAttemptBindingOwner,
+  readVoiceRuntimeAttemptBindingAccountLifetime,
   unbindVoiceRuntimeAttemptBindingIfOwned,
   voiceSessionBindingStore,
 } from '@/voice/binding/voiceConversationBindingStore';
@@ -136,6 +141,7 @@ import {
   runVoiceTranscriptHistoryCarrierOperation,
   VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG,
 } from '@/voice/persistence/voiceTranscriptHistorySession';
+import { isVoiceConversationSystemSessionMetadata, shouldRetireLegacyVoiceConversationSession } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import {
   ensureVoiceConversationSessionForVoiceHome,
@@ -172,6 +178,7 @@ import {
 } from '@/voice/runtime/agentRealtime/createAgentSessionRealtimeService';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
+  agentRealtimeVoiceBindingDeclined,
   resolveAgentRealtimeVoiceConversationBinding,
   type AgentRealtimeSessionAvailability,
   type AgentRealtimeVoiceBindingDeclineCode,
@@ -466,6 +473,7 @@ async function readAgentRealtimeSessionCandidacy(
   if (!reading.candidate) return Object.freeze({ available: false as const, code: reading.code });
   const expectedTarget = await resolveQualifiedAgentBackendTargetForMachine({
     machineId: reading.basis.machineId,
+    serverId: sessionAddress.serverId,
     agent,
     signal,
   });
@@ -482,10 +490,6 @@ async function readAgentRealtimeSessionCandidacy(
   return expectedTarget?.backendId === live.basis.backendId
     ? Object.freeze({ available: true as const, machineId: live.basis.machineId })
     : Object.freeze({ available: false as const, code: 'feature_unavailable' as const });
-}
-
-async function isCandidateAgentSession(sessionAddress: SessionAddress, agent: ContributionRef, signal?: AbortSignal): Promise<boolean> {
-  return (await readAgentRealtimeSessionCandidacy(sessionAddress, agent, signal)).available;
 }
 
 async function inspectAgentRealtimeSession(input: Readonly<{
@@ -521,10 +525,10 @@ async function inspectAgentRealtimeSession(input: Readonly<{
     const parsed = AgentSessionRealtimeInspectResultV1Schema.safeParse(raw);
     if (!parsed.success) return Object.freeze({ available: false as const, code: null });
     if (parsed.data.ok) return AGENT_REALTIME_SESSION_AVAILABLE;
-    const { reason, code } = parsed.data;
+    const { reason, code, failureCause } = parsed.data;
     const refusal = reason === 'feature_unavailable' && code === CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE
       ? code : reason ?? null;
-    return Object.freeze({ available: false as const, code: refusal });
+    return Object.freeze({ available: false as const, code: refusal, failureCause });
   } catch {
     input.signal.throwIfAborted();
     return isOffline() ? AGENT_REALTIME_SESSION_MACHINE_OFFLINE : Object.freeze({ available: false as const, code: null });
@@ -623,17 +627,34 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     drain !== undefined
     && retiringDirectMediaTranscriptDrains.has(drain as object)
   );
+  const isAvailableHistoryCarrier = (address: SessionAddress): boolean => {
+    const state = storage.getState();
+    const session = state.sessions[address.sessionId];
+    if (!session) return false;
+    const metadata = readVoiceSessionOwnerMetadataFromState(state, address);
+    if (isVoiceConversationSystemSessionMetadata(metadata)) {
+      return !shouldRetireLegacyVoiceConversationSession({ metadata });
+    }
+    return isVoiceTranscriptHistorySession({ active: session.active, metadata });
+  };
+  const captureCarrierAccount = async (serverId: string): Promise<ServerAccountScopeLifetime | null> => {
+    const active = captureActiveServerAccountScopeLifetime();
+    if (active && areServerProfileIdentifiersEquivalent(active.scope.serverId, serverId)) return active;
+    const bound = await resolveServerCredentialAccountScope(serverId);
+    return bound.kind === 'bound' ? captureServerCredentialAccountScopeLifetime(bound) : null;
+  };
   const bindCurrentDirectMediaConversation = (input: Readonly<{
     adapterId: string;
     controlSessionId: string;
     conversationSessionAddress: SessionAddress;
     targetSessionAddress: SessionAddress | null;
+    accountLifetime: ServerAccountScopeLifetime | null;
   }>) => {
     if (!generation.isCurrent()) {
       return Object.freeze({ conversationSessionId: input.conversationSessionAddress.sessionId });
     }
     const bindingOwnership =
-      createVoiceRuntimeAttemptBindingOwner() as BundledDirectMediaBindingOwnership;
+      createVoiceRuntimeAttemptBindingOwner(input.accountLifetime) as BundledDirectMediaBindingOwnership;
     bindVoiceRuntimeAttemptBinding({
       owner: bindingOwnership,
       binding: {
@@ -664,10 +685,10 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     });
     return Object.freeze(conversation);
   };
-  const canPersistProviderConversationState = (input: Readonly<{
+  const resolveProviderConversationAccountLifetime = (input: Readonly<{
     providerId: string;
     conversationSessionId: string;
-  }>): boolean => {
+  }>): ServerAccountScopeLifetime | null => {
     const binding = voiceSessionBindingStore.getState().getByConversationSessionId(
       input.conversationSessionId,
     );
@@ -675,8 +696,10 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       storage.getState().sessions[input.conversationSessionId]?.serverId,
       input.conversationSessionId,
     );
-    return binding?.adapterId === input.providerId
-      && areSessionAddressesEqual(binding.conversationSessionAddress, persistedSessionAddress);
+    if (binding?.adapterId !== input.providerId
+      || !areSessionAddressesEqual(binding.conversationSessionAddress, persistedSessionAddress)) return null;
+    const lifetime = readVoiceRuntimeAttemptBindingAccountLifetime(binding);
+    return lifetime?.isCurrent() ? lifetime : null;
   };
   const host: BundledRealtimeProviderRuntimeHost = Object.freeze({
     runtimeOccurrenceId: generation.runtimeLeaseId,
@@ -895,7 +918,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         beginSessionReply: deps.queueSessionReply && (address => {
           const settle = voiceHooks.onSessionReplyAwaited(address);
           if (!settle) return;
-          return result => settle(result.status === 'success' ? result.output : undefined);
+          return (result, replyTimeoutLocalId) => settle(result.status === 'success' ? result.output : undefined, replyTimeoutLocalId);
         }),
         resolveCurrentSessionAddress: async () => {
           const liveBinding = readBinding();
@@ -949,20 +972,18 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       const targetCarrierAddress = resolveVoiceExecutionRoot(requestedTargetSessionAddress);
       const { continuationSessionAddress } = input;
       const exactCarrierAddress = continuationSessionAddress ?? targetCarrierAddress;
-      if (continuationSessionAddress && (continuationSessionAddress.serverId !== getActiveServerAccountScope()?.serverId
-        || (targetCarrierAddress && !areSessionAddressesEqual(continuationSessionAddress, targetCarrierAddress)))) {
+      if (continuationSessionAddress && continuationSessionAddress.serverId !== getActiveServerAccountScope()?.serverId) {
         throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
       }
       const ownsCarrier = (address: SessionAddress): boolean => {
         if (exactCarrierAddress && !areSessionAddressesEqual(address, exactCarrierAddress)) return false;
-        if (targetCarrierAddress) return true;
-        const session = storage.getState().sessions[address.sessionId];
-        return isVoiceTranscriptHistorySession(session ? {
-          active: session.active,
-          metadata: readVoiceSessionOwnerMetadataFromState(storage.getState(), address),
-        } : null);
+        if (targetCarrierAddress && (!continuationSessionAddress || areSessionAddressesEqual(address, targetCarrierAddress))) return true;
+        return isAvailableHistoryCarrier(address);
       };
       const acquire = async () => {
+        const accountLifetime = exactCarrierAddress
+          ? await captureCarrierAccount(exactCarrierAddress.serverId)
+          : captureActiveServerAccountScopeLifetime();
         const existing = voiceSessionBindingStore.getState().getByControlSessionId(
           input.controlSessionId,
         );
@@ -990,6 +1011,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
               controlSessionId: input.controlSessionId,
               conversationSessionAddress: existing.conversationSessionAddress,
               targetSessionAddress: requestedTargetSessionAddress,
+              accountLifetime,
             });
           }
           const existingConversationSessionId = existing.conversationSessionId;
@@ -998,6 +1020,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             {
               forceRefresh: true,
               serverId: existing.conversationSessionAddress.serverId,
+              scopeCurrentness: accountLifetime?.isCurrent,
             },
           );
           if (
@@ -1010,6 +1033,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
               controlSessionId: input.controlSessionId,
               conversationSessionAddress: existing.conversationSessionAddress,
               targetSessionAddress: requestedTargetSessionAddress,
+              accountLifetime,
             });
           }
           if (continuationSessionAddress) throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
@@ -1025,6 +1049,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             const hydrated = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
               forceRefresh: true,
               serverId: exactCarrierAddress.serverId,
+              scopeCurrentness: accountLifetime?.isCurrent,
             });
             if (hydrated.kind !== 'available' || hydrated.sessionId !== sessionId || !ownsCarrier(exactCarrierAddress)) {
               if (continuationSessionAddress) throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
@@ -1072,6 +1097,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           controlSessionId: input.controlSessionId,
           conversationSessionAddress,
           targetSessionAddress: requestedTargetSessionAddress,
+          accountLifetime,
         });
       };
       return targetCarrierAddress
@@ -1128,26 +1154,14 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         adapterId,
       });
       if (!binding) return null;
-      if (
-        binding.lifetime === 'runtime_attempt'
-        && binding.targetSessionAddress === null
-      ) {
-        const session = storage.getState().sessions[binding.conversationSessionId] ?? null;
-        if (!isVoiceTranscriptHistorySession(session
-          ? {
-              active: session.active,
-              metadata: readVoiceSessionOwnerMetadataFromState(
-                storage.getState(),
-                binding.conversationSessionId,
-              ),
-            }
-          : null)) {
-          return null;
-        }
-      }
+      if (binding.lifetime === 'runtime_attempt'
+        && (binding.targetSessionAddress === null
+          || (binding.transcriptMode === 'synthetic'
+            && !areSessionAddressesEqual(binding.targetSessionAddress, binding.conversationSessionAddress)))
+        && !isAvailableHistoryCarrier(binding.conversationSessionAddress)) return null;
       return binding.conversationSessionId;
     },
-    canPersistProviderConversationState,
+    resolveProviderConversationAccountLifetime,
     async createAgentSessionRealtimeService(input: Readonly<{
       provider: ContributionRef;
       agent: ContributionRef;
@@ -1164,20 +1178,23 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         });
       const conversationSessionAddress = binding?.conversationSessionAddress ?? null;
       if (!conversationSessionAddress) return null;
-      const isCandidate = await isCandidateAgentSession(conversationSessionAddress, input.agent, input.signal);
+      const candidacy = await readAgentRealtimeSessionCandidacy(conversationSessionAddress, input.agent, input.signal);
       const liveBinding = voiceConversationBindingResolver.resolveByControlSessionId({
           controlSessionId: input.controlSessionId,
           adapterId: input.adapterId,
         });
       if (
-        !isCandidate
-        || !generation.isCurrent()
+        !generation.isCurrent()
         || input.signal.aborted
         || !areSessionAddressesEqual(
           liveBinding?.conversationSessionAddress,
           conversationSessionAddress,
         )
       ) return null;
+      if (!candidacy.available) {
+        if (candidacy.code) throw agentRealtimeVoiceBindingDeclined(candidacy.code, candidacy.failureCause);
+        return null;
+      }
       const boundApplicationAttemptId =
         `${input.applicationAttemptId}:${randomUUID()}`;
       return createAgentSessionRealtimeService({
@@ -1251,13 +1268,17 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             permissionIntent,
             // No exact resolved Codex runtime/version currently has provider-boundary
             // proof of first-turn model visibility after cold resume.
-            coldResumeStartupInstructionsEffective: false,
+            coldResumeStartupInstructionsEffective: BUNDLED_VOICE_HOME_COLD_RESUME_EFFECTIVE,
           }, input.signal, input.conversationSelection, input.onConversationSelection);
         },
       });
     },
-    async readProviderConversationState(input: Readonly<{ providerId: string; conversationSessionId: string }>) {
-      if (!canPersistProviderConversationState(input)) return null;
+    async readProviderConversationState(input: Readonly<{
+      providerId: string;
+      conversationSessionId: string;
+      accountLifetime: ServerAccountScopeLifetime;
+    }>) {
+      if (resolveProviderConversationAccountLifetime(input) !== input.accountLifetime) return null;
       const session = storage.getState().sessions[input.conversationSessionId] ?? null;
       const metadata = session ? readSessionOwnerMetadataView(session) : null;
       return readVoiceProviderConversationMetadata(metadata, input.providerId);
@@ -1265,26 +1286,27 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     async writeProviderConversationState(input: Readonly<{
       providerId: string;
       conversationSessionId: string;
+      accountLifetime: ServerAccountScopeLifetime;
       state: VoiceProviderConversationReference | null;
     }>) {
-      const session = storage.getState().sessions[input.conversationSessionId] ?? null;
-      if (
-        !canPersistProviderConversationState(input)
-        && !(input.state === null && session)
-      ) {
-        throw new Error('voice_provider_conversation_persistence_unavailable');
-      }
+      const { accountLifetime } = input;
+      // An already-admitted clear still belongs to this carrier after its runtime binding is released.
+      const current = input.state === null
+        ? accountLifetime.isCurrent()
+        : resolveProviderConversationAccountLifetime(input) === accountLifetime;
+      if (!current) throw new Error('voice_provider_conversation_persistence_unavailable');
       await sync.patchSessionMetadataWithRetry(input.conversationSessionId, (metadata) =>
         writeVoiceProviderConversationMetadata(metadata, {
           providerId: input.providerId,
           state: input.state,
           updatedAt: Date.now(),
-        }));
+        }), { accountLifetime });
     },
     async forgetProviderConversationState(input: Readonly<{ providerId: string }>) {
       await runVoiceTranscriptHistoryCarrierOperation(async () => {
-        const scope = getActiveServerAccountScope();
-        if (!scope) throw new Error('voice_provider_conversation_scope_unavailable');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('voice_provider_conversation_scope_unavailable');
+        const { scope } = accountLifetime;
         const authority = await captureServerRequestAuthorityForServerAccountScope({
           scope,
           activeRequest: (path, init) => apiSocket.request(path, init),
@@ -1314,23 +1336,15 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             storage.getState().sessions[sessionId] ?? null,
         });
         if (!conversationSessionId) return;
-        const currentScope = getActiveServerAccountScope();
-        if (
-          currentScope?.serverId !== scope.serverId
-          || currentScope.accountId !== scope.accountId
-        ) {
+        if (!accountLifetime.isCurrent()) {
           throw new Error('voice_provider_conversation_scope_changed');
         }
         const fixedCarrierAttempt = getProviderConversationServiceFactory(
           host,
           input.providerId,
-        ).createAttempt(conversationSessionId, {
+        ).createAttempt(conversationSessionId, accountLifetime, {
           async writeForgottenState() {
-            const writeScope = getActiveServerAccountScope();
-            if (
-              writeScope?.serverId !== scope.serverId
-              || writeScope.accountId !== scope.accountId
-            ) {
+            if (!accountLifetime.isCurrent()) {
               throw new Error('voice_provider_conversation_scope_changed');
             }
             const session = storage.getState().sessions[conversationSessionId] ?? null;
@@ -1346,7 +1360,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
                 state: null,
                 updatedAt: Date.now(),
               }),
-              { serverId: scope.serverId },
+              { accountLifetime },
             );
           },
         });

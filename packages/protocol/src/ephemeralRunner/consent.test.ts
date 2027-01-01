@@ -1,18 +1,20 @@
+import { runnerActivationKeyFixture } from './runnerActivationKey.testkit.js';
+import { signRunnerActivationStatementV1, verifyRunnerConsentV1, signRunnerClaimV1 } from './runnerStatements.js';
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signMachineInstallationProof } from '../machines/identity/installationProof.js';
+import { signMachineInstallationMessage, signMachineInstallationStatement } from '../machines/identity/installationSignature.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { signMachineInstallationProof } from '../machines/identity/installationIdentity.js';
-import { signRunnerClaimV1, type RunnerClaimPayloadV1 } from './endpoint.js';
-import { verifyRunnerConsentV1 } from './consent.js';
+import { type RunnerClaimPayloadV1 } from './endpoint.js';
 
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
 
 describe('Runner consent verification', () => {
-  it('requires both keys to consent to the same reviewed commitment and exact authenticated claim', () => {
-    const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
-    const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+  it('requires the claimed installation to consent to the same reviewed commitment and exact authenticated claim', () => {
+    const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(11));
+    const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const claimPayload = {
       v: 1,
       purpose: 'happier.ephemeral-session-runner.claim',
@@ -32,7 +34,7 @@ describe('Runner consent verification', () => {
       },
       installation: {
         installationId: 'installation',
-        publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+        publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
         installationXWingPublicKey: runnerXWingPublicKey,
         proof: signMachineInstallationProof({
           payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'installation', machineId: 'machine', accountId: 'creator' },
@@ -50,13 +52,12 @@ describe('Runner consent verification', () => {
       launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(21), 'base64url'),
     };
     function sign(value: unknown, secretKey: Uint8Array) {
-      return encodeBase64(tweetnacl.sign.detached(
-        new TextEncoder().encode(createCanonicalJsonSigningInput(value)), secretKey,
-      ), 'base64url');
+      return signMachineInstallationStatement(
+        new TextEncoder().encode(createCanonicalJsonSigningInput(value)), secretKey, signMachineInstallationMessage,
+      );
     }
     const consent = {
       payload,
-      activationSignature: sign(payload, activationKey.secretKey),
       installationSignature: sign(payload, installationKey.secretKey),
     };
     const expected = {
@@ -74,18 +75,18 @@ describe('Runner consent verification', () => {
       { ...payload, purpose: 'happier.ephemeral-session-runner.projection' },
       { ...payload, launchManifestCommitment: changedCommitment },
       { ...payload, claim: { ...claim.payload, binding: { ...claim.payload.binding, machineId: 'another-machine' } } },
+      { ...payload, claim: { ...claim.payload, binding: { ...claim.payload.binding, activationId: '00000000-0000-4000-8000-000000000012' } } },
     ]) {
       expect(verifyRunnerConsentV1({
         ...expected,
         consent: {
           payload: changedPayload,
-          activationSignature: sign(changedPayload, activationKey.secretKey),
           installationSignature: sign(changedPayload, installationKey.secretKey),
         },
       })).toBeNull();
     }
-    expect(verifyRunnerConsentV1({ ...expected, consent: { ...consent, installationSignature: consent.activationSignature } })).toBeNull();
-    expect(verifyRunnerConsentV1({ ...expected, consent: { ...consent, activationSignature: consent.installationSignature } })).toBeNull();
+    expect(verifyRunnerConsentV1({ ...expected, consent: { ...consent, installationSignature: signRunnerActivationStatementV1(
+      new TextEncoder().encode(createCanonicalJsonSigningInput(payload)), activationKey.secretKey) } })).toBeNull();
     expect(verifyRunnerConsentV1({ ...expected, consent: { ...consent, installationSignature: `${consent.installationSignature}=` } })).toBeNull();
   });
 });

@@ -57,7 +57,7 @@ it('converts every author’s Workflow Action content atomically with its Artifa
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, recipientKeyEnvelopes: [], blobs: [], revisions: [] };
     const options = { accountId: owner.id, fromMode: 'e2ee' as const, toMode: 'plain' as const, markChanged: async () => 1 };
     expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ ...options, tx, directive: { action: 'migrate', items: [item] } })))
-        .toEqual({ status: 'migration_incomplete' });
+        .toMatchObject({ status: 'migration_incomplete' });
     const directive = { action: 'migrate' as const, items: [{ ...item, actionTriggerDefinitions: { expected: shared, target } }] };
     for (const invalidTarget of [target.slice(1), target.map(entry => ({ ...entry, triggerRevision: entry.triggerRevision + 1 })),
         shared, target.map(entry => ({ ...entry, content: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
@@ -65,7 +65,7 @@ it('converts every author’s Workflow Action content atomically with its Artifa
             definition: { kind: 'action', actionIds: ['session.stop'], phase: 'after', subject } }) }))]) {
         expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ ...options, tx, directive: { action: 'migrate',
             items: [{ ...item, actionTriggerDefinitions: { expected: shared, target: invalidTarget } }] } })))
-            .toEqual({ status: 'migration_incomplete' });
+            .toMatchObject({ status: 'migration_incomplete' });
     }
     const rollback = new Error('transaction-control');
     await expect(inTx(async tx => {
@@ -76,16 +76,17 @@ it('converts every author’s Workflow Action content atomically with its Artifa
         headerVersion: row.headerVersion, dataEncryptionKey: row.dataEncryptionKey });
     expect(events.mock.calls).toEqual([]);
     expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ ...options, tx, directive }))).toEqual({ status: 'applied' });
+    const convertedRevision = { headerVersion: row.headerVersion + 1, bodyVersion: row.bodyVersion };
     expect((await readArtifactAccountEncryptionMigrationRowsInTx(db, owner.id))[0]).toMatchObject({ actionTriggerDefinitions: target,
-        headerVersion: row.headerVersion + 1 });
+        ...convertedRevision });
     expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: privateTriggerId } })).definitionEnvelope)
         .toBe(JSON.stringify({ t: 'encrypted', c: 'account-content' }));
     for (const entry of target) {
         expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: entry.triggerId } })).toMatchObject({ revision: 3,
-            definitionEnvelope: JSON.stringify({ t: 'workflow', revision: { headerVersion: 2, bodyVersion: 2 }, content: entry.content }) });
+            definitionEnvelope: JSON.stringify({ t: 'workflow', revision: convertedRevision, content: entry.content }) });
         const pushed = events.mock.calls.flatMap(([{ userId, payload: { body } }]) => userId === reader.id
             && body.t === 'automation-upsert' && body.actionIndex?.automationId === entry.automationId ? [body.actionIndex.rows] : []);
-        expect(pushed).toEqual([[expect.objectContaining({ triggerId: entry.triggerId, workflowRevision: row.bodyVersion + 1 })]]);
+        expect(pushed).toEqual([[expect.objectContaining({ triggerId: entry.triggerId, workflowRevision: row.bodyVersion })]]);
         expect(pushed[0]![0]).not.toHaveProperty('sharedDefinitionEnvelope');
     }
     events.mockRestore();

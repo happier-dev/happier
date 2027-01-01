@@ -1,7 +1,10 @@
 import type { FileChangeKind } from '@happier-dev/protocol';
+import type { ScmRevisionRangeV1 } from '@happier-dev/protocol/scm/comparison';
+import { runGitCheckpointCommand } from '../checkpoints/gitCheckpointCommands';
 import { parseGitComparisonOutput, type GitFileLineage } from '@happier-dev/cli-common/scm/gitComparisonOutput';
 import { readGitCheckpointDiffOutput } from '../checkpoints/gitCheckpointDiffOutput';
 import { hasGitBinaryPatchMarker } from '../hasGitBinaryPatchMarker';
+import { normalizeRepoRootRelativePath } from '../runtime';
 
 export type GitComparisonFile = Readonly<{
     path: string;
@@ -19,6 +22,27 @@ function lineageKey(lineage: GitFileLineage): string {
 }
 
 const GIT_FULL_OID_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+/** Read exactly the named files. No patches, rename search, or saved comparison are needed. */
+export async function readGitComparisonChangedPaths(input: Readonly<{
+    cwd: string; range: ScmRevisionRangeV1; paths: readonly string[]; signal?: AbortSignal;
+}>) {
+    const { cwd, range, paths, signal } = input;
+    if (paths.length === 0 || range.baseOid === range.headOid) return [];
+    const names = new Set(paths.map(path => {
+        const normalized = normalizeRepoRootRelativePath(path);
+        if (!normalized.ok) throw new Error(normalized.error);
+        return normalized.relativePath;
+    }));
+    const pathspecs = [...names].map(path => `:(top,literal)${path}`);
+    const result = await runGitCheckpointCommand({ cwd, signal, env: { GIT_NO_LAZY_FETCH: '1' },
+        args: ['diff', '--name-only', '-z', '--no-relative', '--no-renames',
+            '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', range.baseOid, range.headOid, '--', ...pathspecs] });
+    if (!result.success || result.outputLimitExceeded || (result.stdout !== '' && !result.stdout.endsWith('\0'))) {
+        throw new Error(result.stderr || 'Changed paths are unavailable');
+    }
+    return result.stdout.split('\0').filter(path => names.has(path));
+}
 
 /** The one tree comparison reader serves turn, session, pending and immutable history. */
 export async function readGitComparisonFiles(input: Readonly<{ cwd: string; before: string; after: string;

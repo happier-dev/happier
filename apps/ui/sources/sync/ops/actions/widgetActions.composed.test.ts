@@ -18,8 +18,6 @@ import {
     WidgetLayoutFragmentActionOutputSchemasV1, captureWidgetLayoutFragmentGroupV1,
     buildWidgetSurfaceArtifactIdV1, USAGE_WIDGET_PRESET_IDS, flattenWidgetLayoutWidgetsV1, type WidgetSurfaceRefV1,
 } from '@happier-dev/protocol/widgets';
-import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/contributions/ui';
-import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { ArtifactCreateHttpResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { decodeBase64 } from 'privacy-kit';
 import { projectArtifactHttpRead } from '../../../../../server/sources/app/artifacts/artifactHttpRead';
@@ -212,21 +210,12 @@ describe('widget semantic Actions through production UI composition', () => {
         const pageId = 'overview';
         const surfaceId = 'surfacePlacement:examples.widget-areas:overview';
         const surface = scope({ kind: 'pluginArea', pluginId, pageId, area: 'pinned' });
-        const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: pageId,
-            container: 'appPage', target: { kind: 'app' }, rendererId: 'native', instancePolicy: 'singleton' });
-        if (!binding) throw new Error('Destination admission failed');
         const decision = createDeferred<boolean>();
         const confirm = vi.fn(() => decision.promise);
         const controller = createBoundPluginSurfaceController({ facts: {
             pluginId, contributionId: pageId, surfaceId, placement: 'appPage', platform: 'web', serverId,
             accountLifetime: captureActiveServerAccountScopeLifetime(), interactionEnabled: true, daemonInteractionEnabled: false,
-            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: {
-                [surfaceId]: { id: surfaceId, pluginId, occurrenceId: 'widget-areas-current', contributionKind: 'surfacePlacement',
-                    descriptorId: pageId, binding, target: {}, renderer: {}, display: {}, headerActions: [],
-                    availability: { state: 'available', reason: 'available', diagnostics: [] },
-                    widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object', additionalProperties: false } }],
-                },
-            } },
+            widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object', additionalProperties: false } }],
         }, binding: { executeHostAction: scopedHomeActionExecutor({ serverId, accountId }, {
             presentUserActionConfirmation: confirm,
         }) } });
@@ -308,6 +297,79 @@ describe('widget semantic Actions through production UI composition', () => {
         expect(homes.requestsFor('/v1/sessions/child/manager').at(-1)?.input)
             .toEqual({ managerSessionId: 'lead', expectedManagerSessionId: null });
     });
+    it('gives a lead the folder’s current eligible chats, and retries only a refused Session', async () => {
+        waiveUiAction('session.manager.set');
+        const { adoptSessionFolderUnderLead } = await import('@/components/sessions/coordinator/adoptSessionFolderUnderLead');
+        const ids = Array.from({ length: 12 }, (_, index) => `chat-${index}`);
+        const [closed, moved, refused, ...others] = ids as [string, string, string, ...string[]];
+        const sessions = Object.fromEntries([...ids, 'lead'].map(id => [id, createSessionFixture({
+            id, serverId, ...(id === closed ? { archivedAt: 1 } : {}),
+        })]));
+        storage.setState({ sessions });
+        storage.getState().applySessionFolderAssignments(serverId, ids.map(sessionId => ({ sessionId, folderId: 'picked' })));
+        const answer = (sessionId: string, currentManagerSessionId: string | null, allowed: boolean) => {
+            homes.answer(serverId, `/v1/sessions/${sessionId}/manager/options`, { body: { sessionId, currentManagerSessionId,
+                candidates: [allowed ? { sessionId: 'lead', allowed } : { sessionId: 'lead', allowed, reason: 'pairwise' }] } });
+            homes.answer(serverId, `/v1/sessions/${sessionId}/manager`,
+                { body: { ok: true, sessionId, managerSessionId: 'lead', attachedAt: 1 } });
+        };
+        for (const id of others) answer(id, null, true);
+        answer(refused, null, false);
+        const choose = async () => {
+            storage.getState().applySessionFolderAssignments(serverId, [{ sessionId: moved, folderId: 'elsewhere' }]);
+            return { serverId, sessionId: 'lead' };
+        };
+        const intent = { folderId: 'picked', serverId, accountId };
+        const first = await adoptSessionFolderUnderLead(intent, choose);
+        expect(first).toMatchObject({ kind: 'finished' });
+        if (first.kind !== 'finished') throw new Error('Coordinator did not start');
+        expect(first.rows.filter(row => row.kind === 'applied').map(row => row.sessionId).sort()).toEqual(others.sort());
+        expect(first.rows).toContainEqual({ kind: 'refused', sessionId: refused, refusal: { kind: 'eligibility', reason: 'pairwise' } });
+        for (const id of [closed, moved]) expect(homes.requestsFor(`/v1/sessions/${id}/manager/options`)).toHaveLength(0);
+        for (const id of others) answer(id, 'lead', true);
+        answer(refused, null, true);
+        const freshView = { ...intent };
+        expect(await adoptSessionFolderUnderLead(freshView, choose)).toEqual({ kind: 'finished',
+            rows: [{ kind: 'applied', sessionId: refused }] });
+        answer(refused, 'lead', true);
+        expect(await adoptSessionFolderUnderLead(freshView, choose)).toEqual({ kind: 'finished', rows: [] });
+        for (const id of [refused, ...others]) expect(homes.requestsFor(`/v1/sessions/${id}/manager`)).toHaveLength(1);
+        expect(Object.keys(storage.getState().sessions).sort()).toEqual(Object.keys(sessions).sort());
+    });
+    it('returns a reason for view-only and unloaded Sessions in the folder', async () => {
+        const { adoptSessionFolderUnderLead } = await import('@/components/sessions/coordinator/adoptSessionFolderUnderLead');
+        storage.setState({ sessions: {
+            viewer: createSessionFixture({ id: 'viewer', serverId, accessLevel: 'view' }),
+            lead: createSessionFixture({ id: 'lead', serverId }),
+        } });
+        storage.getState().applySessionFolderAssignments(serverId, [
+            { sessionId: 'viewer', folderId: 'picked' }, { sessionId: 'unloaded', folderId: 'picked' },
+        ]);
+        expect(await adoptSessionFolderUnderLead({ folderId: 'picked', serverId, accountId },
+            async () => ({ serverId, sessionId: 'lead' }))).toEqual({ kind: 'finished', rows: [
+            { kind: 'refused', sessionId: 'viewer', refusal: { kind: 'eligibility', reason: 'input' } },
+            { kind: 'refused', sessionId: 'unloaded', refusal: { kind: 'eligibility', reason: 'unavailable' } },
+        ] });
+        expect(homes.requests.filter(request => request.path.endsWith('/manager'))).toHaveLength(0);
+    });
+
+    it('keeps a member in place without a failure when approval is canceled', async () => {
+        const { adoptSessionFolderUnderLead } = await import('@/components/sessions/coordinator/adoptSessionFolderUnderLead');
+        setActionPolicy({ v: 1, actions: { 'session.manager.set': { approvalRequiredSurfaces: ['ui'] } } });
+        storage.setState({ sessions: {
+            child: createSessionFixture({ id: 'child', serverId }),
+            lead: createSessionFixture({ id: 'lead', serverId }),
+        } });
+        storage.getState().applySessionFolderAssignments(serverId, [{ sessionId: 'child', folderId: 'picked' }]);
+        homes.answer(serverId, '/v1/sessions/child/manager/options', { body: { sessionId: 'child', currentManagerSessionId: null,
+            candidates: [{ sessionId: 'lead', allowed: true }] } });
+        const result = await adoptSessionFolderUnderLead({ folderId: 'picked', serverId, accountId },
+            async () => ({ serverId, sessionId: 'lead' }));
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(result).toEqual({ kind: 'finished', rows: [{ kind: 'canceled', sessionId: 'child' }] });
+        expect(homes.requestsFor('/v1/sessions/child/manager')).toHaveLength(0);
+    });
+
     it('keeps a Home group and its children when removal is awaiting approval or canceled, and honors the removal waiver', async () => {
         const surface = scope({ kind: 'home' });
         const executor = createDefaultActionExecutor();

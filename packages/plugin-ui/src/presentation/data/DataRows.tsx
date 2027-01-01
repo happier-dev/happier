@@ -30,6 +30,9 @@ import { HappierRetainedScrollContextInternal, useOptionalPluginUiScrollActivity
 
 const ignoreTableHandle = () => {};
 
+/** A row name's strong part with its quiet surroundings. */
+export type HappierDataRowTitle = Readonly<{ before?: string; strong: string; after?: string }>;
+
 export type HappierDataRowsProps = Readonly<{
   /** The collection's name, for assistive technology; the frame's title names it on screen. */
   label?: string;
@@ -40,6 +43,8 @@ export type HappierDataRowsProps = Readonly<{
   proportionColors?: readonly (string | undefined)[];
   proportionAppearance?: Readonly<{
     minimumVisibleFraction?: number; fillOpacity?: number; zeroFillOpacity?: number; trackColor?: string;
+    /** Tables only: the bar stands against its own figure, grows away from it and has no track (lab d2work). */
+    fromFigure?: boolean;
   }>;
   showProportionShares?: boolean;
   /**
@@ -53,7 +58,13 @@ export type HappierDataRowsProps = Readonly<{
   rowLeads?: readonly (ReactNode | undefined)[];
   /** Further identity marks per row (who worked on it), drawn straight after its title. */
   rowTrails?: readonly (ReactNode | undefined)[];
-  /** Tables only: the state each row's `tag` column ends in, drawn by the caller's badge; the word is what is read aloud. */
+  /**
+   * How a row's name is drawn when only one part of it is the name: that part strong with the words after it quiet
+   * ("**relay-retry** Retry on 503"), or in the row's own weight behind its quiet number ("#2471 Refactor glass", lab d2work). The first cell stays the
+   * full name that is read aloud and sized; `after` is read after it.
+   */
+  rowTitles?: readonly (HappierDataRowTitle | undefined)[];
+  /** The state each row ends in, drawn by the caller's badge: in a table's `tag` column, in rows after the quiet line. The word is what is read aloud. */
   rowTags?: readonly (Readonly<{ label: string; badge: ReactNode }> | undefined)[];
   /** Each row's share of a whole the caller supplied, shown beside the amount ("44%"). */
   rowShares?: readonly (number | null)[];
@@ -63,6 +74,18 @@ export type HappierDataRowsProps = Readonly<{
    * beneath it only where they don't fit, and the bar starts under the name's own column.
    */
   ranked?: boolean;
+  /**
+   * Rows only (lab d2work "Cost per PR"): the amount stands at the row's end with its own short bar beneath it, and the
+   * identity marks lead the quiet line. For a list of a few named things, where the names matter before the ranking.
+   */
+  amountAside?: boolean;
+  /**
+   * Rows only (lab d2work "Sessions to merged PRs"): the name, a full bar, the amount and the row's share on one line, so
+   * the bars share one start and compare down the steps.
+   */
+  barBeside?: boolean;
+  /** Rows only (lab d2work Branches in a phone's or a Project's list): hairlines between the rows, the amount without a bar. */
+  barless?: boolean;
   renderRow?: (row: readonly HappierDataValue[], visual: ReactNode, index: number) => ReactNode;
   /** An admitted exact row reading, including domain units; tables announce it without changing cells. Explicit null keeps the inline reading. */
   rowDatums?: readonly (HappierChartDatum | null)[];
@@ -80,6 +103,11 @@ export type HappierDataRowsProps = Readonly<{
    * as the last row under a rule so its figures sit in the rows' columns.
    */
   totalRow?: readonly HappierDataValue[];
+  /**
+   * Tables only: which rows are a part of the row above them (a Project's branches, lab d2work). They sit in the same
+   * columns on a quiet ground, set in under its name; their amount has no bar and takes no part in the bars' scale.
+   */
+  subRows?: readonly boolean[];
   /**
    * The source's first read is still in flight: this many rows hold their place in the rows' own shape (a title line,
    * the facts line and the proportion bar the columns declare; a table's real header and its cells), so the read
@@ -118,6 +146,22 @@ function readable(column: HappierDataColumn, value: HappierDataValue | undefined
   return column.label ? `${column.label}: ${spoken}` : spoken;
 }
 
+/** The name's one line: whole in the row's own weight, or its strong part between quiet words. */
+function RowTitle(props: Readonly<{ title: string; parts: HappierDataRowTitle | undefined; theme: HappierUiTheme; styles: HappierDataTextStyles; grow?: number }>) {
+  const { parts, styles } = props;
+  const style = props.grow === undefined ? styles.body : { ...styles.body, flexShrink: 1, flexGrow: props.grow };
+  if (!parts) return <HappierText style={style} numberOfLines={1}>{props.title}</HappierText>;
+  const quiet = { ...styles.body, color: props.theme.colors.secondaryText };
+  return <HappierText style={style} numberOfLines={1}>
+    {parts.before ? <HappierText style={quiet}>{`${parts.before}  `}</HappierText> : null}
+    {parts.before ? parts.strong : <HappierText style={styles.strong}>{parts.strong}</HappierText>}
+    {parts.after ? <HappierText style={quiet}>{`  ${parts.after}`}</HappierText> : null}
+  </HappierText>;
+}
+/** A bar that grows away from the figure at its end, so the rows compare from the figures' own edge (lab d2work). */
+const mirrored = (on: boolean, bar: ReactNode) => on ? <View style={{ flexShrink: 1, minWidth: 0, transform: [{ scaleX: -1 }] }}>{bar}</View> : bar;
+const spokenTitle = (title: string, parts: HappierDataRowTitle | undefined) => [title, parts?.after].filter(Boolean).join(', ');
+
 function IncompleteLine(props: Readonly<{ text: string; styles: HappierDataTextStyles; testID?: string }>) {
   return (
     <HappierText testID={props.testID ? `${props.testID}-incomplete` : undefined} style={{ ...props.styles.caption, paddingTop: HAPPIER_DATA_METRICS.cellPaddingVerticalPx }}>
@@ -144,6 +188,15 @@ export function HappierDataRows(props: HappierDataRowsProps) {
   const shares = proportionIndex < 0 ? [] : props.proportionScale === undefined ? resolveHappierDataShares(amounts)
     : resolveHappierDataShares([...amounts, props.proportionScale]).slice(0, amounts.length);
   const pending = pendingRowIndexes(props);
+  // One width for every step's name and one for its amount, so the bars start and end together.
+  const inkWidth = (values: readonly string[]) => Math.ceil(values.reduce((longest, value) => Math.max(longest, value.length), 0)
+    * text.drawn.body.fontSize * HAPPIER_DATA_METRICS.averageCharacterEm);
+  const besideTitleWidth = props.barBeside ? inkWidth(props.rows.map(row => row[0] === undefined ? '' : formatHappierDataValue(row[0], text.locale))) : 0;
+  const besideAmountWidth = props.barBeside ? inkWidth(props.rows.map(row => {
+    const value = row[proportionIndex];
+    return value === undefined || value === null ? '' : typeof value === 'number' && Number.isFinite(value) && props.valueFormatter
+      ? props.valueFormatter(value) : formatHappierDataValue(value, text.locale);
+  })) : 0;
   const hasFactsLine = props.columns.some((_, index) => index > 0 && index !== proportionIndex && index !== trailingIndex);
   const lineCellIndexes: number[] = [];
   for (let index = 1; index < props.columns.length; index += 1) {
@@ -153,7 +206,7 @@ export function HappierDataRows(props: HappierDataRowsProps) {
   }
   return (
     <View testID={props.testID} role="list" accessibilityLabel={props.label} {...(pending.length ? { 'aria-busy': true } : {})}
-      style={{ gap: props.density === 'compact' ? props.theme.spacing.small : HAPPIER_DATA_METRICS.rowGapPx }}>
+      style={{ gap: props.amountAside || props.barless ? 0 : props.density === 'compact' ? props.theme.spacing.small : HAPPIER_DATA_METRICS.rowGapPx }}>
       {pending.map((rowIndex) => (
         <View key={rowIndex} aria-hidden importantForAccessibility="no-hide-descendants"
           testID={props.testID ? `${props.testID}-pending-${rowIndex}` : undefined}>
@@ -190,6 +243,8 @@ export function HappierDataRows(props: HappierDataRowsProps) {
         const rowShare = props.rowShares?.[rowIndex] ?? null;
         const lead = props.rowLeads?.[rowIndex];
         const trail = props.rowTrails?.[rowIndex];
+        const tag = props.rowTags?.[rowIndex];
+        const titleInk = <RowTitle title={title} parts={props.rowTitles?.[rowIndex]} theme={props.theme} styles={text} />;
         const amount = proportionIndex < 0 ? null : row[proportionIndex];
         const share = proportionIndex < 0 || typeof amount !== 'number' || !Number.isFinite(amount) ? null : shares[rowIndex] ?? 0;
         const amountInk = amount === null || amount === undefined ? null : <HappierText style={text.strong} tabularNumbers>
@@ -201,7 +256,7 @@ export function HappierDataRows(props: HappierDataRowsProps) {
           ? formatHappierDataValueWithPrecision(exactAmount, visibleValue(amount)) : null;
         const shownShare = rowShare ?? (props.showProportionShares === false ? null : share);
         const exactShare = shownShare === null ? null : formatHappierDataExactShare(shownShare, text.locale);
-        const hiddenShare = shownShare !== null && exactShare !== `${formatHappierDataValue(Math.round(shownShare * 100), text.locale)}%`;
+        const hiddenShare = !props.barBeside && shownShare !== null && exactShare !== `${formatHappierDataValue(Math.round(shownShare * 100), text.locale)}%`;
         const hiddenAmount = props.rowDatums?.[rowIndex] !== null && exactAmount !== null
           && amount !== null && amount !== undefined && !visibleValue(amount).includes(exactAmount);
         const admittedDatum = props.rowDatums?.[rowIndex];
@@ -212,7 +267,8 @@ export function HappierDataRows(props: HappierDataRowsProps) {
               subtitle: [props.columns[proportionIndex]?.label, amount === null || amount === undefined ? null : visibleValue(amount), exactShare, line].filter(Boolean).join(' · ') }}>
             {amountInk}
           </ChartDatum> : amountInk;
-        const shareInk = rowShare === null ? null : <View style={{ alignSelf: 'center', borderRadius: props.theme.radii.small, paddingHorizontal: props.theme.spacing.xsmall,
+        const shareInk = rowShare === null ? null : props.barBeside
+          ? <HappierText style={{ ...text.caption, textAlign: 'right' }} tabularNumbers>{formatHappierDataShare(rowShare, text.locale)}</HappierText> : <View style={{ alignSelf: 'center', borderRadius: props.theme.radii.small, paddingHorizontal: props.theme.spacing.xsmall,
           backgroundColor: props.theme.colors.control }}>
           <HappierText style={text.captionStrong} tabularNumbers>{formatHappierDataShare(rowShare, text.locale)}</HappierText>
         </View>;
@@ -223,19 +279,18 @@ export function HappierDataRows(props: HappierDataRowsProps) {
             {leadInTitle}
             {factsBeside !== undefined ? <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', columnGap: props.theme.spacing.xsmall }}>
               <View style={{ maxWidth: '100%' }}>
-                {props.renderIdentity ? props.renderIdentity(row, <HappierText style={text.body} numberOfLines={1}>{title}</HappierText>, rowIndex)
-                  : <HappierText style={text.body} numberOfLines={1}>{title}</HappierText>}
+                {props.renderIdentity ? props.renderIdentity(row, titleInk, rowIndex) : titleInk}
               </View>
               {trail ? <View style={{ height: text.drawn.body.lineHeight, justifyContent: 'center' }} accessibilityElementsHidden
                 importantForAccessibility="no-hide-descendants">{trail}</View> : null}
               {factsBeside ? <HappierText style={{ ...text.body, color: props.theme.colors.mutedText, maxWidth: '100%' }} tabularNumbers>{factsBeside}</HappierText> : null}
-            </View> : props.renderIdentity ? <View style={{ flexShrink: 1, flexGrow: trail ? 0 : 1 }}>
-              {props.renderIdentity(row, <HappierText style={text.body} numberOfLines={1}>{title}</HappierText>, rowIndex)}
-            </View> : <HappierText style={{ ...text.body, flexShrink: 1, flexGrow: trail ? 0 : 1 }} numberOfLines={1}>{title}</HappierText>}
-            {trail && factsBeside === undefined ? <View style={{ alignSelf: 'center', flexGrow: 1, flexDirection: 'row' }} accessibilityElementsHidden
+            </View> : props.renderIdentity ? <View style={{ flexShrink: 1, flexGrow: trail && !props.amountAside ? 0 : 1 }}>
+              {props.renderIdentity(row, titleInk, rowIndex)}
+            </View> : <RowTitle title={title} parts={props.rowTitles?.[rowIndex]} theme={props.theme} styles={text} grow={trail && !props.amountAside ? 0 : 1} />}
+            {props.amountAside ? null : trail && factsBeside === undefined ? <View style={{ alignSelf: 'center', flexGrow: 1, flexDirection: 'row' }} accessibilityElementsHidden
               importantForAccessibility="no-hide-descendants">{trail}</View> : null}
-            {amountTarget}
-            {trailingInk}
+            {props.amountAside ? null : amountTarget}
+            {props.amountAside ? null : trailingInk}
             {rowShare !== null && hiddenShare && exactShare !== null ? <ChartDatum
               testID={props.testID ? `${props.testID}-share-datum-${rowIndex}` : undefined}
               datum={{ label: title, value: exactShare, subtitle: [props.columns[proportionIndex]?.label,
@@ -243,33 +298,47 @@ export function HappierDataRows(props: HappierDataRowsProps) {
           </View>
         );
         // The facts under a title wrap to a second line rather than losing the last ones to an ellipsis.
-        const factsLine = line ? <HappierText style={text.caption} numberOfLines={2}>{line}</HappierText> : null;
-        const bar = share === null ? null : (
+        const quietLine = line ? <HappierText style={tag || props.amountAside ? { ...text.caption, flexShrink: 1 } : text.caption} numberOfLines={2}>{line}</HappierText> : null;
+        const factsLine = tag || props.amountAside && trail ? (
+          // Beside an amount the facts are narrow: they wrap within themselves, so the marks keep leading them.
+          <View style={{ flexDirection: 'row', ...(props.amountAside && !tag ? {} : { flexWrap: 'wrap' as const }), alignItems: 'center', columnGap: props.theme.spacing.xsmall }}>
+            {props.amountAside && trail ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{trail}</View> : null}
+            {quietLine}
+            {tag ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+              testID={props.testID ? `${props.testID}-tag-${rowIndex}` : undefined}>{tag.badge}</View> : null}
+          </View>
+        ) : quietLine;
+        const bar = share === null || props.barless ? null : (
           <HappierProgress theme={props.theme} label={title} semantics="none" value={share}
             testID={props.testID ? `${props.testID}-bar-${rowIndex}` : undefined}
             fillTestID={props.testID ? `${props.testID}-fill-${rowIndex}` : undefined}
-            height={HAPPIER_DATA_METRICS.proportionHeightPx} fillColor={props.proportionColors?.[rowIndex] ?? props.theme.colors.text}
+            height={props.amountAside ? HAPPIER_DATA_METRICS.amountBarHeightPx : HAPPIER_DATA_METRICS.proportionHeightPx}
+            fillColor={props.proportionColors?.[rowIndex] ?? props.theme.colors.text}
             minimumVisibleFraction={props.proportionAppearance?.minimumVisibleFraction}
             fillOpacity={amount === 0 && props.proportionAppearance?.zeroFillOpacity !== undefined ? props.proportionAppearance.zeroFillOpacity
               : props.proportionAppearance?.fillOpacity ?? (props.proportionColors?.[rowIndex] ? undefined : HAPPIER_DATA_METRICS.proportionOpacity)}
             trackColor={props.proportionAppearance?.trackColor ?? props.theme.colors.text}
             trackOpacity={props.proportionAppearance?.trackColor ? undefined : HAPPIER_DATA_METRICS.trackOpacity}
-            style={{ marginTop: HAPPIER_DATA_METRICS.axisGapPx }} />
+            style={{ marginTop: HAPPIER_DATA_METRICS.axisGapPx,
+              ...(props.amountAside ? { width: HAPPIER_DATA_METRICS.amountBarWidthPx } : {}) }} />
         );
         const visual = (
           <View
             key={props.rowIds?.[rowIndex] ?? rowIndex}
             role="listitem"
             accessible={!(props.renderIdentity || interactive && hiddenPrecision)}
-            accessibilityLabel={[title, ...(mark ? [mark.label] : []), ...props.columns.slice(1).map((column, index) => {
+            accessibilityLabel={[spokenTitle(title, props.rowTitles?.[rowIndex]), ...(mark ? [mark.label] : []), ...props.columns.slice(1).map((column, index) => {
               const value = row[index + 1];
               const spokenValue = index + 1 === proportionIndex && admittedDatum ? admittedDatum.value
                 : index + 1 === proportionIndex && spokenAmount !== null ? spokenAmount
                 : value === undefined ? undefined : formatHappierDataValueWithPrecision(exactReading(value), visibleValue(value));
               return readable(column, value, text.locale, spokenValue);
             }).filter((value): value is string => value !== null),
+              ...(tag ? [tag.label] : []),
               ...(shownShare === null ? [] : [formatHappierDataShare(shownShare, text.locale)])].join(', ')}
             testID={props.testID ? `${props.testID}-row-${rowIndex}` : undefined}
+            style={props.amountAside || props.barless ? { paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx,
+              ...(rowIndex < props.rows.length - 1 ? { borderBottomWidth: 1, borderBottomColor: props.theme.colors.divider } : {}) } : undefined}
           >
             {/* The identity mark is centred on the name's line; the facts start under the name, not under the mark. */}
             {props.ranked ? <View style={{ flexDirection: 'row', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
@@ -284,11 +353,36 @@ export function HappierDataRows(props: HappierDataRowsProps) {
                 </View>
                 {bar}
               </View>
-            </View> : lead && line ? <View style={{ flexDirection: 'row', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
+            </View> : props.barBeside ? <>
+              <View style={{ flexDirection: 'row', alignItems: 'center', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
+                {leadInk}
+                <View style={{ width: besideTitleWidth, maxWidth: '40%', flexShrink: 0 }}>
+                  {props.renderIdentity ? props.renderIdentity(row, titleInk, rowIndex) : titleInk}
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>{share === null ? null
+                  : <HappierProgress theme={props.theme} label={title} semantics="none" value={share}
+                    testID={props.testID ? `${props.testID}-bar-${rowIndex}` : undefined}
+                    fillTestID={props.testID ? `${props.testID}-fill-${rowIndex}` : undefined}
+                    height={HAPPIER_DATA_METRICS.stepBarHeightPx} fillColor={props.proportionColors?.[rowIndex] ?? props.theme.colors.text}
+                    minimumVisibleFraction={props.proportionAppearance?.minimumVisibleFraction}
+                    fillOpacity={props.proportionAppearance?.fillOpacity}
+                    trackColor={props.proportionAppearance?.trackColor ?? props.theme.colors.text}
+                    trackOpacity={props.proportionAppearance?.trackColor ? undefined : HAPPIER_DATA_METRICS.trackOpacity} />}</View>
+                <View style={{ minWidth: besideAmountWidth, flexShrink: 0, alignItems: 'flex-end' }}>{amountTarget}</View>
+                {/* One figure more than "100%": the percent sign is wider than a digit, and some languages set a space before it. */}
+                {props.rowShares ? <View style={{ width: inkWidth(['100 %']), flexShrink: 0 }}>{shareInk}</View> : null}
+              </View>
+              {factsLine}
+            </> : props.amountAside ? <View style={{ flexDirection: 'row', alignItems: 'center', columnGap: props.theme.spacing.medium }}>
+              {leadInk}
+              <View style={{ flex: 1, minWidth: 0 }}>{titleLine(null)}{factsLine}</View>
+              <View style={{ flexShrink: 0, alignItems: 'flex-end' }}>{amountTarget}{trailingInk}
+                {bar ? mirrored(true, bar) : null}</View>
+            </View> : lead && factsLine ? <View style={{ flexDirection: 'row', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
               <View style={{ height: text.drawn.body.lineHeight, justifyContent: 'center' }}>{leadInk}</View>
               <View style={{ flex: 1, minWidth: 0 }}>{titleLine(null)}{factsLine}</View>
             </View> : <>{titleLine(leadInk)}{factsLine}</>}
-            {props.ranked ? null : bar}
+            {props.ranked || props.amountAside || props.barBeside ? null : bar}
           </View>
         );
         return props.renderRow ? <View key={props.rowIds?.[rowIndex] ?? rowIndex}>{props.renderRow(row, visual, rowIndex)}</View> : visual;
@@ -342,9 +436,9 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
   // A marks column draws the row's trail in its own cell; otherwise the trail follows the name.
   const marksIndex = props.columns.findIndex((column) => column.marks === true);
   const tagIndex = props.columns.findIndex((column) => column.tag === true);
-  const amounts = proportionIndex < 0 ? [] : props.rows.map((row) => {
+  const amounts = proportionIndex < 0 ? [] : props.rows.map((row, rowIndex) => {
     const value = row[proportionIndex];
-    return typeof value === 'number' ? value : 0;
+    return typeof value === 'number' && !props.subRows?.[rowIndex] ? value : 0;
   });
   // The same scale as the rows: a shared scale takes part in the largest amount only.
   const shares = proportionIndex < 0 ? [] : props.proportionScale === undefined ? resolveHappierDataShares(amounts)
@@ -365,8 +459,10 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
     // its label ("8 ▬ 94.8K", USAGE 346 D6).
     extraWidths: props.columns.map((_, index) => index === proportionIndex && index > 0
       ? HAPPIER_DATA_METRICS.tableProportionBarWidthPx + 2 * HAPPIER_DATA_METRICS.columnGapPx
-      : index === tagIndex ? HAPPIER_DATA_METRICS.columnGapPx : undefined),
-  }), [pending.length, proportionIndex, tagIndex, props.columns, props.rows, props.rowTags, props.totalRow, props.valueFormatter, text.drawn.body.fontSize, text.locale]);
+      // A marks column has no words to be sized by: a short header ("Agents") still leaves its marks their room.
+      : index === marksIndex ? HAPPIER_DATA_METRICS.tableMarksWidthPx
+        : index === tagIndex ? HAPPIER_DATA_METRICS.columnGapPx : undefined),
+  }), [pending.length, proportionIndex, marksIndex, tagIndex, props.columns, props.rows, props.rowTags, props.totalRow, props.valueFormatter, text.drawn.body.fontSize, text.locale]);
   // Header labels are measured once, undrawn; the wider of the measure and the estimate is the column's width.
   // A host reports layout in whole pixels, rounded down, so a label measured at 50 can still need 50.4.
   const [labelWidths, setLabelWidths] = useState<readonly (number | undefined)[]>([]);
@@ -457,14 +553,15 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
     const lead = props.rowLeads?.[rowIndex];
     const trail = props.rowTrails?.[rowIndex];
     const tag = tagIndex < 0 ? undefined : props.rowTags?.[rowIndex];
+    const sub = props.subRows?.[rowIndex] === true;
     const title = row[0] === undefined ? '' : formatHappierDataValue(row[0], text.locale);
     const rowLabel = [mark?.label, ...(datum && !props.renderIdentity
       ? [`${datum.label}: ${datum.value}`]
       : props.columns.map((column, index) =>
         index === proportionIndex && datum ? datum.value
-          : readable(column, index === tagIndex && tag ? [row[index], tag.label].filter(Boolean).join(' ') : row[index], text.locale)))]
+          : readable(column, index === 0 && row[0] !== undefined ? spokenTitle(title, props.rowTitles?.[rowIndex]) : index === tagIndex && tag ? [row[index], tag.label].filter(Boolean).join(' ') : row[index], text.locale)))]
       .filter(Boolean).join(', ');
-    const titleInk = <HappierText style={{ ...text.body, flexShrink: 1 }} numberOfLines={1}>{title}</HappierText>;
+    const titleInk = <RowTitle title={title} parts={props.rowTitles?.[rowIndex]} theme={props.theme} styles={text} grow={0} />;
     const nameCell = (
       <>
         {mark ? <RowMark mark={mark} theme={props.theme} styles={text} testID={props.testID ? `${props.testID}-mark-${rowIndex}` : undefined} /> : null}
@@ -486,12 +583,14 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
       style={{ flexDirection: 'row', ...(lead ? { alignItems: 'center' as const } : {}), columnGap: HAPPIER_DATA_METRICS.columnGapPx,
         paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx, ...(rowIndex < props.rows.length - 1 ? divider : {}) }}
     >
+      {sub ? <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0,
+        backgroundColor: props.theme.colors.text, opacity: HAPPIER_DATA_METRICS.subRowShadeOpacity }} /> : null}
       {visible.map((index, position) => {
         const value = row[index];
         if (position === 0) {
           return (
             <View key={index} role="cell" style={{ ...cellStyle(index, position), flexDirection: 'row', alignItems: lead ? 'center' : 'baseline',
-              columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
+              columnGap: HAPPIER_DATA_METRICS.columnGapPx, ...(sub ? { paddingLeft: props.theme.spacing.large } : {}) }}>
               {nameCell}
             </View>
           );
@@ -502,7 +601,7 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
             testID={props.testID ? `${props.testID}-trail-${rowIndex}` : undefined}>{trail}</View>;
         }
         const ink = (
-          <HappierText style={{ ...(typeof value === 'number' ? text.body : { ...text.body, color: props.theme.colors.secondaryText }),
+          <HappierText style={{ ...(!(props.columns[index]!.quiet ?? typeof value !== 'number') ? text.body : { ...text.body, color: props.theme.colors.secondaryText }),
             ...align(index, position), flexShrink: 1 }} numberOfLines={1} tabularNumbers={typeof value === 'number' || index === lastVisible || figureColumns.has(index)}>
             {value === undefined ? '' : visibleValue(value, index)}
           </HappierText>
@@ -516,16 +615,17 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
           </View>
         );
         if (index !== proportionIndex) return <View key={index} role="cell" style={cellStyle(index, position)}>{ink}</View>;
-        const share = typeof value === 'number' && Number.isFinite(value) ? shares[rowIndex] ?? 0 : null;
+        const share = !sub && typeof value === 'number' && Number.isFinite(value) ? shares[rowIndex] ?? 0 : null;
         // The figure is never clipped: it keeps its own width and the bar gives up what the estimate missed.
         const figureInk = <View style={{ flexShrink: 0 }}>{ink}</View>;
+        const fromFigure = props.proportionAppearance?.fromFigure === true;
         return (
           <View key={index} role="cell" style={{ ...cellStyle(index, position), flexDirection: 'row', alignItems: 'center',
             // The bars share one start down the column, whatever each figure's width; the figure keeps the end. The bar
             // sits nearer its own figure than the column before it, so the two read as one Tokens cell.
             paddingLeft: HAPPIER_DATA_METRICS.columnGapPx,
-            justifyContent: share === null ? 'flex-end' : 'space-between', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
-            {share === null ? null : (
+            justifyContent: share === null || fromFigure ? 'flex-end' : 'space-between', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
+            {share === null ? null : mirrored(fromFigure,
               <HappierProgress theme={props.theme} label={title} semantics="none" value={share}
                 testID={props.testID ? `${props.testID}-bar-${rowIndex}` : undefined}
                 fillTestID={props.testID ? `${props.testID}-fill-${rowIndex}` : undefined}
@@ -533,8 +633,8 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
                 minimumVisibleFraction={props.proportionAppearance?.minimumVisibleFraction}
                 fillOpacity={value === 0 && props.proportionAppearance?.zeroFillOpacity !== undefined ? props.proportionAppearance.zeroFillOpacity
                   : props.proportionAppearance?.fillOpacity ?? (props.proportionColors?.[rowIndex] ? undefined : HAPPIER_DATA_METRICS.proportionOpacity)}
-                trackColor={props.proportionAppearance?.trackColor ?? props.theme.colors.text}
-                trackOpacity={props.proportionAppearance?.trackColor ? undefined : HAPPIER_DATA_METRICS.trackOpacity}
+                trackColor={fromFigure ? 'transparent' : props.proportionAppearance?.trackColor ?? props.theme.colors.text}
+                trackOpacity={fromFigure || props.proportionAppearance?.trackColor ? undefined : HAPPIER_DATA_METRICS.trackOpacity}
                 style={{ width: HAPPIER_DATA_METRICS.tableProportionBarWidthPx, flexShrink: 1, minWidth: 0 }} />
             )}
             {datum && datumTarget ? <ChartDatum testID={props.testID ? `${props.testID}-datum-${rowIndex}` : undefined} datum={datum}>{figureInk}</ChartDatum> : figureInk}

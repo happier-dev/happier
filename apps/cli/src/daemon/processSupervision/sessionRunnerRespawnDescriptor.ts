@@ -1,3 +1,4 @@
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { ConnectedAccountProviderSessionAdmissionV1Schema } from '@/providers/lifecycle/connectedAccountProviderSessionAdmission';
 import { SessionApprovalProfilePolicyV1Schema } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
 import { AccountEncryptionModeSchema } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
@@ -44,6 +45,7 @@ import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCrypt
 import { logger } from '@/ui/logger';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 
 const SAFE_RESPAWN_ENVIRONMENT_VARIABLE_KEYS = [
   'CLAUDE_CONFIG_DIR',
@@ -58,15 +60,17 @@ type RespawnAccountContent = Readonly<{
   writePolicy: AdmittedAccountWritePolicy;
 }>;
 
+export const DeviceLocalRespawnEnvironmentSchema = lazyZodSchema(() => z.strictObject({
+  format: z.literal('device_local_v1'),
+  ciphertext: z.string().check(z.minLength(1)),
+}));
+
 const SealedRespawnEnvironmentVariablesSchema = lazyZodSchema(() => z.discriminatedUnion('format', [
   z.strictObject({
     format: z.literal('account_scoped_v1'),
     ciphertext: z.string().check(z.minLength(1), z.maxLength(MAX_SEALED_RESPAWN_ENVIRONMENT_CIPHERTEXT_CHARS)),
   }),
-  z.strictObject({
-    format: z.literal('device_local_v1'),
-    ciphertext: z.string().check(z.minLength(1)),
-  }),
+  DeviceLocalRespawnEnvironmentSchema,
 ]));
 
 const TerminalTmuxSpawnOptionsSchema: z.ZodMiniType<NonNullable<TerminalSpawnOptions['tmux']>> = lazyZodSchema(() => z.looseObject({
@@ -135,6 +139,17 @@ export function buildTrackedSessionRespawnEnvironmentVariables(params: Readonly<
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
+export function sealDeviceLocalRespawnEnvironment(
+  deviceLocalSecretStorage: DeviceLocalSecretStorage,
+  value: Record<string, string>,
+  randomBytes?: (length: number) => Uint8Array,
+): z.infer<typeof DeviceLocalRespawnEnvironmentSchema> {
+  return {
+    format: 'device_local_v1',
+    ciphertext: deviceLocalSecretStorage.sealJson({ purpose: 'session_respawn_environment', value, randomBytes }),
+  };
+}
+
 function sealRespawnEnvironmentVariables(params: Readonly<{
   environmentVariables: Record<string, string> | undefined;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
@@ -143,14 +158,7 @@ function sealRespawnEnvironmentVariables(params: Readonly<{
 }>): z.infer<typeof SealedRespawnEnvironmentVariablesSchema> | undefined {
   if (!params.environmentVariables) return undefined;
   if (params.deviceLocalSecretStorage) {
-    return {
-      format: 'device_local_v1',
-      ciphertext: params.deviceLocalSecretStorage.sealJson({
-        purpose: 'session_respawn_environment',
-        value: params.environmentVariables,
-        randomBytes: params.randomBytes,
-      }),
-    };
+    return sealDeviceLocalRespawnEnvironment(params.deviceLocalSecretStorage, params.environmentVariables, params.randomBytes);
   }
   if (!params.accountContent) return undefined;
   return {
@@ -165,7 +173,7 @@ function sealRespawnEnvironmentVariables(params: Readonly<{
   };
 }
 
-function openRespawnEnvironmentVariables(params: Readonly<{
+export function openRespawnEnvironmentVariables(params: Readonly<{
   sealedEnvironmentVariables: z.infer<typeof SealedRespawnEnvironmentVariablesSchema>;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
   encryptionMaterial?: AccountScopedContentCryptoMaterial;
@@ -292,6 +300,10 @@ function canonicalizeSessionRunnerRespawnDescriptorIngress(value: unknown): unkn
   if (!runtimeSelection) return undefined;
   const { runtimeDescriptorV1 } = runtimeSelection;
   const safeEnvironmentVariables = pickSafeRespawnEnvironmentVariables(candidate.environmentVariables);
+  const appliedSelections = readAppliedConnectedServiceSelections(candidate);
+  const environmentVariables = appliedSelections === undefined
+    ? safeEnvironmentVariables
+    : { ...safeEnvironmentVariables, [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: appliedSelections };
   const hasCanonicalModelSelection = candidate.modelSelection !== undefined;
   const parsedSelection = SessionModelSelectionSchema.safeParse(candidate.modelSelection);
   const normalizedParsedSelection = parsedSelection.success
@@ -346,7 +358,7 @@ function canonicalizeSessionRunnerRespawnDescriptorIngress(value: unknown): unkn
     ...(persistedBackendTarget ? { backendTarget: persistedBackendTarget } : {}),
     ...(normalizedBackendTargetV2Shadow ? { backendTargetV2: normalizedBackendTargetV2Shadow } : {}),
     ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
-    ...(safeEnvironmentVariables ? { environmentVariables: safeEnvironmentVariables } : {}),
+    ...(environmentVariables ? { environmentVariables } : {}),
     ...(modelSelection ? { modelSelection } : {}),
   };
 }
@@ -389,6 +401,8 @@ export const SessionRunnerRespawnDescriptorSchema = lazyZodSchema(() => (<I exte
     environmentVariables: z.optional(z.record(z.string(), z.string())),
     sealedEnvironmentVariables: z.optional(SealedRespawnEnvironmentVariablesSchema),
     connectedServices: z.optional(z.unknown()),
+    // The Workflow's choice is used to continue its conversation. Launch uses connectedServices.
+    workflowConnectedServices: z.optional(ConnectedServiceBindingsV2Schema),
     connectedServiceMaterializationIdentityV1: z.optional(ConnectedServiceMaterializationIdentityV1Schema),
     capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema),
     runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
@@ -692,6 +706,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
     ...(safeEnvironmentVariables ? { environmentVariables: safeEnvironmentVariables } : {}),
     ...(sealedEnvironmentVariables ? { sealedEnvironmentVariables } : {}),
     ...(spawnOptions.connectedServices ? { connectedServices: spawnOptions.connectedServices } : {}),
+    ...(spawnOptions.workflowConnectedServices ? { workflowConnectedServices: spawnOptions.workflowConnectedServices } : {}),
     ...(spawnOptions.connectedServiceMaterializationIdentityV1
       ? { connectedServiceMaterializationIdentityV1: spawnOptions.connectedServiceMaterializationIdentityV1 }
       : {}),
@@ -756,11 +771,25 @@ export async function restoreSpawnSessionOptionsFromRespawnDescriptor(
   }
 }
 
+// Only a confirmed in-place apply adds the selection key to the marker's safe environment.
+export function readAppliedConnectedServiceSelections(
+  descriptor: Readonly<{ environmentVariables?: unknown }> | null | undefined,
+): string | undefined {
+  const environment = descriptor?.environmentVariables;
+  if (!environment || typeof environment !== 'object') return undefined;
+  const selection = Reflect.get(environment, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY);
+  return typeof selection === 'string' ? selection : undefined;
+}
+
 function buildSpawnSessionOptions(
   descriptor: SessionRunnerRespawnDescriptorV1,
   openedEnvironmentVariables: Record<string, string> | null,
 ): SpawnSessionOptions {
-  const environmentVariables = openedEnvironmentVariables ?? descriptor.environmentVariables;
+  const restoredEnvironment = openedEnvironmentVariables ?? descriptor.environmentVariables;
+  const appliedSelections = readAppliedConnectedServiceSelections(descriptor);
+  const environmentVariables = appliedSelections === undefined
+    ? restoredEnvironment
+    : { ...restoredEnvironment, [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: appliedSelections };
   const persistedBackendTarget = descriptor.version === 1 && descriptor.backendTargetV2
     ? descriptor.backendTargetV2
     : descriptor.backendTarget;
@@ -800,6 +829,7 @@ function buildSpawnSessionOptions(
     ...(descriptor.nativeSandbox !== undefined ? { nativeSandbox: descriptor.nativeSandbox } : {}),
     ...(environmentVariables ? { environmentVariables } : {}),
     ...(descriptor.connectedServices ? { connectedServices: descriptor.connectedServices } : {}),
+    ...(descriptor.workflowConnectedServices ? { workflowConnectedServices: descriptor.workflowConnectedServices } : {}),
     ...(descriptor.connectedServiceMaterializationIdentityV1
       ? { connectedServiceMaterializationIdentityV1: descriptor.connectedServiceMaterializationIdentityV1 }
       : {}),

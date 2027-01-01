@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { TeamUsageResponseV1Schema } from '@happier-dev/protocol';
-import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { AccountPlanResponseV1Schema, HAPPIER_CLOUD_PLANS_CONFIG_V1, TeamUsageResponseV1Schema } from '@happier-dev/protocol';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { CLOUD_COMPUTER_OFFER_PATH_V1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { enableMonitoring } from '@/app/api/utils/enableMonitoring';
-import { readPrepaidBalanceInTx } from '@/app/plans/creditLedgerFacade';
+import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx } from '@/app/plans/creditLedgerFacade';
+import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { registerTeamRoutes } from '@/app/teams/registerTeamRoutes';
 import { db } from '@/storage/db';
@@ -86,6 +89,139 @@ it.each(['included', 'purchased'] as const)('does not credit a wallet when measu
     });
     expect.soft(paid).toBe(bucket === 'purchased' ? 625 : 0);
     expect(await operatorView(env, readAt)).toMatchObject([{ entry: { id: bucket }, standardHoursThisMonth: 0.25 }]);
+});
+
+it('shows the paid seat hours in Plans and keeps prepaid hours in the personal wallet', async () => {
+    const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain', plan: 'plus', planSource: 'admin' } });
+    const { id: proId } = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro', planSource: 'admin' } });
+    const { id: teamId } = await db.team.create({ data: { name: 'Paid seat hours', paidSeats: 2, memberships: {
+        create: [{ accountId, role: 'member' }],
+    } } });
+    const app = createAuthenticatedTestApp();
+    registerAccountPlanRoute(app);
+    const plan = async (id: string) => {
+        const response = await app.inject({ method: 'GET', url: '/v1/account/plan?includeQuota=1', headers: { 'x-test-user-id': id } });
+        expect(response.statusCode, response.body).toBe(200);
+        return AccountPlanResponseV1Schema.parse(response.json());
+    };
+    const balances = (included: number, available: number, purchased: number) => ({
+        sandboxIncludedMillicredits: included, sandboxAvailableMillicredits: available, sandboxPurchasedMillicredits: purchased,
+    });
+    const sources = async (now: Date) => Object.fromEntries(
+        (await inTx(tx => readCloudComputerOfferInTx(tx, accountId, now))).sources
+            .map(({ team, availableMillicredits }) => [team?.id ?? 'personal', availableMillicredits]),
+    );
+    const startedAt = new Date('2029-03-02T00:00:00Z');
+    const stoppedAt = new Date('2029-03-02T00:15:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        vi.setSystemTime(startedAt);
+        const unused = await plan(accountId);
+        expect(unused).toMatchObject({ plan: { via: 'team' }, limits: { cloudComputerHoursPerMonth: 30 } });
+        expect(await sources(startedAt)).toEqual({ [teamId]: 30_000 });
+        expect.soft(unused.quota?.live, 'unused Team seat').toMatchObject(balances(30_000, 30_000, 0));
+
+        const teamComputer = await start({ accountId, teamId, provider: 'amber', now: startedAt });
+        expect(await sources(startedAt)).toEqual({ [teamId]: 29_000 });
+        expect.soft((await plan(accountId)).quota?.live, 'Team hold').toMatchObject(balances(29_000, 29_000, 0));
+
+        vi.setSystemTime(stoppedAt);
+        expect(await settle(teamComputer, stoppedAt)).toMatchObject({ settledCredits: 250 });
+        await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId, key: randomUUID(), amount: 10_000 }));
+        expect(await sources(stoppedAt)).toEqual({ personal: 10_000, [teamId]: 29_750 });
+        expect.soft((await plan(accountId)).quota?.live, 'settled Team use and personal prepaid credit')
+            .toMatchObject(balances(29_750, 39_750, 10_000));
+
+        const personalComputer = await start({ accountId, provider: 'personal', now: stoppedAt });
+        expect(await sources(stoppedAt)).toEqual({ personal: 9_000, [teamId]: 29_750 });
+        expect.soft((await plan(accountId)).quota?.live, 'personal prepaid hold')
+            .toMatchObject(balances(29_750, 38_750, 10_000));
+
+        const pro = await plan(proId);
+        expect(pro).toMatchObject({ plan: { via: 'account' }, limits: { cloudComputerHoursPerMonth: 30 } });
+        expect(pro.quota?.live).toMatchObject(balances(30_000, 30_000, 0));
+
+        const config = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({
+            ...config,
+            plans: config.plans.map(tier => tier.id === config.teams?.limitsFromPlanId
+                ? { ...tier, limits: { ...tier.limits, cloudComputerHoursPerMonth: 0 } }
+                : tier),
+        }));
+        const noSeatHours = await plan(accountId);
+        expect(noSeatHours).toMatchObject({ plan: { via: 'team' }, limits: { cloudComputerHoursPerMonth: 0 } });
+        expect(await sources(stoppedAt)).toEqual({ personal: 9_000 });
+        expect(noSeatHours.quota?.live).toMatchObject({ sandboxAvailableMillicredits: 9_000, sandboxPurchasedMillicredits: 10_000 });
+        expect(noSeatHours.quota?.live).not.toHaveProperty('sandboxIncludedMillicredits');
+        await settle(personalComputer, new Date('2029-03-02T00:16:00Z'));
+    } finally {
+        vi.unstubAllEnvs();
+        vi.useRealTimers();
+        await app.close();
+    }
+});
+
+it('shows no Team plan hours when only the person has included cloud hours', async () => {
+    const config = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+    const plans = config.plans.map(tier => {
+        if (tier.id === config.teams?.limitsFromPlanId) return { ...tier, limits: { ...tier.limits, cloudComputerHoursPerMonth: 0 } };
+        if (tier.id === 'plus') return { ...tier, limits: { ...tier.limits, cloudComputerHoursPerMonth: 5 } };
+        return tier;
+    });
+    const homeId = `srv_${'h'.repeat(32)}`;
+    vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', homeId);
+    vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({ ...config, plans }));
+    const app = createAuthenticatedTestApp();
+    try {
+        await machinesRoutes(app);
+        registerAccountPlanRoute(app);
+        registerTeamRoutes(app, process.env);
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain', plan: 'plus', planSource: 'admin' } });
+        const { id: teamId } = await db.team.create({ data: { name: 'Team without cloud hours', paidSeats: 2, memberships: {
+            create: [{ accountId, role: 'owner' }],
+        } } });
+        const headers = { 'x-test-user-id': accountId, 'x-happier-account-stored-content-protocol': '4' };
+        const plan = await app.inject({ method: 'GET', url: '/v1/account/plan?includeQuota=1', headers });
+        expect(plan.statusCode, plan.body).toBe(200);
+        const planView = AccountPlanResponseV1Schema.parse(plan.json());
+        expect(planView).toMatchObject({ plan: { via: 'team' }, limits: { cloudComputerHoursPerMonth: 0 } });
+        expect.soft(planView.quota?.live).toMatchObject({ sandboxAvailableMillicredits: 0 });
+        expect.soft(planView.quota?.live).not.toHaveProperty('sandboxIncludedMillicredits');
+
+        const usage = await app.inject({ method: 'POST', url: '/v1/teams/usage', headers, payload: { v: 1, teamId } });
+        expect(usage.statusCode, usage.body).toBe(200);
+        expect(TeamUsageResponseV1Schema.parse(usage.json()).members).toEqual([]);
+
+        const offer = async () => {
+            const response = await app.inject({ method: 'GET', url: CLOUD_COMPUTER_OFFER_PATH_V1, headers });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        const personalHours = await offer();
+        expect(personalHours.sources).toEqual([{ includedMillicredits: 5_000, availableMillicredits: 5_000 }]);
+
+        const id = randomUUID();
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create', headers, payload: {
+            homeId, id, owner: { kind: 'account', accountId }, contentEncryptionMode: 'plain', recipients: [],
+            content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small', teamId } } },
+        } });
+        expect(saved.statusCode, saved.body).toBe(200);
+        const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id } });
+        const input = { selection: { kind: 'preset', homeId, id, revision } };
+        const requestId = randomUUID();
+        const originalActionEnvelope = { v: 1 as const, requestId, input };
+        const admission = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit', headers, payload: {
+            input, requestId, continuationPresent: false, originalActionEnvelope,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
+        } });
+        expect(admission.statusCode, admission.body).toBe(409);
+        expect(admission.json()).toMatchObject({ code: 'insufficient_credits' });
+        expect(await db.hostedSandboxLease.count({ where: { accountId } })).toBe(0);
+        expect(await offer()).toEqual(personalHours);
+    } finally {
+        vi.unstubAllEnvs();
+        await app.close();
+    }
 });
 
 it('keeps three sources and each UTC month separate when a member leaves a Team with an active computer', async () => {

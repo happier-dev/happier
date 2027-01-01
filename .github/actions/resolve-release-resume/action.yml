@@ -23,6 +23,10 @@ inputs:
   expected_channel:
     description: expected channel
     required: true
+  expected_rehearsal:
+    description: expected alpha rehearsal mode
+    required: false
+    default: "false"
   expected_source_sha:
     description: expected source sha
     required: false
@@ -219,6 +223,7 @@ runs:
         ORIGIN_RUN_ID: ${{ inputs.origin_run_id }}
         EXPECTED_WORKFLOW: ${{ inputs.expected_workflow }}
         EXPECTED_CHANNEL: ${{ inputs.expected_channel }}
+        EXPECTED_REHEARSAL: ${{ inputs.expected_rehearsal }}
         EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
         EXPECTED_OPERATION_ID: ${{ inputs.expected_operation_id }}
         STATUS_ARTIFACT_NAME: ${{ inputs.status_artifact_name }}
@@ -251,6 +256,7 @@ runs:
           --expected-repository "$GH_REPO" \
           --expected-workflow "$EXPECTED_WORKFLOW" \
           --expected-channel "$EXPECTED_CHANNEL" \
+          --expected-rehearsal "$EXPECTED_REHEARSAL" \
           --expected-source-sha "$EXPECTED_SOURCE_SHA" \
           --expected-operation-id "$EXPECTED_OPERATION_ID" \
           --status-artifact-name "$STATUS_ARTIFACT_NAME" \
@@ -285,6 +291,7 @@ runs:
         GH_REPO: ${{ github.repository }}
         EXPECTED_WORKFLOW: ${{ inputs.expected_workflow }}
         EXPECTED_CHANNEL: ${{ inputs.expected_channel }}
+        EXPECTED_REHEARSAL: ${{ inputs.expected_rehearsal }}
         EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
         EXPECTED_OPERATION_ID: ${{ inputs.expected_operation_id }}
         STATUS_ARTIFACT_NAME: ${{ inputs.status_artifact_name }}
@@ -304,6 +311,7 @@ runs:
           --expected-repository "$GH_REPO" \
           --expected-workflow "$EXPECTED_WORKFLOW" \
           --expected-channel "$EXPECTED_CHANNEL" \
+          --expected-rehearsal "$EXPECTED_REHEARSAL" \
           --expected-source-sha "$EXPECTED_SOURCE_SHA" \
           --expected-operation-id "$EXPECTED_OPERATION_ID" \
           --status-artifact-name "$STATUS_ARTIFACT_NAME" \

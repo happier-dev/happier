@@ -82,7 +82,10 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
             <Item testID={props.testID} title={props.title} titleQualifier={props.qualifier} {...description} mode="info"
                 accessibilityLabel={label} showDivider={props.showDivider}
                 leftElement={box} style={props.dim ? styles.dim : undefined}
-                rightElement={<Text style={styles.size}>{sizeText}</Text>}
+                rightElement={frees ? <View>
+                    <Text style={styles.size}>{sizeText}</Text>
+                    <Text style={styles.frees}>{frees}</Text>
+                </View> : <Text style={styles.size}>{sizeText}</Text>}
                 bottomElementInset="text" bottomElement={<View style={styles.compactBottom}>{bar}{chip ? <View style={styles.compactChip}>{chip}</View> : null}</View>} />
         );
     }
@@ -184,7 +187,6 @@ const styles = StyleSheet.create((theme) => ({
     },
     compactBottom: {
         gap: theme.space.s6,
-        paddingTop: theme.space.s6,
     },
     compactChip: {
         alignItems: 'flex-start',

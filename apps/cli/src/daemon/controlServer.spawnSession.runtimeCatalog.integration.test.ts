@@ -38,6 +38,36 @@ describe('daemon control server: /spawn-session', () => {
     }
   });
 
+  it('replays a successful creation and retries a capacity wait using the same spawn nonce', async () => {
+    const wait = { kind: 'waiting_for_capacity' as const, poolId: '00000000-0000-4000-8000-000000000001',
+      blockers: [{ machineId: 'machine_local', reason: 'session_target_reached' as const }] };
+    let full = true;
+    const spawnSession = vi.fn(async () => full
+      ? { type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: wait.kind, errorDetail: wait }
+      : { type: 'success' as const, sessionId: 'capacity-session' });
+    const app = createDaemonControlApp({
+      getChildren: () => [], machineId: 'machine_local',
+      stopSession: async () => ({ status: 'not_found' as const }),
+      spawnSession, requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'test-token',
+    });
+    try {
+      const start = () => app.inject({ method: 'POST', url: '/spawn-session',
+        headers: { 'x-happier-daemon-token': 'test-token' },
+        payload: { directory: '/tmp', spawnNonce: 'same-capacity-creation',
+          poolWorkerStart: { startOrigin: 'automatic', poolId: wait.poolId, sessionsPerMachine: 1 } },
+      });
+      expect((await start()).json()).toMatchObject({ success: false, errorDetail: wait });
+      full = false;
+      expect((await start()).json()).toMatchObject({ success: true, sessionId: 'capacity-session' });
+      full = true;
+      expect((await start()).json()).toMatchObject({ success: true, sessionId: 'capacity-session' });
+      expect(spawnSession).toHaveBeenCalledTimes(2);
+      expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+        poolWorkerStart: { startOrigin: 'automatic', poolId: wait.poolId, sessionsPerMachine: 1 },
+      }));
+    } finally { await app.close(); }
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });

@@ -36,6 +36,11 @@ import {
 import { TriageListSortV1Schema } from './sorting.js';
 import { TriagePullRequestReviewRevisionV1Schema } from './workspace.js';
 
+export const TriageInitialScanPageV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('initial'),
+    limit: defineProtocolNumber({ integer: true, minimum: 1 }),
+}, { policy: 'closed' });
+
 /**
  * One scan page request.
  *
@@ -62,13 +67,7 @@ function defineTriageScanInputV1<TInput, TOutput>(instance: ProtocolComposableSc
             query: defineProtocolString().optional(),
             /** Source-owned field order, applied before this page is cut. */
             sort: TriageListSortV1Schema.optional(),
-            page: defineProtocolObject({
-                kind: defineProtocolLiteral('initial'),
-                limit: defineProtocolNumber({
-                    integer: true,
-                    minimum: 1,
-                }),
-            }, { policy: 'closed' }),
+            page: TriageInitialScanPageV1Schema,
         }, { policy: 'closed' }),
         defineProtocolObject({
             v: defineProtocolLiteral(1),

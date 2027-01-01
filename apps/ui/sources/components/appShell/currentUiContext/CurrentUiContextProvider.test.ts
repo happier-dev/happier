@@ -325,34 +325,34 @@ describe('CurrentUiContextProvider', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('matches a refreshed command publication in work proportional to its named commands', async () => {
+    it.each([false, true])('matches a reordered publication in proportion to its commands (same title: %s)', async (sameTitle) => {
         const hook = await renderHook(() => ({ publisher: useCurrentUiContextMountPublisher(), reader: useOptionalCurrentUiContextReader() }),
             { wrapper: CurrentUiContextTestProvider });
         const reader = requireCurrentUiContextReader(hook.getCurrent().reader);
         const publication = hook.getCurrent().publisher!.createMount();
         const refreshCost = async (count: number) => {
             const commands = Array.from({ length: count }, (_, index) => ({
-                title: `Filter ${index}`,
+                title: sameTitle ? 'Run' : `Filter ${index}`,
                 command: { kind: 'hostLocal' as const, invoke: () => ({ ok: true as const }) },
             }));
-            const publish = () => publication.publish({ entity: { kind: 'usage_summary', label: 'Usage' }, commands });
-            await act(async () => { publish(); });
+            const publish = (entries: typeof commands) => publication.publish({ entity: { kind: 'usage_summary', label: 'Usage' }, commands: entries });
+            await act(async () => { publish(commands); });
             const addresses = reader.readCurrentUiContext()!.commands.map(command => command.id);
             // Count actual candidate-membership probes through the native Set;
             // retained candidates short-circuit before reading their titles.
             const probes = vi.spyOn(Set.prototype, 'has');
             let cost: number;
             try {
-                await act(async () => { publish(); });
+                await act(async () => { publish([...commands].reverse()); });
                 cost = probes.mock.calls.length;
             } finally { probes.mockRestore(); }
-            expect(reader.readCurrentUiContext()!.commands.map(command => command.id)).toEqual(addresses);
+            expect(reader.readCurrentUiContext()!.commands.map(command => command.id)).toEqual(addresses.reverse());
             return cost;
         };
         try {
             const small = await refreshCost(128);
             const large = await refreshCost(256);
-            expect(large, 'doubling distinct commands doubles publication matching work').toBeLessThanOrEqual(small * 2);
+            expect(large, 'doubling commands doubles publication matching work').toBeLessThanOrEqual(small * 2);
         } finally { await hook.unmount(); }
     });
 

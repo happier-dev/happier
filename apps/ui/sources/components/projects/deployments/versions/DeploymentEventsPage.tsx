@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { DeploymentReadDemandV1 } from '@happier-dev/deployments';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -15,16 +16,18 @@ import { useDeploymentPagePictures, useDeploymentPictureMachineId } from './useD
 import { useDeploymentEvents } from './useDeploymentEvents';
 
 /** What the app of one Environment tells Insights. */
-export function DeploymentEventsPage({ lifetime, demand, projectSourceId, environmentId, open }: Readonly<{
+export function DeploymentEventsPage({ lifetime, demand, projectSourceId, environmentId, eventName, open }: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     demand: DeploymentReadDemandV1;
     projectSourceId: string;
     environmentId: string;
+    eventName?: string;
     open: (subPath: string) => void;
 }>) {
     const address = React.useMemo(() => ({ id: environmentId, projectSourceId }), [environmentId, projectSourceId]);
     const read = useDeploymentEvents(lifetime, { projectSourceId, environmentId }, demand);
-    const { items } = read;
+    const items = React.useMemo(() => eventName ? read.items.filter(({ name }) => name === eventName) : read.items, [read.items, eventName]);
+    const router = useRouter();
     const project = useDeploymentProject(lifetime, projectSourceId, demand);
     const environment = useDeploymentEnvironmentRecord(project.controller, environmentId, demand).snapshot.value;
     const { address: live } = useDeploymentLiveAddress(project.controller, environmentId, environment?.runtimeTargetLink?.activeDeploymentId ?? null, demand);
@@ -46,8 +49,11 @@ export function DeploymentEventsPage({ lifetime, demand, projectSourceId, enviro
             action={read.failure?.retryable ? { label: t('common.retry'), onPress: read.retry } : undefined} />;
     }
     return <DeploymentEventsView events={items} nowMs={nowMs} pictures={pictures} incomplete={read.status === 'unavailable'} onRetry={read.failure?.retryable ? read.retry : undefined}
-        onOpenUse={(use) => open(use.kind === 'test' ? deploymentInsightsPath(address, 'tests', use.id) : deploymentInsightsPath(address, 'product'))}
+        onOpenUse={(use, fromEvent) => {
+            if (use.kind === 'check') router.pushRetainingCurrent(use.href);
+            else open(use.kind === 'test' ? deploymentInsightsPath(address, 'tests', use.id, { fromEvent }) : deploymentInsightsPath(address, 'product', use.id));
+        }}
         onOpenTests={() => open(deploymentInsightsPath(address, 'tests'))}
         {...(mayDeploy ? { onPointAgain: event.pointAgain, onMakePartOfCode: event.makePartOfCode, onTellMe: event.tellMe, ...(liveUrl ? { onAdd: () => event.add(liveUrl) } : {}) } : {})}
-        onUseInTest={() => open(deploymentInsightsPath(address, 'newTest'))} />;
+        onUseInTest={(name) => open(deploymentInsightsPath(address, 'newTest', name))} />;
 }

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { pendingRequestOccurrenceFacts, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
+import { pendingRequestOccurrenceFacts, type PendingRequestOccurrence, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import { homeAccountCredentialScope, subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import type { AdviceSuggestion } from '@/components/questions/askSomebody/askSomebodyTypes';
@@ -144,7 +144,7 @@ subscribeHomeCredentialMutations(event => {
     }
 });
 
-export type QuestionFormRequest = Readonly<{ id: string; turnId?: string; createdAt: number | null; handoverLocalId?: string }>;
+export type QuestionFormRequest = Readonly<{ id: string; turnId?: string; createdAt: number | null; requestCreatedAt?: number | null; createdAtIsTranscriptOnly?: true; handoverLocalId?: string }>;
 
 type QuestionFormOrigin = string | Readonly<{ runId: string }>;
 
@@ -192,7 +192,7 @@ function tellLeadDispositionKey(family: string, key: string): string {
 }
 
 export const PresentedQuestionRequest = React.createContext<Readonly<{
-    request: QuestionFormRequest;
+    request: QuestionFormRequest & Pick<SessionPendingRequest, 'deferred'>;
     presentation: QuestionPresentation;
     /** The foot holds a field for the person's own words; dismissing stands in the question's menu. */
     answersInFoot?: boolean;
@@ -226,13 +226,15 @@ export function useQuestionForm(
     const requestId = request?.id;
     const turnId = request?.turnId;
     const createdAt = request?.createdAt;
+    const requestCreatedAt = request?.requestCreatedAt;
+    const createdAtIsTranscriptOnly = request?.createdAtIsTranscriptOnly;
     const handoverLocalId = request?.handoverLocalId;
     React.useLayoutEffect(() => {
         if (!family || !key || !serverId || !accountId || !requestId || !eligible || !presented) return;
         const origin = runId ? { runId } : sessionId;
         if (!origin) return;
         const scope = { serverId, accountId };
-        const request = { id: requestId, turnId, createdAt: createdAt ?? null, handoverLocalId };
+        const request = { id: requestId, turnId, createdAt: createdAt ?? null, requestCreatedAt, createdAtIsTranscriptOnly, handoverLocalId };
         const { form, forms, release } = acquireQuestionForm(scope, origin, request);
         let previous: Form | undefined;
         if (purpose === 'tellLead') {
@@ -248,7 +250,7 @@ export function useQuestionForm(
         }
         setSharedForm({ family, key, form, previous });
         return form.present({ identity: copy, presentation, purpose }, release);
-    }, [accountId, copy, createdAt, eligible, family, handoverLocalId, key, presentation, presented, purpose, requestId, runId, serverId, sessionId, turnId]);
+    }, [accountId, copy, createdAt, createdAtIsTranscriptOnly, eligible, family, handoverLocalId, key, presentation, presented, purpose, requestCreatedAt, requestId, runId, serverId, sessionId, turnId]);
 
     const currentShared = sharedForm?.family === family && sharedForm?.key === key ? sharedForm : undefined;
     const form = currentShared?.form ?? localForm;

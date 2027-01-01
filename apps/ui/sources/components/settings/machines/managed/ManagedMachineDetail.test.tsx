@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import * as React from 'react';
@@ -92,14 +93,12 @@ import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/acti
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import sodium from 'libsodium-wrappers';
 import { ACTION_OPERATION_RPC_METHODS_V2, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
-import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { readOriginalAccountActionMachine, readOriginalAccountActionAuthentication } from '@/sync/api/externalActionAccountTransport';
 import { Modal, ModalProvider } from '@/modal';
 import { Dimensions, Text } from 'react-native';
@@ -149,9 +148,8 @@ vi.mock('@/utils/platform/responsive', async importOriginal => {
 });
 const browserUrl = 'https://managed-detail-ui.test/';
 const browser = await installBrowserRuntimeForTests({ url: browserUrl });
-await sodium.ready;
-const controllerInstallationKeys = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(11));
-const controllerInstallationPublicKey = encodeBase64(controllerInstallationKeys.publicKey, 'base64');
+const controllerInstallationKeys = installationKeyPairFixture(new Uint8Array(32).fill(11));
+const controllerInstallationMlDsa65PublicKey = encodeBase64(controllerInstallationKeys.publicKey, 'base64url');
 const httpFacts: Array<Readonly<{ path: string; status: number }>> = [];
 function setRuntimeFetch(fetch: Parameters<typeof installRuntimeFetch>[0]) {
     installRuntimeFetch(async (input, init) => {
@@ -242,7 +240,7 @@ function managedControllerReadBatch(machine: ManagedMachineReadSnapshotV1, url: 
     return createMachineReadBatchResponseFixture(init?.body, id => {
         const controller = controllers.find(candidate => candidate.machineId === id);
         return controller ? { ...createPlainMachineRowFixture({ id, accountId: machine.custodianAccountId }),
-            installationId: controller.installationId, installationPublicKey: controllerInstallationPublicKey } : null;
+            installationId: controller.installationId, installationMlDsa65PublicKey: controllerInstallationMlDsa65PublicKey } : null;
     });
 }
 
@@ -254,7 +252,7 @@ function managedControllerAuthorization(machine: ManagedMachineReadSnapshotV1, u
     const controller = controllers.find(value => value.machineId === request.machineId);
     if (!controller) throw new Error('Unknown controller at fixture issuer');
     const actionId = ActionIdSchema.parse(url.pathname.slice('/v1/actions/'.length, -'/execution-authorization'.length));
-    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-native-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
+    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-native-authorization', installationRecipient: installationRecipientAnswerFixture(controllerInstallationKeys, controller.installationId), binding: {
         accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: machine.homeId,
         machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: machine.custodianAccountId,
         accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -2998,8 +2996,7 @@ describe('managed Machine detail', () => {
         await screen.unmount();
     });
     it.each(['executed', 'rejected', 'rejected-after-cancel'] as const)('settles the authored deadline through the existing native Ask Artifact (%s)', async status => {
-        await sodium.ready;
-        const installation = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(27));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(27));
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         const target = await upsertAndActivateServer({ serverUrl: `https://managed-policy-ask-${status}.test`, scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, `srv_managed_policy_ask_${status}`);
@@ -3036,7 +3033,7 @@ describe('managed Machine detail', () => {
                 const actionId = 'machines.managed.retention.update';
                 const envelope = readNativeControllerRequest(init);
                 if (envelope.target?.kind !== 'machine') throw new Error('Expected the native controller');
-                const authorization = { v: 1 as const, token: 'native-policy-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
+                const authorization = { v: 1 as const, token: 'native-policy-authorization', installationRecipient: installationRecipientAnswerFixture(controllerInstallationKeys, controller.installationId), binding: {
                     accountId: 'owner', authentication, serverIdentityId: machine.homeId, machineId: controller.machineId,
                     custodianAccountId: 'owner', installationId: controller.installationId, actionId, requestId: envelope.requestId,
                     target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } };
@@ -3047,7 +3044,7 @@ describe('managed Machine detail', () => {
                         serverIdentityId: machine.homeId, accountId: 'owner', machineId: controller.machineId, target: envelope.target,
                         actionId, requestId: envelope.requestId, externalActionExecutionAuthorization: authorization,
                         externalActionInputSignature: signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
-                            actionId, input: envelope.input, target: envelope.target, privateKey: installation.privateKey }) } });
+                            actionId, input: envelope.input, target: envelope.target, privateKey: installation.secretKey }) } });
                 const account = await captureLazyActionAccountContext(target.id);
                 try { artifactId = await account.createArtifact(buildApprovalRequestArtifactHeaderV1(approvalRecord), JSON.stringify(approvalRecord)); }
                 finally { account.dispose(); }
@@ -3195,8 +3192,7 @@ describe('managed Machine detail', () => {
         } finally { await screen?.unmount(); browserLocks.restore(); browserStorage.restore(); }
     });
     it('offers resource custodian Move candidates to a shared manager and revalidates custody before dispatch', async () => {
-        await sodium.ready;
-        const installation = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(19));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-shared-move.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_shared_move');
         const token = createAccountTokenForTests('manager', { currentAccount: true });
@@ -3230,7 +3226,7 @@ describe('managed Machine detail', () => {
         const actionIds = ['machines.provisioners.list', 'machines.provisioners.check', 'machines.provisioners.options', 'machines.managed.controller.update'] as const;
         const publishedRows = rows.map(row => ({
             ...createPlainMachineRowFixture({ id: row.id, accountId: row.access!.custodian.accountId }),
-            access: row.access, installationId: row.installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+            access: row.access, installationId: row.installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
         }));
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
@@ -3249,7 +3245,7 @@ describe('managed Machine detail', () => {
                 if (request.envelope.target?.kind !== 'machine') throw new Error('Expected a native controller');
                 const machineId = request.envelope.target.machineId;
                 const row = rows.find(row => row.id === machineId)!;
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'shared-native-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, row.installationId), binding: {
+                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'shared-native-authorization', installationRecipient: installationRecipientAnswerFixture(controllerInstallationKeys, row.installationId), binding: {
                     accountId: 'manager', authentication, serverIdentityId: machine.homeId, machineId: row.id,
                     custodianAccountId: row.access!.custodian.accountId, installationId: row.installationId, accountEncryptionMode: 'plain',
                     actionId: mintAction, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -3412,8 +3408,7 @@ describe('managed Machine detail', () => {
     });
     it.each(['machines.provisioners.list', 'machines.provisioners.options'] as const)(
         'consumes a native %s approval after 30 seconds without losing its policy parent or asking again', async approvedAction => {
-        await sodium.ready;
-        const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(7));
+        const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(7));
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-parent-approval.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_parent_approval');
         const token = createAccountTokenForTests('owner', { currentAccount: true });
@@ -3458,7 +3453,7 @@ describe('managed Machine detail', () => {
                 if (actionId === approvedAction) {
                     // This genuine daemon HTTP boundary publishes the current ordinary UI origin.
                     // Admission and Home-token verification stay outside the mounted UI process.
-                    const authorization = { v: 1 as const, token: 'native-daemon-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
+                    const authorization = { v: 1 as const, token: 'native-daemon-authorization', installationRecipient: installationRecipientAnswerFixture(controllerInstallationKeys, controller.installationId), binding: {
                         accountId: 'owner', authentication, serverIdentityId: machine.homeId,
                         machineId: controller.machineId, custodianAccountId: 'owner', installationId: controller.installationId,
                         actionId: approvedAction, requestId: envelope.requestId, target: envelope.target,
@@ -3473,7 +3468,7 @@ describe('managed Machine detail', () => {
                             serverIdentityId: machine.homeId, accountId: 'owner', machineId: controller.machineId, target: envelope.target,
                             actionId, requestId: envelope.requestId, externalActionExecutionAuthorization: authorization,
                             externalActionInputSignature: signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
-                                actionId, input: envelope.input, target: envelope.target, privateKey: installationKey.privateKey }) } });
+                                actionId, input: envelope.input, target: envelope.target, privateKey: installationKey.secretKey }) } });
                     const account = await captureLazyActionAccountContext(target.id);
                     let artifactId: string;
                     const firstApproval = settleApproval === undefined;
@@ -4194,8 +4189,7 @@ describe('managed Machine detail', () => {
         expect(screen.tree.findByType(ManagedCreationProgress).props.machine.controller).toEqual(machine.controller);
     });
     it.each(['controller', 'guest', 'cleanup-retry', 'canceled-no-native-ref', 'canceled-native-ref', 'canceled-bound', 'canceled-absent', 'creator-canceled', 'stalled-target', 'read-unavailable-after-review', 'controller-refusal', 'typed-controller-read-failure', 'record-changed', 'record-changed-on-screen', 'joined-anew'] as const)('requires controller Manage or creation, and deletes only after a settled in-page review (%s)', async authority => {
-        await sodium.ready;
-        const installation = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(11));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(11));
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-delete-review.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_delete');
         await upsertAndActivateServer({ serverUrl: 'https://other-managed-delete.test', scope: 'tab' });
@@ -4255,7 +4249,7 @@ describe('managed Machine detail', () => {
             if (creatorOnly) {
                 // Home projects the custodian's controller key to the member who created it (projectManagedMachineForActorInTx).
                 machine.enrollmentAccountId = 'owner';
-                machine.controllerAccess = { installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
+                machine.controllerAccess = { installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                     custodian: { accountId: 'foreign-owner' } };
             }
         }
@@ -4289,8 +4283,7 @@ describe('managed Machine detail', () => {
         const controllerRow = { ...plainControllerRow,
             access: { custodian: { accountId: 'foreign-owner', displayName: 'Foreign owner' },
                 role: authority === 'guest' || creatorOnly ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
-            installationId: controller.installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64') };
-        expect(readMachineInstallationPublicKey(controllerRow.installationPublicKey)).toEqual(installation.publicKey);
+            installationId: controller.installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
             expect(url.origin).toBe('https://managed-delete-review.test');
@@ -4338,7 +4331,7 @@ describe('managed Machine detail', () => {
                     ? projectExternalActionManagedAdmissionV1('machines.managed.delete', request.envelope.input)
                     : request.envelope.managedAdmission;
                 if (managedAdmission?.actionId !== 'machines.managed.delete') throw new Error('Expected managed Delete admission');
-                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'test-native-issuer-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: controllerInstallationKeys.privateKey.slice(32), secretKey: controllerInstallationKeys.privateKey }, controller.installationId), binding: {
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'test-native-issuer-authorization', installationRecipient: installationRecipientAnswerFixture(controllerInstallationKeys, controller.installationId), binding: {
                     accountId: 'owner', authentication, serverIdentityId: machine.homeId,
                     machineId: controller.machineId, custodianAccountId: 'foreign-owner', installationId: controller.installationId,
                     accountEncryptionMode: 'plain', actionId: 'machines.managed.delete', requestId: request.envelope.requestId,
@@ -4356,7 +4349,7 @@ describe('managed Machine detail', () => {
                     throw new Error('Expected the sealed controller request');
                 }
                 const context = { authorization: request.executionAuthorization, machineId: controller.machineId,
-                    installationId: controller.installationId, serverIdentityId: machine.homeId, installationXWing: installationXWingFixture(installation.privateKey) };
+                    installationId: controller.installationId, serverIdentityId: machine.homeId, installationXWing: installationXWingFixture(installation.secretKey) };
                 const codec = openManagedControllerActionCodecV1({ ...context, includeInvocation: true });
                 if (!codec) throw new Error('Expected the controller codec');
                 expect(openExternalActionRequesterAccountContextV1({ ...context, purpose: { kind: 'external_action' } })).toBeNull();
@@ -4394,7 +4387,7 @@ describe('managed Machine detail', () => {
                 authentication: readOriginalAccountActionAuthentication(account.credentials.token) })
                 .toEqual({ authority: 'account', homeId: machine.homeId, accountId: 'owner', authentication });
             expect(await readOriginalAccountActionMachine(account, controller.machineId)).toMatchObject({
-                id: controller.machineId, kind: 'persistent', installationId: controller.installationId, installationPublicKey: installation.publicKey,
+                id: controller.machineId, kind: 'persistent', installationId: controller.installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 revokedAt: null, replacedByMachineId: null,
                 access: { custodian: { accountId: 'foreign-owner' }, accessState: 'ready', role: authority === 'guest' || creatorOnly ? 'use' : 'manage' },
             });
@@ -5054,10 +5047,10 @@ describe('managed Machine detail', () => {
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
         storage.setState({ machineListByServerId: { [serverId]: [] }, machineListStatusByServerId: { [serverId]: 'idle' } });
         const controller = { machineId: 'company-controller', installationId: 'company-installation' };
-        const { installationPublicKey } = servedMachineActionRelayInstallationRecipient(controller.installationId);
+        const { installationMlDsa65PublicKey } = servedMachineActionRelayInstallationRecipient(controller.installationId);
         const machine: ManagedMachineFullV1 = { id: 'requester-rejected-resource', homeId, custodianAccountId: 'company', enrollmentAccountId: 'requester',
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Team sandbox', choices: {} },
-            controller, controllerAccess: { installationPublicKey, custodian: { accountId: 'company' } },
+            controller, controllerAccess: { installationMlDsa65PublicKey, custodian: { accountId: 'company' } },
             allocation: 'confirmed-absent', creationState, desired: creationState === 'canceled' ? 'delete' : 'start',
             desiredWhen: 'now', intentRevision: creationState === 'canceled' ? 1 : 0,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
@@ -5137,10 +5130,10 @@ describe('managed Machine detail', () => {
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
         storage.setState({ machineListByServerId: { [serverId]: [] }, machineListStatusByServerId: { [serverId]: 'idle' } });
         const controller = { machineId: 'company-controller', installationId: 'company-installation' };
-        const { installationPublicKey } = servedMachineActionRelayInstallationRecipient(controller.installationId);
+        const { installationMlDsa65PublicKey } = servedMachineActionRelayInstallationRecipient(controller.installationId);
         const machine: ManagedMachineFullV1 = { id: 'requester-resource', homeId, custodianAccountId: 'company', enrollmentAccountId: 'requester',
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Team sandbox', choices: {} },
-            controller, controllerAccess: { installationPublicKey, custodian: { accountId: 'company' } },
+            controller, controllerAccess: { installationMlDsa65PublicKey, custodian: { accountId: 'company' } },
             allocation: 'bound', creationState: 'active', resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: {} },
             desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
         const { ManagedMachineReadV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
@@ -5310,7 +5303,7 @@ describe('managed Machine detail', () => {
                     newSessionWake: options.setUpComputer === 'away' ? { kind: 'unavailable' as const, reason: 'controller_unavailable' as const } : { kind: 'available' as const } } }]);
             const machine = ManagedMachineFullV1Schema.parse({ id: 'team-computer', homeId, custodianAccountId: 'company', enrollmentAccountId: 'member',
                 launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Team sandbox', choices: {} },
-                controller, ...(options.withoutControllerAccess ? {} : { controllerAccess: { installationPublicKey: encodeBase64(controllerInstallationKeys.publicKey, 'base64url'), custodian: { accountId: 'company' } } }),
+                controller, ...(options.withoutControllerAccess ? {} : { controllerAccess: { installationMlDsa65PublicKey: encodeBase64(controllerInstallationKeys.publicKey, 'base64url'), custodian: { accountId: 'company' } } }),
                 allocation: 'bound', creationState: 'active', enrolledMachineId: 'team-guest',
                 resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: {} },
                 observation: options.notStarted ? { availability: 'unavailable', reason: 'bootstrap.daemon_service_not_ready', observedAt: 1 }
@@ -5986,7 +5979,7 @@ describe('managed Machine detail', () => {
             const url = new URL(String(input));
             if (url.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === controller.machineId
                 ? { ...createPlainMachineRowFixture({ id, accountId: 'owner', machine: controllerMachine }),
-                    installationId: controller.installationId, installationPublicKey: controllerInstallationPublicKey } : null);
+                    installationId: controller.installationId, installationMlDsa65PublicKey: controllerInstallationMlDsa65PublicKey } : null);
             const qualification = staticRetentionQualification(machine, url, init, ['start', 'resume', 'stop']);
             if (qualification) return qualification;
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -6202,7 +6195,7 @@ describe('managed Machine detail', () => {
             // Exact reads and inventory describe the same controller, including its offline/replaced state.
             if (url.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id =>
                 id === controllerMachine.id ? { ...createPlainMachineRowFixture({ id, accountId: 'owner', machine: controllerMachine }),
-                    installationId: controllerMachine.installationId, installationPublicKey: controllerInstallationPublicKey } : null);
+                    installationId: controllerMachine.installationId, installationMlDsa65PublicKey: controllerInstallationMlDsa65PublicKey } : null);
             const authorization = managedControllerAuthorization(machine, url, init);
             if (authorization) return authorization;
             const artifact = artifacts.handle(url.pathname, init);
@@ -6952,7 +6945,7 @@ describe('managed Machine detail', () => {
                     confirmations.push(carrier.success && openExternalActionRequesterAccountContextV1({
                         authorization: carrier.data.executionAuthorization,
                         machineId: machine.enrolledMachineId!, installationId: 'joined-installation', serverIdentityId: homeId,
-                        installationXWing: installationXWingFixture(controllerInstallationKeys.privateKey), purpose: { kind: 'external_action' }, includeInvocation: true,
+                        installationXWing: installationXWingFixture(controllerInstallationKeys.secretKey), purpose: { kind: 'external_action' }, includeInvocation: true,
                     })?.invocation?.presentUserConfirmation);
                     if (outcome === 'runtime-unavailable') return Response.json({ v: 1, requestId: request.requestId, actionId,
                         execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
@@ -7105,6 +7098,37 @@ describe('managed Machine detail', () => {
         expect(titles).toContain(t('managedMachines.detail.recoveryReference'));
         expect(titles).not.toContain(t('managedMachines.detail.happierTag'));
         expect(titles).not.toContain(t('managedMachines.detail.nativeIdentity'));
+    });
+    it('says why setup was interrupted when the machine could not open its steps', async () => {
+        const machine = { id: 'unopened-setup', homeId: 'home', custodianAccountId: 'owner',
+            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Unopened', choices: {} },
+            enrolledMachineId: 'guest', resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { id: 'native' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            machineSetup: { setup: { scripts: [{ body: 'true' }] }, state: 'failed', errorCode: 'machine_setup_content_unavailable' },
+            observation: { observedAt: 9, availability: 'present', power: 'running', storage: 'retained' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as unknown as ManagedMachineFullV1;
+        const screen = await renderScreen(<ManagedCreationProgress machine={machine} operation={null}
+            setupRecovery={{ retry: vi.fn(), skip: vi.fn() }} />);
+        expect(screen.getTextContent()).toContain(t('managedMachines.creation.interruptedTitle'));
+        expect(screen.getTextContent()).toContain(t('managedMachines.creation.setupUnopenedCause'));
+        expect(screen.tree.findAllByType(RoundButton).map(node => node.props.title)).toContain(t('managedMachines.creation.continueSetup'));
+    });
+    it('leads with going on without a setup that encryption removed, and offers no Retry', async () => {
+        const machine = { id: 'removed-setup', homeId: 'home', custodianAccountId: 'owner',
+            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Removed', choices: {} },
+            enrolledMachineId: 'guest', resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { id: 'native' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            machineSetup: { setup: {}, state: 'failed', errorCode: 'account_encryption_changed' },
+            observation: { observedAt: 9, availability: 'present', power: 'running', storage: 'retained' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as unknown as ManagedMachineFullV1;
+        const skip = vi.fn();
+        const screen = await renderScreen(<ManagedCreationProgress machine={machine} operation={null}
+            setupRecovery={{ retry: vi.fn(), skip }} />);
+        expect(screen.getTextContent()).toContain(t('managedMachines.creation.setupRemovedCause'));
+        const buttons = screen.tree.findAllByType(RoundButton);
+        expect(buttons.map(node => node.props.title)).toEqual([t('managedMachines.creation.skipSetup')]);
+        buttons[0]!.props.onPress();
+        expect(skip).toHaveBeenCalledOnce();
     });
     it('keeps a stopped Setup with an unfinished installation to one action and one fold for everything else', async () => {
         const code = 'bootstrap.native_status_unreadable';

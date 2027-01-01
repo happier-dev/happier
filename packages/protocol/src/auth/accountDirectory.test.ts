@@ -5,7 +5,7 @@ import {
   ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
   ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES,
   ACCOUNT_DIRECTORY_MAX_SEALED_TOKEN_BYTES,
-  ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1,
+  ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2,
   ACCOUNT_DIRECTORY_CREDENTIAL_DESTINATION_DIGEST_DOMAIN_V1,
   ACCOUNT_DIRECTORY_ERROR_CODES_V1,
   ACCOUNT_DIRECTORY_HOME_HTTP_PATH_V1,
@@ -48,6 +48,7 @@ import {
   buildAccountDirectoryHomeHttpPathV1,
   buildAccountDirectoryHomeLoginAssertionHttpPathV1,
   buildAccountDirectoryLinkHttpPathV1,
+  getHomeLoginAdmissionId,
   buildHomeLoginApprovalDecisionHttpPathV1,
 } from './accountDirectory.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
@@ -99,7 +100,7 @@ const ASSERTION = {
   issuedAtMs: 1_700_000_000_000,
   expiresAtMs: 1_700_000_180_000,
   keyId: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-  signatureBase64Url: 'A'.repeat(86),
+  signatureBase64Url: 'A'.repeat(4412),
 };
 
 function plainStoredLabel(value: string) {
@@ -460,7 +461,7 @@ describe('Account Directory protocol DTOs', () => {
       deviceApproval: false,
       homeLoginAssertion: {
         keyId: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-        publicKeyBase64Url: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        publicKeyBase64Url: 'A'.repeat(2603),
       },
     };
     expect(AccountDirectoryCapabilitiesSchema.parse(capability)).toEqual(capability);
@@ -474,7 +475,32 @@ describe('Account Directory protocol DTOs', () => {
     }).success).toBe(false);
   });
 
-  it('keeps every directory and enrollment request/response strict and caller-owned', () => {
+  it('accepts additive Homes list and row fields while refusing extras in the descriptor and private label', () => {
+    const home = {
+      v: 1 as const,
+      homeServerIdentityId: HTTPS_DESCRIPTOR.homeServerIdentityId,
+      canonicalServerUrl: HTTPS_DESCRIPTOR.canonicalServerUrl,
+      label: plainReadLabel('Personal Home'),
+      connectionDescriptor: HTTPS_DESCRIPTOR,
+      createdAtMs: 1_700_000_000_000,
+      updatedAtMs: 1_700_000_000_001,
+      preferred: true,
+    };
+    const response = { v: 1, homes: [home], preferredHomeServerIdentityId: home.homeServerIdentityId };
+    expect(AccountDirectoryHomesResponseV1Schema.parse({
+      ...response,
+      futureListField: true,
+      homes: [{ ...home, futureRowField: true }],
+    })).toEqual(AccountDirectoryHomesResponseV1Schema.parse(response));
+    for (const exactPart of ['connectionDescriptor', 'label'] as const) {
+      expect(AccountDirectoryHomesResponseV1Schema.safeParse({
+        ...response,
+        homes: [{ ...home, [exactPart]: { ...home[exactPart], unexpected: true } }],
+      }).success).toBe(false);
+    }
+  });
+
+  it('keeps directory writes strict and validates reported preferred Homes', () => {
     const homeEntry = {
       v: 1 as const,
       homeServerIdentityId: HTTPS_DESCRIPTOR.homeServerIdentityId,
@@ -582,7 +608,7 @@ describe('Account Directory protocol DTOs', () => {
       issuerServerIdentityId: 'srv_account_service',
       issuerSubjectId: 'account-subject-1',
       issuerSigningKeyId: ASSERTION.keyId,
-      issuerSigningPublicKeyBase64Url: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
     };
     expect(AccountDirectoryLinkV1Schema.parse(link)).toEqual(link);
     expect(AccountDirectoryLinkPutRequestV1Schema.parse({ ...link, relink: true })).toMatchObject({ relink: true });
@@ -593,8 +619,17 @@ describe('Account Directory protocol DTOs', () => {
     // non-canonical encodings are rejected, matching the capability projection.
     expect(AccountDirectoryLinkV1Schema.safeParse({
       ...link,
-      issuerSigningPublicKeyBase64Url: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      issuerSigningPublicKeyBase64Url: `${'A'.repeat(2603)}=`,
     }).success).toBe(false);
+  });
+
+  it('names an admission by the whole signed statement, not by its signature, and prefers the approval', () => {
+    const id = getHomeLoginAdmissionId(ASSERTION);
+    expect(id).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(getHomeLoginAdmissionId({ ...ASSERTION, signatureBase64Url: `${'A'.repeat(4411)}B` })).toBe(id);
+    expect(getHomeLoginAdmissionId({ ...ASSERTION, issuerSubjectId: 'account-other' })).not.toBe(id);
+    expect(getHomeLoginAdmissionId({ ...ASSERTION, issuedAtMs: ASSERTION.issuedAtMs + 1 })).not.toBe(id);
+    expect(getHomeLoginAdmissionId(ASSERTION, 'approval-1')).toBe('approval-1');
   });
 
   it('validates assertion request/response and sealed token redemption DTOs', () => {
@@ -645,6 +680,12 @@ describe('Account Directory protocol DTOs', () => {
       expiresAtMs: ASSERTION.expiresAtMs,
       sealedHomeTokenBase64Url: authorized.sealedHomeTokenBase64Url,
     }).success).toBe(false);
+    const { homeAccountId: _account, ...withoutAccount } = authorized;
+    expect(HomeLoginRedemptionResultV1Schema.safeParse(withoutAccount).success).toBe(false);
+    expect(HomeLoginRedemptionResultV1Schema.safeParse({
+      v: 1, outcome: 'approval_required', homeServerIdentityId: ASSERTION.audienceHomeServerIdentityId,
+      approvalId: 'approval-1', deviceLabel: null, expiresAtMs: ASSERTION.expiresAtMs,
+    }).success).toBe(false);
     // Mixed/unknown authority fields fail closed and success never carries a discriminator or data key.
     expect(HomeLoginRedemptionResponseV1Schema.safeParse({
       ...authorized,
@@ -686,9 +727,9 @@ describe('Account Directory protocol DTOs', () => {
   it('uses the one domain-separated, length-delimited assertion signing encoding', () => {
     const bytes = createHomeLoginAssertionSigningBytesV1(ASSERTION);
     const bytesSha256 = createHash('sha256').update(bytes).digest('hex');
-    expect(ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1).toBe('happier.account-directory.home-login.v1');
+    expect(ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2).toBe('happier.account-directory.home-login.v2');
     // Independent fixture from the ordered fields and big-endian length prefixes.
-    expect(bytesSha256).toBe('59f7e14a9094751efecc00e0a22e3623212d474e9a2e29f849dbe97f75327b13');
+    expect(bytesSha256).toBe('175914f53c2d2e101a40faaf7a2b146e896f82dfe3e6cca288690d5b428924c6');
   });
 
   it('exposes typed route errors without leaking credentials', () => {

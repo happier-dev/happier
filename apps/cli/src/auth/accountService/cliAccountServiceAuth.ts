@@ -144,7 +144,7 @@ function deriveDirectoryContentKeys(recoverySecret: Uint8Array) {
   };
 }
 
-/** A Home that makes this key's Account encrypted needs its content key, vouched for by the key itself. */
+/** A Home that makes this key's Account encrypted needs its content key, vouched for by the key itself. One with an ML-DSA-65 key has it already. */
 function createContentKeyBinding(recoverySecret: Uint8Array, accountSigningSecretKey: Uint8Array) {
   const { publicKey: contentPublicKey } = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret));
   return {
@@ -156,6 +156,7 @@ function createContentKeyBinding(recoverySecret: Uint8Array, accountSigningSecre
 async function recoverDirectoryContentKeys(input: Readonly<{
   service: CliAccountServiceSelection;
   request: NonNullable<AuthDependencies['request']>;
+  canonicalOrigin: string;
   key: RotatedCliAccountServiceRecoveryKey;
   directoryToken: string;
   signal?: AbortSignal;
@@ -172,7 +173,7 @@ async function recoverDirectoryContentKeys(input: Readonly<{
   };
   const challenge = KeyChallengeV2IssueResponseSchema.parse(await post('/v1/auth/challenge', { expectedAccountId: accountId }));
   const homeId = service.serverIdentityId;
-  if (challenge.audience.origin !== service.canonicalServerUrl || challenge.audience.serverIdentityId !== homeId) return null;
+  if (challenge.audience.origin !== input.canonicalOrigin || challenge.audience.serverIdentityId !== homeId) return null;
   const signed = await signCliRecoveryChallenge({ key: key.bytes, locator: key.locator, proofSuite: 'ml-dsa-65', credentialKind: 'terminal',
     challenge: { ...challenge, expectedAccountId: accountId, requireExistingAccount: true } });
   const ordinary = await post('/v1/auth', { ...signed, credentialKind: 'terminal' });
@@ -218,8 +219,13 @@ export async function authenticateCliAccountService(
   deps: AuthDependencies = {},
 ): Promise<CliAccountServiceAuthOutcome> {
   const endpoint = normalizeAccountServiceEndpoint(input.service.endpoint);
-  const canonicalOrigin = canonicalizeKeyChallengeV2AudienceOrigin(input.service.canonicalServerUrl);
-  if (!endpoint || !canonicalOrigin || canonicalOrigin !== input.service.canonicalServerUrl) return { kind: 'destination_mismatch' };
+  const canonicalUrl = input.service.canonicalServerUrl;
+  const canonicalOrigin = canonicalizeKeyChallengeV2AudienceOrigin(canonicalUrl);
+  // A signed audience has only an origin; transport and callback binding keep the exact address.
+  if (!endpoint || !canonicalOrigin
+    || (canonicalUrl !== canonicalOrigin && canonicalUrl !== normalizeAccountServiceEndpoint(canonicalUrl))) {
+    return { kind: 'destination_mismatch' };
+  }
   if (input.signal?.aborted) return { kind: 'cancelled' };
   const transport = deps.request ?? defaultRequest(endpoint);
   const request: NonNullable<AuthDependencies['request']> = async (path, init) =>
@@ -373,7 +379,6 @@ export async function authenticateCliAccountService(
       const keyPair = rotatedKey ? null : tweetnacl.sign.keyPair.fromSeed(key);
       const locator = rotatedKey?.locator ?? keyPair?.publicKey;
       if (!locator) return { kind: 'key_required' };
-      const contentBinding = keyPair ? createContentKeyBinding(key, keyPair.secretKey) : {};
       let signUpSent = false;
       const redeem = async (proofSuite: KeyChallengeProofSuite) => {
         input.signal?.throwIfAborted();
@@ -395,7 +400,7 @@ export async function authenticateCliAccountService(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: input.signal,
-          body: JSON.stringify({ ...proof, ...contentBinding }),
+          body: JSON.stringify({ ...proof, ...(keyPair && proofSuite === 'ed25519' ? createContentKeyBinding(key, keyPair.secretKey) : {}) }),
         });
         return { kind: 'response' as const, response };
       };
@@ -433,7 +438,7 @@ export async function authenticateCliAccountService(
         : '';
       if (!token) return { kind: 'failed' };
       const credential = await keyedCredential(token, () => rotatedKey
-        ? recoverDirectoryContentKeys({ service: input.service, request, key: rotatedKey, directoryToken: token,
+        ? recoverDirectoryContentKeys({ service: input.service, request, canonicalOrigin, key: rotatedKey, directoryToken: token,
             signal: input.signal, takeRecoveryHistory: deps.takeRecoveryHistory })
         : deriveDirectoryContentKeys(key), generatedKey);
       if (!credential) return { kind: 'failed' };
@@ -597,7 +602,6 @@ export async function executeCliOAuthSignIn(input: Readonly<{
   let finalizeResponse: Response;
   if (recoveryKey) {
     const keyPair = tweetnacl.sign.keyPair.fromSeed(recoveryKey);
-    const contentBinding = createContentKeyBinding(recoveryKey, keyPair.secretKey);
     const operation = createExternalOAuthFinalizeContinuationV1({ providerId, pending: callback.pending });
     const provisions = input.method.action === 'provision';
     let signUpSent = false;
@@ -617,7 +621,8 @@ export async function executeCliOAuthSignIn(input: Readonly<{
       });
       input.signal?.throwIfAborted();
       signUpSent = provisions;
-      return await finalize({ pending: callback.pending, ...signedProof, ...contentBinding, ...consent,
+      return await finalize({ pending: callback.pending, ...signedProof, ...consent,
+        ...(proofSuite === 'ed25519' ? createContentKeyBinding(recoveryKey, keyPair.secretKey) : {}),
         ...(!directory && proof ? { proof } : {}),
       });
     };

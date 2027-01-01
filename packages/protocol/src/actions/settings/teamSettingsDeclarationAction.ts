@@ -1,9 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { TeamAuthenticationPolicyV1Schema } from '../../auth/teamAuthenticationPolicy.js';
 import { TeamIdentityConnectionListResultV1Schema, TeamIdentityConnectionMutationResultV1Schema,
     TeamIdentityConnectionSettingsUpdateInputV1Schema, TeamIdentityConnectionSettingsV1Schema,
     TeamPolicySetInputV1Schema, TeamSummaryV1Schema, type TeamSummaryV1, type TeamPolicySetInputV1,
     type TeamIdentityConnectionSettingsV1 } from '../../teams/index.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
 import { SettingsDeclarationValueV1Schema, type SettingsDeclarationTargetV1 } from '../settingsDeclarationActionFamily.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import type { TeamSettingBindingV1 as TeamBinding, SettingDomainValueV1 as SettingValue, SettingsOwnerActionExecuteV1 as SettingsOwnerActionExecute } from './settingsOwnerActions.js';
@@ -38,7 +38,7 @@ export async function executeTeamSettingDeclaration(params: Readonly<{
             input: { v: 1, teamId: target.teamId }, context: params.context });
         if (!params.isCurrent()) return refuse('setting_not_bound');
         if (!read.ok) return read;
-        const pendingRead = ActionApprovalRequestCreatedResultSchema.safeParse(read.result);
+        const pendingRead = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(read.result);
         if (pendingRead.success) return pendingRead.data;
         const list = TeamIdentityConnectionListResultV1Schema.safeParse(read.result);
         if (!list.success) return refuse('setting_value_unavailable');
@@ -54,7 +54,7 @@ export async function executeTeamSettingDeclaration(params: Readonly<{
         const result = await params.execute({ actionId: 'teams.identity.connections.settings.update', input, context: params.context });
         if (!params.isCurrent()) return refuse('setting_not_bound');
         if (!result.ok) return result;
-        const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (pending.success) return pending.data;
         const updated = TeamIdentityConnectionMutationResultV1Schema.safeParse(result.result);
         if (!updated.success || updated.data.connection.id !== target.connectionId || updated.data.connection.teamId !== target.teamId) return refuse('setting_value_unavailable');
@@ -65,7 +65,7 @@ export async function executeTeamSettingDeclaration(params: Readonly<{
     const read = await params.execute({ actionId: 'teams.get', input: { v: 1, teamId: target.teamId }, context: params.context });
     if (!params.isCurrent()) return refuse('setting_not_bound');
     if (!read.ok) return read;
-    const pendingRead = ActionApprovalRequestCreatedResultSchema.safeParse(read.result);
+    const pendingRead = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(read.result);
     if (pendingRead.success) return pendingRead.data;
     const parsed = TeamSummaryV1Schema.safeParse(read.result);
     if (!parsed.success || parsed.data.id !== target.teamId) return refuse('setting_value_unavailable');
@@ -91,7 +91,7 @@ export async function executeTeamSettingDeclaration(params: Readonly<{
     const result = await params.execute({ actionId: 'teams.policy.set', input, context: params.context });
     if (!params.isCurrent()) return refuse('setting_not_bound');
     if (!result.ok) return result;
-    const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (pending.success) return pending.data;
     const updated = TeamSummaryV1Schema.safeParse(result.result);
     const value = updated.success && updated.data.id === target.teamId ? teamValue(binding, updated.data) : undefined;

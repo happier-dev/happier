@@ -145,11 +145,29 @@ writes and their duplicate reconciliation, use the same decision. A caller witho
 access receives the endpoint's missing-Session `404`.
 
 An Agent writes to another person's Session as its own person, through their Account and
-their **Can steer**; the message doesn't name the Session that asked. So `reply: "wait"` reads
-the answer as that person would, and `reply: "return"` is refused with
-`session_reply_return_unavailable` before anything is sent: a later answer needs a verified
-source Session. If the person may only read, the refusal is `session_access_forbidden` with
-the reason `session_shared_view_only`.
+their **Can steer**. The message keeps the asking Session private. With `reply: "wait"`,
+the Agent reads the answer with that person's access. With `reply: "return"`, Home
+binds the answer to the verified asking Session at admission. Later reads use the
+person's current access to the colleague's Session. The answer reaches the asking
+Session as information for its next turn. An encrypted requester Account verifies
+that the original question binds the answer to its asking Session, including when
+the colleague's Session is plaintext. The same check applies to a person's own
+Sessions, a question sent from the app, and a Discussion return. A computer with
+active Account keys requires the binding for every answer. A computer with only
+the answering Session's key checks the destination in the sealed original. A
+plain Session on a plain Account can return an answer without a binding,
+including after the person turns encryption off and keeps historical keys.
+When a computer with the Account's current key can read the question but can't
+confirm its binding, for example after a new recovery key, the asking Session
+receives a `failed` returned answer that says why, without the answer itself. A
+Discussion return ends with a final `discussion_data_key_changed` failure on the
+question. The answer stays in the Session that wrote it. Earlier keys don't count.
+A computer without the current key leaves the question waiting.
+The answer uses the asking Session's storage mode. A Session stopped by a person
+holds the answer until it resumes. A Session put to sleep while idle can wake to
+receive it.
+If the person may only read, the refusal is `session_access_forbidden` with the
+reason `session_shared_view_only`.
 
 A plaintext Home Cloud Session uses the Session owner's consent for its exact
 Connected Account. A shared editor can Open or Send with that account while the
@@ -807,9 +825,10 @@ connecting is offered as well.
 That Account list covers only the computer owner's Sessions. When a waiting Session
 belongs to someone else, the Home sends the computer it runs on a content-free
 `session-follow-receiver-changed` wake; the daemon then reads and delivers with that
-person's own sign-in. A lost wake is recovered by the same read after the next connect.
-Without that sign-in on the computer the daemon does nothing: it never asks with the
-owner's, and the Session hears when it is next opened there.
+person's own sign-in, or without one with the start their Home signed for the Session.
+It never asks with the owner's. The daemon reads once more when such a Session reports
+that it started, because a question asked before that found nothing on the computer, and
+for each one it keeps after a connect, which also recovers a lost wake.
 Session arrivals select only that Session's Run interests from the projection,
 without another Follow-list request or an inventory scan. Exact Run/output,
 Workflow and Discussion changes retain their source-scoped reads. These interests
@@ -1180,6 +1199,24 @@ offers a source grant only to a person who can manage its sharing. The source
 marker reopens that result. Quoted source and the request controller remain
 memory-only while their pane lives: after a reload, reopen from the source
 answer if the retained request is unavailable.
+
+In unreleased 0.3 source, an encrypted person can ask reviewers on somebody else's
+computer. Each Session starts without the person's sign-in and brings the key of this one
+Discussion ([Encryption](encryption.md)). The sheet says before Post which computer gets
+the Discussion. The computer's service brings a question into the Session, the Session's
+own process returns the final answer, and the Home admits both only while the Session
+takes part. A repeated return keeps the same message id. If the process ends between the
+end of a turn and the return, that answer stays in the Session and the reviewer shows as
+stopped. If only its connection is down then, the end of its next turn returns it. A Session
+that the person invites later in the App gets the key with the invitation. One that an
+Agent invited has no key: the Discussion says so and names the next step. A question from another
+Agent arrives with the Agent and turn that asked, which the Home compares with the
+message. If that Agent belongs to another person, the Home holds the question as a
+blocked message, as it does on the person's own computer. Otherwise the reviewer answers.
+That turn only reads and names nobody as the person who asked, because the computer
+can't look up what the asking Agent may do or whose message it worked on. A comment on a
+Doc passage and file uploads don't reach such a reviewer yet.
+A plain person's Session on that computer uses the same way without a key.
 
 Starting a Workflow from a Discussion likewise keeps its configuration and
 accepted Run in that Details destination. The existing Workflow controller owns
@@ -1790,14 +1827,19 @@ readiness/setup owners. A model choice retains its reviewed launch and participa
 slot through preview, Ask and retry; selecting or previewing it does not create a
 Session. Late setup from a retired Home/Account must not become a reviewer choice.
 
-One reviewer receives the ordinary U2 addressed question after an unaddressed
+A reviewer receives the ordinary U2 addressed question after an unaddressed
 anchored quote. Create, quote and question keep distinct retained retry ids;
 uncertain responses retry those identities and current admission, not a new
-Discussion or model slot. In current development source, multiple reviewers use
+Discussion or model slot. In current development source, several reviewers use
 `builtin:fresh-opinions` through ordinary `workflow.run.start`, with the committed
-Discussion question as the origin. Ask carries the selected Machine/folder in the
-`project` operand; missing placement is refused before any grant or creation.
-Retry retains that placement and the existing question identities. The controller
+Discussion question as the origin, when Ask carries a Machine/folder in the
+`project` operand. Without one the question itself addresses each reviewer and
+no Workflow starts; `readSecondOpinionWorkflowTargetV1` decides which. The sheet
+offers only computers that are not known to be off and that open Sessions which
+already exist. A computer that starts this person's Sessions without their
+sign-in (`access.sessionStart`), also their own Restricted one, opens only those
+its own Run started. When there is none the sheet shows no Where and sends no
+`project`. Retry retains that placement and the existing question identities. The controller
 and optional committed-answer opener are data bindings; rendered L7 composition
 and loaded desktop/phone validation are
 still integration work, not released availability. The separate background
@@ -1881,6 +1923,29 @@ launcher; editing or opening/selecting a mention alone does not start it. Ordina
 origin and exact Discussion/slot correspondence. The server validates the
 current reservation, creator and launch selections before committing its backing
 Session. The display title can be assigned at Session birth.
+
+An encrypted inviter's Account seals the saved launch. The roster displays the Agent,
+model and any participant name. Names follow the Discussion's mode, so an encrypted
+Discussion uses its own key and a plain Discussion stores the name as readable content.
+Session Start receives the selected launch and its comparison salt in the encrypted
+Machine request. Session creation gives the Home the sealed reservation. The Home
+compares its tag, Agent and model at repeated invitation and Session birth.
+
+Turning on the inviter's Account encryption removes the saved plaintext launch.
+The roster keeps the Agent and model. If the reservation can no longer be opened
+after a mode change, starting or retrying the participant asks the inviter to
+invite the Agent again. A participant that has started keeps its Session and
+that Session's own launch.
+
+An ask in an encrypted Discussion that addresses a readable Session asks the
+sender to invite the Agent again. This applies to model participants and to
+Sessions chosen by a person. Earlier messages keep their authors and links
+to the original Session. The computer uses the Discussion's mode when deciding
+whether to admit an input into the Session's existing storage mode. An ordinary
+post still saves and reports the default responder unavailable if it uses a
+readable Session. Adding an existing Session to an encrypted Discussion, either
+at creation or later by invitation, requires an encrypted Session.
+
 The backing Session belongs to the person adding the model, who retains ordinary
 Session control; the thread owner does not acquire that control through Discussion
 administration. The ordinary launch uses the adding person's execution context and

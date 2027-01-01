@@ -1,6 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
-import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import {
+    WorkflowTriggerListResultV1Schema, WorkflowTriggerSetV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerSetV1,
+} from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowDefinitionListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import {
+    AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionListResponseSchema,
+} from '@happier-dev/protocol/automations/automationApiV3';
+import type { AdmittedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { describeScheduledPosts, publishScheduled } from '../../../../../../packages/plugins/social/src/scheduleAuthoring';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -84,6 +95,106 @@ it.each(['library', 'sharedWithYou'] as const)('shows that the first trigger is 
     expect(summarize(true)).toContain('workflows.triggers.row.off');
     expect(summarize(false)).not.toContain('workflows.triggers.row.off');
     expect(summarize(false, 'needs-you-run')).toContain('workflows.triggers.row.off');
+});
+
+it.each(['plain', 'e2ee'] as const)('shows the saved scheduled post on the Workflow row (%s Account)', async mode => {
+    const boundary = createWorkflowAutomationHttpBoundary();
+    const request = async (path: string, method: string, body?: unknown): Promise<unknown> => {
+        const response = await boundary.handle(new URL(path, 'https://home.test'), { method, body: JSON.stringify(body) });
+        if (!response?.ok) throw new Error(`Automation ${method} failed: ${response?.status} ${await response?.text()}`);
+        return response.json();
+    };
+    const encryption = (byte: number): AdmittedAutomationAccountEncryptionV1 => mode === 'plain'
+        ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
+        : {
+            kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: `key-${byte}` },
+            material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode,
+                material: { type: 'legacy', secret: new Uint8Array(32).fill(byte), contentRoot: new Uint8Array(32).fill(byte + 1) } }),
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: 2 }),
+        };
+    const unexpected = async (): Promise<never> => { throw new Error('Expected only the inline schedule'); };
+    let nextId = 0;
+    const host = (current: AdmittedAutomationAccountEncryptionV1) => createAccountWorkflowTriggerActions({
+        resolveEncryption: async () => current,
+        randomBytes: length => new Uint8Array(length).fill(3),
+        newId: () => `schedule-${++nextId}`,
+        resolveWorkflow: unexpected,
+        automations: {
+            list: async input => AutomationDefinitionListResponseSchema.parse(await request('/v3/automations/query', 'POST', input)),
+            listDetails: async input => AutomationDefinitionDetailsResponseSchema.parse(await request('/v3/automations/query', 'POST', { ...input, details: true })),
+            get: async id => AutomationDefinitionDetailSchema.parse(await request(`/v3/automations/${id}`, 'GET')),
+            create: async (input, beforeWrite) => {
+                await beforeWrite?.();
+                return AutomationDefinitionDetailSchema.parse(await request('/v3/automations', 'POST', input));
+            },
+            reconcile: async (id, input, _current, beforeWrite) => {
+                await beforeWrite?.();
+                return AutomationDefinitionDetailSchema.parse(await request(`/v3/automations/${id}`, 'PUT', input));
+            },
+            delete: unexpected,
+        },
+    });
+    const display = (parts: string[]) => ({ name: publishScheduled.title.fallback,
+        description: describeScheduledPosts([{ parts: parts.map(text => ({ text })) }]) });
+    const initial = display(['Tomatoes are in', 'Sow them now']);
+    const definition = WorkflowDefinitionV1Schema.parse(publishScheduled.definition);
+    const project = { directory: '/workspace', machineId: 'schedule-machine' };
+    const startsAt = Date.UTC(2099, 0, 8, 9);
+    const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const save = host(encryption(7));
+    const { set: saved, triggerId } = WorkflowTriggerWriteResultV1Schema.parse(await save.add({
+        target: { kind: 'inline', definition }, display: initial, project,
+        inputs: { scheduledPostId: 'post-1', account: { service: { pluginId: 'happier.social', localId: 'mastodon' }, accountId: 'account-1' } },
+        trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: startsAt } },
+    }, caller));
+    const { automationId } = saved;
+    expect(boundary.rows.get(automationId)).toMatchObject({ description: null, executionRecipe: {
+        workflow: { t: mode === 'plain' ? 'plain' : 'encrypted' },
+    } });
+
+    const reopened = host(encryption(7));
+    const read = async () => {
+        const [listed] = WorkflowTriggerListResultV1Schema.parse(await reopened.list({ scope: 'account_inline' }, caller)).sets;
+        const [opened] = WorkflowTriggerListResultV1Schema.parse(await reopened.list({ automationId }, caller)).sets;
+        expect(opened).toEqual(listed);
+        return listed!;
+    };
+    const first = await read();
+    expect(describeAccountWorkflowLibraryRecord(first)).toMatchObject({
+        name: initial.name,
+        triggerSummary: expect.stringMatching(/ · Tomatoes are in Sow them now$/u),
+    });
+    expect(first).toMatchObject(initial);
+    expect(first.context).not.toHaveProperty('display');
+
+    await reopened.update({ automationId, patch: { enabled: false } }, caller);
+    const paused = await read();
+    expect(paused).toMatchObject({ ...initial, enabled: false });
+    const retimed = { kind: 'once' as const, scheduledAt: startsAt + 3_600_000 };
+    await reopened.update({ automationId, triggerId, expectedRevision: paused.revision,
+        patch: { trigger: { kind: 'schedule', schedule: retimed } } }, caller);
+    const rescheduled = await read();
+    expect(rescheduled).toMatchObject({ ...initial, triggers: [{ schedule: retimed }] });
+
+    const replacement = { ...definition, blocks: [{ ...definition.blocks[0]!, id: 'publish-edited' }] };
+    const target = { kind: 'inline' as const, definition: replacement };
+    await reopened.update({ automationId, expectedRevision: rescheduled.revision, patch: { target } }, caller);
+    const stepsReplaced = await read();
+    expect(stepsReplaced).toMatchObject({ ...initial, target });
+    const edited = display(['Winter hours']);
+    await reopened.update({ automationId, expectedRevision: stepsReplaced.revision, patch: { display: edited } }, caller);
+    const updated = await read();
+    expect(updated).toMatchObject({ ...edited, target, enabled: false, triggers: [{ schedule: retimed }] });
+    expect(describeAccountWorkflowLibraryRecord(updated).triggerSummary).toMatch(/ · Winter hours$/u);
+    expect(boundary.rows.get(automationId)?.description).toBeNull();
+
+    if (mode === 'e2ee') {
+        const withoutKey = host(encryption(11));
+        const [unreadable] = WorkflowTriggerListResultV1Schema.parse(await withoutKey.list({ scope: 'account_inline' }, caller)).sets;
+        expect(unreadable).toMatchObject({ automationId, health: 'source_unavailable' });
+        expect(unreadable).not.toHaveProperty('description');
+        await expect(withoutKey.list({ automationId }, caller)).rejects.toMatchObject({ code: 'content_unavailable' });
+    }
 });
 
 it('needs the person while an enabled trigger still starts an older version', () => {

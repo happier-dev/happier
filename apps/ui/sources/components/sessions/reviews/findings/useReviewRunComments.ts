@@ -25,6 +25,8 @@ import {
 } from '@/sync/domains/reviews/comments/reviewRunComments';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { isFailureToReachHome } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readAgainWhenHomeAnswers } from '@/sync/ops/reviews/reviewWalkthrough';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type ReviewCommentsModel = ReviewRunCommentsSnapshot & Readonly<{
@@ -194,5 +196,21 @@ export function useReviewComments(params: Readonly<{
             { tag: 'useReviewComments.loadRemaining' });
         return () => controller.abort();
     }, [continueReading, execute, target]);
+
+    // A read the connection lost is made once more when the Home answers; after that Retry is the person's.
+    const readLost = enabled && (model.status === 'failed' || model.loadMoreFailed) && isFailureToReachHome(model.failure);
+    const readKept = model.status === 'loaded' && !model.loadingMore && !model.loadMoreFailed;
+    const repeatedFor = React.useRef<ReviewRunCommentsTarget | null>(null);
+    React.useEffect(() => { if (readKept) repeatedFor.current = null; }, [readKept]);
+    React.useEffect(() => {
+        if (!target || !readLost || repeatedFor.current === target) return;
+        const controller = new AbortController();
+        fireAndForget(readAgainWhenHomeAnswers(target.scope, controller.signal, () => {
+            repeatedFor.current = target;
+            // Leave any remaining failure and its cursor with the comments owner for Retry.
+            return loadMoreReviewRunComments({ ...target, execute }).catch(() => undefined);
+        }, () => false).catch(() => undefined), { tag: 'useReviewComments.readAgain' });
+        return () => controller.abort();
+    }, [execute, readLost, target]);
     return model;
 }

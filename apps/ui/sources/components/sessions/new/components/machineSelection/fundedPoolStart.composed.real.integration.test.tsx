@@ -16,13 +16,9 @@ import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { buildManagedMachineAcquireInput } from '@/components/settings/machines/managed/managedMachineCreation';
 import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
-import * as machineVitalsRpc from '@/sync/domains/machines/resources/machineRpc';
-import { machineResourceStore } from '@/sync/domains/machines/resources/machineResourceStore';
-import { MachineVitalsSnapshotV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import { refreshMachinePools, resolveMachinePool } from '@/sync/ops/machinePools';
 import { storage } from '@/sync/domains/state/storage';
 import { readMachinePresetsSnapshot } from '@/sync/engine/machines/machinePresetsResource';
@@ -35,6 +31,7 @@ import type { ManagedMachineUse } from './managedMachineSelection';
 import { createAuthenticatedTestApp } from '../../../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { registerMachinePresetRoutes } from '../../../../../../../server/sources/app/api/routes/machines/managed/registerMachinePresetRoutes';
 import { registerMachinePoolRoutes } from '../../../../../../../server/sources/app/api/routes/machines/pools/registerMachinePoolRoutes';
+import { resolveMachinePoolsFeature } from '../../../../../../../server/sources/app/features/machinePoolsFeature';
 import { registerManagedMachineRoutes } from '../../../../../../../server/sources/app/machines/managed/managedRoutes';
 import { homeGuestCliEnv } from '../../../../../../../server/sources/app/workers/hostedE2bWeb.testkit';
 import { db } from '../../../../../../../server/sources/storage/db';
@@ -73,18 +70,13 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await database?.close(); });
 
-it.each([
-    { supportsHint: true, source: 'Guard' },
-    { supportsHint: false, source: 'Guard' },
-    { supportsHint: true, source: 'CPU' },
-])('uses the App $source hint in real placement when accepted by the Home ($supportsHint)', async ({ supportsHint, source }) => {
+it('lets Home place an ordinary Pool press independently of cached App Guard state', async () => {
     const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const busy = (await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } })).id;
-    const calm = (await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } })).id;
-    const unrelated = randomUUID();
+    const first = (await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } })).id;
+    const second = (await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } })).id;
     const poolId = randomUUID();
     const app = createAuthenticatedTestApp();
-    registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => [busy, calm].map(machineId =>
+    registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => [first, second].map(machineId =>
         ({ data: { clientType: 'machine-scoped', userId: accountId, machineId } })) }) } });
     await app.ready();
     const inject = (url: string, payload: object, accept?: string) => app.inject({ method: 'POST', url, payload, headers: {
@@ -92,63 +84,40 @@ it.each([
         ...(accept ? { accept } : {}),
     } });
     const home = await serveActionHomes({
-        homes: [{ key: 'pool', serverUrl: `https://${supportsHint ? 'new' : 'old'}-pressure-pool.test`, accountId, currentAccount: true }],
+        homes: [{ key: 'pool', serverUrl: 'https://pressure-pool.test', accountId, currentAccount: true }],
         route: async request => {
-            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json({
-                features: { machines: { enabled: true, pools: { enabled: true } } },
-                ...(supportsHint ? { capabilities: { machines: { poolSessionPlacement: { protocolVersions: [1] } } } } : {}),
-            });
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(
+                resolveMachinePoolsFeature({}),
+            );
             if (request.method !== 'POST' || !request.path.startsWith('/v1/machines/pools/')) return undefined;
-            if (!supportsHint && request.path.endsWith('/resolve') && Object.hasOwn(request.body as object, 'busyMachineIds')) {
-                return Response.json({ code: 'invalid_request' }, { status: 400 });
-            }
             const response = await inject(request.path, request.body as object, request.headers.get('accept') ?? undefined);
             return new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
         },
     });
-    const vitalsTransport = source === 'CPU' ? vi.spyOn(machineVitalsRpc, 'fetchMachineVitalsViaMachineRpc').mockImplementation(async ({ machineId }) => ({
-        ok: true, value: MachineVitalsSnapshotV1Schema.parse({ state: 'reporting', sample: {
-            v: 1, sampledAt: Date.now(), intervalMs: 15_000, cpu: { reported: true, busyPct: machineId === busy ? 90 : 20 },
-            memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
-            disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 0, txBps: 0 },
-        }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } }),
-    })) : undefined;
     try {
-        const created = await inject('/v1/machines/pools/create', { poolId, name: plainPrivateLabel('Builders'),
-            ...(source === 'CPU' ? { maximumCpuBusyPercent: 75 } : {}), members: [
-            { machineId: busy, priorityTier: 0, enabled: true }, { machineId: calm, priorityTier: 1, enabled: true },
+        const created = await inject('/v1/machines/pools/create', { poolId, name: plainPrivateLabel('Builders'), members: [
+            { machineId: first, priorityTier: 0, enabled: true }, { machineId: second, priorityTier: 1, enabled: true },
         ] });
         expect(created.statusCode, created.body).toBe(200);
         const serverId = home.homes.pool!.id;
-        const resources = (state: 'sustaining' | 'verifying') => ({ v: 1, vitals: { state: 'unavailable', reason: 'reader_failed', since: 1 },
-            attention: { level: 'calm', reasons: [] }, guard: { v: 1, keepAwakeHolding: false, episode: { state, since: 1 }, capabilities: {
-                memoryPressure: { status: 'available' }, ceiling: { status: 'unavailable', reason: 'not_linux' }, keepAwake: { modes: [] },
-            } } } as const);
-        const machines = [
-            createMachineFixture({ id: busy, active: true, activeAt: Date.now(),
-                ...(source === 'Guard' ? { daemonState: { resources: resources('sustaining') } } : {}) }),
-            createMachineFixture({ id: calm, active: true, activeAt: Date.now(), daemonState: { resources: resources('verifying') } }),
-            createMachineFixture({ id: unrelated, daemonState: { resources: resources('sustaining') } }),
-        ];
-        if (source === 'CPU') publishMachineActivityForTest(machines);
-        storage.getState().applyMachines(machines, false, { sourceServerId: serverId, sourceAccountId: accountId });
-        await refreshMachinePools(serverId);
-        if (source === 'CPU') {
-            await Promise.all([busy, calm].map(machineId => machineResourceStore.read({
-                machineId, serverId, expectedAccountId: accountId, view: 'summary',
-            })));
-        }
-        const start = home.requests.length;
-        expect(await resolveMachinePool(serverId, { poolId, requestKey: 'one' })).toMatchObject({
-            kind: 'resolved', machineId: supportsHint ? calm : busy,
+        const machine = createMachineFixture({
+            id: first, active: true, activeAt: Date.now(),
+            daemonState: { resources: { v: 1, vitals: { state: 'unavailable', reason: 'reader_failed', since: 1 },
+                attention: { level: 'calm', reasons: [] }, guard: { v: 1, keepAwakeHolding: false,
+                    episode: { state: 'sustaining', since: 1 }, capabilities: {
+                        memoryPressure: { status: 'available' }, ceiling: { status: 'unavailable', reason: 'not_linux' }, keepAwake: { modes: [] },
+                    } },
+                } },
         });
-        const requests = home.requests.slice(start).filter(request => request.path.startsWith('/v1/machines/'));
-        expect(requests.map(request => request.path)).toEqual(['/v1/machines/pools/resolve']);
-        expect(requests[0]!.body).toEqual({ poolId, requestKey: 'one', ...(supportsHint ? { busyMachineIds: [busy] } : {}) });
-        if (source === 'CPU') expect(vitalsTransport).toHaveBeenCalledTimes(2);
+        storage.getState().applyMachines([machine], false, { sourceServerId: serverId, sourceAccountId: accountId });
+        await refreshMachinePools(serverId);
+        expect(await resolveMachinePool(serverId, { poolId, requestKey: 'one' })).toMatchObject({
+            kind: 'resolved', machineId: first,
+        });
+        const request = home.requests.find(request => request.path.endsWith('/pools/resolve'));
+        expect(request?.body).toMatchObject({ poolId, requestKey: 'one', startOrigin: 'press' });
+        expect(request?.body).not.toHaveProperty('busyMachineIds');
     } finally {
-        vitalsTransport?.mockRestore();
-        if (source === 'CPU') machineResourceStore.reset();
         try { await home.dispose(); } finally { await app.close(); }
     }
 }, 60_000);

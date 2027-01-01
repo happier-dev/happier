@@ -58,7 +58,7 @@ export function HappierModalCardFooterActions(props: HappierModalCardFooterActio
 export function FooterActionsLayout(props: Omit<HappierModalCardFooterActionsProps, 'children'> & Readonly<{
   actions: readonly HappierModalCardFooterAction[];
   surfaceBinding?: ReturnType<typeof useThemeSurfaceBinding>;
-  wrapping?: 'fit' | 'fillPair' | 'fillLast';
+  wrapping?: 'fit' | 'fillPair' | 'fillLast' | 'fillRow';
   testID?: string;
 }>) {
   const { actions, surfaceBinding, testID, gap } = props;
@@ -85,7 +85,7 @@ export function FooterActionsLayout(props: Omit<HappierModalCardFooterActionsPro
     {props.note != null || !props.wrapping ? <View style={styles.lead}>{props.note}</View> : null}
     {props.cancel ? <View style={styles.fixedAction}>{props.cancel}</View> : null}
     {actions.map(({ key, action }, index) => (
-      <View key={key} style={fillPair && !(fillLast && index === 0) ? styles.fillPairAction : props.wrapping ? styles.wrappingAction
+      <View key={key} style={(fillPair && !(fillLast && index === 0)) || props.wrapping === 'fillRow' ? styles.fillPairAction : props.wrapping ? styles.wrappingAction
         : index === actions.length - 1 ? styles.primaryAction : styles.fixedAction}>{action}</View>
     ))}
   </View>;

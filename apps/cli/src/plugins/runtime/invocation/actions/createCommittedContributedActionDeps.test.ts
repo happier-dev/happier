@@ -1,6 +1,9 @@
+import { accountSettingsParse } from '@happier-dev/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
 import { definePlugin, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { prepareApprovalRequest } from '@happier-dev/protocol/actions/executor/approvalPreparation';
+import { readContributedActionReviewV1 } from '@happier-dev/protocol/actions/contributedActionReviewV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -78,7 +81,6 @@ it('carries an admitted Automation Workflow through the committed plugin bridge'
 
 it.each([false, true])('keeps input-sensitive plugin effects discoverable and settles only mutation inputs (Session bound: %s)', async sessionBound => {
   vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-  vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
   const common = { title: 'Catalog effect fixture', dangerLevel: 'safe', scopes: ['global'],
     surfaces: ['cli'], inputSchema: { type: 'object', properties: { mode: { type: 'string' } },
       additionalProperties: false }, run: (input: JsonValue): JsonValue => {
@@ -224,9 +226,11 @@ it.each([
   { state: 'failed', human: true }, { state: 'succeeded', human: true },
 ] as const)('settles its admitted before-wait before entering a contributed handler: $state, human=$human', async ({ state, human }) => {
   vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-  vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', human ? JSON.stringify({ v: 1, actions: {
-    [formatQualifiedPluginActionId({ pluginId: 'example.committed-before', localId: 'effect' })]: { approvalRequiredSurfaces: ['cli'] },
-  } }) : '');
+  const settings = createActionSettingsProvider({ accountSettings: accountSettingsParse({
+    actionsSettingsV1: { v: 1, actions: human ? {
+      [formatQualifiedPluginActionId({ pluginId: 'example.committed-before', localId: 'effect' })]: { approvalRequiredSurfaces: ['cli'] },
+    } : {} },
+  }) }).getActionsSettings();
   let effects = 0;
   const authored = definePlugin({ id: 'example.committed-before', version: '1.0.0',
     entrypoints: { daemon: './daemon.mjs' }, actions: { effect: { title: 'Effect', dangerLevel: 'safe',
@@ -240,9 +244,7 @@ it.each([
       const loadResult = await loadInstalledPlugins({ happyHomeDir });
       return createResolvedContributionRegistry(projectLoadedPluginContributes({ loadResult, provenance: 'external',
         referenceGraph: admitPluginContributionGraph({ loadedPlugins: loadResult.loadedPlugins }) }));
-    }, runtimeOptions: { externalActionHomeBinding: { serverId: 'home', serverIdentityId: 'home' },
-      scopedActionRuntime: { credentials: { token: 'fixture-plugin-before-token', encryption: null },
-        actionsSettingsProvider: createActionSettingsProvider() } },
+    }, runtimeOptions: { externalActionHomeBinding: { serverId: 'home', serverIdentityId: 'home' } },
   }));
   const actionId = formatQualifiedPluginActionId({ pluginId: authored.manifest.id, localId: 'effect' });
   const skippedNotice = { code: 'action_automation_skipped', reason: 'machine_required',
@@ -290,6 +292,7 @@ it.each([
       action: { pluginId: authored.manifest.id, localId: 'effect' }, input: {},
     }, { surface: 'cli', authority: human ? 'account_automation' : 'present_user', actionCaller: { kind: 'host' },
       actionRequestId: 'contributed-before', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
+      actionsSettings: settings,
       defaultSessionMachineId: 'machine' });
     expect(effects).toBe(state === 'failed' ? 0 : 1);
     expect(result).toMatchObject(state === 'failed'
@@ -303,7 +306,6 @@ it.each(['provider_request_failed', 'plugin_disabled', 'authentication_required'
   'admission_unavailable', 'approval_execution_outcome_unknown', 'action_failed'])(
   'preserves only the canonical published PluginError envelope across committed Action normalization (%s)', async code => {
   vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-  vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
   const reviewStartRefusal = code === 'action_failed';
   const causeCode = reviewStartRefusal ? 'target_missing'
     : code === 'approval_execution_outcome_unknown' ? 'present_user_required' : code;
@@ -395,6 +397,38 @@ it.each(['committed CLI', 'daemon external', 'daemon current-process'] as const)
     await expect(service.executeWithExecutionOrigin(action, {}, { expectedExecutionRouting: { ...routing, machineId: 'other-machine' } }))
       .rejects.toMatchObject({ code: 'plugin_action_execution_origin_mismatch' });
     expect(effects).toBe(1);
+  } finally { await fixture.dispose(); }
+});
+
+it('carries the computer Action question and keeps the existing review rows', async () => {
+  const pluginId = 'example.workbook-copy';
+  const authored = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+    actions: { edit: { title: 'Change workbook', description: 'Changes the selected cell.', dangerLevel: 'writesLocal',
+      surfaces: ['ui'],
+      inputSchema: { type: 'object', properties: { cell: { type: 'string' }, sheet: { type: 'string' } } },
+      inputHints: { fields: [{ path: 'cell', title: 'Cell', widget: 'text' }, { path: 'sheet', title: 'Sheet', widget: 'text' }] },
+      confirmation: { title: 'Change this cell?', body: 'The current value will be replaced.',
+        inputFields: [{ path: 'cell', title: 'Cell to change' }] },
+      confirmVerb: 'Replace',
+      run() { return null; },
+    } } });
+  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: authored.manifest,
+    files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: authored.activate }) }],
+    resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
+      loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })),
+  });
+  try {
+    const input = { action: { pluginId, localId: 'edit' }, input: { cell: 'B1', sheet: 'Revenue' } };
+    const prepared = await prepareApprovalRequest({
+      actionId: 'action.invoke', input, actionArgs: input, context: { surface: 'ui' },
+      forCarriedReview: true, carriedContributedSecretInputPaths: [],
+      deps: { listContributedActionDefinitions: selection => listRuntimeContributedActionDefinitions(fixture.registry, selection) },
+    });
+    expect(readContributedActionReviewV1(prepared && 'preview' in prepared ? prepared.preview : null)).toMatchObject({
+      title: 'Change workbook', description: 'Changes the selected cell.', confirmVerb: 'Replace',
+      confirmation: { title: 'Change this cell?', body: 'The current value will be replaced.' },
+      fields: [{ path: 'cell', title: 'Cell to change' }, { path: 'sheet', title: 'Sheet' }],
+    });
   } finally { await fixture.dispose(); }
 });
 

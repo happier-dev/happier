@@ -31,7 +31,8 @@ function describeStandstill({ silent, standsStill, stoppedCount, waiting, failur
     const failure = failures.length > 0 ? failures.join(' ') : null;
     if (standsStill && helpers !== 'known') return { icon: 'stop', title: t('stepIn.line.stopped', { count: stoppedCount }),
         body: failure ?? t(helpers === 'unknown' ? 'stepIn.othersUnknown' : 'stepIn.madeIsKept') };
-    return standsStill ? { icon: 'stop', title: t('stepIn.standsStill'), body: failure ?? t('stepIn.standsStillBody') }
+    return standsStill ? { icon: 'stop', title: t('stepIn.standsStill'),
+        body: failure ?? t(waiting.length > 0 ? 'stepIn.standsStillBody' : 'stepIn.madeIsKept') }
         : { icon: 'check-circle', title: t('stepIn.stoppedToo', { names: formatAgentNameListFolded(waiting.map(agent => agent.name)), count: waiting.length }),
             body: failure ?? t('stepIn.madeIsKept') };
 }
@@ -60,18 +61,19 @@ export function WorkNote({ testID, icon, attention, title, body, children }: Rea
  */
 export function WorkStandstillNote() {
     const { theme } = useUnistyles();
-    const { goOn, retry, standstill } = useWorkStops();
+    const { goOn, retry, retryable, standstill } = useWorkStops();
     if (!standstill) return null;
     const { silent, standsStill, waiting } = standstill;
     const asking = silent.some(agent => agent.asking);
-    const names = formatAgentNameListFolded((silent.length > 0 ? silent : waiting).map(agent => agent.name));
+    const retryKeys = new Set(retryable(silent.map(agent => agent.key)).map(target => target.key));
     return (
         <WorkNote testID="session-work-standstill" {...describeStandstill(standstill)}>
             {asking ? <ActivitySpinner size={14} color={theme.colors.text.secondary} variant={WORK_STATUS_WORKING_SPINNER_VARIANT} />
-                : silent.length > 0 ? <RoundButton testID="session-work-standstill-again" size="small" display="secondary"
-                    title={t('stepIn.tryAgain', { name: names })} onPress={() => retry(silent.map(agent => agent.key))} />
-                    : waiting.length > 0 ? <RoundButton testID="session-work-standstill-go-on" size="small" display="secondary"
-                        title={standsStill ? t('stepIn.goOnAll') : t('stepIn.goOn', { name: names })}
+                : retryKeys.size > 0 ? <RoundButton testID="session-work-standstill-again" size="small" display="secondary"
+                    title={t('stepIn.tryAgain', { name: formatAgentNameListFolded(silent.filter(agent => retryKeys.has(agent.key)).map(agent => agent.name)) })}
+                    onPress={() => retry([...retryKeys])} />
+                    : silent.length === 0 && waiting.length > 0 ? <RoundButton testID="session-work-standstill-go-on" size="small" display="secondary"
+                        title={standsStill ? t('stepIn.goOnAll') : t('stepIn.goOn', { name: formatAgentNameListFolded(waiting.map(agent => agent.name)) })}
                         onPress={() => fireAndForget(goOn(waiting.map(agent => agent.key)), { tag: 'WorkStandstillNote.goOn' })} /> : null}
         </WorkNote>
     );

@@ -16,7 +16,7 @@ import {
     createMachineContentRootAcknowledgementInputV1,
     createMachineContentRootDirectAcknowledgementInputV1,
     decodeMachineContentRootCapsuleV1,
-    MachineContentRootUpgradeStateV1Schema,
+    readMachineContentRootUpgradeStateV1,
     signMachineContentRootRequestV1,
     type MachineContentRootUpgradeDirectAckV1,
     type MachineContentRootUpgradeOperationV1,
@@ -64,7 +64,7 @@ function createTransport(scope: UpgradeScope, machineId: string) {
                 ...options, headers: proof ? { ...headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: proof } : headers,
                 validateStatus: status => status === 200 || status === 403 || status === 409 || status === 404,
             });
-            return response.status === 200 ? MachineContentRootUpgradeStateV1Schema.parse(response.data) : null;
+            return response.status === 200 ? readMachineContentRootUpgradeStateV1(response.data) : null;
         },
         async write(operation: MachineContentRootUpgradeOperationV1) {
             const response = await axios.post(url, operation, { ...options, headers,

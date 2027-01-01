@@ -68,9 +68,10 @@ export const SessionPullRequestWatchModeV1Schema = defineProtocolUnion([
     defineProtocolLiteral(modes[3]), defineProtocolLiteral(modes[4]),
 ]);
 export type SessionPullRequestWatchModeV1 = ReturnType<typeof SessionPullRequestWatchModeV1Schema.parse>;
-export const SessionPullRequestFixAttemptLimitV1Schema = defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER }).nullable();
+export const SessionPullRequestFixAttemptLimitV1Schema = defineProtocolNumber({ integer: true, minimum: 0, maximum: Number.MAX_SAFE_INTEGER }).nullable();
 export const SessionPullRequestWatchPolicyV1Schema = defineProtocolObject({
     mode: SessionPullRequestWatchModeV1Schema, archiveAfterMerge: boolean,
+    fixAttemptLimit: SessionPullRequestFixAttemptLimitV1Schema.optional(),
 }, closed);
 export type SessionPullRequestWatchPolicyV1 = ReturnType<typeof SessionPullRequestWatchPolicyV1Schema.parse>;
 /** What the owner of a fork's pull request chose for work that strangers' text can reach. */

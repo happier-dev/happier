@@ -1,14 +1,28 @@
+import { answerReader } from '../../json/storedReadSchema.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { pluginJsonValuesEqual } from '../../plugins/contributions/jsonSchemaValues.js';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListRequestV1Schema } from '../../projects/projectAccountRowsV1.js';
 import { buildSessionOrganizationAssignmentSnapshotHttpRequestV1 } from '../organization/snapshot.js';
-import { SessionFollowActionInputSchemasV1, SessionFollowActionOutputSchemasV1, type SessionFollowActionIdV1, type SessionFollowActionOutputV1 } from './actions.js';
+import { followListActionAnswer, SessionFollowActionInputSchemasV1, SessionFollowActionOutputSchemasV1, type SessionFollowActionIdV1, type SessionFollowActionOutputV1 } from './actions.js';
 import { DELIVERY_MUTE_HTTP_PATHS_V1, FollowReceiverRefV1Schema, FollowSourceRefV1Schema } from './sessionDeliveryMuteV1.js';
-import { SESSION_FOLLOW_HTTP_PATHS_V1 } from './api.js';
-import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1, ListSessionFollowSourcesResponseSchema } from './sessionFollowSourcesApi.js';
+import { getOtherAccountFollowAnswer, SESSION_FOLLOW_HTTP_PATHS_V1, sessionAutoFollowPreferencesAnswer } from './api.js';
+import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1, listSessionFollowSourcesAnswer } from './sessionFollowSourcesApi.js';
 import { SESSION_FOLLOW_RULES_ROUTE_V1, SessionFollowRuleIdV1Schema, SetSessionFollowRuleRequestV1Schema, RemoveSessionFollowRuleRequestV1Schema, equalFollowRuleReceiverV1, type SessionFollowRuleContentV1 } from './sessionFollowRuleV1.js';
 import { appendFollowListPageQueryV1, FollowListPageQueryV1Schema, FollowListPageRequestV1Schema, FollowListRequestV1Schema, parseFollowListQueryV1 } from './sessionFollowListV1.js';
 import { appendFollowSourceRefQueryV1, parseOtherFollowSourceRefV1 } from './followSourceRefTransportV1.js';
+
+const actionAnswers = {
+  'follow.get': answerReader(SessionFollowActionOutputSchemasV1['follow.get']),
+  'follow.set': answerReader(SessionFollowActionOutputSchemasV1['follow.set']),
+  'follow.remove': answerReader(SessionFollowActionOutputSchemasV1['follow.remove']),
+  'follow.list': followListActionAnswer,
+  'follow.preview': answerReader(SessionFollowActionOutputSchemasV1['follow.preview']),
+  'follow.preferences.get': sessionAutoFollowPreferencesAnswer,
+  'follow.preferences.set': sessionAutoFollowPreferencesAnswer,
+  'session.delivery.mute.set': answerReader(SessionFollowActionOutputSchemasV1['session.delivery.mute.set']),
+  'session.delivery.mute.remove': answerReader(SessionFollowActionOutputSchemasV1['session.delivery.mute.remove']),
+  'session.delivery.mute.list': answerReader(SessionFollowActionOutputSchemasV1['session.delivery.mute.list']),
+};
 
 const sameSourceRef = (row: Readonly<Record<string, unknown>>, source: Readonly<Record<string, unknown>>) =>
   source.kind === 'session' && (row.sourceSessionId === source.sessionId || row.sessionId === source.sessionId)
@@ -138,14 +152,17 @@ export function parseSessionFollowActionResponse<TActionId extends SessionFollow
   const source = request.source && typeof request.source === 'object' ? request.source as Readonly<Record<string, unknown>> : null;
   const mismatch = () => { throw new Error('session_follow_response_target_mismatch'); };
   if (actionId === 'follow.get' && receiver.success && receiver.data.kind === 'session' && source?.kind === 'session') {
-    const list = ListSessionFollowSourcesResponseSchema.safeParse(payload);
+    const list = listSessionFollowSourcesAnswer.safeParse(payload);
     if (list.success) {
       const destinationSessionId = receiver.data.sessionId;
       if (list.data.sources.some(row => row.destinationSessionId !== destinationSessionId)) mismatch();
       candidate = { source: list.data.sources.find(row => sameSourceRef(row, source)) ?? null };
     }
   }
-  const result = SessionFollowActionOutputSchemasV1[actionId].parse(candidate);
+  const result = actionId === 'follow.get' && receiver.success && receiver.data.kind === 'account'
+    && source && source.kind !== 'session' && source.kind !== 'rule'
+    ? getOtherAccountFollowAnswer.parse(candidate)
+    : actionAnswers[actionId].parse(candidate);
   if (actionId === 'follow.list' && request.direction === 'followers' && 'sources' in result) {
     if (!source || source.kind === 'rule' || result.sources.some(row => !sameSourceRef(row, source) || row.relation === undefined)
       || result.follows.length > 1 || result.follows.some(row => !sameSourceRef(row, source)) || result.rules.length !== 0
@@ -171,7 +188,7 @@ export function parseSessionFollowActionResponse<TActionId extends SessionFollow
   if ('sources' in result && receiver.success && result.sources.some(row => receiver.data.kind !== 'session' || row.destinationSessionId !== receiver.data.sessionId)) mismatch();
   if ('rules' in result && receiver.success && result.rules.some(rule => !equalFollowRuleReceiverV1(rule.receiver, receiver.data))) mismatch();
   if ('follows' in result && receiver.success && receiver.data.kind !== 'account' && result.follows.length) mismatch();
-  // The schema map associates each Action with its exact result type.
+  // Each reader uses the schema for its Action.
   return result as SessionFollowActionOutputV1[TActionId];
 }
 

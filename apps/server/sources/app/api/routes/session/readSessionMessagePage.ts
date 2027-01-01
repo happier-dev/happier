@@ -69,10 +69,14 @@ page_rows AS (
         m."authorAccountId" AS "msg_authorAccountId",
         (m."toolOutputBytes" IS NOT NULL) AS "msg_hasToolOutput"
     FROM session_access sa
-    INNER JOIN "SessionMessage" m ON m."sessionId" = sa."id"
-    WHERE NOT sa."needsTeamAuthQualification" AND ${filterSql}
-    ORDER BY m."seq" ${orderDirection}
-    LIMIT ${limitParam}
+    CROSS JOIN LATERAL (
+        SELECT m.*
+        FROM "SessionMessage" m
+        WHERE m."sessionId" = sa."id"
+          AND NOT sa."needsTeamAuthQualification" AND ${filterSql}
+        ORDER BY m."seq" ${orderDirection}
+        LIMIT ${limitParam}
+    ) m
 ),
 author_profiles AS (
     SELECT COALESCE(jsonb_agg(${postgresAccountDisplayProfileJsonSql("a")}), '[]'::jsonb) AS "profiles"

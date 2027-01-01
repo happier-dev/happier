@@ -95,6 +95,25 @@ describe('failed foreground Home reach episodes', () => {
         expect(read()?.phase).toBe('online');
     });
 
+    it('waits through a sustained Home outage and reports recovery when the Home answers', async () => {
+        const serverUrl = 'https://home.example.test';
+        const token = 'signed-in-token';
+        let recovered = false;
+        const wait = waitForServerReachable({ serverUrl, token }).then(result => {
+            recovered = true;
+            return result;
+        });
+
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(peekServerReachabilityState(serverUrl, token)?.phase).toBe('offline');
+        expect(recovered).toBe(false);
+
+        setRuntimeFetch(async () => new Response(null, { status: 200 }));
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(peekServerReachabilityState(serverUrl, token)?.phase).toBe('online');
+        await expect(wait).resolves.toBe('recovered');
+    });
+
     it('does not count cancellation or a wait gated while backgrounded', async () => {
         const aborted = new AbortController();
         const wait = expect(waitForServerReachable({

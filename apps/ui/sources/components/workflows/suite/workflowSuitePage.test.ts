@@ -3,7 +3,7 @@ import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
-import { foldSuiteTestLines, projectSuiteTestLines } from './workflowSuitePage';
+import { foldSuiteTestLines, projectSuiteTestLines } from './suiteTestPresentation';
 
 const test = (id: string): WorkflowBlock => ({ kind: 'workflow', id, name: id, workflowRef: 'builtin:keep-going', input: {} });
 const command = (id: string) => ({ kind: 'action', id, name: id, actionId: 'machine.command.run', input: {} }) as WorkflowBlock;

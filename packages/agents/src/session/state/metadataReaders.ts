@@ -70,6 +70,19 @@ export function resolveAmbientTeamCredentialModelForModelIntent(
 }
 
 /**
+ * Whether a saved Team model change reaches a running Session with its next message.
+ * A directly shared model always does: the runner reopens on it at that turn. A brokered
+ * one does only when the Session keeps the Team source it already runs on.
+ */
+export function teamModelAppliesWithNextMessage(
+  deliveryMode: TeamCredentialProviderModelSelectionV1['deliveryMode'],
+  change: Readonly<{ applyTiming?: 'immediate' | 'next_prompt'; keepsTeamSource: boolean }>,
+): boolean {
+  if (deliveryMode === 'direct') return change.applyTiming !== 'immediate';
+  return deliveryMode === 'brokered' && change.keepsTeamSource && change.applyTiming === 'next_prompt';
+}
+
+/**
  * A model named by id alone stays on the Connected Account the Session chose.
  * The next start then checks the id in that account's own list and runs it with
  * that account. The automatic choice is a reset and names no account's model.

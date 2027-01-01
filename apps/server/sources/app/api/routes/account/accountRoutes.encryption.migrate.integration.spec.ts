@@ -5329,8 +5329,9 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 await acquireAccountSessionOwnerMetadataFenceInTx(tx, owner.id, 'content');
                 return migrateSessionAccountEncryptionInTx({ tx, accountId: owner.id,
                     fromMode: 'plain', toMode: 'e2ee', directive: { action: 'migrate', items: [{ sessionId: session.id,
-                        expectedMetadataLayoutVersion: 1, expectedMetadataVersion: 0, expectedAgentStateVersion: 0,
-                        expectedOwnerMetadata: sourceEnvelope, ownerMetadata: targetEnvelope, ownerDisplay }] } });
+                        expectedMetadataLayoutVersion: 1,
+                        expectedOwnerMetadata: sourceEnvelope, expectedOwnerDisplay: privateDisplay.envelope,
+                        ownerMetadata: targetEnvelope, ownerDisplay }] } });
             });
             expect(result).toEqual({ status: 'invalid_content' });
             const unchanged = await db.session.findUniqueOrThrow({ where: { id: session.id } });
@@ -5400,12 +5401,11 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         } });
         const omittedProducer = await companion('owner-display-omitted', JSON.stringify(displayProjectionV1));
         const unavailableShared = await companion('owner-display-unavailable-shared', '{invalid-display');
-        const migrationItem = (sessionId: string) => ({ sessionId, expectedMetadataLayoutVersion: 1 as const,
-            expectedMetadataVersion: 4, expectedAgentStateVersion: 7, expectedOwnerMetadata: sourceEnvelope,
+        const migrationItem = (sessionId: string) => ({ sessionId, expectedMetadataLayoutVersion: 1 as const, expectedOwnerMetadata: sourceEnvelope,
             ownerMetadata: targetEnvelope });
         const sessions = { action: 'migrate' as const, items: [
-            { ...migrationItem(session.id), ownerDisplay: targetOwnerDisplay.envelope },
-            migrationItem(omittedProducer.id),
+            { ...migrationItem(session.id), expectedOwnerDisplay: ownerDisplay.envelope, ownerDisplay: targetOwnerDisplay.envelope },
+            { ...migrationItem(omittedProducer.id), expectedOwnerDisplay: ownerDisplay.envelope },
             { ...migrationItem(unavailableShared.id), ownerDisplay: targetOwnerDisplay.envelope },
         ] };
         await db.sessionGrant.create({
@@ -5435,7 +5435,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             })) });
             expect(malformed.statusCode, malformed.body).toBe(400);
             const stale = await migrate({ ...sessions, items: sessions.items.map(item => ({
-                ...item, expectedMetadataVersion: 99,
+                ...item, expectedOwnerDisplay: undefined,
             })) });
             expect(stale.statusCode, stale.body).toBe(400);
             expect(stale.json()).toMatchObject({ error: 'invalid-params', reason: 'migration_inventory_changed' });
@@ -5579,8 +5579,6 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                         items: [{
                             sessionId: session.id,
                             expectedMetadataLayoutVersion: 1,
-                            expectedMetadataVersion: 2,
-                            expectedAgentStateVersion: 3,
                             expectedOwnerMetadata: sourceEnvelope,
                             ownerMetadata: targetEnvelope,
                         }],
@@ -7030,7 +7028,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             });
             expect(storedArtifact).toMatchObject({
                 headerVersion: 6,
-                bodyVersion: 7,
+                bodyVersion: 6,
             });
             expect(
                 Buffer.from(storedArtifact!.header).toString("base64"),

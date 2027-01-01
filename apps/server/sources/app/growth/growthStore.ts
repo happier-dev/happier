@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
+import type { BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from '@/app/automations/automationCloudMediaHandoffs';
 import { readCloudSocialRunTarget, readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
 import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts, selectedScheduledDraft, selectedScheduledOutcome, SOCIAL_PLUGIN_ID, withScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
 
@@ -237,14 +239,15 @@ export async function hasActiveScheduledSocialRunInTx(
 /** Check the one-shot for an active manual Run and project any activated draft before admitting another. */
 export async function projectActivatedScheduledSocialDraftInTx(
     tx: Tx, accountId: string, automationId: string, id: string, reviewedRevision?: number,
-): Promise<'currentness_conflict' | 'target_unavailable' | undefined> {
+    removed?: Readonly<{ press: BrokerPressV1 | undefined; siteId: string | null; teamId: string | null }>,
+): Promise<'currentness_conflict' | 'target_unavailable' | { mediaHandoffs: StoredCloudMediaHandoff[] } | undefined> {
     const row = await readScheduledSocialPostInTx(tx, accountId, id);
     if (!row || row.value.automationId !== automationId) {
-        return reviewedRevision === undefined ? undefined : 'target_unavailable';
+        return reviewedRevision === undefined && !removed ? undefined : 'target_unavailable';
     }
     // A previously admitted manual Run can still read this post at claim time.
     if (await hasActiveScheduledSocialRunInTx(tx, accountId, [id], automationId, 'manual')) return 'currentness_conflict';
-    if (!row.value.approvedDrafts && reviewedRevision === undefined) return;
+    if (!row.value.approvedDrafts && reviewedRevision === undefined && !removed) return;
     const schedule = await tx.automationTrigger.findFirst({
         where: { automationId, kind: 'schedule', scheduleKind: 'once', deletedAt: null },
         select: { revision: true },
@@ -252,6 +255,37 @@ export async function projectActivatedScheduledSocialDraftInTx(
     const draft = schedule && selectedScheduledDraft(row.value, schedule.revision);
     if (reviewedRevision !== undefined && (draft ? schedule.revision : row.value.activeDraftRevision) !== reviewedRevision) {
         return 'currentness_conflict';
+    }
+
+    if (removed) {
+        const { press, siteId, teamId } = removed;
+        const { brokerPublication: pin, outcome } = row.value;
+        // A settled sibling keeps its last approved copy after it leaves the due target list.
+        if (row.value.siteId !== siteId || (row.value.teamId ?? null) !== teamId
+            || !press?.schedulePermission || !pin || press.brokerId !== pin.brokerId
+            || press.schedulePermission.permissionId !== pin.permission.permissionId
+            || press.schedulePermission.permissionDigest !== pin.permission.permissionDigest
+            || press.entries[0]?.entryDigest !== pin.entryDigest
+            || !outcome || typeof outcome !== 'object' || !('status' in outcome) || outcome.status !== 'partial'
+            || !('brokerOperationId' in outcome) || typeof outcome.brokerOperationId !== 'string') return 'target_unavailable';
+
+        if (!row.value.parts.some(part => part.media?.length)) return { mediaHandoffs: [] };
+        // The schedule's current handoffs belong to its waiting targets. Recover
+        // this copy's original handoffs from the Run whose partial receipt it holds.
+        const previousRuns = await tx.automationRun.findMany({
+            where: { accountId, automationId, cloudSiteId: siteId, cloudTeamId: teamId, cloudJobKind: 'social_publish',
+                causeKind: 'manual', finishedAt: { not: null } },
+            select: { causeKind: true, cloudScheduledPostId: true, cloudGrowthTarget: true,
+                admittedPresetPlacement: true, cloudMediaHandoffs: true },
+        });
+        const previous = previousRuns.find(run => {
+            const target = readCloudSocialRunTarget(run);
+            return target?.press?.request.operationId === outcome.brokerOperationId && target?.postIds.includes(id);
+        });
+        const handoffs = StoredCloudMediaHandoffsSchema.safeParse(previous?.cloudMediaHandoffs);
+        return handoffs.success
+            ? { mediaHandoffs: handoffs.data.filter(({ handoff }) => handoff.binding.scheduledPostId === id) }
+            : 'target_unavailable';
     }
     if (!schedule || !draft || !row.value.approvedDrafts
         || (row.value.activeDraftRevision !== undefined && schedule.revision <= row.value.activeDraftRevision)) return;

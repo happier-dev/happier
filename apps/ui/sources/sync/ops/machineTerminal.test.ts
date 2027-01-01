@@ -48,7 +48,7 @@ describe('machine terminal ops (server-scoped routing)', () => {
         machineRpcWithServerScopeMock.mockRejectedValueOnce(denied);
         await expect(machineTerminalList('machine-1')).rejects.toBe(denied);
         machineRpcWithServerScopeMock.mockResolvedValueOnce({ ...response, internal: 'secret' });
-        await expect(machineTerminalList('machine-1')).rejects.toThrow('Unsupported response');
+        await expect(machineTerminalList('machine-1')).resolves.toEqual(response);
         machineRpcWithServerScopeMock.mockResolvedValueOnce({ ok: false, errorCode: 'terminal_disabled', error: 'terminal_disabled' });
         await expect(machineTerminalList('machine-1')).resolves.toEqual({ ok: false, errorCode: 'terminal_disabled', error: 'terminal_disabled' });
     });

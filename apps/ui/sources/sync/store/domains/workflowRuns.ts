@@ -24,8 +24,10 @@ export function workflowRunListWindowStoreKey(id: WorkflowRunListWindowId, scope
 export type WorkflowRunListWindowStoreId = WorkflowRunListWindowId | `account:${string}`;
 
 /** Complete contextual relations include finished Runs, unlike the active destination chip. */
-export function sessionWorkflowRunListFilterId(sessionId: string, relation: 'origin' | 'destination'): `session-origin:${string}` | `session-destination:${string}` {
-    return relation === 'origin' ? `session-origin:${sessionId}` : `session-destination:${sessionId}`;
+export type SessionWorkflowRunListRelation = 'origin' | 'destination' | 'work';
+
+export function sessionWorkflowRunListFilterId(sessionId: string, relation: SessionWorkflowRunListRelation): `session-${SessionWorkflowRunListRelation}:${string}` {
+    return `session-${relation}:${sessionId}`;
 }
 
 /** The storage owner's complete Discussion provenance relation, including finished Runs. */
@@ -720,7 +722,8 @@ function selectCurrentSummaryProjection(
     if (!incoming.summary) return stored;
     if (!stored.summary) return incoming;
     let incomingSummary = incoming.summary;
-    for (const key of ['where', 'startedBy', 'sourceSavedBy', 'sourceWorkflow', 'heldStep', 'heldCount', 'stepProgress', 'stepProgressCurrentness', 'usageSummary'] as const) {
+    for (const key of ['where', 'startedBy', 'sourceSavedBy', 'sourceWorkflow', 'heldStep', 'heldCount', 'stepProgress', 'stepProgressCurrentness', 'usageSummary',
+        'resultRecipientSessionId', 'resultOutstanding', 'resultFollowsRun'] as const) {
         if (incomingSummary[key] === undefined && stored.summary[key] !== undefined) {
             incomingSummary = { ...incomingSummary, [key]: stored.summary[key] };
         }
@@ -730,6 +733,14 @@ function selectCurrentSummaryProjection(
         || (incoming.summary.revision === stored.summary.revision
             && toEpochMilliseconds(incoming.summary.updatedAt) > toEpochMilliseconds(stored.summary.updatedAt))
         ? incomingSummary : stored.summary;
+    // A completed delivery advances independently of the Run's operational revision.
+    if (incomingSummary.revision === stored.summary.revision
+        && incomingSummary.originDeliveryAckRevision !== null && stored.summary.originDeliveryAckRevision !== null) {
+        const acknowledgedRevision = Math.max(incomingSummary.originDeliveryAckRevision, stored.summary.originDeliveryAckRevision);
+        if (summary.originDeliveryAckRevision !== acknowledgedRevision) {
+            summary = { ...summary, originDeliveryAckRevision: acknowledgedRevision };
+        }
+    }
     const starterOrigin = stored.summary.starterOrigin ?? incoming.summary.starterOrigin;
     if (summary.starterOrigin !== starterOrigin) summary = { ...summary, starterOrigin };
     // Accepted Discussion routing is immutable and opened by the Action host.
@@ -769,7 +780,8 @@ function selectCurrentSummaryProjection(
     // Private list projections are opened by the authorized list host, including
     // progress which can advance without a parent control revision. Omission by
     // a control operation preserves the observation; explicit unreadability clears it.
-    for (const key of ['where', 'startedBy', 'sourceSavedBy', 'sourceWorkflow', 'heldStep', 'heldCount', 'usageSummary'] as const) {
+    for (const key of ['where', 'startedBy', 'sourceSavedBy', 'sourceWorkflow', 'heldStep', 'heldCount', 'usageSummary',
+        'resultRecipientSessionId', 'resultOutstanding', 'resultFollowsRun'] as const) {
         const value = incomingSummary[key];
         if (parentCurrent && value !== undefined && (summary[key] === undefined || !sameStrictJsonValue(summary[key], value))) {
             summary = { ...summary, [key]: value };
@@ -895,9 +907,14 @@ function mergeOpenedRunDetails(
         const key = workflowRunStoreKey(id, scope);
         const stored = (next ?? previous)[key];
         if (stored && detail.run.revision < stored.run.revision) continue;
-        const opened = stored?.run.revision === detail.run.revision && stored.usage !== undefined && detail.usage === undefined
-            ? { ...detail, usage: stored.usage }
-            : detail;
+        const usage = stored?.run.revision === detail.run.revision && detail.usage === undefined ? stored.usage : undefined;
+        // Only a reader that asks for the Run's step changes gets them; the others don't take them away.
+        const definitionRevisionHistory = detail.definitionRevisionHistory === undefined ? stored?.definitionRevisionHistory : undefined;
+        const opened = usage === undefined && definitionRevisionHistory === undefined ? detail : {
+            ...detail,
+            ...(usage === undefined ? {} : { usage }),
+            ...(definitionRevisionHistory === undefined ? {} : { definitionRevisionHistory }),
+        };
         if (stored && sameStrictJsonValue(stored, opened)) continue;
         next ??= { ...previous };
         next[key] = opened;

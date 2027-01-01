@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { randomUUID } from 'node:crypto';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -11,6 +13,7 @@ import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1, SESSION_BIRTH_PROJECT_HEADER_V1
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
+import { DiscussionSealedParticipantLaunchV1Schema, isDiscussionSealedParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { AccountEncryptionCurrentnessResponse, SessionInitialAccessDraftV1, SessionManagerV1, SessionOrganizationPlacementV1, SessionTeamCredentialBindingIntentListV1, V2SessionByIdResponse } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
@@ -18,8 +21,11 @@ import type { StoredCredentials } from '@/persistence';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { readSessionCreationInitialTriggerError } from '@/api/session/sessionCreationInitialTriggerError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
-import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
+import { SessionManagerRefusalV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { SessionCreationPlacementError } from '@/api/session/sessionCreationPlacementError';
+import { SessionCreationHomeRefusalError, SessionCreationManagerRefusedError } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, isHomeHttpRefusal, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { classifyServerEndpointError, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders, readCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
@@ -35,7 +41,6 @@ import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessio
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, readSessionCreationCorrespondence, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1, type SessionLaunchHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 
@@ -49,7 +54,7 @@ function readManagedSessionBirthHeader(machineId: string | undefined, token: str
     const proof = signMachineInstallationProof({
       privateKey: installation.privateKey,
       payload: buildManagedSessionBirthProofPayloadV1({ machineId, accountId, installationId: installation.installationId, body }),
-    });
+    }, signCliMachineInstallationMessage);
     return JSON.stringify({ machineId, proof });
   } catch {
     // Missing or unreadable local proof can leave usage unknown without blocking a valid Session.
@@ -68,6 +73,8 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   serverUrl: string;
   token: string;
   body: Readonly<Record<string, unknown>>;
+  /** Required for a Discussion origin, whose launch follows the inviter Account's custody. */
+  accountEncryptionMode?: AccountEncryptionCurrentnessResponse['mode'];
   localBirthMachineId?: string;
   launchMachineId?: string;
   launchInstallationId?: string;
@@ -86,6 +93,16 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   validateStatus?: (status: number) => boolean;
 }>): Promise<AxiosResponse<T>> {
   params.signal?.throwIfAborted();
+  if (params.body.originKind === 'discussion' || params.body.discussionParticipant !== undefined
+    || params.body.discussionParticipantLaunch !== undefined) {
+    const launch = params.body.discussionParticipantLaunch;
+    const valid = params.accountEncryptionMode === 'e2ee'
+      ? DiscussionSealedParticipantLaunchV1Schema.safeParse(launch).success
+      : params.accountEncryptionMode === 'plain' && !isDiscussionSealedParticipantLaunch(launch);
+    if (!valid) {
+      throw createHttpStatusError(409, 'Invite this Agent again', 'discussion_participant_launch_unavailable');
+    }
+  }
   if (params.restrictedSpawn && !params.authorizeRequest) throw new Error('Restricted Session birth requires the admitted Action signer');
   const creationAuthorizationProof = params.restrictedSpawn ? undefined : await params.prepareCreationAuthorizationProof?.(params.body);
   const body = params.restrictedSpawn
@@ -104,6 +121,14 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   const bindings = params.body.teamCredentialBindings;
   const hasTeamCredentialBindings = Array.isArray(bindings) && bindings.length > 0;
   const refuseConfirmedCreationFailure = (status: number, data: unknown): void => {
+    if (status < 400) return;
+    if (params.body.manager !== undefined && (status === 400 || status === 403 || status === 409)) {
+      const refusal = SessionManagerRefusalV1Schema.safeParse(data);
+      if (refusal.success) throw new SessionCreationManagerRefusedError(refusal.data);
+    }
+    if (status === 409 && readServerRefusalCode(data) === 'discussion_participant_launch_unavailable') {
+      throw createHttpStatusError(status, 'Invite this Agent again', 'discussion_participant_launch_unavailable');
+    }
     if (status === 409 && readServerRefusalCode(data) === SESSION_RECORD_ASSOCIATION_CONFLICT) {
       throw new SessionCreationCorrespondenceConflictError();
     }
@@ -121,13 +146,32 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
     // Home names this refusal in `code`; its `error` is a sentence.
     if (status === 409 && typeof data === 'object' && data !== null
       && (data as Readonly<Record<string, unknown>>).code === SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE) {
-      throw createHttpStatusError(status, 'Home refused this Session format for the Account', SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE);
+      throw new SessionCreationHomeRefusalError(status, SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE, 'Home refused this Session format for the Account');
     }
     if (status === 409 && readServerRefusalCode(data) === SESSION_MANAGED_TARGET_BUSY_CODE) {
       throw createHttpStatusError(status, 'The shared sandbox already has a Session', SESSION_MANAGED_TARGET_BUSY_CODE);
     }
+    const initialTrigger = readSessionCreationInitialTriggerError(data, status);
+    if (initialTrigger) throw initialTrigger;
+    const initialAccess = readSessionInitialAccessServerError(data, status);
+    if (initialAccess) throw initialAccess;
+
     const rollback = readHomeDomainConfirmedRollbackV1(status, data);
     if (rollback) throw createHttpStatusError(status, 'Session creation transaction rolled back', rollback.code);
+    // Availability failures and compatibility negotiation have their own recovery paths.
+    if (!isHomeHttpRefusal(status) || status === 426 || classifyServerEndpointError({ status }).kind === 'server_error') return;
+
+    const errorCode = readServerRefusalCode(data);
+    const reason = data && typeof data === 'object' && 'code' in data
+      ? readServerRefusalCode({ error: data.code })
+      : null;
+    if (status === 400 && errorCode === 'invalid-params' && reason === 'invalid-session-organization-placement') {
+      throw new SessionCreationPlacementError();
+    }
+    // A bare `invalid-params` names no reason. Other requests use the same word, so name this one here.
+    const refusal = reason ?? errorCode;
+    const code = refusal === 'invalid-params' ? 'home_refused_session_request' : refusal;
+    if (code) throw new SessionCreationHomeRefusalError(status, code);
   };
   const authorizationHeaders = params.authorizeRequest
     ? await params.authorizeRequest({ method: 'POST', path: '/v1/sessions', body })
@@ -317,6 +361,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     response = await postSessionCreationRequest<unknown>({
       serverUrl,
       token: params.credentials.token,
+      accountEncryptionMode: accountEncryptionCurrentness.mode,
       body,
       ...('sharedMetadata' in body ? {
         launchMachineId: params.launchMachineId,
@@ -336,12 +381,6 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     return await getOrCreateSessionByTag({ ...params, accountEncryptionCurrentness: undefined }, formatRefusal);
   }
 
-  const initialTriggerError = readSessionCreationInitialTriggerError(response.data, response.status);
-  if (initialTriggerError) throw initialTriggerError;
-  const initialAccessServerError = response.status === 200
-    ? null
-    : readSessionInitialAccessServerError(response.data, response.status);
-  if (initialAccessServerError) throw initialAccessServerError;
   if (isAuthenticationStatus(response.status)) {
     throw createAuthenticationHttpStatusError(response.status, `Unauthorized (${response.status})`, response.data, {
       preserveUnauthorizedRefusal: params.prepareCreationAuthorizationProof !== undefined,

@@ -2,7 +2,9 @@ import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceBindi
 import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
 import { verifyResumeReachabilityByAgent } from '@/daemon/connectedServices/verifyResumeReachabilityByAgent';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
-import { resolveConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/catalogHooks';
+import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
+import type { SwitchSessionConnectedServiceAuthInput } from '@/daemon/connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth';
+import { getConnectedServiceStateSharingDescriptor, resolveConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/catalogHooks';
 import type { CatalogAgentId, ConnectedServiceSwitchEffectiveBinding } from '@/agent/catalog/types';
 import type { TrackedSession } from "@/daemon/types";
 import { resolveSharedStateRequiredSwitchContinuity } from "@/daemon/connectedServices/sessionAuthSwitch/sharedStateContinuity";
@@ -28,7 +30,7 @@ export async function resolveSessionConnectedServiceSwitchContinuity(
     sessionId: string;
     agentId: CatalogAgentId;
     serviceId: ConnectedAccountServiceKey;
-    previousBinding: ConnectedServiceSwitchEffectiveBinding | null;
+    previousBinding: Parameters<SwitchSessionConnectedServiceAuthInput['resolveContinuity']>[0]['previous'];
     nextBinding: ConnectedServiceSwitchEffectiveBinding;
     tracked?: TrackedSession | null;
     connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1 | null;
@@ -36,6 +38,8 @@ export async function resolveSessionConnectedServiceSwitchContinuity(
     fromBindingsRaw: unknown;
     toBindings: ConnectedServiceBindingsV2;
     accountSettings: AccountSettings | null;
+    processEnv?: NodeJS.ProcessEnv;
+    allowNativeAccountCredentials?: boolean;
     runtimeAuthSelection?: unknown;
     targetMaterializedRoot?: string | null;
     targetMaterializedEnv?: Readonly<Record<string, string>> | null;
@@ -86,21 +90,42 @@ export async function resolveSessionConnectedServiceSwitchContinuity(
   const selection = input.runtimeAuthSelection;
   const unchangedNativeHome = selection && typeof selection === 'object' && 'unchangedNativeHome' in selection
     && typeof selection.unchangedNativeHome === 'string' ? selection.unchangedNativeHome : null;
-  if (unchangedNativeHome
+  const brokeredToNative = input.allowNativeAccountCredentials === true
+    && input.previousBinding?.source === 'team_resource'
+    && input.previousBinding.deliveryMode === 'brokered' && input.nextBinding.source === 'native';
+  let nativeResumeRoot = unchangedNativeHome;
+  if (brokeredToNative) {
+    // The broker supplied request auth and left the Agent's native home in place.
+    const nativeHome = (await getConnectedServiceStateSharingDescriptor(input.agentId))?.nativeHome;
+    if (nativeHome) {
+      const { environmentKey, fallbackEnvironmentKeys, defaultRelativePath } = nativeHome;
+      try {
+        nativeResumeRoot = resolveConfiguredNativeHomePath({ environmentKey, fallbackEnvironmentKeys, defaultRelativePath }, {
+          ...(input.processEnv ?? process.env),
+          ...input.tracked?.spawnOptions?.environmentVariables,
+        });
+      } catch {
+        nativeResumeRoot = null;
+      }
+    }
+  }
+  if ((nativeResumeRoot || brokeredToNative)
     && (continuity.mode === 'restart_same_home' || continuity.mode === 'restart_shared_state_required')) {
     if (!vendorResumeId && (continuity.mode === 'restart_same_home' || input.failedFirstLaunch === 'retry_original_transition')
       && !input.candidatePersistedSessionFile) {
       return { mode: 'restart_rematerialize' };
     }
-    const reachability = await verifyResumeReachabilityByAgent({
-      agentId: input.agentId,
-      input: {
-        targetMaterializedRoot: unchangedNativeHome,
-        vendorResumeId,
-        runtimeDescriptorV1: input.runtimeDescriptorV1 ?? undefined,
-        candidatePersistedSessionFile: input.candidatePersistedSessionFile,
-      },
-    });
+    const reachability = nativeResumeRoot
+      ? await verifyResumeReachabilityByAgent({
+          agentId: input.agentId,
+          input: {
+            targetMaterializedRoot: nativeResumeRoot,
+            vendorResumeId,
+            runtimeDescriptorV1: input.runtimeDescriptorV1 ?? undefined,
+            candidatePersistedSessionFile: input.candidatePersistedSessionFile,
+          },
+        })
+      : { ok: false as const, reason: 'resume_reachability_inputs_missing', proof: undefined };
     if (reachability.ok) return { mode: 'restart_rematerialize' };
     const { stateMode } = resolveConnectedServicesProviderStateSharingPolicyV1(
       input.accountSettings?.connectedServicesProviderStateSharingSettingsV1, input.agentId,
@@ -112,7 +137,7 @@ export async function resolveSessionConnectedServiceSwitchContinuity(
       warnings: [reason],
       diagnostics: {
         materializationIdentityId: connectedServiceMaterializationIdentityV1?.id ?? null,
-        targetMaterializedRoot: unchangedNativeHome,
+        targetMaterializedRoot: nativeResumeRoot,
         vendorResumeId,
         cwd: input.cwd ?? null,
         candidatePersistedSessionFile: input.candidatePersistedSessionFile ?? null,

@@ -1,5 +1,6 @@
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -122,8 +123,8 @@ describe('openProject as a forwarded session_project_files_source child on Boat'
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({
       v: 1, requestId: 'spawn-request', target: controllerTarget, input: spawnInput,
     });
-    const controllerKey = tweetnacl.sign.keyPair();
-    const boatKey = tweetnacl.sign.keyPair();
+    const controllerKey = installationKeyPairFixture();
+    const boatKey = installationKeyPairFixture();
     const boatInstallationId = 'boat-installation';
     const reviewedChild = {
       actionId: SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.action,
@@ -195,7 +196,7 @@ describe('openProject as a forwarded session_project_files_source child on Boat'
       version: 1,
       installationId: boatInstallationId,
       createdAt: 1,
-      publicKey: encodeBase64(boatKey.publicKey, 'base64url'),
+      publicKey: encodeBase64(boatKey.ed25519PublicKey, 'base64url'),
       privateKey: encodeBase64(boatKey.secretKey, 'base64url'),
     });
 

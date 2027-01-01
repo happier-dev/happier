@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -29,6 +29,8 @@ import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fu
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginActionExecutor } from '@/session/actions/createDaemonPluginActionExecutor';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 
@@ -44,8 +46,8 @@ it('reaches the admitted Design cutout handler and preserves its typed unavailab
         settings = setActionApprovalOverride({ settings, actionId, surface, approvalRequired: false });
     }
     // The daemon ingress reads the same Account Action settings as the scoped runtime.
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(settings));
-    onTestFinished(() => vi.unstubAllEnvs());
+    publishAccountActionSettings('cutout-account-token', settings);
+    onTestFinished(resetActiveAccountSettingsSnapshotForTests);
     // No inference result or Action response is supplied. The actual Design
     // handler produces its unavailable refusal on a host without that service.
     // The imported SDK activation supplies callback bodies, not package-byte proof.

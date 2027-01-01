@@ -9,10 +9,12 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { writeSessionPendingQueueHoldV1ToMetadata } from '@happier-dev/protocol';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 
-import { waitForNextPermissionModeMessage } from './waitForNextPermissionModeMessage';
+import { createSessionProviderInputConsumer } from './session/input/sessionProviderInputConsumer';
+import { createSessionProviderInputConsumerSessionAdapter, waitForNextPermissionModeMessage } from './waitForNextPermissionModeMessage';
 
 type QueueMode = { permissionMode: PermissionMode };
-type PermissionModeSessionFixture = Pick<ApiSessionClient, 'waitForMetadataUpdate'> & {
+type PermissionModeSessionFixture = Pick<ApiSessionClient, 'waitForMetadataUpdate'>
+  & Partial<Pick<ApiSessionClient, 'getPendingQueueState' | 'hasOnlyRetainedPendingContext' | 'hasPendingProviderInput'>> & {
   popPendingMessage?: () => Promise<boolean>;
   materializeNextPendingMessageSafely?: (opts?: {
     reconcileWhenEmpty?: 'force' | 'throttled' | 'skip';
@@ -247,6 +249,47 @@ describe('waitForNextPermissionModeMessage', () => {
       abort.abort();
       await next;
     }
+  });
+
+  it.each([
+    { waitingAtHome: 1, outcome: 'committed' as const },
+    { waitingAtHome: 2, outcome: 'deferred' as const },
+  ])('lets a finished worker wake the Agent past a quiet note it already holds ($waitingAtHome at the Home)', async ({ waitingAtHome, outcome }) => {
+    const queue = new MessageQueue2<QueueMode>(() => 'hash', { isContextOnly: text => text === 'quiet-original' });
+    queue.push('quiet-original', { permissionMode: 'default' });
+    const waitingForMetadata = createDeferred<void>();
+    const session = asSessionClient({
+      // Home proved that version 1 includes the held quiet note. An additional pending message still gets its own turn.
+      getPendingQueueState: () => ({ known: true as const, pendingCount: waitingAtHome, pendingBlockedCount: 0, pendingVersion: 1 }),
+      hasOnlyRetainedPendingContext: (state: { pendingCount: number; pendingVersion: number }) =>
+        state.pendingVersion === 1 && state.pendingCount === 1,
+      materializeNextPendingMessageSafely: vi.fn(async () => ({ type: 'no_pending' as const })),
+      async waitForMetadataUpdate(signal?: AbortSignal) {
+        waitingForMetadata.resolve();
+        return await new Promise<boolean>(resolve => {
+          if (signal?.aborted) resolve(false);
+          else signal?.addEventListener('abort', () => resolve(false), { once: true });
+        });
+      },
+    });
+    const report = { message: 'worker finished', mode: { permissionMode: 'default' as const }, isolate: true, hash: 'worker' };
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: queue, session: createSessionProviderInputConsumerSessionAdapter(session),
+      readInputLocalIds: text => [text], refreshBeforeQueuedBatch: false,
+      takeContextOnlyInput: async () => report,
+      waitForContextOnlyInputChange: signal => new Promise<boolean>(resolve =>
+        signal.addEventListener('abort', () => resolve(false), { once: true })),
+    });
+    const abort = new AbortController();
+    const next = consumer.waitForNextInput({ abortSignal: abort.signal });
+    await waitingForMetadata.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const finalized = await consumer.finalizeContextOnlyInput({ batch: report, abortSignal: abort.signal,
+      recheck: async () => true, commit: async () => true });
+    abort.abort();
+    expect(finalized).toBe(outcome);
+    expect((await next)?.message).toBe(outcome === 'committed' ? 'worker finished' : undefined);
+    expect(queue.getContextOnlyMessages()).toEqual(['quiet-original']);
   });
 
   it('continues processing when onMetadataUpdate throws', async () => {

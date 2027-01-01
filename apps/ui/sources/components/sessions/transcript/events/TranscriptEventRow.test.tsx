@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 
 import { renderScreen } from '@/dev/testkit';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { normalizeRawMessage, RawRecordSchema, type AgentEvent } from "@happier-dev/session-core/raw";
@@ -148,7 +149,7 @@ describe('TranscriptEventRow', () => {
         expect(screen.findByTestId('transcript-event-connected-service-runtime-auth-recovery')).toBeTruthy();
     });
     it.each([
-        { reason: 'usage_limit_recovery_cancelled', text: 'Stopped waiting for the usage limit to reset' },
+        { reason: 'usage_limit_recovery_cancelled', text: 'Stopped waiting.' },
         { reason: 'sign_in_recovery_cancelled', text: 'Stopped trying to restore the Agent’s sign-in' },
         // Written before the cause was kept: true after a limit and after a sign-in.
         { reason: 'runtime_auth_recovery_cancelled', text: 'Provider recovery stopped; it will not retry automatically' },
@@ -250,6 +251,7 @@ describe('TranscriptEventRow', () => {
             headline: 'Worker report', result: 'Ready for inspection', canInspect: true,
             transcriptPointer: pointer,
         } as const;
+        act(() => storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId: 'home-b' })]));
         const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="lead" serverId="home-b">
             <TranscriptEventRow event={{ type: 'worker-update', update }} serverId="home-b" />
         </AppSessionTranscriptSourceProvider>);
@@ -285,6 +287,22 @@ describe('TranscriptEventRow', () => {
             expect(screen.getTextContent()).toContain(t('runs.openSession'));
             await screen.pressByTestIdAsync('open');
             expect(workerUpdateRouter.push).toHaveBeenCalledWith('/session/worker?serverId=home-b');
+        });
+
+        it('tells the ask in the past once the worker waits for nobody, and asks again when it does', async () => {
+            const publish = (waiting: boolean) => act(() => storage.getState().mergeSessionListRowsForServerScope('home-b', [
+                createSessionListRenderableSessionFixture({ id: 'asking-worker', serverId: 'home-b', active: true,
+                    hasPendingPermissionRequests: waiting, hasPendingUserActionRequests: false }),
+            ]));
+            publish(true);
+            const screen = await render(SessionFollowInputV1Schema.parse({ ...needsYou, original: { ...needsYou.original, sourceSessionId: 'asking-worker' } }) as typeof needsYou);
+            expect(screen.getTextContent()).toContain(t('sessionWork.workerUpdate.state.needsYou'));
+            publish(false);
+            expect(screen.getTextContent()).toContain(t('sessionWork.workerUpdate.state.neededYou'));
+            expect(screen.getTextContent()).not.toContain(t('sessionWork.workerUpdate.state.needsYou'));
+            expect(screen.getTextContent()).not.toContain(t('runs.openSession'));
+            publish(true);
+            expect(screen.getTextContent()).toContain(t('sessionWork.workerUpdate.state.needsYou'));
         });
 
         it('keeps an ordinary queued Follow as source identity alone', async () => {
@@ -716,7 +734,10 @@ describe('TranscriptEventRow', () => {
                     suggestedActions: ['reconnect_profile'],
                 },
             }} />);
-            expect(row.getTextContent()).toContain(t('connectedServices.diagnostics.status.connected_service_credential_reconnect_required'));
+            // Signed in again, the line no longer says that the account needs it.
+            expect(row.getTextContent().includes(t('connectedServices.diagnostics.status.connected_service_credential_reconnect_required')))
+                .toBe(status !== 'connected');
+            if (status === 'connected') expect(row.getTextContent()).toContain(t('connectedServices.detail.profiles.connected'));
             expect(row.getTextContent()).not.toContain('routing-id');
             expect(row.getTextContent().includes('Backup · backup@example.com')).toBe(named);
             const reconnect = row.findByTestId('transcript-event-reconnect-account');
@@ -1224,6 +1245,46 @@ describe('TranscriptEventRow runtime-config-outcome', () => {
         const notice = (items: unknown, message = 'Linear couldn\'t start · env:LINEAR_API_KEY') => ({
             type: 'message', message, capabilityNoticeV1: { v: 1, items },
         }) as unknown as AgentEvent;
+
+        it('opens Project variables for the Session checkout even with a sibling Project on the same Home', async () => {
+            const initial = storage.getState();
+            const scope = { serverId: 'srv_project_repair', accountId: 'project-repair-owner' };
+            const session = createSessionFixture({
+                id: 'setup-hold-session', serverId: scope.serverId, ownerAccountId: scope.accountId,
+                metadata: { path: '/checkout/project', host: 'dev', machineId: 'dev-machine', workspaceId: 'project-checkout' },
+            });
+            const ref = (id: string, rootPath: string) => ({
+                id, rootPath, serverId: scope.serverId, machineId: 'dev-machine', createdAtMs: 1,
+            });
+            const raw = RawRecordSchema.parse({ role: 'agent', content: { type: 'event', id: 'setup-hold', data: {
+                type: 'message', message: 'EXAMPLE_API_KEY', capabilityNoticeV1: { v: 1, items: [
+                    { kind: 'project_setup', code: 'project_environment_binding_unavailable', name: 'EXAMPLE_API_KEY' },
+                ] },
+            } } });
+            const event = normalizeRawMessage('setup-hold', null, 1000, raw);
+            if (event?.role !== 'event') throw new Error('Expected the normalized Project setup notice');
+
+            storage.getState().activateProfileScope(scope);
+            storage.setState({ sessions: { ...initial.sessions, [session.id]: session } });
+            const sibling = ref('sibling-checkout', '/checkout/project-other');
+            applyProjectAccountRowsFixture(storage, { workspaceRefs: [sibling] });
+            const screen = await renderScreen(<TranscriptEventRow event={event.content} sessionId={session.id} />);
+            try {
+                expect(screen.getTextContent()).toContain('EXAMPLE_API_KEY');
+                await screen.pressByTestIdAsync('transcript-event-capability-notice-open');
+                expect(workerUpdateRouter.push).toHaveBeenLastCalledWith('/projects');
+
+                await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [
+                    sibling, ref('project-checkout', '/checkout/project'),
+                ] }));
+                await screen.pressByTestIdAsync('transcript-event-capability-notice-open');
+                expect(workerUpdateRouter.push).toHaveBeenLastCalledWith('/projects/project-checkout/scripts?worktreeId=%40root&serverId=srv_project_repair');
+            } finally {
+                await screen.unmount();
+                storage.setState({ profile: initial.profile, profileScope: initial.profileScope,
+                    projectAccountRows: initial.projectAccountRows, sessions: initial.sessions });
+            }
+        });
 
         it('reveals the native MCP refusal and its request ID in Technical details', async () => {
             const requestId = '8888511a-7215-4f28-a706-ce09732d4194';

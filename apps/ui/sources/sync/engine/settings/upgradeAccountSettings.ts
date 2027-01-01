@@ -21,7 +21,9 @@ import { SessionAgentSpawnPolicyV1Schema } from '@happier-dev/protocol/account/s
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { migrateLegacyAgentConnectedAccountPurposeDefaultsForActivation } from '@happier-dev/protocol/account/settings/connectedServicesSettings';
 import { removeTransferredConnectedAccountCatalogSourcesV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
-import { CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, readRetainedConnectedAccountCatalogRecordV1,
+import { resolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, emptyConnectedAccountCatalogRecordV1, readRetainedConnectedAccountCatalogRecordV1,
     openConnectedAccountCatalogContentV1, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decryptSecretValueForAccount, decryptSecretValueWithKeysV1, type SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
@@ -56,6 +58,7 @@ import { readNotificationChannelCatalogRowInContext } from '@/sync/api/account/a
 import { readProfileCatalogInContext } from '@/sync/api/account/apiProfileCatalog';
 import { readProviderCatalogRowInContext } from '@/sync/api/account/apiProviderCatalog';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { readAccountProfileForAdmission } from '@/sync/engine/account/syncAccount';
 import { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { completeLegacyVoiceSettings } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { readSavedSecretCatalogMetadataInContext } from '@/sync/api/account/apiSavedSecretCatalog';
@@ -63,6 +66,7 @@ import type { AccountSettingsScope } from '@/sync/domains/settings/scope/account
 import type { Encryption } from '@/sync/encryption/encryption';
 import { captureOwnerSavedSecretResourceSealer } from '@/sync/encryption/savedSecretOwnerEnvelope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { inspectUiDeploymentBrokerProfileCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { prepareAccountSettingsHistoryUpgrade } from './accountSettingsHistoryRestore';
 import { createRemoteAlertPolicyWriteback } from './writeback/remoteAlertPolicyWriteback';
@@ -80,6 +84,8 @@ type UpgradeSource = Readonly<{
     settingsSecretsReadKeys?: readonly (Uint8Array | null | undefined)[];
     encryption: Encryption | null;
     signal?: AbortSignal;
+    /** Pull requests go on with the GitHub account 0.2 used by itself; absent while the start-up profile named none. */
+    releasedGithubAccountId?: string;
     seal: (raw: Record<string, unknown>) => Promise<Readonly<{ content: AccountSettingsStoredContentEnvelope; sealedRaw: Record<string, unknown> }>>;
 }>;
 
@@ -221,6 +227,9 @@ export async function deleteRetainedAccountSettingsUpgradeItem(
     return true;
 }
 
+const githubPurpose = resolveScmHostingConnectedAccountPurposeV1(
+    { pluginId: GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId, localId: 'github' }, GITHUB_CONNECTED_ACCOUNT_SERVICE).purpose;
+
 /** One opened source, one Home transaction. A competing App's Settings CAS retires the same bytes. */
 export async function upgradeAccountSettings(input: UpgradeSource): Promise<
     | Readonly<{ status: 'applied'; version: number; raw: Record<string, unknown> }>
@@ -255,9 +264,12 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
     const preparedPurposes = retainedPurposes?.status === 'ready' && retainedPurposes.record.key === 'purposes'
         ? migrateLegacyAgentConnectedAccountPurposeDefaultsForActivation({ settings: raw, purposeBindings: retainedPurposes.record.value,
             agents: getResolvedAgentCatalogEntries({ enabledAgentIds: AGENT_IDS }) }) : null;
-    const purposes = preparedPurposes?.status === 'ready'
+    let purposes = preparedPurposes?.status === 'ready'
         && (preparedPurposes.purposeBindings.bindings.length || preparedPurposes.purposeBindings.teamResourceSelections?.length)
         ? preparedPurposes.purposeBindings : null;
+    const hasAgentChoices = purposes !== null;
+    // Choices nobody can read yet move first: the row this starts would be the only one read afterwards.
+    const releasedGithubAccountId = !retainedPurposes || preparedPurposes?.status === 'ready' ? input.releasedGithubAccountId : undefined;
     const hasChannels = hasUnconvertedNotificationChannelSourceV1(raw);
     const voiceRequiresProvider = resolveLegacyVoiceOpenAiChatImportState(raw, raw)?.reason === 'provider_catalog_import_required';
     const parsedSecrets = new Set<unknown>(source.secrets);
@@ -301,7 +313,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         publishDiagnostics(input.version, raw);
         return { status: 'unchanged' as const };
     };
-    if (!carryAgentCount && !openedSecrets.length && !hasProfiles && !hasProfilePreferences && !hasMcp && !hasAcp && !purposes && !hasChannels
+    if (!carryAgentCount && !openedSecrets.length && !hasProfiles && !hasProfilePreferences && !hasMcp && !hasAcp && !purposes && !releasedGithubAccountId && !hasChannels
         && !voiceRequiresProvider && !openedVoiceCredentials.length && !source.inferenceCredential && !machineDriveReach
         && sameStrictJsonValue(completeVoiceSettings(carryNewerTerminalHosts(raw)), input.raw)) return unchanged();
     const captured = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
@@ -314,6 +326,18 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         } catch (error) { unanswered = true; throw error; }
     } };
     try {
+        // The row that starts with the choices for Agents is the only one read afterwards, so it asks for this account itself.
+        const githubAccountId = releasedGithubAccountId ?? (purposes
+            ? (await readAccountProfileForAdmission(context.credentials, context.request, signal, { includeRepairCandidates: true })).releasedGithubAccountId
+            : undefined);
+        const purposesBefore = purposes ?? emptyConnectedAccountCatalogRecordV1('purposes').value;
+        if (githubAccountId && 'bindings' in purposesBefore
+            && ![...purposesBefore.bindings, ...purposesBefore.teamResourceSelections ?? []].some(({ purpose }) => sameStrictJsonValue(purpose, githubPurpose))) {
+            purposes = { ...purposesBefore, bindings: [...purposesBefore.bindings, { purpose: githubPurpose,
+                target: { kind: 'account', account: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: githubAccountId } } }] };
+        }
+        const custody = mode === 'plain' ? inspectUiDeploymentBrokerProfileCustody(scope.serverId, captured) : undefined;
+        const canCreateSavedSecret = !custody || custody.kind === 'none' || !custody.cloud;
         const usesSecrets = openedSecrets.length > 0 || openedVoiceCredentials.length > 0 || source.inferenceCredential !== undefined
             || hasProfiles || hasProfilePreferences || hasMcp || hasAcp || hasChannels || voiceRequiresProvider;
         const [secretMetadata, profileCatalog, artifacts, mcpRow, purposesRow, channelRow, acpRow, providerRow] = await Promise.all([
@@ -344,6 +368,8 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
                 }
             } else if ('repair' in entry && entry.repair) unusableResourceIds.add(entry.repair.resourceId);
         }
+        const canTransferResource = (resourceId: string) => !unusableResourceIds.has(resourceId)
+            && (canCreateSavedSecret || revisions.has(formatSharedSavedSecretRefV1(resourceId)));
         const channelSource = hasChannels ? prepareLegacyNotificationChannelCatalogV1({ accountId: scope.accountId, raw,
             settingsSecretsReadKeys: material ? input.settingsSecretsReadKeys ?? [] : [] }) : null;
         if (channelSource?.status === 'partial') {
@@ -354,7 +380,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         if (channelSource && channelSource.status !== 'unavailable') for (const channel of channelSource.record.channels) {
             if (channel.kind !== 'webhook' || !channel.signingSecretRef) continue;
             const signing = parseSavedSecretRefV1(channel.signingSecretRef);
-            if (signing.kind === 'shared_resource' && unusableResourceIds.has(signing.resourceId)) missingNotificationSecrets.add(channel.id);
+            if (signing.kind === 'shared_resource' && !canTransferResource(signing.resourceId)) missingNotificationSecrets.add(channel.id);
         }
         const existingChannels = channelRow?.status === 'present'
             ? openNotificationChannelCatalogContentV1({ ...input, material, content: channelRow.content }) : null;
@@ -400,7 +426,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         for (const { secret, value } of openedSecrets) {
             const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId,
                 source: { kind: 'personal-saved-secret', secretId: secret.id } });
-            if (unusableResourceIds.has(resourceId)) { keepSecret(secret); continue; }
+            if (!canTransferResource(resourceId)) { keepSecret(secret); continue; }
             if (nextVoiceSettings !== undefined) {
                 try {
                     // This is the Settings-owned Voice binding. Profile/MCP/ACP references follow their rows.
@@ -451,7 +477,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
                     for (const envName of envNames) {
                         const source = { kind: 'profile-environment-variable' as const, profileId: row.id, envName };
                         const id = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId, source });
-                        if (unusableResourceIds.has(id)) { missingProfileSecrets.add(row.id); break; }
+                        if (!canTransferResource(id)) { missingProfileSecrets.add(row.id); break; }
                         const converted = promoteProfileEnvironmentVariableSavedSecretReferenceV1(selected, { source,
                             sharedSecretRef: formatSharedSavedSecretRefV1(id) });
                         selected = converted.settings;
@@ -498,7 +524,10 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         const providerCatalog = providerRow?.status === 'absent' ? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1
             : providerContent?.status === 'opened' ? providerContent.catalog : null;
         const chatCredential = voiceRequiresProvider ? source.legacyChatCredential : undefined;
-        const chatValue = chatCredential?.source.kind === 'personal-saved-secret' ? openSecret(chatCredential.encryptedValue) : null;
+        const chatResourceId = chatCredential?.source.kind === 'personal-saved-secret'
+            ? deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId, source: chatCredential.source }) : undefined;
+        const chatValue = chatCredential && chatResourceId && canTransferResource(chatResourceId)
+            ? openSecret(chatCredential.encryptedValue) : null;
         const chatBinding = voiceRequiresProvider ? readLegacyVoiceOpenAiChatSavedSecretRef(raw) : undefined;
         const chatRef = chatBinding ? resourceRef(chatBinding) : undefined;
         function resourceRefForPersonalSecret(secretId: string): string {
@@ -566,7 +595,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         if (source.inferenceCredential) {
             const credential = source.inferenceCredential;
             const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId, source: credential.source });
-            if (!unusableResourceIds.has(resourceId)) {
+            if (canTransferResource(resourceId)) {
                 const ref = await addResource(resourceId, credential.displayName, credential.kind, credential.value);
                 historyTransfers.push({ source: credential.source, resourceId, expectedRevision: revisions.get(ref)! });
                 delete next.inferenceOpenAIKey;
@@ -575,7 +604,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         for (const { credential, identity, value } of openedVoiceCredentials) {
             const { secretId } = identity;
             const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId, source: identity });
-            if (unusableResourceIds.has(resourceId)) continue;
+            if (!canTransferResource(resourceId)) continue;
             const ref = formatSharedSavedSecretRefV1(resourceId);
             const personal = source.secrets.find(secret => secret.id === secretId);
             const voice = { voice: next.voice, voiceSettingsV1: nextVoiceSettings, secrets: personal ? [personal] : [] };
@@ -700,9 +729,8 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
             if (voice && prepared?.status === 'prepared') {
                 const refs = listProviderConnectionsCatalogSavedSecretRefsV1(prepared.catalog).map(reference => reference.secretId);
                 if (referencesReady(refs.filter(ref => chatValue === null || ref !== chatRef))) {
-                    if (chatCredential?.source.kind === 'personal-saved-secret' && chatValue !== null && chatRef && !revisions.has(chatRef)) {
-                        await addResource(deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId, source: chatCredential.source }),
-                            chatCredential.displayName, chatCredential.kind, chatValue);
+                    if (chatCredential && chatResourceId && chatValue !== null && chatRef && !revisions.has(chatRef)) {
+                        await addResource(chatResourceId, chatCredential.displayName, chatCredential.kind, chatValue);
                     }
                     const expectedRevision = chatRef ? revisions.get(chatRef) : undefined;
                     if (chatCredential?.source.kind === 'personal-saved-secret' && chatRef && expectedRevision !== undefined && !remap.has(chatCredential.source.secretId)) {
@@ -759,13 +787,14 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
             const merged = existing?.status === 'opened' && existing.record.key === 'purposes'
                 ? migrateLegacyAgentConnectedAccountPurposeDefaultsForActivation({ settings: raw,
                     purposeBindings: existing.record.value, agents: getResolvedAgentCatalogEntries({ enabledAgentIds: AGENT_IDS }) }) : null;
-            const value = purposesRow.status === 'absent' ? purposes : merged?.status === 'ready' ? merged.purposeBindings : null;
+            // A row that is already there holds the person's own choices, also a GitHub account taken back.
+            const value = purposesRow.status === 'absent' ? purposes : hasAgentChoices && merged?.status === 'ready' ? merged.purposeBindings : null;
             if (value) {
                 catalogMutations.connectedPurposes = { expectedRevision: purposesRow.status === 'absent' ? 'absent' : purposesRow.revision,
                     ...(purposesRow.status === 'absent' ? { sourceSettingsVersion: input.version } : {}),
                     content: sealConnectedAccountCatalogContentV1({ ...input, material, writePolicy, record: { key: 'purposes', value }, randomBytes: getRandomBytes }),
                     ...capture([]) };
-                next = removeTransferredConnectedAccountCatalogSourcesV1(next, ['purposes']);
+                if (hasAgentChoices) next = removeTransferredConnectedAccountCatalogSourcesV1(next, ['purposes']);
             }
         }
         let notificationChannelMutation: AccountSettingsUpgradeInputV1['notificationChannelMutation'];

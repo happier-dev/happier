@@ -26,7 +26,7 @@ import * as machineRegistrationStore from '@/daemon/machineIdentity/machineRegis
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
 import { readEnvironmentSecretLaunchAdmissionForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
@@ -164,19 +164,16 @@ it.each([
     }) : undefined;
     if (sourceFixture) sourceFixtures.push(sourceFixture);
     const seed = new Uint8Array(32).fill(31), keys = nacl.sign.keyPair.fromSeed(seed);
-    const installation = { machineId: 'machine-a', installationId: 'installation-a', publicKey: Buffer.from(keys.publicKey).toString('base64url'),
-        xWingPublicKey: (await machineSecretGrantTestKeys(seed)).wire.xWingPublicKey };
+    const installation = { machineId: 'machine-a', installationId: 'installation-a', ...(await machineSecretGrantTestKeys(seed)).wire };
     const requesterIdentity = selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: serverId,
         hostAccountAutomation: { accountId: 'owner', custodianAccountId: 'owner', machineId: installation.machineId,
             installationId: installation.installationId } });
     const builderKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
-    const builder = { machineId: 'machine-c', installationId: 'installation-c', publicKey: Buffer.from(builderKeys.publicKey).toString('base64url'),
-        xWingPublicKey: (await machineSecretGrantTestKeys(builderKeys.secretKey)).wire.xWingPublicKey };
+    const builder = { machineId: 'machine-c', installationId: 'installation-c', ...(await machineSecretGrantTestKeys(builderKeys.secretKey)).wire };
     const controllerSeed = new Uint8Array(32).fill(33);
     const controllerKeys = nacl.sign.keyPair.fromSeed(controllerSeed);
     const controller = { machineId: 'machine-controller', installationId: 'installation-controller',
-        publicKey: Buffer.from(controllerKeys.publicKey).toString('base64url'),
-        xWingPublicKey: (await machineSecretGrantTestKeys(controllerSeed)).wire.xWingPublicKey };
+        ...(await machineSecretGrantTestKeys(controllerSeed)).wire };
     const managedDataLink = managedDataRole ? createDeploymentTargetLinkHeaderV1({ id: 'managed-data-link',
         environmentId: detail.environment.id, role: 'data', targetKind: 'database', machines: [], members: [],
         source: { kind: 'plugin', contribution: { pluginId: 'fixture.data', localId: 'database' } } }) : undefined;
@@ -197,7 +194,7 @@ it.each([
     let environment = { ...detail.environment, serverId, revision: configureChild ? 2 : detail.environment.revision, buildMachineId: preTarget && !preTargetWithBuilder ? undefined : placementChange ? builder.machineId : installation.machineId,
         runtimeTargetLinkId: preTarget ? undefined : detail.environment.runtimeTargetLinkId };
     vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-        installationId: installation.installationId, publicKey: installation.publicKey,
+        installationId: installation.installationId, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
         privateKey: Buffer.from(keys.secretKey).toString('base64url'), createdAt: 1 });
     vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     const ref = formatSharedSavedSecretRefV1('credential');
@@ -422,7 +419,7 @@ it.each([
         const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
             ...(sourceFixture ? { secretSources: sourceFixture.registry.secretSources } : {}),
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-                loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+                loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
             async isCurrent() { return current; } });
         let replayContext: ActionExecutorContext = {};
         if (replay) {
@@ -1174,13 +1171,12 @@ it('allows a PAT with admitted accountArtifacts to prepare non-secret bindings w
     const installation = {
         machineId: 'machine-1',
         installationId: 'installation-1',
-        publicKey: Buffer.from(keys.publicKey).toString('base64url'),
-        xWingPublicKey: (await machineSecretGrantTestKeys(seed)).wire.xWingPublicKey,
+        ...(await machineSecretGrantTestKeys(seed)).wire,
     };
     vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
         version: 1,
         installationId: installation.installationId,
-        publicKey: installation.publicKey,
+        publicKey: Buffer.from(keys.publicKey).toString('base64url'),
         privateKey: Buffer.from(keys.secretKey).toString('base64url'),
         createdAt: 1,
     });
@@ -1365,21 +1361,19 @@ it.each(['plain', 'e2ee'] as const)(
         const installation = {
             machineId: 'machine-a',
             installationId: 'installation-a',
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'),
-            xWingPublicKey: (await machineSecretGrantTestKeys(seed)).wire.xWingPublicKey,
+            ...(await machineSecretGrantTestKeys(seed)).wire,
         };
         const controllerSeed = new Uint8Array(32).fill(36);
         const controllerKeys = nacl.sign.keyPair.fromSeed(controllerSeed);
         const controller = {
             machineId: 'machine-controller',
             installationId: 'installation-controller',
-            publicKey: Buffer.from(controllerKeys.publicKey).toString('base64url'),
-            xWingPublicKey: (await machineSecretGrantTestKeys(controllerSeed)).wire.xWingPublicKey,
+            ...(await machineSecretGrantTestKeys(controllerSeed)).wire,
         };
         vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1,
             installationId: installation.installationId,
-            publicKey: installation.publicKey,
+            publicKey: Buffer.from(keys.publicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url'),
             createdAt: 1,
         });
@@ -1552,7 +1546,7 @@ it.each(['plain', 'e2ee'] as const)(
                 settingsVersion: 1,
                 loadedAtMs: 1,
                 settingsSecretsReadKeys: [],
-                scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+                scopeKey: resolveAccountSettingsScopeKey({ token: token }),
             },
             async isCurrent() { return true; },
         });

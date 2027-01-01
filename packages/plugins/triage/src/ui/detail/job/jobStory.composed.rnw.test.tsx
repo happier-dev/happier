@@ -1,28 +1,54 @@
+import { z } from 'zod/mini';
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
 import { expect, it, vi } from 'vitest';
 import type { PluginUiActionExecutionOptions, PluginUiActionInputFor, PluginUiActionReference, PluginUiActionResultFor, PluginUiHeldAction } from '@happier-dev/plugin-sdk/ui';
 import { PluginError, PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/plugin-sdk/errors';
-import { Button, defineUiSurface, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, RelationList, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 } from '@happier-dev/triage-protocol/v1';
+import { WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { TodoReorderInputV1Schema } from '@happier-dev/protocol/actions';
-import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskEditInputSchema, InternalTaskListOutputSchema, InternalTaskPlanCreateAppliedSchema,
+  InternalTaskWorkflowPlanCreateInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { createTodoStateReaderV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { reobserveTriageEntry } from '../../../actions/reobserveEntry.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../../../actions/reobserveEntryProtocol.js';
+import { toTriageWireObservation } from '../../../projection/listWindowWire.js';
+import { projectTriageWindowRow } from '../../marks/pinnedRows.js';
+import { listTriageEntries, type TriageAdmittedSourceV1 } from '../../../actions/listEntries.js';
+import { TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1, TriageListEntriesInputV1Schema } from '../../../actions/listEntriesProtocol.js';
+import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../corpus/collections/ids.js';
+import { toCorpusStoredValue } from '../../../corpus/collections/rowCodec.js';
+import { createTestkitCorpusCollections } from '../../../corpus/testkit/corpusCollections.test-support.js';
+import { createTriageEphemeralSharedScopeFixture } from '../../window/ephemeralSharedScope.test-support.js';
+import { useTriageListWindow } from '../../window/useTriageListWindow.js';
 import type { TriageDataActionContext } from '../../../actions/dataContext.js';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageEditTaskActionInputV1Schema, TriageTransitionTaskActionInputV1Schema } from '../../../actions/tasksProtocol.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../../internalTasks/identity.js';
 import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTaskRef, transitionInternalTask, type TaskList } from '../../../internalTasks/source.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
-import { TriageTaskStory } from '../taskStory.js';
+import { parseTriageRouteSubPathV1 } from '../../navigation/location.js';
+import { TriageTaskStory, TriageTaskTopScope } from '../taskStory.js';
+import { createTriageRowBylinePublication, TriageRowBylinePublication } from '../../list/rowBylinePublication.js';
+import { triageEntryRowKey } from '../../../projection/listWindow.js';
 import { TriageJobNoticeSeat } from './JobNotice.js';
 import { useTriageJob, type TriageJobRead } from './useTriageJob.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
-import { readTriageJobYes, type TriageJobYes } from './jobYes.js';
-import { TriageTaskYesNotice } from './TaskYesNotice.js';
+import { readTriageJobYes } from './jobYes.js';
 import { useTriageTaskInventory } from './useTriageTaskInventory.js';
+
+/** The story under its page, which decides what the Task opens with. */
+function TaskStoryPage(props: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'>) {
+  return <TriageTaskTopScope task={props.task} review={props.review ?? null} own={false} unstarted={false} agentName={undefined}
+    agentMark={null} acceptedBy={undefined} mergeFailure={null} narrow={props.narrow === true}>{top => <TriageTaskStory {...props} top={top} />}</TriageTaskTopScope>;
+}
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -40,30 +66,77 @@ function task(id: string, title: string, fields: Partial<Task> = {}): Task {
 }
 
 /** The Task's own page says yes through its status control; here the same write stands behind one button. */
-function TaskPageYes({ job, onApplied }: { job: TriageJobRead; onApplied: () => Promise<void> }) {
+type OwnAccept = NonNullable<React.ComponentProps<typeof TriageTaskStory>['prepareOwnAccept']>;
+function TaskPageYes({ job, prepare, onApplied }: { job: TriageJobRead; prepare: OwnAccept; onApplied: () => Promise<void> }) {
   const text = usePluginTranslation();
-  const [yes, setYes] = React.useState<TriageJobYes | null>(null);
   const edits = useTriageJobEdits(job.job, sourceInstanceId, onApplied);
   const piece = job.job?.pieces.find(({ key }) => key === job.key);
   if (job.job === null || piece === undefined) return null;
   const given = readTriageJobYes(text, job.job, piece);
-  return <><TriageTaskYesNotice entryKey={piece.key} job={job.job} activity={job.activity} yes={yes} lastRead={job.lastRead} sourceInstanceId={sourceInstanceId} onApplied={onApplied} />
-    <Button title="Yes on its own page" onPress={() => { void edits.accept(piece).then(() => setYes(given)); }} /></>;
+  return <Button title="Yes on its own page" onPress={() => {
+    void (async () => {
+      const accepted = await prepare.current?.(given, new AbortController().signal);
+      if (accepted === null) return;
+      const result = await edits.accept(piece);
+      if (result.kind === 'applied') accepted?.();
+    })();
+  }} />;
 }
 
 const waitsForAnother: Task['readiness'] = { ready: false, reason: 'blocker_not_terminal' };
 
-async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, failFirstList = false, narrow = false) {
+/** The issue a connected source gives, as the entries list the message field's picker reads has it. */
+const outsideSource = createTriageSourceV1Fixture();
+const outsideIssue = { source: outsideSource.configuredInstance.instance.source, ...outsideSource.getResult.localRef };
+const outsideTitle = outsideSource.getResult.kind === 'present' ? outsideSource.getResult.snapshot.title : '';
+/** `loose` are the person's Tasks about it: the Home then asks which one moves. */
+type OutsideIssues = Readonly<{
+  loose: readonly Task[];
+  scan?: () => typeof outsideSource.scanResult;
+  openAfterList?: boolean;
+  exactRead?: (entryRef: typeof outsideIssue) => Promise<string>;
+}>;
+const admittedOutsideSource = [{
+  contributor: { pluginId: outsideIssue.source.pluginId, contributionId: outsideIssue.source.localId, immutableGenerationId: 'source-current' },
+  protocol: { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 },
+  descriptor: outsideSource.descriptor, operations: { listInstances: {}, scan: {}, get: {} }, surfaces: {},
+}] as unknown as readonly TriageAdmittedSourceV1[];
+async function listOutsideIssues(input: unknown, scan?: OutsideIssues['scan']) {
+  const { collections, control } = createTestkitCorpusCollections();
+  const source = outsideIssue.source;
+  control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: `a${'0'.repeat(42)}`, sourceQualifiedId: `${source.pluginId}/${source.localId}`,
+    lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured: outsideSource.configuredInstance }));
+  // The host admission snapshot is the system boundary; the list itself is real.
+  return listTriageEntries(TriageListEntriesInputV1Schema.parse(input), { sourceInstances: collections.sourceInstances,
+    readSourceSnapshot: async () => ({ contributions: admittedOutsideSource }), executeScan: async () => scan?.() ?? outsideSource.scanResult, nowMs: () => Date.now() });
+}
+let refreshIssues: () => Promise<void> = async () => {};
+function OutsideIssuesRead({ children, openAfterList }: React.PropsWithChildren<{ openAfterList?: boolean }>): React.ReactElement {
+  const { refresh, readOwner, snapshot } = useTriageListWindow();
+  React.useEffect(() => { refreshIssues = () => refresh('manual'); }, [refresh]);
+  const publication = React.useMemo(() => createTriageRowBylinePublication(
+    readOwner, snapshot.configuredSources, row => projectTriageWindowRow(row, new Map()),
+  ), [readOwner, snapshot.configuredSources]);
+  return <TriageRowBylinePublication.Provider value={publication}>{openAfterList && snapshot.window === undefined ? null : children}</TriageRowBylinePublication.Provider>;
+}
+
+async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, firstList?: 'fails' | 'never answers', narrow = false,
+  rows: React.ContextType<typeof TriageRowBylinePublication> = null, outside?: OutsideIssues) {
   const scope = { serverId: 'home', accountId: viewer };
   let todos = [...inventory];
-  let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
+  // The job page and an open issue list each watch the Account: closing one leaves the other listening.
+  const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+  const listener: Parameters<PluginUiDataClient['watchAccountData']>[1] = (...change) => { for (const next of [...listeners]) next(...change); };
   let lists = 0;
   let jobMenu: Parameters<NonNullable<React.ComponentProps<typeof TriageTaskStory>['onJobMenu']>>[0] = [];
   const onJobMenu: NonNullable<React.ComponentProps<typeof TriageTaskStory>['onJobMenu']> = items => { jobMenu = items; };
-  let refuseEdit = false;
+  let refuseEdit: 'task_dependency_cycle' | 'task_version_conflict' | 'task_blocker_added_after_start' | null = null;
   let offline = false;
   let failingLater: Promise<void> | undefined;
   const opens: unknown[] = [];
+  const keptWorkflows: unknown[] = [];
+  const workflowTabs: unknown[] = [];
+  const openedRefs: unknown[] = [];
   const edits: Writes = [];
   const accepts: Writes = [];
   const creates: Writes = [];
@@ -79,7 +152,12 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   let refuseDelete: 'task_graph_changed' | 'task_content_unavailable' | null = null;
   let refuseDeleteOf: string | undefined;
   let answering: Promise<void> | undefined;
-  const settleDeletion = { current: async (): Promise<unknown> => undefined };
+  let answeringTransition: Promise<void> | undefined;
+  const workflowSave = Promise.withResolvers<void>();
+  let holdWorkflowSave = false;
+  const settleDeletion: NonNullable<React.ComponentProps<typeof TriageTaskStory>['settleJobDeletion']> = {
+    current: async () => true,
+  };
   let sendOnDeparture: (() => void) | undefined;
   const sends: unknown[] = [];
   const expected = { children: 1, released: [], revision: 'phase-preview', group: true,
@@ -129,23 +207,28 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   const { ref, source } = await observe(open);
   const relations = source.snapshot.relations;
   const onApplied = async () => {
-    listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]);
+    listener({ kind: 'internalTasks' } as Parameters<typeof listener>[0]);
   };
-  const surface = defineUiSurface(function Story() {
+  function Story() {
     const entryRef = address ?? ref;
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
-    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion}
+    const prepareOwnAccept: OwnAccept = React.useRef(undefined);
+    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TaskStoryPage narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
-        relations: { blockedBy: null, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
+        relations: { blockedBy: { title: 'Blocked by', empty: (relations?.blockedBy ?? []).length === 0, list: (_placement: unknown, needs?: TriageTaskRelationInJobV1) => <><Text value="Task blockers" />{needs?.create === undefined ? null
+          : <RelationList accessibilityLabel="Needs" entries={[]} add={{ label: needs.addLabel, choices: [], create: needs.create, onAdd() {} }} />}</> }, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
           : { title: 'Sub-tasks', list: () => <Text value="Task relations" /> } } }}
       notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={onApplied} /></TriageJobNoticeSeat>;
-  });
+  }
+  const surface = defineUiSurface(() => outside === undefined
+    ? <TriageRowBylinePublication.Provider value={rows}><Story /></TriageRowBylinePublication.Provider>
+    : <OutsideIssuesRead openAfterList={outside.openAfterList}><Story /></OutsideIssuesRead>);
   const dataClient = { async watchAccountData(selection, next) {
     expect(selection).toEqual({ kind: 'internalTasks' });
-    listener = next;
-    return { dispose() { listener = undefined; } };
+    listeners.add(next);
+    return { dispose() { listeners.delete(next); } };
   } } satisfies Pick<PluginUiDataClient, 'watchAccountData'>;
   let fixture!: PluginUiTestkit;
   await act(async () => { fixture = await createPluginUiTestkit({
@@ -172,11 +255,39 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
       { dataClient: dataClient as PluginUiDataClient }),
     surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-    handlers: { presentActionFailure: ({ failure }) => presentActionFailure(failure), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view }: { view: unknown }) => { opens.push(view); }, async executeAction({ action, input }) {
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: { presentActionFailure: ({ failure }) => presentActionFailure(failure), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view, subPath }: { view: unknown; subPath?: string }) => { opens.push(view); openedRefs.push(parseTriageRouteSubPathV1(subPath).selection); }, async executeAction({ action, input, signal }) {
+      if (action === WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1) {
+        keptWorkflows.push(input);
+        if (holdWorkflowSave) await workflowSave.promise;
+        return {};
+      }
+      if (action === 'workspace.tabs.open') {
+        workflowTabs.push(input);
+        return {};
+      }
+      if (action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 && outside?.exactRead !== undefined) {
+        const request = TriageReobserveEntryInputV1Schema.parse(input);
+        const result = await reobserveTriageEntry(request, {
+          readSourceSnapshot: async () => ({ contributions: admittedOutsideSource }),
+          readConfiguredInstance: async () => outsideSource.configuredInstance,
+          executeGet: async (_operation, { localRef }) => {
+            const answer = outsideSource.getResult;
+            if (answer.kind !== 'present') throw new Error('Expected the source fixture to have issue notes');
+            const designation = await outside.exactRead!(request.entryRef);
+            return { ...answer, localRef, snapshot: { ...answer.snapshot, designation } };
+          },
+          nowMs: () => Date.now(), signal,
+        });
+        if (result.kind !== 'observed') return result;
+        const { entryRef, ...observation } = result.observation;
+        return { kind: 'observed', entryRef, observation: toTriageWireObservation(observation) };
+      }
+      if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) return await listOutsideIssues(input, outside?.scan);
       if (action === 'tasks.internal.list') {
         lists += 1;
-        if (failFirstList && lists === 1) return { status: 'failed', reason: 'server_unreachable' };
+        if (firstList === 'fails' && lists === 1) return { status: 'failed', reason: 'server_unreachable' };
+        if (firstList === 'never answers' && lists === 1) return await new Promise<never>(() => {});
         return list();
       }
       if (action === 'tasks.internal.reorder') {
@@ -217,6 +328,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
           services: { actions: { execute: async (id: string, input: { taskId: string; state?: Task['state']; claim?: { returnVersion: number }; expectedVersion?: number }) => {
             expect(id).toBe('tasks.internal.transition');
             accepts.push(input);
+            await answeringTransition;
             if (refuseAccept) return { status: 'refused', reason: 'task_version_conflict' };
             const entry = todos.find(item => item.id === input.taskId)!;
             const state = input.state ?? 'completed';
@@ -240,6 +352,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       if (action === 'tasks.internal.create') {
         const request = input as { fields: { title: string; parentId: { entryId: string } } };
         creates.push(request);
+        if (outside !== undefined && outside.loose.length > 1 && !('useTask' in request)) return { status: 'task_choices', scope,
+          choices: outside.loose.map(({ id, title }) => ({ task: { ownerAccountId: scope.accountId, taskId: id }, title })) };
         const todo = task('created', request.fields.title, { parentId: request.fields.parentId.entryId });
         todos = [...todos, todo];
         return { status: 'applied', scope, todo };
@@ -255,7 +369,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
           const edit = InternalTaskEditInputSchema.parse(input);
           if ('expectedLeadSessionId' in edit || edit.fields === undefined) throw new Error('Expected a task fields edit');
           const entry = todos.find(item => item.id === edit.taskId)!;
-          if (refuseEdit || (edit.expectedVersion !== undefined && entry.version !== edit.expectedVersion)) {
+          if (refuseEdit !== null) return { status: 'refused', reason: refuseEdit };
+          if (edit.expectedVersion !== undefined && entry.version !== edit.expectedVersion) {
             return { status: 'refused', reason: 'task_version_conflict' };
           }
           const parent = edit.fields.parentId;
@@ -270,10 +385,22 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       } as unknown as TriageDataActionContext);
     } },
   }); });
-  return { listReads: () => lists, opens, edits, accepts, creates, expected, notifications, reorders, sends, refuseDelete: (reason: NonNullable<typeof refuseDelete> = 'task_graph_changed', of?: string) => { refuseDelete = reason; refuseDeleteOf = of; },
+  return { listReads: () => lists, opens, keptWorkflows, workflowTabs, openedRefs, edits, accepts, creates, expected, notifications, reorders, sends, refuseDelete: (reason: NonNullable<typeof refuseDelete> = 'task_graph_changed', of?: string) => { refuseDelete = reason; refuseDeleteOf = of; },
+    holdWorkflowSave: () => { holdWorkflowSave = true; return () => act(async () => { workflowSave.resolve(); }); },
+    holdTransition: () => {
+      const answer = Promise.withResolvers<void>();
+      answeringTransition = answer.promise;
+      return () => act(async () => { answer.resolve(); });
+    },
     holdAnswer: () => { let answer!: () => void; answering = new Promise<void>(resolve => { answer = resolve; }); return () => act(async () => { answer(); }); }, settleDeletion,
     leave: () => act(async () => { await fixture.dispose(); sendOnDeparture?.(); }), getMenu: () => jobMenu,
-    recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; },
+    // The connection is back: the watch reports it without naming a change.
+    reconnectHome: () => act(async () => { listener(); }),
+    renameFromAnotherPage: (taskId: string, title: string) => act(async () => {
+      todos = todos.map(row => row.id === taskId ? { ...row, title, updatedAt: row.updatedAt + 1 } : row);
+      listener({ kind: 'internalTasks' } as Parameters<typeof listener>[0]);
+    }),
+    recoverHome: () => act(async () => { listener({ kind: 'internalTasks' } as Parameters<typeof listener>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: (reason: NonNullable<typeof refuseEdit>) => { refuseEdit = reason; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; },
     failNextLater: () => { let fail!: () => void; failingLater = new Promise<void>(resolve => { fail = resolve; }); return () => act(async () => { fail(); }); }, comeBack: () => { offline = false; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
 }
@@ -339,6 +466,49 @@ it('reads a phase as the Task Actions do, whatever its Tasks alone would say', a
   } finally { await ui.dispose(); }
 });
 
+it('shows nested part progress in the job picture, phase rows, and Flow', async () => {
+  const finished = task('finished', 'Finished phase', { group: true, parentId: job.id, state: 'completed', done: true });
+  const underway = task('underway', 'Underway phase', { group: true, parentId: job.id, state: 'started' });
+  const part = (id: string, parent: Task) => task(id, id, { group: true, parentId: parent.id });
+  const parts = [part('f1', finished), part('f2', finished), part('u1', underway), part('u2', underway), part('e1', empty)];
+  const leaf = (parent: Task, done: boolean) => task(`task-${parent.id}`, `Task of ${parent.title}`,
+    { parentId: parent.id, state: done ? 'completed' : 'unstarted', done });
+  const ui = await openStory(job, [job, finished, underway, empty, ...parts,
+    ...parts.slice(0, 4).map((parent, index) => leaf(parent, index < 3))]);
+  const label = (id: string, phase: Task) => section(id).querySelector(`[aria-label^="${phase.title},"]`)?.getAttribute('aria-label');
+  const tasks = 'triage-job-sub-tasks';
+  const picture = 'triage-job-picture';
+  try {
+    await measure(picture);
+    expect.soft(section('triage-job-top').textContent).toContain('3 of 4 done');
+    expect.soft(label(picture, finished)).toContain('Done');
+    expect.soft(label(picture, underway)).toContain('1 of 2');
+    expect.soft(label(picture, empty)).toContain('Empty');
+    expect.soft(label(tasks, finished)).toContain('2 of 2, Every Task in it is done');
+    expect.soft(label(tasks, underway)).toContain('1 of 2');
+    expect.soft(label(tasks, empty)).toContain('Empty, Nothing in it yet');
+    await pressLabel('Flow');
+    await measure('collection-flow');
+    expect.soft(label('collection-flow', finished)).toContain('2 of 2');
+    expect.soft(label('collection-flow', underway)).toContain('1 of 2');
+    expect.soft(label('collection-flow', empty)).toContain('Empty');
+    const graph = () => section('collection-flow');
+    const flowNode = (item: Task) => graph().querySelector<HTMLElement>(
+      `[data-testid*="-node-"][aria-label^="${item.title},"]`,
+    );
+    const nestedPhase = parts[3]!;
+    const nestedTask = leaf(nestedPhase, false);
+    expect(flowNode(nestedPhase)).toBeNull();
+    await act(async () => { flowNode(underway)!.click(); });
+    expect(flowNode(nestedPhase)).not.toBeNull();
+    expect(flowNode(nestedTask)).toBeNull();
+    await act(async () => { flowNode(nestedPhase)!.click(); });
+    expect(flowNode(nestedTask)).not.toBeNull();
+    await act(async () => { flowNode(underway)!.click(); });
+    expect(flowNode(nestedTask)).toBeNull();
+  } finally { await ui.dispose(); }
+});
+
 it('keeps a phase open while its only child is ready for review', async () => {
   const ui = await openStory(build, [job, build, review]);
   try {
@@ -363,7 +533,7 @@ it('says each Task of a short job once, without a filter or a search', async () 
 });
 
 it('keeps the counts and the choice of List, Board and Flow with the Tasks on a phone', async () => {
-  const ui = await openStory(build, [job, build, review], 'owner', undefined, false, true);
+  const ui = await openStory(build, [job, build, review], 'owner', undefined, undefined, true);
   try {
     expect(section('triage-job-top').textContent).not.toMatch(/done\s*·/);
     await pressLabel('Board');
@@ -402,6 +572,7 @@ it('says that a phase is done after its last yes, what can start now, and takes 
   const notice = () => section('triage-job-notice').textContent;
   try {
     await pressLabel('Accept');
+    expect(section('triage-job-top').textContent).toContain('What came back');
     expect(notice()).toContain('Build phase is done');
     expect(notice()).toContain('“Buy a cup and return it” in Empty phase can start now.');
     await pressLabel('Undo');
@@ -439,6 +610,62 @@ it('says that a phase is done after its last yes, what can start now, and takes 
     await pressLabel('Accept');
     expect(notice()).toContain('You accepted “Check the build”');
   } finally { await guest.dispose(); }
+});
+
+it('shares one Undo card between Accept and Delete in either order', async () => {
+  const first = task('first-delete', 'Remove the old draft', { parentId: build.id });
+  const second = task('second-delete', 'Remove the spare draft', { parentId: build.id });
+  const ui = await openStory(build, [job, build, review, first, second]);
+  const answer = ui.holdAnswer();
+  const notice = () => {
+    const cards = document.querySelectorAll('[data-testid="triage-job-notice"]');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.textContent).toContain('Undo');
+    return cards[0]!.textContent;
+  };
+  try {
+    await pressLabel(`More for ${first.title}`);
+    await pressMenuItem('Delete');
+    expect(notice()).toContain(`“${first.title}” is deleted`);
+    expect(ui.sends).toHaveLength(0);
+
+    await pressLabel('Accept');
+    expect(ui.accepts).toHaveLength(0);
+    await answer();
+    expect(ui.sends).toEqual([expect.objectContaining({ taskId: first.id })]);
+    expect(ui.accepts).toEqual([expect.objectContaining({ taskId: review.id })]);
+    expect(notice()).toContain(`You accepted “${review.title}”`);
+
+    await pressLabel(`More for ${second.title}`);
+    await pressMenuItem('Delete');
+    expect(notice()).toContain(`“${second.title}” is deleted`);
+    await pressLabel('Undo');
+    expect(document.querySelector('[data-testid="triage-job-notice"]')).toBeNull();
+    expect(section('triage-job-sub-tasks').textContent).toContain(second.title);
+    expect(section('triage-job-sub-tasks').textContent).not.toContain(first.title);
+    expect(ui.sends).toHaveLength(1);
+    expect(ui.accepts).toHaveLength(1);
+  } finally { await answer(); await ui.dispose(); }
+});
+
+it('own-page delete repair keeps the newer Delete undo when an earlier Accept undo is refused', async () => {
+  const spare = task('spare', 'Spare task', { parentId: build.id });
+  const ui = await openStory(build, [job, build, review, spare]);
+  await pressLabel('Accept');
+  const answer = ui.holdTransition();
+  try {
+    ui.refuseAccept(true);
+    await pressLabel('Undo');
+    await pressLabel('More for Spare task');
+    await pressMenuItem('Delete');
+    expect(section('triage-job-notice').textContent).toContain('“Spare task” is deleted');
+    await answer();
+    expect(section('triage-job-notice').textContent).toContain('“Spare task” is deleted');
+    expect(ui.notifications).toEqual([expect.stringContaining('“Check the build” stays done')]);
+    await pressLabel('Undo');
+    expect(ui.sends).toHaveLength(0);
+    expect(section('triage-job-sub-tasks').textContent).toContain(spare.title);
+  } finally { await answer(); await ui.dispose(); }
 });
 
 it('says the same on the Task’s own page after its yes, and says when the way back was refused', async () => {
@@ -483,6 +710,147 @@ it('says under each finished Task when that was, the latest first, and folds a l
   } finally { await ui.dispose(); }
 });
 
+it('preserves the published issue number in List, Board and Flow for the Task that names it', async () => {
+  const about = { source: { pluginId: 'happier.linear', localId: 'linear-issues' }, kindId: 'issue',
+    collisionScope: 'linear', entryId: '09b71e77-fa1d-40c5-b1a4-863aaac19b93' };
+  const tracked = task('tracked', 'Repair checkout', { parentId: job.id, about });
+  const plain = task('plain', 'Write the help', { parentId: job.id });
+  const hidden = task('hidden', 'Check the logs', { parentId: job.id, about: { ...about, entryId: 'hidden-outside-address' } });
+  const key = triageEntryRowKey(about);
+  const published = { entryRef: about, key, designation: 'SHOP-31', scopeLabel: 'Shop' };
+  const listeners = new Set<() => void>();
+  let readable = true;
+  const ui = await openStory(job, [job, tracked, plain, hidden], 'owner', undefined, undefined, false, {
+    configuredSources: [],
+    readRow: ref => ref === key && readable ? published : undefined,
+    subscribeRow: (ref, listener) => {
+      if (ref !== key) return () => {};
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  });
+  const expectMarks = (container: HTMLElement) => {
+    const row = (item: Task) => {
+      const itemRow = container.querySelector(`[aria-label^="${item.title},"]`);
+      expect(itemRow, item.title).not.toBeNull();
+      return itemRow!;
+    };
+    expect(row(tracked).getAttribute('aria-label')).toContain('SHOP-31');
+    expect(row(plain).getAttribute('aria-label')).not.toContain('SHOP-31');
+    expect(row(hidden).getAttribute('aria-label')).not.toContain('SHOP-31');
+    // Board separates the card's visual contents from its press target.
+    expect(container.textContent).toContain('SHOP-31');
+    expect(container.textContent).not.toContain(about.entryId);
+    expect(container.textContent).not.toContain('hidden-outside-address');
+  };
+  try {
+    expectMarks(section('triage-job-sub-tasks'));
+    await pressLabel('Board');
+    expectMarks(section('triage-job-sub-tasks'));
+    await pressLabel('Flow');
+    await measure('collection-flow');
+    expectMarks(section('collection-flow'));
+    await act(async () => {
+      readable = false;
+      listeners.forEach(listener => listener());
+    });
+    expect(section('collection-flow').textContent).not.toContain('SHOP-31');
+  } finally { await ui.dispose(); }
+});
+
+it('preserves the published issue number in List, Board and Flow when the list never loaded the issue', async () => {
+  const about = { ...outsideIssue, entryId: 'opaque-outside-window' };
+  const tracked = task('tracked-away', 'Repair checkout', { parentId: job.id, about });
+  const same = task('same-address', 'Recheck checkout', { parentId: job.id, about: { ...about } });
+  const disconnected = task('disconnected', 'Check the logs', { parentId: job.id,
+    about: { ...about, source: { pluginId: 'happier.linear', localId: 'linear-issues' } } });
+  const reads: (typeof outsideIssue)[] = [];
+  const answer = Promise.withResolvers<string>();
+  const ui = await openStory(job, [job, tracked, same, disconnected], 'owner', undefined, undefined, false, null, {
+    loose: [],
+    exactRead: async ref => { reads.push(ref); return answer.promise; },
+  });
+  const list = () => section('triage-job-sub-tasks');
+  const expectNumbers = (container: HTMLElement) => {
+    expect(container.textContent).toContain('#67');
+    for (const piece of [tracked, same, disconnected]) {
+      const row = container.querySelector(`[aria-label^="${piece.title},"]`);
+      expect(row, piece.title).not.toBeNull();
+      expect(row!.getAttribute('aria-label')?.includes('#67'), piece.title).toBe(piece !== disconnected);
+    }
+    expect(container.textContent).not.toContain(about.entryId);
+  };
+  try {
+    await act(async () => { await refreshIssues(); });
+    const expectMarksWhilePending = (container: HTMLElement) => {
+      const slots = container.querySelectorAll('[data-testid="triage-job-issue"]');
+      expect(slots).toHaveLength(3);
+      // Each slot has a mounted source mark and reserves its number line.
+      for (const slot of slots) expect(slot.children).toHaveLength(2);
+      expect(container.textContent).not.toContain('#67');
+    };
+    expectMarksWhilePending(list());
+    await pressLabel('Board');
+    expectMarksWhilePending(list());
+    await pressLabel('Flow');
+    await measure('collection-flow');
+    const flow = section('collection-flow');
+    expectMarksWhilePending(flow);
+    const issueSlots = [...flow.querySelectorAll('[data-testid="triage-job-issue"]')];
+    expect(reads).toEqual([about]);
+    await act(async () => { answer.resolve('#67'); });
+    expectNumbers(flow);
+    expect([...flow.querySelectorAll('[data-testid="triage-job-issue"]')]).toEqual(issueSlots);
+    await pressLabel('Board');
+    expectNumbers(list());
+    await pressLabel('List');
+    expectNumbers(list());
+    expect(reads).toEqual([about]);
+  } finally { await ui.dispose(); }
+});
+
+it('does not read the surrounding job issues on a Task page', async () => {
+  const leaf = task('ordinary-piece', 'Write the checklist', { parentId: job.id });
+  const about = { ...outsideIssue, entryId: 'outside-sibling' };
+  const sibling = task('outside-piece', 'Repair checkout', { parentId: job.id, about });
+  const reads: (typeof outsideIssue)[] = [];
+  const ui = await openStory(leaf, [job, leaf, sibling], 'owner', undefined, undefined, false, null, {
+    loose: [],
+    exactRead: async ref => { reads.push(ref); return '#67'; },
+  });
+  try {
+    await act(async () => { await refreshIssues(); });
+    expect(document.querySelector('[data-testid="triage-job-sub-tasks"]')).toBeNull();
+    expect(reads).toEqual([]);
+  } finally { await ui.dispose(); }
+});
+
+it('uses one exact read when the mounted job loses a published issue', async () => {
+  const tracked = task('tracked-before-eviction', 'Repair checkout', { parentId: job.id, about: outsideIssue });
+  const scans = outsideSource.scanResult;
+  if (scans.kind !== 'complete') throw new Error('Expected the source fixture to finish its scan');
+  let inWindow = true;
+  const reads: (typeof outsideIssue)[] = [];
+  const ui = await openStory(job, [job, tracked], 'owner', undefined, undefined, false, null, {
+    loose: [],
+    openAfterList: true,
+    scan: () => ({ ...scans, observations: scans.observations.flatMap(observation =>
+      inWindow && observation.kind === 'present'
+        ? [{ ...observation, snapshot: { ...observation.snapshot, designation: '#67' } }] : []) }),
+    exactRead: async ref => { reads.push(ref); return '#68'; },
+  });
+  const tasks = () => section('triage-job-sub-tasks').textContent;
+  try {
+    await act(async () => { await refreshIssues(); });
+    expect(tasks()).toContain('#67');
+    expect(reads).toEqual([]);
+    inWindow = false;
+    await act(async () => { await refreshIssues(); });
+    expect(tasks()).toContain('#68');
+    expect(reads).toEqual([outsideIssue]);
+  } finally { await ui.dispose(); }
+});
+
 it('puts finished Tasks aside in Flow until they are asked for', async () => {
   const made = task('made', 'Choose the colours', { parentId: build.id, state: 'completed', done: true });
   const next = task('next', 'Paint the wall', { parentId: build.id, blockedBy: [internalTaskRef(made.id, 'owner', 'owner')] });
@@ -500,7 +868,7 @@ it('puts finished Tasks aside in Flow until they are asked for', async () => {
 it('says on a phone what of a phase can go on now and what comes after that', async () => {
   const paint = task('paint', 'Paint the wall', { parentId: build.id });
   const hang = task('hang', 'Hang the lamps', { parentId: build.id, blockedBy: [internalTaskRef(paint.id, 'owner', 'owner')] });
-  const ui = await openStory(build, [job, build, paint, hang], 'owner', undefined, false, true);
+  const ui = await openStory(build, [job, build, paint, hang], 'owner', undefined, undefined, true);
   try {
     await pressLabel('Flow');
     expect(section('triage-job-sub-tasks').textContent).toMatch(/Now.*Paint the wall.*After that.*Hang the lamps/s);
@@ -537,6 +905,40 @@ it('makes another Task wait for the open one from its own page', async () => {
   } finally { await ui.dispose(); }
 });
 
+async function writeInPicker(button: string, words: string) {
+  await pressLabel(button);
+  const field = document.querySelector<HTMLInputElement>('input[placeholder="Find a Task, or write a new one"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, words);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const row = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => node.textContent === `New Task “${words}”`)!;
+  await act(async () => { row.click(); });
+}
+
+it('writes a new Task that comes after the open one, in one press', async () => {
+  const ui = await openStory(review, [job, build, review]);
+  try {
+    await writeInPicker('Add what comes after', 'Tell the shop');
+    expect(ui.creates).toEqual([{ fields: { title: 'Tell the shop', parentId: internalTaskRef(build.id, 'owner', 'owner'),
+      blockedBy: [internalTaskRef(review.id, 'owner', 'owner')] } }]);
+  } finally { await ui.dispose(); }
+});
+
+it('writes a new Task the open one waits for, and links it again without writing it twice', async () => {
+  const open = task('open', 'Print it', { parentId: build.id });
+  const ui = await openStory(open, [job, build, review, open]);
+  try {
+    ui.refuseEdits('task_version_conflict');
+    await writeInPicker('Add what it needs', 'Order the paper');
+    expect(ui.creates).toEqual([{ fields: { title: 'Order the paper', parentId: internalTaskRef(build.id, 'owner', 'owner') } }]);
+    expect(ui.edits).toEqual([expect.objectContaining({ entryRef: internalTaskRef(open.id, 'owner', 'owner'),
+      fields: { blockedBy: [internalTaskRef('created', 'owner', 'owner')] } })]);
+    await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).toContain('“Order the paper” was added, but “Print it” doesn’t wait for it yet'); });
+    expect(ui.creates).toHaveLength(1);
+  } finally { await ui.dispose(); }
+});
+
 it('opens an empty phase and creates a Task within it', async () => {
   const ui = await openStory(empty, [job, build, review, empty]);
   try {
@@ -555,11 +957,88 @@ it('opens an empty phase and creates a Task within it', async () => {
   } finally { await ui.dispose(); }
 });
 
+async function typeTask(words: string) {
+  const input = document.querySelector<HTMLInputElement>('input[placeholder="What has to be done?"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, words);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  return input;
+}
+const issueRow = () => [...document.querySelectorAll<HTMLElement>('[data-testid="triage-job-issues"] [role="link"], [data-testid="triage-job-issues"] [role="button"]')]
+  .find(node => node.textContent?.includes(outsideTitle));
+
+it('adds an issue from a connected source as a Task of the phase, by the entry list of the message field', async () => {
+  const ui = await openStory(empty, [job, build, review, empty], 'owner', undefined, undefined, false, null, { loose: [] });
+  try {
+    await act(async () => { await refreshIssues(); });
+    await pressLabel('Add a Task');
+    await typeTask(outsideTitle.slice(0, 8));
+    await act(async () => { issueRow()!.click(); });
+    expect(document.querySelector<HTMLInputElement>('input[placeholder="What has to be done?"]')!.value).toBe(outsideTitle);
+    expect(document.querySelector('[data-testid="triage-job-issues"]')).toBeNull();
+    await pressLabel('Add');
+    expect(ui.creates).toEqual([expect.objectContaining({ fields: expect.objectContaining({ title: outsideTitle, parentId: internalTaskRef(empty.id, 'owner', 'owner'), about: outsideIssue }) })]);
+  } finally { await ui.dispose(); }
+});
+
+it('writes an ordinary Task when the person goes on typing past the issues', async () => {
+  const ui = await openStory(empty, [job, build, review, empty], 'owner', undefined, undefined, false, null, { loose: [] });
+  try {
+    await act(async () => { await refreshIssues(); });
+    await pressLabel('Add a Task');
+    const words = outsideTitle.slice(0, 8).trim();
+    await typeTask(words);
+    expect(issueRow()).toBeDefined();
+    await pressLabel('Add');
+    expect(ui.creates).toEqual([{ fields: { title: words, parentId: internalTaskRef(empty.id, 'owner', 'owner') } }]);
+  } finally { await ui.dispose(); }
+});
+
+it('opens the Task an issue already has in this job', async () => {
+  const has = task('has', 'Look into it', { parentId: build.id, about: outsideIssue, readiness: { ready: true } });
+  const ui = await openStory(empty, [job, build, review, empty, has], 'owner', undefined, undefined, false, null, { loose: [] });
+  try {
+    await act(async () => { await refreshIssues(); });
+    await pressLabel('Add a Task');
+    await typeTask(outsideTitle.slice(0, 8));
+    expect(issueRow()!.textContent).toContain('Can start');
+    await act(async () => { issueRow()!.click(); });
+    expect(ui.openedRefs).toEqual([internalTaskRef(has.id, 'owner', 'owner')]);
+    expect(ui.creates).toEqual([]);
+  } finally { await ui.dispose(); }
+});
+
+it('asks which of several own Tasks about the issue moves here, and Cancel takes the question back first', async () => {
+  const loose = [task('first', 'First loose', { about: outsideIssue }), task('second', 'Second loose', { about: outsideIssue })];
+  const ui = await openStory(empty, [job, build, review, empty, ...loose], 'owner', undefined, undefined, false, null, { loose });
+  try {
+    await act(async () => { await refreshIssues(); });
+    await pressLabel('Add a Task');
+    await typeTask(outsideTitle.slice(0, 8));
+    await act(async () => { issueRow()!.click(); });
+    await pressLabel('Add');
+    const question = 'Several of your tasks are about this';
+    expect(document.body.textContent).toContain(question);
+    const add = () => document.querySelector<HTMLElement>('[aria-label="Add"]')!;
+    expect(add().getAttribute('aria-disabled')).toBe('true');
+    await pressLabel('Cancel');
+    expect(document.body.textContent).not.toContain(question);
+    expect(add().getAttribute('aria-disabled')).not.toBe('true');
+    expect(document.querySelector<HTMLInputElement>('input[placeholder="What has to be done?"]')!.value).toBe(outsideTitle);
+    await pressLabel('Add');
+    const row = [...document.querySelectorAll<HTMLElement>('[role="button"], [role="link"]')].find(node => node.textContent?.includes('Second loose'))!;
+    await act(async () => { row.click(); });
+    expect(ui.creates.at(-1)).toMatchObject({ fields: { about: outsideIssue }, useTask: { ownerAccountId: 'owner', taskId: 'second' } });
+  } finally { await ui.dispose(); }
+});
+
 it('describes the visible work without claiming the shared phase is done or showing a total', async () => {
   const shared = { ownerAccountId: 'owner', access: 'view' } as const;
   const sharedJob = { ...job, ...shared };
-  const ui = await openStory(sharedJob, [sharedJob, { ...build, ...shared },
-    { ...review, ...shared, state: 'completed', done: true }], 'recipient');
+  const part = task('part', 'Shared part', { ...shared, group: true, parentId: build.id });
+  const ui = await openStory(sharedJob, [sharedJob, { ...build, ...shared }, part,
+    { ...review, ...shared, parentId: part.id, state: 'completed', done: true }], 'recipient');
   try {
     expect(section('triage-job-top').textContent).toMatch(/you see the tasks that are shared with you/i);
     await measure('triage-job-picture');
@@ -697,7 +1176,7 @@ it('doesn’t move a Task that was chosen outside a phase the Home then kept', a
   } finally { await ui.dispose(); }
 });
 
-it('offers no second try into a phase that was deleted while the first was on its way', async () => {
+it('reports a late move failure and keeps the newer phase deletion undo', async () => {
   const ui = await openStory(job, [job, build, { ...review, version: 3 }, empty, ...EXTRA_WORK]);
   try {
     const fail = ui.failNextLater();
@@ -709,8 +1188,10 @@ it('offers no second try into a phase that was deleted while the first was on it
     await findTask('');
     await deletePhase(empty.title);
     await fail();
-    expect(section('triage-job-notice').textContent).toContain(`“${review.title}” didn’t move`);
-    expect(section('triage-job-notice').textContent).not.toContain('Try again');
+    expect(ui.notifications).toEqual([expect.stringContaining(`“${review.title}” didn’t move`)]);
+    expect(section('triage-job-notice').textContent).toContain(`“${empty.title}” is deleted`);
+    await pressLabel('Undo');
+    expect(ui.sends).toHaveLength(0);
   } finally { await ui.dispose(); }
 });
 
@@ -895,7 +1376,32 @@ it.each(['a new name', 'a new Task'])('says that the Home is out of reach and ke
   } finally { await ui.dispose(); }
 });
 
-it('draws dependency edges, edits only the chosen blocker, and explains refused connections', async () => {
+it('does not refuse an existing dependency on a Task that already started', async () => {
+  const outline = task('outline', 'Outline', { parentId: job.id });
+  const draft = task('draft', 'Draft', { parentId: job.id, blockedBy: [outline.id], state: 'started' });
+  const ui = await openStory(job, [job, outline, draft]);
+  const node = (item: Task) => document.querySelector<HTMLElement>(`[data-testid*="-node-"][aria-label^="${item.title},"]`)!;
+  const key = (item: Task, value: string) => act(async () => {
+    node(item).focus();
+    node(item).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: value }));
+  });
+  try {
+    await pressLabel('Flow');
+    await measure('collection-flow');
+    await key(outline, 'c');
+    await key(outline, 'ArrowRight');
+    expect(document.activeElement).toBe(node(draft));
+    expect(section('collection-flow').textContent).not.toMatch(/work on it has begun/i);
+    await key(draft, 'Escape');
+    await key(draft, 'c');
+    await key(draft, 'ArrowLeft');
+    expect(document.activeElement).toBe(node(outline));
+    expect(section('collection-flow').textContent).toMatch(/wait for each other/i);
+    await key(outline, 'Escape');
+  } finally { await ui.dispose(); }
+});
+
+it('draws dependency edges and presents the writer’s reason even when the picture hints at another', async () => {
   const outline = task('outline', 'Outline', { parentId: job.id });
   const other = task('other', 'Other blocker', { parentId: job.id });
   const draft = task('draft', 'Draft', { parentId: job.id, blockedBy: [outline.id, other.id], version: 7 });
@@ -923,15 +1429,18 @@ it('draws dependency edges, edits only the chosen blocker, and explains refused 
     expect(ui.edits[1]).toMatchObject({ entryRef: ref(draft), expectedVersion: 8, fields: { blockedBy: [ref(other), ref(newBlocker)] } });
     expect(edge(outline)).toBeNull();
     expect(edge(other)).not.toBeNull();
+    ui.refuseEdits('task_dependency_cycle');
     await connect(draft, other);
-    expect(section('triage-job-sub-tasks').textContent).toMatch(/wait for each other/i);
+    expect(ui.edits[2]).toMatchObject({ entryRef: ref(other), fields: { blockedBy: [ref(draft)] } });
+    expect(section('triage-job-notice').textContent).toMatch(/wait for each other/i);
+    ui.refuseEdits('task_version_conflict');
     await connect(serverBlocker, started);
-    expect(section('triage-job-sub-tasks').textContent).toMatch(/work on it has begun/i);
-    expect(ui.edits).toHaveLength(2);
-    ui.refuseEdits();
-    await connect(serverBlocker, draft);
-    expect(ui.edits).toHaveLength(3);
+    expect(ui.edits[3]).toMatchObject({ entryRef: ref(started), fields: { blockedBy: [ref(serverBlocker)] } });
     expect(section('triage-job-notice').textContent).toMatch(/changed while you were editing/i);
+    ui.refuseEdits('task_blocker_added_after_start');
+    await connect(serverBlocker, draft);
+    expect(ui.edits[4]).toMatchObject({ entryRef: ref(draft), fields: { blockedBy: [ref(other), ref(newBlocker), ref(serverBlocker)] } });
+    expect(section('triage-job-notice').textContent).toMatch(/work on it has begun/i);
   } finally { await ui.dispose(); }
 });
 
@@ -1065,6 +1574,147 @@ it('keeps focus and the cursor when searching a job with phases switches the pha
   } finally { await short.dispose(); }
 });
 
+it('dismisses and reopens the reuse sheet without abandoning a pending Workflow save', async () => {
+  const phase: Task = { ...build, state: 'completed', done: true };
+  const piece: Task = { ...review, state: 'completed', done: true };
+  const ui = await openStory(phase, [job, phase, piece]);
+  const answer = ui.holdWorkflowSave();
+  const open = () => act(async () => { ui.getMenu().find(item => item.id === 'reuse')!.onPress(); });
+  try {
+    await open();
+    await pressLabel('Keep it');
+    await pressLabel('Not now');
+    expect(document.querySelector('[data-testid="triage-phase-reuse"]')).toBeNull();
+    await open();
+    expect(section('triage-phase-reuse').querySelector('[aria-label="Done"]')).toBeNull();
+    await pressLabel('Not now');
+    await answer();
+    await open();
+    await pressLabel('Done');
+    expect(ui.keptWorkflows).toHaveLength(1);
+  } finally { await answer(); await ui.dispose(); }
+});
+
+it.each(['owner', 'reader'] as const)('offers phase reuse only with complete membership (viewer: %s)', async viewer => {
+  const grant = viewer === 'reader' ? { access: 'view' as const, ownerAccountId: 'owner' } : {};
+  const root = { ...job, ...grant };
+  const phaseTask = { ...build, ...grant };
+  const phasePiece = { ...review, ...grant };
+  const nested = task('nested-phase', 'Checks', { group: true, parentId: build.id, state: 'completed', done: true });
+  const blocker = task('nested-blocker', 'Write the checks', { parentId: nested.id, state: 'completed', done: true });
+  const outside = task('outside-blocker', 'Publish the report', { parentId: job.id });
+  const address = internalTaskRef(build.id, 'owner', viewer);
+  for (const finished of [false, true]) {
+    const phase: Task = finished ? { ...phaseTask, state: 'completed', done: true } : phaseTask;
+    const piece: Task = finished ? { ...phasePiece, state: 'completed', done: true,
+      blockedBy: [internalTaskRef(nested.id, 'owner', viewer), internalTaskRef(outside.id, 'owner', viewer)] } : phasePiece;
+    const inventory = viewer === 'owner' ? [root, phase, piece, nested, blocker, outside] : [root, phase, piece];
+    const ui = await openStory(phase, inventory, viewer, address);
+    try {
+      const reuse = ui.getMenu().find(item => item.id === 'reuse');
+      if (!finished || viewer === 'reader') {
+        expect(reuse).toBeUndefined();
+        continue;
+      }
+      expect(reuse).toBeDefined();
+      await act(async () => { reuse!.onPress(); });
+      const window = section('triage-phase-reuse');
+      expect(window.textContent).toContain(`${build.title}, for the next time`);
+      expect(window.textContent).toContain('2 Tasks, not begun');
+      expect(window.textContent).not.toContain('How it is tested');
+      expect(ui.creates).toEqual([]);
+      await pressLabel('Keep it');
+      expect(ui.keptWorkflows).toHaveLength(1);
+      const kept = z.object({
+        definition: z.object({ blocks: z.array(z.object({
+          input: z.object({ plan: z.object({ value: z.object({
+            tasks: z.array(z.object({ id: z.string(), title: z.string(), blockedBy: z.optional(z.array(z.string())) })),
+          }) }) }),
+        })) }),
+      }).parse(ui.keptWorkflows[0]);
+      const tasks = kept.definition.blocks[0]!.input.plan.value.tasks;
+      expect(tasks).toHaveLength(2);
+      const prerequisite = tasks.find(task => task.title === blocker.title)!;
+      expect(tasks.find(task => task.title === piece.title)?.blockedBy).toEqual([prerequisite.id]);
+      expect(ui.workflowTabs).toEqual([]);
+      expect(section('triage-phase-reuse')).toBeTruthy();
+      await pressLabel('Done');
+      await act(async () => { reuse!.onPress(); });
+      expect(section('triage-phase-reuse').querySelector('[aria-label="Keep it"]')).toBeNull();
+      await pressLabel('Done');
+      expect(ui.keptWorkflows).toHaveLength(1);
+    } finally { await ui.dispose(); }
+  }
+});
+
+it('keeps phase reuse and the new Job in oldest finish order', async () => {
+  const phase: Task = { ...build, state: 'completed', done: true };
+  const finished = [3, 1, 4, 2].map(at => task(`finish-${at}`, `Finished ${at}`, {
+    parentId: phase.id, state: 'completed', done: true, completedAt: at, howTested: `Check ${at}`,
+  }));
+  const expected = [1, 2, 3, 4].map(at => `Finished ${at}`);
+  let keptInput: unknown;
+  const done = await openStory(phase, [job, phase, ...finished]);
+  try {
+    await act(async () => { done.getMenu().find(item => item.id === 'reuse')!.onPress(); });
+    expect(section('triage-phase-reuse').textContent).toContain('Check 1');
+    await pressLabel('Keep it');
+    expect(done.keptWorkflows).toHaveLength(1);
+    keptInput = done.keptWorkflows[0];
+  } finally { await done.dispose(); }
+
+  const kept = z.object({ definition: z.object({ blocks: z.array(z.object({
+    input: z.object({ plan: z.object({ value: z.unknown() }) }),
+  })) }) }).parse(keptInput);
+  const input = InternalTaskWorkflowPlanCreateInputSchema.parse({ plan: kept.definition.blocks[0]!.input.plan.value });
+  expect(input.plan.tasks.map(({ title }) => title)).toEqual(expected);
+
+  const rows = new Map<string, { key: string; value: unknown; version: number }>();
+  const port: AccountJsonKvCollectionPort = {
+    read: async key => rows.get(key) ?? { value: null, version: -1 },
+    list: async () => Array.from(rows.values()),
+    mutate: async mutations => {
+      const results = mutations.map(row => ({ ...row, version: row.version + 1 }));
+      for (const row of results) rows.set(row.key, row);
+      return { success: true, results };
+    },
+  };
+  const actionContext = { port, scope: { serverId: 'home', accountId: 'owner' }, requireCurrent() {}, createId: () => 'unused' };
+  const applied = InternalTaskPlanCreateAppliedSchema.parse(await executeInternalTaskAction({
+    ...actionContext, actionId: 'tasks.internal.create', input,
+    workflowPlanOrigin: { runId: 'reused-run', invocationRecordId: 'save-plan', workspaceRefId: 'target-project' },
+  }));
+  expect(applied.jobTaskId).toBeDefined();
+  const list = InternalTaskListOutputSchema.parse(await executeInternalTaskAction({
+    ...actionContext, actionId: 'tasks.internal.list', input: {},
+  }));
+  if (list.status !== 'ok') throw new Error(list.status);
+  const created = new Map(list.todos.map(row => [row.id, row]));
+  expect(list.undoneOrder.flatMap(id => {
+    const row = created.get(id);
+    return row !== undefined && row.parentId === applied.jobTaskId ? [{ title: row.title, state: row.state }] : [];
+  })).toEqual(expected.map(title => ({ title, state: 'unstarted' })));
+});
+
+
+it('uses the updated phase after the reader closes a sheet without Keeping it', async () => {
+  const phase: Task = { ...build, state: 'completed', done: true };
+  const piece: Task = { ...review, state: 'completed', done: true };
+  const ui = await openStory(phase, [job, phase, piece]);
+  try {
+    await act(async () => { ui.getMenu().find(item => item.id === 'reuse')!.onPress(); });
+    expect(section('triage-phase-reuse').textContent).toContain('1 Task, not begun');
+    await pressLabel('Not now');
+    expect(ui.keptWorkflows).toEqual([]);
+    await ui.renameFromAnotherPage(piece.id, 'Use the new checklist');
+    await act(async () => { ui.getMenu().find(item => item.id === 'reuse')!.onPress(); });
+    await pressLabel('Keep it');
+    expect(ui.keptWorkflows[0]).toMatchObject({
+      definition: { blocks: [{ input: { plan: { value: { tasks: [{ title: 'Use the new checklist' }] } } } }] },
+    });
+  } finally { await ui.dispose(); }
+});
+
 it('offers the job’s real phase and Task actions on their own opened pages', async () => {
   const ui = await openStory(empty, [job, build, review, empty]);
   try {
@@ -1080,14 +1730,49 @@ it('offers the job’s real phase and Task actions on their own opened pages', a
 });
 
 it('recovers the open job when its Home reconnects without a Task change', async () => {
-  const ui = await openStory(job, [job, build, review, empty], 'owner', undefined, true);
+  const ui = await openStory(job, [job, build, review, empty], 'owner', undefined, 'fails');
   try {
-    expect(document.body.textContent).toContain('Task relations');
+    // A plain list of what is inside would look like the whole job.
+    expect(document.body.textContent).not.toContain('Task relations');
+    expect(document.body.textContent).toContain('The tasks inside couldn’t be loaded');
     expect(document.querySelector('[data-testid="triage-job-picture"]')).toBeNull();
     expect(ui.listReads()).toBe(1);
-    await ui.recoverHome();
+    await ui.reconnectHome();
     expect(section('triage-job-sub-tasks').textContent).toContain(build.title);
+    expect(document.body.textContent).not.toContain('couldn’t be loaded');
     expect(ui.listReads()).toBe(2);
+  } finally { await ui.dispose(); }
+});
+
+it('leaves an empty Blocked by out of a whole job, and keeps what the job really waits for', async () => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  try {
+    expect(section('triage-job-top')).toBeDefined();
+    expect(document.body.textContent).not.toContain('Task blockers');
+  } finally { await ui.dispose(); }
+  const other = task('other', 'Rent the shop');
+  const waits = { ...job, blockedBy: [other.id] };
+  const waiting = await openStory(waits, [waits, build, review, empty, other]);
+  try { expect(document.body.textContent).toContain('Task blockers'); } finally { await waiting.dispose(); }
+});
+
+it('reads an opened phase again when its Home reconnects while the first read never got an answer', async () => {
+  const ui = await openStory(build, [job, build, review, empty], 'owner', undefined, 'never answers');
+  try {
+    expect(document.body.textContent).not.toContain('Task relations');
+    await ui.reconnectHome();
+    expect(ui.listReads()).toBe(2);
+    expect(section('triage-job-top')).toBeDefined();
+    expect(section('job-path').textContent).toBe(job.title);
+    expect(section('triage-job-sub-tasks').textContent).toContain(review.title);
+  } finally { await ui.dispose(); }
+});
+
+it('reads a job again on Retry after its Tasks couldn’t be loaded', async () => {
+  const ui = await openStory(job, [job, build, review, empty], 'owner', undefined, 'fails');
+  try {
+    await pressLabel('Retry');
+    expect(section('triage-job-sub-tasks').textContent).toContain(build.title);
   } finally { await ui.dispose(); }
 });
 

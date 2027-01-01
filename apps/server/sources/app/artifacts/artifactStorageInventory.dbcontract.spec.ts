@@ -326,7 +326,7 @@ describe('Account storage and admitted Artifact page', () => {
             const fullHistory = await app.inject({ url: `/v1/artifacts/${own.id}/revisions`, headers });
             expect(fullHistory.statusCode, fullHistory.body).toBe(200);
             expect(fullHistory.json().revisions).toMatchObject([{
-                bodyVersion: 1, body: expect.any(String), sizeBytes: revision.body.byteLength,
+                bodyVersion: 1, body: expect.any(String), sizeBytes: historyBytes,
             }]);
             expect((await app.inject({ url: `/v1/artifacts/${hidden.id}/revisions?projection=headers`, headers })).statusCode).toBe(404);
             const forbidden = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${shared.id}/revisions`, headers });

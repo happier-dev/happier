@@ -10,6 +10,10 @@ type RosterParticipant = DiscussionParticipantRoster['participants'][number];
 
 type ModelRosterParticipant = Extract<RosterParticipant, { sessionId: string | null }>;
 
+export function canRequestDiscussionModelParticipantStart(participant: ModelRosterParticipant): boolean {
+    return 'launch' in participant || participant.launchUnavailable === true;
+}
+
 function readModelParticipantDisplay(participant: ModelRosterParticipant) {
     if ('display' in participant) return resolveModelParticipantDisplay(participant.display);
     const { launch } = participant;

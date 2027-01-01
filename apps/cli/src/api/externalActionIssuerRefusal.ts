@@ -29,6 +29,8 @@ export function projectExternalActionIssuerFailure(refusal: ExternalActionIssuer
 }
 
 export const REVIEW_NEW_ROUND_IN_APP_MESSAGE = 'Open this Review in the app and press New round.';
+/** A terminal can't seal this Account's keys for a Workflow there; the app can. */
+export const WORKFLOW_START_IN_APP_MESSAGE = `${PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE} Or start this Workflow there from the Happier app.`;
 
 /** Existing Action failure vocabulary carries the issuer's decision to the agent. */
 export function projectSessionActionIssuerRefusal(refusal: ExternalActionIssuerRefusal,

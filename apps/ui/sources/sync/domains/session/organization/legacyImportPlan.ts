@@ -26,6 +26,8 @@ export type LegacySessionOrganizationImportPlan = Readonly<{
     tagAssignments: readonly LegacySessionTagAssignmentImport[];
     hasLegacyOrganizationSettings: boolean;
     hasImportableLegacyOrganization: boolean;
+    /** A tag on the Home came from these Settings. A name alone proves nothing: the person may have made that tag again. */
+    tagsBroughtBefore: boolean;
 }>;
 
 const LEGACY_SESSION_ORGANIZATION_KEYS = [
@@ -36,6 +38,9 @@ const LEGACY_SESSION_ORGANIZATION_KEYS = [
     'sessionWorkspaceOrderV1',
     'workspaceLabelsV1',
 ] as const;
+
+/** Stays with the tag when it is renamed. 0.2 used the tag's name as its key instead. */
+const BROUGHT_TAG_KEY_PREFIX = 'from-0.2:';
 
 const textEncoder = new TextEncoder();
 
@@ -222,11 +227,13 @@ function readLegacyTags(params: {
 }): {
     tags: ImportLegacySessionOrganizationRequest['tags'];
     tagAssignments: LegacySessionTagAssignmentImport[];
+    broughtBefore: boolean;
 } {
     const tags: ImportLegacySessionOrganizationRequest['tags'] = [];
     const tagAssignments: LegacySessionTagAssignmentImport[] = [];
     const usedIds = new Set(params.existingTags.map((tag) => tag.tagId));
     const tagIdsByName = new Map<string, string>();
+    const legacyNames = new Set<string>();
     for (const tag of params.existingTags) {
         const name = tag.archivedAt == null ? readSessionOrganizationTagLabel(tag) : null;
         if (name && !tagIdsByName.has(name)) tagIdsByName.set(name, tag.tagId);
@@ -245,12 +252,13 @@ function readLegacyTags(params: {
             const name = rawName.trim();
             if (!name || seenForSession.has(name)) continue;
             seenForSession.add(name);
+            legacyNames.add(name);
             let tagId = tagIdsByName.get(name);
             if (tagId === undefined) {
                 tagId = createSessionOrganizationOpaqueId({ prefix: 'tag', usedIds });
                 usedIds.add(tagId);
                 tagIdsByName.set(name, tagId);
-                tags.push({ tagId, tagKey: tagId, sortKey: buildSortKey(tags.length), display: { t: 'plain', v: { label: name } } });
+                tags.push({ tagId, tagKey: `${BROUGHT_TAG_KEY_PREFIX}${tagId}`, sortKey: buildSortKey(tags.length), display: { t: 'plain', v: { label: name } } });
             }
             tagIds.push(tagId);
         }
@@ -259,7 +267,8 @@ function readLegacyTags(params: {
         }
     }
 
-    return { tags, tagAssignments };
+    return { tags, tagAssignments,
+        broughtBefore: params.existingTags.some((tag) => tag.tagKey.startsWith(BROUGHT_TAG_KEY_PREFIX) || legacyNames.has(tag.tagKey)) };
 }
 
 function readLegacyGroupOrder(params: {
@@ -623,5 +632,6 @@ export function buildLegacySessionOrganizationImportPlan(params: Readonly<{
         tagAssignments: pruned.tagAssignments,
         hasLegacyOrganizationSettings: hasLegacy,
         hasImportableLegacyOrganization: hasImportableValues(pruned.request, pruned.tagAssignments),
+        tagsBroughtBefore: tagPlan.broughtBefore,
     };
 }

@@ -31,6 +31,7 @@ import {
 } from '../environment/context.js';
 import { useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '../presentation/layout/Surface.js';
 import { HappierBodyEdgeContext, HappierColumnEdgeContext, useHappierColumnEdgePx, useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
+import { HappierContentInset } from '../presentation/layout/ContentInset.js';
 import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow, readHappierVisibleLayoutWidth } from '../presentation/layout/pageMetrics.js';
 import { resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import { HAPPIER_ROW_TITLE_META_GAP_PX, resolveHappierRowTitleMetaPlacement } from '../presentation/layout/pageRowMetrics.js';
@@ -218,6 +219,8 @@ export type CollectionField<Item> = Readonly<{
 
 type CollectionBylineLayout = Readonly<{
   fieldColumns: boolean;
+  /** In Flow, whether the graph draws a stacked card with a subtitle. */
+  narrow?: boolean;
   shownColumnKeys?: ReadonlySet<string>;
   /** Column keys the person hid. Only wide rows receive them: a phone's summary keeps every fact. */
   hiddenColumnKeys?: ReadonlySet<string>;
@@ -293,6 +296,8 @@ export type CollectionAnatomy<Item> = Readonly<{
       render: (item: Item) => ReactNode;
       /** The control's height at normal text, so the grid's exact geometry reserves its line. */
       heightAtNormalText: number;
+      /** `line`: the controls take a line of their own under the facts (one item's recovery verbs), not the facts' end. */
+      placement?: 'line';
     }>;
   }>;
   /** Shareable qualified page/location for this item, without transferring selection or navigation ownership. */
@@ -383,6 +388,7 @@ export type CollectionAnatomy<Item> = Readonly<{
   /**
    * The row needs the person: the person's opt-in needs-you highlight (a bar or a sweep) under its content, only
    * while `unopened` for the moving forms. Omit it for rows in a Needs you shelf; the row already says so there.
+   * A dense Board's card has an edge in the same colour.
    */
   needsYou?: (item: Item) => Readonly<{ unopened: boolean }> | null;
   /** Where the item lives ("payments-api"): the table's Where column. */
@@ -536,7 +542,11 @@ export type CollectionSort = Readonly<{
   orders?: readonly Readonly<{ key: string; label: string }>[];
   /** Named orders that a non-title column may expose through the same order owner. */
   orderColumns?: Readonly<Record<string, readonly string[]>>;
-  onChange: (key: string) => void;
+  /**
+   * Omitted, the order is shown, not offered: its column's title carries the arrow in ink and nothing in the header is a
+   * control. The table's own `accessibilityLabel` then says the order.
+   */
+  onChange?: (key: string) => void;
 }>;
 
 /**
@@ -680,8 +690,11 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    * choice (and remembers it); switching keeps the model, the open item and its mounted detail.
    */
   presentation?: HappierCollectionPresentation;
-  /** An explicit domain projection; omitted keeps the responsive column pager. */
-  boardLayout?: 'columns' | 'stacked';
+  /**
+   * An explicit domain projection; omitted keeps the responsive column pager. `stackedFlat` is `stacked` on a phone:
+   * the same items without a card each, under hairlines, on the page's own edge.
+   */
+  boardLayout?: 'columns' | 'stacked' | 'stackedFlat';
   /** Map placement, dependencies and controls for `presentation: 'flow'`. Node ids are the Collection's item keys. */
   flow?: CollectionFlowOptions<Item>;
   detail?: HappierCollectionDetailContainer;
@@ -882,6 +895,11 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    * search then leaves the list pane and stands where the render puts it, at a bounded width.
    */
   header?: ReactNode | ((slots: CollectionHeaderSlots) => ReactNode);
+  /**
+   * The header stands on the page's text edge, and the conditions in force under it with it: for a list under its
+   * section's title. Omitted, the header takes the list's whole width and places its own content.
+   */
+  headerInset?: true;
   /**
    * `across` (default): the header spans both panes. `list`: it stands over the list pane only, so the details beside
    * the list start at the top (a catalog dialog: its search and source lead their own list, lab `m:mcp`).
@@ -1432,10 +1450,13 @@ function tableShowsBesideTitle<Item>(
     .some(column => column.key !== 'title' && (column.key !== 'age' || onlyAgeDeclared));
 }
 
+/** The shrink of what a footer gives up whole before the facts beside it lose a word. */
+const FOOTER_GIVES_WAY_FIRST = 1_000_000;
+
 /** The first fact never shrinks, the last only once the middle is gone, the middle first. */
 function windowPartShrink(index: number, count: number): number {
   if (index === 0) return 0;
-  return index === count - 1 ? 1 : 1_000_000;
+  return index === count - 1 ? 1 : FOOTER_GIVES_WAY_FIRST;
 }
 
 /** Placeholder title widths, deterministic so a refresh never shimmers into a different shape. */
@@ -2012,11 +2033,20 @@ function TableTitle<Item>(props: Readonly<{
   }
   const inline = suffix !== null && suffix !== false && typeof suffix !== 'string' && typeof suffix !== 'number';
   const title = pending ? <CollectionPendingTitle item={item} anatomy={anatomy} /> : (
-    <HappierText variant="label" tone={titleTone(anatomy, item)} {...titleLine} style={[inline ? titleBeforeLineStyle : titleTextStyle, stepStyle, align]}>
+    <HappierText variant="label" tone={titleTone(anatomy, item)} {...titleLine} style={[inline && (anatomy.glyphPicture === undefined || props.list) ? titleBeforeLineStyle : titleTextStyle, stepStyle, align]}>
       {titleText}
     </HappierText>
   );
   if (suffix === null || suffix === false || suffix === '') return title;
+  // A row that leads with a picture has the height: the name keeps the whole line, and its designation stands under it.
+  if (anatomy.glyphPicture !== undefined && !props.list) {
+    return (
+      <View style={titleOverLineStyle}>
+        {title}
+        {inline ? suffix : <HappierText variant="meta" tone="muted" numberOfLines={1}>{suffix}</HappierText>}
+      </View>
+    );
+  }
   if (inline) {
     return (
       <View style={titleWithLineStyle}>
@@ -2056,6 +2086,7 @@ const titleWithSuffixStyle: HappierPortableStyle = { flexDirection: 'row', align
 const titleSuffixStyle: HappierPortableStyle = { flexShrink: 0, maxWidth: '60%' };
 // The title keeps its name whole up to most of the cell; the line after it truncates first (lab `rp` H).
 const titleWithLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 };
+const titleOverLineStyle: HappierPortableStyle = { minWidth: 0, gap: 2 };
 const titleBeforeLineStyle: HappierPortableStyle = { flexShrink: 0, maxWidth: '70%' };
 const titleLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0, flexShrink: 1, overflow: 'hidden' };
 // The row's controls keep their width; the quiet line before them gives way first.
@@ -3238,6 +3269,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const hasHostedScroller = useOptionalPluginUiPresentationHost()?.renderPageScroller !== undefined;
   const containedSplit = pageScroll && !pageVirtualized && !onBodyEdge && !hasHostedScroller && !pane && target === 'split';
   const listOnPage = pageScroll && !containedSplit;
+  const pageBoard = listOnPage && presentation === 'board';
   const discloseDetail = useMemo(() => layoutMode === 'stacked' && composition === 'list' && detail === 'auto' &&
     props.renderDetail !== undefined && singleChoice === undefined
     ? (item: Item) => props.selection?.isItemActivatable?.(item) !== false : undefined,
@@ -3547,7 +3579,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       ))}
     </View>
   ), [accessibility.textScale, anatomy.columnTitles.title, enclosingPageSheet, listColumns, palette?.rowDivider, props.hideListColumnHeader, props.testID, measuredAccessoryWidth, sheetTable, flatTextInsetPx, theme.colors.divider]);
-  const pageSheetHeader = useMemo(() => listColumnsHeader ?? (!pageSections || (grouped && !pageTable) || sort === undefined || sortedField === undefined ? null : (
+  const pageSheetHeader = useMemo(() => listColumnsHeader ?? (!pageSections || (grouped && !pageTable) || sort?.onChange === undefined || sortedField === undefined ? null : (
     <View
       testID={props.testID === undefined ? undefined : `${props.testID}:sheet-header`}
       // Its order stands over the rows' figures (`rowValueEndPx`). Laid flat, it starts on the rows' marks and its
@@ -3564,6 +3596,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           ...(sortedField.sortHelp === undefined ? {} : { sortHelp: sortedField.sortHelp }) }}
         fieldKey={sortedField.key}
         sort={sort}
+        onChange={sort.onChange}
         cellStyle={sheetSortCellStyle}
         {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${sortedField.key}` })}
       />
@@ -4136,7 +4169,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // A data grid that read no rows still names its columns: the result has a shape even when it is empty.
   const emptyGridHeader = gridScroll && (anatomy.fields?.length ?? 0) > 0;
   const headerBar = (hasRows || loadingFirstWindow || namedOrderHeader || emptyGridHeader) && wide && presentation === 'table';
-  const sortableHeader = props.sort !== undefined && (namedOrderHeader || columns.some((column) => column.sortable));
+  const sortableHeader = props.sort?.onChange !== undefined && (namedOrderHeader || columns.some((column) => column.sortable));
   // Columns with a second header line (a type under a name) stand in a taller bar.
   // A flat section's table, and a table with no card of its own (one lying on the page: a catalogue's tables, a result
   // grid), rules its header between its text edges, where its rows' hairlines run, never across the row fills' bleed
@@ -4213,17 +4246,19 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
               resizeHandle={resizeHandle(column)}
               {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${column.key}` })}
             />
-          ) : column.sortable && props.sort !== undefined && column.fieldKey !== null ? (
+          ) : column.sortable && props.sort?.onChange !== undefined && column.fieldKey !== null ? (
             <CollectionSortHeader
               key={column.key}
               column={column as ResolvedColumn<unknown>}
               fieldKey={column.fieldKey}
               sort={props.sort}
+              onChange={props.sort.onChange}
               resizeHandle={resizeHandle(column)}
               {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${column.fieldKey}` })}
             />
           ) : (
             <CollectionPlainHeader key={column.key} column={column as ResolvedColumn<unknown>} sortableHeader={sortableHeader}
+              {...(props.sort !== undefined && column.fieldKey !== null && column.fieldKey === props.sort.key ? { shownSort: props.sort } : {})}
               resizeHandle={resizeHandle(column)} />
           )
         ))}</TableHeaderTraversalContext.Provider>
@@ -4289,6 +4324,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           importantForAccessibility="no-hide-descendants"
           testID={props.testID === undefined ? undefined : `${props.testID}:hints`}
         >
+          <View style={hintsWrapStartStyle} />
           {hints.map((hint) => (
             <View key={hint.join(' ')} style={hintStyle}>
               {hint.slice(0, -1).map((key) => <CollectionKeyCap key={key} label={key} />)}
@@ -4482,6 +4518,16 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     columnSearchFolded, hasHostSearchToggle, hasSearchProp, searchLabel, searchShown, searchTestId, stableSearchDisclosure,
   ]);
   const largeTitleActions = searchToggle === null && routeActions === null ? undefined : <>{searchToggle}{routeActions}</>;
+  const headerRows = header == null ? null : (
+    <View style={largeTitle !== null || (props.title === undefined && props.pageRoot !== true) ? headerStackStyle : pageHeaderStackStyle}>
+      <CollectionFoldedSearchContext.Provider value={retainSearchAction && !searchShown ? foldedSearch : null}>
+        <CollectionToolbarSearchContext.Provider value={toolbarSearchContextValue}>
+          {header}
+        </CollectionToolbarSearchContext.Provider>
+      </CollectionFoldedSearchContext.Provider>
+      {headerTokenLine}
+    </View>
+  );
   const toolbarHeader = header == null ? header : (
     <PageColumn maxWidthPx={pageColumnMaxWidthPx}>
       <CollectionToolbarCompactContext.Provider value={compactToolbar}>
@@ -4499,14 +4545,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
               actions={largeTitleActions}
               testID={props.testID === undefined ? undefined : `${props.testID}:large-title`} />
           )}
-          <View style={largeTitle !== null || (props.title === undefined && props.pageRoot !== true) ? headerStackStyle : pageHeaderStackStyle}>
-            <CollectionFoldedSearchContext.Provider value={retainSearchAction && !searchShown ? foldedSearch : null}>
-              <CollectionToolbarSearchContext.Provider value={toolbarSearchContextValue}>
-                {header}
-              </CollectionToolbarSearchContext.Provider>
-            </CollectionFoldedSearchContext.Provider>
-            {headerTokenLine}
-          </View>
+          {props.headerInset ? <HappierContentInset>{headerRows}</HappierContentInset> : headerRows}
         </CollectionTitleLineLendContext.Provider>
         </CollectionToolbarStatusOutletContext.Provider>
         </CollectionToolbarOverflowContext.Provider>
@@ -4534,11 +4573,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {/* Page sections sit in the page's content column, on the edge of the page header and sections around them. */}
         <PageColumn maxWidthPx={pageColumnMaxWidthPx} fill={!listOnPage}>
         <View ref={stageRef} testID={props.testID === undefined ? undefined : `${props.testID}:stage`} onLayout={onLayout}
-          style={[listOnPage ? pageStageStyle : rootStyle,
+          style={[listOnPage ? pageStageStyle : rootStyle, pageBoard ? pageBoardGrowStyle : null,
             stageOnSheetEdge ? { marginHorizontal: stageEdgeInsetPx } : null,
             flatSectionTableInsetPx > 0 ? { marginHorizontal: flatSectionTableInsetPx } : null,
             stageLeadPx > 0 ? { paddingTop: stageLeadPx } : null]}>
-        <driver.AnimatedView value={progress} tracks={fadeTracks} style={listOnPage ? pageStageRowStyle : stageStyle}>
+        <driver.AnimatedView value={progress} tracks={fadeTracks} style={pageBoard ? [pageStageRowStyle, pageBoardGrowStyle] : listOnPage ? pageStageRowStyle : stageStyle}>
             <View
               testID={props.listTestID}
               aria-hidden={!listVisible || undefined}
@@ -4839,7 +4878,7 @@ function CollectionOrderHeader(props: Readonly<{
         {...(props.testID === undefined ? {} : { testID: props.testID })}
         items={orders.map((order) => ({ id: order.key, label: order.label, kind: 'radio' as const, radioGroupId: radioGroup }))}
         radioGroups={[{ id: radioGroup, accessibilityLabel: title, selectedId: selected?.key ?? null }]}
-        onSelect={props.sort.onChange}
+        onSelect={(key) => { props.sort.onChange?.(key); }}
       />
       {current === undefined ? null : <CollectionSortArrow sort={props.sort} testID={props.testID} />}
       {props.resizeHandle}
@@ -4854,16 +4893,19 @@ function CollectionOrderHeader(props: Readonly<{
 function CollectionPlainHeader(props: Readonly<{
   column: ResolvedColumn<unknown>;
   sortableHeader: boolean;
+  /** The order the rows stand in, on its own column, where the table shows it without offering another. */
+  shownSort?: CollectionSort;
   resizeHandle: ReactNode;
 }>): ReactElement {
-  const { column, resizeHandle } = props;
+  const { column, resizeHandle, shownSort } = props;
   const resizable = resizeHandle != null;
   const cellRef = useTableHeaderStop(false);
   const label = (
     <>
       <View style={sortHeaderStyle}>
-        <HappierText variant="meta" tone={column.key === 'title' ? 'neutral' : 'muted'} numberOfLines={1}>{column.title}</HappierText>
+        <HappierText variant="meta" tone={column.key === 'title' || shownSort !== undefined ? 'neutral' : 'muted'} numberOfLines={1}>{column.title}</HappierText>
         <ColumnReferenceMark column={column} />
+        {shownSort === undefined ? null : <CollectionSortArrow sort={shownSort} />}
       </View>
       <ColumnSubtitle column={column} />
     </>
@@ -4883,6 +4925,7 @@ function CollectionSortHeader(props: Readonly<{
   column: ResolvedColumn<unknown>;
   fieldKey: string;
   sort: CollectionSort;
+  onChange: (key: string) => void;
   resizeHandle?: ReactNode;
   testID?: string;
   /** Outside the table's columns (a list's sheet bar) the title keeps its own width. */
@@ -4891,7 +4934,7 @@ function CollectionSortHeader(props: Readonly<{
   const active = props.sort.key === props.fieldKey;
   const cellRef = useTableHeaderStop(active);
   const theme = useHappierUiTheme();
-  const onChange = props.sort.onChange;
+  const onChange = props.onChange;
   const fieldKey = props.fieldKey;
   const help = props.column.sortHelp;
   const renderTooltip = useOptionalPluginUiPresentationHost()?.renderPassiveControlTooltip;
@@ -5121,6 +5164,8 @@ const headerSearchStyle: HappierPortableStyle = { maxWidth: '100%', minWidth: 0,
 const fillSearchStyle: HappierPortableStyle = { width: '100%' };
 /** Inside the page's scroller the stage sizes to its rows instead of filling a fixed height. */
 const pageStageStyle: HappierPortableStyle = { minWidth: 0 };
+/** A Board's columns go down to the end of a page that is taller than its cards. */
+const pageBoardGrowStyle: HappierPortableStyle = { flexGrow: 1 };
 // No `overflow` here: an inline `hidden` would override the scroller's own overflow and stop it scrolling on the web.
 /**
  * Mounted only while a `whenVisible` continuation's control is in the viewport: reads the next
@@ -5209,5 +5254,7 @@ const footerLineOnTextEdgesStyle: HappierPortableStyle = { ...flatSectionTableRu
 // One visible line: each hint stands a line tall, so one that does not fit wraps out of sight whole. A narrow window
 // gives hints away from the end, never cuts one at its edge, and the window statement beside them keeps its words.
 const FOOTER_LINE_HEIGHT = TABLE.footerHeight - 1;
-const hintsLineStyle: HappierPortableStyle = { flexShrink: 100, flexWrap: 'wrap', rowGap: 0, maxHeight: FOOTER_LINE_HEIGHT, overflow: 'hidden' };
+const hintsLineStyle: HappierPortableStyle = { flexShrink: FOOTER_GIVES_WAY_FIRST, flexWrap: 'wrap', rowGap: 0, maxHeight: FOOTER_LINE_HEIGHT, overflow: 'hidden' };
+/** Holds the visible line before the first hint, without width: that one too wraps out of sight whole where it doesn't fit. */
+const hintsWrapStartStyle: HappierPortableStyle = { width: 0, height: FOOTER_LINE_HEIGHT, marginRight: -ROW_ACCESSORY_GAP };
 const hintStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0, minHeight: FOOTER_LINE_HEIGHT };

@@ -190,6 +190,31 @@ describe('selectBrowserAgentPoint', () => {
         expect(selectBrowserAgentPoint({ lastPoint: null, presence: { kind: 'idle', controlEpoch: 2 } })).toBeNull();
     });
 
+    it('names what the interrupted action works on until that action settles', async () => {
+        const service = createBrowserAutomationControlService({ nowMs: () => 1_000 });
+        let settle: () => void = () => undefined;
+        const pending = new Promise<void>((resolve) => { settle = resolve; });
+        service.registerOwner({
+            ownerId: 'owner_1', authority: 'uiLocal', ...view, navigationGeneration: 0, adapterKind: 'localPreview',
+            fidelity: 'injectedPage', trustedInput: false, supportedActions: ['click'],
+            executeAction: async (_request, context) => {
+                context.onActiveTarget?.({ ...target, label: 'Slow save' });
+                await pending;
+                return { status: 'succeeded' };
+            },
+        });
+        const action = service.executeAction({
+            v: 1, automationRequestId: 'req_1', ...view, navigationGeneration: 0, requestedBy: 'agent',
+            requesterRef: { kind: 'session', id: 'session_1' }, actionKind: 'click', timeoutMs: 10_000,
+        });
+        service.recordHumanInput({ ...view, inputKind: 'takeover', occurredAtMs: 1_000 });
+        const presence = () => selectBrowserCopresence({ snapshot: service.getSnapshot(), view });
+        expect(presence()).toMatchObject({ kind: 'stopping', activity: 'click', target: { label: 'Slow save' } });
+        settle();
+        await action;
+        expect(presence()).toMatchObject({ kind: 'human' });
+    });
+
     it('is kept by the in-app automation owner after the action settles', async () => {
         const service = createBrowserAutomationControlService({ nowMs: () => 1_000 });
         service.registerOwner({

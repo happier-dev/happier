@@ -19,6 +19,7 @@ import { SheetHeadBand } from '@/modal/components/card/SheetHeadBand';
 import { t } from '@/text';
 
 import { BotTemplateFace } from './BotTemplateFace';
+import { ExampleSourceMark } from './BotTemplatePictures';
 
 /** The example's face: the Bot beside what it answers. */
 const EXAMPLE_FACE_PX = 34;
@@ -26,7 +27,7 @@ const EXAMPLE_FACE_PX = 34;
 type Example = NonNullable<BotTemplateContentV1['workedExample']>;
 
 /** The quiet well a template's conversation stands on (lab agents-at-work story 5). */
-export function BotTemplateExampleWell(props: Readonly<{ children: React.ReactNode }>) {
+function BotTemplateExampleWell(props: Readonly<{ children: React.ReactNode }>) {
     return <View testID="bot-template-example" style={styles.well}>
         <View style={styles.texture}><SheetHeadBand /></View>
         {props.children}
@@ -34,7 +35,7 @@ export function BotTemplateExampleWell(props: Readonly<{ children: React.ReactNo
 }
 
 /** A request, under the words that say whose it is. */
-export function BotTemplateExampleRequest(props: Readonly<{ caption: string; request: string; requestLabel: string; hidden?: boolean }>) {
+function BotTemplateExampleRequest(props: Readonly<{ caption: string; request: string; requestLabel: string; hidden?: boolean }>) {
     return <>
         <Text variant="meta" style={styles.caption}>{props.caption}</Text>
         <View style={userMessageBubbleAlignerStyle}>
@@ -49,13 +50,20 @@ export function BotTemplateExampleRequest(props: Readonly<{ caption: string; req
  * The template at work: its own examples, one at a time, and a question of the person's own, answered once. Nothing
  * runs until it is asked.
  */
-export function BotTemplateExample({ content, tryIt }: Readonly<{ content: BotTemplateContentV1; tryIt?: BotTemplateTryModel }>) {
+export function BotTemplateExample({ content, tryIt, note, ownWords }: Readonly<{
+    content: Pick<BotTemplateContentV1, 'identity' | 'pet' | 'workedExample' | 'moreExamples'>; tryIt?: BotTemplateTryModel;
+    /** Beside the heading while an example stands there. */
+    note?: string;
+    /** A Bot described in the person's own words has no example yet: those words stand there until it is asked something. */
+    ownWords?: string }>) {
     const { workedExample, moreExamples, identity, pet } = content;
     const examples: readonly Example[] = [...(workedExample ? [workedExample] : []), ...(moreExamples?.items ?? [])];
-    const [shown, setShown] = React.useState<number | 'tried'>(0);
+    // Until the person picks one, the first example shows, or the question they left without an answer.
+    const [picked, setShown] = React.useState<number | 'tried' | null>(null);
     const [question, setQuestion] = React.useState('');
-    if (examples.length === 0 && !tryIt) return null;
+    if (examples.length === 0 && !tryIt && !ownWords) return null;
 
+    const shown = picked ?? (tryIt?.state.kind === 'interrupted' ? 'tried' : 0);
     const tried = tryIt && shown === 'tried' && tryIt.state.kind !== 'idle' ? tryIt.state : undefined;
     const index = shown === 'tried' ? 0 : shown;
     const asking = tryIt?.state.kind === 'asking';
@@ -67,23 +75,36 @@ export function BotTemplateExample({ content, tryIt }: Readonly<{ content: BotTe
         setQuestion('');
     };
     const face = (working: boolean) => <BotTemplateFace identity={identity} pet={pet} size={EXAMPLE_FACE_PX} working={working} />;
-    const another = examples.length > 1 || (tried && examples.length > 0);
+    const another = examples.length > 1 || (tried && (examples.length > 0 || Boolean(ownWords)));
     return <ItemGroup surface="none"
         title={t(tried?.kind === 'answered' ? 'botTemplates.triedJustNow' : 'botTemplateRecipient.workedExample')}
         titleAccessory={tried?.kind === 'answered' && tryIt
-            ? <Text variant="meta" style={styles.quiet}>{t('botTemplates.triedWith', { agent: tryIt.agentName })}</Text> : undefined}>
+            ? <Text variant="meta" style={styles.quiet}>{t('botTemplates.triedWith', { agent: tryIt.agentName })}</Text>
+            : note ? <Text variant="meta" style={styles.quiet}>{note}</Text> : undefined}>
         <View style={styles.section}>
             <BotTemplateExampleWell>
                 {/* Every example takes its place, so the next one, or an answer, moves nothing below it. */}
                 <View style={styles.stack}>
+                    {ownWords ? <View style={[styles.exchange, tried ? styles.waiting : null]} pointerEvents={tried ? 'none' : 'auto'} aria-hidden={Boolean(tried)}
+                        accessibilityElementsHidden={Boolean(tried)} importantForAccessibility={tried ? 'no-hide-descendants' : 'auto'}>
+                        <BotTemplateExampleRequest caption={t('botTemplates.whatYouWrote')} request={ownWords} requestLabel={t('botTemplates.whatYouWrote')} hidden={Boolean(tried)} />
+                    </View> : null}
                     {examples.map((example, at) => {
                         const current = !tried && at === index;
                         return <View key={at} style={[styles.exchange, current ? null : styles.waiting]}
                             pointerEvents={current ? 'auto' : 'none'} aria-hidden={!current}
                             accessibilityElementsHidden={!current} importantForAccessibility={current ? 'auto' : 'no-hide-descendants'}>
-                            <BotTemplateExampleRequest caption={t('botTemplates.forExample')} request={example.request} requestLabel={t('botTemplateRecipient.exampleRequest')} hidden={!current} />
+                            <BotTemplateExampleRequest caption={moreExamples?.caption ?? t('botTemplates.forExample')} request={example.request} requestLabel={t('botTemplateRecipient.exampleRequest')} hidden={!current} />
                             <Reply face={face(false)} label={t('botTemplateRecipient.exampleReply')} testID={current ? 'bot-template-example-reply' : undefined}>
-                                <ReplyCard><MarkdownView markdown={example.reply} selectable /></ReplyCard>
+                                <ReplyCard>
+                                    <MarkdownView markdown={example.reply} selectable />
+                                    {example.sources?.length ? <View style={styles.sources}>
+                                        {example.sources.map(source => <View key={`${source.kind}:${source.name}`} style={styles.source}>
+                                            <ExampleSourceMark kind={source.kind} size={ICON_SIZE.sm} />
+                                            <Text variant="meta" style={styles.sourceName}>{source.name}</Text>
+                                        </View>)}
+                                    </View> : null}
+                                </ReplyCard>
                             </Reply>
                         </View>;
                     })}
@@ -92,10 +113,12 @@ export function BotTemplateExample({ content, tryIt }: Readonly<{ content: BotTe
                         <Reply face={face(tried.kind === 'asking')}>
                             {tried.kind === 'asking' ? <ReplyCard><ThinkingDots /></ReplyCard>
                                 : tried.kind === 'answered' ? <ReplyCard><MarkdownView markdown={tried.answer} selectable /></ReplyCard>
-                                    // Happier says why it couldn't be asked; the Bot said nothing.
+                                    // Happier says why there is no answer; the Bot said nothing.
                                     : <View style={styles.failed}>
-                                        <Text variant="body" style={styles.quiet}>{presentExecutionRunFailureSummary({ code: tried.reason }, tryIt.agentName).summary}</Text>
-                                        <TextLinkButton testID="bot-template-try-again" size="body" label={t('common.retry')} onPress={() => tryIt.ask(tried.question)} />
+                                        <Text variant="body" style={styles.quiet}>{tried.kind === 'interrupted'
+                                            ? t(tried.reason === 'app_closed' ? 'botTemplates.tryAppClosed' : 'botTemplates.tryComputerStopped')
+                                            : presentExecutionRunFailureSummary(tried.error, tryIt.agentName).summary}</Text>
+                                        <TextLinkButton testID="bot-template-try-again" size="body" label={t('botTemplates.tryAskAgain')} onPress={() => { setShown('tried'); tryIt.ask(tried.question); }} />
                                     </View>}
                         </Reply>
                     </View> : null}
@@ -108,7 +131,7 @@ export function BotTemplateExample({ content, tryIt }: Readonly<{ content: BotTe
                         {(foreground) => <Icon name="arrow-up" size={ICON_SIZE.sm} color={foreground} />}
                     </PrimaryCircleIconButton> : another ? <RoundButton testID="bot-template-try-another" size="small" display="inverted" disabled={asking}
                         title={moreExamples?.label ?? t('botTemplates.tryAnother')}
-                        onPress={() => setShown(tried ? 0 : (index + 1) % examples.length)} /> : null}
+                        onPress={() => setShown(tried || examples.length === 0 ? 0 : (index + 1) % examples.length)} /> : null}
                 </View> : null}
             </BotTemplateExampleWell>
             {tryIt ? <Text variant="meta" style={styles.quiet}>{t('botTemplates.tryRunsOnce', { agent: tryIt.agentName })}</Text> : null}
@@ -162,6 +185,10 @@ const styles = StyleSheet.create((theme) => ({
         borderColor: theme.colors.border.subtle,
         backgroundColor: theme.colors.edge.floatingFill,
     },
+    // What it was read from, quietly under the answer.
+    sources: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s12, rowGap: theme.space.s4, marginTop: theme.space.s8 },
+    source: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, maxWidth: '100%' },
+    sourceName: { flexShrink: 1, color: theme.colors.text.secondary },
     failed: { flexShrink: 1, alignItems: 'flex-start', gap: theme.space.s4, paddingTop: theme.space.s8 },
     dots: { flexDirection: 'row', gap: theme.space.s4, paddingVertical: theme.space.s6 },
     // The field stands on the well itself; its words and the button's end keep the conversation's edges.

@@ -7,7 +7,7 @@ import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/acco
 import type { DeploymentTemplateSecretProfileV1 } from '@happier-dev/protocol/registries';
 
 import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createDeploymentTemplateGeneratedSecretForHost, withDeploymentTemplateGeneratedSecretsForHost } from './generatedSecretForHost';
 
 const cases: ReadonlyArray<Readonly<{ profile: DeploymentTemplateSecretProfileV1; pattern: RegExp; decodedBytes?: number }>> = [
@@ -31,7 +31,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
             if (!credentials) throw new Error('Fixture credentials unavailable');
             const source = await fixture.inHome(() => createDeploymentTemplateGeneratedSecretForHost({
                 name: 'Database password', profile, audience: { teamGrants: ['team-reviewed'] },
-                expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
                 signal: new AbortController().signal, readCredentials: async () => credentials,
             }));
             const created = SharedSavedSecretCreateInputV1Schema.parse(fixture.writes[0]);
@@ -55,7 +55,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
         try {
             const credentials = await fixture.deps.readCredentialsFn?.();
             if (!credentials) throw new Error('Fixture credentials unavailable');
-            const common = { audience: {}, expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            const common = { audience: {}, expectedScopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)),
                 signal: new AbortController().signal, readCredentials: async () => credentials };
             const source = { services: { web: { image: 'supabase/app:fixture', environment: {
                 ANON_KEY: '${anon_key}', SERVICE_ROLE_KEY: '${service_role_key}', JWT_SECRET: '${jwt_secret}',
@@ -94,7 +94,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
             const credentials = await fixture.deps.readCredentialsFn?.();
             if (!credentials) throw new Error('Fixture credentials unavailable');
             await expect(fixture.inHome(() => createDeploymentTemplateGeneratedSecretForHost({ name: 'Hash', audience: {},
-                expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
                 signal: new AbortController().signal, readCredentials: async () => credentials,
                 profile: { kind: 'hex-characters', parts: ['known_value'] },
             }))).rejects.toMatchObject({ code: 'invalid_parameters' });
@@ -107,7 +107,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
         try {
             const credentials = await fixture.deps.readCredentialsFn?.();
             if (!credentials) throw new Error('Fixture credentials unavailable');
-            const common = { audience: {}, expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            const common = { audience: {}, expectedScopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)),
                 signal: new AbortController().signal, readCredentials: async () => credentials };
             await fixture.inHome(() => withDeploymentTemplateGeneratedSecretsForHost(async create => {
                 for (const phase of ['build', 'runtime'] as const) await create({ ...common, phase,
@@ -145,7 +145,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
             const controller = new AbortController();
             await expect(fixture.inHome(() => createDeploymentTemplateGeneratedSecretForHost({
                 name: 'Database password', profile: { kind: 'hex-32-bytes' }, audience: {},
-                expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
                 signal: controller.signal,
                 readCredentials: async () => { controller.abort(); return credentials; },
             }))).rejects.toMatchObject({ name: 'AbortError' });
@@ -161,7 +161,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'another-account' })).toString('base64url')}.signature`;
             await expect(fixture.inHome(() => createDeploymentTemplateGeneratedSecretForHost({
                 name: 'Database password', profile: { kind: 'hex-32-bytes' }, audience: {},
-                expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
                 signal: new AbortController().signal, readCredentials: async () => ({ ...credentials, token }),
             }))).rejects.toMatchObject({ code: 'plugin_secret_custody_unavailable' });
             expect(fixture.writes).toEqual([]);
@@ -178,7 +178,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
                 // Account settings owns the existing 64 KiB string contract;
                 // hexadecimal encodes each random byte as two ASCII bytes.
                 profile: { kind: 'hex-bytes', bytes: 32 * 1024 }, audience: {},
-                expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
                 signal: new AbortController().signal, readCredentials: async () => credentials,
             }));
             expect(fixture.writes).toHaveLength(1);
@@ -198,7 +198,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
             if (!credentials) throw new Error('Fixture credentials unavailable');
             await expect(fixture.inHome(() => createDeploymentTemplateGeneratedSecretForHost({
                 name: 'Oversized credential', profile, audience: {},
-                expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
                 signal: new AbortController().signal, readCredentials: async () => credentials,
             }))).rejects.toMatchObject({ code: 'invalid_parameters' });
             expect(fixture.writes).toEqual([]);

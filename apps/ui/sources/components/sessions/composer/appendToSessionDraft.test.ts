@@ -334,7 +334,7 @@ describe('appendToSessionDraft', () => {
         if (result.ok || typeof result.reason === 'string') throw new Error('Expected the typed Browser refusal');
         const { Modal } = await import('@/modal');
         const { alertBrowserContextUnavailable } = await import('../browser/alertBrowserContextUnavailable');
-        alertBrowserContextUnavailable(result.reason);
+        alertBrowserContextUnavailable(result.reason, sessionTarget);
         expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toBe(t('errors.sessionRunnerUnavailable'));
         expect(readSessionAttachmentDrafts(attachmentScope)).toHaveLength(0);
         expect(readComposerPresentationSnapshot(ref)).toEqual(before);
@@ -672,6 +672,20 @@ describe('appendToSessionDraft', () => {
         expect((await appendToSessionDraft({ sessionTarget: { ...sessionTarget, accountId: 'other' }, items: [image('secret.png')] })).status)
             .toBe('composerUnavailable');
         expect(readSessionAttachmentDrafts(attachmentScope)).toHaveLength(0);
+    });
+
+    it('numbers a picture from the resulting document after removing an inline picture', async () => {
+        onTestFinished(retainAttachmentDraftsForKey(sessionAttachmentDraftKey(attachmentScope)));
+        expect(await appendToSessionDraft({ sessionTarget, items: [image('removed.png')] }))
+            .toMatchObject({ status: 'applied', imageNumbers: [1] });
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
+        owner.replaceDocument({ ...owner.read().document, text: 'Existing words', structuredInputMentions: [] });
+        expect(readComposerPresentationSnapshot(ref)?.references).toEqual([]);
+
+        expect(await appendToSessionDraft({ sessionTarget, items: [image('capture.png')] }))
+            .toMatchObject({ status: 'applied', imageNumbers: [1] });
+        expect(readSessionAttachmentDrafts(attachmentScope).map(draft => resolveAttachmentSourceName(draft.source)))
+            .toEqual(['removed.png', 'capture.png']);
     });
 
     it('continues image numbering after a picked web picture loses its mounted preview', async () => {

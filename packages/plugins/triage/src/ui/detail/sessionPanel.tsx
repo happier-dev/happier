@@ -9,6 +9,7 @@ import {
   IconButton,
   PaneHeaderContent,
   Row,
+  SessionCard,
   SessionChat,
   Stack,
   Status,
@@ -76,6 +77,8 @@ export function TriageSessionPanel(props: Readonly<{
    * actions go in that header; the body is the Session itself.
    */
   header?: 'pane';
+  /** Somebody who may only look at the Task can't take the link off it. */
+  canUnlink?: boolean;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const { spacing } = usePluginTheme();
@@ -90,7 +93,10 @@ export function TriageSessionPanel(props: Readonly<{
   // Session title or any default never stands in for an Agent.
   const sessionIds = React.useMemo(() => props.sessions.map((session) => session.sessionId), [props.sessions]);
   const sessionStates = useSessionStates(sessionIds, { includeActivity: false }).sessions;
-  const agentBrandPluginId = sessionStates.get(selected?.sessionId ?? '')?.state?.agent?.brand?.pluginId;
+  const selectedRead = sessionStates.get(selected?.sessionId ?? '');
+  const agentBrandPluginId = selectedRead?.state?.agent?.brand?.pluginId;
+  // Gone, or not shared with this Account: there is nothing to open, and the chat would load forever.
+  const missing = selectedRead?.status === 'missing' ? selectedRead : undefined;
   if (selected === undefined) return null;
   const titleOf = (session: TriageLinkedSessionProjectionV1) => (
     readTriageSessionTitle(sessionStates.get(session.sessionId), text)
@@ -122,16 +128,17 @@ export function TriageSessionPanel(props: Readonly<{
           }}
         />
       ) : null}
-      <IconButton
+      {missing !== undefined ? null : <IconButton
         icon={<Icon name="external" tone="secondary" />}
         accessibilityLabel={text('plugins.triage.surface.detail.session.open', 'Open session')}
         busy={opener.busySessionId !== null}
         onPress={() => { void opener.open(selected.sessionId); }}
-      />
-      <TriageSessionUnlinkControl key={selected.sessionId} sessionId={selected.sessionId}
-        entryRef={props.entryRef} sourceInstanceId={props.sourceInstanceId} onUnlinked={props.onUnlinked} />
+      />}
+      {props.canUnlink === false ? null : <TriageSessionUnlinkControl key={selected.sessionId} sessionId={selected.sessionId}
+        entryRef={props.entryRef} sourceInstanceId={props.sourceInstanceId} onUnlinked={props.onUnlinked} />}
     </Row>
   );
+  const openSelected = () => { void opener.open(selected.sessionId); };
   return (
     <Stack style={FILL_STYLE}>
       {props.header === 'pane' ? <PaneHeaderContent line={[name]} actions={actions} /> : (
@@ -149,7 +156,7 @@ export function TriageSessionPanel(props: Readonly<{
       )}
       {props.continuation === undefined ? null : <TriageLinkedSessionsContinuation {...props.continuation} />}
       <Stack style={FILL_STYLE}>
-        <SessionChat
+        {missing !== undefined ? <SessionCard key={selected.sessionId} sessionId={selected.sessionId} read={missing} onOpen={openSelected} /> : <SessionChat
           // One provider per Session: switching the selection replaces the controller.
           key={selected.sessionId}
           sessionId={selected.sessionId}
@@ -160,7 +167,7 @@ export function TriageSessionPanel(props: Readonly<{
               title="Open this session in Happier to follow it live."
             />
           )}
-        />
+        />}
       </Stack>
     </Stack>
   );
@@ -176,6 +183,7 @@ export function TriageDetailWholeBody(props: Readonly<{
   entryRef: TriageEntryRefV1;
   sourceInstanceId?: string;
   onUnlinked: () => void | Promise<void>;
+  canUnlink?: boolean;
   tabSelection?: TriageDetailTabSelectionV1;
   pushed?: boolean;
   selectedSessionId?: TriageLinkedSessionProjectionV1['sessionId'] | null;
@@ -212,7 +220,7 @@ export function TriageDetailWholeBody(props: Readonly<{
       </Tabs.Item>
       {props.sessions.length === 0 ? null : <Tabs.Item value="session" title={tabs[1]!.title} glyph="conversations" retention="discard"
         kind="both" companion={TRIAGE_ENTRY_SESSION_COMPANION_V1}>
-        <TriageSessionPanel sessions={props.sessions} entryRef={props.entryRef} onUnlinked={props.onUnlinked}
+        <TriageSessionPanel sessions={props.sessions} entryRef={props.entryRef} onUnlinked={props.onUnlinked} canUnlink={props.canUnlink}
           sourceInstanceId={props.sourceInstanceId}
           selectedSessionId={props.selectedSessionId} onSelectSession={props.onSelectSession} />
       </Tabs.Item>}

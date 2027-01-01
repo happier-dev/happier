@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { View } from 'react-native';
+import { View } from 'react-native';
 
 import { t } from '@/text';
 import {
@@ -11,11 +11,12 @@ import { AgentInputContentPopover, type AgentInputContentPopoverConfig } from '.
 import { AgentInputActionMenuPopoverContent } from './AgentInputActionMenuPopoverContent';
 import { AgentInputChipPickerPopover } from './AgentInputChipPickerPopover';
 import { AgentInputSelectionListPopover } from './AgentInputSelectionListPopover';
+import { ApprovalInvolvementSection, type ApprovalInvolvementControl } from './ApprovalInvolvementSection';
 import { PermissionModePicker, type PermissionModePickerOption } from './PermissionModePicker';
 import type { PermissionModePickerStyles } from './permissionModePickerStyles';
 import type { AgentInputExtraActionChip, AgentInputPopoverAnchor } from '../agentInputContracts';
 import { agentInputChipPickerHasDetailPane, type AgentInputChipPickerOption } from './AgentInputChipPickerTypes';
-import type { SelectionListStep } from '@/components/ui/selectionList';
+import { findStaticSelectionListOption, type SelectionListStep } from '@/components/ui/selectionList';
 import { DROPDOWN_MENU_MAX_WIDTH_PX } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { AgentInputActionMenuSubmenuContext } from '../selection/agentInputActionMenuSubmenu';
 import { useAgentInputActionMenuSubmenu } from './useAgentInputActionMenuSubmenu';
@@ -68,6 +69,8 @@ type AgentInputContentPopoverEntry = Readonly<{
     edgeFades?: AgentInputContentPopoverConfig['edgeFades'];
     edgeIndicators?: AgentInputContentPopoverConfig['edgeIndicators'];
     initialVisibility?: AgentInputContentPopoverConfig['initialVisibility'];
+    /** See `AgentInputContentPopover`'s `autoFocusOnOpen`. */
+    autoFocusOnOpen?: boolean;
 }>;
 
 type AgentInputMenuAnchorRefs = Readonly<{
@@ -108,6 +111,7 @@ function renderContentPopover(entry: AgentInputContentPopoverEntry, place: Place
             edgeFades={entry.edgeFades}
             edgeIndicators={entry.edgeIndicators}
             initialVisibility={entry.initialVisibility}
+            autoFocusOnOpen={entry.autoFocusOnOpen}
         />,
     );
 }
@@ -154,7 +158,13 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
     permissionChipAnchorRef: React.RefObject<View | null>;
     onPermissionPopoverRequestClose: () => void;
     onPermissionSelect: (mode: PermissionMode) => void;
+    /** How much agents ask, under the Agent's own mode. Absent where the host has no level. */
+    approvalInvolvement?: ApprovalInvolvementControl;
+    onApprovalInvolvementSelect?: ApprovalInvolvementControl['onChange'];
+    /** New Session's composer stands mid-window: beside the Agent's mode instead of under it, so neither list scrolls. */
+    approvalInvolvementBeside?: boolean;
     agentId: string;
+    permissionModeDisabled?: boolean;
     permissionModeOptions: readonly PermissionModePickerOption[];
     /** Null: the targets differ and nothing is chosen yet, so no row is selected. */
     permissionModeSelection: PermissionMode | null;
@@ -209,6 +219,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
     activeExtraCollapsedPopoverAnchor: AgentInputPopoverAnchor;
     /** A request from outside the composer (the Goal row in the Work tab) hangs the popover from its own view. */
     activeExtraCollapsedPopoverExternalAnchorRef?: React.RefObject<View | null> | null;
+    activeExtraCollapsedPopoverOptionId?: string;
     extraChipAnchorRefsByKey: Readonly<Record<string, React.RefObject<View | null>>>;
     onActiveExtraCollapsedPopoverChipClose: () => void;
 
@@ -290,25 +301,32 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
     };
     const sharedContentPopovers: AgentInputContentPopoverEntry[] = [];
     if (props.showPermissionPopover) {
+        const involvementBeside = Boolean(props.approvalInvolvement && props.approvalInvolvementBeside && props.permissionPopoverAnchor !== 'actionMenuRow');
         sharedContentPopovers.push({
             key: 'permission',
             open: true,
             anchorRef: resolvePopoverAnchorRef(props.permissionPopoverAnchor, props.permissionChipAnchorRef, menuAnchors),
             submenu: props.permissionPopoverAnchor === 'actionMenuRow',
-            content: (
-                <PermissionModePicker
+            content: <View style={involvementBeside ? { flexDirection: 'row', alignItems: 'stretch' } : undefined}>
+                <View style={involvementBeside ? { flex: 1 } : undefined}><PermissionModePicker
                     title={getPermissionModeTitleForAgentType(props.agentId)}
                     options={props.permissionModeOptions}
+                    disabled={props.permissionModeDisabled}
                     selected={props.permissionModeSelection}
                     onSelect={props.onPermissionSelect}
                     styles={props.styles}
                     effectivePermissionLabel={props.effectivePermissionLabel}
                     effectivePermissionPolicy={props.effectivePermissionPolicy}
-                />
-            ),
+                /></View>
+                {props.approvalInvolvement && props.onApprovalInvolvementSelect ? <ApprovalInvolvementSection control={props.approvalInvolvement}
+                    onSelect={props.onApprovalInvolvementSelect} styles={props.styles} beside={involvementBeside} /> : null}
+            </View>,
             onRequestClose: props.onPermissionPopoverRequestClose,
-            maxHeightCap: 420,
-            maxWidthCap: 420,
+            // The keyboard goes into the lists, as into the + menu; without this Tab would leave the chip and close them.
+            autoFocusOnOpen: true,
+            // Both lists are seen whole where the window has the room.
+            maxHeightCap: props.approvalInvolvement ? 640 : 420,
+            maxWidthCap: involvementBeside ? 620 : 420,
         });
     }
     if (hasOpenActionMenu) {
@@ -330,6 +348,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                 </AgentInputActionMenuPopoverContent>;
             },
             onRequestClose: props.onActionMenuRequestClose,
+            autoFocusOnOpen: true,
             // No height cap and `shift`: the menu keeps its whole height (Customize composer… included). It opens on the
             // side of the + that holds it and, on Home where the composer sits mid-window and neither side does, slides
             // within the window over its trigger instead of hiding rows behind a scroll (PC-DESIGN-ACCEPT N1).
@@ -544,12 +563,15 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                     // Calling `deferAgentInputPopoverClose(...)` here as well
                     // would schedule a duplicate close on top of the
                     // wrapper's own deferred close.
+                    const optionId = props.activeExtraCollapsedPopoverOptionId;
+                    const requestedStep = optionId ? findStaticSelectionListOption(rootStep, optionId)?.openStep : undefined;
                     return place(props.activeExtraCollapsedPopoverAnchor,
                         <AgentInputSelectionListPopover
                             open
                             onOpen={popover.onOpen}
                             anchorRef={anchorRef}
                             rootStep={rootStep}
+                            openAt={requestedStep ?? popover.openAt}
                             selectedOptionId={popover.selectedOptionId ?? null}
                             {...(popover.selection ? { selection: popover.selection } : {})}
                             onSelect={() => {

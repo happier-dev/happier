@@ -1,3 +1,4 @@
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 
 import {
@@ -76,11 +77,20 @@ export function scopedHomeActionExecutor(
             });
         }
         if (context?.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
-            && context.mountedArtifactWriteApprovalIsCurrent && context.signal) {
+            && context.mountedWriteApprovalIsCurrent && context.signal) {
             const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
-            return createFrontDoorActionExecute(undefined, { ...options, hostActionApprovalLifetime: {
-                actionId, signal: context.signal, surface: 'plugin', isCurrent: context.mountedArtifactWriteApprovalIsCurrent,
-            } });
+            const usesMountedWorkflowSchedule = context.mountedHostedUiEffect
+                && (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID);
+            return createFrontDoorActionExecute(undefined, { ...options,
+                hostActionApprovalLifetime: {
+                    actionId, signal: context.signal, surface: 'plugin', isCurrent: context.mountedWriteApprovalIsCurrent,
+                },
+                ...(usesMountedWorkflowSchedule ? { mountedWorkflowSchedule: {
+                    actionId,
+                    signal: context.signal,
+                    prepareSchedule: context.cloudSocialPost?.prepareSchedule,
+                } } : {}),
+            });
         }
         return getOrdinary();
     };

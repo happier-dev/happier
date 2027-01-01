@@ -1,3 +1,4 @@
+import { AutomationTriggerSuccessorRequestSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
     AutomationDefinitionCreateRequestSchema,
     AutomationDefinitionDetailSchema,
@@ -49,18 +50,20 @@ export function createWorkflowAutomationTriggerDetailFixture(automationId: strin
     const transport = trigger.observationTransport;
     const sourceSelectorId = 'sourceSelectorId' in trigger ? trigger.sourceSelectorId
         : AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
-    const envelope = 'triggerDefinitionEnvelope' in trigger ? trigger.triggerDefinitionEnvelope
+    // The one that follows a check of the Home is stored and shown as its public address.
+    const followed = 'homeViewCheck' in trigger ? { homeViewCheck: trigger.homeViewCheck } : null;
+    const envelope = 'homeViewCheck' in trigger ? followed : 'triggerDefinitionEnvelope' in trigger ? trigger.triggerDefinitionEnvelope
         : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding: {
             v: 1, automationId, triggerId: row.triggerId, triggerRevision: revision ?? 0, triggerKind: 'pluginEvent',
             eventRef: trigger.eventRef, sourceSelectorId,
         }, definition: createAutomationPluginEventTriggerDefinitionV1(trigger) });
     return AutomationTriggerDetailSchema.parse({ kind: trigger.kind, id: row.triggerId, enabled: trigger.enabled,
         revision: revision ?? 0, createdAt: 1, updatedAt: 1, eventRef: trigger.eventRef,
-        sourceSelectorId, sourceContractVersion: 1,
+        sourceSelectorId, sourceContractVersion: 1, ...followed,
         observation: transport.kind === 'durablePush'
             ? { kind: 'durablePush', webhookEndpointId: transport.webhookEndpointId,
                 endpointMaterializationRef: transport.endpointMaterializationRef, observationStartsAt: 1 }
-            : { kind: transport.kind, watcher: transport.watcherMaterializationRef
+            : { kind: transport.kind, watcher: 'watcherMaterializationRef' in transport && transport.watcherMaterializationRef
                 ? { ...transport.watcherMaterializationRef, machineInstallationId: 'fixture-installation' } : null },
         sourceStatus: null, sourceCatalogStatus: null,
         triggerDefinitionEnvelope: JSON.stringify(envelope),
@@ -139,6 +142,8 @@ export function createWorkflowAutomationHttpBoundary(): {
             if (url.pathname === '/v3/automations/query' && method === 'POST') {
                 const input: unknown = JSON.parse(String(init?.body));
                 // No Plugin is installed here, so an Event's own declaration has no fields to name.
+                const successor = AutomationTriggerSuccessorRequestSchema.safeParse(input);
+                if (successor.success) return Response.json({ triggerId: successor.data.successorTriggerId });
                 if (input && typeof input === 'object' && 'triggerEventDeclarations' in input) return Response.json({
                     triggerEvents: AutomationTriggerEventDeclarationsRequestSchema.parse(input).triggerEventDeclarations
                         .map(({ eventRef }) => ({ event: eventRef, payloadSchema: null })) });

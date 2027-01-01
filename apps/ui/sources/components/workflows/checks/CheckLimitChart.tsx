@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View, type AccessibilityActionEvent, type GestureResponderEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { isHappierFocusVisible, StackedSeriesChart, type HappierSeries, type StackedSeriesChartProps } from '@happier-dev/plugin-ui/presentation';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -15,8 +16,9 @@ import { checkDomain, checkLimitStep, isSecondLimitFurther, roundToStep, type Ch
 
 type Plot = Parameters<NonNullable<StackedSeriesChartProps['renderPlotOverlay']>>[0];
 
-export const CHECK_PLOT_HEIGHT_PX = 168;
-export const CHECK_PLOT_HEIGHT_PHONE_PX = 160;
+/** The window's chart (agents-at-work lab, story 9); the plot itself is 8 px lower. */
+export const CHECK_PLOT_HEIGHT_PX = 123;
+export const CHECK_PLOT_HEIGHT_PHONE_PX = 132;
 /** The limit's line and its wash run on after the last period, to where its tag stands. */
 const TAG_ROOM_PX = 58;
 const GUTTER_CHARACTER_PX = 7;
@@ -99,13 +101,21 @@ const MESSAGE_POINT_PX = 9;
 const NO_TICKS: NonNullable<StackedSeriesChartProps['scaleTicks']> = [];
 
 /** The small line of a notice: the numbers up to the one it tells about, its limit, and that number marked. */
-export const CheckMessageCurve = React.memo(function CheckMessageCurve(props: Readonly<{ testID: string; name: string; preview: Readonly<{ series: Pick<CheckPreview['series'], 'periods'> }>; limit: number; at: number }>) {
+export const CheckMessageCurve = React.memo(function CheckMessageCurve(props: Readonly<{ testID: string; name: string }> & (
+    | Readonly<{ preview: CheckPreview; limit: number; at: number; curve?: never }>
+    | Readonly<{ curve: WorkflowMetricNoticeCurveV1; preview?: never; limit?: never; at?: never }>
+)) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const chartTheme = usePluginUiTheme(theme);
-    const { testID, name, preview, limit, at } = props;
-    const periods = React.useMemo(() => preview.series.periods.filter(({ period }) => period.from <= at)
-        .sort((a, b) => a.period.from - b.period.from).slice(-MESSAGE_PERIODS), [preview, at]);
+    const { testID, name, preview, at, curve } = props;
+    const limit = props.limit ?? curve?.limit?.value ?? null;
+    const periods = React.useMemo(() => {
+        if (curve) return curve.points.slice(0, curve.pointIndex + 1)
+            .map(({ periodStart, periodEnd, value }) => ({ period: { from: periodStart, to: periodEnd }, value }));
+        return preview.series.periods.filter(({ period }) => period.from <= at)
+            .sort((a, b) => a.period.from - b.period.from).slice(-MESSAGE_PERIODS);
+    }, [preview, at, curve]);
     const domain = React.useMemo(() => checkDomain(periods, limit), [periods, limit]);
     const series = React.useMemo<readonly HappierSeries[]>(() => [{ id: 'value', label: name, color: theme.colors.text.primary,
         points: periods.map(({ period, value }) => ({ id: String(period.from), x: period.from, y: value })) }], [periods, name, theme.colors.text.primary]);
@@ -116,7 +126,7 @@ export const CheckMessageCurve = React.memo(function CheckMessageCurve(props: Re
         viewportHeight={MESSAGE_PLOT_HEIGHT_PX} plotInset={MESSAGE_POINT_PX / 2 + 1} showAxis={false} showLegend={false} showReadout={false}
         showGrid scaleTicks={NO_TICKS} scaleGutter={0}
         renderPlotOverlay={plot => <View pointerEvents="none" style={styles.fill}>
-            <View style={[styles.line, { width: plot.width, top: plot.scale.yAt(limit) - 1, borderTopColor: ink }]} />
+            {limit === null ? null : <View style={[styles.line, { width: plot.width, top: plot.scale.yAt(limit) - 1, borderTopColor: ink }]} />}
             <View testID={`${testID}.point`} style={[styles.ring, { width: MESSAGE_POINT_PX, height: MESSAGE_POINT_PX, borderRadius: MESSAGE_POINT_PX / 2,
                 left: plot.centers.at(-1)! - MESSAGE_POINT_PX / 2, top: plot.scale.yAt(last.value) - MESSAGE_POINT_PX / 2, borderColor: ink, backgroundColor: ink }]} />
         </View>} />;

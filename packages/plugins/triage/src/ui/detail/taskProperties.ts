@@ -13,6 +13,7 @@ import {
   projectTriageDisplayTextV1,
   triageTaskStatusCategoryV1,
   type TriageEntryRefV1,
+  type TriageRowFactV1,
   type TriageTaskFieldChoicesV1,
   type TriageTaskFieldV1,
   type TriageTaskFieldsV1,
@@ -74,6 +75,7 @@ export const TRIAGE_TASK_PROPERTY_FIELDS_V1 = [
 export const TRIAGE_TASK_FIELD_TITLES_V1 = {
   title: 'Title',
   body: 'Notes',
+  howTested: 'How it is tested',
   assigneeIds: 'Assignees',
   labelIds: 'Labels',
   scopeId: 'Repository or project',
@@ -103,6 +105,8 @@ export type TriageTaskRelationCandidateV1 = Readonly<{
   title: string;
   designation?: string;
   status: TaskStatusCategory | null;
+  /** The Task or phase this one is a part of. */
+  parentKey?: string;
   /** The provider's last change, used only to offer recent entries first. */
   updatedAtMs?: number;
 }>;
@@ -157,7 +161,8 @@ export function projectTriageTaskInventoryRelationsV1(inventory: TaskList) {
     const ref = internalTaskRef(task.id, task.ownerAccountId ?? viewer, viewer);
     const key = triageEntryRowKey(ref);
     candidates.set(key, { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id,
-      status: triageTaskStatusCategoryV1(internalTaskStateV1(task.state)), updatedAtMs: task.updatedAt });
+      status: triageTaskStatusCategoryV1(internalTaskStateV1(task.state)), updatedAtMs: task.updatedAt,
+      ...(task.parentId === undefined ? {} : { parentKey: triageEntryRowKey(internalTaskRef(task.parentId, task.ownerAccountId ?? viewer, viewer)) }) });
   }
   const invalid = new Set(inventory.unavailableTasks?.filter(task => task.reason === 'task_content_invalid')
     .map(task => triageEntryRowKey(internalTaskRef(task.taskId, task.ownerAccountId, viewer))));
@@ -223,8 +228,8 @@ export type TriageTaskPropertyInputV1 = Readonly<{
   fields: readonly TriageTaskFieldV1[];
   /** The exact current values; a field without a value here is not offered (unknown is not empty). */
   values: Readonly<Partial<TriageTaskFieldsV1>>;
-  /** The source projection owns the provider priority label; edits retain the native value. */
-  priorityLabel?: string;
+  /** Source-projected names for native values. Editors keep the native values. */
+  facts?: readonly TriageRowFactV1[];
   /** The task itself, never offered as its own parent or blocker; absent for a draft. */
   self?: TriageEntryRefV1;
   /**
@@ -254,6 +259,7 @@ export type TriageTaskPropertyInputV1 = Readonly<{
    * or why none can be listed. Absent, the picker says this source's people can't be listed. Never typed names.
    */
   assigneeDirectory?: Readonly<{ choices: readonly PropertyChoice[]; state: PropertyChoiceDirectory }>;
+  commitAssignee?: (fields: TriageTaskFieldsV1) => unknown;
   /** The Discussions this task can be linked to; absent, its link is not offered as a property (a draft, another source). */
   discussionDirectory?: TriageTaskDiscussionDirectoryV1;
   finished?: boolean;
@@ -279,6 +285,23 @@ export function projectTriageTaskPropertiesV1(
   const accountOf = (ids: readonly string[] | undefined) => happier && ids?.length === 1 ? ids[0] : undefined;
   const agentMark = input.assignedAgent === undefined || input.assignedAgentMark === undefined ? {} : { valueLeading: input.assignedAgentMark };
   const unassigned = () => text('plugins.triage.tasks.unassigned', 'Unassigned');
+  const labelDirectory = input.labelTones === undefined ? input.fieldChoices?.labelIds : undefined;
+  const unknownLabel = labelDirectory === undefined ? '' : text('plugins.triage.sessionLinks.fact.unknown', 'Unknown');
+  const labelFact = input.facts?.find(fact => fact.id === 'labels');
+  const labelNames = (ids: readonly string[]) => {
+    if (ids.length === 0) return null;
+    if (labelDirectory !== undefined) {
+      const indexed = choiceIndex(labelDirectory);
+      return ids.map(id => indexed.get(id)?.label ?? unknownLabel).join(', ');
+    }
+    // A provider with opaque label IDs projects their names separately. Other providers use the names as IDs.
+    return labelFact === undefined ? ids.join(', ') : labelFact.value.kind === 'text' ? labelFact.value.value : null;
+  };
+  const factName = (id: string, value: string | number | null) => {
+    if (value === null || input.facts === undefined) return value === null ? null : String(value);
+    const fact = input.facts.find(fact => fact.id === id)?.value;
+    return fact?.kind === 'text' ? fact.value : null;
+  };
   for (const field of TRIAGE_TASK_PROPERTY_FIELDS_V1) {
     if (!input.fields.includes(field) || !Object.hasOwn(values, field)) {
       // What the source says but offers no edit for here (a view-only task, a pull request): read-only, in the same
@@ -288,14 +311,15 @@ export function projectTriageTaskPropertiesV1(
           ...(input.assigneeLabel == null ? agentMark : input.assigneeFace !== undefined
             ? { valueLeading: input.assigneeFace(input.assigneeLabel, accountOf(values.assigneeIds)) } : {}) });
       } else if (field === 'labelIds' && values.labelIds !== undefined) {
-        items.push({ id: field, label: label(field), value: values.labelIds.length === 0 ? null : values.labelIds.join(', '), icon: 'tag' });
+        items.push({ id: field, label: label(field), value: labelNames(values.labelIds), icon: 'tag' });
       }
       continue;
     }
     if (field === 'assigneeIds') {
       const current = values.assigneeIds ?? [];
       const nameOf = (id: string) => {
-        const name = input.assigneeLabels?.has(id) ? input.assigneeLabels.get(id) : id;
+        // Another source's id can be a readable name; a Happier Account id never is.
+        const name = input.assigneeLabels?.has(id) ? input.assigneeLabels.get(id) : happier ? null : id;
         return name ?? null;
       };
       const shown = current.flatMap(id => { const name = nameOf(id); return name === null ? [] : [name]; });
@@ -324,34 +348,34 @@ export function projectTriageTaskPropertiesV1(
         ...(current.length === 0 ? agentMark : shown.length === 1 && input.assigneeFace !== undefined ? { valueLeading: input.assigneeFace(shown[0]!, accountOf(current)) } : {}),
         ...busy,
         editor: happier ? { ...picker, kind: 'choice', value: current[0] ?? null,
-          ...fieldCommit(input, (next: string | null) => ({ assigneeIds: next === null ? [] : [next] })),
+          ...fieldCommit(input.commitAssignee === undefined ? input : { commit: input.commitAssignee },
+            (next: string | null) => ({ assigneeIds: next === null ? [] : [next] })),
         } : { ...picker, kind: 'choices', value: current,
           ...fieldCommit(input, (next: readonly string[]) => ({ assigneeIds: [...next] })),
         },
       });
     } else if (field === 'labelIds') {
       const current = values.labelIds ?? [];
-      const directory = input.fieldChoices?.labelIds;
       items.push({
         id: field,
         label: label(field),
-        value: current.length === 0 ? null : current.join(', '),
+        value: labelNames(current),
         icon: 'tag',
         ...busy,
         // A label's colour is kept on the name, so personal task labels stay typed names with their colours.
-        editor: directory !== undefined && input.labelTones === undefined ? {
+        editor: labelDirectory !== undefined ? {
           kind: 'choices',
           searchable: true,
           value: current,
           // A label the directory no longer lists can still be removed from this task. The closed chips name only the
           // chosen labels, through the directory's id lookup; the whole list is read when the picker opens (round-9 P2 #1).
-          choices: cachedChoiceList(directory, current.join('\u0000'),
+          choices: cachedChoiceList(labelDirectory, [unknownLabel, ...current].join('\u0000'),
             () => {
-              const indexed = choiceIndex(directory);
-              return [...directory, ...current.filter(id => !indexed.has(id))
-                .map(id => ({ id, label: id }))];
+              const indexed = choiceIndex(labelDirectory);
+              return [...labelDirectory, ...current.filter(id => !indexed.has(id))
+                .map(id => ({ id, label: unknownLabel }))];
             },
-            id => choiceIndex(directory).get(id) ?? (current.includes(id) ? { id, label: id } : undefined)),
+            id => choiceIndex(labelDirectory).get(id) ?? (current.includes(id) ? { id, label: unknownLabel } : undefined)),
           chips: true,
           ...fieldCommit(input, (next: readonly string[]) => ({ labelIds: [...next] })),
         } : {
@@ -381,7 +405,7 @@ export function projectTriageTaskPropertiesV1(
       items.push({
         id: field,
         label: label(field),
-        value: current,
+        value: factName('project', current),
         ...busy,
         editor: {
           kind: 'text',
@@ -394,7 +418,7 @@ export function projectTriageTaskPropertiesV1(
       items.push({
         id: field,
         label: label(field),
-        value: current === null ? null : input.priorityLabel ?? String(current),
+        value: factName('priority', current),
         ...busy,
         editor:
           typeof current === 'string'
@@ -439,6 +463,7 @@ export function projectTriageTaskPropertiesV1(
           value: current,
           ...fieldCommit(input, (next: string | null) => ({ dueDate: next })),
         },
+        ...(values.dueDate == null ? {} : { icon: 'calendar' as const }),
       });
     } else if (field === 'parent') {
       const parentRead = values.parent == null ? undefined : input.readRelated?.(values.parent);
@@ -501,7 +526,8 @@ export function projectTriageTaskPropertiesV1(
         value: current === null ? null : name,
         ...(current === null ? {} : { clearLabel: text('plugins.triage.tasks.unlinkDiscussion', 'Unlink from {discussion}', { discussion: name }) }),
         icon: 'conversations',
-        behindMore: input.finished ? 'always' : true,
+        // The title line's "From …" already names it: a second pill would say it twice.
+        behindMore: 'always',
         ...busy,
         editor: {
           kind: 'choice',
@@ -563,6 +589,8 @@ export function projectTriageTaskBlockersV1(
    * lists them once, when the picker opens. A chapter without Add never lists them (round-5 re-hunt P2 #1).
    */
   choices: TriageTaskRelationChoicesV1;
+  /** What a Task of a job may wait for: no finished Task and none of `never`; one that isn't `near` says where it belongs. */
+  choicesInJob(near: ReadonlySet<string>, never: ReadonlySet<string>): TriageTaskRelationChoicesV1;
   add(id: string): unknown;
   addAction?: PluginUiActionBinding<string>;
   /** The same blockers as one property, where they are a value rather than a chapter (a draft before it exists). */
@@ -588,10 +616,11 @@ export function projectTriageTaskBlockersV1(
     const chosen = offered(id) ? input.candidates.get(id) : undefined;
     return chosen === undefined ? null : { blockedBy: [...input.blockedBy, chosen.ref] };
   });
-  const unseen = current.filter((candidate, index) => {
+  const isUnseen = (index: number) => {
     const read = reads[index];
-    return read === undefined ? !input.candidates.has(candidate.key) : read.kind === 'unavailable';
-  }).length;
+    return read === undefined ? !input.candidates.has(current[index]!.key) : read.kind === 'unavailable';
+  };
+  const unseen = current.filter((_, index) => isUnseen(index)).length;
   const unseenLabel = unseen === 0 ? null : input.pluralCount('tasks.relations.unseenBlockers', unseen,
     { one: '1 blocker you can\u2019t see here', other: '{count} blockers you can\u2019t see here' });
   const named = current.flatMap((candidate, index) => {
@@ -599,25 +628,31 @@ export function projectTriageTaskBlockersV1(
     return read?.kind === 'named' || (read === undefined && input.candidates.has(candidate.key))
       ? [{ candidate, index, read }] : [];
   });
+  const removal = (id: string, removes: (index: number) => boolean) => {
+    const remove = fieldCommit(input, (_id: string) => ({ blockedBy: input.blockedBy.filter((_, at) => !removes(at)) }));
+    return !mutable ? {} : remove.action === undefined
+      ? { onRemove: () => remove.onCommit(id) } : { removeAction: remove.action };
+  };
   return {
     entries: [
-      ...named.map(({ candidate, index, read }) => {
-        const remove = fieldCommit(input, (_id: string) => ({
-          blockedBy: input.blockedBy.filter((_, at) => at !== index),
-        }));
-        return {
-          ...projectTriageTaskRelationEntryV1(candidate.ref, input.candidates, input.text, read, input.openRelated),
-          ...(!mutable ? {} : remove.action === undefined
-            ? { onRemove: () => remove.onCommit(candidate.key) } : { removeAction: remove.action }),
-        };
-      }),
-      ...(unseenLabel === null ? [] : [{ id: '\u0000unseen', title: unseenLabel, unavailable: true }]),
+      ...named.map(({ candidate, index, read }) => ({
+        ...projectTriageTaskRelationEntryV1(candidate.ref, input.candidates, input.text, read, input.openRelated),
+        ...removal(candidate.key, at => at === index),
+      })),
+      // Taking these away only frees this Task; the Tasks themselves stay as they are.
+      ...(unseenLabel === null ? [] : [{ id: '\u0000unseen', title: unseenLabel, unavailable: true,
+        ...removal('\u0000unseen', isUnseen) }]),
     ],
     // Nobody read an unseen blocker's status, and it still holds the Task.
     open: unseen + named.filter(({ candidate }) => !closedRelation(candidate)).length,
     loading: reads.some(read => read?.kind === 'loading'),
     failed: reads.some(taskRelationReadFailed),
     choices: { count: input.candidates.size - unoffered, read: () => listedChoices ??= readOffered().map(choice) },
+    choicesInJob: (near, never) => ({ count: input.candidates.size - unoffered, read: () => readOffered().flatMap(candidate => {
+      if (closedRelation(candidate) || never.has(candidate.key)) return [];
+      const place = near.has(candidate.key) || candidate.parentKey === undefined ? undefined : input.candidates.get(candidate.parentKey)?.title;
+      return [{ ...choice(candidate), ...(candidate.status === null ? {} : { taskStatus: candidate.status }), ...(place === undefined ? {} : { meta: place }) }];
+    }) }),
     add: id => add.onCommit?.(id),
     ...(add.action === undefined ? {} : { addAction: add.action }),
     property: () => ({

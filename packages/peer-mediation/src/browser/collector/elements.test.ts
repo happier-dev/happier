@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildBrowserElementAtPointExpression } from './elements.js';
+import { buildBrowserElementAtPointExpression, INJECTED_ELEMENTS_RUNTIME } from './elements.js';
 
 describe('browser element description', () => {
   it('uses viewport hit-testing and retains the selected React component/source without page-scroll offsets', () => {
@@ -50,5 +50,66 @@ describe('browser element description', () => {
       rect: { x: 0, y: 0, width: 80, height: 30 },
       sourceLocation: { file, line: 12, column: 4 },
     });
+  });
+});
+
+describe('injected browser automation targets', () => {
+  function pageNode(tagName: string, width: number, type?: string) {
+    const rect = { left: 10, top: 900, width, height: width };
+    return {
+      tagName, type, files: [] as File[], scrollTop: 0,
+      dispatchEvent: () => true,
+      getAttribute: () => null,
+      getBoundingClientRect: () => rect,
+      getClientRects: () => width ? [rect] : [],
+    };
+  }
+
+  function runCommand(commandName: string, payload: object, matches: ReturnType<typeof pageNode>[]) {
+    const results: Array<{ ok: boolean; errorCode?: string }> = [];
+    const config = { browserSessionId: 'session', viewId: 'view', navigationGeneration: 1, collector: { collectorId: 'collector', nonce: 'nonce', version: '1' } };
+    const command = {
+      ...config, ...config.collector, kind: 'browser.injectedRuntime.command', module: 'automation',
+      runtimeId: 'runtime', commandId: 'command', commandName, payload,
+    };
+    const document = { querySelectorAll: () => matches };
+    const window = { getComputedStyle: () => ({ visibility: 'visible', getPropertyValue: () => '' }) };
+    class Transfer {
+      files: File[] = [];
+      items = { add: (file: File) => this.files.push(file) };
+    }
+    new Function('document', 'window', 'config', 'postEnvelope', 'command', 'DataTransfer', 'File', 'DragEvent', `
+      const runtime = { runtimeId: 'runtime' };
+      const now = () => 0;
+      ${INJECTED_ELEMENTS_RUNTIME}
+      handleAutomationCommand(command);
+    `)(document, window, config, (result: typeof results[number]) => results.push(result), command, Transfer, class {}, Event);
+    return results.at(-1);
+  }
+
+  it('refuses duplicate file fields and uploads to a single hidden file field among non-file matches', () => {
+    const hidden = pageNode('INPUT', 0, 'file');
+    const visible = pageNode('INPUT', 20, 'file');
+    const payload = { selector: '.control', files: [{ name: 'example.txt', text: 'sample' }] };
+
+    expect.soft(runCommand('upload', payload, [hidden, visible])).toMatchObject({ ok: false, errorCode: 'selector_ambiguous' });
+    expect.soft(hidden.files).toHaveLength(0);
+    expect.soft(visible.files).toHaveLength(0);
+    expect(runCommand('upload', payload, [pageNode('BUTTON', 20), hidden])).toMatchObject({ ok: true, data: { fileCount: 1 } });
+    expect(hidden.files).toHaveLength(1);
+  });
+
+  it.each(['hover', 'scroll', 'drag'])('refuses a hidden-only target for %s', commandName => {
+    const hidden = pageNode('DIV', 0);
+    const offscreen = pageNode('DIV', 20);
+    const payload = commandName === 'drag' ? { from: '.control', to: '.control' } : { selector: '.control', deltaY: 28 };
+
+    expect.soft(runCommand(commandName, payload, [hidden])).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+    expect(runCommand(commandName, payload, [hidden, offscreen])).toMatchObject({ ok: true });
+    if (commandName === 'scroll') {
+      expect(hidden.scrollTop).toBe(0);
+      expect(offscreen.scrollTop).toBe(28);
+    }
+    expect(runCommand(commandName, payload, [offscreen, pageNode('DIV', 20)])).toMatchObject({ ok: false, errorCode: 'selector_ambiguous' });
   });
 });

@@ -1,6 +1,7 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES,
     computeHomeQrBindingProofV2,
     deriveHomeQrRendezvousVerifierV2,
     type HomeQrInviteV2,
@@ -230,7 +231,7 @@ function inviteFor(hook: PairingHook): HomeQrInviteV2 {
 }
 
 function boundRequest(invite: HomeQrInviteV2, override: Record<string, unknown> = {}) {
-    const publicKey = new Uint8Array(32).fill(9);
+    const publicKey = new Uint8Array(HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES).fill(9);
     return {
         state: 'requested', pairId: invite.pairId, expiresAt: new Date(invite.expiresAtMs).toISOString(),
         requestedPublicKey: encodeBase64(publicKey), requestedDeviceLabel: 'Phone',

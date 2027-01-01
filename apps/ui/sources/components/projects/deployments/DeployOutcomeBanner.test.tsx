@@ -54,6 +54,15 @@ describe('DeployOutcomeBanner', () => {
     expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.computerNotShared', { machine: null }));
   });
 
+  it('uses the shared unreachable Home message when Deploy is refused before touching the Environment', async () => {
+    const refusal = { ok: false, error: 'server_unreachable' } as const;
+    const outcome = readDeploymentActionResult(refusal);
+    const screen = await renderScreen(<DeployOutcomeBanner machine="prod-box"
+      controller={{ outcome, pending: false, openReview: null, async retry() {}, openRecovery: vi.fn() }} />);
+    expect(screen.getTextContent()).toContain(t('projects.deployments.deployFailedTitle'));
+    expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.unreachableThisHome'));
+  });
+
   it.each([
     { what: 'the computer refuses', phase: 'rpc.admission.machine', controllerMachine: 'fathom-1', says: 'named' },
     { what: 'the computer refuses and has no name here', phase: 'rpc.admission.machine', controllerMachine: null, says: 'unnamed' },

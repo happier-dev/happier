@@ -1,5 +1,5 @@
 import { managedWakeFailureEnglish } from '@happier-dev/protocol/machines/managed/managedWakeFailureCopy';
-import { requesterMachineNoticeEnglish } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { requesterMachineNoticeEnglish } from '@happier-dev/protocol/machines/managed/requesterMachineNoticeCopy';
 import { marketplacePresentationEnglish } from './pluginMarketplaceDiscoverTranslations.shared';
 
 /**
@@ -416,6 +416,8 @@ export const managedMachinesEn = {
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} ready in ${time}`,
             ready: ({ name }: { name: string }) => `${name} is ready`,
             setupFailedCause: "The machine joined, but a setup step didn’t finish. Retrying runs setup again on this same machine.",
+            setupUnopenedCause: "The machine couldn’t open its setup steps.",
+            setupRemovedCause: "You turned on encryption, so the saved setup steps were removed. Steps that had already started may still finish on the machine.",
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `Starting ${name} · ${current} of ${total}`,
             join: ({ home }: { home: string }) => `Join ${home}`,
             setup: "Set up",
@@ -1105,7 +1107,8 @@ export const managedMachinesEn = {
         scopedSignIn: ({ machine }: { machine: string }) => `Happier gives ${machine} a sign-in that works only for this session.`,
         scopedRunSignIn: ({ machine }: { machine: string }) => `Happier gives ${machine} a sign-in that works only for this workflow run.`,
         keptScheduleSignIn: ({ machine }: { machine: string }) => `${machine} receives the saved start when the schedule is due. It does not get your Happier sign-in or your Account key.`,
-        fullSignIn: ({ machine, retention }: { machine: string; retention?: 'run' | 'trigger' }) => `${retention === 'trigger' ? `A copy of this workflow, your Happier sign-in and the AI accounts its steps use stay on ${machine} until you turn the trigger off.` : `Your Happier sign-in is stored on ${machine} ${retention === 'run' ? 'while this workflow runs' : 'while this session runs'}.`} People with terminal or agent access there may use it to access your Happier account.`,
+        fullSignIn: ({ machine, retention, storedOnly }: { machine: string; retention?: 'run' | 'trigger'; storedOnly?: boolean }) => `${retention === 'trigger' ? `A copy of this workflow, your Happier sign-in and the AI accounts its steps use stay on ${machine} until you turn the trigger off.` : `Your Happier sign-in is stored on ${machine} ${retention === 'run' ? 'while this workflow runs' : 'while this session runs'}.`}${storedOnly ? '' : ` People with terminal or agent access there may use it to access your Happier account.`}`,
+        signInUse: ({ machine }: { machine: string }) => `People with terminal or agent access to ${machine} may use your sign-in there to access your Happier account.`,
         osVisibility: ({ owner, machine }: { owner: string; machine: string }) => `${owner} and anyone who can sign in to ${machine} can see this session’s files and output there.`,
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `Its owner and anyone who can sign in to ${machine} can see this session’s files and output there.`,
         signInPurposes: ({ purposes, retention }: { purposes: string; retention?: 'run' }) => retention === 'run' ? `They can also read what this workflow run uses: ${purposes}, and its Happier access.` : `They can also read the sign-ins used for this session: ${purposes}, and this session’s Happier access.`,

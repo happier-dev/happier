@@ -35,6 +35,7 @@ async function askAndDecide(
     deliver: (args: DeliveryArgs) => ReturnType<Delivery>;
     decision?: 'approve' | 'reject' | 'cancel';
     effectFails?: boolean;
+    askingRunId?: string;
     checkFailsWith?: 'refuse' | 'ask';
     checkObservationUnavailable?: boolean;
     checkSettlement?: 'interrupted' | 'cancelled';
@@ -123,6 +124,7 @@ async function askAndDecide(
         serverIdentityId: 'home',
         runtimeAccountId: 'account',
         actionRequestId: 'title-ask',
+        ...(options.askingRunId ? { runtimeRunId: options.askingRunId, runtimeRunOccurrenceId: 'asking-occurrence' } : {}),
         actionRequestAttributionV1: cause,
         defaultSessionId: 'origin-session',
         defaultSessionMachineId: 'machine',
@@ -156,6 +158,8 @@ async function askAndDecide(
         serverIdentityId: 'home',
         runtimeAccountId: 'account',
         defaultSessionId: 'other-focused-session',
+        runtimeRunId: 'deciders-other-run',
+        runtimeRunOccurrenceId: 'deciders-occurrence',
         signal: options.decidingPage?.signal,
       },
     );
@@ -177,6 +181,49 @@ async function askAndDecide(
 }
 
 describe('approval result delivery is a receipt beside the run record', () => {
+  it.each([
+    { askingRunId: undefined, decision: 'approve', effectFails: false, status: 'executed' },
+    { askingRunId: 'first-run', decision: 'approve', effectFails: false, status: 'executed' },
+    { askingRunId: 'second-run', decision: 'reject', effectFails: false, status: 'rejected' },
+    { askingRunId: 'second-run', decision: 'approve', effectFails: true, status: 'failed' },
+  ] as const)('publishes the $status result to its original requester ($askingRunId)', async scenario => {
+    const flow = await askAndDecide({ ...scenario,
+      deliver: async ({ localId }) => ({ status: 'accepted', localId }) });
+    await expect(flow.decide()).resolves.toMatchObject({
+      ok: true, result: { status: scenario.status, delivery: { status: 'accepted' } },
+    });
+    expect(flow.deliveries.map(({ sessionId, recipient, localId, message }) => ({
+      sessionId, recipient, localId, status: JSON.parse(message).status,
+    }))).toEqual([{ sessionId: 'origin-session', localId: 'approval-result:title-proposal',
+      status: scenario.status, recipient: scenario.askingRunId
+        ? { kind: 'execution_run', runId: scenario.askingRunId } : undefined,
+    }]);
+  });
+
+  it('returns a finished Run refusal to the Session once using the same Pending identity', async () => {
+    const flow = await askAndDecide({ askingRunId: 'finished-run', deliver: async ({ localId, recipient }) =>
+      recipient ? { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false,
+        failureCause: { phase: 'session.message.pending_delivery', errorClass: 'Error',
+          errorCode: 'execution_run_not_running', httpStatus: null } } : { status: 'accepted', localId },
+    });
+    const result = { ok: true, result: { status: 'executed', delivery: { status: 'accepted', localId: 'approval-result:title-proposal' } } };
+    await expect(flow.decide()).resolves.toMatchObject(result);
+    await expect(flow.decide()).resolves.toMatchObject(result);
+    expect(flow.effects).toEqual(['origin-session']);
+    expect(flow.deliveries.map(({ recipient, localId }) => [recipient?.runId, localId])).toEqual([
+      ['finished-run', 'approval-result:title-proposal'],
+      [undefined, 'approval-result:title-proposal'],
+    ]);
+  });
+
+  it('keeps an uncertain Run delivery on the same route', async () => {
+    const flow = await askAndDecide({ askingRunId: 'original-run', deliver: async ({ localId }) =>
+      ({ status: 'outcomeUnknown', localId, code: 'account_admission_acknowledgement_failed' }),
+    });
+    await expect(flow.decide()).resolves.toMatchObject({ ok: true, result: { delivery: { status: 'outcomeUnknown' } } });
+    expect(flow.deliveries.map(({ recipient }) => recipient?.runId)).toEqual(['original-run']);
+  });
+
   it.each(['started', 'expired'] as const)('continues the admitted Agent acquire to the asking Session when sign-in is %s', async outcome => {
     const seed = await askAndDecide({ deliver: async input => ({ status: 'accepted', localId: input.localId }) });
     await seed.decide();
@@ -403,26 +450,90 @@ describe('approval result delivery is a receipt beside the run record', () => {
     const unsure = { status: 'outcomeUnknown', localId: 'approval-result:title-proposal',
       code: 'session_input_settlement_outcome_unknown' };
 
-    it('says an offline computer got nothing, never retries alone, and delivers once when a person sends it again', async () => {
+    it.each(['computer catch-up', 'device replay', 'automation replay'] as const)(
+      'delivers once through %s after Home refused the offline route', async (first) => {
+        let offline = true;
+        const flow = await askAndDecide({
+          deliver: async ({ localId }) => ({ status: 'accepted', localId }),
+          reachComputer: () => { if (offline) throw refusedByHome('machine_unavailable'); },
+        });
+        const notSent = { status: 'rejected', code: 'session_input_target_unavailable',
+          failureCause: { phase: 'rpc.admission.machine', errorCode: 'machine_unavailable' } };
+        for (let press = 0; press < 2; press++) {
+          expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'executed', delivery: notSent } });
+        }
+        expect(flow.read()).toMatchObject({ status: 'executed', delivery: notSent });
+        expect(flow.deliveries).toEqual([]);
+
+        offline = false;
+        const delivered = { status: 'executed', delivery: { status: 'accepted', localId: 'approval-result:title-proposal' } };
+        if (first === 'computer catch-up') {
+          await flow.feedPass();
+          expect(flow.read()).toMatchObject(delivered);
+        } else if (first === 'device replay') {
+          expect(await flow.replayFromDevice()).toMatchObject({ ok: true, result: delivered });
+        } else {
+          expect(await flow.replay('account_automation')).toMatchObject({ ok: true, result: delivered });
+        }
+        for (let pass = 0; pass < 2; pass++) await flow.feedPass();
+        expect(await flow.replayFromDevice()).toMatchObject({ ok: true, result: delivered });
+        expect(await flow.replay('account_automation')).toMatchObject({ ok: true, result: delivered });
+        expect(await flow.decide()).toMatchObject({ ok: true, result: delivered });
+        expect(flow.deliveries.map(({ localId }) => localId)).toEqual(['approval-result:title-proposal']);
+        expect(flow.effects).toEqual(['origin-session']);
+      },
+    );
+
+    it('delivers once when Send again overlaps the asking computer catching up', async () => {
       let offline = true;
-      const calls: string[] = [];
-      const flow = await askAndDecide({ deliver: async ({ localId }) => ({ status: 'accepted', localId: localId! }),
-        reachComputer: () => { calls.push('call'); if (offline) throw refusedByHome('machine_unavailable'); } });
-      const notSent = { status: 'rejected', code: 'session_input_target_unavailable',
-        failureCause: { phase: 'rpc.admission.machine', errorCode: 'machine_unavailable' } };
-      expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'executed', delivery: notSent } });
-      expect(flow.read()).toMatchObject({ status: 'executed', delivery: notSent });
-
+      const catchUpEnteredPending = Promise.withResolvers<void>();
+      const resendEnteredPending = Promise.withResolvers<void>();
+      const admitted = new Set<string>();
+      const localId = 'approval-result:title-proposal';
+      const flow = await askAndDecide({
+        reachComputer: () => { if (offline) throw refusedByHome('machine_unavailable'); },
+        deliver: async (input) => {
+          expect(input.localId).toBe(localId);
+          if (flow.deliveries.length === 1) {
+            catchUpEnteredPending.resolve();
+            await resendEnteredPending.promise;
+          } else {
+            expect(admitted.size).toBe(0);
+            resendEnteredPending.resolve();
+          }
+          if (admitted.has(localId)) return { status: 'alreadyAccepted', localId };
+          admitted.add(localId);
+          return { status: 'accepted', localId };
+        },
+      });
+      await flow.decide();
       offline = false;
-      expect(await flow.replayFromDevice()).toMatchObject({ ok: true, result: { delivery: notSent } });
-      expect(await flow.replay('account_automation')).toMatchObject({ ok: true, result: { delivery: notSent } });
-      expect({ calls: calls.length, sent: flow.deliveries.length }).toEqual({ calls: 1, sent: 0 });
 
-      for (let press = 0; press < 2; press++) {
-        expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'executed', delivery: { status: 'accepted' } } });
-      }
+      const catchUp = flow.feedPass();
+      await Promise.race([
+        catchUpEnteredPending.promise,
+        catchUp.then(() => { throw new Error('Catch-up returned without reaching Pending'); }),
+      ]);
+      const resend = flow.decide().finally(() => resendEnteredPending.resolve());
+      const [, repeated] = await Promise.all([catchUp, resend]);
+
+      expect(repeated).toMatchObject({ ok: true, result: { status: 'executed', delivery: { localId } } });
+      expect(flow.deliveries.map(({ localId: id }) => id)).toEqual([localId, localId]);
+      expect([...admitted]).toEqual([localId]);
+      expect(flow.effects).toEqual(['origin-session']);
+    });
+
+    it('keeps the result undelivered when the Session sender refuses withdrawn access on return', async () => {
+      const denied = { status: 'rejected', code: 'session_input_unauthorized', effectAttempted: false,
+        failureCause: { phase: 'session.input.machine_drive_reach', errorClass: 'HttpStatusError',
+          errorCode: 'machine_reach_denied', httpStatus: 403 } } as const;
+      const flow = await askAndDecide({ deliver: async () => denied,
+        reachComputer: () => { throw refusedByHome('machine_unavailable'); } });
+      await flow.decide();
+      for (let pass = 0; pass < 2; pass++) await flow.feedPass();
+      expect(await flow.refresh()).toMatchObject({ ok: true, result: { request: { status: 'executed', delivery: denied } } });
       expect(flow.deliveries.map(({ localId }) => localId)).toEqual(['approval-result:title-proposal']);
-      expect({ calls: calls.length, effects: flow.effects }).toEqual({ calls: 2, effects: ['origin-session'] });
+      expect(flow.effects).toEqual(['origin-session']);
     });
 
     it('keeps a refusal for withdrawn access as unsure', async () => {

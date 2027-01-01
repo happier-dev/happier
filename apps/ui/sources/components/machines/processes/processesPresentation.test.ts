@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { createProcessesAnswer, processRow } from './testkit/processesAnswerFixture';
+import { createProcessesAnswer, processRow } from '@/dev/testkit/fixtures/processesAnswerFixture';
 import {
   buildMachineProcessesView,
   isProcessRowEmphasized,
@@ -367,6 +367,20 @@ describe('buildMachineProcessesView', () => {
       'o:session:refactor',
       'o:service:website',
     ]);
+  });
+
+  it('opens an owner onto its processes, and keeps one line that counts them until the answer holds them', () => {
+    const answer = createProcessesAnswer();
+    const input = { scope: 'happier', sort: { key: 'memory', direction: 'descending' }, ownersOnly: true, openable: true, limit: 2 } as const;
+    const unread = buildMachineProcessesView({ ...input, answer: { ...answer, owners: answer.owners.map((owner) => ({ ...owner, members: [] })) } });
+    expect(keys(unread.items)).toEqual(['o:session:refactor', 'f:o:session:refactor', 'o:service:website', 'f:o:service:website']);
+    expect(byKey(unread.items, 'f:o:session:refactor')).toMatchObject({ kind: 'fold', reason: 'unread', count: 8, parentKey: 'o:session:refactor' });
+    const read = keys(buildMachineProcessesView({ ...input, answer }).items);
+    expect(read.slice(0, 2)).toEqual(['o:session:refactor', 'p:tsgo']);
+    expect(read).toContain('p:vitest');
+    // A single process has its row here; the owner keeps the port it listens on.
+    expect(read.slice(-2)).toEqual(['o:service:website', 'p:website']);
+    expect(read.some((key) => key.startsWith('f:') || key.startsWith('l:'))).toBe(false);
   });
 });
 

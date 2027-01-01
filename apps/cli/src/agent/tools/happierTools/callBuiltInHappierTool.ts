@@ -14,7 +14,7 @@ import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -201,7 +201,7 @@ export async function openCliHappierToolActionHarness(params: Readonly<{
   }
   const actionsSettingsProvider = createActionSettingsProvider({
     ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
-    scopeKey: resolveAccountSettingsScopeKeyForToken(params.credentials.token),
+    scopeKey: resolveAccountSettingsScopeKey(params.credentials),
   });
   const isActionEnabled = (id: Parameters<typeof isActionEnabledByActionsSettings>[0]) =>
     isActionEnabledByActionsSettings(id, actionsSettingsProvider.getActionsSettings(), { surface });

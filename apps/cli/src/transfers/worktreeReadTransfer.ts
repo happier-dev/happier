@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -43,9 +43,9 @@ export function createWorktreeReadTransferHost(store: TransferSessionStore): Wor
     return {
         async open(input) {
             const controller = new AbortController();
-            let confirmingWrites = 0;
+            let finishingWrites = 0;
             const cancel = () => {
-                if (confirmingWrites === 0) controller.abort(input.signal.reason);
+                if (finishingWrites === 0) controller.abort(input.signal.reason);
             };
             input.signal.addEventListener('abort', cancel, { once: true });
             if (input.signal.aborted) cancel();
@@ -69,20 +69,15 @@ export function createWorktreeReadTransferHost(store: TransferSessionStore): Wor
                 const ownerCustody = custody(input.context);
                 const replaceFile = checkout.replaceFile;
                 return { ...checkout, ...(replaceFile ? {
-                    async replaceFile({ confirmOnError, ...write }: Parameters<typeof replaceFile>[0]) {
-                        if (!confirmOnError) return replaceFile(write);
+                    async replaceFile({ finishOnCancel, ...write }: Parameters<typeof replaceFile>[0]) {
+                        if (!finishOnCancel) return replaceFile(write);
                         input.signal.throwIfAborted();
-                        // Keep this write and its one outcome check on the admitted channel through Stop.
-                        confirmingWrites++;
+                        // Keep the admitted channel open through Stop until this write settles.
+                        finishingWrites++;
                         try {
                             return await replaceFile(write);
-                        } catch (error) {
-                            const [observed] = await checkout.readFiles([write.path]).catch(() => []);
-                            const hash = observed && createHash('sha256').update(observed).digest('hex');
-                            if (hash === createHash('sha256').update(write.bytes).digest('hex')) return { success: true as const, hash };
-                            throw error;
                         } finally {
-                            confirmingWrites--;
+                            finishingWrites--;
                             if (input.signal.aborted && !promoted) cancel();
                         }
                     },

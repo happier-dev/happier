@@ -82,7 +82,7 @@ describe('applyAccountSettingsToProcessEnv', () => {
     }
   });
 
-  it('preserves an explicitly supplied Action policy and its child transport marker', () => {
+  it('leaves a legacy Action environment value outside the child transport marker', () => {
     const previous = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     const override = JSON.stringify({ v: 1, actions: { 'review.start': { enabled: true } } });
     process.env.HAPPIER_ACTIONS_SETTINGS_V1 = override;
@@ -92,7 +92,7 @@ describe('applyAccountSettingsToProcessEnv', () => {
       } });
       applyAccountSettingsToProcessEnv({ settings: {} });
       expect(process.env.HAPPIER_ACTIONS_SETTINGS_V1).toBe(override);
-      expect(readAccountSettingsEnvironmentOverrideKeys(process.env)).toContain('HAPPIER_ACTIONS_SETTINGS_V1');
+      expect(readAccountSettingsEnvironmentOverrideKeys(process.env)).not.toContain('HAPPIER_ACTIONS_SETTINGS_V1');
     } finally {
       __resetApplyAccountSettingsToProcessEnvStateForTests();
       if (previous === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;

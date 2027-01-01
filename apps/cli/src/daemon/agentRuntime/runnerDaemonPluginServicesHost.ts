@@ -135,7 +135,9 @@ export function projectRunnerDaemonPluginServicesFailure(
             : undefined;
     const code = error instanceof PluginPromptAssetConsumerError
         ? error.code
-        : typeof candidateCode === 'string' && /^[a-z][a-z0-9_]{0,127}$/u.test(candidateCode)
+        : typeof candidateCode === 'string' && (pluginError
+            ? RunnerDaemonPluginServicesPreparationCauseV1Schema.shape.code.safeParse(candidateCode).success
+            : /^[a-z][a-z0-9_]{0,127}$/u.test(candidateCode))
             ? candidateCode
             : RUNNER_PLUGIN_SERVICES_UNTYPED_FAILURE_CODE;
     const finiteCommandFailure = readFiniteCommandFailureDetailsV1(code, rawDetails);
@@ -180,12 +182,21 @@ export function projectRunnerDaemonPluginServicesFailure(
 export function projectRunnerDaemonPluginServiceOperationFailure(
     error: unknown,
     operation: RunnerDaemonPluginServiceOperationV1,
+    pluginId?: string,
 ): Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error'] {
     const preparing = operation.kind === 'plugin_services.prepare_v1';
-    return projectRunnerDaemonPluginServicesFailure(error, preparing ? 'dispatch' : undefined, {
+    const failure = projectRunnerDaemonPluginServicesFailure(error, preparing ? 'dispatch' : undefined, {
         preserveProviderError: operation.kind === 'plugin_services.managed_provider.start_v1'
             || (preparing && Boolean(operation.providerTransition)),
     });
+    if ((operation.kind === 'plugin_settings.snapshot_v1' || operation.kind === 'plugin_settings.get_v1')
+        && operation.scope === 'account'
+        && classifyServerEndpointError(error, { allowMessageHeuristics: false }).kind === 'network') {
+        const settings = operation.kind === 'plugin_settings.get_v1' ? `setting '${operation.id}'` : 'settings';
+        const subject = pluginId ? `Account ${settings} for '${pluginId}'` : 'Account plugin settings';
+        return { ...failure, message: `Could not read the ${subject} because its Home could not be reached.` };
+    }
+    return failure;
 }
 
 function readRetainedAgentManifestCause(error: unknown): RetainedAgentManifestError | undefined {
@@ -643,6 +654,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         providerTransition?: Readonly<{
             selection: NonNullable<Extract<RunnerDaemonPluginServiceOperationV1,
                 { kind: 'plugin_services.prepare_v1' }>['providerTransition']>;
+            requesterProviderConnection?: Extract<RunnerDaemonPluginServiceOperationV1,
+                { kind: 'plugin_services.prepare_v1' }>['requesterProviderConnection'];
             signal: AbortSignal;
         }>;
         signal: AbortSignal;
@@ -1199,6 +1212,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         : {}),
                     ...(operation.providerTransition ? { providerTransition: {
                         selection: operation.providerTransition,
+                        requesterProviderConnection: operation.requesterProviderConnection,
                         signal: controller.signal,
                     } } : {}),
                     signal: controller.signal,

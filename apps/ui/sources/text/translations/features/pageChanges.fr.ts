@@ -18,6 +18,7 @@ export const pageChanges = createPageChangesTranslations({
     valueBodyReady: "Votre site en demande déjà. Changez-en un, sans mise en production.",
     notInApp: "Pas dans une application. Elle affiche ce que sa dernière version contient, on ne peut donc pas la modifier d’ici.",
     noAddress: "Happier ne connaît pas encore l’adresse de ce site. Ce sera le cas après sa première mise en production ici.",
+    noDomain: "Happier n’a pas encore d’adresse pour ce site. Elle s’ajoute dans « Domaines ».",
     whichPage: "Quelle page doit s’améliorer ?",
     whichPageEdit: "Quelle page voulez-vous modifier ?",
     searchPage: "Cherchez ou saisissez une adresse",

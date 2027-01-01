@@ -1,9 +1,10 @@
 import * as React from 'react';
+import { HappyError } from '@/utils/errors/errors';
 import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type PlanStartDelivery = 'native_answer' | 'queued_native_answer' | 'queued_input' | 'delivered_input';
 /** `not_released`: the plan's Tasks weren't saved, so nothing was sent. The Tasks part says why. */
-type PlanSubmission = PlanStartDelivery | 'revision_requested' | 'not_released' | 'overtaken';
+export type PlanSubmission = PlanStartDelivery | 'revision_requested' | 'changed_offer' | 'declined_offer' | 'not_released' | 'overtaken';
 export type PlanStartState =
     | { status: 'waiting' }
     | { status: 'sending' }
@@ -11,6 +12,7 @@ export type PlanStartState =
     | { status: 'queued'; via: 'queued_native_answer' | 'queued_input' }
     | { status: 'delivered'; via: 'delivered_input' }
     | { status: 'observed_turn'; turnId: string }
+    | { status: 'changed_offer' | 'declined_offer' }
     | { status: 'overtaken' }
     | { status: 'not_sent'; error: unknown }
     | { status: 'unconfirmed'; error: unknown };
@@ -27,6 +29,7 @@ export function usePlanStart(offerKey: string | undefined, observedTurnId?: stri
                 const state: PlanStartState = via === 'revision_requested' || via === 'not_released' ? { status: 'waiting' }
                     : via === 'native_answer' ? { status: 'started', via }
                     : via === 'delivered_input' ? { status: 'delivered', via }
+                    : via === 'changed_offer' || via === 'declined_offer' ? { status: via }
                     : via === 'overtaken' ? { status: 'overtaken' }
                     : { status: 'queued', via };
                 setAttempt({ key: offerKey, state });
@@ -34,6 +37,7 @@ export function usePlanStart(offerKey: string | undefined, observedTurnId?: stri
             return via !== 'overtaken' && via !== 'not_released';
         }, error => {
             const state: PlanStartState = isActionOutcomeUnknownErrorCodeV1(readActionErrorCodeV1(error))
+                && !(error instanceof HappyError && error.effectAttempted === false)
                 ? { status: 'unconfirmed', error }
                 : { status: 'not_sent', error };
             if (inFlight.current?.result === result) setAttempt({ key: offerKey, state });

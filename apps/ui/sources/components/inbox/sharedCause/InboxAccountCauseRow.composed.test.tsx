@@ -4,6 +4,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+
+import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
+import { projectInboxAccountCauses } from '@/activity/presentation/inboxAccountCauses';
 import type { InboxAccountCause } from '@/activity/presentation/inboxSharedCauses';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { renderScreen } from '@/dev/testkit';
@@ -56,6 +60,21 @@ it('signs one account in once and gives it back to each Session it stopped, keep
             execute: () => { throw new Error('Expected the direct auth switch RPC'); } });
         homes.answer(serverId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
     }
+    const received = new Map(sessions.map(({ groupId, session }) => [session.id, createSessionFixture({
+        ...session,
+        lastRuntimeIssue: SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', code: 'provider_authentication_required',
+            source: 'auth_error', occurredAt: now, failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
+            usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual',
+                connectedService: { serviceId, profileId: 'work', groupId } },
+        }),
+        ...(session.id === 'emails' && {
+            pendingPermissionRequestCount: 1,
+            agentState: { requests: { approve: { kind: 'permission', tool: 'Bash', arguments: { command: 'pwd' }, createdAt: now } } },
+        }),
+    })]));
+    const otherOwner = createSessionFixture({ ...received.get('tax')!, id: 'outside', ownerAccountId: 'other-owner' });
+    received.set(otherOwner.id, otherOwner);
     const profile = (signedIn: boolean) => {
         const parsed = teamCredentialPoolProfileFixture({ id: accountId, service, accounts: [{ accountId: 'work', name: 'Studio work' }] });
         return { ...parsed, connectedAccountsV4: parsed.connectedAccountsV4.map(account => ({ ...account, status: signedIn ? account.status : 'needs_reauth' as const })) };
@@ -73,18 +92,25 @@ it('signs one account in once and gives it back to each Session it stopped, keep
         if (method.endsWith(`:${RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH}`)) {
             switched.push(params);
             if (params && typeof params === 'object' && 'sessionId' in params && params.sessionId === 'receipts' && refusals-- > 0) return { ok: false, errorCode: 'restart_failed' };
+            if (params && typeof params === 'object' && 'sessionId' in params && typeof params.sessionId === 'string') {
+                const session = received.get(params.sessionId);
+                if (!session) throw new Error(`Unexpected Session: ${params.sessionId}`);
+                received.set(session.id, { ...session, latestTurnId: `${session.id}-resumed`, latestTurnStatus: 'in_progress' });
+            }
             return { ok: true, action: 'restart_requested', continuationV1: { status: 'admitted', localId: 'continued' } };
         }
         throw new Error(`Unexpected daemon request: ${method}`);
     });
     const connection = await restoreServerAccountForTest({ serverUrl, accountId,
         credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) }, request });
-    const cause = (resumed: readonly string[]): InboxAccountCause => ({ kind: 'account', key: 'work-account', serverId, serviceId, profileId: 'work', sinceMs: now,
-        affected: sessions.map(({ session, groupId }) => ({ itemKey: session.id, standing: resumed.includes(session.id) ? 'resumed' : session.id === 'emails' ? 'needs_you' : 'waiting', turnId: `${session.id}-turn`, groupId,
-            held: !resumed.includes(session.id),
-            address: { kind: 'session', serverId, id: session.id }, titleSource: { serverId, sessionId: session.id } })) });
-    // The list keeps the row beside its open detail: what is pressed in one shows in the other.
-    const row = (resumed: readonly string[] = []) => <><InboxAccountCauseRow cause={cause(resumed)} wide onOpen={() => {}} /><InboxCauseDetail cause={cause(resumed)} /></>;
+    let previous: readonly InboxAccountCause[] = [];
+    const audience = new Map([[serverId, { serverId, accountId }]]);
+    const candidates = () => [...received.values()].map(session => buildSessionActivityAttention({ session, nowMs: now }));
+    const row = () => {
+        previous = projectInboxAccountCauses(candidates(), audience, new Set(), previous);
+        const cause = previous[0];
+        return cause ? <><InboxAccountCauseRow cause={cause} wide onOpen={() => {}} /><InboxCauseDetail cause={cause} /></> : <></>;
+    };
     try {
         storage.getState().applySessions(sessions.map(({ session }) => session));
         const screen = await renderScreen(row(), { wrapper: ({ children }) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider> });
@@ -97,6 +123,10 @@ it('signs one account in once and gives it back to each Session it stopped, keep
         // Leaving the sign-in changes nothing.
         await screen.pressByTestIdAsync(button);
         await act(async () => { vi.mocked(Modal.show).mock.calls.at(-1)![0].onRequestClose?.(); });
+        expect(switched).toEqual([]);
+        // Another account connected in its place is not the one these Sessions run on.
+        await screen.pressByTestIdAsync(button);
+        await act(async () => { vi.mocked(Modal.show).mock.calls.at(-1)![0].props?.onResult({ kind: 'connected', account: { service, accountId: 'another' } }); });
         expect(switched).toEqual([]);
 
         await screen.pressByTestIdAsync(button);
@@ -118,13 +148,19 @@ it('signs one account in once and gives it back to each Session it stopped, keep
         // Given back is not going on: that shows only with a Session's own next turn.
         expect(says('tax')).toContain(t('inbox.work.sharedCause.noUpdate'));
 
-        await screen.update(row(['tax', 'emails']));
-        expect(screen.getTextContent()).toContain(t('inbox.work.sharedCause.resumedOf', { resumed: 2, count: 3 }));
+        await screen.update(row());
+        expect(previous[0]?.affected.map(({ address, standing, held }) => [address.id, standing, held])).toEqual([
+            ['tax', 'resumed', false], ['emails', 'needs_you', false], ['receipts', 'waiting', true],
+        ]);
+        expect(candidates().find(candidate => candidate.sessionId === 'emails')?.reasons.hasPendingPermissionRequests).toBe(true);
+        expect(received.get('outside')).toBe(otherOwner);
         const opened = vi.mocked(Modal.show).mock.calls.length;
         await screen.pressByTestIdAsync(button);
         await waitForHomeGovernance(() => expect(switched).toHaveLength(4));
         expect(switched.at(-1)).toMatchObject({ sessionId: 'receipts' });
         expect(vi.mocked(Modal.show).mock.calls).toHaveLength(opened);
-        await waitForHomeGovernance(() => expect(screen.findByTestId(button)).toBeNull());
+        await screen.update(row());
+        expect(previous).toEqual([]);
+        expect(screen.findByTestId(button)).toBeNull();
     } finally { await connection.dispose(); }
 });

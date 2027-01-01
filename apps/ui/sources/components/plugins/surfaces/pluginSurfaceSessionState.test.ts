@@ -9,6 +9,7 @@ import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/ses
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { t } from '@/text';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -49,8 +50,9 @@ const { projectSessionSummaryCard } = await import('@/components/sessions/compan
 const { projectUiSessionAwareness } = await import('@/sync/domains/session/awareness/sessionAwareness');
 const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
 const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
-const { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { storage } = await import('@/sync/domains/state/storage');
+const { getHomeAccountChangeDemandedServerIds, publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
 const { notifyExecutionRunActivityFromUpdate, readRunningExecutionRunRosterSnapshot, refreshRunningExecutionRunRoster } =
@@ -61,7 +63,6 @@ const { buildSessionListRenderableFromSession, deriveSessionListRenderableHasUnr
 import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
 
 const { createBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
-const { t } = await import('@/text');
 
 const initialStorageState = storage.getState();
 
@@ -239,6 +240,44 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
             } finally { release.resolve(); mounted.dispose(); restoreAppliedHome(); }
         },
     );
+
+    it('publishes a stopped Session that is still open as stopped, without the archived word', async () => {
+        const serverId = await homes.addHome({ name: 'Worker Home', serverUrl: 'https://worker.test', accountId: 'account-a' });
+        const waiting = waitingSession({ id: 'stopped-worker', active: false, agentState: null, latestTurnStatus: 'cancelled' });
+        const session = installSessionActionFixture({ homes, storage, serverId, session: {
+            ...waiting, metadata: { ...waiting.metadata!, lifecycleState: 'stopped' },
+        } });
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        try {
+            const state = await mounted.api.readSession(session.id, { includeActivity: false, includeArchivedStop: true });
+            expect(state).toMatchObject({ lifecycle: 'cancelled', workStatus: { state: 'stopped', word: t('sessionWork.states.stopped') } });
+            expect(state).not.toHaveProperty('archivedStopWord');
+        } finally { mounted.dispose(); }
+    });
+
+    it('publishes an archived stop only to readers that ask, and invalidates their existing watch', async () => {
+        const serverId = await homes.addHome({ name: 'Worker Home', serverUrl: 'https://worker.test', accountId: 'account-a' });
+        const session = installSessionActionFixture({ homes, storage, serverId, session: waitingSession({
+            id: 'archived-worker', active: false, archivedAt: NOW, agentState: null,
+        }) });
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const options = { includeActivity: false, includeArchivedStop: true } as const;
+        const events: ResourceSubscriptionEvent[] = [];
+        try {
+            const watch = await mounted.api.watchSession(session.id, event => events.push(event), options);
+            expect(await mounted.api.readSession(session.id, options)).not.toHaveProperty('archivedStopWord');
+            const current = storage.getState().sessions[session.id]!;
+            storage.getState().applySessions([{ ...current, metadata: { ...current.metadata!, lifecycleState: 'stopped' } }]);
+            expect(events).toMatchObject([{ kind: 'invalidated' }]);
+            const ordinary = await mounted.api.readSession(session.id, { includeActivity: false });
+            expect(ordinary?.workStatus).toMatchObject({ state: 'archived', word: t('session.inactiveArchived') });
+            expect(ordinary).not.toHaveProperty('archivedStopWord');
+            await expect(mounted.api.readSession(session.id, options)).resolves.toEqual({
+                ...ordinary, archivedStopWord: t('sessionWork.states.stopped'),
+            });
+            watch.dispose();
+        } finally { mounted.dispose(); }
+    });
 
     it('follows titles without acquiring activity or invalidating on unrelated transcript changes', async () => {
         const serverId = await homes.addHome({ name: 'Title Home', serverUrl: 'https://title-demand.test', accountId: 'account-a' });
@@ -1071,6 +1110,142 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         });
         subscription.dispose();
         mounted.dispose();
+    });
+
+    it('rereads a link already open when its new Session first arrives in the App store', async () => {
+        const serverId = await homes.addHome({ name: 'New linked Session', serverUrl: 'https://new-linked-session.test', accountId: 'account-a' });
+        const sessionId = 'new-worker';
+        const path = `/v2/sessions/${sessionId}`;
+        homes.answer(serverId, path, { status: 503, body: { error: 'server_unavailable' } });
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const events: ResourceSubscriptionEvent[] = [];
+        const read = () => mounted.api.readSession(sessionId, { includeActivity: false });
+        try {
+            await expect(read()).rejects.toMatchObject({ code: 'http_error', retryable: true });
+            const watch = await mounted.api.watchSession(sessionId, event => { events.push(event); }, { includeActivity: false })
+                .catch((error: unknown) => error);
+            storage.getState().applySessions([waitingSession({ id: 'unrelated-worker', serverId })]);
+            expect(events).toEqual([]);
+            storage.getState().applySessions([waitingSession({ id: sessionId, serverId })]);
+            expect(events, JSON.stringify(watch)).toMatchObject([{ kind: 'invalidated' }]);
+            await expect(read()).resolves.toMatchObject({ sessionId });
+        } finally { mounted.dispose(); }
+    });
+
+    function linkedSessionHomeFixture(serverId: string, sessionId: string) {
+        const path = `/v2/sessions/${sessionId}`;
+        const unavailable = { status: 503, body: { error: 'server_unavailable' } };
+        return {
+            requests: () => homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname === path),
+            fail: (respondAfter?: Promise<void>) => homes.answer(serverId, path, { ...unavailable, respondAfter }),
+            recover: () => homes.answer(serverId, path, {
+                body: createPlainSessionByIdResponseFixture(waitingSession({ id: sessionId, serverId })),
+            }),
+            missing: () => homes.answer(serverId, path, {
+                status: 404, body: V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }),
+            }),
+            reconnect: () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }),
+        };
+    }
+
+    it('recovers linked Session activity on Home return, including a second return during a retry', async () => {
+        const serverId = await homes.addHome({ name: 'Returning Home', serverUrl: 'https://returning-home.test', accountId: 'account-a' });
+        const sessionId = 'returning-session';
+        const home = linkedSessionHomeFixture(serverId, sessionId);
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const events: ResourceSubscriptionEvent[] = [];
+        const held = createDeferred<void>();
+        const read = () => mounted.api.readSession(sessionId, { includeActivity: false });
+        try {
+            home.fail();
+            await expect(read()).rejects.toMatchObject({ code: 'http_error', retryable: true });
+            await mounted.api.watchSession(sessionId, event => events.push(event), { includeActivity: false });
+            const beforeReturn = home.requests().length;
+            expect(storage.getState().sessions[sessionId]).toBeUndefined();
+
+            home.fail(held.promise);
+            home.reconnect();
+            await vi.waitFor(() => expect(home.requests()).toHaveLength(beforeReturn + 1));
+            expect(events).toEqual([]);
+
+            home.recover();
+            home.reconnect();
+            expect(home.requests()).toHaveLength(beforeReturn + 1);
+            held.resolve();
+            await vi.waitFor(() => expect(events).toMatchObject([{ kind: 'invalidated' }]));
+            await expect(read()).resolves.toMatchObject({ sessionId, serverId });
+            const afterRecovery = home.requests().length;
+            expect(afterRecovery).toBeGreaterThan(beforeReturn + 1);
+
+            home.reconnect();
+            await expect(read()).resolves.toMatchObject({ sessionId, serverId });
+            expect(home.requests()).toHaveLength(afterRecovery);
+            expect(events).toHaveLength(1);
+            expect(getHomeAccountChangeDemandedServerIds()).not.toContain(serverId);
+        } finally {
+            held.resolve();
+            mounted.dispose();
+        }
+    });
+
+    it('recovers linked Session activity when Home returns during the opening hydration', async () => {
+        const serverId = await homes.addHome({ name: 'Opening Home', serverUrl: 'https://opening-home.test', accountId: 'account-a' });
+        const sessionId = 'opening-session';
+        const home = linkedSessionHomeFixture(serverId, sessionId);
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const events: ResourceSubscriptionEvent[] = [];
+        const held = createDeferred<void>();
+        home.fail(held.promise);
+        const watch = mounted.api.watchSession(sessionId, event => events.push(event), { includeActivity: false });
+        void watch.catch(() => undefined);
+        try {
+            await vi.waitFor(() => expect(home.requests()).toHaveLength(1));
+            home.recover();
+            home.reconnect();
+            held.resolve();
+            await watch;
+            await vi.waitFor(() => expect(events).toMatchObject([{ kind: 'invalidated' }]));
+            expect(home.requests().length).toBeGreaterThan(1);
+        } finally {
+            held.resolve();
+            mounted.dispose();
+            await watch.catch(() => undefined);
+        }
+    });
+
+    it('ends a missing linked Session watch when Home returns with terminal absence', async () => {
+        const serverId = await homes.addHome({ name: 'Missing Session Home', serverUrl: 'https://returning-missing.test', accountId: 'account-a' });
+        const sessionId = 'gone-session';
+        const home = linkedSessionHomeFixture(serverId, sessionId);
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const events: ResourceSubscriptionEvent[] = [];
+        try {
+            home.fail();
+            await mounted.api.watchSession(sessionId, event => events.push(event), { includeActivity: false });
+            home.missing();
+            home.reconnect();
+            await vi.waitFor(() => expect(events).toMatchObject([{ kind: 'error', code: 'unavailable', diagnostics: ['session_unavailable'] }]));
+            expect(getHomeAccountChangeDemandedServerIds()).not.toContain(serverId);
+        } finally { mounted.dispose(); }
+    });
+
+    it('hydrates when Home returns between the failed first linked Session read and opening the watch', async () => {
+        const serverId = await homes.addHome({ name: 'Home before watch', serverUrl: 'https://returning-before-watch.test', accountId: 'account-a' });
+        const sessionId = 'before-watch-session';
+        const home = linkedSessionHomeFixture(serverId, sessionId);
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        try {
+            home.fail();
+            await expect(mounted.api.readSession(sessionId, { includeActivity: false }))
+                .rejects.toMatchObject({ code: 'http_error', retryable: true });
+            const beforeReturn = home.requests().length;
+            home.recover();
+            home.reconnect();
+            await mounted.api.watchSession(sessionId, () => {}, { includeActivity: false });
+            expect(home.requests()).toHaveLength(beforeReturn + 1);
+            await expect(mounted.api.readSession(sessionId, { includeActivity: false })).resolves.toMatchObject({ sessionId });
+            expect(home.requests()).toHaveLength(beforeReturn + 1);
+        } finally { mounted.dispose(); }
     });
 
     it.each([403, 404])('refuses to watch an inaccessible Session (HTTP %s)', async status => {

@@ -395,8 +395,8 @@ describe('Personalize responsive route', () => {
         expect(boundary.requestNotificationPermission).not.toHaveBeenCalled();
         boundary.notificationQueryFails = false;
         await screen.pressByTestIdAsync('personalize-flow-allow');
-        await vi.waitFor(() => expect(boundary.notificationGranted).toBe(true));
-        expect(screen.getTextContent()).toContain('personalize.notificationsAllowed');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('personalize.notificationsAllowed'));
+        expect(boundary.notificationGranted).toBe(true);
     });
 
     it('shows Granted after a delayed native permission choice in Personalize', async () => {

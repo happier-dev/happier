@@ -47,8 +47,8 @@ describe('splitForWebMiddleEllipsis', () => {
       tailStyle: HAPPIER_MIDDLE_ELLIPSIS_STYLE.tail });
   });
 
-  it('cuts an address inside its host, keeping its scheme and port ends visible ("https://leeroy-mb…ts.net:8443")', () => {
-    const address = 'https://leeroy-mbp.tailfce179.ts.net:8443';
+  it('cuts an address inside its host, keeping its scheme and port ends visible ("https://studio-ma…ts.net:8443")', () => {
+    const address = 'https://studio-mac.example123.ts.net:8443';
     const split = splitForWebMiddleEllipsis(address)!;
     expect(`${split.head}${split.tail}`).toBe(address);
     expect(split.head.startsWith('https://')).toBe(true);

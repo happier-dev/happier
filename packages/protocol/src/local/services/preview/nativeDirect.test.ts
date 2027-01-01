@@ -10,7 +10,7 @@ const payload = {
   flowKind: 'tcp_tunnel', routeKind: 'iroh_peer',
   scope: { kind: 'tcp_tunnel', tunnelId: 'tunnel-1', allowedPorts: [5173], preview: binding },
   iat: 1000, exp: null, aud: 'happier-daemon-route-grant',
-  endpointFingerprint: 'b'.repeat(64), proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: 'A'.repeat(43),
+  endpointFingerprint: 'b'.repeat(64), proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: 'A'.repeat(2603),
   iroh: { initiator: { kind: 'account_client', endpointId: 'a'.repeat(64) }, target: { machineId: 'machine-1', endpointId: 'b'.repeat(64) }, operationKind: 'tcp_tunnel' },
 };
 

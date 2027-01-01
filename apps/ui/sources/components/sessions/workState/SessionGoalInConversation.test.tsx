@@ -127,7 +127,7 @@ describe('a Goal in its conversation', () => {
         const release = offerGoalControl(value);
         const onEdit = vi.fn();
         const screen = await renderScreen(<PlanCard
-            model={{ lead: null, primary: 'start', startSaves: false, content: { text: '', steps: [{ id: 's1', title: 'Look at the tests' }], groups: [], watchOut: [], checks: [{ id: 'own', name: 'The plan’s own check' }] },
+            model={{ lead: null, primary: 'start', content: { text: '', steps: [{ id: 's1', title: 'Look at the tests' }], groups: [], watchOut: [], checks: [{ id: 'own', name: 'The plan’s own check' }] },
                 options: [], state: { kind: 'waiting' }, onEdit }}
             goalSession={{ sessionId: value.id, serverId: value.serverId! }}
         />);
@@ -183,7 +183,7 @@ describe('a Goal in its conversation', () => {
 
     it('only says what will be looked at while the plan waits, and what was found once something was', async () => {
         const plan = (value: Session) => <PlanCard
-            model={{ lead: null, primary: 'start', startSaves: false, content: { text: '', steps: [{ id: 's1', title: 'Look at the tests' }], groups: [], watchOut: [], checks: [] }, options: [], state: { kind: 'waiting' } }}
+            model={{ lead: null, primary: 'start', content: { text: '', steps: [{ id: 's1', title: 'Look at the tests' }], groups: [], watchOut: [], checks: [] }, options: [], state: { kind: 'waiting' } }}
             goalSession={{ sessionId: value.id, serverId: value.serverId! }}
         />;
         const value = session();

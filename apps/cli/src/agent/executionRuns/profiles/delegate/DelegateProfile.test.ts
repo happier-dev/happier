@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { DelegateDeliverableV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 
+import type { ExecutionRunProfileStartParams } from '../ExecutionRunIntentProfile';
 import { DelegateProfile } from './DelegateProfile';
 
 describe('DelegateProfile', () => {
@@ -103,7 +104,7 @@ describe('DelegateProfile', () => {
     expect(res.structuredMeta?.kind).toBe('delegate_output.v1');
   });
 
-  it('fails deterministically when model output is not strict JSON', () => {
+  it('fails deterministically when the caller requires JSON and receives plain text', () => {
     const start = {
       sessionId: 'sess_1',
       runId: 'run_1',
@@ -118,7 +119,8 @@ describe('DelegateProfile', () => {
       runClass: 'bounded',
       ioMode: 'request_response',
       startedAtMs: 1,
-    } as const;
+      resultContract: { kind: 'json', schema: { type: 'object', properties: { repository: { type: 'string' } }, required: ['repository'] } },
+    } satisfies ExecutionRunProfileStartParams;
 
     const res = DelegateProfile.onBoundedComplete({
       start,
@@ -127,7 +129,13 @@ describe('DelegateProfile', () => {
     });
 
     expect(res.status).toBe('failed');
-    expect((res.toolResultOutput as any)?.error?.code).toBe('invalid_output');
+    expect(res.toolResultOutput).toMatchObject({ error: { code: 'invalid_output', reason: 'not_json' } });
+    expect(DelegateProfile.buildPrompt(start)).toContain('"required":["repository"]');
+    expect(DelegateProfile.onBoundedComplete({
+      start,
+      rawText: '{"repository":"other/project"}',
+      finishedAtMs: 2,
+    })).toMatchObject({ status: 'succeeded', toolResultOutput: { repository: 'other/project' } });
   });
 
   it('recovers loose prose output when structured recovery declares loose deliverables', () => {
@@ -317,7 +325,7 @@ describe('DelegateProfile', () => {
     ]);
   });
 
-  it('does not recover loose delegate prose from backend id alone', () => {
+  it('keeps prose as the answer without deriving deliverables from the backend id', () => {
     const start = {
       sessionId: 'sess_1',
       runId: 'run_1',
@@ -344,8 +352,8 @@ describe('DelegateProfile', () => {
       finishedAtMs: 2,
     });
 
-    expect(res.status).toBe('failed');
-    expect((res.toolResultOutput as any)?.error?.code).toBe('invalid_output');
+    expect(res).toMatchObject({ status: 'succeeded', structuredMeta: { payload: { deliverables: [] } } });
+    expect(res.summary).toContain('- codex-2:');
   });
 
   it('builds a delegate repair prompt and normalizes delegate sidechain text', () => {
@@ -365,24 +373,25 @@ describe('DelegateProfile', () => {
         runClass: 'bounded',
         ioMode: 'request_response',
         startedAtMs: 1,
+        resultContract: { kind: 'json', schema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] } },
       },
     });
 
     // An Agent whose turn ended at a refused tool goes on with its task instead of wrapping half a sentence.
     expect(prompt).toContain('finish it first with the tools you may use');
     expect(prompt).not.toContain('Do not run any tools');
-    expect(prompt).toContain('Return ONLY valid JSON');
-    expect(prompt).toContain('"deliverables": [{ "id": "string"');
+    expect(prompt).toContain('Return only one strict JSON value');
+    expect(prompt).toContain('"required":["summary"]');
     expect(prompt).toContain('not json');
 
     expect(DelegateProfile.computeSidechainStreamText?.({ fullText: 'Delegate prose\n{"summary":"Ok","deliverables":[]}' })).toBe('Delegate prose');
   });
 
-  it('tells the Agent that only its JSON result is passed on, and how long one text may be', () => {
+  it('offers an optional structured report and gives the deliverable text limit', () => {
     const prompt = DelegateProfile.buildFollowUpPrompt?.('Write the handbook.', { sessionId: 'session' }) ?? '';
     const deliverable = (length: number) => ({ id: 'd1', title: 'Handbook', details: 'x'.repeat(length) });
 
-    expect(prompt).toContain('Only this JSON object reaches whoever asked');
+    expect(prompt).toContain('A plain answer is fine.');
     const limit = Number(/at most ([\d,]+) characters/.exec(prompt)?.[1]?.replace(',', ''));
     expect(DelegateDeliverableV1Schema.safeParse(deliverable(limit)).success).toBe(true);
     expect(DelegateDeliverableV1Schema.safeParse(deliverable(limit + 1)).success).toBe(false);

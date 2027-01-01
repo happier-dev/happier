@@ -14,7 +14,7 @@ import { compareMachineHosts } from '@happier-dev/protocol/machines/host/normali
 import { isOwnServedSession } from '@/api/session/refreshOwnSessionDataKey';
 import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
-import { currentCustodyOpensSessionKey, tryDecryptSessionPresentationMetadataView, type openSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
+import { currentCustodyOpensSessionKey, tryDecryptSessionPresentationMetadataView, type OpenedSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveEngineRuntimeContribution } from '@/agent/runtime/registry/engineRegistry/contributions';
 import { resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
@@ -193,7 +193,7 @@ type CliSessionRowParams = Readonly<{
   accountSettings?: AccountSettings | null;
   contributionRegistry?: ResumeContributionRegistry | null;
 }> & (Readonly<{
-  opened: Pick<Awaited<ReturnType<typeof openSessionForRead>>, 'presentation' | 'keyCustody'>;
+  opened: Pick<OpenedSessionForRead, 'presentation' | 'keyCustody'>;
 }> | Readonly<{
   opened?: never;
   credentials: StoredCredentials;

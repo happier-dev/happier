@@ -62,6 +62,16 @@ export function formatPlanCancelActionError(errorCode: string | undefined): stri
     }
 }
 
+/** What the page says when an ending plan could not be kept. The person has no billing page, so no answer may point there. */
+export function formatPlanKeepActionError(errorCode: string | undefined): string {
+    switch (errorCode) {
+        case 'plan_changed':
+        case 'plan_change_unconfirmed':
+        case 'store_subscription_active': return formatPlanCheckoutError(errorCode);
+        default: return t('planSurface.keepPlanFailed');
+    }
+}
+
 /** What the Restore purchases control says for a `billing.restore` refusal: the store's own outcome, else a check failure. */
 export function formatPlanRestoreActionError(errorCode: string | undefined): string {
     return errorCode === 'billing_restore_unavailable' ? t('planSurface.restoreUnavailable') : t('planSurface.checkFailed');
@@ -419,13 +429,29 @@ export function formatStorageBytes(bytes: number, locale?: string): string {
     return formatAppDataBytes(bytes, { kind: 'storage', ...(locale ? { locale } : {}) });
 }
 
-/** The same current Vault facts on the Plans row and in size-change confirmation. */
+/** The Vault someone has now: its size, and when it renews or ends. */
 export function formatBackupVaultSubscription(subscription: NonNullable<AccountPlanResponseV1['backupVaultSubscription']>): string {
     const size = formatStorageBytes(subscription.storageBytes);
     if (subscription.endsAt == null || subscription.renews === undefined) return size;
     const period = t(subscription.renews ? 'planSurface.planRenewsOn' : 'planSurface.planEndsLine',
         { date: formatPlanDate(subscription.endsAt) });
     return `${size} · ${period}`;
+}
+
+/** The smaller size a renewing Vault changes to when this period ends; an ending Vault has none. */
+export function plannedBackupVaultBytes(subscription: AccountPlanResponseV1['backupVaultSubscription']): number | undefined {
+    return subscription?.renews === false ? undefined : subscription?.nextStorageLimitBytes;
+}
+
+/** Where a Vault stands, on the Plans row and at the head of its sheet: a planned size, else its size and period. */
+export function formatBackupVaultStanding(subscription: NonNullable<AccountPlanResponseV1['backupVaultSubscription']>): string {
+    const planned = plannedBackupVaultBytes(subscription);
+    if (planned === undefined || subscription.endsAt == null) return formatBackupVaultSubscription(subscription);
+    return t('planSurface.vaultSheet.plannedLine', {
+        size: formatStorageBytes(planned),
+        date: formatPlanDate(subscription.endsAt),
+        current: formatStorageBytes(subscription.storageBytes),
+    });
 }
 
 type BackupVaultOffers = NonNullable<NonNullable<AccountPlanResponseV1['offers']>['backupVault']>;

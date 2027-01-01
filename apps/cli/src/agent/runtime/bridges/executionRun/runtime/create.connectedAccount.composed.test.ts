@@ -65,6 +65,7 @@ async function openRun(agentId: 'claude' | 'codex', modelId?: string, picked?: P
       contributions: picked ? plugins.registry.contributes : { agentDefinitionsById: new Map(), providersByContributionKey: new Map() } } as unknown as ResolvedCliEngineRegistry });
   const failure: unknown = await run.provisionRuntime().then(() => null, error => error);
   return { failure, started: failure instanceof Error && failure.message === stopped.message, purposes: opened?.runnerConnectedAccountPurposes,
+    materialization: opened?.runnerConnectedAccountMaterialization,
     environment: opened && buildLaunchEnvironment(opened)?.values };
 }
 
@@ -81,10 +82,16 @@ it('keeps the address and key of a model picked from another account', async () 
 });
 
 it("starts a Codex Run on the chosen account's address with that account's key", async () => {
-  const { started, environment } = await openRun('codex', 'kimi-model');
+  const { started, purposes, environment, materialization } = await openRun('codex', 'kimi-model');
   expect(started).toBe(true);
-  expect(Object.values(environment ?? {}).join('\n')).toContain('https://kimi.example.test/v1');
-  expect(environment).not.toHaveProperty('KIMI_API_KEY');
+  expect(purposes).toEqual(['kimi-code-api-key']);
+  expect(environment?.KIMI_API_KEY === 'chosen-key').toBe(true);
+  expect(materialization).toMatchObject({ v: 1, kind: 'engineConfig' });
+  if (materialization?.kind !== 'engineConfig') throw new Error('Missing Codex engine configuration');
+  const { config, modelProvider } = materialization.engineConfig;
+  expect(config).toMatchObject({
+    [`model_providers.${modelProvider}`]: { base_url: 'https://kimi.example.test/v1', env_key: 'KIMI_API_KEY' },
+  });
 });
 
 // Kimi names no default model for another Agent.

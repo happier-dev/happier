@@ -273,10 +273,12 @@ describe('activate', () => {
         continuityMode: 'hot_apply',
         supportedTransitions: [
           'native_to_connected',
-          'connected_to_native',
           'connected_to_connected',
           'same_connected_group',
         ],
+        providerStateSharingRequired: {
+          supportedTransitions: ['connected_to_native'],
+        },
       },
       stateSharingDescriptor: {
         nativeHome: {

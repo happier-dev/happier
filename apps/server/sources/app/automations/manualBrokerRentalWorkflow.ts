@@ -24,8 +24,9 @@ export async function readManualBrokerRentalWorkflowInTx(tx: Tx, input: Readonly
     const stored = AccountArmedWorkflowGrantV1Schema.safeParse(trigger.automation.armedWorkflowGrant);
     if (!stored.success) return null;
     const grant = stored.data;
-    const rental = grant.issuerMode === 'private_provision_broker' ? grant.brokerRental : undefined;
-    if (!rental || grant.accountId !== accountId || grant.homeId !== homeId
+    if (grant.issuerMode !== 'private_provision_broker') return null;
+    const rental = grant.brokerRental;
+    if (!rental || !('permission' in rental) || grant.accountId !== accountId || grant.homeId !== homeId
         || grant.automationId !== workflow.automationId || grant.templateVersion !== workflow.templateVersion
         || rental.brokerId !== brokerId || rental.presetId !== presetId
         || rental.triggerId !== workflow.triggerId || rental.triggerRevision !== trigger.revision) return null;
@@ -58,7 +59,8 @@ export async function readPressedManualBrokerRentalWorkflowInTx(tx: Tx, input: R
         || !start?.workflow || start.retention.kind !== 'run' || start.retention.endsAt <= Date.now()
         || !admitted.brokerRentalAnswer || !admitted.brokerRentalEnrollment
         || admitted.brokerRentalEnrollment.signInId !== row.enrolledMachine?.signInId) return null;
-    return await readManualBrokerRentalWorkflowInTx(tx, {
+    if (admitted.creationScopeRetention?.endedAt !== undefined || !await readManualBrokerRentalWorkflowInTx(tx, {
         workflow: start.workflow, accountId, homeId, brokerId: press.brokerId, presetId: row.presetId,
-    }) ? start.workflow : null;
+    })) return { kind: 'refused' } as const;
+    return { kind: 'current', workflow: start.workflow } as const;
 }

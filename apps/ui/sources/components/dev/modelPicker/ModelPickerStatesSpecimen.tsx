@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { SessionModelPicker, type SessionModelPickerProps } from '@/components/sessions/modelPicker/SessionModelPicker';
 import { SessionModelSourceUsage } from '@/components/sessions/modelPicker/SessionModelSourceUsage';
+import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -141,7 +142,7 @@ const A2_BASE: SessionModelPickerProps = {
 };
 const A2_SONNET_KEY = JSON.stringify([CLAUDE, null, 'claude-sonnet-5-5']);
 
-/** The model pane's states: `?frame=normal|loading|refreshing|empty|pending|usage|failures|team|team-visible|inherited|a2-one|a2-many|a2-favorite`. */
+/** The model pane's states: `?frame=normal|loading|refreshing|empty|pending|reading|usage|failures|team|team-sign-in|team-visible|inherited|a2-one|a2-many|a2-favorite`. */
 function frameProps(frame: string): SessionModelPickerProps {
     const none = { ...BASE, nativeModels: [], allowAutomatic: false, canEnterCustomNativeValue: false };
     switch (frame) {
@@ -153,11 +154,25 @@ function frameProps(frame: string): SessionModelPickerProps {
             probe: { phase: 'loading' },
             projectionApproval: { artifactId: 'dev-approval', href: buildApprovalHref('dev-approval', 'dev-home') },
         };
+        // Two accounts have not sent their lists yet; what is there can be chosen meanwhile.
+        case 'reading': return { ...BASE, nativeModels: MODELS, probe: { phase: 'refreshing' }, providerGroups: PROVIDER_SOURCES.slice(0, 1),
+            providerProjectionAuthoritative: false, providerProjectionResolving: true,
+            sourceBrowse: { machineId: null, serverId: null }, pendingAccountSources: [
+                { kind: 'account', account: { service: { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }, accountId: 'research' } },
+                { kind: 'account', account: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'personal' } },
+            ] };
         case 'failures': return { ...BASE, nativeModels: MODELS, providerGroups: PROVIDER_SOURCES,
             providerProjectionAuthoritative: true, projectionFailures: SOURCE_FAILURES, retryProjection: noop,
             selected: { agentTargetKey: BASE.agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('openrouter'), modelId: 'anthropic/claude-sonnet-5' },
             probe: { phase: 'idle', onRefresh: noop } };
         case 'team': return { ...BASE, ...TEAM_PROPS, nativeModels: MODELS, probe: { phase: 'idle', onRefresh: noop } };
+        // Two other Teams keep their models until the person signs in their way; everything else stays usable.
+        case 'team-sign-in': return { ...BASE, ...TEAM_PROPS, nativeModels: MODELS, probe: { phase: 'idle', onRefresh: noop,
+            teamSignIns: [
+                { teamId: 'company', teamName: 'Company Fixture', accepted: [{ kind: 'team_connection' as const, connectionId: 'company-sso' }] },
+                { teamId: 'research', teamName: 'Research', accepted: [{ kind: 'home_method' as const, methodId: 'email_password' }] },
+            ].map(({ teamId, ...team }) => ({ teamId, ...presentTeamSignInRequired({
+                code: 'team_authentication_required', serverId: 'dev-home', teamId, ...team, navigate: noop }) })) } };
         // What a shared account means is said once under its heading, before a model is chosen: the Team sees the Session; a direct one also hands over the sign-in.
         case 'team-visible': return { ...BASE, ...TEAM_PROPS, nativeModels: MODELS, probe: { phase: 'idle', onRefresh: noop },
             teamCredentialResources: TEAM_RESOURCES.slice(0, 2).map((resource, index) => ({ ...resource, readiness: { kind: 'available' as const },

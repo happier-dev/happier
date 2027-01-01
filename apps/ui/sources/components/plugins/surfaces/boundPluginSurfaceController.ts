@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
@@ -98,7 +99,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { PluginMachineExecutionOriginStateV1, PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
-import { describePluginCollectionWriterRefusal, describePluginExecutionOriginRefusal, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { describePluginCollectionWriterRefusal, describePluginExecutionOriginRefusal, isPluginSurfaceCodeUnreachable, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { HomeMachineAvailability, HomeMachineOutage } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import { getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -118,7 +119,6 @@ import {
     type PluginSurfaceHostApiV1,
 } from './createPluginSurfaceHostApi';
 import type { CurrentUiContextAgentEdit, CurrentUiContextAgentEditOutcome, CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     createPluginSurfaceActionHostApi,
@@ -142,6 +142,7 @@ import {
 } from './openPluginConnectedAccounts';
 import { createPluginContextualResourceReadClient, type PluginSurfaceResourceReadTransport } from './pluginSurfaceResourceRead';
 import { createPluginContextualResourceWatchClient, type PluginSurfaceResourceWatchTransport } from './pluginSurfaceResourceWatch';
+import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/office-action-contract';
 import { readMountedDatabaseWorkbenchOpenableTarget, readMountedWorkspaceFileViewerLaunch, type PluginSurfaceOpenableContentBinding, type PluginSurfaceOpenableWorkspaceFile } from './pluginSurfaceOpenableContent';
 import {
     createPluginActionInputSelectionHostApiHandler,
@@ -300,6 +301,7 @@ export type BoundPluginSurfaceFacts = Readonly<{
      * a Composer Session uses its exact Session arm. Singleton mounts omit it.
      */
     resourceContext?: PluginResourceContextV1;
+    resourceIdOverrides?: ReadonlyMap<string, string>;
     /** Exact normalized daemon projection for the selected target/generation. */
     pluginProjectionById?: Readonly<Record<string, PluginProjectionEntry>> | null;
     /**
@@ -307,6 +309,8 @@ export type BoundPluginSurfaceFacts = Readonly<{
      * It carries no target selection, execution, or mount currentness authority.
      */
     pluginUiProjection?: PluginUiProjectionModel | null;
+    /** Areas declared by the admitted app page descriptor. */
+    widgetAreas?: readonly import('@happier-dev/protocol/plugins/contributions/ui/widgetAreas').PluginUiWidgetAreaDeclarationV1[];
     /**
      * Exact current raw V2 Action lookup from the mounted UI projection. It is
      * deliberately opaque here: this controller owns no Action catalog or
@@ -1008,13 +1012,18 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     });
     const opaqueOpenableContent = openableSqliteTarget ? undefined : binding?.openableContent;
     const isOpenableContentViewer = opaqueOpenableContent !== undefined;
-    const viewerMethods = new Set<PluginUiHostMethodV1>(isOpenableContentViewer
+    const viewerMethods = new Set<PluginUiHostApiRequestEnvelopeV1['method']>(isOpenableContentViewer
         ? input.facts.openableContentRequiredHostMethods?.filter(method =>
             method === 'executeAction' || method === 'downloadFile' || method === 'activeComposer'
             || method === 'readComposer' || method === 'applyComposer' || method === 'focusComposer'
             || method === 'pickWorkspaceFile' || method === 'updateEntityDragDrop' || method === 'writeClipboard'
-            || method === 'selectActionInput' || method === 'attachOpenableContentToSession')
+            || method === 'selectActionInput' || method === 'attachOpenableContentToSession' || method === 'deviceState')
         : []);
+    if (viewerMethods.has('readComposer')) {
+        // Whoever may read the message may also hear that it was sent, and stop listening.
+        viewerMethods.add('watchComposer');
+        viewerMethods.add('disposeHostResource');
+    }
     const allowsMountedHandlers = !isOpenableContentViewer
         || viewerMethods.has('activeComposer') || viewerMethods.has('readComposer')
         || viewerMethods.has('applyComposer') || viewerMethods.has('focusComposer')
@@ -1137,7 +1146,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             return { refused: presentActionExecutionFailure(failure,
                 t('artifacts.browser.proposal.actionFailed'), { pluginId: surfaceContext.pluginId }).reason };
         }
-        if (ActionApprovalRequestCreatedResultSchema.safeParse(result).success) return 'approvalRequested';
+        if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result).success) return 'approvalRequested';
         if (direction === 'undo' && agentEdit === selected) agentEdit = { ...selected, undoSettled: true };
         deliver({ action: published.action, input: published.input, result }, sessionId);
         return 'done';
@@ -1456,6 +1465,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                     serverId: daemon.serverId ?? accountLifetime.scope.serverId } } : {}),
             expectedCallerOccurrenceId: daemon?.expectedOccurrenceId ?? input.facts.occurrenceId ?? '',
             createFallbackStore: createOrdinaryResourceStore,
+            resourceIdOverrides: input.facts.resourceIdOverrides,
             get resourceDeclarationsComplete() { return readCompleteResourceDeclarations() !== undefined; },
             get resourcesById() {
                 return readResourceDeclarations() ?? EMPTY_PLUGIN_UI_PROJECTION.resourcesById;
@@ -1675,13 +1685,14 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             environmentDatabaseTarget, accountLifetime: accountLifetime ?? undefined,
             // AppShell discovery can lag a targeted mount. Carry the mount's
             // exact source into the existing Machine Action acquisition.
-            readMountedActionMachineId: occurrenceId => {
+            readMountedActionMachineId: (occurrenceId, allowPending = true) => {
                 if (!isInteractionCurrent()) return undefined;
                 // An Account renderer can borrow a Machine transport without a
                 // daemon Resource occurrence. Action acquisition binds its own occurrence.
                 const admitted = occurrenceId === undefined ? undefined : readAdmittedMachineBinding();
                 const target = occurrenceId === undefined
-                    ? isDaemonInteractionEnabled(false) ? machineApiBindings.executionTarget : readActionInputFacts().pendingMountedActionTarget
+                    ? isDaemonInteractionEnabled(false) ? machineApiBindings.executionTarget
+                        : allowPending ? readActionInputFacts().pendingMountedActionTarget : undefined
                     : admitted?.expectedOccurrenceId === occurrenceId ? admitted : undefined;
                 return target && areServerProfileIdentifiersEquivalent(target.serverId ?? homeFamilyScope.serverId, homeFamilyScope.serverId)
                     ? target.machineId : undefined;
@@ -1826,12 +1837,17 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         if (request?.method === 'executeAction') {
             // Account/local host Actions share caller custody, but Machine
             // readiness is not their lifecycle.
+            const requestedAction = readRequestedAction(request);
+            const actionFacts = readActionInputFacts();
+            if (requestedAction && actionFacts.resolveContributedAction?.(requestedAction)?.execution.target === 'client'
+                && actionFacts.daemonReachable !== true && Boolean(actionFacts.homeMachineOutage)
+                && diagnostics.some(isPluginSurfaceCodeUnreachable)) return true;
             const payload = PluginUiExecuteActionRequestV1Schema.safeParse(request.payload);
             if (payload.success && PluginInvocableActionIdSchema.safeParse(payload.data.action).success) return false;
-            // The page's own Action is not executable while its Machine cannot answer: unprojected, or a daemon Action
-            // projected unavailable. A client Action's projected refusal is its own, not the Machine's.
-            const identity = diagnostics.includes('plugin_surface_action_projection_unavailable') ? readRequestedAction(request) : null;
-            if (identity && input.facts.resolveContributedAction?.(identity)?.execution.target !== 'client') return true;
+            // The page's own Action is not executable while its Machine cannot answer: unprojected, a daemon Action
+            // projected unavailable, or an unreachable client Artifact while Home reports the Machine offline.
+            const identity = diagnostics.includes('plugin_surface_action_projection_unavailable') ? requestedAction : null;
+            if (identity && actionFacts.resolveContributedAction?.(identity)?.execution.target !== 'client') return true;
         }
         return diagnostics.includes('plugin_mounted_caller_unavailable')
             || diagnostics.includes('plugin_surface_contributed_action_unavailable')
@@ -1979,6 +1995,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 resolveContext: resolveOrdinaryResourceContext,
                 ...(binding?.readResource ? { read: binding.readResource } : {}),
                 get store() { return declaredStore?.hasDeclaredNamespace() ? declaredStore : undefined; },
+                get accountStore() { return declaredStore ?? undefined; },
                 get contextualFallbackStore() {
                     // Contextual reads belong to the existing Resource store
                     // even before scoped declarations arrive, so replacing
@@ -1998,10 +2015,15 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         });
     };
     let machineApiBindings = createMachineApiBindings();
-    const mountedWordFile = surfaceContext.pluginId === 'happier.document-previews'
-        && opaqueOpenableContent?.workspaceFile?.path.toLowerCase().endsWith('.docx')
+    const mountedOfficeFile = surfaceContext.pluginId === OFFICE_ACTION_REFS.inspect.pluginId && opaqueOpenableContent
         ? readMountedWorkspaceFileViewerLaunch({ target: input.facts.surfaceTarget, account: accountLifetime?.scope,
             file: opaqueOpenableContent.workspaceFile, allowNestedRoot: true })?.workspaceFile : undefined;
+    const readMachineActionOutage = () => {
+        const { daemonReachable, homeMachineOutage } = readActionInputFacts();
+        if (daemonReachable === true || !homeMachineOutage) return undefined;
+        return { ...homeMachineOutage,
+            code: homeMachineOutage.kind === 'offline' ? 'machine_offline' : 'machine_unreachable' };
+    };
     const hostApi = createPluginSurfaceActionHostApi({
         ...(accountLifetime ? { accountLifetime } : {}),
         ...(homeFamilyScope && accountLifetime ? { actionAccountLifetime: accountLifetime } : {}),
@@ -2031,12 +2053,15 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 ...(failure.layer === undefined ? {} : { layer: failure.layer }),
                 ...(failure.phase === undefined ? {} : { phase: failure.phase }),
                 ...(failure.retryable === undefined ? {} : { retryable: failure.retryable }),
+                ...(error.actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation: error.actionHandlerInvocation }),
                 ...(sentence ? { message: sentence } : {}) };
-            if (settledMachineRefusal && request.method === 'executeAction' && error.code === 'unavailable') {
-                const { machineId, daemonReachable, homeMachineOutage } = readActionInputFacts();
-                if (machineId && daemonReachable !== true && homeMachineOutage) {
-                    return { ...error, code: homeMachineOutage.kind === 'offline' ? 'machine_offline' : 'machine_unreachable',
-                        message: error.message ?? sentence ?? homeMachineOutage.sentence };
+            if (settledMachineRefusal && request.method === 'executeAction'
+                && (error.code === 'unavailable' || isPluginSurfaceCodeUnreachable(error.code))) {
+                const outage = readMachineActionOutage();
+                if (outage) {
+                    return { ...error, code: outage.code,
+                        message: readActionInputFacts().machineId && isPluginSurfaceCodeUnreachable(error.code)
+                            ? outage.sentence : error.message ?? sentence ?? outage.sentence };
                 }
             }
             if (request.method === 'executeAction' && notice?.addMachine && error.remediation === undefined) {
@@ -2050,6 +2075,15 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         },
         isConnectionPending: (error, request, options) => isConnectionPending(error.diagnostics, request, options),
         isMachineAvailable: () => readActionInputFacts().daemonReachable !== false,
+        readMachineActionOutage: () => {
+            const outage = readMachineActionOutage();
+            const { executionOriginSelectionKind, executionOriginRefusal, daemonConnectionFailure } = readActionInputFacts();
+            if (!outage?.machineId || executionOriginSelectionKind === 'selectionRequired' || executionOriginSelectionKind === 'conflict'
+                || daemonConnectionFailure
+                || executionOriginRefusal?.reasons.some(reason => reason !== 'offline' && reason !== 'home_unreachable'
+                    && reason !== 'daemon_unavailable')) return undefined;
+            return { code: outage.code, message: outage.sentence };
+        },
         isContributedActionAvailable: isDaemonInteractionEnabled,
         isCurrent,
         resourceLifetimeSignal: mountLifetime.signal,
@@ -2067,7 +2101,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             : {}),
         ...(clientAction ? { clientAction } : {}),
         ...(opaqueOpenableContent ? { openableContent: opaqueOpenableContent, viewerMethods } : {}),
-        ...(mountedWordFile ? { mountedWordFile } : {}),
+        ...(mountedOfficeFile ? { mountedOfficeFile } : {}),
         ...(binding?.openSurface ? { openSurface: binding.openSurface } : {}),
         ...(binding?.resourceNavigation ? { resourceNavigation: binding.resourceNavigation } : {}),
         readMountedHostApiHandlers: () => ({ ...readHostApiMountedHandlers(),
@@ -2325,11 +2359,10 @@ export function useBoundPluginSurfaceController(input: Readonly<{
         current: currentMachineAuthority, origin: facts.executionOrigin, admitted: false, key: { authority: currentMachineAuthority },
     });
     const committedMachineAuthority = machineAuthorityLifetime.current;
-    // The Account renderer can keep its document while Administration
-    // revalidates the same Machine source. Live transport still consumes the
-    // current facts in updateMountedBindings.
+    // An Account renderer keeps its document while the same Machine supply
+    // is absent or republishes. updateMountedBindings owns its exact live occurrence.
     const retainsMachinePresentation = facts.accountExecutionOrigin && committedMachineAuthority.admitted
-        && isMachineSupplyOutOfReach(facts, committedMachineAuthority.origin);
+        && isSameMachineSupply(facts, committedMachineAuthority.origin);
     // Initial binding delivery keeps the same controller. A changed or
     // removed admitted source retires it only when that render commits.
     const renderedMachineAuthority = committedMachineAuthority.current === currentMachineAuthority || retainsMachinePresentation
@@ -2442,10 +2475,12 @@ export function useBoundPluginSurfaceController(input: Readonly<{
             facts.accountExecutionOrigin ? null : facts.resourceCapability?.readable,
             facts.accountExecutionOrigin ? null : facts.resourceCapability?.dynamic,
             facts.accountLifetime,
+            facts.resourceIdOverrides,
             facts.parentLifetime,
             facts.isHostCurrent,
             facts.mountInstanceKey,
             actionInputSelectionFactsKey,
+            facts.widgetAreas ? stableJsonStringify(facts.widgetAreas) : null,
             readActionInputFacts,
             hasContributedActionResolver,
             resolveContributedAction,

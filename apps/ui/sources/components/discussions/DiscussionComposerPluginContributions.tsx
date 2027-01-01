@@ -33,7 +33,9 @@ type Slots = Readonly<{
     statusRegions: ComposerScopePluginPresentation['statusRegions'];
     suggestReferences(query: string, signal: AbortSignal): Promise<AutocompleteSuggestion[]>;
 }>;
-type Contributor = Readonly<{ id: string; pluginId: string }>;
+type Contributor = Readonly<{ id: string; pluginId: string;
+    /** It offers a control or region, so its selected Machine's Composer sections are read; references wait for a query. */
+    presents: boolean }>;
 type PresentationSlots = Readonly<{
     contributor: Contributor;
     composerKey: string;
@@ -75,18 +77,30 @@ export function DiscussionComposerPluginContributions(props: Omit<SharedProps, '
             return next;
         });
     }, []);
-    const contributors = React.useMemo(() => {
+    // Mounting a contributor is what demands its Machine selection, and that selection can withdraw the very
+    // row that mounted it. The presented Composer keeps the demand through the withdrawal: releasing it would
+    // drop the selection, bring the row back and mount it again without end.
+    const heldRef = React.useRef<Readonly<{ lifetime: ServerAccountScopeLifetime; byPlugin: ReadonlyMap<string, Contributor> }> | null>(null);
+    const { contributors, mountedContributors } = React.useMemo(() => {
         const byPlugin = new Map<string, Contributor>();
+        const held = heldRef.current?.lifetime === props.lifetime ? heldRef.current.byPlugin : null;
         if (projection && presented) {
             for (const entry of [...Object.values(projection.composerControlsById), ...Object.values(projection.composerRegionsById),
                 ...Object.values(projection.composerReferencesById)]) {
                 if ('scopes' in entry.definition && entry.definition.scopes && !entry.definition.scopes.includes('discussion')) continue;
                 if (byPlugin.has(entry.identity.pluginId)) continue;
-                byPlugin.set(entry.identity.pluginId, { id: entry.id, pluginId: entry.identity.pluginId });
+                const { pluginId } = entry.identity;
+                const presents = Boolean(projection.composerControlsById[entry.id] ?? projection.composerRegionsById[entry.id]);
+                const previous = held?.get(pluginId);
+                byPlugin.set(pluginId, previous?.id === entry.id && previous.presents === presents ? previous : { id: entry.id, pluginId, presents });
             }
         }
-        return [...byPlugin.values()].sort((left, right) => left.pluginId.localeCompare(right.pluginId));
-    }, [presented, projection]);
+        return { contributors: [...byPlugin.values()].sort((left, right) => left.pluginId.localeCompare(right.pluginId)),
+            mountedContributors: new Map([...held ?? [], ...byPlugin]) };
+    }, [presented, projection, props.lifetime]);
+    React.useLayoutEffect(() => {
+        heldRef.current = { lifetime: props.lifetime, byPlugin: mountedContributors };
+    }, [mountedContributors, props.lifetime]);
     const composerKey = props.composer ? composerRefV1Key(props.composer) : null;
     const admittedSlots = React.useMemo(() => contributors.flatMap(contributor => {
         const value = slots.get(contributor.pluginId);
@@ -122,7 +136,7 @@ export function DiscussionComposerPluginContributions(props: Omit<SharedProps, '
     return <>
         {declarationTargets.map(target => <DiscussionComposerDeclarationDemand key={JSON.stringify([target.serverIdentityId, target.machineId])}
             target={target} lifetime={props.lifetime} />)}
-        {projection && props.composer ? contributors.map(contributor => <ContributorSlots key={contributor.pluginId}
+        {projection && props.composer ? [...mountedContributors.values()].map(contributor => <ContributorSlots key={contributor.pluginId}
             composer={props.composer!} lifetime={props.lifetime} enabled={presented}
             projection={projection} contributor={contributor} onPresentation={publish} />) : null}
         {render()}
@@ -153,7 +167,9 @@ const ContributorSlots = React.memo(function ContributorSlots(props: SharedProps
     const presentationEntry = props.projection.composerControlsById[contributor.id] ?? props.projection.composerRegionsById[contributor.id];
     const entry = presentationEntry ?? props.projection.composerReferencesById[contributor.id];
     const origin = usePluginSurfaceExecutionOrigin({ pluginId: contributor.pluginId, entry,
-        projection: props.projection, enabled: props.enabled, includeMachineCandidates: false });
+        projection: props.projection, enabled: props.enabled, includeMachineCandidates: false,
+        // The selected Machine answers for its own controls even while it offers no row yet.
+        sections: contributor.presents ? PLUGIN_COMPOSER_PROJECTION_SECTIONS : undefined });
     const supply = origin.selectedSupply;
     const enabled = props.enabled && props.lifetime.isCurrent() && origin.selection.canExecute;
     const daemon = useDaemonMergedProjectionInputs({ machineId: supply?.machineId ?? null,

@@ -468,7 +468,11 @@ describe('a person’s Plan & usage', () => {
 
   it('reads unverified provider facts as unverified, never as no payer', async () => {
     const home = await addHome({
-      person: { ...polarPerson(), providerFactsVerified: false },
+      person: {
+        ...polarPerson(),
+        effective: { planId: 'pro', source: 'polar', endsAt: Date.now() + 30 * 86_400_000 },
+        providerFactsVerified: false,
+      },
     });
 
     const screen = await renderWithBilling(home);
@@ -476,8 +480,8 @@ describe('a person’s Plan & usage', () => {
     const subtitle = screen.tree.root.findByProps({
       testID: 'home-billing-person-plan',
     }).props.subtitle as string;
-    expect(subtitle).toContain(t('homeGovernance.billing.person.unverified'));
-    expect(subtitle).not.toContain(t('homeGovernance.billing.person.noPayer'));
+    // The date may be a renewal, so the line names no end.
+    expect(subtitle).toBe(t('homeGovernance.billing.person.unverified'));
     for (const testID of ['home-billing-person-set-plan', 'home-billing-person-cancel']) {
       expect(screen.tree.root.findByProps({ testID }).props.disabled).toBe(true);
     }
@@ -717,6 +721,62 @@ describe('the billing sheets', () => {
     expect(cancelRequests().map(request => request.input)).toEqual([
       { accountId: 'ada', target: 'polar', timing: 'now', refundLastOrder: true, retryRefundForSubscriptionId: 'sub-ended' },
     ]);
+  });
+
+  it('explains why a normally ended plan cannot be refunded here and clears the offer after refresh', async () => {
+    const person = freePerson();
+    const home = await addHome({ person: { ...person, polarRefundRetrySubscriptionId: 'sub-ended' } });
+    harness.answer(home, CANCEL_PATH, {
+      select: () => {
+        harness.answer(home, PERSON_PATH, { body: person });
+        return { body: {
+          kind: 'polar', subscriptionId: 'sub-ended', providerRecoveryNeeded: false,
+          refund: { status: 'refused', reason: 'ended_normally' },
+        } };
+      },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(screen, 'home-billing-person-refund-retry', 'home-billing-cancel-body');
+    await pressPrimary(screen);
+
+    await waitForHomeGovernance(() => {
+      expect(hasTestId(screen, 'home-billing-cancel-done')).toBe(true);
+      expect(JSON.stringify(screen.tree.toJSON())).toContain(
+        t('homeGovernance.billing.sheets.refundRefused', {
+          reason: t('homeGovernance.billing.sheets.refundReasonEndedNormally'),
+        }),
+      );
+      expect(hasTestId(screen, 'home-billing-person-refund-retry')).toBe(false);
+    });
+  });
+
+  it('retries a refund for the subscription that ended, not for the plan they have today', async () => {
+    const home = await addHome({ person: { ...polarPerson(), polarRefundRetrySubscriptionId: 'sub-ended' } });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(screen, 'home-billing-person-refund-retry', 'home-billing-cancel-body');
+    const texts = screen.tree.root.findByProps({ testID: 'home-billing-sheet-who' })
+      .findAll((node) => typeof node.props.children === 'string').map((node) => String(node.props.children));
+    expect(texts).toContain(t('homeGovernance.billing.sheets.cancelledTitle'));
+    expect(texts.join(' ')).not.toContain('Pro');
+  });
+
+  it.each([
+    { renews: true, says: 'renews', hides: 'ends' },
+    { renews: false, says: 'ends', hides: 'renews' },
+  ])('says only that a plan $says at the end of its period', async ({ renews, says, hides }) => {
+    const person = polarPerson();
+    const endsAt = Date.now() + 30 * 86_400_000;
+    const home = await addHome({ person: {
+      ...person, effective: { ...person.effective, endsAt },
+      providerPlans: [{ ...person.providerPlans[0], endsAt, renews }],
+    } });
+    const screen = await renderWithBilling(home);
+
+    const facts = String(screen.tree.root.findByProps({ testID: 'home-billing-person-plan' }).props.subtitle);
+    expect(facts).toContain(`homeGovernance.billing.person.${says}(`);
+    expect(facts).not.toContain(`homeGovernance.billing.person.${hides}(`);
   });
 
   it.each(['grant-plus', undefined])('shows and ends the Home grant a Polar plan outranks (J08, ID %s)', async (grantId) => {

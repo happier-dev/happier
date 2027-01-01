@@ -30,7 +30,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { describeBrowserAction, readBrowserCallOutcome, type BrowserCallOutcome } from './browserActionPhrase';
+import { describeBrowserCall, readBrowserCallOutcome, type BrowserCallOutcome } from './browserActionPhrase';
 import {
     resolveTranscriptBrowserActionReference,
     type TranscriptBrowserActionReference,
@@ -114,6 +114,7 @@ export const BrowserActionResultReference = React.memo(function BrowserActionRes
         <MountedBrowserActionReference
             reference={reference}
             outcome={outcome}
+            line={props.tool ? describeBrowserCall(reference, props.tool, props.approvalRequests) : null}
             sessionId={props.sessionId ?? null}
             serverId={props.serverId ?? null}
             mediaPreviewEnabled={props.mediaPreviewEnabled === true}
@@ -124,6 +125,7 @@ export const BrowserActionResultReference = React.memo(function BrowserActionRes
 function MountedBrowserActionReference(props: Readonly<{
     reference: TranscriptBrowserActionReference;
     outcome: BrowserCallOutcome | null;
+    line: string | null;
     sessionId: string | null;
     serverId: string | null;
     mediaPreviewEnabled: boolean;
@@ -156,9 +158,9 @@ function MountedBrowserActionReference(props: Readonly<{
 
     return (
         <View style={stylesheet.root} testID={testID}>
-            {props.outcome !== null ? <View style={stylesheet.line}>
+            {props.line !== null ? <View style={stylesheet.line}>
                 <Icon name={iconForVerb(reference.verb)} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
-                <Text style={stylesheet.action} numberOfLines={1} testID={`${testID}-label`}>{describeBrowserAction(reference, props.outcome)}</Text>
+                <Text style={stylesheet.action} numberOfLines={1} testID={`${testID}-label`}>{props.line}</Text>
                 {showPage ? <Text style={stylesheet.page} numberOfLines={1}>{`· ${reference.pageLabel}`}</Text> : null}
             </View> : null}
             {reference.cleanupFailure ? <Text style={stylesheet.action}>

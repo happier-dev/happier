@@ -9,6 +9,8 @@ import { MAX_IDLE_COMPACTION_CACHE_WINDOW_MS } from './idleCompactionPreferences
 export { MAX_IDLE_COMPACTION_CACHE_WINDOW_MS, resolveIdleCompactionPreference, type IdleCompactionPreference } from './idleCompactionPreferences.js';
 import { backfillClaudeUnifiedTerminalResponseLocations } from '../../agents/claude/settingsPolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
+import { DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1, USAGE_LIMIT_RECOVERY_SETTINGS_V1_ACCOUNT_KEY, UsageLimitRecoverySettingsV1Schema } from './usageLimitRecoverySettingsV1.js';
+export { DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1, UsageLimitRecoverySettingsV1Schema, type UsageLimitRecoverySettingsV1 } from './usageLimitRecoverySettingsV1.js';
 import { normalizeScmBackendQualifiedId } from '../../scm/backendIdentity.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { z as classicZ } from '../../zodRuntimePolicy.js';
@@ -260,28 +262,6 @@ const CURRENT_DEFAULT_SESSION_AGENT_DISABLED_ACTION_IDS_V1 = Object.freeze([
 const CURRENT_DEFAULT_SESSION_AGENT_DISABLED_ACTION_ID_SET_V1 = new Set<string>(
   CURRENT_DEFAULT_SESSION_AGENT_DISABLED_ACTION_IDS_V1,
 );
-export const UsageLimitRecoverySettingsV1Schema = lazyZodSchema(() => classicZ.catch(z.strictObject({
-    v: z._default(z.literal(1), 1),
-    mode: z._default(z.enum(['ask', 'auto_wait']), 'ask'),
-    promptMode: z._default(z.literal('standard'), 'standard'),
-    resumePromptMode: z._default(z.enum(['standard', 'off', 'custom']), 'standard'),
-    /**
-     * Account-level custom resume prompt text; only meaningful when
-     * `resumePromptMode === 'custom'`. Empty/missing text fails safe to the
-     * standard prompt (never silently off).
-     */
-    customResumePrompt: z.optional(z.string().check(z.trim())),
-}), {
-    v: 1,
-    mode: 'ask',
-    promptMode: 'standard',
-    resumePromptMode: 'standard',
-}));
-
-export type UsageLimitRecoverySettingsV1 = z.infer<typeof UsageLimitRecoverySettingsV1Schema>;
-
-export const DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1: UsageLimitRecoverySettingsV1 = UsageLimitRecoverySettingsV1Schema.parse({});
-
 export const SESSION_PENDING_QUEUE_DRAIN_MODES = ['one_at_a_time', 'drain_all'] as const;
 export const DEFAULT_SESSION_PENDING_QUEUE_DRAIN_MODE = 'one_at_a_time' as const;
 export const SESSION_LIST_BACKGROUND_WORK_ATTENTION_MODE_VALUES = ['keepWorking', 'keepWorkingUnread', 'showUnread'] as const;
@@ -2393,7 +2373,7 @@ const ACCOUNT_SETTING_CANDIDATES = {
         identityScope: 'person',
         serializeCurrentProperties: buildPeerMediationPreferencesSummaryProperties,
     }),
-    usageLimitRecoverySettingsV1: withAccountSettingAnalytics(accountCatalogDefinition(z._default(UsageLimitRecoverySettingsV1Schema, DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1), DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1, { semanticDomain: 'usage recovery', classification: 'policy', maximumSerializedValueBytes: 8 * 1024 }), {
+    [USAGE_LIMIT_RECOVERY_SETTINGS_V1_ACCOUNT_KEY]: withAccountSettingAnalytics(accountCatalogDefinition(z._default(UsageLimitRecoverySettingsV1Schema, DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1), DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1, { semanticDomain: 'usage recovery', classification: 'policy', maximumSerializedValueBytes: 8 * 1024 }), {
         trackCurrentState: true,
         trackChanges: true,
         valueKind: 'enum',
@@ -2434,8 +2414,13 @@ const ACCOUNT_SETTING_CANDIDATES = {
     sessionAgentStartAllowListsV1: accountCatalogDefinition(z._default(SessionAgentStartAllowListsV1Schema, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1), DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, { semanticDomain: 'agent start allow-lists', classification: 'policy', maximumSerializedValueBytes: 8 * 1024, recoverMalformed: false, mutationSchema: SessionAgentStartAllowListsV1StrictSchema }),
     approvalReviewerEnabled: accountCatalogDefinition(z.catch(z._default(z.boolean(), false), false), false, { semanticDomain: 'approval reviewer', classification: 'policy', maximumSerializedValueBytes: 64 }),
     automaticFixRounds: accountPreference(LEVELED_SETTINGS_V1.automaticFixRounds.schema, LEVELED_SETTINGS_V1.automaticFixRounds.defaultValue, 'automatic fix rounds'),
+    coordinationBigWork: accountPreference(LEVELED_SETTINGS_V1.coordinationBigWork.schema, LEVELED_SETTINGS_V1.coordinationBigWork.defaultValue, 'how big work starts'),
+    coordinationSaveAsTasks: accountPreference(LEVELED_SETTINGS_V1.coordinationSaveAsTasks.schema, LEVELED_SETTINGS_V1.coordinationSaveAsTasks.defaultValue, 'when work is saved as Tasks'),
     coordinationAutonomousCheckIn: accountPreference(LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.schema, LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.defaultValue, 'autonomous exchange check-in'),
+    coordinationWorkAtOnce: accountPreference(LEVELED_SETTINGS_V1.coordinationWorkAtOnce.schema, LEVELED_SETTINGS_V1.coordinationWorkAtOnce.defaultValue, 'limit on how many agents work at once'),
     coordinationHelperQuietReport: accountPreference(LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema, LEVELED_SETTINGS_V1.coordinationHelperQuietReport.defaultValue, 'report about a quiet helper'),
+    sessionMessageCollect: accountPreference(LEVELED_SETTINGS_V1.sessionMessageCollect.schema, LEVELED_SETTINGS_V1.sessionMessageCollect.defaultValue, 'receiving session message collection'),
+    usageLimitRecoveryPreference: accountPreference(LEVELED_SETTINGS_V1.usageLimitRecoveryPreference.schema, LEVELED_SETTINGS_V1.usageLimitRecoveryPreference.defaultValue, 'usage recovery'),
     coordinationCoordinatorRoleId: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.defaultValue, 'new coordinator role'),
     coordinationCoordinatorKeep: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorKeep.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorKeep.defaultValue, 'new coordinator placement'),
     coordinationCoordinatorSuggestProjectRule: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestProjectRule.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestProjectRule.defaultValue, 'new coordinator project rule suggestion'),

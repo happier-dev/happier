@@ -1,3 +1,5 @@
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -85,7 +87,7 @@ function opaqueTeamPreset(id: string, homeId: string, revision: number, name: st
     return createDelegatedManagedPresetFixture({ preset: {
         id, homeId, revision, name, owner: { kind: 'team', teamId: 'team' }, launch, controller,
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-    }, custodianAccountId: 'company', installationPublicKey: 'BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY', descriptor: {
+    }, custodianAccountId: 'company', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(6)).publicKey, 'base64url'), descriptor: {
         id: 'native', title: 'Compute', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
         launchSchema: { type: 'object', properties: {}, additionalProperties: false },
         resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
@@ -972,7 +974,7 @@ describe('ordinary managed creation continuation', () => {
         const preset = createDelegatedManagedPresetFixture({ preset: {
             id: 'team-preset', homeId, revision: 1, name: 'Team sandbox', owner: { kind: 'team', teamId: 'team' },
             launch, controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-        }, custodianAccountId: 'company', installationPublicKey: 'BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY', descriptor: {
+        }, custodianAccountId: 'company', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(6)).publicKey, 'base64url'), descriptor: {
             id: 'native', title: 'Compute', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
             launchSchema: { type: 'object', properties: {}, additionalProperties: false },
             resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
@@ -1028,7 +1030,7 @@ describe('ordinary managed creation continuation', () => {
         const preset = createDelegatedManagedPresetFixture({ preset: {
             id: 'team-preset', homeId, revision: 1, name: 'Team sandbox', owner: { kind: 'team', teamId: 'team' },
             launch, controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-        }, custodianAccountId: 'company', installationPublicKey: 'BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY', descriptor: {
+        }, custodianAccountId: 'company', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(6)).publicKey, 'base64url'), descriptor: {
             id: 'native', title: 'Compute', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
             launchSchema: { type: 'object', properties: {}, additionalProperties: false },
             resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
@@ -1158,7 +1160,7 @@ describe('ordinary managed creation continuation', () => {
             const exactPreset = createDelegatedManagedPresetFixture({ preset: { id: 'pool-preset', homeId, revision: 1,
                 name: 'Pool sandbox', owner: { kind: 'team', teamId: 'team' }, launch, controller,
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }, custodianAccountId: 'company',
-                installationPublicKey: encodeBase64(decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url'),
+                installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey(),
                 descriptor: { id: 'native', title: 'Compute', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
                     launchSchema: { type: 'object', properties: {}, additionalProperties: false },
                     resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'],
@@ -1250,8 +1252,7 @@ describe('ordinary managed creation continuation', () => {
             const selection = { kind: 'preset' as const, homeId, id: 'team-preset', revision: 1 };
             const selected = { ...draft, selection, receipt: { ...draft.receipt, preset: { id: selection.id, revision: 1, name: 'Team sandbox' } } };
             const machine: ManagedMachineFullV1 = { ...baseMachine, homeId, custodianAccountId: 'company', enrollmentAccountId: 'account',
-                controllerAccess: { custodian: { accountId: 'company' }, installationPublicKey: encodeBase64(
-                    decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url') } };
+                controllerAccess: { custodian: { accountId: 'company' }, installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() } };
             const operation = { version: 1, operationId: 'install', revision: 1, actionId: 'machines.managed.acquire', state: 'running',
                 scope: { accountId: 'account', machineId: controller.machineId }, title: 'Create Team sandbox', createdAt: 1, startedAt: 2,
                 cancellation: 'supported', domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller,

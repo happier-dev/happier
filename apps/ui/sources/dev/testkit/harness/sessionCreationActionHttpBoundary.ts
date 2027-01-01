@@ -1,10 +1,12 @@
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { createAccountRoleActionExecutorV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import type { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createUiActionAutomationPortV1 } from '@/sync/ops/actions/actionAutomations';
 import { createUiProfileActionExecuteV1 } from '@/sync/ops/actions/profileActionDeps';
 import { createUiSessionSpawnNewDirectoryApprovalPreflight } from '@/sync/ops/actions/sessionSpawnNewAction';
+import { createUiAccountRoleSourceReader, readUiAccountRoleOverrides } from '@/sync/ops/roles/roleSources';
 import { createActionExecutorBoundaryFixture } from '../fixtures/actionExecutorBoundary';
 import { createExternalActionAccountHttpBoundary } from './externalActionAccountHttpBoundary';
 
@@ -38,6 +40,11 @@ export async function createSessionCreationActionHttpBoundary(params: Readonly<{
         ...(params.readPersonSessionCrewStart ? { readPersonSessionCrewStart: params.readPersonSessionCrewStart } : {}),
         actionAutomations: createUiActionAutomationPortV1(account),
         profileActionExecute: createUiProfileActionExecuteV1(account),
+        roleActionExecute: createAccountRoleActionExecutorV1({
+            readRoleSources: createUiAccountRoleSourceReader(account),
+            readSettingsOverrides: signal => readUiAccountRoleOverrides(account, signal),
+            generateId: () => crypto.randomUUID(),
+        }),
         sessionSpawnNewDirectoryApprovalPreflight: createUiSessionSpawnNewDirectoryApprovalPreflight(account),
         sessionSpawnNew: params.sessionSpawnNew,
     }));

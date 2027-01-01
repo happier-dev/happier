@@ -1,6 +1,6 @@
 import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { EphemeralUpdate, UpdateBody } from '@happier-dev/protocol/updates';
-import type { SessionMessageV1, SessionMessagesPageV1 } from '@happier-dev/protocol';
+import type { SessionMessagePageRowV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { openSessionStateValue, openSessionStoredContent, type OpenSessionStoredContentResult, type SessionStoredContentContext } from '../content/sessionStoredContent.js';
 import { drainSessionMessagesAfter } from '../messages/drainSessionMessagesAfter.js';
 import { repairSessionMessagesTargets, type SessionMessageRepairTarget } from '../messages/repairSessionMessagesTargets.js';
@@ -46,7 +46,7 @@ const IGNORED_EPHEMERAL_TYPES: ReadonlySet<string> = new Set([
   'team-credential-usage-changed',
 ]);
 
-export type OpenedSessionMessage = Readonly<SessionMessageV1 & { opened: OpenSessionStoredContentResult }>;
+export type OpenedSessionMessage = Readonly<SessionMessagePageRowV1 & { opened: OpenSessionStoredContentResult }>;
 export type SessionUpdateBody = Extract<UpdateBody, { t: 'update-session' }>;
 export type TranscriptStreamSegmentEphemeralMessage = Extract<EphemeralUpdate, { type: 'transcript-stream-segment' }>;
 export type TranscriptStreamSegmentDeltaEphemeralMessage = Extract<EphemeralUpdate, { type: 'transcript-stream-segment-delta' }>;
@@ -76,7 +76,7 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
   let processing = false;
   let gapTarget: number | null = null;
   const controller = new AbortController();
-  const messages = new Map<number, SessionMessageV1>();
+  const messages = new Map<number, SessionMessagePageRowV1>();
   const pendingMessageSeqHeap: number[] = [];
   const pushPendingMessageSeq = (seq: number) => {
     let i = pendingMessageSeqHeap.length;
@@ -114,11 +114,11 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
     }
     return top;
   };
-  const revisionHeap: Array<{ seq: number; order: number; message: SessionMessageV1 }> = [];
+  const revisionHeap: Array<{ seq: number; order: number; message: SessionMessagePageRowV1 }> = [];
   let nextRevisionOrder = 0;
   const revisionBefore = (a: { seq: number; order: number }, b: { seq: number; order: number }) =>
     a.seq < b.seq || (a.seq === b.seq && a.order < b.order);
-  const pushRevision = (message: SessionMessageV1) => {
+  const pushRevision = (message: SessionMessagePageRowV1) => {
     let i = revisionHeap.length;
     revisionHeap.push({ seq: message.seq, order: nextRevisionOrder++, message });
     while (i > 0) {
@@ -130,7 +130,7 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
       i = parent;
     }
   };
-  const popRevision = (): SessionMessageV1 | undefined => {
+  const popRevision = (): SessionMessagePageRowV1 | undefined => {
     const len = revisionHeap.length;
     if (len === 0) return undefined;
     const top = revisionHeap[0]!.message;
@@ -176,7 +176,7 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
     stop();
     params.onError(error);
   };
-  const opened = async (message: SessionMessageV1): Promise<OpenedSessionMessage> => ({ ...message, opened: await openSessionStoredContent(params.content, message.content) });
+  const opened = async (message: SessionMessagePageRowV1): Promise<OpenedSessionMessage> => ({ ...message, opened: await openSessionStoredContent(params.content, message.content) });
   const emit = (event: FollowedSessionEvent) => { if (alive && !params.signal.aborted) params.onEvent(event); };
 
   const pump = async () => {

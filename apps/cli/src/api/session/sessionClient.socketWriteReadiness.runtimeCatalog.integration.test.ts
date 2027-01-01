@@ -905,7 +905,7 @@ describe('ApiSessionClient socket write readiness', () => {
     const settings = notificationSettingsFixture({});
     setActiveAccountSettingsSnapshot({ source: 'network', settings, ...notificationCatalogFixture(settings), settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: runWithServerHttpBaseUrl(serverUrl, () => resolveAccountSettingsScopeKey({ token, encryption: null })) });
+      scopeKey: runWithServerHttpBaseUrl(serverUrl, () => resolveAccountSettingsScopeKey({ token })) });
     daemonPost.mockImplementation(async (path) => { if (path === '/session-activity-changed') throw new Error('daemon unavailable'); return { ok: true }; });
     const activity = createSessionRuntimeActivityHomeStub({ machineId: 'machine-1' });
     const transcript = createSessionTranscriptHomeStub();
@@ -1015,11 +1015,11 @@ describe('ApiSessionClient socket write readiness', () => {
       topics: { ready: true, permissionRequest: true, userActionRequest: true } }] });
     setActiveAccountSettingsSnapshot({ source: 'network', settings, ...notificationCatalogFixture(settings), settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: runWithServerHttpBaseUrl(serverUrl, () => resolveAccountSettingsScopeKey({ token, encryption: null })) });
+      scopeKey: runWithServerHttpBaseUrl(serverUrl, () => resolveAccountSettingsScopeKey({ token })) });
     if (disposition === 'missing_settings') clearActiveAccountSettingsSnapshot();
     if (disposition === 'wrong_account') setActiveAccountSettingsSnapshot({ source: 'network', settings,
       ...notificationCatalogFixture(settings), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKey({ token: 'unrelated-account', encryption: null }) });
+      scopeKey: resolveAccountSettingsScopeKey({ token: 'unrelated-account' }) });
     let publisherCurrent = true;
     let publisherAuthorityChecks = 0;
     daemonPost.mockImplementation(async (_path, body) => {

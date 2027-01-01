@@ -31,7 +31,7 @@ import {
   type PluginJsonValueV2,
   type PluginLocalizedStringV2,
 } from '../publicTypes.js';
-import { PluginSettingFieldIdV2Schema } from '../settings.js';
+import { PluginSettingFieldIdV2Schema, PluginSettingLevelsV1Schema, PluginSettingsScopeV1Schema } from '../settings.js';
 import {
   MAX_PLUGIN_DECLARATIVE_METADATA_ENTRIES_V2,
   PluginDeclarativeActionVariantV2Schema,
@@ -123,12 +123,14 @@ export type PluginDeclarativeProjectedSettingsFieldV1 = Readonly<{
     title: string;
     description?: string;
     target: Readonly<{ kind: 'plugin' }> | Readonly<{ kind: 'agent'; agent: { pluginId: string; localId: string } }>;
-    scope: 'account' | 'daemon';
+    scope: z.infer<typeof PluginSettingsScopeV1Schema>;
     schema: PluginJsonSchemaV2;
     readOnly?: boolean;
     /** The secret/default cross-constraint is enforced by the schema's superRefine. */
     secret?: boolean;
     default?: PluginJsonValueV2;
+    levels?: z.infer<typeof PluginSettingLevelsV1Schema>;
+    options?: readonly Readonly<{ value: PluginJsonValueV2; title: string; description?: string }>[];
   }>;
 }>;
 
@@ -144,11 +146,17 @@ export const PluginDeclarativeProjectedSettingsFieldV1Schema = lazyZodSchema(() 
       z.strictObject({ kind: z.literal('plugin') }),
       z.strictObject({ kind: z.literal('agent'), agent: PluginContributionIdentityV1ZodSchema }),
     ]),
-    scope: z.enum(['account', 'daemon']),
+    scope: PluginSettingsScopeV1Schema,
     schema: PluginJsonSchemaV2Schema,
     readOnly: z.optional(z.boolean()),
     secret: z.optional(z.boolean()),
     default: z.optional(PluginJsonValueV2Schema),
+    levels: z.optional(PluginSettingLevelsV1Schema),
+    options: z.optional(z.readonly(z.array(z.readonly(z.strictObject({
+      value: PluginJsonValueV2Schema,
+      title: z.string().check(z.trim(), z.minLength(1)),
+      description: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    }))))),
   }).check(z.superRefine((value, context) => {
     if (value.secret === true && value.default !== undefined) {
       context.addIssue({
@@ -156,6 +164,12 @@ export const PluginDeclarativeProjectedSettingsFieldV1Schema = lazyZodSchema(() 
         path: ['default'],
         message: 'A secret setting descriptor cannot declare a default value.',
       });
+    }
+    if (value.levels && (value.secret || value.scope !== 'account')) {
+      context.addIssue({ code: 'custom', path: ['levels'], message: 'Work levels require a non-secret Account setting.' });
+    }
+    if (value.options && !value.levels) {
+      context.addIssue({ code: 'custom', path: ['options'], message: 'Projected options require work levels.' });
     }
   })),
 }));

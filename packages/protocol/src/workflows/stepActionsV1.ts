@@ -1,5 +1,3 @@
-import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '../actions/actionIds.js';
-import type { WorkflowActionFieldBindingV1 } from './workflowActionFieldBindingV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
@@ -19,7 +17,12 @@ export {
 } from './commandOutputV1.js';
 
 import { WorkflowMachineCommandInputV1Schema } from './workflowMachineCommandInputV1.js';
-export { WorkflowMachineCommandInputV1Schema };
+export {
+  isWorkflowActionLiteralFieldV1,
+  readEmptyOptionalWorkflowCommandInputV1,
+  readWorkflowShellCommandInputV1,
+  WorkflowMachineCommandInputV1Schema,
+} from './workflowMachineCommandInputV1.js';
 
 export { WORKFLOW_EFFECT_ACTION_IDS_V1, type WorkflowEffectActionIdV1 } from './workflowEffectActionIdsV1.js';
 
@@ -48,29 +51,6 @@ function readWorkflowCodeStepCommandInputV1(input: unknown): unknown {
   const review = WorkflowCodeStepReviewV1Schema.safeParse(parsed.data.stdin);
   return review.success ? { workflow: review.data.runId, step: review.data.step, code: review.data.code } : input;
 }
-/** Shell commands are authored literally or selected as one admitted Run input. */
-export function isWorkflowActionLiteralFieldV1(actionId: string, field: string): boolean {
-  return actionId === MACHINES_COMMAND_RUN_ACTION_ID_V1 && field === 'command'
-    || actionId === 'machines.services.exec' && field === 'argv';
-}
-
-export function readWorkflowShellCommandInputV1(
-  actionId: string, field: string, binding: WorkflowActionFieldBindingV1 | undefined,
-): string | undefined {
-  if (actionId === MACHINES_COMMAND_RUN_ACTION_ID_V1 && field === 'command'
-    && binding?.kind === 'input' && !binding.path?.length) return binding.name;
-}
-
-export function readEmptyOptionalWorkflowCommandInputV1(
-  leaf: { actionId: string; input: Readonly<Record<string, WorkflowActionFieldBindingV1>> },
-  definition: { inputs: readonly { name: string; required: boolean }[] },
-  values: Readonly<Record<string, unknown>>,
-): string | undefined {
-  const name = readWorkflowShellCommandInputV1(leaf.actionId, 'command', leaf.input.command);
-  if (name && (values[name] === '' || values[name] === undefined)
-    && definition.inputs.some(field => field.name === name && !field.required)) return name;
-}
-
 export const WorkflowEffectActionInputSchemasV1 = {
   [WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1]: lazyZodSchema(() => WorkflowExperimentInputV1Schema),
   'workflow.discussion.round.project': lazyZodSchema(() => WorkflowDiscussionRoundProjectInputV1Schema),
@@ -93,6 +73,7 @@ const MACHINE_COMMAND_INPUT_FIELDS = [
 export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
   {
     id: WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1, returnsContent: 'none', approval: { result: 'none' },
+    workflowRunEditableLiteralInputs: ['note', 'updates'],
     title: 'Evaluate experiment readings', description: 'Read admitted experiment rules and compare retained readings.',
     safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
     surfaces: { ui: false, voice: false, agent: false, mcp: false, cli: false, rpc: false },

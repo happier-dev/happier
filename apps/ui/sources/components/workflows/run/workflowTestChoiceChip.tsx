@@ -54,6 +54,7 @@ export function createWorkflowTestChoiceChip(params: Readonly<{
                 : t('workflows.start.tests.chosen', { chosen, total });
     const option = (id: string, name: string, onSelect: () => void, more?: Partial<SelectionListOption>): SelectionListOption =>
         ({ id, testID: `${params.testID}:${id}`, label: name, disabled: params.locked, onSelect, ...more } as SelectionListOption);
+    const testOptions = listWorkflowTestOptions(definition, lastRun);
     const rootStep: SelectionListStep = {
         id: 'workflow-tests',
         ...(total > SEARCHABLE_CANDIDATE_THRESHOLD ? { inputPlaceholder: t('workflows.start.tests.search') } : {}),
@@ -67,11 +68,11 @@ export function createWorkflowTestChoiceChip(params: Readonly<{
             ],
         }, {
             kind: 'static', id: 'tests', title: t('workflowSuites.tests'),
-            options: listWorkflowTestOptions(definition, lastRun).map(({ id, test, rowIndex }) => {
+            options: testOptions.map(({ id, test, rowIndex, rowLabel }) => {
                 const name = names.get(test.blockId)!;
                 const toggle = () => params.onChange(toggleWorkflowTest(choice, test));
                 if (rowIndex === undefined) return option(id, name, toggle);
-                const row = t('workflowSuites.row', { number: rowIndex + 1 });
+                const row = rowLabel ?? t('workflowSuites.row', { number: rowIndex + 1 });
                 return option(id, row, toggle, { treeDepth: 1, searchText: name, accessibilityLabel: `${name}, ${row}` });
             }),
         }],
@@ -81,7 +82,7 @@ export function createWorkflowTestChoiceChip(params: Readonly<{
         key: WORKFLOW_START_TESTS_CHIP_KEY,
         controlId: 'workflowInputs',
         placement: { ...getWorkflowStartTestsChipPlacement(), pending: true },
-        stabilityKey: JSON.stringify([label, [...names], choice ?? null, lastRun, params.locked]),
+        stabilityKey: JSON.stringify([label, [...names], testOptions.map(({ rowLabel }) => rowLabel), choice ?? null, lastRun, params.locked]),
         collapsedOptionsPopover: {
             presentation: 'list',
             title,

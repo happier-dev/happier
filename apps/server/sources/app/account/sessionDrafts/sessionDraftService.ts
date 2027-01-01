@@ -39,11 +39,11 @@ export type SessionDraftReadServiceResult = SessionDraftReadResponseV2
 
 export type SessionDraftAccountMigrationResult =
     | Readonly<{ status: "applied"; records: readonly SessionDraftRecordV2[] }>
-    | Readonly<{
-        status: "requires_upgrade" | "migration_incomplete";
-    }>
+    | Readonly<{ status: "requires_upgrade" }>
+    | Readonly<{ status: "migration_incomplete"; check: string }>
     | Readonly<{
         status: "source_mismatch";
+        check: string;
         address?: AccountOwnedDraftAddressV2;
         currentRevision?: number;
     }>;
@@ -481,16 +481,16 @@ export async function migrateNewSessionDraftsForAccountModeInTx(
         if (!key || incomingByKey.has(key)
             || !contentMatchesMode(item.content, params.toMode)
             || !contentMatchesAddress(item.content, item.address)) {
-            return { status: "migration_incomplete" };
+            return { status: "migration_incomplete", check: "drafts.directive" };
         }
         incomingByKey.set(key, item);
     }
-    if (incomingByKey.size !== rows.length) return { status: "migration_incomplete" };
+    if (incomingByKey.size !== rows.length) return { status: "migration_incomplete", check: "drafts.census" };
     for (const row of rows) {
         const item = incomingByKey.get(row.key);
-        if (!item) return { status: "migration_incomplete" };
+        if (!item) return { status: "migration_incomplete", check: "drafts.census" };
         if (item.expectedRevision !== row.version) return {
-            status: "source_mismatch", address: item.address, currentRevision: row.version,
+            status: "source_mismatch", check: "drafts.revision", address: item.address, currentRevision: row.version,
         };
     }
     if (rows.length === 0) return { status: "applied", records: [] };
@@ -498,7 +498,7 @@ export async function migrateNewSessionDraftsForAccountModeInTx(
         ? [{ kind: 'account_session_draft_private_payload' as const, ciphertext: item.content.c }]
         : []);
     if (await readAccountScopedTargetWritesRejectionInTx(tx, params.accountId, params.toMode, writes, params.fence)) {
-        return { status: "migration_incomplete" };
+        return { status: "migration_incomplete", check: "drafts.target-content" };
     }
 
     const application = await applyUserKvMutationsInTx(
@@ -514,7 +514,7 @@ export async function migrateNewSessionDraftsForAccountModeInTx(
             };
         }),
     );
-    if (!application.success) return { status: "source_mismatch" };
+    if (!application.success) return { status: "source_mismatch", check: "drafts.write-precondition" };
 
     const updatedKeys = rows.map((row) => row.key);
     const keyChunks = portableQueryChunks({ values: updatedKeys, bindingsPerValue: 1, fixedBindings: 2 });

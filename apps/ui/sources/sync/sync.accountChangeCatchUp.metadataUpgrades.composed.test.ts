@@ -66,7 +66,7 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
             changedAt: 1, hint: { lastMessageSeq: 1, lastMessageId: 'message-1' } }], nextCursor: 1 });
         // A missing cursor repairs the Account snapshot before reading the hinted
         // page. That recovery must rediscover metadata even after a manual refresh.
-        await expect(catchUp.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({
+        await expect(catchUp.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({
             status: 'ok', refreshedByCatchUp: { sessions: true, machines: true },
         });
         await vi.waitFor(() => expect(discoveryReads).toBe(2));
@@ -80,7 +80,7 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
         metadataVersion = 2;
         changesResponse.mockResolvedValue({ changes: [{ cursor: 2, kind: 'session', entityId: 'unrelated-message-session',
             changedAt: 2, hint: { lastMessageSeq: 2, lastMessageId: 'message-2' } }], nextCursor: 2 });
-        await expect(catchUp.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({
+        await expect(catchUp.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({
             status: 'ok', refreshedByCatchUp: { machines: false },
         });
         expect(catchUpRequests).toEqual(['/v2/changes']);
@@ -90,12 +90,12 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
 
         changesResponse.mockResolvedValue({ changes: [{ cursor: 3, kind: 'session', entityId: 'unknown-legacy-session',
             changedAt: 3, hint: null }], nextCursor: 3 });
-        await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID });
+        await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         await vi.waitFor(() => expect(discoveryReads).toBe(3));
         const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
         changesResponse.mockResolvedValue({ changes: [{ cursor: 4, kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
             changedAt: 4, hint: null }], nextCursor: 4 });
-        await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID });
+        await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         await vi.waitFor(() => expect(discoveryReads).toBe(4));
     });
 
@@ -377,7 +377,7 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
             changesResponse.mockResolvedValue({ changes: [{ cursor: 1, kind: 'share', entityId: later.id,
                 changedAt: 1, hint: null }], nextCursor: 1 });
             const catchUp = sync as unknown as SyncAccountChangeCatchUpHarness;
-            await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             await vi.waitFor(() => {
                 expect(discoveryReads).toBe(3);
                 expect(http.writes.toSorted()).toEqual(ids.toSorted());
@@ -390,7 +390,7 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
             expect(storage.getState().sessions[later.id]?.metadataLayoutVersion).toBe(1);
             changesResponse.mockResolvedValue({ changes: [{ cursor: 2, kind: 'share', entityId: later.id,
                 changedAt: 2, hint: null }], nextCursor: 2 });
-            await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await catchUp.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             await vi.waitFor(() => expect(discoveryReads).toBe(4));
             expect(http.writes).toHaveLength(3);
             expect([...new Set(batches.flatMap(batch => batch.sessionIds))].toSorted()).toEqual(ids.toSorted());

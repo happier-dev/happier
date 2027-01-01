@@ -1,4 +1,6 @@
+import axios, { AxiosError, type AxiosAdapter } from 'axios';
 import fastify from 'fastify';
+import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import nacl from 'tweetnacl';
 import { afterAll, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -16,10 +18,13 @@ import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { ApiSessionClient } from '@/api/session/sessionClient';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createMockSession } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { readStoredCredentials, writeCredentialsDataKey } from '@/persistence';
+import { readStoredCredentials, writeCredentialsDataKey, writeCredentialsTokenOnly } from '@/persistence';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
@@ -44,8 +49,13 @@ afterAll(async () => {
 it.each([
   { name: 'settles a linked Review with a paired Machine', hasContentRoot: true, terminalBeforeReceipt: false },
   { name: 'reopens the linked failed Run and its typed re-link recovery without the Account root', hasContentRoot: false, terminalBeforeReceipt: false },
+  { name: 'settles an encrypted linked Review once when its Home comes back', hasContentRoot: true, terminalBeforeReceipt: false, homeCut: 'reconnect' },
+  { name: 'settles a plain linked Review once when its Home comes back', hasContentRoot: true, terminalBeforeReceipt: false, homeCut: 'reconnect', plain: true },
+  { name: 'settles a plain linked Review after a Home restart with its connection still up', hasContentRoot: true, terminalBeforeReceipt: false, homeCut: 'restarting', plain: true },
+  { name: 'retires a linked Review write after Home refuses it on reconnect', hasContentRoot: true, terminalBeforeReceipt: false, homeCut: 'refused' },
+  { name: 'closes its host with a linked Review still waiting for Home', hasContentRoot: true, terminalBeforeReceipt: false, homeCut: 'shutdown' },
   { name: 'keeps the terminal write when it arrives before the creator receives the Run receipt', hasContentRoot: true, terminalBeforeReceipt: true },
-])('$name after attached Run failure before native input', async ({ hasContentRoot, terminalBeforeReceipt }) => {
+])('$name after attached Run failure before native input', async ({ hasContentRoot, terminalBeforeReceipt, homeCut, plain }) => {
   const machineId = 'review-machine';
   await withConfiguredDaemonTestHome({ prefix: 'happier-encrypted-review-settlement-', machineId }, async ({ homeDir }) => {
     const home = fastify();
@@ -59,20 +69,40 @@ it.each([
     const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const contentRoot = deriveAccountContentRootV2(machineKey);
     await seedTestServerProfile({ id: configuration.activeServerId, homeId, serverUrl: origin });
-    await writeCredentialsDataKey({ token, machineKey, publicKey, contentRoot });
+    if (plain) await writeCredentialsTokenOnly({ token });
+    else await writeCredentialsDataKey({ token, machineKey, publicKey, contentRoot });
     const credentials = await readStoredCredentials();
-    if (!credentials?.encryption) throw new Error('The owned Machine needs paired Account keys');
+    if (!credentials || (!plain && !credentials.encryption)) throw new Error('Missing fixture credentials');
 
-    const currentness = await createAccountSealCurrentnessFixture(credentials, homeId);
-    if (!currentness.contentKeyFingerprint) throw new Error('The encrypted Home needs the paired recipient fingerprint');
+    const currentness = plain ? undefined : await createAccountSealCurrentnessFixture(credentials, homeId);
+    if (!plain && !currentness?.contentKeyFingerprint) throw new Error('The encrypted Home needs the paired recipient fingerprint');
+    const encryptionMode = plain ? 'plain' : 'e2ee';
+    let refusedReviewId: string | undefined;
+    let refusedReviewReads = 0;
+    let restartingReviewId: string | undefined;
+    let restartReplies = 0;
     home.addHook('onRequest', async (request, reply) => {
+      if (restartingReviewId && request.method === 'GET' && request.url === `/v1/artifacts/${restartingReviewId}`) {
+        restartReplies++;
+        return reply.code(503).type('text/plain').send('Service Unavailable');
+      }
+      if (refusedReviewId && request.method === 'GET' && request.url === `/v1/artifacts/${refusedReviewId}`) {
+        refusedReviewReads++;
+        return reply.code(403).send({ error: 'access_denied' });
+      }
       if (request.headers.authorization === `Bearer ${token}`) return;
       return reply.code(403).send({ error: 'access_denied' });
     });
-    const features = registerAccountHomeHttp(home, { accountId, serverId: homeId, encryptionMode: 'e2ee',
-      contentKeyFingerprint: currentness.contentKeyFingerprint, sealRecipient: currentness });
-    const stored = registerAccountArtifactRoutes(home, accountId, { encryptionMode: 'e2ee' });
+    const features = registerAccountHomeHttp(home, { accountId, serverId: homeId, encryptionMode,
+      contentKeyFingerprint: currentness?.contentKeyFingerprint ?? undefined, sealRecipient: currentness });
+    const stored = registerAccountArtifactRoutes(home, accountId, { encryptionMode });
     const restore = installAxiosFastifyAdapter({ app: home, origin });
+    let offline = false;
+    const homeAdapter = axios.defaults.adapter as AxiosAdapter;
+    axios.defaults.adapter = async config => {
+      if (offline) throw new AxiosError('Test Machine link is down', 'ECONNREFUSED', config);
+      return await homeAdapter(config);
+    };
     const readFeatures = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = new URL(input instanceof Request ? input.url : input);
       expect(url.origin).toBe(origin);
@@ -96,14 +126,18 @@ it.each([
         });
         if (!adoption.ok) throw new Error('Review requires the registered Git contribution');
 
-        const parent = createMutableApiSessionClientFixture({
-          sessionId: 'encrypted-owner-session',
-          metadata: createTestMetadata({ path: homeDir, machineId, work: { sessionRolesV1: snapshotSessionRolesAtSpawnV1({
+        const sessionId = 'encrypted-owner-session';
+        const metadata = createTestMetadata({ path: homeDir, machineId, work: { sessionRolesV1: snapshotSessionRolesAtSpawnV1({
             leadSessionId: 'launcher-session', roles: resolveRolesSnapshotV1({}),
-          }) } }),
+          }) } });
+        const socket = createApiSessionSocketStub({ connected: true, disconnectReason: 'transport close' });
+        const parent = homeCut ? new ApiSessionClient(token, createMockSession({ id: sessionId, encryptionMode: 'plain', metadata }), {
+          metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials }, localMachineId: machineId,
+          transport: { serverId: configuration.activeServerId, serverUrl: origin,
+            createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+        }) : createMutableApiSessionClientFixture({ sessionId, metadata,
           serverBinding: { serverId: configuration.activeServerId, serverUrl: origin },
         });
-        const { sessionId } = parent;
         const permissionHandler = new ProviderEnforcedPermissionHandler(parent, { logPrefix: '[Encrypted Review fixture]' });
         permissionHandler.setPermissionMode('read-only');
         const requestedService = Promise.withResolvers<void>();
@@ -126,9 +160,12 @@ it.each([
           resolveReviewScmScope: request => resolveReviewScmScope({ ...request, registry: scmRegistry }),
         });
         const engineId = 'claude';
+        const results: unknown[] = [];
         const manager = new ExecutionRunHostBridge({
           cwd: homeDir, happyHomeDir: homeDir, machineId, runtimeAccountId: accountId, parentProvider: engineId,
-          sendAcp: async () => {},
+          sendAcp: async (_provider, body) => {
+            if (body.type === 'tool-result') results.push(body.output);
+          },
           resolveRunReportPolicy: async () => ({ preset: 'important' }),
           resolveExecutionRunProfileCatalog: () => ({ profileCatalog, engineRegistry }),
           sessionInteractionHost: {
@@ -137,7 +174,10 @@ it.each([
               modelId: null, connectedServices: null }),
           },
           reviewComments: createReviewRunCommentService({ cwd: homeDir, scope: { workspace: { machineId, path: homeDir } },
-            reviewRecords: { start: input => openRecords().start(input), settle: input => openRecords().settle(input) },
+            reviewRecords: {
+              start: input => openRecords().start(input), settle: input => openRecords().settle(input),
+              linkExecutionRun: input => openRecords().linkExecutionRun(input),
+            },
             execute: async () => { throw new Error('No findings before native input'); },
           }),
         });
@@ -187,8 +227,8 @@ it.each([
           const { reviewId, roundOrdinal } = receipt.reviewRound;
           const { runId } = receipt.runs[0];
           const before = stored.read(reviewId);
-          expect(before).toMatchObject({ encryptionMode: 'e2ee', access: 'owner' });
-          expect(before?.body).not.toContain(engineId);
+          expect(before).toMatchObject({ encryptionMode, access: 'owner' });
+          if (!plain) expect(before?.body).not.toContain(engineId);
           if (terminalBeforeReceipt) {
             expect(terminalWrite).toBeDefined();
             expect(before).toEqual(terminalWrite);
@@ -197,8 +237,50 @@ it.each([
             expect(await executionRunGet?.(sessionId, { runId })).toMatchObject({ run: { status: 'running' } });
             const startingRound = (await creatorRecords().read(reviewId))?.rounds.find(candidate => candidate.ordinal === roundOrdinal);
             expect.soft(startingRound).toMatchObject({ state: 'running', runs: [{ kind: 'execution', runId, machineId, sessionId }] });
+            if (homeCut === 'restarting') {
+              restartingReviewId = reviewId;
+              expect(socket.connected).toBe(true);
+            } else if (homeCut) {
+              offline = true;
+              socket.disconnect();
+            }
             releaseService.resolve();
             await manager.waitForTerminal(runId);
+            if (homeCut) {
+              expect(stored.read(reviewId)).toEqual(before);
+              expect(results).toHaveLength(1);
+              if (homeCut === 'shutdown') {
+                await manager.dispose();
+                offline = false;
+                socket.connect();
+                // Another exchange confirms the live outbox has recovered without the retired write.
+                await parent.repeatUntilHomeAnswers('unrelated-home-write', async () => {});
+                expect(stored.read(reviewId)).toEqual(before);
+                return;
+              }
+              if (homeCut === 'refused') refusedReviewId = reviewId;
+              if (homeCut === 'restarting') {
+                expect(socket.connected).toBe(true);
+                expect(restartReplies).toBeGreaterThan(0);
+                restartingReviewId = undefined;
+              } else {
+                offline = false;
+                runWithServerHttpBaseUrl('https://unrelated-home.example.test', () => socket.connect());
+              }
+              if (homeCut === 'refused') {
+                // A later exchange proves the refused write left the head of the queue.
+                await parent.repeatUntilHomeAnswers('unrelated-home-write', async () => {});
+                expect(refusedReviewReads).toBe(1);
+                expect(stored.read(reviewId)).toEqual(before);
+                return;
+              }
+              await vi.waitFor(async () => {
+                const restored = await creatorRecords().read(reviewId);
+                expect(restored?.rounds[0]).toMatchObject({ state: 'failed', finishedAt: expect.any(Number) });
+              }, { timeout: 5000 });
+              expect(stored.read(reviewId)?.bodyVersion).toBe((before?.bodyVersion ?? 0) + 1);
+              expect(results).toHaveLength(1);
+            }
             if (!hasContentRoot) expect(stored.read(reviewId)).toEqual(before);
           }
           const round = (await creatorRecords().read(reviewId))?.rounds.find(candidate => candidate.ordinal === roundOrdinal);
@@ -209,8 +291,14 @@ it.each([
             error: { code: errorCode, message, failureCause,
               ...(!hasContentRoot ? { runtimeIssueV1: { code: 're_link_required' } } : {}) },
           } });
+          if (homeCut === 'reconnect' || homeCut === 'restarting') {
+            const next = await creatorRecords().start({ reviewId, newRound: true, title: 'Review',
+              sourceKind: 'direct', subjectKind: 'comparison', reviewerIds: ['next-reviewer'], startedAt: Date.now() });
+            expect(next.reviewRound).toEqual({ reviewId, roundOrdinal: roundOrdinal + 1 });
+          }
         } finally {
           releaseService.resolve();
+          offline = false;
           await manager.dispose();
           await parent.close();
         }

@@ -3,6 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_MENU_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import {
+  isDiscussionReviewerOnForeignMachineRefusedV1,
   isDiscussionSecondOpinionSourceGrantRepairableV1 as isRepairableSourceGap,
   resolveDiscussionSecondOpinionSourceGrantsV1,
   type DiscussionSecondOpinionSourceV1,
@@ -41,9 +42,11 @@ import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/s
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
 import { useChosenSharePrincipalPresentations } from '@/components/sharing/useChosenSharePrincipalPresentations';
 import { executableParticipantOptionId } from './useExecutableParticipantSections';
+import { useFreshOpinionsMachines } from './useDiscussionWorkflowProject';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { discussionFailureLabel } from './discussionFailureLabel';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
+import { MachineAccessRefusalCodeV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -52,8 +55,9 @@ import { describeInlineMachineAgentStartRefusal, isMachineAgentStartRefusalCode 
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
-import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { isStartRefusedAfterCreation, readSessionSpawnNewFailure, resolveSessionSpawnNewActionFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { describeMachineLockedReason, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useExecutableParticipantLabel } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProfiles';
 import { useOpenDiscussion } from './useOpenDiscussion';
@@ -211,7 +215,11 @@ function BoundForm(
   const setQuestion = React.useCallback((question: string) => {
     controller.updateDraft({ ...controller.getSnapshot().draft, question });
   }, [controller]);
-  // Asking several starts Fresh opinions, a Workflow that runs where the Discussion's Workflows run.
+  // Asking several starts Fresh opinions, a Workflow, while a computer can run it. Else the question itself asks each of them.
+  const freshOpinionsMachines = useFreshOpinionsMachines(binding, active);
+  const canRunFreshOpinions = freshOpinionsMachines?.length !== 0;
+  const several = snapshot.draft.reviewers.length > 1;
+  const freshOpinions = several && canRunFreshOpinions;
   const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(null);
   const [suggestion] = React.useState<DiscussionSecondOpinionRetained>(() => props.retained ?? {});
   // Naming somebody means them, not them and the one the start had chosen by itself.
@@ -254,7 +262,7 @@ function BoundForm(
     busy: snapshot.working || snapshot.submitted, sessionsContext: t('session.collaboration.discussion.secondOpinion.yourSession'),
     excludeSessionId: sourceSession.sessionId, consumerSessionId: sourceSession.sessionId, onChoose: toggleReviewer, people, startAs: OPINION_START_AS,
     selected: selectedReviewers, onReplace: replaceReviewer,
-    question, onQuestionChange: setQuestion, showWhere: snapshot.draft.reviewers.length > 1, onProject: setProject });
+    question, onQuestionChange: setQuestion, showWhere: freshOpinions, whereMachines: freshOpinionsMachines, onProject: setProject });
   const composer = useContextualStartComposer(composerSource, OPINION_ADMISSIBLE);
 
   // A second opinion opens ready to ask (lab T3-A): the first suitable one is chosen, once, until the person chooses.
@@ -289,10 +297,9 @@ function BoundForm(
   const ask = async () => {
     const draft = snapshot.draft;
     if (question !== draft.question) controller.updateDraft({ ...draft, question });
-    await controller.ask({ project });
+    await controller.ask({ project: freshOpinions ? project : null });
   };
 
-  const several = snapshot.draft.reviewers.length > 1;
   const preview = snapshot.preview?.preview ?? null;
   const sourceGrants = preview ? resolveDiscussionSecondOpinionSourceGrantsV1(preview) : null;
   const needsGrant = sourceGrants?.ok === true && sourceGrants.accountIds.length > 0;
@@ -310,7 +317,7 @@ function BoundForm(
     ((discuss && snapshot.discussion === null && snapshot.draft.reviewers.length === 0) ||
       ((snapshot.draft.reviewers.length > 0 || (snapshot.draft.participants?.length ?? 0) > 0) &&
         question.trim().length > 0 &&
-        (!several || project !== null)));
+        (!freshOpinions || project !== null)));
 
   const subtitle = sourceTitle
     ? t('session.collaboration.discussion.secondOpinion.subtitle', {
@@ -355,7 +362,7 @@ function BoundForm(
             ? t('session.collaboration.discussion.create')
             : needsGrant
               ? t('session.collaboration.discussion.secondOpinion.shareAndAsk')
-              : several
+              : freshOpinions
                 ? t('session.collaboration.discussion.secondOpinion.askFreshOpinions', {
                     count: snapshot.draft.reviewers.length,
                   })
@@ -413,7 +420,7 @@ function BoundForm(
         />
       ) : (
         <ContextualStartComposerBody model={composer} form="short"
-          whoHint={several ? null : t('session.collaboration.discussion.secondOpinion.freshOpinionsHint')} />
+          whoHint={several || !canRunFreshOpinions ? null : t('session.collaboration.discussion.secondOpinion.freshOpinionsHint')} />
       )}
       {active && !done && preview ? (
         <ReadsSheet
@@ -585,6 +592,7 @@ function ReadsSheet(
             divider={index > 0}
             serverId={props.serverId}
             viewerAccountId={props.viewerAccountId}
+            accountLifetime={props.accountLifetime}
           />)}
         <ReadRow row={discussionRow} divider={reviewers.length > 0} />
         {addedPeople.length > 0 ? <ReadRow divider row={{
@@ -617,17 +625,32 @@ function ReviewerReadRow(
     divider: boolean;
     serverId: string;
     viewerAccountId: string;
+    accountLifetime: ServerAccountScopeLifetime;
   }>,
 ) {
   const { reviewer } = props;
   const name =
     useExecutableParticipantLabel(reviewer.selection, props.serverId) ??
     t('session.collaboration.discussion.heldParticipant');
+  // A new reviewer of an encrypted Account on another person's computer: that computer gets this Discussion and nothing else.
+  const machineId = newReviewerMachineId([reviewer.selection]);
+  const machine = useMachineListForServer(props.serverId, machineId !== null, true, 'launch')
+    ?.find(candidate => candidate.id === machineId);
+  const foreignMachine = useAccountEncryptionMode({ enabled: machine?.isShared === true, binding: props.accountLifetime }) === 'e2ee';
+  // The Home's code for a refused start doesn't say why, so the computer is named only here, where the App knows it.
+  const refusedStart = isDiscussionReviewerOnForeignMachineRefusedV1(reviewer);
   const ungrantable = !reviewer.disclosure.ok && reviewer.disclosure.reason === 'destination_runtime_not_allowed'
     && props.unreadablePeople.length > 0 && !reviewer.canGrantSource;
   const runnerReads = reviewer.runtimeAccountId === null || !reviewer.missingSourceAccountIds.includes(reviewer.runtimeAccountId);
   const row: ReadRowModel =
-    ungrantable
+    foreignMachine && refusedStart
+      ? {
+          icon: 'warning',
+          warning: true,
+          title: t('session.collaboration.discussion.secondOpinion.cannotAskTitle', { name }),
+          body: t('errors.pqAccountForeignMachine'),
+        }
+      : ungrantable
       ? {
           icon: 'warning',
           warning: true,
@@ -648,6 +671,12 @@ function ReviewerReadRow(
           warning: true,
           title: t('session.collaboration.discussion.secondOpinion.cannotAskTitle', { name }),
           body: disclosureReason(reviewer.disclosure.reason),
+        }
+      : foreignMachine
+      ? {
+          icon: 'desktop',
+          title: t('session.collaboration.discussion.participantComputerTitle', { name, computer: getMachineSentenceName(machine) }),
+          body: t('session.collaboration.discussion.participantComputerBody', { name }),
         }
       // People in the Discussion who can't read the source yet are named on the Discussion's own row.
       : {
@@ -730,8 +759,8 @@ export function SecondOpinionNotice(props: Readonly<{
   const failure = pending ? pending.failure ?? { errorCode: pending.errorCode }
     : outcome?.kind === 'failed' ? { ...outcome, details: outcome.sessionStart } : null;
   const machineId = newReviewerMachineId(props.reviewers);
-  const machine = useMachineListForServer(props.serverId, failure !== null && machineId !== null, true, 'launch')
-    ?.find(candidate => candidate.id === machineId);
+  const machines = useMachineListForServer(props.serverId, failure !== null && machineId !== null, true, 'launch');
+  const machine = machines?.find(candidate => candidate.id === machineId);
   const router = useRouter();
   if (!failure) {
     if (outcome?.kind !== 'succeeded' || !('status' in outcome.value) || outcome.value.status !== 'preview_changed') return null;
@@ -739,17 +768,26 @@ export function SecondOpinionNotice(props: Readonly<{
       title={t('session.collaboration.discussion.secondOpinion.previewChanged')} /></View>;
   }
   const { errorCode } = failure;
+  // The refused Session keeps this place, so only a new choice starts another one.
+  const refusedStart = pending?.failure && isStartRefusedAfterCreation(errorCode, pending.failure.failureCause) ? pending.failure : null;
   const accessRefusal = SessionAccessErrorCodeV1Schema.safeParse(errorCode);
   const start = readSessionSpawnNewFailure(failure);
   const agentId = start && 'agentId' in start && typeof start.agentId === 'string' ? start.agentId : null;
   const machineName = getMachineSentenceName(machine);
   const needsAgent = isMachineAgentStartRefusalCode(errorCode) && agentId !== null;
+  // The new reviewer's computer can't take them: said as everywhere else that computer refuses.
+  const machineWords = machineId === null || !MachineAccessRefusalCodeV1Schema.safeParse(errorCode).success ? null
+    : errorCode === 'access_denied' ? t('session.accessWithdrawnBody', { machine: machineName })
+    // A removed or replaced computer has left the list; any other one that isn't available is only out of reach.
+    : errorCode === 'machine_unavailable' && machines && !machine ? t('session.startFailure.cause.machine_revoked_or_replaced')
+    : describeMachineLockedReason(machine, 'page');
   const words = needsAgent
     ? describeInlineMachineAgentStartRefusal({ code: errorCode, failureCause: start && 'launchError' in start ? start.launchError?.failureCause : undefined,
         agentTitle: resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title, machineName })
     // The question may already stand in the Discussion; without a known cause that is what the person needs to hear.
-    : resolveActionExecutionErrorMessage(failure, DiscussionErrorCodeV1Schema.safeParse(errorCode).success ? discussionFailureLabel(errorCode)
+    : machineWords ?? resolveActionExecutionErrorMessage(failure, DiscussionErrorCodeV1Schema.safeParse(errorCode).success ? discussionFailureLabel(errorCode)
         : accessRefusal.success ? presentSessionAccessReason(accessRefusal.data).message
+        : refusedStart ? resolveSessionSpawnNewActionFailureMessage(refusedStart, 'details', { displayName: machineName })
         : pending && (pending.stage === 'ask' || pending.stage === 'workflow' || errorCode === 'outcome_unknown')
           ? t('session.collaboration.discussion.secondOpinion.pending') : t('session.collaboration.discussion.secondOpinion.failed'),
       { machine: { displayName: machineName } });
@@ -759,7 +797,7 @@ export function SecondOpinionNotice(props: Readonly<{
         size="line"
         kind={pending ? 'warning' : 'error'}
         testID={pending ? 'second-opinion.pending' : 'second-opinion.failed'}
-        title={words}
+        title={refusedStart ? `${words} ${t('session.startFailure.reviewerChooseAgain')}` : words}
         diagnosticCode={errorCode}
         action={needsAgent && machine && machine.isShared !== true ? {
           label: errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT ? t('machineAgents.actionSignIn') : t('machineAgents.setUp'),

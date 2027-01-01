@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { expect, it, vi } from 'vitest';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
@@ -6,7 +8,6 @@ const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -62,7 +63,6 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
-import nacl from 'tweetnacl';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { AccountSettingsEncryptionMaterialUnavailableError } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
@@ -259,7 +259,7 @@ it.each([
           defaultSessionId: sessionId, machineId: requester.machineId, serverId: requester.serverId,
           runtimeAccountId,
         });
-        const privateKey = nacl.sign.keyPair().secretKey;
+        const privateKey = installationKeyPairFixture().secretKey;
         let carryApprovalSigner = true;
         const cli = cliIngress ? createCliActionDeps({ token: fixture.credentials.token, credentials: fixture.credentials,
           sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: requester.serverId,
@@ -289,6 +289,7 @@ it.each([
         const agentCall = { authority: 'account_automation' as const, surface: 'agent' as const, runtimeAccountId, serverId: requester.serverId,
           actionCaller: { kind: 'session' as const, sessionId: fixture.session.sessionId, starterDepth: 0, turnDepth: 0 },
           actionRequestAttributionV1: roundRequest };
+        const detachedCall = { surface: 'rpc' as const, authority: 'present_user' as const, runtimeAccountId: requester.accountId };
         const startRound = async () => {
           if (sessionRpc && sessionId) {
             const answer = await sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
@@ -331,7 +332,7 @@ it.each([
           }) : actions.executionRunAction!(sessionId, request, {
             requesterWorkAttributionV1: requester,
             ...(sessionId ? { ...agentCall, runtimeAccountContext: agentCall }
-              : { authority: 'present_user' as const, surface: 'rpc' as const }),
+              : { ...detachedCall, runtimeAccountContext: detachedCall }),
           });
         };
         const executeRound = () => ambientAccountId ? runWithScmAccountScope(ambientAccountId, startRound) : startRound();

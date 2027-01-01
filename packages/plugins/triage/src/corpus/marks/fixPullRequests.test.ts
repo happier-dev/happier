@@ -80,6 +80,7 @@ function createTestkitCorpusCollections(options: Parameters<typeof createBaseCor
     let taskReads = 0;
     let linkedSession: string | undefined = 'session-a';
     let refuseSetQuery = false;
+    let refusedSession: { sessionId: string; cause?: 'session_not_found' } | undefined;
     const internalRead = { role: 'internalRead' };
     const collections = { ...fixture.collections, sourceInstances: { ...fixture.collections.sourceInstances,
         query: async (...args: Parameters<typeof fixture.collections.sourceInstances.query>) => {
@@ -110,18 +111,27 @@ function createTestkitCorpusCollections(options: Parameters<typeof createBaseCor
             executeAdmittedTargetedOperation: async (_operation: unknown, input: { sessionIds: readonly string[] }) => {
                 roleSelections.push(input.sessionIds);
                 if (role === 'failed') throw new Error('PR relation unavailable');
-                return { kind: 'sessionSet', slices: input.sessionIds.map(sessionId => ({
-                    sessionId,
-                    result: { kind: 'complete', links: sessionId === linkedSession
-                        ? [{ localRef: { kindId: 'pull-request', collisionScope: 'acme/web', entryId: 'canonical' },
-                            sessionId, linkedAtMs: 2_000, displayPath: 'Canonical PR' }] : [] },
-                })) };
+                const result = { kind: 'sessionSet', slices: input.sessionIds
+                    .filter(sessionId => sessionId !== refusedSession?.sessionId)
+                    .map(sessionId => ({
+                        sessionId,
+                        result: { kind: 'complete', links: sessionId === linkedSession
+                            ? [{ localRef: { kindId: 'pull-request', collisionScope: 'acme/web', entryId: 'canonical' },
+                                sessionId, linkedAtMs: 2_000, displayPath: 'Canonical PR' }] : [] },
+                    })) };
+                if (refusedSession === undefined) return result;
+                const { sessionId, cause } = refusedSession;
+                return { kind: 'sessionReadSet', result, failures: [{ sessionId, result: {
+                    ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable',
+                    ...(cause === undefined ? {} : { details: { cause } }),
+                } }] };
             },
         },
     } } as unknown as Parameters<typeof createTriageSourceSessionRelations>[0];
     return { ...fixture, collections, relations: createTriageSourceSessionRelations(context, collections),
         counts: () => ({ configurationReads, roleReads: roleSelections.length }),
         readCosts: () => ({ taskReads, roleSelections: [...roleSelections], linkQueries: [...linkQueries] }),
+        refuseSession: (sessionId: string, cause?: 'session_not_found') => { refusedSession = { sessionId, cause }; },
         setLinkedSession: (sessionId: string | undefined) => { linkedSession = sessionId; },
         refuseSetQuery: () => { refuseSetQuery = true; } };
 }
@@ -191,6 +201,21 @@ describe('fix pull request links', () => {
         expect((await readTriageSessionLinksPageV1(fixture.collections.sessionLinks, { relation: { sessionId: 'session-a' } })).links)
             .toContainEqual(expect.objectContaining({ entryRef: githubPr('stale') }));
     });
+    it.each([
+        { reason: 'deleted', cause: 'session_not_found', incomplete: false },
+        { reason: 'on a computer that is away', cause: undefined, incomplete: true },
+    ] as const)('keeps the merged fix when a second linked Session is $reason', async ({ cause, incomplete }) => {
+        const fixture = createTestkitCorpusCollections({}, 'ready');
+        await link(fixture, GITHUB_ISSUE, 'session-a', 1_000);
+        await link(fixture, GITHUB_ISSUE, 'session-b', 2_000);
+        fixture.refuseSession('session-b', cause);
+        const result = await readTriageFixPullRequests({ v: 1, entryRef: GITHUB_ISSUE }, {
+            collections: fixture.collections, sourceRelations: fixture.relations, nowMs: () => 5_000,
+            projection: { workflowSubjectOf, observationOf: () => ({ presentation: 'resolved', completionReason: 'merged' }) },
+        });
+        expect(result).toMatchObject({ candidates: [{ entryRef: githubPr('canonical'), status: 'merged' }], incomplete });
+    });
+
     it('derives fix PRs for 14 Sessions with one task Action and two link queries', async () => {
         const fixture = createTestkitCorpusCollections({}, 'ready');
         const sessionIds = ['session-a', ...Array.from({ length: 13 }, (_, index) => `session-${index}`)];

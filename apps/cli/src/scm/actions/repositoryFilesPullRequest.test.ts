@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
+import { SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ScmRepositoryFilesCurrentBranchResultV1Schema, ScmRepositoryFilesPullRequestActionResultV1Schema, ScmRepositoryFilesPullRequestPartialV1Schema, ScmRepositoryFilesPullRequestResultV1Schema } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
 import { describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createScmBackendRegistry } from '@/scm/registry';
@@ -16,8 +19,58 @@ import { createGithubForgeHttpFixture } from '@/testkit/scm/githubForgeHttp';
 import { createLocalGitForgeHostConfig, createLocalGitForgeTransport } from '@/testkit/scm/localGitForgeTransport';
 import { createBareGitRemoteFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { logger } from '@/ui/logger';
+import { registerScmHandlers } from '@/rpc/handlers/scm';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { projectSettledApprovalExecution } from '../../../../../packages/protocol/src/actions/executor/approvalResults';
+import { readApprovalExecutionFailure } from '../../../../../packages/protocol/src/approvals/approvalExecutionFailure';
+import { ApprovalRequestV2Schema, StoredApprovalRequestSchema } from '../../../../../packages/protocol/src/approvals/approvalRequestV1';
+import { repositoryFilesPullRequestGitIdentity, repositoryFilesPullRequestProposal } from '../../../../../packages/protocol/src/scm/repositoryFilesPullRequest.testkit';
 
-it.each(['fresh', 'retry', 'edited'] as const)('publishes checkout-normalized files from an owned worktree (%s)', async mode => {
+it('opens the pull request from the App wire request through the registered SCM handler', async () => {
+  const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'app-files-pr-' });
+  const remote = createBareGitRemoteFixture('app-files-pr-remote-');
+  const url = 'https://github.com/acme/ledger.git';
+  const forge = createGithubForgeHttpFixture({ nameWithOwner: 'acme/ledger', cloneUrl: url });
+  const hostConfig = await createLocalGitForgeHostConfig({ url, remotePath: remote.remotePath });
+  vi.stubEnv('GIT_CONFIG_GLOBAL', hostConfig.path);
+  const registry = createDeploymentGitRegistry({ resolveScmHostingProviderRegistry: async () => forge.hosting },
+    createLocalGitForgeTransport({ url, remotePath: remote.remotePath }));
+  try {
+    runScmExecutable(git.rootPath, 'git', ['remote', 'add', 'origin', url]);
+    runScmExecutable(git.rootPath, 'git', ['push', remote.remotePath, `${git.branchName}:${git.branchName}`]);
+    runScmExecutable(git.rootPath, 'git', ['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${git.branchName}`]);
+    // Keep Git's repository-specified author precedence out of this requester-identity case.
+    runScmExecutable(git.rootPath, 'git', ['config', '--local', '--unset', 'user.name']);
+    runScmExecutable(git.rootPath, 'git', ['config', '--local', '--unset', 'user.email']);
+    const handlers = new Map<string, RpcHandler>();
+    const registrar: RpcHandlerRegistrar = { registerHandler(method, handler) { handlers.set(method, handler); } };
+    registerScmHandlers(registrar, git.rootPath, { registry });
+    const handle = handlers.get(RPC_METHODS.SCM_PULL_REQUEST_OPEN_FOR_FILES)!;
+    const result = await handle({
+      ...repositoryFilesPullRequestProposal, cwd: git.rootPath, baseCommit: git.headCommit, baseBranch: git.branchName,
+      gitIdentity: repositoryFilesPullRequestGitIdentity, outcomeVersion: 1,
+    });
+    expect(result).toMatchObject({ kind: 'pullRequest', branchName: repositoryFilesPullRequestProposal.branchName });
+    const ref = `refs/heads/${repositoryFilesPullRequestProposal.branchName}`;
+    expect(runScmExecutable(remote.remotePath, 'git', ['log', '-1', '--format=%an <%ae>', ref]))
+      .toBe(`${repositoryFilesPullRequestGitIdentity.name} <${repositoryFilesPullRequestGitIdentity.email}>`);
+    const file = repositoryFilesPullRequestProposal.files[0]!;
+    expect(runScmExecutable(remote.remotePath, 'git', ['show', `${ref}:${file.path}`])).toBe(file.content.trimEnd());
+    expect(runScmExecutable(git.rootPath, 'git', ['rev-parse', 'HEAD'])).toBe(git.headCommit);
+  } finally {
+    vi.unstubAllEnvs();
+    await hostConfig.cleanup();
+    await rm(git.rootPath, { recursive: true, force: true });
+    await rm(remote.remotePath, { recursive: true, force: true });
+  }
+});
+
+const coverPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgAB48ohvAAAAABJRU5ErkJggg==';
+
+it.each(['fresh', 'retry', 'edited', 'approved hook retry', 'unchanged'] as const)('publishes checkout-normalized files from an owned worktree (%s)', async mode => {
   const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'definition-pr-crlf-' });
   const remote = createBareGitRemoteFixture('definition-pr-crlf-remote-');
   const url = 'https://github.com/octocat/Hello-World.git';
@@ -37,13 +90,46 @@ it.each(['fresh', 'retry', 'edited'] as const)('publishes checkout-normalized fi
     runScmExecutable(git.rootPath, 'git', ['push', remote.remotePath, `${git.branchName}:${git.branchName}`]);
     runScmExecutable(git.rootPath, 'git', ['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${git.branchName}`]);
     const host = createAdmittedCheckoutRepositoryFiles({ root: git.rootPath, context: {}, registry });
-    const review = await prepareRepositoryFilesPullRequest({ cwd: git.rootPath, baseCommit,
+    const request = { cwd: git.rootPath, baseCommit,
       baseBranch: git.branchName, branchName: 'happier/export-crlf', title: 'Export definition',
-      files: [{ path: git.trackedPath, content: 'updated\n' }, { path: 'added.conf', content: 'new\n' }] }, host);
+      files: mode === 'unchanged' ? [{ path: git.trackedPath, content: 'old\n' }]
+        : [{ path: git.trackedPath, content: 'updated\n' }, { path: 'added.conf', content: 'new\n' }] };
+    const review = await prepareRepositoryFilesPullRequest(request, host);
     expect(review.files[0]?.before).toBe('old\n');
     let result;
-    if (mode === 'fresh') {
+    if (mode === 'fresh' || mode === 'unchanged') {
       result = await openRepositoryFilesPullRequest(review, host);
+    } else if (mode === 'approved hook retry') {
+      const hook = join(git.rootPath, '.git/hooks/pre-commit');
+      await writeFile(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      const actionId = SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1;
+      const approval = ApprovalRequestV2Schema.parse({
+        v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+        actionId, actionArgs: request, summary: 'Export definition',
+        executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+          serverId: 'home', accountId: 'account', machineId: 'machine', actionId, requestId: 'request' },
+      });
+      const partial = ScmRepositoryFilesPullRequestPartialV1Schema.parse(
+        await executeScmActionOperation({ actionId, input: approval.actionArgs, registry, workingDirectory: git.rootPath }),
+      );
+      ownedWorktree = partial.worktree?.path;
+      expect(partial).toMatchObject({ stage: 'commit', errorCode: 'COMMIT_HOOK_FAILED' });
+      expect(runScmExecutable(ownedWorktree!, 'git', ['rev-parse', 'HEAD'])).toBe(baseCommit);
+      const settled = projectSettledApprovalExecution({ request: approval, actionId, exec: { ok: true, result: partial },
+        dispatchEffectAttempted: true, executedAtMs: 3 });
+      const stored = StoredApprovalRequestSchema.parse(JSON.parse(JSON.stringify({
+        ...settled.request, decision: { kind: 'approve', decidedAtMs: 2 },
+      })));
+      expect(stored.status).toBe('failed');
+      const failure = readApprovalExecutionFailure(stored);
+      expect(failure).toMatchObject({ ok: false, errorCode: 'COMMIT_HOOK_FAILED',
+        details: { writtenPaths: expect.arrayContaining([git.trackedPath, 'added.conf']) } });
+      await writeFile(hook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const resumed = await executeScmActionOperation({ actionId,
+        input: { ...request, continuation: failure?.details }, registry, workingDirectory: git.rootPath });
+      expect(resumed).toMatchObject({ kind: 'pullRequest', branchName: request.branchName });
+      expect(settled.exec).toMatchObject({ ok: false, details: { worktree: partial.worktree } });
+      result = ScmRepositoryFilesPullRequestResultV1Schema.parse(resumed);
     } else {
       const partial = await openRepositoryFilesPullRequest(review, {
         ...host,
@@ -59,6 +145,11 @@ it.each(['fresh', 'retry', 'edited'] as const)('publishes checkout-normalized fi
       result = await openRepositoryFilesPullRequest(review, host, partial);
     }
     if (result.kind === 'partial') ownedWorktree ??= result.worktree?.path;
+    if (mode === 'unchanged') {
+      expect(result).toMatchObject({ kind: 'partial', stage: 'commit', errorCode: 'COMMIT_REQUIRED' });
+      expect(runScmExecutable(ownedWorktree!, 'git', ['rev-parse', 'HEAD'])).toBe(baseCommit);
+      return;
+    }
     if (mode === 'edited') {
       expect(result).toMatchObject({ kind: 'partial', stage: 'write', errorCode: 'FILE_CHANGED', worktree: { path: ownedWorktree } });
       expect(await readFile(join(ownedWorktree!, git.trackedPath), 'utf8')).toBe('personal edit\r\n');
@@ -68,6 +159,7 @@ it.each(['fresh', 'retry', 'edited'] as const)('publishes checkout-normalized fi
     expect(result).toMatchObject({ pullRequest: { number: 4, title: review.title } });
     expect(runScmExecutable(remote.remotePath, 'git', ['rev-parse', `refs/heads/${result.branchName}`])).toBe(result.headCommit);
     expect(runScmExecutable(remote.remotePath, 'git', ['show', `${result.headCommit}:${git.trackedPath}`])).toBe('updated');
+    expect(runScmExecutable(remote.remotePath, 'git', ['show', `${result.headCommit}:added.conf`])).toBe('new');
   } finally {
     vi.unstubAllEnvs();
     await hostConfig.cleanup();
@@ -77,7 +169,7 @@ it.each(['fresh', 'retry', 'edited'] as const)('publishes checkout-normalized fi
   }
 });
 
-it('retains a typed HTTPS push refusal after committing the reviewed files', async () => {
+it.each(['deployment', 'action'] as const)('retains a typed HTTPS push refusal after committing the reviewed files (%s)', async mode => {
   const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'definition-pr-denied-' });
   const remote = createBareGitRemoteFixture('definition-pr-denied-remote-');
   const url = 'https://github.com/octocat/Hello-World.git';
@@ -97,18 +189,39 @@ it('retains a typed HTTPS push refusal after committing the reviewed files', asy
   const transport = createLocalGitForgeTransport({ url, remotePath: remote.remotePath });
   const registry = createDeploymentGitRegistry({ resolveScmHostingProviderRegistry: async () => forge.hosting }, transport);
   try {
+    await writeFile(join(git.rootPath, 'old-cover.png'), Buffer.from(coverPng, 'base64'));
+    runScmExecutable(git.rootPath, 'git', ['add', 'old-cover.png']);
+    runScmExecutable(git.rootPath, 'git', ['commit', '-m', 'Previous cover']);
+    const baseCommit = runScmExecutable(git.rootPath, 'git', ['rev-parse', 'HEAD']);
     runScmExecutable(git.rootPath, 'git', ['remote', 'add', 'origin', url]);
     runScmExecutable(git.rootPath, 'git', ['push', remote.remotePath, `${git.branchName}:${git.branchName}`]);
     runScmExecutable(git.rootPath, 'git', ['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${git.branchName}`]);
+    const request = { cwd: git.rootPath, baseCommit, baseBranch: git.branchName,
+      branchName: 'happier/move-denied', title: 'Move definition',
+      files: [{ path: git.trackedPath, content: 'services: {app: {image: nginx}}\n' }] };
+    const actionRequest = { ...request, files: [...request.files,
+      { path: 'cover.png', content: { base64: coverPng } }, { path: 'old-cover.png', content: null }] };
+    const runAction = async (input: unknown) => ScmRepositoryFilesPullRequestActionResultV1Schema.parse(
+      await executeScmActionOperation({ actionId: SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1, input, registry, workingDirectory: git.rootPath }));
     const host = createAdmittedCheckoutRepositoryFiles({ root: git.rootPath, context: {}, registry });
-    const review = await prepareRepositoryFilesPullRequest({ cwd: git.rootPath, baseCommit: git.headCommit,
-      baseBranch: git.branchName, branchName: 'happier/move-denied', title: 'Move definition',
-      files: [{ path: git.trackedPath, content: 'services: {app: {image: nginx}}\n' }] }, host);
-    const result = await openRepositoryFilesPullRequest(review, host);
+    const result = mode === 'action'
+      ? await runAction(actionRequest)
+      : await openRepositoryFilesPullRequest(await prepareRepositoryFilesPullRequest(request, host), host);
     expect(deniedRequests).toBeGreaterThan(0);
     expect(result).toMatchObject({ kind: 'partial', stage: 'pullRequest', errorCode: 'REMOTE_AUTH_REQUIRED',
       headCommit: expect.stringMatching(/^[a-f0-9]{40,64}$/) });
-    expect(runScmExecutable(git.rootPath, 'git', ['rev-parse', 'HEAD'])).toBe(git.headCommit);
+    if (mode === 'action' && result.kind === 'partial') {
+      const partial = ScmRepositoryFilesPullRequestPartialV1Schema.parse(result);
+      const worktreePath = partial.worktree!.path;
+      expect(runScmExecutable(worktreePath, 'git', ['rev-parse', `${result.headCommit}:cover.png`]))
+        .toBe(runScmExecutable(worktreePath, 'git', ['hash-object', 'cover.png']));
+      expect(await readFile(join(worktreePath, 'cover.png'))).toEqual(Buffer.from(coverPng, 'base64'));
+      expect(runScmExecutable(worktreePath, 'git', ['ls-tree', '--name-only', partial.headCommit!, 'old-cover.png'])).toBe('');
+      const resumed = await runAction({ ...actionRequest, continuation: result });
+      expect(resumed).toMatchObject({ kind: 'partial', stage: 'pullRequest', errorCode: 'REMOTE_AUTH_REQUIRED',
+        headCommit: result.headCommit, worktree: result.worktree });
+    }
+    expect(runScmExecutable(git.rootPath, 'git', ['rev-parse', 'HEAD'])).toBe(baseCommit);
     expect(runScmExecutable(remote.remotePath, 'git', ['for-each-ref', '--format=%(refname)', 'refs/heads/happier/'])).toBe('');
   } finally {
     vi.unstubAllEnvs();
@@ -116,6 +229,218 @@ it('retains a typed HTTPS push refusal after committing the reviewed files', asy
     await hostConfig.cleanup();
     await rm(git.rootPath, { recursive: true, force: true });
     await rm(remote.remotePath, { recursive: true, force: true });
+  }
+});
+
+it.each(['committed', 'stale', 'hook refused', 'untracked removal', 'dirty removal', 'missing name', 'reviewed replacement'] as const)(
+  'saves the reviewed map on the current checkout (%s)',
+  async mode => {
+    const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'map-save-' });
+    const run = (...args: string[]) => runScmExecutable(git.rootPath, 'git', args);
+    const path = (name: string) => join(git.rootPath, name);
+    const hash = (bytes: string) => createHash('sha256').update(bytes).digest('hex');
+    try {
+      await writeFile(path('obsolete.md'), 'reviewed');
+      await writeFile(path('personal.txt'), 'original');
+      run('add', 'personal.txt', ...(mode === 'untracked removal' ? [] : ['obsolete.md']));
+      run('commit', '-m', 'Initial map');
+      const baseCommit = run('rev-parse', 'HEAD');
+      await writeFile(path('personal.txt'), 'staged');
+      run('add', 'personal.txt');
+      await writeFile(path('personal.txt'), 'unstaged');
+      if (mode === 'dirty removal') await writeFile(path('obsolete.md'), 'personal changes');
+      if (mode === 'reviewed replacement') await writeFile(path(git.trackedPath), 'reviewed open changes');
+      if (mode === 'missing name' || mode === 'reviewed replacement') {
+        run('config', '--unset', 'user.name');
+        run('config', '--unset', 'user.email');
+        run('config', 'user.useConfigOnly', 'true');
+        vi.stubEnv('GIT_CONFIG_GLOBAL', path('nonexistent-git-config'));
+        vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+        for (const key of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL']) {
+          vi.stubEnv(key, undefined);
+        }
+      }
+      const before = await readFile(path(git.trackedPath), 'utf8');
+      if (mode === 'stale') await writeFile(path('obsolete.md'), 'changed since review');
+      if (mode === 'hook refused') {
+        await writeFile(path('.git/hooks/pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      }
+      const result = ScmRepositoryFilesCurrentBranchResultV1Schema.parse(await executeScmActionOperation({
+        actionId: SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1,
+        registry: createDeploymentGitRegistry(),
+        workingDirectory: git.rootPath,
+        input: {
+          cwd: git.rootPath, baseCommit, baseBranch: git.branchName, title: 'Update app map',
+          ...(mode === 'reviewed replacement' ? { gitIdentity: { name: 'Map Author', email: 'map@example.invalid' } } : {}),
+          files: [
+            { path: git.trackedPath, content: 'new page\n', expectedHash: hash(before) },
+            { path: 'cover.png', content: { base64: coverPng }, expectedHash: null },
+            { path: 'obsolete.md', content: null, expectedHash: hash(mode === 'dirty removal' ? 'personal changes' : 'reviewed') },
+          ],
+        },
+      }));
+      expect(run('branch', '--show-current')).toBe(git.branchName);
+      expect(run('show', ':personal.txt')).toBe('staged');
+      expect(await readFile(path('personal.txt'), 'utf8')).toBe('unstaged');
+      if (mode === 'stale') {
+        expect(result).toMatchObject({ kind: 'partial', stage: 'write', errorCode: 'hash_mismatch', writtenPaths: [] });
+        expect(run('rev-parse', 'HEAD')).toBe(baseCommit);
+        expect(await readFile(path(git.trackedPath), 'utf8')).toBe(before);
+        expect(await readFile(path('obsolete.md'), 'utf8')).toBe('changed since review');
+        await expect(readFile(path('cover.png'))).rejects.toMatchObject({ code: 'ENOENT' });
+        return;
+      }
+      if (mode === 'dirty removal' || mode === 'untracked removal' || mode === 'missing name') {
+        expect(await readFile(path('obsolete.md'), 'utf8')).toBe(mode === 'dirty removal' ? 'personal changes' : 'reviewed');
+        expect(await readFile(path(git.trackedPath), 'utf8')).toBe(before);
+        await expect(readFile(path('cover.png'))).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(run('rev-parse', 'HEAD')).toBe(baseCommit);
+        expect(result).toMatchObject({ kind: 'partial', stage: mode === 'missing name' ? 'commit' : 'write',
+          errorCode: mode === 'missing name' ? 'COMMIT_IDENTITY_REQUIRED' : 'FILE_CHANGED', writtenPaths: [] });
+        return;
+      }
+      expect(await readFile(path('cover.png'))).toEqual(Buffer.from(coverPng, 'base64'));
+      expect(await readFile(path(git.trackedPath), 'utf8')).toBe('new page\n');
+      await expect(readFile(path('obsolete.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+      if (mode === 'hook refused') {
+        expect(result).toMatchObject({ kind: 'partial', stage: 'commit', errorCode: 'COMMIT_HOOK_FAILED', writtenPaths: [git.trackedPath, 'cover.png', 'obsolete.md'] });
+        expect(run('rev-parse', 'HEAD')).toBe(baseCommit);
+        return;
+      }
+      expect(result).toMatchObject({ kind: 'commit', branchName: git.branchName, headCommit: run('rev-parse', 'HEAD') });
+      if (mode === 'reviewed replacement') {
+        expect(run('log', '-1', '--format=%an <%ae>%n%cn <%ce>')).toBe('Map Author <map@example.invalid>\nMap Author <map@example.invalid>');
+      }
+      expect(run('rev-parse', 'HEAD^')).toBe(baseCommit);
+      expect(run('diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').split('\n').sort())
+        .toEqual([git.trackedPath, 'cover.png', 'obsolete.md'].sort());
+      expect(run('rev-parse', 'HEAD:cover.png')).toBe(run('hash-object', 'cover.png'));
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(git.rootPath, { recursive: true, force: true });
+    }
+  },
+);
+
+it('reports the published commit in the approved failure after the post-commit hook refuses', async () => {
+  const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'map-published-commit-' });
+  try {
+    const content = 'reviewed map update\n';
+    const before = await readFile(join(git.rootPath, git.trackedPath));
+    const actionId = SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1;
+    const approval = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+      actionId, summary: 'Update map',
+      actionArgs: { cwd: git.rootPath, baseCommit: git.headCommit, baseBranch: git.branchName, title: 'Update map',
+        files: [{ path: git.trackedPath, content, expectedHash: createHash('sha256').update(before).digest('hex') }] },
+      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'home', accountId: 'account', machineId: 'machine', actionId, requestId: 'request' },
+    });
+    await writeFile(join(git.rootPath, '.git/hooks/post-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const result = ScmRepositoryFilesPullRequestPartialV1Schema.parse(await executeScmActionOperation({
+      actionId, input: approval.actionArgs, registry: createDeploymentGitRegistry(), workingDirectory: git.rootPath,
+    }));
+    const headCommit = runScmExecutable(git.rootPath, 'git', ['rev-parse', 'HEAD']);
+    expect(headCommit).not.toBe(git.headCommit);
+    expect(runScmExecutable(git.rootPath, 'git', ['show', `HEAD:${git.trackedPath}`])).toBe(content.trimEnd());
+    expect(result).toMatchObject({ stage: 'commit', errorCode: 'COMMIT_HOOK_FAILED', headCommit });
+    const settled = projectSettledApprovalExecution({ request: approval, actionId, exec: { ok: true, result },
+      dispatchEffectAttempted: true, executedAtMs: 3 });
+    const stored = StoredApprovalRequestSchema.parse(JSON.parse(JSON.stringify({
+      ...settled.request, decision: { kind: 'approve', decidedAtMs: 2 },
+    })));
+    expect(stored.status).toBe('failed');
+    const failure = { ok: false, errorCode: 'COMMIT_HOOK_FAILED', details: { headCommit, writtenPaths: [git.trackedPath] } };
+    expect(settled.exec).toMatchObject(failure);
+    expect(readApprovalExecutionFailure(stored)).toMatchObject(failure);
+  } finally {
+    await rm(git.rootPath, { recursive: true, force: true });
+  }
+});
+
+it.each(['already written', 'retry after hook refusal', 'unchanged'] as const)(
+  'selects reviewed paths against the Git base (%s)',
+  async mode => {
+    const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'map-git-selection-' });
+    const run = (...args: string[]) => runScmExecutable(git.rootPath, 'git', args);
+    try {
+      const baseCommit = run('rev-parse', 'HEAD');
+      const tracked = join(git.rootPath, git.trackedPath);
+      const before = await readFile(tracked);
+      const added = join(git.rootPath, 'added.md');
+      const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
+      const registry = createDeploymentGitRegistry();
+      const request = { cwd: git.rootPath, baseCommit, baseBranch: git.branchName, title: 'Update map' };
+      const save = async (files: Array<{ path: string; content: string; expectedHash: string | null }>) =>
+        ScmRepositoryFilesCurrentBranchResultV1Schema.parse(await executeScmActionOperation({
+          actionId: SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, registry, workingDirectory: git.rootPath, input: { ...request, files },
+        }));
+      if (mode === 'unchanged') {
+        expect(await save([{ path: git.trackedPath, content: before.toString(), expectedHash: hash(before) }]))
+          .toMatchObject({ kind: 'partial', stage: 'commit', errorCode: 'COMMIT_EMPTY', writtenPaths: [] });
+        expect(run('rev-parse', 'HEAD')).toBe(baseCommit);
+        return;
+      }
+      const updated = 'reviewed update\n';
+      const addition = 'new map page\n';
+      if (mode === 'already written') {
+        await writeFile(tracked, updated);
+        await writeFile(added, addition);
+      } else {
+        const hook = join(git.rootPath, '.git/hooks/pre-commit');
+        await writeFile(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        expect(await save([
+          { path: git.trackedPath, content: updated, expectedHash: hash(before) },
+          { path: 'added.md', content: addition, expectedHash: null },
+        ])).toMatchObject({ kind: 'partial', stage: 'commit', errorCode: 'COMMIT_HOOK_FAILED',
+          writtenPaths: [git.trackedPath, 'added.md'] });
+        expect(run('rev-parse', 'HEAD')).toBe(baseCommit);
+        await writeFile(hook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      }
+      expect(await readFile(tracked, 'utf8')).toBe(updated);
+      expect(await readFile(added, 'utf8')).toBe(addition);
+      const lastModified = new Date('2020-01-01T00:00:00Z');
+      await utimes(tracked, lastModified, lastModified);
+      await utimes(added, lastModified, lastModified);
+      const result = await save([
+        { path: git.trackedPath, content: updated, expectedHash: hash(updated) },
+        { path: 'added.md', content: addition, expectedHash: hash(addition) },
+        ...(mode === 'already written' ? [{ path: 'other.md', content: 'other new page', expectedHash: null }] : []),
+      ]);
+      expect(result).toMatchObject({ kind: 'commit', headCommit: run('rev-parse', 'HEAD') });
+      expect(run('rev-parse', 'HEAD^')).toBe(baseCommit);
+      expect(run('diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').split('\n').sort())
+        .toEqual([git.trackedPath, 'added.md', ...(mode === 'already written' ? ['other.md'] : [])].sort());
+      expect(run('show', `HEAD:${git.trackedPath}`)).toBe(updated.trimEnd());
+      expect(run('show', 'HEAD:added.md')).toBe(addition.trimEnd());
+      expect((await stat(tracked)).mtimeMs).toBe(lastModified.getTime());
+      expect((await stat(added)).mtimeMs).toBe(lastModified.getTime());
+    } finally {
+      await rm(git.rootPath, { recursive: true, force: true });
+    }
+  },
+);
+
+it('refuses Git administrative files through the daemon registration without an explicit registry', async () => {
+  const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'map-save-admin-' });
+  let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+  try {
+    runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+    const handlers = new Map<string, RpcHandler>();
+    registerScmHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, git.rootPath);
+    const save = handlers.get(SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1)!;
+    const baseCommit = runScmExecutable(git.rootPath, 'git', ['rev-parse', 'HEAD']);
+    const path = '.git/hooks/pre-commit';
+    const before = '#!/bin/sh\nexit 0\n';
+    await writeFile(join(git.rootPath, path), before, { mode: 0o755 });
+    const result = await save({ cwd: git.rootPath, baseCommit, baseBranch: git.branchName, title: 'Update map',
+      files: [{ path, content: '#!/bin/sh\nexit 1\n',
+        expectedHash: createHash('sha256').update(before).digest('hex') }] });
+    expect(await readFile(join(git.rootPath, path), 'utf8')).toBe(before);
+    expect(result).toMatchObject({ kind: 'partial', stage: 'write', errorCode: 'INVALID_PATH' });
+  } finally {
+    await runtime?.dispose();
+    await rm(git.rootPath, { recursive: true, force: true });
   }
 });
 

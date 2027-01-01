@@ -1,13 +1,5 @@
 import { lazyIsland, type IslandMap } from '../islands';
 
-import { DownloadBadges } from '../components/DownloadBadges';
-import { DownloadStats } from '../components/DownloadStats';
-import { HandoffToComputer } from '../components/HandoffToComputer';
-import { InstallCommand } from '../components/InstallCommand';
-import { ProviderMarkRow } from '../components/ProviderMarkRow';
-import { Footer } from '../sections/Footer';
-import { HeroBackdrop } from '../sections/HeroBackdrop';
-import { Nav } from '../sections/Nav';
 import { R11Nav } from '../r11/components/R11Nav';
 import { R11Footer } from '../r11/components/R11Footer';
 
@@ -40,8 +32,6 @@ import { R11Footer } from '../r11/components/R11Footer';
  */
 export const ISLANDS: IslandMap = {
     // Chrome — on every route, above the fold, needed for the first interaction.
-    nav: Nav,
-    footer: Footer,
     'r11-nav': R11Nav,
     'r11-footer': R11Footer,
     'r11-world': lazyIsland(() => import('../r11/components/R11World').then((m) => m.R11World)),
@@ -56,12 +46,19 @@ export const ISLANDS: IslandMap = {
     'tool-serp-preview': lazyIsland(() => import('../r11/tools/SerpPreviewIsland').then((m) => m.SerpPreviewIsland)),
     'tool-schema-generator': lazyIsland(() => import('../r11/tools/SchemaGeneratorIsland').then((m) => m.SchemaGeneratorIsland)),
     'tool-seo-geo-checklist': lazyIsland(() => import('../r11/tools/ChecklistIsland').then((m) => m.ChecklistIsland)),
-    'install-command': InstallCommand,
-    'handoff-to-computer': HandoffToComputer,
-    'download-badges': DownloadBadges,
-    'download-stats': DownloadStats,
-    'provider-mark-row': ProviderMarkRow,
-    'hero-backdrop': HeroBackdrop,
+
+    /*
+     * What only the earlier pages have. All but the backdrop read the site's whole copy (i18n/siteData),
+     * about 75 KB gzipped: one static name here makes every page download it.
+     */
+    nav: lazyIsland(() => import('../sections/Nav').then((m) => m.Nav)),
+    footer: lazyIsland(() => import('../sections/Footer').then((m) => m.Footer)),
+    'install-command': lazyIsland(() => import('../components/InstallCommand').then((m) => m.InstallCommand)),
+    'handoff-to-computer': lazyIsland(() => import('../components/HandoffToComputer').then((m) => m.HandoffToComputer)),
+    'download-badges': lazyIsland(() => import('../components/DownloadBadges').then((m) => m.DownloadBadges)),
+    'download-stats': lazyIsland(() => import('../components/DownloadStats').then((m) => m.DownloadStats)),
+    'provider-mark-row': lazyIsland(() => import('../components/ProviderMarkRow').then((m) => m.ProviderMarkRow)),
+    'hero-backdrop': lazyIsland(() => import('../sections/HeroBackdrop').then((m) => m.HeroBackdrop)),
 
     /*
      * Below the fold or purely decorative: behind a dynamic import(), so it is

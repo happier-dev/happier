@@ -89,6 +89,24 @@ function harness(pair = false) {
 afterEach(async () => { act(() => { runtime.cancel(); storage.setState({ profileScope: previousScope }); }); platformBoundary.os = 'web'; await standardCleanup(); });
 
 describe('phone production tab carry', () => {
+    it('shows Synced only after the open tabs are current', async () => {
+        storage.setState({ profileScope: scope });
+        const { workspace } = harness();
+        const render = (tabSyncStatus: React.ComponentProps<typeof WorkspaceNavigationProvider>['tabSyncStatus']) => (
+            <WorkspaceNavigationProvider value={workspace} tabSyncStatus={tabSyncStatus}>
+                <PhoneOpenTabsRail />
+            </WorkspaceNavigationProvider>
+        );
+        const screen = await renderScreen(render('pending'));
+        const badge = () => screen.root.findAll(node => typeof node.type === 'string'
+            && node.props.accessibilityLabel === 'phoneNav.rail.syncedA11y');
+        expect(badge()).toHaveLength(0);
+        await screen.update(render('synced'));
+        expect(badge()).toHaveLength(1);
+        await screen.update(render('pending'));
+        expect(badge()).toHaveLength(0);
+    });
+
     it('names navigation tabs without claiming nonexistent panel ownership', async () => {
         storage.setState({ profileScope: scope });
         const h = harness();

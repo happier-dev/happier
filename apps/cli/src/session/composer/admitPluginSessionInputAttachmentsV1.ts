@@ -1,7 +1,8 @@
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ComposerAttachmentInputV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { ActionPluginCaller, ComposerAttachmentInputV1, ComposerAttachmentDraftV1, PluginSessionInputAttachmentV1 } from '@happier-dev/protocol';
-import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { prepareTriageAttachmentDispatchContextsOnRequesterV1 } from './prepareTriageAttachmentDispatchContextsOnRequesterV1';
+import { PluginError, isPluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
 import {
@@ -18,6 +19,7 @@ export type PluginSessionInputAttachmentAdmissionV1 =
     attachments: readonly ComposerAttachmentInputV1[];
   }>
   | Readonly<{ status: 'rejected'; code: 'session_input_invalid' }>
+  | Readonly<{ status: 'refused'; failure: Readonly<{ ok: false; errorCode: string; error: string; effectAttempted: false }> }>
   | ReturnType<typeof rejectUnavailableSessionInputV1>;
 
 /**
@@ -87,6 +89,8 @@ export async function admitPluginSessionInputAttachmentsV1(params: Readonly<{
   text: string;
   authored: readonly PluginSessionInputAttachmentV1[];
   signal?: AbortSignal;
+  requesterSide?: boolean;
+  requesterAccountId?: string;
 }>): Promise<PluginSessionInputAttachmentAdmissionV1> {
   if (!params.attachments) {
     return rejectUnavailableSessionInputV1('session.message.attachment_registry');
@@ -100,10 +104,19 @@ export async function admitPluginSessionInputAttachmentsV1(params: Readonly<{
       drafts,
       signal: params.signal ?? new AbortController().signal,
     });
+    const dispatchReady = await prepareTriageAttachmentDispatchContextsOnRequesterV1({
+      drafts: prepared,
+      registry: params.attachments.resolveForDispatch ? { resolveForDispatch: params.attachments.resolveForDispatch } : null,
+      requesterSide: params.requesterSide === true,
+      requesterAccountId: params.requesterAccountId ?? '',
+      sessionId: params.sessionId,
+      localId: params.messageLocalId,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
     // A direct plugin send has no staged-media phase: the public author shape
     // cannot carry content. Narrow the prepared drafts through the finalized
     // owner before entering the prepared admission overload.
-    const finalized = prepared.map((attachment) => ComposerAttachmentInputV1Schema.parse(attachment));
+    const finalized = dispatchReady.map((attachment) => ComposerAttachmentInputV1Schema.parse(attachment));
     const preparedComposerAttachments = params.attachments.admit({
       phase: 'prepared',
       attachments: finalized,
@@ -120,7 +133,10 @@ export async function admitPluginSessionInputAttachmentsV1(params: Readonly<{
       meta: admitted.meta,
       attachments: admitted.structuredInput?.composerAttachments ?? [],
     };
-  } catch {
+  } catch (error) {
+    if (params.requesterSide && isPluginError(error)) {
+      return { status: 'refused', failure: { ok: false, errorCode: error.code, error: error.message, effectAttempted: false } };
+    }
     // Every failure below is pre-persistence: an undeclared attachment, a value
     // the declaration rejects, a blocked preparation, or a staged-media claim a
     // direct send has no stage for. None of them may reach the Session writer.

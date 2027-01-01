@@ -82,6 +82,7 @@ export type ProjectSessionBackgroundProgramsInput = Readonly<{
     snapshot: NormalizedLocalServiceInventorySnapshot;
     ownership?: readonly ResolvedProcessOwnership[];
     processRoots?: readonly HappierProcessRoot[];
+    sessionRunnerChildPids?: ReadonlySet<number>;
     processBirthClock?: Readonly<{ platform: NodeJS.Platform; bootTimeMs?: number }>;
     processRoleCatalog?: ProcessRoleCatalog;
     processes: ReadonlyMap<number, LocalServiceProcessFact>;
@@ -437,6 +438,31 @@ function compactProgramLabel(command: string): string {
     return second ? `${head} ${second}` : head;
 }
 
+/** Session-owned programs started directly by a live Session runner. */
+export function indexSessionRunnerChildPids(input: Pick<ProjectSessionBackgroundProgramsInput,
+    'processRoots' | 'ownership' | 'processes' | 'sessionHeldAgents' | 'processRoleCatalog'>): ReadonlySet<number> {
+    const sessionIdsByRoot = new Map<number, Set<string>>();
+    for (const root of input.processRoots ?? []) {
+        if (!root.live || root.owner.kind !== 'session') continue;
+        const sessionIds = sessionIdsByRoot.get(root.pid) ?? new Set<string>();
+        sessionIds.add(root.owner.sessionId);
+        sessionIdsByRoot.set(root.pid, sessionIds);
+    }
+    const result = new Set<number>();
+    if (sessionIdsByRoot.size === 0) return result;
+    const heldAgentPids = new Set(input.sessionHeldAgents?.map(agent => agent.agentPid));
+    for (const row of input.ownership ?? []) {
+        if (row.owner?.kind !== 'session' || !isProvenProcessOwnership(row) || heldAgentPids.has(row.pid)) continue;
+        const proc = input.processes.get(row.pid);
+        const parentPid = proc?.ppid ?? proc?.censusRow?.ppid;
+        if (!proc || parentPid == null || !sessionIdsByRoot.get(parentPid)?.has(row.owner.sessionId)) continue;
+        if (classifyProcessRole({ command: proc.command, cwd: proc.cwd, ...input.processRoleCatalog }).role === 'agent') continue;
+        // The Session waits for direct shell requests and handles their cancellation. Detached leftovers have a different parent.
+        result.add(row.pid);
+    }
+    return result;
+}
+
 /** Join Process Ownership's Session program occurrences to the same scan's listener facts. */
 export function projectSessionBackgroundPrograms(
     input: ProjectSessionBackgroundProgramsInput,
@@ -473,7 +499,7 @@ export function projectSessionBackgroundPrograms(
         const proc = input.processes.get(row.pid);
         if (!proc || proc.pid <= 1) continue;
         if (owner.kind === 'session') {
-            if (sessionRootPids.has(row.pid)) continue;
+            if (sessionRootPids.has(row.pid) || input.sessionRunnerChildPids?.has(row.pid)) continue;
             if (heldAgents.agentPids.has(row.pid)
                 || heldAgents.isHolderProcess(row.pid, parentPidOf(proc), proc.censusRow?.name)) continue;
             const { role } = classifyProcessRole({ command: proc.command, cwd: proc.cwd, ...input.processRoleCatalog });

@@ -98,6 +98,7 @@ export function useAgentInputSelectionOverlayController(params: Readonly<{
         id: AgentInputSelectionOverlayId,
         anchor: AgentInputPopoverAnchor,
         chipKey?: string,
+        openAtOptionId?: string,
     ) => void;
     toggleSelectionOverlay: (
         id: AgentInputSelectionOverlayId,
@@ -185,6 +186,7 @@ export function useAgentInputSelectionOverlayController(params: Readonly<{
         id: AgentInputSelectionOverlayId,
         anchor: AgentInputPopoverAnchor,
         chipKey?: string,
+        openAtOptionId?: string,
     ) => {
         if (id === 'collapsedExtra') {
             if (!chipKey || chipKey.length === 0) {
@@ -193,7 +195,7 @@ export function useAgentInputSelectionOverlayController(params: Readonly<{
                 return;
             }
             retainKeyboardLift();
-            replaceActiveSelectionOverlay({ id, anchor, chipKey });
+            replaceActiveSelectionOverlay({ id, anchor, chipKey, ...(openAtOptionId ? { openAtOptionId } : {}) });
             return;
         }
         retainKeyboardLift();

@@ -47,7 +47,12 @@ menu. Section and Project placement are private to you, including for shared
 Workflows. In **Runs**, use search, filters or Spaces to narrow the history.
 
 Before **Start**, the Run composer identifies the selected shared Machine and
-who owns it. Check that disclosure before sending your work and sign-in there.
+who owns it. Check that disclosure before sending your work there.
+
+In 0.3 development, you can start a Workflow on someone else's computer with
+**Can use** and **Restricted** access. A step can use the API key you picked,
+including when your Account is encrypted. Subscription sign-ins need your own
+computer. Your Happier sign-in and Account encryption key stay on your own devices.
 
 In 0.3 development, you can choose a shared Machine with **Can use** and
 **Full** Account access for a Workflow or schedule. The review shows what
@@ -71,11 +76,15 @@ such as **List projects**. With **Full** access, the App can keep the selected
 Session Preset's launch values and eligible saved secrets with the schedule.
 Your App updates the copy after you change or delete the Preset.
 
-Choose your own Connected Account credentials for the Agent. The Machine owner's
-profile and native login are refused with a typed message; select a profile in
-your own Account and update the Workflow's Connected Account selection. Machine
-access does not give its owner server access to your private Runs or give you
-access to theirs. Revocation refuses the next Run or scheduled occurrence while
+Choose Connected Account credentials your Account can use. With Full access
+and your sign-in on the Machine, a Workflow Session step can use a brokered
+Team model from a shared pool when the Agent supports it. Each step that uses a
+pool checks its current account when the step starts, including in a scheduled
+Run. An admitted Session keeps its model. If the share is withdrawn, the next
+step that needs it names the pool in its refusal.
+The Machine owner's profile and native login are refused. Machine access does
+not give its owner server access to your private Runs or give you access to
+theirs. Revocation refuses the next Run or scheduled occurrence while
 admitted Runs can finish. If the Machine loses your saved sign-in context, the
 typed refusal asks you to re-save the schedule on that Machine, or start a direct
 Run again.
@@ -89,6 +98,11 @@ Machine with **Restricted** access, with or without Account encryption. The
 Machine can be offline when you save. It receives the saved Workflow and the
 sign-ins selected for its steps when the Run starts. Your Happier sign-in and
 Account encryption key stay on your own devices.
+
+In 0.3 development, when you start a Workflow on someone else’s Restricted
+Machine, a Session step stops if it matches one of your **Before** rules that
+waits for its check. A **Just notify** rule lets the step start without running
+that rule’s Workflow.
 
 If you own the shared Machine, open its Machine page and find **Other people’s
 Runs**. You can choose **Stop** and confirm for an active Run started there by a
@@ -272,16 +286,16 @@ When your Home creates a machine from a preset in a plaintext Account, it finish
 setup steps, such as scripts or software to install, before its first run starts
 work. You can follow them on the machine's page. If a step fails, that page says so
 and offers **Retry setup**, **Continue without setup** and **Delete**. Creating the
-machine from the preset approves its setup, so you aren't asked again. The app
-can't create a machine from a preset with setup on its own. Use a preset managed by
-one of your computers or let your Home create the machine.
+machine from the preset approves its setup, so you aren't asked again. When the
+app itself creates the machine for a Workflow, it can't use a preset with setup steps.
+Use a preset managed by one of your computers or let your Home create the machine.
 
-If your Account uses end-to-end encryption, a new machine runs these steps when the
-Workflow is **Held by Happier**. The machine doesn't report them to your Home, so its
-page doesn't show that setup ran. If a step fails, or the machine restarts before the
-Workflow's first step, the run fails and its page says that setup failed. Run the
+If your Account uses end-to-end encryption, a new machine runs these steps when your
+Home starts it [while your computers are off](#unattended-encrypted-workflows). The
+machine doesn't report them to your Home, so its page doesn't show that setup ran. If a
+step fails, or the machine restarts before the Workflow's first step, the run fails and its page says that setup failed. Run the
 Workflow again to get a new machine. A machine that one of your own computers starts
-for the Workflow skips the setup steps for now.
+for the Workflow skips the setup steps.
 
 When the Agent chosen for a step isn't on that machine yet, the run installs it
 before the first step starts. If the install fails, the run fails with the reason.
@@ -297,7 +311,7 @@ wakes it, who pays and how to delete it, see
 
 #### A new computer for each Run
 
-In unreleased 0.3 development, every Run of a Workflow can start on a new cloud
+Every Run of a Workflow can start on a new cloud
 computer that no other Run uses. You also decide what happens to it afterwards.
 
 1. In the Workflow, open **How and where it runs** and the list beside **Machine**.
@@ -334,10 +348,23 @@ To choose differently later, choose a new computer in the Workflow again.
 
 ### Unattended encrypted Workflows
 
-In unreleased 0.3 development, saving an enabled trigger on an end-to-end
-encrypted machine preset arms the Workflow so it can run while you're offline.
-The arm lasts until you turn the Workflow off or change it. Presets without
-end-to-end encryption run without an arm.
+Saving an enabled trigger on an end-to-end encrypted machine preset arms the
+Workflow so it can run while you're offline. The arm lasts until you turn the
+Workflow off or change it. Presets without end-to-end encryption run without an arm.
+
+Who can start the Workflow, and who can read it, depends on the preset and on your
+Home. The trigger shows it under **Unattended access**:
+
+| Who starts it | What the trigger shows | Who can read what it needs |
+| --- | --- | --- |
+| The computer that manages the preset | **Your own computers** | That computer. Happier can't. |
+| A self-hosted Home | **Held by this Home** | The Home, and whoever runs it. |
+| Happier Cloud, for a schedule on a [cloud computer the Home provides](#schedule-on-a-cloud-computer-your-home-provides) | **Held by Happier** | The private Broker that Happier runs. The Home passes on a sealed copy it can't open. |
+
+On Happier Cloud, a preset for a provider account of your own needs one of your
+computers to manage it.
+
+#### Held by one of your computers
 
 When the preset's computer holds the arm, it uses the permission and encrypted
 material you provided when you saved the trigger. It can run without your
@@ -349,21 +376,24 @@ access to them, without the part that renews it. If an account is gone or can't
 be lent, the Run stops and says why; it never takes another account. A step
 that starts after that access ran out stops too.
 
-Choose **Held by Happier** if you want Happier Cloud to run the armed Workflow
-while your computers are offline. The material for that Workflow is protected
-by TLS in transit. Happier can read it to run the Workflow, and encrypts the
-stored copy with its server keyring. Self-hosted Homes hold it the same way,
-and the Home's operator can read it. Happier Cloud asks you to accept its Terms
-when you first use this option. Self-hosted servers skip the Terms step.
+#### Held by a self-hosted Home
+
+On a self-hosted Home, choose a preset that the Home manages to run the Workflow while
+your computers are offline. The material is protected by TLS in transit. The Home can
+read it to run the Workflow and encrypts the stored copy with its server keyring, so
+the person who runs the Home can read it too. The rest of this part is about such a
+Home. Happier Cloud holds no readable copy. The AI accounts of a scheduled cloud
+computer come from the [private Broker](#schedule-on-a-cloud-computer-your-home-provides)
+instead, and a step that needs one of your Provider keys ends the Run, which says so.
 
 An AI account that a step uses, chosen or your default, has to be allowed once
-too. The trigger names the account and offers **Allow**. Happier can then read
+too. The trigger names the account and offers **Allow**. Your Home can then read
 that account's sign-in for these Workflows and your cloud Sessions, and sees
 which Workflows use it. You withdraw this on the account's page: the next Run
 that needs the account stops and names it. If you sign in again with another
 key, allow it again. Only API keys and tokens of your own can be used this way.
 A step with a subscription you signed in to, or an account a Team or somebody
-else shared with you, can't run held by Happier, and the trigger names it.
+else shared with you, can't run this way, and the trigger names it.
 Your default account is the one you had when you saved the trigger.
 
 A step can also use a model from one of your own Provider connections, such as
@@ -375,7 +405,7 @@ on for that computer by itself. The App updates the trigger when you change,
 turn off or delete the connection. If the connection or its key is missing when
 the step starts, the Run stops and names it.
 
-Held by Happier, each such key asks for its own **Allow**. Your computers keep
+When your Home holds the Workflow, each such key asks for its own **Allow**. Your computers keep
 using the encrypted key; the Home only gets a second, readable copy for these
 starts. A key your Home already manages needs no **Allow** and stays as it is.
 The key's page in **Settings → Secrets** shows an **Allow**, and you withdraw it there.
@@ -388,11 +418,13 @@ your computer or at a local address, one that signs in with a connected
 account, one you turned on only for named machines, and a key somebody else
 shared with you or that is linked to a vault.
 
-Such a Workflow can't use a private Session preset yet. The trigger
+Such a Workflow can't use a private Session preset. The trigger
 names the step that can't run and stays off there. Choose another computer to
 turn it on. The same holds for a preset whose setup uses saved secrets, also as
 an input of a setup recipe, or installs an app: that computer can't open the
-secrets, and it can't install apps yet.
+secrets or install apps.
+
+#### Changes and your permission
 
 The trigger keeps its own copy of the Workflow and of every Workflow inside it.
 When you save a newer version, the App updates that copy. If it can't do that by
@@ -400,9 +432,11 @@ itself, for example because somebody else changed a shared Workflow or the
 trigger runs on another person's computer, it keeps running the version it has
 and asks you to save it again.
 
-This is off for an end-to-end encrypted Account until you allow it. Choose
-**Allow** where you set the trigger, or turn on **Let Happier run encrypted
-workflows** in Workflows' **Run settings**. Until then, saving a trigger that
+Letting your Home or Happier hold a Workflow is off for an end-to-end encrypted
+Account until you allow it. Choose **Allow** where you set the trigger, or turn on the
+switch in Workflows' **Run settings**. It is called **Let this Home run encrypted
+workflows** on a self-hosted Home and **Let Happier run encrypted workflows** on
+Happier Cloud. Until then, saving a trigger that
 would run this way is refused and nothing is sent, and New Session offers **Allow**
 before it creates the schedule. Allowing it also sets up the triggers you had
 already saved to run this way. This includes Workflows shared with you. Turning it off deletes the
@@ -419,18 +453,27 @@ After you save, the Workflow editor shows who keeps that access under
 **Unattended access**. If nothing keeps it for a trigger that is on, it says so
 and **Save** there sets it up again.
 
-If you replace the cloud key such a preset uses in the app, the triggers held by
-Happier are saved again with the new key; if you replace it anywhere else, such as
-with the CLI or through an Agent, save those triggers again yourself.
+If you replace the cloud key such a preset uses in the app, the triggers your
+self-hosted Home holds are saved again with the new key; if you replace it anywhere
+else, such as with the CLI or through an Agent, save those triggers again yourself.
 
-In unreleased 0.3 development, a scheduled Workflow of an encrypted Account can
-also run on a cloud computer your Home provides, with all your own computers
-off. This uses the same **Held by Happier** choice. You allow it once for all your
-Workflows. Without it, saving is refused and nothing is sent.
+#### Schedule on a cloud computer your Home provides
+
+A scheduled Workflow of an encrypted Account can also run on a cloud computer your
+Home provides, with all your own computers off. This works on Happier Cloud and on a
+self-hosted Home with a private Broker, where the trigger shows **Held by this Home**.
+It uses the same permission, which you give
+once for all your Workflows. Without it, saving is refused and nothing is sent.
 
 Under **Runs on**, choose a preset for a computer your Home provides and set a
 schedule. Then set **Use a cloud computer from the Home** to **Yes** in the
 installed app. A repeating schedule gets a new computer each time.
+
+The schedule remembers the exact AI accounts its steps use, chosen or your default.
+Each one has to be connected through the private Broker. When a Run is due, the Broker
+seals their sign-ins to that Run's computer and renews them there while the Run works.
+Happier Cloud can't read them. An account that may only be used on your own computers
+can't go along. If you disconnect an account, the next Run that needs it stops.
 
 If you choose **Copy once** for a folder on one of your other computers, keep that
 computer on when the schedule is due. Each Run copies the current folder. If the
@@ -439,7 +482,7 @@ repository or **No folder** to start without files.
 
 Actions, Agents and commands in the Workflow follow **Settings → Actions** there. One
 you switched off ends the Run. So does one set to ask you first, because you can't
-answer on such a computer yet. If you change the setting of something the Workflow
+answer on such a computer. If you change the setting of something the Workflow
 does, the app saves the trigger again for you. After changing any other Action that an
 Agent in it might use, save the trigger again yourself. If you change a setting from
 the command line with every app closed, starts keep the old one until you open an app,
@@ -450,7 +493,8 @@ you have to save it again.
 
 Your app signs the size of the computer, who pays for it, the longest time it may
 exist and its setup. The setup itself, with its name and files, is sealed so that
-only the operator's private Broker can open it. The Home chooses the provider. If a provider
+only the private Broker can open it. Whoever runs the Home runs that Broker; on Happier
+Cloud that is Happier. The Home chooses the provider. If a provider
 can't make the computer, the next one in the operator's order is asked, once. One Run
 gets one computer.
 
@@ -502,6 +546,17 @@ The Agent uses an inline definition with `workflow.run.start`. The operation
 creates a Run in history without saving a reusable Workflow or enabling a trigger.
 Review the proposed steps and target when prompted, then follow the Run for
 results and approvals. Ask for a saved Workflow if you plan to use it again.
+
+### Settings for a Workflow or one step (0.3 development)
+
+Under **How and where it runs**, a Workflow can have its own choice for quiet
+helpers, account limits, helpers at the same time, collected messages, **Big work**
+and **Save as tasks**. It counts for every step. A step can choose something else
+in its own settings. A step that runs in the background offers only **Quiet helper** and
+**Account limit**.
+
+Without a choice here, the step takes what counts in its project. See
+[which choice counts](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development).
 
 ### Create or edit with an Agent
 
@@ -700,6 +755,13 @@ In 0.3 development builds, start **Check-first dependency advisory** or
 **Check-first flaky test evidence** with a list of findings for that run.
 These starters open without a schedule.
 
+In 0.3 development builds, **Review pull requests** uses the repository and
+connection you select for a GitHub pull request or GitLab merge request
+event. Happier uses the matching folder in your Projects. If several folders
+match, choose the one to use. Each run reviews the exact pull request and
+revision reported by its event. If the event was saved off before setup was
+complete, choose **Edit workflow** and finish setup in **When it runs**.
+
 **Triage session questions** checks the question that triggered the Workflow. A
 question already answered settles as skipped. A Workflow you own can answer an
 eligible structured question without an attached approval profile. A saved
@@ -749,7 +811,9 @@ trigger for such an event, you choose once under **How it runs**:
 Nothing is preselected, because visitors' text can reach the Agent either way. An
 event of a private repository isn't asked about, and neither is a Slack message: Slack
 counts as your own workspace, also in a channel you share with another organization, so
-choose an approval profile for the Workflow there if you want it to ask. A trigger saved
+choose an approval profile for the Workflow there if you want it to ask. A trigger you turned on
+while a repository was private and left on isn't asked about again when that repository becomes
+public; turning it off and on asks. A trigger saved
 without this choice asks first, unless its Workflow or step has its own profile. When an Agent sets up such a trigger to run by itself,
 Happier asks you once to approve exactly that.
 Code from a fork still waits for you before a workspace is made for it.
@@ -757,10 +821,18 @@ Code from a fork still waits for you before a workspace is made for it.
 In current 0.3 development source, the steps of a Workflow that you or your Agent
 saved don't ask again when you start it, when you press **Run now** on its
 trigger, or when a trigger you turned on does. A
-step still asks when you chose **Ask** for its Action or trigger, when another
-person saved the version, or when it stands in a Workflow file from a repository.
-Steps in a Workflow this one calls run without asking too, as long as you or your
-Agent saved every Workflow in the run. A deployment follows the choice on its trigger.
+step still asks when you chose **Ask** for its Action or trigger, or when another
+person saved the version. Steps in a Workflow this one calls run without asking
+too, as long as you or your Agent saved every Workflow in the run.
+
+For a Workflow or test in a repository, approve the file version at Start. The
+approval covers the steps as written, including values you enter at Start. If
+you start the same version again, Happier remembers your approval. If the file
+or a repository Workflow it calls changes, Start asks you once to review the
+change. An Action or trigger set to **Ask** still asks, and values from an event
+or another person still need review. Each person has their own approval.
+
+A deployment follows the choice on its trigger.
 In the app you choose **Ask** on triggers that deploy an Environment. With the CLI or
 through your Agent you can set it for any trigger. Its runs, and those you start with **Run now**, then ask before a command, a
 webhook or another step that asks by default.
@@ -931,6 +1003,13 @@ Move the same occurrence to another computer, or add the checkout and retry.
 Once the chosen computer has claimed the Run, repeating the same Move returns
 its current status, even if it has already started.
 
+### Skip one waiting date
+
+In 0.3 development builds, use **Skip this one** to leave out a waiting date.
+Choose **Undo** on the notice to put that date back in the queue. Once a
+computer has taken a later date from the same schedule, the earlier date
+stays skipped.
+
 ### See scheduled work in a Session
 
 In unreleased 0.3 development source, open the Session's **Info** page and its
@@ -984,7 +1063,8 @@ weeks. Then add a **Notify me** step. In the notification's **Step options → O
 result and enter an anomaly score. You can also set minimum absolute and percentage changes,
 compare periods by weekday or hour, and set a cooldown. Deleting or expiring
 Run history resets the cooldown. Choosing a different Data View also resets the
-cooldown. The first normal reading after a Data View alarm sends a “Back to normal”
+cooldown. After you move a saved Data View check between Home and Computer, its first look
+in the new placement is a first look there. The first normal reading after a Data View alarm sends a “Back to normal”
 notice to the chosen destinations that received the alarm. Overlapping Runs can send
 duplicate notices. Choose **Goes above or below a value** to use a fixed limit with
 the same cooldown, recovery notice, and 30-day backtest.
@@ -1023,6 +1103,22 @@ the value is back to normal. Otherwise, you get a recovery entry in the Inbox
 and a phone alert. A plaintext Account's recovery entry can show the measured
 value. An end-to-end encrypted Account sees “Your alert is back to normal.”
 
+In 0.3 development builds, a check of a saved View can also start an Agent. In the
+check's window, choose **Look into it** under **What happens then**. Pick the Agent and
+change what it is told; the request is already written and tells it to change nothing.
+The message always comes first and doesn't wait for the Agent. The Agent starts once per
+crossing, on the computer the window names. If that computer is off, the message still
+comes and the Agent starts when the computer is back. **When no number comes** adds a
+message when a finished period is missing.
+
+When a computer looks at the number, the Agent is part of the same Workflow. When your
+Home looks, saving also creates a Workflow named after the check, with the Agent step in
+it. Its Agent reads the number again when it starts. Stopping the check deletes that
+Workflow too. A check your Home makes needs a View with hourly, daily or weekly periods.
+For a limit check, Inbox, the check's page and **Monitoring** say whether the
+Agent is still looking, has finished or couldn't finish, and link to its Run. For an
+end-to-end encrypted Account whose Home looks, use the check's page or **Monitoring**.
+
 For hosted Telegram delivery, choose the destination and an approved delivery
 credential. Consent lasts until you withdraw it or the connection, destination,
 or credential revision changes. Withdrawal applies when the next Run is
@@ -1060,7 +1156,8 @@ Environment managers can use a peer schedule's menu to turn it off or remove
 that schedule from the exact Environment. Other triggers and existing opt-ins
 keep their settings. The schedule's author can still open and edit its Workflow.
 
-For a repository Environment with a linked runtime target, the same section
+For a repository Environment with a linked runtime target and a controller,
+the same section
 offers **Deploy on push or merge**. Configure the repository event and optional
 branch filter, then save. The default is **Automatic**, Production included;
 you can choose **Ask** for that trigger. When your Agent sets one up, Happier asks you
@@ -1071,6 +1168,14 @@ branch, inputs or Project, or switch it off and on again. That holds for an
 Agent's change you approve, too. When an Agent changes what
 it runs with (inputs, Project or branch) or switches it on again without asking you, the
 deployments it starts ask until you choose **Automatic** again.
+
+A hosted Vercel Environment can deploy automatically while your computer is
+off. It needs a Vercel key held by the Broker and a repository connected through
+your Home's GitHub App. In the Environment's **Triggers** section, choose
+**Deploy on push or merge** and save **Automatic**. You can limit it to a branch. Happier
+deploys the commit from the signed push and shows the result in the
+Environment's deployment history. Turn the trigger off to stop future pushes
+from deploying.
 
 ## What can trigger one
 
@@ -1204,6 +1309,29 @@ and you can still continue the interrupted one. If its cloud computer works for
 another Run by then, it waits until that computer is free. Rejecting a step's
 approval ends the Run as **Failed**, and the next one starts at its usual time.
 In a Run you started yourself, you can retry the step you rejected.
+
+In the 0.3 development source, a repeating schedule can have a monthly limit.
+Open **Options** in the schedule's window, or under the schedule on the
+Workflow's own page, and choose under **Limit** what it counts:
+
+- **Money billed** counts only what is paid per use, in US dollars.
+- **Value at API prices** also counts what a plan covers, at the price the API
+  would have charged.
+- **Tokens** counts tokens.
+
+Months follow the time zone the limit was set in. For a saved limit, **Options**
+also shows how much the schedule used this month. If part of the usage is
+missing, it says **at least** or that the amount may not be exact. If the amount
+isn't known, it says so instead of showing zero.
+
+The limit is checked when a scheduled Run is about to start. When the recorded
+usage has reached it, the schedule pauses until the first of the next month, and
+the skipped time says so in Run history. **Resume** starts it again earlier, and
+**Run now** still works. An amount that isn't known or may not be exact doesn't
+pause the schedule. Work already under way isn't stopped, so a month can end above
+its limit. Computer time is counted separately and has its own limit. A schedule
+in a Session's chat, such as a morning report in a Bot's chat, can have this limit
+too. A schedule that runs once or is one of Happier Cloud's own jobs can't.
 
 In the 0.3 development source, Cloud Learning checks the Account’s plan when
 each occurrence is admitted. If the plan no longer includes Cloud Learning,
@@ -1389,11 +1517,12 @@ folder, current size, and last write. Events lists up to 20 files per Machine
 and shows a count when more are settling. **Automate this event** becomes
 available on the completed Event, whose details show the configured quiet
 period. An in-place edit to the same file does not start the Workflow.
-Files added while the observing daemon is stopped do not create Events. On the
-next start, Folder Watch compares the directory once with its retained checkpoint.
-If it finds newly arrived files, the trigger’s **History** retains a dated
-observation gap, including after later arrivals and restarts. An unchanged
-restart and files present before the watch began add no gap. When Folder Watch is paused, choose **Open observing Machine**
+Files added while the folder isn’t being watched do not create Events. Each time
+watching begins again, after a restart, a plugin reload or a lost watch, the
+trigger’s **History** gets one entry dated at that moment, also when nothing in the
+folder changed. The first start of a watch adds no entry. Turning the last trigger
+of a folder off and on adds one only if new files arrived in between, or if Happier
+restarted in the meantime. When Folder Watch is paused, choose **Open observing Machine**
 from the warning to inspect the Machine that watches the folder.
 
 To run on another computer you own, choose a Machine Pool under **Triggers run
@@ -1415,9 +1544,10 @@ you distinguish fields with the same name on the same MCP server. The
 Events list identifies MCP and GitHub events alongside their Workflow.
 
 For an MCP stream or poll, open the trigger's **History** and choose **Catch up**
-when a history gap appears. The observer keeps its last safe checkpoint and
-can still handle the events the source retains. Events outside the source's
-retained history cannot be recovered.
+when a history gap appears. A stream or poll can report a new replay position
+with the gap. The Machine saves that position after earlier events have settled
+and Home has accepted the gap report. The Machine can still handle the events the source
+retains. Events outside the source's retained history cannot be recovered.
 
 If the Event offers **Deliver through Home webhook**, a Home with public
 HTTPS can receive signed deliveries while the Machine is offline. When
@@ -1460,8 +1590,8 @@ For Linear, create a webhook in Linear for Issue and Comment events using the
 endpoint URL and signing secret shown by Happier during Event setup. Happier
 verifies each delivery and the configured actor allow list before admitting it.
 
-For **Deploy on push or merge**, Happier can register a repository webhook
-when GitHub can reach the Home over HTTPS. The selected GitHub Connected Account
+For **Deploy on push or merge** on an Environment with a controller, Happier
+can register a repository webhook when GitHub can reach the Home over HTTPS. The selected GitHub Connected Account
 needs permission to write Webhooks on that repository. Reconnect it with that
 permission if setup asks you to. **Waiting for verified delivery** means the
 hook is registered and Happier is waiting for a signed delivery. **Webhook**
@@ -1736,12 +1866,18 @@ including the values in a database filter. Everyone who can open the Run can
 read them: you, and for a Run visible to a Team, its members who have access to
 the Workflow.
 
-To schedule a Product Analytics or saved SQL Data View on Happier Cloud, your
-Home needs a private Broker. Open the installed app and use the enrollment
-package from your operator. Approve access to the saved query and, for SQL,
-enroll a read-only database login. For a plaintext Account, choose **Copy public
-key** during enrollment and send it to your Broker operator. Return to the same
-device with the enrollment package and choose **Use enrollment package**.
+To schedule a Product Analytics or saved SQL Data View, your Home needs a
+private Broker. Product Analytics schedules require a Broker dedicated to one
+Home. Select **Show the result** to open the result from the Run. With an
+end-to-end encrypted Account, only your App can open this result.
+
+For a saved SQL View, approve access to the saved query. If the connection has
+a Saved Secret eligible for scheduled queries, the schedule uses it.
+Otherwise, enter a read-only database login. The App saves it as a separate
+Saved Secret named after the connection plus “schedule”. When editing that
+schedule, leave the login blank to keep the current value or enter a new login
+to replace it. The Saved Secret remains in your list after you delete the
+schedule. Withdrawing it stops the schedule from using that login.
 
 Private consent for scheduled Google Search Console sync and private webhook
 credential enrollment also require a private Broker configured on your Home.
@@ -1752,8 +1888,6 @@ saved View's time window to that occurrence's scheduled time. If Home returns
 a recurring start time earlier than your device clock when you set up or resume
 a hosted schedule, check the date and time on your device and Home, then try again.
 
-If the operator replaced the pin for an existing alert or digest, enter
-the replacement package when renewing Cloud access.
 For a scheduled funnel, save its exact ordered steps in the
 View before approving the schedule. A hosted trend alert uses the measure
 saved in the chart. For a checkout conversion alert, save an ordered funnel with
@@ -1809,7 +1943,8 @@ In 0.3 development source, run **Remove hosted Data View** and approve it to
 withdraw Cloud access while keeping the saved View. Hosted Cloud runs need
 fresh consent before they can use the View again. Withdrawing access or deleting
 the saved View erases its hosted source, sealed grant for scheduled alert or
-digest delivery, and retained Run results.
+digest delivery, and retained Run results. Deleting only its schedule keeps the
+reports it already made for as long as you can open the View.
 
 ## Running one now
 
@@ -2063,6 +2198,11 @@ When a Workflow is due, a new Session starts even if the Project's setup command
 need a new approval, for example after the commands change. The Session skips
 those commands and notes the skipped setup in its transcript.
 
+Turn on **One at a time** (`oneAtATime: true` in YAML) on steps that share a
+resource. Steps with this setting take turns inside their nearest parallel group
+or parallel item loop. Other steps can run alongside them. The setting is scoped
+to one Run, so different Runs on the same Machine can still overlap.
+
 Parallel groups and item loops may include `maxConcurrent` as a positive integer.
 Omitting it means the Workflow adds no concurrency cap; the selected Session,
 provider, and machine still enforce their own real limits. A Session step may
@@ -2105,6 +2245,14 @@ the new plan does not label the earlier Run as having started it.
 Cursors are opaque and bound to the supplied filters, so return them unchanged.
 Page sizes are preferences: response-byte limits can yield a shorter page and a
 continuation cursor.
+
+In unreleased 0.3 development source, stopping the chat of one step keeps the Run
+at that step. The step says that someone stopped it. Open it to go on: **Resume**
+continues in the same conversation, **Start fresh** uses a new agent, and
+**Retry** runs a stopped item of a list again.
+Parallel steps and items go on, steps that need its result wait, and finished
+work stays. If the step is set to go on after a failure, the Run continues
+without it. To end the whole Run, stop the Run itself.
 
 Pause prevents later work from being admitted while accepted work settles.
 Cancel records durable intent but is not a receipt that an offline process
@@ -2176,7 +2324,12 @@ shows a pending status while the Run works and its result when it ends. If a tes
 failed or couldn't be set up, Happier also writes one comment. It names the tests,
 and everybody who can read the pull request can read it. A later Run updates the
 same comment. A result is only posted while its commit is still the newest one.
-To post nothing, turn off **Post result on pull requests** under **More settings**.
+Under **On the pull request**, choose whether Happier comments **Never**, **When
+something fails** or **Always**. **Never** posts nothing, not even the commit status.
+**Pictures** adds pictures of the failed tests or of all tests to the comment. It starts
+at **None**, because everybody with access to the repository can see them, and in a
+public repository that is everybody. A single test has the same choices under **More
+settings**.
 
 When a test fails in a browser, open the failed step to watch the test's recording.
 It stands a moment before the step broke. If you open another step of the test, the
@@ -2186,8 +2339,9 @@ asks for it.
 
 When a test in a suite can't find a control on the page, Happier looks for the one
 that replaced it after the Run. You decide whether to use what it found. Runs for a
-fork's pull request, or started with an API token, don't look by themselves. To
-turn this off for a suite, use **Look for repairs** under **More settings**.
+fork's pull request don't look by themselves. A Run started with an API token looks
+only if the token has full access. To turn this off for a suite, use
+**Look for repairs** under **More settings**.
 
 **Agent for repairs**, below that setting, says which Agent looks. Until you choose
 one, it is the Agent of the failed test, or your default Agent if the test has none.
@@ -2271,6 +2425,8 @@ reviewed in the run composer. Built-in definitions are read-only; copy one into
 an unsaved draft when you want to change its recipe. The **Examples** picker
 also opens editable starters, such as Ask once and Morning digest. Review and
 save the draft to keep it. Choosing an example does not start a Run.
+To get a brief about your leads every day without editing a workflow, see
+[A morning brief](/organize/following-sessions#a-morning-brief).
 
 ### Keep going until done
 

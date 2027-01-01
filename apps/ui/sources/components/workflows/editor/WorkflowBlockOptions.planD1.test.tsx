@@ -82,6 +82,60 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         expect(saved.blocks[0]).toEqual(wait);
     });
 
+    it('keeps One at a time when the edited step is saved and reopened', async () => {
+        const step = stepBlock('measure');
+        const original = createWorkflowEditorDraft({ draftId: 'serial', name: 'Release', blocks: [{
+            kind: 'parallel', id: 'group', failurePolicy: 'collect_outcomes', branches: [{ id: 'one', blocks: [step] }],
+        }] });
+        let saved = original;
+        function Options({ initial }: { initial: typeof original }) {
+            const [draft, setDraft] = React.useState(initial);
+            const group = draft.blocks[0];
+            if (group?.kind !== 'parallel') throw new Error('Expected a parallel group');
+            return <WorkflowBlockOptions draft={draft} block={group.branches[0]!.blocks[0]!}
+                subject={{ kind: 'block', blockId: step.id }} presentation="pane"
+                onChange={(next) => { saved = next; setDraft(next); }} testIDPrefix="opts" />;
+        }
+        const screen = await renderScreen(<Options initial={original} />);
+        const control = 'opts-one-at-a-time';
+        expect(screen.findByTestId(control)?.props.value).toBe(false);
+        await act(async () => screen.findByTestId(control)!.props.onValueChange(true));
+        const normalized = validateWorkflowEditorDraft(saved).normalizedDefinition;
+        expect(normalized?.blocks[0]).toMatchObject({ branches: [{ blocks: [{ id: step.id, oneAtATime: true }] }] });
+        await screen.unmount();
+        const reopened = await renderScreen(<Options initial={createWorkflowEditorDraft({
+            draftId: 'serial-reopened', name: 'Release', blocks: normalized!.blocks,
+        })} />);
+        expect(reopened.findByTestId(control)?.props.value).toBe(true);
+    });
+
+    it('offers One at a time only where something else can run at the same time', async () => {
+        const shows = async (blocks: WorkflowBlock[], block: WorkflowBlock) => {
+            const draft = createWorkflowEditorDraft({ draftId: 'serial-place', name: 'Release', blocks });
+            const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={block}
+                subject={{ kind: 'block', blockId: block.id }} presentation="pane" onChange={() => {}} testIDPrefix="opts" />);
+            const shown = screen.findByTestId('opts-one-at-a-time') !== null;
+            await screen.unmount();
+            return shown;
+        };
+        const each = (execution: 'parallel' | 'sequential', body: WorkflowBlock[]): Extract<WorkflowBlock, { kind: 'loop' }> => ({
+            kind: 'loop', id: 'each', body,
+            repetition: { kind: 'items', execution, failurePolicy: 'fail_stop', items: { kind: 'literal', value: [1, 2] } },
+        });
+        const step = stepBlock('measure');
+        const command = { kind: 'action', id: 'command', actionId: 'machines.command.run', input: {} } satisfies Extract<WorkflowBlock, { kind: 'action' }>;
+        const workflow = { kind: 'workflow', id: 'child', workflowRef: { kind: 'builtin', id: 'builtin:keep-going' }, input: {} } as unknown as Extract<WorkflowBlock, { kind: 'workflow' }>;
+        for (const block of [step, workflow]) {
+            expect(await shows([block], block)).toBe(false);
+            expect(await shows([each('sequential', [block])], block)).toBe(false);
+            expect(await shows([each('parallel', [{ kind: 'group', id: 'inner', body: [block] }])], block)).toBe(true);
+        }
+        expect(await shows([command], command)).toBe(false);
+        // Where it is on and does nothing, it can still be switched off.
+        const on: WorkflowStep = { ...step, oneAtATime: true };
+        expect(await shows([on], on)).toBe(true);
+    });
+
     it('says that a step reports a reading where it says what it returns', async () => {
         const command = { kind: 'action', id: 'measure', actionId: 'machines.command.run', input: { command: { kind: 'literal', value: 'true' } } } satisfies Extract<WorkflowBlock, { kind: 'action' }>;
         const returns = async (block: WorkflowBlock) => {
@@ -156,6 +210,26 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
             expect(draft.blocks[0]).toMatchObject({ execution: { executionTarget: { kind: 'detached_run' } } });
         },
     );
+
+    it('offers “Collect messages” only while the step works in a Session, and keeps the value it stored', async () => {
+        const settings = { coordinationHelperQuietReport: { afterMinutes: 10 }, sessionMessageCollect: { afterMinutes: 5 } };
+        const agent = { ...stepBlock('review'), execution: { executionTarget: { kind: 'detached_run' as const }, settings } };
+        const initial = createWorkflowEditorDraft({ draftId: 'collect', name: 'Release', blocks: [agent] });
+        let draft = initial;
+        function Options() {
+            const [current, setCurrent] = React.useState(initial);
+            return <WorkflowBlockOptions draft={current} block={current.blocks[0]!} subject={{ kind: 'block', blockId: agent.id }}
+                groupDisclosure={new Map([['block:' + agent.id + ':where', true]])}
+                runAsTargets={[{ kind: 'session', available: true }, { kind: 'detached_run', available: true }]}
+                presentation="popover" onChange={next => { draft = next; setCurrent(next); }} testIDPrefix="opts" />;
+        }
+        const screen = await renderScreen(<Options />);
+        expect(screen.findByTestId('opts-control-quiet-helper')).not.toBeNull();
+        expect(screen.findByTestId('opts-control-collect-messages')).toBeNull();
+        await screen.pressByTestIdAsync('opts-runs-in:session');
+        expect(screen.findByTestId('opts-control-collect-messages')).not.toBeNull();
+        expect(draft.blocks[0]).toMatchObject({ execution: { executionTarget: { kind: 'session' }, settings } });
+    });
 
     it('inserts a guarded Notify Action immediately after the Agent in the same list', async () => {
         const agent = stepBlock('review');

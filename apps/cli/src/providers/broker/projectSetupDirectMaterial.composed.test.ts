@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { execFile } from 'node:child_process';
@@ -78,7 +79,7 @@ it('delivers signed GitHub Direct material to a finite Project Setup process and
   if (!installation) throw new Error('Fixture Machine installation is missing');
   const { installationId, publicKey, privateKey } = installation.identity;
   await db.machine.update({ where: { id: selected.machine.id }, data: {
-    accountId: selected.custodian.id, installationId, installationPublicKey: Buffer.from(publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(publicKey, 'base64url')), operationProtocolCapabilitiesRevision: 1,
+    accountId: selected.custodian.id, installationId, installationPublicKey: Buffer.from(publicKey, 'base64url'), installationMlDsa65PublicKey: Buffer.from(readInstallationMlDsa65PublicKey({ privateKey }), 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(readInstallationMlDsa65PublicKey({ privateKey }), 'base64url')), operationProtocolCapabilitiesRevision: 1,
     operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
   } });
   await db.machineGrant.create({ data: { principalKind: 'account', machineId: selected.machine.id, accountId: selected.recipient.id,

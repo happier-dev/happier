@@ -1,3 +1,4 @@
+import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionOperationListV2Request, ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpc/errors';
 import { getActionOperation, getRequesterActionOperation, listActionOperations, listRequesterActionOperations } from '@/sync/ops/actionOperations';
@@ -28,6 +29,8 @@ type RequestObservation = Readonly<{
     requesterScopedLookup?: true;
     /** Keep following an issued request after its exact lookup returns no operation. */
     waitForPublication?: boolean;
+    /** A successful exact miss on the initial recovery read or a reconnect read. */
+    onRecoveryMiss?: (signal: AbortSignal) => Promise<'settled' | 'observe'>;
     /** A domain may publish its own request change when the controller cannot push to this Account. */
     subscribeToPublication?: (wake: () => void) => () => void;
     operationId?: never;
@@ -47,8 +50,10 @@ export function observeActionOperation(input: OperationObservation & (
     return new Promise(resolve => {
         let finished = false;
         let reading = false;
+        let recoveryWake = Boolean(input.requestIdentity && input.onRecoveryMiss);
         let activeWaitOperationId: string | null = null;
         let changedWhileReading = false;
+        let rereadAfterUnknown = false;
         let retained: ActionOperationSnapshotV1 | null = null;
         let retainedComplete = false;
         const readController = new AbortController();
@@ -93,6 +98,14 @@ export function observeActionOperation(input: OperationObservation & (
                         finish(retained, retainedComplete);
                         return;
                     }
+                    if (!retained && page.items.length === 0 && recoveryWake && input.onRecoveryMiss) {
+                        recoveryWake = false;
+                        if (await input.onRecoveryMiss(readController.signal) === 'settled') {
+                            finish(null);
+                            return;
+                        }
+                        if (finished) return;
+                    }
                     // A missing operation leaves the outcome unknown. Discovery-only callers can present recovery now.
                     if (!retained && (page.items.length > 0 || input.waitForPublication === false)) {
                         finish(null);
@@ -135,6 +148,14 @@ export function observeActionOperation(input: OperationObservation & (
             } catch (error) {
                 if (finished) return;
                 const code = readRpcErrorCode(error);
+                if (isActionOutcomeUnknownErrorCodeV1(readActionErrorCodeV1(error) ?? code)) {
+                    // The operation may have published before this read lost its reply.
+                    if (!rereadAfterUnknown) {
+                        rereadAfterUnknown = true;
+                        changedWhileReading = true;
+                    }
+                    return;
+                }
                 // The existing connection owner supplies the wake; never replay the effect or start a timer.
                 if (!isMachineRequestReachabilityFailure(error) && !isMachineStoppedAnsweringError(error)
                     && !readServerUnreachableFetchCode(error) && code !== SERVER_UNREACHABLE_ERROR_CODE
@@ -168,7 +189,10 @@ export function observeActionOperation(input: OperationObservation & (
         if (finished) { releaseObservation(); return; }
         releases.push(releaseObservation);
         const wake = () => { void read(); };
-        releases.push(subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, wake));
+        releases.push(subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, () => {
+            recoveryWake = Boolean(input.requestIdentity && input.onRecoveryMiss);
+            wake();
+        }));
         const releasePublication = input.requestIdentity && input.subscribeToPublication?.(wake);
         if (releasePublication) {
             if (finished) releasePublication();

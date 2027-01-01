@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import nacl from 'tweetnacl';
 import { decodeBase64, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -165,14 +165,14 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url', '
             if (retainedController || remoteBuilder) {
                 // A second already paired Machine precondition, matching the real Home
                 // fixture's publication codec and installation-key storage.
-                const keys = nacl.sign.keyPair(), installationId = randomUUID();
+                const keys = installationKeyPairFixture(), installationId = randomUUID();
                 const daemonToken = await auth.createToken(home.accountId, undefined, {
                     signIn: 'new', kind: 'terminal', authority: 'account_automation',
                 });
                 const signInId = (await auth.verifyToken(daemonToken))?.signIn?.id;
                 if (!signInId) throw new Error('Second Machine daemon credential has no sign-in');
                 const machine = await db.machine.create({ data: { id: randomUUID(), accountId: home.accountId,
-                    active: true, signInId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+                    active: true, signInId, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                     metadata: encodePlainMachineStoredContent({ host: 'Retained preview controller', platform: 'linux',
                         happyCliVersion: 'test', homeDir: home.baseDir, happyHomeDir: home.baseDir }),
                     dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),

@@ -5,7 +5,7 @@ import * as privacyKit from 'privacy-kit';
 
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { AccountJsonKvStoredContentModeMismatchError } from '@/app/kv/accountJsonKvStoredContent';
-import { kvMutateInTx, readUserKvMutationConflict, type KVMutation } from '@/app/kv/kvMutate';
+import { kvMutateTaskPlanInTx, readUserKvMutationConflict, type KVMutation } from '@/app/kv/kvMutate';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { inTx } from '@/storage/inTx';
 
@@ -70,7 +70,7 @@ export async function mutateTaskPlanBatch(
             await acquireAccountChangePublicationLocksInTx(tx, audience, { includeSingleAccount: true });
 
             const versions = new Map<string, number>();
-            const kv = await kvMutateInTx(tx, { uid: actorAccountId }, raw, { supportsCurrentProtocol: true },
+            const kv = await kvMutateTaskPlanInTx(tx, { uid: actorAccountId }, raw,
                 existing.map(revision => {
                     const { ownerAccountId, taskId } = revision;
                     const key = taskKey(taskId);

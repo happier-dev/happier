@@ -15,7 +15,7 @@ import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessio
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExitCode';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -168,7 +168,7 @@ it.each([
   }, { getPluginMcpPort: () => bridge?.pluginMcp ?? null });
   const input = { session, credentials: childCredentials, accountSettings: settings, isolationEnabled: member,
     accountSettingsSnapshot: { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1,
-      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(h.f.bootstrap.credentials.token),
+      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: h.f.bootstrap.credentials.token }),
       mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, catalog, revision: 1, diagnostics: [] } },
     machineId: 'machine', directory: h.cwd, agentId: source.identity.backendId, agentAcceptsUserMcp: true,
     mcpToolControl: { off: 'hidden' as const, approval: 'native' as const },

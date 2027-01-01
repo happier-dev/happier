@@ -73,7 +73,7 @@ export function projectJiraIssue(issue: JiraIssue, origin: string, viewerId: str
     const facts: TriageRowFactV1[] = [];
     for (const [id, label, raw] of [
         ['jira/type', 'Issue type', object(fields.issuetype).name],
-        ['jira/priority', 'Priority', object(fields.priority).name],
+        ['priority', 'Priority', object(fields.priority).name],
         ['jira/assignee', 'Assignee', object(fields.assignee).displayName],
     ]) {
         if (typeof raw === 'string' && raw.length > 0) facts.push({ id: String(id), label: String(label), importance: 'secondary',
@@ -147,11 +147,20 @@ export function jiraAdfText(raw: unknown): string {
     return typeof node.type === 'string' && JIRA_ADF_BLOCK_TYPES.has(node.type) ? `${content}\n` : content;
 }
 
+export function normalizeJiraBody(body: string): string {
+    return body.replace(/\r\n/gu, '\n');
+}
+
 export function jiraDescriptionText(raw: unknown): string | undefined {
     if (raw === null) return '';
     if (typeof raw === 'string') return raw;
     const doc = object(raw);
     return doc.type === 'doc' && Array.isArray(doc.content) ? jiraAdfText(raw) : undefined;
+}
+
+export function jiraCommentMatches(raw: unknown, body: string): boolean | undefined {
+    const rendered = jiraDescriptionText(raw);
+    return rendered === undefined ? undefined : normalizeJiraBody(rendered).trimEnd() === normalizeJiraBody(body).trimEnd();
 }
 
 /** The native Overview displays this projection of the exact issue. */

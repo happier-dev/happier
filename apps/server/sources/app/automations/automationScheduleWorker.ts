@@ -4,6 +4,7 @@ import { db } from "@/storage/db";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workflowPublicationAudience';
 import { decodeScheduleTriggerPolicyEnvelopeV1 } from "@/app/workflows/workflowPreflightAndDedupe";
 import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
 import { readNextSep3415GrantDeadlines } from "@/app/plugins/webhooks/sep3415SubscriptionMetadata";
@@ -188,6 +189,7 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
             await acquireWorkflowPublicationLocksInTx(tx, {
                 accountId,
                 triggerIds: candidates.map((candidate) => candidate.id),
+                runWhere: queuedScopedWorkflowRunsPublicationWhere(accountId, candidates.map(candidate => candidate.id)),
             }, { intent: "exclusive" });
             const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive");
             if (accountFence.status !== "ready") return [];

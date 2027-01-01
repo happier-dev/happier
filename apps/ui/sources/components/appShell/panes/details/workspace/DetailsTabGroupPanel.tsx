@@ -88,7 +88,8 @@ const DetailsTabSurface = React.memo((props: Readonly<{
     isActive: boolean;
     /** Whether the group's strip draws this tab, so the panel can name it (C77 F3). */
     stripShown: boolean;
-    /** The body is a page, which starts at the page inset. A browser starts with its own toolbar, right under the strip. */
+    /** The body is a page, which starts at the page inset. A browser starts with its own toolbar and a file
+     *  with its own header band, right under the strip. */
     page: boolean;
     /** Mounted in place of a tab that just left this group (`replaceTab`): it fades in. */
     replacing?: boolean;
@@ -440,7 +441,7 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
                                 publishTitle={publishTitle}
                                 isActive={isActive}
                                 stripShown={showStrip && tab.key !== railTabKey}
-                                page={tab.kind !== BROWSER_VIEW_DETAILS_TAB_KIND}
+                                page={tab.kind !== BROWSER_VIEW_DETAILS_TAB_KIND && tab.kind !== 'file'}
                                 replacing={tab.key === replacingKey}
                             >
                                 <RetainedPanelSurface isActive={presented} mode="flow">

@@ -2,8 +2,7 @@ import { renderHook } from '@/dev/testkit';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64 } from '@/encryption/base64';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -20,14 +19,26 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, TaskResourceV1Schema, TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 
+import { digestTodoWorkerSessionIdV1, TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { V2SessionListRowSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { SessionPendingMessageComposerAdmissionPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
+
+import { createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
 
 const homes = createHomeGovernanceHarness();
+const sessionRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc')>(),
+    sessionRpcWithServerAccountScope: sessionRpc,
+}));
 // HTTP, credentials, disconnected sockets and native dialogs are host boundaries.
 // Executor construction, Action admission and Task storage adapters remain real.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -36,6 +47,9 @@ installDisconnectedServerSocketBoundary();
 const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { enqueuePendingMessageV2 } = await import('@/sync/engine/pending/pendingQueueV2');
+const { findPendingOutboxMessage } = await import('@/sync/domains/state/pendingOutboxPersistence');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 
 beforeEach(async () => { await homes.reset(); await loadSyncSingletonForTests(); });
@@ -174,7 +188,7 @@ describe('selected Task return acceptance', () => {
     });
 });
 
-async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask' = 'pause') {
+async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask' = 'pause', formerWorker?: string, leadHistory?: Record<string, unknown>, pieceHistory: Record<string, unknown> = {}) {
     const serverUrl = 'https://task-spending.test';
     const serverId = await homes.addHome({ name: 'Task Spending Home', serverUrl, accountId: 'owner', serverIdentityId: 'srv_task_spending', currentAccount: true });
     const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
@@ -191,11 +205,13 @@ async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask'
     let job = task('job', { group: true, ...(withLead ? {
         createdBy: 'owner',
         planOrigin: { sessionId: 'original-lead', source: { kind: 'message', id: 'plan' }, digest: 'saved-plan' },
-    } : {}), workSpendingLimit: {
+    } : {}), ...leadHistory, workSpendingLimit: {
         amount: '10', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response,
     } });
-    const piece = task('piece', { parentId: 'job', linkedSessions: { report: { title: 'Report', linkedAt: 1,
-        session: { ...scope, sessionId: 'report' } } } });
+    const piece = task('piece', { parentId: 'job',
+        ...(formerWorker ? { formerWorkers: [digestTodoWorkerSessionIdV1(formerWorker)] } : {}),
+        linkedSessions: { report: { title: 'Report', linkedAt: 1,
+        session: { ...scope, sessionId: 'report' } } }, ...pieceHistory });
     homes.answer(serverId, 'GET /v1/tasks', { select: (_input, { url }) => {
         const rawSelection = new URL(url).searchParams.get('selection');
         if (rawSelection === null) return { body: TaskResourcesListResponseV1Schema.parse({ tasks: [job, piece] }) };
@@ -213,19 +229,33 @@ async function spendingHome(withLead = false, response: 'pause' | 'tell' | 'ask'
         return { body: job };
     } });
     homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    let rankedSessions = formerWorker ? [formerWorker, 'report'] : [];
+    let incompleteRanking = false;
     let tokensFor = (_ids: readonly string[]) => 5;
+    const totals = (tokens: number) => ({ eventCount: 1,
+        tokens: { input: tokens, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: tokens },
+        cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } });
     homes.answer(serverId, 'POST /v2/usage/query', { select: input => {
         const query = UsageAnalyticsQueryRequestSchema.parse(input);
         const tokens = tokensFor(query.filters?.sessionIds ?? []);
-        return { body: UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 1,
-            tokens: { input: tokens, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: tokens },
-            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
-            coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [],
+        const ranked = query.breakdowns?.includes('session')
+            ? rankedSessions.map(key => ({ key, ...totals(tokensFor([key])) })) : undefined;
+        return { body: UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: totals(tokens),
+            ...(ranked ? { breakdowns: { session: ranked } } : {}),
+            coverage: { status: ranked && incompleteRanking ? 'partial' : 'complete',
+                reasons: ranked && incompleteRanking ? ['missing_baseline'] : [], missingDimensions: [],
+                ranked: ranked ? [{ dimension: 'session', complete: true, totalEntries: ranked.length, returnedEntries: ranked.length }] : [],
                 range: { ...query.dateRange, complete: true }, sources: [] },
         }) };
     } });
     return { serverId, setTokens: (next: number) => { tokensFor = () => next; },
-        setSessionTokens: (usage: Record<string, number>) => { tokensFor = ids => ids.reduce((total, id) => total + (usage[id] ?? 0), 0); } };
+        setSessionTokens: (usage: Record<string, number>, { incomplete = false, foreign = [] }: {
+            incomplete?: boolean; foreign?: string[];
+        } = {}) => {
+            tokensFor = ids => ids.reduce((total, id) => total + (usage[id] ?? 0), 0);
+            rankedSessions = Object.keys(usage).filter(id => !foreign.includes(id));
+            incompleteRanking = incomplete;
+        } };
 }
 
 const usageBatches = () => homes.requests.filter(({ path }) => path.split('?')[0] === '/v2/usage/query-batch');
@@ -272,10 +302,10 @@ it.each([
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
     await publishMachineInventoryForTest({ serverId, accountId }, [machine]);
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(5));
     const installationId = 'notice-installation';
     const machineRow = { ...createPlainMachineRowFixture({ id: machine.id, accountId, machine }), installationId,
-        installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+        installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null, replacedByMachineId: null,
         dataEncryptionKey: null, runnerContentKeyBinding: null };
     homes.answer(serverId, '/v1/machines', { body: [machineRow] });
     homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });
@@ -346,10 +376,27 @@ it('refreshes Usage for a second Ready admission without a Usage invalidation', 
     expect(usageBatches()).toHaveLength(before + 2);
 });
 
-function reportRow(id: string, level: 'owner' | 'view', archived = false) {
+it('pauses using Account Usage for a former worker outside the linked Sessions', async () => {
+    const { serverId, setSessionTokens } = await spendingHome(false, 'pause', 'former');
+    setSessionTokens({ report: 1, former: 9 });
+    const executor = createDefaultActionExecutor();
+    const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const before = usageBatches().length;
+    const result = await executor.execute('tasks.internal.list', readySelection, context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'ok', todos: [
+        expect.objectContaining({ ...heldPiece, readiness: expect.objectContaining(heldPiece.readiness) }),
+    ] } });
+    const batches = usageBatches().slice(before).map(batch => UsageAnalyticsQueryBatchRequestSchema.parse(batch.input).queries[0]);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toMatchObject({ breakdowns: ['session'] });
+    expect(batches[0]?.filters?.sessionIds).toBeUndefined();
+});
+
+function reportRow(id: string, level: 'owner' | 'view', archived = false, manager?: string) {
     return V2SessionListRowSchema.parse({
         id, seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
         ...(archived ? { archivedAt: 1 } : {}),
+        ...(manager ? { manager: { sessionId: manager } } : {}),
         encryptionMode: 'plain', metadataVersion: 1, metadataLayoutVersion: 1, agentStateVersion: 1, dataEncryptionKey: null,
         documents: 'omitted', metadataAudience: level === 'owner' ? 'owner' : 'shared',
         agentStateDocument: level === 'owner' ? 'omitted' : 'redacted',
@@ -359,17 +406,19 @@ function reportRow(id: string, level: 'owner' | 'view', archived = false) {
     });
 }
 
-it('counts the plan origin, the new lead and its owned paged reports after a handover', async () => {
-    const { serverId, setSessionTokens } = await spendingHome(true);
-    setSessionTokens({ lead: 2, 'original-lead': 1, report: 1, archived: 2, 'second-page': 4, 'different-account': 100 });
+it.each([false, true])('counts both leads and their piece workers after a handover (returned to the original: %s)', async returned => {
+    const { serverId, setSessionTokens } = await spendingHome(true, 'pause', 'second-page');
+    setSessionTokens({ lead: 2, 'original-lead': 1, report: 1, archived: 2, 'second-page': 4, 'different-account': 100 }, { foreign: ['different-account'] });
     const cursor = encodeV2SessionListCursorV1('report');
     homes.answer(serverId, 'POST /v2/sessions/query', { select: input => {
         const query = SessionListQueryV1Schema.parse(input);
-        expect(query.underSessionId).toBe('lead');
         const nextCursor = query.storage === 'active' && !query.cursor ? cursor : null;
-        const sessions = query.storage === 'archived' ? [reportRow('archived', 'owner', true)]
-            : query.cursor ? [reportRow('second-page', 'owner')]
-                : [reportRow('lead', 'owner'), reportRow('report', 'owner'), reportRow('different-account', 'view')];
+        const all = query.storage === 'archived' ? [reportRow('archived', 'owner', true, 'original-lead')]
+            : query.cursor ? [reportRow('second-page', 'owner', false, 'report')]
+                : [reportRow('lead', 'owner'), reportRow('original-lead', 'owner'), reportRow('report', 'owner', false, 'lead'),
+                    reportRow('different-account', 'view', false, 'lead')];
+        const sessions = query.underSessionId === 'lead' ? all.filter(row => row.id !== 'original-lead' && row.id !== 'archived')
+            : query.underSessionId === 'original-lead' ? all.filter(row => ['original-lead', 'archived'].includes(row.id)) : all;
         return { body: SessionListQueryResponseV1Schema.parse({ sessions, hasNext: nextCursor !== null, nextCursor,
             attentionNextCursor: null, attentionHasNext: false }) };
     } });
@@ -382,10 +431,155 @@ it('counts the plan origin, the new lead and its owned paged reports after a han
         fields: { assignee: { kind: 'session', sessionId: 'lead' } },
     }, context);
     expect(handover, JSON.stringify(handover)).toMatchObject({ ok: true, result: { status: 'applied', todo: { savedLeadSessionId: 'lead' } } });
+    if (returned) {
+        const original = createSessionFixture({ id: 'original-lead', encryptionMode: 'plain', access: createSessionAccessFixture('owner') });
+        homes.answer(serverId, '/v2/sessions/original-lead', { body: createPlainSessionByIdResponseFixture(original) });
+        const handback = await executor.execute('tasks.internal.edit', {
+            taskId: 'job', expectedVersion: 2, expectedLeadSessionId: 'lead',
+            fields: { assignee: { kind: 'session', sessionId: 'original-lead' } },
+        }, context);
+        expect(handback).toMatchObject({ ok: true, result: { status: 'applied', todo: { savedLeadSessionId: 'original-lead' } } });
+    }
     const result = await executor.execute('tasks.internal.list', readySelection, context);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
-        result: { status: 'ok', todos: expect.arrayContaining([expect.objectContaining({ ...heldPiece,
-            readiness: expect.objectContaining(heldPiece.readiness) })]) } });
-    const batch = UsageAnalyticsQueryBatchRequestSchema.parse(usageBatches().at(-1)?.input);
-    expect(batch.queries[0]?.filters?.sessionIds?.slice().sort()).toEqual(['archived', 'lead', 'original-lead', 'report', 'second-page']);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'ok', todos: [heldPiece] } });
+    expect(usageBatches()).toHaveLength(1);
+    const reads = homes.requestsFor('/v2/sessions/query').map(({ input }) => {
+        const { underSessionId, storage, cursor } = SessionListQueryV1Schema.parse(input);
+        expect(cursor).toBeUndefined();
+        return `${underSessionId}:${storage}`;
+    });
+    expect(reads.sort()).toEqual(returned ? ['original-lead:active', 'original-lead:archived']
+        : ['lead:active', 'lead:archived', 'original-lead:active', 'original-lead:archived']);
+});
+
+
+it.each([
+    { history: 'A → Sam', second: false, deleted: false },
+    { history: 'A → B → Sam', second: true, deleted: false },
+    { history: 'A → deleted B → Sam', second: true, deleted: true },
+])('counts owner usage after $history through the origin subtree and Usage', async ({ second, deleted }) => {
+    const { serverId, setSessionTokens } = await spendingHome(true, 'pause', undefined, {
+        assignee: { kind: 'session', sessionId: 'sam-lead' },
+        owner: 'sam',
+        formerWorkers: ['original-lead', ...(second ? ['second-lead'] : [])].map(digestTodoWorkerSessionIdV1),
+    }, {
+        formerWorkers: ['sam-helper', ...(second ? ['second-helper'] : [])].map(digestTodoWorkerSessionIdV1),
+    });
+    homes.answer(serverId, 'POST /v2/sessions/query', { select: input => {
+        const query = SessionListQueryV1Schema.parse(input);
+        const sessions = query.storage === 'archived' ? []
+            : query.underSessionId === 'original-lead'
+                ? [reportRow('original-lead', 'owner'), reportRow('first-helper', 'owner', false, 'original-lead')]
+                : query.underSessionId === 'sam-lead' ? [] : [
+                    reportRow('original-lead', 'owner'), reportRow('first-helper', 'owner', false, 'original-lead'),
+                    ...(second && !deleted ? [reportRow('second-lead', 'owner')] : []),
+                    reportRow('second-helper', 'owner', false, 'second-lead'), reportRow('outside-piece', 'owner', false, 'second-lead'),
+                    reportRow('sam-lead', 'view'), reportRow('sam-helper', 'view', false, 'sam-lead'),
+                ];
+        return { body: SessionListQueryResponseV1Schema.parse({ sessions, hasNext: false, nextCursor: null,
+            attentionNextCursor: null, attentionHasNext: false }) };
+    } });
+    const usage = { 'original-lead': 2, 'first-helper': second && !deleted ? 3 : second ? 5 : 7,
+        'sam-lead': 50, 'sam-helper': 50,
+        ...(second ? { 'second-helper': 2, 'outside-piece': 50 } : {}),
+        ...(second && !deleted ? { 'second-lead': 2 } : {}) };
+    const executor = createDefaultActionExecutor();
+    const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const selection = () => executor.execute('tasks.internal.list', readySelection, context);
+    const usageOptions = { foreign: ['sam-lead', 'sam-helper'], incomplete: deleted };
+    setSessionTokens(usage, usageOptions);
+    const ready = await selection();
+    expect.soft(ready).toMatchObject({ ok: true, result: { status: 'ok', todos: [readyPiece] } });
+    setSessionTokens({ ...usage, 'original-lead': 3 }, usageOptions);
+    const held = await selection();
+    expect.soft(held).toMatchObject({ ok: true, result: { status: 'ok', todos: [heldPiece] } });
+    const sessionReads = homes.requestsFor('/v2/sessions/query').map(({ input }) => {
+        const query = SessionListQueryV1Schema.parse(input);
+        return [query.underSessionId, query.storage].join(':');
+    });
+    expect.soft(sessionReads.sort()).toEqual(['original-lead:active', 'original-lead:active', 'original-lead:archived', 'original-lead:archived']);
+    const usageReads = usageBatches().map(({ input }) => UsageAnalyticsQueryBatchRequestSchema.parse(input).queries[0]);
+    expect(usageReads.map(query => query?.filters?.sessionIds)).toEqual(deleted
+        ? [undefined, ['first-helper', 'original-lead', 'second-helper'], undefined, ['first-helper', 'original-lead', 'second-helper']]
+        : [undefined, undefined]);
+});
+
+it('queues an exact Account Task before the App has loaded its lent Machine and rejoins the first send', async () => {
+    const serverUrl = 'https://guest-task-composer.test';
+    const serverId = await homes.addHome({ name: 'Guest Task Home', serverUrl, accountId: 'guest', currentAccount: true });
+    const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+    if (!credentials) throw new Error('Expected test Account credentials');
+    await restoreConnectionToActiveServer(credentials);
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected test Account scope');
+    const targetMachineId = 'lent-machine';
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: {
+        results: [{
+            machineId: targetMachineId, status: 'found',
+            machine: createPlainSharedMachineRowFixture({ id: targetMachineId, custodianAccountId: 'lender' }),
+        }],
+    } });
+    const task = TaskResourceV1Schema.parse({
+        ownerAccountId: 'guest', taskId: 'attached', access: 'owner',
+        encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+        content: { t: 'plain', v: {
+            id: 'attached', title: 'The exact Task title', notes: 'The exact Task notes',
+            done: false, createdAt: 1, updatedAt: 1,
+        } },
+    });
+    homes.answer(serverId, 'GET /v1/tasks/guest/attached', { body: task });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    sessionRpc.mockImplementation(({ payload }: { payload: unknown }) => {
+        const { text, structuredInput } = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(payload);
+        return { ok: true, text, structuredInput, stagedMediaHandles: [] };
+    });
+
+    const sessionId = 'lent-session';
+    const session = createSessionFixture({ id: sessionId, serverId });
+    if (!session.metadata) throw new Error('Expected Session owner metadata');
+    const input = {
+        sessionId,
+        session: { ...session, metadata: { ...session.metadata, machineId: targetMachineId } },
+        accountLifetime,
+        outboxScope: accountLifetime.scope,
+        serverWireMode: 'pending_input_v5' as const,
+        text: 'Here is the attached Task',
+        encryption: null,
+        retainForRetry: true as const,
+        resumeWhenAvailable: false,
+        request: async () => { throw new Error('Retain for retry does not submit to Home'); },
+        metaOverrides: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, composerAttachments: [{
+            v: 1,
+            instanceId: 'task-attachment',
+            attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+            key: 'attached-task',
+            value: {
+                v: 1,
+                entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('attached') },
+                sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: '00000000-0000-4000-8000-000000000001' },
+            },
+            presentation: { label: 'Stale chip label', typeLabel: 'Task' },
+        }] } },
+    };
+    const readQueuedContext = async (localId: string): Promise<string | undefined> => {
+        const outbox = await findPendingOutboxMessage(sessionId, localId, accountLifetime.scope);
+        if (!outbox) throw new Error('Expected the App to retain the Pending outbox request');
+        const { content } = readRecord(JSON.parse(outbox.request.body));
+        const { meta } = readRecord(readRecord(content).v);
+        return readHappierStructuredInputV1FromMeta(meta)?.composerAttachments?.[0]?.presentation?.dispatchContext;
+    };
+    const localId = 'guest-message';
+    await expect(enqueuePendingMessageV2({ ...input, localId })).resolves.toMatchObject({ localId, accepted: false });
+    expect(await readQueuedContext(localId)).toMatch(/The exact Task title[\s\S]*The exact Task notes/);
+
+    if (task.content.t !== 'plain') throw new Error('Expected a plain Task fixture');
+    const todo = TodoItemV1StoredSchema.parse(task.content.v);
+    homes.answer(serverId, 'GET /v1/tasks/guest/attached', { body: {
+        ...task, content: { t: 'plain', v: { ...todo, title: 'The updated Task title' } },
+    } });
+    await expect(enqueuePendingMessageV2({ ...input, localId })).resolves.toMatchObject({ localId, accepted: false });
+    expect(await readQueuedContext(localId)).toMatch(/The exact Task title[\s\S]*The exact Task notes/);
+    const newLocalId = 'guest-message-new';
+    await expect(enqueuePendingMessageV2({ ...input, localId: newLocalId })).resolves.toMatchObject({ localId: newLocalId, accepted: false });
+    expect(await readQueuedContext(newLocalId)).toMatch(/The updated Task title[\s\S]*The exact Task notes/);
 });

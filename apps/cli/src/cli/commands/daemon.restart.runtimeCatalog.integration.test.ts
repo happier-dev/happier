@@ -630,7 +630,7 @@ describe('handleDaemonCliCommand: daemon restart', () => {
                 pid: process.pid,
                 httpPort: 43110,
                 startedAt: Date.now(),
-                startedWithCliVersion: '0.0.0-other',
+                startedWithCliVersion: configuration.currentCliVersion,
                 startedWithPublicReleaseChannel: 'preview',
                 startupSource: 'manual',
                 runtimeId: 'runtime-manual-restart',

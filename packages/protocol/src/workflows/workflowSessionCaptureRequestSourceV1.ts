@@ -2,6 +2,7 @@ import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { readVerifiedSessionFollowHumanInputOriginalV1 } from '../sessions/follow/sessionFollowOriginalV1.js';
 import { readSessionInputAuthorityV1, readSessionMessageProvenanceV1, SessionInputAdmissionReceiptV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { findSessionRollbackRange, readSessionRollbackRangesV1FromMetadata } from '../sessions/metadata/sessionRollbackRangesV1.js';
 import type { SessionMessagesPageV1 } from '../sessions/messages/sessionMessagesPageV1.js';
 import { projectTranscriptBodySemanticContent } from '../sessions/messages/transcriptBodySemanticProjection.js';
 
@@ -43,4 +44,26 @@ function isOwnMachineAdmittedRequest(input: SessionCaptureRequestSource, meta: u
     && !authority.sourceSession && !authority.sourceAuthority && !authority.returnedAnswer
     && !authority.followDeliveryV1 && !authority.discussionAddressing
     && provenance?.kind === 'host' && provenance.producer === 'sessionAction';
+}
+
+/** The Session owner supplies exact rows and the matching content opener. */
+export async function readSelectedOwnSessionCaptureRequestsV1(input: Omit<SessionCaptureRequestSource, 'row' | 'opened'> & Readonly<{
+  metadata: unknown;
+  messageIds: readonly string[];
+  readMessage(messageId: string): Promise<SessionCaptureRequestSource['row'] | undefined>;
+  openMessage(row: SessionCaptureRequestSource['row']): unknown | Promise<unknown>;
+}>) {
+  const ranges = readSessionRollbackRangesV1FromMetadata(input.metadata)?.ranges ?? [];
+  const items: NonNullable<ReturnType<typeof projectOwnSessionCaptureRequestV1>>[] = [];
+  for (const id of input.messageIds) {
+    const row = await input.readMessage(id);
+    const item = row && !findSessionRollbackRange(row.seq, ranges)
+      ? projectOwnSessionCaptureRequestV1({ ...input, row, opened: await input.openMessage(row) }) : null;
+    if (!item) {
+      const errorCode = 'session_transcript_content_unavailable';
+      return { ok: false as const, error: errorCode, errorCode };
+    }
+    items.push(item);
+  }
+  return { kind: 'session_sources' as const, items };
 }

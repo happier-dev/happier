@@ -135,17 +135,23 @@ somebody allows from the chat counts only for that chat. Save
 the binding to apply the choice to later deliveries. In an existing Session, the
 binding's profile applies to the turn receiving that delivery, including an
 accepted steer into a running turn, when the Session has no approval choice of
-its own. The Session banner shows that turn's effective profile while it is
-active, including when you open it on another device. Steering from the app
-without a profile keeps the turn's admitted profile. A profile chosen in the
-Session takes precedence, including **Your approval settings**. A new child
+its own. Steering from the app without a profile keeps the turn's admitted
+profile. A profile chosen in the Session takes precedence, including **Your approval settings**. A new child
 Session uses the thread router's choice when its recipe leaves the profile unset.
 Approval requests that are already waiting stay in **Needs you**. When **External /
 Restricted** held a send for review, the waiting approval card shows that
-profile. A Team viewer can read
-where the external input came from and who can change the profile. Authenticated
-Channel messages delivered to the Session appear as **External input** in its
+profile. Authenticated Channel messages delivered to the Session appear as **External input** in its
 transcript.
+
+In the same unreleased source, a Bot asks before an answer goes out to a person
+outside, such as a customer in Telegram. The card shows who gets it, which account
+sends it and the words. Change the words if you like, then choose **Send** or
+**Don't send**. When you tell the Bot that some answers can go out without asking,
+it asks you once. After **Allow it**, the Bot decides which answers your sentence
+covers and still asks about the others. This holds only for the sending account and
+the conversation the question names. A conversation linked later starts by asking.
+**Ask me first**, under an answer it sent by itself or in the Session's
+**How it works**, takes that back.
 
 In the same unreleased source, a Discussion groups each external thread under
 its first message. Later messages appear as replies, including messages with
@@ -317,7 +323,7 @@ something there first.
 | Slack | Channels and direct messages, through the Home's own app | — |
 | Discord | The approved channel and its threads, or direct messages with you, through the Home's bot | — |
 | Telegram | One paired private chat, group, or forum topic with an allowed sender, with **Telegram sends them** | Every chat with **Happier checks regularly** |
-| Email | Mail received through Resend, when your Home can confirm that an allowed sender really sent it and no private Broker is in use | All other mail: the computer checks the sender, and any IMAP mailbox, when it runs. Use **Start** when the connection offers it. |
+| Email | Mail received through Resend, when your Home itself holds the Resend key and can confirm that an allowed sender really sent it | All other mail: the computer checks the sender, and any IMAP mailbox, when it runs. Use **Start** when the connection offers it. |
 
 With your own Slack app (Socket Mode) or your own Discord bot, the computer has to
 be on when the message is sent. Messages sent while it is off don't arrive later.

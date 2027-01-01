@@ -23,15 +23,16 @@ export function resolveSelectableMessageText(input: {
     message: Message;
     isStructuredOnly: boolean;
     hasAttachmentBlockToStrip?: boolean;
+    ownerAccountId: string | undefined;
     /** The transcript source's answer: copy says what the row says. */
     sessionRestart?: 'unavailable';
 }): TranscriptSelectableMessageText | null {
     const { message } = input;
 
     if (message.kind === 'user-text') {
-        const text = input.isStructuredOnly && !message.admittedReactionWake
-            ? readableMessageText(message.text, message.meta)
-            : prepareTranscriptMessageBody(message, input).text;
+        const text = prepareTranscriptMessageBody(message, input.isStructuredOnly
+            ? { ...input, hasAttachmentBlockToStrip: false, preferRawAuthorText: true }
+            : input).text;
         if (text == null) return null;
         return normalizeResolvedText({ role: 'user', text });
     }
@@ -40,7 +41,7 @@ export function resolveSelectableMessageText(input: {
         if (isAgentTextMessageActivelyStreamingForSelection(message)) return null;
         const text = input.isStructuredOnly
             ? readableMessageText(message.text)
-            : prepareTranscriptMessageBody(message, { sessionRestart: input.sessionRestart }).text;
+            : prepareTranscriptMessageBody(message, { sessionRestart: input.sessionRestart, ownerAccountId: undefined }).text;
         if (text == null) return null;
         return normalizeResolvedText({ role: 'assistant', text });
     }

@@ -3,6 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { AgentIdV1Schema } from '../agents/agentIdV1.js';
 import { MultiProviderPoolSwitchV1Schema, type MultiProviderPoolSwitchV1 } from '../connect/multiProviderPoolV1.js';
+import { areSameAgentRoutingIdentityV1 } from '../plugins/contributionIdentity.js';
 import { SessionModelRefSchema } from '../providers/selection/schemas.js';
 
 /**
@@ -33,6 +34,8 @@ export const MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY = 'multiProviderPoolSwitchV1
  * localized copy from the sidecar instead, so this string is not a UI oracle.
  */
 export const SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE = 'Continued with another Agent.';
+export const SESSION_NATIVE_STATE_MISSING_TRANSITION_DIVIDER_MESSAGE =
+  'Claude no longer has this conversation on this computer, so it continues from a summary.';
 export const SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE = 'Continued with a different model route.';
 
 /**
@@ -46,6 +49,7 @@ export const SessionAgentTransitionDividerV1Schema = lazyZodSchema(() => z.stric
     v: z.literal(1),
     fromAgentId: AgentIdV1Schema,
     toAgentId: AgentIdV1Schema,
+    reason: z.optional(z.literal('native_state_missing')),
     /**
      * UPPER bound: the source transcript cutoff the activation brief was built
      * from — the `upToSeqInclusive` the bounded context pass actually used.
@@ -88,7 +92,11 @@ export const SessionAgentTransitionDividerV1Schema = lazyZodSchema(() => z.stric
      * required nullable third state every reader would have to model.
      */
     returningAgentLastSeenSeqInclusive: z.optional(z.number().check(z.int(), z.nonnegative())),
-  }));
+  }).check(z.refine(divider => divider.reason !== 'native_state_missing' || (
+    areSameAgentRoutingIdentityV1(divider.fromAgentId, 'claude')
+    && areSameAgentRoutingIdentityV1(divider.toAgentId, 'claude')
+    && divider.returningAgentLastSeenSeqInclusive === undefined
+  ), 'A missing Claude conversation must start fresh with Claude.')));
 export type SessionAgentTransitionDividerV1 = z.infer<typeof SessionAgentTransitionDividerV1Schema>;
 
 /** A new route within the same Agent runtime lineage carries no context bounds. */
@@ -120,6 +128,7 @@ export function isSameSessionAgentTransitionDividerV1(
   return left.v === right.v
     && left.fromAgentId === right.fromAgentId
     && left.toAgentId === right.toAgentId
+    && left.reason === right.reason
     && left.sourceCutoffSeqInclusive === right.sourceCutoffSeqInclusive
     && left.returningAgentLastSeenSeqInclusive === right.returningAgentLastSeenSeqInclusive;
 }
@@ -190,7 +199,7 @@ export function readSessionTransitionDivider(
   return parsed.success ? parsed.data : null;
 }
 
-/** Context replay uses only cross-Agent handoffs. */
+/** Reads the replay boundary carried by a transcript continuation. */
 export function readSessionAgentTransitionDividerV1(
   row: Readonly<{ localId: unknown; event: unknown }>,
 ): SessionAgentTransitionDividerV1 | null {

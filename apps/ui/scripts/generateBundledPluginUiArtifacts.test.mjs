@@ -457,6 +457,37 @@ test('conditional portable source exports publish executable graphs through sour
   } finally { await rm(fixture.repoRoot, { recursive: true, force: true }); }
 });
 
+test('strict UI workspace publication compiles source-only plugin pages before publishing the Expo inventory', async t => {
+  const { repoRoot, artifactRoot } = await createFixture();
+  t.after(() => rm(repoRoot, { recursive: true, force: true }));
+  const pluginRoot = join(repoRoot, 'packages/plugins/fixture');
+  await rm(artifactRoot, { recursive: true });
+  await mkdir(join(pluginRoot, 'src'), { recursive: true });
+  await writeFile(join(pluginRoot, 'src/card.ts'), 'export function renderSurface() { return null; }');
+  await writeFile(join(pluginRoot, 'package.json'), JSON.stringify({
+    name: '@happier-dev/plugins-fixture', version: '0.0.0',
+    exports: { './happier-plugin-ui/fixture-card': { 'happier-source': './src/card.ts', default: './dist/card.js' } },
+    scripts: { build: 'node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json' },
+  }));
+  await writeFile(join(repoRoot, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+  await writeFile(join(repoRoot, 'pnpm-workspace.yaml'), 'packages:\n  - packages/plugins/*\n');
+
+  const { bundledPluginManifestAssetRelativePath } = await import('../../cli/scripts/build-owned/bundledPlugins/manifestAssetPath.mjs');
+  const { renderIndexedBundledDeclaration } = await import('../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
+  const manifest = JSON.parse(await readFile(join(pluginRoot, '.happier-plugin/plugin.json'), 'utf8'));
+  const declarationPath = join(repoRoot, 'apps/cli', bundledPluginManifestAssetRelativePath('fixture'));
+  await mkdir(dirname(declarationPath), { recursive: true });
+  await writeFile(declarationPath, renderIndexedBundledDeclaration({
+    summary: { v: 1, declarationDigest: manifest.id, canonicalDeclarationDigest: manifest.id, manifest, inputHintsByActionId: {} },
+    inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
+  }));
+
+  const { publishUiWorkspacePluginArtifacts } = await import('./ensureWorkspacePackagesBuilt.mjs');
+  const result = await publishUiWorkspacePluginArtifacts({ repoRoot, publicationMode: 'artifact' });
+  const inventory = readEmittedPluginUiInventory(await readFile(result.outputPath, 'utf8'));
+  assert.deepEqual(Array.from(inventory.BUNDLED_PLUGIN_UI_APP_ARTIFACTS, ({ artifactId }) => artifactId), ['fixture-card']);
+});
+
 test('declaration data stays outside Metro JavaScript as schema fields grow', async t => {
   const fixture = await createFixture();
   try {
@@ -815,6 +846,7 @@ async function addFixtureTranslationResources(fixture) {
   manifest.contributes.resources = [
     ...(manifest.contributes.resources ?? []),
     { id: 'locale/en', kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
+    { id: 'data/config', kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
     { id: 'same-file-alias', kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
   ];
   manifest.contributes.ui.translations = [{ locale: 'en', resourceId: 'locale/en' }];
@@ -1008,9 +1040,11 @@ for (const sourceStore of [false, true]) {
       const resources = emitted.BUNDLED_PLUGIN_PACKAGED_RESOURCES;
       assert.equal(resources.length, 2);
       assert.deepEqual(Array.from(resources, row => ({ pluginId: row.pluginId, resourceId: row.resourceId,
-        releaseVersion: row.releaseVersion, digest: row.digest })), ['locale/en', 'same-file-alias'].map(resourceId => ({
+        releaseVersion: row.releaseVersion, digest: row.digest })), ['data/config', 'same-file-alias'].map(resourceId => ({
         pluginId: 'happier.fixture', resourceId, releaseVersion: '0.0.0', digest: computePluginUiArtifactSha256DigestV1(resource.bytes),
       })));
+      assert.equal(resources.some(row => row.resourceId === 'locale/en'), false,
+        'supported-locale translation resources are omitted from BUNDLED_PLUGIN_PACKAGED_RESOURCES');
       assert.equal(resources[0].asset, resources[1].asset, 'Resource aliases share the same physical Metro asset');
       assert.ok(resources[0].asset.endsWith(join('packaged-resources', 'assets', 'i18n', 'en.json.bundle')));
       assert.deepEqual(await readFile(resources[0].asset), resource.bytes);
@@ -1204,7 +1238,7 @@ test('strict declaration publication preserves the inventory and identifies an o
   const railway = readIndexedBundledDeclarationManifest(new URL('../../cli/assets/bundled-plugin-manifests/deploy-railway.json', import.meta.url));
   const sourceIntent = railway.contributes.actions.find(action => action.id === 'deploy').inputSchema.properties.sourceIntent;
   // The stale packaged manifest predates the Railpack source intent.
-  const projectSource = sourceIntent.anyOf[0].oneOf.find(intent => intent.properties?.railpack);
+  const projectSource = sourceIntent.anyOf.find(intent => intent.properties?.railpack);
   assert.ok(projectSource);
   delete projectSource.properties.railpack;
   const options = { repoRoot: fixture.repoRoot, publicationMode: 'artifact' };

@@ -88,6 +88,15 @@ export function shouldShowSessionRuntimePrompts(reason: TranscriptPermissionDisa
     return reason !== 'inactive';
 }
 
+/** A runtime question can stay in its tray after a lost process if its answer reaches the resumed Session. */
+export function shouldShowSessionRuntimeQuestion(
+    interaction: Pick<TranscriptInteraction, 'permissionDisabledReason' | 'processLost'>,
+    request: AnswerableRequest,
+): boolean {
+    return shouldShowSessionRuntimePrompts(interaction.permissionDisabledReason)
+        || isQuestionAnsweredAfterResume(interaction, request);
+}
+
 export function isReadOnlyTranscriptPermissionReason(
     reason: TranscriptPermissionDisabledReason | undefined,
 ): reason is 'readOnly' | 'historicalReadOnly' {

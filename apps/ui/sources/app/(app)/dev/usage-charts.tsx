@@ -5,7 +5,9 @@ import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { Text } from '@/components/ui/text/Text';
 import { createUsageChartHarnessSlice } from '@/dev/usage/usageChartHarnessSlice';
 import { createUsageBestWeekHarnessQuota } from '@/dev/usage/usageBestWeekHarnessQuota';
+import { createUsageWorkHarnessSlice } from '@/dev/usage/usageWorkCoachHarnessSlice';
 import { createUsageWorkFlowHarnessSlice } from '@/dev/usage/usageWorkFlowHarnessSlice';
+import { UsageOutcomesWidget } from '@/components/settings/usage/widgets/UsageOutcomesWidget';
 import { UsageProjectLedgerWidget } from '@/components/settings/usage/widgets/UsageProjectLedgerWidget';
 import type { UsageBodyProps } from '@/components/settings/usage/widgets/usageBodyKit';
 import {
@@ -16,6 +18,7 @@ import {
   UsageAtmosphereBody, UsageCalendarArtStyleBody, UsageMachinesBody, UsageMoonsBody, UsageProjectsBody,
 } from '@/components/settings/usage/widgets/UsagePlanetFamilyBodies';
 
+const HALF_WIDTH = { size: 'tall', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' }, geometry: { width: 480, height: 480 } } as const;
 const FULL_WIDTH = { size: 'full', footprint: { columns: 4, columnSpan: 4, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width: 1000, height: 400 } } as const;
 
 /**
@@ -27,6 +30,8 @@ export default function UsageChartsHarness() {
   const records = React.useMemo(() => ({ ...slice, quota: createUsageBestWeekHarnessQuota(Date.UTC(2026, 11, 15)) }), [slice]);
   const quietWeek = React.useMemo(() => createUsageChartHarnessSlice(28, [4, 5]), []);
   const workFlow = React.useMemo(() => createUsageWorkFlowHarnessSlice(), []);
+  // Six days with one start unknown, and one pull request merged the day it began.
+  const merges = React.useMemo(() => [['six days', createUsageWorkHarnessSlice()], ['the same day', createUsageWorkHarnessSlice('docs-search')]] as const, []);
   const model = React.useMemo(() => ({ refresh: async () => {} }), []);
   const props = (id: UsageBodyProps['id'], testID: string, presentation?: UsageBodyProps['presentation']): UsageBodyProps => ({
     id, model, slice, query, serverId: 'harness', testID, ...(presentation ? { presentation } : {}) });
@@ -36,6 +41,12 @@ export default function UsageChartsHarness() {
     <View testID="h.work-flow">{card('Work · Agent → project → outcome', <WidgetPresentationProvider value={FULL_WIDTH}>
       <UsageProjectLedgerWidget {...props('usage_project_ledger', 'h.flow', { style: 'workFlow' })} {...workFlow} />
     </WidgetPresentationProvider>)}</View>
+    <View testID="h.session-to-merge" style={styles.row}>
+      {merges.map(([title, work]) => <React.Fragment key={title}>{card(`Session → merge · ${title}`, <WidgetPresentationProvider value={HALF_WIDTH}>
+        <UsageOutcomesWidget {...props('usage_outcomes', `h.merge.${title}.bought`, { style: 'bought' })} {...work} />
+        <UsageOutcomesWidget {...props('usage_outcomes', `h.merge.${title}`)} {...work} />
+      </WidgetPresentationProvider>, true)}</React.Fragment>)}
+    </View>
     {card('Sky of days', <UsageSkyStyleBody {...props('usage_rhythm', 'h.sky', { style: 'sky', colourBy: 'leadingAgent' })} />)}
     {card('Steering by Agent', <UsageSteeringStyleBody {...props('usage_human_loop', 'h.steer', { style: 'tide' })} />)}
     <View style={styles.row}>

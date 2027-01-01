@@ -112,7 +112,9 @@ import {
     resetServerFeaturesClientForTests,
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import {
@@ -783,7 +785,9 @@ describe('sync.sendMessage wake-after-send', () => {
             return { ok: true };
         });
         const rpc = vi.mocked(apiSocket.sessionRPC);
-        vi.spyOn(apiSocket, 'request').mockImplementation(async (_path, init) => {
+        const originalRequest = apiSocket.request.bind(apiSocket);
+        vi.spyOn(apiSocket, 'request').mockImplementation(async (path, init) => {
+            if (path !== `/v2/sessions/${sessionId}/pending` || init?.method !== 'POST') return originalRequest(path, init);
             events.push('enqueue');
             const body = JSON.parse(String(init?.body));
             expect(body.content.v.content.text).toBe('prepared queue');
@@ -969,9 +973,8 @@ describe('sync.sendMessage wake-after-send', () => {
             }
         });
 
-        it('hands a normal composer submit to its online Machine while the ACP catalog is missing', async () => {
+        it('admits a normal composer submit at Home to wake its online Machine while the ACP catalog is missing', async () => {
             const { sync } = await import('./sync');
-            const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
             const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
             const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
             const { serverId, serverUrl } = getActiveServerSnapshot();
@@ -985,12 +988,26 @@ describe('sync.sendMessage wake-after-send', () => {
             storage.getState().activateProfileScope(activeScope);
             await storage.getState().activateSettingsScope(activeScope);
             storage.getState().activateSessionLocalStateScope(activeScope);
-            const execute = vi.fn(async (_input: unknown) => ({ status: 'accepted', localId }));
-            const machine = await createExternalActionAccountHttpBoundary({
-                serverUrl, serverIdentityId, accountId: scope.accountId, machineId: 'm1', sessionId,
-                installationId: 'registry-send-installation', actionId: 'session.message.send',
-                tokenEpoch: 0, requesterInvocation: 'credentials', execute,
+            const features = createRootLayoutFeaturesResponse({
+                capabilities: { session: {
+                    ...DEFAULT_SESSION_CAPABILITIES,
+                    pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 },
+                } },
             });
+            primeServerFeaturesSnapshot({ serverId: applied.serverId, snapshot: { status: 'ready', features } });
+            const enqueue = vi.fn((init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body));
+                expect(body).toMatchObject({
+                    localId, resumeWhenAvailable: true,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+                });
+                return currentPendingEnqueueAck(init);
+            });
+            const pendingPath = `/v2/sessions/${sessionId}/pending`;
+            const request = apiSocket.request.bind(apiSocket);
+            vi.spyOn(apiSocket, 'request').mockImplementation(async (path, init) => (
+                path === pendingPath && init?.method === 'POST' ? enqueue(init) : request(path, init)
+            ));
             const saved = storage.getState().sessions[sessionId]!;
             const { ownerMetadata: _ownerMetadata, ...legacyRow } = createPlainSessionByIdResponseFixture(createPlainSession({ sessionId })).session;
             const settings = settingsParse({
@@ -1009,16 +1026,15 @@ describe('sync.sendMessage wake-after-send', () => {
                 if (parsed.pathname === '/v2/account/settings') {
                     return Response.json({ content: { t: 'plain', v: settings }, version: 2 });
                 }
-                if (parsed.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-                return await machine.handle(parsed, init) ?? await homeFetch(url, init);
+                if (parsed.pathname === '/v1/features' || parsed.pathname === '/v1/features/authenticated') return Response.json(features);
+                if (parsed.pathname === pendingPath && init?.method === 'POST') return enqueue(init);
+                return homeFetch(url, init);
             }));
             storage.getState().applySettings(settings, 2);
 
             await expect(sync.submitMessage(sessionId, text, undefined, undefined, { localId }))
                 .resolves.toMatchObject({ persistence: 'pending', localId });
-            expect(execute).toHaveBeenCalledWith(
-                expect.objectContaining({ sessionId, localId, message: text }), expect.anything(),
-            );
+            expect(enqueue).toHaveBeenCalledOnce();
         });
     });
 });

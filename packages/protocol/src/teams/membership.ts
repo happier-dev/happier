@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { TeamArtifactCustodyLossV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -256,10 +257,10 @@ export const TeamMembersListInputV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type TeamMembersListInputV1 = z.infer<typeof TeamMembersListInputV1Schema>;
 
-export const TeamMembersPageV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamMembersPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   items: z.array(TeamMembershipV1Schema),
   nextCursor: z.nullable(z.string()),
-}));
+})));
 export type TeamMembersPageV1 = z.infer<typeof TeamMembersPageV1Schema>;
 
 /** Membership reference shared by read and mutation inputs. */

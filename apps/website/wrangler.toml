@@ -51,7 +51,8 @@ html_handling = "auto-trailing-slash"
 run_worker_first = ["/ingest/*", "/api/alpha/*", "/api/github/stars"]
 
 # GitHub Alpha sign-up needs the ALPHA_GITHUB_CLIENT_ID var and ALPHA_GITHUB_CLIENT_SECRET secret.
-# OAuth app callback URL: https://happier.dev/api/alpha/github/callback
+# One OAuth app, "Happier Alpha", has a callback URL for each site: https://happier.dev/api/alpha/github/callback and
+# https://next.happier.dev/api/alpha/github/callback. Only next has both so far.
 [vars]
 SES_REGION = "eu-north-1"
 ALPHA_FROM = "Happier <hello@happier.dev>"
@@ -81,6 +82,7 @@ ALPHA_FROM = "Happier <hello@happier.dev>"
 DISCORD_CLIENT_ID = "1576596715958575324"
 DISCORD_GUILD_ID = "1467127365317558402"
 DISCORD_ALPHA_ROLE_ID = "1577007488094441574"
+ALPHA_GITHUB_CLIENT_ID = "Ov23liAx6mk3n8wlZX9H"
 
 # Set AWS_SES_ACCESS_KEY_ID, AWS_SES_SECRET_ACCESS_KEY and ALPHA_LIST_SIGNING_KEY
 # as Worker secrets. Apply the migration before deploying the Worker.

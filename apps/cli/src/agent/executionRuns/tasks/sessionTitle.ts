@@ -87,6 +87,8 @@ export async function generateBackgroundSessionTitle(params: Readonly<{
   sessionId: string;
   sessionAgentTargetKey: string;
   userText: string;
+  /** What the person wrote, when the Agent receives more than that. */
+  displayText?: string;
   signal: AbortSignal;
   isCurrent(): boolean;
   isTranscriptKeptOutsideHome(): boolean;
@@ -118,7 +120,7 @@ export async function generateBackgroundSessionTitle(params: Readonly<{
     logger.infoFile('Background Session title model produced no title', outcome.diagnostic);
   }
   const title = outcome.text || (currentTitle === null && !params.isTranscriptKeptOutsideHome()
-    ? readFirstMessageTitle(params.userText) : '');
+    ? readFirstMessageTitle(params.displayText ?? params.userText) : '');
   if (!title || /[\r\n]/u.test(title) || (currentTitle !== null && (title === 'KEEP' || title === currentTitle))) return;
   const result = await setSessionTitle({ credentials: params.credentials, idOrPrefix: params.sessionId, title,
     backgroundTask: { startedAt, expectedTitle: currentTitle },

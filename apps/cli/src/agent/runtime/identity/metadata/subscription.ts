@@ -89,7 +89,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   let replayingStartup = true;
   let daemonPublication = Promise.resolve();
   const commitPublication = (facts: SessionOwnerRuntimeFacts, fact: string): void => {
-    const unavailable = () => logger.warn('[RuntimePublication] Owner metadata publication unavailable', { fact });
+    const unavailable = () => logger.warnLocalFile('[RuntimePublication] Owner metadata publication unavailable', { fact });
     const publishToDaemon = params.publishOwnerRuntimeFacts;
     if (publishToDaemon) {
       daemonPublication = daemonPublication.then(async () => {

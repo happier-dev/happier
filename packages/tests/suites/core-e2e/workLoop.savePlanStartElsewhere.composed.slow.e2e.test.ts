@@ -339,7 +339,7 @@ it('recovers a lost Save reply and takes Tasks from native and Run plans through
     const { readExitPlanInput } = await import('../../../../apps/ui/sources/components/sessions/plans/exitPlanApproval');
     const nativePlan = readExitPlanInput(request.arguments);
     expect(nativePlan.plan).toBe('Use the existing test fixture.');
-    expect(nativePlan.invalidTasks).toBe(false);
+    expect(nativePlan.tasks).not.toBeNull();
 
     if (!nativePlan.tasks?.length) throw new Error('The pending ExitPlanMode input omitted the Tasks the agent supplied');
     checkpoint = 'Save and Take the native plan’s Tasks';

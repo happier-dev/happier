@@ -15,11 +15,11 @@ import { SESSION_READ_STATE_HTTP_PATHS_V1 } from '../sessions/readState/api.js';
 import { projectSessionReadStateActionTransportFailure } from '../sessions/readState/actionTransport.js';
 
 describe('Session read-state Action vertical', () => {
-  it('classifies only the exact HTTP scope refusal before domain decoding', () => {
+  it('preserves the typed HTTP scope refusal with additive fields before domain decoding', () => {
     expect(projectSessionReadStateActionTransportFailure(403, { error: 'credential_scope_denied' }))
       .toEqual({ errorCode: 'credential_scope_denied' });
     expect(projectSessionReadStateActionTransportFailure(403, { error: 'credential_scope_denied', viewer: {} }))
-      .toEqual({ errorCode: 'unavailable' });
+      .toEqual({ errorCode: 'credential_scope_denied' });
     expect(projectSessionReadStateActionTransportFailure(403, { error: 'unknown_denial' }))
       .toEqual({ errorCode: 'unavailable' });
     expect(projectSessionReadStateActionTransportFailure(500, { error: 'credential_scope_denied' }))

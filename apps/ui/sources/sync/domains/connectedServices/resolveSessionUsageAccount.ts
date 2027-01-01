@@ -1,4 +1,5 @@
-import type { ConnectedServiceBindingSelectionV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import {
     parseQualifiedPluginContributionKey,
     type PluginContributionIdentityV1,
@@ -31,6 +32,19 @@ export type SessionUsageAccount =
 /** The account a connected binding names: the pool member the Session applied, before the one it was saved with. */
 export function readConnectedBindingAccountId(binding: Extract<ConnectedServiceBindingSelectionV2, { source: 'connected' }>): string | null {
     return (binding.selection === 'group' ? binding.appliedProfileId ?? binding.profileId : binding.profileId) ?? null;
+}
+
+/** The accounts and pools of the person's own that bindings name, each under its service. */
+export function readConnectedBindingTargets(
+    bindings: ConnectedServiceBindingsV2 | null | undefined,
+): readonly Readonly<{ key: string; target: QualifiedConnectedAccountPurposeBindingTargetV1 }>[] {
+    return Object.entries(bindings?.bindingsByServiceId ?? {}).flatMap(([key, selection]) => {
+        const service = parseQualifiedPluginContributionKey(key);
+        if (!service || selection.source !== 'connected') return [];
+        return [{ key, target: selection.selection === 'group'
+            ? { kind: 'group' as const, service, groupId: selection.groupId }
+            : { kind: 'account' as const, account: { service, accountId: selection.profileId } } }];
+    });
 }
 
 const UNKNOWN: SessionUsageAccount = Object.freeze({ status: 'unknown', pool: null });

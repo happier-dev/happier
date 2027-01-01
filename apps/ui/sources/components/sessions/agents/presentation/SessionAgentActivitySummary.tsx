@@ -68,7 +68,9 @@ export const SessionAgentActivitySummary = React.memo((props: Readonly<{
     trailingState?: Readonly<{ word: string; tone: 'neutral' | 'attention' | 'danger' }>;
     /** The owner's status mark at the trailing edge, where a working row has neither time nor word. */
     trailingMark?: React.ReactNode;
-    /** Drawn in place of the Agent's mark. */
+    /** Said in place of the facts. */
+    said?: React.ReactNode;
+    /** Drawn in place of the Agent's mark and of what turns at it. */
     mark?: React.ReactNode;
     /** Where the title's distinguishing end starts; that end stays whole when the row truncates. */
     titleTailStart?: number;
@@ -100,7 +102,8 @@ export const SessionAgentActivitySummary = React.memo((props: Readonly<{
             : null;
     const facts: React.ReactNode[] = [];
     if (lead) facts.push(lead);
-    for (const fact of presentation.facts) facts.push(fact);
+    if (props.said !== undefined) facts.push(props.said);
+    else for (const fact of presentation.facts) facts.push(fact);
     if (ending) facts.push(ending);
     const trailingTime = props.showTime === true && phase !== 'live' && presentation.atMs !== null
         ? <RelativeClock atMs={presentation.atMs} />
@@ -114,7 +117,7 @@ export const SessionAgentActivitySummary = React.memo((props: Readonly<{
             titleTailStart={props.titleTailStart}
             phase={phase === 'idle' ? 'finished' : phase}
             mark={props.mark ?? <ExecutionRunAgentMark agentId={presentation.agentId} iconName={presentation.iconName} size={MARK_SIZE} />}
-            liveIndicator={<ActivitySpinner size={9} color={theme.colors.text.secondary} />}
+            liveIndicator={props.mark ? null : <ActivitySpinner size={9} color={theme.colors.text.secondary} />}
             facts={facts}
             trailingTime={trailingTime}
             unread={presentation.unread}

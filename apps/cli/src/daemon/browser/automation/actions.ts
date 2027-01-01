@@ -17,6 +17,7 @@ export type BrowserAutomationActionOutcome = Readonly<{
   result: BrowserAutomationActionResultV1;
   timelineEntry: BrowserAutomationTimelineEntryV1;
   protectedOperand?: true;
+  protectedFieldLocator?: string;
   interruptionCompletion?: 'stopped' | 'uncertain';
 }>;
 
@@ -47,10 +48,15 @@ export function readBrowserAutomationReviewInput(request: BrowserAutomationExecu
 export function readBrowserAutomationReviewEvidence(
   request: BrowserAutomationExecutionRequest,
   protectedOperand?: true,
+  protectedFieldLocator?: string,
 ): Pick<ReviewTryItActionV1, 'input' | 'withheldOperand'> {
-  const withhold = (operand: unknown): NonNullable<ReviewTryItActionV1['withheldOperand']> => ({
-    protection: protectedOperand || redactTranscriptSecrets(operand) !== operand ? 'protected' : 'unobserved',
-  });
+  const withhold = (operand: unknown): NonNullable<ReviewTryItActionV1['withheldOperand']> => {
+    if (!protectedOperand && redactTranscriptSecrets(operand) === operand) return { protection: 'unobserved' };
+    const locator = protectedOperand && protectedFieldLocator && redactTranscriptSecrets(protectedFieldLocator) === protectedFieldLocator
+      && (request.actionKind === 'press' || typeof operand !== 'string' || operand.length === 0 || !protectedFieldLocator.includes(operand))
+      ? protectedFieldLocator : undefined;
+    return { protection: 'protected', ...(locator ? { locator } : {}) };
+  };
   if (hasPrivateInteractionContent(request) || request.dialogResponse
     || request.actionKind === 'upload') return {};
   if (request.actionKind === 'type' || request.actionKind === 'setValue') {
@@ -206,5 +212,6 @@ export async function executeBrowserAutomationAction(input: Readonly<{
     result, timelineEntry,
     ...(adapterResult.interruptionCompletion ? { interruptionCompletion: adapterResult.interruptionCompletion } : {}),
     ...(adapterResult.protectedOperand ? { protectedOperand: true } : {}),
+    ...(adapterResult.protectedFieldLocator ? { protectedFieldLocator: adapterResult.protectedFieldLocator } : {}),
   };
 }

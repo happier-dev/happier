@@ -90,15 +90,63 @@ describe('sessionExecutionRuns', () => {
     });
 
     it('starts an omitted attached choice through safe ensure/start and preserves the complete start identity', async () => {
-        sessionRpcMock.mockResolvedValue({ ok: true, created: true, runId: 'run-1', callId: 'call-1', sidechainId: 'side-1' });
+        sessionRpcMock.mockResolvedValue({
+            ok: true, created: true, runId: 'run-1', callId: 'call-1', sidechainId: 'side-1',
+            preparedInstructionsFor: { serverId: 'server-a', sessionId: 'session-1', instructionFormat: 'native' },
+        });
         const request = {
             intent: 'delegate', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, instructions: 'Inspect',
             permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
         } as const;
         const result = await sessionExecutionRuns.sessionExecutionRunStart('session-1', request);
         expect(result).toMatchObject({ runId: 'run-1', callId: 'call-1', sidechainId: 'side-1' });
+        expect(result).toHaveProperty('preparedInstructionsFor', { serverId: 'server-a', sessionId: 'session-1' });
         expect(sessionRpcMock).toHaveBeenCalledWith('session-1', SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1,
             { runId: null, resume: false, start: request }, expectRpcTimeout);
+    });
+
+    it('keeps the Run and its pending permission through attached List and Get replies', async () => {
+        const run = {
+            runId: 'run-1', callId: 'call-1', sidechainId: 'side-1', intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            startedAtMs: 1, status: 'running', attention: { kind: 'permission_required', requestIds: ['permission'] },
+        };
+        const newer = { ...run, attention: { ...run.attention, displayHint: 'tool' } };
+        sessionRpcMock.mockResolvedValueOnce({ runs: [newer] }).mockResolvedValueOnce({ run: newer })
+            .mockResolvedValueOnce({ run: { ...run, attention: { ...run.attention, kind: 'restricted_by_policy' } } });
+        const list = await sessionExecutionRuns.sessionExecutionRunList('session-1', {});
+        const get = await sessionExecutionRuns.sessionExecutionRunGet('session-1', { runId: 'run-1' });
+        expect(list).toHaveProperty('runs.0.attention', run.attention);
+        expect(get).toHaveProperty('run.attention', run.attention);
+        expect(await sessionExecutionRuns.sessionExecutionRunGet('session-1', { runId: 'run-1' }))
+            .toMatchObject({ ok: false });
+    });
+
+    it('reads an attached Wait reply without dropping its timeout disposition', async () => {
+        const run = {
+            runId: 'run-1', callId: 'call-1', sidechainId: 'side-1', intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            startedAtMs: 1, status: 'succeeded',
+        };
+        const timeout = { ok: true, status: 'succeeded', disposition: 'observation_timeout', runId: run.runId,
+            timeoutMs: 10, observedAtMs: 11, deadlineAtMs: 10, result: { run } };
+        sessionRpcMock.mockResolvedValueOnce({ ...timeout, responseTrace: 'run-observation' });
+        expect(await sessionExecutionRuns.sessionExecutionRunWait('session-1', { runId: run.runId })).toEqual(timeout);
+    });
+
+    it('keeps a Run visible when its resume handle is unreadable', async () => {
+        const run = {
+            runId: 'run-1', callId: 'call-1', sidechainId: 'side-1', intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+            startedAtMs: 1, status: 'running',
+        };
+        sessionRpcMock.mockResolvedValueOnce({ runs: [{ ...run, resumeHandle: { kind: 'future_resume' } }] });
+        const list = await sessionExecutionRuns.sessionExecutionRunList('session-1', {});
+        expect(list).toHaveProperty('runs.0.runId', run.runId);
+        expect(list).not.toHaveProperty('runs.0.resumeHandle.kind');
     });
 
     it('preserves the captured Account refusal instead of using ambient Session RPC', async () => {

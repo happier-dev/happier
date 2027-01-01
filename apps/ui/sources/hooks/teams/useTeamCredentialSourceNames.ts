@@ -23,7 +23,7 @@ export function useTeamCredentialSourceNames(
     const targets = React.useMemo(() => {
         const byId = new Map<string, QualifiedConnectedAccountPurposeBindingTargetV1>();
         for (const { candidate } of candidates) {
-            if (candidate.source.kind !== 'provider_connection') byId.set(candidate.candidateId, candidate.source.target);
+            if (candidate.source.kind === 'connected_account' || candidate.source.kind === 'connected_pool') byId.set(candidate.candidateId, candidate.source.target);
         }
         return [...byId].map(([key, target]) => ({ key, target }));
     }, [candidates]);

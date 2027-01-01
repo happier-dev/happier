@@ -122,6 +122,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "discord.automation.messageSource.setup.title": "Observa un canal de Discord",
   "forgeCi.annotations.more": "Carrega més anotacions",
   "forgeCi.artifacts.more": "Carrega més artefactes",
+  "forgeCi.failure.handoffNote": "L’agent rep aquest resum, el registre del pas i les anotacions.",
   "forgeCi.jobs.more": "Carrega més tasques",
   "forgeCi.log.copyLoaded": "Copia el registre carregat",
   "forgeCi.log.jumpLoadedEnd": "Ves al final del registre carregat",
@@ -138,6 +139,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "forgeCi.state.refusedAs.machineLogin": "Happier ha fet servir l’inici de sessió de {forge} CLI d’aquest equip: {login}.",
   "forgeCi.state.retry": "Torna-ho a provar",
   "forgeCi.state.tryAgain": "Torna-ho a provar",
+  "forgeCi.status.waiting": "En espera",
+  "forgeCi.status.waitingForYou": "T’espera",
   "machineBoat.presentation.compute": "Càlcul en execució",
   "machineBoat.presentation.description": "Entorns aïllats allotjats a la UE",
   "machineBoat.presentation.kind": "sandbox",
@@ -639,6 +642,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analytics-views.actions.read-series": "Consulta les sèries d'una vista de dades",
   "plugins.analytics-views.actions.update": "Actualitza una vista de dades",
   "plugins.analytics-views.widget.description": "Els resultats d’una consulta desada, per al període que triïs.",
+  "plugins.analyticsViews.category.direct": "Directe",
   "plugins.analyticsViews.page.asOf": "dades de {time}",
   "plugins.analyticsViews.page.askAgent": "Pregunta a l’agent",
   "plugins.analyticsViews.page.askPrompt": "Ajuda’m a entendre aquesta vista de dades.",
@@ -647,7 +651,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.choose": "Tria una vista de dades en un tauler",
   "plugins.analyticsViews.page.collectorElsewhere": "El Collector és en un altre ordinador.",
   "plugins.analyticsViews.page.databaseQuery": "Consulta de base de dades",
-  "plugins.analyticsViews.page.databaseUnavailable": "Aquesta base de dades no està disponible. Comprova’n la connexió i la màquina i torna-ho a provar.",
   "plugins.analyticsViews.page.deprecatedQuery": "Consulta obsoleta",
   "plugins.analyticsViews.page.draftQuery": "Consulta en esborrany",
   "plugins.analyticsViews.page.editChart": "Edita el gràfic",
@@ -1337,7 +1340,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.prWatch.mode.notifyDescription": "Reps un avís; l’agent no es desperta.",
   "plugins.channels.prWatch.mode.off": "Desactivat",
   "plugins.channels.prWatch.mode.offDescription": "Les PR continuen vinculades; no es vigila res.",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "Arxiva també la sessió",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "Arxiva la sessió quan es fusioni la seva PR",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "Només quan estigui inactiva i res t’esperi. L’arxivament es pot desfer.",
   "plugins.channels.prWatch.settings.defaultMode": "Mode per defecte",
   "plugins.channels.prWatch.settings.defaultModeDescription": "Què pot fer l’agent quan canvia una PR vigilada. Cada sessió el pot canviar. Analitza, Resol i Correcció automàtica poden reprendre una sessió arxivada.",
@@ -2127,6 +2130,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.channelFile": "Fitxer del canal",
   "plugins.channels.text.channels": "Canals",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "Avís sense contingut per tornar a llegir el cens autoritatiu de connexions del proveïdor.",
+  "plugins.channels.text.conversationAnswerText": "Resposta",
   "plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis": "Rep missatges i envia respostes en aquest ordinador.",
   "plugins.channels.text.createBinding": "Vincula la conversa",
   "plugins.channels.text.createChallenge": "Crea un codi",
@@ -2177,6 +2181,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.retryThisConversationPollQuestion": "Vols tornar a intentar aquest sondeig de conversa?",
   "plugins.channels.text.saveBindingState": "Desa",
   "plugins.channels.text.send": "Envia",
+  "plugins.channels.text.sendConversationAnswer": "Envia la resposta a la conversa",
   "plugins.channels.text.setConversationBindingEnabledState": "Activa o desactiva una conversa vinculada",
   "plugins.channels.text.startConversation": "Inicia la conversa",
   "plugins.channels.text.startThisConversationQuestion": "Vols iniciar aquesta conversa?",
@@ -2307,6 +2312,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.actions.connections.save-for-team": "Desa la connexió per a l'equip",
   "plugins.database.actions.connections.share-read-only": "Comparteix la connexió amb l'equip en mode de només lectura",
   "plugins.database.actions.connections.unshare": "Deixa de compartir la connexió amb l'equip",
+  "plugins.database.actions.queries.connection-placement": "Mostra en quin ordinador hi ha la connexió d’una consulta desada",
   "plugins.database.actions.queries.delete": "Suprimeix la consulta desada",
   "plugins.database.actions.queries.deprecate": "Marca una revisió de consulta com a obsoleta",
   "plugins.database.actions.queries.list": "Llista les consultes desades de la base de dades",
@@ -2575,6 +2581,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.parameterType": "Tipus de {placeholder}",
   "plugins.database.console.parameterValue": "Valor de {placeholder}",
   "plugins.database.console.parametersLead": "Paràmetres · s’envien per separat, sense inserir-los a la sentència",
+  "plugins.database.console.parametersLine": "Línia {line}",
   "plugins.database.console.partial": "Es mostren les primeres {count} files",
   "plugins.database.console.read": "Lectura",
   "plugins.database.console.readModeChooseWrite": "Aquesta sentència modifica la base de dades. Tria Escriptura per executar-la.",
@@ -2632,6 +2639,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_connection_share_grant_unfinished": "La connexió apunta al secret desat. L’accés de l’equip està incomplet. Comparteix-lo de nou per continuar.",
   "plugins.database.failure.database_connection_share_link_unfinished": "El secret està desat. Encara cal enllaçar-lo amb la connexió. Comparteix-lo de nou per continuar.",
   "plugins.database.failure.database_connection_unavailable": "La connexió amb la base de dades no està disponible, així que comprova que funcioni i que sigui accessible abans de tornar-ho a provar.",
+  "plugins.database.failure.database_connection_wrong_installation": "Aquesta connexió està desada en una altra instal·lació de la CLI de Happier en aquest ordinador. Fes servir la instal·lació original o torna a desar la connexió.",
+  "plugins.database.failure.database_connection_wrong_machine": "Aquesta connexió està desada en un altre ordinador. Tria l’ordinador on la vas desar.",
   "plugins.database.failure.database_editing_off": "L’edició està desactivada per a aquesta base de dades, així que no s’ha canviat res.",
   "plugins.database.failure.database_not_an_editor": "Només els editors d’aquesta base de dades poden fer canvis, així que no s’ha canviat res.",
   "plugins.database.failure.database_outcome_unknown": "Workbench no ha pogut confirmar el resultat, així que comprova què ha canviat a la base de dades abans de tornar-ho a provar.",
@@ -2981,6 +2990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.deprecate": "Marca la revisió {revision} com a obsoleta",
   "plugins.database.savedQuery.deprecated": "Obsoleta",
   "plugins.database.savedQuery.draft": "Esborrany",
+  "plugins.database.savedQuery.earlierRevisions": "Revisions anteriors",
   "plugins.database.savedQuery.editDefaults": "Edita els valors per defecte dels paràmetres",
   "plugins.database.savedQuery.editViewChart": "Edita el gràfic",
   "plugins.database.savedQuery.edited": "Editada, sense desar",
@@ -3400,6 +3410,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.failure.design_preview_source_unavailable": "El disseny d’aquesta previsualització ja no està disponible.",
   "plugins.design.failure.design_renderer_unavailable": "Els dissenys no es poden representar en aquesta màquina.",
   "plugins.design.failure.design_repo_file_invalid": "Aquest fitxer de disseny del repositori no es pot llegir.",
+  "plugins.design.failure.design_repo_folder_taken": "Aquesta carpeta ja té un disseny. Tria un altre nom.",
   "plugins.design.failure.design_source_approval_required": "Aprova aquesta sol·licitud per continuar.",
   "plugins.design.failure.design_source_unavailable": "La imatge o la carpeta seleccionada no està disponible en aquesta màquina.",
   "plugins.design.failure.design_template_invalid_values": "Un valor d’aquestes files no es pot fer servir.",
@@ -3532,6 +3543,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.1Page": "1 pàgina",
   "plugins.design.ui.1ParameterEveryFormatUpdates": "1 paràmetre · tots els formats s’actualitzen en directe",
   "plugins.design.ui.1Person": "1 persona",
+  "plugins.design.ui.1Picture": "1 imatge",
   "plugins.design.ui.1PlacementInThisDesign": "1 col·locació d’aquest disseny està endarrerida",
   "plugins.design.ui.1Reaction": "1 reacció",
   "plugins.design.ui.1Reference": "1 referència",
@@ -3560,6 +3572,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.aUrlAnImageOr": "Un URL, una imatge o una finestra d’aplicació. La sessió que has configurat ho reconstrueix com a marcs editables.",
   "plugins.design.ui.aUrlImageOrApp": "Un URL, una imatge o una finestra d’aplicació, reconstruïts com a marcs",
   "plugins.design.ui.aaLarge": "AA gran",
+  "plugins.design.ui.aboutTheOneTicked": "{name}, sobre la que té una marca",
+  "plugins.design.ui.aboutThePhotos": "{name}, sobre les fotos",
+  "plugins.design.ui.aboutTheTicked": "{name}, sobre les {number} amb una marca",
   "plugins.design.ui.accept": "Accepta",
   "plugins.design.ui.acceptTheModelLicenseIn": "Accepta la llicència del model a «Models locals» abans d’eliminar fons.",
   "plugins.design.ui.acceptingSavesRevision": "En acceptar es desa la versió {value}",
@@ -3717,6 +3732,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.askTheAgentToAdd": " Demana a l’agent que els afegeixi o enllaça un sistema de disseny.",
   "plugins.design.ui.askTheAgentToAdjust": "Demana a l’agent que ajusti la disposició del voltant o desbloqueja {name} per canviar-ho.",
   "plugins.design.ui.askToUpdateIt": "Demana a {proposer} que ho actualitzi",
+  "plugins.design.ui.asksYou": "{name} et pregunta",
   "plugins.design.ui.assetRoles": "Rols dels recursos",
   "plugins.design.ui.assets": "Recursos",
   "plugins.design.ui.attachedExpressions": "Adhesius i GIF adjunts",
@@ -3877,7 +3893,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.commentByOn": "Comentari de {someone} a {where}",
   "plugins.design.ui.commentModeChanged": "El xifratge d’aquest element ha canviat. Torna’l a obrir i comença un comentari nou; el teu text es conserva.",
   "plugins.design.ui.commentOnDesign": "Comenta el disseny",
-  "plugins.design.ui.commentPostingNotConfirmed": "No s’ha confirmat la publicació. Torna a prémer Envia. El teu missatge no es publicarà dues vegades.",
+  "plugins.design.ui.commentPostingNotConfirmed": "No s’ha confirmat la publicació. Torna a prémer «{button}». El teu missatge no es publicarà dues vegades.",
   "plugins.design.ui.commentShort": "Comentari",
   "plugins.design.ui.commentThread": "Fil de comentaris",
   "plugins.design.ui.comments": "Comentaris",
@@ -4068,6 +4084,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.editAltText": "Edita el text alternatiu",
   "plugins.design.ui.editCss": "Edita el CSS",
   "plugins.design.ui.editFilters": "Edita els filtres",
+  "plugins.design.ui.editPhotos": "Edita",
   "plugins.design.ui.editRow": "Edita la fila {value}",
   "plugins.design.ui.editStrippedPreview": "Edita la previsualització reduïda",
   "plugins.design.ui.editStrippedPreviewFor": "Edita la previsualització reduïda de {file}",
@@ -4202,6 +4219,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.gifUnavailable": " · GIF no disponible",
   "plugins.design.ui.giveAgentsInASense": "Dona bon gust als agents de {name}",
   "plugins.design.ui.goesOntoThePage": "Va a la teva pàgina. Sense cap versió nova.",
+  "plugins.design.ui.goesToAgentInThisSession": "Va a {agent} en aquesta sessió i a tothom amb qui està compartida. No demana cap disseny nou.",
   "plugins.design.ui.goesToThisSessionAnd": "Va a aquesta sessió i a tothom amb qui està compartida. No demana cap disseny nou.",
   "plugins.design.ui.goesWithNextRelease": "Surt amb la pròxima versió.",
   "plugins.design.ui.googleFontsByName": "Google Fonts per nom",
@@ -4393,6 +4411,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.lines": "Línies",
   "plugins.design.ui.linkADesignSystemTo": "Enllaça un sistema de disseny per omplir amb els seus tokens de color.",
   "plugins.design.ui.linkCards": "Targetes d’enllaç",
+  "plugins.design.ui.linkHasYourQuestion": "Qui tingui l’enllaç veu la teva pregunta. La resposta arriba aquí, a les fotos.",
   "plugins.design.ui.linkedDesignWorks": "Feines de disseny vinculades",
   "plugins.design.ui.linkedFromTheImageStays": "Enllaçat des de {name}. La imatge es queda a {name2} i el crèdit l’acompanya.",
   "plugins.design.ui.linkedTo": "Enllaçat amb {title} · {name} {width}",
@@ -4464,6 +4483,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.moreRowsNeedAFix": "Cal corregir {count} files més.",
   "plugins.design.ui.moreSpacious": "Més espaiós",
   "plugins.design.ui.moreVariants": "Més variants",
+  "plugins.design.ui.moreWaysToStart": "Més maneres de començar",
   "plugins.design.ui.moreWorkIsAvailable": "Hi ha més feines disponibles.",
   "plugins.design.ui.moveDown": "Baixa",
   "plugins.design.ui.moveToAnotherProject": "Mou-ho a un altre projecte o desenllaça-ho",
@@ -4574,6 +4594,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.onExtract": "en extreure",
   "plugins.design.ui.onThisHome": "en aquest Home",
   "plugins.design.ui.oneFrameShownAtDesktop": "Un marc, mostrat a l’amplada d’ordinador i de telèfon",
+  "plugins.design.ui.onePhotoIsGone": "Una foto ja no és aquí",
   "plugins.design.ui.oneReferenceNeedsYou": "Una referència et necessita",
   "plugins.design.ui.oneResponsiveFrameReadyTo": "Un marc responsiu, a punt per esbossar",
   "plugins.design.ui.oneSlide": "Una diapositiva",
@@ -4662,13 +4683,21 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.pdfIsRenderedOnA": "El PDF es genera en una màquina connectada amb Chromium gestionat.",
   "plugins.design.ui.pencil": "Llapis",
   "plugins.design.ui.people": "{count} persones",
+  "plugins.design.ui.peopleHaveYourQuestion": "{name} tenen la teva pregunta. Les respostes arriben aquí, a les fotos.",
+  "plugins.design.ui.personHasThePhotos": "Les fotos ja són visibles per a {name}. La resposta arriba aquí, a les fotos.",
+  "plugins.design.ui.personHasYourQuestion": "{name} té la teva pregunta. La resposta arriba aquí, a les fotos.",
   "plugins.design.ui.phone": "Telèfon",
+  "plugins.design.ui.photoTicked": "{title}, marcada",
   "plugins.design.ui.photos": "Fotos",
   "plugins.design.ui.photos2": "fotos",
+  "plugins.design.ui.photosAreGone": "{count} fotos ja no són aquí",
+  "plugins.design.ui.photosAreShared": "Qui tingui l’enllaç ja pot veure les fotos. El que escrigui arriba aquí.",
+  "plugins.design.ui.photosNumberWords": "dues,tres,quatre,cinc,sis,set,vuit,nou,deu",
   "plugins.design.ui.pickOneDesignSystemTo": "Tria un sistema de disseny per afegir.",
   "plugins.design.ui.pickOneWindowToRead": "Tria una finestra per llegir.",
   "plugins.design.ui.pickPartsFromAtLeast": "Tria parts d’almenys dues variants per barrejar-les.",
   "plugins.design.ui.pickingAGoogleFamilyAdds": "Triar una família de Google l’afegeix a aquest disseny.",
+  "plugins.design.ui.pictures": "{count} imatges",
   "plugins.design.ui.pinToLeftRail": "Fixa a la barra esquerra",
   "plugins.design.ui.pinToRightRail": "Fixa a la barra dreta",
   "plugins.design.ui.placedComponentsStayLinkedTo": "Els components col·locats continuen enllaçats a la seva biblioteca.",
@@ -4947,6 +4976,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.selectionColors": "Colors de la selecció",
   "plugins.design.ui.send": "Envia",
   "plugins.design.ui.sendThisThreadToThe": "Envia aquest fil a l’agent",
+  "plugins.design.ui.sendTo": "Envia a {name}",
   "plugins.design.ui.sendToSocial": "Envia a Social",
   "plugins.design.ui.sending": "Enviant…",
   "plugins.design.ui.sendingToThisSession": "Enviant a aquesta sessió…",
@@ -4988,8 +5018,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.showToGuests": "Mostra als convidats",
   "plugins.design.ui.showTokensAs": "Mostra els tokens com a",
   "plugins.design.ui.showWhen": "Mostra quan",
+  "plugins.design.ui.showWholePhoto": "Mostra la foto sencera: {title}",
+  "plugins.design.ui.showsYou": "{name} t’ensenya",
   "plugins.design.ui.sideBySide": "De costat",
   "plugins.design.ui.signInToAHome": "Inicia la sessió en un Home per fer servir Design.",
+  "plugins.design.ui.signedInAnswer": "Has iniciat la sessió com a {reader}. La teva resposta queda amb aquestes fotos i {name} la pot passar.",
   "plugins.design.ui.single": "Individual",
   "plugins.design.ui.singleOrBulk": "Individual o en bloc",
   "plugins.design.ui.size": "Mida",
@@ -5286,6 +5319,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.thisProjectCouldNotBe": "No s’ha pogut accedir a aquest projecte. Torna-ho a provar quan el seu Home estigui disponible.",
   "plugins.design.ui.thisProjectIsUnavailable": "Aquest projecte no està disponible.",
   "plugins.design.ui.thisProjectsFiles": "Els fitxers d’aquest projecte",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "L’equip d’aquest projecte demana que hi hagis iniciat sessió amb el seu mètode. Inicia sessió en aquest dispositiu i torna’l a obrir.",
   "plugins.design.ui.thisReferenceCannotBeRead": "Aquesta referència no es pot llegir aquí.",
   "plugins.design.ui.thisReferenceCouldNotBe": "No s’ha pogut llegir aquesta referència.",
   "plugins.design.ui.thisRegistryCouldNotBe": "No s’ha pogut accedir a aquest registre.",
@@ -5317,6 +5351,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.token": "Token de {name}",
   "plugins.design.ui.token2": "Token",
   "plugins.design.ui.tokenName": "Nom del token",
+  "plugins.design.ui.tokenNameInUse": "Aquest nom ja es fa servir.",
   "plugins.design.ui.tokenUnused": "Encara no l’utilitza cap capa.",
   "plugins.design.ui.tokenUsedBy": "L’utilitzen {layers} en {frames}. Si el canvies, es tornen a pintar.",
   "plugins.design.ui.tokenValue": "Valor de {name}",
@@ -5431,8 +5466,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.window": "Finestra",
   "plugins.design.ui.windowSeen": "finestra vista",
   "plugins.design.ui.with": "{design} amb {parts}.",
+  "plugins.design.ui.withYourFillValues": "Amb els valors que has omplert",
   "plugins.design.ui.work": "Disseny",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "Dissenys i sistemes de disseny de tots els projectes i equips on participes.",
   "plugins.design.ui.wrap": "Ajust de línia",
+  "plugins.design.ui.writeAboutThem": "Escriu-ne alguna cosa",
   "plugins.design.ui.you": "Tu",
   "plugins.design.ui.youCanStillDecideOn": "Encara pots decidir sobre els canvis que hi ha aquí.",
   "plugins.design.ui.youDoNotHaveEdit": "No tens accés d’edició a aquesta feina de disseny.",
@@ -5442,6 +5480,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.youRefined": "Has refinat {title}",
   "plugins.design.ui.youStartedKeepImproving": "Has iniciat «Continua millorant»",
   "plugins.design.ui.youStoppedKeepImprovingDuring": "Has aturat «Continua millorant» durant la ronda {value}",
+  "plugins.design.ui.yourAnswer": "La teva resposta",
   "plugins.design.ui.yourDesignIsUnchanged": "El teu disseny no ha canviat.",
   "plugins.design.ui.yourDesignPreferencesCouldNot": "No s’han pogut desar les teves preferències de Design.",
   "plugins.design.ui.yourDesignSystemsCouldNot": "No s’han pogut llistar els teus sistemes de disseny.",
@@ -5560,34 +5599,58 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.emptyDocument": "No hi ha contingut per previsualitzar",
   "plugins.documentPreviews.epub": "EPUB",
   "plugins.documentPreviews.expand": "Desplega {name}",
+  "plugins.documentPreviews.find.close": "Tanca la cerca",
+  "plugins.documentPreviews.find.count": "{index} de {total}",
+  "plugins.documentPreviews.find.first": "Es mostren les primeres {total} coincidències",
+  "plugins.documentPreviews.find.matchCase": "Distingeix majúscules i minúscules",
+  "plugins.documentPreviews.find.matches": "{total} coincidències",
+  "plugins.documentPreviews.find.next": "Coincidència següent",
+  "plugins.documentPreviews.find.noMatches": "Cap coincidència",
+  "plugins.documentPreviews.find.options": "Opcions de cerca",
+  "plugins.documentPreviews.find.previous": "Coincidència anterior",
+  "plugins.documentPreviews.find.searching": "fins ara",
+  "plugins.documentPreviews.find.unavailable": "Cerca no disponible",
+  "plugins.documentPreviews.find.workbook": "Cerca al llibre",
   "plugins.documentPreviews.handoff": "Utilitza el menú del fitxer per baixar l’original.",
   "plugins.documentPreviews.limit": "S’ha assolit el límit de previsualització",
   "plugins.documentPreviews.noChapters": "No hi ha capítols",
   "plugins.documentPreviews.office.approvalCell": "Cel·la",
   "plugins.documentPreviews.office.approvalDescription": "Descripció de la imatge",
   "plugins.documentPreviews.office.approvalFile": "Fitxer",
+  "plugins.documentPreviews.office.approvalHeading": "Sota el títol",
+  "plugins.documentPreviews.office.approvalKeptFile": "Fitxer desat a Happier",
   "plugins.documentPreviews.office.approvalNow": "Ara",
+  "plugins.documentPreviews.office.approvalParagraph": "Paràgraf",
   "plugins.documentPreviews.office.approvalPicture": "Imatge nova",
-  "plugins.documentPreviews.office.approvalPlace": "Lloc",
+  "plugins.documentPreviews.office.approvalPictureNow": "Imatge de la diapositiva",
+  "plugins.documentPreviews.office.approvalPictureSent": "una imatge enviada amb aquesta sol·licitud",
+  "plugins.documentPreviews.office.approvalPlace": "Descrit com a",
   "plugins.documentPreviews.office.approvalReplaces": "Substitueix",
+  "plugins.documentPreviews.office.approvalSheet": "Full",
+  "plugins.documentPreviews.office.approvalSlide": "Diapositiva",
   "plugins.documentPreviews.office.approvalText": "Text nou",
   "plugins.documentPreviews.office.approvalValue": "Valor nou",
   "plugins.documentPreviews.office.confirmEdit": "Vols fer aquest canvi al fitxer?",
   "plugins.documentPreviews.office.edit": "Canvia un fitxer d’Office",
+  "plugins.documentPreviews.office.editHelp": "Indica el lloc del fitxer, cada valor o text nou i què hi ha ara: per a una cel·la a «was», el valor desat o «=» i la fórmula; per a un paràgraf o el text d’una diapositiva a «text» del lloc. Canvia un sol full per crida. A les operacions, els paràgrafs i les diapositives es compten des d’1. Per a un paràgraf, el text d’una diapositiva o una imatge, llegeix primer el lloc i fes servir sense canvis l’«operationPlace» de la resposta com a lloc de l’operació. Si el fitxer ha canviat, torna a llegir primer el lloc. Per desfer o repetir un canvi anterior, envia el lloc i el valor que ha de tenir. Conserva, Desfés i Torna a aplicar són per a la persona que mira el fitxer.",
   "plugins.documentPreviews.office.inspect": "Llegeix un fitxer d’Office",
   "plugins.documentPreviews.officePage.addToMessage": "Afegeix al missatge",
   "plugins.documentPreviews.officePage.allChanges": "{count} canvis",
+  "plugins.documentPreviews.officePage.anotherPicture": "Una altra imatge",
   "plugins.documentPreviews.officePage.answerFirst": "Primer conserva o desfés l’últim canvi",
   "plugins.documentPreviews.officePage.applyAgain": "Torna a aplicar",
   "plugins.documentPreviews.officePage.before": "Abans",
   "plugins.documentPreviews.officePage.cell": "{sheet}, {cell}",
   "plugins.documentPreviews.officePage.cells": "{sheet}, de {from} a {to}",
   "plugins.documentPreviews.officePage.change": "Canvi",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "Aquest fitxer s’ha canviat després d’aquesta edició. El veus tal com és ara.",
   "plugins.documentPreviews.officePage.checkAgain": "Torna a comprovar",
   "plugins.documentPreviews.officePage.clearSelection": "Treu la selecció",
   "plugins.documentPreviews.officePage.copied": "Copiat",
   "plugins.documentPreviews.officePage.copy": "Copia",
   "plugins.documentPreviews.officePage.couldNotCheck": "No s’ha pogut comprovar si el canvi és al fitxer.",
+  "plugins.documentPreviews.officePage.croppedSame": "Retallada al mateix lloc.",
+  "plugins.documentPreviews.officePage.effectsGone": "Els efectes de la imatge d’abans no són en aquesta.",
   "plugins.documentPreviews.officePage.empty": "buit",
   "plugins.documentPreviews.officePage.follows": "{name}: ara {after}, abans {before}.",
   "plugins.documentPreviews.officePage.font": "{font} no és en aquest ordinador, i es mostra un altre tipus de lletra.",
@@ -5595,6 +5658,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fonts": "{fonts} no són en aquest ordinador, i es mostren altres tipus de lletra.",
   "plugins.documentPreviews.officePage.fromBefore": "de la d’abans",
   "plugins.documentPreviews.officePage.fromDevice": "Des d’aquest dispositiu",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "S’obre una finestra pròpia per a imatges",
   "plugins.documentPreviews.officePage.fromFiles": "Des de Fitxers",
   "plugins.documentPreviews.officePage.isChanged": "Algú ha canviat aquest fitxer des d’aleshores. El canvi no es pot desfer des d’aquí.",
   "plugins.documentPreviews.officePage.isOriginal": "El fitxer és com abans. El canvi no hi és.",
@@ -5603,31 +5667,46 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.keepAll": "Conserva-ho tot",
   "plugins.documentPreviews.officePage.kept": "Conservat",
   "plugins.documentPreviews.officePage.leaveIt": "Deixa-ho així",
+  "plugins.documentPreviews.officePage.mayRemain": "És possible que la imatge anterior encara sigui dins d’aquest fitxer.",
   "plugins.documentPreviews.officePage.moreRows": "i {count} files més",
+  "plugins.documentPreviews.officePage.newText": "Text nou a la diapositiva {number}",
   "plugins.documentPreviews.officePage.newWords": "Text nou en aquest paràgraf",
+  "plugins.documentPreviews.officePage.newerNotShown": "La darrera versió d’aquest fitxer no es pot mostrar. Aquesta és l’anterior.",
   "plugins.documentPreviews.officePage.next": "Canvi següent",
+  "plugins.documentPreviews.officePage.noAnswer": "Aquest ordinador no ha respost.",
   "plugins.documentPreviews.officePage.noMessage": "Obre primer una sessió i després afegeix això al missatge.",
   "plugins.documentPreviews.officePage.notAdded": "No s’ha pogut afegir això al missatge.",
+  "plugins.documentPreviews.officePage.notCopied": "No s’ha pogut copiar això aquí.",
+  "plugins.documentPreviews.officePage.notSentYet": "Encara no s’ha pogut enviar el canvi.",
   "plugins.documentPreviews.officePage.notUndone": "No ha funcionat. El fitxer és com el veus aquí.",
   "plugins.documentPreviews.officePage.ofChanges": "{number} de {count} canvis",
   "plugins.documentPreviews.officePage.ok": "D’acord",
   "plugins.documentPreviews.officePage.onSlide": "{slide}, «{text}»",
   "plugins.documentPreviews.officePage.ordinals": "primer|segon|tercer|quart|cinquè|sisè|setè|vuitè|novè|desè",
+  "plugins.documentPreviews.officePage.otherSlidesAsWere": "Les altres diapositives són com abans.",
   "plugins.documentPreviews.officePage.paragraph": "El paràgraf",
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph} és nou",
   "plugins.documentPreviews.officePage.paragraphNth": "El {nth} paràgraf",
   "plugins.documentPreviews.officePage.paragraphNthUnder": "El {nth} paràgraf de «{heading}»",
   "plugins.documentPreviews.officePage.paragraphUnder": "El paràgraf de «{heading}»",
   "plugins.documentPreviews.officePage.password": "Aquest fitxer té contrasenya",
+  "plugins.documentPreviews.officePage.pictureBefore": "La imatge d’abans",
+  "plugins.documentPreviews.officePage.pictureKind": "Tria una imatge PNG, JPEG o GIF.",
+  "plugins.documentPreviews.officePage.pictureNotTaken": "No s’ha pogut fer servir aquesta imatge. La diapositiva és com era.",
+  "plugins.documentPreviews.officePage.pictureShows": "Què mostra la imatge",
+  "plugins.documentPreviews.officePage.pictureWaits": "{reason} La teva imatge encara és aquí.",
   "plugins.documentPreviews.officePage.previous": "Canvi anterior",
   "plugins.documentPreviews.officePage.quickView": "Aquesta és una vista senzilla. Aquí no es pot seleccionar un lloc.",
   "plugins.documentPreviews.officePage.quote": "«{text}»",
   "plugins.documentPreviews.officePage.restAsWas": "Tota la resta és com abans.",
   "plugins.documentPreviews.officePage.selection": "Lloc seleccionat",
   "plugins.documentPreviews.officePage.slideNamed": "Diapositiva {number}, {name}",
+  "plugins.documentPreviews.officePage.textIsNew": "El text és nou",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}, el logotip",
   "plugins.documentPreviews.officePage.thePicture": "{slide}, la imatge",
   "plugins.documentPreviews.officePage.undo": "Desfés",
   "plugins.documentPreviews.officePage.undoAll": "Desfés-ho tot",
+  "plugins.documentPreviews.officePage.undone": "Torna a ser com abans",
   "plugins.documentPreviews.officePage.viewerSlow": "El visualitzador ha trigat massa a carregar-se. Aquesta és una vista senzilla.",
   "plugins.documentPreviews.officePage.was": "abans: {value}",
   "plugins.documentPreviews.officePage.wordsNotSaved": "Aquestes paraules encara no són al fitxer.",
@@ -5663,13 +5742,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.kept": "El que has escrit es conserva.",
   "plugins.documentPreviews.typing.leaveIt": "Deixa-ho així",
   "plugins.documentPreviews.typing.makeIt": "Posa-hi {value}",
+  "plugins.documentPreviews.typing.notKept": "El que has escrit darrerament es perdrà quan tanquis aquesta pàgina.",
   "plugins.documentPreviews.typing.notSaved": "El teu canvi no s’ha desat",
   "plugins.documentPreviews.typing.nowOriginal": "El fitxer és com abans. El teu canvi no hi és.",
   "plugins.documentPreviews.typing.nowUnknown": "No s’ha pogut comprovar si el teu canvi s’ha desat.",
+  "plugins.documentPreviews.typing.readOnly": "Sense desar: aquest ordinador no permet canvis aquí",
   "plugins.documentPreviews.typing.save": "Desa",
   "plugins.documentPreviews.typing.saveCopy": "Desa una còpia",
   "plugins.documentPreviews.typing.savedBy": "{name} ha desat això",
   "plugins.documentPreviews.typing.savedCopy": "S’ha desat com a {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "S’ha desat com a {name} a la carpeta principal del projecte",
   "plugins.documentPreviews.typing.somebodySaved": "El que ha desat algú",
   "plugins.documentPreviews.typing.tapPlace": "Toca el que vols canviar.",
   "plugins.documentPreviews.typing.totalBecomes": "El total passa a ser {value}.",
@@ -5691,6 +5773,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.unavailable": "Previsualització no disponible",
   "plugins.documentPreviews.unsupported": "Document no compatible",
   "plugins.documentPreviews.word": "Document del Word",
+  "plugins.documentPreviews.word.comments": "Comentaris",
   "plugins.documentPreviews.word.contents": "Els números de pàgina s’actualitzen quan el Word obre el fitxer.",
   "plugins.documentPreviews.word.copy": "Còpia amb canvis marcats",
   "plugins.documentPreviews.word.copyFailed": "No s’ha pogut fer la còpia. Aquest fitxer és com abans.",
@@ -5705,6 +5788,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.word.letterChanged": "La teva carta ha canviat des que es va fer aquesta còpia, així que no s’ha desat res. La còpia continua aquí.",
   "plugins.documentPreviews.word.noUndo": "Sense Desfés: la versió anterior ja no es conserva.",
   "plugins.documentPreviews.word.olderMarks": "Al Word, «Accepta-ho tot» també accepta els canvis anteriors. «Rebutja-ho tot» també treu el que s’havia inserit abans.",
+  "plugins.documentPreviews.word.placeless": "Sense lloc en el text",
+  "plugins.documentPreviews.word.resolved": "Resolt",
   "plugins.documentPreviews.workbook": "Llibre de càlcul",
   "plugins.droid.text.factoryApiKey": "Clau d’API de Factory",
   "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount": "Fes servir el teu propi compte d’ElevenLabs",
@@ -5881,7 +5966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.invalid.description": "Torna a obrir la revisió des de l’avís o des de l’execució a la pàgina d’Actions.",
   "plugins.github.deploymentReview.loading": "Obrint la revisió…",
   "plugins.github.deploymentReview.notEligible": "No pots aprovar aquest entorn",
-  "plugins.github.deploymentReview.notEligible.description": "GitHub només deixa respondre als revisors designats.",
+  "plugins.github.deploymentReview.notEligibleReviewers": "GitHub no permet que aquest compte ho aprovi. Revisors: {reviewers}",
   "plugins.github.deploymentReview.note": "GitHub decideix qui pot aprovar. L’execució continua tan bon punt un revisor aprova.",
   "plugins.github.deploymentReview.page.description": "Aprova o rebutja un desplegament que t’està esperant.",
   "plugins.github.deploymentReview.page.title": "Revisió del desplegament",
@@ -5890,7 +5975,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.resolved": "Aquest desplegament ja no espera una revisió",
   "plugins.github.deploymentReview.resolved.description": "Algú ja ha respost, o l’execució ha seguit endavant.",
   "plugins.github.deploymentReview.retry": "Torna-ho a provar",
-  "plugins.github.deploymentReview.reviewers": "Qui pot aprovar",
+  "plugins.github.deploymentReview.reviewers": "Revisors",
   "plugins.github.deploymentReview.stale": "Un intent més recent ha substituït aquesta execució",
   "plugins.github.deploymentReview.stale.description": "Revisa l’intent actual des de l’execució a GitHub o la pàgina d’Actions.",
   "plugins.github.deploymentReview.subject": "aquest desplegament",
@@ -5900,6 +5985,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.unreadable.description": "No s’ha aprovat ni rebutjat res.",
   "plugins.github.deploymentReview.viewRun": "Mostra l’execució a GitHub",
   "plugins.github.deploymentReview.waitUntil": "Espera fins a",
+  "plugins.github.deploymentReview.waitingFor": "Esperant per desplegar a {environments}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} poden aprovar",
   "plugins.github.hosting.repository.create.description": "Crea un repositori a GitHub amb el propietari, el nom i la visibilitat seleccionats.",
   "plugins.github.hosting.repository.create.title": "Crea un repositori de GitHub",
@@ -8937,7 +9023,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.selection.selected": "l’ocurrència seleccionada",
   "plugins.sentry.ui.selectionIdentity": "Aquesta és {selection}.",
   "plugins.sentry.ui.selectionIdentityRecorded": "Aquesta és {selection}, registrada {when}.",
-  "plugins.sentry.ui.sensitiveRetained.description": "Aquí es mostren {count} valors sensibles, com ara els camps d’usuari de l’esdeveniment i els valors d’etiqueta.",
+  "plugins.sentry.ui.sensitiveRetained": "Alguns valors poden ser sensibles",
+  "plugins.sentry.ui.sensitiveRetained.description": "Els missatges, els noms de fitxer, el codi, les etiquetes i les dades de l’usuari apareixen tal com els ha enviat Sentry. Revisa’ls abans de compartir aquest esdeveniment.",
   "plugins.sentry.ui.sentryNow": "Sentry ara",
   "plugins.sentry.ui.shortened": "S’han escurçat alguns detalls",
   "plugins.sentry.ui.shortened.description": "Obre la incidència a Sentry per llegir el text complet.",
@@ -8977,9 +9064,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.tagsUnreadable": "No s’han pogut llegir {count} etiqueta(es) d’aquesta incidència.",
   "plugins.sentry.ui.unknownFile": "fitxer desconegut",
   "plugins.sentry.ui.valuesRedacted": "Sentry ha ocultat alguns valors",
-  "plugins.sentry.ui.valuesRedacted.description": "Les regles de Sentry d’aquesta organització ja han ocultat {count} valor(s).",
+  "plugins.sentry.ui.valuesRedacted.description": "Ocultats per les regles de Sentry d’aquesta organització: {count}.",
   "plugins.sentry.ui.valuesWithheld": "Alguns valors es retenen",
-  "plugins.sentry.ui.valuesWithheld.description": "Happier reté {count} valors, incloses les variables locals de cada marc.",
+  "plugins.sentry.ui.valuesWithheld.description": "Retinguts per Happier: {count}. Les variables locals i els detalls del dispositiu no es mostren mai.",
   "plugins.sentry.ui.walkStoppedShort": "Sentry ha ofert la pàgina següent en una forma que aquesta versió no seguirà, de manera que la llista s’atura aquí.",
   "plugins.sentry.ui.write.archive": "Arxiva",
   "plugins.sentry.ui.write.archived": "Arxivat per sempre a Sentry",
@@ -9480,6 +9567,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.lookUpMetrics": "Cerca mètriques",
   "plugins.seo.ui.low": "Baixa",
   "plugins.seo.ui.manyImpressionsCtrWellUnder": "Moltes impressions, però un CTR força per sota del teu {siteCtr}. La solució és al títol i al fragment.",
+  "plugins.seo.ui.manyImpressionsFewClicks": "Moltes impressions, pocs clics. La solució és al títol i al fragment.",
   "plugins.seo.ui.marketExample": "Per exemple, 2840 i en per als Estats Units en anglès.",
   "plugins.seo.ui.measureAiMentions": "Mesura les mencions en IA",
   "plugins.seo.ui.measuresOnePageTheSame": "Mesura una pàgina sempre de la mateixa manera.",
@@ -9633,6 +9721,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.position3": "posició {value}",
   "plugins.seo.ui.positionsAndClicksFromGoogle": "Les posicions i els clics de Google apareixen quan Search Console està connectat.",
   "plugins.seo.ui.positionsClicksAndTargetPages": "Les posicions, els clics i les pàgines de destinació són de cada lloc, mai de la llista.",
+  "plugins.seo.ui.post": "Publicació",
   "plugins.seo.ui.present": "Present",
   "plugins.seo.ui.previewTheCardOf": "Previsualitza la targeta de {path}",
   "plugins.seo.ui.priorPeriodNotObserved": "no s’ha vist en els 28 dies anteriors",
@@ -9646,6 +9735,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.queue": "Cua",
   "plugins.seo.ui.quoteYourPagesInAi": "Citen les teves pàgines a les respostes d’IA, amb un enllaç.",
   "plugins.seo.ui.rankedByTheTimeEach": "Ordenades pel temps que estalvia cadascuna.",
+  "plugins.seo.ui.rate": "Taxa",
   "plugins.seo.ui.readFromThe1PageAlready": "Llegit de l’única pàgina ja rastrejada. Comprovar els enllaços no fa cap sol·licitud nova.",
   "plugins.seo.ui.readFromThePagesAlready": "Llegit de pàgines ja rastrejades ({count}). Comprovar els enllaços no fa cap sol·licitud nova.",
   "plugins.seo.ui.readingBotVisits": "S’estan llegint les visites de bots",
@@ -9827,6 +9917,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.visits2": "visites",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "Visites i conversions que han començat en una de les teves publicacions.",
   "plugins.seo.ui.visitsByPostAppearOnce": "Les visites per publicació apareixen quan Social comparteix els enllaços de publicació amb Analytics.",
+  "plugins.seo.ui.visitsColumn": "Visites",
   "plugins.seo.ui.visitsFromAiAnswersAnd": "Visites des de respostes i assistents d’IA",
   "plugins.seo.ui.visitsFromPostsAndProfiles": "Visites des de publicacions i perfils",
   "plugins.seo.ui.volume": "Volum",
@@ -9924,6 +10015,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaigns.empty": "Encara no hi ha campanyes",
   "plugins.social.campaigns.empty.description": "Posa una etiqueta de campanya a les publicacions quan les escriguis. Tot el que tingui la mateixa etiqueta apareix aquí amb el que ha aportat al lloc.",
   "plugins.social.cancel.cleanup": "Publicació cancel·lada. No s’ha pogut desactivar la programació a Automatitzacions.",
+  "plugins.social.cancel.cleanupApproval": "Publicació cancel·lada, no sortirà. Desactivar-ne la programació buida espera la teva aprovació.",
   "plugins.social.column.campaign": "Campanya",
   "plugins.social.column.post": "Publicació",
   "plugins.social.column.reply": "Resposta",
@@ -10045,12 +10137,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.when.now": "Publica ara",
   "plugins.social.compose.when.schedule": "Programa",
   "plugins.social.description": "El que publiquen els teus agents, quan surt i què en torna.",
+  "plugins.social.detail.failed.accessReplaced": "L’accés aprovat per a aquesta publicació s’ha substituït o retirat, així que no s’ha enviat res. Tria Reprograma… per enviar-la amb l’accés actual del compte.",
   "plugins.social.detail.failed.reason": "Tria Publica ara per tornar-ho a provar o cancel·la la publicació.",
   "plugins.social.detail.partial": "Ja publicat",
   "plugins.social.detail.partial.description": "Això ja s’ha publicat. Publica la resta quan vulguis; no s’envia res dues vegades.",
   "plugins.social.detail.partial.part": "Publicació {index}",
   "plugins.social.detail.performance": "Rendiment",
   "plugins.social.detail.post.subtitle": "Una publicació.",
+  "plugins.social.detail.previewOn": "Vista prèvia a {network}",
   "plugins.social.detail.replies": "Respostes",
   "plugins.social.detail.replies.allAnswered": "Has respost totes les respostes.",
   "plugins.social.detail.replies.none": "Encara no hi ha respostes.",
@@ -10059,6 +10153,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.detail.sender": "{machine} l’envia; si està apagada, la publicació t’espera.",
   "plugins.social.detail.thread": "Fil",
   "plugins.social.detail.thread.subtitle": "Un fil de {count} publicacions.",
+  "plugins.social.detail.when": "{date}, {timeZone}.",
   "plugins.social.drafts": "Esborranys",
   "plugins.social.drafts.delete": "Suprimeix l’esborrany: {title}",
   "plugins.social.drafts.deleted": "Esborrany suprimit.",
@@ -10094,6 +10189,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.filter.state.scheduled": "Programades",
   "plugins.social.loading": "Llegint les publicacions de Social",
   "plugins.social.loadingAccounts": "S’estan llegint els comptes connectats",
+  "plugins.social.media.missing": "{file}, no hi és",
   "plugins.social.metric.bookmarks": "Marcadors",
   "plugins.social.metric.conversions": "Conversions",
   "plugins.social.metric.impressions": "Impressions",
@@ -10135,16 +10231,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.posted.scheduledOne": "1 publicació programada.",
   "plugins.social.posted.view": "Mostra les publicacions",
   "plugins.social.posted.viewQueue": "Mostra la cua",
+  "plugins.social.publish.changedMeanwhile": "Aquesta publicació ha canviat mentrestant, així que aquesta vegada no s’ha enviat res. Revisa-la i torna a prémer «{action}».",
   "plugins.social.publish.unconfirmed": "La xarxa no ha confirmat la publicació. Comprova el perfil abans de tornar-ho a provar.",
   "plugins.social.published": "Publicades",
   "plugins.social.published.empty": "Encara no hi ha res publicat",
   "plugins.social.published.empty.description": "Les publicacions que enviïn els teus agents arriben aquí amb les seves xifres i respostes.",
   "plugins.social.published.likes": "{count} m’agrada",
   "plugins.social.published.likesOne": "1 m’agrada",
+  "plugins.social.published.post": "Publicat",
   "plugins.social.published.replies": "{count} respostes",
   "plugins.social.published.repliesNew": "{count} respostes, noves: {waiting}",
   "plugins.social.published.repliesNewOne": "1 resposta nova",
   "plugins.social.published.repliesOne": "1 resposta",
+  "plugins.social.published.thread": "S’ha publicat un fil de {count} parts",
+  "plugins.social.published.viewOn": "Veure a {network}",
   "plugins.social.published.views": "{count} visualitzacions",
   "plugins.social.published.viewsOne": "1 visualització",
   "plugins.social.queue": "Cua",
@@ -10247,6 +10347,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.state.mediaMissing.reason.bare": "{file} s’ha mogut o eliminat",
   "plugins.social.state.missed": "Perduda",
   "plugins.social.state.missed.reason": "{machine} era fora de línia a les {time}",
+  "plugins.social.state.missed.reason.unnamed": "L’ordinador era fora de línia a les {time}",
   "plugins.social.state.notConfirmed": "Sense confirmar",
   "plugins.social.state.notConfirmed.claim": "S’ha iniciat un enviament. Comprova la xarxa per veure aquesta publicació.",
   "plugins.social.state.notConfirmed.reason": "{network} no ha respost a temps",
@@ -10264,7 +10365,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.calendarDateRangeDescription": "Mostra les publicacions en cua per data programada i les publicades per data de publicació. Passa el cursor següent amb el mateix interval.",
   "plugins.social.text.calendarRange": "Interval del calendari",
   "plugins.social.text.cancelAScheduledSocialPost": "Cancel·la una publicació social programada",
-  "plugins.social.text.cancelTheScheduledPostQuestion": "Vols cancel·lar la publicació programada?",
+  "plugins.social.text.cancelTheScheduledPostConsequence": "No es publicarà.",
+  "plugins.social.text.cancelTheScheduledPostQuestion": "Vols treure aquesta publicació de la programació?",
   "plugins.social.text.confirmTheOriginalSendHasStoppedBefore": "Confirma que l’enviament original s’ha aturat abans de registrar un resultat verificat.",
   "plugins.social.text.deleteASocialDraft": "Suprimeix un esborrany de Social",
   "plugins.social.text.deleteThisDraftQuestion": "Vols suprimir aquest esborrany?",
@@ -10297,6 +10399,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.readWhatNextPostsCanBuildOn": "Llegeix en què es poden basar les publicacions socials de la setmana vinent",
   "plugins.social.text.reconcileAScheduledSocialPost": "Concilia una publicació social programada",
   "plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion": "Vols registrar el resultat verificat de la publicació?",
+  "plugins.social.text.removeScheduledPost": "Treu la publicació",
   "plugins.social.text.reply": "Respon",
   "plugins.social.text.replyToASocialPost": "Respon a una publicació social",
   "plugins.social.text.result": "Resultat",
@@ -10333,6 +10436,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.actions.exceptions.get-v1": "Consulta una excepció de Happier",
   "plugins.telemetry.actions.exceptions.list-instances-v1": "Detecta les excepcions de Happier",
   "plugins.telemetry.actions.exceptions.scan-v1": "Consulta les excepcions de Happier",
+  "plugins.telemetry.actions.funnel.read": "Mostra l’embut",
   "plugins.telemetry.actions.funnel.set": "Desa l'embut de producte",
   "plugins.telemetry.capture.costNotReported": "Cost no indicat",
   "plugins.telemetry.capture.endpoints": "Punts finals",
@@ -10598,8 +10702,45 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.approval.configured.single": "Una entrada",
   "plugins.triage.approval.configured.start": "Inicia una sessió nova",
   "plugins.triage.approval.configured.title": "Vols executar aquesta acció de Triatge?",
+  "plugins.triage.cameBack.answer": "La resposta",
+  "plugins.triage.cameBack.comment": "Un comentari per a la incidència",
+  "plugins.triage.cameBack.commentLine": "Res no es publica sol. Copia’l, canvia el que vulguis i publica’l allà.",
   "plugins.triage.cameBack.earlierCode": "Un estat anterior del codi",
   "plugins.triage.cameBack.title": "Què ha tornat",
+  "plugins.triage.closing.afterAll": "Tanca-la igualment",
+  "plugins.triage.closing.answer": "No hi ha res a arreglar. Vols enviar aquesta resposta?",
+  "plugins.triage.closing.answerGoes": "Es publicaria a {issue} en nom teu:",
+  "plugins.triage.closing.answerTo": "No hi ha res a arreglar. Vols enviar això a {name}?",
+  "plugins.triage.closing.arrived": "El teu comentari ha arribat",
+  "plugins.triage.closing.canChange": "ho pots canviar",
+  "plugins.triage.closing.closeUnknown": "No se sap si {issue} està tancada. «Torna-ho a provar» primer ho mira.",
+  "plugins.triage.closing.closing": "S’està tancant…",
+  "plugins.triage.closing.commentAndClose": "Comenta i tanca {issue}",
+  "plugins.triage.closing.commentAndCloseIt": "Comenta i tanca",
+  "plugins.triage.closing.commentAndMove": "Comenta i mou a {status}",
+  "plugins.triage.closing.commentRefused": "{source} no ha acceptat el teu comentari",
+  "plugins.triage.closing.commentThere": "El teu comentari hi és.",
+  "plugins.triage.closing.commentUnknown": "El teu comentari hi pot ser o no. «Torna-ho a provar» primer ho mira, perquè res no es publiqui dues vegades.",
+  "plugins.triage.closing.ifYouComment": "Si hi afegeixes un comentari, s’hi publicarà en nom teu.",
+  "plugins.triage.closing.inYourName": "Això s’hi publicaria en nom teu:",
+  "plugins.triage.closing.leaveForNow": "Deixa-ho per ara",
+  "plugins.triage.closing.leaveOpen": "Deixa-la oberta",
+  "plugins.triage.closing.left": "Has deixat {issue} oberta",
+  "plugins.triage.closing.look": "S’està mirant…",
+  "plugins.triage.closing.lookAt": "Mira {issue}",
+  "plugins.triage.closing.looking": "S’està mirant {issue}",
+  "plugins.triage.closing.lookingClosed": "Està tancada?",
+  "plugins.triage.closing.lookingFor": "Hi és, el teu comentari? Està tancada?",
+  "plugins.triage.closing.maybeOpen": "{issue} potser encara és oberta",
+  "plugins.triage.closing.maybeThere": "No se sap si el teu comentari hi és.",
+  "plugins.triage.closing.moving": "S’està movent…",
+  "plugins.triage.closing.notKnown": "encara no se sap",
+  "plugins.triage.closing.onlyClosing": "Només faltava tancar-la. Es fa ara.",
+  "plugins.triage.closing.posted": "publicat",
+  "plugins.triage.closing.posting": "s’està publicant…",
+  "plugins.triage.closing.thisIssue": "aquesta incidència",
+  "plugins.triage.closing.tryAgain": "Torna-ho a provar",
+  "plugins.triage.closing.unanswered": "{source} no ha respost, així que encara no ho sabem",
   "plugins.triage.comparison.choose": "Tria la comparació",
   "plugins.triage.comparison.empty": "No hi ha pull requests per comparar",
   "plugins.triage.comparison.search": "Cerca pull requests",
@@ -10904,6 +11045,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.result.commentsMany": "S’han publicat {count} comentaris a {forge}.",
   "plugins.triage.publication.result.commentsOne": "S’ha publicat 1 comentari a {forge}.",
   "plugins.triage.publication.result.failed": "Comentaris no publicats: {count}.",
+  "plugins.triage.publication.result.none": "Revisió no publicada",
   "plugins.triage.publication.result.partial": "Revisió parcialment publicada",
   "plugins.triage.publication.result.published": "Revisió publicada",
   "plugins.triage.publication.result.summaryPublished": "El resum de la revisió s’ha publicat.",
@@ -11031,7 +11173,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceFailure.collectionUpdateRequired": "Aquesta connexió necessita una actualització.",
   "plugins.triage.sourceFailure.connectedAccounts": "Comptes connectats",
   "plugins.triage.sourceFailure.effectAttempted": "Efecte intentat",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub no ha trobat aquest element.",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub no permet aprovar la teva pròpia pull request ni sol·licitar-hi canvis. Publica un comentari o demana una revisió a un altre compte.",
+  "plugins.triage.sourceFailure.github_server_error": "No s’ha pogut llegir GitHub.",
   "plugins.triage.sourceFailure.phase": "Fase",
   "plugins.triage.sourceFailure.posthog/not-found": "La font no ha pogut trobar aquesta entrada.",
   "plugins.triage.sourceFailure.reason": "Motiu",
@@ -11146,23 +11290,35 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceWrite.uncertain.description": "Comprova-ho allà abans de tornar-ho a provar.",
   "plugins.triage.stands.accept": "Accepta",
   "plugins.triage.stands.accepted": "Acceptat",
+  "plugins.triage.stands.alertClosed": "Alerta tancada",
+  "plugins.triage.stands.alertOpen": "Alerta oberta",
   "plugins.triage.stands.and": "{first}, {second}",
   "plugins.triage.stands.by": "per {name}",
   "plugins.triage.stands.byYou": "per tu",
   "plugins.triage.stands.changesRequested": "Canvis sol·licitats",
+  "plugins.triage.stands.closeAlert": "Tanca l’alerta",
   "plugins.triage.stands.closeIssue": "Tanca la incidència",
+  "plugins.triage.stands.closeNamed": "Tanca {issue}",
   "plugins.triage.stands.deploy": "Desplega",
   "plugins.triage.stands.deployFailed": "Ha fallat el desplegament",
   "plugins.triage.stands.deployed": "Desplegat",
   "plugins.triage.stands.deploying": "S’està desplegant",
+  "plugins.triage.stands.doneLeftOpen": "La feina ja està feta.",
+  "plugins.triage.stands.fixedIn": "Corregit a {url}.",
   "plugins.triage.stands.issueClosed": "Incidència tancada",
+  "plugins.triage.stands.issueOpen": "Incidència oberta",
+  "plugins.triage.stands.issueStillOpen": "La incidència encara és oberta",
   "plugins.triage.stands.label": "En quin punt està",
   "plugins.triage.stands.merge": "Fusiona",
+  "plugins.triage.stands.mergeLeftOpen": "La fusió no l’ha tancada.",
   "plugins.triage.stands.merged": "Fusionada",
   "plugins.triage.stands.merging": "Esperant la fusió",
+  "plugins.triage.stands.moveNamed": "Mou {issue} a {status}",
+  "plugins.triage.stands.namedStillOpen": "{issue} encara és oberta",
   "plugins.triage.stands.notMerged": "Tancada sense fusionar",
   "plugins.triage.stands.review": "Revisió",
   "plugins.triage.stands.reviewed": "Revisat",
+  "plugins.triage.stands.stillOpen": "Encara és oberta",
   "plugins.triage.stands.takenBack": "Revertida a {reference}",
   "plugins.triage.stands.waitsFor": "Esperant {name}",
   "plugins.triage.status.abandoned": "Abandonada",
@@ -11263,6 +11419,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.blocker.instruction": "Tria una entrada de la biblioteca de prompts abans que aquesta acció pugui començar.",
   "plugins.triage.surface.actions.blocker.label": "Dona un nom a aquesta acció.",
   "plugins.triage.surface.actions.cancel": "Cancel·la",
+  "plugins.triage.surface.actions.changesDefaults": "Com comença una petició de canvi. Ho pots canviar cada vegada.",
   "plugins.triage.surface.actions.close": "Fet",
   "plugins.triage.surface.actions.configure": "Configura les accions",
   "plugins.triage.surface.actions.conflict": "Les teves accions han canviat en un altre lloc, així que aquí no s’ha canviat res. Torna-ho a provar.",
@@ -11289,11 +11446,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptMissing": "El prompt ja no és a la teva biblioteca",
   "plugins.triage.surface.actions.field.promptNone": "Sense prompt",
   "plugins.triage.surface.actions.field.promptRequiresSession": "Requereix una sessió existent",
+  "plugins.triage.surface.actions.field.takesTask": "Assumeix la tasca",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "La issue mostra qui hi treballa i ningú més la comença. Si està desactivat, la sessió només s’enllaça.",
   "plugins.triage.surface.actions.field.workspaceMode": "Necessita",
   "plugins.triage.surface.actions.findSession": "Cerca una sessió…",
   "plugins.triage.surface.actions.fixDeploy": "Corregeix aquest desplegament",
   "plugins.triage.surface.actions.form.create": "Acció nova",
   "plugins.triage.surface.actions.form.update": "Edita l’acció",
+  "plugins.triage.surface.actions.handoverDefaults": "El primer que se li diu a l’agent següent. Ho pots canviar cada vegada.",
   "plugins.triage.surface.actions.investigateRun": "Investiga aquesta execució",
   "plugins.triage.surface.actions.linkOnly": "Només enllaça…",
   "plugins.triage.surface.actions.linkTask": "Enllaça amb una tasca…",
@@ -11325,15 +11485,19 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "Accions actualitzades",
   "plugins.triage.surface.actions.severalTasks": "No s’ha iniciat res: diverses tasques teves tracten d’això. Obre la que vulguis fer i inicia-la allà.",
   "plugins.triage.surface.actions.start": "Inicia",
+  "plugins.triage.surface.actions.startByItself": "Començar tot sol…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Quan t’assignen una incidència",
   "plugins.triage.surface.actions.startNeedsTask": "Aquesta acció no indica cap tasca, així que obre el compositor.",
   "plugins.triage.surface.actions.startUnavailable": "Happier no pot accedir al teu compte ara mateix, així que aquesta acció no pot començar. Torna-ho a provar d’aquí a un moment.",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Entorns",
   "plugins.triage.surface.actions.subject.deploymentReceipt": "Desplegaments",
   "plugins.triage.surface.actions.subject.errorIssue": "Grups d’errors",
+  "plugins.triage.surface.actions.subject.everything": "Tot",
   "plugins.triage.surface.actions.subject.issue": "Incidències",
   "plugins.triage.surface.actions.subject.other": "Tota la resta",
   "plugins.triage.surface.actions.subject.pullRequest": "Pull requests",
   "plugins.triage.surface.actions.subject.workflowRun": "Execucions de fluxos de treball",
+  "plugins.triage.surface.actions.takesTaskOnTasks": "Assumeix la tasca en issues i tasques",
   "plugins.triage.surface.actions.title": "Accions",
   "plugins.triage.surface.actions.unavailable": "Happier no pot accedir al teu compte ara mateix, així que les accions no es poden canviar.",
   "plugins.triage.surface.actions.unknown": "Aquesta acció ja no existeix. Es mostren les accions que tens ara.",
@@ -11347,10 +11511,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automate": "Automatitza",
   "plugins.triage.surface.automateUnavailable": "No s’han pogut obrir les automatitzacions d’aquesta pull request.",
   "plugins.triage.surface.bulk.action": "Acció",
+  "plugins.triage.surface.bulk.alreadyTaken": "Ja agafat",
   "plugins.triage.surface.bulk.cancel": "Atura",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Aquesta acció necessita una còpia de treball nova. Fes servir Adjunta a una sessió nova per triar on crear-la.",
+  "plugins.triage.surface.bulk.card.oneSession": "Un agent, l’un rere l’altre",
+  "plugins.triage.surface.bulk.card.organiseWithAgent": "Ajunta el que va junt",
+  "plugins.triage.surface.bulk.card.sessionPerEntry": "{count} xats, de costat",
+  "plugins.triage.surface.bulk.chosen": "{count} seleccionats.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Aquesta acció s’ha de revisar abans d’enviar-la. Fes servir Adjunta a una sessió nova per preparar la indicació i les entrades abans d’iniciar res.",
   "plugins.triage.surface.bulk.dispatch": "No s’ha iniciat res: aquesta pantalla no ha pogut arribar a les sessions demanades.",
+  "plugins.triage.surface.bulk.folderUnavailable": "No s’ha pogut crear la carpeta de sessions.",
+  "plugins.triage.surface.bulk.giveBackFailed": "No s’ha pogut retornar aquesta tasca.",
   "plugins.triage.surface.bulk.instructionMissing": "Aquesta acció necessita una instrucció abans de començar. Tria una entrada de la biblioteca de prompts a Configura les accions.",
   "plugins.triage.surface.bulk.label": "Accions en lot",
   "plugins.triage.surface.bulk.newSession": "Adjunta a Nova sessió",
@@ -11359,6 +11529,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.noApplicableActions": "Cap de les accions que has configurat no es pot executar sobre les entrades seleccionades.",
   "plugins.triage.surface.bulk.noEntriesAvailable": "Cap de les entrades seleccionades no es pot iniciar ara, així que no s’ha iniciat res.",
   "plugins.triage.surface.bulk.oneSession": "Una sessió per a tots",
+  "plugins.triage.surface.bulk.organiseWithAgent": "Deixa que un agent ho organitzi",
   "plugins.triage.surface.bulk.pin": "Fixa la selecció",
   "plugins.triage.surface.bulk.preparedWorkspaceUnsupported": "Aquesta acció necessita un espai de revisió preparat per la font, així que no s’ha iniciat res.",
   "plugins.triage.surface.bulk.profileMissing": "El preajust d’aquesta acció ja no existeix, així que no s’ha iniciat res. Tria’n un altre a Configura accions.",
@@ -11366,6 +11537,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.promptInvalid": "El prompt d’aquesta acció no conté text, així que no s’ha iniciat res. Edita’l abans de tornar-ho a provar.",
   "plugins.triage.surface.bulk.promptMissing": "El prompt d’aquesta acció ja no existeix a la teva biblioteca, així que no s’ha iniciat res. Tria’n un altre a Configura accions.",
   "plugins.triage.surface.bulk.promptUnavailable": "Happier no ha pogut llegir el prompt d’aquesta acció, així que no s’ha iniciat res. Torna-ho a provar d’aquí a un moment.",
+  "plugins.triage.surface.bulk.question": "Qui se n’ha d’ocupar?",
   "plugins.triage.surface.bulk.resolving": "S’està preparant…",
   "plugins.triage.surface.bulk.retry": "Torna-ho a provar",
   "plugins.triage.surface.bulk.reviewStartUnsupported": "Una revisió de codi formal no es pot iniciar en lot des d’aquí, així que no s’ha iniciat res.",
@@ -11383,8 +11555,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} no s’han pogut fer servir",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "Cada PR necessita el seu propi espai de revisió.",
   "plugins.triage.surface.bulk.starting": "S’està iniciant {started} de {total}…",
+  "plugins.triage.surface.bulk.takenBy": "Agafat per {session}",
   "plugins.triage.surface.bulk.unpin": "Desfixa la selecció",
   "plugins.triage.surface.bulk.updatingPins": "S’estan actualitzant els elements fixats…",
+  "plugins.triage.surface.checkFix.agent": "L’agent",
+  "plugins.triage.surface.checkFix.another": "Corregeix amb un altre agent…",
+  "plugins.triage.surface.checkFix.archived": "La sessió d’aquest canvi està arxivada.",
+  "plugins.triage.surface.checkFix.atWork": "{agent} corregirà el que ha fallat després del que fa ara.",
+  "plugins.triage.surface.checkFix.choose": "Tria qui ho corregeix.",
+  "plugins.triage.surface.checkFix.chooseBecause": "{cause} Tria qui ho corregeix.",
+  "plugins.triage.surface.checkFix.gone": "No es pot accedir a la sessió d’aquest canvi.",
+  "plugins.triage.surface.checkFix.noAction": "No hi ha cap acció de correcció activada per a pull requests.",
+  "plugins.triage.surface.checkFix.notOpened": "No s’ha pogut obrir la tria de qui ho corregeix. Torna-ho a provar.",
+  "plugins.triage.surface.checkFix.notShared": "L’ordinador d’aquest canvi no està compartit amb tu.",
+  "plugins.triage.surface.checkFix.notStarted": "{agent} ho té, però no ha començat. Obre la seva sessió per continuar.",
+  "plugins.triage.surface.checkFix.notYours": "No pots escriure a la sessió d’aquest canvi.",
+  "plugins.triage.surface.checkFix.refusedAgain": "{cause} Potser un intent anterior ha arribat, així que no s’ha demanat a ningú més.",
+  "plugins.triage.surface.checkFix.sending": "S’està lliurant el que ha fallat…",
+  "plugins.triage.surface.checkFix.sent": "{agent} corregeix el que ha fallat. Després es repetiran les comprovacions.",
+  "plugins.triage.surface.checkFix.unknown": "No se sap si {agent} ho ha rebut. Tornar-ho a provar no ho envia mai dues vegades.",
+  "plugins.triage.surface.checkFix.unread": "No s’ha pogut saber qui ha fet aquest canvi.",
   "plugins.triage.surface.close": "Tancar",
   "plugins.triage.surface.column.age": "Antiguitat",
   "plugins.triage.surface.column.agent": "Agent",
@@ -11412,6 +11602,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.activity.sessionWorked": "Ha treballat en {title}",
   "plugins.triage.surface.detail.agent.action": "Necessita la teva atenció",
   "plugins.triage.surface.detail.agent.archived": "Arxivada",
+  "plugins.triage.surface.detail.agent.asksYou": "Et pregunta",
   "plugins.triage.surface.detail.agent.failed": "Ha fallat",
   "plugins.triage.surface.detail.agent.findings.one": "{count} troballa",
   "plugins.triage.surface.detail.agent.findings.other": "{count} troballes",
@@ -11421,12 +11612,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.agent.permission": "Necessita el teu permís",
   "plugins.triage.surface.detail.agent.reading": "Llegint la feina de l’agent",
   "plugins.triage.surface.detail.agent.ready": "Acabada",
+  "plugins.triage.surface.detail.agent.returned": "A punt perquè ho miris",
   "plugins.triage.surface.detail.agent.seeAll": "Mostra-ho tot",
   "plugins.triage.surface.detail.agent.start": "Inicia una sessió",
   "plugins.triage.surface.detail.agent.tookOn": "T’ocupes d’això a Happier. A {source} no ho té ningú.",
   "plugins.triage.surface.detail.agent.work": "Feina de {agent}",
   "plugins.triage.surface.detail.agent.workUnnamed": "Feina de l’agent",
   "plugins.triage.surface.detail.agent.working": "Treballant",
+  "plugins.triage.surface.detail.chooseJob": "Tria una feina",
   "plugins.triage.surface.detail.connection": "Connexió",
   "plugins.triage.surface.detail.entryAbsent": "Aquesta entrada ja no està a la font.",
   "plugins.triage.surface.detail.entryIdentity": "Detalls de l’entrada",
@@ -11471,6 +11664,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "No hi ha cap tasca per enllaçar",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "No s’han pogut llegir les tasques enllaçades.",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "No s’ha pogut desenllaçar {task}. Torna-ho a provar.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier no ha pogut contactar amb cap ordinador per llegir això. La pàgina ho torna a llegir sola quan n’hi torna a haver un.",
   "plugins.triage.surface.detail.moreActions": "Més accions",
   "plugins.triage.surface.detail.mountError.description": "Happier no ha pogut obrir la vista pròpia de l'origen per a aquesta entrada. El resum de dalt és el que aquesta llista ja en sap.",
   "plugins.triage.surface.detail.mountError.title": "Aquesta vista detallada d'origen no està disponible",
@@ -11524,6 +11718,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.tab.session": "Sessió",
   "plugins.triage.surface.detail.tabs": "Detall de l'entrada",
   "plugins.triage.surface.detail.taskDeleted": "No pots obrir aquesta tasca. Potser s’ha suprimit o no està compartida amb tu.",
+  "plugins.triage.surface.detail.trackerUnavailable": "No pots obrir això a {source}",
+  "plugins.triage.surface.detail.trackerUnavailableUnnamed": "No pots obrir això al seu gestor d’incidències",
   "plugins.triage.surface.detail.type": "Tipus",
   "plugins.triage.surface.detail.via": "via {name}",
   "plugins.triage.surface.drop.linkSession": "Vincula la sessió",
@@ -11676,9 +11872,12 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.blocked": "Bloquejat per {source}",
   "plugins.triage.surface.merge.row.blocked.detail": "{source} informa que encara no es pot fusionar, però no diu per què",
   "plugins.triage.surface.merge.row.checks": "Comprovacions obligatòries",
-  "plugins.triage.surface.merge.row.checks.allPassed.one": "La comprovació obligatòria s’ha superat",
-  "plugins.triage.surface.merge.row.checks.allPassed.other": "Les {count} superades",
+  "plugins.triage.surface.merge.row.checks.allPassed.one": "La comprovació s’ha superat",
+  "plugins.triage.surface.merge.row.checks.allPassed.other": "Les {count} comprovacions s’han superat",
+  "plugins.triage.surface.merge.row.checks.failedName": "«{name}» ha fallat",
   "plugins.triage.surface.merge.row.checks.failedNames": "{names} ha fallat",
+  "plugins.triage.surface.merge.row.checks.othersPassed.one": "L’altra comprovació s’ha superat",
+  "plugins.triage.surface.merge.row.checks.othersPassed.other": "Les altres {count} comprovacions s’han superat",
   "plugins.triage.surface.merge.row.checks.passedOf": "{passed} de {total} superades",
   "plugins.triage.surface.merge.row.checks.running.one": "{count} en curs",
   "plugins.triage.surface.merge.row.checks.running.other": "{count} en curs",
@@ -11694,15 +11893,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.review.approvedBy": "Aprovat per {names}",
   "plugins.triage.surface.merge.row.review.changes": "S’han demanat canvis · esperant una revisió nova",
   "plugins.triage.surface.merge.row.review.changesBy": "{names} ha demanat canvis · esperant una revisió nova",
+  "plugins.triage.surface.merge.row.review.notNeeded": "No cal cap aprovació",
   "plugins.triage.surface.merge.row.review.unknown": "{source} no ha informat de la decisió de revisió",
   "plugins.triage.surface.merge.row.review.waiting": "Esperant una revisió que ho aprovi",
   "plugins.triage.surface.merge.row.reviewRequired": "Cal una revisió",
   "plugins.triage.surface.merge.row.upToDate": "Al dia amb {base}",
-  "plugins.triage.surface.merge.row.upToDate.detail": "{source} informa que la branca està al dia",
   "plugins.triage.surface.merge.sourceFallback": "l’origen",
   "plugins.triage.surface.merge.sub.behind": "{source} no diu si això bloqueja la fusió aquí, per això no es mostra com a bloqueig. Fusiona mostra la resposta de {source}.",
-  "plugins.triage.surface.merge.sub.blocked.one": "La fusió es rebutja fins que estigui fet.",
-  "plugins.triage.surface.merge.sub.blocked.other": "La fusió es rebutja fins que estiguin fets.",
   "plugins.triage.surface.merge.sub.checking": "Just després d’un push, {source} torna a calcular si es pot fusionar.",
   "plugins.triage.surface.merge.sub.conflicts": "{source} no pot fusionar fins que es resolguin els conflictes.",
   "plugins.triage.surface.merge.sub.draft": "No es demana res als revisors i no es pot fusionar fins que el marquis com a llest.",
@@ -11754,6 +11951,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.readingList": "Llegeixi PRs & Issues",
   "plugins.triage.surface.refresh": "Actualitza",
   "plugins.triage.surface.refreshing": "S'està actualitzant",
+  "plugins.triage.surface.reviewChooser.checkoutBehind": "La còpia de treball no és a l’últim commit de la sol·licitud de canvis.",
+  "plugins.triage.surface.reviewChooser.checkoutHasChanges": "La còpia de treball té canvis sense confirmar.",
   "plugins.triage.surface.reviewChooser.empty": "No hi ha cap motor de revisió disponible per a aquesta sessió.",
   "plugins.triage.surface.reviewChooser.engines": "Motors de revisió",
   "plugins.triage.surface.reviewChooser.findingsOnly": "Només troballes",
@@ -11767,6 +11966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.partial": "Alguns dels motors de revisió que has triat no s’han iniciat. Tornar-ho a provar només inicia aquests i deixa intactes les revisions ja en curs.",
   "plugins.triage.surface.reviewChooser.preparing": "S’estan preparant el codi de la pull request i una sessió. Pot trigar un minut.",
   "plugins.triage.surface.reviewChooser.refused": "La pull request ha canviat o no s’ha pogut iniciar la revisió. La sessió enllaçada continua disponible.",
+  "plugins.triage.surface.reviewChooser.refusedBeforeStart": "{reason} No s’ha iniciat res.",
   "plugins.triage.surface.reviewChooser.required": "Trieu com a mínim un motor de revisió abans de començar.",
   "plugins.triage.surface.reviewChooser.starting": "S’està iniciant la revisió…",
   "plugins.triage.surface.reviewChooser.unknown": "Happier no ha pogut confirmar si la revisió ha començat i no la tornarà a iniciar.",
@@ -11841,6 +12041,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "El prompt d’aquesta acció no conté text, així que no s’ha iniciat res. Edita’l abans de tornar-ho a provar.",
   "plugins.triage.surface.session.promptMissing": "El prompt d’aquesta acció ja no existeix a la teva biblioteca, així que no s’ha iniciat res. Tria’n un altre a Configura accions.",
   "plugins.triage.surface.session.promptUnavailable": "Happier no ha pogut llegir el prompt d’aquesta acció, així que no s’ha iniciat res. Torna-ho a provar d’aquí a un moment.",
+  "plugins.triage.surface.session.pullRequestMoved": "Aquesta pull request té commits nous, així que no s’ha iniciat res. Torna a iniciar la revisió per revisar-los.",
   "plugins.triage.surface.session.refusedArchived": "No s’ha enviat res: aquesta sessió està arxivada. Tria’n una altra o inicia una sessió nova.",
   "plugins.triage.surface.session.refusedMessage": "No s’ha enviat res: la sessió no ha acceptat el missatge. Prem el botó per tornar-ho a provar.",
   "plugins.triage.surface.session.refusedNoAccess": "No s’ha enviat res: no pots escriure en aquesta sessió. Inicia una sessió nova al teu ordinador.",
@@ -11856,6 +12057,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier no pot trobar una còpia de treball d’aquest repositori fins que no triïs un compte per a l’accés als repositoris. Tria’n un i torna a començar.",
   "plugins.triage.surface.session.resumeFailedIn": "No s’ha pogut lliurar a {session}: no s’ha pogut reprendre. Torna-ho a enviar quan s’estigui executant.",
   "plugins.triage.surface.session.review": "Revisa",
+  "plugins.triage.surface.session.reviewFolderMismatch": "Aquesta carpeta no és una còpia del repositori de la pull request, així que no s’ha iniciat res. Tria una altra carpeta.",
   "plugins.triage.surface.session.reviewLinkPending": "L’enllaç de la sol·licitud de canvis encara no s’ha adjuntat. Torneu a prémer l’acció de revisió per adjuntar-lo.",
   "plugins.triage.surface.session.reviewStartUnsupported": "Una revisió de codi formal necessita un espai de treball preparat a partir d’aquesta pull request, i cap font configurada no en pot preparar cap: per això no s’ha iniciat res.",
   "plugins.triage.surface.session.selectedSessionName": "la sessió seleccionada",
@@ -11957,6 +12159,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.assignees.readFailed": "No s’ha pogut llegir la llista de persones",
   "plugins.triage.tasks.assignees.unlisted": "No es poden llistar aquí les persones d’aquesta font",
   "plugins.triage.tasks.assignees.unnamed": "Algú",
+  "plugins.triage.tasks.assignment.cannotOpen": "Aquesta persona encara no pot obrir la tasca.",
+  "plugins.triage.tasks.assignment.granted": "{name} ja pot editar aquesta tasca.",
+  "plugins.triage.tasks.assignment.grantedNotAssigned": "{name} ja pot editar aquesta tasca, però encara no la té assignada.",
+  "plugins.triage.tasks.assignment.notAssigned": "No s’ha assignat aquesta tasca a {name}.",
   "plugins.triage.tasks.audience": "Mostra tasques",
   "plugins.triage.tasks.backlog": "Pendents",
   "plugins.triage.tasks.body": "Notes",
@@ -11970,15 +12176,19 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "Tasca",
   "plugins.triage.tasks.complete": "Marca com a feta",
   "plugins.triage.tasks.completed": "Fet",
+  "plugins.triage.tasks.copyJob": "Copia la feina al gestor d’incidències",
+  "plugins.triage.tasks.copyJob.homeAccess": "Aquest Home pot llegir el material privat que s’hi copia.",
   "plugins.triage.tasks.create": "Crea una tasca",
   "plugins.triage.tasks.createAndAsk": "Crea i pregunta",
   "plugins.triage.tasks.createAndStart": "Crea i inicia",
   "plugins.triage.tasks.description": "La teva feina i els agents que t’ajuden.",
+  "plugins.triage.tasks.draft.fieldsNotSaved": "La tasca existent conserva aquests camps: {fields}.",
   "plugins.triage.tasks.draft.fromSession": "De {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "Deixa fora el missatge de {author}",
   "plugins.triage.tasks.draft.leftOut.one": "{count} missatge exclòs",
   "plugins.triage.tasks.draft.leftOut.other": "{count} missatges exclosos",
   "plugins.triage.tasks.draft.linkSession": "Enllaça aquesta sessió",
+  "plugins.triage.tasks.draft.notesNotSaved": "La tasca existent conserva les seves notes. No s’hi han afegit les notes d’aquest esborrany.",
   "plugins.triage.tasks.draft.notesPlaceholder": "Afegeix notes o escriu / per als blocs…",
   "plugins.triage.tasks.draft.putBack": "Torna’l a posar",
   "plugins.triage.tasks.draft.repository": "Repositori de la sessió: {repository}",
@@ -11991,7 +12201,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.draftUnavailable": "Aquest esborrany de tasca ja no està disponible. Torna a obrir-lo des del missatge o l’acció.",
   "plugins.triage.tasks.due.overdue": "Vençuda · {date}",
   "plugins.triage.tasks.due.today": "Avui",
+  "plugins.triage.tasks.earlier.pullRequest": "Obre la pull request",
+  "plugins.triage.tasks.earlier.session": "Obre la seva sessió",
+  "plugins.triage.tasks.earlier.title": "Resultat anterior",
   "plugins.triage.tasks.edit": "Edita la tasca",
+  "plugins.triage.tasks.editHowTested": "Edita com es prova",
   "plugins.triage.tasks.editNotes": "Edita les notes",
   "plugins.triage.tasks.editShort": "Edita",
   "plugins.triage.tasks.editText": "Edita el títol i les notes",
@@ -12009,6 +12223,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.fields.discussion": "Discussió",
   "plugins.triage.tasks.fields.dueDate": "Data límit",
   "plugins.triage.tasks.fields.estimate": "Estimació",
+  "plugins.triage.tasks.fields.howTested": "Com es prova",
   "plugins.triage.tasks.fields.labelIds": "Etiquetes",
   "plugins.triage.tasks.fields.parent": "Tasca pare",
   "plugins.triage.tasks.fields.priority": "Prioritat",
@@ -12024,25 +12239,60 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.firstRun.trackers.title": "Porta tasques d’un tracker",
   "plugins.triage.tasks.firstRun.trustLive": "Els trackers es llegeixen en directe.",
   "plugins.triage.tasks.fromDiscussion": "De {discussion}",
+  "plugins.triage.tasks.give.base.choose": "Tria una branca…",
+  "plugins.triage.tasks.give.base.none": "«{name}» no té cap branca de la qual partir. No s’ha enviat res.",
+  "plugins.triage.tasks.give.base.noneUnnamed": "La tasca anterior no té cap branca de la qual partir. No s’ha enviat res.",
+  "plugins.triage.tasks.give.base.notHere": "La branca de la qual parteix aquesta tasca no és en aquell ordinador. No s’ha enviat res.",
+  "plugins.triage.tasks.give.base.useProject": "Comença des de la branca del projecte",
+  "plugins.triage.tasks.give.given": "Assignada a {session}.",
+  "plugins.triage.tasks.give.handedOver": "Traspassada a {session}.",
+  "plugins.triage.tasks.give.openUnused": "Obre la sessió sense usar",
+  "plugins.triage.tasks.give.refused.changed": "Aquesta tasca ha canviat mentrestant. No s’ha enviat res. Mira-la i torna-ho a provar.",
+  "plugins.triage.tasks.give.refused.claimed": "Algú altre ha agafat abans aquesta tasca. No s’ha enviat res.",
+  "plugins.triage.tasks.give.refused.other": "No s’ha pogut assignar aquesta tasca. No s’ha enviat res.",
+  "plugins.triage.tasks.give.refused.paused": "La feina nova està en pausa en aquesta tasca. No s’ha enviat res.",
+  "plugins.triage.tasks.give.refused.waiting": "Aquesta tasca encara n’espera una altra. No s’ha enviat res.",
+  "plugins.triage.tasks.give.started": "{session} ha començat.",
+  "plugins.triage.tasks.give.undo": "Desfés",
+  "plugins.triage.tasks.give.undoFailed": "No s’ha pogut confirmar que s’hagi desfet. Torna-ho a provar.",
+  "plugins.triage.tasks.give.undoTooLate": "Ja ha avançat, així que no es pot desfer.",
+  "plugins.triage.tasks.give.undone": "Desfet. La tasca torna a estar lliure.",
+  "plugins.triage.tasks.handover.asked": "El que es va demanar",
+  "plugins.triage.tasks.handover.branch": "Branca: {branch}",
+  "plugins.triage.tasks.handover.cameBack": "El que ha tornat",
+  "plugins.triage.tasks.handover.nothingOpen": "Res.",
+  "plugins.triage.tasks.handover.nothingYet": "Encara res.",
+  "plugins.triage.tasks.handover.open": "Encara pendent de la revisió",
+  "plugins.triage.tasks.handover.press": "Traspassa…",
+  "plugins.triage.tasks.handover.returned": "Un resultat, sense informe.",
+  "plugins.triage.tasks.handover.session": "La seva sessió: {session}",
+  "plugins.triage.tasks.handover.version": "Versió retornada: {version}",
   "plugins.triage.tasks.hideDone": "Amaga",
   "plugins.triage.tasks.hold.allow": "Permet feina nova",
+  "plugins.triage.tasks.hold.allowNotice": "Es pot reprendre la feina nova: {names}.",
+  "plugins.triage.tasks.hold.allowNoticeFailed": "La feina nova pot començar, però no s’ha avisat {lead}.",
+  "plugins.triage.tasks.hold.limitReached": "S’ha arribat al límit",
+  "plugins.triage.tasks.hold.notifyLead": "Avisa qui dirigeix",
   "plugins.triage.tasks.hold.pause": "Posa en pausa la feina nova",
   "plugins.triage.tasks.hold.reason": "Digues per què",
   "plugins.triage.tasks.hold.running": "Els agents que ja treballen acabaran.",
   "plugins.triage.tasks.hold.shared": "Les persones a qui has donat una sola tasca encara la poden començar.",
   "plugins.triage.tasks.hold.startDisabled": "Feina nova en pausa",
+  "plugins.triage.tasks.hold.theLead": "qui dirigeix",
   "plugins.triage.tasks.hold.title": "Feina nova en pausa",
   "plugins.triage.tasks.hold.with": "En pausa amb {title}",
   "plugins.triage.tasks.hold.working.one": "{count} encara treballa",
   "plugins.triage.tasks.hold.working.other": "{count} encara treballen",
   "plugins.triage.tasks.initialStatus.default": "Per defecte",
   "plugins.triage.tasks.invalidField": "Revisa aquest valor abans de desar.",
+  "plugins.triage.tasks.investigateWords": "Fes-hi una ullada i digues-me què hi trobes.",
   "plugins.triage.tasks.job.accepted": "Has acceptat «{name}»",
   "plugins.triage.tasks.job.add": "Afegeix",
   "plugins.triage.tasks.job.addNeed": "Afegeix el que necessita",
   "plugins.triage.tasks.job.addNext": "Afegeix el que ve després",
   "plugins.triage.tasks.job.addPhase": "Afegeix una fase",
   "plugins.triage.tasks.job.addTask": "Afegeix una tasca",
+  "plugins.triage.tasks.job.addedNotLinked": "«{title}» s’ha afegit, però «{name}» encara no l’espera",
   "plugins.triage.tasks.job.answer": "Respon",
   "plugins.triage.tasks.job.begins": "{agent} comença ara «{name}».",
   "plugins.triage.tasks.job.canStart": "Pot començar",
@@ -12066,6 +12316,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.deleteJob": "Suprimeix la feina",
   "plugins.triage.tasks.job.deletePhase": "Suprimeix la fase",
   "plugins.triage.tasks.job.deleted": "«{name}» s’ha suprimit",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "La seva tasca es queda a la teva llista.",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "Les seves {count} tasques es queden a la teva llista.",
   "plugins.triage.tasks.job.deletedTasks.one": "La seva tasca és directament a la feina.",
   "plugins.triage.tasks.job.deletedTasks.other": "Les seves {count} tasques són directament a la feina.",
   "plugins.triage.tasks.job.directly": "Directament a la feina",
@@ -12084,20 +12336,40 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.filterMine": "Meves",
   "plugins.triage.tasks.job.filterPerson": "De {name}",
   "plugins.triage.tasks.job.find": "Cerca una tasca",
+  "plugins.triage.tasks.job.findOrWrite": "Busca una tasca o escriu-ne una de nova",
   "plugins.triage.tasks.job.flowDraw": "Arrossega des del punt d’una tasca fins a una altra i l’altra l’esperarà. Prem una línia per treure-la.",
   "plugins.triage.tasks.job.flowHint": "Prem una fase per veure’n les tasques i què espera què.",
   "plugins.triage.tasks.job.heldBy.one": "{count} l’espera",
   "plugins.triage.tasks.job.heldBy.other": "{count} l’esperen",
+  "plugins.triage.tasks.job.insideFailed": "No s’han pogut carregar les tasques de dins",
+  "plugins.triage.tasks.job.insideReading": "Llegint les tasques de dins…",
   "plugins.triage.tasks.job.isDirect": "«{name}» ara és directament a la feina",
   "plugins.triage.tasks.job.isIn": "«{name}» ara és a {place}",
+  "plugins.triage.tasks.job.missing.another": "Fes servir un altre ordinador",
+  "plugins.triage.tasks.job.missing.asleep": "{name} està en repòs",
+  "plugins.triage.tasks.job.missing.neededBy": "«{name}» ho necessita.",
+  "plugins.triage.tasks.job.missing.needs.one": "{count} tasca ho necessita.",
+  "plugins.triage.tasks.job.missing.needs.other": "{count} tasques ho necessiten.",
+  "plugins.triage.tasks.job.missing.offline": "{name} està fora de línia",
+  "plugins.triage.tasks.job.missing.one": "Falta una cosa",
+  "plugins.triage.tasks.job.missing.other": "Falten {count} coses",
+  "plugins.triage.tasks.job.missing.runsThere": "La feina es faria allà.",
+  "plugins.triage.tasks.job.missing.untilAwake": "No pot començar res fins que l’ordinador estigui despert.",
+  "plugins.triage.tasks.job.missing.untilBack": "No pot començar res fins que l’ordinador torni.",
+  "plugins.triage.tasks.job.missing.untilSettled": "Ara mateix no pot començar res en aquest ordinador.",
+  "plugins.triage.tasks.job.missing.wake": "Desperta’l",
+  "plugins.triage.tasks.job.missing.waking": "S’està despertant",
   "plugins.triage.tasks.job.moreFor": "Més per a {name}",
   "plugins.triage.tasks.job.moveAfter": "Mou després de {name}",
   "plugins.triage.tasks.job.moveBefore": "Mou abans de {name}",
   "plugins.triage.tasks.job.moveTitle": "Mou a una altra fase",
+  "plugins.triage.tasks.job.moveWhichIssue": "Diverses de les teves tasques tracten d’aquesta incidència. Quina vols moure aquí?",
+  "plugins.triage.tasks.job.moveWhichPullRequest": "Diverses de les teves tasques tracten d’aquesta pull request. Quina vols moure aquí?",
   "plugins.triage.tasks.job.needs": "Necessita",
   "plugins.triage.tasks.job.needsNothing": "Res. Pot començar tota sola.",
   "plugins.triage.tasks.job.needsYou": "Et necessita",
   "plugins.triage.tasks.job.newName": "Nom nou",
+  "plugins.triage.tasks.job.newNamed": "Tasca nova «{title}»",
   "plugins.triage.tasks.job.noneFound": "Cap tasca hi encaixa.",
   "plugins.triage.tasks.job.noneLike": "Cap tasca així",
   "plugins.triage.tasks.job.notMoved": "«{name}» no s’ha mogut",
@@ -12108,6 +12380,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.nothingFree": "Ara no pot començar res. D’altres estan en marxa i, quan acabin, en podran començar més.",
   "plugins.triage.tasks.job.nothingHere": "Aquí no hi ha res",
   "plugins.triage.tasks.job.onlyPlace": "Només el seu lloc. Què espera què no canvia.",
+  "plugins.triage.tasks.job.openChat": "Obre el xat",
   "plugins.triage.tasks.job.orderStays": "Què espera què no canvia.",
   "plugins.triage.tasks.job.outsidePhases": "Cap fase",
   "plugins.triage.tasks.job.partOf": "Part de {job}",
@@ -12120,12 +12393,52 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.phaseName": "Nom de la fase",
   "plugins.triage.tasks.job.phases": "Fases",
   "plugins.triage.tasks.job.placed": "«{name}» s’ha mogut",
+  "plugins.triage.tasks.job.recheck": "Torna a comprovar",
   "plugins.triage.tasks.job.removeLine": "Treu aquesta línia",
   "plugins.triage.tasks.job.rename": "Canvia el nom",
+  "plugins.triage.tasks.job.reuse": "Torna-ho a fer servir…",
+  "plugins.triage.tasks.job.reuseAgain": "Ho tornes a indicar",
+  "plugins.triage.tasks.job.reuseAlong": "S’hi emporta",
+  "plugins.triage.tasks.job.reuseAtStart": "es tria en començar",
+  "plugins.triage.tasks.job.reuseDone": "Fet",
+  "plugins.triage.tasks.job.reuseFailure": "No s’ha pogut desar o obrir el flux de treball. Torna-ho a provar.",
+  "plugins.triage.tasks.job.reuseIssue.one": "La incidència a {source}",
+  "plugins.triage.tasks.job.reuseIssue.other": "Les incidències a {source}",
+  "plugins.triage.tasks.job.reuseIssueStays.one": "{names} es queda amb aquesta feina",
+  "plugins.triage.tasks.job.reuseIssueStays.other": "{names} es queden amb aquesta feina",
+  "plugins.triage.tasks.job.reuseKeep": "Desa-ho",
+  "plugins.triage.tasks.job.reuseKept": "Desat a Fluxos de treball. Només ho veus tu.",
+  "plugins.triage.tasks.job.reuseLeftOut.one": "{count} espera d’una tasca de fora d’aquesta fase es queda enrere",
+  "plugins.triage.tasks.job.reuseLeftOut.other": "{count} esperes de tasques de fora d’aquesta fase es queden enrere",
+  "plugins.triage.tasks.job.reuseLooked": "Com es revisa el resultat",
+  "plugins.triage.tasks.job.reuseNotNow": "Ara no",
+  "plugins.triage.tasks.job.reuseNumber": "{name} {count}",
+  "plugins.triage.tasks.job.reusePeople": "Les persones",
+  "plugins.triage.tasks.job.reusePeopleSee.one": "{names} ho veu quan ho comparteixes",
+  "plugins.triage.tasks.job.reusePeopleSee.other": "{names} ho veuen quan ho comparteixes",
+  "plugins.triage.tasks.job.reusePrivacy": "Els títols i les proves es copien tal com estan. Revisa si contenen noms, preus o claus.",
+  "plugins.triage.tasks.job.reuseProject": "El projecte i la seva carpeta",
+  "plugins.triage.tasks.job.reuseProjectAny": "Qualsevol dels teus projectes",
+  "plugins.triage.tasks.job.reuseStep": "Desa les tasques",
+  "plugins.triage.tasks.job.reuseSub.one": "La mateixa tasca un altre cop, per a un altre projecte o un altre any.",
+  "plugins.triage.tasks.job.reuseSub.other": "Les mateixes tasques un altre cop, per a un altre projecte o un altre any.",
+  "plugins.triage.tasks.job.reuseTasks.one": "{count} tasca, sense començar",
+  "plugins.triage.tasks.job.reuseTasks.other": "{count} tasques, sense començar",
+  "plugins.triage.tasks.job.reuseTested": "Com es prova",
+  "plugins.triage.tasks.job.reuseTestedEach": "Com es prova cadascuna",
+  "plugins.triage.tasks.job.reuseTitle": "{phase}, per a la pròxima vegada",
+  "plugins.triage.tasks.job.reuseWaits.one": "Amb el que espera què: {count} n’espera una altra",
+  "plugins.triage.tasks.job.reuseWaits.other": "Amb el que espera què: {count} n’esperen una altra",
+  "plugins.triage.tasks.job.reuseWaitsNone": "Cap no n’espera una altra",
+  "plugins.triage.tasks.job.reuseWaitsNothing": "No espera res",
+  "plugins.triage.tasks.job.reuseWho": "Qui la fa",
+  "plugins.triage.tasks.job.reuseWhoMany": "Qui en fa quantes",
   "plugins.triage.tasks.job.seeAll": "Mostra totes {count}",
   "plugins.triage.tasks.job.showAll": "Mostra-les totes",
   "plugins.triage.tasks.job.standsHere": "{name}, ara és aquí",
   "plugins.triage.tasks.job.startPhase": "Inicia {name}",
+  "plugins.triage.tasks.job.startSome.one": "Inicia {ready} de {count} tasca",
+  "plugins.triage.tasks.job.startSome.other": "Inicia {ready} de {count} tasques",
   "plugins.triage.tasks.job.startTasks.one": "Inicia {count} tasca",
   "plugins.triage.tasks.job.startTasks.other": "Inicia {count} tasques",
   "plugins.triage.tasks.job.startsNow": "«{name}» ja pot començar.",
@@ -12145,6 +12458,32 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.tasksStay": "Les seves tasques es queden",
   "plugins.triage.tasks.job.then": "Després pot començar",
   "plugins.triage.tasks.job.thenNothing": "Res no l’espera.",
+  "plugins.triage.tasks.job.tracker.elsewhere": "«{title}» ja s’havia enviat a un altre lloc",
+  "plugins.triage.tasks.job.tracker.elsewhereDetail": "Encara no n’hi ha resposta, per això no es crea una segona incidència.",
+  "plugins.triage.tasks.job.tracker.elsewhereParts": "{count} parts ja s’havien enviat a un altre lloc",
+  "plugins.triage.tasks.job.tracker.making": "S’està creant la incidència de «{title}»",
+  "plugins.triage.tasks.job.tracker.makingParts": "S’estan creant {count} incidències",
+  "plugins.triage.tasks.job.tracker.missing": "«{title}» encara no té incidència",
+  "plugins.triage.tasks.job.tracker.missingParts": "{count} parts encara no tenen incidència",
+  "plugins.triage.tasks.job.tracker.noAnswer": "Sense resposta",
+  "plugins.triage.tasks.job.tracker.noIssue": "Sense incidència",
+  "plugins.triage.tasks.job.tracker.open": "Obre {place}",
+  "plugins.triage.tasks.job.tracker.others.one": "L’altra hi és.",
+  "plugins.triage.tasks.job.tracker.others.other": "Les altres {count} hi són.",
+  "plugins.triage.tasks.job.tracker.refused": "{place} l’ha rebutjada.",
+  "plugins.triage.tasks.job.tracker.refused.authentication": "{place} l’ha rebutjada: torna-hi a iniciar la sessió.",
+  "plugins.triage.tasks.job.tracker.refused.computer": "No s’ha demanat res a {place}: el teu ordinador no està connectat.",
+  "plugins.triage.tasks.job.tracker.refused.permission": "{place} l’ha rebutjada: el teu compte no hi pot crear incidències.",
+  "plugins.triage.tasks.job.tracker.refused.rateLimit": "{place} l’ha rebutjada: massa alhora.",
+  "plugins.triage.tasks.job.tracker.send": "Torna a enviar",
+  "plugins.triage.tasks.job.tracker.sentDetail": "Encara no hi ha resposta, per això no es crea una segona incidència.",
+  "plugins.triage.tasks.job.tracker.sentPartsTo": "{count} parts ja s’havien enviat a {place}",
+  "plugins.triage.tasks.job.tracker.sentTo": "«{title}» ja s’havia enviat a {place}",
+  "plugins.triage.tasks.job.tracker.unsure": "Potser «{title}» ja té una incidència",
+  "plugins.triage.tasks.job.tracker.unsureDetail": "{place} no ha respost. Mira-hi primer i torna-la a enviar només si hi falta.",
+  "plugins.triage.tasks.job.tracker.unsureParts": "Potser {count} parts ja tenen una incidència",
+  "plugins.triage.tasks.job.tracker.waiting": "Esperant el teu sí",
+  "plugins.triage.tasks.job.tracker.waitingDetail": "Abans d’això no es crea cap incidència a {place}.",
   "plugins.triage.tasks.job.tryAgain": "Torna-ho a provar",
   "plugins.triage.tasks.job.undo": "Desfés",
   "plugins.triage.tasks.job.view": "Vista",
@@ -12156,6 +12495,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.waitsForAnswer": "Espera la teva resposta",
   "plugins.triage.tasks.job.waitsForMore.one": "Després de «{name}» i {count} més",
   "plugins.triage.tasks.job.waitsForMore.other": "Després de «{name}» i {count} més",
+  "plugins.triage.tasks.job.waitsSourceCheck": "Pendent de comprovar la font",
   "plugins.triage.tasks.job.waitsUnseen": "Espera alguna cosa que aquí no pots veure",
   "plugins.triage.tasks.job.working": "En marxa",
   "plugins.triage.tasks.job.works": "{name} hi treballa",
@@ -12179,6 +12519,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.new": "Tasca nova",
   "plugins.triage.tasks.newTaskHint": "tasca nova",
   "plugins.triage.tasks.noCreateSource": "Afegeix a Fonts una font que permeti crear tasques.",
+  "plugins.triage.tasks.notAskedEncrypted": "Aquest compte no pot obrir tasques xifrades.",
+  "plugins.triage.tasks.notes.empty": "Afegeix notes…",
   "plugins.triage.tasks.order.after": "Mou després de",
   "plugins.triage.tasks.order.before": "Mou abans de",
   "plugins.triage.tasks.order.external": "Les tasques externes conserven l’ordre de l’origen.",
@@ -12188,8 +12530,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.origin.label": "De l’error: {title}",
   "plugins.triage.tasks.origin.openFailed": "No s’ha pogut obrir l’error d’origen. Torna a provar l’enllaç.",
   "plugins.triage.tasks.origin.partial": "S’ha creat la tasca, però no s’ha confirmat l’enllaç d’origen. Repara l’enllaç sense crear una altra tasca.",
+  "plugins.triage.tasks.origin.readFailed": "No s’ha pogut llegir d’on ve això.",
   "plugins.triage.tasks.origin.repair": "Repara l’enllaç d’origen",
-  "plugins.triage.tasks.origin.retry": "Torna a provar l’enllaç d’origen",
+  "plugins.triage.tasks.origin.retry": "Torna-ho a provar",
+  "plugins.triage.tasks.phaseCameBack.begun": "{name} ja ha començat",
+  "plugins.triage.tasks.phaseCameBack.canStart": "{name} pot començar",
+  "plugins.triage.tasks.phaseCameBack.done.one": "La seva única tasca està feta",
+  "plugins.triage.tasks.phaseCameBack.done.other": "Les {count} tasques estan fetes",
+  "plugins.triage.tasks.phaseCameBack.doneOn.one": "La seva única tasca es va acabar el {date}",
+  "plugins.triage.tasks.phaseCameBack.doneOn.other": "Les {count} tasques estan fetes, l’última el {date}",
+  "plugins.triage.tasks.phaseCameBack.edition": "{name} · Versió {version}",
+  "plugins.triage.tasks.phaseCameBack.settled": "{done} fetes · {canceled} cancel·lades",
+  "plugins.triage.tasks.phaseCameBack.tasks.one": "{count} tasca",
+  "plugins.triage.tasks.phaseCameBack.tasks.other": "{count} tasques",
+  "plugins.triage.tasks.phaseCameBack.tried": "Què s’ha provat",
   "plugins.triage.tasks.progress.blocked": "Bloquejada",
   "plugins.triage.tasks.progress.blockedBy": "Bloquejada per {name}",
   "plugins.triage.tasks.progress.blockerUnavailable": "Dependència no disponible",
@@ -12197,6 +12551,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.progress.paused": "En pausa",
   "plugins.triage.tasks.progress.subtask": "Subtasca",
   "plugins.triage.tasks.progress.subtasks": "{total} subtasques",
+  "plugins.triage.tasks.progress.subtasks.one": "1 subtasca",
   "plugins.triage.tasks.properties": "Propietats de la tasca",
   "plugins.triage.tasks.ready.hidden.one": "{count} no a punt: {reasons}",
   "plugins.triage.tasks.ready.hidden.other": "{count} no a punt: {reasons}",
@@ -12220,6 +12575,22 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.hostLost": "La Machine de l’agent s’ha desconnectat, així que aquesta tasca es pot tornar a agafar. No es perd res del que ja ha fet.",
   "plugins.triage.tasks.released.runEnded": "El Run de l’agent ha acabat abans d’hora, així que aquesta tasca es pot tornar a agafar. No es perd res del que ja ha fet.",
   "plugins.triage.tasks.released.title": "Alliberada",
+  "plugins.triage.tasks.reopen": "Torna a obrir",
+  "plugins.triage.tasks.reopen.below": "El que va tornar continua a sota.",
+  "plugins.triage.tasks.reopen.builtOnIt.one": "{count} tasca s’hi basa. Continua acabada, i el que ha començat segueix.",
+  "plugins.triage.tasks.reopen.builtOnIt.other": "{count} tasques s’hi basen. Continuen acabades, i el que ha començat segueix.",
+  "plugins.triage.tasks.reopen.for": "Torna-la a obrir per a {name}",
+  "plugins.triage.tasks.reopen.line": "Oberta de nou: {words}",
+  "plugins.triage.tasks.reopen.missing": "Què hi falta?",
+  "plugins.triage.tasks.reopen.notOpened": "No s’ha tornat a obrir. Torna-ho a provar.",
+  "plugins.triage.tasks.reopen.notOpenedReason": "No s’ha tornat a obrir. {reason}",
+  "plugins.triage.tasks.reopen.notSent": "S’ha tornat a obrir, però no s’han enviat les teves paraules. Torna-ho a provar.",
+  "plugins.triage.tasks.reopen.notSentReason": "S’ha tornat a obrir, però no s’han enviat les teves paraules. {reason}",
+  "plugins.triage.tasks.reopen.noteMissing": "Torna a estar oberta. Només falten les teves paraules a l’activitat.",
+  "plugins.triage.tasks.reopen.phase": "{phase} també torna a estar oberta.",
+  "plugins.triage.tasks.reopen.plain": "Torna-la a obrir",
+  "plugins.triage.tasks.reopen.tooLate": "L’agent ja ho ha llegit, així que la tasca continua oberta.",
+  "plugins.triage.tasks.reopen.unsure": "No és clar si s’ha tornat a obrir. Mira’n l’estat abans de tornar-ho a provar.",
   "plugins.triage.tasks.reorder": "Mou la tasca",
   "plugins.triage.tasks.reportBack": "Informa de nou a {discussion}",
   "plugins.triage.tasks.reportBackToADiscussion": "Informa de nou a la discussió",
@@ -12227,16 +12598,29 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.returned.accepted": "S’ha acceptat.",
   "plugins.triage.tasks.returned.acceptedBy": "{name} ho ha acceptat.",
   "plugins.triage.tasks.returned.acceptedYou": "Ho has acceptat.",
+  "plugins.triage.tasks.returned.askChange": "Demana un canvi",
   "plugins.triage.tasks.returned.back": "Ha tornat.",
   "plugins.triage.tasks.returned.by": "{agent} ho ha retornat.",
   "plugins.triage.tasks.returned.changed": "Ha canviat mentre llegies. Primer torna-ho a mirar.",
+  "plugins.triage.tasks.returned.from": "de {agent}",
   "plugins.triage.tasks.returned.last": "És l’última de {phase}.",
   "plugins.triage.tasks.returned.look": "Mira-ho",
+  "plugins.triage.tasks.returned.mergeUnread": "No s’ha pogut comprovar si aquesta feina s’ha fusionat.",
   "plugins.triage.tasks.returned.merged": "S’ha fusionat i encara espera que ho acceptis.",
+  "plugins.triage.tasks.returned.mergedNoCommit": "S’ha fusionat, però això va tornar sense cap commit per comparar. Mira els canvis abans de donar-ho per acabat.",
+  "plugins.triage.tasks.returned.mergedOther": "S’ha fusionat, però els commits van canviar després que això tornés. Mira els canvis abans de donar-ho per acabat.",
+  "plugins.triage.tasks.returned.mergedUnchecked": "S’ha fusionat, però no s’ha pogut comprovar si conté aquesta feina. Mira els canvis abans de donar-ho per acabat.",
   "plugins.triage.tasks.returned.newer": "Es va acceptar una versió anterior. Aquesta és nova.",
+  "plugins.triage.tasks.returned.notSent": "No s’ha enviat i la tasca encara espera la teva resposta. Torna-ho a provar.",
+  "plugins.triage.tasks.returned.notSentGone": "No s’ha enviat i la tasca ja no espera la teva resposta. Torna-la a posar a «{status}» per tornar-ho a provar.",
+  "plugins.triage.tasks.returned.notSentReason": "No s’ha enviat i la tasca encara espera la teva resposta. {reason}",
+  "plugins.triage.tasks.returned.noteMissing": "S’ha enviat. Només falta la nota a Activitat.",
   "plugins.triage.tasks.returned.seeChanges": "Mostra els canvis",
+  "plugins.triage.tasks.returned.sendBack": "Torna-ho",
+  "plugins.triage.tasks.returned.sendTo": "Envia-ho a {agent}",
+  "plugins.triage.tasks.returned.unsure": "No és clar si ha arribat. Mira-ho a la sessió abans de tornar-ho a enviar.",
   "plugins.triage.tasks.returned.waitsForMerge": "Estarà fet quan es fusioni la pull request.",
-  "plugins.triage.tasks.review.addedAtSave": "Resultat afegit en desar-ho com a tasca",
+  "plugins.triage.tasks.returned.whatChange": "Què ha de canviar?",
   "plugins.triage.tasks.review.findings.one": "{count} troballa · les decisions es prenen a la revisió",
   "plugins.triage.tasks.review.findings.other": "{count} troballes · les decisions es prenen a la revisió",
   "plugins.triage.tasks.review.origin": "Des de la revisió",
@@ -12251,6 +12635,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.sourcesUnavailable": "Les fonts de tasques no estan disponibles",
   "plugins.triage.tasks.started": "En curs",
   "plugins.triage.tasks.statusDropUnavailable": "Aquest estat requereix una tria o no està disponible. Fes servir el menú d’estat de la tasca.",
+  "plugins.triage.tasks.steps.added": "{date}: Afegida",
+  "plugins.triage.tasks.steps.agentReturned": "{date}: Un agent l’ha tornada",
+  "plugins.triage.tasks.steps.agentTook": "{date}: Un agent l’ha agafada",
+  "plugins.triage.tasks.steps.asked": "{date}: {name} ha demanat a {to} que l’agafi",
+  "plugins.triage.tasks.steps.askedYou": "{date}: {name} t’ha demanat que l’agafis",
+  "plugins.triage.tasks.steps.done": "{date}: Feta",
+  "plugins.triage.tasks.steps.doneBy": "{date}: {name} l’ha marcada com a feta",
+  "plugins.triage.tasks.steps.earlier": "{count} anteriors",
+  "plugins.triage.tasks.steps.returned": "{date}: {name} l’ha tornada",
+  "plugins.triage.tasks.steps.took": "{date}: {name} l’ha agafada",
+  "plugins.triage.tasks.steps.wasAsked": "{date}: S’ha demanat a {to} que l’agafi",
+  "plugins.triage.tasks.steps.youAdded": "{date}: L’has afegida",
+  "plugins.triage.tasks.steps.youAsked": "{date}: Has demanat a {to} que l’agafi",
+  "plugins.triage.tasks.steps.youDone": "{date}: L’has marcada com a feta",
+  "plugins.triage.tasks.steps.youMadeFrom": "{date}: L’has creada a partir de {count} missatges",
+  "plugins.triage.tasks.steps.youMadeFrom.one": "{date}: L’has creada a partir d’un missatge",
+  "plugins.triage.tasks.steps.youSaved": "{date}: L’has desada",
+  "plugins.triage.tasks.steps.youSavedWith": "{date}: L’has desada amb {job}",
+  "plugins.triage.tasks.steps.youTook": "{date}: L’has agafada",
+  "plugins.triage.tasks.steps.youWereAsked": "{date}: T’han demanat que l’agafis",
   "plugins.triage.tasks.taskTitle": "Títol",
   "plugins.triage.tasks.thisWeek": "Aquesta setmana",
   "plugins.triage.tasks.title": "Tasques",
@@ -12289,6 +12693,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.dependencyCycle": "Aquestes tasques s’esperarien les unes a les altres i cap no podria començar.",
   "plugins.triage.tasks.write.emptyField": "Buit",
   "plugins.triage.tasks.write.failed": "L’origen no ha pogut desar aquest canvi.",
+  "plugins.triage.tasks.write.failedAt": "{source} no ha pogut desar aquest canvi.",
+  "plugins.triage.tasks.write.failedPermission": "{source} ho ha rebutjat. El compte amb què has iniciat la sessió no ho pot canviar.",
+  "plugins.triage.tasks.write.failedSignIn": "{source} ho ha rebutjat. La teva sessió allà ja no és vàlida, torna a iniciar-la.",
+  "plugins.triage.tasks.write.failedWait": "{source} ens demana que esperem. Torna-ho a provar d’aquí a un moment.",
   "plugins.triage.tasks.write.graphChanged": "Alguna cosa ha canviat entretant. Torna-ho a mirar abans.",
   "plugins.triage.tasks.write.jiraRichNotes": "Edita aquestes notes al Jira per conservar-ne el format.",
   "plugins.triage.tasks.write.moving": "S’està passant a {status}…",
@@ -12306,7 +12714,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.unconfirmed": "Encara no s’ha confirmat",
   "plugins.triage.tasks.write.versionConflict": "Aquesta tasca ha canviat mentre l’editaves.",
   "plugins.triage.text.aNewTaskIsAddedOnThis": "S’afegeix una tasca nova en aquest Home a nom teu.",
+  "plugins.triage.text.aTaskYouOwnHasAResult": "Un agent lliura el resultat d’una tasca teva.",
   "plugins.triage.text.aTaskYouOwnIsReadyTo": "Una tasca teva està llesta per començar, per exemple quan es completa un bloqueig.",
+  "plugins.triage.text.aTaskYouOwnIsTaken": "Un agent inicia una tasca teva.",
+  "plugins.triage.text.aTaskYouOwnWasCompleted": "Una tasca teva compleix els requisits per donar-la per acabada.",
+  "plugins.triage.text.aTaskYouOwnWasReopened": "Una tasca teva es reobre per fer-hi canvis després de la revisió.",
   "plugins.triage.text.account": "Compte",
   "plugins.triage.text.addChangeRemoveReorderOrRestoreActions": "Afegeix, canvia, treu, reordena o restaura accions",
   "plugins.triage.text.addSelectedOccurrenceToMessage": "Afegeix l’ocurrència seleccionada al missatge",
@@ -12393,10 +12805,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.text.targetState": "Estat de destinació",
   "plugins.triage.text.task": "Tasca",
   "plugins.triage.text.taskBecomesReady": "La tasca passa a Llesta",
+  "plugins.triage.text.taskChangesRequested": "Canvis sol·licitats a la tasca",
+  "plugins.triage.text.taskCompleted": "Tasca completada",
   "plugins.triage.text.taskCreated": "Tasca creada",
   "plugins.triage.text.taskHomeAndAccount": "Home i compte de la tasca",
   "plugins.triage.text.taskLabelsChanged": "Etiquetes de la tasca canviades",
   "plugins.triage.text.taskOwner": "Propietari de la tasca",
+  "plugins.triage.text.taskReturned": "Resultat de la tasca lliurat",
+  "plugins.triage.text.taskStarted": "Tasca iniciada",
   "plugins.triage.text.taskVersion": "Versió de la tasca",
   "plugins.triage.text.tasks": "Tasques",
   "plugins.triage.text.thisAddsATaskToThisHappier": "S’afegeix una tasca a aquest compte de Happier.",
@@ -12575,4 +12991,1245 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "vercel.environment.unavailable": "Els detalls del projecte de Vercel no estan disponibles",
   "vercel.environment.unknown": "Desconegut",
   "vercel.environment.unlinked": "Cap projecte de Vercel enllaçat"
+});
+export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record<string, readonly (readonly [number, number])[]>> =
+    Object.freeze({
+  "happier.agent.antigravity": [
+    [
+      92,
+      92
+    ],
+    [
+      676,
+      682
+    ]
+  ],
+  "happier.agent.claude": [
+    [
+      7,
+      7
+    ],
+    [
+      524,
+      524
+    ],
+    [
+      2219,
+      2236
+    ],
+    [
+      12856,
+      12862
+    ],
+    [
+      12875,
+      12935
+    ],
+    [
+      12977,
+      12980
+    ]
+  ],
+  "happier.agent.codebuddy": [
+    [
+      0,
+      0
+    ],
+    [
+      12849,
+      12849
+    ],
+    [
+      12863,
+      12864
+    ],
+    [
+      12936,
+      12936
+    ]
+  ],
+  "happier.agent.codex": [
+    [
+      8,
+      8
+    ],
+    [
+      526,
+      526
+    ],
+    [
+      2239,
+      2253
+    ],
+    [
+      12951,
+      12952
+    ]
+  ],
+  "happier.agent.copilot": [
+    [
+      9,
+      9
+    ]
+  ],
+  "happier.agent.cursor": [
+    [
+      630,
+      630
+    ],
+    [
+      2254,
+      2273
+    ]
+  ],
+  "happier.agent.devin": [
+    [
+      1,
+      1
+    ],
+    [
+      90,
+      90
+    ],
+    [
+      5560,
+      5571
+    ],
+    [
+      12850,
+      12850
+    ],
+    [
+      12865,
+      12866
+    ],
+    [
+      12937,
+      12937
+    ]
+  ],
+  "happier.agent.droid": [
+    [
+      2,
+      2
+    ],
+    [
+      498,
+      508
+    ],
+    [
+      5789,
+      5789
+    ],
+    [
+      12851,
+      12851
+    ],
+    [
+      12867,
+      12868
+    ]
+  ],
+  "happier.agent.fx": [
+    [
+      3,
+      3
+    ],
+    [
+      540,
+      540
+    ],
+    [
+      12852,
+      12852
+    ],
+    [
+      12869,
+      12870
+    ]
+  ],
+  "happier.agent.gemini": [
+    [
+      10,
+      10
+    ],
+    [
+      5805,
+      5814
+    ]
+  ],
+  "happier.agent.grok": [
+    [
+      4,
+      4
+    ],
+    [
+      7215,
+      7217
+    ],
+    [
+      12853,
+      12853
+    ],
+    [
+      12871,
+      12872
+    ]
+  ],
+  "happier.agent.kimi": [
+    [
+      5,
+      5
+    ],
+    [
+      7332,
+      7334
+    ],
+    [
+      12854,
+      12854
+    ],
+    [
+      12873,
+      12874
+    ]
+  ],
+  "happier.agent.muse": [
+    [
+      6,
+      6
+    ],
+    [
+      591,
+      591
+    ],
+    [
+      8126,
+      8130
+    ],
+    [
+      12855,
+      12855
+    ]
+  ],
+  "happier.agent.ohmypi": [
+    [
+      592,
+      592
+    ],
+    [
+      12938,
+      12942
+    ]
+  ],
+  "happier.agent.pi": [
+    [
+      8151,
+      8151
+    ],
+    [
+      12943,
+      12950
+    ]
+  ],
+  "happier.analytics-views": [
+    [
+      509,
+      512
+    ],
+    [
+      631,
+      675
+    ]
+  ],
+  "happier.app-context": [
+    [
+      513,
+      514
+    ],
+    [
+      683,
+      690
+    ]
+  ],
+  "happier.channel.discord": [
+    [
+      11,
+      16
+    ],
+    [
+      111,
+      117
+    ],
+    [
+      515,
+      516
+    ],
+    [
+      1041,
+      1045
+    ],
+    [
+      1061,
+      1075
+    ]
+  ],
+  "happier.channel.email": [
+    [
+      17,
+      56
+    ],
+    [
+      517,
+      518
+    ],
+    [
+      1046,
+      1050
+    ],
+    [
+      1076,
+      1109
+    ]
+  ],
+  "happier.channel.slack": [
+    [
+      58,
+      62
+    ],
+    [
+      519,
+      520
+    ],
+    [
+      1051,
+      1055
+    ],
+    [
+      1110,
+      1138
+    ]
+  ],
+  "happier.channel.telegram": [
+    [
+      63,
+      89
+    ],
+    [
+      521,
+      522
+    ],
+    [
+      1056,
+      1060
+    ],
+    [
+      1139,
+      1154
+    ]
+  ],
+  "happier.channels": [
+    [
+      523,
+      523
+    ],
+    [
+      1155,
+      2218
+    ]
+  ],
+  "happier.database": [
+    [
+      2274,
+      3107
+    ]
+  ],
+  "happier.deploy.railway": [
+    [
+      527,
+      527
+    ],
+    [
+      3108,
+      3141
+    ],
+    [
+      8345,
+      8375
+    ]
+  ],
+  "happier.deploy.vercel": [
+    [
+      528,
+      528
+    ],
+    [
+      3142,
+      3195
+    ],
+    [
+      12981,
+      12988
+    ]
+  ],
+  "happier.design": [
+    [
+      529,
+      532
+    ],
+    [
+      3196,
+      5506
+    ]
+  ],
+  "happier.devcontainer": [
+    [
+      533,
+      534
+    ],
+    [
+      5507,
+      5559
+    ]
+  ],
+  "happier.dns.route53": [
+    [
+      535,
+      536
+    ],
+    [
+      5572,
+      5583
+    ]
+  ],
+  "happier.document-previews": [
+    [
+      537,
+      538
+    ],
+    [
+      5584,
+      5788
+    ]
+  ],
+  "happier.inspector": [
+    [
+      543,
+      543
+    ],
+    [
+      7218,
+      7272
+    ]
+  ],
+  "happier.jira": [
+    [
+      544,
+      544
+    ],
+    [
+      7273,
+      7331
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.linear": [
+    [
+      545,
+      545
+    ],
+    [
+      7335,
+      7406
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11062,
+      11062
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.machine.agent37": [
+    [
+      546,
+      547
+    ],
+    [
+      7407,
+      7419
+    ],
+    [
+      7680,
+      7691
+    ]
+  ],
+  "happier.machine.boat": [
+    [
+      139,
+      143
+    ],
+    [
+      548,
+      549
+    ],
+    [
+      7692,
+      7725
+    ]
+  ],
+  "happier.machine.coder": [
+    [
+      550,
+      551
+    ],
+    [
+      7420,
+      7420
+    ],
+    [
+      7726,
+      7755
+    ]
+  ],
+  "happier.machine.crabbox": [
+    [
+      144,
+      169
+    ],
+    [
+      552,
+      553
+    ],
+    [
+      7421,
+      7421
+    ],
+    [
+      7756,
+      7778
+    ]
+  ],
+  "happier.machine.cua": [
+    [
+      170,
+      188
+    ],
+    [
+      554,
+      555
+    ],
+    [
+      7422,
+      7447
+    ],
+    [
+      7779,
+      7808
+    ]
+  ],
+  "happier.machine.daytona": [
+    [
+      556,
+      557
+    ],
+    [
+      7448,
+      7462
+    ],
+    [
+      7809,
+      7823
+    ]
+  ],
+  "happier.machine.digitalocean": [
+    [
+      189,
+      195
+    ],
+    [
+      558,
+      559
+    ],
+    [
+      7463,
+      7474
+    ],
+    [
+      7824,
+      7841
+    ]
+  ],
+  "happier.machine.docker-sandboxes": [
+    [
+      196,
+      200
+    ],
+    [
+      560,
+      563
+    ],
+    [
+      7475,
+      7504
+    ],
+    [
+      7842,
+      7887
+    ]
+  ],
+  "happier.machine.e2b": [
+    [
+      564,
+      565
+    ],
+    [
+      7505,
+      7519
+    ],
+    [
+      7888,
+      7900
+    ]
+  ],
+  "happier.machine.fly": [
+    [
+      201,
+      229
+    ],
+    [
+      566,
+      567
+    ],
+    [
+      7520,
+      7533
+    ],
+    [
+      7901,
+      7922
+    ]
+  ],
+  "happier.machine.freestyle": [
+    [
+      568,
+      569
+    ],
+    [
+      7534,
+      7546
+    ],
+    [
+      7923,
+      7936
+    ]
+  ],
+  "happier.machine.hetzner": [
+    [
+      230,
+      239
+    ],
+    [
+      570,
+      571
+    ],
+    [
+      7547,
+      7558
+    ],
+    [
+      7937,
+      7953
+    ]
+  ],
+  "happier.machine.lima": [
+    [
+      240,
+      250
+    ],
+    [
+      572,
+      573
+    ],
+    [
+      7559,
+      7574
+    ],
+    [
+      7954,
+      7984
+    ]
+  ],
+  "happier.machine.lume": [
+    [
+      251,
+      283
+    ],
+    [
+      574,
+      575
+    ],
+    [
+      7575,
+      7586
+    ],
+    [
+      7985,
+      8003
+    ]
+  ],
+  "happier.machine.maritime": [
+    [
+      576,
+      577
+    ],
+    [
+      7587,
+      7608
+    ],
+    [
+      8004,
+      8021
+    ]
+  ],
+  "happier.machine.modal": [
+    [
+      284,
+      294
+    ],
+    [
+      578,
+      579
+    ],
+    [
+      7609,
+      7620
+    ],
+    [
+      8022,
+      8039
+    ]
+  ],
+  "happier.machine.railway": [
+    [
+      580,
+      581
+    ],
+    [
+      7621,
+      7634
+    ],
+    [
+      8040,
+      8055
+    ]
+  ],
+  "happier.machine.services": [
+    [
+      295,
+      437
+    ],
+    [
+      582,
+      583
+    ],
+    [
+      7635,
+      7649
+    ],
+    [
+      8056,
+      8089
+    ]
+  ],
+  "happier.machine.ssh": [
+    [
+      438,
+      439
+    ],
+    [
+      584,
+      585
+    ],
+    [
+      8090,
+      8093
+    ]
+  ],
+  "happier.machine.superserve": [
+    [
+      586,
+      587
+    ],
+    [
+      7650,
+      7662
+    ],
+    [
+      8094,
+      8106
+    ]
+  ],
+  "happier.machine.upstash-box": [
+    [
+      588,
+      589
+    ],
+    [
+      7663,
+      7676
+    ],
+    [
+      8107,
+      8118
+    ]
+  ],
+  "happier.machine.vercel": [
+    [
+      440,
+      487
+    ],
+    [
+      590,
+      590
+    ],
+    [
+      7677,
+      7679
+    ],
+    [
+      8119,
+      8125
+    ]
+  ],
+  "happier.posthog": [
+    [
+      596,
+      596
+    ],
+    [
+      8152,
+      8344
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.provider.cliproxyapi": [
+    [
+      488,
+      497
+    ],
+    [
+      525,
+      525
+    ],
+    [
+      2237,
+      2238
+    ]
+  ],
+  "happier.review.deepsec": [
+    [
+      93,
+      110
+    ]
+  ],
+  "happier.scm.forge.azure-devops": [
+    [
+      597,
+      599
+    ],
+    [
+      691,
+      883
+    ],
+    [
+      8376,
+      8380
+    ],
+    [
+      8410,
+      8449
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.bitbucket": [
+    [
+      600,
+      602
+    ],
+    [
+      884,
+      1040
+    ],
+    [
+      8381,
+      8383
+    ],
+    [
+      8450,
+      8479
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10865,
+      10865
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.github": [
+    [
+      57,
+      57
+    ],
+    [
+      91,
+      91
+    ],
+    [
+      118,
+      138
+    ],
+    [
+      603,
+      607
+    ],
+    [
+      5815,
+      6946
+    ],
+    [
+      8384,
+      8407
+    ],
+    [
+      8480,
+      8818
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10857,
+      10868
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11079
+    ],
+    [
+      11081,
+      11081
+    ],
+    [
+      11084,
+      11091
+    ],
+    [
+      11171,
+      11173
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.gitlab": [
+    [
+      608,
+      609
+    ],
+    [
+      6947,
+      7208
+    ],
+    [
+      8408,
+      8409
+    ],
+    [
+      8819,
+      8861
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11073
+    ],
+    [
+      11075,
+      11078
+    ],
+    [
+      11080,
+      11080
+    ],
+    [
+      11082,
+      11091
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.sentry": [
+    [
+      610,
+      610
+    ],
+    [
+      8862,
+      9070
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.seo": [
+    [
+      9071,
+      9935
+    ]
+  ],
+  "happier.social": [
+    [
+      611,
+      618
+    ],
+    [
+      9936,
+      10424
+    ]
+  ],
+  "happier.telemetry": [
+    [
+      619,
+      626
+    ],
+    [
+      10425,
+      10674
+    ],
+    [
+      10752,
+      10811
+    ]
+  ],
+  "happier.triage": [
+    [
+      627,
+      628
+    ],
+    [
+      10675,
+      10751
+    ],
+    [
+      10812,
+      10856
+    ],
+    [
+      10869,
+      11023
+    ],
+    [
+      11063,
+      11071
+    ],
+    [
+      11092,
+      11170
+    ],
+    [
+      11174,
+      11184
+    ],
+    [
+      11277,
+      11277
+    ],
+    [
+      11286,
+      12841
+    ]
+  ],
+  "happier.voice.elevenlabs": [
+    [
+      539,
+      539
+    ],
+    [
+      5790,
+      5804
+    ],
+    [
+      12953,
+      12969
+    ]
+  ],
+  "happier.voice.google": [
+    [
+      541,
+      542
+    ],
+    [
+      7209,
+      7214
+    ],
+    [
+      12970,
+      12971
+    ]
+  ],
+  "happier.voice.openai": [
+    [
+      593,
+      593
+    ],
+    [
+      8131,
+      8140
+    ],
+    [
+      12972,
+      12973
+    ]
+  ],
+  "happier.voice.openai-compat": [
+    [
+      594,
+      595
+    ],
+    [
+      8141,
+      8150
+    ],
+    [
+      12974,
+      12975
+    ]
+  ],
+  "happier.voice.xai": [
+    [
+      629,
+      629
+    ],
+    [
+      12842,
+      12848
+    ],
+    [
+      12976,
+      12976
+    ]
+  ]
 });

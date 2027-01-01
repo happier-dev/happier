@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
@@ -63,12 +64,12 @@ export const DaemonTerminalShellAvailabilityV1Schema = lazyZodSchema(() => z.uni
 ]));
 export type DaemonTerminalShellAvailabilityV1 = z.infer<typeof DaemonTerminalShellAvailabilityV1Schema>;
 
-export const DaemonTerminalListResponseV1Schema = lazyZodSchema(() => z.union([
+export const DaemonTerminalListResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), terminals: z.array(DaemonTerminalListEntryV1Schema),
     machineShell: z.optional(DaemonTerminalShellAvailabilityV1Schema) }),
   z.strictObject(DaemonNativeTerminalErrorSchema.shape),
   ActionExecuteFailureSchema,
-]));
+])));
 export type DaemonTerminalListResponseV1 = z.infer<typeof DaemonTerminalListResponseV1Schema>;
 
 export const DaemonTerminalLaunchIntentSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -143,7 +144,7 @@ const DaemonPersonTerminalPresentationV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type DaemonPersonTerminalPresentationV1 = z.infer<typeof DaemonPersonTerminalPresentationV1Schema>;
 
-export const DaemonTerminalEnsureResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonTerminalEnsureResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({
     ok: z.literal(true),
     terminalId: z.string().check(z.minLength(1)),
@@ -154,7 +155,7 @@ export const DaemonTerminalEnsureResponseSchema = lazyZodSchema(() => z.union([
     personShell: z.optional(DaemonPersonTerminalPresentationV1Schema),
   }),
   DaemonTerminalErrorSchema,
-]));
+])));
 export type DaemonTerminalEnsureResponse = z.infer<typeof DaemonTerminalEnsureResponseSchema>;
 
 export const DaemonTerminalStreamEventUrlSchema = lazyZodSchema(() => z.looseObject({
@@ -171,10 +172,10 @@ export const DaemonTerminalInputRequestSchema = lazyZodSchema(() => z.strictObje
 }));
 export type DaemonTerminalInputRequest = z.infer<typeof DaemonTerminalInputRequestSchema>;
 
-export const DaemonTerminalInputResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonTerminalInputResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({ ok: z.literal(true) }),
   DaemonTerminalErrorSchema,
-]));
+])));
 export type DaemonTerminalInputResponse = z.infer<typeof DaemonTerminalInputResponseSchema>;
 
 export const DaemonTerminalResizeRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -184,10 +185,10 @@ export const DaemonTerminalResizeRequestSchema = lazyZodSchema(() => z.strictObj
 }));
 export type DaemonTerminalResizeRequest = z.infer<typeof DaemonTerminalResizeRequestSchema>;
 
-export const DaemonTerminalResizeResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonTerminalResizeResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({ ok: z.literal(true) }),
   DaemonTerminalErrorSchema,
-]));
+])));
 export type DaemonTerminalResizeResponse = z.infer<typeof DaemonTerminalResizeResponseSchema>;
 
 export const DaemonTerminalCloseRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -195,10 +196,10 @@ export const DaemonTerminalCloseRequestSchema = lazyZodSchema(() => z.strictObje
 }));
 export type DaemonTerminalCloseRequest = z.infer<typeof DaemonTerminalCloseRequestSchema>;
 
-export const DaemonTerminalCloseResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonTerminalCloseResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({ ok: z.literal(true) }),
   DaemonTerminalErrorSchema,
-]));
+])));
 export type DaemonTerminalCloseResponse = z.infer<typeof DaemonTerminalCloseResponseSchema>;
 
 export const DaemonTerminalRestartRequestSchema = lazyZodSchema(() => z.safeExtend(DaemonTerminalEnsureRequestSchema, {

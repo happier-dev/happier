@@ -7,6 +7,7 @@ import {
 } from '../../connect/connectedAccountPurposeBindings.js';
 import { QualifiedConnectedAccountGroupIncarnationV4Schema } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposes.js';
+import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '../../providers/fingerprints.js';
 import { ProviderConnectionIdSchema, ProviderLocalIdSchema } from '../../providers/ids.js';
 
@@ -34,10 +35,19 @@ export const TeamCredentialConnectedSourceBindingV1Schema = lazyZodSchema(() => 
   TeamCredentialConnectedPoolSourceBindingV1Schema,
 ]));
 
+export const TeamCredentialSavedSecretSourceBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  kind: z.literal('saved_secret'),
+  resourceId: DeploymentIdentifierV1Schema,
+  resourceRevision: DeploymentRevisionV1Schema,
+}));
+export type TeamCredentialSavedSecretSourceBindingV1 = z.infer<typeof TeamCredentialSavedSecretSourceBindingV1Schema>;
+
 /** Canonical closed source identity shared by resource and broker schemas. */
 export const TeamCredentialSourceBindingV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   TeamCredentialConnectedAccountSourceBindingV1Schema,
   TeamCredentialConnectedPoolSourceBindingV1Schema,
+  TeamCredentialSavedSecretSourceBindingV1Schema,
   z.strictObject({
     v: z.literal(1),
     kind: z.literal('provider_connection'),

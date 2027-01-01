@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -7,6 +8,16 @@ import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/
 
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { InternalTaskCreateOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { PluginWorkItemsResolveResultV1Schema } from '@happier-dev/protocol/plugins/contributions/workItems';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { createTestkitEmptyInternalTaskSource } from '../../../../../../packages/plugins/triage/src/corpus/testkit/internalTaskSource.test-support';
+import { createConfiguredTaskSourceStorage } from '../../../../../../packages/plugins/triage/src/corpus/testkit/taskWrites.test-support';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../../packages/plugins/triage/src/internalTasks/configuration';
+import { findLinkedTriageWorkItems, resolveTriageWorkItems } from '../../../../../../packages/plugins/triage/src/workItems/runtime';
 import type { SessionWorkSources } from './sessionWorkSources';
 import type { WorkPieceSource } from './workPieces';
 
@@ -47,6 +58,17 @@ async function setup() {
 }
 
 describe('pieces and agents in the views of a Session’s work', () => {
+    it('keeps a piece, its mark and its time in one row however narrow the pane is', async () => {
+        const { WorkPieceRow } = await import('./WorkPieceRow');
+        const { projection } = await setup();
+        const prices = projection.pieces.find(({ title }) => title === 'Prices')!;
+        const screen = await renderScreen(<WorkPieceRow piece={prices} workers={projection.agents.filter(({ title }) => title === 'writer')} onOpen={() => {}} />);
+        const measured = () => screen.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function');
+        expect(measured()).toHaveLength(2);
+        await act(async () => { measured().forEach((node, index) => node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: index === 0 ? 220 : 60, height: 50 } } })); });
+        expect(JSON.stringify(measured()[1]!.props.style)).not.toContain('absolute');
+    });
+
     it('shows each piece once with whoever is on it, and an agent as a card only where it has none or Agents is chosen', async () => {
         const { SessionWorkBoard } = await import('./SessionWorkBoard');
         const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');
@@ -114,6 +136,144 @@ describe('pieces and agents in the views of a Session’s work', () => {
         await screen.unmount();
     }, 180_000);
 
+    it('shows the Run-based estimate until paused or the last finish becomes stale', async () => {
+        const { SessionWorkOverview } = await import('./SessionWorkOverview');
+        const { projectWork } = await import('./workProjection');
+        const start = Date.now();
+        const firstFinish = start + 20 * 60_000;
+        const lastFinish = start + 40 * 60_000;
+        const staleAt = lastFinish + 40 * 60_000 + 1;
+        const managedRuns = ['first', 'second', 'active'].map((id, index) => ({
+            run: createWorkflowRunSummaryFixture({
+                id, state: index === 2 ? 'running' : 'succeeded',
+                createdAt: new Date(start + index * 60_000).toISOString(),
+                finishedAt: index === 2 ? null : new Date(index === 0 ? firstFinish : lastFinish).toISOString(),
+            }),
+            title: id, word: id,
+        }));
+        const projection = projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns, ownTriggerRunIds: new Set(),
+            agentEntries: [], describeAgentStatus: entry => entry.status, describeProgress: () => '',
+            pieceSources: [...managedRuns.map(({ run }): WorkPieceSource => ({
+                ref: { kind: 'assignment', runId: run.id, name: run.id }, title: run.id, workerRunId: run.id,
+                classification: { state: run.state === 'succeeded' ? 'completed' : 'started' },
+            })), ...['a', 'b', 'c', 'd'].map(id => task(id, 'completed'))],
+        });
+        const overview = (pauseLabel?: string) => <SessionWorkOverview projection={projection} size="pane" pauseLabel={pauseLabel} onOpenItem={() => {}} />;
+        vi.useFakeTimers({ now: staleAt - 1, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+            const screen = await renderScreen(overview());
+            const estimate = () => screen.getTextContent(screen.findHostByTestId('session-work-overview')!);
+            expect(estimate()).toContain('sessionWork.timeToGo');
+            await screen.update(overview('Paused'));
+            expect(estimate()).not.toContain('sessionWork.timeToGo');
+            await screen.update(overview());
+            expect(estimate()).toContain('sessionWork.timeToGo');
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+            expect(estimate()).not.toContain('sessionWork.timeToGo');
+            await screen.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('shows time to go from the Tasks helpers returned through Triage, skipping a retaken Task and a person’s completion', async () => {
+        const { SessionWorkOverview } = await import('./SessionWorkOverview');
+        const { projectWork } = await import('./workProjection');
+        const { projectSessionWorkTaskPieces } = await import('./sessionWorkTaskItems');
+        const { readWorkMinutesRemaining, readWorkPace } = await import('./workPieces');
+        const scope = { serverId: 'home', accountId: 'account' };
+        const rows = new Map<string, { value: unknown; version: number }>();
+        const port: AccountJsonKvCollectionPort = {
+            read: async key => rows.get(key) ?? { value: null, version: -1 },
+            list: async prefix => [...rows].flatMap(([key, row]) => key.startsWith(prefix) ? [{ key, ...row }] : []),
+            mutate: async mutations => ({ success: true, results: mutations.map(({ key, value, version }) => {
+                expect(rows.get(key)?.version ?? -1).toBe(version);
+                rows.set(key, { value, version: version + 1 });
+                return { key, version: version + 1 };
+            }) }),
+        };
+        let nextId = 0;
+        const execute = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, claimant?: { sessionId: string }) =>
+            executeInternalTaskAction({ actionId, input, claimant, scope, port, requireCurrent() {}, createId: () => `pace-${++nextId}` });
+        const at = (minute: number) => Date.UTC(2026, 0, 1) + minute * 60_000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(at(0));
+        try {
+            const saved = InternalTaskCreateOutputSchema.parse(await execute('tasks.internal.create', { plan: {
+                source: { kind: 'session_work', id: 'pace' }, sessionId: 'lead', title: 'Pace',
+                tasks: ['first', 'second', 'retaken', 'by-hand', 'by-lead', 'before-start', 'by-hand-too'].map(id => ({ id, title: id })),
+            } }));
+            if (saved.status !== 'plan_applied') throw new Error('Expected the saved job');
+            const change = async (id: string, minute: number, state: string, claim?: object, sessionId?: string) => {
+                clock.mockReturnValue(at(minute));
+                const taskId = saved.tasks.find(({ planTaskId }) => planTaskId === id)!.taskId;
+                const expectedVersion = rows.get(`todo.${taskId}`)!.version;
+                await expect(execute('tasks.internal.transition', { taskId, expectedVersion, state, claim },
+                    sessionId ? { sessionId } : undefined)).resolves.toMatchObject({ status: 'applied' });
+            };
+            await change('before-start', 0.25, 'started', { kind: 'take' }, 'second-helper');
+            await change('before-start', 0.5, 'completed', { kind: 'result' }, 'second-helper');
+            await change('first', 2, 'started', { kind: 'take' }, 'first-helper');
+            await change('second', 4, 'started', { kind: 'take' }, 'second-helper');
+            await change('first', 21, 'completed', { kind: 'result' }, 'first-helper');
+            await change('retaken', 23, 'started', { kind: 'take' }, 'second-helper');
+            await change('retaken', 30, 'ready_for_review', { kind: 'result' }, 'second-helper');
+            await change('second', 41, 'ready_for_review', { kind: 'result' }, 'second-helper');
+            await change('retaken', 42, 'unstarted');
+            await change('retaken', 43, 'started', { kind: 'take' }, 'active-helper');
+            await change('by-hand', 45, 'completed');
+            await change('second', 47, 'completed');
+            await change('by-hand-too', 48, 'completed');
+            await change('by-lead', 48, 'started', { kind: 'take' }, 'lead');
+            await change('by-lead', 49, 'completed', { kind: 'result' }, 'lead');
+
+            const { contribution } = createTestkitEmptyInternalTaskSource();
+            const context = {
+                signal: new AbortController().signal, invokedAtMs: Date.now(),
+                services: {
+                    storage: createConfiguredTaskSourceStorage(INTERNAL_TASK_SOURCE_RECORD_V1.value.configured),
+                    targetedContributions: { observeForSelf: () => ({
+                        readCurrent: async () => ({ contributions: [contribution] }), dispose() {},
+                    }) },
+                    actions: { execute },
+                },
+            } as unknown as Parameters<typeof resolveTriageWorkItems>[1]; // Host services at the Account transport boundary.
+            const request = { serverId: scope.serverId, sessionIds: ['lead'], includeNativeTaskFacts: true as const };
+            const { itemIds } = await findLinkedTriageWorkItems(request, context);
+            const resolved = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({ ...request, itemIds }, context));
+            const refs = itemIds.map(id => ({ kind: 'task' as const, pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+                qualifiedId: { serverId: scope.serverId, id } }));
+            const items = new Map(refs.map(ref => [buildWorkBoardItemKeyV1(ref), resolved[ref.qualifiedId.id]!]));
+            const pieceSources = projectSessionWorkTaskPieces({ sessionId: 'lead', scope, links: [],
+                items: { refs, linkedRefs: refs, items, complete: true, settled: true } });
+            const report = (sessionId: string, minute: number, active = false) => ({
+                sessionId, managerSessionId: 'lead', title: sessionId, agentId: null, facts: [], createdAt: at(minute),
+                statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
+                    active: true, activeAt: Date.now(), latestTurnStatus: active ? 'in_progress' : 'completed',
+                    latestTurnStatusObservedAt: Date.now(),
+                }), Date.now()),
+                stalled: false, archived: false,
+            });
+            const projection = projectWork({
+                sessionId: 'lead', reportSessions: [report('first-helper', 1), report('second-helper', 3), report('active-helper', 40, true)],
+                pieceSessions: [report('lead', -30)],
+                workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set<string>(),
+                agentEntries: [], describeAgentStatus: entry => entry.status, describeProgress: () => '', pieceSources,
+            });
+            const screen = await renderScreen(<SessionWorkOverview projection={projection} size="pane" onOpenItem={() => {}} />);
+            try {
+                const overview = screen.findHostByTestId('session-work-overview');
+                expect(overview).toBeTruthy();
+                expect.soft(screen.getTextContent(overview!)).toContain('sessionWork.timeToGo');
+                expect(readWorkMinutesRemaining(readWorkPace(projection, false), Date.now())).toBe(20);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('says over the crew how far the job is and explains only the blocks somebody’s row shows', async () => {
         const { SessionWorkProgress } = await import('./SessionWorkProgress');
         const { projection } = await setup();
@@ -169,8 +329,8 @@ describe('pieces and agents in the views of a Session’s work', () => {
             active: true, activeAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
         }), now);
         const facts = [
-            ['Taken', { state: 'started', claim: { sessionId: 'busy' } }],
-            ['Given', { state: 'unstarted', readiness: { ready: true } }],
+            ['Taken', { state: 'started', claim: { sessionId: 'busy' }, steps: { completed: 1, total: 2, children: [] } }],
+            ['Given', { state: 'unstarted', readiness: { ready: true }, steps: { completed: 1, total: 2, children: [] } }],
             ['Given while started', { state: 'started' }],
         ] as const;
         const linkedRefs = facts.map(([id]) => ({ kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId: 'home', id } }) as const);
@@ -199,6 +359,13 @@ describe('pieces and agents in the views of a Session’s work', () => {
         const { describePieceForReaders, describePieceWork } = await import('./WorkPieceRow');
         const busy = projection.sessions;
         expect(given.assignedKey).toBe(busy[0]!.key);
+        expect(describePieceWork(projection.pieces[0]!, busy)).toContain('sessionWork.progress');
+        // What goes on now is said; how many steps are done is in the mark, the lines beside it and the card's words for readers.
+        const atWork = busy.map(worker => ({ ...worker, doing: 'Trying it on a small phone' }));
+        expect(describePieceWork(projection.pieces[0]!, atWork)).toContain('Trying it on a small phone');
+        expect(describePieceForReaders(projection.pieces[0]!, atWork)).toContain('sessionWork.progress');
+        expect(screen.findByTestId(`session-work-piece-steps:${projection.pieces[0]!.key}`)).not.toBeNull();
+        expect(screen.findByTestId(`session-work-piece-steps:${given.key}`)).toBeNull();
         expect(describePieceWork(given, busy)).toContain('Busy helper');
         expect(describePieceWork({ ...given, title: 'Busy helper' }, busy) ?? '').not.toContain('Busy helper');
         const named = { ...given, title: 'Busy helper' };
@@ -218,7 +385,7 @@ describe('pieces and agents in the views of a Session’s work', () => {
         await screen.unmount();
     }, 180_000);
 
-    it('says a started Task came back only when that is known of whoever took it', async () => {
+    it('keeps a started Task out of review when its worker finishes a turn without returning it', async () => {
         const { projectWork } = await import('./workProjection');
         const now = 100;
         const report = (id: string, facts: Parameters<typeof createSessionListRenderableSessionFixture>[0]) => ({
@@ -240,14 +407,14 @@ describe('pieces and agents in the views of a Session’s work', () => {
             describeAgentStatus: entry => entry.status, describeProgress: () => '',
         });
         expect(projection.pieces.map(({ title, group }) => [title, group])).toEqual([
-            ['back', 'ready_for_review'], ['read', 'ready_for_review'], ['leads', 'working'], ['asleep', 'working'], ['nobody', 'working'],
+            ['back', 'working'], ['read', 'working'], ['leads', 'working'], ['asleep', 'working'], ['nobody', 'working'],
         ]);
         expect(projection.sessions.find(({ key }) => key === 'session:back')?.status.state).toBe('unread');
     }, 180_000);
 
     it('never folds an agent that failed or stopped behind the rest, and puts it first', async () => {
         const { groupWorkByState, projectWork } = await import('./workProjection');
-        const { WORK_STATE_SECTIONS, WorkStateSection } = await import('./SessionWorkView');
+        const { WORK_STATE_SECTIONS, WorkStateSection } = await import('./WorkStateSection');
         const read = (agentEntries: readonly AgentActivityEntry[]) => groupWorkByState(projectWork({
             sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), agentEntries,
             describeAgentStatus: entry => entry.status, describeProgress: () => '',
@@ -320,6 +487,68 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect(order.every(index => index >= 0)).toBe(true);
         expect(order).toEqual([...order].sort((left, right) => left - right));
         await phone.unmount();
+    }, 180_000);
+
+    it('puts a piece with only a finished prerequisite in Now alongside other available work', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { SessionWorkFlow } = await import('./SessionWorkFlow');
+        const open = (id: string, blockedBy: WorkPieceSource['blockedBy'] = []): WorkPieceSource => ({
+            ...task(id, 'unstarted'), classification: { state: 'unstarted', readiness: { ready: true } }, blockedBy,
+        });
+        const projection = projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+            agentEntries: [], pieceSources: [
+                open('Next available', [{ ownerAccountId: 'nora', taskId: 'Settled prerequisite' }]),
+                open('Other available'), task('Settled prerequisite', 'completed'),
+            ],
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const phone = await renderScreen(<SessionWorkFlow projection={projection} onOpenItem={() => {}} />);
+        try {
+            await React.act(async () => phone.findHostByTestId('session-work-flow')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 600 } } }));
+            const text = phone.getTextContent();
+            expect(text).toContain('Next available');
+            expect(text).toContain('Other available');
+            expect(text).toContain('stepIn.flow.now');
+            expect(text).not.toContain('stepIn.flow.afterThat');
+        } finally { await phone.unmount(); }
+    });
+
+    it('has the List over the whole width too, where whoever gave no word stands first and Flow leads to them', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');
+        const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');
+        const { SessionWorkFlow } = await import('./SessionWorkFlow');
+        const job = projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+            agentEntries: [agent('writer', 'running'), agent('copier', 'running'), agent('reader', 'running')],
+            pieceSources: [task('Basket', 'started', ['writer']), task('Prices', 'started', ['copier']),
+                { ...task('Checkout', 'unstarted'), blockedBy: [{ ownerAccountId: 'nora', taskId: 'Prices' }] },
+                ...['Receipt', 'Email', 'Pictures', 'Texts'].map(title => task(title, 'unstarted'))],
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const projection = { ...job, agents: job.agents.map(item => item.title === 'copier' ? { ...item, quietSinceMs: Date.now() - 900_000 } : item) };
+        const sources = { sessionId: 'lead', serverId: 'home', projection, agentActivity: { subagents: [] } } as unknown as SessionWorkSources;
+        const wide = await renderScreen(<SessionWorkSourcesProvider value={sources}>
+            <SessionWorkMapDetailsView sessionId="lead" serverId="home" scopeId="scope" />
+        </SessionWorkSourcesProvider>);
+        await pressTestInstanceAsync(wide.findByTestId('session-work-wide-view:list')!);
+        await React.act(async () => wide.findHostByTestId('session-work-wide-width')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 0 } } }));
+        const list = wide.getTextContent(wide.findHostByTestId('session-work-wide-list')!);
+        const order = ['Prices', 'stepIn.flow.noWord', 'Basket', 'reader', 'Checkout'].map(words => list.indexOf(words));
+        expect(order.every(index => index >= 0)).toBe(true);
+        expect(order).toEqual([...order].sort((left, right) => left - right));
+        expect(list.split('stepIn.flow.noWord')).toHaveLength(2);
+        await pressTestInstanceAsync(wide.findByTestId('session-work-wide-view:board')!);
+        expect(wide.getTextContent(wide.findHostByTestId('session-work-overview')!)).toContain('stepIn.flow.noWordFrom');
+        await wide.unmount();
+
+        const onOpenItem = vi.fn();
+        const flow = await renderScreen(<SessionWorkFlow projection={projection} onOpenItem={onOpenItem} />);
+        await React.act(async () => flow.findHostByTestId('session-work-flow')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 600 } } }));
+        await pressTestInstanceAsync(flow.findByTestId('session-work-flow-quiet')!);
+        expect(onOpenItem).toHaveBeenCalledWith(projection.agents.find(({ title }) => title === 'copier'));
+        await flow.unmount();
     }, 180_000);
 
     it('draws an agent’s pieces at it on the Map, also where the agents stand side by side', async () => {

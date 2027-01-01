@@ -1,4 +1,5 @@
-import * as privacyKit from "privacy-kit";
+import { createPersistentToken } from "privacy-kit";
+import { createReleasedTokenGenerator } from "../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { auth } from "@/app/auth/auth";
@@ -90,14 +91,15 @@ describe("auth (token epoch)", () => {
             data: { publicKey: "token-epoch-cold-cache" },
             select: { id: true },
         });
-        const generator = await privacyKit.createPersistentTokenGenerator({
+        const generator = await createPersistentToken({
             service: "handy",
             seed: MASTER_SECRET,
         });
         const token = await generator.new({
             user: account.id,
-            extras: { tokenEpoch: 0 },
+            extras: { tokenEpoch: 0, provenance: { v: 1, kind: "account", authority: "present_user" } },
         });
+        await expect(auth.verifyToken(token)).resolves.toMatchObject({ userId: account.id });
 
         await db.account.update({
             where: { id: account.id },
@@ -112,7 +114,7 @@ describe("auth (token epoch)", () => {
             data: { publicKey: "token-epoch-future" },
             select: { id: true },
         });
-        const generator = await privacyKit.createPersistentTokenGenerator({
+        const generator = await createPersistentToken({
             service: "handy",
             seed: MASTER_SECRET,
         });
@@ -142,16 +144,9 @@ describe("auth (token epoch)", () => {
         });
 
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
-        const generator = await privacyKit.createPersistentTokenGenerator({
-            service: "handy",
-            seed: MASTER_SECRET,
-        });
-        const verifier = await privacyKit.createPersistentTokenVerifier({
-            service: "handy",
-            publicKey: Uint8Array.from(generator.publicKey),
-        });
+        const tokens = await createPersistentToken({ service: "handy", seed: MASTER_SECRET });
 
-        await expect(verifier.verify(token)).resolves.toMatchObject({
+        await expect(tokens.verify(token)).resolves.toMatchObject({
             user: account.id,
             extras: { tokenEpoch: 1 },
         });
@@ -166,7 +161,7 @@ describe("auth (token epoch)", () => {
 
     it("keeps 0.2 bearers valid until global sign-out and deletes the new sign-ins", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const generator = await privacyKit.createPersistentTokenGenerator({ service: "handy", seed: MASTER_SECRET });
+        const generator = await createReleasedTokenGenerator({ service: "handy", seed: MASTER_SECRET });
         const legacy = await generator.new({ user: account.id });
         await expect(auth.verifyTokenForRoute(legacy)).resolves.toMatchObject({ userId: account.id, legacy: true });
         const upgraded = await auth.createToken(account.id, undefined, {

@@ -12,6 +12,7 @@ import { publishMachineActivity } from '@/sync/domains/machines/machineActivity'
 import { getStorage } from '@/sync/domains/state/storage';
 import { useDiscussionRequesterApprovals } from '@/sync/store/hooks';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
@@ -38,6 +39,8 @@ afterEach(async () => {
 });
 
 const THREAD = 'detailPages.approval.requester.thread';
+// An approval's button asks the running sync for its Session's rows.
+await loadSyncSingletonForTests();
 const { ApprovalRequesterThreadCard } =
   await import('./ApprovalRequesterThreadCard');
 const { Modal } = await import('@/modal');

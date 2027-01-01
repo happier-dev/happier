@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { TaskFollower } from '@/components/sharing/tasks/TaskFollowing';
 import { TaskPersonView } from '@/components/sharing/tasks/TaskPersonView';
 import type { PersonOnTask } from '@/components/sharing/tasks/personOnTask';
+import type { OpenWorkState } from '@/components/sharing/tasks/useTaskOpenWork';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -31,9 +32,9 @@ const FOLLOWERS: readonly TaskFollower[] = [
     { key: 'nora', name: 'Nora', face: <Avatar id="nora" size={28} />, shared: true },
     { key: 'kim', name: 'Kim', face: <Avatar id="kim" size={28} />, shared: true, cannot: 'Encryption isn’t set up yet' },
 ];
-const START = { kind: 'ready', preview: { recipients: [], leftOut: [], take: { kind: 'allowed' }, target: { kind: 'machine', machineId: 'laptop' }, computer: { id: 'laptop', name: 'Sam’s laptop' } },
+const START: OpenWorkState = { kind: 'ready', preview: { startInput: {}, recipients: [], leftOut: [], take: { kind: 'allowed' }, target: { kind: 'agent', identity: { pluginId: 'happier-agent-claude', localId: 'claude' } }, computer: { id: 'laptop', name: 'Sam’s laptop' } },
     start: { runsOn: { kind: 'known', computerId: 'laptop', computerName: 'Sam’s laptop' },
-        account: { kind: 'ownSignIn', agentName: 'Claude', computerName: 'Sam’s laptop', agentTargetKey: 'claude', computerId: 'laptop' } } } as const;
+        account: { kind: 'ownSignIn', agentName: 'Claude', computerName: 'Sam’s laptop', agentTargetKey: 'claude', computerId: 'laptop' } } };
 const noop = () => {};
 const refuse = () => new Promise<boolean>(resolve => { setTimeout(() => resolve(false), 1200); });
 

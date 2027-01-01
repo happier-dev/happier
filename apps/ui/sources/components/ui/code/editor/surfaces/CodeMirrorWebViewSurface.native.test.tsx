@@ -61,7 +61,31 @@ vi.mock('react-native-unistyles', async () => {
     };
 });
 
+const runtimeAsset = vi.hoisted(() => ({ reads: 0, failNext: false }));
+vi.mock('../bridge/codemirrorWebViewBundle.generated', async (importOriginal) => ({
+    ...await importOriginal<Record<string, unknown>>(),
+    requireCodeMirrorWebViewBundleAsset: () => 'codemirror-native-test-asset',
+}));
+vi.mock('expo-asset', () => ({
+    Asset: {
+        fromModule: (asset: string) => ({
+            localUri: `file:///app/assets/${asset}`,
+            downloadAsync: async () => {
+                runtimeAsset.reads += 1;
+                if (runtimeAsset.failNext) {
+                    runtimeAsset.failNext = false;
+                    throw new Error('codemirror asset unavailable');
+                }
+            },
+        }),
+    },
+}));
+
 import { CodeMirrorWebViewSurface } from './CodeMirrorWebViewSurface.native';
+import {
+    clearLoadedCodeMirrorWebViewRuntime,
+    loadCodeMirrorWebViewRuntime,
+} from '../bridge/codemirrorWebViewRuntime';
 import { renderScreen } from '@/dev/testkit';
 import type { CodeEditorHandle } from '../codeEditorTypes';
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
@@ -108,6 +132,14 @@ function findPostedInitPayload(callStartIndex: number): any {
 }
 
 describe('CodeMirrorWebViewSurface (native)', () => {
+    beforeEach(async () => {
+        runtimeAsset.reads = 0;
+        runtimeAsset.failNext = false;
+        const { File } = await import('expo-file-system');
+        const runtime = new File('file:///app/assets/codemirror-native-test-asset');
+        if (!runtime.exists) await runtime.write(new TextEncoder().encode('/* offline codemirror bundle */'));
+        await loadCodeMirrorWebViewRuntime();
+    });
 
     it('restarts after a process exit, rejects the interrupted save, and confirms edits on the replacement', async () => {
         const ref = React.createRef<CodeEditorHandle>();
@@ -822,6 +854,84 @@ describe('CodeMirrorWebViewSurface (native)', () => {
             expect(lastWebViewProps?.source).toBe(initialSource);
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it('mounts once on cold runtime load without dropping subscriptions, falls back to CDN on read failure, and reloads after shedding', async () => {
+        clearLoadedCodeMirrorWebViewRuntime();
+        runtimeAsset.reads = 0;
+        webViewRenderCount = 0;
+        lastWebViewProps = null;
+
+        // Concurrent cold loads share one packaged-asset read.
+        const [a, b] = await Promise.all([loadCodeMirrorWebViewRuntime(), loadCodeMirrorWebViewRuntime()]);
+        expect(a).toBe('/* offline codemirror bundle */');
+        expect(b).toBe(a);
+        expect(runtimeAsset.reads).toBe(1);
+
+        // Shedding clears cache and cold mount renders WebView exactly once with offline bundle,
+        // without unsubscribing a language-intelligence port bound during mount.
+        expect(clearLoadedCodeMirrorWebViewRuntime()).toBe(true);
+        const unsubscribe = vi.fn();
+        const ref = React.createRef<CodeEditorHandle>();
+        const coldScreen = await renderScreen(React.createElement(CodeMirrorWebViewSurface, {
+            ref,
+            resetKey: 'cold-mount',
+            value: 'hello',
+            language: 'typescript',
+            onChange: vi.fn(),
+        }));
+        try {
+            ref.current!.setLanguageIntelligence!({
+                path: 'a.ts',
+                inlayHints: false,
+                semanticHighlighting: false,
+                getSnapshot: () => ({ capabilities: { completion: true, hover: false, definition: false, signatureHelp: false, documentFormatting: false } }),
+                subscribe: () => unsubscribe,
+                query: async () => null,
+            } as any);
+            await vi.waitFor(() => expect(webViewRenderCount).toBe(1));
+            expect(lastWebViewProps?.source?.html).toContain('/* offline codemirror bundle */');
+            expect(lastWebViewProps?.source?.html).not.toContain('cdn.jsdelivr.net');
+            expect(unsubscribe).not.toHaveBeenCalled();
+            expect(runtimeAsset.reads).toBe(2);
+        } finally {
+            await coldScreen.unmount();
+        }
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+        // Transient asset read failure falls back to CDN ESM, and the next open retries and succeeds.
+        clearLoadedCodeMirrorWebViewRuntime();
+        runtimeAsset.failNext = true;
+        webViewRenderCount = 0;
+        lastWebViewProps = null;
+        const fallbackScreen = await renderScreen(React.createElement(CodeMirrorWebViewSurface, {
+            resetKey: 'cdn-fallback',
+            value: 'hello',
+            language: 'typescript',
+            onChange: vi.fn(),
+        }));
+        try {
+            await vi.waitFor(() => expect(webViewRenderCount).toBe(1));
+            expect(lastWebViewProps?.source?.html).toContain('cdn.jsdelivr.net');
+        } finally {
+            await fallbackScreen.unmount();
+        }
+
+        webViewRenderCount = 0;
+        lastWebViewProps = null;
+        const recoveredScreen = await renderScreen(React.createElement(CodeMirrorWebViewSurface, {
+            resetKey: 'recovered',
+            value: 'hello',
+            language: 'typescript',
+            onChange: vi.fn(),
+        }));
+        try {
+            await vi.waitFor(() => expect(webViewRenderCount).toBe(1));
+            expect(lastWebViewProps?.source?.html).toContain('/* offline codemirror bundle */');
+            expect(lastWebViewProps?.source?.html).not.toContain('cdn.jsdelivr.net');
+        } finally {
+            await recoveredScreen.unmount();
         }
     });
 });

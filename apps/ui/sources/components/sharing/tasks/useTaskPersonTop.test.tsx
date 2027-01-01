@@ -9,7 +9,7 @@ import { discussionDraftFocusKey, readCurrentDiscussionComposer } from '@/compon
 import { itemDiscussionDraftAddress, useItemDiscussion } from '@/components/discussions/useItemDiscussion';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { registerLocalDraftComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
-import { standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -17,6 +17,9 @@ import { waitForTestEvent } from '@/dev/testkit/hooks/waitForTestEvent';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { writeDiscussionSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
+import { t } from '@/text';
+
+import { TaskPersonTop } from './TaskPersonTop';
 import { useTaskPersonTop } from './useTaskPersonTop';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -92,6 +95,30 @@ it('writes and focuses one mention in the existing Task Activity draft while wai
         unregister();
         await hook.unmount();
     }
+});
+
+it.each([
+    { read: 'failed', respond: () => new Response(null, { status: 503 }), name: 'detailPages.approval.requester.anotherPerson' as const },
+    { read: 'answered without them', respond: () => Response.json({ users: [] }), name: 'message.accountActorFormerMember' as const },
+])('calls the person a former member only when the Home said so (read $read)', async ({ respond, name }) => {
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { scope } = lifetime;
+    let reads = 0;
+    answerRequest = ({ pathname }) => {
+        if (pathname !== '/v1/user/profiles') return null;
+        reads += 1;
+        return respond();
+    };
+    const screen = await renderScreen(<runtime.Wrapper><TaskPersonTop accountLifetime={lifetime}
+        taskRef={{ scope, ownerAccountId: scope.accountId, taskId: `name-${name}` }} title="Review deploy" state="started" done={false} version={1}
+        responsible="colleague" ask={{ to: 'colleague', by: scope.accountId, at: 1 }} hasAgentClaim={false} canEdit onFoot={() => {}} /></runtime.Wrapper>);
+    await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(reads).toBeGreaterThan(0);
+        expect(screen.getTextContent()).toContain(t(name));
+    });
+    const other = name === 'message.accountActorFormerMember' ? 'detailPages.approval.requester.anotherPerson' : 'message.accountActorFormerMember';
+    expect(screen.getTextContent()).not.toContain(t(other));
 });
 
 it('reuses the posted line ID when Take retries a newer Task version and gives a different Task its own ID', async () => {

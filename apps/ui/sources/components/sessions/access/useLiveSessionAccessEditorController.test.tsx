@@ -32,7 +32,7 @@ import { teamGroupFixture, teamMembershipFixture, teamPolicyFixture, teamSummary
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { decodeHex, encodeHex } from '@/encryption/hex';
+import { encodeHex } from '@/encryption/hex';
 import { createAccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
@@ -376,12 +376,13 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
         if (path === '/v2/sessions/access-grants/list') {
             if (!preparesRecipient) await state.grantListGates.shift();
             // Before a grant, the Home names the one recipient key the Session key is sealed to.
-            const key = recipientEnvelopeItem.contentKey;
-            if (preparesRecipient) return Response.json({
-                kind: 'legacy', recipientAccountId: RECIPIENT_ID,
-                recipientEd25519Pk: encodeBase64(decodeHex(key.accountSigningPublicKey), 'base64url'),
-                contentPublicKey: key.contentPublicKey, contentPublicKeySig: key.contentPublicKeySignature,
-            });
+            if (preparesRecipient) {
+                const recipient = CURRENT_RECIPIENTS.get(RECIPIENT_ID)!;
+                return Response.json({
+                    kind: 'other', recipientAccountId: RECIPIENT_ID,
+                    recipientEd25519Pk: recipient.recipientEd25519Pk, pqEnrollment: recipient.signedXWingRecipient,
+                });
+            }
             if (state.grantListFailure) {
                 const { status, code, signInTeamId } = state.grantListFailure;
                 return Response.json({ error: code, ...(signInTeamId ? { signInTeamId } : {}) }, { status });

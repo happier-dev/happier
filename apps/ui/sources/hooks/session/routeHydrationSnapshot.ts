@@ -2,7 +2,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { sync } from '@/sync/sync';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { hasAuthoritativeSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
+import { hasOpenedSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sessionRuntimeObservation';
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
@@ -13,7 +13,7 @@ export type SessionRouteEncryptionReader = () => ReturnType<Encryption['getSessi
 function readHydratedRouteServerId(sessionId: string, serverId: string | undefined, readSessionEncryption?: SessionRouteEncryptionReader): string | undefined | null {
     const state = storage.getState();
     const session = state.sessions[sessionId] ?? null;
-    if (!hasAuthoritativeSessionRouteData(session) || !session) return null;
+    if (!hasOpenedSessionRouteData(session) || !session) return null;
     const storedServerId = String(session.serverId ?? '').trim();
     if (serverId && !areServerProfileIdentifiersEquivalent(storedServerId, serverId)) return null;
     const rowServerId = serverId || storedServerId;
@@ -21,23 +21,23 @@ function readHydratedRouteServerId(sessionId: string, serverId: string | undefin
         ? readSessionListRowForServerId(state.sessionListRowsByServerId, rowServerId, sessionId)
         : null;
     if (listRow && !isHydratedSessionCurrentForListState(session, () => listRow,
-        readSessionFullPublicationUpdatedAt(session))) {
+        readSessionFullPublicationUpdatedAt(session), undefined, 'opened')) {
         return null;
     }
     if (session.encryptionMode !== 'plain'
-        && !hasAuthoritativeSessionRouteData(session, { hasSessionEncryption: false })) {
+        && !hasOpenedSessionRouteData(session, { hasSessionEncryption: false })) {
         // Only the applied Home can borrow Sync's focused reader. A foreign
         // cached row must first reach the canonical scoped hydration owner.
         if (!readSessionEncryption && rowServerId
             && !areServerProfileIdentifiersEquivalent(rowServerId, getAppliedActiveServerSnapshot().serverId)) return null;
         try {
-            if (!hasAuthoritativeSessionRouteData(session, {
+            if (!hasOpenedSessionRouteData(session, {
                 hasSessionEncryption: Boolean(readSessionEncryption
                     ? readSessionEncryption()
                     : sync.encryption?.getSessionEncryption?.(sessionId)),
             })) return null;
         } catch {
-            if (!hasAuthoritativeSessionRouteData(session, { hasSessionEncryption: false })) return null;
+            if (!hasOpenedSessionRouteData(session, { hasSessionEncryption: false })) return null;
         }
     }
     return serverId || storedServerId || undefined;

@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -11,7 +12,8 @@ const docker = process.env.FX16_DOCKER_PATH;
 const prefix: string[] = JSON.parse(process.env.FX16_DOCKER_ARGS ?? '[]');
 const dbImage = 'postgres:17';
 
-async function fixture(storage: 'disposable' | 'bind' | 'external' | 'fixed' = 'disposable', build = false) {
+async function fixture(storage: 'disposable' | 'bind' | 'external' | 'fixed' = 'disposable', build = false,
+    healthcheck: Record<string, unknown> = { test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U fixture -d "$$POSTGRES_DB"'], interval: '1s', start_period: '45s' }) {
     const cwd = await mkdtemp(join(tmpdir(), 'happier-suite-db-'));
     const project = `happier-suite-fixture-${randomUUID().slice(0, 8)}`;
     const normalPort = await reserveEphemeralPort();
@@ -23,7 +25,7 @@ async function fixture(storage: 'disposable' | 'bind' | 'external' | 'fixed' = '
             container_name: `${project}-db`,
             environment: { POSTGRES_USER: 'fixture', POSTGRES_PASSWORD: 'fixture', POSTGRES_DB: '${COMPOSE_PROJECT_NAME}' },
             ports: [`127.0.0.1:${normalPort}:5432`],
-            healthcheck: { test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U fixture -d "$$POSTGRES_DB"'], interval: '1s', start_period: '45s' },
+            healthcheck,
             volumes: [storage === 'bind' ? './normal-data:/var/lib/postgresql/data' : 'data:/var/lib/postgresql/data'],
         } },
         volumes: { data: storage === 'external' ? { external: true, name: 'normal-external-data' }
@@ -58,6 +60,15 @@ it.skipIf(!docker)('removes a fresh Run database while preserving the original P
         const database = await nativeCompose.startNativeComposeRunDatabase({ ...h.options, runId });
         try {
             expect(database.port).not.toBe(h.normalPort);
+            expect(await h.run(['network', 'ls', '-q', '--filter', `label=com.docker.compose.project=${database.project}`])).toBe('');
+            await new Promise<void>((resolve, reject) => {
+                const socket = connect({ host: '127.0.0.1', port: database.port });
+                socket.once('error', reject);
+                socket.once('connect', () => {
+                    socket.destroy();
+                    resolve();
+                });
+            });
             expect(await h.query(database.containerId, "SELECT to_regclass('local_only') IS NULL")).toBe('t');
             expect(new URL(database.connection).search).toBe('?sslmode=disable');
             expect(new URL(database.connection).pathname).toBe(`/${h.project}`);
@@ -68,10 +79,30 @@ it.skipIf(!docker)('removes a fresh Run database while preserving the original P
         }
         expect(await h.run(['volume', 'ls', '-q', '--filter', `label=com.docker.compose.project=${database.project}`])).toBe('');
         expect(await h.run(['ps', '-aq', '--filter', `label=com.docker.compose.project=${database.project}`])).toBe('');
+        expect(await h.run(['network', 'ls', '-q', '--filter', `label=com.docker.compose.project=${database.project}`])).toBe('');
         expect(await h.compose('ps', '--quiet', 'db')).toBe(normalId);
         expect(await h.run(['volume', 'inspect', '--format', '{{.Name}}', `${h.project}_data`])).toBe(`${h.project}_data`);
         expect(await h.query(h.normalName, 'SELECT n FROM local_only')).toBe('42');
     } finally { await h.dispose(); }
+}, 120_000);
+
+it.skipIf(!docker)('removes a Run database launched with the previous Compose project network', async () => {
+    const h = await fixture();
+    const runId = randomUUID();
+    const project = `happier-suite-${createHash('sha256').update(runId).digest('hex')}`;
+    const compose = (...args: string[]) => h.run(['compose', '--project-name', project, ...h.options.composeArgs, ...args]);
+    const projectFilter = `label=com.docker.compose.project=${project}`;
+    try {
+        await compose('up', '--detach', '--wait', '--no-deps', 'db');
+        expect(await h.run(['network', 'ls', '--format', '{{.Name}}', '--filter', projectFilter])).toBe(`${project}_default`);
+        await nativeCompose.removeNativeComposeRunDatabase({ ...h.options, runId });
+        expect(await h.run(['ps', '-aq', '--filter', projectFilter])).toBe('');
+        expect(await h.run(['volume', 'ls', '-q', '--filter', projectFilter])).toBe('');
+        expect(await h.run(['network', 'ls', '-q', '--filter', projectFilter])).toBe('');
+    } finally {
+        try { await compose('down', '--volumes'); }
+        finally { await h.dispose(); }
+    }
 }, 120_000);
 
 it.skipIf(!docker)('keeps the original build image without leaving a Run image', async () => {
@@ -159,3 +190,18 @@ it.skipIf(!docker).each(['bind', 'external', 'fixed'] as const)(
             await h.dispose();
         }
     }, 120_000);
+
+it.skipIf(!docker)('says that the health check failed and leaves nothing of the Run', async () => {
+    const h = await fixture('disposable', false, { test: ['CMD', 'false'], interval: '1s', retries: 1 });
+    const runId = randomUUID();
+    try {
+        await expect(nativeCompose.startNativeComposeRunDatabase({ ...h.options, runId }))
+            .rejects.toMatchObject({ code: 'test_database_unhealthy' });
+        const label = `label=com.docker.compose.project=happier-suite-${createHash('sha256').update(runId).digest('hex')}`;
+        expect(await h.run(['ps', '-aq', '--filter', label])).toBe('');
+        expect(await h.run(['volume', 'ls', '-q', '--filter', label])).toBe('');
+    } finally {
+        await nativeCompose.removeNativeComposeRunDatabase({ ...h.options, runId });
+        await h.dispose();
+    }
+}, 120_000);

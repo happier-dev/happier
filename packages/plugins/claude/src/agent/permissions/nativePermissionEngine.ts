@@ -9,7 +9,7 @@ import type {
 
 import type { PermissionResult } from '../sdk/types.js';
 import { isAskUserQuestionToolName } from './askUserQuestion.js';
-import { completeClaudePlanModeBestEffort, isExitPlanModeToolName, resolveClaudePermissionResult, type ClaudePermissionContext, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
+import { completeClaudePlanModeBestEffort, isExitPlanModeToolName, limitClaudePlanExitPermission, resolveClaudePermissionResult, type ClaudePermissionContext, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
 import { buildClaudePermissionChoices, isClaudeExternalMcpTool, readClaudePermissionSuggestions } from './permissionChoices.js';
 
 type QuestionRecord = Readonly<{
@@ -127,13 +127,18 @@ async function answerClaudeQuestions(
   }
   // The question and Claude's own tool call share one id, so the transcript shows one row.
   const toolCallId = readString(options.toolUseId);
+  const sidechainId = 'agentId' in options ? readString(options.agentId) : null;
   const result = await context.services.interactions.askQuestions({
     kind: 'questions',
     questions: [
       toHostQuestion(firstQuestion),
       ...remainingQuestions.map(toHostQuestion),
     ],
-  }, { ...(options.signal ? { signal: options.signal } : {}), ...(toolCallId ? { toolCallId } : {}) });
+  }, {
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(toolCallId ? { toolCallId } : {}),
+    ...(sidechainId ? { sidechainId } : {}),
+  });
   if (result.status === 'userCancelled') {
     return { behavior: 'deny', message: 'The user dismissed this question', interrupt: false };
   }
@@ -208,6 +213,9 @@ export async function requestClaudeNativePermissionDecision(
     ? { ...selected.response, decision: selected.decision, nativeChoice: result.nativeChoice }
     : { decision: result.status === 'approved' ? 'approved' : result.status === 'userCancelled' ? 'abort' : 'denied',
         ...(result.nativeChoice ? { nativeChoice: result.nativeChoice } : {}) };
+  if (result.status === 'approved' && result.permissionModeAfterPlan) {
+    return { ...decision, permissionModeAfterPlan: result.permissionModeAfterPlan };
+  }
   if (result.status !== 'declined') return decision;
   return { ...decision,
     ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
@@ -220,13 +228,16 @@ export function createClaudeNativePermissionEngine(
   sessionModes?: NonNullable<ClaudePermissionContext['agentRuntime']>['modes'],
 ): ClaudePermissionEngine {
   return Object.freeze({
-    async canCallTool(toolName, input, options = {}) {
+    async canCallTool(toolName, input, options = {}, plainPlanExitCeiling) {
       if (isAskUserQuestionToolName(toolName)) return await answerClaudeQuestions(context, input, options);
       const result = await requestClaudeNativePermissionDecision(context, toolName, input, options);
       if (sessionModes && result.decision === 'approved') {
         await completeClaudePlanModeBestEffort({ agentRuntime: { modes: sessionModes }, logger: context.services.logger }, toolName);
       }
-      return resolveClaudePermissionResult(toolName, input, result, options.onPermissionAbort);
+      const reply = resolveClaudePermissionResult(toolName, input, result, options.onPermissionAbort, result.permissionModeAfterPlan);
+      return result.permissionModeAfterPlan && plainPlanExitCeiling !== undefined
+        ? limitClaudePlanExitPermission(reply, plainPlanExitCeiling, true)
+        : reply;
     },
   });
 }

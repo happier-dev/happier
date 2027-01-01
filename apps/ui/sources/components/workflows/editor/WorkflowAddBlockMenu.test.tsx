@@ -118,18 +118,18 @@ describe('workflow Add Action picker', () => {
     it('adds and moves steps into the intended lists on the stacked Canvas', async () => {
         const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
         const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({
-            ...createWorkflowEditorDraft({ draftId: 'handlers', blocks: [] }),
+            ...createWorkflowEditorDraft({ draftId: 'handlers', blocks: [wait('before'), wait('after')] }),
             onRunFailure: [wait('notify')],
             alwaysAtEnd: [wait('cleanup')],
         });
         const scope = { serverId: 'home-a', accountId: 'account-a' } as const;
-        function Editor() {
+        function Editor({ touchViewport = false }: { touchViewport?: boolean }) {
             const draft = React.useSyncExternalStore(draftStore.subscribe, draftStore.get, draftStore.get);
             const definition = buildWorkflowDefinitionCandidate(draft);
             return <WorkflowEditorCanvas draftStore={draftStore} definition={definition}
                 projection={projectWorkflowFlow(definition, {}, {}, { editableLists: true })}
                 selectedBlockId={null} onSelectBlock={() => {}} onEditStep={() => {}} onChange={draftStore.set}
-                dragScope={scope} triggers={null} result={null} runId={null} testIDPrefix="canvas" />;
+                dragScope={scope} touchViewport={touchViewport} triggers={null} result={null} runId={null} testIDPrefix="canvas" />;
         }
         const dropSlot = 'canvas-slot-#alwaysAtEnd-1';
         const screen = await renderScreen(<Editor />, {
@@ -154,11 +154,15 @@ describe('workflow Add Action picker', () => {
         expect(map.props.dataSet.layout).toBe('map');
         expect(screen.findHostByTestId('canvas-after-run')).not.toBeNull();
 
-        await screen.pressByTestIdAsync('canvas-slot-root-0');
-        await screen.pressByTestIdAsync('selection-list:add-root:option:canvas-slot-root-0-wait');
-        expect(draftStore.get().blocks).toHaveLength(1);
-        const first = draftStore.get().blocks[0]!;
+        const addWaitAt = async (slot: string) => {
+            await screen.pressByTestIdAsync(slot);
+            await screen.pressByTestIdAsync(`selection-list:add-root:option:${slot}-wait`);
+        };
+        const rootIds = () => draftStore.get().blocks.map(block => block.id);
+        await addWaitAt('canvas-slot-root-1');
+        const first = draftStore.get().blocks[1]!;
         expect(first.kind).toBe('wait');
+        expect(rootIds()).toEqual(['before', first.id, 'after']);
         expect(draftStore.get().onRunFailure?.map(block => block.id)).toEqual(['notify']);
 
         await act(async () => {
@@ -171,19 +175,27 @@ describe('workflow Add Action picker', () => {
         expect(draftStore.get().alwaysAtEnd?.map(block => block.id)).toEqual(['cleanup', 'notify']);
         expect(draftStore.get().onRunFailure ?? []).toEqual([]);
 
-        await act(async () => { expect(runtime.begin('notify', 'keyboard')).not.toBeNull(); });
-        try {
-            await screen.pressByTestIdAsync('canvas-slot-root-1');
-            expect(draftStore.get().blocks.map(block => block.id)).toEqual([first.id, 'notify']);
-            expect(draftStore.get().alwaysAtEnd?.map(block => block.id)).toEqual(['cleanup']);
-        } finally {
-            await act(async () => runtime.cancel());
-        }
+        await screen.update(<Editor touchViewport />);
+        await addWaitAt('canvas-slot-root-2');
+        const second = draftStore.get().blocks[2]!;
+        expect(second.kind).toBe('wait');
+        expect(rootIds()).toEqual(['before', first.id, second.id, 'after']);
+
+        await screen.pressByTestIdAsync('canvas-node-notify-actions');
+        const moveAction = 'canvas-node-notify-actions-move';
+        await vi.waitFor(() => expect(screen.findHostByTestId(moveAction)).not.toBeNull());
+        await screen.pressByTestIdAsync(moveAction);
+        await vi.waitFor(() => expect(screen.findHostByTestId('canvas-move-cancel')).not.toBeNull());
+        await screen.pressByTestIdAsync('canvas-slot-root-2');
+        expect(rootIds()).toEqual(['before', first.id, 'notify', second.id, 'after']);
+        expect(draftStore.get().alwaysAtEnd?.map(block => block.id)).toEqual(['cleanup']);
     });
 
     it.each([
         ['Notify', 'add-action:notifications.notify_me', { kind: 'action', actionId: 'notifications.notify_me' }],
         ['If', 'add-if', { kind: 'if' }],
+        ['Repeat', 'add-loop', { kind: 'loop' }],
+        ['Wait for you', 'add-wait', { kind: 'wait' }],
     ] as const)('ranks the %s title above description matches and inserts it on Enter', async (query, optionId, request) => {
         await serveActionCatalog();
         const onAdd = vi.fn();
@@ -239,6 +251,19 @@ describe('workflow Add Action picker', () => {
         for (const hint of [t('commandPalette.hints.move'), t('workflows.page.blocks.insertHint'), t('commandPalette.hints.close')]) {
             expect(footer).toContain(hint);
         }
+    });
+    it('lists the eight kinds of the design in its order, then every further kind', async () => {
+        await serveActionCatalog();
+        const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={vi.fn()} />);
+        await screen.pressByTestIdAsync('add');
+        const { Item } = await import('@/components/ui/lists/Item');
+        const rows = () => screen.findAllByType(Item).filter(node => String(node.props.testID).startsWith('selection-list:add-root:option:add-'))
+            .map(node => String(node.props.testID).slice('selection-list:add-root:option:add-'.length));
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(rows()).toEqual(['step', 'action', 'workflow', 'if', 'loop', 'parallel', 'group', 'wait',
+                'code', 'check-first', 'webhook', 'command', 'finish']);
+        });
     });
     it('keeps the Add viewport steady when opening a workflow submenu', async () => {
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={vi.fn()} />);
@@ -489,7 +514,7 @@ describe('workflow Add Action picker', () => {
             expect(screen.findByTestId(optionId)).toBeTruthy();
         });
         // The root's Action explanation may remain once; it is not every row's subtitle.
-        expect(screen.getTextContent().split(t('workflows.page.blocks.noAgentTurn')).length).toBeLessThanOrEqual(2);
+        expect(screen.getTextContent().split(t('workflows.page.blocks.menuActionSub')).length).toBeLessThanOrEqual(2);
         const inputs = screen.findAll((node) => (node.type as unknown) === 'TextInput' && typeof node.props.onChangeText === 'function');
         expect(inputs).toHaveLength(1);
         await act(async () => { inputs[0]!.props.onChangeText(query); });
@@ -515,5 +540,32 @@ describe('workflow Add Action picker', () => {
         const headings = screen.findAllByType(SelectionListSectionHeader).map(node => node.props.title);
         expect(headings).toContain(heading);
         expect(headings).not.toContain(t('workflows.actionTitles.host'));
+    });
+    it('keeps a malformed Action discoverable, refuses inserting it without closing the menu, and marks it unavailable on selection', async () => {
+        await serveActionCatalog();
+        const onAdd = vi.fn();
+        const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);
+        await screen.pressByTestIdAsync('add');
+        await screen.pressByTestIdAsync('selection-list:add-root:option:add-action');
+        const optionId = 'selection-list:add-action:option:add-action:notifications.notify_me';
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findByTestId(optionId)).toBeTruthy();
+        });
+        const schemaMod = await import('@happier-dev/protocol/actions/actionInputJsonSchema');
+        const projectSpy = vi.spyOn(schemaMod, 'zodSchemaToJsonSchemaObject').mockImplementation(() => {
+            throw new schemaMod.ActionJsonSchemaProjectionError('Broken workflow Action schema');
+        });
+        onTestFinished(() => { projectSpy.mockRestore(); });
+        // Clicking the malformed Action hydrates only that Action's form, refuses insertion, keeps the menu open,
+        // and updates the row in place to unavailable.
+        await screen.pressByTestIdAsync(optionId);
+        expect(projectSpy).toHaveBeenCalledTimes(1);
+        expect(onAdd).not.toHaveBeenCalled();
+        expect(screen.findAllByType(SelectionList)).toHaveLength(1);
+        const { Item } = await import('@/components/ui/lists/Item');
+        const row = screen.findAllByType(Item).find(node => node.props.testID === optionId);
+        expect(row?.props.disabled).toBe(true);
+        expect(row?.props.subtitle).toBe(t('workflows.page.blocks.actionUnavailable', { action: row?.props.title }));
     });
 });

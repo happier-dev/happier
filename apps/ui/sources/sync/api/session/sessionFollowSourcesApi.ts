@@ -2,7 +2,7 @@ import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessi
 import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { parseSessionFollowActionResponse } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import type { SessionFollowActionOutputV1 } from '@happier-dev/protocol/sessions/follow/actions';
-import { SessionFollowSourceV1Schema, type SessionFollowSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { sessionFollowSourceAnswer, type SessionFollowSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1,
     SessionFollowSourceKeyPreparationResultV1Schema, type SessionFollowSourceKeyPreparationResultV1,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
@@ -88,7 +88,7 @@ export async function setSessionFollowSource(input: SessionFollowSourcePair & Re
     const details = result.actionFailure.details;
     if (!details || typeof details !== 'object' || !('edgeCommitted' in details) || details.edgeCommitted !== true
         || !('source' in details) || !('reason' in details) || source.kind !== 'session') return result;
-    const committed = SessionFollowSourceV1Schema.safeParse(details.source);
+    const committed = sessionFollowSourceAnswer.safeParse(details.source);
     const preparation = SessionFollowSourceKeyPreparationResultV1Schema.safeParse({ kind: 'waiting', reason: details.reason,
         ...('cause' in details ? { cause: details.cause } : {}),
     });

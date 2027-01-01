@@ -44,6 +44,12 @@ describe('Computer driver recovery', () => {
         expect(onRetry).not.toHaveBeenCalled();
         expect(screen.findByTestId('p-target:window')).toBeNull();
     });
+
+    it('says the driver is being installed while the installation runs, not that it is unavailable', async () => {
+        const screen = await renderPicker({ state: { kind: 'failed', code: 'driver_unavailable', details: { installHint: { actionId: 'machines.capabilities.install', capabilityId: 'dep.computer-agent-desktop' } } }, onRepairDriver: vi.fn(), repairingDriver: true }).screen;
+        expect(screen.getTextContent()).toContain('computerUse.presentation.driverInstalling');
+        expect(screen.getTextContent()).not.toContain('computerUse.presentation.driverMissing');
+    });
 });
 
 describe('Computer picker without a resolved agent', () => {
@@ -161,6 +167,19 @@ describe('ComputerTargetPicker', () => {
         expect(text).toContain('computerUse.picker.policyCapture');
         await screen.pressByTestIdAsync('p-policy-change');
         expect(props.onChangePolicy).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives a host with its own share button only the asked kind of row, and says when there is none', async () => {
+        const { props, screen: pending } = renderPicker({ density: 'source', targetKind: 'window', selectedKey: computerTargetKey(lumen.target) });
+        const screen = await pending;
+        expect(screen.findByTestId('p-target:window')).not.toBeNull();
+        expect(screen.findByTestId('p-target:display')).toBeNull();
+        for (const own of ['p-share', 'p-access:see', 'p-policy-change']) expect(screen.findByTestId(own)).toBeNull();
+        await screen.pressByTestIdAsync('p-target:window');
+        expect(props.onSelect).toHaveBeenCalledWith(computerTargetKey(lumen.target));
+        const none = await renderPicker({ density: 'source', targetKind: 'window', state: { ...ready, targets: [screenTarget] } }).screen;
+        expect(none.findByTestId('p-empty')).not.toBeNull();
+        expect(none.findByTestId('p-target:display')).toBeNull();
     });
 
     it('shows the missing OS permission instead of an empty list, and opens it on that machine', async () => {

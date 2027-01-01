@@ -3,10 +3,13 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
+import { resolveDeploymentVersionTestRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { CheckVisitorSubject } from '@/components/workflows/checks/CheckLookInto';
 import { showViewCheckSheet } from '@/components/workflows/checks/ViewCheckSheet';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 
 import { findDeploymentTestGoalViews } from './deploymentTestGoalChecks';
@@ -49,9 +52,10 @@ function isCheckScopeCurrent(lifetime: ServerAccountScopeLifetime): boolean {
 
 export async function openDeploymentTestCheck(
     lifetime: ServerAccountScopeLifetime | null,
-    { environmentId, mayChange }: Pick<DeploymentVersionView, 'environmentId' | 'mayChange'>,
+    version: Pick<DeploymentVersionView, 'environmentId' | 'mayChange'> & Partial<Pick<DeploymentVersionView, 'key' | 'mainGoal' | 'serving' | 'environmentName' | 'off' | 'test'>>,
     goal: DeploymentTestCheckGoal,
 ): Promise<DeploymentTestCheckResult> {
+    const { environmentId, mayChange } = version;
     if (!mayChange) return { status: 'refused', code: 'deployment_access_denied' };
     if (!lifetime || !isCheckScopeCurrent(lifetime)) {
         return { status: 'refused', code: 'deployment_unavailable' };
@@ -73,7 +77,14 @@ export async function openDeploymentTestCheck(
             artifactId = ArtifactActionOutputSchemasV1['artifact.create'].parse(result).artifactId;
         }
         if (!isCheckScopeCurrent(lifetime)) return { status: 'refused', code: 'deployment_unavailable' };
-        showViewCheckSheet({ artifactId, name: saved?.title ?? goal.title });
+        const rule = version.serving && resolveDeploymentVersionTestRuleV1(version.serving);
+        const visitorSubject: CheckVisitorSubject | undefined = rule && version.key && version.mainGoal ? {
+            answer: { kind: 'visitors', serverId: goal.source.query.input.serverId, environmentId, key: version.key, ruleId: rule.ruleId },
+            goal: version.mainGoal,
+            site: { place: version.environmentName, unit: version.mainGoal.kind === 'rate' ? t('visitorVersions.ofHundredPlain') : version.mainGoal.unit,
+                ...(version.test?.endedAtMs === null ? { away: 'test_running' } : version.off ? { away: 'not_online' } : {}) },
+        } : undefined;
+        showViewCheckSheet({ artifactId, name: saved?.title ?? goal.title, ...(visitorSubject ? { visitorSubject } : {}) });
         return { status: 'opened' };
     } catch (error) {
         const code = error instanceof HappyError ? error.code : error instanceof PluginError ? error.data.code : undefined;

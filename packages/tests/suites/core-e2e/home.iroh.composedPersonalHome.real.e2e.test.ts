@@ -57,13 +57,13 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
-import tweetnacl from 'tweetnacl';
+import { verifyMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { readProjectDaemonHomeProfile } from '../../src/testkit/daemon/projectDaemon';
 
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import {
   createDirectRouteGrantSigningInputV2,
-  createEphemeralPeerRouteProofHandleV2,
   DIRECT_ROUTE_GRANT_TTL_MS,
   FeaturesResponseSchema,
   IrohMachineHandshakeV1Schema,
@@ -226,13 +226,8 @@ async function startPersonalHome(params: Readonly<{
       // The managed Personal Home listener stays on loopback. A journey with
       // public ingress supplies the real gateway URL and canonical audience.
       HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home',
+      // Exercise the signer derived by the fresh Home from its persisted master secret.
       HANDY_MASTER_SECRET: undefined,
-      // Exercise the signer derived by the fresh Home from its persisted
-      // master secret, even if the parent has operator keys.
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: undefined,
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: undefined,
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: undefined,
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: undefined,
       HAPPIER_CANONICAL_SERVER_URL: params.canonicalServerUrl,
       ...(params.publicServerUrl ? { HAPPIER_PUBLIC_SERVER_URL: params.publicServerUrl } : {}),
       AUTH_ANONYMOUS_SIGNUP_ENABLED: params.anonymousSignupEnabled ? 'true' : '0',
@@ -615,7 +610,7 @@ describe.skipIf(!shouldRunComposedHomeIrohJourney)('core e2e: composed Personal 
         },
         body: JSON.stringify({
           v: 2,
-          kind: 'ephemeral_ed25519',
+          kind: 'ephemeral_ml_dsa_65',
           ephemeralPublicKeyBase64Url: proofHandle.publicKeyBase64Url,
           machineId: registeredMachine.id,
           flowKind: 'bounded_transfer',
@@ -639,7 +634,7 @@ describe.skipIf(!shouldRunComposedHomeIrohJourney)('core e2e: composed Personal 
     const signingKey = signingKeys.find((key) => key.keyId === grant.signature.keyId);
     expect(signingKey).toBeDefined();
     if (!signingKey) throw new Error('Fresh Home grant was not signed by its advertised key');
-    expect(tweetnacl.sign.detached.verify(
+    expect(verifyMlDsa65(
       new TextEncoder().encode(createDirectRouteGrantSigningInputV2(grant.payload)),
       Buffer.from(grant.signature.valueBase64Url, 'base64url'),
       Buffer.from(signingKey.publicKey, 'base64url'),

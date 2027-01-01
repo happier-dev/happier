@@ -1,5 +1,5 @@
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
-import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { isSessionListPreviewMessage, SESSION_LIST_PREVIEW_TEXT_LIMIT } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -160,14 +160,14 @@ export function isSessionListLatestMessageDemandCurrent(demand: Demand): boolean
     return readDemand(demand.address) === demand;
 }
 
-function isNewerPreview(demand: Demand, message: SessionMessageV1): boolean {
+function isNewerPreview(demand: Demand, message: SessionMessagePageRowV1): boolean {
     const previous = demand.preview;
     const revision = message.updatedAt ?? message.createdAt;
     return !previous || message.seq > previous.seq || (message.seq === previous.seq && revision > previous.revision);
 }
 
 export async function applySessionListLatestMessage(
-    demand: Demand, message: SessionMessageV1, encryption: SessionContentReader | null, isCurrent: () => boolean,
+    demand: Demand, message: SessionMessagePageRowV1, encryption: SessionContentReader | null, isCurrent: () => boolean,
     rowVersion = readSessionListLatestMessageRowVersion(demand.address),
 ): Promise<void> {
     const { address } = demand;
@@ -196,7 +196,7 @@ export async function applySessionListLatestMessage(
 }
 
 function publishLatestMessage(
-    demand: Demand, message: SessionMessageV1, normalized: NormalizedMessage | null, rowVersion: string | null,
+    demand: Demand, message: SessionMessagePageRowV1, normalized: NormalizedMessage | null, rowVersion: string | null,
 ): void {
     const body = normalized?.role === 'user' ? normalized.content.text : normalized?.role === 'agent'
         ? normalized.content.flatMap(part => part.type === 'text' ? [part.text] : []).join(' ')

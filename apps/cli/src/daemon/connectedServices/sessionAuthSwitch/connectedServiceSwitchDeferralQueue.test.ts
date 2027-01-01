@@ -21,6 +21,31 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         vi.useFakeTimers();
     });
 
+    it('does not announce a deferred account as ready when the switch is refused', async () => {
+        const refused = { ok: false, errorCode: 'restart_failed' };
+        const notices: unknown[] = [];
+        const queue = createConnectedServiceSwitchDeferralQueue({
+            disableDeferral: false,
+            emitSessionEvent: (_sessionId, event) => { notices.push(event); },
+        });
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'prompt_or_steer' });
+
+        const pending = queue.requestSwitch({
+            sessionId: 'sess_1',
+            policy: 'defer_until_turn_boundary',
+            source: 'manual',
+            requestIdentity: 'switch-request',
+            target: target(),
+            runSwitch: async () => refused,
+        });
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'assistant_message_end' });
+
+        await expect(pending).resolves.toEqual(refused);
+        expect(notices).toEqual([
+            expect.objectContaining({ type: 'connected_service_account_switch_deferred' }),
+        ]);
+    });
+
     it('defers restart_resume until assistant-message-end when the session is mid-turn', async () => {
         const emitSessionEvent = vi.fn();
         const runSwitch = vi.fn(async () => {});
@@ -426,6 +451,31 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         expect(cancelled.map(event => event.occurrenceId)).toEqual(superseded.map(event => event.occurrenceId));
         expect(superseded[0]?.occurrenceId).toBe(waiting?.occurrenceId);
         expect(superseded[1]?.occurrenceId).not.toBe(waiting?.occurrenceId);
+    });
+
+    it('names the account a person chose last as the newest notice while it waits', async () => {
+        const events: { type: string; toProfileId?: string; occurrenceId: string }[] = [];
+        const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false,
+            emitSessionEvent: (_, event) => { events.push(event as (typeof events)[number]); } });
+        const sessionId = 'sess_1';
+        queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+        const choose = (profileId: string, held: boolean) => queue.requestSwitch({
+            sessionId, policy: 'defer_until_turn_boundary', source: 'manual', requestIdentity: profileId, target: target({ profileId }),
+            announcedSwitch: { serviceId: 'openai-codex', groupId: null, toProfileId: profileId },
+            runSwitch: async () => ({ ok: true }),
+            ...(held ? { runnerHold: { receipt: { ok: true }, credentialRevision: profileId, keepOnShutdown: async () => ({ ok: true }),
+                onSettledAfterAcknowledgement: async () => {}, run: () => new Promise(() => {}) } } : {}),
+        }).catch(() => undefined);
+        void choose('first', false);
+        expect(events.at(-1)).toMatchObject({ type: 'connected_service_account_switch_deferred', toProfileId: 'first' });
+        void choose('second', true);
+        expect(events.at(-1)).toMatchObject({ type: 'connected_service_account_switch_deferral_superseded', toProfileId: 'second' });
+        // The computer already holds the runner for this Session; only the account changes.
+        void choose('third', true);
+        expect(events.at(-1)).toMatchObject({ type: 'connected_service_account_switch_deferral_superseded', toProfileId: 'third' });
+        expect(new Set(events.filter(event => event.type.endsWith('superseded')).map(event => event.occurrenceId)).size).toBe(2);
+        await queue.cancelAll('daemon_shutdown');
+        expect(events.at(-1)?.type).toBe('connected_service_account_switch_deferral_completed');
     });
 
     it('defers quota pre-turn switchUntilIdle and runs before the next forwardable turn when idle is reached', async () => {

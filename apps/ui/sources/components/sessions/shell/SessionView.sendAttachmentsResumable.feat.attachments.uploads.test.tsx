@@ -75,7 +75,8 @@ import { findTestInstanceByTypeWithProps, invokeTestInstanceHandler, renderScree
 
 import { COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1, composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
-import { clearSessionAttachmentDrafts, writeSessionAttachmentDrafts } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
+import { MENTION_KIND_V1, buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { clearSessionAttachmentDrafts, readSessionAttachmentDrafts, writeSessionAttachmentDrafts } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import {
     clearSessionDraftValuesForSession,
     readSessionDraftValue,
@@ -669,7 +670,7 @@ vi.mock('react-native-unistyles', async () => {
 vi.mock('@/text', async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         const text = createTextModuleMock();
-        return createTextModuleMock({ translate: (key, params) => key === 'errors.errorWithCode'
+        return createTextModuleMock({ translate: (key, params) => key === 'errors.errorWithCode' || key === 'projects.checkouts.outOfReach'
             ? text.t(key, params) : key });
     });
 vi.mock('@/modal', async () => {
@@ -1062,7 +1063,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 const row = {
                     ...createPlainMachineRowFixture({ id: machine.id, accountId: TEST_SERVER_ACCOUNT_SCOPE.accountId }),
                     installationId: transitionHttp.machine.installationId,
-                    installationPublicKey: transitionHttp.machine.installationPublicKey,
+                    installationMlDsa65PublicKey: transitionHttp.machine.installationMlDsa65PublicKey,
                     metadata: encodePlainMachineStoredContent(machine.metadata),
                     metadataVersion: machine.metadataVersion,
                     daemonState: machine.daemonState === null ? null : encodePlainMachineStoredContent(machine.daemonState),
@@ -1083,8 +1084,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                         machineId: request.machineId, flowKind: request.flowKind, routeKind: request.routeKind,
                         scope: request.scope, iat: now, exp: now + request.ttlMs,
                         aud: 'happier-daemon-route-grant', endpointFingerprint: request.endpointFingerprint,
-                        iroh: request.iroh, proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url },
-                    signature: { keyId: 'test-home', alg: 'Ed25519', valueBase64Url: Buffer.from(new Uint8Array(64)).toString('base64url') },
+                        iroh: request.iroh, proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url },
+                    signature: { keyId: 'test-home', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(new Uint8Array(3309)).toString('base64url') },
                 }) });
             }
             if (path === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
@@ -1204,6 +1205,82 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
+    it('alerts before a permission redirect when the draft has a missing attachment chip', async () => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': { tool: 'Bash', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
+                nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                        response: { approved: false } },
+                ] } } } },
+        });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            const ref = buildMentionRefV1('attachment', 'missing-upload');
+            const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+            const prose = 'Try reading ';
+            const text = prose + token;
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onChangeText', text, 'AgentInput');
+                writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref, tokenText: token, label: 'missing.png', start: prose.length, end: text.length,
+                }]);
+            });
+            const redirect = readInput().props.permissionRedirect;
+            expect(redirect?.targets).toEqual([expect.objectContaining({ requestId: 'request-a', turnId: 'turn-a' })]);
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', { permissionRedirect: redirect.targets }, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(permissionResponseBoundary).not.toHaveBeenCalled();
+            expect(permissionGuidanceDeliveryBoundary).not.toHaveBeenCalled();
+            expect(relayedSends).toEqual([]);
+            expect(serverPendingRows.size).toBe(0);
+            expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(
+                'composerReferences.attachmentNotAvailableHere', 'composerReferences.attachmentNotAvailableHereDetail',
+            );
+            expect(screen.findByTestId('session-permission-redirect-failure')).toBeNull();
+            expect(readComposerText(readInput())).toBe(text);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([undefined, 'server_pending', 'agent_queue'] as const)('alerts before a working Agent can receive a draft with a missing attachment chip (intent: %s)', async (deliveryIntent) => {
+        const now = Date.now();
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, activeAt: now,
+            presence: 'online', thinking: true, thinkingAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+        });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            const ref = buildMentionRefV1('attachment', 'missing-upload');
+            const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+            const prose = 'Review ';
+            const text = prose + token;
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onChangeText', text, 'AgentInput');
+                writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref, tokenText: token, label: 'missing.png', start: prose.length, end: text.length,
+                }]);
+            });
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', deliveryIntent === undefined ? undefined : { deliveryIntent }, 'AgentInput');
+                expect(readComposerText(readInput())).toBe(text);
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(modalConfirmSpy).not.toHaveBeenCalled();
+            expect(relayedSends).toEqual([]);
+            expect(serverPendingRows.size).toBe(0);
+            expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(
+                'composerReferences.attachmentNotAvailableHere', 'composerReferences.attachmentNotAvailableHereDetail',
+            );
+            expect(readComposerText(readInput())).toBe(text);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it(PERMISSION_REDIRECT_DELIVERY_CASE, async () => {
         sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
             agentState: { requests: { 'request-a': { tool: 'Read', arguments: {}, turnId: 'turn-a' } } },
@@ -1247,6 +1324,40 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 failureShown: Boolean(screen.findByTestId('session-permission-redirect-failure')) });
             expect(readComposerText(readInput()), recovery).toBe('');
             expect(screen.findByTestId('session-permission-redirect-failure')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('alerts before the waiting-plan branch when the draft has a missing attachment chip', async () => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a', createdAt: 2,
+                nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true, response: { approved: false } },
+                ] },
+            } } },
+        });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            const ref = buildMentionRefV1('attachment', 'missing-upload');
+            const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onChangeText', token, 'AgentInput');
+                writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref, tokenText: token, label: 'missing.png', start: 0, end: token.length,
+                }]);
+            });
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(permissionResponseBoundary).not.toHaveBeenCalled();
+            expect(relayedSends).toEqual([]);
+            expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(
+                'composerReferences.attachmentNotAvailableHere', 'composerReferences.attachmentNotAvailableHereDetail',
+            );
+            expect(readComposerText(readInput())).toBe(token);
         } finally {
             await screen.unmount();
         }
@@ -1433,7 +1544,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             await act(async () => {
                 if (settlement === 'answered here') {
                     // The permission action has accepted the answer, and Session sync still shows the request.
-                    markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a', undefined,
+                    markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a',
                         { turnId: 'turn-a', requestCreatedAt: redirect.targets[0].requestCreatedAt });
                 } else {
                     permissionResponseBoundary.mockResolvedValueOnce({ ok: false, errorCode: 'permission_request_not_found' });
@@ -1483,7 +1594,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             await vi.waitFor(() => expect(permissionResponseBoundary).toHaveBeenCalledTimes(1));
 
             // Allow settled while the first send was resolving the older prompt projection.
-            markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a', undefined,
+            markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a',
                         { turnId: 'turn-a', requestCreatedAt: redirect.targets[0].requestCreatedAt });
             await changeText(second);
             await act(async () => invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput'));
@@ -1540,7 +1651,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(uploadSpy).not.toHaveBeenCalled();
             const { describeUploadFailure } = await import('@/components/transfers/describeUploadFailure');
             const { t } = await import('@/text');
-            expect(modalAlertSpy).toHaveBeenCalledWith(t('common.error'), describeUploadFailure('unreachable', t('common.machine')));
+            expect(modalAlertSpy).toHaveBeenCalledWith(t('common.error'), describeUploadFailure('unreachable', 'happy-\u2060host'));
             expect(readComposerText(readInput())).toBe('Describe this image');
             // A retained pre-outage row cannot establish recovery; a new
             // activity observation must advance the Machine's presence clock.
@@ -1857,6 +1968,51 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
+    it('sends only the new file after a synced draft drops an earlier attachment chip', async () => {
+        const { AttachmentFilePicker } = await import('@/components/sessions/attachments/AttachmentFilePicker');
+        const { getSessionDraftSnapshot, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+        const pickFile = (name: string) => {
+            const picker = findTestInstanceByTypeWithProps(screen.tree, AttachmentFilePicker, {});
+            if (!picker) throw new Error('Attachment picker did not mount');
+            invokeTestInstanceHandler(picker, 'onAttachmentsPicked', [
+                { kind: 'web', file: new File([name], name, { type: 'text/plain' }) },
+            ], 'AttachmentFilePicker');
+        };
+        try {
+            await act(async () => pickFile('removed-on-b.txt'));
+            expect(readComposerText(readInput())).toContain('removed-on-b.txt');
+            const original = getSessionDraftSnapshot(TEST_SERVER_ACCOUNT_SCOPE, { kind: 'session', sessionId: 's1' })?.document;
+            if (!original || !('composer' in original)) throw new Error('expected the original chip in the Session draft');
+            const replaceDraft = () => writeExistingSessionDraft({ scope: TEST_SERVER_ACCOUNT_SCOPE, sessionId: 's1',
+                patch: { text: 'Message from the other browser', mentions: [] } });
+            await act(async () => { replaceDraft(); });
+            expect(readComposerText(readInput())).toBe('Message from the other browser');
+            expect(readInput().props.attachmentRowItems).toEqual([]);
+            expect(readSessionAttachmentDrafts(mainAttachmentDraftScope(TEST_SERVER_ACCOUNT_SCOPE.serverId))).toHaveLength(1);
+            await act(async () => {
+                writeExistingSessionDraft({ scope: TEST_SERVER_ACCOUNT_SCOPE, sessionId: 's1',
+                    patch: { text: original.composer.text.value, mentions: original.composer.mentions.value } });
+            });
+            expect(readInput().props.attachmentRowItems).toHaveLength(1);
+            await act(async () => { replaceDraft(); });
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onChangeText', 'Read the new file', 'AgentInput');
+                pickFile('new-on-a.txt');
+            });
+            expect(readComposerText(readInput())).toContain('new-on-a.txt');
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(expectSingleRelayedSend().structuredInput?.sessionAttachments).toHaveLength(1);
+            expect(uploadSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('sends an attachment without resuming again when takeover starts the Session', async () => {
         const { storage } = originalStorageModule;
         const identity = { pluginId: 'happier.codex', localId: 'codex' } as const;
@@ -2097,7 +2253,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
-    it('admits an attachment to the exact Execution Run target instead of refusing it', async () => {
+    it.each(['', '/swarm Read the attachment'])('admits an attachment to the exact Execution Run target (%j)', async (text) => {
         // A Session-owned Execution Run is an ordinary target of canonical Session input
         // admission: the same upload, the same encrypted Session media path, the same
         // settlement. The refusal this replaces existed only because the removed direct
@@ -2139,6 +2295,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
 
             await act(async () => {
+                invokeTestInstanceHandler(agentInput, 'onChangeText', text, 'AgentInput');
+            });
+            await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onSend', undefined, 'AgentInput');
             });
 
@@ -2153,7 +2312,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(resumeSessionSpy).not.toHaveBeenCalled();
             const [sentSessionId, sentText, , sentMetaOverrides, sentOptions] = relayedWriterArgs(expectSingleRelayedSend());
             expect(sentSessionId).toBe('s1');
-            expect(sentText).toBe('');
+            expect(sentText).toBe(text);
             expect(RawIngressStructuredInputV1Schema.parse(sentMetaOverrides?.happierStructuredInputV1)
                 .sessionAttachments).toEqual([{ v: 1, sessionId: 's1', id: 'attachment-upload-1' }]);
             expect(sentMetaOverrides).not.toHaveProperty('happier');
@@ -2231,6 +2390,92 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             sessionSubagentSourceMessagesState.current = [];
             pendingFireAndForget.length = 0;
             sessionState.session.metadata.flavor = previousFlavor;
+        }
+    });
+
+    it.each([
+        { chosen: 'team', end: 'stopped', file: false }, { chosen: 'team', end: 'out of reach', file: false },
+        { chosen: 'team', end: 'stopped', file: true }, { chosen: 'team', end: 'out of reach', file: true },
+        { chosen: 'helper', end: 'stopped', file: false }, { chosen: 'helper', end: 'out of reach', file: false },
+        { chosen: 'helper', end: 'stopped', file: true }, { chosen: 'helper', end: 'out of reach', file: true },
+    ] as const)('keeps the draft and the chosen $chosen when its Session is $end (file: $file), and sends once the main Agent is chosen', async ({ chosen, end, file }) => {
+        enqueuePendingMessageSpy.mockClear();
+        sendMessageSpy.mockClear();
+        uploadSpy.mockClear();
+        modalAlertSpy.mockClear();
+        pendingFireAndForget.length = 0;
+        const now = Date.now();
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: false, presence: now - 600_000, activeAt: now - 600_000,
+            metadata: { ...sessionState.session.metadata, flavor: 'claude', ...(end === 'stopped'
+                ? { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: now - 600_000 } } : {}) } });
+        const teamCreated = createRunningSubAgentRunMessage('team-a-create');
+        const teammateSpawned = createRunningSubAgentRunMessage('team-a-alpha');
+        sessionSubagentSourceMessagesState.current = [
+            { ...teamCreated, tool: { ...teamCreated.tool, name: 'AgentTeamCreate', state: 'completed',
+                completedAt: teamCreated.createdAt, input: { team_name: 'team-a' } } },
+            { ...teammateSpawned, tool: { ...teammateSpawned.tool, name: 'Task', id: 'team-a-alpha',
+                input: { team_name: 'team-a', name: 'alpha' },
+                result: { tool_use_result: { status: 'teammate_spawned', agent_id: 'alpha@team-a', team_name: 'team-a', name: 'alpha' } } } },
+        ];
+        const recipient = chosen === 'team' ? { kind: 'agent_team_broadcast' as const, teamId: 'team-a' }
+            : { kind: 'agent_team_member' as const, teamId: 'team-a', memberId: 'alpha@team-a', memberLabel: 'alpha' };
+        writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.recipient', recipient);
+
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            tree = (await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>)).tree;
+            const mounted = tree;
+            if (!mounted) throw new Error('SessionView test renderer did not mount');
+            const input = () => findTestInstanceByTypeWithProps(mounted, 'AgentInput' as any, {}) as any;
+            const send = async () => {
+                pendingFireAndForget.length = 0;
+                await act(async () => { invokeTestInstanceHandler(input(), 'onSend', undefined, 'AgentInput'); });
+                await act(async () => { for (const settled of pendingFireAndForget) await settled; });
+            };
+            await act(async () => {
+                invokeTestInstanceHandler(input(), 'onChangeText', 'for you only', 'AgentInput');
+                if (file) invokeTestInstanceHandler(input(), 'onAttachmentsAdded', [
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
+                ], 'AgentInput');
+            });
+            const refusals = () => mounted.root.findAll(node => node.props.testID === 'session-recipient-unreachable');
+            expect(refusals()).toHaveLength(0);
+            await send();
+
+            expect(uploadSpy).not.toHaveBeenCalled();
+            expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
+            expect(sendMessageSpy).not.toHaveBeenCalled();
+            expect(serverPendingRows.size).toBe(0);
+            // Stopped, the helper is gone for good; out of reach, it may still take the message later.
+            const { t } = await import('@/text');
+            expect(refusals()[0]?.props.text).toBe(t(end === 'stopped' ? 'session.participants.recipientEnded' : 'session.participants.recipientUnreachable',
+                { name: chosen === 'team' ? 'team-a' : 'alpha' }));
+            expect(readComposerText(input())).toBe('for you only');
+            expect(input().props.hasSendableAttachments).toBe(file);
+            expect(readSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.recipient')).toEqual(recipient);
+
+            await act(async () => { writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.recipient', null); });
+            expect(refusals()).toHaveLength(0);
+            if (!file) {
+                await send();
+                expect(relayedSends).toHaveLength(0);
+                expect(serverPendingRows.size).toBe(1);
+                const [row] = serverPendingRows.values();
+                expect(row).toMatchObject({
+                    localId: expect.any(String),
+                    requestedAction: { v: 1, kind: 'enqueue' },
+                });
+                expect(row?.recipient).toBeUndefined();
+                expect(messageAckSpy).toHaveBeenCalledExactlyOnceWith({ sid: "s1", localId: row?.localId });
+                expect(SessionStoredMessageContentSchema.parse(row?.content)).toMatchObject({
+                    t: 'plain', v: { content: { type: 'text', text: 'for you only' } },
+                });
+                expect(readComposerText(input())).toBe('');
+            }
+        } finally {
+            act(() => { tree?.unmount(); });
+            sessionSubagentSourceMessagesState.current = [];
+            pendingFireAndForget.length = 0;
         }
     });
 
@@ -3034,10 +3279,11 @@ describe('SessionView (attachments.uploads resumable send)', () => {
     });
 
     it.each([
-        { accessLevel: 'owner', mode: 'edit' },
-        { accessLevel: 'edit', mode: 'edit' },
-        { accessLevel: 'edit', mode: 'withdraw' },
-    ] as const)('handles a queued composer image for $accessLevel access in $mode mode', async ({ accessLevel, mode }) => {
+        { accessLevel: 'owner', mode: 'edit', marker: true },
+        { accessLevel: 'owner', mode: 'edit', marker: false },
+        { accessLevel: 'edit', mode: 'edit', marker: false },
+        { accessLevel: 'edit', mode: 'withdraw', marker: false },
+    ] as const)('handles a queued composer image for $accessLevel access in $mode mode (bound marker: $marker)', async ({ accessLevel, mode, marker }) => {
         const previousSession = sessionState.session;
         sessionState.session = createSessionFixture({ ...previousSession, active: true, presence: 'online', accessLevel,
             access: createSessionAccessFixture(accessLevel),
@@ -3051,7 +3297,15 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         });
         // The daemon projects the issued upload into these two fields before Pending custody.
         const meta = buildAttachmentMessageMeta([image]);
-        const text = 'Look at this picture';
+        const ref = buildMentionRefV1('attachment', 'issued-image');
+        const token = formatInlineReferenceTokenV1({ label: image.name, ref });
+        const text = marker ? token + ' Look at this picture' : 'Look at this picture';
+        if (marker) {
+            meta.happierStructuredInputV1 = {
+                ...RawIngressStructuredInputV1Schema.parse(meta.happierStructuredInputV1),
+                mentions: [{ kind: MENTION_KIND_V1.file, ref, token, label: image.name }],
+            };
+        }
         const queuedMessage: PendingMessage = {
             id: localId, localId, text, createdAt: 1, updatedAt: 1,
             authorAccountId: TEST_SERVER_ACCOUNT_SCOPE.accountId,
@@ -3084,7 +3338,12 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
             expect(readComposerText(readInput())).toBe(text);
             const editedText = 'Describe the color in this picture';
-            await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', editedText, 'AgentInput'));
+            const changedText = marker ? token + ' ' + editedText : editedText;
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', changedText, 'AgentInput'));
+            if (marker) {
+                expect(readComposerPresentationSnapshot({ kind: 'pendingMessage', sessionId: 's1', localId })?.references)
+                    .toEqual([expect.objectContaining({ ref })]);
+            }
             await act(async () => invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput'));
             await act(async () => { await Promise.all(pendingFireAndForget); });
 
@@ -3092,7 +3351,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect([...serverPendingRows.keys()]).toEqual([localId]);
             const stored = SessionStoredMessageContentSchema.parse(serverPendingRows.get(localId)?.content);
             if (stored.t !== 'plain') throw new Error('Expected the plain Pending record from the Home boundary');
-            expect(stored.v).toMatchObject({ content: { type: 'text', text: editedText } });
+            expect(stored.v).toMatchObject({ content: { type: 'text', text: marker ? ' ' + editedText : editedText } });
             const record = RawRecordSchema.parse(stored.v);
             expect(readSessionAttachmentDescriptorsV1(record.meta)).toEqual(readSessionAttachmentDescriptorsV1(meta));
             const input = readAdmittedHappierStructuredInputV1FromMeta(record.meta);
@@ -3918,7 +4177,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             const retainedInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput', {});
             if (!retainedInput) throw new Error('Expected the pending editor to stay open');
             expect(readComposerText(retainedInput)).toBe('Keep this edited text');
-            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'projects.checkouts.outOfReach');
+            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'projects.checkouts.outOfReach(machine=happy-\u2060host)');
         } finally {
             act(() => {
                 tree?.unmount();
@@ -5050,6 +5309,30 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     chip.controlId === 'recipient' && chip.collapsedOptionsPopover?.selectedOptionId === 'pending-scm-discussion'
                 ))).toBe(true);
             });
+            const missingRef = buildMentionRefV1('attachment', 'missing-upload');
+            const missingToken = formatInlineReferenceTokenV1({ label: 'missing.png', ref: missingRef });
+            const prefix = 'Explain this part ';
+            const question = prefix + missingToken;
+            await act(async () => {
+                invokeTestInstanceHandler(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {}),
+                    'onChangeText', question, 'AgentInput');
+                writeSessionDraftValue(scope, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref: missingRef, tokenText: missingToken, label: 'missing.png', start: prefix.length, end: question.length,
+                }]);
+            });
+            await act(async () => {
+                invokeTestInstanceHandler(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {}), 'onSend', undefined, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(transport).not.toHaveBeenCalled();
+            expect(modalAlertSpy).toHaveBeenCalled();
+            expect(readComposerText(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {})!)).toBe(question);
+            await act(async () => {
+                invokeTestInstanceHandler(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {}),
+                    'onChangeText', '/compact explain this stop 🙂', 'AgentInput');
+                writeSessionDraftValue(scope, 's1', 'structuredInput.mentions', []);
+            });
+
             // A walkthrough question invites a reply to the walkthrough, and the Session's own engine, permission
             // and mode controls are not offered: the Run that wrote the walkthrough answers it.
             const seededInput = findTestInstanceByTypeWithProps(mounted, 'AgentInput', {});
@@ -5308,7 +5591,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             }
         });
 
-        it('continues with the selected Agent and receives the new turn in the same Session', async () => {
+        it('passes a Plan word literally to the selected continuation Agent and receives its turn', async () => {
+            const text = '/crew Continue with the selected Agent';
             const reply = 'The selected Agent continued this Session';
             runSessionAgentTransitionSpy.mockImplementationOnce(async ({ request }) => {
                 // This is the daemon/Home network boundary. The composed core-e2e
@@ -5336,6 +5620,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 pendingFireAndForget.length = 0;
                 const input = screen.tree && findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {});
                 if (!input) throw new Error('AgentInput not mounted');
+                await act(async () => { invokeTestInstanceHandler(input, 'onChangeText', text, 'AgentInput'); });
                 await act(async () => { invokeTestInstanceHandler(input, 'onSend', undefined, 'AgentInput'); });
                 await act(async () => { await Promise.all([...pendingFireAndForget]); });
                 await act(async () => {
@@ -5345,7 +5630,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 });
                 const messages = originalStorageModule.storage.getState().sessionMessages.s1;
                 expect(Object.values(messages?.messagesById ?? {})).toEqual(expect.arrayContaining([
-                    expect.objectContaining({ kind: 'user-text', localId: armedLocalId }),
+                    expect.objectContaining({ kind: 'user-text', localId: armedLocalId, text }),
                     expect.objectContaining({ kind: 'agent-text', text: reply }),
                 ]));
                 expect(readSessionOwnerMetadataView(originalStorageModule.storage.getState().sessions.s1)?.flavor).toBe('claude');

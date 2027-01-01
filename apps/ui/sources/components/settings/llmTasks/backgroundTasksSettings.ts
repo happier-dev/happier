@@ -25,7 +25,7 @@ export const BACKGROUND_TASKS_SETTINGS = defineSettingsPage({
 
 export const BACKGROUND_RUNNER_SETTINGS = LLM_TASK_IDS_V1.flatMap(task => {
     const declaration = LLM_TASK_DECLARATIONS_V1[task];
-    if (!declaration.backgroundDefault) return [];
+    if (!declaration.backgroundDefault || declaration.settingKey === BACKGROUND_TASKS_SETTINGS.settings.defaultRunner.anchor) return [];
     const setting = Object.values(BACKGROUND_TASKS_SETTINGS.settings).find(ref => ref.anchor === declaration.settingKey);
     if (!setting) throw new Error(`Missing background task runner setting ${declaration.settingKey}`);
     return [{ task, setting }];

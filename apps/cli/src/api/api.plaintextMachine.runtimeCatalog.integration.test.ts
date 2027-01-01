@@ -9,6 +9,8 @@ import fastify, { type FastifyInstance } from 'fastify';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 
 import { ApiClient } from './api';
+import { machinePairAgainMessage } from './machine/machineRegistrationErrors';
+import { readMachineRegistrationTerminalFailure } from '@/daemon/machineRegistrationRetryPolicy';
 import { decodeBase64, encodeBase64, encrypt, getRandomBytes } from './encryption';
 import tweetnacl from 'tweetnacl';
 import predecessor from './machine/machineLegacyContent.predecessor.fixture.json';
@@ -153,6 +155,21 @@ describe('ApiClient.getOrCreateMachine plaintext account storage', () => {
     await expect(api.getOrCreateMachine({ machineId: fixture.machine.id,
       metadata: { host: 'current-host', platform: 'linux', happyCliVersion: 'test', homeDir: '/tmp', happyHomeDir: '/tmp/.happier' } }))
       .rejects.toMatchObject({ code: 'machine_content_key_unavailable' });
+    expect(mutations).toEqual([]);
+  });
+
+  it('asks to pair a computer again that never received the key its Account now encrypts with', async () => {
+    const fixture = predecessor.rows.find(row => row.credentialKind === 'dataKey')!;
+    const mutations: string[] = [];
+    app.addHook('onRequest', async ({ method, url }) => { if (method === 'POST') mutations.push(url); });
+    app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
+    app.get(`${machinesPath}/${fixture.machine.id}`, async () => ({ machine: { ...fixture.machine, storageMode: 'e2ee' } }));
+    const api = await ApiClient.create({ token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null });
+    const refusal = await api.getOrCreateMachine({ machineId: fixture.machine.id,
+      metadata: { host: 'current-host', platform: 'linux', happyCliVersion: 'test', homeDir: '/tmp', happyHomeDir: '/tmp/.happier' } })
+      .then(() => null, (error: unknown) => error);
+    // The daemon stops retrying on this refusal and `auth status` names the next step.
+    expect(readMachineRegistrationTerminalFailure(refusal)).toEqual({ message: machinePairAgainMessage() });
     expect(mutations).toEqual([]);
   });
 });

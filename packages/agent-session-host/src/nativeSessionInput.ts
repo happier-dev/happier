@@ -1,6 +1,7 @@
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { AgentStartSessionCallerV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { materializeActionRequestAttributionV1, sameActionRequestPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { DiscussionAddressingV1Schema, type DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/participants';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -13,6 +14,8 @@ import type { RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 
 export type NativeInputCorrelation = Readonly<{
     discussionAddressing?: DiscussionAddressingV1;
+    workStartPlanModeUpdatedAt?: number;
+    workStartPreferencesV1?: AgentInvocationTurnAdmissionWitness['workStartPreferencesV1'];
     actionRequestAttributionV1?: ActionRequestAttributionV1;
     requestLocalId?: string;
     sealedGitIdentityV1?: string;
@@ -36,6 +39,7 @@ export type NativeAgentNewTurnAdmissionWitness =
 export type NativeTurnAuthority = Readonly<{
     admitted: NativeAgentNewTurnAdmissionWitness;
     source?: NativeInputCorrelation;
+    hasSteeredInput?: true;
     admittedAuthorityInputId?: string;
 }>;
 
@@ -44,15 +48,15 @@ export function resolveNativeSteerAuthority(
     steer: Pick<NativeInputCorrelation, 'inputId' | 'causalPermissionAuthority' | 'actionRequestAttributionV1'>,
     admittedAuthorityInputId?: string,
 ): Readonly<{ permissionAuthority: SessionInputCausalPermissionAuthorityV1 | undefined; inputId: string }> | null {
-    if (steer.actionRequestAttributionV1) {
-        const previous = admitted?.actionRequestAttributionV1?.requester;
-        const requested = steer.actionRequestAttributionV1.requester;
-        if (previous?.serverId !== requested?.serverId || previous?.accountId !== requested?.accountId
-            || admitted?.actionRequestAttributionV1?.fromAnotherPerson !== steer.actionRequestAttributionV1.fromAnotherPerson) return null;
-        if (!admitted) return null;
-    }
+    if (steer.actionRequestAttributionV1
+        && (!admitted || !sameActionRequestPersonV1(admitted.actionRequestAttributionV1, steer.actionRequestAttributionV1))) return null;
     const turnAuthority = admitted?.causalPermissionAuthority;
-    const requested = steer.causalPermissionAuthority;
+    const steerAuthority = steer.causalPermissionAuthority;
+    // A message added to a verification turn joins its work, so the turn keeps the Review scope it was admitted with.
+    const inheritsVerification = steerAuthority !== undefined && !steerAuthority.reviewVerification
+        && turnAuthority?.reviewVerification !== undefined;
+    const requested = inheritsVerification
+        ? { ...steerAuthority, reviewVerification: turnAuthority.reviewVerification } : steerAuthority;
     const inheritedInputId = admittedAuthorityInputId ?? admitted?.inputId ?? steer.inputId;
     if (!requested) return { permissionAuthority: turnAuthority, inputId: inheritedInputId };
     const mode = resolveEffectivePermissionMode({
@@ -74,7 +78,7 @@ export function resolveNativeSteerAuthority(
             : steerSource.remoteApprovalMaxScope !== 'off'
     )) return null;
     const sourceAuthority = steerSource ?? turnSource;
-    if (!sourceAuthority || steerSource) return { permissionAuthority: requested, inputId: steer.inputId };
+    if (!sourceAuthority || steerSource) return { permissionAuthority: requested, inputId: inheritsVerification ? inheritedInputId : steer.inputId };
     const permissionAuthority = materializeSessionInputCausalPermissionAuthorityV1({
         ...requested,
         sourceAuthority: { ...sourceAuthority, admittedPermissionCeiling: requested.admittedPermissionCeiling },
@@ -88,6 +92,7 @@ export type NativeAgentNewTurnAdmissionOptions = Readonly<{
     keepsGitName?: true;
     /** Home confirmed the present Session owner or an editor who may still steer sent this Pending input. */
     verifiedPresentPendingInput?: 'owner' | 'editor';
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
 }>;
 
 export function copyCausalPermissionAuthorityForNativeRuntime(
@@ -117,6 +122,8 @@ export function createNativeAgentTurnAdmissionWitness(
     }
     return Object.freeze({
         inputId: correlation.inputId,
+        ...(correlation.workStartPlanModeUpdatedAt !== undefined ? { workStartPlanModeUpdatedAt: correlation.workStartPlanModeUpdatedAt } : {}),
+        ...(correlation.workStartPreferencesV1 ? { workStartPreferencesV1: correlation.workStartPreferencesV1 } : {}),
         ...(correlation.requestLocalId ? { requestLocalId: correlation.requestLocalId } : {}),
         ...(correlation.discussionAddressing ? { discussionAddressing: Object.freeze({ ...correlation.discussionAddressing }) } : {}),
         ...(correlation.actionRequestAttributionV1 ? {
@@ -172,6 +179,8 @@ export function resolveNativeInputCorrelation(
     }
     return Object.freeze({
         inputId,
+        ...(meta?.workStartPlanModeUpdatedAt !== undefined ? { workStartPlanModeUpdatedAt: meta.workStartPlanModeUpdatedAt } : {}),
+        ...(meta?.workStartPreferencesV1 ? { workStartPreferencesV1: meta.workStartPreferencesV1 } : {}),
         ...(meta?.requestLocalId ? { requestLocalId: meta.requestLocalId } : {}),
         ...(discussionAddressing ? { discussionAddressing: Object.freeze({ ...discussionAddressing }) } : {}),
         ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),

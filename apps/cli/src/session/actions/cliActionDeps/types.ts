@@ -1,8 +1,9 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { RpcLocalActionContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
-import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
+import type { BoundSessionAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { SessionWorkerReportV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { createCliProviderActionExecuteV1 } from './createCliProviderActionDeps';
@@ -21,7 +22,7 @@ import type { ConnectedServiceAccountEncryptionMode } from '@/api/client/connect
 import type { ConnectedAccountAuthenticationActionPorts } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 import type { CreateSpawnedSessionParams, DirectSpawnedSessionTransport } from '@/session/services/createSpawnedSession';
 import type { ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session/services/spawnConnectedServicesDefaults';
-import type { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
+import type { createDiscussionActionDeps, SignedSessionDiscussions } from '@/discussions/discussionActionDeps';
 import type { ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
 import type { ComposerAttachmentSendPreparationRegistryV1 } from '@/session/composer/prepareComposerAttachmentDraftsForSendV1';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
@@ -214,6 +215,7 @@ export type MachineActionDirectTargetTransport = Readonly<{
 
 export type CurrentMachineControlIdentity = Readonly<{
   machineId: string | null;
+  custodianAccountId?: string;
   host: string | null;
   homeDir: string | null;
 }>;
@@ -242,7 +244,7 @@ export type CliActionDepsParams = Readonly<{
   /** The terminal's one-line Session list has no resume-status column. */
   includeSessionListResumeStatus?: boolean;
   /** Workspace fixed by the host at Run admission, never by the report. */
-  admittedRunWorkspace?: Readonly<{ runId: string; directory: string }>;
+  admittedRunWorkspace?: Readonly<{ runId: string; directory: string; ownRunRunsAsMember?: true }>;
   token: string;
   /** The installed sign-in behind a call that holds no keys. It seals a held Action for its person, and makes the
    * Session a proven limited API token may start. */
@@ -280,6 +282,7 @@ export type CliActionDepsParams = Readonly<{
   decisionApprovalStore?: ReturnType<typeof import('../approvals/artifactStore').createCliApprovalsArtifactStore>;
   connectedAccountAuthenticationHost?: ConnectedAccountAuthenticationActionPorts;
   readHostedSessionMetadata?: import('../resolveCliActionCallerSession').ReadHostedSessionMetadata;
+  admitRequesterArtifactCheckout?: import('@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission').FilesystemEffectAdmission['admitRequesterCheckout'];
   consumeConnectedServiceRecoveryCredit?: import('../connectedServiceActionDeps').ConsumeConnectedServiceActionRecoveryCredit;
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   /** Daemon startup already owns this service; do not loop through its not-yet-open control transport. */
@@ -339,6 +342,8 @@ export type CliActionDepsParams = Readonly<{
   sessionId: string;
   /** Current authenticated receiver/source socket; no authored destination override. */
   sessionMessageReplyPublisher?: Pick<ApiSessionClient, 'sessionId' | 'mutateSessionMessageReply' | 'publishSessionMessageReply'>;
+  /** For a Session on another person's computer without its person's sign-in: how it reaches Discussions, and the token of its own connection. */
+  readSignedSession?: () => (SignedSessionDiscussions & Readonly<{ token: string }>) | undefined;
   /** Current Session publisher supplied by the admitted host; never a human HTTP fallback. */
   postAgentDiscussionMessage?: Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage'];
   postWorkflowDiscussionMessage?: Parameters<typeof createDiscussionActionDeps>[0]['postWorkflowMessage'];
@@ -358,6 +363,10 @@ export type CliActionDepsParams = Readonly<{
   }> | null;
   getCurrentSessionBackendTarget?: (() => PersistedBackendTargetRefV2 | null | undefined) | null;
   getCurrentSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
+  /** Another person's Restricted Session reads itself with its own scoped proof; undefined for every other Session. */
+  readRestrictedSessionDetail?: (signal?: AbortSignal) => Promise<Pick<
+    import('@/session/transport/http/sessionsHttp').RawSessionRecord, 'id' | 'botPausedAt'
+  > | null> | undefined;
   enterCurrentSessionPlan?: (modeId: string) => Promise<unknown>;
   getCurrentSessionProjectKey?: () => string | null | undefined;
   /** The choices of the current Session's Project, Team and Home, read with its own sign-in. */
@@ -371,7 +380,7 @@ export type CliActionDepsParams = Readonly<{
   getAgentStartRunCaller?: () => import('../resolveCliAgentStartContextV1').AgentStartRunCallerBinding | null;
   getCurrentTurnWorkDepth?: (expectedTurnId?: string) => number | undefined;
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
-  getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+  getCurrentWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined;
   readRoleSources?: RoleSourceReader;
   readPluginRoles?: () => readonly PluginRoleContributionV1[];
   /** Already-admitted declarations from this host's current executable registry lease; never wakes a daemon. */
@@ -409,6 +418,9 @@ export type CliActionDepsParams = Readonly<{
       projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
       /** The Workflow's admitted quiet choice for this managed helper birth. */
       quietReport?: NonNullable<NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport']>;
+      /** The accepted Workflow's receiving Session setting, including legacy omission. */
+      sessionMessageCollect?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['sessionMessageCollect'];
+      startSettingsApplied?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['startSettingsApplied'];
       /** The original startup operation's admitted requester owns attached Automation credentials. */
       workflowRequesterCustody?: CliActionDepsParams['workflowRequesterCustody'];
       /** The original startup owner retains exact launch-retirement evidence. */
@@ -450,7 +462,7 @@ export type CliActionDepsParams = Readonly<{
   /** Exact Home-bound policy/settings snapshot owned by the runtime constructor. */
   actionsSettingsProvider?: RuntimeActionSettingsProvider;
   /** Authenticated narrow policy for the constructor's exact origin Session. */
-  readAgentStartPolicy?: (signal?: AbortSignal) => Promise<RequesterAgentStartPolicyV1 | null>;
+  readAgentStartPolicy?: (signal?: AbortSignal) => Promise<BoundSessionAgentStartPolicyV1 | null>;
   /** Existing Account workflow family owner, shared with notification link checks. */
   workflowAction?: ActionExecutorDeps['workflowAction'];
   /** Privately delivered requester credentials retained by the Machine custody owner. */
@@ -473,6 +485,7 @@ export type CliActionDepsParams = Readonly<{
   /** Existing daemon authority owner shared with coordinator effect currentness. */
   restoreManagedWorkflowWorkspaceSource?: (input: Omit<Parameters<typeof import('@/daemon/sessions/sessionTargetWorkspaces').ensureAcceptedManagedWorkspaceTarget>[0], 'openTarget'>) =>
     ReturnType<typeof import('@/daemon/sessions/sessionTargetWorkspaces').ensureAcceptedManagedWorkspaceTarget>;
+  workflowHomeReadConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
   /** Who works is read from the caller's admitted context, also when an approval resumes the start. */
   resolveWorkflowRequesterFolder?: (context: ActionExecutorContext,
     ...input: Parameters<import('@/daemon/workflows/resolveWorkflowWorkspace').ResolveWorkflowRequesterFolder>) => Promise<string | undefined>;
@@ -492,6 +505,8 @@ export type ResolvedSessionTransport = Extract<
     Awaited<ReturnType<typeof resolveSessionTransportContext>>,
     Readonly<{ ok: true }>
   > & Readonly<{
+    homeServerIdentityId?: string | null;
     heldSessionOwnerMetadata?: Record<string, unknown> | null;
     heldSessionPersonStoppedAt?: number;
+    heldSessionKeptForReopen?: true;
   }>;

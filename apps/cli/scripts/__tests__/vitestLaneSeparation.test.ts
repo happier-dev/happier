@@ -52,8 +52,8 @@ describe('Vitest lane separation', () => {
 
     it('uses lane-specific global setup entrypoints', () => {
         expect(unitConfig.test?.globalSetup).toEqual(['./src/test-setup.unit.ts']);
-        expect(integrationConfig.test?.globalSetup).toEqual(['./src/test-setup.slow.ts']);
-        expect(slowConfig.test?.globalSetup).toEqual(['./src/test-setup.slow.ts']);
+        expect(integrationConfig.test?.globalSetup).toEqual(['./src/test-setup.integration.ts']);
+        expect(slowConfig.test?.globalSetup).toEqual(unitConfig.test?.globalSetup);
     });
 
     it('keeps slow tests out of integration lane include patterns', () => {
@@ -185,6 +185,7 @@ describe('Vitest lane separation', () => {
         for (const config of [
             unitConfig,
             integrationConfig,
+            slowConfig,
         ]) {
             const aliases = config.resolve?.alias;
             expect(Array.isArray(aliases)).toBe(true);

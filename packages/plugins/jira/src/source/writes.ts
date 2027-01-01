@@ -12,7 +12,7 @@ import {
 import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runtime';
 import { JiraFailure, invalidJira, jiraFailure, numericId, object, string, type JiraClient } from '../api.js';
 import { JIRA_PLUGIN_ID, JIRA_SOURCE_ID } from '../contracts.js';
-import { isPlainJiraDescription, jiraAdfText, jiraDescriptionText, jiraIssueUpdatedAtMs, projectJiraIssue, type JiraConfiguration, type JiraIssue } from './model.js';
+import { isPlainJiraDescription, jiraAdfText, jiraCommentMatches, jiraDescriptionText, jiraIssueUpdatedAtMs, normalizeJiraBody, projectJiraIssue, type JiraConfiguration, type JiraIssue } from './model.js';
 import { openJiraInstance, readExactJiraIssue, jiraViewer } from './operations.js';
 import { parseJiraCreationPlaceId } from './creationPlaceId.js';
 import { JIRA_FIELD_IDS, readJiraCreateDirectory, readJiraTransitions, jiraTransitionRequiredFields,
@@ -30,10 +30,6 @@ class JiraRefusal extends Error {}
 function refusal(reason: string): never { throw new JiraRefusal(reason); }
 function failed(error: unknown): TriageTaskWriteResultV1 {
     return error instanceof JiraRefusal ? { kind: 'refused', reason: error.message } : { kind: 'failed', failure: jiraFailure(error) };
-}
-
-function normalizeJiraBody(body: string): string {
-    return body.replace(/\r\n/gu, '\n');
 }
 
 export function jiraAdfBody(body: string) {
@@ -304,7 +300,7 @@ export async function commentJiraIssue(raw: unknown, context: JiraSourceContext)
                     const comment = object(commentResult.value);
                     const { observation } = observationResult.value;
                     return { kind: comment.id === commentId && Object.hasOwn(comment, 'body')
-                        && normalizeJiraBody(jiraAdfText(comment.body)).trimEnd() === normalizeJiraBody(input.body).trimEnd() ? 'applied' as const : 'uncertain' as const, observation };
+                        && jiraCommentMatches(comment.body, input.body) === true ? 'applied' as const : 'uncertain' as const, observation };
                 } catch (error) { return { kind: 'uncertain' as const, failure: jiraFailure(error) }; }
             },
         }));

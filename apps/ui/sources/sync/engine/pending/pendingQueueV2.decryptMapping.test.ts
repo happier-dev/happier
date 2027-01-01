@@ -17,7 +17,7 @@ import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/
 import { t } from '@/text';
 import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { isHostAuthoredInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { isHostAuthoredInput, readHostFollowInput } from '@/sync/domains/session/input/hostAuthoredInput';
 
 import {
     fetchAndApplyPendingMessagesV2 as fetchAndApplyPendingMessagesV2Impl,
@@ -60,7 +60,7 @@ describe('pendingQueueV2 decrypt mapping', () => {
         }) });
         const rows = storage.getState().sessionPending[sessionId]?.messages ?? [];
         expect(rows.map(message => message.localId)).toEqual(['ordinary', 'reaction:admitted']);
-        const text = rows.map(message => prepareUserTextMessageBody(pendingMessageAsUserText(message)).text);
+        const text = rows.map(message => prepareUserTextMessageBody(pendingMessageAsUserText(message), { ownerAccountId: undefined }).text);
         expect(text[0]).toBe('Keep my note');
         expect(text[1]).toContain('Ship it?');
     });
@@ -91,7 +91,7 @@ describe('pendingQueueV2 decrypt mapping', () => {
             pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'host_retired_before_dispatch', pendingHostFollowInput: follow });
         expect(message).not.toHaveProperty('pendingDecryptFailure');
         expect(message).toBeDefined();
-        expect(resolvePendingMessageContentPresentation(message!)).toMatchObject({ isHostInput: true, followInput: follow });
+        expect(resolvePendingMessageContentPresentation(message!, undefined)).toMatchObject({ isHostInput: true, followInput: follow });
         expect(SessionFollowInputV1Schema.safeParse(follow).success).toBe(false);
     });
 
@@ -147,9 +147,9 @@ describe('pendingQueueV2 decrypt mapping', () => {
                     content, hostFollowInput, status: 'queued', position: 0, createdAt: 1, updatedAt: 1 }] }) });
             const message = storage.getState().sessionPending[sessionId]?.messages[0];
             expect(message?.text).toBe('Followed source changed');
-            expect(isHostAuthoredInputMeta(message?.rawRecord.meta, message?.pendingHostFollowInput))
+            expect(isHostAuthoredInput({ ...message, meta: message?.rawRecord.meta }, message?.pendingHostFollowInput, undefined))
                 .toBe(hostFollowInput === follow);
-            expect(readHostFollowInputMeta(message?.rawRecord.meta, message?.pendingHostFollowInput))
+            expect(readHostFollowInput({ meta: message?.rawRecord.meta }, message?.pendingHostFollowInput, undefined))
                 .toEqual(hostFollowInput === follow ? follow : null);
         }
     });
@@ -163,12 +163,12 @@ describe('pendingQueueV2 decrypt mapping', () => {
             deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain',
             position: 0, createdAt: 1, updatedAt: 1 };
         for (const recovery of [{ canSendAsNew: true }, { canSendAsNew: false }, undefined,
-            { canSendAsNew: 'true' }, { canSendAsNew: true, replyProgress: {} }]) {
+            { canSendAsNew: 'true' }, { canSendAsNew: true, zzNewField: true, replyProgress: {} }]) {
             await fetchAndApplyPendingMessagesV2({ sessionId, encryption,
                 request: async () => Response.json({ pending: [{ ...row, recovery }] }) });
             const message = storage.getState().sessionPending[sessionId]?.messages[0];
-            if (recovery && typeof recovery.canSendAsNew === 'boolean' && !('replyProgress' in recovery)) {
-                expect(message).toMatchObject({ pendingRecovery: recovery });
+            if (recovery && typeof recovery.canSendAsNew === 'boolean') {
+                expect(message?.pendingRecovery).toEqual({ canSendAsNew: recovery.canSendAsNew });
             } else {
                 expect(message?.pendingRecovery).toBeUndefined();
             }
@@ -477,15 +477,14 @@ describe('pendingQueueV2 decrypt mapping', () => {
                     {
                         localId: 'send-now',
                         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'send' } } },
-                        requestedAction: { v: 1, kind: 'send_now' },
+                        requestedAction: { v: 1, kind: 'send_now', zzNewField: true },
                         status: 'queued', position: 0, createdAt: 1, updatedAt: 1,
                     },
                     {
                         localId: 'malformed',
                         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'bad' } } },
-                        requestedActionMalformed: true,
+                        requestedAction: { v: 4, kind: 'send_now', zzNewField: true },
                         status: 'queued',
-                        deliveryStatus: { status: 'blocked', reason: 'unsupported_action' },
                         position: 1, createdAt: 2, updatedAt: 2,
                     },
                 ],

@@ -3,7 +3,16 @@ import type { FastifyReply } from 'fastify';
 
 export const BROKER_NDJSON_CONTENT_TYPE = 'application/x-ndjson';
 
-export function openBrokerNdjson(reply: FastifyReply, closing: AbortSignal) {
+type BrokerNdjsonWriter = Readonly<{
+    signal: AbortSignal;
+    abort(): void;
+    finish(): void;
+    write(value: unknown): void;
+    ready(signal: AbortSignal): Promise<void>;
+    pace<T>(source: AsyncIterable<T>, signal: AbortSignal): AsyncGenerator<T, void, unknown>;
+}>;
+
+export function openBrokerNdjson(reply: FastifyReply, closing: AbortSignal): BrokerNdjsonWriter {
     const { raw } = reply;
     const lifetime = new AbortController();
     raw.once('close', () => lifetime.abort());

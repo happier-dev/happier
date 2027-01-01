@@ -5,9 +5,13 @@ import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessi
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { deriveActionRequestPendingLocalId, PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import { applyReviewCommentPreparedSensitiveMutationV1, deriveReviewCommentStructuralMutationV1, projectReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
+import { openStoredReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
+import type { ReviewCommentTransitionRequestV1, ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewArtifactBodyV1, ReviewArtifactV1, ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { projectReviewHandoverFactV1, ReviewHandoverSetInputV1Schema, ReviewHandoverSetResponseV1Schema, type ReviewHandoverStoredV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -17,16 +21,23 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowFinalResultSt
 import { deriveReviewContinuationRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-import { createDeferred } from '@/dev/testkit';
+import { collectNodeText, createDeferred } from '@/dev/testkit';
+import { chooseReviewRound } from '@/dev/testkit/harness/chooseReviewRound';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { createPluginUiResourceProjection } from '@/dev/testkit/fixtures/pluginUiResourceProjection';
+import { type PluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { findPendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import {
+    answerDiscussionThreadForTests,
     createAccountTokenForTests,
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
@@ -36,14 +47,21 @@ import { normalizePlainArtifactRow } from '@/sync/domains/artifacts/normalizePla
 import { readReviewRunComments } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { storage } from '@/sync/domains/state/storage';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
+import { refreshReviewDetail } from '@/sync/engine/reviews/detail';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
+import { deriveSessionRecordAssociationKeyV1, SESSION_RECORD_HISTORY_PATH_V1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
+import { reviewHandoverRecord } from '../handover/reviewHandover';
+import { ReviewLimitReached, type ReviewWayOn } from './ReviewLimitReached';
+import { ReviewRoundPicker } from './ReviewRoundPicker';
+import { ReviewOneByOne } from '../oneByOne/ReviewOneByOne';
+import { publishHomeAccountChange, publishHomeAccountChangeWake, publishSessionRecordHistoryChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { t } from '@/text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { ModalProvider, useVisibleModalKind } from '@/modal';
+import { PageHeaderActionButton } from '@/components/ui/layout/PageHeader';
+import { Modal, ModalProvider, useVisibleModalKind } from '@/modal';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -54,10 +72,13 @@ import { installSessionActionFixture } from '@/dev/testkit/harness/sessionAction
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
-const navigator = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn() }));
+const navigator = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn(), resetParams: (): unknown => undefined }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return { ...createExpoRouterMock({ router: { push: navigator.push } }).module, useLocalSearchParams: () => navigator.params };
+    // The address keeps what the page writes into it, as the real router does, until the next test.
+    const router = createExpoRouterMock({ params: () => navigator.params, router: { push: navigator.push } });
+    navigator.resetParams = router.resetParams;
+    return router.module;
 });
 
 const homes = createHomeGovernanceHarness();
@@ -68,7 +89,9 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
 const { ReviewDetailRoute } = await import('@/app/(app)/reviews/[id]');
 
-afterEach(async () => { await homes.reset(); });
+afterEach(async () => { navigator.resetParams(); await homes.reset(); });
+
+type ReviewArtifactV1SubjectKind = 'repository' | 'pull_request';
 
 const detailPath = '/v1/reviews/get';
 
@@ -76,7 +99,8 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
     comparisonCapture?: ReviewRoundComparisonCaptureV1, sourceSessionId?: string,
     roundEvidence?: Pick<ReviewArtifactBodyV1['rounds'][number], 'summary' | 'reviewerIds' | 'reviewerOutcomes'> & Partial<Pick<ReviewArtifactBodyV1['rounds'][number], 'runs'>>,
     runsWorkflows = false,
-    recorded: Readonly<{ requestedBy?: ReviewArtifactV1['requestedBy']; findings?: number; roundCount?: number }> = {},
+    recorded: Readonly<{ requestedBy?: ReviewArtifactV1['requestedBy']; findings?: number; roundCount?: number; subjectKind?: ReviewArtifactV1SubjectKind;
+        sharedBy?: string }> = {},
 ) {
     const serverUrl = `https://${accountId}.review-detail.test`;
     const token = createAccountTokenForTests(accountId, { currentAccount: true });
@@ -84,11 +108,12 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
         ...(runsWorkflows ? { hostedEscrowEnabled: false } : {}) });
     const currentRoundOrdinal = recorded.roundCount ?? 1;
     const rounds = Array.from({ length: currentRoundOrdinal }, (_, index) => ({
-        ordinal: index + 1, state: 'completed', startedAt: 1, finishedAt: 2,
+        ordinal: index + 1, state: 'completed', startedAt: index * 10 + 1, finishedAt: index * 10 + 2,
         reviewerIds: [], runs: [], summary, comparisonCapture, ...roundEvidence,
     }));
     const artifact = createPlainArtifactHttpFixture({
-        id: reviewId, title: summary, isDecrypted: true, ownerAccountId: accountId, access: 'owner', storageMode: 'plain',
+        id: reviewId, title: summary, isDecrypted: true, storageMode: 'plain',
+        ownerAccountId: recorded.sharedBy ?? accountId, access: recorded.sharedBy ? 'view' : 'owner',
         header: { kind: 'review.v1', v: 1, reviewId, title: summary, ...(recorded.requestedBy ? { requestedBy: recorded.requestedBy } : {}) },
         body: JSON.stringify({ v: 1, rounds }),
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
@@ -98,7 +123,7 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
     homes.answer(serverId, `GET /v1/artifacts/${reviewId}`, { body: contentArtifact });
     homes.answer(serverId, `POST ${detailPath}`, { respondAfter: bundledRead, body: {
         ...(bundledRead ? { contentArtifact } : {}),
-        review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+        review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: recorded.subjectKind ?? 'repository', sourceKind: 'direct',
             ...(sourceSessionId ? { sourceSessionId, sourceSessionSeq: 4 } : {}),
             state: 'completed', currentRoundOrdinal, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
             counts: { total: recorded.findings ?? 0, needsDecision: 0 } },
@@ -107,6 +132,7 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
                 requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
     } });
     homes.answer(serverId, 'GET /v1/reviews/comments', { body: { items: [], cursor: null } });
+    homes.answer(serverId, `POST ${SESSION_RECORD_HISTORY_PATH_V1}`, { body: { sessions: [], nextCursor: null } });
     return { serverId, serverUrl, accountId, summary, token, artifact };
 }
 
@@ -156,7 +182,7 @@ it('recovers the addressed Home from a device credential read failure and keeps 
     } finally {
         reader.mockRestore();
         await screen.unmount();
-        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
+        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts, settings: previous.settings });
     }
 });
 
@@ -182,7 +208,8 @@ it('says why a teammate with Home-managed storage cannot open an encrypted share
                 requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
     } });
     const previous = storage.getState();
-    storage.setState({ profileScope: { serverId: home.serverId, accountId: home.accountId } });
+    storage.setState({ profileScope: { serverId: home.serverId, accountId: home.accountId },
+        settings: { ...previous.settings, scmResourceOpenLocation: 'happier' } });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     navigator.params = { id, serverId: home.serverId };
     const screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
@@ -330,6 +357,124 @@ it.each([
         quota?.mockRestore();
         await screen.unmount();
         storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
+    }
+});
+
+const fixPrimary = 'review-detail:implement-primary';
+const fixNewSession = 'transcript-send-to-session-option-new-session';
+
+async function openFixReview(options: Readonly<{ roundCount?: number }> = {}) {
+    const id = 'fix-button-review';
+    const home = await addReviewHome(id, 'fix-button-owner', 'Review the work', true, Promise.resolve(),
+        undefined, undefined, undefined, false, { roundCount: options.roundCount });
+    const scope = { serverId: home.serverId, accountId: home.accountId };
+    homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    const features = createRootLayoutFeaturesResponse();
+    features.capabilities.session.pendingInput = { protocolVersion: 1 };
+    homes.answer(home.serverId, 'GET /v1/features', { body: features });
+    homes.answer(home.serverId, 'GET /v1/features/authenticated', { body: features });
+    homes.answer(home.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const connection = await restoreServerAccountForTest({
+        serverUrl: home.serverUrl, accountId: home.accountId, credentials: { token: home.token },
+        request: createSessionReadBatchFetchBoundary(homes.request),
+    });
+    try {
+        const machineId = 'fix-computer';
+        const target = installSessionActionFixture({ homes, storage, serverId: home.serverId, session: {
+            id: 'fix-session', ownerAccountId: home.accountId, encryptionMode: 'plain', active: false,
+            metadata: { path: '/repo', host: 'tester.local', homeDir: '/home/alice', machineId, flavor: 'codex' },
+        } });
+        const computer = createMachineFixture({ id: machineId, active: false, activeAt: Date.now(), presenceProtocolVersion: 1 });
+        await publishMachineInventoryForTest(scope, [computer]);
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: home.accountId, machine: computer });
+        homes.answer(home.serverId, `GET /v1/machines/${machineId}`, { body: { machine } });
+        homes.answer(home.serverId, 'GET /v1/machines', { body: [machine] });
+        homes.answer(home.serverId, 'GET /v1/machines?includeRevoked=true', { body: [machine] });
+        const finding = (name: string, fingerprint: string, roundOrdinal: number) => buildReviewCommentFixture({
+            id: name, reviewId: id, accountId: home.accountId, roundOrdinal, findingIdentity: fingerprint.repeat(64),
+            workspace: { machineId, path: '/repo' }, reviewTriageStatus: 'accept', body: `Investigate ${name}.`,
+            finding: { id: name, title: name, summary: `Investigate ${name}.`, severity: 'high', category: 'correctness', filePath: `src/${name}.ts` },
+        });
+        const first = finding('first-finding', 'a', 1);
+        const second = finding('second-finding', 'b', options.roundCount ?? 1);
+        homes.answer(home.serverId, 'GET /v1/reviews/comments', {
+            body: { items: [first, second].map(storePlainReviewCommentFixture), cursor: null },
+        });
+        const pendingPath = `/v2/sessions/${target.id}/pending`;
+        homes.answer(home.serverId, `GET ${pendingPath}`, { body: { pending: [] } });
+        homes.answer(home.serverId, `POST ${pendingPath}`, { select: input => ({
+            body: { pending: { localId: Reflect.get(input as object, 'localId') }, didWrite: true,
+                requestedAction: Reflect.get(input as object, 'requestedAction') },
+        }) });
+        navigator.params = { id, serverId: home.serverId };
+        navigator.push.mockClear();
+        const screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+        return { screen, scope, id, first, second, machineId, target, pendingPath, close: async () => {
+            await screen.unmount();
+            await connection.dispose();
+        } };
+    } catch (error) {
+        await connection.dispose();
+        throw error;
+    }
+}
+
+it.each(['existing Session', 'plain New Session'] as const)('sends only the findings offered in the open old round to %s', async destination => {
+    const page = await openFixReview({ roundCount: 2 });
+    const { screen } = page;
+    try {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:rounds')).not.toBeNull());
+        await chooseReviewRound(screen, 1);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('runPage.review.implementFixes', { count: 1 })));
+        await act(async () => screen.pressByTestId(fixPrimary));
+        const targetId = destination === 'existing Session' ? `transcript-send-to-session-option-${page.target.id}` : fixNewSession;
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(targetId)).not.toBeNull());
+        await screen.pressByTestIdAsync(targetId);
+
+        let input: string | undefined;
+        if (destination === 'existing Session') {
+            const posts = () => homes.requestsFor(page.pendingPath).filter(request => request.method === 'POST');
+            await waitForHomeGovernance(() => expect(posts()).toHaveLength(1));
+            input = JSON.stringify(posts()[0]?.input);
+        } else {
+            const newSessionNavigation = () => navigator.push.mock.calls.find(([target]) => target.pathname === '/new')?.[0];
+            await waitForHomeGovernance(() => expect(newSessionNavigation()?.params.draftId).toBeDefined());
+            const draftId = newSessionNavigation()?.params.draftId;
+            const draft = readNewSessionDraftFromRepository({ scope: page.scope, draftId });
+            input = JSON.stringify(draft?.composerAttachmentSeeds);
+        }
+        expect(input).toContain(page.first.body);
+        expect(input).not.toContain(page.second.body);
+    } finally {
+        await page.close();
+    }
+});
+
+it('opens one Fix picker for two presses and releases it on dismissal', async () => {
+    const page = await openFixReview();
+    const { screen } = page;
+    const show = vi.spyOn(Modal, 'show');
+    try {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(fixPrimary)).not.toBeNull());
+        const fix = () => screen.findAllByType(PageHeaderActionButton).find(button => button.props.action.testID === fixPrimary)?.props.action;
+        const pressFix = fix()?.onPress;
+        if (!pressFix) throw new Error('Expected the mounted Fix action');
+        await act(async () => {
+            void pressFix();
+            void pressFix();
+        });
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(fixNewSession)).not.toBeNull());
+        expect(show).toHaveBeenCalledTimes(1);
+        expect(fix()?.loading).toBe(true);
+        await act(async () => show.mock.calls[0]?.[0].onRequestClose?.());
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(fixNewSession)).toBeNull());
+        expect(fix()?.loading).toBe(false);
+        await act(async () => screen.pressByTestId(fixPrimary));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(fixNewSession)).not.toBeNull());
+        expect(show).toHaveBeenCalledTimes(2);
+    } finally {
+        show.mockRestore();
+        await page.close();
     }
 });
 
@@ -658,6 +803,13 @@ it.each([
                     expect(screen.findHostByTestId('review-one:chosen:second-finding')).not.toBeNull();
                 });
             }
+            // The card opens the very text that goes out, with what was just added.
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-one:whole-message')).not.toBeNull());
+            await screen.pressByTestIdAsync('review-one:whole-message');
+            const read = () => collectNodeText(screen.findHostByTestId('review-one:message-text')!).join('');
+            await waitForHomeGovernance(() => expect(read()).toContain(editedText));
+            const shownText = read();
+            expect(shownText).toContain('first-finding');
             if (kind === 'newHere') {
                 confirming = true;
                 await screen.pressByTestIdAsync('review-one:send');
@@ -672,7 +824,7 @@ it.each([
                 const posts = () => homes.requestsFor(pendingPath).filter(request => request.method === 'POST');
                 await waitForHomeGovernance(() => {
                     expect(posts()).toHaveLength(1);
-                    expect(JSON.stringify(posts()[0]?.input)).toContain(editedText);
+                    expect(JSON.stringify(posts()[0]?.input)).toContain(JSON.stringify(shownText));
                 });
                 if (loseReply) {
                     await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:implement-retry')).not.toBeNull());
@@ -760,7 +912,17 @@ it('keeps a walk in its selected round when the Home publishes a newer-round fin
             expect(screen.findHostByTestId(`review-one:card:${beta.id}`)).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('reviewOneByOne.arrived', { count: 1 }));
 
+            // The newer round the person looks at stands in the address, so the walk opens there again.
+            const inRoundTwo = () => waitForHomeGovernance(() => expect(screen.findByType(ReviewOneByOne).props.round)
+                .toBe(t('reviewWalkthrough.detail.round', { round: 2 })));
+            await screen.pressByTestIdAsync('review-one:newer-look');
+            await inRoundTwo();
             await screen.unmount();
+            screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
+            await inRoundTwo();
+
+            await screen.unmount();
+            navigator.resetParams();
             navigator.params = { id, serverId: home.serverId };
             screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(theta.finding?.title));
@@ -770,6 +932,34 @@ it('keeps a walk in its selected round when the Home publishes a newer-round fin
     } finally {
         await connection.dispose();
     }
+});
+
+it.each([
+    { decision: 'defer', needsPerson: true },
+    { decision: 'needs_refinement', needsPerson: true },
+    { decision: 'accept', needsPerson: false },
+] as const)('says in the head what the Reviews list says of a last finding set to $decision', async ({ decision, needsPerson }) => {
+    const id = `head-${decision}`;
+    const home = await addReviewHome(id, 'alice', 'Review the work', true, Promise.resolve(), undefined, undefined,
+        { reviewerIds: ['first'], reviewerOutcomes: [{ reviewerId: 'first', outcome: 'completed' }] }, false, { findings: 1 });
+    homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    homes.answer(home.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const finding = buildReviewCommentFixture({ id: 'last-finding', reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: 'a'.repeat(64),
+        reviewTriageStatus: decision, finding: { id: 'last-finding', title: 'Validate the input', summary: 'Accepts invalid text', severity: 'high', category: 'correctness' } });
+    homes.answer(home.serverId, 'GET /v1/reviews/comments', { body: { items: [storePlainReviewCommentFixture(finding)], cursor: null } });
+    const connection = await restoreServerAccountForTest({ serverUrl: home.serverUrl, accountId: home.accountId, credentials: { token: home.token },
+        request: createSessionReadBatchFetchBoundary(homes.request) });
+    try {
+        navigator.params = { id, serverId: home.serverId };
+        const screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+        try {
+            const toDecide = t('reviewWalkthrough.detail.glanceToDecide', { count: 1 });
+            const allDecided = t('reviewWalkthrough.detail.glanceAllDecided');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Validate the input'));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(needsPerson ? toDecide : allDecided));
+            expect(screen.getTextContent()).not.toContain(needsPerson ? allDecided : toDecide);
+        } finally { await screen.unmount(); }
+    } finally { await connection.dispose(); }
 });
 
 it('replaces an open findings walk with the missing Review state after deletion', async () => {
@@ -855,7 +1045,7 @@ it('asks for the sign-in of the Team that shares the Review instead of saying it
     }
 });
 
-it('opens an editable Session handover from a saved Review whose worker is gone', async () => {
+it.each(['answers', 'fails'] as const)('opens an editable Session handover from a saved Review whose worker is gone when the pending page %s', async pendingPage => {
     const id = 'handover-review';
     const home = await addReviewHome(id, 'handover-home', 'Review the sync fix', true, Promise.resolve(), {
         target: { kind: 'machine', machineId: 'gone-machine' },
@@ -895,17 +1085,19 @@ it('opens an editable Session handover from a saved Review whose worker is gone'
             severity: 'high', category: 'correctness', filePath: 'src/emit.ts' },
     });
     const displayContinuation = createDeferred<void>();
-    const continuationIncludesHistory: boolean[] = [];
+    let firstPages = 0;
+    let continuations = 0;
     homes.answer(home.serverId, 'GET /v1/reviews/comments', { select: (_input, request) => {
         const query = new URL(request.url).searchParams;
-        if (!query.has('cursor')) return {
-            body: { items: [storePlainReviewCommentFixture(open), storePlainReviewCommentFixture(dismissed)], cursor: 'next-page' },
-        };
-        const includeHistory = query.get('includeHistory') === 'true';
-        continuationIncludesHistory.push(includeHistory);
+        if (!query.has('cursor')) {
+            firstPages += 1;
+            return { body: { items: [storePlainReviewCommentFixture(open), storePlainReviewCommentFixture(dismissed)], cursor: 'next-page' } };
+        }
+        continuations += 1;
+        if (continuations === 1 && pendingPage === 'fails') return { status: 500, body: { error: 'internal' }, respondAfter: displayContinuation.promise };
         return {
             body: { items: [storePlainReviewCommentFixture(later), storePlainReviewCommentFixture(fixed)], cursor: null },
-            ...(includeHistory ? { respondAfter: displayContinuation.promise } : {}),
+            ...(continuations === 1 ? { respondAfter: displayContinuation.promise } : {}),
         };
     } });
     const previous = storage.getState();
@@ -920,7 +1112,22 @@ it('opens an editable Session handover from a saved Review whose worker is gone'
         expect(screen.getTextContent()).not.toContain('Retry also duplicates events');
         await screen.pressByTestIdAsync('review-detail:more.trigger');
         await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:hand-over')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(continuations).toBe(1));
+        const firstPagesOfThePage = firstPages;
         await screen.pressByTestIdAsync('review-detail:hand-over');
+        // It reads everything itself and joins the page's own request for the second page.
+        await waitForHomeGovernance(() => expect(firstPages).toBeGreaterThan(firstPagesOfThePage));
+        expect(navigator.push).not.toHaveBeenCalled();
+        await act(async () => displayContinuation.resolve());
+        if (pendingPage === 'fails') {
+            // The shared failure is said, and pressing again reads anew.
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('common.error')));
+            expect(continuations).toBe(1);
+            expect(navigator.push).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('review-detail:more.trigger');
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:hand-over')).not.toBeNull());
+            await screen.pressByTestIdAsync('review-detail:hand-over');
+        }
         await waitForHomeGovernance(() => expect(navigator.push).toHaveBeenCalledWith({
             pathname: '/new', params: expect.objectContaining({ draftServerId: home.serverId, draftAccountId: home.accountId }),
         }));
@@ -932,7 +1139,9 @@ it('opens an editable Session handover from a saved Review whose worker is gone'
         expect(draft?.input).toEqual(expect.stringContaining('Reconnect before retrying: failed (checked) — Cursor reset'));
         expect(draft?.input).toEqual(expect.stringContaining('The next fetch drops the saved cursor.'));
         expect(draft?.input).toEqual(expect.stringContaining('The retry emits the event twice.'));
-        expect(continuationIncludesHistory).toEqual(expect.arrayContaining([true, false]));
+        if (pendingPage === 'answers') expect(continuations).toBe(1);
+        expect(draft?.input).toContain(`- ${t('reviewWalkthrough.detail.testers.place', { count: 1 })}: failed`);
+        expect(draft?.input).not.toContain('test-reviewer');
         expect(draft?.input).not.toEqual(expect.stringContaining('The retry wait was unbounded'));
         expect(draft?.input).not.toEqual(expect.stringContaining('Old diagnosis'));
         expect(draft?.selectedMachineId).toBeNull();
@@ -944,11 +1153,11 @@ it('opens an editable Session handover from a saved Review whose worker is gone'
 });
 
 it.each([
-    { source: { kind: 'workingTree' }, present: true, description: 'working tree' },
-    { source: { kind: 'session', sessionId: 'original-session' }, present: false, description: 'Session with an absent Machine' },
+    { source: { kind: 'workingTree' }, present: true, readable: true, description: 'working tree' },
+    { source: { kind: 'session', sessionId: 'original-session' }, present: false, readable: false, description: 'Session with an absent Machine' },
 ] as const)(
-    'hands over the first admitted ask and keeps the checkout for a $description',
-    async ({ source, present }) => {
+    'hands over a Review with the available request evidence and keeps the checkout for a $description',
+    async ({ source, present, readable }) => {
         const id = 'in-place-handover';
         const machineId = 'checkout-machine';
         const runId = 'first-review-run';
@@ -983,6 +1192,7 @@ it.each([
         homes.answer(home.serverId, 'POST /v3/automations/runs/workflow-storage', { select: input => {
             if (!(input && typeof input === 'object' && 'operation' in input && input.operation === 'get'
                 && 'runId' in input && input.runId === runId)) return { status: 404 };
+            if (!readable) return { status: 404, body: { error: 'run_not_found' } };
             return { body: {
                 run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: home.accountId, machineId, origin: { kind: 'direct' },
                     state: 'succeeded', workflowCustodyState: 'settled', finishedAt: '2026-09-08T10:00:00.000Z' }),
@@ -1010,7 +1220,9 @@ it.each([
             const navigation = navigator.push.mock.calls.find(([target]) => target.pathname === '/new')?.[0];
             expect(navigation.params.worktree).toBeUndefined();
             const draft = readNewSessionDraftFromRepository({ scope, draftId: navigation.params.draftId });
-            expect(draft).toMatchObject({ selectedMachineId: machineId, selectedPath: cwd, input: expect.stringContaining(instructions) });
+            expect(draft).toMatchObject({ selectedMachineId: machineId, selectedPath: cwd, input: expect.stringContaining('Review the reconnect') });
+            if (readable) expect(draft?.input).toContain(instructions);
+            else expect(draft?.input).not.toContain(instructions);
         } finally {
             await screen.unmount();
             storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
@@ -1023,28 +1235,74 @@ const IMPROVE_RUN = '22222222-2222-4222-8222-222222222222';
 const IMPROVE_CONTINUATION = deriveReviewContinuationRunIdV1(IMPROVE_RUN);
 const LIMIT = { kind: 'exhausted', rounds: 4 };
 
+/** The person chose Fix it and then marked it fixed, stored as the Home's own mutation makes it. A later round adds only its appearance. */
+function markFixedByPerson(comment: ReviewCommentV1, userId: string, at: number): ReviewCommentV1 {
+    let current = comment;
+    for (const requestOf of [
+        (): ReviewCommentTransitionRequestV1 => buildReviewTriageTransitionRequestV1({ comment: current, decision: 'accept', clientMutationId: 'accept' }),
+        (): ReviewCommentTransitionRequestV1 => ({ commentId: current.id, reviewId: current.reviewId, toState: 'resolved', expectedState: current.state,
+            expectedServerRevision: current.serverRevision, reason: 'Marked fixed', clientMutationId: 'fixed' }),
+    ]) {
+        const input = requestOf();
+        const { structural } = storePlainReviewCommentFixture(current);
+        const mutation = projectReviewCommentStructuralMutationV1('reviews.comments.transition', input);
+        const prepared = deriveReviewCommentStructuralMutationV1({ mutation, accountId: userId, actor: { kind: 'user', userId }, current: [structural],
+            runtime: { now: () => at, createId: prefix => `${prefix}-${input.clientMutationId}` } }).records[0]!;
+        const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input, prepared, previous: current });
+        const opened = openStoredReviewCommentV1({ mode: 'plain', stored: { v: 1, structural: prepared.structural,
+            sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ mode: 'plain', structural: prepared.structural, sensitive }) } });
+        if (opened.status !== 'available') throw new Error('Review finding could not be opened');
+        current = opened.comment;
+    }
+    return current;
+}
+
 /** A Review that fixes and reviews again, opened after its round settled; `runs` answers each exact Run as the Home does. */
 async function openImproveReview(id: string, runs: Readonly<Record<string, ImproveRun | 'unreachable'>>, viewer: 'starter' | 'colleague' = 'starter',
     reviewerOutcomes: ReviewArtifactBodyV1['rounds'][number]['reviewerOutcomes'] = [],
-    computerOnline = true, roundCount = 1, activeHome?: { serverId: string; accountId: string }) {
+    computerOnline = true, roundCount = 1, activeHome?: { serverId: string; accountId: string },
+    initialHistory?: Parameters<typeof homes.answer>[2], workerSessionId?: string,
+    /** The person marked the only finding fixed at this time; the last round found it again, unless it says nothing about it. */
+    personFixedAt?: number, lastRoundFindsIt = true) {
     const machineId = 'improve-machine';
     const accountId = `${id}-home`;
-    const home = await addReviewHome(id, accountId, 'Review the totals', activeHome === undefined, Promise.resolve(), undefined, undefined, {
+    const home = await addReviewHome(id, accountId, 'Review the totals', activeHome === undefined, Promise.resolve(), computerOnline ? undefined : {
+        target: { kind: 'machine', machineId },
+        input: { cwd: '/repo', comparisonId: 'e'.repeat(64), source: { kind: 'workingTree' } },
+    }, workerSessionId, {
         reviewerIds: ['step-1-reviewer-1'], reviewerOutcomes, runs: [{ kind: 'workflow', runId: IMPROVE_RUN }],
     }, true, { roundCount, findings: roundCount > 1 ? 2 : 1, requestedBy: { actorKind: 'person', accountId: viewer === 'starter' ? accountId : 'starter-account' } });
     homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    if (workerSessionId) {
+        // The Session is only listed; nobody opened it.
+        const row = createSessionListRenderableSessionFixture({ id: workerSessionId, serverId: home.serverId });
+        storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+            [home.serverId]: { [row.id]: { ...row, metadata: { ...row.metadata!, flavor: 'claude' } } } } }));
+    }
+    const appearance = (roundOrdinal: number) => ({ roundOrdinal, reviewerId: 'step-1-reviewer-1', runId: `reviewer-run-${roundOrdinal}` });
+    const fixer = { kind: 'agent', agentId: 'claude', sessionId: 'worker-session' } as const;
     let currentFinding = buildReviewCommentFixture({
-        id: 'open-finding', reviewId: id, accountId: home.accountId, roundOrdinal: roundCount, findingIdentity: 'a'.repeat(64), reviewTriageStatus: 'accept',
-        appearances: [{ roundOrdinal: roundCount, reviewerId: 'step-1-reviewer-1', runId: 'reviewer-run-last' }],
+        id: 'open-finding', reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: 'a'.repeat(64), reviewTriageStatus: 'accept',
+        // With more rounds: marked fixed after round 1, and the last round found it again.
+        appearances: roundCount === 1 ? [appearance(1)] : [appearance(1), appearance(roundCount)],
+        ...(roundCount === 1 ? {} : { serverRevision: 3, transitions: [
+            { transitionId: 'found', toState: 'open', transitionedAt: 1, transitionedBy: { kind: 'plugin', pluginId: 'review' }, serverRevision: 1 },
+            { transitionId: 'fixed', fromState: 'open', toState: 'resolved', transitionedAt: 5, transitionedBy: fixer, serverRevision: 2,
+                reason: 'Rounds once, at the end.', evidence: [{ kind: 'commit', sha: 'c'.repeat(40) }] },
+            { transitionId: 'again', fromState: 'resolved', toState: 'open', transitionedAt: 25, transitionedBy: { kind: 'plugin', pluginId: 'review' },
+                serverRevision: 3, reason: 'Found again in round 3' },
+        ] }),
         finding: { id: 'rounding', title: 'Totals round twice', summary: 'Each line is rounded first.', severity: 'high', category: 'correctness' },
     });
+    if (personFixedAt !== undefined) currentFinding = markFixedByPerson({ ...currentFinding, serverRevision: 1, reviewTriageStatus: undefined,
+        transitions: [currentFinding.transitions[0]!], ...(lastRoundFindsIt ? {} : { appearances: [appearance(1)] }) }, home.accountId, personFixedAt);
     const addressedFinding = buildReviewCommentFixture({
         id: 'addressed-finding', reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: 'b'.repeat(64), reviewTriageStatus: 'accept',
         appearances: [{ roundOrdinal: 1, reviewerId: 'step-1-reviewer-1', runId: 'reviewer-run-first' }],
         finding: { id: 'tax', title: 'Missing tax on export', summary: 'The export omitted tax.', severity: 'high', category: 'correctness' },
     });
     homes.answer(home.serverId, 'GET /v1/reviews/comments', { select: () => ({ body: { cursor: null,
-        items: (roundCount === 1 ? [currentFinding] : [currentFinding, addressedFinding]).map(storePlainReviewCommentFixture),
+        items: (roundCount === 1 || personFixedAt !== undefined ? [currentFinding] : [currentFinding, addressedFinding]).map(storePlainReviewCommentFixture),
     } }) });
     const dismissFindingFromAnotherDevice = async () => {
         currentFinding = { ...currentFinding, state: 'dismissed', reviewTriageStatus: 'reject', serverRevision: currentFinding.serverRevision + 1 };
@@ -1071,6 +1329,7 @@ async function openImproveReview(id: string, runs: Readonly<Record<string, Impro
     const computer = createMachineFixture({ id: machineId, active: computerOnline, activeAt: Date.now(), presenceProtocolVersion: 1 });
     const machine = createPlainMachineRowFixture({ id: machineId, accountId: home.accountId, machine: computer });
     homes.answer(home.serverId, `GET /v1/machines/${machineId}`, { body: { machine } });
+    homes.answer(home.serverId, `POST ${SESSION_RECORD_HISTORY_PATH_V1}`, initialHistory ?? { body: { sessions: [], nextCursor: null } });
     homes.answer(home.serverId, 'GET /v1/machines', { body: [machine] });
     homes.answer(home.serverId, 'GET /v1/machines?includeRevoked=true', { body: [machine] });
     await publishMachineInventoryForTest({ serverId: home.serverId, accountId: home.accountId }, [computer]);
@@ -1110,6 +1369,8 @@ async function openImproveReview(id: string, runs: Readonly<Record<string, Impro
             return link && Boolean(link.props['aria-disabled'] ?? link.props.accessibilityState?.disabled ?? link.props.disabled);
         },
         close: async () => {
+            // An open window belongs to this page, not to the next test.
+            await act(async () => { Modal.hideAll(); });
             await screen.unmount();
             storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
         } };
@@ -1237,11 +1498,103 @@ it('lets a colleague hand over without claiming anything about a fix they may no
     } finally { await page.close(); }
 });
 
+const NOTHING_CONFIRMED = { kind: 'decision', value: 'nothing_confirmed' };
+/** The Run page of the same Run, beside the Review page's own sentence. */
+async function openRunPageOf(page: Awaited<ReturnType<typeof openImproveReview>>, reviewId: string) {
+    homes.answer(page.scope.serverId, 'POST /v1/reviews/list', { select: input => ({ body: { cursor: null,
+        items: (input as { workflowRunId?: string }).workflowRunId !== IMPROVE_RUN ? [] : [{ reviewId, projectSourceId: null, workflowId: null, workflowRunId: IMPROVE_RUN,
+            subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+            counts: { total: 1, needsDecision: 0 }, needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }] } }) });
+    navigator.params = { runId: IMPROVE_RUN, serverId: page.scope.serverId };
+    const { WorkflowRunScreen } = await import('@/components/workflows/screens/WorkflowRunScreen');
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    return renderScreenWithHappierUi(<AppPaneProvider><ModalProvider><WorkflowRunScreen /></ModalProvider></AppPaneProvider>);
+}
+
+it.each([
+    { order: 'before', personFixedAt: 5, foundAgain: true },
+    { order: 'after', personFixedAt: 20, foundAgain: false },
+])('says what was found again when the person marked it fixed $order the last round', async ({ order, personFixedAt, foundAgain }) => {
+    const sentence = t('reviewImprove.fixedFoundAgain', { count: 1 });
+    expect(sentence).not.toBe('reviewImprove.fixedFoundAgain');
+    const id = `person-fixed-${order}`;
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'succeeded', outcome: NOTHING_CONFIRMED } },
+        'starter', [], true, 2, undefined, undefined, undefined, personFixedAt);
+    try {
+        await page.says(foundAgain ? sentence : t('reviewImprove.nothingConfirmed'));
+        await page.says(t('reviewWalkthrough.detail.stillThere'));
+        expect(page.screen.getTextContent()).not.toContain(foundAgain ? t('reviewImprove.nothingConfirmed') : sentence);
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:reopen-primary') !== null).toBe(foundAgain));
+        const runPage = await openRunPageOf(page, id);
+        try {
+            await waitForHomeGovernance(() => expect(runPage.getTextContent()).toContain(foundAgain ? sentence : t('reviewImprove.nothingConfirmed')));
+            expect(runPage.getTextContent()).not.toContain(foundAgain ? t('reviewImprove.nothingConfirmed') : sentence);
+        } finally { await runPage.unmount(); }
+        if (!foundAgain) return;
+        homes.answer(page.scope.serverId, 'POST /v1/reviews/comments/mutations/prepare', { status: 409, body: { error: 'review_comment_conflict' } });
+        await page.screen.pressByTestIdAsync('review-detail:reopen-primary');
+        await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/reviews/comments/mutations/prepare')
+            .some(request => JSON.stringify(request.input).includes('"toState":"open"'))).toBe(true));
+    } finally { await page.close(); }
+});
+
+it.each([
+    { case: 'found again by the last round', personFixedAt: 5, lastRoundFindsIt: true, fixed: false, stillThere: true },
+    { case: 'fixed after the last round', personFixedAt: 20, lastRoundFindsIt: true, fixed: true, stillThere: true },
+    { case: 'not mentioned by the last round', personFixedAt: 5, lastRoundFindsIt: false, fixed: true, stillThere: false },
+])('shows on its row what a finding marked fixed is now: $case', async ({ personFixedAt, lastRoundFindsIt, fixed, stillThere }) => {
+    const id = `fixed-row-${personFixedAt}-${lastRoundFindsIt}`;
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'succeeded', outcome: NOTHING_CONFIRMED } },
+        'starter', [], true, 2, undefined, undefined, undefined, personFixedAt, lastRoundFindsIt);
+    const said = (testID: string) => collectNodeText(page.screen.findHostByTestId(testID)!).join('');
+    try {
+        const decision = 'review-finding-decision:open-finding';
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId(decision)).not.toBeNull());
+        expect(said(decision)).toBe(fixed ? t('reviewWalkthrough.detail.fixed') : t('session.reviewFindings.status.accept'));
+        expect(page.screen.getTextContent().includes(t('reviewWalkthrough.detail.stillThere'))).toBe(stillThere);
+        expect(page.screen.getTextContent().includes(t('reviewImprove.fixedFoundAgain', { count: 1 }))).toBe(!fixed);
+        if (fixed) return;
+        // Opened, it still can be opened again, and its history keeps that it was marked fixed.
+        await page.screen.pressByTestIdAsync('review-finding-toggle:open-finding');
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-finding-reopen:open-finding')).not.toBeNull());
+        const history = 'review-finding-decision-history:open-finding';
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId(history)).not.toBeNull());
+        expect(page.screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.findingFixed'));
+        await page.screen.pressByTestIdAsync(history);
+        await waitForHomeGovernance(() => expect(page.screen.getTextContent()).toContain(t('reviewWalkthrough.detail.findingFixed')));
+    } finally { await page.close(); }
+});
+
+it('says on the Run page what its Review says when the rounds are used up', async () => {
+    const page = await openImproveReview('limit-on-run', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } });
+    const sentence = t('reviewImprove.openAfterRounds', { count: 1, rounds: 1 });
+    try {
+        await page.says(sentence);
+        const runPage = await openRunPageOf(page, 'limit-on-run');
+        try {
+            await waitForHomeGovernance(() => expect(runPage.getTextContent()).toContain(sentence));
+            expect(runPage.getTextContent()).not.toContain(t('reviewWalkthrough.detail.glanceAllDecided'));
+        } finally { await runPage.unmount(); }
+    } finally { await page.close(); }
+});
+
 it('offers a different worker when the original Improve computer is offline', async () => {
     const page = await openImproveReview('offline-improve', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], false);
     try {
         await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
         expect(page.screen.findHostByTestId('review-detail:another-round')).toBeNull();
+        navigator.push.mockClear();
+        await page.screen.pressByTestIdAsync('review-detail:improve-hand-over');
+        await page.says(t('reviewImprove.giveOffline'));
+        await page.screen.pressByTestIdAsync('review-handover.give');
+        await waitForHomeGovernance(() => expect(navigator.push).toHaveBeenCalledWith({
+            pathname: '/new', params: expect.objectContaining({ draftServerId: page.scope.serverId }),
+        }));
+        const navigation = navigator.push.mock.calls.find(([target]) => target.pathname === '/new')?.[0];
+        const draft = readNewSessionDraftFromRepository({ scope: page.scope, draftId: navigation.params.draftId });
+        expect(draft).toMatchObject({ selectedPath: '/repo', input: expect.stringContaining('Totals round twice') });
+        expect(draft?.selectedMachineId).not.toBe('improve-machine');
     } finally { await page.close(); }
 });
 
@@ -1269,43 +1622,467 @@ it('keeps continuation and dismissal off an earlier round', async () => {
     const page = await openImproveReview('limit-earlier-round', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 3);
     try {
         await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:leave-open')).not.toBeNull());
-        await page.screen.pressByTestIdAsync('review-detail:round:1');
+        await chooseReviewRound(page.screen, 1);
         expect(page.screen.findHostByTestId('review-detail:limit')).toBeNull();
         expect(page.screen.findHostByTestId('review-detail:leave-open')).toBeNull();
         expect(page.screen.findHostByTestId('review-detail:another-round')).toBeNull();
-        await page.screen.pressByTestIdAsync('review-detail:round:3');
+        await chooseReviewRound(page.screen, 3);
         await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:leave-open')).not.toBeNull());
     } finally { await page.close(); }
 });
 
-it('carries only findings left open after the latest full recheck into handover', async () => {
-    const page = await openImproveReview('limit-handover-findings', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 3);
+it('stays in the round a person chose when the page is opened again at its address', async () => {
+    const page = await openImproveReview('chosen-round', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 3);
+    const roundOf = (screen: typeof page.screen) => screen.findByType(ReviewRoundPicker).props.selectedRound;
+    try {
+        // An address without a round follows the newest.
+        await waitForHomeGovernance(() => expect(roundOf(page.screen)).toBe(3));
+        await chooseReviewRound(page.screen, 1);
+        const reopened = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(reopened.findHostByTestId('review-detail:rounds')).not.toBeNull());
+            expect(roundOf(reopened)).toBe(1);
+        } finally { await reopened.unmount(); }
+    } finally { await page.close(); }
+});
+
+it('names the listed Agent that worked on it in the ways on, without its Session being open', async () => {
+    const page = await openImproveReview('listed-worker', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 1,
+        undefined, undefined, 'worker-session');
+    try {
+        await page.says(t('reviewImprove.takeOverLine', { name: 'Claude' }));
+        await page.says(t('reviewImprove.anotherRoundLine', { name: 'Claude', count: 1 }));
+        expect(storage.getState().sessions['worker-session']).toBeUndefined();
+    } finally { await page.close(); }
+});
+
+it('hands over the open findings, the checks by reviewer name and what was already tried', async () => {
+    const page = await openImproveReview('limit-handover-findings', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter',
+        [{ reviewerId: 'step-1-reviewer-1', agentId: 'happier.agent.codex/codex', outcome: 'completed' }], true, 3);
     navigator.push.mockClear();
     try {
         await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
         await page.screen.pressByTestIdAsync('review-detail:improve-hand-over');
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-handover.give')).not.toBeNull());
+        expect(page.screen.findHostByTestId('review-handover.message')?.props.value).toContain('Totals round twice');
+        expect(page.screen.findHostByTestId('review-handover.message')?.props.value).toContain('Check the totals.');
+        await act(async () => page.screen.findHostByTestId('review-handover.message')?.props.onChangeText('Check the subtotal before rounding.'));
+        // This Review names no folder. Double confirmation must still create one draft.
+        await act(async () => {
+            page.screen.pressByTestId('review-handover.give');
+            page.screen.pressByTestId('review-handover.give');
+        });
         await waitForHomeGovernance(() => expect(navigator.push).toHaveBeenCalledWith(
             expect.objectContaining({ pathname: '/new' }),
         ));
         const target = navigator.push.mock.calls.find(([navigation]) => navigation.pathname === '/new')?.[0];
         const draft = readNewSessionDraftFromRepository({ scope: page.scope, draftId: target.params.draftId });
         expect(draft?.input).toContain('Totals round twice');
-        expect(draft?.input).not.toContain('Missing tax on export');
+        expect(draft?.input).toContain('Check the subtotal before rounding.');
+        expect(draft?.input).not.toContain('Check the totals.');
+        expect(draft?.input).toContain('- Codex: completed');
+        expect(draft?.input).not.toContain('step-1-reviewer-1');
+        const [before = '', open = ''] = draft?.input?.split('Open findings:') ?? [];
+        // A finding that is gone is part of what was tried, never of what is open.
+        expect(open).toContain('Totals round twice');
+        expect(open).not.toContain('Missing tax on export');
+        expect(before.split('Tried so far:\n')[1]?.trim().split('\n')).toEqual([
+            `- After round 1, Claude marked as fixed: Totals round twice (commit ${'c'.repeat(40)}). Rounds once, at the end.`,
+            expect.stringMatching(/^- Round 2, no longer found: .*Missing tax on export/u),
+            '- Round 3, found again: Totals round twice',
+        ]);
+        expect(navigator.push.mock.calls.filter(([navigation]) => navigation.pathname === '/new')).toHaveLength(1);
     } finally { await page.close(); }
 });
 
-it('opens one editable handover when pressed twice while the draft is loading', async () => {
+it('keeps the window closed when the selected round changes during the evidence read', async () => {
+    const id = 'handover-changed-round';
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 3);
+    const reading = createDeferred<void>();
+    const response = createDeferred<void>();
+    try {
+        await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
+        homes.answer(page.scope.serverId, 'GET /v1/reviews/comments', { select: () => {
+            reading.resolve();
+            return { body: { items: [], cursor: null }, respondAfter: response.promise };
+        } });
+        const waysOn: readonly ReviewWayOn[] = page.screen.findByType(ReviewLimitReached).props.waysOn;
+        const give = waysOn.find(way => way.testID === 'review-detail:improve-hand-over')?.onPress;
+        expect(give).toBeDefined();
+        let opening: unknown;
+        act(() => { opening = give?.(); });
+        await reading.promise;
+        await chooseReviewRound(page.screen, 1);
+        await act(async () => {
+            response.resolve();
+            await opening;
+        });
+        expect(page.screen.findHostByTestId('review-handover.give')).toBeNull();
+    } finally {
+        response.resolve();
+        await page.close();
+    }
+});
+
+it('asks once who should go on when pressed twice while the work is read', async () => {
     const page = await openImproveReview('double-handover', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } });
     navigator.push.mockClear();
     try {
         await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
-        await Promise.all([
-            page.screen.pressByTestIdAsync('review-detail:improve-hand-over'),
-            page.screen.pressByTestIdAsync('review-detail:improve-hand-over'),
-        ]);
+        await act(async () => {
+            page.screen.pressByTestId('review-detail:improve-hand-over');
+            page.screen.pressByTestId('review-detail:improve-hand-over');
+        });
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-handover.give')).not.toBeNull());
+        expect(page.screen.getTextContent().split(t('reviewImprove.giveTitle'))).toHaveLength(2);
+        expect(navigator.push).not.toHaveBeenCalled();
+    } finally { await page.close(); }
+});
+
+it('routes the menu to the holder and stops a confirmation opened before the holder arrived', async () => {
+    const page = await openImproveReview('given-away', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } });
+    navigator.push.mockClear();
+    try {
+        await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
+        await page.screen.pressByTestIdAsync('review-detail:improve-hand-over');
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-handover.give')).not.toBeNull());
+        const associationKey = deriveSessionRecordAssociationKeyV1({ accountId: page.scope.accountId, record: reviewHandoverRecord('given-away', 1) });
+        await waitForHomeGovernance(() => expect(homes.requestsFor(SESSION_RECORD_HISTORY_PATH_V1).length).toBeGreaterThan(0));
+        await act(async () => { publishSessionRecordHistoryChange(page.scope.serverId, page.scope.accountId,
+            { kind: 'created', associationKey, sessionId: 'goes-on', createdAt: 2 }, 'socket'); });
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:handed-over')).not.toBeNull());
+        for (const testID of ['review-detail:improve-hand-over', 'review-detail:another-round', 'review-detail:leave-open']) {
+            expect(page.screen.findHostByTestId(testID)).toBeNull();
+        }
+        await page.screen.pressByTestIdAsync('review-handover.give');
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-handover.give')).toBeNull());
+        expect(navigator.push).not.toHaveBeenCalled();
+        await page.screen.pressByTestIdAsync('review-detail:more.trigger');
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:hand-over')).not.toBeNull());
+        await page.screen.pressByTestIdAsync('review-detail:hand-over');
         await waitForHomeGovernance(() => expect(navigator.push).toHaveBeenCalledWith(
-            expect.objectContaining({ pathname: '/new' }),
+            expect.stringContaining('/session/goes-on'),
         ));
-        expect(navigator.push.mock.calls.filter(([target]) => target.pathname === '/new')).toHaveLength(1);
+        expect(navigator.push.mock.calls).toHaveLength(1);
+        // It was stopped and deleted: nobody has it any more.
+        await act(async () => { publishSessionRecordHistoryChange(page.scope.serverId, page.scope.accountId, { kind: 'deleted', sessionId: 'goes-on' }, 'socket'); });
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:improve-hand-over')).not.toBeNull());
+    } finally { await page.close(); }
+});
+
+it('holds the composer menu while history loads and retries that same history on failure', async () => {
+    const historyRead = createDeferred<void>();
+    const page = await openImproveReview('retry-handover-history', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } },
+        'starter', [], true, 1, undefined, { respondAfter: historyRead.promise, status: 503 });
+    navigator.push.mockClear();
+    try {
+        await waitForHomeGovernance(() => expect(homes.requestsFor(SESSION_RECORD_HISTORY_PATH_V1)).toHaveLength(1));
+        await page.screen.pressByTestIdAsync('review-detail:more.trigger');
+        await waitForHomeGovernance(() => {
+            const item = page.screen.findHostByTestId('review-detail:hand-over');
+            expect(item?.props['aria-disabled'] ?? item?.props.accessibilityState?.disabled ?? item?.props.disabled).toBe(true);
+        });
+        expect(page.screen.findHostByTestId('review-detail:improve-hand-over')).toBeNull();
+
+        await act(async () => historyRead.resolve());
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:handover-history:retry')).not.toBeNull());
+        homes.answer(page.scope.serverId, `POST ${SESSION_RECORD_HISTORY_PATH_V1}`, { body: { sessions: [], nextCursor: null } });
+        await page.screen.pressByTestIdAsync('review-detail:hand-over');
+        await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
+        expect(navigator.push).not.toHaveBeenCalled();
+        expect(homes.requestsFor(SESSION_RECORD_HISTORY_PATH_V1)).toHaveLength(2);
+    } finally {
+        historyRead.resolve();
+        await page.close();
+    }
+});
+
+it.each(['Can edit', 'Can comment'] as const)('carries exactly the round 2 findings chosen with %s into the existing publication form and excludes a finding published meanwhile', async access => {
+    const { createTodoItemV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
+    const { ReviewDetailView } = await import('./ReviewDetailView');
+    const { ReviewPublicationSheet, Tabs } = await import('@happier-dev/plugin-ui/components');
+    const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
+    const { createHostApiStub, createSurfaceContext } = await import('../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
+    const { ReviewRequestChangesPanel } = await import('./ReviewRequestChangesPanel');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { readTriageResourceSubPathV1, TriageDetailSurfaceInputV1Schema } = await import('@happier-dev/triage-protocol/v1');
+    const { TriageDetailPanelNavigationProvider, TriageReviewPublicationStep, useTriageReviewPublicationFormV1,
+        useTriageReviewPublicationActionV1, useTriageReviewPublicationOpenV1 } = await import('@happier-dev/triage-sources/ui');
+    const { readTriageReviewPublicationLaunch } = await import('@happier-dev/plugins-triage/happier-plugin-ui/triage-list-page-native');
+    const id = access === 'Can edit' ? 'pull-request-correction-review' : 'pull-request-correction-shared-review';
+    const pullRequestUrl = 'https://forge.example/acme/repo/pull/42';
+    const sender = access === 'Can edit' ? 'correction-pr-sender' : 'correction-pr-commenter';
+    const task = { ownerAccountId: 'task-owner', taskId: 'linked-pr-task' };
+    const home = await addReviewHome(id, sender, 'Pull request correction review', true, Promise.resolve(), undefined, undefined, undefined, false,
+        { requestedBy: { actorKind: 'person', accountId: 'forge-author' }, findings: 3, roundCount: 2, subjectKind: 'pull_request',
+            ...(access === 'Can comment' ? { sharedBy: 'review-owner' } : {}) });
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    homes.answer(home.serverId, 'GET /v1/features', { body: features });
+    homes.answer(home.serverId, 'GET /v1/features/authenticated', { body: features });
+    const appearance = (roundOrdinal: number) => ({ roundOrdinal, reviewerId: 'reviewer', runId: `reviewer-run-${roundOrdinal}` });
+    const finding = (index: number) => buildReviewCommentFixture({
+        id: `pr-correction-finding-${index}`, reviewId: id, accountId: sender,
+        ...(index === 0 ? {} : { roundOrdinal: index }),
+        appearances: index === 1 ? [appearance(1), appearance(2)] : [appearance(2)],
+        findingIdentity: (index + 10).toString(16).padStart(64, '0'),
+        author: { kind: 'workflow', runId: 'review-workflow' }, reviewTriageStatus: 'accept', body: 'Correction',
+        finding: { id: `pr-finding-${index}`, title: `PR Finding ${index}`, summary: `PR correction detail [${index}]`,
+            severity: 'high', category: 'correctness', filePath: `src/pr-file-${index}.ts` },
+    });
+    const findings = [finding(0), finding(1), finding(2)];
+    homes.answer(home.serverId, 'GET /v1/reviews/comments', { body: { items: findings.map(storePlainReviewCommentFixture), cursor: null } });
+    homes.answer(home.serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    homes.answer(home.serverId, `GET /v1/tasks/${task.ownerAccountId}/${task.taskId}`, { body: {
+        ...task, version: 1, access: 'edit', encryptionMode: 'plain', encryptedDataKey: null, ownerDisplayName: 'Task Owner',
+        content: { t: 'plain', v: { ...createTodoItemV1({ id: task.taskId, title: 'Linked PR Task', owner: 'task-responsible' }, 1),
+            results: [{ artifactId: id, bodyVersion: 1 }], handoff: {
+                prRef: { url: pullRequestUrl }, kind: 'leave_in_review', taskId: task.taskId,
+                attempt: { sessionId: 'worker-session' },
+            } } },
+    } });
+    const projection = createPluginUiResourceProjection(true, 'app', 'destination');
+    const launches: unknown[] = [];
+    const launchPaths: Array<string | undefined> = [];
+    // The test stands in for mounting the native destination, after resource routing has resolved it.
+    const navigation: PluginSurfaceDestinationNavigationBinding = {
+        targetKind: 'app',
+        projection,
+        openSurface: request => {
+            launches.push(request.input);
+            launchPaths.push(request.subPath);
+            return { ok: true };
+        },
+        registerOwner: () => () => {},
+    };
+    await prepareSessionDraftPersistenceStorage();
+    const previous = storage.getState();
+    storage.setState({ profileScope: { serverId: home.serverId, accountId: home.accountId },
+        settings: { ...previous.settings, scmResourceOpenLocation: 'happier' } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const connection = await restoreServerAccountForTest({
+        serverUrl: home.serverUrl, accountId: home.accountId, credentials: { token: home.token },
+        request: createSessionReadBatchFetchBoundary(homes.request),
+    });
+    storage.setState(state => ({ settings: { ...state.settings, scmResourceOpenLocation: 'happier' } }));
+    const url = new URL(reviewViewRoute(id, { serverId: home.serverId, task, roundOrdinal: 2 }), 'https://app.test');
+    navigator.params = { id, ...Object.fromEntries(url.searchParams) };
+    const screen = await renderScreenWithHappierUi(
+        <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
+            <ModalProvider><ReviewDetailRoute /></ModalProvider>
+        </PluginSurfaceDestinationNavigationBindingProvider>,
+    );
+    try {
+        await waitForHomeGovernance(() => expect(screen.findAllByType(ReviewDetailView)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-findings:select-mode')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-findings:select-mode');
+        await screen.pressByTestIdAsync(`review-findings:select:${findings[0]!.id}`);
+        await screen.pressByTestIdAsync(`review-findings:select:${findings[1]!.id}`);
+        // The one bar decides the chosen findings, which only Can edit may.
+        expect(screen.findHostByTestId('review-detail:bulk:accept') !== null).toBe(access === 'Can edit');
+        const menu = screen.findByType(ReviewDetailView).props.menu;
+        const requestChanges = menu.find((action: { testID?: string }) => action.testID === 'review-detail:request-changes');
+        expect(requestChanges).toBeDefined();
+        await act(async () => { await requestChanges.onSelect(); });
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:task-correction:pull-request')).not.toBeNull());
+        expect(screen.findByType(ReviewRequestChangesPanel).props.lifetime.isCurrent()).toBe(true);
+        const openPullRequest = screen.findAllByType(RoundButton).find(button => button.props.testID === 'review-detail:task-correction:pull-request');
+        if (!openPullRequest) throw new Error('Pull request button required');
+        await act(async () => { openPullRequest.props.onPress(); });
+        await waitForHomeGovernance(() => expect(launches).toHaveLength(1));
+        const launch = launches[0];
+        const intent = readTriageReviewPublicationLaunch(launch);
+        if (!intent) throw new Error('Review publication launch required');
+        expect(readTriageResourceSubPathV1(launchPaths[0])).toEqual(intent.resource);
+        const oldLaunch = { resource: { kind: 'pullRequest', url: pullRequestUrl,
+            publishReview: { reviewId: id, commentIds: [findings[0]!.id, findings[1]!.id] } } };
+        expect(launch).toMatchObject(oldLaunch);
+        expect.soft(launch).toMatchObject({ reviewPublication: { roundOrdinal: 2, verdict: 'requestChanges' } });
+        expect(readTriageReviewPublicationLaunch({
+            ...oldLaunch, reviewPublication: { roundOrdinal: 'unknown', verdict: 'future', extra: true },
+        })).toEqual(readTriageReviewPublicationLaunch(oldLaunch));
+
+        const source = { pluginId: 'test.forge', localId: 'forge' };
+        const head = 'a'.repeat(40);
+        const currentObservation = {
+            entryRef: { source, kindId: 'pull-request', collisionScope: 'forge:acme/repo', entryId: '42' },
+            observedAtMs: 1,
+            locator: { v: 1, webUrl: intent.resource.url, displayPath: 'acme/repo#42' },
+            snapshot: { v: 1, title: 'Pull request under review', scopeLabel: 'acme/repo',
+                state: { presentation: 'active', nativeLabel: 'Open' }, facts: [],
+                reviewRevision: { baseSha: 'b'.repeat(40), headSha: head, nativeRevision: head } },
+            viewer: { involvement: [] },
+        };
+        const context = createSurfaceContext();
+        const hostApi = createHostApiStub(context);
+        const showForm = (currentReview: string, published?: string, roundOrdinal = 2) => {
+            const detail = TriageDetailSurfaceInputV1Schema.safeParse({
+                v: 1, observation: currentObservation,
+                instance: { v: 1, instance: { source, sourceInstanceId: '9d2a6b1e-6c1a-4b7d-9f31-1d4a6c8b2e70' },
+                    binding: { purpose: 'forge', account: { service: source, accountId: 'forge-account' } },
+                    localInstanceKey: 'forge.example', configuration: { v: 1, token: 'forge-test' } },
+                linkedSessions: [], admittedReview: { reviewId: currentReview, roundOrdinal },
+            });
+            if (!detail.success) throw new Error(JSON.stringify(detail.error.issues));
+            const input = detail.data;
+            const proposals = { status: 'ready' as const, proposals: findings.map(finding => ({
+                ...finding,
+                body: 'Correction',
+                snapshot: { kind: 'none' as const, capturedAt: 1 },
+                ...(published === finding.id ? { published: true as const } : {}),
+            })) };
+            function PublicationForm() {
+                const [open, onOpenChange] = useTriageReviewPublicationOpenV1(true);
+                const form = useTriageReviewPublicationFormV1({
+                    input, open, onOpenChange, verdictRequired: false, proposals,
+                    buildInput: (_input, content) => ({ commentIds: content.proposals.map(proposal => proposal.id) }),
+                });
+                const action = useTriageReviewPublicationActionV1({ forgeName: 'Forge', readAnswer: () => null });
+                return <TriageReviewPublicationStep form={form} action={action} forgeName="Forge"
+                    submit={{ unavailable: <></> }} testID="review-publication-from-review" />;
+            }
+            return <PluginUiProvider hostApi={hostApi} context={context}><TriageDetailPanelNavigationProvider navigation={{ panels: ['overview'], select() {},
+                publication: { ...intent.publication, onOpenChange() {} } }}>
+                <Tabs value="actions" onValueChange={() => {}} ariaLabel="Pull request" tabList="host">
+                    <Tabs.Item value="actions" title="Actions"><PublicationForm /></Tabs.Item>
+                </Tabs>
+            </TriageDetailPanelNavigationProvider></PluginUiProvider>;
+        };
+        const formScreen = await renderScreenWithHappierUi(showForm(id));
+        try {
+            expect.soft(formScreen.findByType(ReviewPublicationSheet).props.verdict.value).toBe('requestChanges');
+            await act(async () => { formScreen.findByType(ReviewPublicationSheet).props.verdict.onChange('comment'); });
+            expect(formScreen.findByType(ReviewPublicationSheet).props.verdict.value).toBe('comment');
+            expect.soft(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([findings[0]!.id, findings[1]!.id]);
+            expect(formScreen.findByType(ReviewPublicationSheet).props.proposals.map((proposal: { id: string }) => proposal.id))
+                .toEqual(findings.map(finding => finding.id));
+            await formScreen.update(showForm(id, findings[0]!.id));
+            expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([findings[1]!.id]);
+            await act(async () => { formScreen.findByType(ReviewPublicationSheet).props.verdict.onChange('none'); });
+            expect(formScreen.findByType(ReviewPublicationSheet).props.blocked).toBeNull();
+            await formScreen.update(showForm(id, undefined, 3));
+            expect(formScreen.findByType(ReviewPublicationSheet).props.blocked).toBe('reviewReplaced');
+            expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([]);
+            expect(formScreen.findByType(ReviewPublicationSheet).props.proposals.map((proposal: { id: string }) => proposal.id))
+                .toEqual(findings.map(finding => finding.id));
+            await formScreen.update(showForm('newer-review'));
+            expect(formScreen.findByType(ReviewPublicationSheet).props.blocked).toBe('reviewReplaced');
+            expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([]);
+        } finally {
+            await formScreen.unmount();
+        }
+    } finally {
+        await screen.unmount();
+        await discardSessionDraftPersistenceWrites();
+        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts, settings: previous.settings });
+        await connection.dispose();
+    }
+});
+
+/**
+ * The Home's side of a Give, as its route answers it: one stored handover, read back by each reader through the
+ * Home's own projection, so only the recipient is given the note.
+ */
+function answerReviewHandover(serverId: string, reviewId: string, reader: string, options: Readonly<{ refuse?: string; stored?: { recipient: string; handover: ReviewHandoverStoredV1 } }> = {}) {
+    const home = { refuse: options.refuse, stored: options.stored ?? null };
+    const factFor = (readerAccountId: string) => projectReviewHandoverFactV1({ handoverRecipientAccountId: home.stored?.recipient ?? null,
+        handover: home.stored?.handover, readerAccountId });
+    homes.answer(serverId, '/v1/user/search', { body: { users: ['sam', 'ada'].map(id => ({ id, firstName: id === 'sam' ? 'Sam' : 'Ada', lastName: null,
+        avatar: null, username: id, bio: null, status: 'friend', publicKey: null })), nextCursor: null } });
+    homes.answer(serverId, 'POST /v1/session-access/principals/resolve', { select: input => ({ body: { v: 1,
+        principals: (input as { subjects: { accountId: string }[] }).subjects.map(({ accountId }) => ({ kind: 'account', accountId,
+            username: accountId, firstName: accountId === 'sam' ? 'Sam' : 'Mira', lastName: null, avatarUrl: null })) } }) });
+    homes.answer(serverId, `POST ${detailPath}`, { select: () => {
+        const handover = factFor(reader);
+        return { body: {
+            review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
+                currentRoundOrdinal: 3, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 2, needsDecision: 0 }, ...(handover ? { handover } : {}) },
+            human: { reviewId, roundOrdinal: 3, requests: [], verdicts: [], needsYou: { reviewId, roundOrdinal: 3, reason: 'review_needs_you',
+                needsYou: handover?.recipientAccountId === reader, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false,
+                ...(handover?.recipientAccountId === reader ? { continuationRequested: true } : {}) } },
+        } };
+    } });
+    homes.answer(serverId, `POST /v1/reviews/${reviewId}/handover`, { select: input => {
+        const request = ReviewHandoverSetInputV1Schema.parse(input);
+        if (home.refuse) return { status: 403, body: { error: home.refuse } };
+        home.stored = request.recipientAccountId ? { recipient: request.recipientAccountId,
+            handover: { roundOrdinal: request.roundOrdinal ?? 3, giverAccountId: reader, note: request.note! } } : null;
+        return { body: ReviewHandoverSetResponseV1Schema.parse({ handover: factFor(request.recipientAccountId ?? reader) ?? null }) };
+    } });
+    return home;
+}
+
+it('gives a Review to a person with a message, says who has it, and takes it back', async () => {
+    const id = 'give-to-person';
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 3);
+    const home = answerReviewHandover(page.scope.serverId, id, page.scope.accountId);
+    const { screen } = page;
+    try {
+        await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
+        await screen.pressByTestIdAsync('review-detail:improve-hand-over');
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-handover.who:person:sam')).not.toBeNull());
+        await page.says(t('reviewImprove.givePersonLine'));
+        await screen.pressByTestIdAsync('review-handover.who:person:sam');
+        await page.says(t('reviewImprove.giveTo', { name: 'Sam' }));
+        await act(async () => screen.findHostByTestId('review-handover.message')?.props.onChangeText('Please look at the total.'));
+        await act(async () => { screen.pressByTestId('review-handover.give'); screen.pressByTestId('review-handover.give'); });
+
+        await page.says(t('reviewImprove.hasIt', { name: 'Sam' }));
+        await page.says(t('reviewImprove.personHasItLine', { name: 'Sam', rounds: 3, yours: true }));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-handover.give')).toBeNull());
+        for (const way of ['improve-hand-over', 'another-round', 'leave-open']) expect(screen.findHostByTestId(`review-detail:${way}`)).toBeNull();
+        expect(homes.requestsFor(`/v1/reviews/${id}/handover`).map(request => request.input)).toEqual([{ recipientAccountId: 'sam', roundOrdinal: 3,
+            note: { t: 'plain', v: { reviewId: id, roundOrdinal: 3, fromAccountId: page.scope.accountId, toAccountId: 'sam', message: 'Please look at the total.' } } }]);
+        expect(navigator.push).not.toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' }));
+
+        home.refuse = 'review_access_forbidden';
+        await screen.pressByTestIdAsync('review-detail:take-back');
+        await page.says(t('reviewImprove.giveNeedsEdit'));
+        home.refuse = undefined;
+        await screen.pressByTestIdAsync('review-detail:take-back');
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:improve-hand-over')).not.toBeNull());
+        expect(homes.requestsFor(`/v1/reviews/${id}/handover`).at(-1)?.input).toEqual({ recipientAccountId: null, roundOrdinal: 3 });
+        expect(screen.findHostByTestId('review-detail:handed-over')).toBeNull();
+    } finally { await page.close(); }
+});
+
+it('keeps the window and the message when the person can’t open the Review yet', async () => {
+    const id = 'give-without-access';
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 3);
+    answerReviewHandover(page.scope.serverId, id, page.scope.accountId, { refuse: 'review_handover_recipient_access_required' });
+    try {
+        await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
+        await page.screen.pressByTestIdAsync('review-detail:improve-hand-over');
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-handover.who:person:ada')).not.toBeNull());
+        await page.screen.pressByTestIdAsync('review-handover.who:person:ada');
+        await act(async () => page.screen.findHostByTestId('review-handover.message')?.props.onChangeText('Can you take this?'));
+        await page.screen.pressByTestIdAsync('review-handover.give');
+        await page.says(t('reviewImprove.giveNeedsAccess', { name: 'Ada' }));
+        expect(page.screen.findHostByTestId('review-handover.message')?.props.value).toBe('Can you take this?');
+        expect(page.screen.findHostByTestId('review-detail:handed-over')).toBeNull();
+    } finally { await page.close(); }
+});
+
+it('shows the person who was given it the message, what is still open and the ways on, and lets them hand it back', async () => {
+    const id = 'given-to-me';
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'colleague', [], true, 3);
+    const me = page.scope.accountId;
+    const home = answerReviewHandover(page.scope.serverId, id, me, { stored: { recipient: me, handover: { roundOrdinal: 3, giverAccountId: 'mira',
+        note: { t: 'plain', v: { reviewId: id, roundOrdinal: 3, fromAccountId: 'mira', toAccountId: me, message: 'The rounding is all that is left.' } } } } });
+    try {
+        await act(async () => refreshReviewDetail(page.scope, id));
+        await page.says(t('reviewImprove.isYours'));
+        await page.says(t('reviewImprove.gaveYou', { name: 'Mira' }));
+        await page.says(t('reviewImprove.gaveYouOpen', { count: 1 }));
+        await page.says('The rounding is all that is left.');
+        expect(page.screen.findHostByTestId('review-detail:improve-hand-over')).not.toBeNull();
+        expect(page.screen.findHostByTestId('review-detail:take-back')).toBeNull();
+
+        home.refuse = 'review_access_forbidden';
+        await page.screen.pressByTestIdAsync('review-detail:not-now');
+        await page.says(t('reviewImprove.giveNeedsEdit'));
+        home.refuse = undefined;
+        await page.screen.pressByTestIdAsync('review-detail:not-now');
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:handed-over')).toBeNull());
+        expect(homes.requestsFor(`/v1/reviews/${id}/handover`).at(-1)?.input).toEqual({ recipientAccountId: null, roundOrdinal: 3 });
     } finally { await page.close(); }
 });

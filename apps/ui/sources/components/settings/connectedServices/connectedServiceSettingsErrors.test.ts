@@ -37,6 +37,13 @@ describe('connected-service settings errors', () => {
       setPreferredLanguageFromSettings(null);
     }
   });
+  it('asks to start a sign-in again only where a sign-in failed', () => {
+    const error = { code: 'broker_operation_unavailable', status: 'unavailable' };
+    const again = t('connectedServices.errors.signInNotFinished');
+    expect(resolveConnectedServiceSettingsErrorMessage(error, { phase: 'signIn' })).toBe(again);
+    expect(resolveConnectedServiceSettingsErrorMessage(error, { phase: 'oauthCompletion' })).toBe(again);
+    expect(resolveConnectedServiceSettingsErrorMessage(error)).not.toBe(again);
+  });
   it('repairs missing account configuration without asking for a new sign-in', () => {
     expect(resolveConnectedAccountRepair('vercel_project_required')).toBe('configuration');
     expect(resolveConnectedAccountRepair('credential_unavailable')).toBeUndefined();
@@ -308,6 +315,11 @@ describe('connected-service settings errors', () => {
     ])('says the sign-in could not load for %s', (_case, error) => {
       expect(resolveConnectedServiceSettingsErrorMessage(error, load)).toBe(loadFailed);
       expect(resolveConnectedServiceSettingsErrorRecovery(error)).toBe('retry');
+    });
+
+    it('names the computer when the Home could not reach it while a sign-in loads', () => {
+      expect(resolveConnectedServiceSettingsErrorMessage({ code: 'target_unavailable' }, { phase: 'load', serviceName: 'Anthropic' }))
+        .toBe(t('connectedServices.errors.accountMachineUnavailable'));
     });
 
     it('keeps a typed computer, service or rejection reason', () => {

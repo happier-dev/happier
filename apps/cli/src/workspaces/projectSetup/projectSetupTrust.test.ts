@@ -6,7 +6,7 @@ import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, o
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, ProjectTrustMutationRequestV1Schema, ProjectWorkflowTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 
@@ -148,28 +148,34 @@ describe('approving-Account Project setup trust', () => {
         expect(post).not.toHaveBeenCalled();
     });
 
-    it('seals reviewed Workflow digests with the captured revision and denies agent refresh without a write', async () => {
-        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+    it.each(['plain', 'e2ee'] as const)('saves reviewed Workflow digests with the captured revision in %s Accounts', async mode => {
+        const material = mode === 'e2ee' ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } : null;
         const path = '.happier/workflows/private-build.yaml';
         const priorPath = '.happier/workflows/other.yaml';
         const previousDigest = 'a'.repeat(64);
         const reviewedDigest = 'b'.repeat(64);
         const prior = { project, digestsByPath: { [priorPath]: previousDigest } };
-        const priorContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        const priorContent = material ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'project_setup_trust', material, payload: prior, randomBytes: size => new Uint8Array(size).fill(8),
-        }) };
-        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: e2eeCurrentness(material) });
+        }) } : { t: 'plain', v: prior };
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: material ? e2eeCurrentness(material) : plainCurrentness });
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
             if (String(url).endsWith('/read')) {
                 expect(body).toEqual({ project, purpose: 'workflows' });
                 return { status: 200, data: { status: 'present', revision: 3, content: priorContent } };
             }
-            expect(body).toEqual({ project, purpose: 'workflows', expectedRevision: 3, content: { t: 'encrypted', c: expect.any(String) } });
-            expect(JSON.stringify(body)).not.toContain(path);
-            const content = (body as { content: { c: string } }).content;
-            expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material, ciphertext: content.c })?.value)
-                .toEqual({ project, digestsByPath: { [priorPath]: previousDigest, [path]: reviewedDigest } });
+            const mutation = ProjectWorkflowTrustMutationRequestV1Schema.parse(body);
+            expect(mutation).toMatchObject({ project, purpose: 'workflows', expectedRevision: 3 });
+            const expected = { project, digestsByPath: { [priorPath]: previousDigest, [path]: reviewedDigest } };
+            if (material) {
+                expect(JSON.stringify(body)).not.toContain(path);
+                const content = mutation.content;
+                if (content?.t !== 'encrypted') throw new Error('Expected Account ciphertext');
+                expect(openAccountScopedBlobCiphertext({ kind: 'project_setup_trust', material, ciphertext: content.c })?.value).toEqual(expected);
+            } else {
+                expect(mutation.content).toEqual({ t: 'plain', v: expected });
+            }
             return { status: 200, data: { status: 'updated', revision: 4, cursor: 9 } };
         });
         const client = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: material }, serverHttpBaseUrl: baseUrl });

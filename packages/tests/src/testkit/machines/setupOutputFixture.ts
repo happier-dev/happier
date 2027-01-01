@@ -1,3 +1,4 @@
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture } from '../../../../protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios, { AxiosHeaders } from 'axios';
 import { onTestFinished, vi } from 'vitest';
@@ -19,7 +20,6 @@ import {
 import {
   computeExternalActionRequestEnvelopeDigestV1,
   decodeExternalActionResolvedTargetV1,
-  verifyExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import {
   MachineSetupApplyInputV1Schema,

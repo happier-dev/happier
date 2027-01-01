@@ -17,7 +17,7 @@ import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/curr
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createEphemeralPluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveRunnerMcpServers } from './resolveRunnerMcpServers';
 import { resolveSessionMcpPreview } from '../preview/resolveSessionMcpPreview';
 import { probeMcpStdioServerTools } from '../servers/probeMcpStdioServerTools';
@@ -65,7 +65,7 @@ describe('plugin MCP registration → rules → launch → public service', () =
       rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'fixture-session', encryptionMode: 'plain' }), updateMetadata() {},
       enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: true }), getRuntimeLifetimeSignal: () => controller.signal },
       credentials, localWorkflow: true, accountSettings: settings, accountSettingsSnapshot: { source: 'network' as const, settings, settingsVersion: 1,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
         mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, catalog: off, revision: 1, diagnostics: [] } },
       machineId: 'fixture-machine', directory: root, agentId: 'claude', agentAcceptsUserMcp: true,
       pluginRuntimeRegistryLease: lease, includeHappierMcpServer: false as const, tmpDir: root,

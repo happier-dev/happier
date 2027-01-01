@@ -1,4 +1,8 @@
-import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
+import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { readComputeProviderSlotsInTx } from '@/app/sandboxes/homeComputeProviderStorage';
+import { withdrawTeamComputeStartPermissionsAfterCommit } from '@/app/sandboxes/teamComputeStartPermissions';
+
+import { projectTeamCredentialBrokerPersonSource } from './sourceResolution';
 import {
     brokerPermissionWithdrawalRowSelect, readStoredTeamCredentialBrokerPermission, removeTeamCredentialRecipientRowsInTx,
     type TeamCredentialBrokerWithdrawalRow,
@@ -157,6 +161,12 @@ export async function revokeTeamCredentialAudienceForMembershipsInTx(
     if (input.memberships.length === 0) return;
     const membershipIds = [...new Set(input.memberships.map(member => member.teamMembershipId))];
     const accountIds = [...new Set(input.memberships.map(member => member.accountId))];
+    if (readDeploymentCredentialCustody() === 'broker') {
+        const slots = await readComputeProviderSlotsInTx(tx, { kind: 'team', teamId: input.teamId });
+        if (slots.some(({ entry }) => entry?.broker && !entry.broker.withdrawn)) {
+            withdrawTeamComputeStartPermissionsAfterCommit(tx, { teamId: input.teamId, accountIds });
+        }
+    }
     const memberGrants: Array<{ teamMembershipId: string; resource: { id: string; displayName: string } }> = [];
     for (const ids of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         memberGrants.push(...await tx.teamCredentialMemberGrant.findMany({
@@ -412,7 +422,7 @@ export async function setTeamCredentialAudienceInTx(
         if (requestsDirect && currentSource.directExportFailure) {
             return { ok: false, error: currentSource.directExportFailure.code, message: currentSource.directExportFailure.message };
         }
-        hostedBroker = needsHostedSource && projectTeamCredentialBrokerAccountSource(currentSource) !== null;
+        hostedBroker = needsHostedSource && projectTeamCredentialBrokerPersonSource(currentSource) !== null;
     }
     const currentGroupGrants = await tx.teamCredentialGroupGrant.findMany({
         where: { resourceId: resource.id },

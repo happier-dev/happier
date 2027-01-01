@@ -20,7 +20,7 @@ import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approva
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { logger } from '@/ui/logger';
 import type { ActionSpec, ActionSpecSurfaceBindings, ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewResultV1AnswerSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionFollowSourceKeyPreparationResultV1Schema, SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1, projectSessionFollowSourceKeyPreparationAfterSetV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -216,7 +216,7 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
         && result.errorCode === SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1
         && readObjectValue(result.details, 'status') === 'waiting'
         && readObjectValue(result.details, 'edgeCommitted') === true) {
-        const source = SessionSpawnNewResultV1Schema.safeParse(readObjectValue(result.details, 'source'));
+        const source = SessionSpawnNewResultV1AnswerSchema.safeParse(readObjectValue(result.details, 'source'));
         const preparation = SessionFollowSourceKeyPreparationResultV1Schema.safeParse({
             kind: 'waiting', reason: readObjectValue(result.details, 'reason'),
         });
@@ -439,6 +439,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                 ? { kind: 'machine', machineId: targetMachineId } : undefined;
             let envelopeDefaultSessionId: string | undefined;
             let transportPluginCaller: Parameters<typeof dispatchActionFromRpc>[0]['transportPluginCaller'];
+            let reservedDiscussionParticipantLaunch: ActionExecutorContext['reservedDiscussionParticipantLaunch'];
             let transportInput = mappedRequest.input;
             if (readObjectValue(mappedRequest.input, 'kind') === 'targeted_action_rpc') {
                 const envelope = TargetedActionRpcRequestV1Schema.safeParse(mappedRequest.input);
@@ -447,6 +448,12 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                         typedActionId,
                         transportFailure(typedActionId, 'invalid_action_transport_input'),
                     );
+                }
+                if (envelope.data.reservedDiscussionParticipantLaunch) {
+                    if (typedActionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || context?.contentMode !== 'e2ee') {
+                        return unwrapActionResultForRpc(typedActionId, transportFailure(typedActionId, 'invalid_action_transport_input'));
+                    }
+                    reservedDiscussionParticipantLaunch = envelope.data.reservedDiscussionParticipantLaunch;
                 }
                 const target = envelope.data.target;
                 if (target.kind === 'session') {
@@ -526,6 +533,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     // The caller's invoking Session travels as transport context, never as Action input.
                     ...(envelopeDefaultSessionId ? { defaultSessionId: envelopeDefaultSessionId } : {}),
                     ...(externalActionTarget ? { externalActionTarget } : {}),
+                    ...(reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch } : {}),
                     ...(execution.signal ? { signal: execution.signal } : {}),
                     ...(context?.deadlineAtMs === undefined ? {} : { deadlineAtMs: context.deadlineAtMs }),
                     ...(context?.requestStartedAtMs === undefined ? {} : { requestStartedAtMs: context.requestStartedAtMs }),

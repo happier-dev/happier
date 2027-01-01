@@ -1,4 +1,6 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { Platform } from 'react-native';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { encodeBase64 } from '@/encryption/base64';
@@ -310,7 +312,7 @@ it.each([
         execute: (value) => { received = value; return relayFailure ? relayRefusal : result; },
         failure: value => value === relayRefusal ? relayRefusal : null });
     const machine = createAnsweredMachineFixture({ id: 'browser-action-machine', activeAt: Date.now(),
-        installationId: relay.machineProjection.installationId, installationPublicKey: relay.machineProjection.installationPublicKey,
+        installationId: relay.machineProjection.installationId, installationMlDsa65PublicKey: relay.machineProjection.installationMlDsa65PublicKey,
         access: { custodian: { accountId, displayName: 'Test Account' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Missing browser Account lifetime');
@@ -1151,7 +1153,17 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     const actualProvider = provider in manualProviderFixtures ? manualProviderFixtures[provider as ManualProvider] : null;
     const probe = actualProvider && 'probe' in actualProvider ? actualProvider.probe : null;
     const storesOnConnection = actualProvider && 'custody' in actualProvider;
-    if (typedBroker) nativeHttpHost.available = true;
+    if (typedBroker) {
+        nativeHttpHost.available = true;
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+        vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+        onTestFinished(() => {
+            vi.unstubAllGlobals();
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        });
+    }
     if (provider === 'Anthropic') nativeHttpHost.available = !browserAnthropic;
     const isVercel = provider === 'vercel';
     const needsConfiguration = requireAccountConfiguration || discoverVercel;
@@ -1204,10 +1216,15 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         { current: null, configuration: null };
     const { BrokerEntrySubmissionV1Schema, BrokerJobV1Schema, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1,
         computeBrokerEntryDigestV1, createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1,
-        createBrokerPressSigningInputV1, readBrokerEntryHeaderV1, verifyBrokerOwnerSignatureV1 } =
+        createBrokerPressSealContextV1, createBrokerPressSigningInputV1, readBrokerEntryHeaderV1, verifyBrokerOwnerSignatureV1 } =
         await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { BROKER_PERSON_JOB_ANSWER_KIND_V1 } = await import('@happier-dev/protocol/broker/brokerPermissionV1');
+    const { sealBrokerAnswerV1 } = await import('@happier-dev/protocol/broker/brokerOAuthV1');
     const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
     const { openXWingBoxV1WithPortableKem } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
+    const { ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, SignedPlainBrokerSigningNominationV1Schema,
+        verifyPlainBrokerSigningNominationV1 } = await import('@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1');
+    let nominatedKey: string | undefined;
     const brokerRecipient = typedBroker ? await (await import('@happier-dev/protocol/crypto/xWingDraft11'))
         .createXWingDraft11Recipient(new Uint8Array(32).fill(42)) : null;
     const enrolled: (ReturnType<typeof BrokerEntrySubmissionV1Schema.parse> & { digest: string })[] = [];
@@ -1253,6 +1270,15 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 recoveredCredentialRevision = patch.expectedCredentialRevision;
                 return Response.json({ success: true, credentialRevision: recoveredCredentialRevision, configurationRevision: null });
             }
+            if (brokerRecipient && request.pathname === ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1) {
+                expect(mode).toBe('plain');
+                expect(method).toBe('PUT');
+                const nomination = SignedPlainBrokerSigningNominationV1Schema.parse(await new Response(init?.body).json());
+                expect(nomination.statement).toMatchObject({ homeId, accountId, expectedPriorSigningPublicKey: null });
+                expect(await verifyPlainBrokerSigningNominationV1(nomination)).toBe(true);
+                nominatedKey = nomination.statement.signingPublicKey;
+                return new Response(null, { status: 204 });
+            }
             if (brokerRecipient && request.pathname === HOME_BROKER_ENTRIES_PATH_V1) {
                 const enrollment = BrokerEntrySubmissionV1Schema.parse(await new Response(init?.body).json());
                 const { entry, signature, sealedSecret } = enrollment;
@@ -1265,6 +1291,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 }
                 if (!sealedSecret) throw new Error('Missing sealed typed credential');
                 expect(entry).toMatchObject({ ref: { service }, authenticationModeId: modeId });
+                if (mode === 'plain') expect(entry.ownerSigningPublicKey).toBe(nominatedKey);
                 expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))).toBe(true);
                 const opened = await openXWingBoxV1WithPortableKem({ recipient: brokerRecipient, purpose: 'private-deployment-broker',
                     context: createBrokerEntrySealContextV1(readBrokerEntryHeaderV1(entry), sealedSecret.keyId),
@@ -1278,13 +1305,25 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 return Response.json({ ok: true, entryDigest: digest });
             }
             if (brokerRecipient && request.pathname === HOME_BROKER_JOBS_PATH_V1) {
-                const { press } = BrokerJobV1Schema.parse(await new Response(init?.body).json());
+                const { press, sealedInput } = BrokerJobV1Schema.parse(await new Response(init?.body).json());
                 const current = enrolled.at(-1);
                 if (!current) throw new Error('No typed entry to use');
                 expect(press.request.entries).toEqual([{ entryDigest: current.digest }]);
                 expect(await verifyBrokerOwnerSignatureV1(current.entry.ownerSigningPublicKey, press.signature,
-                    createBrokerPressSigningInputV1(press.request))).toBe(true);
-                return Response.json({ ok: true, result: { status: 'published' } });
+                    createBrokerPressSigningInputV1(press.request, sealedInput))).toBe(true);
+                if (!sealedInput) return Response.json({ ok: true, result: { status: 'published' } });
+                const opened = await openXWingBoxV1WithPortableKem({ recipient: brokerRecipient, purpose: 'private-deployment-broker',
+                    context: createBrokerPressSealContextV1(press.request, sealedInput.keyId),
+                    envelope: decodeBase64(sealedInput.ciphertext, 'base64url') });
+                if (!opened) throw new Error('Broker could not open the answer key');
+                try {
+                    const answerKey = decodeBase64(JSON.parse(new TextDecoder().decode(opened)), 'base64url');
+                    try {
+                        const sealedAnswer = sealBrokerAnswerV1(answerKey, press.request.operationId, BROKER_PERSON_JOB_ANSWER_KIND_V1,
+                            { status: 'sealed-publish' }, length => globalThis.crypto.getRandomValues(new Uint8Array(length)));
+                        return Response.json({ ok: true, result: { sealedAnswer } });
+                    } finally { answerKey.fill(0); }
+                } finally { opened.fill(0); }
             }
             if (probe && request.origin === probe.origin) {
                 expect(request.pathname).toBe(probe.path);
@@ -1572,8 +1611,11 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 const broker = createUiConnectedAccountBroker(fresh);
                 if (!kept || !broker) throw new Error('Could not reopen the saved Broker entry');
                 expect(kept.entryDigest).toBe(enrolled.at(-1)?.digest);
-                await expect(broker.press(kept, { actionId: formatQualifiedPluginActionId({ pluginId: service.pluginId,
-                    localId: 'post-publish' }), operationId: randomUUID(), input: {} })).resolves.toEqual({ status: 'published' });
+                const actionId = formatQualifiedPluginActionId({ pluginId: service.pluginId, localId: 'post-publish' });
+                await expect(broker.press(kept, { actionId, operationId: randomUUID(), input: {} }))
+                    .resolves.toEqual({ status: 'published' });
+                await expect(broker.press(kept, { actionId, operationId: randomUUID(), input: {}, sealResult: true }))
+                    .resolves.toEqual({ status: 'sealed-publish' });
                 return saved.current.ref;
             } finally { fresh.dispose(); }
         };

@@ -1,3 +1,8 @@
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { createServer as createHttpsServer } from 'node:https';
+import { readFile } from 'node:fs/promises';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type RequestListener, type Server } from 'node:http';
@@ -6,7 +11,7 @@ import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
 import { createNodeIrohHomeTunnelSession, IrohError } from '@happier-dev/iroh-native/node';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import { readStoredCredentialsForServerId, updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
+import { readStoredCredentialsForServerId, updateSettings, writeCredentialsTokenOnlyForServerId, writeDaemonState } from '@/persistence';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
 import { resolveServerHttpBaseUrl, resolveServerSocketIoTransports } from '@/api/client/serverHttpBaseUrl';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -146,7 +151,8 @@ function createNativeBoundary() {
 describe('runWithRunnerHomeTransport', () => {
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
     'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL',
-    'HAPPIER_HOME_CARRIER_POLICY', 'HAPPIER_IROH_RELAY_POLICY', 'HAPPIER_IROH_RELAY_URLS']);
+    'HAPPIER_HOME_CARRIER_POLICY', 'HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS', 'NO_PROXY', 'no_proxy',
+    'HAPPIER_IROH_RELAY_POLICY', 'HAPPIER_IROH_RELAY_URLS']);
   let homeDir: string;
   let boundary: ReturnType<typeof createNativeBoundary>;
 
@@ -156,7 +162,7 @@ describe('runWithRunnerHomeTransport', () => {
       HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
       HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
       HAPPIER_HOME_CARRIER_POLICY: 'automatic', HAPPIER_IROH_RELAY_POLICY: 'disabled',
-      HAPPIER_IROH_RELAY_URLS: undefined });
+      HAPPIER_IROH_RELAY_URLS: undefined, NO_PROXY: '127.0.0.1,nas.lan', no_proxy: '127.0.0.1,nas.lan' });
     reloadConfiguration();
     await seedTestServerProfile({ id: SERVER_ID, homeId: DESCRIPTOR.homeServerIdentityId,
       serverUrl: DESCRIPTOR.canonicalServerUrl });
@@ -185,6 +191,48 @@ describe('runWithRunnerHomeTransport', () => {
         [SERVER_ID]: { ...settings.servers![SERVER_ID], homeConnectionDescriptor: { ...DESCRIPTOR, canonicalServerUrl } } } }));
       reloadConfiguration();
     }
+    async function typeCommand(...args: string[]) {
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const output = captureStdoutJsonOutput();
+      const exitCode = process.exitCode;
+      try {
+        await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+        return output.json();
+      } finally {
+        process.exitCode = exitCode;
+        output.restore();
+      }
+    }
+
+    async function listenAsHttpsHome(identity: string, trusted: boolean, clientCa?: Buffer, slowFirstProbe = false) {
+      const fixture = await createEphemeralTlsServerFixture({ keys: 'P-384' });
+      const [key, cert, ca] = await Promise.all([readFile(fixture.privateKeyPath),
+        readFile(fixture.leafCertificatePath), readFile(fixture.caCertificatePath, 'utf8')]);
+      const roots = getCACertificates('default');
+      if (trusted) setDefaultCACertificates([...roots, ca]);
+      const requests: { path: string; signed: boolean }[] = [];
+      const server = createHttpsServer({ key, cert,
+        ...(clientCa ? { ca: clientCa, requestCert: true, rejectUnauthorized: true } : {}),
+      }, (request, response) => {
+        const path = new URL(request.url ?? '/', 'http://home').pathname;
+        requests.push({ path, signed: Boolean(request.headers.authorization) });
+        if (slowFirstProbe && requests.length === 1 && path === '/v1/features') return;
+        const body = path === '/v1/features' ? { features: {}, capabilities: {
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity },
+        } } : path === '/v2/account/settings' ? { content: null, version: 0 }
+          : path === '/v1/account/encryption/currentness' ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' })
+            : path === '/v1/machines' ? [] : undefined;
+        response.writeHead(body ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(body ?? {}));
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      return { server, requests, origin: `https://127.0.0.1:${(server.address() as AddressInfo).port}`, close: async () => {
+        setDefaultCACertificates(roots);
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        await fixture.cleanup();
+      } };
+    }
+
     async function listenAsHome(identity: string) {
       const requests: string[] = [];
       const server = createServer((request, response) => {
@@ -198,6 +246,421 @@ describe('runWithRunnerHomeTransport', () => {
       return { requests, origin: `http://127.0.0.1:${address.port}`,
         close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
     }
+
+    async function saveRelayHome(url: string) {
+      await seedTestServerProfile({ id: SERVER_ID, homeId: DESCRIPTOR.homeServerIdentityId, serverUrl: url,
+        endpoints: [{ kind: 'https', url }, ...DESCRIPTOR.endpoints] });
+      reloadConfiguration();
+    }
+
+    it('a leaf Home selection keeps the command read budget', async () => {
+      const ambient = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+      const selected = await listenAsHttpsHome('srv_selected_home', true);
+      const { resolveHomeAnswerTimeoutMs } = await import('@/api/client/silentHomeWait');
+      const budgets: (number | undefined)[] = [];
+      selected.server.on('request', () => budgets.push(resolveHomeAnswerTimeoutMs(60_000)));
+      try {
+        await saveRelayHome(ambient.origin);
+        await seedTestServerProfile({ id: 'selected-home', homeId: 'srv_selected_home', serverUrl: selected.origin });
+        await writeCredentialsTokenOnlyForServerId('selected-home', { token: 'fixture-selected-command' });
+        await expect(typeCommand('machines', 'list', '--server-id=selected-home', '--json'))
+          .resolves.toMatchObject({ ok: true, kind: 'machines_list' });
+        expect(budgets.length).toBeGreaterThan(0);
+        expect(budgets.every(budget => budget !== undefined && budget < 60_000)).toBe(true);
+        expect(resolveHomeAnswerTimeoutMs(60_000)).toBe(60_000);
+      } finally {
+        await selected.close();
+        await ambient.close();
+      }
+    });
+
+    it('uses the ambient HTTP carrier when the leaf server ID names the active Home', async () => {
+      const away = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+      await away.close();
+      await saveRelayHome(away.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      const signedReads: string[] = [];
+      boundary.serveAccountRoutes((request, response) => {
+        const path = new URL(request.url ?? '/', 'http://home').pathname;
+        if (request.headers.authorization) signedReads.push(path);
+        const body = path === '/v1/account/encryption/currentness' ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' })
+          : path === '/v2/account/settings' ? { content: null, version: 0 }
+            : path === '/v1/machines' ? [] : undefined;
+        response.writeHead(body ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(body ?? {}));
+      });
+      const output = await typeCommand('session', 'create', '--server-id', SERVER_ID, '--path', process.cwd(), '--json');
+      expect(output).toMatchObject({ kind: 'session_create', error: { code: 'machine_offline' } });
+      expect(signedReads, JSON.stringify(output)).toContain('/v1/machines');
+    });
+
+    it('keeps the saved LAN pairing route when the announced HTTP route is away', async () => {
+      const announced = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+      await announced.close();
+      const saved = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+      try {
+        await saveRelayHome(announced.origin);
+        await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [SERVER_ID]: {
+          ...settings.servers![SERVER_ID], serverUrl: saved.origin,
+        } } }));
+        env.patch({ HAPPIER_HOME_CARRIER_POLICY: 'standard_only' });
+        reloadConfiguration();
+        await expect(runWithTypedCommandHomeTransport(async () => resolveServerHttpBaseUrl())).resolves.toBe(saved.origin);
+        expect(saved.requests).toContain('/v1/features');
+        expect(boundary.openedTunnels()).toBe(0);
+      } finally {
+        await saved.close();
+      }
+    });
+
+    it('an already-running typed command recovers through the updated Home profile', async () => {
+      const away = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+      await away.close();
+      const replacement = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+      const { readServerHttpRuntimeHomeRecovery } = await import('@/api/client/serverHttpBaseUrl');
+      try {
+        await saveRelayHome(away.origin);
+        await runWithTypedCommandHomeTransport(async () => {
+          expect(boundary.openedTunnels()).toBe(1);
+          const origin = resolveServerHttpBaseUrl();
+          const recovery = readServerHttpRuntimeHomeRecovery(origin);
+          boundary.disconnectHome();
+          await seedTestServerProfile({ id: SERVER_ID, homeId: DESCRIPTOR.homeServerIdentityId,
+            serverUrl: replacement.origin });
+          expect(await recovery?.recover('closed')).toMatchObject({ status: 'ready' });
+          await expect(fetchWithConfiguredHomeTransport(origin + '/v1/features')).resolves.toMatchObject({ status: 200 });
+          expect(replacement.requests).toContain('/v1/features');
+        });
+      } finally {
+        await replacement.close();
+      }
+    });
+
+    it('uses an HTTP LAN hostname when that Home answers directly', async () => {
+      const listener = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+      try {
+        await saveRelayHome(listener.origin);
+        const named = listener.origin.replace('127.0.0.1', 'nas.lan');
+        env.patch({ HAPPIER_LOCAL_SERVER_URL: named });
+        reloadConfiguration();
+        const actualFetch = globalThis.fetch;
+        const requests: string[] = [];
+        vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+          if (String(input) !== named + '/v1/features') return await actualFetch(input, init);
+          requests.push(String(input));
+          return await actualFetch(listener.origin + '/v1/features', init);
+        });
+        await expect(runWithTypedCommandHomeTransport(async () => resolveServerHttpBaseUrl())).resolves.toBe(named);
+        expect(requests).toEqual([named + '/v1/features']);
+        expect(boundary.openedTunnels()).toBe(0);
+      } finally {
+        await listener.close();
+      }
+    });
+
+    it('lists profiles when a different Home answers at the saved HTTPS address', async () => {
+      const listener = await listenAsHttpsHome('srv_other_home', true);
+      try {
+        await saveRelayHome(listener.origin);
+        await expect(typeCommand('profiles', 'list', '--json')).resolves.toMatchObject({
+          ok: true, kind: 'profiles_list', data: { authenticated: false },
+        });
+        expect(listener.requests.filter(request => request.signed)).toEqual([]);
+        expect(boundary.openedTunnels()).toBe(0);
+      } finally {
+        await listener.close();
+      }
+    });
+
+    it('sends and reads Session history at a saved HTTPS Home through the private carrier', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      const origin = listener.origin.replace(/^http:/, 'https:');
+      await saveRelayHome(origin);
+      const fetchHome = globalThis.fetch;
+      let directProbes = 0;
+      vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        if (String(input) === origin + '/v1/features') directProbes++;
+        return await fetchHome(input, init);
+      });
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      const sessionId = 'cm12345678901234567890123';
+      const session = createSessionRecordFixture({ id: sessionId, active: false, encryptionMode: 'plain', metadata: '{}' });
+      const routes: string[] = [];
+      boundary.serveAccountRoutes((request, response) => {
+        const path = new URL(request.url ?? '/', 'http://home').pathname;
+        if (!request.headers.authorization) return response.writeHead(401).end();
+        routes.push(`${request.method} ${path}`);
+        const body = path === '/v1/account/encryption/currentness' ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' })
+          : path === `/v2/sessions/${sessionId}` ? { session }
+            : path === `/v2/sessions/${sessionId}/messages` ? { didWrite: true,
+              message: { id: 'm1', seq: 2, localId: 'fixture-note', createdAt: 123 } }
+              : path === `/v1/sessions/${sessionId}/messages` ? { messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }
+                : path === '/v2/account/settings' ? { content: null, version: 0 } : undefined;
+        response.writeHead(body ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(body ?? {}));
+      });
+
+      await expect(typeCommand('session', 'send', '--input-json',
+        JSON.stringify({ sessionId, message: 'A note', kind: 'notice' }), '--local-id', 'fixture-note', '--json'))
+        .resolves.toMatchObject({ ok: true, kind: 'session_send' });
+      await expect(typeCommand('session', 'history', sessionId, '--json'))
+        .resolves.toMatchObject({ ok: true, kind: 'session_history' });
+      expect(routes).toContain(`POST /v2/sessions/${sessionId}/messages`);
+      expect(routes).toContain(`GET /v1/sessions/${sessionId}/messages`);
+      expect(directProbes).toBe(2);
+      expect(boundary.openedTunnels()).toBe(2);
+      expect(boundary.endpoints.size).toBe(0);
+    });
+
+    it('shows the local daemon’s Session list while the HTTPS Home and private peer are away', async () => {
+      const home = await listenAsHome('srv_other_home');
+      await home.close();
+      await saveRelayHome(home.origin.replace(/^http:/, 'https:'));
+      boundary.failWith(new IrohError('home_unreachable', 'Home is off'));
+      const accountId = 'acc_local_session_list';
+      const claims = { sub: accountId, tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' } };
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, {
+        token: `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.sig`,
+      });
+      const controlToken = 'local-session-control';
+      const localSessions = [{ id: 'sess-local-daemon', active: true }];
+      const executedActions: string[] = [];
+      const daemon = createServer(async (request, response) => {
+        response.setHeader('content-type', 'application/json');
+        if (request.headers['x-happier-daemon-token'] === controlToken) {
+          if (request.url === '/ping') return response.end(JSON.stringify({ status: 'ok' }));
+          if (request.url === '/actions/root/execute') {
+            const chunks = [];
+            for await (const chunk of request) chunks.push(chunk);
+            executedActions.push(JSON.parse(Buffer.concat(chunks).toString()).actionId);
+            return response.end(JSON.stringify({ ok: true, result: { notice: 'Showing Sessions on this computer.', localSessions } }));
+          }
+        }
+        response.writeHead(404).end('{}');
+      });
+      await new Promise<void>(resolve => daemon.listen(0, '127.0.0.1', resolve));
+      try {
+        writeDaemonState({ pid: process.pid, httpPort: 0, startedAt: Date.now(),
+          startedWithCliVersion: configuration.currentCliVersion, accountId,
+          startedWithPublicReleaseChannel: 'dev', startupSource: 'manual', machineControlReady: false,
+          localSessionControl: { httpPort: (daemon.address() as AddressInfo).port, controlToken } });
+        const output = await typeCommand('session', 'list', '--json');
+        expect(output, JSON.stringify(output)).toMatchObject({
+          ok: true, kind: 'session_list', data: { sessions: localSessions, partial: true },
+        });
+        expect(executedActions).toEqual(['session.list']);
+      } finally {
+        daemon.closeAllConnections();
+        await new Promise<void>(resolve => daemon.close(() => resolve()));
+      }
+    });
+
+    it.each([
+      { scenario: 'direct', trusted: true, identity: DESCRIPTOR.homeServerIdentityId, signed: true },
+      { scenario: 'TLS refusal', trusted: false, identity: DESCRIPTOR.homeServerIdentityId, signed: false },
+    ])('uses the saved HTTPS origin according to its answer: $scenario', async ({ trusted, identity, signed }) => {
+      const listener = await listenAsHttpsHome(identity, trusted);
+      try {
+        await saveRelayHome(listener.origin);
+        await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+        await typeCommand('server', 'list', '--json');
+        await typeCommand('session', '--help', '--json');
+        expect(listener.requests).toEqual([]);
+        expect(boundary.openedTunnels()).toBe(0);
+        const output = await typeCommand('machines', 'list', '--json');
+        expect(boundary.openedTunnels()).toBe(0);
+        const signedPaths = listener.requests.filter(request => request.signed).map(request => request.path);
+        expect(signedPaths.includes('/v1/machines'), JSON.stringify(output)).toBe(signed);
+        if (signed) expect(output).toMatchObject({ ok: true, kind: 'machines_list' });
+        if (trusted) expect(listener.requests.filter(request => request.path === '/v1/features')).toEqual([
+          { path: '/v1/features', signed: false },
+        ]);
+        if (!signed) {
+          expect(signedPaths).toEqual([]);
+          expect(output).toMatchObject({ ok: false, kind: 'machines_list' });
+        }
+      } finally {
+        await listener.close();
+      }
+    });
+
+    it('sends signed reads to a healthy HTTPS Home after the initial probe times out', async () => {
+      const listener = await listenAsHttpsHome(DESCRIPTOR.homeServerIdentityId, true, undefined, true);
+      try {
+        await saveRelayHome(listener.origin);
+        env.patch({ HAPPIER_HOME_CARRIER_POLICY: 'standard_only', HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '30000' });
+        await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+
+        await expect(typeCommand('machines', 'list', '--json')).resolves.toMatchObject({
+          ok: true, kind: 'machines_list',
+        });
+        expect(listener.requests).toContainEqual({ path: '/v1/machines', signed: true });
+        expect(boundary.openedTunnels()).toBe(0);
+      } finally {
+        await listener.close();
+      }
+    }, 45_000);
+
+    it('lists Sessions from the local daemon without contacting the Home', async () => {
+      const home = await listenAsHttpsHome(DESCRIPTOR.homeServerIdentityId, true);
+      const children = [{ sessionId: 'sess-daemon-list' }];
+      const controlToken = 'fixture-daemon-list';
+      const daemon = createServer((request, response) => {
+        if (request.url === '/list' && request.headers['x-happier-daemon-token'] === controlToken) {
+          return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ children }));
+        }
+        response.writeHead(404).end();
+      });
+      await new Promise<void>(resolve => daemon.listen(0, '127.0.0.1', resolve));
+      const heading = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        await saveRelayHome(home.origin);
+        await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+        writeDaemonState({ pid: process.pid, httpPort: (daemon.address() as AddressInfo).port,
+          controlToken, startedAt: Date.now(), startedWithCliVersion: configuration.currentCliVersion });
+        await expect(typeCommand('daemon', 'list')).resolves.toEqual(children);
+        expect(home.requests).toEqual([]);
+        expect(boundary.openedTunnels()).toBe(0);
+      } finally {
+        heading.mockRestore();
+        daemon.closeAllConnections();
+        await new Promise<void>(resolve => daemon.close(() => resolve()));
+        await home.close();
+      }
+    });
+
+    it('runs the command on its direct route after rejecting a different private peer', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveRelayHome(listener.origin.replace(/^http:/, 'https:'));
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      boundary.reportHomeId('srv_other_home');
+      const signedRequests: string[] = [];
+      boundary.serveAccountRoutes((request, response) => {
+        if (request.headers.authorization) signedRequests.push(request.url ?? '/');
+        response.writeHead(404).end();
+      });
+
+      await expect(typeCommand('machines', 'list', '--json')).resolves.toMatchObject({
+        ok: false, kind: 'machines_list',
+      });
+      expect(signedRequests).toEqual([]);
+      expect(boundary.endpoints.size).toBe(0);
+    });
+
+    it.each(['missing', 'rejected', 'expired', 'key_mismatch', 'explicit', 'standard_only'] as const)(
+      'selects a carrier through dispatch after an HTTPS Home answer: %s', async mode => {
+        const listener = await listenAsHome('srv_other_home');
+        await listener.close();
+        const origin = listener.origin.replace(/^http:/, 'https:');
+        await saveRelayHome(origin);
+        await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+        const requests: string[] = [];
+        const fetchHome = globalThis.fetch;
+        vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+          if (String(input) !== origin + '/v1/features') return await fetchHome(input, init);
+          expect(new Headers(init?.headers).get('authorization')).toBeNull();
+          requests.push(String(input));
+          if (mode === 'explicit' || mode === 'standard_only') throw new TypeError('fetch failed');
+          throw new HomeClientCertificateUnavailableError(mode);
+        });
+        if (mode === 'explicit') {
+          env.patch({ HAPPIER_SERVER_URL: origin });
+          reloadConfiguration();
+        }
+        if (mode === 'standard_only') env.patch({ HAPPIER_HOME_CARRIER_POLICY: 'standard_only' });
+        const output = await typeCommand('machines', 'list', '--json');
+        expect(requests).toEqual([origin + '/v1/features']);
+        expect(boundary.openedTunnels()).toBe(0);
+        expect(output).toMatchObject({ ok: false, kind: 'machines_list' });
+      },
+    );
+
+    it('keeps a typed HTTPS command direct when the saved pairing handshake closes', async () => {
+      const announced = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+      const paired = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+      await Promise.all([announced.close(), paired.close()]);
+      const announcedOrigin = announced.origin.replace(/^http:/, 'https:');
+      const pairingOrigin = paired.origin.replace(/^http:/, 'https:');
+      await saveRelayHome(announcedOrigin);
+      await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [SERVER_ID]: {
+        ...settings.servers![SERVER_ID], serverUrl: pairingOrigin,
+      } } }));
+      reloadConfiguration();
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+
+      const probes: string[] = [];
+      const fetchHome = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const url = String(input);
+        if (url === announcedOrigin + '/v1/features' || url === pairingOrigin + '/v1/features') probes.push(url);
+        if (url === pairingOrigin + '/v1/features') throw new HomeClientCertificateUnavailableError('handshake_closed');
+        return await fetchHome(input, init);
+      });
+
+      const output = await typeCommand('machines', 'list', '--json');
+      expect(probes.slice(0, 2)).toEqual([announcedOrigin + '/v1/features', pairingOrigin + '/v1/features']);
+      expect(boundary.openedTunnels()).toBe(0);
+      expect(output).toMatchObject({ ok: false, kind: 'machines_list' });
+    });
+
+    it.each(['missing', 'rejected'])('reports a %s client certificate without sending a signed request', async failure => {
+      const expectedClient = await createEphemeralTlsServerFixture({ keys: 'P-384', usage: 'client' });
+      const refusedClient = await createEphemeralTlsServerFixture({ keys: 'P-384', usage: 'client' });
+      const listener = await listenAsHttpsHome(DESCRIPTOR.homeServerIdentityId, true,
+        await readFile(expectedClient.caCertificatePath));
+      let connections = 0;
+      listener.server.on('connection', () => { connections++; });
+      try {
+        await saveRelayHome(listener.origin);
+        if (failure === 'rejected') {
+          await updateSettings(settings => ({
+            ...settings, servers: { ...settings.servers, [SERVER_ID]: {
+              ...settings.servers![SERVER_ID],
+              clientCertificate: { origin: listener.origin, certificatePath: refusedClient.leafCertificatePath,
+                keyPath: refusedClient.privateKeyPath },
+            } },
+          }));
+          reloadConfiguration();
+        }
+        await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+
+        const output = await typeCommand('machines', 'list', '--json');
+        expect(connections).toBeGreaterThan(0);
+        expect(listener.requests).toEqual([]);
+        expect(boundary.openedTunnels()).toBe(0);
+        expect(output).toMatchObject({ ok: false, kind: 'machines_list' });
+      } finally {
+        await listener.close();
+        await expectedClient.cleanup();
+        await refusedClient.cleanup();
+      }
+    });
+
+    it('leaves the default HTTPS Home alone when a command names a different Home', async () => {
+      const ambient = await listenAsHttpsHome('srv_other_home', true);
+      const selected = await listenAsHttpsHome('srv_selected_home', true);
+      try {
+        await saveRelayHome(ambient.origin);
+        await seedTestServerProfile({ id: 'selected-home', homeId: 'srv_selected_home', serverUrl: selected.origin,
+          endpoints: [{ kind: 'https', url: selected.origin }, ...DESCRIPTOR.endpoints] });
+        await writeCredentialsTokenOnlyForServerId('selected-home', { token: 'fixture-selected-command' });
+
+        for (const args of [
+          ['machines', 'list', '--server-id=selected-home', '--json'],
+          ['--server', 'selected-home', 'machines', 'list', '--json'],
+        ]) {
+          selected.requests.length = 0;
+          const output = await typeCommand(...args);
+          expect(output, JSON.stringify(output)).toMatchObject({ ok: true, kind: 'machines_list' });
+          expect(selected.requests).toContainEqual({ path: '/v1/machines', signed: true });
+          expect(ambient.requests).toEqual([]);
+          expect(boundary.openedTunnels()).toBe(0);
+        }
+      } finally {
+        await selected.close();
+        await ambient.close();
+      }
+    });
 
     it.each(['nothing', 'another Home'] as const)('uses the private connection where %s answers at the Home’s own address', async (there) => {
       const listener = await listenAsHome('srv_other_home');

@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { selectsHomeCloudSession } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import { canCreateNewSession } from '@/components/sessions/new/modules/canCreateNewSession';
@@ -23,7 +24,7 @@ export function buildNewSessionAuthoringContext(params: Readonly<{
     hostBoundMachineId?: string | null;
     selectedMachineSpawnReadiness?: MachineSpawnReadiness | null;
     selectedPath: string;
-    directoryKind?: 'path' | 'managed';
+    directoryKind?: SessionDirectoryIntentV1['kind'];
     buildDraft: (effectiveAutomationDraft: NewSessionAutomationDraft) => SessionAuthoringDraft;
 }>): NewSessionAuthoringContext {
     const effectiveAutomationDraft = resolveEffectiveAutomationDraft({

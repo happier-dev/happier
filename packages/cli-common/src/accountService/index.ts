@@ -19,8 +19,6 @@ import {
   openHomeEnrollmentTokenOther,
   type HomeEnrollmentTokenAdmission,
 } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
 import type { XWingBoxOpener } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { matchesObservedHomeCredentialDestination, type HomeTargetInput } from '../homeTarget/homeTarget.js';
@@ -359,34 +357,26 @@ export function verifyAccountServiceAuthenticatedHomeObservation(input: Readonly
 export async function openDirectoryHomeLoginToken(input: Readonly<{
   redemption: Exclude<HomeLoginRedemptionResultV1, { outcome: 'approval_required' }>;
   assertion: HomeLoginAssertionV1;
-  admission?: HomeEnrollmentTokenAdmission;
+  admission: HomeEnrollmentTokenAdmission;
   secretKey: Uint8Array;
 }>, openBox?: XWingBoxOpener) {
   const recipient = readHomeEnrollmentTokenRecipient(input.assertion.clientBoxPublicKeyBase64);
   if (!recipient) return null;
   const maxPlaintextBytes = ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES;
   const encodedToken = input.redemption.sealedHomeTokenBase64Url;
-  let protectedPlaintext: Uint8Array | null = null;
-  if (recipient.profile === 'xwing-other') {
-    if (!input.admission) return null;
-    const envelope = decodeHomeEnrollmentTokenOtherEnvelope(encodedToken, 'base64url', maxPlaintextBytes);
-    if (!envelope) return null;
-    const opening = openHomeEnrollmentTokenOther({
-      purpose: 'home-directory-approval',
-      admission: input.admission,
-      recipient: { publicKey: recipient.publicKey, secretKey: input.secretKey },
-      envelope,
-      maxPlaintextBytes,
-    }, openBox);
-    // Platform worker failures belong to the caller. The portable decoder keeps its null result.
-    protectedPlaintext = await (openBox ? opening : opening.catch(() => null));
-  }
+  const envelope = decodeHomeEnrollmentTokenOtherEnvelope(encodedToken, 'base64url', maxPlaintextBytes);
+  if (!envelope) return null;
+  const opening = openHomeEnrollmentTokenOther({
+    purpose: 'home-directory-approval',
+    admission: input.admission,
+    recipient: { publicKey: recipient.publicKey, secretKey: input.secretKey },
+    envelope,
+    maxPlaintextBytes,
+  }, openBox);
+  // Platform worker failures belong to the caller. The portable decoder keeps its null result.
+  const plaintext = await (openBox ? opening : opening.catch(() => null));
 
   try {
-    const plaintext = recipient.profile === 'xwing-other' ? protectedPlaintext : openBoxBundleWithSecretKey({
-      bundle: decodeBase64(encodedToken, 'base64url'),
-      recipientSecretKey: input.secretKey,
-    });
     if (!plaintext || plaintext.byteLength === 0 || plaintext.byteLength > maxPlaintextBytes) return null;
     const payload: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext));
     const parsed = HomeLoginCredentialPayloadV1Schema.safeParse(payload);
@@ -421,7 +411,7 @@ export type AccountServiceHomeEnrollmentAdapters<SecretKey, Transport, HomeCrede
   decodeHomeCredential: (input: Readonly<{
     redemption: Exclude<HomeLoginRedemptionResultV1, { outcome: 'approval_required' }>;
     assertion: HomeLoginAssertionV1;
-    admission?: HomeEnrollmentTokenAdmission;
+    admission: HomeEnrollmentTokenAdmission;
     secretKey: SecretKey;
   }>) => Promise<HomeCredential | null>;
   observeAuthenticatedHome: (input: Readonly<{
@@ -446,7 +436,7 @@ export type AccountServiceHomeEnrollmentAdapters<SecretKey, Transport, HomeCrede
 
 export type AccountServiceHomeApproval<SecretKey> = Readonly<{
   approvalId: string;
-  homeAccountId?: string;
+  homeAccountId: string;
   homeServerIdentityId: string;
   expiresAtMs: number;
   home: OpenedAccountDirectoryHomeEntryV1;
@@ -484,10 +474,10 @@ export async function continueAccountServiceHomeEnrollment<SecretKey, Transport,
   shouldCancel?: () => boolean;
 }>): Promise<AccountServiceHomeEnrollmentResult<SecretKey, Commit>> {
   if (input.shouldCancel?.()) return { kind: 'cancelled' };
-  const recipient = readHomeEnrollmentTokenRecipient(input.assertion.clientBoxPublicKeyBase64);
-  if (!recipient) return { kind: 'verification_failed', reason: 'credential_invalid' };
-  const protectedToken = recipient.profile === 'xwing-other';
-  if (protectedToken && Boolean(input.approvalId) !== Boolean(input.approvedHomeAccountId)) {
+  if (!readHomeEnrollmentTokenRecipient(input.assertion.clientBoxPublicKeyBase64)) {
+    return { kind: 'verification_failed', reason: 'credential_invalid' };
+  }
+  if (Boolean(input.approvalId) !== Boolean(input.approvedHomeAccountId)) {
     return { kind: 'verification_failed', reason: 'approval_mismatch' };
   }
   if (input.assertion.expiresAtMs <= input.nowMs) {
@@ -539,9 +529,7 @@ export async function continueAccountServiceHomeEnrollment<SecretKey, Transport,
       assertion: input.assertion,
       ...(input.approvalId ? { approvalId: input.approvalId } : {}),
     });
-    const admittedAccountId = 'homeAccountId' in redemption ? redemption.homeAccountId : undefined;
-    if (protectedToken !== (admittedAccountId !== undefined)
-      || (input.approvedHomeAccountId && admittedAccountId !== input.approvedHomeAccountId)) {
+    if (input.approvedHomeAccountId && redemption.homeAccountId !== input.approvedHomeAccountId) {
       return { kind: 'verification_failed', reason: 'approval_mismatch' };
     }
     if ('outcome' in redemption) {
@@ -558,7 +546,7 @@ export async function continueAccountServiceHomeEnrollment<SecretKey, Transport,
         kind: 'approval_required',
         approval: Object.freeze({
           approvalId: redemption.approvalId,
-          ...(admittedAccountId ? { homeAccountId: admittedAccountId } : {}),
+          homeAccountId: redemption.homeAccountId,
           homeServerIdentityId: redemption.homeServerIdentityId,
           expiresAtMs: redemption.expiresAtMs,
           home: input.home,
@@ -576,13 +564,11 @@ export async function continueAccountServiceHomeEnrollment<SecretKey, Transport,
     const credential = await input.adapters.decodeHomeCredential({
       redemption,
       assertion: input.assertion,
-      ...(admittedAccountId ? {
-        admission: {
-          homeId: input.home.homeServerIdentityId,
-          accountId: admittedAccountId,
-          admissionId: getHomeLoginAdmissionId(input.assertion, input.approvalId),
-        },
-      } : {}),
+      admission: {
+        homeId: input.home.homeServerIdentityId,
+        accountId: redemption.homeAccountId,
+        admissionId: getHomeLoginAdmissionId(input.assertion, input.approvalId),
+      },
       secretKey: input.requesterSecretKey,
     });
     if (credential === null) return { kind: 'verification_failed', reason: 'credential_invalid' };

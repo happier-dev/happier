@@ -32,7 +32,8 @@ import {
     TRIAGE_VIEWER_INVOLVEMENTS_V1,
 } from './constants.js';
 import { defineTriageStringUnionV1, defineTriageSingleLineStringV1 } from './strings.js';
-import { MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1, TRIAGE_SOURCE_FAILURE_CLASSES_V1 } from './constants.js';
+import { TriageSourceScopeUnitIdV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { TRIAGE_SOURCE_FAILURE_CLASSES_V1 } from './constants.js';
 
 export const TriageTaskVersionV1Schema = defineProtocolNumber({ integer: true, minimum: 0 });
 
@@ -59,10 +60,6 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
         collisionScope: TriageCollisionScopeV1ProtocolSchema,
         entryId: TriageIdentifierV1ProtocolSchema,
     }, { policy: 'closed' });
-
-    const TriageSourceScopeUnitIdV1Schema = defineTriageSingleLineStringV1(
-        MAX_TRIAGE_CONFIGURATION_TOKEN_UTF8_BYTES_V1,
-    );
 
     const TriageEntryLocatorV1Schema = defineProtocolObject({
         v: defineProtocolLiteral(1),
@@ -198,7 +195,7 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
     /** The only mixed-task category projection; unknown/suppressed is not invented work state. */
     /** Closed declaration vocabulary; providers authorize the actual edit at execution. */
     const TriageTaskFieldV1Schema = defineProtocolUnion([
-        defineProtocolLiteral('title'), defineProtocolLiteral('body'),
+        defineProtocolLiteral('title'), defineProtocolLiteral('body'), defineProtocolLiteral('howTested'),
         defineProtocolLiteral('assigneeIds'), defineProtocolLiteral('labelIds'),
         defineProtocolLiteral('scopeId'), defineProtocolLiteral('projectId'),
         defineProtocolLiteral('priority'), defineProtocolLiteral('dueDate'),
@@ -231,6 +228,8 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
         /** The scan role honours completion windows for this task kind. Omission means unknown coverage. */
         completedScan: defineProtocolLiteral(true).optional(),
         createFields: defineProtocolUniqueArray(TriageTaskFieldV1Schema).optional(),
+        /** This kind accepts an exact caller UUID at create and can read it in this collision scope. */
+        requestedCreateIdCollisionScope: TriageIdentifierV1ProtocolSchema.optional(),
         /** States accepted at creation, not transitions from an existing task. Omission means unsupported. */
         initialStatuses: defineProtocolArray(defineProtocolObject({
             ...transitionFieldAddress, state: TriageEntryStateV1ProtocolSchema,
@@ -301,6 +300,8 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
         authorLabel: TriageTextV1ProtocolSchema.optional(),
         /** Source-owned assignment display only. Null is unassigned; omission is unknown. */
         assigneeLabel: defineProtocolUnion([TriageTextV1ProtocolSchema, defineProtocolLiteral(null)]).optional(),
+        /** The assignee's Account on the reader's own Home, only to draw their face. An outside source has none. */
+        assigneeAccountId: TriageIdentifierV1ProtocolSchema.optional(),
         /** Source label names retain their string-array shape; colours are additive. */
         labels: defineProtocolArray(defineProtocolString()).optional(),
         /** Exact source label names plus theme token names, never resolved colour values. */

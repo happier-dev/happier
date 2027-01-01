@@ -9,11 +9,14 @@ import {
 } from './bulkSessionOutcome.js';
 
 describe('bulk per-entry settlement', () => {
-    it('offers bulk retry only for an unresolved outside Take', () => {
+    it('reports an actual outside Task claim as taken first', () => {
         const pending = { v: 1, type: 'linkPending', sessionId: 'unused', disposition: 'created' } as const;
         expect(wasTriageTaskTakenFirstV1({ ...pending, outsideTake: { status: 'unavailable' } })).toBe(false);
         expect(wasTriageTaskTakenFirstV1({ ...pending, outsideTake: {
             status: 'refused', reason: 'on_hold', task: { ownerAccountId: 'account', taskId: 'task-a' },
+        } })).toBe(false);
+        expect(wasTriageTaskTakenFirstV1({ ...pending, outsideTake: {
+            status: 'task_claimed', holder: { sessionId: 'other' }, task: { ownerAccountId: 'account', taskId: 'task-a' },
         } })).toBe(true);
     });
 
@@ -129,5 +132,35 @@ describe('bulk per-entry settlement', () => {
             unavailableCount: 0,
             refusalCount: 0,
         })).toEqual({ opened: 0, unknown: 1, notStarted: 1, left: 0 });
+    });
+
+    it.each([
+        { type: 'opened' as const },
+        { type: 'linked' as const },
+        { type: 'openPending' as const, retryDelivery: true as const },
+    ])('counts an uncertain %s delivery as unknown', ({ type, retryDelivery }) => {
+        const start = {
+            v: 1 as const,
+            type,
+            sessionId: 'session-a',
+            disposition: 'created' as const,
+            delivery: 'outcomeUnknown' as const,
+            ...(retryDelivery ? { retryDelivery } : {}),
+        };
+
+        const confirmed = {
+            v: 1, type: 'opened', sessionId: 'session-b', disposition: 'created', delivery: 'accepted',
+        } as const;
+
+        expect(summarizeTriageBulkSettlementV1({
+            results: [start, confirmed].map((item, index) => ({
+                status: 'settled',
+                outcome: { start: item, entries: projectTriageBulkEntryOutcomesV1({
+                    entries: [entries[index]!], start: item, secondaryLinks: [], compose: 'notRequested',
+                }) },
+            })),
+            unavailableCount: 0,
+            refusalCount: 0,
+        })).toEqual({ opened: 1, unknown: 1, notStarted: 0, left: 0 });
     });
 });

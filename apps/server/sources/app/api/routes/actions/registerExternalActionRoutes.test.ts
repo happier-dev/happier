@@ -13,7 +13,9 @@ import {
     prepareExternalActionResponseEnvelopeV1,
     ExternalActionExecutionAuthorizationV1Schema,
 } from "@happier-dev/protocol/actions";
-import { EXTERNAL_ACTION_ENCRYPTED_REQUEST_WITHOUT_RESET_ADMISSION_MAX_BYTES_V2 } from "@happier-dev/protocol/actions/externalActionApi";
+import { EXTERNAL_ACTION_ENCRYPTED_REQUEST_WITHOUT_RESET_ADMISSION_MAX_BYTES_V2, ExternalActionResponseEnvelopeV1Schema } from "@happier-dev/protocol/actions/externalActionApi";
+import { ExternalActionHttpErrorSchema } from "@happier-dev/protocol/actions/externalActionHttpError";
+import { RPC_ERROR_CODES } from "@happier-dev/protocol/rpcErrors";
 import { createExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { Server } from "socket.io";
@@ -985,6 +987,34 @@ describe("registerExternalActionRoutes", () => {
                 },
             });
             expect(dispatch).toHaveBeenCalledTimes(1);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each([1, 2] as const)("returns a known Machine key refusal for New Session v%s", async (version) => {
+        const code = RPC_ERROR_CODES.MACHINE_KEY_UNCONFIRMED;
+        const app = createApp({ dispatch: async () => ({ kind: "placement_error", code }) });
+        await app.ready();
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: "/v1/actions/session.spawn_new",
+                headers: patHeaders,
+                payload: version === 1 ? { v: 1, requestId: "machine-key-refusal", input: {} }
+                    : { v: 2, requestId: "machine-key-refusal", payload: { t: "encrypted", c: "opaque" } },
+            });
+            if (version === 1) {
+                expect(response.statusCode).toBe(200);
+                expect(ExternalActionResponseEnvelopeV1Schema.parse(response.json())).toMatchObject({
+                    execution: { ok: false, errorCode: code, effectAttempted: false },
+                });
+            } else {
+                expect(response.statusCode).toBe(409);
+                expect(ExternalActionHttpErrorSchema.parse(response.json())).toEqual({
+                    error: "invalid_request", code, requestId: "machine-key-refusal",
+                });
+            }
         } finally {
             await app.close();
         }

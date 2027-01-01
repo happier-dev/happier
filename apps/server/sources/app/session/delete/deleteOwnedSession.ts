@@ -1,6 +1,7 @@
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import type { Prisma } from '@prisma/client';
 import { log } from '@/utils/logging/log';
+import { eventRouter } from '@/app/events/connectionEventRouter';
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { deleteHiddenSessionDraftsInTx, tombstoneSessionDraftsForLifecycleInTx, tombstoneSessionDraftsForSessionsInTx } from '@/app/account/sessionDrafts/sessionDraftService';
 import { SessionDeletedChangeHintV1Schema, SessionPhysicallyDeletedChangeHintV2Schema } from '@happier-dev/protocol/changes';
@@ -325,6 +326,7 @@ export async function deleteSessionWithRecipientsInTx(
     if (placement && 'kind' in placement) await removeHomeSessionInputPictureCustodyInTx(tx, [session.id]);
 
     afterTx(tx, () => {
+        eventRouter.announceMcpEventNotice({ name: 'session.deleted', sessionId: session.id });
         log(
             {
                 module: 'session-delete',

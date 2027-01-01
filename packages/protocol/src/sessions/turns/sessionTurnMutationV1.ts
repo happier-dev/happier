@@ -14,11 +14,11 @@ import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { ExecutionRunIdSchema } from '../idsV1.js';
 import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
 import { SessionUserActionRequiredRequestKindV1Schema } from '../userActionRequiredOccurrenceV1.js';
-import { SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
+import { SessionTurnHelpersOutV1Schema, SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
 import { AutomationSessionLifecycleFactsSchema } from '../../automations/automationSessionLifecycle.js';
 export { WorkflowTurnPurposeV1Schema } from '../../workflows/workflowTurnPurposeV1.js';
-export { SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
-export type { SessionTurnLifecycleStatusV1 } from './sessionTurnLifecycleStatusV1.js';
+export { SessionTurnHelpersOutV1Schema, SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
+export type { SessionTurnHelpersOutV1, SessionTurnLifecycleStatusV1 } from './sessionTurnLifecycleStatusV1.js';
 
 export const SessionTurnInitiatorV1Schema = lazyZodSchema(() => z.enum(['user', 'agent_session', 'host', 'workflow']));
 export const SessionTurnWorkflowInvocationV1Schema = lazyZodSchema(() => z.strictObject({
@@ -65,8 +65,10 @@ const SessionTurnTranscriptAnchorFieldsV1Schema = lazyZodSchema(() => z.object({
     toolsRan: z.optional(z.boolean()),
     providerCheckpoint: z.optional(SessionTurnProviderCheckpointV1Schema),
     cloudTranscript: z.optional(z.literal(true)),
+    continuesTurnId: z.optional(TurnIdSchema),
   }));
-const SessionTurnTranscriptAnchorWriteV1Schema = lazyZodSchema(() => z.readonly(SessionTurnTranscriptAnchorFieldsV1Schema));
+const SessionTurnTranscriptAnchorWriteV1Schema = lazyZodSchema(() =>
+  z.readonly(z.omit(SessionTurnTranscriptAnchorFieldsV1Schema, { continuesTurnId: true })));
 export const SessionTurnTranscriptAnchorsV1Schema = lazyZodSchema(() =>
   z.readonly(z.looseObject(SessionTurnTranscriptAnchorFieldsV1Schema.shape)));
 export type SessionTurnTranscriptAnchorsV1 = z.infer<typeof SessionTurnTranscriptAnchorsV1Schema>;
@@ -114,6 +116,7 @@ const SessionTurnMutationBaseV1Schema = lazyZodSchema(() => z.extend(ExactSessio
     initiator: z.optional(z.never()),
     workDepth: z.optional(z.never()),
     workflowInvocation: z.optional(z.never()),
+    helpersOut: z.optional(z.never()),
   }));
 
 export const SESSION_HOST_LOST_TURN_ISSUE_CODE = 'session_host_lost';
@@ -138,6 +141,7 @@ export const ExactSessionTurnEndMutationV1Schema = lazyZodSchema(() => z.readonl
     action: z.literal('fail'),
     turnId: TurnIdSchema,
     issue: SessionRuntimeIssueV1Schema.check(z.refine(issue => issue.code === SESSION_HOST_LOST_TURN_ISSUE_CODE)),
+    helpersOut: z.optional(SessionTurnHelpersOutV1Schema),
   }),
 ])));
 export type ExactSessionTurnEndMutationV1 = z.infer<typeof ExactSessionTurnEndMutationV1Schema>;
@@ -179,7 +183,7 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
     initiator: z.optional(SessionTurnInitiatorV1Schema),
     workDepth: z.optional(SessionWorkDepthV1Schema),
     workflowInvocation: z.optional(SessionTurnWorkflowInvocationV1Schema),
-    transcriptAnchors: z.optional(SessionTurnTranscriptAnchorWriteV1Schema),
+    transcriptAnchors: z.optional(z.readonly(SessionTurnTranscriptAnchorFieldsV1Schema)),
   }),
   z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('touch_active'),
@@ -196,6 +200,7 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
   }),
   z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('complete'),
+    helpersOut: z.optional(SessionTurnHelpersOutV1Schema),
     usageWaits: z.optional(SessionTurnUsageWaitWriteV1Schema),
     automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
     transcriptAnchors: z.optional(SessionTurnTranscriptAnchorWriteV1Schema),
@@ -206,12 +211,14 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
   }),
   z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('fail'),
+    helpersOut: z.optional(SessionTurnHelpersOutV1Schema),
     usageWaits: z.optional(SessionTurnUsageWaitWriteV1Schema),
     automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
     issue: SessionRuntimeIssueV1Schema,
   }),
   z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('cancel'),
+    helpersOut: z.optional(SessionTurnHelpersOutV1Schema),
     usageWaits: z.optional(SessionTurnUsageWaitWriteV1Schema),
     automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
     reason: z.optional(SessionTurnReasonV1Schema),

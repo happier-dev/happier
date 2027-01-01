@@ -31,7 +31,10 @@ export type InertDeclarativeLabels = Readonly<{
 
 const ENGLISH_COUNTED_GROUPS_WORDS: HappierCountedGroupsWords = {
   states: { known: 'I know this', needsYou: 'I need you here', asks: 'I’ll ask you' },
+  knownNow: 'I know this now',
+  reading: 'Reading…',
   total: (count) => `${count} in all`,
+  example: (line) => `“${line}”`,
   markUnit: (count) => `each mark is ${count}`,
 };
 
@@ -94,13 +97,14 @@ export function renderDeclarativeView(
   theme: HappierUiTheme,
   labels: InertDeclarativeLabels,
   tablePaging?: DeclarativeTablePaging,
+  localize = readDeclarativeText,
 ): ReactNode {
   return createElement(InertThemeContext.Provider, { value: theme }, renderDeclarativeNode(root, {
     tablePaging,
     host: createInertRenderingHost(labels),
     presentationTheme: theme,
     minimumTouchTarget: 0,
-    localize: readDeclarativeText,
+    localize,
     resolveAction: () => null,
     renderField: () => null,
     renderCollectionList: () => null,

@@ -9,6 +9,7 @@ import { countMaterializablePendingRows, type PendingQueueState } from '@/api/se
 import { isSessionPendingQueueHoldBlockingPendingDrain } from '@happier-dev/protocol/sessions/metadata/sessionPendingQueueHoldV1';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol';
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { SessionAgentActivityHeadlineV1Schema, SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { isInProgressAgentActivityStatus } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import { SessionActionConfirmationsV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
@@ -25,6 +26,7 @@ import type {
   MessageBatch,
   PendingMaterializationReconcileWhenEmpty,
   ProviderInputActionRequiredDisposition,
+  ProviderInputGroupUnavailableDisposition,
   SessionProviderInputConsumer,
   SessionProviderInputConsumerSession,
   SessionInputLiveWork,
@@ -42,6 +44,21 @@ type WakeWinner =
   | { kind: 'admission'; changed: boolean }
   | { kind: 'context_only'; changed: boolean };
 
+export class ProviderInputGroupUnavailableError extends Error {
+  readonly code: 'connected_service_auth_group_authority_group_missing' | 'no_eligible_member';
+  readonly failureCause: Readonly<{ code: ProviderInputGroupUnavailableError['code']; phase: 'turn_start'; failureReason: 'unknown' }>;
+
+  constructor(reason: ProviderInputGroupUnavailableDisposition['reason']) {
+    const code = reason === 'group_missing'
+      ? 'connected_service_auth_group_authority_group_missing'
+      : 'no_eligible_member';
+    super(code);
+    this.name = 'ProviderInputGroupUnavailableError';
+    this.code = code;
+    this.failureCause = { code, phase: 'turn_start', failureReason: 'unknown' };
+  }
+}
+
 export class PendingQueueMaterializationAuthError extends Error {
   constructor() {
     super('Pending queue materialization stopped after supervisor authentication failure');
@@ -53,12 +70,14 @@ export type SessionProviderInputConsumerOptions<Mode, Message> = Readonly<{
   messageQueue: MessageQueue2<Mode, Message>;
   session: SessionProviderInputConsumerSession;
   readInputLocalIds?: (message: Message) => readonly string[];
+  appliesToProviderInput?: (scope: ProviderInputActionRequiredDisposition) => boolean;
   beforeCollectQueuedBatch?: (() => void | Promise<void>) | null;
   readQueuedFollowWakeLocalIds?: () => readonly string[];
   beforePendingMaterialize?: (() => boolean | Promise<boolean>) | null;
   onMetadataUpdate?: ((abortSignal: AbortSignal) => void | Promise<void>) | null;
   reconcileWhenEmpty?: PendingMaterializationReconcileWhenEmpty;
   pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
+  resolveSessionMessageCollectMinutes?: () => number | null;
   resolvePendingQueueDeliveryTiming?: () => SessionPendingQueueDeliveryTiming;
   /** @deprecated Wake polling is disabled; provider input wakes only from canonical queue/metadata events. */
   metadataWaitRetryBackoffMs?: number;
@@ -116,6 +135,9 @@ type WaitForNextInputOptions<Mode, Message> = SessionProviderInputConsumerOption
   canTakeInput: () => boolean;
   beforeWaitingForInput?: () => Promise<void>;
   waitForAdmissionChange: (abortSignal: AbortSignal) => Promise<boolean>;
+  collectionWake: ReturnType<typeof createCollectionWake>;
+  hasPendingInputAheadOfContext: () => boolean;
+  collection: CollectionDrain;
   takeReservedBatch: () => MessageBatch<Mode, Message> | null;
   takeDeferredContextOnlyBatch: () => MessageBatch<Mode, Message> | null;
   hasDeferredContextOnlyBatch: () => boolean;
@@ -129,6 +151,18 @@ type WaitForNextInputOptions<Mode, Message> = SessionProviderInputConsumerOption
   runPendingMaterializationExclusive: <Value>(operation: () => Promise<Value>) => Promise<Value>;
   runAdmittedMaterialization: NonNullable<MaterializeNextPendingOptions['runAdmittedMaterialization']>;
 };
+
+type CollectionDrain = {
+  collecting: boolean;
+  released: boolean;
+  successor?: Readonly<{ localId: string; expectedLocalId: string }>;
+};
+
+type RetainedPendingInputs = Readonly<{
+  retainedFollowWakeLocalIds?: readonly string[];
+  collectedSessionMessageLocalIds?: readonly string[];
+  collectionExpectedLocalId?: string;
+}>;
 
 function buildMaterializeOptions(
   reconcileWhenEmpty: PendingMaterializationReconcileWhenEmpty,
@@ -201,6 +235,10 @@ async function materializeWithRuntimeActivityTail(
   return first;
 }
 
+export function usageLimitRecoveryInputScope(turnId: string) {
+  return { serviceId: 'host-runtime', groupId: 'usage-limit-recovery', epochId: turnId };
+}
+
 export function holdProviderInputForRecovery<Mode, Message>(
   consumer: SessionProviderInputConsumer<Mode, Message>,
   scope: Readonly<{ serviceId: string; groupId: string; epochId: string }>,
@@ -213,6 +251,12 @@ export function holdProviderInputForRecovery<Mode, Message>(
 export function createSessionProviderInputConsumer<Mode, Message>(
   opts: SessionProviderInputConsumerOptions<Mode, Message>,
 ): SessionProviderInputConsumer<Mode, Message> {
+  const collection: CollectionDrain = { collecting: false, released: false };
+  let collectionWake: ReturnType<typeof createCollectionWake> | undefined;
+  // A quiet note this queue already holds waits for the next turn itself; it is no input ahead of one.
+  const hasPendingInputAheadOfContext = () => hasHeldPendingInput(opts.session)
+    || (!collection.collecting && opts.session.hasPendingProviderInput?.(
+      opts.messageQueue.getContextOnlyMessages().flatMap(message => opts.readInputLocalIds?.(message) ?? [])) === true);
   let waitForNextInputTurn: Promise<void> = Promise.resolve();
   let pendingMaterializationTurn: Promise<void> = Promise.resolve();
   let reservedBatch: MessageBatch<Mode, Message> | null = null;
@@ -247,10 +291,15 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     for (const listener of liveWorkListeners) listener(report);
   };
   const admissionKey = (scope: ProviderInputActionRequiredDisposition) =>
-    `${scope.reason}\u0000${scope.serviceId}\u0000${scope.groupId}`;
+    `${scope.reason === 'generation_pending' ? scope.reason : 'group_unavailable'}\u0000${scope.serviceId}\u0000${scope.groupId}`;
   const admissions = new Map<string, ProviderInputActionRequiredDisposition>();
-  const readAdmission = (): ProviderInputActionRequiredDisposition | null =>
-    admissions.values().next().value ?? null;
+  const appliesToProviderInput = opts.appliesToProviderInput ?? (() => true);
+  const readAdmission = (): ProviderInputActionRequiredDisposition | null => {
+    for (const admission of admissions.values()) {
+      if (appliesToProviderInput(admission)) return admission;
+    }
+    return null;
+  };
   const admissionWaiters = new Set<() => void>();
   const providerInputDispatchCustody = new AsyncLocalStorage<{ active: boolean }>();
   let activeProviderInputDispatches = 0;
@@ -386,6 +435,14 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     for (const notify of [...admissionWaiters]) notify();
   };
 
+  const releaseAdmission = (key: string): void => {
+    admissions.delete(key);
+    // A dirty pass can skip its idle wake handler, so resume retained context here.
+    deferredContextOnlyWaitingForChange = false;
+    markPassDirty();
+    notifyAdmissionChanged();
+  };
+
   const waitForAdmissionChange = async (abortSignal: AbortSignal): Promise<boolean> => {
     if (abortSignal.aborted) return false;
     return await new Promise<boolean>((resolve) => {
@@ -470,7 +527,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
 
   const runProviderInputDispatch = async <Value>(dispatchOpts: Readonly<{
     abortSignal: AbortSignal;
-    onGroupUnavailable?: () => never;
+    onGroupUnavailable?: (admission: ProviderInputGroupUnavailableDisposition) => never;
     dispatch: () => Promise<Value>;
   }>): Promise<Readonly<{ status: 'dispatched'; value: Value }> | Readonly<{ status: 'cancelled' }>> => {
     while (true) {
@@ -479,7 +536,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       }
       const admission = readAdmission();
       if (admission) {
-        if (admission.reason === 'group_unavailable') dispatchOpts.onGroupUnavailable?.();
+        if (admission.reason !== 'generation_pending') dispatchOpts.onGroupUnavailable?.(admission);
         if (!await waitForAdmissionChange(dispatchOpts.abortSignal)) {
           return { status: 'cancelled' };
         }
@@ -515,9 +572,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     };
     const releaseExactAdmission = (): void => {
       if (!hasExactAdmission()) return;
-      admissions.delete(key);
-      markPassDirty();
-      notifyAdmissionChanged();
+      releaseAdmission(key);
     };
 
     while (true) {
@@ -528,8 +583,8 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         releaseExactAdmission();
         return { status: 'cancelled' };
       }
-      const hasOtherAdmission = [...admissions.keys()].some(
-        (candidate) => candidate !== key,
+      const hasOtherAdmission = [...admissions].some(
+        ([candidate, admission]) => candidate !== key && appliesToProviderInput(admission),
       );
       if (hasOtherAdmission) {
         if (!await waitForAdmissionChange(dispatchOpts.abortSignal)) {
@@ -556,6 +611,9 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   };
 
   const drainPending = async (drainOpts?: DrainPendingOptions): Promise<DrainPendingResult> => {
+    // Startup restored the provider, but has no active turn to steer. Let the
+    // normal foreground claim apply the receiving Session's collection decision.
+    if (drainOpts?.beforeFirstPrompt && opts.resolveSessionMessageCollectMinutes?.() != null) return { materialized: 0, stoppedReason: 'materialization_blocked' };
     const result: DrainPendingResult = await runPendingMaterializationExclusive(async (): Promise<DrainPendingResult> => {
       if (readAdmission()) {
         return { materialized: 0, stoppedReason: 'action_required' };
@@ -686,7 +744,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       if (finalizeOpts.abortSignal.aborted) return 'withdrawn';
       // No await between this queue check and commit invocation: queue arrivals and
       // workflow withdrawal share the same event-loop ordering point.
-      if (readAdmission() || hasLocalInputCustody() || opts.session.hasPendingProviderInput?.()) {
+      if (readAdmission() || hasLocalInputCustody() || hasPendingInputAheadOfContext()) {
         deferredContextOnlyBatch = finalizeOpts.batch;
         deferredContextOnlyWaitingForChange = false;
         markPassDirty();
@@ -698,7 +756,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       admissions.set(admissionKey(disposition), disposition);
       markPassDirty();
       notifyAdmissionChanged();
-      if (enforcement?.waitForCurrentWork !== false) {
+      if (enforcement?.waitForCurrentWork !== false && appliesToProviderInput(disposition)) {
         await Promise.all([
           waitForActiveProviderInputDispatches(),
           waitForActivePendingMaterializationTurns(),
@@ -735,16 +793,23 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       )) {
         return { status: 'not_matched' };
       }
-      admissions.delete(key);
-      markPassDirty();
-      notifyAdmissionChanged();
+      releaseAdmission(key);
       return { status: 'cleared' };
     },
     readProviderInputAdmission() {
       return readAdmission() ?? { kind: 'admitted' };
     },
+    findUnavailableGroup(applies) {
+      for (const admission of admissions.values()) {
+        if (admission.reason !== 'generation_pending' && applies(admission)) return admission;
+      }
+      return null;
+    },
     async waitUntilProviderInputAdmitted(waitOpts) {
-      return await waitUntil(() => readAdmission() === null, waitOpts.abortSignal);
+      return await waitUntil(() => {
+        const admission = readAdmission();
+        return admission === null || (admission.reason !== 'generation_pending' && waitOpts.hasModelChange?.() === true);
+      }, waitOpts.abortSignal);
     },
     runProviderInputDispatch,
     runProviderInputDispatchFromAdmission,
@@ -755,7 +820,6 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         releaseTurn = resolve;
       });
       waitForNextInputTurn = previousTurn.catch(() => undefined).then(() => currentTurn);
-
       try {
         const canStart = await waitForSerializedWaitTurn(previousTurn, waitOpts.abortSignal);
         if (!canStart || waitOpts.abortSignal.aborted) {
@@ -763,11 +827,15 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         }
         const canTakeInput = () => {
           const admission = readAdmission();
-          return admission === null || (waitOpts.takeInputForGroupRefusal === true && admission.reason === 'group_unavailable');
+          return admission === null || (waitOpts.takeInputForGroupRefusal === true && admission.reason !== 'generation_pending');
         };
+        collectionWake ??= createCollectionWake(opts.session);
         const batch = await waitForNextInput({
           ...opts,
           ...waitOpts,
+          collectionWake,
+          collection,
+          hasPendingInputAheadOfContext,
           abortSignal: waitOpts.abortSignal,
           canTakeInput,
           waitUntilInputCanBeTaken: signal => {
@@ -839,6 +907,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         }
         return batch;
       } finally {
+        if (waitOpts.abortSignal.aborted) collectionWake?.setDeadline();
         releaseTurn();
       }
     },
@@ -936,6 +1005,41 @@ async function waitForSerializedWaitTurn(previousTurn: Promise<void>, abortSigna
   });
 }
 
+function createCollectionWake(session: SessionProviderInputConsumerSession) {
+  let pending: { untilMs: number; due: AbortSignal; cancel: () => void; woke: boolean } | undefined;
+  let publishedUntilMs = session.getAgentStateSnapshot?.()?.collectUntilMs;
+  return {
+    setDeadline(deferral?: Readonly<{ collectUntilMs: number; collectionWaitMs: number }>) {
+      const untilMs = deferral?.collectUntilMs;
+      if (pending?.untilMs !== untilMs || pending?.woke) {
+        pending?.cancel();
+        pending = undefined;
+        if (deferral) {
+          const deadline = new AbortController();
+          const now = () => performance.now();
+          const cancel = armDeadlineTimer(now() + deferral.collectionWaitMs, () => deadline.abort(), { now, unref: true });
+          pending = { untilMs: deferral.collectUntilMs, due: deadline.signal, cancel, woke: false };
+        }
+      }
+      if (publishedUntilMs === untilMs) return;
+      session.publishCollectionDeadline?.(untilMs);
+      publishedUntilMs = untilMs;
+    },
+    wait(pass: AbortSignal) {
+      const current = pending;
+      if (!current || current.woke || pass.aborted) return undefined;
+      return new Promise<{ kind: 'collection' }>((resolve) => {
+        const onDue = () => {
+          current.woke = true;
+          resolve({ kind: 'collection' });
+        };
+        if (current.due.aborted) onDue();
+        else current.due.addEventListener('abort', onDue, { once: true, signal: pass });
+      });
+    },
+  };
+}
+
 async function waitForNextInput<Mode, Message>(
   opts: WaitForNextInputOptions<Mode, Message>,
 ): Promise<MessageBatch<Mode, Message> | null> {
@@ -961,34 +1065,12 @@ async function waitForNextInput<Mode, Message>(
         controller,
         metadataWaitRetryBackoffMs,
       });
-      const pendingInput = opts.session.hasPendingProviderInput?.();
-      const canTakeContext = !pendingInput && opts.isAdmitted();
-      // Context changes retained behind Pending custody must be read once it drains.
-      if (!canTakeContext) contextOnlyNeedsRead = true;
-      const contextOnlyWake =
-        // Context sources can remain ready until taken. Pending custody prevents
-        // taking them below, so arm only queue/metadata/admission wakes until
-        // Pending changes; otherwise the same retained wake spins this runner.
-        !canTakeContext ? undefined
-          : opts.waitForContextOnlyInputChange?.(controller.signal)
-            .then(changed => {
-              if (changed) contextOnlyNeedsRead = true;
-              return { kind: 'context_only' as const, changed };
-            });
-      const armedWake = Promise.race([
-        armedInputWake,
-        ...(contextOnlyWake ? [contextOnlyWake] : []),
-      ]).then((winner) => {
-        if ((winner.kind === 'meta' && winner.ok)
-          || (winner.kind === 'queue' && winner.hasMessages)
-          || ((winner.kind === 'context_only' || winner.kind === 'admission') && winner.changed)) {
-          opts.resumeDeferredContextOnlyBatch();
-        }
-        return winner;
-      });
-
-      if (opts.abortSignal.aborted) return null;
+      if (opts.abortSignal.aborted || opts.messageQueue.isClosed()) return null;
       if (!await opts.waitUntilInputCanBeTaken(opts.abortSignal)) return null;
+      if (opts.resolveSessionMessageCollectMinutes?.() == null) {
+        opts.collection.collecting = false;
+        opts.collectionWake.setDeadline();
+      }
       const reservedBatch = opts.takeReservedBatch();
       if (reservedBatch) {
         controller.abort('sessionProviderInputConsumer-reserved');
@@ -1002,8 +1084,20 @@ async function waitForNextInput<Mode, Message>(
         return await returnBatch(opts, existingBatch, refreshBeforeQueuedBatch);
       }
 
-      const materializationRetryAfterMs = await materializePendingMessage(opts);
-
+      const materialization = await materializePendingMessage(opts);
+      const collectionDeferral = materialization?.type === 'deferred'
+        && materialization.reason === 'collecting_session_messages' ? materialization : undefined;
+      if (materialization !== null && materialization.type !== 'retryable_transport') {
+        opts.collection.collecting = collectionDeferral !== undefined;
+        opts.collectionWake.setDeadline(collectionDeferral);
+      }
+      if (materialization?.type === 'materialized') {
+        opts.collection.released = materialization.collectionReleased === true;
+        opts.collection.successor = materialization.collectionSuccessorLocalId === undefined ? undefined
+          : { localId: materialization.localId, expectedLocalId: materialization.collectionSuccessorLocalId };
+      } else if (materialization?.type === 'no_pending') {
+        opts.collection.released = false;
+      }
       const materializedBatch = await collectQueuedBatch(opts);
       if (materializedBatch) {
         opts.resumeDeferredContextOnlyBatch();
@@ -1013,10 +1107,21 @@ async function waitForNextInput<Mode, Message>(
 
       // A taken context-only item is retained outside the user queue, after both
       // direct and Pending input have had the opportunity to run.
-      const canTakeContextNow = opts.isAdmitted() && !opts.session.hasPendingProviderInput?.();
-      let contextOnlyBatch = canTakeContextNow ? opts.takeDeferredContextOnlyBatch() : null;
+      const canTakeContext = !opts.hasPendingInputAheadOfContext() && opts.isAdmitted();
+      // Context changes retained behind Pending custody must be read once it drains.
+      if (!canTakeContext) contextOnlyNeedsRead = true;
+      const armContextOnlyWake = () => opts.waitForContextOnlyInputChange?.(controller.signal)
+        .then(changed => {
+          if (changed) contextOnlyNeedsRead = true;
+          return { kind: 'context_only' as const, changed };
+        });
+      // A context source can stay ready until taken. Wait on queue/metadata/admission
+      // alone while a foreground Pending input has priority.
+      const contextOnlyWake = canTakeContext ? armContextOnlyWake() : undefined;
+
+      let contextOnlyBatch = canTakeContext ? opts.takeDeferredContextOnlyBatch() : null;
       if (!contextOnlyBatch
-        && canTakeContextNow
+        && canTakeContext
         && !opts.hasDeferredContextOnlyBatch()
         && (contextOnlyNeedsRead || !opts.waitForContextOnlyInputChange)
         && opts.prepareContextOnlyInput) {
@@ -1033,7 +1138,7 @@ async function waitForNextInput<Mode, Message>(
           // Recheck input priority after the asynchronous take, without repeating
           // the full preparation/materialization pass when nothing arrived.
           if (opts.abortSignal.aborted || opts.hasLocalInputCustody()
-            || opts.session.hasPendingProviderInput?.() || !opts.isAdmitted()) {
+            || opts.hasPendingInputAheadOfContext() || !opts.isAdmitted()) {
             contextOnlyNeedsRead = true;
             continue;
           }
@@ -1056,26 +1161,33 @@ async function waitForNextInput<Mode, Message>(
         continue;
       }
 
+      // The claim can establish that only quiet context remains even when the
+      // Home count stays the same. Subscribe before going idle at that version.
+      const nextContextOnlyWake = opts.isAdmitted() && !opts.hasPendingInputAheadOfContext()
+        ? contextOnlyWake ?? armContextOnlyWake() : undefined;
+      const armedWake = Promise.race([
+        armedInputWake,
+        ...(nextContextOnlyWake ? [nextContextOnlyWake] : []),
+      ]).then((winner) => {
+        if ((winner.kind === 'meta' && winner.ok)
+          || (winner.kind === 'queue' && winner.hasMessages)
+          || ((winner.kind === 'context_only' || winner.kind === 'admission') && winner.changed)) {
+          opts.resumeDeferredContextOnlyBatch();
+        }
+        return winner;
+      });
       if (opts.beforeWaitingForInput) await opts.beforeWaitingForInput();
-      let winner: WakeWinner | Readonly<{ kind: 'retry' }>;
-      if (materializationRetryAfterMs === null) {
-        winner = await armedWake;
-      } else {
-        // The Pending owner retains this claim until settlement. Its retry hint
-        // remains live after repeated uncertainty, even without another wake.
-        winner = await Promise.race([
-          armedWake,
-          waitForSessionMetadataRetryBackoff({
-            abortSignal: controller.signal,
-            backoffMs: materializationRetryAfterMs,
-          }).then(() => ({ kind: 'retry' as const })),
-        ]);
-      }
-
-      if (winner.kind === 'retry') {
-        controller.abort('sessionProviderInputConsumer-materialization-retry');
-        continue;
-      }
+      const retryAfterMs = materialization?.type === 'retryable_transport' ? materialization.retryAfterMs : undefined;
+      // The Pending owner retains a transport claim until settlement. Its retry hint
+      // remains live after repeated uncertainty, even without another wake.
+      const scheduledWake = retryAfterMs === undefined
+        ? opts.collectionWake?.wait(controller.signal)
+        : waitForSessionMetadataRetryBackoff({
+          abortSignal: controller.signal,
+          backoffMs: retryAfterMs,
+        }).then(() => ({ kind: 'retry' as const }));
+      const winner = scheduledWake ? await Promise.race([armedWake, scheduledWake]) : await armedWake;
+      if (winner.kind === 'collection' || winner.kind === 'retry') continue;
 
       if (winner.kind === 'meta' && !winner.ok) {
         controller.abort('sessionProviderInputConsumer-meta-false');
@@ -1146,7 +1258,44 @@ async function collectQueuedBatch<Mode, Message>(
   opts: WaitForNextInputOptions<Mode, Message>,
 ): Promise<MessageBatch<Mode, Message> | null> {
   await opts.beforeCollectQueuedBatch?.();
-  if (opts.readQueuedFollowWakeLocalIds) {
+  const readInputLocalIds = opts.readInputLocalIds;
+  if (opts.collection.successor && readInputLocalIds) {
+    const isLocalId = (localId: string) => (message: Message) => readInputLocalIds(message).includes(localId);
+    const collectedSessionMessageLocalIds: string[] = [];
+    while (opts.collection.successor && !opts.abortSignal.aborted) {
+      const { localId, expectedLocalId }: NonNullable<CollectionDrain['successor']> = opts.collection.successor;
+      const head = opts.messageQueue.readDispatchableMessages().next();
+      if (head.done) {
+        opts.collection.successor = undefined;
+        break;
+      }
+      if (!isLocalId(localId)(head.value)) break;
+      collectedSessionMessageLocalIds.push(localId);
+      const next: MaterializeNextPendingResult | null = await materializePendingMessage(opts, {
+        collectedSessionMessageLocalIds,
+        collectionExpectedLocalId: expectedLocalId,
+      });
+      if (next?.type !== 'materialized') {
+        opts.collection.successor = undefined;
+        break;
+      }
+      opts.collection.released = next.collectionReleased === true;
+      opts.collection.successor = next.collectionSuccessorLocalId === undefined ? undefined
+        : { localId: next.localId, expectedLocalId: next.collectionSuccessorLocalId };
+      if (opts.messageQueue.retainCollectionContext(isLocalId(localId), isLocalId(next.localId))) continue;
+      try {
+        if (next.updatedAt !== undefined && await opts.session.returnInputForPreparation?.(next.localId, next.updatedAt, opts.abortSignal)) {
+          opts.collection.successor = undefined;
+          opts.messageQueue.discardMatching(isLocalId(next.localId));
+        }
+      } catch (error) {
+        // Keep local custody when Home could not confirm the return.
+        logger.debug('[INPUT-CONSUMER] Could not return an undispatched collection successor', { error });
+      }
+      break;
+    }
+  }
+  if (!opts.collection.released && opts.readQueuedFollowWakeLocalIds) {
     const pending = opts.session.getPendingQueueState?.();
     const queuedAtIntake = pending ? countMaterializablePendingRows(pending) : 0;
     let previousWakeCount = 0;
@@ -1155,7 +1304,7 @@ async function collectQueuedBatch<Mode, Message>(
       const ids = opts.readQueuedFollowWakeLocalIds();
       if (ids.length <= previousWakeCount) break;
       previousWakeCount = ids.length;
-      await materializePendingMessage(opts, ids);
+      await materializePendingMessage(opts, { retainedFollowWakeLocalIds: ids });
     }
   }
   if (opts.messageQueue.size() <= 0) {
@@ -1187,10 +1336,17 @@ function logInputConsumerMaterializationDecision(opts: Readonly<{
 
 async function materializePendingMessage<Mode, Message>(
   opts: WaitForNextInputOptions<Mode, Message>,
-  retainedFollowWakeLocalIds?: readonly string[],
-): Promise<number | null> {
+  retained: RetainedPendingInputs = {},
+): Promise<MaterializeNextPendingResult | null> {
   return await opts.runPendingMaterializationExclusive(async () => {
+    const { collectedSessionMessageLocalIds, retainedFollowWakeLocalIds } = retained;
     const hasPredecessor = () => {
+      const collectionTail = collectedSessionMessageLocalIds?.at(-1);
+      if (collectionTail !== undefined) {
+        const queue = opts.messageQueue.readDispatchableMessages();
+        const head = queue.next();
+        return head.done || !opts.readInputLocalIds?.(head.value).includes(collectionTail) || !queue.next().done;
+      }
       if (retainedFollowWakeLocalIds === undefined) return opts.hasLocalInputCustody();
       const currentIds = opts.readQueuedFollowWakeLocalIds?.();
       return retainedFollowWakeLocalIds.some((localId, index) => currentIds?.[index] !== localId);
@@ -1199,15 +1355,21 @@ async function materializePendingMessage<Mode, Message>(
     if (isSessionPendingDrainBlocked(opts.session)) return null;
     if ((await (opts.beforePendingMaterialize?.() ?? true)) !== true) return null;
     if (!opts.canTakeInput() || hasPredecessor()) return null;
-    if ((await reconcilePendingProviderInputCustodyBeforeMaterialization(opts.session, retainedFollowWakeLocalIds)) !== true) return null;
+    if ((await reconcilePendingProviderInputCustodyBeforeMaterialization(opts.session, retained)) !== true) return null;
     if (opts.abortSignal.aborted || !opts.canTakeInput() || hasPredecessor()) return null;
 
     let result: MaterializeNextPendingResult;
     const reconcileWhenEmpty = opts.reconcileWhenEmpty ?? 'throttled';
     const deliveryTiming = opts.resolvePendingQueueDeliveryTiming?.() ?? opts.pendingQueueDeliveryTiming;
+    const configuredMinutes = opts.resolveSessionMessageCollectMinutes?.();
+    const collectAfterMinutes = retainedFollowWakeLocalIds !== undefined ? undefined
+      : collectedSessionMessageLocalIds?.length ? 0
+      : configuredMinutes == null ? undefined
+      : opts.collection.released ? 0 : configuredMinutes;
     try {
       result = await materializeWithRuntimeActivityTail(opts.session, {
-        ...buildMaterializeOptions(reconcileWhenEmpty, deliveryTiming), retainedFollowWakeLocalIds,
+        ...buildMaterializeOptions(reconcileWhenEmpty, deliveryTiming), ...retained,
+        ...(collectAfterMinutes == null ? {} : { collectAfterMinutes }),
         runAdmittedMaterialization: opts.runAdmittedMaterialization,
       }, opts.abortSignal);
     } catch (error) {
@@ -1227,9 +1389,7 @@ async function materializePendingMessage<Mode, Message>(
     if (result.type === 'auth_failure' || (result.type === 'deferred' && result.reason === 'supervisor_auth_failed')) {
       throw new PendingQueueMaterializationAuthError();
     }
-    return result.type === 'retryable_transport' && result.retryAfterMs !== undefined
-      ? result.retryAfterMs
-      : null;
+    return result;
   });
 }
 
@@ -1311,9 +1471,18 @@ async function drainPendingMessages(
 /** The claim path: both callers claim next, so custody statuses ride on the claim reply. */
 async function reconcilePendingProviderInputCustodyBeforeMaterialization(
   session: SessionProviderInputConsumerSession,
-  retainedFollowWakeLocalIds?: readonly string[],
+  retained: RetainedPendingInputs = {},
 ): Promise<boolean> {
-  return await (session.reconcilePendingProviderInputCustodyBeforeMaterialization?.({ beforeClaim: true, retainedFollowWakeLocalIds }) ?? true);
+  const { retainedFollowWakeLocalIds, collectedSessionMessageLocalIds } = retained;
+  return await (session.reconcilePendingProviderInputCustodyBeforeMaterialization?.({
+    beforeClaim: true, retainedFollowWakeLocalIds,
+    ...(collectedSessionMessageLocalIds ? { collectedSessionMessageLocalIds } : {}),
+  }) ?? true);
+}
+
+function hasHeldPendingInput(session: SessionProviderInputConsumerSession): boolean {
+  const pending = session.getPendingQueueState?.();
+  return pending?.known === true && pending.pendingCount > 0 && isSessionPendingDrainBlocked(session);
 }
 
 function isSessionPendingDrainBlocked(session: SessionProviderInputConsumerSession): boolean {

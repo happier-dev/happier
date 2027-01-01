@@ -17,6 +17,23 @@ export function updateCrewRow(crew: CrewArtifactV1, rowId: string, change: (row:
     return { ...crew, members };
 }
 
+/** Switches one member between a Session and a subagent while keeping its authored setup. */
+export function toggleCrewRowAs(crew: CrewArtifactV1, rowId: string): CrewArtifactV1 {
+    const row = projectCrewRows(crew).byId.get(rowId)?.row;
+    if (!row || crew.lead?.rowId === rowId || (row.as === 'session' && row.setup?.kind === 'crew')) return crew;
+    const nextAs: CrewRowV1['as'] = row.as === 'session' ? 'subagent' : 'session';
+    const members = crew.members.map(member => {
+        if (member.rowId === rowId) return { ...member, as: nextAs };
+        if (row.as === 'session' && member.parentRowId === rowId) {
+            if (row.parentRowId !== undefined) return { ...member, parentRowId: row.parentRowId };
+            const { parentRowId: _parent, ...rest } = member;
+            return rest;
+        }
+        return member;
+    });
+    return { ...crew, members };
+}
+
 export function acceptsCrewChildren(row: CrewRowV1): boolean {
     return row.as === 'session' && row.setup?.kind !== 'crew';
 }

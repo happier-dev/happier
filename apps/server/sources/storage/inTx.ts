@@ -100,6 +100,7 @@ export type TransactionReplayReason = "session-account-audience-changed"
     | "automation-event-source-status-conflict"
     | "automation-event-source-status-materialization-changed"
     | "workflow-observation-reservation-conflict"
+    | "workflow-on-stop-address-changed"
     | "hosted-artifact-removal-mode-changed"
     | "username-admission-changed"
     | "review-verdict-changed"
@@ -328,6 +329,27 @@ export function afterTx(tx: Tx, callback: () => unknown) {
     const context = resolveTransactionContext(tx);
     if (!context) throw new Error('afterTx(tx, ...) called outside inTx() transaction');
     context.callbacks.push(callback);
+}
+
+/** Roll back a fallible part of domain work, including its queued publications and after-commit callbacks. */
+export async function inTxSavepoint<T>(tx: Tx, work: (child: Tx) => Promise<T>): Promise<T> {
+    const parent = resolveTransactionContext(tx);
+    if (!parent || parent.readOnly) throw new Error('inTxSavepoint requires a writable inTx transaction');
+    const context: TransactionContext = {
+        readOnly: false, transactionClass: parent.transactionClass, requestId: parent.requestId, callbacks: [],
+    };
+    const result = await tx.$transaction(async child => {
+        transactionContexts.set(child, context);
+        try {
+            const result = await work(child);
+            await flushAccountChangesInTx(child);
+            return result;
+        } finally {
+            transactionContexts.delete(child);
+        }
+    });
+    parent.callbacks.push(...context.callbacks);
+    return result;
 }
 
 function canStartAnotherSqliteTransactionAttempt(params: Readonly<{

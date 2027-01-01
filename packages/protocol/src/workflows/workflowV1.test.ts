@@ -19,6 +19,7 @@ import {
   workflowInputTitle,
   workflowInputToFieldHint,
   type WorkflowDefinitionV1,
+  readWorkflowPullRequestPolicyV1,
 } from './workflowV1.js';
 import {
   assignWorkflowIngressBlockId,
@@ -36,6 +37,7 @@ import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createDeepWorkflowDefinition, deepWorkflowLeafPath } from './workflowDefinition.testkit.js';
 import { WorkflowConditionSchema, type WorkflowCondition } from './workflowReferenceV1.js';
+import { buildWorkflowResultFieldsContract } from './workflowResultFieldsV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 const CLAUDE_AGENT_TARGET = {
@@ -56,6 +58,20 @@ function codesOf(result: ReturnType<typeof validateWorkflowDefinition>): string[
   return result.issues.map((issue) => issue.code);
 }
 
+it('preserves the authorized Home check source and exact read pin in the saved Workflow', () => {
+  const homeViewCheck = {
+    automationId: 'source-automation', triggerId: 'source-trigger',
+    viewRef: { artifactId: 'owner-view', revision: { headerVersion: 4, bodyVersion: 3 } },
+    granularity: 'day',
+  };
+  const definition = { version: 1, inputs: [], defaults: {}, homeViewCheck, blocks: [textStep('look', 'Look into it')] };
+  const document = { kind: 'happier.workflow', version: 1, definition };
+  expect(WorkflowDefinitionSchema.safeParse(definition)).toMatchObject({ success: true, data: { homeViewCheck } });
+  expect(normalizeWorkflowIngress(document.definition)).toMatchObject({ definition: { homeViewCheck } });
+  expect(WorkflowDefinitionSchema.safeParse({ ...definition, homeViewCheck: { ...homeViewCheck, number: 42 } }).success)
+    .toBe(false);
+});
+
 it('refuses turn purpose supplied in an authored Workflow step', () => {
   const definition = { version: 1, inputs: [], defaults: { agentTarget: CLAUDE_AGENT_TARGET },
     blocks: [textStep('fix', 'Apply changes', { turnPurpose: 'improve_fix' })] };
@@ -64,7 +80,7 @@ it('refuses turn purpose supplied in an authored Workflow step', () => {
 
 describe('Workflow failure and cleanup documents', () => {
   it('preserves pull request publication choices through authored YAML and normalized execution', async () => {
-    const pullRequests = { status: false, comment: 'always' } as const;
+    const pullRequests = { status: false, comment: 'always', pictures: 'failed' } as const;
     const document = { kind: 'happier.workflow', version: 1, definition: {
       version: 1, purpose: 'suite', pullRequests, inputs: [], defaults: {},
       blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] } }],
@@ -74,6 +90,8 @@ describe('Workflow failure and cleanup documents', () => {
     expect(parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1(document))).toEqual(document);
     expect(createStoredReadSchema(WorkflowDefinitionSchema).parse(document.definition)).toEqual(document.definition);
     expect(normalizeWorkflowIngress(document.definition)).toMatchObject({ kind: 'parsed', definition: { pullRequests } });
+    expect(readWorkflowPullRequestPolicyV1(pullRequests)).toEqual({ status: false, comment: 'always', pictures: 'failed', posts: true });
+    expect(readWorkflowPullRequestPolicyV1(undefined).pictures).toBe('none');
   });
 
   it('keeps an explicit automatic repair opt-out in the repository file and stored suite', async () => {
@@ -1310,6 +1328,55 @@ describe('workflow container policies', () => {
       expect(validateWorkflowDefinition({ ...definition, blocks }).valid).toBe(true);
     }
   });
+
+  it.each([5, true])('flags a retained text comparison after changing the item list to %s', item => {
+    const validate = (items: unknown[], value: unknown) => validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [{
+        kind: 'loop', id: 'each',
+        repetition: { kind: 'items', items: { kind: 'literal', value: items }, execution: 'sequential', failurePolicy: 'fail_stop' },
+        body: [textStep('work', 'Work', { onlyWhen: {
+          kind: 'compare', operator: 'eq', left: { kind: 'item', field: 'value' }, right: { kind: 'literal', value },
+        } })],
+      }],
+    });
+    expect(validate([String(item)], String(item)).valid).toBe(true);
+    expect(validate([item, String(item)], String(item)).valid).toBe(true);
+    expect(validate([item], item).valid).toBe(true);
+    expect(codesOf(validate([item], String(item)))).toContain('invalid_condition');
+  });
+
+  it.each([{ itemType: 'number', value: 5 }, { itemType: 'boolean', value: true }] as const)(
+    'flags retained text for a $itemType selected from a declared list result',
+    ({ itemType, value }) => {
+      const source = textStep('source', 'Report', { result: buildWorkflowResultFieldsContract([
+        { name: 'items', type: 'list', itemType, required: true },
+      ]) });
+      const items = { kind: 'result', producer: { blockId: source.id }, path: ['items'] };
+      const condition = (left: unknown, operand: unknown) => ({
+        kind: 'compare', operator: 'eq', left, right: { kind: 'literal', value: operand },
+      });
+      const validate = (blocks: unknown[]) => validateWorkflowDefinition({
+        defaults: { agentTarget: CLAUDE_AGENT_TARGET }, blocks: [source, ...blocks],
+      });
+      for (const index of [1, 'last']) {
+        const left = { ...items, path: ['items', index] };
+        expect(validate([textStep('work', 'Work', { onlyWhen: condition(left, value) })]).valid).toBe(true);
+        expect(codesOf(validate([textStep('work', 'Work', { onlyWhen: condition(left, String(value)) })])))
+          .toContain('invalid_condition');
+      }
+      const nested = (operand: unknown) => ({
+        kind: 'loop', id: 'each',
+        repetition: { kind: 'items', items, execution: 'sequential', failurePolicy: 'fail_stop' },
+        body: [{
+          kind: 'loop', id: 'repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+          body: [textStep('work', 'Work', { onlyWhen: condition({ kind: 'item', field: 'value' }, operand) })],
+        }],
+      });
+      expect(validate([nested(value)]).valid).toBe(true);
+      expect(codesOf(validate([nested(String(value))]))).toContain('invalid_condition');
+    },
+  );
 
   it('refuses text for a declared numeric Event operand but accepts it when the declaration is unavailable', () => {
     const event = { pluginId: 'example.measurements', localId: 'recorded' };

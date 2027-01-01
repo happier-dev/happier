@@ -24,8 +24,8 @@ const { actionOperationStore } =
   await import('@/sync/domains/actionOperations/actionOperationStore');
 
 const checkout = {
-  machineName: 'NLDW3-5-36-33 · 58f6',
-  machineNameParts: { name: 'NLDW3-5-36-33', hint: '58f6' },
+  machineName: 'NODE3-5-36-33 · 58f6',
+  machineNameParts: { name: 'NODE3-5-36-33', hint: '58f6' },
   machineIcon: 'desktop' as const,
   branch: null,
   choices: [],
@@ -82,7 +82,7 @@ describe('Project phone head (owner P1 11-15)', () => {
   it('renders the phone checkout chip on its own dedicated row with full remote workspace identity', async () => {
     const remoteCheckout = {
       machineName: 'qa-rws-workspace',
-      machineNameParts: { name: 'qa-rws-workspace', hint: 'via NLDW3-5-36-33' },
+      machineNameParts: { name: 'qa-rws-workspace', hint: 'via NODE3-5-36-33' },
       machineIcon: 'terminal' as const,
       isRemoteWorkspace: true,
       branch: 'master',
@@ -104,7 +104,7 @@ describe('Project phone head (owner P1 11-15)', () => {
       });
       const text = screen.getTextContent();
       expect(text).toContain('qa-rws-workspace');
-      expect(text).toContain('via NLDW3-5-36-33');
+      expect(text).toContain('via NODE3-5-36-33');
       expect(text).toContain('master');
     } finally {
       await screen.unmount();
@@ -114,7 +114,7 @@ describe('Project phone head (owner P1 11-15)', () => {
   it('keeps provider mark, workspace name, via controller, and branch visible on compact desktop headers for remote workspaces', async () => {
     const remoteCheckout = {
       machineName: 'qa-rws-workspace',
-      machineNameParts: { name: 'qa-rws-workspace', hint: 'via NLDW3-5-36-33' },
+      machineNameParts: { name: 'qa-rws-workspace', hint: 'via NODE3-5-36-33' },
       machineIcon: 'hard-drives' as const,
       isRemoteWorkspace: true,
       branch: 'master',
@@ -127,7 +127,7 @@ describe('Project phone head (owner P1 11-15)', () => {
     try {
       const text = screen.getTextContent();
       expect(text).toContain('qa-rws-workspace');
-      expect(text).toContain('via NLDW3-5-36-33');
+      expect(text).toContain('via NODE3-5-36-33');
       expect(text).toContain('master');
       const iconNames = screen.root.findAllByType(Icon).map((node) => node.props.name);
       expect(iconNames).toContain('hard-drives');

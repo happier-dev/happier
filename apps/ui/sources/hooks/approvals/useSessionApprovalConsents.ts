@@ -65,6 +65,23 @@ export function selectSessionApprovalConsentsArtifact(
   return selected;
 }
 
+/** The single mounted write for one row, retained by its owning Account until it settles. */
+export function executeSessionApprovalConsentRow(
+  execute: ReturnType<typeof useMountedActionExecution>['executeCaptured'],
+  account: Parameters<typeof execute>[0],
+  sessionId: string,
+  change: SessionApprovalConsentModeChangeV1,
+) {
+  return execute(account, 'actions.policy.set', {
+    actionId: change.actionId,
+    audience: change.audience,
+    session: { sessionId },
+    ...(change.scope ? { scope: change.scope } : {}),
+    mode: change.mode,
+    ...(change.instruction === undefined ? {} : { instruction: change.instruction }),
+  }, { retainEffectResult: true });
+}
+
 /**
  * Session › Allowed and the approval sheet: the Session's own "allow for this Session" rows, read
  * from the store through a key-scoped subscription, plus the person's writes through the policy
@@ -172,13 +189,7 @@ export function useSessionApprovalConsents(
   const setRow = React.useCallback(
     (change: SessionApprovalConsentModeChangeV1) =>
       sessionId && binding
-        ? executeCaptured(readServerAccountScopeOwnerLifetime(binding), 'actions.policy.set', {
-            actionId: change.actionId,
-            audience: change.audience,
-            session: { sessionId },
-            ...(change.scope ? { scope: change.scope } : {}),
-            mode: change.mode,
-          }, { retainEffectResult: true })
+        ? executeSessionApprovalConsentRow(executeCaptured, readServerAccountScopeOwnerLifetime(binding), sessionId, change)
         : Promise.resolve({
             ok: false as const,
             errorCode: 'invalid_parameters',

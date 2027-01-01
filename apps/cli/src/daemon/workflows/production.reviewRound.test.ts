@@ -52,7 +52,7 @@ describe('production Review round lifecycle', () => {
         { name: WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, valueType: 'json', required: false },
       ], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
       blocks: [{ kind: 'parallel', id: 'reviewers', failurePolicy: 'collect_outcomes',
-        branches: reviewerIds.map(id => ({ id: `branch-${id}`, blocks: [{ kind: 'step', id,
+        branches: reviewerIds.map((id): Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'parallel' }>['branches'][number] => ({ id: `branch-${id}`, blocks: [{ kind: 'step', id,
           document: { text: 'Review the changes', references: [], attachments: [] },
           input: [{ kind: 'literal', value: { reviewRound } }, { kind: 'literal', value: { kind: 'review_session.v1', reviewerId: id } }],
           result: { kind: 'json', schema: {} },
@@ -104,7 +104,7 @@ describe('production Review round lifecycle', () => {
         },
         sessionInput: {
           enqueue: async ({ sessionId: admitted, workflow }) => {
-            const localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', ...workflow });
+            const localId = deriveWorkflowSessionInputLocalIdV2(workflow);
             starts.push({ sessionId: admitted, localId, invocationId: workflow.invocationRecordId });
             if (admitted === secondSessionId) siblingStarted.resolve();
             return { status: 'accepted', localId };
@@ -177,7 +177,7 @@ describe('production Review round lifecycle', () => {
       expect(outcomes?.map(outcome => outcome.reason?.runtimeIssue?.failureCause?.httpStatus).sort()).toEqual([400, 422]);
       expect(records.readTransportCounts().updates).toBe(1);
       if (timing === 'settled after daemon restart') {
-        const reconcileInvocation = vi.fn(createWorkflowInvocationRecoveryObserver({ credentials: execution.credentials, serverId: execution.serverId,
+        const reconcileInvocation = vi.fn(createWorkflowInvocationRecoveryObserver({ credentials: execution.credentials,
           actionExecutor: execution.detachedRun.actionExecutor, machineId, observeSession: observe }));
         const listRecovery = vi.fn(() => ({ candidates: storage.run().workflowCustodyState === 'settled'
           ? [] : [{ run: storage.run(), parentAttempt: 0 }] }));

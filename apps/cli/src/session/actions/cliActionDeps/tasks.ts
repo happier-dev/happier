@@ -1,3 +1,6 @@
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { InternalTaskWorkflowPlanCreateInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import type { WorkflowActionPolicyContextFields } from '@/daemon/workflows/workflowActionContext';
 import { isTodoWorkSpendingTakerV1, todoWorkSpendingNoticeV1 } from '@happier-dev/protocol/todos/todoWorkSpendingV1';
 import type { CliActionDepsParams } from './types';
 import { applyTodoSessionLinkV1, TodoSessionLinkErrorV1, TodoSessionLinkInputV1Schema, resolveTodoSessionLinkInputV1, projectTodoSessionLinkFailureV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -7,28 +10,52 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/pro
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
-import { readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { REVIEW_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readRequesterTokenAccountKvCredentials, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliTaskResourceOptions, createCliTaskResourceClient } from '@/api/client/taskResourceTransport';
 import { createTaskResourceSessionLinkPortV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 export function createCliTasksActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'serverId'>,
-  { homeAccountId, resolveServerRequestHeaders, todoHomeBaseUrl, todoHomeServerId, actionHomeId, readDeps }: Readonly<{
+  { homeAccountId, resolveServerRequestHeaders, todoHomeBaseUrl, todoHomeServerId, actionHomeId, readWorkflowActionReplayPolicy, readDeps }: Readonly<{
     homeAccountId: string | null;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     todoHomeBaseUrl: string;
     todoHomeServerId: string;
     actionHomeId: string;
+    readWorkflowActionReplayPolicy: (context: ActionExecutorContext) => Promise<WorkflowActionPolicyContextFields | null>;
     readDeps: () => ActionExecutorDeps;
   }>,
 ): Pick<ActionExecutorDeps, 'internalTaskAction' | 'listReorder' | 'todoSessionLink'> {
   return {
-    internalTaskAction: async ({ actionId, input, context, claimant, acceptanceAuthor, linkedEvidence, shares, signal }) => {
+    internalTaskAction: async ({ actionId, input, context, claimant, acceptanceAuthor, linkedEvidence, readOutsideBlockers, shares, signal }) => {
+      const savesWorkflowPlan = actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1
+        && InternalTaskWorkflowPlanCreateInputSchema.safeParse(input).success;
+      const workflowPlanSave = savesWorkflowPlan && (context.workflowPlanSave ?? (context.approvedActionReplay
+        ? (await readWorkflowActionReplayPolicy(context))?.workflowPlanSave : undefined));
+      if (savesWorkflowPlan && !workflowPlanSave) return { status: 'refused', reason: 'invalid_input' };
       const authorization = context?.externalActionExecutionAuthorization;
-      const tokenCreate = actionId === 'tasks.internal.create' && authorization && 'credentialId' in authorization.binding
+      const tokenCreate = !workflowPlanSave && actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1 && authorization && 'credentialId' in authorization.binding
         ? authorization : undefined;
-      const credentials = tokenCreate ? readRequesterTokenAccountKvCredentials(tokenCreate) : params.credentials;
-      const accountId = tokenCreate ? tokenCreate.binding.accountId : homeAccountId;
-      const requesterHttp = tokenCreate?.requesterHttpProjection;
+      const requesterAccountId = workflowPlanSave ? workflowPlanSave.requesterAccountId
+        : readAdmittedActionRequesterAccountId(context) ?? context?.expectedAccountId;
+      const otherRequester = !tokenCreate && requesterAccountId !== undefined && requesterAccountId !== homeAccountId;
+      const custody = otherRequester && authorization?.binding.accountId === requesterAccountId && authorization
+        ? requireSignedRequesterAccountContentCredentials(authorization) : undefined;
+      if (otherRequester && (!custody?.ok || authorization?.binding.serverIdentityId !== actionHomeId)) {
+        return { status: 'refused', reason: 'task_scope_mismatch' };
+      }
+      const credentials = tokenCreate ? readRequesterTokenAccountKvCredentials(tokenCreate)
+        : custody?.ok ? custody.credentials : params.credentials;
+      const accountId = tokenCreate ? tokenCreate.binding.accountId : requesterAccountId ?? homeAccountId;
+      const reviewFix = authorization?.binding.actionId === REVIEW_APPLY_ACTION_ID_V1 && authorization.binding.sessionActionOrigin
+        ? authorization : undefined;
+      const requesterHttp = tokenCreate?.requesterHttpProjection ?? reviewFix?.requesterHttpProjection;
+      const authorize = async (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
+        if (!requesterHttp) return resolveServerRequestHeaders(context, actionId, request);
+        if (!await requesterHttp.isCurrent()) return null;
+        return requesterHttp.createRequestHeaders({ ...request, effectActionId: actionId, ...(signal ? { signal } : {}) });
+      };
       if (!credentials || !accountId || tokenCreate && (!requesterHttp || requesterHttp.accountId !== accountId
         || requesterHttp.serverIdentityId !== actionHomeId
         || requesterHttp.serverHttpBaseUrl.replace(/\/+$/, '') !== todoHomeBaseUrl.replace(/\/+$/, ''))) {
@@ -42,7 +69,9 @@ export function createCliTasksActionDeps(
       const { createCliAccountKvJsonCollectionTransport, withCliReadRecoveryHistory } = await import('@/api/client/accountKvJsonTransport');
       const run = (readHistory?: ResourceDataKeyHistory) => executeInternalTaskAction({
         actionId, input, scope: { serverId: actionHomeId, accountId }, requireCurrent, createId: randomUUID,
-        claimant, acceptanceAuthor, linkedEvidence, shares,
+        ...(workflowPlanSave ? { workflowPlanOrigin: workflowPlanSave.origin } : {}),
+        claimant, acceptanceAuthor, linkedEvidence, shares, admittedTaskStart: context?.admittedTaskStart,
+        ...(!tokenCreate && readOutsideBlockers ? { readOutsideBlockers } : {}),
         ...(context && isTodoWorkSpendingTakerV1(acceptanceAuthor) && !tokenCreate ? {
           spending: {
             check: async request => await readDeps().usageActions?.checkWorkSpendingLimitV1?.(request, context)
@@ -56,14 +85,12 @@ export function createCliTasksActionDeps(
           },
         } : {}),
         ...(!tokenCreate ? { resources: createCliTaskResourceOptions({ credentials, accountId, serverBaseUrl: todoHomeBaseUrl,
-          requireCurrent, signal, readHistory, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) }) } : {}),
+          requireCurrent, signal, readHistory, resolveAuthorizationHeaders: authorize }) } : {}),
         port: createCliAccountKvJsonCollectionTransport({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,
           readHistory: readHistory ?? null,
           resolveAuthorizationHeaders: async request => {
             requireCurrent();
-            if (!requesterHttp) return resolveServerRequestHeaders(context, actionId, request);
-            if (!await requesterHttp.isCurrent()) return null;
-            return requesterHttp.createRequestHeaders({ ...request, effectActionId: actionId, ...(signal ? { signal } : {}) });
+            return authorize(request);
           },
         }),
       });
@@ -71,7 +98,7 @@ export function createCliTasksActionDeps(
       if (tokenCreate) return run();
       return withCliReadRecoveryHistory({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,
         allowUnavailableHistory: actionId === 'tasks.internal.list',
-        resolveAuthorizationHeaders: () => resolveServerRequestHeaders(context, actionId, {
+        resolveAuthorizationHeaders: () => authorize({
           method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
         }),
       }, run);

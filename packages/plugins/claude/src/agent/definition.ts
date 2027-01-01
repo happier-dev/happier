@@ -67,6 +67,7 @@ export const AGENT_DEFINITION = defineAgentWithPublicModelConfig({
       vendorResume: 'supported' as const,
       vendorResumeIdField: 'claudeSessionId',
       vendorResumeContinuityProofField: 'claudeTranscriptPath',
+      terminalRecovery: { agentName: 'Claude', arguments: '--continue' },
     },
     sessionStorage: { direct: true, persisted: true },
     nativeSandbox: { off: true as const },

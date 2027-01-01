@@ -131,6 +131,7 @@ export type ScmReviewWorkspaceMaterializePreparedRequest = Readonly<{
     cwd: string;
     displayName: string;
     sourceTip: ScmReviewWorkspaceSourceTip;
+    targetRepository?: ScmReviewWorkspaceSourceTip['repository'];
     connectedAccount?: Readonly<{ providerId: string; account: ConnectedAccountRef }>;
     verification?: Readonly<{ targetPath: string }>;
 }>;
@@ -385,6 +386,8 @@ export type WorkspaceCheckoutCreationRequest = Readonly<{
     branchMode: 'new' | 'existing';
     /** For a new checkout at its default path, first try this name if its branch and folder are free. */
     preferredDisplayName?: string;
+    /** A named new checkout must keep its displayName and may reopen only for this start. */
+    namedStartKey?: string;
 }>;
 
 export type WorkspaceCheckoutCreationResult = Readonly<{
@@ -492,6 +495,7 @@ export type WorkspaceIntegrationHandlers = Readonly<{
         cloneUrl: string;
         ref: string;
         expectedCommitSha: string;
+        useConnectedAccount?: boolean;
         signal?: AbortSignal;
     }>) => Promise<void>;
     /**

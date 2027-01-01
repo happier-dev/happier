@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 
@@ -20,7 +21,7 @@ import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { clearDaemonStateForTestTeardown, writeDaemonState } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { SESSION_HELP_LINES } from './shared/sessionCommandUsage';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 const accountId = 'integration-create-owner';
 const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
@@ -64,7 +65,7 @@ describe('happier session create (integration)', () => {
     const { encodeBase64 } = await import('@/api/encryption');
     const { createMachineContentCodec } = await import('@/api/machine/machineStoredContent');
     const codec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: machineKeySeed });
-    const installationKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installationKeys = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const installationKey = installationKeys.publicKey;
     observedHttpRequests = [];
     observedSpawnBody = null;
@@ -93,12 +94,12 @@ describe('happier session create (integration)', () => {
             active: true,
             kind: 'persistent',
             installationId,
-            installationPublicKey: encodeBase64(installationKey, 'base64'),
+            installationMlDsa65PublicKey: encodeBase64(installationKey, 'base64url'),
             storageMode: 'e2ee',
             access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
             managedMachineRef: null,
             metadata: codec.encodeStored({ host: 'fixture', platform: process.platform, happyCliVersion: '0.3.0',
-              homeDir: happyHomeDir, happyHomeDir, installationPublicKey: encodeBase64(installationKey, 'base64url') }),
+              homeDir: happyHomeDir, happyHomeDir, ...machineMetadataKeysFixture(encodeBase64(installationKey, 'base64url')) }),
             metadataVersion: 0,
             daemonState: null,
             daemonStateVersion: 0,
@@ -134,7 +135,7 @@ describe('happier session create (integration)', () => {
 
       if (req.method === 'GET' && url.pathname.startsWith('/v1/features')) {
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
+        res.end(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } }));
         return;
       }
 

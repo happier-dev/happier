@@ -159,6 +159,16 @@ describe('ConnectedAccountManualForm', () => {
         expect(visibleHint().length).toBeGreaterThan(0);
     });
 
+    it('asks for no name where the guide sets up a server and there is no key to name', async () => {
+        const screen = await renderScreen(<ConnectedAccountManualForm title="Your server"
+            fields={[]} guided={{ consoleUrl: 'https://provider.example/guide', steps: ['Set up your server.'],
+                copyValue: { label: 'Run this', value: 'serve --unchanged' } }}
+            submitting={false} onSubmit={vi.fn()} />);
+        expect(screen.findHostByTestId('connected-account-manual:step:0')).not.toBeNull();
+        expect(screen.findHostByTestId('connected-account-manual:copy-value')).not.toBeNull();
+        expect(screen.findHostByTestId('connected-account-manual:name')).toBeNull();
+    });
+
     it('submits an optional account label separately from the descriptor secret fields in guided key setup', async () => {
         const onSubmit = vi.fn();
         const screen = await renderScreen(<ConnectedAccountManualForm embedded title="API key" submitting={false}

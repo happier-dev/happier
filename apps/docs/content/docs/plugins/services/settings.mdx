@@ -20,6 +20,51 @@ secret is complete when the existing secret owner reports that a value is
 present. The checklist receives presence only and waits for the declared
 Account or daemon scope to report it.
 
+## Settings that follow work
+
+In unreleased 0.3 development, a non-secret Account field can declare `levels`.
+People can then choose a value for more than their own Account. The person's own
+value is always eligible; list every other place yourself.
+
+| Field target | Declaration | Places |
+| --- | --- | --- |
+| An Agent | `levels: { scope: 'agent', places: [...] }` | `home`, `team`, `group`, `project`, `preset` |
+| The plugin | `levels: { scope: 'job', places: ['home'] }` | `home` |
+
+```ts
+{
+  id: 'reasoning-summaries',
+  title: 'Reasoning summaries',
+  schema: { type: 'string', enum: ['default', 'on', 'off'] },
+  default: 'default',
+  levels: { scope: 'agent', places: ['home', 'team', 'group', 'project', 'preset'] },
+}
+```
+
+The field's schema, default, title and options apply at each place. The app shows
+the field under **Defaults for members** for a Home, Team or Group and under
+**Session defaults** for a project, in a section with the Agent's or plugin's name.
+A Team can also fix it.
+
+A field for an Agent also shows up where a person picks that Agent:
+
+- In the preset editor, **Add a setting** offers it when the preset runs on the
+  Agent and the field lists `preset`. If the preset changes to another Agent, the
+  value stays stored and the editor says that it counts only with the first one.
+- In New Session, **Options** offers it for one start while the Agent is chosen.
+- **Started with** in a session's **Info** shows a value somebody chose and where
+  it came from.
+
+Bots and Workflows don't offer these fields. Secrets, daemon settings and
+per-server bindings are ineligible.
+
+`buildPluginSettingsFieldQualifiedId` from `@happier-dev/plugin-sdk/settings`
+returns the id under which these places store the value.
+
+An Agent can keep using its Account Settings service. It receives the value
+chosen when its work started, including on reopen. If the deciding level
+can't be read, the Agent receives the field's default.
+
 ## Runtime access
 
 Plugin code can:
@@ -79,5 +124,6 @@ conflict stays a conflict even when no current snapshot can be disclosed.
 - Keep display metadata in descriptors.
 - Keep secret values in `context.services.secrets`, not settings.
 - Preserve unknown plugin-owned settings keys unless a migration intentionally changes them.
+- When a declaration is unavailable, stored values are preserved and can be reset. A new value or a new fixed choice requires the declaration.
 - Do not add owner-specific branches in generic settings UI code; use the
   canonical descriptor target.

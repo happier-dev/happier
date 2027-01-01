@@ -4,6 +4,31 @@ import { cameBackTranslations } from './cameBackTranslations';
 
 
 export const en = {
+    folder: {
+        open: "Open folder work",
+        workingUnled: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Session' : 'Sessions'} working,\nnobody leads them`,
+        workingLed: ({ count, lead }: { count: number; lead: string }) => `${count} ${count === 1 ? 'agent' : 'agents'} working,\nled by ${lead}`,
+        noLead: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Session' : 'Sessions'}, nobody leads them`,
+        summaryUnconfirmed: ({ count }: { count: number }) => `Unconfirmed: ${count}`,
+        retrySend: 'Try again',
+        letAgentLead: 'Let an agent lead these',
+        leadInstruction: 'Lead these from here. They keep what they have.',
+        leadsNow: ({ lead, count }: { lead: string; count: number }) => count === 1 ? `${lead} leads this one now` : `${lead} leads these ${count} now`,
+        leadKept: 'Nobody started again. Each keeps its chat and what it has.',
+        leadReadMore: 'Read more',
+        youDecide: 'You decide',
+        waitForYou: ({ count }: { count: number }) => count === 0 ? 'Nothing waits for you' : count === 1 ? '1 Session waits for you' : `${count} Sessions wait for you`,
+        stepReached: 'Each one stands at the step it has reached.',
+        whoGets: 'Who should get it?',
+        all: ({ count }: { count: number }) => `All ${count}`,
+        working: ({ count }: { count: number }) => count === 1 ? 'The one working' : `The ${count} working`,
+        ready: ({ count }: { count: number }) => count === 1 ? 'The one ready for review' : `The ${count} ready for review`,
+        choose: 'Write a message, then say who should get it',
+        recipients: ({ count }: { count: number }) => `Write to these ${count}…`,
+        stopped: ({ name }: { name: string }) => `Stopped ${name}`,
+        awaitingStop: ({ name }: { name: string }) => `Waiting for ${name} to stop`,
+        moveOut: "Move out of folder",
+    },
     workflowCapacity: {
         pendingLift: ({ confirmed }: { confirmed: number }) => `Limit removal pending · this Workflow still allows ${confirmed}`,
         raiseRefused: 'The number of a running Workflow can only be lowered or lifted.',
@@ -106,6 +131,7 @@ export const en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Waits for ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `Waits for ${name} and ${count} more`,
+        cannotOpenSource: ({ source }: { source: string }) => `You can’t open this in ${source}`,
     },
     show: {
         label: 'Show',
@@ -133,12 +159,19 @@ export const en = {
             started: 'Somebody begins',
             returned: 'Comes back with its result',
             ended: 'Ends without a result',
+            asked: 'Asks',
+            answered: 'Answers',
             told: 'Tells something',
             person: 'A person wrote',
             still: 'Stands still',
         },
         wentOn: ({ name }: { name: string }) => `${name} went on`,
         wrote: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} told ${recipient}`,
+        asked: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} asked ${recipient}`,
+        answered: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} answered ${recipient}`,
+        heardQuiet: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} was told that ${name} has gone quiet`,
+        heardStopped: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} was told that ${name} was stopped`,
+        heardNoResult: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} was told that ${name} ended without a result`,
         personWrote: ({ name }: { name: string }) => `A person wrote to ${name}`,
         withheld: ({ name }: { name: string }) => `${name} got a message from a Session you can’t open`,
         changedTo: ({ name, agent }: { name: string; agent: string }) => `${name} goes on with ${agent}`,
@@ -178,6 +211,12 @@ export const en = {
         all: ({ count }: { count: string }) => `All ${count}`,
         allColumns: 'All columns',
     },
+    waitingTogether: {
+        without: 'Go on without',
+        withoutTold: ({ count, source }: { count: number; source: string }) => `Those ${count} go on without ${source}`,
+        withoutMessage: ({ source }: { source: string }) => `Go on without ${source}.`,
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} pieces wait${behind === 0 ? '' : `, and ${behind} more ${behind === 1 ? 'comes' : 'come'} after them`}.`,
+    },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'][count - 2] ?? count} failed the same way`,
         choose: ({ count }: { count: number }) => `Choose the ${['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'][count - 2] ?? count}`,
@@ -186,6 +225,7 @@ export const en = {
     overview: {
         ofAgents: ({ total }: { total: string }) => `of ${total} agents\nare done`,
         ofTasks: ({ total }: { total: string }) => `of ${total} Tasks\nare done`,
+        ofSessions: ({ total }: { total: string }) => `of ${total} Sessions\nare done`,
         ofIssues: ({ total }: { total: string }) => `of ${total} issues\nare done`,
         ofPieces: ({ total }: { total: string }) => `of ${total} pieces\nare done`,
         agentsWorking: ({ count }: { count: number }) => count === 1 ? '1 agent working' : `${count} agents working`,
@@ -229,7 +269,20 @@ export const en = {
     },
     automationsPane: {
         pauseBot: ({ name }: { name: string }) => `Pause ${name}`,
-        pauseDescription: "Holds new automation runs, Channel messages and new sessions. Running work finishes. Skipped runs don't replay when you resume.",
+        pauseDescription: "Holds new automation runs, Channel messages and new sessions. Running work finishes. Skipped runs don’t replay when you resume.",
+        pausePreview: {
+            title: ({ name }: { name: string }) => `Pause ${name}?`,
+            titleMany: ({ count }: { count: number }) => `Pause ${count} Bots?`,
+            nothingStops: 'Nothing to stop',
+            message: 'Nothing new starts by itself until you resume. Skipped runs aren’t made up for.',
+            stops: 'Stops',
+            goesOn: 'Goes on',
+            alreadyOff: 'Already off',
+            alreadyHeld: 'Already on hold',
+            unread: 'Couldn’t check',
+            staysSo: 'What’s already off or on hold stays so when you resume.',
+            stillOff: ({ name, items }: { name: string; items: string }) => `${name} is back. Still off or on hold: ${items}`,
+        },
         suggestions: 'Suggestions',
         suggestionsDescription: ({ name }: { name: string }) => `${name} can review its memory and recent work once a week.`,
         memoryUpkeep: 'Memory upkeep',
@@ -288,6 +341,7 @@ export const en = {
     role: {
         none: 'None',
         handsOff: 'hands-off',
+        asks: 'asks before changes',
         a11y: ({ role }: { role: string }) => `Role: ${role}. Change role`,
     },
     empty: {
@@ -309,6 +363,7 @@ export const en = {
         answered: ({ answered, total }: { answered: number; total: number }) => `${answered} of ${total} answered`,
     },
     progress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total}`,
+    timeToGo: ({ working, duration }: { working: string | null; duration: string }) => working === null ? `About ${duration} to go` : `${working}, about ${duration} to go`,
     strip: {
         openInSidebar: 'Open in sidebar',
         stillWorking: ({ count }: { count: number }) => `${count} still working`,

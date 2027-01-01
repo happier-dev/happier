@@ -164,6 +164,27 @@ describe('ExecutionRunHostBridge new Run demand', () => {
     } });
   });
 
+  it('uses the shared runner for a failed feature suggestion and publishes no operation', async () => {
+    const agentTargetKey = 'agent:test.c42.attribution/agent';
+    await withAdmittedSessionRun({ directOwner: true, accountSettings: {
+      backgroundTasksDefaultRunnerV1: { v: 1, modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'default' } },
+      sessionTitleRunnerV1: { v: 1, modelSelection: { agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: 'default' } },
+    }, run: async fixture => {
+      fixture.nativeOpen.mockRejectedValue(new Error('The Agent refused to open.'));
+      const { requesterWorkAttributionV1 } = fixture;
+      const started = await fixture.start({ requesterWorkAttributionV1,
+        intent: 'task', backendTarget: undefined, permissionMode: 'no_tools', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response', instructions: 'Suggest features to try.',
+        intentInput: { taskId: 'qa_feature_suggestion', input: { changedFiles: ['src/basket.ts'], pages: [{ name: 'basket', title: 'Basket' }] } },
+      });
+      await fixture.bridge!.waitForTerminal(started.runId);
+      expect(fixture.nativeOpen).toHaveBeenCalled();
+      expect(fixture.bridge!.get(started.runId)).toMatchObject({ status: 'failed' });
+      const { accountId, machineId } = requesterWorkAttributionV1;
+      expect(await fixture.bridge!.projectSetupOperations.list({ accountId, machineId })).toEqual([]);
+    } });
+  });
+
   it('reports a failed Run as an operation when somebody started it, and not when Happier only wanted a title', async () => {
     const agentTargetKey = 'agent:test.c42.attribution/agent';
     await withAdmittedSessionRun({ directOwner: true, accountSettings: {

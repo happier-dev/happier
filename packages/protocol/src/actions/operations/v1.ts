@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { LocalServiceStartFailureDetailsV1Schema } from '../../local/services/launcher/v1.js';
 import { DeploymentReceiptSettlementFailureDetailsV1Schema, readDeploymentReceiptFailureCodeV1 } from '../../deployments/deploymentReceiptResultV1.js';
@@ -40,6 +41,7 @@ import {
 import { isProjectCheckoutRemovalActionIdV1 } from '../projectActionIdsV1.js';
 import { PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE, ProjectSetupConsentFailureDetailsV1Schema, ProjectScriptEffectChangedFailureDetailsV1Schema } from '../projectSetupConsentFailure.js';
 import { ProjectWorkerNoAcceptanceFailureDetailsV1Schema, readProjectWorkerNoAcceptanceFailureV1 } from '../projectWorkerRefusal.js';
+import { AutomaticCheckStartRefusalV1Schema } from '../actionFailurePresentation.js';
 import { ApprovalStaleFailureDetailsSchema } from '../../approvals/approvalStaleReason.js';
 import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
 import { ProjectCommandSourceV1Schema, ProjectPackageManagerVersionV1Schema } from '../../workspaces/projectSetup/projectManifestV1.js';
@@ -245,6 +247,7 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
         typeof ProjectScriptEffectChangedFailureDetailsV1Schema,
         typeof ProjectWorkerNoAcceptanceFailureDetailsV1Schema,
         typeof ApprovalStaleFailureDetailsSchema,
+        typeof AutomaticCheckStartRefusalV1Schema,
         typeof ManagedMachineFailureDetailsV1Schema,
         typeof MachineSetupFailureDetailsV1Schema,
         typeof FiniteCommandFailureDetailsV1Schema,
@@ -269,7 +272,7 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
   setupRetry: ActionExecuteFailureSchema.shape.setupRetry,
   handoffRecovery: z.optional(SessionHandoffSourceStoppedV1Schema),
   details: z.optional(z.union([LocalServiceStartFailureDetailsV1Schema, ProjectSetupConsentFailureDetailsV1Schema, ProjectScriptEffectChangedFailureDetailsV1Schema,
-    ProjectWorkerNoAcceptanceFailureDetailsV1Schema, ApprovalStaleFailureDetailsSchema, ManagedMachineFailureDetailsV1Schema,
+    ProjectWorkerNoAcceptanceFailureDetailsV1Schema, ApprovalStaleFailureDetailsSchema, AutomaticCheckStartRefusalV1Schema, ManagedMachineFailureDetailsV1Schema,
     MachineSetupFailureDetailsV1Schema, FiniteCommandFailureDetailsV1Schema, HomeAuthorityMismatchFailureDetailsV1Schema,
     DeploymentTemplateInstantiationPartialV1Schema, OpenProjectRefusalV1Schema, DeploymentDomainFailureDetailsV1Schema, DeploymentFailureRecoveryV1Schema,
     DeploymentReceiptSettlementFailureDetailsV1Schema,
@@ -315,6 +318,8 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
     || failure.details.kind === 'managedGuestHome' || failure.details.kind === 'managedAgentStart'
     || failure.details.kind === 'managedBootstrap' || failure.details.kind === 'managedService' || failure.details.kind === 'managedAgentIsolation'
   ? managedMachineFailureDetailsMatchCodeV1(failure.details, failure.errorCode)
+  : failure.details.kind === 'automatic_check_start_refusal'
+  ? failure.errorCode === 'target_unavailable'
   : failure.details.kind === 'homeAuthorityMismatch'
   ? failure.errorCode === 'HOME_AUTHORITY_MISMATCH' || failure.errorCode === 'remote_command_failed'
   : failure.details.kind === 'pendingApproval'
@@ -409,14 +414,14 @@ export const ProjectCommandAttachmentV1Schema = lazyZodSchema(() => z.strictObje
 export type ProjectCommandAttachmentV1 = Readonly<z.infer<typeof ProjectCommandAttachmentV1Schema>>;
 
 /** Existing managed installation decisions retain their exact displayed question. */
-export const ManagedMachineBootstrapApprovalPromptV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const ManagedMachineBootstrapApprovalPromptV1Schema = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('auth.approveRemoteProvisioning'), message: ActionOperationProgressLabelV1Schema }),
   z.strictObject({ kind: z.enum(['ssh.trustHost', 'ssh.replaceHostKey']), message: ActionOperationProgressLabelV1Schema,
     host: z.string().check(z.trim(), z.minLength(1)), keyType: z.nullable(z.string()),
     fingerprint: z.string().check(z.trim(), z.minLength(1)), existingFingerprint: z.nullable(z.string()),
   }),
   z.strictObject({ kind: z.literal('daemon.replaceRemoteBackgroundServices'), message: ActionOperationProgressLabelV1Schema }),
-]));
+])));
 /** Only nonsecret prompt identity is published; the password travels in the transient response. */
 export const ManagedMachineBootstrapEstablishPromptV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('administrator.establish'), promptId: ActionOperationIdentifierV1Schema,
@@ -893,12 +898,12 @@ export const ActionOperationRevisionEphemeralV1Schema: z.ZodMiniObject<{
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   type: z.literal(ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1),
   machineId: ActionOperationIdentifierV1Schema,
-  content: z.discriminatedUnion('t', [
+  content: exactAnswerPart(z.discriminatedUnion('t', [
     z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.trim(), z.minLength(1)) }),
     z.strictObject({ t: z.literal('plain'), v: ActionOperationSnapshotV1Schema }),
     // A guest's operation on another Account's Machine began or stopped waiting for him: he reads it there himself.
     z.strictObject({ t: z.literal('waiting_changed'), accountId: ActionOperationIdentifierV1Schema, operationId: ActionOperationIdentifierV1Schema }),
-  ]),
+  ])),
 }));
 export type ActionOperationRevisionEphemeralV1 = Readonly<z.infer<typeof ActionOperationRevisionEphemeralV1Schema>>;
 
@@ -931,10 +936,10 @@ export type ActionOperationListV2Request = z.infer<typeof ActionOperationListV2R
 export const ActionOperationListV1ResponseSchema: z.ZodMiniObject<{
     items: z.ZodMiniArray<typeof ActionOperationSnapshotV1Schema>;
     nextCursor: z.ZodMiniNullable<typeof ActionOperationIdentifierV1Schema>;
-}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
+}, z.core.$strict> = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   items: z.array(ActionOperationSnapshotV1Schema),
   nextCursor: z.nullable(ActionOperationIdentifierV1Schema),
-}));
+})));
 export type ActionOperationListV1Response = z.infer<typeof ActionOperationListV1ResponseSchema>;
 
 export const ActionOperationGetV1RequestSchema = lazyZodSchema(() => z.strictObject({
@@ -971,10 +976,10 @@ export const ActionOperationGetV1ResponseSchema: z.ZodMiniUnion<readonly [
         operation: typeof ActionOperationSnapshotV1Schema;
     }, z.core.$strict>,
     typeof ActionOperationNotFoundV1Schema,
-]> = lazyZodSchema(() => z.union([
+]> = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('found'), operation: ActionOperationSnapshotV1Schema }),
   ActionOperationNotFoundV1Schema,
-]));
+])));
 export type ActionOperationGetV1Response = z.infer<typeof ActionOperationGetV1ResponseSchema>;
 export const ActionOperationGetV1ResponseProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ActionOperationGetV1ResponseSchema));
 
@@ -983,12 +988,12 @@ export const ActionOperationCancelV1RequestSchema = lazyZodSchema(() => z.strict
 }));
 export type ActionOperationCancelV1Request = z.infer<typeof ActionOperationCancelV1RequestSchema>;
 
-export const ActionOperationCancelV1ResponseSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const ActionOperationCancelV1ResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('unsupported') }),
   z.strictObject({ kind: z.literal('requested') }),
   z.strictObject({ kind: z.literal('already_settled') }),
   ActionOperationNotFoundV1Schema,
-]));
+])));
 export type ActionOperationCancelV1Response = z.infer<typeof ActionOperationCancelV1ResponseSchema>;
 
 /** Observation projections preserve a settled state while admitting newer owner receipt facts. */

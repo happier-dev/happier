@@ -1,8 +1,6 @@
 import { areAccountScopedWritesAllowedForFencedRow } from '@/app/encryption/accountScopedWritePolicy';
-import * as privacyKit from 'privacy-kit';
 import type { RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { RunnerEndpointFactsRecipientV1Schema } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { deriveAccountEncryptionCurrentnessFromRow, readAccountResourceRecipientAdmissionsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Tx } from '@/storage/inTx';
 import { inTx } from '@/storage/inTx';
 import {
@@ -15,19 +13,9 @@ import { closeEphemeralRunnerActivationInTx, PREMATERIALIZED_RUNNER_ACTIVATION_S
 
 export type RunnerCreatorCurrentness =
     | Readonly<{ status: 'ready'; creatorTokenEpoch: number; endpointFactsRecipient: RunnerEndpointFactsRecipientV1; accountScopedWriteV2At: Date | null }>
-    | Readonly<{ status: 'creator_unavailable' | 'recipient_mismatch' }>;
-
-/** Waiting classical activations can finish after V1 enrollment but not after key rotation. */
-export function isRunnerActivationRecipientCurrent(
-    stored: unknown, current: RunnerEndpointFactsRecipientV1,
-): boolean {
-    if (pluginJsonValuesEqual(current, stored)) return true;
-    if (current.mode !== 'e2ee' || current.accountRecipient?.signedXWingRecipient.binding.v !== 1) return false;
-    const previous = RunnerEndpointFactsRecipientV1Schema.safeParse(stored);
-    if (!previous.success || previous.data.mode !== 'e2ee' || previous.data.accountRecipient) return false;
-    const { accountRecipient: _accountRecipient, ...classical } = current;
-    return pluginJsonValuesEqual(classical, previous.data);
-}
+    | Readonly<{ status: 'creator_unavailable' }>
+    /** `encryption_setup_required` says that the Account has no signed current key yet, so nothing can be sealed to it. */
+    | Readonly<{ status: 'recipient_mismatch'; reason?: 'encryption_setup_required' }>;
 
 export const RUNNER_ACTIVATION_CURRENTNESS_SELECT = {
     id: true,
@@ -50,7 +38,7 @@ export function readRunnerActivationInvalidationReason(
 ): 'revoked' | 'expired' | null {
     if (!PREMATERIALIZED_RUNNER_ACTIVATION_STATES.includes(row.state)) return null;
     return current.status !== 'ready' || current.creatorTokenEpoch !== row.creatorTokenEpoch
-        || !isRunnerActivationRecipientCurrent(row.endpointFactsRecipient, current.endpointFactsRecipient)
+        || !pluginJsonValuesEqual(row.endpointFactsRecipient, current.endpointFactsRecipient)
         ? 'revoked'
         : row.activationExpiresAt !== null && row.activationExpiresAt.getTime() <= Date.now() ? 'expired' : null;
 }
@@ -66,32 +54,23 @@ export async function reconcileRunnerActivationCurrentnessInTx<T extends RunnerA
 /** Reads the Account authority inside the caller’s transaction view. */
 export async function readRunnerCreatorCurrentnessInTx(tx: Tx, creatorAccountId: string): Promise<RunnerCreatorCurrentness> {
     const account = await tx.account.findUnique({ where: { id: creatorAccountId },
-        select: { id: true, status: true, tokenEpoch: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true, pqRecoveryRotationProofV1: true, accountScopedWriteV2At: true } });
+        select: { id: true, status: true, tokenEpoch: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true, accountScopedWriteV2At: true } });
     if (!account || account.status !== 'active') return { status: 'creator_unavailable' };
     const current = deriveAccountEncryptionCurrentnessFromRow(account);
     if (current.status !== 'ready') return { status: 'recipient_mismatch' };
-    const facts = current.currentness;
-    if (facts.encryptionMode === 'plain') {
+    if (current.currentness.encryptionMode === 'plain') {
         return { status: 'ready', creatorTokenEpoch: account.tokenEpoch, accountScopedWriteV2At: account.accountScopedWriteV2At, endpointFactsRecipient: { mode: 'plain', creatorAccountId } };
     }
-    if (!account.publicKey || !facts.contentPublicKey || !facts.contentPublicKeySignature || !facts.contentPublicKeyFingerprint) {
-        return { status: 'recipient_mismatch' };
+    const admission = (await readAccountResourceRecipientAdmissionsInTx(tx, [creatorAccountId])).get(creatorAccountId);
+    if (admission?.status !== 'available') {
+        return { status: 'recipient_mismatch',
+            ...(admission?.reason === 'encryption_setup_required' ? { reason: admission.reason } : {}) };
     }
-    const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [creatorAccountId])).get(creatorAccountId);
-    if (account.pqRecoveryRotationProofV1 && currentRecipient?.signedXWingRecipient.binding.v !== 2) {
-        return { status: 'recipient_mismatch' };
-    }
-    const accountRecipient = currentRecipient && {
-        signedXWingRecipient: currentRecipient.signedXWingRecipient,
-        recipientEd25519Pk: currentRecipient.recipientEd25519Pk,
-    };
+    const { signedXWingRecipient, recipientEd25519Pk } = admission.value;
     return { status: 'ready', creatorTokenEpoch: account.tokenEpoch, accountScopedWriteV2At: account.accountScopedWriteV2At, endpointFactsRecipient: {
         mode: 'e2ee', creatorAccountId,
-        accountSigningPublicKey: privacyKit.encodeBase64(Buffer.from(account.publicKey, 'hex'), 'base64url').replace(/=+$/u, ''),
-        contentPublicKey: privacyKit.encodeBase64(facts.contentPublicKey, 'base64url').replace(/=+$/u, ''),
-        contentPublicKeySignature: privacyKit.encodeBase64(facts.contentPublicKeySignature, 'base64url').replace(/=+$/u, ''),
-        contentPublicKeyFingerprint: facts.contentPublicKeyFingerprint,
-        ...(accountRecipient ? { accountRecipient } : {}),
+        accountSigningPublicKey: recipientEd25519Pk,
+        accountRecipient: { signedXWingRecipient, recipientEd25519Pk },
     } };
 }
 
@@ -106,13 +85,12 @@ export function isRunnerCreatorVerifierCiphertextAllowed(
 }
 
 /** Authenticated creator projection of the existing Account encryption authority. */
-export async function readRunnerCreatorRecipient(creatorAccountId: string): Promise<RunnerEndpointFactsRecipientV1 | null> {
+export async function readRunnerCreatorRecipient(creatorAccountId: string): Promise<RunnerCreatorCurrentness> {
     return inTx(async (tx) => {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, creatorAccountId, "content");
-        const current = await readRunnerCreatorCurrentnessInTx(tx, creatorAccountId);
-        return current.status === 'ready' ? current.endpointFactsRecipient : null;
-    }).catch((error: unknown) => {
-        if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) return null;
+        return readRunnerCreatorCurrentnessInTx(tx, creatorAccountId);
+    }).catch((error: unknown): RunnerCreatorCurrentness => {
+        if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) return { status: 'creator_unavailable' };
         throw error;
     });
 }

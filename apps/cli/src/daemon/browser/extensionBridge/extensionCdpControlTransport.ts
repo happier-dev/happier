@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ComposerTransactionResultV1Schema, type ComposerTransactionResultV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { BrowserBridgeTabGroupSummaryV1Schema, type BrowserBridgeTabGroupSummaryV1, type BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 
 import { logger } from '@/ui/logger';
 import { createPendingCdpRequests } from '../pendingCdpRequests';
-import { BrowserSidecarCdpTransportError } from '../sidecar/cdpTransport';
+import { BrowserSidecarCdpTransportError, readBrowserSidecarCdpPageContextError } from '../sidecar/cdpTransport';
 import type {
   BrowserSidecarCdpCommandScope,
   BrowserSidecarCdpEventCapableTransport,
@@ -37,12 +38,17 @@ export type ExtensionBridgeErrorCode =
   | 'request_timeout'
   | 'request_aborted'
   | 'bridge_command_failed'
+  | 'capture_console_empty'
+  | 'capture_page_unavailable'
   | 'capture_target_unavailable'
   | 'runtime_action_disabled';
 
 export type ExtensionBridgeCaptureDeliveryResult =
   | Readonly<{ captured: true }>
-  | Readonly<{ captured: false } & Pick<ActionExecuteFailure, 'errorCode' | 'error'>>;
+  | Readonly<{
+    captured: false;
+    details?: Extract<ComposerTransactionResultV1, { status: 'limitExceeded' }>;
+  } & Pick<ActionExecuteFailure, 'errorCode' | 'error'>>;
 
 type ExtensionBridgeCaptureListener = (capture: ExtensionBridgeCapturePayload) => Promise<ActionExecuteFailure | void> | ActionExecuteFailure | void;
 
@@ -114,6 +120,7 @@ export type ExtensionBridgeTabLifecycleEvent = Readonly<{
   viewId?: string;
   url?: string;
   mine?: boolean;
+  confidentialityHeld?: true;
   reason?: 'user_revoked' | 'debugger_detached' | 'group_exit' | 'tab_closed' | 'view_closed';
 }>;
 
@@ -125,6 +132,7 @@ export type ExtensionBridgeAttachedTabInventoryItem = Readonly<{
   viewId?: string;
   url?: string;
   mine?: boolean;
+  confidentialityHeld?: true;
 }>;
 
 export type ExtensionBridgeConnectionEvent =
@@ -166,6 +174,7 @@ type BridgeConnection = {
   tabGroups: readonly BrowserBridgeTabGroupSummaryV1[];
   browserName?: 'Chromium' | 'Firefox';
   supportsCdpAutomation?: boolean;
+  supportsConfidentialText?: boolean;
 };
 
 export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTransport, 'openPage' | 'dispatchPageCommand'> & Readonly<{
@@ -379,7 +388,13 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     try {
       const outcomes = await Promise.all(listeners.map((listener) => listener(capture)));
       const refusal = outcomes.find((outcome) => outcome);
-      if (refusal) return { captured: false, errorCode: refusal.errorCode, error: refusal.error };
+      if (refusal) {
+        const details = ComposerTransactionResultV1Schema.safeParse(refusal.details);
+        return {
+          captured: false, errorCode: refusal.errorCode, error: refusal.error,
+          ...(details.success && details.data.status === 'limitExceeded' ? { details: details.data } : {}),
+        };
+      }
       return { captured: true };
     } catch (error) {
       const errorCode: ExtensionBridgeErrorCode =
@@ -428,6 +443,8 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       connection.browserName = message.browser === 'chromium' ? 'Chromium'
         : message.browser === 'firefox' ? 'Firefox' : undefined;
       connection.supportsCdpAutomation = isRecord(message.capabilities) && message.capabilities.cdpAutomation === true;
+      connection.supportsConfidentialText = connection.supportsCdpAutomation
+        && isRecord(message.capabilities) && message.capabilities.confidentialText === true;
       connection.tabGroups = connection.supportsCdpAutomation ? parseTabGroups(message.tabGroups) : [];
       if (beside && !connection.supportsCdpAutomation) {
         connection.write({ kind: 'bridge_ready', machineLabel: readMachineLabel() });
@@ -463,6 +480,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
             ...(typeof entry.attachmentId === 'string' ? { attachmentId: entry.attachmentId } : {}),
             ...(typeof entry.url === 'string' ? { url: entry.url } : {}),
             ...(typeof entry.mine === 'boolean' ? { mine: entry.mine } : {}),
+            ...(entry.confidentialityHeld === true ? { confidentialityHeld: true } : {}),
           });
         }
       }
@@ -522,7 +540,15 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           typeof message.error === 'string' && message.error.length > 0
             ? message.error
             : 'Browser extension command failed.';
-        pending.reject(message.requestId, new ExtensionBridgeTransportError(code, msg));
+        let replyError: unknown;
+        if (message.errorCode === 'bridge_command_failed') {
+          try {
+            replyError = JSON.parse(msg);
+          } catch {
+            // The extension also sends plain text errors.
+          }
+        }
+        pending.reject(message.requestId, readBrowserSidecarCdpPageContextError(replyError) ?? new ExtensionBridgeTransportError(code, msg));
       }
       return;
     }
@@ -566,6 +592,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         ...(typeof message.attachmentId === 'string' ? { attachmentId: message.attachmentId } : {}),
         ...(typeof message.url === 'string' ? { url: message.url } : {}),
         ...(typeof message.mine === 'boolean' ? { mine: message.mine } : {}),
+        ...(message.confidentialityHeld === true ? { confidentialityHeld: true } : {}),
         ...(event === 'detached' ? { reason } : {}),
       };
       for (const listener of [...lifecycleListeners]) {
@@ -717,6 +744,9 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     },
     async dispatchPageCommand(input) {
       assertCustody(input);
+      if (input.confidential && activeConnection?.supportsConfidentialText !== true) {
+        throw new BrowserSidecarCdpTransportError('cdp_unavailable', 'Browser bridge cannot retain confidential text protection.', 'not_dispatched');
+      }
       // Re-enabling Page for diagnostics also replaces Chrome's chooser event setting.
       const params = input.method === 'Page.enable'
         ? { ...input.params, enableFileChooserOpenedEvent: true }
@@ -732,6 +762,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           method: input.method,
           ...(params ? { params } : {}),
           ...(input.agentPointer ? { agentPointer: input.agentPointer } : {}),
+          ...(input.confidential ? { confidential: true } : {}),
         },
         { ...input, targetId },
       );
@@ -913,12 +944,7 @@ export function registerExtensionBridgeControlRoutes(
         if (delivery.captured) {
           return reply.code(200).send({ ok: true, captured: true });
         }
-        return reply.code(200).send({
-          ok: false,
-          captured: false,
-          errorCode: delivery.errorCode,
-          error: delivery.error,
-        });
+        return reply.code(200).send({ ok: false, ...delivery });
       }
       if (isRecord(request.body) && request.body.kind === 'tab_handoff') {
         const outcome = await options.bridge.handleTabHandoff(request.body);

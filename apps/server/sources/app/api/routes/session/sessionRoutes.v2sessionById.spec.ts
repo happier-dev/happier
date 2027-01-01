@@ -901,7 +901,7 @@ describe("sessionRoutes v2 session by id", () => {
         };
         const facts = await read(1);
         expect(listPendingUserActionRequests(facts, [question])).toEqual([
-            expect.objectContaining({ id: "question", turnId: "asking-turn", createdAt: null }),
+            expect.objectContaining({ id: "question", turnId: "asking-turn", createdAt: 100, createdAtIsTranscriptOnly: true }),
         ]);
         expect(listPendingUserActionRequests({ ...facts, archivedAt: 200 }, [question])).toEqual([]);
         expect(listPendingUserActionRequests({ ...facts, latestTurnId: "asking-turn", latestTurnStatus: "cancelled" }, [question])).toEqual([]);

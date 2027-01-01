@@ -1,8 +1,11 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 import type { z } from 'zod/mini';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import { readHeldStartRenewalV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerRemoveRequestV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowAttachedTriggerV1, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -22,7 +25,7 @@ import { workflowTriggerQueryKey } from './workflowTriggerQuery';
 import type { AutomationsDomain } from '@/sync/store/domains/automations';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
-import { withdrawEnvironmentAutomationSchedule } from '@/sync/api/automations/apiAutomations';
+import { getAutomationScheduleSpendingUsage, withdrawEnvironmentAutomationSchedule, type ScheduleSpendingUsageRequest } from '@/sync/api/automations/apiAutomations';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { readWorkflowTriggerArmingPreset, type WorkflowTriggerArmingPreset } from './triggerArmingCustody';
 
@@ -36,6 +39,21 @@ import { readWorkflowTriggerArmingPreset, type WorkflowTriggerArmingPreset } fro
  */
 
 export type WorkflowTriggerWriteResult = Readonly<z.output<typeof WorkflowTriggerWriteResultV1Schema>>;
+
+export async function readWorkflowScheduleSpendingUsage(
+    input: ScheduleSpendingUsageRequest,
+    lifetime: ServerAccountScopeLifetime,
+    signal: AbortSignal,
+) {
+    const account = await captureActionAccountTransport(lifetime.scope, signal);
+    try {
+        signal.throwIfAborted();
+        return await getAutomationScheduleSpendingUsage(account.credentials, input,
+            { ...account, accountLifetime: lifetime, serverId: lifetime.scope.serverId }, signal);
+    } finally {
+        account.dispose();
+    }
+}
 
 export async function withdrawWorkflowEnvironmentSchedule(
     attachment: Pick<WorkflowAttachedTriggerV1, 'automationId' | 'triggerId' | 'revision'>,
@@ -73,6 +91,8 @@ type CallOptions = Readonly<{
     renewal?: true;
     /** The identity of the trigger to add. Adding it again after a lost answer changes the one the Home saved. */
     newTriggerId?: AutomationTriggerId;
+    /** A schedule policy write can refresh its exact trigger at the same definition revision. */
+    schedulePolicyTriggerId?: AutomationTriggerId;
     /** The captured list observation still owns publication after awaiting its transport. */
     isTriggerListCurrent?: () => boolean;
     focusedAccountRead?: ReturnType<AutomationsDomain['beginFocusedAccountTriggerRead']>;
@@ -128,7 +148,7 @@ async function callTriggerAction<TResult>(
         actionId,
         input,
         parseResult: (value) => {
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(value);
             if (approval.success) throw new WorkflowActionError({ message: approval.data.kind, rawCode: approval.data.kind,
                 rawDetails: approval.data, approval: approval.data });
             return parseResult(value);
@@ -147,10 +167,14 @@ async function callTriggerAction<TResult>(
     throwIfAborted(options.signal);
     const request = typeof input === 'object' && input !== null ? input : {};
     const workflow = 'workflow' in request && typeof request.workflow === 'string' ? request.workflow : null;
-    const written = !actionId.endsWith('.list') && typeof result === 'object' && result !== null && 'set' in result
-        ? WorkflowTriggerWriteResultV1Schema.parse(result).set : null;
+    const write = !actionId.endsWith('.list') && typeof result === 'object' && result !== null && 'set' in result
+        ? WorkflowTriggerWriteResultV1Schema.parse(result) : null;
+    const written = write?.set ?? null;
     const removed = actionId === 'workflow.trigger.remove' && typeof result === 'object' && result !== null && 'deleted' in result
         ? WorkflowTriggerRemoveResultV1Schema.parse(result) : null;
+    if (write?.databaseFindingAlertsInactive || removed?.databaseFindingAlertsInactive) {
+        Modal.alert(t('workflows.problem.databaseFindingChangeNotDelivered'));
+    }
     const mutatedId = written?.automationId ?? (removed && 'deleted' in removed ? removed.automationId : null);
     if (accountScope && mutatedId) {
         // Reads already in flight can predate this successful write, including
@@ -165,7 +189,7 @@ async function callTriggerAction<TResult>(
         if (!active || !sameTriggerAccountScope(active, options.accountLifetime.scope)) return result;
     }
     // Exact set/detail reads and deliberate private reviews are not list membership observations.
-    if (actionId === 'workflow.trigger.list' && ('automationId' in request || 'healthSource' in request)) return result;
+    if (actionId === 'workflow.trigger.list' && ('automationId' in request || 'healthSource' in request || 'fixedReadReview' in request)) return result;
     const lifetimeSession = 'lifetimeSession' in request && typeof request.lifetimeSession === 'object' && request.lifetimeSession !== null
         ? request.lifetimeSession : null;
     const sessionId = lifetimeSession && 'sessionId' in lifetimeSession && typeof lifetimeSession.sessionId === 'string'
@@ -175,7 +199,7 @@ async function callTriggerAction<TResult>(
         : sessionId ? `session:${sessionId}` : workflow ? `workflow:${workflow}` : 'account_inline';
     if (actionId.endsWith('.list')) {
         if (options.isTriggerListCurrent?.() === false) return result;
-        const page = WorkflowTriggerListResultV1Schema.shape.sets.parse(
+        const page = answerReader(WorkflowTriggerListResultV1Schema.shape.sets).parse(
             typeof result === 'object' && result !== null && 'sets' in result ? result.sets : undefined,
         );
         getStorage().getState().applyWorkflowTriggerSetPage({ queryKey, sets: page, focusedAccountRead: options.focusedAccountRead });
@@ -190,6 +214,7 @@ async function callTriggerAction<TResult>(
                 : written.target?.kind === 'inline' || written.observationOnly ? 'account_inline' : undefined;
         getStorage().getState().upsertWorkflowTriggerSet({
             set: written,
+            ...(options.schedulePolicyTriggerId === undefined ? {} : { schedulePolicyTriggerId: options.schedulePolicyTriggerId }),
             ...(writtenQueryKey === undefined ? {} : { queryKey: writtenQueryKey }),
         });
     }
@@ -290,6 +315,7 @@ async function retargetWorkflowTriggerWebhook(
     if (options.context?.surface !== undefined && options.context.surface !== 'ui') return options;
     if (trigger?.kind !== 'pluginEvent' || trigger.observationTransport.kind !== 'durablePush') return options;
     const observation = trigger.observationTransport;
+    if (!observation.endpointMaterializationRef) return options;
     if (parseConversationConnectionWebhookSourceInstanceIdV1(observation.webhookRoutingSourceInstanceId) !== null) return options;
 
     const previous = previousTrigger?.kind === 'pluginEvent' ? previousTrigger.observation : undefined;
@@ -343,7 +369,8 @@ async function retargetWorkflowTriggerWebhook(
 
 export async function addWorkflowTrigger(request: z.input<typeof WorkflowTriggerAddRequestV1Schema>, options: CallOptions = {}): Promise<WorkflowTriggerWriteResult> {
     const input = WorkflowTriggerAddRequestV1Schema.parse(request);
-    const writeOptions = await retargetWorkflowTriggerWebhook(input.trigger, options);
+    const writeOptions = 'deployment' in input && input.deployment?.brokerManaged ? options
+        : await retargetWorkflowTriggerWebhook(input.trigger, options);
     return writeTrigger('workflow.trigger.add', input, {
         project: 'project' in input ? input.project : undefined,
         enabled: input.trigger.enabled !== false,
@@ -378,7 +405,9 @@ export async function updateWorkflowTrigger(
 ): Promise<WorkflowTriggerWriteResult> {
     const input = WorkflowTriggerUpdateRequestV1Schema.parse(request);
     if (input.patch.pausedUntil !== undefined) {
-        return writeTrigger('workflow.trigger.update', input, { enabled: false, project: undefined }, options);
+        return writeTrigger('workflow.trigger.update', input, { enabled: false, project: undefined }, {
+            ...options, schedulePolicyTriggerId: input.triggerId,
+        });
     }
     const scope = options.accountLifetime === undefined ? getActiveServerAccountScope() : options.accountLifetime?.scope ?? null;
     const saved = options.previousSet?.automationId === input.automationId
@@ -408,7 +437,7 @@ export async function saveUnheldTriggerSet(set: WorkflowTriggerSetV1, accountLif
     const preset = await readWorkflowTriggerArmingPreset(set.project, accountLifetime.scope);
     if (!refreshWorkSettings && !holdsOlder && (!preset || only === 'hosted' && preset.custody !== only)) return null;
     return writeTrigger('workflow.trigger.update', WorkflowTriggerUpdateRequestV1Schema.parse({ automationId: set.automationId,
-        expectedRevision: set.revision, patch: { enabled: true }, ...(refreshWorkSettings ? { armingCustody: 'device' } : {}) }),
+        expectedRevision: set.revision, patch: { enabled: true } }),
     { project: set.project, enabled: true, preset }, { accountLifetime, confirmed: true });
 }
 

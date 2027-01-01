@@ -19,6 +19,7 @@ import { isAutomationEventSourcesListPageProgressingV1, projectPluginEventAdmiss
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 
 import {
+  isGithubPullRequestHeadOccurrenceId,
   normalizeGithubWebhookDelivery,
 } from './observations/githubWebhookNormalization.js';
 import {
@@ -276,7 +277,12 @@ async function admitAutomationWebhookEvent(params: Readonly<{
       context: params.context,
       reports: [...catalogReports, ...reports],
     });
-    return reports.every(report => report.lastDispositionAt !== null);
+    const isHeadChange = isGithubPullRequestHeadOccurrenceId(params.normalized.occurrenceId);
+    return reports.every((report, index) => {
+      const result = completeResults?.[index];
+      return report.lastDispositionAt !== null
+        || (isHeadChange && result?.kind === 'blocked' && result.reason === 'occurrenceConflict');
+    });
   };
 
   let admitted: PluginActionResultById['automation.event.admit'];

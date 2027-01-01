@@ -145,10 +145,23 @@ export async function readSourcePluginUiBuildInputs({ repoDir, pluginDirectory, 
       files.add(relative(repoDir, join(root, path)).split(sep).join('/'));
     }
   }
-  if (inventory) for (const path of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
+  if (inventory && compiler) for (const path of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
     if (existsSync(join(repoDir, path))) files.add(path);
   }
   return [...files].sort();
+}
+
+export async function readSourcePluginUiInventoryInputs({ repoDir, pluginDirectories, packages }) {
+  const packageInputs = new Map();
+  const graph = await readSourcePluginUiGraph({ repoDir, pluginDirectory: pluginDirectories, packages, inventory: true });
+  for (const directory of pluginDirectories) {
+    packageInputs.set(sourcePluginUiGraphKey({ pluginDirectory: directory, inventory: true }),
+      { files: graph.filesByPlugin?.get(directory) ?? [] });
+  }
+  return new Map(await Promise.all(pluginDirectories.map(async directory => [directory,
+    await readSourcePluginUiBuildInputs({ repoDir, pluginDirectory: directory, inventory: true,
+      includeDirectories: true, packages, packageInputs }),
+  ])));
 }
 
 function sourcePluginUiGraphKey({ compiler = false, pluginDirectory, inventory = false }) {
@@ -352,6 +365,7 @@ async function collectSourceComponentBuildInputs({ repoDir, component, includeAu
         ...(component === 'expo' ? [
           'patches',
           'apps/browser-extension/tabGroupStatus.js',
+          'packages/plugins/design/src/registry/illustrations.json',
         ] : []),
         // This collector imports the generator's path owner even when the
         // component closure does not otherwise include CLI tooling.

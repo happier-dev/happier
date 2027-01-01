@@ -6,15 +6,30 @@ import { afterTx, type Tx } from "@/storage/inTx";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 
 /** The Account's live conversations, excluding reservations, dictation and ended claims awaiting settlement. */
-export async function hasRunningHostedVoiceConversation(tx: Tx, accountId: string, now: Date): Promise<boolean> {
-    return await tx.voiceSessionLease.findFirst({
-        where: {
-            accountId, providerId: hostedRealtimeBridgeProviderId, purpose: "conversation",
-            claimedAt: { not: null }, providerConversationId: { not: null }, conversation: null,
-            endedAt: null, expiresAt: { gt: now }, ...hostedVoiceLeaseHeartbeatWhere(now, "live"),
-        },
-        select: { id: true },
-    }) !== null;
+export function isRunningHostedVoiceConversationLease(
+    lease: Readonly<{
+        providerId: string | null;
+        purpose: string;
+        claimedAt: number | null;
+        providerConversationId: string | null;
+        endedAt: number | null;
+        expiresAt: number;
+        lastHeartbeatAt: number | null;
+    }>,
+    now: Date,
+): boolean {
+    if (
+        lease.providerId !== hostedRealtimeBridgeProviderId
+        || lease.purpose !== "conversation"
+        || lease.claimedAt === null
+        || lease.providerConversationId === null
+        || lease.endedAt !== null
+        || !(lease.expiresAt > now.getTime())
+    ) {
+        return false;
+    }
+    const heartbeatMs = lease.lastHeartbeatAt ?? lease.claimedAt;
+    return heartbeatMs > hostedVoiceHeartbeatCutoff(now).getTime();
 }
 
 export function wakeHostedVoiceConversationAfterCommit(
@@ -60,17 +75,20 @@ export async function readClaimedHostedVoiceLeaseIds(tx: Tx, accountId: string, 
 }
 
 /**
- * How a running call ends when the Home ends it: now, with the reported seconds and those since
- * that report. A bridge that missed its next report is silent, and silent time is never charged.
+ * Ends a call at Home using its last attestation. Receipt time governs reachability, and the
+ * bridge's billable deadline governs how far Home can extend a recent attestation.
  */
 export function endRunningHostedVoiceLease(
     lease: Readonly<{ claimedAt: Date; lastHeartbeatAt: Date | null; expiresAt: Date;
-        attestedDurationSeconds: number; reservedSeconds: number }>,
+        attestedDurationSeconds: number; reservedSeconds: number; providerUsage: unknown }>,
     now: Date,
 ): Readonly<{ endedAt: Date; attestedDurationSeconds: number }> {
     const lastContactMs = (lease.lastHeartbeatAt ?? lease.claimedAt).getTime();
     const endedAtMs = Math.min(now.getTime(), lease.expiresAt.getTime(), lastContactMs + voiceHeartbeatGraceMs);
-    const unreportedSeconds = now.getTime() - lastContactMs <= voiceHeartbeatIntervalMs ? Math.max(0, Math.floor((endedAtMs - lastContactMs) / 1_000)) : 0;
+    const billableThroughMs = readHostedVoiceUsageCoverage(lease.providerUsage).billableThroughMs ?? endedAtMs;
+    const unreportedSeconds = now.getTime() - lastContactMs <= voiceHeartbeatIntervalMs
+        ? Math.max(0, Math.floor((Math.min(endedAtMs, billableThroughMs) - lastContactMs) / 1_000))
+        : 0;
     return {
         endedAt: new Date(endedAtMs),
         attestedDurationSeconds: Math.min(lease.reservedSeconds, lease.attestedDurationSeconds + unreportedSeconds),
@@ -127,6 +145,42 @@ function readStoredProviderUsage(stored: unknown): HostedVoiceProviderUsage {
     if (hostedVoiceProviderUsageSchema.safeParse(usage).success) return usage;
     for (const field of modalityFields) delete usage[field];
     return { ...usage, llmUsageIncomplete: true };
+}
+
+function readHostedVoiceUsageCoverage(stored: unknown): {
+    billableThroughMs?: number | null;
+    earlierSocketUnreported?: true;
+} {
+    if (stored === null || typeof stored !== "object") return {};
+    return {
+        ...("billableThroughMs" in stored ? {
+            billableThroughMs: typeof stored.billableThroughMs === "number" ? stored.billableThroughMs : null,
+        } : {}),
+        ...("earlierSocketUnreported" in stored ? { earlierSocketUnreported: true } : {}),
+    };
+}
+
+export function storeHostedVoiceProviderUsage(
+    stored: unknown,
+    usage: HostedVoiceProviderUsage,
+    report: { type: "claim" } | { type: "heartbeat"; billableThroughMs: number | null } | { type: "close" },
+) {
+    const coverage = readHostedVoiceUsageCoverage(stored);
+    // A replaced socket can no longer report what it used, so the mark stays until the call is settled.
+    const earlierSocketUnreported = coverage.earlierSocketUnreported
+        || (report.type === "claim" && coverage.billableThroughMs !== undefined);
+    return {
+        ...usage,
+        ...(earlierSocketUnreported ? { earlierSocketUnreported } : {}),
+        ...(report.type === "close" ? {} : { billableThroughMs: report.type === "heartbeat" ? report.billableThroughMs : null }),
+    };
+}
+
+export function readSettledHostedVoiceProviderUsage(stored: unknown): HostedVoiceProviderUsage | undefined {
+    if (stored === null) return undefined;
+    const usage = readStoredProviderUsage(stored);
+    const { billableThroughMs, earlierSocketUnreported } = readHostedVoiceUsageCoverage(stored);
+    return billableThroughMs !== undefined || earlierSocketUnreported ? { ...usage, llmUsageIncomplete: true } : usage;
 }
 
 /** Cumulative reports can arrive out of order; a fenced socket can only add observed usage. */

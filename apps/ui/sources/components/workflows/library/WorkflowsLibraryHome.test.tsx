@@ -9,6 +9,7 @@ import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../../pa
 import { findAllHostTestInstances, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -575,13 +576,48 @@ describe('workflow library page anatomy', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['page', 'column'] as const)('keeps Run date groups current across the Amsterdam DST weekend (%s)', async surface => {
+    it('narrows Runs to the Workflow its link names, once', async () => {
+        const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { WORKFLOW_RUN_VIEW_ACTION_IDS } = await import('@happier-dev/protocol/actions/scopeActionIdsV1');
+        const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
+        const [own, other] = ['saved-a', 'saved-b'].map(sourceArtifactId => createWorkflowRunSummaryFixture({
+            id: `run-${sourceArtifactId}`, sourceArtifactId, state: 'succeeded', ownerAccountId: 'account-a', origin: { kind: 'direct' } }));
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [own, other], metadataByRunId: {} } };
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        let address: Record<string, string> = {};
+        function Page() {
+            const [params, setParams] = React.useState<Record<string, string>>({ workflow: 'saved-a' });
+            address = params;
+            return <DestinationInstanceHost tabId="runs-tab" ref={{ kind: 'workflows', params }} pathname="/workflows/runs" focused visible
+                navigation={{ push: vi.fn(), back: vi.fn(), replace: vi.fn(), setParams: (values) => setParams((current) => Object.fromEntries(
+                    Object.entries({ ...current, ...values }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))) }}>
+                <WorkflowRunsHome />
+            </DestinationInstanceHost>;
+        }
+        const screen = await renderScreen(<Page />, { wrapper: Wrapper });
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId(`workflow-runs:row:${own!.id}`)).not.toBeNull());
+            expect(screen.findHostByTestId(`workflow-runs:row:${other!.id}`)).toBeNull();
+            expect(address).toEqual({});
+            // From then on the filter is the person's: cleared, every Run is back.
+            await act(async () => { expect(await invokeScopeAction(WORKFLOW_RUN_VIEW_ACTION_IDS.reset, {})).toMatchObject({ ok: true }); });
+            expect(screen.findHostByTestId(`workflow-runs:row:${other!.id}`)).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['page', 'column'] as const)('keeps Run date groups current across local midnight on the March DST weekend (%s)', async surface => {
         const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
         const { WorkflowRunsColumnRows } = await import('../column/WorkflowRunsColumnRows');
         const { useWorkflowRunCollection } = await import('./useWorkflowRunCollection');
-        const runs = ['2026-03-29T10:00:00+02:00', '2026-03-30T10:00:00+02:00'].map((createdAt, index) =>
-            createWorkflowRunSummaryFixture({ id: `calendar-run-${index}`, createdAt: new Date(createdAt).toISOString(),
+        const runs = [29, 30].map(day =>
+            createWorkflowRunSummaryFixture({ id: `calendar-run-${day}`, createdAt: new Date(2026, 2, day, 10).toISOString(),
                 ownerAccountId: 'account-a', origin: { kind: 'direct' } }));
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.run.list') return { ok: true, result: { runs, metadataByRunId: {} } };
@@ -594,7 +630,7 @@ describe('workflow library page anatomy', () => {
             return <WorkflowRunsColumnRows model={model} selectedRunId={null} testIDPrefix="calendar-runs" />;
         }
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-        vi.setSystemTime(new Date('2026-03-30T23:59:30+02:00'));
+        vi.setSystemTime(new Date(2026, 2, 30, 23, 59, 30));
         const screen = await renderScreen(surface === 'page' ? <WorkflowRunsHome /> : <Column />, { wrapper: Wrapper });
         try {
             const prefix = surface === 'page' ? 'workflow-runs' : 'calendar-runs';
@@ -2025,22 +2061,25 @@ describe('workflow library page anatomy', () => {
         const { buildRepeatResultWrite, createRepeatResultForm } = await import('../repeat/repeatResult');
         const sessionId = 'result-session';
         const automationId = 'shop-report-repeat';
-        const artifact = { id: 'report', title: 'Shop report', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        const artifact: DecryptedArtifact = { id: 'report', title: 'Shop report', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         const form = createRepeatResultForm({
             result: { artifact, serverId: httpBoundary!.serverId, returnedVersion: 1,
                 returned: { v: 1, at: 1, by: { kind: 'session', id: sessionId } } },
             timezone: 'Europe/Amsterdam',
         });
         const saved = buildRepeatResultWrite({ ...form, then: { ...form.then, prompt: 'Prepare the monthly shop report' } }, { artifact }, sessionId);
-        if (saved?.kind !== 'add' || saved.request.target.kind !== 'inline') throw new Error('Expected the Repeat form to build an inline schedule');
-        const { display, target, trigger } = saved.request;
+        if (!saved || saved.kind !== 'add' || 'observationOnly' in saved.request) {
+            throw new Error('Expected the Repeat form to build an executable schedule');
+        }
+        const { display, target, trigger, executionTarget, repeatResult } = saved.request;
+        if (!target || target.kind !== 'inline') throw new Error('Expected the Repeat schedule to have an inline workflow');
         const nextRunAt = Date.UTC(new Date().getUTCFullYear() + 1, 4, 4, 7);
         const detail = AutomationDefinitionDetailSchema.parse({
             id: automationId, ...display, enabled: true, workflowDefinitionId: null, scopeSessionId: sessionId,
             targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
             assignments: [{ machineId: 'm1', enabled: true, priority: 0, updatedAt: 1 }],
             executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
-                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget, repeatResult,
                     display, inlineDefinition: target.definition } } },
             triggers: [{ ...trigger, id: 'repeat-date', revision: 1, createdAt: 1, updatedAt: 1, nextRunAt,
                 triggerDefinitionEnvelope: null }],
@@ -2064,7 +2103,7 @@ describe('workflow library page anatomy', () => {
 
         const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
         await vi.waitFor(() => expect(storage.getState().workflowTriggerSetsById[automationId]).toMatchObject({
-            scopeSessionId: sessionId, health: 'available', triggers: [{ nextRunAt }],
+            scopeSessionId: sessionId, health: 'available', context: { repeatResult: true }, triggers: [{ nextRunAt }],
         }));
         await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:schedule:${automationId}`)).not.toBeNull());
         expect(screen.getTextContent()).toContain('Shop report');

@@ -10,6 +10,13 @@ export const WorkflowMetricPeriodV1Schema = z.strictObject({
   to: z.number().check(z.int(), z.nonnegative()),
 }).check(z.refine(period => period.to > period.from, { message: 'A period must end after it starts' }));
 
+export const WorkflowMetricPeriodV1ProtocolSchema = projectZodProtocolSchema(WorkflowMetricPeriodV1Schema);
+
+export const WorkflowMetricGranularityV1Schema = z.union([
+  z.enum(['hour', 'day', 'week']), z.number().check(z.int(), z.positive()),
+]);
+export type WorkflowMetricGranularityV1 = z.infer<typeof WorkflowMetricGranularityV1Schema>;
+
 const CompletePeriodsSchema = z.array(z.strictObject({
   period: WorkflowMetricPeriodV1Schema,
   value: z.number(),

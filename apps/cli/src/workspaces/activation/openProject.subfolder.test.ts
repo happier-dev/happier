@@ -335,6 +335,7 @@ describe('openProject with a subfolder the repository lacks', () => {
         const other = await openProject({ serverId, machineId: 'target', source: { kind: 'folder', path: otherRoot },
           materialization: { kind: 'attach' } }, { ...runtime, machineId: 'target' }, { ...context, machineAdmission: machineAdmission('target') });
         if (other.kind !== 'opened') throw new Error(`Ordinary folder did not open: ${other.kind}`);
+        expect(other.workspace.workspaceId).toMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4})-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u);
         expect((await readRows()).workspaceRefs.find(ref => ref.rootPath === otherRoot))
           .toMatchObject({ id: other.workspace.workspaceId, projectKey: other.workspace.workspaceId });
       } else if (outcome === 'source offline') {

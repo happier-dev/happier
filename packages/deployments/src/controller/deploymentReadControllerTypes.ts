@@ -68,7 +68,7 @@ export type DeploymentReadDemandV1 = Readonly<{
     healthEnvironmentIds?: readonly string[];
 }>;
 export type DeploymentReadFailureV1 = Readonly<{ code: string; retryable: boolean }>
-    & Pick<ActionExecuteFailure, 'failureCause' | 'requestId' | 'effectAttempted'>;
+    & Pick<ActionExecuteFailure, 'failureCause' | 'requestId' | 'effectAttempted' | 'details'>;
 export type DeploymentReadResultV1<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; failure: DeploymentReadFailureV1 }>;
 export type DeploymentReadSnapshotV1<T> = Readonly<{
     status: 'idle' | 'loading' | 'ready' | 'unavailable';
@@ -79,7 +79,7 @@ export type DeploymentReadLeaseV1<T> = Readonly<{
     getSnapshot(): DeploymentReadSnapshotV1<T>;
     subscribe(listener: () => void): () => void;
     /** Ordinary borrowers join; user-initiated recovery may supersede a stalled read. */
-    refresh(options?: Readonly<{ supersede?: boolean }>): Promise<void>;
+    refresh(options?: Readonly<{ supersede?: boolean; pendingOnly?: true }>): Promise<void>;
     setDemand(demand: DeploymentReadDemandV1): void;
     release(): void;
 }>;

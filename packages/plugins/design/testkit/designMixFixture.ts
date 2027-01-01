@@ -1,4 +1,4 @@
-import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/discussions/actions';
+import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionGetInputV1Schema, DiscussionReadInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { expect } from 'vitest';
 import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type CanvasEditDecisionInputV1Schema, type PluginAccountActionContext, type PluginActionInputById, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
@@ -19,6 +19,9 @@ import { ACTION_INVOKE_ACTION_ID_V1, ComposerAttachmentResolveResultV1Schema, cr
 import { createPluginInvocationActionsService } from '../../../../apps/cli/src/plugins/runtime/invocation/services/actions.js';
 import { createPluginActionCallerMaterializationFixture } from '../../../../apps/cli/src/plugins/runtime/invocation/services/actionCaller.testkit.js';
 import { createUnavailableActionTransportDeps } from '../../../../apps/cli/src/testkit/actionTransportDeps.js';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../../protocol/src/approvals/approvalRequestV1.js';
+import { buildActionExecuteResultFromRecordedApprovalExecution } from '../../../protocol/src/actions/executor/approvalResults.js';
+import { normalizeActionsSettingsV1 } from '../../../protocol/src/actions/actionSettings.js';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../../../protocol/src/actions/actionIds.js';
 import { activate, activateAccount, manifest } from '../src/manifest.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../src/actions/designActionIds.js';
@@ -60,7 +63,7 @@ export function work(text: string, address = pinned('fixture')) {
     });
 }
 
-export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, designBuilds, reviewedHandoffInput }: {
+export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, proposalRootSource, proposalReplySource, designBuilds, reviewedHandoffInput, requireHandoffApproval = false }: {
     team?: boolean;
     designBuilds?: PluginAccountActionContext['services']['designBuilds'];
     targetSession?: ActionSessionAddressV1;
@@ -70,8 +73,12 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     fontFaces?: readonly DesignPackageFontFaceV1[];
     beforeAction?: (id: string) => Promise<void> | void;
     reviewedHandoffInput?: JsonValue;
+    requireHandoffApproval?: boolean | 'child';
     sessionSendRefusal?: () => ActionExecuteFailure | undefined;
-    sessionSendReceipt?: Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>;
+    sessionSendReceipt?: Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>
+        | ((write: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]) => Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>);
+    proposalRootSource?: () => { sourceSessionId: string; sourceInputId: string } | undefined;
+    proposalReplySource?: (localId: string | null | undefined) => { sourceSessionId: string; sourceInputId: string };
     firstVariant?: ReturnType<typeof pinned>;
 } = {}) {
     const accountScope = { serverId, accountId: 'requester' };
@@ -123,7 +130,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
         return designProposalActions[DESIGN_ACTION_IDS.proposalsDecide].run(input, { accountScope, signal, services: {
             decideCanvasEditProposal: (decision: CanvasEditDecisionInputV1, prepare: PrepareCanvasEditCandidateV1) => executeCanvasEditDecisionV1(decision,
                 { serverId, serverIdentityId: serverId, surface: 'ui', authority: 'present_user' }, {
-                    readDiscussion: async ({ actionId, input: read }) => actions.execute(actionId, read),
+                    readDiscussion: async ({ actionId, input: read }) => nativeActions.execute(actionId, read),
                     async accept({ proposalRef, expectedRevision }, proposal) {
                         if (!proposal) throw new Error('The proposal was already decided');
                         const { artifactId } = proposal.target.ref;
@@ -153,17 +160,33 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     const messageWrites: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0][] = [];
     const sessionTargetsV1 = { actionId: ACTION_INVOKE_ACTION_ID_V1, field: 'sessionId', targets: [targetSession], selector: false };
     const signal = new AbortController().signal;
-    const approvalContext = { serverId, expectedAccountId: accountScope.accountId, runtimeAccountId: accountScope.accountId,
+    const approvalContext = { serverId, serverIdentityId: serverId, expectedAccountId: accountScope.accountId, runtimeAccountId: accountScope.accountId,
         sessionTargetsV1, defaultSessionId: 'ambient-session', surface: 'ui', authority: 'account_automation' } as const;
     const { resolveCurrentPluginMaterializationRef } = createPluginActionCallerMaterializationFixture(DESIGN_PLUGIN_ID);
+    let handoffApproval: ApprovalRequest | null = null;
+    const handoffApprovalId = 'design-handoff-approval';
     const executor = createActionExecutor({
         ...createUnavailableActionTransportDeps(),
-        readActionsSettings: () => ({ v: 1, actions: {}, approvalWaivedSurfaces: reviewedHandoffInput ? {} : {
-            [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: ['plugin'],
-            [SESSION_MESSAGE_SEND_ACTION_ID_V1]: ['plugin'],
-        } }),
+        readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+            actions: requireHandoffApproval === 'child' ? { [SESSION_MESSAGE_SEND_ACTION_ID_V1]: { approvalRequiredSurfaces: ['plugin'] } }
+                : requireHandoffApproval ? { [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: { approvalRequiredSurfaces: ['plugin'] } } : {},
+            approvalWaivedSurfaces: reviewedHandoffInput ? {} : {
+                ...(requireHandoffApproval === true ? {} : { [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: ['plugin'] }),
+                ...(requireHandoffApproval === 'child' ? {} : { [SESSION_MESSAGE_SEND_ACTION_ID_V1]: ['plugin'] }),
+            },
+        }),
+        approvalsCreate: async ({ request }) => {
+            handoffApproval = ApprovalRequestV2Schema.parse(request);
+            return { artifactId: handoffApprovalId };
+        },
+        approvalsGet: async ({ artifactId }) => artifactId === handoffApprovalId ? handoffApproval : null,
+        approvalsUpdate: async ({ request }) => {
+            handoffApproval = ApprovalRequestV2Schema.parse(request);
+            return { ok: true };
+        },
+        isApprovalExecutionOriginCurrent: async () => true,
         async resolveSessionReference({ context, sessionId }) {
-            if (context.serverId !== session.serverId || sessionId !== targetSession.sessionId || context.expectedAccountId !== accountScope.accountId) {
+            if (context.serverId !== session.serverId || sessionId !== targetSession.sessionId || (context.runtimeAccountId ?? context.expectedAccountId) !== accountScope.accountId) {
                 return { kind: 'none' };
             }
             return { kind: 'unique', address: targetSession };
@@ -172,6 +195,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
             const refusal = sessionSendRefusal?.();
             if (refusal) return refusal;
             messageWrites.push(write);
+            if (typeof sessionSendReceipt === 'function') return sessionSendReceipt(write);
             return sessionSendReceipt ?? { status: 'accepted', localId: 'pending' };
         },
     });
@@ -192,7 +216,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
         invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
     });
     // Work data lives at the Home transport boundary. Handoff goes through the production host.
-    const actions = {
+    const nativeActions = {
         async execute(id: string, value: unknown, options?: ActionExecutionOptions) {
             if (beforeAction) await beforeAction(id);
             switch (id) {
@@ -253,8 +277,10 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                 }
                 case 'discussion.create': {
                     const input = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(value);
+                    const source = proposalRootSource?.();
                     const producerV1 = proposalSessionId && 'docEditProposalDispositionV1' in disposition(input.firstMessage.content)
-                        ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
+                        ? { v: 1, kind: 'agent', sessionId: source?.sourceSessionId ?? proposalSessionId,
+                            ...(source ? { sourceSession: { ...source, sourceTurnId: 'turn-root', via: 'action' } } : {}) } : null;
                     proposals.push(input);
                     const suffix = threads.size ? `-${threads.size + 1}` : '';
                     const discussionId = `new-design-discussion${suffix}`;
@@ -286,8 +312,10 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                     const thread = threads.get(reply.discussionId);
                     const seq = (thread?.messages.length ?? 1) + 1;
                     const messageId = seq === 2 ? 'proposal-message' : `proposal-message-${seq}`;
+                    const source = proposalReplySource?.(reply.localId);
                     const producerV1 = proposalSessionId && 'docEditProposalDispositionV1' in disposition(reply.content)
-                        ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
+                        ? { v: 1, kind: 'agent', sessionId: source?.sourceSessionId ?? proposalSessionId,
+                            ...(source ? { sourceSession: { ...source, sourceTurnId: `turn-${seq}`, via: 'action' } } : {}) } : null;
                     const posted = DiscussionPostResultV1Schema.parse({
                         v: 1, serverId, messageSeq: seq,
                         message: { id: messageId, seq, discussionId: reply.discussionId, createdAt: thread ? nextAt() : 2,
@@ -305,17 +333,17 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                         discussions: state === 'archived' ? [] : [...threads.values()].map(({ discussion, messages }) => {
                             const { id, seq, createdAt, localId, authorAccountId, accountActor, producerV1 } = messages.at(-1)!;
                             return { ...discussion, messageSeq: seq, firstMessage: messages[0],
-                                newestOpenCanvasProposal: messages.findLast(message => message.docEditProposalDispositionV1?.state === 'open') ?? null,
+                                newestOpenCanvasProposal: messages.slice().reverse().find(message => message.docEditProposalDispositionV1?.state === 'open') ?? null,
                                 latestMessage: { id, seq, createdAt, localId, authorAccountId, accountActor, producerV1 } };
                         }) });
                 }
                 case 'discussion.get': {
-                    const { discussionId } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.get'].parse(value);
+                    const { discussionId } = DiscussionGetInputV1Schema.parse(value);
                     const { discussion, messages } = threads.get(discussionId)!;
                     return { v: 1, serverId, discussion: { ...discussion, messageSeq: messages.length } };
                 }
                 case 'discussion.read': {
-                    const read = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.read'].parse(value);
+                    const read = DiscussionReadInputV1Schema.parse(value);
                     const { messages } = threads.get(read.discussionId)!;
                     const { messageId, afterSeq = 0, throughSeq = messages.length } = read;
                     return DiscussionReadResultV1Schema.parse({ v: 1, serverId, discussionId: read.discussionId,
@@ -329,7 +357,8 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                 default: throw new Error(`Unexpected native action: ${id}`);
             }
         },
-    } as ActionsService;
+    };
+    const actions = nativeActions as ActionsService;
     const storage = { account: { kv: { async get() { return null; } } } } as unknown as StorageService;
     const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions, storage, ...(designBuilds ? { designBuilds } : {}) } });
     return {
@@ -337,6 +366,17 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
             caller?: Pick<NonNullable<Parameters<typeof kit.invokeAction>[2]>, 'surface' | 'sessionId'>) =>
             kit.invokeAction(action, input, { accountScope, sessionTargetsV1, ...caller }),
         executeNative: actions.execute, selection: currentSelection, rows, titles, revisions, advance, storedBodyAt, decideProposal, inaccessible, proposals, messageWrites, artifactReads, dispose: () => kit.dispose(),
+        decideHandoff: (decision: 'approve' | 'reject') => executor.execute('approval.request.decide', {
+            artifactId: handoffApprovalId, decision,
+        }, { ...approvalContext, serverIdentityId: serverId, authority: 'present_user' }),
+        readHandoffApproval: (artifactId: string) => {
+            expect(artifactId).toBe(handoffApprovalId);
+            const settled = handoffApproval?.status === 'executed' || handoffApproval?.status === 'rejected';
+            const result = handoffApproval?.status === 'rejected'
+                ? { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' }
+                : handoffApproval && buildActionExecuteResultFromRecordedApprovalExecution(handoffApproval);
+            return { settled, result };
+        },
         get sends() {
             return messageWrites.map(write => ({
                 session: { serverId: write.serverId, sessionId: write.sessionId },

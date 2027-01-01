@@ -189,7 +189,7 @@ it.each([
         if (entry === 'message') {
             const committed: AgentTextMessage = { ...message, kind: 'agent-text', localId: null, createdAt: 1 };
             return <CommittedMessageActions message={committed} sessionId={session.id} serverId={server.id} touchRevealKey={null}
-                selectableText={resolveSelectableMessageText({ message: committed, isStructuredOnly: false, hasAttachmentBlockToStrip: false })}
+                selectableText={resolveSelectableMessageText({ ownerAccountId: undefined, message: committed, isStructuredOnly: false, hasAttachmentBlockToStrip: false })}
                 copyText={message.text} isStructuredOnly={false} canFork={false} isForkAllowed={() => false}
                 forkCommon={{ sessionReplayEnabled: false, sessionReplayMaxSeedChars: 0, sessionReplayStrategy: 'recent_messages',
                     sessionReplaySummaryRunnerV1: null, executionRunsEnabled: false, agentSwitchingEnabled: false,

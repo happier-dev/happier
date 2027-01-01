@@ -64,6 +64,10 @@ function stubLayoutObserver(): () => void {
     };
 }
 
+function nextFrame(): Promise<void> {
+    return new Promise(resolve => { requestAnimationFrame(() => resolve()); });
+}
+
 function placeholderAt(read: () => number) {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
         return DOMRect.fromRect({ x: this.dataset.testid?.startsWith('browser-keepalive-placeholder') ? read() : 0, y: 82, width: 300, height: 600 });
@@ -85,7 +89,25 @@ it('paints nothing while its ancestor enter animation runs, then places the body
     deliverLayout();
     await act(async () => {});
     expect(paintedAt(container)).toBeNull();
-    await act(async () => { moving = false; finish(); });
+    await act(async () => { moving = false; finish(); await nextFrame(); });
+    expect(paintedAt(container)).toEqual({ x: 600, width: 300 });
+});
+
+it('places the body when the browser says the motion finished before it reports the frame at its end', async () => {
+    let moving = true;
+    let finish!: () => void;
+    const finished = new Promise<void>(resolve => { finish = resolve; });
+    const motion = { finished, playState: 'running' };
+    const deliverLayout = stubLayoutObserver();
+    placeholderAt(() => 600 + (moving ? 12 : 0));
+    Object.defineProperty(HTMLElement.prototype, 'getAnimations', { configurable: true, value: function (this: HTMLElement) {
+        return moving && this.dataset.testid === 'entering-pane' ? [motion] : [];
+    } });
+    cleanups.push(async () => { Reflect.deleteProperty(HTMLElement.prototype, 'getAnimations'); });
+    const { container } = await mount();
+    deliverLayout();
+    // The promise settles first; the motion's own end follows it, before the frame callbacks.
+    await act(async () => { finish(); await finished; await Promise.resolve(); moving = false; await nextFrame(); });
     expect(paintedAt(container)).toEqual({ x: 600, width: 300 });
 });
 

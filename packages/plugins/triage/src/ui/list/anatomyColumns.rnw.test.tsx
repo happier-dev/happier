@@ -7,16 +7,17 @@ import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestki
 import { Collection, defineUiSurface, Text, usePluginTranslation, type CollectionAnatomy, type ListMultiSelectionStore } from '@happier-dev/plugin-ui';
 import { useHappierCollection } from '@happier-dev/plugin-ui/presentation';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 
-import { planTriageListItemsV1, type TriageListItemV1 } from './sections.js';
+import { planTriageListItemsV1, readTriageRowHoldsSeveralTasksV1, type TriageListItemV1 } from './sections.js';
 import { testkitEntryRef, testkitObservation, testkitPresentOutcome, testkitSnapshot } from '../../corpus/testkit/observations.test-support.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, triageEntryRowKey } from '../../projection/listWindow.js';
 // A mounted plugin renderer loads after its real declaration/registration entry.
 import '../../manifest.js';
-import { TRIAGE_ROW_REASON_TEST_ID_V1, useTriageListAnatomyV1 } from './rows.js';
+import { TRIAGE_ROW_REASON_TEST_ID_V1, triageListRowTestId, useTriageListAnatomyV1 } from './rows.js';
 import { readTriageTaskDueV1 } from './taskColumns.js';
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
-import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import { useTriageListSessionActivityV1 } from './useListSessionActivity.js';
 import { useTriagePaneMinimumWidthsV1 } from '../shell/usePaneMinimumWidths.js';
@@ -62,11 +63,14 @@ function taskTransitionContribution(source: ReturnType<typeof testkitEntryRef>['
 }
 
 describe('Task list status', () => {
-  it.each(['table', 'list'] as const)('shows derived Task status in the %s row', async presentation => {
+  it.each(['table', 'list', 'board'] as const)('shows derived Task status in the %s presentation', async presentation => {
     const settled = testkitEntryRef({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'settled' });
     const unknown = { ...settled, entryId: 'unknown' };
     const phase = { ...settled, entryId: 'phase' };
+    const job = { ...settled, entryId: 'job' };
     const handedOver = { ...settled, entryId: 'handed-over' };
+    const stopped = { ...settled, entryId: 'stopped' };
+    const released = { ...settled, entryId: 'released' };
     const returned = { ...settled, entryId: 'returned' };
     const manuallyLinked = { ...settled, entryId: 'manually-linked' };
     const github = testkitEntryRef({ source: { pluginId: 'happier.github', localId: 'github' }, kindId: 'issue', entryId: 'github' });
@@ -77,8 +81,11 @@ describe('Task list status', () => {
       { entryRef: unknown, title: 'Check the sale dates', sessionId: 'unreadable', sourceInstanceId: base.sourceInstanceId },
       { entryRef: github, title: 'Update the GitHub issue', sessionId: 'answered', sourceInstanceId: githubInstanceId },
       { entryRef: phase, title: 'Prepare the release', sessionId: 'answered', sourceInstanceId: base.sourceInstanceId },
+      { entryRef: job, title: 'Open the shop', sessionId: 'answered', sourceInstanceId: base.sourceInstanceId },
       { entryRef: handedOver, title: 'Finish the migration', sessionId: 'worker', sourceInstanceId: base.sourceInstanceId },
-      { entryRef: returned, title: 'Review the migration', sessionId: 'worker', sourceInstanceId: base.sourceInstanceId },
+      { entryRef: stopped, title: 'Write the banner words', sessionId: 'stopped-worker', sourceInstanceId: base.sourceInstanceId },
+      ...(presentation === 'board' ? [{ entryRef: released, title: 'Released banner task', sessionId: 'stopped-worker', sourceInstanceId: base.sourceInstanceId }] : []),
+      { entryRef: returned, title: 'Review the migration', sessionId: 'stopped-worker', sourceInstanceId: base.sourceInstanceId },
       { entryRef: manuallyLinked, title: 'Review the rollout', sessionId: 'manual', sourceInstanceId: base.sourceInstanceId },
     ];
     const entryRefs = entries.map(({ entryRef }) => entryRef);
@@ -87,7 +94,7 @@ describe('Task list status', () => {
         ...base, entryRef, sourceInstanceId,
         outcome: testkitPresentOutcome({ snapshot: testkitSnapshot({
           title, state: entryRef === github ? { presentation: 'active', stage: 'started', nativeLabel: 'Investigating' }
-            : internalTaskStateV1(entryRef === phase ? 'completed'
+            : internalTaskStateV1(entryRef === phase ? 'completed' : entryRef === released ? 'unstarted'
               : entryRef === returned || entryRef === manuallyLinked ? 'ready_for_review' : 'started'),
           ...(entryRef === phase ? { relations: {
             parent: { ...phase, entryId: 'job' }, children: { total: 1, completed: 1, complete: true as const },
@@ -102,55 +109,70 @@ describe('Task list status', () => {
     });
     const taskProjection = {
       sourceInstanceId: base.sourceInstanceId,
-      entries: [...entries.filter(({ entryRef }) => entryRef !== github && entryRef !== phase).map(entry => {
+      entries: [...entries.filter(({ entryRef }) => entryRef !== github && entryRef !== phase && entryRef !== job).map(entry => {
         const { entryRef, sessionId } = entry;
         const link = relationOf(entry).links[0]!;
+        if (entryRef === released) return { entryRef, result: { kind: 'complete' as const, links: [link] } };
+        if (entryRef === stopped) return {
+          entryRef, claim: { version: 1, claimedAt: 2, attemptBinding: { sessionId } },
+          result: { kind: 'complete' as const, links: [link] },
+        };
         if (entryRef === returned || entryRef === manuallyLinked) {
           return { entryRef, hasEarlierWork: true as const, result: { kind: 'complete' as const, links: [
             { ...link, sessionId: 'former' }, { ...link, sessionId: 'worker', linkedAtMs: 2 },
-            ...(entryRef === manuallyLinked ? [{ ...link, linkedAtMs: 3 }] : []),
+            { ...link, linkedAtMs: 3 },
           ] } };
         }
         return { entryRef, claim: { version: 1, claimedAt: 2, attemptBinding: { sessionId, runId: 'run' } },
           result: { kind: 'complete' as const, links: [
-            { ...link, sessionId: 'former', linkedAtMs: 1 },
+            { ...link, sessionId: entryRef === handedOver ? 'stopped-worker' : 'former', linkedAtMs: 1 },
             { ...link, linkedAtMs: 2 },
           ] } };
-      }), { entryRef: phase, result: { kind: 'complete' as const, links: [] }, groupTask: true as const }],
+      }), { entryRef: phase, result: { kind: 'complete' as const, links: [] }, groupTask: true as const },
+      { entryRef: job, result: { kind: 'complete' as const, links: [] }, groupTask: true as const,
+        jobTasks: { total: 6, completed: 0, claims: [{ sessionId: 'answered' }] } }],
     };
     const reads: string[] = [];
     const watches: string[] = [];
+    let workerStopped = false;
+    let lastTurnCancelled = false;
     let itemOrder: string[] = [];
+    let fixture!: PluginUiTestkit;
     await act(async () => {
-      mounted.push(await createPluginUiTestkit({
+      fixture = await createPluginUiTestkit({
         identity: { instanceId: 'task-list-status', mountNonce: 'task-list-status' },
         authorPlugin: { id: 'happier.triage', version: '0.0.0' },
         surface: defineUiSurface(() => {
           const text = usePluginTranslation();
           const activity = useTriageListSessionActivityV1({ entryRefs, acquisition: 1, active: true,
             taskProjection, observeClaimRelease: true });
+          const previousItems = React.useRef<readonly TriageListItemV1[]>([]);
           const items = planTriageListItemsV1({
             rows: window.rows, pins: [], workflowSubjectOf: () => 'issue',
             agentStatesOf: key => activity.agentStates.get(key) ?? [],
-            readStartedTaskGroup: activity.readStartedTaskGroup,
+            readStoppedTaskWorker: activity.readStoppedTaskWorker,
             tasks: { audience: 'everyone', isTask: () => true, hasSessions: key => activity.linkedSessions.has(key),
               urgency: { nowMs: base.observedAtMs, locale: 'en', text },
               isGroupTask: key => taskProjection.entries.some(entry => 'groupTask' in entry && entry.groupTask && triageEntryRowKey(entry.entryRef) === key),
+              jobTasksOf: key => taskProjection.entries.find(entry => triageEntryRowKey(entry.entryRef) === key)?.jobTasks,
               capabilitiesOf: ref => isInternalTaskReferenceV1(ref) ? INTERNAL_TASK_DESCRIPTOR_V1.kinds[0]!.taskCapabilities : undefined },
-          });
+          }, previousItems.current);
+          previousItems.current = items;
           itemOrder = items.map(item => item.row.entryRef.entryId);
           const model = useHappierCollection({ items, keyOf: item => item.key, openKey: null, onOpenChange: () => undefined,
-            groups: { groupOf: item => item.group, axis: [{ key: 'started', title: 'In progress' }, { key: 'unstarted', title: 'To do' }, { key: 'completed', title: 'Done' }] } });
-          const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'everyone' });
+            groups: { groupOf: item => presentation === 'board' ? item.statusGroup : item.group, axis: [{ key: 'started', title: 'In progress' }, { key: 'unstarted', title: 'To do' }, { key: 'ready_for_review', title: 'Ready for review' }, { key: 'completed', title: 'Done' }] } });
+          const anatomy = useTriageListAnatomyV1({
+            tasks: true, taskAudience: 'everyone', ...(presentation === 'board' ? { widgetTaskPresentation: 'board' } : {}),
+          });
           const paneMinimums = useTriagePaneMinimumWidthsV1();
           return <Collection model={model} anatomy={anatomy} accessibilityLabel="Tasks" presentation={presentation}
-            detail="none" {...paneMinimums} preferredListRatio={0.4} testID="task-status-collection" />;
+            detail="none" scroll="page" {...paneMinimums} preferredListRatio={0.4} testID="task-status-collection" />;
         }),
         surfaceContext: createSurfaceContextFixture({ targetedContributions: taskTransitionContribution(INTERNAL_TASK_SOURCE_V1) }),
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
         handlers: {
           executeAction: async () => ({ kind: 'entries', entries: [{ entryRef: github, result: relationOf(entries[2]!) }] }),
-          readSession: ({ sessionId }) => {
+          readSession: ({ sessionId, includeArchivedStop }) => {
             reads.push(sessionId);
             if (sessionId === 'former' || sessionId === 'manual') return {
               sessionId, lifecycle: 'active', runtime: 'waiting', operational: 'permission_required',
@@ -158,10 +180,19 @@ describe('Task list status', () => {
               pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary: 'Check the migration', answers: ['allowOnce'] }],
               workStatus: { state: 'permission_required', bucket: 'needs_you', tone: 'attention', attentionType: 'approval', word: 'Permission required' },
             };
+            if (sessionId === 'stopped-worker') return {
+              sessionId, lifecycle: 'archived', runtime: 'offline', operational: 'none', pendingPermissions: [],
+              workStatus: { state: 'archived', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Archived' },
+              ...(workerStopped && includeArchivedStop ? { archivedStopWord: 'Stopped' } : {}),
+            };
             if (sessionId === 'worker') return {
               sessionId, lifecycle: 'active', runtime: 'working', operational: 'working',
               agent: { agentId: 'pi', displayName: 'Pi' }, pendingPermissions: [],
               workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+            };
+            if (sessionId === 'answered' && lastTurnCancelled) return {
+              sessionId, lifecycle: 'cancelled', runtime: 'idle', operational: 'none', pendingPermissions: [],
+              workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Waiting' },
             };
             return sessionId === 'unreadable' ? null : {
               sessionId, lifecycle: 'active', runtime: 'idle', operational: 'ready', settled: true, pendingPermissions: [],
@@ -172,22 +203,49 @@ describe('Task list status', () => {
             watches.push(sessionId);
           },
         },
-      }));
+      });
+      mounted.push(fixture);
     });
     const stage = document.querySelector('[data-testid="task-status-collection:stage"]');
     const onLayout = (stage as unknown as { __reactLayoutHandler: (event: unknown) => void }).__reactLayoutHandler;
-    await act(async () => { onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: presentation === 'table' ? 1440 : 390, height: 800 } } }); });
+    await act(async () => { onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: presentation === 'list' ? 390 : 1440, height: 1440 } } }); });
     const collection = document.querySelector('[data-testid="task-status-collection:stage"]')!;
     expect(collection.textContent).toContain('In progress');
     if (presentation === 'table') expect(collection.textContent).toContain('Status');
 
     const row = (title: string) => {
-      const button = document.querySelector<HTMLElement>(`[aria-label="${title}"]`)!;
-      const rendered = (button.closest('[role="row"]') ?? button).cloneNode(true) as HTMLElement;
+      if (presentation === 'board') {
+        const ref = entries.find(entry => entry.title === title)!.entryRef;
+        return collection.querySelector<HTMLElement>(
+          `[data-testid="${triageListRowTestId(triageEntryRowKey(ref))}:chrome"]`,
+        )!;
+      }
+      const button = collection.querySelector<HTMLElement>(`[aria-label="${title}"]`);
+      expect(button, title).not.toBeNull();
+      const rendered = (button!.closest('[role="row"]') ?? button!).cloneNode(true) as HTMLElement;
       rendered.querySelectorAll('[id^="happier-list-item-description-"]').forEach(node => node.remove());
       return rendered;
     };
+    expect(row('Write the banner words').querySelector('[aria-label="Change status, In progress"]')).not.toBeNull();
+    expect(row('Write the banner words').textContent).not.toContain('Stopped');
+    expect(reads.sort()).toEqual(['answered', 'stopped-worker', 'unreadable', 'worker']);
+    expect(watches.sort()).toEqual(['answered', 'stopped-worker', 'unreadable', 'worker']);
+    workerStopped = true;
+    await act(async () => { fixture.invalidateSession('stopped-worker', `sha256:${'1'.repeat(64)}`); });
+    await vi.waitFor(() => expect(row('Write the banner words').textContent).toContain('Stopped'));
+    expect(row('Open the shop').textContent).toContain('Stopped');
+    if (presentation !== 'table') expect(row('Open the shop').textContent).toContain('0 of 6');
+    expect(row(entries[0]!.title).textContent).toContain('Stopped');
     expect(row('Finish the migration').textContent).toContain('Working');
+    expect(row('Finish the migration').textContent).not.toContain('Stopped');
+    expect(row('Review the migration').querySelector('[aria-label="Change status, Ready for review"]')).not.toBeNull();
+    expect(row('Review the migration').textContent).not.toContain('Stopped');
+    expect(reads.sort()).toEqual(['answered', 'stopped-worker', 'stopped-worker', 'unreadable', 'worker']);
+    expect(watches.sort()).toEqual(['answered', 'stopped-worker', 'unreadable', 'worker']);
+    if (presentation === 'board') {
+      expect(row('Released banner task').textContent).not.toContain('Stopped');
+      return;
+    }
     expect(row('Finish the migration').textContent).not.toContain('Codex needs you');
     expect(row(entries[1]!.title).textContent).toContain('In progress');
     expect(row(entries[1]!.title).textContent).not.toContain('Codex needs you');
@@ -197,16 +255,17 @@ describe('Task list status', () => {
     expect(row('Review the rollout').textContent).not.toContain('Codex needs you');
     expect(itemOrder.indexOf(handedOver.entryId)).toBeLessThan(itemOrder.indexOf(manuallyLinked.entryId));
     expect(itemOrder.indexOf(handedOver.entryId)).toBeLessThan(itemOrder.indexOf(returned.entryId));
-    expect(reads.sort()).toEqual(['answered', 'unreadable', 'worker']);
-    expect(watches.sort()).toEqual(['answered', 'unreadable', 'worker']);
     expect(row(entries[2]!.title).textContent).toContain('Investigating');
-    expect(row(entries[0]!.title).textContent).toContain('Ready for review');
-    expect(row(entries[0]!.title).querySelector('[aria-label="Change status, Ready for review"]')).not.toBeNull();
+    expect(row(entries[0]!.title).textContent).toContain('In progress');
+    expect(row(entries[0]!.title).querySelector('[aria-label="Change status, In progress"]')).not.toBeNull();
     expect(row('Prepare the release').textContent).toContain('Done');
     expect(row('Prepare the release').querySelector('[aria-label="Change status, Done"]')).not.toBeNull();
     const accessibleRow = document.querySelector(`[aria-label="${entries[0]!.title}"]`)!;
     const descriptionId = accessibleRow.getAttribute('aria-describedby');
-    expect(document.getElementById(descriptionId ?? '')?.textContent).toContain('Ready for review');
+    expect(document.getElementById(descriptionId ?? '')?.textContent).toContain('In progress');
+    lastTurnCancelled = true;
+    await act(async () => { fixture.invalidateSession('answered', `sha256:${'2'.repeat(64)}`); });
+    await vi.waitFor(() => expect(row(entries[2]!.title).textContent).toContain('Stopped'));
   });
 });
 
@@ -283,6 +342,45 @@ describe('PRs & Issues table columns', () => {
     await act(async () => { store.exit(); });
     expect(statusControls()).toEqual([1, 0]);
   });
+  it('lets a row be dragged, selected and changed only while it stands for one Task', async () => {
+    const base = testkitObservation();
+    const window = foldTriageListWindow({ observations: [{ ...base, entryRef: testkitEntryRef({ kindId: 'issue', entryId: 'issue' }) }],
+      lanes: [], configuredSourcesStatus: 'complete', activeSourceInstanceIds: [base.sourceInstanceId],
+      lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: base.observedAtMs });
+    const [planned] = planTriageListItemsV1({ rows: window.rows, pins: [], workflowSubjectOf: () => 'issue',
+      tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false } });
+    const task = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id) });
+    const row = (key: string, ids: readonly string[]): TriageListItemV1 => ({ ...planned!, key, locator: testkitPresentOutcome().locator,
+      row: { ...planned!.row, key, entryRef: task(ids[0]!), title: key, sourceInstanceId: base.sourceInstanceId },
+      task: { ...planned!.task!, category: 'unstarted', transitions: INTERNAL_TASK_DESCRIPTOR_V1.kinds[0]!.taskCapabilities!.transitions! },
+      issueWork: { about: planned!.row.entryRef, tasks: ids.map(id => ({ entryRef: task(id), title: id, status: 'To do' })) } });
+    const items = [row('one', ['a']), row('several', ['b', 'c'])];
+    const targetedContributions = taskTransitionContribution(INTERNAL_TASK_SOURCE_V1);
+    let store!: ListMultiSelectionStore;
+    await act(async () => {
+      const fixture = await createPluginUiTestkit({ identity: { instanceId: 'several-tasks', mountNonce: 'several-tasks' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(() => {
+          const model = useHappierCollection({ items, keyOf: item => item.key, selection: 'multiple',
+            openKey: null, onOpenChange: () => undefined });
+          store = model.selectionStore!;
+          const anatomy = useTriageListAnatomyV1({ tasks: true });
+          return <Collection model={model} anatomy={anatomy} accessibilityLabel="Tasks" presentation="list" detail="none"
+            selection={{ multiple: { store, isItemSelectable: item => !readTriageRowHoldsSeveralTasksV1(item) } }} />;
+        }),
+        surfaceContext: createSurfaceContextFixture({ targetedContributions }), handlers: {},
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      });
+      mounted.push(fixture);
+    });
+    const gridRow = (key: string) => document.querySelector<HTMLElement>(`[data-testid="triage-entry-row:${key}"]`)!.closest<HTMLElement>('[role="row"]')!;
+    const each = <Value,>(read: (row: HTMLElement) => Value) => ['one', 'several'].map(key => read(gridRow(key)));
+    expect(each(found => found.closest('[data-testid^="triage-entry-drag:"]') !== null)).toEqual([true, false]);
+    expect(each(found => found.querySelectorAll('[aria-label^="Change status"]').length)).toEqual([1, 0]);
+    await act(async () => { store.replaceWith('one'); });
+    await act(async () => { document.querySelector<HTMLElement>('[data-testid="triage-entry-row:several"]')!.click(); });
+    expect([...store.getSnapshot().selectedKeys]).toEqual(['one']);
+  });
   it('renders the source’s Owner value and distinguishes unassigned from unknown', async () => {
     const base = testkitObservation();
     const present = testkitPresentOutcome();
@@ -315,6 +413,70 @@ describe('PRs & Issues table columns', () => {
     // A person is drawn with their mark (lab `tasks-everyone`); nobody, or an unknown owner, has none.
     await expect(fixture.getByRole('image', { name: 'Mara' })).resolves.toBeDefined();
     await expect(fixture.queryByRole('image', { name: 'Unassigned' })).resolves.toBeUndefined();
+  });
+  it('draws the owner with the face of their Account, and only with their name when a source has no Account', async () => {
+    const base = testkitObservation();
+    const present = testkitPresentOutcome();
+    const observations = [{ assigneeLabel: 'Mara', assigneeAccountId: 'account-mara' }, { assigneeLabel: 'Octavia' }].map((owner, index) => ({
+      ...base, entryRef: testkitEntryRef({ kindId: 'issue', entryId: String(index) }),
+      outcome: { ...present, snapshot: { ...present.snapshot, ...owner } } }));
+    const window = foldTriageListWindow({ observations, lanes: [], configuredSourcesStatus: 'complete',
+      activeSourceInstanceIds: [base.sourceInstanceId], lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: base.observedAtMs });
+    const items = planTriageListItemsV1({ rows: window.rows, pins: [], workflowSubjectOf: () => 'issue',
+      tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false } });
+    function Faces({ children }: React.PropsWithChildren) {
+      const host = useOptionalPluginUiPresentationHost()!;
+      return <PluginUiPresentationHostProviderInternal host={{ ...host,
+        renderAvatar: input => <Text value={`Face: ${input.accountId ?? input.name}`} /> }}>{children}</PluginUiPresentationHostProviderInternal>;
+    }
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({ identity: { instanceId: 'owner-face', mountNonce: 'owner-face' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(() => {
+          const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'everyone' });
+          const owner = anatomy.fields?.find(field => field.key === 'owner');
+          return <Faces>{items.map(item => <React.Fragment key={item.key}>{owner?.render(item)}</React.Fragment>)}</Faces>;
+        }),
+        surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: {},
+      });
+    });
+    mounted.push(fixture);
+    for (const face of ['Face: account-mara', 'Face: Octavia']) await expect(fixture.getByText(face)).resolves.toBeDefined();
+  });
+  it('names the person a Task was given to from the people directory, and leaves a person it doesn\'t know blank', async () => {
+    const base = testkitObservation();
+    const present = testkitPresentOutcome();
+    const observations = [{ assigneeAccountId: 'account-tom' }, { assigneeAccountId: 'account-gone' }].map((owner, index) => ({
+      ...base, entryRef: testkitEntryRef({ kindId: 'issue', entryId: String(index) }),
+      outcome: { ...present, snapshot: { ...present.snapshot, ...owner } } }));
+    const window = foldTriageListWindow({ observations, lanes: [], configuredSourcesStatus: 'complete',
+      activeSourceInstanceIds: [base.sourceInstanceId], lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: base.observedAtMs });
+    const items = planTriageListItemsV1({ rows: window.rows, pins: [], workflowSubjectOf: () => 'issue',
+      tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false } });
+    function Faces({ children }: React.PropsWithChildren) {
+      const host = useOptionalPluginUiPresentationHost()!;
+      return <PluginUiPresentationHostProviderInternal host={{ ...host,
+        renderAvatar: input => <Text value={`Face: ${input.accountId ?? input.name}`} /> }}>{children}</PluginUiPresentationHostProviderInternal>;
+    }
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({ identity: { instanceId: 'owner-given', mountNonce: 'owner-given' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(() => {
+          const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'everyone', taskItems: items });
+          const owner = anatomy.fields?.find(field => field.key === 'owner');
+          return <Faces>{items.map(item => <React.Fragment key={item.key}>{owner?.render(item)}</React.Fragment>)}</Faces>;
+        }),
+        surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'home', accountId: 'viewer' } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({
+          peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [{ accountId: 'account-tom', name: 'Tom' }] }) }),
+        handlers: {},
+      });
+    });
+    mounted.push(fixture);
+    for (const words of ['Tom', 'Face: account-tom']) await expect(fixture.getByText(words)).resolves.toBeDefined();
+    for (const words of ['account-gone', 'Face: account-gone', 'Unassigned']) await expect(fixture.queryByText(words)).resolves.toBeUndefined();
   });
   it("gives a task's list row its one loudest fact: an agent asking, then an urgent due date, Blocked, then a working agent", async () => {
     const base = testkitObservation();

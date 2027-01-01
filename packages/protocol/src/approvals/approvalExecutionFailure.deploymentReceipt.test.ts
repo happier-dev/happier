@@ -93,13 +93,20 @@ it('drops malformed, opaque or mismatched Machine placement details from approva
       reason: 'source_machine_access_missing', requiredFact: 'source_machine_use', remedy: 'share_machine_with_source_owner' } };
   const failure = { ok: false as const, errorCode: 'machine_unavailable', error: 'machine_unavailable', effectAttempted: false, details };
   for (const invalidDetails of [
-    { ...details, machineIds: [] }, { ...details, role: 'arbitrary-role' }, { ...details, token: 'private-fixture' },
-    { ...details, diagnostic: { ...details.diagnostic, token: 'private-fixture' } },
+    { ...details, machineIds: [] }, { ...details, role: 'arbitrary-role' },
     { ...details, diagnostic: { ...details.diagnostic, remedy: 'reconnect_machine' } },
     { ...details, effectAttempted: true },
   ]) {
     expect(DeploymentEnvironmentCreateResultV1Schema.safeParse(invalidDetails).success).toBe(false);
     expect(projectApprovalExecutionFailureV2({ request, failure: { ...failure, details: invalidDetails }, executedAtMs: 3 }))
+      .not.toHaveProperty('details');
+  }
+  for (const additiveDetails of [
+    { ...details, token: 'private-fixture' },
+    { ...details, diagnostic: { ...details.diagnostic, token: 'private-fixture' } },
+  ]) {
+    expect(DeploymentEnvironmentCreateResultV1Schema.parse(additiveDetails)).toEqual(details);
+    expect(projectApprovalExecutionFailureV2({ request, failure: { ...failure, details: additiveDetails }, executedAtMs: 3 }))
       .not.toHaveProperty('details');
   }
   for (const invalidDetails of [{ ...details, machineIds: ['unrelated-machine'] }, { ...details, role: 'build' }]) {

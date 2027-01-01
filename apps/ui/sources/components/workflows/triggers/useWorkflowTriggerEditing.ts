@@ -33,7 +33,7 @@ import { isExactTurnWorkflowTrigger } from './exactTurnWorkflowTrigger';
 import { readCurrentExactTurnWorkflowTrigger } from './readCurrentExactTurnWorkflowTrigger';
 import { formatTriggerSetSentence, formatTriggerSummary } from './formatTriggerSummary';
 import { readScheduleWhen, readUnfinishedTriggerSummary } from './sessionTriggerForm';
-import { isSpentOnceSchedule, requiresFutureRetainedOnceTime, resolveOnceSchedule } from './triggerSchedule';
+import { isEndedOnceSchedule, isSpentOnceSchedule, requiresFutureRetainedOnceTime, resolveOnceSchedule } from './triggerSchedule';
 import { EMPTY_WORKFLOW_TRIGGER_INCOMPLETE, type WorkflowTriggerIncomplete } from './workflowTriggerStarts';
 import {
     EMPTY_WORKFLOW_TRIGGER_DRAFT,
@@ -505,7 +505,8 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                     const trigger = readUnfinishedTriggerSummary(when);
                     return trigger === null ? [] : [{ ...trigger, enabled }];
                 })];
-            const tests = triggers.length === 0 ? undefined : readWorkflowTriggerTestSelection(set, draft);
+            // Its tests are said beside a start that can still come, never beside Run now.
+            const tests = triggers.every(isEndedOnceSchedule) ? undefined : readWorkflowTriggerTestSelection(set, draft);
             if (tests !== undefined) return joinHappierFacts(formatTriggerSetSentence(triggers), tests.kind === 'changed_files'
                 ? t('workflows.start.tests.changedFiles') : t('workflows.start.tests.some', { count: new Set(tests.tests.map(test => test.blockId)).size }));
             return triggers.length > 0 || status === 'ready' ? formatTriggerSetSentence(triggers)

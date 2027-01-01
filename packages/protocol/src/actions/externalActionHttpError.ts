@@ -1,11 +1,14 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { ExternalActionAuthorizationRefusalPhaseSchema } from './externalActionAuthorizationRefusalPhase.js';
-import { ACCOUNT_UPGRADE_REQUIRED_MESSAGE, ACCOUNT_UPGRADE_REQUIRED_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
-  PRESET_NEEDS_MANAGING_COMPUTER_MESSAGE, PRESET_NEEDS_MANAGING_COMPUTER_REASON, TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
+import { ACCOUNT_UPGRADE_REQUIRED_MESSAGE, ACCOUNT_UPGRADE_REQUIRED_REASON, COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE, PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
+  OWN_MACHINE_ACCOUNT_KEYS_MESSAGE, PRESET_NEEDS_MANAGING_COMPUTER_MESSAGE, PRESET_NEEDS_MANAGING_COMPUTER_REASON, TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApiTokenGrantDenialReasonV1Schema, readApiTokenGrantDenialMessageV1 } from '../auth/apiTokenGrantDenialReasonV1.js';
 import { ClientActionRpcFailureCodeV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, UNEXPECTED_ACTION_FAILURE_CODES_V1, projectUnexpectedActionFailureV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from './actionExecutionResult.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '../crypto/pairingProvisioning.js';
+import { ACCOUNT_RECIPIENT_KEY_UNAVAILABLE } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '../account/encryptionMode.js';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, MachineAvailabilityDiagnosticV1Schema, type MachineAvailabilityDiagnosticV1 } from '../machines/machineAccessV1.js';
 import { ExternalActionActionIdV1Schema, ExternalActionRequestIdV1Schema } from './externalActionRequestId.js';
@@ -35,7 +38,18 @@ const EXTERNAL_ACTION_TARGET_REFUSAL_CODES = ['target_not_local', 'requester_acc
 export const ExternalActionTargetRefusalCodeSchema = lazyZodSchema(() => z.enum(EXTERNAL_ACTION_TARGET_REFUSAL_CODES));
 export type ExternalActionTargetRefusalCode = z.infer<typeof ExternalActionTargetRefusalCodeSchema>;
 
+const EXTERNAL_ACTION_MACHINE_KEY_REFUSAL_CODES = [
+  RPC_ERROR_CODES.MACHINE_KEY_UNCONFIRMED, PAIRING_CONTENT_RELINK_REQUIRED, ACCOUNT_RECIPIENT_KEY_UNAVAILABLE,
+] as const;
+type ExternalActionMachineKeyRefusalCode = typeof EXTERNAL_ACTION_MACHINE_KEY_REFUSAL_CODES[number];
+
+export function isExternalActionMachineKeyRefusalCode(code: unknown): code is ExternalActionMachineKeyRefusalCode {
+  return EXTERNAL_ACTION_MACHINE_KEY_REFUSAL_CODES.some(candidate => candidate === code);
+}
+
 const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
+  PAIRING_CONTENT_RELINK_REQUIRED,
+  ACCOUNT_RECIPIENT_KEY_UNAVAILABLE,
   PQ_ACCOUNT_FOREIGN_MACHINE,
   MACHINE_SHARE_SYNC_PENDING,
   MACHINE_OWNER_SHARE_REQUIRED,
@@ -44,6 +58,7 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
   'action_forbidden',
   'credential_scope_denied',
+  'access_denied',
   'source_access_denied',
   'source_changed',
   'deployment_content_unavailable',
@@ -52,6 +67,7 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   ...EXTERNAL_ACTION_TARGET_REFUSAL_CODES,
   'target_unavailable',
   'requester_account_material_unavailable',
+  'computer_owner_encryption_disabled',
   'client_required',
   'workflow_requester_confirmation_required',
   'approval_stale',
@@ -159,14 +175,14 @@ export const ExternalActionCredentialScopeDiagnosticV1Schema = lazyZodSchema(() 
   }),
 ]));
 export type ExternalActionCredentialScopeDiagnosticV1 = z.infer<typeof ExternalActionCredentialScopeDiagnosticV1Schema>;
-const ExternalActionCredentialScopeHttpErrorSchema = lazyZodSchema(() => z.strictObject({
+const ExternalActionCredentialScopeHttpErrorSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.literal('credential_scope_denied'),
   requestId: z.optional(ExternalActionRequestIdV1Schema),
   diagnostic: z.optional(ExternalActionCredentialScopeDiagnosticV1Schema),
   authorizationRefusal: z.optional(ExternalActionAuthorizationRefusalPhaseSchema),
   details: ActionExecuteFailureSchema.shape.details,
   failureCause: ActionExecuteFailureSchema.shape.failureCause,
-}));
+})));
 
 /** Transport evidence only: an RPC refusal is not an authenticated Action settlement. */
 export const ExternalActionSubmittedUnknownCauseV1Schema = lazyZodSchema(() => z.union([
@@ -197,7 +213,7 @@ export function readActionCredentialScopeDeniedHttpFailureV1(
 }
 
 /** One strict redacted outer error union shared by both Action HTTP origins. */
-export const ExternalActionHttpErrorSchema = lazyZodSchema(() => z.union([
+export const ExternalActionHttpErrorSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   ExternalActionSubmittedUnknownHttpErrorSchema,
   ExternalActionMachineReachDeniedHttpErrorSchema,
   ExternalActionInvalidRequestHttpErrorSchema,
@@ -206,7 +222,7 @@ export const ExternalActionHttpErrorSchema = lazyZodSchema(() => z.union([
   ExternalActionAuthenticationHttpErrorSchema,
   ExternalActionCredentialScopeHttpErrorSchema,
   z.strictObject({ error: z.literal('present_user_required') }),
-]));
+])));
 export type ExternalActionHttpError = z.infer<typeof ExternalActionHttpErrorSchema>;
 
 /** Projects only the validated, closed HTTP refusal metadata onto an Action failure. */
@@ -220,15 +236,20 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
   const failure: ActionExecuteFailure = code === 'action_not_admitted' || code === 'action_outcome_unknown'
     ? projectUnexpectedActionFailureV1(code === 'action_not_admitted' ? false : null, requestId)
     : { ok: false, errorCode: code, error: code === MACHINE_MANAGE_REQUIRED ? MACHINE_MANAGE_REQUIRED_MESSAGE
+          : code === ACCOUNT_RECIPIENT_KEY_UNAVAILABLE ? 'Finish encryption setup on a signed-in device, then try again.'
+          : isExternalActionMachineKeyRefusalCode(code) ? OWN_MACHINE_ACCOUNT_KEYS_MESSAGE
+          : code === 'computer_owner_encryption_disabled' ? COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE
           : nativeErrorReason === PRESET_NEEDS_MANAGING_COMPUTER_REASON ? PRESET_NEEDS_MANAGING_COMPUTER_MESSAGE : code !== PQ_ACCOUNT_FOREIGN_MACHINE ? code
           : nativeErrorReason === ACCOUNT_UPGRADE_REQUIRED_REASON ? ACCOUNT_UPGRADE_REQUIRED_MESSAGE
             : nativeErrorReason === TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON ? TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE
               : PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
-        ...(code === 'requester_account_material_unavailable' || code === 'workflow_requester_confirmation_required'
-            || code === 'provider_authorization_changed'
+        ...(code === 'requester_account_material_unavailable' || code === 'computer_owner_encryption_disabled' || code === 'workflow_requester_confirmation_required'
+            || code === 'access_denied' || code === 'provider_authorization_changed'
             || code === 'approval_stale' || code === PQ_ACCOUNT_FOREIGN_MACHINE || code === MACHINE_SHARE_SYNC_PENDING
             || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED
-            || code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED ? { effectAttempted: false } : {}) };
+            || code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED || isExternalActionMachineKeyRefusalCode(code)
+            || (refusal.error === 'invalid_request' && refusal.code === 'target_unavailable'
+              && 'diagnostic' in refusal && refusal.diagnostic?.reason === 'machine_offline') ? { effectAttempted: false } : {}) };
   const details = 'details' in refusal && refusal.details !== undefined ? refusal.details
     : code === 'target_unavailable' && 'diagnostic' in refusal && refusal.diagnostic !== undefined && !('managedAdmission' in refusal)
       ? refusal.diagnostic
@@ -302,7 +323,7 @@ function isExternalActionHttpAuthenticationErrorCode(
 
 /** Maps a protocol transport failure to its complete HTTP representation. */
 function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 | 401 | 403 | 409 | 413 | 500 | 503 {
-  if (code === 'action_forbidden' || code === 'credential_scope_denied' || code === 'source_access_denied' || code === 'present_user_required'
+  if (code === 'action_forbidden' || code === 'credential_scope_denied' || code === 'access_denied' || code === 'source_access_denied' || code === 'present_user_required'
     || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED) return 403;
   if (code === 'invalid_token') return 401;
   if (code === MACHINE_SHARE_SYNC_PENDING || code === 'auth_unavailable' || code === 'server_unavailable'
@@ -317,6 +338,7 @@ function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 |
     || ExternalActionTargetRefusalCodeSchema.safeParse(code).success
     || code === 'target_unavailable'
     || code === 'requester_account_material_unavailable'
+    || code === 'computer_owner_encryption_disabled'
     || code === 'client_required'
     || code === 'workflow_requester_confirmation_required'
     || code === 'approval_stale'
@@ -324,6 +346,7 @@ function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 |
     || code === 'preset_limit_reached'
     || code === 'provider_authorization_changed'
     || code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
+    || isExternalActionMachineKeyRefusalCode(code)
   ) return 409;
   return 400;
 }

@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { Modal } from '@/modal';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
@@ -12,13 +12,18 @@ export function openNewBotChooser(
   Bridge: React.ComponentType<Readonly<{ children: React.ReactNode }>>,
 ): void {
   fireAndForget(
-    import('./NewBotChooser').then(({ NewBotChooser }) => {
+    Promise.all([
+      import('./NewBotChooser'), import('./ownWordsBot'), import('@/components/store/BundledBotTemplateSection'),
+    ]).then(([{ NewBotChooser }, { createOwnWordsMatcher }, { useBundledBotTemplates }]) => {
       Modal.show({
-        component: (props) => (
-          <Bridge>
-            <NewBotChooser {...props} />
-          </Bridge>
-        ),
+        component: function NewBotChooserModal(props) {
+          const templates = useBundledBotTemplates('');
+          const language = usePreferredLanguage();
+          const matchOwnWords = React.useMemo(() => createOwnWordsMatcher(templates, language), [templates, language]);
+          return (
+            <Bridge><NewBotChooser {...props} matchOwnWords={matchOwnWords} /></Bridge>
+          );
+        },
         chrome: {
           kind: 'card',
           header: 'none',

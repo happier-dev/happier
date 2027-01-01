@@ -1,10 +1,11 @@
+import { readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { createRequesterLaunchCatalogDemand } from '../agentRuntime/requesterLaunchCatalogs';
 import { readWebLatencyTracePoint } from '../externalActions/webLatencyTrace';
 import { describeProtectedSessionHostAccountCurrentness } from '@/session/transport/rpc/localSessionRpcChannel';
 import { observeTransitionTargetSpawn } from '@/session/agentTransition/failedFirstLaunch';
 import { randomUUID } from 'node:crypto';
 import { projectSessionCommandSecretCustody } from '@/daemon/sessions/sessionSecretRequests';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { resolveSpawnTerminalPresentationHost } from '@/daemon/platform/windows/windowsSessionConsoleMode';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -12,6 +13,7 @@ import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/proto
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { parseApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
@@ -35,6 +37,7 @@ import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrig
 import { retainPresetRoleOnResume } from '@/daemon/sessions/retainPresetRoleOnResume';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -52,7 +55,8 @@ import {
 import type { TeamCredentialLaunchFailureCode, TeamCredentialLaunchFailurePhase } from '@/session/services/sessionTeamCredentialLaunchError';
 import { prepareSessionTeamCredentialLaunch } from './prepareSessionTeamCredentialLaunch';
 import { preparePoolTeamCredentialLaunch, readPoolActiveTeamCredential } from '@/session/services/poolTeamCredentialLaunch';
-import { resolveQualifiedPurposeBindingsForAgentProbe } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { addObservedModelPool } from '@/daemon/connectedServices/trackedSessionConnectedServiceBindings';
+import { readNativeModelAuthSelection } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { isSessionPoolTeamAccountCurrent, writeSessionPoolTeamAccount } from '../sessions/writeSessionPoolTeamAccount';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/terminalConfig';
@@ -87,6 +91,7 @@ import type {
 import {
     SPAWN_SESSION_ERROR_CODES,
     projectSpawnValidationFailure,
+    projectAcpCatalogSpawnFailure,
     projectWorkspaceSpawnFailure,
     projectDaemonSpawnUnavailable,
     projectSessionRunnerLaunchAdmissionFailure,
@@ -131,7 +136,7 @@ import {
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
-import { createSpawnPluginRuntimeLease } from '../spawn/spawnPluginRuntimeLease';
+import { createSpawnPluginRuntimeLease, type SessionPluginAdmissionRefusal } from '../spawn/spawnPluginRuntimeLease';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { resolveSessionPluginProjectAdmissionV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { createSessionBirthProjectLookup } from '@/workspaces/resolveSessionProjectKey';
@@ -185,6 +190,7 @@ import {
     scopeConnectedAccountSessionPurposeBindingLease,
 } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
+import { projectSessionRespawnEnvironmentOwner, readRetainedSessionLaunchEnvironment } from '../sessionRegistry';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { AcpCatalogUnavailableError } from '@/agent/acp/catalog/configured/resolveBackend';
@@ -229,8 +235,10 @@ import { decodeStoredCredentials, type StoredCredentials } from '@/persistence';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
+import { readTrackedRequester } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
-import { readRequesterHomeWithinActionLifetime, rethrowUnavailableRestrictedHomeRead } from '../sessionEncryption/requesterCurrentness';
+import { exchangeAfterHomeReconnect } from '@/api/client/retryHomeOperation';
+import { projectRequesterHomeReadFailure, readRequesterHomeWithinActionLifetime, rethrowUnavailableRestrictedHomeRead } from '../sessionEncryption/requesterCurrentness';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { reportTemplateAcceptedVersionAfterLaunch } from '../sessions/reportTemplateAcceptedVersionAfterLaunch';
 import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
@@ -248,6 +256,7 @@ type SpawnApi = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['api']
 type SpawnAccountUsageStore = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['accountUsageStore'];
 type SpawnPredictiveSwitchGuard = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['predictiveSwitchGuard'];
 export type ExecuteSpawnSessionRequestParams = Readonly<{
+    readDaemonRequesterWorkAttribution?: () => import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1 | null;
     preparedProviderRestart?: PreparedConnectedAccountModelRestart;
     organizationPolicy?: import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1').OrganizationPolicyLoadResult;
     prepareAgentIsolationMember?: import('../spawn/prepareDaemonConnectedServices').PrepareAgentIsolationMember;
@@ -268,6 +277,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     agentIsolation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     readMachineMetadataSnapshot?: PrepareExecuteSpawnSessionRequestInput['readMachineMetadataSnapshot'];
     signal?: AbortSignal;
+    shutdownSignal?: AbortSignal;
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
     /** Present when multi-Session hosting is enabled: headless Sessions join this session host. */
     sessionHost?: import('../sessionHost/daemonSessionHost').DaemonSessionHost;
@@ -316,6 +326,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     resolveCanonicalTrackedSessionId: (trackingKey: SessionTrackingKey) => string;
     onChildExited: (pid: number, exit: { reason: string; code: number | null; signal: string | null }) => void | Promise<void>;
     onTrackedSessionRegistered?: () => void;
+    onStartingWorkerTracked?: (tracked: TrackedSession) => void;
     spawnResourceCleanupByKey: SpawnResourceCleanupByKey;
     sessionAttachCleanupByKey: SessionAttachCleanupByKey;
     processEnv?: NodeJS.ProcessEnv;
@@ -416,6 +427,9 @@ export async function executeSpawnSessionRequest(
     recordPreparationPhase('entered');
     let options = params.options;
     const preparationSignal = options.projectSetupOperation?.signal;
+    const shutdownSignal = options.workflowHomeReadConnection && !options.existingSessionId ? params.shutdownSignal : undefined;
+    const requesterPreparationSignal = shutdownSignal && preparationSignal
+        ? AbortSignal.any([shutdownSignal, preparationSignal]) : shutdownSignal ?? preparationSignal;
     // The caller-demand signal releases speculative warmth only. A retained
     // Start can continue after each of its clients has disconnected.
     const launchSignal = params.signal && preparationSignal
@@ -431,6 +445,11 @@ export async function executeSpawnSessionRequest(
     const scopedStartAuthorization = scopedSession ? options.spawnActionContext?.externalActionExecutionAuthorization : undefined;
     const scopedSessionRequester = scopedSession ? readScopedSessionRequester({ token: params.credentials.token, options }) : undefined;
     const mayUsePreviouslyLentAccounts = !!options.scopedSessionReopen && canPickScopedSessionConnectedAccount(scopedSessionRequester);
+    const scopedRequesterDirectories = scopedSession ? resolveRequesterSessionRuntimeDirectories({
+        activeServerDir: configuration.activeServerDir,
+        connectedServicesMaterializationBaseDir: params.connectedServicesMaterializationBaseDir,
+        attribution: { accountId: scopedSessionRequester?.attribution.accountId ?? 'unknown' },
+    }) : undefined;
     const followedApprovalProfile = scopedSessionRequester && options.scopedSessionReopen?.followedApprovalProfile;
     const suppliedStart = scopedSessionRequester?.startValues
         ?? (scopedStartAuthorization && readAdmittedSessionStartValues(scopedStartAuthorization));
@@ -453,9 +472,26 @@ export async function executeSpawnSessionRequest(
     /** Filled when the new Session's own grants are read, before its Agent process is prepared. */
     const suppliedProviderSecrets = new Map<string, string>();
     const startToolKeys = new Map<string, string>();
+    const readRequesterHome = <T>(read: () => Promise<T>) => options.workflowHomeReadConnection
+        ? exchangeAfterHomeReconnect(options.workflowHomeReadConnection, requesterPreparationSignal, read)
+        : readRequesterHomeWithinActionLifetime(read, preparationSignal);
     if (options.requesterSessionBootstrap) {
-        if (!requesterRuntime || requesterRuntime.bootstrap !== options.requesterSessionBootstrap
-            || !await readRequesterHomeWithinActionLifetime(() => requesterRuntime.isCurrent(preparationSignal), preparationSignal)) {
+        let requesterCurrent: boolean;
+        try {
+            requesterCurrent = !!requesterRuntime
+                && requesterRuntime.bootstrap === options.requesterSessionBootstrap
+                && await readRequesterHome(() => requesterRuntime.isCurrent(requesterPreparationSignal));
+        } catch (error) {
+            const failure = projectRequesterHomeReadFailure(error);
+            if (isPluginError(failure) && failure.code === 'project_requester_home_unavailable') {
+                const refusal = projectSpawnValidationFailure('project_requester_home_unavailable', failure.message);
+                const failureCause = readSessionRuntimeFailureCause(failure, 'client_start');
+                return failureCause ? { ...refusal, errorDetail: { ...refusal.errorDetail,
+                    failureCause: { ...failureCause, retryable: failure.retryable } } } : refusal;
+            }
+            throw error;
+        }
+        if (!requesterRuntime || !requesterCurrent) {
             return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Account runtime unavailable');
         }
         params = { ...params, credentials: requesterRuntime.bootstrap.credentials, api: requesterRuntime.api,
@@ -475,11 +511,8 @@ export async function executeSpawnSessionRequest(
         params = { ...params,
             // The Session's own Agent home sits beside other requesters' homes: outside the owner's store and
             // its age sweep, named by the Session, and removed with it.
-            connectedServicesMaterializationBaseDir: resolveRequesterSessionRuntimeDirectories({
-                activeServerDir: configuration.activeServerDir,
-                connectedServicesMaterializationBaseDir: params.connectedServicesMaterializationBaseDir,
-                attribution: { accountId: scopedSessionRequester?.attribution.accountId ?? 'unknown' },
-            }).connectedServicesMaterializationBaseDir,
+            connectedServicesMaterializationBaseDir: scopedRequesterDirectories?.connectedServicesMaterializationBaseDir
+                ?? params.connectedServicesMaterializationBaseDir,
             connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
             providerAccountUsageStore: undefined, predictiveSwitchGuard: undefined,
             createConnectedServiceLaunchAuthGroupCoordinator: undefined,
@@ -500,6 +533,9 @@ export async function executeSpawnSessionRequest(
         : options.requesterSessionBootstrap?.attribution ?? options.requesterWorkAttributionV1;
     const credentialAccountId = readAccountIdFromToken(params.credentials.token);
     const requesterAccountId = requesterAttribution?.accountId ?? (scopedSession ? null : credentialAccountId);
+    const respawnEnvironmentOwner = !scopedSession && !requesterRuntime && requesterAccountId === credentialAccountId
+        && !readRestrictedMachineCredentialScope(params.credentials.token)
+        ? projectSessionRespawnEnvironmentOwner(credentialAccountId, params.machineId) : undefined;
     const openedStart = scopedStartAuthorization && readRestrictedSessionBirthCarrier(scopedStartAuthorization);
     const creationSetup = openedStart?.startValues?.creationSetup;
     const creationBinding = creationSetup && scopedStartAuthorization?.binding;
@@ -574,10 +610,10 @@ export async function executeSpawnSessionRequest(
         if (requesterRuntime) {
             // Retry only Account preparation under the original accepted
             // startup's cancellation lifetime. Native launch is never replayed.
-            const settingsCurrent = await readRequesterHomeWithinActionLifetime(
+            const settingsCurrent = await readRequesterHome(
                 () => readRequesterAgentStartPolicyV1({ runtime: requesterRuntime,
-                    minSettingsVersion: options.accountSettingsVersionHint, signal: preparationSignal }), preparationSignal);
-            preparationSignal?.throwIfAborted();
+                    minSettingsVersion: options.accountSettingsVersionHint, signal: requesterPreparationSignal }));
+            requesterPreparationSignal?.throwIfAborted();
             if (!settingsCurrent) return projectDaemonSpawnUnavailable('requester_account_settings_unavailable', 'Requester Account settings unavailable');
         } else if (!scopedSession) await refreshAccountSettingsForSpawn(params);
         recordPreparationPhase('account_settings');
@@ -627,8 +663,8 @@ export async function executeSpawnSessionRequest(
         const readProfileValues = async (profileId: string): Promise<SpawnSessionResult | undefined> => {
             try {
                 // The Profile owner opens current values under the launch requester.
-                if (requesterRuntime && !await readRequesterHomeWithinActionLifetime(
-                    () => requesterRuntime.refreshAccountSettings(options.accountSettingsVersionHint, preparationSignal), preparationSignal)) {
+                if (requesterRuntime && !await readRequesterHome(
+                    () => requesterRuntime.refreshAccountSettings(options.accountSettingsVersionHint, requesterPreparationSignal))) {
                     return projectDaemonSpawnUnavailable('requester_account_settings_unavailable', 'Requester Account settings unavailable');
                 }
                 profilesSnapshot = requesterRuntime ? await requesterRuntime.readAccountLaunchProfiles()
@@ -642,6 +678,7 @@ export async function executeSpawnSessionRequest(
         };
         const readProfileFacts = () => ({
             rawSettings: readProfileSettingsFromAccountSnapshot(activeAccountSettingsSnapshot),
+            retainedSourceSettings: activeAccountSettingsSnapshot?.rawSettings,
             profileCatalog: activeAccountSettingsSnapshot?.profileCatalog,
             artifactsById: profilesSnapshot?.artifactsById,
             profilesSnapshot,
@@ -750,6 +787,7 @@ export async function executeSpawnSessionRequest(
             normalizedExistingSessionId,
             effectiveResume,
             effectiveBackendTargetV2,
+            effectiveAgentTarget,
             sessionAttachPayload,
             readExistingSessionMetadata,
             catalogAgentId,
@@ -757,6 +795,19 @@ export async function executeSpawnSessionRequest(
             environmentVariablesValidation,
             persistedProviderResumeState,
         } = prepared;
+        const deviceLocalSecretStorage = params.deviceLocalSecretStorage;
+        // A supervisor can supply the last resolved environment for immediate restart.
+        // An ordinary reopen reads this Session's original literals.
+        const reopenLaunchEnvironment = normalizedExistingSessionId && !options.freshSessionCreation
+            && options.environmentVariables === undefined && respawnEnvironmentOwner && deviceLocalSecretStorage
+            ? await readRetainedSessionLaunchEnvironment({
+                sessionId: normalizedExistingSessionId,
+                owner: respawnEnvironmentOwner,
+                deviceLocalSecretStorage,
+            }) : undefined;
+        const explicitLaunchEnvironment = !normalizedExistingSessionId || options.freshSessionCreation
+            ? environmentVariablesValidation.env : undefined;
+        const launchEnvironment = reopenLaunchEnvironment ?? environmentVariablesValidation.env;
         // A scoped reopen reads its attach snapshot with signed Home authority later.
         // Its kept Session ID already identifies the local workspace it may reopen.
         const workspaceSessionId = options.scopedSessionReopen?.sessionId || normalizedExistingSessionId;
@@ -846,15 +897,17 @@ export async function executeSpawnSessionRequest(
             serverId: requesterRuntime?.bootstrap.attribution.serverId, signal: params.signal,
         }) : undefined;
         const pluginRuntimeLease = createSpawnPluginRuntimeLease(launchResourceScope, async registry => {
+            const failedPluginIds = new Set<string>();
             const enablement = requesterRuntime
                 ? withAccountPluginProjectScopes({}, await (await import('@/plugins/availability/accountReads')).readCurrentAccountPluginEnablementIntents({
                     credentials: params.credentials, serverUrl: operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
                     pluginIds: (registry.contributes.pluginDeclarations ?? []).map(plugin => plugin.pluginId), signal: params.signal,
+                    failedPluginIds,
                 }))
                 : registry.contributes.pluginEnablementById ?? {};
             const scopesByPluginId = Object.entries(enablement).flatMap(([pluginId, fact]) =>
                 fact.enabled && fact.projectScope ? [[pluginId, fact.projectScope] as const] : []);
-            return await resolveSessionPluginProjectAdmissionV1({ scopesByPluginId, async readAcceptedProjectKey() {
+            const projectRefusals = await resolveSessionPluginProjectAdmissionV1({ scopesByPluginId, async readAcceptedProjectKey() {
                 if (!launchProject || prepared.directoryKind === 'managed') return null;
                 try {
                     const project = await launchProject.readAssociation(directory);
@@ -864,6 +917,11 @@ export async function executeSpawnSessionRequest(
                     throw error;
                 }
             } });
+            if (!failedPluginIds.size) return projectRefusals;
+            return new Map<string, SessionPluginAdmissionRefusal>([
+                ...projectRefusals,
+                ...[...failedPluginIds].map(pluginId => [pluginId, 'plugin_account_census_failed'] as const),
+            ]);
         });
         let launchRetirementOutcome:
             Promise<string | null> | null = null;
@@ -966,9 +1024,11 @@ export async function executeSpawnSessionRequest(
                 ? { ok: true }
                 : undefined;
             recordPreparationPhase('plugin_runtime');
-            let profileLaunchEnvironment = profileResolution.environment ?? environmentVariablesValidation.env;
+            let profileLaunchEnvironment = reopenLaunchEnvironment
+                ? { ...profileResolution.environment, ...reopenLaunchEnvironment }
+                : profileResolution.environment ?? launchEnvironment;
             const transientProfileEnvironmentNames = (profileResolution.admittedEnvironment?.extraEnvironmentVariables ?? [])
-                .filter(({ name }) => !Object.hasOwn(environmentVariablesValidation.env, name))
+                .filter(({ name }) => !Object.hasOwn(launchEnvironment, name))
                 .map(({ name }) => name);
             let savedSecretEnvironmentNames: readonly string[] = [];
             let grantedLiteralEnvironmentNames: readonly string[] = [];
@@ -988,9 +1048,9 @@ export async function executeSpawnSessionRequest(
                     startsSession: !normalizedExistingSessionId,
                     mayUsePreviouslyLentAccounts,
                     teamCredentialBindings: options.teamCredentialBindings, modelSelection,
-                    // A Workflow's step or an API key has nobody present to record a Team pick for it at the Home.
                     requesterSignIn: scopedStartAuthorization && ('credentialId' in scopedStartAuthorization.binding
-                        || readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.workflowStep) ? 'none'
+                        || readRestrictedSessionWorkflowStep(scopedStartAuthorization)
+                            && scopedStartAuthorization.binding.sealsRequesterSignIn !== true) ? 'none'
                         : scopedStartAuthorization?.binding.sealsRequesterSignIn === true ? 'carried' : 'restricted_computer' });
                 if (refusal) return await refuseSpawn(refusal);
             } else if (admittedPresetSecrets) {
@@ -1023,20 +1083,30 @@ export async function executeSpawnSessionRequest(
             let teamModelRow: NormalizedSessionTeamCredentialLaunch['teamModelRow'] = null;
             const retainedTeamBinding = sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding;
             const poolConnectedServices = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices).data ?? null;
-            const nativePoolTarget = !scopedSession && catalogAgentId && poolConnectedServices
+            // Only the pool's owner decides which of its accounts pays. A start that names another person as
+            // its requester runs on what the owner's last start recorded and reads nothing of the pool. A
+            // guest's message that wakes the owner's closed Session names nobody: it counts as the owner's start.
+            const requesterOwnsPool = requesterAccountId === credentialAccountId;
+            const nativeModelAuth = !scopedSession && catalogAgentId && poolConnectedServices
                 && (!modelSelection || !isSessionModelRefSourceBound(modelSelection.ref))
-                && !options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' && binding.resourceId !== null)
+                && !options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' && binding.resourceId !== null
+                    && !(normalizedExistingSessionId && retainedTeamBinding && retainedTeamBinding.resourceId !== null
+                        && retainedTeamBinding.deliveryMode === 'brokered'
+                        && isSessionPoolTeamAccountCurrent(retainedTeamBinding, binding)))
                 && !(retainedTeamBinding?.resourceId && retainedTeamBinding.deliveryMode === 'vendor-native')
-                ? resolveQualifiedPurposeBindingsForAgentProbe({ agentId: catalogAgentId, bindings: poolConnectedServices,
-                    contributions: appliedPluginRuntimeLease.registry.contributes }).snapshot?.bindings.find(
-                    binding => binding.target.kind === 'group',
-                )?.target
+                ? readNativeModelAuthSelection({ agentId: catalogAgentId, bindings: poolConnectedServices,
+                    contributions: appliedPluginRuntimeLease.registry.contributes, modelId: modelSelection?.ref.modelId })
                 : undefined;
+            const nativePoolTarget = nativeModelAuth?.kind === 'group' ? nativeModelAuth : undefined;
             // A pool-backed start records the account it used. A direct Team model choice keeps its own binding.
             const poolIsModelSource = !scopedSession
                 && (nativePoolTarget !== undefined || (modelSelection !== undefined && isSessionModelRefSourceBound(modelSelection.ref)
                     && !('source' in modelSelection.ref && modelSelection.ref.source === 'team_resource')));
-            if (poolIsModelSource && options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')) {
+            // An explicit switch to personal Agent credentials also replaces the pool's accepted brokered account.
+            const replacesPoolTeamBinding = poolIsModelSource || (requesterOwnsPool && nativeModelAuth?.kind === 'own_sign_in'
+                && retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null
+                && retainedTeamBinding.deliveryMode === 'brokered');
+            if (replacesPoolTeamBinding && options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')) {
                 options = { ...options, teamCredentialBindings: options.teamCredentialBindings.filter(binding => binding.slot.kind !== 'provider_model') };
             }
             const hasTeamSelection = (modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
@@ -1044,7 +1114,7 @@ export async function executeSpawnSessionRequest(
                     binding.resourceId !== null
                     && (binding.slot.kind === 'provider_model' || binding.deliveryMode === 'brokered')
                 )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices)
-                || (!poolIsModelSource && retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
+                || (!replacesPoolTeamBinding && retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
             // A scoped start's Team picks were decided by its credential refusal above, and its direct picks arrive as
             // grants. The list of a Team's models is read as the person who picked one, never as this Machine's owner.
             const picksTeamModel = (modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
@@ -1109,10 +1179,6 @@ export async function executeSpawnSessionRequest(
                 options = { ...options, modelSelection, ...(connectedServicesUpdatedAt !== undefined ? { connectedServicesUpdatedAt } : {}) };
                 launchResourceScope.register(preparedProviderRestart.retain());
             }
-            // Only the pool's owner decides which of its accounts pays. A start that names another person as
-            // its requester runs on what the owner's last start recorded and reads nothing of the pool. A
-            // guest's message that wakes the owner's closed Session names nobody: it counts as the owner's start.
-            const requesterOwnsPool = requesterAccountId === credentialAccountId;
             const accountAdmission = preparedProviderRestart?.accountAdmission ?? transitionLaunch?.accountAdmission ?? options.multiProviderPoolLaunchAdmission?.account;
             // Native group admission already selected the owned account that will be materialized below.
             const hasNativeGroupAdmission = nativePoolTarget?.kind === 'group'
@@ -1319,7 +1385,8 @@ export async function executeSpawnSessionRequest(
                                     operationAuthority: managedProviderOperationAuthority.forPurposeBindingOwner(owner) } : null }
                                 : { accountAuthority: null };
                         } } : {}) } : {}),
-                options: { ...options, directory },
+                // A pool loan routes this launch through a Provider while the Session retains its native model selection.
+                options: { ...options, directory, modelSelection },
                 effectiveBackendTarget: effectiveBackendTargetV2,
                 catalogAgentId,
                 ...(providerModelSelection ? { modelSelection: providerModelSelection } : {}),
@@ -1528,6 +1595,7 @@ export async function executeSpawnSessionRequest(
             const sessionTargetRunnerExit = new Promise<void>(resolve => { settleSessionTargetRunnerExit = resolve; });
             let sessionTarget: Extract<Awaited<ReturnType<typeof prepareSessionTargetPlacement>>, { ok: true }> | undefined;
             let sessionTargetWorkspace: Readonly<{ hostRoot: string; targetRoot: string }> | undefined;
+            let sessionTargetRetainedCopy: SessionRetainedCopyFactV1 | undefined;
             let sessionTargetBaseline: WorkspaceManifest | null | undefined;
             let sessionTargetOrigin: SessionProjectFilesOriginV1 | undefined;
             let sessionTargetGitCheckoutPath: string | undefined;
@@ -1736,7 +1804,7 @@ export async function executeSpawnSessionRequest(
             }
 
             recordPreparationPhase('session_commit');
-            if (poolIsModelSource && requesterOwnsPool && launchExistingSessionId && launchSessionAttachPayload && modelSelection
+            if (replacesPoolTeamBinding && requesterOwnsPool && launchExistingSessionId && launchSessionAttachPayload && modelSelection
                 && !isSessionPoolTeamAccountCurrent(launchSessionAttachPayload.snapshot?.acceptedTeamCredentialBinding, poolTeamLaunch?.binding ?? null)) {
                 const recorded = await writeSessionPoolTeamAccount({ credentials: params.credentials, sessionId: launchExistingSessionId,
                     choice: modelSelection, binding: poolTeamLaunch?.binding ?? null, attach: launchSessionAttachPayload, signal: params.signal });
@@ -1844,6 +1912,10 @@ export async function executeSpawnSessionRequest(
             }
             recordPreparationPhase('requester_custody');
 
+            const brokerCredentialDelivery = {
+                requesterAccountId: !allowNativeAccountCredentials || sessionGrantConnectedAccounts ? null : requesterAccountId,
+                ...(launchExistingSessionId ? { sessionId: launchExistingSessionId } : {}),
+            };
             const connectedServicesPromise = prepareDaemonConnectedServices({
                 preparedAgentIsolationIdentity,
                 signal: launchSignal,
@@ -1852,9 +1924,10 @@ export async function executeSpawnSessionRequest(
                     connectedAccountsOwner: requesterRuntime.connectedAccountsOwner,
                     qualifiedConnectedAccountApi: requesterRuntime.qualifiedConnectedAccountApi,
                     isAccountRuntimeCurrent: requesterRuntime.bootstrap.savedSecretOperationContext.isCurrent,
-                } : scopedSession ? { accountSettingsSnapshot: null } : {}),
+                } : scopedSession ? { accountSettingsSnapshot: null, activeServerDir: scopedRequesterDirectories?.activeServerDir } : {}),
                 ...(sessionGrantConnectedAccounts ? { sessionGrantConnectedAccounts } : {}),
                 allowNativeAccountCredentials,
+                delivery: brokerCredentialDelivery,
                 options: launchOptions,
                 onCredentialPreflightRefused: transitionLaunch?.credentialRefused,
                 transitionAccountAdmission: preparedProviderRestart?.accountAdmission ?? transitionLaunch?.accountAdmission,
@@ -1863,6 +1936,7 @@ export async function executeSpawnSessionRequest(
                 normalizedExistingSessionId: launchExistingSessionId,
                 requestedSessionId,
                 effectiveResume,
+                resumeReachabilityContext: 'session_open',
                 catalogAgentId,
                 candidatePersistedSessionFile: prepared.candidatePersistedSessionFile,
                 credentials: params.credentials,
@@ -2181,11 +2255,15 @@ export async function executeSpawnSessionRequest(
             const retainedAutomaticBindings = requestedScopedBindings
                 && Object.values(requestedScopedBindings.bindingsByServiceId).some(binding => binding.source === 'native')
                 ? requestedScopedBindings : undefined;
+            const workflowConnectedServices = scopedSessionRequester && options.scopedSessionReopen
+                ? options.workflowConnectedServices
+                : scopedStartAuthorization && readRestrictedSessionWorkflowStep(scopedStartAuthorization)?.retainedConnectedServices;
             const childEnvironment = await prepareDaemonSpawnChildEnvironment({
                 signal: params.signal,
                 admittedAgentCliLaunch: cloudAgentCliAdmission ?? (memberAgentCliLaunch ? undefined : admittedAgentCliLaunch),
                 providerToolPrerequisitesAdmitted: daemonProviderLaunch.providerToolPrerequisitesAdmitted,
                 memberAgentCliLaunch,
+                suppliedDefinition: suppliedAcpDefinition,
                 savedSecretOperationContext: acpOperationContext,
                 readMachineResourcesPolicy: params.readMachineResourcesPolicy,
                 options: effectiveOptionsForSpawn,
@@ -2210,8 +2288,10 @@ export async function executeSpawnSessionRequest(
                 connectedServiceMaterializationIdentity,
                 providerBindingAttempt,
                 managedPurpose: daemonProviderLaunch.managedPurpose,
+                workflowConnectedServices,
                 retainedConnectedServices: retainedAutomaticBindings
-                    ?? ((poolTeamLaunch && poolConnectedServices) || daemonProviderLaunch.retainedConnectedServices),
+                    ?? ((poolTeamLaunch && poolConnectedServices) || daemonProviderLaunch.retainedConnectedServices)
+                    ?? connectedServiceAuth?.retainedConnectedServices,
                 managedTarget: controllerWorkspace ? undefined : sessionTarget?.target,
                 providerAgentTargetKey,
                 providerDiagnosticRedactionLease,
@@ -2347,7 +2427,7 @@ export async function executeSpawnSessionRequest(
                                 ? { sourceExecutionIdentity: preparedAgentIsolationIdentity.requesterNativeIdentity.requesterIdentity,
                                     sourceHomeServerIdentityId: preparedAgentIsolationIdentity.requesterNativeIdentity.requesterIdentity.homeServerIdentityId } : {}) };
                     };
-                    const launch = await deliverSessionTargetLaunch({ target: sessionTarget.target, sessionKey: sessionTarget.sessionKey,
+                    const { retainedCopy, ...launch } = await deliverSessionTargetLaunch({ target: sessionTarget.target, sessionKey: sessionTarget.sessionKey,
                         sessionId: diagnosticSessionId,
                         runnerEnvironment: extraEnvForChild, onSessionEnd: sessionTarget.onSessionEnd,
                         providerEnvironmentKeys: [...new Set([...(spawnEnvironment.providerEnvKeys ?? []),
@@ -2360,7 +2440,11 @@ export async function executeSpawnSessionRequest(
                         workspace: { hostRoot: directory,
                             targetRoot: effectiveOptionsForSpawn.managedTargetPlacement.workspaceRoot },
                         ...(projectFiles === null ? {} : { projectFiles: { selection: projectFiles,
+                            requesterAccountId: sessionTarget.requesterAccountId,
                             ...(retainedOrigin ? { retainedCopyRoot: retainedOrigin.targetWorkspace.rootPath } : {}),
+                            ...(retainedOrigin && isManagedWorkspaceRefV2(retainedOrigin.targetWorkspace)
+                                && retainedOrigin.targetWorkspace.managedId === managedPlacement.managedId
+                                ? { retainedCopyOrigin: retainedOrigin.sourceWorkspace } : {}),
                             ...(retainedGitCheckout?.targetWorkspace.kind === 'managed'
                                 && retainedGitCheckout.targetWorkspace.managedId === managedPlacement.managedId
                                 ? { retainedGitCheckoutPath: retainedGitCheckout.checkoutPath } : {}),
@@ -2424,6 +2508,7 @@ export async function executeSpawnSessionRequest(
                         agentCliInstall: { env: params.processEnv ?? process.env },
                         signal: targetPreparationSignal });
                     sessionTargetWorkspace = launch.workspace;
+                    sessionTargetRetainedCopy = retainedCopy;
                     if (sessionTargetGitCheckoutPath && projectFiles?.kind === 'git_clone'
                         // Without a controller, the computer itself is the checkout's address.
                         && committedRecipe?.managedCreation?.controller && launchExistingSessionId && launchSessionAttachPayload) {
@@ -2544,16 +2629,28 @@ export async function executeSpawnSessionRequest(
             }
             const protectedRuntime = requesterRuntime ?? scopedRequesterRuntime;
             const spawnLifecycle = await prepareDaemonSpawnLifecycle({
+                // A signed start names its Home by the Home's own id; this computer's records use its own name for it.
+                requesterWorkAttributionV1: scopedSession
+                    ? readTrackedRequester({ scopedSessionRequester }, configuration.activeServerId)
+                    : requesterAttribution ?? params.readDaemonRequesterWorkAttribution?.() ?? undefined,
+                delivery: brokerCredentialDelivery,
                 ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
                 ...(effectiveOptionsForSpawn.projectSetupOperation ? { projectSetupOperation: effectiveOptionsForSpawn.projectSetupOperation } : {}),
                 ...(protectedRuntime ? { requesterSessionRuntimeContext: protectedRuntime } : {}),
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
+                    trackedSession.connectedAccountDelivery = brokerCredentialDelivery;
+                    params.onStartingWorkerTracked?.(trackedSession);
                     if (connectedServiceAuth?.nativeHomeDirectCredentialResources) {
                         trackedSession.nativeHomeDirectCredentialResources = connectedServiceAuth.nativeHomeDirectCredentialResources;
                     }
-                    if (options.scopedSessionReopen || normalizedExistingSessionId && !options.freshSessionCreation) trackedSession.reopensSession = true;
+                    if (options.scopedSessionReopen || normalizedExistingSessionId && !options.freshSessionCreation) {
+                        trackedSession.reopensSession = true;
+                        if (!effectiveOptionsForSpawn.adoptSessionHolder && !options.persistedTakeoverAdmission) {
+                            trackedSession.replacesOwnWorkOnOpen = true;
+                        }
+                    }
                     if (scopedSessionRequester) {
                         trackedSession.scopedSessionRequester = launchOptions.scopedSessionReopen?.requester ?? scopedSessionRequester;
                         trackedSession.followedApprovalProfile = followedApprovalProfile;
@@ -2574,6 +2671,9 @@ export async function executeSpawnSessionRequest(
                     if (launchedOwnerMetadata) {
                         trackedSession.launchedCapabilitySelection = readSessionCapabilitySelectionFromMetadataV1(launchedOwnerMetadata.runtime);
                     }
+                    trackedSession.agentAccountSettings = readAgentAccountStartSettingsV1(launchedOwnerMetadata?.work,
+                        launchOptions.agentTarget?.identity ?? effectiveAgentTarget?.identity)
+                        ?? (normalizedExistingSessionId ? undefined : launchOptions.agentAccountSettings);
                     const admittedBinding = spawnEnvironment.providerBindingLaunchHandoff?.sessionBindingMetadata;
                     if (normalizedExistingSessionId && admittedBinding
                         && requesterRuntime?.bootstrap.accountEncryptionMode === 'e2ee') {
@@ -2634,7 +2734,13 @@ export async function executeSpawnSessionRequest(
                 providerBindingLaunchHandoff: spawnEnvironment.providerBindingLaunchHandoff ?? null,
                 unsetEnvKeys: spawnEnvironment.unsetEnvKeys,
                 processEnv: params.processEnv ?? process.env,
-                effectiveConnectedServicesBindings,
+                effectiveConnectedServicesBindings: poolTeamLaunch && requesterOwnsPool && nativePoolTarget
+                    ? addObservedModelPool(connectedServiceAuth?.retainedConnectedServices ?? effectiveConnectedServicesBindings, {
+                        serviceId: buildQualifiedPluginContributionKey(nativePoolTarget.service), groupId: nativePoolTarget.groupId,
+                    })
+                    : connectedServiceAuth !== null && !sessionGrantConnectedAccounts
+                        ? connectedServiceAuth?.retainedConnectedServices ?? effectiveConnectedServicesBindings
+                        : undefined,
                 connectedServiceSelectionsEnv: connectedServiceAuth?.env,
                 catalogAgentId,
                 connectedServiceAuthSessionId,
@@ -2668,6 +2774,8 @@ export async function executeSpawnSessionRequest(
                 },
                 onSpawnResourceCleanupArmed: () => undefined,
                 deviceLocalSecretStorage: params.deviceLocalSecretStorage,
+                respawnEnvironmentOwner,
+                explicitLaunchEnvironment,
             });
             cleanupPendingSessionAttach = spawnLifecycle.cleanupPendingSessionAttach;
             recordPreparationPhase('launch_custody');
@@ -2735,8 +2843,9 @@ export async function executeSpawnSessionRequest(
                         ? { launchPlacement: committedLaunchSession.launchPlacement } : {}),
                     versionFloor: Math.max(admittedRequesterSettings?.settingsVersion ?? 0, options.accountSettingsVersionHint ?? 0),
                     ...(followedApprovalProfile !== undefined ? { approvalProfile: followedApprovalProfile }
-                        : suppliedStart?.approvalProfile && suppliedStart.approvalProfile.id === options.approvalProfileId
-                            ? { approvalProfile: suppliedStart.approvalProfile } : {}),
+                        : suppliedStart?.approvalProfile && options.approvalProfileId
+                            && suppliedStart.approvalProfile.id === parseApprovalProfileIdV1(options.approvalProfileId).profileId
+                            ? { approvalProfile: { ...suppliedStart.approvalProfile, id: options.approvalProfileId } } : {}),
                 }
                 : undefined;
             const subscribeLiveSessionSettings = requesterSettings ? protectedBootstrap?.subscribeLiveSessionSettings : undefined;
@@ -2894,7 +3003,8 @@ export async function executeSpawnSessionRequest(
             await reportTemplateAcceptedVersionAfterLaunch({ result: spawnResult,
                 requester: requesterRuntime?.bootstrap, ownerMetadata: launchSessionAttachPayload?.snapshot?.ownerMetadata,
                 signal: preparationSignal });
-            return spawnResult;
+            return spawnResult.type === 'success' && sessionTargetRetainedCopy
+                ? { ...spawnResult, retainedCopy: sessionTargetRetainedCopy } : spawnResult;
         } catch (error) {
             if (!childLaunchSubmitted) await rollbackManagedAllocation();
             const creationRefusal = readSessionCreationTerminalSpawnErrorDetail(error);
@@ -2923,7 +3033,7 @@ export async function executeSpawnSessionRequest(
                     const refusal = projectSpawnValidationFailure(failureCause.code);
                     return { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause } };
                 }
-                return projectSpawnValidationFailure(error.code, 'The selected Custom ACP definition is unavailable.');
+                return projectAcpCatalogSpawnFailure(error);
             }
             if (error instanceof AgentCliNotFoundError && !incompleteRetirement) {
                 return { type: 'error', errorCode: error.errorCode, agentId: error.agentId, errorMessage };
@@ -2933,7 +3043,9 @@ export async function executeSpawnSessionRequest(
                     ?? options.spawnActionContext?.machineAdmission)?.role,
                 target: requesterAttribution }) : undefined;
             const materialFailure = !incompleteRetirement ? projectAgentIsolationLaunchMaterialFailure(error) : undefined;
-            const censusFailure = !incompleteRetirement ? projectAccountPluginCensusLaunchError(error) : null;
+            const censusFailure = !incompleteRetirement
+                ? projectAccountPluginCensusLaunchError(error, options.agentTarget?.kind === 'agent' ? options.agentTarget.identity.pluginId : undefined)
+                : null;
             // Retirement already reports its own failure. Keep the startup owner's typed cause in the reply.
             const retirementFallback = ownerCause ? null : incompleteRetirement;
             const launchCause = SessionSpawnLaunchErrorV1Schema.safeParse(pluginCodeRefusal ?? materialFailure ?? censusFailure ?? { kind: 'launch_error',
@@ -2997,13 +3109,14 @@ export async function executeSpawnSessionRequest(
                     ? retireExactTerminalControlServiceability({ credentials: params.credentials,
                         sessionId: committed.sessionId, terminalMode: 'plain', expectedPlainRetirement: null, stoppedAt: Date.now() })
                     : settleCommittedSessionLaunchFailure({ token: params.credentials.token,
-                        sessionId: committed.sessionId, failure: result });
-                await settleLaunch.catch(() => {
+                        sessionId: committed.sessionId, failure: result, lentSignIn: !!scopedSessionRequester });
+                const waitsForConnectedAccount = await settleLaunch.catch(() => {
                     logger.warn('[DAEMON RUN] Could not record the committed Session launch outcome', { sessionId: committed.sessionId });
                 });
                 // Same-key Retry needs the admitted managed target. A terminal
                 // refusal or a person's Cancel releases its creation scope.
-                if (!waitsForAgentSignIn(result.errorCode, options.initialSessionRolesV1)
+                if (!(options.manager && waitsForConnectedAccount === true)
+                    && !waitsForAgentSignIn(result.errorCode, options.initialSessionRolesV1)
                     && (!options.managedTargetPlacement || personCancelled || !projectSessionSpawnFailure(result).retryable)) {
                     await archiveSessionOnceInactive({ token: params.credentials.token,
                         sessionId: committed.sessionId,

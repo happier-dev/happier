@@ -1,4 +1,6 @@
-import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '../actionIds.js';
+import { START_AGENT_UNAVAILABLE_CODE } from '../../sessions/creation/restrictedStartAgentV1.js';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 } from '../actionIds.js';
 import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from '../actionIds.js';
 import { WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 } from '../actionIds.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetRequestV1Schema,
@@ -10,7 +12,7 @@ import { resolveWorkflowRunStartInputsV1, WorkflowInputErrorV1 } from '../../wor
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
-import { AUTOMATION_ASSIGNMENT_REQUIRED, WORKFLOW_HOME_DISABLED_DETAILS_V1, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowHttpErrorDetailsV1Schema, isWorkflowCheckNowRefusalCodeV1, readActionStartTargetUnavailableDetailsV1, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
+import { AUTOMATION_ASSIGNMENT_REQUIRED, AUTOMATION_ONCE_TIME_IN_PAST, SESSION_TRIGGER_PROJECT_MISMATCH, WORKFLOW_HOME_DISABLED_DETAILS_V1, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowHttpErrorDetailsV1Schema, isWorkflowCheckNowRefusalCodeV1, readActionStartTargetUnavailableDetailsV1, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../automations/automationTriggerDefinition.js';
@@ -103,10 +105,12 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const runNowRefusal = phase === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? readActionFailureEnvelope(error) : null;
   const pluginPlacementUnavailable = rawCode === 'plugin_action_execution_placement_unavailable';
   const pluginArtifactUnavailable = rawCode === 'plugin_account_execution_artifact_unavailable';
+  const onceTimeInPast = rawCode === AUTOMATION_ONCE_TIME_IN_PAST;
+  const scopedPlacementMismatch = rawCode === SESSION_TRIGGER_PROJECT_MISMATCH;
   const code = sourceTurnReason !== undefined ? 'ineligible_state'
     : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' || pluginPlacementUnavailable ? 'target_unavailable'
     : rawCode === 'action_home_signed_out' ? 'not_authenticated'
-    : rawCode === 'invalid_parameters' || assignmentRequired ? 'invalid_input'
+    : rawCode === 'invalid_parameters' || assignmentRequired || onceTimeInPast || scopedPlacementMismatch ? 'invalid_input'
     : rawCode === 'automation_disabled' ? 'ineligible_state'
     : rawCode === 'automation_not_found' || rawCode === 'artifact_not_found' || rawCode === 'not_found'
       || rawCode === 'automation_stored_content_unavailable' ? 'content_unavailable'
@@ -126,6 +130,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     : undefined;
   const details = rawCode === 'feature_disabled' ? WORKFLOW_HOME_DISABLED_DETAILS_V1
     : assignmentRequired ? { code: AUTOMATION_ASSIGNMENT_REQUIRED }
+    : onceTimeInPast ? { code: AUTOMATION_ONCE_TIME_IN_PAST }
+    : scopedPlacementMismatch ? { code: SESSION_TRIGGER_PROJECT_MISMATCH }
     : rawCode === 'invalid_parameters'
     ? actionInputIssues?.success ? { issues: workflowInputIssues(actionInputIssues.data.issues) } : undefined
     : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE'
@@ -180,9 +186,9 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     ? httpStatus === null ? parsed.data : projectConfirmedHomeActionRefusal(parsed.data, httpStatus)
     : { ok: false, errorCode: 'storage_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.storage_unavailable.text,
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
-  if (isWorkflowCheckNowRefusalCodeV1(result.errorCode)) return result;
+  if (result.errorCode === START_AGENT_UNAVAILABLE_CODE || isWorkflowCheckNowRefusalCodeV1(result.errorCode)) return result;
   if (result.errorCode === 'server_unreachable' || result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required'
-    || result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED
+    || result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED || result.errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED
     || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable'
     || result.errorCode === 'plugin_account_execution_artifact_unavailable' || result.errorCode === 'session_data_key_unavailable'
     || result.errorCode === 'permission_denied' || result.errorCode === 'review_not_found') return result;
@@ -191,7 +197,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
       : { ...result, error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.access_denied.text };
   }
   if (result.errorCode === 'github_webhook_home_unreachable' || result.error === result.errorCode || result.error === rawCode
-    || (result.errorCode === 'invalid_input' && result.details?.code === AUTOMATION_ASSIGNMENT_REQUIRED)) {
+    || (result.errorCode === 'invalid_input'
+      && (result.details?.code === AUTOMATION_ASSIGNMENT_REQUIRED || result.details?.code === AUTOMATION_ONCE_TIME_IN_PAST))) {
     result.error = result.errorCode === 'cancelled' ? 'The Workflow request was cancelled.'
       : readWorkflowOperationProblemCopyV1(result.errorCode, 'details' in result ? result.details : undefined).text;
   }
@@ -239,7 +246,7 @@ export function parseWorkflowActionInput<T>(schema: Readonly<{ parse: (input: un
 
 type DefinitionActions = Readonly<{
   list: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.list']['parse']>, signal?: AbortSignal) => Promise<WorkflowActionResult>;
-  get: (input: ReturnType<typeof WorkflowDefinitionGetRequestV1Schema.parse> & Readonly<{ signal?: AbortSignal }>, options?: Readonly<{ includeDestinations?: boolean }>) => Promise<WorkflowActionResult>;
+  get: (input: ReturnType<typeof WorkflowDefinitionGetRequestV1Schema.parse> & Readonly<{ signal?: AbortSignal }>, options?: Readonly<{ includeDestinations?: boolean; displayTeamSaver?: true }>) => Promise<WorkflowActionResult>;
   create: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.create']['parse']>, context?: WorkflowIngressContextV1,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
   update: (input: ReturnType<typeof WorkflowDefinitionUpdateRequestV1Schema.parse>, context?: WorkflowIngressContextV1,
@@ -276,6 +283,8 @@ export type WorkflowStartApprovalPreparationV1 = (args: WorkflowActionExecuteArg
 
 export type WorkflowRunActionOwner = Readonly<{
   prepareStartApproval?: WorkflowStartApprovalPreparationV1;
+  prepareRunUpdateApproval?: (args: WorkflowActionExecuteArgs<'workflow.run.update'>, context?: WorkflowIngressContextV1)
+    => ReturnType<NonNullable<WorkflowActionExecute['prepareRunUpdateApproval']>>;
   checkRetryApproval?: (args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => Promise<void>;
   waitAutomaticCheck?: ActionAutomationWaitV1;
   cancelAutomaticCheck?: ActionAutomationCancelV1;
@@ -307,6 +316,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
 }>): WorkflowActionExecute & Readonly<{
   prepareTriggerMutation: NonNullable<WorkflowActionExecute['prepareTriggerMutation']>;
   checkRetryApproval: NonNullable<WorkflowActionExecute['checkRetryApproval']>;
+  prepareRunUpdateApproval: NonNullable<WorkflowActionExecute['prepareRunUpdateApproval']>;
   waitAutomaticCheck?: ActionAutomationWaitV1;
   cancelAutomaticCheck?: ActionAutomationCancelV1;
   waitCombined: (args: WorkflowActionExecuteArgs<'workflow.run.wait'>) => Promise<ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse> | WorkflowActionFailureV1>;
@@ -331,6 +341,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         || actionId === 'workflow.definition.list' && workflowActionAddressesRepositoryV1(actionId, rawArgs.input)
         || actionId === 'workflow.definition.get' && 'workflow' in rawArgs.input
         || actionId === 'workflow.run.start'
+        || actionId === 'workflow.run.update'
         || actionId === 'workflow.run.resume'
         || actionId === 'workflow.run.invocations.retry'
         || actionId === 'workflow.run.invocations.complete_review'
@@ -406,7 +417,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       }
       if (actionId === 'workflow.definition.get') {
         const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
-        if ('definitionId' in input) return await deps.definitions.get(input);
+        if ('definitionId' in input) return await deps.definitions.get(input, { displayTeamSaver: true });
         if (!deps.repositoryDefinitions) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
         return await deps.repositoryDefinitions.get(input.workflow, rawArgs.context, context, input.commit);
       }
@@ -487,7 +498,9 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         case WORKFLOW_RUN_EDIT_ACTION_ID_V1:
         case 'workflow.run.pause':
         case 'workflow.run.resume':
+        case 'workflow.run.update':
         case 'workflow.run.cancel':
+        case WORKFLOW_RUN_HANDOVER_ACTION_ID_V1:
         case 'workflow.run.invocations.list':
         case 'workflow.run.invocations.get':
         case 'workflow.run.invocations.retry':
@@ -526,6 +539,15 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         return normalizeWorkflowActionThrownError(error, deps.onFailureDiagnostic ? {
           operation: 'workflow.definition.get', durationMs: Date.now() - startedAtMs, emit: deps.onFailureDiagnostic,
         } : undefined, true, 'workflow.definition.get');
+      }
+    },
+    prepareRunUpdateApproval: async (args: WorkflowActionExecuteArgs<'workflow.run.update'>) => {
+      try {
+        const prepared = await resolvePreparation(args);
+        if (!deps.runs.prepareRunUpdateApproval) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+        return await deps.runs.prepareRunUpdateApproval({ ...args, context: prepared.args.context }, prepared.context);
+      } catch (error) {
+        return normalizeWorkflowActionThrownError(error, undefined, true, args.actionId);
       }
     },
     checkRetryApproval: async (args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => {

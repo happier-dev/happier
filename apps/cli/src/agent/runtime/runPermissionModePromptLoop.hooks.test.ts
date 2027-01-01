@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createServer, type RequestListener } from 'node:http';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AgentSessionRuntimeEventSchema, type WorkerUpdateV1 } from '@happier-dev/protocol';
@@ -27,6 +28,12 @@ import { createWorkflowStepWithdrawal } from '@/agent/runtime/session/contextOnl
 import { fitWorkerUpdateWithinHostContextAllowance } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
 import { createDeferred } from '@/testkit/async/deferred';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { buildRepositoryCheckpointRefs } from '@/scm/checkpoints';
+import { createHostScmCommandRunner, type ScmCommandRunner } from '@/scm/runtime';
+import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
+import { createRuntimeTranscriptProjector } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+import { NormalizedToolTurnChangeTracker } from '@/agent/tools/diff/normalizedToolTurnChangeTracker';
+import { extractCanonicalDiffFiles, readTurnChangeToolMetadata } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { createRepositoryCheckpointPromptLifecycle } from './checkpoints/repositoryCheckpointPromptLifecycle';
 import { logger } from '@/ui/logger';
 import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
@@ -92,12 +99,14 @@ function createRuntime() {
   };
 }
 
-it('returns a pending prompt with the no-eligible-member refusal when the daemon reports an empty pool', async () => {
+it('keeps the original pending prompt and sends it once after the deleted pool stops serving the model', async () => {
   const abort = new AbortController();
   const startup = createDeferred<void>();
   const queue = createModeQueue();
   const runtime = createRuntime();
-  const localId = 'pending-after-key-removal';
+  const localId = 'pending-after-pool-deletion';
+  const { onPromptFailure, issues } = createPromptFailureObserver();
+  let activeService = 'cursor';
   let pending = true;
   const observeProviderInputSettlement = vi.fn(async () => true);
   const session = createMutableApiSessionClientFixture<Metadata>({
@@ -115,12 +124,13 @@ it('returns a pending prompt with the no-eligible-member refusal when the daemon
   const consumer = createSessionProviderInputConsumer({
     messageQueue: queue,
     session: createSessionProviderInputConsumerSessionAdapter(session),
+    appliesToProviderInput: ({ serviceId }) => serviceId === activeService,
   });
   const rpc = new RpcHandlerManager({ scopePrefix: 'session', encryptionMode: 'plain', logger: () => {} });
   registerSessionProviderInputAdmissionRpc({ consumer, rpcHandlerRegistrar: rpc });
   await expect(rpc.handleRequest({
     method: `session:${SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION}`,
-    params: { action: 'enforce', reason: 'group_unavailable', serviceId: 'cursor', groupId: 'pool' },
+    params: { action: 'enforce', reason: 'group_missing', serviceId: 'cursor', groupId: 'pool' },
   })).resolves.toMatchObject({ status: 'enforced' });
   const loop = runPermissionModePromptLoop({
     providerName: 'Cursor', agentMessageType: 'qwen', explicitPermissionMode: undefined,
@@ -130,17 +140,22 @@ it('returns a pending prompt with the no-eligible-member refusal when the daemon
     messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted,
     getAbortSignal: () => abort.signal, keepAlive() {}, setThinking() {}, sendReady() {},
     currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
-    formatPromptErrorMessage: String, onStartupSettled: () => startup.resolve(), registerProviderAcceptedEffect() {},
+    formatPromptErrorMessage: String, onStartupSettled: () => startup.resolve(), onPromptFailure, registerProviderAcceptedEffect() {},
   });
   try {
     await startup.promise;
-    await new Promise<void>(resolve => setImmediate(resolve));
+    await vi.waitFor(() => expect(issues).toEqual([
+      expect.objectContaining({ code: 'connected_service_auth_group_authority_group_missing' }),
+    ]));
     expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
-    expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'rejected_before_effect', localId, reason: 'provider_rejected_before_acceptance',
-      diagnostic: expect.objectContaining({ code: 'no_eligible_member' }),
-      retireLocalCustodyAfterDurableBlock: true,
-    }));
+    expect(observeProviderInputSettlement).not.toHaveBeenCalled();
+
+    activeService = 'openai';
+    consumer.notifyInputReadinessChanged();
+    await vi.waitFor(() => expect(runtime.sendTurnPrompt).toHaveBeenCalledTimes(1));
+    expect(runtime.sendTurnPrompt).toHaveBeenCalledWith(
+      expect.stringContaining('Send this once the pool works'), expect.objectContaining({ localId }),
+    );
   } finally {
     abort.abort();
     await loop;
@@ -299,6 +314,109 @@ it('collects observable runtime input while initial checkpoint retention is pend
     expect(git('show', `${start}:tracked.txt`)).toBe('pre-existing dirt');
     expect(git('diff', '--unified=0', start!, final!, '--', 'tracked.txt')).toContain('+agent edit');
     expect(git('diff', '--unified=0', start!, final!, '--', 'tracked.txt')).not.toContain('+pre-existing dirt');
+  });
+});
+
+it('dispatches the next no-tool replies while Git is staging the opening checkpoint and preserves the next edit baseline', async () => {
+  await withTempDir('checkpoint-pending-input-', async directory => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    await writeFile(join(directory, 'tracked.txt'), 'original\n');
+    git('add', 'tracked.txt');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial');
+    const cwd = git('rev-parse', '--show-toplevel');
+    const staged = createDeferred<void>();
+    const release = createDeferred<void>();
+    const host = createHostScmCommandRunner({ isCurrent: () => true });
+    let stagingCount = 0;
+    const scmCommandRunner: ScmCommandRunner = async command => {
+      if (!command.args.includes('-A')) return await host(command);
+      stagingCount += 1;
+      const isOpeningStage = stagingCount === 1;
+      const result = await host(command);
+      if (isOpeningStage) {
+        staged.resolve();
+        await release.promise;
+      }
+      return result;
+    };
+    const enqueueAgentMessageCommitted = vi.fn<ApiSessionClient['enqueueAgentMessageCommitted']>(async () => ({ persisted: true, delivered: false }));
+    const session = createMutableApiSessionClientFixture({ overrides: { sessionId: 'session-local-special-command', enqueueAgentMessageCommitted } });
+    const source = { protocol: 'native', agent: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const checkpointLifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: cwd, provider: 'claude', source, scmCommandRunner });
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'claude', createSessionForStream: () => session });
+    const project = createRuntimeTranscriptProjector();
+    const tracker = new NormalizedToolTurnChangeTracker({ provider: 'claude' });
+    const listeners = new Set<Parameters<RuntimeTurnOperations['subscribeRuntimeEvents']>[0]>();
+    const delivered: string[] = [];
+    let beforeTool: ((name: string) => Promise<void>) | null = null;
+    let sequence = 0;
+    let wrote = false;
+    const emit = async (turnId: string, input: Readonly<Record<string, unknown>>) => {
+      sequence += 1;
+      const event = AgentSessionRuntimeEventSchema.parse({ sessionId: session.sessionId, turnId, emittedAtMs: sequence, sequence, ...input });
+      for (const listener of listeners) listener(event);
+      await project({ session, provider: 'claude', runtimeMessageDeltaBridge: bridge, normalizedToolTurnChangeTracker: tracker,
+        toolNormalizationSource: source, publishTurnChangeSet: checkpointLifecycle.publishTurnChangeSet, event });
+    };
+    const runtime = {
+      ...createRuntime(),
+      setBeforeToolExecution(handler: typeof beforeTool) { beforeTool = handler; },
+    };
+    runtime.subscribeRuntimeEvents.mockImplementation(listener => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+    runtime.sendTurnPrompt.mockImplementation(async prompt => {
+      delivered.push(prompt);
+      await emit(prompt, { kind: 'turn-start', startedBy: 'provider' });
+      if (prompt === 'first') {
+        await staged.promise;
+      }
+      if (prompt === 'third') {
+        if (!beforeTool) throw new Error('Missing pre-write checkpoint hook');
+        await beforeTool('Write');
+        await emit(prompt, { kind: 'tool-call', toolCallId: 'write', toolName: 'Write', input: { file_path: join(cwd, 'tracked.txt'), content: 'by agent\n' } });
+        await writeFile(join(cwd, 'tracked.txt'), 'by agent\n');
+        wrote = true;
+        await emit(prompt, { kind: 'tool-result', toolCallId: 'write', output: { status: 'completed' } });
+      }
+      await emit(prompt, { kind: 'turn-complete' });
+    });
+    const turnStart = (messageId: string) => buildRepositoryCheckpointRefs({ scopeId: `${session.sessionId}:${cwd}`, messageId, turnId: messageId }).turnStart!.ref;
+    const queued = [{ text: 'second', localId: 'second' }, { text: 'third', localId: 'third' }];
+    const loop = runSingleSpecialCommand({ text: 'first', localId: 'first', runtime, checkpointLifecycle,
+      nextOnReady: () => {
+        if (delivered.length === 1) {
+          // A person can save between turns, even when the previous Git result is still in flight.
+          writeFileSync(join(cwd, 'tracked.txt'), 'by person\n');
+        }
+        return queued.shift();
+      } });
+    try {
+      await staged.promise;
+      await vi.waitFor(() => expect(delivered).toEqual(['first', 'second', 'third']));
+      expect(stagingCount).toBe(1);
+      expect(wrote).toBe(false);
+    } finally {
+      release.resolve();
+      await loop;
+      bridge.clear();
+    }
+    expect(stagingCount).toBe(4);
+    expect(git('show', `${turnStart('first')}:tracked.txt`)).toBe('original');
+    expect(git('show', `${turnStart('second')}:tracked.txt`)).toBe('by person');
+    expect(git('show', `${turnStart('third')}:tracked.txt`)).toBe('by person');
+    const cards = enqueueAgentMessageCommitted.mock.calls.map(([, message]) => message)
+      .filter(message => message.type === 'tool-call' && message.name === 'Diff');
+    expect(cards).toHaveLength(1);
+    const card = cards[0];
+    if (card?.type !== 'tool-call') throw new Error('Missing Changes card');
+    const checkpointFiles = extractCanonicalDiffFiles(card.input, readTurnChangeToolMetadata(card.input)!)
+      .filter(file => file.source === 'scm_checkpoint');
+    expect(checkpointFiles).toEqual([
+      expect.objectContaining({ filePath: 'tracked.txt', unifiedDiff: expect.stringContaining('-by person\n+by agent') }),
+    ]);
   });
 });
 
@@ -879,6 +997,42 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     }));
     expect(confirmUserMessageLocallyConsumed).toHaveBeenCalledWith(expect.objectContaining({ localIds: ['failed-clear'] }));
   });
+
+  it.each(['agent_runtime.daemon_connect', 'managed_service.establishment'] as const)(
+    'handles a managed startup connection refusal according to its origin (%s)', async phase => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const error = new PluginError({
+          code: 'plugin_managed_service_establishment_failed', message: 'Managed service establishment failed',
+          failureCause: { phase, errorClass: 'TypeError', errorCode: 'ECONNREFUSED', httpStatus: null },
+        });
+        const onAfterStart = vi.fn(async () => {}).mockRejectedValueOnce(error);
+        const onPromptFailure = vi.fn();
+        const completed = runSingleSpecialCommand({
+          text: 'Keep my request', localId: 'original', agentMessageType: 'opencode', onAfterStart, onPromptFailure,
+          resolveFreshSessionSystemPrompt: async () => 'Startup context',
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        const { runtime, observeProviderInputSettlement } = await completed;
+        if (phase === 'agent_runtime.daemon_connect') {
+          expect(runtime.sendTurnPrompt).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Keep my request'),
+            expect.objectContaining({ localId: 'original' }));
+          expect(runtime.sendTurnPrompt.mock.calls[0]?.[0]).toContain('Startup context');
+          expect(onPromptFailure).not.toHaveBeenCalled();
+          expect(observeProviderInputSettlement).not.toHaveBeenCalledWith(
+            expect.objectContaining({ kind: 'rejected_before_effect' }));
+        } else {
+          expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+          expect(onPromptFailure).toHaveBeenCalledOnce();
+          expect(observeProviderInputSettlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            kind: 'rejected_before_effect', localId: 'original',
+          }));
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(['/clear', 'First prompt'])('correlates the managed server exit with %s before settlement', async text => {
     const runtime = createRuntime();

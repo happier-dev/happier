@@ -5,7 +5,7 @@ import { useHappierUiAnimationActivityInternal } from '../environment/context.js
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 
 /** The saved cosmetic value from the public template contract, not a second face schema. */
-export type BotFaceValue = NonNullable<PluginActionInputById['template.draft']['content']['identity']['face']>;
+export type BotFaceValue = NonNullable<Extract<PluginActionInputById['template.draft'], { content: { identity: unknown } }>['content']['identity']['face']>;
 
 export type BotFaceProps = Readonly<{
   seed: string;

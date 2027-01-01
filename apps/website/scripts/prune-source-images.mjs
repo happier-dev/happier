@@ -15,7 +15,7 @@ import path from 'node:path';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
 const IMAGES = path.join(DIST, 'images');
-const ALLOWED_RAW = new Set(['favicon.png', 'og.png']);
+const ALLOWED_RAW = new Set(['favicon.png', 'og.png', 'og-studies.png']);
 const TEXT_EXT = /\.(?:css|html|js|json|txt|xml)$/i;
 const RAW_REFERENCE = /\/images\/(?!_opt\/)([^"'()\s]+\.(?:png|jpe?g|webp))/gi;
 

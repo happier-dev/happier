@@ -58,7 +58,7 @@ it('batches Approval identity reads while keeping encrypted consent and executio
   try {
     const account = await home.createAccount('workflow-owner');
     await home.claimHomeOwner(account);
-    const machine = await home.enrollDaemon(account, { env: features });
+    const machine = await home.enrollDaemon(account, { env: features, recoverMachineContentRoot: true });
     const proxy = home.requestProxy;
     if (!proxy) throw new Error('Artifact request recording did not start');
     const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
@@ -85,7 +85,7 @@ it('batches Approval identity reads while keeping encrypted consent and executio
     }))).toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded' } });
 
     const approvalPath = `/v1/artifacts/${encodeURIComponent(artifactId)}`;
-    const observed = proxy.entries().slice(start).flatMap(entry => {
+    const requests = proxy.entries().slice(start).flatMap(entry => {
       const path = entry.path.split('?')[0];
       if (path !== '/v1/artifacts' && !/^\/v1\/artifacts\/[^/]+$/.test(path)) return [];
       const target = path === '/v1/artifacts' ? 'collection' : path === '/v1/artifacts/read' ? 'batch' : 'by-id';
@@ -96,8 +96,17 @@ it('batches Approval identity reads while keeping encrypted consent and executio
         payload = JSON.parse(entry.body.text);
       }
       const origin = readRequestOrigin(entry.headers[REQUEST_ORIGIN_HEADER]);
-      return [{ key: `${origin?.process} ${entry.method} ${target} ${entry.statusCode}`, isApproval: path === approvalPath, payload }];
+      return [{ key: `${origin?.process} ${entry.method} ${target} ${entry.statusCode}`, isApproval: path === approvalPath, target, payload }];
     });
+    const sourceId = requests.find(row => row.target === 'collection' && row.payload)?.payload?.idScope?.sourceId;
+    expect(sourceId).toBeTypeOf('string');
+    // The Workflow's own requests: every exact read and write, and the batch that also asks for the identity it is created under.
+    // Lists are read by whoever starts or watches on this computer, not by the Workflow.
+    const observed = requests.filter(row => row.target === 'by-id' || row.target === 'collection' && row.payload
+      || row.payload?.artifactIds?.includes(sourceId!));
+    // Each write is announced to the computer's readers: two ask for the header and one for the body, never more.
+    const announced = requests.filter(row => row.target === 'batch' && row.payload?.artifactIds?.includes(artifactId) && !observed.includes(row));
+    expect(announced.length).toBeLessThanOrEqual(3 * observed.filter(row => row.payload && row.target !== 'batch').length);
 
     const opened = WorkflowRunGetResultV1Schema.parse(await invoke('workflow.run.get', { runId }));
     expect(opened.run.state).toBe('succeeded');
@@ -122,9 +131,6 @@ it('batches Approval identity reads while keeping encrypted consent and executio
     const receipt = await invoke('approval.request.get', { artifactId });
     expect(receipt).toMatchObject({ artifactId, request: { status: 'executed', execution: { ok: true } } });
     expect(observed.filter(row => row.key.includes(' by-id ')).every(row => row.isApproval)).toBe(true);
-    const created = observed.find(row => row.key === 'daemon POST collection 200');
-    const sourceId = created?.payload?.idScope?.sourceId;
-    expect(sourceId).toBeTypeOf('string');
     expect(observed.find(row => row.key === 'daemon POST batch 200')?.payload?.artifactIds).toEqual([artifactId, sourceId]);
     expect(observed.filter(row => row.isApproval && row.key.includes(' POST ')).map(row => row.payload?.expectedBodyVersion))
       .toEqual([1, 2, 3]);

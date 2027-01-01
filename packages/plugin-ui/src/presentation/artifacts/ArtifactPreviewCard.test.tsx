@@ -62,14 +62,15 @@ async function layoutRows(rowHeight: number, summaryHeight?: number) {
 }
 
 describe('HappierArtifactPreviewCard visible structure', () => {
-  it.each([
-    ['# Setup\nUse `MY_APP_PORT` with _care_.\n- Keep MY_APP_HOST and **verify** it.',
-      ['Setup', 'Use MY_APP_PORT with care.', '•', 'Keep MY_APP_HOST and verify it.']],
-    ['… `MY_APP_PORT` and MY_APP_HOST are **required**.', ['… MY_APP_PORT and MY_APP_HOST are required.']],
-    ['Run READY_FLAG || RETRY_FLAG when needed.', ['Run READY_FLAG || RETRY_FLAG when needed.']],
-  ] as const)('preserves identifiers in Markdown preview %s', async (text, expected) => {
-    await act(async () => { tree = create(card({ kind: 'markdown', text })); });
-    expect(previewBand().findAllByType('span').map(node => node.props.children)).toEqual(expected);
+  it('draws a document\'s lines, its code and its table, and stops after the first lines', async () => {
+    const lines: Extract<HappierArtifactPreview, { kind: 'markdown' }>['lines'] = [
+      { kind: 'heading', text: 'Setup' }, { kind: 'bullet', text: 'Keep it' }, { kind: 'bullet', text: 'Then this', mark: '2.' },
+      { kind: 'check', text: 'Done', done: true }, { kind: 'code', text: '  run()' },
+      { kind: 'table', headers: ['Before', 'After'], rows: [['4.90', '']], alignments: ['default', 'right'] },
+      ...Array.from({ length: 20 }, () => ({ kind: 'text' as const, text: 'More' }))];
+    await act(async () => { tree = create(card({ kind: 'markdown', lines })); });
+    expect(previewBand().findAllByType('span').map(node => node.props.children)).toEqual(
+      ['Setup', '•', 'Keep it', '2.', 'Then this', 'check-square', 'Done', '\u00a0\u00a0run()', 'Before', 'After', '4.90', '', 'More']);
   });
 
   it('draws the first rows and columns of a table as cells', async () => {

@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
@@ -181,7 +181,7 @@ describe('protected SDK invocation over HTTP', () => {
             return payload;
         });
         const target = { kind: 'machine' as const, machineId: 'sdk-machine' };
-        const installationIdentity = tweetnacl.sign.keyPair();
+        const installationIdentity = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         let monotonicNow = 0;
         const ingress = {
@@ -225,7 +225,7 @@ describe('protected SDK invocation over HTTP', () => {
             accountId: account.id,
             metadata: 'encrypted-test-metadata',
             installationId,
-            installationPublicKey: new Uint8Array(installationIdentity.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationIdentity.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installationIdentity.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationIdentity.publicKey),
             operationProtocolCapabilities: {
                 externalActionExecutionAuthorization: { protocolVersions: [1] },
             },

@@ -13,7 +13,13 @@ import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolve
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import type { UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import { Text } from '@/components/ui/text/Text';
+import { UsagePageCaptionHost } from '@/components/settings/usage/widgets/usageBodyKit';
 import { UsageCapacityWidget } from '@/components/settings/usage/widgets/UsageCapacityWidget';
+import { UsageCoachWidget } from '@/components/settings/usage/widgets/UsageCoachWidget';
+import { UsageOutcomesWidget } from '@/components/settings/usage/widgets/UsageOutcomesWidget';
+import { UsagePlanFitWidget } from '@/components/settings/usage/widgets/UsagePlanFitWidget';
+import { UsageProjectLedgerWidget } from '@/components/settings/usage/widgets/UsageProjectLedgerWidget';
+import { UsageSessionValueWidget } from '@/components/settings/usage/widgets/UsageSessionValueWidget';
 import { UsageProjectionsWidget } from '@/components/settings/usage/widgets/UsageProjectionsWidget';
 import { UsageParallelWidget } from '@/components/settings/usage/widgets/UsageParallelWidget';
 import { UsageResetPlannerWidget } from '@/components/settings/usage/widgets/UsageResetPlannerWidget';
@@ -21,6 +27,8 @@ import { UsageSourcesMachines } from '@/components/settings/usage/widgets/UsageS
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { UsageWidgetPageHeaderContext } from '@/components/settings/usage/widgets/usageWidgetPageContext';
 import { createUsageChartHarnessSlice } from '@/dev/usage/usageChartHarnessSlice';
+import { createUsageCoachHarnessSlice, createUsageWorkHarnessSlice } from '@/dev/usage/usageWorkCoachHarnessSlice';
+import { useWindowDimensions } from 'react-native';
 
 /** Development harness: the real Limits, Projections, Resets and Sources bodies in states a healthy Account never shows. */
 const query = normalizeUsageQuery({});
@@ -30,27 +38,41 @@ const unreadLimits = { ...empty, sources: [...empty.sources, ...Array.from({ len
 const HOUR = 3_600_000;
 const nowMs = Date.now();
 type Window = Readonly<{ meterId: string; label: string; usedPct: number; hoursLeft: number; hours: number }>;
-/** A made-up connected plan reading with its pace, as a Home returns it. No windows is a plan that reports nothing. */
-const plan = (accountId: string, planLabel: string, windows: readonly Window[]) => {
+/**
+ * A made-up connected plan reading with its pace, as a Home returns it. No windows is a plan that reports nothing. `past`
+ * gives it a monthly price and how full its earlier windows were when they started over, latest first.
+ */
+const plan = (accountId: string, planLabel: string, windows: readonly Window[], past?: Readonly<{ monthlyUsd: number; endedPct: readonly number[] }>) => {
   const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
   const recordId = buildProviderAccountUsageRecordId(recordKey);
   return ConnectedServiceQuotaGetResultV1Schema.parse({
     source: { ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId }, bindingKind: 'account' },
     current: { v: 1, recordId, recordKey, providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
       observedAtMs: nowMs, fetchedAtMs: nowMs, staleAfterMs: 24 * HOUR, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
-      planLabel, accountLabel: accountId, meters: windows.map(window => ({ meterId: window.meterId, label: window.label, used: null, limit: null,
+      planLabel, accountLabel: accountId,
+      ...(past ? { subscription: { status: 'subscribed', renewal: 'on', observedAtMs: nowMs, staleAfterMs: 24 * HOUR,
+        currentPeriodStartAtMs: nowMs - 12 * 24 * HOUR, currentPeriodEndAtMs: nowMs + 18 * 24 * HOUR,
+        enteredMonthlyPrice: { amount: past.monthlyUsd, currency: 'USD', enteredAtMs: nowMs - 12 * 24 * HOUR } } } : {}), meters: windows.map(window => ({ meterId: window.meterId, label: window.label, used: null, limit: null,
         usedPct: window.usedPct, utilizationPct: window.usedPct, unit: 'count', status: 'ok', resetsAt: nowMs + window.hoursLeft * HOUR,
         resetAtMs: nowMs + window.hoursLeft * HOUR, windowDurationMs: window.hours * HOUR })) },
     pace: windows.map(window => {
       const elapsed = 1 - window.hoursLeft / window.hours;
       const resetAtMs = nowMs + window.hoursLeft * HOUR;
       const start = resetAtMs - window.hours * HOUR;
+      const depletes = Math.round(start + window.hours * HOUR * elapsed / (window.usedPct / 100));
       return { meterId: window.meterId, value: { status: 'available', window: { recordId, meterId: window.meterId, resetAtMs,
         windowStartAtMs: start, windowDurationMs: window.hours * HOUR }, usedFraction: window.usedPct / 100, elapsedFraction: elapsed, evenPaceFraction: elapsed,
         pace: window.usedPct / 100 / elapsed, projectedResetUtilizationFraction: window.usedPct / 100 / elapsed, qualification: 'confirmed', sampleCount: 7,
+        depletesAtMs: depletes < resetAtMs ? depletes : null,
         empiricalRange: { min: window.usedPct / 110 / elapsed, max: window.usedPct / 90 / elapsed },
         observedCurve: [0.25, 0.5, 0.75, 1].map(part => ({ observedAtMs: Math.round(start + part * (nowMs - start)), usedFraction: part * window.usedPct / 100 })) } };
     }),
+    ...(past ? { unusedCapacity: { historyStatus: 'returned_page', windows: windows.flatMap(window => past.endedPct.map((endedPct, index) => {
+      const resetAtMs = nowMs + (window.hoursLeft - window.hours * (index + 1)) * HOUR;
+      return { window: { recordId, meterId: window.meterId, resetAtMs, windowStartAtMs: resetAtMs - window.hours * HOUR, windowDurationMs: window.hours * HOUR },
+        value: { status: 'available', unusedAmount: 100 - endedPct, unusedFraction: 1 - endedPct / 100, unit: 'percent', observedAtMs: resetAtMs - 60_000,
+          sampleCount: 7, qualification: 'confirmed', method: 'terminal_observation' } };
+    })) } } : {}),
     targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
   });
 };
@@ -68,15 +90,51 @@ const PLAN_WIDGETS = [['usage_capacity', 'Limits', UsageCapacityWidget], ['usage
 /** Home cards as the Home widgets lab draws them: plans that run out before they start over, their resets, and a day with runs. */
 const week = (usedPct: number, hoursLeft: number): readonly Window[] => [{ meterId: 'weekly', label: 'Weekly', usedPct, hoursLeft, hours: 168 }];
 const plansAtRisk = plans([
-  plan('lab@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 96, hoursLeft: 3, hours: 5 }]),
-  plan('work@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 62, hoursLeft: 2.2, hours: 5 }]),
-  plan('team@example.com', 'Pro', week(88, 18)), plan('studio@example.com', 'Pro', week(45, 90)),
-  plan('ada@example.com', 'Pro', week(36, 70)), plan('home@example.com', 'Pro', week(20, 120)), plan('spare@example.com', 'Pro', week(8, 150)),
+  plan('lab@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 96, hoursLeft: 3, hours: 5 }], { monthlyUsd: 200, endedPct: [100, 92] }),
+  plan('work@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 62, hoursLeft: 2.2, hours: 5 }], { monthlyUsd: 100, endedPct: [71, 100] }),
+  plan('team@example.com', 'Pro', week(88, 18), { monthlyUsd: 20, endedPct: [100, 100, 100, 92, 100, 96, 100, 100, 88, 100] }),
+  plan('studio@example.com', 'Pro', week(45, 90), { monthlyUsd: 20, endedPct: [100, 82, 76, 61, 71, 100, 66, 58, 74, 54] }),
+  plan('ada@example.com', 'Pro', week(36, 70), { monthlyUsd: 20, endedPct: [31, 44, 28, 36, 22, 25, 18, 30, 12, 21] }),
+  plan('home@example.com', 'Pro', week(20, 120), { monthlyUsd: 20, endedPct: [22] }),
+  plan('spare@example.com', 'Pro', week(8, 150), { monthlyUsd: 20, endedPct: [6, 9, 3, 10, 4, 7, 2, 5, 8, 4] }),
 ]);
 const runs = createUsageChartHarnessSlice(1);
 const HOME_CARDS = [['small', 1, 1, 520, 144], ['medium', 1, 2, 520, 300], ['wide', 2, 1, 1040, 144], ['full', 2, 2, 1040, 300]] as const;
 
 const model = { refresh: async () => {} };
+
+/** The Work, Coach and Plans views as their presets arrange them on the Usage page: [view, title, widget, slice, style, half width]. */
+const work = createUsageWorkHarnessSlice();
+const VIEWS = [
+  ['work', 'What it bought', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'bought', false],
+  ['work', 'Projects', 'usage_project_ledger', UsageProjectLedgerWidget, work.slice, work.query, null, false],
+  ['work', 'Cost per PR', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'perPr', true],
+  ['work', 'Session → merge', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'sessionToMerge', true],
+  ['work', 'Which sessions were worth it', 'usage_session_value', UsageSessionValueWidget, work.slice, work.query, null, false],
+  ['work', 'Sessions to merged PRs', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'sessionsToPrs', true],
+  ['work', 'Agent → project → outcome', 'usage_project_ledger', UsageProjectLedgerWidget, work.slice, work.query, 'workFlow', true],
+  ['work', 'Outcomes, as a copy keeps it', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, null, true],
+  ['costs', 'Cost per PR', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'perPr', true],
+  ['coach', 'Coach', 'usage_coach', UsageCoachWidget, createUsageCoachHarnessSlice(empty), query, null, false],
+  ['plans', 'Limits', 'usage_capacity', UsageCapacityWidget, plansAtRisk, query, null, false],
+  ['plans', 'Projections', 'usage_projections', UsageProjectionsWidget, plansAtRisk, query, null, false],
+  ['plans', 'Plan fit', 'usage_plan_fit', UsagePlanFitWidget, plansAtRisk, query, null, false],
+  ['plans', 'Resets', 'usage_resets', UsageResetPlannerWidget, plansAtRisk, query, null, false],
+] as const;
+
+function PageViews() {
+  const phone = useWindowDimensions().width < 700;
+  return <View style={styles.views}>{VIEWS.map(([view, title, id, Body, slice, asked, style, half]) => {
+    const presentation = { size: half ? 'tall' as const : 'large' as const, footprint: { columns: 2 as const, columnSpan: half ? 1 as const : 2 as const, rowSpan: 2 as const,
+      width: half ? 'half' as const : 'full' as const, height: 'regular' as const }, geometry: { width: phone ? 340 : half ? 480 : 1000, height: 480 } };
+    return <View key={`${view}.${title}`} testID={`h.${view}.${title}`} style={phone || !half ? styles.whole : styles.half}>
+      <UsagePageCaptionHost layoutId={view} metric="cost" basisSaid costBasisKind="estimated">
+        <WidgetFrame testID={`h.frame.${view}.${title}`} frameStyle="card" placement="board" bodyHeight="content" mark="squares-four" title={title} widgetPresentation={presentation} pageSection
+          body={{ kind: 'content', children: <Body id={id} slice={slice as typeof empty} query={asked} serverId="harness" testID={`h.body.${view}.${title}`} model={model}
+            {...(style === null ? {} : { presentation: { style } })} /> }} />
+      </UsagePageCaptionHost></View>;
+  })}</View>;
+}
 const footprint = { size: 'medium' as const, footprint: { columns: 2 as const, columnSpan: 1 as const, rowSpan: 2 as const, width: 'half' as const, height: 'regular' as const },
   geometry: { width: 520, height: 320 } };
 
@@ -110,6 +168,7 @@ export function UsageStatesHarness() {
   </WidgetPresentationProvider>;
   return <ScrollView contentContainerStyle={styles.page}>
     <Text style={styles.note}>Development harness · made-up states · not product data</Text>
+    <PageViews />
     {card('Limits, nothing read · Usage page', <UsageWidgetPageHeaderContext.Provider value>{limits('h.limits-page')}</UsageWidgetPageHeaderContext.Provider>)}
     {card('Limits, nothing read · Home', limits('h.limits-home'))}
     {[['connected plan', connectedPlans], ['plan reports nothing', quietPlans]].flatMap(([state, slice]) => PLAN_WIDGETS.map(([id, name, Body]) =>
@@ -120,7 +179,7 @@ export function UsageStatesHarness() {
       HOME_CARDS.filter(([size]) => id !== 'usage_capacity' || size !== 'full').map(([size, columnSpan, rowSpan, width, height]) =>
         <View key={`${id}.${size}`} style={{ width, height }}><WidgetFrame testID={`h.home.${id}.${size}`} frameStyle="card" placement="home"
           mark={id === 'usage_parallel' ? 'pulse' : id === 'usage_resets' ? 'timer' : 'speedometer'} title={name}
-          widgetPresentation={{ size, footprint: { columns: 2, columnSpan, rowSpan, width: columnSpan === 2 ? 'full' : 'half', height: rowSpan === 2 ? 'regular' : 'compact' }, geometry: { width, height } }}
+          widgetPresentation={{ size, footprint: { columns: 2, columnSpan, rowSpan, width: columnSpan === 2 ? 'full' : 'half', height: rowSpan === 2 ? 'regular' : 'compact' } }}
           body={{ kind: 'content', children: <Body id={id} slice={slice as typeof empty} query={asked} serverId="harness" testID={`h.home.${id}.${size}.body`} model={model}
             {...(id === 'usage_parallel' ? { presentation: { style: 'timeline' } } : {})} /> }} /></View>))}
     {machineReads.map(([title, id, online, executor]) => <React.Fragment key={id}>{card(title, <UsageSourcesMachines lifetime={lifetime} serverId="harness"
@@ -131,5 +190,8 @@ export function UsageStatesHarness() {
 
 const styles = StyleSheet.create((theme) => ({
   page: { padding: theme.space.s16, gap: theme.space.s16, maxWidth: 1080, width: '100%', alignSelf: 'center' },
+  views: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 },
+  whole: { width: '100%' },
+  half: { width: '48%' },
   note: { color: theme.colors.text.secondary },
 }));

@@ -22,7 +22,8 @@ import { PublicShareReviewOwnerReplyV1Schema, type PublicShareReviewCommentV1, S
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '../../artifacts/artifactHtmlV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { ArtifactActionInputSchemasV1, ArtifactSignedInLinkJoinReadV1Schema } from '../../artifacts/artifactActionsV1.js';
-import { workflowPublicLinkCopyIdentityV1 } from './workflowPublicLinkCopy.js';
+import { artifactPublicCopyIdentityV1 } from './workflowPublicLinkCopy.js';
+import { WORKFLOW_PUBLICATION_INDEXED_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 
 const publicShare = StoredContentPublicShareV1Schema.parse({ id: 'share-1', subject: { kind: 'artifact', id: 'artifact-1' }, expiresAt: null,
   maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
@@ -91,7 +92,7 @@ describe('keyholding Artifact public-link Actions', () => {
       read: async id => id === artifactId ? source : copy?.artifactId === id ? copy : null,
       randomBytes: length => new Uint8Array(length).fill(1),
       onPublicLinkIssued: link => { issued.push(link); },
-      writeWorkflowPublicCopy: async write => {
+      writePublicCopy: async write => {
         if (refuseUpdate) throw Object.assign(new Error('version_mismatch'), { code: 'version_mismatch' });
         expect(write.artifactId).not.toEqual(artifactId);
         expect(write.expectedRevision).toEqual(copy?.revision);
@@ -99,7 +100,7 @@ describe('keyholding Artifact public-link Actions', () => {
         copy = { artifactId: write.artifactId, header: write.header, body: write.body, access: 'owner', encryptionMode, dataKey: copyKey,
           revision: { headerVersion: nextVersion, bodyVersion: nextVersion } };
       },
-      commitWorkflowPublicCopy: async (write, publish) => {
+      commitPublicCopy: async (write, publish) => {
         expect(write.expectedRevision).toEqual(copy?.revision);
         const revision = { headerVersion: write.expectedRevision!.headerVersion + 1, bodyVersion: write.expectedRevision!.bodyVersion + 1 };
         pendingCopy = { artifactId: write.artifactId, header: write.header, body: write.body, access: 'owner', encryptionMode, dataKey: copyKey, revision };
@@ -185,7 +186,7 @@ describe('keyholding Artifact public-link Actions', () => {
     const artifactId = 'private-workflow';
     const source = { artifactId, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'plain' as const,
       dataKey: null, header: { kind: 'workflow-definition.v1', definitionId: artifactId } };
-    const copyId = workflowPublicLinkCopyIdentityV1(source).artifactId;
+    const copyId = artifactPublicCopyIdentityV1(source, WORKFLOW_PUBLICATION_INDEXED_KIND_V1).artifactId;
     const copy = { ...source, artifactId: copyId, revision: { headerVersion: 1, bodyVersion: 1 },
       header: { kind: 'workflow-definition.v1', publication: true, definitionId: copyId } };
     const active = { ...publicShare, subject: { kind: 'artifact' as const, id: copyId } };
@@ -230,15 +231,21 @@ describe('keyholding Artifact public-link Actions', () => {
       .rejects.toMatchObject({ code: 'cloud_link_destination_unavailable' });
   });
 
-  it('keeps the native comment settings form while accepting a typed Cloud refresh', () => {
+  it('accepts Cloud limit edits separately from a typed Cloud refresh', () => {
     const action = getActionSpec('artifact.public_link.update');
     const refresh = { artifactId: 'artifact-1', shareId: 'share-1', refreshContent: true,
       cloudDestination: { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_cloud', accountId: 'cloud-account' } };
     expect(action.inputSchema.safeParse(refresh)).toMatchObject({ success: true, data: refresh });
+    const { refreshContent: _refreshContent, ...target } = refresh;
+    const limits = { ...target, expiresAt: null, maxUses: 10 };
+    expect(action.inputSchema.parse(limits)).toEqual(limits);
+    expect(action.inputSchema.safeParse({ ...refresh, maxUses: 10 }).success).toBe(false);
     expect(action.inputHints?.fields.map(({ path, widget }) => [path, widget])).toEqual([
       ['artifactId', 'text'],
       ['commentMode', 'select'],
       ['commentVisibility', 'select'],
+      ['expiresAt', 'json'],
+      ['maxUses', 'json'],
       ['activation', 'json'],
       ['cloudDestination', 'json'],
       ['shareId', 'text'],

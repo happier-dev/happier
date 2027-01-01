@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { decodeV2SessionListCursorV1, decodeV2SessionListCursorV2 } from './cursor.js';
@@ -184,5 +185,7 @@ export const SessionListUnavailableQueryV1Schema = lazyZodSchema(() => z.strictO
   code: z.literal('filtered_session_listing_unavailable'),
   reason: z.enum(['audience', 'scope', 'following', 'coordinator']),
 }));
+export const SessionListUnavailableQueryV1AnswerSchema: typeof SessionListUnavailableQueryV1Schema =
+  createAnswerReadSchema(SessionListUnavailableQueryV1Schema);
 
 export type SessionListUnavailableQueryV1 = Readonly<z.infer<typeof SessionListUnavailableQueryV1Schema>>;

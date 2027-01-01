@@ -32,7 +32,7 @@ const socialHostedOperations = [{
     inputSchema: publishInput,
     effect: 'write',
     isDefinitelyUnsent: isDefinitelyUnsentSocialPublication,
-    async run({ credentials, input, http, signal, operationId, publishProgress, readRetainedResult, manualResults, media }: Readonly<{
+    async run({ credentials, input, http, signal, operationId, publishProgress, readRetainedResult, manualResults, matchRetainedEntryPins, media }: Readonly<{
         credentials: readonly HostedSocialOperationCredential[];
         input: ReturnType<typeof publishInput.parse>;
         operationId: string;
@@ -40,12 +40,14 @@ const socialHostedOperations = [{
         publishProgress(result: JsonValue, entryDigest?: string): Promise<void>;
         readRetainedResult(operationId: string): Promise<unknown>;
         manualResults?: readonly unknown[];
+        matchRetainedEntryPins?(priorPins: readonly string[]): Promise<ReadonlyMap<string, string>>;
         http: Transport['http'];
         signal: AbortSignal;
     }>): Promise<JsonValue> {
         if ('targets' in input) {
             const previous = input.continuationOperationId ? await readRetainedResult(input.continuationOperationId) : undefined;
-            return publishBrokerScheduledGroup({ credentials, input, http, signal, operationId, publishProgress, previous, manualResults, media });
+            return publishBrokerScheduledGroup({ credentials, input, http, signal, operationId, publishProgress,
+                previous, manualResults, matchRetainedEntryPins, media });
         }
         // The signed operation selects its destination with the admitted entry pin.
         const credential = credentials[0];

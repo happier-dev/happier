@@ -12,6 +12,7 @@ import { flushSync } from 'react-dom';
 import { Fragment, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CanvasCommentReplyInputV1Schema, CanvasDiscussionNoteV1Schema, isPluginActionApprovalRequestCreated, type CanvasDiscussionNoteV1, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { ActionSessionAddressV1Schema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { ArtifactReviewAnchorV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { DesignFeedbackDraftDevice } from './designMarkupDrafts.js';
@@ -21,7 +22,7 @@ import { messageReactionKey } from '@happier-dev/plugin-ui/data';
 import { resolveMessageReactionToggle, summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
 import { designLayerLocation, editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
-import { readableDesignMessage, readDesignHandoff, type DesignHandoff, type DesignMarkupApprovalObservation } from '../designMessages.js';
+import { designMarkupApprovalInbox, readableDesignMessage, readDesignHandoff, type DesignHandoff, type DesignMarkupApprovalObservation } from '../designMessages.js';
 import { DesignFramePreview, designPreviewViewport, type DesignPanelPreview } from '../designPanelCard.js';
 import { useDesignCommentShortcodes, type ReadDesignCommentShortcodes } from './designCommentShortcodes.js';
 import { Segmented } from './designEffectControls.js';
@@ -60,15 +61,20 @@ const subscribeToStaticSnapshot = () => () => {};
 
 const AVATAR_COLORS = ['#E0567C', '#2BA88A', '#E0862D', '#7C6CF2', '#3D8BD9', '#B5653C'];
 
+/** The two letters and the color that stand for a person without a photo: always the same ones for the same person. */
+export function designFace(id: string, name: string): Readonly<{ initials: string; color: string }> {
+    let hash = 0;
+    for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+    return { initials: name.split(/\s+/u).map((part) => part[0] ?? '').join('').slice(0, 2).toUpperCase(),
+        color: AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length]! };
+}
+
 /** People in the room, the viewer excluded; a withdrawn room (access revoked) shows nobody. */
 export function designPresenceViewers(snapshot: DesignPresenceSnapshot, selfAccountId: string | null): readonly DesignPresenceViewer[] {
     if (!snapshot || snapshot.state !== 'active') return [];
     return snapshot.viewers.filter(({ account }) => account.accountId !== selfAccountId).map(({ account, typing }) => {
         const name = account.name || [account.firstName, account.lastName].filter(Boolean).join(' ') || account.username || say('plugins.design.ui.happierMember', 'Happier member');
-        const initials = name.split(/\s+/u).map((part) => part[0] ?? '').join('').slice(0, 2).toUpperCase();
-        let hash = 0;
-        for (const char of account.accountId) hash = (hash * 31 + char.charCodeAt(0)) | 0;
-        return { id: account.accountId, name, initials, color: AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length]!, avatarUrl: account.avatarUrl ?? null, typing };
+        return { id: account.accountId, name, ...designFace(account.accountId, name), avatarUrl: account.avatarUrl ?? null, typing };
     });
 }
 
@@ -217,6 +223,8 @@ export type DesignCommentThread = Readonly<{
     people?: DesignReactionPeople;
     /** Home Discussion admitted by the owner review read. */
     reactionDiscussionId?: string;
+    /** A link to the saved picture from Details, with no pin on the current canvas. */
+    built?: Readonly<{ number: number; viewId: string }>;
     /** No pin on the current canvas: its layer is gone (`earlier`) or its content could not be read. */
     unpinned?: boolean;
     earlier?: boolean;
@@ -263,7 +271,7 @@ function DesignCommentRow(props: { thread: DesignCommentThread; index: number | 
     if (!first) return null;
     const replies = Math.max(thread.messageCount ?? 0, thread.messages.length) - 1;
     return (
-        <button type="button" role="listitem" className={`dce-cm${first.hidden ? ' hid' : ''}${props.open ? ' on' : ''}`} aria-current={props.open || undefined} onClick={() => props.onOpen(thread.id)}>
+        <button type="button" role={thread.built ? 'link' : 'listitem'} className={`dce-cm${first.hidden ? ' hid' : ''}${props.open ? ' on' : ''}`} aria-current={props.open || undefined} onClick={() => props.onOpen(thread.id)}>
             {props.index === null ? <span className="n dot" /> : <span className="n">{props.index}</span>}
             <span className="x">
                 <span className="h"><span className="dce-av sm" style={{ background: first.author.color }}><DesignFace avatarUrl={first.author.avatarUrl} initials={first.author.initials} /></span><b>{first.author.name}</b>
@@ -574,7 +582,7 @@ export type DesignTellDrawing = Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'ready'; pngBase64: string; note: string; waitingForApproval: boolean; saveFailed?: boolean; approvalOutcome?: DesignHandoff; onRemove(): void }>;
 
 export type DesignCommentSubmissionResult = Readonly<{
-    accepted: boolean; threadId?: string; handoff?: DesignHandoff; outcomeUnknown?: boolean;
+    accepted: boolean; threadId?: string; handoff?: DesignHandoff; outcomeUnknown?: boolean; tellSession?: ActionSessionAddressV1;
 }>;
 
 type DesignFeedbackTarget = 'agent' | 'comment';
@@ -586,7 +594,11 @@ type StandalonePost = Readonly<{
     linkReplyTo?: string;
     itemEncryptionMode?: 'plain' | 'e2ee';
 }>;
-type TellApproval = NonNullable<DesignHandoff['approvalPending']>;
+type TellApproval = Readonly<{
+    receipt: NonNullable<DesignHandoff['approvalPending']>;
+    note: string;
+    session?: ActionSessionAddressV1;
+}>;
 type FeedbackDraft = DesignCommentDraft & Readonly<{
     audience?: DesignFeedbackTarget;
     localId?: string;
@@ -597,11 +609,19 @@ type FeedbackDraft = DesignCommentDraft & Readonly<{
     tellApproval?: TellApproval;
 }>;
 
+function isUnconfirmedFirstSticker(draft: FeedbackDraft): boolean {
+    return draft.outcomeUnknown === true && draft.text === ''
+        && draft.expressions?.length === 1 && draft.expressions[0]?.expressionItemType === 'sticker';
+}
+
 function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThread: boolean): FeedbackDraft {
     const text = typeof stored?.text === 'string' ? stored.text : '';
     const expressions = readStoredDraftExpressions(stored?.expressions);
     const linkReplyTo = linkThread && typeof stored?.linkReplyTo === 'string' ? stored.linkReplyTo : undefined;
-    const tellApproval = isPluginActionApprovalRequestCreated(stored?.tellApproval) ? stored.tellApproval : undefined;
+    const approval = stored?.tellApproval;
+    const session = isRecord(approval) ? ActionSessionAddressV1Schema.safeParse(approval.session) : undefined;
+    const tellApproval = isRecord(approval) && isPluginActionApprovalRequestCreated(approval.receipt) && typeof approval.note === 'string'
+        ? { receipt: approval.receipt, note: approval.note, ...(session?.success ? { session: session.data } : {}) } : undefined;
     let audience: DesignFeedbackTarget | undefined;
     if (tellApproval) audience = 'agent';
     else if (text || expressions.length) {
@@ -629,13 +649,20 @@ function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThre
         outcomeUnknown: localId && stored?.outcomeUnknown === true ? true : undefined, tellApproval };
 }
 /** Who reads it, always true and read from nowhere: no share list, no counts. */
-function designFeedbackAudience(target: DesignFeedbackTarget, inSession: boolean, thread: DesignCommentThread | null) {
+function designFeedbackAudience(target: DesignFeedbackTarget, inSession: boolean, thread: DesignCommentThread | null, agent?: string) {
     if (target === 'comment') return thread?.source === 'link' ? say('plugins.design.ui.everyoneWithThePreviewLink', 'This guest can read it. Everyone else with the link can too, if the link shows everyone’s comments.')
         : say('plugins.design.ui.everyoneWhoCanOpenThis', 'Everyone who can open this design can read it. Agents following the discussion can see it.');
     if (thread) return say('plugins.design.ui.opensASideChatAbout', 'Opens a Side Chat about this thread. It doesn’t ask for a new design.');
+    if (inSession && agent) return say('plugins.design.ui.goesToAgentInThisSession', 'Goes to {agent} in this session and to everyone the session is shared with. It doesn’t ask for a new design.', { agent });
     return inSession ? say('plugins.design.ui.goesToThisSessionAnd', 'Goes to this session and everyone it’s shared with. It doesn’t ask for a new design.') : say('plugins.design.ui.opensADraftInA', 'Opens a draft in a new Session. It doesn’t ask for a new design.');
 }
-type DesignTellStatus = Readonly<{ tone: 'busy' | 'done' | 'waiting' | 'failed'; text: string; approvalPending?: true }>;
+/** The name of the Agent this Session runs, for the words under "Tell the agent". */
+export type ReadDesignTellAgentName = (signal: AbortSignal) => Promise<string | undefined>;
+export function designTellAgentNameReader(hostApi: Partial<Pick<PluginUiHostApi, 'readSession'>> | undefined, sessionId: string | null | undefined): ReadDesignTellAgentName | undefined {
+    if (!sessionId || !hostApi?.readSession) return undefined;
+    return async signal => (await hostApi.readSession!(sessionId, { includeActivity: false, signal }))?.agent?.displayName;
+}
+type DesignTellStatus = Readonly<{ tone: 'busy' | 'done' | 'waiting' | 'failed'; text: string; approvalPending?: true; note?: string }>;
 function designTellStatus(result: DesignCommentSubmissionResult | undefined, inSession: boolean, inThread: boolean): DesignTellStatus | null {
     const handoff = result?.handoff;
     if (handoff?.approvalPending) return { tone: 'waiting', text: handoff.outcome, approvalPending: true };
@@ -643,9 +670,9 @@ function designTellStatus(result: DesignCommentSubmissionResult | undefined, inS
         : { tone: 'failed', text: `${handoff?.outcome ?? say('plugins.design.ui.couldntSendIt', 'Couldn’t send it.')} ${say('plugins.design.ui.yourNoteIsKept', 'Your note is kept.')}` };
     // Only the Session's own answer says "delivered"; a host that opened something else has already shown it.
     if (!handoff) return inThread ? { tone: 'done', text: say('plugins.design.ui.openedInSideChat', 'Opened in Side Chat') } : null;
-    if (handoff.newDraftOpened || !inSession) return { tone: 'done', text: say('plugins.design.ui.openedAsADraftIn', 'Opened as a draft in a new Session') };
+    if (handoff.newDraftOpened) return { tone: 'done', text: say('plugins.design.ui.openedAsADraftIn', 'Opened as a draft in a new Session') };
     return handoff.sendResult && 'status' in handoff.sendResult && (handoff.sendResult.status === 'held' || handoff.sendResult.status === 'failed')
-        ? { tone: 'waiting', text: handoff.outcome } : { tone: 'done', text: say('plugins.design.ui.deliveredToThisSession', 'Delivered to this session') };
+        ? { tone: 'waiting', text: handoff.outcome } : { tone: 'done', text: inSession ? say('plugins.design.ui.deliveredToThisSession', 'Delivered to this session') : handoff.outcome };
 }
 
 /** One line until the words need more; the height limit is the stylesheet's. */
@@ -666,13 +693,13 @@ export function DesignCommentPopover(props: {
     recipient?: Readonly<{ value: DesignFeedbackTarget; onChange(next: DesignFeedbackTarget): void }>;
     style: React.CSSProperties;
     /** The agent can be told from here, and where that goes: this Session, or a draft in a new one. */
-    tell?: Readonly<{ inSession: boolean }>;
+    tell?: Readonly<{ inSession: boolean; readAgentName?: ReadDesignTellAgentName | undefined }>;
     tellDrawing?: DesignTellDrawing;
     /** Only people with a shared discussion can comment; without one the note can only go to the agent. */
     canComment: boolean;
     expressionHost?: DesignCommentExpressionHost;
     draftDevice?: DesignFeedbackDraftDevice;
-    observeTellApproval?: (approval: TellApproval, signal: AbortSignal) => Promise<DesignMarkupApprovalObservation>;
+    observeTellApproval?: (receipt: TellApproval['receipt'], signal: AbortSignal, sendSession?: ActionSessionAddressV1) => Promise<DesignMarkupApprovalObservation>;
     focusedMessageId?: string;
     onThreadCreated?: (threadId: string) => void;
     onCommentSettled?: () => void;
@@ -884,6 +911,16 @@ export function DesignCommentPopover(props: {
     const linkRecipient = linkReplyTo ? linkRecipients?.find(recipient => recipient.messageId === linkReplyTo) : linkRecipients?.[0];
     const commentMode = props.thread ? props.thread.encryptionMode : itemEncryptionMode;
     const inSession = props.tell?.inSession === true;
+    const [agentName, setAgentName] = useState<string>();
+    const readAgentName = useRef(props.tell?.readAgentName);
+    useLayoutEffect(() => { readAgentName.current = props.tell?.readAgentName; });
+    useEffect(() => {
+        if (!inSession) return;
+        const reading = new AbortController();
+        // Without the name the words stay true, so a failed read needs no message.
+        readAgentName.current?.(reading.signal).then(name => { if (!reading.signal.aborted) setAgentName(name); }, () => {});
+        return () => reading.abort();
+    }, [inSession]);
     const canCompose = !props.thread?.resolved && (props.canComment || Boolean(props.tell));
     const audience = useId();
     const [submittedStatus, setStatus] = useState<DesignTellStatus | null>(null);
@@ -893,13 +930,18 @@ export function DesignCommentPopover(props: {
     useEffect(() => {
         if (!tellApproval || !observeTellApproval) return;
         const observer = new AbortController();
+        const reportUnavailable = (outcome?: string) => {
+            if (!observer.signal.aborted) setStatus({ tone: 'waiting', text: designMarkupApprovalInbox(outcome),
+                approvalPending: true, note: tellApproval.note });
+        };
         const settleApproval = async ({ settled, handoff }: DesignMarkupApprovalObservation) => {
-            if (!settled || observer.signal.aborted) return;
+            if (observer.signal.aborted) return;
+            if (!settled) return reportUnavailable(handoff.outcome);
             await settleDraft(async () => {
                 if (observer.signal.aborted) return true;
                 const kept = (await readStoredDraft()).tellApproval;
                 if (observer.signal.aborted) return true;
-                if (kept && kept.artifactId !== tellApproval.artifactId) {
+                if (kept && kept.receipt.artifactId !== tellApproval.receipt.artifactId) {
                     showDraft({ ...latestDraft.current, tellApproval: kept });
                     return true;
                 }
@@ -909,26 +951,31 @@ export function DesignCommentPopover(props: {
                 }
                 if (!observer.signal.aborted) {
                     showDraft({ ...latestDraft.current, tellApproval: undefined });
-                    setStatus(designTellStatus({ accepted: handoff.delivered, handoff }, inSession, Boolean(threadId)));
+                    const status = designTellStatus({ accepted: handoff.delivered, handoff }, false, Boolean(threadId));
+                    setStatus(status && { ...status, note: tellApproval.note });
                 }
                 return true;
             }, { keepsNote: true });
         };
-        void observeTellApproval(tellApproval, observer.signal).then(settleApproval, () => {});
+        void observeTellApproval(tellApproval.receipt, observer.signal, tellApproval.session)
+            .then(settleApproval, () => reportUnavailable());
         return () => observer.abort();
-    }, [draftDevice, draftKey, inSession, observeTellApproval, tellApproval, threadId]);
+    }, [draftDevice, draftKey, observeTellApproval, tellApproval, threadId]);
     useGrowingField(composer, draft);
     const pickerRequest = useRef<AbortController | null>(null);
     useEffect(() => () => pickerRequest.current?.abort(), [threadId]);
     const [pickerFailed, setPickerFailed] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const unconfirmedSticker = isUnconfirmedFirstSticker(value);
+    const commentDraftLocked = submitting || !draftReadable || Boolean(value.standalonePost) || unconfirmedSticker;
     // Like the picker, shortcodes belong to a comment: a Session's input has no place for expressions.
-    const suggestExpressions = draftReadable && !telling && !props.thread?.resolved ? props.expressionHost?.suggestExpressions : undefined;
+    const suggestExpressions = !commentDraftLocked && !telling && !props.thread?.resolved ? props.expressionHost?.suggestExpressions : undefined;
     const composing = useRef(false);
     const nextCaret = useRef<number | null>(null);
     const shortcodes = useDesignCommentShortcodes({
-        readSuggestions: submitting ? undefined : suggestExpressions,
+        readSuggestions: suggestExpressions,
         onChoose: (text, caret, { choice, expressionItemType }) => {
+            if (latestDraft.current.standalonePost || isUnconfirmedFirstSticker(latestDraft.current)) return;
             nextCaret.current = caret;
             const expressions = latestDraft.current.expressions ?? [];
             if (choice.kind !== 'pack_asset') {
@@ -959,7 +1006,7 @@ export function DesignCommentPopover(props: {
         : waitingForDrawingApproval
             ? { tone: 'waiting', text: say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.') }
             : telling && tellApproval
-                ? { tone: 'waiting', text: readDesignHandoff(tellApproval).outcome }
+                ? submittedStatus ?? { tone: 'waiting', text: readDesignHandoff(tellApproval.receipt).outcome }
                 : telling ? submittedStatus : null;
     const hasContent = Boolean(draft.trim() || drawing?.kind === 'ready' || (!telling && (pendingExpressions.length > 0 || value.standalonePost)));
     // An open thread can go to the agent as it is, without another word.
@@ -970,11 +1017,7 @@ export function DesignCommentPopover(props: {
     const send = async (standalone?: DesignDraftExpression) => {
         if (standalone ? !canSendToTarget : !canSend) return;
         const replay = telling ? undefined : latestDraft.current.standalonePost;
-        if (replay && standalone) {
-            const current = latestDraft.current;
-            updateDraft({ ...current, expressions: [...(current.expressions ?? []), standalone] });
-            return;
-        }
+        if (replay && standalone) return;
         standalone ??= replay?.expression;
         setSubmitting(true);
         if (telling) setStatus({ tone: 'busy', text: threadId ? say('plugins.design.ui.openingASideChat', 'Opening a Side Chat…') : inSession && !drawing ? say('plugins.design.ui.sendingToThisSession', 'Sending to this session…') : say('plugins.design.ui.openingADraft', 'Opening a draft…') });
@@ -1017,11 +1060,13 @@ export function DesignCommentPopover(props: {
             const created = result?.threadId;
             const pending = telling && !drawing ? result?.handoff?.approvalPending : undefined;
             if (pending && observeTellApproval) {
+                const session = result?.tellSession;
+                const approval: TellApproval = { receipt: pending, note: draft, ...(session ? { session } : {}) };
                 await settleDraft(async () => {
-                    const saved = await writeTellApproval(pending);
+                    const saved = await writeTellApproval(approval);
                     return !saved || saved.status === 'ready';
                 }, { keepsNote: true });
-                showDraft({ ...latestDraft.current, tellApproval: pending, audience: 'agent' });
+                showDraft({ ...latestDraft.current, tellApproval: approval, audience: 'agent' });
             } else if (!telling && (result?.accepted || created)) {
                 if (!standalone) {
                     draftRecovery.current.note = undefined;
@@ -1131,12 +1176,12 @@ export function DesignCommentPopover(props: {
         }
     };
     const openPicker = async () => {
-        if (!draftReadable) return;
+        if (commentDraftLocked) return;
         shortcodes.dismiss();
         const from = composer.current?.selectionStart ?? draft.length;
         const to = composer.current?.selectionEnd ?? from;
         const picked = await pickExpression();
-        if (!picked) return;
+        if (!picked || latestDraft.current.standalonePost || isUnconfirmedFirstSticker(latestDraft.current)) return;
         const choice = picked.kind === 'compose' ? picked.choice : picked;
         if (choice.kind === 'unicode') {
             const current = latestDraft.current;
@@ -1211,7 +1256,7 @@ export function DesignCommentPopover(props: {
                 <button type="button" className="dce-btn ghost" onClick={props.onRefineNote}>{say('plugins.design.ui.refineWithThis', 'Refine with this')}</button>
             </div> : null}
             {canCompose ? <div className="aud">
-                {props.tell && props.canComment ? <Segmented name={say('plugins.design.ui.whoItsFor', 'Who it’s for')} value={target} describedBy={audience} disabled={submitting || !draftReadable}
+                {props.tell && props.canComment ? <Segmented name={say('plugins.design.ui.whoItsFor', 'Who it’s for')} value={target} describedBy={audience} disabled={submitting || !draftReadable || unconfirmedSticker}
                     options={[['agent', say('plugins.design.ui.tellTheAgent', 'Tell the agent')], ['comment', say('plugins.design.ui.commentOnDesign', 'Comment on design')]]}
                     onPick={next => {
                         if (next === target) return;
@@ -1220,12 +1265,12 @@ export function DesignCommentPopover(props: {
                         if (current.text || current.expressions?.length) updateDraft(current, next);
                         clearStatus();
                     }} /> : null}
-                <p id={audience}><DesignIcon name="users" size={13} /><span>{designFeedbackAudience(target, inSession, props.thread)}</span></p>
+                <p id={audience}><DesignIcon name="users" size={13} /><span>{designFeedbackAudience(target, inSession, props.thread, agentName)}</span></p>
             </div> : null}
             {!telling && linkRecipients && (linkRecipients.length > 1 || (linkReplyTo && !linkRecipient)) ? (
                 <div className="aud">
                     <DesignMenu label={say('plugins.design.ui.whoItsFor', 'Who it’s for')} triggerLabel={linkRecipient?.name}
-                        triggerClassName="dce-btn ghost" disabled={submitting || !draftReadable || Boolean(value.standalonePost)}
+                        triggerClassName="dce-btn ghost" disabled={commentDraftLocked} canStayOpen={!commentDraftLocked}
                         trigger={<>{linkRecipient?.name ?? say('plugins.design.ui.whoItsFor', 'Who it’s for')} <DesignIcon name="chevD" size={14} /></>}>
                         {close => linkRecipients.map((recipient, index) => (
                             <button key={recipient.messageId} type="button" className="dce-mi2" role="menuitemradio"
@@ -1290,7 +1335,7 @@ export function DesignCommentPopover(props: {
                 </>}
             </div> : null}
             {canCompose ? <div className="compose">
-                <textarea ref={composer} className="dce-prompt" rows={1} value={draft} readOnly={submitting || !draftReadable} autoFocus={!props.thread}
+                <textarea ref={composer} className="dce-prompt" rows={1} value={draft} readOnly={submitting || !draftReadable || unconfirmedSticker} autoFocus={!props.thread}
                     aria-label={telling ? say('plugins.design.ui.feedbackForTheAgent', 'Feedback for the agent') : say('plugins.design.ui.comment', 'Comment')} aria-describedby={audience}
                     placeholder={telling ? say('plugins.design.ui.tellTheAgentWhatYou', 'Tell the agent what you think') : props.thread ? say('plugins.design.ui.replyOrMention', 'Reply or @mention') : say('plugins.design.ui.addAComment', 'Add a comment')}
                     role={suggestExpressions ? 'combobox' : undefined}
@@ -1313,7 +1358,7 @@ export function DesignCommentPopover(props: {
                         if (event.key === 'Escape') props.onClose();
                     }} />
                 {canAttachExpression && !telling ? (
-                    <button type="button" className="dce-ib" disabled={submitting || !draftReadable} aria-label={say('plugins.design.ui.addExpression', 'Add expression')} title={say('plugins.design.ui.addExpression', 'Add expression')} onClick={openPicker}>
+                    <button type="button" className="dce-ib" disabled={commentDraftLocked} aria-label={say('plugins.design.ui.addExpression', 'Add expression')} title={say('plugins.design.ui.addExpression', 'Add expression')} onClick={openPicker}>
                         <DesignIcon name="sparkle" size={14} />
                     </button>
                 ) : null}
@@ -1341,7 +1386,7 @@ export function DesignCommentPopover(props: {
                 <DesignIcon name="alert" size={13} /><span>{say('plugins.design.ui.couldNotSaveThisDrawing', 'Could not save this drawing on this device.')}</span>
             </p> : null}
             {status ? <p className={`tell ${status.tone}`} role={status.tone === 'failed' ? 'alert' : 'status'}>
-                {status.tone === 'busy' ? <i className="dce-spin" /> : <DesignIcon name={status.tone === 'done' ? 'check' : 'alert'} size={13} />}<span>{status.text}</span>
+                {status.tone === 'busy' ? <i className="dce-spin" /> : <DesignIcon name={status.tone === 'done' ? 'check' : 'alert'} size={13} />}<span>{status.note && status.note !== draft ? <><q>{status.note}</q>{' '}</> : null}{status.text}</span>
             </p> : null}
             {sheet && !props.thread?.resolved ? <div className="dce-feedback-actions">
                 {submit}
@@ -1402,6 +1447,8 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     nextProposal?: { label: string; open: () => void };
     /** Takes the person's words back to the agent that drew this; its next proposal comes back here. */
     onAskForAnotherChange?: (text: string) => Promise<DesignCommentSubmissionResult | undefined>;
+    pendingAsk?: DesignHandoff;
+    askDraft?: Readonly<{ text: string; change: (text: string, submitted?: string) => boolean }>;
     onRefineLatest?: () => Promise<boolean>;
     /** Unlocks the part that refused the change. */
     onUnlock?: (nodeId: string) => void;
@@ -1428,13 +1475,20 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     const view = after ? chosenView : 'before';
     const [selectedChange, setSelectedChange] = useState<number>();
     const [asking, setAsking] = useState(false);
-    const [ask, setAsk] = useState('');
+    const [localAsk, setLocalAsk] = useState<string>();
+    const ask = localAsk ?? props.askDraft?.text ?? '';
+    const setAsk = (text: string, submitted?: string) => {
+        if (props.askDraft?.change(text, submitted) === false) return false;
+        setLocalAsk(text);
+        return true;
+    };
     const [asked, setAsked] = useState<DesignTellStatus | null>(null);
+    const askStatus = props.pendingAsk ? designTellStatus({ accepted: false, handoff: props.pendingAsk }, true, true) : asked;
     const askField = useRef<HTMLTextAreaElement>(null);
     const askButton = useRef<HTMLButtonElement>(null);
     useGrowingField(askField, asking ? ask : '');
     const openAsk = (text = ask) => {
-        setAsk(text);
+        if (text !== ask) setAsk(text);
         setAsked(null);
         setAsking(true);
     };
@@ -1443,13 +1497,12 @@ export function DesignProposalReview(props: DesignPanelPreview & {
         (askButton.current ?? pageRef.current)?.focus({ preventScroll: true });
     };
     const sendAsk = async () => {
-        if (!onAskForAnotherChange || !ask.trim() || asked?.tone === 'busy') return;
+        if (!onAskForAnotherChange || !ask.trim() || props.pendingAsk || asked?.tone === 'busy') return;
         setAsked({ tone: 'busy', text: say('plugins.design.ui.sending', 'Sending…') });
         const result = await onAskForAnotherChange(ask).catch(() => undefined);
         const status = designTellStatus(result, true, true);
         if (!result?.accepted) return setAsked(status);
-        setAsk('');
-        closeAsk(status);
+        if (setAsk('', ask)) closeAsk(status);
     };
     const pageRef = useRef<HTMLElement>(null);
     const bodyRef = useRef<HTMLDivElement>(null);
@@ -1579,17 +1632,17 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                                     event.stopPropagation();
                                     closeAsk();
                                 }} />
-                            {phone ? <button type="button" className="send" aria-label={say('plugins.design.ui.send', 'Send')} disabled={!ask.trim() || sendingAsk} onClick={() => void sendAsk()}><DesignIcon name="arrowUp" size={15} /></button> : null}
+                            {phone ? <button type="button" className="send" aria-label={say('plugins.design.ui.send', 'Send')} disabled={!ask.trim() || sendingAsk || Boolean(props.pendingAsk)} onClick={() => void sendAsk()}><DesignIcon name="arrowUp" size={15} /></button> : null}
                         </div>
-                        {asked && !sendingAsk ? <p role="alert">{asked.text}</p> : null}
+                        {askStatus && (!sendingAsk || props.pendingAsk) ? <p role="alert">{askStatus.text}</p> : null}
                     </div>
-                    <button type="button" className="dce-btn ghost" disabled={sendingAsk} onClick={() => closeAsk()}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
-                    {phone ? null : <button type="button" className="dce-btn primary" disabled={!ask.trim() || sendingAsk} onClick={() => void sendAsk()}>
+                    <button type="button" className="dce-btn ghost" disabled={sendingAsk} onClick={() => { setAsk(''); closeAsk(); }}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
+                    {phone ? null : <button type="button" className="dce-btn primary" disabled={!ask.trim() || sendingAsk || Boolean(props.pendingAsk)} onClick={() => void sendAsk()}>
                         <DesignIcon name="arrowUp" size={14} />{say('plugins.design.ui.send', 'Send')}</button>}
                 </footer>
             ) : (
                 <footer className="dce-propfoot">
-                    {asked ? <span className="st" role="status"><DesignIcon name={asked.tone === 'waiting' ? 'history' : 'check'} size={14} />{asked.text}</span> : stale
+                    {askStatus ? <span className="st" role="status"><DesignIcon name={askStatus.tone === 'waiting' ? 'history' : 'check'} size={14} />{askStatus.text}</span> : stale
                         ? <span className="st warn"><DesignIcon name="history" size={14} />{say('plugins.design.ui.basedOnRevisionTheWork', 'Based on version {bodyVersion} · the design is now at {bodyVersion2}', { bodyVersion: proposal.target.baseRevision.bodyVersion, bodyVersion2: proposal.currentRevision.bodyVersion })}</span>
                         : props.canDecide && after ? <span className="st"><DesignIcon name="checkCircle" size={14} />{say('plugins.design.ui.acceptingSavesRevision', 'Accepting saves version {value}', { value: proposal.currentRevision.bodyVersion + 1 })}</span> : null}
                     <span className="sp" />

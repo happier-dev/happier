@@ -50,14 +50,15 @@ it('offers direct assignments and preserves their identity through return and la
     const draft = (work: WorkProjectionInput, messages: Message[] = []) => projectWorkTasksToSave({
         sessionId: 'lead', projection: projectWork(work), latestWorkerUpdates: buildLatestWorkerUpdates(messages),
         readMessage: id => messages.find(message => message.id === id),
-        isSideQuestion: item => item.open.kind === 'agent_activity' && item.open.runId === 'run-side-question',
+        readRunIntent: item => item.open.kind === 'agent_activity' && item.open.runId === 'run-side-question' ? 'side_question' : 'delegate',
     });
     const initial = draft(input);
     expect(initial).toEqual({ sourceId: 'run:run-oldest', parts: [
         { key: 'run:run-oldest', workerKey: 'agent:oldest', title: 'oldest', group: 'working', work: { state: 'working', attempt: { sessionId: 'lead', runId: 'run-oldest' } } },
         { key: 'agent:waiting', workerKey: 'agent:waiting', title: 'waiting', group: 'needs_you', work: { state: 'working', attempt: { sessionId: 'lead' } } },
         { key: 'session:working', workerKey: 'session:working', title: 'working', group: 'working', work: { state: 'working', attempt: { sessionId: 'working' } } },
-        { key: 'run:run-failed', workerKey: 'agent:retry', title: 'retry', group: 'can_start' },
+        { key: 'run:run-failed', workerKey: 'agent:retry', title: 'retry', group: 'waiting',
+            endedAttempt: { sessionId: 'lead', runId: 'run-failed' } },
         { key: 'run:assigned-workflow', workerKey: 'run:assigned-workflow', title: 'Assigned Work', group: 'working',
             work: { state: 'working', attempt: { sessionId: 'lead', runId: 'assigned-workflow' } } },
     ] });
@@ -101,7 +102,7 @@ it('stops at the first qualifying Run when the Work menu checks for an offer', (
         describeAgentStatus: entry => entry.status, describeProgress: () => '',
     });
     let inspected = 0;
-    expect(hasWorkTasksToSave({ sessionId: 'lead', projection, isSideQuestion: () => ++inspected === 1 })).toBe(true);
+    expect(hasWorkTasksToSave({ sessionId: 'lead', projection, readRunIntent: () => ++inspected === 1 ? 'side_question' : 'delegate' })).toBe(true);
     expect(inspected).toBe(2);
 });
 
@@ -147,7 +148,7 @@ it('matches saved Sessions and Runs by worker identity and still offers same-tit
         workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
         describeAgentStatus: entry => entry.status, describeProgress: () => '',
     });
-    const keys = projectWorkTasksToSave({ sessionId: 'lead', projection, isSideQuestion: () => false }).parts.map(part => part.key);
+    const keys = projectWorkTasksToSave({ sessionId: 'lead', projection, readRunIntent: () => 'delegate' }).parts.map(part => part.key);
     expect.soft(keys).not.toContain('session:returned-session');
     expect.soft(keys).not.toContain('run:saved-run');
     expect(keys).toEqual(expect.arrayContaining(['agent:new-native', 'agent:returned-native', 'agent:working-native', 'session:assigned-session']));

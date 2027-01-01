@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { PermissionMode } from '@/api/permissionModes';
 import { isNativeAutomaticModelSelectionInputV1, readAgentDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { isSessionModelRefSourceBound, PersonalSessionModelRefSchema, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
@@ -392,7 +393,7 @@ export function buildExecutionRunConfiguration(input: Readonly<{
     permissionMode: string;
     allowedTools?: AgentSessionConfigurationSnapshot['allowedTools'];
     unlistedTools?: AgentSessionConfigurationSnapshot['unlistedTools'];
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
     nativeSandbox?: AgentSessionConfigurationSnapshot['nativeSandbox'];
     updatedAtMs: number;
 }>): Readonly<{
@@ -412,9 +413,7 @@ export function buildExecutionRunConfiguration(input: Readonly<{
     const resolvedModelSelectionSource = input.modelSelectionSource ?? 'inherited';
     const hasResolvedRunModel = modelSelection !== undefined || modelId !== undefined;
     const resolvedPermissionIntent = permissionMode(input.permissionMode);
-    const workspaceWrites: AgentSessionConfigurationSnapshot['workspaceWrites'] = input.workspaceWrites === 'deny' || sessionConfiguration?.workspaceWrites === 'deny'
-        ? 'deny'
-        : input.workspaceWrites ?? sessionConfiguration?.workspaceWrites;
+    const workspaceWrites: AgentSessionConfigurationSnapshot['workspaceWrites'] = resolveWorkspaceWritesV1(input.workspaceWrites, sessionConfiguration?.workspaceWrites);
     const unlistedTools = noTools || input.unlistedTools === 'deny' || sessionConfiguration?.unlistedTools === 'deny'
         ? 'deny'
         : input.unlistedTools ?? sessionConfiguration?.unlistedTools;

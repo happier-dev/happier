@@ -269,3 +269,36 @@ it('takes the running npm alpha ring before the launcher default while keeping l
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+it('identifies an npm alpha under the released 0.2.29 Session environment without changing command targets', async () => {
+  const params = {
+    argv: ['node', '/install/package/dist/index.mjs'],
+    packageVersion: '0.3.0-alpha.1',
+    processEnv: {
+      HAPPIER_HOME_DIR: '/home/fixture/.happier',
+      HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+      HAPPIER_SERVER_URL: 'http://127.0.0.1:43101',
+      HAPPIER_LOCAL_SERVER_URL: 'http://127.0.0.1:43101',
+      HAPPIER_PUBLIC_SERVER_URL: 'https://old-home.example.test',
+      HAPPIER_ACTIVE_SERVER_ID: 'old-home',
+      HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: 'old-daemon',
+      HAPPIER_WEBAPP_URL: 'https://old-web.example.test',
+      HAPPIER_SESSION_ID: 'old-session',
+    },
+  };
+  expect.soft(resolveManagedCliReleaseChannelSync({ ...params, purpose: 'process' }).ringId).toBe('alpha');
+  expect.soft((await resolveManagedCliReleaseChannel({ ...params, purpose: 'process' })).ringId).toBe('alpha');
+  expect(resolveManagedCliReleaseChannelSync(params).ringId).toBe('stable');
+  expect(resolveManagedCliReleaseChannelSync({ ...params, args: ['--channel', 'preview'] }).ringId).toBe('preview');
+});
+
+it.each([
+  ['/Users/fixture/.happier-alpha/cli-alpha/current/package-dist/index.mjs'],
+  [String.raw`C:\Users\fixture\.happier-alpha\cli-alpha\current\package-dist\index.mjs`],
+])('identifies the installed binary payload path %s under an inherited release channel', (entrypoint) => {
+  expect(resolveManagedCliReleaseChannelSync({
+    argv: ['node', entrypoint],
+    processEnv: { HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable' },
+    purpose: 'process',
+  }).ringId).toBe('alpha');
+});

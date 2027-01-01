@@ -4,6 +4,7 @@ import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MACHINE_RESTRICTED_TRIGGER_REASON_V1, type AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import type { AutomationEventAdmitUnresolvedStatusV1 } from '@happier-dev/protocol/automations/automationEventAdmitStatusV1';
+import { AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/changes';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -29,6 +30,7 @@ import { AutomationHistoryGapRecoveryAction } from '@/components/automations/scr
 import { useActiveServerAccountScope, useAutomation, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { sync } from '@/sync/sync';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatAutomationSourceStatusCode, formatAutomationTriggerObservationWarning } from '@/components/automations/list/automationListFormatting';
@@ -43,9 +45,10 @@ import { createWorkflowFailedStepEditRoute, createWorkflowRunAgainRoute, createW
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import { describeKnownWorkflowRunFailure, describeWorkflowSavedContentAuthorshipProblem, describeWorkflowStepEnding, formatWorkflowRunMissedCause, resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowSkippedReasonV1Schema, type WorkflowInvocationDetailV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
+import { formatQuietSkippedRunRowSubtitle, formatWorkflowRunStateLabel } from '../run/workflowRunDetailPresentation';
+import { workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
 import { useWorkflowInlineRunInvocations } from '../run/useWorkflowInlineRunControls';
-import { canStartWorkflowRunAgain, describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
+import { describeWorkflowInvocationLifecycle, resolveWorkflowRunReuseAvailability } from '../presentation/workflowLifecyclePresentation';
 import { useOpenedWorkflowRunDetail } from '../run/useOpenedWorkflowRunDetail';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { formatWorkflowInputValue } from '@/sync/domains/workflows/workflowInputText';
@@ -79,6 +82,7 @@ function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run:
     if (entry.disposition !== 'no_matching_event') return undefined;
     // A paused Bot's event matched; its reason belongs to the Run, not to a Workflow's own skip outcomes.
     if (entry.reasonCode === 'bot_paused') return formatQuietSkippedRunRowSubtitle({ skippedReason: entry.reasonCode });
+    if (run?.hasFailedSteps && workflowRunEndShowsFailedSteps(run.state)) return formatWorkflowRunStateLabel(run);
     const reason = WorkflowSkippedReasonV1Schema.safeParse(entry.reasonCode);
     // An event that met an open Run starts none, so it has no Run to name.
     if (reason.success && (entry.runId || reason.data === 'overlap_coalesced')) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data,
@@ -88,7 +92,7 @@ function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run:
 }
 
 /** One concise outcome per disposition, read down a fixed column (lab events-history). */
-function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV1): string {
+export function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV1): string {
     switch (entry.disposition) {
         case 'source_unavailable':
             if (entry.reasonCode === 'concurrentRunLimitReached') return t('workflows.triggers.activity.history.runLimit', { retry: false });
@@ -503,7 +507,7 @@ function DispositionEventContent(props: Readonly<{
 
 /**
  * A failed arrival's recovery, through the Run's own owners: Edit step opens the Run's failed step, and
- * Retry opens Run again for the exact failed managed Run.
+ * Retry opens the failed Run’s reuse review.
  */
 function DispositionFailedRecovery(props: Readonly<{
     automationId: string;
@@ -517,8 +521,9 @@ function DispositionFailedRecovery(props: Readonly<{
     const reachability = useMachinePresenceSummary(props.accountLifetime.scope.serverId, run.machineId, props.accountLifetime,
         (left, right) => left.reachability === right.reachability).reachability;
     const canEdit = props.accountLifetime.isCurrent() && callerAccess.canEdit;
-    const canRunAgain = canStartWorkflowRunAgain({
+    const { canOpenReuse } = resolveWorkflowRunReuseAvailability({
         run, canEdit, hasAcceptedContext: acceptedContext != null, source: acceptedContext?.source, ...(testStep ? { testStep } : {}),
+        repeatExactly: acceptedContext?.repeatSettings?.repeatExactly,
         ...(reachability === 'unknown' ? {} : { machineReachable: reachability === 'reachable' }),
     });
     const editHref = !canEdit || !run.sourceArtifactId || props.serverId === null ? null : createWorkflowFailedStepEditRoute({
@@ -532,13 +537,13 @@ function DispositionFailedRecovery(props: Readonly<{
             router.push(createWorkflowRunAgainRoute(run.id, props.accountLifetime.scope.serverId) as never);
         }
     });
-    return editHref !== null || canRunAgain ? (
+    return editHref !== null || canOpenReuse ? (
         <View style={dispositionStyles.recovery}>
             {editHref !== null ? (
                 <ToolbarButton testID={`${props.testID}-edit-step`} label={t('workflows.triggers.activity.history.editStep')}
                     onPress={editStep} />
             ) : null}
-            {canRunAgain ? (
+            {canOpenReuse ? (
                 <ToolbarButton testID={`${props.testID}-retry`} label={t('workflows.triggers.activity.history.retry')}
                     onPress={reviewAgain} />
             ) : null}
@@ -639,6 +644,8 @@ type WorkflowTriggerRunHistoryProps = Readonly<{
     trigger?: OnceScheduleSource;
     /** The server's reason this recurring schedule waits, from the same trigger set read. */
     hold?: ScheduleHold;
+    /** What its host says of a schedule that rests until its limit's next month, with the way to go on. */
+    pause?: React.ReactNode;
 }>;
 
 /** Mounted only for the expanded trigger; the shared Run window owns reads and pagination. */
@@ -689,12 +696,32 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     }, [props.automationId]);
     React.useEffect(() => {
         if (!addressedEventLifetime?.isCurrent()) return;
-        const controller = new AbortController();
-        void readAddressedDefinition(addressedEventLifetime, controller.signal).catch(() => {
-            // The addressed History can still show its Runs if the definition cannot be read.
-        });
-        return () => controller.abort();
-    }, [addressedEventLifetime, readAddressedDefinition]);
+        let controller: AbortController | undefined;
+        const refresh = () => {
+            if (!addressedEventLifetime.isCurrent()) return;
+            controller?.abort();
+            controller = new AbortController();
+            void readAddressedDefinition(addressedEventLifetime, controller.signal).catch(() => {
+                // The addressed History can still show its Runs if the definition cannot be read.
+            });
+        };
+        const release = subscribeHomeAccountChange(event => {
+            if (event.changeKinds?.includes('automation') === false) return;
+            if (event.entityIds?.length && !event.entityIds.some(id =>
+                id === props.automationId || id === AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID)) return;
+            refresh();
+        }, { serverIds: [addressedEventLifetime.scope.serverId] });
+        const stop = () => {
+            release();
+            controller?.abort();
+        };
+        const retirement = addressedEventLifetime.onRetire(stop);
+        refresh();
+        return () => {
+            retirement.dispose();
+            stop();
+        };
+    }, [addressedEventLifetime, props.automationId, readAddressedDefinition]);
     // The one definition this History speaks about: its warning, its sample check and Catch up all read it.
     const automation = addressedLifetime
         ? (addressedDefinition && addressedDefinition.lifetime === addressedEventLifetime && addressedDefinition.definition.id === props.automationId
@@ -718,6 +745,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const observingMachineId = observation?.kind === 'checkpointedPull' || observation?.kind === 'socket'
         ? observation.watcher?.machineId
         : undefined;
+    const sourceMachineId = renewalMachineId ?? observingMachineId;
     const isMcpEvent = eventTrigger?.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
     const observingMachine = useMachinePresenceSummary(sourceHomeId,
         eventTrigger?.enabled && automation?.enabled ? observingMachineId : null, read.accountLifetime ?? props.accountLifetime);
@@ -795,16 +823,17 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
             tone="warning" reason={observationWarning} action={offersMcpSettings && mcpSource && otherMcpHomeId ? {
                 label: t('capabilities.notice.openMcp'),
                 onPress: () => { if (isCurrentRoute()) router.push(mcpServerRoute(mcpSource.serverId, { homeId: otherMcpHomeId }) as never); },
-            } : offersMcpSettings && mcpSettingsAvailable && mcpSource !== undefined ? {
+            } : offersMcpSettings && mcpSettingsAvailable && mcpSource !== undefined && (mcpSource !== null || !renewalMachineId) ? {
                 label: t('capabilities.notice.openMcp'),
                 onPress: () => { if (isCurrentRoute()) router.push((mcpSource ? mcpServerRoute(mcpSource.serverId) : MCP_COLLECTION_ROUTE) as never); },
-            } : observingMachineId && sourceHomeId ? {
+            } : sourceMachineId && sourceHomeId ? {
                 label: t('workflows.triggers.activity.history.openSourceMachine'),
                 onPress: () => {
                     if (isCurrentRoute()) router.push(machinePageHref({ door: 'rail',
-                        target: { machineId: observingMachineId, serverId: sourceHomeId } }) as never);
+                        target: { machineId: sourceMachineId, serverId: sourceHomeId } }) as never);
                 },
             } : undefined} /> : null}
+        {props.pause}
         {/* The hold says why in full: it wraps, and Open run moves beneath it when the row is narrow (R11 M8). */}
         {held ? <Item testID={`session-work-trigger-history:${props.automationId}-held`} title={held.text} mode="info"
             titleLines={0} accessoryLayout="adaptive"
@@ -954,7 +983,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                                 {excerpt.subject}
                                             </Text>
                                         ) : null}
-                                        {linkedRunId && folderArrival ? (
+                                        {open && linkedRunId && folderArrival ? (
                                             <DispositionEventContent automationId={entry.automationId} runId={linkedRunId}
                                                 accountLifetime={read.accountLifetime} folderArrival />
                                         ) : null}

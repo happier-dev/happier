@@ -139,13 +139,14 @@ it('opens, selects, reviews and reopens an undone workbook in the built hosted p
                                 inspectedSha256 = edition.sha256;
                                 return review ? { kind: 'review', state: 'prepared', change } : { kind: 'no_review' };
                             }
-                            expect(action).toEqual(OFFICE_ACTION_REFS.edit);
+                            expect(action).toEqual(OFFICE_ACTION_REFS.settle);
                             expect(input).toEqual({ changeId: change.changeId, operation: { kind: 'undo' } });
                             expect(edition.sha256).toBe(change.after.sha256);
                             edition = before;
                             review = false;
                             return { kind: 'undone', change };
                         }
+                        case 'deviceState': return { status: 'ready', value: null };
                         default: throw new Error(`Unexpected workbook host request: ${message.method}`);
                     }
                 });

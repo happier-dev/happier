@@ -8,6 +8,7 @@ import { DiscussionAttachmentUploadRequestV1Schema, DiscussionAttachmentUploadSe
 import { MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1 } from '../transfers/attachments/attachmentLimitsV1.js';
 import { AttachmentRelativePathV1Schema } from '../transfers/attachments/attachmentPathV1.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
 
 const blobId = '00000000-0000-4000-8000-000000000001';
 const file = { blobId, mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64) };
@@ -109,6 +110,15 @@ describe('Discussion attachment contracts', () => {
     expect(DiscussionAttachmentReadResponseV1Schema.parse(wire)).toEqual(wire);
     expect(DiscussionAttachmentReadResultV1Schema.safeParse(wire).success).toBe(false);
     expect(DiscussionAttachmentReadResultV1Schema.parse({ ...file, bytesBase64: 'AP8K' })).toEqual({ ...file, bytesBase64: 'AP8K' });
+  });
+
+  it('admits an agent upload only with the current signature of its computer', () => {
+    const accepts = (signatureBytes: number) => DiscussionAttachmentUploadRequestV1Schema.safeParse({ operation: 'post',
+      input: { ...post(), discussionId: 'discussion' }, attachments: [{ blobId, t: 'plain', storedSizeBytes: 3 }],
+      agent: { machineId: 'machine', installationId: 'installation', publication: { v: 1, sessionId: 'session' },
+        signature: Buffer.alloc(signatureBytes, 1).toString('base64url') } }).success;
+    expect(accepts(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES)).toBe(true);
+    expect(accepts(64)).toBe(false);
   });
 
   it('stages conversion only for its one qualified immutable blob identity', () => {

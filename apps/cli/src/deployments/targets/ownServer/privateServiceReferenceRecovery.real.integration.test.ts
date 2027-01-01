@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { connect, createServer } from 'node:net';
 import { join } from 'node:path';
 import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { expect, it, vi } from 'vitest';
 import { createDirectRouteGrantSigningInputV2, type DirectRouteGrantRequestV2 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -65,7 +66,7 @@ it.each(['cold replay', 'publisher restart', 'requester access loss'] as const)(
                 } });
             const publisherAccountId = 'owner';
             const accountId = scenario === 'requester access loss' ? 'team-requester' : publisherAccountId;
-            const signingKey = nacl.sign.keyPair();
+            const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
             const trustRoots = [{ keyId: 'test-home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }];
             const commitments: string[] = [];
             const mintGrant = async (request: DirectRouteGrantRequestV2) => {
@@ -75,7 +76,7 @@ it.each(['cold replay', 'publisher restart', 'requester access loss'] as const)(
                 const iat = Date.now();
                 const payload = { ...binding, grantId: randomUUID(), accountId, iat, exp: iat + ttlMs,
                     aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-                return { payload, signature: { keyId: 'test-home', alg: 'Ed25519', valueBase64Url: Buffer.from(nacl.sign.detached(
+                return { payload, signature: { keyId: 'test-home', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(signMlDsa65(
                     Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKey.secretKey)).toString('base64url') } };
             };
             const startEndpoint = async (name: string) => {

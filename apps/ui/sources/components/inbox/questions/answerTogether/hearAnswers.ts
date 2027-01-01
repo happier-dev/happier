@@ -1,19 +1,19 @@
+import { foldTextForMatching, hasUnspacedScript } from '@/utils/text/foldTextForMatching';
+
 type Heard = Readonly<{ words: readonly string[]; joined: string; squeezed: string }>;
 
 function read(text: string): Heard {
-    const words = text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    const words = foldTextForMatching(text).match(/[\p{L}\p{N}]+/gu) ?? [];
     return { words, joined: ` ${words.join(' ')} `, squeezed: words.join('') };
 }
 
-/** Written without spaces between words, so a choice is found inside the run of characters. */
-const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 /** Too short to mean one choice on its own ("no", "as"); a number always does. */
 const telling = (word: string) => /\p{N}/u.test(word) || word.length > 2;
 
 /** 2: the whole choice was said. Between 0.5 and 1: enough of what sets it apart. 0: not said. */
 function readMatch(said: Heard, option: Heard, elsewhere: ReadonlySet<string>): number {
-    if (option.words.some(telling) || UNSPACED.test(option.squeezed)) {
-        if (UNSPACED.test(option.squeezed) ? said.squeezed.includes(option.squeezed) : said.joined.includes(option.joined)) return 2;
+    if (option.words.some(telling) || hasUnspacedScript(option.squeezed)) {
+        if (hasUnspacedScript(option.squeezed) ? said.squeezed.includes(option.squeezed) : said.joined.includes(option.joined)) return 2;
     }
     const own = option.words.filter(word => telling(word) && !elsewhere.has(word));
     const hits = own.filter(word => said.words.includes(word)).length;

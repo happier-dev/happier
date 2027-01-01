@@ -4,13 +4,13 @@ import { readActionRequestIdFromPendingLocalId } from '@happier-dev/protocol/ses
 import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
-import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV1 } from '@happier-dev/protocol';
+import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV1, SessionTurnHelpersOutV1 } from '@happier-dev/protocol';
 import { SessionTurnPublicationRejectedError, type RuntimeSessionTurnMutationV1 } from './sessionTurnPublication.js';
 import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations.js';
 import {
     readTestRunCallEvidence, readToolCallPullRequestEvidence,
     resolvePullRequestCallResult, resolveTestRunCallResults,
-    projectPullRequestFacts, type PullRequestObservation,
+    projectPullRequestFacts, testInvocationCovers, type PullRequestObservation,
 } from './turnToolFacts.js';
 
 export type SessionTurnLifecycleMutationPort = Readonly<{
@@ -44,6 +44,7 @@ export type SessionTurnLifecycleParams = Readonly<{
     readStartingInput?: (turnId: string) => Readonly<{ inputId: string; turnId: string }> | null;
     /** The native owner's current admitted source, including accepted steers and continuations. */
     readCurrentTurnInput?: () => Readonly<{ inputId: string; turnId: string }> | null;
+    readHelpersOut?: (input: Readonly<{ turnId: string; event: 'complete' | 'fail' | 'cancel' }>) => SessionTurnHelpersOutV1 | undefined;
     onTurnFactsChanged?: (input: Readonly<{
         turnId: string;
         facts: SessionTurnFactsV1 | null;
@@ -55,7 +56,7 @@ export type SessionTurnLifecycleParams = Readonly<{
         nativeSignInRefused?: true;
         accepted: (issue: SessionRuntimeIssueV1) => void | Promise<void>;
         rejected: () => void;
-    }>;
+    }> | undefined;
     onAcceptedTurnFailure?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, issue: SessionRuntimeIssueV1) => Promise<void>;
     onTurnAdmissionRejected?: (input: Readonly<{ turnId: string; error: SessionTurnPublicationRejectedError }>) => void;
     onAcceptedTurnLifecycle?: (input: Readonly<{
@@ -129,6 +130,14 @@ function buildMutationBase(params: Readonly<{
 }
 
 export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): SessionTurnLifecycle {
+    const readHelpersOut = (turnId: string, event: 'complete' | 'fail' | 'cancel'): Readonly<{ helpersOut?: SessionTurnHelpersOutV1 }> => {
+        try {
+            const helpersOut = params.readHelpersOut?.({ turnId, event });
+            return helpersOut === undefined ? {} : { helpersOut };
+        } catch {
+            return {};
+        }
+    };
     /** Kept across turns: an Agent need not report its context again in a short turn. */
     let contextUsagePercent: number | undefined;
     const pullRequestObservations: PullRequestObservation[] = [];
@@ -136,13 +145,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     const pendingPullRequestCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallPullRequestEvidence>>>();
     const failedTestCommands = new Set<string>();
     const pendingTestRunCalls = new Map<string, NonNullable<ReturnType<typeof readTestRunCallEvidence>>>();
-    const readCoveredTestFailures = (invocationKey: string) => {
-        const goPackagePrefix = invocationKey.endsWith('\u0000go test ./...') ? invocationKey.slice(0, -3) : undefined;
-        return [...failedTestCommands].filter(key =>
-            key === invocationKey || key.startsWith(`${invocationKey} `)
-            || (goPackagePrefix !== undefined && key.startsWith(goPackagePrefix)
-                && /^[\w-]+(?:\/[\w-]+)*(?: |$)/.test(key.slice(goPackagePrefix.length))));
-    };
+    const readCoveredTestFailures = (invocationKey: string) =>
+        [...failedTestCommands].filter(key => testInvocationCovers(invocationKey, key));
     const readAutomationLifecycleFacts = (turnEnded: boolean) => {
         const metadata = params.session.getMetadataSnapshot?.();
         const facts = {
@@ -585,6 +589,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         turnId: event.turnId,
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                         ...(toolsRan === undefined ? {} : { transcriptAnchors: { toolsRan } }),
+                        ...readHelpersOut(event.turnId, 'complete'),
                     } satisfies RuntimeSessionTurnMutationV1,
                     { event: 'assistant_message_end', turnId: event.turnId, terminalStatus: 'completed',
                         ...(providerAnswered ? { providerAnswered } : {}) },
@@ -607,6 +612,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         turnId: event.turnId,
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                         issue: params.classifyTurnFailure(event),
+                        ...readHelpersOut(event.turnId, 'fail'),
                     } satisfies RuntimeSessionTurnMutationV1,
                     { event: 'assistant_message_end', turnId: event.turnId, terminalStatus: 'failed' },
                     event,
@@ -629,6 +635,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         turnId: event.turnId,
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                         reason: event.cause,
+                        ...readHelpersOut(event.turnId, 'cancel'),
                     } satisfies RuntimeSessionTurnMutationV1,
                     { event: 'turn_cancelled', turnId: event.turnId },
                 );

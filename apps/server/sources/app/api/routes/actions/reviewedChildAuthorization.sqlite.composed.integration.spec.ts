@@ -1,15 +1,27 @@
-import { installationRecipientFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { createHash } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
 import nacl from 'tweetnacl';
 import { Server } from 'socket.io';
 import axios from 'axios';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
-    DeploymentDomainMutationResultV1Schema, DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1,
-    DeploymentTargetLinkInputV1Schema, DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentGetInputV1Schema,
-    DeploymentTransitionInputV1Schema, DeploymentBindingsSetResultV1Schema,
-    computeDeploymentTransitionRequestDigestV1, signMachineInstallationProof } from '@happier-dev/protocol';
+import {
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  encodePlainArtifactStoredContent,
+  DeploymentDomainMutationResultV1Schema,
+  DeploymentChildRpcV1Schema,
+  projectDeploymentChildRoutingV1,
+  DeploymentTargetLinkInputV1Schema,
+  DeploymentEnvironmentCreateInputV1Schema,
+  DeploymentEnvironmentGetInputV1Schema,
+  DeploymentTransitionInputV1Schema,
+  DeploymentBindingsSetResultV1Schema,
+  computeDeploymentTransitionRequestDigestV1,
+} from '@happier-dev/protocol';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createActionExecutor, readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -77,8 +89,7 @@ import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarnes
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import {
-    decodeReviewedActionChildHttpProofV1,
-    signExternalActionMachineRpcRequestV1,
+  decodeReviewedActionChildHttpProofV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentBackupConfigureNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -374,7 +385,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                 });
             }` } }] });
         const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.publicKey).toString('base64url'),
+            createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.secretKey.slice(32)).toString('base64url'),
             privateKey: Buffer.from(f.keyPair.secretKey).toString('base64url') });
         try {
             expect(runtime.registry.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
@@ -484,7 +495,7 @@ describe('public roots through real reviewed-child packet producers', () => {
         const f = await deploymentFixture();
         const restoreHttp = installAxiosFastifyAdapter({ app: f.resourceApp, origin: f.origin });
         const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.publicKey).toString('base64url'),
+            createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.secretKey.slice(32)).toString('base64url'),
             privateKey: Buffer.from(f.keyPair.secretKey).toString('base64url') });
         try {
             const document = JSON.stringify({ services: { nginx: { image: 'nginx:alpine' } } });
@@ -1276,7 +1287,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                 source: { kind: 'repository', snapshotId: 'pre-migration' } }));
             const restoreHttp = installAxiosFastifyAdapter({ app: f.resourceApp, origin: f.origin });
             const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-                createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.publicKey).toString('base64url'),
+                createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.secretKey.slice(32)).toString('base64url'),
                 privateKey: Buffer.from(f.keyPair.secretKey).toString('base64url') });
             try {
                 const read = (deploymentId = receipt.id) => readEnvironmentSecretLaunchAdmissionForHost({
@@ -1482,7 +1493,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                 const root = await f.withAccountProjection(await f.root(actionId, input));
                 const restoreHttp = installAxiosFastifyAdapter({ app: f.resourceApp, origin: f.origin });
                 const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-                    createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.publicKey).toString('base64url'),
+                    createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.secretKey.slice(32)).toString('base64url'),
                     privateKey: Buffer.from(f.keyPair.secretKey).toString('base64url') });
                 try {
                     const read = (environmentId = f.environment.id) => readEnvironmentSecretBindingPreparationForHost({
@@ -2019,7 +2030,7 @@ describe('public roots through real reviewed-child packet producers', () => {
             };
             const restoreHttp = installAxiosFastifyAdapter({ app: f.resourceApp, origin: f.origin });
             const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-                createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.publicKey).toString('base64url'),
+                createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.secretKey.slice(32)).toString('base64url'),
                 privateKey: Buffer.from(f.keyPair.secretKey).toString('base64url') });
             try {
                 const prepared = await f.prepareChild({ actionId: 'deployments.backups.configure', input,
@@ -2178,7 +2189,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                     target: { service: 'web', containerPort: 80 }, healthCheck: { path: '/', expectStatus: 200 } } };
             const restoreHttp = installAxiosFastifyAdapter({ app: f.resourceApp, origin: f.origin });
             const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-                createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.publicKey).toString('base64url'),
+                createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.secretKey.slice(32)).toString('base64url'),
                 privateKey: Buffer.from(f.keyPair.secretKey).toString('base64url') });
             try {
                 const domainResult = await preparedPreviewChild(f, root, input,
@@ -2257,10 +2268,10 @@ describe('public roots through real reviewed-child packet producers', () => {
     it('confines a Backup receiver’s reviewed Setup Apply to its own Home Run storage', async () => {
         const f = await deploymentFixture();
         try {
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             await db.machine.update({ where: { id: f.machine.id }, data: { active: true } });
             const receiver = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.account.id,
-                installationId: crypto.randomUUID(), installationPublicKey: keys.publicKey, active: true,
+                installationId: crypto.randomUUID(), installationMlDsa65PublicKey: keys.publicKey, active: true,
                 metadata: f.machine.metadata, metadataVersion: 1,
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
             const rootInput = { serverId: f.serverId, environmentId: f.environment.id,
@@ -2393,7 +2404,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                         accountId: f.account.id, requestId: root.binding.requestId, reviewedChild: child });
                     const restoreHttp = installAxiosFastifyAdapter({ app: f.resourceApp, origin: f.origin });
                     const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-                        createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.publicKey).toString('base64url'),
+                        createdAt: 1, installationId: f.machine.installationId!, publicKey: Buffer.from(f.keyPair.secretKey.slice(32)).toString('base64url'),
                         privateKey: Buffer.from(f.keyPair.secretKey).toString('base64url') });
                     try {
                         const read = async (selectedRunId: string) => {

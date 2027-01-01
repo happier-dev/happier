@@ -26,6 +26,30 @@ async function importInFreshProcess(relativeEntryPath: string, afterImport = '',
 }
 
 describe('protocol ESM import safety', () => {
+  it('initializes the owner compatibility view after loading External Session operations first', async () => {
+    const metadataUrl = pathToFileURL(path.join(__dirname, 'sessions/metadata/sessionMetadataSchemasV1.ts')).href;
+    await importInFreshProcess('sessions/external/operationV1.ts', `
+      const { strict: assert } = await import('node:assert');
+      const { projectSessionOwnerCompatibilityViewV1 } = await import(${JSON.stringify(metadataUrl)});
+      const view = projectSessionOwnerCompatibilityViewV1({
+        sharedMetadata: { v: 1 },
+        ownerMetadata: { v: 1, runtime: { lifecycleState: 'active' } },
+      });
+      assert.equal(view.lifecycleState, 'active');
+    `, true);
+  }, MODULE_IMPORT_TIMEOUT_MS + 5_000);
+
+  it('reads terminal source turns with Follow frontier loaded first', async () => {
+    const occurrenceUrl = pathToFileURL(path.join(__dirname, 'sessions/follow/sessionFollowSourceOccurrenceV1.ts')).href;
+    await importInFreshProcess('sessions/follow/sessionFollowFrontierV1.ts', `
+      const { strict: assert } = await import('node:assert');
+      const { SessionFollowSourceTurnV1Schema: schema } = await import(${JSON.stringify(occurrenceUrl)});
+      const terminal = { id: 'turn-1', status: 'completed' };
+      assert.deepEqual(schema.parse(terminal), terminal);
+      assert.equal(schema.safeParse({ ...terminal, status: 'waiting' }).success, false);
+    `, true);
+  }, MODULE_IMPORT_TIMEOUT_MS + 5_000);
+
   it('loads Workflow trigger Actions first under the native source runtime', async () => {
     await importInFreshProcess('workflows/triggers/workflowTriggerActionsV1.ts', '', true);
   }, MODULE_IMPORT_TIMEOUT_MS + 5_000);

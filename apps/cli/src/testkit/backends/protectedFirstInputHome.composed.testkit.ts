@@ -1,4 +1,5 @@
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
@@ -17,12 +18,14 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { io } from 'socket.io-client';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
+import { buildExistingSessionAttachContext } from '@/daemon/sessionEncryption/resolveExistingSessionAttachContext';
+import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { buildHostCallerSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
@@ -125,9 +128,12 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             executionRunPending?: boolean;
             hostReturnedAnswers?: boolean;
             transformSessionInputBeforeCommit?: import('@/api/session/sessionClient').ApiSessionClientOptions['transformSessionInputBeforeCommit'];
+            dropSocketRequest?: (event: string) => boolean;
+            beforeSocketRequest?: (event: string, request: unknown) => void | Promise<void>;
             deliverSocketReply?: (packet: SessionSocketReply) => unknown | Promise<unknown>;
             sealedStart?: true | 'terminal';
             encrypted?: boolean;
+            advertiseHomeIdentity?: boolean;
             loopbackHomeUrl?: string;
             metadata?: Partial<Metadata>;
             detailRateLimit?: Readonly<{ max: number; window: string }>;
@@ -271,14 +277,12 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                             pairedMachine.installationId = installation.installationId;
                             // As the daemon registers it: its own X-Wing key, signed by its installation key.
                             const { installationXWing } = await readOwnInstallationRecipient(installation);
-                            const signature = signMachineInstallationXWingKeyV1({ installationId: installation.installationId,
-                                installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') }, decodeBase64(installation.privateKey, 'base64url'));
                             await db.machine.update({ where: { id: machineId }, data: { installationId: installation.installationId,
-                                installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: Uint8Array.from(installationXWing.publicKey),
-                                installationXWingKeySignature: Uint8Array.from(decodeBase64(signature, 'base64url')),
+                                installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), installationMlDsa65PublicKey: decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url'), installationXWingPublicKey: Uint8Array.from(installationXWing.publicKey),
                                 ...(machineCodec ? { metadata: machineCodec.encodeStored(MachinePublishedMetadataV1Schema.parse({
                                     host: 'cloud-start-fixture', platform: process.platform, happyCliVersion: '0.3.0',
-                                    homeDir: '/fixture', happyHomeDir: '/fixture/.happier', installationPublicKey: installation.publicKey,
+                                    homeDir: '/fixture', happyHomeDir: '/fixture/.happier', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url')),
+                                    installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationXWing.publicKey),
                                 })) } : {}),
                             } });
                             // Socket.IO authentication is the transport boundary. Home still
@@ -441,6 +445,8 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                         if (event === 'ping' && typeof args[0] === 'function') args[0]();
                         else if (publisher.handlers.has(event)) void getSocketHandler(publisher, event)(...args);
                     }, emitWithAck: async (event, request) => {
+                    if (options.dropSocketRequest?.(event)) throw new Error('Socket request lost before reaching Home');
+                    if (options.beforeSocketRequest) await options.beforeSocketRequest(event, request);
                     if (!publisher.handlers.has(event)) return resolveApiSessionSocketDefaultAck(event, request);
                     let response: unknown;
                     await getSocketHandler(publisher, event)(request, (value: unknown) => { response = value; });
@@ -478,13 +484,13 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             if (encryption) registerSessionListingRoutes(pendingApp);
             await pendingApp.ready();
             const isRunPendingPath = (path: string) => path.startsWith(`/v2/sessions/${sessionId}/execution-runs/`) && path.endsWith('/pending');
-            const priorPatch = vi.isMockFunction(axios.patch) ? axios.patch.getMockImplementation()! : axios.patch;
+            const priorPatch = vi.isMockFunction(axios.patch) ? vi.mocked(axios.patch).getMockImplementation()! : axios.patch;
             const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, payload, ...args) => {
                 const pathname = new URL(String(url)).pathname;
                 if (pathname === `/v2/sessions/${sessionId}`) {
                     const response = await injectJson(pendingApp, { method: 'PATCH', url: pathname,
                         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders }, payload });
-                    if (response.statusCode !== 200) throw Object.assign(new Error(`Session PATCH failed: ${response.statusCode} ${response.body}`), {
+                    if (response.statusCode !== 200 && !args[0]?.validateStatus?.(response.statusCode)) throw Object.assign(new Error(`Session PATCH failed: ${response.statusCode} ${response.body}`), {
                         isAxiosError: true, response: { status: response.statusCode, data: response.json() },
                     });
                     return { status: response.statusCode, data: response.json() };
@@ -563,8 +569,10 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     return { status: response.statusCode, data: response.json() };
                 }
                 if (pathname.startsWith('/v1/account/encryption') || pathname === `/v1/sessions/${sessionId}/messages` || pathname.startsWith(`/v2/sessions/${sessionId}/messages/`)) {
-                    const response = await pendingApp.inject({ method: 'GET', url: pathname,
-                        headers: authHeaders });
+                    const sidechain = pathname === `/v1/sessions/${sessionId}/messages`
+                        && new URLSearchParams(search).get('scope') === 'sidechain';
+                    const response = await pendingApp.inject({ method: 'GET', url: sidechain ? pathname + search : pathname,
+                        headers: sidechain ? { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders } : authHeaders });
                     if (response.statusCode !== 200) throw Object.assign(new Error(`Transcript HTTP ${pathname} failed: ${response.statusCode}`), {
                         isAxiosError: true, response: { status: response.statusCode, data: response.json() },
                     });
@@ -579,10 +587,13 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 if (!priorGet) throw new Error(`Unexpected Pending GET ${pathname}`);
                 return await priorGet(url, ...args);
             });
+            const advertisedHomeId = options.advertiseHomeIdentity
+                ? await getOrCreateServerIdentityId()
+                : artifactPublication ? terminalBinding?.homeId : undefined;
             vi.stubGlobal('fetch', async () => Response.json(FeaturesResponseSchema.parse({
                 features: { sharing: { pendingQueueV2: { enabled: true } },
                     ...(artifactPublication ? { sessions: { enabled: true } } : {}) }, capabilities: {
-                    ...(artifactPublication && terminalBinding ? { serverIdentity: { serverIdentityId: terminalBinding.homeId } } : {}),
+                    ...(advertisedHomeId ? { serverIdentity: { serverIdentityId: advertisedHomeId } } : {}),
                     session: { pendingInput: { protocolVersion: 5 }, runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } },
                 },
             })));
@@ -608,10 +619,22 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     enqueueSessionPendingByMachineOnSocket({ socket: machineSocket, machineId,
                         readInstallation: () => null, request, ...(options ? { options } : {}) });
             })() : undefined;
-            async function connectClient(transportSocket: typeof socket) {
+            async function connectClient(transportSocket: typeof socket, readPendingRunTargets = false) {
                 const row = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+                let pendingExecutionRunIds: readonly string[] | undefined;
+                if (readPendingRunTargets) {
+                    const rawSession = await fetchSessionById({ token, sessionId, reason: 'manual-recovery' });
+                    if (!rawSession || birthSession?.encryptionMode !== 'e2ee') throw new Error('Expected an encrypted Session for attach');
+                    const attach = await buildExistingSessionAttachContext({
+                        rawSession, credentials: null, restrictedRuntimeAdmission: true,
+                        sessionCrypto: { encryptionKey: birthSession.encryptionKey, encryptionVariant: birthSession.encryptionVariant },
+                    });
+                    if (!attach.ok) throw new Error(`Session attach refused: ${attach.reason}`);
+                    pendingExecutionRunIds = attach.attachPayload.snapshot?.pendingExecutionRunIds;
+                }
                 const client = new ApiSessionClient(token, { ...(birthSession ?? createPlainSessionFixture({ id: sessionId, metadata })),
-                    pendingCount: row.pendingCount, pendingBlockedCount: row.pendingBlockedCount, pendingVersion: row.pendingVersion }, {
+                    pendingCount: row.pendingCount, pendingBlockedCount: row.pendingBlockedCount, pendingVersion: row.pendingVersion,
+                    ...(pendingExecutionRunIds ? { pendingExecutionRunIds } : {}) }, {
                     localMachineId: machineId, durableMutationDeliveryInitiallyActive: false,
                     transformSessionInputBeforeCommit: options.transformSessionInputBeforeCommit,
                     metadataAuthority: { kind: 'owner', credentials: machineCredentials },
@@ -640,14 +663,18 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 expect(response.statusCode, response.body).toBe(200);
             }
             return { get client() { return client; }, accountId: account.id, sessionId, machineId, localId, token, credentials: machineCredentials, metadata, packets,
+                deliverSessionUpdate(update: ReturnType<typeof buildPendingChangedUpdate>) {
+                    socket.trigger('update', update);
+                },
                 materializeWithoutLocalDelivery() {
                     return materializeNextPendingQueueV2Message({ token, sessionId,
                         socket: socket as unknown as Parameters<typeof materializeNextPendingQueueV2Message>[0]['socket'],
                         deliveryStateOptIn: true, deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
                 },
-                async restartPublisher({ retireBeforeDispatch, lostConnection, beforeReplacement }: {
+                async restartPublisher({ retireBeforeDispatch, lostConnection, readPendingRunTargets, beforeReplacement }: {
                     retireBeforeDispatch: boolean;
                     lostConnection?: boolean;
+                    readPendingRunTargets?: boolean;
                     beforeReplacement?: () => Promise<void>;
                 }) {
                     const priorClient = client;
@@ -656,7 +683,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     if (retireBeforeDispatch) await priorClient.close();
                     await beforeReplacement?.();
                     socket = connectSocket(await registerPublisher(sessionId));
-                    client = await connectClient(socket);
+                    client = await connectClient(socket, readPendingRunTargets);
                     if (!retireBeforeDispatch) await priorClient.close();
                 },
                 async requestCloudObservationWithoutRunner() {
@@ -702,9 +729,10 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     await enqueue();
                     await publishPendingChanged();
                 },
-                async enqueueOwnerInput(inputText: string, narrower?: 'read-only', messageMeta?: Record<string, unknown>, requestedAction?: PendingRequestedActionV1) {
-                    const inputId = randomUUID();
-                    await enqueue(inputId, inputText, { narrower, messageMeta, requestedAction });
+                async enqueueOwnerInput(inputText: string, narrower?: 'read-only', messageMeta?: Record<string, unknown>,
+                    requestedAction?: PendingRequestedActionV1, run?: { runId: string; localId: string }) {
+                    const inputId = run?.localId ?? randomUUID();
+                    await enqueue(inputId, inputText, { narrower, messageMeta, requestedAction, runId: run?.runId });
                     await publishPendingChanged();
                     return inputId;
                 },
@@ -724,9 +752,9 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     await publishPendingChanged();
                     return row.inputAdmissionReceipt;
                 },
-                async enqueueOwnerAutomationInput(inputText: string) {
+                async enqueueOwnerAutomationInput(inputText: string, run?: { runId: string; messageMeta: Record<string, unknown> }) {
                     const inputId = randomUUID();
-                    await enqueue(inputId, inputText, { automation: true });
+                    await enqueue(inputId, inputText, { automation: true, runId: run?.runId, messageMeta: run?.messageMeta });
                     await publishPendingChanged();
                     return inputId;
                 },

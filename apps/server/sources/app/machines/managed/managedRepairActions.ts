@@ -3,13 +3,15 @@ import { MACHINE_REPAIR_ACTION_IDS_V1, type MachineRepairActionIdV1 } from '@hap
 
 import { admitManagedRepairReboot, beginManagedServiceRestart, eraseManagedRepairReturnInTx, readManagedRepairReturn,
     recordManagedRepairRebootOutcome, recordManagedServiceRestartOutcome } from '@/app/machines/machineAutomaticRestart';
-import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
+import { clearBrokerRepairPermissionInTx } from '@/app/machines/machineMaintenancePolicy';
+import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from '@/app/changes/markAccountChanged';
 import { lockMachinePublicationInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
+import { readManagedRepairCapacityFailureInTx } from '@/app/plans/accountPlanEntitlement';
 import { refreshManagedRepairHomeMonitorInTx } from '@/app/workers/homeMonitorPlacement';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 
 import { isHomeProvidedMachine } from './managedMachineProjection';
-import { BROKER_REPAIR_CUSTODY, readPersonalBrokerRepairEnrolmentInTx, managedRepairHasPrivateBroker, readManagedRepairCredentialsForMachines, runAdmittedManagedRepairSsh,
+import { BROKER_REPAIR_CUSTODY, isManagedRepairTrustFailure, readPersonalBrokerRepairEnrolmentInTx, managedRepairHasPrivateBroker, readManagedRepairCredentialsForMachines, runAdmittedManagedRepairSsh,
     type RepairOwner } from './managedRepairCustody';
 
 const ids = MACHINE_REPAIR_ACTION_IDS_V1;
@@ -46,22 +48,33 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
             machineId: input.machineId, installationId: source.installationId, setupId: repair.setupId,
         } });
         if (erased.count === 0) return refuse('setup_stale');
+        if (repair.sealedKey === BROKER_REPAIR_CUSTODY) {
+            await clearBrokerRepairPermissionInTx(tx, input.machineId);
+            await markAccountChanged(tx, { accountId: source.accountId, kind: 'machine', entityId: input.machineId });
+        }
         await eraseManagedRepairReturnInTx(tx, source);
         await refreshManagedRepairHomeMonitorInTx(tx, { ...source, enabled: false, now: new Date() });
         return disabled;
     }, { isolationLevel: 'Serializable', signal: input.signal });
 
-    const privateBroker = managedRepairHasPrivateBroker();
     const admitted = await inReadSnapshot(async tx => {
         const target = await readTargetInTx(tx, input);
         if (!target.ok) return target;
-        if (!privateBroker) return succeed({ ...target.value, broker: undefined });
         const { source, repair, managed } = target.value;
+        if (!managedRepairHasPrivateBroker(repair)) {
+            if (actionId === ids.get) {
+                const failure = await readManagedRepairCapacityFailureInTx(tx, source.accountId, new Date());
+                if (failure) return refuse(failure);
+            }
+            return succeed({ ...target.value, broker: undefined });
+        }
         if (managed?.controllerMachineId === null && isHomeProvidedMachine(managed)) return refuse(BROKER_SSH_CUSTODY_UNVERIFIED);
         if (input.actorAccountId !== source.accountId) return refuse('machine_access_denied');
         if (actionId !== ids.get) return refuse('broker_unavailable');
         const installationId = await readPersonalBrokerRepairEnrolmentInTx(tx, source);
         if (!installationId) return refuse('management_off');
+        const failure = await readManagedRepairCapacityFailureInTx(tx, source.accountId, new Date());
+        if (failure) return refuse(failure);
         const brokerTarget = repair?.sealedKey === BROKER_REPAIR_CUSTODY && repair.hostKey
             ? { address: repair.address, port: repair.port, hostKey: repair.hostKey, publicKey: repair.repairPublicKey } : undefined;
         return succeed({ ...target.value, broker: { installationId, ...(brokerTarget ? { target: brokerTarget } : {}) } });
@@ -69,11 +82,13 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
     if (!admitted.ok) return admitted;
     const { source, repair, broker } = admitted.value;
     if (broker) {
-        return succeed({ state: broker.target ? 'ready' as const : 'off' as const, broker });
+        const trustFailure = repair?.trustFailure;
+        return succeed({ state: broker.target && isManagedRepairTrustFailure(trustFailure) ? trustFailure
+            : broker.target ? 'ready' as const : 'off' as const, broker });
     }
     if (actionId === ids.get) {
         if (!repair) return succeed({ state: 'off' as const });
-        if (repair.trustFailure === 'host_key_changed' || repair.trustFailure === 'authentication_failed') {
+        if (isManagedRepairTrustFailure(repair.trustFailure)) {
             return succeed({ state: repair.trustFailure });
         }
         if (!repair.hostKey) return succeed({ state: 'pending' as const });
@@ -84,7 +99,7 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
             ...(receipt.repair.restartOutcome === 'service_failed' ? { serviceFailureConfirmed: true as const } : {}) });
     }
     if (!repair) return refuse('repair_off');
-    if (repair.trustFailure === 'host_key_changed' || repair.trustFailure === 'authentication_failed') {
+    if (isManagedRepairTrustFailure(repair.trustFailure)) {
         return refuse(repair.trustFailure);
     }
     if (!repair.hostKey) return refuse('repair_unavailable');

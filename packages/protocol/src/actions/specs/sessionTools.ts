@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -34,10 +35,10 @@ export const SessionToolsCallInputV1Schema = lazyZodSchema(() => z.strictObject(
   ...SessionToolsDescribeInputV1Schema.shape,
   args: z.optional(z.record(z.string(), StrictJsonValueSchema)),
 }));
-export const SessionToolsCallOutputV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const SessionToolsCallOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), result: StrictJsonValueSchema }),
   z.strictObject({ ok: z.literal(false), errorCode: identity, refusalCause: z.optional(ActionFailureCauseV1Schema), signInMessage: z.optional(identity) }),
-]));
+])));
 
 const common = {
   requiredAuthority: 'account_automation', executionPlacement: 'session', placements: [],

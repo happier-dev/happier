@@ -12,12 +12,12 @@ export const DATE_LEAF_WIDTH_PX = 40;
 const WHOLE_MONTH_MAX_LENGTH = 5;
 
 /** One day as a leaf of a wall calendar: when a repeated date is, or a calendar while its day is unknown. The words beside it say the date, so it stays silent.
- * In a list of schedules (`inRow`) it weighs what the names beside it do. */
-export const DateLeaf = React.memo(function DateLeaf(props: Readonly<{ atMs: number | null; timeZone?: string; quiet?: boolean; inRow?: boolean }>) {
+ * In a list of schedules (`inRow`) it weighs what the names beside it do. One that is still to come (`coming`) is a dashed leaf. */
+export const DateLeaf = React.memo(function DateLeaf(props: Readonly<{ atMs: number | null; timeZone?: string; quiet?: boolean; inRow?: boolean; coming?: boolean }>) {
     const { theme } = useUnistyles();
     const write = (at: number, options: Intl.DateTimeFormatOptions) => formatWithCachedDateTimeFormatter(at, undefined, { ...options, timeZone: props.timeZone });
     const month = props.atMs === null ? '' : write(props.atMs, { month: 'long' });
-    return <View style={[styles.leaf, props.quiet ? styles.quiet : null]} aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
+    return <View style={[styles.leaf, props.quiet ? styles.quiet : null, props.coming ? styles.coming : null]} aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
         {props.atMs === null ? <Icon name="calendar" size={18} color={theme.colors.text.secondary} /> : <>
             <Text variant="micro" numberOfLines={1} style={styles.month}>{month.length <= WHOLE_MONTH_MAX_LENGTH ? month
                 : write(props.atMs, { month: 'short' }).replace(/\.$/u, '')}</Text>
@@ -32,6 +32,7 @@ const styles = StyleSheet.create(theme => ({
         borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base,
     },
     quiet: { opacity: 0.72 },
+    coming: { borderStyle: 'dashed', borderColor: theme.colors.border.strong },
     month: { alignSelf: 'stretch', textAlign: 'center', fontSize: 10, lineHeight: 15, color: theme.colors.text.secondary, backgroundColor: theme.colors.surface.inset },
     day: { flex: 1, fontSize: 18, lineHeight: 26, fontVariant: ['tabular-nums'] },
 }));

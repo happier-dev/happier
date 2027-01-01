@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/analytics/attribution';
 import { PAGE_EVENT_MISSING_ANALYTICS_NAME_V1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { readPostSiteVisits } from '../../../social/src/posting.js';
 import { scheduledPosts } from '../../../social/src/postRecords.js';
@@ -139,6 +140,80 @@ function storeContract(open: () => Promise<StoreFixture>) {
         });
     });
 
+    it('reads the displayed flag cohorts in the requested revision range and carries gaps', async () => {
+        const { store } = fixture;
+        const signal = (id: string, version: string, visitorId: string, at: number,
+            outcome?: 'assigned' | 'shown' | 'couldnt_show', revision = 4, name = '$version', key = 'checkout') => ({
+            id, name, at, versionContext: [{ kind: 'flag' as const, key, revision, version, visitorId, outcome }],
+        });
+        await store.ingest(partition, [
+            signal('bad-show', 'bad', 'bad-visitor', start + 1, 'shown'),
+            signal('bad-repeat', 'bad', 'bad-visitor', start + 2, 'shown', 5),
+            ...Array.from({ length: 9 }, (_, i) => [
+                signal(`good-show-${i}`, 'good', `visitor-${i}`, start + 1, 'shown'),
+                signal(`good-buy-${i}`, 'good', `visitor-${i}`, start + 3, undefined, 4, 'buy'),
+            ]).flat(),
+            signal('unshown-answer', 'bad', 'unshown', start + 1, 'assigned'),
+            signal('unshown-buy', 'bad', 'unshown', start + 3, undefined, 4, 'buy'),
+            signal('old-show', 'bad', 'old', start + 1, 'shown', 3),
+            signal('old-buy', 'bad', 'bad-visitor', start + 3, undefined, 3, 'buy'),
+            signal('other-flag', 'bad', 'wrong-flag', start + 1, 'shown', 4, '$version', 'upsell'),
+            signal('before-show', 'bad', 'bad-visitor', start, undefined, 4, 'buy'),
+            signal('after-window', 'bad', 'bad-visitor', now, undefined, 5, 'buy'),
+            signal('failed', 'bad', 'failed', start + 1, 'couldnt_show'),
+            signal('failed-buy', 'bad', 'failed', start + 3, undefined, 4, 'buy'),
+        ]);
+        const scope = { key: 'checkout', firstRevision: 4, lastRevision: 5 };
+        const gap = { reason: 'collector-away' as const, since: start + 10 };
+        const result = await store.queryVersionComparison({
+            partition, flag: scope, readAt: now, enrollmentStartsAt: start, enrollmentEndsAt: now, evidenceEndsAt: now,
+            versions: [{ version: 'good' }, { version: 'bad' }],
+            goal: { id: 'buy', kind: 'rate', direction: 'higher', unit: 'share', step: { event: 'buy' }, windowMs: minute },
+            furtherGoals: [], limits: [], gaps: [gap],
+        });
+        expect(result).toMatchObject({
+            flag: scope, gaps: [gap],
+            versions: [{ version: 'good', displayed: 9, couldntShow: 0 }, { version: 'bad', displayed: 1, couldntShow: 1 }],
+            goals: [{ versions: [{ version: 'good', n: 9, value: 1 }, { version: 'bad', n: 1, value: 0 }] }],
+        });
+    });
+
+    it.each([
+        { total: 14, errors: 5, judgment: 'worse' },
+        { total: 3, errors: 0, judgment: 'uncertain' },
+    ])('judges a rollout guard for $errors of $total visitors without whole-site errors', async ({ total, errors, judgment }) => {
+        const { store } = fixture;
+        const visits = (version: string, count: number, failed: number): AnalyticsEventV1[] =>
+            Array.from({ length: count }, (_, index) => {
+                const visitorId = version + index;
+                const context = { kind: 'flag' as const, key: 'checkout', revision: 4, version, visitorId };
+                const shown = { id: visitorId, name: '$version', at: start + 1,
+                    versionContext: [{ ...context, outcome: 'shown' as const }] };
+                const error = { id: visitorId + '-error', name: 'failed', at: start + 2, versionContext: [context] };
+                return index < failed ? [shown, error] : [shown];
+            }).flat();
+        await store.ingest(partition, [...visits('old', 1310, 6), ...visits('new', total, errors)]);
+        const input = {
+            partition, flag: { key: 'checkout', firstRevision: 4, lastRevision: 4 },
+            readAt: now, enrollmentStartsAt: start, enrollmentEndsAt: now, evidenceEndsAt: now,
+            versions: [{ version: 'old' }, { version: 'new' }], furtherGoals: [],
+            gaps: [{ reason: 'rollback' as const, since: start + 10 }],
+        };
+        const before = fixture.queryCount();
+        const reading = await store.queryVersionComparison({ ...input, limits: [{ permittedWorsening: 0,
+            measure: { id: 'errors', direction: 'lower', unit: 'share', kind: 'rate', step: { event: 'failed' }, windowMs: minute },
+        }] });
+        expect(fixture.queryCount() - before).toBe(1);
+        expect(reading).toMatchObject({ gaps: input.gaps,
+            limits: [{ judgment, versions: [{ version: 'old', n: 1310, value: 6 / 1310 },
+                { version: 'new', n: total, value: errors / total }] }],
+        });
+        expect(await store.queryVersionComparison({ ...input, limits: [] })).toMatchObject({
+            versions: [{ version: 'old', displayed: 1310 }, { version: 'new', displayed: total }],
+            limits: [],
+        });
+    });
+
     it('attributes accepted events across midnight and sign-in once per test and excludes the exact cutoff', async () => {
         const { store } = fixture;
         const midnight = Date.UTC(2026, 11, 2);
@@ -192,6 +267,191 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(await store.exportEvents({ partition: other, since: first - 2, until: input.evidenceEndsAt, limit: 20 }))
             .toMatchObject({ events: [{ id: 'order' }] });
         expect(checkout.goals[0]?.versions[1]).toMatchObject({ value: 12 });
+    });
+
+    it('reports when all arrivals for a test goal or limit lack version context', async () => {
+        const { store } = fixture;
+        const test = { kind: 'test' as const, testId: 'checkout', round: 1, allocationRevision: 1 };
+        const assignment = (version: string) => ({ ...test, version, visitorId: version });
+        const input = {
+            ...test, partition, enrollmentStartsAt: start, enrollmentEndsAt: start + 30,
+            evidenceEndsAt: start + 50, readAt: start + 50, state: 'running' as const, mode: 'concurrent' as const,
+            versions: [{ version: 'A', share: 5000, needed: 1 }, { version: 'B', share: 5000, needed: 1 }],
+            goal: { id: 'orders', kind: 'rate' as const, unit: 'share', direction: 'higher' as const,
+                step: { event: 'order_confirmed' }, windowMs: 40 },
+            furtherGoals: [], gaps: [],
+            limits: [{ permittedWorsening: 0.1, measure: { id: 'errors', kind: 'rate' as const, unit: 'share',
+                direction: 'lower' as const, step: { event: 'failed', propertyFilter: { key: 'checkout', value: true } }, windowMs: 40 } }],
+        };
+        const read = async () => {
+            const before = fixture.queryCount();
+            const result = await store.queryVersionComparison(input);
+            expect(fixture.queryCount() - before).toBe(1);
+            return AnalyticsVersionComparisonResultV1Schema.parse(JSON.parse(JSON.stringify(result)));
+        };
+        await store.ingest(partition, ['A', 'B'].flatMap(version => (['assigned', 'shown'] as const).map((outcome, i) => ({
+            id: version + outcome, at: start + i + 1, name: '$version', actorId: version,
+            versionContext: [{ ...assignment(version), outcome }],
+        }))));
+        const absent = await read();
+        expect(absent.versions.map(row => row.assigned)).toEqual([1, 1]);
+        expect(absent.goals[0]?.unversionedEvents).toBeUndefined();
+        expect(absent.limits[0]?.unversionedEvents).toBeUndefined();
+        expect(absent.case).toBe('too-close');
+        const orders = Array.from({ length: 3 }, (_, i) =>
+            ({ id: 'order-' + i, at: start + 10 + i, name: 'order_confirmed', actorId: 'B' }));
+        await store.ingest(partition, [
+            ...orders, { ...orders[0]!, id: 'at-cutoff', at: input.evidenceEndsAt },
+            { id: 'checkout-failed', at: start + 15, name: 'failed', properties: { checkout: true } },
+            { id: 'other-failed', at: start + 15, name: 'failed', properties: { checkout: false } },
+        ]);
+        await store.ingest(other, [{ ...orders[0]!, versionContext: [assignment('B')] }]);
+        const missing = await read();
+        expect(missing).toMatchObject({ case: 'missing-evidence', keepVersion: null });
+        expect(missing.goals[0]).toMatchObject({ unversionedEvents: 3, versions: [{ value: null }, { value: null }] });
+        expect(missing.limits[0]).toMatchObject({ unversionedEvents: 1 });
+        await store.ingest(partition, [{ ...orders[0]!, id: 'with-version', versionContext: [assignment('B')] }]);
+        const onlyLimitMissing = await read();
+        expect(onlyLimitMissing).toMatchObject({ case: 'missing-evidence', keepVersion: null });
+        expect(onlyLimitMissing.goals[0]?.unversionedEvents).toBeUndefined();
+        expect(onlyLimitMissing.limits[0]?.unversionedEvents).toBe(1);
+        await store.ingest(partition, [{ id: 'tagged-error', at: start + 17, name: 'failed', properties: { checkout: true },
+            versionContext: [{ kind: 'flag', key: 'other-flag', revision: 1, version: 'on' }] }]);
+        const mixed = await read();
+        expect(mixed.goals[0]?.unversionedEvents).toBeUndefined();
+        expect(mixed.goals[0]?.versions).toMatchObject([{ value: 0 }, { value: 1 }]);
+        expect(mixed.limits[0]?.unversionedEvents).toBeUndefined();
+    });
+
+    it('distinguishes a missing page event from zero across a full version read', async () => {
+        const { store } = fixture;
+        const assignedAt = now - 2 * dayMs;
+        const context = (version: string, index: number) => ({
+            kind: 'test' as const, testId: 'checkout', round: 1, allocationRevision: 1, version, visitorId: version + index,
+        });
+        const at = (index: number) => assignedAt + (index < 6 ? 0 : dayMs);
+        const event = (id: string, name: string, version: string, index: number, when = at(index) + 1): AnalyticsEventV1 => ({
+            id, name, at: when, versionContext: [context(version, index)],
+        });
+        const report = (id: string, name = 'buy', when = at(0) + 1): AnalyticsEventV1 => ({
+            ...event(id, PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, 'A', 0, when),
+            properties: { ruleId: 'buy-button', event: name },
+        });
+        await store.ingest(partition, ['A', 'B'].flatMap(version =>
+            Array.from({ length: 12 }, (_, i) => {
+                const visit = event(version + i, '$version', version, i, at(i));
+                return [
+                    { ...visit, device: 'mobile', browser: i < 6 ? 'Safari' : 'Chrome',
+                        versionContext: [{ ...context(version, i), outcome: 'assigned' as const }] },
+                    { ...visit, id: visit.id + '-shown', versionContext: [{ ...context(version, i), outcome: 'shown' as const }] },
+                    ...(version === 'B' ? [event(visit.id + '-buy', 'buy', version, i)] : []),
+                ];
+            }).flat()));
+        const goal = { id: 'buy-rate', kind: 'rate', direction: 'higher', unit: 'share', step: { event: 'buy' }, windowMs: minute } as const;
+        const frequency = { ...goal, id: 'buy-frequency', kind: 'frequency', unit: 'events' } as const;
+        const input = {
+            partition, testId: 'checkout', round: 1, allocationRevision: 1, readAt: now,
+            enrollmentStartsAt: assignedAt - minute, enrollmentEndsAt: now - minute, evidenceEndsAt: now,
+            state: 'running' as const, mode: 'concurrent' as const,
+            versions: ['A', 'B'].map(version => ({ version, share: 5000, needed: 12 })),
+            goal, furtherGoals: [frequency], limits: [], gaps: [],
+        };
+        const read = async () => {
+            const before = fixture.queryCount();
+            const result = await store.queryVersionComparison(input);
+            expect(fixture.queryCount() - before).toBe(1);
+            return result;
+        };
+        const zero = { case: 'one-winner', keepVersion: 'B', goals: [{ versions: [{ value: 0 }, { value: 1 }] }, {}] };
+        expect(await read()).toMatchObject(zero);
+        await store.ingest(partition, [
+            report('wrong-event', 'refund'), report('before', 'buy', assignedAt - 1), report('past-window', 'buy', assignedAt + minute),
+            { ...report('wrong-test'), versionContext: [{ ...context('A', 0), testId: 'other' }] },
+            { ...report('wrong-round'), versionContext: [{ ...context('A', 0), round: 2 }] },
+            { ...report('wrong-version'), versionContext: [{ ...context('A', 0), version: 'B' }] },
+            { ...report('unassigned'), versionContext: [context('A', 100)] },
+            { ...report('old-report'), properties: { ruleId: 'buy-button' } },
+        ]);
+        expect(await read()).toMatchObject(zero);
+
+        await store.ingest(partition, [report('missing')]);
+        const unknown = [{ value: null, range: null }, { value: 1 }];
+        const missing = await read();
+        expect.soft(missing).toMatchObject({ case: 'missing-evidence', keepVersion: null });
+        expect.soft(missing.goals.map(({ versions, series }) => ({ versions, series }))).toMatchObject([
+            { versions: unknown, series: [{ versions: unknown }, { versions: unknown }] },
+            { versions: unknown, series: [{ versions: unknown }, { versions: unknown }] },
+        ]);
+        const group = await store.queryVersionComparison({ ...input, visitorGroup: 'phones' });
+        expect.soft(group.goals[0]?.versions).toMatchObject(unknown);
+        const breakdown = () => store.queryVersionBreakdown({ ...input, dimension: 'browser', limit: 10 });
+        expect.soft(await breakdown()).toMatchObject({ rows: [
+            { key: 'Chrome', versions: [{ value: null }, { value: 1 }] },
+            { key: 'Safari', versions: [{ value: null }, { value: 1 }] },
+        ] });
+
+        await store.ingest(partition, [event('later-count', 'buy', 'A', 6), report('missing-limit', 'refund')]);
+        const measured = await read();
+        expect(measured).toMatchObject({ case: 'one-winner', keepVersion: 'B' });
+        expect(measured.goals.map(({ versions }) => versions.map(({ value }) => value))).toEqual([[1 / 12, 1], [1 / 12, 1]]);
+        expect(measured.goals[0]?.series.map(({ versions }) => versions[0]?.value)).toEqual([0, 1 / 12]);
+        expect(await breakdown()).toMatchObject({ rows: [
+            { key: 'Chrome', versions: [{ value: 1 / 6 }, { value: 1 }] },
+            { key: 'Safari', versions: [{ value: 0 }, { value: 1 }] },
+        ] });
+
+        const belowMinimum = await store.queryVersionComparison({ ...input, goal: { ...goal, minimumEvents: 2 } });
+        expect(belowMinimum.goals[0]?.versions).toMatchObject([{ value: 0 }, { value: 0 }]);
+
+        const refunds = { ...frequency, id: 'refunds', direction: 'lower', step: { event: 'refund' } } as const;
+        const exploratory = await store.queryVersionComparison({ ...input, furtherGoals: [refunds] });
+        expect.soft(exploratory).toMatchObject({ case: 'one-winner', keepVersion: 'B',
+            goals: [{}, { versions: [{ value: null, range: null }, { value: 0 }] }] });
+
+        const limits = [{ permittedWorsening: 1, measure: refunds }];
+        const guarded = await store.queryVersionComparison({ ...input, limits });
+        expect.soft(guarded).toMatchObject({ case: 'limit-uncertain', keepVersion: null,
+            limits: [{ versions: [{ value: null, range: null }, { value: 0 }], contrasts: [{ judgment: 'uncertain' }] }] });
+
+        await store.ingest(partition, [
+            event('refund-counted-in-A', 'refund', 'A', 6),
+            ...Array.from({ length: 12 }, (_, i) => [
+                { ...event('C-assigned-' + i, '$version', 'C', i, at(i)),
+                    versionContext: [{ ...context('C', i), outcome: 'assigned' as const }] },
+                { ...event('C-shown-' + i, '$version', 'C', i, at(i)),
+                    versionContext: [{ ...context('C', i), outcome: 'shown' as const }] },
+            ]).flat(),
+            { ...report('missing-limit-in-C', 'refund'), versionContext: [context('C', 0)] },
+        ]);
+        const three = await store.queryVersionComparison({ ...input, limits,
+            versions: ['A', 'B', 'C'].map((version, i) => ({ version, share: i === 0 ? 3334 : 3333, needed: 12 })),
+        });
+        expect.soft(three).toMatchObject({ case: 'one-winner', keepVersion: 'B',
+            limits: [{ contrasts: [{ version: 'B', judgment: 'within' }, { version: 'C', judgment: 'uncertain' }] }] });
+    });
+
+    it('holds a flag guard when a counted part is missing', async () => {
+        const { store } = fixture;
+        const scope = { key: 'checkout', firstRevision: 4, lastRevision: 4 };
+        const context = (version: string, index: number) =>
+            ({ kind: 'flag' as const, key: scope.key, revision: 4, version, visitorId: version + index });
+        await store.ingest(partition, ['old', 'new'].flatMap(version =>
+            Array.from({ length: 30 }, (_, i) => ({
+                id: version + i, name: '$version', at: start, versionContext: [{ ...context(version, i), outcome: 'shown' as const }],
+            }))));
+        const read = () => store.queryVersionComparison({
+            partition, flag: scope, readAt: now, enrollmentStartsAt: start, enrollmentEndsAt: now, evidenceEndsAt: now,
+            versions: [{ version: 'old' }, { version: 'new' }], furtherGoals: [], gaps: [],
+            limits: [{ permittedWorsening: 0.5,
+                measure: { id: 'errors', direction: 'lower', unit: 'share', kind: 'rate', step: { event: 'failed' }, windowMs: minute } }],
+        });
+        expect(await read()).toMatchObject({ limits: [{ judgment: 'within', versions: [{ value: 0 }, { value: 0 }] }] });
+        await store.ingest(partition, [
+            { id: 'missing', at: start + 1, name: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1,
+                properties: { ruleId: 'checkout', event: 'failed' }, versionContext: [context('old', 0)] },
+            { id: 'counted', at: start + 1, name: 'failed', versionContext: [context('new', 0)] },
+        ]);
+        expect(await read()).toMatchObject({ limits: [{ judgment: 'uncertain', versions: [{ value: null }, { value: 1 / 30 }] }] });
     });
 
     it('reads cumulative test numbers from first assignments and event context', async () => {
@@ -306,9 +566,11 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(result.goals[0]?.versions.map(({ value }) => value)).toEqual([28 / 280, 93 / 168, 70 / 112]);
     });
 
-    it('erases pseudonymous browser arrivals and preserves a second person through HTTP ingest', async () => {
+    it.each(['test', 'flag'] as const)('erases pseudonymous %s arrivals and preserves a second person through HTTP ingest', async kind => {
         const { store } = fixture;
-        const pin = { kind: 'test' as const, testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId: 'visitor' };
+        const pin = kind === 'test'
+            ? { kind, testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId: 'visitor' }
+            : { kind, key: 'purchase', revision: 1, version: 'A', visitorId: 'visitor', outcome: 'assigned' as const };
         const actor = { id: 'signed', at: start + 3, name: '$identify', actorId: 'person', versionContext: [pin] };
         const second = { id: 'second', at: start + 4, name: 'buy', actorId: 'a'.repeat(64), versionContext: [pin] };
         const visits = [
@@ -338,10 +600,12 @@ function storeContract(open: () => Promise<StoreFixture>) {
             expect(await signedIn.json()).toMatchObject({ accepted: 2 });
 
             const before = await store.exportEvents({ ...window(), limit: 20 });
+            if (before.format !== 'json') throw new Error('Expected JSON export');
             expect(before.events.filter(({ id }) => visits.some(visit => visit.id === id)))
                 .toEqual(visits.map(({ id }) => expect.objectContaining({ id, actorId: expect.stringMatching(/^[a-f0-9]{64}$/u) })));
             const { deleted } = await store.deleteActor(partition, 'person');
             const remaining = await store.exportEvents({ ...window(), limit: 20 });
+            if (remaining.format !== 'json') throw new Error('Expected JSON export');
             expect({ deleted, actors: remaining.events.map(({ id, actorId }) => ({ id, actorId })) })
                 .toEqual({ deleted: 4, actors: [{ id: second.id, actorId: second.actorId }] });
             expect(await store.deleteActor(partition, 'person')).toEqual({ deleted: 0 });
@@ -370,6 +634,7 @@ function storeContract(open: () => Promise<StoreFixture>) {
 
         const result = await store.deleteActor(partition, 'first-person');
         const remaining = await store.exportEvents({ ...window(), limit: 20 });
+        if (remaining.format !== 'json') throw new Error('Expected JSON export');
         expect(remaining.events.map(({ id }) => id).sort()).toEqual(['anonymous-unlinked', 'second-linked', 'second-unlinked']);
         expect(result).toEqual({ deleted: 4 });
     });
@@ -812,7 +1077,7 @@ function storeContract(open: () => Promise<StoreFixture>) {
             [{ kind: 'path' }, [row('/other', 2, 2), row('', 1, null), row('/first'), row('/last')]],
             [{ kind: 'entry' }, [row('/other', 2, 2), row('/first')]],
             [{ kind: 'exit' }, [row('/other', 2, 2), row('/last')]],
-            [{ kind: 'referrer' }, [row('https://example.test/a')]],
+            [{ kind: 'referrer' }, [row(ANALYTICS_DIRECT_SOURCE_KEY, 2, 2), row('https://example.test/a')]],
             [{ kind: 'utm_source' }, [row('search')]], [{ kind: 'utm_medium' }, [row('cpc')]],
             [{ kind: 'utm_campaign' }, [row('launch')]], [{ kind: 'event' }, [row('$pageview', 5, 3), row('buy', 4, 3)]],
             [{ kind: 'property', key: planKey }, [row(quote)]],
@@ -829,6 +1094,32 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(await store.queryBreakdown({ ...window(), dimension: { kind: 'event' }, limit: 1,
             filters: [{ kind: 'path', operator: 'is', value: '/first' }] }))
             .toEqual({ rows: [row('$pageview')], hasMore: false });
+        const referrer = await store.queryBreakdown({ ...window(), dimension: { kind: 'referrer' }, limit: 6 });
+        expect(referrer.rows.filter(({ key }) => key !== ANALYTICS_DIRECT_SOURCE_KEY))
+            .toEqual([row('https://example.test/a')]);
+    });
+
+    it('aggregates direct arrivals for only all-direct actors and preserves source rows', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, [
+            { id: 'direct-1', at: start + 1, name: '$pageview', path: '/one', actorId: 'direct' },
+            { id: 'direct-2', at: start + 2, name: '$pageview', path: '/two', actorId: 'direct' },
+            { id: 'direct-3', at: start + 3, name: '$pageview', path: '/three', actorId: 'direct' },
+            { id: 'named-1', at: start + 4, name: '$pageview', path: '/named', actorId: 'named', referrer: 'named.example' },
+            { id: 'named-2', at: start + 5, name: '$pageview', path: '/inside', actorId: 'named' },
+            { id: 'campaign', at: start + 6, name: '$pageview', path: '/campaign', actorId: 'campaign', utm_source: 'newsletter' },
+            { id: 'mixed-1', at: start + 7, name: '$pageview', path: '/direct', actorId: 'mixed' },
+            { id: 'mixed-2', at: start + 8, name: '$pageview', path: '/named', actorId: 'mixed', referrer: 'mixed.example' },
+            { id: 'anonymous', at: start + 9, name: '$pageview', path: '/anonymous' },
+        ]);
+        const result = await store.queryBreakdown({ ...window(), dimension: { kind: 'referrer' }, limit: 6 });
+        expect(result).toEqual({ rows: [row(ANALYTICS_DIRECT_SOURCE_KEY, 3, 1), row('mixed.example'), row('named.example')], hasMore: false });
+        expect(result.rows.filter(({ key }) => key !== ANALYTICS_DIRECT_SOURCE_KEY))
+            .toEqual([row('mixed.example'), row('named.example')]);
+        expect(await store.queryBreakdown({ ...window(), dimension: { kind: 'referrer' }, limit: 1 }))
+            .toEqual({ rows: [row(ANALYTICS_DIRECT_SOURCE_KEY, 3, 1)], hasMore: true });
+        expect((await store.queryBreakdown({ ...window(), since: start + 4, dimension: { kind: 'referrer' }, limit: 6 })).rows)
+            .not.toContainEqual(expect.objectContaining({ key: ANALYTICS_DIRECT_SOURCE_KEY }));
     });
 
     it('orders funnels at millisecond precision and uses the exact midpoint median', async () => {

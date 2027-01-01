@@ -1,8 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterAll, expect, it, vi } from 'vitest';
 import { definePlugin, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -16,7 +17,6 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
   decodeExternalActionResolvedTargetV1,
-  verifyExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -80,7 +80,7 @@ it.each(['owner', 'guest', 'foreign-installation', 'root-owner', 'root-guest', '
     await writeFile(join(repository.rootPath, repository.trackedPath), 'pending review change\n');
     const rootOnly = control.startsWith('root-');
     const signedTransport = control.startsWith('root-signed-');
-    const signingKeys = nacl.sign.keyPair();
+    const signingKeys = installationKeyPairFixture();
     const guest = control.endsWith('guest');
     const foreign = control.endsWith('foreign-installation');
     const actorAccountId = guest ? 'guest' : 'owner';

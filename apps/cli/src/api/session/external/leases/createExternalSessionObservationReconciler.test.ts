@@ -2257,6 +2257,55 @@ describe('createExternalSessionObservationReconciler', () => {
         await reconciler.dispose();
     });
 
+    it('publishes the current status when passive demand joins a restored transcript observer', async () => {
+        const input = {
+            resource: resource(),
+            link: link(1, { changeObservation: undefined }),
+            onFacts: vi.fn(),
+        };
+        const reconcileResource = vi.fn(async (request: Readonly<{
+            purpose: 'observation_evidence' | 'resource_descriptors';
+        }>): Promise<TestReconcileResult> => (
+            request.purpose === 'resource_descriptors'
+                ? {
+                    purpose: request.purpose,
+                    outcomes: [{
+                        kind: 'described',
+                        descriptor: {
+                            resourceKey: input.resource.resourceKey,
+                            linkKey: input.link.linkKey,
+                            changeObservation: 'watch_file_changes',
+                            watchFileChanges: { files: ['/fixture/restored-session.jsonl'] },
+                        },
+                    }],
+                }
+                : result([input.link.linkKey, 'restored-status'])
+        ));
+        const reconciler = createExternalSessionObservationReconciler({
+            reconcileResource,
+            acquireObserver: async () => ({ dispose() {} }),
+            watchFile: () => () => {},
+        });
+        try {
+            const transcriptDemand = { ...demanded({ passiveEvent: false }), transcriptDemand: true };
+            await expect(reconciler.reconcileLink({
+                ...input,
+                demand: transcriptDemand,
+                awaitObserverAdmission: true,
+            })).resolves.toEqual({ state: 'observing' });
+            expect(input.onFacts).not.toHaveBeenCalled();
+
+            const passiveDemand = { ...transcriptDemand, passiveEvent: true, persistedPolicy: true };
+            await reconciler.reconcileLink({ ...input, demand: passiveDemand });
+            await vi.waitFor(() => expect(input.onFacts).toHaveBeenCalledWith([fact('restored-status')]));
+            await reconciler.reconcileLink({ ...input, demand: passiveDemand });
+            expect(reconcileResource.mock.calls.map(([request]) => request.purpose))
+                .toEqual(['resource_descriptors', 'observation_evidence']);
+        } finally {
+            await reconciler.dispose();
+        }
+    });
+
     it('coalesces sequential later grouping links into one complete descriptor pass', async () => {
         const reconcileResource = vi.fn(async (input: Readonly<{
             purpose: 'observation_evidence' | 'resource_descriptors';

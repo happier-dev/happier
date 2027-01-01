@@ -19,13 +19,14 @@ import {
 } from './databaseConnections.js';
 import {
     SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
-    SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_READ_ADMISSION_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
 import {
     deleteSavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, listSavedDatabaseQueriesAction, readSavedDatabaseQueryAction,
     resolveSavedDatabaseQueryStatementForRequester, saveSavedDatabaseQueryAction, savedDatabaseQueries, shareSavedDatabaseQueryAction, unshareSavedDatabaseQueryAction,
 } from './savedQueries.js';
+import { readSavedDatabaseQueryAdmissionAction } from './savedQueryReadAdmission.js';
 import { listSavedCatalogue, savedQueryInputTypes, savedQueryOptionResources, verifySavedDatabaseQueryAction } from './savedCatalogue.js';
 import { createWorktreeDatabaseTargets, readSessionWorktreeScope } from './worktreeTargets.js';
 import { readSessionFileTarget } from './sessionFileTarget.js';
@@ -304,6 +305,7 @@ export const plugin = definePlugin({
         [DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_LOCAL_ID_V1]: provisionDatabaseConnectionReadOnlyAction,
         [DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1]: unshareDatabaseConnectionAction,
         [SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1]: readSavedDatabaseQueryAction,
+        [SAVED_DATABASE_QUERY_READ_ADMISSION_ACTION_LOCAL_ID_V1]: readSavedDatabaseQueryAdmissionAction,
         [SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1]: listSavedDatabaseQueriesAction,
         [SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1]: saveSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1]: shareSavedDatabaseQueryAction,

@@ -146,7 +146,7 @@ describe('FeaturesResponseSchema', () => {
     expect(FeaturesResponseSchema.parse({ features: {}, capabilities: {}, homeHostFact: known }).homeHostFact).toEqual(known);
     expect(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }).homeHostFact).toBeUndefined();
     expect(FeaturesResponseSchema.parse({
-      features: {}, capabilities: {}, homeHostFact: { ...known, mobility: 'portable', trusted: true },
+      features: {}, capabilities: {}, homeHostFact: { ...known, mobility: 'future' },
     }).homeHostFact).toBeUndefined();
     expect(FeaturesResponseSchema.parse({
       features: {}, capabilities: {}, homeHostFact: { kind: 'known', machineName: 'Studio', platform: 'linux' },

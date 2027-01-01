@@ -5,9 +5,9 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { PlanTaskSaveState } from '@/components/sessions/plans/planTaskSaveState';
 import { WorkTasksSaved, type WorkTasksCounts } from '@/components/sessions/work/WorkTasksSaved';
 
-const COUNTS: WorkTasksCounts = { needsYou: 1, review: 1, working: 2, open: 1 };
+const COUNTS: WorkTasksCounts = { needsYou: 1, review: 1, working: 2, open: 1, waiting: 1 };
 const STATES: Readonly<Record<string, PlanTaskSaveState | null>> = {
-    saved: { kind: 'saved', count: 5 },
+    saved: { kind: 'saved', count: 6 },
     saving: { kind: 'saving' },
     unsure: { kind: 'unsure' },
     checking: { kind: 'checking' },

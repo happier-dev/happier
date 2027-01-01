@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import nacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -21,7 +20,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { LocalServiceInventorySnapshotV1Schema, DaemonLocalServiceInventorySnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { LocalServiceInventorySnapshotV1Schema, DaemonLocalServiceInventorySnapshotResponseV1Schema, DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -109,7 +108,7 @@ describe('composed UI Action front-door adapters', () => {
             active: false, isShared: false, managedMachineRef: { homeId: serverIdentityId, managedId: 'managed-guest' },
         } });
         const row = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'alice', machine }),
-            installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+            installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
         homes.answer(serverId, '/v1/machines', { body: [row] });
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === row.id ? row : null).json(),
@@ -124,7 +123,7 @@ describe('composed UI Action front-door adapters', () => {
             if (disposition === 'blocked') return { status: 409, body: {
                 error: 'invalid_request', code: 'target_unavailable', requestId: request.envelope.requestId, failureCause,
             } };
-            return { body: { v: 1, token: 'send-wake-proof', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), row.installationId!), binding: {
+            return { body: { v: 1, token: 'send-wake-proof', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(27)), row.installationId!), binding: {
                 serverIdentityId, accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },
                 actionId: 'session.spawn_new', requestId: request.envelope.requestId,
                 target: request.envelope.target, machineId: row.id, installationId: row.installationId,
@@ -426,6 +425,57 @@ describe('composed UI Action front-door adapters', () => {
         }
     });
 
+    it.each([false, true])('saves overlapping MCP tool edits while respecting another client’s write (%s)', async (externalWrite) => {
+        const serverId = await homes.addHome({ name: 'MCP', serverUrl: 'https://mcp-tool-edits.test',
+            serverIdentityId: 'mcp-tool-edits', accountId: 'alice' });
+        homes.answer(serverId, '/v1/account/encryption/currentness', {
+            body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 0 }),
+        });
+        homes.answer(serverId, '/v1/account/entity-rows/profiles/transfer', { body: { status: 'absent' } });
+        homes.answer(serverId, '/v2/account/settings/history', { body: { snapshots: [] } });
+        const path = '/v1/account/entity-rows/mcp';
+        let revision = 3;
+        const originalServer = { id: 'public', name: 'public', transport: 'stdio',
+            stdio: { command: 'mcp-tool', args: [] }, env: {}, createdAt: 1, updatedAt: 1 };
+        let catalog: unknown = { v: 1, servers: [originalServer], bindings: [] };
+        let simulateExternalWrite = externalWrite;
+        homes.answer(serverId, `GET ${path}`, { select: () => ({ body: {
+            status: 'present', revision, content: { t: 'plain', v: catalog },
+        } }) });
+        homes.answer(serverId, `POST ${path}`, { select: value => {
+            const write = McpServerCatalogRowMutationV1Schema.parse(value);
+            if (simulateExternalWrite) {
+                simulateExternalWrite = false;
+                catalog = { v: 1, servers: [{ ...originalServer, title: 'Edited by another client' }], bindings: [] };
+                revision++;
+            }
+            if (write.expectedRevision !== revision) return { status: 409, body: { status: 'conflict', revision } };
+            if (write.content?.t !== 'plain') throw new Error('Expected the plain Account fixture');
+            catalog = write.content.v;
+            revision++;
+            return { body: { status: 'updated', revision, cursor: revision } };
+        } });
+        const execute = () => createFrontDoorUiActionExecutor(undefined, { serverId, expectedAccountId: 'alice' });
+        const changes = await Promise.allSettled([
+            execute()('mcp.servers.tools.set', { serverId: 'public', tools: { echo: 'ask' } }),
+            execute()('mcp.servers.tools.set', { serverId: 'public', tools: { next: 'allow' } }),
+        ]);
+
+        if (externalWrite) {
+            const refused = changes.filter(change => change.status === 'rejected');
+            expect(refused).toEqual([{ status: 'rejected', reason: expect.objectContaining({ code: 'mcp_catalog_conflict' }) }]);
+            expect(catalog).toMatchObject({ servers: [{ title: 'Edited by another client' }] });
+            const savedTool = changes[0].status === 'fulfilled' ? { echo: 'ask' } : { next: 'allow' };
+            expect(catalog).toMatchObject({ servers: [{ tools: { overrides: savedTool } }] });
+            return;
+        }
+        expect(changes).toEqual([
+            { status: 'fulfilled', value: expect.objectContaining({ revision: expect.any(Number) }) },
+            { status: 'fulfilled', value: expect.objectContaining({ revision: expect.any(Number) }) },
+        ]);
+        expect(catalog).toMatchObject({ servers: [{ tools: { overrides: { echo: 'ask', next: 'allow' } } }] });
+    });
+
     it.each(['ui', 'scoped', 'mounted'] as const)('executes a confirmed present-user delete through %s while the Agent caller still asks through the real policy', async bridge => {
         const serverId = await homes.addHome({ name: 'MCP', serverUrl: 'https://confirmed-mcp.test',
             serverIdentityId: 'confirmed-mcp', accountId: 'alice' });
@@ -633,6 +683,25 @@ describe('composed UI Action front-door adapters', () => {
         const result = await createFrontDoorRuntimeActionExecutor()({ actionId: 'localServices.inventory.list',
             input: { machineId: snapshot.machineId }, context: { surface: 'ui', serverId } });
         expect(LocalServiceInventorySnapshotV1Schema.parse(result)).toEqual(snapshot);
+    });
+
+    it('surfaces an unavailable Session program read through the App Action front door', async () => {
+        const serverId = await homes.addHome({ name: 'Programs', serverUrl: 'https://programs-front-door.test', accountId: 'alice' });
+        const machineId = 'programs-machine';
+        const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'alice' });
+        storage.setState({ profileScope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'alice' } });
+        storage.getState().applyMachines([machine], false, { sourceServerId: serverId, sourceAccountId: 'alice' });
+        daemonRpc.mockImplementation(async request => {
+            expect(request).toMatchObject({ serverId, machineId,
+                method: RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH,
+                payload: { machineId, sessionProgramSummary: { sessionId: 'session-one', includePrograms: true } },
+            });
+            return DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema.parse({ protocolVersion: 1, changed: true,
+                summary: { runningCount: 0, ports: [], programs: [], refreshUnavailable: true } });
+        });
+        const result = await createFrontDoorRuntimeActionExecutor()({ actionId: 'localServices.inventory.list',
+            input: { machineId, sessionId: 'session-one', projection: 'session_programs' }, context: { surface: 'ui', serverId } });
+        expect(result).toMatchObject({ ok: false, errorCode: 'local_service_inventory_unavailable' });
     });
 
     it('preserves admission failures and rejects platform failures without executing disabled or cancelled work', async () => {

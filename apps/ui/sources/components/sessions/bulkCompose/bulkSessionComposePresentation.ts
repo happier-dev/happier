@@ -1,5 +1,4 @@
 import type { BulkSessionChangeRow } from '@/components/sessions/authoring/bulk/executeBulkSessionChanges';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionAgentTransitionRejectedCodeV1Schema } from '@happier-dev/protocol/sessions/agentTransition';
 import type { SessionAskTargetRowState } from '@/components/sessions/transcript/askRecord/SessionAskRecord';
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -139,7 +138,7 @@ function describeAgentId(agentId: string, agentTitles: ReadonlyMap<string, strin
   if (title) return title;
   return isBundledAgentId(catalogId)
     ? resolveAgentCatalogTitle(catalogId)
-    : formatAgentLikeIdForDisplay(parseQualifiedPluginContributionKey(agentId)?.localId ?? agentId);
+    : formatAgentLikeIdForDisplay(agentId);
 }
 
 type BulkSessionResultSummary = Readonly<Record<BulkSessionChangeRow['state'], number>>;

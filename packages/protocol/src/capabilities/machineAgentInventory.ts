@@ -1,5 +1,6 @@
 import { offersPluginCliDeviceCodeLogin } from '../plugins/contributions/agentCliMetadata.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { answerReader, exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import type { CapabilitiesDetectRequest } from './index.js';
@@ -71,13 +72,13 @@ const MachineAgentFactsSchema = lazyZodSchema(() => z.object({
   version: z.nullable(z.string()),
   latestVersion: z.nullable(z.string()),
   update: z.strictObject({ supported: z.boolean(), command: z.nullable(z.string()) }),
-  signIn: z.strictObject({
+  signIn: exactAnswerPart(z.strictObject({
     status: z.enum(['signedIn', 'signedOut', 'unknown']),
     /** Omission uses native login support; an explicit requirement takes precedence. */
     required: z.optional(z.boolean()),
     accountLabel: z.optional(z.string()),
     loginSupport: z.enum(['login_terminal', 'status_only', 'manual_only', 'unsupported']),
-  }),
+  })),
   platform: z.discriminatedUnion('supported', [
     z.strictObject({ supported: z.literal(true) }),
     z.strictObject({ supported: z.literal(false), reason: z.enum(['os', 'arch']) }),
@@ -93,6 +94,8 @@ const MachineAgentFactsSchema = lazyZodSchema(() => z.object({
     key: z.string().check(z.minLength(1)), installed: z.boolean(), version: z.nullable(z.string()),
   })),
 }));
+
+const readMachineAgentFacts = answerReader(MachineAgentFactsSchema);
 
 /** Daemon facts, before connected-account or presentation-state composition. */
 export const MachineAgentInventoryItemSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineAgentFactsSchema, {
@@ -318,7 +321,7 @@ export function projectMachineAgentsDetectResponse(input: Readonly<{
       unavailable.push({ agentId, reason: 'invalid_facts' });
       continue;
     }
-    const parsed = MachineAgentFactsSchema.safeParse({
+    const parsed = readMachineAgentFacts.safeParse({
       ...data, version: Reflect.get(data, 'version') ?? null, latestVersion: Reflect.get(data, 'latestVersion') ?? null,
     });
     if (!parsed.success) {

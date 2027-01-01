@@ -703,7 +703,7 @@ describe('team credential resource errors', () => {
       const parsed = TeamCredentialResourceErrorV1Schema.parse({ error });
       expect(teamCredentialErrorHttpStatusV1(parsed.error)).toBe(status);
     }
-    expect(TeamCredentialResourceErrorV1Schema.safeParse({ error: 'forbidden', details: {} }).success).toBe(false);
+    expect(TeamCredentialResourceErrorV1Schema.parse({ error: 'forbidden', details: {} })).toEqual({ error: 'forbidden' });
   });
 });
 

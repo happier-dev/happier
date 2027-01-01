@@ -1,8 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AccountProfileResponseSchema } from "@happier-dev/protocol";
 import { AccountSelfProfileV1Schema } from "@happier-dev/protocol/account/profile";
-import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
+import { buildConnectedAccountCatalogPhysicalKeyV1 } from "@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { signMachineContentRootRequestV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 
@@ -63,7 +64,7 @@ describe("GET /v1/account/profile content-only ETag (excluding timestamp)", () =
 
     it("names only this Account's unanswered Machine key requests in the start-up read", async () => {
         const base64Url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
-        const installation = deriveEd25519KeyPair(new Uint8Array(32).fill(3));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
         const { publicKey: xwingPk } = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
         const [owner, other] = await Promise.all(["owner", "other"].map(() => db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: "e2ee" }, select: { id: true },
@@ -71,7 +72,7 @@ describe("GET /v1/account/profile content-only ETag (excluding timestamp)", () =
         const seedMachine = async (accountId: string, waiting: boolean, revokedAt: Date | null = null) => {
             const id = randomUUID();
             const request = { v: 1 as const, homeId: "srv_waiting", accountId, machineId: id, installationId: randomUUID(),
-                installationEd25519Pk: base64Url(installation.publicKey), signInId: null, xwingPk: base64Url(xwingPk) };
+                installationEd25519Pk: base64Url(installation.ed25519PublicKey), signInId: null, xwingPk: base64Url(xwingPk) };
             await db.machine.create({ data: { id, accountId, metadata: "opaque", revokedAt, ...(waiting ? { contentRootUpgradeV1: {
                 phase: "pending", request: { op: "request", request,
                     installationSignature: signMachineContentRootRequestV1(request, installation.secretKey) },
@@ -93,6 +94,32 @@ describe("GET /v1/account/profile content-only ETag (excluding timestamp)", () =
             };
             expect((await read("?includeRepairCandidates=1")).pendingMachineContentRootIds).toEqual([waiting]);
             expect(await read("")).not.toHaveProperty("pendingMachineContentRootIds");
+        }, { authentication: "real" });
+    });
+
+    it("names the GitHub account 0.2 used by itself until the Account has a row of choices", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" }, select: { id: true } });
+        const connect = async (profileId: string, createdAt: string, savedAt: string, values: Record<string, unknown>) => db.serviceAccountToken.create({ data: {
+            accountId: account.id, vendor: "github", profileId, token: new Uint8Array([1]), createdAt: new Date(createdAt), updatedAt: new Date(savedAt),
+            ...createLegacyCredentialFixtureIdentity({ serviceId: "github", profileId }),
+            metadata: { v: 3, storage: "plain_json_v1", kind: "token", credentialRevision: `csr_${"a".repeat(32)}`, ...values } } });
+        const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user" });
+        await withAuthenticatedTestApp(registerAccountProfileRoute, async app => {
+            const read = async (query = "?includeRepairCandidates=1") => (await app.inject({ method: "GET", url: `/v1/account/profile${query}`,
+                headers: { authorization: `Bearer ${token}` } })).json().releasedGithubAccountId;
+            expect(await read()).toBeUndefined();
+            await connect("new", "2026-11-01", "2026-12-09", { v: 4, storage: "stored_envelope_v1", values: { kind: "token", displayName: "octocat", scopes: [] }, kind: undefined });
+            await connect("expired", "2026-11-02", "2026-12-08", { health: { v: 1, status: "needs_reauth", reconnectRequired: true } });
+            expect(await read()).toBeUndefined();
+            // 0.2 took the one saved last, not the first of the list, which is the oldest.
+            await connect("private", "2026-11-03", "2026-12-04", {});
+            // The check of 0.3 can fail once before the App opens, as without a network. The sign-in still works.
+            await connect("work", "2026-11-04", "2026-12-05", { health: { v: 1, status: "refresh_failed_retryable", reconnectRequired: false } });
+            expect(await read()).toBe("work");
+            expect(await read("")).toBeUndefined();
+            await db.userKVStore.create({ data: { accountId: account.id, key: buildConnectedAccountCatalogPhysicalKeyV1("purposes"),
+                value: Buffer.from(JSON.stringify({ t: "plain", v: { key: "purposes", value: { v: 1, bindings: [] } } })) } });
+            expect(await read()).toBeUndefined();
         }, { authentication: "real" });
     });
 

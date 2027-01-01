@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { Command } from './types';
 import type { KeyboardCommandId } from '@/keyboard/types';
@@ -100,7 +101,7 @@ export async function executeCommandPaletteAction(request: CommandPaletteActionR
     }
     if (command.invokeAction) {
         const outcome = await command.invokeAction(request.context);
-        if (!outcome.ok || ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result).success) return outcome;
+        if (!outcome.ok || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result).success) return outcome;
         return { ...outcome, result: { invoked: true } };
     }
     await command.action();

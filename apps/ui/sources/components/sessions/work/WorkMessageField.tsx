@@ -8,6 +8,8 @@ import { FieldErrorText } from '@/components/ui/forms/FieldTextInput';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { useSessionSelector } from '@/sync/store/hooks';
+import { isSessionDraftAddressedElsewhere } from '@/sync/ops/sessionDrafts/isSessionDraftAddressedElsewhere';
+import { subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -22,7 +24,7 @@ const FIELD_END = 18;
 
 /**
  * Over the end of Work where the chat isn't beside it: one line to whoever leads. Its words are the chat's own draft, so
- * what is begun here goes on there; a draft that carries files stays in the chat and the line begins empty.
+ * what is begun here goes on there; a draft that carries files, or is for somebody else, stays in the chat and the line begins empty.
  */
 export const WorkMessageField = React.memo(function WorkMessageField(props: Readonly<{
     sessionId: string; lifetime: ServerAccountScopeLifetime; ground: string;
@@ -41,7 +43,12 @@ export const WorkMessageField = React.memo(function WorkMessageField(props: Read
         isCurrent: () => lifetime.isCurrent(),
     });
     const { document } = owner.read();
-    if (!apart && (document.composerAttachments.length > 0 || document.structuredInputMentions.length > 0)) setApart(true);
+    const readElsewhere = () => isSessionDraftAddressedElsewhere(lifetime.scope, sessionId);
+    const elsewhere = React.useSyncExternalStore(
+        React.useCallback(listener => subscribeSessionDraft(lifetime.scope, { kind: 'session', sessionId }, listener), [lifetime, sessionId]),
+        readElsewhere, readElsewhere,
+    );
+    if (!apart && (elsewhere || document.composerAttachments.length > 0 || document.structuredInputMentions.length > 0)) setApart(true);
     const { agentId, name: agentName } = useLeadAgent(sessionId, serverId);
     const mayWrite = useSessionSelector(sessionId, serverId, session => session !== null && deriveTranscriptInteractionFromSession(session).canSendMessages);
     const [sending, setSending] = React.useState(false);

@@ -5,6 +5,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { t } from '@/text';
 import { drawnEventRows, eventRow, OWNER_EVENTS, OWNER_WAITS, textRow } from './ownerEventRows.testkit';
 
 installDisconnectedServerSocketBoundary();
@@ -62,12 +63,19 @@ describe('the owner\'s event rows in the owner\'s app', () => {
         expect(filter(ids, { ...final })).toEqual(['earlier', 'answer']);
     });
 
-    it('leaves a usage limit\'s retry notice to the limit line and the card, and keeps why a pool has no account left', () => {
-        const retry = (kind: string, extra = {}) => ({ type: 'connected-service-runtime-auth-recovery', status: 'retry_scheduled',
-            serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work', nextRetryAtMs: null, ...extra,
-            diagnostic: { code: 'recovery_retry_scheduled', failurePhase: 'runtime_auth_recovery', source: 'runtime_auth_recovery',
-                diagnostics: { runtimeFailureKind: kind }, suggestedActions: ['retry'] } });
-        const limit = (id: string) => ({ ...textRow(id, 'agent-text', { source: 'runtime', runtimeIssueCode: 'usage_limit' }), text: 'Usage limit reached' });
+    const serviceId = 'happier.agent.claude/claude-subscription';
+    const retry = (kind: string, extra = {}) => ({ type: 'connected-service-runtime-auth-recovery', status: 'retry_scheduled',
+        serviceId, profileId: 'work', nextRetryAtMs: null, ...extra,
+        diagnostic: { code: 'recovery_retry_scheduled', failurePhase: 'runtime_auth_recovery', source: 'runtime_auth_recovery',
+            diagnostics: { runtimeFailureKind: kind }, suggestedActions: ['retry'] } });
+    const limit = (id: string) => ({ ...textRow(id, 'agent-text', { source: 'runtime', runtimeIssueV1: {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', agentId: 'claude', occurredAt: 1,
+        usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account', planType: null,
+            connectedService: { serviceId, profileId: 'work', groupId: 'team' } } } }), text: 'Usage limit reached' });
+    const cancelled = { type: 'connected-service-runtime-auth-recovery', status: 'cancelled', serviceId, reason: 'usage_limit_recovery_cancelled' };
+    const visible = (rows: ReturnType<typeof textRow>[]) => filter(rows.map(row => row.id), Object.fromEntries(rows.map(row => [row.id, row])));
+
+    it('tells a limit once in the chat, however many rows the computer wrote about the wait', () => {
         const rows = [
             textRow('q', 'user-text'),
             limit('first'), eventRow('usage-retry', retry('usage_limit')),
@@ -75,11 +83,41 @@ describe('the owner\'s event rows in the owner\'s app', () => {
             limit('again'), eventRow('usage-retry-again', retry('usage_limit')),
             eventRow('pool-used-up', retry('usage_limit', { groupId: 'team', reason: 'no_eligible_member' })),
             eventRow('sign-in-retry', retry('auth_error')),
-            eventRow('stopped', { type: 'connected-service-runtime-auth-recovery', status: 'cancelled',
-                serviceId: 'happier.agent.claude/claude-subscription', reason: 'usage_limit_recovery_cancelled' }),
+            eventRow('stopped', cancelled),
         ];
-        expect(filter(rows.map(row => row.id), Object.fromEntries(rows.map(row => [row.id, row]))))
-            .toEqual(['q', 'again', 'pool-used-up', 'sign-in-retry', 'stopped']);
+        expect(visible(rows)).toEqual(['q', 'again', 'sign-in-retry', 'stopped']);
+    });
+
+    it('draws one line for a pool with no account left, under a refused message and without one', async () => {
+        const at = new Date(2030, 0, 2, 1, 0).getTime();
+        const wait = (id: string) => [
+            eventRow(`${id}-quota`, { type: 'agent-quota-wait', serviceId, resetAtMs: at, reason: 'connected_service_group_quota_exhausted' }),
+            eventRow(`${id}-no-other`, { type: 'message', message: 'No other account in this pool can be used right now. Waiting for one to become available.' }),
+            eventRow(`${id}-retry`, retry('usage_limit', { groupId: 'team', reason: 'no_eligible_member', nextRetryAtMs: at })),
+        ];
+        const refused = [textRow('q', 'user-text'), limit('limit'), ...wait('first'), ...wait('checked-again')];
+        expect(visible(refused)).toEqual(['q', 'limit']);
+        expect(visible([...refused, eventRow('stopped', cancelled), textRow('next', 'user-text'), limit('limit-2'), ...wait('second')]))
+            .toEqual(['q', 'limit', 'stopped', 'next', 'limit-2']);
+        // The computer may write the wait before the refusal, or wait without having sent anything.
+        expect(visible([textRow('q', 'user-text'), ...wait('early'), limit('limit')])).toEqual(['q', 'limit']);
+        const unsent = (await renderScreen(drawnEventRows({ filter, Row }, [textRow('q', 'user-text'), ...wait('early')]))).getTextContent();
+        expect(unsent.split(t('multiProviderPools.exhausted'))).toHaveLength(2);
+        expect(unsent).not.toContain('No other account');
+        // Work that went on in between was a wait of its own.
+        expect(visible([limit('limit'), textRow('a', 'agent-text'), ...wait('later')])).toEqual(['limit', 'a', 'later-retry']);
+    });
+
+    it.each([
+        ['quota wait', { type: 'agent-quota-wait', serviceId, resetAtMs: 1_800_000_000_000, reason: 'connected_service_group_quota_exhausted' }, 'usage limit'],
+        ['quota back', { type: 'agent-quota-recovered', serviceId, reason: 'reset' }, 'usage limit'],
+        // Used-up credit has no reset, so ending a wait never names one.
+        ['cancelled wait', cancelled, 'stopped waiting.'],
+    ] as const)('calls it the usage limit, as the card does (%s)', async (_case, event, words) => {
+        const text = (await renderScreen(<Row event={event as never} sessionId="s1" serverId="https://home.example.test" />)).getTextContent().toLowerCase();
+        expect(text).toContain(words);
+        expect(text).not.toContain('quota');
+        if (words === 'stopped waiting.') expect(text).not.toContain('reset');
     });
 
     it.each(Object.entries({ ...OWNER_EVENTS, ...OWNER_WAITS }))('stay as they are (%s)', async (_kind, event) => {

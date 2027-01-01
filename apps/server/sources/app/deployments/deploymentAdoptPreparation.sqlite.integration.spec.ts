@@ -1,7 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as privacyKit from 'privacy-kit';
-import nacl from 'tweetnacl';
 import {
   ARTIFACT_PLAIN_DATA_KEY_MARKER,
   MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -16,7 +17,6 @@ import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protoco
 import {
   computeExternalActionRequestEnvelopeDigestV1,
   encodeExternalActionResolvedTargetV1,
-  signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -97,7 +97,7 @@ describe('adopt create preparation admission', () => {
     );
     if (!destination.ok || !foreign.ok)
       throw new Error('Expected Source fixtures');
-    const key = nacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     const machine = await db.machine.create({
       data: {
         id: crypto.randomUUID(),
@@ -113,7 +113,7 @@ describe('adopt create preparation admission', () => {
           MACHINE_PLAIN_DATA_KEY_MARKER,
         ),
         installationId: crypto.randomUUID(),
-        installationPublicKey: new Uint8Array(key.publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(key.publicKey),
       },
     });
     const adoptInput = (projectSourceId: string) => ({

@@ -218,6 +218,16 @@ describe('runAutomationNow', () => {
     } })).rejects.toMatchObject({ code });
   });
 
+  it('explains a past one-time schedule refusal through the Workflow Action', async () => {
+    request.mockResolvedValue({ status: 400, data: { error: 'automation_once_time_in_past' } });
+    const failure = await reconcileAutomationDefinition({ token: 'token-1', automationId: 'automation-1', input: {
+      expectedTemplateVersion: 1, name: 'One-time Workflow', description: null, enabled: true,
+      assignments: [], triggers: [], removedTriggers: [],
+    } }).catch(normalizeWorkflowActionThrownError);
+    expect(failure).toMatchObject({ ok: false, errorCode: 'invalid_input', error: 'Choose a time in the future.',
+      details: { code: 'automation_once_time_in_past' } });
+  });
+
   it('preserves the Event declaration reason through the Automation HTTP and Workflow failure owners', async () => {
     request.mockResolvedValue({ status: 400, data: { error: 'event_contribution_not_current' } });
     const failure = await reconcileAutomationDefinition({ token: 'token-1', automationId: 'automation-1', input: {

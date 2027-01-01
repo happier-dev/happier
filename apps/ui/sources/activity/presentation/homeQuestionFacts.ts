@@ -22,7 +22,7 @@ export function buildHomeQuestionFacts(address: SessionAddress, accountId: strin
     const display = readSessionPresentationInputDisplay(session);
     if (isInboxSessionStatusOnly(display, address.serverId)) return null;
     const summary = summarizeQuestion(request);
-    if (!summary.questionCount) return null;
+    if (!summary.prompt) return null;
     return { address, sessionTitle: readInboxSessionTitle(display, address.serverId), summary, request,
         route: buildScopedSessionRouteHref(address),
         leadId: readSessionManagerSessionIdV1(readSessionPresentationInputRelations(session)) };

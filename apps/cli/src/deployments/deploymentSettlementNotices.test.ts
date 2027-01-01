@@ -49,6 +49,11 @@ import { MIGRATION_STEP } from './targets/ownServer/migration';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
+const plainMachineRow = (id: string, displayName: string) => ({ id, active: true, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+  revokedAt: null, replacedByMachineId: null, managedMachineRef: null, dataEncryptionKey: null,
+  metadata: createMachineContentCodec({ encryptionMode: 'plain' }).encodeStored({ host: displayName, displayName, platform: 'linux',
+    happyCliVersion: 'test', homeDir: '/home/production', happyHomeDir: '/home/production/.happier' }) });
+
 describe('settlement notice admission and arrival cost', () => {
   it('retains code-only causes when optional notice history and machine labels cannot be read', async () => {
     const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
@@ -614,7 +619,9 @@ describe('settlement notice admission and arrival cost', () => {
     { scenario: 'unhealthy replacement still running', differentImage: true, displaced: true, superseded: false },
     { scenario: 'unhealthy replacement with zero prior releases kept', differentImage: true, displaced: true, superseded: false, retention: 0 },
     { scenario: 'newer failed attempt in history', differentImage: true, displaced: true, superseded: true },
-  ])('[DN2]: targets the retained version after a failed deploy ($scenario)', async ({ differentImage, displaced, superseded, retention }) => {
+    { scenario: 'server that could not join', differentImage: true, displaced: false, superseded: false, join: true },
+    { scenario: 'server that could not join before a newer attempt', differentImage: true, displaced: false, superseded: true, join: true },
+  ])('[DN2]: targets the retained version after a failed deploy ($scenario)', async ({ differentImage, displaced, superseded, retention, join }) => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
     const baseUrl = 'http://dn2-settlement.test';
@@ -647,11 +654,21 @@ describe('settlement notice admission and arrival cost', () => {
     const page2 = allReceipts.slice(10).map(r => r.deployment);
 
     link.activeDeploymentId = active.deployment.id;
-    if (displaced) {
+    const servers = { 'server-a': 'vps-2', 'server-b': 'vps-3' };
+    if (join) {
+      link.members = [{ machineId: 'server-a', installationId: 'install-a', state: 'active' },
+        { machineId: 'server-b', installationId: 'install-b', state: 'joining' }];
+      failed.content.machines = Object.keys(servers);
+    }
+    if (displaced || join) {
       failed.deployment.predecessorDeploymentId = active.deployment.id;
       const member = link.members[0]!;
-      failed.content.machineResults = [{ machineId: member.machineId, installationId: member.installationId,
+      failed.content.machineResults = join ? [
+        { machineId: 'server-a', installationId: 'install-a', activation: 'pending', health: 'unknown', steps: [], currentDeploymentId: active.deployment.id },
+        { machineId: 'server-b', installationId: 'install-b', activation: 'pending', health: 'unknown', steps: [], restoration: 'failed' },
+      ] : [{ machineId: member.machineId, installationId: member.installationId,
         activation: 'succeeded', health: 'unhealthy', steps: [], currentDeploymentId: failed.deployment.id }];
+      if (join) failed.content.failure = { code: 'action_request_input_conflict', phase: 'restore' };
       failed.content.ownServer = { approvedInputBasis: OwnServerDeploymentInputBasisV1Schema.parse({
         v: 1, environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
         targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: failed.content.sourceIntent,
@@ -674,7 +691,12 @@ describe('settlement notice admission and arrival cost', () => {
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url: string, input: unknown) => {
       const path = new URL(url).pathname;
-      if (path === '/v1/machines/read-batch') return { status: 200, data: MachineReadBatchResponseV1Schema.parse({ results: [] }) };
+      if (path === '/v1/machines/read-batch') return { status: 200, data: MachineReadBatchResponseV1Schema.parse({ results:
+        MachineReadBatchRequestV1Schema.parse(input).machineIds.map(machineId => {
+          const displayName = servers[machineId as keyof typeof servers];
+          return !join || !displayName ? { machineId, status: 'not_found' }
+            : { machineId, status: 'found', machine: plainMachineRow(machineId, displayName) };
+        }) }) };
       if (path === '/v1/artifacts/read') return artifactReadResponse(input, id => rows.get(id) ?? null);
       const mutation = readCarrierMutation(input);
       const id = typeof mutation.id === 'string' ? mutation.id : path.split('/').at(-1)!;
@@ -730,7 +752,12 @@ describe('settlement notice admission and arrival cost', () => {
     const noticeArtifact = await runWithServerHttpBaseUrl(baseUrl, () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
     const notice = noticeArtifact && readOwnedNoticeArtifactV1(noticeArtifact, 'account-owner');
     if (notice?.kind !== ACCOUNT_NOTICE_ARTIFACT_KIND_V1) throw new Error('Expected an Account rollback notice');
-    const rollbackTarget = displaced && !superseded ? active : differentImage ? firstRollback : null;
+    if (join) {
+      expect(notice.title).toMatch(/: couldn’t add vps-3$/u);
+      expect(notice.body).toContain('The app keeps running on vps-2.');
+      expect(notice.body).not.toContain('earlier version');
+    }
+    const rollbackTarget = join ? null : displaced && !superseded ? active : differentImage ? firstRollback : null;
     expect(notice.recoveryChoices ?? []).toEqual(rollbackTarget ? [
       expect.objectContaining({ actionId: 'deployments.rollback', input: expect.objectContaining({ deploymentId: rollbackTarget.deployment.id }) }),
     ] : []);

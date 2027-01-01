@@ -16,6 +16,7 @@ export type StructuredFindTextBlock = Readonly<{
 
 export type StructuredFindProjectionContext = Readonly<{
     sessionId?: string;
+    ownerAccountId?: string;
     serverId?: string | null;
     canSendMessages?: boolean;
     canNavigate?: boolean;

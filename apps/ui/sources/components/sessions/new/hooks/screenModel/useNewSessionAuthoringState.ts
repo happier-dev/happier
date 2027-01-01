@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { Settings } from '@/sync/domains/settings/settings';
 import * as React from 'react';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -54,9 +55,9 @@ export function useNewSessionAuthoringState(params: Readonly<{
     /** The authored folder; kept while there is no folder, so choosing it again restores it. */
     selectedPath: string;
     /** `managed`: no folder (the machine keeps a private one). What the person chose; the saved draft keeps it. */
-    directoryKind: 'path' | 'managed';
+    directoryKind: SessionDirectoryIntentV1['kind'];
     /** What the work composed here starts in, with a Preset's own "no folder" and the cloud applied. */
-    launchDirectoryKind: 'path' | 'managed';
+    launchDirectoryKind: SessionDirectoryIntentV1['kind'];
     executionTarget: SessionAuthoringDraft['executionTarget'];
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
     /** Read as the draft is written: a start captured earlier writes it too, and must not forget the computer made since. */
@@ -67,6 +68,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     access?: SessionAuthoringDraft['access'];
     primaryTeamId?: SessionAuthoringDraft['primaryTeamId'];
     projectContext?: SessionAuthoringDraft['projectContext'];
+    inferredProjectContext?: NonNullable<SessionAuthoringDraft['projectContext']>;
     teamCredentialBindings?: SessionAuthoringDraft['teamCredentialBindings'];
     initialTriggers?: SessionAuthoringDraft['initialTriggers'];
     getSessionName?: () => string;
@@ -74,6 +76,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     getInstructionsPromptStack?: () => SessionAuthoringDraft['promptStack'];
     initialSessionFacts?: SessionAuthoringDraft['initialSessionFacts'];
     memoryEnabled?: SessionAuthoringDraft['memoryEnabled'];
+    startSettings?: SessionAuthoringDraft['startSettings'];
     isolationOverride?: SessionAuthoringDraft['isolationOverride'];
     sessionPlacement?: SessionAuthoringDraft['sessionPlacement'];
     agentEnvironment?: Readonly<{
@@ -189,6 +192,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         promptStack: params.getInstructionsPromptStack?.(),
         initialSessionFacts: params.initialSessionFacts,
         memoryEnabled: params.memoryEnabled,
+        startSettings: params.startSettings,
         isolationOverride: params.isolationOverride,
         sessionPlacement: agentEnvironment ? agentEnvironment.placement : params.sessionPlacement,
         providerEnvironment: agentEnvironment?.providerEnvironment,
@@ -201,7 +205,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         organizationPlacement: params.organizationPlacement,
         access: params.access,
         primaryTeamId: params.primaryTeamId,
-        projectContext: params.projectContext,
+        projectContext: params.projectContext === undefined ? params.inferredProjectContext : params.projectContext,
         teamCredentialBindings: params.teamCredentialBindings,
         initialTriggers: params.initialTriggers,
         prompt: sessionPrompt,
@@ -245,6 +249,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.getInstructionsPromptStack,
         params.initialSessionFacts,
         params.memoryEnabled,
+        params.startSettings,
         params.isolationOverride,
         params.sessionPlacement,
         params.acpSessionModeId,
@@ -269,6 +274,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.access,
         params.primaryTeamId,
         params.projectContext,
+        params.inferredProjectContext,
         params.teamCredentialBindings,
         params.initialTriggers,
         params.selectedProfileId,
@@ -322,7 +328,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
             draft = { ...draft, automation: params.automationDraft };
         }
         // A Preset's "no folder" is never saved as the person's own choice: another Preset may bring the folder back.
-        draft = { ...draft, directoryKind: params.directoryKind,
+        draft = { ...draft, directoryKind: params.directoryKind, projectContext: params.projectContext,
             ...(params.checkoutForPersistence && !agentEnvironment ? { checkoutCreationDraft: params.checkoutForPersistence.value } : {}) };
         if (agentEnvironment) {
             draft = {
@@ -406,6 +412,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.checkoutForPersistence?.value,
         params.checkoutCreationDraft,
         params.directoryKind,
+        params.projectContext,
         params.resumeSessionId,
         params.sessionPlacement,
         params.staticAgentId,

@@ -11,7 +11,7 @@ import { deploymentSecretMarkForEnvironment, requireDeploymentSavedForEnvironmen
 export async function prepareRollbackForHost(request: Readonly<{
     input: DeploymentRollbackIntentInputV1; context: ActionExecutorContext;
 }>, host: Pick<Parameters<typeof readPromotionSelectionForHost>[1], 'readEnvironment' | 'readReceipt'> & Readonly<{
-    createCandidate(environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1, targetLinkArtifactId: string): Promise<DeploymentArtifactContentReferenceV1>;
+    createCandidate(environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1, targetLinkArtifactId: string, retained: DeploymentReceiptDetailV1): Promise<DeploymentArtifactContentReferenceV1>;
 }>): Promise<Readonly<{ environment: DeploymentEnvironmentDetailV1; input: DeploymentRollbackInputV1; retained: DeploymentReceiptDetailV1 }>> {
     const { input, context } = request;
     const [environmentOutcome, retainedOutcome] = await Promise.allSettled([
@@ -30,6 +30,8 @@ export async function prepareRollbackForHost(request: Readonly<{
     // Keep provenance, not the previous approval, its person or observed outcomes: the new receipt names who rolled back. Native
     // review still proves this candidate against the selected retained content.
     const { ownServer: _priorReview, actor: _priorActor, ...provenance } = retained.content;
+    if ('folderSnapshot' in provenance) delete provenance.folderSnapshot;
+    if ('servingFolderSnapshot' in provenance) delete provenance.servingFolderSnapshot;
     const content = DeploymentContentV1Schema.parse({ ...provenance, ...deploymentSecretMarkForEnvironment(secretAnchor), machines: link.machines,
         // Keep the selected provider identity, but start a new traffic change.
         // The retained deployment is supplied separately as priorDeployment.
@@ -40,5 +42,5 @@ export async function prepareRollbackForHost(request: Readonly<{
     return { environment, retained, input: DeploymentRollbackInputV1Schema.parse({ ...input,
         requestKey: input.requestKey ?? randomUUID(), expectedRevision: environment.environment.revision,
         targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
-        ...await host.createCandidate(environment, content, link.contentArtifactId) }) };
+        ...await host.createCandidate(environment, content, link.contentArtifactId, retained) }) };
 }

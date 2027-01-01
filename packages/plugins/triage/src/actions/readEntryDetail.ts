@@ -115,12 +115,21 @@ export function createTriageReadEntryDetailActionHandler(): TriageDataActionHand
                     const { admittedReview, ...remainingOutcome } = outcome;
                     if (admittedReview === undefined) return outcome;
                     try {
-                        await context.services.actions.execute('review.get', { reviewId: admittedReview.reviewId }, readOptions);
+                        const returnedHead = input.returnedReviewHead;
+                        const review = await context.services.actions.execute('review.get', {
+                            reviewId: admittedReview.reviewId,
+                            ...(returnedHead === undefined ? {} : { includeContentArtifact: true }),
+                        }, readOptions);
+                        if (returnedHead !== undefined && !('reviewContent' in review && review.reviewContent?.rounds.some(round =>
+                            round.ordinal === admittedReview.roundOrdinal && round.reviewedHead === returnedHead
+                        ))) return remainingOutcome;
                     } catch (error) {
                         context.signal.throwIfAborted();
                         // Review reads own visibility. Keep the durable mark because the same refusal
                         // also covers a Review the current requester cannot see.
-                        if (isPluginError(error) && error.code === 'review_not_found') return remainingOutcome;
+                        if (input.returnedReviewHead !== undefined || (isPluginError(error) && error.code === 'review_not_found')) {
+                            return remainingOutcome;
+                        }
                     }
                     return outcome;
                 },

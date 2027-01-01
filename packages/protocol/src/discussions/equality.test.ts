@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import * as equality from './equality.js';
-import { DiscussionMessageContentV1Schema } from './content.js';
+import { buildReturnedTaskEditionPart, DiscussionMessageContentV1Schema } from './content.js';
 import { DiscussionMessageV1Schema } from './models.js';
 
 describe('Discussion resource equality', () => {
@@ -55,6 +55,26 @@ describe('Discussion resource equality', () => {
         kind: 'create', title: { v: 1, title: 'Title' }, firstMessage: { localId: 'first', content, mentionedAccountIds: [] },
       }),
     })).not.toBe(tag);
+  });
+  it('binds the selected edition audience to the first post and its retry', () => {
+    const artifactId = '6473dc35-59a6-48d3-90e5-82049c1cc7d2';
+    const content = { v: 1 as const, parts: [buildReturnedTaskEditionPart(artifactId)] };
+    const firstMessage = { localId: 'first', content, mentionedAccountIds: [] };
+    const key = new Uint8Array(32).fill(1);
+    const evidence = (kind: 'create' | 'post', accountId: string, expectedTaskVersion?: number) => {
+      const message = { ...firstMessage, returnedEdition: {
+        artifactId, recipients: [{ kind: 'account' as const, accountId }], expectedTaskVersion,
+      } };
+      const canonicalIntent = equality.serializeDiscussionMutationEqualityIntentV1(kind === 'post'
+        ? { kind, ...message }
+        : { kind, title: { v: 1, title: 'Result' }, firstMessage: message });
+      return equality.deriveDiscussionMutationEqualityTagV1({ dataKey: key, canonicalIntent });
+    };
+    for (const kind of ['create', 'post'] as const) {
+      expect(evidence(kind, 'reader', 2)).toBe(evidence(kind, 'reader'));
+      expect(evidence(kind, 'reader', 3)).toBe(evidence(kind, 'reader', 2));
+      expect(evidence(kind, 'other')).not.toBe(evidence(kind, 'reader'));
+    }
   });
   it('leaves the sealed id out of the retry evidence, as the creation identity already says it', () => {
     const create = (title: { v: 1; title: string; discussionId?: string }) => equality.serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title,

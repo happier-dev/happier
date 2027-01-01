@@ -1,8 +1,9 @@
-import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE, HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER,
     parseHostedTermsOptInContextsHeader } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import { WorkflowRecipientKeyUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRecipientKeyUnavailableDetailsV1Schema, WorkflowResultRecipientEncryptionRequiredDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { AutomationApiError } from './automationApiError';
 import { createServerFetchForActiveServer, StaleServerGenerationError, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
@@ -104,13 +105,17 @@ export async function readAutomationJsonOrThrow(response: Response): Promise<unk
             if (code === 'recipient_key_unavailable') {
                 details = WorkflowRecipientKeyUnavailableDetailsV1Schema.safeParse({ reason: record?.reason }).data;
             }
-            const checkoutDetails = record?.details;
-            if (code === 'target_unavailable' && checkoutDetails && typeof checkoutDetails === 'object'
-                && 'reason' in checkoutDetails && checkoutDetails.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) {
-                details = { reason: checkoutDetails.reason };
-                if (typeof record?.message === 'string') message = record.message;
+            if (code === 'content_unavailable') {
+                details = WorkflowResultRecipientEncryptionRequiredDetailsV1Schema.safeParse(record?.details).data;
             }
-            const parsedCause = ActionFailureCauseV1Schema.safeParse(record?.failureCause);
+            const targetDetails = record?.details;
+            // Why the computer or cloud preset can't take it, a missing checkout with its own sentence.
+            if (code === 'target_unavailable' && targetDetails && typeof targetDetails === 'object'
+                && 'reason' in targetDetails && typeof targetDetails.reason === 'string') {
+                details = { reason: targetDetails.reason };
+                if (targetDetails.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 && typeof record?.message === 'string') message = record.message;
+            }
+            const parsedCause = ActionFailureCauseV1AnswerSchema.safeParse(record?.failureCause);
             if (parsedCause.success) failureCause = parsedCause.data;
         } catch {
             // ignore

@@ -7,6 +7,7 @@ import type { SessionSpaceMembershipMenu, SessionSpaceMembershipMenuChoice } fro
 type MoveKeyboardDirection = 'up' | 'down';
 
 type SessionRowMoveActionDependencies = Readonly<{
+    readRowLabel: (sourceRowId: string) => string;
     openMoveSheetForTreeRow: (sourceRowId: string, sourceLabel: string) => Promise<void>;
     moveTreeRowToWorkspaceRoot: (sourceRowId: string, sourceLabel: string) => void;
     moveTreeRowByKeyboard: (sourceRowId: string, sourceLabel: string, direction: MoveKeyboardDirection) => void;
@@ -34,7 +35,7 @@ export type SessionRowSectionMove = Readonly<{
 
 type SessionRowMoveActionEntry = {
     sourceRowId: string;
-    sourceLabel: string;
+    sourceLabel?: string;
     onMoveToFolder: () => void;
     onMoveToWorkspaceRoot: () => void;
     onMoveUp: () => void;
@@ -46,7 +47,7 @@ type SessionRowMoveActionEntry = {
 
 type SessionRowMoveActionRequest = Readonly<{
     sourceRowId: string;
-    sourceLabel: string;
+    sourceLabel?: string;
 }>;
 
 export type SessionRowMoveActionHandlers = Readonly<{
@@ -77,29 +78,29 @@ export function useSessionListRowMoveActionHandlers(
                 onMoveToFolder: () => {
                     const current = handlersByRowIdRef.current.get(rowId);
                     if (!current) return;
-                    void dependenciesRef.current.openMoveSheetForTreeRow(current.sourceRowId, current.sourceLabel);
+                    void dependenciesRef.current.openMoveSheetForTreeRow(current.sourceRowId, current.sourceLabel ?? dependenciesRef.current.readRowLabel(rowId));
                 },
                 onMoveToWorkspaceRoot: () => {
                     const current = handlersByRowIdRef.current.get(rowId);
                     if (!current) return;
-                    dependenciesRef.current.moveTreeRowToWorkspaceRoot(current.sourceRowId, current.sourceLabel);
+                    dependenciesRef.current.moveTreeRowToWorkspaceRoot(current.sourceRowId, current.sourceLabel ?? dependenciesRef.current.readRowLabel(rowId));
                 },
                 onMoveUp: () => {
                     const current = handlersByRowIdRef.current.get(rowId);
                     if (!current) return;
-                    dependenciesRef.current.moveTreeRowByKeyboard(current.sourceRowId, current.sourceLabel, 'up');
+                    dependenciesRef.current.moveTreeRowByKeyboard(current.sourceRowId, current.sourceLabel ?? dependenciesRef.current.readRowLabel(rowId), 'up');
                 },
                 onMoveDown: () => {
                     const current = handlersByRowIdRef.current.get(rowId);
                     if (!current) return;
-                    dependenciesRef.current.moveTreeRowByKeyboard(current.sourceRowId, current.sourceLabel, 'down');
+                    dependenciesRef.current.moveTreeRowByKeyboard(current.sourceRowId, current.sourceLabel ?? dependenciesRef.current.readRowLabel(rowId), 'down');
                 },
                 sectionMove: {
                     readMenuItems: (iconColor) => dependenciesRef.current.readSectionMoveMenuItems(rowId, iconColor),
                     choose: (choice) => {
                         const current = handlersByRowIdRef.current.get(rowId);
                         if (!current) return;
-                        dependenciesRef.current.moveTreeRowToSection(current.sourceRowId, current.sourceLabel, choice);
+                        dependenciesRef.current.moveTreeRowToSection(current.sourceRowId, current.sourceLabel ?? dependenciesRef.current.readRowLabel(rowId), choice);
                     },
                 },
                 spaceMembership: { readMenu: (iconColor) => dependenciesRef.current.readSpaceMembershipMenu(rowId, iconColor) },

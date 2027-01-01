@@ -1,19 +1,31 @@
+import { projectWorkStartPreferencesV1, type WorkStartPreferencesV1, type WorkStartSettingDecisionsV1 } from '../sessions/workStartPreferencesV1.js';
+import { ASK_ME_APPROVAL_PROFILE_ID, buildAskMeApprovalProfileIdV1, isSharedApprovalSourceV1, APPROVAL_INVOLVEMENT_SETTING_ID, readApprovalInvolvementChoiceV1, APPROVAL_INVOLVEMENT_PERMISSION_MODES_V1,
+  type ApprovalInvolvementV1 } from '../actions/approvalProfiles.js';
+import { loosensApprovalInvolvementV1 } from '../actions/approvalProfileIdV1.js';
+import { resolvePermissionPrivilegeOrdinal } from '../actions/permissionPrivilege.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { ActionAutomationNoticesV1Schema, ActionExecuteFailureSchema, createActionExecuteFailureError,
+  type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import type { AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import type { SessionModelSelectionV1 } from '../providers/selection/v1.js';
 import { projectSessionModelSelectionV2ToV1, type SessionModelSelectionV2 } from '../providers/selection/v2.js';
 import { qualifiedPurposeKey } from '../connect/connectedAccountPurposeBindings.js';
-import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '../projects/projectSessionDefaultsV1.js';
 import type { MachineIsolationPolicyV1, MachineIsolationV1 } from '../machines/machineIsolationV1.js';
 import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from '../sessions/creation/sessionPlacementSelectionV1.js';
-import { LEVELED_SETTINGS_V1, LeveledSettingChoicesV1Schema, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1,
-  type LeveledSettingValueV1 } from './leveledSettingsV1.js';
+import { OrganizationPolicyActionError } from '../organizationPolicy/organizationPolicyV1.js';
+import { parsePluginSettingsFieldQualifiedId } from '../plugins/contributions/ui/settingsDescriptors.js';
+import type { SessionStartSettingsV1 } from '../sessions/creation/sessionStartProvenanceV1.js';
+import { AdmittedUsageLimitRecoveryPreferenceV1Schema, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID, type AdmittedUsageLimitRecoveryPreferenceV1, isLeveledSettingIdV1, HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTING_IDS_V1, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID,
+  LeveledSettingChoicesV1Schema, type SessionMessageCollectV1, type SessionMessageCollectBirthV1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1,
+  projectStoredAccountLeveledSettingsV1, type LeveledSettingChoiceReadV1, type LeveledSettingDescriptorV1, type LeveledSettingScopeV1, type LeveledSettingTargetV1, type LeveledSettingValueV1 } from './leveledSettingsV1.js';
+import { LeveledSettingDecisionSourceV1Schema, MANAGED_DEFAULT_SOURCES_V1, nearerSourcesV1 } from './leveledSettingChoicesV1.js';
 import { ManagedConnectedServiceDefaultV1Schema, ManagedSessionDefaultsV1Schema,
   type ManagedConnectedServiceDefaultV1, type ManagedSessionDefaultsV1, type ManagedSessionPlacementV1,
 } from './managedSessionDefaultsV1.js';
@@ -31,7 +43,14 @@ export {
   type ManagedSessionDefaultsV1,
 } from './managedSessionDefaultsV1.js';
 
-export { LEVELED_SETTING_IDS_V1, LEVELED_SETTINGS_V1, isLeveledSettingIdV1, readLeveledSettingChoiceV1, projectStoredAccountLeveledSettingsV1 } from './leveledSettingsV1.js';
+export { LeveledSettingDecisionSourceV1Schema, MANAGED_DEFAULT_SOURCES_V1 } from './leveledSettingChoicesV1.js';
+export {
+  AdmittedUsageLimitRecoveryPreferenceV1Schema, LEVELED_SETTING_IDS_V1, LEVELED_SETTINGS_V1,
+  USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID, UsageLimitRecoveryPreferenceV1Schema,
+  isLeveledSettingIdV1, readLeveledSettingChoiceV1, projectStoredAccountLeveledSettingsV1,
+  type AdmittedUsageLimitRecoveryPreferenceV1, type UsageLimitRecoveryPreferenceV1,
+} from './leveledSettingsV1.js';
+export type { LeveledSettingChoiceReadV1, LeveledSettingDescriptorV1, LeveledSettingScopeV1, LeveledSettingTargetV1 } from './leveledSettingsV1.js';
 
 type ManagedSessionRequestPlacementV1 =
   ManagedSessionPlacementV1 | SessionSpawnPresetPlacementV1 | Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
@@ -106,42 +125,34 @@ export const ManagedSessionDefaultsContextV1Schema = lazyZodSchema(() => z.stric
 }));
 export type ManagedSessionDefaultsContext = Readonly<z.infer<typeof ManagedSessionDefaultsContextV1Schema>>;
 /** Choices nearer than any default: this request, what was authored for the work, its setup, and what a lead passes on. */
-const nearerSourcesV1 = ['request', 'step', 'workflow', 'automation', 'bot', 'preset', 'crew-row', 'role', 'parent'] as const;
 export type LeveledSettingNearerSourceV1 = typeof nearerSourcesV1[number];
-export type LeveledSettingNearerLayerV1 = Readonly<{
-  source: LeveledSettingNearerSourceV1;
-  settings: LeveledSettingChoicesV1 | undefined;
+export const LeveledSettingNearerLayerV1Schema = lazyZodSchema(() => z.strictObject({
+  source: z.enum(nearerSourcesV1),
+  settings: z.optional(LeveledSettingChoicesV1Schema),
   /** This choice belongs to the helper's setup, outside the enclosing job's choices. */
-  agentLocal?: true;
-}>;
+  agentLocal: z.optional(z.literal(true)),
+}));
+export type LeveledSettingNearerLayerV1 = Readonly<z.infer<typeof LeveledSettingNearerLayerV1Schema>>;
 type ManagedSessionNearerChoicesV1<Placement extends ManagedSessionRequestPlacementV1> =
   Partial<Record<LeveledSettingNearerSourceV1, ManagedSessionExplicitChoicesV1<Placement> & {
     /** A Role may name an unavailable key; keep its place until routing can refuse it. */
     defaultAgentTargetKey?: string;
+    agentLocal?: true;
   }>>;
 
 
-export function isManagedSessionStartChoiceSourceV1(source: ManagedDefaultDecision<unknown>['source']): boolean {
+export function isManagedSessionStartChoiceSourceV1(source: ManagedDefaultDecision<unknown>['source'] | 'default'): boolean {
   return source === 'explicit' || nearerSourcesV1.some(nearer => nearer === source);
 }
 export type LeveledSettingDecisionV1<Value> = Readonly<{
   /** `repair_required`: the place that counts holds something this release can't read. */
   status: 'available'; value: Value;
-} | { status: 'repair_required'; value: undefined }
-  | { status: 'unavailable'; value: undefined; failure: ActionExecuteFailure }> & Readonly<{
+} | { status: 'repair_required'; value?: undefined }
+  | { status: 'unavailable'; value?: undefined; failure: ActionExecuteFailure }> & Readonly<{
   source: Exclude<ManagedDefaultDecision<unknown>['source'], 'explicit' | 'machine' | 'none'> | 'default';
   lock: ManagedDefaultDecision<unknown>['lock'];
   groupConflict: boolean;
 }>;
-export const MANAGED_DEFAULT_SOURCES_V1 = [
-  'policy', 'explicit', 'personal-project', 'project', 'member', 'machine', 'group', 'team', 'home', 'none', ...nearerSourcesV1,
-] as const;
-const leveledSettingDecisionSourcesV1 = [
-  ...MANAGED_DEFAULT_SOURCES_V1.filter(source => source !== 'explicit' && source !== 'machine' && source !== 'none'),
-  'default',
-] as const;
-
-export const LeveledSettingDecisionSourceV1Schema = lazyZodSchema(() => z.enum(leveledSettingDecisionSourcesV1));
 
 function leveledSettingDecisionBasisV1() {
   return {
@@ -151,22 +162,149 @@ function leveledSettingDecisionBasisV1() {
   };
 }
 
-export const AvailableHelperQuietReportV1Schema = lazyZodSchema(() => z.strictObject({
-  ...leveledSettingDecisionBasisV1(),
-  value: LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema,
+function availableLeveledSettingV1Schema<Value extends z.ZodMiniType>(value: Value) {
+  return z.strictObject({ ...leveledSettingDecisionBasisV1(), value });
+}
+
+const LeveledSettingFailureV1Schema: z.ZodMiniType<ActionExecuteFailure> = lazyZodSchema(() =>
+  z.extend(ActionExecuteFailureSchema, { automationNotices: z.optional(z.readonly(ActionAutomationNoticesV1Schema)) }));
+
+function unappliedLeveledSettingArmsV1() {
+  const basis = leveledSettingDecisionBasisV1();
+  return [
+    z.strictObject({ ...basis, status: z.literal('repair_required') }),
+    z.strictObject({ ...basis, status: z.literal('unavailable'), failure: LeveledSettingFailureV1Schema }),
+  ] as const;
+}
+
+function privateLeveledSettingDecisionV1Schema<Value extends z.ZodMiniType>(
+  available: ReturnType<typeof availableLeveledSettingV1Schema<Value>>,
+) {
+  return z.discriminatedUnion('status', [
+    z.extend(available, { status: z.literal('available') }),
+    ...unappliedLeveledSettingArmsV1(),
+  ]);
+}
+
+const AvailableHelperQuietReportV1Schema = lazyZodSchema(() =>
+  availableLeveledSettingV1Schema(LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID].schema));
+const AvailableSessionMessageCollectV1Schema = lazyZodSchema(() =>
+  availableLeveledSettingV1Schema(LEVELED_SETTINGS_V1[SESSION_MESSAGE_COLLECT_SETTING_ID].schema));
+
+export const HelperQuietReportDecisionV1Schema = lazyZodSchema(() =>
+  privateLeveledSettingDecisionV1Schema(AvailableHelperQuietReportV1Schema));
+export const SessionMessageCollectDecisionV1Schema = lazyZodSchema(() =>
+  privateLeveledSettingDecisionV1Schema(AvailableSessionMessageCollectV1Schema));
+
+/** A contributed setting may have no declared default and therefore no chosen value. */
+export const PluginLeveledSettingDecisionV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ ...leveledSettingDecisionBasisV1(), status: z.literal('available'), value: z.optional(StrictJsonValueSchema) }),
+  ...unappliedLeveledSettingArmsV1(),
+]));
+
+/** The accepted Workflow keeps each choice or the typed reason it could not be applied. */
+export const AcceptedHelperQuietReportV1Schema = lazyZodSchema(() => z.union([
+  AvailableHelperQuietReportV1Schema, ...unappliedLeveledSettingArmsV1(),
+]));
+export const AcceptedSessionMessageCollectV1Schema = lazyZodSchema(() => z.union([
+  z.extend(AvailableSessionMessageCollectV1Schema, { status: z.literal('available') }),
+  ...unappliedLeveledSettingArmsV1(),
+]));
+
+export const UsageLimitRecoveryPreferenceDecisionV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ ...leveledSettingDecisionBasisV1(), status: z.literal('available'), value: AdmittedUsageLimitRecoveryPreferenceV1Schema }),
+  ...unappliedLeveledSettingArmsV1(),
+]));
+export type UsageLimitRecoveryPreferenceDecisionV1 = LeveledSettingDecisionV1<AdmittedUsageLimitRecoveryPreferenceV1>;
+
+const UnappliedUsageLimitRecoveryPreferenceV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.enum(['repair_required', 'unavailable']),
+  source: LeveledSettingDecisionSourceV1Schema,
 }));
 
-/** The prepared quiet choice crosses the existing private Session-start boundary. */
-export const HelperQuietReportDecisionV1Schema = lazyZodSchema(() => {
+export const UsageLimitRecoveryAdmissionV1Schema = lazyZodSchema(() => z.union([
+  AdmittedUsageLimitRecoveryPreferenceV1Schema, UnappliedUsageLimitRecoveryPreferenceV1Schema,
+]));
+export type UsageLimitRecoveryAdmissionV1 = z.infer<typeof UsageLimitRecoveryAdmissionV1Schema>;
+
+export function projectUsageLimitRecoveryAdmissionV1(decision: UsageLimitRecoveryPreferenceDecisionV1 | undefined):
+  UsageLimitRecoveryAdmissionV1 | undefined {
+  if (!decision) return undefined;
+  return decision.status === 'available' ? decision.value : { status: decision.status, source: decision.source };
+}
+
+export type SessionMessageCollectDecisionV1 = LeveledSettingDecisionV1<SessionMessageCollectV1>;
+
+type SessionBirthSettingDecisions = Readonly<{
+  usageLimitRecoveryPreference: UsageLimitRecoveryPreferenceDecisionV1;
+  quietReport: LeveledSettingDecisionV1<LeveledSettingValueV1<typeof HELPER_QUIET_REPORT_SETTING_ID>>;
+  sessionMessageCollect: SessionMessageCollectDecisionV1;
+  workCapacity: SessionBirthWorkCapacityDecisionV1;
+}>;
+
+type SessionBirthSettingAdmission = Omit<SessionBirthSettingDecisions, 'sessionMessageCollect' | 'workCapacity'> & Readonly<{
+  sessionMessageCollect: SessionMessageCollectDecisionV1 | null;
+  workCapacity: SessionBirthWorkCapacityDecisionV1 | null;
+}>;
+
+export function readHelperQuietReportIntervalMs(value: LeveledSettingValueV1<typeof HELPER_QUIET_REPORT_SETTING_ID>): number | null {
+  const { afterMinutes } = value;
+  return afterMinutes === null ? null : afterMinutes * 60_000;
+}
+
+export function projectSessionMessageCollectBirthV1(decision: SessionMessageCollectDecisionV1): SessionMessageCollectBirthV1;
+export function projectSessionMessageCollectBirthV1(
+  decision: SessionMessageCollectDecisionV1 | null | undefined,
+): SessionMessageCollectBirthV1 | undefined;
+export function projectSessionMessageCollectBirthV1(
+  decision: SessionMessageCollectDecisionV1 | null | undefined,
+): SessionMessageCollectBirthV1 | undefined {
+  if (!decision) return undefined;
+  if (decision.status !== 'available') return { afterMinutes: null };
+  return decision.lock ? { ...decision.value, fixedAtBirth: true } : decision.value;
+}
+
+export function readSessionBirthSettingHoldV1(decision: LeveledSettingDecisionV1<unknown>): ActionExecuteFailure | undefined {
+  if (decision.status === 'unavailable') return decision.failure;
+  if (decision.status === 'repair_required' && !isManagedSessionStartChoiceSourceV1(decision.source)) {
+    return { ok: false, effectAttempted: false, errorCode: 'settings_repair_required',
+      error: 'settings_repair_required', details: { source: decision.source } };
+  }
+  return undefined;
+}
+
+export function retainSessionBirthSettingHoldV1(
+  failures: readonly ActionExecuteFailure[] | undefined,
+  ...decisions: readonly (LeveledSettingDecisionV1<unknown> | null | undefined)[]
+): readonly ActionExecuteFailure[] | undefined {
+  for (const decision of decisions) {
+    const failure = decision && readSessionBirthSettingHoldV1(decision);
+    if (failure && !failures?.some(existing => sameStrictJsonValue(existing, failure))) {
+      failures = [...failures ?? [], failure];
+    }
+  }
+  return failures;
+}
+
+export type SessionBirthWorkCapacityDecisionV1 = LeveledSettingDecisionV1<LeveledSettingValueV1<'coordinationWorkAtOnce'>>;
+
+/** Keeps the admitted source without persisting private transport failure details. */
+export const AdmittedWorkCapacityHoldV1Schema = lazyZodSchema(() => {
   const basis = leveledSettingDecisionBasisV1();
-  // JSON omits the decision's undefined value when the setting cannot be read.
-  const noValue = z.prefault(z.undefined(), undefined);
   return z.discriminatedUnion('status', [
-    z.extend(AvailableHelperQuietReportV1Schema, { status: z.literal('available') }),
-    z.strictObject({ ...basis, status: z.literal('repair_required'), value: noValue }),
-    z.strictObject({ ...basis, status: z.literal('unavailable'), value: noValue, failure: ActionExecuteFailureSchema }),
+    z.strictObject({ ...basis, status: z.literal('repair_required') }),
+    z.strictObject({ ...basis, status: z.literal('unavailable'), errorCode: ActionExecuteFailureSchema.shape.errorCode }),
   ]);
 });
+type AdmittedWorkCapacityHoldV1 = z.infer<typeof AdmittedWorkCapacityHoldV1Schema>;
+
+export function projectAdmittedWorkCapacityHoldV1(decision: SessionBirthWorkCapacityDecisionV1): AdmittedWorkCapacityHoldV1 | undefined {
+  if (decision.status === 'available') return undefined;
+  const { status, source, lock, groupConflict } = decision;
+  const basis = { source, lock, groupConflict };
+  if (status === 'unavailable') return { ...basis, status, errorCode: decision.failure.errorCode };
+  return { ...basis, status };
+}
 
 export type ManagedDefaultDecision<T> = Readonly<{
   value: T | undefined;
@@ -187,6 +325,7 @@ export type ResolvedManagedSessionDefaults<Placement extends ManagedSessionReque
   agentTarget: ManagedDefaultDecision<AgentExecutionTargetV1>;
   startAsPresetId: ManagedDefaultDecision<string>;
   subagentsCrewId: ManagedDefaultDecision<string>;
+  approvalInvolvement: ManagedDefaultDecision<ApprovalInvolvementV1>;
   approvalProfileId: ManagedDefaultDecision<string | null> & Readonly<{ teamOrGroupDerived: boolean }>;
   placement: ManagedDefaultDecision<ManagedSessionPlacementV1 | Placement>;
   permissionMode: ManagedDefaultDecision<AgentPermissionIntentV1>;
@@ -209,7 +348,7 @@ export type ManagedSessionDefaultsLayerV1<Placement extends ManagedSessionReques
   groupId?: string;
   readFailure?: ActionExecuteFailure;
   defaults: (ManagedSessionExplicitChoicesV1<ManagedSessionPlacementV1 | Placement>
-    & Pick<ProjectSessionDefaultsV1, 'startAsPresetId'> & { defaultAgentTargetKey?: string }) | null;
+    & Pick<ProjectSessionDefaultsV1, 'startAsPresetId'> & { defaultAgentTargetKey?: string; agentLocal?: true }) | null;
 }>;
 
 export type ManagedSessionDefaultsLayerProjectionV1<Placement extends ManagedSessionRequestPlacementV1 = ManagedSessionPlacementV1> = Readonly<{
@@ -308,6 +447,8 @@ type ResolveManagedSessionDefaultsInput<Placement extends ManagedSessionRequestP
     agentTargetKey: string; explicitChoices?: ManagedSessionExplicitChoicesV1<Placement>;
     nearerChoices?: ManagedSessionNearerChoicesV1<Placement>;
     inheritBelowProjectScope?: 'personal-project' | 'project';
+    parentPermissionMode?: AgentPermissionIntentV1;
+    parentInvolvement?: ApprovalInvolvementV1 | 'own_rules';
   }>;
 
 /** One decision per field/purpose. Defaults express intent and never confer resource access. */
@@ -323,8 +464,16 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
 ) {
   const projection = projectManagedSessionDefaultsLayers(input);
   const placement = createManagedSessionFieldDecision(input, projection.layers)(defaults => defaults.placement);
+  const projectNearerDefaults = (choices?: ManagedSessionNearerChoicesV1<Placement>) => nearerSourcesV1.flatMap(source => {
+    const before = input.nearerChoices?.[source];
+    const after = choices?.[source];
+    return before || after ? [{ source, defaults: { ...before, ...after } }] : [];
+  });
+  const projectNearerSettings = (nearer: ReturnType<typeof projectNearerDefaults>): readonly LeveledSettingNearerLayerV1[] =>
+    nearer.flatMap(({ source, defaults }) => defaults.settings ? [{ source, settings: defaults.settings, agentLocal: defaults.agentLocal }] : []);
   return {
     agentTarget: projection.agentTarget,
+    readNearerSettings: () => projectNearerSettings(projectNearerDefaults()),
     targetKey: projection.targetKey,
     placement,
     complete: (completion: Readonly<{
@@ -332,31 +481,37 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
       nearerChoices?: ManagedSessionNearerChoicesV1<Placement>;
       accountTargetKey?: string;
       member?: Pick<ManagedSessionDefaultsContext, 'memberDefaults' | 'memberApprovalProfileSource'>;
-      /** A kept claim supplies only the work settings; placement and routing keep their own context. */
-      quietReportDefaults?: ManagedSessionDefaultsContext;
+      /** Work settings opened by the host from a kept schedule. */
+      birthSettingsDefaults?: ManagedSessionDefaultsContext;
       /** A Workflow has already settled this choice at Run admission. */
-      admittedQuietReport?: LeveledSettingDecisionV1<LeveledSettingValueV1<'coordinationHelperQuietReport'>>;
+      admittedQuietReport?: SessionBirthSettingDecisions['quietReport'];
+      admittedSessionMessageCollect?: SessionBirthSettingAdmission['sessionMessageCollect'];
+      admittedStartSettingsApplied?: SessionStartSettingsV1;
+      readWorkStart?: boolean;
+      workStartDecisions?: WorkStartSettingDecisionsV1;
     }>) => {
       const targetKey = projection.agentTarget.value ? projection.targetKey : completion.accountTargetKey ?? projection.targetKey;
       const earlier = projection.layers.filter(layer => !nearerSourcesV1.some(source => source === layer.source));
-      const nearer = nearerSourcesV1.flatMap(source => {
-        const before = input.nearerChoices?.[source];
-        const after = completion.nearerChoices?.[source];
-        return before || after ? [{ source, defaults: { ...before, ...after } }] : [];
-      });
+      const nearer = projectNearerDefaults(completion.nearerChoices);
       const layers = [
         { source: 'explicit' as const, defaults: { ...input.explicitChoices, ...completion.choices } }, ...nearer,
         ...earlier.slice(1).map(layer => layer.source === 'member' && completion.member
           ? { ...layer, defaults: completion.member.memberDefaults ?? null } : layer),
       ];
       const context = { ...input, ...completion.member };
+      const nearerSettings = projectNearerSettings(nearer);
+      const admitted = { quietReport: completion.admittedQuietReport, sessionMessageCollect: completion.admittedSessionMessageCollect };
+      const record = { admitted: completion.admittedStartSettingsApplied };
+      const birthSettings = completion.birthSettingsDefaults
+        ? resolveSessionBirthSettingsV1({
+          ...completion.birthSettingsDefaults,
+          nearer: nearerSettings,
+        }, admitted, { record, readWorkStart: completion.readWorkStart, workStartDecisions: completion.workStartDecisions })
+        : decideSessionBirthSettingsV1(context, layers, admitted, { record, readWorkStart: completion.readWorkStart,
+          workStartDecisions: completion.workStartDecisions });
       return { ...decideManagedSessionDefaults(context, {
         layers, targetKey, agentTarget: projection.agentTarget, purposeKeys: collectManagedPurposeKeys(layers, targetKey),
-      }, placement),
-        quietReport: completion.admittedQuietReport ?? (completion.quietReportDefaults
-          ? resolveSessionBirthQuietReportV1({ ...completion.quietReportDefaults,
-            nearer: nearer.map(({ source, defaults }) => ({ source, settings: defaults.settings })) })
-          : decideLeveledSettingV1(context, layers, 'coordinationHelperQuietReport', true)) };
+      }, placement), nearerSettings, ...birthSettings };
     },
   };
 }
@@ -365,29 +520,58 @@ function createManagedSessionFieldDecision<Placement extends ManagedSessionReque
   input: Pick<ManagedSessionDefaultsContext, 'policyDefaults'>, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[],
 ) {
   type Layer = ManagedSessionDefaultsLayerV1<Placement>;
+  type ReadLayer<T> = (defaults: NonNullable<Layer['defaults']>, source: Layer['source']) => T | undefined;
+  type EqualChoice<T> = (left: T, right: T) => boolean;
+  type UnavailableChoice<T> = (failure: ActionExecuteFailure, source: Layer['source']) => T | undefined;
+  type Requirement<T> = Pick<ManagedDefaultDecision<T>, 'source' | 'value' | 'lock'>;
+  type Retained<T> = Pick<ManagedDefaultDecision<T>, 'source' | 'value'>;
   const groups = layers.filter(layer => layer.source === 'group').flatMap(layer => layer.defaults ? [layer.defaults] : []);
-  return function decide<T>(read: (defaults: NonNullable<Layer['defaults']>, source: Layer['source']) => T | undefined,
-    equal: (left: T, right: T) => boolean = sameStrictJsonValue,
-    unavailable?: (failure: ActionExecuteFailure, source: Layer['source']) => T | undefined,
-    teamRequirement?: Readonly<{ value: T; lock: ManagedDefaultDecision<T>['lock'] }>): ManagedDefaultDecision<T> {
+  function decide<T>(
+    read: ReadLayer<T>, equal?: EqualChoice<T>, unavailable?: UnavailableChoice<T>, requirement?: Requirement<T>,
+  ): ManagedDefaultDecision<T>;
+  function decide<T>(
+    read: ReadLayer<T>, equal: EqualChoice<T>, unavailable: UnavailableChoice<T> | undefined, requirement: Requirement<T> | undefined,
+    readMember: (() => Promise<T | undefined>) | undefined, retained?: Retained<T>, isUnreadableGroupChoice?: (value: T) => boolean,
+  ): ManagedDefaultDecision<T> | Promise<ManagedDefaultDecision<T>>;
+  function decide<T>(
+    read: ReadLayer<T>, equal: EqualChoice<T> = sameStrictJsonValue, unavailable?: UnavailableChoice<T>,
+    requirement?: Requirement<T>, readMember?: () => Promise<T | undefined>, retained?: Retained<T>, isUnreadableGroupChoice?: (value: T) => boolean,
+  ): ManagedDefaultDecision<T> | Promise<ManagedDefaultDecision<T>> {
     const groupValues = groups.flatMap(group => { const value = read(group, 'group'); return value === undefined ? [] : [value]; });
-    const first = groupValues[0];
-    const groupConflict = first !== undefined && groupValues.some(value => !equal(first, value));
+    const readableGroupValues = isUnreadableGroupChoice ? groupValues.filter(value => !isUnreadableGroupChoice(value)) : groupValues;
+    const first = readableGroupValues[0];
+    const groupConflict = first !== undefined && readableGroupValues.some(value => !equal(first, value));
+    const unreadableGroupValue = isUnreadableGroupChoice ? groupValues.find(isUnreadableGroupChoice) : undefined;
     const policy = input.policyDefaults;
     const policyValue = policy ? read(policy.values, 'policy') : undefined;
     if (policy?.locked && policyValue !== undefined) return {
       value: policyValue, source: 'policy', groupConflict,
       lock: { organization: policy.organization, ...(policy.supportUrl ? { supportUrl: policy.supportUrl } : {}) },
     };
-    if (teamRequirement) return { ...teamRequirement, source: 'team', groupConflict };
-    for (const layer of layers) {
-      if (layer.source === 'group' && groupConflict) continue;
-      const value = layer.readFailure && unavailable ? unavailable(layer.readFailure, layer.source)
-        : layer.defaults ? read(layer.defaults, layer.source) : undefined;
-      if (value !== undefined) return { value, source: layer.source, lock: null, groupConflict };
+    if (requirement) return { ...requirement, groupConflict };
+    function chooseFrom(startIndex: number): ManagedDefaultDecision<T> | Promise<ManagedDefaultDecision<T>> {
+      for (let index = startIndex; index < layers.length; index += 1) {
+        const layer = layers[index]!;
+        if (retained && !isManagedSessionStartChoiceSourceV1(layer.source)) return { ...retained, lock: null, groupConflict };
+        if (layer.source === 'group' && groupConflict) continue;
+        const value = layer.readFailure && unavailable ? unavailable(layer.readFailure, layer.source)
+          : layer.source === 'group' && unreadableGroupValue !== undefined ? unreadableGroupValue
+            : layer.defaults ? read(layer.defaults, layer.source) : undefined;
+        if (value !== undefined) return { value, source: layer.source, lock: null, groupConflict };
+        if (readMember && layer.source === 'member' && !layer.readFailure) {
+          return readMember().then(member => member === undefined ? chooseFrom(index + 1)
+            : { value: member, source: 'member', lock: null, groupConflict });
+        }
+      }
+      return { value: undefined, source: 'none', lock: null, groupConflict };
     }
-    return { value: undefined, source: 'none', lock: null, groupConflict };
+    return chooseFrom(0);
   }
+  return decide;
+}
+
+function isFreerMode(mode: AgentPermissionIntentV1, than: AgentPermissionIntentV1): boolean {
+  return (resolvePermissionPrivilegeOrdinal(mode) ?? 0) > (resolvePermissionPrivilegeOrdinal(than) ?? 0);
 }
 
 function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPlacementV1>(
@@ -403,17 +587,61 @@ function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPla
     ? model.ref
     : projectSessionModelSelectionV2ToV1(model)?.ref ?? model.ref;
   const agentSandbox = resolveManagedAgentSandbox(input);
-  const approval = decide(defaults => defaults.approvalProfileId);
+  const memberLevel = readApprovalInvolvementChoiceV1(projection.layers.find(layer => layer.source === 'member')?.defaults?.settings);
+  const looser = (source: string, level: ApprovalInvolvementV1 | undefined) =>
+    isSharedApprovalSourceV1(source) && loosensApprovalInvolvementV1(memberLevel, level);
+  const decideLevel = (include: (source: string) => boolean) => decide((defaults, source) => {
+    const level = source === 'parent' ? input.parentInvolvement === 'own_rules' ? undefined : input.parentInvolvement
+      : readApprovalInvolvementChoiceV1(defaults.settings);
+    return !include(source) || looser(source, level) ? undefined : level;
+  });
+  // What a Session asks reaches its helpers through its profile. Its level only keeps a saved one from replacing it.
+  const savedLevel = decideLevel(source => source !== 'parent');
+  const approvalInvolvement = savedLevel.value === undefined ? savedLevel : decideLevel(() => true);
+  const { value: level, source: giver } = approvalInvolvement;
+  const asks = level === 'ask';
+  // A level the organization locks is an upper limit: a stricter mode and the chosen profile stay under it.
+  const isLimit = approvalInvolvement.lock !== null;
+  const chosen = decide((defaults, source) => defaults.approvalProfileId !== undefined ? defaults.approvalProfileId
+    : asks && !isLimit && source === giver && giver !== 'parent' ? ASK_ME_APPROVAL_PROFILE_ID : undefined);
+  const shared = decide((defaults, source) => isSharedApprovalSourceV1(source) ? defaults.approvalProfileId : undefined);
+  const sharedAsk = decide((defaults, source) => (isSharedApprovalSourceV1(source) || source === 'policy')
+    && readApprovalInvolvementChoiceV1(defaults.settings) === 'ask' ? ASK_ME_APPROVAL_PROFILE_ID : undefined);
+  // Ask me goes on top of the profile a Team, Group or Project gives; it never takes that one's place.
+  // The organization's goes on top of any profile, except one the organization itself locks.
+  const onTop = chosen.value === ASK_ME_APPROVAL_PROFILE_ID
+    || asks && (isLimit ? chosen.lock === null : isSharedApprovalSourceV1(chosen.source));
+  const under = chosen.value === ASK_ME_APPROVAL_PROFILE_ID ? shared : chosen;
+  const approval = !onTop ? chosen
+    : under.value ? { ...under, value: buildAskMeApprovalProfileIdV1(under.value, sharedAsk.value ? 'team' : 'own') }
+      : sharedAsk.value ? sharedAsk : chosen;
+  const levelMode = (source: ManagedDefaultDecision<unknown>['source']) => {
+    const native = level && APPROVAL_INVOLVEMENT_PERMISSION_MODES_V1[level];
+    const ceiling = input.parentPermissionMode;
+    return native && ceiling && (source === 'parent' || !isManagedSessionStartChoiceSourceV1(source))
+      && isFreerMode(native, ceiling) ? ceiling : native;
+  };
+  const chosenMode = decide((defaults, source) => {
+    if (looser(source, readApprovalInvolvementChoiceV1(defaults.settings))) return undefined;
+    const mode = defaults.permissionModeByAgentTargetKey?.[targetKey];
+    return mode !== undefined || isLimit || source !== giver ? mode : levelMode(source);
+  });
+  const limit = isLimit && chosenMode.lock === null ? levelMode('policy') : undefined;
+  // No lock: a person may still pick a stricter mode.
+  const permissionMode = limit && (chosenMode.value === undefined || isFreerMode(chosenMode.value, limit))
+    ? { ...chosenMode, value: limit, source: 'policy' as const } : chosenMode;
   const approvalSource = approval.source === 'member' && input.memberApprovalProfileSource === 'machine' ? 'machine' : approval.source;
   return {
     agentTarget,
     startAsPresetId: decide((defaults, source) => source === 'personal-project' || source === 'project'
       ? defaults.startAsPresetId : undefined),
     subagentsCrewId: decide((defaults, source) => source === 'policy' ? undefined : defaults.subagentsCrewId),
+    approvalInvolvement,
     approvalProfileId: { ...approval, source: approvalSource,
-      teamOrGroupDerived: approvalSource === 'project' || approvalSource === 'team' || approvalSource === 'group' },
+      // An Ask me the organization gives counts like a Team's: a person's saved Allowed does not answer it.
+      teamOrGroupDerived: approval === sharedAsk || isSharedApprovalSourceV1(approvalSource) },
     placement: admittedPlacement ?? decide(defaults => defaults.placement),
-    permissionMode: decide(defaults => defaults.permissionModeByAgentTargetKey?.[targetKey]),
+    permissionMode,
     agentSandbox,
     model: decide(defaults => defaults.modelByAgentTargetKey?.[targetKey], (left, right) => sameStrictJsonValue(modelIdentity(left), modelIdentity(right))),
     connectedServices: [...purposeKeys].sort().map(key => decide(defaults =>
@@ -421,35 +649,79 @@ function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPla
   };
 }
 
-function decideLeveledSettingV1<Id extends LeveledSettingIdV1, Placement extends ManagedSessionRequestPlacementV1>(
-  context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[], id: Id,
-  skipUnreadableSharedLayers = false,
-): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
-  const skipsUnreadable = (source: ManagedSessionDefaultsLayerV1<Placement>['source']) => skipUnreadableSharedLayers
-    && (source === 'personal-project' || source === 'project' || source === 'group' || source === 'team' || source === 'home');
-  const fixed = readLeveledSettingChoiceV1(context.teamDefaults?.team.fixedSettings, id);
-  const teamFailure = context.readFailures?.team;
-  const teamNeedsRepair = context.teamDefaultsStatus === 'repair_required';
-  type Choice = NonNullable<ReturnType<typeof readLeveledSettingChoiceV1<Id>>> | { failure: ActionExecuteFailure };
-  const requirement = teamFailure ? { value: { failure: teamFailure }, lock: null }
-    : teamNeedsRepair ? { value: { ok: false as const }, lock: null }
-      : fixed ? { value: fixed, lock: { organization: context.teamName ?? context.primaryTeamId ?? '' } } : undefined;
-  const teamRequirement = skipsUnreadable('team') && requirement
-    && ('failure' in requirement.value || !requirement.value.ok) ? undefined : requirement;
-  const { value: choice, source, lock, groupConflict } = createManagedSessionFieldDecision(context, layers)<Choice>(
+type ReadLeveledSettingMemberV1 = () => Promise<Readonly<{
+  choices?: LeveledSettingChoicesV1;
+  failure?: ActionExecuteFailure;
+}>>;
+
+function decideLeveledSettingV1<Value, Placement extends ManagedSessionRequestPlacementV1>(
+  context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[], id: string,
+  descriptor: LeveledSettingDescriptorV1<Value>, places?: readonly LeveledSettingTargetV1[],
+  readMember?: undefined, sessionStartSetting?: SessionStartSettingsV1[string],
+): LeveledSettingDecisionV1<Value>;
+function decideLeveledSettingV1<Value, Placement extends ManagedSessionRequestPlacementV1>(
+  context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[], id: string,
+  descriptor: LeveledSettingDescriptorV1<Value>, places: readonly LeveledSettingTargetV1[] | undefined,
+  readMember: ReadLeveledSettingMemberV1,
+): LeveledSettingDecisionV1<Value> | Promise<LeveledSettingDecisionV1<Value>>;
+function decideLeveledSettingV1<Value, Placement extends ManagedSessionRequestPlacementV1>(
+  context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[], id: string,
+  descriptor: LeveledSettingDescriptorV1<Value>, places?: readonly LeveledSettingTargetV1[],
+  readMember?: ReadLeveledSettingMemberV1, sessionStartSetting?: SessionStartSettingsV1[string],
+): LeveledSettingDecisionV1<Value> | Promise<LeveledSettingDecisionV1<Value>> {
+  const teamEligible = !places || places.includes('team');
+  const fixed = teamEligible ? readLeveledSettingChoiceV1(context.teamDefaults?.team.fixedSettings, id, descriptor) : undefined;
+  const isQuotaChoice = id === USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID;
+  type Choice = LeveledSettingChoiceReadV1<Value> | { failure: ActionExecuteFailure };
+  const teamLock = { organization: context.teamName ?? context.primaryTeamId ?? '' };
+  const sessionStartTargets = sessionStartSetting && isLeveledSettingIdV1(id) ? LEVELED_SETTINGS_V1[id].sessionStartTargets : [];
+  const retained = sessionStartSetting && sessionStartSetting.source !== 'default' && sessionStartTargets.length
+    && (sessionStartSetting.fixed || sessionStartTargets.some(target => target === sessionStartSetting.source))
+    ? { source: sessionStartSetting.source, value: descriptor.read(sessionStartSetting.value) }
+    : undefined;
+  const retainedLock = sessionStartSetting?.fixed && retained
+    ? retained.source === 'policy' ? { organization: context.policyDefaults?.organization ?? '' } : teamLock
+    : null;
+  // An unread ordinary layer supplies no quota choice. A known fixed choice still requires repair.
+  const requiresTeamRead = teamEligible && (!isQuotaChoice || fixed !== undefined || (retainedLock && retained?.source !== 'policy'));
+  const teamFailure = requiresTeamRead ? context.readFailures?.team : undefined;
+  const teamNeedsRepair = requiresTeamRead && context.teamDefaultsStatus === 'repair_required';
+  const requirement: Pick<ManagedDefaultDecision<Choice>, 'source' | 'value' | 'lock'> | undefined = teamFailure
+    ? { source: 'team', value: { failure: teamFailure }, lock: fixed ? teamLock : retainedLock }
+    : teamNeedsRepair ? { source: 'team', value: { ok: false }, lock: fixed ? teamLock : retainedLock }
+      : fixed ? { source: 'team', value: fixed, lock: teamLock }
+        : retained && retainedLock ? { ...retained, lock: retainedLock } : undefined;
+  const eligibleLayers = places ? layers.filter(({ source }) => {
+    if (source === 'personal-project' || source === 'project') return places.includes('project');
+    if (source === 'home' || source === 'team' || source === 'group') return places.includes(source);
+    if (source === 'preset') return descriptor.sessionStartTargets?.includes(source) === true;
+    return true;
+  }) : layers;
+  const decision = createManagedSessionFieldDecision(context, eligibleLayers)<Choice>(
     (defaults, source) => {
-      if (source === 'team' && teamNeedsRepair && skipsUnreadable(source)) return undefined;
-      const choice = readLeveledSettingChoiceV1(defaults.settings, id);
-      return choice?.ok === false && skipsUnreadable(source) ? undefined : choice;
+      // A Preset can carry job settings. Crew row and Role setup cannot choose limit recovery.
+      const agentSetup = source === 'crew-row' || source === 'role';
+      if (descriptor.scope === 'job' && (defaults.agentLocal || isQuotaChoice && agentSetup)) {
+        return undefined;
+      }
+      return readLeveledSettingChoiceV1(defaults.settings, id, descriptor, source === 'member');
     },
-    sameStrictJsonValue, (failure, source) => skipsUnreadable(source) ? undefined : { failure }, teamRequirement);
-  if (!choice || source === 'none' || source === 'explicit' || source === 'machine') return {
-    status: 'available', value: LEVELED_SETTINGS_V1[id].defaultValue as LeveledSettingValueV1<Id>,
-    source: 'default', lock, groupConflict,
+    sameStrictJsonValue, isQuotaChoice ? undefined : failure => ({ failure }), requirement,
+    readMember && (async () => {
+      const { choices, failure } = await readMember();
+      if (failure) return isQuotaChoice ? undefined : { failure };
+      return readLeveledSettingChoiceV1(choices, id, descriptor, true);
+    }), retained, id === 'coordinationWorkAtOnce' ? choice => 'ok' in choice && !choice.ok : undefined);
+  const project = ({ value: choice, source, lock, groupConflict }: ManagedDefaultDecision<Choice>): LeveledSettingDecisionV1<Value> => {
+    if (!choice || source === 'none' || source === 'explicit' || source === 'machine') return {
+      status: 'available', value: descriptor.defaultValue,
+      source: 'default', lock, groupConflict,
+    };
+    if ('failure' in choice) return { status: 'unavailable', source, lock, groupConflict, failure: choice.failure };
+    return choice.ok ? { status: 'available', value: choice.value, source, lock, groupConflict }
+      : { status: 'repair_required', source, lock, groupConflict };
   };
-  if ('failure' in choice) return { status: 'unavailable', value: undefined, source, lock, groupConflict, failure: choice.failure };
-  return choice.ok ? { status: 'available', value: choice.value, source, lock, groupConflict }
-    : { status: 'repair_required', value: undefined, source, lock, groupConflict };
+  return decision instanceof Promise ? decision.then(project) : project(decision);
 }
 
 type ResolveLeveledSettingInputV1 = ManagedSessionDefaultsContext & Readonly<{
@@ -457,24 +729,202 @@ type ResolveLeveledSettingInputV1 = ManagedSessionDefaultsContext & Readonly<{
   inheritBelowProjectScope?: 'personal-project' | 'project';
 }>;
 
-function projectLeveledSettingLayersV1(input: ResolveLeveledSettingInputV1, id: LeveledSettingIdV1) {
-  const scope = LEVELED_SETTINGS_V1[id].scope;
-  const nearerChoices = Object.fromEntries(input.nearer?.flatMap(({ source, settings, agentLocal }) =>
-    agentLocal && scope === 'job' ? [] : [[source, { settings }]]) ?? []);
+function projectLeveledSettingLayersV1(input: ResolveLeveledSettingInputV1) {
+  const nearerChoices = Object.fromEntries(input.nearer?.map(({ source, settings, agentLocal }) =>
+    [source, { settings, agentLocal }]) ?? []);
   return projectManagedSessionDefaultsLayers({ ...input, agentTargetKey: '', nearerChoices }).layers;
 }
 
 /** Which value of one work setting counts, including the result if the edited Project clears its choice. */
+export function resolveLeveledSettingV1<Value>(input: ResolveLeveledSettingInputV1 & Readonly<{
+  id: string; descriptor: LeveledSettingDescriptorV1<Value>; readMember: ReadLeveledSettingMemberV1;
+}>): Promise<LeveledSettingDecisionV1<Value>>;
+export function resolveLeveledSettingV1<Value>(input: ResolveLeveledSettingInputV1 & Readonly<{
+  id: string; descriptor: LeveledSettingDescriptorV1<Value>; readMember?: never;
+}>): LeveledSettingDecisionV1<Value>;
 export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: ResolveLeveledSettingInputV1 & Readonly<{
-  id: Id;
-}>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
-  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, input.id), input.id);
+  id: Id; sessionStartSetting?: SessionStartSettingsV1[string];
+}>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>>;
+export function resolveLeveledSettingV1(input: ResolveLeveledSettingInputV1 & (
+  Readonly<{ id: string; descriptor: LeveledSettingDescriptorV1<unknown>; readMember?: ReadLeveledSettingMemberV1 }>
+  | Readonly<{ id: LeveledSettingIdV1; sessionStartSetting?: SessionStartSettingsV1[string] }>
+)): LeveledSettingDecisionV1<unknown> | Promise<LeveledSettingDecisionV1<unknown>> {
+  const descriptor = 'descriptor' in input ? input.descriptor : LEVELED_SETTINGS_V1[input.id];
+  // Bundled settings retain the existing layer contract, including fields with no editor targets.
+  const places = isLeveledSettingIdV1(input.id) ? undefined : descriptor.settingsTargets;
+  const layers = projectLeveledSettingLayersV1(input);
+  if ('descriptor' in input && input.readMember) {
+    return Promise.resolve(decideLeveledSettingV1(input, layers, input.id, descriptor, places, input.readMember));
+  }
+  return decideLeveledSettingV1(input, layers, input.id, descriptor, places, undefined,
+    'descriptor' in input ? undefined : input.sessionStartSetting);
 }
 
-/** Shared defaults that could not be read cannot prevent a helper Session from starting. */
-export function resolveSessionBirthQuietReportV1(input: ResolveLeveledSettingInputV1) {
-  const id = 'coordinationHelperQuietReport';
-  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, id), id, true);
+type SessionBirthSettingOptions = Readonly<{
+  record?: Readonly<{ admitted?: SessionStartSettingsV1 }>;
+  readWorkStart?: boolean;
+  workStartDecisions?: WorkStartSettingDecisionsV1;
+  /** Only the receiving Machine's own fixed policy can supersede an admission. */
+  receiverPolicy?: ManagedSessionDefaultsContext['policyDefaults'];
+}>;
+
+export type LeveledSettingStartIssueV1 = Exclude<LeveledSettingDecisionV1<unknown>, { status: 'available' }>;
+
+/** Keep the deciding issue for the caller's notice. A known fixed choice cannot be defaulted. */
+export function readLeveledSettingStartValueV1<Value>(decision: LeveledSettingDecisionV1<Value>, ordinaryValue: Value):
+  | Readonly<{ ok: true; value: Value; issue?: LeveledSettingStartIssueV1 }>
+  | Readonly<{ ok: false; issue: LeveledSettingStartIssueV1 }> {
+  if (decision.status === 'available') return { ok: true, value: decision.value };
+  return decision.lock ? { ok: false, issue: decision } : { ok: true, value: ordinaryValue, issue: decision };
+}
+
+/** What a refused start carries, whatever its error code: which setting could not be read, and who fixed it. */
+const LeveledSettingStartRefusalV1Schema = lazyZodSchema(() => z.object({
+  settingId: z.string().check(z.refine(id => isLeveledSettingIdV1(id) || parsePluginSettingsFieldQualifiedId(id) !== null)),
+  source: LeveledSettingDecisionSourceV1Schema,
+  organization: z.optional(z.string()),
+}));
+export type LeveledSettingStartRefusalV1 = Readonly<{
+  settingId: string; source: LeveledSettingDecisionV1<unknown>['source']; organization?: string;
+}>;
+
+export function readLeveledSettingStartRefusalV1(details: unknown): LeveledSettingStartRefusalV1 | undefined {
+  return LeveledSettingStartRefusalV1Schema.safeParse(details).data;
+}
+
+export function createLeveledSettingStartErrorV1(issue: LeveledSettingStartIssueV1, settingId?: string) {
+  if (settingId !== undefined) {
+    const failure: ActionExecuteFailure = issue.status === 'unavailable' ? issue.failure : {
+      ok: false, errorCode: 'settings_repair_required', error: 'settings_repair_required', effectAttempted: false };
+    return Object.assign(createActionExecuteFailureError({ ...failure, details: {
+      ...readRecord(failure.details), settingId, source: issue.source,
+      ...(issue.lock?.organization ? { organization: issue.lock.organization } : {}),
+    } }), { settingSource: issue.source, settingId });
+  }
+  return issue.status === 'unavailable' ? createActionExecuteFailureError(issue.failure)
+    : Object.assign(new Error('repair_required'), { code: 'repair_required' });
+}
+
+function decideSessionBirthSettingsV1<Placement extends ManagedSessionRequestPlacementV1>(
+  input: SessionBirthSettingsInput,
+  layers: readonly ManagedSessionDefaultsLayerV1<Placement>[],
+  admitted?: Partial<SessionBirthSettingAdmission>,
+  options?: SessionBirthSettingOptions,
+): SessionBirthSettingAdmission & Readonly<{ startSettingsApplied?: SessionStartSettingsV1; workStartPreferencesV1?: WorkStartPreferencesV1 }> {
+  const request = layers.find(layer => layer.source === 'request')?.defaults?.settings;
+  const policy = options?.receiverPolicy;
+  const decideBirthSetting = <Id extends typeof HELPER_QUIET_REPORT_SETTING_ID | typeof SESSION_MESSAGE_COLLECT_SETTING_ID | 'coordinationWorkAtOnce'>(
+    id: Id, descriptor: LeveledSettingDescriptorV1<LeveledSettingValueV1<Id>>,
+    prepared: LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> | undefined,
+  ): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> => {
+    const fixed = policy?.locked ? readLeveledSettingChoiceV1(policy.values.settings, id) : undefined;
+    if (!fixed) return prepared === undefined ? decideLeveledSettingV1(input, layers, id, descriptor) : prepared;
+
+    const authored = readLeveledSettingChoiceV1(request, id);
+    if (fixed.ok && authored && (!authored.ok || !sameStrictJsonValue(authored.value, fixed.value))) {
+      const error = new OrganizationPolicyActionError('organization_policy_locked', 'sessionDefaults.settings.' + id);
+      throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.message, effectAttempted: false });
+    }
+    return decideLeveledSettingV1({ ...input, policyDefaults: policy }, layers, id, descriptor);
+  };
+
+  const quietReport = decideBirthSetting(HELPER_QUIET_REPORT_SETTING_ID,
+    LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID], admitted?.quietReport);
+  const sessionMessageCollect = admitted?.sessionMessageCollect === null ? null
+    : decideBirthSetting(SESSION_MESSAGE_COLLECT_SETTING_ID,
+      LEVELED_SETTINGS_V1[SESSION_MESSAGE_COLLECT_SETTING_ID], admitted?.sessionMessageCollect);
+  const capacityRecord = options?.record?.admitted?.coordinationWorkAtOnce;
+  const capacityValue = readLeveledSettingChoiceV1(
+    capacityRecord && { coordinationWorkAtOnce: capacityRecord.value }, 'coordinationWorkAtOnce',
+  );
+  const preparedCapacity = capacityRecord && capacityValue?.ok
+    ? { status: 'available' as const, source: capacityRecord.source, value: capacityValue.value, lock: null, groupConflict: false }
+    : undefined;
+  const capacityFixed = policy?.locked && readLeveledSettingChoiceV1(policy.values.settings, 'coordinationWorkAtOnce');
+  const workCapacity = admitted?.workCapacity === null ? null
+    : options?.record?.admitted && !preparedCapacity && !capacityFixed ? null
+      : decideBirthSetting('coordinationWorkAtOnce', LEVELED_SETTINGS_V1.coordinationWorkAtOnce,
+        preparedCapacity ?? admitted?.workCapacity);
+  const workStart = options?.workStartDecisions ?? (options?.readWorkStart ? {
+    coordinationBigWork: decideLeveledSettingV1(input, layers, 'coordinationBigWork', LEVELED_SETTINGS_V1.coordinationBigWork),
+    coordinationSaveAsTasks: decideLeveledSettingV1(input, layers, 'coordinationSaveAsTasks', LEVELED_SETTINGS_V1.coordinationSaveAsTasks),
+  } : undefined);
+  const workStartPreferencesV1 = options?.readWorkStart && workStart ? projectWorkStartPreferencesV1(workStart) : undefined;
+  const usageId = USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID;
+  const usageDescriptor = LEVELED_SETTINGS_V1[usageId];
+  const prepared = options?.record?.admitted;
+  const usageLimitRecoveryPreference: UsageLimitRecoveryPreferenceDecisionV1 = prepared
+    ? prepared[usageId]?.usageLimitRecoveryDecision ?? {
+      status: 'available' as const, source: 'default' as const, value: usageDescriptor.defaultValue,
+      groupConflict: false, lock: null,
+    }
+    : decideLeveledSettingV1(input, layers, usageId, usageDescriptor);
+  const decisions = { quietReport, sessionMessageCollect, workCapacity, usageLimitRecoveryPreference };
+  const startSettingsApplied = options?.record && projectSessionStartSettingsV1(input, layers, decisions, prepared, workStart);
+  return { ...decisions, ...(startSettingsApplied ? { startSettingsApplied } : {}),
+    ...(workStartPreferencesV1 ? { workStartPreferencesV1 } : {}) };
+}
+
+function projectSessionStartSettingsV1<Placement extends ManagedSessionRequestPlacementV1>(
+  context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[],
+  birth: SessionBirthSettingAdmission, prepared?: SessionStartSettingsV1, workStart?: WorkStartSettingDecisionsV1,
+): SessionStartSettingsV1 | undefined {
+  const values: SessionStartSettingsV1 = {};
+  for (const id of LEVELED_SETTING_IDS_V1) {
+    if (id === APPROVAL_INVOLVEMENT_SETTING_ID) continue;
+    if (id === USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID) {
+      const decision = birth.usageLimitRecoveryPreference;
+      if (decision.status === 'available' && decision.source === 'default') continue;
+      values[id] = {
+        value: decision.status === 'available' ? decision.value : null,
+        source: decision.source,
+        ...(decision.lock ? { fixed: true } : {}),
+        usageLimitRecoveryDecision: decision,
+      };
+      continue;
+    }
+    const workDecision = id === 'coordinationBigWork' || id === 'coordinationSaveAsTasks' ? workStart?.[id] : undefined;
+    if (prepared && !workDecision && id !== HELPER_QUIET_REPORT_SETTING_ID && id !== SESSION_MESSAGE_COLLECT_SETTING_ID && id !== 'coordinationWorkAtOnce') {
+      const admitted = prepared[id];
+      if (admitted && admitted.source !== 'default') values[id] = admitted;
+      continue;
+    }
+    const decision = workDecision ?? (id === HELPER_QUIET_REPORT_SETTING_ID ? birth.quietReport
+      : id === SESSION_MESSAGE_COLLECT_SETTING_ID ? birth.sessionMessageCollect : id === 'coordinationWorkAtOnce' ? birth.workCapacity
+        : decideLeveledSettingV1<JsonValue, Placement>(context, layers, id, LEVELED_SETTINGS_V1[id]));
+    if (!decision || decision.source === 'default') continue;
+    if (decision.status === 'available') {
+      values[id] = { value: decision.value, source: decision.source, ...(decision.lock || (id === 'coordinationWorkAtOnce' && prepared?.[id]?.fixed) ? { fixed: true } : {}) };
+    } else if (decision.status === 'repair_required' && LEVELED_SETTINGS_V1[id].sessionStartTargets.length
+      && (decision.lock || LEVELED_SETTINGS_V1[id].sessionStartTargets.some(target => target === decision.source))) {
+      // As with an unreadable stored Account choice, bare null is invalid for these object-valued settings.
+      values[id] = { value: null, source: decision.source, ...(decision.lock ? { fixed: true } : {}) };
+    }
+  }
+  return Object.keys(values).length ? values : undefined;
+}
+
+/** A launch without routed Session setup can use the same agent-setting layers. */
+type SessionBirthSettingsInput = ResolveLeveledSettingInputV1 & Readonly<{
+  rawAccountSettings?: Readonly<Record<string, unknown>> | null;
+}>;
+
+export function resolveSessionBirthSettingsV1(input: SessionBirthSettingsInput, admitted: Partial<SessionBirthSettingAdmission>,
+  options?: SessionBirthSettingOptions): ReturnType<typeof decideSessionBirthSettingsV1>;
+export function resolveSessionBirthSettingsV1(input: SessionBirthSettingsInput): SessionBirthSettingDecisions;
+export function resolveSessionBirthSettingsV1(input: SessionBirthSettingsInput, admitted?: Partial<SessionBirthSettingAdmission>,
+  options?: SessionBirthSettingOptions) {
+  const context = input.rawAccountSettings == null ? input : { ...input, memberDefaults: { ...input.memberDefaults,
+    settings: projectStoredAccountLeveledSettingsV1(input.rawAccountSettings),
+  } };
+  return decideSessionBirthSettingsV1(context, projectLeveledSettingLayersV1(context), admitted, options);
+}
+
+export function projectSessionBirthWorkCapacityLimitV1(
+  decision: SessionBirthWorkCapacityDecisionV1 | null | undefined,
+): number | null | undefined {
+  if (decision?.status === 'available' && decision.source !== 'default') return decision.value.limit;
+  return undefined;
 }
 
 /** The editor's clear result: the same resolver, with its edited project layer
@@ -495,6 +945,7 @@ export function resolveInheritedManagedSessionDefaults(input: ManagedSessionDefa
     startAsPresetId: { ...resolved.startAsPresetId, names },
     subagentsCrewId: { ...resolved.subagentsCrewId, names },
     approvalProfileId: { ...resolved.approvalProfileId, names },
+    approvalInvolvement: { ...resolved.approvalInvolvement, names },
     placement: { ...resolved.placement, names },
     permissionMode: { ...resolved.permissionMode, names },
     agentSandbox: { ...resolved.agentSandbox, names },
@@ -527,10 +978,18 @@ export type ManagedSessionDefaultsContextInput = Readonly<{
   sharedTeamIds?: readonly string[];
 }>;
 
+/** Project the shared Teams from admitted Session access for the existing Team selector. */
+export function projectSessionDefaultsSharedTeamIdsV1(
+  access: Readonly<{ sources?: import('../sessions/access/sessionEffectiveAccessV1.js').SessionEffectiveAccessV1['sources'] }> | null | undefined,
+): string[] | undefined {
+  return access?.sources?.flatMap(source => 'teamId' in source ? [source.teamId] : []);
+}
+
 /** Select the launch Team once; transport loaders use this owner before reading its projection. */
 export function resolveManagedSessionDefaultsTeamId(input: Pick<ManagedSessionDefaultsContextInput,
-  'primaryTeamId' | 'projectSourceDefaults' | 'sharedTeamIds'>): string | null {
+  'primaryTeamId' | 'projectSourceDefaults' | 'sharedTeamIds'> & Pick<ManagedSessionDefaultsContext, 'readFailures'>): string | null {
   if (input.primaryTeamId) return input.primaryTeamId;
+  if (input.readFailures?.project) return null;
   if (input.projectSourceDefaults?.owner.kind === 'team') return input.projectSourceDefaults.owner.teamId;
   const shared = [...new Set(input.sharedTeamIds ?? [])];
   return shared.length === 1 ? shared[0]! : null;

@@ -10,6 +10,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { useBottomFooterReport } from '@/modal/components/card/bottomFooterExtent';
 import { shadowLevelStyle } from '@/shadowElevation';
+import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import { PageChangeList } from './PageChangeList';
@@ -21,14 +22,20 @@ import { PageStartPanel } from './PageStartPanel';
 
 export const PAGE_EDITOR_PANEL_WIDTH_PX = 300;
 
+/** Where the person says what is counted: beside the page on a computer, below it on a phone, there as a sheet once there is something to say. */
+export function PageCountFrame({ phone, sheet, children }: Readonly<{ phone: boolean; sheet: boolean; children: React.ReactNode }>) {
+    // On a phone a notice stands above what is chosen here, over the page.
+    const chromeBelow = Math.max(useChromeSafeAreaInsets().bottom, useSessionCockpitBottomChromeHeight());
+    const reportBelow = useBottomFooterReport(phone ? chromeBelow : null);
+    return <View testID="page-editor.panel" onLayout={phone ? reportBelow : undefined} style={!phone ? styles.panel : sheet ? styles.belowSheet : styles.below}>{children}</View>;
+}
+
 /** Beside the page on a computer, a sheet over it on a phone: the pressed part, every change, and the code. */
-export const PageEditorPanel = React.memo(function PageEditorPanel({ screen, phone, serverId, children }: Readonly<{
+export const PageEditorPanel = React.memo(function PageEditorPanel({ screen, phone, serverId }: Readonly<{
     screen: PageEditorScreen;
     /** The Home whose people wrote the draft. */
     serverId?: string;
     phone: boolean;
-    /** What stands here instead while the person chooses what is counted. */
-    children?: React.ReactNode;
 }>) {
     const { editor, tab } = screen;
     const { entries } = editor.draft;
@@ -38,10 +45,6 @@ export const PageEditorPanel = React.memo(function PageEditorPanel({ screen, pho
         { id: 'changes' as PageEditorTab, label: t('pageEditor.tabChanges'), ...(count > 0 ? { count: String(count) } : {}) },
         { id: 'code' as PageEditorTab, label: t('pageEditor.tabCode') },
     ]), [count]);
-    // On a phone a notice stands above what is chosen here, over the page.
-    const chromeBelow = Math.max(useChromeSafeAreaInsets().bottom, useSessionCockpitBottomChromeHeight());
-    const reportBelow = useBottomFooterReport(phone && children ? chromeBelow : null);
-    if (children) return <View testID="page-editor.panel" onLayout={phone ? reportBelow : undefined} style={!phone ? styles.panel : editor.draft.entries.length > 0 || editor.selectedPart ? [styles.below, styles.belowRaised] : styles.below}>{children}</View>;
     if (phone && !screen.open) return null;
     return (
         <View testID="page-editor.panel" style={phone ? styles.sheet : styles.panel}>
@@ -60,13 +63,16 @@ export const PageEditorPanel = React.memo(function PageEditorPanel({ screen, pho
 });
 
 /** The empty panel says the one thing to do next. */
-export function PanelNote({ icon, title, body, children }: React.PropsWithChildren<Readonly<{ icon?: React.ComponentProps<typeof Icon>['name']; title: string; body: string }>>) {
+export function PanelNote({ icon, title, body, code, children }: React.PropsWithChildren<Readonly<{ icon?: React.ComponentProps<typeof Icon>['name']; title: string; body: string;
+    /** A name in the body as the code writes it. */
+    code?: string }>>) {
     const { theme } = useUnistyles();
+    const at = code ? body.indexOf(code) : -1;
     return (
         <View style={styles.note}>
             {icon ? <View style={styles.mark}><View style={[StyleSheet.absoluteFill, styles.markTint]} /><Icon name={icon} size={26} color={theme.colors.accent.blue} /></View> : null}
             <Text variant="label" emphasis="semiBold" style={styles.title}>{title}</Text>
-            <Text variant="body" style={styles.body}>{body}</Text>
+            <Text variant="body" style={styles.body}>{code && at >= 0 ? <>{body.slice(0, at)}<Text variant="meta" style={styles.code}>{code}</Text>{body.slice(at + code.length)}</> : body}</Text>
             {children}
         </View>
     );
@@ -85,9 +91,10 @@ export function PanelSection({ title, trailing, first = false, children }: React
 const styles = StyleSheet.create((theme) => ({
     panel: { width: PAGE_EDITOR_PANEL_WIDTH_PX, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base },
     sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '56%', borderTopLeftRadius: theme.borderRadius.xxl, borderTopRightRadius: theme.borderRadius.xxl, backgroundColor: theme.colors.surface.base, ...shadowLevelStyle(theme.colors.shadowLevels[4]) },
-    // Pointing on a phone keeps the page above it: what it says takes only the room it needs.
-    below: { maxHeight: '66%', flexShrink: 0, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base },
-    belowRaised: { borderTopWidth: 0, borderTopLeftRadius: theme.borderRadius.xxl, borderTopRightRadius: theme.borderRadius.xxl, ...shadowLevelStyle(theme.colors.shadowLevels[4]) },
+    // Pointing on a phone keeps the page above it.
+    below: { flexShrink: 0, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base },
+    // It lies over the page's last strip, so the page shows behind its round corners.
+    belowSheet: { height: '66%', flexShrink: 0, backgroundColor: theme.colors.surface.base, marginTop: -theme.borderRadius.xxl, borderTopLeftRadius: theme.borderRadius.xxl, borderTopRightRadius: theme.borderRadius.xxl, ...shadowLevelStyle(theme.colors.shadowLevels[4]) },
     head: { height: 43, flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: theme.space.s16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.default },
     sheetHead: { height: 48 },
     sheetDown: { alignSelf: 'center' },
@@ -98,6 +105,7 @@ const styles = StyleSheet.create((theme) => ({
     markTint: { opacity: 0.13, backgroundColor: theme.colors.accent.blue },
     title: { color: theme.colors.text.primary, textAlign: 'center' },
     body: { color: theme.colors.text.secondary, textAlign: 'center' },
+    code: { ...Typography.mono(), color: theme.colors.text.secondary },
     section: { gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     sectionFirst: { borderTopWidth: 0, paddingTop: theme.space.s16 },
     sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

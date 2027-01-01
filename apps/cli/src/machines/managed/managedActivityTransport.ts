@@ -1,5 +1,5 @@
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
-import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { updateContainerAnswer } from '@happier-dev/protocol/updates';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
     ManagedActivityBridgeResultV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -13,6 +13,7 @@ import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport
 import { ManagedMachineControllerError } from './controllerErrors';
 import type { ManagedMachineAcquisitionDriverInput, ManagedMachineExecutionOptions } from './acquire';
 import type { ManagedGuestActivityTransport } from './managedIntentReconciler';
+
 
 type ActivityObserver = Readonly<{
     machineId: ManagedMachineFullV1['enrolledMachineId'];
@@ -55,7 +56,7 @@ function subscribeGuestActivityConnection(input: Pick<ManagedMachineAcquisitionD
             await connect();
             signal?.throwIfAborted();
             const onUpdate = (update: unknown) => {
-                const parsed = UpdateContainerSchema.safeParse(update);
+                const parsed = updateContainerAnswer.safeParse(update);
                 if (!parsed.success || parsed.data.body.t !== 'update-machine') return;
                 const machineId = parsed.data.body.machineId;
                 for (const guest of active.observers) {

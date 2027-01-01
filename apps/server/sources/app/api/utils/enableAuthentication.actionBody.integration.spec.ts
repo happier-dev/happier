@@ -1,8 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { z } from 'zod';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import nacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import {
@@ -18,9 +19,8 @@ import {
     EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
-    encodeExternalActionHttpBodyV1,
-    encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
+  encodeExternalActionHttpBodyV1,
+  encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { auth } from '@/app/auth/auth';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
@@ -45,6 +45,8 @@ async function startActionBodyReceiver() {
         // exercises Fastify's earlier schema-validation boundary.
         app.post('/body-schema', { schema: { body: ExternalActionExecutionAuthorizationVerifyRequestV1Schema } },
             async request => request.body);
+        app.get('/who', { preHandler: app.authenticate }, async request => ({
+            userId: request.userId, authorized: request.externalActionExecutionAuthorized ?? false }));
         // Route scope and schema must survive the derived read transport.
         app.register(async scoped => {
             scoped.post('/probe/:id', async () => ({ kind: 'ordinary-mutation' }));
@@ -55,14 +57,14 @@ async function startActionBodyReceiver() {
             }));
         }, { prefix: '/scoped' });
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationId = randomUUID();
         const machineId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: account.id,
             metadata: encodePlainMachineStoredContent({ host: 'receiver', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/receiver', happyHomeDir: '/home/receiver/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), active: true,
-            installationId, installationPublicKey: Uint8Array.from(keys.publicKey), operationProtocolCapabilitiesRevision: 1,
+            installationId, installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const actionId = 'machines.services.list';
@@ -208,4 +210,20 @@ it('preserves scoped GET routing, query schema and hooks through one read transp
     const unmarked = await receiver.app.inject({ method: 'POST', url: '/scoped/probe/item?count=2' });
     expect(unmarked.statusCode, unmarked.body).toBe(200);
     expect(unmarked.json()).toEqual({ kind: 'ordinary-mutation' });
+});
+
+it('never takes a review comment author alone for an authorized Action request', async () => {
+    const payload = { v: 1, authorization: { reviewCommentPrincipal: 'synthetic-author' } };
+    const read = (headers: Record<string, string>) => receiver.app.inject({ method: 'POST', url: '/who',
+        headers: { 'x-happier-action-body': 'get-v1', ...headers }, payload });
+    expect((await read({})).statusCode).toBe(401);
+    const signedIn = await read({ authorization: `Bearer ${receiver.token}` });
+    expect(signedIn.statusCode, signedIn.body).toBe(200);
+    expect(signedIn.json()).toEqual({ userId: expect.any(String), authorized: false });
+    for (const headers of [{}, { authorization: `Bearer ${receiver.token}` }]) {
+        const action = await receiver.app.inject({ method: 'POST', url: '/v1/actions/machines.services.list',
+            headers: { 'x-happier-action-body': 'v1', ...headers },
+            payload: { ...payload, body: { v: 1, requestId: randomUUID(), input: {} } } });
+        expect(action.statusCode, action.body).toBe(403);
+    }
 });

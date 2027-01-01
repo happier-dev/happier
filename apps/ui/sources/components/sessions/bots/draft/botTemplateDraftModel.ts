@@ -1,4 +1,7 @@
 import type { ActionInputHints } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { MachineRecipeReferenceV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import type { SessionPendingPreparedFirstResendRequiredV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 
 /**
  * What the person types before a need can be given: a program's own settings, a connection's address. A key isn't typed
@@ -23,6 +26,8 @@ export type BotDraftNeed = Readonly<{
   requirement: 'required' | 'optional';
   /** `needsInput`: it is there, and still lacks what the person has to type. */
   state: 'checking' | 'missing' | 'needsInput' | 'ready' | 'unknown' | 'working' | 'failed';
+  /** The selected computer's readable catalog is missing this exact plugin recipe. */
+  missingRecipe?: MachineRecipeReferenceV1;
   canRepair: boolean;
   /** Absent when there is nothing to type. A ready need that keeps them can be changed until Send. */
   inputs?: BotDraftNeedInputs;
@@ -69,8 +74,12 @@ export type BotDraftStartModel = Readonly<{
   offline?: true;
   /** The Home holds the first message and starts the Bot by itself once the computer is on. */
   startsWhenOn?: true;
+  /** Send can ask the Home to prepare this offline Bot’s first message. */
+  canAttemptOfflinePreparation?: true;
   /** The first message is sent and the Home holds it for this computer. `withdraw` takes it back into the draft. */
   waiting?: Readonly<{ machineId: string; withdraw: () => void }>;
+  /** The Home ended the wait. Take back the retained message before sending again. */
+  resendRequired?: Readonly<{ reason: SessionPendingPreparedFirstResendRequiredV1; withdraw: () => void }>;
   /** Why the last start was refused, in words. The draft and its first message are still there. */
   refusal?: Readonly<{
     reason: string;
@@ -82,6 +91,9 @@ export type BotDraftStartModel = Readonly<{
   computers: readonly Readonly<{ key: string; name: string; use: () => void }>[];
 }>;
 
+/** The weekly memory upkeep the Account gives every new Bot, as a choice for this one. Absent when it wouldn't get it. */
+export type BotDraftUpkeepModel = Readonly<{ skipped: boolean; onChange: (skipped: boolean) => void }>;
+
 /** One question to a template before it is the person's: one question, one answer. */
 export type BotTemplateTryModel = Readonly<{
   agentName: string;
@@ -89,7 +101,9 @@ export type BotTemplateTryModel = Readonly<{
     | Readonly<{ kind: 'idle' }>
     | Readonly<{ kind: 'asking'; question: string }>
     | Readonly<{ kind: 'answered'; question: string; answer: string }>
-    | Readonly<{ kind: 'failed'; question: string; /** The Run's own error code. */ reason: string }>;
+    | Readonly<{ kind: 'failed'; question: string; error: ExecutionRunError }>
+    /** Asked before the App or the computer went away; nobody answers it any more. */
+    | Readonly<{ kind: 'interrupted'; question: string; reason: 'app_closed' | 'computer_stopped' }>;
   ask: (question: string) => void;
 }>;
 

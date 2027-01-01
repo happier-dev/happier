@@ -34,6 +34,7 @@ import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
+import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -56,7 +57,7 @@ import { useProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressed
 import { useProjectDashboardDocument } from '@/components/widgets/area/useProjectDashboardDocument';
 import { projectDashboardDisplayName } from '@/components/projects/navigation/projectPageDisplay';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
-import { documentShareAccessLabel } from '@/components/sharing/documents/documentShareAdapter';
+import { documentShareAccessLabel } from '@/components/sharing/documents/documentShareLevels';
 import { presentShareAudience, presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 
 import type {
@@ -75,6 +76,7 @@ import {
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { SourceFinishSharingRow } from './SourceFinishSharingRow';
 import { SourceTeamSetupRow } from './SourceTeamSetupRow';
+import { ReviewRequiredPeopleSection } from '@/components/reviews/rules/ReviewRequiredPeopleSection';
 import { SourceSetupSection, readSourceSetupAttachment } from './SourceSetupSection';
 
 function lastSegment(nameWithOwner: string): string {
@@ -444,6 +446,13 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     if (!current) return;
     void controller.updateSource({ attachment: { kind: 'detach', purpose: 'setup', ref: attachment.ref } }, current);
   }, [controller, current]);
+  const saveReviewPeople = React.useCallback(async (requiredReviewerAccountIds: readonly string[]) => {
+    const result = await controller.updateSource({ requiredReviewerAccountIds: [...requiredReviewerAccountIds] });
+    if (result?.ok) return { ok: true as const };
+    return { ok: false as const, message: result?.error === 'source_invalid' ? t('reviewWalkthrough.requiredPeople.notSaved')
+      : result?.error === 'source_conflict' ? t('projects.sources.changed')
+        : presentProjectSourceIssue(result?.error ?? 'source_save_failed', props.homeName)?.title ?? t('projects.sources.saveFailed') };
+  }, [controller, props.homeName]);
   const setupAttachment = readSourceSetupAttachment(current);
   const sourceId = current?.id;
   const { serverId } = controller.scope;
@@ -480,14 +489,17 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     return (
       <ItemList testID="projects.sources.detail.unavailable">
         {stateBack}
-        {banner ? (
+        {state.signInTeamId ? (
+          <TeamSignInRequiredCard testID="projects.sources.detail.teamSignIn"
+            teamId={state.signInTeamId} serverId={serverId} />
+        ) : (
           <AttentionBanner
             testID="projects.sources.detail.issue"
             title={banner.title}
             description={banner.description}
             tone={banner.tone}
           />
-        ) : null}
+        )}
       </ItemList>
     );
   }
@@ -876,6 +888,18 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           setupLink={state.setupLink}
           onOpenSourceSharing={() => showProjectSourceShareSheet({ controller, name: current.name })}
           onDetach={detachSetup}
+        />
+      ) : null}
+      {current && canEdit && state.reviewRule ? (
+        <ReviewRequiredPeopleSection
+          key={`review-people:${current.id}`}
+          testID="projects.sources.detail.reviewPeople"
+          description={t('reviewWalkthrough.requiredPeople.projectDescription')}
+          scope={controller.scope}
+          accountIds={state.reviewRule.accountIds}
+          editable={state.reviewRule.canEdit}
+          disabled={saving || state.conflict !== null}
+          onSave={saveReviewPeople}
         />
       ) : null}
       {current && dashboards.length > 0 ? (

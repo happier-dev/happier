@@ -2,12 +2,64 @@ import { ConnectedServiceBindingsV2Schema, readBuiltInLegacyConnectedAccountServ
 import type { ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2 } from './connectedServiceBindings.js';
 import type { ConnectedServicesLaunchAuthIntentV1 } from './connectedServicesLaunchAuthIntentV1.js';
 
+export const CONNECTED_SERVICES_LAUNCH_AUTH_FORMS =
+  'default, native, cs:<id>, cs:group:<id>, cs:profile:<id>, cs:<serviceId>:group:<id>, or cs:<serviceId>:profile:<id>';
+
+function invalidLaunchAuth(message: string): never {
+  throw new Error(
+    `${message} Expected ${CONNECTED_SERVICES_LAUNCH_AUTH_FORMS}.`,
+  );
+}
+
+function readNonBlank(value: string | undefined, message: string): string {
+  const normalized = value?.trim() ?? '';
+  if (!normalized) invalidLaunchAuth(message);
+  return normalized;
+}
+
+export function parseConnectedServicesLaunchAuth(raw: string): ConnectedServicesLaunchAuthIntentV1 {
+  const normalized = raw.trim();
+  if (normalized === 'default') return { kind: 'default' };
+  if (normalized === 'native') return { kind: 'native' };
+  if (!normalized.startsWith('cs:')) {
+    return invalidLaunchAuth(`Invalid connected-services auth selector "${normalized}".`);
+  }
+
+  const body = normalized.slice(3);
+  const parts = body.split(':');
+  if (parts.length === 1) {
+    return {
+      kind: 'connected',
+      serviceId: null,
+      selection: null,
+      id: readNonBlank(parts[0], 'Missing connected-service id.'),
+    };
+  }
+  if (parts[0] === 'group' || parts[0] === 'profile') {
+    return {
+      kind: 'connected',
+      serviceId: null,
+      selection: parts[0],
+      id: readNonBlank(parts.slice(1).join(':'), `Missing connected-service ${parts[0]} id.`),
+    };
+  }
+  if (parts.length >= 3 && (parts[1] === 'group' || parts[1] === 'profile')) {
+    return {
+      kind: 'connected',
+      serviceId: readNonBlank(parts[0], 'Missing connected-service service id.'),
+      selection: parts[1],
+      id: readNonBlank(parts.slice(2).join(':'), `Missing connected-service ${parts[1]} id.`),
+    };
+  }
+  return invalidLaunchAuth(`Invalid connected-services auth selector "${normalized}".`);
+}
+
 type ConnectedServicesLaunchAuthErrorCode =
   | 'connected_service_auth_unsupported'
   | 'connected_service_auth_not_found'
   | 'connected_service_auth_ambiguous';
 
-class ConnectedServicesLaunchAuthError extends Error {
+export class ConnectedServicesLaunchAuthError extends Error {
   constructor(readonly code: ConnectedServicesLaunchAuthErrorCode, selector?: string) {
     super(selector === undefined ? code : `${code}:${selector}`);
   }

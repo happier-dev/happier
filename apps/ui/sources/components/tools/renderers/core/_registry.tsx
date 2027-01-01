@@ -53,6 +53,8 @@ export type ToolViewProps = {
     /** Original body block when a text message is presented as a synthetic tool. */
     findBodyBlockId?: string;
     detailLevel?: ToolViewDetailLevel;
+    /** The view stands on the call's own details page: its rows always say what they ran, whatever the conversation folds. */
+    onDetailsPage?: boolean;
     /** On a details page opened at one inner call (`?jumpChildId=`), that call's message route id. */
     jumpChildId?: string | null;
     interaction?: TranscriptInteraction;

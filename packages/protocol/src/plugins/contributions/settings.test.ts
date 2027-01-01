@@ -1,6 +1,11 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
+import { resolveAdmittedAgentAccountSettingsV1 } from '../../sessions/creation/sessionStartProvenanceV1.js';
+import { readLeveledSettingStartRefusalV1 } from '../../teams/managedDefaults.js';
+import { compilePluginJsonSchema } from '../actions/jsonSchemaValidation.js';
 import { PluginContributesV2Schema } from './v2.js';
+import { PluginDeclarativeProjectedSettingsFieldV1Schema } from './ui/declarativeProjectedModelV1.js';
+import { createStablePluginSettingsModel, parsePluginSettingsFieldQualifiedId, projectPluginLeveledSettingDescriptorV1 } from './ui/settingsDescriptors.js';
 import type { PluginJsonValueV2 } from './publicTypes.js';
 import {
   type PluginSettingFieldSchemaV2,
@@ -11,6 +16,135 @@ import {
 } from './settings.js';
 
 describe('canonical settings contributions', () => {
+  const declaration = {
+    id: 'preferences',
+    title: 'Preferences',
+    target: { kind: 'agent', agent: 'reviewer' },
+    scope: 'account',
+  } as const;
+  const setting = { id: 'summaries', title: 'Summaries', schema: { type: 'string' as const }, default: 'auto' };
+  const levels = { scope: 'agent' as const, places: ['team', 'project'] as const };
+
+  it('projects opted-in work settings under the qualified field id and preserves old declarations', () => {
+    const workSetting = {
+      ...setting, id: 'work/summaries', schema: { ...setting.schema, enum: ['auto'] }, levels,
+      presentation: { options: [{ value: 'auto', title: { key: 'settings.auto', fallback: 'Automatic' } }] },
+    };
+    const contribution = PluginSettingsContributionV2Schema.parse({ ...declaration, fields: [setting, workSetting] });
+    const [existing, work] = createStablePluginSettingsModel({ pluginId: 'example.first', contribution }).fields;
+    const second = createStablePluginSettingsModel({ pluginId: 'example.second', contribution }).fields[1];
+    expect(projectPluginLeveledSettingDescriptorV1(existing!, compilePluginJsonSchema)).toBeUndefined();
+    expect(work?.qualifiedId).toBe('example.first/settings/account/preferences/fields/work%2Fsummaries');
+    expect(second?.qualifiedId).toBe('example.second/settings/account/preferences/fields/work%2Fsummaries');
+    expect(parsePluginSettingsFieldQualifiedId(work!.qualifiedId)).toEqual({
+      pluginId: 'example.first', scope: 'account', contributionId: 'preferences', fieldId: 'work/summaries',
+    });
+    expect(parsePluginSettingsFieldQualifiedId(work!.qualifiedId.replace('%2F', '%2f'))).toBeNull();
+    expect(PluginDeclarativeProjectedSettingsFieldV1Schema.parse(work).descriptor).toMatchObject({
+      levels, default: 'auto', options: [{ value: 'auto', title: 'Automatic' }],
+    });
+    const descriptor = projectPluginLeveledSettingDescriptorV1(work!, compilePluginJsonSchema);
+    expect(descriptor?.read('auto')).toEqual({ ok: true, value: 'auto' });
+    expect(descriptor?.read('disabled')).toEqual({ ok: false });
+  });
+
+  it('refuses to retain a declaration default when a Team fixed Agent value needs repair', async () => {
+    const agent = { pluginId: 'example.first', localId: 'reviewer' };
+    const contribution = PluginSettingsContributionV2Schema.parse({ ...declaration, fields: [{ ...setting, levels }] });
+    const { fields } = createStablePluginSettingsModel({ pluginId: agent.pluginId, contribution });
+    const id = fields[0]!.qualifiedId;
+    const start = () => resolveAdmittedAgentAccountSettingsV1({
+      agent, fields, compile: compilePluginJsonSchema,
+      managed: { primaryTeamId: 'team-one', teamName: 'Work', teamDefaults: {
+        team: { fixedSettings: { [id]: false } }, groups: {},
+      } },
+    });
+    const refusal = await start().catch((error: unknown) => error);
+    expect(refusal).toMatchObject({ code: 'settings_repair_required',
+      details: { settingId: id, source: 'team', organization: 'Work' } });
+    expect(readLeveledSettingStartRefusalV1((refusal as { details: unknown }).details))
+      .toEqual({ settingId: id, source: 'team', organization: 'Work' });
+    expect(readLeveledSettingStartRefusalV1({ settingId: 'arbitrary', source: 'team' })).toBeUndefined();
+  });
+
+  it('accepts Preset Agent choices and restricts plugin jobs to Home', () => {
+    const declare = (target: object, scope: string, places: readonly string[]) =>
+      PluginSettingsContributionV2Schema.safeParse({
+        ...declaration, target, fields: [{ ...setting, levels: { scope, places } }],
+      }).success;
+    expect.soft(declare(declaration.target, 'agent', ['project', 'preset'])).toBe(true);
+    expect.soft(declare({ kind: 'plugin' }, 'job', ['home'])).toBe(true);
+    for (const place of ['preset', 'project', 'team', 'group']) {
+      expect.soft(declare({ kind: 'plugin' }, 'job', [place])).toBe(false);
+    }
+    expect(declare(declaration.target, 'job', ['preset'])).toBe(false);
+  });
+
+  it('refuses mismatched target and work scope', () => {
+    for (const contribution of [
+      { ...declaration, target: { kind: 'plugin' }, fields: [{ ...setting, levels }] },
+      { ...declaration, fields: [{ ...setting, levels: { ...levels, scope: 'job' } }] },
+    ]) {
+      expect.soft(PluginSettingsContributionV2Schema.safeParse(contribution).success).toBe(false);
+    }
+  });
+
+  it('refuses work levels for secret, daemon and server-bound settings', () => {
+    const serverBinding = {
+      kind: 'perActiveServer', fallbackSettingId: setting.id, byServerIdSettingId: 'byServer',
+    };
+    const byServer = {
+      id: 'byServer', title: 'By server',
+      schema: { type: 'object', additionalProperties: setting.schema },
+      presentation: { hidden: true },
+    };
+    const daemonSecret = {
+      id: 'token', title: 'Token', schema: { type: 'string' },
+      secret: { custody: 'daemon', managedServiceOrigin: { endpointSettingId: setting.id } },
+    };
+    const aliasToServerFallback = {
+      ...setting, id: 'alternateSummaries', levels,
+      presentation: { binding: { kind: 'direct', settingId: setting.id } },
+    };
+    expect(PluginSettingsContributionV2Schema.safeParse({
+      ...declaration,
+      fields: [{ ...setting, presentation: { binding: serverBinding } }, byServer],
+    }).success).toBe(true);
+    expect(PluginSettingsContributionV2Schema.safeParse({ ...declaration, fields: [setting, daemonSecret] }).success).toBe(true);
+    for (const contribution of [
+      { ...declaration, fields: [{ ...setting, default: undefined, secret: true, levels }] },
+      { ...declaration, fields: [{ ...setting, default: undefined, secret: { custody: 'account' }, levels }] },
+      { ...declaration, fields: [{ ...setting, levels }, daemonSecret] },
+      { ...declaration, scope: 'daemon', fields: [{ ...setting, levels }] },
+      { ...declaration, fields: [{ ...setting, levels, presentation: { binding: serverBinding } }, byServer] },
+      { ...declaration, fields: [{ ...setting, presentation: { binding: serverBinding } }, { ...byServer, levels }] },
+      { ...declaration, fields: [{ ...setting, presentation: { binding: serverBinding } }, byServer, aliasToServerFallback] },
+      { ...declaration, fields: [{ ...setting, levels: { ...levels, extra: true } }] },
+    ]) {
+      expect(PluginSettingsContributionV2Schema.safeParse(contribution).success).toBe(false);
+    }
+  });
+
+  it('requires a work level to use its own stored field id', () => {
+    const ordinary = { ...setting, id: 'alternateSummaries',
+      presentation: { binding: { kind: 'direct', settingId: setting.id } } };
+    expect(PluginSettingsContributionV2Schema.safeParse({ ...declaration, fields: [ordinary, setting] }).success).toBe(true);
+    for (const binding of [{ kind: 'direct' }, { kind: 'direct', settingId: setting.id }]) {
+      expect(PluginSettingsContributionV2Schema.safeParse({
+        ...declaration, fields: [{ ...setting, levels, presentation: { binding } }],
+      }).success).toBe(true);
+    }
+    for (const target of [setting, { ...setting, default: undefined, secret: true }]) {
+      const result = PluginSettingsContributionV2Schema.safeParse({
+        ...declaration, fields: [{ ...ordinary, levels }, target],
+      });
+      expect(result.success).toBe(false);
+      expect(result.error?.issues).toContainEqual(expect.objectContaining({
+        code: 'custom', path: ['fields', 0, 'presentation', 'binding', 'settingId'],
+      }));
+    }
+  });
+
   it('admits shared-save only on opted-in Account direct-secret declarations', () => {
     expect(PluginDirectSecretDeclarationV1Schema.parse({ id: 'database', saveShared: true }))
       .toEqual({ id: 'database', custody: 'account', saveShared: true });

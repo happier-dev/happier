@@ -17,6 +17,9 @@ type SuggestedAutomation = NonNullable<BotTemplateContentV1['pausedWorkflows']>[
 /** The picture column of a template's parts (lab agents-at-work story 5): a small page, a clock, a quotation mark. */
 export const TEMPLATE_PICTURE_PX = 48;
 const MARK_PX = 30;
+// The example shop's own colours (lab agents-at-work story 5), the same on light and dark.
+const SHOP_WALL = '#c47a5e';
+const SHOP_DOOR = '#fffdf8';
 
 /** When a suggested Automation runs, as a picture: its hour and its days, or who starts it. */
 export function AutomationPicture({ workflow, accounts }: Readonly<{
@@ -57,19 +60,35 @@ function SourceMark({ pluginId, accounts }: Readonly<{ pluginId: string; account
   return service ? <ConnectedServiceMark legacyServiceId={null} service={service} size="page" /> : <InstalledPluginMarkById pluginId={pluginId} size={MARK_PX} />;
 }
 
+type ExampleSource = NonNullable<NonNullable<BotTemplateContentV1['workedExample']>['sources']>[number];
+
+/** Where an example's answer comes from: a shop has a small house of its own, a folder and a mailbox their icons. */
+export function ExampleSourceMark({ kind, size }: Readonly<{ kind: ExampleSource['kind']; size: number }>) {
+  const { theme } = useUnistyles();
+  if (kind !== 'shop') return <Icon name={kind === 'files' ? 'folder' : 'envelope'} size={size} color={theme.colors.text.secondary} />;
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+      <Path d="M4 21V11a8 8 0 0 1 16 0v10Z" fill={SHOP_WALL} />
+      <Path d="M9 21v-5a3 3 0 0 1 6 0v5Z" fill={SHOP_DOOR} />
+    </Svg>
+  );
+}
+
 const handEnd = (turn: number, length: number) => {
   const angle = (turn - 0.25) * 2 * Math.PI;
   return `${(20 + length * Math.cos(angle)).toFixed(1)} ${(20 + length * Math.sin(angle)).toFixed(1)}`;
 };
 
-function ClockFace({ time }: Readonly<{ time: ClockTime }>) {
+/** `size` 36 stands in a list; the large face of a Bot's own question draws its hands apart (lab `.clk`). */
+export function ClockFace({ time, size = 36 }: Readonly<{ time: ClockTime; size?: number }>) {
   const { theme } = useUnistyles();
   const ink = theme.colors.text.primary;
+  const large = size > 36;
   return (
-    <Svg width={36} height={36} viewBox="0 0 40 40">
+    <Svg width={size} height={size} viewBox="0 0 40 40">
       <Circle cx={20} cy={20} r={18.25} fill={theme.colors.edge.floatingFill} stroke={theme.colors.border.strong} strokeWidth={1.25} />
-      <Path d={`M20 20 ${handEnd((time.hour % 12) / 12 + time.minute / 720, 8.5)}`} stroke={ink} strokeWidth={2} strokeLinecap="round" />
-      <Path d={`M20 20 ${handEnd(time.minute / 60, 13)}`} stroke={ink} strokeWidth={2} strokeLinecap="round" />
+      <Path d={`M20 20 ${handEnd((time.hour % 12) / 12 + time.minute / 720, large ? 9.7 : 8.5)}`} stroke={ink} strokeWidth={large ? 2.2 : 2} strokeLinecap="round" />
+      <Path d={`M20 20 ${handEnd(time.minute / 60, 13)}`} stroke={ink} strokeWidth={large ? 1.4 : 2} strokeLinecap="round" />
       <Circle cx={20} cy={20} r={1.75} fill={ink} />
     </Svg>
   );

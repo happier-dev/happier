@@ -126,6 +126,24 @@ function SwitcherProbe() {
 let restoreStorage: (() => void) | null = null;
 
 describe('workspace owner on a phone', () => {
+    it('keeps the Design route key below a pushed Session in Expo’s native stack', async () => {
+        const { CommonActions, StackActions, StackRouter, isActionHandled } = await vi.importActual<typeof import('expo-router/build/react-navigation/native/index')>('expo-router/build/react-navigation/native/index');
+        const design = 'plugins/[pluginId]/[localId]/[...subPath]';
+        const session = 'session/[id]';
+        const stack = StackRouter({ initialRouteName: design });
+        const config = { routeNames: [design, session], routeGetIdList: {} };
+        const before = stack.getStateForDeclaredRoutes({
+            key: 'app-stack', type: 'stack', stale: false, routeKeySeq: 0,
+            routeNames: [], index: -1, routes: [],
+        }, config.routeNames);
+        const pushed = stack.getStateForAction(before, StackActions.push(session, { id: 'created-from-design' }), config);
+        if (!isActionHandled(pushed)) throw new Error('Expected the Session to open above the Design');
+        expect(pushed.state.routes.map(route => route.name)).toEqual([design, session]);
+        const back = stack.getStateForAction(pushed.state, CommonActions.goBack(), config);
+        if (!isActionHandled(back)) throw new Error('Expected Back to return to the Design');
+        expect(back.state.routes[back.state.index]?.key).toBe(before.routes[before.index]?.key);
+    });
+
     beforeEach(async () => {
         clearPersistenceStorage();
         installHomeGovernanceBoundaries(homes);

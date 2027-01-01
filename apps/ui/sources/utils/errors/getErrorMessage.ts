@@ -31,7 +31,7 @@ export function getErrorMessage(err: unknown): string {
                 return refusal.startRefusal.reason === 'automationNotFound'
                     || refusal.startRefusal.reason === 'triggerNotFound'
                     ? t('workflows.triggers.checks.startRefusedRemoved')
-                    : t('workflows.triggers.checks.startRefused', { workflow: t('workflows.triggers.checks.aCheckLead') });
+                    : t('workflows.triggers.checks.startRefused', { workflow: refusal.startRefusal.name ?? t('workflows.triggers.checks.aCheckLead') });
             }
             return refusal.message ?? t('common.requestFailed');
         }

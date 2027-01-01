@@ -1,3 +1,4 @@
+import { answerReader } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -65,6 +66,7 @@ export const SessionFollowSourceV1Schema = lazyZodSchema(() => z.strictObject({
     /** Reverse inspection distinguishes configured intents on the same pair. */
     relation: z.optional(z.enum(['follower', 'manager'])),
   }));
+export const sessionFollowSourceAnswer = answerReader(SessionFollowSourceV1Schema);
 export type SessionFollowSourceV1 = z.infer<typeof SessionFollowSourceV1Schema>;
 
 /** Non-Session sources retain their own exact identity on the same Follow edge. */
@@ -90,12 +92,14 @@ export const ListSessionFollowSourcesQuerySchema = lazyZodSchema(() => z.strictO
 export type ListSessionFollowSourcesQuery = z.infer<typeof ListSessionFollowSourcesQuerySchema>;
 
 export const ListSessionFollowSourcesResponseSchema = lazyZodSchema(() => z.strictObject({ sources: z.array(FollowSourceRelationV1Schema), ...FollowListPageResultFieldsV1 }));
+export const listSessionFollowSourcesAnswer = answerReader(ListSessionFollowSourcesResponseSchema);
 export type ListSessionFollowSourcesResponse = z.infer<typeof ListSessionFollowSourcesResponseSchema>;
 /** Durable Follow eligibility, before any live source observation. */
 export const ListSessionFollowSourcesRecoveryResponseSchema = lazyZodSchema(() => z.strictObject({
   sources: z.array(z.strictObject({ source: FollowSourceRefV1Schema, deliveryState: SessionFollowSourceDeliveryStateV1Schema })),
   ...FollowListPageResultFieldsV1,
 }));
+export const listSessionFollowSourcesRecoveryAnswer = answerReader(ListSessionFollowSourcesRecoveryResponseSchema);
 export const GetOtherSessionFollowSourceResponseSchema = lazyZodSchema(() => z.strictObject({
   source: z.nullable(OtherSessionFollowSourceV1Schema),
 }));

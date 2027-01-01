@@ -19,10 +19,12 @@ export function homeTeamCredentialCatalogSelection(
     application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
+    includeOwnBrokeredTeamShares?: true,
 ) {
     // Generic discovery is Home-scoped. Only the application projection resolves native delivery.
     return { address, application, executionMachineId: application ? executionMachineId : undefined,
-        plannedSession: application && executionMachineId ? plannedSession : undefined };
+        plannedSession: application && executionMachineId ? plannedSession : undefined,
+        ...(includeOwnBrokeredTeamShares ? { includeOwnBrokeredTeamShares } : {}) };
 }
 
 type CatalogSnapshot = ReturnType<typeof getTeamCredentialResourceCatalogSnapshot>;

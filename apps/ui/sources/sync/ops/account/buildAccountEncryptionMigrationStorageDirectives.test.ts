@@ -1,3 +1,5 @@
+import { encodeArtifactRevisionDetailsFrameV1, readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { buildAccountEncryptionTodosDirective } from './buildAccountEncryptionTodosDirective';
 import { AccountEncryptionMigrateArtifactsDirectiveSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { gcm } from '@noble/ciphers/aes.js';
@@ -183,10 +185,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(reversed.artifacts).toMatchObject({ action: 'migrate', items: [{ reviewGraph: { target: JSON.parse(JSON.stringify(graph)) } }] });
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...input,
             artifacts: [{ ...row, reviewGraph: { ...graph, comments: [{ ...comments[0]!, events: comments[1]!.events }, comments[1]!] } }] }))
-            .rejects.toThrow('review_comment_migration_event_binding_mismatch');
+            .rejects.toMatchObject({ item: { kind: 'artifact', title: 'Review' }, cause: { message: 'review_comment_migration_event_binding_mismatch' } });
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...input,
             artifacts: [{ ...row, reviewGraph: { ...graph, verdicts: [{ ...verdict, content: { t: 'plain', v: { ...verdict.content.v, accountId: 'outsider' } } }] } }] }))
-            .rejects.toThrow('review_verdict_content_mismatch');
+            .rejects.toMatchObject({ item: { kind: 'artifact', title: 'Review' }, cause: { message: 'review_verdict_content_mismatch' } });
     });
 
     it('reseals Workflow Action definitions with the replacement Artifact key and preserves their exact bindings', async () => {
@@ -263,7 +265,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: firstAccountEncryption, targetAccountRecipient,
             artifacts: [{ ...row, actionTriggerDefinitions: [{ ...sourceDefinitions[0]!,
                 content: { t: 'plain' as const, v: wrongBinding } }] }],
-        })).rejects.toThrow('artifact_action_trigger_definition_migration_binding_mismatch');
+        })).rejects.toMatchObject({ item: { kind: 'workflow' }, cause: { message: 'artifact_action_trigger_definition_migration_binding_mismatch' } });
     });
 
     it('includes personal preset content in the atomic Account encryption transition', async () => {
@@ -508,7 +510,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         } satisfies Parameters<typeof buildAccountEncryptionMigrationStorageDirectives>[0];
         const result = await buildAccountEncryptionMigrationStorageDirectives(input);
         if (result.sessions.action !== 'migrate') throw new Error('Expected Session transition');
+        expect(result.sessions.items[0]).toHaveProperty('expectedOwnerDisplay', owner.envelope);
         expect(result.sessions.items[0]).toHaveProperty('ownerDisplay');
+        expect(result.sessions.items[1]).not.toHaveProperty('expectedOwnerDisplay');
+        expect(result.sessions.items[2]).not.toHaveProperty('expectedOwnerDisplay');
         expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: toMode,
             envelope: result.sessions.items[0]!.ownerDisplay, material })).toEqual({ ok: true, display: semantic.owner });
         expect(result.sessions.items[1]).not.toHaveProperty('ownerDisplay');
@@ -807,7 +812,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         });
         const decisions = { t: 'plain' as const, v: {
             v: 1, decisions: { first: 'accepted', later: 'reopened' },
-            repairs: [{ kind: 'repair', sessionId: 'repair-session', at: 1, observationId: 'first' }],
+            repairs: [
+                { kind: 'repair', sessionId: 'repair-session', at: 1, observationId: 'first' },
+                { kind: 'change', sessionId: 'design-session', inputId: 'sent-input', at: 1, observationId: 'later' },
+            ],
             failedLook: { kind: 'failedLook', sessionId: 'repair-session', at: 2,
                 title: 'No picture', reason: 'The app did not start', viewIds: [] },
         } };
@@ -913,7 +921,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         stagedIds.length = 0;
         await expect(encrypt({ ...row, designBuilds: [
             { ...designBuilds[0]!, blobIds: [references[0]!.blobId, references[3]!.blobId] },
-        ] })).rejects.toThrow('Artifact Design Build pictures do not match the retained blobs');
+        ] })).rejects.toMatchObject({ item: { kind: 'document' }, cause: { message: 'Artifact Design Build pictures do not match the retained blobs' } });
         expect(stagedIds).toEqual([]);
     });
 
@@ -1005,7 +1013,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         if (plain.artifacts.action !== 'migrate') throw new Error('Missing Notice conversion');
         expect(decodePlainArtifactStoredContent(plain.artifacts.items[0]!.header)).toEqual(header);
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
-            artifacts: [{ ...row, dataKeyPurpose: 'artifact' as const }] })).rejects.toThrow('Failed to open Artifact data key');
+            artifacts: [{ ...row, dataKeyPurpose: 'artifact' as const }] })).rejects.toMatchObject({ item: { kind: 'artifact' }, cause: expect.objectContaining({ message: 'Failed to open Artifact data key' }) });
 
         const plainRow = plain.artifacts.items[0]!;
         const reprotected = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
@@ -1146,26 +1154,24 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const privateKey = await targetEncryption.decryptEncryptionKey(item.provenanceDataEncryptionKey!, { dataKeyPurpose: 'artifact-provenance' });
         expect(privateKey).not.toBeNull();
         expect(privateKey).not.toEqual(ownerKey);
-        await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 4,
-            provenance: item.provenance, dataKey: privateKey })).resolves.toEqual(headProvenance);
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 3,
-            provenance: item.retainedHeadProvenance, dataKey: privateKey })).resolves.toEqual(headProvenance);
-        await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 4,
-            provenance: item.provenance, dataKey: ownerKey })).rejects.toThrow();
+            provenance: item.provenance, dataKey: privateKey, contentDataKey: ownerKey })).resolves.toEqual(headProvenance);
+        await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 3,
+            provenance: item.provenance, contentDataKey: ownerKey })).resolves.toEqual({ savedBy: headProvenance.savedBy, checks: headProvenance.checks });
         const [storedHeader] = await new AES256Encryption(ownerKey!).decrypt([new Uint8Array(Buffer.from(item.header, 'base64'))]);
         const { sealedFor, ...encryptedHeader } = storedHeader as Record<string, unknown>;
         expect(sealedFor).toEqual({ artifactId, ownerAccountId: 'account-a' });
         const targetHeader = WorkflowDefinitionArtifactHeaderV1Schema.parse(encryptedHeader);
-        expect(encryptedHeader).toEqual({ ...expectedWorkflowHeader, revision: { headerVersion: 2, bodyVersion: 4 } });
+        expect(encryptedHeader).toEqual({ ...expectedWorkflowHeader, revision: { headerVersion: 2, bodyVersion: 3 } });
         expect(workflowDefinitionArtifactSharingAdapterV1.canShare({ artifactId, header: targetHeader,
-            revision: { headerVersion: 2, bodyVersion: 4 } })).toBe(true);
+            revision: { headerVersion: 2, bodyVersion: 3 } })).toBe(true);
         expect(item.revisions).toHaveLength(1);
         expect(item.revisions[0]).toMatchObject({ bodyVersion: 1, expectedBody: rows[0]!.revisions[0]!.body });
         await expect(new ArtifactEncryption(ownerKey!).decryptBody(item.revisions[0]!.body))
             .resolves.toEqual({ body: 'Retained private content' });
         expect(item.revisions[0]!.expectedProvenance).toBe(rows[0]!.revisions[0]!.provenance);
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 1,
-            provenance: item.revisions[0]!.provenance, dataKey: privateKey })).resolves.toEqual(retainedProvenance);
+            provenance: item.revisions[0]!.provenance, dataKey: privateKey, contentDataKey: ownerKey })).resolves.toEqual(retainedProvenance);
         const peerEnvelope = item.recipientKeyEnvelopes![0]!;
         if (peer) {
             const peerEncryption = await Encryption.create(new Uint8Array(32).fill(23));
@@ -1181,11 +1187,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             sourceEncryption: targetEncryption, targetEncryption: null, sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
             artifacts: [{ ...rows[0]!, header: item.header, body: item.body, dataEncryptionKey: item.dataEncryptionKey,
                 provenance: item.provenance, provenanceDataEncryptionKey: item.provenanceDataEncryptionKey,
-                headerVersion: 2, bodyVersion: 4,
-                revisions: [
-                    ...item.revisions.map(revision => ({ bodyVersion: revision.bodyVersion, body: revision.body, provenance: revision.provenance })),
-                    { bodyVersion: 3, body: item.body, provenance: item.retainedHeadProvenance },
-                ] }],
+                headerVersion: 2, bodyVersion: 3,
+                revisions: item.revisions.map(revision => ({
+                    bodyVersion: revision.bodyVersion, body: revision.body, provenance: revision.provenance,
+                })) }],
             readArtifactRecipients: async () => { throw new Error('Plain targets must not discover recipients'); },
         });
         expect(plain.artifacts).toMatchObject({ action: 'migrate', items: [{ dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }] });
@@ -1197,20 +1202,17 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             recipientKeyEnvelopes: [],
             revisions: [{ bodyVersion: 1, expectedBody: item.revisions[0]!.body,
                 expectedProvenance: item.revisions[0]!.provenance,
-                body: encodePlainArtifactStoredContent({ body: 'Retained private content' }) },
-            { bodyVersion: 3, expectedBody: item.body, expectedProvenance: item.retainedHeadProvenance }],
+                body: encodePlainArtifactStoredContent({ body: 'Retained private content' }) }],
         });
-        await expect(openArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: 5,
+        await expect(openArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: 3,
             provenance: plain.artifacts.items[0]!.provenance })).resolves.toEqual(headProvenance);
-        await expect(openArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: 4,
-            provenance: plain.artifacts.items[0]!.retainedHeadProvenance })).resolves.toEqual(headProvenance);
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: 1,
             provenance: plain.artifacts.items[0]!.revisions[0]!.provenance })).resolves.toEqual(retainedProvenance);
         const plainStoredHeader = decodePlainArtifactStoredContent(plain.artifacts.items[0]!.header);
         const plainHeader = WorkflowDefinitionArtifactHeaderV1Schema.parse(plainStoredHeader);
-        expect(plainStoredHeader).toEqual({ ...expectedWorkflowHeader, revision: { headerVersion: 3, bodyVersion: 5 } });
+        expect(plainStoredHeader).toEqual({ ...expectedWorkflowHeader, revision: { headerVersion: 3, bodyVersion: 3 } });
         expect(workflowDefinitionArtifactSharingAdapterV1.canShare({ artifactId, header: plainHeader,
-            revision: { headerVersion: 3, bodyVersion: 5 } })).toBe(true);
+            revision: { headerVersion: 3, bodyVersion: 3 } })).toBe(true);
     });
 
     it('starts the record of shared Artifacts with what the Plain Account shares, so a later member still gets a key', async () => {
@@ -1359,17 +1361,17 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const openedBody = await encryption.decryptBody(item.body);
         if (!openedHeader || !openedBody) throw new Error('Missing opened Environment content');
         expect(readDeploymentEnvironmentArtifactV1({ ...environment, contentHeaderVersion: row.headerVersion + 1,
-            contentBodyVersion: row.bodyVersion + 1 }, { artifactId, header: openedHeader,
-            body: openedBody.body, revision: { headerVersion: row.headerVersion + 1, bodyVersion: row.bodyVersion + 1 } }))
+            contentBodyVersion: row.bodyVersion }, { artifactId, header: openedHeader,
+            body: openedBody.body, revision: { headerVersion: row.headerVersion + 1, bodyVersion: row.bodyVersion } }))
             .toMatchObject({ ok: true, content });
     });
 
-    it('opens a saved prompt when switching encryption off and writes an Account-made copy when switching it back on', async () => {
+    it.each(['prompt_doc.v2', 'markdown'] as const)('converts an ID-bound prompt saved as %s in both directions', async kind => {
         const accountEncryption = await Encryption.create(new Uint8Array(32).fill(7));
         const id = '33333333-3333-4333-8333-333333333333';
         const dataKey = new Uint8Array(32).fill(13);
         const artifact = new ArtifactEncryption(dataKey);
-        const header = { v: 1, kind: 'prompt_doc.v2', title: 'Saved prompt' };
+        const header = { v: 1, kind, title: 'Saved prompt' };
         const body = JSON.stringify({ v: 1, markdown: 'Saved prompt', createdAtMs: 1, updatedAtMs: 1 });
         const row = { id, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const, dataKeyPurpose: 'artifact' as const,
             headerVersion: 1, bodyVersion: 1, revisions: [], header: await artifact.encryptHeader(header), body: await artifact.encryptBody({ body }),
@@ -1388,8 +1390,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials });
         if (encrypted.artifacts.action !== 'migrate') throw new Error('Missing encrypted Artifact');
         const sealed = encrypted.artifacts.items[0]!;
-        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(sealed.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
-        const key = await accountEncryption.decryptEncryptionKey(sealed.dataEncryptionKey, { dataKeyPurpose: 'library-item', artifactId: id });
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(sealed.dataEncryptionKey))
+            .toBe(kind === 'prompt_doc.v2' ? ENCRYPTED_DATA_KEY_SELF_TAG : ENCRYPTED_DATA_KEY_OTHER_TAG);
+        const key = await accountEncryption.decryptEncryptionKey(sealed.dataEncryptionKey, kind === 'prompt_doc.v2'
+            ? { dataKeyPurpose: 'library-item', artifactId: id } : { dataKeyPurpose: 'artifact' });
         expect(await accountEncryption.decryptEncryptionKey(sealed.dataEncryptionKey,
             { dataKeyPurpose: 'library-item', artifactId: 'another-prompt' })).toBeNull();
         if (!key) throw new Error('Missing the saved prompt key');
@@ -1449,18 +1453,18 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             const { sealedFor, ...storedHeader } = sealedHeader as Record<string, unknown>;
             expect(sealedFor).toEqual({ artifactId, ownerAccountId: 'account-a' });
             const canonicalHeader = readable ? { kind: 'workflow-definition.v1', definitionId: artifactId,
-                revision: { headerVersion: 2, bodyVersion: 4 }, metadata: header.metadata } : header;
+                revision: { headerVersion: 2, bodyVersion: 3 }, metadata: header.metadata } : header;
             expect(storedHeader).toEqual(canonicalHeader);
             expect(WorkflowDefinitionArtifactHeaderV1Schema.safeParse(storedHeader).success).toBe(readable);
             const plain = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
                 fromMode: 'e2ee', toMode: 'plain', sourceEncryption: encryption, targetEncryption: null,
                 sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
                 artifacts: [{ ...row, header: item.header, body: item.body, dataEncryptionKey: item.dataEncryptionKey,
-                    headerVersion: 2, bodyVersion: 4 }],
+                    headerVersion: 2, bodyVersion: 3 }],
             });
             if (plain.artifacts.action !== 'migrate') throw new Error('Missing plain Artifact directive');
             expect(decodePlainArtifactStoredContent(plain.artifacts.items[0]!.header)).toEqual(readable
-                ? { ...canonicalHeader, revision: { headerVersion: 3, bodyVersion: 5 } } : header);
+                ? { ...canonicalHeader, revision: { headerVersion: 3, bodyVersion: 3 } } : header);
             expect(WorkflowDefinitionArtifactHeaderV1Schema.safeParse(
                 decodePlainArtifactStoredContent(plain.artifacts.items[0]!.header)).success).toBe(readable);
         }
@@ -1485,9 +1489,40 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const key = await targetEncryption.decryptEncryptionKey(item.provenanceDataEncryptionKey!, { dataKeyPurpose: 'artifact-provenance' });
         expect(key).not.toBeNull();
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 1,
-            provenance: item.revisions[0]!.provenance, dataKey: key })).resolves.toEqual(provenance);
+            provenance: item.revisions[0]!.provenance, dataKey: key, contentDataKey: await targetEncryption.decryptEncryptionKey(item.dataEncryptionKey, { dataKeyPurpose: 'artifact' }) })).resolves.toEqual(provenance);
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
-            artifacts: [{ ...row, revisions: [{ ...row.revisions[0]!, bodyVersion: 2 }] }] })).rejects.toThrow('identity mismatch');
+            artifacts: [{ ...row, revisions: [{ ...row.revisions[0]!, bodyVersion: 2 }] }] })).rejects.toMatchObject({ item: { kind: 'document' }, cause: expect.objectContaining({ message: expect.stringContaining('identity mismatch') }) });
+    });
+
+    it.each(['carried', 'empty'] as const)('keeps a %s managers part in both directions of the Account switch', async shape => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const details = await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: shape === 'carried' ? 1 : 2,
+            writeManagers: true, provenance: shape === 'carried' ? { projectKey: '/private/kept', projectSourceId: 'private-source' } : {} });
+        const original = readArtifactRevisionDetailsFrameV1({ mode: 'plain', provenance: details })?.managers;
+        if (original?.t !== 'plain') throw new Error('Missing managers fixture');
+        const managers = shape === 'carried' ? { ...original, from: 1 } : original;
+        const provenance = encodeArtifactRevisionDetailsFrameV1('plain', { managers });
+        const row = { id: artifactId, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const,
+            header: encodePlainArtifactStoredContent({ title: 'Switch' }), body: encodePlainArtifactStoredContent({ body: 'Current' }),
+            headerVersion: 1, bodyVersion: 2, provenance, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, revisions: [] };
+        const inputs = { ...emptyTransitionInventories, targetAccountRecipient: await targetRecipient(7), machines: [], todos: [], sessions: [] };
+        const encrypted = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, artifacts: [row],
+            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: encryption,
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials });
+        if (encrypted.artifacts.action !== 'migrate') throw new Error('Missing encrypted directive');
+        const head = encrypted.artifacts.items[0]!;
+        const encryptedPart = readArtifactRevisionDetailsFrameV1({ mode: 'e2ee', provenance: head.provenance })?.managers;
+        expect(encryptedPart).toMatchObject({ t: 'encrypted' });
+        expect(encryptedPart?.from).toBe(managers.from);
+        const plain = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
+            fromMode: 'e2ee', toMode: 'plain', sourceEncryption: encryption, targetEncryption: null,
+            sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
+            artifacts: [{ ...row, headerVersion: 2, header: head.header, body: head.body, dataEncryptionKey: head.dataEncryptionKey,
+                provenance: head.provenance, provenanceDataEncryptionKey: head.provenanceDataEncryptionKey }] });
+        if (plain.artifacts.action !== 'migrate') throw new Error('Missing plain directive');
+        expect(readArtifactRevisionDetailsFrameV1({ mode: 'plain', provenance: plain.artifacts.items[0]?.provenance }))
+            .toEqual({ managers });
     });
 
     it('rejects an Artifact key-marker disagreement with the persisted source Account mode before transforming retained history', async () => {
@@ -1503,7 +1538,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             machines: [], todos: [], artifacts: [row], sessions: [], fromMode: 'e2ee', toMode: 'plain',
             sourceEncryption: encryption, targetEncryption: null,
             sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
-        })).rejects.toThrow('source Account mode');
+        })).rejects.toMatchObject({ item: { kind: 'artifact' }, cause: expect.objectContaining({ message: expect.stringContaining('source Account mode') }) });
     });
 
     it.each(['machines', 'artifacts', 'todos'] as const)('yields during owned %s conversion with the same census reads', async kind => {
@@ -1650,8 +1685,6 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             items: [{
                 sessionId: 'session-active',
                 expectedMetadataLayoutVersion: 1,
-                expectedMetadataVersion: 7,
-                expectedAgentStateVersion: 8,
                 expectedOwnerMetadata: {
                     t: 'plain',
                     v: { v: 1, sessionId: 'session-active', workspace: { machineId: 'machine-1' } },
@@ -1742,7 +1775,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             targetAccountRecipient: await targetRecipient(7),
         });
         expect(reenabled.sessions).toEqual({ action: 'migrate', items: [{ sessionId: 'run-gone',
-            expectedMetadataLayoutVersion: 1, expectedMetadataVersion: 1, expectedAgentStateVersion: 1,
+            expectedMetadataLayoutVersion: 1,
             expectedOwnerMetadata: foreign, ownerMetadata: foreign,
         }] });
         await expect(convert([ordinary])).rejects.toMatchObject({ name: 'HappyError', canTryAgain: true });
@@ -1816,6 +1849,26 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             sessionOrganization: { action: 'assert_empty' },
             pets: { action: 'assert_empty' },
         });
+    });
+
+    it('names a Task no key opens, and leaves the Task list and a lost connection their own error', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const otherKey = await Encryption.create(new Uint8Array(32).fill(8));
+        const closed = async (value: unknown) => await encodeAccountStoredJsonContent({ mode: 'e2ee', value, encryption: otherKey });
+        const turnOff = (row: Parameters<typeof buildAccountEncryptionTodosDirective>[0]['rows'][number], decryptRaw = encryption.decryptRaw.bind(encryption)) =>
+            buildAccountEncryptionTodosDirective({ fromMode: 'e2ee', toMode: 'plain', rows: [row], scope: emptyTransitionInventories.scope,
+                sourceEncryption: encryption, targetEncryption: null, sourceRawEncryption: { decryptRaw }, targetRawEncryption: null });
+        const task = { key: 'todo.private', version: 3, value: await closed({ id: 'private', title: 'Task', done: false, createdAt: 1, updatedAt: 1 }) };
+        await expect(turnOff(task)).rejects.toMatchObject({ item: { kind: 'task' } });
+        const wrappedForSomebodyElse = Buffer.from(await otherKey.encryptEncryptionKey(new Uint8Array(32).fill(42), { suite: 'legacy', purpose: 'session' })).toString('base64');
+        const shared = { key: 'todo.shared', version: 3, value: Buffer.from(JSON.stringify({ t: 'encrypted', k: 'task', c: 'AAAA' })).toString('base64'),
+            resource: { ownerAccountId: 'account-a', access: 'owner' as const, encryptionMode: 'e2ee' as const,
+                dataEncryptionKey: wrappedForSomebodyElse, callerDataEncryptionKey: wrappedForSomebodyElse, recipients: [] } };
+        await expect(turnOff(shared)).rejects.toMatchObject({ item: { kind: 'task' } });
+        await expect(turnOff({ key: 'todo.index', version: 3, value: await closed({ undoneOrder: [], completedOrder: [] }) }))
+            .rejects.toMatchObject({ code: 'todo_stored_content_unavailable', key: 'todo.index' });
+        const lostConnection = new TypeError('Failed to fetch');
+        await expect(turnOff(task, async () => { throw lostConnection; })).rejects.toMatchObject({ code: 'todo_stored_content_unavailable', cause: lostConnection });
     });
 
     it('rejects a malformed Todo inventory through the canonical Todo codec', async () => {

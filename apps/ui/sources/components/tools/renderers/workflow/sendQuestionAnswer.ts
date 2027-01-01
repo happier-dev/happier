@@ -1,3 +1,5 @@
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 
 import type { SessionTranscriptActions } from '@/components/sessions/transcript/source/types';
@@ -13,6 +15,7 @@ import { t } from '@/text';
 import type { buildQuestionFormAnswers } from './questionAnswers';
 import type { GroupedQuestionResult } from './QuestionSendGroup';
 import type { QuestionFormRequest } from './useQuestionForm';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 
 function readQuestionResponseFailure(error: unknown) {
     return readPermissionActionDisposition(error) === 'awaitingApproval'
@@ -39,13 +42,14 @@ export function readQuestionSendFailure(
 }
 
 export function sessionQuestionAnswerKey(address: SessionAddress, accountId: string, request: QuestionFormRequest): string {
+    const occurrence = pendingRequestOccurrenceFacts(request);
     return permissionAnswerRequestKey({
         originId: `session:${address.sessionId}`,
         serverId: address.serverId,
         accountId,
         permissionId: request.id,
         turnId: request.turnId,
-        requestCreatedAt: request.createdAt,
+        requestCreatedAt: occurrence.requestCreatedAt,
     });
 }
 
@@ -60,23 +64,43 @@ export async function sendQuestionAnswer(input: Readonly<{
     requestKey: string;
     liveQuestionAnswer?: true;
     onAccepted: () => void;
+    /** One explicit retention intent. Settlement is independent of the admitted answer. */
+    remember?: Readonly<{
+        save: () => Promise<ActionExecuteResult>;
+        onSettled: (result: ActionExecuteResult) => void;
+    }>;
     reportFailure?: (error: unknown) => void;
 }>): Promise<GroupedQuestionResult> {
     const { request, payload } = input;
+    const occurrence = pendingRequestOccurrenceFacts(request);
     let outcome: Awaited<ReturnType<SessionTranscriptActions['answerUserAction']>>;
     try {
         outcome = await input.answer({
             id: request.id,
             answers: payload.answers,
             ...questionHandoverClaim(request),
-            ...(input.liveQuestionAnswer ? { liveQuestionAnswer: true } : {}),
+            ...(input.liveQuestionAnswer ? { liveQuestionAnswer: true as const } : {}),
             ...(request.turnId ? { turnId: request.turnId } : {}),
-            ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),
+            ...(occurrence.requestCreatedAt === undefined ? {} : { requestCreatedAt: occurrence.requestCreatedAt }),
             ...(Object.keys(payload.answerDetails).length > 0 ? { answerDetails: payload.answerDetails } : {}),
         });
     } catch (error) {
         return readQuestionSendFailure(error, input.requestKey, input.reportFailure);
     }
     input.onAccepted();
+    // Secret questions only go through the live answer transport.
+    if (input.remember && !input.liveQuestionAnswer) {
+        let result: ActionExecuteResult;
+        try {
+            result = await input.remember.save();
+        } catch (error) {
+            result = { ok: false, ...normalizeActionExecutorThrownError(error) };
+        }
+        try {
+            input.remember.onSettled(result);
+        } catch {
+            // A presentation error cannot turn an already accepted answer into a failed send.
+        }
+    }
     return outcome === 'waiting' ? 'waiting' : 'sent';
 }

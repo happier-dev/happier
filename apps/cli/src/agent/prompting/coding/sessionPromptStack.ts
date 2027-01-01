@@ -77,6 +77,8 @@ export type SessionPromptStackInput = Readonly<{
   /** Already-admitted context; explicit [] withholds private Project inference. */
   projectEntries?: readonly PromptStackEntryV1[];
   admittedProjectKey?: string | null;
+  readPendingBirthProjectPlacement?: import('@/workspaces/resolveSessionProjectKey').SessionProjectPromptStackInput['readPendingBirthProjectPlacement'];
+  readPendingBirthCodingSources?(): import('@/daemon/agentRuntime/foregroundAdmissionContract').BirthPending['birth']['codingSources'];
   /** One Session uses the Design context it prepared at start. */
   projectDesignPrompt?: string | null;
   includeProjectDesign?: boolean;
@@ -126,7 +128,11 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
       && reason === 'encryption-material-unavailable'
       ? { phase: 'client_start', code: reason, failureReason: 'session_configuration_invalid', retryable: false }
       : undefined;
-    throw Object.assign(new Error('context_source_unavailable'), {
+    const source = contextSource === 'profile_prompt_inventory' ? 'Profile prompt inventory'
+      : contextSource === 'account_prompt_inventory' ? 'Account prompt inventory'
+      : 'Account settings';
+    const detail = reason === 'unreachable' ? 'could not be reached' : 'could not be read';
+    throw Object.assign(new Error(`context_source_unavailable: ${source} ${detail}.`), {
       code: 'context_source_unavailable', status: 'preparation_pending', contextSource, ...(reason ? { reason } : {}),
       ...(failureCause ? { failureCause } : {}),
     });
@@ -171,6 +177,7 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     const projectInput = {
       metadata, signal: input.signal, machineId: input.machineId, directory: input.directory, serverId,
       operationContext: input.operationContext, admittedProjectKey: input.admittedProjectKey,
+      readPendingBirthProjectPlacement: input.readPendingBirthProjectPlacement,
     };
     const projectResolutionPromise = input.projectEntries === undefined && input.credentials
       ? (input.projectPreparation
@@ -213,10 +220,18 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     const disabledInheritedEntryIds = Array.isArray(work.disabledInheritedEntryIds) && work.disabledInheritedEntryIds.length > 0
       ? StoredSessionDisabledInheritedEntryIdsV1Schema.parse(work.disabledInheritedEntryIds) : [];
     const sourceSelection = { surface: 'coding' as const, profileId };
-    const accountSources = accountContext.scopeKey ? input.operationContext && currentAccount
+    let accountSources = accountContext.scopeKey ? input.operationContext && currentAccount
       ? readAccountPromptStackSources(currentAccount, sourceSelection) : readActiveAccountPromptStackSources({
       scopeKey: accountContext.scopeKey, lifetimeToken: accountContext.lifetimeToken, ...sourceSelection,
     }) : null;
+    if (accountSources?.status === 'unavailable' && accountSources.reason === 'unreachable') {
+      const profileCatalog = profileId ? currentAccount?.profileCatalog : undefined;
+      const profileRefused = profileCatalog?.status === 'unavailable' && profileCatalog.reason !== 'unreachable';
+      const admitted = profileRefused ? undefined : input.readPendingBirthCodingSources?.();
+      if (admitted?.profileId === profileId) {
+        accountSources = { status: 'ready', accountEntries: admitted.accountEntries, profileEntries: admitted.profileEntries };
+      }
+    }
     logger.infoFile('[prompts] Account prompt source readiness', {
       sessionId: input.sessionId, capturedAccount: input.operationContext !== undefined,
       accountSnapshotSource: currentAccount?.source ?? 'absent',

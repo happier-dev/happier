@@ -252,19 +252,23 @@ export const VoiceSetupBlockProjection = React.memo(function VoiceSetupBlockProj
     const voiceEnabled = useFeatureEnabled('voice');
     const dismissed = useVoiceSetupDismissed();
     const homeLayout = useHomeHubArtifactLayout();
+    // Saved dismissals settle first; a failed Home read retains the owner's visible default layout.
+    const dismissalSettled = homeLayout.hasSnapshot || homeLayout.status !== 'loading';
+    const observeHistory = voiceEnabled && dismissalSettled && !dismissed && props.shared === undefined;
     const conversation = useVoiceHomeConversationAddress();
-    const { messages } = useVoiceSetupConversationMessages(conversation);
-    const finishedCall = useFinishedVoiceCall();
-    const complete = React.useMemo(() => finishedCall || hasRetainedVoiceInputAndReply(messages), [finishedCall, messages]);
+    const { messages } = useVoiceSetupConversationMessages(observeHistory ? conversation : null);
+    const currentCallComplete = React.useMemo(() => hasRetainedVoiceInputAndReply(messages), [messages]);
+    const finishedCall = useFinishedVoiceCall(observeHistory && !currentCallComplete);
+    const complete = currentCallComplete || finishedCall;
     const [panelOpen, setPanelOpen] = React.useState(false);
     const presentation = React.useMemo(
         () => props.presentation ?? { panelOpen, setPanelOpen },
         [props.presentation, panelOpen],
     );
     const layoutPresented = useLayoutPresentationActive();
-    // Saved dismissals settle first; a failed Home read retains the owner's visible default layout.
-    const dismissalSettled = homeLayout.hasSnapshot || homeLayout.status !== 'loading';
-    const active = voiceEnabled && dismissalSettled && !dismissed && (!complete || presentation.panelOpen);
+    // The Settings page already projects readiness. Let setup observe current permission there,
+    // while Home can use retained history to stay idle until its panel opens.
+    const active = voiceEnabled && dismissalSettled && !dismissed && (props.shared !== undefined || !complete || presentation.panelOpen);
     React.useLayoutEffect(() => { if (!active) props.publish(null); }, [active, props.publish]);
     React.useLayoutEffect(() => () => props.publish(null), [props.publish]);
     // Pause live readiness/agent projection while the hosting surface is hidden behind another

@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
+import type { ImageMarksOperationV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import type { VoiceVisualBrowserCall } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -12,6 +13,7 @@ import {
     getVoiceSessionAttemptId,
     getVoiceSessionSnapshot,
     retireVoiceSessionAttempt,
+    stopVoiceSessionSharedWork,
 } from '../session/voiceSessionStore';
 import { prepareMountedVoiceVisualTurn, registerVoiceVisualFeature } from './registerVoiceVisualFeature';
 
@@ -154,6 +156,41 @@ it.runIf(packagePresent)('returns an inert fallback when the optional import rej
     }
 });
 
+it('withdraws a waiting question on full Stop without the visual module', async () => {
+    if (packagePresent) vi.doMock('../../../../../packages/voice-visual/src/index.ts', () => {
+        throw new Error('Optional module could not be loaded');
+    });
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
+    try {
+        const registration = await preparation.visualFeature;
+        expect(registration).toMatchObject(unavailable);
+        if (!registration || registration.available) throw new Error('Expected the non-visual Voice registration');
+        preparation.adopt({ ...snapshot, status: 'connected' });
+        const decision = createDeferred<string>();
+        const asked = await registration.waitingRequests.follow({
+            actionId: 'settings.set', input: {}, cardKey: 'question',
+            async run({ ask }) {
+                ask('speech-question', scope, undefined, { title: 'Choose', body: 'Leave this open?', async decide(answer) {
+                    decision.resolve(answer);
+                    return { ok: true, result: { status: 'canceled' } };
+                } });
+                return { ok: true, result: { status: await decision.promise } };
+            },
+        });
+        expect(asked).toMatchObject({ result: { artifactId: 'speech-question' } });
+
+        await stopVoiceSessionSharedWork('stop');
+        expect(registration.waitingRequests.read()).toEqual([]);
+        await expect(decision.promise).resolves.toBe('cancel');
+    } finally {
+        preparation.dispose();
+        const { resetVoiceSessionStoreForTests } = await import('../session/voiceSessionStore');
+        resetVoiceSessionStoreForTests();
+        if (packagePresent) vi.doUnmock('../../../../../packages/voice-visual/src/index.ts');
+    }
+});
+
 it.runIf(packagePresent)('binds Computer marks and automation to the explicitly shared picture and requester', async () => {
     const scope = { serverId: 'home', accountId: 'viewer' };
     const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
@@ -224,7 +261,7 @@ it.runIf(packagePresent)('binds Computer marks and automation to the explicitly 
     admitted.marks.present({ ...picture, id: 'capture-b' });
     expect(feature.recordComputerPoint(admitted, picture.id, { x: 8, y: 7 })).toBe(false);
     expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: { ...input, reset: true } }))
-        .toMatchObject({ status: 'unavailable' });
+        .toEqual({ status: 'reverted' });
     const seeOnly = await feature.reviewComputerShare({ ...proposal, access: 'see' },
         { sourceId: 'selected-source', accountLifetime, signal: mount.signal }).share();
     expect(seeOnly).toMatchObject({ access: 'see' });
@@ -387,6 +424,90 @@ it.runIf(packagePresent)('takes a fresh automatic picture after Voice draws on t
     } finally {
         attempt.abort();
     }
+});
+
+it.runIf(packagePresent).each(['before', 'after'] as const)('handles the next question when Voice draws %s Done', async (when) => {
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const attempt = new AbortController();
+    try {
+        const feature = await registerVoiceVisualFeature({ attemptId: 'drawn-question', signal: attempt.signal, readAccountScope: () => scope });
+        if (!feature.available) throw new Error('Expected the installed visual feature');
+        const binding = await feature.reviewComputerShare({
+            source: { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'main' } }, access: 'see', processingDestination: 'Voice',
+        }, { sourceId: 'drawn-source', signal: attempt.signal,
+            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        }).share();
+        if (!('marks' in binding)) throw new Error('Expected the Computer selection');
+        let taken = 0;
+        const dispatch = vi.fn(async () => ({ ok: true as const, result: {
+            status: 'captured', captureId: `picture-${taken += 1}`, sourceId: binding.sourceId, provider: binding.source.provider, target: binding.source.target,
+            geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30, originX: 0, originY: 0,
+                scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
+            frame: { mimeType: 'image/png', base64: 'CQ==' },
+        } }));
+        const ask = async () => {
+            const source = feature.readHeldComputerObservation('Window', async (held, signal) =>
+                (await feature.executeComputerAction('computer.capture', {}, scope, dispatch, signal, held, 'automatic')).ok,
+            false, undefined, undefined, true);
+            const image = await source?.readImage(attempt.signal);
+            if (!image || !('captureId' in image) || !image.captureId) throw new Error('Expected the observed capture');
+            source?.didSendImage?.();
+            return image.captureId;
+        };
+        const arrow = (id: string) => ({ id, kind: 'arrow', from: { x: 0, y: 0 }, to: { x: 20, y: 20 }, color: 'blue', size: 'm' }) as const;
+
+        expect(await ask()).toBe('picture-1');
+        const drawn = binding.marks.read()!.picture;
+        binding.marks.setPersonDrawing(true);
+        binding.marks.update(drawn, 'person', [arrow('person-arrow')]);
+        const apply = (captureRef: string, operation: ImageMarksOperationV1) => feature.executeComputerAnnotation({
+            actionId: 'media.annotation.apply', input: { scope, target: { kind: 'capture', captureRef }, operations: [operation] },
+        });
+        const voiceArrow = { ...arrow('voice-arrow'), to: { x: 500, y: 500 } };
+        if (when === 'before') {
+            const answerPicture = await ask();
+            expect(answerPicture).toBe('picture-1');
+            expect(await ask()).toBe('picture-1'); // The person is still drawing.
+            expect(apply(answerPicture, { kind: 'mark.add', mark: voiceArrow })).toMatchObject({ status: 'replaced' });
+            binding.marks.setPersonDrawing(false);
+        } else {
+            expect(apply(drawn.id, { kind: 'mark.add', mark: arrow('prior-arrow') })).toMatchObject({ status: 'replaced' });
+            binding.marks.setPersonDrawing(false);
+            const answerPicture = await ask();
+            expect(answerPicture).toBe('picture-1');
+            expect(apply(answerPicture, { kind: 'mark.add', mark: voiceArrow })).toMatchObject({ status: 'replaced' });
+            const movePicture = await ask();
+            expect(apply(movePicture, {
+                kind: 'mark.update', mark: { ...voiceArrow, to: { x: 750, y: 500 } },
+            })).toMatchObject({ status: 'replaced' });
+            expect(binding.marks.read()).toMatchObject({
+                picture: { id: 'picture-1' }, voice: { marks: [{ id: 'prior-arrow' }, { id: voiceArrow.id, to: { x: 30, y: 15 } }] },
+            });
+            expect(dispatch).toHaveBeenCalledTimes(1);
+            expect(apply(await ask(), { kind: 'mark.remove', id: voiceArrow.id })).toMatchObject({ status: 'replaced' });
+            expect(binding.marks.read()?.voice.marks).toMatchObject([{ id: 'prior-arrow' }]);
+        }
+        expect(await ask()).toBe('picture-2');
+        expect(dispatch).toHaveBeenCalledTimes(2);
+        expect(binding.marks.read()?.person.marks).toEqual([]);
+        // "Send that to Willow" is a later question and still means the drawing.
+        expect(binding.marks.readChosen()).toMatchObject({ picture: { id: 'picture-1' }, person: { marks: [{ id: 'person-arrow' }] } });
+
+        // Covered pixels never give way to the live window.
+        const live = binding.marks.read()!.picture;
+        binding.marks.update(live, 'person', [{ id: 'cover', kind: 'blur', rect: { x: 0, y: 0, width: 10, height: 10 }, size: 's' }]);
+        dispatch.mockClear();
+        for (const _question of ['first', 'second']) {
+            const covered = feature.readHeldComputerObservation('Window', async () => { throw new Error('Took live pixels'); },
+                false, undefined, undefined, true);
+            expect(covered).not.toBeNull();
+            // This environment has no canvas, so the pixels themselves are not drawn here.
+            await covered?.readImage(attempt.signal).catch(() => null);
+            covered?.didSendImage?.();
+        }
+        await feature.executeComputerAction('computer.capture', {}, scope, dispatch, undefined, binding, 'automatic');
+        expect(dispatch).not.toHaveBeenCalled();
+    } finally { attempt.abort(); }
 });
 
 it.runIf(packagePresent)('leaves the shared viewer available when the desktop host has no native overlay', async () => {
@@ -762,9 +883,9 @@ it.runIf(packagePresent)('watches the held Computer region from live frames and 
         expect(watch.read(binding)).toBeNull();
         deliver(pixel(0, 0));
         deliver(pixel(0, 9));
-        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
+        expect(watch.read(binding)).toEqual({ kind: 'region', area: 'marked_region', status: 'watching' });
         deliver(pixel(9, 9));
-        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'changed' });
+        expect(watch.read(binding)).toEqual({ kind: 'region', area: 'marked_region', status: 'changed' });
         expect(release).toHaveBeenCalledOnce();
         expect(frames).toHaveBeenCalledOnce();
 
@@ -787,12 +908,12 @@ it.runIf(packagePresent)('watches the held Computer region from live frames and 
         binding.marks.present(null);
         deliver(pixel(5, 0));
         // Live Watch reports the change and keeps watching against the changed picture.
-        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 });
+        expect(watch.read(binding)).toEqual({ kind: 'region', area: 'marked_region', status: 'watching', changes: 1 });
         expect(frames).toHaveBeenCalledTimes(2);
         deliver(pixel(5, 0));
-        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 });
+        expect(watch.read(binding)).toEqual({ kind: 'region', area: 'marked_region', status: 'watching', changes: 1 });
         feature.stopWatching(binding);
-        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'stopped' });
+        expect(watch.read(binding)).toEqual({ kind: 'region', area: 'marked_region', status: 'stopped' });
         expect(release).toHaveBeenCalledTimes(2);
 
         binding.marks.present(picture);
@@ -832,7 +953,7 @@ it.runIf(packagePresent)('ends the watch on the shared picture with Stop sharing
         feature.stopSharing();
         expect(await started).toBe('tool_cancelled');
         // The person ended it, so there is no result to announce.
-        expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'stopped' });
+        expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', area: 'whole_picture', status: 'stopped' });
 
         await share();
         feature.runWatch.start('run', () => new Promise(() => {}));

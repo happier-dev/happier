@@ -78,6 +78,64 @@ describe('SessionFileDetailsView (binary)', () => {
         expect(fixture.requests).toEqual([]);
     });
 
+    it('waits for the computer before reading a cold Project file', async () => {
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { installTransferProjection } = await import('../sessionFileTransferTestkit');
+        const { FileViewerBody } = await import('@/components/workspaces/files/file/FileViewerBody');
+        const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
+        const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+        const offline = { ...machine, active: false };
+        const address = { serverId: fixture.scope.serverId, accountId };
+        installTransferProjection({ ...address, session: fixture.session, machine: offline });
+        await publishMachineInventoryForTest(address, [offline]);
+        const screen = await fixture.render(<WorkspaceFileDetailsView scopeId="project:offline-file"
+            scope={fixture.scope} targetKind="project" filePath={filePath} sessionIdForAugmentation={null} initialView={{ view: 'view' }} />);
+        try {
+            expect(screen.findByTestId('file-details-unreachable')).not.toBeNull();
+            expect(fixture.requests).toEqual([]);
+
+            await act(async () => { await publishMachineInventoryForTest(address, [{ ...machine, active: true, activeAt: Date.now() }]); });
+            await vi.waitFor(() => expect(fixture.requests).toEqual(expect.arrayContaining([expect.objectContaining({ method: 'statFile' })])));
+            await vi.waitFor(() => expect(screen.findAllByType(FileViewerBody)).toHaveLength(1));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['its computer counts as offline', 'its own details are read again'])('keeps the drawn file while for a moment %s', async (gap) => {
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { FileViewerBody } = await import('@/components/workspaces/files/file/FileViewerBody');
+        const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
+        const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+        const session = fixture.storage.getState().sessions.s1!;
+        const page = (path: string) => <SessionFileDetailsView serverId={fixture.home.id} sessionId="s1" scopeId="session:s1" filePath={path} />;
+        const screen = await fixture.render(page(filePath));
+        await vi.waitFor(() => expect(screen.findAllByType(FileViewerBody)).toHaveLength(1));
+        const drawn = screen.findByType(FileViewerBody).instance ?? screen.findByTestId('file-action-toolbar');
+        const setGap = (open: boolean) => act(async () => {
+            if (gap.includes('computer')) await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId }, [{ ...machine, active: !open }]);
+            else fixture.storage.getState().applySessions([open ? { ...session, metadataLayoutVersion: 1, metadata: null, ownerMetadataView: null } : session]);
+        });
+        await setGap(true);
+        expect(screen.findByTestId('file-details-scope-unavailable')).toBeNull();
+        expect(screen.findAllByType(FileViewerBody)).toHaveLength(1);
+        await setGap(false);
+        expect(screen.findByType(FileViewerBody).instance ?? screen.findByTestId('file-action-toolbar')).toBe(drawn);
+    });
+
+    it('takes the file away once the Session may no longer read it', async () => {
+        const { createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { FileViewerBody } = await import('@/components/workspaces/files/file/FileViewerBody');
+        const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
+        const screen = await fixture.render(<SessionFileDetailsView serverId={fixture.home.id} sessionId="s1" scopeId="session:s1" filePath={filePath} />);
+        await vi.waitFor(() => expect(screen.findAllByType(FileViewerBody)).toHaveLength(1));
+        await act(async () => { fixture.storage.getState().applySessions([{ ...fixture.session, metadataLayoutVersion: 1, metadata: null,
+            ownerMetadataView: null, computerMachineBinding: null,
+            access: { ...createSessionAccessFixture('edit'), sources: [{ kind: 'direct', shareId: 'session-share' }] } }]); });
+        expect(screen.findByTestId('file-details-scope-unavailable')).not.toBeNull();
+        expect(screen.findAllByType(FileViewerBody)).toHaveLength(0);
+    });
+
     it('keeps the download action available when the workspace scope is available', async () => {
         // A dormant Session still has an exact, reachable Workspace owner.
         fixture.storage.getState().applySessions([{ ...fixture.session, active: false }]);

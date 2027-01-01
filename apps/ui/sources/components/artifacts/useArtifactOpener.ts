@@ -21,7 +21,7 @@ export function useArtifactOpener(input: Readonly<{ sessionId: string; serverId:
     const inPage = usePaneRegion() === 'main';
     return React.useCallback((target: Omit<ArtifactDetailsResource, 'kind'>, title?: string): boolean => {
         if (beside && inPage && openInScope?.(scopeId, createArtifactDetailsTab(target, title), undefined, 'heldScopeOnly')) return true;
-        navigate?.(artifactViewRoute(target.artifactId, { serverId: serverId ?? undefined, bodyVersion: target.bodyVersion }));
+        navigate?.(artifactViewRoute(target.artifactId, { serverId: serverId ?? undefined, bodyVersion: target.bodyVersion, filePosition: target.filePosition }));
         return navigate !== null;
     }, [beside, inPage, navigate, openInScope, scopeId, serverId]);
 }

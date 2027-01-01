@@ -1,8 +1,8 @@
-import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
+import { RoleWorkspaceWritesV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { agentSessionMcpStreamableHttp, normalizeAcpPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
-import { requiresExplicitCodexChatGptModel } from '../../../connectedAccounts/service.js';
 import { createCodexManagedHooks } from './managedHooks.js';
-import { projectSessionRuntimeFailureCause, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type SessionCapabilityNoticeV1 } from '@happier-dev/plugin-sdk/sessions';
+import { projectSessionRuntimeFailureCause, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type SessionCapabilityNoticeV1, type AgentPermissionIntentV1 } from '@happier-dev/plugin-sdk/sessions';
 import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -27,6 +27,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionAuthService } from '@happier-dev/plugin-sdk/sessions';
 import { readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
+import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { readJsonRpcApplicationRejection, type JsonRpcApplicationError } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import {
   AgentInputImageUnavailableError,
@@ -106,8 +107,9 @@ import {
 } from './client/timeout.js';
 import { readCodexMcpServerKeysFromConfigToml } from '../../mcp/configServers.js';
 import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexNativeHelperConfig, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
-import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
+import { isCodexTextOnlyToolRestriction, mustProveCodexToolRestriction } from './client/toolRestriction.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
+import { requestWithPermissionFallback } from './threadOpen.js';
 import { isFirstPartyHappierMcpBridgeServerName, resolveCodexMcpWireServerName } from '../../mcp/serverKeys.js';
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
 import {
@@ -122,10 +124,11 @@ import {
   resolveCodexAppServerApprovalReviewer,
   shouldRetryWithoutCodexAppServerPermissionProfile,
   type CodexAppServerPermissionSupport,
-  type CodexAppServerPermissionTarget,
 } from './permissionProfile.js';
 import {
   buildCodexAppServerTurnInput,
+  CodexSteerSkillUnavailableError,
+  expandCodexSteerSkills,
   resolveCodexBrowserImageStructuredInput,
   type CodexAppServerTurnInputItem,
 } from './turnInput.js';
@@ -155,7 +158,7 @@ import {
   isCodexAppServerWorkspaceRoutingUnauthorizedError,
 } from './turns/failure.js';
 import { readCodexAppServerErrorPayload } from './turns/errorPayload.js';
-import { createCodexAppServerAssistantReasoningProjector } from './projection/assistantReasoning.js';
+import { buildAssistantItemStreamKey, createCodexAppServerAssistantReasoningProjector } from './projection/assistantReasoning.js';
 import {
   hasCodexAppServerCollaborationMode,
   readCodexAppServerModels,
@@ -327,11 +330,18 @@ type PendingTurn = {
   }>;
   cancellation?: Promise<void>;
   nativePermissionPolicyKey: string | null;
+  nativeRunningPermissionMode?: AgentPermissionIntentV1;
+  nativeApprovalPolicyAtStart?: string;
+  approvalsReviewer?: 'user' | 'auto_review' | 'live_auto_review';
+  blocksLiveAutoReview?: true;
+  ownerDefaultApproval?: true;
   deferredTerminalNotification: Readonly<{
     method: 'turn/completed' | 'turn/interrupted';
     params: unknown;
   }> | null;
   providerPrompt: PendingProviderPrompt | null;
+  openAnswerItemId?: string;
+  answerItemsInterruptedBySteer?: Set<string>;
   /** The turn has done something, so text arriving now did not start it. */
   hasActivity?: true;
   startUserMessageSeq: number | null;
@@ -403,7 +413,7 @@ type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
   configOverrides?: readonly string[];
   initialModelId?: string | null;
   initialCollaborationModeId?: string | null;
-  initialWorkspaceWrites?: 'allow' | 'deny';
+  initialWorkspaceWrites?: NonNullable<AgentSessionConfigurationSnapshot['workspaceWrites']>;
   initialNativeSandbox?: 'on' | 'off';
   initialPermissionMode?: string;
   initialProviderBinding?: CodexProviderBindingEngineConfigV1 | null;
@@ -445,6 +455,7 @@ export type CodexAppServerRuntimeHost = Readonly<{
     toolRestrictionRequired?: boolean;
     toolRestrictionAllowedMcpServerKeys?: readonly string[];
   }>): Promise<DisposableCodexAppServerClient>;
+  waitForOwnedAppServerExit?: () => Promise<PluginProcessResult['termination']> | undefined;
   fetchRateLimitResetCredits?(params: Readonly<{
     accessToken: string;
     accountId: string | null;
@@ -497,6 +508,20 @@ async function delay(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function requestCodexBackgroundTerminalCleanup(params: Readonly<{
+  client: DisposableCodexAppServerClient;
+  logger: CodexAppServerRuntimeHost['logger'];
+  threadId: string;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  try {
+    await params.client.request('thread/backgroundTerminals/clean', { threadId: params.threadId },
+      params.signal ? { signal: params.signal } : undefined);
+  } catch (error) {
+    params.logger.warn('Codex background terminal cleanup failed after Stop', buildCodexAppServerSafeErrorIdentity(error));
+  }
+}
+
 async function requestCodexTurnInterrupt(params: Readonly<{
   client: DisposableCodexAppServerClient;
   logger: CodexAppServerRuntimeHost['logger'];
@@ -516,12 +541,7 @@ async function requestCodexTurnInterrupt(params: Readonly<{
     if (!(await params.reconcileRefusal?.(error))) throw error;
     outcome = 'providerTerminal';
   }
-  try {
-    // The turn's terminal receipt does not close its thread's background commands.
-    await params.client.request('thread/backgroundTerminals/clean', { threadId: params.threadId }, requestOptions);
-  } catch (error) {
-    params.logger.warn('Codex background terminal cleanup failed after Stop', buildCodexAppServerSafeErrorIdentity(error));
-  }
+  await requestCodexBackgroundTerminalCleanup(params);
   return outcome;
 }
 
@@ -784,7 +804,7 @@ function buildCodexAppServerTurnFailureIssue(
 ): CodexAppServerRuntimeIssue {
   const failureCause = readCodexAppServerFailureCause(error);
   const failureDiagnostic = readCodexAppServerTurnFailureDiagnostic(error);
-  const modelUnavailable = failureDiagnostic.providerErrorCode === 'model_not_found';
+  const modelUnavailable = failureCause.code === 'provider_model_not_found';
   const refusedModelId = modelUnavailable ? readCodexAppServerRefusedModelId(error) : null;
   const authenticationRequired = failureDiagnostic.failureReason === 'authentication_required';
   const usageLimit = failureDiagnostic.failureReason === 'usage_limit';
@@ -959,6 +979,15 @@ function createCodexRuntimeEvent(
   } as CodexAppServerEvent;
 }
 
+const CODEX_NATIVE_SANDBOX_UNAVAILABLE_WARNINGS = new Set([
+  "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.",
+  "Codex's Linux sandbox uses bubblewrap, which is not supported on WSL1 because WSL1 cannot create the required user namespaces. Use WSL2 for sandboxed shell commands.",
+]);
+
+function isCodexNativeSandboxUnavailableWarning(summary: string): boolean {
+  return CODEX_NATIVE_SANDBOX_UNAVAILABLE_WARNINGS.has(summary);
+}
+
 export function createCodexAppServerRuntime(
   params: CodexAppServerRuntimeParams,
 ): CodexAppServerRuntime {
@@ -1020,19 +1049,30 @@ export function createCodexAppServerRuntime(
   let client: DisposableCodexAppServerClient | null = null;
   /** The current client's Session config overrides, bound on every thread/start and thread/resume. */
   let clientThreadConfig: Record<string, JsonValue> = {};
-  let currentSkills = params.skills;
-  let skillsDelivered = params.appServerTransport === 'daemonProxy' || params.skills ? false : undefined;
+  // Keep native disable entries in the launch config while withholding host skill roots from text tasks.
+  const withholdSkills = isCodexTextOnlyToolRestriction(params.toolRestriction);
+  let currentSkills = withholdSkills ? undefined : params.skills;
+  let skillsDelivered = !withholdSkills && (params.appServerTransport === 'daemonProxy' || currentSkills) ? false : undefined;
   let handleAsyncQuestionNotification: ((raw: unknown) => boolean) | null = null;
   let threadId: string | null = readExactCodexProviderSessionId(params.initialProviderSessionId);
   let goalObservationState: 'reading' | 'unobserved' | 'observed' = 'reading';
   let nativeGoalStatus: string | null = null;
-  const recordGoalStatus = (goal: CodexGoalPayload) => {
+  const recordGoalStatus = (goal: CodexGoalPayload): Promise<void> | undefined => {
     if (goal.kind === 'malformed') return;
+    const wasActive = nativeGoalStatus === 'active';
     nativeGoalStatus = goal.kind === 'present' && typeof goal.goal.status === 'string' ? goal.goal.status : null;
+    if (!wasActive && nativeGoalStatus === 'active' && client && threadId) {
+      return sendCurrentPolicyToThread(client, threadId).catch((error: unknown) => {
+        params.host.logger.warn('Codex Goal thread policy update after activation failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      });
+    }
   };
   const observeGoal = async (goal: CodexGoalPayload): Promise<void> => {
-    recordGoalStatus(goal);
+    const policyUpdate = recordGoalStatus(goal);
     await params.observeGoal?.(goal);
+    await policyUpdate;
   };
   let goalSetNotifications: CodexGoalPayload[] | undefined;
   const observeGoalNotification = (goal: CodexGoalPayload): void => {
@@ -1046,12 +1086,15 @@ export function createCodexAppServerRuntime(
       });
     });
   };
-  const setNativeGoal: typeof setCodexGoal = async (...args) => {
+  const setNativeGoal: typeof setCodexGoal = async (goalClient, targetThreadId, mutation, signal) => {
+    if (mutation.status === 'active' || (mutation.status === undefined && mutation.objective !== undefined && nativeGoalStatus === null)) {
+      await sendCurrentPolicyToThread(goalClient, targetThreadId, signal);
+    }
     const notifications: CodexGoalPayload[] = [];
     goalSetNotifications = notifications;
     let acknowledged: CodexGoalPayload | undefined;
     try {
-      const response = await setCodexGoal(...args);
+      const response = await setCodexGoal(goalClient, targetThreadId, mutation, signal);
       acknowledged = readCodexGoalPayload(response);
       return response;
     } finally {
@@ -1061,7 +1104,7 @@ export function createCodexAppServerRuntime(
       for (const notification of notifications) {
         if (!isDeepStrictEqual(notification, acknowledged)) observeGoalNotification(notification);
       }
-      if (acknowledged) recordGoalStatus(acknowledged);
+      if (acknowledged) await recordGoalStatus(acknowledged);
     }
   };
   const reactivateUsageLimitedGoalAfterSuccessfulTurn = async (completedThreadId: string): Promise<void> => {
@@ -1074,6 +1117,8 @@ export function createCodexAppServerRuntime(
       // A fresh provider read preserves an intervening Pause, Complete or Clear.
       if (goal.kind !== 'present' || goal.goal.status !== 'usageLimited'
         || nativeGoalStatus !== 'usageLimited' || disposed || threadId !== completedThreadId) return;
+      await sendCurrentPolicyToThread(goalClient, completedThreadId);
+      if (nativeGoalStatus !== 'usageLimited' || disposed || threadId !== completedThreadId) return;
       const updated = await setCodexGoal(goalClient, completedThreadId, { status: 'active' });
       if (!disposed && threadId === completedThreadId) await observeGoal(readCodexGoalPayload(updated));
     } catch (error) {
@@ -1214,6 +1259,9 @@ export function createCodexAppServerRuntime(
   let hasServiceTierOverride = false;
   let permissionSupport: CodexAppServerPermissionSupport = 'unknown';
   let nativeWorkspaceAccess: Readonly<Record<string, unknown>> | undefined;
+  let nativeSandboxUnavailable = false;
+  let ownerDefaultThreadResetUnavailable = false;
+  let ownerDefaultThreadResetPrepared = false;
   let publishedThreadId: string | null = null;
   // Realtime acceptance can publish an identity without persisting a native-resumable rollout.
   let nativeReadyThreadId: string | null = null;
@@ -1231,8 +1279,8 @@ export function createCodexAppServerRuntime(
   let active = false;
   let lastActivityAtMs: number | null = null;
   let disposed = false;
-  let hostDisposed = false;
-  let unexpectedExitPublished = false;
+  let hostReleasePromise: Promise<void> | undefined;
+  let unexpectedExitObserved = false;
   let startedEmptyThreadWithoutExplicitModel = false;
   let startedEmptyThreadPolicyKey: string | null = null;
   let backgroundCompletion: Promise<void> | null = null;
@@ -1248,23 +1296,6 @@ export function createCodexAppServerRuntime(
   let appliedChatGptAccessTokens: Readonly<{ accessToken: string; accountId: string }> | null = null;
   let clientHasExternalAuthTokens = false;
   let latestConnectedServiceRuntimeIdentity: CodexConnectedServiceRuntimeIdentity | null = null;
-  const assertConnectedAccountModelSelection = (
-    explicit: boolean,
-    phase: 'client_start' | 'turn_start',
-  ): void => {
-    if (!requiresExplicitCodexChatGptModel({
-      usesChatGptAccount: Boolean(params.connectedAccountService || activeChatGptAuthTokensRefreshSelection
-        || clientHasExternalAuthTokens || latestConnectedServiceRuntimeIdentity),
-      hasExplicitModel: explicit,
-    })) return;
-    const code = phase === 'client_start' ? 'agent_startup_model_reconciliation_failed' : 'model_selection_required';
-    throw new PluginError({
-      code,
-      message: 'Choose a model for the selected ChatGPT account.',
-      retryable: false,
-      details: { failureCause: { code, phase, failureReason: 'model_selection_required', retryable: false } },
-    });
-  };
   let publishedProvisionalProviderAccountUsageRecordId: string | null = null;
   const pendingProviderPrompts = new Set<PendingProviderPrompt>();
   const runtimeSubscribers = new Set<(event: CodexAppServerEvent) => void>();
@@ -1283,6 +1314,38 @@ export function createCodexAppServerRuntime(
       sandbox_approval: false, rules: false, mcp_elicitations: true,
       request_permissions: false, skill_approval: false,
     } } };
+  };
+
+  const ensureNativeWorkspaceAccess = async (
+    appServerClient: Pick<DisposableCodexAppServerClient, 'request'>,
+    policy: CodexAppServerPolicy | null,
+  ): Promise<void> => {
+    if (policy?.sandbox === 'workspace-write' && !nativeWorkspaceAccess) {
+      nativeWorkspaceAccess = await appServerClient.request('config/read', { cwd: params.directory, includeLayers: false })
+        .then(readCodexNativeWorkspaceAccess, () => undefined);
+    }
+  };
+
+  const sendCurrentPolicyToThread = async (
+    goalClient: Pick<DisposableCodexAppServerClient, 'request' | 'allowsAutoReview'>,
+    targetThreadId: string,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    let choice: ReturnType<typeof resolveCurrentPolicy>;
+    let policy: typeof choice;
+    do {
+      choice = resolveCurrentPolicy();
+      await ensureNativeWorkspaceAccess(goalClient, choice);
+      policy = await resolveCodexAppServerApprovalReviewer(choice, goalClient);
+      // The person can choose again while Codex reads its configuration.
+    } while (!isDeepStrictEqual(choice, resolveCurrentPolicy()));
+    if (!policy) return;
+    // Codex starts Goal turns from the thread settings without a Happier prompt.
+    await goalClient.request('thread/settings/update', {
+      threadId: targetThreadId,
+      approvalsReviewer: 'user',
+      ...buildCodexAppServerLegacyPermissionParams({ policy, target: 'turn', nativeWorkspaceAccess }),
+    }, { signal });
   };
 
   const readHostOwnedAuthTokens = async () => appliedChatGptAccessTokens
@@ -1735,6 +1798,7 @@ export function createCodexAppServerRuntime(
     // An auth transition inside one native attempt can combine accounts.
     // No end-state comparison (including A -> B -> A) restores that proof.
     invalidatePendingProviderOperationIdentity();
+    const refreshTurn = pendingTurn;
     const selection = activeChatGptAuthTokensRefreshSelection;
     if (!selection) {
       throw new Error('connected_service_chatgpt_refresh_selection_unavailable');
@@ -1772,10 +1836,9 @@ export function createCodexAppServerRuntime(
       });
     } while (isCodexChatGptAuthTokensRefreshPending(refreshServiceResult, refreshAttempt.refreshAttemptId));
     const refreshed = readCodexChatGptAuthTokensRefreshResult(refreshServiceResult);
-    if (pendingTurn && refreshed) pendingTurn.refusedRenewal = undefined;
     if (!refreshed) {
-      // Codex requests refresh after the provider refuses its token. A host that
-      // cannot renew this profile must preserve that native evidence on turn/completed.
+      const reason = 'reason' in refreshServiceResult ? refreshServiceResult.reason : null;
+      // Preserve direct-profile withdrawal evidence when the host cannot renew it.
       const nativeRefusedProfile = refreshServiceResult.status === 'unavailable'
         && refreshServiceResult.reason === 'connected_service_session_refresh_forbidden'
         && readRecord(requestParams)?.reason === 'unauthorized' && refusedAccount?.groupId === null;
@@ -1788,13 +1851,32 @@ export function createCodexAppServerRuntime(
             expectedCredentialRevision, providerAccessWithdrawn: true, connectedServiceRecovery: 'unavailable',
           },
         }, refusedAccount)
-        : refreshServiceResult.status === 'failed'
-          ? createErrorFromAppServerNotification({ error: { code: refreshServiceResult.reason } }, refusedAccount) : null;
-      if (pendingTurn && refusal && readCodexAppServerRuntimeIssueSource(refusal) === 'auth_error') pendingTurn.refusedRenewal = refusal;
+        : reason ? createErrorFromAppServerNotification({
+          error: { code: reason },
+          ...(refreshServiceResult.status === 'failed' && refreshServiceResult.runtimeAuthClassification
+            ? { runtimeAuthClassification: refreshServiceResult.runtimeAuthClassification }
+            : {}),
+        }, refusedAccount) : null;
+      // A retry can lose access to the Home after it already reported a sign-in rejection.
+      if (refreshTurn && refreshTurn === pendingTurn && refusal
+        && (readCodexAppServerRuntimeIssueSource(refreshTurn.refusedRenewal) !== 'auth_error'
+          || readCodexAppServerRuntimeIssueSource(refusal) === 'auth_error')) {
+        const code = readCodexAppServerSafeErrorCode({ code: reason });
+        if (code) {
+          // Keep the host reason on the cause. The turn category comes from its account classification.
+          const details = readRecord(readRecord(refusal)?.details);
+          Object.assign(refusal, { details: {
+            ...details,
+            failureCause: { ...readCodexAppServerFailureCause(refusal), code },
+          } });
+        }
+        refreshTurn.refusedRenewal = refusal;
+      }
       params.host.logger.warn('Codex sign-in could not be renewed', refreshServiceResult.status === 'refreshed'
-        ? { status: 'invalid_result' } : { status: refreshServiceResult.status, reason: 'reason' in refreshServiceResult ? refreshServiceResult.reason : null });
+        ? { status: 'invalid_result' } : { status: refreshServiceResult.status, reason });
       throw new Error('connected_service_chatgpt_refresh_invalid_result');
     }
+    if (refreshTurn && refreshTurn === pendingTurn) refreshTurn.refusedRenewal = undefined;
     pendingChatGptRefreshAttempt = null;
     recordAppliedChatGptAccessTokens(refreshed.accessToken, refreshed.chatgptAccountId);
     if (
@@ -1886,6 +1968,10 @@ export function createCodexAppServerRuntime(
       if (prompt.hostTurnId !== activeTurn.sessionTurnId || prompt.localInputIds[0] !== clientId) continue;
       const acceptance = prompt.providerAcceptance;
       if (acceptance && !acceptance.settled) {
+        const answerItemId = activeTurn.openAnswerItemId;
+        if (answerItemId) {
+          (activeTurn.answerItemsInterruptedBySteer ??= new Set()).add(answerItemId);
+        }
         acceptance.settled = true;
         acceptance.resolve();
       }
@@ -1950,6 +2036,21 @@ export function createCodexAppServerRuntime(
     const context = childContext ?? (activeTurn ? { sidechainId: null, streamScopeId: activeTurn.sessionTurnId } : null);
     if (!context) return false;
     const projector = childContext?.projector ?? assistantReasoningProjector;
+    if (!childContext && params.executionRunId === undefined && activeTurn?.agentTurnId
+      && readProviderEventTurnId(notificationParams) === activeTurn.agentTurnId) {
+      const itemType = readNormalizedProviderEventItemType(notificationParams);
+      const itemId = readProviderEventItemId(notificationParams);
+      const itemPhase = readProviderEventItemRecord(notificationParams)?.phase;
+      if (itemId && method === 'item/started' && itemType === 'agentmessage'
+        && (itemPhase == null || itemPhase === 'partial_answer' || itemPhase === 'final_answer')) {
+        activeTurn.openAnswerItemId = itemId;
+      } else if (itemId && ((method === 'item/completed' && itemType === 'agentmessage')
+        || (method === 'rawResponseItem/completed' && itemType === 'message'
+          && readProviderEventItemRole(notificationParams) === 'assistant'))) {
+        if (activeTurn.openAnswerItemId === itemId) activeTurn.openAnswerItemId = undefined;
+        activeTurn.answerItemsInterruptedBySteer?.delete(itemId);
+      }
+    }
     if (!options?.terminalSummary
       && (method === 'item/started' || method === 'item/completed')
       && readNormalizedProviderEventItemType(notificationParams) === 'contextcompaction') {
@@ -2068,6 +2169,8 @@ export function createCodexAppServerRuntime(
     }
   };
 
+  const ownsStdioAppServer = !params.appServerTransport && !params.appServerEndpoint;
+  const waitsForSharedAppServerExit = params.host.waitForOwnedAppServerExit;
   const nativeChildren = createCodexNativeChildObserver({
     parentThreadId: () => threadId,
     bindRootApproval: (providerTurnId) => {
@@ -2081,6 +2184,13 @@ export function createCodexAppServerRuntime(
     publish: (event) => publishRuntimeEvent(event.kind === 'message-delta' && params.happierSessionId === undefined && pendingTurn
       ? { ...event, turnId: pendingTurn.sessionTurnId }
       : event),
+    // A disconnected external endpoint can keep running with no terminal receipt.
+    ...(ownsStdioAppServer || waitsForSharedAppServerExit ? {
+      publishActivity(activeCount: number) {
+        if (activeCount > 0 && (disposed || unexpectedExitObserved)) return;
+        publishRuntimeEvent({ kind: 'runtime-activity-snapshot', state: activeCount > 0 ? 'active' : 'idle', activeCount });
+      },
+    } : {}),
     observeReasoning: observeAssistantReasoningNotification,
     readFailureMessage: (notificationParams) => createErrorFromAppServerNotification(notificationParams, null).message,
   });
@@ -2328,11 +2438,19 @@ export function createCodexAppServerRuntime(
         ...(agentTurnId ? { agentTurnId } : {}),
       });
     } else {
+      // Only a native completed turn proves that the accepted steer left this item unfinished.
+      const interruptedAnswerMessageIds = readRecord(readRecord(notificationParams)?.turn)?.status === 'completed'
+        && activeTurn.answerItemsInterruptedBySteer?.size
+        ? [...activeTurn.answerItemsInterruptedBySteer].map(itemId => (
+          `codex:${buildAssistantItemStreamKey(activeTurn.sessionTurnId, itemId)}`
+        ))
+        : undefined;
       publishRuntimeEvent({
         kind: 'turn-complete',
         turnId: activeTurn.sessionTurnId,
         ...(agentTurnId ? { agentTurnId } : {}),
         ...(lengthStop ? { lengthStop } : {}),
+        ...(interruptedAnswerMessageIds ? { interruptedAnswerMessageIds } : {}),
       });
       if (!lengthStop) void reactivateUsageLimitedGoalAfterSuccessfulTurn(activeTurn.threadId);
     }
@@ -2398,6 +2516,16 @@ export function createCodexAppServerRuntime(
     settledPromptCache = null;
     observePendingTurnAgentTurnId(providerTurn, agentTurnId);
     providerTurn.providerStartAcknowledged = true;
+    if (nativeGoalStatus === 'active') {
+      // Goal turns inherit the thread's permission policy. Keep this turn's
+      // baseline when a selection changes the settings for the next turn.
+      const policy = resolveCurrentPolicy();
+      providerTurn.nativeRunningPermissionMode = policy?.sandbox === 'read-only'
+        ? 'read-only'
+        : normalizeAcpPermissionIntent(currentPermissionMode);
+      providerTurn.nativeApprovalPolicyAtStart = trimStringValue(policy?.approvalPolicy) ?? undefined;
+      providerTurn.approvalsReviewer = policy?.approvalsReviewer;
+    }
     // An attached conversation can first see a provider-owned turn mid-execution.
     providerTurn.nativeStarted.resolve(agentTurnId);
     pendingTurn = providerTurn;
@@ -2633,6 +2761,16 @@ export function createCodexAppServerRuntime(
     });
   };
 
+  const releaseAppServerHost = (): Promise<void> | undefined => {
+    const release = params.host.dispose;
+    if (!release) return undefined;
+    hostReleasePromise ??= Promise.resolve().then(() => release()).catch((error: unknown) => {
+      hostReleasePromise = undefined;
+      throw error;
+    });
+    return hostReleasePromise;
+  };
+
   const attachClientHandlers = (nextClient: DisposableCodexAppServerClient): void => {
     nextClient.registerNotificationHandler('account/updated', () => {
       currentNativeAuthType = undefined;
@@ -2647,27 +2785,58 @@ export function createCodexAppServerRuntime(
       // A child's request does not wait for the queued notifications before it.
       nativeChildren.registerProvenance(method, notificationParams);
     });
-    nextClient.onExit((result) => {
+    const ownedProcessExit = waitsForSharedAppServerExit?.()?.then(({ observed }) => {
+      if (observed.kind === 'exit') return { exitCode: observed.exitCode, signal: null };
+      if (observed.kind === 'signal') return { exitCode: null, signal: observed.signal };
+      throw new Error('Codex app-server process exit could not be observed.');
+    });
+    const publishUnexpectedAppServerEnd = (processEnded: boolean): void => {
+      if (disposed) return;
+      if (processEnded) nativeChildren.endRunningChildren();
+      publishRuntimeEvent({
+        kind: 'session-ended',
+        reason: 'codex_app_server_unexpected_exit',
+      });
+    };
+    const handleAppServerExit = (result: Readonly<{ exitCode: number | null; signal: string | null }>, processEnded: boolean): void => {
       nativeChildren.stopApprovals();
-      if (disposed || unexpectedExitPublished) return;
-      unexpectedExitPublished = true;
+      if (disposed) return;
+      if (unexpectedExitObserved) {
+        if (processEnded) nativeChildren.endRunningChildren();
+        return;
+      }
+      unexpectedExitObserved = true;
       const exitDescription = result.signal
         ? `signal ${result.signal}`
         : `exit code ${result.exitCode ?? 'unknown'}`;
       const message = `Codex app-server exited unexpectedly (${exitDescription}).`;
       const code = 'codex_app_server_unexpected_exit';
       // A detached endpoint can keep running after its connection closes.
-      if (!params.appServerTransport && !params.appServerEndpoint) {
+      if (ownsStdioAppServer) {
         for (const { scopeId, events } of toolEventProjector.endTransport({ code, message })) {
           publishProjectedToolEvents(scopeId, pendingTurn?.sessionTurnId === scopeId ? pendingTurn : null, events);
         }
       }
       failPendingTurn(Object.assign(new Error(message), { code }));
-      publishRuntimeEvent({
-        kind: 'session-ended',
-        reason: 'codex_app_server_unexpected_exit',
-      });
-    });
+      let stopped: Promise<void> | undefined;
+      if (ownedProcessExit && !processEnded) {
+        stopped = releaseAppServerHost();
+      } else if (ownsStdioAppServer && !processEnded && !nativeChildren.readRunningChildren().next().done) {
+        stopped = nextClient.dispose();
+      }
+      if (stopped) {
+        void stopped.then(() => {
+          if (!disposed) nativeChildren.endRunningChildren();
+        }).catch((error: unknown) => {
+          params.host.logger.warn('Codex app-server shutdown could not be confirmed', buildCodexAppServerSafeErrorIdentity(error));
+        });
+      }
+      // A broken connection ends the runtime immediately. Process disposal can
+      // wait indefinitely for exit, and only its settlement can clear helpers.
+      publishUnexpectedAppServerEnd(processEnded);
+    };
+    nextClient.onExit(result => handleAppServerExit(result, ownsStdioAppServer && (result.exitCode !== null || result.signal !== null)));
+    void ownedProcessExit?.then(result => handleAppServerExit(result, true)).catch(() => undefined);
     if (params.host.refreshRuntimeAuth) {
       nextClient.registerRequestHandler('account/chatgptAuthTokens/refresh', request => refreshChatGptAuthTokens(request, nextClient));
     }
@@ -2698,6 +2867,7 @@ export function createCodexAppServerRuntime(
         });
       },
       getThreadId: () => threadId,
+      readPermissionMode: () => currentPermissionMode,
       isChildThread: nativeChildren.isChildThread,
       ...(params.host.ui?.bindNativeChildApproval ? { readChildApproval: nativeChildren.readApproval } : {}),
       mcpServerKeys,
@@ -2847,6 +3017,11 @@ export function createCodexAppServerRuntime(
       nextClient.registerNotificationHandler(method, (notificationParams) => {
         const notice = readRecord(notificationParams);
         const message = trimStringValue(method === 'configWarning' ? notice?.summary : notice?.message);
+        if (method === 'configWarning' && message && isCodexNativeSandboxUnavailableWarning(message)) {
+          nativeSandboxUnavailable = true;
+        }
+        // Codex sends successful reviews as guardian warnings too. The tool already shows that it ran.
+        if (method === 'guardianWarning' && params.host.transcripts && message?.startsWith('Automatic approval review approved (')) return;
         if (message) publishNotice(notificationParams, { type: 'message', message: redactBugReportSensitiveText(message) }, method !== 'warning');
       });
     }
@@ -3079,12 +3254,10 @@ export function createCodexAppServerRuntime(
       // proxy retains its own MCP configuration.
       const bindsOverridesPerThread = params.toolRestriction?.unlistedTools !== 'deny'
         && params.appServerTransport !== 'daemonProxy';
-      clientThreadConfig = params.appServerTransport === 'daemonProxy'
-        ? buildCodexNativeHelperConfig({ workspaceWrites: currentWorkspaceWrites })
-        : {
-          ...(bindsOverridesPerThread ? { ...buildCodexUserMcpServerDisableConfig(processEnv), ...processConfig } : {}),
-          ...mcpConfig,
-        };
+      clientThreadConfig = params.appServerTransport === 'daemonProxy' ? {} : {
+        ...(bindsOverridesPerThread ? { ...buildCodexUserMcpServerDisableConfig(processEnv), ...processConfig } : {}),
+        ...mcpConfig,
+      };
       clientPromise = params.host.createClient({
         cwd: params.directory,
         processEnv,
@@ -3100,6 +3273,9 @@ export function createCodexAppServerRuntime(
         }
         collaborationModeSelectionCache.clear();
         clientHasExternalAuthTokens = false;
+        if (createdClient.readConfigWarningSummaries?.().some(isCodexNativeSandboxUnavailableWarning)) {
+          nativeSandboxUnavailable = true;
+        }
         attachClientHandlers(createdClient);
         const deliverSkills = async (): Promise<void> => {
           if (!currentSkills || params.appServerTransport === 'daemonProxy') return;
@@ -3287,8 +3463,14 @@ export function createCodexAppServerRuntime(
     const effectiveReasoningEffort = providerDisablesReasoning ? 'none' : currentReasoningEffort;
     const reasoningConfig = buildThreadConfigOverrideParams(effectiveReasoningEffort).config ?? {};
     const providerConfig = buildCodexNativeUpstreamConfig(params.initialProviderBinding ?? null);
+    // Keep helper controls on thread opens so an old parser can refuse just
+    // this request while process-level tool restrictions stay in place.
+    const nativeHelperConfig = buildCodexNativeHelperConfig({
+      ...params.toolRestriction, workspaceWrites: currentWorkspaceWrites,
+    });
     const threadConfig = {
       ...clientThreadConfig,
+      ...nativeHelperConfig,
       ...reasoningConfig,
       ...providerConfig,
       ...buildCodexPromptProfileConfig(params.promptProfile),
@@ -3324,10 +3506,9 @@ export function createCodexAppServerRuntime(
         ? { developerInstructions }
         : {}),
     };
-    const requestWithPermissionFallback = async (
+    const requestThreadOpen = async (
       method: 'thread/start' | 'thread/resume' | 'thread/fork',
       requestParams: Record<string, unknown>,
-      target: CodexAppServerPermissionTarget,
       requestOptions?: CodexAppServerRequestOptions,
     ): Promise<unknown> => {
       const requestThread = async (effectiveParams: Record<string, unknown>) => {
@@ -3343,29 +3524,23 @@ export function createCodexAppServerRuntime(
         });
         const startedAt = Date.now();
         try {
-          return await appServerClient.request(method, effectiveParams, requestOptions);
+          const result = await appServerClient.request(method, effectiveParams, requestOptions);
+          if (Object.prototype.hasOwnProperty.call(effectiveParams, 'permissions')) permissionSupport = 'supported';
+          return result;
         } finally {
           params.host.logger.debug('Codex startup phase', { phase: method, elapsedMs: Date.now() - startedAt });
         }
       };
-      try {
-        const result = await requestThread(requestParams);
-        if (Object.prototype.hasOwnProperty.call(requestParams, 'permissions')) {
-          permissionSupport = 'supported';
-        }
-        return result;
-      } catch (error) {
-        if (!policy || !shouldRetryWithoutCodexAppServerPermissionProfile(error, requestParams)) {
-          throw error;
-        }
-        permissionSupport = 'legacy';
-        const retryParams = { ...requestParams };
-        delete retryParams.permissions;
-        return await requestThread({
-          ...retryParams,
-          ...buildCodexAppServerLegacyPermissionParams({ policy, target }),
-        });
-      }
+      return await requestWithPermissionFallback(method, requestParams, requestThread, {
+        nativeVersion: appServerClient.launchFeatures?.nativeVersion,
+        resumesDaemonThread: params.appServerTransport === 'daemonProxy',
+        ...(policy ? { withoutPermissionProfile: effectiveParams => {
+          permissionSupport = 'legacy';
+          const retryParams = { ...effectiveParams };
+          delete retryParams.permissions;
+          return { ...retryParams, ...buildCodexAppServerLegacyPermissionParams({ policy, target: 'thread' }) };
+        } } : {}),
+      });
     };
     const readResumedThreadMetadata = async (
       nextThreadId: string,
@@ -3401,13 +3576,13 @@ export function createCodexAppServerRuntime(
       const recoveryReadRequestOptions = options?.importHistory === true
         ? undefined
         : { timeoutMs: readCodexAppServerResumeRecoveryTimeoutMs(readRuntimeProcessEnv()) };
-      const requestOpen = (method: 'thread/resume' | 'thread/fork') => requestWithPermissionFallback(method, {
+      const requestOpen = (method: 'thread/resume' | 'thread/fork') => requestThreadOpen(method, {
         threadId: nextThreadId,
         cwd: params.directory,
         ...commonFields,
         persistExtendedHistory: true,
         excludeTurns: options?.importHistory !== true,
-      }, 'thread', resumeRequestOptions);
+      }, resumeRequestOptions);
       const requestResume = async () => await requestOpen('thread/resume').catch(async (error: unknown) => {
         if (!isCodexThreadBoundToAnotherModelSource(error, Boolean(params.initialProviderBinding))) throw error;
         // Only a fork takes another source. It holds the whole conversation, so the Session goes on in it.
@@ -3463,9 +3638,13 @@ export function createCodexAppServerRuntime(
       type: 'function', name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
     }));
     const opensEphemeralThread = !requestedThreadId && params.backgroundTask === true;
+    const prefetchedModelsResponse = !params.initialProviderBinding && modelsBinding
+      ? appServerClient.request('model/list', {})
+      : undefined;
+    void prefetchedModelsResponse?.catch(() => undefined);
     const response = requestedThreadId
       ? await resumeThread(requestedThreadId)
-      : await requestWithPermissionFallback('thread/start', {
+      : await requestThreadOpen('thread/start', {
         cwd: params.directory,
         ...commonFields,
         experimentalRawEvents: true,
@@ -3477,7 +3656,7 @@ export function createCodexAppServerRuntime(
           tools: hostFunctionTools,
         }] : hostFunctionTools } : {}),
         persistExtendedHistory: true,
-        }, 'thread').catch((error: unknown) => {
+        }).catch((error: unknown) => {
           if (!isCodexAppServerApplicationRejectionForMethod(error, 'thread/start')) throw error;
           const failure = createCodexAppServerTurnFailure({
             value: error,
@@ -3543,14 +3722,17 @@ export function createCodexAppServerRuntime(
     const nextNativeModelProvider = trimStringValue(readRecord(response)?.modelProvider);
     if (currentNativeModelProvider !== nextNativeModelProvider) invalidatePromptCacheEvidence();
     currentNativeModelProvider = nextNativeModelProvider;
-    currentServiceTier = readServiceTier(response) ?? (hasServiceTierOverride ? currentServiceTier : null);
+    if (!hasServiceTierOverride) {
+      currentServiceTier = readServiceTier(response);
+    }
     if (params.initialProviderBinding) {
       publishCurrentModel(observedModelId);
     } else if (modelsBinding) {
       const controls = await readCodexAppServerModels({ client: appServerClient,
         currentModelId: threadModelId,
         currentReasoningEffort: currentReasoningEffort ?? nativeThreadEffort?.value,
-        currentServiceTier });
+        currentServiceTier,
+        ...(prefetchedModelsResponse ? { modelsResponsePromise: prefetchedModelsResponse } : {}) });
       if (!disposed && client === appServerClient) {
         if (controls.modelsObserved) {
           modelsSnapshot = { ...modelsSnapshot, models: controls.availableModels, observedAt: Date.now(),
@@ -3636,9 +3818,26 @@ export function createCodexAppServerRuntime(
     onThreadAccepted: publishThreadIdentity,
     providerBindingDeliveryMode: params.providerBindingDeliveryMode,
     isDisposed: () => disposed,
-    isRuntimeExited: () => unexpectedExitPublished,
+    isRuntimeExited: () => unexpectedExitObserved,
     settlementTimeoutMs: readCodexAppServerRealtimeStartTimeoutMs(readRuntimeProcessEnv()),
   });
+
+  const publishRunningPermissionMode = (turn: PendingTurn): void => {
+    let runningPermissionMode = turn.nativeRunningPermissionMode;
+    if (params.executionRunId !== undefined || pendingTurn !== turn || !turn.providerStartAcknowledged || !runningPermissionMode) return;
+    if (runningPermissionMode === 'default' || runningPermissionMode === 'safe-yolo') {
+      runningPermissionMode = turn.approvalsReviewer === 'auto_review' || turn.approvalsReviewer === 'live_auto_review'
+        ? 'safe-yolo' : 'default';
+    }
+    publishRuntimeEvent({
+      kind: 'turn-permission-observed',
+      turnId: turn.sessionTurnId,
+      runningPermissionMode,
+      selectedPermissionMode: currentCollaborationModeId === 'plan'
+        ? 'plan'
+        : normalizeAcpPermissionIntent(currentPermissionMode),
+    });
+  };
 
   const startTurnPromptAttempt = async (
     input: CodexAppServerInput,
@@ -3661,7 +3860,7 @@ export function createCodexAppServerRuntime(
       await waitForConnectedServiceAuthApply();
       while (pendingTurn?.compaction) await pendingTurn.promise;
       options?.signal?.throwIfAborted();
-      if (disposed || unexpectedExitPublished) throw new Error('Codex app-server runtime has ended.');
+      if (disposed || unexpectedExitObserved) throw new Error('Codex app-server runtime has ended.');
       if (pendingTurn) throw Object.assign(new Error('Codex app-server already has a turn in flight'), { code: 'codex_app_server_turn_in_flight' });
     } catch (error) {
       const execNotStarted = isExecLaunchRefusal(error);
@@ -3718,13 +3917,37 @@ export function createCodexAppServerRuntime(
         collaborationModePayload = (await resolveCollaborationMode(requestedModeId))?.payload ?? null;
         currentCollaborationModePayload = collaborationModePayload;
       }
+      const requestedPermissionMode = currentPermissionMode;
       const requestedPolicy = resolveCurrentPolicy();
-      const policy = await resolveCodexAppServerApprovalReviewer(requestedPolicy, appServerClient);
-      // A turn's sandbox replaces the one the thread started with, so it carries the person's own Codex settings.
-      if (policy?.sandbox === 'workspace-write' && !nativeWorkspaceAccess) {
-        nativeWorkspaceAccess = await appServerClient.request('config/read', { cwd: params.directory, includeLayers: false })
-          .then(readCodexNativeWorkspaceAccess, () => undefined);
+      activeTurn.approvalsReviewer = requestedPolicy?.approvalsReviewer;
+      const ownerDefaultApprovalCandidate = options?.followsSessionPolicy === true && requestedPermissionMode === 'default'
+        && requestedModeId !== 'plan' && (requestedModeId !== null || modesSnapshot.currentModeId !== 'plan')
+        && requestedPolicy?.approvalPolicy === 'untrusted' && requestedPolicy.sandbox === 'workspace-write'
+        && !nativeSandboxUnavailable && !ownerDefaultThreadResetUnavailable;
+      const allowsOnRequestApproval = ownerDefaultApprovalCandidate
+        ? await appServerClient.allowsOnRequestApproval?.() ?? true
+        : false;
+      let ownerDefaultApproval = ownerDefaultApprovalCandidate && allowsOnRequestApproval;
+      const resetOwnerDefaultThread = async (): Promise<void> => {
+        try {
+          await appServerClient.request('thread/settings/update', {
+            threadId: activeTurn.threadId, approvalPolicy: 'untrusted',
+          });
+          ownerDefaultThreadResetPrepared = true;
+        } catch {
+          ownerDefaultThreadResetPrepared = false;
+          ownerDefaultThreadResetUnavailable = true;
+        }
+      };
+      if (ownerDefaultApproval && !ownerDefaultThreadResetPrepared) {
+        await resetOwnerDefaultThread();
+        if (ownerDefaultThreadResetUnavailable) ownerDefaultApproval = false;
       }
+      const policy = ownerDefaultApproval
+        ? { ...requestedPolicy, approvalPolicy: 'on-request' as const }
+        : await resolveCodexAppServerApprovalReviewer(requestedPolicy, appServerClient);
+      // A turn's sandbox replaces the one the thread started with, so it carries the person's own Codex settings.
+      await ensureNativeWorkspaceAccess(appServerClient, policy);
       const effectiveReasoningEffort = providerDisablesReasoning ? 'none' : currentReasoningEffort;
       const observedThreadEffort = nativeThreadEffort && nativeThreadEffort.modelId === currentModelId
         ? nativeThreadEffort.value
@@ -3734,7 +3957,6 @@ export function createCodexAppServerRuntime(
         text: prompt,
         ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
       });
-      const explicitModel = hasExplicitModelSelection;
       const requestParams: Record<string, unknown> = {
         ...buildCodexAppServerPermissionParams({
           policy,
@@ -3750,9 +3972,7 @@ export function createCodexAppServerRuntime(
           : {}),
         ...(currentModelId ? { model: currentModelId } : {}),
         ...(effectiveReasoningEffort ? { effort: effectiveReasoningEffort } : {}),
-        ...(hasServiceTierOverride
-          ? (currentServiceTier === 'fast' ? { serviceTier: 'fast' } : { serviceTier: null })
-          : {}),
+        ...buildThreadServiceTierParams(currentServiceTier, hasServiceTierOverride),
         ...(collaborationModePayload
           ? {
               collaborationMode: {
@@ -3787,19 +4007,40 @@ export function createCodexAppServerRuntime(
       };
       const dispatchTurnStart = async (params: Record<string, unknown>) => {
         await captureRequestAccount();
-        assertConnectedAccountModelSelection(explicitModel, 'turn_start');
         activeTurn.nativePermissionPolicyKey = serializeCodexAppServerPolicy(requestedPolicy);
+        activeTurn.nativeApprovalPolicyAtStart = trimStringValue(policy?.approvalPolicy) ?? undefined;
+        if (policy) {
+          const selectedMode = normalizeAcpPermissionIntent(requestedPermissionMode);
+          activeTurn.nativeRunningPermissionMode = (requestedModeId === 'plan' && selectedMode !== 'yolo') || policy.sandbox === 'read-only'
+            ? 'read-only'
+            : selectedMode;
+        }
+        activeTurn.approvalsReviewer = policy?.approvalsReviewer;
+        if (ownerDefaultApproval) activeTurn.ownerDefaultApproval = true;
+        if (requestedModeId === 'plan' || requestedPermissionMode === 'plan' || requestedPermissionMode === 'read-only'
+          || policy?.sandbox === 'read-only' || typeof policy?.approvalPolicy !== 'string' || policy.approvalPolicy === 'never') {
+          activeTurn.blocksLiveAutoReview = true;
+        }
         turnStartDispatched = true;
         const responseWait = new AbortController();
         const response = appServerClient.request('turn/start', params, { signal: responseWait.signal })
           .then(value => ({ value, agentTurnId: readTurnId(value) }));
         // An owned native turn is acceptance evidence when the start response is lost.
         // A terminal receipt alone cannot claim the turn.
-        const started = await Promise.race([
-          response,
-          activeTurn.agentTurnIdObservation.promise.then(async (agentTurnId) => agentTurnId ? { agentTurnId } : await response),
-        ]);
+        let started: { value: unknown; agentTurnId: string | null } | { agentTurnId: string };
+        try {
+          started = await Promise.race([
+            response,
+            activeTurn.agentTurnIdObservation.promise.then(async (agentTurnId) => agentTurnId ? { agentTurnId } : await response),
+          ]);
+        } catch (error) {
+          if (ownerDefaultApproval) await resetOwnerDefaultThread();
+          throw error;
+        }
         if (!('value' in started)) responseWait.abort();
+        if (ownerDefaultApproval) {
+          await resetOwnerDefaultThread();
+        }
         return started;
       };
       const requestTurnStart = async (params: Record<string, unknown>) => {
@@ -3839,6 +4080,17 @@ export function createCodexAppServerRuntime(
           agentTurnId,
         });
       }
+      if (requestedPermissionMode !== currentPermissionMode || requestedModeId !== currentCollaborationModeId) {
+        publishRunningPermissionMode(activeTurn);
+        if (nativeGoalStatus === 'active' && requestedPermissionMode !== currentPermissionMode) {
+          // turn/start can store the old sandbox even though the choice already updated the thread.
+          await sendCurrentPolicyToThread(appServerClient, activeTurn.threadId).catch((error: unknown) => {
+            params.host.logger.warn('Codex Goal thread policy update after turn start failed', {
+              errorName: error instanceof Error ? error.name : typeof error,
+            });
+          });
+        }
+      }
       publishSkillMentions(activeTurn, turnInput);
       replayDeferredTerminalNotification(activeTurn);
       clearPendingProviderPrompt(pendingProviderPrompt);
@@ -3858,10 +4110,6 @@ export function createCodexAppServerRuntime(
       const failure = !turnStartDispatched || readCodexAppServerStartRejection(classifiedFailure)
         ? classifiedFailure : error instanceof Error ? error : new Error(String(error));
       failPendingTurn(failure, classifiedFailure);
-      if (!turnStartDispatched && isPluginError(error) && error.code === 'model_selection_required') {
-        return { status: 'rejected', diagnosticCode: error.code, diagnostic: error.message,
-          retryable: false, failureCause: readCodexAppServerFailureCause(classifiedFailure) };
-      }
       if (readCodexAppServerStartRejection(failure)) {
         // Quota evidence can defer settlement. Finish attempted lifecycle while
         // native admission still buffers it, before the host can dispose us.
@@ -3906,6 +4154,49 @@ export function createCodexAppServerRuntime(
     return activeTurn.agentTurnId ?? await activeTurn.agentTurnIdObservation.promise;
   };
 
+  const updateActiveApprovalsReviewer = async (turnId: string, policy: CodexTerminalPermissionPolicy): Promise<void> => {
+    const activeTurn = pendingTurn;
+    const appServerClient = client;
+    if (!activeTurn || activeTurn.sessionTurnId !== turnId || !appServerClient) return;
+    const wantsAuto = policy.approvalPolicy === 'on-request' && policy.approvalsReviewer === 'auto_review';
+    if (!wantsAuto && activeTurn.approvalsReviewer !== 'auto_review' && activeTurn.approvalsReviewer !== 'live_auto_review') return;
+    const agentTurnId = await waitForActiveProviderTurnId(activeTurn);
+    if (!agentTurnId || pendingTurn !== activeTurn) return;
+    const auto = wantsAuto && !activeTurn.blocksLiveAutoReview;
+    if (auto && activeTurn.nativeApprovalPolicyAtStart !== 'on-request') return;
+    const approvalsReviewer = auto
+      ? (await resolveCodexAppServerApprovalReviewer(policy, appServerClient))?.approvalsReviewer
+      : 'user';
+    if (!approvalsReviewer || pendingTurn !== activeTurn || (auto && activeTurn.blocksLiveAutoReview)) return;
+    const previous = activeTurn.approvalsReviewer;
+    if (approvalsReviewer === 'user' ? previous !== 'auto_review' && previous !== 'live_auto_review'
+      : previous === 'auto_review' || previous === 'live_auto_review') return;
+
+    // Keep an independently limited input in the queue while Codex may auto-review
+    // this turn's future steps. The setting is published before its reply arrives.
+    if (approvalsReviewer === 'auto_review') activeTurn.approvalsReviewer = 'live_auto_review';
+    const method = 'turn/settings/update';
+    try {
+      const result = readRecord(await appServerClient.request(method, {
+        threadId: activeTurn.threadId, turnId: agentTurnId, approvalsReviewer,
+      }));
+      if (result?.status === 'applied') {
+        if (approvalsReviewer === 'user') activeTurn.approvalsReviewer = 'user';
+        return;
+      }
+      if (result?.status === 'targetUnavailable') activeTurn.approvalsReviewer = previous;
+    } catch (error) {
+      if (readJsonRpcApplicationRejection(error)) activeTurn.approvalsReviewer = previous;
+      if (approvalsReviewer === 'user' && pendingTurn === activeTurn) throw error;
+      return;
+    }
+    // The new policy is already stored for the next turn. Tightening in flight
+    // needs confirmation, while loosening can take effect at the next turn.
+    if (approvalsReviewer === 'user' && pendingTurn === activeTurn) {
+      throw new Error('Codex did not confirm the live reviewer setting');
+    }
+  };
+
   const steerInFlightTurn = async (
     input: CodexAppServerInput,
     options?: CodexAppServerSendOptions,
@@ -3924,10 +4215,26 @@ export function createCodexAppServerRuntime(
     const appServerClient = await ensureClient();
     assertActiveTurnSteerable();
     const userMessageSeq = readRuntimeUserMessageSeq(options);
-    const steerInput = buildCodexAppServerTurnInput({
+    const turnInput = buildCodexAppServerTurnInput({
       text: message,
       ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
     });
+    let steerInput = turnInput;
+    if (turnInput.some(item => item.type === 'skill')) {
+      const signal = options?.signal;
+      steerInput = await expandCodexSteerSkills(turnInput, {
+        client: { request: (method, args) => appServerClient.request(method, args, signal ? { signal } : undefined) },
+        cwd: params.directory,
+        signal,
+      });
+      assertActiveTurnSteerable();
+    }
+    if (!options?.followsSessionPolicy) {
+      if (activeTurn.ownerDefaultApproval || activeTurn.approvalsReviewer === 'live_auto_review') {
+        throw new CodexSteerRequiresOwnTurnError();
+      }
+      activeTurn.blocksLiveAutoReview = true;
+    }
     const pendingProviderPrompt = trackPendingProviderPrompt(options, activeTurn);
     const clientUserMessageId = pendingProviderPrompt.localInputIds[0] ?? null;
     const acceptance = pendingProviderPrompt.providerAcceptance;
@@ -3959,7 +4266,7 @@ export function createCodexAppServerRuntime(
       // Codex can emit the item after answering. Keep the dispatched id until this turn settles.
       if (!clientUserMessageId) clearPendingProviderPrompt(pendingProviderPrompt);
     }
-    publishSkillMentions(activeTurn, steerInput);
+    publishSkillMentions(activeTurn, turnInput);
     for (const seq of pendingProviderPrompt.userMessageSeqs) {
       appendRollbackUserMessageSeq(activeTurn, seq);
     }
@@ -3978,6 +4285,9 @@ export function createCodexAppServerRuntime(
         void requestCodexTurnInterrupt({ client, logger: params.host.logger, threadId, turnId }).catch(error => {
           params.host.logger.warn('Codex child turn interrupt failed', buildCodexAppServerSafeErrorIdentity(error));
         });
+      }
+      for (const threadId of nativeChildren.readBackgroundCommandThreads()) {
+        void requestCodexBackgroundTerminalCleanup({ client, logger: params.host.logger, threadId });
       }
     }
     // A turn/start reply identifies the turn. Only native start makes Stop actionable.
@@ -4153,12 +4463,10 @@ export function createCodexAppServerRuntime(
     if (activeTurn) clearPendingHappierTitleToolNamesForTurn(activeTurn.sessionTurnId);
     activeTurn?.resolve();
     terminalPendingTurnFailure = null;
-    toolEventProjector.clear();
     terminatedProviderTurnIds.clear();
     settledPromptCache = null;
     pendingHappierTitleToolNamesByCallId.clear();
     publishedGeneratedMediaItemIds.clear();
-    runtimeSubscribers.clear();
     threadId = null;
     nativeGoalStatus = null;
     active = false;
@@ -4174,17 +4482,24 @@ export function createCodexAppServerRuntime(
     publishedThreadId = null;
     nativeReadyThreadId = null;
     startedEmptyThreadPolicyKey = null;
-    const releasesHost = !hostDisposed && params.host.dispose !== undefined;
-    if (releasesHost) hostDisposed = true;
+    const releaseHost = releaseAppServerHost();
     const [clientRelease, hostRelease] = await Promise.allSettled([
       currentClient?.dispose(),
-      releasesHost ? params.host.dispose?.() : undefined,
+      releaseHost,
     ]);
+    if ((ownsStdioAppServer && currentClient && clientRelease.status === 'fulfilled')
+      || (waitsForSharedAppServerExit && releaseHost && hostRelease.status === 'fulfilled')) {
+      for (const { scopeId, events } of toolEventProjector.stopBackgroundCommands()) {
+        publishProjectedToolEvents(scopeId, null, events);
+      }
+      nativeChildren.endRunningChildren({ stopBackgroundCommands: true });
+    }
+    toolEventProjector.clear();
     // What did not end stays here for the next Stop.
     if (clientRelease.status === 'rejected') client ??= currentClient;
-    if (hostRelease.status === 'rejected') hostDisposed = false;
     if (clientRelease.status === 'rejected') throw clientRelease.reason;
     if (hostRelease.status === 'rejected') throw hostRelease.reason;
+    runtimeSubscribers.clear();
   };
 
   const buildConnectedServiceRuntimeIdentity = (
@@ -4436,7 +4751,9 @@ export function createCodexAppServerRuntime(
         cwd: params.directory,
       });
     },
-    async prepareSkillDelivery() { await ensureClient(); },
+    async prepareSkillDelivery() {
+      if (currentSkills) await ensureClient();
+    },
     async refreshSkills(request, options) {
       options?.signal?.throwIfAborted();
       if (params.appServerTransport === 'daemonProxy') {
@@ -4525,6 +4842,12 @@ export function createCodexAppServerRuntime(
       if (options?.deliverAs === 'steer') {
         try { await steerInFlightTurn(turnInput, options); }
         catch (error) {
+          if (error instanceof CodexSteerSkillUnavailableError) {
+            return {
+              status: 'rejected', retryable: false, diagnosticCode: 'codex_skill_input_unavailable',
+              diagnostic: 'Codex could not read the selected Skill. Select an available Skill and try again.',
+            };
+          }
           if (error instanceof CodexStoppedSteerError) {
             const unread = error.code === 'input_stopped_before_read';
             return {
@@ -4623,13 +4946,17 @@ export function createCodexAppServerRuntime(
       const updateRecord = readRecord(update);
       const nextModelId = trimStringValue(update.modelId);
       const collaborationModeId = trimStringValue(updateRecord?.collaborationModeId);
-      const nextPermissionMode = trimStringValue(updateRecord?.permissionMode) ?? currentPermissionMode;
-      const nextWorkspaceWrites = updateRecord?.workspaceWrites === 'allow' || updateRecord?.workspaceWrites === 'deny'
-        ? updateRecord.workspaceWrites : currentWorkspaceWrites;
+      const requestedPermissionMode = trimStringValue(updateRecord?.permissionMode);
+      const nextPermissionMode = requestedPermissionMode ?? currentPermissionMode;
+      const workspaceWritesUpdate = RoleWorkspaceWritesV1Schema.safeParse(updateRecord?.workspaceWrites);
+      const clearsWorkspaceWrites = Object.hasOwn(update, 'workspaceWrites') && updateRecord?.workspaceWrites === undefined;
+      const nextWorkspaceWrites = clearsWorkspaceWrites ? undefined
+        : workspaceWritesUpdate.success ? workspaceWritesUpdate.data : currentWorkspaceWrites;
       const nextPermissionPolicy = nextPermissionMode
         ? resolveCodexTerminalPermissionPolicy(nextPermissionMode, nextWorkspaceWrites, params.toolRestriction?.unlistedTools, params.initialNativeSandbox)
         : null;
-      if (nextWorkspaceWrites !== currentWorkspaceWrites && (pendingTurn !== null || realtimeConversation.isActive())) {
+      const workspaceWritesChanged = nextWorkspaceWrites !== currentWorkspaceWrites;
+      if (workspaceWritesChanged && (pendingTurn !== null || realtimeConversation.isActive())) {
         const nextPolicyKey = serializeCodexAppServerPolicy(resolveCurrentPolicy(nextPermissionPolicy));
         // A queued permission intent does not describe the active turn's sandbox.
         // An equivalent admitted policy needs no native change when adding a Role ceiling.
@@ -4725,6 +5052,21 @@ export function createCodexAppServerRuntime(
         currentServiceTier = serviceTier;
         hasServiceTierOverride = true;
       }
+      const reviewerTurnId = update.activeSessionPolicyTurnId
+        ?? (requestedPermissionMode && nextPermissionPolicy?.approvalsReviewer === 'user' ? pendingTurn?.sessionTurnId : undefined);
+      try {
+        if (nativeGoalStatus === 'active' && client && threadId && (requestedPermissionMode || workspaceWritesChanged)) {
+          await sendCurrentPolicyToThread(client, threadId);
+        }
+      } finally {
+        try {
+          if (reviewerTurnId && nextPermissionPolicy) {
+            await updateActiveApprovalsReviewer(reviewerTurnId, nextPermissionPolicy);
+          }
+        } finally {
+          if ((requestedPermissionMode || collaborationModeId) && pendingTurn) publishRunningPermissionMode(pendingTurn);
+        }
+      }
     },
     supportsInFlightSteer() {
       return true;
@@ -4778,10 +5120,7 @@ export function createCodexAppServerRuntime(
   });
   publishSteerAvailability();
 
-  codexAppServerRuntimeStarters.set(runtime, async (options) => {
-    assertConnectedAccountModelSelection(hasExplicitModelSelection, 'client_start');
-    return await openSession(options);
-  });
+  codexAppServerRuntimeStarters.set(runtime, openSession);
   codexAppServerRuntimeCompletionWaiters.set(runtime, () => backgroundCompletion ?? waitForTurnCompletion());
   return runtime;
 }

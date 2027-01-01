@@ -1,3 +1,4 @@
+import tweetnacl from "tweetnacl";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
@@ -35,7 +36,7 @@ import {
     WorkflowDefinitionV1Schema,
     WorkflowDefinitionCreateRequestV1Schema,
 } from "@happier-dev/protocol";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAutomationsDomain } from "../../../../ui/sources/sync/store/domains/automations";
 import { createWorkflowRunsDomain } from "../../../../ui/sources/sync/store/domains/workflowRuns";
 import type { StoreGet, StoreSet } from "../../../../ui/sources/sync/store/domains/_shared";
@@ -43,7 +44,7 @@ import type { StoreGet, StoreSet } from "../../../../ui/sources/sync/store/domai
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createSignedAccountContentBinding, createWaitingComputerFixture, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
@@ -228,6 +229,34 @@ describe("automationCrudService (integration)", () => {
         ]);
     });
 
+    it("refuses to save a new one-time Workflow after its chosen time has passed", async () => {
+        const owner = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: "plain",
+        } });
+        const machineId = await seedExecutionMachine(owner.id);
+        const automationId = randomUUID();
+        const triggerId = randomUUID();
+        const payload = {
+            automationId, name: "One-time Workflow", enabled: true,
+            assignments: [{ machineId }], executionRecipe: workflowRecipe(1, machineId),
+        };
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const save = (scheduledAt: number) => app.inject({
+                method: "POST", url: "/v3/automations", headers: { "x-test-user-id": owner.id },
+                payload: { ...payload, triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true,
+                    schedule: { kind: "once", scheduledAt } } }] },
+            });
+            const refused = await save(Date.now() - 60_000);
+            expect.soft(refused.statusCode, refused.body).toBe(400);
+            expect.soft(refused.json()).toMatchObject({ error: "automation_once_time_in_past" });
+            expect.soft(await db.automation.count({ where: { id: automationId } })).toBe(0);
+            expect.soft(await db.automationRun.count({ where: { automationId } })).toBe(0);
+            if (refused.statusCode !== 400) return;
+            const future = await save(Date.now() + 60_000);
+            expect(future.statusCode, future.body).toBe(200);
+        });
+    });
+
     it("refuses to arm hosted Learning before the Account can receive its result", async () => {
         harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify({
         v: 1, graceDays: 30, supporter: null,
@@ -239,8 +268,9 @@ describe("automationCrudService (integration)", () => {
         }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
         teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
         }) });
+        const recoverySecret = tweetnacl.randomBytes(32);
         const owner = await db.account.create({ data: {
-            ...createSignedAccountContentBinding(), encryptionMode: "e2ee", plan: "pro",
+            ...createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recoverySecret)), encryptionMode: "e2ee", plan: "pro",
         } });
         const workflow = formatWorkflowDefinitionRefV1({ kind: "plugin", contribution: {
             pluginId: "happier.social", localId: "social-weekly-learning",
@@ -293,6 +323,17 @@ describe("automationCrudService (integration)", () => {
             const stored = await app.inject({ method: "GET", url: `/v3/automations/${automationId}`, headers });
             expect.soft(stored.json()).toMatchObject({ enabled: false, templateVersion: 1 });
             expect(await db.automation.count({ where: { id: refusedId } })).toBe(0);
+
+            // With its new key the Account can receive the result, also while one of its computers still waits for that key.
+            await createWaitingComputerFixture(owner.id);
+            await enrollE2eeFixtureAccount(owner.id, recoverySecret);
+            expect(await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { accountScopedWriteV2At: true } }))
+                .toEqual({ accountScopedWriteV2At: null });
+            const turnedOn = await app.inject({ method: "PUT", url: `/v3/automations/${automationId}`, headers, payload: {
+                ...definition, description: null, expectedTemplateVersion: 1, enabled: true, removedTriggers: [],
+                triggers: [{ kind: "existing", triggerId, expectedRevision: saved.json().triggers[0].revision }] } });
+            expect(turnedOn.statusCode, turnedOn.body).toBe(200);
+            expect(turnedOn.json()).toMatchObject({ enabled: true });
         });
     });
 
@@ -1560,6 +1601,107 @@ describe("automationCrudService (integration)", () => {
         const detailEventTrigger = detail?.triggers.find((trigger) => trigger.kind === "pluginEvent");
         expect(detailEventTrigger).toBeDefined();
         expect(detailEventTrigger!).toHaveProperty("definitionEnvelope", privateEnvelope);
+    });
+
+    it.each(["trigger", "Automation"] as const)("saves a new trigger after deleting the old %s", async deletion => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const automationId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const trigger = intervalTrigger(60_000);
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const headers = { "x-test-user-id": owner.id };
+            const input = {
+                automationId, name: "Assignment starter", description: null, enabled: false,
+                executionRecipe: currentRecipe(1), assignments: [], triggers: [{ triggerId, trigger }],
+            };
+            const create = (payload: typeof input) => app.inject({ method: "POST", url: "/v3/automations", headers, payload });
+            const resolve = (accountId: string) => app.inject({
+                method: "POST", url: "/v3/automations/query", headers: { "x-test-user-id": accountId },
+                payload: { successorTriggerId: triggerId },
+            });
+            const saved = await create(input);
+            expect(saved.statusCode, saved.body).toBe(200);
+            const scheduledAt = new Date();
+            const recorded = await db.automationRun.create({ data: {
+                automationId, triggerId, accountId: owner.id, state: "missed", scheduledAt, dueAt: scheduledAt,
+                causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: saved.json().triggers[0].revision,
+                causeOccurredAt: scheduledAt, causeScheduledFor: scheduledAt, occurrenceKey: randomUUID(),
+            } });
+            const removed = await app.inject({
+                method: "DELETE", headers,
+                url: deletion === "trigger" ? `/v3/automations/${automationId}/triggers` : `/v3/automations/${automationId}`,
+                ...(deletion === "trigger" ? { payload: { triggerId, expectedRevision: saved.json().triggers[0].revision } } : {}),
+            });
+            expect(removed.statusCode, removed.body).toBe(200);
+            const stale = await create({ ...input, automationId: randomUUID() });
+            expect(stale.statusCode, stale.body).toBe(409);
+            const next = await resolve(owner.id);
+            expect(next.statusCode, next.body).toBe(200);
+            const replacement = AutomationTriggerIdSchema.parse(next.json().triggerId);
+            expect(replacement).not.toBe(triggerId);
+            expect((await resolve(other.id)).json()).toEqual({ triggerId });
+            if (deletion === "trigger") {
+                const expectedTemplateVersion: number = removed.json().templateVersion;
+                const reconcile = (id: typeof triggerId) => app.inject({
+                    method: "PUT", url: `/v3/automations/${automationId}`, headers,
+                    payload: {
+                        expectedTemplateVersion, name: input.name, description: null, enabled: false,
+                        assignments: [], triggers: [{ kind: "new", triggerId: id, trigger }], removedTriggers: [],
+                    },
+                });
+                const staleEdit = await reconcile(triggerId);
+                expect(staleEdit.statusCode, staleEdit.body).toBe(409);
+                const together = await Promise.all([reconcile(replacement), reconcile(replacement)]);
+                expect(together.map(response => response.statusCode).sort()).toEqual([200, 409]);
+            } else {
+                const second = { ...input, automationId: randomUUID(), triggers: [{ triggerId: replacement, trigger }] };
+                const together = await Promise.all([create(second), create(second)]);
+                for (const response of together) expect(response.statusCode, response.body).toBe(200);
+                const collision = await create({ ...second, automationId: randomUUID() });
+                expect(collision.statusCode, collision.body).toBe(409);
+            }
+            expect((await resolve(owner.id)).json()).toEqual({ triggerId: replacement });
+            expect(await db.automationRun.findUnique({ where: { id: recorded.id } })).toEqual(recorded);
+            expect(await db.automationTrigger.count({ where: { id: replacement } })).toBe(1);
+            expect(await db.automationTrigger.findUnique({ where: { id: triggerId } }))
+                .toMatchObject({ automationId, enabled: false });
+        });
+    });
+
+    it("rejoins an identical one-time Workflow create after its chosen time passes", async () => {
+        const owner = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: "plain",
+        } });
+        const machineId = await seedExecutionMachine(owner.id);
+        const automationId = randomUUID();
+        const triggerId = randomUUID();
+        const now = Date.now();
+        const payload = {
+            automationId, name: "One-time Workflow", enabled: true,
+            assignments: [{ machineId }], executionRecipe: workflowRecipe(1, machineId),
+            triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true,
+                schedule: { kind: "once", scheduledAt: now + 60_000 } } }],
+        };
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const create = () => app.inject({ method: "POST", url: "/v3/automations",
+                headers: { "x-test-user-id": owner.id }, payload });
+            vi.useFakeTimers({ toFake: ["Date"] });
+            try {
+                vi.setSystemTime(now);
+                const created = await create();
+                expect(created.statusCode, created.body).toBe(200);
+
+                vi.setSystemTime(now + 61_000);
+                const replayed = await create();
+                expect(replayed.statusCode, replayed.body).toBe(200);
+                expect(replayed.json()).toEqual(created.json());
+                expect(await db.automationTrigger.count({ where: { automationId } })).toBe(1);
+                expect(await db.automationRun.count({ where: { automationId } })).toBe(0);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
     });
 
     it("rejoins an identical client-identified Automation create after response loss", async () => {

@@ -113,18 +113,18 @@ describe('readUsageScopeOptions Projects (owner 11-08)', () => {
       {
         accounting: {
           breakdowns: {
-            project: [entry('payments', 'Payments'), entry('nldw6')],
+            project: [entry('payments', 'Payments'), entry('node6')],
           },
         },
       },
     ] as unknown as UsageQueryResultSlice[];
-    const anchorOf = (key: string) => (key === 'nldw6' ? 'payments' : key);
+    const anchorOf = (key: string) => (key === 'node6' ? 'payments' : key);
     expect([
       ...readUsageScopeOptions(slices, 'projects', [], anchorOf),
     ]).toEqual([['payments', 'Payments']]);
     // Without the census the stamped keys stay as they are.
     expect(
       [...readUsageScopeOptions(slices, 'projects')].map(([key]) => key),
-    ).toEqual(['payments', 'nldw6']);
+    ).toEqual(['payments', 'node6']);
   });
 });

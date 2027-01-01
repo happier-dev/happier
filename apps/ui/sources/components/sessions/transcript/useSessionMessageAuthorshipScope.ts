@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionListRowSelector, useSessionSelector } from '@/sync/domains/state/storage';
@@ -11,13 +12,14 @@ export type SessionMessageAuthorshipScope = Readonly<{
     viewerScope: ServerAccountScope | null;
     /** Whether this Session's audience contains another named human Account. */
     hasOtherNamedCollaborator: boolean;
+    ownerAccountId?: string;
 }>;
 
 /**
- * The one owner of the two facts every transcript authorship byline needs.
+ * Resolves the Session audience, owner, and viewer for transcript attribution.
  *
- * Both are Home-qualified: raw Session IDs repeat across Homes, so resolving
- * either from the active Home can name the wrong viewer ("You" versus a
+ * Raw Session IDs repeat across Homes. Resolving these facts from
+ * the active Home can name the wrong viewer ("You" versus a
  * colleague) or suppress the byline entirely because the *other* Home's Session
  * happens to be solo. Committed messages and the pending/discarded queue both
  * consume this owner so they cannot disagree about authorship for one row that
@@ -32,18 +34,20 @@ export function useSessionMessageAuthorshipScope(
     sessionServerId?: string | null,
 ): SessionMessageAuthorshipScope {
     const exactSessionServerId = sessionServerId?.trim() || null;
-    // Subscribe to the fact itself: Session records and list rows change on every turn write.
-    const rowHasOtherNamedCollaborator = useSessionListRowSelector(exactSessionServerId, sessionId,
-        (row) => row ? row.hasOtherNamedCollaborator === true : null);
-    const sessionHasOtherNamedCollaborator = useSessionSelector(sessionId, sessionServerId, (session) => (
-        session !== null
-        && (!exactSessionServerId || areServerProfileIdentifiersEquivalent(session.serverId, exactSessionServerId))
-        && session.hasOtherNamedCollaborator === true
-    ));
+    const row = useSessionListRowSelector(exactSessionServerId, sessionId, useShallow((row) => row ? {
+        hasOtherNamedCollaborator: row.hasOtherNamedCollaborator === true,
+        ownerAccountId: row.ownerAccountId,
+    } : null));
+    const session = useSessionSelector(sessionId, sessionServerId, useShallow((session) => (
+        session && (!exactSessionServerId || areServerProfileIdentifiersEquivalent(session.serverId, exactSessionServerId))
+            ? { hasOtherNamedCollaborator: session.hasOtherNamedCollaborator === true, ownerAccountId: session.ownerAccountId }
+            : null
+    )));
     const viewerScope = useSessionMessageViewerScope(sessionId, sessionServerId);
-    const hasOtherNamedCollaborator = rowHasOtherNamedCollaborator ?? sessionHasOtherNamedCollaborator;
+    const hasOtherNamedCollaborator = row?.hasOtherNamedCollaborator ?? session?.hasOtherNamedCollaborator ?? false;
+    const ownerAccountId = row?.ownerAccountId ?? session?.ownerAccountId;
     return React.useMemo(
-        () => ({ viewerScope, hasOtherNamedCollaborator }),
-        [hasOtherNamedCollaborator, viewerScope],
+        () => ({ viewerScope, hasOtherNamedCollaborator, ownerAccountId }),
+        [hasOtherNamedCollaborator, ownerAccountId, viewerScope],
     );
 }

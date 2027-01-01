@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -57,7 +58,7 @@ export const ACCOUNT_ENCRYPTION_SEAL_QUERY_V1 = `?recipient=${ACCOUNT_ENCRYPTION
 export const ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 =
   `${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}${ACCOUNT_ENCRYPTION_SEAL_QUERY_V1}`;
 
-export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AccountEncryptionCurrentnessResponseSchema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   mode: AccountEncryptionModeSchema,
   version: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
   // Additive presentation-currentness witness. Consumers that use it for
@@ -65,6 +66,8 @@ export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.
   settingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
   // Omitted by predecessor Homes. Null is the inactive Account write policy.
   pqEnrollmentAvailable: z.optional(z.literal(true)),
+  // A Plain Account that signs in with a recovery key and has no ML-DSA-65 signing key yet.
+  signingKeyEnrollmentRequired: z.optional(z.literal(true)),
   accountScopedWriteV2At: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)))),
   accountScopedResealComplete: z.optional(z.literal(true)),
   signingKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
@@ -79,10 +82,12 @@ export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.
   recipientEnvelopeReadiness: z.optional(AccountRecipientEnvelopeReadinessSchema),
   // The person's sealed choice behind a Plain mode, for their own devices. The Home stores it and can't read it.
   encryptionOffStatement: z.optional(AccountEncryptionOffCiphertextSchema),
+  // The Broker has not received the last change of the signing key: the former key still counts there.
+  brokerSignerChangeUndelivered: z.optional(z.literal(true)),
   // Only the authenticated Account's current public binding and independently pinned locator.
   signedXWingRecipient: z.optional(AccountPqCurrentBindingProofSchema),
   recipientEd25519Pk: z.optional(AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk),
-}));
+})));
 
 export type AccountEncryptionCurrentnessResponse = z.infer<
   typeof AccountEncryptionCurrentnessResponseSchema

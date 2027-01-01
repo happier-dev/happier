@@ -24,7 +24,9 @@ export type SuiteSheetTarget = Readonly<{
     recording: WorkflowEditorReadable<SuiteAnswerRecording>;
     testID: string;
 }>;
-export type SuiteSheetProps = SuiteSheetTarget & Partial<CustomModalInjectedProps> & Readonly<{ onClose: () => void }>;
+export type SuiteSheetProps = SuiteSheetTarget & SuiteSheetFrame;
+/** What a sheet is given whatever it works on. */
+export type SuiteSheetFrame = Partial<CustomModalInjectedProps> & Readonly<{ onClose: () => void; testID: string }>;
 type SuiteSheetHead = Readonly<{
     title: string;
     subtitle: string | null;
@@ -39,9 +41,9 @@ const chromeOf = (head: SuiteSheetHead, testID: string, footer?: React.ReactNode
     scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: head.width === 'rows' ? 'lg' : 'md', width: SHEET_PX[head.width] }, ...(footer ? { footer } : {}),
 });
 
-/** One question of a suite's Starting state: the App's flow sheet, a bottom sheet on a phone. */
-export function showSuiteSheet<P extends SuiteSheetProps>(component: React.ComponentType<P>, head: SuiteSheetHead, props: Omit<P, 'onClose' | 'setChrome'>): void {
-    Modal.show({ component: component as React.ComponentType<SuiteSheetProps>, props: props as Omit<SuiteSheetProps, 'onClose'>,
+/** One question of a suite: the App's flow sheet, a bottom sheet on a phone. */
+export function showSuiteSheet<P extends SuiteSheetFrame>(component: React.ComponentType<P>, head: SuiteSheetHead, props: Omit<P, 'onClose' | 'setChrome'>): void {
+    Modal.show({ component: component as React.ComponentType<SuiteSheetFrame>, props: props as Omit<SuiteSheetFrame, 'onClose'>,
         chrome: chromeOf(head, props.testID), webPlacement: 'top' });
 }
 

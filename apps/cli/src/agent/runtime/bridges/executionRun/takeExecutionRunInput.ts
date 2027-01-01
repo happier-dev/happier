@@ -69,7 +69,10 @@ export async function dispatchExecutionRunInput(params: Readonly<{
   const context = params.context && admittedContext;
   const attribution = context?.actionRequestAttributionV1;
   function projectInputWork(run: ExecutionRunState) {
+    // The host's own later turns carry the request they go on with. Only another request takes its sender's limits away.
+    const goesOn = !attribution || attribution.requestRef === run.launch?.actionRequestAttributionV1?.requestRef;
     return {
+      workLimitedBySender: senderLimits?.permissionModes ? true as const : goesOn ? run.launch?.workLimitedBySender : undefined,
       actionRequestAttributionV1: attribution
         ? materializeActionRequestAttributionV1(attribution)
         : run.launch?.actionRequestAttributionV1,
@@ -100,13 +103,14 @@ export async function dispatchExecutionRunInput(params: Readonly<{
       runs?.set(runId, { ...run, launch: { ...run.launch,
         actionRequestAttributionV1: previous?.launch?.actionRequestAttributionV1,
         workPermissionAuthority: previous?.launch?.workPermissionAuthority,
+        workLimitedBySender: previous?.launch?.workLimitedBySender,
       } });
       await checkpointInputWork().catch(error => {
         logger.debug('[ExecutionRuns] Could not restore the previous input work checkpoint', error);
       });
     } else if (run && !work && taken) {
       const updated = projectInputWork(run);
-      if (attribution || !isDeepStrictEqual(run.launch?.workPermissionAuthority, updated.workPermissionAuthority)) {
+      if (attribution || senderLimits || !isDeepStrictEqual(run.launch?.workPermissionAuthority, updated.workPermissionAuthority)) {
         runs?.set(runId, { ...run, launch: { ...run.launch, ...updated } });
       }
     }

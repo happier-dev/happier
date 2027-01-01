@@ -152,6 +152,7 @@ export type AddFlowsTranslation = Readonly<{
     connectAnotherTitle: string;
     connectThisMachineTitle: string;
     commandLabel: string;
+    commandInstallsFromHome: string;
     detectedOsNamed: (params: Readonly<{ os: string; }>) => string;
     useHomeLinkInstead: string;
     useCommandInstead: string;
@@ -277,7 +278,7 @@ export const addFlowsTranslationsEnglish = { en: {
         homeSshNote: 'Nothing is installed until it connects',
         linkOrAddressLabel: 'Link or address',
         linkOrAddressPlaceholder: 'Paste a pairing link or https://home.example.com',
-        homeOnThisComputerSubtitle: 'Keeps your data on this computer',
+        homeOnThisComputerSubtitle: 'Your data stays on this computer and isn’t end‑to‑end encrypted',
         homeOverSshSubtitle: 'A dev box or VPS you control, set up over SSH',
         homeThisComputerNote: 'Nothing leaves this computer',
         homeSignInTitle: ({ home }) => `How will you sign in to ${home}?`,
@@ -314,6 +315,7 @@ export const addFlowsTranslationsEnglish = { en: {
         connectAnotherTitle: 'Connect another machine',
         connectThisMachineTitle: 'Connect this machine',
         commandLabel: 'Command',
+        commandInstallsFromHome: 'Installs the Happier version from this Home.',
         detectedOsNamed: ({ os }) => `Detected: ${os}`,
         useHomeLinkInstead: 'Use a Home link instead',
         useCommandInstead: 'Run one command instead',

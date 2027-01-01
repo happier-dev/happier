@@ -28,7 +28,9 @@ export type AutomationTriggerDispositionWrite = Readonly<{
     reasonCode?: string;
     filterRuleIndex?: number;
     id?: string;
+    /** Protected webhook evidence or a Home crossing retained by a placement refusal. */
     missedIssueEvidenceEnvelope?: string;
+    runId?: string;
 }> | Readonly<{ runId: string }>);
 
 export type EventOccurrence = Readonly<{ triggerId: string; occurrenceKey: string }>;
@@ -82,8 +84,8 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
         return true;
     });
     if (newEntries.length === 0) return;
-    // A linked evaluation uses its Run's audience. A bodyless one freezes
-    // the same selected Team used for its existing invalidation.
+    // A reason recorded on the trigger keeps the selected Team used for its invalidation.
+    // A settlement supplied by the Run uses the Run's audience.
     const nonRunEntries = newEntries.filter(entry => 'disposition' in entry);
     const audiences = await readSharedWorkflowTriggerRecipientsInTx(tx, nonRunEntries.map(entry => entry.automationId));
     const audienceByAutomation = new Map(audiences.map(audience => [audience.automationId, audience]));
@@ -148,8 +150,8 @@ type TriggerDispositionSelection = Readonly<{
     visibleRunScope?: Prisma.Sql;
     machineId?: string;
     limit?: number;
-}> & (Readonly<{ triggerId: string; automationId?: string; visibleTriggerAudience?: Readonly<{ automationId: string; visibleTeamId: string }> }>
-    | Readonly<{ triggerId?: undefined; automationId: string; visibleTriggerAudience?: never }>);
+}> & (Readonly<{ triggerId: string; automationId?: string; occurrenceKey?: string; visibleTriggerAudience?: Readonly<{ automationId: string; visibleTeamId: string }> }>
+    | Readonly<{ triggerId?: undefined; automationId: string; occurrenceKey?: never; visibleTriggerAudience?: never }>);
 
 type TriggerDispositionRow = Readonly<{
     id: string;
@@ -219,21 +221,27 @@ export async function listAutomationTriggerDispositionsInSnapshot(
         )`;
     const triggerFilter = params.triggerId === undefined ? empty : sql`AND d.${id('triggerId')} = ${params.triggerId}`;
     const automationFilter = params.automationId === undefined ? empty : sql`AND d.${id('automationId')} = ${params.automationId}`;
+    const occurrenceId = params.triggerId !== undefined && params.occurrenceKey !== undefined
+        ? eventOccurrenceDispositionId({ triggerId: params.triggerId, occurrenceKey: params.occurrenceKey }) : undefined;
+    const occurrencePrefix = `${occurrenceId}:`;
+    const occurrenceFilter = occurrenceId === undefined ? empty
+        : sql`AND (d.${id('id')} = ${occurrenceId} OR substr(d.${id('id')}, 1, ${occurrencePrefix.length}) = ${occurrencePrefix})`;
     const terminal = workflowRunSqlEnumList('AutomationRunState', AUTOMATION_RUN_TERMINAL_STATES);
     const limit = Math.max(1, Math.min(params.limit ?? DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
         DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1));
     const rows = await tx.$queryRaw<TriggerDispositionRow[]>(sql`
         SELECT d.${id('id')}, d.${id('automationId')}, d.${id('triggerId')}, d.${id('observedAt')},
-            d.${id('disposition')}, d.${id('reasonCode')}, d.${id('filterRuleIndex')}, d.${id('runId')},
+            d.${id('disposition')}, d.${id('reasonCode')}, d.${id('filterRuleIndex')}, r.${id('id')} AS ${id('runId')},
             r.${id('state')} AS ${id('runState')}, r.${id('errorCode')} AS ${id('runErrorCode')},
             o.${id('encryptionMode')}
         FROM ${id('AutomationTriggerDisposition')} d
         JOIN ${id('Automation')} a ON a.${id('id')} = d.${id('automationId')}
         JOIN ${id('Account')} o ON o.${id('id')} = a.${id('accountId')}
         LEFT JOIN ${id('AutomationRun')} r ON r.${id('id')} = d.${id('runId')}
+            AND r.${id('state')} IN (${terminal}) AND ${runScope} ${runMachineScope}
         WHERE ((d.${id('disposition')} IS NOT NULL AND ${nonRunScope} ${nonRunMachineScope})
-            OR (r.${id('state')} IN (${terminal}) AND ${runScope} ${runMachineScope}))
-            ${triggerFilter} ${automationFilter}
+            OR (d.${id('disposition')} IS NULL AND r.${id('id')} IS NOT NULL))
+            ${triggerFilter} ${automationFilter} ${occurrenceFilter}
         ORDER BY d.${id('observedAt')} DESC, d.${id('id')} DESC
         LIMIT ${limit}
     `);

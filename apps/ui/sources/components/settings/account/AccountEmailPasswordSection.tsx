@@ -63,6 +63,7 @@ import {
 import {
     accountSecurityProjectionScopeKey,
     getLastKnownAccountSecurityProjection,
+    hasAccountSecurityProjectionRefreshFailed,
     readAccountSecurityProjection,
 } from './accountSecurityProjectionStore';
 import { presentAccountRecoveryKeyEntry } from './presentAccountRecoveryKeyEntry';
@@ -71,7 +72,7 @@ import { usePresentedAccountSecurityProjectionRefresh } from './useAccountSecuri
 type SectionState =
     | Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'unavailable'; scopeKey: string; problem: EmailPasswordProblem }>
-    | Readonly<{ kind: 'ready'; scopeKey: string; projection: AccountSecurityGetResponseV1 }>;
+    | Readonly<{ kind: 'ready'; scopeKey: string; projection: AccountSecurityGetResponseV1; refreshProblem?: EmailPasswordProblem }>;
 
 type OpenForm = 'none' | 'change_password' | 'remove_password' | 'change_email';
 /**
@@ -344,7 +345,11 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                 || scopeKeyRef.current !== requestedScopeKey) return;
             const known = options?.joinInFlight ? getLastKnownAccountSecurityProjection(requestedScopeKey) : null;
             setState(known
-                ? { kind: 'ready', scopeKey: requestedScopeKey, projection: known }
+                ? {
+                    kind: 'ready', scopeKey: requestedScopeKey, projection: known,
+                    ...(hasAccountSecurityProjectionRefreshFailed(requestedScopeKey)
+                        ? { refreshProblem: describeEmailPasswordFailure(cause) } : {}),
+                }
                 : { kind: 'unavailable', scopeKey: requestedScopeKey, problem: describeEmailPasswordFailure(cause) });
             onProjectionRef.current?.(known);
         }
@@ -1352,6 +1357,18 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         return renderPasswordForm();
     }
 
+    // The rows keep the values from before; this says they could not be read again.
+    const refreshFailure = state.refreshProblem ? (
+        <ItemLoadStateRows
+            testID="settings-account-security-unavailable"
+            state={{
+                kind: 'failed',
+                reason: resolveEmailPasswordProblemMessage(state.refreshProblem),
+                onRetry: () => reload({ joinInFlight: true }),
+            }}
+        />
+    ) : null;
+
     if (setsUpFirstEmail) {
         return (
             <ItemGroup title={t('settingsAccount.nativePassword.securitySectionTitle')}>
@@ -1385,6 +1402,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                         onPress={openSetupAtEmail}
                     />
                 </SettingAnchor>
+                {refreshFailure}
             </ItemGroup>
         );
     }
@@ -1493,6 +1511,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     {removeExpanded ? renderPasswordForm() : null}
                 </ExpandableItem>
             ) : null}
+            {refreshFailure}
         </ItemGroup>
     );
 });

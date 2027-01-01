@@ -2,8 +2,9 @@ import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { HAPPIER_CLOCK_TIME_FORMAT } from '@happier-dev/plugin-ui/presentation';
-import { previousCalendarMonth, resolveAutomationCronTimezone } from '@happier-dev/protocol/automations/automationSchedule';
+import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
 
+import { readScheduleDate } from '@/components/work/status/workflowWorkStatusFacts';
 import type { MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { formatMonthName, parseCalendarSchedule, parseSimpleSchedule } from '@/components/workflows/triggers/triggerSchedule';
 import { t } from '@/text';
@@ -24,18 +25,11 @@ export type WaitingOccurrence = WaitingForComputer & Readonly<{
     /** "Waiting for Shop computer" and "Since Monday": the same under its own schedule, where the day leads. */
     title: string;
     day: string;
-    /** A Bot works in its own chat, on that chat's computer: only a date without a chat can run somewhere else. */
+    /** The Run's admitted scope allows it to move to another computer. */
     movable: boolean;
 }>;
 
-type OccurrenceSummary = Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'machineId' | 'automationScopeSessionId'>;
-
-/** The date a schedule started this Run for. */
-export function readScheduleDate(summary: Pick<OccurrenceSummary, 'origin'>): number | null {
-    if (summary.origin.kind !== 'automation') return null;
-    const cause = summary.origin.cause;
-    return cause?.kind === 'trigger' && cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : null;
-}
+type OccurrenceSummary = Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'machineId' | 'automationScopeSessionId' | 'moveScopeEligible'>;
 
 /** Off, and nothing but a person brings it back: a computer that wakes for its work or already starts needs no help. */
 function waitsForAPerson(machine: MachinePresenceSummary): boolean {
@@ -78,7 +72,7 @@ export function readWaitingForComputer(summary: Pick<WorkflowRunSummaryV1, 'stat
 export function readWaitingOccurrence(summary: OccurrenceSummary, machine: MachinePresenceSummary, nowMs = Date.now()): WaitingOccurrence | null {
     const sinceMs = readScheduleDate(summary);
     const waiting = sinceMs === null ? null : readWaitingForComputer(summary, machine, sinceMs, nowMs);
-    return waiting && sinceMs !== null ? { ...waiting, sinceMs, day: describeSince(DAY_WORDS, sinceMs, nowMs), movable: worksWithoutAChat(summary),
+    return waiting && sinceMs !== null ? { ...waiting, sinceMs, day: describeSince(DAY_WORDS, sinceMs, nowMs), movable: summary.moveScopeEligible === true,
         title: t('workflows.waiting.waitsFor', { machine: machine.sentenceName ?? t('machine.thisMachineInSentence') }) } : null;
 }
 
@@ -90,17 +84,7 @@ function worksWithoutAChat(summary: Pick<OccurrenceSummary, 'origin' | 'automati
 /** A date its computer gave back before the first step, because the Project isn't there: it can still run somewhere else. */
 export function isDateWithoutItsProject(summary: OccurrenceSummary & Pick<WorkflowRunSummaryV1, 'errorCode'>): boolean {
     return summary.state === 'failed' && summary.errorCode === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1
-        && readScheduleDate(summary) !== null && worksWithoutAChat(summary);
-}
-
-/** A schedule date stopped before a computer took it. Only older Homes need the previous history-row fallback. */
-export function isSkippedScheduleDate(
-    summary: Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'wasTaken' | 'stepProgressCurrentness'>,
-    useLegacyStepProgress = false,
-): boolean {
-    return summary.state === 'cancelled' && readScheduleDate(summary) !== null
-        && (summary.wasTaken === false
-            || (summary.wasTaken === undefined && useLegacyStepProgress && !summary.stepProgressCurrentness));
+        && readScheduleDate(summary) !== null && summary.moveScopeEligible === true;
 }
 
 /**
@@ -126,13 +110,12 @@ export function describeSkippedOccurrence(
 export function readCoveredMonth(summary: Pick<OccurrenceSummary, 'origin'>, saved: WorkflowTriggerSetV1 | undefined): string | null {
     const cause = summary.origin.kind === 'automation' ? summary.origin.cause : undefined;
     const trigger = cause?.kind === 'trigger' ? saved?.triggers.find(row => row.id === cause.triggerId) : undefined;
-    const scheduledFor = readScheduleDate(summary);
-    if (trigger?.kind !== 'schedule' || scheduledFor === null) return null;
+    if (trigger?.kind !== 'schedule' || cause?.kind !== 'trigger' || cause.triggerKind !== 'schedule') return null;
     const { schedule } = trigger;
     const monthly = schedule.kind === 'cron' && (parseSimpleSchedule(schedule.scheduleExpr)?.repeat === 'monthlyWeekday'
         || parseCalendarSchedule(schedule.scheduleExpr)?.repeat === 'monthly');
     // The month before the date, as a scheduled report's own input takes it.
-    const month = monthly ? previousCalendarMonth(scheduledFor, resolveAutomationCronTimezone(schedule.timezone)) : undefined;
+    const month = monthly ? previousCalendarMonth(cause.evidence.scheduledFor, cause.evidence.timezone) : undefined;
     return month ? formatMonthName(Number(month.startDate.slice(5, 7))) : null;
 }
 

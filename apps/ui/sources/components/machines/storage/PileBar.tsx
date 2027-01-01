@@ -46,6 +46,7 @@ export const PileBar = React.memo(function PileBar(
       /** Storage is decimal; process proposals free binary memory. */
       quantityKind?: Parameters<typeof formatMachineBytes>[1];
       testID?: string;
+      reviewCount?: number;
       /**
        * What needs the person under the bar's line (a refused Put back and its recovery). It keeps the bar
        * on screen even when the line itself has nothing left to say.
@@ -155,7 +156,7 @@ export const PileBar = React.memo(function PileBar(
           testID="machine-storage-pile-review"
           size="small"
           display="default"
-          title={t('machineStorage.pile.review', { count: bar.count })}
+          title={t('machineStorage.pile.review', { count: props.reviewCount ?? bar.count })}
           onPress={props.onReview}
         />
       ) : null}

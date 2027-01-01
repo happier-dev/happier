@@ -3,7 +3,9 @@ import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactCoarseKindV1, deriveArti
 import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type ApprovalArtifactStateV1 } from '../approvals/approvalArtifactKindV1.js';
 import { throwIfAborted } from '../abortSignal.js';
 import { getArtifactKindPolicyV1 } from './artifactSharingV1.js';
+import type { ArtifactRevisionProvenanceV1 } from './artifactBinaryV1.js';
 import type { ArtifactActionInputV1 } from './artifactActionsV1.js';
+import { matchesReturnedResultSelectionV1 } from './artifactReturnedV1.js';
 import type { ArtifactLockedAvailabilityV1 } from './artifactAccessV1.js';
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '../bots/templates/botTemplateV1.js';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '../activity/accountNoticeArtifactKindsV1.js';
@@ -28,22 +30,28 @@ export type ArtifactListSelectionOptionsV1 = Readonly<{
   ownerAccountId?: string;
   /** Keyholding host selection over admitted private headers; never a wire filter. */
   headerFilter?: (header: Readonly<Record<string, unknown>>) => boolean;
+  detailsFilter?: (details: ArtifactRevisionProvenanceV1 | undefined) => boolean;
   /** Async host authority checked before paging/body demand and on fresh headers; never sent over transport. */
   headerAdmission?: (header: Readonly<Record<string, unknown>>) => Promise<boolean>;
-  sort?: ArtifactListSortV1; includeBody?: boolean; includeBinaryBodyPresence?: true; signal?: AbortSignal;
+  sort?: ArtifactListSortV1; includeBody?: boolean; includeBinaryBodyPresence?: true; includeFiling?: true; signal?: AbortSignal;
 }>;
 
 export type ArtifactListPageOptionsV1 = Readonly<Pick<ArtifactListSelectionOptionsV1,
-  'audience' | 'sharedWithTeamId' | 'sharedFolderId' | 'teamResourceKind' | 'limit' | 'cursor' | 'includeBody' | 'includeBinaryBodyPresence' | 'coarseKind' | 'kinds' | 'approvalStates' | 'approvalSessionIds' | 'browserListed' | 'indexedKinds' | 'ownerAccountId' | 'signal'> & { unclassified?: boolean | 'coarse' | 'approval'; includeStoredSize?: boolean }>;
+  'audience' | 'sharedWithTeamId' | 'sharedFolderId' | 'teamResourceKind' | 'limit' | 'cursor' | 'includeBody' | 'includeBinaryBodyPresence' | 'coarseKind' | 'kinds' | 'approvalStates' | 'approvalSessionIds' | 'browserListed' | 'indexedKinds' | 'ownerAccountId' | 'signal'> & { unclassified?: boolean | 'coarse' | 'approval'; includeStoredSize?: boolean; includeProvenance?: true }>;
 
 /** Public hosts select membership before paging. The executor admits private approval callers. */
 export function artifactActionListSelectionV1(input: ArtifactActionInputV1<'artifact.list'> & Readonly<{ signal?: AbortSignal }>): ArtifactListSelectionOptionsV1 {
-  const { kind, kinds, approvalStates, projectKey, ...options } = input;
+  const { kind, kinds, approvalStates, projectKey, returned, ...options } = input;
   const requested = kinds ?? (kind === undefined ? undefined : [kind]);
   const sort = input.sort ?? 'updated_desc';
-  const selection: ArtifactListSelectionOptionsV1 = projectKey === undefined
+  const returnedSelection = returned && { sessionIds: new Set(returned.sessionIds), since: returned.since };
+  const selection: ArtifactListSelectionOptionsV1 = projectKey === undefined && returnedSelection === undefined
     ? { ...options, sort }
-    : { ...options, sort, headerFilter: header => header.projectKey === projectKey };
+    : { ...options, sort,
+      detailsFilter: details => (projectKey === undefined || details?.projectKey === projectKey)
+        && (returnedSelection === undefined || (details?.returned !== undefined
+          && matchesReturnedResultSelectionV1(details.returned, returnedSelection))),
+    };
   if (requested === undefined) return { ...selection, ...(input.sharedWithTeamId ? {} : { browserListed: true }) };
   const selected = requested.filter(value => (kind === undefined || value === kind)
     && (getArtifactKindPolicyV1(value).browserListed || isApprovalArtifactKindV1(value)
@@ -55,6 +63,7 @@ export function artifactActionListSelectionV1(input: ArtifactActionInputV1<'arti
 
 type ArtifactListHeader = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; createdAt: number; updatedAt: number;
+  provenance?: ArtifactRevisionProvenanceV1;
   storedSizeBytes?: number; availability?: ArtifactLockedAvailabilityV1;
 }>;
 type ArtifactListPage<T> = Readonly<{ items: readonly T[]; nextCursor?: string; coverage?: 'complete' | 'partial';
@@ -123,6 +132,7 @@ function artifactHeaderSelection(options: ArtifactListSelectionOptionsV1 = {}) {
     const opaqueIndexedHeader = indexedPage && item.availability?.kind === 'locked' && typeof item.header.kind !== 'string';
     return (opaqueIndexedHeader || matchesKind(item, includeUnknownState))
       && (!options.headerFilter || options.headerFilter(item.header))
+      && (!options.detailsFilter || options.detailsFilter(item.provenance))
       && (!search || title(item).toLocaleLowerCase().includes(search));
   };
   const matches = (item: ArtifactListHeader) => matchesSelection(item, false);
@@ -178,11 +188,13 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   const received = options?.audience === 'received';
   const sizeSelection = options?.sort === 'size_desc' ? { includeStoredSize: true as const } : {};
   const folderId = options?.sharedFolderId;
+  const opensDetails = options?.detailsFilter !== undefined || options?.includeFiling === true;
   const pageProjection = {
     ...(folderId === undefined ? {} : { sharedFolderId: folderId }),
     ...(options?.includeBinaryBodyPresence ? { includeBinaryBodyPresence: true as const } : {}),
+    ...(opensDetails ? { includeProvenance: true as const } : {}),
   };
-  const readPage = folderId === undefined && !options?.includeBinaryBodyPresence
+  const readPage = folderId === undefined && !options?.includeBinaryBodyPresence && !opensDetails
     ? params.readPage
     : (page?: ArtifactListPageOptionsV1) => params.readPage({ ...page, ...pageProjection });
   if (kinds?.length === 0 || options?.approvalSessionIds?.length === 0) {
@@ -252,7 +264,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   // The incumbent /v1/artifacts route admits at most 500 structural rows per request.
   if (!options || (options.limit !== undefined && options.limit <= ARTIFACT_LIST_PAGE_MAX_ITEMS_V1
     && options.search === undefined && options.kind === undefined && kinds === undefined && options.indexedKinds === undefined
-    && options.browserListed === undefined && options.coarseKind === undefined && !options.headerFilter && !options.headerAdmission && !approvalSelection
+    && options.browserListed === undefined && options.coarseKind === undefined && !options.headerFilter && !options.detailsFilter && !options.headerAdmission && !approvalSelection
     && (options.sort === undefined || options.sort === 'updated_desc'))) {
     const page = await readPage(options);
     throwIfAborted(options?.signal);
@@ -317,7 +329,8 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
       if (coarseSelection) kindCoverage = requireArtifactKindCoverageV1(page.kindCoverage);
       if (page.coverage === 'partial') coverage = 'partial';
       if (approvalSelection && coverage !== 'partial' && page.items.some(unknownApprovalStateMatches)) coverage = 'partial';
-      for (const item of await admittedHeaders(page.items.filter(item => !selectedIds.has(item.artifactId)))) {
+      for (const item of await admittedHeaders(page.items.filter(item => !selectedIds.has(item.artifactId)
+        && !isArtifactKindAlwaysStoredV1(item.header.kind)))) {
         all.push(item);
         selectedIds.add(item.artifactId);
       }

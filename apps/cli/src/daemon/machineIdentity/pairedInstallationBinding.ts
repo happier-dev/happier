@@ -24,6 +24,7 @@ import type { RestrictedArmingDelegationV1 } from '@happier-dev/protocol/deploym
 
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readInstallationIdentityIfExists, readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 
@@ -63,7 +64,7 @@ export async function buildTerminalInstallationBindingCandidate(params: Readonly
         candidate: {
             v: 1,
             installationId: installation.installationId,
-            installationEd25519Pk: installation.publicKey,
+            installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation),
             installationXWingPk: await readInstallationXWingPublicKey(installation),
             machineId,
             supportsAccountSigningKeyPin: true,
@@ -78,10 +79,10 @@ export async function buildTerminalInstallationBindingCandidate(params: Readonly
     });
 }
 
-function namesThisInstallation(binding: Pick<MachineInstallationBindingV1, 'installationId' | 'installationEd25519Pk' | 'installationXWingPk'>,
+function namesThisInstallation(binding: Pick<MachineInstallationBindingV1, 'installationId' | 'installationMlDsa65Pk' | 'installationXWingPk'>,
     installation: MachineInstallationIdentityV1, xWingPk: string): boolean {
     return binding.installationId === installation.installationId
-        && binding.installationEd25519Pk === installation.publicKey
+        && binding.installationMlDsa65Pk === readInstallationMlDsa65PublicKey(installation)
         && binding.installationXWingPk === xWingPk;
 }
 
@@ -180,7 +181,7 @@ export async function signOwnInstallationBinding(params: Readonly<{
         const binding = await signMachineInstallationBindingV1({
             payload: {
                 v: 1, homeId: homeServerIdentityId, accountId, machineId, installationId: installation.installationId,
-                installationEd25519Pk: installation.publicKey, installationXWingPk: await readInstallationXWingPublicKey(installation),
+                installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation), installationXWingPk: await readInstallationXWingPublicKey(installation),
             },
             recoverySecret, accountMlDsa65Pk, randomBytes,
         });
@@ -235,13 +236,16 @@ async function readHomeConfirmedInstallation({ scope, token, serverId }: Restric
     }
     const installation = await readInstallationIdentityIfExists();
     if (!installation || installation.installationId !== scope.installationId) return null;
-    return { accountId, installation, registration, binding: registration.installationBindingByMachineId?.[scope.machineId] };
+    const pin = registration.rentalBroker;
+    const rentalBroker = pin?.homeId === scope.homeId && pin.machineId === scope.machineId && pin.installationId === scope.installationId
+        ? pin : undefined;
+    return { accountId, installation, registration, rentalBroker, binding: registration.installationBindingByMachineId?.[scope.machineId] };
 }
 
 /** A plain Account signs nothing for its Restricted Machine. This one may read plain content only; it receives no keys. */
 export async function readUnsignedRestrictedMachineInstallation(params: RestrictedMachineSignIn) {
     const confirmed = await readHomeConfirmedInstallation(params);
-    return confirmed && !confirmed.binding ? { accountId: confirmed.accountId, installation: confirmed.installation } : null;
+    return confirmed && !confirmed.binding ? { accountId: confirmed.accountId, installation: confirmed.installation, rentalBroker: confirmed.rentalBroker } : null;
 }
 
 /**
@@ -251,19 +255,20 @@ export async function readUnsignedRestrictedMachineInstallation(params: Restrict
 export async function readConfirmedRestrictedMachineInstallation(params: RestrictedMachineSignIn): Promise<Readonly<{
     accountId: string;
     installation: MachineInstallationIdentityV1;
+    rentalBroker?: MachineRegistration['rentalBroker'];
 }> & (
     | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1;
         hostedInstallationBinding: MachineInstallationBindingV2;
-        installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
+        installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationMlDsa65Pk' | 'installationXWingPk'> }>
     | Readonly<{ hostedDelegation?: never; hostedInstallationBinding?: never }>
 ) | null> {
     const { scope } = params;
     const confirmed = await readHomeConfirmedInstallation(params);
     if (!confirmed) return null;
-    const { accountId, installation, registration, binding } = confirmed;
+    const { accountId, installation, registration, binding, rentalBroker } = confirmed;
     const accountMlDsa65Pk = registration.accountMlDsa65PkByMachineId?.[scope.machineId];
     const ownScope = readRestrictedMachineCredentialScope(params.token);
-    if ((!binding || !accountMlDsa65Pk) && ownScope === undefined) return { accountId, installation };
+    if ((!binding || !accountMlDsa65Pk) && ownScope === undefined) return { accountId, installation, rentalBroker };
     if (!binding) return null;
     const installationXWingPk = await readInstallationXWingPublicKey(installation);
     const hosted = MachineInstallationBindingV2Schema.safeParse(binding);
@@ -273,7 +278,7 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
         const facts = hosted.data;
         // A Session's signed start names no enrollment. This computer's own sign-in does.
         const managedEnrollment = scope.managedEnrollment ?? ownScope?.managedEnrollment;
-        const installationPublicFacts = { installationEd25519Pk: installation.publicKey, installationXWingPk };
+        const installationPublicFacts = { installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation), installationXWingPk };
         if (facts.delegation.delegate.kind === 'teamController') {
             const run = ManagedRestrictedRunDeliveryV1Schema.safeParse(registration.restrictedRunGrant).data;
             const { mlDsa65Pk: _delegateKey, ...delegate } = facts.delegation.delegate;
@@ -287,12 +292,12 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
                 delegated: { scope: { ...runScope, ...installationPublicFacts },
                     currentArm: { ...facts.delegation, armingDelegation: facts.delegation },
                     presetId: facts.delegation.presetId, delegate } });
-            return verified ? { accountId, installation, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
+            return verified ? { accountId, installation, rentalBroker, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
         }
         return managedEnrollment && facts.delegation.delegate.kind === 'home'
             && facts.homeId === scope.homeId && facts.machineId === scope.machineId && facts.accountId === accountId
             && namesThisInstallation(facts, installation, installationXWingPk)
-            ? { accountId, installation, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
+            ? { accountId, installation, rentalBroker, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
     }
     if (!accountMlDsa65Pk) return null;
     const verified = await verifyMachineInstallationBindingV1({
@@ -301,9 +306,9 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
         expected: {
             v: 1, homeId: scope.homeId, machineId: scope.machineId, installationId: scope.installationId,
             accountId,
-            installationEd25519Pk: installation.publicKey,
+            installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation),
             installationXWingPk,
         },
     });
-    return verified ? { accountId, installation } : null;
+    return verified ? { accountId, installation, rentalBroker } : null;
 }

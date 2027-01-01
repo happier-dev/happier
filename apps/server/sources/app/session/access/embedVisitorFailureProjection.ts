@@ -272,7 +272,9 @@ function projectVisitorRawMessage(message: Row): Row {
 }
 
 function projectOrdinaryVisitorMessage(message: Row): Row {
-    const projected = projectMessage(message, projectVisitorRawMessage);
+    // An encrypted event can't be read here; like a readable one, it doesn't tell the visitor who sent it.
+    const named = message.messageRole === 'event' && message.accountActor !== undefined ? { ...message, accountActor: null } : message;
+    const projected = projectMessage(named, projectVisitorRawMessage);
     if (!('inputAdmissionReceipt' in projected)) return projected;
     const { inputAdmissionReceipt, ...shown } = projected;
     const receipt = readStoredSessionInputAdmissionReceipt(inputAdmissionReceipt);
@@ -447,7 +449,7 @@ export function projectActionAnswerForRequester<T extends Row & Readonly<{ actio
 
 /** A live Run in the Session, without the owner's accounts, limits and profile. Its error's own code can name a limit too. */
 export function projectExecutionRunUpdateForVisitor(payload: Row): Row {
-    return at(payload, 'run', within(({ resolvedSelection: _selection, requestedConfiguration: _requested, sideQuestionEffectiveModelId: _sideModel,
+    return at(payload, 'run', within(({ resolvedSelection: _selection, requestedConfiguration: _requested, requestedSpeed: _speed, sideQuestionEffectiveModelId: _sideModel,
         connectedServicesDefaultWarning: _warning, startContentOmissions: _startContent, usageLimitRecovery: _limit,
         profileId: _profile, profileSourceCustody: _custody, launchOrigin: _origin, ...run }) => at(run, 'error', within(error => {
         const issue = SessionRuntimeIssueV1Schema.safeParse(error.runtimeIssueV1);

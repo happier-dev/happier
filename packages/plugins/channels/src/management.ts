@@ -15,7 +15,7 @@ import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef }
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { readSessionPullRequestBindingRows, readSessionPullRequestLinks } from './sessionPullRequestBindings.js';
-import { persistConversationBindingCreation } from './bindingCreation.js';
+import { persistConversationBindingCreation, resolveNewSessionBindingPolicy } from './bindingCreation.js';
 import { selectSessionPullRequestRelations } from './sessionPullRequestRelations.js';
 import { applyAccountSessionPullRequestUnlinks, prepareAccountSessionPullRequestUnlink,
   readPullRequestSessionCheckout } from './sessionPullRequestRelationWrite.js';
@@ -198,6 +198,7 @@ import {
   createConversationSessionProjectionFrontierRow,
   createConversationSessionProjectionFrontierRowId,
   readConversationSessionProjectionNoHistoryBaseline,
+  type ReadSpawnedSessionProjection,
 } from './sessionProjection.js';
 import {
   deriveConversationSessionRotationRowId,
@@ -1145,6 +1146,7 @@ function sameConversationBindingTarget(
   if (left.sessionId !== right.sessionId
     || !pluginJsonValuesEqual(left.pullRequestLink ?? null, right.pullRequestLink ?? null)
     || left.policy.deliveryMode !== right.policy.deliveryMode
+    || left.policy.replyMode !== right.policy.replyMode
     || left.policy.permissionCeiling !== right.policy.permissionCeiling
     || left.policy.approvals.kind !== right.policy.approvals.kind
     || left.policy.newSession.kind !== right.policy.newSession.kind) {
@@ -1470,6 +1472,7 @@ async function createSessionProjectionFrontierForBinding(input: Readonly<{
   bindingId: string;
   target: ConversationBindingTargetV1;
   context: PluginInvocationContext;
+  readSpawnedTranscript?: ReadSpawnedSessionProjection;
 }>): Promise<JsonRecord | null> {
   if (input.target.kind === 'discussion') {
     const baseline = await input.context.services.actions.execute('discussion.read', {
@@ -1485,6 +1488,7 @@ async function createSessionProjectionFrontierForBinding(input: Readonly<{
     actions: input.context.services.actions,
     sessionId: input.target.sessionId,
     signal: input.context.signal,
+    readSpawnedTranscript: input.readSpawnedTranscript,
   });
   assertNotAborted(input.context.signal);
   if (baseline.kind !== 'ready') {
@@ -4023,6 +4027,7 @@ export async function createConversationThreadBindingForInvocation(input: Readon
   policy: ConversationSessionBindingTargetV1['policy'];
   /** Private Session-owner birth evidence, never an authorable binding field. */
   inboundBirthMessageId?: string;
+  readSpawnedTranscript?: ReadSpawnedSessionProjection;
 }>, context: PluginInvocationContext): Promise<ConversationThreadBindingCreateResult> {
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   const routerRow = await collection.get(input.routerBindingId, { signal: context.signal });
@@ -4090,7 +4095,9 @@ export async function createConversationThreadBindingForInvocation(input: Readon
     sharedEndpointInputModes: readConversationConnectionSharedEndpointInputModes(connection.payload),
     operation: 'channels_binding_create',
   });
-  const frontier = await createSessionProjectionFrontierForBinding({ bindingId, target: candidate.binding.target, context });
+  const frontier = await createSessionProjectionFrontierForBinding({
+    bindingId, target: candidate.binding.target, context, readSpawnedTranscript: input.readSpawnedTranscript,
+  });
   const frontierId = createConversationSessionProjectionFrontierRowId(bindingId);
   const result = await persistConversationBindingCreation({
     collection,
@@ -4242,7 +4249,27 @@ async function createConversationBindingWithAudience(
   } else {
     const target = resolvedTarget ?? await resolveBindingTargetForPersistence(createInput.target, context, allowedPrincipalIds);
     if (target.kind === 'notVerified') return target;
-    candidate = createCandidate(target);
+    const bindingTarget = target.kind !== 'session' || target.pullRequestLink !== undefined ? target : {
+      ...target,
+      policy: await resolveNewSessionBindingPolicy({
+        policy: target.policy,
+        externalAudience: endpoint.audience === 'shared',
+        readVerifiedBot: async () => {
+          const status = await context.services.actions.execute('session.status.get', { sessionId: target.sessionId }, { signal: context.signal });
+          if (isPluginActionApprovalRequestCreated(status)) {
+            throw pluginError('approval_request_created', 'The Session status could not be established before linking it.');
+          }
+          if (!('session' in status)) {
+            throw pluginError('code' in status ? status.code : 'channels_binding_session_not_verified', 'The Session status could not be established before linking it.');
+          }
+          if (status.session.id !== target.sessionId) {
+            throw pluginError('channels_binding_session_not_verified', 'The status read did not return the Session being linked.');
+          }
+          return status.session.bot !== undefined;
+        },
+      }),
+    };
+    candidate = createCandidate(bindingTarget);
     projectionFrontier = await createSessionProjectionFrontierForBinding({
       bindingId: candidate.binding.id,
       target: candidate.binding.target,
@@ -4970,17 +4997,18 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
     throw pluginError('channels_pr_link_native_origin_unavailable', 'Native PR attach requires the admitted provider source placement.');
   }
   assertSelectedTransportRoleAvailable({ provider, selectedTransport: 'checkpointedPull' });
-  // Admit the native credential and source once; private continuations consume
-  // these facts without another setup or a public-input bypass.
+  // The native source pins the Machine through sourceOrigin. Repository-only
+  // setup selects the requester's credential on that Machine.
+  const setupCredentialRef = credentialRef ?? undefined;
   const nativeSetup = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(provider.setup, {
-    repository: request.pullRequest.repository, ...(credentialRef === undefined ? {} : { credentialRef }),
-  }, { signal: context.signal, ...(credentialRef === undefined ? {} : { expectedSelectedConnectedAccountRef: credentialRef }),
+    repository: request.pullRequest.repository, ...(setupCredentialRef === undefined ? {} : { credentialRef: setupCredentialRef }),
+  }, { signal: context.signal, ...(setupCredentialRef === undefined ? {} : { expectedSelectedConnectedAccountRef: setupCredentialRef }),
     ...(sourceOrigin === undefined ? {} : { expectedExecutionRouting: getConversationConnectionExecutionRouting(getConversationConnectionTransportOrigin(sourceOrigin), provider.pluginId) }) });
   const setup = ConversationProviderSetupOutcomeV1Schema.parse(nativeSetup.result);
   if ('kind' in setup) throw pluginError('channels_pr_link_provider_not_ready', 'The selected native SCM account is not ready to attach this PR.', true);
   assertProviderSetupTransportFacts(setup);
   assertProviderExecutionOrigin({ provider, executionOrigin: nativeSetup.executionOrigin, operation: 'setup' });
-  if (credentialRef !== undefined && !pluginJsonValuesEqual(credentialRef, setup.credentialRef)) throw pluginError('channels_pr_link_credential_mismatch', 'The provider did not authenticate the exact configured credential.');
+  if (setupCredentialRef !== undefined && !pluginJsonValuesEqual(setupCredentialRef, setup.credentialRef)) throw pluginError('channels_pr_link_credential_mismatch', 'The provider did not authenticate the exact configured credential.');
   if (request.expectedRepositoryId !== undefined && setup.providerConnectionKey !== `${native.repositoryConnectionKeyPrefix}${request.expectedRepositoryId}`) throw pluginError('channels_pr_link_repository_mismatch', 'The authenticated repository does not match the immutable source identity.');
   const createInput: ConversationConnectionCreateInputV1 = { providerSelection, providerSetupInput: { repository: request.pullRequest.repository, credentialRef: setup.credentialRef }, credentialRef: setup.credentialRef, selectedTransport: 'checkpointedPull' };
   const connectionIdForTest = createConnectionId();

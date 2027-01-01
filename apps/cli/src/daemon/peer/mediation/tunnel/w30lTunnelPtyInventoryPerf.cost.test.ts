@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import {
     createPeerTcpTunnelRelayAuthorizationSigningInputV2,
     encodePeerTcpTunnelBinaryFrameV2,
@@ -12,10 +12,10 @@ import { parseWindowsNetstatTcpListeners } from '../../../local/services/invento
 import { normalizeLocalServiceScan } from '../../../local/services/inventory/scanner';
 import { createTerminalUrlDetector } from '../../../../terminal/pty/urlDetection';
 
-const relayKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+const relayKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(41)), secretKey: new Uint8Array(32).fill(41) };
 const trustRoots = [{
     keyId: 'w30l_cli_key_1',
-    publicKeyBase64Url: Buffer.from(relayKeyPair.publicKey).toString('base64url'),
+    publicKey: Buffer.from(relayKeyPair.publicKey).toString('base64url'),
 }] as const;
 
 function signRelayAuth(tunnelId: string) {
@@ -46,7 +46,7 @@ function signRelayAuth(tunnelId: string) {
         exp: 61_000,
         aud: 'happier-tcp-tunnel-relay-authorization' as const,
     };
-    const sig = tweetnacl.sign.detached(
+    const sig = signMlDsa65(
         Buffer.from(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload), 'utf8'),
         relayKeyPair.secretKey,
     );
@@ -54,7 +54,7 @@ function signRelayAuth(tunnelId: string) {
         payload,
         signature: {
             keyId: 'w30l_cli_key_1',
-            alg: 'Ed25519' as const,
+            alg: 'ml-dsa-65' as const,
             valueBase64Url: Buffer.from(sig).toString('base64url'),
         },
     };

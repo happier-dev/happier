@@ -20,13 +20,14 @@ function askingComputer(facts: Readonly<Record<string, unknown>> = {}, isSecret 
         managerSessionId: null, managerPolicy: null, available: true, answersWorkerQuestions: false });
     const sessions = new Map([snapshot('asker', 'alex'), snapshot('bot', 'alex'), snapshot('other-bot', 'alex'), snapshot('sams-bot', 'sam')]
         .map(row => [row.sessionId, row]));
+    let onLeadChange: ((previousManagerSessionId: string | null) => Promise<void>) | undefined;
     let applyKept!: (answer: unknown, params: unknown) => Promise<string>;
     const session = {
         sessionId: 'asker',
         rpcHandlerManager: new ServerBoundPermissionRpcHandlerManager('asker'),
         agentState: { completedRequests: {}, requests: { question: {
             tool: 'AskUserQuestion', kind: 'user_action', createdAt: 100, turnId: 'turn-1',
-            arguments: { questions: [{ question: 'Which picture?', options: [{ label: 'The red one' }], multiSelect: false, isSecret }] },
+            arguments: { questions: [{ question: 'Which picture?', options: [{ label: 'The red one' }, { label: 'The blue one' }], multiSelect: false, isSecret }] },
             questionV1: { mode: 'wait', lasting: false, ...questionV1 }, questionKind, currentHandler: { kind: 'person' },
             ...(lifetime && { lifetime, owner: { kind: 'plugin', pluginId: 'agent' } }),
         } } } as AgentState,
@@ -35,6 +36,10 @@ function askingComputer(facts: Readonly<Record<string, unknown>> = {}, isSecret 
         updateAgentState(update: (state: AgentState) => AgentState) { this.agentState = update(this.agentState); },
         async updateAgentStateRequestSettlement(update: (state: AgentState) => AgentState) { this.updateAgentState(update); },
         readQuestionSessionSnapshot: async (id: string) => sessions.get(id) ?? null,
+        subscribeQuestionManagerChanged(listener: NonNullable<typeof onLeadChange>) {
+            onLeadChange = listener;
+            return () => { onLeadChange = undefined; };
+        },
         bindPendingNativeAnswerHandler(handler: typeof applyKept) { applyKept = handler; },
     };
     const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Handover]' });
@@ -49,6 +54,11 @@ function askingComputer(facts: Readonly<Record<string, unknown>> = {}, isSecret 
             callerPermissionMode: 'default', requestId: 'bot-action' } });
     return {
         rpc, person, agent,
+        setLead: async (id: string, previous: string | null) => {
+            sessions.set('asker', { ...sessions.get('asker')!, managerSessionId: id, managerPolicy: { preset: 'everything' } });
+            sessions.set(id, { ...sessions.get(id)!, answersWorkerQuestions: true });
+            await onLeadChange?.(previous);
+        },
         rejoin: () => handler.handleToolCall(occurrence.id, 'AskUserQuestion', session.agentState.requests!.question!.arguments, { turnId: occurrence.turnId }),
         kept: (accountId: string, params: unknown) => {
             const storedFrame = JSON.stringify({ localId: 'a'.repeat(32), method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
@@ -58,6 +68,19 @@ function askingComputer(facts: Readonly<Record<string, unknown>> = {}, isSecret 
             return applyKept(received, received.content.v);
         },
         restart: () => handler.cancelByPlugin('agent', 'agent_runtime_replaced'),
+        stop: () => handler.reset({ scope: 'foreground' }),
+        reopen: () => new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Resumed question]' }),
+        reconnect: () => {
+            const reconnected = { ...session, rpcHandlerManager: new ServerBoundPermissionRpcHandlerManager('asker'),
+                agentState: structuredClone(session.agentState),
+                updateAgentState(update: (state: AgentState) => AgentState) {
+                    this.agentState = update(this.agentState);
+                    session.agentState = this.agentState;
+                },
+            };
+            handler.updateSession(reconnected as never);
+            return reconnected.rpcHandlerManager.handlers.get(RPC_METHODS.SESSION_USER_ACTION_ANSWER)!;
+        },
         holder: () => session.agentState.requests?.question?.currentHandler,
         settled: () => session.agentState.completedRequests?.question,
     };
@@ -147,6 +170,20 @@ describe('giving a waiting question away', () => {
         });
     });
 
+    it('sends the exact kept answer to the Session after Stop closed its question', async () => {
+        const computer = askingComputer({}, false, 'occurrence');
+        await computer.stop();
+        expect(computer.settled()).toMatchObject({ status: 'canceled', reason: 'Foreground turn stopped' });
+        computer.reopen();
+
+        await expect(computer.kept('alex', { ...answer(), requestCreatedAt: 99 })).resolves.toBe('permission_request_not_found');
+        await expect(computer.kept('alex', answer())).resolves.toBe('applied');
+        await expect(computer.kept('alex', answer())).resolves.toBe('applied');
+        expect(computer.settled()).toMatchObject({ status: 'approved', structuredAnswersV1: answers,
+            responseTarget: { kind: 'session_question_answer', sessionId: 'asker', sourceTurnId: occurrence.turnId },
+        });
+    });
+
     it.each(['sam first', 'owner first'] as const)('rejects a recalled answer and accepts the owner answer (%s)', async order => {
         const computer = askingComputer();
         await computer.rpc(give(sam('note')), computer.person('alex'));
@@ -170,6 +207,54 @@ describe('giving a waiting question away', () => {
         expect(computer.settled()).toMatchObject({ status: 'approved',
             answeredBy: { kind: 'person', accountId: order === 'sam first' ? 'sam' : 'alex' } });
         expect(computer.settled()?.answeredBy).not.toHaveProperty('handover');
+    });
+
+    it.each([
+        { selected: sam('selected-person'), answerBy: 'person' },
+        { selected: bot('selected-session'), answerBy: 'session' },
+    ] as const)('leaves the deliberately selected $answerBy in charge after a lead move', async ({ selected, answerBy }) => {
+        const computer = askingComputer();
+        await computer.setLead('bot', null);
+        await expect(computer.rpc(give(selected), computer.person('alex'))).resolves.toBeUndefined();
+        const holder = computer.holder();
+        await computer.setLead('other-bot', 'bot');
+        expect(computer.holder()).toEqual(holder);
+        const actor = answerBy === 'person' ? computer.person('sam') : computer.agent('bot');
+        await expect(computer.rpc(answer(selected.message.localId), actor)).resolves.toBeUndefined();
+        expect(computer.settled()).toMatchObject({ answeredBy: { kind: answerBy } });
+    });
+
+    it('settles a given question once in either race order with an Agent and passes up a third giving once after reconnect', async () => {
+        for (const winner of ['agent', 'giver', 'pass-up'] as const) {
+            const computer = askingComputer();
+            const invitation = bot('agent-invitation');
+            await expect(computer.rpc(give(invitation), computer.person('alex'))).resolves.toBeUndefined();
+            const actor = computer.agent('bot');
+            if (winner === 'pass-up') {
+                const respond = computer.reconnect();
+                expect(computer.holder()).toMatchObject({ kind: 'session', sessionId: 'bot' });
+                const passUp = { id: occurrence.id, disposition: 'pass_up', handoverLocalId: invitation.message.localId };
+                expect(await respond(passUp, actor)).toBeUndefined();
+                expect(await respond(passUp, actor)).toMatchObject(replaced);
+                expect(computer.holder()).toEqual({ kind: 'person', retiredHandoverLocalId: invitation.message.localId });
+                expect(computer.settled()).toBeUndefined();
+                continue;
+            }
+
+            const agentAnswer = { ...answer(invitation.message.localId), answers: { 'Which picture?': ['The blue one'] } };
+            const giverAnswer = answer();
+            const [accepted, refused] = await Promise.all(winner === 'agent'
+                ? [computer.rpc(agentAnswer, actor), computer.rpc(giverAnswer, computer.person('alex'))]
+                : [computer.rpc(giverAnswer, computer.person('alex')), computer.rpc(agentAnswer, actor)]);
+            expect(accepted).toBeUndefined();
+            expect(refused).toMatchObject(replaced);
+            expect(computer.settled()).toMatchObject({
+                status: 'approved',
+                answeredBy: winner === 'agent' ? { kind: 'session', sessionId: 'bot' } : { kind: 'person', accountId: 'alex' },
+                structuredAnswersV1: winner === 'agent' ? agentAnswer.answers : giverAnswer.answers,
+            });
+            expect(computer.holder()).toBeUndefined();
+        }
     });
 
     it('lets only the named Bot answer, with the message it got, and keeps it as the author', async () => {

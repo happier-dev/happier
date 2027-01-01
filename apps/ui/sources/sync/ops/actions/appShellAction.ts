@@ -3,7 +3,7 @@ import { AppShellActionInputSchemas, mutateAccountNoticeArtifactV1,
 import { buildBrowserCaptureComposerAttachment } from '@happier-dev/protocol/browser/context/composerAttachment';
 import { isAccountNoticeMutationActionIdV1, isNewSessionDraftEditActionIdV1, SESSION_DRAFT_AGENT_SET_ACTION_ID_V1,
     SESSION_DRAFT_DIRECTORY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
-import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { createMountedAccountNoticePort } from './mountedAccountNoticePort';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { executeSessionBulkAction } from '@/components/sessions/actions/sessionBulkActionExecution';
 import { SESSION_BULK_ACTION_IDS } from '@/components/sessions/actions/sessionBulkActionTypes';
@@ -18,7 +18,7 @@ import {
     materializeExactSessionDraftWithScopedRuntime,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { mutateInactiveSessionDraft, runWithSessionDraftRepositoryScopedRuntime } from '@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime';
-import { artifactContentUnavailable, captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { appendHostComposerAttachment, applyRegisteredNewSessionAgentIntent, applyRegisteredNewSessionDirectoryIntent, applyRegisteredNewSessionModelIntent } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { invokeMountedWorkRead } from './mountedWorkReadAction';
@@ -33,6 +33,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import type { SessionComposerDocumentBinding } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { isSideChatActionId } from '@happier-dev/protocol/actions/sideChatActionIds';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
 import { invokeSideChatAction } from '@/components/sessions/sideChat/sideChatActionOwner';
@@ -61,6 +62,24 @@ function appendActionInputToSessionDraft(
         items: [{ kind: 'text', text: input.text }], sessionBinding, discussionSource: input.discussionSource });
 }
 
+function projectSessionDraftAppendResult(
+    appended: Awaited<ReturnType<typeof appendActionInputToSessionDraft>> | undefined | null,
+    sessionId: string, createdAtMs: number,
+) {
+    if (appended?.status === 'applied') return { status: 'appended' as const, sessionId, createdAtMs };
+    if (appended?.status === 'limitExceeded') {
+        return {
+            ok: false as const,
+            errorCode: 'composer_attachment_limit',
+            error: t('plugins.triage.picker.refusal.attachmentLimit')
+                .replace('{maximum}', formatWithCachedNumberFormatter(appended.maximum)),
+            details: appended,
+            effectAttempted: false,
+        };
+    }
+    return { status: 'unavailable' as const };
+}
+
 export async function appendToActiveSessionDraft(
     input: SessionDraftAppendActionInput,
     lifetime: ServerAccountScopeLifetime, createdAtMs: number, signal?: AbortSignal, assertCurrent?: () => void,
@@ -71,7 +90,7 @@ export async function appendToActiveSessionDraft(
     if (assertCurrent) assertCurrent();
     else if (!lifetime.isCurrent()) return { status: 'unavailable' as const };
     const appended = await appendActionInputToSessionDraft(input, lifetime.scope);
-    return appended.status === 'applied' ? { status: 'appended' as const, sessionId, createdAtMs } : { status: 'unavailable' as const };
+    return projectSessionDraftAppendResult(appended, sessionId, createdAtMs);
 }
 
 /** Thin projection of the incumbent bulk-acknowledgement and draft-repository owners. */
@@ -84,32 +103,9 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
             if (!accountId || !serverId) return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
             const account = accountContext ?? await captureLazyActionAccountContext(serverId, context.signal);
             try {
-                const assertCurrent = () => {
-                    context.signal?.throwIfAborted();
-                    account.assertCurrent();
-                    if (account.accountId !== accountId || context.serverId
-                        && !areServerProfileIdentifiersEquivalent(account.serverId, context.serverId)) {
-                        throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
-                    }
-                };
-                let basis: DecryptedArtifact | null = null;
-                return await mutateAccountNoticeArtifactV1(actionId, input, { accountId, assertCurrent,
-                    read: async artifactId => {
-                        basis = await account.readArtifact(artifactId, { fresh: true, signal: context.signal });
-                        if (!basis?.isDecrypted || basis.draft === true || basis.bodyVersion === undefined) return null;
-                        const header = basis.rawHeader ?? basis.header;
-                        if (!header) return null;
-                        return { ...basis, artifactId: basis.id, header, body: basis.body,
-                            revision: { headerVersion: basis.headerVersion, bodyVersion: basis.bodyVersion } };
-                    },
-                    write: async request => {
-                        assertCurrent();
-                        if (!basis) throw new Error('usage_notice_unavailable');
-                        const committed = await account.updateArtifact(request.artifactId, request.header, request.body, basis, assertCurrent);
-                        if (!committed || committed.bodyVersion === undefined) throw artifactContentUnavailable(committed);
-                        return { ok: true, revision: { headerVersion: committed.headerVersion, bodyVersion: committed.bodyVersion } };
-                    },
-                });
+                return await mutateAccountNoticeArtifactV1(actionId, input, createMountedAccountNoticePort(
+                    account, { accountId, serverId: context.serverId ?? undefined, signal: context.signal },
+                ));
             } finally { if (!accountContext) account.dispose(); }
         }
         if (actionId === 'session.draft.append') {
@@ -139,9 +135,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                             return await appendActionInputToSessionDraft(parsed, binding.scope, binding);
                         },
                     });
-                    return appended?.status === 'applied'
-                        ? { status: 'appended', sessionId, createdAtMs }
-                        : { status: 'unavailable' };
+                    return projectSessionDraftAppendResult(appended, sessionId, createdAtMs);
                 }
                 return await appendToActiveSessionDraft(parsed,
                     account.accountOnlyLifetime, createdAtMs, context.signal, account.assertAccountCurrent);
@@ -157,6 +151,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                 if (actionId === 'inbox.get') {
                     const read = AppShellActionInputSchemas['inbox.get'].parse(input);
                     if ('projection' in read) {
+                        if (read.projection === 'decisions') return { status: 'unavailable' };
                         const { listAutomationDefinitionRuns } = await import('@/sync/api/automations/apiAutomationRuns');
                         const page = await listAutomationDefinitionRuns({ attention: 'required', cursor: read.cursor,
                             signal: context.signal, credentials: account.credentials, requestContext: account });

@@ -1113,6 +1113,22 @@ describe('the composed Session PR Resource', () => {
         } finally { host.dispose(); }
     });
 
+    it('still owes a metadata change to the next read when the read that took it was aborted', async () => {
+        const host = boundary();
+        try {
+            await host.read();
+            host.setMetadata(metadata(2));
+            host.changed('metadata');
+            const abandoned = new AbortController();
+            const read = Promise.resolve(runtime.read({ ...host.options, signal: abandoned.signal, async readAction() {
+                abandoned.abort();
+                throw new DOMException('Read abandoned', 'AbortError');
+            } }));
+            await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+            expect(await host.read()).toMatchObject({ kind: 'ready', pullRequests: [{ revision: 2 }] });
+        } finally { host.dispose(); }
+    });
+
     it('keeps native invalidation arriving during an in-flight source read for the next demand', async () => {
         const host = boundary();
         try {

@@ -34,9 +34,10 @@ import { hasAdmittedRequesterApiTokenContentCustody } from '@/daemon/sessionEncr
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { StoredCredentials } from '@/persistence';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { canUseLocalRuntimeAccount, isCustodianRequesterAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
@@ -171,7 +172,7 @@ export function readRoutedAccountPluginActionResult(attempt: CurrentProcessPlugi
 }
 
 function createAccountActionInvoker({ registry, purposeRuntime }: AccountExecutionRuntime,
-  options: Pick<AccountActionInvokerOptions, 'inheritedInvocation' | 'requestCurrentIntent'>): AccountActionInvoker {
+  options: Pick<AccountActionInvokerOptions, 'inheritedInvocation' | 'requestCurrentIntent' | 'accountKeyMissing'>): AccountActionInvoker {
   return createCommittedContributedActionInvoker({
     ...options,
     acquireRuntimeRegistryLease: async () => ({ registry, source: 'ephemeral', durableRevision: -1, release: async () => {} }),
@@ -199,7 +200,7 @@ function withoutOwnSessionActionRoot(context: RpcActionExecutorContext): RpcActi
 }
 
 /** Selects Account custody for both invocation and host-private declaration reads. */
-async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActionExecutionAttempt | { definition: ActionDefinitionV1 | null } | { spec: unknown }>(
+export async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActionExecutionAttempt | { definition: ActionDefinitionV1 | null } | { spec: unknown }>(
   params: AccountPluginActionRuntimeRequest,
   useRuntime: (runtime: AccountExecutionRuntime, credentials: StoredCredentials, requester?: RequesterAccountActionContext,
     context?: RpcActionExecutorContext) => T | Promise<T>,
@@ -267,8 +268,14 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
   const bindingServerIdentityId = typeof admittedBinding?.serverIdentityId === 'string' && admittedBinding.serverIdentityId.length > 0
     ? admittedBinding.serverIdentityId : null;
   const httpProjection = authorization?.requesterHttpProjection;
+  const restrictedTeamPicker = admittedBinding && readRestrictedDeploymentTeamPickerV1(admittedBinding)
+    && hostAccountId === admittedBinding.custodianAccountId
+    && admittedBinding.machineId === (params.host.runtimeActionMachineId ?? params.context?.defaultSessionMachineId)
+    && params.context?.externalActionTarget?.kind === 'machine'
+    && params.context.externalActionTarget.machineId === admittedBinding.machineId
+    && httpProjection;
   if (!requesterOperation && admittedBinding) {
-    if (!hostAccountId || !bindingAccountId || hostAccountId !== bindingAccountId
+    if (!hostAccountId || !bindingAccountId || (hostAccountId !== bindingAccountId && !restrictedTeamPicker)
       || !hostServerIdentityId || !bindingServerIdentityId || hostServerIdentityId !== bindingServerIdentityId
       || (httpProjection && (httpProjection.accountId !== bindingAccountId || httpProjection.serverIdentityId !== bindingServerIdentityId
         || !await httpProjection.isCurrent()))) {
@@ -283,9 +290,10 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
     && (hostAccountId === null || !isCustodianRequesterAdmission({
       accountId: hostAccountId, machineAdmission: params.context?.machineAdmission }));
   const sharedIngressWithoutRequester = !requesterOperation
-    && Boolean(params.context?.externalActionCredential || sharedSessionCall);
+    && Boolean(params.context?.externalActionCredential || sharedSessionCall || restrictedTeamPicker);
   const capturedOperation = requesterOperation ?? (sharedIngressWithoutRequester ? undefined : params.host.savedSecretOperationContext);
-  return await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+  // The Account Action and its nested host Actions share the Home Settings scope.
+  return await runWithServerHttpBaseUrl({ serverId, serverApiUrl: serverHttpBaseUrl }, async () => {
     // A received invocation retains its admitted Account holder. Ordinary
     // local ingress establishes its own explicit credential's policy first.
     // A call without the Account's keys keeps the daemon's: it cannot open the Settings it would load.
@@ -373,9 +381,6 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
         }
       }
     }
-    if (!requesterOperation && admittedBinding && admittedBinding.accountId !== readAccountIdFromToken(hostCredentials.token)) {
-      return authorityChanged;
-    }
     const snapshot = capturedOperation ? null : getActiveAccountSettingsSnapshot();
     // Retain the admitted Account lifetime. Home remains responsible for
     // accepting the captured credential on each request after local rotation.
@@ -416,7 +421,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
           && !params.context?.externalActionCredential && !sharedSessionCall)
         || sameAccountSignedAuthorization
         || sameAccountApiTokenAuthorization)
-      && snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
+      && snapshot?.scopeKey === resolveAccountSettingsScopeKey(credentials)
       ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl,
         isCurrent: async () => isCurrent()
           && (!sameAccountApiTokenAuthorization
@@ -615,6 +620,7 @@ async function executeInAccountRuntime(params: Parameters<typeof executeAccountP
     listContributedActionDefinitions: list,
     readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
     invokeContributedAction: createAccountActionInvoker({ registry, purposeRuntime }, {
+      ...(credentials.encryption ? {} : { accountKeyMissing: true as const }),
       ...(params.inheritedInvocation ? { inheritedInvocation: params.inheritedInvocation } : {}),
       requestCurrentIntent: workflowInvocation && approvalHold && approvalHold.actionRequestId === origin?.actionRequestId
         ? async request => {

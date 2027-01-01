@@ -1208,12 +1208,12 @@ describe('ServiceRowView', () => {
     });
 
     it('does not repeat a detected process\'s name in its facts line', async () => {
-        // Owner screenshot 2026-10-30 16:53: "node ● Running" over "localhost:35681 · node · on NLDW6".
+        // Owner screenshot 2026-10-30 16:53: "node ● Running" over "localhost:35681 · node · on NODE6".
         const row = serviceRow({ scope: 'machine', title: 'node', processLabel: 'node', serviceLabel: 'node',
             addressLabel: 'localhost:35681', status: 'running', reasonCode: null,
             target: launchTarget({ state: 'available', unavailableReason: undefined }) });
-        const screen = await renderScreen(<ServiceRowView row={row} machineName="NLDW6" testID="row" />);
-        expect(collectMetaText(screen.findByTestId('row-meta')!).replace(/\s+/g, ' ').trim()).toBe('localhost:35681 · on NLDW6');
+        const screen = await renderScreen(<ServiceRowView row={row} machineName="NODE6" testID="row" />);
+        expect(collectMetaText(screen.findByTestId('row-meta')!).replace(/\s+/g, ' ').trim()).toBe('localhost:35681 · on NODE6');
     });
 
     it('labels every status as last known while the machine is offline', async () => {

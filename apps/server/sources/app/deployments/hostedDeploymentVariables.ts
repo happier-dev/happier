@@ -28,10 +28,10 @@ import { readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/worke
 import { inTx, type Tx } from '@/storage/inTx';
 import { canAdmitHostedDeployment, deploymentFailure, refuseDeploymentEnvironmentChange, type DeploymentAuthentication } from './deploymentAdmission';
 import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
-import { deploymentContentSavedBy, deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader,
+import { deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader,
     setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { readHostedDeploymentRoleTargetInTx } from './deploymentHostedOperation';
-import { isPrivateDeploymentBrokerConfigured, submitPrivateBrokerRequest } from './privateBroker/submitPrivateBrokerOperation';
+import { isPrivateDeploymentBrokerConfigured, readDeploymentCredentialCustody, submitPrivateBrokerRequest } from './privateBroker/submitPrivateBrokerOperation';
 import { createHostedDeploymentStoredContentInTx, readPlainDeploymentEnvironmentContentInTx, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
 
 const unknownOutcome = { ok: false as const, error: 'outcome_unknown', errorCode: 'outcome_unknown' };
@@ -147,10 +147,9 @@ async function prepareHomeVariablesWrite(tx: Tx, input: Extract<Input, { variabl
             const retainPrevious = readConflictedDeploymentVariableRemovalNamesV1(failures, roleInput.remove, content.bindings);
             const settledContent = { ...content, bindings: [...content.bindings,
                 ...previousBindings.filter(binding => binding.purpose === 'variable' && retainPrevious.has(binding.name))] };
-            const body = encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(JSON.stringify(settledContent), previous.artifactOwner,
-                deploymentContentSavedBy(accountId, authentication)));
+            const body = encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(JSON.stringify(settledContent)));
             const stored = await updateDeploymentStoredContentInTx(settlement, accountId, loaded.admission, loaded.row,
-                { expectedBodyVersion: loaded.row.contentBodyVersion!, body }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+                { expectedHeaderVersion: loaded.row.contentHeaderVersion!, expectedBodyVersion: loaded.row.contentBodyVersion!, body }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
                 [], undefined, true);
             return stored.ok ? { ...stored, candidate: { ...previous, content: settledContent },
                 referencedSavedSecretRevisions: retainPrevious.size
@@ -180,7 +179,8 @@ async function prepareHomeVariablesWrite(tx: Tx, input: Extract<Input, { variabl
 export async function setHostedDeploymentVariables(accountId: string, authentication: DeploymentAuthentication,
     input: Input): Promise<DeploymentBindingsSetResultV1> {
     const useBroker = 'broker' in input;
-    if (isPrivateDeploymentBrokerConfigured() !== useBroker) return useBroker ? brokerUnavailable : deploymentFailure('unsupported_action');
+    if (useBroker && !isPrivateDeploymentBrokerConfigured()) return brokerUnavailable;
+    if (!useBroker && readDeploymentCredentialCustody() === 'broker') return deploymentFailure('unsupported_action');
     const { environmentId, expectedRevision, targetLinkId, expectedTargetLinkRevision, actionOperationId } = input;
     const address = createHash('sha256').update(JSON.stringify([environmentId, actionOperationId])).digest('hex');
     const key = `${ACCOUNT_SCOPED_KV_RESERVED_PREFIX}deployment-hosted-variables/v1/${address}`;
@@ -202,7 +202,7 @@ export async function setHostedDeploymentVariables(accountId: string, authentica
         if (row.revision !== expectedRevision) {
             return deploymentFailure('deployment_conflict');
         }
-        const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.sync');
+        const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.sync', authentication);
         if (!selected.ok) return selected;
         if (selected.link.revision !== expectedTargetLinkRevision) return deploymentFailure('deployment_conflict');
         const previous = await readPlainDeploymentEnvironmentContentInTx(tx, accountId, admission.owner, row);
@@ -260,14 +260,13 @@ type AdmittedEnvironment = Extract<Awaited<ReturnType<typeof loadDeploymentEnvir
 export async function readHostedDeploymentVariables(accountId: string, authentication: DeploymentAuthentication,
     address: Pick<Input, 'serverId' | 'environmentId' | 'targetLinkId'> & { brokerJob?: BrokerJobV1 }, signal: AbortSignal) {
     const { serverId, environmentId, targetLinkId, brokerJob } = address;
-    if (isPrivateDeploymentBrokerConfigured() !== Boolean(brokerJob)) {
-        return brokerJob ? brokerUnavailable : deploymentFailure('unsupported_action');
-    }
+    if (brokerJob && !isPrivateDeploymentBrokerConfigured()) return brokerUnavailable;
+    if (!brokerJob && readDeploymentCredentialCustody() === 'broker') return deploymentFailure('unsupported_action');
     const admitted = await inTx(async tx => {
         const loaded = await loadDeploymentEnvironmentInTx(tx, accountId, serverId, environmentId, authentication);
         if (!loaded.ok) return loaded;
         if (!canAdmitHostedDeployment(loaded.admission.owner, accountId, authentication)) return deploymentFailure('deployment_access_denied');
-        const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.read');
+        const selected = await readHostedDeploymentRoleTargetInTx(tx, accountId, loaded, targetLinkId, 'variables.read', authentication);
         if (!selected.ok) return selected;
         const operands = variableAddress(serverId, loaded, selected);
         if (brokerJob) {

@@ -130,10 +130,11 @@ export function resolveProcessCustodyTargetExecutableRelativePath(arch: typeof P
  * architectures, staged beside the host helper. Shipped by every payload because
  * the holder in a container calls it for confined workspace operations.
  */
-export async function stageProcessCustodyTargetRuntimes({ repoRoot, payloadDir, runCommand }: {
+export async function stageProcessCustodyTargetRuntimes({ repoRoot, payloadDir, runCommand, env = process.env }: {
   repoRoot: string;
   payloadDir: string;
   runCommand: RunCommand;
+  env?: NodeJS.ProcessEnv;
 }): Promise<Record<typeof PROCESS_CUSTODY_TARGET_ARCHES[number], string>> {
   const staged = {} as Record<typeof PROCESS_CUSTODY_TARGET_ARCHES[number], string>;
   for (const arch of PROCESS_CUSTODY_TARGET_ARCHES) {
@@ -141,7 +142,7 @@ export async function stageProcessCustodyTargetRuntimes({ repoRoot, payloadDir, 
     await mkdir(join(payloadDir, 'tools', 'unpacked', 'targets'), { recursive: true });
     await runCommand('go', [...GO_BUILD_FLAGS, '-o', executablePath, '.'], {
       cwd: join(repoRoot, 'apps', 'cli', 'native', 'processcustody'),
-      env: buildEnvironment({ os: 'linux', arch, exeExt: '', bunTarget: `linux-${arch}` }),
+      env: buildEnvironment({ os: 'linux', arch, exeExt: '', bunTarget: `linux-${arch}` }, env),
     });
     await chmod(executablePath, 0o755);
     await ensureFileExists(executablePath);

@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 export { readNewSessionRouteParams, type NewSessionRouteDto } from '@/components/appShell/workspace/promptLinkParams';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 
@@ -21,7 +22,7 @@ export function buildNewSessionLaunchRouteParams(params: Readonly<{
     draftId: string;
     directory?: string | null;
     /** `managed`: the Session starts without a folder, also when another one was used last. */
-    directoryKind?: 'managed' | null;
+    directoryKind?: Exclude<SessionDirectoryIntentV1['kind'], 'path'> | null;
     machineId?: string | null;
     targetServerId?: string | null;
     worktree?: string | null;
@@ -30,7 +31,7 @@ export function buildNewSessionLaunchRouteParams(params: Readonly<{
 }>): Readonly<{
     draftId: string;
     directory?: string;
-    directoryKind?: 'managed';
+    directoryKind?: Exclude<SessionDirectoryIntentV1['kind'], 'path'>;
     machineId?: string;
     spawnServerId?: string;
     worktree?: string;

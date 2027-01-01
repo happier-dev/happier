@@ -363,6 +363,45 @@ async function openPoolHost(homeDir: string, alternateModel = false, promoteBefo
     } };
 }
 
+it('offers an independent account and the enabled members’ models under the chosen pool', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'pool-picker-' }, async ({ homeDir }) => {
+    const { pool, owner, fixture, close } = await openPoolHost(homeDir, true, false, false, undefined, false, true);
+    try {
+      pool.removeMember('third');
+      const discovery = createRuntimeProviderModelManagementServices({
+        machineId: fixture.machineId, acquireRuntimeLease: async () => fixture.lease, featureGate: { isEnabled: () => true },
+        getAccountSettingsSnapshot: () => fixture.snapshot,
+        resolveManagedPurposeBindingIntentSelection: owner.resolveBindingIntentSelection,
+        listProviderConnectedAccountProfiles: async () => (await pool.listAccounts()).accounts,
+        listProviderConnectedAccountGroups: async () => [await pool.readGroup()],
+        modelSettingsMutation: unused,
+        invokeConnectedAccountNativeModels: async ({ params }) => {
+          const bindings = ConnectedServiceBindingsV2Schema.parse((params as { connectedServices: unknown }).connectedServices);
+          const binding = bindings.bindingsByServiceId['acme.shared-registry/accounts'];
+          if (binding?.source !== 'connected' || !('profileId' in binding)) throw new Error('Expected an account probe');
+          return { ok: true, result: { agentId: fixture.agentId, source: 'dynamic', supportsFreeform: false,
+            availableModels: ['both', binding.profileId].map(id => ({ id, name: id })) } };
+        },
+      });
+      const result = await discovery.projectModels({
+        machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
+        connectedServices: { v: 2, bindingsByServiceId: {
+          'acme.shared-registry/accounts': { source: 'connected', selection: 'group', groupId: 'source-pool' },
+        } },
+      });
+      if (result.status !== 'success') throw new Error(JSON.stringify(result));
+      const account = result.groups.find(group => group.connectedAccountTarget?.kind === 'account'
+        && group.connectedAccountTarget.account.accountId === 'third');
+      expect(account?.rows.map(row => row.descriptor.id)).toEqual(['both', 'third']);
+      const target = { kind: 'group', service, groupId: 'source-pool' };
+      const group = result.groups.find(group => group.connectedAccountTarget?.kind === 'group');
+      expect(group?.connectedAccountTarget).toEqual(target);
+      expect(group?.rows.map(row => row.descriptor.id).sort()).toEqual(['both', 'first', 'second']);
+      expect(group?.rows.map(row => row.gatewaySlots?.[0]?.target)).toEqual([target, target, target]);
+    } finally { await close(); }
+  });
+});
+
 it.each([
   { gateway: 'managed', kind: 'session', alternate: false },
   { gateway: 'managed', kind: 'execution_run', alternate: false },
@@ -475,10 +514,41 @@ it.each([
       const selection = (modelId: string) => ({ v: 2, updatedAt: 1, ref: { source: 'connected_account', purpose,
         endpointTemplateId: 'api', agentTargetKey: fixture.agentTargetKey, modelId } }) as const;
       const backendTarget = { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } } as const;
-      const connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
-        'acme.shared-registry/accounts': { source: 'connected', selection: 'group', groupId: 'source-pool' } } });
+      const poolBinding = { source: 'connected', selection: 'group', groupId: 'source-pool' } as const;
+      let connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+        'acme.shared-registry/accounts': poolBinding } });
+      let selectedModel = selection('example');
+      if (!alternate && !threeAccounts && dailyLimit === null) {
+        const discovery = createRuntimeProviderModelManagementServices({
+          machineId: fixture.machineId, acquireRuntimeLease: async () => lease, featureGate: { isEnabled: () => true },
+          getAccountSettingsSnapshot: () => fixture.snapshot,
+          resolveManagedPurposeBindingIntentSelection: owner.resolveBindingIntentSelection,
+          listProviderConnectedAccountProfiles: async () => (await pool.listAccounts()).accounts,
+          listProviderConnectedAccountGroups: async () => [await pool.readGroup()],
+          modelSettingsMutation: unused,
+        });
+        const projection = await discovery.projectModels({
+          machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
+          connectedServices: { v: 2, bindingsByServiceId: {} }, includeSavedConnections: true,
+        });
+        expect(projection).toMatchObject({ status: 'success', groups: expect.arrayContaining([expect.objectContaining({
+          connectedAccountTarget: { kind: 'group', service, groupId: 'source-pool' },
+          rows: expect.arrayContaining([expect.objectContaining({ ref: selectedModel.ref })]),
+        })]) });
+        if (projection.status !== 'success') throw new Error('Expected the model picker');
+        const row = projection.groups.find(group => group.connectedAccountTarget?.kind === 'group')?.rows
+          .find(row => row.descriptor.id === 'example');
+        const target = row?.gatewaySlots?.[0]?.target;
+        if (!row || !('source' in row.ref) || row.ref.source !== 'connected_account' || target?.kind !== 'group') {
+          throw new Error('Expected a Provider-purpose model with its pool binding');
+        }
+        selectedModel = { ...selectedModel, ref: row.ref };
+        connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+          'acme.shared-registry/accounts': { ...poolBinding, groupId: target.groupId },
+        } });
+      }
       const launch = (modelId = 'example') => prepareProviderLaunch({
-        selection: selection(modelId), backendTarget, connectedServices,
+        selection: modelId === 'example' ? selectedModel : selection(modelId), backendTarget, connectedServices,
         machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
         featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }), createAuthorizationAttempt: unused,
         managedPurposeContext: providerContext,
@@ -966,6 +1036,10 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
     }
     if (path === '/v1/account/encryption/currentness') { response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 })); return; }
+    if (path === '/v1/account/encryption') {
+      response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      return;
+    }
     if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) { response.end(JSON.stringify({ status: 'present', revision: 1,
       content: { t: 'plain', v: savedGateway } })); return; }
     if (path.startsWith('/v1/teams/credential-resources/entitled/')) {
@@ -1134,7 +1208,7 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
             resourceId: request.resourceId, sourceRevision: request.sourceRevision, brokerPlacementFingerprint: 'c'.repeat(64), initiatorTokenEpoch: 0,
             initiator: { accountId: 'owner', machineId: fixture.machineId, endpointId: 'a'.repeat(64) },
             target: { custodianAccountId: 'colleague', machineId: 'broker', endpointId: 'b'.repeat(64) }, consumer: request.consumer, application: request.application,
-          }, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } },
+          }, signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'A'.repeat(4412) } },
             target: { custodianAccountId: 'colleague', brokerMachineId: 'broker', endpointId: 'b'.repeat(64), endpointRevision: 1,
               endpoint: { endpointId: 'b'.repeat(64) } } }),
           openTunnel: async () => ({ localPort: brokerAddress.port, localCapability: 'c'.repeat(64), observedPath: 'relay',
@@ -1403,7 +1477,7 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
             const directRefusal = bridge.getPublic(picked.runId)?.error;
             expect(directRefusal).toMatchObject({ code: refusal?.code, details: refusal?.details });
             expect(describeTeamCredentialRefusal(directRefusal?.code, directRefusal?.details))
-              .toBe('You no longer have access to this Team model. Choose another model.');
+              .toBe('You no longer have access to this shared model. Choose another model.');
             expect(homeReads).toContain('/v1/teams/credential-resources/entitled/list');
             expect(homeReads).not.toContain(groupPath);
           }

@@ -1619,85 +1619,15 @@ describe('startUiWeb baseUrl resolution', () => {
     }
   }, 10_000);
 
-  it.each([
-    { ci: 'true', result: 'export failure' },
-    { ci: 'false', result: 'Metro' },
-  ])('reports $result when the default web export fails (CI=$ci)', async ({ ci }) => {
+  it('fails when the web export fails', async () => {
     vi.resetModules();
-    const message = 'Expo web export failed';
-    exportError = new Error(message);
+    exportError = new Error('Expo web export failed');
     const { startUiWeb } = await import('./uiWeb');
-
     const testDir = await mkdtemp(join(tmpdir(), 'happier-uiweb-'));
-    await writeFile(join(testDir, 'ui.web.stdout.log'), 'http://localhost:19006\n', 'utf8');
-    await writeFile(join(testDir, 'ui.web.stderr.log'), '', 'utf8');
 
-    const fetchMock = vi.fn(async (input: unknown): Promise<FakeFetchResponse> => {
-      const url = resolveUrlString(input);
-      const parsed = new URL(url);
-
-      if (parsed.pathname === '/status') {
-        return okText('packager-status:running', 'text/plain');
-      }
-
-      if (parsed.pathname === '/') {
-        return okText(
-          '<!doctype html><html><head><script src="/index.bundle?platform=web&dev=false&minify=true"></script></head></html>',
-          'text/html',
-        );
-      }
-
-      if (parsed.pathname.startsWith('/index.bundle')) {
-        return okText('globalThis.__HAPPIER_E2E__ = true;', 'application/javascript');
-      }
-
-      return notOk();
-    });
-
-    const originalFetch = globalThis.fetch;
-    (globalThis as { fetch: typeof fetch }).fetch = fetchMock as unknown as typeof fetch;
-
-    try {
-      const start = Promise.race([
-        startUiWeb({
-          testDir,
-          env: {
-            CI: ci,
-            HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: buildUniqueUiWebExportNamespace('fallback'),
-            HAPPIER_E2E_UI_WEB_METRO_STATUS_TIMEOUT_MS: '150',
-            HAPPIER_E2E_UI_WEB_METRO_STATUS_ATTEMPT_TIMEOUT_MS: '25',
-            HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: '500',
-          },
-        }),
-        new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error('startUiWeb did not finish within the fallback budget')), 6_000);
-        }),
-      ]);
-
-      if (ci === 'true') {
-        await expect(start.then(async (started) => {
-          await started.stop();
-          return started.mode;
-        })).rejects.toThrow(message);
-        expect(spawnCallCount).toBe(0);
-        expect(readUiWebExportRunLoggedCalls()).toHaveLength(1);
-        return;
-      }
-
-      const started = await start;
-      expect(readUiWebExportRunLoggedCalls()).toHaveLength(1);
-      expect(spawnCallCount).toBe(1);
-      expect(lastSpawnArgs).toEqual(expect.arrayContaining(['start', '--web']));
-      expect(started.mode).toBe('metro');
-      await started.stop();
-    } finally {
-      if (typeof originalFetch === 'function') {
-        (globalThis as { fetch: typeof fetch }).fetch = originalFetch;
-      } else {
-        delete (globalThis as { fetch?: unknown }).fetch;
-      }
-    }
-  }, 10_000);
+    await expect(startUiWeb({ testDir, env: { HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: buildUniqueUiWebExportNamespace('failed') } }))
+      .rejects.toThrow('Expo web export failed');
+  });
 
   it('exports a beforeAll timeout budget that covers cold Expo startup phases', async () => {
     const uiWebModule = await import('./uiWeb');
@@ -1709,14 +1639,6 @@ describe('startUiWeb baseUrl resolution', () => {
         HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: '420000',
       }),
     ).toBeGreaterThan(420_000);
-  });
-
-  it('keeps the export build timeout above the observed cold export wall time', async () => {
-    const uiWebExportModule = await import('./uiWebExport');
-    const resolveUiWebExportBuildTimeoutMs = (uiWebExportModule as Record<string, unknown>).resolveUiWebExportBuildTimeoutMs;
-
-    expect(typeof resolveUiWebExportBuildTimeoutMs).toBe('function');
-    expect((resolveUiWebExportBuildTimeoutMs as (env: NodeJS.ProcessEnv) => number)({})).toBe(480_000);
   });
 
   it('keeps the Metro readiness timeout high enough for cold CI startup', async () => {

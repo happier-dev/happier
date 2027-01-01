@@ -140,6 +140,9 @@ function generateProviderSchemaFromPostgres(
             (model) => model
                 .replace(/^([ \t]*(?:followPolicy|notifyOnce)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText")
                 .replace(/^([ \t]*sourceKey\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(202)"));
+        // A Check's shared notice recipients are a serialized document.
+        body = body.replace(/^model\s+AutomationTrigger\s+\{[\s\S]*?^\}/gm,
+            (model) => model.replace(/^([ \t]*sharedChartNoticeRecipientsJson\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.LongText"));
         // Preserve the full VARCHAR(191) resource id plus the longest domain prefix, discussion:.
         body = body.replace(/^model\s+SessionFollowEdge\s+\{[\s\S]*?^\}/gm,
             (model) => model.replace(/^([ \t]*sourceKey\s+String)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(202)"));
@@ -185,7 +188,7 @@ function generateProviderSchemaFromPostgres(
             body = body.replace(/^(\s*(?:runLifecycleConfigurationJson|causeRunLifecycleEvidenceJson|causeActionEvidenceJson|causePluginEventEvidenceJson|actionIdsJson)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*workflowAcceptedSnapshotEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*workflowCheckpointEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
-	        body = body.replace(/^(\s*(?:workflowDisplaySummaryEnvelope|filmEnvelope)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
+	        body = body.replace(/^(\s*(?:workflowDisplaySummaryEnvelope|resultRecipientEnvelope|filmEnvelope)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*(?:workflowInvocationJson|automationLifecycleFactsJson)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*contentEnvelope\s+String\b)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*missedIssueEvidenceEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");

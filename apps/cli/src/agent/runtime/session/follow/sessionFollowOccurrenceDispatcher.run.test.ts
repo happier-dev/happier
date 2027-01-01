@@ -465,7 +465,7 @@ it.each([
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     if (path.endsWith('/follows/sessions')) {
       expect(options?.params).toEqual({ projection: 'recovery' });
-      return { status: 200, data: { sources: [{ source, deliveryState: 'eligible' }] } };
+      return { status: 200, data: { sources: [{ source, deliveryState: 'eligible', futureRecoveryField: 1 }] } };
     }
     if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [] } };
     if (path === '/v2/account/session-follow-preferences') return { status: 200,
@@ -564,7 +564,7 @@ it.each([
     const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId, original });
     expect(pending.get(localId)?.suppressed).toBe(false);
     expect(JSON.stringify(pending.get(localId)?.body)).toContain(JSON.stringify(SessionFollowInputV1Schema.parse({ v: 1, original,
-      event: occurrence.event, delivery: permissionOccurrence ? 'wake' : 'next_turn' })));
+      event: occurrence.event, delivery: 'next_turn' })));
     await deliver();
     expect(pending.size).toBe(2);
     if (kind === 'execution_run' && entry === 'notification' && eventKind === 'finished') {

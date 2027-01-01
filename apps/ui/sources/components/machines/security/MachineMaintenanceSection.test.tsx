@@ -18,6 +18,7 @@ import {
   type MachineMaintenancePolicyV1,
   type MachineMaintenanceSetInputV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import type { MachineRepairStateV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 import { storage } from '@/sync/domains/state/storage';
 import { resetScopedHomeActionExecutorsForTests } from '@/sync/ops/actions/scopedHomeActionExecutor';
@@ -80,7 +81,9 @@ let storedPolicy: MachineMaintenancePolicyV1;
 let getCalls: Array<Record<string, unknown>>;
 let setCalls: Array<Record<string, unknown>>;
 let failGetOnce: boolean;
-let repairState: 'ready' | 'off' | 'authentication_failed' | null;
+let failRepairOnce: boolean;
+let refuseRepair: boolean;
+let repairState: ReturnType<typeof MachineRepairStateV1Schema.parse> | null;
 let customGetHandler:
   | ((body: Record<string, unknown>) => Promise<Response> | Response | undefined)
   | undefined;
@@ -107,6 +110,8 @@ beforeEach(async () => {
   repairState = null;
   customGetHandler = undefined;
   customSetHandler = undefined;
+  failRepairOnce = false;
+  refuseRepair = false;
 
   served = await serveAccountHomes({
     homes: [
@@ -129,9 +134,12 @@ beforeEach(async () => {
     ],
     route: async (req) => {
       if (req.path === '/v1/machines/repair/get') {
-        return repairState
-          ? Response.json({ state: repairState })
-          : Response.json({ error: 'not_found' }, { status: 404 });
+        if (failRepairOnce) {
+          failRepairOnce = false;
+          return Response.json({ error: 'internal_error' }, { status: 503 });
+        }
+        if (refuseRepair) return Response.json({ ok: false, error: 'machine_access_denied' }, { status: 403 });
+        return Response.json(repairState ?? { state: 'off' });
       }
       if (req.path === '/v1/machines/maintenance/get') {
         const body = (req.body ?? {}) as Record<string, unknown>;
@@ -274,8 +282,8 @@ describe('MachineMaintenanceSection', () => {
     expect(setCalls).toHaveLength(0);
   });
 
-  it('only shows the saved service restart grant while the Home says SSH repair is ready', async () => {
-    repairState = 'off';
+  it('offers automatic service restart for ready SSH repair', async () => {
+    repairState = { state: 'off' };
     storedPolicy = { ...storedPolicy, grants: { ...storedPolicy.grants, serviceRestart: 'automatic' } };
     const screen = await renderScreen(
       <MachineMaintenanceSection
@@ -297,20 +305,69 @@ describe('MachineMaintenanceSection', () => {
     expect(grantRow('serviceRestart')).toBeUndefined();
     expect(getCalls[0]).toEqual({ machineId: MACHINE_ID });
 
-    repairState = 'ready';
+    repairState = { state: 'ready' };
     await publishMachineChange();
     await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('automatic'));
+    expect(screen.findByTestId(`${prefix}:service-restart-by-hand`)).toBeNull();
     expect(getCalls[1]).toEqual({ machineId: MACHINE_ID, includeServiceRestart: true });
 
     await React.act(async () => grantRow('serviceRestart')?.props.onChange('off'));
     await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('off'));
     expect(setCalls).toEqual([{ machineId: MACHINE_ID, includeServiceRestart: true, grants: { serviceRestart: 'off' } }]);
 
-    repairState = 'authentication_failed';
+    repairState = {
+      state: 'ready',
+      broker: {
+        installationId: 'repair-installation',
+        target: {
+          address: 'shop.example.test',
+          port: 22,
+          hostKey: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB${'B'.repeat(42)}`,
+          publicKey: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA${'A'.repeat(42)}`,
+        },
+      },
+    };
     await publishMachineChange();
-    await vi.waitFor(() => expect(grantRow('serviceRestart')).toBeUndefined());
+    await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('off'));
+    expect(getCalls[2]).toEqual({ machineId: MACHINE_ID, includeServiceRestart: true });
+    expect(screen.findByTestId(`${prefix}:service-restart-by-hand`)).toBeNull();
+
+    // This device can't withdraw the permission; the choice is saved all the same.
+    const permitted: MachineMaintenancePolicyV1 = {
+      ...storedPolicy,
+      window: { v: 1, schedule: { kind: 'daily', startTime: '02:00', endTime: '04:00', timeZone: 'Europe/Amsterdam' } },
+      grants: { ...storedPolicy.grants, serviceRestart: 'automatic' },
+      repairPermission: {
+        permissionId: '5b0f2b52-6a0c-4f3e-9a55-0c0c6e1f7a10', permissionDigest: Buffer.alloc(32, 5).toString('base64url'),
+        brokerId: 'broker', receiptPublicKey: Buffer.alloc(1952, 7).toString('base64url'),
+      },
+    };
+    storedPolicy = permitted;
+    await publishMachineChange();
+    await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('automatic'));
+    const windowRow = () => findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: `${prefix}:window-kind` });
+    await vi.waitFor(() => expect(windowRow()?.props.value).toBe('daily'));
+    await React.act(async () => windowRow()?.props.onChange('off'));
+    await vi.waitFor(() => expect(windowRow()?.props.value).toBe('off'));
+    expect(setCalls.at(-1)).toEqual({
+      machineId: MACHINE_ID, includeServiceRestart: true, window: null, repairPermission: null,
+    });
+
+    storedPolicy = permitted;
+    await publishMachineChange();
+    await vi.waitFor(() => expect(windowRow()?.props.value).toBe('daily'));
+    await React.act(async () => grantRow('serviceRestart')?.props.onChange('ask'));
+    await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('ask'));
+    expect(setCalls.at(-1)).toEqual({
+      machineId: MACHINE_ID, includeServiceRestart: true, grants: { serviceRestart: 'ask' }, repairPermission: null,
+    });
+
+    repairState = { state: 'authentication_failed' };
+    await publishMachineChange();
+    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:repair-authentication-failed`)).toBeTruthy());
+    expect(grantRow('serviceRestart')).toBeUndefined();
+    expect(screen.findByTestId(`${prefix}:service-restart-by-hand`)).toBeNull();
     expect(grantRow('reboot')?.props.value).toBe('ask');
-    expect(screen.findByTestId(`${prefix}:repair-authentication-failed`)).toBeTruthy();
   });
 
   it('enables a new maintenance window in the current device time zone after travel', async () => {
@@ -496,6 +553,7 @@ describe('MachineMaintenanceSection', () => {
   });
 
   it('renders loaded policy read-only when canManage is false', async () => {
+    refuseRepair = true;
     const screen = await renderScreen(
       <MachineMaintenanceSection
         serverId={serverId}
@@ -514,8 +572,9 @@ describe('MachineMaintenanceSection', () => {
     expect(setCalls).toHaveLength(0);
   });
 
-  it('shows Retry when machines.maintenance.get fails and recovers on retry', async () => {
-    failGetOnce = true;
+  it.each(['maintenance', 'repair'])('shows Retry when the %s read fails and recovers on retry', async (read) => {
+    failGetOnce = read === 'maintenance';
+    failRepairOnce = read === 'repair';
 
     const screen = await renderScreen(
       <MachineMaintenanceSection
@@ -541,12 +600,23 @@ describe('MachineMaintenanceSection', () => {
     });
 
     await vi.waitFor(() => {
-      expect(getCalls).toHaveLength(2);
+      expect(getCalls.at(-1)).toMatchObject({ machineId: MACHINE_ID });
       const osRow = findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
         testID: `${prefix}:grant-osUpdates`,
       });
       expect(osRow?.props.value).toBe('ask');
     }, { timeout: 5000 });
+  });
+
+  it('keeps maintenance available after a typed repair refusal', async () => {
+    refuseRepair = true;
+    const screen = await renderScreen(
+      <MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage />,
+    );
+    await vi.waitFor(() => {
+      expect(findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: `${prefix}:grant-reboot` })).toBeDefined();
+    }, { timeout: 5000 });
+    expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `${prefix}:retry` })).toBeUndefined();
   });
 
   it('resets stale policy immediately and aborts an in-flight save when switching machineId', async () => {

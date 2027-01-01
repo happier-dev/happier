@@ -14,12 +14,15 @@ import type { ReviewFindingParts, ReviewFindingReviewer } from '@/components/rev
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { StoryDeckKeyboardShortcuts } from '@/components/ui/storyDeck/StoryDeckKeyboardShortcuts';
+import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { OneByOneArrivals } from '@/components/ui/oneByOne/OneByOne';
 import { Text } from '@/components/ui/text/Text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { t } from '@/text';
 
+import type { ReviewLeaveKindParts } from './ReviewLeaveKind';
 import { ReviewWalkSendCard, ReviewWalkSmallCard, ReviewWalkStopCard } from './ReviewWalkCards';
 import type { ReviewWalkWay } from './ReviewWalkDeck';
 import { ReviewWalkFindingCard, ReviewWalkFrame, type ReviewWalkAnswer, type ReviewWalkBar } from './ReviewWalkFrame';
@@ -36,17 +39,40 @@ export type ReviewWalkMessage = Readonly<{
     preview?: ReviewApplyPreview;
 }>;
 
+/** Comments that live elsewhere go through the same walk: they are answered there, and nothing here is stored. */
+export type ReviewWalkComments = Readonly<{
+    /** Where they are ("GitHub"), and how it names the item they are on ("#48"). */
+    source: string;
+    subject: string;
+    recipient?: Readonly<{ label: string; agentId?: string }>;
+    author: (rowId: string) => string;
+    /** Answered over there, which can't be taken back from here. */
+    replied: ReadonlySet<string>;
+    /** Somebody can be asked to fix them. */
+    fixable: boolean;
+    /** Whether an answer can be written there now. */
+    replyable: (rowId: string) => boolean;
+}>;
+
+/** A round that settled after the one this walk goes through. */
+export type ReviewWalkNewerRound = Readonly<{ from: number; round: number; onLook: () => void }>;
+
 type Props = Readonly<{
     title: string;
+    comments?: ReviewWalkComments;
     round?: string;
     /** Every finding of the Review; the walk takes the undecided ones it finds when it opens. */
     rows: readonly ReviewWalkRow[];
     /** The shared finding body; `asking` opens the conversation with its reviewer. */
-    renderFinding: (rowId: string, asking: boolean, arrange: (parts: ReviewFindingParts) => React.ReactNode) => React.ReactNode;
+    renderFinding: (rowId: string, asking: boolean, arrange: (parts: ReviewFindingParts & Readonly<{
+        /** Its words have no first line of their own to lead the card. */
+        untitled?: boolean }>) => React.ReactNode) => React.ReactNode;
     /** The field for the next question to its reviewer; `null` while nobody can be asked. */
-    renderAsk: (rowId: string) => React.ReactNode;
+    renderAsk: (rowId: string, onAnswered: () => void) => React.ReactNode;
     /** The finding's own lines, small enough for the last card. */
     renderSmall: (rowId: string) => React.ReactNode;
+    /** Offers on the last card to leave this kind in the next Review too; left out where nothing can keep it. */
+    withLeaveKind?: (left: readonly ReviewWalkRow[], card: (parts?: ReviewLeaveKindParts) => React.ReactNode) => React.ReactNode;
     /** The finding's standing words from their owners. */
     findingFacts: (rowId: string) => readonly string[];
     /** `null` while it isn't known yet whether somebody can be asked. */
@@ -68,6 +94,8 @@ type Props = Readonly<{
     send: (destination: 'start' | 'elsewhere', rowIds: readonly string[], text: string, preview?: ReviewApplyPreview) => Promise<boolean>;
     draftLifetime?: ServerAccountScopeLifetime | null;
     draftKey?: string;
+    /** The walk stays with its own round and offers this one. */
+    newer?: ReviewWalkNewerRound;
     /** Its Home doesn't answer: the card stays readable, and nothing it would have to save or ask can be pressed. */
     offline?: boolean;
     /** Why nothing can be saved now. */
@@ -82,9 +110,11 @@ type Props = Readonly<{
  * so leaving in the middle loses nothing and the next walk starts at the first undecided one.
  */
 export function ReviewOneByOne(props: Props): React.ReactElement {
-    const { rows, onShow, acceptedRowIds } = props;
+    const { rows, onShow, acceptedRowIds, comments } = props;
     const [draft] = React.useState(() => readRetainedWalkMessage(props.draftLifetime, props.draftKey));
-    const [walk, setWalk] = React.useState<ReadonlySet<string>>(() => new Set(reviewWalkRowIds(rows)));
+    const [walk, setWalk] = React.useState<ReadonlySet<string>>(() => new Set(
+        // Comments keep their place in the row of bars, so the walk opened again shows what was answered.
+        comments ? rows.map(row => row.rowId) : reviewWalkRowIds(rows)));
     // A finding put off before counts as open again until it gets its answer in this walk.
     const [answered, setAnswered] = React.useState<ReadonlySet<string>>(NONE);
     const [history, setHistory] = React.useState<readonly string[]>([]);
@@ -113,6 +143,8 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
     React.useEffect(() => { onShow(shownId); }, [onShow, shownId]);
     React.useEffect(() => () => onShow(null), [onShow]);
 
+    /** Its answer is written over there: the walk goes on, and there is nothing to take back. */
+    const onAnswered = (rowId: string) => { setHistory(current => current.filter(id => id !== rowId)); goOn(rowId, 'down'); };
     const goOn = (except?: string, went: ReviewWalkWay | null = null) => setStepKey(steps.slice(at + 1).find(next => waiting(next, except))?.key ?? 'send', went);
     const settle = (rowIds: readonly string[]) => {
         setAnswered(current => new Set([...current, ...rowIds]));
@@ -158,22 +190,27 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
     // One bar for every finding, as the line beside them counts: the stop and the message are no findings of their own.
     const findings = [...groups.blockers, ...groups.should, ...groups.small];
     const stillOpen = findings.filter(row => open(row));
+    // The walk goes past what is put off, but that still needs a person: it is for later, not decided.
+    const later = rows.filter(row => row.decision === 'defer' && !row.fixed && !(walk.has(row.rowId) && open(row)));
     const bars = findings.map((row): ReviewWalkBar => ({ key: row.rowId, label: joinHappierFacts(row.finding.title, row.decision === null || row.decision === 'undecided' ? null : reviewFindingDecisionLabel(row.decision)),
         ...(row !== shown && !open(row) ? { onPress: () => setStepKey(cardOf(row.rowId) ?? 'small') } : {}),
         state: row === shown || (step.kind === 'small' && groups.small.includes(row) && open(row)) ? 'current' : open(row) ? 'open' : row.decision === 'accept' || row.fixed ? 'decided' : 'aside' }));
     const line = shown ? joinHappierFacts(t('reviewOneByOne.position', { current: findings.indexOf(shown) + 1, total: findings.length }), props.round,
-        shown.reviewers.length > 0 ? t('reviewOneByOne.foundBy', { reviewers: shown.reviewers.map(reviewer => reviewer.label).join(', ') }) : null)
+        comments ? t('reviewOneByOne.comments.by', { author: comments.author(shown.rowId), source: comments.source }) : shown.reviewers.length > 0 ? t('reviewOneByOne.foundBy', { reviewers: shown.reviewers.map(reviewer => reviewer.label).join(', ') }) : null)
         : step.kind === 'stop' ? t('reviewOneByOne.blockersDone')
-            : stillOpen.length > 0 ? t('reviewOneByOne.stillOpen', { count: stillOpen.length }) : t('reviewOneByOne.allDecided');
+            : stillOpen.length > 0 ? t('reviewOneByOne.stillOpen', { count: stillOpen.length })
+                : later.length > 0 ? t('reviewOneByOne.later', { count: later.length }) : t(comments ? 'reviewOneByOne.comments.lookedAt' : 'reviewOneByOne.allDecided');
 
+    const left = rows.filter(row => walk.has(row.rowId) && row.decision === 'reject');
     const message = useWalkMessage({ ...props, sendBlocked: props.sendBlocked || props.offline === true }, step.kind === 'send', draft);
     const sendRows = message.rows ?? acceptedRowIds.flatMap(id => byId.get(id) ?? []);
     const askable = shown ? props.askable(shown.rowId) : null;
     const talking = shown ? asking === shown.rowId || props.talking(shown.rowId) : false;
-    const field = shown && asking === shown.rowId && !props.offline ? props.renderAsk(shown.rowId) : null;
+    const field = shown && asking === shown.rowId && !props.offline ? props.renderAsk(shown.rowId, () => onAnswered(shown.rowId)) : null;
+    const letters = comments ? COMMENT_LETTERS : LETTERS;
     const held = busy || props.offline === true;
     const answer = (id: string, label: string, onPress: () => unknown, more?: Partial<ReviewWalkAnswer>): ReviewWalkAnswer => ({ id, label, onPress, disabled: held,
-        ...(shown ? { letter: LETTERS[id as keyof typeof LETTERS] } : {}), ...more });
+        ...(shown ? { letter: letters[id] } : {}), ...more });
     const onward = answer('go-on', t('reviewOneByOne.goOn'), () => goOn(), { primary: true, disabled: busy });
     const answers = ((): readonly ReviewWalkAnswer[] => {
         if (shown) {
@@ -182,7 +219,8 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
             const decided = shown.decision !== 'undecided' && !open(shown);
             const one = (decision: ReviewFindingDecision) => answer(decision, reviewFindingDecisionLabel(decision), () => decide(shown.rowId, decision), {
                 ...(decided ? { selected: shown.decision === decision } : { primary: decision === 'accept' }),
-                disabled: held || !shown.decidable || shown.decisionEditable === false });
+                disabled: held || !shown.decidable || shown.decisionEditable === false || (decision === 'accept' && comments?.fixable === false) });
+            if (comments) return [one('reject'), answer('reply', t('reviewOneByOne.comments.reply'), () => setAsking(shown.rowId), { disabled: held || !comments.replyable(shown.rowId) }), one('accept')];
             return [...DECISIONS_BEFORE_ASK.map(one), askAnswer, one('accept')];
         }
         if (step.kind === 'stop') {
@@ -202,18 +240,30 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
                 answer('accept', count === 1 ? reviewFindingDecisionLabel('accept') : t('reviewOneByOne.fixAll', { count }), () => decideMany(groups.small, 'accept', 'send')),
             ];
         }
-        return sendRows.length > 0 ? [answer('send', t('reviewOneByOne.send', { count: sendRows.length }), message.start, { primary: true,
+        const { newer } = props;
+        const look = newer ? answer('look-newer', t('reviewOneByOne.lookAtRound', { round: newer.round }), newer.onLook, { primary: sendRows.length === 0, disabled: busy }) : null;
+        return sendRows.length > 0 ? [...(look ? [look] : []), answer('send', t(look ? 'reviewOneByOne.sendAllTheSame' : 'reviewOneByOne.send', { count: sendRows.length }), message.start, { primary: true,
             disabled: message.disabled, busy: props.sending || message.starting })]
-            : [answer('done', t('common.done'), props.onDone, { primary: true, disabled: busy })];
+            : [look ?? answer('done', t(comments ? 'reviewOneByOne.comments.back' : 'common.done'), props.onDone, { primary: true, disabled: busy })];
     })();
+    // On the last card the same offer is one of its answers.
+    const newerNote = props.newer && step.kind !== 'send' ? <OneByOneArrivals testID="review-one:newer" actionTestID="review-one:newer-look" line={t('reviewOneByOne.newerRound', { round: props.newer.round })}
+        hint={t('reviewOneByOne.newerHint', { round: props.newer.from })} action={t('reviewOneByOne.lookAtIt')} onAdd={props.newer.onLook} /> : null;
     // Only one finding's own answers have keys: what decides several at once is pressed.
     const pressAnswer = useEventCallback((id: string) => { const pressed = shown && !field ? answers.find(item => item.id === id) : undefined; if (pressed && !pressed.disabled) pressed.onPress(); });
     const takeBack = useEventCallback(() => { if (last !== undefined && undoRevision !== null && !held) void undo(); });
     const leave = useEventCallback(() => { if (field) setAsking(null); else props.onDone(); });
-    const keys = React.useMemo(() => ({ ...Object.fromEntries(Object.entries(LETTERS).map(([id, letter]) => [letter, () => pressAnswer(id)])),
-        ArrowRight: () => pressAnswer('accept'), ArrowLeft: () => pressAnswer('reject'), z: takeBack }), [pressAnswer, takeBack]);
+    // Escape and Back while writing close the field, not the page or window the walk stands in.
+    useEscapeLayer({ enabled: field !== null, priority: ESCAPE_LAYER_PRIORITIES.inputEditing, allowEditableTarget: true, onEscape: () => setAsking(null), onBrowserBack: () => setAsking(null) });
+    useNativeBackLayerBackHandler(field !== null, () => { setAsking(null); return true; });
+    const keys = React.useMemo(() => ({ ...Object.fromEntries(Object.entries(letters).map(([id, letter]) => [letter, () => pressAnswer(id)])),
+        ArrowRight: () => pressAnswer('accept'), ArrowLeft: () => pressAnswer('reject'), z: takeBack }), [letters, pressAnswer, takeBack]);
     const swipable = shown && !field && answers.some(item => item.id === 'accept' && !item.disabled);
 
+    const sendCard = (leaveKind?: ReviewLeaveKindParts) => <ReviewWalkSendCard rows={sendRows} message={message} left={left} comments={comments} leaveKind={leaveKind} newer={props.newer}
+        later={later} stillOpen={stillOpen.length} renderSmall={props.renderSmall}
+        onGoThrough={firstOpen ? () => setStepKey(firstOpen.key) : undefined}
+        onOpen={rowId => { const card = cardOf(rowId); if (card) setStepKey(card); else props.onOpenFinding(rowId); }} />;
     return (
         <ReviewWalkFrame title={props.title} line={line} onBack={props.onDone} undo={last === undefined ? null : { disabled: held || undoRevision === null, onPress: () => { void undo(); } }}
             bars={bars} cardKey={step.key} wentBy={wentBy} more={at < steps.length - 1} answers={answers}
@@ -222,22 +272,20 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
                 <IconButton testID="review-one:ask-close" iconName="arrow-left" variant="plain" accessibilityLabel={t('common.back')} onPress={() => setAsking(null)} />
                 <View style={styles.askField}>{field}</View>
             </View> : undefined}
-            above={props.notice || props.failure || arrivals.length > 0 ? <>
+            above={props.notice || props.failure || arrivals.length > 0 || newerNote ? <>
                 {props.notice}
+                {newerNote}
                 {arrivals.length > 0 ? <OneByOneArrivals line={t('reviewOneByOne.arrived', { count: arrivals.length })} hint={t('reviewOneByOne.arrivedHint')} action={t('reviewOneByOne.addArrived')} onAdd={addArrivals} /> : null}
                 {props.failure}
             </> : null}>
             <StoryDeckKeyboardShortcuts onAdvance={noAdvance} onDismiss={leave} keys={keys} />
             {shown ? props.renderFinding(shown.rowId, talking, parts => (
-                <ReviewWalkFindingCard testID={`review-one:card:${shown.rowId}`} title={shown.finding.title} facts={props.findingFacts(shown.rowId)}
-                    code={parts.code} why={parts.why} beside={parts.verified || parts.fix || parts.notice || parts.more ? <FindingBeside parts={parts} /> : null} />
+                <ReviewWalkFindingCard testID={`review-one:card:${shown.rowId}`} title={parts.untitled ? null : shown.finding.title} facts={props.findingFacts(shown.rowId)}
+                    picture={parts.picture} code={parts.code} why={parts.why} beside={parts.verified || parts.picture || parts.fix || parts.notice || parts.more ? <FindingBeside parts={parts} /> : null} />
             )) : step.kind === 'stop' ? <ReviewWalkStopCard blockers={groups.blockers.length} stillOpen={groups.blockers.filter(row => open(row)).length}
                 should={groups.should.filter(row => open(row))} small={groups.small.filter(row => open(row)).length} onGo={setStepKey} />
                 : step.kind === 'small' ? <ReviewWalkSmallCard rows={groups.small} onOpen={props.onOpenFinding}
-                    answerOf={row => open(row) || row.decision === null ? null : reviewFindingDecisionLabel(row.decision)} /> : <ReviewWalkSendCard rows={sendRows} message={message} left={rows.filter(row => walk.has(row.rowId) && row.decision === 'reject')}
-                    later={rows.filter(row => walk.has(row.rowId) && row.decision === 'defer' && !open(row))} stillOpen={stillOpen.length} renderSmall={props.renderSmall}
-                    onGoThrough={firstOpen ? () => setStepKey(firstOpen.key) : undefined}
-                    onOpen={rowId => { const card = cardOf(rowId); if (card) setStepKey(card); else props.onOpenFinding(rowId); }} />}
+                    answerOf={row => open(row) || row.decision === null ? null : reviewFindingDecisionLabel(row.decision)} /> : props.withLeaveKind ? props.withLeaveKind(left, sendCard) : sendCard()}
         </ReviewWalkFrame>
     );
 }
@@ -246,10 +294,8 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
 function FindingBeside({ parts }: Readonly<{ parts: ReviewFindingParts }>) {
     const { theme } = useUnistyles();
     return <>
-        {parts.verified ? <View style={styles.how}>
-            <Icon name="eye" size={ICON_SIZE.md} color={theme.colors.text.primary} />
-            <View style={styles.howWords}>{parts.verified}</View>
-        </View> : null}
+        {parts.verified}
+        {parts.picture && parts.code ? <View style={styles.code}>{parts.code}</View> : null}
         {parts.fix ? <View style={styles.how}>
             <Icon name="wrench" size={ICON_SIZE.md} color={theme.colors.text.primary} />
             <View style={styles.howWords}>
@@ -267,11 +313,15 @@ const NONE: ReadonlySet<string> = new Set();
 const WAY_OF: Readonly<Record<ReviewFindingDecision, ReviewWalkWay>> = { accept: 'right', reject: 'left', defer: 'down' };
 /** Enter presses what has the focus; it decides nothing by itself. */
 const noAdvance = () => {};
-const LETTERS = { reject: 'i', defer: 'd', ask: 'a', accept: 'f' } as const;
+const LETTERS: Readonly<Record<string, string>> = { reject: 'i', defer: 'd', ask: 'a', accept: 'f' };
+/** Leave it, Reply, Fix it. */
+const COMMENT_LETTERS: Readonly<Record<string, string>> = { reject: 'l', reply: 'r', accept: 'f' };
 /** Leave it, Later, Ask, Fix it: the answer that does something stands last, under the thumb. */
 const DECISIONS_BEFORE_ASK = REVIEW_FINDING_DECISIONS.filter(decision => decision !== 'accept');
 
 const styles = StyleSheet.create((theme) => ({
+    // The picture has the lines' place on the card, so they stand on their own ground here.
+    code: { borderRadius: 12, overflow: 'hidden', backgroundColor: theme.colors.surface.inset },
     how: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
     howWords: { flex: 1, minWidth: 0 },
     // The answers' place becomes one field, its way back inside it.

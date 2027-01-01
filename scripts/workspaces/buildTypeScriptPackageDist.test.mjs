@@ -449,6 +449,10 @@ test('buildTypeScriptPackageDist produces consumable native QA and source-dev em
   const caches = await readdir(cacheRoot);
   assert.equal(caches.length, 1);
   assert.ok(existsSync(join(cacheRoot, caches[0], '.tsbuildinfo')));
+  await writeFile(sourcePath, 'export const built: string = 4;\n');
+  await buildTypeScriptPackageDist({ ...options, env: { ...options.env, HAPPIER_WORKSPACE_CHECKOUT_ONCE: '1' } });
+  assert.match(await readFile(join(packageDir, 'dist', 'index.js'), 'utf-8'), /built = 4/);
+  assert.deepEqual(await readdir(cacheRoot), [], 'a checkout that is used once keeps no second copy of the output');
   const retained = await hashFixtureDist(join(packageDir, 'dist'));
   await assert.rejects(buildTypeScriptPackageDist({ ...options,
     env: { HAPPIER_WORKSPACE_BUILD_MODE: 'source-dev', npm_lifecycle_event: 'prepack' } }), /TypeScript package build failed/);
@@ -1226,7 +1230,8 @@ test('buildTypeScriptPackageDist permits an incremental repeat but does not repl
   };
   const buildOptions = {
     packageDir,
-    env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir,
+    // An earlier run of this test on the same computer must not hand over its finished build.
+    env: { ...process.env, HAPPIER_STACK_CANONICAL_HOME_DIR: join(repoDir, '.host-state'), HAPPIER_STACK_REPO_DIR: repoDir,
       HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: '', HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: '' },
     args: ['-p', 'tsconfig.json'],
     stdio: 'ignore',

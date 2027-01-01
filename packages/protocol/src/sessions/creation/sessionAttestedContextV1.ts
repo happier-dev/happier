@@ -1,5 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { QualifiedPluginActionIdSchema } from '../../plugins/actions/qualifiedActionId.js';
 
 // These values become HTTP header values. Preserve opaque identities verbatim,
 // including RFC Message-ID brackets, while rejecting line injection.
@@ -9,5 +10,6 @@ const attestedFact = () => z.string().check(z.minLength(1), z.refine(value => va
 export const SessionAttestedContextV1Schema = lazyZodSchema(() => z.strictObject({
   externalPrincipalId: attestedFact(),
   sourceMessageId: attestedFact(),
+  conversationReplyActionRef: z.optional(QualifiedPluginActionIdSchema),
 }));
 export type SessionAttestedContextV1 = Readonly<z.infer<typeof SessionAttestedContextV1Schema>>;

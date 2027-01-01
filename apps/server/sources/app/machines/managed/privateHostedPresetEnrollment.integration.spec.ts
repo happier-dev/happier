@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
@@ -8,7 +9,6 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -25,15 +25,20 @@ import {
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
+import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
+import { BROKER_RENTAL_LEASE_KIND } from '@/app/sandboxes/homeComputeProviderStorage';
+
 import { readMachineIdsMadeForOneRunInTx } from '@/app/machines/machineAccess';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { BROKER_RENTAL_HOME_PATH_V1 } from '@/app/deployments/privateBroker/privateBrokerRentalWire';
 import { createPrivateProvisionBrokerReceipt } from '@/app/deployments/privateBroker/privateProvisionBrokerEffect';
 import { computeProviderSettings } from '@/app/deployments/privateBroker/privateProvisionBroker.testFixture';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { publishManagedPresetAcquisitionWakeInTx } from './managedWake';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -99,25 +104,29 @@ describe('Private hosted preset enrollment', () => {
                 issuerMode: 'private_provision_broker', brokerArm: arm, tokenEpoch: 0,
                 recipientBindingDigest: base64(randomBytes(32)),
             } } });
-            await db.automationRun.create({ data: {
-                id: runId, accountId, linkedAccountId: accountId, automationId, scheduledAt: new Date(scheduledAt), dueAt: new Date(scheduledAt),
-                triggerId: arm.triggerId, causeTriggerKind: 'schedule', causeTriggerRevision: 1,
-                causeScheduledFor: new Date(scheduledAt), causeOccurredAt: new Date(scheduledAt),
-                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: arm.triggerId, evidence: occurrence }),
-                executionInputEnvelope: 'broker-test-workflow',
-                admittedPresetPlacement: { kind: 'hosted', homeId, presetId, templateVersion: 1 },
-            } });
+            const admitRun = () => inTx(async tx => {
+                await tx.automationRun.create({ data: {
+                    id: runId, accountId, linkedAccountId: accountId, automationId, scheduledAt: new Date(scheduledAt), dueAt: new Date(scheduledAt),
+                    triggerId: arm.triggerId, causeTriggerKind: 'schedule', causeTriggerRevision: 1,
+                    causeScheduledFor: new Date(scheduledAt), causeOccurredAt: new Date(scheduledAt),
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: arm.triggerId, evidence: occurrence }),
+                    executionInputEnvelope: 'broker-test-workflow',
+                    admittedPresetPlacement: { kind: 'hosted', homeId, presetId, templateVersion: 1 },
+                } });
+                await publishManagedPresetAcquisitionWakeInTx(tx, { homeId, presetId, hostedAccountId: accountId }, runId);
+            });
+            if (guestState !== 'new') await admitRun();
             const job = { kind: 'hosted_runtime_controller_job' as const, homeId, requesterAccountId: accountId,
                 requestId: runId, presetId, privateProvision: { arm, scheduledFor: scheduledAt } };
-            if (guestState !== 'refused') {
+            if (guestState !== 'refused' && guestState !== 'new') {
                 const admission = await admitHostedPresetSandbox({ job });
                 expect(admission.machine.id).toBe(managedId);
                 await expect(admitHostedPresetSandbox({ job })).resolves.toMatchObject({ machine: { id: managedId }, replayed: true });
             }
             expect(await db.hostedSandboxLease.count({ where: { managedMachineId: managedId } })).toBe(0);
-            const installationPublicKey = deriveEd25519KeyPair(randomBytes(32)).publicKey;
+            const installationMlDsa65PublicKey = installationKeyPairFixture(randomBytes(32)).publicKey;
             const guestRecipient = await createXWingDraft11Recipient(randomBytes(32));
-            const installation = { installationId: randomUUID(), installationEd25519Pk: base64(installationPublicKey),
+            const installation = { installationId: randomUUID(), installationMlDsa65Pk: base64(installationMlDsa65PublicKey),
                 installationXWingPk: base64(guestRecipient.publicKey) };
             const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId: installation.installationId });
             const nativeResource = { sandboxId: 'exact-native-guest' };
@@ -147,11 +156,11 @@ describe('Private hosted preset enrollment', () => {
             const { receiptSignature: _receiptSignature, ...body } = receipt;
             const { installationBinding, installation: { installationId } } = receipt;
             const enroll = (privateReceipt = receipt) => {
-                const request = { job, managedId, nativeResource, installationPublicKey,
+                const request = { job, managedId, nativeResource, installationMlDsa65PublicKey,
                     privateProvision: { arm, scheduledFor: scheduledAt, receipt: privateReceipt } };
                 return inTx(tx => enrollHostedPresetSandboxInTx(tx, request));
             };
-            if (guestState !== 'refused') {
+            if (guestState !== 'refused' && guestState !== 'new') {
                 await expect(enroll({ ...receipt, hostedRunDelivery: { ...receipt.hostedRunDelivery, managedId: randomUUID() } })).rejects.toThrow();
                 await expect(enroll({ ...receipt, receiptSignature: base64(await signAccountMlDsa65(
                     createPrivateProvisionBrokerReceiptSigningInputV1(body), signingSeed, randomBytes)) }))
@@ -186,6 +195,10 @@ describe('Private hosted preset enrollment', () => {
             }
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.test');
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'worker-submit-token');
+            const standingRequested = Promise.withResolvers<void>();
+            const releaseStanding = Promise.withResolvers<void>();
+            const restoredId = randomUUID();
+            const requestsWhileStarting: string[] = [];
             let cleanupConfirmed = guestState !== 'refused';
             const brokerCalls = vi.fn(async (url: URL, init: RequestInit) => {
                 expect(init.method).toBe('POST');
@@ -198,6 +211,7 @@ describe('Private hosted preset enrollment', () => {
                 }
                 expect(url.href).toBe(`https://private-broker.test${PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1}`);
                 if (request.operation === 'managed.provision') {
+                    if (guestState === 'new') requestsWhileStarting.push('provision');
                     if (guestState === 'refused') return Response.json({ ok: false, error: 'provider_unavailable',
                         errorCode: 'provider_unavailable' }, { status: 409 });
                     return Response.json(receipt);
@@ -220,6 +234,22 @@ describe('Private hosted preset enrollment', () => {
                     && init.method === 'GET'
                     && new URLSearchParams(address.searchParams.get('metadata') ?? '').get('happier-home-id') === homeId;
                 if (inventory) return Response.json([]);
+                if (address.pathname === BROKER_RENTAL_HOME_PATH_V1) {
+                    const body = JSON.parse(String(init.body));
+                    if (body.command === 'due' && body.managedIds.length === 0) {
+                        if (guestState !== 'new' || requestsWhileStarting.length > 0) {
+                            return Response.json({ ok: true, result: { standingManagedIds: [] } });
+                        }
+                        requestsWhileStarting.push('standing');
+                        standingRequested.resolve();
+                        await releaseStanding.promise;
+                        return Response.json({ ok: true, result: { standingManagedIds: [restoredId] } });
+                    }
+                    if (body.command === 'due' && body.managedIds[0] === restoredId) {
+                        requestsWhileStarting.push('restored');
+                        return Response.json({ ok: true, result: { rentals: [{ managedId: restoredId, availability: 'absent' }] } });
+                    }
+                }
                 return brokerCalls(address, init);
             });
             const workerErrors: unknown[] = [];
@@ -228,8 +258,16 @@ describe('Private hosted preset enrollment', () => {
                 provisionSandbox: async () => { throw new Error('Public provider must not handle this allocation'); },
             });
             try {
+                if (guestState === 'new') {
+                    await standingRequested.promise;
+                    await admitRun();
+                    await vi.waitFor(() => expect(requestsWhileStarting).toEqual(['standing', 'provision']), { timeout: 5_000 });
+                    releaseStanding.resolve();
+                }
                 await worker.settled();
+                if (guestState === 'new') expect(requestsWhileStarting).toEqual(['standing', 'provision', 'restored']);
             } finally {
+                releaseStanding.resolve();
                 await worker.stop();
             }
             const readAllBrokerRequests = () => brokerCalls.mock.calls.map(([, request]) => JSON.parse(String(request.body)));
@@ -412,4 +450,74 @@ describe('Private hosted preset enrollment', () => {
             await harness.close();
         }
     }, 120_000);
+
+    it('visits the rental of a Run stopped while a rental pass is still answering', async () => {
+        const homeId = `srv_${'r'.repeat(32)}`;
+        const harness = await createLightSqliteHarness({ tempDirPrefix: 'broker-rental-stop-',
+            initAuth: true, initEncrypt: true, env: { ...computeProviderSettings(['first'], 'e2b'), HAPPIER_SERVER_IDENTITY_ID: homeId } });
+        const restoredRequested = Promise.withResolvers<void>();
+        const releaseRestored = Promise.withResolvers<void>();
+        try {
+            const { accountId } = await createRotatedE2eeAccount({ seed: 82 });
+            const now = new Date();
+            const automation = await db.automation.create({ data: { accountId, name: 'Rental', enabled: false, templateCiphertext: 'fixture' } });
+            const run = await db.automationRun.create({ data: { accountId, linkedAccountId: accountId, automationId: automation.id,
+                scheduledAt: now, dueAt: now, causeKind: 'manual', causeOccurredAt: now, occurrenceKey: randomUUID() } });
+            const managedId = randomUUID();
+            const restoredId = randomUUID();
+            await db.managedMachine.create({ data: { id: managedId, homeId, custodianAccountId: accountId, admittedActionRequestId: run.id,
+                admittedInput: {}, launch: {}, desired: 'stop', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+            await inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId, kind: 'purchased', credits: 10_000, key: 'broker-stop-test-credit' }));
+
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.test');
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'worker-submit-token');
+            const visited: string[] = [];
+            let restoredAnswered = false;
+            vi.stubGlobal('fetch', async (url: string | URL, init: RequestInit) => {
+                const address = new URL(url);
+                if (address.origin === 'https://api.e2b.app' && address.pathname === '/v2/sandboxes' && init.method === 'GET') {
+                    return Response.json([]);
+                }
+                expect(address.pathname).toBe(BROKER_RENTAL_HOME_PATH_V1);
+                const { command, managedIds } = JSON.parse(String(init.body));
+                expect(command).toBe('due');
+                if (managedIds.length === 0) return Response.json({ ok: true, result: { standingManagedIds: [restoredId] } });
+                const [id] = managedIds;
+                visited.push(id);
+                if (id === restoredId) {
+                    restoredRequested.resolve();
+                    await releaseRestored.promise;
+                    restoredAnswered = true;
+                } else {
+                    expect(restoredAnswered).toBe(true);
+                }
+                return Response.json({ ok: true, result: { rentals: [{ managedId: id, availability: 'absent' }] } });
+            });
+            const errors: unknown[] = [];
+            const worker = startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error) });
+            try {
+                // The first pass has taken its lease snapshot and is still waiting for the restored rental.
+                await restoredRequested.promise;
+                const hold = await reserveHostedSandboxLease({ accountId, managedMachineId: managedId, provider: 'first',
+                    now, resourceTier: 'standard_2vcpu_4gb', maxSeconds: 300 });
+                await db.hostedSandboxLease.update({ where: { id: hold.id }, data: { status: 'hibernated', hibernatedAt: now,
+                    resource: { kind: BROKER_RENTAL_LEASE_KIND, homeId } } });
+                const stopped = await inTx(tx => failAutomationRunWithoutContentInTx({ tx, accountId, runId: run.id,
+                    previousState: 'queued', where: {}, errorCode: 'machine_offline', settleWorkflowCustody: true, now }));
+                expect(stopped.changed).toBe(true);
+                releaseRestored.resolve();
+                await worker.settled();
+                expect(visited).toEqual([restoredId, managedId]);
+                expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: hold.id } })).toMatchObject({ status: 'settled' });
+                expect(errors).toEqual([]);
+            } finally {
+                releaseRestored.resolve();
+                await worker.stop();
+            }
+        } finally {
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+            await harness.close();
+        }
+    }, 30_000);
 });

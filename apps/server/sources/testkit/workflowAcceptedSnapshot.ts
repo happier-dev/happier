@@ -7,7 +7,7 @@ import {
 /** Freeze test programs through admission; machine availability is the external boundary. */
 export async function materializeWorkflowAcceptedSnapshotFixture(
     input: Pick<MaterializeWorkflowAcceptedSnapshotV1Input, "definition" | "context">
-        & Readonly<{ effects?: Pick<MaterializeWorkflowAcceptedSnapshotV1Input['effects'], 'readActionContract'> }>,
+        & Readonly<{ effects?: Pick<MaterializeWorkflowAcceptedSnapshotV1Input['effects'], 'readActionContract' | 'readWorkflowDefinition'> }>,
 ): Promise<WorkflowAcceptedSnapshotV1> {
     const accepted = await materializeWorkflowAcceptedSnapshotV1({
         ...input,

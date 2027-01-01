@@ -3,12 +3,16 @@ import * as React from 'react';
 import { act } from 'react';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
+import type { HostSessionStartMachine, HostSessionStartReadiness, HostSessionStartSetup, HostSessionStartSetupBlock } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
+import { TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1 } from '../../../sessions/actionResolution.js';
+import { testkitTriageActionId } from '../../../sessions/testkit/entrySessionTestkit.test-support.js';
 import { appendMissingTriageDefaultActionsV1 } from '../../../settings/actions.js';
-import { TriageJobLead, TriageJobStartButton, TriageJobStartResults, TriageJobStartScope } from './JobStart.js';
+import { TriageJobLead, TriageJobStartButton, TriageJobStartResults, TriageJobStartScope, useTriageJobLead, useTriageJobStartHere } from './JobStart.js';
 import { TriageJobTop } from './JobTop.js';
+import { TriageJobSubTasks } from './JobSubTasks.js';
 import { buildTriageJob } from './jobModel.js';
 import { useTriageJobWords } from './jobWords.js';
 import { useTriageJobStart } from './useTriageJobStart.js';
@@ -23,18 +27,23 @@ const list: TaskList = {
   undoneOrder: [], completedOrder: [],
 };
 const model = buildTriageJob(list, internalTaskRef(root.id, 'owner', 'owner'))!;
+function withPhases(phases: typeof model.phases): typeof model {
+  return { ...model, phases, childPhases: phases, pieces: phases.flatMap(phase => phase.pieces) };
+}
 const actions = appendMissingTriageDefaultActionsV1([]).filter(action => action.actionId === 'ask' || action.actionId === 'fix');
 type Start = NonNullable<ReturnType<typeof useTriageJobStart>>;
 
 let fixture: PluginUiTestkit;
 afterEach(async () => { await act(async () => { await fixture?.dispose(); }); });
 
-async function mount(Surface: () => React.ReactElement, handlers: Parameters<typeof createPluginUiTestkit>[0]['handlers'] = {}) {
+async function mount(Surface: () => React.ReactElement, handlers: Parameters<typeof createPluginUiTestkit>[0]['handlers'] = {},
+  sessionStartReadiness?: (machine: HostSessionStartMachine) => HostSessionStartReadiness | null,
+  setupHost: { sessionStartSetupReadiness?: (setup: HostSessionStartSetup | null) => readonly HostSessionStartSetupBlock[] } = {}) {
   await act(async () => { fixture = await createPluginUiTestkit({
     identity: { instanceId: 'job-start-view', mountNonce: 'job-start-view' },
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(Surface), surfaceContext: createSurfaceContextFixture(),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }), handlers,
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ...setupHost, ...(sessionStartReadiness === undefined ? {} : { sessionStartReadiness }) }), handlers,
   }); });
 }
 
@@ -49,7 +58,7 @@ it('offers the counted Tasks, starts with the chosen action and shows progress w
     const words = useTriageJobWords(model);
     const [running, setRunning] = React.useState<Start['running']>(null);
     return <TriageJobStartButton words={words} start={{
-      actions, count: model.pieces.length, results: {}, retry: null, running,
+      actions, count: model.pieces.length, results: {}, retry: null, running, computer: null, chooseComputer: null,
       start(action) { start(action); setRunning({ started: 1, total: model.pieces.length }); }, cancel: stop,
     }} />;
   });
@@ -71,9 +80,10 @@ it('leads a whole job to the next phase nobody has begun, and starts nothing by 
     return { ...model.phases[0]!, key, task: { ...model.root, key, title }, pieces: [piece] };
   };
   const phases = [phase('understand', 'Understand', 'working'), phase('build', 'Build', 'can_start')];
-  await mount(() => <TriageJobStartScope model={{ ...model, phases, pieces: phases.flatMap(({ pieces }) => pieces) }}
+  const job = withPhases(phases);
+  await mount(() => <TriageJobStartScope model={job}
     sourceInstanceId="11111111-1111-4111-8111-111111111111" canStart configuredActions={{ actions, resolveForExecution }}>
-    <TriageJobLead model={{ ...model, phases, pieces: phases.flatMap(({ pieces }) => pieces) }} isPhase={false} />
+    <TriageJobLead model={job} isPhase={false} />
   </TriageJobStartScope>, { openSurface: ({ view }: { view: unknown }) => { opens.push(view); } });
   expect(await fixture.queryByRole('button', { name: 'Start 1 Task' })).toBeUndefined();
   await pressButton('Start Build');
@@ -81,27 +91,82 @@ it('leads a whole job to the next phase nobody has begun, and starts nothing by 
   expect(resolveForExecution).not.toHaveBeenCalled();
 });
 
-it('offers no next phase while one that has begun still has Tasks nobody began', async () => {
+it('leads to a begun phase for as long as something in it can start, and then to the next one', async () => {
   const phase = (key: string, title: string, groups: readonly ('done' | 'waiting' | 'can_start')[]) => ({
     ...model.phases[0]!, key, task: { ...model.root, key, title },
     pieces: groups.map((group, index) => ({ ...model.pieces[0]!, key: `${key}-${index}`, phaseKey: key, group })),
   });
   const phases = [phase('build', 'Build', ['done', 'can_start', 'waiting']), phase('move', 'Move', ['can_start'])];
-  const begun = { ...model, phases, pieces: phases.flatMap(({ pieces }) => pieces) };
+  const begun = withPhases(phases);
   const lead = (shown: typeof begun) => () => <TriageJobStartScope model={shown} sourceInstanceId="11111111-1111-4111-8111-111111111111"
     canStart configuredActions={{ actions, resolveForExecution: vi.fn() }}><TriageJobLead model={shown} isPhase={false} /></TriageJobStartScope>;
   await mount(lead(begun));
-  // Its free Tasks stand under "Can start" and on the phase's own page.
-  expect(document.querySelector('[data-testid="triage-job-start"]')).toBeNull();
+  await fixture.getByRole('button', { name: 'Start Build' });
+  await act(async () => { await fixture.dispose(); });
+
+  // What is left of it only waits: the next phase doesn't stand still for that.
+  const held = [phase('build', 'Build', ['done', 'waiting']), phases[1]!];
+  await mount(lead(withPhases(held)));
+  await fixture.getByRole('button', { name: 'Start Move' });
   await act(async () => { await fixture.dispose(); });
 
   const built = [phase('build', 'Build', ['done', 'done']), phases[1]!];
-  await mount(lead({ ...begun, phases: built, pieces: built.flatMap(({ pieces }) => pieces) }));
+  await mount(lead(withPhases(built)));
   await fixture.getByRole('button', { name: 'Start Move' });
+  await act(async () => { await fixture.dispose(); });
+
+  // Where nothing leads, the row of actions is told so: its other controls take the room.
+  const Lead = ({ shown }: Readonly<{ shown: typeof begun }>) =>
+    <span data-testid="lead">{useTriageJobLead({ model: shown, isPhase: false }) === null ? 'nothing' : 'a button'}</span>;
+  const said = async (shown: typeof begun) => {
+    await mount(() => <TriageJobStartScope model={shown} sourceInstanceId="11111111-1111-4111-8111-111111111111"
+      canStart configuredActions={{ actions, resolveForExecution: vi.fn() }}><Lead shown={shown} /></TriageJobStartScope>);
+    const word = document.querySelector('[data-testid="lead"]')?.textContent;
+    await act(async () => { await fixture.dispose(); });
+    return word;
+  };
+  const waiting = [phase('build', 'Build', ['done', 'waiting'])];
+  expect(await said(withPhases(waiting))).toBe('nothing');
+  expect(await said(withPhases(built))).toBe('a button');
   await act(async () => { await fixture.dispose(); });
 
   await mount(lead(model));
   await fixture.getByRole('button', { name: 'Start 2 Tasks' });
+});
+
+it('leads to the chat of the Session that leads the job where nothing starts, and never on a phase', async () => {
+  const waiting = withPhases(model.phases.map(phase => ({
+    ...phase, task: { ...model.root, key: 'build', title: 'Build' },
+    pieces: phase.pieces.map(piece => ({ ...piece, group: 'waiting' })),
+  })));
+  const opened: unknown[] = [];
+  const Lead = (job: NonNullable<Parameters<typeof useTriageJobLead>[0]>) => <>{useTriageJobLead(job)}</>;
+  const show = (job: Parameters<typeof Lead>[0]) => mount(() => <TriageJobStartScope model={job.model} sourceInstanceId="11111111-1111-4111-8111-111111111111"
+    canStart configuredActions={{ actions, resolveForExecution: vi.fn() }}><Lead {...job} /></TriageJobStartScope>, {
+    executeAction: ({ action, input }) => { opened.push([action, input]); return { status: 'opened' } as never; } });
+
+  await show({ model: waiting, isPhase: false, leadSessionId: 'planner' });
+  await pressButton('Open the chat');
+  expect(opened).toEqual([['session.open', expect.objectContaining({ sessionId: 'planner' })]]);
+  await act(async () => { await fixture.dispose(); });
+
+  // Somebody who can't open it is offered nothing.
+  await show({ model: waiting, isPhase: false });
+  expect(await fixture.queryByRole('button', { name: 'Open the chat' })).toBeUndefined();
+  await act(async () => { await fixture.dispose(); });
+  await show({ model: waiting, isPhase: true, leadSessionId: 'planner' });
+  expect(await fixture.queryByRole('button', { name: 'Open the chat' })).toBeUndefined();
+  await act(async () => { await fixture.dispose(); });
+
+  await show({ model, isPhase: false, leadSessionId: 'planner' });
+  await fixture.getByRole('button', { name: 'Start 2 Tasks' });
+  expect(await fixture.queryByRole('button', { name: 'Open the chat' })).toBeUndefined();
+  await act(async () => { await fixture.dispose(); });
+
+  // A job that was finished starts nothing more, and what was said about it stays one press away.
+  await show({ model: { ...model, root: { ...model.root, state: 'completed' } }, isPhase: false, leadSessionId: 'planner' });
+  await fixture.getByRole('button', { name: 'Open the chat' });
+  expect(await fixture.queryByRole('button', { name: 'Start 2 Tasks' })).toBeUndefined();
 });
 
 it('keeps Start visible and explains a paused job with no currently free Tasks', async () => {
@@ -126,7 +191,7 @@ it('shows only the refused Task with its reason and offers the supplied retry', 
   await mount(function Surface() {
     const words = useTriageJobWords(model);
     return <TriageJobStartResults model={model} words={words} onOpen={() => undefined} start={{
-      actions, count: 2, running: null, start: vi.fn(), cancel: vi.fn(), retry,
+      actions, count: 2, running: null, computer: null, chooseComputer: null, start: vi.fn(), cancel: vi.fn(), retry,
       results: {
         [started!.key]: { status: 'started', sentence: 'Started' },
         [refused!.key]: { status: 'notStarted', sentence: 'The review workspace could not be prepared just now. Nothing was created.' },
@@ -154,4 +219,133 @@ it('shows the job to a viewer without offering to start its Tasks', async () => 
   expect(document.body.textContent).toContain('0 of 2 done');
   expect(await fixture.queryByRole('button', { name: 'Start 2 Tasks' })).toBeUndefined();
   expect(resolveForExecution).not.toHaveBeenCalled();
+});
+
+function PhasePage({ whole = model }: Readonly<{ whole?: typeof model }>) {
+  const words = useTriageJobWords(whole);
+  const start = useTriageJobStartHere();
+  return <>
+    <TriageJobLead model={whole} isPhase />
+    <TriageJobTop model={whole} words={words} around={whole} start={start} onOpen={() => undefined}
+      onSeeCanStart={() => undefined} renderWho={() => null} />
+  </>;
+}
+const Phase = () => <TriageJobStartScope model={model} sourceInstanceId="11111111-1111-4111-8111-111111111111" canStart
+  configuredActions={{ actions, resolveForExecution: vi.fn() }}><PhasePage /></TriageJobStartScope>;
+const startButton = () => document.querySelector('[data-testid="triage-job-start"]')!;
+
+it('says before the press that the computer sleeps, holds Start back and wakes it from there', async () => {
+  let answer: HostSessionStartReadiness = { status: 'asleep', machineName: 'Shop computer' };
+  let redraw = () => undefined as void;
+  const wake = vi.fn(() => { answer = { status: 'waking', machineName: 'Shop computer' }; redraw(); });
+  answer = { ...answer, wake: { label: 'Start', onPress: wake, starts: true } };
+  await mount(Phase, {}, () => { const [, change] = React.useState(0); redraw = () => change(value => value + 1); return answer; });
+  expect(document.body.textContent).toContain('One thing is missing');
+  expect(document.body.textContent).toContain('Shop computer is asleep');
+  expect(startButton().getAttribute('aria-disabled')).toBe('true');
+  await pressButton('Wake it');
+  expect(wake).toHaveBeenCalledOnce();
+  expect(document.body.textContent).toContain('Wakes up');
+  expect(await fixture.queryByRole('button', { name: 'Wake it' })).toBeUndefined();
+  await act(async () => { answer = { status: 'ready', machineName: 'Shop computer' }; redraw(); });
+  expect(document.body.textContent).not.toContain('One thing is missing');
+  expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
+});
+
+it('offers to add a computer when there is no other one to choose', async () => {
+  const add = vi.fn();
+  await mount(Phase, {}, () => ({ status: 'offline', machineName: 'Shop computer', addMachine: { label: 'Add a machine', onPress: add } }));
+  expect(await fixture.queryByRole('button', { name: 'Use another computer' })).toBeUndefined();
+  await pressButton('Add a machine');
+  expect(add).toHaveBeenCalledOnce();
+});
+
+it.each([['unknown'], ['older App']] as const)('claims nothing about the computer while it knows nothing (%s)', async state => {
+  await mount(Phase, {}, state === 'unknown' ? () => ({ status: 'unknown', machineName: 'Shop computer' }) : undefined);
+  expect(document.body.textContent).not.toContain('One thing is missing');
+  expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
+});
+
+it.each([true, false])('says what the Launch Profile lacks and holds that Action until it is repaired (opened phase: %s)', async isPhase => {
+  const fix = actions.find(action => action.actionId === 'fix')!;
+  const resolveForExecution = vi.fn();
+  const repair = vi.fn();
+  // On the whole job a second way to start needs nothing.
+  const configuredActions = { actions: [{ ...fix, profileId: 'build-profile' }, ...(isPhase ? [] : [{ ...fix, actionId: 'other', label: 'Another way', titleKey: undefined }])], resolveForExecution };
+  let resolved = false;
+  let pushChange = () => {};
+  await mount(function Surface() {
+    return <TriageJobStartScope model={model} sourceInstanceId="11111111-1111-4111-8111-111111111111"
+      canStart isPhase={isPhase} configuredActions={configuredActions}>
+      <ProfilePage />
+    </TriageJobStartScope>;
+    function ProfilePage() {
+      const start = useTriageJobStartHere();
+      const words = useTriageJobWords(model);
+      return <>
+        <TriageJobLead model={model} isPhase={isPhase} />
+        <TriageJobTop model={model} words={words} start={start} onOpen={() => undefined}
+          onSeeCanStart={() => undefined} renderWho={() => null} {...(isPhase ? { around: model } : {})} />
+        <TriageJobSubTasks model={model} words={words} view="list" filter="all" isPhase={isPhase}
+          viewerAccountId="owner" nameOf={() => undefined} onOpen={() => undefined} renderWho={() => null}
+          onViewChange={() => undefined} onFilterChange={() => undefined} editing={null} />
+      </>;
+    }
+  }, {}, undefined, {
+    sessionStartSetupReadiness(setup) {
+      const [, redraw] = React.useState(0);
+      pushChange = () => redraw(value => value + 1);
+      return resolved || setup?.profileId !== 'build-profile' ? []
+        : [{ code: 'secret_requirement_unsatisfied', reason: 'A required key is missing', repair: { label: 'Edit profile', onPress: repair } }];
+    },
+  });
+  const missing = document.querySelector('[data-testid="triage-job-missing"]');
+  expect(missing?.textContent).toContain('A required key is missing');
+  expect(missing?.textContent).toContain('One thing is missing');
+  expect(missing?.textContent).toContain(isPhase ? '2 Tasks need it.' : '“Fix” needs it.');
+  expect(startButton().textContent).toBe('Start 0 of 2 Tasks');
+  expect(startButton().getAttribute('aria-disabled')).toBe('true');
+  expect(document.body.textContent).not.toContain('2 can start');
+  expect(document.querySelector('[data-testid="triage-job-sub-tasks"]')?.textContent).toContain('Waiting');
+  expect(document.querySelector('[data-testid="triage-job-sub-tasks"]')?.textContent).not.toContain('Can start');
+  await pressButton('Edit profile');
+  expect(repair).toHaveBeenCalledOnce();
+  expect(resolveForExecution).not.toHaveBeenCalled();
+  await act(async () => { resolved = true; pushChange(); });
+  expect(document.querySelector('[data-testid="triage-job-missing"]')).toBeNull();
+  expect(startButton().textContent).toBe('Start 2 Tasks');
+  expect(document.body.textContent).toContain('2 can start');
+  expect(document.querySelector('[data-testid="triage-job-sub-tasks"]')?.textContent).toContain('Can start');
+  expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
+});
+
+it('names a missing key on a view-only Profile and opens the Start window', async () => {
+  const fix = { ...actions.find(action => action.actionId === 'fix')!, profileId: 'view-only-profile' };
+  const drafts: unknown[] = [];
+  await mount(function Surface() {
+    return <TriageJobStartScope model={model} sourceInstanceId="11111111-1111-4111-8111-111111111111"
+      canStart isPhase configuredActions={{ actions: [fix], resolveForExecution: async () => ({ status: 'resolved', action: fix }) }}>
+      <PhasePage />
+    </TriageJobStartScope>;
+  }, {
+    executeAction({ action }) {
+      const id = testkitTriageActionId(action);
+      if (id === TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1) {
+        return { items: [{ id: fix.profileId, name: 'Shared Profile' }], coverage: 'complete' };
+      }
+      expect(id).toBe('projects.list');
+      return { items: [], truncated: false };
+    },
+    selectActionInput({ request }) {
+      if ('draft' in request) drafts.push(request.draft);
+      return { kind: 'cancelled' };
+    },
+  }, undefined, {
+    sessionStartSetupReadiness: setup => setup?.profileId === fix.profileId
+      ? [{ code: 'secret_requirement_unsatisfied', reason: 'SHOP_MAIL_KEY is missing' }] : [],
+  });
+  expect(document.querySelector('[data-testid="triage-job-missing"]')?.textContent).toContain('SHOP_MAIL_KEY');
+  expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
+  await pressButton('Start 2 Tasks');
+  await vi.waitFor(() => expect(drafts).toHaveLength(1));
 });

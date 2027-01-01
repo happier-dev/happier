@@ -379,6 +379,79 @@ describe('Discussion Composer installed-plugin contributions', () => {
         } finally { releaseAgentCatalog(); vi.useRealTimers(); await rendered.unmount(); }
     });
 
+    // The App knows another computer's control before the chosen computer has answered for its own.
+    it.each([true, false])('settles when the chosen computer comes online beside one that offers the control (declares it: %s)', async selectedDeclares => {
+        const { buildDeferredDaemonProjectionSections, DAEMON_PROJECTION_SECTION_STALE_CODE,
+            DaemonContributionRegistryProjectionDescribeRequestSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { AppShellPluginUiProjectionProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { PLUGIN_COMPOSER_PROJECTION_SECTIONS } = await import('@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand');
+        const { PLUGIN_UI_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const catalogs = Object.fromEntries([OTHER_MACHINE, SELECTED_MACHINE].map((machineId, index) => {
+            // Both computers have the plugin and its Action; only the control can differ.
+            const projection = PluginProjectionV2Schema.parse({ ...rawProjection(machineId, `occurrence-${machineId}`), actionsById: {
+                [`${PLUGIN_ID}/review`]: { id: 'review', pluginId: PLUGIN_ID, occurrenceId: `occurrence-${machineId}`, executionOrigin: originFor(machineId),
+                    title: 'Review', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', available: true,
+                    execution: { target: 'daemon' } },
+            } });
+            return [machineId, buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: String(index + 1).repeat(64),
+                projection: machineId === SELECTED_MACHINE && !selectedDeclares
+                    ? PluginProjectionV2Schema.parse({ ...projection, familiesById: {}, contributionIntrospection: undefined }) : projection },
+            { bindingOverlay: true })];
+        }));
+        network.setRpcAckResponder(async request => {
+            const catalog = catalogs[request.targetId];
+            if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE || !catalog) {
+                return { ok: false, error: 'Unsupported fixture RPC', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+            }
+            requestedMachines.push(request.targetId);
+            const question = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+            if (question.selection !== undefined || question.deferredSections !== true || question.sectionBindingOverlay !== true) {
+                throw new Error('Expected shared Composer discovery with section bindings');
+            }
+            const { sectionRead, knownProjectionDigest, sectionDemand } = question;
+            if (sectionRead) {
+                const body = catalog.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests);
+                return body
+                    ? { ok: true, result: body }
+                    : { ok: false, error: 'Projection section is no longer available', errorCode: DAEMON_PROJECTION_SECTION_STALE_CODE };
+            }
+            const { projectionDigest } = catalog.manifest;
+            return { ok: true, result: knownProjectionDigest === projectionDigest
+                ? { protocolVersion: 1, unchanged: true, projectionDigest }
+                : catalog.describe(sectionDemand) };
+        });
+        const row = (id: string, active: boolean) => plainMachine({ id, active, activeAt: Date.now() });
+        await act(async () => storage.getState().applyMachines([row(OTHER_MACHINE, true), row(SELECTED_MACHINE, false)], true, { sourceServerId: serverId }));
+        const load = (machineId: string, sections: readonly string[]) => loadDaemonMergedProjectionCacheEntry({ machineId, serverId, accountLifetime: lifetime, sections });
+        expect((await load(OTHER_MACHINE, [...PLUGIN_UI_SECTIONS, ...PLUGIN_COMPOSER_PROJECTION_SECTIONS]))?.kind).toBe('ready');
+        // Each change of the declared rows is one round of mounting or unmounting the contributor.
+        const declared: string[] = [];
+        function DeclaredControls(): null {
+            const projection = useAppShellPluginUiProjection(value => value.pluginUiProjection);
+            const rows = Object.values(projection?.composerControlsById ?? {}).map(entry => String(entry.definition.label)).join();
+            if (declared.at(-1) !== rows) declared.push(rows);
+            return null;
+        }
+        const rendered = await renderWithAppProviders(<AppShellPluginUiProjectionProvider>
+            <DeclaredControls />
+            <DiscussionComposerPluginContributions composer={COMPOSER} lifetime={lifetime} enabled>
+                {slots => <OfferedControls controlIds={slots.extraActionChips.map(chip => chip.controlId)} suggestReferences={slots.suggestReferences} />}
+            </DiscussionComposerPluginContributions>
+        </AppShellPluginUiProjectionProvider>);
+        try {
+            await flushHookEffects({ cycles: 5, turns: 5 });
+            await act(async () => {
+                storage.getState().applyMachines([row(OTHER_MACHINE, true), row(SELECTED_MACHINE, true)], true, { sourceServerId: serverId });
+                await load(SELECTED_MACHINE, PLUGIN_UI_SECTIONS);
+            });
+            await flushHookEffects({ cycles: 20, turns: 5 });
+            const other = `${OTHER_MACHINE}:review`;
+            expect(declared).toEqual(selectedDeclares ? ['', other, '', `${SELECTED_MACHINE}:review`] : ['', other, '']);
+            expect(rendered.tree.root.findByType(OfferedControls).props.controlIds)
+                .toEqual(selectedDeclares ? [`plugin:control:${PLUGIN_ID}/review`] : []);
+        } finally { await rendered.unmount(); }
+    });
+
     it('renders only the selected source control in the actual Discussion chip rail and withdraws it with projection and scope', async () => {
         const composer = <ControlledDiscussionComposer lifetime={lifetime} />;
         const renderComposer = (projection = accountProjection()) => renderContributions(projection, true, composer);

@@ -526,6 +526,7 @@ describe('SCM generation through real host admission', () => {
                             readHomeConnection: () => 1,
                             waitForHomeConnection: async () => {},
                             runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
+                            returnInputForPreparation: async () => { throw new Error('Unexpected return for input preparation'); },
                             releaseUndeliveredInput: () => {},
                             readDurableProviderInputAcceptanceV1: async localId => durableAcceptance.get(localId) ?? 'unknown',
                             dispose: () => { session.off('metadata-updated', onPendingUpdate); },

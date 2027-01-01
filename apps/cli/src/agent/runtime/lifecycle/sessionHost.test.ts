@@ -870,6 +870,30 @@ describe('session host', () => {
     await Promise.all([sibling, again]);
   });
 
+  it('delivers an authenticated daemon drain to the exact shared Session', async () => {
+    const ready = deferred();
+    const turn = deferred();
+    const onTerminate = vi.fn(async () => { turn.resolve(); });
+    await startHost(async () => {
+      registerRunnerTerminationHandlers({
+        process: hostProcess, exit: hostExit, onTerminate, sessionExitReport: null,
+      });
+      ready.resolve();
+      await turn.promise;
+    });
+    const ended = add('draining');
+    try {
+      await ready.promise;
+      await expect(endLocalSessionHostSession({ hostPid: process.pid, trackingKey: 'draining', hostStopping: true }))
+        .resolves.toEqual({ status: 'termination_requested' });
+      await expect(ended).resolves.toEqual({ exitCode: 0 });
+      expect(onTerminate).toHaveBeenCalledExactlyOnceWith(
+        { kind: 'signal', signal: 'SIGTERM', hostStopping: true }, expect.objectContaining({ exitCode: 0 }),
+      );
+      expect(hostExit).not.toHaveBeenCalled();
+    } finally { turn.resolve(); }
+  });
+
   it('distinguishes a Session without a Stop yet from an absent Session and transport refusal', async () => {
     const turn = deferred();
     await startHost(async () => { await turn.promise; });

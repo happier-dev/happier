@@ -1,3 +1,4 @@
+import type { OrderedFileEdit } from './diff/turnChangeSetCollector.js';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { createHash } from 'node:crypto';
 
@@ -497,6 +498,7 @@ function readNormalizedToolChangeResult(value: unknown): NormalizedToolChangeRes
 
 export type RuntimeTurnChangeSetPublication = Readonly<{
   turnChangeSet: TurnChangeSet;
+  fileEdits?: readonly OrderedFileEdit[];
   eventKind: string;
   /** Host-private evidence: opaque tools count even when they report no file paths. */
   hasToolActivity?: boolean;
@@ -515,6 +517,7 @@ export async function publishRuntimeTurnChangeSet(params: RuntimeTurnChangeSetPu
   if (params.publishTurnChangeSet) {
     await params.publishTurnChangeSet({
       turnChangeSet: params.turnChangeSet,
+      fileEdits: params.fileEdits,
       eventKind: params.eventKind,
       ...(params.hasToolActivity === undefined ? {} : { hasToolActivity: params.hasToolActivity }),
       ...(params.onTurnChangeFacts === undefined ? {} : { onTurnChangeFacts: params.onTurnChangeFacts }),
@@ -624,7 +627,16 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   const { event } = params;
   let turnId = event.turnId;
   try {
-    summaries = await params.bridge.flushAll({
+    const interruptedIds = event.kind === 'turn-complete' ? event.interruptedAnswerMessageIds : undefined;
+    const interruptedAnswers = interruptedIds?.length
+      ? await params.bridge.flushAll({
+        reason: 'abort',
+        interruptedReason: 'added-message',
+        selectStream: stream => stream.foregroundTurnId === event.turnId && stream.sidechainId === null
+          && stream.messageId !== undefined && interruptedIds.includes(stream.messageId),
+      })
+      : [];
+    summaries = [...interruptedAnswers, ...await params.bridge.flushAll({
       reason: params.reason,
       selectStream: (stream) => {
         if (stream.foregroundTurnId === undefined) return false;
@@ -632,7 +644,7 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
         return stream.foregroundTurnId === turnId;
       },
       ...(params.interruptedReason ? { interruptedReason: params.interruptedReason } : {}),
-    });
+    })];
   } catch (error) {
     throw streamedTranscriptFinalizationFailure(error, event.kind, event.kind === 'turn-complete');
   }
@@ -1205,7 +1217,9 @@ async function projectRuntimeTranscriptEventContent(
       event,
       onTurnRowCommitted,
     });
+    let fileEdits: readonly OrderedFileEdit[] | undefined;
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
+      onFileEdits: edits => { fileEdits = edits; },
       sessionId: params.session.sessionId,
       turnId: event.turnId,
       agentTurnId: event.agentTurnId ?? null,
@@ -1222,6 +1236,7 @@ async function projectRuntimeTranscriptEventContent(
         provider: params.provider,
         source: params.toolNormalizationSource,
         turnChangeSet: normalizedTurnChangeSet,
+        fileEdits,
         hasToolActivity: params.normalizedToolTurnChangeTracker!.hasToolActivity,
         eventKind: event.kind,
         ...(params.admission === undefined ? {} : { admission: params.admission }),
@@ -1273,7 +1288,9 @@ async function projectRuntimeTranscriptEventContent(
       event,
       interruptedReason: 'turn-failed',
     });
+    let fileEdits: readonly OrderedFileEdit[] | undefined;
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
+      onFileEdits: edits => { fileEdits = edits; },
       sessionId: params.session.sessionId,
       turnId: event.turnId,
       agentTurnId: event.agentTurnId ?? null,
@@ -1290,6 +1307,7 @@ async function projectRuntimeTranscriptEventContent(
         provider: params.provider,
         source: params.toolNormalizationSource,
         turnChangeSet: normalizedTurnChangeSet,
+        fileEdits,
         hasToolActivity: params.normalizedToolTurnChangeTracker!.hasToolActivity,
         eventKind: event.kind,
         ...(params.admission === undefined ? {} : { admission: params.admission }),
@@ -1317,7 +1335,9 @@ async function projectRuntimeTranscriptEventContent(
       stoppedSession: params.session,
       onTurnRowCommitted,
     }) : {};
+    let fileEdits: readonly OrderedFileEdit[] | undefined;
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
+      onFileEdits: edits => { fileEdits = edits; },
       sessionId: params.session.sessionId,
       turnId: event.turnId,
       agentTurnId: event.agentTurnId ?? null,
@@ -1334,6 +1354,7 @@ async function projectRuntimeTranscriptEventContent(
         provider: params.provider,
         source: params.toolNormalizationSource,
         turnChangeSet: normalizedTurnChangeSet,
+        fileEdits,
         hasToolActivity: params.normalizedToolTurnChangeTracker!.hasToolActivity,
         eventKind: event.kind,
         ...(params.admission === undefined ? {} : { admission: params.admission }),
@@ -1421,10 +1442,10 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted, incumbent.hasText) };
   }
   if (committedLocalIds.has(event.messageId) && !holderReplay?.finishFromStream) {
-    const readSequence = params.replayCloudTranscript && params.session.readCommittedCloudReplySequence;
-    if (readSequence && event.role === 'assistant' && event.phase !== 'commentary' && !event.peer
+    if (params.replayCloudTranscript && params.session.readCommittedCloudReplySequence
+      && event.role === 'assistant' && event.phase !== 'commentary' && !event.peer
       && isForegroundTurnRuntimeTranscriptEvent(event) && event.text.trim()) {
-      const committedSequence = await readSequence(event.messageId);
+      const committedSequence = await params.session.readCommittedCloudReplySequence(event.messageId, params.admission?.signal);
       assertRequiredTranscriptAdmission(params.admission, event.kind);
       return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(
         event, { persisted: true, delivered: true, committedSequence }, onTurnRowCommitted,
@@ -1513,6 +1534,18 @@ async function projectRuntimeTranscriptEventContent(
     if (omitBlankAssistant || (holderReplay?.finishFromStream && (committedLocalIds.has(event.messageId) || !event.text))) {
       holderReplay?.onCommitted();
       return { persisted: false, delivered: omitBlankAssistant };
+    }
+    // Cloud can announce the same link on a later Turn. After a reopen,
+    // its exact stored identity may be absent from the live baseline.
+    if (projection.sessionScopedToolIds && !params.replayCloudTranscript && !params.historicalSource && !holderReplay
+      && event.role === 'assistant' && event.sidechainId === undefined
+      && event.streamMessageId === undefined && event.phase !== 'commentary' && !event.peer) {
+      const committedSequence = await params.session.readCommittedCloudReplySequence?.(event.messageId, params.admission?.signal);
+      assertRequiredTranscriptAdmission(params.admission, event.kind);
+      if (committedSequence !== undefined) {
+        committedLocalIds.add(event.messageId);
+        return { persisted: true, delivered: true, committedSequence };
+      }
     }
     const result = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,

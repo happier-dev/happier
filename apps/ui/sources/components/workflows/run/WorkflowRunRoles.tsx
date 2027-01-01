@@ -11,6 +11,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import type { ExperimentWay } from '@/components/experiments/experimentStartDraft';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useRoleEngineDefaults, useRoleEngineCatalog, useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
@@ -51,7 +52,7 @@ export function useWorkflowRunRoleSelections(
     overrides: readonly RoleOverrideV1[],
     options: Readonly<{
         enabled: boolean;
-        start?: Readonly<{ serverId?: string | null; machineId: string | null; originSession?: ActionSessionAddressV1 }>;
+        start?: Readonly<{ serverId?: string | null; machineId: string | null | undefined; originSession?: ActionSessionAddressV1 }>;
     }>,
 ) {
     const { enabled, start } = options;
@@ -111,6 +112,10 @@ export function useWorkflowRunRoleSelections(
         return { catalog, selections, startOverrides: [...merged.values()] };
     }, [availableAgentTargetKeys, readOnlyAgentTargetKeys, catalog, originSession, overrides, resolved, rolesWithProfiles, targetKey]);
 }
+
+/** Who an experiment asks for: comparing measures versions that are there and builds none. */
+export const experimentRolesFor = (way: ExperimentWay, roles: ReturnType<typeof useWorkflowRunRoleSelections>) => (way === 'compare'
+    ? { ...roles, selections: roles.selections.filter(({ roleId }) => roleId !== 'builder') } : roles);
 
 /** Mounted only while the chip is open. */
 export function WorkflowRunRoles(props: Readonly<{

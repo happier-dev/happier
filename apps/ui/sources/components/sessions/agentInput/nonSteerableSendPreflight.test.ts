@@ -339,4 +339,20 @@ describe('resolveNonSteerableSendPlan (G4 busy-send preflight)', () => {
         ]);
         expect(plan).toEqual({ kind: 'proceed', explicitMode: 'server_pending' });
     });
+
+    it('resolves non-dialog preflight decisions synchronously without yielding a Promise', async () => {
+        const mod = await import('./nonSteerableSendPreflight') as typeof import('./nonSteerableSendPreflight') & {
+            resolveNonSteerableSendPlanSync: (opts: Parameters<typeof import('./nonSteerableSendPreflight').resolveNonSteerableSendPlan>[0]) => ReturnType<typeof import('./nonSteerableSendPreflight').resolveNonSteerableSendPlan> extends Promise<infer T> ? T | null : never;
+        };
+        expect(typeof mod.resolveNonSteerableSendPlanSync).toBe('function');
+        expect(mod.resolveNonSteerableSendPlanSync(baseOpts({
+            nonSteerableSendPrompt: 'off',
+        }) as any)).toEqual({ kind: 'proceed' });
+
+        expect(mod.resolveNonSteerableSendPlanSync(baseOpts({
+            nonSteerableSendPrompt: 'queue_silently',
+        }) as any)).toEqual({ kind: 'proceed', explicitMode: 'server_pending' });
+
+        expect(mod.resolveNonSteerableSendPlanSync(baseOpts() as any)).toBeNull();
+    });
 });

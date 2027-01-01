@@ -1,3 +1,5 @@
+import { usesBundledNativeVoiceHome } from '@/voice/settings/resolveVoiceProviderId';
+import { isVoiceTranscriptHistorySessionMetadata } from '@/voice/persistence/voiceTranscriptHistorySession';
 import { storage } from '@/sync/domains/state/storageStore';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionListPageSelection } from '@/sync/domains/session/listing/sessionListQueryController';
@@ -14,14 +16,17 @@ export const selectVoiceConversationHistorySession: SessionListPageSelection = (
     if (!row) return null;
     if (!isSessionAccessOwner(row.access, row.accessLevel)) return false;
     if (row.metadata === null || row.metadataUnavailable === true) return null;
-    if (isVoiceConversationHistorySessionMetadata(row.metadata)) return true;
+    const compactHistory = isVoiceConversationHistorySessionMetadata(row.metadata);
+    const needsVoiceScope = row.active === false && !isVoiceTranscriptHistorySessionMetadata(row.metadata)
+        && row.metadata.hiddenSystemSession === true && usesBundledNativeVoiceHome(state.settings.voice);
+    if (compactHistory && !needsVoiceScope) return true;
     const metadata = readVoiceSessionOwnerMetadataFromState(state, { serverId, sessionId });
-    if (isVoiceConversationHistorySessionMetadata(metadata)) return true;
+    if (!needsVoiceScope && isVoiceConversationHistorySessionMetadata(metadata)) return true;
     const session = state.sessions[sessionId];
     const hydratedMetadata = session && areServerProfileIdentifiersEquivalent(session.serverId, serverId)
         ? readSessionOwnerMetadataView(session) : null;
     if (row.metadata.hiddenSystemSession === true && !hydratedMetadata) {
         return 'metadata_required';
     }
-    return false;
+    return compactHistory || isVoiceConversationHistorySessionMetadata(metadata);
 };

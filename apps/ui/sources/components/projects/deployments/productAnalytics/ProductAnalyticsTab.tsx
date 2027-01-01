@@ -39,7 +39,7 @@ import {
   deleteProductFunnel,
   exportProductEvents,
   projectProductLive,
-  productViewQuery,
+  productViewSelection,
   type ProductViewChoice,
   readProductAnalytics,
   readProductBreakdown,
@@ -124,6 +124,7 @@ export function ProductAnalyticsTab(
     servingDeploymentId?: string | null;
     endpoint: ProductEventsEndpoint;
     canEditFunnel: boolean;
+    initialFunnelId?: string;
     onReloadEnvironment?: () => void;
     range?: ProductAnalyticsRange;
     menu?: ProductAnalyticsMenu;
@@ -152,8 +153,8 @@ export function ProductAnalyticsTab(
   const [funnelResult, setFunnelResult] = React.useState<FunnelRead | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const [funnelAttempt, setFunnelAttempt] = React.useState(0);
-  // The funnel the person chose; null reads the Environment's first. Only the funnel read follows it.
-  const [funnelId, setFunnelId] = React.useState<string | null>(null);
+  // The linked or chosen funnel; null reads the Environment's first. Only the funnel read follows it.
+  const [funnelId, setFunnelId] = React.useState<string | null>(props.initialFunnelId ?? null);
   const [retentionResult, setRetentionResult] = React.useState<ProductRead<
     Pick<ProductSelection, 'source' | 'filters'>, ProductRetention
   > | null>(null);
@@ -257,6 +258,10 @@ export function ProductAnalyticsTab(
     } catch (error) {
       if (!signal.aborted) {
         const failure = projectProductReadFailure(error);
+        if (funnelId !== null && failure.code === 'funnel_not_found') {
+          setFunnelId(null);
+          return;
+        }
         setFunnelResult((current) => ({
           selection: funnelSelection,
           kind: 'failed',
@@ -385,18 +390,13 @@ export function ProductAnalyticsTab(
     if (!currentSelection || !authoringSource || lifetime?.isCurrent() === false) return;
     const { scope, address } = authoringSource;
     const collectorMachineId = reads.targetMachineId;
-    const view = productViewQuery({ selection: currentSelection, choice, address, collectorMachineId, funnel: selectedFunnelDefinition });
+    const view = productViewSelection({ selection: currentSelection, choice, address, collectorMachineId, funnel: selectedFunnelDefinition });
     if (!view) return;
     const execute = createFrontDoorUiActionExecutor(undefined, { serverId: scope.serverId, expectedAccountId: scope.accountId });
     const definition = {
       title: choice.kind === 'metric' ? t(`deploymentTelemetry.product.metrics.${choice.metric}`)
         : t(`deploymentTelemetry.product.cards.segments.${choice.segment}`),
-      source: {
-        kind: 'product-analytics',
-        ...(collectorMachineId ? { collectorMachineId } : {}),
-        query: view.query,
-      },
-      presentation: { kind: 'chart', measure: view.measure },
+      ...view,
     } satisfies AnalyticsViewDefinitionInputV1;
     try {
       ArtifactActionOutputSchemasV1['artifact.create'].parse(await execute(ACTION_INVOKE_ACTION_ID_V1, {

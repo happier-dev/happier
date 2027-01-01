@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import { PEER_TCP_TUNNEL_OPEN_PATH_V2, PeerTcpTunnelOpenV2Schema } from './openAuthorizationV2';
 
-const key32 = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE';
-const signature64 = 'AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg';
+const digest = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE';
+const publicKey = 'A'.repeat(2603);
+const signature = 'A'.repeat(4412);
 const open = {
   v: 2, kind: 'open', tunnelId: 'tunnel-1', targetMachineId: 'machine-1', routeKind: 'loopback_direct',
   destination: { host: '127.0.0.1', port: 12_345 },
@@ -12,11 +13,11 @@ const open = {
       v: 2, grantId: 'grant-1', accountId: 'account-1', machineId: 'machine-1', flowKind: 'tcp_tunnel',
       routeKind: 'loopback_direct', scope: { kind: 'tcp_tunnel', tunnelId: 'tunnel-1', allowedPorts: [12_345], },
       iat: 1_000, exp: 2_000, aud: 'happier-daemon-route-grant', endpointFingerprint: 'endpoint-1',
-      proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: key32,
+      proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: publicKey,
     },
-    signature: { keyId: 'server-key', alg: 'Ed25519', valueBase64Url: signature64 },
+    signature: { keyId: 'server-key', alg: 'ml-dsa-65', valueBase64Url: signature },
   },
-  proof: { v: 2, kind: 'ephemeral_ed25519', signedGrantDigestBase64Url: key32, nonceBase64Url: 'AwMDAwMDAwMDAwMDAwMDAw', signatureBase64Url: signature64 },
+  proof: { v: 2, kind: 'ephemeral_ml_dsa_65', signedGrantDigestBase64Url: digest, nonceBase64Url: 'AwMDAwMDAwMDAwMDAwMDAw', signatureBase64Url: signature },
 } as const;
 
 describe('PeerTcpTunnelOpenV2', () => {

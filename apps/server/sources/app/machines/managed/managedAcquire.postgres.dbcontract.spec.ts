@@ -1,3 +1,6 @@
+import { machineRegistrationKeys } from "../../../testkit/machineRegistrationKeys.testkit";
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
@@ -12,8 +15,7 @@ import { readDatabaseTransactionConfigFromEnv } from '@/config/databaseTransacti
 import { createDbMaintenanceClient } from '@/storage/prisma';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
-import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from '@happier-dev/protocol';
-import tweetnacl from 'tweetnacl';
+import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
@@ -641,11 +643,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                 if (!correlation) throw new Error('Registration requires a current managed admission');
                 await reportManagedAcquire({ ...correlation, result: { kind: 'bound', resource } });
                 const guestId = randomUUID();
-                const keys = tweetnacl.sign.keyPair();
-                const identity = { version: 1 as const, machineId: guestId, accountId: account.id, installationId: randomUUID() };
+                const keys = installationKeyPairFixture();
+                const identity = { version: 1 as const, ...machineRegistrationKeys(keys), machineId: guestId, accountId: account.id, installationId: randomUUID() };
                 const payload = { id: guestId, metadata: encodePlainMachineStoredContent({ host: 'guest' }),
                     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, managedEnrollment: { ...correlation, resource },
-                    installationId: identity.installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                    installationId: identity.installationId, ...machineRegistrationKeys(keys),
                     installationProof: signMachineInstallationProof({ payload: identity, privateKey: keys.secretKey }) };
                 const headers = { 'x-test-user-id': account.id, 'x-happier-account-stored-content-protocol': '4' };
                 if (registrationBodyBeforeFence) {
@@ -655,7 +657,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                     const createPeer = async () => {
                         await db.machine.create({ data: { id: guestId, accountId: account.id, metadata: payload.metadata,
                             dataEncryptionKey: decodeBase64(payload.dataEncryptionKey), installationId: identity.installationId,
-                            installationPublicKey: Uint8Array.from(keys.publicKey) } });
+                            installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey) } });
                     };
                     if (registrationBodyBeforeFence === 'existing') await createPeer();
                     if (registrationBodyBeforeFence === 'rejoin') registrationPeer = createPeer;
@@ -906,10 +908,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
             metadata: encodePlainMachineStoredContent({ host: 'guest' }),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const proposals = [0, 1].map(() => {
-            const keys = tweetnacl.sign.keyPair();
-            const identity = { version: 1 as const, machineId: machine.id, accountId: account.id, installationId: randomUUID() };
+            const keys = installationKeyPairFixture();
+            const identity = { version: 1 as const, ...machineRegistrationKeys(keys), machineId: machine.id, accountId: account.id, installationId: randomUUID() };
             return { id: machine.id, metadata: machine.metadata, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-                installationId: identity.installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                installationId: identity.installationId, ...machineRegistrationKeys(keys),
                 installationProof: signMachineInstallationProof({ payload: identity, privateKey: keys.secretKey }) };
         });
         let captured!: () => void, release!: () => void;
@@ -980,7 +982,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                 const winningProposal = proposals[1];
                 const retained = await db.machine.findUniqueOrThrow({ where: { id: machine.id } });
                 expect(retained.installationId).toBe(winningProposal.installationId);
-                expect(Buffer.from(retained.installationPublicKey!).toString('base64url')).toBe(winningProposal.installationPublicKey);
+                expect(Buffer.from(retained.installationMlDsa65PublicKey!).toString('base64url')).toBe(winningProposal.installationMlDsa65PublicKey);
             });
         } finally {
             release();

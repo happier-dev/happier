@@ -13,7 +13,7 @@ import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navig
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { HEADER_ACTIONS_GAP_PX, PageHeaderMenu, PageHeaderStateSwitch, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
-import { readHappierPageOperation } from '@happier-dev/plugin-ui/presentation';
+import { readHappierPageOperation, splitHappierPageMenuRows } from '@happier-dev/plugin-ui/presentation';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { CLEARED_HEADER_RIGHT, ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
 import { useRetainedPluginSurfaceFocusNode } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -193,12 +193,12 @@ function foldContextActions(actions: React.ReactNode, openChooser: (id: string) 
                 : undefined, retainControls(element.props.children));
         });
     }
-    const content = retainControls(actions);
+    const { rows, rest } = splitHappierPageMenuRows(retainControls(actions));
     // Destructive operations close the menu, whatever order the page drew them in.
     const ordered = [...operations.filter(operation => !operation.destructive), ...operations.filter(operation => operation.destructive)];
     // A lifted menu still learns when its operations are open (a copy that demands its Home only then).
     const onOpenChange = onOpenChanges.length > 0 ? (open: boolean) => { for (const notify of onOpenChanges) notify(open); } : undefined;
-    return { operations: ordered, content: hasContent ? content : undefined, openRequested, onOpenChange, barControls, choosers, chooserCommands };
+    return { operations: ordered, content: hasContent && rest !== null ? rest : undefined, rows, openRequested, onOpenChange, barControls, choosers, chooserCommands };
 }
 
 export type NavigationHeaderAction = Readonly<{
@@ -341,7 +341,7 @@ export function useNavigationHeaderActions(input: Readonly<{
         const options: Record<string, unknown> = {};
         const menuContent = barControlsFolded && foldedActions.barControls.length > 0
             ? <>{foldedActions.barControls}{foldedActions.content}</> : foldedActions.content;
-        const menuShown = Boolean(actions) && (foldedActions.operations.length > 0 || menuContent !== undefined);
+        const menuShown = Boolean(actions) && (foldedActions.operations.length > 0 || foldedActions.rows !== null || menuContent !== undefined);
         if (primary || actions || trailing) {
             // The bar's controls carry their own chrome, so iOS's shared item glass stays off (one chrome).
             Object.assign(options, putOnTrailingSide(screen, part, ownChromeHeaderRight(() => (
@@ -369,7 +369,7 @@ export function useNavigationHeaderActions(input: Readonly<{
                     {headerChoosers}
                     {menuShown || trailing ? (
                         <HeaderFitSlot end>
-                            {menuShown ? <PageHeaderMenu actions={foldedActions.operations} content={menuContent}
+                            {menuShown ? <PageHeaderMenu actions={foldedActions.operations} content={menuContent} rows={foldedActions.rows}
                                 openRequested={foldedActions.openRequested} onOpenChange={foldedActions.onOpenChange} testID="page-header-actions"
                                 interactiveTargetGapPx={HEADER_ACTIONS_GAP_PX} /> : null}
                             {trailing}

@@ -1973,6 +1973,28 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
     getStorage().setState(initialStorageState, true);
   });
 
+  it.each([
+    { hears: 'while Voice speaks', stt: 'local_neural', bargeInEnabled: true, caption: 'speaking', interrupt: true },
+    { hears: 'only finished recordings', stt: 'happier.voice.openai-compat/stt', bargeInEnabled: true, caption: 'speakingNotHeard', interrupt: true },
+    { hears: 'nothing over a reply by choice', stt: 'local_neural', bargeInEnabled: false, caption: 'speakingNotHeard', interrupt: false },
+  ] as const)('says during a Local reply whether the person can talk over it: $hears', async ({ stt, bargeInEnabled, caption, interrupt }) => {
+    const { resolveVoicePresenceCaption } = await import('@/components/voice/presence/resolveVoicePresenceCaption');
+    seedVoiceSettings({
+      providerId: 'local_conversation',
+      providers: { local_conversation: { schemaVersion: 1, config: {
+        conversationMode: 'agent', stt: { provider: stt }, tts: { bargeInEnabled },
+      } } },
+    });
+    const hook = await renderControl({ adapterId: 'local_conversation', sessionId: 's-voice', status: 'connected', mode: 'speaking', canStop: true });
+    try {
+      expect(resolveVoicePresenceCaption(hook.getCurrent())).toBe(t(`voicePresence.captions.${caption}`));
+      // The button doesn't need the microphone.
+      expect(hook.getCurrent().canBargeIn).toBe(interrupt);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   async function renderControl(
     snapshot: VoiceSessionSnapshot,
     onRender?: () => void,

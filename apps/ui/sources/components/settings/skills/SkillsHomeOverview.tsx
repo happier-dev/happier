@@ -23,6 +23,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -388,7 +389,7 @@ function NeedsALookRow(
   return (
     <CapabilityRow
       testID={`skills.home.needs.${item.skillId}`}
-      title={item.name}
+      title={skillDisplayName(item.title ?? item.name, item.skillId)}
       // The same mark as the skill's column row (X3).
       mark={<SkillMark firstParty={item.provenance.kind === 'first_party'} />}
       description={description}
@@ -600,7 +601,7 @@ function PresentSentence(
     () => agentNames(unsupported),
     [unsupported, agentNames],
   );
-  // Names stay as written: a digit inside "NLDW4-5-40-40" or an Agent title is part of a name, not a count.
+  // Names stay as written: a digit inside "NODE4-5-40-40" or an Agent title is part of a name, not a count.
   const names = React.useMemo(
     () => [
       ...agents,
@@ -712,7 +713,7 @@ function withEmphasizedCounts(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  inset: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
+  inset: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() + PAGE_LIST_METRICS.headingOpticalInsetPx },
   reach: { gap: theme.space.s16, marginTop: theme.space.s8 },
   reachRow: {
     flexDirection: 'row',

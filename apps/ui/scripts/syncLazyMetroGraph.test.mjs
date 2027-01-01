@@ -82,11 +82,13 @@ test('compiled web clipboard hook starts its platform write in the gesture and h
 test('default Action factory keeps capture runtimes outside startup and preserves the compiled annotation import', async () => {
     const { prepareHostedHtmlGuest } = await import('./prepareUiBrowserBundles.mjs');
     const { generateShikiGrammarAssets } = await import('./generateShikiGrammarAssets.mjs');
+    const { generateDesignIllustrationsAsset } = await import('./generateDesignIllustrationsAsset.mjs');
     const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
     await prepareHostedHtmlGuest(uiRoot);
     // Viewer generation registers a source loader. Expo resolves its plugins in this test process.
     await runFile(process.execPath, [path.join(uiRoot, 'scripts/generateArtifactReadOnlyViewerLoaders.mjs')]);
     await generateShikiGrammarAssets({ uiPackageDir: uiRoot });
+    await generateDesignIllustrationsAsset({ uiPackageDir: uiRoot });
     await prepareLocaleAssets({
         uiPackageDir: uiRoot,
         projection: 'web',

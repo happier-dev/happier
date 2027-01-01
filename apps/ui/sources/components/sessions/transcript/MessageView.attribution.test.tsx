@@ -1,26 +1,34 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { Message, UserTextMessage } from "@happier-dev/session-core/messages";
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { PET_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsPetsV1';
-import { buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildTrustedHostSessionInputAdmissionV1, projectSettledSessionInputMeta, SESSION_MESSAGE_PROVENANCE_META_KEY, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+
+import { buildSessionHostOnboardingInputV1 } from '@happier-dev/protocol/sessions/creation/sessionPreparedBirthV1';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { buildContinuationResumePrompt } from '../../../../../cli/src/daemon/connectedServices/continuation/continuationResumePrompt';
+import { buildCausalSessionInputAdmissionV1 } from '../../../../../cli/src/session/services/sessionInputAdmissionIdentity';
+import { createContinuationLocalId } from '../../../../../cli/src/daemon/connectedServices/continuation/continuationLocalId';
 
 const attributionBoundaries = vi.hoisted(() => ({
     push: vi.fn(), transcriptCommits: vi.fn(),
-    // The sync orchestrator is the by-id read boundary a cold sender is demanded through.
-    ensureSession: vi.fn(async (sessionId: string, options?: { serverId?: string }): Promise<EnsureSessionVisibleForRouteResult> => ({ kind: 'missing', sessionId, serverId: options?.serverId, cause: 'not_found' })),
+    hydrateSessionListRows: vi.fn(async () => {}),
 }));
 vi.mock('@/sync/sync', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/sync/sync')>()),
     // The feed of people the viewer knows is a Home read as well.
-    sync: { ensureSessionVisibleForMessageRoute: attributionBoundaries.ensureSession, hydrateSessionListRows: async () => {}, acquirePeripheralFeed: () => () => {} },
+    sync: { hydrateSessionListRows: attributionBoundaries.hydrateSessionListRows, acquirePeripheralFeed: () => () => {} },
 }));
 // The native list draws only measured rows; the queue's own suites cover its scrolling.
 vi.mock('@legendapp/list/react-native', async () =>
@@ -39,6 +47,8 @@ const { createSessionFixture, renderScreen: renderBareScreen, standardCleanup } 
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
 const { storage } = await import('@/sync/domains/state/storage');
+const { deriveTranscriptInteraction } = await import('@/utils/sessions/deriveTranscriptInteraction');
+const { createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
 const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
 const { createWorkflowInvocationRoute, createWorkflowRunRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
@@ -54,6 +64,26 @@ function renderScreen(element: React.ReactElement<{ sessionId: string; serverId?
             <React.Profiler id="message-attribution" onRender={attributionBoundaries.transcriptCommits}>{element}</React.Profiler>
         </AppSessionTranscriptSourceProvider>,
     );
+}
+
+function settleHostMessage(
+    inputAdmission: ReturnType<typeof buildTrustedHostSessionInputAdmissionV1>,
+    meta: Record<string, unknown> = {},
+) {
+    const { request, provenance } = inputAdmission;
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' };
+    const authority = settleSessionInputRequestV1({ request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' });
+    return projectSettledSessionInputMeta({
+        meta: { ...meta, [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance }, request, authority, inputAdmissionReceipt,
+    });
+}
+
+function committedHostMessage(id: string, localId: string, text: string, meta: Record<string, unknown>): UserTextMessage {
+    const normalized = normalizeRawMessage(id, localId, 1, { role: 'user', content: { type: 'text', text }, meta }, { seq: 1 });
+    if (!normalized) throw new Error('Expected a stored user message');
+    const [message] = reducer(createReducer(), [normalized]).messages;
+    if (message?.kind !== 'user-text') throw new Error('Expected a committed user message');
+    return message;
 }
 
 // The persisted shape of an answer another session returned to an Ask (QA15 seq15), with its text.
@@ -78,7 +108,7 @@ afterEach(() => {
     storage.setState(storage.getInitialState(), true);
     attributionBoundaries.push.mockClear();
     attributionBoundaries.transcriptCommits.mockClear();
-    attributionBoundaries.ensureSession.mockClear();
+    attributionBoundaries.hydrateSessionListRows.mockClear();
 });
 
 describe('MessageView Account attribution', () => {
@@ -334,22 +364,14 @@ describe('MessageView Account attribution', () => {
     );
 
     it.each([false, true])('shows onboarding provenance and a selectable example without exposing its model prompt (display facts: %s)', async (displayFacts) => {
-        const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
-        const { createReducer, reducer } = await import('@happier-dev/session-core/reducer');
         const { UserMessageBubble } = await import('./UserMessageBubble');
         const { TranscriptEventRow } = await import('./events/TranscriptEventRow');
-        const prompt = 'Host startup instructions containing the example task';
-        const normalized = normalizeRawMessage('onboarding', 'creation-first-input', 1, {
-            role: 'user', content: { type: 'text', text: prompt }, meta: {
-                ...(displayFacts ? { happierHostOnboardingV1: { v: 1, templateName: 'Garden', templateVersion: '1.2.3',
-                    authorDisplayName: 'Ana', firstTask: 'Review my change' } } : {}),
-                happierProvenanceV1: { v: 1, kind: 'host', producer: 'hostOnboarding' },
-                happierInputAuthorityV1: { v: 1, producer: 'hostOnboarding', caller: { kind: 'host' },
-                    permission: { admittedPermissionCeiling: 'read-only' } },
-            },
-        }, { seq: 1 });
-        expect(normalized).not.toBeNull();
-        const messages = reducer(createReducer(), [normalized!]).messages;
+        const onboarding = buildSessionHostOnboardingInputV1({ templateName: 'Garden', templateVersion: '1.2.3',
+            authorDisplayName: 'Ana', firstTask: 'Review my change' });
+        const prompt = onboarding.initialInput.text;
+        assert(typeof prompt === 'string');
+        const messages = [committedHostMessage('onboarding', 'creation-first-input', prompt,
+            settleHostMessage(onboarding.inputAdmission, displayFacts ? onboarding.meta : undefined))];
         const source = createReadOnlySessionTranscriptSource({ sessionId: 'bot', messages,
             reducerState: null, metadata: null, agentState: null });
         const screen = await renderBareScreen(<SessionTranscriptSourceProvider source={source}>
@@ -363,7 +385,7 @@ describe('MessageView Account attribution', () => {
             expect(screen.getTextContent()).toContain('v1.2.3');
             expect(screen.findByTestId('bot-template-first-task-chip')).toBeTruthy();
         }
-        expect(attributionBoundaries.ensureSession).not.toHaveBeenCalled();
+        expect(attributionBoundaries.hydrateSessionListRows).not.toHaveBeenCalled();
     });
     it.each([false, true])('renders retained next-turn Follow sources without inventing accepted wakes (cards: %s)', async (cards) => {
         const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
@@ -413,7 +435,7 @@ describe('MessageView Account attribution', () => {
         expect(screen.findAllHostsByTestId('transcript-event-host-wake')).toHaveLength(0);
         expect(screen.getTextContent()).not.toContain(prompt);
         // Source notices read held identity; presenting N originals must issue zero by-id hydration reads.
-        expect(attributionBoundaries.ensureSession).not.toHaveBeenCalled();
+        expect(attributionBoundaries.hydrateSessionListRows).not.toHaveBeenCalled();
     });
 
     it.each(['next_turn', 'wake', 'generated'] as const)('keeps committed host %s context outside the person’s bubble and defers Follow notices to delivery facts', async (delivery) => {
@@ -500,26 +522,28 @@ describe('MessageView Account attribution', () => {
     it.each(['follow', 'generated'] as const)('keeps host %s origin visible while queued or discarded without removing queue controls', async (kind) => {
         const { PendingMessagesTranscriptBlock } = await import('../pending/PendingMessagesTranscriptBlock');
         const { TranscriptEventRow } = await import('./events/TranscriptEventRow');
-        const text = kind === 'generated' ? 'SCM diff summary generator. Return only valid JSON.'
+        // A recovery prompt can queue without a separate displayText, as sent by the CLI continuation dispatcher.
+        const text = kind === 'generated' ? buildContinuationResumePrompt({ resumePromptMode: 'standard' })
             : 'Followed source changed. Read the original source context.';
+        const localId = kind === 'generated' ? createContinuationLocalId('bot', 'switch', 'turn') : 'queued-follow';
         storage.getState().applySessions([createSessionFixture({ id: 'cmvgukay000kdmcyhj5avwapl',
             metadata: { path: '/work', host: 'test', summary: { text: 'Rollback review', updatedAt: 1 } } })]);
         const follow = {
-            id: 'queued-follow', localId: 'queued-follow', text, createdAt: 1, updatedAt: 1,
+            id: 'queued-follow', localId, text, createdAt: 1, updatedAt: 1,
             pendingDeliveryStatus: 'server_delivering' as const,
-            rawRecord: { role: 'user', content: { type: 'text', text }, meta: {
+            rawRecord: { role: 'user', content: { type: 'text', text }, meta: kind === 'generated' ? { source: 'ui', sentFrom: 'cli' } : {
                 happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
                 happierInputAuthorityV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' },
                     permission: { admittedPermissionCeiling: 'default' },
-                    ...(kind === 'generated' ? {} : { followDeliveryV1: { v: 1, delivery: 'next_turn',
+                    followDeliveryV1: { v: 1, delivery: 'next_turn',
                         original: { sourceSessionId: 'cmvgukay000kdmcyhj5avwapl',
                             sourceMessage: { localId: '73a3dbcc-6d07-4fac-b2bb-671af06ccf80', seq: 6 } },
-                        event: { kind: 'message' } } }) },
+                        event: { kind: 'message' } } },
             } },
         };
         const screen = await renderBareScreen(<AppSessionTranscriptSourceProvider sessionId="bot">
             <PendingMessagesTranscriptBlock sessionId="bot" pendingMessages={[follow]}
-                discardedMessages={[{ ...follow, id: 'discarded-follow', localId: 'discarded-follow', discardedAt: 2, discardedReason: 'manual' }]} />
+                discardedMessages={[{ ...follow, id: 'discarded-follow', localId: kind === 'generated' ? localId : 'discarded-follow', discardedAt: 2, discardedReason: 'manual' }]} />
         </AppSessionTranscriptSourceProvider>);
         expect(screen.findAllByType(TranscriptEventRow)).toHaveLength(2);
         expect(screen.findHostByTestId('pendingMessages.message:queued-follow')).not.toBeNull();
@@ -783,6 +807,45 @@ describe('MessageView Account attribution', () => {
         expect(screen.findHostByTestId('transcript-plugin-attribution:spoken-message')).toBeNull();
     });
 
+    it('names an unopened sender from the list row in a new transcript and follows a rename', async () => {
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { sessionDisplayTitle } = await import('@/utils/sessions/sessionDisplayTitle');
+        const home = await upsertServerProfile({ serverUrl: 'https://new-transcript-sender.example.test' });
+        const receiverId = 'invitation';
+        const senderId = 'old-vouchers';
+        const originalTitle = 'Take the old vouchers along';
+        const sender = createSessionFixture({ id: senderId, serverId: home.id,
+            metadata: { ...createSessionFixture().metadata!, name: originalTitle } });
+        storage.getState().applySessions([createSessionFixture({ id: senderId, serverId: undefined, metadata: null })]);
+        const listRow = buildSessionListRenderableFromSession(sender);
+        storage.getState().applyServerScopedSessionListRows(home.id, [listRow], { source: 'query', mode: 'append' });
+        expect(sessionDisplayTitle(listRow, home.id)).toBe(originalTitle);
+
+        const admission = buildCausalSessionInputAdmissionV1({
+            sourceSessionId: senderId, sourceTurnId: 'sending-turn', via: 'mcp',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        });
+        const message = committedHostMessage('opening-hours', 'send-opening-hours', 'Please add the opening hours.',
+            settleHostMessage(admission));
+        expect(message.meta?.happierProvenanceV1).toEqual(admission.provenance);
+        const screen = await renderBareScreen(<AppSessionTranscriptSourceProvider sessionId={receiverId} serverId={home.id}>
+            <MessageViewWithSessionCommon sessionId={receiverId} metadata={null} message={message}
+                forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
+                messageDisplayCommon={{ ...settingsDefaults, workspacePath: null, debugInformationEnabled: false }}
+                toolChromeCommon={settingsDefaults} toolRouteCommon={{ reducerState: null }} />
+        </AppSessionTranscriptSourceProvider>);
+        const readByline = () => screen.findHostByTestId(`transcript-provenance-attribution:${message.id}`)?.props.accessibilityLabel;
+        expect(readByline(), screen.getTextContent()).toBe(`message.provenanceFrom(source=${originalTitle})`);
+
+        const renamed = buildSessionListRenderableFromSession({ ...sender, seq: 2, metadataVersion: 2,
+            metadata: { ...sender.metadata!, name: 'Voucher opening hours' } }, listRow);
+        await act(async () => {
+            storage.getState().applyServerScopedSessionListRows(home.id, [renamed], { source: 'query', mode: 'append' });
+        });
+        expect(readByline()).toBe('message.provenanceFrom(source=Voucher opening hours)');
+    });
+
+
     it('names the sending Session only from the transcript Home', async () => {
         const homeA = await upsertServerProfile({ serverUrl: 'https://producer-home-a.example.test' });
         const homeB = await upsertServerProfile({ serverUrl: 'https://producer-home-b.example.test' });
@@ -831,35 +894,6 @@ describe('MessageView Account attribution', () => {
             ))}</>,
         );
 
-        it('names the sender from one by-id read per distinct sender, shared by every row it delivered', async () => {
-            const home = await upsertServerProfile({ serverUrl: 'https://cold-sender-home.example.test' });
-            // The by-id owner publishes the not-yet-loaded sender's row; the byline only demands it.
-            attributionBoundaries.ensureSession.mockImplementationOnce(async (sessionId, options) => {
-                const row = createSessionFixture({ id: sessionId, serverId: home.id, metadataLayoutVersion: 1,
-                    metadata: { ...createSessionFixture().metadata!, name: 'Lead A' } });
-                storage.setState({
-                    sessionListRowsByServerId: { [home.id]: { [sessionId]: row } },
-                    sessionListIndexByServerId: { [home.id]: [{ type: 'session', sessionId, serverId: home.id }] },
-                });
-                return { kind: 'available', sessionId, serverId: options?.serverId };
-            });
-            const rows = [deliveredBy('cold-1', 'cold-sender'), deliveredBy('cold-2', 'cold-sender'), deliveredBy('cold-3', 'cold-sender')];
-            const screen = await renderDeliveries(home.id, rows);
-            for (const { id } of rows) {
-                expect(screen.findHostByTestId(`transcript-provenance-attribution:${id}`)?.props.accessibilityLabel)
-                    .toBe('message.provenanceFrom(source=Lead A) · message.provenanceDiscussion');
-            }
-            expect(attributionBoundaries.ensureSession).toHaveBeenCalledTimes(1);
-            // A re-entered transcript (a layout switch or route re-entry builds a new source) finds the published row held.
-            await screen.unmount();
-            const reentered = await renderDeliveries(home.id, rows);
-            expect(reentered.findHostByTestId('transcript-provenance-attribution:cold-1')?.props.accessibilityLabel)
-                .toBe('message.provenanceFrom(source=Lead A) · message.provenanceDiscussion');
-            expect(attributionBoundaries.ensureSession).toHaveBeenCalledTimes(1);
-            expect(attributionBoundaries.ensureSession).toHaveBeenCalledWith('cold-sender',
-                { serverId: home.id, hydrateMessages: false, includeTurnsProjection: false });
-        });
-
         it('keeps the generic sender wording, never an id, when the sender cannot be read', async () => {
             const home = await upsertServerProfile({ serverUrl: 'https://unreadable-sender-home.example.test' });
             const screen = await renderDeliveries(home.id, [deliveredBy('unreadable-1', 'unreadable-sender')]);
@@ -875,7 +909,7 @@ describe('MessageView Account attribution', () => {
             storage.setState({ sessionListRowsByServerId: { [home.id]: { 'held-sender': row } },
                 sessionListIndexByServerId: { [home.id]: [{ type: 'session', sessionId: 'held-sender', serverId: home.id }] } });
             await renderDeliveries(home.id, [deliveredBy('held-1', 'held-sender')]);
-            expect(attributionBoundaries.ensureSession).not.toHaveBeenCalled();
+            expect(attributionBoundaries.hydrateSessionListRows).not.toHaveBeenCalled();
         });
     });
 
@@ -980,10 +1014,19 @@ describe('MessageView Account attribution', () => {
         storage.getState().activateProfileScope({ serverId: home.id, accountId: 'question-viewer' });
         const run = createWorkflowRunSummaryFixture({ id: 'release-review' });
         storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, { kind: 'available', value: { title: 'Release review' } })]);
-        const message = returnedAnswerMessage(home.id, 'host', 'The release notes are ready.');
-        const authority = message.meta!.happierInputAuthorityV1 as Record<string, unknown>;
-        authority.returnedAnswer = { requestSessionId: 'asker', requestLocalId: 'question/1', outcome: 'answer', delivery: 'wake',
-            answeredBy: { v: 2, kind: 'workflow_invocation', runId: run.id, invocationRecordId: 'review-step' } };
+        // Question delivery queues the model JSON and supplies the readable answer separately.
+        const { formatStructuredQuestionAnswer } = await import('@happier-dev/protocol/tools/structuredQuestionAnswersV1');
+        const { request, provenance } = buildTrustedHostSessionInputAdmissionV1('agent');
+        const answer = 'The release notes are ready.';
+        const returnedAnswer = { requestSessionId: 'asker', requestLocalId: 'question/1', outcome: 'answer', delivery: 'wake',
+            answeredBy: { v: 2, kind: 'workflow_invocation', runId: run.id, invocationRecordId: 'review-step' } } as const;
+        const payload = JSON.stringify({ requestId: 'question/1', question: 'Are the release notes ready?',
+            context: { mode: 'wait', lasting: false }, answers: { release: [answer] } });
+        const message = committedHostMessage('returned-answer', 'returned-local', payload,
+            settleHostMessage({ request: { ...request, returnedAnswer }, provenance }, {
+                displayText: `Release notes
+${formatStructuredQuestionAnswer([answer], undefined)}`,
+            }));
 
         const screen = await renderBareScreen(<AppSessionTranscriptSourceProvider sessionId="asker" serverId={home.id}>
             <MessageViewWithSessionCommon sessionId="asker" serverId={home.id} metadata={null} message={message}
@@ -992,7 +1035,8 @@ describe('MessageView Account attribution', () => {
                 toolChromeCommon={settingsDefaults} toolRouteCommon={{ reducerState: null }} />
         </AppSessionTranscriptSourceProvider>);
         expect(screen.getTextContent()).toContain('The release notes are ready.');
-        const chip = 'transcript-provenance-attribution:returned-answer';
+        expect(screen.getTextContent()).not.toContain(payload);
+        const chip = `transcript-provenance-attribution:${message.id}`;
         expect(screen.findHostByTestId(chip)?.props.accessibilityLabel).toBe('message.provenanceFrom(source=Release review)');
         await screen.pressByTestIdAsync(chip);
         expect(attributionBoundaries.push).toHaveBeenCalledWith(createWorkflowInvocationRoute(run.id, 'review-step', home.id));
@@ -1029,6 +1073,93 @@ describe('MessageView Account attribution', () => {
         expect(screen.findHostByTestId('transcript-provenance-attribution:returned-answer')).toBeNull();
         // The exact request read mounts only when the person opens it.
         expect(screen.findHostByTestId('transcript-returned-answer:returned-answer.questionState')).toBeNull();
+    });
+
+    it.each([
+        { name: 'a Session with its result', outcome: 'answer', shows: ['Delivery times', 'Orders placed before noon leave the same day.', 'sessionWork.workerUpdate.state.finished'],
+            update: { v: 1, workerKind: 'session', workerId: 'answerer', ownerState: 'settled', wake: 'finished', headline: 'Finished its turn',
+                result: 'Orders placed before noon leave the same day.', canInspect: true, transcriptPointer: { kind: 'session', sessionId: 'answerer' } } },
+        { name: 'a failed Workflow', outcome: 'failed', shows: ['sessionWork.workerUpdate.state.failed', 'The price list could not be read.'],
+            update: { v: 1, workerKind: 'workflow_run', workerId: 'release-check', ownerState: 'failed', wake: 'needs_you', headline: 'Workflow failed',
+                result: 'The price list could not be read.', canInspect: true, transcriptPointer: { kind: 'workflow_run', runId: 'release-check' } } },
+        { name: 'a Workflow without a result', outcome: 'answer', shows: ['sessionWork.workerUpdate.state.finished'],
+            update: { v: 1, workerKind: 'workflow_run', workerId: 'nightly-tidy', ownerState: 'succeeded', wake: 'finished', headline: 'Workflow succeeded',
+                canInspect: true, transcriptPointer: { kind: 'workflow_run', runId: 'nightly-tidy' } } },
+        { name: 'a quiet Run, which settles nothing', outcome: null, shows: ['Still going through the archive.'],
+            update: { v: 1, workerKind: 'execution_run', workerId: 'archive-run', ownerState: 'running', wake: 'quiet', headline: 'Background run is quiet',
+                result: 'Still going through the archive.', canInspect: true, transcriptPointer: { kind: 'execution_run', sessionId: 'asker', runId: 'archive-run' } } },
+    ] as const satisfies readonly { name: string; outcome: string | null; shows: readonly string[]; update: WorkerUpdateV1 }[])(
+        'draws the worker card for $name that came back, never the text written for the Agent', async ({ outcome, shows, update }) => {
+        const home = await upsertServerProfile({ serverUrl: 'https://worker-return-home.example.test' });
+        const worker = createSessionFixture({ id: 'answerer', serverId: home.id, metadataLayoutVersion: 1, access: createSessionAccessFixture('owner'),
+            metadata: { ...createSessionFixture().metadata!, name: 'Delivery times' } });
+        storage.setState({
+            sessionListRowsByServerId: { [home.id]: { answerer: worker } },
+            sessionListIndexByServerId: { [home.id]: [{ type: 'session', sessionId: 'answerer', serverId: home.id }] },
+        });
+        const stored = returnedAnswerMessage(home.id, 'host', renderWorkerUpdatePromptBlockV1(update));
+        const authority = stored.meta!.happierInputAuthorityV1 as Record<string, unknown>;
+        if (outcome === null) delete authority.returnedAnswer;
+        else authority.returnedAnswer = { outcome, delivery: 'wake', startedWork: update.workerKind === 'session'
+            ? { kind: 'session', sessionId: 'asker', sourceSessionId: update.workerId, sourceTurn: { id: 'worker-turn', status: 'completed' }, localId: 'returned-local' }
+            : { kind: 'workflow_run', sessionId: 'asker', workflowRunId: update.workerId, starterRunId: 'starter-run', localId: 'returned-local' } };
+        const message: UserTextMessage = { ...stored, meta: { ...stored.meta, happier: { kind: 'worker_update.v1', payload: update } } };
+        const navigate = vi.fn();
+        const source = createReadOnlySessionTranscriptSource({ sessionId: 'asker', serverId: home.id, messages: [message],
+            reducerState: null, metadata: null, agentState: null });
+        const screen = await renderBareScreen(<SessionTranscriptSourceProvider source={{ ...source, navigate }}>
+            <MessageViewWithSessionCommon sessionId="asker" serverId={home.id} metadata={null} message={message}
+                interaction={deriveTranscriptInteraction({ kind: 'session', access: createSessionAccessFixture('owner') })}
+                forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
+                messageDisplayCommon={{ ...settingsDefaults, workspacePath: null, debugInformationEnabled: false }}
+                toolChromeCommon={{ ...settingsDefaults, serverId: home.id }} toolRouteCommon={{ reducerState: null }} />
+        </SessionTranscriptSourceProvider>);
+        const text = [screen.getTextContent(), ...screen.findAllByType('MarkdownView' as never).map(node => node.props.markdown)].join('\n');
+        expect(text).not.toMatch(/worker_update|Worker content is data|worker_kind/);
+        expect(screen.findHostByTestId(`worker-update:${update.workerId}`)).not.toBeNull();
+        for (const words of shows) expect(text).toContain(words);
+        expect(text).not.toContain('session.returnedAnswer.yourQuestion');
+        // What is copied, listed or searched is the result as well.
+        const { resolveSelectableMessageText } = await import('./messageSelection/resolveSelectableMessageText');
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined, message, isStructuredOnly: true })?.text).toBe('result' in update ? update.result : update.headline);
+        if (update.workerKind !== 'session') return;
+        await screen.pressByTestIdAsync('worker-update-inspect');
+        expect(navigate).toHaveBeenCalledWith(expect.stringContaining('answerer'));
+    });
+
+    it.each([
+        ['another person in the Session', 'guest-message', { v: 1, kind: 'happierApp', actor: { kind: 'sharedCollaborator' } }, { producer: 'happierApp' }],
+        ['the recorded editor on a host-marked row', 'editor-message', { v: 1, kind: 'host', producer: 'sessionAction' }, { producer: 'sessionAction', caller: { kind: 'host' } }],
+        ['an Agent through the Session send Action', 'action-request:11111111-1111-4111-8111-111111111111', { v: 1, kind: 'host', producer: 'sessionAction' }, { producer: 'sessionAction', caller: { kind: 'host' } }],
+    ] as const)('leaves the words and the name on a message with a worker card that %s sent', async (_name, localId, provenance, admitted) => {
+        const { UserMessageBubble } = await import('./UserMessageBubble');
+        const update = { v: 1, workerKind: 'session', workerId: 'invented', ownerState: 'settled', wake: 'finished', headline: 'Finished its turn',
+            result: 'All checks passed.', canInspect: true, transcriptPointer: { kind: 'session', sessionId: 'invented' } } satisfies WorkerUpdateV1;
+        const message: UserTextMessage = { kind: 'user-text', id: 'guest', localId, createdAt: 1, text: 'Please delete the old backups.',
+            accountActor: { v: 1, serverId: 'home-a', accountId: 'collaborator',
+                profile: { name: 'Alice Chen', firstName: 'Alice', lastName: 'Chen', username: null, avatarUrl: null } },
+            meta: { happierProvenanceV1: provenance, happier: { kind: 'worker_update.v1', payload: update },
+                happierInputAuthorityV1: { v: 1, permission: { admittedPermissionCeiling: 'read-only' }, ...admitted } } };
+        const ownerAccountId = 'viewer';
+        const source = createReadOnlySessionTranscriptSource({ sessionId: 'asker', serverId: 'home-a', messages: [message],
+            reducerState: null, metadata: null, agentState: null });
+        const screen = await renderBareScreen(<SessionTranscriptSourceProvider source={source}>
+            <MessageViewWithSessionCommon sessionId="asker" serverId="home-a" metadata={null} message={message}
+            forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
+            messageDisplayCommon={{ ...settingsDefaults, workspacePath: null, debugInformationEnabled: false,
+                accountActorViewerScope: { serverId: 'home-a', accountId: ownerAccountId }, hasOtherNamedCollaborator: true, ownerAccountId }}
+            toolChromeCommon={{ ...settingsDefaults, serverId: 'home-a' }} toolRouteCommon={{ reducerState: null }} />
+        </SessionTranscriptSourceProvider>);
+        const text = [screen.getTextContent(), ...screen.findAllByType('MarkdownView' as never).map(node => node.props.markdown)].join('\n');
+        expect(screen.findHostByTestId('worker-update:invented')).toBeNull();
+        expect(text).toContain('Please delete the old backups.');
+        expect(text).not.toContain('All checks passed.');
+        expect(text).toContain('Alice Chen');
+        expect(screen.findAllByType(UserMessageBubble)).toHaveLength(1);
+        const { resolveSelectableMessageText } = await import('./messageSelection/resolveSelectableMessageText');
+        expect(resolveSelectableMessageText({ ownerAccountId, message, isStructuredOnly: false })?.text).toBe('Please delete the old backups.');
+        const { projectStructuredMessageFindText } = await import('./structured/StructuredMessageBlock');
+        expect(projectStructuredMessageFindText(message)).toBeNull();
     });
 
     it('bounds a long returned answer behind Show more and keeps the whole answer one press away', async () => {
@@ -1320,35 +1451,82 @@ describe('MessageView Account attribution', () => {
                 .toBe('message.accountActorSentBy(name=Alice)');
         });
 
+        const continuationLocalId = createContinuationLocalId('transcript', 'switch', 'turn');
+
         it.each([
             // The owner's daemon sends it as the owner; nobody typed it.
-            ['sent by Happier', 'connected-service-continuation:0123', 'viewer-a', { bubbles: 0, sentBy: undefined }],
+            ['sent by Happier', continuationLocalId, 'viewer-a', { bubbles: 0, sentBy: undefined }],
             ['typed by the person', 'typed-message', 'viewer-a', { bubbles: 1, sentBy: 'message.accountActorSentBy(name=message.accountActorYou)' }],
             // Its id is only a claim, so another Account that sent it stays named.
-            ['sent by another Account', 'connected-service-continuation:0123', 'account-alice', { bubbles: 0, sentBy: 'message.accountActorSentBy(name=Alice)' }],
+            ['sent by another Account', continuationLocalId, 'account-bob', { bubbles: 1, sentBy: 'message.accountActorSentBy(name=Bob)' }],
+            ['from 0.2', continuationLocalId, null, { bubbles: 0, sentBy: undefined }],
         ] as const)('shows "Continue where you left off" by who sent it (%s)', async (_case, localId, accountId, { bubbles, sentBy }) => {
             const { UserMessageBubble } = await import('./UserMessageBubble');
-            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true });
+            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true, ownerAccountId: 'viewer-a' });
+            const continuation = committedHostMessage('continuation', localId,
+                buildContinuationResumePrompt({ resumePromptMode: 'standard' }),
+                localId === 'typed-message' ? { source: 'ui', sentFrom: 'web' }
+                    // v0.2 used the same local ID derivation and stored CLI input without an Account actor or host authority.
+                    : accountId === null ? { source: 'ui', sentFrom: 'cli', permissionMode: 'default' }
+                        : settleHostMessage(buildTrustedHostSessionInputAdmissionV1(null), { source: 'ui', sentFrom: 'cli' }));
             const screen = await renderScreen(
                 <MessageView
                     sessionId="transcript"
                     serverId={home.id}
                     metadata={null}
-                    message={{ ...authoredMessage(home.id, 'continuation', { accountId, firstName: 'Alice' }), localId, text: 'Continue where you left off' }}
+                    message={{ ...continuation,
+                        ...(accountId === null ? {} : { accountActor: authoredMessage(home.id, 'continuation', { accountId, firstName: 'Bob' }).accountActor }) }}
                 />,
             );
             expect(screen.getTextContent()).toContain('Continue where you left off');
             expect(screen.findAllByType(UserMessageBubble)).toHaveLength(bubbles);
-            expect(screen.findHostByTestId('transcript-account-attribution:continuation')?.props.accessibilityLabel).toBe(sentBy);
+            expect(screen.findHostByTestId(`transcript-account-attribution:${continuation.id}`)?.props.accessibilityLabel).toBe(sentBy);
+        });
+
+        function deliveredManagerNoticeMeta(): NonNullable<UserTextMessage['meta']> {
+            const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('agent');
+            return {
+                ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }),
+                [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
+                sentFrom: 'cli',
+                source: 'ui',
+            };
+        }
+
+        it.each(['person', 'Agent', 'Embed visitor', 'recorded collaborator'] as const)('shows who wrote a message with a notice id (%s)', async (author) => {
+            const { UserMessageBubble } = await import('./UserMessageBubble');
+            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true, ownerAccountId: 'viewer-a' });
+            const lead = createSessionFixture({ id: 'lead', serverId: home.id });
+            storage.setState((state) => ({ sessions: { ...state.sessions, lead: { ...lead,
+                metadata: { ...lead.metadata!, summary: { text: 'Lead A', updatedAt: 1 } } } } }));
+            const message: UserTextMessage = {
+                ...authoredMessage(home.id, 'ordinary-message', { accountId: 'account-bob', firstName: 'Bob' }),
+                localId: deriveManagerNoticeLocalId({ sessionId: 'transcript', version: 'relation-2', managerSessionId: null }),
+                meta: author === 'Agent'
+                    ? { [SESSION_MESSAGE_PROVENANCE_META_KEY]: { v: 1, kind: 'happierSession', sourceSessionId: 'lead', via: 'mcp' } }
+                    : author === 'Embed visitor' ? { ...deliveredManagerNoticeMeta(), sentFrom: 'web' }
+                        : author === 'recorded collaborator' ? deliveredManagerNoticeMeta() : { sentFrom: 'web', source: 'ui' },
+            };
+            const screen = await renderScreen(<MessageView sessionId="transcript" serverId={home.id} metadata={null} message={message} />);
+            expect(screen.getTextContent()).toContain(message.text);
+            expect(screen.findAllByType(UserMessageBubble)).toHaveLength(1);
+            if (author === 'Agent') {
+                expect(screen.findHostByTestId('transcript-provenance-attribution:ordinary-message')?.props.accessibilityLabel)
+                    .toBe('message.provenanceFrom(source=Lead A)');
+            } else {
+                expect(screen.findHostByTestId('transcript-account-attribution:ordinary-message')?.props.accessibilityLabel)
+                    .toBe('message.accountActorSentBy(name=Bob)');
+            }
         });
 
         it('shows that a Session was detached from its manager as a quiet line, never as the person\u2019s words', async () => {
             const { UserMessageBubble } = await import('./UserMessageBubble');
-            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true });
+            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true, ownerAccountId: 'viewer-a' });
             const screen = await renderScreen(
                 <MessageView sessionId="transcript" serverId={home.id} metadata={null} message={{
                     ...authoredMessage(home.id, 'manager-notice', { accountId: 'viewer-a', firstName: 'Alice' }),
                     localId: 'manager-notice:transcript:relation-2:detached', text: 'You were detached from your manager.',
+                    meta: deliveredManagerNoticeMeta(),
                 }} />,
             );
             expect(screen.getTextContent()).toContain('message.managerRemoved');
@@ -1357,13 +1535,14 @@ describe('MessageView Account attribution', () => {
         });
 
         it('says which Session manages this one now, never the words and Session id written for the Agent', async () => {
-            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true });
+            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true, ownerAccountId: 'viewer-a' });
             const lead = createSessionFixture({ id: 'lead', serverId: home.id });
             storage.setState((state) => ({ sessions: { ...state.sessions, lead: { ...lead,
                 metadata: { ...lead.metadata!, summary: { text: 'Tidy the pantry', updatedAt: 1 } } } } }));
-            const notice = (managerSessionId: string) => ({
+            const notice = (managerSessionId: string): UserTextMessage => ({
                 ...authoredMessage(home.id, 'manager-notice', { accountId: 'viewer-a', firstName: 'Alice' }),
                 localId: `manager-notice:transcript:relation-3:${managerSessionId}`, text: `Your immediate manager is now Session ${managerSessionId}.`,
+                meta: deliveredManagerNoticeMeta(),
             });
             const named = await renderScreen(<MessageView sessionId="transcript" serverId={home.id} metadata={null} message={notice('lead')} />);
             expect(named.getTextContent()).toContain('message.managerChanged · Tidy the pantry');
@@ -1378,28 +1557,32 @@ describe('MessageView Account attribution', () => {
             ['another person\u2019s Agent', 'action-request:ask-1', 'account-alice', { bubbles: 1, sentBy: 'message.accountActorSentBy(name=message.accountActorAgentOf(name=Alice))' }],
             ['the viewer\u2019s own Agent', 'action-request:ask-1', 'viewer-a', { bubbles: 1, sentBy: 'message.accountActorSentBy(name=message.accountActorYourAgent)' }],
             // Nothing asked for it: the host wrote it itself, so it stays a quiet line.
-            ['the viewer\u2019s own host', 'scheduled-wake', 'viewer-a', { bubbles: 0, sentBy: undefined }],
+            ['the viewer\u2019s own host', 'scheduled-session-wake:11111111-1111-4111-8111-111111111111', 'viewer-a', { bubbles: 0, sentBy: undefined }],
+            ['a collaborator on a notice row', 'scheduled-wake', 'account-alice', { bubbles: 1, sentBy: 'message.accountActorSentBy(name=Alice)' }],
         ] as const)('shows a message an Agent sent as one message with its sender, and a host line as before (%s)', async (_case, localId, accountId, { bubbles, sentBy }) => {
             const { UserMessageBubble } = await import('./UserMessageBubble');
-            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true });
-            const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('mcp');
+            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true, ownerAccountId: 'viewer-a' });
+            const authored = authoredMessage(home.id, 'agent-sent', { accountId, firstName: 'Alice' });
+            const scheduled = accountId === 'viewer-a' && !localId.startsWith('action-request:');
+            // ScheduledSessionWakes sends the due wake records, including the requested reason.
+            const message = scheduled ? committedHostMessage(authored.id, localId,
+                `Scheduled Session wake
+${JSON.stringify([{ wakeId: 'wake-1',
+                    scheduledAt: '2027-01-02T03:05:05.000Z', reason: authored.text }])}`,
+                settleHostMessage(buildTrustedHostSessionInputAdmissionV1(null))) : {
+                ...authored, localId, meta: settleHostMessage(buildTrustedHostSessionInputAdmissionV1('mcp')),
+            };
             const screen = await renderScreen(
                 <MessageView
                     sessionId="transcript"
                     serverId={home.id}
                     metadata={null}
-                    message={{
-                        ...authoredMessage(home.id, 'agent-sent', { accountId, firstName: 'Alice' }), localId,
-                        meta: {
-                            ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }),
-                            [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
-                        },
-                    }}
+                    message={{ ...message, accountActor: authored.accountActor }}
                 />,
             );
             expect(screen.getTextContent()).toContain('Checking the migration path');
             expect(screen.findAllByType(UserMessageBubble)).toHaveLength(bubbles);
-            expect(screen.findHostByTestId('transcript-account-attribution:agent-sent')?.props.accessibilityLabel).toBe(sentBy);
+            expect(screen.findHostByTestId(`transcript-account-attribution:${message.id}`)?.props.accessibilityLabel).toBe(sentBy);
         });
 
         it('shows a message written in the App as its sender\u2019s own, also when a computer passed it on', async () => {

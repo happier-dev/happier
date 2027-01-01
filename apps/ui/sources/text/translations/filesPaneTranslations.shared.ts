@@ -174,8 +174,12 @@ export type FilesPaneTranslations = Readonly<{
         connectedEditorGoesThere: string;
         computerOff: (params: { machine: string }) => string;
         computerOffRead: string;
+        computerOffKept: string;
         computerOffWaits: string;
         chooseComputerToChange: string;
+        toReadNoProject: string;
+        toReadOnServer: string;
+        projectsNotRead: string;
         chooseComputerTitle: string;
         chooseComputerAnother: (params: { machine: string }) => string;
         chooseComputerOn: string;
@@ -205,9 +209,11 @@ export type FilesPaneTranslations = Readonly<{
         connectedEditorNotEditorFix: string;
         connectedEditorOtherAddress: string;
         connectedEditorOtherAddressFix: string;
+        connectedEditorNeedsManageFix: string;
         connectedEditorMacro: string;
         connectedEditorAway: string;
         connectedEditorAwayDownload: string;
+        connectedEditorAwayClosing: string;
         connectedEditorStopped: string;
         connectedEditorStoppedSaved: string;
         connectedEditorUnconfirmed: string;
@@ -224,12 +230,15 @@ export type FilesPaneTranslations = Readonly<{
         connectedEditorSavedAge: (params: Readonly<{ age: string }>) => string;
         connectedEditorChanged: string;
         connectedEditorRefused: string;
+        connectedEditorCopyFailed: string;
+        connectedEditorChoiceFailed: string;
         connectedEditorNotSaved: string;
         connectedEditorYours: string;
         connectedEditorNewest: string;
         connectedEditorFrom: string;
         connectedEditorSaveCopy: string;
         connectedEditorUseNewest: string;
+        previousPictureMayRemain: string;
         fromMachine: (params: Readonly<{ machine: string }>) => string;
     }>;
     /** P7 language features on the File page: the card, the state note, Problems and References. */
@@ -472,8 +481,12 @@ export const filesPaneTranslationsEnglish = { en: {
             connectedEditorGoesThere: "This one file goes there, and comes back when you save.",
             computerOff: ({ machine }) => machine + " is off.",
             computerOffRead: "You can read, share and download.",
+            computerOffKept: "An agent can change this file once it’s on.",
             computerOffWaits: "The file is on that computer. It opens here by itself when the computer is back.",
             chooseComputerToChange: "Choose a computer to change it",
+            toReadNoProject: "This file isn’t in one of your Projects, so it can only be read here.",
+            toReadOnServer: "This file is on a server, so it can only be read here.",
+            projectsNotRead: "Your Projects couldn’t be loaded.",
             chooseComputerTitle: "Where should it be changed?",
             chooseComputerAnother: ({ machine }) => machine + " is off. Another computer can do it.",
             chooseComputerOn: "On now. It gets this file and gives it back.",
@@ -503,9 +516,11 @@ export const filesPaneTranslationsEnglish = { en: {
             connectedEditorNotEditorFix: "Check its server, or the address in Settings.",
             connectedEditorOtherAddress: "Your document editor gives out a different address.",
             connectedEditorOtherAddressFix: "Its server has to use the address you connected.",
+            connectedEditorNeedsManageFix: "Ask its owner to give you Manage access, then try again.",
             connectedEditorMacro: "This file has macros, so your document editor can’t open it.",
             connectedEditorAway: "What you typed since the last save is only in your editor. Keep this page open, or copy it from there.",
             connectedEditorAwayDownload: "What you typed since the last save is only in your editor. Keep this page open, or download it there.",
+            connectedEditorAwayClosing: "What you typed since the last save is only in your editor. Keep this page open.",
             connectedEditorStopped: "Your document editor stopped.",
             connectedEditorStoppedSaved: "Your last save is here. Anything you typed after it may be missing.",
             connectedEditorUnconfirmed: "It isn’t clear whether your last changes were saved.",
@@ -522,12 +537,15 @@ export const filesPaneTranslationsEnglish = { en: {
             connectedEditorSavedAge: ({ age }) => "Saved in your editor, " + age,
             connectedEditorChanged: "This file changed while you were editing.",
             connectedEditorRefused: "Your version couldn’t be saved here.",
+            connectedEditorCopyFailed: "The copy couldn’t be saved. Your version is still here.",
+            connectedEditorChoiceFailed: "That didn’t finish. Try it once more.",
             connectedEditorNotSaved: "Nothing is lost: here are both.",
             connectedEditorYours: "Your version",
             connectedEditorNewest: "Newest version",
             connectedEditorFrom: "From your document editor",
             connectedEditorSaveCopy: "Save as a copy",
             connectedEditorUseNewest: "Use this, drop mine",
+            previousPictureMayRemain: "The previous picture may still be inside this file.",
             fromMachine: ({ machine }) => "from " + machine,
         },
         intelligence: {

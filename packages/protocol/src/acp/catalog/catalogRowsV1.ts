@@ -1,3 +1,4 @@
+import type { SessionRuntimeIssueV1 } from '../../sessions/control/runtimeIssueV1.js';
 import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { AcpCatalogRecordV1Schema, StoredAcpCatalogRecordV1Schema, StoredAcpCatalogContentV1Schema } from "./catalogSchemasV1.js";
@@ -208,7 +209,11 @@ export function rewriteAcpCatalogSavedSecretRefsV1(record: AcpCatalogRecordV1, r
 
 export class AcpCatalogUnavailableError extends Error {
   readonly code = 'ACP_CATALOG_UNAVAILABLE';
-  constructor(readonly reason: string, readonly revision?: number) { super(`Configured ACP catalog is unavailable: ${reason}`); }
+  readonly failureCause: NonNullable<SessionRuntimeIssueV1['failureCause']>;
+  constructor(readonly reason: string, readonly revision?: number) {
+    super(`Configured ACP catalog is unavailable: ${reason}`);
+    this.failureCause = { code: this.code, phase: 'client_start', failureReason: 'unknown', providerErrorCode: reason };
+  }
 }
 
 export function requireReadyAcpCatalog(catalog: AcpCatalogSnapshotV1 | undefined): Extract<AcpCatalogSnapshotV1, { status: 'ready' }> {

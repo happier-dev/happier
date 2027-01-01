@@ -20,7 +20,7 @@ export type ApprovalReviewModalProps = CustomModalInjectedProps &
     artifactId: string;
     serverId: string;
     /** The host owns withdrawal or reopening when the person closes the review. */
-    onDismissed: () => void;
+    onDismissed?: () => void;
     onDecisionRecorded?: ApprovalReviewInput['onDecisionRecorded'];
   }>;
 
@@ -34,7 +34,7 @@ export function ApprovalReviewModal(props: ApprovalReviewModalProps) {
   const router = useRouter();
   const { onClose, onDismissed, setChrome } = props;
   const close = React.useCallback(() => {
-    onDismissed();
+    onDismissed?.();
     onClose();
   }, [onClose, onDismissed]);
   const openRoute = React.useCallback((route: Href) => {
@@ -52,7 +52,9 @@ export function ApprovalReviewModal(props: ApprovalReviewModalProps) {
   const ready = review.kind === 'ready' ? review : null;
   const decision = ready?.decision ?? null;
   const readyTitle = ready?.title;
-  const readySubtitle = ready ? (joinHappierFacts(ready.description, ready.pendingOverrideStatus) || null) : undefined;
+  // Once answered, the page's header names the status; here that line is the subtitle.
+  const settledStatus = ready && !ready.open ? ready.headerFacts.find(fact => fact.key === 'status')?.text : undefined;
+  const readySubtitle = ready ? (joinHappierFacts(settledStatus, ready.description, ready.pendingOverrideStatus) || null) : undefined;
   const chrome = React.useMemo(() => ({
     kind: 'card' as const,
     ...(readyTitle !== undefined

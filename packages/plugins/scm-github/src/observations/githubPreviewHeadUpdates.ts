@@ -15,14 +15,20 @@ import type { GithubAutomationEventSourceDefinitionV1 } from './githubAutomation
 
 type Template = NonNullable<GithubAutomationEventSourceDefinitionV1['deploymentPreview']>;
 type NormalizedPullRequest = NonNullable<ReturnType<typeof normalizeGithubPullRequestLifecycle>>;
+type OpenPullRequest = Readonly<{ pullRequest: NormalizedPullRequest; updatedAtMs: number | null }>;
 type HeadUpdate = Readonly<{
   pullRequest: NormalizedPullRequest;
   occurrenceId: string;
 }>;
 
+type OpenPullRequestList = Readonly<{
+  pullRequests: ReadonlyMap<number, OpenPullRequest>;
+  unreadableIds: ReadonlySet<string | null>;
+}>;
+
 export type GithubOpenPreviewPullRequestCacheV1 = Readonly<{
   etag: string;
-  pullRequests: ReadonlyMap<number, NormalizedPullRequest>;
+  list: OpenPullRequestList;
 }>;
 
 export type GithubOpenPreviewPullRequestCacheBoxV1 = {
@@ -73,16 +79,14 @@ export function createGithubOpenPreviewPullRequestReader(
   repository: GithubRepositorySourceConfigV1,
   options?: Readonly<{ cache?: GithubOpenPreviewPullRequestCacheBoxV1 }>,
 ) {
-  const identity = normalizeScmHostingRepositoryIdentity({
-    kind: 'github', deployment: 'https://github.com', repository: repository.nameWithOwner,
-  });
-  let loadPromise: Promise<ReadonlyMap<number, NormalizedPullRequest>> | undefined;
+  let loadPromise: Promise<OpenPullRequestList> | undefined;
 
-  async function loadOpenPullRequests(): Promise<ReadonlyMap<number, NormalizedPullRequest>> {
-    if (!identity) return new Map();
+  async function loadOpenPullRequests(): Promise<OpenPullRequestList> {
     const cache = options?.cache;
     const cached = cache?.current ?? null;
-    const pullRequests = new Map<number, NormalizedPullRequest>();
+    const pullRequests = new Map<number, OpenPullRequest>();
+    const pullRequestIds = new Set<string>();
+    const unreadableIds = new Set<string | null>();
     let url: string | null = openPullRequestsInitialUrl(repository);
     let pageCount = 0;
     let firstPageEtag: string | null = null;
@@ -97,23 +101,38 @@ export function createGithubOpenPreviewPullRequestReader(
         if (ifNoneMatch === null || cached === null) {
           throw new Error('GitHub open pull requests returned an unvalidated 304');
         }
-        return cached.pullRequests;
+        return cached.list;
       }
       if (response.status !== 200) throw new GithubCiReadError(classifyGithubResponseFailure(response, Date.now()));
       const payload = decodeGithubJsonResponse(response);
       if (!Array.isArray(payload)) {
         throw new Error('GitHub open pull requests response is not an array');
       }
-      for (const value of payload) {
-        if (typeof value !== 'object' || value === null || !('state' in value)) {
-          throw new Error('GitHub pull request response is missing its state');
+      for (const row of payload as readonly unknown[]) {
+        const id = typeof row === 'object' && row !== null && 'id' in row
+          && typeof row.id === 'number' && Number.isSafeInteger(row.id) && row.id > 0 ? String(row.id) : null;
+        if (typeof row === 'object' && row !== null && 'state' in row && row.state === 'closed') continue;
+        let pullRequest: NormalizedPullRequest | null = null;
+        try {
+          if (typeof row === 'object' && row !== null && 'state' in row && row.state === 'open') {
+            pullRequest = normalizeGithubPullRequestLifecycle(row, 'synchronize');
+          }
+        } catch {
+          // A single unreadable record does not invalidate the other rows in the completed walk.
         }
-        if (value.state === 'closed') continue;
-        if (value.state !== 'open') throw new Error('GitHub pull request response has an unsupported state');
-        const pullRequest = normalizeGithubPullRequestLifecycle(value, 'synchronize');
-        if (pullRequest && sameScmHostingRepositoryIdentity(pullRequest.baseRepository, identity)) {
-          pullRequests.set(pullRequest.number, pullRequest);
+        if (!pullRequest || pullRequest.baseRepositoryId !== repository.repositoryId) {
+          unreadableIds.add(id);
+          continue;
         }
+        if (pullRequests.has(pullRequest.number) || pullRequestIds.has(pullRequest.id)) {
+          throw new Error('GitHub open pull requests returned duplicate pull requests');
+        }
+        pullRequestIds.add(pullRequest.id);
+        const updatedAt = typeof row === 'object' && row !== null && 'updated_at' in row ? row.updated_at : undefined;
+        const updatedAtMs = typeof updatedAt === 'string' ? Date.parse(updatedAt) : NaN;
+        pullRequests.set(pullRequest.number, {
+          pullRequest, updatedAtMs: Number.isSafeInteger(updatedAtMs) && updatedAtMs >= 0 ? updatedAtMs : null,
+        });
       }
       if (pageCount === 0) {
         firstPageEtag = readTriageResponseHeaderV1(response.headers, 'etag');
@@ -126,26 +145,29 @@ export function createGithubOpenPreviewPullRequestReader(
       url = next.kind === 'next' ? next.url : null;
     }
 
+    const list = { pullRequests, unreadableIds };
     if (cache) {
       cache.current = pageCount === 1 && firstPageEtag !== null
-        ? Object.freeze({ etag: firstPageEtag, pullRequests })
+        ? Object.freeze({ etag: firstPageEtag, list })
         : null;
     }
-    return pullRequests;
+    return list;
   }
 
-  return async (number: number, id: string) => {
-    loadPromise ??= loadOpenPullRequests();
-    const pullRequests = await loadPromise;
-    const pullRequest = pullRequests.get(number);
-    return pullRequest?.id === id ? pullRequest : null;
-  };
+  const readAll = () => loadPromise ??= loadOpenPullRequests();
+  return Object.assign(async (number: number, id: string) => {
+    const { pullRequests, unreadableIds } = await readAll();
+    const pullRequest = pullRequests.get(number)?.pullRequest;
+    if (pullRequest?.id === id) return pullRequest;
+    if (unreadableIds.has(id) || unreadableIds.has(null)) throw new Error('GitHub open pull request is unreadable');
+    return null;
+  }, { readAll });
 }
 
 /** The current pull attempt owns all of these reads. Ordinary repository Event sources do not have a template. */
 export async function readGithubPreviewHeadUpdates(input: Readonly<{
   context: PluginInvocationContext;
-  readOpenPullRequest: ReturnType<typeof createGithubOpenPreviewPullRequestReader>;
+  readOpenPullRequest: (number: number, id: string) => Promise<NormalizedPullRequest | null>;
   repository: GithubRepositorySourceConfigV1;
   templates: readonly Template[];
 }>): Promise<ReadonlyMap<string, readonly HeadUpdate[]>> {

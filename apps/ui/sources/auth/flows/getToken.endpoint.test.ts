@@ -8,7 +8,7 @@ import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains
 import { adoptHomeProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
 import { HappyError } from '@/utils/errors/errors';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from './authenticationFailure';
+import { createAuthenticationFailure, HOME_IDENTITY_MISMATCH_AUTH_CODE, isSignInRenewalRefusal } from './authenticationFailure';
 import type { AuthGetTokenAtEndpointParams } from './getToken';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -152,7 +152,8 @@ describe('explicit endpoint authentication foundations', () => {
         const initial = { proofSuite: 'ml-dsa-65', challengeId: 'pq-challenge-0', signature: expect.stringMatching(/^.{4412}$/) };
         if (shouldRetry) {
             await expect(credentials).resolves.toEqual({ token: 'bootstrap-token' });
-            expect(proofs).toMatchObject([initial, { proofSuite: 'ed25519', challengeId: 'pq-challenge-1' }]);
+            expect(proofs).toMatchObject([initial, { proofSuite: 'ed25519', challengeId: 'pq-challenge-1', contentPublicKeySig: expect.any(String) }]);
+            expect(proofs[0]).not.toHaveProperty('contentPublicKeySig');
         } else {
             await expect(credentials).rejects.toMatchObject({ kind: 'auth', status: 401, code: refusal });
             expect(proofs).toMatchObject([initial]);
@@ -201,10 +202,20 @@ describe('explicit endpoint authentication foundations', () => {
             const failure: unknown = await result.catch((error: unknown) => error);
             expect(failure).toMatchObject({ kind: 'auth', status: 401 });
             // The Home answered for good: a renewal ends here, unlike a gateway's own 401.
-            const { isSignInRenewalRefusal } = await import('./authenticationFailure');
             expect(isSignInRenewalRefusal(failure)).toBe(refusals.at(-1) !== 'gateway');
         }
         expect(proofs).toEqual(suites);
+    });
+
+    it.each([
+        { body: { error: 'method_not_available' }, refused: true },
+        { body: { error: 'account-disabled' }, refused: true },
+        { body: { error: 'provider-required', provider: 'github' }, refused: true },
+        { body: { error: 'not-eligible' }, refused: true },
+        { body: null, refused: false },
+        { body: { error: 'forbidden' }, refused: false },
+    ])('classifies a renewal HTTP 403 with body $body', ({ body, refused }) => {
+        expect(isSignInRenewalRefusal(createAuthenticationFailure(403, body))).toBe(refused);
     });
 
     it('sends an upgrade bearer only when redeeming the existing Account proof', async () => {
@@ -382,7 +393,7 @@ describe('explicit endpoint authentication foundations', () => {
             if (url.endsWith('/v1/features')) {
                 return jsonResponse({ features: {}, capabilities: keyChallengeV2Capabilities('srv_qr_home') });
             }
-            if (url.endsWith('/v1/auth/challenge')) {
+            if (new URL(url).pathname === '/v1/auth/challenge') {
                 return jsonResponse({
                     challengeId: 'challenge-qr', nonce: 'nonce-qr',
                     issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -485,10 +496,9 @@ describe('explicit endpoint authentication foundations', () => {
             publicKey: expect.any(String),
             signature: expect.any(String),
             requireExistingAccount: true,
-            contentPublicKey: expect.any(String),
-            contentPublicKeySig: expect.any(String),
         });
         expect(authBody).not.toHaveProperty('challenge');
+        expect(authBody).not.toHaveProperty('contentPublicKeySig');
         expect(getActiveServerSnapshot()).toEqual(focusedSnapshot);
     });
 
@@ -726,7 +736,7 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
         currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
         declarationTransport: 'http-header-and-socket-auth-v1',
     };
-    type Route = (init?: RequestInit) => Response | Promise<Response>;
+    type Route = (init: RequestInit | undefined, url: URL) => Response | Promise<Response>;
 
     /** One Home's network boundary: every request must reach `origin` and a declared path. */
     function serve(routes: Record<string, Route>, origin = homeOrigin) {
@@ -736,7 +746,7 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
             if (url.pathname === '/health') return jsonResponse({ status: 'ok' });
             const route = routes[url.pathname];
             if (!route) throw new Error(`Unexpected request: ${url}`);
-            return await route(init);
+            return await route(init, url);
         });
     }
     function requestedPaths(): string[] {
@@ -928,11 +938,12 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
             expectedAccountId: 'account-expected',
             challengeId: 'challenge-srv_selected',
             publicKey: expect.any(String),
-            signature: expect.any(String),
-            contentPublicKey: expect.any(String),
-            contentPublicKeySig: expect.any(String),
+            signature: expect.stringMatching(/^.{4412}$/),
+            proofSuite: 'ml-dsa-65',
         });
         expect(body).not.toHaveProperty('challenge');
+        expect(body).not.toHaveProperty('contentPublicKey');
+        expect(body).not.toHaveProperty('contentPublicKeySig');
     });
 
     it.each([
@@ -987,12 +998,124 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
         expect(requestedPaths()).toEqual(['/v1/features', '/v1/auth/challenge']);
     });
 
+    describe('first contact with a Personal Home at its public or loopback address', () => {
+        const publicAddress = 'https://home.example.test';
+        const loopbackAddress = 'http://127.0.0.1:4310';
+        const foreignAddress = 'https://other.example.test';
+        const serverIdentityId = 'srv_public_personal_home';
+
+        function serveHomeAt(endpointUrl: string, issuedOrigin: string) {
+            serve({
+                '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: keyChallengeV2Capabilities(serverIdentityId) }),
+                '/v1/auth/challenge': () => issuedChallenge({ origin: issuedOrigin, serverIdentityId }),
+                '/v1/auth': () => jsonResponse({ token: 'personal-home-token' }),
+            }, endpointUrl);
+        }
+
+        function serveCanonicalHomeAt(endpointUrl: string, resolveHint: (requestedOrigin: string | null) => string | null) {
+            serve({
+                '/v1/features': () => jsonResponse({
+                    features: keyChallengeEnabled,
+                    capabilities: { ...keyChallengeV2Capabilities(serverIdentityId), server: { canonicalServerUrl: loopbackAddress } },
+                }),
+                '/v1/auth/challenge': (_init, url) => {
+                    const requestedOrigin = resolveHint(url.searchParams.get('audienceOrigin'));
+                    const origin = requestedOrigin === publicAddress ? publicAddress : loopbackAddress;
+                    return issuedChallenge({ origin, serverIdentityId });
+                },
+                '/v1/auth': () => jsonResponse({ token: 'personal-home-token' }),
+            }, endpointUrl);
+        }
+
+        function requestedOriginHint(): string | null {
+            const call = runtimeFetchMock.mock.calls.find(([input]) => new URL(String(input)).pathname === '/v1/auth/challenge');
+            return call ? new URL(String(call[0])).searchParams.get('audienceOrigin') : null;
+        }
+
+        it.each([
+            { name: 'fresh public address', endpointUrl: publicAddress, requestedOrigin: publicAddress },
+            { name: 'fresh loopback address', endpointUrl: loopbackAddress, requestedOrigin: null },
+        ])('signs in at the $name without confirmation', async ({ endpointUrl, requestedOrigin }) => {
+            serveCanonicalHomeAt(endpointUrl, (hint) => hint);
+            await expect(authenticate({ endpointUrl })).resolves.toEqual({ token: 'personal-home-token' });
+            expect(confirmBoundary).not.toHaveBeenCalled();
+            expect(requestedOriginHint()).toBe(requestedOrigin);
+        });
+
+        it('offers the existing confirmation when the old Home ignores the public address hint', async () => {
+            serveCanonicalHomeAt(publicAddress, () => null);
+            await expect(authenticate({ endpointUrl: publicAddress }))
+                .rejects.toMatchObject({ kind: 'auth', code: 'home-address-mismatch' });
+            expect(confirmBoundary).toHaveBeenCalledTimes(1);
+            expect(confirmBoundary.mock.calls[0]?.[1]).toContain(publicAddress);
+            expect(confirmBoundary.mock.calls[0]?.[1]).toContain(loopbackAddress);
+            expect(requestedOriginHint()).toBe(publicAddress);
+            expect(requestedPaths()).toEqual(['/v1/features', '/v1/auth/challenge']);
+        });
+
+        it.each([
+            { forwarding: 'relays', resolveHint: (hint: string | null) => hint, claimed: loopbackAddress },
+            { forwarding: 'rewrites', resolveHint: () => publicAddress, claimed: publicAddress },
+            { forwarding: 'drops', resolveHint: () => null, claimed: loopbackAddress },
+        ])('asks before signing when a foreign address $forwarding the hint', async ({ resolveHint, claimed }) => {
+            serveCanonicalHomeAt(foreignAddress, resolveHint);
+            await expect(authenticate({ endpointUrl: foreignAddress, canonicalServerUrl: loopbackAddress }))
+                .rejects.toMatchObject({ kind: 'auth', code: 'home-address-mismatch' });
+            expect(confirmBoundary).toHaveBeenCalledTimes(1);
+            const [, body, buttons] = confirmBoundary.mock.calls[0]!;
+            expect(body).toContain(foreignAddress);
+            expect(body).toContain(claimed);
+            expect(buttons).toMatchObject({ confirmText: t('common.continue'), cancelText: t('common.cancel') });
+            expect(requestedOriginHint()).toBe(foreignAddress);
+            expect(requestedPaths()).toEqual(['/v1/features', '/v1/auth/challenge']);
+        });
+
+        it.each([
+            { name: 'public address from a link with a loopback anchor', target: {
+                endpointUrl: publicAddress, addressAnchorUrl: loopbackAddress,
+            } },
+            { name: 'public route selected for an address anchored to loopback', target: {
+                endpointUrl: loopbackAddress, runtimeOrigin: publicAddress, confirmAlternateAddress: false as const,
+            } },
+        ])('signs in at the $name without confirmation', async ({ target }) => {
+            const contactedAddress = target.runtimeOrigin ?? target.endpointUrl;
+            serveCanonicalHomeAt(contactedAddress, (hint) => hint);
+            await expect(authenticate(target)).resolves.toEqual({ token: 'personal-home-token' });
+            expect(confirmBoundary).not.toHaveBeenCalled();
+            expect(requestedOriginHint()).toBe(publicAddress);
+            expect(requestBody('/v1/auth')).toMatchObject({
+                challengeId: `challenge-${serverIdentityId}`,
+                signature: expect.any(String),
+            });
+        });
+
+        it('names the contacted foreign address when the request uses it instead of the link address', async () => {
+            serveHomeAt(foreignAddress, publicAddress);
+            await expect(authenticate({
+                endpointUrl: publicAddress, runtimeOrigin: foreignAddress, addressAnchorUrl: loopbackAddress,
+            })).rejects.toMatchObject({ kind: 'auth', code: 'home-address-mismatch' });
+            expect(confirmBoundary.mock.calls[0]?.[1]).toContain(foreignAddress);
+            expect(confirmBoundary.mock.calls[0]?.[1]).toContain(publicAddress);
+            expect(requestedPaths()).toEqual(['/v1/features', '/v1/auth/challenge']);
+        });
+
+        it('keeps the existing anchor when a native tunnel substitutes a loopback request origin', async () => {
+            const tunnelOrigin = 'http://127.0.0.1:4311';
+            serveHomeAt(tunnelOrigin, tunnelOrigin);
+            await expect(authenticate({ endpointUrl: publicAddress, runtimeOrigin: tunnelOrigin }))
+                .rejects.toMatchObject({ kind: 'auth', code: 'home-address-mismatch' });
+            expect(confirmBoundary.mock.calls[0]?.[1]).toContain(publicAddress);
+            expect(requestedOriginHint()).toBeNull();
+            expect(requestedPaths()).toEqual(['/v1/features', '/v1/auth/challenge']);
+        });
+    });
+
     it('signs a first-contact alternate address once the person confirms it', async () => {
         confirmBoundary.mockResolvedValue(true);
         const lanEndpoint = 'http://192.168.1.5:3005';
         serve({
             '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: keyChallengeV2Capabilities('srv_lan_home') }),
-            // A Home always binds its own canonical origin, even when this device reached it over the LAN.
+            // Reaching the Home over a third address leaves its canonical challenge audience in place.
             '/v1/auth/challenge': () => issuedChallenge({ origin: 'https://home.example.test', serverIdentityId: 'srv_lan_home' }),
             '/v1/auth': () => jsonResponse({ token: 'lan-home-token' }),
         }, lanEndpoint);

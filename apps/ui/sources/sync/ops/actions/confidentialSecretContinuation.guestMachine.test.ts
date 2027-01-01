@@ -1,12 +1,14 @@
 import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { PrivateActionInputContinuationV1Schema, type PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
+import { PrivateActionInputContinuationV1Schema, PrivateSecretContinuationV1Schema, type PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -32,7 +34,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
-const { continueConfidentialActionInputs } = await import('./confidentialSecretContinuation');
+const { continueConfidentialActionInputs, continueConfidentialSecretFill } = await import('./confidentialSecretContinuation');
 const { scopedHomeActionExecutor } = await import('./scopedHomeActionExecutor');
 const restoreExecutor = await installRealActionExecutorModuleLoader();
 afterAll(() => { restoreExecutor(); return network.dispose(); });
@@ -52,6 +54,8 @@ const fromSaved = (): PrivateSecretChoiceV1 => ({ kind: 'saved', ref: savedRef, 
 
 /** The guest's Agent on somebody else's computer waits for this secret; everything of the App runs for real up to HTTP. */
 async function guestsAgentAsks(input: Readonly<{ mode: 'plain' | 'e2ee'; savedIs?: 'owner' | 'recipient' | 'of a Team'; ownerRole?: 'member' | 'guest';
+    /** A tester of their Run asks for a page's field instead of the Agent's own request. */
+    fill?: ApprovalRequestV2;
     /** The computer refuses the answer: the request stays open, or it is finished as failed. A lost reply comes after the delivery. */
     computer?: 'refuses' | 'fails' | 'reply lost' }>) {
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
@@ -59,7 +63,7 @@ async function guestsAgentAsks(input: Readonly<{ mode: 'plain' | 'e2ee'; savedIs
     const encrypted = input.mode === 'e2ee';
     const encryption = encrypted ? await createEncryptionFromAuthCredentials(credentials) : undefined;
     const request = { purpose: 'Deploy', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
-    const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+    const approval = input.fill ?? ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
         createdBy: { surface: 'session_agent', sessionId }, requestedSurface: 'agent',
         actionId: SECRET_REQUEST_ACTION_ID_V1, actionArgs: request,
         approval: { flow: 'deferred', result: 'required' },
@@ -158,14 +162,17 @@ async function guestsAgentAsks(input: Readonly<{ mode: 'plain' | 'e2ee'; savedIs
         access: { custodian: { accountId: 'machine-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain',
             accessState: 'ready', sessionStart: 'scoped' } })], true, { sourceServerId: lifetime.scope.serverId });
     return { delivered, sent, told,
-        answer: async (choice: PrivateSecretChoiceV1) => {
+        answer: async (choice: PrivateSecretChoiceV1, shown: Record<string, unknown> = request) => {
             const continuation = PrivateActionInputContinuationV1Schema.parse({ v: 1, kind: 'action_inputs', artifactId, requestId: 'asked-1',
-                actionId: SECRET_REQUEST_ACTION_ID_V1, request, serverId: lifetime.scope.serverId, machineId, accountEncryptionMode: input.mode,
+                actionId: SECRET_REQUEST_ACTION_ID_V1, request: shown, serverId: lifetime.scope.serverId, machineId, accountEncryptionMode: input.mode,
                 choices: [{ path: 'value', choice }] });
             const result = await continueConfidentialActionInputs({ continuation, scope: lifetime.scope,
                 expectedServerIdentityId: serverIdentityId, isCurrent: () => true });
             return { result, continuation };
         },
+        answerFill: async (shown: unknown) => await continueConfidentialSecretFill({ scope: lifetime.scope, expectedServerIdentityId: serverIdentityId, isCurrent: () => true,
+            continuation: PrivateSecretContinuationV1Schema.parse({ v: 1, actionId: BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, artifactId, requestId: 'asked-1',
+                request: shown, accountEncryptionMode: input.mode, choice: fromSaved(), submit: false }) }),
         refuse: async () => await scopedHomeActionExecutor(lifetime.scope)('approval.request.decide', { artifactId, decision: 'reject' },
             { surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId }) };
 }
@@ -215,6 +222,31 @@ describe('answering the secret this person\u2019s Agent asked for on another per
         await answer(once());
         expect(delivered).toHaveLength(1);
         expect(told.map(message => JSON.parse(message))).toEqual([expect.objectContaining({ artifactId, status })]);
+    });
+
+    it('sends no secret when the request asks for something else than the person read', async () => {
+        const { answer, delivered, told } = await guestsAgentAsks({ mode: 'e2ee' });
+        const { result } = await answer(once(), { purpose: 'Something else', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } });
+        expect({ result, delivered, told }).toMatchObject({ result: { execution: { ok: false, errorCode: 'approval_stale' } }, delivered: [], told: [] });
+    });
+
+    it('goes on with the field that a tester of their Run asks for only while the request is the one the person read', async () => {
+        const fill = { serverId: serverIdentityId, machineId, purpose: '#password', browserSessionId: 'browser', viewId: 'page', tabId: 'tab', frameId: 'frame',
+            documentId: 'document', navigationGeneration: 1, origin: 'https://example.test', field: { locator: '#password', fieldId: 'field', focusId: 'focus' },
+            executionOrigin: { kind: 'run', runId: 'run', invocationRecordId: 'asked-1' }, savedSecretReference: { ref: savedRef, revision: 1 } };
+        let asked: unknown;
+        const created = await createActionExecutor({ approvalsCreate: async ({ request }) => { asked = request; return { artifactId }; } })
+            .execute(BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, fill, { surface: 'agent', authority: 'account_automation', serverId: serverIdentityId, serverIdentityId,
+                defaultSessionMachineId: machineId, runtimeAccountId: accountId, actionRequestId: 'asked-1', executionRunWorkflowRunId: 'run',
+                actionCaller: { kind: 'workflowRun', runId: 'run', authenticatedStarterV1: { requestRef: 'run-start', requester: { accountId, serverId: serverIdentityId } },
+                    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+                workflowSessionInput: { purpose: 'invocation', runId: 'run', invocationRecordId: 'asked-1' } });
+        expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
+        const { answerFill, delivered } = await guestsAgentAsks({ mode: 'e2ee', fill: ApprovalRequestV2Schema.parse(asked) });
+        expect(await answerFill({ ...fill, origin: 'https://elsewhere.test' })).toMatchObject({ fill: { status: 'refused', code: 'approval_changed' } });
+        // This Run's start proved no computer, which is checked after the request itself.
+        expect(await answerFill(fill)).toMatchObject({ fill: { status: 'refused', code: 'run_start_recipient_unavailable' } });
+        expect(delivered).toEqual([]);
     });
 
     it('sends a secret of a Team that the computer\u2019s owner is a member of', async () => {

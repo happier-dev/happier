@@ -5,6 +5,8 @@ import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../
 import { readBackgroundRunSignInNeedsV1, selectWorkflowStepSignInGrantsV1 } from '../../../workflows/workflowRunSignInsV1.js';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { createActionExecuteFailureError } from '../../actionExecutionResult.js';
+import type { prepareBorrowedBackgroundRunModelV1 } from '../../../execution/runs/borrowedPoolModelV1.js';
+import { readRecord } from '../../../inputs/inputRecords.js';
 
 type EngineRunFields = Partial<Omit<ReviewEngineReviewerSelectionV1, 'kind' | 'engineId'>>
   & Readonly<{ connectedServices?: unknown; connectedServicesByBackendTargetKey?: unknown }>;
@@ -55,12 +57,43 @@ export function readInitialReviewEngineRunSelectionV1(input: unknown, { allowAtt
   return { reviewer: choice, selection: { ...selection, cwd: reviewer.cwd ?? review.data.cwd } };
 }
 
-/** Selected Providers for a plain detached start, which cannot lend a personal Connected Account. */
-export function readDetachedStartProviderConnectionIdsV1(actionId: string, input: unknown): ReturnType<typeof readBackgroundRunSignInNeedsV1>['providerConnectionIds'] {
+/** A direct Review carries the resolved Team model on its existing reviewer selection. */
+export async function prepareBorrowedInitialReviewModelV1(input: unknown, { allowAttached = false, selectBorrowedModel }: {
+  allowAttached?: boolean;
+  selectBorrowedModel(selection: NonNullable<ReturnType<typeof readInitialReviewEngineRunSelectionV1>>['selection']): ReturnType<typeof prepareBorrowedBackgroundRunModelV1>;
+}): Promise<Awaited<ReturnType<typeof prepareBorrowedBackgroundRunModelV1>>> {
+  const choice = readInitialReviewEngineRunSelectionV1(input, { allowAttached });
+  if (!choice) return { defaultsByAgentTargetKey: {} };
+  const attached = readRecord(readRecord(input).target).kind !== 'detached';
+  const selection = choice.selection;
+  // Attached Reviews inherit the Session's account unless this start names a connected account or pool.
+  if (attached && !Object.values(selection.connectedServices?.bindingsByServiceId ?? {}).some(binding => binding.source === 'connected')) {
+    return { defaultsByAgentTargetKey: {} };
+  }
+  const picked = await selectBorrowedModel(attached
+    ? { ...selection, connectedServicesDefaultServiceIds: undefined }
+    : selection);
+  if (!picked.input) return picked;
+
+  const { reviewers, connectedServicesByBackendTargetKey, modelSelection, ...review } = readRecord(input);
+  const { modelSelection: authoredModel, ...reviewer } = readRecord(Array.isArray(reviewers) ? reviewers[0] : undefined);
+  const { connectedServices, teamCredentialModel } = picked.input;
+  return { ...picked, input: { ...review, reviewers: [{ ...reviewer, connectedServices, teamCredentialModel,
+    modelId: readRecord(teamCredentialModel).modelId }] } };
+}
+
+/** What this direct Run or Review explicitly asks the requester to bring. */
+export function readDetachedStartSignInSelectionV1(actionId: string, input: unknown) {
   const run = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? input
     : actionId === REVIEW_START_ACTION_ID_V1 ? readInitialDetachedReviewEngineRunSelectionV1(input)?.selection : undefined;
   const needs = readBackgroundRunSignInNeedsV1(run);
-  if (needs.connectedServices.some(choice => !selectWorkflowStepSignInGrantsV1(undefined, choice).ok)) {
+  return { providerConnectionIds: needs.providerConnectionIds,
+    needsConnectedAccount: needs.connectedServices.some(choice => !selectWorkflowStepSignInGrantsV1(undefined, choice).ok) };
+}
+
+/** A start without a sealed requester grant can only bring the selected Providers. */
+export function readDetachedStartProviderConnectionIdsV1(selection: ReturnType<typeof readDetachedStartSignInSelectionV1>) {
+  if (selection.needsConnectedAccount) {
     throw createActionExecuteFailureError({
       ok: false,
       errorCode: 'hosted_worker_use_not_allowed',
@@ -68,5 +101,5 @@ export function readDetachedStartProviderConnectionIdsV1(actionId: string, input
       effectAttempted: false,
     });
   }
-  return needs.providerConnectionIds;
+  return selection.providerConnectionIds;
 }

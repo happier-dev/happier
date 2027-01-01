@@ -1,6 +1,8 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { DeploymentConfiguredTelemetryDestinationsV1Schema } from '../plugins/contributions/deploymentTargetVariablesV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { MachineInstallationKeyFingerprintV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 
@@ -70,9 +72,13 @@ export function resolveDeploymentTelemetryFunnelsV1(
     return funnel.funnels?.length ? funnel.funnels : [{ id: 'default', name: 'Conversion', steps: funnel.steps }];
 }
 
-/** Private Environment content: the selected collector and the fingerprint of its installation key at selection. */
+/**
+ * Private Environment content: the selected collector and the fingerprints of its two installation keys at selection.
+ * A pin that lacks the second names no key an encrypted reader can seal to; selecting the collector again adds it.
+ */
 export const DeploymentTelemetryCollectorPinV1Schema = lazyZodSchema(() => z.strictObject({
-    machineId: DeploymentIdentifierV1Schema, installationKeyFingerprint: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+    machineId: DeploymentIdentifierV1Schema, installationKeyFingerprint: MachineInstallationKeyFingerprintV1Schema,
+    installationXWingKeyFingerprint: z.optional(MachineInstallationKeyFingerprintV1Schema),
 }));
 export type DeploymentTelemetryCollectorPinV1 = z.infer<typeof DeploymentTelemetryCollectorPinV1Schema>;
 
@@ -161,7 +167,7 @@ export function isDeploymentTelemetryNotSetUpV1(errorCode: unknown, details: unk
 
 export const DeploymentTelemetryTokenHashV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[a-f0-9]{64}$/u)));
 export const DeploymentTelemetryAssignmentsInputV1Schema = lazyZodSchema(() => z.strictObject({}));
-export const DeploymentTelemetryAssignmentsV1Schema = lazyZodSchema(() => z.strictObject({
+export const DeploymentTelemetryAssignmentsV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     ok: z.literal(true),
     assignments: z.array(z.strictObject({
         environmentId: DeploymentIdentifierV1Schema,
@@ -174,5 +180,5 @@ export const DeploymentTelemetryAssignmentsV1Schema = lazyZodSchema(() => z.stri
         /** Verified E2EE Domains. The collector opens these exact Artifact heads locally. */
         eventsOriginDomains: z.optional(z.array(DeploymentArtifactContentReferenceV1Schema)),
     })),
-}));
+})));
 export type DeploymentTelemetryAssignmentsV1 = z.infer<typeof DeploymentTelemetryAssignmentsV1Schema>;

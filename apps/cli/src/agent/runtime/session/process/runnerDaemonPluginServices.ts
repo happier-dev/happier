@@ -405,6 +405,7 @@ export async function prepareRunnerProviderBindingReplacement(
         const value = await input.dispatch({
             kind: 'plugin_services.prepare_v1', requestId: randomUUID(), invocationId,
             providerTransition: input.selection,
+            ...(input.requesterProviderConnection ? { requesterProviderConnection: input.requesterProviderConnection } : {}),
         }, { signal: input.signal });
         const preparation = RunnerDaemonProviderTransitionPreparationV1Schema.safeParse(
             isRecord(value) ? value.providerTransition : undefined,
@@ -505,6 +506,12 @@ const memberTranscriptFilesystems = new WeakMap<PluginServices, MemberTranscript
  * is read when the provider journal opens, after native launch preparation. */
 export function readRunnerDaemonMemberTranscriptFilesystem(services: PluginServices): MemberTranscriptFilesystemReader | undefined {
     return memberTranscriptFilesystems.get(services);
+}
+
+/** Carry the invocation's private filesystem reader when its host narrows the Action service. */
+export function carryRunnerDaemonMemberTranscriptFilesystem(source: PluginServices, bound: PluginServices): void {
+    const reader = memberTranscriptFilesystems.get(source);
+    if (reader) memberTranscriptFilesystems.set(bound, reader);
 }
 
 export async function prepareRunnerDaemonPluginServices(

@@ -330,6 +330,7 @@
   "plugins.triage.publication.rejected.changed": "This attempt was skipped because the pull request changed",
   "plugins.triage.publication.result.published": "Review published",
   "plugins.triage.publication.result.partial": "Review partially published",
+  "plugins.triage.publication.result.none": "Review not published",
   "plugins.triage.publication.result.unknown": "Publication outcome unknown",
   "plugins.triage.publication.result.unreadable": "The publication result is unreadable",
   "plugins.triage.publication.result.commentsOne": "1 comment was posted to {forge}.",

@@ -4,6 +4,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { HappierArtifactRevisionList } from '@happier-dev/plugin-ui/presentation';
 import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
@@ -35,6 +37,7 @@ import { sync } from '@/sync/sync';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
+import { ArtifactVersionBody } from './ArtifactVersionBody';
 import { ArtifactEditProposal } from './ArtifactEditProposal';
 import { createArtifactActionsClient } from './artifactActionsClient';
 import { setActiveServer, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -114,14 +117,36 @@ async function setup(route: Parameters<typeof serveActionHomes>[0]['route'], set
         }))); } };
 }
 
+const savedByDetails = (bodyVersion: number, savedBy: ArtifactSavedByV1) => encodeArtifactRevisionDetailsFrameV1('plain',
+    buildPlainArtifactRevisionFrameV1({ artifactId: artifact.id, bodyVersion, provenance: { savedBy } }));
+
 describe('Artifact History continuity', () => {
+    it('passes the picture notice from the selected retained edition to its binary preview', async () => {
+        const reference = { blobId: 'dd983306-d7e5-4ce6-a09c-d33f1a4828a1',
+            mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', sizeBytes: 1, sha256: 'a'.repeat(64) };
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json({
+            ...revisions, revisions: revisions.revisions.map(revision => revision.bodyVersion === 2 ? {
+                ...revision, body: encodePlainArtifactStoredContent({ body: reference }),
+                provenance: encodeArtifactRevisionDetailsFrameV1('plain', buildPlainArtifactRevisionFrameV1({
+                    artifactId: artifact.id, bodyVersion: revision.bodyVersion, provenance: { previousPictureMayRemain: true },
+                })),
+            } : revision),
+        }) : undefined);
+        try {
+            await waitForHomeGovernance(() => {
+                const preview = screen.findAllByType(ArtifactVersionBody)[0];
+                expect(preview?.props.bodyVersion).toBe(2);
+                expect(preview?.props.previousPictureMayRemain).toBe(true);
+            });
+        } finally { await screen.unmount(); }
+    });
+
     it('uses the Home writer for names and self, even when a note claims somebody else', async () => {
         const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json({
             ...revisions, historyWriters: [{ bodyVersion: 3, displayName: null }, { bodyVersion: 2, displayName: 'Bob' }],
             revisions: revisions.revisions.map(revision => ({
                 ...revision,
-                provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: artifact.id,
-                    bodyVersion: revision.bodyVersion, provenance: { savedBy: { kind: 'person', accountId: revision.bodyVersion === 3 ? 'other' : 'owner' } } }),
+                provenance: savedByDetails(revision.bodyVersion, { kind: 'person', accountId: revision.bodyVersion === 3 ? 'other' : 'owner' }),
             })),
         }) : undefined);
         try {
@@ -141,8 +166,7 @@ describe('Artifact History continuity', () => {
             ...revisions, historyWriters: [{ bodyVersion: 3, displayName: null }, { bodyVersion: 2, displayName: 'Bob' }],
             revisions: revisions.revisions.map(revision => ({
                 ...revision,
-                provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: artifact.id,
-                    bodyVersion: revision.bodyVersion, provenance: { savedBy: { kind: 'agent', accountId: 'other' } } }),
+                provenance: savedByDetails(revision.bodyVersion, { kind: 'agent', accountId: 'other' }),
             })),
         }) : undefined);
         try {

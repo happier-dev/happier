@@ -1,5 +1,6 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../actions/externalActionMachineSignature.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { StoredTargetActionApprovalRequestV1Schema, TargetActionApprovalRequestV1Schema } from './targetActionApprovalRequestV1';
 import { ActionOperationCredentialUseV1Schema } from '../actions/actionExecutionResult';
 import { buildApprovalRequesterConfirmationV1 } from './approvalRequestV1';
@@ -9,8 +10,6 @@ import type { ActionExecutorContext } from '../actions/executor/types';
 import { ExternalActionExecutionAuthorizationV1Schema } from '../actions/externalActionApi';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
-  signExternalActionApprovalInputV1,
-  verifyExternalActionApprovalInputV1,
 } from '../actions/externalActionExecutionAuthorization';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority';
@@ -58,7 +57,7 @@ describe('TargetActionApprovalRequestV1Schema', () => {
       input: { sql: 'DELETE FROM private_records' }, approvalInputCustody: 'live_only',
       sourceCustody: { kind: 'development', registeredRootId: 'root-7' },
       policyFingerprint: 'b'.repeat(64), subjectFingerprint: 'a'.repeat(64), summary: 'Run',
-      decision: { kind: 'approve', decidedAtMs: 2, narrowedInput: { sql: 'DELETE FROM private_records' } },
+      decision: { kind: 'approve', decidedAtMs: 2 },
     });
     const executing = TargetActionApprovalRequestV1Schema.parse({ ...approved, status: 'executing', updatedAtMs: 3 });
     const terminal = TargetActionApprovalRequestV1Schema.parse({ ...executing, status: 'executed', updatedAtMs: 4,
@@ -69,7 +68,6 @@ describe('TargetActionApprovalRequestV1Schema', () => {
     expect(settleTargetActionApprovalReplayInputs(executing)).toBe(executing);
     const receipt = settleTargetActionApprovalReplayInputs(terminal);
     expect(TargetActionApprovalRequestV1Schema.parse(receipt)).toMatchObject({ input: null, status: 'executed' });
-    expect(receipt.decision?.narrowedInput).toBeUndefined();
     expect(admitTargetActionApprovalTransition(receipt, terminal)).toEqual({ ok: true, unchanged: true });
     expect(admitTargetActionApprovalTransition(receipt, { ...terminal, policyFingerprint: 'c'.repeat(64) }))
       .toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
@@ -80,7 +78,6 @@ describe('TargetActionApprovalRequestV1Schema', () => {
       subjects: [], selectionStatus: 'ready', notices: [], selected: [], consents: [], runs: [], results: [],
     } });
     const automatedReceipt = settleTargetActionApprovalReplayInputs(automated);
-    expect(automatedReceipt.automaticChecks?.humanDecision?.narrowedInput).toBeUndefined();
     expect(admitTargetActionApprovalTransition(automatedReceipt, automated)).toEqual({ ok: true, unchanged: true });
   });
   it('binds shared-Bot confirmation and its deciding person without changing executor custody', () => {
@@ -99,7 +96,7 @@ describe('TargetActionApprovalRequestV1Schema', () => {
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: 'request-1', target, input }),
       sessionActionOrigin, sessionActionSource: { machineId: 'machine-1', installationId: 'installation-1' },
     } });
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const context: ActionExecutorContext = {
       surface: 'agent', authority: 'account_automation', runtimeAccountId: 'alice', serverId: 'server-1',
       serverIdentityId: 'srv_home', defaultSessionId: 'bot-session', actionRequestId: 'request-1',

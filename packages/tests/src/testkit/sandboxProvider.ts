@@ -6,7 +6,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { fakeClaudeFixturePath } from './fakeClaude';
+import { fakeClaudeFixturePath, renderFakeClaudeInstallerDownload } from './fakeClaude';
 import { repoRootDir } from './paths';
 
 type Guest = { id: string; managedId: string; home: string; bin: string; state: 'running' | 'paused'; endAt: number };
@@ -44,18 +44,7 @@ export async function startSandboxProviderStandIn(scratch: string, guestEnv: Rea
   const resumeRequests: string[] = [];
   const commands: SandboxCommand[] = [];
   const cli = `#!/bin/sh\ncd "${root}/apps/cli"\nexec "${process.execPath}" --conditions=happier-source --import "${root}/packages/cli-common/registerSourceRuntime.mjs" src/index.ts "$@"\n`;
-  const agentInstaller = `mkdir -p "$HOME/.local/bin"
-cat > "$HOME/.local/bin/claude" <<'AGENT'
-#!/bin/sh
-exec "${process.execPath}" "${fakeClaudeFixturePath()}" "$@"
-AGENT
-chmod 755 "$HOME/.local/bin/claude"`;
-  const curl = `#!/bin/sh
-case "$*" in *https://claude.ai/install.sh*) cat <<'INSTALLER'
-${agentInstaller}
-INSTALLER
-;; *) exec /usr/bin/curl "$@";; esac
-`;
+  const curl = renderFakeClaudeInstallerDownload(`"${process.execPath}" "${fakeClaudeFixturePath()}"`);
   // An Agent installed on the test's own machine is not in the sandbox.
   const systemPath = (process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(delimiter)
     .filter(directory => !existsSync(join(directory, 'claude'))).join(delimiter);

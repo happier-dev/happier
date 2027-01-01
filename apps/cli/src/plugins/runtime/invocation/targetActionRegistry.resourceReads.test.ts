@@ -1,4 +1,4 @@
-import { installationRecipientFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { definePlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -83,7 +83,7 @@ describe('Resource read admission through an external authored Action', () => {
             executionPlacement: 'machine', sessionTarget: { field: 'payload.sessionIds.*', cardinality: 'many' },
             inputSchema: declaration.inputSchema ?? {},
         };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(11));
         const machineIngress = createActionExecutor({
             listContributedActionDefinitions: () => [definition],
             // Replace only the Machine hop. The requester carrier and receiving registry stay real.

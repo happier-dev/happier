@@ -28,6 +28,7 @@ import {
 
 import type {
     PluginAccountSettingsRecordAdapter,
+    PluginAccountSettingsRecordKey,
     PluginAccountSettingsRecordAccess,
     PluginAccountSettingsRecordRead,
     PluginAccountSettingsRecordWriteResult,
@@ -197,10 +198,11 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
         ?? (params.readCredentials ? () => null : () => getActiveAccountSettingsSnapshot()?.rawSettings ?? null);
     const randomBytes = params.randomBytes ?? ((length: number) => new Uint8Array(nodeRandomBytes(length)));
     const subscribeChanges = params.subscribeChanges ?? subscribePluginAccountSettingsWatchInvalidation;
-    // Requester custody (injected credentials) proves access with its own bearer on every read, and
-    // a process without the Account change consumer never hears a notice, so neither holds.
-    const holdsReads = () => params.holdReads
-        ?? (params.readCredentials === undefined && params.subscribeChanges === undefined && isPluginAccountSettingsChangeFeedRunning());
+    // Own-Account reads can finish during daemon startup, before the change feed starts.
+    // Keep them, but reuse them only once the feed runs: it resumes at a saved, older cursor, so no change is missed.
+    // Requester custody still proves access with its own bearer on every read.
+    const holdsReads = params.holdReads ?? (params.readCredentials === undefined && params.subscribeChanges === undefined);
+    const canReuseHeldReads = () => params.holdReads ?? isPluginAccountSettingsChangeFeedRunning();
 
     const resolveContentStorage = (credentials: StoredCredentials, baseUrl: string, signal?: AbortSignal) =>
         resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: baseUrl, signal,
@@ -227,13 +229,13 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
         }
 
         async function readRecord(
-            model: StablePluginSettingsModel,
+            model: PluginAccountSettingsRecordKey,
             options?: Readonly<{ signal?: AbortSignal; reuseHeld?: boolean }>,
         ): Promise<PluginAccountSettingsRecordRead> {
-            const held = holdsReads() ? heldRecordReadsFor(subscribeChanges) : null;
+            const held = holdsReads ? heldRecordReadsFor(subscribeChanges) : null;
             const heldKey = held && credentials
                 ? JSON.stringify([baseUrl, resolveAccountSettingsScopeKey(credentials), model.identity.pluginId]) : null;
-            const heldEntry = heldKey && options?.reuseHeld ? held!.entries.get(heldKey) : undefined;
+            const heldEntry = heldKey && options?.reuseHeld && canReuseHeldReads() ? held!.entries.get(heldKey) : undefined;
             if (heldEntry && heldEntry.lifetime === lifetime && await isStillCurrent(options?.signal)) return heldEntry.read;
             const generation = held?.generation ?? 0;
             const read = await readRecordFromServer(model, options);
@@ -245,7 +247,7 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
         }
 
         async function readRecordFromServer(
-            model: StablePluginSettingsModel,
+            model: PluginAccountSettingsRecordKey,
             options?: Readonly<{ signal?: AbortSignal }>,
         ): Promise<PluginAccountSettingsRecordRead> {
             if (!credentials) return unavailableRead(persistenceFailure('plugin_settings_credentials_unavailable', 'record read'));
@@ -286,7 +288,7 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
         }
 
         async function writeRecord(
-            model: StablePluginSettingsModel,
+            model: PluginAccountSettingsRecordKey,
             request: Readonly<{
                 expectedRevision: number | 'absent';
                 values: Readonly<Record<string, JsonValue>>;
@@ -310,7 +312,7 @@ export function createAccountPluginSettingsRecordStorage(params: Readonly<{
         }
 
         async function writeRecordToServer(
-            model: StablePluginSettingsModel,
+            model: PluginAccountSettingsRecordKey,
             request: Readonly<{
                 expectedRevision: number | 'absent';
                 values: Readonly<Record<string, JsonValue>>;

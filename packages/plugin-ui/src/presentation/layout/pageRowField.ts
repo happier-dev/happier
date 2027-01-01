@@ -9,6 +9,11 @@ export type HappierPageRowFieldLayout = Readonly<{
    * moves the field beneath where the value reads in full (`resolveHappierPageRowFieldMaxWidth`).
    */
   onFieldSaturated?: (maxWidthPx: number) => void;
+  /**
+   * On a phone, with the control under its label: a select or a segmented choice takes the row's whole width
+   * (lab presets-crews-final R8 S1).
+   */
+  fillsRow?: boolean;
 }>;
 
 /** A sheet's form: every field stands under its label across the column, selects included. */

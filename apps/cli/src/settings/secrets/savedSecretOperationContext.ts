@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError, type RequesterAccountMaterialUnavailableDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure, type RequesterAccountMaterialUnavailableDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -47,6 +47,8 @@ export type SavedSecretOperationContextV1 = Readonly<{
   /** This installation holds no sign-in of the person's connected accounts. */
   accountMaterialWithheld?: true;
   readSnapshot(): ActiveAccountSettingsSnapshot | null;
+  /** The already-open Account Settings document, if this invocation has one. */
+  readCapturedRawSettings(): ActiveAccountSettingsSnapshot['rawSettings'];
   /** A service effect can demand Settings using the already-admitted Account. */
   prepareSettings?(signal?: AbortSignal): Promise<void>;
   subscribeAccountSettings(listener: () => void, keys: ActiveAccountSettingsKeys): () => void;
@@ -80,10 +82,10 @@ export function captureInvocationSecretMaterial(
     ? { ...resource, resourceDataKey: new Uint8Array(resource.resourceDataKey) } : resource) };
 }
 
-export function createRequesterSettingsUnavailableError(requirement: RequesterAccountMaterialUnavailableDetailsV1['requirement'],
-  reason?: typeof REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
+export function createRequesterSettingsUnavailableFailure(requirement: RequesterAccountMaterialUnavailableDetailsV1['requirement'],
+  reason?: typeof REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1): ActionExecuteFailure {
   const errorCode = 'requester_account_material_unavailable';
-  return createActionExecuteFailureError({
+  return {
     ok: false, errorCode, error: errorCode, details: { requirement }, effectAttempted: false,
     failureCause: {
       phase: 'requester.settings',
@@ -92,7 +94,12 @@ export function createRequesterSettingsUnavailableError(requirement: RequesterAc
       httpStatus: null,
       nativeErrorReason: reason ?? requirement,
     },
-  });
+  };
+}
+
+export function createRequesterSettingsUnavailableError(requirement: RequesterAccountMaterialUnavailableDetailsV1['requirement'],
+  reason?: typeof REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
+  return createActionExecuteFailureError(createRequesterSettingsUnavailableFailure(requirement, reason));
 }
 
 export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
@@ -264,6 +271,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     ...(input.settingsWithheld ? { settingsWithheld: true as const } : {}),
     ...(input.accountMaterialWithheld ? { accountMaterialWithheld: true as const } : {}),
     ...(prepareSettings ? { prepareSettings } : {}),
+    readCapturedRawSettings: () => input.settingsWithheld ? undefined : readSnapshot()?.rawSettings,
     readSnapshot: () => {
       if (input.snapshot || snapshot) return readSnapshot();
       throw settingsUnavailable();

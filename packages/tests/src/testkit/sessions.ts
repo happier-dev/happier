@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import {
   buildAccountStoredContentCompatibilityHttpHeadersV1,
@@ -6,7 +6,9 @@ import {
   createPlainSessionOwnerMetadataEnvelopeV1,
   createSessionOwnerMetadataV1,
   projectSessionSharedMetadataV1,
+  sealSessionOwnerMetadataEnvelopeV1,
   SESSION_METADATA_LAYOUT_VERSION_V1,
+  PrimaryTurnStatusV1Schema,
   SessionMetadataOwnerPatchV1Schema,
   SessionRuntimeIssueV1Schema,
   V2SessionListRowSchema,
@@ -15,8 +17,11 @@ import {
   type SessionRuntimeIssueV1,
   type V2SessionListRow,
 } from '@happier-dev/protocol';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { fetchJson } from './http';
+import { encryptDataKeyBase64 } from './rpcCrypto';
 
 /** Home names a refusal in `code`, or in `error` when it has no code. */
 function sessionCreateError(res: { status: number; data: { error?: string; code?: string } | null }): Error {
@@ -65,16 +70,52 @@ export const currentSessionContentHeaders = buildAccountStoredContentCompatibili
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 );
 
-export async function createPlainSession(params: {
+type EncryptedSessionFixtureMetadata = Readonly<{
+  dataKey: Uint8Array;
+  dataEncryptionKeyBase64: string;
+  material: AccountScopedContentCryptoMaterial;
+  writePolicy: AdmittedAccountWritePolicy;
+}>;
+
+export function buildSessionFixtureMetadata(
+  metadata: Record<string, unknown>,
+  encryption?: EncryptedSessionFixtureMetadata,
+) {
+  const owner = createSessionOwnerMetadataV1({ metadata });
+  if (!owner.ok) throw new Error(`Unsupported Session fixture metadata: ${owner.unsupportedFields.join(', ')}`);
+  const shared = projectSessionSharedMetadataV1({ metadata, agentState: null });
+  return {
+    encryptionMode: encryption ? 'e2ee' as const : 'plain' as const,
+    metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+    sharedMetadata: {
+      ciphertext: encryption ? encryptDataKeyBase64(shared, encryption.dataKey) : JSON.stringify(shared),
+    },
+    ownerMetadata: encryption
+      ? sealSessionOwnerMetadataEnvelopeV1({
+        material: encryption.material, writePolicy: encryption.writePolicy, randomBytes, ownerMetadata: owner.ownerMetadata,
+      })
+      : createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+    agentState: null,
+    dataEncryptionKey: encryption?.dataEncryptionKeyBase64 ?? null,
+  };
+}
+
+type SessionFixtureParams = Readonly<{
   baseUrl: string;
   token: string;
   tag: string;
   metadata: Record<string, unknown>;
-}): Promise<string> {
-  const { baseUrl, token, tag, metadata } = params;
-  const owner = createSessionOwnerMetadataV1({ metadata });
-  if (!owner.ok) throw new Error(`Unsupported Plain Session fixture metadata: ${owner.unsupportedFields.join(', ')}`);
+}>;
 
+export async function createPlainSession(params: SessionFixtureParams): Promise<string> {
+  return createSessionWithMetadata(params);
+}
+
+export async function createSessionWithMetadata(
+  { baseUrl, token, tag, metadata }: SessionFixtureParams,
+  encryption?: EncryptedSessionFixtureMetadata,
+): Promise<string> {
+  const fields = buildSessionFixtureMetadata(metadata, encryption);
   const res = await fetchJson<{ session?: { id?: string; encryptionMode?: string }; error?: string; code?: string }>(
     `${baseUrl}/v1/sessions`,
     {
@@ -84,22 +125,16 @@ export async function createPlainSession(params: {
         'Content-Type': 'application/json',
         ...currentSessionContentHeaders,
       },
-      body: JSON.stringify({
-        tag,
-        encryptionMode: 'plain',
-        metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
-        sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })) },
-        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
-        agentState: null,
-        dataEncryptionKey: null,
-      }),
+      body: JSON.stringify({ tag, ...fields }),
       timeoutMs: 15_000,
     },
   );
 
   const sessionId = res.data?.session?.id;
   if (res.status !== 200 || !sessionId) throw sessionCreateError(res);
-  if (res.data?.session?.encryptionMode !== 'plain') throw new Error('Expected a Plain Session fixture');
+  if (res.data?.session?.encryptionMode !== fields.encryptionMode) {
+    throw new Error(`Expected Session fixture mode ${fields.encryptionMode}`);
+  }
   return sessionId;
 }
 
@@ -265,13 +300,16 @@ function parseSessionMessageRole(value: unknown, context: string): SessionMessag
 
 function parseLatestTurnStatus(value: unknown, context: string): PrimaryTurnStatusV1 | null {
   if (value === undefined || value === null) return null;
-  if (value === 'in_progress' || value === 'completed' || value === 'cancelled' || value === 'failed') return value;
+  const parsed = PrimaryTurnStatusV1Schema.safeParse(value);
+  if (parsed.success) return parsed.data;
   throw new Error(`Invalid v2 session latestTurnStatus (${context})`);
 }
 
+const sessionRuntimeIssueAnswer = answerReader(SessionRuntimeIssueV1Schema);
+
 function parseLastRuntimeIssue(value: unknown, context: string): SessionRuntimeIssueV1 | null {
   if (value === undefined || value === null) return null;
-  const parsed = SessionRuntimeIssueV1Schema.safeParse(value);
+  const parsed = sessionRuntimeIssueAnswer.safeParse(value);
   if (parsed.success) return parsed.data;
   throw new Error(`Invalid v2 session lastRuntimeIssue (${context})`);
 }

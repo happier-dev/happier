@@ -92,14 +92,14 @@ describe('Workflow Session step execution', () => {
     });
     http.get.mockImplementation(async (url: string) => {
       if (url.endsWith('/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
-      if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+      if (new URL(url).pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
       if (url.endsWith('/v1/account/encryption/currentness')) return {
         status: 200,
         data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
           updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } },
       };
       if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: {
-        machine: { ...createAvailableSessionSpawnMachineSnapshot('machine-1'), storageMode: 'plain' },
+        machine: { ...createAvailableSessionSpawnMachineSnapshot('machine-1'), kind: 'persistent', active: true, storageMode: 'plain' },
       } };
       if (url.endsWith(`/v2/sessions/${sessionId}`)) return {
         status: 200,
@@ -126,7 +126,7 @@ describe('Workflow Session step execution', () => {
     let originalLocalId = '';
     http.get.mockImplementation(async (url: string) => {
       if (url.endsWith('/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
-      if (url.endsWith(`/by-local-id/${encodeURIComponent(originalLocalId)}/reply`)) return { status: 200, data: { v: 1, status: 'available',
+      if (new URL(url).pathname.endsWith(`/by-local-id/${encodeURIComponent(originalLocalId)}/reply`)) return { status: 200, data: { v: 1, status: 'available',
         progress: { v: 1, mode: 'wait', disposition: 'observing', workflow, ...(acceptedTurnId ? { acceptedTurnId } : {}), outcome } } };
       if (url.endsWith(`/by-local-id/${encodeURIComponent(originalLocalId)}`)) return { status: 200, data: { message: {
         id: 'original-row', localId: originalLocalId, seq: 1, createdAt: 100, updatedAt: 100,
@@ -164,7 +164,7 @@ describe('Workflow Session step execution', () => {
     const workflow = { purpose: 'invocation', runId: 'run-1', invocationRecordId: 'reply-invocation' } as const;
     let replied = false;
     http.get.mockImplementation(async (url: string) => {
-      if (url.endsWith(`/by-local-id/${localId}/reply`)) return { status: 200, data: { v: 1, status: 'available',
+      if (new URL(url).pathname.endsWith(`/by-local-id/${localId}/reply`)) return { status: 200, data: { v: 1, status: 'available',
         progress: { v: 1, mode: 'wait', disposition: 'observing', workflow, acceptedTurnId: 'retained-turn',
           ...(replied ? { outcome: { kind: 'pass' } } : {}) } } };
       if (url.endsWith(`/by-local-id/${localId}`)) return { status: 200, data: { message: {

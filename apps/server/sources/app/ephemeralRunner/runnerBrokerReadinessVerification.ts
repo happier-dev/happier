@@ -1,13 +1,10 @@
-import { RunnerBrokerReadinessRequestV1Schema, verifyRunnerBrokerReadinessRequestV1, type RunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephemeralRunner/brokerReadinessRequestV1';
+import { RunnerBrokerReadinessRequestV1Schema, type RunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephemeralRunner/brokerReadinessRequestV1';
+import { verifyRunnerBrokerReadinessRequestV1, verifyRunnerConsentV1, verifyRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { RunnerActivationReviewV1Schema, type RunnerCredentialSelectionBindingV1 } from "@happier-dev/protocol/ephemeralRunner/review";
 import { RunnerClaimV1Schema } from "@happier-dev/protocol/ephemeralRunner/endpoint";
-import { verifyRunnerConsentV1 } from "@happier-dev/protocol/ephemeralRunner/consent";
-import {
-    verifyRunnerReadinessV1,
-    type RunnerReadinessV1,
-} from "@happier-dev/protocol/ephemeralRunner/readiness";
+import type { RunnerReadinessV1 } from "@happier-dev/protocol/ephemeralRunner/readiness";
 import type { AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 
 import type { Tx } from "@/storage/inTx";
@@ -142,7 +139,7 @@ export function verifyRunnerBrokerReadinessForCurrentActivation(
             activationId: row.id,
             launchManifestCommitment: review.data.launchManifestCommitment,
             resourceId: review.data.credentialSelectionBinding.resourceId,
-            // The creator-reviewed target is the authority. A correctly dual-signed
+            // The creator-reviewed target is the authority. A correctly signed
             // Runner request must not be able to substitute another installed Agent.
             agentTargetKey: review.data.agentTargetKey,
             modelId: storedSelection.data.request.selection.modelId,

@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { MachineVitalsAlertsPolicyV1Schema, MachineVitalsAlertsPolicyPatchV1Schema } from '../vitals/machineVitalsAlertsV1.js';
 import { MachineStoragePolicyV1Schema, MachineStoragePolicyPatchV1Schema } from '../../storage/storageV1.js';
@@ -37,12 +37,23 @@ export const MachineMonitoringPolicyPatchV1Schema = lazyZodSchema(() => z.strict
   intervalMs: z.optional(MachineMonitoringPolicyV1Schema.shape.intervalMs._zod.def.innerType),
 }));
 
+const MachineCapacityPercentV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.minimum(1), z.maximum(100)));
+const MachineCapacityPolicyV1Schema = lazyZodSchema(() => z.strictObject({
+  maximumCpuBusyPercent: z._default(MachineCapacityPercentV1Schema, 90),
+  minimumFreeMemoryPercent: z._default(MachineCapacityPercentV1Schema, 10),
+}));
+const MachineCapacityPolicyPatchV1Schema = lazyZodSchema(() => z.strictObject({
+  maximumCpuBusyPercent: z.optional(MachineCapacityPercentV1Schema),
+  minimumFreeMemoryPercent: z.optional(MachineCapacityPercentV1Schema),
+}));
+
 export const MachineResourcesPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), alerts: z._default(MachineVitalsAlertsPolicyV1Schema, () => MachineVitalsAlertsPolicyV1Schema.parse({})),
   monitoring: z._default(MachineMonitoringPolicyV1Schema, () => MachineMonitoringPolicyV1Schema.parse({})),
   processes: z._default(MachineProcessesPolicyV1Schema, () => MachineProcessesPolicyV1Schema.parse({})),
   storage: z._default(MachineStoragePolicyV1Schema, () => MachineStoragePolicyV1Schema.parse({})),
   guard: z._default(MachineGuardPolicyV1Schema, () => MachineGuardPolicyV1Schema.parse({})),
+  capacity: z._default(MachineCapacityPolicyV1Schema, () => MachineCapacityPolicyV1Schema.parse({})),
 }));
 export type MachineResourcesPolicyV1 = z.infer<typeof MachineResourcesPolicyV1Schema>;
 export const MachineResourcesPolicyV1StoredSchema = createStoredReadSchema(MachineResourcesPolicyV1Schema);
@@ -51,6 +62,7 @@ export const MachineResourcesPolicyPatchV1Schema = lazyZodSchema(() => z.strictO
   processes: z.optional(MachineProcessesPolicyPatchV1Schema),
   storage: z.optional(MachineStoragePolicyPatchV1Schema),
   guard: z.optional(MachineGuardPolicyPatchV1Schema),
+  capacity: z.optional(MachineCapacityPolicyPatchV1Schema),
 }));
 export type MachineResourcesPolicyPatchV1 = z.infer<typeof MachineResourcesPolicyPatchV1Schema>;
 export const MachineResourcesPolicyMutationV1Schema = lazyZodSchema(() => z.strictObject({
@@ -61,10 +73,10 @@ export const MachineResourcesPolicyGetResultV1Schema = lazyZodSchema(() => z.uni
   z.strictObject({ status: z.enum(['locked', 'invalid', 'unavailable']) }),
 ]));
 export type MachineResourcesPolicyGetResultV1 = z.infer<typeof MachineResourcesPolicyGetResultV1Schema>;
-export const MachineResourcesPolicyMutationResultV1Schema = lazyZodSchema(() => z.union([
+export const MachineResourcesPolicyMutationResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ status: z.enum(['applied', 'unchanged', 'conflict']), policy: MachineResourcesPolicyV1Schema, revision: z.number().check(z.int(), z.nonnegative()) }),
   z.strictObject({ status: z.enum(['unavailable', 'unsupported']), reason: z.string().check(z.minLength(1)) }),
-]));
+])));
 export type MachineResourcesPolicyMutationResultV1 = z.infer<typeof MachineResourcesPolicyMutationResultV1Schema>;
 export type MachineAgentSessionCleanupChangeV1 = Readonly<{ agentId: string; olderThanDays: number | null }>;
 const definition = { field: 'resourcesPolicyV1', storedSchema: MachineResourcesPolicyV1StoredSchema,
@@ -104,6 +116,7 @@ export async function mutateMachineResourcesPolicyV1(input: unknown, port: Machi
     monitoring: { ...current.policy.monitoring, ...parsed.data.patch.monitoring },
     processes: { ...current.policy.processes, ...parsed.data.patch.processes },
     storage: { ...current.policy.storage, ...parsed.data.patch.storage, agentSessionCleanup },
+    capacity: { ...current.policy.capacity, ...parsed.data.patch.capacity },
     guard: mergeMachineGuardPolicyV1(current.policy.guard, parsed.data.patch.guard), alerts: {
     memory: { ...current.policy.alerts.memory, ...patch?.memory }, cpu: { ...current.policy.alerts.cpu, ...patch?.cpu },
     disk: { ...current.policy.alerts.disk, ...patch?.disk },

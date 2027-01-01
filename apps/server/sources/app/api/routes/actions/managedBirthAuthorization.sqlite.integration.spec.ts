@@ -1,15 +1,19 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import {
-    ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema,
-    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
-    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    bindExternalActionExecutionAuthorizationHttpPathV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
+  ExternalActionExecutionAuthorizationV1Schema,
+  ExternalActionRequestEnvelopeV1Schema,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions';
 import { auth } from '@/app/auth/auth';
 import { verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
@@ -32,13 +36,13 @@ afterAll(async () => { await harness?.close(); });
 
 it('admits signed exact managed birth lookups without granting other workflow storage operations', async () => {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
         id: crypto.randomUUID(), accountId: account.id,
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
-        installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+        installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
     } });
     const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const homeId = await getOrCreateServerIdentityId();
@@ -71,7 +75,7 @@ it('admits signed exact managed birth lookups without granting other workflow st
         expect(await verify(workflowPath, { operation: 'get', runId: 'unrelated' })).toBeNull();
         expect(await verify(workflowPath, { operation: 'managed-birth.lookup', ...target })).toBeNull();
         expect(await verify('/v2/sessions/lookup-managed-birth', target)).toBeNull();
-        expect(await verify(birthPath, target, tweetnacl.sign.keyPair().secretKey)).toBeNull();
+        expect(await verify(birthPath, target, installationKeyPairFixture().secretKey)).toBeNull();
         expect(await verify('/v2/sessions', target)).toBeNull();
         const read = (path: string, body: Readonly<Record<string, string>>) => app.inject({ method: 'POST', url: path,
             headers: { 'content-type': 'application/json',

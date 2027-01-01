@@ -631,6 +631,7 @@ describe("Wave-22 teams credentials interactive-tx query serialization (SQLite)"
         // quotaBrokerAdmission.ts readPlainContributions (2-custodian Promise.all -> 1)
         const quota = await measureMaxConcurrentTxOps(() =>
             openTeamCredentialQuotaBroker({
+                env: process.env,
                 actorAccountId: recipient.id,
                 request: { v: 4, resourceId: rootResource.id, consumer: { kind: "quota_read" } },
                 readCurrentPresence: async () => {

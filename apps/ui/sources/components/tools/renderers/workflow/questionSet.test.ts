@@ -5,7 +5,7 @@ import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/a
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage } from '@/sync/domains/state/storage';
-import { questionSet, type QuestionSetMember } from './questionSet';
+import { questionSet, questionSetExclusion, type QuestionSetMember } from './questionSet';
 
 const execute = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => ({
@@ -180,4 +180,13 @@ it('keeps a prepared answer and a waiting arrival while their computer is away, 
     publishReceipt(prepared);
     questionSet.syncOpen([arrival]);
     expect(questionSet.readState().entries).toMatchObject([{ outcome: 'replaced' }]);
+});
+
+it('leaves a question that gives a Project a key to its own card', () => {
+    const { request } = member(1);
+    const withKey = { ...request, arguments: {
+        projectSecret: { name: 'SHOP_KEY', choiceId: 'give' },
+        questions: [{ id: 'key', question: 'Can I have the key?', required: true, selection: 'single', options: [{ id: 'give', label: 'The key' }, { id: 'without', label: 'Go on without' }] }],
+    } };
+    expect(questionSetExclusion(withKey)).toBe('secret');
 });

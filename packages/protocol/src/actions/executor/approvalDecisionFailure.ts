@@ -6,12 +6,13 @@ import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from './approvalResults.js';
 
 /**
- * The deciding sign-in may not approve this Action. That refuses the decision, not the request.
+ * The deciding sign-in may not approve this Action, or its request carried no proof of the Account's key.
+ * That refuses the decision, not the request.
  * Once the request is claimed, only the producer's own fact proves that nothing ran.
  */
 export function isRefusedApprovalDecision(failure: ActionExecuteFailure, claimed = false): boolean {
-  return failure.errorCode === 'present_user_required'
-    && (claimed ? failure.effectAttempted === false : failure.effectAttempted !== true);
+  const refusal = failure.errorCode === 'present_user_required' || failure.errorCode === 'account_key_proof_required';
+  return refusal && (claimed ? failure.effectAttempted === false : failure.effectAttempted !== true);
 }
 
 /** A lost inter-process reply transfers no claim or settlement authority. */

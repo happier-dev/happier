@@ -1,24 +1,24 @@
+import { signRunnerClaimV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../protocol/src/ephemeralRunner/runnerActivationKey.testkit.js';
+import { installationKeyPairFixture } from '../../protocol/src/machines/identity/installationRecipientV1.testkit.js';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { Server as NotificationServer } from 'socket.io';
 
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 import {
   computeRunnerMachineContentKeyFingerprintV1,
   sealEncryptedDataKeyEnvelopeV1,
   sealRunnerMachineContentKeyVerifierFactV1,
-  signRunnerClaimV1,
-  signRunnerMachineContentKeyBindingV1,
   wrapApiTokenEncryptionAccessV1,
 } from '@happier-dev/protocol';
 import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -79,9 +79,9 @@ function buildRunnerClaim(params: Readonly<{
   machineId: string;
   sessionId: string;
   installationId: string;
-  signing: tweetnacl.SignKeyPair;
+  signing: ReturnType<typeof runnerActivationKeyFixture>;
 }>) {
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(12));
   return signRunnerClaimV1({
     activationSecretKey: params.signing.secretKey,
     payload: {
@@ -103,7 +103,7 @@ function buildRunnerClaim(params: Readonly<{
       },
       installation: {
         installationId: params.installationId,
-        publicKey: encodeBase64(installation.publicKey, 'base64url'),
+        publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
         installationXWingPublicKey: runnerXWingPublicKey,
         proof: signMachineInstallationProof({
           payload: {
@@ -131,7 +131,7 @@ function buildRunnerBootstrapRow(overrides: Readonly<{
   const machineId = overrides.machineId ?? RUNNER_MACHINE_ID;
   const activationId = '11111111-2222-4333-8444-555555555555';
   const installationId = 'installation-1';
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(overrides.activationSeed ?? 5));
+  const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(overrides.activationSeed ?? 5));
   const binding = signRunnerMachineContentKeyBindingV1({
     payload: {
       v: 1,

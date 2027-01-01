@@ -182,7 +182,7 @@ it('keeps No changes hidden after a failed lookup and accepts a same-count check
     } finally { await screen.unmount(); }
 });
 
-it('keeps No changes hidden when a checkout refresh supersedes a queued file lookup', async () => {
+it('uses a file row from the checkout refresh instead of issuing its queued exact lookup', async () => {
     const filePath = 'src/superseded.ts';
     const held = fixture.storage.getState().getWorkspaceScmSnapshot(fixture.scope)!;
     fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, {
@@ -203,15 +203,19 @@ it('keeps No changes hidden when a checkout refresh supersedes a queued file loo
     try {
         await flushHookEffects({ cycles: 30 });
         expect(scmStatusSync.getSync(fixture.session.id, fixture.scope.serverId)).toBe(scmStatusSync.getWorkspaceSync(fixture.scope));
+        refreshedPath = filePath;
         scmStatusSync.invalidateFromMutation(fixture.session.id, fixture.scope.serverId);
         finishFirstRead.resolve();
         await refreshing;
-        await flushHookEffects({ cycles: 30 });
+        await vi.waitFor(() => {
+            const header = screen.findByType(FilePageHeader);
+            expect(header.props.statusLabel).toBe(t('detailsSurface.file.statusModified'));
+            expect(header.props.modes.map((mode: { id: string }) => mode.id)).toContain('changes');
+        });
+        await scmStatusSync.getWorkspaceSync(fixture.scope).awaitQueue();
 
         expect(statusReads.filter(read => read.entriesPage?.path === filePath)).toHaveLength(0);
-        const facts = screen.findByType(FilePageHeader).props.summaryFacts;
-        expect(facts).toContain(t('detailsSurface.file.lines', { count: 1 }));
-        expect(facts).not.toContain(t('detailsSurface.file.noChanges'));
+        expect(screen.findByType(FilePageHeader).props.summaryFacts ?? []).not.toContain(t('detailsSurface.file.noChanges'));
     } finally {
         finishFirstRead.resolve();
         await screen.unmount();

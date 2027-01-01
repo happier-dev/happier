@@ -73,7 +73,11 @@ export function projectTriageEntrySessionLinkDisplay(present: Readonly<{
  */
 export function triageEntrySessionTitle(displays: readonly (TriageEntrySessionLinkDisplayV1 | undefined)[]): string | undefined {
     const [display] = displays;
-    if (displays.length !== 1 || display?.title === undefined) return undefined;
+    return displays.length === 1 ? formatTriageEntrySessionTitle(display) : undefined;
+}
+
+export function formatTriageEntrySessionTitle(display: Readonly<{ title?: string; designation?: string }> | undefined): string | undefined {
+    if (display?.title === undefined) return undefined;
     return display.designation === undefined ? display.title : `${display.designation} ${display.title}`;
 }
 

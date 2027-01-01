@@ -1,4 +1,5 @@
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import * as React from 'react';
 import { ScrollView } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -94,7 +95,7 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 }
 
 function createController(state: ApiTokenSettingsState) {
-    const refresh = vi.fn(async () => {});
+    const refresh = vi.fn<ApiTokenSettingsController['refresh']>(async () => {});
     return {
         controller: {
             getState: () => state,
@@ -125,6 +126,21 @@ function createController(state: ApiTokenSettingsState) {
         refresh,
         refreshEncryptionAvailability: async () => {},
     };
+}
+
+/** A saved credential the private service keeps (`secretLocation: 'broker'`), or one kept in the Account as usual. */
+function savedCredentialRow(accountId: string, displayName: string, kept: 'privately' | 'inAccount' = 'privately'): QualifiedConnectedAccountProfileV4 {
+    return {
+        ref: { service: { pluginId: 'happier.github', localId: 'github' }, accountId }, revisionSemantics: 'revisioned', credentialRevision: 'revision-1',
+        status: 'connected', kind: 'token', authenticationModeId: 'token', configurationReady: true, configurationRevision: null, scopes: [], displayName,
+        ...(kept === 'privately' ? { secretLocation: 'broker' as const } : {}),
+    };
+}
+
+async function saveCredentials(rows: readonly QualifiedConnectedAccountProfileV4[]) {
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    const store = getStorage();
+    await act(async () => store.setState({ profile: { ...store.getState().profile, connectedAccountsV4: [...rows] } }));
 }
 
 function createObservableController(initialState: ApiTokenSettingsState) {
@@ -630,6 +646,47 @@ describe('ApiTokensSettingsScreen', () => {
         // The page-closing button row, not a destructive row inside a sheet.
         expect(some.findByTestId('settings-api-tokens-closing')).toBeTruthy();
         expect(some.findByTestId('settings-api-tokens-revoke-all')).toBeTruthy();
+    });
+
+    it('shows the revoked tokens whose access is still being removed, with one Retry, and nothing once it is gone', async () => {
+        const { ApiTokensSettingsScreen } = await import('./ApiTokensSettingsScreen');
+        const credential = savedCredentialRow('work', 'Work');
+        const base: ApiTokenSettingsState = {
+            phase: 'ready', tokens: [], isRefreshing: false, listError: null, createDraft: { label: '', expiryPreset: '90d' },
+            encryptionAvailability: 'unchecked', recoveryTokenId: null, createPending: false, createError: null, reveal: null,
+            operation: null, operationTokenId: null, operationError: null, operationNotice: null, accessEdit: null,
+        };
+        const open = async (privateCredentialWithdrawals: ApiTokenSettingsState['privateCredentialWithdrawals']) => {
+            const { controller, refresh } = createController({ ...base, privateCredentialWithdrawals });
+            return { refresh, screen: await renderScreen(<ApiTokensSettingsScreen controller={controller} />) };
+        };
+        // Without a credential the private service keeps there is nothing to read, so nothing could be missed.
+        const without = await open({ status: 'unavailable', pending: [] });
+        expect(without.screen.findByTestId('settings-api-tokens-access-unread')).toBeNull();
+        expect(without.refresh.mock.lastCall?.[0]).toBeUndefined();
+
+        await saveCredentials([credential]);
+        try {
+            const pending = await open({ status: 'ready', pending: [
+                { ref: credential.ref, tokenId: 'token-a', name: 'Nightly build' }, { ref: credential.ref, tokenId: 'token-b', name: 'Dashboard' }] });
+            // Opening the list tries again by itself.
+            expect(pending.refresh).toHaveBeenLastCalledWith({ retryPrivateCredentialWithdrawals: true });
+            expect(pending.screen.getTextContent()).toContain('Nightly build');
+            expect(pending.screen.getTextContent()).toContain('Dashboard');
+            expect(pending.screen.getTextContent()).toMatch(/ · Work/);
+            pending.refresh.mockClear();
+            await pending.screen.pressByTestIdAsync('settings-api-tokens-access-retry');
+            expect(pending.refresh).toHaveBeenCalledExactlyOnceWith({ retryPrivateCredentialWithdrawals: true });
+
+            const unread = await open({ status: 'unavailable', pending: [] });
+            expect(unread.screen.findByTestId('settings-api-tokens-access-unread')).toBeTruthy();
+
+            const removed = await open({ status: 'ready', pending: [] });
+            expect(removed.screen.findByTestId('settings-api-tokens-access-unread')).toBeNull();
+            expect(removed.screen.findByTestId('settings-api-tokens-access-ending')).toBeNull();
+        } finally {
+            await saveCredentials([]);
+        }
     });
 
     it('keeps the empty state visible and offers the same retry after refresh failure', async () => {

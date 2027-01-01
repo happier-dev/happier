@@ -1,11 +1,13 @@
+import { machineRegistrationKeys } from "../../testkit/machineRegistrationKeys.testkit";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { randomUUID } from "node:crypto";
-import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
-import { sealEncryptedDataKeyEnvelopeV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, decodePlainMachineStoredContent, computeContentPublicKeyFingerprint, signMachineInstallationProof } from "@happier-dev/protocol";
+import { sealEncryptedDataKeyEnvelopeV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, decodePlainMachineStoredContent, computeContentPublicKeyFingerprint } from "@happier-dev/protocol";
 import predecessor from "../../../../cli/src/api/machine/machineLegacyContent.predecessor.fixture.json";
 import plainPredecessor from "../../../../cli/src/api/machine/machinePlainContent.current02.fixture.json";
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
@@ -34,7 +36,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
     it("commits the complete basis once, identifies post-state on replay and leaves all content untouched on a stale envelope", async () => {
         const { accountId, retiredContent, currentRecipient } = await createRotatedE2eeAccount();
         const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = randomUUID();
         const target = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId);
         if (!target) throw new Error('Expected the current owner recipient');
@@ -45,7 +47,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
         const seal = (key: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: retiredContent.publicKey, randomBytes });
         const encode = (value: unknown, key: Uint8Array) => Buffer.from(encryptWithDataKey(value, key)).toString("base64");
         const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: account.id, installationId, installationPublicKey: installation.publicKey, metadata: encode(content, oldKey), metadataVersion: 2,
+            id: randomUUID(), accountId: account.id, installationId, installationPublicKey: installation.ed25519PublicKey, installationMlDsa65PublicKey: installation.publicKey, metadata: encode(content, oldKey), metadataVersion: 2,
             daemonState: encode(daemonState, oldKey), daemonStateVersion: 3, dataEncryptionKey: seal(oldKey),
         } });
         await db.machine.update({ where: { id: machine.id }, data: {
@@ -89,7 +91,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
         writer.active = true;
         const { accountId, retiredContent, currentRecipient } = await createRotatedE2eeAccount();
         const homeId = await getOrCreateServerIdentityId();
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const machineId = randomUUID();
         const installationId = randomUUID();
         const key = randomBytes(32);
@@ -99,7 +101,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
         const dataEncryptionKey = Buffer.from(oldEnvelope).toString("base64");
         const metadata = Buffer.from(encryptWithDataKey({ host: "machine" }, key)).toString("base64");
         const machine = await db.machine.create({ data: { id: machineId, accountId, metadata,
-            dataEncryptionKey: Buffer.from(oldEnvelope), installationId, installationPublicKey: installation.publicKey } });
+            dataEncryptionKey: Buffer.from(oldEnvelope), installationId, installationPublicKey: installation.ed25519PublicKey, installationMlDsa65PublicKey: installation.publicKey } });
         const ready = await createReadyMachineContentRootSlot({ accountId, machineId, installationId, installation, currentRecipient });
         const path = `/v1/machines/${machineId}/content-key/transition`;
         const headers = { "x-test-user-id": accountId };
@@ -154,14 +156,15 @@ describe("Machine content key transition (real route and SQLite)", () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const foreign = await db.account.create({ data: { encryptionMode: "plain" } });
         const fixture = predecessor.rows.find(row => row.credentialKind === "dataKey")!;
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = randomUUID();
         const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(randomBytes(32));
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, metadata: fixture.machine.metadata,
             metadataVersion: 4, daemonState: fixture.machine.daemonState, daemonStateVersion: 3,
             dataEncryptionKey: Buffer.from(fixture.machine.dataEncryptionKey!, "base64"),
-            contentPublicKeyFingerprint, installationId, installationPublicKey: new Uint8Array(installation.publicKey),
+            contentPublicKeyFingerprint, installationId, installationPublicKey: new Uint8Array(installation.ed25519PublicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
         } });
         const expected = { dataEncryptionKey: fixture.machine.dataEncryptionKey, metadataVersion: 4, daemonStateVersion: 3 };
         const next = { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -194,10 +197,10 @@ describe("Machine content key transition (real route and SQLite)", () => {
                 ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
             }, payload: {
                 id: machine.id, ...next, installationId,
-                installationPublicKey: Buffer.from(installation.publicKey).toString("base64url"),
+                ...machineRegistrationKeys(installation),
                 contentPublicKeyFingerprint,
                 installationProof: signMachineInstallationProof({
-                    payload: { version: 1, installationId, machineId: machine.id, accountId: account.id, contentPublicKeyFingerprint },
+                    payload: { version: 1, ...machineRegistrationKeys(installation), installationId, machineId: machine.id, accountId: account.id, contentPublicKeyFingerprint },
                     privateKey: installation.secretKey,
                 }),
             } });
@@ -209,7 +212,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
 
     it.each(["plain", "e2ee"] as const)("stores the content-key pin only for %s Machine content after verifying the complete signed proof", async (mode) => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: mode } });
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = randomUUID();
         const machineId = randomUUID();
         const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(randomBytes(32));
@@ -217,10 +220,10 @@ describe("Machine content key transition (real route and SQLite)", () => {
             id: machineId, installationId,
             metadata: mode === "plain" ? encodePlainMachineStoredContent({ host: "plain" }) : "encrypted-metadata",
             dataEncryptionKey: mode === "plain" ? MACHINE_PLAIN_DATA_KEY_MARKER : null,
-            installationPublicKey: Buffer.from(installation.publicKey).toString("base64url"),
+            ...machineRegistrationKeys(installation),
             contentPublicKeyFingerprint,
             installationProof: signMachineInstallationProof({
-                payload: { version: 1, installationId, machineId, accountId: account.id, contentPublicKeyFingerprint },
+                payload: { version: 1, ...machineRegistrationKeys(installation), installationId, machineId, accountId: account.id, contentPublicKeyFingerprint },
                 privateKey: installation.secretKey,
             }),
         };
@@ -239,7 +242,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
             expect(created.json().machine).toMatchObject({ contentPublicKeyFingerprint: expectedFingerprint, installationId });
             const stored = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
             expect(stored.contentPublicKeyFingerprint).toBe(expectedFingerprint);
-            expect(stored.installationPublicKey).toEqual(installation.publicKey);
+            expect(stored.installationMlDsa65PublicKey).toEqual(installation.publicKey);
             if (mode === "e2ee") {
                 await db.machine.update({ where: { id: machineId }, data: { contentPublicKeyFingerprint: null } });
                 const repeated = await register(proposal);
@@ -251,13 +254,13 @@ describe("Machine content key transition (real route and SQLite)", () => {
 
     it("clears an obsolete plain pin after verifying a different valid historical signed fingerprint", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = randomUUID();
         const incomingFingerprint = computeContentPublicKeyFingerprint(randomBytes(32));
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, metadata: encodePlainMachineStoredContent({ host: "plain" }),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
-            installationId, installationPublicKey: new Uint8Array(installation.publicKey),
+            installationId, installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
             contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(randomBytes(32)),
         } });
         await withAuthenticatedTestApp(machinesRoutes, async app => {
@@ -266,17 +269,17 @@ describe("Machine content key transition (real route and SQLite)", () => {
                 ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
             }, payload: {
                 id: machine.id, metadata: machine.metadata, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-                installationId, installationPublicKey: Buffer.from(installation.publicKey).toString("base64url"),
+                installationId, ...machineRegistrationKeys(installation),
                 contentPublicKeyFingerprint: incomingFingerprint,
                 installationProof: signMachineInstallationProof({
-                    payload: { version: 1, installationId, machineId: machine.id, accountId: account.id,
+                    payload: { version: 1, ...machineRegistrationKeys(installation), installationId, machineId: machine.id, accountId: account.id,
                         contentPublicKeyFingerprint: incomingFingerprint },
                     privateKey: installation.secretKey,
                 }),
             } });
             expect(response.statusCode, response.body).toBe(200);
             expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).toMatchObject({
-                contentPublicKeyFingerprint: null, installationId, installationPublicKey: installation.publicKey,
+                contentPublicKeyFingerprint: null, installationId, installationMlDsa65PublicKey: installation.publicKey,
                 metadata: machine.metadata, metadataVersion: machine.metadataVersion,
             });
         });
@@ -285,13 +288,13 @@ describe("Machine content key transition (real route and SQLite)", () => {
     it("advances the null-state basis and refuses malformed material without any content write", async () => {
         const { accountId, currentRecipient } = await createRotatedE2eeAccount();
         const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = randomUUID();
         const target = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId);
         if (!target) throw new Error('Expected the current owner recipient');
         const key = randomBytes(32);
         const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: account.id, installationId, installationPublicKey: installation.publicKey,
+            id: randomUUID(), accountId: account.id, installationId, installationPublicKey: installation.ed25519PublicKey, installationMlDsa65PublicKey: installation.publicKey,
             metadata: Buffer.from(encryptWithDataKey({ host: "host" }, key)).toString("base64"),
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null,
         } });

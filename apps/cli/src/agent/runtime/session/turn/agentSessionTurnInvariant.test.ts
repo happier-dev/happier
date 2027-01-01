@@ -396,6 +396,23 @@ describe('createAgentSessionTurnInvariant', () => {
         })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_turn_not_active' } });
     });
 
+    it('admits the result of a helper whose launch was only confirmed after the turn ended', () => {
+        const invariant = createAgentSessionTurnInvariant({ sessionId: 'session-1' });
+        let sequence = 0;
+        const observe = (event: Record<string, unknown>) => invariant.observe({
+            sessionId: 'session-1', emittedAtMs: 1, sequence: ++sequence, ...event,
+        }).status;
+
+        observe({ kind: 'turn-start', turnId: 'turn-1', startedBy: 'provider' });
+        observe({ kind: 'tool-call', turnId: 'turn-1', toolCallId: 'helper', toolName: 'Agent', input: {} });
+        observe({ kind: 'turn-complete', turnId: 'turn-1' });
+
+        const result = { kind: 'tool-result', turnId: 'turn-1', toolCallId: 'helper' };
+        expect(observe({ ...result, output: { status: 'async_launched' } })).toBe('accepted');
+        expect(observe({ ...result, output: { status: 'completed' } })).toBe('accepted');
+        expect(observe({ ...result, output: { status: 'completed' } })).toBe('rejected');
+    });
+
     it('reserves a terminal turn id until its retained tool result arrives', () => {
         const invariant = createAgentSessionTurnInvariant({ sessionId: 'session-1' });
         let sequence = 0;

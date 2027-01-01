@@ -1,13 +1,14 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type {
     FileBackedTranscriptPageResult,
     FileBackedTranscriptReadAfterResult,
     FileBackedTranscriptSessionStore,
     FileBackedTranscriptSubscriptionListener,
 } from './fileBackedTranscripts/store';
-import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { SessionMessagePageRowV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { TranscriptFollowChangeV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { updateContainerAnswer } from '@happier-dev/protocol/updates';
 import { readStreamSegmentMetaV1 } from '@happier-dev/session-core/reducer';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -27,6 +28,8 @@ import {
     tryResolveDecryptedTranscriptPayload,
     type TranscriptHistoryNormalizationSequenceState,
 } from '@/session/services/transcript/transcriptHistoryRows';
+
+const sessionMessageAnswer = answerReader(SessionMessagePageRowV1Schema);
 
 type ServerBackedSessionTranscriptStoreParams = Readonly<{
     token: string;
@@ -116,7 +119,7 @@ export function createSettledTranscriptHistoryFollow(onHomeConnectionChange?: (c
 export type SettledTranscriptHistoryFollow = ReturnType<typeof createSettledTranscriptHistoryFollow>;
 
 function rowToOpenedMessage(row: RawTranscriptRow, params: ServerBackedSessionTranscriptStoreParams) {
-    const parsed = SessionMessageV1Schema.safeParse(row);
+    const parsed = sessionMessageAnswer.safeParse(row);
     if (!parsed.success) throw createSessionTranscriptStoredContentUnavailableError();
     let opened: unknown;
     try {
@@ -363,7 +366,7 @@ export function createServerBackedSessionTranscriptStore(
                     if (change) changed(change);
                 },
                 onUpdate: (value) => {
-                    const parsed = UpdateContainerSchema.safeParse(value);
+                    const parsed = updateContainerAnswer.safeParse(value);
                     if (!parsed.success) return;
                     const body = parsed.data.body;
                     if ((body.t === 'delete-session' && body.sid === params.sessionId)

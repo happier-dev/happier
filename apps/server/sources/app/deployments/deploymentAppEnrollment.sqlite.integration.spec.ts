@@ -1,14 +1,26 @@
+import { machineRegistrationKeys } from "../../testkit/machineRegistrationKeys.testkit";
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { injectJson } from "@/testkit/injectJson";
 import { randomUUID, createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as logging from '@/utils/logging/log';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
-    encodePlainMachineStoredContent, createPluginInstallationManifestPublisherSigningInputV1,
-    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, stringifyPluginInstallationManifestCanonicalJsonV1,
-    signMachineInstallationProof, sealTerminalProvisioningV3TokenOnlyPayload, sealTerminalProvisioningV3Payload,
-    computeDeploymentTransitionRequestDigestV1, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+import {
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  encodePlainArtifactStoredContent,
+  encodePlainMachineStoredContent,
+  createPluginInstallationManifestPublisherSigningInputV1,
+  PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
+  stringifyPluginInstallationManifestCanonicalJsonV1,
+  sealTerminalProvisioningV3TokenOnlyPayload,
+  sealTerminalProvisioningV3Payload,
+  computeDeploymentTransitionRequestDigestV1,
+  type DeploymentTransitionInputV1,
+} from '@happier-dev/protocol';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -54,9 +66,9 @@ describe('deployment App enrollment through ordinary registration', () => {
     afterAll(async () => { if (harness) await harness.close(); else await db.$disconnect(); });
 
     async function createDeploymentAppFixture(custodianId: string, requesterId: string) {
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const controller = await db.machine.create({ data: { id: randomUUID(), accountId: custodianId,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'Controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
@@ -84,11 +96,11 @@ describe('deployment App enrollment through ordinary registration', () => {
                 installationId: controller.installationId! } };
         const path = `/v1/deployments/environments/${environment.id}/deployments/${receipt.id}/app-enrollment`;
         const publisher = (body: unknown, requestPath = path) => {
-            const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
+            const proof = { v: 1 as const, alg: 'ml-dsa-65-machine-installation-v1' as const,
                 machineId: controller.id, installationId: controller.installationId!, issuedAt: Date.now(), nonce: randomUUID(),
                 method: 'POST' as const, path: requestPath, bodySha256Base64Url: createHash('sha256')
                     .update(stringifyPluginInstallationManifestCanonicalJsonV1(body)).digest('base64url') };
-            const signature = nacl.sign.detached(createPluginInstallationManifestPublisherSigningInputV1({ proof }), keys.secretKey);
+            const signature = signMachineInstallationMessage(createPluginInstallationManifestPublisherSigningInputV1({ proof }), keys.secretKey);
             return encodeBase64(new TextEncoder().encode(JSON.stringify({ proof: { ...proof,
                 signatureBase64Url: encodeBase64(signature, 'base64url') } })), 'base64url');
         };
@@ -139,13 +151,13 @@ describe('deployment App enrollment through ordinary registration', () => {
             expect(claim.statusCode, claim.body).toBe(200);
             const terminalBearer = claim.json().token as string;
             const pairingRequest = await db.terminalAuthRequest.findUniqueOrThrow({ where: { publicKey: privacyKit.encodeHex(new Uint8Array(pairing.publicKey)) } });
-            const machineId = randomUUID(), installationId = randomUUID(), signing = nacl.sign.keyPair();
+            const machineId = randomUUID(), installationId = randomUUID(), signing = installationKeyPairFixture();
             const keys = createMachineDataEncryptionKeyV1({ contentRoot, randomBytes });
             const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(Buffer.from(enrolledAccount.binding.xWingDraft11Pk, 'base64url'));
             const payload = { id: machineId, metadata: 'encrypted-collector-metadata',
                 dataEncryptionKey: encodeBase64(keys.dataEncryptionKey), installationId,
-                installationPublicKey: encodeBase64(signing.publicKey, 'base64url'), contentPublicKeyFingerprint,
-                installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId,
+                ...machineRegistrationKeys(signing), contentPublicKeyFingerprint,
+                installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(signing), machineId, installationId,
                     accountId: requester.id, contentPublicKeyFingerprint }, privateKey: signing.secretKey }), managedEnrollment: enrollment };
             const register = (token: string) => app.inject({ method: 'POST', url: '/v1/machines', payload,
                 headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` } });
@@ -248,14 +260,14 @@ describe('deployment App enrollment through ordinary registration', () => {
                 isTerminalAuthExpired: createdAt => Date.now() - createdAt.getTime() > terminalAuthPolicy.ttlMs });
         }, async app => {
             try {
-            const controlKeys = nacl.sign.keyPair(), controlId = randomUUID(), controlInstallationId = randomUUID();
+            const controlKeys = installationKeyPairFixture(), controlId = randomUUID(), controlInstallationId = randomUUID();
             const control = await app.inject({ method: 'POST', url: '/v1/machines',
                 headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${controlBearer}` },
                 payload: { id: controlId, metadata: encodePlainMachineStoredContent({ host: 'Control', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
                     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: controlInstallationId,
-                    installationPublicKey: encodeBase64(controlKeys.publicKey, 'base64url'),
-                    installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: controlId,
+                    ...machineRegistrationKeys(controlKeys),
+                    installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(controlKeys), machineId: controlId,
                         installationId: controlInstallationId, accountId: requester.id }, privateKey: controlKeys.secretKey }) } });
             expect(control.statusCode, control.body).toBe(200);
             const reads: { model?: string; action: string }[] = [];
@@ -353,15 +365,15 @@ describe('deployment App enrollment through ordinary registration', () => {
                 .toEqual({ signInId: null });
             // An unmarked terminal can have an open stream before ordinary App registration binds its selector.
             const preMarkerSocket = await connect(preMarkerBearer);
-            const childKeys = nacl.sign.keyPair();
+            const childKeys = installationKeyPairFixture();
             const childId = randomUUID(), installationId = randomUUID();
             const register = async (accountId: string, token: string, machineId = childId, registeredInstallationId = installationId) => app.inject({ method: 'POST', url: '/v1/machines',
                 headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` },
                 payload: { id: machineId, metadata: encodePlainMachineStoredContent({ host: 'Collector', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
                     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: registeredInstallationId,
-                    installationPublicKey: encodeBase64(childKeys.publicKey, 'base64url'),
-                    installationProof: signMachineInstallationProof({ payload: { version: 1, machineId,
+                    ...machineRegistrationKeys(childKeys),
+                    installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(childKeys), machineId,
                         installationId: registeredInstallationId, accountId }, privateKey: childKeys.secretKey }), managedEnrollment: enrollment } });
             expect((await register(custodian.id, bearer)).statusCode).toBe(409);
             expect((await register(requester.id, requesterBearer)).statusCode).toBe(409);
@@ -369,7 +381,7 @@ describe('deployment App enrollment through ordinary registration', () => {
             if (disposition === 'teardown') {
                 // A fresh enrollment can retain the pre-binding Home's existing Machine identity.
                 await db.machine.create({ data: { id: childId, accountId: requester.id, installationId,
-                    installationPublicKey: new Uint8Array(childKeys.publicKey), deploymentAppDeploymentId: receipt.id,
+                    installationMlDsa65PublicKey: new Uint8Array(childKeys.publicKey), deploymentAppDeploymentId: receipt.id,
                     metadata: encodePlainMachineStoredContent({ host: 'Collector', platform: 'linux', happyCliVersion: 'test',
                         homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
                     dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
@@ -408,7 +420,7 @@ describe('deployment App enrollment through ordinary registration', () => {
                 metadata: encodePlainMachineStoredContent({ host: 'Collector', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-                installationId: legacyInstallationId, installationPublicKey: new Uint8Array(childKeys.publicKey),
+                installationId: legacyInstallationId, installationMlDsa65PublicKey: new Uint8Array(childKeys.publicKey),
                 deploymentAppDeploymentId: receipt.id } });
             const legacyRegistration = await register(requester.id, legacyBearer, legacyId, legacyInstallationId);
             expect(legacyRegistration.statusCode, legacyRegistration.body).toBe(200);

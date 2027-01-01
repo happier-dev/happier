@@ -25,7 +25,7 @@ import { ScmWorkEvidenceReadResponseSchema, type ScmWorkEvidenceReadRequest, typ
 import { collectUsageWorkSources } from '@happier-dev/protocol/usage/usageWorkSources';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery, resolveEffectiveUsageCostUsd } from '@happier-dev/protocol/usage/usageCost';
 import { aggregateUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
-import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { readUsageSessionToMerge, readUsageWorkCheckoutFacts, resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getRetainedQuotaPeriodKey, getUsageQueryResourceStore, invalidateUsageQueryResources, mergeRetainedUsageAllowance, readUiUsageQueryBatch, resolveUiUsageQueryAccountContext } from './usageQueryResource';
@@ -155,6 +155,11 @@ beforeEach(() => {
       ...(transport.continueRpc ? { continueRpc: transport.continueRpc } : {}) });
   });
 });
+
+// Account setup launches metadata-upgrade discovery in the background.
+// Its census may arrive after a Usage assertion starts counting requests.
+const isUsageMeasuredRequest = (request: ServedHomeRequest) =>
+  request.method !== 'GET' || request.path !== '/v2/sessions/metadata-upgrades';
 
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 let homeSequence = 0;
@@ -1944,7 +1949,7 @@ describe('usage query captured Resource adapter', () => {
       && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence));
     expect(transcriptReads).toHaveLength(compact || notRead ? 0 : 1);
     expect(factWrites).toHaveLength(0);
-    expect(home!.requests.slice(before).filter(request => request.path === '/v2/sessions/read-batch'
+    expect(home!.requests.slice(before).filter(isUsageMeasuredRequest).filter(request => request.path === '/v2/sessions/read-batch'
       || /^\/v[12]\/sessions\/[^/]+(?:\/|$)/.test(request.path) && request.method === 'GET')).toEqual([]);
     if (notRead) {
       const { readUiUsageHistory } = await import('./usageQueryResource');
@@ -2298,7 +2303,7 @@ describe('usage query captured Resource adapter', () => {
     expect.soft(sessionKeyVisits, 'Closed Usage visits no Session keys').toBe(0);
     expect.soft(evidenceVisits, 'Closed Usage visits no evidence versions').toBe(0);
     expect.soft(machineVisits, 'Closed Usage visits no Machine keys').toBe(0);
-    expect.soft(home!.httpRequests.length - before, 'Closed Usage issues no HTTP').toBe(0);
+    expect.soft(home!.httpRequests.slice(before).filter(isUsageMeasuredRequest), 'Closed Usage issues no HTTP').toEqual([]);
     sessionKeyVisits = 0;
     await store.getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [normalizeUsageQuery({ ...query,
       includeAccounting: false, includeSessionEvidence: false })] }) }).refresh();
@@ -2660,12 +2665,13 @@ describe('usage query captured Resource adapter', () => {
       releaseAccounting = accounting.subscribe(() => {}, true);
       await settle();
       expect.soft(accounting.getSnapshot().value, 'Unchanged accounting reopens with its admitted bytes and no recomposition').toBe(retained);
-      expect.soft(home!.httpRequests.length - beforeHttp, 'Session-only publications require no HTTP from an accounting-only reopen').toBe(0);
+      expect.soft(home!.httpRequests.slice(beforeHttp).filter(isUsageMeasuredRequest),
+        'Session-only publications require no HTTP from an accounting-only reopen').toEqual([]);
       expect.soft(factReads, 'Unchanged accounting reopens without walking admitted facts').toBe(0);
       for (let index = 47; index < 94; index++) publishStatus(index);
       await settle();
       expect.soft(accounting.getSnapshot().value, 'A live accounting view also ignores private-only status changes').toBe(retained);
-      expect.soft(home!.httpRequests.length - beforeHttp).toBe(0);
+      expect.soft(home!.httpRequests.slice(beforeHttp).filter(isUsageMeasuredRequest)).toEqual([]);
       expect.soft(factReads).toBe(0);
       const beforeAccounting = home!.httpRequests.filter(row => row.path === '/v2/usage/query-batch').length;
       releaseEvidence = evidence.subscribe(() => {}, true);
@@ -3820,7 +3826,8 @@ describe('usage query captured Resource adapter', () => {
       if (!request.path.startsWith('/test/work/')) return undefined;
       if (status !== 200) return Response.json({ error: status === 403 ? 'denied' : 'unavailable' }, { status });
       return Response.json(ScmWorkEvidenceReadResponseSchema.parse({ sessions: [{ sessionId: 'work-session',
-        status: 'partial', evidence: [], branchEvidence: hasEvidence ? [branchEvidence] : [] }] }));
+        status: 'partial', evidence: [], branchEvidence: hasEvidence ? [branchEvidence] : [],
+        ...(hasEvidence ? { changedTurnIds: ['turn'], pendingBranch: { repositoryKey: branchEvidence.repositoryKey, branch: branchEvidence.branch } } : {}) }] }));
     });
     const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeSessionEvidence: false });
     const accounting = [{ query, value: { ...value, contributions: [workContribution] }, status: 'available' as const }];
@@ -3837,6 +3844,9 @@ describe('usage query captured Resource adapter', () => {
     };
     const first = await read();
     expect(first.results[0]?.work?.branchAllocations[0]?.reason).toBe('allocated');
+    expect(readUsageWorkCheckoutFacts(first.results[0]!)).toEqual([
+      { sessionId: 'work-session', changed: true, pendingBranch: { repositoryKey: 'repo', branch: branchEvidence.branch } },
+    ]);
     status = 503;
     nowMs = 2000;
     let previous = first;
@@ -3847,10 +3857,14 @@ describe('usage query captured Resource adapter', () => {
         unreadSessions: { failed: 1 } });
     }
     status = 403;
-    expect((await read(previous)).results[0]?.work?.branchAllocations[0]?.reason).toBe('missing_evidence');
+    const refused = (await read(previous)).results[0]!;
+    expect(refused.work?.branchAllocations[0]?.reason).toBe('missing_evidence');
+    expect(readUsageWorkCheckoutFacts(refused)).toBeUndefined();
     status = 200;
     hasEvidence = false;
-    expect((await read(previous)).results[0]?.work?.branchAllocations[0]?.reason).toBe('missing_evidence');
+    const clean = (await read(previous)).results[0]!;
+    expect(clean.work?.branchAllocations[0]?.reason).toBe('missing_evidence');
+    expect(readUsageWorkCheckoutFacts(clean)).toBeUndefined();
   });
   it.each([
     { scenario: 'recovery', relative: false }, { scenario: 'empty-success', relative: false },
@@ -4670,7 +4684,7 @@ describe('usage query captured Resource adapter', () => {
         expect(entry.getSnapshot().value).toBe(retained);
       }
       expect(home!.requests.filter(row => row.path === '/v2/usage/query')).toHaveLength(initialPosts);
-      expect(home!.requests.slice(initialHttpReads).map(request => request.path),
+      expect(home!.requests.slice(initialHttpReads).filter(isUsageMeasuredRequest).map(request => request.path),
         'unchanged warm demand must not issue any HTTP reads').toEqual([]);
       expect(factReads, 'reopening an unchanged entry must consume its admitted bytes without walking its facts').toBe(0);
       eventCount = 2;
@@ -14457,13 +14471,14 @@ describe('usage query Work composition', () => {
       attributionScope: 'no_happier_checkpoint_overlap_observed', pullRequest: {
         provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://github.com',
           nameWithOwner: 'owner/repo', urlSafety: { allowedSchemes: ['https:'] } },
-        number: 1, title: 'Work', url: 'https://github.com/owner/repo/pull/1', baseBranch: 'main', headBranch: 'feature', state: 'open' } };
+        number: 1, title: 'Work', url: 'https://github.com/owner/repo/pull/1', baseBranch: 'main', headBranch: 'feature', state: 'merged', mergedAtMs: 180 },
+      firstOwnCommitAtMs: 110 };
     storage.getState().applySessions([createSessionFixture({ id: 'session', active: true,
       serverId: captured.accountLifetime.scope.serverId, metadata: {
         machineId: 'work-machine', path: '/repo', host: 'test', homeDir: '/home/test',
       } })]);
     await publishMachineInventoryForTest(captured.accountLifetime.scope, [createHydratedPlainMachineFixture({ id: 'work-machine', accountId: 'account-a', machine: { activeAt: Date.now() } })]);
-    scmTransport.mockImplementation(async request => workBatch(request, { status: 'partial', evidence: [witness] }));
+    scmTransport.mockImplementation(async request => workBatch(request, { status: 'partial', evidence: [witness], changedTurnIds: ['turn'] }));
     storage.setState({ settings: { ...storage.getState().settings, scmGitRepoPreferredBackend: 'sapling' } });
     const result = await readUiUsageQueryBatch(captured, { queries: [query, other, workOnly, accountingOnly] });
     expect(scmTransport).toHaveBeenCalledTimes(2);
@@ -14518,6 +14533,10 @@ describe('usage query Work composition', () => {
       .toMatchObject([{ reason: 'missing_evidence', outcome: null }]);
     expect(shown.sources).toContainEqual({ source: 'work', status: 'partial', asOfMs: expect.any(Number) });
     expect(shown.howYouWork?.intervals?.agentTimeMs).toBe(100);
+    expect(readUsageWorkCheckoutFacts(shown)).toEqual([{ sessionId: 'session', changed: true }]);
+    expect(readUsageSessionToMerge(shown)).toEqual({ counted: 1, total: 1, medianDays: 179 / 86_400_000,
+      rows: [{ key: '["repo",1]', number: 1, title: 'Work', days: 179 / 86_400_000 }] });
+    expect(readUsageWorkCheckoutFacts(result.results.find(slice => slice.key === getUsageQueryKey(other))!)).toBeUndefined();
     const workSlice = result.results.find(slice => slice.key === getUsageQueryKey(workOnly))!;
     expect(workSlice.work?.allocations[0]?.reason).toBe('allocated');
     expect(workSlice.howYouWork?.intervals).toBeNull();
@@ -14613,7 +14632,7 @@ describe('usage query Work composition', () => {
       const laterOutage = await readUiUsageQueryBatch(captured, { queries: [query] }, undefined, refused);
       expect(laterOutage.results[0]?.work?.allocations[0]?.reason).toBe('missing_evidence');
     }
-    const { pullRequest: _pullRequest, ...checkpoint } = witness;
+    const { pullRequest: _pullRequest, firstOwnCommitAtMs: _firstOwnCommitAtMs, ...checkpoint } = witness;
     const branchWitness = { ...checkpoint, branch: { ref: 'refs/heads/standalone', headSha: 'b'.repeat(40) } };
     scmTransport.mockImplementation(async request => workBatch(request, { status: 'partial', evidence: [], branchEvidence: [branchWitness] }));
     const standalone = await readUiUsageQueryBatch(captured, { queries: [query] });
@@ -14780,7 +14799,7 @@ describe('Usage compact fact publication', () => {
       publish(id);
       expect((await read())?.sessionCoverage).toMatchObject({ selected: 1, admitted: 1, notRead: 1 });
       expect(demands().filter(demand => demand.query.includeTranscriptEvidence)).toEqual([]);
-      expect(home!.requests.slice(requestStart).filter(request => request.path === '/v2/sessions/read-batch'
+      expect(home!.requests.slice(requestStart).filter(isUsageMeasuredRequest).filter(request => request.path === '/v2/sessions/read-batch'
         || request.method === 'GET' && /^\/v2\/sessions\//.test(request.path))).toEqual([]);
       expect(accountingReads() - admittedAccounting - 1,
         'Private compact-fact publications refresh evidence without replacing accounting').toBe(0);

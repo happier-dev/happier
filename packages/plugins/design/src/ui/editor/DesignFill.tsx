@@ -5,6 +5,7 @@
  */
 import {
   useDeferredValue,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,6 +14,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { designFormatRows, designPresetName, type DesignCaptureAltScene } from '../designWorkIntents.js';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
@@ -22,8 +24,10 @@ import { errorMessage, refusalText, readableDesignMessage } from '../designMessa
 import {
   applyDesignParameters,
   designFillParameters,
+  fillDesignFrames,
   designParameterIsShown,
   designParameterDefaultValue as defaultOf,
+  type DesignParameterBatchInput,
   type DesignParameterMedia,
 } from '../../artifacts/designParameters.js';
 import { isDesignColorValue, isDesignParameterRangeValue } from '../../artifacts/designParameterSchema.js';
@@ -54,9 +58,10 @@ import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DesignSwitch, Segmented } from './designEffectControls.js';
 import { Field } from './designField.js';
 import { DesignIcon } from './designIcons.js';
+import { DesignExport, DesignExportMenu, type DesignRenderExports } from './DesignExport.js';
 import { DesignMenu } from './DesignMenu.js';
 import { useDesignRowWindow } from './designRowWindow.js';
-import { designFrameViewports, type DesignViewport } from './designWorkProjection.js';
+import { designFramePlacements, designFrameViewports, type DesignViewport } from './designWorkProjection.js';
 import { say, sayCount, inSentence } from '../designText.js';
 
 /** One `template/apply` call: the new Work's title, its rows and, for Bulk, the one format each row becomes. */
@@ -66,6 +71,7 @@ export type DesignFillCreateRequest = Readonly<{
   frameIds?: readonly string[];
   viewportId?: string;
   output?: 'per-row';
+  destination?: DesignParameterBatchInput['destination'];
 }>;
 export type DesignFilledFormat = Readonly<{
   target: Readonly<{ frameId: string; frameRevision: number; viewportId: string; modeId?: string }>;
@@ -83,8 +89,15 @@ export type DesignFillControls = Readonly<{
   onAddFormat?(frameId: string, viewport: DesignWorkV1['viewports'][number]): Promise<void>;
   onSendToSocial?(source: DesignWorkV1, formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']): Promise<void>;
   onAskAgent?(frameId: string): void;
+  /** What the Export panel reads for these values; `frameIds` are the filled frames, all of them when left out. */
+  filledExports(values: DesignBulkRow['values'], frameIds?: readonly string[]): FilledExports;
   onCreate(request: DesignFillCreateRequest): Promise<DesignFillBatch | void>;
 }>;
+
+type FilledExports = Readonly<{
+  renderExports: DesignRenderExports;
+  presentFailure(error: unknown): Promise<string | undefined>;
+}> & Pick<Parameters<typeof DesignExport>[0], 'readCode'>;
 
 type AppliedFrame = Readonly<{ sourceFrameId: string; frameId: string }>;
 type Applied =
@@ -238,6 +251,40 @@ function FramePreview(props: {
   );
 }
 
+/** The design Fill shows, in the Export panel of the Studio. In Bulk it is the selected row's one format. */
+function FilledExport({ work, media, values, frameId, viewportId, oneFrame, controls, modeId, resolveAsset, fonts }: {
+  work: DesignWorkV1;
+  media: DesignParameterMedia | undefined;
+  values: DesignBulkRow['values'];
+  frameId: string;
+  viewportId: string;
+  oneFrame: boolean;
+  controls: DesignFillControls;
+  modeId: string | null;
+  resolveAsset?: ((assetId: string) => string | null) | undefined;
+  fonts?: readonly DesignFontFace[] | undefined;
+}) {
+  const filled = useMemo(() => {
+    const result = fillDesignFrames(work, media, values, oneFrame ? [frameId] : undefined);
+    if (!oneFrame) return result;
+    return { ...result, work: { ...result.work, roots: [frameId],
+      nodes: { [frameId]: result.work.nodes[frameId]! }, frames: { [frameId]: result.work.frames[frameId]! } } };
+  }, [work, media, values, oneFrame, frameId]);
+  const { filledExports } = controls;
+  const exports = useMemo(() => filledExports(values, oneFrame ? [frameId] : undefined), [filledExports, values, oneFrame, frameId]);
+  const filledAsset = useMemo(() => filled.media && filled.media !== media ? designImageResolver(() => filled.media!.assets) : resolveAsset,
+    [filled, media, resolveAsset]);
+  const placement = filled.work.roots.flatMap(page => designFramePlacements(filled.work, page))
+    .find(candidate => candidate.frameId === frameId && candidate.viewport.id === viewportId);
+  return placement ? (
+    <DesignExport work={filled.work} placement={placement} modeForFrame={saved => saved ?? modeId ?? work.themeModes[0]?.id}
+      readCode={exports.readCode} presentFailure={exports.presentFailure} renderExports={exports.renderExports}
+      filledPreview sourceNote={say('plugins.design.ui.withYourFillValues', 'With your Fill values')}
+      {...(filled.media ? { rasterMedia: filled.media } : {})}
+      {...(filledAsset ? { resolveAsset: filledAsset } : {})} {...(fonts ? { fonts } : {})} />
+  ) : null;
+}
+
 /** The slide of a row the owner refused, drawn only while the strip shows it. */
 function RefusedRowPreview({ work, media, row, ...preview }: Omit<Parameters<typeof FramePreview>[0], 'applied'> & {
   work: DesignWorkV1;
@@ -263,7 +310,8 @@ export function DesignParameterField(props: {
   value: DesignParameterValue | undefined;
   error?: string;
   fileName?: string;
-  readingImage?: boolean;
+  /** A picture is being read: `here` for this field, `elsewhere` for another one, which holds this one too. */
+  readingImage?: 'here' | 'elsewhere' | undefined;
   resolveAsset?: (assetId: string) => string | null;
   onValue: (value: DesignParameterValue) => void;
   onImage: (file: File) => void;
@@ -478,11 +526,16 @@ export function DesignParameterField(props: {
           : null;
       const thumb =
         inline ?? (assetId ? (props.resolveAsset?.(assetId) ?? null) : null);
+      const reading = props.readingImage === 'here';
       return (
         <div className="dcf-fld">
           <span className="l">{label}{note}</span>
           <div className="dcf-pick">
-            {thumb ? (
+            {reading ? (
+              <span className="ph">
+                <i className="dce-spin" />
+              </span>
+            ) : thumb ? (
               <img src={thumb} alt="" />
             ) : (
               <span className="ph">
@@ -490,8 +543,8 @@ export function DesignParameterField(props: {
               </span>
             )}
             <span className="x">
-              <b>
-                {props.fileName ?? (thumb ? (props.placement ? say('plugins.design.ui.currentImage', 'Current image') : say('plugins.design.ui.templateImage', 'Template image')) : say('plugins.design.ui.noImage', 'No image'))}
+              <b role={reading ? 'status' : undefined}>
+                {reading ? say('plugins.design.ui.reading', 'Reading…') : props.fileName ?? (thumb ? (props.placement ? say('plugins.design.ui.currentImage', 'Current image') : say('plugins.design.ui.templateImage', 'Template image')) : say('plugins.design.ui.noImage', 'No image'))}
               </b>
               <span>
                 {props.placement ? say('plugins.design.ui.thisPlacement', 'This placement') : props.fileName
@@ -502,7 +555,7 @@ export function DesignParameterField(props: {
             <button
               type="button"
               className="dce-btn secondary"
-              disabled={props.readingImage}
+              disabled={Boolean(props.readingImage)}
               onClick={() => fileInput.current?.click()}
             >
               {say('plugins.design.ui.replace', 'Replace')}
@@ -512,7 +565,7 @@ export function DesignParameterField(props: {
               type="file"
               hidden
               accept={DESIGN_RASTER_MIME_TYPES.join(',')}
-              disabled={props.readingImage}
+              disabled={Boolean(props.readingImage)}
               aria-label={say('plugins.design.ui.replace2', 'Replace {label}', { label })}
               onChange={(event) => {
                 const file = event.target.files?.[0];
@@ -567,15 +620,18 @@ type FillDraft = Readonly<{
   values: Readonly<Record<string, DesignParameterValue>>;
   fileNames: Readonly<Record<string, string>>;
   imageRead: SingleImageRead | undefined;
+  sendingSocial: boolean;
+  socialError?: string | undefined;
 }>;
 
 /** Keep the Work's Fill input and settlement across changes of surface. */
-export function createDesignFillDraft() {
+export function createDesignFillDraft(currentParameters: () => DesignWorkV1['parameters']) {
   let draft: FillDraft = { kind: 'single', perRow: false, formatKey: '', bulk: null, bulkImportProblem: null, creating: false, submitted: undefined,
-    values: {}, fileNames: {}, imageRead: undefined };
+    values: {}, fileNames: {}, imageRead: undefined, sendingSocial: false };
   const listeners = new Set<() => void>();
   let parameters: DesignWorkV1['parameters'];
   let bulkFileRead: Promise<string> | undefined;
+  const cancelBulkFileRead = () => { bulkFileRead = undefined; };
   const set = (fields: Partial<FillDraft>) => {
     draft = { ...draft, ...fields };
     for (const listener of listeners) listener();
@@ -601,22 +657,37 @@ export function createDesignFillDraft() {
       return () => { listeners.delete(listener); };
     },
     set,
+    async sendToSocial(send: () => Promise<void>) {
+      if (draft.sendingSocial) return;
+      set({ sendingSocial: true, socialError: undefined });
+      try {
+        await send();
+      } catch (error) {
+        set({ socialError: await refusalText(error, say('plugins.design.ui.theFormatsCouldNotBe', 'The formats could not be sent to Social.')) });
+      } finally {
+        set({ sendingSocial: false });
+      }
+    },
     clearBulkImportProblem: () => setBulkImportProblem(null),
+    cancelBulkFileRead,
+    retireBulkReadForEdits(edits: readonly DesignLayerEditV1[]) {
+      if (edits.some(edit => edit.op === 'rename_parameter' && edit.from !== edit.to)) cancelBulkFileRead();
+    },
     async readBulkFile(file: File, load: LoadBulkRows) {
       const read = file.text();
       bulkFileRead = read;
       const result = await read.then(text => ({ text }), (error: unknown) => ({ error }));
       if (bulkFileRead !== read) return;
       bulkFileRead = undefined;
-      if ('text' in result) loadBulkRows(result.text, file.name, load, parameters ?? []);
+      if ('text' in result) loadBulkRows(result.text, file.name, load, currentParameters() ?? []);
       else reportBulkImportProblem(result.error);
     },
     pasteBulkRows(text: string, load: LoadBulkRows) {
-      bulkFileRead = undefined;
+      cancelBulkFileRead();
       loadBulkRows(text, say('plugins.design.ui.pastedRows', 'Pasted rows'), load);
     },
     clearBulk() {
-      bulkFileRead = undefined;
+      cancelBulkFileRead();
       set({ bulk: null, submitted: undefined });
     },
     reconcile(next: DesignWorkV1['parameters'], edits: readonly DesignLayerEditV1[] = []) {
@@ -679,9 +750,15 @@ export function createDesignFillDraft() {
         if (read?.request === request) set({ imageRead: { ...read, status: 'failed' } });
       });
     },
+    /** Changing rows or their mapping replaces a file that is still being read. */
+    editBulkRows(bulk: BulkState) {
+      cancelBulkFileRead();
+      set({ bulk });
+    },
     replaceBulkPicture(index: number, column: string, file: File) {
       const bulk = draft.bulk;
       if (!bulk || draft.creating || (bulk.pictureRead && !bulk.pictureRead.failed)) return;
+      cancelBulkFileRead();
       const read = { index, column };
       set({ bulk: { ...bulk, pictureRead: read } });
       void file.arrayBuffer().then(bytes => {
@@ -781,22 +858,23 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     return true;
   };
   const edit = (index: number, column: string, value: DesignParameterValue) => {
-    if (!bulk || draft.getSnapshot().creating) return;
-    const previous = bulk.editedRecords.get(index) ?? bulk.baseRecords[index];
+    const current = draft.getSnapshot();
+    if (!bulk || current.bulk?.source !== bulk.source || current.creating) return;
+    const previous = current.bulk.editedRecords.get(index) ?? current.bulk.baseRecords[index];
     if (!previous || previous[column] === value ||
         (typeof value === 'string' && bulkCellText(previous[column]) === value)) return;
     const nextRecord: DesignBulkRecord = { ...previous, [column]: value };
-    const nextEditedRecords = new Map(bulk.editedRecords);
+    const nextEditedRecords = new Map(current.bulk.editedRecords);
     nextEditedRecords.set(index, nextRecord);
     editedRecordsRef.current.records = nextEditedRecords;
-    const row = designBulkRow(nextRecord, bulk.mapping, work);
+    const row = designBulkRow(nextRecord, current.bulk.mapping, work);
     const applied = applyRow(work, media, row, frameIds);
     const nextEditedEntries = new Map(activeOverrides?.editedEntries);
     nextEditedEntries.set(index, { row, applied });
     const nextFailedByIndex = new Map(failedByIndex);
     if (applied.ok) nextFailedByIndex.delete(index);
     else nextFailedByIndex.set(index, applied);
-    draft.set({ bulk: { ...bulk, editedRecords: nextEditedRecords } });
+    draft.editBulkRows({ ...current.bulk, editedRecords: nextEditedRecords });
     setOverrides({
       base: baseComputed,
       editedEntries: nextEditedEntries,
@@ -806,7 +884,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
   const pictureStatus = bulk?.pictureRead;
   const readingPicture = !!pictureStatus && !pictureStatus.failed;
   const map = (column: string, key: string | null) => {
-    if (!bulk || draft.getSnapshot().creating) return;
+    if (!bulk || draft.getSnapshot().creating || bulk.mapping[column] === key) return;
     setOverrides(null);
     const mapping = Object.fromEntries(
       Object.entries(bulk.mapping).map(([name, mapped]) => [
@@ -815,11 +893,11 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
       ] as const),
     );
     const read = bulk.pictureRead;
-    draft.set({ bulk: {
+    draft.editBulkRows({
       ...bulk,
       mapping,
       pictureRead: read && mapping[read.column] === bulk.mapping[read.column] ? read : undefined,
-    } });
+    });
   };
   const addRow = () => {
     if (draft.getSnapshot().creating) return;
@@ -1194,18 +1272,65 @@ function BulkPictureCell(props: BulkPictureControls & {
 }) {
   const { index, column, parameter, pictureStatus } = props;
   const label = say('plugins.design.ui.row3', 'Row {value} {column}', { value: index + 1, column });
-  const failed = pictureStatus?.failed && pictureStatus.index === index && pictureStatus.column === column;
+  const own = pictureStatus?.index === index && pictureStatus.column === column ? pictureStatus : undefined;
   return <fieldset className="dcf-row-picture" aria-label={label} disabled={props.disabled || props.readingPicture}>
     <DesignParameterField
       parameter={{ ...parameter, label }}
       work={props.work}
       value={props.value ?? defaultOf(parameter)}
       {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})}
-      {...(failed ? { error: say('plugins.design.ui.couldNotBeRead2', 'Could not be read') } : {})}
+      {...(own ? own.failed ? { error: say('plugins.design.ui.couldNotBeRead2', 'Could not be read') } : { readingImage: 'here' } : {})}
       onValue={() => {}}
       onImage={file => props.replacePicture(index, column, file)}
     />
   </fieldset>;
+}
+
+function BulkTextCellInput(props: {
+  source: DesignBulkSource;
+  className: string;
+  name: string;
+  text: string;
+  disabled?: boolean;
+  onChange: () => void;
+  onEdit: (value: string) => void;
+  onFinish?: () => void;
+}) {
+  const pending = useRef<{ source: DesignBulkSource; value: string } | null>(null);
+  const latest = useRef(props);
+  latest.current = props;
+  const handOffEdit = () => {
+    const current = pending.current;
+    pending.current = null;
+    if (current?.source === latest.current.source) latest.current.onEdit(current.value);
+  };
+  useLayoutEffect(() => handOffEdit, []);
+  const commit = () => {
+    handOffEdit();
+    props.onFinish?.();
+  };
+  return <input
+    className={props.className}
+    aria-label={props.name}
+    defaultValue={props.text}
+    disabled={props.disabled}
+    autoFocus={!!props.onFinish}
+    onChange={event => {
+      props.onChange();
+      pending.current = { source: props.source, value: event.currentTarget.value };
+    }}
+    onBlur={commit}
+    onKeyDown={event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commit();
+      }
+      if (event.key === 'Escape' && props.onFinish) {
+        pending.current = null;
+        props.onFinish();
+      }
+    }}
+  />;
 }
 
 function BulkTable(props: BulkPictureControls & {
@@ -1218,6 +1343,7 @@ function BulkTable(props: BulkPictureControls & {
   formatParameters: readonly DesignParameterV1[];
   selected: number;
   onSelect: (index: number) => void;
+  onCellChange: () => void;
   onEdit: (index: number, column: string, value: string) => void;
   onAddRow: () => void;
   outcomes: BulkOutcomes | undefined;
@@ -1228,7 +1354,7 @@ function BulkTable(props: BulkPictureControls & {
   const [editing, setEditing] = useState<{
     index: number;
     column: string;
-    draft: string;
+    source: BulkState['source'];
   } | null>(null);
   const byKey = new Map(
     props.parameters.map((parameter) => [parameter.key, parameter]),
@@ -1239,20 +1365,19 @@ function BulkTable(props: BulkPictureControls & {
       return parameter ? [{ column, parameter }] : [];
     },
   );
+  // Each column keeps room for its content (a picture beside its button); what doesn't fit scrolls sideways with its header.
+  const widths = [...columns.map(({ parameter }) => parameter.kind === 'image' ? 152 : 120), ...(props.outcomes ? [120] : [])];
   const template = {
-    gridTemplateColumns: `34px repeat(${columns.length + (props.outcomes ? 1 : 0)}, minmax(0, 1fr))`,
+    gridTemplateColumns: `34px ${widths.map(width => `minmax(${width}px, 1fr)`).join(' ')}`,
   };
-  // Enter and the blur that follows it are one commit: the ref is cleared by whichever arrives first.
-  const open = useRef(editing);
-  open.current = editing;
-  const commit = () => {
-    const current = open.current;
-    if (!current) return;
-    open.current = null;
-    setEditing(null);
-    props.onEdit(current.index, current.column, current.draft);
-  };
+  // The sides, the row number, and each column with the gap before it (`.dcf-tr`).
+  const tableWidth = widths.reduce((sum, width) => sum + 12 + width, 32 + 34);
   const end = Math.min(props.length, range.start + range.count);
+  useLayoutEffect(() => {
+    if (editing && (editing.index < range.start || editing.index >= end || editing.source !== props.bulk.source)) {
+      setEditing(null);
+    }
+  }, [editing, range.start, end, props.bulk.source]);
   const visibleRows: ReactNode[] = [];
   for (let index = range.start; index < end; index++) {
     const record = props.recordAt(index);
@@ -1284,29 +1409,18 @@ function BulkTable(props: BulkPictureControls & {
             </span>
           );
           const text = bulkCellText(record[column]);
-          if (editing?.index === index && editing.column === column) {
+          if (editing?.index === index && editing.column === column && editing.source === props.bulk.source) {
             return (
               <span key={column} role="cell">
-                <input
+                <BulkTextCellInput
+                  source={props.bulk.source}
                   className="dcf-cell"
-                  aria-label={name}
-                  value={editing.draft}
+                  name={name}
+                  text={text}
                   disabled={props.creating}
-                  autoFocus
-                  onChange={(event) =>
-                    setEditing({
-                      ...editing,
-                      draft: event.target.value,
-                    })
-                  }
-                  onBlur={commit}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') commit();
-                    if (event.key === 'Escape') {
-                      open.current = null;
-                      setEditing(null);
-                    }
-                  }}
+                  onChange={props.onCellChange}
+                  onEdit={value => props.onEdit(index, column, value)}
+                  onFinish={() => setEditing(null)}
                 />
               </span>
             );
@@ -1319,9 +1433,7 @@ function BulkTable(props: BulkPictureControls & {
                 disabled={props.creating || props.outcomes?.[index] !== undefined}
                 className={`dcf-cellv${missing ? ' miss' : ''}`}
                 aria-label={name}
-                onClick={() =>
-                  setEditing({ index, column, draft: text })
-                }
+                onClick={() => setEditing({ index, column, source: props.bulk.source })}
               >
                 {parameter.kind === 'color' && text ? (
                   <i className="sw" style={{ background: text }} />
@@ -1344,27 +1456,27 @@ function BulkTable(props: BulkPictureControls & {
         <span>{sayCount(props.length, ['plugins.design.ui.1Row', '1 row'], ['plugins.design.ui.rows2', '{count} rows'])}{props.outcomes ? null : say('plugins.design.ui.pressACellToEdit', ' · press a cell to edit')}</span>
         {props.outcomes ? null : <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.addRow', 'Add row')} title={say('plugins.design.ui.addRow', 'Add row')} disabled={props.creating} onClick={props.onAddRow}><DesignIcon name="plus" /></button>}
       </div>
-      <div className="dcf-th" role="row" style={template}>
-        <span role="columnheader" />
-        {columns.map(({ column, parameter }) => (
-          <span key={column} role="columnheader">
-            {column}
-            {'required' in parameter && parameter.required && props.formatParameters.includes(parameter) ? (
-              <i aria-label="required">*</i>
-            ) : null}
-          </span>
-        ))}
-        {props.outcomes ? <span role="columnheader">{say('plugins.design.ui.saveStatus', 'Save status')}</span> : null}
-      </div>
       <div
         ref={scrollRef}
         className="dcf-rows"
         role="rowgroup"
         onScroll={onScroll}
       >
+        <div className="dcf-th" role="row" style={{ ...template, minWidth: tableWidth }}>
+          <span role="columnheader" />
+          {columns.map(({ column, parameter }) => (
+            <span key={column} role="columnheader" title={column}>
+              <span>{column}</span>
+              {'required' in parameter && parameter.required && props.formatParameters.includes(parameter) ? (
+                <i aria-label="required">*</i>
+              ) : null}
+            </span>
+          ))}
+          {props.outcomes ? <span role="columnheader">{say('plugins.design.ui.saveStatus', 'Save status')}</span> : null}
+        </div>
         <div
           className="win"
-          style={{ height: props.length * ROW_HEIGHT }}
+          style={{ height: props.length * ROW_HEIGHT, minWidth: tableWidth }}
         >
           {visibleRows}
         </div>
@@ -1375,9 +1487,11 @@ function BulkTable(props: BulkPictureControls & {
 
 function BulkPhoneCells(props: BulkPictureControls & {
   index: number;
+  source: DesignBulkSource;
   mapping: DesignBulkMapping;
   record: DesignBulkRecord;
   row: DesignBulkRow | undefined;
+  onCellChange: () => void;
   onEdit: (index: number, column: string, value: string) => void;
 }) {
   const { index, mapping, record, onEdit } = props;
@@ -1387,17 +1501,16 @@ function BulkPhoneCells(props: BulkPictureControls & {
       const parameter = props.work.parameters?.find(candidate => candidate.key === key);
       if (parameter?.kind === 'image') return <BulkPictureCell key={column} {...props} index={index}
         column={column} parameter={parameter} value={props.row?.values[key]} />;
-      const text = bulkCellText(record[column]);
-      const commit = (next: string) => onEdit(index, column, next);
       return <label key={column} className="dcf-fld">
         <span className="l">{column}</span>
-        <input className="dcf-in" aria-label={say('plugins.design.ui.row3', 'Row {value} {column}', { value: index + 1, column })} defaultValue={text}
-          onBlur={event => commit(event.currentTarget.value)}
-          onKeyDown={event => {
-            if (event.key !== 'Enter') return;
-            event.preventDefault();
-            commit(event.currentTarget.value);
-          }} />
+        <BulkTextCellInput
+          source={props.source}
+          className="dcf-in"
+          name={say('plugins.design.ui.row3', 'Row {value} {column}', { value: index + 1, column })}
+          text={bulkCellText(record[column])}
+          onChange={props.onCellChange}
+          onEdit={value => onEdit(index, column, value)}
+        />
       </label>;
     })}
   </section>;
@@ -1492,16 +1605,18 @@ export function DesignFill(props: {
   modeSwitch: ReactNode;
   /** The phone's Back returns to Design. */
   onBack: () => void;
+  /** Where the Studio's header keeps Export / Code; the phone has it in More. */
+  exportSlot?: HTMLElement | null;
+  onShare?: (() => void) | undefined;
 }) {
   const { work, controls } = props;
   const { draft } = controls;
   const media = controls.media;
   const fill = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
-  const { kind, perRow, creating, formatKey, submitted: batch, values, fileNames, imageRead } = fill;
+  const { kind, perRow, creating, formatKey, submitted: batch, values, fileNames, imageRead, sendingSocial, socialError } = fill;
   const readingImage = imageRead?.status === 'reading';
   const [addingFormat, setAddingFormat] = useState(false);
-  const [sendingSocial, setSendingSocial] = useState(false);
-  const [socialError, setSocialError] = useState<string>();
+  const [sheet, setSheet] = useState<'more' | 'export' | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string>();
   const [selected, setSelected] = useState(0);
@@ -1576,9 +1691,7 @@ export function DesignFill(props: {
   const sendFilledFormats = () => {
     const result = applyRow(work, media, { values: { ...values } });
     if (!result.ok) return;
-    setSendingSocial(true);
-    setSocialError(undefined);
-    const send = async () => {
+    void draft.sendToSocial(async () => {
       const formats = fillPlacements(work, result.frames).map(({ sourceFrameId, frameId, viewport }) => {
         const frame = result.work.frames[frameId]!;
         const modeId = frame.modeId ?? props.modeId ?? work.themeModes[0]?.id;
@@ -1594,10 +1707,7 @@ export function DesignFill(props: {
         };
       });
       return controls.onSendToSocial!(work, formats, { ...values });
-    };
-    void send().catch(async error => {
-      setSocialError(await refusalText(error, say('plugins.design.ui.theFormatsCouldNotBe', 'The formats could not be sent to Social.')));
-    }).finally(() => setSendingSocial(false));
+    });
   };
   const createBulk = () => {
     const inputRows = bulk.bulk;
@@ -1610,8 +1720,9 @@ export function DesignFill(props: {
       rows: sent.map(index => rows[index]!),
       frameIds: [formatFrameId],
       viewportId: bulkFormat.viewport.id,
-      ...(perRow ? { output: 'per-row' } : {}),
+      ...(perRow ? { output: 'per-row' } : rows.length > 1 ? { destination: 'copy' } : {}),
     };
+    draft.cancelBulkFileRead();
     draft.set({ creating: true });
     void controls.onCreate(request).then(settled => {
       if (!settled || draft.getSnapshot().bulk?.source !== inputRows.source) return;
@@ -1627,6 +1738,7 @@ export function DesignFill(props: {
   };
   const retryBulk = () => {
     if (!batch) return;
+    draft.cancelBulkFileRead();
     draft.set({ creating: true });
     const rows = [...batch.request.rows];
     for (const index of retryRows) {
@@ -1687,7 +1799,7 @@ export function DesignFill(props: {
       parameter={parameter}
       work={work}
       value={values[parameter.key] ?? defaultOf(parameter)}
-      readingImage={readingImage}
+      readingImage={readingImage ? imageRead?.key === parameter.key ? 'here' : 'elsewhere' : undefined}
       {...(imageRead?.key === parameter.key && imageRead.status === 'failed'
         ? { error: say('plugins.design.ui.couldNotBeRead2', 'Could not be read') }
         : !single.ok && single.key === parameter.key ? { error: single.reason } : {})}
@@ -1747,6 +1859,9 @@ export function DesignFill(props: {
       options={[['single-work', say('plugins.design.ui.oneWork', 'One design')], ['per-row', say('plugins.design.ui.oneWorkPerRow', 'One design per row')]]}
       onPick={output => draft.set({ perRow: output === 'per-row' })} />
   ) : null;
+  const bulkMapping = !batch && bulk.bulk
+    ? <BulkMapping bulk={bulk.bulk} parameters={parameters} onMap={bulk.map} />
+    : null;
   const downloadSlides = slides ? <>
     {downloadError ? <p className="dcf-err" role="alert">{downloadError}</p> : null}
     <button type="button" className="dce-btn secondary" disabled={!ready || downloading || bulk.readingPicture} onClick={downloadBulkPngs}>
@@ -1781,9 +1896,22 @@ export function DesignFill(props: {
           : say('plugins.design.ui.createSlides2', 'Create slides')}
     </button>
   );
+  const sourceFrameId = props.sourceFrameId ?? source[0]?.sourceFrameId;
   const frames = useMemo(() => shown ? fillPlacements(work, shown.frames) : sourcePlacements, [work, shown, sourcePlacements]);
   const preview = shown ?? { work };
-  const sourceFrameId = props.sourceFrameId ?? source[0]?.sourceFrameId;
+  // Export shows what Fill does: these values, or the selected row in the format of the strip. A refused value has no design.
+  const selectedEntry = bulk.entryAt(selected);
+  const exportsRow = kind === 'bulk';
+  const exportValues = exportsRow ? selectedEntry?.applied.ok && !bulk.readingPicture ? selectedEntry.row.values : undefined
+    : single.ok && !readingImage ? deferred : undefined;
+  const exportBody = (values: DesignBulkRow['values']) => {
+    // A phone shows one format at a time, so that one is exported.
+    const swipe = phoneFormats.current;
+    const swiped = phone && swipe?.clientWidth ? frames[Math.round(Math.abs(swipe.scrollLeft) / swipe.clientWidth)] : undefined;
+    const format = exportsRow ? bulkFormat : swiped ?? frames.find(frame => frame.sourceFrameId === sourceFrameId) ?? frames[0];
+    return format ? <FilledExport work={work} media={media} values={values} frameId={format.sourceFrameId} viewportId={format.viewport.id}
+      oneFrame={exportsRow} controls={controls} modeId={props.modeId} resolveAsset={props.resolveAsset} fonts={props.fonts} /> : null;
+  };
   const availableFormats = useMemo(() => {
     const formats = designFormatRows(work);
     if (sourceFrameId && work.frames[sourceFrameId]?.viewportId === undefined) {
@@ -1880,7 +2008,7 @@ export function DesignFill(props: {
     return (
       <div className="dcf dcf-phone">
         <DesignStylesheet css={DESIGN_FILL_CSS} />
-        <DesignTouchTopBar title={props.title} center={props.modeSwitch} onBack={props.onBack} />
+        <DesignTouchTopBar title={props.title} center={props.modeSwitch} onBack={props.onBack} onMore={() => setSheet('more')} />
         {kind === 'single' ? (
           <>
             <div className="dcf-hero">
@@ -1988,19 +2116,29 @@ export function DesignFill(props: {
                     }}
                   />
                 ) : null}
-                {phoneRecord && bulk.bulk ? <BulkPhoneCells key={selected} index={selected}
+                {phoneRecord && bulk.bulk ? <BulkPhoneCells key={selected} index={selected} source={bulk.bulk.source}
                   {...bulkPictureControls} mapping={bulk.bulk.mapping} record={phoneRecord}
-                  row={bulk.entryAt(selected)?.row} onEdit={bulk.edit} /> : null}
+                  row={bulk.entryAt(selected)?.row} onCellChange={draft.cancelBulkFileRead} onEdit={bulk.edit} /> : null}
                 <BulkSourceCard bulk={bulk.bulk} fillDraft={draft} problem={fill.bulkImportProblem} onLoad={loadBulk} compact />
                 {askAgent}
                 <div className="dcf-acts">{addRow}</div>
                 {formatPicker}
                 {outputChoice}
+                {bulkMapping}
               </div>
               <div className="dcf-foot">{downloadSlides}{createSlides}</div>
             </DesignSheet>
           </>
         )}
+        {sheet === 'more' ? <DesignSheet label={say('plugins.design.ui.more', 'More')} title={say('plugins.design.ui.more', 'More')} detent="fit" onClose={() => setSheet(null)}>
+          <div className="dce-worksheet">
+            {props.onShare ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.onShare?.(); }}><DesignIcon name="share" />{say('plugins.design.ui.share', 'Share')}</button> : null}
+            <button type="button" className="dce-mi2" disabled={!exportValues} onClick={() => setSheet('export')}><DesignIcon name="code" />{say('plugins.design.ui.exportCode', 'Export / Code')}</button>
+          </div>
+        </DesignSheet> : null}
+        {sheet === 'export' && exportValues ? <DesignSheet label={say('plugins.design.ui.export', 'Export')} title={say('plugins.design.ui.export', 'Export')} detent="large" onClose={() => setSheet(null)}>
+          {exportBody(exportValues)}
+        </DesignSheet> : null}
       </div>
     );
   }
@@ -2008,6 +2146,9 @@ export function DesignFill(props: {
   return (
     <div className="dce-main dcf">
       <DesignStylesheet css={DESIGN_FILL_CSS} />
+      {props.exportSlot ? createPortal(
+        <DesignExportMenu disabled={!exportValues}>{() => exportValues ? exportBody(exportValues) : null}</DesignExportMenu>,
+        props.exportSlot) : null}
       <aside
         className="dcf-pane"
         aria-label={kind === 'single' ? say('plugins.design.ui.fillParameters', 'Fill parameters') : say('plugins.design.ui.bulkRows', 'Bulk rows')}
@@ -2032,13 +2173,7 @@ export function DesignFill(props: {
               {!bulk.bulk ? <div className="dcf-acts">{addRow}</div> : null}
               {formatPicker}
               {outputChoice}
-              {!batch && bulk.bulk ? (
-                <BulkMapping
-                  bulk={bulk.bulk}
-                  parameters={parameters}
-                  onMap={bulk.map}
-                />
-              ) : null}
+              {bulkMapping}
             </>
           )}
         </div>
@@ -2113,6 +2248,7 @@ export function DesignFill(props: {
             formatParameters={formatParameters}
             selected={selected}
             onSelect={setSelected}
+            onCellChange={draft.cancelBulkFileRead}
             onEdit={bulk.edit}
             onAddRow={bulk.addRow}
           />
@@ -2229,9 +2365,12 @@ ${DESIGN_PARAMETER_FIELD_CSS}
 .dcf-grid .gh b{font-weight:var(--dce-semi)}
 .dcf-grid .gh span{font-size:var(--dce-meta-size);color:var(--dce-text2)}
 .dcf-th,.dcf-tr{display:grid;align-items:center;gap:12px;padding:0 16px}
-.dcf-th{height:30px;border-bottom:1px solid var(--dce-divider);font-size:var(--dce-meta-size);color:var(--dce-text2);font-weight:var(--dce-medium)}
+.dcf-th{position:sticky;top:0;z-index:1;box-sizing:border-box;background:var(--dce-base);height:30px;border-bottom:1px solid var(--dce-divider);font-size:var(--dce-meta-size);color:var(--dce-text2);font-weight:var(--dce-medium)}
+.dcf-th [role=columnheader]{display:flex;min-width:0}
+.dcf-th [role=columnheader] span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dcf-th i{font-style:normal;color:var(--dce-text3);margin-left:3px}
 .dcf-rows{position:relative;flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin}
+.dcf-grid .dcf-rows{overflow-x:auto;scroll-padding-top:30px}
 .dcf-rows .win{position:relative}
 .dcf-tr{position:absolute;left:0;right:0;border-bottom:1px solid var(--dce-divider);font-size:var(--dce-body-size)}
 .dcf-tr .n{color:var(--dce-text3);font-variant-numeric:tabular-nums;text-align:right}

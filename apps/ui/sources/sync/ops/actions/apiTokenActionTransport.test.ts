@@ -52,10 +52,11 @@ describe('API-token Action transport', () => {
         const request: ServerFetch = async () => Response.json({ error: 'invalid_request', code: 'target_unavailable', diagnostic }, { status: 409 });
         expect(await executeApiTokenAction({ request }, 'session.stop', { sessionId: 'session-1' }))
             .toMatchObject({ ok: false, errorCode: 'target_unavailable', details: diagnostic });
-        const malformed: ServerFetch = async () => Response.json({ error: 'invalid_request', code: 'target_unavailable',
+        const extended: ServerFetch = async () => Response.json({ error: 'invalid_request', code: 'target_unavailable',
             diagnostic: { ...diagnostic, message: 'private' } }, { status: 409 });
-        expect(await executeApiTokenAction({ request: malformed }, 'session.stop', { sessionId: 'session-1' }))
-            .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+        const refusal = await executeApiTokenAction({ request: extended }, 'session.stop', { sessionId: 'session-1' });
+        expect(refusal).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: diagnostic });
+        expect(JSON.stringify(refusal)).not.toContain('private');
     });
     it('retains a typed RPC refusal while keeping the Action outcome uncertain', async () => {
         const diagnostic = { reason: 'daemon_rpc_refused', errorCode: 'RPC_FORBIDDEN' };
@@ -73,7 +74,7 @@ describe('API-token Action transport', () => {
         const session = createSessionFixture({ metadataLayoutVersion: 1, ownerMetadataView: null,
             composerOptionsInput: { acpSessionModelsV1: legacyCatalog } });
         const snapshot = { agentId: 'codex', permissionMode: 'default' as const,
-            modelId: 'snapshot-model', profileId: null, directory: '/' };
+            modelId: 'snapshot-model', modelUpdatedAt: 1, profileId: null, directory: '/' };
 
         expect(resolveSessionComposerState({ session, snapshot }).modelMode).toBe('legacy-model');
         expect(resolveSessionComposerState({ snapshot, session: {
@@ -86,7 +87,7 @@ describe('API-token Action transport', () => {
         const session = createSessionFixture({ metadataLayoutVersion: 1, metadata, ownerMetadataView: metadata,
             composerOptionsInput: { modelOverrideV1: { v: 1, modelId: 'stored-model', updatedAt: 1 } } });
         expect(resolveSessionComposerState({ session, snapshot: { agentId: 'codex', permissionMode: 'default',
-            modelId: 'current-owner-selection', profileId: null, directory: '/' } }).modelMode).toBe('current-owner-selection');
+            modelId: 'current-owner-selection', modelUpdatedAt: 1, profileId: null, directory: '/' } }).modelMode).toBe('current-owner-selection');
     });
     it.each(['session.permission_mode.set', 'session.model.set'] as const)('projects %s only after the server acknowledges its value', async (actionId) => {
         let session = createSessionFixture({ id: 'session-1', metadataLayoutVersion: 1, ownerMetadataView: null,

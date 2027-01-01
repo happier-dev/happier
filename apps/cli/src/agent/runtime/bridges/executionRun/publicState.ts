@@ -57,6 +57,14 @@ export function projectExecutionRunPublicLaunchOrigin(run: ExecutionRunState): E
   return publicOrigin;
 }
 
+/** The option under which an Agent offers its speed. */
+const SPEED_OPTION_ID = 'service_tier';
+
+function readRequestedSpeed(overrides: NonNullable<ExecutionRunState['launch']>['sessionConfigOptionOverrides']): string {
+  const speed = overrides?.overrides[SPEED_OPTION_ID]?.value;
+  return typeof speed === 'string' && speed.trim() ? speed.trim() : 'not_set';
+}
+
 /** The same owner projection serves retained readers and live controller reads. */
 export function projectExecutionRunPublicState(
   run: ExecutionRunState,
@@ -97,6 +105,7 @@ export function projectExecutionRunPublicState(
     ...(run.profileId ? { profileId: run.profileId } : {}),
     ...(run.profileSourceCustody ? { profileSourceCustody: run.profileSourceCustody } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
+    ...(run.launch ? { requestedSpeed: readRequestedSpeed(run.launch.sessionConfigOptionOverrides) } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
     ...(run.startContentOmissions ? { startContentOmissions: run.startContentOmissions } : {}),
     ...(run.connectedServicesDefaultWarning ? { connectedServicesDefaultWarning: run.connectedServicesDefaultWarning } : {}),
@@ -157,13 +166,15 @@ export async function projectExecutionRunGetResponse(
   };
 }
 
-function projectInputTurnWitness({ result: _result, error: _error, ...witness }: ExecutionRunInputTurnV1) {
+function projectInputTurnWitness({ result: _result, error: _error, stoppedByPerson: _stopped, ...witness }: ExecutionRunInputTurnV1) {
   return witness;
 }
 
 /** Clear Session socket frames use the Protocol owner's non-content error projection. */
 export function projectExecutionRunSessionUpdateState(run: ExecutionRunPublicState): ExecutionRunSessionUpdateState {
-  const { inputTurns, error, attention, workspace: _workspace, profileId: _profileId, profileSourceCustody: _profileSourceCustody, display: _display, voicePolicy: _voicePolicy, ...state } = run;
+  const { inputTurns, error, attention, workspace: _workspace, profileId: _profileId, profileSourceCustody: _profileSourceCustody, display: _display, voicePolicy: _voicePolicy,
+    resultRecipientSessionId: _resultRecipientSessionId, resultOutstanding: _resultOutstanding, resultReturnedAt: _resultReturnedAt,
+    resultHostMachineId: _resultHostMachineId, ...state } = run;
   return { ...state,
     ...(error ? { error: ExecutionRunSessionUpdateStateSchema.shape.error.parse(error) } : {}),
     ...(attention ? { attention: ExecutionRunSessionUpdateStateSchema.shape.attention.parse(attention) } : {}),

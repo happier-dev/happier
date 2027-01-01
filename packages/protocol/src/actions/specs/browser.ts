@@ -1,3 +1,5 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '../actionIdsBrowser.js';
+import { WorkflowBrowserSecretFillInputV1Schema } from '../../browser/automation/v1.js';
 import { phrase } from './approvalPhrase.js';
 import type { ApprovalPresentationContext } from '../actionSpecs.js';
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
@@ -558,8 +560,9 @@ const workflowBrowserDefaultFields = [
 
 /** Only Workflow invocations supply these omitted Browser operands; the Action keeps its native input contract. */
 export function readWorkflowBrowserDefaultFieldsV1(actionId: string, authored: object) {
-  if (!Object.hasOwn(BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS, actionId)) return [];
-  const schema = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS];
+  if (actionId !== BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 && !Object.hasOwn(BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS, actionId)) return [];
+  const schema = actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 ? WorkflowBrowserSecretFillInputV1Schema
+    : BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS];
   const shape = 'shape' in schema ? schema.shape : undefined;
   if (!shape || !Object.hasOwn(shape, 'browserSessionId')) return [];
   return workflowBrowserDefaultFields.filter(field => Object.hasOwn(shape, field) && !Object.hasOwn(authored, field));

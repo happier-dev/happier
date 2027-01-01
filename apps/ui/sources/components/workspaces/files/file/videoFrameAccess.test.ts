@@ -86,6 +86,21 @@ describe('player frame access', () => {
         expect(fixture.paints.size).toBe(0);
     });
 
+    it('reads the last picture when playing from a time past it starts the film again', async () => {
+        const fixture = presentedFixture();
+        Object.defineProperty(fixture.video, 'duration', { value: 17.833 });
+        // Chromium: play() past the last sample counts as ended and goes back to the beginning.
+        vi.mocked(fixture.video.play).mockImplementation(async () => { fixture.video.currentTime = 0.0025; fixture.decodeWithoutSeeked(); });
+        const pending = readVideoFrame(fixture.video, { timeSeconds: 17.83 }, new AbortController().signal);
+        fixture.finishSeek();
+        for (let turn = 0; turn < 3; turn += 1) await Promise.resolve();
+        fixture.present();
+        fixture.finishSeek();
+        fixture.present();
+        expect(await pending).toMatchObject({ timeSeconds: 17.833 });
+        expect(fixture.video.play).toHaveBeenCalledTimes(1);
+    });
+
     it('defers presentation while the page is hidden and resumes on visibility rather than painting transparent pixels', async () => {
         const fixture = presentedFixture();
         let visibility: DocumentVisibilityState = 'hidden';

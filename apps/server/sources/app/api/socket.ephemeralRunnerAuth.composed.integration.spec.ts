@@ -1,11 +1,12 @@
+import { signExternalActionMachineRpcRequestV1 } from "@happier-dev/protocol/actions/externalActionMachineSignature";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from "fastify";
 import * as privacyKit from "privacy-kit";
 import { randomUUID } from "node:crypto";
 import { io as ioClient } from "socket.io-client";
-import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import {
     buildAccountStoredContentCompatibilitySocketAuthV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -28,10 +29,10 @@ import { revokeMachineInTx } from "@/app/machines/machineMutations";
 import { mintProviderBrokerRelayAuthorizationV2 } from "@/app/machines/peer/mediation/tunnel/authorization";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { peerMediationGrantSigningEnv } from "@/testkit/env";
+import { resolvePeerMediationGrantSigningConfig } from "@/app/machines/peer/mediation/mintDirectRouteGrantV1";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
-import { computeExternalActionRequestEnvelopeDigestV1, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, signExternalActionMachineRpcRequestV1 } from "@happier-dev/protocol";
+import { computeExternalActionRequestEnvelopeDigestV1, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 } from "@happier-dev/protocol";
 import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } from "@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1";
 import { buildSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
@@ -97,7 +98,6 @@ describe("ephemeral Runner socket admission", () => {
                 HANDY_MASTER_SECRET: "runner-socket-secret",
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
-                ...peerMediationGrantSigningEnv(),
             },
         });
     }, 480_000);
@@ -118,9 +118,9 @@ describe("ephemeral Runner socket admission", () => {
         const { id: signInId } = await db.accountSignIn.create({ data: { accountId, kind: "terminal" } });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({ data: {
-            id: machineId, accountId, signInId, installationId, installationPublicKey: keys.publicKey,
+            id: machineId, accountId, signInId, installationId, installationMlDsa65PublicKey: keys.publicKey,
             metadata: encodePlainMachineStoredContent({ v: 1 }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } });
@@ -130,7 +130,6 @@ describe("ephemeral Runner socket admission", () => {
             clientType: "machine-scoped",
             machineId,
             installationId,
-            installationPublicKey: Buffer.from(keys.publicKey).toString("base64url"),
             installationProof: signMachineInstallationProof({
                 payload: { version: 1, installationId, machineId, accountId },
                 privateKey: Buffer.from(keys.secretKey).toString("base64url"),
@@ -147,9 +146,9 @@ describe("ephemeral Runner socket admission", () => {
         const sessionId = `runner-session-${randomUUID()}`;
         const machineId = `runner-machine-${randomUUID()}`;
         const installationId = `runner-installation-${randomUUID()}`;
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationPublicKey = privacyKit.encodeBase64(
-            Uint8Array.from(installation.publicKey),
+            Uint8Array.from(installation.ed25519PublicKey),
             "base64url",
         ).replace(/=+$/u, "");
         const installationPrivateKey = privacyKit.encodeBase64(
@@ -174,7 +173,8 @@ describe("ephemeral Runner socket admission", () => {
                 metadata: encodePlainMachineStoredContent({ v: 1 }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
                 installationId,
-                installationPublicKey: Buffer.from(installation.publicKey),
+                installationPublicKey: Buffer.from(installation.ed25519PublicKey),
+                installationMlDsa65PublicKey: Buffer.from(installation.publicKey),
             },
         });
         await db.accessKey.create({
@@ -231,7 +231,8 @@ describe("ephemeral Runner socket admission", () => {
         relaySocketId: string;
         tunnelId: string;
     }>): PeerTcpTunnelRelayEnvelope {
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const signingKey = resolvePeerMediationGrantSigningConfig(process.env);
+        if (!signingKey.ok) throw new Error(signingKey.reasonCode);
         const minted = mintProviderBrokerRelayAuthorizationV2({
             accountId: input.accountId,
             targetMachineId: input.targetMachineId,
@@ -258,7 +259,7 @@ describe("ephemeral Runner socket admission", () => {
                 maxIdleMs: 10_000,
                 maxDurationMs: 30_000,
             },
-            signingKey: { keyId: "testkit_signing_key", secretKey: signing.secretKey },
+            signingKey,
         });
         if (!minted.ok) throw new Error(`failed to mint test relay grant: ${minted.reasonCode}`);
         return {
@@ -630,7 +631,7 @@ describe("ephemeral Runner socket admission", () => {
                             ...invalidGrantAuthorization,
                             signature: {
                                 ...invalidGrantAuthorization.signature,
-                                valueBase64Url: Buffer.from(new Uint8Array(64).fill(1)).toString("base64url"),
+                                valueBase64Url: Buffer.from(new Uint8Array(3309).fill(1)).toString("base64url"),
                             },
                         },
                     },
@@ -747,10 +748,10 @@ describe("ephemeral Runner socket admission", () => {
         const signIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: "terminal" } });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({ data: {
             id: machineId, accountId: account.id, signInId: signIn.id, installationId,
-            installationPublicKey: keys.publicKey, accessClass: "restricted",
+            installationMlDsa65PublicKey: keys.publicKey, accessClass: "restricted",
             metadata: encodePlainMachineStoredContent({ host: "restricted", platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -778,7 +779,6 @@ describe("ephemeral Runner socket admission", () => {
         };
         const installation = {
             installationId,
-            installationPublicKey: Buffer.from(keys.publicKey).toString("base64url"),
             installationProof: signMachineInstallationProof({
                 payload: { version: 1, installationId, machineId, accountId: account.id },
                 privateKey: Buffer.from(keys.secretKey).toString("base64url"),
@@ -912,10 +912,10 @@ describe("ephemeral Runner socket admission", () => {
         const signIn = await db.accountSignIn.create({ data: { accountId: custodian.id, kind: "terminal" } });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({ data: {
             id: machineId, accountId: custodian.id, signInId: signIn.id, installationId, active: true,
-            installationPublicKey: new Uint8Array(keys.publicKey), accessClass: "restricted",
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), accessClass: "restricted",
             metadata: encodePlainMachineStoredContent({ host: "restricted", platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -937,7 +937,7 @@ describe("ephemeral Runner socket admission", () => {
         const daemon = ioClient(serverHttpBaseUrl, {
             path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
             auth: { token, accountStoredContentCompatibility: { v: 1, protocolVersion: 4 }, clientType: "machine-scoped", machineId,
-                installationId, installationPublicKey: Buffer.from(keys.publicKey).toString("base64url"),
+                installationId,
                 installationProof: signMachineInstallationProof({
                     payload: { version: 1, installationId, machineId, accountId: custodian.id },
                     privateKey: Buffer.from(keys.secretKey).toString("base64url"),

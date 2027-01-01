@@ -21,12 +21,16 @@ const NO_SESSION_LINKS: TriageLinkSourceReasonV1 = Object.freeze({
 
 /**
  * Why a lane could not be read. A source that is not admitted, or never settled, reuses the shell's one sentence
- * for an unavailable source; a source whose descriptor cannot link Sessions says so; every other typed failure
- * reuses the shell's sentence for its class. Technical codes stay in the Details disclosure.
+ * for an unavailable source. Machine refusals and unsupported Session links have specific wording;
+ * other failures reuse the shell's sentence for their class. Technical codes stay in the Details disclosure.
  */
 function readLaneReason(health: TriageSourceSessionLinksLaneV1['health']): TriageLinkSourceReasonV1 {
     if (health.kind !== 'failed') return TRIAGE_SOURCE_UNAVAILABLE_COPY_V1;
     switch (health.failure.code) {
+        case 'target_unavailable': return {
+            key: 'plugins.triage.surface.sourcesUnreachable.reason',
+            fallback: 'Happier could not reach a machine for these sources.',
+        };
         case 'sessionLinksSourceNotAdmitted': return TRIAGE_SOURCE_UNAVAILABLE_COPY_V1;
         case 'sessionLinksKindUnsupported':
         case 'sessionLinksRolesUnsupported': return NO_SESSION_LINKS;

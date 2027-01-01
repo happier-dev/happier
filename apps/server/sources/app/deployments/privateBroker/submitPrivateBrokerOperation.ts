@@ -7,27 +7,24 @@ import type { BROKER_STREAM_PATH } from './privateBrokerStream';
 import type { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import type { BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import type { BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1 } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
-import { BROKER_ENTRIES_PATH_V1, type BROKER_JOBS_PATH_V1, type BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import {
+    BROKER_ENTRIES_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, BrokerEntrySuccessV1Schema,
+    type BrokerScopedEntryWithdrawalV1, type BROKER_JOBS_PATH_V1, type BROKER_PROVIDER_REGISTRATIONS_PATH_V1,
+} from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BrokerSignInCompletedV1Schema, BrokerSignInStartedV1Schema, type BrokerSignInReadV1, type BrokerSignInStartV1,
 } from '@happier-dev/protocol/broker/brokerOAuthV1';
-import {
+import type {
     DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1,
-    type SignedPrivateBrokerOperationV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import {
+import type {
     PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
-    type PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
+    PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import {
+import type {
     DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
-    DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1, type SignedPrivateBrokerEffectV1,
+    DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
-import {
-    PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
-    PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, type SignedPrivateBrokerDataViewArmV1,
-    type SignedPrivateBrokerDataViewCancelV1Schema,
-} from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 }
     from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
@@ -124,24 +121,6 @@ const streamingFetchOptions = () => process.versions.bun ? { timeout: false } : 
         dispatch({ ...options, bodyTimeout: 0 }, handler))),
 };
 
-/** This process authenticates only to the private transport. The worker decides broker authority. */
-export async function submitPrivateBrokerOperation<T extends z.ZodMiniType>(
-    signed: z.infer<typeof SignedPrivateBrokerOperationV1Schema> | SignedPrivateBrokerEffectV1 | SignedPrivateBrokerDataViewArmV1
-        | z.output<typeof SignedPrivateBrokerDataViewCancelV1Schema>,
-    resultSchema: T,
-    signal: AbortSignal,
-): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
-    if (!('operation' in signed.request)) {
-        return submitPrivateBrokerRequest(PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, signed, resultSchema, signal);
-    }
-    const operation = signed.request.operation;
-    const path = operation === 'vercel.inspect' ? DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1
-        : operation === 'vercel.deploy' || operation === 'vercel.rollback' ? DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1
-            : operation.startsWith('dataView.') ? PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1
-                : DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1;
-    return submitPrivateBrokerRequest(path, signed, resultSchema, signal);
-}
-
 type PrivateBrokerBodyPath = typeof import('./privateBrokerSocialMedia').BROKER_SOCIAL_MEDIA_PATH
     | typeof import('./privateBrokerSessionContract').BROKER_SESSIONS_PATH;
 
@@ -154,15 +133,15 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 | typeof DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1
     | typeof DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1
     | typeof DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1
-    | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1
-    | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1
     | typeof PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1 | typeof PRIVATE_WEBHOOK_VERIFICATION_PATH_V1
+    | typeof import('./privateBrokerTeamStartPermissionWire').BROKER_TEAM_COMPUTE_PERMISSIONS_PATH
     | typeof BROKER_PERMISSIONS_PATH_V1 | typeof BROKER_WITHDRAW_PERMISSION_PATH_V1
     | typeof import('@happier-dev/protocol/broker/brokerMachineRepairV1').BROKER_MACHINE_REPAIR_SETUP_PATH_V1
     | typeof import('@happier-dev/protocol/broker/brokerMachineRepairV1').BROKER_MACHINE_REPAIR_RESTART_PATH_V1
     | typeof BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1
     | typeof import('@happier-dev/protocol/broker/brokerRentalManualCompletionV1').BROKER_RENTAL_MANUAL_COMPLETE_PATH_V1
     | typeof BROKER_ENTRIES_PATH_V1 | typeof BROKER_JOBS_PATH_V1 | typeof BROKER_WITHDRAW_ENTRY_PATH_V1
+    | typeof BROKER_PROVIDER_REGISTRATIONS_PATH_V1
     | typeof BROKER_OPERATOR_APPS_PATH | typeof BROKER_STREAM_PATH
     | typeof BROKER_SESSIONS_PATH;
 
@@ -174,6 +153,15 @@ export async function submitPrivateBrokerRequest<T extends z.ZodMiniType>(
 ): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
     const response = await submitPrivateBrokerRequestWithStatus(path, input, resultSchema, signal, env, query);
     return response.body;
+}
+
+/** End a scoped credential after the Home has authorized the owning mutation. */
+export async function withdrawHomeBrokerCredential(input: BrokerScopedEntryWithdrawalV1, signal: AbortSignal) {
+    const { v, homeId, brokerId, owner, entryDigest } = input;
+    const answer = await submitPrivateBrokerRequest(
+        BROKER_WITHDRAW_ENTRY_PATH_V1, { v, homeId, brokerId, owner, entryDigest }, BrokerEntrySuccessV1Schema, signal,
+    );
+    return answer.ok ? answer.entryDigest === entryDigest : answer.errorCode === 'broker_credential_withdrawn';
 }
 
 export function startHomeBrokerSignIn(input: BrokerSignInStartV1, signal: AbortSignal) {

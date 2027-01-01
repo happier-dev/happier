@@ -36,7 +36,7 @@ import {
     restoreServerAccountForTest,
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { getActiveServerSnapshot, setActiveServer, upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { TranscriptFindProvider } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { createTranscriptFindRowStore } from '@/components/sessions/transcript/find/transcriptFindRowStore';
 
@@ -81,7 +81,7 @@ let currentSnapshot: SessionWorkflowRunSnapshotV1 | undefined;
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 const recordRequests: URL[] = [];
 installDisconnectedServerSocketBoundary();
-await loadSyncSingletonForTests();
+await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
 
 beforeEach(async () => {
     records.length = 0;

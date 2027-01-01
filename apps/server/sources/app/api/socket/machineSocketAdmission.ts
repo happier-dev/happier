@@ -36,6 +36,7 @@ export async function admitMachineSocket({ accountId, credential, machineId, run
                 kind: true,
                 installationId: true,
                 installationPublicKey: true,
+                installationMlDsa65PublicKey: true,
             },
         });
     if (!machine) return invalidMachine(predecessor ? "predecessor_lookup" : "machine_lookup");

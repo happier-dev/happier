@@ -141,6 +141,10 @@ export async function applyPermissionModeControl(
   if (cycle && (state.modeMarker === null || state.modeMarker === cycle.awaitingChangeFrom)) {
     return awaitPermissionModePaint(cycle);
   }
+  // A complete matching footer needs no Shift+Tab or safe window for sending it.
+  if (state.completeModeMarker === target.marker) {
+    return { kind: 'already_effective', effective: target.marker };
+  }
   if (!isSafeWindow(state)) {
     return {
       kind: 'scheduled',

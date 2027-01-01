@@ -290,7 +290,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         appearance="field"
         fieldColors={resolveHappierFieldTextColors(palette, theme)}
         testID={props.controlTestID}
-        placeholder={field.placeholder}
+        placeholder={presentation.emptyLabel ?? field.placeholder}
         required={field.required}
         disabled={disabled}
         value={activeEdit?.text ?? presentation.value}

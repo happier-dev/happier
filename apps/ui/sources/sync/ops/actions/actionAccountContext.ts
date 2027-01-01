@@ -1,4 +1,5 @@
-import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
+import type { NonPersonAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
@@ -16,6 +17,7 @@ import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRe
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { createBinaryContentEncryption, sealBinaryBytes } from '@/sync/encryption/binaryContent';
 import { computeCanonicalDomainSeparatedDigest, computeCanonicalDomainSeparatedKeyedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
@@ -70,10 +72,11 @@ import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/tran
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
 import { prepareArtifactHeaderForRevisionV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
+import type { ArtifactVersionLocationWriteV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { allocateLibraryArtifactId, collectArtifactRelinkRefusals, createArtifactWithHeaderResultViaApi, decryptArtifactListItems, fetchArtifactDetailFromApi, openArtifactForCarriedAskFromApi, fetchArtifactDetailsFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, resolveArtifactDataKey, updateArtifactWithHeaderViaApi,
     fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, lacksArtifactName, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, retainOpenedArtifactBinaryRead, selectOpenedArtifactBodyRevision, type ArtifactBinaryReadContinuation, type ArtifactDataKeyCache, type ArtifactViewRead, type ArtifactViewRevision, type OpenedArtifactDetail } from '@/sync/engine/artifacts/syncArtifacts';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
-import { createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor } from '@/sync/api/artifacts/apiArtifacts';
+import { acceptArtifactRevision, createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor, type ArtifactApiOptions } from '@/sync/api/artifacts/apiArtifacts';
 import { HappyError } from '@/utils/errors/errors';
 import { projectArtifactOwnerFacts, readArtifactOwnerKey } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import { isArtifactWaitingForAccess, type Artifact, type ArtifactBodyInput, type ArtifactHeader, type ArtifactLockedListItem, type DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -148,8 +151,9 @@ function readableRawArtifactHeader(artifact: DecryptedArtifact | null): Readonly
 }
 
 const artifactAccessProjectionSchema = pick(ArtifactHttpReadV1Schema, { ownerAccountId: true, owner: true, access: true, canManageGrants: true, canDelete: true });
-type ArtifactCreateOperation = Readonly<{ creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: ArtifactBodyInput; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; checks?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['checks']; memoryDecisionSource?: CoordinationMessageRefV1; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>;
-type ArtifactUpdateOperation = Omit<Parameters<WorkflowDefinitionArtifactOperations['update']>[0], 'body' | 'savedBy'> & Readonly<{
+type ArtifactUpdateOptions = Readonly<{ savedBy?: ArtifactSavedByV1 | null; retry?: ArtifactApiOptions['retry'] }>;
+type ArtifactCreateOperation = ArtifactVersionLocationWriteV1 & Readonly<{ creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: ArtifactBodyInput; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; checks?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['checks']; memoryDecisionSource?: CoordinationMessageRefV1; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>;
+type ArtifactUpdateOperation = ArtifactVersionLocationWriteV1 & Omit<Parameters<WorkflowDefinitionArtifactOperations['update']>[0], 'body' | 'savedBy'> & Readonly<{
     body?: ArtifactBodyInput;
     savedBy?: ArtifactSavedByV1 | null;
     checks?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['checks'];
@@ -170,7 +174,8 @@ export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinit
     /** Local capability bound to this admitted resource's exact mode/key; never serialized. */
     openAssociatedContent?: (content: Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>) => Promise<unknown>;
     sealAssociatedContent?: (value: unknown) => Promise<Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>>;
-    sealArtifactJsonBody?: (body: string, savedBy?: ArtifactSavedByV1) => Promise<string>;
+    sealAssociatedBinary?: (bytes: Uint8Array) => Promise<Uint8Array>;
+    sealArtifactJsonBody?: (body: string) => Promise<string>;
     associatedContentCommitment?: (domain: string, components: readonly string[]) => string;
     storageMode: 'plain' | 'e2ee';
     ownerDisplayName?: DecryptedArtifact['ownerDisplayName'];
@@ -180,7 +185,7 @@ export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinit
 type ArtifactPublicLinkReadOptions = Readonly<{ prepareRecipientKeys?: boolean; projection?: ArtifactPublicLinkReadProjectionV1 }>;
 type ArtifactHtmlBundleRead = Readonly<{ bundle: ArtifactHtmlBundleV1; revision: Readonly<{ headerVersion: number; bodyVersion: number }> }>;
 type ArtifactReadOptions = ProjectSourceArtifactReadOptionsV1 & Readonly<{ versionEnvironmentId?: string; prepareRecipientKeys?: boolean; fresh?: boolean; ownerOnly?: boolean; readShareAdmissions?: ReadArtifactShareAdmissions;
-    revision?: ArtifactActionInputV1<'artifact.get'>['revision']; captureRevision?: (revision: ArtifactViewRevision) => void }>;
+    revision?: ArtifactActionInputV1<'artifact.get'>['revision']; readAcceptance?: true; captureRevision?: (revision: ArtifactViewRevision) => void }>;
 type ActionEffectClass = ReturnType<typeof getActionSpec>['sideEffectClass'];
 
 function requireArtifactAccessProjection(artifact: DecryptedArtifact) {
@@ -289,9 +294,11 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             request: embed.request, requestEffectReceipt: unavailable, requestHomeAction: undefined, readTransport: undefined, prepareRequest: undefined,
             assertCurrent, assertAccountCurrent, assertResultCurrent, dispose: () => {},
             resolveAccountMode: unavailable, resolveAccountEncryption: unavailable, withAccountEncryptionReadRequest: unavailable,
+            withReadReconnect: unavailable,
             withReconnectableReadRequest: unavailable,
             prepareAutomationArmingGrant: async (_input: ScopedAutomationArmingGrantInput, _signal?: AbortSignal) => null,
             readSettings: unavailable, readRawSettings: unavailable,
+            readObservedRawSettingsSnapshot: () => undefined,
             readRawSettingsSnapshot: unavailable,
             readLaunchProfiles: unavailable, readLaunchProfileSnapshot: unavailable,
             mutateRawSettings: async (_mutate: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown> | Promise<Record<string, unknown>>,
@@ -329,11 +336,11 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 Promise<PromiseSettledResult<ArtifactContentRead | null>[]> => artifactUnavailable(),
             readArtifactContents: async (_ids: readonly string[], _options?: ArtifactContentReadOptions):
                 Promise<PromiseSettledResult<ArtifactContentRead | null>[]> => artifactUnavailable(),
-            openArtifactForCarriedAsk: async (_artifactId: string, _signal?: AbortSignal): Promise<Awaited<ReturnType<typeof openArtifactForCarriedAskFromApi>> | null> => artifactUnavailable(),
+            openArtifactForCarriedAsk: async (_artifactId: string, _signal?: AbortSignal, _options?: Readonly<{ allowSharedReview?: true }>): Promise<Awaited<ReturnType<typeof openArtifactForCarriedAskFromApi>> | null> => artifactUnavailable(),
             createArtifact: async (_header: Readonly<Record<string, unknown>>, _body: string) => unavailable(),
             createArtifactDocument: async (_input: ArtifactCreateOperation) => artifactUnavailable(),
             updateArtifactDocument: async (_input: ArtifactUpdateOperation) => artifactUnavailable(),
-            updateArtifact: async (_artifactId: string, _header: ArtifactHeader, _body: string, _basis?: DecryptedArtifact, _onIssued?: () => void, _options?: Readonly<{ savedBy?: ArtifactSavedByV1 | null }>): Promise<DecryptedArtifact | null> => unavailable(),
+            updateArtifact: async (_artifactId: string, _header: ArtifactHeader, _body: string, _basis?: DecryptedArtifact, _onIssued?: () => void, _options?: ArtifactUpdateOptions): Promise<DecryptedArtifact | null> => unavailable(),
             retainApprovalClaim: async (_artifactId: string): Promise<BrowserApprovalClaim['header'] | undefined> => undefined,
             clearApprovalClaim: (_artifactId: string) => {},
             workflowArtifacts, artifactAccessGrants, nameArtifact: async (_artifactId: string, _signal?: AbortSignal): Promise<void> => artifactUnavailable(), encodeArtifactListCursor,
@@ -341,6 +348,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             readOpenedArtifactListPage: async (_options: ArtifactListPageOptionsV1) => artifactUnavailable(),
             listArtifacts: async (_options: Parameters<WorkflowDefinitionArtifactOperations['list']>[0]) => artifactUnavailable(),
             listArtifactRevisions: async (_input: ArtifactActionInputV1<'artifact.revisions.list'>, _signal?: AbortSignal) => artifactUnavailable(),
+            acceptArtifactRevision: async (_input: ArtifactActionInputV1<typeof ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1>, _actor: NonPersonAcceptanceActorV1 | undefined, _signal?: AbortSignal) => artifactUnavailable(),
             trimArtifactRevisions: async (_artifactId: string, _signal?: AbortSignal) => artifactUnavailable(),
             restoreArtifactRevision: async (_input: ArtifactActionInputV1<'artifact.revisions.restore'>, _signal?: AbortSignal, _savedBy?: ArtifactSavedByV1) => artifactUnavailable(),
             readStorageInventory: async (_input: StorageInventoryInputV1,
@@ -382,17 +390,26 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
     const controller = new AbortController();
     const abort = () => controller.abort();
     let admittedCredentials: AuthCredentials | null = null;
+    let renewalBeforeAdmission: HomeCredentialMutationEvent | undefined;
+    // A renewal stored during the read replaces exactly the sign-in that read returned.
+    const currentSignIn = (read: AuthCredentials): AuthCredentials => {
+        const { previousCredentials, credentials } = renewalBeforeAdmission ?? {};
+        return previousCredentials && credentials && areCredentialsEqual(previousCredentials, read) ? credentials : read;
+    };
     let observeRetainedCredential: ((event: HomeCredentialMutationEvent) => void) | undefined;
     let liveWatches = 0;
     const watch = () => {
         // Actions retain their explicit Home/Account, including while focused
         // Sync reauthenticates. Transport availability is not Account retirement.
-        // Before admission any write to this Home aborts. After it, only an Account leaving that is not
-        // the admitted one does: admission itself may report the Home's previous Account leaving.
+        // Before admission any Account leaving this Home aborts; a renewed sign-in of the same Account is the
+        // one to admit. After it, only an Account leaving that is not the admitted one aborts: admission
+        // itself may report the Home's previous Account leaving.
         const unsubscribe = subscribeHomeCredentialChange((event, { accountLeft }) => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, serverId)) return;
-            if (!admittedCredentials || (accountLeft && !retainsHomeAccountCredential(admittedCredentials, event.credentials))) {
+            if (accountLeft && !retainsHomeAccountCredential(admittedCredentials, event.credentials)) {
                 abort();
+            } else if (!admittedCredentials) {
+                renewalBeforeAdmission = event;
             } else if (!accountLeft && !controller.signal.aborted) {
                 observeRetainedCredential?.(event);
             }
@@ -446,7 +463,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             const { AccountStorageCurrentnessUnavailableError } = await import('@/sync/encryption/accountStorageContext');
             throw new AccountStorageCurrentnessUnavailableError(undefined, 'unauthorized', 'action_home_signed_out');
         }
-        const credentials: AuthCredentials = storedCredentials;
+        const credentials: AuthCredentials = currentSignIn(storedCredentials);
         let currentCredentials = credentials;
         admittedCredentials = credentials;
         admitHomeCredential(serverId, credentials);
@@ -675,14 +692,13 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                             options?.onIssued?.();
                         } }, consumeReceipt));
                     }
-                    // Binary and framed uploads return finite acknowledgements. Other scoped mutations can stream their reply.
-                    const contentType = mutation && transport.leaseId && !consumeReceipt
-                        ? new Headers(requestInit?.headers).get('Content-Type') : null;
-                    const upload = contentType === 'application/octet-stream' || contentType === ARTIFACT_UPLOAD_CONTENT_TYPE_V1
-                        || contentType === DISCUSSION_UPLOAD_CONTENT_TYPE_V1;
+                    // A JSON answer is finite: read it while this request still holds its connection, which closes below.
+                    // Streamed answers (`application/x-ndjson`) go to the caller unread.
                     const readAnswer: ((response: Response) => Promise<T | Response>) | undefined = consumeReceipt
-                        ?? (upload
-                            ? async response => response.body === null ? response : bufferReadLifetimeResponse(response)
+                        ?? (mutation && transport.leaseId
+                            ? async response => response.body !== null
+                                && response.headers.get('Content-Type')?.toLowerCase().startsWith('application/json')
+                                ? bufferReadLifetimeResponse(response) : response
                             : undefined);
                     const response = noteHomeAnswer(readAnswer
                         ? await endpointRequest(path, requestInit, options, readAnswer)
@@ -764,18 +780,22 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             readSignal: AbortSignal) => {
             throwIfAborted(readSignal);
             const token = currentCredentials.token;
-            await waitForServerReachable({ ...transport, serverUrl: transport.canonicalServerUrl, token,
+            return await waitForServerReachable({ ...transport, serverUrl: transport.canonicalServerUrl, token,
                 homeCarrier: transport.homeCarrier, ...(serverIdentityId ? { homeIdentityId: serverIdentityId } : {}),
                 signal: readSignal, acceptAuthFailed: true, recheckAfterFailure: true });
         };
+        const withReadReconnect = <T>(operationSignal: AbortSignal | undefined,
+            read: (request: ServerFetch, signal: AbortSignal, waitForReconnect: () => ReturnType<typeof waitForReadReconnect>) => Promise<T>) =>
+            withAccountScopedReadRequest(operationSignal, 'reconnect', (request, readSignal, transport) =>
+                read(request, readSignal, () => waitForReadReconnect(transport, readSignal)));
         const withReconnectableReadRequest = <T>(operationSignal: AbortSignal | undefined,
             read: (request: ServerFetch, signal: AbortSignal) => Promise<T>) =>
-            withAccountScopedReadRequest(operationSignal, 'reconnect', async (scopedRequest, readSignal, transport) => {
+            withReadReconnect(operationSignal, async (scopedRequest, readSignal, waitForReconnect) => {
                 for (;;) {
                     try { return await read(scopedRequest, readSignal); }
                     catch (error) {
                         if (!readServerUnreachableFetchCode(error)) throw error;
-                        await waitForReadReconnect(transport, readSignal);
+                        await waitForReconnect();
                     }
                 }
             });
@@ -894,8 +914,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 }
                 const detail = await reading;
                 if (!detail || !options?.revision) return detail;
-                const { artifact, savedAt } = await selectOpenedArtifactBodyRevision(params, detail.artifact, options.revision);
-                options.captureRevision?.({ latest: detail.artifact, savedAt });
+                const { artifact, ...selected } = await selectOpenedArtifactBodyRevision(params, detail.artifact, options.revision, options.readAcceptance);
+                options.captureRevision?.({ latest: detail.artifact, ...selected });
                 return { ...detail, artifact };
             });
         };
@@ -925,12 +945,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             (await fetchArtifactDetail(artifactId, options))?.artifact ?? null;
         // `basis` is the exact read a caller validated its change against; its
         // versions become the CAS expectation. Without one, the latest row is.
-        const updateArtifact = async (artifactId: string, header: ArtifactHeader, body: string, basis?: DecryptedArtifact, onIssued?: () => void, options?: Readonly<{ savedBy?: ArtifactSavedByV1 | null }>): Promise<DecryptedArtifact | null> => {
+        const updateArtifact = async (artifactId: string, header: ArtifactHeader, body: string, basis?: DecryptedArtifact, onIssued?: () => void, options?: ArtifactUpdateOptions): Promise<DecryptedArtifact | null> => {
             const current = basis ?? await fetchArtifact(artifactId, { fresh: true });
             const artifactOptions = await artifactParams();
             let committed: DecryptedArtifact | null = null;
             await updateArtifactWithHeaderViaApi({
-                ...artifactOptions, artifactId, header, body,
+                ...artifactOptions, artifactId, header, body, retry: options?.retry,
                 ...(options?.savedBy !== undefined ? { savedBy: options.savedBy } : {}),
                 expectedRevision: current?.bodyVersion === undefined ? undefined
                     : { headerVersion: current.headerVersion, bodyVersion: current.bodyVersion },
@@ -1093,7 +1113,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 ...(artifact.storedSizeBytes === undefined ? {} : { storedSizeBytes: artifact.storedSizeBytes }),
                 ...(opened?.isDecrypted && artifact.hasBinaryBody ? { hasBinaryBody: true as const } : {}),
                 ...(artifact.bodyVersion !== undefined ? { bodyVersion: artifact.bodyVersion } : {}),
-                ...(opened?.isDecrypted ? { provenance: opened.provenance } : {}),
+                ...(opened?.isDecrypted ? { provenance: opened.provenance, detailsOpened: opened.detailsOpened } : {}),
                 ...(includeBody && opened?.isDecrypted ? { body: opened.body, bodyVersion: opened.bodyVersion } : {}),
                 headerVersion: artifact.headerVersion, seq: artifact.seq, createdAt: artifact.createdAt, updatedAt: artifact.updatedAt,
                 ...projectArtifactOwnerFacts(artifact), access: artifact.access,
@@ -1122,7 +1142,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 // maker attribution (a Workflow library row's `savedBy`, also on its exact read).
                 // Other inventories retain their existing content-only discovery cost.
                 const openedArtifacts = readable.length === 0 ? [] : await decryptArtifactListItems({ ...await artifactParams(), artifacts: readable,
-                    includeBody: options.includeBody, includeProvenance: options.includeBody === true || options.coarseKind === 'skill'
+                    includeBody: options.includeBody, includeProvenance: options.includeProvenance === true || options.includeBody === true || options.coarseKind === 'skill'
                         || options.kinds?.includes('prompt_bundle.v2') === true
                         || options.kinds?.includes(workflowDefinitionArtifactSharingAdapterV1.kind) === true,
                     // A row without a stored kind can't say which list it belongs to.
@@ -1176,10 +1196,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     ...(page.hasUnclassified === undefined ? {} : { hasUnclassified: page.hasUnclassified }),
                     ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
         };
-        const createArtifactDocument = async ({ creationSource, artifactId, idScope, owner, header, body, savedBy, source, checks, memoryDecisionSource, reviewMetadata, signal: operationSignal }: ArtifactCreateOperation) => {
+        const createArtifactDocument = async ({ creationSource, artifactId, idScope, owner, header, body, savedBy, source, checks, filing, returned, memoryDecisionSource, reviewMetadata, signal: operationSignal }: ArtifactCreateOperation) => {
             assertCurrent();
             const { artifact: created } = await createArtifactWithHeaderResultViaApi({ ...await artifactParams(), creationSource, artifactId, idScope, owner, signal: operationSignal ?? signal,
-                header, body, source, checks, memoryDecisionSource, reviewMetadata, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy,
+                header, body, source, checks, filing, returned, memoryDecisionSource, reviewMetadata, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy,
                 addArtifact: (artifact) => {
                     if (canPublish()) storage.getState().addArtifact(artifact);
                 },
@@ -1188,7 +1208,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             return { artifactId: created.id, artifact: created,
                 revision: { headerVersion: created.headerVersion, bodyVersion: created.bodyVersion } };
         };
-        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, checks, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, crewMutation, onBinaryCommitted, signal: operationSignal }: ArtifactUpdateOperation,
+        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, checks, filing, returned, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, crewMutation, onBinaryCommitted, signal: operationSignal }: ArtifactUpdateOperation,
             admittedArtifact?: DecryptedArtifact) => {
                 // The caller validated its change against an exact read, which published this row. While
                 // the scoped store still holds that revision it is the write's basis; the CAS fences it.
@@ -1207,7 +1227,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const publication: { artifact?: DecryptedArtifact; approvalProfileConnectionsNeedUpdate?: boolean } = {};
                 try {
                     await updateArtifactWithHeaderViaApi({ ...await artifactParams(), artifactId, expectedRevision, signal: operationSignal ?? signal,
-                        header: prepared.header, body, checks, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, basis: current,
+                        header: prepared.header, body, checks, filing, returned, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, basis: current,
                         retry: onBinaryCommitted ? 'none' : undefined,
                         getArtifact: (id) => canPublish() ? storage.getState().artifacts[id] : undefined,
                         updateArtifact: (artifact, acknowledgement) => {
@@ -1257,10 +1277,16 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const c = await new ArtifactEncryption(associatedDataKey).encryptHeader(value as Record<string, unknown>);
                 assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
                 return { t: 'encrypted' as const, c };
-            }, sealArtifactJsonBody: async (body: string, savedBy?: ArtifactSavedByV1) => {
+            }, sealAssociatedBinary: async (bytes: Uint8Array) => {
+                assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
+                const encryption = associatedDataKey ? createBinaryContentEncryption(associatedDataKey) : null;
+                const sealed = await sealBinaryBytes(bytes, storageMode, encryption);
+                assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
+                return sealed;
+            }, sealArtifactJsonBody: async (body: string) => {
                 assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
                 if (storageMode !== 'e2ee' || !associatedDataKey) throw artifactContentUnavailable();
-                const sealed = await new ArtifactEncryption(associatedDataKey).encryptBody(createArtifactBodyEnvelopeV1(body, owner, savedBy));
+                const sealed = await new ArtifactEncryption(associatedDataKey).encryptBody(createArtifactBodyEnvelopeV1(body));
                 assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
                 return sealed;
             }, associatedContentCommitment: (domain: string, components: readonly string[]) => {
@@ -1375,7 +1401,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     readPage: pageOptions => listArtifacts(pageOptions ?? {}), encodeCursor: encodeArtifactListCursor,
                     // Exact-kind selection opens only matching headers. Ordinary structural
                     // lists retain their existing page/body coverage contract.
-                    ...((options.kind || options.kinds || options.headerFilter) && options.includeBody ? { readBodies: async (items: readonly ReturnType<typeof projectArtifactListItem>[]) => {
+                    ...((options.kind || options.kinds || options.headerFilter || options.detailsFilter) && options.includeBody ? { readBodies: async (items: readonly ReturnType<typeof projectArtifactListItem>[]) => {
                         // The Home refuses the body of a row whose key hasn't arrived; one such row must not refuse the others.
                         const openable = items.filter(item => !('availability' in item));
                         if (openable.length < items.length) bodyCoveragePartial = true;
@@ -1450,10 +1476,14 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             assertCurrent();
             return readAiLaunchProfileCollection(rawProfiles, { artifactsById, includeShared: true });
         };
-        const readRawSettingsSnapshot = async () => {
+        const readObservedRawSettingsSnapshot = () => {
             assertCurrent();
             const observed = readObservedAccountSettingsRawSnapshot(scope, { request, credentials: currentCredentials });
-            if (observed) return { raw: observed.raw, version: observed.version };
+            return observed && { raw: observed.raw, version: observed.version };
+        };
+        const readRawSettingsSnapshot = async () => {
+            const observed = readObservedRawSettingsSnapshot();
+            if (observed) return observed;
             const { accountMode, encryption } = await resolveAccountEncryption();
             const baseline = await readAccountSettingsBaseline({ request, credentials: currentCredentials, encryption, accountMode });
             assertCurrent();
@@ -1475,6 +1505,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 assertCurrent();
                 return id;
             },
+            withReadReconnect,
             withReconnectableReadRequest,
             prepareAutomationArmingGrant: (input: ScopedAutomationArmingGrantInput, operationSignal?: AbortSignal) =>
                 withActionAccountRequestSignal({ accountLifetime, invocationSignal: signal }, operationSignal, ownedSignal =>
@@ -1493,6 +1524,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 return (await readLaunchProfileSnapshot(rawProfiles)).entries
                     .flatMap((entry) => entry.kind === 'opaque' ? [] : [entry.profile]);
             },
+            readObservedRawSettingsSnapshot,
             readRawSettingsSnapshot,
             readRawSettings: async () => (await readRawSettingsSnapshot()).raw,
             mutateRawSettings: createAccountSettingsMutation({ scope, credentials, endpointUrl: profile.serverUrl,
@@ -1529,11 +1561,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             fetchArtifact,
             readArtifact,
             /** This Account's own encrypted Ask, exactly as stored, to carry its one content key to another person's Machine. */
-            openArtifactForCarriedAsk: (artifactId: string, operationSignal?: AbortSignal) =>
+            openArtifactForCarriedAsk: (artifactId: string, operationSignal?: AbortSignal, options?: Readonly<{ allowSharedReview?: true }>) =>
                 withArtifactReadSignal(operationSignal, async borrowerSignal => {
                     const params = await artifactParams();
                     if (params.accountMode !== 'e2ee') return null;
-                    const opened = await openArtifactForCarriedAskFromApi({ ...params, artifactId, signal: borrowerSignal });
+                    const opened = await openArtifactForCarriedAskFromApi({ ...params, artifactId, signal: borrowerSignal,
+                        allowSharedReview: options?.allowSharedReview });
                     assertCurrent();
                     return opened;
                 }),
@@ -1651,6 +1684,16 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 }
                 const result = await fetchArtifactBodyRevisionsFromApi({ ...await artifactParams(), artifactId, signal: operationSignal ?? signal, retained, deliverHead });
                 assertCurrent();
+                return result;
+            },
+            acceptArtifactRevision: async (input: ArtifactActionInputV1<typeof ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1>, actor: NonPersonAcceptanceActorV1 | undefined, operationSignal?: AbortSignal) => {
+                assertCurrent();
+                const result = await acceptArtifactRevision(credentials, input, actor, { request, readTransport, serverId, signal: operationSignal ?? signal });
+                assertCurrent();
+                // What this device already lists says it at once; a later read of the list replaces it.
+                const row = canPublish() ? storage.getState().artifacts[input.artifactId] : undefined;
+                if (row?.isDecrypted) storage.getState().updateArtifact({ ...row, acceptedVersions: [{ ...result, bodyVersion: input.bodyVersion },
+                    ...(row.acceptedVersions ?? []).filter(({ bodyVersion }) => bodyVersion !== input.bodyVersion)] });
                 return result;
             },
             trimArtifactRevisions: async (artifactId: string, operationSignal?: AbortSignal) => {

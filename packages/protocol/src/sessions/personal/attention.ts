@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import type { ViewerReadStateV1 } from './readState.js';
-import { isSessionActionConfirmationRequest } from '../metadata/sessionActionConfirmationsV1.js';
+import { isSessionActionConfirmationRequest } from '../metadata/sessionActionConfirmationSourceV1.js';
 import { resolvePersonalFollowOnceAttentionV1, type PersonalFollowOnceOccurrenceV1 } from '../follow/sessionFollowFrontierV1.js';
 
 export function resolvePendingRequestAttentionReasonV1(

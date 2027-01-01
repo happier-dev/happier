@@ -1,3 +1,4 @@
+import appAuthoredBotSessionReport from '../../../../../server/sources/app/automations/morningDigestBotSession.app-authored.fixture.json';
 import { createSavedWorkflowPlacementProjectionFixture } from '../../../../../server/sources/app/automations/automationApiProjection.testFixtures';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
 import 'fake-indexeddb/auto';
@@ -892,6 +893,7 @@ describe('Account Workflow Library and settings', () => {
         const { deriveAutomationOccurrenceKeyV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
         const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationRunCause');
         const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+        const { WorkflowProjectTargetV1Schema } = await import('@happier-dev/protocol/workflows/workflowWorkspaceV1');
         const definitionId = '00000000-0000-4000-8000-000000000176';
         const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
         const inheritedStep = { kind: 'step' as const, id: 'inherited',
@@ -948,10 +950,10 @@ describe('Account Workflow Library and settings', () => {
         await reopened.unmount();
 
         const [saved] = await listWorkflowTriggerSets({ automationId });
-        if (!saved?.project?.machineId || !saved.context?.executionTarget || saved.target?.kind !== 'workflow') {
+        if (!saved?.context?.executionTarget || saved.target?.kind !== 'workflow') {
             throw new Error('Expected the saved trigger set to reference its Workflow and run target');
         }
-        const { machineId, directory, workspaceRefId, sessionPlacement } = saved.project;
+        const { machineId, directory, workspaceRefId, sessionPlacement } = WorkflowProjectTargetV1Schema.parse(saved.project);
         const artifact = await getWorkflowDefinition({ definitionId: saved.target.ref });
         const destinations = [];
         for (const [triggerId, attentionKind] of [[editedId, 'approval'], [siblingId, 'blocked']] as const) {
@@ -3138,6 +3140,180 @@ describe('Account Workflow Library and settings', () => {
         await screen.unmount();
     });
 
+    it('saves and reopens a monthly limit for a report in a Bot Session', async () => {
+        const { FieldSelect } = await import('./TriggerPopover');
+        const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { prepareMorningDigestScheduleV1 } = await import('@happier-dev/protocol/workflows');
+        const sessionId = 'bot-limit-session';
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: false, encryptionMode: 'plain',
+            metadataLayoutVersion: 1, ownerMetadataView: { name: 'Report Bot', path: project.directory, host: 'test',
+                homeDir: '/home/test', machineId: project.machineId, flavor: 'claude' } })]);
+        const report = prepareMorningDigestScheduleV1({ project, leads: [{ serverId: 'srv_bot_limit_fixture', sessionId },
+            { serverId: 'srv_bot_limit_fixture', sessionId: 'bot-limit-second-lead' }],
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 3_600_000,
+                scheduleExpr: null, timezone: null } } });
+        const created = await addWorkflowTrigger({ ...report, lifetimeSession: { sessionId }, executionTarget: { kind: 'session' } });
+        const id = created.set.automationId;
+        const triggerId = created.set.triggers[0]!.id;
+        expect(rows[0]).toMatchObject({ id, scopeSessionId: sessionId, triggers: [{ id: triggerId }] });
+
+        const { SubjectTriggersSection } = await import('./SubjectTriggersSection');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const subject = { kind: 'session' as const, serverId, sessionId };
+        home.answer(serverId, 'POST /v3/automations/query', { select: input => ({ body:
+            input !== null && typeof input === 'object' && 'subject' in input
+                ? AutomationDefinitionListResponseSchema.parse({ automations: [], nextCursor: null, skippedNotSharedCount: 0,
+                    attached: rows.flatMap(row => row.triggers.flatMap(trigger => trigger.kind !== 'schedule' ? [] : [{
+                        automationId: row.id, triggerId: trigger.id, workflowDefinitionId: row.workflowDefinitionId, relation: 'direct',
+                        enabled: row.enabled && trigger.enabled, revision: trigger.revision,
+                        summary: { kind: trigger.kind, schedule: trigger.schedule },
+                        setUpBy: { accountId: 'account-a', displayName: 'Owner' },
+                    }])) })
+                : input !== null && typeof input === 'object' && 'details' in input && input.details === true
+                    ? selectWorkflowAutomationDetailsFixture(rows, input) : selectWorkflowAutomationListFixture(rows, input),
+        }) });
+        const screen = await renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active>
+            <SubjectTriggersSection subject={subject} subjectName="Report Bot" />
+        </PluginSurfaceFocusEligibilityProvider>);
+        const row = `subject-triggers:${id}:${triggerId}`;
+        home.answer(serverId, `GET /v3/automations/${id}/triggers/${triggerId}/spending-usage`, {
+            body: { amount: { units: '7', scale: 0 }, bound: 'at_least' },
+        });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+        const openLimit = async () => {
+            await screen.pressByTestIdAsync(row);
+            await waitForHomeGovernance(() => expect(screen.findByType(TriggerPopover).props.initial?.when.kind).toBe('schedule'));
+            expect(screen.findByType(AccountTriggerEditorPopover).props.open.set).toMatchObject({
+                automationId: id, scopeSessionId: sessionId, health: 'available', target: { kind: 'inline' },
+            });
+            expect(screen.findByTestId('workflows-column-trigger.options')).not.toBeNull();
+            await screen.pressByTestIdAsync('workflows-column-trigger.options');
+        };
+        const field = () => screen.findAllByType(FieldSelect).find(node => node.props.testID === 'workflows-column-trigger-limit');
+        const save = async () => {
+            const count = writes().length;
+            await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+            await waitForHomeGovernance(() => expect(writes()).toHaveLength(count + 1));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-popover-submit')).toBeNull());
+        };
+        const savedDefinition = () => {
+            const recipe = rows[0]?.executionRecipe;
+            if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the saved plain definition');
+            return AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
+        };
+
+        await openLimit();
+        expect(field()?.props.selectedId).toBe('none');
+        const offset = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-120);
+        try {
+            await act(async () => field()!.props.onSelect('money_billed'));
+        } finally {
+            offset.mockRestore();
+        }
+        await screen.pressByTestIdAsync('workflows-column-trigger-limit-more');
+        await save();
+        const definition = savedDefinition();
+        const limit = definition.spendingLimits?.[triggerId];
+        const [capturedLimit] = Object.values(appAuthoredBotSessionReport.spendingLimits);
+        // Compare the captured writer output after substituting this run's generated trigger id.
+        expect(definition).toEqual({ ...appAuthoredBotSessionReport, spendingLimits: { [triggerId]: capturedLimit } });
+        expect(limit).toEqual({ basis: 'money_billed', unit: 'cost_usd', amount: '6', response: 'pause',
+            period: { kind: 'month', timeZoneOffsetMinutes: 120 } });
+
+        await openLimit();
+        expect(field()?.props.selectedId).toBe('money_billed');
+        const { describeMonthlySpendingLimit, describeMonthlySpendingUsed } = await import('@/components/sessions/stayInCharge/spendingLimitTerms');
+        if (!limit) throw new Error('Expected the saved limit');
+        expect(screen.findByTestId('workflows-column-trigger-limit-amount')?.props.children).toBe(describeMonthlySpendingLimit(limit));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-limit-used')?.props.children)
+            .toBe(describeMonthlySpendingUsed(7, 'at_least', limit)));
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-toggle');
+        await waitForHomeGovernance(() => expect(rows[0]?.triggers[0]?.enabled).toBe(false));
+        expect(savedDefinition().spendingLimits?.[triggerId]).toEqual(limit);
+        await screen.unmount();
+    });
+
+    it('sets, changes and removes a monthly limit under Options, and goes on before the month is over', async () => {
+        const { FieldSelect } = await import('./TriggerPopover');
+        const { sync } = await import('@/sync/sync');
+        const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { buildTriggerTarget } = await import('./sessionTriggerForm');
+        const target = buildTriggerTarget({ kind: 'sendPrompt', prompt: 'Write the report',
+            selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } }, 'account');
+        if (target?.kind !== 'inline') throw new Error('Expected an inline prompt');
+        await addWorkflowTrigger({ trigger: { kind: 'schedule', enabled: true,
+            schedule: { kind: 'cron', scheduleExpr: '0 9 1 * *', everyMs: null, timezone: 'UTC' } }, target, project });
+        const id = rows[0]!.id;
+        const savedLimit = () => {
+            const recipe = rows[0]?.executionRecipe;
+            if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected a canonical plain recipe');
+            return Object.values(AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v).spendingLimits ?? {})[0] ?? null;
+        };
+        // Connected, so what the Home paused meanwhile reaches the open list.
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const serverUrl = getActiveServerSnapshot().serverUrl;
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+        if (!credentials) throw new Error('Account credential fixture required');
+        sourceIntakeConnection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-a', credentials, request: home.request });
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`workflows-column:trigger:${id}`)).not.toBeNull());
+        const openLimit = async () => {
+            await screen.pressByTestIdAsync(`workflows-column:trigger:${id}`);
+            await screen.pressByTestIdAsync('workflows-column-trigger.options');
+        };
+        const choose = async (basis: string) => {
+            await act(async () => screen.findAllByType(FieldSelect).find(field => field.props.testID === 'workflows-column-trigger-limit')!.props.onSelect(basis));
+        };
+        const save = async () => {
+            const before = writes().length;
+            await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+            await waitForHomeGovernance(() => expect(writes()).toHaveLength(before + 1));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-popover-submit')).toBeNull());
+        };
+        await openLimit();
+        await choose('money_billed');
+        await screen.pressByTestIdAsync('workflows-column-trigger-limit-more');
+        await save();
+        expect(savedLimit()).toMatchObject({ basis: 'money_billed', unit: 'cost_usd', amount: '6', response: 'pause', period: { kind: 'month' } });
+
+        const saved = rows[0]!;
+        const until = Date.now() + 86_400_000;
+        rows = [{ ...saved, triggers: saved.triggers.map(trigger => trigger.kind === 'schedule'
+            ? { ...trigger, pausedUntil: until, pauseSource: 'spending_limit' as const } : trigger) }];
+        await act(async () => { await sync.refreshAutomations(); });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('stayInCharge.limitMonthlyPaused'));
+        await screen.pressByTestIdAsync(`workflows-column:trigger:${id}`);
+        const resumes: unknown[] = [];
+        home.answer(serverId, `PATCH /v3/automations/${id}/triggers`, { select: input => {
+            resumes.push(input);
+            rows = [{ ...saved, triggers: saved.triggers.map(trigger => ({ ...trigger, updatedAt: until })) }];
+            return { body: rows[0] };
+        } });
+        await screen.pressByTestIdAsync('workflows-column-trigger-limit-pause-resume');
+        await waitForHomeGovernance(() => expect(resumes).toMatchObject([{ pausedUntil: null }]));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('stayInCharge.limitMonthlyPaused'));
+
+        await openLimit();
+        await choose('none');
+        await save();
+        expect(savedLimit()).toBeNull();
+
+        // A limited schedule can still become an Event; the limit is not sent back as an edit.
+        await openLimit();
+        await choose('tokens');
+        await save();
+        expect(savedLimit()).toMatchObject({ basis: 'tokens' });
+        await screen.pressByTestIdAsync(`workflows-column:trigger:${id}`);
+        const event = { kind: 'pluginEvent' as const, enabled: true, eventRef: { pluginId: 'acme.monitor', localId: 'machine-offline' },
+            sourceInstanceId: 'machine:m1', sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'Machine went offline', filter: null,
+            maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef: {
+                machineId: 'observer-machine', pluginId: 'acme.monitor', materializationId: 'monitor-1' } } };
+        await act(async () => { await screen.findByType(TriggerPopover).props.onSubmit({ enabled: true, when: { kind: 'pluginEvent', value: event },
+            then: { kind: 'sendPrompt', prompt: 'Write the report' } }, { trigger: event, target, inputs: {} }); });
+        expect(rows[0]?.triggers).toMatchObject([{ kind: 'pluginEvent' }]);
+        await screen.unmount();
+    });
+
     it.each(['notify', 'machine-alert'])('reopens a saved executable Event and edits its %s notification', async stepId => {
         const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
         const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
@@ -3189,7 +3365,8 @@ describe('Account Workflow Library and settings', () => {
         expect(screen.findByProps({ accessibilityLabel: 'workflows.triggers.then.message', value: 'The machine needs attention' })).toBeTruthy();
     });
 
-    it.each(['ask', 'automatic'] as const)('reopens saved push consent as Automatic and saves %s with its edited branch and retained trigger identity', async choice => {
+    it.each(['ask', 'automatic', 'hosted'] as const)('reopens saved push consent and saves the %s trigger with its retained identity', async choice => {
+        const hosted = choice === 'hosted';
         const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
         const { buildDeploymentPushRequest } = await import('./deploymentPushSetup');
         const { DeploymentPushTriggerFields } = await import('./DeploymentPushTriggerFields');
@@ -3209,16 +3386,34 @@ describe('Account Workflow Library and settings', () => {
         // Persisted HTTP data is a genuine boundary. This is the exact person-proof shape
         // produced by workflowTriggerActions.test.ts's Automatic save contract.
         const savedContext = AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
-        const context = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...savedContext,
-            deploymentTriggers: [{ triggerId, branch: 'main', paths: ['apps/web/**'] }],
-            actionApprovals: [{ triggerId, operation: {
-                parent: { actionId: 'workflow.trigger.add', input: { ...request, actionApproval: 'automatic' } },
-                approvedBy: { accountId: 'account-a' }, steps: [{ actionId: 'deployments.deploy',
-                    input: { serverId, environmentId: 'staging', targetLinkId: 'runtime', whenBusy: 'supersede' },
-                    binding: { kind: 'deployment_sha' } }],
-            } }] });
-        rows = [AutomationDefinitionDetailSchema.parse({ ...saved, executionRecipe: { ...recipe,
-            workflow: { t: 'plain', v: context } } })];
+        const { workspace: _workspace, ...hostedContext } = savedContext;
+        const context = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...(hosted ? hostedContext : savedContext),
+            deploymentTriggers: [{ triggerId, branch: 'main', ...(hosted ? { brokerManaged: true } : { paths: ['apps/web/**'] }) }],
+            ...(hosted ? {} : {
+                actionApprovals: [{ triggerId, operation: {
+                    parent: { actionId: 'workflow.trigger.add', input: { ...request, actionApproval: 'automatic' } },
+                    approvedBy: { accountId: 'account-a' }, steps: [{ actionId: 'deployments.deploy',
+                        input: { serverId, environmentId: 'staging', targetLinkId: 'runtime', whenBusy: 'supersede' },
+                        binding: { kind: 'deployment_sha' } }],
+                } }]
+            }),
+        });
+        const hostedSource = hosted ? createWorkflowAutomationTriggerDetailFixture(saved.id, {
+            triggerId,
+            trigger: { ...push, sourceConfig: { repositoryId: '123' }, observationTransport: {
+                kind: 'durablePush', webhookEndpointId: `wh_ep_${'A'.repeat(22)}`,
+                endpointMaterializationRef: { machineId: project.machineId, pluginId: push.eventRef.pluginId, materializationId: 'github' },
+                webhookRoutingSourceInstanceId: push.sourceInstanceId,
+            } },
+        }, saved.triggers[0]!.revision) : undefined;
+        rows = [AutomationDefinitionDetailSchema.parse({
+            ...saved,
+            ...(hostedSource ? { assignments: [], triggers: [hostedSource] } : {}),
+            executionRecipe: {
+                ...recipe, ...(hosted ? { placement: 'hosted_deploy_on_push' } : {}),
+                workflow: { t: 'plain', v: context },
+            },
+        })];
         const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
         const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
         const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
@@ -3235,16 +3430,24 @@ describe('Account Workflow Library and settings', () => {
         const screen = await renderAccountScreen(<AccountTriggersSection />);
         await waitForHomeGovernance(() => expect(screen.findByTestId(`workflows-column:trigger:${saved.id}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`workflows-column:trigger:${saved.id}`);
-        expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe('automatic');
-        // Nothing asks again before one runs, so the row names where these deploys go.
+        expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe(hosted ? 'ask' : 'automatic');
+        if (hosted) await screen.pressByTestIdAsync('deployment-push-approval:automatic');
         await waitForHomeGovernance(() => expect(screen.getTextContent())
             .toContain('deployApproval.automaticNamedDescription(name=Production)'));
         expect(screen.findByTestId('deployment-push-branch')?.props.value).toBe('main');
-        await act(async () => screen.changeTextByTestId('deployment-push-branch', ' release '));
+        if (!hosted) await act(async () => screen.changeTextByTestId('deployment-push-branch', ' release '));
         if (choice === 'ask') await screen.pressByTestIdAsync('deployment-push-approval:ask');
-        expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe(choice);
+        expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe(hosted ? 'automatic' : choice);
         await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
         await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
+        if (hosted) {
+            expect(writtenContext(writes()[0]!)).toMatchObject({
+                deploymentTriggers: [{ triggerId, branch: 'main', brokerManaged: true }],
+            });
+            expect(writtenContext(writes()[0]!)).not.toHaveProperty('actionAsks');
+            expect(rows[0]?.triggers.map(trigger => trigger.id)).toEqual([triggerId]);
+            return;
+        }
         if (choice === 'ask') expect(writtenContext(writes()[0]!)).not.toHaveProperty('actionApprovals');
         else expect(writtenContext(writes()[0]!)).toMatchObject({ actionApprovals: [{ triggerId, operation: {
             parent: { actionId: 'workflow.trigger.update' }, steps: [{ actionId: 'deployments.deploy',
@@ -3329,6 +3532,7 @@ describe('Account Workflow Library and settings', () => {
             .toContain('workflows.triggers.hosted.viewPrompt'));
         expect(screen.findAllByType(TriggerPopover)).toHaveLength(1);
         expect(screen.findByType(TriggerPopover).props.whenKinds).toEqual(['schedule']);
+        expect(screen.getTextContent()).toContain('Orders per day');
         await act(async () => screen.findByType(TriggerPopover).props.onRequestClose());
         await waitForHomeGovernance(() => expect(screen.findAllByType(TriggerPopover)).toHaveLength(0));
         expect(writes()).toHaveLength(0);
@@ -3392,77 +3596,95 @@ describe('Account Workflow Library and settings', () => {
         expect(onChange).toHaveBeenCalledWith({ artifactId: id, title });
     });
 
-    it.each([['saved SQL', 'desktop'], ['native Analytics', 'desktop'], ['native Analytics', 'phone']] as const)
-    ('requires the installed signer before scheduling a %s View from the %s editor', async (viewKind, entry) => {
-        const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
-        const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
-        const { AutomationSchedulePreviewRequestSchema } = await import('@happier-dev/protocol/automations/automationSchedule');
-        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
-        const { WorkflowsColumnActions } = await import('../column/WorkflowsColumnActions');
-        const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
-        const id = 'view-revenue';
-        const title = 'Revenue by day';
-        const { header, body } = encodeAnalyticsViewArtifact(viewKind === 'saved SQL' ? {
-            title,
-            source: { kind: 'database-query', savedQuery: { ownerAccountId: 'account-a', rowId: 'query-revenue', revision: 1 } },
-            presentation: { kind: 'table' },
-        } : {
-            title,
-            source: { kind: 'product-analytics', query: { operation: 'trend', input: { serverId, environmentId: 'analytics-environment', since: 0, until: 3_600_000, bucketMs: 3_600_000 } } },
-            presentation: { kind: 'chart', measure: 'events' },
-        });
-        await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
-            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kind: deriveArtifactStoredKindV1(header),
-            header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }),
-        }) });
-        home.answer(serverId, 'POST /v3/automations/query', { select: raw => {
-            const preview = AutomationSchedulePreviewRequestSchema.safeParse(raw);
-            return { body: preview.success ? { status: 'ready', nextRunAt: Date.now() } : listRows() };
-        } });
-        const onChangeDraft = vi.fn();
-        if (entry === 'phone') Object.assign(viewport, { width: 390, height: 844 });
-        const screen = await renderAccountScreen(entry === 'desktop' ? <WorkflowsColumnActions canCreate /> :
-            <WorkflowTriggerSection testIDPrefix="workflow-editor" set={null} draft={{ adds: [], updates: {}, removes: [] }}
-                onChangeDraft={onChangeDraft} status="ready" onRetry={() => {}} whereTarget={null} whereSummary={null} inputs={[]} />);
-        const menu = (testID: string) => screen.findAllByType(DropdownMenu).find(node => node.props.testID === testID);
-        const view = () => menu('workflows-column-new-trigger-data-view');
-        const submit = 'workflows-column-new-trigger-popover-submit';
-        const addMenu = menu(entry === 'desktop' ? 'workflows-column:add:menu' : 'workflow-editor-triggers-add-menu');
-        try {
-            expect(addMenu?.props.items).toContainEqual(expect.objectContaining({ id: 'schedule' }));
-            await act(async () => addMenu?.props.onSelect('schedule'));
-            await waitForHomeGovernance(() => expect(menu('workflows-column-new-trigger-runs-on-placement')).toBeDefined());
-            await act(async () => menu('workflows-column-new-trigger-runs-on-placement')?.props.onSelect('cloud'));
-            expect(view()).toBeDefined();
-            expect(menu('workflows-column-new-trigger-popover-then')).toBeUndefined();
-            expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
-            await act(async () => view()?.props.onOpenChange(true));
-            await waitForHomeGovernance(() => expect(view()?.props.items).toMatchObject([{ id: `view:${id}` }]));
-            await act(async () => view()?.props.onSelect(`view:${id}`));
-            const result = () => menu('workflows-column-new-trigger-result');
-            expect(result()?.props.items).toEqual(expect.arrayContaining([
-                expect.objectContaining({ id: 'read' }), expect.objectContaining({ id: 'alert' }),
-                expect.objectContaining({ id: 'digest' }),
-            ]));
-            await act(async () => result()?.props.onSelect('alert'));
-            for (const kind of ['threshold', 'percent_change', 'anomaly']) {
-                expect(screen.findByTestId(`workflows-column-new-trigger-condition:${kind}`)).not.toBeNull();
+    describe('installed Broker signer availability', () => {
+        beforeAll(() => { homeServerIdentityId = 'srv_account_trigger_signer'; });
+        afterAll(() => { homeServerIdentityId = undefined; });
+
+        it.each([['saved SQL', 'desktop'], ['native Analytics', 'desktop'], ['native Analytics', 'phone']] as const)
+        ('requires the installed signer before scheduling a %s View from the %s editor', async (viewKind, entry) => {
+            // The installed release pin binds this Home before the real signer check.
+            // Without it, this fixture tests an unconfigured Broker instead.
+            const config = await import('@/sync/runtime/appConfig');
+            const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+            const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(71));
+            const installedConfig = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ ...config.loadAppConfig(), happierCloudBrokerPin: {
+                v: 1, homeId: homeServerIdentityId!, homeOrigin: getActiveServerSnapshot().serverUrl, brokerId: 'schedule-broker',
+                wrappingKey: { keyId: 'schedule-key', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+                callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+                proofLifetimeMs: 30_000,
+            } });
+            onTestFinished(() => installedConfig.mockRestore());
+            const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
+            const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+            const { AutomationSchedulePreviewRequestSchema } = await import('@happier-dev/protocol/automations/automationSchedule');
+            const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+            const { WorkflowsColumnActions } = await import('../column/WorkflowsColumnActions');
+            const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
+            const id = 'view-revenue';
+            const title = 'Revenue by day';
+            const { header, body } = encodeAnalyticsViewArtifact(viewKind === 'saved SQL' ? {
+                title,
+                source: { kind: 'database-query', savedQuery: { ownerAccountId: 'account-a', rowId: 'query-revenue', revision: 1 } },
+                presentation: { kind: 'table' },
+            } : {
+                title,
+                source: { kind: 'product-analytics', query: { operation: 'trend', input: { serverId, environmentId: 'analytics-environment', since: 0, until: 3_600_000, bucketMs: 3_600_000 } } },
+                presentation: { kind: 'chart', measure: 'events' },
+            });
+            await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kind: deriveArtifactStoredKindV1(header),
+                header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }),
+            }) });
+            home.answer(serverId, 'POST /v3/automations/query', { select: raw => {
+                const preview = AutomationSchedulePreviewRequestSchema.safeParse(raw);
+                return { body: preview.success ? { status: 'ready', nextRunAt: Date.now() } : listRows() };
+            } });
+            const onChangeDraft = vi.fn();
+            if (entry === 'phone') Object.assign(viewport, { width: 390, height: 844 });
+            const screen = await renderAccountScreen(entry === 'desktop' ? <WorkflowsColumnActions canCreate /> :
+                <WorkflowTriggerSection testIDPrefix="workflow-editor" set={null} draft={{ adds: [], updates: {}, removes: [] }}
+                    onChangeDraft={onChangeDraft} status="ready" onRetry={() => {}} whereTarget={null} whereSummary={null} inputs={[]} />);
+            const menu = (testID: string) => screen.findAllByType(DropdownMenu).find(node => node.props.testID === testID);
+            const view = () => menu('workflows-column-new-trigger-data-view');
+            const submit = 'workflows-column-new-trigger-popover-submit';
+            const addMenu = menu(entry === 'desktop' ? 'workflows-column:add:menu' : 'workflow-editor-triggers-add-menu');
+            try {
+                expect(addMenu?.props.items).toContainEqual(expect.objectContaining({ id: 'schedule' }));
+                await act(async () => addMenu?.props.onSelect('schedule'));
+                await waitForHomeGovernance(() => expect(menu('workflows-column-new-trigger-runs-on-placement')).toBeDefined());
+                await act(async () => menu('workflows-column-new-trigger-runs-on-placement')?.props.onSelect('cloud'));
+                expect(view()).toBeDefined();
+                expect(menu('workflows-column-new-trigger-popover-then')).toBeUndefined();
+                expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
+                await act(async () => view()?.props.onOpenChange(true));
+                await waitForHomeGovernance(() => expect(view()?.props.items).toMatchObject([{ id: `view:${id}` }]));
+                await act(async () => view()?.props.onSelect(`view:${id}`));
+                const result = () => menu('workflows-column-new-trigger-result');
+                expect(result()?.props.items).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: 'read' }), expect.objectContaining({ id: 'alert' }),
+                    expect.objectContaining({ id: 'digest' }),
+                ]));
+                await act(async () => result()?.props.onSelect('alert'));
+                for (const kind of ['threshold', 'percent_change', 'anomaly']) {
+                    expect(screen.findByTestId(`workflows-column-new-trigger-condition:${kind}`)).not.toBeNull();
+                }
+                expect(screen.findByTestId('workflows-column-new-trigger-destination')).not.toBeNull();
+                expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
+                await act(async () => result()?.props.onSelect('read'));
+                await screen.pressByTestIdAsync(submit);
+                const scheduleWrites = () => home.requests.filter(request => request.method === 'POST' && automationPath(request) === '/v3/automations');
+                expect(scheduleWrites()).toEqual([]);
+                await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-failure')).toBeTruthy());
+                expect(screen.getTextContent()).toContain('workflows.bi.hostedBrokerSignerUnavailable');
+                expect(screen.findByTestId('hosted-terms-accept')).toBeNull();
+                expect(scheduleWrites()).toEqual([]);
+                expect(onChangeDraft).not.toHaveBeenCalled();
+            } finally {
+                await screen.unmount();
+                Object.assign(viewport, { width: 1440, height: 900 });
             }
-            expect(screen.findByTestId('workflows-column-new-trigger-destination')).not.toBeNull();
-            expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
-            await act(async () => result()?.props.onSelect('read'));
-            await screen.pressByTestIdAsync(submit);
-            const scheduleWrites = () => home.requests.filter(request => request.method === 'POST' && automationPath(request) === '/v3/automations');
-            expect(scheduleWrites()).toEqual([]);
-            await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-failure')).toBeTruthy());
-            expect(screen.getTextContent()).toContain('workflows.bi.hostedBrokerSignerUnavailable');
-            expect(screen.findByTestId('hosted-terms-accept')).toBeNull();
-            expect(scheduleWrites()).toEqual([]);
-            expect(onChangeDraft).not.toHaveBeenCalled();
-        } finally {
-            await screen.unmount();
-            Object.assign(viewport, { width: 1440, height: 900 });
-        }
+        });
     });
 
     it('offers a computer from the Home for any preset schedule on an installed client', async () => {
@@ -3554,7 +3776,7 @@ describe('Account Workflow Library and settings', () => {
             await waitForHomeGovernance(() => expect(getAccountPlanEntry().privateBrokerConfigured).toBe(true));
             if (state === 'disabled') {
                 // The Home sends an Automation's remaining enabled triggers when one is turned off.
-                applyUiActionAutomationUpdateV1({ ...scope, body: { actionIndex: { automationId: 'checks', rows: [] } } });
+                applyUiActionAutomationUpdateV1({ ...scope, body: { t: 'automation-upsert', actionIndex: { automationId: 'checks', rows: [] } } });
                 await screen.unmount();
                 screen = await open();
             }
@@ -4209,8 +4431,10 @@ describe('Account Workflow Library and settings', () => {
         expect(screen.findByTestId('workflows-column-trigger-popover-toggle')).not.toBeNull();
         expect(screen.findByTestId('workflows-column-trigger-popover-delete')).not.toBeNull();
         await screen.pressByTestIdAsync('workflows-column-trigger-popover-open-file');
-        const { readRepositoryWorkflowEditorSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
-        expect(readRepositoryWorkflowEditorSeed(routerPush.mock.lastCall?.[0].params.repositoryEditorSeedId)).toMatchObject({ workflow, project });
+        expect(routerPush.mock.lastCall?.[0]).toEqual({
+            pathname: '/workflows/new',
+            params: { serverId, machineId: project.machineId, rootPath: project.directory, workflow },
+        });
         expect(writes()).toEqual([]);
     });
 
@@ -4340,6 +4564,7 @@ describe('Account Workflow Library and settings', () => {
         const seedId = routerPush.mock.calls[0]?.[0]?.params.triggerWorkflowSeedId;
         const seed = readTriggerWorkflowSeed(seedId);
         expect(seed?.retarget).not.toHaveProperty('triggerId');
+        expect(seed?.retarget.savedTarget).toEqual(set.target);
         if (!seed) throw new Error('expected a reviewed draft seed');
         const definitionId = '11111111-1111-4111-8111-111111111111';
         await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: definitionId,
@@ -4350,7 +4575,7 @@ describe('Account Workflow Library and settings', () => {
                 kind: 'workflow-definition.v1', definition: seed.definition,
             })) }),
         }) });
-        let retarget!: Promise<void>;
+        let retarget!: ReturnType<typeof retargetTriggerToWorkflow>;
         await act(async () => { retarget = retargetTriggerToWorkflow(seed.retarget, '11111111-1111-4111-8111-111111111111'); });
         await act(async () => { await retarget; });
         expect(writes()[0]).toMatchObject({ expectedTemplateVersion: 1,

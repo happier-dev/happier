@@ -116,6 +116,13 @@ describe('apiQualifiedConnectedAccountsV4', () => {
         }
     });
 
+    it('reads the qualified service inventory from a newer Home', async () => {
+        const { listQualifiedConnectedAccountsV4 } = await import('./apiQualifiedConnectedAccountsV4');
+        const request = async () => Response.json({ service, accounts: [], newerHomeField: true });
+        await expect(listQualifiedConnectedAccountsV4(credentials, { service, request, retry: 'none' }))
+            .resolves.toEqual({ service, accounts: [] });
+    });
+
     it('lists the qualified service through its captured Home with cancellation and no Machine read', async () => {
         const api = await import('./apiQualifiedConnectedAccountsV4');
         const controller = new AbortController();

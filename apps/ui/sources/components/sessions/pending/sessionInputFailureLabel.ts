@@ -17,6 +17,8 @@ export type ExecutionRunLaunchFailureCode =
 export const terminalInputFailureLabelKeys = {
     host_retired_before_dispatch: 'session.pendingMessages.deliveryBlockedReasons.hostRetiredBeforeDispatch',
     invalid_prompt_text: 'session.pendingMessages.deliveryBlockedReasons.invalidPromptText',
+    // The Agent can't change its permission mode while the conversation is open.
+    execution_run_permission_intent_unsupported: 'session.pendingMessages.deliveryBlockedReasons.runKeepsPermissionMode',
 } satisfies Record<string, TranslationKeyNoParams>;
 
 export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode | EncryptionPolicyRejectionCode
@@ -37,6 +39,9 @@ export const sessionInputFailureLabelKeys = {
     session_team_credential_binding_rejected: 'session.startFailure.cause.teamCredential',
     // Only a machine's automatic follow-up carries this; a later turn already took its place.
     session_input_recovery_stale: 'session.pendingMessages.discarded.label',
+    // Only a computer handing over a Workflow's result asks this; that result waits for its receiver.
+    session_input_workflow_return_not_accepted: 'session.pendingMessages.admissionRejected.targetUnavailable',
+    session_input_run_handover_not_accepted: 'session.pendingMessages.admissionRejected.targetUnavailable',
     permission_request_not_found: 'workflows.triggers.row.skippedStale',
     attachment_unavailable: 'files.transfers.failureReasons.sourceUnavailable',
     session_attachment_upload_checkpoint_stale: 'attachments.alerts.uploadGoneBody',
@@ -104,9 +109,10 @@ export function getModelImageInputFailureLabelKey(issue: SessionRuntimeIssueV1 |
         : null;
 }
 
-/** Copy shared by the pending row and runtime issue for a proven pre-write terminal refusal. */
+/** Copy shared by the pending row and runtime issue for a message refused before it reached the Agent. */
 export function getTerminalInputFailureLabelKey(code: string | undefined): TranslationKeyNoParams | null {
-    if (code === 'host_retired_before_dispatch' || code === 'invalid_prompt_text') {
+    if (code === 'host_retired_before_dispatch' || code === 'invalid_prompt_text'
+        || code === 'execution_run_permission_intent_unsupported') {
         return terminalInputFailureLabelKeys[code];
     }
     return null;

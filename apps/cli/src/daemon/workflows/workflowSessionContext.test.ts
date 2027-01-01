@@ -4,7 +4,10 @@ import { createProductionWorkflowSessionContextReader } from './workflowSessionC
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/actionSpecs';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { addUsageMeasuredTokens, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
-import { evaluateWorkflowCondition } from './input';
+import { evaluateWorkflowCondition, resolveWorkflowValueReference } from './input';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { readWorkflowStepSessionCreationKey, type WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import type { WorkflowCondition, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 
@@ -13,6 +16,26 @@ const credentials = { token: 'token', encryption: null } as const;
 const tokens = { input: 1, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 3 };
 const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
 let goal: Record<string, unknown>;
+let sessionBirth: ReturnType<typeof buildSessionCreationCorrespondence> | undefined;
+const runId = 'this-run';
+const birthRecordId = 'builder-invocation';
+const serverId = 'home';
+const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+
+function bindSession(bornIn: string) {
+  sessionBirth = buildSessionCreationCorrespondence({
+    identity: { sessionCreationTag: deriveWorkflowSessionCreationTag(serverId, bornIn,
+      readWorkflowStepSessionCreationKey(bornIn, birthRecordId)) },
+    recipe: { agentTarget, organization: { folderId: null, tagIds: [] }, execution: { machineId: 'machine', directory: { kind: 'path', path: '/repo' } } },
+  });
+  // Even a completed step that joined the foreign Session does not prove that the Run started it.
+  return createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId,
+    runSessions: { runId, serverId, readSteps: async () => [{
+      runId, recordId: birthRecordId, blockKind: 'step', lifecycle: 'completed',
+      execution: { kind: 'session_ready', sessionId },
+    }] },
+  });
+}
 
 describe('production workflow session context', () => {
   it('compares a missing Goal revision unequal to a string revision', async () => {
@@ -91,6 +114,7 @@ describe('production workflow session context', () => {
   });
   afterEach(() => { vi.restoreAllMocks(); });
   beforeEach(() => {
+    sessionBirth = undefined;
     vi.spyOn(axios, 'get');
     vi.spyOn(axios, 'post');
     goal = { id: 'goal', kind: 'goal', origin: 'happier', status: 'active', title: 'Ship', updatedAt: 10,
@@ -105,15 +129,48 @@ describe('production workflow session context', () => {
       ], hasMore: false } };
       if (new URL(url).pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 4, turns: [
         { turnId: 'turn-1', initiator: 'workflow', status: 'completed', startedAt: 1, updatedAt: 4,
-          transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 3 } },
+          transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 3, startUserMessageSeq: 1 } },
       ] } };
       return { status: 200, data: { session: { id: sessionId, seq: 0, createdAt: 0, updatedAt: 0, active: true,
         activeAt: 0, metadataVersion: 0, agentStateVersion: 0, agentState: null, dataEncryptionKey: null,
-        encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine', sessionWorkStateV1: {
+        encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine',
+          sessionCreationCorrespondenceV1: sessionBirth, sessionWorkStateV1: {
           v: 1, backendId: 'test', updatedAt: 10, primaryItemId: 'goal', items: [goal],
         } }) } } };
     });
     vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { v: 1, totals: { eventCount: 1, tokens, cost } } });
+  });
+
+  it('keeps the Session context when Home goes away before the turns read', async () => {
+    type State = ReturnType<import('@/api/client/retryHomeOperation').HomeReadConnection['read']>;
+    let state: State = { phase: 'online', lastConnectedAt: 1 };
+    const listeners = new Set<(next: State) => void>();
+    const homeReadConnection = {
+      read: () => state,
+      subscribe(listener: (next: State) => void) {
+        listeners.add(listener);
+        listener(state);
+        return () => { listeners.delete(listener); };
+      },
+    };
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (new URL(String(url)).pathname.endsWith('/turns') && state.phase === 'online' && state.lastConnectedAt === 1) {
+        state = { phase: 'offline' };
+        setImmediate(() => {
+          state = { phase: 'online', lastConnectedAt: 2 };
+          listeners.forEach(listener => listener(state));
+        });
+        throw Object.assign(new Error('Home stopped'), { code: 'ECONNRESET' });
+      }
+      return await get(url, config);
+    });
+    const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId,
+      homeReadConnection, signal: new AbortController().signal });
+    await expect(reader.resolveSessionContext(1)).resolves.toMatchObject({
+      turns: [{ initiator: 'workflow', text: 'old\n\nnew' }],
+    });
+    expect(state).toMatchObject({ phase: 'online', lastConnectedAt: 2 });
   });
 
   it('reads real owner metadata and transcript with persisted initiators and scoped accounted usage', async () => {
@@ -126,6 +183,44 @@ describe('production workflow session context', () => {
     await expect(reader.resolveSessionContextField('goal.tokenBudget')).resolves.toBe(50);
     vi.mocked(axios.post).mockRejectedValueOnce(new Error('usage unavailable'));
     await expect(reader.resolveSessionContextField('goal.tokenBudget')).resolves.toBe(50);
+  });
+
+  it('keeps the first round empty when its optional Session result is absent, even with an origin', async () => {
+    const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
+    const ref = { kind: 'session_context', recentTurns: 1, session: {
+      kind: 'result', producer: { blockId: 'choose', scope: { kind: 'current' } }, path: ['builderSessionId'], optional: true,
+    } } satisfies WorkflowValueReference;
+    await expect(resolveWorkflowValueReference(ref, {
+      inputs: {}, resolveResult: async () => ({}), resolveWorkspace: async () => ({ directory: '/', checkoutRootPath: '/' }), ...reader,
+    })).resolves.toEqual({ turns: [], usage: { kind: 'unavailable' }, truncated: false });
+    expect(axios.get).not.toHaveBeenCalled();
+  });
+
+  it('reads the Session started in this Run through a Session reference and leaves out its opening prompt', async () => {
+    const reader = bindSession(runId);
+    await expect(resolveWorkflowValueReference({
+      kind: 'session_context', recentTurns: 1, session: {
+        kind: 'session', producer: { blockId: 'build', scope: { kind: 'current' } }, field: 'sessionId',
+      },
+    }, {
+      inputs: {}, resolveResult: async () => null, resolveWorkspace: async () => ({ directory: '/', checkoutRootPath: '/' }),
+      resolveProducerSession: async () => sessionId, ...reader,
+    })).resolves.toMatchObject({ turns: [{ initiator: 'workflow', text: 'new' }], truncated: false });
+  });
+
+  it('refuses a Session born in another Run even if this Run subsequently used it', async () => {
+    const reader = bindSession('other-run');
+    await expect(reader.resolveSessionContext(1, sessionId))
+      .rejects.toMatchObject({ code: 'workflow_session_context_session_not_started_by_run' });
+    expect(vi.mocked(axios.get).mock.calls.every(([url]) => !/\/(turns|messages)$/.test(new URL(url).pathname))).toBe(true);
+  });
+
+  it('reports an unreadable explicit Session as unavailable', async () => {
+    const reader = bindSession(runId);
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => new URL(url).pathname.endsWith('/sessions/missing')
+      ? { status: 404, data: {} } : get(url, config));
+    await expect(reader.resolveSessionContext(1, 'missing')).rejects.toMatchObject({ code: 'workflow_session_context_unavailable' });
   });
 
   it('leaves out what was said about an earlier version of the Goal', async () => {

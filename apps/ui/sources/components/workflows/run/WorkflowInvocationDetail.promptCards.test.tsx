@@ -1,3 +1,4 @@
+import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
@@ -40,8 +41,11 @@ vi.mock('react-native-unistyles', async () => {
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key, params) => key === 'usage.board.plans.capacityResets'
-        ? `${key}(${String(params?.time)})` : params?.size === undefined ? key : `${key}(${String(params.size)})` });
+    return createTextModuleMock({ translate: (key, params) => {
+        if (key === 'usage.board.plans.capacityResets') return `${key}(${String(params?.time)})`;
+        if (key === 'usage.board.plans.resetMoment') return String(params?.date ?? params?.time);
+        return params?.size === undefined ? key : `${key}(${String(params.size)})`;
+    } });
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -200,6 +204,13 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         } });
         expect(screen.getTextContent()).toContain(message);
     });
+    it('says beside an answer that the change sent with it was refused, and why', async () => {
+        const screen = await renderDetail({ lifecycle: 'completed', progress: { ...progressWith({}), result: true, reason: { code: 'stale_revision', reviewUpdateRefused: true } } });
+        expect(screen.get('workflow-run-answer-change-refused').props.children).toBe('workflows.run.stepsEdit.answeredWithout workflows.run.stepsEdit.changedMeanwhile');
+        await screen.update(<WorkflowInvocationDetail progress={{ ...progressWith({}), result: true }} lifecycle="completed" recovery={recovery} workspaceSourceLabel={null} continuationText={undefined}
+            onChangeContinuationText={() => {}} replacementText={undefined} onChangeReplacementText={() => {}} testIDPrefix="workflow-run" />);
+        expect(screen.findByTestId('workflow-run-answer-change-refused')).toBeNull();
+    });
     it('shows the investigation catalog refusal on a failed Run without offering a launch', async () => {
         const screen = await renderDetail({ progress: null, lifecycle: 'failed',
             investigationSubject: { kind: 'workflowRun', serverId, runId: 'failed-run' } });
@@ -295,6 +306,21 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(screen.getTextContent().includes('workflows.recovery.usageLimitWait')).toBe(waits);
         expect(screen.findByTestId('workflow-run-runtime-issue-reset') !== null).toBe(resetAtMs !== null);
         if (resetAtMs !== null) expect(screen.getTextContent()).toContain('2030');
+    });
+    it.each([[{}, false], [{ details: { service: 'web' } }, true]] as const)(
+        'opens a refused step’s result only when it holds more than its code (%j)', async (more, shown) => {
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'open', scope: [] }, attempt: '0', logicalInvocationRecordId: 'open',
+            execution: { kind: 'action', actionId: 'deployment.version.start', actionRequestId: 'request-1', localInputId: 'input-1', input: {} },
+            result: { ok: false, error: 'deployment_conflict', ...more }, reason: { code: 'deployment_conflict' } };
+        const screen = await renderDetail({ progress, lifecycle: 'failed', recovery: projectWorkflowInvocationRecovery({
+            run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+            invocation: createWorkflowInvocationIndexFixture({ lifecycle: 'failed' }), progress, machineHomeDirectory: null,
+        }), onRunAgain: vi.fn(), noChoicesNext: 'run_again' });
+        expect(screen.getTextContent()).toContain('workflows.recovery.deploymentVersionsChanged');
+        expect(screen.findByTestId('workflow-run-recovery-run-again')).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-recovery-what-went-wrong') !== null).toBe(shown);
+        expect(screen.findByTestId('workflow-run-invocation-result')).toBeNull();
     });
     it('shows the stored safe storage cause in the interrupted root technical details', async () => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'root',
@@ -432,6 +458,20 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(screen.getTextContent()).toContain('workflows.recovery.answerCameTooLate');
         expect(screen.getTextContent()).not.toContain(recorded);
     });
+    it.each([
+        { outcome: { status: 'kept', fileId: 'report-a0b1c2d3-1234-5123-9123-123456789012', reason: 'report_origin_unavailable' },
+            message: 'sessionWork.cameBack.notKept.notListed' },
+        { outcome: { status: 'discarded', reason: 'report_account_encryption_changed' },
+            message: 'sessionWork.cameBack.notKept.locked' },
+    ] as const)('shows the report disposition reopened from Run progress ($outcome.status)', async ({ outcome, message }) => {
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'report', scope: [] }, attempt: '0', logicalInvocationRecordId: 'report',
+            result: 'The report step finished.', reportOutcome: outcome };
+        const screen = await renderDetail({ progress, lifecycle: 'completed' });
+        const content = screen.getTextContent();
+        expect(content).toContain('The report step finished.');
+        expect(content).toContain(message);
+    });
     it('shows what a Review step used', async () => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: 'review',
@@ -455,6 +495,14 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(screen.getTextContent()).not.toContain('chromiumSidecar');
         expect(screen.findByTestId('workflow-run-invocation-technical')).not.toBeNull();
     });
+    it('keeps the words of a failure on an attempt that was tried again', async () => {
+        const screen = await renderDetail({ lifecycle: 'superseded', progress: {
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'check', scope: [] }, attempt: '0', logicalInvocationRecordId: 'check',
+            reason: { code: 'invalid_output', message: 'Agent output did not match the required result contract (not_json).' },
+        } });
+        expect(screen.getTextContent()).toContain('session.startFailure.cause.invalid_output');
+        expect(screen.getTextContent()).not.toMatch(/contract|not_json/);
+    });
     it('leads with the number a step reports, and says why there is none', async () => {
         const reported = (reading: NonNullable<WorkflowProgressEnvelopeV1['reading']>['reading']) => renderDetail({ lifecycle: 'completed', progress: {
             kind: 'happier.workflow-progress.v1', blockKind: 'action', invocationPath: { blockId: 'measure', scope: [] }, attempt: '0', logicalInvocationRecordId: 'measure',
@@ -477,6 +525,20 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(screen.root.findAllByType(Item).some((item) => item.props.testID === 'workflow-run-invocation-result-copy')).toBe(false);
         const { IconButton } = await import('@/components/ui/buttons/IconButton');
         expect(screen.root.findAllByType(IconButton).some((button) => button.props.testID === 'workflow-run-invocation-result-copy')).toBe(true);
+    });
+
+    it('shows the returned edition in a settled JSON result as report text', async () => {
+        const id = '3031dd55-f18f-50de-a9ba-23c9adc4ffdf';
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'inspect', scope: [] }, attempt: '0', logicalInvocationRecordId: 'reported',
+            result: { [WORKFLOW_FINAL_REPORT_RESULT_V1]: { summary: 'The stock list is ready.' } } };
+        const finalResult = { value: { [WORKFLOW_FINAL_REPORT_RESULT_V1]: `The stock list is ready.\nStock list, version 2 (Artifact ${id})`,
+            continuationRevision: 'b'.repeat(40) } };
+        const screen = await renderDetail({ progress, finalResult, lifecycle: 'completed' });
+        expect(screen.findByTestId('workflow-run-invocation-result-value')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Stock list, version 2');
+        expect(screen.getTextContent()).not.toContain(id);
+        expect(screen.getTextContent()).not.toContain(finalResult.value.continuationRevision);
     });
 
     it('reads a final output\'s fields as rows and keeps its nested records\' ids behind Technical details, one line each (DESIGN-REVIEW-DEPLOY-2 receipt)', async () => {
@@ -596,9 +658,8 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(group.props.accessibilityLabel).toBe('Branch: Which branch should the fix land on?');
 
         await act(async () => { screen.get('ask-user-question.option:0:1').props.onPress(); });
-        await act(async () => { screen.get('ask-user-question.option:0:other').props.onPress(); });
         expect(screen.get('ask-user-question.freeform:0').props.accessibilityLabel)
-            .toBe('Branch: Which branch should the fix land on?');
+            .toContain('Branch: Which branch should the fix land on?');
         await act(async () => { screen.get('ask-user-question.freeform:0').props.onChangeText('release'); });
         await act(async () => { screen.get('ask-user-question.submit').props.onPress(); });
 

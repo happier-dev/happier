@@ -1,4 +1,6 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRpcRequestV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { configuration as cliConfiguration } from '../../../../../../cli/src/configuration';
 import { updateMachineRegistration } from '../../../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
@@ -10,20 +12,31 @@ import { executeApiTokenAction } from '../../../../../../ui/sources/sync/ops/act
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
 import { afterAll, beforeAll, expect, it, beforeEach, vi } from 'vitest';
 import type { Socket } from 'socket.io';
-import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema,
-    QualifiedConnectedAccountRefSchema, encodeQualifiedConnectedAccountV4StructuredQueryValue,
-    SessionPendingEnqueueByMachineResponseV1Schema, encodePlainMachineStoredContent, signExternalActionMachineRpcRequestV1, signMachineInstallationProof } from '@happier-dev/protocol';
+import {
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
+  SessionPendingEnqueueByMachineRequestV1Schema,
+  QualifiedConnectedAccountRefSchema,
+  encodeQualifiedConnectedAccountV4StructuredQueryValue,
+  SessionPendingEnqueueByMachineResponseV1Schema,
+  encodePlainMachineStoredContent,
+} from '@happier-dev/protocol';
 import { AutomationActionTriggerSchema, projectAutomationActionTriggerStructuralV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { deriveRestrictedSessionContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
-import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import {
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isApprovalDecisionReviewerBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -73,6 +86,8 @@ import { registerSessionMessageRoutes } from '../session/registerSessionMessageR
 import { registerSessionSecretGrantRoutes } from '../session/registerSessionSecretGrantRoutes';
 import { connectRoutes } from '../connect/connectRoutes';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
+import { readCurrentAttachedRunMachineAdmissionInTx } from '@/app/api/socket/sessionScopedBinding';
+import { ensureSessionMachineAccessKeyBinding } from '../../../../../../cli/src/api/session/ensureSessionMachineAccessKeyBinding';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
 
@@ -94,12 +109,12 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const guest = options.starter === 'owner' ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
     let keys = options.installation
-        ? nacl.sign.keyPair.fromSecretKey(decodeBase64(options.installation.privateKey, 'base64url'))
-        : nacl.sign.keyPair();
+        ? installationKeyPairFixture(decodeBase64(options.installation.privateKey, 'base64url').slice(0, 32))
+        : installationKeyPairFixture();
     let installationId = options.installation?.installationId ?? randomUUID();
     const machineId = randomUUID();
     await db.machine.create({ data: { id: machineId, accountId: owner.id, accessClass, active: true, lastActiveAt: new Date(),
-        installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+        installationId, installationMlDsa65PublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -223,9 +238,9 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
                 event: SOCKET_RPC_EVENTS.CALL, privateKey: keys.secretKey }) }, request);
     };
     const replaceInstallation = async () => {
-        keys = nacl.sign.keyPair();
+        keys = installationKeyPairFixture();
         installationId = randomUUID();
-        await db.machine.update({ where: { id: machineId }, data: { installationId, installationPublicKey: keys.publicKey,
+        await db.machine.update({ where: { id: machineId }, data: { installationId, installationMlDsa65PublicKey: keys.publicKey,
             installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
     };
     return { app, hand, spend, owner, guest, machineId, received, createKey, start, startViaApp, installed, sign, machineBearer, readGrants, bear,
@@ -537,7 +552,7 @@ it.each(['account', 'terminal'] as const)("starts an Agent's Session on a Full c
         // The Agent runs on the person's own computer, and Home checks which computers it may reach from there.
         const signIn = await db.accountSignIn.findFirstOrThrow({ where: { accountId: j.guest.id } });
         await db.machine.create({ data: { id: randomUUID(), accountId: j.guest.id, active: true, lastActiveAt: new Date(), signInId: signIn.id,
-            installationId: randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             metadata: encodePlainMachineStoredContent({ host: 'own', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/own', happyHomeDir: '/home/own/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const envelope = { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId: j.machineId }, input: {
@@ -557,6 +572,37 @@ it.each(['account', 'terminal'] as const)("starts an Agent's Session on a Full c
         expect(born.statusCode, born.body).toBe(200);
         expect(await db.session.findUniqueOrThrow({ where: { id: born.json().session.id }, select: { accountId: true } })).toEqual({ accountId: j.guest.id });
     } finally { await j.app.close(); }
+});
+
+it('keeps project picking available after an ordinary Full requester-custody birth', async () => {
+    const j = await createGuestJourney('full');
+    const origin = 'http://home.test';
+    const restoreHttp = installAxiosFastifyAdapter({ app: j.app, origin, restoreSignedRequests: true });
+    try {
+        const bearer = await auth.createToken(j.guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const installationId = (await db.machine.findUniqueOrThrow({ where: { id: j.machineId }, select: { installationId: true } })).installationId;
+        const born = await j.app.inject({ method: 'POST', url: '/v1/sessions', headers: {
+            ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}`,
+            [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId: j.machineId, installationId }),
+        }, payload: { tag: randomUUID(), metadataLayoutVersion: 1, sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
+            ownerMetadata: { t: 'plain', v: { v: 1 } }, dataEncryptionKey: null, encryptionMode: 'plain' } });
+        expect(born.statusCode, born.body).toBe(200);
+        const sessionId = born.json().session.id as string;
+        await ensureSessionMachineAccessKeyBinding({ serverUrl: origin, token: bearer, sessionId, machineId: j.machineId, sessionCreatedByCaller: true });
+        expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { runtimeMachineTarget: true } })).toEqual({ runtimeMachineTarget: null });
+        expect(await readCurrentAttachedRunMachineAdmissionInTx({ tx: db, accountId: j.guest.id, machineId: j.machineId, sessionId,
+            currentAccessOnly: true })).toMatchObject({ machineId: j.machineId, custodianAccountId: j.owner.id });
+        const selected = await j.app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/machine-secret-grants/lent?project=1`,
+            headers: { authorization: `Bearer ${bearer}` } });
+        expect(selected.statusCode, selected.body).toBe(200);
+        expect(selected.json()).toMatchObject({ lent: null, projectSelection: {
+            machineId: j.machineId, custodianAccountId: j.owner.id, hasProject: false, workspaceRef: null,
+        } });
+        const reopened = await j.app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/machine-secret-grants/lent?project=1`,
+            headers: { authorization: `Bearer ${bearer}` } });
+        expect(reopened.statusCode, reopened.body).toBe(200);
+        expect(reopened.json()).toEqual(selected.json());
+    } finally { restoreHttp(); await j.app.close(); }
 });
 
 it('moves the guest’s plain Session to a Full computer using its signed placement and no data key', async () => {

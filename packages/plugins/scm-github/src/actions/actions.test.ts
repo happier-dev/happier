@@ -203,6 +203,23 @@ describe('GitHub Actions through generated activation', () => {
     });
   });
 
+  it('follows a queued run every 3 s until it starts and settles', async () => {
+    await withGithubRunLease([
+      { status: 200, headers: { etag: 'W/"queued"' }, body: { ...nativeRun, status: 'queued', conclusion: null } },
+      { status: 304 },
+      { status: 200, headers: { etag: 'W/"completed"' }, body: nativeRun },
+    ], async (lease, requests) => {
+      await lease.refresh();
+      expect(lease.getValue()?.state.phase).toBe('queued');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(requests).toHaveLength(2);
+      expect(lease.getValue()?.state.phase).toBe('queued');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(requests).toHaveLength(3);
+      expect(lease.getValue()?.state.phase).toBe('completed');
+    });
+  });
+
   it('stops reading a still-running GitHub run when the lease is hidden', async () => {
     await withGithubRunLease([
       { status: 200, headers: { etag: 'W/"running"' }, body: { ...nativeRun, status: 'in_progress', conclusion: null } },

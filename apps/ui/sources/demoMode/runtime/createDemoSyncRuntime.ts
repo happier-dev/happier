@@ -132,6 +132,7 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
         acquireUserRequestLease: subscribeStatic,
         encryptSecretValue: nothing,
         decryptSecretValue: nothing,
+        captureSettingsSecretOpener: () => nothing,
         onSessionOpenRequested: noop,
         onSessionVisible: noop,
         ensureSessionVisibleForMessageRoute: async (id, options) => {
@@ -147,7 +148,7 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
         readPluginAccountDeclarationBodies: async () => [],
         invalidateSessionListSnapshot: noop,
         retireSessionListSnapshot: () => 'idle' as const,
-        schedulePendingOutboxOperationRetry: noop,
+        schedulePendingOutboxOperationRetry: () => undefined,
         isSessionTargetRemoteToActiveServer: () => false,
         applySessionMetadataLocally: (sessionId, project) => {
             const session = storage.getState().sessions[sessionId];
@@ -182,6 +183,8 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
             state.applySettingsLocal(change(state.settings, state.settings));
             return true;
         },
+        // The demo's settings are there from the start, so a New Session has nothing to wait for.
+        waitForOpeningAccountSettings: () => undefined,
         prefetchInitialChangesCursor: subscribeStatic,
         onEmbedScopeCommitted: noop,
         reconfigureAuthoringMemoryForAccountMode: noop,

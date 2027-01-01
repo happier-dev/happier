@@ -1,4 +1,4 @@
-import { deploymentHealthServiceCauseV1, projectDeploymentHealthFactsV1, selectDeploymentRuntimeTargetLinkV1, type DeploymentReadTransportV1,
+import { DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1, deploymentHealthServiceCauseV1, projectDeploymentHealthFactsV1, selectDeploymentRuntimeTargetLinkV1, type DeploymentReadTransportV1,
     type DeploymentEnvironmentHealthFeedV1, type DeploymentEnvironmentHealthMemberV1, type DeploymentHealthObservationV1,
     type DeploymentHealthServicesObservationV1, type DeploymentSavedCheckObservationV1,
     type DeploymentReadScopeV1, type DeploymentReadOptionsV1, type DeploymentReadResultV1 } from '@happier-dev/deployments';
@@ -399,7 +399,9 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             const status = failure ? 'unavailable' : value?.kind === 'snapshot' ? 'ready' : 'loading';
             const current = status === 'ready' && currentSnapshot;
             const services = matchingRows.map(({ row, composeService }) => {
-                const health = row.health;
+                // Without a container nothing reports health, but the same answer counts how many run. None running is down, not unknown.
+                const health = row.health && row.health.status !== 'down' && row.state === 'unhealthy' && row.runningCopies === 0
+                    ? { ...row.health, status: 'down' as const, reason: DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 } : row.health;
                 const cause = current && health
                     ? deploymentHealthServiceCauseV1(member.machineId, { ...health, serviceId: row.serviceId, name: row.name })
                     : undefined;
@@ -415,7 +417,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
                     source: { kind: 'native' }, observedAtMs: services.reduce(
                         (latest, service) => Math.max(latest, service.observedAt ?? 0), 0),
                     services: services.map(service => ({ serviceId: service.serviceId, ...(service.name ? { name: service.name } : {}),
-                        ...(service.observedAt === null ? {} : { observation: { status: service.state, observedAtMs: service.observedAt,
+                        ...(service.observedAt === null && !service.cause ? {} : { observation: { status: service.state, observedAtMs: service.observedAt ?? 0,
                             ...(service.reason === null ? {} : { reason: service.reason }),
                             ...(service.expectedDown ? { expectedDown: service.expectedDown } : {}),
                         } }),

@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { setModelFavoriteV1 } from './modelFavoritesV1.js';
+import { setModelFavoriteV1, StoredFavoriteModelSelectionV1Schema } from './modelFavoritesV1.js';
 
 describe('Account favorite model effort', () => {
+    it('omits a flat released Gemini Automatic favorite but preserves a literal Auto on another Agent', () => {
+        const legacy = { modelId: 'auto', addedAtMs: 42, modelLabel: 'Auto' };
+        expect(StoredFavoriteModelSelectionV1Schema.safeParse({ ...legacy, backendTargetKey: 'agent:gemini' }).success)
+            .toBe(false);
+        expect(StoredFavoriteModelSelectionV1Schema.parse({ ...legacy, backendTargetKey: 'agent:cursor' }).selection.ref)
+            .toMatchObject({ providerConnectionId: null, modelId: 'auto' });
+    });
     it('keeps a connected-account favorite distinct from its native tuple', () => {
         const ref = { agentTargetKey: 'agent:happier.agent.muse/muse', modelId: 'meta/muse-spark-1.3-contributor' };
         const native = { selection: { v: 1, updatedAt: 5, ref: { ...ref, providerConnectionId: null } } };

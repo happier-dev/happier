@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
   DEFAULT_SESSION_CAPABILITIES,
   FeaturesResponseSchema,
@@ -19,8 +20,8 @@ import { createRestrictedMachineRpcClient } from './createRestrictedMachineRpcCl
 
 describe('restricted Runner Machine RPC client', () => {
   it('registers only the declared exact-Machine handlers and retains them across reconnect', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(4));
-    const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(4));
+    const installationPublicKey = encodeBase64(installation.ed25519PublicKey, 'base64url');
     const installationPrivateKey = encodeBase64(installation.secretKey, 'base64url');
     const principal = VerifiedEphemeralSessionRunnerPrincipalSchema.parse({
       kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'account-1',
@@ -182,8 +183,8 @@ describe('restricted Runner Machine RPC client', () => {
   });
 
   it('consumes the shared exact-Machine tunnel relay owner without constructing the broad daemon client', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
-    const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(5));
+    const installationPublicKey = encodeBase64(installation.ed25519PublicKey, 'base64url');
     const installationPrivateKey = encodeBase64(installation.secretKey, 'base64url');
     const principal = VerifiedEphemeralSessionRunnerPrincipalSchema.parse({
       kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'account-1',
@@ -273,8 +274,8 @@ describe('restricted Runner Machine RPC client', () => {
   });
 
   it('keeps exact-Machine RPC available when optional tunnel feature discovery fails', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6));
-    const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(6));
+    const installationPublicKey = encodeBase64(installation.ed25519PublicKey, 'base64url');
     const installationPrivateKey = encodeBase64(installation.secretKey, 'base64url');
     const principal = VerifiedEphemeralSessionRunnerPrincipalSchema.parse({
       kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'account-1',
@@ -332,8 +333,8 @@ describe('restricted Runner Machine RPC client', () => {
   });
 
   it('fails the initial connection when the Home rejects the authenticated capability projection', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
-    const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
+    const installationPublicKey = encodeBase64(installation.ed25519PublicKey, 'base64url');
     const installationPrivateKey = encodeBase64(installation.secretKey, 'base64url');
     const principal = VerifiedEphemeralSessionRunnerPrincipalSchema.parse({
       kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'account-1',
@@ -383,8 +384,8 @@ describe('restricted Runner Machine RPC client', () => {
   });
 
   it('keeps rejected capability generations unacknowledged and retries the latest projection on existing lifecycle triggers', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
-    const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(9));
+    const installationPublicKey = encodeBase64(installation.ed25519PublicKey, 'base64url');
     const installationPrivateKey = encodeBase64(installation.secretKey, 'base64url');
     const principal = VerifiedEphemeralSessionRunnerPrincipalSchema.parse({
       kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'account-1',
@@ -481,8 +482,8 @@ describe('restricted Runner Machine RPC client', () => {
   });
 
   it('reports terminal Machine authentication loss to the owning Session lifecycle', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
-    const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(8));
+    const installationPublicKey = encodeBase64(installation.ed25519PublicKey, 'base64url');
     const installationPrivateKey = encodeBase64(installation.secretKey, 'base64url');
     const principal = VerifiedEphemeralSessionRunnerPrincipalSchema.parse({
       kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'account-1',
@@ -543,8 +544,8 @@ describe('restricted Runner Machine RPC client', () => {
   });
 
   it('cancels a pending initial Machine connection and stops its existing supervisor', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
-    const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(11));
+    const installationPublicKey = encodeBase64(installation.ed25519PublicKey, 'base64url');
     const installationPrivateKey = encodeBase64(installation.secretKey, 'base64url');
     const principal = VerifiedEphemeralSessionRunnerPrincipalSchema.parse({
       kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'account-1',

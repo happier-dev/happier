@@ -278,12 +278,32 @@ function connectedResult(tokens: Pick<ClaudeTokens, 'providerAccountId' | 'provi
   };
 }
 
+async function readProfileForTokenExchange(
+  context: Pick<PluginConnectedAccountAuthenticationContext, 'services' | 'signal'>,
+  accessToken: string,
+  expectedProviderAccountId: string | null,
+  signal: AbortSignal,
+) {
+  try {
+    return await createRuntimeHttpClient(context).readProfileContext({
+      accessToken, expectedProviderAccountId, now: Date.now(), signal,
+    });
+  } catch {
+    signal.throwIfAborted();
+    context.services.logger?.warn('Claude credential context could not be attested.', { code: 'claude_subscription_profile_unavailable' });
+    return null;
+  }
+}
+
 async function exchangeTokens(
   params: Readonly<{
     body: Readonly<Record<string, string>>;
+    currentAccessToken?: string;
     fallbackRefreshToken?: string;
     fallbackProviderAccountId?: string;
     fallbackProviderEmail?: string;
+    fallbackOrganizationUuid?: string;
+    fallbackPlanMetadata?: Pick<ClaudeOauthCredentialMetadata, 'subscriptionType' | 'rateLimitTier'>;
     fallbackScopes?: readonly string[];
   }>,
   context: Pick<PluginConnectedAccountAuthenticationContext, 'services' | 'signal'>,
@@ -295,6 +315,10 @@ async function exchangeTokens(
   | Readonly<{ status: 'outcomeUnknown'; diagnostic: ReturnType<typeof diagnostic> }>
 > {
   const signal = options?.signal ?? context.signal;
+  // Read context while the current access token still works. Refresh can retire it on success.
+  const currentProfile = params.currentAccessToken && params.fallbackProviderAccountId
+    ? await readProfileForTokenExchange(context, params.currentAccessToken, params.fallbackProviderAccountId, signal)
+    : null;
   let response: Awaited<ReturnType<typeof context.services.http.request>>;
   try {
     response = await context.services.http.request({
@@ -365,24 +389,31 @@ async function exchangeTokens(
   let metadata = normalizeClaudeOauthProfileEntitlement(body)?.claudeAiOauth ?? {};
   let attestedProviderAccountId = providerAccountId;
   let attestedProviderEmail = providerEmail;
-  if (!metadata.organizationUuid || !providerAccountId) {
-    try {
-      const profile = await createRuntimeHttpClient(context).readProfileContext({
-        accessToken, expectedProviderAccountId: providerAccountId || null, now: Date.now(), signal,
-      });
-      if (profile.status === 'identityMismatch') return {
-        status: 'rejected', diagnostic: diagnostic('claude_subscription_profile_identity_mismatch',
-          'Claude profile did not match the credential account.'),
-      };
-      if (profile.status === 'accepted') {
-        metadata = { ...metadata, ...profile.metadata };
-        attestedProviderAccountId = profile.providerAccountId || providerAccountId;
-        attestedProviderEmail = profile.providerEmail || providerEmail;
-      }
-    } catch (error) {
-      signal.throwIfAborted();
-      context.services.logger?.warn('Claude credential context could not be attested.', { code: 'claude_subscription_profile_unavailable' });
-    }
+  const responseOrganization = metadata.organizationUuid;
+  const acceptedCurrentProfile = currentProfile?.status === 'accepted' ? currentProfile : null;
+  const currentOrganization = acceptedCurrentProfile?.metadata.organizationUuid ?? params.fallbackOrganizationUuid;
+  const useCurrentProfile = acceptedCurrentProfile
+    && (!responseOrganization || !currentOrganization || responseOrganization === currentOrganization);
+  const renewing = params.body.grant_type === 'refresh_token';
+  const needsProfile = renewing
+    ? currentProfile?.status === 'identityMismatch' || acceptedCurrentProfile || !responseProviderAccountId || !responseOrganization
+    : !responseOrganization || !providerAccountId;
+  const profile = useCurrentProfile ? acceptedCurrentProfile
+    : needsProfile ? await readProfileForTokenExchange(context, accessToken, providerAccountId || null, signal)
+    : null;
+  if (profile?.status === 'identityMismatch' || (renewing && responseOrganization && profile?.status === 'accepted'
+    && profile.metadata.organizationUuid && profile.metadata.organizationUuid !== responseOrganization)) return {
+    status: 'rejected', diagnostic: diagnostic('claude_subscription_profile_identity_mismatch',
+      'Claude profile did not match the credential account or organization.'),
+  };
+  if (profile?.status === 'accepted') {
+    metadata = useCurrentProfile ? { ...profile.metadata, ...metadata } : { ...metadata, ...profile.metadata };
+    attestedProviderAccountId = profile.providerAccountId || providerAccountId;
+    attestedProviderEmail = profile.providerEmail || providerEmail;
+  }
+  if (attestedProviderAccountId && attestedProviderAccountId === params.fallbackProviderAccountId
+    && (!metadata.organizationUuid || metadata.organizationUuid === params.fallbackOrganizationUuid)) {
+    metadata = { ...params.fallbackPlanMetadata, ...metadata };
   }
   return {
     status: 'success',
@@ -658,10 +689,14 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
     if (!usesClaudeOAuthCredentials(authenticationModeId)) {
       return readHealth(authenticationModeId, context.credentials, options);
     }
-    const [refreshToken, fallbackProviderAccountId, fallbackProviderEmail, fallbackScopes] = await Promise.all([
+    const [refreshToken, currentAccessToken, fallbackProviderAccountId, fallbackProviderEmail,
+      fallbackOrganizationUuid, fallbackPlanMetadata, fallbackScopes] = await Promise.all([
       readCredential(context.credentials, REFRESH_TOKEN_KEY, options),
+      readCredential(context.credentials, ACCESS_TOKEN_KEY, options),
       readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
       readCredential(context.credentials, PROVIDER_EMAIL_KEY, options),
+      readCredential(context.credentials, ORGANIZATION_UUID_KEY, options),
+      readPlanMetadata(context.credentials, options),
       readScopes(context.credentials, options),
     ]);
     if (!refreshToken) {
@@ -679,9 +714,12 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
         refresh_token: refreshToken,
         client_id: CLAUDE_SUBSCRIPTION_OAUTH_PROFILE.clientId,
       },
+      currentAccessToken,
       fallbackRefreshToken: refreshToken,
       fallbackProviderAccountId,
       fallbackProviderEmail,
+      fallbackOrganizationUuid,
+      fallbackPlanMetadata,
       fallbackScopes,
     }, context, options);
     if (exchanged.status === 'rejected') {

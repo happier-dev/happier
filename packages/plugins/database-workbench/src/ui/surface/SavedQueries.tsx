@@ -8,8 +8,11 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import {
   Action,
   Button,
+  ContentInset,
   Field,
+  FlowSheet,
   HAPPIER_PAGE_METRICS,
+  LoadingState,
   ModalCardFooterActions,
   ModalHeader,
   Popover,
@@ -52,12 +55,12 @@ import {
   canAttestSavedQuery,
   isOwnSavedQuery,
   listedSavedQueryRevisions,
-  retainBigQueryParameters,
   savedQueryRowKey,
   listSavedQueries,
   listSavedQueryTeams,
   normalizeSavedQuerySql,
   readSavedQuery,
+  revisionsOfSavedQuery,
   savedQueryRef,
   type SavedQuery,
   type SavedQueryBadge,
@@ -245,7 +248,7 @@ export function SaveQueryFlow(
   props: Readonly<{
     targetKey: string;
     savedQuery: ReturnType<typeof useDatabaseSavedQuery>;
-    onSaved(query: SavedQuery, sql: string, retryTeam?: SavedQueryTeam): void;
+    onSaved(query: SavedQuery, sql: string, from: object, retryTeam?: SavedQueryTeam): void;
     onClose(): void;
   }>,
 ) {
@@ -254,14 +257,11 @@ export function SaveQueryFlow(
   const descriptor = instance.target(props.targetKey);
   const { saved, badge } = props.savedQuery;
   const console = instance.console(props.targetKey);
+  const held = console.held();
   const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
   const savedSql = own ? saved?.sql : undefined;
-  const savedDefinitions = React.useMemo(() => {
-    if (!saved || savedSql === undefined) return undefined;
-    const slots = readConsoleStatementLayout(savedSql, descriptor.engine)[0]?.parameterSlots;
-    return new Map(slots?.map((slot, position) => [savedQueryParameterKey(slot, descriptor.engine), saved.parameters[position]]));
-  }, [saved, savedSql, descriptor.engine]);
+  const savedDefinitions = console.savedParameterDefinitions();
   const [label, setLabel] = React.useState(saved?.label ?? '');
   const [editedDefaults, setEditedDefaults] = React.useState<ConsoleParameterInputs>();
   const [editedNames, setEditedNames] = React.useState<Readonly<Record<number, string>>>({});
@@ -294,23 +294,21 @@ export function SaveQueryFlow(
     shownNames[index] = editedNames[index] ?? (savedName === defaultName ? '' : savedName);
     const retained = previous?.defaultValue;
     const retainedInput = retained && parameterInput(retained);
-    const input = editedDefaults?.[index]
-      ?? (override && (override.type === 'null' || override.text !== '') ? override : retainedInput ?? slot.defaultInput);
+    const edited = editedDefaults?.[index];
+    const input = edited ?? override ?? retainedInput ?? slot.defaultInput;
     shownDefaults[index] = input;
     const hasValue = input.type === 'null' || input.text !== '';
-    const value = hasValue ? readConsoleParameter(input)
-      : retainedInput?.type === input.type && retainedInput.text === '' ? retained : undefined;
+    const isRetainedEmptyText = retainedInput?.type === input.type && retainedInput.text === '';
+    // Changing one default hands all shown ones back; a value still as the Console holds it counts as unedited.
+    const value = hasValue || (override && input === override) ? readConsoleParameter(input)
+      : isRetainedEmptyText ? retained : undefined;
     invalidDefault ||= hasValue && value === undefined;
     return {
       name: editedNames[index] === undefined ? savedName : editedNames[index].trim() || defaultName,
       ...(value ? { defaultValue: value } : {}),
     };
   });
-  // BigQuery has no editable Console slots. Keep applicable definitions supplied by the saved revision.
-  const parameters = slots.length === 0 && saved && savedSql !== undefined
-    ? descriptor.engine === 'bigquery' ? retainBigQueryParameters(savedSql, statement, saved.parameters)
-      : statement === savedSql ? saved.parameters : slotParameters
-    : slotParameters;
+  const parameters = slots.length === 0 && saved && statement === savedSql ? saved.parameters : slotParameters;
   const team = Array.isArray(teams)
     ? teams.find((candidate) => candidate.id === audience)
     : undefined;
@@ -428,7 +426,7 @@ export function SaveQueryFlow(
               }
               if (settled.kind !== 'query') return;
               // The save shares it too. Only when that part failed is the share offered again.
-              props.onSaved(settled.query, statement, settled.shareApplied === false ? team : undefined);
+              props.onSaved(settled.query, statement, held, settled.shareApplied === false ? team : undefined);
             },
           }}
         />
@@ -553,7 +551,7 @@ export function ShareSavedQuery(
 export type SavedQueryMenu = Readonly<{
   /** For the page header's actions: "More" on a wide page, the actions themselves under a phone header's "…". */
   header: React.ReactElement | null;
-  /** For the page body on a phone: the Data View form a header row opens, and Action failures. */
+  /** For the stable page body: the Data View form and, on a phone, header Action failures. */
   body: React.ReactElement | null;
 }>;
 
@@ -570,6 +568,7 @@ export function useSavedQueryMenu(
   const { saved, badge, adoptSaved } = props.savedQuery;
   const [open, setOpen] = React.useState(false);
   const [creatingView, setCreatingView] = React.useState(false);
+  const [choosingRevision, setChoosingRevision] = React.useState(false);
   const [execution, setExecution] = React.useState<PluginActionExecution>({
     status: 'idle',
   });
@@ -579,7 +578,12 @@ export function useSavedQueryMenu(
     ? savedQueryRef(saved)
     : null, [open, folded, saved, exact]);
   const own = saved ? isOwnSavedQuery(saved) : false;
+  const { listRevision } = useDatabaseSavedQueryRecord(props.targetKey);
+  const list = useSavedQueryList(undefined, saved !== null && choosingRevision, listRevision, saved?.connectionRef);
+  const closeRevisions = React.useCallback(() => setChoosingRevision(false), []);
+  const { open: openRevision, failure: revisionFailure, clearFailure: clearRevisionFailure } = useOpenSavedQuery(props.targetKey, closeRevisions);
   if (!saved) return NO_SAVED_QUERY_MENU;
+  const held = instance.console(props.targetKey).held();
   const settleChange = (value: PluginUiActionControlExecution, onDone?: () => void) => {
     const settled = projectPluginActionControlExecutionV1(value, t);
     if (isPluginActionConfirmationDeclined(settled)) return;
@@ -598,22 +602,25 @@ export function useSavedQueryMenu(
       return;
     }
     if (settled.kind !== 'query' || saved.sql === undefined) return;
-    adoptSaved(settled.query, saved.sql);
-    setOpen(false);
+    if (adoptSaved(settled.query, saved.sql, held)) setOpen(false);
   };
   const label = t('plugins.database.savedQuery.more', 'More');
   const createViewLabel = t('plugins.database.savedQuery.createView', 'Create Data View');
-  const viewForm = creatingView && exact ? (
-    <SavedQueryViewForm key={JSON.stringify(savedQueryRef(saved))} query={saved}
-      onDone={() => { setOpen(false); setCreatingView(false); }} />
-  ) : null;
+  const viewOpen = creatingView && exact;
+  const revisions = list.status === 'ready' ? revisionsOfSavedQuery(list.revisions, saved) : [];
+  // The number alone says it, so opening the menu reads nothing. Somebody else's revisions are not in this list.
+  const hasEarlierRevisions = own && saved.revision > 1;
+  const revisionsLabel = t('plugins.database.savedQuery.earlierRevisions', 'Earlier revisions');
   const actions = (
     <>
       {exact ? (
         <Button
           variant="plain"
           title={createViewLabel}
-          onPress={() => setCreatingView(true)}
+          onPress={() => {
+            setOpen(false);
+            setCreatingView(true);
+          }}
         />
       ) : null}
       {input && saved.status === 'draft' ? (
@@ -710,7 +717,7 @@ export function useSavedQueryMenu(
           title={t('plugins.database.savedQuery.delete', 'Delete query')}
           reviewedInput={savedQueryRef(saved)}
           controller={{ prepare: () => ({ input: savedQueryRef(saved) }),
-            onSettled: value => settleChange(value, () => instance.console(props.targetKey).savedDeleted()) }}
+            onSettled: value => settleChange(value, () => instance.console(props.targetKey).savedDeleted(held)) }}
         />
       ) : null}
       <Button
@@ -721,48 +728,65 @@ export function useSavedQueryMenu(
           void instance.console(props.targetKey).newQuery();
         }}
       />
+      {hasEarlierRevisions ? (
+        <Button
+          variant="plain"
+          title={revisionsLabel}
+          onPress={() => {
+            setOpen(false);
+            clearRevisionFailure();
+            setChoosingRevision(true);
+          }}
+        />
+      ) : null}
     </>
   );
-  if (folded) {
-    return {
-      header: actions,
-      // The header's "…" closes when a row is chosen, so the form it opens and a refusal it gets are drawn by the page.
-      body: (
-        <>
-          <Popover
-            open={viewForm !== null}
-            onOpenChange={(next) => { if (!next) setCreatingView(false); }}
-            trigger={createViewLabel}
-            triggerAccessibilityLabel={createViewLabel}
-            triggerHidden
-            sheet={{ title: saved.label }}
-          >
-            {viewForm}
-          </Popover>
+  return {
+    header: folded ? actions : (
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          setExecution({ status: 'idle' });
+        }}
+        trigger={label}
+        triggerAccessibilityLabel={label}
+        triggerIcon="more"
+        sheet={{ title: saved.label }}
+      >
+        <Stack gap="small">
+          {actions}
           <Action.Failure execution={execution} />
-        </>
-      ),
-    };
-  }
-  return { body: null, header: (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        setCreatingView(false);
-        setExecution({ status: 'idle' });
-      }}
-      trigger={label}
-      triggerAccessibilityLabel={label}
-      triggerIcon="more"
-      sheet={{ title: saved.label }}
-    >
-      {viewForm ?? <Stack gap="small">
-        {actions}
-        <Action.Failure execution={execution} />
-      </Stack>}
-    </Popover>
-  ) };
+        </Stack>
+      </Popover>
+    ),
+    body: (
+      <>
+        <FlowSheet open={viewOpen} onOpenChange={setCreatingView} title={saved.label}>
+          {viewOpen ? <SavedQueryViewForm key={JSON.stringify(savedQueryRef(saved))} query={saved}
+            onDone={() => setCreatingView(false)} /> : null}
+        </FlowSheet>
+        <FlowSheet open={choosingRevision} onOpenChange={setChoosingRevision} title={revisionsLabel} subtitle={saved.label}
+          footer={<ModalCardFooterActions cancel={{ onPress: closeRevisions, bordered: true }} />}>
+          {list.status === 'loading' ? <LoadingState layout="line" rows={2} /> : null}
+          {list.status === 'unavailable' ? <CatalogueReadFailure error={list.error} refresh={list.retry} /> : null}
+          {revisions.map(query => (
+            <NavigationList.Row
+              key={savedQueryRowKey(query)}
+              title={savedQueryRevisionLabel(t, query)}
+              icon="file"
+              {...(query.label === saved.label ? {} : { description: query.label })}
+              selected={query.rowId === saved.rowId}
+              onPress={() => openRevision(savedQueryRef(query))}
+            />
+          ))}
+          <SavedQueryListContinuation list={list} />
+          {revisionFailure ? <Action.Failure execution={projectPluginActionRejectionV1(revisionFailure, t)} /> : null}
+        </FlowSheet>
+        {folded && execution.status !== 'idle' ? <ContentInset><Action.Failure execution={execution} /></ContentInset> : null}
+      </>
+    ),
+  };
 }
 
 type QueryListContinuation = { status: 'loading' } | { status: 'unavailable'; error: unknown };
@@ -777,12 +801,11 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
     teamId,
     connectionRef: ownerAccountId && connectionId ? { ownerAccountId, connectionId } : undefined,
   }), [teamId, ownerAccountId, connectionId]);
-  const resource = React.useMemo(() => createResource(async signal => {
-    const page = await listSavedQueries(host, selection, signal);
-    return { ...page, queries: listedSavedQueryRevisions(page.queries) };
-  }), [host, selection]);
+  const resource = React.useMemo(() => createResource(signal => listSavedQueries(host, selection, signal)), [host, selection]);
   const { pending: machinePending, revision: readmissionRevision } = usePluginHostReadiness();
   const snapshot = useResource(resource, { demand: enabled && !machinePending, readmissionRevision });
+  const revisions = snapshot.data?.queries;
+  const queries = React.useMemo(() => listedSavedQueryRevisions(revisions ?? []), [revisions]);
   const pending = React.useRef<AbortController | null>(null);
   const [more, setMore] = React.useState<{ page: typeof snapshot.data; state: QueryListContinuation }>();
   const cancelMore = React.useCallback(() => {
@@ -819,7 +842,7 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
       if (!signal.aborted) {
         resource.accept({
           ...next,
-          queries: listedSavedQueryRevisions([...page.queries, ...next.queries]),
+          queries: [...page.queries, ...next.queries],
           unavailable: page.unavailable || next.unavailable,
         });
         setMore(undefined);
@@ -831,7 +854,26 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
     }
   };
   const continuation = more?.page === page && (more.state.status !== 'loading' || pending.current !== null) ? more.state : undefined;
-  return { status: 'ready' as const, ...page, continuation, retry, loadMore };
+  // `queries` is what a list shows; `revisions` is every row read so far.
+  return { status: 'ready' as const, ...page, queries, revisions: page.queries, continuation, retry, loadMore };
+}
+
+/** The end of a list of saved queries: its next page, or why that page could not be read. */
+function SavedQueryListContinuation({ list }: Readonly<{ list: ReturnType<typeof useSavedQueryList> }>) {
+  const t = usePluginTranslation();
+  if (list.status !== 'ready') return null;
+  const { continuation } = list;
+  if (continuation?.status === 'unavailable') return <CatalogueReadFailure error={continuation.error} refresh={list.loadMore} />;
+  const loading = continuation?.status === 'loading';
+  return list.nextCursor ? (
+    <NavigationList.Row
+      title={loading
+        ? t('plugins.database.savedQuery.loadingMore', 'Loading saved queries…')
+        : t('plugins.database.savedQuery.morePages', 'More saved queries')}
+      disabled={loading}
+      onPress={list.loadMore}
+    />
+  ) : null;
 }
 
 /** Open a saved revision into this database's Console: its SQL, its badge, then the Console. */
@@ -857,7 +899,8 @@ export function useOpenSavedQuery(targetKey: string, onOpened: () => void) {
     },
     [host, instance, targetKey, onOpened],
   );
-  return { open, failure };
+  const clearFailure = React.useCallback(() => setFailure(undefined), []);
+  return { open, failure, clearFailure };
 }
 
 /** The database's saved queries in its rail (lab data-views v1), between its own pages and its schemas. */
@@ -898,17 +941,7 @@ export function SavedQueriesRailGroup(
           onPress={() => open(savedQueryRef(query))}
         />
       ))}
-      {list.continuation?.status === 'unavailable' ? (
-        <CatalogueReadFailure error={list.continuation.error} refresh={list.loadMore} />
-      ) : list.nextCursor ? (
-        <NavigationList.Row
-          title={list.continuation?.status === 'loading'
-            ? t('plugins.database.savedQuery.loadingMore', 'Loading saved queries…')
-            : t('plugins.database.savedQuery.morePages', 'More saved queries')}
-          disabled={list.continuation?.status === 'loading'}
-          onPress={list.loadMore}
-        />
-      ) : null}
+      <SavedQueryListContinuation list={list} />
       {failure ? (
         <Action.Failure
           execution={projectPluginActionRejectionV1(failure, t)}

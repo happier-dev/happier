@@ -3,8 +3,7 @@
 ## Git-integrated Deploy with Home custody (0.3 development)
 
 The Home opens consented deployment credentials by default. Operators can select
-Broker custody with `HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY=broker`. A target
-with a Broker grant continues to use that grant under either setting.
+Broker custody with `HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY=broker`.
 
 Create a standard Environment for an existing Account-owned Git Project with
 `deployments.environments.create`. Set `controllerMachineId: null` and supply
@@ -23,6 +22,31 @@ to `deployments.targets.link`. Home stores this disclosed provider metadata and
 the deployment Receipt in private Artifacts, including on encrypted Accounts.
 Previously disclosed content stays readable after a controller is assigned.
 New Machine-prepared content follows the Account's encryption mode.
+
+On a Home using Home custody, a present Team manager can also create a
+machine-free Team Environment, check and link Vercel, deploy and roll back
+with their own saved credential and the same consent and audit record.
+Other deployers must own the linked credential to use it. Home stores
+the disclosed Environment, link and receipt as Team Artifacts. Edits to the
+disclosed Environment update its existing Artifact. An encrypted Environment
+stays encrypted when its controller is removed. Restricted Teams require
+qualified sign-in for deploy, rollback and hosted receipt reads.
+
+Team managers can delete an Environment, including one that has never been
+deployed. A signed-in member with deploy access can detach the hosted link and
+keep the provider running.
+
+With private Broker custody, a Team manager checks the Vercel project with
+their own Saved Secret and can link it with that key's exact Team share. Team
+members with deploy access and current Broker permission can deploy or roll
+back with their own signed request. The sharer can also deploy or roll back
+with an own-key press. The Broker sends the key to Vercel and gives Home the
+typed result. Home publishes the receipt in its existing Team history.
+Stop cancels a queued shared operation. Once dispatched, a Stop for a
+member's shared-key press returns `deployment_cancel_too_late`. For an
+own-key press, only the original requester can sign Stop. Withdrawing the
+share refuses subsequent deploy or rollback requests and leaves the running
+deployment in service.
 
 Hosted target forms can page through provider options before checking a link.
 Send the same hosted check payload to `POST /v1/deployments/targets/check`
@@ -175,6 +199,12 @@ same single-node store. The configured user needs visibility into its own
 queries in [`system.processes`](https://clickhouse.com/docs/reference/system-tables/processes)
 and [`system.query_log`](https://clickhouse.com/docs/reference/system-tables/query_log).
 An older insert without a provider-enforced deadline still needs a terminal record.
+Erasure also needs the store's address. If you remove
+`HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL`, events already stored stay there, and
+pending erasures wait until the address is set again.
+Keep it set until you have deleted every Environment that ever stored events here.
+While it is missing, deleting an Environment whose Events are already off, or go
+to a collector now, records no erasure for its earlier events.
 An event retry uses the same query status check. Once the prior insert can no
 longer write, the retry skips stored rows and carries forward the original
 charge for each row it still needs to send.
@@ -1507,6 +1537,15 @@ linked by its setup. Environment managers can create these rules from the
 Environment's Triggers section. People with deploy access can also use Deploy
 from CI.
 
+For a hosted Vercel Environment with a Broker-held key, the repository must
+be connected through the Home's shared GitHub App. The Environment has no
+controller. The Broker verifies signed push deliveries and matches the owner's
+standing permission for the installation and repository. Home records the
+admitted commit through the existing hosted Deployment receipt. Its existing
+worker asks the Broker to execute that operation and records the result on the
+receipt. Repeated deliveries for the same commit reuse the admission. Turning
+the trigger off withdraws the permission for subsequent pushes.
+
 Agents can read options using `deployments.environments.update` with
 `mode: "preview"`, `previewWatcher: "options"` and the proposed enabled
 `patch.previewTemplate`. Include the chosen `previewWatcher.options[].value`
@@ -2300,7 +2339,9 @@ the observer does not manufacture an intermediate running state. In current
 development source, the live Deploy keeps observing its original provider build
 at the target's existing cadence when viewers leave. If Home marks that receipt
 `outcome_unknown` while the controller is out of reach, the live Deploy or an
-explicit observation can still record the provider's final result. Queued or
+explicit observation can still record the provider's final result. On a platform
+receipt with an unknown outcome the App offers that observation as **Check status**:
+each press checks the provider for the exact release without starting another deployment, and opening the receipt reads only Home. Queued or
 running provider progress retains the unknown receipt and its released effect
 slot. Success uses the captured installation, receipt revision and TargetLink
 revision. A newer receipt for the target takes precedence. An admitted Stop can
@@ -2466,7 +2507,12 @@ step-to-operation log references and sink-recorded step ranges. Its typed restor
 consequence reconciles the recorded failure with all captured member outcomes:
 a restore-phase failure cannot claim restoration succeeded, and a restored version
 without verified health remains explicitly unverified. The receipt banner and
-recovery choice consume that same consequence. Historical evidence
+recovery choice consume that same consequence. Adding a server to an app that
+already runs elsewhere restores the serving release there first, so its receipt
+records the restore phase although no version was taken away.
+`projectDeploymentServerJoinV1` is the one reader that recognises it, failed or
+finished: such a receipt has no restoration, no replaced version and no rollback,
+and names the added or refused server instead. Historical evidence
 needs no additional request. In 0.3 development, the receipt hook also joins the
 Environment's runtime pointer with its shared retained-history page. That page
 opens visible receipt contents in one Account batch, projecting revision and
@@ -2640,7 +2686,9 @@ shape, so older CLI readers continue to accept it.
 
 Its Environment GET opts into `includeRetainedTargetLinkCleanup: true`. Only
 that read returns `retainedTargetLinkCleanupCompleteIds`, including an empty
-array when no retained link is proven clean. Omission is unavailable evidence,
+array when no retained link is proven clean. Current links are included too when
+their stop is complete and the Environment has no address left, so the App's
+Delete review can offer a deletion that doesn't need the Machine. Omission is unavailable evidence,
 not an empty cleanup set. The server derives this fact from the existing signed
 teardown owner after ordinary Source admission; the client does not
 classify cleanup from deletion flags or receipt state. Ordinary GETs omit
@@ -3818,8 +3866,11 @@ Home adds `liveReferencedDeploymentIds` to its admitted receipt-history read.
 People's history reads never carry it and run no lineage walk. Without a complete
 set on every page, no archive is retired. Delete also keeps unsettled work and
 the references its header names. Only canonical archive files in this
-installation's root for the removed Environment are retired. A failure settles
-as the `image_archive_removal_failed` warning beside the successful Delete.
+installation's root for the removed Environment are retired. On each Machine
+reached by native Delete, it also removes the Environment's private
+`folder-snapshots` directory, which includes copies from cancelled reviews.
+An archive cleanup failure settles as the `image_archive_removal_failed` warning
+beside the successful Delete.
 A new Promote from an Environment whose Delete is queued or running returns
 `deployment_in_progress` with a link to that Delete. A Promote admitted before
 the Delete started keeps its source archive: its receipt is a live reference in
@@ -5010,10 +5061,15 @@ installation seams are not a complete Publish or Prepare journey.
 `deployments.health.read`, `deployments.drift.read` and `deployments.logs.read`
 are safe read Actions with configurable default no-approval policy and admitted
 Environment scope. Native reads use the exact receipt, link, Machine and
-installation selectors. For a Railway Environment without a controller, the
-App and CLI read build logs from the Home when it holds the saved credential
-for a plaintext Account. The Home uses the provider deployment ID retained on
-the receipt and masks the saved credential in the returned log. Runtime logs
+installation selectors. On Vercel and Railway Environments without a controller,
+a plaintext Account can read hosted build logs with its own consented linked
+credential under Home custody. For a machine-free Team Environment, the
+requester must also be present and have deploy access. The Home sees provider
+log text in transit, masks the saved credential in the response, and stores no
+log text. An explicit refresh of an unknown hosted receipt uses the same
+credential and updates the existing receipt if the provider confirms an
+outcome. Under Broker custody, Team build logs are unavailable to Home and an
+explicit refresh returns the stored receipt. Runtime logs
 still require a Machine. Health/drift/runtime logs carry the canonical stable service identity;
 build logs select the build Machine without inventing a runtime service. Health
 and drift expose explicit unknown/stale evidence, not fresh probes or repairs.
@@ -5919,13 +5975,13 @@ requiring the external infrastructure; Happier adds no renewal scheduler.
 
 A lost native acknowledgement is unsigned `unknown`, not success. The next
 admission observes the same exact IDs rather than blindly replaying effects.
-Only observed absence yields an installation-signed removal binding the Home,
-Account, Environment, target link, Domain, Machine, installation, operation,
-request, native server and route IDs. The teardown consumer verifies that proof
-against its captured placement, expected route/listener and authenticated
-installation key. The verifier derives IDs through the sole route codec rather
-than asking the consumer to rebuild them. It then uses its
-existing settlement writer. Public removal proves absence of all six owned
+Only observed absence yields a removal naming the Home, Account, Environment,
+target link, Domain, Machine, installation, operation, request, native server
+and route IDs. The installation signs it once, as part of the Domain
+observation. The Home verifies that observation with the captured installation
+key and compares the removal with its captured placement and the route IDs that
+the sole route codec derives for the listener. It then uses its existing
+settlement writer. Public removal proves absence of all six owned
 route, redirect, policy and certificate IDs; private removal proves its two
 owned route IDs. Exported native producers alone do not certify the composed
 Domain writer, secret delivery or complete teardown flow.
@@ -7960,5 +8016,10 @@ The Create preview carries the summary to the wizard Review before Confirm and
 discards its temporary export. Deploy reviews a fresh capture and refuses if the
 folder changes between Deploy review and execution. The workspace exporter carries
 the selected manifest fingerprint through Deploy approval and Receipt.
+When the saved build Machine owns the folder and the Environment runs elsewhere,
+the same requester’s candidate authorizes each runner to acquire that exact
+export through the finite Machine archive transfer. Review and activation use
+it to resolve relative Compose inputs and bind mounts. Retained source custody
+on each runner supplies subsequent use of that same release, including rollback.
 Docker applies its context rules when it builds. The source
 stage can be larger than Docker's eventual context, and review shows that size.

@@ -172,12 +172,13 @@ function presentObservation(input: Readonly<{
     entryId: string;
     title: string;
     scope?: string;
+    kindId?: 'issue';
     sourceUpdatedAtMs: number;
 }>): TriageSourceScanObservationV1 {
     const scope = input.scope ?? 'example/repository';
     return {
         kind: 'present',
-        localRef: { kindId: 'pull-request', collisionScope: scope, entryId: input.entryId },
+        localRef: { kindId: input.kindId ?? 'pull-request', collisionScope: scope, entryId: input.entryId },
         locator: testkitLocator(),
         snapshot: testkitSnapshot({ title: input.title, scopeLabel: scope }),
         viewer: testkitViewer(),
@@ -189,6 +190,7 @@ function admittedSource(
     source: Readonly<{ pluginId: string; localId: string }>,
     scanHandle: object,
     withDetailTabs = false,
+    kind: 'pullRequest' | 'issue' = 'pullRequest',
 ): TriageAdmittedSourceV1 {
     return {
         contributor: {
@@ -206,9 +208,9 @@ function admittedSource(
             purpose: 'triage-source',
             displayName: 'Example forge',
             kinds: [{
-                id: 'pull-request',
-                workflowSubject: 'pullRequest',
-                displayName: 'Pull request',
+                id: kind === 'issue' ? 'issue' : 'pull-request',
+                workflowSubject: kind,
+                displayName: kind === 'issue' ? 'Issue' : 'Pull request',
                 ...(withDetailTabs ? { detailTabs: [{ kind: 'shared', id: 'overview' }, { kind: 'shared', id: 'activity' }] } : {}),
             }],
         },
@@ -459,9 +461,19 @@ describe('Triage composed multi-boundary journeys', () => {
         expect(readTriageListWindowSnapshot(fixture.context.hostApi, ephemeralSharedScope).window?.rows).toHaveLength(3);
     });
 
-    it('restores a compact saved-view URL with selected entry on cold reload without duplicate detail reads', async () => {
+    it.each(['single', 'firstPresent', 'fallback', 'notFound', 'refused', 'outage'] as const)(
+      'restores a compact saved-view URL with an off-window entry (%s)', async (scenario) => {
+        const multipleConnections = scenario !== 'single';
+        let outcome = scenario;
+        let boundConnectionUnavailable = false;
         const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
-        control.sourceInstances.seed(toCorpusStoredValue(instanceRow('a', SOURCE_A, INSTANCE_A, 1, LABEL_A)));
+        // The second connection observed the target; the first can only see another repository.
+        const targetInstance = multipleConnections ? INSTANCE_B : INSTANCE_A;
+        const coldInstance = scenario === 'firstPresent' ? INSTANCE_A : targetInstance;
+        control.sourceInstances.seed(toCorpusStoredValue(instanceRow('a', SOURCE_A, targetInstance, 1, LABEL_A)));
+        if (multipleConnections) {
+            control.sourceInstances.seed(toCorpusStoredValue(instanceRow('b', SOURCE_A, INSTANCE_A, 1, LABEL_B)));
+        }
 
         const accountKv = createTestkitAccountKv();
         accountKv.seed(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1, {
@@ -478,19 +490,23 @@ describe('Triage composed multi-boundary journeys', () => {
         });
 
         let scanGate: Promise<void> | null = null;
-        let detailReads = 0;
+        const detailReads: string[] = [];
         let reobserveReads = 0;
 
         const handleA = { role: 'scan', of: 'a' };
-        const admitted = [admittedSource(SOURCE_A, handleA, true)];
-        const executeScan: TriageAdmittedOperationExecutorV1 = async () => {
+        const admitted = [admittedSource(SOURCE_A, handleA, true, 'issue')];
+        let targetInWindow = true;
+        const providerReads: { connection: string; entryId: string }[] = [];
+        const executeScan: TriageAdmittedOperationExecutorV1 = async (_operation, { instance }) => {
             if (scanGate !== null) await scanGate;
             return {
                 kind: 'complete',
-                observations: [
-                    presentObservation({ entryId: '17', title: 'Replace the duplicated normalizer', scope: LABEL_A, sourceUpdatedAtMs: 4_000 }),
-                    presentObservation({ entryId: '18', title: 'Unrelated maintenance', scope: LABEL_A, sourceUpdatedAtMs: 3_000 }),
-                ],
+                observations: instance.instance.sourceInstanceId !== targetInstance
+                    ? [presentObservation({ kindId: 'issue', entryId: '108', title: 'Different repository normalizer', scope: LABEL_B, sourceUpdatedAtMs: 3_000 })]
+                    : [
+                        ...(targetInWindow ? [presentObservation({ kindId: 'issue', entryId: '108', title: 'Replace the duplicated normalizer', scope: LABEL_A, sourceUpdatedAtMs: 4_000 })] : []),
+                        presentObservation({ kindId: 'issue', entryId: '18', title: 'Unrelated maintenance', scope: LABEL_A, sourceUpdatedAtMs: 3_000 }),
+                    ],
                 evidence: { kind: 'walkFinished' },
             };
         };
@@ -502,9 +518,11 @@ describe('Triage composed multi-boundary journeys', () => {
             fixture: PluginUiTestkit;
             locations: string[];
             scope: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
+            refresh: () => Promise<unknown>;
         }> => {
             const scope = createTriageEphemeralSharedScopeFixture();
             const locations: string[] = [];
+            let refreshInput: JsonValue | undefined;
             let fixture!: PluginUiTestkit;
             await act(async () => {
                 fixture = await createPluginUiTestkit({
@@ -519,7 +537,14 @@ describe('Triage composed multi-boundary journeys', () => {
                         sessions: true,
                     }),
                     handlers: {
-                        publishCurrentUiContext: () => undefined,
+                        publishCurrentUiContext: ({ enrichment }) => {
+                            refreshInput = undefined;
+                            for (const { command } of enrichment?.commands ?? []) {
+                                if (command.kind !== 'executeAction') continue;
+                                const parsed = TriageMountedUiInputV1Schema.safeParse(command.input);
+                                if (parsed.success && parsed.data.operation.kind === 'refresh') refreshInput = command.input;
+                            }
+                        },
                         replacePageLocation: ({ subPath: written }) => {
                             locations.push(written);
                             return written;
@@ -543,8 +568,9 @@ describe('Triage composed multi-boundary journeys', () => {
                                 }) as unknown as JsonValue;
                             }
                             if (id === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
-                                detailReads += 1;
-                                return await readTriageEntryDetail(TriageReadEntryDetailInputV1Schema.parse(input), {
+                                const parsed = TriageReadEntryDetailInputV1Schema.parse(input);
+                                detailReads.push(parsed.sourceInstanceId);
+                                return await readTriageEntryDetail(parsed, {
                                     sourceRelations: createTestkitSourceSessionRelations({ collections, contributions: admitted }),
                                 }) as unknown as JsonValue;
                             }
@@ -563,19 +589,30 @@ describe('Triage composed multi-boundary journeys', () => {
                                             }),
                                         },
                                         actions: {
-                                            executeAdmittedTargetedOperation: async () => ({
-                                                ...presentObservation({
-                                                    entryId: parsed.entryRef.entryId,
+                                            executeAdmittedTargetedOperation: async (_operation: unknown, get: {
+                                                instance: TriageConfiguredSourceInstanceV1;
+                                                localRef: Pick<typeof parsed.entryRef, 'kindId' | 'collisionScope' | 'entryId'>;
+                                            }) => {
+                                                const { localRef } = get;
+                                                const connection = get.instance.instance.sourceInstanceId;
+                                                providerReads.push({ connection, entryId: localRef.entryId });
+                                                if (!targetInWindow && (connection === targetInstance ? boundConnectionUnavailable : outcome === 'outage')) {
+                                                    return { kind: 'unresolved', localRef, failure: { class: 'transient', code: 'repository_temporarily_unavailable' } };
+                                                }
+                                                if (!targetInWindow && connection !== targetInstance && outcome === 'notFound') {
+                                                    return { kind: 'absent', localRef };
+                                                }
+                                                if (connection !== (targetInWindow ? targetInstance : coldInstance) || (!targetInWindow && outcome === 'refused')) {
+                                                    return { kind: 'unresolved', localRef, failure: { class: 'permission', code: 'repository_not_readable' } };
+                                                }
+                                                return presentObservation({
+                                                    kindId: 'issue',
+                                                    entryId: localRef.entryId,
                                                     title: 'Replace the duplicated normalizer',
-                                                    scope: parsed.entryRef.collisionScope,
+                                                    scope: localRef.collisionScope,
                                                     sourceUpdatedAtMs: 4_000,
-                                                }),
-                                                localRef: {
-                                                    kindId: parsed.entryRef.kindId,
-                                                    collisionScope: parsed.entryRef.collisionScope,
-                                                    entryId: parsed.entryRef.entryId,
-                                                },
-                                            }),
+                                                });
+                                            },
                                         },
                                     },
                                 } as unknown as TriageDataActionContext;
@@ -606,7 +643,7 @@ describe('Triage composed multi-boundary journeys', () => {
                                 return await listTriageEntries({
                                     ...parsed,
                                     sources: parsed.sources.kind === 'allConfigured'
-                                        ? await selectTestkitConfiguredSources([INSTANCE_A], collections.sourceInstances)
+                                        ? await selectTestkitConfiguredSources(multipleConnections ? [INSTANCE_A, targetInstance] : [targetInstance], collections.sourceInstances)
                                         : parsed.sources,
                                 }, {
                                     sourceInstances: collections.sourceInstances,
@@ -621,7 +658,10 @@ describe('Triage composed multi-boundary journeys', () => {
                 });
             });
             mounted.push(fixture);
-            return { fixture, locations, scope };
+            return { fixture, locations, scope, refresh: async () => {
+                if (refreshInput === undefined) throw new Error('The mounted list did not offer Refresh');
+                return fixture.context.hostApi.executeAction(TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, refreshInput);
+            } };
         };
 
         // Phase 1: Select saved view + select entry to produce the compact combined URL.
@@ -638,50 +678,95 @@ describe('Triage composed multi-boundary journeys', () => {
         await act(async () => {
             await first.fixture.press(await first.fixture.getByRole('button', { name: 'Replace the duplicated normalizer' }));
         });
-        await vi.waitFor(() => expect(detailReads).toBe(1));
+        await vi.waitFor(() => expect(detailReads).toEqual([targetInstance]));
 
+        expect(providerReads).toEqual([{ connection: targetInstance, entryId: '108' }]);
         const compactSubPath = first.locations.at(-1) ?? '';
         expect(compactSubPath).toContain(`sv,${VIEW_ID}`);
         expect(compactSubPath).toContain(`q,${VIEW_QUERY}`);
         expect(compactSubPath).toContain('e,');
+        expect(compactSubPath).not.toContain(targetInstance);
 
         // Phase 2: Navigate away (dispose) and cold-reload from that exact compact URL while list scan is still in flight.
         await act(async () => { await first.fixture.dispose(); });
         mounted.splice(mounted.indexOf(first.fixture), 1);
 
-        detailReads = 0;
+        detailReads.length = 0;
         reobserveReads = 0;
+        providerReads.length = 0;
+        targetInWindow = !multipleConnections;
         let releaseScan!: () => void;
         scanGate = new Promise<void>((resolve) => { releaseScan = resolve; });
 
         const cold = await mountShellAt('journey-saved-view-cold', compactSubPath);
-        // Cold routed detail reads immediately without waiting for the list scan.
-        await vi.waitFor(() => expect(reobserveReads).toBe(1));
-        await vi.waitFor(() => expect(detailReads).toBe(1));
+        if (!multipleConnections) {
+            // A sole connection can answer immediately, without waiting for the list.
+            await vi.waitFor(() => expect(providerReads).toEqual([{ connection: targetInstance, entryId: '108' }]));
+            await vi.waitFor(() => expect(detailReads).toEqual([targetInstance]));
+        }
 
-        // Release list scan and let the full shell settle — detail must NOT re-read a second time.
+        // In the mixed case the scan settles without #108 from the right repository.
         releaseScan();
         await settleWindow('view', cold.fixture, cold.scope);
         await act(async () => { await Promise.resolve(); });
 
         await expect(cold.fixture.getByRole('button', { name: 'PRs & Issues' })).resolves.toBeDefined();
-        await expect(cold.fixture.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
-        expect(detailReads).toBe(1);
-        expect(reobserveReads).toBe(1);
+        const attempts = (...connections: string[]) => connections.map(connection => ({ connection, entryId: '108' }));
+        const expectReadFailure = async (code: string) => {
+            await vi.waitFor(async () => expect(await cold.fixture.getByRole('button', { name: 'Retry' })).toBeDefined());
+            await act(async () => { await cold.fixture.press(await cold.fixture.getByRole('button', { name: 'Details' })); });
+            await expect(cold.fixture.getByText(code)).resolves.toBeDefined();
+        };
+        if (scenario === 'outage') {
+            await expectReadFailure('repository_temporarily_unavailable');
+            expect(providerReads).toEqual(attempts(INSTANCE_A));
+        } else if (scenario === 'refused') {
+            await expectReadFailure('repository_not_readable');
+            expect(providerReads).toEqual(attempts(INSTANCE_A, INSTANCE_B));
+            outcome = 'fallback';
+            await act(async () => { await cold.fixture.press(await cold.fixture.getByRole('button', { name: 'Retry' })); });
+            await vi.waitFor(async () => expect(await cold.fixture.getByText('Replace the duplicated normalizer')).toBeDefined());
+            expect(providerReads).toEqual(attempts(INSTANCE_A, INSTANCE_B, INSTANCE_A, INSTANCE_B));
+        } else {
+            await vi.waitFor(() => expect(providerReads).toEqual(coldInstance === INSTANCE_B ? attempts(INSTANCE_A, INSTANCE_B) : attempts(INSTANCE_A)));
+            await expect(cold.fixture.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+        }
+        if (scenario !== 'outage') {
+            await vi.waitFor(() => expect(detailReads).toEqual([coldInstance]));
+        }
+        if (scenario === 'fallback') {
+            boundConnectionUnavailable = true;
+            await act(async () => { expect(await cold.refresh()).toEqual({ status: 'applied' }); });
+            await vi.waitFor(async () => expect(await cold.fixture.getByRole('button', { name: 'Retry' })).toBeDefined());
+            expect(providerReads).toEqual(attempts(INSTANCE_A, INSTANCE_B, INSTANCE_B));
+            boundConnectionUnavailable = false;
+            await act(async () => { await cold.fixture.press(await cold.fixture.getByRole('button', { name: 'Retry' })); });
+            await vi.waitFor(async () => expect(await cold.fixture.queryByRole('button', { name: 'Retry' })).toBeUndefined());
+            expect(providerReads).toEqual(attempts(INSTANCE_A, INSTANCE_B, INSTANCE_B, INSTANCE_B));
+        }
 
         // Returning to the list reveals the restored saved-view query and lens intact, with zero KV writes.
         await act(async () => {
             await cold.fixture.press(await cold.fixture.getByRole('button', { name: 'PRs & Issues' }));
         });
-        expect((await cold.fixture.getByRole('textbox')).value).toBe(VIEW_QUERY);
+        const returnedLocation = cold.locations.at(-1);
+        expect(returnedLocation).toBeDefined();
+        expect(returnedLocation).not.toContain('e,');
+        // Publish the location the host accepted, including when there was no selected row to clear.
+        await act(async () => { await cold.fixture.updatePageLocation(returnedLocation!); });
+        expect((await cold.fixture.findByRole('textbox')).value).toBe(VIEW_QUERY);
         await expect(filterMenuItem(cold.fixture, 'menuitemradio', {
             name: VIEW_LABEL,
             state: { checked: true },
         })).resolves.toBeTruthy();
         await expect(cold.fixture.queryByText('Unrelated maintenance')).resolves.toBeUndefined();
-        await expect(cold.fixture.getByRole('button', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
-        expect(detailReads).toBe(1);
-        expect(reobserveReads).toBe(1);
+        if (multipleConnections) {
+            await expect(cold.fixture.getByRole('button', { name: 'Different repository normalizer' })).resolves.toBeDefined();
+            await expect(cold.fixture.queryByRole('button', { name: 'Replace the duplicated normalizer' })).resolves.toBeUndefined();
+        } else {
+            await expect(cold.fixture.getByRole('button', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
+        }
+        expect(reobserveReads).toBe(providerReads.length);
         expect(accountKv.setCallCount()).toBe(0);
     });
 

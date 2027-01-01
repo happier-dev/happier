@@ -93,9 +93,8 @@ type MachineRpcTimeoutScope = 'active' | 'scoped';
 type ScopedMachineTransportSelection = Readonly<{
     mode: 'plain' | 'e2ee';
     installationId?: string | null;
-    installationPublicKey?: string | null;
+    installationMlDsa65PublicKey?: string | null;
     installationXWingPublicKey?: string | null;
-    installationXWingKeySignature?: string | null;
     accessClass?: MachineAccessClassV1;
     access?: AccessibleMachineAccessV1;
     machineKind?: 'persistent' | 'ephemeral_session_runner';
@@ -562,7 +561,7 @@ async function machineRpcWithServerTransport<R, A>(
                     return client;
                 }));
             const machinePreparation = params.contentFree ? {
-                machineTransport: { mode: 'plain' as const, installationId: null, installationPublicKey: null },
+                machineTransport: { mode: 'plain' as const, installationId: null, installationMlDsa65PublicKey: null },
                 isMachineCurrent: () => true, isDispatchCurrent: () => true, usePlaintextTransport: true,
                 requestPayload: params.payload, machineEncryption: null,
                 bindingKey: ['content-free'] as unknown[], readScope: [context],
@@ -685,7 +684,7 @@ async function machineRpcWithServerTransport<R, A>(
                         context.carrier ?? null, context.homeCarrier?.endpointId ?? context.certificateEndpoint?.endpoint.leaseId ?? null,
                         resolveAuthCredentialsScopeKey(credentials ?? { token: context.token }),
                         context.readTransport?.key ?? null, machineTransport.mode,
-                        machineTransport.installationId ?? null, machineTransport.installationPublicKey ?? null, ...bindingKey]),
+                        machineTransport.installationId ?? null, machineTransport.installationMlDsa65PublicKey ?? null, ...bindingKey]),
                     scope: readScope,
                     assertCurrent: () => {
                         if (!isMachineCurrent()) throw createRpcCallError({

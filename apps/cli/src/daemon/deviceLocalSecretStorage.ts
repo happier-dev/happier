@@ -172,33 +172,49 @@ type DeviceLocalSecretStorageInput = Readonly<{
   randomBytes?: (length: number) => Uint8Array;
 }>;
 
-export async function readOrCreateDeviceLocalSecretStorage(input: DeviceLocalSecretStorageInput): Promise<DeviceLocalSecretStorage> {
-  const opened = openedStorages.get(input.path);
+async function readOpenedDeviceLocalSecretStorage(
+  path: string,
+  open: () => Promise<DeviceLocalSecretStorage>,
+  canCreate = false,
+): Promise<DeviceLocalSecretStorage> {
+  const opened = openedStorages.get(path);
   if (opened) {
-    const { storage, file } = await opened;
-    if (file !== null && file === await observeKeyFile(input.path)) return storage;
+    const key = await opened.catch(error => {
+      // A creator can take over if it joined an existing-only read of a missing key.
+      if (canCreate && isMissingFileError(error)) return null;
+      throw error;
+    });
+    if (key?.file && key.file === await observeKeyFile(path)) return key.storage;
     // Callers that find the same change share one new opening.
-    if (openedStorages.get(input.path) === opened) openedStorages.delete(input.path);
-    return await readOrCreateDeviceLocalSecretStorage(input);
+    if (openedStorages.get(path) === opened) openedStorages.delete(path);
+    return await readOpenedDeviceLocalSecretStorage(path, open, canCreate);
   }
-  const opening = openDeviceLocalSecretStorage(input).then(async storage => ({ storage, file: await observeKeyFile(input.path) }));
-  openedStorages.set(input.path, opening);
+  const opening = open().then(async storage => ({ storage, file: await observeKeyFile(path) }));
+  openedStorages.set(path, opening);
   try {
     return (await opening).storage;
   } catch (error) {
     // Only an opened key is kept; the next caller tries a failed one again.
-    if (openedStorages.get(input.path) === opening) openedStorages.delete(input.path);
+    if (openedStorages.get(path) === opening) openedStorages.delete(path);
     throw error;
   }
 }
 
+export async function readOrCreateDeviceLocalSecretStorage(input: DeviceLocalSecretStorageInput): Promise<DeviceLocalSecretStorage> {
+  return readOpenedDeviceLocalSecretStorage(input.path, () => openDeviceLocalSecretStorage(input), true);
+}
+
 export async function readExistingDeviceLocalSecretStorage(path: string): Promise<DeviceLocalSecretStorage> {
+  return readOpenedDeviceLocalSecretStorage(path, () => readExistingDeviceLocalSecretStorageUncached(path));
+}
+
+async function readExistingDeviceLocalSecretStorageUncached(path: string): Promise<DeviceLocalSecretStorage> {
   return createStorage(parseKeyFile(await readPrivateBearerFile(path), path));
 }
 
 async function openDeviceLocalSecretStorage(input: DeviceLocalSecretStorageInput): Promise<DeviceLocalSecretStorage> {
   try {
-    return await readExistingDeviceLocalSecretStorage(input.path);
+    return await readExistingDeviceLocalSecretStorageUncached(input.path);
   } catch (error) {
     if (!isMissingFileError(error)) throw error;
   }

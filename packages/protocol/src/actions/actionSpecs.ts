@@ -173,18 +173,23 @@ import {
   ACTION_IDS,
   ActionIdSchema,
   PLUGIN_DEV_LOOP_ACTION_IDS_V1,
+  REVIEW_NEW_ROUND_ACTION_ID_V1,
   REVIEW_START_ACTION_ID_V1,
+  REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1,
   isKeptRunContinuationActionIdV1,
   type ActionId,
   type PluginDevLoopActionIdV1,
   type RuntimeActionIdV1,
+  isBuiltInActionId,
   isCurrentUiContextActionId,
   isReviewAgentRunActionIdV1,
   isBackgroundRunRequestV1,
+  isExecutionRunObservationActionIdV1,
+  isScopedDetachedRunActionIdV1,
   isRuntimeActionIdV1,
   isSessionPreparationRootActionIdV1,
   isWorkflowRunActionIdV1,
-  isWorkflowRunSummaryActionIdV1,
+  isWorkflowRunReadingActionIdV1,
 } from './actionIds.js';
 import {
   HUMAN_SECRET_API_EXCLUSION_ACTION_IDS,
@@ -350,7 +355,7 @@ import {
   MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1,
   type ManagedGitHubAppActionIdV1
 } from '../identity/githubApps.js';
-import { isSourceQualifiedLocalServicePreviewActionInput } from './specs/localServices.js';
+import { LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1, isSourceQualifiedLocalServicePreviewActionInput } from './specs/localServices.js';
 import {
   type ActionContextualDefaults
 } from './contextualDefaults.js';
@@ -548,6 +553,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof SESSION_ORGANIZATION_RESOURCE_ACTION_SPECS)[number]
   | (typeof MACHINE_CONNECTION_ACTION_SPECS)[number]
   | (typeof LOCAL_DAEMON_SERVICE_ACTION_SPECS)[number]
+  | (typeof LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1)[number]
   | (typeof MACHINE_TERMINAL_ACTION_SPECS)[number]
   | (typeof MACHINE_ACCESS_ACTION_SPECS)[number]
   | (typeof MACHINE_VITALS_ACTION_SPECS)[number]
@@ -609,6 +615,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   ...SESSION_ORGANIZATION_RESOURCE_ACTION_SPECS,
   ...MACHINE_CONNECTION_ACTION_SPECS,
   ...LOCAL_DAEMON_SERVICE_ACTION_SPECS,
+  ...LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1,
   ...MACHINE_TERMINAL_ACTION_SPECS,
   ...MACHINE_ACCESS_ACTION_SPECS,
   ...MACHINE_VITALS_ACTION_SPECS,
@@ -2276,6 +2283,16 @@ export function listDefaultDirectMcpToolActionIds(surface: 'agent' | 'mcp'): rea
 
 export { listActionSpecRpcRegistrations, type ActionSpecRpcRegistration } from './actionRpcRegistrations.generated.js';
 
+/** Existing literal fields the Action allows its Run's starter to edit. */
+export function readWorkflowRunEditableLiteralInputNamesV1(
+  block: Pick<import('../workflows/workflowV1.js').WorkflowActionLeafV1, 'actionId' | 'input'>,
+  isStarter: boolean,
+): readonly string[] {
+  if (!isStarter) return [];
+  return (findActionSpec(block.actionId)?.workflowRunEditableLiteralInputs ?? [])
+    .filter(field => Object.hasOwn(block.input, field) && block.input[field]?.kind === 'literal');
+}
+
 /** One Action by id, normalized on first read; undefined for an unknown id. */
 export function findActionSpec(id: string): ActionSpec | undefined {
   return readActionSpec(id as ActionId);
@@ -2296,9 +2313,8 @@ export function getActionSpec(id: ActionId): ActionSpec {
 /** Public dispatch needs the declared runtime before delivery, including input not yet accepted by the guest. */
 export function projectExternalActionMachineRuntimeDemandV1(actionId: string, input: unknown,
   target: ExternalActionTargetV1 | undefined): 'required' | undefined {
-  const parsed = ActionIdSchema.safeParse(actionId);
-  if (!parsed.success) return undefined;
-  const demand = getActionSpec(parsed.data).machineRuntimeDemandForInput?.(input, {
+  if (!isBuiltInActionId(actionId)) return undefined;
+  const demand = getActionSpec(actionId).machineRuntimeDemandForInput?.(input, {
     ...(target ? { externalActionTarget: target } : {}),
     ...(target?.kind === 'session' ? { defaultSessionId: target.sessionId } : {}),
   });
@@ -2309,8 +2325,7 @@ export function projectExternalActionMachineRuntimeDemandV1(actionId: string, in
 export function readExternalActionMachineRuntimeDemandV1(actionId: string,
   envelope: ExternalActionRequestEnvelope): 'required' | undefined {
   if (envelope.v !== 2) return projectExternalActionMachineRuntimeDemandV1(actionId, envelope.input, envelope.target);
-  const parsed = ActionIdSchema.safeParse(actionId);
-  if (!parsed.success || !getActionSpec(parsed.data).machineRuntimeDemandForInput) return undefined;
+  if (!isBuiltInActionId(actionId) || !getActionSpec(actionId).machineRuntimeDemandForInput) return undefined;
   return envelope.machineRuntimeDemand;
 }
 
@@ -2343,6 +2358,18 @@ export function isActionAboutSessionV1(request: Readonly<{
   const named = field?.split('.').reduce<unknown>((value, key) =>
     value !== null && typeof value === 'object' ? Reflect.get(value, key) : undefined, request.input);
   return typeof named === 'string' || Array.isArray(named) || named !== null && typeof named === 'object';
+}
+
+/** An exact Machine route may read its retained Runs with the Session as a record selector. */
+export function readDirectMachineRunOrReviewKindV1(request: Parameters<typeof isActionAboutSessionV1>[0]):
+  'detached' | 'attached_run_observation' | undefined {
+  const { actionId, input, target } = request;
+  if (target?.kind !== 'machine' || !(isScopedDetachedRunActionIdV1(actionId) || actionId === REVIEW_START_ACTION_ID_V1
+    || actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 && request.surface === 'ui' && (!request.caller || request.caller.kind === 'host')
+    || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && readRecord(readRecord(input).target).kind === 'detached'
+    || actionId === SESSION_DELETE_ACTION_ID_V1 && typeof readRecord(input).runId === 'string')) return undefined;
+  if (!isActionAboutSessionV1(request)) return 'detached';
+  return isExecutionRunObservationActionIdV1(actionId) ? 'attached_run_observation' : undefined;
 }
 
 type SessionMachineRequester = Readonly<{
@@ -2388,6 +2415,8 @@ export function bringsPersonSignInToFullMachineV1(request: SessionMachineRequest
         && request.credential === 'account'
         && isActionAboutSessionV1(request)
         && !requiresReviewWorkflowCompositionV1(readRecord(request.input)))
+      || (request.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
+        && request.credential === 'account' && request.surface === 'ui')
       || readReviewRunRequestV1(request.actionId, request.input)?.kind === 'follow_up'
       || (isBackgroundRunRequestV1(request.actionId)
         && (readReviewRunRequestV1(request.actionId, request.input) !== null
@@ -2566,7 +2595,7 @@ export function isWorkflowStepActionSpecV1(spec: Readonly<{
   if (!spec.surfaces.agent) return false;
   return parseQualifiedPluginActionId(spec.id)
     ? spec.executionPlacement === 'machine' || spec.executionPlacement === 'account'
-    : !isWorkflowRunActionIdV1(spec.id) || isWorkflowRunSummaryActionIdV1(spec.id);
+    : !isWorkflowRunActionIdV1(spec.id) || isWorkflowRunReadingActionIdV1(spec.id);
 }
 
 export function isVoiceSdkSafeActionSpec(spec: Pick<ActionSpec, 'sideEffectClass'>): boolean {
@@ -2610,27 +2639,27 @@ export function projectVoiceToolParameters(inputSchema: z.core.$ZodType) {
   );
 }
 
-const inlineVoiceToolParameters = new WeakMap<ActionSpec, ReturnType<typeof zodSchemaToJsonSchemaObject>>();
+const voiceToolParameters = new WeakMap<ActionSpec, ReturnType<typeof zodSchemaToJsonSchemaObject>>();
 
 export function projectVoiceActionToolParameters(spec: ActionSpec) {
+  const cached = voiceToolParameters.get(spec);
+  if (cached) return cached;
   const binding = spec.surfaceBindings?.voice;
   const inputSchema = binding?.toolInputSchema ?? binding?.inputSchema ?? spec.inputSchema;
-  if (spec.prompting?.voiceToolSchema !== 'inline') return projectVoiceToolParameters(inputSchema);
-  const cached = inlineVoiceToolParameters.get(spec);
-  if (cached) return cached;
-
-  // Keep nested list items and target discriminants visible. A singleton enum
-  // expresses the same string literal in provider dialects that lack const.
-  const projected = projectActionSchemaForToolAdvertisement(zodSchemaToJsonSchemaObject(inputSchema, {
-    reused: 'inline',
-    override: ({ jsonSchema }) => {
-      if (jsonSchema.type === 'string' && typeof jsonSchema.const === 'string') {
-        jsonSchema.enum = [jsonSchema.const];
-        delete jsonSchema.const;
-      }
-    },
-  }));
-  inlineVoiceToolParameters.set(spec, projected);
+  const projected = spec.prompting?.voiceToolSchema !== 'inline'
+    ? projectVoiceToolParameters(inputSchema)
+    // Keep nested list items and target discriminants visible. A singleton enum
+    // expresses the same string literal in provider dialects that lack const.
+    : projectActionSchemaForToolAdvertisement(zodSchemaToJsonSchemaObject(inputSchema, {
+      reused: 'inline',
+      override: ({ jsonSchema }) => {
+        if (jsonSchema.type === 'string' && typeof jsonSchema.const === 'string') {
+          jsonSchema.enum = [jsonSchema.const];
+          delete jsonSchema.const;
+        }
+      },
+    }));
+  voiceToolParameters.set(spec, projected);
   return projected;
 }
 

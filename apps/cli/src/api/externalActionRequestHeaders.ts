@@ -1,10 +1,15 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import type { ActionExecutorContext, ExternalActionExecutionAuthorizationV1, ExternalActionTargetV1 } from '@happier-dev/protocol';
 import { readHostAdmittedReviewedChildHttpProofV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
   EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeDeploymentChildExecutionV1, encodeExternalActionResolvedTargetV1, encodeReviewedActionChildHttpProofV1,
-  signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  encodeDeploymentChildExecutionV1,
+  encodeExternalActionResolvedTargetV1,
+  encodeReviewedActionChildHttpProofV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import type { WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 
@@ -63,7 +68,7 @@ export function createExternalActionAuthorizedRequestHeaders(input: Readonly<{
       ...(input.deploymentArchiveOrigin ? { deploymentArchiveOrigin: input.deploymentArchiveOrigin } : {}),
       ...(input.deploymentNativeIncumbentSource ? { deploymentNativeIncumbentSource: input.deploymentNativeIncumbentSource } : {}),
       privateKey: input.privateKey,
-    }),
+    }, signCliMachineInstallationMessage),
   };
 }
 

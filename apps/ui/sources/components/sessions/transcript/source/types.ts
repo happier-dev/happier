@@ -11,8 +11,7 @@ import type { PendingRequestOccurrenceFacts, SessionPendingRequestLists } from '
 import type { SessionAwarenessProjectionV1} from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { SessionPermissionRespondRpcParamsV1, SessionUserActionResponseRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { PendingAnswerSurface } from '@/activity/source/pendingNavigationRuntime';
+import type { SessionMessageAuthorshipScope } from '../useSessionMessageAuthorshipScope';
 import type { SessionForkSupportSource } from '@/sync/domains/sessionFork/forkUiSupport';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { sync } from '@/sync/sync';
@@ -43,6 +42,8 @@ export type SessionTranscriptActions = Readonly<{
     answerUserAction(params: Pick<SessionUserActionResponseRpcParamsV1, 'id' | 'turnId' | 'requestCreatedAt' | 'handoverLocalId'> & (
         | (Pick<SessionUserActionResponseRpcParamsV1, 'answerDetails'> & Required<Pick<SessionUserActionResponseRpcParamsV1, 'answers'>> & { decision?: never; liveQuestionAnswer?: true })
         | { decision: 'reject'; answers?: never }
+        /** Keeps the question open without asking for it now. */
+        | { disposition: 'later'; decision?: never; answers?: never }
     )): Promise<void | 'waiting'>;
     abort(): Promise<void>;
     /**
@@ -59,8 +60,6 @@ export type SessionTranscriptSource = Readonly<{
     kind: 'app' | 'readOnly';
     sessionId: string;
     serverId: string | null;
-    /** Absent for a Session's own surfaces, where an answer offers Next instead of moving on. */
-    answerSurface?: PendingAnswerSurface;
     useInteraction(): TranscriptInteraction;
     useMessageIdsOldestFirst(): readonly string[];
     /** Structure consumers leave streaming text to the rendered row subscriptions. */
@@ -72,6 +71,11 @@ export type SessionTranscriptSource = Readonly<{
      * rows (row, Find, copy, navigation) leaves the restart advice out. Absent or undefined: the Session can be restarted.
      */
     useSessionRestart?(): 'unavailable' | undefined;
+    /**
+     * For a transcript whose questions are asked by cards outside it (a Run without a Session): true while the card
+     * for this call stands below, false when none does. Absent or undefined: the question is answered in its row.
+     */
+    useQuestionAskedBelow?(toolCallId: string | null): boolean | undefined;
     useEventEmphasis?(ids: readonly string[] | null, active: boolean): TranscriptEventEmphasisByMessageId | undefined;
     /** The first committed user input, once the owning transcript has covered its start. */
     useInitialUserMessage?(enabled: boolean): UserTextMessage | null;
@@ -92,12 +96,12 @@ export type SessionTranscriptSource = Readonly<{
     useRetainedAnswer?(request: SessionAnswerRequest | null): RetainedSessionAnswer | null;
     useWorkspacePath(): string | null;
     useForkSupportSource(): SessionForkSupportSource | null;
-    useAuthorship(): Readonly<{ viewerScope: ServerAccountScope | null; hasOtherNamedCollaborator: boolean }>;
-    usePendingRequests(): SessionPendingRequestLists;
+    useAuthorship(): SessionMessageAuthorshipScope;
+    usePendingRequests(enabled?: boolean): SessionPendingRequestLists;
     /** Narrow subscription for one pending permission request; returns null when absent or not requested. */
     usePendingPermissionRequest?(requestId: string | null): SessionPendingRequestLists['permissionRequests'][number] | null;
     /** Narrow subscription for one pending user-action request; returns null when absent or not requested. */
-    usePendingUserActionRequest?(requestId: string | null): SessionPendingRequestLists['userActionRequests'][number] | null;
+    usePendingUserActionRequest?(requestId: string | null, includeDeferredQuestions?: boolean): SessionPendingRequestLists['userActionRequests'][number] | null;
     /** The kept answer, or 'loading' while the scoped queue cannot yet identify its request. */
     useWaitingAnswer?(request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null): WaitingSessionAnswer | null;
     /** The same fact for a list of waiting requests: the ids the Home keeps an answer for, by a stable reference. */

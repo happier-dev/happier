@@ -16,12 +16,13 @@ import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
 import { ExternalSessionProviderFailureError, isExternalSessionProviderFailureError } from '@/session/external/providerOps';
+import { agentSessionStorageRef } from '../categories/agentSessions';
 import { logger } from '@/ui/logger';
 import {
-    createAgentSessionsInventory, localHistoryEntryKey, localHistorySourceKey, readLeavesSoon, readLocalHistorySource,
-    type AgentSessionInventoryItem, type LocalHistorySource,
+    candidateLocator, createAgentSessionsInventory, localHistoryEntryKey, localHistorySourceKey, readLeavesSoon, readLocalHistorySource,
+    type AgentSessionInventoryItem, type CandidateLocator, type LocalHistorySource, type RowDeadline,
 } from './inventory';
-import { agentSessionBulkRemove, agentSessionCleanup, readAgentCleanupDays } from './management';
+import { agentSessionBulkRemove, agentSessionCleanup, readAgentCleanupDays, readAgentSessionRetentionHold } from './management';
 import { createKeptSessionsStore, keptSessionKey, readKeptSessionActivity, type KeptSession } from './keptSessions';
 
 const dayMs = 86_400_000;
@@ -36,6 +37,27 @@ type ProjectItems = (rows: readonly AgentSessionInventoryItem[]) => Promise<read
 type Periods = ReadonlyMap<string, number | null>;
 type CleanupPeriods = MachineStoragePolicyV1['agentSessionCleanup'];
 
+function dueAt(activityMs: number, days: number) {
+    return Math.floor(activityMs + days * dayMs);
+}
+
+function cleanupDays(periods: CleanupPeriods, source: LocalHistorySource): number | null {
+    return agentSessionCleanup(source).allowed ? readAgentCleanupDays(periods, source.key.agentId) : null;
+}
+
+function readRowDeadline(nativeDays: number | null | undefined, happierDays: number | null): RowDeadline {
+    return {
+        usesCleanup: happierDays !== null,
+        read(activityMs, kept, annotation) {
+            const native = nativeDays == null ? null : dueAt(kept?.touchedMtimeMs ?? activityMs, nativeDays);
+            const happier = happierDays === null || readAgentSessionRetentionHold(kept !== undefined, annotation) !== null
+                ? null : dueAt(activityMs, happierDays);
+            if (native === null) return happier;
+            return happier === null ? native : Math.min(native, happier);
+        },
+    };
+}
+
 const sameSource = (a: LocalHistorySourceV1, b: LocalHistorySourceV1) =>
     localHistorySourceKey(a) === localHistorySourceKey(b);
 
@@ -46,8 +68,7 @@ function leavesAt(
     kept?: KeptSession,
 ): number | null {
     const days = periods.get(localHistorySourceKey(source));
-    if (days == null) return null;
-    return Math.floor((kept?.touchedMtimeMs ?? activityMs) + days * dayMs);
+    return readRowDeadline(days, null).read(activityMs, kept, 'unknown');
 }
 
 function nativeFailure(code: 'invalid_request' | 'unsupported' | 'not_found', message: string): never {
@@ -67,10 +88,12 @@ export function createLocalHistoryService(deps: Readonly<{
     publishKeptDueAtMs(value: number | null): void | Promise<void>;
     projectItems?: ProjectItems;
     readCredentials?: () => Promise<StoredCredentials | null>;
+    readCleanupPeriods?: () => CleanupPeriods | undefined;
     discover?: (agentIds?: readonly string[], signal?: AbortSignal) => Promise<readonly LocalHistorySource[]>;
     now?: () => number;
 }>) {
     const now = deps.now ?? Date.now;
+    const readCleanupPeriods = () => deps.readCleanupPeriods?.() ?? {};
     const machineKey = createHash('sha256').update(deps.machineId).digest('hex');
     const kept = createKeptSessionsStore({
         filename: deps.keptSessionsFile ?? join(deps.activeServerDir, 'storage', 'agentSessions', machineKey, 'agent-sessions-kept.json'),
@@ -189,7 +212,7 @@ export function createLocalHistoryService(deps: Readonly<{
         },
         async prepareDates(source, signal) {
             const periods = periodsFromRows(await readRetentionRows([source], signal));
-            return (activity, record) => leavesAt(periods, source.key, activity, record);
+            return readRowDeadline(periods.get(localHistorySourceKey(source.key)), cleanupDays(readCleanupPeriods(), source));
         },
     });
 
@@ -276,7 +299,7 @@ export function createLocalHistoryService(deps: Readonly<{
     }
 
     async function status(input: Unrouted<LocalHistoryStatusInputV1>, signal?: AbortSignal,
-        cleanupPeriods: CleanupPeriods = {}): Promise<LocalHistoryStatusResultV1> {
+    ): Promise<LocalHistoryStatusResultV1> {
         const preview = input.retentionPreview;
         const previewOnly = preview && !input.includeTotals ? preview.source : undefined;
         const discovered = await timeWebLatencyPhase('storage.history.sources', () => discover(previewOnly ? [previewOnly.agentId] : undefined, signal));
@@ -300,31 +323,39 @@ export function createLocalHistoryService(deps: Readonly<{
                 retentionPreviewCount = (await row.source.listMetadata(signal)).filter(candidate => candidate.updatedAtMs <= cutoff).length;
             }
         }
+        const cleanupPeriods = readCleanupPeriods();
         const totals = new Map<string, { count: number; sizeBytes: number | null; leavingSoonCount?: number }>();
         let leavingSoonCount: number | undefined;
         if (input.includeTotals) {
             const periods = periodsFromRows(retentionRows.flatMap(row => 'value' in row ? [{ source: row.source, retention: row.value }] : []));
             const records = new Map((await kept.read()).map(record => [keptSessionKey(record), record]));
             const soonAt = now() + noticeMs;
-            leavingSoonCount = 0;
-            for (const outcome of snapshot) {
-                if ('failure' in outcome) continue;
+            const sources = snapshot.flatMap(outcome => {
+                if ('failure' in outcome) return [];
                 const key = localHistorySourceKey(outcome.source.key);
                 const period = periods.get(key);
-                const readLeavesAt = (activity: number, record?: KeptSession) =>
-                    leavesAt(periods, outcome.source.key, activity, record);
+                const deadline = readRowDeadline(period, cleanupDays(cleanupPeriods, outcome.source));
+                return [{ key, period, deadline, entries: outcome.value }];
+            });
+            const candidates = sources.flatMap(({ deadline, entries }) => deadline.usesCleanup ? entries.filter(entry =>
+                readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)), deadline, soonAt, 'clear').soon) : []);
+            const annotations = await timeWebLatencyPhase('storage.history.totals-links', () => inventory.annotate(candidates, signal));
+            leavingSoonCount = 0;
+            for (const { key, period, deadline, entries } of sources) {
                 let sourceLeavingSoonCount = 0;
                 let sizeBytes: number | null = 0;
-                for (const entry of outcome.value) {
+                for (const entry of entries) {
                     const bytes = entry.candidate.logFacts?.sizeBytes;
                     sizeBytes = bytes == null || sizeBytes === null ? null : sizeBytes + bytes;
-                    if (period != null && readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)), readLeavesAt, soonAt).soon) {
+                    const entryKey = localHistoryEntryKey(entry);
+                    const annotation = annotations.get(entryKey)?.annotation ?? 'unknown';
+                    if (readLeavesSoon(entry, records.get(entryKey), deadline, soonAt, annotation).soon) {
                         sourceLeavingSoonCount++;
                     }
                 }
                 totals.set(key, {
-                    count: outcome.value.length, sizeBytes,
-                    ...(period !== undefined && { leavingSoonCount: sourceLeavingSoonCount }),
+                    count: entries.length, sizeBytes,
+                    ...((period !== undefined || deadline.usesCleanup) && { leavingSoonCount: sourceLeavingSoonCount }),
                 });
                 leavingSoonCount += sourceLeavingSoonCount;
             }
@@ -334,16 +365,17 @@ export function createLocalHistoryService(deps: Readonly<{
                 const { source } = outcome;
                 const retention = 'value' in outcome ? outcome.value : null;
                 const total = totals.get(localHistorySourceKey(source.key));
+                const olderThanDays = cleanupDays(cleanupPeriods, source);
                 return {
                     source: source.key, label: source.label, storage: source.storage,
-                    canKeep: Boolean(source.keep),
+                    canKeep: Boolean(source.keep) || olderThanDays !== null,
                     retention: projectRetention(retention),
                     ...('failure' in outcome && { unavailableCode: outcome.failure.code }),
                     ...(input.includeCleanupCapabilities && {
                         bulkRemove: agentSessionBulkRemove(source.key.agentId, source.storage),
                         cleanup: agentSessionCleanup(source),
                     }),
-                    olderThanDays: readAgentCleanupDays(cleanupPeriods, source.key.agentId), count: total?.count ?? null,
+                    olderThanDays, count: total?.count ?? null,
                     sizeBytes: total?.sizeBytes ?? null,
                     ...(total?.leavingSoonCount !== undefined && { leavingSoonCount: total.leavingSoonCount }),
                 };
@@ -359,6 +391,13 @@ export function createLocalHistoryService(deps: Readonly<{
         return { ...page, rows: await timeWebLatencyPhase('storage.history.projection', () => projectRows(page.rows)) };
     }
 
+    async function keepLocally(source: LocalHistorySource, locator: CandidateLocator,
+        signal?: AbortSignal) {
+        const [log] = await source.describe([locator], signal, false);
+        if (!log?.exists || log.mtimeMs === null) nativeFailure('not_found', 'The local session log is unavailable');
+        return { activityMs: log.mtimeMs, touchedMtimeMs: null, linkData: locator.linkData };
+    }
+
     async function keep(input: Unrouted<LocalHistoryItemsInputV1>, signal?: AbortSignal) {
         let changed = 0;
         return await kept.change(async records => {
@@ -368,23 +407,38 @@ export function createLocalHistoryService(deps: Readonly<{
             const rows = await readRetentionRows(sources, signal);
             const periods = periodsFromRows(rows);
             const changes = new Map(records.map(record => [keptSessionKey(record), record]));
+            const locatorsBySource = new Map<LocalHistorySource, ReadonlyMap<string, CandidateLocator>>();
+            async function localLocator(source: LocalHistorySource, remoteSessionId: string): Promise<CandidateLocator> {
+                let locators = locatorsBySource.get(source);
+                if (!locators) {
+                    const candidates = await source.listMetadata(signal);
+                    locators = new Map(candidates.map(candidate => [candidate.remoteSessionId, candidateLocator(candidate)]));
+                    locatorsBySource.set(source, locators);
+                }
+                return locators.get(remoteSessionId) ?? nativeFailure('not_found', 'The local session log is unavailable');
+            }
             let failure: unknown;
             for (const item of items) {
                 try {
                     signal?.throwIfAborted();
                     const source = sources.find(candidate => sameSource(candidate.key, item.source));
                     if (!source) nativeFailure('not_found', 'Local History source could not be resolved');
-                    if (periods.get(localHistorySourceKey(source.key)) == null || !source.keep) {
+                    const nativeKeep = periods.get(localHistorySourceKey(source.key)) != null && source.keep;
+                    if (!nativeKeep && cleanupDays(readCleanupPeriods(), source) === null) {
                         nativeFailure('unsupported', 'This provider cannot keep the requested session');
                     }
                     const key = keptSessionKey({ ...item.source, remoteSessionId: item.remoteSessionId });
                     const previous = changes.get(key);
-                    const locator = { remoteSessionId: item.remoteSessionId, ...(previous?.linkData && { linkData: previous.linkData }) };
+                    const locator = nativeKeep
+                        ? { remoteSessionId: item.remoteSessionId, ...(previous?.linkData && { linkData: previous.linkData }) }
+                        : await localLocator(source, item.remoteSessionId);
                     const keptMs = now();
-                    const result = await source.keep(locator, signal);
+                    const result = nativeKeep ? await nativeKeep(locator, signal) : await keepLocally(source, locator, signal);
                     changed++;
+                    const linkData = result.linkData ?? locator.linkData;
                     changes.set(key, {
-                        ...source.key, ...locator, ...(result.linkData && { linkData: result.linkData }), keptMs,
+                        ...source.key, remoteSessionId: item.remoteSessionId,
+                        ...(linkData && { linkData }), keptMs,
                         activityMs: previous ? readKeptSessionActivity(previous, result.activityMs) ?? result.activityMs : result.activityMs,
                         touchedMtimeMs: result.touchedMtimeMs,
                     });
@@ -444,21 +498,30 @@ export function createLocalHistoryService(deps: Readonly<{
 
     async function prepareCleanup(periods: CleanupPeriods, sources: readonly LocalHistorySource[], signal: AbortSignal = lifetime.signal) {
         const at = now();
-        const cutoff = (agentId: string) => at - (readAgentCleanupDays(periods, agentId) ?? Infinity) * dayMs;
+        function isDue(activityMs: number, days: number | null, atMs: number) {
+            return days !== null && dueAt(activityMs, days) <= atMs;
+        }
         const outcomes = await inventory.walk(sources, signal);
         const selected = outcomes.flatMap(outcome => {
             if ('failure' in outcome) throw outcome.failure;
-            return outcome.value.filter(({ candidate, source }) => candidate.updatedAtMs <= cutoff(source.key.agentId));
+            const days = readAgentCleanupDays(periods, outcome.source.key.agentId);
+            return outcome.value.filter(({ candidate }) => isDue(candidate.updatedAtMs, days, at));
         });
         const rows = (await inventory.enrich(selected, { hydrate: false, annotate: true, signal }))
-            .filter(row => row.updatedAtMs <= cutoff(row.agentId));
+            .filter(row => isDue(row.updatedAtMs, readAgentCleanupDays(periods, row.agentId), at));
         const annotationsIncomplete = rows.some(row => row.annotation === 'unknown');
-        return { rows, annotationsIncomplete, find: (paths: readonly string[]) => inventory.findWithin(paths, selected, true) };
+        const byItemId = new Map(rows.flatMap(row => row.paths?.[0] ? [[agentSessionStorageRef(row.paths[0]).itemId, row] as const] : []));
+        return { rows, annotationsIncomplete, find: (paths: readonly string[]) => inventory.findWithin(paths, selected, true),
+            isStillDue(ref: StorageItemRefV1) {
+                const row = byItemId.get(ref.itemId);
+                return row !== undefined && isDue(row.updatedAtMs, readAgentCleanupDays(readCleanupPeriods(), row.agentId), now());
+            },
+        };
     }
 
     return { inventory, status, list, cleanupSources, prepareCleanup,
         discoverCleanupSources: async (periods: CleanupPeriods) => (await discover(Object.keys(periods), lifetime.signal))
-            .filter(source => agentSessionCleanup(source).allowed && readAgentCleanupDays(periods, source.key.agentId) !== null),
+            .filter(source => cleanupDays(periods, source) !== null),
         due: async (_input?: unknown, signal?: AbortSignal) => readDue(signal), keep, letGo, setRetention, refreshKeptNotices,
         dispose() {
             lifetime.abort();

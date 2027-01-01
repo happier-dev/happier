@@ -1,10 +1,16 @@
 import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1, projectAccountDataSourceCatalogV1, type AccountDataSourceReadOptionsV1 } from '../corpus/configuration/accountDataSources.js';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
-import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { PluginTargetedContributionSourceCustodyV1 } from '@happier-dev/plugin-sdk/contributions';
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import { fitActionResultSequenceV1 } from '@happier-dev/triage-sources/projection/actionResultSequence';
 import {
     createTriageConfigureSourceOfferV1,
+    isTriageSourceConnectedAccountInstanceV1,
+    TriageListScopeUnitsResultV1Schema,
+    type TriageConfiguredSourceConnectedAccountInstanceV1,
+    type TriageListScopeUnitsInputV1,
     type TriageConfigureSourceOfferV1,
     type TriageConfiguredSourceInstanceRecordV1,
     type TriageReadConfiguredSourceInstancesInputV1,
@@ -24,6 +30,11 @@ import {
     configuredSourceInstanceIsOwnedBy,
     readExactConfiguredSourceInstanceRow,
 } from '../corpus/configuration/administerConfiguredSourceInstance.js';
+import { readActiveConfiguredSourceRows } from '../corpus/configuration/readConfiguredSourceRows.js';
+import { readReachableTriageLaunchCandidatesV1, resolveTriageLaunchCandidatesV1 } from '../sessions/launchPlacement.js';
+import { readTriageProjectRegistryV1, type TRIAGE_PROJECTS_LIST_ACTION_ID_V1 } from '../sessions/projectCandidates.js';
+import { sourceResourceReadError } from '../sourceResourceFailure.js';
+import { triageConfiguredScopeDraft, type TriageAdmittedSourceV1 } from './listEntries.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { resolveTriageCallerSources } from './callerSource.js';
 import { renderSourceQualifiedId, sameTriageSourceIdentity } from '../corpus/identity/components.js';
@@ -47,11 +58,20 @@ import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.j
 const INVALID_CALLER: TriageReadConfiguredSourceInstancesResultV1 = Object.freeze({
     kind: 'invalidCaller',
 });
-function recordFrom(row: CorpusSourceInstanceRowV1): TriageConfiguredSourceInstanceRecordV1 {
+function recordFrom(
+    row: CorpusSourceInstanceRowV1,
+    initialScanPage: TriageReadConfiguredSourceInstancesInputV1['initialScanPage'],
+): TriageConfiguredSourceInstanceRecordV1 {
+    const active = row.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active;
+    const { configured } = row;
+    const sourceRead = initialScanPage && active && isTriageSourceConnectedAccountInstanceV1(configured)
+        ? { v: 1 as const, instance: configured, page: initialScanPage }
+        : undefined;
     return Object.freeze({
         v: 1,
-        lifecycle: row.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active ? 'active' : 'retired',
-        configured: row.configured,
+        lifecycle: active ? 'active' : 'retired',
+        configured,
+        ...(sourceRead === undefined ? {} : { sourceRead }),
     });
 }
 
@@ -75,6 +95,7 @@ export type TriageReadConfiguredSourceInstancesDepsV1 = Readonly<{
     signal?: AbortSignal;
     accountDataSources?: AccountDataSourceReadOptionsV1['accountDataSources'];
     configureSource?: TriageConfigureSourceOfferV1;
+    initialScanPage?: TriageReadConfiguredSourceInstancesInputV1['initialScanPage'];
 }>;
 
 /**
@@ -116,7 +137,105 @@ export async function readTriageConfiguredSourceInstances(
     const automatic = projectAccountDataSourceCatalogV1(deps.accountDataSources ?? [], [INTERNAL_TASK_SOURCE_RECORD_V1]);
     return fitTriageConfiguredSourceInstancesResult(projectAccountDataSourceCatalogV1(records, automatic)
         .filter(record => sources.some(candidate => configuredSourceInstanceIsOwnedBy(record.value, candidate)))
-        .map(record => recordFrom(record.value)), deps.configureSource);
+        .map(record => recordFrom(record.value, deps.initialScanPage)), deps.configureSource);
+}
+
+type EventReviewWorkspaceRead = NonNullable<TriageReadConfiguredSourceInstancesInputV1['forReviewWorkspace']>;
+type EventReviewSourceRead = Extract<EventReviewWorkspaceRead, { kind: 'source' }>;
+
+async function admitsEventReviewRepository(
+    request: EventReviewSourceRead,
+    configured: TriageConfiguredSourceConnectedAccountInstanceV1,
+    operation: NonNullable<TriageAdmittedSourceV1['operations']['listScopeUnits']>,
+    context: TriageDataActionContext,
+    options?: PluginCancellationOptions,
+): Promise<boolean> {
+    const draft = triageConfiguredScopeDraft(configured);
+    const read = async (input: TriageListScopeUnitsInputV1) => {
+        const result = TriageListScopeUnitsResultV1Schema.parse(await context.services.actions
+            .executeAdmittedTargetedOperation(operation, input, { ...options, machineAvailability: 'current' }));
+        if (result.kind === 'failed') throw sourceResourceReadError(result.failure);
+        return result;
+    };
+    const scope = await read({ v: 1, mode: 'configured', draft });
+    const selection = scope.selection;
+    const containsRepository = (unit: typeof scope.units[number]) => unit.collisionScope === request.repositoryScope
+        && (selection.kind === 'all' || selection.unitIds.includes(unit.id));
+    if (selection.kind === 'selected') {
+        if (scope.units.some(containsRepository)) return true;
+        if (scope.status === 'complete' && selection.unitIds.every(id =>
+            scope.units.some(unit => unit.id === id && unit.collisionScope !== undefined))) return false;
+    }
+
+    // Account-wide and older path-only scopes require the provider's repository identity.
+    let cursor: TriageListScopeUnitsInputV1['cursor'];
+    const seen: Set<string> = new Set();
+    do {
+        const page = await read({ v: 1, mode: 'available', draft, query: request.repository.repository,
+            ...(cursor === undefined ? {} : { cursor }) });
+        if (page.units.some(containsRepository)) return true;
+        if (page.status === 'complete') return false;
+        if (page.failure !== undefined) throw sourceResourceReadError(page.failure);
+        cursor = page.nextCursor;
+        advanceConfiguredSourceCollectionCursor(seen, cursor?.token);
+    } while (cursor !== undefined);
+    return false;
+}
+
+async function readEventReviewSource(
+    request: EventReviewSourceRead,
+    sourceInstances: Pick<CorpusCollectionHandleV1, 'query'>,
+    admitted: ReadonlyMap<string, TriageAdmittedSourceV1>,
+    targetSourceCustody: PluginTargetedContributionSourceCustodyV1 | undefined,
+    context: TriageDataActionContext,
+    options?: PluginCancellationOptions,
+): Promise<TriageReadConfiguredSourceInstancesResultV1> {
+    const instances: TriageConfiguredSourceInstanceRecordV1[] = [];
+    if (targetSourceCustody !== undefined) {
+        const rows = await readActiveConfiguredSourceRows(sourceInstances, options);
+        for (const row of rows.rows) {
+            const { configured } = row;
+            if (!isTriageSourceConnectedAccountInstanceV1(configured)
+                || !sameQualifiedConnectedAccountRef(configured.binding.account, request.credentialRef)) continue;
+            const source = admitted.get(renderSourceQualifiedId(configured.instance.source));
+            const prepare = source?.operations.prepareReviewWorkspace;
+            const listScope = source?.operations.listScopeUnits;
+            if (prepare === undefined || listScope === undefined
+                || !await admitsEventReviewRepository(request, configured, listScope, context, options)) continue;
+            const { target, point, contributor } = prepare.identity;
+            instances.push({ ...recordFrom(row, undefined), prepareReviewWorkspaceSelection: {
+                target: { pluginId: target.pluginId, sourceCustody: targetSourceCustody },
+                point,
+                contributor: { pluginId: contributor.pluginId, contributionId: contributor.contributionId,
+                    sourceCustody: contributor.sourceCustody },
+            } });
+        }
+    }
+
+    return fitTriageConfiguredSourceInstancesResult(instances);
+}
+
+async function readEventReviewWorkspaceChoices(
+    repository: EventReviewWorkspaceRead['repository'],
+    context: TriageDataActionContext,
+    options?: PluginCancellationOptions,
+): Promise<TriageReadConfiguredSourceInstancesResultV1> {
+    const registry = await readTriageProjectRegistryV1({
+        executeAction: (action: typeof TRIAGE_PROJECTS_LIST_ACTION_ID_V1, input: Readonly<{ includeUnlisted: true }>, cancellation) =>
+            context.services.actions.execute(action, input, cancellation),
+    }, options);
+    if (registry.status === 'unavailable') {
+        throw new PluginError({ code: registry.failure?.codes[0] ?? 'workspaceRequired', effectAttempted: false,
+            ...(registry.failure === undefined ? {} : { details: registry.failure }) });
+    }
+    const workspaces = readReachableTriageLaunchCandidatesV1(resolveTriageLaunchCandidatesV1({ forge: repository, projects: registry.projects }))
+        .map(({ serverId, machineId, rootPath }) => ({ serverId, machineId, rootPath }));
+    return fitActionResultSequenceV1(workspaces, (included, omittedCount) => ({
+        kind: 'read' as const,
+        instances: [],
+        reviewWorkspaces: [...included],
+        status: registry.complete && omittedCount === 0 ? 'complete' as const : 'truncated' as const,
+    })).result;
 }
 
 export function createTriageReadConfiguredSourceInstancesActionHandler(): TriageDataActionHandler<
@@ -127,6 +246,9 @@ export function createTriageReadConfiguredSourceInstancesActionHandler(): Triage
         const cancellation: PluginCancellationOptions | undefined = context.signal
             ? { signal: context.signal }
             : undefined;
+        const review = input.forReviewWorkspace;
+        if (review?.kind === 'workspaceChoices') return await readEventReviewWorkspaceChoices(review.repository, context, cancellation);
+
         const resolution = await resolveTriageCallerSources(context, cancellation, input.source);
         if (resolution.kind === 'invalidCaller') return INVALID_CALLER;
 
@@ -136,7 +258,11 @@ export function createTriageReadConfiguredSourceInstancesActionHandler(): Triage
         if (input.purpose === 'issueWatch' && callers.length === 0) return fitTriageConfiguredSourceInstancesResult([]);
         const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
         const admitted = indexTriageAdmittedSourcesV1(callers.map(caller => caller.contribution));
+        if (review?.kind === 'source') {
+            return await readEventReviewSource(review, sourceInstances, admitted, resolution.targetSourceCustody, context, cancellation);
+        }
         const accountDataSources = readAccountDataSourceRecordsV1(admitted);
+        const initialScanPage = input.source === undefined ? undefined : input.initialScanPage;
         if (input.exact !== undefined) {
             const exact = input.exact;
             // Resolve caller authority BEFORE deriving or reading another source's private row.
@@ -148,13 +274,14 @@ export function createTriageReadConfiguredSourceInstancesActionHandler(): Triage
             const row = stored?.value ?? null;
             return fitTriageConfiguredSourceInstancesResult(row !== null
                 && callers.some(caller => configuredSourceInstanceIsOwnedBy(row, caller.source))
-                ? [recordFrom(row)] : []);
+                ? [recordFrom(row, initialScanPage)] : []);
         }
         const selected = input.source && admitted.get(renderSourceQualifiedId(input.source));
         const configureSource = selected && createTriageConfigureSourceOfferV1(selected.contributor.pluginId, selected.descriptor);
         return await readTriageConfiguredSourceInstances(callers.map((caller) => caller.source), {
             sourceInstances,
             accountDataSources,
+            ...(initialScanPage === undefined ? {} : { initialScanPage }),
             ...(configureSource === undefined ? {} : { configureSource }),
             ...(context.signal ? { signal: context.signal } : {}),
         });

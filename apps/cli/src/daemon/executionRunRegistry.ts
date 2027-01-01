@@ -37,14 +37,15 @@ import { isPidPresent } from '@happier-dev/cli-common/process';
 import type { AgentIsolationMemberNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { resolveMemberReviewWorkRoot } from '@/daemon/agentRuntime/memberReviewWorkPath';
 import { processGenerationProvesReuse, readCurrentProcessStartTimeMs, readProcessIdentityByPid } from './processIdentity';
+import { releaseHeldExecutionRunAgent, type HeldExecutionRunAgent } from '@/subprocess/supervision/sessionHolder';
 import {
   RetainedExecutionRunRecordSchema, projectRetainedExecutionRunState, projectExecutionRunHostLoss,
-  type RetainedExecutionRunRecord,
+  type RetainedExecutionRunRecord, type RetainedStartedSession,
 } from '@/agent/runtime/bridges/executionRun/retainedState';
 import { retirePendingRunReviewSignIns } from './connectedServices/runs/pendingRunTeamAccount';
 import { hasPersistedExecutionRunRecoveryWait } from './connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
-import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
-import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
+import type { ExecutionRunActionResult, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId, isExecutionRunQuietWorkerUpdateId, shouldWakeParentForExecutionRunUpdate } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import type { LiveWorkItemV1, LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { resolveExecutionRunLifecycle } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
@@ -425,18 +426,19 @@ export function createRetainedExecutionRunTranscriptAppender(runId: string) {
   const statePath = retainedStatePath(runId);
   const transcriptPath = retainedTranscriptPath(runId);
   let storage: DeviceLocalSecretStorage | undefined;
-  return async (row: Omit<SessionStoredTranscriptRowV1, 'seq'>): Promise<void> => {
-    await serializeRetainedStateWrite(runId, async () => {
+  return async (row: Omit<SessionStoredTranscriptRowV1, 'seq'>): Promise<boolean> => {
+    return await serializeRetainedStateWrite(runId, async () => {
       // Deletion and GC serialize here too. A late observation must not recreate the journal.
       try {
-        if (!(await lstat(statePath)).isFile()) return;
+        if (!(await lstat(statePath)).isFile()) return false;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
         throw error;
       }
       storage ??= await readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile);
       const ciphertext = storage.sealJson({ purpose: 'execution_run_transcript', value: { runId, row } });
       await appendProtectedJsonl(transcriptPath, [ciphertext], 'cache');
+      return true;
     });
   };
 }
@@ -591,13 +593,73 @@ async function writeRetainedExecutionRunRecord(record: RetainedExecutionRunRecor
   else if (attentionChanged || visibleStateChanged) notifyRetainedExecutionRunFollowChanged(record, attentionChanged);
 }
 
-async function acknowledgeRetainedRunTerminal(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
+async function acknowledgeRetainedRunTerminal(input: RetainedExecutionRunWorkerUpdate, returnedToSession: boolean): Promise<void> {
   const record = await readRetainedExecutionRunRecord(input.update.workerId);
   if (!record) return;
   if (record.terminalEventId && input.localId === deriveExecutionRunWorkerUpdateLocalId(record.terminalEventId)) {
     const { terminalEventId: _accepted, ...accepted } = record;
-    await writeRetainedExecutionRunRecord(accepted);
+    await writeRetainedExecutionRunRecord({
+      ...accepted,
+      ...(returnedToSession && input.update.ownerState === 'succeeded' ? { resultReturnedAt: Date.now() } : {}),
+    });
   }
+}
+
+/** The result address and pending state read by both Work and the handover Action. */
+export function projectRetainedExecutionRunResult(
+  record: RetainedExecutionRunRecord | null,
+  sessionId: string,
+  ownerAccountId: string | undefined,
+) {
+  if (!record || record.state.sessionId !== sessionId || !isInstalledAccountExecutionRun({
+    run: record.state, installedAccountId: ownerAccountId,
+  })) return undefined;
+  return {
+    resultRecipientSessionId: record.resultRecipientSessionId ?? sessionId,
+    resultOutstanding: record.state.status === 'running' || Boolean(record.terminalEventId),
+    ...(record.resultReturnedAt !== undefined ? { resultReturnedAt: record.resultReturnedAt } : {}),
+  };
+}
+
+/** The host serializes result selection with the terminal checkpoint and its acknowledgement. */
+export async function handoverRetainedExecutionRunResult(input: Readonly<{
+  runId: string; sessionId: string; recipientSessionId: string; expectedRecipientSessionId: string; ownerAccountId: string;
+  claimReturn: (localId: string) => (() => void) | undefined;
+  checkPreviousReturn: (previous: Readonly<{ sessionId: string; terminalEventId: string }>) =>
+    Promise<'accepted' | 'openable' | 'unavailable'>;
+}>): Promise<ExecutionRunActionResult> {
+  const { runId, sessionId, recipientSessionId, expectedRecipientSessionId, ownerAccountId } = input;
+  return await serializeRetainedStateWrite(runId, async () => {
+    const record = await readRetainedExecutionRunRecord(runId);
+    const result = projectRetainedExecutionRunResult(record, sessionId, ownerAccountId);
+    if (!record || !result) return { ok: false, errorCode: 'run_access_denied', error: 'The Run must belong to this Account' };
+    const pending = record.terminalEventId;
+    if (!result.resultOutstanding) {
+      return { ok: false, errorCode: 'ineligible_state', error: 'This Run has already returned its result' };
+    }
+    const current = result.resultRecipientSessionId;
+    if (current !== expectedRecipientSessionId) {
+      return { ok: false, errorCode: 'currentness_conflict', error: 'The result recipient changed' };
+    }
+    const release = pending ? input.claimReturn(deriveExecutionRunWorkerUpdateLocalId(pending)) : undefined;
+    if (pending && !release) {
+      return { ok: false, errorCode: 'currentness_conflict', error: 'The result is being delivered' };
+    }
+    try {
+      if (pending && record.resultRecipientSessionId) {
+        const prior = await input.checkPreviousReturn({ sessionId: record.resultRecipientSessionId, terminalEventId: pending });
+        if (prior === 'accepted') return { ok: false, errorCode: 'ineligible_state', error: 'This Run has already returned its result' };
+        if (prior === 'unavailable') return { ok: false, errorCode: 'target_unavailable', error: 'The prior result delivery could not be checked' };
+      }
+      if (current !== recipientSessionId) {
+        const { resultRecipientSessionId: _previousRecipient, ...retained } = record;
+        await writeRetainedExecutionRunRecord(recipientSessionId === sessionId ? retained : { ...retained, resultRecipientSessionId: recipientSessionId });
+      }
+      return { ok: true, result: { runId, recipientSessionId } };
+    } finally {
+      release?.();
+    }
+  });
 }
 
 /** The parent's own direct report for this terminal occurrence reached its provider: the Run selected the
@@ -607,7 +669,10 @@ export async function isExecutionRunTerminalDeliveredToParent(input: Readonly<{
 }>): Promise<boolean> {
   const record = await readRetainedExecutionRunRecord(input.runId);
   if (record === null || record.state.sessionId !== input.sessionId
-    || record.state.terminalOccurrenceId !== input.terminalEventId || record.terminalEventId !== undefined) return false;
+    || record.state.terminalOccurrenceId !== input.terminalEventId) return false;
+  // The chosen return owns this occurrence, including while its delivery waits in local custody.
+  if (record.resultRecipientSessionId !== undefined) return true;
+  if (record.terminalEventId !== undefined) return false;
   const report = composeExecutionRunWorkerUpdate(record.state, input.terminalEventId);
   // Exact Run returns transfer custody to Pending before provider acceptance.
   return report !== null && !report.parentRunId;
@@ -616,6 +681,19 @@ export async function isExecutionRunTerminalDeliveredToParent(input: Readonly<{
 export async function retainExecutionRunState(state: ExecutionRunState, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate,
   requesterWorkAttributionV1?: RequesterWorkAttributionV1): Promise<void> {
   await writeRetainedExecutionRunCheckpoint(state, process.pid, terminalWorkerUpdate, requesterWorkAttributionV1);
+}
+
+export async function updateRetainedExecutionRunAgent(runId: string, agent: HeldExecutionRunAgent, ended: boolean): Promise<void> {
+  await serializeRetainedStateWrite(runId, async () => {
+    const record = await readRetainedExecutionRunRecord(runId);
+    if (!record || record.ownerPid !== process.pid
+      || record.ownerProcessStartTimeMs !== await readCurrentProcessStartTimeMs()) return;
+    const { heldAgents, ...state } = record;
+    if (ended && !heldAgents?.some(held => held.socketPath === agent.socketPath)) return;
+    const others = (heldAgents ?? []).filter(held => held.socketPath !== agent.socketPath);
+    const next = ended ? others : [...others, agent];
+    await writeRetainedExecutionRunRecord(next.length > 0 ? { ...state, heldAgents: next } : state, false, false, false);
+  });
 }
 
 export async function releaseRetainedExecutionRunHost(state: ExecutionRunState): Promise<void> {
@@ -627,6 +705,8 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
   await serializeRetainedStateWrite(state.runId, async () => {
     const ownerProcessStartTimeMs = ownerPid === null ? undefined : await readCurrentProcessStartTimeMs();
     const current = await readRetainedExecutionRunRecord(state.runId);
+    const heldAgents = current && ownerPid !== null && current.ownerPid === ownerPid
+      && current.ownerProcessStartTimeMs === ownerProcessStartTimeMs ? current.heldAgents : undefined;
     const attribution = requesterWorkAttributionV1 ?? state.requesterWorkAttributionV1 ?? current?.requesterWorkAttributionV1;
     const executionAuthorizationToken = state.executionAuthorization?.token ?? current?.executionAuthorizationToken;
     const guestWorkKey = state.guestWorkKey ?? current?.guestWorkKey;
@@ -639,10 +719,15 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
     const record: RetainedExecutionRunRecord = {
       ...(sessionHomeId ? { sessionHomeId } : {}),
       ownerPid,
+      ...(heldAgents ? { heldAgents } : {}),
       ...(attribution ? { requesterWorkAttributionV1: RequesterWorkAttributionV1Schema.parse(attribution) } : {}),
       ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}),
       ...(guestWorkKey ? { guestWorkKey } : {}),
       ...(ownerProcessStartTimeMs !== undefined ? { ownerProcessStartTimeMs } : {}),
+      ...(current?.startedSessions ? { startedSessions: current.startedSessions } : {}),
+      ...(current?.resultRecipientSessionId ? { resultRecipientSessionId: current.resultRecipientSessionId } : {}),
+      ...(current?.resultReturnedAt !== undefined && state.terminalOccurrenceId === current.state.terminalOccurrenceId
+        ? { resultReturnedAt: current.resultReturnedAt } : {}),
       state: projectRetainedExecutionRunState({
         ...state, ownedVendorSessionId: state.ownedVendorSessionId ?? current?.state.ownedVendorSessionId,
         nativeRuntimeActivity: ownerPid !== null && state.status === 'running' ? state.nativeRuntimeActivity : undefined,
@@ -662,6 +747,39 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
       outputChanged || !isDeepStrictEqual(record.state.usageLimitRecovery, current?.state.usageLimitRecovery),
       Boolean(state.terminalOccurrenceId && state.terminalOccurrenceId !== current?.state.terminalOccurrenceId),
       terminalWorkerUpdate);
+  });
+}
+
+export async function retainExecutionRunStartedSession(
+  runId: string,
+  started: Omit<RetainedStartedSession, 'sourceTurn' | 'delivered'>,
+): Promise<void> {
+  await serializeRetainedStateWrite(runId, async () => {
+    const record = await readRetainedExecutionRunRecord(runId);
+    if (!record?.state.sessionId || record.state.sessionId === started.sessionId) throw new Error('Missing Run Session custody');
+    if (record.startedSessions?.some(child => child.sessionId === started.sessionId)) return;
+    await writeRetainedExecutionRunRecord({
+      ...record, startedSessions: [...(record.startedSessions ?? []), started],
+    });
+  });
+}
+
+export async function updateRetainedExecutionRunStartedSession(
+  runId: string,
+  sessionId: string,
+  progress: Pick<RetainedStartedSession, 'sourceTurn' | 'delivered'>,
+): Promise<void> {
+  await serializeRetainedStateWrite(runId, async () => {
+    const record = await readRetainedExecutionRunRecord(runId);
+    const child = record?.startedSessions?.find(child => child.sessionId === sessionId);
+    if (!record?.startedSessions || !child || child.delivered) return;
+    if (child.sourceTurn && progress.sourceTurn
+      && (child.sourceTurn.id !== progress.sourceTurn.id || child.sourceTurn.status !== progress.sourceTurn.status)) {
+      throw new Error('Started Session return already has a committed Turn');
+    }
+    await writeRetainedExecutionRunRecord({
+      ...record, startedSessions: record.startedSessions.map(current => current === child ? { ...child, ...progress } : current),
+    });
   });
 }
 
@@ -824,6 +942,7 @@ type RetainedExecutionRunReconciliation = Readonly<{
   isPidSafeHappyProcess?: (pid: number) => boolean | Promise<boolean>;
   onReconciled?: (record: RetainedExecutionRunRecord, restingWithoutHost?: true) => void;
   onRestingWithoutHost?: (record: RetainedExecutionRunRecord) => void;
+  cleanupLostRunMaterialization?: (marker: ExecutionRunMarkerPersistenceRead) => Promise<void>;
 }>;
 
 function retainedRecordMatchesScope(record: RetainedExecutionRunRecord, scope: RetainedExecutionRunReconciliation['scope']): boolean {
@@ -856,7 +975,7 @@ export async function readRetainedSessionWorkflowCaptureRuns(scope: Readonly<{
 }
 
 function retainedRecordNeedsReconciliation(record: RetainedExecutionRunRecord): boolean {
-  return record.state.status === 'running' || Boolean(record.terminalEventId);
+  return record.state.status === 'running' || record.heldAgents !== undefined || Boolean(record.terminalEventId);
 }
 
 async function reconcileRetainedExecutionRunRecordsInternal(
@@ -916,7 +1035,8 @@ async function reconcileRetainedExecutionRunRecordInternal(
   }),
   onDirectoryMutated?: () => void,
 ): Promise<RetainedExecutionRunRecord | null | 'unavailable'> {
-  return await serializeRetainedStateWrite(runId, async () => {
+  let lostRunCleanupMarker: ExecutionRunMarkerPersistenceRead | undefined;
+  const result = await serializeRetainedStateWrite<RetainedExecutionRunRecord | null | 'unavailable'>(runId, async () => {
     // A checkpoint or acceptance ACK may have advanced the last observed state.
     let record: RetainedExecutionRunRecord | null;
     try {
@@ -931,6 +1051,33 @@ async function reconcileRetainedExecutionRunRecordInternal(
     }
     if (!record || !retainedRecordMatchesScope(record, params.scope)) return null;
     unavailableRetainedEntries.delete(retainedStatePath(runId));
+    const ownerEnded = record.ownerPid !== null && (record.state.status === 'running' || record.heldAgents !== undefined)
+      && !await isRetainedRunOwnerAlive(record, params.isPidAlive);
+    let releasedHold = false;
+    if (ownerEnded && record.heldAgents) {
+      const dispositions = await Promise.allSettled(record.heldAgents.map(releaseHeldExecutionRunAgent));
+      const remaining = record.heldAgents.filter((_, index) => {
+        const disposition = dispositions[index];
+        if (disposition.status === 'rejected') {
+          logger.warn('[executionRunRegistry] Could not release a held Run Agent', { error: disposition.reason });
+        }
+        return disposition.status !== 'fulfilled' || !disposition.value;
+      });
+      if (remaining.length !== record.heldAgents.length) {
+        const { heldAgents: _released, ...rest } = record;
+        record = remaining.length > 0 ? { ...rest, heldAgents: remaining } : rest;
+        releasedHold = true;
+      }
+    }
+    const saveReleasedHold = async (record: RetainedExecutionRunRecord): Promise<void> => {
+      if (!releasedHold) return;
+      try {
+        await writeRetainedExecutionRunRecord(record, false, false, false, undefined, await getStorage());
+        onDirectoryMutated?.();
+      } catch (error) {
+        logger.warn('[executionRunRegistry] Could not clear released Run Agent identities', { error });
+      }
+    };
     let next = record;
     if (record.state.status === 'running') {
       const { ownerPid } = record;
@@ -939,8 +1086,9 @@ async function reconcileRetainedExecutionRunRecordInternal(
         params.onRestingWithoutHost?.(record);
         return record;
       }
-      if (!await isRetainedRunOwnerAlive(record, params.isPidAlive)) {
+      if (ownerEnded) {
         if (record.state.interruptedInput && hasPersistedExecutionRunRecoveryWait(runId, record.state.sessionId === null)) {
+          await saveReleasedHold(record);
           params.onReconciled?.(record, true);
           params.onRestingWithoutHost?.(record);
           return record;
@@ -952,6 +1100,8 @@ async function reconcileRetainedExecutionRunRecordInternal(
             next = { ...record, state };
             await writeRetainedExecutionRunRecord(next, false, false, false, undefined, await getStorage());
             onDirectoryMutated?.();
+          } else {
+            await saveReleasedHold(record);
           }
           params.onReconciled?.(next, true);
           params.onRestingWithoutHost?.(next);
@@ -978,9 +1128,11 @@ async function reconcileRetainedExecutionRunRecordInternal(
           ...(resolvedSelection ? { resolvedSelection } : {}),
           updatedAtMs: params.nowMs, finishedAtMs: run.finishedAtMs ?? params.nowMs, ...(run.error ? { errorCode: run.error.code } : {}),
         });
+        if (cleanupReceipt && previousMarker) lostRunCleanupMarker = previousMarker;
         onDirectoryMutated?.();
       }
     }
+    if (next === record) await saveReleasedHold(record);
     if (next === record && record.terminalEventId) {
       const update = composeExecutionRunWorkerUpdate(record.state, record.terminalEventId);
       if (!update) {
@@ -999,6 +1151,9 @@ async function reconcileRetainedExecutionRunRecordInternal(
     params.onReconciled?.(next);
     return next;
   });
+  // Cleanup can use the retained state. Run it outside the per-Run write lock.
+  if (lostRunCleanupMarker) await params.cleanupLostRunMaterialization?.(lostRunCleanupMarker);
+  return result;
 }
 
 export async function reconcileRetainedExecutionRunRecord(
@@ -1017,6 +1172,7 @@ export type ExecutionRunMarker = DaemonExecutionRunMarker;
 type ExecutionRunMarkerPersistenceRead = DaemonExecutionRunMarkerPersistenceRead;
 
 const RetainedWorkerUpdateSchema = z.strictObject({
+  finishedAtMs: z.optional(z.number()),
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionV1Schema),
   sessionId: z.string().check(z.minLength(1)),
   localId: z.string().check(z.minLength(1)),
@@ -1170,14 +1326,26 @@ export async function readPendingExecutionRunWorkerUpdates(
   return await readPendingExecutionRunWorkerUpdatesInternal(onUnavailable, admittedUpdates, options);
 }
 
-/** A finished Run's result this Session is to go on with, which no runner of it has handed over yet. */
+export async function readExecutionRunWorkerUpdateSuccessor(input: RetainedExecutionRunWorkerUpdate) {
+  if (input.update.ownerState === 'running') return undefined;
+  const record = await readRetainedExecutionRunRecord(input.update.workerId);
+  return record?.state.sessionId === input.sessionId && record.terminalEventId
+    && deriveExecutionRunWorkerUpdateLocalId(record.terminalEventId) === input.localId && record.resultRecipientSessionId
+    ? { sessionId: record.resultRecipientSessionId, terminalEventId: record.terminalEventId } : undefined;
+}
+
+/** A finished Run's result still needs this Session's host to return it. */
 export async function isExecutionRunResultWaitingForSession(sessionId: string): Promise<boolean> {
-  return (await readPendingExecutionRunWorkerUpdates()).some(update => update.sessionId === sessionId && !update.parentRunId
-    && shouldWakeParentForExecutionRunUpdate(update));
+  for (const update of await readPendingExecutionRunWorkerUpdates()) {
+    if (update.sessionId !== sessionId) continue;
+    if (!update.parentRunId && shouldWakeParentForExecutionRunUpdate(update)) return true;
+    if (await readExecutionRunWorkerUpdateSuccessor(update)) return true;
+  }
+  return false;
 }
 
 /** Provider-acceptance ACK removes only the exact terminal observation it accepted. */
-export async function acknowledgeExecutionRunWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Promise<boolean> {
+export async function acknowledgeExecutionRunWorkerUpdate(input: RetainedExecutionRunWorkerUpdate, returnedToSession = false): Promise<boolean> {
   if (input.update.workerKind !== 'execution_run') return false;
   return serializeRetainedStateWrite(input.update.workerId, async () => {
     const path = retainedExecutionRunWorkerUpdatePath(input.update.workerId, input.localId);
@@ -1189,7 +1357,7 @@ export async function acknowledgeExecutionRunWorkerUpdate(input: RetainedExecuti
       if (!parsed.success || parsed.data.update.workerKind !== 'execution_run'
         || parsed.data.update.workerId !== input.update.workerId
         || parsed.data.localId !== input.localId || parsed.data.sessionId !== input.sessionId) return false;
-      await acknowledgeRetainedRunTerminal(input);
+      await acknowledgeRetainedRunTerminal(parsed.data, returnedToSession);
       await removeProtectedLocalStateFile(path);
       notifyExecutionRunLiveWorkChanged();
       return true;
@@ -1790,6 +1958,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
   expiredEphemeralRunsOnly?: boolean;
   removeMemberReviewWork?: RemoveMemberReviewWork;
   sessionRequestCredentials?: StoredCredentials;
+  cleanupLostRunMaterialization?: (marker: ExecutionRunMarkerPersistenceRead) => Promise<void>;
   isPidAlive: (pid: number) => boolean | Promise<boolean>;
   isPidSafeHappyProcess: (pid: number) => boolean | Promise<boolean>;
 }>): Promise<{ removedRunIds: string[] }> {
@@ -1961,6 +2130,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
     await serializeRetainedStateWrite(run.runId, async () => {
       const current = await readRetainedExecutionRunRecordWithStorage(run.runId, getStorage);
       if (!current?.terminalEventId && current?.state.retentionPolicy === 'ephemeral'
+        && !current.startedSessions?.some(child => !child.delivered)
         && current.state.status === run.status && current.state.finishedAtMs === run.finishedAtMs
         && !readRetryableSavedReviewWorkCwd(current.state)) {
         if (current.state.intent === 'review' && current.state.runClass === 'bounded') {

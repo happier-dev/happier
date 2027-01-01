@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
@@ -20,7 +21,6 @@ import { createFileHomeConnectionDescriptorContinuityStore } from '@/app/feature
 import { readHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
 import { seedCliTokenOnlyAuthForServer, seedCliDataKeyAuthForServer } from '../../../../../../../packages/tests/src/testkit/cliAuth';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
-import tweetnacl from 'tweetnacl';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { defineMachineProvisionerSchemas, MachineProvisionerCheckResultProtocolV1Schema, MachineProvisionerBootstrapCarrierV1Schema,
@@ -120,9 +120,9 @@ describe('remote managed enrollment through real CLI processes and Home', () => 
         settings.servers[seeded.serverId].homeConnectionDescriptor = descriptor;
         await writeFile(settingsPath, JSON.stringify(settings), { mode: 0o600 });
         const controller = { machineId: seeded.machineId, installationId: randomUUID() };
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, signInId, installationId: controller.installationId,
-            installationPublicKey: Buffer.from(controllerKeys.publicKey), pluginMaterializationRevision: BigInt(1), metadata: '{}' } });
+            installationMlDsa65PublicKey: Buffer.from(controllerKeys.publicKey), pluginMaterializationRevision: BigInt(1), metadata: '{}' } });
         const launch = defineProtocolObject({}, { policy: 'closed' });
         const native = defineProtocolObject({ id: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' });
         const roles = defineMachineProvisionerSchemas({ launch, resource: native });

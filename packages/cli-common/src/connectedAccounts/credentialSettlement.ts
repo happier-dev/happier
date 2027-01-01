@@ -112,6 +112,10 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
             values: Object.fromEntries(Object.entries(request.stagedCredentials).filter(([key]) => !secretKeys.has(key))),
             ...(references.length ? { secretRefs: Object.fromEntries(references) } : {}),
         });
+        const projectExpectedCredential = () => projectQualifiedConnectedAccountCredentialPlaintextV1({
+            ref: account, authenticationModeId: request.authenticationModeId, payload: expectedPayload,
+            metadata, now: params.now(),
+        });
         const reconcileCommitted = async (accountMode: AccountMode): Promise<SettlementResult | null> => {
             const committed = await params.readCredential(account);
             if (!committed) return null;
@@ -126,7 +130,10 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
                 plaintext: await params.open('credential', accountMode, committed.content), metadata: committed.metadata });
             const committedMetadata = { ...committed.metadata };
             if (metadata.authenticationProvenance === undefined) delete committedMetadata.authenticationProvenance;
-            if (!pluginJsonValuesEqual(payload, expectedPayload) || !pluginJsonValuesEqual(committedMetadata, metadata)
+            // Compare both credentials through the stored format, which can fill identity from metadata.
+            const expected = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: account,
+                authenticationModeId: request.authenticationModeId, plaintext: projectExpectedCredential(), metadata });
+            if (!pluginJsonValuesEqual(payload, expected) || !pluginJsonValuesEqual(committedMetadata, metadata)
                 || (stagedConfiguration === undefined && committed.configurationRevision !== request.expectedCredentialConfigurationRevision)) {
                 return { status: 'conflict', code: 'connected_account_settlement_conflict' };
             }
@@ -205,10 +212,7 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
                 }
             }
             failedStage = 'credential_materialization';
-            const content = await params.seal('credential', accountMode, projectQualifiedConnectedAccountCredentialPlaintextV1({
-                ref: account, authenticationModeId: request.authenticationModeId, payload: expectedPayload,
-                metadata: { ...(metadata.providerIdentity ? { providerIdentity: metadata.providerIdentity } : {}), scopes: metadata.scopes }, now: params.now(),
-            }));
+            const content = await params.seal('credential', accountMode, projectExpectedCredential());
             const initialConfiguration = request.expectedCredentialRevision === null && stagedConfiguration !== undefined
                 ? { expectedConfigurationRevision: null, replacementContentEnvelope: await params.seal('configuration', accountMode, stagedConfiguration) } : undefined;
             failedStage = 'credential_write';

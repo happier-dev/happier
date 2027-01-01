@@ -3,7 +3,7 @@ import { MachineRepairRefusalV1Schema } from '../machines/managed/repairCredenti
 export { splitCommunityIndexPublisherRequestV1, type CommunityIndexPublisherDestinationV1 } from './communityIndexPublisher.js';
 import { ReviewCreationAudienceErrorV1Schema } from '../reviews/reviewCreationAudienceV1.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
-import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetHttpResponseV1Schema, ReviewGetRequestV1Schema, REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewListRequestV1Schema } from '../reviews/reviewListV1.js';
+import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_ROUND_EVIDENCE_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetHttpResponseV1Schema, ReviewGetRequestV1Schema, REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewListRequestV1Schema } from '../reviews/reviewListV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AccountAvatarUpdateErrorV1Schema, AccountUsernameUpdateErrorV1Schema } from '../account/profile.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -278,12 +278,14 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   TeamSeatPaymentFailedV1Schema,
   TeamIdentityErrorV1Schema,
   TeamDirectoryErrorV1Schema,
+  // Read the exact Saved Secret reason before the additive Team Credential
+  // reader can discard it from a shared broker_operation_unavailable code.
+  SavedSecretResourceActionErrorV1Schema,
   TeamCredentialResourceErrorV1Schema,
   ManagedIdentityProviderErrorV1Schema,
   ManagedGitHubAppErrorV1Schema,
   ManagedGitHubAppCloneSourcesErrorV1Schema,
   AccountDirectoryRouteErrorResponseV1Schema,
-  SavedSecretResourceActionErrorV1Schema,
   DeploymentActionFailureV1Schema,
   ProjectDeploymentDefaultsFailureV1Schema,
   ProjectSourcesFailureV1Schema,
@@ -361,7 +363,8 @@ export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
     const parsed = schema.safeParse(value);
     if (parsed.success) return {
       code: parsed.data.error,
-      details: parsed.data.error === 'deployment_conflict' && 'details' in parsed.data ? parsed.data.details : parsed.data,
+      details: (parsed.data.error === 'deployment_conflict' || parsed.data.error === 'broker_operation_unavailable')
+        && 'details' in parsed.data ? parsed.data.details : parsed.data,
       ...(parsed.data.error === 'account_erasure_deployment_cleanup_required' && 'blocker' in parsed.data
         ? { actionDetails: projectAccountErasureDeploymentActionDetailsV1(parsed.data.blocker) }
         : {}),
@@ -452,9 +455,10 @@ export function bindHomeDomainActionHttpRequestV1(
     }
   }
   if (actionId === 'review.get') {
-    const { includeContentArtifact, includeHeaderArtifact, knownContentArtifactTag, ...body } = ReviewGetRequestV1Schema.parse(request.body);
+    const { includeContentArtifact, includeRoundEvidence, includeHeaderArtifact, knownContentArtifactTag, ...body } = ReviewGetRequestV1Schema.parse(request.body);
     // Older Homes ignore projection hints and receive the same closed POST body.
     const query = new URLSearchParams();
+    if (includeRoundEvidence) query.set(REVIEW_GET_ROUND_EVIDENCE_QUERY_V1, 'true');
     if (includeContentArtifact) query.set(REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, 'true');
     if (includeHeaderArtifact) query.set(REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, 'true');
     if (includeContentArtifact && knownContentArtifactTag) query.set(REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, knownContentArtifactTag);

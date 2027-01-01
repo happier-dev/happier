@@ -48,6 +48,7 @@ import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Sc
 import { WorkflowDefinitionEditResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MachineAccessGrantsListResponseV1Schema, type MachineAccessGrantSetInputV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -91,6 +92,33 @@ async function invokeP04Action(
                 ...(target.projectDirectory ? ['--project-directory', target.projectDirectory] : [])] : [])],
         acceptedExitCodes: [0, 1],
     });
+}
+
+/** A paired terminal requests a share. Its signed-in person approves in the App. */
+async function grantP04MachineAccess(
+    page: Page,
+    context: Parameters<typeof invokeP04Action>[0],
+    label: string,
+    input: MachineAccessGrantSetInputV1,
+) {
+    const requested = await invokeP04Action(context, label, 'machines.access.grant.set', input);
+    expect(requested.ok).toBe(true);
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(requested.data);
+    await gotoDomContentLoadedWithRetries(page,
+        `${context.uiBaseUrl}/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(input.serverId)}&happier_hmr=0`, 180_000);
+    await expect(page.getByTestId('approvals.approve')).toBeEnabled({ timeout: 60_000 });
+    await page.getByTestId('approvals.approve').click();
+
+    let read = 0;
+    await expect.poll(async () => {
+        const result = await invokeP04Action(context, `${label}-read-${++read}`, 'machines.access.grants.list', {
+            serverId: input.serverId, machineId: input.machineId,
+        });
+        expect(result.ok).toBe(true);
+        return MachineAccessGrantsListResponseV1Schema.parse(result.data).grants;
+    }, { timeout: 60_000 }).toEqual(expect.arrayContaining([
+        expect.objectContaining({ machineId: input.machineId, principal: input.principal, level: input.level }),
+    ]));
 }
 
 /** Discover opaque UI addresses from the mounted person-facing surface, then use ordinary reverse dispatch. */
@@ -1205,9 +1233,9 @@ test.describe('ui e2e: automations authoring', () => {
                 v: 1, teamId: team.id, accountId: readAccountIdFromToken(reader.token),
                 role: 'member', historyAccess: 'from_membership',
             })).ok).toBe(true);
-            expect((await invokeP04Action(context, 'f5-machine-audience', 'machines.access.grant.set', {
+            await grantP04MachineAccess(page, context, 'f5-machine-audience', {
                 serverId, machineId: context.machineId, principal: { kind: 'team', teamId: team.id }, level: 'view',
-            })).ok).toBe(true);
+            });
             const workflow = await createP04Workflow(context, 'f5-private-workflow', 'Release Machine check', {
                 version: 1, blocks: [{ kind: 'action', id: 'inspect', actionId: 'actions.policy.get',
                     input: { profiles: { kind: 'literal', value: true } } }],
@@ -1306,9 +1334,9 @@ test.describe('ui e2e: automations authoring', () => {
                 v: 1, teamId: team.id, accountId: actorId, role: 'member', historyAccess: 'from_membership',
             })).ok).toBe(true);
             const target = { machineId: actor.machineId, projectDirectory: actor.testDir };
-            expect((await invokeP04Action(actor, 'f8-machine-manager', 'machines.access.grant.set', {
+            await grantP04MachineAccess(actorPage, actor, 'f8-machine-manager', {
                 serverId, machineId: actor.machineId, principal: { kind: 'account', accountId: authorId }, level: 'admin',
-            })).ok).toBe(true);
+            });
             const workflow = await createP04Workflow(author, 'f8-workflow', 'Shared command check', {
                 version: 1,
                 defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
@@ -1668,9 +1696,9 @@ test.describe('ui e2e: automations authoring', () => {
             const linkedProject = OpenProjectResultV1Schema.parse(openLinked.data);
             if (linkedProject.kind !== 'opened') throw new Error(`Linked project did not open (${linkedProject.kind})`);
             // Both people can reach the check's execution placement; the profile remains private until review.
-            expect((await invokeP04Action(member, 'f9-check-machine', 'machines.access.grant.set', {
+            await grantP04MachineAccess(memberPage, member, 'f9-check-machine', {
                 serverId, machineId: member.machineId, principal: managerPrincipal, level: 'admin',
-            })).ok).toBe(true);
+            });
             const workflow = await createP04Workflow(manager, 'f9-check-workflow', 'Project message check', {
                 version: 1, blocks: [{ kind: 'action', id: 'check', actionId: 'machines.command.run',
                     input: { command: { kind: 'literal', value: 'echo P04-F9-profile-check' } } }],

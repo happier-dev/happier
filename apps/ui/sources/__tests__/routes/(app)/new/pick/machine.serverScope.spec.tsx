@@ -285,7 +285,7 @@ describe('machine picker server scope', () => {
         await act(async () => { await content().onSelectPool?.({ serverId: homeB, accountId: 'account-b', pool }); });
         expect(account.home.requests.filter(request => request.path === poolResolvePath).map(request => ({
             serverId: request.serverId, input: request.input,
-        }))).toEqual([{ serverId: savedHomeB, input: { poolId: pool.pool.id, requestKey: 'request-7' } }]);
+        }))).toEqual([{ serverId: savedHomeB, input: { poolId: pool.pool.id, requestKey: 'request-7', startOrigin: 'press' } }]);
         expectExactReturn('machine-1');
         expect(returnedParams().at(-1)?.machinePoolId).toBe(pool.pool.id);
     });

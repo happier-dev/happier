@@ -24,6 +24,7 @@ vi.mock('@/sync/domains/transfers/runtime/transferRuntime', () => ({
 
 import {
     captureComposerSubmissionSnapshot,
+    prepareComposerSubmissionSnapshot,
     readComposerSubmissionFieldCurrentness,
     type ComposerSubmissionRoute,
     type ComposerSubmissionSnapshot,
@@ -156,7 +157,7 @@ describe('composerSubmissionCoordinator', () => {
         expect(clearAcceptedSnapshot).toHaveBeenCalledWith(snapshot);
         expect(snapshot.text).toBe(text);
     });
-    it('drops only bound orphan attachment chips before admission and keeps captured custody for clearing', async () => {
+    it('blocks bound orphan attachment chips before admission and keeps the captured draft intact', async () => {
         const removed = '[missing](happier-ref:attachment:gone)';
         const retained = '[screen](happier-ref:attachment:upload-1)';
         const text = `See ${removed} then ${retained}; literal ${removed}`;
@@ -166,12 +167,17 @@ describe('composerSubmissionCoordinator', () => {
         ] });
         const admit = vi.fn(async (_snapshot: ComposerSubmissionSnapshot) => ({ status: 'accepted' as const }));
         const clearAcceptedSnapshot = vi.fn(() => true);
-        await submitComposerSnapshot({ snapshot, attachmentDraftIds: ['upload-1'],
+        const result = await submitComposerSnapshot({ snapshot, attachmentDraftIds: ['upload-1'],
             route: { kind: 'session', ref: { kind: 'session', sessionId: 'session-1' }, admit }, clearAcceptedSnapshot });
-        expect(admit.mock.calls[0]?.[0]).toMatchObject({ text: `See  then ${retained}; literal ${removed}`, references: [
-            expect.objectContaining({ ref: 'attachment:upload-1', start: 10, end: 10 + retained.length }),
-        ] });
-        expect(clearAcceptedSnapshot).toHaveBeenCalledWith(snapshot);
+        expect(result).toMatchObject({ status: 'blocked', reason: 'attachmentUnavailable', snapshot: {
+            text, references: snapshot.references,
+        } });
+        expect(admit).not.toHaveBeenCalled();
+        expect(clearAcceptedSnapshot).not.toHaveBeenCalled();
+        expect(prepareComposerSubmissionSnapshot(snapshot, ['upload-1'])).toMatchObject({
+            text: `See  then ${retained}; literal ${removed}`,
+            references: [expect.objectContaining({ ref: 'attachment:upload-1', start: 10, end: 10 + retained.length })],
+        });
     });
     afterEach(() => {
         getComposerMediaContentAvailabilitySpy.mockReset();

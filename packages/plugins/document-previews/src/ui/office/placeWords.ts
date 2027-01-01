@@ -22,6 +22,7 @@ export function officePlaceWords(copy: OfficeCopy, place: OfficePlace, kind?: st
     }
     if (place.format === 'docx') return (paragraph && paragraphWords(copy, paragraph)) ?? copy('officePage.quote', { text: place.text });
     const slide = copy('slide', { number: place.slide + 1 });
+    if (kind === 'logo') return copy('officePage.theLogo', { slide });
     if (kind === 'picture') return copy('officePage.thePicture', { slide });
     return place.text ? copy('officePage.onSlide', { slide, text: place.text }) : slide;
 }

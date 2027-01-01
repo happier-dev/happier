@@ -282,7 +282,7 @@ describe('W87 Voice Transcript, History & Context Cost Contracts', () => {
       voiceShareRecentMessages: true,
       voiceShareToolNames: true,
       voiceShareToolArgs: false,
-    });
+    }, undefined);
     const sortCalls = sortSpy.mock.calls.length;
     sortSpy.mockRestore();
 

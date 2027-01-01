@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { DesignBuildFailedLookV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactBlobReferenceV1Schema, ArtifactRevisionV1Schema, ArtifactSavedByV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { ComputerProviderIdV1Schema, ComputerTargetV1Schema, SessionImageFileReferenceV1Schema,
@@ -80,6 +80,27 @@ export const DesignBuildSaveInputV1Schema = z.strictObject({
     failedLook: failedLookFacts.optional(),
     views: z.array(z.strictObject({ ...viewFacts, reference: image.optional(), built: image.optional(), ...builtPictureFacts })),
 });
+
+const pickedPicture = z.strictObject({
+    ...dimensions,
+    mime: z.literal('image/png'),
+    data: z.string(),
+});
+export const DesignBuildPickedSaveInputV1Schema = z.strictObject({
+    designArtifactRef: artifact,
+    requestId: z.uuid(),
+    pickedPicture,
+    reference: z.discriminatedUnion('kind', [
+        z.strictObject({ kind: z.literal('saved'), number: z.int().positive(), viewId: designId }),
+        z.strictObject({
+            kind: z.literal('rendered'), selection: DesignBuildManifestV1Schema.shape.selection, viewId: designId,
+            views: z.array(z.strictObject({ ...viewFacts, reference: pickedPicture })),
+        }),
+    ]),
+});
+export function hasDesignBuildPicturePair(views: z.output<typeof DesignBuildSaveInputV1Schema>['views']): boolean {
+    return views.some(view => view.reference && view.built);
+}
 
 export const DesignBuildAddressV1Schema = z.strictObject({ designArtifactRef: artifact });
 export const DesignBuildNumberAddressV1Schema = DesignBuildAddressV1Schema.extend({ number: z.int().positive() });

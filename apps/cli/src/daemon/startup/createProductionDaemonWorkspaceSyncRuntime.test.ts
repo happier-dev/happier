@@ -1,6 +1,6 @@
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -12,7 +12,7 @@ import { requesterSessionCredentialPath } from '@/daemon/sessionEncryption/reque
 import { tmpdir } from 'node:os';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
-import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { IrohError } from '@happier-dev/iroh-native/node';
 import { createDirectRouteGrantSigningInputV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { z } from 'zod';
@@ -515,10 +515,10 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     if (!admitted) throw new Error('Real requester Account admission was refused');
     onTestFinished(() => admitted.dispose());
     const installedIdentities = new Map([fixture.sourceRef.machineId, fixture.targetChildRef.machineId].map(machineId => {
-      const keys = nacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       return [machineId, { version: 1 as const, createdAt: 1,
         installationId: machineId === fixture.sourceRef.machineId ? fixture.controller.installationId : fixture.targetChildInstallationId,
-        publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }] as const;
+        publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }] as const;
     }));
     sourceInstallation = installedIdentities.get(fixture.sourceRef.machineId)!;
     const receiverInstallation = installedIdentities.get(receiver.machineId)!;
@@ -541,7 +541,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
           callerAuthority: 'present_user', workspaceWrites: 'allow' } });
       const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
       const content = installedContent.createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
-        installationId: sourceInstallation.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(sourceInstallation.publicKey, 'base64url') }), method, routing });
+        installationId: sourceInstallation.installationId }, recipient: installationRecipientFixture(sourceInstallation), method, routing });
       const params = await socketRpcCodec.encodeParams(content, request, { method, callId: 'b'.repeat(32) });
       const sourceExecution = socketSchemas.WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'persistent-source-packet', params,
         externalActionExecution: execution.createExternalActionMachineRpcExecution({ context: {
@@ -1136,7 +1136,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         rootFingerprint: await computeWorkspaceSyncRootFingerprint(fixture.targetPath) };
       if (lifetime === 'foreign-actor') {
         if (!fixture.targetParent) throw new Error('Receiving target runtime is unavailable');
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const admission = { machineId: fixture.targetRef.machineId, installationId: 'target-parent-installation',
           actorAccountId: 'foreign-account', custodianAccountId: 'owner', role: 'use' as const, encryptionMode: 'plain' as const };
         let lastAdmission: Awaited<ReturnType<typeof authorizeMachineRpcRequest>> | undefined;
@@ -2173,9 +2173,9 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       Buffer.from(JSON.stringify({ sub: 'target-owner' })).toString('base64url'), 'fixture-signature'].join('.'), encryption: null };
     const targetApi = await ApiClient.create(targetCredentials);
     const nativeDial = vi.fn(async () => { throw new IrohError('transport_timeout', 'private native address'); });
-    const signingIdentity = nacl.sign.keyPair();
+    const signingIdentity = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(102)), secretKey: new Uint8Array(32).fill(102) };
     const rotatedSigningIdentity = refusal === 'Home signing key renews before the trust snapshot refreshes'
-      ? nacl.sign.keyPair() : undefined;
+      ? { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) } : undefined;
     let targetReads = 0;
     const sourceEndpoint = { endpointId: 'a'.repeat(64), directAddresses: ['127.0.0.1:7777'] };
     let targetRpc: RpcHandlerManager | undefined;
@@ -2195,7 +2195,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         ...(refusal === 'Missing verified Home binding' ? { resolveVerifiedHomeId: async () => undefined } : {}),
         mintGrant: async (request, signal) => {
           if (refusal === 'Home carrier refusal') return await targetApi.mintPeerMediationRouteGrant(request, { signal });
-          if (request.kind !== 'ephemeral_ed25519') throw new Error('Expected the finite-carrier grant request');
+          if (request.kind !== 'ephemeral_ml_dsa_65') throw new Error('Expected the finite-carrier grant request');
           grantScopes.push(request.scope);
           const { kind, ttlMs, ...binding } = request;
           const otherMachine = code === 'transport_identity_mismatch' ? 'different-source-machine' : undefined;
@@ -2207,7 +2207,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
             aud: 'happier-daemon-route-grant' as const, proofKind: kind };
           const grant = { payload, signature: {
             keyId: rotatedSigningIdentity ? 'renewed' : 'current',
-            alg: 'Ed25519' as const, valueBase64Url: Buffer.from(nacl.sign.detached(
+            alg: 'ml-dsa-65' as const, valueBase64Url: Buffer.from(signMlDsa65(
               Buffer.from(createDirectRouteGrantSigningInputV2(payload)), (rotatedSigningIdentity ?? signingIdentity).secretKey)).toString('base64url'),
           } };
           return refusal === 'Source endpoint renews during grant issuance' ? grant : { grant, targetEndpoint: sourceEndpoint };
@@ -3063,17 +3063,17 @@ describe('source handoff through real daemon controllers', () => {
       originalActionEnvelope: envelope,
       sourceContext: { machineAdmission: admission, callerAuthority: 'present_user', workspaceWrites: 'allow' } });
     const installedIdentities = new Map([fixture.sourceRef.machineId, fixture.targetRef.machineId].map(machineId => {
-      const keys = nacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       return [machineId, { version: 1 as const, createdAt: 1,
         installationId: machineId === fixture.sourceRef.machineId ? fixture.controller.installationId
           : fixture.targetChildInstallationId,
-        publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }] as const;
+        publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }] as const;
     }));
     const installedSource = installedIdentities.get(fixture.sourceRef.machineId)!;
     const installedTarget = installedIdentities.get(fixture.targetRef.machineId)!;
     const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const content = installedContent.createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
-      installationId: installedSource.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(installedSource.publicKey, 'base64url') }), method, routing: sourceRouting });
+      installationId: installedSource.installationId }, recipient: installationRecipientFixture(installedSource), method, routing: sourceRouting });
     const params = await socketRpcCodec.encodeParams(content, projectInput, { method, callId: 'a'.repeat(32) });
     const sourceExecution = socketSchemas.WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'ready63-source-packet', params,
       externalActionExecution: execution.createExternalActionMachineRpcExecution({ context: {
@@ -3665,7 +3665,7 @@ describe('recovered requester cleanup target phase routing', () => {
     const preparedEndpoint = {
       machineId: 'machine-b',
       installationId: 'target-installation',
-      installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url'),
+      installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url'),
     };
     const targetPhaseCalls: Array<{
       descriptor: Parameters<NonNullable<Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspaceTargetPhase']>>[0];
@@ -4383,7 +4383,7 @@ describe('recovered requester cleanup target phase routing', () => {
     const preparedEndpoint = {
       machineId: 'machine-b',
       installationId: 'target-installation',
-      installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url'),
+      installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url'),
     };
     const targetPhaseCalls: Array<{
       descriptor: Parameters<NonNullable<Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspaceTargetPhase']>>[0];
@@ -5142,7 +5142,7 @@ describe('recovered requester cleanup target phase routing', () => {
       daemonToken: custodianToken,
       isHomeCurrent: () => true,
       getObservedServerIdentityId: async () => serverId,
-      readInstallation: () => ({ installationId: 'source-installation', privateKey: nacl.sign.keyPair().secretKey }),
+      readInstallation: () => ({ installationId: 'source-installation', privateKey: installationKeyPairFixture().secretKey }),
     };
     const targetPhaseCalls: Array<{ method: string; phase: string }> = [];
     const callWorkspaceTargetPhase = vi.fn<

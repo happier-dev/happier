@@ -14,19 +14,20 @@ import { connectToStrictHomeGateway } from '../../src/testkit/tls/strictHomeGate
 const run = createRunDirs({ runLabel: 'core' });
 
 test.each([
-  { kind: 'nginx', forwardedFormat: 'nginx_escaped_pem' },
-  { kind: 'caddy', forwardedFormat: 'rfc9440_client_cert' },
-] as const)('a fresh deployment-only $kind Home provisions two certificate Accounts', async ({ kind, forwardedFormat }) => {
+  { kind: 'nginx', keys: 'P-256', forwardedFormat: 'nginx_escaped_pem' },
+  { kind: 'nginx', keys: 'P-384', forwardedFormat: 'nginx_escaped_pem' },
+  { kind: 'caddy', keys: 'P-256', forwardedFormat: 'rfc9440_client_cert' },
+] as const)('a fresh deployment-only $kind Home with $keys keys provisions two certificate Accounts and keeps one after its certificate is renewed', async ({ kind, keys, forwardedFormat }) => {
   const [gatewayPort, homePort] = await Promise.all([reserveAvailablePort(), reserveAvailablePort()]);
   const homeUrl = `http://127.0.0.1:${homePort}`;
   const gateway = await createStrictHomeGatewayFixture({
-    kind, protectedPort: gatewayPort, homeUrl, ordinaryHomeUrl: homeUrl, nginxForwardedFormat: 'nginx_escaped_pem',
+    kind, keys, protectedPort: gatewayPort, homeUrl, ordinaryHomeUrl: homeUrl, nginxForwardedFormat: 'nginx_escaped_pem',
   });
   let home: Awaited<ReturnType<typeof startServerLight>> | undefined;
   try {
     const protectedHome = `${gateway.origins.protected}/home`;
     home = await startServerLight({
-      testDir: join(run.testDir('home-certificate-deployment-baseline'), kind), port: homePort, dbProvider: 'sqlite',
+      testDir: join(run.testDir('home-certificate-deployment-baseline'), `${kind}-${keys}`), port: homePort, dbProvider: 'sqlite',
       extraEnv: {
         HAPPIER_PUBLIC_SERVER_URL: protectedHome,
         HAPPIER_CANONICAL_SERVER_URL: protectedHome,
@@ -42,19 +43,20 @@ test.each([
       },
     });
 
-    const ids: string[] = [];
-    for (const person of ['A', 'B'] as const) {
+    const signIn = async (person: 'A' | 'renewedA' | 'B') => {
       const client = await connectToStrictHomeGateway(gateway, 'protected', person);
       const response = await client.requestJson<{ success?: boolean; token?: string; error?: string }>(
         `${protectedHome}/v1/auth/mtls`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provisionPlain: true }) },
       );
-      expect(response.status, `${person} signs in for the first time (${response.data?.error ?? 'no error code'})`).toBe(200);
+      expect(response.status, `${person} signs in (${response.data?.error ?? 'no error code'})`).toBe(200);
       expect(response.data?.success).toBe(true);
       const accountId = response.data?.token && readAccountIdFromToken(response.data.token);
       if (!accountId) throw new Error(`${person} did not receive an Account credential`);
-      ids.push(accountId);
-    }
-    expect(new Set(ids).size).toBe(2);
+      return accountId;
+    };
+    const accountA = await signIn('A');
+    expect(await signIn('B')).not.toBe(accountA);
+    expect(await signIn('renewedA')).toBe(accountA);
   } finally {
     await Promise.all([gateway.stop(), home?.stop()]);
   }

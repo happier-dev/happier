@@ -5,9 +5,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
+import { deriveConfiguredSourceInstanceTag } from '../corpus/identity/tags.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { createTriageReobserveEntryActionHandler, reobserveTriageEntry } from './reobserveEntry.js';
-import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema, TriageReobserveEntryResultV1Schema } from './reobserveEntryProtocol.js';
+import { readTriageExactEntryObservation, TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema, TriageReobserveEntryResultV1Schema } from './reobserveEntryProtocol.js';
 import { reobserveTriagePostMutationRow, type TriageExactEntryReadV1 } from '../ui/detail/postMutationReobservation.js';
 import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageRunConfiguredActionInputV1Schema } from './configuredActionRunProtocol.js';
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from './entryDetailProtocol.js';
@@ -16,6 +17,39 @@ import { registeredTriageActionHandler } from '../sessions/testkit/entrySessionT
 const fixture = createTriageSourceV1Fixture();
 
 describe('reobserveTriageEntry', () => {
+  it('uses the exact readable connection when a second connection is denied', async () => {
+    const { collections, control } = createTestkitCorpusCollections();
+    const entryRef = fixture.detailInput.observation.entryRef;
+    const source = entryRef.source;
+    const readable = fixture.configuredInstance.instance.sourceInstanceId;
+    for (const [position, sourceInstanceId] of [readable, '33333333-3333-4333-8333-333333333333'].entries()) {
+      control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: `a${String(position).repeat(42)}`,
+        sourceQualifiedId: `${source.pluginId}/${source.localId}`, lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+        configuredAtMs: 1, configured: { ...fixture.configuredInstance,
+          instance: { ...fixture.configuredInstance.instance, sourceInstanceId } },
+      }));
+    }
+    const executeGet = vi.fn(async (_operation: unknown, input: TriageGetInputV1) => {
+      if (input.instance.instance.sourceInstanceId !== readable) throw new Error('Request denied');
+      if (fixture.getResult.kind !== 'present') throw new Error('Missing fixture');
+      return { ...fixture.getResult, snapshot: { ...fixture.getResult.snapshot, state: { presentation: 'closed' as const } } };
+    });
+    const context = { surface: 'cli', services: {
+      storage: { account: { collection: () => collections.sourceInstances } },
+      targetedContributions: { observeForSelf: () => ({
+        readCurrent: async () => ({ contributions: [{
+          contributor: { pluginId: source.pluginId, contributionId: source.localId },
+          descriptor: fixture.descriptor, operations: { get: {} },
+        }] }),
+        dispose: () => {},
+      }) },
+      actions: { executeAdmittedTargetedOperation: executeGet },
+    } } as unknown as PluginInvocationContext;
+    await expect(createTriageReobserveEntryActionHandler()({ v: 1, blockers: [entryRef] }, context))
+      .resolves.toEqual({ kind: 'blocker_states', states: ['closed'] });
+    expect(executeGet).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the source investigation default transient through an exact read', async () => {
     const result = await reobserveTriageEntry({
       entryRef: fixture.detailInput.observation.entryRef,
@@ -60,10 +94,53 @@ describe('reobserveTriageEntry', () => {
       }, { entryRef: fixture.detailInput.observation.entryRef }, [], fixture.configuredInstance.instance.sourceInstanceId,
       { onReadFailure });
       expect(row).toBeNull();
-      expect(onReadFailure).toHaveBeenCalledWith(expect.objectContaining({ code, message: source.pluginId }));
-      expect(onReadFailure.mock.calls[0]?.[0]).not.toHaveProperty('details.requestId');
+      expect(onReadFailure).toHaveBeenCalledWith(expect.objectContaining({
+        failure: expect.objectContaining({ code, message: source.pluginId }),
+        sourceFailure: expect.objectContaining({ class: 'unknown', code }),
+      }));
+      expect(onReadFailure.mock.calls[0]?.[0].failure).not.toHaveProperty('details.requestId');
+      await expect(readTriageExactEntryObservation({
+        executeAction: async (_action, input) => createTriageReobserveEntryActionHandler()(
+          TriageReobserveEntryInputV1Schema.parse(input), context),
+      }, fixture.detailInput.observation.entryRef, {
+        sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      }, { required: true })).rejects.toMatchObject({ code, data: { effectAttempted: false } });
     },
   );
+
+  it('refuses an admitted Event source if the exact read names a different instance', async () => {
+    const { collections, control } = createTestkitCorpusCollections();
+    const configured = fixture.configuredInstance;
+    const { source } = configured.instance;
+    const instanceTag = await deriveConfiguredSourceInstanceTag(collections.sourceInstances, {
+      source, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
+    });
+    control.sourceInstances.seed(toCorpusStoredValue({
+      instanceTag, sourceQualifiedId: `${source.pluginId}/${source.localId}`,
+      lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured,
+    }));
+    const executeGet = vi.fn(async () => fixture.getResult);
+    const context = {
+      services: {
+        storage: { account: { collection: () => collections.sourceInstances } },
+        targetedContributions: { observeForSelf: () => ({
+          readCurrent: async () => ({ contributions: [{
+            contributor: { pluginId: source.pluginId, contributionId: source.localId },
+            descriptor: fixture.descriptor, operations: { get: {} },
+          }] }), dispose: () => {},
+        }) },
+        actions: { executeAdmittedTargetedOperation: executeGet },
+      },
+    } as unknown as PluginInvocationContext;
+    await expect(createTriageReobserveEntryActionHandler()(TriageReobserveEntryInputV1Schema.parse({
+      v: 1,
+      entryRef: fixture.detailInput.observation.entryRef,
+      sourceInstanceId: '33333333-3333-4333-8333-333333333333',
+      forSessionPullRequest: true,
+      configuredSource: configured,
+    }), context)).rejects.toMatchObject({ code: 'invalid_input', data: { effectAttempted: false } });
+    expect(executeGet).not.toHaveBeenCalled();
+  });
 
   it.each([undefined, {}, { assigneeIds: [] }, {
     assigneeIds: Array.from({ length: 250 }, (_, i) => ({ id: `person-${i}`, label: `Person ${i}` })),
@@ -227,6 +304,16 @@ describe('reobserveTriageEntry', () => {
         .resolves.toMatchObject({ status: 'unavailable', reason: 'newSessionUnsupported' });
     } else {
       expect(observed).not.toHaveProperty('comparisonSource');
+    }
+    if (reader === 'host') {
+      const exactRead = await readTriageExactEntryObservation({
+        executeAction: async (_action, input) => createTriageReobserveEntryActionHandler()(
+          TriageReobserveEntryInputV1Schema.parse(input), context),
+      }, fixture.detailInput.observation.entryRef, {
+        sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+        lastKnownLocator,
+      }, { required: true, includeTaskFields: true });
+      expect(exactRead).toMatchObject({ taskFields: { title: 'Confirmed title', body: 'Exact notes' } });
     }
   });
 

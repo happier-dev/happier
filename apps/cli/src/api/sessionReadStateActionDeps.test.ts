@@ -104,7 +104,7 @@ describe('Session read-state HTTP Action adapter', () => {
   });
 
   it.each([
-    { error: 'credential_scope_denied', sessionId: 'unexpected-top-level-field' },
+    { error: 'credential_scope_denied', requestId: 42 },
     { error: 'unknown_denial' },
   ])('keeps malformed or unknown 403s closed', async (payload) => {
     app.post('/v2/sessions/:sessionId/read-state', async (_request, reply) => reply.code(403).send(payload));

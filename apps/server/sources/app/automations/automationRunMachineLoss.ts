@@ -11,6 +11,18 @@ export const automationRunNeedsMachineWhere = {
 } satisfies Prisma.AutomationRunWhereInput;
 
 /**
+ * Such Runs of these computers, one row per Run and computer. It starts from the computers' own assignments:
+ * asked from the Run side, the database reads every Run with its saved Workflow copy.
+ */
+export async function readAutomationRunsNeedingMachinesInTx(tx: Tx, machineIds: readonly string[]) {
+    const rows = await tx.automationRunAssignment.findMany({
+        where: { machineId: { in: [...machineIds] }, run: automationRunNeedsMachineWhere },
+        select: { machineId: true, run: { select: { id: true, accountId: true } } },
+    });
+    return rows.map(({ machineId, run }) => ({ ...run, machineId }));
+}
+
+/**
  * The one decision that no computer of a Run ever comes back: every Machine of its frozen assignment snapshot was
  * removed, or the Home deleted its computer. The Run keeps its own Account custody; a Team-granted controller need not
  * belong to that same Account. Replacement is deliberately not enough: it is reversible, and undo can make that exact

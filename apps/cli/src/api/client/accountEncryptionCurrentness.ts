@@ -18,10 +18,10 @@ import { readStoredCredentials, type AccountE2eeCustodyHolder } from '@/persiste
 import { ConfiguredHomeGatewayRefusal } from '@/server/homeClientCertificateFiles';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveConnectedServicesServerApiTimeoutMs } from './connectedServicesServerApiTimeout';
-import { createHttpStatusError } from './httpStatusError';
+import { createHttpStatusError, readHomeGatewayPageError, readServerRefusalCode } from './httpStatusError';
 import { SignedHomeAuthorizationHttpError } from './homeAuthorizationHttpFailure';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
-import { classifyServerEndpointError } from './classifyServerEndpointError';
+import { carryServerRetryAfter, classifyServerEndpointError } from './classifyServerEndpointError';
 import { readWithCommandHomeWait } from './silentHomeWait';
 import { admitCliReportedAccountMode, reactivateKeptAccountKeys } from './accountModeAdmission';
 import { invalidateAccountEncryptionCurrentnessAttempt, observeFreshAccountEncryptionCurrentnessInAttempt } from './accountEncryptionCurrentnessAttempt';
@@ -258,6 +258,7 @@ async function performConditionalCurrentnessGet(params: Readonly<{
   timeoutMs?: number;
   signal?: AbortSignal;
   cacheBearerToken: string | null;
+  beforeRequest?: () => void;
 }>): Promise<ConditionalCurrentnessRequestResult> {
   const cacheKey = params.cacheBearerToken
     ? resolveCurrentnessCacheKey(params.serverBaseUrl, params.cacheBearerToken, params.path)
@@ -265,13 +266,15 @@ async function performConditionalCurrentnessGet(params: Readonly<{
   const cached = cacheKey ? conditionalCurrentnessCache.get(cacheKey) : undefined;
   const send = async (ifNoneMatch?: string): Promise<AccountEncryptionCurrentnessHttpResponse> => {
     if (params.request) return await params.request();
-    return await readWithCommandHomeWait(params.serverBaseUrl, params, timeout =>
-      axios.get(`${params.serverBaseUrl}${params.path}`, {
+    return await readWithCommandHomeWait(params.serverBaseUrl, params, timeout => {
+      params.beforeRequest?.();
+      return axios.get(`${params.serverBaseUrl}${params.path}`, {
         headers: ifNoneMatch ? { ...params.headers, 'If-None-Match': ifNoneMatch } : params.headers,
         ...(timeout !== undefined ? { timeout } : {}),
         validateStatus: () => true,
         ...(params.signal ? { signal: params.signal } : {}),
-      }));
+      });
+    });
   };
   let response: AccountEncryptionCurrentnessHttpResponse;
   try {
@@ -335,6 +338,7 @@ export async function fetchAccountSealEncryptionCurrentness(params: Readonly<{
   serverBaseUrl?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+  beforeRequest?: () => void;
 }>): Promise<AccountEncryptionCurrentnessResponse> {
   const serverBaseUrl = (params.serverBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
   const headers: Readonly<Record<string, string>> = params.authorizationHeaders
@@ -349,9 +353,20 @@ export async function fetchAccountSealEncryptionCurrentness(params: Readonly<{
     timeoutMs: params.timeoutMs,
     signal: params.signal,
     cacheBearerToken,
+    beforeRequest: params.beforeRequest,
   });
   if (result.kind === 'cached') {
     return result.value;
+  }
+  if (params.beforeRequest) {
+    try {
+      return parseAndCacheCurrentnessResponse(result.response, result.cacheKey);
+    } catch (error) {
+      if (error instanceof AccountEncryptionCurrentnessUnavailableError && error.cause instanceof Error) {
+        carryServerRetryAfter(error.cause, { headers: result.response.headers });
+      }
+      throw error;
+    }
   }
   return parseAndCacheCurrentnessResponse(result.response, result.cacheKey);
 }
@@ -454,7 +469,7 @@ export function parseAccountEncryptionCurrentnessResponse(response: Readonly<{ s
       parsedError?.success ? parsedError.data.recipientEnvelopeReadiness : undefined,
       // `validateStatus` suppresses Axios' own rejection, so carry the status
       // on the canonical minimal Axios-like error the status policies read.
-      { cause: createHttpStatusError(response.status, message),
+      { cause: readHomeGatewayPageError(response.status, response.data) ?? createHttpStatusError(response.status, message, undefined, readServerRefusalCode(response.data)),
         ...(isPresentUserApprovalRefusal(response.status, response.data) ? { presentUserApprovalRequired: true as const } : {}),
         ...(refusal?.success ? { refusal: { effectAttempted: false, ...projectExternalActionHttpFailureV1(refusal.data) } } : {}) },
     );

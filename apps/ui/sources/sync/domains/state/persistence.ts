@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { AuthoredAgentChoiceV1Schema, type AuthoredAgentChoiceV1 } from '@happier-dev/protocol/sessions/authoring/authoredAgentChoiceV1';
 import type { SessionInitialAccessDraftV1} from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
@@ -64,6 +65,7 @@ import { readBackendTargetRefV2, writePersistedBackendTargetRefV2, type BackendT
 import { readPersistedAgentContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readRuntimeDescriptorV1, type RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { PluginUiNewSessionActionDefaultV1Schema, type PluginUiNewSessionActionDefaultV1, PluginUiNewSessionSeedOriginV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1, type PluginUiSessionPlacementCandidateV1, type PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
+import { isReleasedGeminiAutomaticModelId } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import { getPersistenceStorage } from './persistenceStorage';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -167,6 +169,7 @@ const NewSessionDraftExecutionTargetSchema = z.strictObject({
 export interface NewSessionDraft {
     intro?: import('@/components/sessions/new/newSessionDraftSeed').NewSessionDraftIntroV1;
     botTemplate?: import('@/components/sessions/new/newSessionDraftSeed').NewSessionDraftBotTemplateV1;
+    workSuggestion?: import('@/sync/ops/sessionDrafts/workSuggestionDraftSource').WorkSuggestionDraftSource;
     /** The setup this draft was opened with. What came along is not an edit of its Preset. */
     openedSetup?: import('@/components/sessions/new/newSessionDraftSeed').NewSessionDraftOpenedSetupV1;
     actionDefault?: PluginUiNewSessionActionDefaultV1;
@@ -190,11 +193,13 @@ export interface NewSessionDraft {
     continuedSession?: SessionAuthoringValueV1['continuedSession'];
     sessionPlacement?: SessionAuthoringValueV1['sessionPlacement'];
     memoryEnabled?: boolean;
+    startSettings?: SessionAuthoringValueV1['startSettings'];
     /** One-Session "run directly this time" override; device-local (see newSessionDraftLocalState). */
     isolationOverride?: 'directly';
     promptStack?: SessionPromptStackV1;
     instructionsDraft?: SessionInstructionsAuthoringDraft | null;
     /** Original admitted return destination, independent of editable execution placement. */
+    reviewHandover?: NonNullable<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewActionAuthoringInputV2['reviewHandover']>;
     authoringOrigin?: PluginUiNewSessionSeedOriginV1;
     /**
      * Host-created attachment requests waiting for the mounted Composer to
@@ -212,7 +217,7 @@ export interface NewSessionDraft {
     selectedMachineId: string | null;
     selectedPath: string | null;
     /** `managed`: the draft has no folder (the machine keeps a private one); `selectedPath` is the remembered folder. */
-    directoryKind?: 'managed';
+    directoryKind?: Exclude<SessionDirectoryIntentV1['kind'], 'path'>;
     targetServerId?: string | null;
     /** Unresolved placement choices seeded by a host, owned by this draft. */
     placementCandidates?: readonly PluginUiSessionPlacementCandidateV1[];
@@ -650,7 +655,8 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
         const launchUserAttemptId = parseDraftTrimmedString((parsed as any).launchUserAttemptId);
         const selectedMachineId = typeof parsed.selectedMachineId === 'string' ? parsed.selectedMachineId : null;
         const selectedPath = typeof parsed.selectedPath === 'string' ? parsed.selectedPath : null;
-        const directoryKind = (parsed as Record<string, unknown>).directoryKind === 'managed' ? 'managed' as const : null;
+        const storedDirectoryKind: unknown = (parsed as Record<string, unknown>).directoryKind;
+        const directoryKind = storedDirectoryKind === 'managed' || storedDirectoryKind === 'devcontainerWorkspace' ? storedDirectoryKind : null;
         const targetServerId = parseDraftTrimmedString((parsed as any).targetServerId);
         const rawExecutionTarget: unknown = parsed.executionTarget;
         const parsedExecutionTarget = createStoredReadSchema(NewSessionDraftExecutionTargetSchema).safeParse(
@@ -777,6 +783,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
                 ? String(parsed.modelMode).trim()
                 : 'default';
             if (legacyModelMode === 'default') return undefined;
+            if (isReleasedGeminiAutomaticModelId(legacyModelMode, targetKey)) return null;
             return SessionModelSelectionSchema.parse({
                 v: 1,
                 updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
@@ -880,7 +887,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             ...(backendTarget ? { backendTarget } : {}),
             ...(transcriptStorage ? { transcriptStorage } : {}),
             permissionMode,
-            ...(modelSelection ? { modelSelection } : {}),
+            ...(modelSelection !== undefined ? { modelSelection } : {}),
             acpSessionModeId,
             ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),
             ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),

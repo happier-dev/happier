@@ -39,7 +39,7 @@ async function layOut(screen: Awaited<ReturnType<typeof renderScreen>>, width: n
 }
 
 describe('HeldComputerAnnotation', () => {
-    it('stands Interact · Point · Draw, the shipped palette and Watch region in one bar with one Undo and Redo', async () => {
+    it('stands Interact · Point · Draw, the shipped palette and Watch in one bar with one Undo and Redo', async () => {
         const onInteract = vi.fn();
         const onPoint = vi.fn();
         const onWatchRegion = vi.fn();
@@ -79,7 +79,7 @@ describe('HeldComputerAnnotation', () => {
             expect(screen.root.findByType(AnnotatorPalette).props.layout).toBe('phone');
             expect(screen.root.findAllByType(AnnotatorHistoryButtons)).toHaveLength(1);
             const watch = screen.root.findAll(node => node.props.testID === 'computer-held-watch-region' && node.props.selected === true)[0]!;
-            expect(watch.props.accessibilityLabel).toBe('voicePresence.heldPicture.stopWatch');
+            expect(watch.props.accessibilityLabel).toBe('voicePresence.browser.stopWatch');
             // Draw is the only mode without other holders, so no mode capsule appears.
             expect(screen.root.findAllByProps({ testID: 'computer-held-mode:draw' })).toHaveLength(0);
         } finally { await screen.unmount(); }

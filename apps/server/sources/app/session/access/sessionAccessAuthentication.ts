@@ -11,6 +11,7 @@ import {
 import { resolveTeamAuthenticationPolicy } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import type { Tx } from "@/storage/inTx";
+import type { RestrictedMachineSessionAdmission } from "@/app/api/utils/apiTokenRouteAdmission";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
@@ -43,6 +44,8 @@ export type SessionAccessAuthentication = Readonly<{
     authenticationEvidence: readonly AuthTokenAuthenticationEvidenceV1[] | undefined;
     tokenEpoch?: number;
     sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
+    /** The one Session of this Account that a computer proves with its signed start, and whether that start brought the Account's sign-in. */
+    signedSession?: Readonly<{ accountId: string; sessionId: string; machineId: string; broughtSignIn: boolean }>;
     /** Verified executable destination, not an additional source-access grant. */
     contentDisclosureSessionId?: string;
     /** The turn that asks is this Account's own, not another person's. */
@@ -159,7 +162,19 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
     };
 }
 
+/** A computer asks for one Session it proved: the request reaches what that Session does, and what it reads goes into it. */
+export function readSignedSessionAuthenticationFromRequest(request: Parameters<typeof readSessionAccessAuthenticationFromRequest>[0]
+    & Readonly<{ restrictedMachineSessionAdmission?: RestrictedMachineSessionAdmission }>): SessionAccessAuthentication | null {
+    const admission = request.restrictedMachineSessionAdmission;
+    if (admission?.kind !== "runtime-call") return null;
+    const { accountId, sessionId, machineId } = admission;
+    return { ...readSessionAccessAuthenticationFromRequest(request), contentDisclosureSessionId: sessionId,
+        signedSession: { accountId, sessionId, machineId, broughtSignIn: false } };
+}
+
 /** The sign-in of the request a Team operation carries, for the resource reads it makes. Without one there is none. */
+export function sessionAccessAuthenticationFromTeamOperation(authentication: TeamOperationAuthenticationContext): SessionAccessAuthentication;
+export function sessionAccessAuthenticationFromTeamOperation(authentication: Partial<TeamOperationAuthenticationContext> | undefined): SessionAccessAuthentication | undefined;
 export function sessionAccessAuthenticationFromTeamOperation(authentication: Partial<TeamOperationAuthenticationContext> | undefined): SessionAccessAuthentication | undefined {
     return authentication?.authenticationAuthority && { env: authentication.env ?? process.env,
         authority: authentication.authenticationAuthority, authenticationEvidence: authentication.authenticationEvidence };
@@ -182,11 +197,16 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
         throw new Error("Verified socket authentication authority is unavailable");
     }
     const admission = (socket.data as Readonly<{
-        ephemeralRunnerAdmission?: Readonly<{ kind?: string; principal?: VerifiedEphemeralSessionRunnerPrincipal }>;
+        ephemeralRunnerAdmission?: Readonly<{ kind?: string; principal?: VerifiedEphemeralSessionRunnerPrincipal;
+            sessionId?: string; scope?: Readonly<{ accountId: string; machineId: string }>;
+            binding?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'sealsRequesterSignIn'> }>;
         apiTokenPrincipal?: ApiTokenSender;
     }>).ephemeralRunnerAdmission;
     const runtimePrincipal = admission?.kind === "session-runtime" || admission?.kind === "machine-runtime"
         ? admission.principal : undefined;
+    const signedSession = admission?.kind === "restricted-session" && admission.sessionId && admission.scope
+        ? { accountId: admission.scope.accountId, sessionId: admission.sessionId, machineId: admission.scope.machineId,
+            broughtSignIn: admission.binding?.sealsRequesterSignIn === true } : undefined;
     const apiTokenPrincipal = socket.data.apiTokenPrincipal as ApiTokenSender | undefined;
     const embedVisitor = readEmbedVisitorSender(apiTokenPrincipal);
     return {
@@ -194,6 +214,7 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
         authority: runtimePrincipal ? "account_automation" : socket.data.authAuthority,
         authenticationEvidence: socket.data.authTokenAuthenticationEvidence,
         ...(runtimePrincipal ? { sessionRuntimePrincipal: runtimePrincipal, contentDisclosureSessionId: runtimePrincipal.sessionId } : {}),
+        ...(signedSession ? { signedSession } : {}),
         ...(apiTokenPrincipal ? { apiTokenGrant: apiTokenPrincipal.grant,
             callerInputConstraints: { models: apiTokenPrincipal.grant.models, permissionModes: apiTokenPrincipal.grant.permissionModes },
         } : {}),

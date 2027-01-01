@@ -78,7 +78,7 @@ export function presentReviewExecutionRunLaunchSelection(request: ReviewInputSel
     });
     if (!modalId) close();
     else if (hideAfterShow) Modal.hide(modalId);
-    return { result, close };
+    return { result, close, presented: Boolean(modalId) };
 }
 
 function seedReviewLauncherFocus(draft: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {

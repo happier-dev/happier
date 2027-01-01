@@ -1,4 +1,4 @@
-import type { UsageAnalyticsContribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { UsageAnalyticsContribution, UsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { WorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 
 import { t } from '@/text';
@@ -13,12 +13,12 @@ function stepAt(amount: number, unit: Unit): number {
     return amount < 1_000_000 ? 100_000 : amount < 100_000_000 ? 1_000_000 : 10_000_000;
 }
 
-function withAmount(limit: WorkSpendingLimitV1, amount: number): WorkSpendingLimitV1 {
+function withAmount<Limit extends WorkSpendingLimitV1>(limit: Limit, amount: number): Limit {
     return { ...limit, amount: String(amount) };
 }
 
 /** The limit one press lower or higher; null where there is none lower. */
-export function moveWorkSpendingLimit(limit: WorkSpendingLimitV1, direction: -1 | 1): WorkSpendingLimitV1 | null {
+export function moveWorkSpendingLimit<Limit extends WorkSpendingLimitV1>(limit: Limit, direction: -1 | 1): Limit | null {
     const amount = Number(limit.amount);
     if (direction === 1) {
         const step = stepAt(amount, limit.unit);
@@ -45,10 +45,65 @@ export function firstWorkSpendingLimit(used: Readonly<{ rows: readonly UsageAnal
     return withAmount(limit, Math.max(1, Math.ceil(wanted / step)) * step);
 }
 
-function formatLimitAmount(limit: WorkSpendingLimitV1): string {
-    const amount = Number(limit.amount);
+/** The limit a schedule begins with: it counts by calendar month where the person is, and pauses the schedule. */
+export function firstMonthlySpendingLimit(basis: WorkSpendingLimitV1['basis'], timeZoneOffsetMinutes: number): WorkSpendingLimitV1 {
+    const terms = { period: { kind: 'month', timeZoneOffsetMinutes }, response: 'pause' } as const;
+    return basis === 'tokens' ? { ...terms, basis, unit: 'total_tokens', amount: '5000000' }
+        : { ...terms, basis, unit: 'cost_usd', amount: '5' };
+}
+
+/** A schedule's limit in words: "$5.00 a month". */
+export function describeMonthlySpendingLimit(limit: WorkSpendingLimitV1): string {
+    const amount = formatLimitAmount(limit);
+    switch (limit.basis) {
+        case 'tokens': return t('stayInCharge.limitMonthlyTokens', { amount });
+        case 'money_billed': return t('stayInCharge.limitMonthlyBilled', { amount });
+        case 'value_at_api_prices': return t('stayInCharge.limitMonthlyAtPrices', { amount });
+    }
+}
+
+function formatLimitAmount(limit: WorkSpendingLimitV1, amount = Number(limit.amount)): string {
     return limit.unit === 'cost_usd' ? formatUsageCost(amount, 'USD')
         : formatWithCachedNumberFormatter(amount, undefined, { notation: 'compact', compactDisplay: 'long', maximumFractionDigits: 2 });
+}
+
+/** Three digits, rounded down: an amount just under its limit never reads as though it had reached it. */
+function roundUsedDown(used: number): number {
+    if (used <= 0) return 0;
+    const step = 10 ** (Math.floor(Math.log10(used)) - 2);
+    return Number((Math.floor(used / step) * step).toPrecision(3));
+}
+
+/** Both amounts are written out, so "2.1 million of 5 million" compares in every language's own large units. */
+function describeUsedAgainstLimit(used: number, limit: WorkSpendingLimitV1): string {
+    const of = t('stayInCharge.usedOf', { used: formatLimitAmount(limit, roundUsedDown(used)), limit: formatLimitAmount(limit) });
+    return limit.unit === 'cost_usd' ? of : t('stayInCharge.limitUsedTokens', { amount: of });
+}
+
+/**
+ * What a schedule used this month, against its limit: "Used this month: $3.20 of $5.00". It says when more may have been
+ * used, and never shows an amount, or a zero, for what isn't known.
+ */
+export function describeMonthlySpendingUsed(used: number | null, bound: UsageCoverageTotalBound, limit: WorkSpendingLimitV1): string {
+    if (used === null || used <= 0 && bound !== 'exact') return t('stayInCharge.limitUsedUnknown');
+    const words = describeUsedAgainstLimit(used, limit);
+    switch (bound) {
+        case 'exact': return t('stayInCharge.limitUsed', { amount: words });
+        case 'at_least': return t('stayInCharge.limitUsedAtLeast', { amount: words });
+        case 'partial':
+        case 'unknown': return t('stayInCharge.limitUsedPartial', { amount: words });
+    }
+}
+
+/** A job's limit that can't be decided: what is recorded, and what the limit therefore doesn't do. */
+export function describeUndecidedWorkLimit(used: number | null, limit: WorkSpendingLimitV1): string {
+    if (!used) return t('stayInCharge.limitUndecidedUnknown');
+    const amount = describeUsedAgainstLimit(used, limit);
+    switch (limit.response) {
+        case 'tell': return t('stayInCharge.limitUndecidedTell', { amount });
+        case 'ask': return t('stayInCharge.limitUndecidedAsk', { amount });
+        case 'pause': return t('stayInCharge.limitUndecidedPause', { amount });
+    }
 }
 
 /** The limit in words, with what it counts. */

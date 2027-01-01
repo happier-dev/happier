@@ -2,8 +2,7 @@ import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/s
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -13,6 +12,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import { openExternalActionInvocationTransportKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
@@ -127,7 +127,7 @@ beforeEach(async () => {
   ).serverId;
 });
 
-const somebodyElsesMachine = () => ({ isShared: true, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey),
+const somebodyElsesMachine = () => ({ isShared: true, installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url'),
   access: { custodian: { accountId: 'picker-owner', displayName: 'Machine owner' },
     role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } });
 
@@ -485,17 +485,66 @@ describe('SessionModelPicker source browsing', () => {
     });
   });
 
+  it('lets the member choose a bundled model on their own Restricted Machine without a saved model', async () => {
+    await account.reset();
+    const connectionId = ProviderConnectionIdSchema.parse('pc_member_deepseek');
+    const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(), accessClass: 'restricted',
+      installationId: 'member-restricted-installation', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url'),
+      managedMachineRef: { homeId: 'srv_provider_own_restricted', managedId: 'member-container' } });
+    rpc.state.machines.splice(0, rpc.state.machines.length, machine);
+    let catalog: ProviderConnectionsCatalogV1 = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{
+        v: 1, id: connectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+        role: 'named', displayName: 'Member DeepSeek', displayNameMode: 'custom',
+        deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,
+      }], secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: formatSharedSavedSecretRefV1('member-key') } } },
+    };
+    const { createAccountProviderActionExecuteV1 } = await import('@happier-dev/protocol/providers/connections/accountProviderActionV1');
+    const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+    const enable = createAccountProviderActionExecuteV1({
+      assertCurrent() {},
+      readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+      writeCatalog: async update => { catalog = update.catalog; return { status: 'updated' }; },
+      readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+      now: () => 2,
+    });
+    expect(await enable({ actionId: 'providers.connections.enabled.set', input: {
+      action: 'setEnabled', scope: 'machine', enabled: true, machineId: machine.id, connectionId,
+    } }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+    { machineId: machine.id, ownRestricted: true })).toMatchObject({
+      ok: true, result: { status: 'success', connection: { authorized: true, grants: { machineState: 'valid' } } },
+    });
+    const member = await account.restore({ accountId: 'picker-member', currentAccount: true,
+      serverIdentityId: 'srv_provider_own_restricted', machines: [machine], catalog });
+
+    const agentTargetKey = 'agent:happier.agent.claude/claude';
+    const choose = vi.fn();
+    const screen = await renderScreen(<SessionModelPicker agentTargetKey={agentTargetKey}
+      declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+      selected={null} onSelect={choose} sourceBrowse={{ machineId: machine.id, serverId: member.serverId }}
+      hiddenSources={[{ connectionId, providerName: 'DeepSeek', connectionName: 'Member DeepSeek',
+        connectionRole: 'named', connectionDisplayNameMode: 'custom', modelCount: 2 }]} />);
+    await screen.pressByTestIdAsync(`model-picker-hidden-source:${connectionId}`);
+    const ref = { agentTargetKey, providerConnectionId: connectionId, modelId: 'deepseek-v4-pro' };
+    const row = `model-picker-overlay-option:${sessionModelSelectionKey(ref)}`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+    await screen.pressByTestIdAsync(row);
+    expect(choose).toHaveBeenCalledWith(ref);
+    expect(projectionRequests).toHaveLength(0);
+    expect(account.home.requestsFor('/v1/actions/providers.models.projection')).toHaveLength(0);
+  });
+
   it('offers only the encrypted Team member’s enabled Provider models in New Session', async () => {
     await account.reset();
     const connectionId = ProviderConnectionIdSchema.parse('pc_guest_restricted');
     const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
       name: 'Guest models', baseUrl: 'https://models.example/v1', requiresApiKey: false });
     const e2eeSecret = new Uint8Array(32).fill(17);
-    const guestMachineKeys = nacl.sign.keyPair();
+    const guestMachineKeys = installationKeyPairFixture();
     const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(), installationId: 'restricted-installation',
       ...somebodyElsesMachine(), accessClass: 'restricted',
       managedMachineRef: { homeId: 'srv_provider_restricted_picker', managedId: 'team-container' },
-      installationPublicKey: encodeBase64(guestMachineKeys.publicKey) });
+      installationMlDsa65PublicKey: encodeBase64(guestMachineKeys.publicKey, 'base64url') });
     const custodianConnection = ProviderConnectionIdSchema.parse('pc_custodian_models');
     const otherMemberConnection = ProviderConnectionIdSchema.parse('pc_other_member_models');
     describeProviderModels.mockResolvedValue(createProviderModelProjectionFixture({ agentTargetKey: AGENT, groups:
@@ -624,10 +673,10 @@ describe('SessionModelPicker source browsing', () => {
         name: 'Guest models', baseUrl: 'https://models.example/v1', requiresApiKey: false });
       const disabledId = ProviderConnectionIdSchema.parse('pc_guest_disabled');
       const e2eeSecret = new Uint8Array(32).fill(17);
-      const keys = nacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(),
         ...somebodyElsesMachine(), accessClass: 'full', installationId: 'full-installation',
-        installationPublicKey: encodeBase64(keys.publicKey) });
+        installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url') });
       let catalog: ProviderConnectionsCatalogV1 = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
         v: 1, id: connectionId, source: { kind: 'custom', template }, role: 'named',
         displayName: 'Guest models', displayNameMode: 'custom', deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,
@@ -1407,10 +1456,10 @@ describe('SessionModelPicker source browsing', () => {
     });
     await flushHookEffects();
 
-    expect(projectionRequests.at(-1)?.payload).toMatchObject({
-      sourceConnectionId: 'pc_gateway',
-      currentSelection: selected,
-    });
+    const scopedPayload = projectionRequests.at(-1)?.payload;
+    expect(scopedPayload).toMatchObject({ sourceConnectionId: 'pc_gateway' });
+    // The Agent's own model says nothing about this source, so choosing one never reads the source again.
+    expect(scopedPayload).not.toHaveProperty('currentSelection');
     expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
     // The way here was the list it left: the browsed source does not say it is hidden from it.
     expect(screen.getTextContent()).not.toContain(t('agentInput.model.hiddenFromMainPicker'));

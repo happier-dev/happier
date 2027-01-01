@@ -1,9 +1,7 @@
 import * as React from 'react';
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
-import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ShareSheet, type SelectionListOption, type SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 
-import { retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
@@ -15,12 +13,14 @@ import {
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
+import { sharedFolderGrantLevel } from '../resourceGrantLevels';
 import type { ShareSheetAdapter, ShareUiError, ShareUiReason } from '../shareSheetTypes';
 import {
   confirmSharedFolderAccessChange,
   listSharedFolderPeople,
   presentSharedFolderDestinations,
   presentSharedFolderFailure,
+  presentSharedFolderListFailure,
   useSharedFolderKeyPreparationNotice,
   useSharedFolderMoveNotice,
   useSharedFolderShareController,
@@ -39,14 +39,6 @@ export function sharedFolderKeyPreparationOption(notice: ShareUiReason, id: stri
   };
 }
 
-export function sharedFolderGrantLevelLabel(level: ResourceAccessLevelV1): string {
-  switch (level) {
-    case 'view': return t('shareSheet.levels.canView');
-    case 'edit': return t('shareSheet.folders.levels.canEdit');
-    case 'admin': return t('shareSheet.folders.levels.admin');
-  }
-}
-
 function createSharedFolderShareAdapter(): ShareSheetAdapter {
   return {
     namespace: 'shared-folder-share',
@@ -54,18 +46,9 @@ function createSharedFolderShareAdapter(): ShareSheetAdapter {
     composition: 'people',
     summary: [{ icon: 'info', text: t('shareSheet.folders.description') }],
     levels: {
-      view: {
-        label: sharedFolderGrantLevelLabel('view'),
-        help: t('shareSheet.folders.help.view'),
-      },
-      edit: {
-        label: sharedFolderGrantLevelLabel('edit'),
-        help: t('shareSheet.folders.help.edit'),
-      },
-      admin: {
-        label: sharedFolderGrantLevelLabel('admin'),
-        help: t('shareSheet.folders.help.admin'),
-      },
+      view: sharedFolderGrantLevel('view'),
+      edit: sharedFolderGrantLevel('edit'),
+      admin: sharedFolderGrantLevel('admin'),
     },
     notes: [
       t('shareSheet.folders.notes.higherWins'),
@@ -91,9 +74,11 @@ function useSharedFolderParentSection(
   const { scope, folder, onMoved } = props;
   const { accountId, serverId } = scope;
   const editable = folder !== null;
-  const [folders, setFolders] = React.useState<
-    readonly ArtifactSharedFolderV1[] | null
-  >(null);
+  const [listing, setListing] = React.useState<Readonly<{
+    folders: readonly ArtifactSharedFolderV1[];
+    issue?: ShareUiError;
+  }> | null>(null);
+  const [destinationAttempt, retryDestinations] = React.useReducer((attempt: number) => attempt + 1, 0);
   const [busy, setBusy] = React.useState(false);
   const [issue, setIssue] = React.useState<ShareUiError | null>(null);
   const [gained, setGained] = React.useState('');
@@ -102,7 +87,7 @@ function useSharedFolderParentSection(
   const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
   React.useEffect(() => {
     if (!editable) {
-      setFolders(null);
+      setListing(null);
       setBusy(false);
       setIssue(null);
       return;
@@ -113,19 +98,20 @@ function useSharedFolderParentSection(
       undefined,
       controller.signal,
     ).then((result) => {
-      if (!controller.signal.aborted) setFolders(result.ok ? result.value : []);
+      if (controller.signal.aborted) return;
+      setListing(result.ok ? { folders: result.value } : { folders: [], issue: presentSharedFolderListFailure(result.code) });
     });
     return () => controller.abort();
-  }, [accountId, editable, serverId]);
-  if (!folder || !folders) return;
+  }, [accountId, destinationAttempt, editable, serverId]);
+  if (!folder || !listing) return;
+  const { folders, issue: listIssue } = listing;
   const destinations = folders.filter(
     (entry) =>
       entry.id !== folder.id && MANAGEABLE_DESTINATION.has(entry.access),
   );
-  if (destinations.length === 0 && folder.parentId === null) return;
+  if (destinations.length === 0 && folder.parentId === null && !listIssue) return;
   const moveTo = async (parentId: string | null, undoing?: Readonly<{ restores: readonly string[] }>) => {
     if (busy || (!undoing && parentId === folder.parentId)) return;
-    retirePresentationNotice(noticeKey);
     setBusy(true);
     setIssue(null);
     setGained('');
@@ -147,11 +133,13 @@ function useSharedFolderParentSection(
       setGained(listSharedFolderPeople(result.value.accessGained));
       showKeyPreparation(result.value.keyPreparation, undefined, result.value.accessWaiting);
       const subject = folders.find(entry => entry.id === (result.value.folder.parentId ?? previousParent));
-      if (!undoing && subject && previousParent !== undefined) showMoveNotice({
-        name: subject.name,
+      if (!undoing) showMoveNotice({
+        name: subject?.name ?? t('shareSheet.folders.section'),
         movedInto: result.value.folder.parentId !== null,
         gained: result.value.accessGained,
-        undo: () => void moveTo(previousParent, { restores: preview.value.accessLost.map(person => person.accountId) }),
+        ...(previousParent === undefined ? {} : {
+          undo: () => void moveTo(previousParent, { restores: preview.value.accessLost.map(person => person.accountId) }),
+        }),
       });
     } finally {
       setBusy(false);
@@ -178,6 +166,13 @@ function useSharedFolderParentSection(
         disabled: busy,
         onSelect: () => void moveTo(entry.id),
       })),
+      ...(listIssue ? [{
+        id: 'folder-parent:list-error',
+        label: listIssue.message,
+        disabled: true,
+        content: <SurfaceStateCard kind="error" size="line" testID="shared-folder-share.parent.list-error" title={listIssue.message}
+          action={listIssue.retryable ? { label: t('common.retry'), onPress: retryDestinations } : undefined} />,
+      }] : []),
       ...(issue ? [{
         id: 'folder-parent:error',
         label: issue.message,

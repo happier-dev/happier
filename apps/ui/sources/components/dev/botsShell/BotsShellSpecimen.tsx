@@ -19,7 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { WORK_STATE_SECTIONS, WorkStateSection, type WorkRoster } from '@/components/sessions/work/SessionWorkView';
+import { WORK_STATE_SECTIONS, WorkStateSection, type WorkRoster } from '@/components/sessions/work/WorkStateSection';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';

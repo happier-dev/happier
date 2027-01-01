@@ -1,6 +1,6 @@
 import { isSensitiveElement } from '@happier-dev/protocol/browser/context/sensitiveFieldRule';
 
-import { isPageEditTextElement } from '../../../../../../../packages/visitor-script/src/pageEditDom';
+import { isPageEditTextElement } from '@happier-dev/visitor-script/pageEditDom';
 import type { PageEditorPreviewReply } from './preview';
 import type { PageEditorPoint } from './types';
 

@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionWorkflowSessionLeafContextV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
@@ -22,6 +23,7 @@ import { admitExternalActionRequesterInvocationAttributionV1 } from '@happier-de
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { SessionMessageReplyObservationRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { OwnSessionHere } from '@/daemon/spawn/resolveRestrictedDaemonSessionAttach';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutor>[0];
@@ -38,6 +40,8 @@ type HostRequesterContext = Pick<RpcHandlerContext, 'authorization' | 'machineAd
 export type RpcActionExecutorContext = ActionExecutorContext & HostRequesterContext & Readonly<{
     /** In-process only. Opens a retained Session key for this admitted requester on this computer. */
     openRequesterSessionHere?: (sessionId: string, signal?: AbortSignal) => Promise<OwnSessionHere | undefined>;
+    /** In-process only. The asking Session's own process settles this reply after the Action answered. */
+    leaveReplyToSource?: (observation: SessionMessageReplyObservationRequestV1) => void;
     /** In-process only. Session admission has already opened the requester's owner metadata. */
     readAdmittedSessionMemoryEnabled?: (sessionId: string, requestId?: ActionExecutorContext['actionRequestId']) => boolean | undefined;
     /** Local read of the admitted Session's Account catalogs. Never carried by RPC input. */
@@ -57,6 +61,7 @@ export type RpcActionExecutorContext = ActionExecutorContext & HostRequesterCont
     requesterWorkAttributionV1?: RpcLocalActionContext['requesterWorkAttributionV1'];
     admittedSessionRunStarter?: RpcLocalActionContext['admittedSessionRunStarter'];
     admittedWorkflowRunNativeRequester?: RpcLocalActionContext['admittedWorkflowRunNativeRequester'];
+    admittedWorkflowRunLaunchPreset?: RpcLocalActionContext['admittedWorkflowRunLaunchPreset'];
     operationReview?: RpcLocalActionContext['operationReview'];
     /** In-process external-operation authority; not accepted from RPC input. */
     externalSessionOperationAdmission?: ExternalSessionOperationAccountAdmission;
@@ -93,6 +98,7 @@ export type RpcActionDispatchRequest<TActionId extends ActionId = ActionId> = Ho
     defaultSessionId?: string | null;
     serverId?: string | null;
     externalActionTarget?: ActionExecutorContext['externalActionTarget'];
+    reservedDiscussionParticipantLaunch?: ActionExecutorContext['reservedDiscussionParticipantLaunch'];
     signal?: AbortSignal;
     localActionContext?: RpcLocalActionContext;
     callerAuthority?: ActionExecutorContext['authority'];
@@ -115,7 +121,7 @@ function normalizeOptionalString(value: string | null | undefined): string | und
 }
 
 export function buildActionExecutorContextForRpc(
-    params: Pick<RpcActionDispatchRequest, 'defaultSessionId' | 'serverId' | 'externalActionTarget' | 'signal' | 'localActionContext' | 'callerAuthority' | 'transportPluginCaller' | 'sessionActionOrigin' | 'rpcSessionAuthorization' | 'runtimeAccountId' | 'externalActionExecutionAuthorization' | keyof HostRequesterContext>
+    params: Pick<RpcActionDispatchRequest, 'defaultSessionId' | 'serverId' | 'externalActionTarget' | 'signal' | 'localActionContext' | 'callerAuthority' | 'transportPluginCaller' | 'sessionActionOrigin' | 'rpcSessionAuthorization' | 'runtimeAccountId' | 'externalActionExecutionAuthorization' | 'reservedDiscussionParticipantLaunch' | keyof HostRequesterContext>
         & Partial<Pick<RpcActionDispatchRequest, 'actionId'>>,
 ): RpcActionExecutorContext {
     const defaultSessionId = normalizeOptionalString(params.defaultSessionId);
@@ -152,6 +158,8 @@ export function buildActionExecutorContextForRpc(
     const workflowBinding = workflowAuthorization?.binding;
     const workflowOrigin = workflowBinding?.workflowActionOrigin;
     const workflowWitness = workflowOrigin?.sessionAuthority;
+    const workflowSessionLeaf = workflowAuthorization
+        ? projectExternalActionWorkflowSessionLeafContextV1(workflowAuthorization) : undefined;
     const originalHandoffAuthorization = (() => {
         const authorization = params.callerInputAuthorization;
         const binding = authorization?.binding;
@@ -193,8 +201,13 @@ export function buildActionExecutorContextForRpc(
         && movePacket.externalActionExecution.authorization.token === requesterAuthorization.token
         && params.actionId === 'session.spawn_new';
 
+    const workspaceWrites = resolveWorkspaceWritesV1(workspaceSourceContext?.workspaceWrites, localActionContext?.workspaceWrites,
+        params.reviewedChildActionContext?.workspaceWrites, localActionContext?.reviewedChildActionContext?.workspaceWrites,
+        requesterInvocation?.workspaceWrites, params.sessionActionOrigin?.workspaceWrites,
+        workflowSessionLeaf?.workspaceWrites, workflowWitness?.workspaceWrites);
     return {
         ...(params.reviewedChildActionContext ?? localActionContext?.reviewedChildActionContext),
+        ...(params.reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch: params.reservedDiscussionParticipantLaunch } : {}),
         ...(params.authorization ? { authorization: params.authorization } : {}),
         ...(params.requesterApprovalDecision ? { requesterApprovalDecision: params.requesterApprovalDecision } : {}),
         ...(params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs }),
@@ -225,7 +238,10 @@ export function buildActionExecutorContextForRpc(
                 serverIdentityId: externalActionExecutionAuthorization.binding.serverIdentityId,
                 ...(localActionContext?.externalActionExecutionAuthorization === externalActionExecutionAuthorization
                     && localActionContext.signExternalActionApprovalInput
-                    ? { signExternalActionApprovalInput: localActionContext.signExternalActionApprovalInput } : {}) } : {}),
+                    ? { signExternalActionApprovalInput: localActionContext.signExternalActionApprovalInput } : {}),
+                ...(localActionContext?.externalActionExecutionAuthorization === externalActionExecutionAuthorization
+                    && localActionContext.prepareNestedApprovalKeyEvidence
+                    ? { prepareNestedApprovalKeyEvidence: localActionContext.prepareNestedApprovalKeyEvidence } : {}) } : {}),
         ...(params.actionId === 'session.handoff' && effectiveAuthorization?.binding.handoffAdmission?.recap
             && localActionContext?.continueHandoffRecap
             ? { continueHandoffRecap: localActionContext.continueHandoffRecap } : {}),
@@ -237,6 +253,7 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.authenticatedLocalRootCustody
             ? { authenticatedLocalRootCustody: localActionContext.authenticatedLocalRootCustody } : {}),
         ...(localActionContext?.agentStartContext ? { agentStartContext: localActionContext.agentStartContext } : {}),
+        ...(localActionContext?.sessionInputSource !== undefined ? { sessionInputSource: localActionContext.sessionInputSource } : {}),
         ...(localActionContext?.runtimeRunId ? { runtimeRunId: localActionContext.runtimeRunId } : {}),
         ...(localActionContext?.executionRunLaunchOrigin ? { executionRunLaunchOrigin: localActionContext.executionRunLaunchOrigin } : {}),
         ...(localActionContext?.actionAutomationPort ? { actionAutomationPort: localActionContext.actionAutomationPort } : {}),
@@ -245,6 +262,7 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.workflowRoleReferences ? { workflowRoleReferences: localActionContext.workflowRoleReferences } : {}),
         ...(localActionContext?.agentStartWorkDepth !== undefined ? { agentStartWorkDepth: localActionContext.agentStartWorkDepth } : {}),
         ...(localActionContext?.agentStartWorkspaceWrites !== undefined ? { agentStartWorkspaceWrites: localActionContext.agentStartWorkspaceWrites } : {}),
+        ...(localActionContext?.workflowTriggerAsk ? { workflowTriggerAsk: localActionContext.workflowTriggerAsk } : {}),
         ...(localActionContext?.approvalProfileId !== undefined ? { approvalProfileId: localActionContext.approvalProfileId } : {}),
         ...(localActionContext?.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
         ...(localActionContext?.bypassApprovals ? { bypassApprovals: true } : {}),
@@ -273,9 +291,15 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.actionRequestAttributionV1
             ? { actionRequestAttributionV1: localActionContext.actionRequestAttributionV1 }
             : {}),
+        ...(localActionContext?.workStartPreferencesV1
+            ? { workStartPreferencesV1: localActionContext.workStartPreferencesV1 } : {}),
         ...(localActionContext?.admittedSessionRunStarter ? { admittedSessionRunStarter: localActionContext.admittedSessionRunStarter } : {}),
+        ...(localActionContext?.admittedRestrictedSessionRunStart
+            ? { admittedRestrictedSessionRunStart: localActionContext.admittedRestrictedSessionRunStart } : {}),
         ...(localActionContext?.admittedWorkflowRunNativeRequester === undefined ? {}
             : { admittedWorkflowRunNativeRequester: localActionContext.admittedWorkflowRunNativeRequester }),
+        ...(localActionContext?.admittedWorkflowRunLaunchPreset
+            ? { admittedWorkflowRunLaunchPreset: localActionContext.admittedWorkflowRunLaunchPreset } : {}),
         ...(localActionContext?.requesterWorkAttributionV1
             ? { requesterWorkAttributionV1: localActionContext.requesterWorkAttributionV1 }
             : {}),
@@ -288,9 +312,12 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.admittedWorkflowStepStart
             ? { admittedWorkflowStepStart: localActionContext.admittedWorkflowStepStart }
             : {}),
+        ...(localActionContext?.workflowUsageLimitRecoveryPreference === undefined ? {}
+            : { workflowUsageLimitRecoveryPreference: localActionContext.workflowUsageLimitRecoveryPreference }),
         ...(localActionContext?.executionRunWorkflowRunId
             ? { executionRunWorkflowRunId: localActionContext.executionRunWorkflowRunId }
             : {}),
+        ...(localActionContext?.workflowSessionInput ? { workflowSessionInput: localActionContext.workflowSessionInput } : {}),
         ...(localActionContext?.executionRunWorkflowScope
             ? { executionRunWorkflowScope: localActionContext.executionRunWorkflowScope }
             : {}),
@@ -313,9 +340,6 @@ export function buildActionExecutorContextForRpc(
         ...(workspaceSourceContext?.causalPermissionAuthority !== undefined
             ? { causalPermissionAuthority: workspaceSourceContext.causalPermissionAuthority }
             : {}),
-        ...(workspaceSourceContext?.workspaceWrites
-            ? { workspaceWrites: workspaceSourceContext.workspaceWrites }
-            : {}),
         ...(localActionContext?.actionRequestId
             ? { actionRequestId: localActionContext.actionRequestId }
             : {}),
@@ -331,9 +355,6 @@ export function buildActionExecutorContextForRpc(
             : {}),
         ...(hasLocalCausalPermissionAuthority
             ? { causalPermissionAuthority: localActionContext?.causalPermissionAuthority ?? null }
-            : {}),
-        ...(localActionContext?.workspaceWrites
-            ? { workspaceWrites: localActionContext.workspaceWrites }
             : {}),
         ...(originalHandoffAuthorization ? {
             actionRequestId: originalHandoffAuthorization.binding.requestId,
@@ -356,6 +377,7 @@ export function buildActionExecutorContextForRpc(
                 accountId: requesterAuthorization.binding.accountId,
                 principalId: requesterAuthorization.binding.principalId,
                 credentialId: requesterAuthorization.binding.credentialId,
+                parentTokenId: requesterAuthorization.binding.parentTokenId ?? null,
                 grant: requesterAuthorization.binding.grant,
             } } : {}),
         } : {}),
@@ -369,7 +391,6 @@ export function buildActionExecutorContextForRpc(
                 ? { presentUserConfirmation: requesterInvocation.presentUserConfirmation } : {}),
             ...(requesterInvocation.callerPermissionMode !== undefined
                 ? { callerPermissionMode: requesterInvocation.callerPermissionMode } : {}),
-            ...(requesterInvocation.workspaceWrites ? { workspaceWrites: requesterInvocation.workspaceWrites } : {}),
             ...(requesterInvocation.defaultSessionId ? { defaultSessionId: requesterInvocation.defaultSessionId } : {}),
         } : {}),
         ...(params.sessionActionOrigin ? {
@@ -391,11 +412,10 @@ export function buildActionExecutorContextForRpc(
                 sourceTurnId: params.sessionActionOrigin.sourceTurnId,
                 ...(params.sessionActionOrigin.sourceInputId ? { sourceInputId: params.sessionActionOrigin.sourceInputId } : {}),
                 via: 'action' as const },
-            ...(params.sessionActionOrigin.workspaceWrites ? { workspaceWrites: params.sessionActionOrigin.workspaceWrites } : {}),
             // The Session's own computer decided and sealed this. Only another person's computer consumes it.
             ...(privateInvocation?.requesterPolicy?.sessionApproval ? { externalRequesterPolicy: privateInvocation.requesterPolicy } : {}),
         } : {}),
-        ...(workflowAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(workflowAuthorization) : {}),
+        ...workflowSessionLeaf,
         // Machine-only leaves retain their verified Run identity without a
         // Session witness; Session authority remains in the witness branch.
         ...(workflowAuthorization && workflowBinding && workflowOrigin ? {
@@ -413,7 +433,6 @@ export function buildActionExecutorContextForRpc(
             actionCaller: { kind: 'workflowRun' as const, runId: workflowOrigin.runId,
                 authorization: workflowWitness.authorization },
             callerPermissionMode: workflowWitness.authorization.admittedPermissionCeiling,
-            workspaceWrites: workflowWitness.workspaceWrites,
             defaultSessionId: workflowWitness.runOriginSessionId ?? null,
         } : {}),
         ...(params.reviewedChildActionContext ? {
@@ -421,6 +440,7 @@ export function buildActionExecutorContextForRpc(
             externalActionCredential: params.reviewedChildActionContext.externalActionCredential,
         } : {}),
         ...(externalActionContinuation ? { externalActionContinuation: true as const } : {}),
+        ...(workspaceWrites === undefined ? {} : { workspaceWrites }),
     };
 }
 

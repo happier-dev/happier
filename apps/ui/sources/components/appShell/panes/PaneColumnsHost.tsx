@@ -29,6 +29,7 @@ import { captureArrangementTravelStart, playArrangementTravel, type ArrangementT
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type { RightPanePlacement, RightPaneSurface } from './rightPanePlacement';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { useHappierCollectionDetailWidth } from '@happier-dev/plugin-ui/presentation';
 import { AppShellTailContext, AppShellTailSlot, useAppShellTail } from '@/components/navigation/shell/appShellTail';
 import { useDestinationFocusSignal, type DestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
@@ -211,7 +212,12 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     const rightOpen = (props.rightOpen ?? rightPane !== null) && !rightInMain;
     const detailsOpen = mirrored || (props.detailsOpen ?? detailsPane !== null);
     const bottomOpen = props.bottomOpen ?? bottomPane !== null;
-    const requestedMainHidden = besidePage && props.mainHidden === true && (rightOpen || detailsOpen);
+    // A page shown beside another list (an item open in the Inbox) is there for its item alone: the item fills the
+    // pane, and the page's own list and rail wait on its full page.
+    const besideOtherList = useHappierCollectionDetailWidth() !== null;
+    const detailAlone = besidePage && besideOtherList && props.destinationOwnsDetails === true && detailsOpen;
+    const requestedMainHidden = detailAlone || (besidePage && props.mainHidden === true && (rightOpen || detailsOpen));
+    const actionRail = detailAlone ? null : props.actionRail;
     // Resolve the optional rail's layout first; destination-only content takes the whole host.
     const [railReportsVacant, setRailVacant] = React.useState(false);
     // Treat the rail as vacant only when More has another home, so panels and Customize stay reachable.
@@ -219,7 +225,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     // A plugin detail can acquire a companion after its first paint. Its rail keeps the same slot while
     // vacant, so neither the split width nor the dock/overlay decision changes when the icon arrives.
     const collapseVacantRail = railVacant && !(detailsOpen && props.detailsHostPluginNavigation);
-    const railWidthPx = props.actionRail != null && !collapseVacantRail ? PANE_ACTION_RAIL_WIDTH : 0;
+    const railWidthPx = actionRail != null && !collapseVacantRail ? PANE_ACTION_RAIL_WIDTH : 0;
     const dockContainerWidthPx = Math.max(0, hostWidthPx - railWidthPx);
     const mainMinPx = requestedMainHidden ? 0 : (props.mainMinWidthPx ?? PANE_SIZING_DEFAULTS.mainMinPx);
     // With both side panes docked the canonical main column may run a little narrower; a caller's
@@ -316,7 +322,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         details: detailsPresentation,
     }), [detailsPresentation, kind, mainPresentation, rightPresentation]);
     // The rail stays mounted while vacant, so it can say when it has an action again.
-    const mountActionRail = props.actionRail != null && !destinationDetailOnly;
+    const mountActionRail = actionRail != null && !destinationDetailOnly;
     const showActionRail = mountActionRail && !railVacant;
     // A floating companion (the Voice Orb) keeps clear of the rail: its window rectangle is published.
     const railColumnRef = React.useRef<View | null>(null);
@@ -595,7 +601,8 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     }), [showActionRail, mirrored, railOnCanvas, containerWidthPx, rightPaneHiddenByDetails, vacantMoreHost]);
     const detailsAvailable = resolvePaneLayout({ ...paneLayoutInput, rightOpen: true, detailsOpen: true }).details === 'docked';
     const layoutContext = React.useMemo<AppPaneScopeLayoutState>(() => ({
-        arrangement, mainHidden, mainCanHide, mainDrawerOpen, effectiveDetailsOpen: detailsOpen,
+        // An item alone in another list's pane has no list of its own to hide or bring back there.
+        arrangement, mainHidden: mainHidden && !detailAlone, mainCanHide: mainCanHide && !detailAlone, mainDrawerOpen, effectiveDetailsOpen: detailsOpen,
         detailsAvailable,
         containerWidthPx,
         containerHeightPx,
@@ -608,7 +615,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         layout: resolvedLayout,
         bottomPresentation: effectiveBottomPresentation,
     }), [
-        arrangement, mainHidden, mainCanHide, mainDrawerOpen, detailsOpen, detailsAvailable,
+        arrangement, mainHidden, mainCanHide, detailAlone, mainDrawerOpen, detailsOpen, detailsAvailable,
         containerHeightPx,
         containerWidthPx,
         mainRegionHeightPx,
@@ -719,7 +726,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
                         translucentColor={railCoat.translucentColor} style={StyleSheet.absoluteFill} />}
                     {/* One parent in every placement, so a placement change never remounts the rail. */}
                     <View style={styles.railSurface}>
-                        <PaneRegionProvider region="main">{props.actionRail}</PaneRegionProvider>
+                        <PaneRegionProvider region="main">{actionRail}</PaneRegionProvider>
                     </View>
                 </View>
                 </RailTailSlot>

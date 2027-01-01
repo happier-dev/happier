@@ -4,9 +4,12 @@ import { storage } from '@/sync/domains/state/storage';
 import { resolveMachineForActiveServerFromState, resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { isForeignMachineRestricted, readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { isOwnMachine, readOwnMachines } from '@/sync/store/domains/machines/ownMachines';
-import type { ActionAccountContext, LazyActionAccountContext } from './actionAccountContext';
+import { withActionAccountRequestSignal, type ActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { isMachineReachable, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { isServerScopedMachineInventoryUnread } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseInputTypeOptionsSourceId } from '@happier-dev/protocol/inputs';
@@ -48,9 +51,12 @@ function receiverDeclaresOptions(projection: PluginProjectionV2 | null | undefin
     return !!resource && (resource.execution?.target !== 'account' || resource.accountRuntimeDeclared === true);
 }
 
-function readReceiverAccountAction(projection: PluginProjectionV2 | null | undefined, identity: PluginContributionIdentityV1) {
+type ReceiverActionTarget = 'account' | 'daemon';
+
+function receiverDeclaresAction(projection: PluginProjectionV2 | null | undefined,
+    identity: PluginContributionIdentityV1, target: ReceiverActionTarget = 'account'): boolean {
     const action = projection?.actionsById[buildQualifiedPluginContributionKey(identity)];
-    return action?.execution.target === 'account' ? action : undefined;
+    return action?.execution.target === target && action.available === true;
 }
 
 /** A known Machine held by another Account (a shared Machine); an unknown one is not classified. */
@@ -67,6 +73,17 @@ export function isUiAccountActionForeignMachine(account: Pick<ActionAccountConte
     return readUiAccountActionForeignMachineRole(account, machineId) !== undefined;
 }
 
+/** A Team picker can use the selected shared controller. Home admits its exact request. */
+export function resolveDeploymentDraftOptionsMachineId(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>,
+    machineId: string | null | undefined, teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null | undefined): string | undefined {
+    if (!machineId) return undefined;
+    const machine = resolveMachineForActiveServerFromState(storage.getState(), machineId, account);
+    const role = readForeignMachineRole(machine, account.accountId);
+    if (!role || role === 'manage' && isForeignMachineRestricted(machine, account.accountId)
+        && teamResource?.teamId && teamResource.selection.deliveryMode === 'brokered') return machineId;
+    return undefined;
+}
+
 /** Automatic Account execution stays on an own Machine; explicit native targets retain their reviewed path. */
 export function resolveUiAccountActionFallbackMachineId(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>,
     options?: Readonly<{
@@ -76,6 +93,7 @@ export function resolveUiAccountActionFallbackMachineId(account: Pick<ActionAcco
         allowUnreachableFallback?: boolean;
         optionsRequest?: OptionsRelayRequest;
         action?: PluginContributionIdentityV1;
+        actionExecutionTarget?: ReceiverActionTarget;
         /** Existing receiver projection answers, also used by composed owner tests. */
         receiverProjections?: ReadonlyMap<string, PluginProjectionV2>;
         accountLifetime?: ActiveServerAccountScopeLifetime | null;
@@ -97,7 +115,7 @@ export function resolveUiAccountActionFallbackMachineId(account: Pick<ActionAcco
             return entry?.kind === 'ready' ? entry.inputs.pluginProjectionV2 : null;
         })();
         return options.optionsRequest ? receiverDeclaresOptions(cached, options.optionsRequest)
-            : readReceiverAccountAction(cached, options.action!)?.available === true;
+            : receiverDeclaresAction(cached, options.action!, options.actionExecutionTarget);
     });
     return ownCandidates.find(machine => isMachineReachable(account, machine))?.id
         ?? (options?.allowUnreachableFallback ? ownCandidates[0]?.id ?? null : null);
@@ -112,11 +130,12 @@ export function resolveCurrentUiActionMachineId(account: Pick<ActionAccountConte
     return machineId;
 }
 
-/** Shared placement for whole Account Actions and declaration-backed options. */
+/** Choose the App receiver for a contributed Action or declaration-backed options. */
 export async function resolveUiAccountActionReceiverMachineId(account: LazyActionAccountContext,
-    args: Parameters<UiAccountActionExecute>[0],
+    args: Parameters<UiAccountActionExecute>[0] & Readonly<{ actionExecutionTarget?: ReceiverActionTarget }>,
     /** The Machine the caller's surface runs on. It serves the Action while it offers it; it never excludes the others. */
-    preferredMachineId?: string) {
+    preferredMachineId?: string,
+    waitForMachineInventory?: true) {
     const target = args.context.externalActionTarget;
     if (target?.kind === 'machine' && target.machineId.trim()) {
         return resolveCurrentUiActionMachineId(account, target.machineId.trim());
@@ -128,13 +147,32 @@ export async function resolveUiAccountActionReceiverMachineId(account: LazyActio
     const type = request?.optionsSourceId && parseInputTypeOptionsSourceId(request.optionsSourceId);
     const optionsRequest = request && ((type && 'pluginId' in type) || parseQualifiedPluginActionId(request.actionId)) ? request : undefined;
     if (!action && !optionsRequest) return resolveUiAccountActionFallbackMachineId(account) ?? actionTargetUnavailable('own_reachable_machine_absent');
-    const relayOptions = { action, optionsRequest, accountLifetime: account.accountLifetime };
+    const relayOptions = { action, actionExecutionTarget: args.actionExecutionTarget, optionsRequest,
+        accountLifetime: account.accountLifetime };
     // Reuse the registry owner's current answers and demand path. No liveness probe,
     // activation, operation attempt, polling or fallback execution is added.
     const sections = receiverProjectionSections(relayOptions);
+    const signal = args.signal ?? args.context.signal;
+    if (waitForMachineInventory && signal && isServerScopedMachineInventoryUnread(storage.getState(), account.serverId)) {
+        await withActionAccountRequestSignal(account, signal, async requestSignal => {
+            const homeKeys = resolveSessionListHomeSubscriptionKeys(account.serverId);
+            await new Promise<void>(resolve => {
+                const observe = () => {
+                    if (!requestSignal?.aborted && isServerScopedMachineInventoryUnread(storage.getState(), account.serverId)) return;
+                    stop();
+                    requestSignal?.removeEventListener('abort', observe);
+                    resolve();
+                };
+                const stop = storage.subscribe(observe, { machineListByServerId: homeKeys, machineListStatusByServerId: homeKeys });
+                requestSignal?.addEventListener('abort', observe, { once: true });
+                observe();
+            });
+            requestSignal?.throwIfAborted();
+        });
+    }
     const reachable = readOwnMachines(account).filter(machine => isMachineReachable(account, machine));
     const serves = (projection: PluginProjectionV2 | null | undefined) => optionsRequest ? receiverDeclaresOptions(projection, optionsRequest)
-        : readReceiverAccountAction(projection, action!)?.available === true;
+        : receiverDeclaresAction(projection, action!, args.actionExecutionTarget);
     if (preferredMachineId && reachable.some(machine => machine.id === preferredMachineId)) {
         const answer = await loadDaemonMergedProjectionCacheEntry({ machineId: preferredMachineId, serverId: account.serverId,
             accountLifetime: account.accountLifetime, sections, reuseFreshReady: true, signal: args.signal ?? args.context.signal });

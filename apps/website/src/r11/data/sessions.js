@@ -1241,6 +1241,7 @@ export default {
           points: [
             '<b>Lay out the Sessions page.</b> Add columns such as Branch, Pull request or Usage, and group by Sections and folders.',
             '<b>File work in folders.</b> Create a Section for work across Projects, nest folders under a Section or Project, move sessions by drag or keyboard, select several with Shift-click to archive, move or mark read in one go, archive a branch, or delete a folder and promote its children.',
+            '<b>Open a folder as one page.</b> Press its title and see who is working and who is ready for review. Write one message, and say who gets it.',
             '<b>Bring in sessions from elsewhere.</b> External sessions shows what an agent ran outside Happier on each machine, and Direct sessions start in external mode from the beginning.',
           ],
           pic: {

@@ -50,6 +50,8 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                     mode: encryption.witness.mode,
                     binding,
                     envelope: storedDefinitionEnvelope,
+                    ...(request.kind === 'subscribeSep3415'
+                        ? { sep3415WebhookSigningSecretFor: 'machineSubscribe' as const } : {}),
                     ...(isAvailableE2eeAutomationAccountEncryptionV1(encryption)
                         ? { material: encryption.material.material } : {}),
                 });
@@ -67,6 +69,9 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                     if ((encrypted || request.kind === 'unsubscribeSep3415') && request.sourceInstanceId !== definition.data.sourceInstanceId) {
                         return { kind: 'unavailable', code: 'mcp_webhook_source_identity_mismatch' };
                     }
+                    const privateSigningSecret = encrypted ? definition.data.sep3415WebhookSigningSecret : undefined;
+                    const signingSecret = privateSigningSecret ?? (request.kind === 'subscribeSep3415' ? request.signingSecret : undefined);
+                    if (request.kind === 'subscribeSep3415' && !signingSecret) return unavailable;
                     if (input.awaitMcpEventSourcesReady) await raceWithAbort(input.awaitMcpEventSourcesReady(), signal);
                     const lease = await acquireExecutableAuthoritativePluginRuntimeRegistryLease({ signal });
                     try {
@@ -94,9 +99,10 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                                 await connection.transport.unsubscribeWebhook(callback, signal);
                                 return { kind: 'removed' };
                             }
+                            if (!signingSecret) return unavailable;
                             const subscription = await connection.transport.subscribeWebhook?.({
                                 ...callback,
-                                signingSecret: request.signingSecret,
+                                signingSecret,
                                 cursor: request.cursor,
                                 ttlMs: request.ttlMs,
                             }, signal);

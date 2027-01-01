@@ -23,6 +23,7 @@ export async function deliverAdmittedWorkflowOrigin(params: Readonly<{
   if (!await isCurrent()) return unavailable;
   const reader = createWorkflowOriginDeliveryReader({
     accountId: bootstrap.attribution.accountId, originSessionId: sessionId, machineId,
+    ...(demand.kind === 'page' ? { sessionEncryptionMode: demand.sessionEncryptionMode } : {}),
     storage: createWorkflowRunStorageClient({ token: bootstrap.credentials.token, machineId }),
     resolveEncryption: async signal => await resolveAutomationWorkerAccountEncryption({
       token: bootstrap.credentials.token, credentials: bootstrap.credentials, serverBaseUrl: serverHttpBaseUrl, signal,
@@ -43,6 +44,9 @@ export async function deliverAdmittedWorkflowOrigin(params: Readonly<{
         return { kind: demand.kind };
       case 'worker_current':
         return { kind: demand.kind, current: await reader.isWorkerCurrent(demand.worker, signal) };
+      case 'worker_acknowledged':
+        await reader.acknowledgeWorker(demand.runId, demand.revision, signal);
+        return { kind: demand.kind };
     }
   })();
   if (!await isCurrent()) return unavailable;

@@ -114,25 +114,27 @@ test('selected pre-release native validation compiles Android and iOS without pu
   const commands = steps.map(step => step.run ?? '').join('\n');
   assert.match(commands, /resolveEasBuildProfileEnv/);
   assert.match(commands, /profileId: 'preview'/);
-  const prepare = steps.findIndex(step => /node scripts\/ensureWorkspacePackagesBuilt\.mjs/.test(step.run ?? ''));
+  assert.match(commands, /createEasLocalBuildEnv\(\{ baseEnv: profile, platform: 'android' \}\)/);
+  const install = steps.findIndex(step => step.uses === './.github/actions/install-pnpm-dependencies');
+  assert.equal(steps[install]?.env?.HAPPIER_INSTALL_SCOPE, 'release-runtime');
+  assert.equal(steps[install]?.env?.HAPPIER_EAS_ENSURE_UI_WORKSPACES_BUILT, '0');
+  assert.doesNotMatch(commands, /ensureWorkspacePackagesBuilt/);
+  const rust = steps.findIndex(step => /ensure-rust-toolchain\.mjs --platform \$\{\{ matrix\.platform \}\}/.test(step.run ?? ''));
   const prebuild = steps.findIndex(step => /expo prebuild --platform/.test(step.run ?? ''));
   const patches = steps.findIndex(step => /run eas-build-post-install|yarn -s eas-build-post-install/.test(step.run ?? ''));
-  assert.ok(prepare >= 0 && prebuild > prepare && patches > prebuild, 'prepare workspaces, generate native projects, then apply canonical native patches');
+  assert.ok(install >= 0 && rust > install && prebuild > rust && patches > prebuild, 'install dependencies and Rust targets, generate native projects, then apply canonical native patches');
   const android = steps.find(step => /\.\/gradlew/.test(step.run ?? ''));
   assert.equal(android?.if, "${{ matrix.platform == 'android' }}");
   assert.match(android.run, /\.\/gradlew :app:assembleDebug/);
-  // Patched react-android: restored before prebuild decides the source build, published and saved only on a miss.
-  const artifactKey = steps.findIndex(step => /buildReactNativeAndroidArtifact\.mjs --print-key/.test(step.run ?? ''));
-  const artifactRestore = steps.findIndex(step => step.uses?.startsWith('actions/cache/restore@') && /react-native-android/.test(step.with?.path ?? ''));
-  const artifactPublish = steps.findIndex(step => /buildReactNativeAndroidArtifact\.mjs$/m.test(step.run ?? ''));
-  const artifactSave = steps.findIndex(step => step.uses?.startsWith('actions/cache/save@') && /react-native-android/.test(step.with?.path ?? ''));
-  const androidCompile = steps.indexOf(android);
-  assert.ok(artifactKey >= 0 && artifactRestore > artifactKey && prebuild > artifactRestore, 'restore the artifact before prebuild');
-  assert.ok(artifactPublish > androidCompile && artifactSave > artifactPublish, 'publish and save after the source compile');
-  assert.match(steps[artifactPublish].if, /cache-hit != 'true'/);
-  assert.match(steps[artifactSave].if, /cache-hit != 'true'/);
-  assert.match(steps[artifactSave].if, /github\.event_name != 'pull_request'/);
-  assert.equal(steps[artifactSave].with.key, steps[artifactRestore].with.key);
+  // This gate compiles the patched source and runs native fixtures. The release
+  // pipeline owns building and restoring the reusable Maven artifact.
+  assert.ok(patches < steps.indexOf(android));
+  const swap = steps.findIndex(step => step.uses === './.github/actions/add-swap' && step.if === "${{ matrix.platform == 'android' }}");
+  assert.ok(swap >= 0 && swap < steps.indexOf(android), 'the compile peak needs swap on a 16 GB runner');
+  assert.equal(steps.some(step => step.with?.path?.includes('react-native-android/')), false);
+  assert.doesNotMatch(commands, /buildReactNativeAndroidArtifact\.mjs/);
+  const vectors = steps.find(step => step.run?.includes('Android worker opens shared content vectors'));
+  assert.ok(vectors && steps.indexOf(android) < steps.indexOf(vectors));
   assert.match(commands, /JAVA_HOME_17_X64/);
   const xcode = steps.find(step => step.uses === './.github/actions/setup-xcode');
   assert.equal(xcode?.with.xcode_version, '27.1');
@@ -163,3 +165,25 @@ for (const [file, jobId] of [
     assertReclaimBeforeCompilation(job.steps);
   });
 }
+
+test('every build that comes close to the runner memory adds swap before it starts', () => {
+  const read = (path) => parse(readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8'));
+  const action = read('.github/actions/add-swap/action.yml');
+  assert.equal(action.inputs.size.default, '10G');
+  assert.match(action.runs.steps[0].run, /fallocate -l "\$SWAP_SIZE"/);
+  assert.equal(action.runs.steps[0].env.SWAP_SIZE, '${{ inputs.size }}');
+  assert.match(action.runs.steps[0].run, /swapon/);
+  for (const [workflow, job, build, size] of [
+    ['build-ui-mobile-local', 'build_android', 'EAS build (local runner) (pipeline)'],
+    ['build-tauri', 'prepare_web', 'Prepare desktop web export'],
+    // The compiler of the whole CLI alone takes about 21 GB in these two.
+    ['release-npm', 'release', 'npm pack (pipeline)', '20G'],
+    ['cli-smoke-test', null, 'CLI smoke (pipeline)', '20G'],
+  ]) {
+    const { jobs } = read(`.github/workflows/${workflow}.yml`);
+    const { steps } = job ? jobs[job] : Object.values(jobs).find(({ steps: all }) => all?.some(({ name }) => name === build));
+    const swap = steps.findIndex(({ uses }) => uses?.endsWith('/.github/actions/add-swap'));
+    assert.ok(swap >= 0 && swap < steps.findIndex(({ name }) => name === build), `${workflow} adds swap before its build`);
+    assert.equal(steps[swap].with?.size, size);
+  }
+});

@@ -1,27 +1,26 @@
 import {
-    CloudDesignPreviewDestinationV1ProtocolSchema, CloudDesignPreviewDestinationV1Schema,
+    CloudDesignPreviewDestinationV1Schema,
     DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_PREVIEW_PHOTO_DELIVERY_V1, readDesignPreviewPhotoDeliveryV1,
     type CloudDesignPreviewDestinationV1,
 } from '@happier-dev/plugin-sdk/resources';
 import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
-    defineAccountCollection,
     PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
     PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1,
 } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { freezeDesignPreview } from '../artifacts/freezeDesignPreview.js';
 import { freezePublishedDesignTemplateV1 } from '../artifacts/publishedDesignContentV1.js';
 import { designWorkWithEffectiveTokens } from '../render/resolveDesignRenderScene.js';
 import { designWorkWithEffectiveViewports } from '../ui/editor/designWorkProjection.js';
-import { DESIGN_COLLECTION_MIGRATIONS, DESIGN_COLLECTION_MIGRATIONS_ARTIFACT_ID } from '../collectionMigrations.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import type { DesignPreviewListResult } from './designPreviewContracts.js';
+import { designPreviewSources } from './designPreviewSources.js';
 import {
     completed, createDesignSnapshotArtifact, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
     designRepoSaveBasis, designRepoWorkRef, type DesignWorkRefV1,
@@ -36,6 +35,7 @@ const freezeInput = z.union([
 const publishOptions = {
     cloudDestination: z.optional(CloudDesignPreviewDestinationV1Schema),
     cloudShareId: z.string().min(1).optional(),
+    sharerName: z.string().min(1).optional(),
     unsplashPhotoDelivery: z.enum(DESIGN_PREVIEW_PHOTO_DELIVERY_V1).optional(),
 };
 const publishInput = z.union([
@@ -43,16 +43,6 @@ const publishInput = z.union([
     z.strictObject({ ref: designRepoWorkRef, repoSaveBasis: designRepoSaveBasis, existingPreviewRef: designArtifactRef.optional(), ...publishOptions }),
     z.strictObject({ existingPreviewRef: designArtifactRef, ...publishOptions }),
 ]);
-
-const id = defineProtocolString({ minLength: 1 });
-const repoSource = defineProtocolObject({ kind: defineProtocolLiteral('repo'), workspaceId: id, machineId: id, path: id }, { policy: 'closed' });
-export const designPreviewSources = defineAccountCollection({
-    id: 'preview-sources', schemaVersion: 3, readableSchemaVersions: [1, 2], rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
-    schema: defineProtocolObject({ id, workArtifactId: id.optional(), repo: repoSource.optional(),
-        cloudDestination: CloudDesignPreviewDestinationV1ProtocolSchema.optional() }, { policy: 'closed' }),
-    migrations: DESIGN_COLLECTION_MIGRATIONS['preview-sources'],
-    migrationArtifact: { artifactId: DESIGN_COLLECTION_MIGRATIONS_ARTIFACT_ID, exportName: 'collectionMigrations' },
-});
 
 function unavailableSource(): never {
     throw new PluginError({ code: 'design_preview_source_unavailable', message: 'The source Work for this preview is unavailable.' });
@@ -148,8 +138,10 @@ export const designPreviewActions = {
             for (const { artifactId, header, updatedAt } of [...items].sort((left, right) => right.updatedAt - left.updatedAt)) {
                 if (header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) continue;
                 const destination = matching.get(artifactId);
-                if (destination) cloudPreviews.push({ artifactId, cloudDestination: destination });
-                else homePreviews.push({ artifactId, frozenAt: updatedAt });
+                const { reviewQuestion: text, frozenAt: at } = header;
+                const question = typeof text === 'string' && typeof at === 'number' ? { question: { text, at } } : {};
+                if (destination) cloudPreviews.push({ artifactId, cloudDestination: destination, ...question });
+                else homePreviews.push({ artifactId, frozenAt: updatedAt, ...question });
             }
             return { previews: homePreviews, ...(cloudPreviews.length ? { cloudPreviews } : {}) };
         }, { invokingUi: true }),
@@ -190,7 +182,15 @@ export const designPreviewActions = {
             const { title, sourceVersion } = ownedPreviewSource(basis);
             const unsplashPhotoDelivery = input.unsplashPhotoDelivery
                 ?? (preview && readDesignPreviewPhotoDeliveryV1(preview.artifact.header)) ?? 'embedded';
-            const facts = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery, ...(sourceVersion === undefined ? {} : { sourceVersion }) };
+            const reviewQuestion = 'artifact' in basis ? basis.artifact.header.reviewQuestion : undefined;
+            const previousName = preview?.artifact.header.sharerName;
+            const sharerName = input.sharerName ?? (typeof previousName === 'string' ? previousName : undefined);
+            const asked: { reviewQuestion?: string } = typeof reviewQuestion === 'string' && reviewQuestion.trim() ? { reviewQuestion } : {};
+            const facts = {
+                kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery,
+                ...(sourceVersion === undefined ? {} : { sourceVersion }), ...asked,
+                ...(sharerName === undefined ? {} : { sharerName }),
+            };
             // The copy carries when it was frozen, so a destination serving an older copy reports that copy's facts.
             const header = { ...facts, frozenAt: Date.now() };
             const frozen = { at: header.frozenAt, ...(sourceVersion === undefined ? {} : { version: sourceVersion }) };
@@ -220,7 +220,7 @@ export const designPreviewActions = {
                             artifactId: current.artifactId, shareId: cloudShareId, cloudDestination, refreshContent: true,
                         }, { signal }));
                         if (!publishedVersion) throw new PluginError({ code: 'invalid_action_output' });
-                        return { ...home, publishedVersion, ...(frozen ? { frozen } : {}) };
+                        return { ...home, publishedVersion, ...(frozen ? { frozen } : {}), ...asked };
                     } catch (error) {
                         const failure = isPluginError(error) ? error : new PluginError({
                             // Read the nested Action's settlement code separately from its diagnostic cause.
@@ -235,7 +235,7 @@ export const designPreviewActions = {
                         }, { cause: error });
                     }
                 }
-                return { ...home, frozen: { ...frozen, at: retainedStamp ?? frozen.at } };
+                return { ...home, frozen: { ...frozen, at: retainedStamp ?? frozen.at }, ...asked };
             }
             const artifactId = globalThis.crypto.randomUUID();
             await sources.put({ id: artifactId, ...('artifact' in basis ? { workArtifactId: basis.artifact.artifactId } : { repo: basis.ref }),

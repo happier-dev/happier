@@ -1,14 +1,14 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
-import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, AutomationDefinitionCreateRequestSchema, computeDeploymentTransitionRequestDigestV1,
     encodePlainArtifactStoredContent, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { matchActionAutomationCompletionV1 } from '@happier-dev/protocol/actions/executor/actionAutomationCompletion';
 import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { type BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import { createDeploymentReceiptEventSourceAdapter, deploymentEvents } from '../../../../../packages/plugins/machine-services/src/deploymentEvents';
@@ -39,10 +39,10 @@ describe('After Deploy Receipt recovery (real database)', () => {
         const serverId = await getOrCreateServerIdentityId();
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const accountId = account.id;
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
         await db.machine.create({ data: { id: controller.machineId, accountId, installationId: controller.installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey), metadata: encodePlainMachineStoredContent({}),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
         const source = await inTx(tx => createProjectSourceInTx(tx, accountId, { serverId, requestKey: randomUUID(),
             name: 'Interrupted deploy', audience: [] }));
@@ -282,10 +282,10 @@ describe('After Deploy Receipt recovery (real database)', () => {
         const deployerId = deployer.id;
         const teammateId = teammate.id;
         await makeShareEligibleForTest(deployerId, teammateId);
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
         await db.machine.create({ data: { id: controller.machineId, accountId: deployerId, installationId: controller.installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey), metadata: encodePlainMachineStoredContent({}),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
         const source = await inTx(tx => createProjectSourceInTx(tx, deployerId, {
             serverId, requestKey: randomUUID(), name: 'Shared deploy source',

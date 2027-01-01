@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import * as React from 'react';
 import { IrohMachineHandshakeV1Schema} from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
 import { PeerTcpTunnelOpenV2Schema} from '@happier-dev/protocol/machines/peer/mediation/tunnel/openAuthorizationV2';
-import { verifyPeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { verifyPeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -72,7 +72,7 @@ function accessResponse(request: Record<string, unknown>) {
         target: { endpointId: 'a'.repeat(64), revision: 1, directAddresses: ['127.0.0.1:43123'], relayUrls: ['https://relay.example.test'] },
         grant: {
             payload: {
-                v: 2, proofKind: 'ephemeral_ed25519', grantId: 'grant-1', accountId: 'owner-account', machineId: 'machine-1',
+                v: 2, proofKind: 'ephemeral_ml_dsa_65', grantId: 'grant-1', accountId: 'owner-account', machineId: 'machine-1',
                 flowKind: 'tcp_tunnel', routeKind: 'iroh_peer', endpointFingerprint: 'a'.repeat(64),
                 scope: { kind: 'tcp_tunnel', tunnelId: 'preview-tunnel-1', allowedPorts: [5173], preview: {
                     previewId: 'preview-1', machineId: 'machine-1', owner: { kind: 'user', id: 'owner-account' },
@@ -82,7 +82,7 @@ function accessResponse(request: Record<string, unknown>) {
                 ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url,
                 iat: 1, exp: null, aud: 'happier-daemon-route-grant',
             },
-            signature: { keyId: 'server-key', alg: 'Ed25519', valueBase64Url: Buffer.alloc(64, 1).toString('base64url') },
+            signature: { keyId: 'server-key', alg: 'ml-dsa-65', valueBase64Url: Buffer.alloc(3309, 1).toString('base64url') },
         },
     };
 }

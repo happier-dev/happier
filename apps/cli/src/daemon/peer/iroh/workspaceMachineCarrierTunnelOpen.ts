@@ -2,10 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { MACHINE_ALPN } from '@happier-dev/iroh-native/node';
 
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
-import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
+import { PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2, DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { IrohEndpointDescriptorV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { IrohMachineHandshakeV1Schema } from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
-import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
 import type {
@@ -126,7 +126,9 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       }
       return {
         endpoint,
-        expectedRemoteEndpointId: request.flow === 'workspace_sync' ? target?.expectedRemoteEndpointId : undefined,
+        expectedRemoteEndpointId: request.flow === 'workspace_sync'
+          ? request.expectedTargetEndpointId ?? target.expectedRemoteEndpointId
+          : undefined,
       };
     };
     const resolveOrdinaryCarrier = async (publicKey: string) => {
@@ -135,7 +137,7 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       const targetEndpoint = target.endpoint;
       const grantRequest = DirectRouteGrantRequestV2Schema.parse({
         v: 2,
-        kind: 'ephemeral_ed25519',
+        kind: PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2,
         ephemeralPublicKeyBase64Url: publicKey,
         machineId: request.targetMachineId,
         flowKind: request.flow === 'file_transfer' ? 'bounded_transfer' : 'machine_rpc',

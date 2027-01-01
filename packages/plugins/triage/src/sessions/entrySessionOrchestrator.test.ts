@@ -37,23 +37,23 @@ import {
 
 const NOW_MS = 1_760_000_900_000;
 
-it('delegates managed diagnostic scratch allocation unchanged through canonical Session creation and rejoin', async () => {
+it('keeps the checkout decision and manager beside the creation key on create and rejoin', async () => {
     const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess(), spawnSuccess({ disposition: 'rejoined' })] });
-    const selected = { ...TESTKIT_SPAWN_REQUEST };
+    const selected = { ...TESTKIT_SPAWN_REQUEST, fixCheckout: 'unattended' as const };
     const initial = await startEntrySession({ execute: invoker.execute }, {
         workspaceMode: 'reference_only', finalOpen: 'suppressed', destination: {
             kind: 'new', creationKey: 'managed-diagnosis', spawn: selected,
             materialization: { kind: 'referenceOnly', directory: { kind: 'managed' } },
-        },
+        }, manager: { sessionId: 'lead' },
     });
     expect(initial.type).toBe('linked');
     await resumeEntrySessionStart({ execute: invoker.execute }, {
         pending: { type: 'creationPending', creationKey: 'managed-diagnosis', spawn: selected,
-            directory: { kind: 'managed' }, workspace: { kind: 'referenceOnly' } }, finalOpen: 'suppressed',
+            directory: { kind: 'managed' }, workspace: { kind: 'referenceOnly' } }, finalOpen: 'suppressed', manager: { sessionId: 'lead' },
     });
     expect(invoker.callsFor('session.spawn_new').map(call => call.input)).toEqual([
-        expect.objectContaining({ creationKey: 'managed-diagnosis', directory: { kind: 'managed' } }),
-        expect.objectContaining({ creationKey: 'managed-diagnosis', directory: { kind: 'managed' } }),
+        expect.objectContaining({ creationKey: 'managed-diagnosis', directory: { kind: 'managed' }, fixCheckout: 'unattended', manager: { sessionId: 'lead' } }),
+        expect.objectContaining({ creationKey: 'managed-diagnosis', directory: { kind: 'managed' }, fixCheckout: 'unattended', manager: { sessionId: 'lead' } }),
     ]);
 });
 
@@ -288,7 +288,7 @@ describe('startEntrySession', () => {
         expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({
             roleId: 'orchestrator',
             initialTriggers: [{
-                target: { kind: 'workflow', ref: 'builtin:plan-with-a-panel' },
+                target: { kind: 'inline', definition: expect.objectContaining({ version: 1 }) },
                 trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } },
                 inputs: { request: prompt },
                 onComplete: { kind: 'originating_session' },
@@ -760,6 +760,7 @@ describe('startEntrySession', () => {
             type: 'workspacePreparationFailed',
             reason: 'refused',
             retryable: false,
+            failure: { codes: ['workspaceMismatch'] },
         });
         expect(invoker.calls).toEqual([]);
         const linkTag = await deriveSessionLinkTag(fixture.collections.sessionLinks, entryRef, 'session-a');

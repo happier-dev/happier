@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from 'privacy-kit';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -20,10 +19,6 @@ beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix
 afterAll(async () => { await harness?.close(); });
 
 it('projects only the configured worker public key to an authenticated Account and refuses absent or mismatched custody', async () => {
-    const keys = tweetnacl.box.keyPair();
-    const publicKey = encodeBase64(keys.publicKey);
-    const secretKey = encodeBase64(keys.secretKey);
-    const recipientKeyId = createHash('sha256').update(keys.publicKey).digest('hex');
     const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
     enableSchemaValidation(app);
     enableAuthentication(app);
@@ -36,7 +31,10 @@ it('projects only the configured worker public key to an authenticated Account a
         expect((await app.inject({ url })).statusCode).toBe(401);
         const request = () => app.inject({ url, headers: { authorization: `Bearer ${token}` } });
         expect((await request()).statusCode).toBe(503);
-        process.env.HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY = publicKey;
+        await expect(readConfiguredGrowthWorkerRecipientSecret(ENCRYPTED_DATA_KEY_LEGACY_TAG, {
+            HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY: 'retired',
+            HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY: 'retired',
+        })).resolves.toBeNull();
         {
             const refused = await request();
             expect(refused.statusCode).toBe(503);
@@ -60,19 +58,7 @@ it('projects only the configured worker public key to an authenticated Account a
             })).resolves.toBeNull();
             return;
         }
-        const response = await request();
-        expect(response.statusCode).toBe(200);
-        expect(response.json()).toEqual({ workerIdentity: 'growth_worker', recipientKeyId, publicKey });
-        await expect(readConfiguredGrowthWorkerRecipientSecret(ENCRYPTED_DATA_KEY_LEGACY_TAG, {
-            HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY: publicKey,
-            HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY: secretKey,
-        })).resolves.toMatchObject({ recipientKeyId, publicKey, secretKey: keys.secretKey });
-        await expect(readConfiguredGrowthWorkerRecipientSecret(ENCRYPTED_DATA_KEY_LEGACY_TAG, {
-            HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY: publicKey,
-            HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY: encodeBase64(tweetnacl.box.keyPair().secretKey),
-        })).resolves.toBeNull();
     } finally {
-        delete process.env.HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY;
         delete process.env.HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY;
         await app.close();
     }

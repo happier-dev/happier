@@ -1,15 +1,16 @@
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalExternalActionCustody, isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentIsCurrentInTx,
     type ManagedTerminalEnrollmentScope } from "./managedTerminalEnrollment";
 import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, ensureOtherComputerSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx, revokeAccountSignInInTx, readLegacyPairingId, isLegacyPairingCurrent } from "./accountSignIns";
 import { hasFullMachineCustody, type MachineDrivePolicy } from "@/app/machines/machineDriveReach";
 import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent, type SignedCredentialAccountRecord } from "./signedCredentialCurrentness";
-import { RefreshCredentialBootstrapRefusedError, issueRefreshCredentialInTx, type RefreshCredentialMintContext } from './refreshCredentials';
+import { RefreshCredentialBootstrapRefusedError, issueRefreshCredentialInTx, updateRefreshCredentialContextInTx, type RefreshCredentialMintContext } from './refreshCredentials';
 import { writeSessionEmbedRecipientEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import type { AccountApiTokenChildCreateRequestV1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import * as privacyKit from "privacy-kit";
 import { decodeJwt, decodeProtectedHeader } from 'jose';
-import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
+import { readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
 import { readApprovalProfileBindingRefusalInTx, type ApprovalProfileBindingRefusal } from './apiTokenApprovalProfile';
 import { markApiTokensChangedInTx, updatingApprovalProfileGrant, withdrawChildApiTokensInTx, writeApiTokenGrantsInTx } from './apiTokenProfileBindings';
@@ -33,7 +34,7 @@ import { projectDeploymentNativeAdmissionV1,
 import { isDeploymentDomainChildActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectPresentSessionSpawnFirstInputCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
     isDeploymentBackupEvidenceActionIdV1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
@@ -77,10 +78,6 @@ import { log, warn } from "@/utils/logging/log";
 import { LRUTtlMap } from "@/utils/collections/lru";
 import { createSha256SecretDigest, sha256SecretDigestMatches } from "./secretDigest";
 import {
-    isOAuthStateUnavailableError,
-    OAuthStateUnavailableError,
-} from "./oauthStateErrors";
-import {
     parseAuthenticationEvidenceSnapshot,
     resolveCurrentAuthenticationEvidenceInTx,
 } from "./authenticationEvidence";
@@ -100,10 +97,12 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectExternalActionSessionPluginChildV1, projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionProjectSourceSetupReadV1, projectExternalActionReviewDocumentSubjectV1, projectExternalActionGitHubAppCloneSelectionV1, projectExternalActionInPlaceWorkspaceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { readExternalActionBindingAuthority, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, type ExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readWorkflowStartRunsV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readReviewStartProjectSourceIdInTx } from '@/app/projects/reviewStartProjectSource';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, isRestrictedWorkflowStartBindingV1, readsOnlyNamedContentV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, type ExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareSessionHandoffFiniteCarrier } from '@/app/machines/peer/mediation/prepareSessionHandoffFiniteCarrier';
 import { hasAdmittedExternalActionHandoffScope, projectExternalActionHandoffWorkspaceTargetAdmission, readAdmittedExternalActionHandoffMachineInTx, readAdmittedExternalActionHandoffPeerInTx } from './externalActionHandoffAdmission';
 import { projectWorkspaceSyncAdmissionInputV1, type WorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -117,48 +116,21 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encry
 import { readCurrentDeploymentAppTerminalCredentialInTx, type CurrentTerminalCredential } from '@/app/deployments/deploymentAppEnrollment';
 import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
 
-interface TokenGeneratorLike {
-    new: (payload: Readonly<{
-        user?: string;
-        extras?: Readonly<Record<string, unknown>>;
-        expiresInSeconds?: number;
-    }>) => Promise<string>;
-    publicKey: Uint8Array | number[];
-}
+type PersistentToken = Awaited<ReturnType<typeof privacyKit.createPersistentToken>>;
 
-interface TokenVerifierLike {
-    verify: (token: string, options?: Readonly<{ allowExpired?: boolean }>) => Promise<any>;
-}
-
-// Persistent tokens have no expiry. Retain this read-only compatibility window until an
+// Happier 0.2 sign-in tokens have no expiry. Retain this read-only compatibility window until an
 // explicit token epoch or forced re-auth retires tokens issued by privacy-kit 0.0.25 on Bun.
 const LEGACY_BUN_SEED_CANDIDATE_COUNT = 64;
 
-interface AuthTokens {
-    generator: TokenGeneratorLike;
-    verifier: TokenVerifierLike;
-}
-
-interface OAuthStateTokens {
-    oauthStateVerifier: TokenVerifierLike;
-    oauthStateGenerator: TokenGeneratorLike;
-}
-
 const OAUTH_STATE_TOKEN_SERVICE = "happier-oauth-state";
-const readOAuthStateSigningKeys = createServerAuthPurposeKeyReader(OAUTH_STATE_TOKEN_SERVICE);
 const EXTERNAL_ACTION_TOKEN_SERVICE = "happier-external-action-execution-authorization-v1";
-const readExternalActionSigningKeys = createServerAuthPurposeKeyReader(EXTERNAL_ACTION_TOKEN_SERVICE);
 
-function verifyWithRetainedTokenKeys(verifiers: readonly TokenVerifierLike[]): TokenVerifierLike {
-    return {
-        async verify(token, options) {
-            for (const verifier of verifiers) {
-                const verified = await verifier.verify(token, options);
-                if (verified) return verified;
-            }
-            return null;
-        },
-    };
+function readTokenHeader(token: string): Readonly<{ alg?: string; kid?: string }> | null {
+    try {
+        return decodeProtectedHeader(token);
+    } catch {
+        return null;
+    }
 }
 
 type OAuthStatePurpose = "account_encryption_first_key" | "account_password_enrollment" | "account_directory"
@@ -234,8 +206,8 @@ function isApiTokenChildMintRoot(token: Pick<VerifiedApiTokenPrincipal, "parentT
 }
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'designBuildArtifactId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'designBuildArtifactId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'designBuildArtifactId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag' | 'workflowSessionStartAdmission'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'designBuildArtifactId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag' | 'workflowSessionStartAdmission'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -741,8 +713,12 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
         & import('./externalActionExecutionAuthorization').ExternalActionExecutionMachineAdmissionFacts;
     /** The exact installed carrier and requester mode selected by the Home route. */
     httpMintSelection?: Readonly<{ actorAccountId: string; machineId: string; custodianAccountId: string;
-        installationId: string; accountMode?: 'plain' | 'e2ee'; startingSignInId?: string; fullRequesterStart?: true; restrictedWorkflowStart?: true; pressedWorkflowStep?: true;
+        installationId: string; accountMode?: 'plain' | 'e2ee'; startingSignInId?: string; fullRequesterStart?: true; restrictedWorkflowStart?: true;
+        /** What the start of this step's Run named. */
+        pressedWorkflowStep?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'workflowStartRuns'>;
         admittedSource?: AdmittedHttpSessionSource;
+        restrictedSpawnPublisherSignInId?: string;
+        workflowSessionStartAdmission?: ExternalActionExecutionAuthorizationBindingV1['workflowSessionStartAdmission'];
         accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
         effectiveAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | null }>;
     browserSessionId?: string;
@@ -797,10 +773,9 @@ function createApiTokenBearer(tokenId: string, secret: string): string {
 
 class AuthModule {
     private tokenCache: LRUTtlMap<string, DecodedAuthToken> | null = null;
-    private tokens: AuthTokens | null = null;
-    private externalActionExecutionAuthorizationTokens: AuthTokens | null = null;
-    private oauthStateTokens: OAuthStateTokens | null = null;
-    private oauthStateTokensInitPromise: Promise<OAuthStateTokens> | null = null;
+    private tokens: PersistentToken | null = null;
+    private externalActionExecutionAuthorizationTokens: PersistentToken | null = null;
+    private oauthStateTokens: PersistentToken | null = null;
 
     private resolveAuthTokenCacheTtlMsFromEnv(env: NodeJS.ProcessEnv): number {
         const raw = (env.AUTH_TOKEN_CACHE_TTL_SECONDS ?? "").toString().trim();
@@ -817,12 +792,11 @@ class AuthModule {
         return Math.max(0, Math.min(200_000, maxEntries));
     }
     
-    private resolveOauthStateTtlMsFromEnv(env: NodeJS.ProcessEnv): number {
+    private resolveOauthStateTtlSecondsFromEnv(env: NodeJS.ProcessEnv): number {
         const raw = (env.OAUTH_STATE_TTL_SECONDS ?? "").toString().trim();
         const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
         const seconds = Number.isFinite(parsed) && parsed > 0 ? parsed : 600;
-        const clampedSeconds = Math.max(60, Math.min(3600, seconds));
-        return clampedSeconds * 1000;
+        return Math.max(60, Math.min(3600, seconds));
     }
 
     private requireMasterSecret(env: NodeJS.ProcessEnv): string {
@@ -842,46 +816,50 @@ class AuthModule {
             .digest("base64url");
     }
 
-    private async createPersistentAuthTokens(masterSecret: string): Promise<AuthTokens> {
-        const { signing: signingKeys, acceptLegacyAccountTokens } = readServerKeyrings(process.env, masterSecret);
-        const generator = await privacyKit.createPersistentTokenGenerator({
-            service: "handy",
-            seed: signingKeys?.active.secret ?? masterSecret,
-            ...(signingKeys ? { keyId: signingKeys.active.id } : {}),
+    /** The Home makes and checks these tokens itself. The key ID in the header selects the one key to check with. */
+    private async createKeyedTokens(service: string, masterSecret: string): Promise<PersistentToken> {
+        const { signing, acceptLegacyAccountTokens } = readServerKeyrings(process.env, masterSecret);
+        const derive = (seed: string, keyId?: string) => privacyKit.createPersistentToken({
+            service, seed, ...(keyId === undefined ? {} : { keyId }),
         });
-        const primaryVerifier = await privacyKit.createPersistentTokenVerifier({
-            service: "handy",
-            publicKey: Uint8Array.from(generator.publicKey),
-        });
-        const previousVerifiers = new Map(await Promise.all((signingKeys?.previous ?? []).map(async key => {
-            const previousGenerator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: key.secret });
-            return [key.id, await privacyKit.createPersistentTokenVerifier({
-                service: 'handy', publicKey: Uint8Array.from(previousGenerator.publicKey),
-            })] as const;
-        })));
-        let legacyPrimaryVerifier: TokenVerifierLike | null = null;
-        if (acceptLegacyAccountTokens) {
-            legacyPrimaryVerifier = primaryVerifier;
-            if (signingKeys) {
-                const legacyGenerator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: masterSecret });
-                legacyPrimaryVerifier = await privacyKit.createPersistentTokenVerifier({
-                    service: 'handy', publicKey: Uint8Array.from(legacyGenerator.publicKey),
-                });
-            }
-        }
+        const active = await derive(signing?.active.secret ?? masterSecret, signing?.active.id);
+        const retired = new Map<string | undefined, Promise<PersistentToken>>();
+        return {
+            new: active.new,
+            verify: async (token, options) => {
+                const header = readTokenHeader(token);
+                if (!header) return null;
+                const { kid } = header;
+                if (kid === signing?.active.id) return await active.verify(token, options);
+                const seed = kid !== undefined ? signing?.previous.find(key => key.id === kid)?.secret
+                    : acceptLegacyAccountTokens ? masterSecret : undefined;
+                if (seed === undefined) return null;
+                let checker = retired.get(kid);
+                if (!checker) retired.set(kid, checker = derive(seed));
+                return await (await checker).verify(token, options);
+            },
+        };
+    }
 
-        let legacyVerifierPromise: Promise<TokenVerifierLike | null> | null = null;
-        const getLegacyVerifier = (): Promise<TokenVerifierLike | null> => {
+    /** Reads the sign-in tokens Happier 0.2 made, until their holder has exchanged them. */
+    private createReleasedTokenReader(masterSecret: string): (token: string) => ReturnType<PersistentToken['verify']> {
+        const service = "handy";
+        let primary: ReturnType<typeof privacyKit.createReleasedPersistentTokenVerifier> | null = null;
+        const getPrimary = () => primary ??= privacyKit.resolveReleasedPersistentTokenPublicKey({ service, seed: masterSecret })
+            .then(publicKey => privacyKit.createReleasedPersistentTokenVerifier({ service, publicKey }));
+
+        let bun: Promise<Awaited<ReturnType<typeof getPrimary>> | null> | null = null;
+        const getBun = () => {
             // Resolve historical keys only after a primary miss; concurrent requests
             // share the same derivation work for this auth owner's lifetime.
-            legacyVerifierPromise ??= (async () => {
+            bun ??= (async () => {
                 const legacySeedCandidates = Array.from(
                     { length: LEGACY_BUN_SEED_CANDIDATE_COUNT },
                     (_, attempt) => this.deriveLegacyBunSeedCandidate(masterSecret, attempt),
                 );
                 const legacyKey =
                     await privacyKit.resolveLegacyBunStandardBase64PersistentTokenPublicKey({
-                        service: "handy",
+                        service,
                         seedCandidates: legacySeedCandidates,
                     });
 
@@ -889,8 +867,8 @@ class AuthModule {
                     return null;
                 }
 
-                const legacyVerifier = await privacyKit.createPersistentTokenVerifier({
-                    service: "handy",
+                const verifier = await privacyKit.createReleasedPersistentTokenVerifier({
+                    service,
                     publicKey: legacyKey.publicKey,
                 });
                 log(
@@ -898,105 +876,32 @@ class AuthModule {
                     `Historical Bun auth-token verification enabled (attempt=${legacyKey.candidateIndex})`,
                 );
 
-                return legacyVerifier;
+                return verifier;
             })();
-            return legacyVerifierPromise;
+            return bun;
         };
 
+        return async token => {
+            const verified = await (await getPrimary()).verify(token) ?? await (await getBun())?.verify(token) ?? null;
+            // 0.2 never wrote structured provenance.
+            return verified && readAuthTokenProvenance(verified, { allowLegacyHome: true })?.legacy ? verified : null;
+        };
+    }
+
+    private async createSignInTokens(masterSecret: string): Promise<PersistentToken> {
+        const { acceptLegacyAccountTokens } = readServerKeyrings(process.env, masterSecret);
+        const current = await this.createKeyedTokens("handy", masterSecret);
+        const readReleasedToken = this.createReleasedTokenReader(masterSecret);
         return {
-            generator,
-            verifier: {
-                verify: async (token: string, options?: Readonly<{ allowExpired?: boolean }>) => {
-                    let keyId: string | undefined;
-                    try {
-                        keyId = decodeProtectedHeader(token).kid;
-                    } catch {
-                        return null;
-                    }
-                    if (keyId !== undefined) {
-                        if (!signingKeys) return null;
-                        const verifier = keyId === signingKeys.active.id ? primaryVerifier : previousVerifiers.get(keyId);
-                        return verifier ? verifier.verify(token, options) : null;
-                    }
-                    if (!legacyPrimaryVerifier) return null;
-                    const verified = await legacyPrimaryVerifier.verify(token, options);
-                    if (verified !== null) return verified;
-                    const legacyVerifier = await getLegacyVerifier();
-                    return legacyVerifier ? legacyVerifier.verify(token, options) : null;
-                },
+            new: current.new,
+            verify: async (token, options) => {
+                const header = readTokenHeader(token);
+                if (header?.alg === "HS256") return await current.verify(token, options);
+                // 0.2 never named a key.
+                return header?.alg === "EdDSA" && header.kid === undefined && acceptLegacyAccountTokens
+                    ? await readReleasedToken(token) : null;
             },
         };
-    }
-
-    private async createPersistentExternalActionExecutionAuthorizationTokens(
-        masterSecret: string,
-    ): Promise<AuthTokens> {
-        const keys = readExternalActionSigningKeys();
-        const createGenerator = (seed: string) => privacyKit.createPersistentTokenGenerator({
-            service: EXTERNAL_ACTION_TOKEN_SERVICE, seed,
-        });
-        const generator = await createGenerator(keys?.active.toString('base64url') ?? masterSecret);
-        const createVerifier = (signer: TokenGeneratorLike) => privacyKit.createPersistentTokenVerifier({
-            service: EXTERNAL_ACTION_TOKEN_SERVICE,
-            publicKey: Uint8Array.from(signer.publicKey),
-        });
-        const retainedSeeds = keys ? [...keys.previous.map(key => key.toString('base64url')), masterSecret] : [];
-        const verifiers = await Promise.all([
-            createVerifier(generator),
-            ...retainedSeeds.map(async seed => await createVerifier(await createGenerator(seed))),
-        ]);
-        return { generator, verifier: verifyWithRetainedTokenKeys(verifiers) };
-    }
-
-    private async getOauthStateTokens(): Promise<OAuthStateTokens> {
-        if (this.oauthStateTokens) {
-            return this.oauthStateTokens;
-        }
-        if (this.oauthStateTokensInitPromise) {
-            return await this.oauthStateTokensInitPromise;
-        }
-        const masterSecret = this.requireMasterSecret(process.env);
-        const oauthStateTtlMs = this.resolveOauthStateTtlMsFromEnv(process.env);
-        this.oauthStateTokensInitPromise = (async () => {
-            try {
-                const keys = readOAuthStateSigningKeys();
-                const activeSeed = keys?.active.toString('base64url') ?? masterSecret;
-                const retainedSeeds = keys ? [...keys.previous.map(key => key.toString('base64url')), masterSecret] : [];
-                const createGenerator = (seed: string) => privacyKit.createEphemeralTokenGenerator({
-                    service: OAUTH_STATE_TOKEN_SERVICE,
-                    seed,
-                    ttl: oauthStateTtlMs,
-                });
-                const oauthStateGenerator = await createGenerator(activeSeed);
-                const createVerifier = (generator: TokenGeneratorLike) => privacyKit.createEphemeralTokenVerifier({
-                    service: OAUTH_STATE_TOKEN_SERVICE,
-                    publicKey: Uint8Array.from(generator.publicKey),
-                });
-                const verifiers = await Promise.all([
-                    createVerifier(oauthStateGenerator),
-                    ...retainedSeeds.map(async seed => await createVerifier(await createGenerator(seed))),
-                ]);
-                const oauthStateVerifier = verifyWithRetainedTokenKeys(verifiers);
-                return { oauthStateGenerator, oauthStateVerifier };
-            } catch (error) {
-                const errorName =
-                    error && typeof error === "object" && "name" in error
-                        ? String(error.name)
-                        : "unknown";
-                log(
-                    { module: "auth", level: "warn" },
-                    `OAuth state backend unavailable (ephemeral token init failed; error=${errorName})`
-                );
-                throw new OAuthStateUnavailableError();
-            }
-        })();
-
-        try {
-            this.oauthStateTokens = await this.oauthStateTokensInitPromise;
-            return this.oauthStateTokens;
-        } finally {
-            this.oauthStateTokensInitPromise = null;
-        }
     }
 
     async init(): Promise<void> {
@@ -1008,12 +913,14 @@ class AuthModule {
         
         const masterSecret = this.requireMasterSecret(process.env);
 
-        const [tokens, externalActionExecutionAuthorizationTokens] = await Promise.all([
-            this.createPersistentAuthTokens(masterSecret),
-            this.createPersistentExternalActionExecutionAuthorizationTokens(masterSecret),
+        const [tokens, externalActionExecutionAuthorizationTokens, oauthStateTokens] = await Promise.all([
+            this.createSignInTokens(masterSecret),
+            this.createKeyedTokens(EXTERNAL_ACTION_TOKEN_SERVICE, masterSecret),
+            this.createKeyedTokens(OAUTH_STATE_TOKEN_SERVICE, masterSecret),
         ]);
         this.tokens = tokens;
         this.externalActionExecutionAuthorizationTokens = externalActionExecutionAuthorizationTokens;
+        this.oauthStateTokens = oauthStateTokens;
 
         const tokenCacheMaxEntries = this.resolveAuthTokenCacheMaxEntriesFromEnv(process.env);
         if (tokenCacheMaxEntries > 0) {
@@ -1057,7 +964,7 @@ class AuthModule {
             || selection.custodianAccountId !== admitted.custodianAccountId)) {
             throw refuse('machine_installation', 'target_unavailable');
         }
-        const carrier = selection ?? (input.requesterOperationRead && admitted?.selectedInstallationPublicKey ? admitted : undefined);
+        const carrier = selection ?? (input.requesterOperationRead && admitted?.selectedInstallationMlDsa65PublicKey ? admitted : undefined);
         const accessClass = selection?.accessClass ?? admitted?.selectedInstallationAccessClass;
         const machine = carrier && accessClass ? { accountId: carrier.custodianAccountId, installationId: carrier.installationId, accessClass }
             : await db.machine.findUnique({ where: { id: input.machineId }, select: { accountId: true, installationId: true, accessClass: true } });
@@ -1099,9 +1006,24 @@ class AuthModule {
             ...(custodianDisplayName ? { custodianDisplayName } : {}),
             ...(restrictedTarget ? { restrictedTarget } : {}),
             ...(sealsRequesterSignIn ? { sealsRequesterSignIn: true as const } : {}),
+            ...(selection?.workflowSessionStartAdmission ? { workflowSessionStartAdmission: selection.workflowSessionStartAdmission } : {}),
             ...(selection?.fullRequesterStart ? { fullRequesterStart: true as const } : {}),
             ...(selection?.restrictedWorkflowStart ? { restrictedWorkflowStart: true as const } : {}) };
         const workflowRequesterConfirmation = context.workflowRequesterConfirmation;
+        const readsOnlyNamedContent = readsOnlyNamedContentV1({ ...bindingIdentity, accountId: input.accountId });
+        const plainInput = context.requestEnvelope?.v === 1 ? context.requestEnvelope.input : undefined;
+        const reviewProjectSourceId = input.actionId === REVIEW_START_ACTION_ID_V1 && readsOnlyNamedContent && plainInput !== undefined
+            ? await inReadSnapshot(tx => readReviewStartProjectSourceIdInTx(tx, { accountId: input.accountId,
+                serverIdentityId: input.serverIdentityId, machineId: input.machineId, target: input.target, reviewInput: plainInput })) : undefined;
+        // The Home reads a plain start itself. An encrypted one is sealed to the computer, so there the person's client names its Runs.
+        // A step keeps to what the start of its Run named.
+        const workflowStartRuns = readsOnlyNamedContent && input.enrolledWorkflowRunStep
+            ? selection?.pressedWorkflowStep?.workflowStartRuns ?? { runId: input.enrolledWorkflowRunStep.runId }
+            : input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && readsOnlyNamedContent
+            ? context.requestEnvelope?.v === 1 ? readWorkflowStartRunsV1(context.requestEnvelope.input)
+                : workflowRequesterConfirmation && { runId: workflowRequesterConfirmation.runId, sourceRunId: workflowRequesterConfirmation.sourceRunId,
+                    reviewId: workflowRequesterConfirmation.reviewId }
+            : undefined;
         const requesterBinding = input.requesterOperationRead
             ? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({ ...input, ...bindingIdentity }) : undefined;
         if (requesterBinding?.success === false) throw refuse('binding_shape', 'invalid_envelope', { cause: requesterBinding.error });
@@ -1468,6 +1390,8 @@ class AuthModule {
             ...(verifiedPresentSessionInput ? { verifiedPresentSessionInput: true } : {}),
             ...(verifiedPresentSessionSpawnCreationTag ? { verifiedPresentSessionSpawnCreationTag } : {}),
             ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}),
+            ...(workflowStartRuns ? { workflowStartRuns } : {}),
+            ...(reviewProjectSourceId ? { reviewProjectSourceId } : {}),
             ...(contributedActionId ? { contributedActionId } : {}),
             ...(designBuildArtifactId === undefined ? {} : { designBuildArtifactId }),
             ...(reviewCommentPublicationSelection ? { reviewCommentPublicationSelection } : {}),
@@ -1572,12 +1496,14 @@ class AuthModule {
             // A child request cannot replace those facts with its own body fields.
             const principal = context.managedCreationAdmission.principal;
             const admittedBinding = { ...supplied };
+            if (!('authentication' in admittedBinding)) delete admittedBinding.parentTokenId;
             delete admittedBinding.sessionActionOrigin;
             delete admittedBinding.sessionActionSource;
             delete admittedBinding.workflowActionOrigin;
             supplied = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...admittedBinding,
                 ...('authentication' in principal ? { authentication: principal.authentication }
-                    : { principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant }),
+                    : { principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+                        ...(principal.parentTokenId == null ? {} : { parentTokenId: principal.parentTokenId }) }),
                 ...('sessionActionOrigin' in principal && principal.sessionActionOrigin ? { sessionActionOrigin: principal.sessionActionOrigin } : {}),
                 ...(context.managedCreationAdmission.sessionActionSource
                     ? { sessionActionSource: context.managedCreationAdmission.sessionActionSource } : {}),
@@ -1625,7 +1551,7 @@ class AuthModule {
                         resolveCurrentSessionMachine: context.resolveCurrentSessionMachine });
                 if (!current) throw refuse('session_action_source_current', 'target_unavailable');
             }
-            if (supplied.workflowActionOrigin && !context.workflowAdmission) {
+            if (supplied.workflowActionOrigin && !context.workflowAdmission && !selection?.workflowSessionStartAdmission) {
                 const { hasCurrentExternalActionWorkflowOriginInTx } = await import('./externalActionExecutionAuthorization');
                 if (!await hasCurrentExternalActionWorkflowOriginInTx(db, supplied)) {
                     throw refuse('workflow_origin');
@@ -1660,7 +1586,8 @@ class AuthModule {
             const workSignInId = startingSignInId === undefined ? undefined
                 : await inTx(tx => ensureOtherComputerSignInInTx(tx, supplied.accountId, supplied.machineId));
             return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission },
-                bindingAdmission.deploymentReadArtifactIds, workSignInId, presentOwnMachineSessionInput, signedInArtifactLink, managedPersonStartDigest);
+                bindingAdmission.deploymentReadArtifactIds, workSignInId, presentOwnMachineSessionInput, signedInArtifactLink,
+                { managedPersonStartDigest, restrictedSpawnPublisherSignInId: selection?.restrictedSpawnPublisherSignInId });
         }
         // A verified assigned Run spends its signed admission; revocation is
         // considered when admitting the next job, not again for each finite leaf.
@@ -1730,7 +1657,7 @@ class AuthModule {
             // The key ends here. Behind it the start is the person's work on that Machine, under the one sign-in listed
             // for it; the key's id stays only to say who started the Session.
             const { principalId: _principalId, credentialId: startedByApiTokenId, grant: _grant, patSurface: _patSurface,
-                ...start } = supplied;
+                parentTokenId: _parentTokenId, ...start } = supplied;
             const firstInputCreationTag = projectPresentSessionSpawnFirstInputCreationTagV1(context.input, supplied.requestId);
             const { tokenEpoch, signInId } = await inTx(async tx => {
                 const { tokenEpoch } = await tx.account.findUniqueOrThrow({ where: { id: supplied.accountId }, select: { tokenEpoch: true } });
@@ -1754,17 +1681,19 @@ class AuthModule {
         requesterSignInId?: string,
         presentOwnMachineSessionInput = false,
         signedInArtifactLink?: true,
-        managedPersonStartDigest?: string,
+        homeClaims?: Readonly<{ managedPersonStartDigest?: string; restrictedSpawnPublisherSignInId?: string }>,
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
-        const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
+        const token = await this.externalActionExecutionAuthorizationTokens.new({
             user: binding.accountId,
             // Only Home uses the admitted content scope and the sender proof. Older clients still parse the same public binding.
             extras: { externalActionExecutionAuthorizationV1: binding,
                 ...(deploymentReadArtifactIds ? { deploymentReadArtifactIds } : {}),
                 ...(signedInArtifactLink ? { signedInArtifactLink } : {}),
                 ...(presentOwnMachineSessionInput ? { presentOwnMachineSessionInput: true } : {}),
-                ...(managedPersonStartDigest ? { managedPersonStartDigest } : {}),
+                ...(homeClaims?.managedPersonStartDigest ? { managedPersonStartDigest: homeClaims.managedPersonStartDigest } : {}),
+                ...(homeClaims?.restrictedSpawnPublisherSignInId
+                    ? { restrictedSpawnPublisherSignInId: homeClaims.restrictedSpawnPublisherSignInId } : {}),
                 ...(requesterSignInId ? { sid: requesterSignInId } : {}) },
         });
         return { v: 1, token: ExternalActionExecutionAuthorizationV1Schema.shape.token.parse(token), binding };
@@ -1839,13 +1768,13 @@ class AuthModule {
         const receiver = await db.machine.findFirst({
             where: { id: binding.machineId, accountId, installationId: binding.installationId,
                 revokedAt: null, replacedByMachineId: null },
-            select: { installationPublicKey: true },
+            select: { installationMlDsa65PublicKey: true },
         });
-        if (!receiver?.installationPublicKey || !verifyExternalActionMachineRequestV1({
+        if (!receiver?.installationMlDsa65PublicKey || !verifyExternalActionMachineRequestV1({
             authorizationToken: authorization.token, effectActionId: binding.actionId,
             target: binding.target, installationId: binding.installationId, requestId: binding.requestId,
             method: 'POST', path: bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), body,
-            publicKey: receiver.installationPublicKey, signature: machineSignature,
+            publicKey: receiver.installationMlDsa65PublicKey, signature: machineSignature,
         })) return { kind: 'refused' as const };
 
         const exporter = await readAdmittedExternalActionHandoffMachineInTx(db, binding, binding.handoffAdmission.sourceMachineId);
@@ -1870,14 +1799,14 @@ class AuthModule {
         const receiver = await db.machine.findFirst({
             where: { id: body.targetMachineId, accountId, installationId: body.targetInstallationId,
                 revokedAt: null, replacedByMachineId: null },
-            select: { installationPublicKey: true },
+            select: { installationMlDsa65PublicKey: true },
         });
         const action = SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1;
-        if (!receiver?.installationPublicKey || !verifyExternalActionMachineRequestV1({
+        if (!receiver?.installationMlDsa65PublicKey || !verifyExternalActionMachineRequestV1({
             authorizationToken: accountToken, effectActionId: action,
             target: { kind: 'machine', machineId: body.targetMachineId }, installationId: body.targetInstallationId,
             requestId: body.handoffId, method: 'POST', path: bindExternalActionExecutionAuthorizationHttpPathV1(action),
-            body, publicKey: receiver.installationPublicKey, signature: machineSignature,
+            body, publicKey: receiver.installationMlDsa65PublicKey, signature: machineSignature,
         })) return { kind: 'refused' as const };
         const exporter = await resolveMachineAdmission({ actorAccountId: accountId, machineId: body.sourceMachineId,
             rpcMethod: HANDOFF_RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, requireOnline: false });
@@ -1902,13 +1831,14 @@ class AuthModule {
         requesterSignInId?: string;
         presentOwnMachineSessionInput?: true;
         managedPersonStartDigest?: string;
+        restrictedSpawnPublisherSignInId?: string;
         signedInArtifactLink?: true;
     }> | null> {
         if (!this.externalActionExecutionAuthorizationTokens) {
             throw new Error("Auth module not initialized");
         }
         try {
-            const verified = await this.externalActionExecutionAuthorizationTokens.verifier.verify(token);
+            const verified = await this.externalActionExecutionAuthorizationTokens.verify(token);
             if (typeof verified !== "object" || verified === null || Array.isArray(verified)) return null;
             const payload = verified as Readonly<Record<string, unknown>>;
             const userCandidate = payload.user ?? payload.userId;
@@ -1924,7 +1854,11 @@ class AuthModule {
             if (sid !== undefined && (typeof sid !== "string" || !sid)) return null;
             const managedPersonStartDigest = extras?.managedPersonStartDigest;
             if (managedPersonStartDigest !== undefined && (typeof managedPersonStartDigest !== 'string' || !managedPersonStartDigest)) return null;
+            const restrictedSpawnPublisherSignInId = extras?.restrictedSpawnPublisherSignInId;
+            if (restrictedSpawnPublisherSignInId !== undefined
+                && (typeof restrictedSpawnPublisherSignInId !== 'string' || !restrictedSpawnPublisherSignInId)) return null;
             return { binding: binding.data, ...(managedPersonStartDigest ? { managedPersonStartDigest } : {}),
+                ...(restrictedSpawnPublisherSignInId ? { restrictedSpawnPublisherSignInId } : {}),
                 ...(artifactIds ? { deploymentReadArtifactIds: artifactIds } : {}),
                 ...(extras?.signedInArtifactLink === true ? { signedInArtifactLink: true as const } : {}),
                 ...(extras?.presentOwnMachineSessionInput === true ? { presentOwnMachineSessionInput: true as const } : {}),
@@ -2024,7 +1958,7 @@ class AuthModule {
             accountId: credential.userId, tokenEpoch: credential.tokenEpoch, legacySignIn: true, predecessorMachine: scope, terminal: { extras: credential.extras },
         });
         if (!current) return null;
-        return await this.tokens.generator.new({
+        return await this.tokens.new({
             user: credential.userId,
             extras: {
                 provenance: AuthTokenProvenanceSchema.parse({
@@ -2109,6 +2043,7 @@ class AuthModule {
             if (signIn === "new" || !("existing" in signIn)) throw new AccountSignInMissingError();
         }
         if (directoryPublisher && (signIn === "new" || !("existing" in signIn))) throw new AccountSignInMissingError();
+        const refreshContext = { provenance, extras: this.asTokenExtras(extras) ?? {} };
         let sid: string | undefined;
         if (signIn !== "new" && "existing" in signIn) {
             const existing = signIn.existing;
@@ -2130,6 +2065,7 @@ class AuthModule {
             }
             if (signIn !== "new" && signIn.replaces.tokenEpoch !== tokenEpoch) throw new AccountSignInMissingError();
             sid = signIn === "new" ? undefined : signIn.replaces.signInId;
+            if (sid) await updateRefreshCredentialContextInTx(tx, userId, sid, refreshContext);
             sid ??= await createAccountSignInInTx(tx, {
                 accountId: userId,
                 kind: options.kind,
@@ -2138,7 +2074,7 @@ class AuthModule {
             });
         }
 
-        const token = await this.tokens.generator.new({
+        const token = await this.tokens.new({
             user: userId,
             ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
             extras: {
@@ -2154,8 +2090,7 @@ class AuthModule {
                     ? true : undefined,
             },
         });
-        return { token, ...(sid === undefined ? {} : { signInId: sid }),
-            refreshContext: { provenance, extras: this.asTokenExtras(extras) ?? {} } };
+        return { token, ...(sid === undefined ? {} : { signInId: sid }), refreshContext };
     }
 
     /**
@@ -2927,7 +2862,7 @@ class AuthModule {
      */
     async readKeptSignInOfUnverifiableBearer(token: string, accountId: string): Promise<{ signInId: string; tokenEpoch: number } | null> {
         if (!this.tokens) throw new Error('Auth module not initialized');
-        if (isApiTokenCandidate(token) || await this.tokens.verifier.verify(token, { allowExpired: true })) return null;
+        if (isApiTokenCandidate(token) || await this.tokens.verify(token, { allowExpired: true })) return null;
         let claims: DecodedAuthToken | null;
         try {
             const { sub, ...extras } = decodeJwt(token);
@@ -2996,7 +2931,7 @@ class AuthModule {
         let decoded: DecodedAuthToken | null | undefined = options.allowExpired ? undefined : this.tokenCache?.get(token);
         if (!decoded) {
             try {
-                const verified = await this.tokens.verifier.verify(token,
+                const verified = await this.tokens.verify(token,
                     options.allowExpired ? { allowExpired: true } : undefined);
                 decoded = this.decodeAuthToken(verified, { allowLegacyHome: options.provenance !== "current" });
             } catch {
@@ -3228,7 +3163,7 @@ class AuthModule {
         return inTx((tx) => this.signOutEverywhereInTx(tx, userId));
     }
 
-    async signOutEverywhereInTx(tx: Tx, userId: string): Promise<number> {
+    async signOutEverywhereInTx(tx: Tx, userId: string, confirmedBrokerPermissions?: ReadonlySet<string>): Promise<number> {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, userId, "exclusive");
         // This owner invalidates signed sessions only. API tokens are explicit
         // long-lived automation credentials and retain their separate
@@ -3242,15 +3177,17 @@ class AuthModule {
         await retireSignInBoundStateInTx(tx, userId, "all");
         // The new epoch already refuses arms sealed for this Home. A private Broker arm has no epoch check, so deleting the
         // Home's record is what stops it; the Broker keeps its own copy.
-        await withdrawHostedEscrowArmsInTx(tx, userId, new Date(), 'account_change');
+        await withdrawHostedEscrowArmsInTx(tx, userId, new Date(), 'account_change', confirmedBrokerPermissions);
         // Every reader is withdrawn here, so the pending PQ upgrade may complete (as revoke-one and legacy sign-out do).
         await completeAccountContentRootUpgradeInTx(tx, userId);
         return account.tokenEpoch;
     }
 
     /** Lifecycle retirement composes both credential owners without opening a nested transaction. */
-    async revokeAllAccountCredentialsInTx(tx: Tx, accountId: string, options?: { preserveEmbedSetup: true }): Promise<void> {
-        await this.signOutEverywhereInTx(tx, accountId);
+    async revokeAllAccountCredentialsInTx(tx: Tx, accountId: string, options?: {
+        preserveEmbedSetup: true; confirmedBrokerPermissions?: ReadonlySet<string>;
+    }): Promise<void> {
+        await this.signOutEverywhereInTx(tx, accountId, options?.confirmedBrokerPermissions);
         await this.revokeAllApiTokensInTx(tx, accountId, options);
     }
 
@@ -3450,10 +3387,9 @@ class AuthModule {
     }
     
     async createOauthStateToken(payload: OAuthStatePayload): Promise<string> {
-        if (!this.tokens) {
+        if (!this.oauthStateTokens) {
             throw new Error("Auth module not initialized");
         }
-        const oauthStateTokens = await this.getOauthStateTokens();
 
         const provider = payload.provider?.toString().trim().toLowerCase() ?? "";
         if (!provider) {
@@ -3575,8 +3511,9 @@ class AuthModule {
             throw new Error("Invalid OAuth endpoint binding");
         }
 
-        return await oauthStateTokens.oauthStateGenerator.new({
+        return await this.oauthStateTokens.new({
             user: "oauth-state",
+            expiresInSeconds: this.resolveOauthStateTtlSecondsFromEnv(process.env),
             extras: {
                 provider,
                 flow,
@@ -3606,13 +3543,12 @@ class AuthModule {
         endpointServerIdentityId?: string;
         canonicalServerUrl?: string;
     } | null> {
-        if (!this.tokens) {
+        if (!this.oauthStateTokens) {
             throw new Error("Auth module not initialized");
         }
 
         try {
-            const oauthStateTokens = await this.getOauthStateTokens();
-            const verified: any = await oauthStateTokens.oauthStateVerifier.verify(token);
+            const verified: any = await this.oauthStateTokens.verify(token);
             if (!verified) {
                 return null;
             }
@@ -3771,10 +3707,7 @@ class AuthModule {
                     ? { canonicalServerUrl }
                     : {}),
             };
-        } catch (error) {
-            if (isOAuthStateUnavailableError(error)) {
-                return null;
-            }
+        } catch {
             // Avoid logging the raw token or verifier error payloads (which can include sensitive details).
             log({ module: "auth", level: "error" }, "OAuth state token verification failed");
             return null;

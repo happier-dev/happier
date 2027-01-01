@@ -3649,7 +3649,6 @@
     "sources/text/translations/botTemplateSharingTranslations.ts",
     "sources/text/translations/botDraftTranslations.ts",
     "sources/text/translations/botTemplateTranslations.ts",
-    "sources/text/translations/botTemplateUpdateTranslations.ts",
     "sources/text/translations/browserPresenceTranslations.shared.ts",
     "sources/text/translations/browserToolTranslations.shared.ts",
     "sources/text/translations/ca.ts",

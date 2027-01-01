@@ -23,8 +23,14 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import type { AskConsultationInput, Consultation } from './askSomebodyTypes';
 import { readAskedRequest } from './askedRequest';
 import { createConsultationActions } from './consultationActions';
+import { consultationFailureLabel } from './consultationFailureLabel';
+import { giveFailureLabel } from './giveQuestions';
+import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
+import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 import { readConsultationRecord } from './consultationState';
-import { useConsultationAdvice } from './useConsultationAdvice';
+import { useConsultationAdvice, useDiscussionThread } from './useConsultationAdvice';
 import { useQuestionConsultations } from './useQuestionConsultations';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -204,6 +210,22 @@ it.each([1, 2])('sends %i question(s) so that the person gets them back whole, w
     });
 });
 
+it('says which chat asked which question when they come from several', async () => {
+    const { serverId, scope, input } = await fixture();
+    const [city, train] = input.items as [typeof input.items[number], typeof input.items[number]];
+    const items = [city, { ...train, occurrence: { ...scope, sessionId: 'train-source', requestId: 'request-1', turnId: 'turn-1' } }];
+    getStorage().getState().applySessions([createSessionFixture({ id: 'train-source', serverId, active: true, encryptedContentAvailability: 'ready', agentStateVersion: 1,
+        agentState: { requests: { 'request-1': { tool: 'AskUserQuestion', arguments: { questions: train.questions }, kind: 'user_action', turnId: 'turn-1', createdAt: 1 } }, completedRequests: {} },
+    })]);
+    const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    expect(await createConsultationActions(scope).ask({ ...input, items, sources: [{ sessionId: 'private-source', title: 'Cities' }, { sessionId: 'train-source', title: 'Trains' }] }))
+        .toMatchObject({ ok: true });
+    const content = DiscussionMessageContentV1Schema.parse((thread.messages[0]!.content as { v: unknown }).v);
+    expect(readAskedRequest(content, 'bob')?.sources).toEqual([
+        { sessionId: 'private-source', title: 'Cities', questions: [0] }, { sessionId: 'train-source', title: 'Trains', questions: [1] },
+    ]);
+});
+
 it('leaves no unhandled error when the question closes while its advice is being read', async () => {
     const { serverId, scope, input } = await fixture();
     answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
@@ -227,6 +249,25 @@ it('leaves no unhandled error when the question closes while its advice is being
     } finally { process.off('unhandledRejection', unhandled); }
 });
 
+it.each([
+    { status: 500, body: { error: 'internal' }, shows: 'sent' },
+    { status: 403, body: { error: 'discussion_read_denied' }, shows: 'failed' },
+])('shows a question that went out as $shows when reading its thread ends with $status', async ({ shows, ...answer }) => {
+    const { serverId, scope, input } = await fixture();
+    answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    const asked = await createConsultationActions(scope).ask(input);
+    if (!asked.ok) throw new Error(JSON.stringify(asked));
+    const thread = '/v1/discussions/committed-thread';
+    homes.answer(serverId, `GET ${thread}`, answer);
+    homes.answer(serverId, `GET ${thread}/messages`, answer);
+    const hook = await renderHook(() => ({ advice: useConsultationAdvice(asked.consultation), thread: useDiscussionThread(scope, 'committed-thread') }));
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().thread?.errorCode).toBeTruthy());
+        const { status, failure } = hook.getCurrent().advice;
+        expect({ status, explained: failure !== undefined }).toEqual({ status: shows, explained: shows === 'failed' });
+    } finally { await hook.unmount(); }
+});
+
 it('asks one of the person’s own Sessions, which answers because it is mentioned', async () => {
     const { serverId, scope, input } = await fixture();
     answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
@@ -241,6 +282,15 @@ it('asks one of the person’s own Sessions, which answers because it is mention
     expect(request.firstMessage.mentionedSessionIds).toEqual(['print-numbers']);
 });
 
+/** The posts to a route; its query only says what this App understands. */
+const isPostTo = (row: Readonly<{ method: string; path: string }>, end: string) => row.method === 'POST' && row.path.split('?')[0]!.endsWith(end);
+
+it('says why the asking Session refused a giving, as its own Action does', () => {
+    const failure = { errorCode: 'machine_unreachable', failureCause: { phase: 'execution' as const, errorClass: 'RpcError' } };
+    expect(giveFailureLabel(failure, 'Sam')).toBe(presentActionExecutionFailure({ ok: false, error: failure.errorCode, ...failure }, t('askSomebody.failed')).reason);
+    expect(giveFailureLabel(failure, 'Sam')).not.toBe(discussionFailureLabel(failure.errorCode));
+});
+
 it("lets the owner of somebody else's Bot into the Discussion the Bot reads, and sends nothing while the owner is unknown", async () => {
     const { serverId, scope, input } = await fixture();
     answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
@@ -249,6 +299,9 @@ it("lets the owner of somebody else's Bot into the Discussion the Bot reads, and
     homes.answer(serverId, 'POST /v2/sessions/access-grants/list', { status: 403, body: { error: 'session_access_forbidden' } });
     const refused = await createConsultationActions(scope).ask(ask);
     expect(refused).toMatchObject({ ok: false, consultation: { state: 'failed' } });
+    // The Home's own reason, not a general one about Discussions.
+    if (refused.ok) throw new Error('Expected the refusal');
+    expect(consultationFailureLabel(refused.failure)).toBe(presentSessionAccessReason('session_access_forbidden').message);
     expect(homes.requestsFor('/v1/discussions').filter(row => row.method === 'POST')).toHaveLength(0);
     answerSessionOwner(serverId, 'human-sam');
     homes.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { body: {
@@ -262,8 +315,8 @@ it("lets the owner of somebody else's Bot into the Discussion the Bot reads, and
     // The Home lets the Bot in only once its owner holds the key.
     expect(request.participants).toEqual([{ kind: 'account', accountId: 'human-sam' }]);
     expect(request.firstMessage.mentionedSessionIds).toEqual([]);
-    const invited = homes.requests.findIndex(row => row.method === 'POST' && row.path.endsWith('/invite'));
-    const posted = homes.requests.findIndex(row => row.method === 'POST' && row.path.endsWith('/messages'));
+    const invited = homes.requests.findIndex(row => isPostTo(row, '/invite'));
+    const posted = homes.requests.findIndex(row => isPostTo(row, '/messages'));
     expect(homes.requests[invited]?.input).toMatchObject({ participant: { kind: 'session', sessionId: 'sams-bot' }, answerPolicy: 'when_mentioned' });
     expect(homes.requests[posted]?.input).toMatchObject({ mentionedSessionIds: ['sams-bot'] });
     expect(invited).toBeLessThan(posted);
@@ -285,7 +338,7 @@ it.each(['invite', 'post'] as const)("goes on after the %s of somebody else's Bo
     if (first.ok || !first.consultation) throw new Error(JSON.stringify(first));
     answerInvite(invited);
     expect(await actions.retry(first.consultation.id)).toMatchObject({ ok: true, consultation: { state: 'sent', route: { discussionId: 'committed-thread' } } });
-    const sent = (end: string) => homes.requests.filter(row => row.method === 'POST' && row.path.endsWith(end)).map(row => row.input as Record<string, unknown>);
+    const sent = (end: string) => homes.requests.filter(row => isPostTo(row, end)).map(row => row.input as Record<string, unknown>);
     // What is repeated carries the same identity, so the Home keeps one of each.
     const oneOf = (ids: unknown[]) => { expect(ids[0]).toEqual(expect.any(String)); expect(new Set(ids).size).toBe(1); };
     oneOf(sent('/v1/discussions').map(row => row.creationLocalId));
@@ -303,7 +356,7 @@ it("says an agent whose start never came back is not known, instead of asking fo
         selection: { kind: 'model', launch: { executionTarget: { serverId, machineId: 'machine-a' }, directory: { kind: 'path', path: '/workspace' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } } });
     expect(asked).toMatchObject({ ok: false, failure: { errorCode: 'outcome_unknown' }, consultation: { state: 'notConfirmed' } });
-    expect(homes.requests.filter(row => row.method === 'POST' && row.path.endsWith('/messages'))).toHaveLength(0);
+    expect(homes.requests.filter(row => isPostTo(row, '/messages'))).toHaveLength(0);
 });
 
 it.each([false, true])('asking again starts with sharing off (storage interrupted: %s)', async storageInterrupted => {

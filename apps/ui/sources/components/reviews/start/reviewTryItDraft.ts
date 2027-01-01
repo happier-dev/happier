@@ -1,6 +1,8 @@
 import { BROWSER_VIEWPORT_PRESETS } from '@happier-dev/protocol/browser/input/v1';
 import type { ReviewReviewerSelectionV1, ReviewStepV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
+import type { TranslationKey } from '@/text/i18n';
+
 type StartedTryItStep = Extract<ReviewStepV1, { kind: 'try' }>;
 type ReviewTryItTarget = StartedTryItStep['tryIt']['targets'][number];
 /** The Try it step while it is authored: the app stays out until a person chooses one, so the shown one can follow what runs. */
@@ -11,6 +13,14 @@ export type ReviewDraftStep = Exclude<ReviewStepV1, { kind: 'try' }> | ReviewTry
 
 export type ReviewTryItSizeId = keyof typeof BROWSER_VIEWPORT_PRESETS;
 export const REVIEW_TRY_IT_SIZE_IDS = Object.keys(BROWSER_VIEWPORT_PRESETS) as readonly ReviewTryItSizeId[];
+/** What a size is called, where it is chosen and where its result stands. */
+export const REVIEW_TRY_IT_SIZE_NAMES = {
+  phone: 'reviewWalkthrough.start.tryIt.phone',
+  smallPhone: 'reviewWalkthrough.start.tryIt.smallPhone',
+  tablet: 'reviewWalkthrough.start.tryIt.tablet',
+  laptop: 'reviewWalkthrough.start.tryIt.laptop',
+  desktop: 'reviewWalkthrough.start.tryIt.desktop',
+} as const satisfies Readonly<Record<ReviewTryItSizeId, TranslationKey>>;
 export const REVIEW_TRY_IT_DEFAULT_SIZE: ReviewTryItSizeId = 'laptop';
 
 const isSizeId = (id: string): id is ReviewTryItSizeId => Object.hasOwn(BROWSER_VIEWPORT_PRESETS, id);

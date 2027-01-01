@@ -256,10 +256,15 @@ export function useDeploymentEnvironmentHealthRecord(controller: DeploymentReadC
 
 function useEnvironmentRead(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
     demand: DeploymentReadDemandV1, health: boolean | string) {
+    return useDeploymentSnapshot(useEnvironmentLease(controller, environmentId, demand, health), demand);
+}
+
+function useEnvironmentLease(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
+    demand: DeploymentReadDemandV1, health: boolean | string) {
     const acquire = React.useMemo(() => controller && environmentId
         ? (initialDemand: DeploymentReadDemandV1) => controller.acquireEnvironment(environmentId, initialDemand, { health }) : null,
     [controller, environmentId, health]);
-    return useDeploymentLease(acquire, demand);
+    return useDeploymentLeaseBinding(acquire, demand);
 }
 
 /** Names and retained captures consume the same exact record leases as detail pages. */
@@ -351,8 +356,10 @@ export function useDeploymentEnvironmentBackups(controller: DeploymentReadContro
 }
 
 export function useDeploymentEnvironment(controller: DeploymentReadControllerV1 | null, environmentId: string | null, demand: DeploymentReadDemandV1) {
-    const read = useEnvironmentRead(controller, environmentId, demand, true);
-    return { ...read, healthFeed: read.snapshot.value?.healthFeed ?? null };
+    const lease = useEnvironmentLease(controller, environmentId, demand, true);
+    const read = useDeploymentSnapshot(lease, demand);
+    return { ...read, joinRefresh: () => lease?.refresh({ pendingOnly: true }),
+        healthFeed: read.snapshot.value?.healthFeed ?? null };
 }
 
 const NO_HISTORY_QUERY: DeploymentHistoryQueryV1 = Object.freeze({});
@@ -435,14 +442,17 @@ export function useDeploymentReceipt(controller: DeploymentReadControllerV1 | nu
     const detail = environment.snapshot.value;
     const runtime = detail?.runtimeTargetLink;
     const targetLinks = detail?.targetLinks;
+    const controllerMachineId = detail?.environment.controllerMachineId;
     const retention = detail?.content?.retainPreviousDeployments;
     const receipt = read.snapshot.value?.deployment;
+    const content = read.snapshot.value?.content;
     const placement = read.snapshot.value?.facts?.placement;
     React.useLayoutEffect(() => {
         historyLease?.setContext(receipt && runtime && targetLinks && retention !== undefined && placement
-            ? { receipt, runtime, targetLinks: targetLinks.map(row => row.targetLink), retainPreviousDeployments: retention, placement }
+            ? { receipt, content, runtime, controllerMachineId, targetLinks: targetLinks.map(row => row.targetLink),
+                retainPreviousDeployments: retention, placement }
             : null);
-    }, [historyLease, receipt, runtime, targetLinks, retention, placement]);
+    }, [historyLease, receipt, content, runtime, controllerMachineId, targetLinks, retention, placement]);
     return useDeploymentReceiptProjection(read, environment, history,
         history.snapshot.status === 'ready' ? history.snapshot.value : null);
 }
@@ -453,9 +463,9 @@ export function useDeploymentReceiptWithContext(read: ReturnType<typeof useRecei
     const runtime = detail?.runtimeTargetLink;
     const value = read.snapshot.value;
     const selection = React.useMemo(() => value?.facts && detail?.content && runtime && history.snapshot.status === 'ready' && history.snapshot.value
-        ? selectDeploymentReceiptRetainedHistoryV1({ receipt: value.deployment, items: history.snapshot.value.items,
+        ? selectDeploymentReceiptRetainedHistoryV1({ receipt: value.deployment, content: value.content, items: history.snapshot.value.items,
             complete: !history.snapshot.value.hasNextPage && history.snapshot.value.coverage !== 'partial',
-            runtime, targetLinks: detail.targetLinks.map(row => row.targetLink),
+            runtime, controllerMachineId: detail.environment.controllerMachineId, targetLinks: detail.targetLinks.map(row => row.targetLink),
             retainPreviousDeployments: detail.content.retainPreviousDeployments, placement: value.facts.placement }) : null,
     [value, detail, runtime, history.snapshot]);
     return useDeploymentReceiptProjection(read, environment, history, selection);

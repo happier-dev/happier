@@ -1,3 +1,4 @@
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type {
     ConnectedAccountConsumerFailureV1,
     ConnectedServiceLimitCategoryV1,
@@ -68,6 +69,7 @@ export type ConnectedAccountRequestAuthRecoveryInput = Readonly<{
     resolved: ConnectedAccountRequestAuthResolvedBinding;
     failure: ConnectedAccountConsumerFailureV1;
     signal?: AbortSignal;
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
     onClassifiedFailure?: (
         classification: QualifiedConnectedServiceRuntimeFailureClassification,
         action: ConnectedServiceRecoveryPolicyDecision<QualifiedConnectedAccountServiceRef>['action'],
@@ -266,7 +268,10 @@ export async function applyConnectedAccountRequestAuthRecovery(
     input: ConnectedAccountRequestAuthRecoveryInput,
 ): Promise<ConnectedAccountRequestAuthRecoveryResult> {
     input.signal?.throwIfAborted();
-    const classification = buildClassification(input);
+    const failure = buildClassification(input);
+    const classification = failure.kind === 'usage_limit' && input.usageLimitRecoveryPreference
+        ? { ...failure, usageLimitRecoveryPreference: input.usageLimitRecoveryPreference }
+        : failure;
     const selection = buildSelection(input);
     let decision = decideConnectedServiceRecovery({
         actor: 'automatic',

@@ -1,6 +1,6 @@
 use crate::{IrohError, Result};
 
-// noq-proto 1.2.0 defaults. Its TransportConfig documentation defines
+// noq-proto 1.7.0 defaults. Its TransportConfig documentation defines
 // worst-case stream receive memory as stream fan-out × per-stream window, while
 // the default aggregate receive window is VarInt::MAX. Use that documented
 // finite structural boundary for the aggregate window instead of inventing a

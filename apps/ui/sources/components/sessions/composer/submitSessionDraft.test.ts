@@ -1,15 +1,18 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
-import { renderHook } from '@/dev/testkit';
+import { createElement } from 'react';
+import { renderHook, renderScreen } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { getPendingMessageVisualState } from '@/components/sessions/pending/pendingMessageVisualState';
 import { createPartialFolderAttachmentUpload } from '@/dev/testkit/harness/partialFolderAttachmentUpload';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
@@ -27,9 +30,15 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { createTeamAddress } from '@/sync/domains/teams/teamAddress';
+import { applyTeamProjection, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
+import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { resetAccountSettingsRawSnapshotsForTests, retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import { applyHomeSessionDefaultsFailure, applyHomeSessionDefaultsProjection, retireHomeSessionDefaultsSnapshot } from '@/sync/store/home/governance/homeSessionDefaultsSnapshots';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -45,7 +54,7 @@ installSessionActionRpcBoundary(request => daemonAnswer(request));
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { createExistingSessionComposerDocumentOwner } = await import('./existingSessionComposerDocumentOwner');
-const { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, resetSessionDraftRepositoryForTests } =
+const { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } =
     await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { writeSessionAttachmentDrafts, readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } =
     await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
@@ -55,6 +64,11 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 let serverId = '';
 let registerReplyMachine: () => void;
 const sessionId = 'capture-destination';
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
+const enrolledInstallation = {
+    installationId: 'capture-installation',
+    installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
+};
 const target = () => ({ serverId, accountId: 'alice', sessionId });
 
 beforeEach(async () => {
@@ -69,15 +83,14 @@ beforeEach(async () => {
         serverIdentityId: 'srv_capture_home', accountId: 'alice', credentials });
     connection = await restoreServerAccountForTest({ serverUrl: 'https://capture-submit.test', accountId: 'alice',
         serverIdentityId: 'srv_capture_home', credentials,
-        request: createSessionReadBatchFetchBoundary(homes.request) });
+        request: createSessionReadBatchFetchBoundary((url, init) => homes.request(url, init)) });
     serverId = connection.serverId;
     storage.getState().activateProfileScope({ serverId, accountId: 'alice' });
     await storage.getState().activateSettingsScope({ serverId, accountId: 'alice' });
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     installSessionActionFixture({ homes, storage, serverId, session: { id: sessionId } });
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     const machine = { ...createPlainMachineRowFixture({ id: 'machine_1', accountId: 'alice' }),
-        installationId: 'capture-installation', installationPublicKey: encodeBase64(installation.publicKey),
+        ...enrolledInstallation,
         operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 };
     homes.answer(serverId, '/v1/machines', { body: [machine] });
     homes.answer(serverId, '/v1/machines/machine_1', { body: { machine } });
@@ -114,6 +127,7 @@ afterEach(async () => {
     connection = undefined;
     await homes.reset();
     resetSessionDraftRepositoryForTests();
+    resetAccountSettingsRawSnapshotsForTests();
     retirePresentationNotice('composer-submission-cleanup');
     writeSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target()), []);
     storage.setState(originalState, true);
@@ -161,13 +175,218 @@ describe('submitSessionDraft', () => {
     });
 
     it.each([
+        { choice: 'absent' }, { choice: 'set' }, { choice: 'refused' }, { choice: 'slow' },
+        { choice: 'set', warm: true }, { choice: 'set', confirmed: true },
+        { choice: 'set', gitConflict: true }, { choice: 'set', changedPlan: true },
+    ] as const)('sends Project settings $choice (observed: $warm, confirmed: $confirmed, Git: $gitConflict, changed: $changedPlan)', async test => {
+        const { choice } = test;
+        let releaseRead!: () => void;
+        const readWaiting = new Promise<void>(resolve => { releaseRead = resolve; });
+        onTestFinished(releaseRead);
+        const warm = 'warm' in test;
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: 'srv_capture_home' },
+        } });
+        features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+        const accountScope = { serverId, accountId: 'alice' };
+        const projectKey = 'git-checkout';
+        const projectRef = { serverId, projectKey };
+        const key = { kind: 'project-session-defaults', ...projectRef };
+        const projectReadPath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`;
+        const homeReadPath = '/v1/home/governance/get';
+        homes.answer(serverId, `POST ${homeReadPath}`, { body: { homeDefaults: null } });
+        homes.answer(serverId, `POST ${projectReadPath}`, choice === 'refused'
+            ? { status: 403, body: { error: 'forbidden' } }
+            : choice === 'absent'
+                ? { body: { status: 'absent' } }
+                : { body: { status: 'present', row: { key, revision: 1, content: {
+                    t: 'plain', v: { key, value: { settings: { coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'always' } } },
+                } } }, ...(choice === 'slow' ? { respondAfter: readWaiting } : {}) });
+        applyHomeSessionDefaultsProjection(accountScope, { homeDefaults: null }, true);
+        onTestFinished(() => retireHomeSessionDefaultsSnapshot(accountScope));
+        const session = installSessionActionFixture({ homes, storage, serverId, session: {
+            id: sessionId, active: true, pendingVersion: 2, metadata: null, projectKey,
+            accessLevel: 'edit', canApprovePermissions: false,
+        } });
+        const pending = createSessionPendingHttpBoundary(sessionId);
+        homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (_body, request) => {
+            const response = pending.handle(request.url, request.init);
+            if (!response) throw new Error('Expected plan Start to enqueue in Account Pending');
+            return { status: response.status, body: await response.json() };
+        } });
+        const { sendPlanAdoption, sendConfirmedPlanAdoption, sendPlanInput } = await import('@/components/sessions/plans/sendPlanAdoption');
+        const text = 'Start work on this plan';
+        const localId = 'plan-start';
+        if (warm) {
+            const { useProjectSessionDefaults } = await import('@/hooks/projects/useProjectSessionDefaults');
+            const observation = await renderHook(() => useProjectSessionDefaults({ projectRef, demanded: true }));
+            onTestFinished(() => observation.unmount());
+            await vi.waitFor(() => expect(observation.getCurrent().status).toBe('ready'));
+        }
+        const settingsReadsBeforeSend = homes.requestsFor('/v2/account/settings').length;
+        const projectReadsBeforeSend = homes.requestsFor(projectReadPath).length;
+        const homeReadsBeforeSend = homes.requestsFor(homeReadPath).length;
+        if (warm) {
+            expect(projectReadsBeforeSend).toBe(1);
+            expect(homeReadsBeforeSend).toBe(1);
+            const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+            const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
+            const composerSend = await submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
+                session, sessionId, serverId, text, localId: 'composer-start', configuredMode: 'agent_queue',
+                requestedAction: { v: 1, kind: 'enqueue' }, resumeCapabilityOptions: {},
+            });
+            expect(composerSend).toMatchObject({ type: 'success', persistence: 'pending' });
+            expect(pending.enqueued.get('composer-start')).toHaveProperty('content.v.meta.workStartPreferencesV1', {
+                v: 1, bigWork: 'show_plan_first', bigWorkSource: 'personal-project',
+                saveAsTasks: 'always', saveAsTasksSource: 'personal-project',
+            });
+        }
+        const adoption = { sessionId, serverId, localId, requestedAction: { v: 1, kind: 'enqueue' } as const,
+            plan: { summary: text }, displayText: text, saved: null };
+        if ('gitConflict' in test) {
+            const { GitConflictNotice } = await import('@/components/sessions/panes/git/GitConflictNotice');
+            const asked = vi.fn();
+            const screen = await renderScreen(createElement(GitConflictNotice, {
+                sessionId, serverId, operation: { kind: 'merge', canContinue: false, canAbort: true },
+                conflictPaths: ['src/conflict.ts'], busy: false, onContinue: () => {}, onAbort: () => {}, onAskedAgent: asked,
+            }));
+            onTestFinished(() => screen.unmount());
+            await screen.pressByTestIdAsync('session-git-conflicts-ask-agent');
+            await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce());
+            expect([...pending.enqueued.values()]).toEqual([expect.objectContaining({
+                content: { t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({
+                    workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first', bigWorkSource: 'personal-project',
+                        saveAsTasks: 'always', saveAsTasksSource: 'personal-project' },
+                }) }) },
+            })]);
+            return;
+        }
+        let sending: Promise<unknown>;
+        if ('confirmed' in test) {
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected the signed-in Account');
+            sending = sendConfirmedPlanAdoption({ ...adoption, accountLifetime });
+        } else if ('changedPlan' in test) {
+            sending = sendPlanInput(adoption, 'Use the changed plan', text);
+        } else {
+            sending = sendPlanAdoption(adoption);
+        }
+        void sending.catch(() => {});
+        if (choice === 'slow') {
+            try {
+                await vi.waitFor(() => expect(homes.requestsFor(projectReadPath).length).toBeGreaterThan(0));
+                expect(pending.enqueued.has(localId)).toBe(false);
+                const row = storage.getState().sessionPending[sessionId]?.messages.find(row => row.localId === localId);
+                expect(row).toMatchObject({ displayText: text, source: 'local_outbound' });
+                if (!row) throw new Error('Expected the outgoing row while the Project read is open');
+                expect(getPendingMessageVisualState(row)).toMatchObject({ kind: 'saving', showSpinner: true });
+            } finally { releaseRead(); }
+        }
+        await sending;
+        const sent = pending.enqueued.get(localId);
+        const preferences = 'content.v.meta.workStartPreferencesV1';
+        expect(sent).toHaveProperty('content.v.meta.displayText', text);
+        if (choice === 'absent') expect(sent).not.toHaveProperty(preferences);
+        if (choice === 'set' || choice === 'slow') expect(sent).toHaveProperty(preferences, {
+            v: 1, saveAsTasks: 'always', saveAsTasksSource: 'personal-project',
+            ...('changedPlan' in test ? { bigWork: 'show_plan_first', bigWorkSource: 'personal-project' } : {}),
+        });
+        if (choice === 'refused') expect(sent).toHaveProperty(preferences, {
+            v: 1, notices: [{ id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'personal-project' }],
+        });
+        if (warm) {
+            expect(homes.requestsFor(projectReadPath)).toHaveLength(projectReadsBeforeSend);
+            expect(homes.requestsFor(homeReadPath)).toHaveLength(homeReadsBeforeSend);
+        }
+        expect(homes.requestsFor('/v2/account/settings')).toHaveLength(settingsReadsBeforeSend);
+    });
+
+    it.each(['stop', 'connection lost', 'Account retired'] as const)('settles Send after %s while the Project never answered', async cause => {
+        const { sync } = await import('@/sync/sync');
+        const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } =
+            await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the signed-in Account');
+        const scope = lifetime.scope;
+        applyHomeSessionDefaultsProjection(scope, { homeDefaults: null }, true);
+        onTestFinished(() => retireHomeSessionDefaultsSnapshot(scope));
+        installSessionActionFixture({ homes, storage, serverId, session: {
+            id: sessionId, active: true, pendingVersion: 2, metadata: null, projectKey: 'silent-home',
+            accessLevel: 'edit', canApprovePermissions: false,
+        } });
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: 'srv_capture_home' },
+        } });
+        features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+        const pending = createSessionPendingHttpBoundary(sessionId);
+        homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (_body, request) => {
+            const response = pending.handle(request.url, request.init);
+            if (!response) throw new Error('Expected the send to enqueue in Account Pending');
+            return { status: response.status, body: await response.json() };
+        } });
+        const release = createDeferred<void>();
+        const stop = new AbortController();
+        const readSignals = new Set<AbortSignal>();
+        onTestFinished(() => { stop.abort(); release.resolve(); });
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { select: (_body, request) => {
+            if (request.signal) readSignals.add(request.signal);
+            return { respondAfter: release.promise, dispatchThenFail: true };
+        } });
+
+        const localId = 'waiting-for-project';
+        const settled = vi.fn();
+        const sending = sync.submitMessage(sessionId, 'Wait for the Project', undefined, undefined, {
+            accountLifetime: lifetime, localId, serverId,
+            actionContext: { surface: 'ui', signal: stop.signal },
+            requestedAction: { v: 1, kind: 'enqueue' },
+        }).then(result => settled(result), error => settled(error));
+        await vi.waitFor(() => expect(readSignals.size).toBeGreaterThan(0));
+        expect(settled).not.toHaveBeenCalled();
+        if (cause === 'stop') stop.abort();
+        else if (cause === 'Account retired') retireActiveServerAccountScopeLifetime();
+        else release.resolve();
+
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+        await sending;
+        if (cause === 'connection lost') {
+            expect(pending.enqueued.get(localId)).toHaveProperty('content.v.meta.workStartPreferencesV1', { v: 1, notices: [
+                { id: 'coordinationBigWork', status: 'unavailable', source: 'personal-project' },
+                { id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'personal-project' },
+            ] });
+        } else {
+            expect(pending.enqueued.has(localId)).toBe(false);
+            expect(readSignals.size).toBeGreaterThan(0);
+            expect([...readSignals].every(signal => signal.aborted)).toBe(true);
+        }
+    });
+
+    it.each([
         { name: 'starting', wakeState: 'starting', state: 'starting', policy: 'online_only', route: 'wakes' },
         { name: 'asleep', wakeState: 'asleep', state: 'asleep', policy: 'online_only', route: 'wakes' },
         { name: 'asleep and messages are only queued', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues' },
+        { name: 'asleep with saved work choices', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'available' },
+        { name: 'asleep with choices kept from the start', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'kept_from_start' },
+        { name: 'asleep with a Bot changed after its start', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'bot_after_start' },
+        { name: 'asleep with no Project', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'no_project' },
+        { name: 'asleep with a fixed unreadable Team choice', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'team_fixed_unreadable' },
+        { name: 'asleep after Home choices were refused', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'home_refused' },
         { name: 'asleep and messages may not start it', wakeState: null, state: 'asleep', policy: 'online_only', route: 'action' },
         { name: 'paused by its provider unnoticed, and only an own device can start it', wakeState: null, state: null, policy: 'online_only', route: 'wakes', startsHere: true },
         { name: 'paused by its provider unnoticed, and messages are only queued', wakeState: null, state: null, policy: 'manual', route: 'queues', startsHere: true },
     ] as const)('takes an ordinary Send while its managed computer is $name', async ({ wakeState, state, policy, route, ...computer }) => {
+        const workChoices = 'workChoices' in computer ? computer.workChoices : undefined;
         const features = createRootLayoutFeaturesResponse({ capabilities: {
             serverIdentity: { serverIdentityId: 'srv_capture_home' },
         } });
@@ -193,21 +412,40 @@ describe('submitSessionDraft', () => {
             started.push({ body, afterMessage: pending.enqueued.size === 1 });
             return { status: 409, body: { error: 'intent_conflict' } };
         } });
+        const operationProtocolCapabilities = { sessionInputAdmission: { protocolVersions: [1, 2] } } as const;
         const machine = createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'alice', machine: {
             active: false, presenceProtocolVersion: 1, managedMachineRef: ref, managedInputRuntime: runtime,
+            ...(workChoices
+                ? { operationProtocolCapabilities, operationProtocolCapabilitiesRevision: 1 } : {}),
         } });
         // The Machine's input runtime reaches Sync through the store's own apply path, which also feeds the
         // per-Home records the Send Action's Machine resolver reads (a bare setState left stale records).
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
         const row = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'alice', machine }), active: false, activeAt: 1,
             presenceProtocolVersion: 1, managedMachineRef: ref, managedInputRuntime: runtime };
-        if (startsHere) {
-            homes.answer(serverId, '/v1/machines', { body: [row] });
-            homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: row } });
+        const exactRow = route === 'action' ? { ...row, ...enrolledInstallation,
+            operationProtocolCapabilities, operationProtocolCapabilitiesRevision: 1 } : row;
+        if (startsHere || workChoices || route === 'action') {
+            homes.answer(serverId, '/v1/machines', { body: [exactRow] });
+            homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: exactRow } });
         }
+        if (workChoices || route === 'action') homes.answer(serverId, 'POST /v1/machines/read-batch', { body: {
+            results: [{ machineId: exactRow.id, status: 'found', machine: exactRow }],
+        } });
+        const teamId = 'engineering';
         const session = installSessionActionFixture({ homes, storage, serverId, session: {
             id: sessionId, active: false, pendingVersion: 2,
-            metadata: { machineId: machine.id, path: '/repo', host: 'devbox', flavor: 'claude', claudeSessionId: 'retained-session' },
+            ...(workChoices === 'team_fixed_unreadable' ? { access: {
+                ...createSessionAccessFixture('owner'), primaryTeamId: teamId,
+            } } : {}),
+            metadata: { machineId: machine.id, path: '/repo', host: 'devbox', flavor: 'claude', claudeSessionId: 'retained-session',
+                ...(workChoices === 'kept_from_start' ? { work: { sessionStartSettingsV1: {
+                    coordinationBigWork: { value: 'start_right_away', source: 'request' },
+                    coordinationSaveAsTasks: { value: 'only_when_i_ask', source: 'preset' },
+                } } } : workChoices === 'bot_after_start' ? { bot: { kind: 'bot' }, work: {
+                    settings: { coordinationBigWork: 'show_plan_first' },
+                    sessionStartSettingsV1: { coordinationBigWork: { value: 'start_right_away', source: 'request' } },
+                } } : {}) },
         } });
         const pending = createSessionPendingHttpBoundary(sessionId);
         homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (body, request) => {
@@ -226,13 +464,40 @@ describe('submitSessionDraft', () => {
         const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
         const text = 'One Send while the computer is away';
         const localId = 'managed-starting-input';
-        const result = await submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
-            session, sessionId, serverId, text, localId, configuredMode: 'agent_queue',
+        const accountScope = { serverId, accountId: 'alice' };
+        const send = (id: string) => submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
+            session, sessionId, serverId, text, localId: id, configuredMode: 'agent_queue',
             sessionInactiveResumePolicy: policy, resumeCapabilityOptions: {},
         });
-        if (route === 'action') {
-            expect(homes.requestsFor('/v1/actions/session.message.send').length).toBeGreaterThan(0);
+        const settingsReadsBeforeSend = homes.requestsFor('/v2/account/settings').length;
+        if (workChoices) {
+            applyHomeSessionDefaultsProjection(accountScope, { homeDefaults: { settings: { coordinationSaveAsTasks: 'always' } } }, true);
+            onTestFinished(() => retireHomeSessionDefaultsSnapshot(accountScope));
+            retainAccountSettingsRawSnapshot(accountScope, 1, {
+                coordinationBigWork: 'show_plan_first',
+            });
+        }
+        if (workChoices === 'home_refused') {
+            applyHomeSessionDefaultsFailure(accountScope, { kind: 'forbidden', retryable: false, code: 'home_governance_forbidden' });
+        }
+        if (workChoices === 'team_fixed_unreadable') {
+            applyTeamProjection({ scope: accountScope, address: createTeamAddress(serverId, teamId)!, observedAt: 1,
+                team: teamSummaryFixture({ id: teamId, name: 'Engineering', policy: teamPolicyFixture({
+                    managedDefaultsStatus: 'available',
+                    managedDefaults: { team: { fixedSettings: { coordinationBigWork: null } }, groups: {} },
+                }) }),
+            });
+            onTestFinished(resetTeamsSnapshotsForTests);
+            await expect(send(localId)).rejects.toMatchObject({ code: 'settings_repair_required' });
             expect(pending.enqueued.size).toBe(0);
+            expect(started).toEqual([]);
+            return;
+        }
+        const result = await send(localId);
+        if (route === 'action') {
+            expect(homes.requestsFor('/v1/actions/session.message.send'), JSON.stringify(result)).toHaveLength(1);
+            expect(pending.enqueued.size).toBe(0);
+            expect(started).toEqual([]);
             return;
         }
         expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', persistence: 'pending', localId });
@@ -240,13 +505,67 @@ describe('submitSessionDraft', () => {
         expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
         expect(started).toEqual(startsHere && route === 'wakes' ? [{ afterMessage: true,
             body: expect.objectContaining({ input: { ...ref, when: 'now', intent: 'start', expectedRevision: 3 } }) }] : []);
+        if (workChoices === 'no_project' || workChoices === 'home_refused') {
+            const preferences = workChoices === 'no_project' ? {
+                v: 1, bigWork: 'show_plan_first', bigWorkSource: 'member', saveAsTasks: 'always', saveAsTasksSource: 'home',
+            } : {
+                v: 1, bigWork: 'show_plan_first', bigWorkSource: 'member', notices: [{ id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'home' }],
+            };
+            expect(homes.requestsFor('/v2/account/settings')).toHaveLength(settingsReadsBeforeSend);
+            const pendingInput = pending.enqueued.get(localId);
+            expect(pendingInput).toMatchObject({ content: { t: 'plain', v: { content: { text } } } });
+            expect(pendingInput).toHaveProperty('content.v.meta.workStartPreferencesV1', preferences);
+        }
+        if (workChoices === 'bot_after_start') {
+            expect(pending.enqueued.get(localId)).toHaveProperty('content.v.meta.workStartPreferencesV1', {
+                v: 1, bigWork: 'show_plan_first', bigWorkSource: 'bot', saveAsTasks: 'always', saveAsTasksSource: 'home',
+            });
+        }
+        if (workChoices === 'kept_from_start') {
+            expect(pending.enqueued.get(localId)).toHaveProperty('content.v.meta.workStartPreferencesV1', {
+                v: 1, bigWork: 'start_right_away', bigWorkSource: 'request', saveAsTasks: 'only_when_i_ask', saveAsTasksSource: 'preset',
+            });
+        }
+        if (workChoices === 'available') {
+            retainAccountSettingsRawSnapshot(accountScope, 2, {});
+            applyHomeSessionDefaultsProjection(accountScope, { homeDefaults: null }, true);
+            const nextLocalId = 'next-managed-input';
+            expect(await send(nextLocalId)).toMatchObject({ type: 'success', persistence: 'pending', localId: nextLocalId });
+            expect(homes.requestsFor('/v2/account/settings')).toHaveLength(settingsReadsBeforeSend);
+            expect(pending.enqueued.get(localId)).toMatchObject({ content: { t: 'plain', v: {
+                content: { text }, meta: { workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first', saveAsTasks: 'always' } },
+            } } });
+            expect(pending.enqueued.get(nextLocalId)).toMatchObject({ content: { t: 'plain', v: { content: { text } } } });
+            expect(pending.enqueued.get(nextLocalId)).not.toHaveProperty('content.v.meta.workStartPreferencesV1');
+        }
     });
 
-    it.each(['composer', 'composer-direct', 'composer-held', 'composer-direct-held', 'composer-settings', 'composer-team-asleep', 'composer-team-predecessor', 'sync', 'sync-direct', 'voice', 'draft', 'public'] as const)('keeps %s Send on the Home Action delivery owner', async entry => {
+    it.each(['composer', 'composer-direct', 'composer-held', 'composer-direct-held', 'composer-settings', 'composer-team-asleep', 'composer-team-direct-predecessor', 'sync', 'sync-direct', 'voice', 'draft', 'public'] as const)('preserves %s Send through its Home delivery route', async entry => {
         const direct = entry.includes('-direct');
         const held = entry.endsWith('-held');
         const teamModel = entry.startsWith('composer-team');
-        const predecessor = entry === 'composer-team-predecessor';
+        const predecessor = entry === 'composer-team-direct-predecessor';
+        const waitsAtHome = entry === 'composer' || entry === 'composer-held' || entry === 'composer-settings'
+            || entry === 'composer-team-asleep' || entry === 'sync';
+        const pending = createSessionPendingHttpBoundary(sessionId);
+        if (waitsAtHome) {
+            const features = createRootLayoutFeaturesResponse({ capabilities: {
+                serverIdentity: { serverIdentityId: 'srv_capture_home' },
+            } });
+            features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+            homes.answer(serverId, '/v1/features', { body: features });
+            homes.answer(serverId, '/v1/features/authenticated', { body: features });
+            const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+            homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (body, request) => {
+                expect(body).toMatchObject({ localId: 'ui-asleep-input', resumeWhenAvailable: true });
+                const response = pending.handle(request.url, request.init);
+                if (!response) throw new Error('Expected Account Pending enqueue');
+                // The Home has the message, but this delivery does not get its receipt.
+                if (entry === 'composer-held') throw new TypeError('Failed to fetch');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
         const machine = createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'alice',
             machine: { active: false, presenceProtocolVersion: 1 } });
         publishMachineActivity(machine, { active: false, activeAt: machine.activeAt }, []);
@@ -281,15 +600,11 @@ describe('submitSessionDraft', () => {
         homes.answer(serverId, '/v1/actions/session.message.send', { select: body => {
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(request.envelope).toMatchObject({ target: { kind: 'machine', machineId: 'machine_1' },
-                input: { sessionId, message: text, requestedAction: { v: 1, kind:
-                    entry === 'composer' || entry === 'composer-held' || entry === 'composer-settings' || teamModel || entry === 'sync' ? 'enqueue' : 'send_now' } } });
+                input: { sessionId, message: text, requestedAction: { v: 1, kind: 'send_now' } } });
             if (entry !== 'draft' && entry !== 'public') expect(request.envelope).toMatchObject({ input: {
                 permissionModeOverride: permissionMode, modelSelection: desiredModel,
                 messageMeta: { displayText: 'Readable composer prompt', appendSystemPrompt: 'Keep my selected context.',
                     providerExtra: { enabled: true }, modelSelectionV1: desiredModel },
-            } });
-            if (entry === 'composer-settings') expect(request.envelope).toMatchObject({ input: {
-                messageMeta: { claudeRemoteMaxThinkingTokens: 8192 },
             } });
             // The older authenticated receiver's strict Send parser refuses new authored fields
             // before enqueuing input (a7a76a82577 and 27141215f5a^).
@@ -314,6 +629,7 @@ describe('submitSessionDraft', () => {
                     : storage.getState().settings } });
             if (predecessor) expect(result).toMatchObject({ persistence: 'none', errorCode: 'invalid_parameters',
                 wake: { attempted: false, state: 'not_needed' } });
+            else if (entry === 'composer-held') expect(result).toMatchObject({ type: 'wake_pending', persistence: 'pending', localId });
             else expect(result).toMatchObject(held
                 ? { type: 'wake_pending', persistence: 'pending', localId, errorCode: 'session_input_target_unavailable',
                     wake: { attempted: false, state: 'not_needed' } }
@@ -336,10 +652,22 @@ describe('submitSessionDraft', () => {
             }, { surface: 'ui', serverId });
             expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
         }
-        expect(homes.requestsFor('/v1/actions/session.message.send'), JSON.stringify(result)).toHaveLength(1);
+        expect(homes.requestsFor('/v1/actions/session.message.send'), JSON.stringify(result)).toHaveLength(waitsAtHome ? 0 : 1);
         if (teamModel || entry === 'draft') expect(homes.requestsFor('/v1/actions/action.spec.get')).toHaveLength(0);
         if (entry === 'draft') expect(homes.requestsFor('/v1/actions/action.spec.get/execution-authorization')).toHaveLength(0);
-        expect(homes.requestsFor(`/v2/sessions/${sessionId}/pending`)).toHaveLength(0);
+        expect(homes.requestsFor(`/v2/sessions/${sessionId}/pending`)).toHaveLength(waitsAtHome ? 1 : 0);
+        if (waitsAtHome) {
+            expect([...pending.enqueued.keys()]).toEqual([localId]);
+            expect(pending.enqueued.get(localId)).toMatchObject({
+                requestedAction: { v: 1, kind: 'enqueue' },
+                content: { t: 'plain', v: {
+                    content: { text },
+                    meta: { appendSystemPrompt: metaOverrides.appendSystemPrompt, providerExtra: metaOverrides.providerExtra,
+                        permissionMode, modelSelectionV1: desiredModel, displayText: 'Readable composer prompt',
+                        ...(entry === 'composer-settings' ? { claudeRemoteMaxThinkingTokens: 8192 } : {}) },
+                } },
+            });
+        }
     });
 
     it('returns a typed persistence failure before attempting attachment-only Send', async () => {
@@ -724,7 +1052,7 @@ describe('submitSessionDraft', () => {
         const row = (active: boolean) => ({ ...createPlainMachineRowFixture({ id: 'machine_1', accountId: 'alice' }), active, activeAt: active ? Date.now() : 1,
             presenceProtocolVersion: 1 as const, managedMachineRef: ref, managedInputRuntime: { nativeReady: true, wakeState: null, state: null,
                 newSessionWake: { kind: 'unavailable' as const, reason: 'no_controller' as const } },
-            installationId: 'capture-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey),
+            installationId: 'capture-installation', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(7)).publicKey, 'base64url'),
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 });
         const publish = (active: boolean) => {
             homes.answer(serverId, '/v1/machines', { body: [row(active)] });
@@ -822,7 +1150,40 @@ describe('submitSessionDraft', () => {
         expect(readSessionAttachmentDrafts(draftScope)).toEqual([]);
     });
 
-    it('sends the whole unmounted draft once, retains issued uploads on failure, and clears only after accepted retry', async () => {
+    it('never sends an unmounted draft that was addressed to somebody else to the main Agent', async () => {
+        const scope = target();
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId } });
+        owner.replaceDocument({ text: 'For alpha only', structuredInputMentions: [], composerAttachments: [] });
+        writeExistingSessionDraft({ scope, sessionId, patch: { routing: { recipient: { mode: 'manual',
+            recipient: { kind: 'agent_team_member', teamId: 'team-a', memberId: 'alpha@team-a' } } } } });
+        let sent = 0;
+        homes.answer(serverId, '/v1/actions/session.message.send', { select: () => {
+            sent += 1;
+            return { body: {} };
+        } });
+        expect(await submitSessionDraft({ sessionTarget: scope })).toMatchObject({ ok: false, errorCode: 'session_input_target_unavailable' });
+        expect(sent).toBe(0);
+        expect(owner.read().document.text).toBe('For alpha only');
+        writeExistingSessionDraft({ scope, sessionId, patch: { routing: { recipient: null } } });
+        owner.replaceDocument({ text: '', structuredInputMentions: [], composerAttachments: [] });
+    });
+
+    it('refuses an unmounted draft whose attachment marker has no held file', async () => {
+        const scope = target();
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId } });
+        const token = '[missing](happier-ref:attachment:gone)';
+        const text = `See ${token} please`;
+        owner.replaceDocument({ text, structuredInputMentions: [{ kind: 'attachment', ref: 'attachment:gone', label: 'missing', tokenText: token,
+            start: 4, end: 4 + token.length }], composerAttachments: [] });
+
+        expect(await submitSessionDraft({ sessionTarget: scope })).toMatchObject({
+            ok: false, errorCode: 'attachment_unavailable', effectAttempted: false,
+        });
+        expect(owner.read().document.text).toBe(text);
+        expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
+    });
+
+    it('retries only the referenced files from an unmounted draft and settles them after acceptance', async () => {
         const scope = target();
         const ref = { kind: 'session', sessionId } as const;
         const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
@@ -836,7 +1197,7 @@ describe('submitSessionDraft', () => {
         const attempt = getOrCreateSessionMessagingDraftMutationAttempt({ scope, sessionId,
             currentness: captureSessionDraftCurrentness({ scope, address: ref }), intent: { kind: 'send', target: sessionId } });
         expect(attempt).not.toBeNull();
-        writeSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope), ['first', 'second'].map(id => ({ id, status: 'pending',
+        writeSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope), ['first', 'second', 'removed'].map(id => ({ id, inline: true, status: 'pending',
             source: { kind: 'memory', name: `${id}.png`, bytes: new Uint8Array([1, 2]), mimeType: 'image/png' },
             targetUploadedCheckpoints: [{ id, target: scope, executionTarget: { serverId, machineId: 'machine_1' },
                 messageLocalId: attempt!.localId, uploadedPath: `${id}.png`, uploadedSizeBytes: 2,
@@ -867,7 +1228,7 @@ describe('submitSessionDraft', () => {
             imageInputs: uploads.flatMap(upload => upload.structuredInput ? [StructuredImageInputV1Schema.parse(upload.structuredInput)] : []) } });
         expect(projected.text).toBe('Existing words\n\n[Image #1] first note\n\n[Image #2] second note');
         expect(owner.read().document.text).toBe('');
-        expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope))).toEqual([]);
+        expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope)).map(draft => draft.id)).toEqual(['removed']);
     });
 
     it.each([

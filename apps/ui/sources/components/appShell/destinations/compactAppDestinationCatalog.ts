@@ -1,5 +1,6 @@
 import { useShallow } from 'zustand/react/shallow';
 import * as React from 'react';
+import { SESSION_FOLDER_WORK_DESTINATION_ID, SESSION_FOLDER_WORK_PATHNAME } from '@/components/sessions/work/sessionFolderWorkRoute';
 import { BULK_SESSION_COMPOSE_PATHNAME } from '@/components/sessions/bulkCompose/bulkSessionComposeRoute';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { reconcilePluginUiProjectionValue } from '@/sync/domains/plugins/ui/projection';
@@ -446,6 +447,12 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
         id: 'sessions.compose', titleKey: 'session.participants.bulk.pageTitle', icon: 'pencil-simple',
         placement: { kind: 'column', column: 'sessions' }, activation: 'navigate',
         routePath: BULK_SESSION_COMPOSE_PATHNAME, visibility: 'hidden',
+    },
+    {
+        // A folder's Work, opened from its title in the Sessions column: catalogued for its tab, which takes the folder's name.
+        id: SESSION_FOLDER_WORK_DESTINATION_ID, titleKey: 'sessionsList.library.folder', icon: 'folder-open',
+        placement: { kind: 'column', column: 'sessions' }, activation: 'navigate',
+        routePath: SESSION_FOLDER_WORK_PATHNAME, currentRoutePatterns: [`${SESSION_FOLDER_WORK_PATHNAME}/[folderId]`], visibility: 'hidden',
     },
     {
         // Heads the plugins region: where plugins are installed and found. Plugin-contributed pages

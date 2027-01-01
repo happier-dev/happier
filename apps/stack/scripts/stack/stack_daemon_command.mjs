@@ -134,7 +134,7 @@ async function startStackDaemonIdentity({ context, stackName, identity, restart 
     ...runtimeProvenance,
     sourceRuntimeLaunchUpdate,
     preserveSessionsOnRestart: !forRetirement && Boolean(sourceRuntimeLaunchUpdate),
-    ...(forRetirement ? { ensureRunningOnly: true, allowSignInRequired: true, progressToStderr: true } : {}),
+    ...(forRetirement ? { ensureRunningOnly: true, allowSignInRequired: true } : {}),
   });
 }
 

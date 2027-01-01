@@ -9,7 +9,7 @@ import type { OwnServerDeploymentRequest, OwnServerDeploymentTargetHostInput } f
 import { createHealthCheckSourceInstanceIdV1, type HealthAlertIdentityV1,
   type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { createCliHealthCheckSourceReader } from '@/session/actions/workflowTriggers';
-import { projectDeploymentReceiptHistoryEntryV1, type DeploymentBackupRunInputV1 } from '@happier-dev/deployments';
+import { projectDeploymentServerJoinV1, projectDeploymentReceiptHistoryEntryV1, type DeploymentBackupRunInputV1 } from '@happier-dev/deployments';
 import { projectSavedHealthAlertSelection } from './healthChecks/readSavedHealthCheckSource';
 import { createDeploymentNoticeRollbackHistoryStop, deploymentNoticeMigrationRecoveryChoices,
   deploymentNoticeRollbackChoice, isOlderThanReceipt, readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
@@ -172,6 +172,8 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
       if (!current) return;
       const { environment, receipt, link, outcome } = current;
       const recovered = outcome === 'succeeded';
+      const serverJoin = projectDeploymentServerJoinV1(receipt);
+      const join = serverJoin?.outcome === 'failed' ? serverJoin : undefined;
       const { failure } = receipt.content;
       const reason = !recovered && failure ? readDeploymentRefusalRecoveryV1(failure.code, failure)?.remedy : undefined;
       const needsMigrationRecoveryChoice = receipt.deployment.state === 'failed'
@@ -195,6 +197,9 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
       const noticeHistory = rollbackHistory?.isLatestReceipt() ? [receipt, ...history] : history;
       const rollbackChoice = rollbackHistory ? deploymentNoticeRollbackChoice(environment, receipt, noticeHistory) : null;
       const deploymentLabel = projectDeploymentReceiptHistoryEntryV1(receipt).historyTitle;
+      const names = (machineIds: readonly string[]) => machineIds.length > 0 && machineIds.every(id => labels.has(id))
+        ? machineIds.map(id => labels.get(id)).join(', ') : null;
+      const keepsRunningOn = join && names(join.servingMachineIds);
       const healthyIncumbent = link.activeDeploymentId !== undefined && link.members.length > 0 && link.members.every(member =>
         receipt.content.machineResults.some(row => row.machineId === member.machineId && row.installationId === member.installationId
           && row.currentDeploymentId === link.activeDeploymentId && row.health === 'healthy'));
@@ -215,12 +220,14 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
           recoveryChoices: ({ artifactId }) => deploymentNoticeMigrationRecoveryChoices(environment, link, receipt, artifactId),
         } : rollbackChoice ? { recoveryChoices: [rollbackChoice] } : {}),
         title: `${subjectName}: ${recovered ? 'deployment recovered' : receipt.deployment.state === 'outcome_unknown'
-          ? 'deployment not confirmed' : 'deployment failed'}`,
+          ? 'deployment not confirmed' : join ? `couldn’t add ${names(join.machineIds) ?? 'a server'}`
+            : 'deployment failed'}`,
         type: needsMigrationRecoveryChoice || needsProductionAttention ? 'blocked' : 'update',
         healthPhase: recovered ? 'recovered' : 'open', resolved: false,
         body: [...(deploymentLabel ? [`Version: ${deploymentLabel}.`] : []), ...(reason ? [reason] : []),
           ...(delivery.kind === 'unavailable' ? [ALERT_SETTINGS_UNREAD] : []),
-          ...[...receipt.content.machineResults].sort((left, right) => left.machineId.localeCompare(right.machineId)).map(row =>
+          ...(keepsRunningOn ? [`The app keeps running on ${keepsRunningOn}.`] : []),
+          ...(join ? [] : [...receipt.content.machineResults]).sort((left, right) => left.machineId.localeCompare(right.machineId)).map(row =>
             `${labels.get(row.machineId) ?? 'Machine name unavailable'}: ${MACHINE_HEALTH[row.health]}${row.restoration ? `; ${RESTORATION[row.restoration]}` : ''}.`),
         ].join(' '), signal,
       }));

@@ -137,6 +137,32 @@ describe('Session-scoped Machine secret grants', () => {
         expect(await openMachineSessionSecretGrantV1({ ...reader, grant: { ...grant, credential: { kind: 'startProject' } } })).toBeNull();
     });
 
+    it("opens a Discussion's key only for the Session, installation and Discussion it names, with the Session's key", async () => {
+        const installation = await recipientKeys();
+        const cipher = (key: Uint8Array) => ({
+            seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+            open: async (sealed: string) => await openSessionDataKeyBundleV0(decodeBase64(sealed), key),
+        });
+        const sessionCipher = cipher(random(32));
+        const credential = { kind: 'discussion' as const, discussionId: 'discussion-a' };
+        const content = { kind: 'discussion' as const, dataKey: encodeBase64(random(32)) };
+        const seal = (sealedWith: typeof sessionCipher | null) => sealMachineSessionSecretGrantV1({ issuer, sessionCipher: sealedWith,
+            subject: subjectFor('session-a', credential), installationXWingPublicKey: installation.publicKey, content, randomBytes: random });
+        const grant = await seal(sessionCipher);
+        const reader = { ...recipientIds, sessionId: 'session-a', installationXWingSeed: installation.seed, sessionCipher, issuer };
+        expect(JSON.stringify(grant)).not.toContain(content.dataKey);
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant })).toEqual(content);
+        for (const wrong of [
+            { sessionId: 'session-b', grant: { ...grant, sessionId: 'session-b' } },
+            { installationId: 'replacement', grant: { ...grant, installationId: 'replacement' } },
+            { grant: { ...grant, credential: { ...credential, discussionId: 'discussion-b' } } },
+            { grant, sessionCipher: cipher(random(32)) },
+            { grant, sessionCipher: null },
+        ]) expect(await openMachineSessionSecretGrantV1({ ...reader, ...wrong })).toBeNull();
+        // The key of an encrypted Discussion never leaves without the Session's own key around it.
+        await expect(seal(null)).rejects.toThrow();
+    });
+
     it('opens only on the Home and for the issuing Account it was sealed under', async () => {
         const installation = await recipientKeys();
         const subject = subjectFor('session-a', connected);

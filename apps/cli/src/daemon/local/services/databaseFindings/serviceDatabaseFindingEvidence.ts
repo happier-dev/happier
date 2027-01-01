@@ -11,26 +11,42 @@ import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 
 export function bindServiceDatabaseFindingEvidence(input: Readonly<{
     accountId: string; sourceInstanceId: string; sourceScope: DatabaseFindingEventSourceV1['sourceScope'];
-    start: ServiceDatabaseFindingStartV1; signal: AbortSignal;
+    start?: ServiceDatabaseFindingStartV1; signal: AbortSignal;
 }>) {
     const { accountId, sourceInstanceId, signal } = input;
-    const recipientPublicKey = readXWingDraft11PublicKeyBase64(input.start.publicKey);
-    if (!recipientPublicKey || signal.aborted) return;
+    if (signal.aborted) return;
     const wildcard = databaseFindingEventSourceInstanceId({ v: 1, sourceScope: input.sourceScope });
-    const triggers = input.start.triggers.filter(({ binding, sourceInstanceId: source }) =>
-        (source === sourceInstanceId || source === wildcard) && binding.triggerKind === 'pluginEvent'
-        && binding.eventRef.pluginId === DATABASE_FINDING_EVENT_REF.pluginId
-        && binding.eventRef.localId === DATABASE_FINDING_EVENT_REF.localId)
-        .map(({ reportKey, ...trigger }) => ({ ...trigger, reportKey: decodeBase64(reportKey, 'base64url') }));
-    if (!triggers.length) return;
-    signal.addEventListener('abort', () => {
-        for (const { reportKey } of triggers) reportKey.fill(0);
-        triggers.length = 0;
-    }, { once: true });
-    return async (finding: CapturedDatabaseFindingV1, normalizedShape: string): Promise<ServiceDatabaseFindingSealedReportV1 | undefined> => {
-        if (signal.aborted || databaseFindingEventSourceInstanceId({
+    function readStart(start: ServiceDatabaseFindingStartV1) {
+        const recipientPublicKey = readXWingDraft11PublicKeyBase64(start.publicKey);
+        if (!recipientPublicKey) return;
+        const triggers = start.triggers.filter(({ binding, sourceInstanceId: source }) =>
+            (source === sourceInstanceId || source === wildcard) && binding.triggerKind === 'pluginEvent'
+            && binding.eventRef.pluginId === DATABASE_FINDING_EVENT_REF.pluginId
+            && binding.eventRef.localId === DATABASE_FINDING_EVENT_REF.localId)
+            .map(({ reportKey, ...trigger }) => ({ ...trigger, reportKey: decodeBase64(reportKey, 'base64url') }));
+        return { recipientPublicKey, triggers };
+    }
+    let current = input.start && readStart(input.start);
+    if (input.start && !current) return;
+    const clear = () => {
+        for (const { reportKey } of current?.triggers ?? []) reportKey.fill(0);
+        current = undefined;
+    };
+    signal.addEventListener('abort', clear, { once: true });
+    function replace(start: ServiceDatabaseFindingStartV1): boolean {
+        if (signal.aborted) return false;
+        const replacement = readStart(start);
+        if (!replacement) return false;
+        clear();
+        current = replacement;
+        return true;
+    }
+    const seal = async (finding: CapturedDatabaseFindingV1, normalizedShape: string): Promise<ServiceDatabaseFindingSealedReportV1 | undefined> => {
+        const context = current;
+        if (!context?.triggers.length || databaseFindingEventSourceInstanceId({
             v: 1, subject: finding.subject, sourceScope: finding.observation.sourceScope,
         }) !== sourceInstanceId) return;
+        const { recipientPublicKey, triggers } = context;
         const findingId = databaseFindingEventOccurrenceId(finding.observation);
         const occurredAt = finding.observation.observedWindow.toMs;
         const payload = { subject: finding.subject, observation: finding.observation, detail: { normalizedShape } };
@@ -51,7 +67,7 @@ export function bindServiceDatabaseFindingEvidence(input: Readonly<{
                 subjectContexts: [{ role: 'operand', subject: finding.subject }],
             });
             const kem = await loadXWingDraft11();
-            if (signal.aborted) return;
+            if (current !== context) return;
             const reportMac = computeServiceDatabaseFindingReportMacV1(reportKey, evidence);
             const plaintext = new TextEncoder().encode(JSON.stringify({ ...evidence, reportMac }));
             try {
@@ -66,4 +82,5 @@ export function bindServiceDatabaseFindingEvidence(input: Readonly<{
         }
         return { kind: 'sealed', findingId, occurredAt, triggers: reports };
     };
+    return Object.assign(seal, { replace, signal });
 }

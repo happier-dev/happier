@@ -93,6 +93,7 @@ function validateWorktreePath(value: string): { ok: true; value: string } | { ok
 export async function gitWorktreeCreate(input: {
     context: ScmBackendContext;
     request: ScmWorktreeCreateRequest;
+    signal?: AbortSignal;
 }): Promise<ScmWorktreeCreateResponse> {
     const branchMode = normalizeBranchMode(input.request.branchMode);
     const explicitDisplayName = String(input.request.displayName ?? '');
@@ -140,6 +141,7 @@ export async function gitWorktreeCreate(input: {
             displayName,
             baseRef: resolvedBaseRef,
             branchMode,
+            signal: input.signal,
             assertFilesystemPathAuthorized: input.context.assertFilesystemPathAuthorized,
         });
         return {

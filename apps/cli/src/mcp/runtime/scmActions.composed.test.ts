@@ -18,7 +18,7 @@ import { createTestRpcManager } from '@/scm/rpc/__tests__/testRpcHarness';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { configuration } from '@/configuration';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createExecutionRunOccurrenceWitnessRegistry } from '@/agent/runtime/bridges/executionRun/runOccurrenceWitness';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -194,7 +194,7 @@ describe('Session SCM daemon placement', () => {
       let connection: Awaited<ReturnType<typeof connectSessionMcpClient>> | undefined;
       let binding: Awaited<ReturnType<typeof resolveRunnerMcpServers>> | undefined;
       const accountSettingsSnapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-          scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const,
+          scopeKey: resolveAccountSettingsScopeKey(credentials), mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const,
             revision: 1, diagnostics: [], catalog: { v: 1 as const, servers: [], bindings: [] } } };
       try {
       binding = await resolveRunnerMcpServers({

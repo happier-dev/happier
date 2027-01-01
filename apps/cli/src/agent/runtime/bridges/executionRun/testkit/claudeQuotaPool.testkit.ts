@@ -51,14 +51,16 @@ type DelayedBackupQuota = Readonly<{ backupAvailableAtMs(): number }>;
 type FixtureHomePools = Map<string, ConnectedServiceAuthGroupSwitchState>;
 
 function createClaudeModelPool(directory: string, delayedQuota?: DelayedBackupQuota, durableClock?: () => number,
-    homePools?: FixtureHomePools, wakeAttachedRunSession?: ConstructorParameters<typeof ConnectedServiceTemporaryThrottleRetryScheduler>[0]['wakeAttachedRunSession']) {
+    homePools?: FixtureHomePools, wakeAttachedRunSession?: ConstructorParameters<typeof ConnectedServiceTemporaryThrottleRetryScheduler>[0]['wakeAttachedRunSession'],
+    preferences?: Readonly<{ manualSelection?: boolean; reserveProfile?: string }>) {
     const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
     let pool: ConnectedServiceAuthGroupSwitchState = homePools?.get(directory) ?? {
         serviceId, groupId, activeProfileId: primary, generation: 1,
         policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true,
+            ...(preferences?.manualSelection ? { strategy: 'manual' as const, recoveryMode: 'switch_then_resume' as const } : {}),
             ...(delayedQuota ? { preTurnProbeMode: 'always_for_group' as const } : {}) },
         ...(delayedQuota ? { credentialRevision } : {}),
-        members: [primary, backup].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+        members: [primary, backup, ...(preferences?.reserveProfile ? [preferences.reserveProfile] : [])].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
         memberStatesByProfileId: new Map(),
     };
     const savePool = (state: ConnectedServiceAuthGroupSwitchState) => {
@@ -116,7 +118,7 @@ function createClaudeModelPool(directory: string, delayedQuota?: DelayedBackupQu
             commits.push(toProfileId);
             return savePool({ ...pool, activeProfileId: toProfileId, generation: pool.generation + 1 });
         },
-        ...(delayedQuota ? { async recordObservedFailureState({ observedProfileId, resetsAtMs, reason, providerLimitId }) {
+        ...(delayedQuota || preferences?.reserveProfile ? { async recordObservedFailureState({ observedProfileId, resetsAtMs, reason, providerLimitId }) {
             if (!observedProfileId || reason !== 'usage_limit') return;
             savePool({ ...pool, memberStatesByProfileId: new Map(pool.memberStatesByProfileId).set(observedProfileId, {
                 ...pool.memberStatesByProfileId.get(observedProfileId),
@@ -126,14 +128,14 @@ function createClaudeModelPool(directory: string, delayedQuota?: DelayedBackupQu
         } } : {}),
         probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
             if (delayedQuota) readVendorQuota(profileIds);
-            else pool = { ...pool, memberStatesByProfileId: new Map([primary, backup].map(profileId => [
+            else pool = { ...pool, memberStatesByProfileId: new Map(pool.members.map(({ profileId }) => [
                 profileId, { quotaSnapshot: { capturedAtMs: nowMs(), staleAfterMs: 60_000,
                     effectiveRemainingPercent: profileId === primary ? 0 : 100 } },
             ])) };
             return { status: 'complete', requestedProfileCount: profileIds.length, completedProfileCount: profileIds.length };
         },
         applyGeneration: async ({ activeProfileId }) => {
-            if (activeProfileId !== backup && (!delayedQuota || activeProfileId !== pool.activeProfileId)) {
+            if (activeProfileId !== backup && activeProfileId !== preferences?.reserveProfile && (!delayedQuota || activeProfileId !== pool.activeProfileId)) {
                 throw new Error('Expected the admitted account');
             }
             return { ok: true, mode: 'restart_resume' };
@@ -211,6 +213,9 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     accountIds: readonly [string, ...string[]];
     sessionId?: string;
     useSetupTokens?: boolean;
+    resumePromptMode?: 'off';
+    manualSelection?: boolean;
+    reserveProfile?: string;
     delayedQuota?: DelayedBackupQuota;
     singleAccount?: boolean;
     durableWaitClock?: () => number;
@@ -228,7 +233,7 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     const pools = new Map(input.accountIds.map(accountId => [
         accountId, createClaudeModelPool(join(input.directory, accountId), input.delayedQuota,
           accountId === (input.durableWaitAccountId ?? ownerAccountId) ? input.durableWaitClock : undefined,
-          input.homePools, input.wakeAttachedRunSession),
+          input.homePools, input.wakeAttachedRunSession, input),
     ]));
     const credentials = { token: 'fixture-home-token', encryption: null };
     const api = input.delayedQuota ? await ApiClient.create(credentials) : null;
@@ -333,7 +338,7 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
             const { switchCoordinator, temporaryThrottleScheduler, nowMs } = readPool(requesterSessionBootstrap);
             return await recoverConnectedServiceRuntimeFailure({ ...failure, scope: { kind: 'run', runId },
                 switchCoordinator, temporaryThrottleScheduler, nowMs,
-                continuation: { interruptedOriginId, resumePromptMode: 'standard', customResumePrompt: null,
+                continuation: { interruptedOriginId, resumePromptMode: input.resumePromptMode ?? 'standard', customResumePrompt: null,
                     recoveryKind: failure.classification.kind } });
         },
         recordRuntimeTurnCompleted: async () => {},

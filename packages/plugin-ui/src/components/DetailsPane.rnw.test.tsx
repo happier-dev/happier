@@ -12,7 +12,7 @@ import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { DetailPage, DetailsPane, DetailsPaneFooter, PushedDetailHeader, useDetailPageLead } from './DetailsPane.js';
-import { Button } from './Button.js';
+import { Button, IconButton } from './Button.js';
 import { Menu, Popover } from './Overlay.js';
 import { PluginUiProviderInternal, usePluginTheme, usePluginTranslation, useSurfaceContext } from './PluginUiProvider.js';
 import { ReviewPublicationSheet } from './ReviewPublicationSheet.js';
@@ -287,6 +287,29 @@ describe('DetailsPane (host details pane binding)', () => {
     view.unmount();
   });
 
+  it('leaves only the way to the place an item stands in to the bar that names it, and keeps the other facts’ links', () => {
+    const opened: string[] = [];
+    const header = (inBar: boolean) => mountWithPane(
+      <PushedDetailHeader title="Emails" onClose={() => undefined} subtitleLeading={<RNText>s</RNText>}
+        subtitle={['Happier tasks',
+          { key: 'job', text: 'Part of New checkout', place: true, onPress: () => { opened.push('job'); } },
+          { key: 'origin', prefix: 'From', text: 'Falling sales', onPress: () => { opened.push('origin'); } }]} />,
+      null,
+      { host: { pageChrome: { publishBack: () => undefined, ...(inBar ? { publishPlace: () => undefined } : {}) } as never } },
+    );
+    const links = (view: ReturnType<typeof header>) => [...view.container.querySelectorAll<HTMLElement>('[role="link"]')];
+    const bar = header(true);
+    expect(bar.container.textContent).toMatch(/Part of New checkout.*From.*Falling sales/u);
+    expect(links(bar).map(link => link.textContent)).toEqual(['Falling sales']);
+    act(() => { links(bar)[0]!.click(); });
+    expect(opened).toEqual(['origin']);
+    bar.unmount();
+
+    const own = header(false);
+    expect(links(own).map(link => link.textContent)).toEqual(['Part of New checkout', 'Falling sales']);
+    own.unmount();
+  });
+
   it('pins a pushed detail footer below the story, above the home indicator, and leaves the wide pane without one', async () => {
     const context = createSurfaceContext({ safeAreaInsets: { top: 47, right: 0, bottom: 34, left: 0 } });
     const detail = (
@@ -411,6 +434,35 @@ describe('DetailPage (an item that is its own page)', () => {
     view.unmount();
   });
 
+  it('fills a tab of a pane as the detail beside the page: the pane\'s one title line and no way back, at any width', async () => {
+    const onSelect = vi.fn();
+    const names: (string | undefined)[] = [];
+    const view = mountWithPane(
+      <DetailPage title="Compare the shops" subtitle="Happier tasks" actions={<RNText>Pin</RNText>} onBack={() => undefined}
+        pushedBelowWidthPx={720} testID="entry-page">
+        {(context) => <><Story {...context} /><Button title={context.paneMenu?.items[0]?.label ?? 'none'}
+          onPress={() => { context.paneMenu?.onSelect('keep'); }} /></>}
+      </DetailPage>, null, { host: { pageChrome: {
+        showsTitle: false,
+        publishPageTitle: (title: string | undefined) => { names.push(title); },
+        renderPaneTabHeader: (header: { title: string; subtitle?: unknown; actions?: ReactNode }) => (
+          <div data-testid="pane-title-line">{header.title} {String(header.subtitle)} {header.actions}</div>),
+        paneTabMenu: { items: [{ id: 'keep', label: 'Keep tab' }], onSelect },
+      } as never } });
+    await flush();
+    for (const width of [390, 900]) {
+      measure(view, width);
+      expect(view.container.querySelector('[data-testid="context"]')?.textContent).toBe('false:true');
+      expect(view.container.querySelector('[data-testid="pane-title-line"]')?.textContent).toBe('Compare the shops Happier tasks Pin');
+      expect(view.container.querySelector('[data-testid="entry-page:back"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="story-lead"]')).toBeNull();
+    }
+    expect(names.at(-1)).toBe('Compare the shops');
+    act(() => { [...view.container.querySelectorAll<HTMLElement>('[role="button"], button')].find((button) => button.textContent === 'Keep tab')!.click(); });
+    expect(onSelect).toHaveBeenCalledWith('keep');
+    view.unmount();
+  });
+
   it('gives the actions at its foot the height of a phone sheet, a menu trigger too, and leaves a foot beside a list alone', async () => {
     const foot = <DetailsPaneFooter testID="foot">
       <Button title="Start 8 Tasks" size="small" onPress={() => undefined} />
@@ -439,6 +491,25 @@ describe('DetailPage (an item that is its own page)', () => {
     const beside = mountWithPane(foot, null);
     await flush();
     expect(heights(beside)).toEqual(['28px', '28px']);
+    beside.unmount();
+  });
+
+  it('gives an icon at its foot a press area as tall as the buttons beside it, and only there', async () => {
+    const foot = <DetailsPaneFooter testID="foot">
+      <Menu open={false} onOpenChange={() => undefined} trigger="More actions" triggerIcon="more" triggerAccessibilityLabel="More actions" items={[]} onSelect={() => undefined} />
+      <IconButton icon={null} accessibilityLabel="Pin" onPress={() => undefined} />
+    </DetailsPaneFooter>;
+    const areas = (view: ReturnType<typeof mountWithPane>) => [...view.container.querySelectorAll<HTMLElement>('[data-testid="foot"] [role="button"], [data-testid="foot"] button')]
+      .map((button) => getComputedStyle(button).height);
+    const page = mountWithPane(<DetailPage title="Build" onBack={() => undefined} pushedBelowWidthPx={720} testID="entry-page">{() => foot}</DetailPage>, null);
+    await flush();
+    measure(page, 390);
+    expect(areas(page)).toEqual(['44px', '44px']);
+    page.unmount();
+    const beside = mountWithPane(foot, null);
+    await flush();
+    expect(areas(beside)).toHaveLength(2);
+    expect(areas(beside)).not.toContain('44px');
     beside.unmount();
   });
 

@@ -129,7 +129,6 @@ describe('local voice engine stop', () => {
         const { getVoiceActionFunctionTools } = await import('@happier-dev/protocol/voice/actions');
         expect(getVoiceActionFunctionTools().some(tool => tool.name === 'endVoiceCall')).toBe(true);
         voiceEndReply = 'pending';
-        await lifecycle.bargeIn(VOICE_AGENT_GLOBAL_SESSION_ID);
         expect(lifecycle.getSnapshot().canCommitInput).toBe(true);
         const stoppedBeforeEnd = speechRecStop.mock.calls.length;
         emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: "That's all, bye.", confidence: 0.9 }] });
@@ -838,8 +837,9 @@ describe('local voice engine stop', () => {
       executionMachine: { mode: 'fixed', machineId: 'machine-1' },
       providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: {
         ...local, conversationMode: 'agent',
-        tts: { ...local.tts, provider: 'local_neural', autoSpeakReplies: true, localNeural: { model: 'kokoro',
-          assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: 'af_heart', speed: 1, execution: 'daemon' } },
+        stt: { ...local.stt, provider: 'local_neural', localNeural: {
+          assetId: LOCAL_VOICE_STT_PACK_ID, language: 'en', execution: 'daemon',
+        } },
       } } },
     } } });
     await loadLocalVoiceEngineWithCompatState();
@@ -850,32 +850,44 @@ describe('local voice engine stop', () => {
     registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
     const lifecycle = createVoiceSessionLifecycleController();
     lifecycle.setConfiguredProviderId('local_conversation');
-    let connected = false;
-    const answer = createDeferred<void>();
-    setLocalVoiceHttpResponder(async request => {
-      if (!connected && request.path === '/v1/sessions' && request.method === 'POST') await answer.promise;
-      return undefined;
-    });
+    let reconnected = false;
+    const firstSpawnRequested = createDeferred<void>();
+    const firstSpawnAnswer = createDeferred<void>();
     const machineRpc = machineRpcWithServerScope.getMockImplementation()!;
+    let firstSpawnResponse: Promise<unknown> | undefined;
     machineRpcWithServerScope.mockImplementation(async request => {
+      if (request.method === RPC_METHODS.SESSION_SPAWN_NEW && !reconnected) {
+        firstSpawnResponse = firstSpawnAnswer.promise.then(() => machineRpc(request));
+        firstSpawnRequested.resolve();
+        return firstSpawnResponse;
+      }
       if (request.method !== RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM) return machineRpc(request);
-      if (!connected) throw new Error('socket has been disconnected');
+      if (!reconnected) {
+        // Fail recognition warm-up while the daemon is still answering the first carrier spawn.
+        await firstSpawnRequested.promise;
+        throw new Error('socket has been disconnected');
+      }
       return { ok: true, models: [] };
     });
-    const first = lifecycle.toggle({ serverId: localVoiceHomeId, sessionId: 's1' }).catch(() => undefined);
+    // Start muted so this test exercises call recovery without a live microphone stream.
+    const first = lifecycle.toggle({ serverId: localVoiceHomeId, sessionId: 's1' }, undefined, true).catch(() => undefined);
     try {
-      await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.errorRecoveryAction === 'retry');
-      connected = true;
-      await lifecycle.retry(lifecycle.getSnapshot().sessionId ?? '');
+      const failed = await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot,
+        snapshot => snapshot.errorRecoveryAction === 'retry');
+      reconnected = true;
+      await lifecycle.retry(failed.sessionId ?? '');
       expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
       expect(lifecycle.getSnapshot().errorCode).toBeUndefined();
-      answer.resolve();
+      expect(firstSpawnResponse).toBeDefined();
+      firstSpawnAnswer.resolve();
+      await firstSpawnResponse;
       await first;
       // The late answer to the first Start changes nothing about the running call.
       expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+      expect(lifecycle.getSnapshot().errorCode).toBeUndefined();
     } finally {
-      answer.resolve();
-      setLocalVoiceHttpResponder(null);
+      firstSpawnAnswer.resolve();
+      firstSpawnRequested.resolve();
       await lifecycle.dispose();
     }
   });
@@ -1065,7 +1077,8 @@ describe('local voice engine stop', () => {
           expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'idle' });
           expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
           // Only a new explicit mic action may admit fresh hands-free input.
-          await lifecycle.bargeIn(target.sessionId);
+          const { toggleLocalVoiceTurn } = await import('./localVoiceEngine');
+          await toggleLocalVoiceTurn(target.sessionId);
           expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening' });
         } finally {
           acknowledgeEnqueue.resolve();

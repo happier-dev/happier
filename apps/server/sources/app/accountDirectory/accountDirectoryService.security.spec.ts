@@ -1,9 +1,7 @@
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { openHomeEnrollmentTokenOther } from "@happier-dev/protocol/crypto/homeEnrollmentTokenOther";
-import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES } from "@happier-dev/protocol/auth/accountDirectory";
+import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES, getHomeLoginAdmissionId } from "@happier-dev/protocol/auth/accountDirectory";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createHash } from "node:crypto";
-import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import {
     createHomeCredentialDestinationDigestV1,
@@ -35,7 +33,7 @@ vi.mock("@/app/serverIdentity/serverIdentity", () => ({
 }));
 
 import { db } from "@/storage/db";
-import { canonicalHomeLoginAssertionBytes } from "./accountDirectorySigner";
+import { createTestIssuerKey, signTestHomeLoginAssertion } from "./accountDirectorySigner.testkit";
 import { redeemHomeLoginAssertion } from "./accountDirectoryService";
 
 const HOME_DESCRIPTOR: HomeConnectionDescriptorV1 = {
@@ -54,7 +52,7 @@ describe("Account Directory Home redemption security", () => {
     });
 
     it("never issues an Account token from the Account Service redemption path", async () => {
-        const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(4));
+        const issuer = createTestIssuerKey(4);
         const requesterBoxKeyPair = await createXWingDraft11Recipient(new Uint8Array(32).fill(93));
         const assertion = {
             v: 1 as const,
@@ -66,20 +64,15 @@ describe("Account Directory Home redemption security", () => {
             clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(requesterBoxKeyPair.publicKey)),
             issuedAtMs: 1_700_000_000_000,
             expiresAtMs: 1_700_000_180_000,
-            keyId: createHash("sha256").update(keyPair.publicKey).digest("hex"),
+            keyId: issuer.keyId,
         };
-        const signed = {
-            ...assertion,
-            signatureBase64Url: Buffer.from(tweetnacl.sign.detached(
-                canonicalHomeLoginAssertionBytes(assertion), keyPair.secretKey,
-            )).toString("base64url"),
-        };
+        const signed = await signTestHomeLoginAssertion(assertion, issuer.seed);
         vi.mocked(db.accountDirectoryLink.findUnique).mockResolvedValue({
             accountId: "account-1",
             issuerServerIdentityId: "srv_account",
             issuerSubjectId: "account-1",
             issuerSigningKeyId: assertion.keyId,
-            issuerSigningPublicKey: Buffer.from(keyPair.publicKey),
+            issuerSigningPublicKey: Buffer.from(issuer.publicKey),
             createdAt: new Date(1_700_000_000_000),
         } as never);
         await expect(redeemHomeLoginAssertion({
@@ -130,7 +123,7 @@ describe("Account Directory Home redemption security", () => {
         if (!("sealedHomeTokenBase64Url" in authorized)) throw new Error("expected authorized redemption");
         const tokenInput = {
             purpose: "home-directory-approval",
-            admission: { homeId: "srv_home", accountId: "account-1", admissionId: signed.signatureBase64Url },
+            admission: { homeId: "srv_home", accountId: "account-1", admissionId: getHomeLoginAdmissionId(signed) },
             envelope: decodeBase64(authorized.sealedHomeTokenBase64Url, "base64url"),
             recipient: requesterBoxKeyPair,
             maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,

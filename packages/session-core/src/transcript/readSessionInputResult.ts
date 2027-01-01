@@ -37,6 +37,8 @@ export function formatBlockedPromptDeliveryFailure(reason: PendingDeliveryBlocke
         return 'Access to this shared model was withdrawn. The message wasn’t sent. Choose another model, then send it again.';
     }
     if (reason === 'team_access_removed') return 'Team access was withdrawn before Home published the Turn. The native Agent may have acted on the input.';
+    if (reason === 'session_input_target_unavailable') return 'The message wasn’t delivered. Its Session couldn’t be started or reached.';
+    if (reason === 'runtime_config_blocked') return 'The message wasn’t delivered. Its Session couldn’t be started with these settings or couldn’t apply them.';
     return `Current input delivery blocked (${reason})`;
 }
 
@@ -58,6 +60,7 @@ function projectWithdrawnInputResult({ reason, runtimeIssueV1 }: SessionMessageN
 /** Read one admitted original. A Session grant alone supplies no proof of plugin authorship. */
 export async function readSessionInputResult(params: Readonly<{
     localId: string; projection?: 'reply'; callerPluginId?: string; signal?: AbortSignal;
+    onTurnAnswer?: Parameters<typeof readAssistantTurnOutcomeAfterCurrentUserTurn>[0]['onTurnAnswer'];
 }>, ports: InputResultReadPorts): Promise<SessionInputResultGetResultV1> {
     const localId = readPendingLocalId(params.localId);
     if (!localId) return { ok: false, code: 'invalid_local_id' };
@@ -111,7 +114,9 @@ export async function readSessionInputResult(params: Readonly<{
         const result = !turn && inputDeliveryIssue ? projectBlockedInputResult('team_access_removed', inputDeliveryIssue)
             : !turn && notDelivered ? projectWithdrawnInputResult(notDelivered)
             : resultFromAssistantTurnOutcome(turn
-                ? await readAssistantTurnOutcomeAfterCurrentUserTurn({ ...transcriptRead, materializedContent: message.content, hostTurn: turn })
+                ? await readAssistantTurnOutcomeAfterCurrentUserTurn({
+                    ...transcriptRead, materializedContent: message.content, hostTurn: turn, onTurnAnswer: params.onTurnAnswer,
+                })
                 : sidechainId && acceptedTurnId ? await readExecutionRunInputTranscriptOutcome({ ...transcriptRead, sidechainId, acceptedTurnId })
                 : { kind: 'missing' }, target.address);
         params.signal?.throwIfAborted();

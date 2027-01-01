@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 
-import { readReturned, type ReturnedResultRow } from '@/components/results/useReturnedResults';
+import type { ReturnedResultRow } from '@/components/results/useReturnedResults';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useSessionSelector } from '@/sync/store/hooks';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -14,7 +14,7 @@ const readMayRepeat = (session: Session | null) => session !== null && session.a
  * stamp: the answer it stands under says it (`sessionId`), or the note of who saved it.
  */
 function readMade(artifact: DecryptedArtifact, bodyVersion: number, sessionId: string | undefined): ArtifactReturnedV1 | null {
-    const returned = artifact.rawHeader ? readReturned(artifact.rawHeader) : null;
+    const returned = artifact.provenance?.returned;
     if (returned) return returned;
     const savedBy = artifact.provenance?.savedBy;
     const id = sessionId ?? (savedBy?.kind === 'agent' ? savedBy.sessionId : undefined);

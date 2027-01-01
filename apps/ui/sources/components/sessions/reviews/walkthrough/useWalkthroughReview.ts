@@ -22,7 +22,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { useSessionReviewFollowUps } from '@/sync/domains/state/storage';
 import { sessionExecutionRunGet } from '@/sync/ops/sessionExecutionRuns';
-import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
 import { subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
@@ -157,7 +157,7 @@ export function useWalkthroughReview(params: Readonly<{
                         : createDefaultActionExecutor().execute('execution.run.get', { sessionId: null, runId, includeStructured: true, includeLatestToolResult: false }, {
                             serverId: scope.serverId, expectedAccountId: scope.accountId, executionRunTargetMachineId: machineId!,
                             externalActionTarget: { kind: 'machine', machineId: machineId!, project: { machineId: machineId!, directory: params.cwd } },
-                        }).then(result => result.ok ? ExecutionRunGetResponseSchema.parse(result.result) : result))
+                        }).then(result => result.ok ? ExecutionRunGetResponseAnswerSchema.parse(result.result) : result))
                         .catch(error => ({ ok: false as const, ...normalizeActionExecutorThrownError(error, 'execution.run.get') }));
                     const failure = readActionFailureEnvelope(got);
                     const payload = got && 'run' in got ? readReviewPayload(got.structuredMeta, got.reviewFindings) : null;

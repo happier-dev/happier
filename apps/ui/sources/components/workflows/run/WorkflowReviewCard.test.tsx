@@ -1,3 +1,4 @@
+import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import * as React from 'react';
 import * as Clipboard from 'expo-clipboard';
 import { act } from 'react-test-renderer';
@@ -131,6 +132,38 @@ describe('WorkflowReviewCard', () => {
         await screen.pressByTestIdAsync('review-copy');
         expect(Clipboard.setStringAsync).toHaveBeenCalledWith(JSON.stringify(values, null, 2));
     });
+    it('names the files of a step without their ids and keeps the ids for later steps and for Edit', async () => {
+        const words = 'The stock list is ready.\nStock list, version 2 (Artifact 3031dd55-f18f-50de-a9ba-23c9adc4ffdf)\nprices.md: Not kept. The file wasn’t there.';
+        const { screen, onComplete } = await mount({ contract: undefined, progress: progress({ result: words }) });
+        expect(screen.getTextContent()).toContain('Stock list, version 2');
+        expect(screen.getTextContent()).not.toContain('3031dd55');
+        expect(screen.getTextContent()).toContain('workflows.review.useFilesBody');
+        // This reader doesn't hold the entry: its name, and no way in.
+        expect(screen.findAllHostsByTestId('review-files:3031dd55-f18f-50de-a9ba-23c9adc4ffdf')).not.toHaveLength(0);
+        await screen.pressByTestIdAsync('review-copy');
+        expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith('The stock list is ready.\nStock list, version 2\nprices.md: Not kept. The file wasn’t there.');
+        await screen.pressByTestIdAsync('review-use');
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7' });
+        await screen.pressByTestIdAsync('review-edit');
+        expect(screen.findByTestId('review-editor')?.props.value).toBe(words);
+        const plain = await mount({ contract: undefined, progress: progress({ result: 'No files.' }) });
+        expect(plain.screen.getTextContent()).toContain('workflows.review.useBody');
+    });
+    it('reads the returned edition from a settled JSON result', async () => {
+        const id = '3031dd55-f18f-50de-a9ba-23c9adc4ffdf';
+        const words = `The stock list is ready.\nStock list, version 2 (Artifact ${id})`;
+        const { screen } = await mount({
+            contract: { kind: 'json', schema: { type: 'object', properties: { [WORKFLOW_FINAL_REPORT_RESULT_V1]: { type: 'object' } } } },
+            progress: progress({ result: { [WORKFLOW_FINAL_REPORT_RESULT_V1]: words, continuationRevision: 'b'.repeat(40) } }),
+            readOnly: true, lifecycle: 'completed',
+        });
+        expect(screen.findByTestId('review-value')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('The stock list is ready.');
+        expect(screen.getTextContent()).toContain('Stock list, version 2');
+        expect(screen.getTextContent()).not.toContain(id);
+        expect(screen.findAllHostsByTestId(`review-files:${id}`)).not.toHaveLength(0);
+    });
+
     it('retains intermediate decimal text in the invocation draft across a remount', async () => {
         const numeric: WorkflowResultContract = { kind: 'json', schema: { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'] } };
         const { screen, readDraft, onComplete } = await mount({ contract: numeric, progress: progress({ result: { amount: 0 } }), waitForYou: true });
@@ -243,6 +276,36 @@ describe('WorkflowReviewCard', () => {
             const visible = await read(received(`${skipped.token} then ${check.token}`, [skipped, check], given('check', 'QA-OK', check.token), ['QA-OK']));
             expect(visible.replace(/\s+/g, ' ')).toMatch(/Optional.* then QA-OK/);
         });
+        describe('a Session it was told about', () => {
+            const told = (context: JsonValue, token?: string): DiscussionPromptContextEntryV1[] => [
+                { kind: 'host_reference_metadata', text: JSON.stringify({ reference: { kind: 'session_context', recentTurns: 1 }, ...(token ? { token } : {}) }) },
+                { author: { kind: 'agent_session', displayName: 'Session' }, text: typeof context === 'string' ? context : JSON.stringify(context) },
+            ];
+            const nothing = { usage: { kind: 'unavailable' }, turns: [], truncated: false };
+            const label = 'workflows.input.sessionContext';
+            it('shows nothing at all, not even its name, while nothing is known', async () => {
+                const visible = await read(received('Check the goal', [], told(nothing), [nothing]));
+                expect(visible).toContain('Check the goal');
+                expect(visible).not.toMatch(/sessionContext|Usage|Kind|Truncated|Turns|none/);
+                expect(await read(received('Check the goal', [], told({ ...nothing, turns: [{ initiator: 'user', text: ' ' }] }), []))).not.toContain(label);
+            });
+            it('shows the goal, what was said and how much was used, and says only then that a part is missing', async () => {
+                const known = { ...nothing, usage: { kind: 'accounted', tokensUsed: 1234 }, turns: [{ initiator: 'user', text: 'Fix the **prices**' }, { initiator: 'host', text: 'Done' }],
+                    goal: { id: 'goal-hidden', kind: 'goal', origin: 'happier', status: 'active', title: 'Keep the prices right', updatedAt: 1 } };
+                const whole = await read(received('Check the goal', [], told(known), [known]));
+                for (const shown of [label, 'Keep the prices right', 'prices', 'Done', 'workflows.input.tokensUsed', '1,234']) expect(whole).toContain(shown);
+                expect(whole).not.toMatch(/goal-hidden|accounted|Truncated|sessionContextCut/);
+                const cut = { ...known, truncated: true };
+                expect(await read(received('Check the goal', [], told(cut), [cut]))).toContain('workflows.input.sessionContextCut');
+            });
+            it('says only that it was cut off when its record no longer fitted into the prompt', async () => {
+                const [metadata, entry] = told('wn","text":"Done"}],"truncated":false}');
+                const incomplete = { ...metadata!, text: JSON.stringify({ ...JSON.parse(metadata!.text), incomplete: true }) };
+                const visible = await read(received('Check the goal', [], [incomplete, entry!], []));
+                expect(visible).toContain('workflows.input.sessionContextCut');
+                expect(visible).not.toContain('truncated');
+            });
+        });
         it('reads a record by its field names under its chip, and a value the words never mention under its step', async () => {
             const check = chip(0, 'Check');
             const visible = await read(received(`Report on ${check.token}`, [check],
@@ -265,6 +328,13 @@ describe('WorkflowReviewCard', () => {
         expect(read.indexOf('Source reference')).toBeLessThan(read.indexOf('before answering'));
         expect(read.includes('@source')).toBe(false);
         expect(screen.findHostByTestId('input-value-input-0')).toBeFalsy();
+    });
+    it('says under the accepted input which choices could not be read and what it used', async () => {
+        const authored = { document: { text: 'Build the shop', references: [], attachments: [] }, input: [], workStartPreferencesV1: { v: 1, notices: [
+            { id: 'coordinationBigWork', status: 'repair_required', source: 'project' }, { id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'team' }] } };
+        const screen = await renderScreen(<WorkflowReviewValue value={authored} contract={undefined} testIDPrefix="input" />);
+        expect(screen.findAllByTestId('input-work-start').length).toBeGreaterThan(0);
+        expect(screen.getTextContent().split('leveledSettings.unread.usedInstead')).toHaveLength(3);
     });
     it('leads with the result and one decision; Edit and Discuss are quiet words, Generate states its consequence (07 §Hold card, audit F9)', async () => {
         const { screen } = await mount({ onDiscuss: () => {} });

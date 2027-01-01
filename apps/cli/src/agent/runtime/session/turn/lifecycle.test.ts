@@ -9,6 +9,7 @@ import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happie
 import { createAgentSessionTurnInvariant } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
 import { createRuntimeTranscriptProjector } from '../transcripts/projectRuntimeTranscriptEvent';
 import { createSessionTurnLifecycle } from './lifecycle';
+import { projectCodexAppServerToolEventsFromNotification } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/projection/toolEvents';
 import { createRuntimeFailureTranscriptProjector } from '../transcripts/runtimeFailureTranscript';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import {
@@ -480,6 +481,9 @@ describe('createSessionTurnLifecycle', () => {
         ['function update { gh pr merge 42; }', 'done', undefined],
         ['(gh pr merge 42)', 'done', undefined],
         ['gh pr create --fill & echo ok', 'https://github.com/team/repo/pull/42', undefined],
+        ['gh.exe pr merge 42', 'done', 'merged'],
+        ['glab.exe mr merge 42', 'done', 'merged'],
+        ['gh.exe pr merge 42 --auto', 'done', undefined],
         ['gh pr merge 42 --auto', 'done', undefined],
         ['echo done # && gh pr merge 42', 'done', undefined],
         ['git push && gh pr create | tail -5', 'remote: https://github.com/team/repo/pull/42', undefined],
@@ -676,12 +680,72 @@ describe('createSessionTurnLifecycle', () => {
     });
 
     it.each([
+        { retryDirectory: '/folder-a', joined: false, suffix: '', failed: false },
+        { retryDirectory: '/folder-b', joined: false, suffix: '', failed: true },
+        { retryDirectory: '/folder-a', joined: true, suffix: '', failed: false },
+        { retryDirectory: '/folder-a', joined: true, suffix: '; git status', failed: false },
+        { retryDirectory: '/folder-b', joined: true, suffix: '; git status', failed: true },
+    ])('matches a Tests fail trigger after a Codex retry ($retryDirectory, joined=$joined, suffix=$suffix)', async ({ retryDirectory, joined, suffix, failed }) => {
+        const sessionId = 'tests-session';
+        const turnId = 'test-turn';
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(mutation); } },
+        });
+        let at = 0;
+        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(
+            canonicalRuntimeEvent({ sessionId, turnId, emittedAtMs: ++at, ...event }));
+        observe({ kind: 'turn-start' });
+        for (const [id, cwd, exitCode, aggregatedOutput] of [
+            ['first', '/folder-a', 1, joined ? 'Tests  1 failed (1)\nTests  1 passed (1)' : 'Tests  1 failed (1)'],
+            ['retry', retryDirectory, 0, 'Tests  1 passed (1)'],
+        ] as const) {
+            for (const event of projectCodexAppServerToolEventsFromNotification({
+                method: 'item/completed',
+                notificationParams: { item: { id, type: 'commandExecution',
+                    command: joined && id === 'first' ? 'vitest run example.test.ts; vitest run other.test.ts' + suffix : 'vitest run example.test.ts',
+                    cwd, exitCode, aggregatedOutput } },
+            })) {
+                if (event.type === 'tool-call') {
+                    observe({ kind: event.type, toolCallId: event.callId, toolName: event.name, input: event.input });
+                } else if (event.type === 'tool-result') {
+                    observe({ kind: event.type, toolCallId: event.callId, output: event.output, isError: event.isError });
+                }
+            }
+        }
+        observe({ kind: 'turn-complete' });
+        await lifecycle.drainAcceptedLifecycle();
+        lifecycle.dispose();
+
+        const terminal = mutations.find(mutation => mutation.action === 'complete');
+        expect(terminal).toBeDefined();
+        expect(matchesAutomationSessionLifecycleFilter(
+            { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] },
+            terminal?.automationLifecycleFacts,
+        )).toBe(failed);
+    });
+
+    it.each([
         { name: 'ordered joined tests: first conditional runner fails', calls: [
             ['vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 failed (1)', 1],
         ], failed: true },
         { name: 'ordered joined tests: second conditional runner fails', calls: [
             ['vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
         ], failed: true },
+        { name: 'conditional follow-ups: a failed runner prevents build and push', calls: [
+            ['vitest run a.test.ts && pnpm run build && git push', 'Tests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'conditional follow-ups: both tests pass on retry before type check fails', calls: [
+            ['vitest run a.test.ts && vitest run b.test.ts && pnpm typecheck', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
+            ['vitest run a.test.ts && vitest run b.test.ts && pnpm typecheck', 'Tests  1 passed (1)\nTests  1 passed (1)\nerror TS2304: Cannot find name', 1],
+        ], failed: false },
+        { name: 'conditional follow-ups: a type check fails after both tests pass', calls: [
+            ['vitest run a.test.ts && vitest run b.test.ts && pnpm typecheck', 'Tests  1 passed (1)\nTests  1 passed (1)\nerror TS2304: Cannot find name', 1],
+        ], failed: false },
+        { name: 'conditional follow-ups: a complete successful retry clears the first failure', calls: [
+            ['vitest run a.test.ts && vitest run b.test.ts && pnpm typecheck', 'Tests  1 failed (1)', 1],
+            ['vitest run a.test.ts && vitest run b.test.ts && pnpm typecheck', 'Tests  1 passed (1)\nTests  1 passed (1)', 0],
+        ], failed: false },
         { name: 'ordered joined tests: all conditional runners pass on retry', calls: [
             ['vitest run a.test.ts', 'Tests  1 failed (1)', 1],
             ['vitest run b.test.ts', 'Tests  1 failed (1)', 1],
@@ -708,6 +772,14 @@ describe('createSessionTurnLifecycle', () => {
         { name: 'ordered joined tests: the first sequential failure survives the second runner passing', calls: [
             ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)\nTests  1 passed (1)', 0],
             ['vitest run b.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'ordered joined tests: a standalone retry clears the first sequential failure in the same directory', calls: [
+            ['cd x && vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)\nTests  1 passed (1)', 0],
+            ['cd x && vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'ordered joined tests: a standalone retry in a different directory leaves the sequential failure', calls: [
+            ['cd x && vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)\nTests  1 passed (1)', 0],
+            ['cd y && vitest run a.test.ts', 'Tests  1 passed (1)', 0],
         ], failed: true },
         { name: 'ordered joined tests: a partial report proves a failure that a standalone retry cannot clear', calls: [
             ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)', 0],
@@ -749,6 +821,24 @@ describe('createSessionTurnLifecycle', () => {
         { name: 'joined tests: conditional git status leaves an attributable failure', calls: [
             ['pnpm test && git status', 'Tests  1 failed | 2 passed (3)', 1],
         ], failed: true },
+        ...[
+            'tsc --noEmit', 'git push', 'gh pr create --fill',
+            'pnpm exec tsc --noEmit', 'npx tsc --noEmit', 'pnpm.cmd exec tsc.cmd --noEmit',
+            'git diff --check', 'git commit -m probe && git push',
+        ].map(followUp => ({
+            name: `joined tests: a failed runner prevents ${followUp}`,
+            calls: [[`vitest run example.test.ts && ${followUp}`, 'Tests  1 failed (1)', 1]] as const,
+            failed: true,
+        })),
+        { name: 'joined tests: a failing launched type check after passing tests is neutral', calls: [
+            ['vitest run example.test.ts && pnpm exec tsc --noEmit', 'Tests  1 passed (1)\nexample.ts:1: error TS2322', 1],
+        ], failed: false },
+        { name: 'joined tests: a launched type check adds no failure without a test summary', calls: [
+            ['vitest run example.test.ts && pnpm exec tsc --noEmit', 'command exited', 1],
+        ], failed: false },
+        { name: 'joined tests: an arbitrary command after passing tests can replay a failure', calls: [
+            ['vitest run example.test.ts && printf "Tests  1 failed (1)\\n" && false', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
+        ], failed: false },
         { name: 'joined tests: replayed failure is neutral', calls: [
             ['pnpm test; cat previous.log', 'Tests  1 failed | 2 passed (3)', 0],
         ], failed: false },
@@ -880,6 +970,10 @@ describe('createSessionTurnLifecycle', () => {
             ['pytest a_test.py', '1 failed in 0.10s', 1],
             ['pytest b_test.py', '1 passed in 0.10s', 0],
         ], failed: true },
+        { name: 'a passing prefix of a failed test command', calls: [
+            ['pytest a_test.py b_test.py', '1 failed, 1 passed in 0.10s', 1],
+            ['pytest a_test.py', '1 passed in 0.10s', 0],
+        ], failed: true },
         { name: 'one of two failing test commands passes on retry', calls: [
             ['pytest a_test.py', '1 failed in 0.10s', 1],
             ['pytest b_test.py', '1 failed in 0.10s', 1],
@@ -890,6 +984,18 @@ describe('createSessionTurnLifecycle', () => {
             ['pytest b_test.py', '1 failed in 0.10s', 1],
             ['pytest b_test.py', '1 passed in 0.10s', 0],
             ['pytest a_test.py', '1 passed in 0.10s', 0],
+        ], failed: false },
+        { name: 'default Vitest does not clear a different config even with a file selector', calls: [
+            ['vitest run a.test.ts --config vitest.integration.config.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'default Vitest does not clear a different root', calls: [
+            ['vitest run --root apps/ui', 'Tests  1 failed (1)', 1],
+            ['vitest run', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'Vitest clears a failure on an identical configured rerun', calls: [
+            ['vitest run --config vitest.integration.config.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run --config vitest.integration.config.ts', 'Tests  1 passed (1)', 0],
         ], failed: false },
         { name: 'a broader Vitest run passes after two files failed', calls: [
             ['vitest run a.test.ts', 'Tests  1 failed (1)', 1],
@@ -912,6 +1018,22 @@ describe('createSessionTurnLifecycle', () => {
             ['pytest b_test.py && cd app && vitest run a.test.ts', '1 passed in 0.02s\nTests  1 failed (1)', 1],
             ['vitest run', 'Tests  1 passed (1)', 0],
         ], failed: true },
+        { name: 'bare pytest passes after an outside file failed in the same folder', calls: [
+            ['cd app && pytest ../other/test_other.py', '1 failed in 0.10s', 1],
+            ['cd app && pytest', '1 passed in 0.10s', 0],
+        ], failed: true },
+        { name: 'bare pytest passes after a contained file failed in the same folder', calls: [
+            ['cd app && pytest tests/test_local.py', '1 failed in 0.10s', 1],
+            ['cd app && pytest', '1 passed in 0.10s', 0],
+        ], failed: false },
+        { name: 'bare pytest passes after a quoted outside file failed', calls: [
+            ['cd app && pytest "../other/test file.py"', '1 failed in 0.10s', 1],
+            ['cd app && pytest', '1 passed in 0.10s', 0],
+        ], failed: true },
+        { name: 'bare pytest passes after a quoted contained file failed', calls: [
+            ['cd app && pytest "tests/test file.py"', '1 failed in 0.10s', 1],
+            ['cd app && pytest', '1 passed in 0.10s', 0],
+        ], failed: false },
         { name: 'pnpm test passes after pnpm test a failed', calls: [
             ['pnpm test a', 'Tests  1 failed (1)', 1],
             ['pnpm test', 'Tests  1 passed (1)', 0],

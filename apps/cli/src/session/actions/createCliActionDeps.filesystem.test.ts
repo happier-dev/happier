@@ -1,3 +1,5 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,7 +37,7 @@ import { admitDeploymentArchiveChildForHost, retainLocalDeploymentChildContext }
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse, API_TOKEN_FULL_GRANT_V1, decodePlainArtifactStoredContent, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import * as childProcess from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { basename, dirname } from 'node:path';
@@ -49,7 +51,7 @@ import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/acti
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import * as irohNative from '@happier-dev/iroh-native/node';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { DirectRouteGrantRequestV2Schema, DirectRouteGrantPayloadV2Schema, createDirectRouteGrantSigningInputV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
@@ -71,7 +73,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createExternalActionMachineRpcExecution, type DeploymentArchiveOriginForHost } from '@/api/externalActionExecutionAuthorization';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
@@ -219,7 +221,7 @@ describe('exact-machine filesystem Actions', () => {
     const realFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) =>
       String(url) === `${resolveActiveHomeHttpBaseUrl()}/v1/features`
-        ? Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } })
+        ? Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentityId } } })
         : await realFetch(url, init));
     const machine = (id: string) => MachinePublishedRowV1Schema.parse({ id, kind: 'persistent',
       managedMachineRef: null, active: true, revokedAt: null, replacedByMachineId: null,
@@ -760,13 +762,13 @@ describe('exact-machine filesystem Actions', () => {
         happierHomeDir: builderHome, serverId: fixture.profileId, environmentId });
       const originDeploymentId = local ? job.deploymentId : 'original-build';
       vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(fixture.ann);
-      const issuer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(87));
+      const issuer = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(87)), secretKey: new Uint8Array(32).fill(87) };
       const trustRoot = { keyId: 'archive-home', publicKey: Buffer.from(issuer.publicKey).toString('base64url') };
       const nativeFetch = globalThis.fetch;
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args: Parameters<typeof fetch>) => {
         const url = new URL(String(args[0]));
         if (url.origin === new URL(fixture.serverHttpBaseUrl).origin && url.pathname.startsWith('/v1/features')) return Response.json({ features: {}, capabilities: {
-          serverIdentity: { serverIdentityId: fixture.homeIdentityId }, machines: { peerMediation: { grantSigningKeys: [trustRoot] } } },
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: fixture.homeIdentityId }, machines: { peerMediation: { grantSigningKeys: [trustRoot] } } },
           homeConnectionDescriptor: descriptor });
         return nativeFetch(...args);
       });
@@ -778,8 +780,8 @@ describe('exact-machine filesystem Actions', () => {
         const now = Date.now();
         const payload = DirectRouteGrantPayloadV2Schema.parse({ ...binding, grantId: `archive-grant-${now}`, accountId: 'ann',
           iat: now, exp: now + ttlMs, aud: 'happier-daemon-route-grant', proofKind: kind });
-        return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'Ed25519', keyId: trustRoot.keyId,
-          valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
+        return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'ml-dsa-65', keyId: trustRoot.keyId,
+          valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
       });
       const requesterAuthorization = local ? await projectRequesterAccountActionAuthorization({
         authorization: fixture.root, serverIdentityId: fixture.homeIdentityId,
@@ -1319,7 +1321,7 @@ describe('exact-machine filesystem Actions', () => {
     const fullOwner = createCliActionExecutor({ token, credentials: { token, encryption: null },
       sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'http://localhost:1',
       pluginActionExecutionOwner: 'current_process', filesystemActionExecute: client.createFilesystemActionExecutor('home'),
-      actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey({ token: token }),
         accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
           approvalWaivedSurfaces: { 'daemon.filesystem.copy': ['rpc', 'api'] } } }),
       }),
@@ -1518,7 +1520,7 @@ describe('exact-machine filesystem Actions', () => {
       const parsed = new URL(String(url)); networkPaths.push(parsed.pathname);
       if (parsed.origin === 'https://destination.example.test'
         && (parsed.pathname === '/v1/features' || parsed.pathname === '/v1/features/authenticated')) {
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_destination' } } });
+        return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_destination' } } });
       }
       throw new Error(`Unexpected copy network effect: ${parsed.pathname}`);
     });
@@ -1680,7 +1682,7 @@ describe('exact-machine filesystem Actions', () => {
         const spec = getActionSpec(ActionIdSchema.parse(id));
         return { actionId: spec.id, title: spec.title, operation: spec.operation };
       } });
-    const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
     const endpointId = 'b'.repeat(64);
     const tunnels: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>>[] = [];
     const home = (url: string) => new URL(url).hostname.split('.')[0];
@@ -1734,18 +1736,18 @@ describe('exact-machine filesystem Actions', () => {
       const now = Date.now();
       const payload = DirectRouteGrantPayloadV2Schema.parse({ ...binding, accountId: account(id), grantId: `${id}-grant`,
         iat: now, exp: now + ttlMs, aud: 'happier-daemon-route-grant', proofKind: kind });
-      return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'Ed25519', keyId: 'home-key',
-        valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKey.secretKey)).toString('base64url') } } } };
+      return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'ml-dsa-65', keyId: 'home-key',
+        valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), signingKey.secretKey)).toString('base64url') } } } };
     });
     const nativeFetch = globalThis.fetch;
     const network = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const parsed = new URL(String(url));
       if (parsed.pathname === '/v1/features') return Response.json({ features: {}, capabilities: {
-        serverIdentity: { serverIdentityId: `srv_${home(parsed.href)}` },
+        ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: `srv_${home(parsed.href)}` },
       } });
       if (parsed.pathname === '/v1/features/authenticated') {
         expect(init?.headers).toMatchObject({ Authorization: `Bearer ${token(home(parsed.href))}` });
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: `srv_${home(parsed.href)}` }, machines: { peerMediation: { grantSigningKeys: [{ keyId: 'home-key',
+        return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: `srv_${home(parsed.href)}` }, machines: { peerMediation: { grantSigningKeys: [{ keyId: 'home-key',
           publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }] } } } });
       }
       return await nativeFetch(url, init);

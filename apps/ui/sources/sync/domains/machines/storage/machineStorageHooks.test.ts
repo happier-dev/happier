@@ -39,6 +39,40 @@ beforeEach(async () => { await home.reset(); machineStorageStore.reset(); machin
 afterEach(async () => { standardCleanup(); machineStorageStore.reset(); machineResourceStore.reset(); storage.setState(beforeState); await home.reset(); });
 
 describe('machine storage hooks', () => {
+    it('reads both category pages, deduplicates items, and reloads them on Size again', async () => {
+        const serverId = await home.addHome({ name: 'Storage Home', serverUrl: 'https://storage-pages.test',
+            serverIdentityId: 'srv_storage_pages', accountId: 'owner' });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+            createMachineFixture({ id: 'machine', presenceProtocolVersion: 1, active: true, activeAt: Date.now() }),
+        ]);
+        home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
+        const item = (id: string) => ({
+            itemId: id, kind: 'category-item', categoryId: 'logs', path: `/logs/${id}`, title: id,
+            size: report(1).categories[0]!.size, evidence: ['happier_log'], verdict: 'safe', reason: { code: 'old' }, collectable: true,
+        });
+        let revision = 1;
+        transport.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: { cursor?: string } }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_WATCH) return new Promise(() => {});
+            if (method === RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH) revision++;
+            if (method !== RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) return report(revision);
+            const second = item(revision === 1 ? 'second' : 'updated');
+            return { revision: revision + (payload.cursor ? 1 : 0), sizedAt: 100, categoryId: 'logs',
+                ...(payload.cursor ? { items: [item('first'), second], groups: [{ id: 'recent', itemIds: [second.itemId] }] }
+                    : { items: [item('first')], groups: [{ id: 'recent', itemIds: ['first'] }], nextCursor: 'second-page' }),
+            };
+        });
+        const hook = await renderHook(() => useMachineStorageCategory({ serverId, machineId: 'machine', expectedAccountId: 'owner', categoryId: 'logs' }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().page?.items.map(row => row.itemId)).toEqual(['first', 'second']));
+            expect(hook.getCurrent().page?.groups).toEqual([{ id: 'recent', itemIds: ['first', 'second'] }]);
+            await act(async () => { await hook.getCurrent().sizeAgain(); });
+            await vi.waitFor(() => expect(hook.getCurrent().page?.items.map(row => row.itemId)).toEqual(['first', 'updated']));
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+
     it('keeps cold measurement in Sizing and advances through the existing watch to measured figures', async () => {
         const serverId = await home.addHome({ name: 'Storage Home', serverUrl: 'https://storage-sizing.test', serverIdentityId: 'srv_storage_sizing', accountId: 'owner' });
         await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'machine', presenceProtocolVersion: 1, active: true, activeAt: Date.now() })]);

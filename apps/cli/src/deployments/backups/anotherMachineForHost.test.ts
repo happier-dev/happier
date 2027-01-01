@@ -9,7 +9,7 @@ import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/p
 import { computeSshHostKeyFingerprint } from '@happier-dev/protocol/ssh/hostTrust';
 import { projectBackupReceiverResults } from '@/machines/setup/backupReceiverResult';
 import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { prepareBackupAnotherMachineForHost } from './anotherMachineForHost';
 
 const senderIdentity = { publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h',
@@ -47,7 +47,7 @@ describe('Another Machine configuration through existing Setup children', () => 
                 expectedInstallationId: setup.expectedInstallationId, receiverInputs: setup.receiverInputs };
             const result = await fixture.inHome(() => prepareBackupAnotherMachineForHost({ serverId: 'home', setup: candidate,
                 context: { surface: 'agent', hostReviewedChild: { invoke } } }, { ...host,
-                    sourceMachineId: setup.machineId, expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                    sourceMachineId: setup.machineId, expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
                     readCredentials: async () => credentials }));
             expect(fixture.writes.length).toBe(0);
             expect(requests.length).toBe(0);

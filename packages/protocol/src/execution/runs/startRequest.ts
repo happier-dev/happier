@@ -1,6 +1,8 @@
+import { RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../../sessions/authoring/creationFieldsV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { MachinePoolWorkerStartV1Schema } from '../../machines/pools/v1.js';
 import { WorkspacePathSpellingV1Schema } from '../../workspaces/workspacePathSpellingV1.js';
 import { StartedByRequestV1Schema, type StartedByV1 } from '../../sessions/relations/startedByV1.js';
 import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
@@ -501,7 +503,7 @@ export const SharedWorktreeChoiceV1Schema = lazyZodSchema(() => z.strictObject({
   baseRef: z.optional(SessionAuthoringCheckoutCreationDraftV1Schema.shape.baseRef),
 }));
 
-const SharedRunWorktreePlacementV1Schema = lazyZodSchema(() => z.union([
+export const SharedRunWorktreePlacementV1Schema = lazyZodSchema(() => z.union([
   SharedWorktreeChoiceV1Schema,
   z.strictObject({
     kind: z.literal('reuse_shared_worktree'),
@@ -513,8 +515,9 @@ export type SharedRunWorktreePlacementV1 = z.infer<typeof SharedRunWorktreePlace
 export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObject({
   ...AgentSessionToolPolicyShapeV1,
   sharedWorkspacePlacement: z.optional(SharedRunWorktreePlacementV1Schema),
+  poolWorkerStart: z.optional(MachinePoolWorkerStartV1Schema),
   /** Existing Agent workspace ceiling, independent of tool permission mode. */
-  workspaceWrites: z.optional(z.literal('deny')),
+  workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   kind: z.optional(ExecutionRunKindSchema),
   roleId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Launch Profile selection; profileId remains the plugin execution Profile. */
@@ -1101,6 +1104,7 @@ export const ExecutionRunDetachedStartRequestV1Schema = lazyZodSchema(() => (<T 
   workflowOwnsRunFailure: true,
   tellLeadWhenQuietAfterMs: true,
   teamCredentialSessionBindingConsent: true,
+  poolWorkerStart: true,
 }), {
   intent: z.literal('task'),
   permissionMode: z.enum(['no_tools', 'read_only']),

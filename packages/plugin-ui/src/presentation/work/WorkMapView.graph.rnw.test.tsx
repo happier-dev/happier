@@ -98,7 +98,7 @@ function canvasPoint(canvas: HTMLElement, card: HTMLElement) {
 }
 
 describe('Work Map graph editing', () => {
-  it('draws a live connection and commits a valid pointer drop once, and displays the reason for a refused drop', () => {
+  it('shows the picture hint while dragging and sends each drop to the writer once', () => {
     const mounted = mountEditor();
     try {
       const handle = mounted.find('connect-review')!;
@@ -114,7 +114,12 @@ describe('Work Map graph editing', () => {
       pointer(handle, 'pointerdown', start);
       pointer(draft, 'pointermove', allowed);
       expect(mounted.find<SVGPathElement>('live-edge')?.getAttribute('d')).toMatch(/^M.*C/);
+      // The reason's line is kept free for the whole gesture, also over a card that takes the connection.
+      const note = () => mounted.container.querySelector('[role="status"]')!;
+      expect(getComputedStyle(note()).position).not.toBe('absolute');
+      expect(note().textContent).toBe('\u00A0');
       pointer(draft, 'pointerup', allowed);
+      expect(getComputedStyle(note()).position).toBe('absolute');
       pointer(draft, 'pointerup', allowed);
       expect(mounted.onConnect.mock.calls).toEqual([['review', 'draft']]);
       expect(mounted.find('live-edge')).toBeNull();
@@ -122,10 +127,13 @@ describe('Work Map graph editing', () => {
       pointer(handle, 'pointerdown', start);
       pointer(publish, 'pointermove', denied);
       expect(mounted.container.querySelector('[role="status"]')?.textContent).toBe(refusal);
+      expect(mounted.find('graph-scroll')?.querySelector('[role="status"]')).toBeNull();
+      expect(getComputedStyle(mounted.container.querySelector('[role="status"]')!).position).not.toBe('absolute');
       pointer(publish, 'pointerup', denied);
-      expect(mounted.onConnect.mock.calls).toEqual([['review', 'draft']]);
+      pointer(publish, 'pointerup', denied);
+      expect(mounted.onConnect.mock.calls).toEqual([['review', 'draft'], ['review', 'publish']]);
       expect(mounted.find('live-edge')).toBeNull();
-      expect(mounted.container.querySelector('[role="status"]')?.textContent).toBe(refusal);
+      expect(mounted.container.querySelector('[role="status"]')?.textContent).toBe('');
     } finally {
       mounted.unmount();
     }
@@ -151,6 +159,16 @@ describe('Work Map graph editing', () => {
       key(draft, 'Enter');
       expect(mounted.onConnect.mock.calls).toEqual([['review', 'draft']]);
       expect(mounted.find('live-edge')).toBeNull();
+
+      const publish = mounted.find('node-publish')!;
+      act(() => review.focus());
+      key(review, 'C');
+      key(review, 'ArrowRight');
+      expect(document.activeElement).toBe(publish);
+      expect(mounted.container.querySelector('[role="status"]')?.textContent).toBe(refusal);
+      key(publish, 'Enter');
+      expect(mounted.onConnect.mock.calls).toEqual([['review', 'draft'], ['review', 'publish']]);
+      expect(mounted.container.querySelector('[role="status"]')?.textContent).toBe('');
     } finally {
       mounted.unmount();
     }

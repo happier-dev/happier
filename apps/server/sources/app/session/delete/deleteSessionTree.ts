@@ -1,3 +1,4 @@
+import { restoreWorkflowResultsForDeletedSessionInTx } from "@/app/workflows/workflowRunService";
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -146,6 +147,9 @@ export async function deleteSessionTree(
     });
     if (deletedSession.count !== 1) {
         throw new SessionDeleteConditionLostError();
+    }
+    if (params.reason !== 'account_erasure') {
+        await restoreWorkflowResultsForDeletedSessionInTx(tx, params.actorAccountId, params.sessionId);
     }
     if (hasWorkflowFollowEdge) await markWorkflowFollowReceiversChangedInTx(tx, [params.actorAccountId]);
 

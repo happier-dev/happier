@@ -35,6 +35,8 @@ export type AcpSessionModeIntentV1 = Readonly<{
   v: 1;
   modeId: string | null;
   updatedAt: number;
+  /** The Mode that Plan replaced. Leaving that Plan restores it. */
+  resumeModeId?: string;
 }>;
 
 export type AcpConfigOptionIntentV1 = Readonly<{

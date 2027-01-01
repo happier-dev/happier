@@ -15,7 +15,6 @@ import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
-import { ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, signEd25519Message, verifyEd25519Signature } from '../../crypto/ed25519.js';
 import { deriveAccountSigningSeedV2 } from '../../crypto/keyDerivation.js';
 import {
     HostedRestrictedRunGrantOriginScopeV1Schema,
@@ -29,19 +28,21 @@ import {
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../peer/mediation/strictBase64Url.js';
 import {
     canonicalMachineInstallationKeySchema,
-    computeMachineInstallationKeyFingerprintV1,
+    computeMachineInstallationKeyFingerprintsV1,
     MachineInstallationBindingPayloadV1Schema,
     MachineInstallationBindingV1Schema,
     MachineInstallationBindingV3Schema,
     MachineInstallationStoredBindingSchema,
     readMachineInstallationBindingPayloadV1,
     MachineInstallationIdentifierSchema,
+    MachineInstallationMlDsa65PublicKeySchema,
     MachineInstallationPublicFactsV1Schema,
     MachineInstallationXWingPublicKeySchema,
     type MachineInstallationBindingPayloadV1,
     type MachineInstallationBindingV1,
     type MachineInstallationBindingV3,
     type MachineInstallationStoredBinding,
+    type SignMachineInstallationMessage,
 } from './installationKeySchemas.js';
 
 export {
@@ -64,19 +65,18 @@ export type MachineInstallationKeySelfBindingTargetV1 = Readonly<{
     accountId: string;
     machineId: string;
     installationId: string;
-    installationPublicKey: Uint8Array;
-    installationXWingPublicKey?: Uint8Array;
+    installationMlDsa65PublicKey: Uint8Array;
+    installationXWingPublicKey: Uint8Array;
 }>;
 
 function installationKeySelfBindingDigestV1(
     target: MachineInstallationKeySelfBindingTargetV1,
-    recipient: Uint8Array | undefined,
     restricted?: true,
 ): Uint8Array {
     return sha256(encodeCanonicalLengthDelimited([
         restricted ? 'happier:restricted-machine-installation-key-binding' : 'happier:machine-installation-key-binding',
-        recipient ? '2' : '1', target.homeId, target.accountId, target.machineId, target.installationId, target.installationPublicKey,
-        ...(recipient ? [recipient] : []),
+        '2', target.homeId, target.accountId, target.machineId, target.installationId, target.installationMlDsa65PublicKey,
+        target.installationXWingPublicKey,
     ]));
 }
 
@@ -89,7 +89,7 @@ export function sealMachineInstallationKeySelfBindingV1(input: Readonly<{
 }>): string {
     return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: selfBindingPurpose,
         contentRoot: input.contentRoot,
-        dataKey: installationKeySelfBindingDigestV1(input.target, input.target.installationXWingPublicKey, input.restricted),
+        dataKey: installationKeySelfBindingDigestV1(input.target, input.restricted),
         randomBytes: input.randomBytes }));
 }
 
@@ -106,52 +106,46 @@ export function verifyMachineInstallationKeySelfBindingV1(input: Readonly<{
     if (!envelope) return false;
     const digest = openEncryptedDataKeyEnvelopeV1({ envelope, purpose: selfBindingPurpose, contentRoot: input.contentRoot });
     if (!digest) return false;
-    const recipient = input.expected.installationXWingPublicKey;
-    if (recipient && (equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, recipient))
-        || input.acceptRestricted && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, recipient, true)))) return true;
-    // The older digest authenticates the signing identity only.
-    return recipient === undefined && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, undefined));
+    return equalBytes(digest, installationKeySelfBindingDigestV1(input.expected))
+        || input.acceptRestricted === true && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, true));
 }
 
 /**
- * The executor pin of the Account's own Full Machine, which may receive the person's sign-in: the published key when
- * the binding sealed by the Account content root names it, null when no such binding exists or it names a Restricted one.
- * The Machine's own content cannot confirm the key, because the Home delivers that content's key as well.
+ * The executor pin of the Account's own Full Machine, which may receive the person's sign-in: both published keys when
+ * the binding sealed by the Account content root names them, null when no such binding exists or it names a Restricted one.
+ * The Machine's own content cannot confirm the keys, because the Home delivers that content's key as well.
  */
 export function readOwnMachineExecutorKeyPinV1(input: Readonly<{
     homeId: string;
     accountId: string;
     contentRoot: Uint8Array;
-    machine: Readonly<{ id: string; installationId?: string | null; installationPublicKey?: unknown;
+    machine: Readonly<{ id: string; installationId?: string | null; installationMlDsa65PublicKey?: unknown;
         installationXWingPublicKey?: unknown; installationKeySelfBindingV1?: unknown }>;
-}>): Readonly<{ machineId: string; installationKeyFingerprint: string; installationXWingPublicKey?: string }> | null {
+}>): Readonly<{ machineId: string; installationKeyFingerprint: string; installationXWingKeyFingerprint: string }> | null {
     const { machine } = input;
-    if (!machine.installationId || typeof machine.installationPublicKey !== 'string') return null;
-    const installationPublicKey = decodeBase64(machine.installationPublicKey, 'base64');
     const xWing = MachineInstallationXWingPublicKeySchema.safeParse(machine.installationXWingPublicKey);
-    const expected = { homeId: input.homeId, accountId: input.accountId, machineId: machine.id,
-        installationId: machine.installationId, installationPublicKey };
-    const names = (installationXWingPublicKey?: Uint8Array) => verifyMachineInstallationKeySelfBindingV1({
-        binding: machine.installationKeySelfBindingV1, contentRoot: input.contentRoot,
-        expected: { ...expected, ...(installationXWingPublicKey ? { installationXWingPublicKey } : {}) } });
-    const pin = { machineId: machine.id, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationPublicKey) };
-    return xWing.success && names(decodeBase64(xWing.data, 'base64url')) ? { ...pin, installationXWingPublicKey: xWing.data }
-        : names() ? pin : null;
+    const mlDsa = MachineInstallationMlDsa65PublicKeySchema.safeParse(machine.installationMlDsa65PublicKey);
+    if (!machine.installationId || !mlDsa.success || !xWing.success) return null;
+    const keys = { installationMlDsa65PublicKey: decodeBase64(mlDsa.data, 'base64url'),
+        installationXWingPublicKey: decodeBase64(xWing.data, 'base64url') };
+    return verifyMachineInstallationKeySelfBindingV1({ binding: machine.installationKeySelfBindingV1, contentRoot: input.contentRoot,
+        expected: { homeId: input.homeId, accountId: input.accountId, machineId: machine.id, installationId: machine.installationId, ...keys } })
+        ? { machineId: machine.id, ...computeMachineInstallationKeyFingerprintsV1(keys) } : null;
 }
 
 /** The key that receives work for the Account's own Machine, Full or Restricted, only when the Account content root sealed exactly it. */
 export function readOwnMachineRecipientV1(input: Parameters<typeof readOwnMachineExecutorKeyPinV1>[0]):
-    Readonly<{ machineId: string; installationId: string; installationPublicKey: string; installationXWingPublicKey: string }> | null {
+    Readonly<{ machineId: string; installationId: string; installationMlDsa65PublicKey: string; installationXWingPublicKey: string }> | null {
     const { machine } = input;
     const xWing = MachineInstallationXWingPublicKeySchema.safeParse(machine.installationXWingPublicKey);
-    if (!machine.installationId || typeof machine.installationPublicKey !== 'string' || !xWing.success) return null;
+    const mlDsa = MachineInstallationMlDsa65PublicKeySchema.safeParse(machine.installationMlDsa65PublicKey);
+    if (!machine.installationId || !mlDsa.success || !xWing.success) return null;
     return verifyMachineInstallationKeySelfBindingV1({ binding: machine.installationKeySelfBindingV1, contentRoot: input.contentRoot, acceptRestricted: true,
         expected: { homeId: input.homeId, accountId: input.accountId, machineId: machine.id, installationId: machine.installationId,
-            installationPublicKey: decodeBase64(machine.installationPublicKey, 'base64'),
+            installationMlDsa65PublicKey: decodeBase64(mlDsa.data, 'base64url'),
             installationXWingPublicKey: decodeBase64(xWing.data, 'base64url') } })
         ? { machineId: machine.id, installationId: machine.installationId,
-            // Machine rows retain the incumbent padded-base64 spelling, while installation sealers use this canonical identity spelling.
-            installationPublicKey: encodeBase64(decodeBase64(machine.installationPublicKey, 'base64'), 'base64url'),
+            installationMlDsa65PublicKey: mlDsa.data,
             installationXWingPublicKey: xWing.data } : null;
 }
 
@@ -203,8 +197,8 @@ export async function signMachineInstallationBindingV1(input: Readonly<{
 }
 
 function restrictedInstallationPayload(scope: HostedRestrictedRunGrantOriginScopeV1): MachineInstallationBindingPayloadV1 {
-    const { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk } = scope;
-    return { v: 1, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
+    const { homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk } = scope;
+    return { v: 1, homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk };
 }
 
 export async function signMachineInstallationBindingV2(input: RestrictedArmingDelegateSigningInputV2 & Readonly<{
@@ -220,14 +214,16 @@ function createApprovedInstallationSigningInputV3(binding: MachineInstallationBi
     return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:machine-installation-binding:v3', binding, approver }));
 }
 
-/** Sign for a Restricted computer this Full computer creates, with this computer's own installation key. */
+/** Sign for a Restricted computer this Full computer creates, with this computer's own signing key. */
 export function signMachineInstallationBindingV3(input: Readonly<{
     payload: MachineInstallationBindingPayloadV1;
     approver: MachineInstallationBindingV1;
-    approverEd25519SecretKey: Uint8Array;
+    /** The whole stored secret of the computer that signs. */
+    approverInstallationSecretKey: Uint8Array;
+    signMessage: SignMachineInstallationMessage;
 }>): MachineInstallationBindingV3 {
     const { v: _version, ...facts } = MachineInstallationBindingPayloadV1Schema.parse(input.payload);
-    const signature = signEd25519Message(createApprovedInstallationSigningInputV3({ v: 1, ...facts }, input.approver), input.approverEd25519SecretKey);
+    const signature = input.signMessage(createApprovedInstallationSigningInputV3({ v: 1, ...facts }, input.approver), input.approverInstallationSecretKey);
     return { v: 3, ...facts, approver: input.approver, approverSignature: encodeCanonicalBase64Url(signature) };
 }
 
@@ -239,10 +235,10 @@ export function readMachineInstallationDelegationContextV1(binding: unknown,
     run: Readonly<{ runId: string; managedId: string }>): RestrictedArmingDelegationContextV1 | undefined {
     const parsed = MachineInstallationBindingV2Schema.safeParse(binding);
     if (!parsed.success) return undefined;
-    const { delegation, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk } = parsed.data;
+    const { delegation, homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk } = parsed.data;
     const { mlDsa65Pk: _delegateKey, ...delegate } = delegation.delegate;
     return { currentArm: { ...delegation, armingDelegation: delegation }, presetId: delegation.presetId, delegate,
-        scope: { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk,
+        scope: { homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk,
             automationId: delegation.automationId, templateVersion: delegation.templateVersion, armingGrantId: delegation.armingGrantId,
             runId: run.runId, automationRunId: run.runId, managedId: run.managedId } };
 }
@@ -294,10 +290,10 @@ export async function verifyMachineInstallationBindingV1(
     if (!publicKey || !signature || !await verifyAccountMlDsa65(
         createMachineInstallationBindingSigningInputV1(readMachineInstallationBindingPayloadV1(accountSigned)), signature, publicKey)) return null;
     if (binding.v === 1) return binding;
-    const approverKey = decodeCanonicalBase64UrlFixedLength(binding.approver.installationEd25519Pk, ED25519_PUBLIC_KEY_BYTES);
-    const approverSignature = decodeCanonicalBase64UrlFixedLength(binding.approverSignature, ED25519_SIGNATURE_BYTES);
+    const approverKey = decodeCanonicalBase64UrlFixedLength(binding.approver.installationMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    const approverSignature = decodeCanonicalBase64UrlFixedLength(binding.approverSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
     return approverKey && approverSignature
-        && verifyEd25519Signature(createApprovedInstallationSigningInputV3(payload, binding.approver), approverSignature, approverKey) ? binding : null;
+        && await verifyAccountMlDsa65(createApprovedInstallationSigningInputV3(payload, binding.approver), approverSignature, approverKey) ? binding : null;
 }
 
 /**
@@ -393,7 +389,7 @@ export function selectMachineInstallationBindingPayloadV1(input: Readonly<{
         accountId: input.accountId,
         machineId,
         installationId: candidate.installationId,
-        installationEd25519Pk: candidate.installationEd25519Pk,
+        installationMlDsa65Pk: candidate.installationMlDsa65Pk,
         installationXWingPk: candidate.installationXWingPk,
     });
     return payload.success ? payload.data : null;

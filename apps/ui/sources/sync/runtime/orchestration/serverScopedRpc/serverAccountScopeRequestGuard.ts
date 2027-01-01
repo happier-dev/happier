@@ -1,5 +1,5 @@
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -45,6 +45,7 @@ export async function runWithServerAccountScopeRequestGuard<TResult>(
     params: Readonly<{
         scope: Pick<ServerAccountScope, 'serverId'>;
         isCurrent?: (() => boolean) | undefined;
+        accountLifetime?: ServerAccountScopeLifetime | undefined;
         signal?: AbortSignal | undefined;
         /** The calling transport's own stale-scope failure; this owner has no error vocabulary. */
         staleError: () => Error;
@@ -52,7 +53,7 @@ export async function runWithServerAccountScopeRequestGuard<TResult>(
     operation: (guard: ServerAccountScopeRequestGuard) => Promise<TResult>,
 ): Promise<TResult> {
     return await runWithHomeCredentialRequestSignal(params.scope.serverId, async (credentialSignal) => {
-        const lifetime = captureActiveServerAccountScopeLifetime();
+        const lifetime = params.accountLifetime ?? captureActiveServerAccountScopeLifetime();
         const controller = new AbortController();
         const abort = () => controller.abort();
         const retirement = lifetime?.onRetire(abort);

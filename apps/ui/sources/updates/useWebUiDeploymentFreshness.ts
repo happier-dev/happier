@@ -50,7 +50,7 @@ function readUpdateAvailable(): boolean {
     return state.updateAvailable;
 }
 
-function reload(): void {
+export function reload(): void {
     if (Platform.OS === 'web') (globalThis as { location?: { reload?: () => void } }).location?.reload?.();
 }
 

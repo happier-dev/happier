@@ -45,11 +45,29 @@ export async function openTriageLinkedEntry(
         ? TRIAGE_MY_TASKS_ROUTE_LENS_V1
         : isInternalTaskReferenceV1(entryRef) ? SHARED_TASK_ROUTE_LENS_V1 : TRIAGE_ROUTE_DEFAULT_LENS_V1,
 ): Promise<OpenTriageLinkedEntryOutcomeV1> {
+    return openTriageSelection(hostApi, entryRef, lens, signal);
+}
+
+export function openTriageTasksList(
+    hostApi: Pick<PluginUiHostApi, 'openSurface'>,
+    task: TriageEntryRefV1,
+    signal?: AbortSignal,
+): Promise<OpenTriageLinkedEntryOutcomeV1> {
+    return openTriageSelection(hostApi, null, isPersonalTaskReferenceV1(task)
+        ? TRIAGE_MY_TASKS_ROUTE_LENS_V1 : SHARED_TASK_ROUTE_LENS_V1, signal);
+}
+
+async function openTriageSelection(
+    hostApi: Pick<PluginUiHostApi, 'openSurface'>,
+    selection: TriageEntryRefV1 | null,
+    lens: TriageRouteLensV1,
+    signal: AbortSignal | undefined,
+): Promise<OpenTriageLinkedEntryOutcomeV1> {
     if (signal?.aborted === true) return { kind: 'cancelled' };
 
     const location = preflightTriageRouteLensV1({
         ...lens,
-        selection: entryRef,
+        selection,
     });
     if (location.kind === 'refused') return { kind: 'refused', reason: 'routeTooLong' };
 

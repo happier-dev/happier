@@ -1,4 +1,6 @@
 import { join } from 'node:path';
+import { DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 } from '@happier-dev/deployments/projection/deploymentHealthAggregate';
+import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EnvironmentServiceRecoveryRow } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
 import { getDeploymentTargetLinkLineageV1, type DeploymentReceiptDetailV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
@@ -106,13 +108,13 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
         } finally { forwardCleanup?.forget(); }
     })();
     const consumers: Awaited<ReturnType<typeof produceEnvironmentProjectServices>>[number][] = [];
-    const failures: EnvironmentServiceRecoveryRow[] = [];
+    const recoveryRows: EnvironmentServiceRecoveryRow[] = [];
     const unavailable = (services: readonly string[], error: unknown) => {
         input.signal.throwIfAborted();
         const failureCause = projectActionFailureCauseV1(error, 'service.restoration');
         for (const composeService of services) {
             const service = serviceIdentity(composeService);
-            failures.push({ identity: service, serviceId: service.serviceId, name: composeService,
+            recoveryRows.push({ identity: service, serviceId: service.serviceId, name: composeService,
                 authority: 'project', lifecyclePurpose: 'deployment', environmentId: identity.environmentId,
                 generation: null, state: 'unknown', unavailableReason: 'unavailable', failureCause,
                 deployment: { deploymentId: receipt.deployment.id, installationId: input.installationId, service },
@@ -182,14 +184,35 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                 await pending;
             }
         };
-        const targets = await readRetainedNativeComposeTargetsForHost({ ...identity, projectName: projection.physicalProjectName,
+        const hasActiveEffect = () => machineNativeEffectAdmission.hasActiveComposeProjectEffect(engine.id, projection.physicalProjectName);
+        const effectWasActive = hasActiveEffect();
+        const inventory = await readRetainedNativeComposeTargetsForHost({ ...identity, projectName: projection.physicalProjectName,
             candidateForDeploymentId: receipt.deployment.id, composeServices: projection.services, run,
             observeTelemetryRelay: uid !== undefined });
-        if (!targets) throw createActionExecuteFailureError({ ok: false, errorCode: 'service_unavailable', error: 'Native service inventory is unavailable' });
+        if (!inventory) throw createActionExecuteFailureError({ ok: false, errorCode: 'service_unavailable', error: 'Native service inventory is unavailable' });
+        const { presentServices, targets } = inventory;
+        const missing = [...pendingServices].filter(service => !presentServices.has(service));
+        if (missing.length) {
+            await assertCurrent();
+            // Deployment and restore already hold the project's native effect admission.
+            // A gap while it owns the project is not proof of an outage.
+            const transitioning = effectWasActive || hasActiveEffect();
+            const observedAtMs = Date.now();
+            for (const composeService of missing) {
+                const service = serviceIdentity(composeService);
+                recoveryRows.push({ identity: service, serviceId: service.serviceId, name: composeService,
+                    authority: 'project', lifecyclePurpose: 'deployment', environmentId: identity.environmentId,
+                    generation: null, state: transitioning ? 'unknown' : 'unhealthy',
+                    deployment: { deploymentId: receipt.deployment.id, installationId: input.installationId, service },
+                    health: transitioning ? { status: 'unknown', observedAtMs: null, freshness: 'unavailable' }
+                        : { status: 'down', observedAtMs, freshness: 'current', reason: DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 },
+                    ...(transitioning ? {} : { runningCopies: 0 }),
+                    capabilities: { exec: false, start: false, stop: false, restart: false, logs: false, accounting: false } });
+            }
+        }
+        // Only a proved native generation can become an executable handle.
         const projectName = targets.find(Boolean)?.project;
-        // A removed generation has no native resources to observe. Retained
-        // source alone never manufactures an executable service generation.
-        if (!projectName) return [];
+        if (!projectName) return recoveryRows;
         serviceReferences = await input.restoreServiceReferences?.({ engine,
             onFailure(failure) { referenceFailure = failure ?? undefined; for (const consumer of consumers) consumer.reportDependencyFailure?.(failure); },
             docker });
@@ -295,9 +318,9 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
         }
     } catch (error) {
         unavailable([...pendingServices].filter(service => !consumers.some(handle => handle.composeService === service)
-            && !failures.some(row => row.identity?.kind === 'deployment' && row.identity.composeService === service)), error);
+            && !recoveryRows.some(row => row.identity?.kind === 'deployment' && row.identity.composeService === service)), error);
     } finally { await release(); }
     const restored = consumers.filter(handle => !existingHandles.includes(handle));
     if (restored.length) input.observeServices?.({ homeServerIdentityId: identity.homeServerIdentityId, handles: restored });
-    return failures;
+    return recoveryRows;
 }

@@ -1,8 +1,20 @@
+import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
+
+export function readTriageTaskWorkerStopWord(state: SessionStateV1): string | undefined {
+  return state.workStatus.state === 'stopped' ? state.workStatus.word : state.archivedStopWord;
+}
+
+const STOPPED_LABEL_KEY = 'plugins.triage.tasks.job.stopped';
+
+export function describeTriageStoppedTask(word: string | undefined, text?: PluginTranslate): string {
+  return word ?? text?.(STOPPED_LABEL_KEY, COPY.stopped) ?? COPY.stopped;
+}
 
 /** Only the host facts used by row status and grouping; detail labels remain full Session consumers. */
 export type TriageAgentStateV1 = Readonly<Pick<SessionStateV1, 'lifecycle' | 'operational' | 'agent' | 'title'> & {
-  workStatus: Pick<SessionStateV1['workStatus'], 'bucket' | 'tone'>;
+  workStatus: Pick<SessionStateV1['workStatus'], 'state' | 'bucket' | 'tone'>;
+  workerStopWord?: string;
 }>;
 
 /**
@@ -36,6 +48,7 @@ const COPY = {
   ready: 'Finished',
   offline: 'Offline',
   archived: 'Archived',
+  stopped: 'Stopped',
 } as const;
 
 export type TriageAgentStatusKindV1 = keyof typeof COPY;
@@ -45,14 +58,22 @@ function status(id: TriageAgentStatusKindV1, state: TriageAgentStateV1): TriageA
     && (id === 'permission' || id === 'action' || id === 'input');
   return {
     kind: id,
-    labelKey: `plugins.triage.surface.detail.agent.${namedAttention ? 'needsYou' : id}`,
+    labelKey: id === 'stopped' ? STOPPED_LABEL_KEY : `plugins.triage.surface.detail.agent.${namedAttention ? 'needsYou' : id}`,
     label: namedAttention ? '{agent} needs you' : COPY[id],
     ...(namedAttention ? { labelParams: { agent: state.agent!.displayName } } : {}),
     ...(state.agent === undefined ? {} : { agent: state.agent }),
     ...(state.title === undefined ? {} : { sessionTitle: state.title }),
-    tone: state.workStatus.tone,
+    // One word, one colour: a failed Session the host also counts under what needs the reader stays red.
+    tone: id === 'failed' ? 'danger' : state.workStatus.tone,
     live: state.workStatus.bucket === 'working',
   };
+}
+
+/** A resting Session can finish its turn while the Task still needs to be accepted. */
+export function readRestingTriageTaskAgentStatusV1(agent: TriageAgentStatusV1 | null): TriageAgentStatusV1 | null {
+  return agent?.kind === 'ready'
+    ? { ...agent, kind: 'stopped', labelKey: STOPPED_LABEL_KEY, label: COPY.stopped }
+    : null;
 }
 
 /** Where a linked Session works, as a reader names it: its worktree, else its project. */
@@ -75,7 +96,8 @@ export function describeTriageAgentStatusV1(state: TriageAgentStateV1): TriageAg
       break;
     case 'finished':
     case 'idle':
-      if (state.lifecycle === 'archived' || state.lifecycle === 'cancelled') return status('archived', state);
+      if (state.lifecycle === 'archived') return status('archived', state);
+      if (state.lifecycle === 'cancelled' || state.workStatus.state === 'stopped') return status('stopped', state);
       if (state.lifecycle === 'failed') return status('failed', state);
       if (state.operational === 'pending_input') return status('input', state);
       if (state.operational === 'ready') return status('ready', state);
@@ -119,5 +141,7 @@ export function readTriageEntryAgentStateV1<T extends TriageAgentStateV1>(states
     const match = states.find((state) => state.workStatus.bucket === bucket);
     if (match !== undefined && describeTriageAgentStatusV1(match) !== null) return match;
   }
-  return states.find(state => describeTriageAgentStatusV1(state) !== null);
+  // An archived Session is history: it speaks for the row only when nothing else can.
+  return states.find(state => state.lifecycle !== 'archived' && describeTriageAgentStatusV1(state) !== null)
+    ?? states.find(state => describeTriageAgentStatusV1(state) !== null);
 }

@@ -6,7 +6,7 @@ import { WorkflowDefinitionV1Schema, type WorkflowActionFieldBindingV1, type Wor
 import { WorkflowDraftEditInputV1Schema, WorkflowMountedDraftV1Schema, type WorkflowDraftMutationResultV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { applyWorkflowDefinitionEditsV1, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { bindPullRequestReviewSourceEventV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
+import { bindWorkflowPullRequestReviewSourceEvent, prepareWorkflowPullRequestReviewEvent } from '../triggers/prepareWorkflowPullRequestReviewEvent';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -210,6 +210,14 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                 setFailed(t('workflows.save.failedBody'));
                 return { status: 'refused', reason: 'invalid_workflow' };
             }
+            const reviewTriggerDraft = await prepareWorkflowPullRequestReviewEvent({
+                definition: validation.normalizedDefinition, set: triggers.set, draft: preparedDraft,
+                project: projectTarget, lifetime, caller, signal: operation?.signal,
+            });
+            if (!isCurrent() || draftRevision !== history.getRevision()) return { status: 'refused', reason: 'draft_retired' };
+            if (!reviewTriggerDraft) return { status: 'refused', reason: 'cancelled' };
+            if (reviewTriggerDraft !== preparedDraft) triggers.setDraft(reviewTriggerDraft);
+            preparedDraft = reviewTriggerDraft;
             if (changed) {
                 const persisted = await saveWorkflowEditorDefinition({ draft, description, definition: validation.normalizedDefinition,
                     ...(events.intendedTriggers === undefined ? {} : { intendedTriggers: events.intendedTriggers }),
@@ -336,13 +344,8 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                     return { status: 'refused', reason: error instanceof WorkflowTriggerSnapshotRestoreError
                         ? error.code : 'invalid_trigger_snapshot', draftRevision: revision };
                 }
-                let nextDraft = result.draft;
-                if (parsed.data.settings?.triggers !== undefined) {
-                    const previousTriggers = new Map(before.triggers.rows.map(row => [row.identity.clientId, row.trigger]));
-                    const selectedEvent = nextTriggers.rows.find(row => row.trigger?.kind === 'pluginEvent'
-                        && !pluginJsonValuesEqual(row.trigger, previousTriggers.get(row.identity.clientId)));
-                    if (selectedEvent?.trigger?.kind === 'pluginEvent') nextDraft = bindPullRequestReviewSourceEventV1(nextDraft, selectedEvent.trigger.eventRef);
-                }
+                let nextDraft = parsed.data.settings?.triggers === undefined ? result.draft
+                    : bindWorkflowPullRequestReviewSourceEvent(result.draft, before.triggers, nextTriggers);
                 nextDraft = bindWorkflowSessionAttentionResponse(before, { draft: nextDraft, triggers: nextTriggers });
                 const after: SentenceSnapshot = { ...before, ...parsed.data.settings, triggers: nextTriggers,
                     draft: edited ? nextDraft : nameForTriggers(nextDraft, nextTriggers), nameEdited: edited };
@@ -364,7 +367,8 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
     const changeTriggerDraft: WorkflowSentenceDraft['changeTriggerDraft'] = (next, update) => {
         const before = readSnapshot();
         const snapshot = triggers.captureSnapshot(next);
-        const bound = bindWorkflowSessionAttentionResponse(before, { ...before, triggers: snapshot });
+        const review = bindWorkflowPullRequestReviewSourceEvent(before.draft, before.triggers, snapshot);
+        const bound = bindWorkflowSessionAttentionResponse(before, { draft: review, triggers: snapshot });
         const after = { ...before, triggers: snapshot,
             incompleteTriggers: update?.(before.incompleteTriggers) ?? before.incompleteTriggers,
             draft: before.nameEdited ? bound : nameForTriggers(bound, snapshot) };

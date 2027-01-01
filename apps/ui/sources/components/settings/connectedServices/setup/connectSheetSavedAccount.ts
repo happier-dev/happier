@@ -7,10 +7,12 @@ import { t } from '@/text';
  */
 export function describeConnectSheetSavedAccount(input: Readonly<{
     signedOut: boolean;
+    /** Said instead of asking to sign in again, where that sign-in no longer exists. */
+    retired?: string;
     identityLabel?: string | null;
     usedByCount: number;
 }>): string | undefined {
-    if (input.signedOut) return t('connectedServicesSetup.savedSignInAgain');
+    if (input.signedOut) return input.retired ?? t('connectedServicesSetup.savedSignInAgain');
     const parts = [
         input.identityLabel || null,
         input.usedByCount > 0 ? t('connectedServicesSetup.savedUsedBy', { count: input.usedByCount }) : null,

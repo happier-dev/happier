@@ -336,6 +336,7 @@ export function useSessionConsentScopeName(serverId: string | null, scope: Actio
         case 'machine': return machineLabel ?? scope.machineId;
         case 'environment': return environment.name ?? scope.environmentId;
         case 'artifact': return artifactTitle || t('approvals.publicLinkFields.document');
+        case 'plugin_target': return t('sessionRemotePermissionGrants.consent.pluginAction');
     }
 }
 function useSessionConsentScopeLabel(serverId: string | null, scope: ActionApprovalScopeV1 | null | undefined): string {

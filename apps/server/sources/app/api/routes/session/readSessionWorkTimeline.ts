@@ -9,6 +9,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { readSessionTranscriptRowsInTx, sessionTranscriptReadDenial } from '@/app/session/access/readSessionTranscriptRows';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/storedSessionInputAdmissionReceipt';
 import { buildSessionMessagesPublicationWhere, resolveSessionTranscriptPublicationCeiling } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { readWorkflowRunTimelineReturns } from '@/app/workflows/readWorkflowRunTimelineReturns';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '@/app/usage/usageSourceClassifier';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -89,6 +90,10 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
         const decisions = new Map([...access.decisions, ...lead.decisions]);
         const allowed = (id: string) => decisions.get(id)?.status === 'allowed';
         const birthIds = [...birth.keys()].filter(allowed);
+        const after = input.after;
+        const isAfter = (id: string) => after === undefined || id > after;
+        // Outside participants can move an otherwise eligible birth member to a later page.
+        const possibleBirthPage = new Set(birthIds.filter(isAfter).sort().slice(0, input.limit));
         const incoming = [];
         const replies = new Map<string, Prisma.SessionMessageGetPayload<{ select: typeof replySelect }>>();
         for (const chunk of portableQueryChunks({ values: birthIds, bindingsPerValue: 2, fixedBindings: 1 })) {
@@ -110,9 +115,15 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
         }
         const arrivals = incoming.flatMap(message => {
             const follow = readStoredSessionInputAdmissionReceipt(message.inputAdmissionReceipt)?.followDeliveryV1;
-            if (!follow || isRunFollowOriginalV1(follow.original)
+            // That a person wrote to a helper isn't something the helper told: `personInputs` says it.
+            const kind = follow && 'event' in follow ? follow.event.kind : undefined;
+            if (!follow || kind === 'person_wrote' || isRunFollowOriginalV1(follow.original)
                 || deriveSessionFollowOriginalOccurrenceKeyV1(follow.original) !== message.acceptedFollowOriginalKey) return [];
-            return [{ message, original: follow.original }];
+            const notice = kind === 'helper_quiet' || kind === 'failed_or_stopped' ? kind : undefined;
+            const messageKind = kind === 'update_posted' ? 'report' as const
+                : 'requestEvents' in follow && follow.requestEvents.some(({ event }) => event.type === 'decision') ? 'ask' as const
+                    : undefined;
+            return [{ message, original: follow.original, notice, messageKind }];
         });
         const returns = [...replies.values()].flatMap(message => {
             const progress = SessionMessageReplyProgressV1Schema.safeParse(message.replyProgress);
@@ -124,11 +135,14 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
                 || !returnedInputLocalId || returnedInputLocalId !== deriveSessionMessageReplyReturnLocalIdV1({
                     sessionId: message.sessionId, localId: message.localId, acceptedTurnId,
                 })) return [];
-            return [{ original: message, destination, localId: returnedInputLocalId, resultId: outcome.result.messageId }];
+            return [{ original: message, destination, localId: returnedInputLocalId, resultId: outcome.result.messageId,
+                ...(outcome.kind === 'answer' ? { messageKind: 'answer' as const } : {}) }];
         });
+        const workflowReturns = await readWorkflowRunTimelineReturns(tx, input.accountId, [...possibleBirthPage]);
         const observedIds = [...new Set([
             ...arrivals.map(arrival => arrival.original.sourceSessionId),
             ...returns.flatMap(row => [row.original.sessionId, row.destination]),
+            ...workflowReturns.map(row => row.recipient_id),
         ])].filter(id => !birth.has(id));
         if (observedIds.length) {
             const observed = await readSessionTranscriptRowsInTx(tx, { ...input, sessionIds: observedIds });
@@ -137,19 +151,25 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
         }
 
         const turnAccess = { userId: input.accountId, authentication: input.authentication, rows: access.rows, decisions };
-        const exactTurns = arrivals.flatMap(({ original }) => 'sourceTurn' in original && allowed(original.sourceSessionId)
+        // An exchange within the birth neighborhood cannot add membership. An exchange
+        // with an outside participant can, even when its delivery falls on another page.
+        const pageOrMembershipArrivals = arrivals.filter(({ message, original }) =>
+            possibleBirthPage.has(message.sessionId) || !birth.has(original.sourceSessionId));
+        const exactTurns = pageOrMembershipArrivals.flatMap(({ original }) => 'sourceTurn' in original && allowed(original.sourceSessionId)
             ? [{ sessionId: original.sourceSessionId, turnId: original.sourceTurn.id }] : []);
         const sourceTurns = await readTimelineTurns(tx, {
             ...turnAccess, sessionIds: [...new Set(exactTurns.map(turn => turn.sessionId))], exactTurns,
         });
         const exchangesByRecipient = new Map<string, SessionWorkTimelinePageV1['exchanges']>();
         const observed = new Set<string>();
-        for (const { message, original } of arrivals.sort((left, right) =>
+        for (const { message, original, notice, messageKind } of pageOrMembershipArrivals.sort((left, right) =>
             left.message.createdAt.getTime() - right.message.createdAt.getTime() || left.message.seq - right.message.seq)) {
             const sourceId = original.sourceSessionId;
             const exchange: SessionWorkTimelinePageV1['exchanges'][number] = {
                 kind: 'delivered', senderSessionId: sourceId, recipient: messageLocator(message),
                 observedAt: message.createdAt.getTime(), returned: false,
+                ...(notice ? { notice } : {}),
+                ...(messageKind ? { messageKind } : {}),
             };
             const source = access.rows.get(sourceId);
             if (source && allowed(sourceId)) {
@@ -171,7 +191,9 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
         for (const row of returns) {
             byDestination.set(pairKey(row.destination, row.localId), row);
         }
-        for (const chunk of portableQueryChunks({ values: returns, bindingsPerValue: 4, fixedBindings: 0 })) {
+        const pageOrMembershipReturns = returns.filter(({ original, destination }) =>
+            possibleBirthPage.has(destination) || !birth.has(destination) || !birth.has(original.sessionId));
+        for (const chunk of portableQueryChunks({ values: pageOrMembershipReturns, bindingsPerValue: 4, fixedBindings: 0 })) {
             const exact = chunk.flatMap(row => allowed(row.destination) ? [{
                 sessionId: row.destination, localId: row.localId,
                 ...buildSessionMessagesPublicationWhere([access.rows.get(row.destination)!]),
@@ -201,12 +223,12 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
                 projectedReturns.push({ anchor: delivery.sessionId, event: {
                     kind: 'delivered', senderSessionId: sourceId, recipient: messageLocator(delivery),
                     observedAt: delivery.createdAt.getTime(), returned: true,
+                    ...(row.messageKind ? { messageKind: row.messageKind } : {}),
                 } });
             }
         }
 
-        const memberIds = [...new Set([...birthIds, ...observed])].sort()
-            .filter(id => input.after === undefined || id > input.after);
+        const memberIds = [...new Set([...birthIds, ...observed])].sort().filter(isAfter);
         const pageIds = memberIds.slice(0, input.limit);
         const turnsBySession = await readTimelineTurns(tx, { ...turnAccess, sessionIds: pageIds });
         const pageRowIds = new Set(pageIds);
@@ -261,6 +283,15 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
             }),
             exchanges: [...[...exchangesByRecipient].filter(([recipient]) => pageRowIds.has(recipient)).flatMap(([, exchanges]) => exchanges),
                 ...projectedReturns.filter(({ anchor }) => pageRowIds.has(anchor)).map(({ event }) => event)],
+            workflowReturns: workflowReturns.flatMap(row => {
+                if (!pageRowIds.has(row.starter_id) || !allowed(row.recipient_id)) return [];
+                const ceiling = resolveSessionTranscriptPublicationCeiling(access.rows.get(row.recipient_id)!);
+                if (ceiling !== null && row.seq > ceiling) return [];
+                return [{
+                    runId: row.run_id, starterSessionId: row.starter_id, startedAt: new Date(row.started_at).getTime(),
+                    recipientSessionId: row.recipient_id, observedAt: new Date(row.observed_at).getTime(),
+                }];
+            }),
             personInputs,
         };
         return { status: 200 as const, body };

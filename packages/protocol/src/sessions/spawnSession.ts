@@ -1,10 +1,11 @@
+import { MachinePoolCapacityWaitV1Schema, type MachinePoolCapacityWaitV1 } from '../machines/pools/capacityWaitV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { z as zMini } from '../zodRuntimePolicy.js';
 import { SessionAuthoringTerminalV1Schema } from './authoring/creationFieldsV1.js';
 import { OperationUpdateRequiredV1Schema } from '../compat/operationUpdateRequiredV1.js';
 import { SessionAccessErrorCodeV1Schema } from './access/sessionAccessErrorCodeV1.js';
-import { SessionTeamCredentialBindingMutationRejectionV1Schema, teamCredentialRefusalCodeV1 } from '../teams/credentials/sessionBindingRejectionV1.js';
+import { projectTeamCredentialBorrowerRefusalV1, SessionTeamCredentialBindingMutationRejectionV1Schema, teamCredentialRefusalCodeV1 } from '../teams/credentials/sessionBindingRejectionV1.js';
 
 import {
   CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS,
@@ -17,7 +18,9 @@ import {
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '../providers/errors.js';
 import { SpawnFailureV1Schema } from '../machines/processes/spawnFailureV1.js';
 export { SessionSpawnLaunchErrorV1Schema, SESSION_SPAWN_CHILD_STDERR_MAX_BYTES, type SessionSpawnLaunchErrorV1 } from './creation/sessionSpawnLaunchErrorV1.js';
+import { SessionManagerRefusalV1Schema } from './follow/sessionManagerV1.js';
 import { SessionSpawnLaunchErrorV1Schema, type SessionSpawnLaunchErrorV1 } from './creation/sessionSpawnLaunchErrorV1.js';
+import type { SessionRetainedCopyFactV1 } from './creation/sessionRetainedCopyV1.js';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from './creation/sessionCreationCorrespondenceV1.js';
 import { SessionCreationCurrentnessFailureV1Schema } from './creation/sessionSpawnLaunchErrorV1.js';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorCode } from './creation/spawnSessionErrorCode.js';
@@ -93,11 +96,14 @@ export const SPAWN_SESSION_ERROR_DETAIL_KINDS = {
    * Session sharing off). It carries the protocol-owned Session-access code only.
    */
   SESSION_CREATION_ACCESS_REFUSED: 'session_creation_access_refused',
+  SESSION_CREATION_MANAGER_REFUSED: 'session_creation_manager_refused',
   SESSION_CREATION_TEAM_CREDENTIAL_REFUSED: 'session_creation_team_credential_refused',
   SESSION_CREATION_INITIAL_TRIGGER_REFUSED: 'session_creation_initial_trigger_refused',
   SESSION_CREATION_CURRENTNESS_UNAVAILABLE: 'session_creation_currentness_unavailable',
   /** A strict no-effect initial-access refusal requiring a newer server or daemon. */
   SESSION_INITIAL_ACCESS_UPDATE_REQUIRED: 'update_required',
+  /** The chosen computer is full. Only an automatic Pool start is refused with it, before anything was created. */
+  WAITING_FOR_CAPACITY: 'waiting_for_capacity',
 } as const;
 
 export type SpawnSessionErrorDetailKind =
@@ -174,9 +180,19 @@ export type SessionCreationAccessRefusedSpawnErrorDetail = z.infer<
   typeof SessionCreationAccessRefusedSpawnErrorDetailSchema
 >;
 
+/** The Home answered the Session creation request with a definite refusal. */
+export const SESSION_CREATION_HOME_REFUSAL_PHASE = 'session.creation.home';
+
 /** Exact no-effect creation refusals carried to a daemon spawn waiter. */
 export const SessionCreationTerminalSpawnErrorDetailSchema = lazyZodSchema(() => z.union([
-  z.extend(SessionSpawnLaunchErrorV1Schema, { code: z.enum([SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, 'recipient_key_unavailable']) }),
+  z.strictObject({
+    kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGER_REFUSED),
+    refusal: SessionManagerRefusalV1Schema,
+  }),
+  z.extend(SessionSpawnLaunchErrorV1Schema, { code: z.enum([SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, 'recipient_key_unavailable', 'discussion_participant_launch_unavailable']) }),
+  SessionSpawnLaunchErrorV1Schema.check(z.refine(
+    detail => detail.failureCause?.actionCause?.phase === SESSION_CREATION_HOME_REFUSAL_PHASE,
+  )),
   z.strictObject({
     kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_CURRENTNESS_UNAVAILABLE),
     code: z.literal('currentness_unavailable'),
@@ -243,6 +259,7 @@ export type SpawnSessionErrorDetail =
   | ConnectedServiceResumeUnreachableSpawnErrorDetail
   | ConnectedServiceUxDiagnosticSpawnErrorDetail
   | ProviderSpawnErrorDetail
+  | MachinePoolCapacityWaitV1
   | SessionCreationTerminalSpawnErrorDetail;
 
 /** Projectable current wire detail; the spawn owner's privacy checks still apply. */
@@ -269,6 +286,7 @@ export const SpawnSessionErrorDetailSchema = lazyZodSchema(() => z.union([
     providerError: ProviderErrorV1Schema,
   }),
   SessionCreationTerminalSpawnErrorDetailSchema,
+  MachinePoolCapacityWaitV1Schema,
 ]).check(z.refine(isSpawnSessionErrorDetail)));
 
 function isNonEmptyString(value: unknown): value is string {
@@ -537,7 +555,8 @@ export function isSessionSpawnBrokerUnavailable(input: Readonly<{
 }
 
 export function isSpawnSessionErrorDetail(value: unknown): value is SpawnSessionErrorDetail {
-  return SessionSpawnLaunchErrorV1Schema.safeParse(value).success
+  return MachinePoolCapacityWaitV1Schema.safeParse(value).success
+    || SessionSpawnLaunchErrorV1Schema.safeParse(value).success
     || SessionLaunchRetiredV1Schema.safeParse(value).success
     || RequesterHomeUnavailableSpawnErrorDetailSchema.safeParse(value).success
     || SpawnFailureSpawnErrorDetailSchema.safeParse(value).success
@@ -559,7 +578,8 @@ export function normalizeSpawnSessionErrorDetail(value: unknown): SpawnSessionEr
     ?? normalizeConnectedServiceResumeUnreachableDetail(detail)
     ?? normalizeConnectedServiceUxDiagnosticDetail(detail)
     ?? normalizeProviderSpawnErrorDetail(detail)
-    ?? SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).data;
+    ?? SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).data
+    ?? MachinePoolCapacityWaitV1Schema.safeParse(detail).data;
 }
 
 /**
@@ -568,6 +588,10 @@ export function normalizeSpawnSessionErrorDetail(value: unknown): SpawnSessionEr
  */
 export function readSpawnSessionRefusalCode(detail: SpawnSessionErrorDetail | undefined): string | undefined {
   if (!detail) return undefined;
+  if (detail.kind === 'session_creation_team_credential_refused') {
+    return teamCredentialRefusalCodeV1(projectTeamCredentialBorrowerRefusalV1(detail.reason));
+  }
+  if (detail.kind === 'waiting_for_capacity') return detail.kind;
   if (detail.kind === 'provider_error') return detail.providerError.code;
   if (detail.kind === 'connected_service_resume_unreachable') return detail.continuityErrorCode;
   if (detail.kind === 'connected_service_ux_diagnostic') return detail.uxDiagnostic.code;
@@ -586,6 +610,7 @@ export type SpawnSessionResult =
       /** Remote predecessor accept-then-async recovery correlation. */
       spawnNonce?: string;
       sessionIdStatus?: 'pending' | 'available';
+      retainedCopy?: SessionRetainedCopyFactV1;
     }
   | { type: 'requestToApproveDirectoryCreation'; directory: string }
   | { type: 'error'; errorCode: SpawnSessionErrorCode; errorMessage: string; agentId?: string; errorDetail?: SpawnSessionErrorDetail };

@@ -8,7 +8,7 @@
  * Previews draw through the same frame renderer as the canvas, scaled, so the card and Details show the same design.
  * The card owns no data: every state arrives in its props, and every press is a callback.
  */
-import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type MouseEventHandler, type ReactNode } from 'react';
 
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -37,7 +37,7 @@ import {
   type DesignMixPart,
   type DesignMixPinned,
 } from './editor/designNavigation.js';
-import { designFrameViewports, designViewports } from './editor/designWorkProjection.js';
+import { designFrameViewports, designViewports, type DesignViewport } from './editor/designWorkProjection.js';
 import { resolveDesignFrameModeId } from '../render/resolveDesignRenderScene.js';
 import { say, sayCount, inSentence } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
@@ -62,7 +62,7 @@ export type DesignPanelVariant = Readonly<{
   status: 'queued' | 'building' | 'ready' | 'failed' | 'unopenable' | 'history-unavailable';
   /** The step waiting for the person's approval. */
   awaitingApproval?: 'start' | 'save';
-  /** Why a variant failed or couldn't be opened, as its owner said it. */
+  /** Why a variant paused, failed, or couldn't be opened, as its owner said it. */
   error?: string;
   /** A failed improve round that was drawn, but not reviewed. */
   reviewFailed?: true;
@@ -115,7 +115,7 @@ export type DesignPanelMix = DesignPanelPreview & Readonly<{
   onApply?: () => void;
   /** In somebody else's design: ask instead of saving. */
   onPropose?: () => void;
-  onImplement: () => void;
+  onImplement?: () => void;
 }>;
 
 export type DesignPanelSelecting = Readonly<{
@@ -142,7 +142,7 @@ export type DesignPanelCardProps = Readonly<{
   mixParts?: readonly DesignMixPart[];
   resolveAsset?: (assetId: string) => string | null;
   onOpenInDetails: (variantId: string) => void;
-  onImplement: (variantId: string) => void;
+  onImplement: (variantId: string) => void | Promise<void>;
   /** These designs become versions of a page that visitors try: they are built together, not one by one. */
   visitorTest?: boolean;
   /** How the designs get to visitors, and the Agent's sentence about it while its own choice stands. */
@@ -152,7 +152,7 @@ export type DesignPanelCardProps = Readonly<{
   pagePlaces?: number;
   onReach?: (reach: DesignPanelVisitorReach) => void;
   /** Builds every ready design; absent while one is still being drawn. */
-  onBuildThese?: () => void;
+  onBuildThese?: () => void | Promise<void>;
   onRefine?: (variantId: string) => void;
   /** Starts selecting, from a part when one was pressed; `selecting` is set while the preview is a picker over `mixParts`. */
   onSelectToMix?: (part?: DesignMixPart) => void;
@@ -183,7 +183,7 @@ export type DesignPanelCardProps = Readonly<{
   /** Refine found a newer revision than the one on screen. */
   stale?: Readonly<{ detail?: string; onRefineLatest: () => void; onCancel: () => void }>;
   /** The round's request did not fit. */
-  tooLarge?: Readonly<{ editBrief: boolean; onEdit: () => void }>;
+  tooLarge?: Readonly<{ editBrief: boolean; onEdit: () => void; mixed: boolean }>;
   /** What the last press did, once, under the card. */
   notice?: DesignPanelNotice;
   /** The app's appearance: previews open in the matching mode when the work has one. */
@@ -202,8 +202,7 @@ export type DesignImageResolver = ((assetId: string) => string | null) & Readonl
 
 /**
  * A packaged Work's images as `data:` URLs, which the hosted frame's CSP admits (`img-src data:`), each encoded once.
- * Every surface that draws a packaged Work (Studio, Home covers) resolves its images here, and the Levels histogram
- * samples from the same mounted media owner rather than running a second image decode pipeline.
+ * The Levels histogram samples from the same mounted media owner.
  */
 export function designImageResolver(
   assets: () => ReadonlyMap<string, Readonly<{ mime: string; bytes: Uint8Array }>> | undefined,
@@ -277,6 +276,8 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   height: number | '100%';
   /** Another viewport of the same linked frame, as selected in Export. */
   viewportId?: string;
+  /** A resolved viewport when the surrounding presentation also uses its dimensions. */
+  viewport?: Pick<DesignViewport, 'width' | 'height'>;
   marks?: readonly DesignPreviewMark[];
   /**
    * A comparison slider covers the box left of this fraction of its width: each mark's number slides right to stay on
@@ -304,7 +305,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   const [height, setHeight] = useState(0);
   const [content, setContent] = useState<Readonly<{ x: number; y: number; scale: number }> | null>(null);
   const [markBoxes, setMarkBoxes] = useState<readonly MarkBox[]>([]);
-  const viewport = designPreviewViewport(props.work, props.frameId, props.reflow && width > 0 && width < NARROW_PREVIEW, props.viewportId);
+  const viewport = props.viewport ?? designPreviewViewport(props.work, props.frameId, props.reflow && width > 0 && width < NARROW_PREVIEW, props.viewportId);
   useLayoutEffect(() => {
     const box = boxRef.current;
     if (!box) return;
@@ -576,8 +577,10 @@ function VariantState({
   onRetry,
   onOpenAgain,
   keepFrom,
+  children,
 }: {
   variant: DesignPanelVariant;
+  children?: ReactNode;
   onRetry?: DesignPanelCardProps['onRetry'];
   onOpenAgain?: DesignPanelCardProps['onOpenAgain'];
   /** A failed round: improving goes on from the round before it. */
@@ -588,6 +591,8 @@ function VariantState({
     return <div className="dpc-state"><span role="status">{say('plugins.design.ui.approveTheNewDesignPanel', 'Approve the new Design panel to start it.')}</span></div>;
   if (variant.status === 'building' && variant.awaitingApproval === 'save')
     return <div className="dpc-state"><span role="status">{say('plugins.design.ui.thisDesignIsDrawnApprove', 'This design is drawn. Approve saving it to see it here.')}</span></div>;
+  if (variant.status === 'building' && variant.error)
+    return <div className="dpc-state"><span role="status">{variant.error}</span></div>;
   if (variant.status === 'building')
     return (
       <div className="dpc-state building" aria-busy="true">
@@ -612,6 +617,7 @@ function VariantState({
           {saved ? say('plugins.design.ui.openAgain', 'Open {title} again', { title: variant.title }) : say('plugins.design.ui.tryAgain', 'Try {title} again', { title: variant.title })}
         </button>
       ) : null}
+      {children}
     </div>
   );
 }
@@ -748,18 +754,20 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
       ) : null}
     </div>
   ) : null;
-  if (props.tooLarge) {
-    const { editBrief, onEdit } = props.tooLarge;
-    const brief = say('plugins.design.text.brief', 'Brief');
+  const tooLarge = props.tooLarge;
+  const recovery = tooLarge ? (
+    <button type="button" className="dce-btn secondary" onClick={tooLarge.onEdit}>
+      <DesignIcon name={tooLarge.editBrief ? 'pen' : 'parts'} />
+      {tooLarge.editBrief ? say('plugins.design.ui.edit', 'Edit {name}', { name: say('plugins.design.text.brief', 'Brief') }) : say('plugins.design.ui.changeParts', 'Change parts')}
+    </button>
+  ) : null;
+  if (tooLarge && !tooLarge.mixed) {
     return (
       <DesignPanelCardStatus title={props.title} appearance={props.appearance} tone="failed" notice={notice}
-        heading={editBrief ? undefined : say('plugins.design.ui.thesePartsAreTooLarge', 'These parts are too large to explore from')}
-        text={editBrief ? focus?.error ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.')
+        heading={tooLarge.editBrief ? undefined : say('plugins.design.ui.thesePartsAreTooLarge', 'These parts are too large to explore from')}
+        text={tooLarge.editBrief ? focus?.error ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.')
           : say('plugins.design.ui.nothingWasDrawnUseFewer', 'Nothing was drawn. Use fewer parts, or Mix them exactly in the first card.')}>
-        <button type="button" className="dce-btn secondary" onClick={onEdit}>
-          <DesignIcon name={editBrief ? 'pen' : 'parts'} />
-          {editBrief ? say('plugins.design.ui.edit', 'Edit {name}', { name: brief }) : say('plugins.design.ui.changeParts', 'Change parts')}
-        </button>
+        {recovery}
       </DesignPanelCardStatus>
     );
   }
@@ -797,7 +805,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     const shape = drawnWork && drawnFrame ? designPreviewViewport(drawnWork, drawnFrame, true) : { width: 1280, height: 720 };
     const { rounds } = props;
     const tabName = (variant: DesignPanelVariant) =>
-      rounds ? variant.title : variant.status === 'queued' ? say('plugins.design.ui.next', 'Next') : variant.status === 'building' ? variant.awaitingApproval === 'save' ? say('plugins.design.ui.drawn', 'Drawn') : variant.awaitingApproval === 'start' ? say('plugins.design.ui.waitingForApproval', 'Waiting for approval') : say('plugins.design.ui.drawing', 'Drawing…') : variant.title;
+      rounds ? variant.title : variant.status === 'queued' ? say('plugins.design.ui.next', 'Next') : variant.status === 'building' ? variant.awaitingApproval === 'save' ? say('plugins.design.ui.drawn', 'Drawn') : variant.awaitingApproval === 'start' ? say('plugins.design.ui.waitingForApproval', 'Waiting for approval') : variant.error ? variant.title : say('plugins.design.ui.drawing', 'Drawing…') : variant.title;
     // "Variant 2" already carries its number; only a hypothesis name gets the `#N` beside it.
     const numbered = (variant: DesignPanelVariant) => !rounds && tabName(variant) !== say('plugins.design.ui.variant', 'Variant {index}', { index: variant.index });
     const pickTab = (variantId: string) => {
@@ -815,12 +823,18 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
       event.currentTarget.querySelectorAll<HTMLElement>('[role=tab]')[next]?.focus();
       pickTab(to.id);
     };
-    const button = (text: string, look: string, icon: DesignIconName | null, onPress: () => void, disabled = false) => (
+    const button = (text: string, look: string, icon: DesignIconName | null, onPress: MouseEventHandler<HTMLButtonElement> | undefined, disabled = false) => (
       <button type="button" className={`dce-btn ${look}`} disabled={disabled} onClick={onPress}>
         {icon ? <DesignIcon name={icon} /> : null}
         <span className="lb">{text}</span>
       </button>
     );
+    // Off until the build was sent, or its approval was answered.
+    const buildOnce = (build: () => void | Promise<void> | undefined): MouseEventHandler<HTMLButtonElement> => async ({ currentTarget }) => {
+      currentTarget.disabled = true;
+      try { await build(); }
+      finally { currentTarget.disabled = false; }
+    };
 
     let row: ReactNode = null;
     if (mix) {
@@ -935,7 +949,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           <span className="sp" />
           {mix.onPropose ? button(say('plugins.design.text.propose', 'Propose'), 'ghost', null, mix.onPropose, mix.busy) : null}
           {mix.onApply ? button(say('plugins.design.ui.applyTo', 'Apply to {destination}', { destination: mix.destination }), visitorTest ? 'primary' : 'secondary', null, mix.onApply, mix.busy) : null}
-          {visitorTest && mix.outcome !== 'proposed' ? null : button(mix.outcome === 'proposed' ? say('plugins.design.ui.review', 'Review') : say('plugins.design.built.buildThis', 'Build this'), 'primary', mix.outcome === 'proposed' ? null : 'implement', mix.onImplement, mix.busy)}
+          {visitorTest && mix.outcome !== 'proposed' ? null : button(mix.outcome === 'proposed' ? say('plugins.design.ui.review', 'Review') : say('plugins.design.built.buildThis', 'Build this'), 'primary', mix.outcome === 'proposed' ? null : 'implement', mix.onImplement, mix.busy || !mix.onImplement)}
         </div>
       );
     } else if (selecting) {
@@ -1002,8 +1016,8 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           ]} />
           {rounds && ready ? <span className="dpc-sends dpc-wide">{say('plugins.design.ui.sends', 'Sends {title}', { title: inSentence(focus.title) })}</span> : null}
           {visitorTest
-            ? button(props.variants.length > 1 && !rounds ? say('plugins.design.ui.buildThese', 'Build these') : say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', () => props.onBuildThese?.(), !props.onBuildThese)
-            : button(say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', () => props.onImplement(focus.id), !ready)}
+            ? button(props.variants.length > 1 && !rounds ? say('plugins.design.ui.buildThese', 'Build these') : say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', buildOnce(() => props.onBuildThese?.()), !props.onBuildThese)
+            : <Fragment key={focus.id}>{button(say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', buildOnce(() => props.onImplement(focus.id)), !ready)}</Fragment>}
         </div>
       );
     }
@@ -1106,7 +1120,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                     className={`${on ? 'on' : ''}${variant.status === 'queued' ? ' next' : ''}`}
                     onClick={() => pickTab(variant.id)}
                   >
-                    {variant.status === 'building' && !variant.awaitingApproval ? (
+                    {variant.status === 'building' && !variant.awaitingApproval && !variant.error ? (
                       <i className="dce-spin" />
                     ) : variant.status === 'failed' || variant.status === 'unopenable' ? (
                       <DesignIcon name="alert" size={14} className="bad" />
@@ -1233,7 +1247,9 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
             ) : historyNotice ? (
               <div className="dpc-state" role="status"><span>{historyNotice}</span></div>
             ) : (
-              <VariantState variant={focus} onRetry={props.onRetry} onOpenAgain={props.onOpenAgain} keepFrom={keepFrom} />
+              <VariantState variant={focus} onRetry={props.onRetry} onOpenAgain={props.onOpenAgain} keepFrom={keepFrom}>
+                {recovery}
+              </VariantState>
             )}
           </div>
           <footer className="dpc-foot">
@@ -1345,6 +1361,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           );
         })}
       </div>
+      {recovery}
     </section>
   );
 }

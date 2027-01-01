@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { createUsageAccountingSessionEvidence } from '@happier-dev/protocol/usage/usageAccountingMembership';
 import type { UsageAccountingCoverageReason, UsageAccountingMetadata, UsageAnalyticsContribution, UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { usageContextOrder, type UsageContextOrder } from '@happier-dev/protocol/usage/usageJoinedContributions';
@@ -5,7 +6,7 @@ import type { Tx } from '@/storage/inTx';
 import { completeNativeUsageCoverageKeysSql, readPartialNativeUsageSources } from '../nativeUsageSourceCoverage';
 import { assertUsageReaderOpen } from '../query/projectUsageAnalyticsDemands';
 import { createUsageCoverageEvidence } from '../query/projectUsageCoverageEvidence';
-import type { CountedSelection } from './readCountedUsage';
+import { countedUsageReadPageRows, type CountedSelection } from './readCountedUsage';
 
 export async function readCountedUsageCoverage(tx: Tx, accountId: string, query: UsageAnalyticsQueryRequest,
     selection: CountedSelection, complete: boolean, isReaderClosed?: () => boolean) {
@@ -112,23 +113,41 @@ export type CountedUsageContextWitness = Pick<UsageAnalyticsContribution, typeof
 /** Context supplies decorations independently of tokens, cost and event accounting. */
 export async function readCountedUsageContext(tx: Tx, selection: CountedSelection,
     isReaderClosed?: () => boolean): Promise<CountedUsageContextWitness[]> {
-    const { sql, field, col, counted, contributions, mysql, epoch, exactText } = selection;
+    const { sql, field, col, counted, contributions, mysql, epoch, timestamp } = selection;
     const contextPresent = sql.sql`${field('contributionId')} IS NOT NULL
         AND ${field('contextCreatedAt')} IS NOT NULL AND ${field('contextOrderId')} IS NOT NULL
         AND (${field('contextUsedTokens')} IS NOT NULL OR ${field('contextWindowTokens')} IS NOT NULL)`;
-    const witnesses = await tx.$queryRaw<(Pick<CountedUsageContextWitness, typeof contextDimensions[number]> & {
+    type ContextRow = Pick<CountedUsageContextWitness, typeof contextDimensions[number]> & {
         observedMs: number | bigint; lastMs: number | bigint; createdMs: number | bigint; contextId: string;
-        usedTokens: number | null; windowTokens: number | null;
-    })[]>(sql.sql`
-        SELECT ${sql.join(contextDimensions.map(name => sql.sql`${field(name)} AS ${col(name)}`))},
-            ${epoch(field('observedAt'))} AS ${col('observedMs')}, ${epoch(field('lastAt'))} AS ${col('lastMs')},
-            ${epoch(field('contextCreatedAt'))} AS ${col('createdMs')}, ${field('contextOrderId')} AS ${col('contextId')},
-            ${field('contextUsedTokens')} AS ${col('usedTokens')}, ${field('contextWindowTokens')} AS ${col('windowTokens')}
-        FROM ${counted} WHERE ${contributions} AND ${mysql ? sql.sql`(${contextPresent}) = 1` : contextPresent}
-        ORDER BY ${field('lastAt')} DESC, ${field('contextCreatedAt')} DESC, ${exactText(field('contextOrderId'))} DESC`);
-    assertUsageReaderOpen(isReaderClosed);
-    return witnesses.map(({ observedMs, lastMs, createdMs, contextId, usedTokens, windowTokens, ...dimensions }) => ({
-        ...dimensions, observedAtMs: Number(observedMs), context: { usedTokens, windowTokens },
-        [usageContextOrder]: { atMs: Number(lastMs), createdAtMs: Number(createdMs), id: contextId },
-    }));
+        usedTokens: number | null; windowTokens: number | null; id: number;
+    };
+    const observedAt = field('observedAt');
+    const factId = field('id');
+    const result: CountedUsageContextWitness[] = [];
+    let cursor: Pick<ContextRow, 'observedMs' | 'id'> | undefined;
+    while (true) {
+        assertUsageReaderOpen(isReaderClosed);
+        const firstAt = cursor && timestamp(Number(cursor.observedMs));
+        const after = cursor === undefined ? sql.empty : sql.sql`AND ${observedAt} >= ${firstAt}
+            AND (${observedAt}, ${factId}) > (${firstAt}, ${cursor.id})`;
+        const witnesses = await tx.$queryRaw<ContextRow[]>(sql.sql`
+            SELECT ${sql.join(contextDimensions.map(name => sql.sql`${field(name)} AS ${col(name)}`))},
+                ${epoch(observedAt)} AS ${col('observedMs')}, ${epoch(field('lastAt'))} AS ${col('lastMs')},
+                ${epoch(field('contextCreatedAt'))} AS ${col('createdMs')}, ${field('contextOrderId')} AS ${col('contextId')},
+                ${field('contextUsedTokens')} AS ${col('usedTokens')}, ${field('contextWindowTokens')} AS ${col('windowTokens')},
+                ${factId} AS ${col('id')}
+            FROM ${counted} WHERE ${contributions} AND ${mysql ? sql.sql`(${contextPresent}) = 1` : contextPresent} ${after}
+            ORDER BY ${observedAt}, ${factId} LIMIT ${countedUsageReadPageRows}`);
+        assertUsageReaderOpen(isReaderClosed);
+        for (const { observedMs, lastMs, createdMs, contextId, usedTokens, windowTokens, id, ...dimensions } of witnesses) {
+            cursor = { observedMs, id };
+            result.push({
+                ...dimensions, observedAtMs: Number(observedMs), context: { usedTokens, windowTokens },
+                [usageContextOrder]: { atMs: Number(lastMs), createdAtMs: Number(createdMs), id: contextId },
+            });
+        }
+        if (witnesses.length < countedUsageReadPageRows) return result;
+        // SQLite materializes a statement synchronously. Let HTTP close reach the reader before another page.
+        await setImmediate();
+    }
 }

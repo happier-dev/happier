@@ -1051,14 +1051,14 @@ into that Agent's `cli.<agentId>` resume probe. An Agent cannot declare an
 arbitrary callback, prompt hook, checklist id, or host capability list through
 either field.
 
-Runtime Activity is declared the same way, through the Agent's own Session
-capability rather than the `catalog` block: `capabilities.sessions.runtimeActivitySnapshots`
-projects to the catalog entry's `runtimeActivityApplicability`, and the host binds a
-Session's agent-runtime Activity slot only when that resolves to `supported`. Declare
-it only for an Agent whose runtime actually emits `runtime-activity-snapshot` runtime
-events — an Agent that claims the slot and never emits one leaves `runtime.activity`
-pinned at `unknown` for the whole Session instead of settling at `idle`. Claude is
-currently the only bundled Agent that emits them.
+An Agent declares Session Runtime Activity through
+`capabilities.sessions.runtimeActivitySnapshots`. This projects to
+`runtimeActivityApplicability: 'supported'` and starts the Agent's Activity slot
+at `unknown` until the runtime reports a snapshot. Use the declaration when every
+supported runtime mode can report its initial snapshot. Without an Agent-wide
+declaration, the slot starts at `idle` and accepts `runtime-activity-snapshot`
+events from the bound runtime. Both paths use the same slot and publish observed
+changes to `runtime.activity`.
 
 Session token accounting has its own positive declaration,
 `capabilities.sessions.usageReporting: true`. The bundled definition projects
@@ -1594,7 +1594,11 @@ policy. Plan permission allows the existing mode and goal controls for the
 calling Agent's own Session under each Action's usual policy. Read-only and Plan
 both let a Session post its own update (`session.update.post`), because that changes
 no file and sets nobody else to work. A Run stays refused: its post would appear in
-its lead's Session as the lead's own.
+its lead's Session as the lead's own. Both also let the Agent of a Workflow step publish
+that step's draft (`workflow.run.invocations.publish_draft`). The host reads the step's
+record and allows the call only when the record names the calling Session or background
+Run as the one that received the step's input. Other steps, other Runs, a helper Run of
+the Session and completing the review stay refused.
 
 In 0.3 development source, OpenCode's server runtime requires the Happier MCP
 bridge only when the Session or Run open request supplies it. Detached Runs may
@@ -2560,7 +2564,8 @@ Machine RPC continuation. Opening a presenter or recovering its connection
 reads the cursor once, then the daemon sends each changed step, progress
 sample or log line. Closing the last presenter releases that observation while
 the daemon continues the install. The finite status Action still reads the
-same journal.
+same journal. Jobs expose explicit progress and safe failure details, not the raw
+output and diagnostics written to the installer's private Machine log.
 Member executable discovery runs as the same native user with the canonical
 `sourcePolicy: 'member'`, retaining explicitly shared managed tools as a read-only
 fallback. Its own vendor or managed installation takes priority. Retained launch
@@ -2910,8 +2915,13 @@ probe owner. A startup manifest-only entry is not executable auth authority,
 and inventory does not retain an auth hook across runtime generations.
 
 Shared-Machine sign-in status uses the existing Machine RPC admission policy:
-Use may read `daemon.agents.signIn.status`, while sign-in preparation retains its
-existing custodian-only policy. The public `machines.agents.signIn.status` and
+Use may read `daemon.agents.signIn.status` and prepare a native login. The
+signed Actions to start, restart, or cancel sign-in require Manage. Connected
+Account authentication requires the Machine custodian. A native login can
+reference a Connected Account authentication mode. Terminal placement applies
+that mode's own-Machine requirement before either starting or reusing the PTY.
+Claude's native subscription login uses its personal subscription mode. The
+public `machines.agents.signIn.status` and
 `machines.agents.list` Actions bind to that status RPC and capability detection,
 respectively, so Action target admission consumes the same Machine policy.
 Status and inventory read phases spend that admitted Action's signed root.
@@ -3339,11 +3349,17 @@ fork and live updates. It resolves the merged native-mode override before the
 permission mapping: explicit mode wins, clearing selects the current mapped
 permission intent, and a null mapping returns to the mode the Agent reported on
 opening (an Agent that reported none keeps its current mode).
-Mapped live permission changes use ACP `session/set_mode`; launch-only permission
-arguments still require restart. Host-mediated tool permission enforcement stays
-separate. The bundled UI generator derives the same mapping from the admitted
-Agent runtime declaration, and the existing permission description consumes that
-fact with the canonical current/requested/pending session-mode projection.
+Mapped live permission changes use ACP `session/set_mode`. A saved custom ACP
+Agent with no permission mapping and a launch independent of Permissions applies
+changes in the current vendor conversation. Read only or Plan reopens the Agent
+if it received an Always allow response, or if the runner took over a process
+whose earlier responses are unknown. This also applies to an individual message.
+If the Agent has no resume capability, the message waits with a reason and the
+current conversation remains available in Default. Reopening a stopped Agent
+requires its declared resume capability. Native permissions applied at launch
+still require a restart. The bundled UI generator derives the same mapping from
+the admitted Agent runtime declaration, and the existing permission description
+consumes that fact with the canonical current/requested/pending session-mode projection.
 
 Two further declarations stay data-only for the same reason as the rest: a Session opened by the
 out-of-process Session runner rebuilds its runtime from the attested manifest and never loads plugin

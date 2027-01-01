@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../../account/encryptionMode.js';
@@ -420,9 +421,9 @@ export type PatchSessionDataKeyEnvelopeRequestV1 = PatchSessionDataKeyEnvelopesV
   | Readonly<{ delivery: z.infer<typeof SessionEmbedEnvelopeDeliveryV1Schema>; encryptedDataKey: string }>;
 
 /** The whole bounded request commits or rejects; there is no per-entry receipt. */
-export const PatchSessionDataKeyEnvelopesResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const PatchSessionDataKeyEnvelopesResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   appliedCount: z.number().check(z.int(), z.nonnegative()),
-}));
+})));
 export type PatchSessionDataKeyEnvelopesResultV1 = Readonly<
   z.infer<typeof PatchSessionDataKeyEnvelopesResultV1Schema>
 >;

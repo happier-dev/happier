@@ -36,9 +36,11 @@ import { readSessionAcceptedWorkspace } from '@/sync/domains/session/sessionAcce
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { subscribeMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjection';
+import { readSessionRecordingVisibility, subscribeSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { storage } from '@/sync/domains/state/storageStore';
 import { sync } from '@/sync/sync';
 import { serverFetch } from '@/sync/http/client';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
@@ -69,6 +71,7 @@ import { readSessionLatestExternalShareableActivity } from '@/sync/api/session/s
 import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readRunningExecutionRunRosterSnapshot, subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 
+import { readPluginSessionQuestionTaskAddresses } from './pluginSessionOpenQuestions';
 import {
     createPluginSurfaceHostApiError,
     type PluginSurfaceHostApiHandlers,
@@ -107,8 +110,8 @@ type ProjectedSession = Readonly<{
     requests: ReadonlyMap<string, ProjectedPendingPermission>;
 }>;
 
-function projectSession(session: Session, accountScope: ServerAccountScope | null, includeActivity = true,
-    terminalSocketRunIds?: ReadonlySet<string>, pendingMessages?: readonly PendingMessage[]): ProjectedSession {
+function projectSession(storageState: ReturnType<typeof storage.getState>, session: Session, accountScope: ServerAccountScope | null, includeActivity = true,
+    terminalSocketRunIds?: ReadonlySet<string>, pendingMessages?: readonly PendingMessage[], includeArchivedStop?: true): ProjectedSession {
     const status = getSessionStatus(session, Date.now(), { vibingIndex: 0 });
     const { awareness } = status;
     const agentId = readSessionPresentationAgentId(session);
@@ -117,7 +120,7 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
     const capabilityAgentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
     const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(ownerMetadata ?? session.metadata, agentId,
         readExternalSessionLink(ownerMetadata ?? session.metadata));
-    const acceptedWorkspace = readSessionAcceptedWorkspace(session, accountScope, storage.getState());
+    const acceptedWorkspace = readSessionAcceptedWorkspace(session, accountScope, storageState);
     const cached = readCachedDaemonMergedProjectionCacheEntry({
         sections: ['agentsById'],
         machineId: awareness.workspace?.machineId,
@@ -136,10 +139,16 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
     const statusFacts = sessionWorkStatusFactsFromStatus(session, status);
     const { state: workState, bucket, tone, attentionType, word, glyph } = resolveWorkStatusTone({ kind: 'session', facts: statusFacts });
     const workStatus: PluginUiSessionStateV1['workStatus'] = { state: workState, bucket, tone, attentionType, word, ...(glyph ? { glyph } : {}) };
+    const archivedStop = includeArchivedStop && workState === 'archived'
+        ? resolveWorkStatusTone({ kind: 'session', facts: statusFacts, describeArchivedStop: true })
+        : undefined;
     const hostLostAt = session.lastRuntimeIssue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? session.lastRuntimeIssue.occurredAt : undefined;
-    const machineReachability = readPendingRequestMachineReachability(storage.getState(), session, accountScope?.serverId, accountScope);
+    const machineReachability = readPendingRequestMachineReachability(storageState, session, accountScope?.serverId, accountScope);
     const asking = withRequestsHeldByAwayMachine(session, machineReachability === 'unreachable');
     const questionPending = derivePendingRequestFlagsFromSession(asking).hasPendingUserActionRequests;
+    const questionTaskAddresses = questionPending && accountScope
+        ? readPluginSessionQuestionTaskAddresses(storageState, asking, accountScope, readSessionRecordingVisibility())
+        : undefined;
     const finishedRuns = accountScope
         ? readRunningExecutionRunRosterSnapshot({ serverId: accountScope.serverId, sessionId: session.id }).finishedRuns
         : undefined;
@@ -197,12 +206,14 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
         ...(hostLostAt === undefined && !questionPending && !terminalRunIds?.size ? {} : { taskClaimFacts: {
             ...(hostLostAt === undefined ? {} : { hostLostAt }),
             ...(questionPending ? { questionPending: true } : {}),
+            ...(questionTaskAddresses ? { questionTaskAddresses } : {}),
             ...(terminalRunIds?.size ? { terminalRunIds: [...terminalRunIds] } : {}),
         } }),
         ...(explicitStop && !('status' in explicitStop) ? { hasExplicitStopHold: true } : {}),
         ...(statusFacts.settled ? { settled: true } : {}),
         operational: awareness.operational.primary,
         workStatus,
+        ...(archivedStop?.state === 'stopped' ? { archivedStopWord: archivedStop.word } : {}),
         ...(awareness.workspace ? { workspace: awareness.workspace } : {}),
         pendingPermissions,
         hasUnreadMessages: deriveSessionListRenderableHasUnreadMessagesFromSession(session),
@@ -243,6 +254,7 @@ export type PluginSurfaceSessionHandlers = Readonly<{
     /** The same exact-Account read without requiring a mounted transport envelope. */
     readSession: (sessionId: string, options?: PluginSurfaceHostApiRequestOptions & Readonly<{
         includeActivity?: boolean;
+        includeArchivedStop?: true;
         includeWaitingAnswer?: true;
     }>) => Promise<PluginUiJsonValueV1>;
     handlers: Required<Pick<
@@ -263,11 +275,12 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
     // Retain only validated terminal events received by this Account mount's
     // watches. Rebinding a window should not forget evidence it already read.
     const terminalRunsBySession = new Map<string, Set<string>>();
-    const readProjectedSession = (sessionId: string, includeActivity = true, includeWaitingAnswer?: true): ProjectedSession | null => {
+    const readProjectedSession = (sessionId: string, includeActivity = true, includeWaitingAnswer?: true,
+        includeArchivedStop?: true): ProjectedSession | null => {
         const state = storage.getState();
         const session = readScopedSession(sessionId, input.accountScope, state);
         const pendingMessages = includeWaitingAnswer ? state.sessionPending[normalizeSessionId(sessionId)]?.messages : undefined;
-        return session ? projectSession(session, input.accountScope, includeActivity, terminalRunsBySession.get(sessionId), pendingMessages) : null;
+        return session ? projectSession(state, session, input.accountScope, includeActivity, terminalRunsBySession.get(sessionId), pendingMessages, includeArchivedStop) : null;
     };
     let disposed = false;
     const lifetime = new AbortController();
@@ -351,7 +364,8 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             if (retired) return retired;
         }
         const includeActivity = parsed.data.includeActivity !== false;
-        const projected = readProjectedSession(parsed.data.sessionId, includeActivity, parsed.data.includeWaitingAnswer);
+        const { includeArchivedStop, includeWaitingAnswer } = parsed.data;
+        const projected = readProjectedSession(parsed.data.sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
         if (!projected) return createPluginSurfaceHostApiError('unavailable', ['session_projection_unavailable'], undefined, { retryable: true });
         const modelSelection = parsed.data.includeModelSelection
             ? readSessionChosenModel(readScopedSession(parsed.data.sessionId, input.accountScope), projected.state.agentTarget) : null;
@@ -368,7 +382,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             const retired = refusal(options);
             if (retired) return retired;
             // Reproject after the read so concurrent Work/read-state changes are current too.
-            const current = readProjectedSession(parsed.data.sessionId, includeActivity, parsed.data.includeWaitingAnswer);
+            const current = readProjectedSession(parsed.data.sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
             return current ? projectNativeJsonValueForTransport(PluginUiSessionStateV1Schema.parse({ ...current.state, ...chosen,
                 latestActivity: current.state.latestActivity?.kind === 'hidden' ? { kind: 'hidden' } : latestActivity,
             })) : createPluginSurfaceHostApiError('unavailable', ['session_projection_unavailable'], undefined, { retryable: true });
@@ -386,25 +400,56 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         const parsed = PluginUiWatchSessionRequestV1Schema.safeParse(
             record ? { sessionId: record.sessionId,
                 ...(record.includeActivity !== undefined ? { includeActivity: record.includeActivity } : {}),
+                ...(record.includeArchivedStop !== undefined ? { includeArchivedStop: record.includeArchivedStop } : {}),
                 ...(record.includeWaitingAnswer !== undefined ? { includeWaitingAnswer: record.includeWaitingAnswer } : {}),
             } : undefined,
         );
         if (!subscriptionId || !parsed.success) {
             return createPluginSurfaceHostApiError('invalid_payload', ['session_watch_payload_invalid']);
         }
-        const { sessionId, includeWaitingAnswer } = parsed.data;
+        const { sessionId, includeArchivedStop, includeWaitingAnswer } = parsed.data;
         const pendingSessionId = normalizeSessionId(sessionId);
         const includeActivity = parsed.data.includeActivity !== false;
-        await hydrateSession(sessionId, options);
+        // Capture a return during the opening read so its failure can use that wake.
+        let homeReturned = false;
+        const rememberHomeReturn = () => { homeReturned = true; };
+        let onHomeReturn = rememberHomeReturn;
+        let unsubscribeHome = input.accountScope && !readScopedSession(sessionId, input.accountScope)
+            ? subscribeHomeAccountChange(event => {
+                if (event.source === 'connected') onHomeReturn();
+            }, { serverIds: [input.accountScope.serverId], reconnect: { readNotCurrent: () => true } })
+            : undefined;
+        const stopWatchingHome = () => {
+            unsubscribeHome?.();
+            unsubscribeHome = undefined;
+        };
+        let observable: boolean | undefined;
+        try {
+            observable = await hydrateSession(sessionId, options);
+        } catch (error) {
+            if (!isPluginError(error) || !error.retryable) {
+                stopWatchingHome();
+                throw error;
+            }
+        }
         const retiredAfterHydration = refusal(options);
+        const reusedSubscription = watches.has(subscriptionId);
+        if (observable !== undefined || retiredAfterHydration || reusedSubscription) stopWatchingHome();
         if (retiredAfterHydration) return retiredAfterHydration;
-        if (watches.has(subscriptionId)) {
+        if (reusedSubscription) {
             return createPluginSurfaceHostApiError('invalid_payload', ['session_watch_subscription_reused']);
         }
-        const initial = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer);
-        if (!initial) return createPluginSurfaceHostApiError('unavailable', ['session_unavailable']);
-
-        let lastDigest = digestSessionState(initial.state);
+        if (observable === false) return createPluginSurfaceHostApiError('unavailable', ['session_unavailable']);
+        const initial = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
+        if (initial) stopWatchingHome();
+        const endWatch = (diagnostics = ['session_unavailable']) => {
+            terminalRunsBySession.delete(sessionId);
+            releaseWatch(subscriptionId);
+            input.deliver({ version: 1, subscriptionId, kind: 'error', code: 'unavailable', diagnostics });
+        };
+        let lastDigest = initial ? digestSessionState(initial.state) : undefined;
+        let questionPending = initial?.state.taskClaimFacts?.questionPending === true;
+        let unsubscribeRecording: (() => void) | undefined;
         let catalogMachineId: string | undefined;
         let unsubscribeCatalog = () => {};
         const bindCatalog = (state: PluginUiSessionStateV1) => {
@@ -416,24 +461,38 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                 machineId, serverId: input.accountScope?.serverId ?? null,
             }, () => {
                 if (!input.isCurrent()) return;
-                const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer);
+                const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
                 if (current) input.deliver({
                     version: 1, subscriptionId, kind: 'invalidated', digest: digestSessionState(current.state),
                 });
             }) : () => {};
         };
-        bindCatalog(initial.state);
+        if (initial) bindCatalog(initial.state);
         const readInputs = (state: ReturnType<typeof storage.getState>) => ({
             session: readScopedSession(sessionId, input.accountScope, state),
-            messages: includeActivity ? state.sessionMessages?.[sessionId] : undefined,
-            pendingMessages: includeWaitingAnswer ? state.sessionPending[pendingSessionId]?.messages : undefined,
+            messages: state.sessionMessages?.[pendingSessionId],
+            pendingMessages: state.sessionPending[pendingSessionId]?.messages,
             displayRow: input.accountScope
                 ? readSessionListRowForServerId(state.sessionListRowsByServerId, input.accountScope.serverId, sessionId)
                 : undefined,
             locale: state.settings.preferredLanguage,
             workspaceRefs: readProjectAccountWorkspaceRefs(state),
         });
+        const syncRecordingSubscription = () => {
+            if (questionPending && input.accountScope) {
+                unsubscribeRecording ??= subscribeSessionRecordingVisibility(() => {
+                    if (!input.isCurrent()) return;
+                    const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
+                    if (current) publishProjected(current.state);
+                });
+            } else {
+                unsubscribeRecording?.();
+                unsubscribeRecording = undefined;
+            }
+        };
         const publishProjected = (projected: PluginUiSessionStateV1, transcriptChanged = false) => {
+            questionPending = projected.taskClaimFacts?.questionPending === true;
+            syncRecordingSubscription();
             const digest = digestSessionState(projected);
             if (digest === lastDigest && !transcriptChanged) return;
             lastDigest = digest;
@@ -447,7 +506,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                     known.add(runId);
                     terminalRunsBySession.set(sessionId, known);
                 }
-                const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer);
+                const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
                 if (current) publishProjected(current.state);
             }) : () => {};
         let lastInputs = readInputs(storage.getState());
@@ -464,30 +523,60 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                 && nextInputs.displayRow === lastInputs.displayRow
                 && nextInputs.workspaceRefs === lastInputs.workspaceRefs
                 && nextInputs.locale === lastInputs.locale) return;
+            const previousInputs = lastInputs;
             lastInputs = nextInputs;
             if (!input.isCurrent()) return;
             if (!nextInputs.session) {
-                terminalRunsBySession.delete(sessionId);
-                releaseWatch(subscriptionId);
-                input.deliver({
-                    version: 1,
-                    subscriptionId,
-                    kind: 'error',
-                    code: 'unavailable',
-                    diagnostics: ['session_unavailable'],
-                });
+                if (!previousInputs.session) return;
+                endWatch();
                 return;
             }
-            const projected = projectSession(nextInputs.session, input.accountScope, includeActivity,
-                terminalRunsBySession.get(sessionId), nextInputs.pendingMessages).state;
+            if (!previousInputs.session) stopWatchingHome();
+            if (nextInputs.session === previousInputs.session && !transcriptChanged && !includeWaitingAnswer && !questionPending
+                && nextInputs.displayRow === previousInputs.displayRow && nextInputs.workspaceRefs === previousInputs.workspaceRefs
+                && nextInputs.locale === previousInputs.locale) return;
+            const projected = projectSession(state, nextInputs.session, input.accountScope, includeActivity,
+                terminalRunsBySession.get(sessionId), includeWaitingAnswer ? nextInputs.pendingMessages : undefined, includeArchivedStop).state;
             bindCatalog(projected);
             publishProjected(projected, transcriptChanged);
-        }, { sessions: [sessionId], ...(includeActivity ? { sessionMessages: [sessionId] } : {}), sessionListRowsByServerId: input.accountScope ? resolveSessionListHomeSubscriptionKeys(input.accountScope.serverId) : [],
-            ...(includeWaitingAnswer ? { sessionPending: [pendingSessionId] } : {}),
+        }, { sessions: [sessionId], sessionMessages: [pendingSessionId], sessionListRowsByServerId: input.accountScope ? resolveSessionListHomeSubscriptionKeys(input.accountScope.serverId) : [],
+            sessionPending: [pendingSessionId],
             settings: ['preferredLanguage'], projectAccountRows: true, profileScope: true });
+        syncRecordingSubscription();
         watches.set(subscriptionId, { release: () => {
-            unsubscribe(); unsubscribeCatalog(); unsubscribeRuns();
+            stopWatchingHome();
+            unsubscribe(); unsubscribeCatalog(); unsubscribeRuns(); unsubscribeRecording?.();
         } });
+        if (unsubscribeHome) {
+            const canRecover = () => unsubscribeHome !== undefined && !refusal();
+            const recover = async () => {
+                // A return during a read earns one follow-up if it fails.
+                onHomeReturn = rememberHomeReturn;
+                try {
+                    while (homeReturned && canRecover()) {
+                        homeReturned = false;
+                        let available: boolean;
+                        try {
+                            available = await hydrateSession(sessionId);
+                        } catch (error) {
+                            if (isPluginError(error) && error.retryable) continue;
+                            if (canRecover()) endWatch([isPluginError(error) ? error.code : 'session_hydration_failed']);
+                            return;
+                        }
+                        if (!available && canRecover()) endWatch();
+                        return;
+                    }
+                } finally {
+                    onHomeReturn = recoverOnReturn;
+                }
+            };
+            const recoverOnReturn = () => {
+                rememberHomeReturn();
+                void recover();
+            };
+            onHomeReturn = recoverOnReturn;
+            if (homeReturned) void recover();
+        }
         return null;
     };
 
@@ -547,6 +636,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
     return Object.freeze({
         readSession: (sessionId, options) => readSession({ payload: { sessionId,
             ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
+            ...(options?.includeArchivedStop ? { includeArchivedStop: options.includeArchivedStop } : {}),
             ...(options?.includeWaitingAnswer ? { includeWaitingAnswer: options.includeWaitingAnswer } : {}),
         } }, options),
         handlers: Object.freeze({ readSession, watchSession, respondToSessionPermission, disposeHostResource }),

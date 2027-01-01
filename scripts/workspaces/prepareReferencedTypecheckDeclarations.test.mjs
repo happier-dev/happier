@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
@@ -34,7 +34,8 @@ test('a type check reads declarations made from the sources, without building a 
   write('packages/other/src/index.ts', 'export const other = 1;\n');
 
   const made = (name, file) => join(packageDeclarationsDirectory(fixture.path('packages', name)), 'packages', name, 'src', file);
-  const prepare = () => prepareWorkspaceTypecheckDeclarations(fixture.root, new Set(['@fixture/middle']), { env: buildRunEnv(), signal: t.signal });
+  const prepare = (name = 'middle') => prepareWorkspaceTypecheckDeclarations(fixture.root, new Set([`@fixture/${name}`]),
+    { env: buildRunEnv(), signal: t.signal });
 
   assert.deepEqual(await prepare(), { ok: true });
   assert.match(readFileSync(made('base', 'index.d.ts'), 'utf8'), /value = "first"/u);
@@ -53,6 +54,18 @@ test('a type check reads declarations made from the sources, without building a 
   assert.deepEqual(await prepare(), { ok: true });
   assert.match(readFileSync(made('middle', 'index.d.ts'), 'utf8'), /value: number/u, 'a change reaches the packages that use it');
   assert.ok(!existsSync(made('base', 'retired.d.ts')), 'an import of a deleted file must fail');
+
+  // The next run on a worker starts in a folder without them.
+  write('.git/declarations', fixture.path('kept.tar.gz'));
+  const forget = () => ['base', 'middle', 'other'].forEach(name =>
+    rmSync(packageDeclarationsDirectory(fixture.path('packages', name)), { recursive: true, force: true }));
+  forget();
+  for (const name of ['base', 'middle']) assert.deepEqual(await prepare(name), { ok: true });
+  forget();
+  utimesSync(fixture.path('packages/base/src/index.ts'), 1e9, 1e9);
+  const built = Date.now();
+  assert.deepEqual(await prepare(), { ok: true });
+  for (const name of ['base', 'middle']) assert.ok(statSync(made(name, 'index.d.ts')).mtimeMs < built, `${name} comes from the run before`);
 
   write('packages/base/src/index.ts', 'export const value = new class { private hidden = true; }();\n');
   const { ok, failure } = await prepare();

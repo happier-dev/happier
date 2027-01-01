@@ -4,6 +4,7 @@ import { HappierStoredImage } from '@happier-dev/plugin-ui/presentation';
 import { STORED_IMAGE_HOST } from '@/components/ui/media/StoredImagePicture';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { describeRecordingEnd } from '@/components/browser/recording/describeRecordingEnd';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { useFilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
@@ -46,7 +47,7 @@ function inlinePreviewInput(
         source: inlineUri
             ? { kind: 'uri', uri: inlineUri }
             : media.attachmentHandle
-                ? { kind: 'attachment', handle: media.attachmentHandle, fileName: media.path }
+                ? { kind: 'attachment', handle: media.attachmentHandle, fileName: media.path, serverId: workspaceScope?.serverId ?? serverId ?? null }
                 : workspaceScope
                     ? { kind: 'workspace', scope: workspaceScope, filePath: media.path }
                     : { kind: 'session', sessionId, ...(serverId ? { serverId } : {}), filePath: media.path },
@@ -75,6 +76,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         gap: theme.space.s8,
     },
+    squares: { maxWidth: 420, marginTop: theme.space.s10 },
+    // A third of the row; a fourth starts the next one.
+    square: { width: '31%' },
     tile: {
         borderRadius: 12,
         overflow: 'hidden',
@@ -128,11 +132,7 @@ function displayName(media: SessionMediaInlinePicturePreview | SessionMediaInlin
 }
 
 function recordingStatus(media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary): string | undefined {
-    switch (media.browserRecording?.outcomeReason) {
-        case 'policy_revoked': return t('browserRecording.status.stoppedForPrivacy');
-        case 'session_closed': return t('browserRecording.status.endedWithSource');
-        default: return undefined;
-    }
+    return describeRecordingEnd(media.browserRecording?.outcomeReason);
 }
 
 function RecordingStatusLabel({ media }: Readonly<{
@@ -217,6 +217,7 @@ function SessionMediaInlineImageTile(props: Readonly<{
     fileOpenEnabled: boolean;
     originRef: React.RefObject<View | null>;
     onOpenPreview: (index: number) => void;
+    square?: boolean;
     number?: number;
     ringed?: boolean;
     onPreviewLoaded?: (path: string, uri: string) => void;
@@ -245,8 +246,9 @@ function SessionMediaInlineImageTile(props: Readonly<{
     }, [props.originRef, props.ringed, revealNativeItem]);
 
     return (
-        <View ref={props.originRef} collapsable={false}>
+        <View ref={props.originRef} collapsable={false} style={props.square ? stylesheet.square : undefined}>
         <HappierStoredImage
+            square={props.square}
             identity={JSON.stringify([props.media.path, props.media.sha256])}
             status={preview.status}
             uri={preview.uri}
@@ -370,6 +372,8 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
     testIdPrefix?: string;
     /** "Image #N" by picture path, drawn on each numbered picture's corner (D5). */
     numbers?: ReadonlyMap<string, number>;
+    /** Equal squares, three to a row: photos that belong together. */
+    squares?: boolean;
     /** The picture its chip was just pressed for. */
     ringedPath?: string | null;
     onPreviewLoaded?: (path: string, uri: string) => void;
@@ -435,7 +439,7 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
     if (images.length === 0) return null;
 
     return (
-        <View testID={`${testIdPrefix}-inline-images`} style={styles.container}>
+        <View testID={`${testIdPrefix}-inline-images`} style={props.squares ? [styles.container, styles.squares] : styles.container}>
             {images.map((entry, index) => (
                 isUnavailableInlineImage(entry.media) ? (
                     <SessionMediaUnavailableInlineImageTile
@@ -469,6 +473,7 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
                         onOpenPath={props.onOpenPath}
                         fileOpenEnabled={entry.stageItem?.openFile !== undefined}
                         onOpenPreview={openStage}
+                        square={props.squares}
                         number={props.numbers?.get(entry.media.path)}
                         ringed={props.ringedPath === entry.media.path}
                         onPreviewLoaded={props.onPreviewLoaded}

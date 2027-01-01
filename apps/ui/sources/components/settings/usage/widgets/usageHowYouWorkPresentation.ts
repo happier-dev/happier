@@ -110,6 +110,21 @@ export function formatUsageLookbackPeriod(ms: number): string {
 }
 
 /**
+ * "6 d", "9 h", "38 min": how long a pull request stayed open, in its largest whole unit (lab d2work). The exact time
+ * is the opened row's to say. A figure of its own may keep a part of a day ("1.6 d").
+ */
+export function formatUsageOpenTime(ms: number, dayDigits = 0): string {
+  if (ms >= DAY_MS) return t('usage.board.howYouWork.durationDaysShort', { days: formatWithCachedNumberFormatter(ms / DAY_MS, undefined, { maximumFractionDigits: dayDigits }) });
+  return ms >= HOUR_MS ? t('usage.board.howYouWork.durationHoursShort', { hours: Math.min(23, Math.round(ms / HOUR_MS)) }) : formatUsageDuration(ms);
+}
+
+/** "6 days", "9 hours", "38 minutes": the same largest whole unit written out, for a sentence (lab d2work "6 days to merge"). */
+export function formatUsageElapsedLong(ms: number): string {
+  const [value, unit] = ms >= DAY_MS ? [ms / DAY_MS, 'day'] : ms >= HOUR_MS ? [Math.min(23, ms / HOUR_MS), 'hour'] : [Math.max(1, ms / MINUTE_MS), 'minute'];
+  return formatWithCachedNumberFormatter(Math.round(value), undefined, { style: 'unit', unit, unitDisplay: 'long' });
+}
+
+/**
  * "3h 12m", "18m", "40s": the same measured duration at a width that never wraps inside a statistic cell, from
  * the platform's own narrow unit names for the reader's language. A measured nothing reads "0m", never blank.
  */
@@ -263,11 +278,12 @@ export function groupUsageTodaySessions(lanes: Lanes, day: Readonly<{ startMs: n
     const startMs = Math.max(span.startMs, day.startMs), endMs = Math.min(span.endMs, day.endMs);
     return startMs < endMs ? { startMs, endMs } : null;
   };
-  const sessions = new Map<string, { workId: string; spans: { from: number; to: number }[]; waits: { from: number; to: number }[];
-    workedMs: number; byAgent: Map<string | null, number> }>();
+  type Entry = { workId: string; spans: { from: number; to: number }[]; waits: { from: number; to: number }[];
+    workedMs: number; byAgent: Map<string | null, number> };
+  const sessions = new Map<string, Entry>();
   for (const lane of lanes) {
     const sessionId = readUsageWorkSessionId(lane.workId) ?? lane.workId;
-    const session = sessions.get(sessionId) ?? { workId: lane.workId, spans: [], waits: [], workedMs: 0, byAgent: new Map() };
+    const session: Entry = sessions.get(sessionId) ?? { workId: lane.workId, spans: [], waits: [], workedMs: 0, byAgent: new Map() };
     sessions.set(sessionId, session);
     let workedMs = 0;
     for (const busy of lane.busy) {

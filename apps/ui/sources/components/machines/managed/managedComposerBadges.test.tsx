@@ -82,8 +82,8 @@ describe('managed composer badges', () => {
 
   it('says someone else\u2019s machine when its owner has no display name, never a null or generic name', async () => {
     const { t } = await import('@/text');
-    const badge = buildRequesterDisclosureStatusBadge({ owner: null, machine: 'NLDW4-5-40-40', signIn: 'full' });
-    expect(badge.label).toBe(t('machineRequester.runsOnSomeoneElses', { machine: 'NLDW4-5-40-40' }));
+    const badge = buildRequesterDisclosureStatusBadge({ owner: null, machine: 'NODE4-5-40-40', signIn: 'full' });
+    expect(badge.label).toBe(t('machineRequester.runsOnSomeoneElses', { machine: 'NODE4-5-40-40' }));
     expect(badge.accessibilityLabel).not.toContain('null');
   });
 

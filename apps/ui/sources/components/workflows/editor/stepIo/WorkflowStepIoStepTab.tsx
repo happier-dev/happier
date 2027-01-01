@@ -12,12 +12,15 @@ import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/work
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
-import { describeWorkQuietHelperDecision, hasOwnQuietHelper } from '@/components/settings/levels/WorkLeveledSettings';
+import type { WorkflowSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import { describeWorkSettingDecision, hasOwnWorkSetting } from '@/components/settings/levels/WorkLeveledSettings';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
+  readWorkflowStepRunsIn,
   resolveEffectiveWorkflowStepExecution,
   workflowIssuesForBlock,
+  workflowStepWritesIntoExistingSession,
   type WorkflowDraftValidation,
 } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -38,9 +41,9 @@ import {
   WORKFLOW_STEP_POLICY_FIELD_IDS,
   withoutWorkflowStepEngine,
 } from '../WorkflowStepInspector';
-import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+import { approvalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 import { useInheritedWorkflowStepApproval } from '../useInheritedWorkflowStepApproval';
-import { useStepQuietHelper } from '../useWorkflowQuietHelper';
+import { useStepWorkSettings, useWorkflowStepTarget } from '../useWorkflowWorkSettings';
 import { WorkflowStepPlaceContext } from '../WorkflowProjectTargetControl';
 import { listWorkflowStepSessionChanges, WorkflowStepEngineChip } from '../WorkflowStepCardChips';
 import { NO_DISCLOSURE, WorkflowInspectorGroup } from '../workflowInspectorGroup';
@@ -53,6 +56,7 @@ import {
   type WorkflowEditorDraftStore,
   useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
+import type { WorkflowDocumentStepSlots } from '../workflowDocumentPresentation';
 import { resolveWorkflowPromptReferenceStates } from '../workflowPromptSuggestions';
 import { WorkflowStepIoPromptBox } from './WorkflowStepIoPromptBox';
 
@@ -81,6 +85,11 @@ export function WorkflowStepIoStepTab(
     /** The Settings tab's own inspector props: the chip set reads the same facts and writes the same draft. */
     inspector: Omit<WorkflowInspectorProps, 'draft' | 'subject'>;
     editable: boolean;
+    /** What a running Run still takes for this step while the rest only reads. */
+    openFields?: WorkflowDocumentStepSlots['openFields'];
+    openEngines?: WorkflowDocumentStepSlots['openEngines'];
+    /** This person's own new step in somebody else's Run (`WorkflowStepPrompt`). */
+    heldReferencesOnly?: boolean;
     testIDPrefix: string;
   }>,
 ): React.ReactElement | null {
@@ -120,6 +129,8 @@ function StepTabBody(
     },
     [draftStore, onChange, step.id],
   );
+  const promptEditable = props.editable || props.openFields?.has('instructions') === true;
+  const engineEditable = props.editable || props.openFields?.has('engine') === true;
   const effective = resolveEffectiveWorkflowStepExecution(draft, step);
   const engine = readWorkflowEngineChoiceV1(draft.defaults, step.execution);
   const issues = props.revealIssues
@@ -146,6 +157,7 @@ function StepTabBody(
         </View>
         <WorkflowStepIoPromptBox>
           <WorkflowStepPrompt
+            heldReferencesOnly={props.heldReferencesOnly}
             step={step}
             readDraft={readCurrentDraft}
             custody={props.composerCustody.entryFor(step.id)}
@@ -153,7 +165,7 @@ function StepTabBody(
             testID={`${testIDPrefix}-step-prompt`}
             {...(referenceStates === undefined ? {} : { referenceStates })}
             accessibilityLabel={`${t('workflows.run.stepIo.prompt')} · ${workflowBlockReferenceLabel(step)}`}
-            editable={props.editable}
+            editable={promptEditable}
             editing
             onChangeDocument={(document) =>
               writeStep(
@@ -188,7 +200,7 @@ function StepTabBody(
           <WorkflowQuietAction testID={`${testIDPrefix}-step-add-input`} leadingPlus label={t('workflows.inputs.addInput')}
             onPress={() => writeStep(current => ({ ...current, input: [...current.input, { kind: 'literal', value: '' }] }))} />
         )}
-        {!props.editable || promptIssues.length === 0 ? null : (
+        {!promptEditable || promptIssues.length === 0 ? null : (
           <View style={workflowEditorStyles.stepIssues}>
             {promptIssues.map((issue) => (
               <Text
@@ -208,7 +220,7 @@ function StepTabBody(
             label={t('workflows.run.stepIo.agent')}
             trackKey="agent"
             labelAlign="control"
-            note={!props.editable || agentIssues.length === 0 ? null : agentIssues.map((issue) => (
+            note={!engineEditable || agentIssues.length === 0 ? null : agentIssues.map((issue) => (
               <Text
                 key={`${issue.code}:${issue.path}`}
                 testID={`${testIDPrefix}-step-${step.id}-agent-issue`}
@@ -225,7 +237,9 @@ function StepTabBody(
               step={step}
               effective={effective}
               engine={engine}
-              editable={props.editable}
+              engines={props.openEngines}
+              agentAndModelOnly={!props.editable}
+              editable={engineEditable}
               onChangeExecutionFields={(fields) =>
                 writeStep((current) => ({
                   ...current,
@@ -259,7 +273,8 @@ function StepTabBody(
         </View>
       </View>
       {/* Its chips say what the step really gets, which the workflow's place decides. */}
-      <WorkflowStepPlaceContext.Provider value={props.inspector.place ?? null}>
+      {/* In a running Run they read on the Settings tab. */}
+      {!props.editable && props.openFields !== undefined ? null : <WorkflowStepPlaceContext.Provider value={props.inspector.place ?? null}>
         <StepSessionFields
           inspector={props.inspector}
           draft={draft}
@@ -268,7 +283,7 @@ function StepTabBody(
           onChange={onChange}
           testIDPrefix={testIDPrefix}
         />
-      </WorkflowStepPlaceContext.Provider>
+      </WorkflowStepPlaceContext.Provider>}
     </ScrollView>
   );
 }
@@ -304,7 +319,7 @@ function StepSessionFields(
   const { approvalProfileId, profileId } = props.effective;
   const inheritedWords = React.useMemo(() => ({
     approvalProfileId: inheritedApproval ?? (approvalProfileId
-      ? builtInApprovalProfileTitle(approvalProfileId) ?? approvals?.profiles.find(({ id }) => id === approvalProfileId)?.name : null) ?? null,
+      ? approvalProfileTitle(approvalProfileId, approvals?.profiles ?? []) : null) ?? null,
     ...(profileId ? {} : { profileId: null }),
   }), [approvalProfileId, approvals, inheritedApproval, profileId]);
   const inheritedSummary = useSessionAuthoringFieldSummary({ fields: inheritedPolicy, values: props.effective, words: inheritedWords, ...facts });
@@ -314,9 +329,12 @@ function StepSessionFields(
   const changeDisclosure = inspector.onChangeGroupDisclosure === undefined
     ? {}
     : { onChangeDisclosure: inspector.onChangeGroupDisclosure };
-  const quietHelper = useStepQuietHelper({ step, workflowSettings: draft.defaults.settings, effective: props.effective, facts: inspector.authoringFacts });
-  const ownQuietHelper = hasOwnQuietHelper(step.execution?.settings);
-  const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string, withWorkSettings = false) => (
+  const target = useWorkflowStepTarget(readWorkflowStepRunsIn(draft, step), inspector.executionTarget);
+  const { ids, decide } = useStepWorkSettings({ step, workflowSettings: draft.defaults.settings, workflowProfileId: draft.defaults.profileId,
+    writesIntoExistingSession: workflowStepWritesIntoExistingSession(draft, step), effective: props.effective, facts: inspector.authoringFacts, target });
+  const ownWork = ids.filter((id) => hasOwnWorkSetting(step.execution?.settings, id));
+  const inheritedWork = ids.filter((id) => !ownWork.includes(id));
+  const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string, workSettings: readonly WorkflowSettingId[] = []) => (
     <WorkflowStepWhoChips
       {...inspector}
       draft={draft}
@@ -325,29 +343,29 @@ function StepSessionFields(
       subject={{ kind: 'block', blockId: step.id }}
       title={null}
       fields={fields}
-      withWorkSettings={withWorkSettings}
+      workSettings={workSettings}
       testIDPrefix={prefix}
     />
   );
   return (
     <>
-      {ownSummary.length === 0 && !ownQuietHelper ? null : (
-        <View style={[styles.chipsSection, stacked ? styles.chipsSectionStacked : null]}>{chips(ownPolicy, `${testIDPrefix}-step`, ownQuietHelper)}</View>
+      {ownSummary.length === 0 && ownWork.length === 0 ? null : (
+        <View style={[styles.chipsSection, stacked ? styles.chipsSectionStacked : null]}>{chips(ownPolicy, `${testIDPrefix}-step`, ownWork)}</View>
       )}
       <View style={styles.disclosures}>
-        {inheritedPolicy.length === 0 && ownQuietHelper ? null : (
+        {inheritedPolicy.length === 0 && inheritedWork.length === 0 ? null : (
           <WorkflowInspectorGroup
             presentation="line"
             groupId={`block:${step.id}:inherited`}
             title={t('workflows.run.stepIo.inheritedFromWorkflow')}
-            summary={[...inheritedSummary, ...(ownQuietHelper ? [] : [describeWorkQuietHelperDecision(quietHelper)])].join(' · ')}
+            summary={[...inheritedSummary, ...inheritedWork.map((id) => describeWorkSettingDecision(id, decide(id)))].join(' · ')}
             attention={false}
             valueSet={false}
             disclosure={inspector.groupDisclosure ?? NO_DISCLOSURE}
             {...changeDisclosure}
             testID={`${testIDPrefix}-step-inherited`}
           >
-            {chips(inheritedPolicy, `${testIDPrefix}-step-inherited`, !ownQuietHelper)}
+            {chips(inheritedPolicy, `${testIDPrefix}-step-inherited`, inheritedWork)}
           </WorkflowInspectorGroup>
         )}
         <WorkflowInspectorGroup

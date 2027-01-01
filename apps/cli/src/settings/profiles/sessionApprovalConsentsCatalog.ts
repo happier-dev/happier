@@ -1,8 +1,12 @@
 import {
   loadSessionApprovalConsentsV1,
+  readSessionApprovalConsentInstructionV1,
   type BoundSessionApprovalConsentsV1,
   type SessionApprovalConsentsStoreV1,
 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { readSessionConversationReplyActionRefV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1/action-ids';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 
@@ -60,6 +64,32 @@ export async function readHeldSessionApprovalConsents(
         },
         key,
       ));
+}
+
+/** Coding and Voice consume the same held record as Action admission. */
+export async function readSessionChannelAnswerInstruction(
+  metadata: unknown,
+  sessionId: string | null | undefined,
+  credentials: StoredCredentials | null | undefined,
+  signal?: AbortSignal,
+  readFreshAt?: string,
+): Promise<string | null> {
+  if (!sessionId || !credentials || readSessionConversationReplyActionRefV1(metadata) !== SEND_CHANNEL_ANSWER_ACTION_REF) return null;
+  try {
+    const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+    // The local observer cannot refresh rows for a separate Home or captured requester.
+    const consent = readFreshAt
+      ? await runWithServerHttpBaseUrl(readFreshAt, () =>
+          loadSessionApprovalConsentsV1(createCredentialedAccountArtifactStore(credentials), sessionId, signal))
+      : await readHeldSessionApprovalConsents({
+          token: credentials.token, sessionId, store: () => createCredentialedAccountArtifactStore(credentials),
+        });
+    return readSessionApprovalConsentInstructionV1(consent?.rows ?? [], SEND_CHANNEL_ANSWER_ACTION_REF, 'agent');
+  } catch {
+    // Linked reply direction can still be shown when consent is unavailable.
+    logger.warn('[Session approval consents] Answer instruction unavailable.');
+    return null;
+  }
 }
 
 /** The Session's Account observer refreshes only rows already demanded under this credential. */

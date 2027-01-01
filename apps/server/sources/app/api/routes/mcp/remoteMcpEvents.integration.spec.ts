@@ -2,6 +2,7 @@ import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent,
 import { SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { ExternalActionServerPrincipalV1Schema } from "@happier-dev/protocol/actions/externalActionApi";
 import type { ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import type { SessionStatusResult } from "@happier-dev/protocol/sessions/control/contract";
 import { ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import { randomBytes, randomUUID } from "node:crypto";
 
@@ -11,6 +12,7 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { startSocket } from "@/app/api/socket";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
@@ -18,13 +20,16 @@ import { eventRouter } from "@/app/events/eventRouter";
 import { createStandardWebhooksHmacVerifierV1 } from "@/app/plugins/webhooks/verifiers/catalog";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { deleteSessionAccessGrantInTx, putSessionAccessGrantInTx } from "@/app/session/access/sessionAccessGrantService";
 import { applySessionTurnMutation, updateSessionAgentState } from "@/app/session/sessionWriteService";
 import { cancelWorkflowRun } from "@/app/workflows/workflowRunService";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 import { registerAccountApiTokenManagementRoutes } from "../auth/registerAccountApiTokenManagementRoutes";
+import { registerSessionDeleteRoute } from "../session/registerSessionDeleteRoute";
 import { registerRemoteMcpRoutes } from "./registerRemoteMcpRoutes";
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from "./remoteMcpTestWire";
 
@@ -42,7 +47,7 @@ type Delivery = Readonly<{ headers: Record<string, string>; body: string; json: 
 
 /** The computer that can open the content, and the assistant's public address: the two network boundaries. */
 let computerOnline: boolean;
-let pendingRequests: Array<{ requestId: string; turnId: string; kind: "user_action"; tool: string; arguments: { question: string } }>;
+let pendingRequests: NonNullable<SessionStatusResult["pendingRequests"]>;
 let readTriggeringPendingRequest: ((input: unknown) => (typeof pendingRequests)[number] | undefined) | undefined;
 let beforeMachineRead: ((sessionId: string) => Promise<void>) | undefined;
 let readMachineTranscript: ((sessionId: string, input: unknown) =>
@@ -92,6 +97,7 @@ function createApp() {
     enableAuthentication(app as never);
     Object.assign(app, { disconnectApiTokenSockets: (ids: readonly string[]) => eventRouter.disconnectApiTokenSockets(ids) });
     registerAccountApiTokenManagementRoutes(app as never);
+    registerSessionDeleteRoute(app as never);
     registerRemoteMcpRoutes(app as never, { dispatch, events: { fetch: receiver } });
     return app;
 }
@@ -123,18 +129,31 @@ afterEach(async () => {
     await app.close();
 });
 
-async function connect(input?: Readonly<{ accountId: string; grant: ApiTokenGrantV1 }>) {
+async function connect(input?: Readonly<{ accountId: string; grant: ApiTokenGrantV1; parentTokenId?: string }>) {
     const accountId = input?.accountId ?? (await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } })).id;
     const pat = await auth.createApiToken({ accountId, tokenId: randomUUID(),
-        label: await preparePlainAccountApiTokenLabel(accountId, "Assistant"), grant: input?.grant });
-    const call = async (method: string, params: Record<string, unknown> = {}) => {
-        const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+        label: await preparePlainAccountApiTokenLabel(accountId, "Assistant"), grant: input?.grant,
+        ...(input?.parentTokenId ? { parentTokenId: input.parentTokenId, expiresAt: new Date(Date.now() + 60_000) } : {}),
+    });
+    const call = async (method: string, params: Record<string, unknown> = {}, home = app) => {
+        const response = await home.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
             headers: { authorization: `Bearer ${pat.token}` }, payload: { jsonrpc: "2.0", id: 1, method, params } }));
         return readRemoteMcpTestResponse(response) as { result?: any; error?: any };
     };
     return { accountId, ...pat, call,
         subscribe: (name: string, args?: Record<string, unknown>, delivery: object = { mode: "webhook", url: WEBHOOK_URL, secret }) =>
             call("events/subscribe", { name, ...(args ? { arguments: args } : {}), delivery }) };
+}
+
+async function revoke(target: typeof owner) {
+    const signIn = await auth.createToken(target.accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+    const response = await app.inject({
+        method: "POST", url: ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
+        headers: { authorization: `Bearer ${signIn}` },
+        payload: { tokenId: target.tokenId },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({ revoked: true });
 }
 
 async function createSession(accountId: string) {
@@ -160,10 +179,22 @@ async function createSession(accountId: string) {
         return { id: messageId, text, truncated: false };
     };
     let agentStateVersion = 0;
-    return { id, turn, answer, ask: async (turnId: string, occurrence: object = {}) => expect(await updateSessionAgentState({ actorUserId: accountId, sessionId: id,
-        expectedVersion: agentStateVersion, agentStateCiphertext: JSON.stringify({ write: agentStateVersion++ }), pendingUserActionRequestCount: 1,
-        userActionRequiredOccurrences: [{ requestId: "ask", sourceTurnId: turnId, requestKind: "user_action", occurredAt: Date.now(), ...occurrence }],
-    })).toMatchObject({ ok: true }) };
+    const ask = async (turnId: string, occurrence: Record<string, unknown> = {}) => {
+        const isPermission = occurrence.requestKind === "permission";
+        expect(await updateSessionAgentState({ actorUserId: accountId, sessionId: id,
+            expectedVersion: agentStateVersion, agentStateCiphertext: JSON.stringify({ write: agentStateVersion++ }),
+            pendingPermissionRequestCount: isPermission ? 1 : 0, pendingUserActionRequestCount: isPermission ? 0 : 1,
+            userActionRequiredOccurrences: [{ requestId: "ask", sourceTurnId: turnId, requestKind: "user_action", occurredAt: Date.now(), ...occurrence }],
+        })).toMatchObject({ ok: true });
+    };
+    const clearRequests = async () => {
+        expect(await updateSessionAgentState({
+            actorUserId: accountId, sessionId: id,
+            expectedVersion: agentStateVersion, agentStateCiphertext: JSON.stringify({ write: agentStateVersion++ }),
+            pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+        })).toMatchObject({ ok: true });
+    };
+    return { id, turn, answer, ask, clearRequests };
 }
 
 async function openStream(address: string, sessionId?: string, name = "session.finished", token = owner.token) {
@@ -239,6 +270,8 @@ describe("events a connected assistant subscribes to", () => {
         expect(verifier.verify(headers["webhook-signature"])).toBe(true);
 
         await session.answer(1, "All tests pass.");
+        await session.clearRequests();
+        pendingRequests = [];
         await session.turn("complete", "t1", 1);
         await session.turn("begin", "t2");
         await session.turn("cancel", "t2");
@@ -313,6 +346,55 @@ describe("events a connected assistant subscribes to", () => {
                     .toEqual([["ask", 100], ["ask", 200], ["plan", undefined]]);
                 expect(new Set(events.map(({ eventId }) => eventId)).size).toBe(3);
                 expect(events.some(({ data }) => "askedAt" in data)).toBe(false);
+            }
+        } finally {
+            await stream.close();
+        }
+    });
+
+    it("delivers each permission once when the same turn reuses a request ID", async () => {
+        const session = await createSession(owner.accountId);
+        await owner.subscribe("session.needs_you", { sessionId: session.id });
+        const stream = await openStream(await app.listen({ port: 0, host: "127.0.0.1" }), session.id, "session.needs_you");
+        const notice = { requestId: "approve", requestKind: "permission", followEvent: { kind: "needs_you", type: "approval" } };
+        const first = { requestId: notice.requestId, turnId: "t1", kind: "permission" as const, tool: "Bash", arguments: { command: "pwd" } };
+        const second = { ...first, arguments: { command: "ls" } };
+        const showOpenPermission = (request: typeof first, occurredAt: number) => {
+            pendingRequests = [request];
+            readTriggeringPendingRequest = input => {
+                expect(input).toMatchObject({
+                    sessionId: session.id,
+                    pendingRequest: { requestId: request.requestId, turnId: request.turnId },
+                });
+                const selector = (input as { pendingRequest: { requestCreatedAt?: number } }).pendingRequest;
+                return selector.requestCreatedAt === occurredAt ? request : undefined;
+            };
+        };
+        const pushed = () => stream.messages.filter(({ method }) => method === "notifications/events/event").map(({ params }) => params);
+        try {
+            await session.turn("begin", "t1");
+            showOpenPermission(first, 100);
+            await session.ask("t1", { ...notice, occurredAt: 100 });
+            await vi.waitFor(() => {
+                expect(deliveries).toHaveLength(1);
+                expect(pushed()).toHaveLength(1);
+            });
+            await session.ask("t1", { ...notice, occurredAt: 100 });
+            showOpenPermission(second, 200);
+            await session.ask("t1", { ...notice, occurredAt: 200 });
+            await session.ask("t1", { ...notice, occurredAt: 200 });
+            await vi.waitFor(() => {
+                expect([deliveries.length, pushed().length]).toEqual([2, 2]);
+            });
+            await settle();
+            for (const events of [deliveries.map(({ json }) => json), pushed()]) {
+                expect(events).toHaveLength(2);
+                expect(new Set(events.map(({ eventId }) => eventId)).size).toBe(2);
+                expect(events.flatMap(({ data }) => data.status.pendingRequests)).toEqual([first, second]);
+                for (const { data } of events) {
+                    expect(data).not.toHaveProperty("askedAt");
+                    expect(data).not.toHaveProperty("requestCreatedAt");
+                }
             }
         } finally {
             await stream.close();
@@ -646,6 +728,153 @@ describe("events a connected assistant subscribes to", () => {
         }
     });
 
+    it("distinguishes an unsupported poll from an unknown event and malformed event arguments", async () => {
+        expect((await owner.call("events/poll", { name: "session.finished" })).error).toMatchObject({
+            code: -32026, data: { feature: "deliveryMode", value: "poll" },
+        });
+        expect((await owner.call("events/poll", { name: "session.renamed" })).error).toMatchObject({
+            code: -32023, data: { kind: "event" },
+        });
+        expect((await owner.call("events/poll", { name: "session.finished", arguments: { sessionId: 7 } })).error.code).toBe(-32602);
+    });
+
+    it.each(["credential", "parent"] as const)("ends a quiet webhook at its current holder on %s withdrawal", async (withdrawal) => {
+        const secondHolder = createApp();
+        const connection = withdrawal === "parent"
+            ? await connect({ accountId: owner.accountId, grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: owner.tokenId })
+            : owner;
+        try {
+            const { result } = await connection.subscribe("session.finished");
+            expect(result?.id).toEqual(expect.any(String));
+            const refreshed = await connection.call("events/subscribe", {
+                name: "session.finished", delivery: { mode: "webhook", url: WEBHOOK_URL, secret },
+            }, secondHolder);
+            expect(refreshed.result?.id).toBe(result.id);
+            answers.push(503);
+            if (withdrawal === "parent") {
+                // A peer may report the root alone, as it does when only the root's grant changes.
+                eventRouter.receiveMcpEventNotice({ name: "connections.removed", tokenIds: [owner.tokenId] });
+            } else {
+                await revoke(owner);
+            }
+            await vi.waitFor(() => expect(deliveries.map(({ json }) => json)).toEqual([
+                { type: "terminated", error: { code: -32024, message: expect.any(String) } },
+            ]));
+            const { body, headers } = deliveries[0]!;
+            expect(headers["x-mcp-subscription-id"]).toBe(result.id);
+            const verifier = createStandardWebhooksHmacVerifierV1({ secret, request: { headers, now: new Date() },
+                idHeader: "webhook-id", timestampHeader: "webhook-timestamp" });
+            verifier.update(Buffer.from(body));
+            expect(verifier.verify(headers["webhook-signature"])).toBe(true);
+
+            eventRouter.receiveMcpEventNotice({ name: "connections.removed", tokenIds: [owner.tokenId] });
+            await settle();
+            expect(deliveries).toHaveLength(1);
+        } finally {
+            await secondHolder.close();
+        }
+    });
+
+    it("ends a named stream when a quiet Session is unshared and keeps the all-Session stream open", async () => {
+        app.addHook("preClose", startSocket(app as never));
+        const collaborator = await connect();
+        const shared = await createSession(owner.accountId);
+        await db.session.update({ where: { id: shared.id }, data: { currentStorageState: "hosted" } });
+        await db.userRelationship.create({
+            data: { fromUserId: owner.accountId, toUserId: collaborator.accountId, status: "friend" },
+        });
+        const other = await createSession(collaborator.accountId);
+        const grant = {
+            actorAccountId: owner.accountId,
+            authentication,
+            sessionId: shared.id,
+            subject: { kind: "account" as const, accountId: collaborator.accountId },
+        };
+        const sharedAccess = await inTx(tx => putSessionAccessGrantInTx(tx, {
+            ...grant, grant: { accessLevel: "view", canApprovePermissions: false },
+        }));
+        expect(sharedAccess, JSON.stringify(sharedAccess)).toMatchObject({ ok: true, changed: true });
+        const address = await app.listen({ port: 0, host: "127.0.0.1" });
+        const stream = await openStream(address, shared.id, "session.finished", collaborator.token);
+        const all = await openStream(address, undefined, "session.finished", collaborator.token);
+        try {
+            for (const opened of [stream, all]) {
+                await vi.waitFor(() => expect(opened.messages[0]?.method).toBe("notifications/events/active"));
+            }
+
+            expect(await inTx(tx => deleteSessionAccessGrantInTx(tx, grant))).toMatchObject({ ok: true, changed: true });
+            await other.turn("begin", "t1");
+            await other.turn("complete", "t1");
+            await vi.waitFor(() => expect(all.messages[1]).toMatchObject({
+                method: "notifications/events/event", params: { data: { sessionId: other.id } },
+            }));
+            expect(all.ended).toBe(false);
+
+            await vi.waitFor(() => expect(stream.ended).toBe(true));
+            expect(stream.messages.slice(1)).toMatchObject([
+                { method: "notifications/events/terminated", params: {
+                    error: { code: -32024 }, _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: 7 },
+                } },
+                { id: 7, result: { resultType: "complete" } },
+            ]);
+        } finally {
+            await Promise.all([stream.close(), all.close()]);
+        }
+    });
+
+    it("ends subscriptions for a deleted Session and keeps all-Session subscriptions open", async () => {
+        const deleted = await createSession(owner.accountId);
+        const other = await createSession(owner.accountId);
+        const signIn = await auth.createToken(owner.accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const remove = () => app.inject({ method: "DELETE", url: `/v1/sessions/${deleted.id}`,
+            headers: { authorization: `Bearer ${signIn}` } });
+        const targeted = await owner.subscribe("session.finished", { sessionId: deleted.id });
+        const broad = await owner.subscribe("session.finished");
+        expect(targeted.result?.id).toEqual(expect.any(String));
+        expect(broad.result?.id).toEqual(expect.any(String));
+
+        const address = await app.listen({ port: 0, host: "127.0.0.1" });
+        const stream = await openStream(address, deleted.id);
+        const all = await openStream(address);
+        try {
+            for (const opened of [stream, all]) {
+                await vi.waitFor(() => expect(opened.messages[0]?.method).toBe("notifications/events/active"));
+            }
+            expect((await remove()).statusCode).toBe(409);
+            expect(stream.ended).toBe(false);
+            expect(deliveries).toEqual([]);
+
+            await db.session.update({ where: { id: deleted.id }, data: { active: false } });
+            const removed = await remove();
+            expect(removed.statusCode, removed.body).toBe(200);
+            await vi.waitFor(() => expect({ ended: stream.ended, callbacks: deliveries.map(({ json }) => json) }).toMatchObject({
+                ended: true, callbacks: [{ type: "terminated", error: { code: -32024 } }],
+            }));
+            expect(stream.messages.slice(1)).toMatchObject([
+                { method: "notifications/events/terminated", params: {
+                    error: { code: -32024 }, _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: 7 },
+                } },
+                { id: 7, result: { resultType: "complete" } },
+            ]);
+            expect(deliveries[0]!.headers["x-mcp-subscription-id"]).toBe(targeted.result.id);
+
+            await other.turn("begin", "t1");
+            await other.turn("complete", "t1");
+            await vi.waitFor(() => {
+                expect(all.messages[1]).toMatchObject({
+                    method: "notifications/events/event", params: { data: { sessionId: other.id } },
+                });
+                expect(deliveries[1]).toMatchObject({
+                    headers: { "x-mcp-subscription-id": broad.result.id }, json: { data: { sessionId: other.id } },
+                });
+            });
+            expect(all.ended).toBe(false);
+            expect(deliveries).toHaveLength(2);
+        } finally {
+            await Promise.all([stream.close(), all.close()]);
+        }
+    });
+
     it("pushes events while open and ends an idle stream when its connection is removed", async () => {
         const other = await connect();
         const session = await createSession(owner.accountId);
@@ -654,16 +883,6 @@ describe("events a connected assistant subscribes to", () => {
         const { messages } = stream;
         try {
             await vi.waitFor(() => expect(messages).toHaveLength(1));
-            const revoke = async (target: typeof owner) => {
-                const signIn = await auth.createToken(target.accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
-                const response = await app.inject({
-                    method: "POST", url: ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
-                    headers: { authorization: `Bearer ${signIn}` },
-                    payload: { tokenId: target.tokenId },
-                });
-                expect(response.statusCode, response.body).toBe(200);
-                expect(response.json()).toMatchObject({ revoked: true });
-            };
             await revoke(other);
             await session.turn("begin", "t1");
             await session.answer(1, "All tests pass.");

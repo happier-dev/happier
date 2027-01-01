@@ -32,6 +32,7 @@ import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from './invocationAuthority.js';
 import type { ActionExecutorContext } from './executor/types.js';
+import { RoleWorkspaceWritesV1Schema, resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 
 /** Assent comes from the person’s own invocation or the exact request they reviewed. */
 export function hasPresentUserActionConsentV1(actionId: ActionId, input: unknown, context: ActionExecutorContext): boolean {
@@ -71,21 +72,23 @@ export function isActionWorkspaceWriteV1(
 export function resolveWorkspaceWriteActionAdmissionV1(input: Readonly<{
   spec: Pick<ActionSpec, 'id' | 'workspaceWrite'>;
   actionInput?: unknown;
-  workspaceWrites?: 'allow' | 'deny';
-  currentWorkspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
+  currentWorkspaceWrites?: RoleWorkspaceWritesV1;
   agentCaller: boolean;
   isReadOnlyWorkspaceShellCommand?: ReadOnlyWorkspaceShellCommand;
-}>): { ok: true } | { ok: false; errorCode: 'workspace_write_denied' | 'workspace_write_escalation_denied' } {
-  const workspaceWrites = input.workspaceWrites === 'deny' || input.currentWorkspaceWrites === 'deny'
-    ? 'deny' : input.currentWorkspaceWrites ?? input.workspaceWrites;
-  if (workspaceWrites === 'deny' && isActionWorkspaceWriteV1(input.spec, input.actionInput, input.isReadOnlyWorkspaceShellCommand)) {
-    return { ok: false, errorCode: 'workspace_write_denied' };
+}>): { ok: true; asksForWrite: boolean } | { ok: false; errorCode: 'workspace_write_denied' | 'workspace_write_escalation_denied' } {
+  const workspaceWrites = resolveWorkspaceWritesV1(input.workspaceWrites, input.currentWorkspaceWrites);
+  const writes = (workspaceWrites === 'deny' || workspaceWrites === 'ask')
+    && isActionWorkspaceWriteV1(input.spec, input.actionInput, input.isReadOnlyWorkspaceShellCommand);
+  if (workspaceWrites === 'deny' && writes) return { ok: false, errorCode: 'workspace_write_denied' };
+  if (input.agentCaller && isRoleActionIdV1(input.spec.id)) {
+    const roleInput = readRecord(input.actionInput);
+    const requestedWrites = RoleWorkspaceWritesV1Schema.safeParse(roleInput.workspaceWrites ?? readRecord(roleInput.role).workspaceWrites);
+    if (requestedWrites.success && resolveWorkspaceWritesV1(workspaceWrites, requestedWrites.data) !== requestedWrites.data) {
+      return { ok: false, errorCode: 'workspace_write_escalation_denied' };
+    }
   }
-  if (input.agentCaller && workspaceWrites !== 'allow' && isRoleActionIdV1(input.spec.id)
-    && readRecord(input.actionInput).workspaceWrites === 'allow') {
-    return { ok: false, errorCode: 'workspace_write_escalation_denied' };
-  }
-  return { ok: true };
+  return { ok: true, asksForWrite: workspaceWrites === 'ask' && writes };
 }
 
 export function isAutomationApprovalRequestSurface(

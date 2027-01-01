@@ -16,7 +16,13 @@ type SentinelHost = TextInput & Readonly<{ setNativeProps?: (props: Readonly<{ t
 function writeSentinel(host: SentinelHost | null): void {
     if (!host) return;
     if (typeof host.setNativeProps === 'function') host.setNativeProps({ text: SENTINEL });
-    else if ('value' in host) (host as unknown as { value: string }).value = SENTINEL;
+    else if ('value' in host) {
+        // A changed value puts the caret behind it. A field focused as rendered has its caret before the sentinel:
+        // text would carry it along and Backspace would find nothing. (Email fields refuse setSelectionRange.)
+        const input = host as unknown as { value: string };
+        input.value = '';
+        input.value = SENTINEL;
+    }
 }
 
 /** Behavior for the UI lane's hidden TextInput; all text uses the existing viewer input relay. */
@@ -43,7 +49,11 @@ export function useBrowserSoftKeyboard(input: Readonly<{
         justCommitted.current = null;
         writeSentinel(hostRef.current);
     }, []);
-    const showKeyboard = React.useCallback(() => { if (availableRef.current) hostRef.current?.focus(); }, []);
+    const showKeyboard = React.useCallback(() => {
+        if (!availableRef.current) return;
+        writeSentinel(hostRef.current);
+        hostRef.current?.focus();
+    }, []);
     const hideKeyboard = React.useCallback(() => { hostRef.current?.blur(); reset(); }, [reset]);
 
     React.useEffect(() => {

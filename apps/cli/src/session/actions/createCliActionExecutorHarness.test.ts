@@ -1,3 +1,7 @@
+import { AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol';
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { WorkflowBrowserSecretFillInputV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
 import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broker';
@@ -233,8 +237,8 @@ it.each(['live', 'recorded', 'rejected', 'native'] as const)('finishes an approv
       buildContext: async input => ({ ...buildWorkflowActionContext(input), serverId: 'home', serverIdentityId: 'home',
         runtimeAccountId: 'account', defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
         approvalProfileId: null }),
-      observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => harness.observeRecordedApprovalExecution({
-        artifactId, signal, expectedOrigin: { actionId: actionId ?? 'discussion.invite', requestId: actionRequestId,
+      observeApproval: async ({ artifactId, actionRequestId, actionId, signal, onApproved }) => harness.observeRecordedApprovalExecution({
+        artifactId, signal, ...(onApproved ? { onApproved } : {}), expectedOrigin: { actionId: actionId ?? 'discussion.invite', requestId: actionRequestId,
           accountId: 'account', serverIdentityId: 'home', machineId: 'machine' } }),
       // Native execution observation is a transport boundary. F18 must retain
       // the approved launch and consume its terminal evidence, not the receipt.
@@ -262,15 +266,17 @@ it.each(['live', 'recorded', 'rejected', 'native'] as const)('finishes an approv
       });
       if (!request) throw new Error('Missing approval');
       await vi.waitFor(() => expect(wire.sockets.some(socket => socket.connected)).toBe(true));
-      // The separate approval executor has delivered its effect. Approval alone
-      // remains nonterminal; the Artifact push publishes the execution afterwards.
-      // Once the person answers, the unread Automation checks no longer hold the request.
-      const decision = { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } as const;
-      request = ApprovalRequestV2Schema.parse({ ...request, status: 'approved', decision,
-        ...(request.automaticChecks ? { automaticChecks: { ...request.automaticChecks, phase: 'passed', humanDecision: decision } } : {}) });
-      for (const socket of wire.sockets) socket.update({ t: 'update-artifact', artifactId: 'workflow-approval' });
-      await vi.waitFor(() => expect(lastReadStatus).toBe('approved'));
-      expect(store.list().find(row => row.blockId === 'list')?.lifecycle).toBe('waiting_for_approval');
+      if (mode !== 'rejected') {
+        // Home publishes the approval before the separate executor returns its result.
+        const decision = { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } as const;
+        request = ApprovalRequestV2Schema.parse({ ...request, status: 'approved', decision,
+          ...(request.automaticChecks ? { automaticChecks: { ...request.automaticChecks, phase: 'passed', humanDecision: decision } } : {}) });
+        for (const socket of wire.sockets) socket.update({ t: 'update-artifact', artifactId: 'workflow-approval' });
+        await vi.waitFor(() => {
+          expect(lastReadStatus).toBe('approved');
+          expect(store.list().find(row => row.blockId === 'list')?.lifecycle).toBe('running');
+        });
+      }
       const output = mode === 'native' ? { runId: 'narrator', comparisonId: 'comparison' } : { items: [] };
       request = ApprovalRequestV2Schema.parse(mode === 'rejected' ? { ...request, status: 'rejected',
         decision: { kind: 'reject', authority: 'present_user', decidedAtMs: 3 } }
@@ -370,6 +376,105 @@ it.each([['cancelled', 'canceled'], ['sibling_failed', 'canceled'], ['daemon_res
   } finally {
     stop.abort();
     failSibling.resolve();
+    await pending.catch(() => undefined);
+    wire.sockets.length = 0;
+    restoreHttp();
+    await app.close();
+  }
+});
+
+it.each(['account-one-secret', 'account-two-secret', 'stop'] as const)(
+  'reopens a saved Browser fill and settles its retained question on %s', async reference => {
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+  const credentials = { token, encryption: null };
+  const home = 'https://workflow-stop-browser-home.example.test';
+  const serverIdentityId = 'srv_workflow_stop_browser_home';
+  const machineId = 'machine-1';
+  const app = fastify();
+  const features = registerAccountHomeHttp(app, { accountId: 'account', serverId: serverIdentityId });
+  registerPlainArtifactRoutes(app, 'account');
+  const restoreHttp = installAxiosFastifyAdapter({ app, origin: home });
+  const delivered: string[] = [];
+  const harness = createCliActionExecutorHarness({ token, credentials, mode: 'plain', ctx: null,
+    sessionId: 'cli-global', serverId: 'home', serverIdentityId, serverHttpBaseUrl: home, runtimeActionMachineId: machineId,
+    resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+  }, { isApprovalExecutionOriginCurrent: async () => true, confidentialSecretFill: async ({ choice }) => {
+    if (choice.kind !== 'once') throw new Error('Expected the opened private answer');
+    delivered.push(choice.value);
+    return { status: 'filled', code: 'filled' };
+  } });
+  const store = createInMemoryWorkflowCoordinatorStore();
+  const controller = new AbortController();
+  const runId = `saved-browser-run-${reference}`;
+  let ask: string | undefined;
+  const agentCalls: string[] = [];
+  const coordinator = createTestWorkflowCoordinator({ store, browserAccountId: 'account',
+    resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
+    executeStep: async () => { agentCalls.push('agent'); return { kind: 'failed', code: 'provider_unavailable' }; },
+    action: { executor: harness.executor, buildContext: async input => ({ ...buildWorkflowActionContext(input),
+      serverId: 'home', serverIdentityId, runtimeAccountId: 'account', defaultSessionMachineId: machineId }),
+      resolveBrowserFill: async (input, invocationRecordId) => {
+        const { locator, savedSecretReference } = WorkflowBrowserSecretFillInputV1Schema.parse(input);
+        return { serverId: serverIdentityId, machineId, purpose: locator, browserSessionId: 'browser', viewId: 'view',
+          tabId: 'tab', origin: 'https://example.test', frameId: 'frame', documentId: 'document', navigationGeneration: 1,
+          field: { locator, focusId: 'focus', fieldId: 'password' }, savedSecretReference,
+          executionOrigin: { kind: 'run', runId, invocationRecordId } };
+      },
+      observeApproval: ({ artifactId, actionRequestId, actionId, signal }) => {
+        ask = artifactId;
+        return harness.observeRecordedApprovalExecution({ artifactId, signal, shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
+          expectedOrigin: { actionId: actionId!, requestId: actionRequestId, accountId: 'account', serverIdentityId, machineId } });
+      },
+      observeRun: async () => { throw new Error('Unexpected native Run'); } },
+  });
+  const saved = await serializeWorkflowDocumentYamlV1({ kind: 'happier.workflow', version: 1, title: 'Saved fill',
+    definition: { version: 1, inputs: [{ name: 'saved_secret', valueType: 'json', inputType: { hostType: 'savedSecretReference' }, required: true }],
+      defaults: {}, blocks: [{ kind: 'action', id: 'fill', actionId: BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1,
+        input: { locator: { kind: 'literal', value: '#password' }, savedSecretReference: { kind: 'input', name: 'saved_secret' } } }] } });
+  const reopened = await parseWorkflowDocumentYamlIngressV1(saved);
+  if (!reopened.ok) throw new Error(JSON.stringify(reopened));
+  const pending = runWithServerHttpBaseUrl(home, () => coordinator.run({ runId, definition: reopened.document.definition,
+    inputs: { saved_secret: { ref: reference } }, executionTarget: { kind: 'detached_run' }, signal: controller.signal,
+    ...(reference === 'account-one-secret' ? { automationCause: AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerId: 'nightly', triggerKind: 'schedule', triggerRevision: 0, occurredAt: 1,
+      evidence: { scheduledFor: 1 },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'nightly', evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+    }) } : {}),
+    origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'browser-start',
+      requester: { serverId: serverIdentityId, accountId: 'account' } } },
+    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }));
+  void pending.catch(() => undefined);
+  try {
+    await vi.waitFor(() => {
+      const row = store.list().find(row => row.blockId === 'fill');
+      expect(row?.lifecycle, JSON.stringify(row?.failureCause ?? row?.reason)).toBe('waiting_for_approval');
+      expect(ask).toBeDefined();
+    });
+    const readQuestion = () => runWithServerHttpBaseUrl(home, () => harness.deps.approvalsGet?.({ artifactId: ask!, serverId: 'home' }));
+    const question = ApprovalRequestV2Schema.parse(await readQuestion());
+    expect(question).toMatchObject({ status: 'open', actionArgs: { executionOrigin: { kind: 'run', runId },
+      savedSecretReference: { ref: reference } } });
+    if (reference === 'stop') {
+      controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      await pending.catch(() => undefined);
+      expect(await readQuestion()).toMatchObject({ status: 'canceled' });
+      expect(delivered).toEqual([]);
+    } else {
+      const value = `fixture-value-for-${reference}`;
+      const answered = await runWithServerHttpBaseUrl(home, () => harness.executor.continueConfidentialApprovalRequest({
+        v: 1, actionId: BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, artifactId: ask!, requestId: question.executionOriginV1.requestId,
+        request: question.actionArgs, accountEncryptionMode: 'plain', submit: false, choice: { kind: 'once', value },
+      }, { surface: 'rpc', authority: 'present_user', serverId: 'home', serverIdentityId, runtimeAccountId: 'account',
+        verifiedRunSecretAnswer: true }));
+      expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true, result: { status: 'filled' } });
+      for (const socket of wire.sockets) socket.wake();
+      await expect(pending).resolves.toMatchObject({ state: 'succeeded' });
+      expect(delivered).toEqual([value]);
+      expect(JSON.stringify([saved, reopened, store.list(), await readQuestion()])).not.toContain(value);
+    }
+    expect(agentCalls).toEqual([]);
+  } finally {
+    controller.abort();
     await pending.catch(() => undefined);
     wire.sockets.length = 0;
     restoreHttp();

@@ -122,7 +122,7 @@ describe('formatAttachIneligibilityFooter', () => {
     const metadata = {
       machineId: 'machine-from-ui',
       flavor: 'codex',
-      host: 'leeroy-mbp',
+      host: 'studio-mac',
       path: '/repo',
     };
     const rawSession = createSessionRecordFixture({
@@ -147,7 +147,7 @@ describe('formatAttachIneligibilityFooter', () => {
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
       },
       currentMachineId: 'machine-from-cli',
-      currentMachineHost: 'leeroy-mbp',
+      currentMachineHost: 'studio-mac',
       fetchSessionsPageFn: async () => ({
         sessions: [rawSession],
         nextCursor: null,

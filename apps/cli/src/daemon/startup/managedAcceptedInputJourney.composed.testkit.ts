@@ -1,9 +1,8 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import tweetnacl from 'tweetnacl';
 import { beforeEach, afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor, SessionSpawnNewActionResultV1Schema, SessionSpawnNewInputV2Schema,
   projectSessionSpawnNewActionInputV2, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -119,9 +118,9 @@ export function runManagedAcceptedInputJourney(sendNow: boolean): void {
       }); }` },
     }] });
     onTestFinished(() => compute.dispose());
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const controller = await db.machine.create({ data: { id: randomUUID(), accountId: guest.home.accountId,
-      installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), active: true,
+      installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), active: true,
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/controller', happyHomeDir: '/controller/.happier' }) } });
     const launch = { provider: { pluginId: nativeDeclaration.id, localId: 'vm' }, schemaVersion: 1, name: 'Retained guest', choices: {} };

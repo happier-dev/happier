@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { loadMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { MachineTargetNotCurrentReasonV1 } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
@@ -56,6 +57,7 @@ import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/prot
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectMachineActionRpcFailure, readActionFailureEnvelope, readMachineActionRpcFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -63,7 +65,7 @@ import { readHostReviewedChildOperationV1, readHostAdmittedReviewedChildV1 } fro
 import { readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { getActionSpec, isActionAboutSessionV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { createTargetedActionRpcRequestV1, TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
@@ -220,11 +222,14 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   const signal = params.context?.signal;
   const machineId = parsed.data.executionTarget.machineId;
   const root = params.context?.externalActionExecutionAuthorization;
+  const launch = params.context?.reservedDiscussionParticipantLaunch;
+  const reservation = launch && 'reserved' in launch ? launch : undefined;
   if (root?.binding.actionId === 'discussion.second_opinion.start') {
     const requester = readRequesterAccountActionContext(root);
     if (!params.context || !params.externalActionMachineInstallationId || !params.externalActionMachineRequestPrivateKey
       || !await isReviewedSessionActionCreationChild({ authorization: root, envelope: params.context.originalActionEnvelope,
-        actionId: 'session.spawn_new', machineId, params: parsed.data, ...(signal ? { signal } : {}) })) {
+        actionId: 'session.spawn_new', machineId, params: parsed.data,
+        ...(reservation ? { reservedDiscussionParticipantLaunch: reservation } : {}), ...(signal ? { signal } : {}) })) {
       return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     }
     if (!requester) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
@@ -239,8 +244,10 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       && params.context.verifyMachineAdmissionCurrent && await params.context.verifyMachineAdmissionCurrent()) return null;
     // Local server profile labels belong to this installation. The signed request crosses installations.
     const executionTarget = { ...parsed.data.executionTarget, serverId: root.binding.serverIdentityId };
-    const request = projectSessionSpawnHomeV2(parsed.data, executionTarget,
+    const spawn = projectSessionSpawnHomeV2(parsed.data, executionTarget,
       serverId => serverId === params.serverId || serverId === executionTarget.serverId);
+    const request = reservation ? createTargetedActionRpcRequestV1(spawn, { kind: 'machine', machineId },
+      { reservedDiscussionParticipantLaunch: reservation }) : spawn;
     const reply = await callExactMachineRpc({ credentials: requester.credentials,
       serverUrl: params.serverUrl, machineId, method: RPC_METHODS.SESSION_SPAWN_NEW, request,
       requestOrigin: REQUESTER_SPAWN_ORIGIN,
@@ -248,7 +255,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       externalAction: { context: params.context, effectActionId: 'session.spawn_new',
         installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey },
       ...(signal ? { signal } : {}) });
-    const result = SessionSpawnNewResultV1Schema.safeParse(reply);
+    const result = answerReader(SessionSpawnNewResultV1Schema).safeParse(reply);
     if (result.success) return { ok: true, result: result.data };
     const failure = readActionFailureEnvelope(reply) ?? readMachineActionRpcFailure(reply);
     return failure ? projectMachineActionRpcFailure(failure)
@@ -265,8 +272,9 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       requiredMachineKind: 'persistent', ...(signal ? { signal } : {}) });
   if (!target.access) return null;
   const profile = await profilePromise;
-  const pool = params.context?.sessionCreationDefaults?.multiProviderPool;
-  if (target.access.custodian.accountId === profile.id && !params.requireTargetAction && !pool && !params.poolAuthoring) return null;
+  const creationDefaults = params.context?.sessionCreationDefaults;
+  const pool = creationDefaults?.multiProviderPool;
+  if (target.access.custodian.accountId === profile.id && !params.requireTargetAction && !pool && !params.poolAuthoring && !reservation) return null;
   // An Agent, a connected assistant or a program isn't the person. This computer has already applied the person's own
   // settings to it, and their sign-in stays here.
   const startsWithoutSignIn = params.context?.surface === 'agent' || params.context?.surface === 'mcp'
@@ -283,7 +291,17 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   const endSignIn = startsWithoutSignIn && presetCustodian && presetCustodian.accountId !== profile.id && params.context
     ? params.followAdmittedStartSignIn?.(requestId, params.context) : undefined;
   const execution = await dispatchOriginalAccountAction({ credentials: params.credentials, actionId: 'session.spawn_new',
-    resolvedSessionAgent: readSessionCreationAgentTools(params.context?.sessionCreationDefaults),
+    resolvedSessionAgent: readSessionCreationAgentTools(creationDefaults),
+    ...(creationDefaults ? {
+      prepareAgentAccountSettings: async agent => {
+        const admitted = creationDefaults.agentAccountSettingsByAgentTargetKey?.[buildQualifiedPluginContributionKey(agent)];
+        if (admitted) return admitted;
+        const { admitAgentAccountSettings } = await import('@/session/creation/admitAgentAccountSettings');
+        const { resolveBuiltInContributions } = await import('@/plugins/projection/registry/resolveBuiltInContributions');
+        const declarations = resolveBuiltInContributions({ pluginIds: [agent.pluginId] }).settings ?? [];
+        return admitAgentAccountSettings({ agent, context: creationDefaults.context, nearer: creationDefaults.nearerSettings, declarations });
+      },
+    } : {}),
     input: params.poolAuthoring ?? projectSessionSpawnNewActionInputV2(parsed.data), target: { kind: 'machine', machineId }, serverHttpBaseUrl: params.serverUrl,
     serverIdentityId: params.serverIdentityId, requestId,
     // The person's answer, or their "allow", was already given here. The Preset's computer can't ask them again.
@@ -297,15 +315,17 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     } : {}),
     ...(before !== undefined ? { restrictedSpawnBeforeActionSelection: before } : {}),
     ...(params.copiesSession ? { copiesSession: params.copiesSession } : {}),
+    ...(launch ? { reservedDiscussionParticipantLaunch: launch } : {}),
+    ...(params.context?.discussionParticipantSessionId ? { discussionParticipantSessionId: params.context.discussionParticipantSessionId } : {}),
     ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
     ...(params.scopedSessionSource ? { scopedSessionSource: { ...params.scopedSessionSource,
       agentStartWorkDepth: params.context?.agentStartWorkDepth } } : {}),
     ...(params.context?.authority ? { authority: params.context.authority } : {}),
     ...(signal ? { signal } : {}) }).finally(() => endSignIn?.());
   if (!execution.ok) return execution;
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+  const approval = answerReader(ActionApprovalRequestCreatedResultSchema).safeParse(execution.result);
   if (approval.success) return { ...execution, result: approval.data };
-  const output = SessionSpawnNewMachineActionResultV1Schema.safeParse(execution.result);
+  const output = answerReader(SessionSpawnNewMachineActionResultV1Schema).safeParse(execution.result);
   return output.success ? { ok: true, result: readSessionSpawnNewActionResultV1(output.data) }
     : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
 }
@@ -397,9 +417,10 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
     effectActionId: params.externalAction.effectActionId, method: params.method,
     target: { machineId: params.machineId, installationId: params.externalAction.installationId },
     reviewedChild: readHostAdmittedReviewedChildV1(params.externalAction.context) ?? undefined }) : null;
-  // Backup spends its reviewed proof. Fleet's lookup is an Account read under the root;
-  // only the native Machine RPC spends the summary effect.
-  const moveChildRead = childFamily !== null && childFamily !== 'backup_receiver_setup' && childFamily !== 'fleet_vitals';
+  // Backup spends its reviewed proof. Fleet's and a Registry install's lookup is an Account read under
+  // the root; only Fleet's native Machine RPC spends another effect, the summary.
+  const moveChildRead = childFamily !== null && childFamily !== 'backup_receiver_setup' && childFamily !== 'fleet_vitals'
+    && childFamily !== 'registry_agent_install';
   const codecEffectActionId = childFamily === 'fleet_vitals' ? externalAuthorization?.binding.actionId : params.externalAction?.effectActionId;
   if (params.externalAction && (!externalAuthorization || !externalTarget)) {
     throw new Error('External Action Machine HTTP authorization is unavailable');
@@ -481,9 +502,8 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
         id?: unknown;
         kind?: 'persistent' | 'ephemeral_session_runner';
         installationId?: string | null;
-        installationPublicKey?: unknown;
+        installationMlDsa65PublicKey?: unknown;
         installationXWingPublicKey?: unknown;
-        installationXWingKeySignature?: unknown;
         installationKeySelfBindingV1?: unknown;
         operationProtocolCapabilities?: unknown;
         operationProtocolCapabilitiesRevision?: unknown;
@@ -562,8 +582,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
       : {}),
   });
   return { codec, access, accessClass, kind: actualMachineKind, installationId: raw?.installationId,
-    installationPublicKey: raw?.installationPublicKey, installationXWingPublicKey: raw?.installationXWingPublicKey,
-    installationXWingKeySignature: raw?.installationXWingKeySignature,
+    installationMlDsa65PublicKey: raw?.installationMlDsa65PublicKey, installationXWingPublicKey: raw?.installationXWingPublicKey,
     installationKeySelfBindingV1: raw?.installationKeySelfBindingV1,
     machineRpcAuthorization: requesterHeaders?.ok ? requesterHeaders.machineRpcAuthorization : undefined,
     operationProtocolCapabilities: raw?.operationProtocolCapabilities,
@@ -1070,6 +1089,9 @@ export async function callExactMachineRpc(call: Readonly<{
           decryptRaw: async (ciphertext) => machineCodec.decodeRpc(ciphertext),
         },
       };
+      if (wrappedAction?.success && wrappedAction.data.reservedDiscussionParticipantLaunch && content.mode !== 'e2ee') {
+        throw new MachineRpcEncryptionModeMismatchError(machineId);
+      }
       return await readRpcObservation({ request, signal: attemptSignal,
         observation: params.reattachOnReconnect === true ? undefined : params.reattachOnReconnect,
         read: async request => {

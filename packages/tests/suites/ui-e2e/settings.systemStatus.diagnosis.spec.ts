@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { test, expect } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -17,6 +16,8 @@ import {
   normalizeLoopbackBaseUrl,
   waitForAuthenticatedHomeUi,
 } from '../../src/testkit/uiE2e/pageNavigation';
+import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
+import { queryServerLightDb } from '../../src/testkit/serverLightDb';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
@@ -24,39 +25,11 @@ function resolveServerLightSqliteDbPath(params: { suiteDir: string }): string {
   return resolve(join(params.suiteDir, 'server-light-data', 'happier-server-light.sqlite'));
 }
 
-function readLatestMachineIdFromServerLightDb(params: { suiteDir: string }): string {
-  const dbPath = resolveServerLightSqliteDbPath({ suiteDir: params.suiteDir });
-  const raw = execFileSync('sqlite3', ['-json', dbPath, 'select id from Machine order by createdAt desc limit 1;'], {
-    encoding: 'utf8',
-  });
-  const parsed = JSON.parse(raw) as Array<{ id?: unknown }>;
-  const id = parsed?.[0]?.id;
-  if (typeof id === 'string' && id.trim().length > 0) {
-    return id.trim();
-  }
-  throw new Error(`Failed to read machine id from server light sqlite db: ${dbPath}`);
-}
-
-async function waitForLatestMachineId(params: { suiteDir: string; timeoutMs?: number }): Promise<string> {
-  const timeoutMs = params.timeoutMs ?? 60_000;
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < timeoutMs) {
-    try {
-      return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-    } catch {
-      await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
-    }
-  }
-  return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-}
-
 function readMachineActiveFromServerLightDb(params: { suiteDir: string; machineId: string }): boolean | null {
   const dbPath = resolveServerLightSqliteDbPath({ suiteDir: params.suiteDir });
   try {
     const query = `select active from Machine where id = '${params.machineId.replaceAll("'", "''")}' limit 1;`;
-    const raw = execFileSync('sqlite3', ['-json', dbPath, query], { encoding: 'utf8' });
-    const parsed = JSON.parse(raw) as Array<{ active?: unknown }>;
-    const active = parsed?.[0]?.active;
+    const active = queryServerLightDb(dbPath, query)[0]?.active;
     if (active === 1 || active === true) return true;
     if (active === 0 || active === false) return false;
     return null;
@@ -179,7 +152,7 @@ test.describe('ui e2e: System Status + Diagnosis screens', () => {
         },
       });
 
-      const machineId = await waitForLatestMachineId({ suiteDir, timeoutMs: 120_000 });
+      const machineId = await waitForDaemonMachineId({ cliHomeDir });
       await expect.poll(
         async () => readMachineActiveFromServerLightDb({ suiteDir, machineId }),
         { timeout: 180_000 },

@@ -1,8 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { USAGE_COACH_UNDO_ACTION_ID, USAGE_COACH_DISMISS_ACTION_ID, USAGE_COACH_SNOOZE_ACTION_ID, USAGE_QUERY_ACTION_ID_V1 } from '../../usage/usageActionIdsV1.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actionIds.js';
 import type { ActionId } from '../actionIds.js';
 import type { ActionExecuteResult, ActionExecuteFailure } from '../actionExecutionResult.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
 import { SettingsDeclarationActionOutputSchemasV1 } from '../settingsDeclarationActionFamily.js';
 import { UsageCoachApplyInputSchema, UsageCoachUndoInputSchema, UsageCoachDismissInputSchema,
     UsageCoachSnoozeInputSchema, type UsageCoachReversal } from '../../usage/coach/coachActions.js';
@@ -23,7 +23,7 @@ const failure = (errorCode: string, details?: unknown): ActionExecuteFailure =>
     ({ ok: false, errorCode, error: errorCode, ...(details === undefined ? {} : { details }) });
 const record = (value: unknown): Readonly<Record<string, unknown>> | null =>
     value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
-const paused = (result: ActionExecuteResult) => !result.ok || ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success;
+const paused = (result: ActionExecuteResult) => !result.ok || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success;
 
 /** The one reading of what an exact finding offers now: the approval names it, and Apply does it. */
 export async function resolveUsageCoachRemedy(value: unknown, child: Child):

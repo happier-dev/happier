@@ -1,7 +1,7 @@
 import { WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { declaresWorkflowReadingReportV1, WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { WORKFLOW_STEP_FAILURE_FIELDS, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, readWorkflowAuthoredComparisonField, resolveWorkflowDraftResultPathTarget, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, readWorkflowAuthoredComparisonField, readWorkflowAuthoredItemType, resolveWorkflowDraftResultPathTarget, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import {
   projectWorkflowBlockResultFields,
@@ -13,7 +13,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { resolveAutomationEventFilterScalarLeafV1 } from '@happier-dev/protocol/automations/automationEventV1';
 
-import { listWorkflowProducerOptions, resolveWorkflowReferenceScopeFacts, type WorkflowProducerOption, type WorkflowReferenceConsumer, type WorkflowReferenceConsumerTarget } from '@/sync/domains/workflows/workflowAuthoring';
+import { listWorkflowProducerOptions, resolveWorkflowItemsReference, resolveWorkflowReferenceScopeFacts, type WorkflowProducerOption, type WorkflowReferenceConsumer, type WorkflowReferenceConsumerTarget } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
@@ -175,14 +175,12 @@ function resultFieldsOf(draft: WorkflowEditorDraft, blockId: string) {
   return block === null ? null : projectWorkflowBlockResultFields(block);
 }
 
-/**
- * The value's type, as far as the authored definition says it. A value nothing types (a child
- * workflow's result, a loop's item) is `unknown`, and every test stays available for it.
- */
+/** The authored type of a value. Conditions allow every test for an unknown type. */
 export function resolveWorkflowConditionValueFacts(
   draft: WorkflowEditorDraft,
   reference: WorkflowValueReference,
   context?: WorkflowValueContext,
+  consumer?: WorkflowReferenceConsumer & Readonly<{ blockId: WorkflowReferenceConsumerTarget }>,
 ): WorkflowConditionValueFacts {
   switch (reference.kind) {
     case 'literal':
@@ -235,8 +233,12 @@ export function resolveWorkflowConditionValueFacts(
     }
     case 'iteration':
       return reference.field === 'stopReason' ? TEXT : NUMBER;
-    case 'item':
-      return reference.field === 'value' ? UNKNOWN : NUMBER;
+    case 'item': {
+      if (reference.field !== 'value') return NUMBER;
+      if (consumer === undefined || reference.path?.length) return UNKNOWN;
+      const type = readWorkflowAuthoredItemType(draft, resolveWorkflowItemsReference(draft, consumer.blockId, consumer));
+      return type === undefined ? UNKNOWN : { type };
+    }
     default:
       return UNKNOWN;
   }
@@ -335,7 +337,7 @@ export function listWorkflowConditionValueOptions(
       category,
       title,
       reference,
-      resolveWorkflowConditionValueFacts(draft, reference, presentation),
+      resolveWorkflowConditionValueFacts(draft, reference, presentation, { blockId: consumerBlockId, ...consumer }),
       typeLabelOverride,
     );
   };

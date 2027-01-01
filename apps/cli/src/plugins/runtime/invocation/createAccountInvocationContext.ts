@@ -5,7 +5,7 @@ import { PLUGIN_ACCOUNT_STORAGE_UNAVAILABLE_CODE } from '../context/storage';
 
 /** The same restricted Account context for Actions and in-process deployment callbacks. */
 export function createAccountInvocationContext(context: Pick<PluginInvocationContext,
-    'plugin' | 'contribution' | 'surface' | 'invokedAtMs' | 'signal' | 'requestId' | 'caller' | 'sessionTargetsV1' | 'services'>,
+    'plugin' | 'contribution' | 'surface' | 'invokedAtMs' | 'signal' | 'requestId' | 'caller' | 'readAcceptedWorkflowTriggerEventValue' | 'sessionTargetsV1' | 'services'>,
     accountScope?: PluginAccountActionContext['accountScope'],
     decideCanvasEditProposal?: PluginAccountActionContext['services']['decideCanvasEditProposal'],
     designBuilds?: PluginAccountActionContext['services']['designBuilds']): PluginAccountActionContext {
@@ -14,6 +14,8 @@ export function createAccountInvocationContext(context: Pick<PluginInvocationCon
         invokedAtMs: context.invokedAtMs, signal: context.signal,
         ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
         ...(context.caller ? { caller: context.caller } : {}),
+        ...(context.readAcceptedWorkflowTriggerEventValue === undefined ? {}
+            : { readAcceptedWorkflowTriggerEventValue: context.readAcceptedWorkflowTriggerEventValue }),
         ...(accountScope ? { accountScope } : {}),
         ...(context.sessionTargetsV1 ? { sessionTargetsV1: context.sessionTargetsV1 } : {}),
         services: Object.freeze({

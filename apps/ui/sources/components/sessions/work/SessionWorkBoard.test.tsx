@@ -111,6 +111,9 @@ describe('SessionWorkBoard', () => {
         expect(onOpenItem).toHaveBeenLastCalledWith(projection.agents.find(({ key }) => key === live[0]));
         await pressTestInstanceAsync(screen.findByTestId(`session-work-board-choose:${live[0]}`)!);
         expect([...selection.keys]).toEqual(live.slice(1));
+        // A screen reader hears which are chosen.
+        const checked = (key: string) => screen.findHostByTestId(`session-work-board-choose:${key}`)!.props.accessibilityState?.checked;
+        expect(live.slice(0, 2).map(checked)).toEqual([false, true]);
         onOpenItem.mockClear();
         await act(async () => selection.chooseSeveral());
         await pressTestInstanceAsync(card(live[0]!));

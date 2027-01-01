@@ -1,12 +1,15 @@
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { stripVTControlCharacters } from 'node:util';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol';
+import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { LocalServiceEstablishmentFailureV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { readDeploymentTemplateInstantiationPartialV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
@@ -43,7 +46,7 @@ export function normalizeActionExecuteResult(result: ActionExecuteResult, option
   if (!result.ok) {
     result = projectActionFailureForAgentV1(result);
     const goalControlFailure = SessionGoalControlFailureV1Schema.safeParse(result.goalControlFailure);
-    const failureCause = ActionFailureCauseV1Schema.safeParse(result.failureCause);
+    const failureCause = ActionFailureCauseV1AnswerSchema.safeParse(result.failureCause);
     const errorMessage = resolveActionFailureMessage(result.error, failureCause.success ? failureCause.data : undefined, result.errorCode, result.details, options);
     return {
       ok: false,
@@ -71,7 +74,7 @@ export function normalizeActionExecuteResult(result: ActionExecuteResult, option
       error: message ?? errorCode, ...(dataObj.details === undefined ? {} : { details: dataObj.details }) });
     const details = projected.details;
     const goalControlFailure = SessionGoalControlFailureV1Schema.safeParse(dataObj.goalControlFailure);
-    const failureCause = ActionFailureCauseV1Schema.safeParse(dataObj.failureCause);
+    const failureCause = ActionFailureCauseV1AnswerSchema.safeParse(dataObj.failureCause);
     const errorMessage = resolveActionFailureMessage(message === undefined && projected.error === errorCode ? undefined : projected.error,
       failureCause.success ? failureCause.data : undefined, errorCode, details, options);
     return {
@@ -151,7 +154,19 @@ export function formatCliActionFailureText(
     : deployment?.dataAdoption
       ? [`${terminalField(deployment.dataAdoption.receipt.projectName ?? 'The database project')} was created. Open the copy in the Happier app and choose the database to connect.`]
       : [];
-  return [summary, diagnostics, recovery, ...databaseRecovery].filter(Boolean).join('\n');
+  const { details } = projected;
+  // Home refusals can carry their recovery facts inside the retained response.
+  const deploymentDetails = isRecord(details) && details.ok === false && details.error === projected.code
+    && isRecord(details.details) ? details.details : details;
+  const deploymentRemedy = ACTION_ID_FAMILIES_V1.deployments.some(id => id === options?.actionId)
+    ? readDeploymentRefusalRecoveryV1(projected.code, deploymentDetails, undefined, cause)?.remedy
+    : undefined;
+  const deploymentRecovery = deploymentRemedy ? terminalField(deploymentRemedy) : undefined;
+  return [
+    summary, diagnostics, recovery, ...databaseRecovery,
+    deploymentRecovery && !summary.includes(deploymentRecovery) && !databaseRecovery.includes(deploymentRecovery)
+      ? deploymentRecovery : null,
+  ].filter(Boolean).join('\n');
 }
 
 /** Every thrown Action failure consumes the Protocol owner's typed carrier. */

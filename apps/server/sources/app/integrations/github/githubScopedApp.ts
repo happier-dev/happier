@@ -7,13 +7,13 @@ import {
     MachineInstallationBindingPayloadV1Schema,
     MachineInstallationStoredBindingSchema,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { hostedBrokerContribution as repositoryBroker } from '@happier-dev/plugins-scm-github/hosted-broker';
 import { App, Octokit } from 'octokit';
 import { z } from 'zod/mini';
 
 import {
     defineBrokerHostedOperation,
     defineBrokerHostedStandingRead,
-    type HostedBrokerContribution,
 } from '@/app/deployments/privateBroker/privateBrokerJobs';
 import type { HostedBrokerCredentialLifecycle } from '@/app/deployments/privateBroker/privateBrokerEntryRenewal';
 import type { HostedBrokerSignIn } from '@/app/deployments/privateBroker/privateBrokerOAuth';
@@ -248,7 +248,7 @@ const repositoryCredentialOperation = defineBrokerHostedOperation({
     },
 });
 
-export const hostedBrokerContribution: HostedBrokerContribution = {
+export const hostedBrokerContribution: import('@/app/plugins/readHostedBrokerContributions').BundledHostedBrokerContribution = {
     pluginId: GITHUB_APP_BROKER_SERVICE_V1.pluginId,
     oauthAuthenticationModeIds: GITHUB_MANAGED_APP_BROKER_OAUTH,
     readOAuth(service, mode) {
@@ -257,6 +257,7 @@ export const hostedBrokerContribution: HostedBrokerContribution = {
         }
     },
     operations: [
+        ...repositoryBroker.operations,
         repositoryCredentialOperation,
         defineGitHubAppRead('describe', async ({ includeBrokerEntry }, app, signal, { registrationId, ...brokerEntry }) => ({
             registrationId, ...await describeApp(app, signal), ...(includeBrokerEntry ? { brokerEntry } : {}),
@@ -302,7 +303,9 @@ export const hostedBrokerContribution: HostedBrokerContribution = {
     signIn: [githubSignIn(GITHUB_APP_BROKER_ACTIONS_V1.signInIdentity), githubSignIn(GITHUB_APP_BROKER_ACTIONS_V1.signInSharedInstallation)],
     readCredentialLifecycle(service, mode) {
         if (service !== GITHUB_APP_BROKER_SERVICE_V1.localId
-            || (mode !== GITHUB_APP_BROKER_MODE_V1 && mode !== GITHUB_APP_MANIFEST_BROKER_MODE_V1)) return;
+            || (mode !== GITHUB_APP_BROKER_MODE_V1 && mode !== GITHUB_APP_MANIFEST_BROKER_MODE_V1)) {
+            return repositoryBroker.readCredentialLifecycle(service, mode);
+        }
         const materialize: HostedBrokerCredentialLifecycle['materialize'] = async ({ credentialValues, configurationValues, destination }) => {
             const parsed = appCredential.safeParse({
                 githubHost: destination,

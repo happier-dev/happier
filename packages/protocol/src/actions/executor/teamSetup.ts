@@ -1,9 +1,10 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { MachineSetupApplyResultV1Schema, waitForMachineSetupOperationV1 } from '../../machines/managed/actionsV1.js';
 import { OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
 import { TEAM_SETUP_RUN_ACTION_ID_V1, TEAM_SETUP_RUN_CHILD_ACTION_IDS_V1 as CHILD } from '../../teams/actionIdsV1.js';
 import type { TeamSetupBatchInputV1, TeamSetupBatchResultV1 } from '../../teams/setupBatchV1.js';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, type ActionExecuteResult } from '../actionExecutionResult.js';
+import { ActionExecuteFailureSchema, type ActionExecuteResult } from '../actionExecutionResult.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import { readHostAdmittedReviewedParentV1 } from './deploymentRoleChild.js';
 import type { ActionExecutorContext, HostReviewedChildrenPlanV1 } from './types.js';
@@ -24,7 +25,7 @@ export function describeTeamSetupBatch(input: TeamSetupBatchInputV1) {
 
 function decodeOwnerResult<T>(result: ActionExecuteResult, parse: (value: unknown) => T) {
   if (!result.ok) return ActionExecuteFailureSchema.parse(result);
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+  const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
   return { ok: true as const, result: approval.success ? approval.data : parse(result.result) };
 }
 

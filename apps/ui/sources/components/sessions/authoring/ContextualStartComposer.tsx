@@ -33,6 +33,7 @@ import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentat
 import { useDetailsTabPresentationField } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { resolveExecutableModelParticipantDisplay, useExecutableParticipantLabels } from './useExecutableParticipantLabel';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { StatusPill } from '@/components/ui/status/StatusPill';
@@ -54,6 +55,8 @@ export type ContextualStartComposerInput = Omit<WhoInput, 'onChoose'> & Readonly
     showWhere: boolean;
     onProject: (project: WorkflowProjectTargetV1 | null) => void;
     initialTarget?: WorkflowProjectTargetV1;
+    /** The only computers Where offers, for a host that takes fewer than all. */
+    whereMachines?: Parameters<typeof useDiscussionWorkflowProject>[3];
 }>;
 
 /** Discovery for the full participant flow. Run supplies its already-owned choices instead. */
@@ -88,7 +91,7 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
         ...(named.directory.kind === 'path' ? { directory: named.directory.path } : {}) };
     const who = useExecutableParticipantSectionsFromDiscovery({ ...input, place, query: input.query ?? query,
         takesPresets: input.startAs?.kinds.includes('preset') }, discovery);
-    const where = useDiscussionWorkflowProject(input.accountLifetime, input.enabled && input.showWhere, input.initialTarget);
+    const where = useDiscussionWorkflowProject(input.accountLifetime, input.enabled && input.showWhere, input.initialTarget, input.whereMachines);
     const { onProject } = input;
     React.useEffect(() => {
         if (input.enabled && input.showWhere) onProject(where.project && isWorkflowProjectTarget(where.project) ? where.project : null);
@@ -161,8 +164,14 @@ export function useContextualStartComposer(source: ContextualStartSource, admiss
     rootStep: SelectionListStep;
     selectedIds: ContextualStartSource['selectedIds'];
 } {
+    const browsing = !source.search?.value.trim();
     const rootStep = React.useMemo<SelectionListStep>(() => {
-        const sections = source.sections.filter(entry => admissible.who.includes(entry.category)).map(entry => entry.section);
+        const sections = source.sections.filter(entry => admissible.who.includes(entry.category)).map(({ section }) => {
+            if (!browsing || section.kind !== 'static') return section;
+            const options = section.options.filter((option: SelectionListOption & WhoChoiceFacts) =>
+                !option.searchOnly || source.selectedIds.has(option.id));
+            return options.length === section.options.length ? section : { ...section, options };
+        });
         return { id: 'contextual-start-who', sections,
             inputPlaceholder: sections.some(section => section.kind === 'dynamic')
                 ? t('session.collaboration.discussion.manage.invitePlaceholder') : undefined,
@@ -171,7 +180,7 @@ export function useContextualStartComposer(source: ContextualStartSource, admiss
             emptyStateLabel: t(source.loading ? 'common.loading' : 'session.collaboration.discussion.controls.whoEmpty'),
             emptyStateForQuery: () => ({ label: t(source.loading ? 'common.loading' : 'selectionList.emptyMatch') }),
         };
-    }, [admissible.who, source.loading, source.sections]);
+    }, [admissible.who, browsing, source.loading, source.sections, source.selectedIds]);
     const previousWhere = React.useRef(source.where);
     const where = source.where === null ? null : retainShallow(previousWhere.current ?? undefined, source.where);
     React.useLayoutEffect(() => { previousWhere.current = where; }, [where]);
@@ -225,7 +234,7 @@ const WHO_PREVIEW = { picks: 4, whole: 6 } as const;
  * What a kind's owner already knows about its choice: `pick: false` says it isn't ready, or that this start can't tell
  * it is one for the job. It then waits in Show all instead of standing among the folded picks.
  */
-export type WhoChoiceFacts = Readonly<{ pick?: boolean; /** Somebody else's: its owner reads along. */ borrowed?: boolean }>;
+export type WhoChoiceFacts = Readonly<{ pick?: boolean; searchOnly?: boolean; /** Somebody else's: its owner reads along. */ borrowed?: boolean }>;
 const isReadyPick = (option: SelectionListOption & WhoChoiceFacts) => option.pick !== false;
 
 /** One row's kind in words, where the short list mixes kinds without their headings (lab T3-A). */
@@ -335,7 +344,7 @@ function WhoFactButton(props: Omit<React.ComponentProps<typeof SelectionListTile
  * under the list.
  * Change opens that recipe there too and sets the question aside until it closes.
  */
-export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, added, presentationKey, whoCommandScope, choice = 'multiple', form = 'full' }: Readonly<{
+export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, added, presentationKey, whoCommandScope, choice = 'multiple', form = 'full', overview }: Readonly<{
     model: ContextualStartComposerModel;
     /**
      * `short` (lab T3-A): a few mixed rows, each naming its kind, as a list until the person sets tiles; the search,
@@ -343,6 +352,11 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
      * start that is one quick wish beside other work.
      */
     form?: 'full' | 'short';
+    /**
+     * An invitation's list (lab story 11): All shows these kinds, in this order and never folded; every other kind waits
+     * behind its chip, and a search reaches them all. The host's window names the list, so it draws no label of its own.
+     */
+    overview?: readonly ContextualStartAdmissibleSet['who'][number][];
     /**
      * `single`: the host keeps one choice (`selectedIds` holds at most one) and replaces it from each tile's
      * `onSelect`. Tiles draw no box; the chosen tile stays marked in the list (lab presets-crews-final pcWho).
@@ -360,8 +374,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     whoContent?: React.ReactNode;
     whoAccessory?: Readonly<{ label: string; render: (close: () => void) => React.ReactNode }>;
     details?: ReadonlyMap<string, () => React.ReactNode>;
-    /** The host's own options of an agent the person added: said on its line and drawn over its recipe. */
-    added?: Readonly<{ line: (index: number, recipe: string) => string; render: (index: number) => React.ReactNode }>;
+    /** The host's own options of an agent the person added: said after its model on its line, and drawn over its recipe. */
+    added?: Readonly<{ line: (index: number, model: string | null) => string; render: (index: number) => React.ReactNode }>;
 }>) {
     const { theme } = useUnistyles();
     const { source } = model;
@@ -379,6 +393,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     const short = form === 'short';
     const [presentation, setPresentation] = useParticipantPickerPresentation(short ? 'table' : 'grid');
     const grid = presentation === 'grid';
+    const phone = useDeviceType() === 'phone';
     const [accessoryOpen, setAccessoryOpen] = React.useState(false);
     const accessoryAnchorRef = React.useRef<View | null>(null);
     const closeAccessory = React.useCallback(() => setAccessoryOpen(false), []);
@@ -425,21 +440,21 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             const { launch } = selection;
             const shown = resolveExecutableModelParticipantDisplay(launch, addedMachines ?? []);
             const recipe = formatRecipeSummary(launch, addedMachines ?? []);
-            const recipeSummary = added?.line(index, recipe) ?? recipe;
+            const recipeSummary = added?.line(index, shown.modelLabel ?? null) ?? recipe;
             return {
                 id: `who:added:${index}`,
                 icon: <SessionAgentCatalogIdentityIcon agentId={shown.agentId ?? launch.agentTarget.identity.localId}
                     machineId={launch.executionTarget.machineId} serverId={launch.executionTarget.serverId} size={ICON_SIZE.md} />,
                 label: addedLabels[index] ?? t('session.collaboration.discussion.heldParticipant'),
-                // A list row says its recipe once, in the line that opens it.
-                subtitle: grid ? recipeSummary : undefined,
-                searchText: recipeSummary,
+                subtitle: recipeSummary, subtitleLines: grid || !phone ? 1 : 2,
+                searchText: added ? `${recipeSummary} ${recipe}` : recipeSummary,
                 disabled: busy, onSelect: () => onChoose?.(selection),
-                // The tile's fact line is its recipe, and opens it (lab qa-1216: the line opens the setup).
+                // A tile's fact line is its recipe, and opens it (lab qa-1216: the line opens the setup). A list row keeps the
+                // recipe as its own line (two on a phone), with Change and its box at the row's end (lab dpRev `two`, `twoP`).
                 rightAccessoryOutsidePressable: true,
                 rightAccessory: <View collapsable={false} ref={node => { factAnchors.current.set(`who:added:${index}`, node); }}>
                     <WhoFactButton optionId={`who:added:${index}`} testID="second-opinion.change-model"
-                        label={recipeSummary || t('common.change')}
+                        label={(grid && recipeSummary) || t('common.change')}
                         accessibilityLabel={t('common.change')}
                         disabled={busy || openRecipe !== null}
                         onPress={() => { openOptions(`who:added:${index}`); setRecipe('change');
@@ -462,7 +477,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             // tile itself opens the same fix. Otherwise the line opens its options (owner ruling F17).
             const fixes = !option.onSelect && !option.openStep;
             const decoration = { ...(grid || short ? {} : compactFact), rightAccessoryOutsidePressable: true,
-                rightAccessory: <View collapsable={false} ref={node => { factAnchors.current.set(option.id, node); }}>
+                rightAccessory: <View collapsable={false} style={styles.factAnchor} ref={node => { factAnchors.current.set(option.id, node); }}>
                     <WhoFactButton optionId={option.id} testID={`contextual-start-change:${option.id}`}
                         label={fact || t('common.change')} accessibilityLabel={t('common.change')}
                         tone={fixes ? 'attention' : undefined}
@@ -475,7 +490,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             ? { ...section, title: headed ? section.title : undefined, rightAccessory: undefined, count: undefined,
                 options: section.options.map(decorate) }
             : headed ? section : { ...section, title: undefined };
-        const rank = (id: string) => WHO_SECTION_ORDER.indexOf(categoryOf.get(id) ?? 'session');
+        const order = overview ? [...overview, ...WHO_SECTION_ORDER] : WHO_SECTION_ORDER;
+        const rank = (id: string) => order.indexOf(categoryOf.get(id) ?? 'session');
         const byKind = (sections: readonly SelectionListSectionDescriptor[]) => [...sections].sort((a, b) => rank(a.id) - rank(b.id));
         // Whoever is chosen stands first, before the kinds (lab `review-pane`): the agents the person added, then the
         // chosen rows. A host with one choice keeps its tiles in place and marks the one taken.
@@ -494,6 +510,20 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                 .filter(section => categoryOf.get(section.id) === whoFilter)
                 .map(section => decorateSection(section, false)), ...addSection];
             return { step: { ...model.rootStep, sections: splitWhoCommands(sections) }, selectedIds };
+        }
+        if (overview) {
+            const stands = (section: SelectionListSectionDescriptor) => whoQuery.trim() !== ''
+                || overview.includes(categoryOf.get(section.id) ?? 'session');
+            const waiting = new Set(agentSections.filter(section => !stands(section)).map(section => section.id));
+            // A kind that couldn't be read says so with its Retry here too; its choices still wait behind its chip.
+            const shown = agentSections.flatMap(section => stands(section) ? [section]
+                : section.kind === 'static' && section.status?.kind === 'failed' ? [{ ...section, options: [] }] : []);
+            return { step: { ...model.rootStep, sections: [
+                // What is chosen of a kind that waits behind its chip stays in sight.
+                ...chosenFirst(candidates.filter(({ option, sectionId }) => waiting.has(sectionId) && selectedIds.has(option.id))
+                    .map(({ option }) => option)),
+                ...splitWhoCommands([...byKind([...shown, ...peopleSections])
+                    .map(section => decorateSection(section, true)), ...addSection])] }, selectedIds };
         }
         // A short list shows whole, people after it; only a longer one folds (people then wait inside Show all).
         // A search reaches every row, so it never searches only the folded picks.
@@ -573,7 +603,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             sections: [...chosenFirst(lead),
                 ...byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])]),
                 commandSection] }, selectedIds };
-    }, [addAgent, added, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, hostAddAgent?.testID, hostAddAgent?.label, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
+    }, [addAgent, added, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, hostAddAgent?.testID, hostAddAgent?.label, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, overview, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery, phone]);
     const listSelection = React.useMemo(() => single
         ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
         : { kind: 'multiple' as const, selectedIds: display.selectedIds }, [display.selectedIds, single]);
@@ -581,8 +611,9 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     const presentKinds = React.useMemo(() => {
         const present = new Set(source.sections.filter(entry => model.admissible.who.includes(entry.category)
             && (entry.section.kind !== 'static' || entry.section.options.some(option => !isWhoListRow(option)))).map(entry => entry.category));
-        return WHO_FILTER_KINDS.filter(kind => present.has(kind));
-    }, [model.admissible.who, source.sections]);
+        // Crews lead an invitation's All already, so they need no chip there.
+        return WHO_FILTER_KINDS.filter(kind => present.has(kind) && !(overview && kind === 'crew'));
+    }, [model.admissible.who, overview, source.sections]);
     // A search empties a kind without withdrawing it: its chip stays, at 0, so a chosen filter can always be left.
     const [offeredKinds, setOfferedKinds] = React.useState(presentKinds);
     React.useEffect(() => { if (whoQuery.trim() === '') setOfferedKinds(presentKinds); }, [presentKinds, whoQuery]);
@@ -639,7 +670,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         <View>
             {/* The label's own actions slot keeps Change and the accessory together at its end, on its line. Add an agent
                 is the list's own last row (lab presets-crews-final pcWho), so the label never offers it twice. */}
-            <ContextualStartLabel title={whoLabel ?? t('agentStart.chips.engineTitle')}
+            {overview ? null : <ContextualStartLabel title={whoLabel ?? t('agentStart.chips.engineTitle')}
                 actions={<View style={styles.groupActions}>
                     {whoHint ? <Text style={styles.groupNote} numberOfLines={1}>{whoHint}</Text> : null}
                     {/* The role is a value picked from a menu: the bordered field select (U8 R2 E2). */}
@@ -653,7 +684,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                     </HappierPressable></View> : null}
                     {/* List or grid, one Account setting for the picker everywhere (owner ruling F17). */}
                     {short && !searching ? null : <CollectionViewSwitch presentation={presentation} onChange={setPresentation} testIDPrefix="contextual-start-who-view" />}
-                </View>} />
+                </View>} />}
             {/* Tiles stand on the form's edge, with the search over them (lab qa-1216). */}
             <View>
                 <WhoOpenOptionsContext.Provider value={optionsOpen ? optionsId : null}>
@@ -666,6 +697,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                     selection={listSelection}
                     onSelect={() => undefined}
                     listAccessibilityLabel={whoLabel ?? t('agentStart.chips.engineTitle')}
+                    partedSectionId={overview ? 'who:commands' : undefined}
                     optionsHostInlineControls selectionMark={single ? 'none' : 'trailingCheckbox'} surface="none" disableTransitions
                     optionPresentation={grid ? 'tile' : 'row'} columns={grid ? SELECTION_LIST_TILE_COLUMNS : undefined} inputPlacement="field"
                 />
@@ -711,5 +743,7 @@ const styles = StyleSheet.create((theme) => ({
     groupActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, flexShrink: 1, minWidth: 0 },
     groupNote: { ...Typography.variant('meta'), color: theme.colors.text.tertiary, flexShrink: 1 },
     fieldTrigger: { justifyContent: 'center' },
+    // A long fact ends in "…" instead of pushing the row's box past its edge.
+    factAnchor: { flexShrink: 1, minWidth: 0 },
     rowFact: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1, maxWidth: '50%' },
 }));

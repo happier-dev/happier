@@ -36,18 +36,27 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     ActionExecutorContext,
     'surface' | 'authority' | 'callerPermissionMode' | 'causalPermissionAuthority' | 'workspaceWrites' | 'callerInputConstraints' | 'actionRequestId' | 'actionCaller'
     | 'externalActionExecutionAuthorization' | 'approvalOrigin' | 'approvedActionReplay' | 'presentUserConfirmation' | 'mountedSelectedActionInput'
-    | 'presentUserApproval' | 'actionRequestAttributionV1' | 'handoffTargetReplacementApproval' | 'continueHandoffRecap'
-    | 'originalActionEnvelope' | 'signExternalActionApprovalInput' | 'externalActionTarget' | 'runtimeAccountId' | 'runtimeRunId' | 'serverId'
+    | 'presentUserApproval' | 'actionRequestAttributionV1' | 'workStartPreferencesV1' | 'handoffTargetReplacementApproval' | 'continueHandoffRecap'
+    | 'originalActionEnvelope' | 'prepareNestedApprovalKeyEvidence' | 'signExternalActionApprovalInput' | 'externalActionTarget' | 'runtimeAccountId' | 'runtimeRunId' | 'serverId'
     | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'sessionAgentSpawnPolicyV1' | 'actionAutomationPort'
     | 'authenticatedLocalRootCustody' | 'admittedHostWorkflowRequester' | 'hostReviewedChild' | 'admittedPresetSecretBindingsV1'
-    | 'reviewVerification' | 'bypassApprovals' | 'admittedWorkflowStepStart' | 'workflowRoleReferences' | 'executionRunLaunchOrigin'
+    | 'reviewVerification' | 'bypassApprovals' | 'admittedWorkflowStepStart' | 'workflowRoleReferences' | 'executionRunLaunchOrigin' | 'sessionInputSource'
+    | 'workflowUsageLimitRecoveryPreference' | 'admittedRestrictedSessionRunStart'
 >> & {
     /** Admitted headless Resume invocation, retained only through the in-process native launcher. */
     resumeActionContext?: ActionExecutorContext;
     /** A Home-admitted person starting a Run through the peer-admitted local Session channel. */
-    admittedSessionRunStarter?: Readonly<{ sessionId: string; accountId: string; useSessionSelection?: true }>;
+    admittedSessionRunStarter?: Readonly<{
+        sessionId: string;
+        accountId: string;
+        useSessionSelection?: true;
+        /** Opened at ingress and carried on the private daemon-to-Session channel. */
+        guestWorkKey?: string;
+    }>;
     /** Native requester already qualified for this attached Workflow Start by the local daemon. */
     admittedWorkflowRunNativeRequester?: import('@/agent/runtime/session/process/executionRunSnapshotProtocol').ExecutionRunNativeRequesterIdentity | null;
+    /** Preset already admitted for this attached Workflow Start by the local daemon. */
+    admittedWorkflowRunLaunchPreset?: import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1').RestrictedStartLaunchProfileV1;
     /** Exact common-issuer child retained by an in-process execution-run handoff. */
     reviewedChildActionContext?: ActionExecutorContext;
     /** Reviewed answer bound to one Session and response by the peer-admitted daemon. */
@@ -57,6 +66,9 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     executionRunWorkflowObservationSink?: unknown;
     /** Identity from the admitted in-process Workflow caller; never transported in RPC input. */
     executionRunWorkflowRunId?: string;
+    workflowTriggerAsk?: true;
+    /** Claimed step from the in-process Workflow caller; never RPC input. */
+    workflowSessionInput?: Extract<ActionExecutorContext['workflowSessionInput'], { purpose: 'invocation' }>;
     executionRunWorkflowScope?: ActionExecutorContext['executionRunWorkflowScope'];
     /** That same Run's accepted origin Session, as its Workflow context stamped it; never RPC input. */
     executionRunWorkflowOriginSessionId?: string;
@@ -129,6 +141,15 @@ export type RpcHandlerContext = Readonly<{
     requesterApprovalDecision?: ActionExecutorContext['requesterApprovalDecision'];
     /** Native executor bound to the retained Session sign-in by authenticated Home ingress. */
     requesterApprovalExecutor?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutor;
+    /** The bound Session Action host opens the exact Channels route for an answer consent proposal. */
+    readPlanTrackerDestination?: (
+        destination: import('@happier-dev/protocol/tasks/entryRefV1').TriageTaskCreationDestinationV1,
+        signal: AbortSignal,
+    ) => Promise<'taskSourceUnavailable' | null>;
+    readAnswerConsentProposal?: (
+        proposal: import('@happier-dev/protocol/sessions/permissions/questionV1').SessionAnswerConsentProposalInputV1,
+        signal: AbortSignal,
+    ) => Promise<import('@happier-dev/protocol/sessions/permissions/questionV1').SessionAnswerConsentProposalV1 | null>;
     signal: AbortSignal;
     /** The issuing App's live Handoff request: it commits the captured endpoint pair and returns the settled selection. */
     settleHandoffWorkspaceEndpoints?: (handback: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceEndpointsHandbackV1)
@@ -223,6 +244,7 @@ export type RpcHandlerInvoker = Readonly<{
     invokeLocal: (method: string, params: unknown, options?: Readonly<{
         signal?: AbortSignal;
         localActionContext?: RpcLocalActionContext;
+        rpcContext?: Pick<RpcHandlerContext, 'callerAuthority' | 'sessionActionOrigin' | 'readAnswerConsentProposal' | 'readPlanTrackerDestination'>;
         /** Only the signed peer-grant admission may supply this host-side context. */
         verifiedPeerAuthority?: 'present_user' | 'account_automation';
     }>) => Promise<unknown>;
@@ -246,6 +268,7 @@ export const RPC_ADMISSION_PREDICATES = [
     'machine_admission', 'machine_target', 'machine_home', 'machine_actor', 'machine_role',
     'machine_custodian', 'machine_installation', 'machine_request_target', 'machine_scope',
     'machine_currentness', 'machine_authority_currentness', 'request_cancelled',
+    'requester_authority_unavailable', 'session_requester_unavailable', 'requester_workspace_placement',
     'session_authorization', 'session_action_origin', 'session_target', 'authorization_unavailable',
     'discussion_approval', 'discussion_reply_custody', 'discussion_reply_result', 'discussion_publication',
     'prepared_transfer_phase',

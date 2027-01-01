@@ -711,6 +711,10 @@ describe('native email and recovery CLI commands', () => {
         expect(tweetnacl.sign.detached.verify(signingInput, signature, locator)).toBe(true);
       }
       redeemed = true;
+      if (enrolled) {
+        expect(body).not.toHaveProperty('contentPublicKeySig');
+        return { success: true, token: terminalBearer };
+      }
       const contentPrivateKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
       expect(decodeBase64(body.contentPublicKey ?? '')).toEqual(
         tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey,

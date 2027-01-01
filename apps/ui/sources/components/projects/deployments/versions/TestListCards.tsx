@@ -9,6 +9,7 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
+import { fallsBehindToday, testFallbackId } from './testFallback';
 import { testJustBegun, testPaused } from './testNow';
 import type { DeploymentTestReading, TestAnswer } from './testReading';
 import { sharesAreEven, visitorsPerWeek } from './testReading';
@@ -17,7 +18,7 @@ import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
 import { VersionPicture } from './VersionPicture';
 import { VersionStack } from './VersionStack';
 import { VersionStrip } from './VersionStrip';
-import { changeTitle, versionName, versionValueWords } from './versionWords';
+import { changeTitle, testLeavesSomeOut, versionNameAlone } from './versionWords';
 
 type Entry = Readonly<{ change: DeploymentChangeView; version: DeploymentVersionView; reading: DeploymentTestReading | null; answer: TestAnswer | null; words: string; onOpen: (key: string) => void }>;
 type Hover = Readonly<{ pressed: boolean; hovered?: boolean }>;
@@ -30,9 +31,10 @@ const otherThan = (version: DeploymentVersionView, front: DeploymentVersionChoic
 export const RunningTestLanes = React.memo(function RunningTestLanes({ version, reading }: Pick<Entry, 'version' | 'reading'>) {
     const running = version.test?.state === 'running' && !testPaused(version.test);
     const shares = React.useMemo(() => version.choices.map((choice) => version.test?.shares.find((share) => share.versionId === choice.id)?.percent ?? 0), [version]);
-    // Paused, and after the last day for new visitors, everybody new gets the original.
-    const arriving = React.useMemo(() => running ? shares : version.choices.map((choice) => choice.original ? 100 : 0), [running, shares, version]);
-    const line = React.useCallback((_: unknown, index: number): VersionLaneLine | null => reading ? null : shareLine(shares[index]!, running), [reading, running, shares]);
+    // Paused, and after the last day for new visitors, everybody new gets what the test falls back to.
+    const arriving = React.useMemo(() => running ? shares : version.choices.map((choice) => choice.id === testFallbackId(version.serving) ? 100 : 0), [running, shares, version]);
+    const leavesSomeOut = testLeavesSomeOut(version);
+    const line = React.useCallback((_: unknown, index: number): VersionLaneLine | null => reading ? null : shareLine(shares[index]!, running, leavesSomeOut), [leavesSomeOut, reading, running, shares]);
     const below = React.useMemo(() => reading ? (choice: DeploymentVersionChoiceView, _: number, widthPx: number) => (
         <VersionFigure reading={reading} versionId={choice.id} widthPx={widthPx} size="normal" winner={false} close={false} over={false} />
     ) : undefined, [reading]);
@@ -49,8 +51,8 @@ export const TestPicture = React.memo(function TestPicture({ version, answer }: 
 /** What a finished test left behind, in one sentence. */
 export function doneTestLine({ version, reading, answer, words }: Pick<Entry, 'version' | 'reading' | 'answer' | 'words'>): string {
     const kept = keptOf(version);
-    return kept && !kept.original ? t('visitorVersions.keptName', { name: versionName(kept) || versionValueWords(kept.value) })
-        : version.test?.state === 'stopped' ? t('visitorVersions.stoppedRow')
+    return kept && !kept.original ? t('visitorVersions.keptName', { name: versionNameAlone(kept, version.choices) })
+        : version.test?.state === 'stopped' ? fallsBehindToday(version.serving) ? `${t('visitorVersions.histStopped')}.` : t('visitorVersions.stoppedRow')
         : reading?.comparison.case === 'too-close' ? t('visitorVersions.noDifference') : answer && version.test?.state === 'decide' ? `${answer.title}.` : kept ? `${t('visitorVersions.stayedTitle')}.` : words;
 }
 
@@ -114,7 +116,7 @@ export const WaitingTestCard = React.memo(function WaitingTestCard({ change, ver
 export const DoneTestRow = React.memo(function DoneTestRow({ change, version, reading, answer, words, phone, first, onOpen, onTakeOut }: Entry & Readonly<{
     phone: boolean;
     first: boolean;
-    /** The version that wasn't kept is still in the code. */
+    /** What nobody gets any more is still in the code. */
     onTakeOut?: (key: string) => void;
 }>) {
     const { theme } = useUnistyles();
@@ -122,6 +124,8 @@ export const DoneTestRow = React.memo(function DoneTestRow({ change, version, re
     const kept = keptOf(version);
     const line = doneTestLine({ version, reading, answer, words });
     const endedAtMs = test?.endedAtMs ?? version.changedAtMs;
+    const wentBack = !kept || kept.original;
+    const several = wentBack && choices.filter((choice) => !choice.original).length > 1;
     return (
         <View style={first ? null : styles.divided}>
             <Pressable testID={`visitor-tests.${change.key}`} accessibilityRole="button" accessibilityLabel={`${changeTitle(change)}. ${line}`} onPress={() => onOpen(change.key)}
@@ -139,8 +143,8 @@ export const DoneTestRow = React.memo(function DoneTestRow({ change, version, re
             {onTakeOut ? (
                 <View style={[styles.left, phone ? styles.leftPhone : null]}>
                     <Icon name="code" size={14} color={theme.colors.text.secondary} />
-                    <Text variant="body" style={styles.quiet}>{t('visitorVersions.oldInCode')}</Text>
-                    <TextLinkButton testID={`visitor-tests.${change.key}.takeOut`} label={t('visitorVersions.takeItOut')} onPress={() => onTakeOut(change.key)} />
+                    <Text variant="body" style={styles.quiet}>{t(several ? 'visitorVersions.newVersionsInCode' : wentBack ? 'visitorVersions.newVersionInCode' : 'visitorVersions.oldVersionInCode')}</Text>
+                    <TextLinkButton testID={`visitor-tests.${change.key}.takeOut`} label={t(several ? 'visitorVersions.takeThemOut' : 'visitorVersions.takeItOut')} onPress={() => onTakeOut(change.key)} />
                 </View>
             ) : null}
         </View>

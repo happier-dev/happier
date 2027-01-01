@@ -8,7 +8,7 @@ import renderer from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/renderScreen';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
-import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -30,7 +30,6 @@ import { SessionSendUserTextInputSchema } from '@happier-dev/protocol/actions/sp
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import nacl from 'tweetnacl';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -57,7 +56,7 @@ import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionComposerModel, SessionComposerRenderer } from '@/components/sessions/composer/sessionComposerModel';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 /**
  * Typing stays local to the mounted input while the real draft persists and restores.
@@ -173,6 +172,11 @@ let sentMessageAtHome = false;
 let pendingReadRefused = false;
 let sideChatBindingCase = false;
 let publishCase = false;
+let heldPlanModeWrite: {
+  issued: (string | null)[];
+  started: ReturnType<typeof createDeferred<void>>;
+  acknowledge: ReturnType<typeof createDeferred<void>>;
+} | null = null;
 let heldSideChatBinding: { issued: SideChatCurrentUiRouteV1[]; acknowledge: ReturnType<typeof createDeferred<void>> } | null = null;
 let restoreWebStorage: (() => void) | null = null;
 beforeEach(({ task }) => {
@@ -250,6 +254,22 @@ const runtime = installSessionPaneRuntimeTestHarness({
         { ...checkout, id: 'unrelated-checkout', machineId: 'm2' },
         { ...checkout, id: 'session-checkout', machineId: 'm1' },
       ] }));
+    }
+    if (heldPlanModeWrite && path === '/v2/sessions/s1' && (init?.method ?? 'GET') === 'GET') {
+      const response = createPlainSessionByIdResponseFixture(storage.getState().sessions.s1!);
+      return Response.json({ session: { ...response.session, runtimePlacement: { kind: 'home' } } });
+    }
+    if (heldPlanModeWrite && path === '/v2/sessions/s1' && init?.method === 'PATCH') {
+      const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init.body)));
+      if (patch.mode !== 'owner' || patch.ownerMetadata?.t !== 'plain') throw new Error('Expected the owner metadata CAS');
+      const mode = patch.ownerMetadata.v.runtime?.sessionModeOverrideV1 ?? patch.ownerMetadata.v.runtime?.acpSessionModeOverrideV1;
+      if (mode) {
+        heldPlanModeWrite.issued.push(mode.modeId);
+        heldPlanModeWrite.started.resolve();
+        await heldPlanModeWrite.acknowledge.promise;
+      }
+      return Response.json(SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: patch.sharedMetadata.expectedVersion + 1 }, agentState: { version: patch.agentState.expectedVersion } }));
     }
     if (heldSideChatBinding && path === '/v2/sessions/s1' && init?.method === 'PATCH') {
       const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init.body)));
@@ -816,12 +836,12 @@ describe('SessionView composer typing', () => {
     const homeId = runtime.serverIdentityId;
     const { default: nacl } = await import('tweetnacl');
     const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
-    const installationPublicKey = encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).publicKey, 'base64url');
+    const installationMlDsa65PublicKey = encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(5)).publicKey, 'base64url');
     const controller = { machineId: 'controller', installationId: 'installation' };
     const managed = ManagedOpaquePresetReadV1Schema.parse({
       machine: { id: 'managed-opaque', homeId, custodianAccountId: 'account-a',
         preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, controller,
-        controllerAccess: { custodian: { accountId: 'account-a' }, installationPublicKey },
+        controllerAccess: { custodian: { accountId: 'account-a' }, installationMlDsa65PublicKey },
         allocation: 'bound', creationState: 'active', enrolledMachineId: 'm1',
         desired: 'start', desiredWhen: 'now', intentRevision: 1,
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true },
@@ -1187,11 +1207,11 @@ describe('SessionView composer typing', () => {
     }
   });
 
-  it('shows that a Send to an online computer is unconfirmed after its acknowledgement is lost and lets the person send again', async () => {
+  it('puts a Send whose acknowledgement from an online computer is lost into the Home queue once, under the same message', async () => {
     const text = 'message to my computer';
     const installationId = 'test-installation';
-    const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
-    const machine = { ...storage.getState().machines.m1!, installationId, installationPublicKey: encodeBase64(installationKeys.publicKey) };
+    const installationKeys = installationKeyPairFixture(new Uint8Array(32).fill(7));
+    const machine = { ...storage.getState().machines.m1!, installationId, installationMlDsa65PublicKey: encodeBase64(installationKeys.publicKey, 'base64url') };
     storage.getState().applySessions([{ ...storage.getState().sessions.s1!, encryptionMode: 'plain' }]);
     storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
     const scope = runtime.accountScope;
@@ -1214,35 +1234,73 @@ describe('SessionView composer typing', () => {
       const { localId } = SessionSendUserTextInputSchema.parse(envelope.input);
       if (!localId) throw new Error('Expected a message ID');
       sends.push(localId);
-      if (sends.length === 1) return Response.json({ error: 'invalid_request', code: 'action_outcome_unknown',
+      return Response.json({ error: 'invalid_request', code: 'action_outcome_unknown',
         requestId: envelope.requestId, diagnostic: { reason: 'daemon_acknowledgement_lost' } }, { status: 502 });
-      return Response.json({ v: 1, requestId: envelope.requestId, actionId: 'session.message.send',
-        execution: { ok: true, result: { status: 'accepted', localId } } });
     };
-    const storedRead = createDeferred<void>();
-    holdSentMessageRead = () => storedRead.promise;
     const screen = await renderScreen();
     try {
       await typeCharacters(screen, '', text);
       await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
       await vi.waitFor(() => expect(submitComposerSnapshotSpy).toHaveBeenCalledTimes(1));
-      expect(await submitComposerSnapshotSpy.mock.results[0]!.value).toMatchObject({
-        status: 'rejected', reason: { errorCode: 'action_outcome_unknown' },
-      });
+      expect(await submitComposerSnapshotSpy.mock.results[0]!.value).toMatchObject({ status: 'accepted' });
       expect(sends).toHaveLength(1);
-      const [localId] = sends;
+      // The computer may hold this very message already: the same ID lets the Home settle it once.
+      expect(submittedMessages.map(message => message.localId)).toEqual(sends);
+      expect(composerText(findAgentInput(screen))).toBe('');
       const { getPendingMessageVisualState } = await import('../pending/pendingMessageVisualState');
-      const row = storage.getState().sessionPending.s1?.messages.find(message => message.localId === localId);
-      if (!row) throw new Error('Expected the outgoing row while Home checks for the message');
-      expect(getPendingMessageVisualState(row).kind).toBe('send_unconfirmed');
-      await renderer.act(async () => { storedRead.resolve(); });
-      await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(text));
-      await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
-      await vi.waitFor(() => expect(sends).toEqual([localId, localId]));
-      expect(submittedMessages).toHaveLength(0);
+      const rows = storage.getState().sessionPending.s1?.messages ?? [];
+      expect(rows.map(row => row.localId)).toEqual(sends);
+      expect(getPendingMessageVisualState(rows[0]!).kind).not.toBe('send_unconfirmed');
     } finally {
-      storedRead.resolve();
       await screen.unmount();
+      storage.getState().applyPendingMessages('s1', []);
+    }
+  });
+
+  it.each(['accepted', 'refused', 'held'] as const)('shows Working while a composer send is %s by the Home', async outcome => {
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
+      runtimePlacement: { kind: 'home' }, encryptionMode: 'plain' }]);
+    const status = () => sessionUtils.getSessionStatus(storage.getState().sessions.s1!).state;
+    const answer = createDeferred<void>();
+    let sends = 0;
+    sendActionReply = async body => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+      const { localId } = SessionSendUserTextInputSchema.parse(envelope.input);
+      if (!localId) throw new Error('Expected the composer to name its message');
+      sends += 1;
+      await answer.promise;
+      if (outcome !== 'refused') {
+        const result = outcome === 'accepted' ? { status: 'accepted', localId }
+          : { status: 'held', localId, code: 'session_input_target_unavailable' };
+        return Response.json({ v: 1, requestId: envelope.requestId, actionId: 'session.message.send',
+          execution: { ok: true, result } });
+      }
+      const refusal = projectExternalActionHttpError('action_not_admitted', 'refused');
+      return Response.json(refusal.payload, { status: refusal.statusCode });
+    };
+    const screen = await renderScreen();
+    try {
+      await renderer.act(async () => {
+        const now = Date.now();
+        storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
+          active: true, activeAt: now, presence: 'online', thinking: false, thinkingAt: now,
+          latestTurnId: 'earlier-turn', latestTurnStatus: 'completed',
+          latestTurnStatusObservedAt: now, pendingCount: 0 }]);
+      });
+      expect(status()).toBe('ready');
+      await typeCharacters(screen, '', 'start a turn');
+      await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
+      await vi.waitFor(() => expect(sends).toBe(1));
+      expect.soft(status()).toBe('thinking');
+      await renderer.act(async () => { answer.resolve(); });
+      expect(await submitComposerSnapshotSpy.mock.results[0]!.value).toMatchObject({
+        status: outcome === 'refused' ? 'rejected' : 'accepted',
+      });
+      expect(status()).toBe(outcome === 'accepted' ? 'thinking' : 'ready');
+    } finally {
+      answer.resolve();
+      await screen.unmount();
+      storage.getState().clearSessionOptimisticThinking('s1');
       storage.getState().applyPendingMessages('s1', []);
     }
   });
@@ -1505,6 +1563,96 @@ describe('SessionView composer typing', () => {
     // pending -> clean (and back) is not a badge the composer shows, so the host does not render for it.
     expect(shellRenders.mock.calls.length - hostRendersBefore).toBe(0);
     await screen.unmount();
+  });
+
+  it.each([
+    { word: '/swarm', cancel: false },
+    { word: '/crew', cancel: false },
+    { word: '/crew', cancel: true },
+  ])('waits for the running Plan-first mode save for $word (cancel=$cancel)', async ({ word, cancel }) => {
+    const { submitSessionDraft } = await import('../composer/submitSessionDraft');
+    const scope = runtime.accountScope;
+    if (!scope) throw new Error('Expected the restored composer Account');
+    const modeWrite = { issued: [] as (string | null)[], started: createDeferred<void>(), acknowledge: createDeferred<void>() };
+    const catalogReply = createDeferred<typeof composerProjection>();
+    if (!cancel) {
+      composerInventoryEnabled = true;
+      pendingComposerProjections.set('m1', catalogReply);
+    }
+    heldPlanModeWrite = modeWrite;
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
+      runtimePlacement: { kind: 'home' }, encryptionMode: 'plain' }]);
+    const sentTexts: string[] = [];
+    sendActionReply = body => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+      const { localId, message } = SessionSendUserTextInputSchema.parse(envelope.input);
+      if (!localId) throw new Error('Expected the composer to name its message');
+      sentTexts.push(message);
+      return Response.json({ v: 1, requestId: envelope.requestId, actionId: 'session.message.send',
+        execution: { ok: true, result: { status: 'accepted', localId } } });
+    };
+    publishSessionOwnerMetadata(metadata => ({ ...metadata, sessionModesV1: {
+      v: 1, agentId: 'codex', updatedAt: 1, currentModeId: 'default',
+      availableModes: [{ id: 'default', name: 'Build' }, { id: 'plan', name: 'Plan' }],
+    } }));
+    const screen = await renderScreen();
+    const draft = word + ' prepare the winter sale';
+    let unmounted = false;
+    let send: ReturnType<typeof submitSessionDraft> | undefined;
+    try {
+      await renderer.act(async () => { findAgentInput(screen).props.onChangeText(draft); });
+      await renderer.act(async () => {
+        send = submitSessionDraft({ sessionTarget: { ...scope, sessionId: 's1' }, sendOptions: {} });
+      });
+      await Promise.race([modeWrite.started.promise, send]);
+      expect(modeWrite.issued).toEqual(['plan']);
+      expect(sentTexts).toHaveLength(0);
+      expect(composerText(findAgentInput(screen))).toBe(draft);
+      if (cancel) {
+        await screen.unmount();
+        unmounted = true;
+      } else {
+        const catalogIsCurrent = () => screen.tree.findByType(SessionComposerAgentInput).props.agentCatalogIdentity?.current;
+        expect(catalogIsCurrent()).not.toBe(true);
+        // The same Session and Machine gain their Composer catalog while the mode save still waits.
+        await renderer.act(async () => { catalogReply.resolve(composerProjection); });
+        await vi.waitFor(() => expect(catalogIsCurrent()).toBe(true));
+        expect(sentTexts).toHaveLength(0);
+      }
+      await renderer.act(async () => {
+        modeWrite.acknowledge.resolve();
+        await send;
+      });
+      if (cancel) {
+        expect(sentTexts).toHaveLength(0);
+        expect(storedDraftText()).toBe(draft);
+      } else {
+        const result = await send;
+        expect(result, JSON.stringify({ result, sentTexts })).toMatchObject({ ok: true });
+        expect(sentTexts).toEqual(['prepare the winter sale']);
+      }
+    } finally {
+      catalogReply.resolve(composerProjection);
+      modeWrite.acknowledge.resolve();
+      heldPlanModeWrite = null;
+      await send;
+      if (!unmounted) await screen.unmount();
+    }
+  });
+
+  it('keeps a Plan-first draft when a collaborator cannot save the Session mode', async () => {
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
+      access: createSessionAccessFixture('edit'), accessLevel: 'edit' }]);
+    const screen = await renderScreen();
+    const draft = '/crew prepare the winter sale';
+    try {
+      await renderer.act(async () => { findAgentInput(screen).props.onChangeText(draft); });
+      await renderer.act(async () => { await findAgentInput(screen).props.onSend(); });
+      expect(submittedMessages).toHaveLength(0);
+      expect(composerText(findAgentInput(screen))).toBe(draft);
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it('keeps typing out of the loaded shell while the draft persists, restores and submits', async () => {

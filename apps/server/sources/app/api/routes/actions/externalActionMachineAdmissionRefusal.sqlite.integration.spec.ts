@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -6,7 +7,6 @@ import {
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import {
   encodePlainMachineStoredContent,
@@ -88,8 +88,8 @@ describe('Home relay Machine admission refusal cause', () => {
           'base64',
         ),
         installationId: crypto.randomUUID(),
-        installationPublicKey: new Uint8Array(
-          tweetnacl.sign.keyPair().publicKey,
+        installationMlDsa65PublicKey: new Uint8Array(
+          installationKeyPairFixture().publicKey,
         ),
         active: true,
         lastActiveAt: new Date(),
@@ -273,6 +273,42 @@ describe('Home relay Machine admission refusal cause', () => {
     });
   });
 
+  it.each([
+    ['machines.agents.signIn.start', { method: 'native' }],
+    ['machines.agents.signIn.restart', { terminalId: 'native-login' }],
+    ['machines.agents.signIn.cancel', { terminalId: 'native-login' }],
+  ] as const)('admits shared native sign-in mutations with Manage (%s)', async (actionId, input) => {
+    const { custodian, requester, machine, token } = await fixture();
+    const grant = (level: 'view' | 'admin') => inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+      actorAccountId: custodian.id, machineId: machine.id,
+      principal: { kind: 'account', accountId: requester.id }, level,
+    }));
+    await withApp(async app => {
+      const authorize = () => app.inject({
+        method: 'POST',
+        url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+        headers: { authorization: `Bearer ${token}` },
+        payload: { v: 1, machineId: machine.id, envelope: {
+          v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id },
+          input: { machineId: machine.id, agentId: 'happier.scm.forge.github/gh', ...input },
+        } },
+      });
+
+      expect((await grant('view')).kind).toBe('saved');
+      const use = await authorize();
+      expect(use.statusCode, use.body).toBe(403);
+      expect(use.json()).toMatchObject({ failureCause: { errorCode: 'machine_manage_required' } });
+
+      expect((await grant('admin')).kind).toBe('saved');
+      const manage = await authorize();
+      expect(manage.statusCode, manage.body).toBe(200);
+      expect(ExternalActionExecutionAuthorizationV1Schema.parse(manage.json()).binding).toMatchObject({
+        actionId, accountId: requester.id, custodianAccountId: custodian.id,
+        machineId: machine.id, installationId: machine.installationId, admittedMachineRole: 'manage',
+      });
+    });
+  });
+
   it('keeps an unavailable granted Machine on its existing unavailability result', async () => {
     const { custodian, requester, machine, token } = await fixture();
     const granted = await inTx((tx) =>
@@ -344,6 +380,46 @@ describe('Home relay Machine admission refusal cause', () => {
     });
   });
 
+  it('mints Office Open and recovery for a Full Use guest and conceals the Machine from a third person', async () => {
+    const { custodian, requester, machine, token } = await fixture();
+    const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const outsiderToken = await auth.createToken(outsider.id, undefined, {
+      signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+    });
+    const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+      actorAccountId: custodian.id, machineId: machine.id,
+      principal: { kind: 'account', accountId: requester.id }, level: 'view', accessClass: 'full',
+    }));
+    expect(grant.kind).toBe('saved');
+
+    await withApp(async app => {
+      const requestId = crypto.randomUUID();
+      const authorize = (bearer: string, localId: string, machineId = machine.id) => app.inject({
+        method: 'POST',
+        url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+        headers: { authorization: `Bearer ${bearer}` },
+        payload: { v: 1, machineId, envelope: {
+          v: 1, requestId, target: { kind: 'machine', machineId },
+          input: { action: { pluginId: 'happier.office-editor', localId }, input: {} },
+        } },
+      });
+      for (const localId of ['open', 'recovery-read', 'recovery-discard']) {
+        const admitted = await authorize(token, localId);
+        expect(admitted.statusCode, admitted.body).toBe(200);
+        expect(ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json()).binding).toMatchObject({
+          contributedActionId: `happier.office-editor/actions/${localId}`,
+          accountId: requester.id, custodianAccountId: custodian.id, admittedMachineRole: 'use',
+        });
+        expect(admitted.json().binding).not.toHaveProperty('restrictedTarget');
+        const refused = await authorize(outsiderToken, localId);
+        const missing = await authorize(outsiderToken, localId, crypto.randomUUID());
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json()).toMatchObject({ code: 'target_unavailable' });
+        expect(refused.json()).toEqual(missing.json());
+      }
+    });
+  });
+
   // SECURITY-1202-B31: a control drawn inside another plugin's mount sends only the
   // contributor's qualified Action and its Machine. Home admits the requester's own
   // Machine access and signs the contributor; no mount, enclosing plugin or custodian
@@ -362,7 +438,7 @@ describe('Home relay Machine admission refusal cause', () => {
         metadata: encodePlainMachineStoredContent({ host: 'own', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/own', happyHomeDir: '/home/own/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), installationId: crypto.randomUUID(),
-        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), active: true } });
+        installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), active: true } });
       const agent = await createMachineTerminalTokenForTests({ accountId: account.id, machineId: own.id });
       return { account, person, agent };
     };

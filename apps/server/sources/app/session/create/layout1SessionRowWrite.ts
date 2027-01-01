@@ -6,6 +6,7 @@ import { initializeSessionOwnerReadStateInTx } from "@/app/session/personal/read
 import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { attachCreatedSessionManagerInTx, type SessionManagerSetResult } from "@/app/session/follow/sessionManagerService";
 import { workflowRunIdentityWhere } from "@/app/workflows/workflowRunService";
+import { workflowResultRecipient, workflowResultRecipientSelect } from "@/app/workflows/workflowResultRecipient";
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -16,6 +17,7 @@ import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/
 
 import { applySessionCreationPlacementInTx } from "@/app/session/organization/organizationMutations";
 import { writeSessionDataKeyEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
+import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { writeSessionRuntimeMachineTargetInTx } from "@/app/session/messages/sessionInputAdmission";
 import { ApiTokenOperationError } from "@/app/auth/auth";
 import type { SessionArchiveTransitionPublication } from "@/app/session/archive/publishSessionArchiveTransition";
@@ -177,8 +179,8 @@ export class SessionTeamCredentialBindingError extends Error {
 }
 
 export class SessionCreationOriginError extends Error {
-    constructor() {
-        super("session-origin-forbidden");
+    constructor(readonly reason: "session-origin-forbidden" | "discussion_participant_launch_unavailable" = "session-origin-forbidden") {
+        super(reason);
         this.name = "SessionCreationOriginError";
     }
 }
@@ -258,12 +260,22 @@ export async function insertLayout1SessionRowInTx(
         });
         if (originAccess.status !== "allowed") throw new SessionCreationOriginError();
     }
+    let originSessionId = prepared.originSessionId;
+    let workflowManagerSessionId: string | undefined;
     if (prepared.originRunId !== undefined) {
         const run = await tx.automationRun.findFirst({
             where: workflowRunIdentityWhere({ accountId: prepared.accountId, runId: prepared.originRunId }),
-            select: { id: true },
+            select: workflowResultRecipientSelect,
         });
         if (!run) throw new SessionCreationOriginError();
+        if (scopedStepBirth && prepared.manager) {
+            if (prepared.manager.sessionId !== run.originSessionId) throw new SessionCreationOriginError();
+            originSessionId = run.originSessionId;
+        }
+        if (prepared.originKind === "run_step" && prepared.manager?.sessionId === run.originSessionId) {
+            // A step born during handover may keep the old manager and can be handed over from its chat.
+            workflowManagerSessionId = workflowResultRecipient(run) ?? undefined;
+        }
     }
     if (prepared.discussionParticipant) {
         if (!prepared.discussionParticipantLaunch) throw new SessionCreationOriginError();
@@ -271,7 +283,9 @@ export async function insertLayout1SessionRowInTx(
             accountId: prepared.accountId, discussionParticipant: prepared.discussionParticipant,
             launch: prepared.discussionParticipantLaunch, authentication: params.authentication,
         });
-        if (!admission.ok || admission.value.sessionId !== null) throw new SessionCreationOriginError();
+        if (!admission.ok) throw new SessionCreationOriginError(
+            admission.error === "discussion_participant_launch_unavailable" ? admission.error : undefined);
+        if (admission.value.sessionId !== null) throw new SessionCreationOriginError();
     }
     const now = new Date();
     const sourceDates = prepared.externalSourceDates;
@@ -300,10 +314,27 @@ export async function insertLayout1SessionRowInTx(
     if (managedBirth === false) throw new SessionCreationOriginError();
     const createdByApiTokenId = await readSessionCreationApiTokenIdInTx(tx, prepared.accountId, authorization);
     let birthMachineId = managedBirth?.enrolledMachineId ?? authorizedMachineId ?? signedBirth?.machineId;
-    if (!birthMachineId && prepared.launch?.machineId && !authorization && !prepared.enrolledManagedBirth) {
+    const launch = prepared.launch;
+    let preparedFirstPlacement: { homeId: string; machineId: string; installationId: string } | undefined;
+    if (launch?.preparedFirstMessage && (!params.authentication.verifiedPresentAccountCredential
+        || authorization || prepared.enrolledManagedBirth || prepared.managedCreation || prepared.restrictedSpawnBirth
+        || prepared.hostedCloudHomeId !== undefined || !launch.machineId || !launch.installationId || birthMachineId)) {
+        throw new SessionCreationOriginError();
+    }
+    if (!birthMachineId && launch?.machineId && !authorization && !prepared.enrolledManagedBirth) {
+        if (launch.preparedFirstMessage) await lockMachinePublicationInTx(tx, launch.machineId);
         const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: prepared.accountId,
-            machineId: prepared.launch.machineId, requiredRole: 'use' });
+            machineId: launch.machineId, requiredRole: 'use' });
         if (admission.kind === 'admitted') birthMachineId = admission.machineId;
+        if (launch.preparedFirstMessage) {
+            if (admission.kind !== 'admitted' || admission.custodianAccountId !== prepared.accountId
+                || admission.machineId !== launch.machineId || admission.installationId !== launch.installationId) {
+                throw new SessionCreationOriginError();
+            }
+            const homeId = await readCurrentServerIdentityId(process.env, tx);
+            if (!homeId) throw new SessionCreationOriginError();
+            preparedFirstPlacement = { homeId, machineId: admission.machineId, installationId: admission.installationId };
+        }
     }
     const runnerBirth = params.runnerBirthAdmission;
     if (runnerBirth && (effectiveEncryptionMode !== 'e2ee' || params.ownerAccountMode !== 'e2ee'
@@ -339,13 +370,12 @@ export async function insertLayout1SessionRowInTx(
         if (format.kind !== "self") throw new SessionOwnerEnvelopeError();
     }
     if (writesSelfEnvelope && namesComputer) {
-        const launch = prepared.launch;
         // Beside managed files the committing controller runs the Agent's Session, whichever computer the files name.
         const readerMachineId = inPlace ? signedBirth?.machineId : birthMachineId;
         if (!readerMachineId || launch?.machineId !== readerMachineId || !launch.installationId) throw new SessionOwnerEnvelopeError();
         // A scoped start seals the Machine its own copy of the Session key, so that Machine never opens this one.
         if (!prepared.restrictedSpawnBirth) {
-            await lockMachinePublicationInTx(tx, readerMachineId);
+            if (!preparedFirstPlacement) await lockMachinePublicationInTx(tx, readerMachineId);
             const target = await readOwnSessionContentRootTargetInTx(tx, {
                 accountId: prepared.accountId, machineId: readerMachineId, installationId: launch.installationId,
             });
@@ -365,7 +395,7 @@ export async function insertLayout1SessionRowInTx(
             createdByApiTokenId,
             launchProfileDigest: birthMachineId ? prepared.launch?.profileDigest : undefined,
             originKind: prepared.originKind ?? "none",
-            originSessionId: prepared.originSessionId ?? null,
+            originSessionId: originSessionId ?? null,
             originRunId: prepared.originRunId ?? null,
             originDiscussionId: prepared.discussionParticipant?.discussionId ?? null,
             originDiscussionParticipantSlotId: prepared.discussionParticipant?.participantSlotId ?? null,
@@ -409,6 +439,11 @@ export async function insertLayout1SessionRowInTx(
         };
         const placed = await writeSessionRuntimeMachineTargetInTx(tx, { id: session.id }, runtimeMachineTarget);
         if (!placed) throw new Error('Could not commit the Restricted Session birth placement');
+        session.runtimeMachineTarget = runtimeMachineTarget;
+    } else if (preparedFirstPlacement) {
+        const runtimeMachineTarget = { ...preparedFirstPlacement, accountId: session.accountId, sessionId: session.id };
+        const placed = await writeSessionRuntimeMachineTargetInTx(tx, { id: session.id }, runtimeMachineTarget);
+        if (!placed) throw new Error('Could not commit the prepared Session birth placement');
         session.runtimeMachineTarget = runtimeMachineTarget;
     }
     // The Account-local birth fence already covers binding an owned installation.
@@ -473,7 +508,8 @@ export async function insertLayout1SessionRowInTx(
             accountId: prepared.accountId, discussionParticipant: prepared.discussionParticipant,
             launch: prepared.discussionParticipantLaunch, sessionId: session.id, authentication: params.authentication,
         });
-        if (!bound.ok) throw new SessionCreationOriginError();
+        if (!bound.ok) throw new SessionCreationOriginError(
+            bound.error === "discussion_participant_launch_unavailable" ? bound.error : undefined);
     }
     if (prepared.manager) {
         const relation = await attachCreatedSessionManagerInTx(tx, {
@@ -481,7 +517,7 @@ export async function insertLayout1SessionRowInTx(
             managerSessionId: prepared.manager.sessionId, setByAnotherPerson: prepared.manager.setByAnotherPerson,
             policy: prepared.manager.policy,
             authentication: params.authentication,
-        });
+        }, workflowManagerSessionId);
         // People who read the lead but not this Session keep it from reporting there; it still starts, without the lead.
         const startsWithoutLead = !relation.ok && relation.error === "manager_forbidden" && relation.reason === "pairwise";
         if (!relation.ok && !startsWithoutLead) throw new SessionCreationManagerError(relation);
